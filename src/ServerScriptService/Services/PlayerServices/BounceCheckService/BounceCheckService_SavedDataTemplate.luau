@@ -1,0 +1,3 @@
+return {
+	RecievedBounceCheckReward = false,
+}

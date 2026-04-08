@@ -1,0 +1,3 @@
+return {
+	GuaranteedJackpots = 0,
+}

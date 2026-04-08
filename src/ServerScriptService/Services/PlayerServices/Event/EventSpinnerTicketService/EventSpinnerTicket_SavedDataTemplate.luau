@@ -1,0 +1,3 @@
+return {
+	EventSpinnerTickets = 0,
+}

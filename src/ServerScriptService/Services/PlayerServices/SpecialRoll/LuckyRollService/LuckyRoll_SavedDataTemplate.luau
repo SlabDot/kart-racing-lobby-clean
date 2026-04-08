@@ -1,0 +1,3 @@
+return {
+	LuckyRolls = 0,
+}

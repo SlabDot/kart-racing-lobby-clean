@@ -1,0 +1,3 @@
+return {
+	Equipped_Chair = "",
+}
