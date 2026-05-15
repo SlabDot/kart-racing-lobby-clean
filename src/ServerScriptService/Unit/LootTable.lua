@@ -1,0 +1,201 @@
+--[[
+	LootTable — runtime interpreter for LootData.
+
+	This file owns the LOGIC of the loot system. The DATA lives in
+	ReplicatedStorage/LootData.lua. Strict split:
+
+	  • LootData      — what tiers/outcomes exist, what they drop per stage,
+	                    how many orbs spawn per win. Pure tables, no code.
+	  • LootTable     — given the stage, roll a tier, then an outcome from
+	                    that tier's stage-band; resolve an outcome key into
+	                    a { grant, popup, popupColor } runtime triple.
+	  • PickupService — spawns the visual orb, owns the Touched handler,
+	                    applies the outcome's grant to PlayerState.
+
+	Adding a brand new effect type (e.g. "+champion of cost N") requires
+	one new outcome `kind` registered here AND new outcomes in LootData
+	referencing it. Adding a new outcome of an existing kind is purely a
+	data edit.
+--]]
+
+local ReplicatedStorage   = game:GetService("ReplicatedStorage")
+
+local Items    = require(ReplicatedStorage:WaitForChild("Items"))
+local LootData = require(ReplicatedStorage:WaitForChild("LootData"))
+
+local LootTable = {}
+
+-- ─── Kind grants ─────────────────────────────────────────────────────────
+--
+-- Per-kind grant function. Returns true on success, false if the effect
+-- couldn't be applied (e.g. component on a full bench). PickupService
+-- keeps the orb live and tells the player "INVENTORY FULL" on false.
+
+local function pushOneComponent(state)
+	local comps = Items.AllComponents()
+	if not comps or #comps == 0 then return false end
+	local id = comps[math.random(1, #comps)]
+	for i = 1, Items.BenchSize do
+		if state.itemBench[i] == nil then state.itemBench[i] = id; return true end
+	end
+	return false
+end
+
+-- Each grant takes (state, def, ctx). ctx is supplied by PickupService and
+-- carries per-pickup callbacks that need more than just `state` (e.g.
+-- spawning a champion needs the podium + ShopPool + UnitService).
+local KIND_GRANTS = {
+	gold = function(state, def, _ctx)
+		state.gold = (state.gold or 0) + def.amount
+		return true
+	end,
+	xp = function(state, def, _ctx)
+		state.xp = (state.xp or 0) + def.amount
+		return true
+	end,
+	component = function(state, def, _ctx)
+		-- Attempt to place each component; succeed if at least one landed.
+		local any = false
+		for _ = 1, (def.count or 1) do
+			if pushOneComponent(state) then any = true end
+		end
+		return any
+	end,
+	champion = function(_state, def, ctx)
+		if not ctx or not ctx.spawnChampion then return false end
+		local any = false
+		for _ = 1, (def.count or 1) do
+			if ctx.spawnChampion(def.cost) then any = true end
+		end
+		return any
+	end,
+	completedItem = function(state, def, _ctx)
+		-- Drop random completed item(s) into the first empty itemBench
+		-- slot(s). ItemService.EquipItem handles both completed + component
+		-- items at equip time, so this just lands the id in the bench.
+		local completed = Items.AllCompleted and Items.AllCompleted() or nil
+		if not completed or #completed == 0 then return false end
+		local any = false
+		for _ = 1, (def.count or 1) do
+			local id = completed[math.random(1, #completed)]
+			for i = 1, Items.BenchSize do
+				if state.itemBench[i] == nil then state.itemBench[i] = id; any = true; break end
+			end
+		end
+		return any
+	end,
+}
+
+-- ─── Kind popup formatting ───────────────────────────────────────────────
+
+local KIND_POPUPS = {
+	gold = function(def) return string.format("+%d GOLD", def.amount) end,
+	xp   = function(def) return string.format("+%d XP", def.amount) end,
+	component = function(def)
+		local n = def.count or 1
+		if n == 1 then return "+ COMPONENT" end
+		return string.format("+ %d COMPONENTS", n)
+	end,
+	champion = function(def)
+		local n = def.count or 1
+		if n == 1 then return string.format("+ %d-COST UNIT", def.cost) end
+		return string.format("+ %dx %d-COST UNITS", n, def.cost)
+	end,
+	completedItem = function(def)
+		local n = def.count or 1
+		if n == 1 then return "+ ITEM" end
+		return string.format("+ %d ITEMS", n)
+	end,
+}
+
+local KIND_COLORS = {
+	gold          = Color3.fromRGB(255, 220, 120),
+	xp            = Color3.fromRGB(140, 220, 255),
+	component     = Color3.fromRGB(200, 140, 255),
+	champion      = Color3.fromRGB(180, 230, 140),
+	completedItem = Color3.fromRGB(255, 180, 100),
+}
+
+-- ─── Weighted picker ─────────────────────────────────────────────────────
+
+local function pickWeighted(rows, weightOf)
+	local total = 0
+	for _, row in ipairs(rows) do total = total + weightOf(row) end
+	if total <= 0 then return rows[1] end
+	local r = math.random() * total
+	local acc = 0
+	for _, row in ipairs(rows) do
+		acc = acc + weightOf(row)
+		if r <= acc then return row end
+	end
+	return rows[#rows]
+end
+
+-- ─── Tier-by-name lookup ─────────────────────────────────────────────────
+
+local tierByName = {}
+for _, t in ipairs(LootData.Tiers) do tierByName[t.name] = t end
+
+-- ─── Public ──────────────────────────────────────────────────────────────
+
+-- Resolve an outcome key into a runtime triple. Used by PickupService.
+function LootTable.Resolve(outcomeKey)
+	local def = LootData.Outcomes[outcomeKey]
+	if not def then
+		warn("[LootTable] Unknown outcome '" .. tostring(outcomeKey) .. "' — falling back to Gold2")
+		def = LootData.Outcomes.Gold2 or { kind = "gold", amount = 2 }
+	end
+	local grant = KIND_GRANTS[def.kind]
+	local popup = KIND_POPUPS[def.kind]
+	local color = KIND_COLORS[def.kind] or Color3.fromRGB(255, 255, 255)
+	if not grant or not popup then
+		warn("[LootTable] No grant/popup registered for kind '" .. tostring(def.kind) .. "'")
+		return nil
+	end
+	return {
+		-- grant receives ctx so champion/completedItem kinds can reach the
+		-- per-pickup service callbacks (spawnChampion, etc.). State-only
+		-- kinds (gold/xp/component) simply ignore ctx.
+		grant      = function(state, ctx) return grant(state, def, ctx) end,
+		popup      = function() return popup(def) end,
+		popupColor = color,
+	}
+end
+
+-- Pick a tier respecting the per-stage allowlist.
+function LootTable.RollTier(stage)
+	local weights = LootData.TierWeightsByStage[stage]
+		or LootData.TierWeightsByStage.DEFAULT
+	local rows = {}
+	for tierName, w in pairs(weights) do
+		table.insert(rows, { tier = tierName, weight = w })
+	end
+	local pick = pickWeighted(rows, function(row) return row.weight end)
+	return tierByName[pick.tier] or LootData.Tiers[1]
+end
+
+-- Pick an outcome key from the band that covers the given stage.
+function LootTable.RollOutcomeKey(tier, stage)
+	-- Find the band where minStage ≤ stage ≤ (maxStage or +inf).
+	local band
+	for _, b in ipairs(tier.bands or {}) do
+		local minOK = (b.minStage or 1) <= stage
+		local maxOK = (b.maxStage == nil) or (stage <= b.maxStage)
+		if minOK and maxOK then band = b; break end
+	end
+	-- Fallback: last band (most likely covers high stages).
+	if not band then band = tier.bands and tier.bands[#tier.bands] end
+	if not band or not band.contents or #band.contents == 0 then return nil end
+	local pick = pickWeighted(band.contents, function(row) return row.weight end)
+	return pick.outcome
+end
+
+-- How many orbs to drop for a single combat win at the given stage.
+function LootTable.RollOrbCount(stage)
+	local band = LootData.OrbCountByStage[stage] or LootData.OrbCountByStage.DEFAULT
+	local lo, hi = band.min or 1, band.max or band.min or 1
+	if hi < lo then hi = lo end
+	return math.random(lo, hi)
+end
+
+return LootTable

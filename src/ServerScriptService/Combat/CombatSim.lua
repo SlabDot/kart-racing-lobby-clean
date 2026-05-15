@@ -1,0 +1,460 @@
+--[[
+	CombatSim — combat tick loop + combatant construction.
+
+	Most combat logic now lives in sibling modules. This file's job is to
+	build the combatant list at combat start, run the 10 Hz tick, and
+	teleport the player's units back to their planning slots when combat
+	ends.
+
+	  CombatHex       — hex distance / neighbours
+	  CombatStats     — stat composition, time, item stats
+	  CombatBars      — HP / mana bar refs and updates
+	  CombatVfx       — beams, AoE bursts, model flashes, kill visual,
+	                    plus FaceTarget / MoveToHex positioning
+	  CombatDamage    — damage routing (auto / ability / stun)
+	  CombatTargeting — ability target picking
+	  CombatEffects   — ability effect handlers + Cast
+
+	Tick model (10 Hz):
+	  1. Decay timed state (shields, buffs, stuns, DOTs — DOTs apply damage).
+	  2. Cast ability if mana >= maxMana (and the unit has an ability).
+	  3. Pick/refresh target.
+	  4. If in range: attack on cooldown — autos gain +10 mana, ranged
+	     spawns a beam, melee flashes white.
+	  5. Else: step 1 hex/sec toward target.
+
+	Stats are looked up via CombatStats.GetStat(c, "ad"|"as") which composes
+	base + active timed buffs.
+--]]
+
+local Workspace = game:GetService("Workspace")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local ServerScriptService = game:GetService("ServerScriptService")
+
+local Champions    = require(ReplicatedStorage:WaitForChild("Champions"))
+local Creeps       = require(ReplicatedStorage:WaitForChild("Creeps"))
+local Hex          = require(ReplicatedStorage:WaitForChild("Hex"))
+local Items        = require(ReplicatedStorage:WaitForChild("Items"))
+local UnitOverhead = require(ReplicatedStorage:WaitForChild("UnitOverhead"))
+
+local PlayerState = require(ServerScriptService:WaitForChild("Player"):WaitForChild("PlayerState"))
+local UnitAnim    = require(ServerScriptService:WaitForChild("Unit"):WaitForChild("UnitAnim"))
+
+local CombatBars      = require(ServerScriptService:WaitForChild("Combat"):WaitForChild("CombatBars"))
+local CombatDamage    = require(ServerScriptService:WaitForChild("Combat"):WaitForChild("CombatDamage"))
+local CombatEffects   = require(ServerScriptService:WaitForChild("Combat"):WaitForChild("CombatEffects"))
+local CombatHex       = require(ServerScriptService:WaitForChild("Combat"):WaitForChild("CombatHex"))
+local CombatStats     = require(ServerScriptService:WaitForChild("Combat"):WaitForChild("CombatStats"))
+local CombatTargeting = require(ServerScriptService:WaitForChild("Combat"):WaitForChild("CombatTargeting"))
+local CombatVfx       = require(ServerScriptService:WaitForChild("Combat"):WaitForChild("CombatVfx"))
+
+local CombatSim = {}
+
+local context = {}
+function CombatSim.Init(opts)
+	context.podiumForPlayer = opts.podiumForPlayer
+	context.unitsByUid = opts.unitsByUid
+end
+
+-- ─── Combatant construction ────────────────────────────────────────────────
+
+local function makeCombatant(side, col, row, stats, model, def, star, items)
+	local hpFill, manaFill = CombatBars.Attach(model, side)
+	local ability = def and def.ability or nil
+	local agg = items and Items.AggregateStats(items) or {}
+	local maxMana = ability and (ability.manaCost or 100) or 0
+	local startingShield = agg.shieldOnStart or 0
+	return {
+		side = side,
+		col = col, row = row,
+		hp = stats.hp, maxHp = stats.hp,
+		ad = stats.ad, as = math.max(0.2, stats.as), range = stats.range,
+		cooldown = 0, moveCooldown = 0,
+		model = model, healthFill = hpFill, manaFill = manaFill,
+		dead = false, target = nil,
+		def = def, star = star or 1,
+		ability = ability,
+		maxMana = maxMana,
+		mana = math.min(maxMana, agg.startMana or 0),
+		buffs = nil, dots = nil,
+		shield = startingShield,
+		shieldExpiresAt = (startingShield > 0) and math.huge or nil,
+		stunnedUntil = nil,
+		-- ─── item-derived ─────────────────────────────────────────────────
+		armor          = math.min(0.9, agg.armor or 0),
+		ward           = math.min(0.9, agg.ward or 0),
+		critChance     = math.min(1.0, agg.critChance or 0),
+		critDmg        = agg.critDmg or 0,
+		lifesteal      = agg.lifesteal or 0,
+		thorns         = agg.thorns or 0,
+		regen          = agg.regen or 0,
+		regenAccum     = 0,
+		magicAmp       = agg.magicAmp or 0,
+		manaPerHit     = agg.manaPerHit or 0,
+		rampPerHit     = agg.rampPerHit or 0,
+		shred          = agg.shred or 0,
+		armorPen       = agg.armorPen or 0,
+		armorDebuff    = 0,
+		dodgeChance    = agg.dodgeChance or 0,
+		maxHpDmg       = agg.maxHpDmg or 0,
+		trueDmgPct     = math.min(1.0, agg.trueDmgPct or 0),
+		execThresh     = agg.executionerThreshold or 0,
+		execBonus      = agg.executionerBonus or 0,
+		abilityCanCrit = agg.abilityCanCrit or false,
+		doubleCast     = agg.doubleCast or false,
+		ccImmune       = agg.ccImmune or false,
+		ccReduce       = math.min(0.9, agg.ccReduce or 0),
+		manaOnDmgTaken = agg.mana_on_dmg_taken or 0,
+		manaOnCrit     = agg.mana_on_crit or 0,
+		castGainAD     = agg.castGainAD or 0,
+		castShield     = agg.cast_shield_amount or 0,
+		healOnCast     = agg.healOnCast or 0,
+		manaOnCastAlly = agg.mana_on_cast_ally or 0,
+		postCastAS     = agg.postCastAS or 0,
+		postCastASDur  = agg.postCastASDuration or 0,
+		missingHpToAD  = agg.missingHpToAD or 0,
+	}
+end
+
+local function buildCombatants(state, enemies)
+	local list = {}
+	for hexKey, slot in pairs(state.board) do
+		if slot then
+			local c, r = Hex.FromKey(hexKey)
+			local def = Champions.Get(slot.championId)
+			local stats = Champions.CombatStats(slot.championId, slot.star or 1)
+			local unit = context.unitsByUid[slot.uid]
+			if stats and unit and unit.model then
+				CombatStats.ApplyItemStats(stats, slot.items)
+				table.insert(list, makeCombatant("player", c, r, stats, unit.model, def, slot.star or 1, slot.items))
+			end
+		end
+	end
+	for _, enemy in ipairs(enemies or {}) do
+		local def, stats
+		if enemy.isCreep then
+			def = Creeps.Get(enemy.id)
+			stats = Creeps.CombatStats(enemy.id)
+		else
+			def = Champions.Get(enemy.id)
+			stats = Champions.CombatStats(enemy.id, enemy.star or 1)
+		end
+		if stats and enemy.model then
+			if enemy.items then CombatStats.ApplyItemStats(stats, enemy.items) end
+			table.insert(list, makeCombatant("enemy", enemy.col, enemy.row, stats, enemy.model, def, enemy.star or 1, enemy.items))
+		end
+	end
+	return list
+end
+
+-- ─── Movement ──────────────────────────────────────────────────────────────
+
+local function stepTowardTarget(c, target, combatants, podium)
+	local occupied = {}
+	for _, other in ipairs(combatants) do
+		if not other.dead and other ~= c then
+			occupied[other.col .. "," .. other.row] = true
+		end
+	end
+	local best, bestDist
+	for _, n in ipairs(CombatHex.Neighbors(c.col, c.row)) do
+		local nc, nr = n[1], n[2]
+		if Hex.InBounds(nc, nr) and not occupied[nc .. "," .. nr] then
+			local d = CombatHex.Distance({col = nc, row = nr}, target)
+			if not bestDist or d < bestDist then best, bestDist = {nc, nr}, d end
+		end
+	end
+	if best then
+		CombatVfx.MoveToHex(c, best[1], best[2], podium)
+		return true
+	end
+	return false
+end
+
+-- ─── Tick ──────────────────────────────────────────────────────────────────
+
+local function tickCombat(combatants, podium, dt)
+	local t = CombatStats.Now()
+
+	for _, c in ipairs(combatants) do
+		-- A unit that's been Destroyed (e.g. sold mid-combat) leaves a
+		-- dangling combatant. Mark it dead so it stops fighting as a
+		-- phantom — keeps damage from applying to a model that no
+		-- longer exists.
+		if not c.dead and c.model and not c.model.Parent then
+			c.dead = true
+		end
+		if c.dead then continue end
+
+		-- 1) DOT damage (may kill).
+		if c.dots then
+			for i = #c.dots, 1, -1 do
+				local dot = c.dots[i]
+				if t >= dot.expiresAt then
+					table.remove(c.dots, i)
+				else
+					CombatDamage.Apply(c, dot.dps * dt, nil)
+					if c.dead then break end
+				end
+			end
+		end
+		if c.dead then continue end
+
+		-- 2) Decay timed states (buffs, shields).
+		CombatStats.CleanupTimed(c)
+
+		-- 3) Stunned units skip the rest of the tick.
+		if CombatStats.IsStunned(c) then continue end
+
+		c.cooldown     = math.max(0, c.cooldown - dt)
+		c.moveCooldown = math.max(0, c.moveCooldown - dt)
+
+		-- Item: per-second HP regen as a fraction of max HP.
+		if c.regen and c.regen > 0 then
+			c.regenAccum = (c.regenAccum or 0) + dt
+			if c.regenAccum >= 1.0 then
+				c.regenAccum = c.regenAccum - 1.0
+				c.hp = math.min(c.maxHp, c.hp + c.maxHp * c.regen)
+				CombatBars.UpdateHp(c)
+			end
+		end
+
+		-- 4) Ability cast when mana is full.
+		if c.maxMana > 0 and c.mana >= c.maxMana then
+			CombatEffects.Cast(c, combatants, podium)
+			-- Item: ability fires twice. Slight delay so beams/aoe don't stack
+			-- on the same frame; safe-guards against dying mid-window.
+			if c.doubleCast and not c.dead then
+				task.delay(0.35, function()
+					if not c.dead then CombatEffects.Cast(c, combatants, podium) end
+				end)
+			end
+			-- Item: cast ramp (permanent AD bump) + cast shield (refresh).
+			if c.castGainAD and c.castGainAD > 0 then
+				c.ad = c.ad + c.castGainAD
+			end
+			if c.castShield and c.castShield > 0 then
+				c.shield = (c.shield or 0) + c.castShield
+				c.shieldExpiresAt = math.huge
+			end
+			-- Item: temporary AS buff after cast.
+			if c.postCastAS and c.postCastAS > 0 and c.postCastASDur and c.postCastASDur > 0 then
+				c.buffs = c.buffs or {}
+				table.insert(c.buffs, {
+					stat = "as",
+					multiplier = 1 + c.postCastAS,
+					expiresAt = t + c.postCastASDur,
+				})
+			end
+			-- Item: heal lowest-HP ally on cast.
+			if c.healOnCast and c.healOnCast > 0 then
+				local ally = CombatTargeting.Extreme(combatants, c, true, true, true)
+				if ally then
+					ally.hp = math.min(ally.maxHp, ally.hp + c.healOnCast)
+					CombatBars.UpdateHp(ally)
+				end
+			end
+			-- Item: share mana with allies on cast.
+			if c.manaOnCastAlly and c.manaOnCastAlly > 0 then
+				for _, ally in ipairs(combatants) do
+					if not ally.dead and ally ~= c and ally.side == c.side and ally.maxMana > 0 then
+						ally.mana = math.min(ally.maxMana, (ally.mana or 0) + c.manaOnCastAlly)
+						CombatBars.UpdateMana(ally)
+					end
+				end
+			end
+			c.mana = 0
+			CombatBars.UpdateMana(c)
+			c.cooldown = math.max(c.cooldown, 0.5)
+		end
+
+		-- 5) Target refresh.
+		if not c.target or c.target.dead then
+			c.target = CombatTargeting.ClosestEnemy(combatants, c)
+			if c.target then CombatVfx.FaceTarget(c, c.target, podium) end
+		end
+		if not c.target then continue end
+
+		local dist = CombatHex.Distance(c, c.target)
+		local range = c.range
+		if dist <= range then
+			CombatVfx.FaceTarget(c, c.target, podium)
+			if c.cooldown <= 0 then
+				local as = CombatStats.GetStat(c, "as")
+				c.cooldown = 1 / math.max(0.2, as)
+
+				-- Dodge: target avoids the auto-attack entirely.
+				if c.target.dodgeChance and c.target.dodgeChance > 0
+					and math.random() < c.target.dodgeChance then
+					if range > 1 then CombatVfx.Beam(c, c.target, "attack") else CombatVfx.FlashAttack(c) end
+				else
+					-- Roll crit.
+					local isCrit = c.critChance > 0 and math.random() < c.critChance
+					local critMul = isCrit and (1.5 + (c.critDmg or 0)) or 1.0
+
+					local baseDmg = CombatStats.GetStat(c, "ad") * critMul
+
+					-- Executioner: bonus damage to low-HP targets.
+					if c.execThresh > 0 and c.target.maxHp > 0
+						and (c.target.hp / c.target.maxHp) <= c.execThresh then
+						baseDmg = baseDmg * (1 + c.execBonus)
+					end
+
+					-- Split into true / physical portions.
+					local truePart = baseDmg * (c.trueDmgPct or 0)
+					local physPart = baseDmg - truePart
+					if physPart > 0 then CombatDamage.Apply(c.target, physPart, c, "physical") end
+					if truePart > 0 then CombatDamage.Apply(c.target, truePart, c, "true")     end
+
+					-- Whisper/max-HP damage rider (true damage % of target max HP).
+					if c.maxHpDmg and c.maxHpDmg > 0 then
+						CombatDamage.Apply(c.target, c.target.maxHp * c.maxHpDmg, c, "true")
+					end
+
+					-- Apply target armor shred (permanent for this combat).
+					if c.shred and c.shred > 0 and c.target then
+						c.target.armorDebuff = (c.target.armorDebuff or 0) + c.shred
+					end
+
+					-- Mana on hit + on crit.
+					if c.maxMana > 0 then
+						c.mana = math.min(c.maxMana, c.mana + 10 + (c.manaPerHit or 0))
+						if isCrit and c.manaOnCrit > 0 then
+							c.mana = math.min(c.maxMana, c.mana + c.manaOnCrit)
+						end
+						CombatBars.UpdateMana(c)
+					end
+
+					-- Ramp: gain permanent AD for the rest of this combat.
+					if c.rampPerHit and c.rampPerHit > 0 then
+						c.ad = c.ad + c.rampPerHit
+					end
+
+					if range > 1 then CombatVfx.Beam(c, c.target, "attack") else CombatVfx.FlashAttack(c) end
+				end
+			end
+		else
+			if c.moveCooldown <= 0 then
+				if stepTowardTarget(c, c.target, combatants, podium) then
+					c.moveCooldown = 1.0
+				end
+			end
+		end
+	end
+end
+
+local function tally(combatants)
+	local pa, ea, ph, eh = 0, 0, 0, 0
+	for _, c in ipairs(combatants) do
+		if not c.dead then
+			if c.side == "player" then pa, ph = pa + 1, ph + c.hp
+			else ea, eh = ea + 1, eh + c.hp end
+		end
+	end
+	local won
+	if ea == 0 and pa > 0 then won = true
+	elseif pa == 0 then won = false
+	elseif pa > ea then won = true
+	elseif ea > pa then won = false
+	else won = ph > eh end
+	return { won = won, playerAlive = pa, enemyAlive = ea }
+end
+
+-- ─── Public API ────────────────────────────────────────────────────────────
+
+function CombatSim.RunFor(player, state, enemies, duration)
+	local podium = context.podiumForPlayer(player)
+	if not podium then
+		return { won = false, playerAlive = 0, enemyAlive = #(enemies or {}) }
+	end
+	local combatants = buildCombatants(state, enemies)
+	if #combatants == 0 then
+		return { won = false, playerAlive = 0, enemyAlive = 0 }
+	end
+
+	local dt = 0.1
+	local start = Workspace:GetServerTimeNow()
+	local pa, ea = 0, 0
+	while Workspace:GetServerTimeNow() - start < duration do
+		tickCombat(combatants, podium, dt)
+		pa, ea = 0, 0
+		for _, c in ipairs(combatants) do
+			if not c.dead then
+				if c.side == "player" then pa = pa + 1 else ea = ea + 1 end
+			end
+		end
+		if pa == 0 or ea == 0 then break end
+		task.wait(dt)
+	end
+
+	-- Decisive win → celebrate immediately on the battlefield, looping the
+	-- win anim until RoundManager.RestoreVisuals clears each model's
+	-- Celebrating attribute (right before it teleports them back to their
+	-- planning slots). Surviving troops keep cheering for the rest of the
+	-- combat window.
+	if pa > 0 and ea == 0 then
+		for _, c in ipairs(combatants) do
+			if not c.dead and c.side == "player" and c.model then
+				local m = c.model
+				m:SetAttribute("Celebrating", true)
+				task.spawn(function()
+					while m.Parent and m:GetAttribute("Celebrating") do
+						UnitAnim.Run(m, "win")
+						if not m.Parent or not m:GetAttribute("Celebrating") then break end
+						task.wait(0.15)
+					end
+				end)
+			end
+		end
+	end
+
+	return tally(combatants)
+end
+
+function CombatSim.RestoreVisuals(player)
+	local state = PlayerState.Get(player)
+	if not state then return end
+	local podium = context.podiumForPlayer(player)
+	if not podium then return end
+
+	local UnitService = require(ServerScriptService:WaitForChild("Unit"):WaitForChild("UnitService"))
+
+	for hexKey, slot in pairs(state.board) do
+		if slot then
+			local unit = context.unitsByUid[slot.uid]
+			if unit and unit.model then
+				-- Stop any in-flight win celebration so the next PivotTo
+				-- isn't fighting an animation tween on the same frame.
+				unit.model:SetAttribute("Celebrating", nil)
+				for _, part in ipairs(unit.model:GetDescendants()) do
+					if part:IsA("BasePart") then
+						part.Transparency = 0
+					elseif part:IsA("Highlight") then
+						part.Enabled = true
+					end
+				end
+				-- Single call resets HP fill to full, mana to empty, and
+				-- re-enables the overhead billboard for any unit that died
+				-- during the combat we just finished.
+				UnitOverhead.Reset(unit.model)
+				UnitOverhead.SetSide(unit.model, "player")
+				local c, r = Hex.FromKey(hexKey)
+				UnitService.PlaceVisual(podium, unit.model, { kind = "board", col = c, row = r })
+			end
+		end
+	end
+	for i = 1, #state.bench do
+		local slot = state.bench[i]
+		if slot then
+			local unit = context.unitsByUid[slot.uid]
+			if unit and unit.model then
+				for _, part in ipairs(unit.model:GetDescendants()) do
+					if part:IsA("BasePart") then part.Transparency = 0 end
+				end
+				UnitService.PlaceVisual(podium, unit.model, { kind = "bench", index = i })
+			end
+		end
+	end
+end
+
+return CombatSim

@@ -1,3 +1,0 @@
-return {
-	Equipped_Chair = "",
-}

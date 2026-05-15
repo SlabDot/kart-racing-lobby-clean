@@ -5,7 +5,8 @@
     "Workspace": {
       "$path": "src/Workspace",
       "$properties": {
-        "FilteringEnabled": true
+        "FilteringEnabled": true,
+        "StreamingEnabled": false
       }
     },
     "ReplicatedFirst": {

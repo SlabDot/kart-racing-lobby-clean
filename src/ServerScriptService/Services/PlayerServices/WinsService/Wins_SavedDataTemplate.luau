@@ -1,3 +1,0 @@
-return {
-	Wins = 0,
-}

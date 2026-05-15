@@ -1,3 +1,0 @@
-return {
-	Cash = 0,
-}
