@@ -9,8 +9,8 @@
 
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 
-local Champions = require(ReplicatedStorage:WaitForChild("Champions"))
-local ShopConfig = require(ReplicatedStorage:WaitForChild("ShopConfig"))
+local Champions = require(ReplicatedStorage:WaitForChild("Scripts"):WaitForChild("Lists"):WaitForChild("Champions"))
+local ShopConfig = require(ReplicatedStorage:WaitForChild("Scripts"):WaitForChild("Configs"):WaitForChild("ShopConfig"))
 
 local ShopPool = {}
 

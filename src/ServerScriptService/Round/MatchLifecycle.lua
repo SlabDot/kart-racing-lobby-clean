@@ -31,6 +31,7 @@ local Players = game:GetService("Players")
 local MatchLifecycle = {}
 
 local STATE_WAITING   = "WAITING"
+local STATE_LOADING   = "LOADING"
 local STATE_COUNTDOWN = "COUNTDOWN"
 local STATE_RUNNING   = "RUNNING"
 local STATE_ENDED     = "ENDED"
@@ -41,6 +42,7 @@ local opts            = nil
 local expectedSet     = nil     -- { [userId] = true } or nil for solo
 local arrivedSet      = {}      -- { [userId] = true }
 local waitDeadline    = nil     -- os.clock() value
+local loadingDeadline   = nil
 local countdownDeadline = nil
 local stateChangedCb  = nil     -- optional broadcast hook (set later)
 
@@ -74,8 +76,25 @@ local function haveQuorum()
 	return true
 end
 
-local function startCountdown()
+local fillEmptyCb = nil
+
+local function startLoading()
 	if state ~= STATE_WAITING then return end
+	-- Final hook before the countdown begins: give the bootstrap a chance
+	-- to fill any empty slots with bots so a match never goes to combat
+	-- with empty podiums. Called from EVERY WAITING→LOADING transition:
+	-- quorum reached (incl. solo dev mode), wait timeout, and the
+	-- explicit "Simulate" button.
+	if fillEmptyCb then
+		local ok, err = pcall(fillEmptyCb)
+		if not ok then warn("[MatchLifecycle] fillEmptyCb error:", err) end
+	end
+	setState(STATE_LOADING)
+	loadingDeadline = os.clock() + (opts.loadingSeconds or 2.5)
+end
+
+local function startCountdown()
+	if state == STATE_RUNNING or state == STATE_ENDED then return end
 	setState(STATE_COUNTDOWN)
 	countdownDeadline = os.clock() + (opts.countdownSeconds or 5)
 end
@@ -88,14 +107,14 @@ local function startRunning()
 	end
 end
 
--- Tick: a single coroutine that walks the WAITING → COUNTDOWN → RUNNING
--- transition. Started once from Init.
+-- Tick: a single coroutine that walks the WAITING → LOADING → COUNTDOWN →
+-- RUNNING transition. Started once from Init.
 local function runStateMachine()
 	-- WAITING phase: bail out early on quorum, otherwise wait for the
 	-- timeout to fire.
 	while state == STATE_WAITING do
 		if haveQuorum() then
-			startCountdown()
+			startLoading()
 			break
 		end
 		-- Empty server (every expected player disconnected, or solo who
@@ -106,10 +125,21 @@ local function runStateMachine()
 			return
 		end
 		if waitDeadline and os.clock() >= waitDeadline then
-			startCountdown()
+			startLoading()
 			break
 		end
 		task.wait(0.25)
+	end
+
+	-- LOADING: bots are filled, profile data is fetching, the lobby is
+	-- populated. Hold long enough for players to actually see the matchup
+	-- before the countdown begins.
+	while state == STATE_LOADING do
+		if os.clock() >= loadingDeadline then
+			startCountdown()
+			break
+		end
+		task.wait(0.1)
 	end
 
 	-- COUNTDOWN: just wait for the deadline.
@@ -180,6 +210,25 @@ function MatchLifecycle.MarkEnded()
 	setState(STATE_ENDED)
 end
 
+-- The bootstrap (which owns BotManager + SlotManager) registers a callback
+-- that fills empty slots with bots. Used by:
+--   • Solo / dev mode (quorum hits with 1 real player, 7 empty)
+--   • Wait-timeout (humans never showed)
+--   • Explicit "Simulate" button
+-- All three converge on startCountdown() which invokes the callback once.
+function MatchLifecycle.SetFillEmptyCallback(fn)
+	fillEmptyCb = fn
+end
+
+-- Pre-match "Simulate" button entry point. Skips the wait timer so the
+-- countdown can begin immediately. The actual bot fill is done by
+-- startCountdown() via fillEmptyCb, so this is just "skip the wait".
+function MatchLifecycle.RequestSimulate()
+	if state ~= STATE_WAITING then return false end
+	waitDeadline = os.clock()
+	return true
+end
+
 -- Optional: a broadcaster (later) can register here to push state
 -- transitions over a remote so the client can render an overlay.
 function MatchLifecycle.SetStateChangedCallback(fn)
@@ -194,6 +243,9 @@ end
 function MatchLifecycle.GetWaitSecondsLeft()
 	if state == STATE_WAITING and waitDeadline then
 		return math.max(0, math.ceil(waitDeadline - os.clock()))
+	end
+	if state == STATE_LOADING and loadingDeadline then
+		return math.max(0, math.ceil(loadingDeadline - os.clock()))
 	end
 	if state == STATE_COUNTDOWN and countdownDeadline then
 		return math.max(0, math.ceil(countdownDeadline - os.clock()))

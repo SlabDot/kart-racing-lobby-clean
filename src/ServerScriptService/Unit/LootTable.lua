@@ -20,8 +20,8 @@
 
 local ReplicatedStorage   = game:GetService("ReplicatedStorage")
 
-local Items    = require(ReplicatedStorage:WaitForChild("Items"))
-local LootData = require(ReplicatedStorage:WaitForChild("LootData"))
+local Items    = require(ReplicatedStorage:WaitForChild("Scripts"):WaitForChild("Lists"):WaitForChild("Items"))
+local LootData = require(ReplicatedStorage:WaitForChild("Scripts"):WaitForChild("Lists"):WaitForChild("LootData"))
 
 local LootTable = {}
 

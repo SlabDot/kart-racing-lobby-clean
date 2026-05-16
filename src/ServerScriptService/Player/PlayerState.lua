@@ -12,9 +12,9 @@
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 
-local Config = require(ReplicatedStorage:WaitForChild("Config"))
-local Remotes = require(ReplicatedStorage:WaitForChild("Remotes"))
-local Schema = require(ReplicatedStorage:WaitForChild("Schema"))
+local Config = require(ReplicatedStorage:WaitForChild("Scripts"):WaitForChild("Configs"):WaitForChild("Config"))
+local Remotes = require(ReplicatedStorage:WaitForChild("Scripts"):WaitForChild("Remotes"))
+local Schema = require(ReplicatedStorage:WaitForChild("Scripts"):WaitForChild("Schemas"):WaitForChild("Schema"))
 
 local PlayerState = {}
 
@@ -34,6 +34,25 @@ function PlayerState.Create(player, slotIndex)
 		bench    = {},       -- [1..BenchSize] = { uid, championId, star, items } | nil
 		board    = {},       -- [hexKey "c,r"] = { uid, championId, star, items } | nil
 		itemBench = {},      -- [1..Items.BenchSize] = itemId | nil  (unequipped items)
+		patron   = nil,      -- godId chosen at the start-of-match patron ceremony
+		godAffinity = {},    -- [godId] = number of offers picked from that god
+		activeBoon  = nil,   -- godId of the awakened boon (set at stage 5 if any god was picked >=2)
+		interestCapPerm = 0, -- permanent interest cap bonus (Ekko's boon)
+		matchDamageDealt = 0, -- running total of damage dealt by this player's units this match (fed by CombatStats)
+		-- Trait-effect bookkeeping (server-side only; not replicated).
+		lossStreak       = 0,   -- consecutive PvP losses; resets on win. Anima/Timebreaker read this.
+		freeRerolls      = 0,   -- bank of free shop refreshes. Spent before gold.
+		factoryNewStacks = 0,   -- Graves's accumulated armory upgrades. Per round, +1 if Factory New active.
+		oracleNextRound  = 0,   -- round number at which Oracle's next gift will fire.
+		-- One-shot trait pickers (Gun Goddess / Arbiter / N.O.V.A. Striker).
+		-- Offered flags guard against re-firing once the picker has popped;
+		-- the chosen-value field carries the player's pick into combat-start.
+		gunGoddessOffered   = false,
+		gunGoddessMode      = nil,   -- "conduit" | "challenger" | "replicator"
+		arbiterOffered      = false,
+		arbiterLaw          = nil,   -- "crit_mana" | "kill_as" | "low_hp_immune"
+		novaStrikerOffered  = false,
+		novaStriker         = nil,   -- championId string
 	}
 	states[player] = state
 	return state
@@ -58,6 +77,7 @@ local CLIENT_FIELDS = {
 	"slot", "gold", "level", "xp", "health",
 	"shop", "shopLocked",
 	"bench", "board", "itemBench",
+	"patron", "godAffinity", "activeBoon",
 	"phase", "stage", "round", "phaseEndsAt", "roundLabel", "roundKind", "stageName",
 }
 
@@ -104,6 +124,7 @@ end
 function PlayerState.PushSnapshot(player)
 	local state = states[player]
 	if not state then return end
+	if type(player) == "table" and player.IsBot then return end
 	StateChanged:FireClient(player, sanitize(state))
 end
 

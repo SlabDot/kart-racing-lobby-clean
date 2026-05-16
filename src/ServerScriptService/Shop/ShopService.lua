@@ -9,10 +9,10 @@ local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local ServerScriptService = game:GetService("ServerScriptService")
 
-local Config = require(ReplicatedStorage:WaitForChild("Config"))
-local Champions = require(ReplicatedStorage:WaitForChild("Champions"))
-local ShopConfig = require(ReplicatedStorage:WaitForChild("ShopConfig"))
-local Remotes = require(ReplicatedStorage:WaitForChild("Remotes"))
+local Config = require(ReplicatedStorage:WaitForChild("Scripts"):WaitForChild("Configs"):WaitForChild("Config"))
+local Champions = require(ReplicatedStorage:WaitForChild("Scripts"):WaitForChild("Lists"):WaitForChild("Champions"))
+local ShopConfig = require(ReplicatedStorage:WaitForChild("Scripts"):WaitForChild("Configs"):WaitForChild("ShopConfig"))
+local Remotes = require(ReplicatedStorage:WaitForChild("Scripts"):WaitForChild("Remotes"))
 
 local PlayerState  = require(ServerScriptService:WaitForChild("Player"):WaitForChild("PlayerState"))
 local ShopPool     = require(ServerScriptService:WaitForChild("Shop"):WaitForChild("ShopPool"))
@@ -123,7 +123,6 @@ end
 function ShopService.Refresh(player)
 	local state = PlayerState.Get(player)
 	if not state or isEliminated(state) then return end
-	if not isPlanning() then return end
 	-- Augment: free rerolls are consumed first before charging gold.
 	if state.freeRerolls and state.freeRerolls > 0 then
 		state.freeRerolls = state.freeRerolls - 1
@@ -148,7 +147,6 @@ end
 function ShopService.BuyXP(player)
 	local state = PlayerState.Get(player)
 	if not state or isEliminated(state) then return end
-	if not isPlanning() then return end
 	if state.level >= ShopConfig.MaxLevel then return end
 	if state.gold < Config.Economy.BuyXPCost then return end
 	state.gold = state.gold - Config.Economy.BuyXPCost

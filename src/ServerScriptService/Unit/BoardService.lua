@@ -6,10 +6,10 @@
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local ServerScriptService = game:GetService("ServerScriptService")
 
-local Config    = require(ReplicatedStorage:WaitForChild("Config"))
-local Hex       = require(ReplicatedStorage:WaitForChild("Hex"))
-local Champions = require(ReplicatedStorage:WaitForChild("Champions"))
-local Remotes   = require(ReplicatedStorage:WaitForChild("Remotes"))
+local Config    = require(ReplicatedStorage:WaitForChild("Scripts"):WaitForChild("Configs"):WaitForChild("Config"))
+local Hex       = require(ReplicatedStorage:WaitForChild("Scripts"):WaitForChild("Hex"))
+local Champions = require(ReplicatedStorage:WaitForChild("Scripts"):WaitForChild("Lists"):WaitForChild("Champions"))
+local Remotes   = require(ReplicatedStorage:WaitForChild("Scripts"):WaitForChild("Remotes"))
 
 local PlayerState = require(ServerScriptService:WaitForChild("Player"):WaitForChild("PlayerState"))
 local UnitService = require(ServerScriptService:WaitForChild("Unit"):WaitForChild("UnitService"))
@@ -98,9 +98,10 @@ local function validateMove(state, unit, from, target, destSlot)
 	if not validateLocation(target) then return false, "bad_target" end
 	if target.kind == "sell" then return true end   -- sell is its own path
 
-	-- Phase lock: outside planning, only board↔board swaps are legal.
+	-- Phase lock: outside planning, only bench-to-bench moves are legal.
+	-- Board units are actively fighting and cannot be repositioned mid-combat.
 	if not getRoundManager().IsPlanning() then
-		if target.kind ~= "board" or from.kind ~= "board" or not destSlot then
+		if from.kind ~= "bench" or target.kind ~= "bench" then
 			return false, "phase_locked"
 		end
 	end
@@ -211,6 +212,12 @@ function BoardService.MoveUnit(player, from, target, expectedUid)
 
 	-- Sell path: leave the canonical accept-log, then delegate.
 	if target and type(target) == "table" and target.kind == "sell" then
+		-- Board units cannot be sold mid-combat; only bench units can.
+		if not getRoundManager().IsPlanning() and unit.location.kind == "board" then
+			fail("phase_locked")
+			restoreVisual()
+			return
+		end
 		print(("[BOARD] MoveUnit %s uid=%d %s -> sell (champ=%s ★%d)"):format(
 			player.Name, uid, fmtLoc(unit.location), tostring(unit.championId), unit.star or 1))
 		require(ServerScriptService:WaitForChild("Shop"):WaitForChild("ShopService")).SellUnit(player, uid)
@@ -251,8 +258,11 @@ end
 
 -- Aggregate all of a player's units by (championId, star). Returns first
 -- group with 3+ matches, or nil.
+-- During combat, board units are actively fighting and are excluded — combines
+-- that involve them are deferred until planning starts.
 local function findCombineGroup(state)
 	local groups = {}
+	local planning = getRoundManager().IsPlanning()
 	local function addLoc(slot, location)
 		if not slot then return end
 		local key = slot.championId .. ":" .. slot.star
@@ -262,9 +272,11 @@ local function findCombineGroup(state)
 	for i = 1, Config.Economy.BenchSize do
 		addLoc(state.bench[i], { kind = "bench", index = i })
 	end
-	for hexKey, slot in pairs(state.board) do
-		local c, r = Hex.FromKey(hexKey)
-		addLoc(slot, { kind = "board", col = c, row = r })
+	if planning then
+		for hexKey, slot in pairs(state.board) do
+			local c, r = Hex.FromKey(hexKey)
+			addLoc(slot, { kind = "board", col = c, row = r })
+		end
 	end
 	for _, g in pairs(groups) do
 		if #g.locs >= 3 and g.star < 3 then

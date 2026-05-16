@@ -20,13 +20,19 @@ local Component  = require(Framework:WaitForChild("Component"))
 local Primitives = require(Framework:WaitForChild("Primitives"))
 local Theme      = require(Framework:WaitForChild("Theme"))
 
-local Champions = require(ReplicatedStorage:WaitForChild("Champions"))
-local Traits    = require(ReplicatedStorage:WaitForChild("Traits"))
+local Champions = require(ReplicatedStorage:WaitForChild("Scripts"):WaitForChild("Lists"):WaitForChild("Champions"))
+local Traits    = require(ReplicatedStorage:WaitForChild("Scripts"):WaitForChild("Lists"):WaitForChild("Traits"))
 
 local MAX_ROWS = 10
 
 local TraitsScreen = Component.extend("Traits")
 Component.bindNew(TraitsScreen)
+
+-- Hover handler set by the client. Called as fn(traitName, count, anchorY) on
+-- enter, fn(nil) on leave. Kept optional so the screen still works if unwired.
+function TraitsScreen:SetHoverHandler(fn)
+	self._onHover = fn
+end
 
 local function buildRow(self, index)
 	local rowRefs = {}
@@ -53,7 +59,19 @@ local function buildRow(self, index)
 			VerticalAlignment = Enum.VerticalAlignment.Center,
 			Padding = UDim.new(0, 6),
 		},
-		Ref = function(i) rowRefs.frame = i end,
+		Ref = function(i)
+			rowRefs.frame = i
+			i.MouseEnter:Connect(function()
+				if self._onHover and rowRefs.traitName then
+					local absPos = i.AbsolutePosition
+					local absSize = i.AbsoluteSize
+					self._onHover(rowRefs.traitName, rowRefs.traitCount, absPos.Y + absSize.Y / 2)
+				end
+			end)
+			i.MouseLeave:Connect(function()
+				if self._onHover then self._onHover(nil) end
+			end)
+		end,
 		Children = {
 			-- Tier badge: a small chip whose fill = tier color (silver/gold etc.)
 			e("Frame", {
@@ -186,6 +204,8 @@ function TraitsScreen:OnUpdate(state)
 			local nameColor = (entry.tier > 0 and def) and def.color or Theme.Colors.TextMuted
 
 			row.frame.Visible = true
+			row.traitName = entry.name
+			row.traitCount = entry.count
 			row.tierBadge.BackgroundColor3 = tierColor
 			row.name.Text = entry.name
 			row.name.TextColor3 = nameColor

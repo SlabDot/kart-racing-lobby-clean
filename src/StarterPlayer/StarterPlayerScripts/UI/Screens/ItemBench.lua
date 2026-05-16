@@ -24,8 +24,8 @@ local Component  = require(Framework:WaitForChild("Component"))
 local Primitives = require(Framework:WaitForChild("Primitives"))
 local Theme      = require(Framework:WaitForChild("Theme"))
 
-local Items = require(ReplicatedStorage:WaitForChild("Items"))
-local ItemDragController = require(script.Parent.Parent.Parent:WaitForChild("ItemDragController"))
+local Items = require(ReplicatedStorage:WaitForChild("Scripts"):WaitForChild("Lists"):WaitForChild("Items"))
+local ItemDragController = require(script.Parent.Parent.Parent:WaitForChild("Input"):WaitForChild("ItemDragController"))
 
 local ItemBench = Component.extend("ItemBench")
 Component.bindNew(ItemBench)

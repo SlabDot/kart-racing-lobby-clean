@@ -89,6 +89,7 @@ function MoveToast:Render()
 		ResetOnSpawn = false,
 		IgnoreGuiInset = true,
 		DisplayOrder = 80,
+		Enabled = false,
 		Ref = function(i) refs.root = i end,
 		Children = { panel },
 	})
@@ -103,7 +104,7 @@ function MoveToast:Show(payload)
 	local token = {}
 	self._token = token
 
-	refs.panel.Visible = true
+	refs.root.Enabled = true
 	refs.panel.BackgroundTransparency = 1
 	refs.label.TextTransparency = 1
 	local tweenIn = TweenInfo.new(0.18, Enum.EasingStyle.Quad, Enum.EasingDirection.Out)
@@ -116,7 +117,7 @@ function MoveToast:Show(payload)
 		TweenService:Create(refs.panel, tweenOut, { BackgroundTransparency = 1 }):Play()
 		TweenService:Create(refs.label, tweenOut, { TextTransparency = 1 }):Play()
 		task.wait(0.27)
-		if self._token == token then refs.panel.Visible = false end
+		if self._token == token then refs.root.Enabled = false end
 	end)
 end
 

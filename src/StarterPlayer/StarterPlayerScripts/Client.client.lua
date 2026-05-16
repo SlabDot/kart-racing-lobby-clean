@@ -1,16 +1,29 @@
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
-local Players = game:GetService("Players")
-local RunService = game:GetService("RunService")
+local Players           = game:GetService("Players")
+local RunService        = game:GetService("RunService")
 
-local Remotes  = require(ReplicatedStorage:WaitForChild("Remotes"))
-local ShopConfig = require(ReplicatedStorage:WaitForChild("ShopConfig"))
+local Remotes    = require(ReplicatedStorage:WaitForChild("Scripts"):WaitForChild("Remotes"))
+local ShopConfig = require(ReplicatedStorage:WaitForChild("Scripts"):WaitForChild("Configs"):WaitForChild("ShopConfig"))
 
-local CameraController = require(script.Parent:WaitForChild("CameraController"))
-local DebugCamera      = require(script.Parent:WaitForChild("DebugCamera"))
-local DragController   = require(script.Parent:WaitForChild("DragController"))
-local PlayerWalk       = require(script.Parent:WaitForChild("PlayerWalk"))
-local UI = require(script.Parent:WaitForChild("UI"))
+local Boot   = script.Parent:WaitForChild("Boot")
+local Camera = script.Parent:WaitForChild("Camera")
+local Input  = script.Parent:WaitForChild("Input")
+local World  = script.Parent:WaitForChild("World")
 
+local LoadingScreen    = require(Boot:WaitForChild("LoadingScreen"))
+LoadingScreen.Mount()  -- hide world before replication
+
+local CameraController = require(Camera:WaitForChild("CameraController"))
+local DebugCamera      = require(Camera:WaitForChild("DebugCamera"))
+local DragController     = require(Input:WaitForChild("DragController"))
+local ItemDragController = require(Input:WaitForChild("ItemDragController"))
+local PlayerWalk         = require(Input:WaitForChild("PlayerWalk"))
+local OrbPickup        = require(World:WaitForChild("OrbPickup"))
+local AltarVote        = require(World:WaitForChild("AltarVote"))
+local UI               = require(script.Parent:WaitForChild("UI"))
+local ClientEffects    = require(World:WaitForChild("ClientEffects"))
+
+-- ─── Remotes ─────────────────────────────────────────────────────────────────
 local SlotAssigned        = Remotes.Get("SlotAssigned")
 local StateChanged        = Remotes.Get("StateChanged")
 local LeaderboardChanged  = Remotes.Get("LeaderboardChanged")
@@ -23,108 +36,316 @@ local RoundIntroRemote    = Remotes.Get("RoundIntro")
 local MoveRejected        = Remotes.Get("MoveRejected")
 local SpaceGodOffer       = Remotes.Get("SpaceGodOffer")
 local SpaceGodPick        = Remotes.Get("SpaceGodPick")
+local SpaceGodTeleportIn  = Remotes.Get("SpaceGodTeleportIn")
+local SpaceGodTeleportOut = Remotes.Get("SpaceGodTeleportOut")
+local PatronOffer         = Remotes.Get("PatronOffer")
+local PatronPick          = Remotes.Get("PatronPick")
 local BuyShop             = Remotes.Get("BuyShop")
 local Refresh             = Remotes.Get("Refresh")
 local BuyXP               = Remotes.Get("BuyXP")
 local ToggleShopLock      = Remotes.Get("ToggleShopLock")
+local CombatOpponentSet   = Remotes.Get("CombatOpponentSet")
+local CombatResultFX      = Remotes.Get("CombatResultFX")
 
-local hud         = UI.MountHUD()
-local traits      = UI.MountTraits()
-local leaderboard = UI.MountLeaderboard()
-local itemBench   = UI.MountItemBench()
-local statsPanel  = UI.MountStatsPanel()
-local carousel    = UI.MountCarousel({
-	onPick = function(pedestalIndex) CarouselPick:FireServer(pedestalIndex) end,
+-- ─── Early UI mounts (no shop/planning deps) ─────────────────────────────────
+local hud          = UI.MountHUD()
+local traits       = UI.MountTraits()
+local traitTooltip = UI.MountTraitTooltip()
+local rightPanel   = UI.MountRightPanel()    -- merged leaderboard + combat stats
+local minimap      = UI.MountMinimap()
+local itemBench    = UI.MountItemBench()
+local settingsBtn     = UI.MountSettingsButton()
+local spectateOverlay = UI.MountSpectateOverlay()
+
+traits:SetHoverHandler(function(traitName, count, anchorY)
+	if traitName then traitTooltip:Show(traitName, count, anchorY)
+	else traitTooltip:Hide() end
+end)
+
+-- ─── Shared client state ──────────────────────────────────────────────────────
+local selfSlot      = nil
+local boardCFrames  = {}     -- [slot] = CFrame, populated by LeaderboardChanged
+local currentAugmentIds = {}
+local lastSelfState = {}
+local phaseEndsAt   = 0
+local currentPhase  = "planning"
+local lastSeenStage = nil       -- bumped on every stage rollover for the splash
+
+-- ─── Remaining UI mounts ──────────────────────────────────────────────────────
+local statsPanel    = UI.MountStatsPanel()
+local favoredGods   = UI.MountFavoredGods()
+local boonAwakening = UI.MountBoonAwakening()
+local combatResult  = UI.MountCombatResult()
+local phaseFlash    = UI.MountPhaseFlash()
+local currencyHUD   = UI.MountCurrencyHUD()
+
+local ProfileStore = require(Boot:WaitForChild("ProfileStore"))
+ProfileStore.Changed:Connect(function(snap) currencyHUD:Update(snap) end)
+do
+	local existing = ProfileStore.Get()
+	if existing then currencyHUD:Update(existing) end
+end
+
+local carousel = UI.MountCarousel({
+	onPick = function(i) CarouselPick:FireServer(i) end,
 })
 local augmentPicker = UI.MountAugmentPicker({
-	onPick = function(augmentId) AugmentPick:FireServer(augmentId) end,
+	onPick = function(id) AugmentPick:FireServer(id) end,
 })
-local matchEnd    = UI.MountMatchEnd()
-local roundIntro  = UI.MountRoundIntro()
-local moveToast   = UI.MountMoveToast()
-local spaceGodPicker = UI.MountSpaceGodPicker({
-	onPick = function(index) SpaceGodPick:FireServer(index) end,
+local matchEnd   = UI.MountMatchEnd()
+local roundIntro = UI.MountRoundIntro()
+local moveToast  = UI.MountMoveToast()
+local matchLobby = UI.MountMatchLobby()
+matchLobby:SetSimulateHandler(function()
+	Remotes.Get("RequestSimulate"):FireServer()
+end)
+-- Snapshot subscription + lobby ↔ mode hand-off are wired below, after the
+-- PLANNING_PANELS / PERSISTENT_PANELS locals are declared.
+
+local spaceGodPicker
+spaceGodPicker = UI.MountSpaceGodPicker({
+	onPick = function(index)
+		local mode = spaceGodPicker._currentMode
+		if mode == "patron"      then PatronPick:FireServer(index)
+		elseif mode == "gunGoddess"  then Remotes.Get("GunGoddessPick"):FireServer(index)
+		elseif mode == "arbiter"     then Remotes.Get("ArbiterPick"):FireServer(index)
+		elseif mode == "novaStriker" then Remotes.Get("NovaStrikerPick"):FireServer(index)
+		else SpaceGodPick:FireServer(index) end
+	end,
 })
-local shop        = UI.MountShop({
-	onBuy         = function(index) BuyShop:FireServer(index) end,
+
+local shopTooltip    = UI.MountShopTooltip()
+DragController.SetUnitHoverCallback(function(championId)
+	if championId then shopTooltip:Show(championId) else shopTooltip:Hide() end
+end)
+local augmentDisplay = UI.MountAugmentDisplay()
+local statueTooltip  = UI.MountStatueTooltip()
+local shop = UI.MountShop({
+	onBuy         = function(i) BuyShop:FireServer(i) end,
 	onRefresh     = function() Refresh:FireServer() end,
 	onBuyXP       = function() BuyXP:FireServer() end,
 	onToggleLock  = function() ToggleShopLock:FireServer() end,
 	onSellCarried = function() DragController.SellCarried() end,
+	onHoverCard   = function(id)
+		if id then shopTooltip:Show(id) else shopTooltip:Hide() end
+	end,
 })
 
--- Surface drag state into the shop UI so the bar turns into a SELL drop
--- target whenever a unit is in hand (planning or combat). Note: picking
--- up a unit no longer triggers the stats panel — the stats panel is now
--- driven exclusively by RIGHT-CLICK on a troop (TFT-style: LMB = drag,
--- RMB = inspect / walk).
+-- ─── MODE SYSTEM ─────────────────────────────────────────────────────────────
+--
+-- The client is always in exactly one of three modes:
+--
+--   "normal"     — on the home board. Full planning UI visible. Drag enabled.
+--   "spectating" — camera on another player's board. UI hidden. Overlay shown.
+--   "altar"      — teleported to the God Altar. UI hidden. Overlay shown.
+--
+-- ALL mode changes go through setMode(). No scattered flags, no forward refs.
+-- Defined here so every UI panel variable above is guaranteed in scope.
+
+local clientMode = "normal"
+
+-- Panels hidden when spectating AND at the altar.
+local PLANNING_PANELS = { shop, traits, shopTooltip, settingsBtn }
+
+-- Panels that stay visible while spectating but are hidden at the altar.
+local PERSISTENT_PANELS = { hud, itemBench }
+
+-- Transient floating overlays (tooltips + info popups) that the player may
+-- have opened mid-planning. They aren't part of the planning chrome but they
+-- linger on-screen until explicitly dismissed — so any mode transition needs
+-- to close them or they'd hover over the altar / spectate overlay.
+local TRANSIENT_OVERLAYS = { statsPanel, traitTooltip, augmentDisplay, shopTooltip, statueTooltip, favoredGods }
+
+local function dismissTransientOverlays()
+	for _, panel in ipairs(TRANSIENT_OVERLAYS) do
+		if panel and panel.Hide then panel:Hide() end
+	end
+end
+
+-- One-stop cleanup the client runs on EVERY mode / phase transition so
+-- carried units, in-flight item drags, and lingering tooltips don't leak
+-- across the seam. Fixes "I had a troop in hand and got teleported to the
+-- altar — the unit ghosted forever" class of bugs.
+local function cleanupTransients()
+	if DragController.CancelDrag then DragController.CancelDrag() end
+	if ItemDragController.CancelDrag then ItemDragController.CancelDrag() end
+	dismissTransientOverlays()
+end
+
+local function hidePlanningUI()
+	for _, panel in ipairs(PLANNING_PANELS) do panel:SetEnabled(false) end
+	cleanupTransients()
+	DragController.SetSpectating(true)
+end
+
+local function showPlanningUI()
+	for _, panel in ipairs(PLANNING_PANELS) do panel:SetEnabled(true) end
+	for _, panel in ipairs(PERSISTENT_PANELS) do panel:SetEnabled(true) end
+	DragController.SetSpectating(false)
+end
+
+local function setMode(mode, opts)
+	-- ── Exit current mode ──────────────────────────────────────────────────
+	if clientMode == "spectating" or clientMode == "altar" then
+		spectateOverlay:Hide()
+		showPlanningUI()
+	end
+
+	clientMode = mode
+
+	-- ── Enter new mode ─────────────────────────────────────────────────────
+	if mode == "normal" then
+		CameraController.ReturnHome()
+
+	elseif mode == "spectating" then
+		local cf   = opts and opts.boardCFrame
+		local name = (opts and opts.name) or "Player"
+		spectateOverlay:Show("spectating", name)
+		hidePlanningUI()
+		-- hud and itemBench stay visible so the player keeps their context
+		if cf then CameraController.SpectateBoard(cf) end
+
+	elseif mode == "altar" then
+		spectateOverlay:Show("altar")
+		hidePlanningUI()
+		for _, panel in ipairs(PERSISTENT_PANELS) do panel:SetEnabled(false) end
+	end
+end
+
+-- ─── Lobby snapshot subscription + hand-off ─────────────────────────────────
+-- While the pre-match lobby modal is up, suppress the spectate overlay (the
+-- altar "Return to your board" prompt) and any planning chrome that might
+-- have flashed in before the snapshot arrived. On hide we deliberately do
+-- nothing — the lifecycle's transition to RUNNING fires the patron ceremony
+-- / round intro which drive their own UI states.
+matchLobby:SetShownChangedHandler(function(shown)
+	if not shown then return end
+	spectateOverlay:Hide()
+	for _, panel in ipairs(PLANNING_PANELS) do panel:SetEnabled(false) end
+	for _, panel in ipairs(PERSISTENT_PANELS) do panel:SetEnabled(false) end
+	cleanupTransients()
+end)
+Remotes.Get("MatchLobbyState").OnClientEvent:Connect(function(snapshot)
+	matchLobby:Update(snapshot)
+end)
+
+-- Click a leaderboard/minimap row: fly to that player or return home.
+local function scoutSlot(slot)
+	if slot == selfSlot then
+		setMode("normal")
+		return
+	end
+	local cf = boardCFrames[slot]
+	if not cf then return end
+	local name = "Player"
+	local snap = rightPanel.state and rightPanel.state.snapshot
+	if snap and snap[slot] then name = snap[slot].name or name end
+	setMode("spectating", { slot = slot, boardCFrame = cf, name = name })
+end
+
+-- Wire the return button and settings button to the mode system.
+spectateOverlay:SetReturnCallback(function() setMode("normal") end)
+settingsBtn:SetReturnCallback(function() setMode("normal") end)
+
+-- Wire leaderboard + minimap click handlers.
+rightPanel:SetRowClickHandler(scoutSlot)
+minimap:SetPortraitClickHandler(scoutSlot)
+
+-- ─── Drag / click listeners ───────────────────────────────────────────────────
 DragController.SetDragChangedListener(function(info, _model)
 	shop:SetDragState(info)
 end)
 
--- RMB on a troop (own or enemy) → open the stats panel for it. RMB on
--- empty walkable ground → walk. Both flows are owned by PlayerWalk so
--- there's exactly one RMB handler.
 PlayerWalk.SetUnitClickListener(function(model)
 	statsPanel:ShowForModel(model)
 end)
 
--- Click on empty space when nothing is in hand → close the panel.
 DragController.SetEmptyClickListener(function()
 	statsPanel:Hide()
+	augmentDisplay:Hide()
 end)
 
-local selfSlot
+DragController.SetStatueClickListener(function(slotIndex)
+	print(("[Client] augment statue click — slot=%s self=%s active=%d"):format(
+		tostring(slotIndex), tostring(selfSlot), #currentAugmentIds))
+	if slotIndex ~= selfSlot then return end
+	augmentDisplay:Toggle(currentAugmentIds)
+end)
 
--- Track phase end time so the timer can tick locally between snapshots.
-local phaseEndsAt = 0
-local currentPhase = "planning"
+-- Hover affordance — TFT-style: a small panel pops up next to the cursor
+-- summarizing the augment list / patron god. The visual highlight is still
+-- applied in DragController. We gate the augment tooltip to the local
+-- player's own statue so you don't peek opponents' augments by accident.
+DragController.SetStatueHoverCallback(function(info)
+	if not info then
+		statueTooltip:Hide()
+		return
+	end
+	if info.kind == "augment" then
+		if info.slotIndex ~= selfSlot then
+			statueTooltip:Hide()
+			return
+		end
+		print(("[Client] statue hover augment slot=%s active=%d")
+			:format(tostring(info.slotIndex), #currentAugmentIds))
+		statueTooltip:ShowAugments(currentAugmentIds)
+	elseif info.kind == "patron" then
+		print(("[Client] statue hover patron god=%s slot=%s podium=%s")
+			:format(tostring(info.godId), tostring(info.slotName), tostring(info.podiumIndex)))
+		statueTooltip:ShowPatron(info.godId)
+	else
+		statueTooltip:Hide()
+	end
+end)
+
+DragController.SetPatronClickListener(function(godId, slotName, podiumIndex)
+	if slotName == "self" and podiumIndex == selfSlot then
+		favoredGods:Toggle(lastSelfState)
+	elseif godId then
+		favoredGods:ShowPreview(godId)
+	end
+end)
+
+-- ─── Remote event handlers ───────────────────────────────────────────────────
 
 SlotAssigned.OnClientEvent:Connect(function(payload)
+	LoadingScreen.SlotReady()
+	selfSlot = payload.index
 	CameraController.LockToBoard(payload.boardCFrame)
 	DebugCamera.Init(payload.boardCFrame)
 	DragController.Init(payload.boardCFrame)
 	PlayerWalk.Init(payload.index)
-	-- DebugCamera grabs RMB when its free-fly mode is on; PlayerWalk should
-	-- yield to it in that state so RMB still does "look around" for devs.
+	OrbPickup.Init(payload.index)
+	AltarVote.Init(payload.index)
 	if DebugCamera.IsEnabled then
 		PlayerWalk.SetSuppressor(DebugCamera.IsEnabled)
 	end
-
 	local p = payload.boardCFrame.Position
-	print(("[Arena] Assigned slot %d — board origin (%.1f, %.1f, %.1f)"):format(
-		payload.index, p.X, p.Y, p.Z))
-	print("[DebugCam] press F to toggle free-fly · P to print pose")
-	selfSlot = payload.index
-	hud:Update({
-		slot = payload.index,
-		playerName = Players.LocalPlayer.DisplayName,
-	})
-	leaderboard:Update({ selfSlot = payload.index })
+	print(("[Arena] slot %d — (%.0f, %.0f, %.0f)"):format(payload.index, p.X, p.Y, p.Z))
+	hud:Update({ slot = payload.index, playerName = Players.LocalPlayer.DisplayName })
+	rightPanel:Update({ selfSlot = payload.index })
+	minimap:Update({ selfSlot = payload.index })
 end)
 
 LeaderboardChanged.OnClientEvent:Connect(function(snapshot)
-	leaderboard:Update({ snapshot = snapshot, selfSlot = selfSlot })
+	for slot, entry in pairs(snapshot or {}) do
+		if entry.boardCFrame then boardCFrames[slot] = entry.boardCFrame end
+	end
+	rightPanel:Update({ snapshot = snapshot, selfSlot = selfSlot })
+	minimap:Update({ snapshot = snapshot, selfSlot = selfSlot })
 end)
 
 CarouselOffer.OnClientEvent:Connect(function(payload)
 	if not payload then return end
-	if payload.phase == "open" then
-		carousel:Show(payload)
-	elseif payload.phase == "update" then
-		carousel:Update(payload)
-	elseif payload.phase == "close" then
-		carousel:Close()
-	end
+	if payload.phase == "open"   then carousel:Show(payload)
+	elseif payload.phase == "update" then carousel:Update(payload)
+	elseif payload.phase == "close"  then carousel:Close() end
 end)
 
 AugmentOffer.OnClientEvent:Connect(function(payload)
 	if not payload then return end
-	if payload.phase == "open" then
-		augmentPicker:Show(payload)
-	elseif payload.phase == "close" then
-		augmentPicker:MarkPicked(payload.pickedId)
-	end
+	if payload.phase == "open"  then augmentPicker:Show(payload)
+	elseif payload.phase == "close" then augmentPicker:MarkPicked(payload.pickedId) end
 end)
 
 MatchEnded.OnClientEvent:Connect(function(payload)
@@ -137,28 +358,166 @@ end)
 
 MoveRejected.OnClientEvent:Connect(function(payload)
 	moveToast:Show(payload)
-	-- Snap the unit back. Server's PlaceVisual is a no-op when the
-	-- server-side CFrame is unchanged (rejects don't move the unit), so
-	-- the client must undo its own predicted PivotTo.
 	DragController.HandleMoveReject(payload)
 end)
 
 SpaceGodOffer.OnClientEvent:Connect(function(payload)
 	if not payload then return end
 	if payload.phase == "open" then
+		spaceGodPicker._currentMode = "offer"
 		spaceGodPicker:Show(payload)
+		AltarVote.SetActive(true, "offer")
 	elseif payload.phase == "close" then
 		spaceGodPicker:MarkPicked(payload.pickedIndex)
+		AltarVote.SetActive(false)
 	end
 end)
 
-StateChanged.OnClientEvent:Connect(function(state)
-	local xpNeed = ShopConfig.XpToNext[state.level] or 0
-	phaseEndsAt = state.phaseEndsAt or 0
-	currentPhase = state.phase or currentPhase
+PatronOffer.OnClientEvent:Connect(function(payload)
+	if not payload then return end
+	if payload.phase == "open" then
+		spaceGodPicker._currentMode = "patron"
+		spaceGodPicker:Show(payload)
+		AltarVote.SetActive(true, "patron")
+	elseif payload.phase == "close" then
+		spaceGodPicker:MarkPicked(payload.pickedIndex)
+		AltarVote.SetActive(false)
+	end
+end)
 
-	-- Mirror level + board-count to DragController so it can predict the
-	-- server's team_cap check and tint over-cap tiles red mid-drag.
+-- Trait pickers (Gun Goddess / Arbiter / N.O.V.A. Striker) reuse the
+-- SpaceGodPicker UI. The picker only renders two cards and expects the
+-- SpaceGod card shape; we adapt the trait-choice payload accordingly and
+-- truncate to the first 2 choices. A dedicated 3-card TraitPicker is a
+-- follow-up; for now this gets the flows working end-to-end.
+local TRAIT_PICKER_ACCENT = {
+	gunGoddess  = { r = 240, g = 200, b = 80 },
+	arbiter     = { r = 255, g = 200, b = 100 },
+	novaStriker = { r = 90,  g = 220, b = 255 },
+}
+
+local function adaptTraitPayload(payload, mode)
+	local cards = {}
+	local choices = payload.choices or {}
+	local color = TRAIT_PICKER_ACCENT[mode] or { r = 200, g = 200, b = 200 }
+	for i = 1, math.min(2, #choices) do
+		local ch = choices[i]
+		cards[i] = {
+			godId    = ch.id,
+			godName  = ch.name,
+			title    = ch.desc,
+			color    = color,
+			icon     = "",
+			kind     = mode,
+			label    = ch.name,
+		}
+	end
+	return {
+		phase   = payload.phase,
+		mode    = mode,
+		cards   = cards,
+		endsAt  = payload.endsAt,
+	}
+end
+
+local function wireTraitPicker(remoteName, mode)
+	Remotes.Get(remoteName).OnClientEvent:Connect(function(payload)
+		if not payload then return end
+		if payload.phase == "open" then
+			spaceGodPicker._currentMode = mode
+			spaceGodPicker:Show(adaptTraitPayload(payload, mode))
+		elseif payload.phase == "close" then
+			spaceGodPicker:MarkPicked(payload.pickedIndex)
+		end
+	end)
+end
+wireTraitPicker("GunGoddessOffer",  "gunGoddess")
+wireTraitPicker("ArbiterOffer",     "arbiter")
+wireTraitPicker("NovaStrikerOffer", "novaStriker")
+
+SpaceGodTeleportIn.OnClientEvent:Connect(function(payload)
+	if not payload or not payload.position then return end
+	setMode("altar")
+	minimap:Update({ altarActive = true })
+	PlayerWalk.TeleportTo(payload.position)
+	CameraController.LookAtPoint(Vector3.new(0, payload.position.Y, 0), {
+		height = 60, distance = 110, lookY = 8,
+	})
+end)
+
+SpaceGodTeleportOut.OnClientEvent:Connect(function()
+	PlayerWalk.RestoreHome()
+	CameraController.RestoreBoard()
+	setMode("normal")
+	minimap:Update({ altarActive = false })
+end)
+
+Remotes.Get("BoonAwakened").OnClientEvent:Connect(function(payload)
+	if payload then boonAwakening:Show(payload) end
+end)
+
+Remotes.Get("CombatStatsReport").OnClientEvent:Connect(function(payload)
+	if payload then rightPanel:ShowStats(payload) end
+end)
+
+StateChanged.OnClientEvent:Connect(function(state)
+	LoadingScreen.StateReady()
+	lastSelfState = state
+	statsPanel:SetBoard(state.board)
+	local xpNeed = ShopConfig.XpToNext[state.level] or 0
+	phaseEndsAt  = state.phaseEndsAt or 0
+
+	-- ── TFT-style phase flashes ────────────────────────────────────────────
+	-- Triggered on PHASE/STAGE transitions only, before currentPhase /
+	-- lastSeenStage are overwritten below.
+	local prevPhase = currentPhase
+	local prevStage = lastSeenStage
+	local newPhase  = state.phase or currentPhase
+	local newStage  = state.stage
+
+	-- Stage rollover (X-1 with X > 1): big "STAGE N" splash. Fires once per
+	-- stage thanks to the prevStage compare.
+	if newStage and newStage > 1 and newStage ~= prevStage and state.round == 1 then
+		phaseFlash:Show({
+			title = "STAGE " .. tostring(newStage),
+			color = Color3.fromRGB(180, 200, 255),
+			holdSeconds = 1.4,
+		})
+	end
+	-- Match begin: Round 1-1 entering planning for the first time.
+	if newStage == 1 and state.round == 1 and prevPhase ~= "planning" and newPhase == "planning" then
+		phaseFlash:Show({
+			title = "MATCH BEGIN",
+			subtitle = "Stage 1 · Round 1",
+			color = Color3.fromRGB(255, 220, 110),
+			holdSeconds = 1.6,
+		})
+	end
+	-- Combat start flash.
+	if prevPhase ~= "combat" and newPhase == "combat" then
+		phaseFlash:Show({
+			title = "COMBAT",
+			color = Color3.fromRGB(255, 110, 110),
+			holdSeconds = 0.9,
+		})
+	end
+	-- Universal transition cleanup. Runs on any phase change so a dragged
+	-- unit / item / open tooltip doesn't bleed across the seam (e.g. you
+	-- were carrying a unit when combat started, or you got teleported to
+	-- the altar mid-drag for the patron pick).
+	if prevPhase ~= newPhase then
+		cleanupTransients()
+	end
+	currentPhase  = newPhase
+	lastSeenStage = newStage
+
+	if state.phase == "planning" or state.phase == "postcombat" then
+		hud:Update({ opponent = nil })
+	end
+	if state.phase == "planning" then
+		rightPanel:HideStats()
+	end
+
 	local boardCount = 0
 	if state.board then
 		for _, slot in pairs(state.board) do
@@ -168,11 +527,11 @@ StateChanged.OnClientEvent:Connect(function(state)
 	DragController.SetTeamState(state.level or 1, boardCount)
 
 	hud:Update({
-		health  = state.health,
-		stage   = state.stage,
-		round   = state.round,
-		phase   = state.phase,
-		timer   = math.max(0, math.ceil(phaseEndsAt - workspace:GetServerTimeNow())),
+		health     = state.health,
+		stage      = state.stage,
+		round      = state.round,
+		phase      = state.phase,
+		timer      = math.max(0, math.ceil(phaseEndsAt - workspace:GetServerTimeNow())),
 		boardCount = boardCount,
 		level      = state.level,
 	})
@@ -188,11 +547,39 @@ StateChanged.OnClientEvent:Connect(function(state)
 	})
 	traits:Update({ board = state.board })
 	itemBench:Update({ itemBench = state.itemBench, phase = state.phase })
+	if state.augments then
+		currentAugmentIds = state.augments
+		augmentDisplay:UpdateIfVisible(currentAugmentIds)
+	end
 end)
 
--- Local timer tick (UI smoothness): refreshes HUD timer every frame without
--- another server round-trip. Uses GetServerTimeNow so it stays in sync with
--- the server's os.clock reference.
+CombatOpponentSet.OnClientEvent:Connect(function(payload)
+	if not payload then return end
+	hud:Update({ opponent = payload.name, opponentKind = payload.kind })
+end)
+
+CombatResultFX.OnClientEvent:Connect(function(payload)
+	if not payload then return end
+
+	-- HUD-side banner: VICTORY / DEFEAT + HP delta. Always fires, even if
+	-- world positions are missing (e.g. for spectators with no podium).
+	combatResult:Show({ won = payload.won, damage = payload.damage })
+
+	local bannerPos = payload.bannerPos
+	local avatarPos = payload.avatarPos
+	local boardPos  = payload.boardPos
+	if typeof(bannerPos) ~= "Vector3" or typeof(avatarPos) ~= "Vector3" then return end
+
+	if payload.won then
+		local src = typeof(boardPos) == "Vector3" and boardPos or avatarPos
+		ClientEffects.SpawnProjectile(src, bannerPos, Color3.fromRGB(255, 80, 50), 2.5, 0.5)
+		task.delay(0.45, function() ClientEffects.PlayWinBurst(avatarPos) end)
+	else
+		ClientEffects.SpawnProjectile(bannerPos, avatarPos, Color3.fromRGB(255, 60, 60), 2.5, 0.55)
+	end
+end)
+
+-- ─── Local timer tick ─────────────────────────────────────────────────────────
 RunService.RenderStepped:Connect(function()
 	if phaseEndsAt <= 0 then return end
 	hud:Update({

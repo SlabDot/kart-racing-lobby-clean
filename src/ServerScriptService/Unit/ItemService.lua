@@ -18,9 +18,8 @@ local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local ServerScriptService = game:GetService("ServerScriptService")
 
-local Items   = require(ReplicatedStorage:WaitForChild("Items"))
-local Hex     = require(ReplicatedStorage:WaitForChild("Hex"))
-local Remotes = require(ReplicatedStorage:WaitForChild("Remotes"))
+local Items   = require(ReplicatedStorage:WaitForChild("Scripts"):WaitForChild("Lists"):WaitForChild("Items"))
+local Remotes = require(ReplicatedStorage:WaitForChild("Scripts"):WaitForChild("Remotes"))
 
 local PlayerState = require(ServerScriptService:WaitForChild("Player"):WaitForChild("PlayerState"))
 

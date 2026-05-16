@@ -35,16 +35,16 @@ local function getShopService()
 	return require(ServerScriptService:WaitForChild("Shop"):WaitForChild("ShopService"))
 end
 local function getItems()
-	return require(ReplicatedStorage:WaitForChild("Items"))
+	return require(ReplicatedStorage:WaitForChild("Scripts"):WaitForChild("Lists"):WaitForChild("Items"))
 end
 local function getPickupService()
 	return require(ServerScriptService:WaitForChild("Player"):WaitForChild("PickupService"))
 end
 local function getConfig()
-	return require(ReplicatedStorage:WaitForChild("Config"))
+	return require(ReplicatedStorage:WaitForChild("Scripts"):WaitForChild("Configs"):WaitForChild("Config"))
 end
 local function getShopConfig()
-	return require(ReplicatedStorage:WaitForChild("ShopConfig"))
+	return require(ReplicatedStorage:WaitForChild("Scripts"):WaitForChild("Configs"):WaitForChild("ShopConfig"))
 end
 
 -- ─── Auth ─────────────────────────────────────────────────────────────────
@@ -193,7 +193,7 @@ COMMANDS["orb"] = function(player, _args)
 end
 
 COMMANDS["augment"] = function(player, _args)
-	local AugmentService = require(ServerScriptService:WaitForChild("Round"):WaitForChild("AugmentService"))
+	local AugmentService = require(ServerScriptService:WaitForChild("Round"):WaitForChild("Services"):WaitForChild("AugmentService"))
 	task.spawn(function()
 		AugmentService.Run(30)
 	end)

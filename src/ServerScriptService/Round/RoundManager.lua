@@ -25,27 +25,43 @@ local Workspace = game:GetService("Workspace")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local ServerScriptService = game:GetService("ServerScriptService")
 
-local Config = require(ReplicatedStorage:WaitForChild("Config"))
-local ShopConfig = require(ReplicatedStorage:WaitForChild("ShopConfig"))
-local Remotes = require(ReplicatedStorage:WaitForChild("Remotes"))
-local RoundFormat = require(ReplicatedStorage:WaitForChild("RoundFormat"))
+local Config = require(ReplicatedStorage:WaitForChild("Scripts"):WaitForChild("Configs"):WaitForChild("Config"))
+local ShopConfig = require(ReplicatedStorage:WaitForChild("Scripts"):WaitForChild("Configs"):WaitForChild("ShopConfig"))
+local Remotes = require(ReplicatedStorage:WaitForChild("Scripts"):WaitForChild("Remotes"))
+local RoundFormat = require(ReplicatedStorage:WaitForChild("Scripts"):WaitForChild("Configs"):WaitForChild("RoundFormat"))
 local PlayerState = require(ServerScriptService:WaitForChild("Player"):WaitForChild("PlayerState"))
 
 -- Hoisted server-module requires. None of these participate in a cycle
 -- with RoundManager, so they're safe at module top. Only ShopService
 -- stays lazy (true load-order cycle: ShopService → RoundManager →
 -- ShopService) — flagged at its call sites below.
-local CombatService   = require(ServerScriptService:WaitForChild("Combat"):WaitForChild("CombatService"))
-local CombatSim       = require(ServerScriptService:WaitForChild("Combat"):WaitForChild("CombatSim"))
-local Matchmaker      = require(ServerScriptService:WaitForChild("Combat"):WaitForChild("Matchmaker"))
+local CombatService   = require(ServerScriptService:WaitForChild("Combat"):WaitForChild("Sim"):WaitForChild("CombatService"))
+local CombatSim       = require(ServerScriptService:WaitForChild("Combat"):WaitForChild("Sim"):WaitForChild("CombatSim"))
+local Matchmaker      = require(ServerScriptService:WaitForChild("Combat"):WaitForChild("Match"):WaitForChild("Matchmaker"))
 local MatchLifecycle  = require(ServerScriptService:WaitForChild("Round"):WaitForChild("MatchLifecycle"))
 local RoundRewards    = require(ServerScriptService:WaitForChild("Round"):WaitForChild("RoundRewards"))
-local CarouselService = require(ServerScriptService:WaitForChild("Round"):WaitForChild("CarouselService"))
-local AugmentService  = require(ServerScriptService:WaitForChild("Round"):WaitForChild("AugmentService"))
-local SpaceGodService = require(ServerScriptService:WaitForChild("Round"):WaitForChild("SpaceGodService"))
+local CarouselService = require(ServerScriptService:WaitForChild("Round"):WaitForChild("Services"):WaitForChild("CarouselService"))
+local AugmentService  = require(ServerScriptService:WaitForChild("Round"):WaitForChild("Services"):WaitForChild("AugmentService"))
+local SpaceGodService = require(ServerScriptService:WaitForChild("Round"):WaitForChild("Services"):WaitForChild("SpaceGodService"))
+local RoundTraitEffects = require(ServerScriptService:WaitForChild("Round"):WaitForChild("RoundTraitEffects"))
+local GunGoddessService = require(ServerScriptService:WaitForChild("Round"):WaitForChild("Services"):WaitForChild("GunGoddessService"))
+local ArbiterService    = require(ServerScriptService:WaitForChild("Round"):WaitForChild("Services"):WaitForChild("ArbiterService"))
+local NovaStrikerService = require(ServerScriptService:WaitForChild("Round"):WaitForChild("Services"):WaitForChild("NovaStrikerService"))
+
+-- Pick remote listeners for the two trait pickers whose services don't
+-- self-wire (Gun Goddess does its own connection at module load).
+Remotes.Get("ArbiterPick").OnServerEvent:Connect(function(player, choiceIndex)
+	ArbiterService.OnPick(player, choiceIndex)
+end)
+Remotes.Get("NovaStrikerPick").OnServerEvent:Connect(function(player, choiceIndex)
+	NovaStrikerService.OnPick(player, choiceIndex)
+end)
+local PatronService   = require(ServerScriptService:WaitForChild("Round"):WaitForChild("Services"):WaitForChild("PatronService"))
 local Arena           = require(ServerScriptService:WaitForChild("World"):WaitForChild("Arena"))
 local PickupService   = require(ServerScriptService:WaitForChild("Player"):WaitForChild("PickupService"))
-local BotManager      = require(ServerScriptService:WaitForChild("Player"):WaitForChild("BotManager"))
+local BotManager      = require(ServerScriptService:WaitForChild("Player"):WaitForChild("Bot"):WaitForChild("BotManager"))
+local PlayerProfile   = require(ServerScriptService:WaitForChild("Player"):WaitForChild("Profile"):WaitForChild("PlayerProfile"))
+local ProfileRewards  = require(ServerScriptService:WaitForChild("Player"):WaitForChild("Profile"):WaitForChild("ProfileRewards"))
 
 local LeaderboardChanged = Remotes.Get("LeaderboardChanged")
 local MatchEnded         = Remotes.Get("MatchEnded")
@@ -101,13 +117,15 @@ local function broadcastLeaderboard()
 	for _, participant in ipairs(participants()) do
 		local state = PlayerState.Get(participant)
 		if state then
+			local podium = Arena.GetPodium(state.slot)
 			snapshot[state.slot] = {
-				name = participant.DisplayName,
-				userId = participant.UserId,
-				level = state.level,
-				health = state.health,
+				name       = participant.DisplayName,
+				userId     = participant.UserId,
+				level      = state.level,
+				health     = state.health,
 				eliminated = state.eliminated == true,
-				isBot = BotManager.IsBot(participant),
+				isBot      = BotManager.IsBot(participant),
+				boardCFrame = podium and podium.boardCFrame or nil,
 			}
 		end
 	end
@@ -202,6 +220,21 @@ local function setPhase(name, duration)
 			kind      = def and def.kind or nil,
 			stageName = RoundFormat.GetStageName(current.stage),
 		})
+		-- Flush any combines that were deferred during combat because one of
+		-- the three units was on the board fighting. Now that planning has
+		-- started, board units are eligible again.
+		local BoardService = require(ServerScriptService:WaitForChild("Unit"):WaitForChild("BoardService"))
+		for _, player in ipairs(Players:GetPlayers()) do
+			local state = PlayerState.Get(player)
+			if state and not state.eliminated then
+				BoardService.CheckCombines(player)
+				-- One-shot trait pickers — each service no-ops if its trigger
+				-- isn't met or if it's already been offered to this player.
+				GunGoddessService.CheckAndOffer(player, state)
+				ArbiterService.CheckAndOffer(player, state)
+				NovaStrikerService.CheckAndOffer(player, state)
+			end
+		end
 	end
 end
 
@@ -259,9 +292,44 @@ local function playerOrbTiers(sharedTiers, state, stage)
 	return combined
 end
 
+-- Peek the stage/round/def the loop will move into next. Used to populate
+-- the CombatResult banner's "Next: …" preview during postcombat, before
+-- advanceStage() actually bumps the counters. Returns nil for `def` when
+-- we walk off the end of the schedule (final round).
+local function peekNextRound()
+	local nextStage, nextRound = current.stage, current.round + 1
+	if nextRound > RoundFormat.RoundsInStage(current.stage) then
+		nextRound = 1
+		nextStage = nextStage + 1
+	end
+	local def = RoundFormat.GetRound(nextStage, nextRound)
+	return nextStage, nextRound, def
+end
+
+-- PvP damage from a lost combat. Stage-based + per-cost / per-star table
+-- (TFT model — see docs/balance/pvp-damage.md). Falls back to enemyAlive count
+-- if survivor metadata is missing (older clients of the sim).
+local function pvpDamageFor(stage, result)
+	local base = Config.Round.DamageByStage[stage] or Config.Round.DamageByStageDefault or 8
+	local survivors = result and result.enemySurvivors
+	if survivors and #survivors > 0 then
+		local total = base
+		for _, s in ipairs(survivors) do
+			local row = Config.Round.DamagePerUnit[s.cost or 1]
+			if row then total = total + (row[s.star or 1] or row[1] or 1) end
+		end
+		return total
+	end
+	-- Fallback when per-survivor info isn't present: average 1.5 dmg per
+	-- surviving unit (rough mid-cost ★ tier) + base.
+	return base + math.floor((result and result.enemyAlive or 0) * 1.5)
+end
+
 -- Apply damage + streak based on combat sim results.
 local function applyCombatResults(results, roundDef)
 	local ShopService = require(ServerScriptService:WaitForChild("Shop"):WaitForChild("ShopService"))
+	local CombatResultFXRemote = Remotes.Get("CombatResultFX")
+	local CombatStatsRemote = Remotes.Get("CombatStatsReport")
 	-- TFT rule (patch 14.5+): loot orbs drop on PvE wins only, and every
 	-- player gets the same tier list. Roll once for the round.
 	local isPveWin = roundDef and roundDef.kind == "pve"
@@ -276,6 +344,8 @@ local function applyCombatResults(results, roundDef)
 
 		if won then
 			state.streak = math.max((state.streak or 0) + 1, 1)
+			state.lossStreak = 0
+			RoundTraitEffects.ApplyOnWin(player, state)
 			if podium then
 				Arena.ShowWinPopup(podium)
 				if isPveWin and sharedTiers and #sharedTiers > 0 then
@@ -288,13 +358,13 @@ local function applyCombatResults(results, roundDef)
 			end
 		else
 			state.streak = math.min((state.streak or 0) - 1, -1)
+			state.lossStreak = (state.lossStreak or 0) + 1
+			RoundTraitEffects.ApplyOnLoss(player, state)
 			-- PvE losses don't damage the player — they only miss the round's
 			-- loot drop (TFT rule, see docs/tft/rounds-stages.md). Damage and
 			-- elimination are PvP-only.
 			if roundDef and roundDef.kind == "pvp" then
-				local dmg = Config.Round.DamageBase
-					+ Config.Round.DamagePerUnit * (result.enemyAlive or 0)
-					+ math.floor((current.stage or 1) * 0.5)
+				local dmg = pvpDamageFor(current.stage or 1, result)
 				state.health = math.max(0, state.health - dmg)
 				if podium and dmg > 0 then
 					Arena.ShowDamagePopup(podium, dmg)
@@ -310,6 +380,43 @@ local function applyCombatResults(results, roundDef)
 				hp    = state.health,
 				maxHp = Config.Economy.StartingHealth,
 			})
+		end
+
+		-- Flash the rival banner + fire client VFX
+		CombatService.FlashRivalBanner(player, won)
+		local bannerPos = CombatService.GetRivalBannerWorldPos(player)
+		local avatarPos
+		if podium and podium.avatar and podium.avatar.PrimaryPart then
+			avatarPos = podium.avatar.PrimaryPart.Position
+		end
+		if bannerPos and avatarPos then
+			local dmg = (not won and roundDef and roundDef.kind == "pvp")
+				and pvpDamageFor(current.stage or 1, result)
+				or 0
+			-- Peek next round for the "Next: …" preview line on the result
+			-- banner. advanceStage() hasn't fired yet at this point, so
+			-- current.stage/round are still the round we just played.
+			local nextStage, nextRound, nextDef = peekNextRound()
+			CombatResultFXRemote:FireClient(player, {
+				won        = won,
+				damage     = dmg,
+				bannerPos  = bannerPos,
+				avatarPos  = avatarPos,
+				boardPos   = podium and podium.boardCFrame and podium.boardCFrame.Position,
+				nextStage  = nextStage,
+				nextRound  = nextRound,
+				nextLabel  = nextDef and nextDef.label or nil,
+				nextKind   = nextDef and nextDef.kind  or nil,
+			})
+			-- Send per-unit combat stats for the right-side stats panel.
+			if result.unitStats and #result.unitStats > 0 then
+				CombatStatsRemote:FireClient(player, {
+					units        = result.unitStats,
+					playerName   = player.DisplayName,
+					playerHealth = state.health,
+					userId       = player.UserId,
+				})
+			end
 		end
 	end
 end
@@ -338,8 +445,9 @@ local function awardIncome()
 		-- Augment: Going Long removes interest but gives gold/XP per round
 		local interest = 0
 		if not state.noInterest then
-			-- interest_boost augment raises the cap temporarily
-			local interestCap = eco.InterestMax + (state.interestCapBoost or 0)
+			-- interest_boost augment raises the cap temporarily; interestCapPerm
+			-- is a permanent bump from the Ekko god boon.
+			local interestCap = eco.InterestMax + (state.interestCapBoost or 0) + (state.interestCapPerm or 0)
 			interest = math.min(math.floor(state.gold / 10) * eco.InterestPerTen, interestCap)
 			-- Tick down the duration counter on the boost
 			if state.interestBoostRounds and state.interestBoostRounds > 0 then
@@ -360,6 +468,11 @@ local function awardIncome()
 
 		state.gold = state.gold + base + interest + streakGold + winBonus + augGold
 		state.xp   = state.xp + eco.XPPerRound + augXp
+		-- God Boon (Set 17 alignment): per-round effects from the awakened
+		-- god. No-op if the player has no activeBoon yet.
+		SpaceGodService.ApplyBoonPerRound(player, state)
+		-- Trait-driven per-round procs (Factory New stacks, Oracle gifts, etc.).
+		RoundTraitEffects.ApplyPerRound(player, state)
 		levelUpFromXP(state)
 
 		-- Auto-reroll the shop unless the player has it locked. Pool returns
@@ -372,10 +485,18 @@ local function awardIncome()
 end
 
 local function advanceStage()
+	local prevStage = current.stage
 	current.round = current.round + 1
 	if current.round > RoundFormat.RoundsInStage(current.stage) then
 		current.round = 1
 		current.stage = current.stage + 1
+	end
+	-- God Boon awakening (Set 17 alignment payoff): the first time we
+	-- cross into Stage 5+, resolve each alive player's most-picked god
+	-- (count ≥ 2) and apply its permanent boon. SpaceGodService.TryAwakenBoons
+	-- is idempotent — players already with an activeBoon are skipped.
+	if current.stage >= 5 and prevStage < 5 then
+		SpaceGodService.TryAwakenBoons()
 	end
 end
 
@@ -387,83 +508,49 @@ local function livingCount()
 	return n
 end
 
--- Resolve bot-vs-bot pairs and any bot paired with a real player whose sim
--- already ran. We compute a power score per bot and apply the standard PvP
--- damage formula to the lower-power side. Real-player results are already
--- baked into `results` by applyCombatResults().
-local function simulateBotsForRound(pairings, results)
-	if not pairings then return end
-	local resolved = {}    -- [bot] = true (already damaged this round)
-
-	local function damage(bot, enemyAlive)
-		if resolved[bot] then return end
-		resolved[bot] = true
-		local state = PlayerState.Get(bot)
-		if not state or state.eliminated then return end
-		local dmg = Config.Round.DamageBase
-			+ Config.Round.DamagePerUnit * (enemyAlive or 0)
-			+ math.floor((current.stage or 1) * 0.5)
-		state.health = math.max(0, state.health - dmg)
-		state.lastResult = "loss"
-		state.streak = math.min((state.streak or 0) - 1, -1)
-		if bot.podium then
-			Arena.ShowDamagePopup(bot.podium, dmg)
-			Arena.SetAvatar(bot.podium, {
-				hp    = state.health,
-				maxHp = Config.Economy.StartingHealth,
-			})
-		end
-		if state.health <= 0 then
-			markEliminated(bot, state)
-		end
-	end
-
-	local function unitsAlive(participant)
-		local state = PlayerState.Get(participant)
-		if not state then return 0 end
-		local n = 0
-		for _, slot in pairs(state.board or {}) do
-			if slot then n = n + 1 end
-		end
-		return math.max(1, math.floor(n / 2))   -- proxy for surviving units
-	end
-
+-- Apply real CombatSim results for bots — damage, streaks, and elimination.
+-- Replaces the old power-score comparison; every bot now runs its own sim.
+local function applyBotCombatResults(botResults, roundDef)
 	for _, bot in ipairs(BotManager.All()) do
 		local state = PlayerState.Get(bot)
-		if state and not state.eliminated then
-			local opp = pairings[bot.UserId]
-			if opp == nil or opp == Matchmaker.AI then
-				-- No pair this round → bot got a bye; mark win.
-				state.lastResult = "win"
-				state.streak = math.max((state.streak or 0) + 1, 1)
-			elseif BotManager.IsBot(opp) then
-				-- Bot-vs-bot. Higher power wins; loser eats damage.
-				local pa, pb = BotManager.Power(bot), BotManager.Power(opp)
-				if pa == pb then
-					-- Coin flip to break ties so neither hangs at full HP forever.
-					if math.random() < 0.5 then pa = pa + 1 else pb = pb + 1 end
+		if not state or state.eliminated then continue end
+
+		local result = botResults[bot]
+		if not result then
+			-- No sim result (bot had no enemies spawned) → bye/win.
+			state.lastResult = "win"
+			state.streak = math.max((state.streak or 0) + 1, 1)
+			BotManager.RecordResult(bot, true)
+			continue
+		end
+
+		local won = result.won
+		state.lastResult = won and "win" or "loss"
+		BotManager.RecordResult(bot, won)
+
+		if won then
+			state.streak = math.max((state.streak or 0) + 1, 1)
+			if bot.podium then Arena.ShowWinPopup(bot.podium) end
+			-- PvE wins grant loot to real players via orbs; bots get components
+			-- directly since they can't walk to pick up orbs.
+			if roundDef and roundDef.kind == "pve" then
+				local ItemService = require(ServerScriptService:WaitForChild("Unit"):WaitForChild("ItemService"))
+				ItemService.GrantComponents(bot, 1)
+			end
+		else
+			state.streak = math.min((state.streak or 0) - 1, -1)
+			if roundDef and roundDef.kind == "pvp" then
+				local dmg = pvpDamageFor(current.stage or 1, result)
+				state.health = math.max(0, state.health - dmg)
+				if bot.podium and dmg > 0 then
+					Arena.ShowDamagePopup(bot.podium, dmg)
+					Arena.SetAvatar(bot.podium, {
+						hp    = state.health,
+						maxHp = Config.Economy.StartingHealth,
+					})
 				end
-				if pa < pb then
-					damage(bot, unitsAlive(opp))
-				else
-					state.lastResult = "win"
-					state.streak = math.max((state.streak or 0) + 1, 1)
-				end
-			else
-				-- Bot vs real player. Look up the real player's combat result;
-				-- if the real player WON, the bot loses, and vice versa.
-				local realResult = results and results[opp]
-				if realResult then
-					if realResult.won then
-						damage(bot, realResult.enemyAlive or unitsAlive(bot))
-					else
-						state.lastResult = "win"
-						state.streak = math.max((state.streak or 0) + 1, 1)
-					end
-				else
-					-- Real player had no sim (eliminated etc.) — bot freewin.
-					state.lastResult = "win"
-					state.streak = math.max((state.streak or 0) + 1, 1)
+				if state.health <= 0 then
+					markEliminated(bot, state)
 				end
 			end
 		end
@@ -505,6 +592,28 @@ local function broadcastMatchEnded(winnerPlayer)
 		winnerName = winnerName,
 		placements = placements,
 	})
+
+	-- Persist match outcome to each human's profile. Bots are skipped
+	-- (no DataStore key). All counter bumps + currency + xp live behind
+	-- ProfileRewards.OnMatchEnd — easy to retune the economy in one spot.
+	for _, p in ipairs(placements) do
+		if not p.isBot then
+			local player = Players:GetPlayerByUserId(p.userId)
+			if player then
+				local state = PlayerState.Get(player)
+				ProfileRewards.OnMatchEnd(player, {
+					placement   = p.placement,
+					damageDealt = state and state.matchDamageDealt or 0,
+					patronId    = state and state.patron or nil,
+					won         = p.placement == 1,
+				})
+				-- Fire-and-forget save so the result lands in DataStore even
+				-- if the server dies before the next auto-save tick.
+				task.spawn(function() PlayerProfile.SaveAsync(player) end)
+			end
+		end
+	end
+
 	MatchLifecycle.MarkEnded()
 end
 
@@ -531,6 +640,13 @@ function RoundManager.Start()
 	BotManager.Fill(Config.MaxPlayers, #Players:GetPlayers())
 	nextLoserPlace = math.max(1, #participants())
 	task.spawn(function()
+		-- Start-of-match patron ceremony: whisks every player to the
+		-- voting platform, two random gods to pick from, the choice is
+		-- stored on state.patron for the rest of the match. Blocks until
+		-- everyone picks or the deadline fires; runs once per server boot.
+		setPhase("patron", 20)
+		PatronService.Run(18)
+
 		setPhase("planning", Config.Round.PlanningSeconds)
 		while true do
 			task.wait(Config.Round.PlanningSeconds)
@@ -617,8 +733,10 @@ function RoundManager.Start()
 			end
 			CombatService.StartCombat(roundDef, pvpPairings)
 
-			local results = {}
+			local results    = {}
+			local botResults = {}
 			local simDuration = math.max(0.5, Config.Round.CombatSeconds - 0.3)
+			-- Run combat sims for all alive players in parallel.
 			for _, player in ipairs(Players:GetPlayers()) do
 				local state = PlayerState.Get(player)
 				if isAlive(state) then
@@ -628,17 +746,41 @@ function RoundManager.Start()
 					end)
 				end
 			end
+			-- Run combat sims for all alive bots in parallel with players.
+			for _, bot in ipairs(BotManager.All()) do
+				local state = PlayerState.Get(bot)
+				if isAlive(state) then
+					local enemies = CombatService.GetEnemiesFor(bot) or {}
+					task.spawn(function()
+						botResults[bot] = CombatSim.RunFor(bot, state, enemies, simDuration)
+					end)
+				end
+			end
 
 			task.wait(Config.Round.CombatSeconds)
 
-			applyCombatResults(results, roundDef)
-			-- Resolve bot outcomes after the real-player results are baked
-			-- in (so bot-vs-real-player damage uses the real sim's verdict).
-			if roundDef.kind == "pvp" then
-				simulateBotsForRound(pvpPairings, results)
+			-- Accumulate the lifetime-damage counter on PlayerState so
+			-- ProfileRewards can grant a damage bonus at match end.
+			for player, res in pairs(results) do
+				if res and res.stats then
+					local state = PlayerState.Get(player)
+					if state then
+						local roundTotal = 0
+						for _, s in ipairs(res.stats) do
+							roundTotal = roundTotal + (s.damageDealt or 0)
+						end
+						state.matchDamageDealt = (state.matchDamageDealt or 0) + roundTotal
+					end
+				end
 			end
+
+			applyCombatResults(results, roundDef)
+			applyBotCombatResults(botResults, roundDef)
 			for _, player in ipairs(Players:GetPlayers()) do
 				CombatSim.RestoreVisuals(player)
+			end
+			for _, bot in ipairs(BotManager.All()) do
+				CombatSim.RestoreVisuals(bot)
 			end
 			CombatService.EndCombat()
 			-- Win celebrations fire from CombatSim the instant the enemy team

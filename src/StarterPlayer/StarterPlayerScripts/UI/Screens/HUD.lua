@@ -3,7 +3,6 @@
 
 	Layout:
 	  TopBar (center)   Stage X-Y · Phase chip · Countdown · Round pips
-	  TopRight          Health · Player tag (placeholder leaderboard rail)
 
 	Traits rail (left) lives in Traits.lua; Shop / Level / XP / Gold lives in Shop.lua.
 --]]
@@ -158,10 +157,10 @@ function HUD:Render()
 	local topBar = Primitives.Panel({
 		Name = "TopBar",
 		AnchorPoint = Vector2.new(0.5, 0),
-		-- Sits below the leaderboard portrait strip (~78 px tall, anchored at
-		-- top). Don't shrink this — the round indicator is the player's main
-		-- "where am I in the game" read.
-		Position = UDim2.new(0.5, 0, 0, 84),
+		-- Leaderboard is now a right-side vertical rail, so TopBar sits near
+		-- the top-center with a small inset. Keep width narrower than the
+		-- screen so it doesn't collide with the right rail (~220px wide).
+		Position = UDim2.new(0.5, 0, 0, 8),
 		Size = UDim2.fromOffset(barW, barH),
 		Padding = {
 			PaddingLeft = UDim.new(0, 24),
@@ -225,36 +224,26 @@ function HUD:Render()
 		},
 	})
 
-	local topRight = Primitives.Panel({
-		Name = "PlayerBadge",
-		AnchorPoint = Vector2.new(1, 0),
-		Position = UDim2.new(1, -12, 0, 78),
-		Size = UDim2.fromOffset(math.floor(190 * scale), barH),
-		Padding = {
-			PaddingLeft = UDim.new(0, 12),
-			PaddingRight = UDim.new(0, 12),
-		},
-		Layout = {
-			Type = "UIListLayout",
-			FillDirection = Enum.FillDirection.Horizontal,
-			SortOrder = Enum.SortOrder.LayoutOrder,
-			VerticalAlignment = Enum.VerticalAlignment.Center,
-			Padding = UDim.new(0, 12),
-		},
+	local opponentBanner = e("Frame", {
+		Name = "OpponentBanner",
+		AnchorPoint = Vector2.new(0.5, 0),
+		Position = UDim2.new(0.5, 0, 0, barH + 14),
+		Size = UDim2.fromOffset(220, 32),
+		BackgroundColor3 = Color3.fromRGB(15, 10, 20),
+		BackgroundTransparency = 0.25,
+		BorderSizePixel = 0,
+		Visible = false,
+		Ref = function(i) refs.opponentBanner = i end,
+		Corner = UDim.new(0, 6),
 		Children = {
-			-- HP intentionally not duplicated here — the leaderboard rail
-			-- on the right edge is the canonical player-HP display (TFT
-			-- pattern). HUD keeps only the player-identity tag and the
-			-- team-size pill so players can see the team_cap at a glance.
-			Primitives.Stat({
-				caption = "BOARD", value = "0/1",
-				valueRef = function(i) refs.boardSize = i end,
-				frameProps = { Size = UDim2.fromOffset(72, 44), LayoutOrder = 1 },
-			}),
-			Primitives.Stat({
-				caption = "PLAYER", value = "—",
-				valueRef = function(i) refs.name = i end,
-				frameProps = { Size = UDim2.fromOffset(100, 44), LayoutOrder = 2 },
+			Primitives.Label({
+				Text = "",
+				Font = Theme.Font,
+				TextSize = 16,
+				TextColor3 = Color3.new(1, 1, 1),
+				Size = UDim2.new(1, 0, 1, 0),
+				TextXAlignment = Enum.TextXAlignment.Center,
+				Ref = function(i) refs.opponentLabel = i end,
 			}),
 		},
 	})
@@ -264,7 +253,7 @@ function HUD:Render()
 		ResetOnSpawn = false,
 		IgnoreGuiInset = true,
 		ZIndexBehavior = Enum.ZIndexBehavior.Sibling,
-		Children = { topBar, topRight },
+		Children = { topBar, opponentBanner },
 	})
 end
 
@@ -301,20 +290,16 @@ function HUD:OnUpdate(state)
 		paintPipStates(r, state.round or 1, state.phase or "planning")
 	end
 	if state.timer ~= nil then r.timerLabel.Text = tostring(state.timer) end
-	-- (state.health intentionally not written here — leaderboard rail owns HP.)
-	if state.playerName ~= nil or state.slot ~= nil then
-		local slot = state.slot or self.state.slot
-		local name = state.playerName or self.state.playerName or ""
-		r.name.Text = slot and string.format("[%d] %s", slot, name) or name
-	end
-	if r.boardSize and (state.boardCount ~= nil or state.level ~= nil) then
-		local count = state.boardCount or self.state.boardCount or 0
-		local lvl   = state.level or self.state.level or 1
-		r.boardSize.Text = string.format("%d/%d", count, lvl)
-		-- Red when full so the player can see the cap at a glance.
-		r.boardSize.TextColor3 = (count >= lvl)
-			and Color3.fromRGB(255, 140, 140)
-			or Theme.Colors.Text
+	-- opponent field: truthy string shows the "vs." banner; nil/false hides it.
+	if state.opponent ~= nil then
+		if r.opponentBanner and r.opponentLabel then
+			if state.opponent then
+				r.opponentLabel.Text = "\xe2\x9a\x94 vs. " .. tostring(state.opponent)
+				r.opponentBanner.Visible = true
+			else
+				r.opponentBanner.Visible = false
+			end
+		end
 	end
 end
 

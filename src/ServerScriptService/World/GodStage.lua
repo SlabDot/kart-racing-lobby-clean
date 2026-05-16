@@ -26,7 +26,19 @@ local PILLAR_SIZE     = Vector3.new(6, 22, 6)
 local ORB_SIZE        = Vector3.new(8, 8, 8)
 local PLAQUE_SIZE     = Vector3.new(12, 2.5, 0.2)
 
+-- Shared voting platform: a wide disc players teleport to during spacegod
+-- rounds. They walk their LL toward one of the two altars to vote.
+local PLATFORM_RADIUS    = 80
+local PLATFORM_THICKNESS = 1.5
+local SPAWN_COUNT        = 8        -- one per arena slot
+local SPAWN_ARC_RADIUS   = 30       -- LLs spawn on an arc at this distance from origin
+local VOTE_INSET         = 10       -- vote anchor sits this far inward from each altar
+local VOTE_CLAIM_RADIUS  = 14       -- LL within this XZ distance counts as a vote
+
 local altars = {}    -- 1-indexed: { base, pillar, orb, light, plaqueLabel, godLabel }
+local spawnPositions = {}    -- [slotIndex] = Vector3 on the platform
+local voteAnchors = {}       -- [1|2] = invisible Part tagged GodAltarIndex
+local platformTopY = nil     -- world Y of the platform's walkable surface
 
 local function buildAltar(parent, originCFrame, sideSign)
 	local model = Instance.new("Model")
@@ -161,6 +173,99 @@ local function buildAltar(parent, originCFrame, sideSign)
 	}
 end
 
+-- The walkable voting platform. Tagged with `WalkSurfaceShared = true` so
+-- PlayerWalk treats it as a valid RMB target for every slot (not just one
+-- podium's owner). Sits flush at PodiumOrigin.Y so the two altars rise
+-- naturally out of its surface.
+local function buildPlatform(parent, originCFrame)
+	local disc = Instance.new("Part")
+	disc.Name = "VotingPlatform"
+	disc.Anchored = true
+	disc.CanCollide = true
+	disc.Shape = Enum.PartType.Cylinder
+	-- A Cylinder is oriented along its X axis: rotate Z so the round face
+	-- points up (matches CarouselRing.buildDisc).
+	disc.Size = Vector3.new(PLATFORM_THICKNESS, PLATFORM_RADIUS * 2, PLATFORM_RADIUS * 2)
+	disc.Material = Enum.Material.Marble
+	disc.Color = Color3.fromRGB(64, 70, 92)
+	disc.CFrame = originCFrame
+		* CFrame.new(0, PLATFORM_THICKNESS / 2, 0)
+		* CFrame.Angles(0, 0, math.rad(90))
+	disc:SetAttribute("WalkSurfaceShared", true)
+	disc.Parent = parent
+
+	-- Thin neon rim for visual definition (mirrors CarouselRing's rim).
+	local rim = Instance.new("Part")
+	rim.Name = "PlatformRim"
+	rim.Anchored = true
+	rim.CanCollide = false
+	rim.CanQuery = false
+	rim.Shape = Enum.PartType.Cylinder
+	rim.Size = Vector3.new(0.4, (PLATFORM_RADIUS + 0.6) * 2, (PLATFORM_RADIUS + 0.6) * 2)
+	rim.Material = Enum.Material.Neon
+	rim.Color = Color3.fromRGB(150, 130, 220)
+	rim.Transparency = 0.55
+	rim.CFrame = originCFrame
+		* CFrame.new(0, PLATFORM_THICKNESS + 0.05, 0)
+		* CFrame.Angles(0, 0, math.rad(90))
+	rim.Parent = parent
+
+	platformTopY = disc.Position.Y + PLATFORM_THICKNESS / 2
+	return disc
+end
+
+-- Place 8 invisible spawn markers along a back-facing arc so all LLs land
+-- looking up at the two altars (altars at ±X, players spawn at -Z).
+local function buildSpawnAnchors(parent, originCFrame)
+	spawnPositions = {}
+	-- Arc spans from -150° to -30° (back semicircle). With 8 evenly-spaced
+	-- spawns this puts the outermost LLs roughly behind each altar and the
+	-- centre four lined up between them.
+	for i = 1, SPAWN_COUNT do
+		local t = (i - 1) / (SPAWN_COUNT - 1)
+		local angle = math.rad(-150) + t * math.rad(120)
+		local localX = math.cos(angle) * SPAWN_ARC_RADIUS
+		local localZ = math.sin(angle) * SPAWN_ARC_RADIUS
+
+		local marker = Instance.new("Part")
+		marker.Name = "SpawnAnchor_" .. i
+		marker.Anchored = true
+		marker.CanCollide = false
+		marker.CanQuery = false
+		marker.Transparency = 1
+		marker.Size = Vector3.new(0.4, 0.4, 0.4)
+		marker.CFrame = originCFrame * CFrame.new(localX, PLATFORM_THICKNESS + 3, localZ)
+		marker:SetAttribute("SlotIndex", i)
+		marker.Parent = parent
+
+		spawnPositions[i] = marker.Position
+	end
+end
+
+-- An invisible "you have walked close enough to vote for this god" trigger
+-- at the base of each altar. The client (AltarVote) polls HRP distance vs.
+-- these and fires SpaceGodPick when inside ClaimRadius.
+local function buildVoteAnchors(parent, originCFrame)
+	voteAnchors = {}
+	for index, sign in ipairs({ -1, 1 }) do
+		local localX = sign * (ALTAR_X - VOTE_INSET)
+
+		local anchor = Instance.new("Part")
+		anchor.Name = "VoteAnchor_" .. index
+		anchor.Anchored = true
+		anchor.CanCollide = false
+		anchor.CanQuery = false
+		anchor.Transparency = 1
+		anchor.Size = Vector3.new(0.4, 0.4, 0.4)
+		anchor.CFrame = originCFrame * CFrame.new(localX, PLATFORM_THICKNESS + 2, 0)
+		anchor:SetAttribute("GodAltarIndex", index)
+		anchor:SetAttribute("ClaimRadius", VOTE_CLAIM_RADIUS)
+		anchor.Parent = parent
+
+		voteAnchors[index] = anchor
+	end
+end
+
 function GodStage.Build(parent, originCFrame)
 	-- Clean any stale build (Studio hot-reload).
 	local existing = parent:FindFirstChild("GodStage")
@@ -170,11 +275,24 @@ function GodStage.Build(parent, originCFrame)
 	folder.Name = "GodStage"
 	folder.Parent = parent
 
+	buildPlatform(folder, originCFrame)
+	buildSpawnAnchors(folder, originCFrame)
+
 	altars[1] = buildAltar(folder, originCFrame, -1)
 	altars[2] = buildAltar(folder, originCFrame,  1)
 
+	-- Vote anchors after altars so they're visually associated, but they're
+	-- invisible Parts — order doesn't matter for rendering.
+	buildVoteAnchors(folder, originCFrame)
+
 	GodStage.Hide()
 	return folder
+end
+
+-- Public: world position the player at `slotIndex` should teleport to at
+-- the start of a spacegod round. Caller passes its podium index (1..N).
+function GodStage.GetSpawnPosition(slotIndex)
+	return spawnPositions[slotIndex]
 end
 
 local function tupleColor(t)

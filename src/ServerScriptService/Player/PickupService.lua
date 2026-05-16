@@ -24,13 +24,25 @@ local TweenService      = game:GetService("TweenService")
 local Players           = game:GetService("Players")
 local ServerScriptService = game:GetService("ServerScriptService")
 
-local Config    = require(ReplicatedStorage:WaitForChild("Config"))
+local Config    = require(ReplicatedStorage:WaitForChild("Scripts"):WaitForChild("Configs"):WaitForChild("Config"))
+local Remotes   = require(ReplicatedStorage:WaitForChild("Scripts"):WaitForChild("Remotes"))
 local LootTable = require(ServerScriptService:WaitForChild("Unit"):WaitForChild("LootTable"))
 
 local PickupService = {}
 
 local context = {}      -- { podiumForPlayer, getPlayerState, pushSnapshot }
 local liveOrbs = {}     -- [podiumIndex] = { orb, orb, ... }
+
+-- Server-side registry of orbs keyed by stable OrbId attribute. The client
+-- detects proximity locally (its Little Legend is client-driven anchored;
+-- the server never sees it walk) and fires PickupOrb(orbId). We resolve
+-- here and apply the outcome with full server authority.
+local orbsById = {}     -- [orbId] = { orb, podium, tier, outcome }
+local nextOrbId = 0
+local function newOrbId()
+	nextOrbId = nextOrbId + 1
+	return nextOrbId
+end
 
 -- ─── Visuals ─────────────────────────────────────────────────────────────
 
@@ -155,49 +167,59 @@ local function ownerForSlot(slotIndex)
 	return nil
 end
 
-local function wireOrb(podium, tier, outcome, orb)
-	-- orb is now a Model; the CanTouch crystal is the PrimaryPart
+-- Apply an orb's outcome to a player. Returns (ok, errorMsg). Pulled out
+-- of the (now-disabled) Touched handler so the client-driven proximity
+-- pickup path can call it with the same semantics.
+local function applyPickup(podium, tier, outcome, orb, owner)
+	if not orb or not orb.Parent then return false, "gone" end
+	if not owner then return false, "no_owner" end
+	local state = context.getPlayerState and context.getPlayerState(owner)
+	if not state then return false, "no_state" end
+
+	local grantCtx = {
+		player = owner,
+		podium = podium,
+		spawnChampion = context.spawnChampion
+			and function(cost) return context.spawnChampion(owner, cost) end
+			or nil,
+	}
+
+	local ok = outcome.grant(state, grantCtx)
 	local touchPart = orb:IsA("Model") and orb.PrimaryPart or orb
-	if not touchPart then return end
-	local connection
-	connection = touchPart.Touched:Connect(function(other)
-		if not orb.Parent then return end
-		if ownerSlotOfToucher(other) ~= podium.index then return end
-
-		local owner = ownerForSlot(podium.index)
-		if not owner then return end
-		local state = context.getPlayerState and context.getPlayerState(owner)
-		if not state then return end
-
-		-- Build a per-pickup context with the callbacks that champion /
-		-- completedItem grants need. Bound to this owner so the grant
-		-- function doesn't have to know about player/podium plumbing.
-		local grantCtx = {
-			player = owner,
-			podium = podium,
-			spawnChampion = context.spawnChampion
-				and function(cost) return context.spawnChampion(owner, cost) end
-				or nil,
-		}
-
-		local ok = outcome.grant(state, grantCtx)
-		if not ok then
-			-- Couldn't apply (bench full, etc.). Surface a one-shot popup so
-			-- the player knows why; keep the orb so they can come back later.
-			local pos = touchPart.Position
-			floatPopup(podium.effectsFolder or podium.model, pos,
-				"INVENTORY FULL", Color3.fromRGB(230, 90, 90))
-			return
-		end
-
-		if context.pushSnapshot then context.pushSnapshot(owner) end
-		local pos = touchPart.Position
+	local pos = touchPart and touchPart.Position or orb:GetPivot().Position
+	if not ok then
 		floatPopup(podium.effectsFolder or podium.model, pos,
-			outcome.popup(), outcome.popupColor)
+			"INVENTORY FULL", Color3.fromRGB(230, 90, 90))
+		return false, "bench_full"
+	end
 
-		connection:Disconnect()
-		orb:Destroy()
-	end)
+	if context.pushSnapshot then context.pushSnapshot(owner) end
+	floatPopup(podium.effectsFolder or podium.model, pos,
+		outcome.popup(), outcome.popupColor)
+
+	-- Pop the registry entry + destroy the model. Both paths (client
+	-- proximity remote, programmatic ClearRoundLoot) call destroyOrb.
+	return true
+end
+
+-- Strip the orb from registries and destroy. Idempotent.
+local function destroyOrb(orb)
+	if not orb then return end
+	local id = orb:GetAttribute("OrbId")
+	if id then orbsById[id] = nil end
+	if orb.Parent then orb:Destroy() end
+end
+
+local function registerOrb(podium, tier, outcome, orb)
+	local id = newOrbId()
+	orb:SetAttribute("OrbId", id)
+	orb:SetAttribute("OwnerSlot", podium.index)
+	-- A pickup radius the client uses for proximity detection; tunable per
+	-- tier later if needed.
+	orb:SetAttribute("PickupRadius", 4.5)
+	orbsById[id] = {
+		orb = orb, podium = podium, tier = tier, outcome = outcome,
+	}
 end
 
 -- ─── Spawn position ──────────────────────────────────────────────────────
@@ -254,7 +276,7 @@ function PickupService.SpawnRoundLoot(podium, opts)
 			if outcome then
 				local pos = enemyZoneSpawnPoint(podium)
 				local orb = buildOrb(tier, pos)
-				wireOrb(podium, tier, outcome, orb)
+				registerOrb(podium, tier, outcome, orb)
 				orb.Parent = parent
 				table.insert(liveOrbs[podium.index], orb)
 			end
@@ -267,7 +289,7 @@ function PickupService.ClearRoundLoot(podium)
 	local list = liveOrbs[podium.index]
 	if not list then return end
 	for _, orb in ipairs(list) do
-		if orb and orb.Parent then orb:Destroy() end
+		destroyOrb(orb)
 	end
 	liveOrbs[podium.index] = nil
 end
@@ -279,6 +301,34 @@ function PickupService.Init(opts)
 	-- Optional callbacks the runtime invokes for `champion` outcomes.
 	-- Signature: spawnChampion(player, cost) -> boolean.
 	context.spawnChampion   = opts.spawnChampion
+
+	-- Client-driven pickup. The Little Legend prefab is anchored and the
+	-- client writes its CFrame locally (PlayerWalk) — the server never
+	-- observes the walk, so a server-side Touched on the orb won't fire.
+	-- Instead the client polls proximity and fires PickupOrb(orbId); we
+	-- validate ownership here.
+	Remotes.Get("PickupOrb").OnServerEvent:Connect(function(player, orbId)
+		if type(orbId) ~= "number" then return end
+		local entry = orbsById[orbId]
+		if not entry or not entry.orb or not entry.orb.Parent then return end
+		-- Ownership: the orb is tagged with the owning slot at spawn; only
+		-- that slot's player may claim it. Stops a peer from racing into
+		-- someone else's loot.
+		local pod = context.podiumForPlayer and context.podiumForPlayer(player)
+		if not pod or pod.index ~= entry.podium.index then return end
+		local ok = applyPickup(entry.podium, entry.tier, entry.outcome, entry.orb, player)
+		if ok then
+			-- Remove from the per-podium live list too so ClearRoundLoot
+			-- doesn't try to re-destroy it.
+			local list = liveOrbs[entry.podium.index]
+			if list then
+				for i, o in ipairs(list) do
+					if o == entry.orb then table.remove(list, i); break end
+				end
+			end
+			destroyOrb(entry.orb)
+		end
+	end)
 end
 
 return PickupService

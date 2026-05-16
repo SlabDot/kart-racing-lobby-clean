@@ -87,6 +87,13 @@ function Component:Track(connection)
 	return connection
 end
 
+-- Toggle the root ScreenGui on/off without destroying it.
+function Component:SetEnabled(enabled)
+	if self._root then
+		self._root.Enabled = enabled
+	end
+end
+
 function Component:Destroy()
 	if not self._mounted then return end
 	self:OnDestroy()

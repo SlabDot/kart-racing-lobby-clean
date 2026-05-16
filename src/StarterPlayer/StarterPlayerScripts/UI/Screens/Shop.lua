@@ -25,8 +25,8 @@ local Component  = require(Framework:WaitForChild("Component"))
 local Primitives = require(Framework:WaitForChild("Primitives"))
 local Theme      = require(Framework:WaitForChild("Theme"))
 
-local Champions = require(ReplicatedStorage:WaitForChild("Champions"))
-local Config    = require(ReplicatedStorage:WaitForChild("Config"))
+local Champions = require(ReplicatedStorage:WaitForChild("Scripts"):WaitForChild("Lists"):WaitForChild("Champions"))
+local Config    = require(ReplicatedStorage:WaitForChild("Scripts"):WaitForChild("Configs"):WaitForChild("Config"))
 
 local function isMobile()
 	return UserInputService.TouchEnabled and not UserInputService.KeyboardEnabled
@@ -100,6 +100,15 @@ local function buildCard(self, index)
 				Events = {
 					MouseButton1Click = function()
 						if self.props.onBuy then self.props.onBuy(index) end
+					end,
+					MouseEnter = function()
+						local cardRefs = refs.cards[index]
+						if cardRefs and cardRefs.currentId and self.props.onHoverCard then
+							self.props.onHoverCard(cardRefs.currentId)
+						end
+					end,
+					MouseLeave = function()
+						if self.props.onHoverCard then self.props.onHoverCard(nil) end
 					end,
 				},
 			}),
@@ -470,6 +479,7 @@ function Shop:OnUpdate(state)
 					and Theme.Colors.Gold
 					or Color3.fromRGB(160, 80, 80)
 				setMatchShine(cardRefs, (owned[id] or 0) > 0)
+				cardRefs.currentId = id
 			end
 		else
 			cardRefs.frame.BackgroundColor3 = Color3.fromRGB(20, 22, 28)
@@ -477,6 +487,7 @@ function Shop:OnUpdate(state)
 			cardRefs.traits.Text = ""
 			cardRefs.cost.Text = ""
 			setMatchShine(cardRefs, false)
+			cardRefs.currentId = nil
 		end
 	end
 end

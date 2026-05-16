@@ -10,11 +10,10 @@
 
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 
-local Champions = require(ReplicatedStorage:WaitForChild("Champions"))
-local Hex = require(ReplicatedStorage:WaitForChild("Hex"))
-local Config = require(ReplicatedStorage:WaitForChild("Config"))
-local Items = require(ReplicatedStorage:WaitForChild("Items"))
-local UnitOverhead = require(ReplicatedStorage:WaitForChild("UnitOverhead"))
+local Champions = require(ReplicatedStorage:WaitForChild("Scripts"):WaitForChild("Lists"):WaitForChild("Champions"))
+local Hex = require(ReplicatedStorage:WaitForChild("Scripts"):WaitForChild("Hex"))
+local Items = require(ReplicatedStorage:WaitForChild("Scripts"):WaitForChild("Lists"):WaitForChild("Items"))
+local UnitOverhead = require(ReplicatedStorage:WaitForChild("Scripts"):WaitForChild("UnitOverhead"))
 
 local UnitService = {}
 

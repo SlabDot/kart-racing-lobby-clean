@@ -19,8 +19,8 @@ local Workspace  = game:GetService("Workspace")
 local RunService = game:GetService("RunService")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 
-local Champions  = require(ReplicatedStorage:WaitForChild("Champions"))
-local Items      = require(ReplicatedStorage:WaitForChild("Items"))
+local Champions  = require(ReplicatedStorage:WaitForChild("Scripts"):WaitForChild("Lists"):WaitForChild("Champions"))
+local Items      = require(ReplicatedStorage:WaitForChild("Scripts"):WaitForChild("Lists"):WaitForChild("Items"))
 
 local Framework  = script.Parent.Parent:WaitForChild("Framework")
 local e          = require(Framework:WaitForChild("Create"))

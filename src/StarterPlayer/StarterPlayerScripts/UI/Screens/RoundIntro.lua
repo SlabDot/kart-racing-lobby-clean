@@ -90,6 +90,7 @@ function RoundIntro:Render()
 		ResetOnSpawn = false,
 		IgnoreGuiInset = true,
 		DisplayOrder = 90,
+		Enabled = false,
 		Ref = function(i) refs.root = i end,
 		Children = { card },
 	})
@@ -115,6 +116,7 @@ function RoundIntro:Show(payload)
 	local token = {}
 	self._hideToken = token
 
+	refs.root.Enabled = true
 	card.Visible = true
 	card.Size = UDim2.fromOffset(480, 110)
 	card.BackgroundTransparency = 1
@@ -133,7 +135,7 @@ function RoundIntro:Show(payload)
 		end
 	end
 
-	task.delay(2.2, function()
+	task.delay(2.8, function()
 		if self._hideToken ~= token then return end
 		local tweenOut = TweenInfo.new(0.3, Enum.EasingStyle.Quad, Enum.EasingDirection.In)
 		TweenService:Create(card, tweenOut, { BackgroundTransparency = 1 }):Play()
@@ -143,7 +145,10 @@ function RoundIntro:Show(payload)
 			end
 		end
 		task.wait(0.32)
-		if self._hideToken == token then card.Visible = false end
+		if self._hideToken == token then
+			card.Visible = false
+			refs.root.Enabled = false
+		end
 	end)
 end
 
