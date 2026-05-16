@@ -17,10 +17,15 @@
 
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 
-local TweenService = game:GetService("TweenService")
-
 local Config = require(ReplicatedStorage:WaitForChild("Config"))
 local Hex = require(ReplicatedStorage:WaitForChild("Hex"))
+
+local ArenaSign    = require(script.Parent:WaitForChild("ArenaSign"))
+local ArenaAvatar  = require(script.Parent:WaitForChild("ArenaAvatar"))
+local ArenaPopups  = require(script.Parent:WaitForChild("ArenaPopups"))
+local ArenaSeats   = require(script.Parent:WaitForChild("ArenaSeats"))
+local CarouselRing = require(script.Parent:WaitForChild("CarouselRing"))
+local GodStage     = require(script.Parent:WaitForChild("GodStage"))
 
 local Arena = {}
 
@@ -233,193 +238,6 @@ local function buildSellZone(parent, cf, bounds)
 	return sell
 end
 
--- Flat sign on the podium floor (behind the enemy zone) that prints the
--- current "stage-round". Updated by Arena.SetRoundLabel as the round advances.
-local function buildRoundSign(parent, cf, bounds)
-	local sign = Instance.new("Part")
-	sign.Name = "RoundSign"
-	sign.Anchored = true
-	sign.CanCollide = false
-	sign.Size = Vector3.new(16, 0.3, 6)
-	sign.CFrame = cf * CFrame.new(0, Config.Board.SurfaceY + 0.05, bounds.minZ - 5)
-	sign.Material = Enum.Material.SmoothPlastic
-	sign.Color = Color3.fromRGB(28, 32, 46)
-	sign.Parent = parent
-
-	local surfGui = Instance.new("SurfaceGui")
-	surfGui.Name = "Display"
-	surfGui.Face = Enum.NormalId.Top
-	surfGui.CanvasSize = Vector2.new(400, 150)
-	surfGui.PixelsPerStud = 50
-	surfGui.LightInfluence = 0
-	surfGui.AlwaysOnTop = true
-	surfGui.Parent = sign
-
-	local title = Instance.new("TextLabel")
-	title.Name = "Caption"
-	title.Size = UDim2.new(1, 0, 0.3, 0)
-	title.BackgroundTransparency = 1
-	title.Text = "ROUND"
-	title.Font = Enum.Font.GothamBold
-	title.TextScaled = true
-	title.TextColor3 = Color3.fromRGB(160, 175, 200)
-	title.TextStrokeTransparency = 0.4
-	title.Parent = surfGui
-
-	local label = Instance.new("TextLabel")
-	label.Name = "RoundLabel"
-	label.Position = UDim2.new(0, 0, 0.28, 0)
-	label.Size = UDim2.new(1, 0, 0.72, 0)
-	label.BackgroundTransparency = 1
-	label.Text = "1-1"
-	label.Font = Enum.Font.GothamBold
-	label.TextScaled = true
-	label.TextColor3 = Color3.fromRGB(255, 220, 120)
-	label.TextStrokeTransparency = 0.2
-	label.Parent = surfGui
-
-	return sign
-end
-
--- Permanent podium fixtures for the player's character to stand on. The
--- character itself is loaded into `Avatar/` later by Arena.SeatPlayerCharacter.
---
---   Stand   : collidable platform (the floor the character walks on)
---   Walls   : 4 invisible collidable perimeter walls (keep the character on
---             the Stand — Humanoid can pathfind around them but can't fall off)
---   Pad     : neon disc on top of the Stand (visual spawn marker)
---   Marker  : invisible part at head height — hosts PlayerOverhead + is the
---             anchor for damage / win popups. Stable across character respawns.
---
--- The Stand is tagged with attribute `WalkSurface` = slotIndex so PlayerWalk
--- on the client can validate RMB hits as "my own podium" vs. "someone else's".
-local STAND_SIZE = Vector3.new(14, 4, 14)
-local STAND_HALF = Vector3.new(STAND_SIZE.X / 2, 0, STAND_SIZE.Z / 2)
-local WALL_HEIGHT = 8
-
-local function buildPlayerStand(parent, cf, bounds, slotIndex)
-	local model = Instance.new("Model")
-	model.Name = "PlayerAvatar"
-
-	-- Off the board: LEFT of the content (-X) and pulled toward the player
-	-- (+Z, near the bench/sell row).
-	local sideX = -bounds.halfX - 8
-	local frontZ = bounds.sellCenterZ
-
-	local stand = Instance.new("Part")
-	stand.Name = "Stand"
-	stand.Anchored = true
-	stand.CanCollide = true
-	stand.Size = STAND_SIZE
-	stand.CFrame = cf * CFrame.new(sideX, Config.Board.SurfaceY - STAND_SIZE.Y / 2 + 0.1, frontZ)
-	stand.Material = Enum.Material.SmoothPlastic
-	stand.Color = Color3.fromRGB(40, 44, 52)
-	stand:SetAttribute("WalkSurface", slotIndex)
-	stand.Parent = model
-
-	-- (Stand-perimeter walls removed: the whole podium base is now walkable —
-	-- the Little Legend roams the entire arena. The Stand stays as a visual
-	-- "home spot" the prefab can step on and off freely.)
-
-	local pad = Instance.new("Part")
-	pad.Name = "Pad"
-	pad.Anchored = true
-	pad.CanCollide = false
-	pad.Shape = Enum.PartType.Cylinder
-	pad.Size = Vector3.new(0.5, 6, 6)
-	pad.CFrame = cf * CFrame.new(sideX, Config.Board.SurfaceY + 0.15, frontZ)
-		* CFrame.Angles(0, 0, math.rad(90))
-	pad.Material = Enum.Material.Neon
-	pad.Color = Color3.fromRGB(80, 120, 180)
-	pad.Transparency = 0.5
-	pad.CanQuery = false   -- click should hit the Stand (WalkSurface), not the disc on top
-	pad.Parent = model
-
-	-- Invisible Marker. PrimaryPart for the model so SetAvatar /
-	-- ShowDamagePopup / ShowWinPopup can find it after the character respawns
-	-- (the character model is parented elsewhere and has its own lifecycle).
-	local marker = Instance.new("Part")
-	marker.Name = "Marker"
-	marker.Anchored = true
-	marker.CanCollide = false
-	marker.CanQuery = false
-	marker.Transparency = 1
-	marker.Size = Vector3.new(0.4, 0.4, 0.4)
-	marker.CFrame = cf * CFrame.new(sideX, Config.Board.SurfaceY + 6, frontZ)
-	marker.Parent = model
-	model.PrimaryPart = marker
-
-	-- Folder the loaded player character will be parented into.
-	local avatarFolder = Instance.new("Folder")
-	avatarFolder.Name = "Avatar"
-	avatarFolder.Parent = model
-
-	-- Save the Stand-top spawn CFrame on the model so SeatPlayerCharacter
-	-- can position the character without re-deriving these numbers.
-	model:SetAttribute("SpawnX", stand.Position.X)
-	model:SetAttribute("SpawnY", stand.Position.Y + STAND_SIZE.Y / 2 + 3)
-	model:SetAttribute("SpawnZ", stand.Position.Z)
-	-- Face the board (look toward +X in podium-local space → world dir = cf.LookVector rotated).
-	local faceDir = (cf * CFrame.Angles(0, math.rad(90), 0)).LookVector
-	model:SetAttribute("FaceX", faceDir.X)
-	model:SetAttribute("FaceZ", faceDir.Z)
-
-	model.Parent = parent
-
-	-- Overhead lives on the Marker. Bigger gold-stroked HP bar, no item slots
-	-- (the character is not a troop and cannot be equipped).
-	local bb = Instance.new("BillboardGui")
-	bb.Name = "PlayerOverhead"
-	bb.Size = UDim2.fromOffset(180, 64)
-	bb.StudsOffset = Vector3.new(0, 2.5, 0)
-	bb.AlwaysOnTop = true
-	bb.LightInfluence = 0
-	bb.Parent = marker
-
-	local nameLabel = Instance.new("TextLabel")
-	nameLabel.Name = "NameLabel"
-	nameLabel.Size = UDim2.new(1, 0, 0, 20)
-	nameLabel.BackgroundTransparency = 1
-	nameLabel.Font = Enum.Font.GothamBold
-	nameLabel.TextSize = 18
-	nameLabel.TextColor3 = Color3.fromRGB(255, 235, 170)
-	nameLabel.TextStrokeTransparency = 0.2
-	nameLabel.Text = "PLAYER"
-	nameLabel.Parent = bb
-
-	local hpBg = Instance.new("Frame")
-	hpBg.Name = "HpBg"
-	hpBg.Position = UDim2.new(0.05, 0, 0, 24)
-	hpBg.Size = UDim2.new(0.9, 0, 0, 14)
-	hpBg.BackgroundColor3 = Color3.fromRGB(18, 18, 22)
-	hpBg.BorderSizePixel = 0
-	hpBg.Parent = bb
-
-	local hpStroke = Instance.new("UIStroke")
-	hpStroke.Color = Color3.fromRGB(255, 220, 120)
-	hpStroke.Thickness = 1.5
-	hpStroke.Parent = hpBg
-
-	local hpFill = Instance.new("Frame")
-	hpFill.Name = "HpFill"
-	hpFill.Size = UDim2.fromScale(1, 1)
-	hpFill.BackgroundColor3 = Color3.fromRGB(90, 220, 110)
-	hpFill.BorderSizePixel = 0
-	hpFill.Parent = hpBg
-
-	local hpText = Instance.new("TextLabel")
-	hpText.Name = "HpText"
-	hpText.Size = UDim2.fromScale(1, 1)
-	hpText.BackgroundTransparency = 1
-	hpText.Font = Enum.Font.GothamBold
-	hpText.TextSize = 12
-	hpText.TextColor3 = Color3.fromRGB(255, 255, 255)
-	hpText.TextStrokeTransparency = 0.3
-	hpText.Text = "100 / 100"
-	hpText.Parent = hpBg
-
-	return model
-end
 
 local function buildPodium(index, parent)
 	local model = Instance.new("Model")
@@ -450,8 +268,8 @@ local function buildPodium(index, parent)
 	end
 
 	buildSellZone(model, cf, bounds)
-	local roundSign = buildRoundSign(model, cf, bounds)
-	local avatar = buildPlayerStand(model, cf, bounds, index)
+	local roundSign = ArenaSign.Build(model, cf, bounds)
+	local avatar = ArenaAvatar.Build(model, cf, bounds, index)
 
 	-- Per-podium hierarchy. Each kind of object gets its own folder so they
 	-- never share a namespace:
@@ -506,6 +324,15 @@ function Arena.Build()
 		podiums[i] = p
 	end
 
+	-- Shared central stage. Two structures share the world centre:
+	--   • CarouselRing — decorative disc + 9 pedestals (dormant for now;
+	--     populates when a `kind = "carousel"` round runs).
+	--   • GodStage — two altars flanking the ring, light up during
+	--     `kind = "spacegod"` rounds.
+	local centerCFrame = CFrame.new(Config.Arena.PodiumOrigin)
+	CarouselRing.Build(container, centerCFrame)
+	GodStage.Build(container, centerCFrame)
+
 	local b = podiums[1].bounds
 	print(("[Arena] Built %d podiums  ·  hex %dx%d (size %.1f)  ·  bench %d slots"):format(
 		#podiums, Config.Board.Cols, Config.Board.Rows, Config.Board.HexSize, Config.Bench.Slots))
@@ -518,250 +345,39 @@ function Arena.Build()
 end
 
 -- ─── Public per-podium UI helpers ─────────────────────────────────────────
+-- Thin delegations into the sibling modules; kept on Arena.* so existing
+-- call sites don't move.
 
--- Update the floor sign for one podium.
 function Arena.SetRoundLabel(podium, stage, round)
-	if not podium or not podium.roundSign then return end
-	local gui = podium.roundSign:FindFirstChildOfClass("SurfaceGui")
-	local label = gui and gui:FindFirstChild("RoundLabel")
-	if label then
-		label.Text = string.format("%d-%d", stage or 1, round or 1)
-	end
+	ArenaSign.SetLabel(podium, stage, round)
 end
 
--- Update the player avatar's name and HP. Color tiers when HP drops.
 function Arena.SetAvatar(podium, opts)
-	if not podium or not podium.avatar then return end
-	local body = podium.avatar.PrimaryPart
-	local bb = body and body:FindFirstChild("PlayerOverhead")
-	if not bb then return end
-	if opts.displayName then
-		local n = bb:FindFirstChild("NameLabel")
-		if n then n.Text = opts.displayName end
-	end
-	if opts.hp and opts.maxHp and opts.maxHp > 0 then
-		local frac = math.clamp(opts.hp / opts.maxHp, 0, 1)
-		local color
-		if     frac > 0.60 then color = Color3.fromRGB( 90, 220, 110)
-		elseif frac > 0.30 then color = Color3.fromRGB(240, 200,  80)
-		else                    color = Color3.fromRGB(220,  80,  80) end
-		local hpBg = bb:FindFirstChild("HpBg")
-		local fill = hpBg and hpBg:FindFirstChild("HpFill")
-		local text = hpBg and hpBg:FindFirstChild("HpText")
-		if fill then
-			fill.Size = UDim2.fromScale(frac, 1)
-			fill.BackgroundColor3 = color
-		end
-		if text then
-			text.Text = string.format("%d / %d", math.max(0, math.floor(opts.hp + 0.5)), opts.maxHp)
-		end
-	end
+	ArenaAvatar.Set(podium, opts)
 end
 
--- Floating "-N HP" tween above the avatar. Used after a lost round.
 function Arena.ShowDamagePopup(podium, amount)
-	if not podium or not podium.avatar then return end
-	local body = podium.avatar.PrimaryPart
-	if not body or amount <= 0 then return end
-
-	local bb = Instance.new("BillboardGui")
-	bb.Size = UDim2.fromOffset(110, 32)
-	bb.StudsOffset = Vector3.new(0, body.Size.Y / 2 + 5, 0)
-	bb.AlwaysOnTop = true
-	bb.LightInfluence = 0
-	bb.Parent = body
-
-	local label = Instance.new("TextLabel")
-	label.Size = UDim2.fromScale(1, 1)
-	label.BackgroundTransparency = 1
-	label.Text = string.format("-%d HP", amount)
-	label.Font = Enum.Font.GothamBold
-	label.TextSize = 24
-	label.TextColor3 = Color3.fromRGB(255, 90, 90)
-	label.TextStrokeTransparency = 0.2
-	label.Parent = bb
-
-	local rise = TweenService:Create(bb,
-		TweenInfo.new(1.4, Enum.EasingStyle.Quad, Enum.EasingDirection.Out),
-		{ StudsOffset = Vector3.new(0, body.Size.Y / 2 + 10, 0) })
-	local fade = TweenService:Create(label,
-		TweenInfo.new(1.4, Enum.EasingStyle.Quad, Enum.EasingDirection.Out),
-		{ TextTransparency = 1, TextStrokeTransparency = 1 })
-	rise:Play()
-	fade:Play()
-	task.delay(1.4, function() if bb.Parent then bb:Destroy() end end)
+	ArenaPopups.ShowDamage(podium, amount)
 end
 
--- Brief flash + popup when a round is won. Visual sugar only.
 function Arena.ShowWinPopup(podium)
-	if not podium or not podium.avatar then return end
-	local body = podium.avatar.PrimaryPart
-	if not body then return end
-
-	local bb = Instance.new("BillboardGui")
-	bb.Size = UDim2.fromOffset(110, 32)
-	bb.StudsOffset = Vector3.new(0, body.Size.Y / 2 + 5, 0)
-	bb.AlwaysOnTop = true
-	bb.LightInfluence = 0
-	bb.Parent = body
-
-	local label = Instance.new("TextLabel")
-	label.Size = UDim2.fromScale(1, 1)
-	label.BackgroundTransparency = 1
-	label.Text = "WIN!"
-	label.Font = Enum.Font.GothamBold
-	label.TextSize = 24
-	label.TextColor3 = Color3.fromRGB(120, 240, 140)
-	label.TextStrokeTransparency = 0.2
-	label.Parent = bb
-
-	local rise = TweenService:Create(bb,
-		TweenInfo.new(1.4, Enum.EasingStyle.Quad, Enum.EasingDirection.Out),
-		{ StudsOffset = Vector3.new(0, body.Size.Y / 2 + 10, 0) })
-	local fade = TweenService:Create(label,
-		TweenInfo.new(1.4, Enum.EasingStyle.Quad, Enum.EasingDirection.Out),
-		{ TextTransparency = 1, TextStrokeTransparency = 1 })
-	rise:Play()
-	fade:Play()
-	task.delay(1.4, function() if bb.Parent then bb:Destroy() end end)
+	ArenaPopups.ShowWin(podium)
 end
-
--- ─── Little Legend prefab ────────────────────────────────────────────────
---
--- A custom Humanoid model per podium — the on-podium avatar. NOT the
--- player's Roblox character. CharacterAutoLoads stays false in Main.server;
--- this prefab is what the player sees and right-clicks to move.
---
--- Source priority:
---   1. ReplicatedStorage.LittleLegend (if a Model is present, clone it).
---   2. Built inline by buildDefaultPrefab (cube body + head + Humanoid +
---      HumanoidRootPart).
---
--- Walking: each prefab has a Humanoid. The server hands network ownership of
--- the HumanoidRootPart to the assigned player so the client can call
--- Humanoid:MoveTo with no replication round-trip. PlayerWalk on the client
--- finds its prefab by attribute (OwnerSlot = slotIndex) and walks it.
-
-local function buildDefaultPrefab()
-	local model = Instance.new("Model")
-	model.Name = "LittleLegend"
-
-	-- HumanoidRootPart: ANCHORED. Movement is a client-side CFrame tween in
-	-- PlayerWalk (no Roblox Humanoid:MoveTo, no physics, no jiggle) — TFT
-	-- Little Legend style. The Humanoid still exists below for animation
-	-- hooks later but we drive position ourselves.
-	local hrp = Instance.new("Part")
-	hrp.Name = "HumanoidRootPart"
-	hrp.Size = Vector3.new(2, 2, 1)
-	hrp.Transparency = 1
-	hrp.Anchored = true
-	hrp.CanCollide = false
-	hrp.CanQuery = false
-	hrp.TopSurface = Enum.SurfaceType.Smooth
-	hrp.BottomSurface = Enum.SurfaceType.Smooth
-	hrp.Parent = model
-	model.PrimaryPart = hrp
-
-	local body = Instance.new("Part")
-	body.Name = "Body"
-	body.Size = Vector3.new(3, 4, 3)
-	body.Color = Color3.fromRGB(120, 160, 220)
-	body.Material = Enum.Material.SmoothPlastic
-	body.CanCollide = true
-	body.CanQuery = false
-	body.Parent = model
-
-	local bodyWeld = Instance.new("Weld")
-	bodyWeld.Part0 = hrp
-	bodyWeld.Part1 = body
-	bodyWeld.C0 = CFrame.new(0, -1, 0)   -- body sits a touch below HRP
-	bodyWeld.Parent = hrp
-
-	local head = Instance.new("Part")
-	head.Name = "Head"
-	head.Size = Vector3.new(2, 1.6, 2)
-	head.Color = Color3.fromRGB(220, 195, 165)
-	head.Material = Enum.Material.SmoothPlastic
-	head.CanCollide = false
-	head.CanQuery = false
-	head.Parent = model
-
-	local headWeld = Instance.new("Weld")
-	headWeld.Part0 = body
-	headWeld.Part1 = head
-	headWeld.C0 = CFrame.new(0, body.Size.Y / 2 + head.Size.Y / 2, 0)
-	headWeld.Parent = body
-
-	-- Humanoid is kept so we can hook animations later (idle / walk / emote),
-	-- but we drive position ourselves — AutoRotate off, PlatformStand on so
-	-- the humanoid state machine doesn't try to push the (anchored) HRP.
-	local humanoid = Instance.new("Humanoid")
-	humanoid.RigType = Enum.HumanoidRigType.R15
-	humanoid.AutoRotate = false
-	humanoid.WalkSpeed = 0
-	humanoid.JumpHeight = 0
-	humanoid.BreakJointsOnDeath = false
-	humanoid.PlatformStand = true
-	humanoid.Parent = model
-
-	return model
-end
-
-local function getPrefab()
-	local stored = ReplicatedStorage:FindFirstChild("LittleLegend")
-	if stored and stored:IsA("Model") then
-		return stored:Clone()
-	end
-	return buildDefaultPrefab()
-end
-
-local seatState = {}   -- [player] = { prefab, podium }
 
 function Arena.SeatPlayerCharacter(podium, player)
-	if not podium or not podium.avatar or not player then return end
-
-	-- Idempotent: tear down any prior prefab for this player.
-	Arena.UnseatPlayerCharacter(player)
-
-	local avatarFolder = podium.avatar:FindFirstChild("Avatar") or podium.avatar
-	local prefab = getPrefab()
-	local hrp = prefab:FindFirstChild("HumanoidRootPart")
-	local humanoid = prefab:FindFirstChildOfClass("Humanoid")
-	if not hrp or not humanoid then
-		warn("[Arena] LittleLegend prefab missing HumanoidRootPart or Humanoid")
-		prefab:Destroy()
-		return
-	end
-
-	-- Position on the Stand top, facing the board.
-	local sx = podium.avatar:GetAttribute("SpawnX") or 0
-	local sy = podium.avatar:GetAttribute("SpawnY") or 0
-	local sz = podium.avatar:GetAttribute("SpawnZ") or 0
-	local fx = podium.avatar:GetAttribute("FaceX") or 1
-	local fz = podium.avatar:GetAttribute("FaceZ") or 0
-	prefab:PivotTo(CFrame.lookAt(Vector3.new(sx, sy, sz), Vector3.new(sx + fx, sy, sz + fz)))
-
-	-- Tag for the client. PlayerWalk finds its prefab by walking workspace
-	-- once on Init and matching this attribute. Also written on the HRP so
-	-- the client can locate the part directly without descending the model.
-	prefab:SetAttribute("OwnerSlot", podium.index)
-	hrp:SetAttribute("OwnerSlot", podium.index)
-
-	prefab.Parent = avatarFolder
-
-	-- HRP is anchored — no network-owner needed. PlayerWalk on the client
-	-- writes HRP.CFrame directly; since the part is anchored, replication
-	-- treats the client as the position authority and replicates back to
-	-- the server.
-
-	seatState[player] = { prefab = prefab, podium = podium }
+	ArenaSeats.Seat(podium, player)
 end
 
 function Arena.UnseatPlayerCharacter(player)
-	local entry = seatState[player]
-	if not entry then return end
-	seatState[player] = nil
-	if entry.prefab then entry.prefab:Destroy() end
+	ArenaSeats.Unseat(player)
 end
+
+-- Central stage hooks. Thin delegations so services don't reach into the
+-- World/ folder directly.
+function Arena.ShowGods(entries)       GodStage.Show(entries) end
+function Arena.HideGods()              GodStage.Hide() end
+function Arena.ShowCarousel(pedestals) CarouselRing.Show(pedestals) end
+function Arena.MarkCarouselClaimed(i, n) CarouselRing.MarkClaimed(i, n) end
+function Arena.HideCarousel()          CarouselRing.Hide() end
 
 return Arena

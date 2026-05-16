@@ -38,47 +38,54 @@ RoundFormat.FallbackBye = {
 
 RoundFormat.Stages = {
 	[1] = {
+		name = "Stage 1: Tutorial",
 		rounds = {
-			{ kind = "pve", label = "Wolves I",  enemies = { "wolf", "wolf", "wolf" },
-			  rewards = { gold = 0 } },
-			{ kind = "pve", label = "Wolves II", enemies = { "wolf", "wolf", "wolf", "wolf" },
+			{ kind = "pve", label = "Minions I",   enemies = { "wolf", "wolf", "wolf" },
+			  rewards = { gold = 0, components = 1 } },
+			{ kind = "pve", label = "Minions II",  enemies = { "wolf", "wolf", "wolf", "wolf" },
 			  rewards = { gold = 2 } },
-			{ kind = "carousel", label = "Augment" },
-			{ kind = "pve", label = "Krugs",     enemies = { "boar", "boar", "boar", "wolf" },
-			  rewards = { components = 1, gold = 2 } },
+			{ kind = "pve", label = "Minions III", enemies = { "boar", "boar", "wolf" },
+			  rewards = { gold = 2, components = 1 } },
+			{ kind = "spacegod", label = "Space Gods" },
 		},
 	},
 	[2] = {
+		name = "Stage 2: Early Skirmish",
 		rounds = {
-			{ kind = "pvp", label = "PvP" },
-			{ kind = "pvp", label = "PvP" },
-			{ kind = "pvp", label = "PvP" },
-			{ kind = "carousel", label = "Augment" },
-			{ kind = "pvp", label = "PvP" },
-			{ kind = "pvp", label = "PvP" },
-			{ kind = "pvp", label = "PvP" },
+			{ kind = "augment",  label = "Augment" },          -- Silver pick (2-1)
+			{ kind = "pvp",      label = "PvP" },
+			{ kind = "pvp",      label = "PvP" },
+			{ kind = "spacegod", label = "Space Gods" },
+			{ kind = "pvp",      label = "PvP" },
+			{ kind = "pvp",      label = "PvP" },
+			{ kind = "pve",      label = "Wolves", enemies = { "wolf", "wolf", "wolf", "wolf" },
+			  rewards = { gold = 3 } },
 		},
 	},
 	[3] = {
+		name = "Stage 3: Mid Game",
 		rounds = {
-			{ kind = "pvp", label = "PvP" },
-			{ kind = "pvp", label = "PvP" },
-			{ kind = "pvp", label = "PvP" },
-			{ kind = "carousel", label = "Augment" },
-			{ kind = "pvp", label = "PvP" },
-			{ kind = "pvp", label = "PvP" },
-			{ kind = "pvp", label = "PvP" },
+			{ kind = "pvp",      label = "PvP" },
+			{ kind = "augment",  label = "Augment" },          -- Gold pick (3-2)
+			{ kind = "pvp",      label = "PvP" },
+			{ kind = "spacegod", label = "Space Gods" },
+			{ kind = "pvp",      label = "PvP" },
+			{ kind = "pvp",      label = "PvP" },
+			{ kind = "pve",      label = "Krugs", enemies = { "boar", "boar", "boar", "wolf" },
+			  rewards = { gold = 3, components = 1 } },
 		},
 	},
 	[4] = {
+		name = "Stage 4: Power Spike",
 		rounds = {
-			{ kind = "pvp", label = "PvP" },
-			{ kind = "pvp", label = "PvP" },
-			{ kind = "pvp", label = "PvP" },
-			{ kind = "carousel", label = "Augment" },
-			{ kind = "pvp", label = "PvP" },
-			{ kind = "pvp", label = "PvP" },
-			{ kind = "pvp", label = "PvP" },
+			{ kind = "pvp",      label = "PvP" },
+			{ kind = "pvp",      label = "PvP" },
+			{ kind = "augment",  label = "Augment" },          -- Prismatic pick (4-3)
+			{ kind = "spacegod", label = "Space Gods" },
+			{ kind = "pvp",      label = "PvP" },
+			{ kind = "pvp",      label = "PvP" },
+			{ kind = "pve",      label = "Raptors", enemies = { "wolf", "wolf", "boar", "boar", "wolf" },
+			  rewards = { gold = 4, components = 1 } },
 		},
 	},
 	-- Stages 5+ fall through to a generated PvP-heavy schedule below.
@@ -89,14 +96,16 @@ RoundFormat.Stages = {
 -- forcing a manual entry every set of 7 rounds.
 local function generatedStage()
 	return {
+		name = "Late Game",
 		rounds = {
 			{ kind = "pvp", label = "PvP" },
 			{ kind = "pvp", label = "PvP" },
 			{ kind = "pvp", label = "PvP" },
-			{ kind = "carousel", label = "Augment" },
+			{ kind = "augment",  label = "Augment" },
 			{ kind = "pvp", label = "PvP" },
 			{ kind = "pvp", label = "PvP" },
-			{ kind = "pvp", label = "PvP" },
+			{ kind = "pve", label = "Birds",   enemies = { "wolf", "boar", "wolf", "boar", "wolf", "boar" },
+			  rewards = { gold = 5, components = 1 } },
 		},
 	}
 end
@@ -115,12 +124,25 @@ function RoundFormat.RoundsInStage(stage)
 	return #s.rounds
 end
 
+function RoundFormat.GetStageName(stage)
+	local s = stageEntry(stage)
+	return s.name or ("Stage " .. tostring(stage))
+end
+
 function RoundFormat.IsPvP(def)
 	return def and def.kind == "pvp"
 end
 
 function RoundFormat.IsCarousel(def)
 	return def and def.kind == "carousel"
+end
+
+function RoundFormat.IsAugment(def)
+	return def and def.kind == "augment"
+end
+
+function RoundFormat.IsSpaceGod(def)
+	return def and def.kind == "spacegod"
 end
 
 return RoundFormat

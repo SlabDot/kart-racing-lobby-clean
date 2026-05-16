@@ -21,6 +21,7 @@ local Players = game:GetService("Players")
 local ServerScriptService = game:GetService("ServerScriptService")
 
 local PlayerState = require(ServerScriptService:WaitForChild("Player"):WaitForChild("PlayerState"))
+local BotManager  = require(ServerScriptService:WaitForChild("Player"):WaitForChild("BotManager"))
 
 local Matchmaker = {}
 
@@ -30,15 +31,20 @@ Matchmaker.AI = "AI"
 
 local lastOpponent = {}  -- [userId] = userId
 
-local function isAlive(player)
-	local state = PlayerState.Get(player)
+local function isAlive(participant)
+	local state = PlayerState.Get(participant)
 	return state and not state.eliminated and (state.health or 0) > 0
 end
 
+-- Living roster = connected players + active bots. Bots have UserId < 0, so
+-- they slot into the pairings map identically.
 local function livingPlayers()
 	local out = {}
 	for _, p in ipairs(Players:GetPlayers()) do
 		if isAlive(p) then out[#out + 1] = p end
+	end
+	for _, b in ipairs(BotManager.All()) do
+		if isAlive(b) then out[#out + 1] = b end
 	end
 	return out
 end

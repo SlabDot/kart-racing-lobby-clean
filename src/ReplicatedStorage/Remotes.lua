@@ -8,7 +8,11 @@ local EVENT_NAMES = {
 	"SlotAssigned",
 	"StateChanged",         -- snapshot of the recipient's PlayerState
 	"LeaderboardChanged",   -- { [slot] = { name, level, health, eliminated } }
-	"CarouselOffer",        -- { phase = "open"|"close", augments = {{id, name, description, color, icon, rarity}}, endsAt = serverTime, pickedId? }
+	"CarouselOffer",        -- { phase = "open"|"update"|"close", pedestals = {{ index, championId, componentId, claimedBy?, claimedName? }}, endsAt? }
+	"AugmentOffer",         -- { phase = "open"|"close", augments = [{ id, name, description, rarity, icon, color }], endsAt? }
+	"SpaceGodOffer",        -- { phase = "open"|"close", stage, endsAt, cards = [{ godId, godName, title, color, icon, kind, label }, …] }
+	"RoundIntro",           -- { stage, round, label, kind, stageName }  — fired at the START of each planning phase
+	"MoveRejected",         -- { reason, from, target, extra? }  — server bounces an illegal MoveUnit back to the originating client
 	"MatchEnded",           -- { winnerSlot, winnerName, placements = { [1..N] = { slot, name, placement } } }
 }
 
@@ -21,7 +25,9 @@ local REQUEST_NAMES = {
 	"MoveUnit",         -- args: unitId, target = { kind = "bench", index } | { kind = "board", col, row }
 	"ToggleShopLock",   -- no args; flips state.shopLocked
 	"EquipItem",        -- args: itemBenchIndex (number), unitUid (number)
-	"CarouselPick",     -- args: augmentId (string)
+	"CarouselPick",     -- args: pedestalIndex (number)
+	"AugmentPick",      -- args: augmentId (string)
+	"SpaceGodPick",     -- args: cardIndex (1 or 2)
 }
 
 local Remotes = {}

@@ -188,7 +188,9 @@ LootData.TierWeightsByStage = {
 -- Stage 1 is gentle; stages ramp up. Inclusive integer range.
 
 LootData.OrbCountByStage = {
-	[1]     = { min = 1, max = 2 },
+	-- Stage 1 PvE rounds drop a single orb each (matches TFT 1-1/1-2/1-3).
+	[1]     = { min = 1, max = 1 },
+	-- X-7 creep rounds in later stages drop a small cluster.
 	[2]     = { min = 2, max = 3 },
 	[3]     = { min = 2, max = 3 },
 	DEFAULT = { min = 2, max = 4 },

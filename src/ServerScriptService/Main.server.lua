@@ -3,6 +3,7 @@ local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local ServerScriptService = game:GetService("ServerScriptService")
 
 local Remotes      = require(ReplicatedStorage:WaitForChild("Remotes"))
+local Assets       = require(ReplicatedStorage:WaitForChild("Assets"))
 local Arena        = require(ServerScriptService:WaitForChild("World"):WaitForChild("Arena"))
 local SlotManager  = require(ServerScriptService:WaitForChild("Player"):WaitForChild("SlotManager"))
 local PlayerState  = require(ServerScriptService:WaitForChild("Player"):WaitForChild("PlayerState"))
@@ -15,16 +16,25 @@ local ItemService  = require(ServerScriptService:WaitForChild("Unit"):WaitForChi
 local RoundManager = require(ServerScriptService:WaitForChild("Round"):WaitForChild("RoundManager"))
 local PickupService = require(ServerScriptService:WaitForChild("Player"):WaitForChild("PickupService"))
 local MatchLifecycle = require(ServerScriptService:WaitForChild("Round"):WaitForChild("MatchLifecycle"))
+local CarouselService = require(ServerScriptService:WaitForChild("Round"):WaitForChild("CarouselService"))
+local SpaceGodService = require(ServerScriptService:WaitForChild("Round"):WaitForChild("SpaceGodService"))
+local BotManager     = require(ServerScriptService:WaitForChild("Player"):WaitForChild("BotManager"))
 
 Players.CharacterAutoLoads = false
+
+-- Validate asset registry. Warns at boot for any required assets that
+-- are missing, instead of failing later at first use.
+Assets.Validate()
 
 local podiums = Arena.Build()
 SlotManager.Init(podiums)
 ShopPool.Init()
+
 ShopService.Init(podiums, function(player)
 	local slot = SlotManager.GetSlot(player)
 	return slot and slot.podium and slot.podium.index or nil
 end)
+
 BoardService.Init({
 	unitsByUid = ShopService.UnitsByUid(),
 	podiumForPlayer = function(player) return ShopService.PodiumFor(player) end,
@@ -64,6 +74,30 @@ PickupService.Init({
 	getPlayerState   = function(player) return PlayerState.Get(player) end,
 	pushSnapshot     = function(player) PlayerState.PushSnapshot(player) end,
 	spawnChampion    = spawnChampionLoot,
+})
+
+CarouselService.Init({
+	pushSnapshot         = function(player) PlayerState.PushSnapshot(player) end,
+	-- TFT-style carousel: each pedestal is a pre-rolled (champion, component)
+	-- pair, so the service needs to grant *specific* ids rather than rolling
+	-- itself.
+	-- Propagate the grant result so callers can detect "bench full" and
+	-- fall back to a compensating reward.
+	grantChampionById    = function(player, championId) return ShopService.GrantChampion(player, championId) end,
+	grantComponent       = function(player, componentId) ItemService.GrantComponent(player, componentId) end,
+})
+
+BotManager.Init({
+	seatAvatar   = function(bot, podium) Arena.SeatPlayerCharacter(podium, bot) end,
+	unseatAvatar = function(bot)         Arena.UnseatPlayerCharacter(bot) end,
+	setAvatar    = function(podium, opts) Arena.SetAvatar(podium, opts) end,
+})
+
+SpaceGodService.Init({
+	pushSnapshot         = function(player) PlayerState.PushSnapshot(player) end,
+	grantChampionOfCost  = function(player, cost) spawnChampionLoot(player, cost) end,
+	grantComponents      = function(player, count) ItemService.GrantComponents(player, count) end,
+	grantCompletedItem   = function(player) ItemService.GrantCompletedItem(player) end,
 })
 
 -- Round loop no longer runs immediately. MatchLifecycle waits for the
@@ -112,14 +146,10 @@ local function onPlayerAdded(player)
 	PlayerState.Create(player, slot.index)
 	RoundManager.PushInitialPhase(player)
 	ShopService.OnPlayerJoined(player)
-	-- Initialize the avatar's name + full HP on the podium so the side panel
-	-- + floor sign reflect this player from the moment they spawn in.
-	local Config = require(ReplicatedStorage:WaitForChild("Config"))
-	Arena.SetAvatar(slot.podium, {
-		displayName = player.DisplayName,
-		hp = Config.Economy.StartingHealth,
-		maxHp = Config.Economy.StartingHealth,
-	})
+	-- Stamp the player's display name above their podium avatar. HP is
+	-- no longer rendered in-world (leaderboard rail owns that), so the
+	-- old hp / maxHp kwargs are dropped.
+	Arena.SetAvatar(slot.podium, { displayName = player.DisplayName })
 	local initialState = PlayerState.Get(player)
 	if initialState then
 		Arena.SetRoundLabel(slot.podium, initialState.stage, initialState.round)

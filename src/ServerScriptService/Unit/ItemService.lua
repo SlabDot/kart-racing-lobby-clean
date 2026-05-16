@@ -205,6 +205,27 @@ function ItemService.CarryItemsThroughCombine(player, sourceSlots, keepSlot)
 	end
 end
 
+-- Push a random completed item id to the player's item bench. Used by
+-- the Space God "completed_item" offer kind.
+function ItemService.GrantCompletedItem(player)
+	local state = PlayerState.Get(player)
+	if not state then return end
+	local completed = Items.AllCompleted()
+	if #completed == 0 then return end
+	local id = completed[math.random(1, #completed)]
+	pushToItemBench(state, id)
+	PlayerState.PushSnapshot(player)
+end
+
+-- Push a SPECIFIC component id to the player's item bench. Used by the
+-- carousel where each pedestal has a pre-rolled component the picker takes.
+function ItemService.GrantComponent(player, componentId)
+	local state = PlayerState.Get(player)
+	if not state or not componentId then return end
+	pushToItemBench(state, componentId)
+	PlayerState.PushSnapshot(player)
+end
+
 -- Drop N random components into the player's item bench (PvE reward).
 function ItemService.GrantComponents(player, count)
 	local state = PlayerState.Get(player)

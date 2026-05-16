@@ -20,6 +20,12 @@ local Traits     = require(Screens:WaitForChild("Traits"))
 local Leaderboard = require(Screens:WaitForChild("Leaderboard"))
 local ItemBench  = require(Screens:WaitForChild("ItemBench"))
 local StatsPanel = require(Screens:WaitForChild("StatsPanel"))
+local Carousel      = require(Screens:WaitForChild("Carousel"))
+local AugmentPicker = require(Screens:WaitForChild("AugmentPicker"))
+local MatchEnd      = require(Screens:WaitForChild("MatchEnd"))
+local RoundIntro = require(Screens:WaitForChild("RoundIntro"))
+local MoveToast  = require(Screens:WaitForChild("MoveToast"))
+local SpaceGodPicker = require(Screens:WaitForChild("SpaceGodPicker"))
 
 local UI = {}
 
@@ -57,6 +63,30 @@ end
 
 function UI.MountStatsPanel()
 	return StatsPanel.new():Mount(getPlayerGui())
+end
+
+function UI.MountCarousel(props)
+	return Carousel.new(props):Mount(getPlayerGui())
+end
+
+function UI.MountAugmentPicker(props)
+	return AugmentPicker.new(props):Mount(getPlayerGui())
+end
+
+function UI.MountMatchEnd()
+	return MatchEnd.new():Mount(getPlayerGui())
+end
+
+function UI.MountRoundIntro()
+	return RoundIntro.new():Mount(getPlayerGui())
+end
+
+function UI.MountMoveToast()
+	return MoveToast.new():Mount(getPlayerGui())
+end
+
+function UI.MountSpaceGodPicker(props)
+	return SpaceGodPicker.new(props):Mount(getPlayerGui())
 end
 
 return UI

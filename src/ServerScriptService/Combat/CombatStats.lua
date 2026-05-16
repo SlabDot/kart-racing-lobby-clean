@@ -21,8 +21,13 @@ local CombatStats = {}
 function CombatStats.Now() return Workspace:GetServerTimeNow() end
 
 function CombatStats.PickByStar(value, star)
-	if type(value) == "table" then return value[star] or value[1] end
-	return value
+	local v
+	if type(value) == "table" then v = value[star] or value[1] else v = value end
+	-- Replicator trait: scale echo-cast effect amounts down.
+	if v and caster and caster._replicatorScale then
+		v = v * caster._replicatorScale
+	end
+	return v
 end
 
 function CombatStats.GetStat(c, statName)

@@ -14,14 +14,17 @@ local Champions = require(ReplicatedStorage:WaitForChild("Champions"))
 local ShopConfig = require(ReplicatedStorage:WaitForChild("ShopConfig"))
 local Remotes = require(ReplicatedStorage:WaitForChild("Remotes"))
 
-local PlayerState = require(ServerScriptService:WaitForChild("Player"):WaitForChild("PlayerState"))
-local ShopPool = require(ServerScriptService:WaitForChild("Shop"):WaitForChild("ShopPool"))
-local UnitService = require(ServerScriptService:WaitForChild("Unit"):WaitForChild("UnitService"))
+local PlayerState  = require(ServerScriptService:WaitForChild("Player"):WaitForChild("PlayerState"))
+local ShopPool     = require(ServerScriptService:WaitForChild("Shop"):WaitForChild("ShopPool"))
+local UnitService  = require(ServerScriptService:WaitForChild("Unit"):WaitForChild("UnitService"))
+local UnitRegistry = require(ServerScriptService:WaitForChild("Unit"):WaitForChild("UnitRegistry"))
 
 local ShopService = {}
 
 local podiumsByPlayer = {}    -- player -> podium
-local unitsByUid = {}         -- uid -> unit table (per-server global)
+-- Unit ownership now lives in UnitRegistry. The local alias preserves the
+-- existing call sites that read/write it directly within this module.
+local unitsByUid = UnitRegistry.All()
 local BoardService            -- lazy-required to break a cycle
 local RoundManager            -- lazy-required to avoid load-order coupling
 
@@ -121,11 +124,15 @@ function ShopService.Refresh(player)
 	local state = PlayerState.Get(player)
 	if not state or isEliminated(state) then return end
 	if not isPlanning() then return end
-	if state.gold < Config.Economy.RefreshCost then return end
-	-- Note: Roll() does NOT call ShopPool.Take — displayed cards are a
-	-- snapshot of remaining stock, decremented only at Buy. So we don't
-	-- need to return anything before re-rolling.
-	state.gold = state.gold - Config.Economy.RefreshCost
+	-- Augment: free rerolls are consumed first before charging gold.
+	if state.freeRerolls and state.freeRerolls > 0 then
+		state.freeRerolls = state.freeRerolls - 1
+	else
+		local cost = math.max(0, Config.Economy.RefreshCost
+			- (state.refreshCostReduction or 0))
+		if state.gold < cost then return end
+		state.gold = state.gold - cost
+	end
 	state.shopLocked = false   -- manual refresh always unlocks
 	ShopService.Roll(player)
 	PlayerState.PushSnapshot(player)
@@ -159,6 +166,11 @@ function ShopService.BuyXP(player)
 	PlayerState.PushSnapshot(player)
 end
 
+-- MoveRejected is a generic "action rejected" channel — also used here so
+-- a failed buy surfaces a toast on the client (bench full, not enough gold)
+-- instead of silently no-op'ing.
+local MoveRejected = Remotes.Get("MoveRejected")
+
 function ShopService.BuyShop(player, slotIndex)
 	local state = PlayerState.Get(player)
 	if not state or isEliminated(state) then return end
@@ -168,9 +180,24 @@ function ShopService.BuyShop(player, slotIndex)
 	if not championId then return end
 	local champ = Champions.Get(championId)
 	if not champ then return end
-	if state.gold < champ.cost then return end
+	if state.gold < champ.cost then
+		print(("[SHOP] %s buy reject %s — insufficient gold (have %d, need %d)"):format(
+			player.Name, championId, state.gold, champ.cost))
+		MoveRejected:FireClient(player, {
+			reason = "insufficient_gold",
+			extra  = { have = state.gold, need = champ.cost, championId = championId },
+		})
+		return
+	end
 	local benchIdx = firstEmptyBench(state)
-	if not benchIdx then return end
+	if not benchIdx then
+		print(("[SHOP] %s buy reject %s — bench full"):format(player.Name, championId))
+		MoveRejected:FireClient(player, {
+			reason = "bench_full",
+			extra  = { championId = championId },
+		})
+		return
+	end
 
 	-- Two players could race for the last copy of a champion that appeared
 	-- in both shops; Take returns false if stock has already run out.
@@ -199,6 +226,9 @@ function ShopService.BuyShop(player, slotIndex)
 	unit.model:SetAttribute("OwnerUserId", player.UserId)
 	unitsByUid[unit.uid] = unit
 	state.bench[benchIdx] = { uid = unit.uid, championId = championId, star = unit.star }
+
+	print(("[SHOP] %s bought %s uid=%d -> bench[%d]"):format(
+		player.Name, championId, unit.uid, benchIdx))
 
 	getBoardService().CheckCombines(player)
 	PlayerState.PushSnapshot(player)
@@ -288,9 +318,10 @@ function ShopService.BindRemotes()
 			ShopService.SellUnit(player, uid)
 		end
 	end)
-	Remotes.Get("MoveUnit").OnServerEvent:Connect(function(player, uid, target)
-		if typeof(uid) == "number" and typeof(target) == "table" then
-			getBoardService().MoveUnit(player, uid, target)
+	Remotes.Get("MoveUnit").OnServerEvent:Connect(function(player, from, target, expectedUid)
+		-- Wire shape: (from-location, to-location, expectedUid?).
+		if typeof(from) == "table" and typeof(target) == "table" then
+			getBoardService().MoveUnit(player, from, target, expectedUid)
 		end
 	end)
 	Remotes.Get("ToggleShopLock").OnServerEvent:Connect(function(player)

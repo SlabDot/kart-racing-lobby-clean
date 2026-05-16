@@ -14,6 +14,7 @@ local ReplicatedStorage = game:GetService("ReplicatedStorage")
 
 local Config = require(ReplicatedStorage:WaitForChild("Config"))
 local Remotes = require(ReplicatedStorage:WaitForChild("Remotes"))
+local Schema = require(ReplicatedStorage:WaitForChild("Schema"))
 
 local PlayerState = {}
 
@@ -49,12 +50,25 @@ end
 -- Fields the client reads. Everything else (lastResult, streak, eliminated,
 -- bookkeeping) stays server-side. Filtering keeps the StateChanged payload
 -- small AND avoids leaking server-only data into the client realm.
+--
+-- This list is the source of truth for the wire payload; `Schema.lua` is
+-- the human-readable description that documents WHY each field exists.
+-- A boot-time assertion below verifies the two don't drift.
 local CLIENT_FIELDS = {
 	"slot", "gold", "level", "xp", "health",
 	"shop", "shopLocked",
 	"bench", "board", "itemBench",
-	"phase", "stage", "round", "phaseEndsAt", "roundLabel", "roundKind",
+	"phase", "stage", "round", "phaseEndsAt", "roundLabel", "roundKind", "stageName",
 }
+
+-- Schema drift check — fails loudly if a field is added to either list
+-- without updating the other. Cheap; runs once at module load.
+do
+	local ok, err = Schema.AssertClientFieldsMatch(CLIENT_FIELDS)
+	if not ok then
+		warn("[PlayerState] " .. err)
+	end
+end
 
 -- Shrink a slot to the fields the client actually needs. Drops the
 -- per-slot `location` reference (the hex key / bench index is implicit

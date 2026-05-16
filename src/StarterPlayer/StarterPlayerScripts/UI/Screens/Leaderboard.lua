@@ -146,18 +146,21 @@ function Leaderboard:Render()
 		IgnoreGuiInset = true,
 		ZIndexBehavior = Enum.ZIndexBehavior.Sibling,
 		Children = {
+			-- TFT-style: vertical rail of portraits anchored to the right edge,
+			-- vertically centered. Each cell stays at CELL_W × CELL_H from the
+			-- old horizontal layout so the portrait visuals are unchanged.
 			e("Frame", {
-				Name = "PortraitStrip",
-				AnchorPoint = Vector2.new(0.5, 0),
-				Position = UDim2.new(0.5, 0, 0, 6),
-				Size = UDim2.fromOffset(CELL_W * MAX_SLOTS + 6 * (MAX_SLOTS - 1), CELL_H + 8),
+				Name = "PortraitRail",
+				AnchorPoint = Vector2.new(1, 0.5),
+				Position = UDim2.new(1, -8, 0.5, 0),
+				Size = UDim2.fromOffset(CELL_W + 8, CELL_H * MAX_SLOTS + 6 * (MAX_SLOTS - 1)),
 				BackgroundTransparency = 1,
 				Layout = {
 					Type = "UIListLayout",
-					FillDirection = Enum.FillDirection.Horizontal,
+					FillDirection = Enum.FillDirection.Vertical,
 					SortOrder = Enum.SortOrder.LayoutOrder,
 					HorizontalAlignment = Enum.HorizontalAlignment.Center,
-					VerticalAlignment = Enum.VerticalAlignment.Top,
+					VerticalAlignment = Enum.VerticalAlignment.Center,
 					Padding = UDim.new(0, 6),
 				},
 				Children = cells,

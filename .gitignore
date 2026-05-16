@@ -1,0 +1,14 @@
+# Wally-generated package tree. Regenerate with `wally install`.
+Packages/
+
+# Rojo build artifacts.
+*.rbxl
+*.rbxlx
+build.rbxl
+
+# Editor / OS noise.
+.DS_Store
+*.swp
+*~
+.vscode/
+.idea/

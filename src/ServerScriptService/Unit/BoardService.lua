@@ -6,12 +6,15 @@
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local ServerScriptService = game:GetService("ServerScriptService")
 
-local Config = require(ReplicatedStorage:WaitForChild("Config"))
-local Hex    = require(ReplicatedStorage:WaitForChild("Hex"))
+local Config    = require(ReplicatedStorage:WaitForChild("Config"))
+local Hex       = require(ReplicatedStorage:WaitForChild("Hex"))
 local Champions = require(ReplicatedStorage:WaitForChild("Champions"))
+local Remotes   = require(ReplicatedStorage:WaitForChild("Remotes"))
 
 local PlayerState = require(ServerScriptService:WaitForChild("Player"):WaitForChild("PlayerState"))
 local UnitService = require(ServerScriptService:WaitForChild("Unit"):WaitForChild("UnitService"))
+
+local MoveRejected = Remotes.Get("MoveRejected")
 
 local BoardService = {}
 
@@ -71,79 +74,175 @@ local function placeVisual(player, unit)
 	UnitService.PlaceVisual(podium, unit.model, unit.location)
 end
 
-function BoardService.MoveUnit(player, uid, target)
+local function fmtLoc(loc)
+	if type(loc) ~= "table" then return tostring(loc) end
+	if loc.kind == "bench" then return string.format("bench[%s]", tostring(loc.index)) end
+	if loc.kind == "board" then return string.format("board[%s,%s]", tostring(loc.col), tostring(loc.row)) end
+	return tostring(loc.kind)
+end
+
+-- Count how many slots on `state.board` are occupied.
+local function boardCount(state)
+	local n = 0
+	for _, slot in pairs(state.board) do
+		if slot then n = n + 1 end
+	end
+	return n
+end
+
+-- Pure validator: returns (ok, reason). `unit` is the resolved server-side
+-- unit; `from`/`target` are locations; `destSlot` is the slot at target (or
+-- nil for empty). The reason codes are stable wire strings — the client maps
+-- them to human messages. Order matches the original branching.
+local function validateMove(state, unit, from, target, destSlot)
+	if not validateLocation(target) then return false, "bad_target" end
+	if target.kind == "sell" then return true end   -- sell is its own path
+
+	-- Phase lock: outside planning, only board↔board swaps are legal.
+	if not getRoundManager().IsPlanning() then
+		if target.kind ~= "board" or from.kind ~= "board" or not destSlot then
+			return false, "phase_locked"
+		end
+	end
+
+	-- Same-slot drops: no-op. (Reported so the client toast can stay silent.)
+	if from.kind == target.kind then
+		if from.kind == "bench" and from.index == target.index then return false, "same_slot" end
+		if from.kind == "board" and from.col == target.col and from.row == target.row then
+			return false, "same_slot"
+		end
+	end
+
+	-- Team size cap: bench→empty-board move grows the army; swaps don't.
+	if target.kind == "board" and from.kind ~= "board" and not destSlot then
+		if boardCount(state) >= (state.level or 1) then
+			return false, "team_cap"
+		end
+	end
+
+	-- Swap target must still have its unit alive (race against combine/sell).
+	if destSlot and not context.unitsByUid[destSlot.uid] then
+		return false, "no_dest"
+	end
+
+	return true
+end
+
+-- Wire protocol: `MoveUnit(from, to, expectedUid?)`. Identity is the SLOT
+-- — a combine can swap the uid out from under an in-flight drag and the
+-- move still resolves to whatever currently sits at the source slot.
+-- `expectedUid` is a soft check (logged on mismatch, not enforced).
+function BoardService.MoveUnit(player, from, target, expectedUid)
+	local function fail(reason, extra)
+		print(("[BOARD] MoveUnit reject %s from=%s reason=%s"):format(
+			player.Name, fmtLoc(from), tostring(reason)))
+		-- "same_slot" is a silent no-op (player clicked-released without moving);
+		-- the client shouldn't toast it. Everything else gets a feedback ping.
+		if reason ~= "same_slot" then
+			MoveRejected:FireClient(player, {
+				reason = reason,
+				from   = from,
+				target = target,
+				extra  = extra,
+			})
+		end
+	end
+
+	-- Best-effort visual recovery for early-fail paths: if we can locate
+	-- the unit by `expectedUid`, snap its model back to wherever the
+	-- server thinks it should be. Without this, a client whose drop the
+	-- server rejected pre-resolution would see the unit stranded at the
+	-- predicted target.
+	local function recoverByExpectedUid()
+		if not expectedUid then return end
+		local recovered = context.unitsByUid[expectedUid]
+		if recovered and recovered.owner == player then
+			placeVisual(player, recovered)
+		end
+	end
+
 	local state = PlayerState.Get(player)
-	if not state or state.eliminated then return end
+	if not state or state.eliminated then
+		recoverByExpectedUid()
+		return fail("no_state")
+	end
+
+	if type(from) ~= "table" then
+		recoverByExpectedUid()
+		return fail("bad_from")
+	end
+
+	-- Resolve the unit by the client-claimed source slot. We then re-pin to
+	-- the server's authoritative `unit.location` for all subsequent slot
+	-- writes — if the client's claim drifted (combine mid-drag, malicious
+	-- client), the server's truth wins.
+	local claimSlot = getSlot(state, from)
+	if not claimSlot then
+		recoverByExpectedUid()
+		return fail("no_unit")
+	end
+
+	local uid  = claimSlot.uid
 	local unit = context.unitsByUid[uid]
-	if not unit or unit.owner ~= player then return end
+	if not unit or unit.owner ~= player then
+		recoverByExpectedUid()
+		return fail("no_unit")
+	end
+
+	-- Re-pin to server truth. The slot at the *unit's* actual location is
+	-- what we read items from and write back to.
+	local fromSlot = getSlot(state, unit.location) or claimSlot
+
+	if expectedUid and expectedUid ~= uid then
+		print(("[BOARD] MoveUnit %s slot=%s — uid drift (client=%d server=%d), using server identity"):format(
+			player.Name, fmtLoc(from), expectedUid, uid))
+	end
 
 	-- Stop any in-flight win celebration loop before we move the unit, so
 	-- the CombatSim coroutine that's looping UnitAnim.Run isn't fighting
 	-- the move's PivotTo on the same frame.
 	if unit.model then unit.model:SetAttribute("Celebrating", nil) end
 
-	-- Reject helper: re-place the source unit at its true server-side
-	-- location. This single PivotTo replicates to the client and overwrites
-	-- whatever predicted position the drag controller put it at.
-	local function reject()
+	-- Restore visual on rejection: server's PivotTo overwrites the client's
+	-- carry-prediction, snapping the model back to its true slot.
+	local function restoreVisual()
 		if unit then placeVisual(player, unit) end
 	end
 
-	if not validateLocation(target) then return reject() end
-
-	if target.kind == "sell" then
-		-- Sell is always legal (combat too) — delegate to ShopService so the
-		-- sell value + pool return live in one place.
+	-- Sell path: leave the canonical accept-log, then delegate.
+	if target and type(target) == "table" and target.kind == "sell" then
+		print(("[BOARD] MoveUnit %s uid=%d %s -> sell (champ=%s ★%d)"):format(
+			player.Name, uid, fmtLoc(unit.location), tostring(unit.championId), unit.star or 1))
 		require(ServerScriptService:WaitForChild("Shop"):WaitForChild("ShopService")).SellUnit(player, uid)
 		return
 	end
 
-	local from = unit.location
-	local destSlot = getSlot(state, target)
-
-	-- Outside planning, the only legal move is a board↔board swap (re-arrange
-	-- the army mid-fight). Anything else — placing from bench, putting on an
-	-- empty tile, or bench↔bench shuffles — is rejected.
-	if not getRoundManager().IsPlanning() then
-		if target.kind ~= "board" or from.kind ~= "board" or not destSlot then
-			return reject()
-		end
+	local destSlot = type(target) == "table" and getSlot(state, target) or nil
+	local ok, reason = validateMove(state, unit, unit.location, target, destSlot)
+	if not ok then
+		fail(reason, reason == "team_cap" and { level = state.level, count = boardCount(state) } or nil)
+		restoreVisual()
+		return
 	end
 
-	-- No-op when dropping on the same slot — re-place anyway so any client
-	-- prediction (e.g. hover offset) snaps back to canonical.
-	if from.kind == target.kind then
-		if from.kind == "bench" and from.index == target.index then return reject() end
-		if from.kind == "board" and from.col == target.col and from.row == target.row then return reject() end
-	end
+	print(("[BOARD] MoveUnit %s uid=%d %s -> %s  (champ=%s ★%d)%s"):format(
+		player.Name, uid, fmtLoc(unit.location), fmtLoc(target),
+		tostring(unit.championId), unit.star or 1,
+		destSlot and "  [swap]" or ""))
 
-	-- Team size = level. Moving a unit *onto* an empty hex from the bench
-	-- grows the board by 1. Swaps and board-to-board moves don't, so they're
-	-- exempt.
-	if target.kind == "board" and from.kind ~= "board" and not destSlot then
-		local count = 0
-		for _, slot in pairs(state.board) do
-			if slot then count = count + 1 end
-		end
-		if count >= (state.level or 1) then
-			return reject()
-		end
-	end
-
+	local fromLoc = unit.location
 	if destSlot then
-		-- Swap: move dest to from.
-		local destUid = destSlot.uid
-		local destUnit = context.unitsByUid[destUid]
-		if not destUnit then return reject() end
-		destUnit.location = from
-		setSlot(state, from, destSlot)
+		-- Swap: dest unit takes our source slot.
+		local destUnit = context.unitsByUid[destSlot.uid]
+		destUnit.location = fromLoc
+		setSlot(state, fromLoc, destSlot)
 		placeVisual(player, destUnit)
 	else
-		setSlot(state, from, nil)
+		setSlot(state, fromLoc, nil)
 	end
 
 	unit.location = target
-	setSlot(state, target, { uid = uid, championId = unit.championId, star = unit.star })
+	setSlot(state, target, { uid = uid, championId = unit.championId, star = unit.star, items = fromSlot.items })
 	placeVisual(player, unit)
 
 	BoardService.CheckCombines(player)
@@ -181,9 +280,18 @@ function BoardService.CheckCombines(player)
 
 	-- Iterate until no more combines are possible — necessary because a
 	-- 1->2 star combine can create the 3rd 2-star that triggers 2->3.
-	for _ = 1, 32 do
+	for iter = 1, 32 do
 		local g = findCombineGroup(state)
-		if not g then return end
+		if not g then
+			if iter > 1 then
+				print(("[COMBINE] %s — done after %d combine(s)"):format(player.Name, iter - 1))
+			end
+			return
+		end
+		local locStr = {}
+		for _, loc in ipairs(g.locs) do table.insert(locStr, fmtLoc(loc)) end
+		print(("[COMBINE] %s %s ★%d->%d  sources={%s}"):format(
+			player.Name, g.championId, g.star, g.star + 1, table.concat(locStr, ", ")))
 
 		-- Keep the first board location if any (preserves on-board placement
 		-- when possible), else first bench location.
@@ -245,6 +353,8 @@ function BoardService.CheckCombines(player)
 			context.unitsByUid[newUnit.uid] = newUnit
 			local newSlotEntry = { uid = newUnit.uid, championId = g.championId, star = newStar }
 			setSlot(state, keepLoc, newSlotEntry)
+			print(("[COMBINE] %s spawned newUid=%d at %s (★%d)  oldUid=%d destroyed"):format(
+				player.Name, newUnit.uid, fmtLoc(keepLoc), newStar, oldUid or -1))
 
 			-- Pool items from the three sources; equip up to MaxPerUnit on the
 			-- upgraded unit; overflow goes to the item bench.

@@ -26,13 +26,16 @@ local UnitAnim = {}
 
 -- Step a function over `duration` seconds. step(t) receives t in [0, 1]
 -- (final tick is guaranteed t = 1). Bails out if the model is reparented
--- (destroyed or sold) mid-animation.
+-- (destroyed or sold) mid-animation. If step returns false, exits early —
+-- the celebration loop uses this to abort the moment RestoreVisuals clears
+-- the Celebrating attribute, so a still-running tween can't overwrite the
+-- snap-back PivotTo.
 local function runOverTime(model, duration, step)
 	local startT = os.clock()
 	while true do
 		if not model or not model.Parent then return false end
 		local t = math.min(1, (os.clock() - startT) / duration)
-		step(t)
+		if step(t) == false then return false end
 		if t >= 1 then return true end
 		RunService.Heartbeat:Wait()
 	end
@@ -41,15 +44,23 @@ end
 local function easeOut(t) return 1 - (1 - t) * (1 - t) end
 
 -- Default WIN: small jump + one full spin around Y. Lands back at base.
+-- Aborts (step returns false) the moment the model's Celebrating attribute
+-- clears — that's the signal RestoreVisuals sends right before snapping the
+-- unit back to its planning slot, and we MUST stop pivoting at the old base
+-- or we'll undo that snap.
 local function defaultWin(model)
 	if not model.PrimaryPart then return end
 	local base = model:GetPivot()
 	local ok = runOverTime(model, 0.85, function(t)
+		if not model:GetAttribute("Celebrating") then return false end
 		local arc = math.sin(t * math.pi) * 4
 		local rot = t * math.pi * 2
 		model:PivotTo(base * CFrame.Angles(0, rot, 0) + Vector3.new(0, arc, 0))
 	end)
-	if ok then model:PivotTo(base) end
+	-- Only land back at base if the celebration was still active when we
+	-- finished. If it was cancelled, leave the model wherever RestoreVisuals
+	-- put it.
+	if ok and model:GetAttribute("Celebrating") then model:PivotTo(base) end
 end
 
 -- Default LOSE: tilt forward + sink, hold, then ease back upright.

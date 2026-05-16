@@ -23,11 +23,11 @@ local END_SCALE    = 1.0
 -- per-frame stepper because TweenService can't lerp Vector3 sizes on
 -- anchored parts cleanly when the part's CFrame is being driven elsewhere.
 local function tweenSize(part, fromSize, toSize, duration)
-	local startT = tick()
+	local startT = os.clock()
 	local conn
 	conn = game:GetService("RunService").Heartbeat:Connect(function()
 		if not part.Parent then conn:Disconnect(); return end
-		local t = math.min(1, (tick() - startT) / duration)
+		local t = math.min(1, (os.clock() - startT) / duration)
 		part.Size = fromSize:Lerp(toSize, t)
 		if t >= 1 then conn:Disconnect() end
 	end)

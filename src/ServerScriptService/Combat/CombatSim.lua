@@ -47,6 +47,8 @@ local CombatHex       = require(ServerScriptService:WaitForChild("Combat"):WaitF
 local CombatStats     = require(ServerScriptService:WaitForChild("Combat"):WaitForChild("CombatStats"))
 local CombatTargeting = require(ServerScriptService:WaitForChild("Combat"):WaitForChild("CombatTargeting"))
 local CombatVfx       = require(ServerScriptService:WaitForChild("Combat"):WaitForChild("CombatVfx"))
+local TraitResolver   = require(ServerScriptService:WaitForChild("Combat"):WaitForChild("TraitResolver"))
+local AugmentService  = require(ServerScriptService:WaitForChild("Round"):WaitForChild("AugmentService"))
 
 local CombatSim = {}
 
@@ -134,7 +136,7 @@ local function buildCombatants(state, enemies)
 		local def, stats
 		if enemy.isCreep then
 			def = Creeps.Get(enemy.id)
-			stats = Creeps.CombatStats(enemy.id)
+			stats = Creeps.CombatStats(enemy.id, enemy.stage or 1)
 		else
 			def = Champions.Get(enemy.id)
 			stats = Champions.CombatStats(enemy.id, enemy.star or 1)
@@ -144,6 +146,11 @@ local function buildCombatants(state, enemies)
 			table.insert(list, makeCombatant("enemy", enemy.col, enemy.row, stats, enemy.model, def, enemy.star or 1, enemy.items))
 		end
 	end
+	-- Apply trait bonuses to all player-side combatants before the first tick.
+	TraitResolver.Apply(list, state.board)
+	-- Apply persistent augment stat bonuses (AD/AS/HP/Armor/MR multipliers).
+	AugmentService.ApplyStatBonuses(list, state)
+
 	return list
 end
 
@@ -222,11 +229,21 @@ local function tickCombat(combatants, podium, dt)
 		-- 4) Ability cast when mana is full.
 		if c.maxMana > 0 and c.mana >= c.maxMana then
 			CombatEffects.Cast(c, combatants, podium)
-			-- Item: ability fires twice. Slight delay so beams/aoe don't stack
-			-- on the same frame; safe-guards against dying mid-window.
+			-- Item: ability fires twice (doubleCast item stat).
 			if c.doubleCast and not c.dead then
 				task.delay(0.35, function()
 					if not c.dead then CombatEffects.Cast(c, combatants, podium) end
+				end)
+			end
+			-- Replicator trait: ability fires a second time at reduced strength.
+			if c.replicatorStrength and c.replicatorStrength > 0 and not c.dead then
+				local strength = c.replicatorStrength
+				task.delay(0.5, function()
+					if c.dead then return end
+					-- Scale amounts down via a temporary buff
+					c._replicatorScale = strength
+					CombatEffects.Cast(c, combatants, podium)
+					c._replicatorScale = nil
 				end)
 			end
 			-- Item: cast ramp (permanent AD bump) + cast shield (refresh).
@@ -293,6 +310,15 @@ local function tickCombat(combatants, podium, dt)
 					local critMul = isCrit and (1.5 + (c.critDmg or 0)) or 1.0
 
 					local baseDmg = CombatStats.GetStat(c, "ad") * critMul
+
+					-- Sniper trait: +X% damage per hex between attacker and target.
+					if c.sniperTier and c.sniperTier > 0 and c.target then
+						local hexDist = CombatHex.Distance(c, c.target)
+						local ampPerHex = c.sniperTier == 1 and 0.15
+						              or  c.sniperTier == 2 and 0.25
+						              or  0.35
+						baseDmg = baseDmg * (1 + ampPerHex * math.max(0, hexDist - 1))
+					end
 
 					-- Executioner: bonus damage to low-HP targets.
 					if c.execThresh > 0 and c.target.maxHp > 0

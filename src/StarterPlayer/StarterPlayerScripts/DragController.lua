@@ -51,7 +51,14 @@ local HIDDEN_T = 1
 local SHOWN_T = 0.1
 local SWAP_BLUE = Color3.fromRGB(120, 220, 255)  -- swap-target slot outline
 local SWAP_GOLD = Color3.fromRGB(255, 215, 90)   -- slot under cursor
+local OVER_CAP  = Color3.fromRGB(220, 90, 90)    -- hex tinted red when team_cap would be exceeded
 local swapMarkers = {}  -- set of bench-slot parts tinted blue this drag
+
+-- Snapshot of the local player's team state, pushed in via SetTeamState by
+-- the StateChanged subscriber. Used to predict the server-side team_cap
+-- check so empty board tiles tint red instead of blue when at the limit.
+local teamLevel = 1
+local teamBoardCount = 0
 
 -- Walk up from a hit to find a unit Model owned by the local player.
 local function findOwnedUnitModel(instance)
@@ -185,13 +192,30 @@ local function restoreCell(part)
 	if c then tintCell(part, c) end
 end
 
-local function hoverColor(part)
+-- True if dropping at `target` while `hitUnit==nil` (empty tile) would
+-- bounce off the server's team_cap check. Predicts the same condition used
+-- in BoardService.validateMove so the tile turns red BEFORE the drop fires.
+local function wouldExceedCap(target, hitUnit)
+	if not dragging or not target then return false end
+	if target.kind ~= "board" then return false end
+	if hitUnit then return false end                          -- swaps don't grow the army
+	if dragging.fromLoc.kind == "board" then return false end  -- board→board doesn't grow
+	return teamBoardCount >= teamLevel
+end
+
+local function hoverColor(part, target, hitUnit)
 	if part:GetAttribute("SellZone") then return Color3.fromRGB(255, 90, 90) end
+	if wouldExceedCap(target, hitUnit) then return OVER_CAP end
 	return SWAP_GOLD
 end
 
-local function setHover(part)
-	if hoverHighlight == part then return end
+local function setHover(part, target, hitUnit)
+	if hoverHighlight == part then
+		-- Same tile, but target context may have changed (e.g. an enemy unit
+		-- walked off it) — re-tint without churning the restore path.
+		if part then tintCell(part, hoverColor(part, target, hitUnit)) end
+		return
+	end
 	if hoverHighlight then
 		-- Restore: bench slots stay blue if a drag is active and the slot is
 		-- one of the swap-target slots; otherwise back to their rest color.
@@ -203,7 +227,7 @@ local function setHover(part)
 	end
 	hoverHighlight = part
 	if part then
-		tintCell(part, hoverColor(part))
+		tintCell(part, hoverColor(part, target, hitUnit))
 	end
 end
 
@@ -342,16 +366,166 @@ local function clearSwapMarkers()
 	swapMarkers = {}
 end
 
+-- Read the unit's current server-authoritative location off the model
+-- attributes. Returns the same shape we send on the wire: { kind, ... }.
+local function readLocFromModel(model)
+	local locKind = model:GetAttribute("LocKind")
+	if locKind == "bench" then
+		local idx = model:GetAttribute("LocIndex")
+		if type(idx) == "number" then return { kind = "bench", index = idx } end
+	elseif locKind == "board" then
+		local col = model:GetAttribute("LocCol")
+		local row = model:GetAttribute("LocRow")
+		if type(col) == "number" and type(row) == "number" then
+			return { kind = "board", col = col, row = row }
+		end
+	end
+	return nil
+end
+
+-- Find the slot Part (bench cell or hex tile) on `podium` for a given
+-- location. Returns nil if the location is malformed or the part is
+-- missing.
+local function findSlotPart(podium, loc)
+	if not podium or not loc then return nil end
+	if loc.kind == "bench" then
+		local folder = podium:FindFirstChild("Bench")
+		return folder and folder:FindFirstChild("Bench_" .. tostring(loc.index))
+	elseif loc.kind == "board" then
+		local folder = podium:FindFirstChild("Tiles")
+		return folder and folder:FindFirstChild("Tile_" .. tostring(loc.col) .. "," .. tostring(loc.row))
+	end
+	return nil
+end
+
+-- Cache of recently-dragged models so a server reject (which fires AFTER
+-- `endDrag` has already cleared `dragging`) can snap the model back.
+-- Tracked by uid so the MoveRejected handler can route reliably even if
+-- multiple drops are in flight.
+local lastDrags = {}        -- [uid] = { model, fromLoc, expiresAt }
+local LAST_DRAG_TTL = 3
+
+local function rememberDrag(uid, model, fromLoc)
+	if not uid then return end
+	lastDrags[uid] = { model = model, fromLoc = fromLoc, expiresAt = os.clock() + LAST_DRAG_TTL }
+end
+
+-- Snap one of the local player's units back to its server-authoritative
+-- slot. Called when the server rejects a move; the server's PivotTo
+-- doesn't replicate when the server-side CFrame is already at the target
+-- (rejects don't move the unit), so we have to undo the client-side
+-- prediction here. `payload` is the MoveRejected wire payload.
+function DragController.HandleMoveReject(payload)
+	if not payload then return end
+	local fromLoc = payload.from
+	if type(fromLoc) ~= "table" then return end
+
+	-- Garbage-collect any expired drag entries while we're here.
+	local now = os.clock()
+	for uid, info in pairs(lastDrags) do
+		if info.expiresAt < now or not info.model or not info.model.Parent then
+			lastDrags[uid] = nil
+		end
+	end
+
+	-- Find the dragged model — prefer the most-recent drag (any uid) that
+	-- matches the rejected `from` location. If we miss, fall back to any
+	-- model owned by the local player at that location (the server has
+	-- the LocKind/LocIndex attrs still pointing at the source slot,
+	-- since the rejected move didn't update them).
+	local model
+	for _, info in pairs(lastDrags) do
+		if info.fromLoc and info.fromLoc.kind == fromLoc.kind then
+			if (fromLoc.kind == "bench" and info.fromLoc.index == fromLoc.index)
+				or (fromLoc.kind == "board" and info.fromLoc.col == fromLoc.col and info.fromLoc.row == fromLoc.row) then
+				model = info.model
+				break
+			end
+		end
+	end
+	if not model or not model.Parent then
+		-- Fallback search: walk owned models for one with matching loc attrs.
+		for _, podium in ipairs(Workspace:GetDescendants()) do
+			if podium:IsA("Model") and podium.Name:sub(1, 7) == "Podium_" then
+				local units = podium:FindFirstChild("Units")
+				if units then
+					for _, m in ipairs(units:GetChildren()) do
+						if m:IsA("Model")
+							and m:GetAttribute("OwnerUserId") == LocalPlayer.UserId
+							and m:GetAttribute("LocKind") == fromLoc.kind
+							and (fromLoc.kind ~= "bench" or m:GetAttribute("LocIndex") == fromLoc.index)
+							and (fromLoc.kind ~= "board" or (m:GetAttribute("LocCol") == fromLoc.col
+								and m:GetAttribute("LocRow") == fromLoc.row)) then
+							model = m
+							break
+						end
+					end
+				end
+				if model then break end
+			end
+		end
+	end
+
+	if not model or not model.PrimaryPart or not model.Parent then return end
+	local podium = model.Parent and model.Parent.Parent
+	local slot = findSlotPart(podium, fromLoc)
+	if not slot then return end
+	local body = model.PrimaryPart
+	local lift = body.Size.Y / 2 + 0.3
+	model:PivotTo(CFrame.new(slot.Position + Vector3.new(0, lift, 0)))
+	print(("[DRAG] snap-back uid=%s -> %s (server rejected)"):format(
+		tostring(model:GetAttribute("Uid")), fromLoc.kind))
+end
+
 local function startDrag(unitModel)
 	if not unitModel.PrimaryPart then return end
+	local uid = unitModel:GetAttribute("Uid")
+	local champ = unitModel:GetAttribute("ChampionId")
+	local star  = unitModel:GetAttribute("Star") or 1
+	local fromLoc = readLocFromModel(unitModel)
+	if not fromLoc then
+		print(("[DRAG] start aborted — model has no LocKind (uid=%s)"):format(tostring(uid)))
+		return
+	end
+	print(("[DRAG] start uid=%s champ=%s ★%d from=%s"):format(
+		tostring(uid), tostring(champ), star, fromLoc.kind))
 	dragging = {
-		uid = unitModel:GetAttribute("Uid"),
+		uid = uid,
+		fromLoc = fromLoc,     -- captured at drag-start; stays valid even if uid changes mid-drag (combine)
 		model = unitModel,
 		originalCF = unitModel:GetPivot(),
 		lastTarget = nil,
 		lastSlot = nil,
 		podium = podiumFromUnit(unitModel),
 	}
+	-- Cache this drag for the MoveRejected handler — server reject events
+	-- fire AFTER endDrag has cleared `dragging`, so we need a separate
+	-- ledger to look up the model.
+	rememberDrag(uid, unitModel, fromLoc)
+	-- Cancel-on-destroy: if the dragged model gets unparented mid-drag (combine
+	-- destroyed it, sold mid-air, podium torn down), drop the drag cleanly so
+	-- we don't keep referencing a dead instance and don't FireServer with a
+	-- stale identity.
+	dragging.ancestryConn = unitModel.AncestryChanged:Connect(function(_, parent)
+		if parent == nil and dragging and dragging.model == unitModel then
+			print(("[DRAG] cancel — dragged model destroyed mid-drag (uid=%s)"):format(tostring(uid)))
+			-- Defer to next frame so endDrag(false) sees a clean state.
+			task.defer(function()
+				if dragging and dragging.model == unitModel then
+					dragging.lastTarget = nil
+					-- Use the same end-of-drag teardown path:
+					local hl = dragging.highlight
+					if hl then hl:Destroy() end
+					if dragging.ancestryConn then dragging.ancestryConn:Disconnect() end
+					dragging = nil
+					setHover(nil)
+					setGridVisible(nil)
+					clearSwapMarkers()
+					if dragChangedListener then dragChangedListener(nil, nil) end
+				end
+			end)
+		end
+	end)
 	local hl = Instance.new("Highlight")
 	hl.Name = "DragHL"
 	hl.FillColor = Color3.fromRGB(255, 255, 200)
@@ -387,7 +561,17 @@ local function endDrag(commit)
 		if dragging.lastSlot then
 			snapToSlot(dragging.lastSlot)
 		end
-		MoveUnit:FireServer(dragging.uid, dragging.lastTarget)
+		local t = dragging.lastTarget
+		local tStr
+		if t.kind == "bench" then tStr = "bench[" .. tostring(t.index) .. "]"
+		elseif t.kind == "board" then tStr = "board[" .. tostring(t.col) .. "," .. tostring(t.row) .. "]"
+		else tStr = tostring(t.kind) end
+		print(("[DRAG] drop uid=%s from=%s -> %s"):format(
+			tostring(dragging.uid), dragging.fromLoc.kind, tStr))
+		-- New protocol: (from-location, target-location, expectedUid). Server
+		-- resolves the unit by the source slot — uid drift from a combine
+		-- mid-drag is logged but tolerated.
+		MoveUnit:FireServer(dragging.fromLoc, dragging.lastTarget, dragging.uid)
 	else
 		-- No valid drop → restore original visual immediately. The pivot may
 		-- be stale if the unit was being shoved around by CombatSim during
@@ -398,6 +582,7 @@ local function endDrag(commit)
 	end
 
 	if dragging.highlight then dragging.highlight:Destroy() end
+	if dragging.ancestryConn then dragging.ancestryConn:Disconnect() end
 	dragging = nil
 	setHover(nil)
 	setGridVisible(nil)
@@ -413,6 +598,7 @@ function DragController.SellCarried()
 	if not dragging then return end
 	SellUnit:FireServer(dragging.uid)
 	if dragging.highlight then dragging.highlight:Destroy() end
+	if dragging.ancestryConn then dragging.ancestryConn:Disconnect() end
 	dragging = nil
 	setHover(nil)
 	setGridVisible(nil)
@@ -430,6 +616,14 @@ end
 
 function DragController.SetEmptyClickListener(fn)
 	emptyClickListener = fn
+end
+
+-- Mirror the player's level + occupied-board-slot count so the drag
+-- controller can predict the server's team_cap check and tint forbidden
+-- tiles red during a bench→board carry.
+function DragController.SetTeamState(level, count)
+	if type(level) == "number" then teamLevel = level end
+	if type(count) == "number" then teamBoardCount = count end
 end
 
 local function isPickInput(input)
@@ -516,7 +710,7 @@ function DragController.Init()
 				end
 			end
 			if target and slotPart then
-				setHover(slotPart)
+				setHover(slotPart, target, hitUnit)
 				dragging.lastTarget = target
 				dragging.lastSlot = slotPart
 			else

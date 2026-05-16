@@ -98,6 +98,13 @@ local function runStateMachine()
 			startCountdown()
 			break
 		end
+		-- Empty server (every expected player disconnected, or solo who
+		-- left during WAITING) → skip the rest of the timeout and end
+		-- immediately. Saves a 30s idle on an abandoned match server.
+		if arrivedTotal() == 0 and #Players:GetPlayers() == 0 then
+			setState(STATE_ENDED)
+			return
+		end
 		if waitDeadline and os.clock() >= waitDeadline then
 			startCountdown()
 			break

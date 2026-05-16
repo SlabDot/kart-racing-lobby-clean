@@ -30,7 +30,7 @@ local Handlers = {}
 
 Handlers.damage = function(eff, caster, target, combatants, podium)
 	if not target or target.dead then return end
-	local amount = CombatStats.PickByStar(eff.amount, caster.star)
+	local amount = CombatStats.PickByStar(eff.amount, caster.star, caster)
 	if not amount then return end
 	CombatDamage.ApplyAbility(target, amount, caster)
 	CombatVfx.Beam(caster, target, eff.color or "spell")
@@ -38,7 +38,7 @@ end
 
 Handlers.execute = function(eff, caster, target, combatants, podium)
 	if not target or target.dead then return end
-	local amount = CombatStats.PickByStar(eff.amount, caster.star)
+	local amount = CombatStats.PickByStar(eff.amount, caster.star, caster)
 	CombatDamage.ApplyAbility(target, amount, caster)
 	CombatVfx.Beam(caster, target, eff.color or "spell")
 	if not target.dead and (target.hp / target.maxHp) <= (eff.threshold or 0.25) then
@@ -49,7 +49,7 @@ end
 Handlers.aoe_damage = function(eff, caster, target, combatants, podium)
 	local center = (eff.center == "self") and caster or target
 	if not center then return end
-	local amount = CombatStats.PickByStar(eff.amount, caster.star)
+	local amount = CombatStats.PickByStar(eff.amount, caster.star, caster)
 	local radius = eff.radius or 1
 	CombatVfx.AoeBurst(center, radius, eff.color or "fire")
 	for _, c in ipairs(combatants) do
@@ -77,7 +77,7 @@ end
 
 Handlers.chain_damage = function(eff, caster, target, combatants, podium)
 	if not target or target.dead then return end
-	local initial = CombatStats.PickByStar(eff.initial, caster.star)
+	local initial = CombatStats.PickByStar(eff.initial or eff.amount, caster.star, caster)
 	local falloff = eff.falloff or 0.7
 	local jumps = eff.jumps or 2
 	local colorKey = eff.color or "chain"
@@ -107,7 +107,7 @@ end
 
 Handlers.heal = function(eff, caster, target, combatants, podium)
 	if not target or target.dead then return end
-	local amount = CombatStats.PickByStar(eff.amount, caster.star)
+	local amount = CombatStats.PickByStar(eff.amount, caster.star, caster)
 	target.hp = math.min(target.maxHp, target.hp + amount)
 	CombatBars.UpdateHp(target)
 	CombatVfx.FlashHeal(target)
@@ -116,7 +116,7 @@ end
 
 Handlers.buff = function(eff, caster, target, combatants, podium)
 	if not target then return end
-	local mult = CombatStats.PickByStar(eff.multiplier, caster.star) or 1
+	local mult = CombatStats.PickByStar(eff.multiplier or eff.amount, caster.star, caster) or 1
 	target.buffs = target.buffs or {}
 	table.insert(target.buffs, {
 		stat = eff.stat,
@@ -127,7 +127,7 @@ end
 
 Handlers.shield = function(eff, caster, target, combatants, podium)
 	if not target then return end
-	local amount = CombatStats.PickByStar(eff.amount, caster.star)
+	local amount = CombatStats.PickByStar(eff.amount, caster.star, caster)
 	target.shield = (target.shield or 0) + amount
 	target.shieldExpiresAt = CombatStats.Now() + (eff.duration or 6)
 end
@@ -138,7 +138,7 @@ end
 
 Handlers.dot = function(eff, caster, target, combatants, podium)
 	if not target or target.dead then return end
-	local total = CombatStats.PickByStar(eff.totalAmount, caster.star)
+	local total = CombatStats.PickByStar(eff.totalAmount or eff.amount, caster.star, caster)
 	local duration = eff.duration or 4
 	target.dots = target.dots or {}
 	table.insert(target.dots, {

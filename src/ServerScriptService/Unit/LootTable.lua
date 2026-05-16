@@ -70,16 +70,19 @@ local KIND_GRANTS = {
 		return any
 	end,
 	completedItem = function(state, def, _ctx)
-		-- Drop random completed item(s) into the first empty itemBench
-		-- slot(s). ItemService.EquipItem handles both completed + component
-		-- items at equip time, so this just lands the id in the bench.
 		local completed = Items.AllCompleted and Items.AllCompleted() or nil
 		if not completed or #completed == 0 then return false end
 		local any = false
+		-- Track the last granted item name for the popup
+		def._lastGrantedName = nil
 		for _ = 1, (def.count or 1) do
 			local id = completed[math.random(1, #completed)]
 			for i = 1, Items.BenchSize do
-				if state.itemBench[i] == nil then state.itemBench[i] = id; any = true; break end
+				if state.itemBench[i] == nil then
+					state.itemBench[i] = id
+					def._lastGrantedName = (Items.Get(id) and Items.Get(id).name) or id
+					any = true; break
+				end
 			end
 		end
 		return any
@@ -103,6 +106,8 @@ local KIND_POPUPS = {
 	end,
 	completedItem = function(def)
 		local n = def.count or 1
+		local name = def._lastGrantedName
+		if name then return "+" .. name end
 		if n == 1 then return "+ ITEM" end
 		return string.format("+ %d ITEMS", n)
 	end,
@@ -188,6 +193,12 @@ function LootTable.RollOutcomeKey(tier, stage)
 	if not band or not band.contents or #band.contents == 0 then return nil end
 	local pick = pickWeighted(band.contents, function(row) return row.weight end)
 	return pick.outcome
+end
+
+-- Look up a tier def by name. Used by RoundManager → PickupService to share
+-- a pre-rolled tier list across all players in the round.
+function LootTable.TierByName(name)
+	return tierByName[name]
 end
 
 -- How many orbs to drop for a single combat win at the given stage.

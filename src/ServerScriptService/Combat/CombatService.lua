@@ -101,26 +101,52 @@ local function placeEnemyModel(model, podium, col, row)
 	model.Parent = podium.enemiesFolder
 end
 
--- Spread creeps across cols in the back two enemy rows. Uses center-out
--- placement so 1/2/3 creeps look symmetric.
-local function creepPositions(count)
+-- Place creeps role-aware: melee on the front enemy row (closest to the
+-- player), ranged on the back row. Within a row, center-out so 1/2/3 creeps
+-- look symmetric. Rows 0 = back, PlayerRowStart-1 = front of enemy zone.
+local function creepPositions(creepIds)
 	local cols = Config.Board.Cols
-	local positions = {}
-	local back = 0      -- furthest from player
-	local mid  = 1      -- one row in
 	local centerCol = math.floor((cols - 1) / 2)
-	local rowOrder = { back, mid, back - 1 < 0 and mid or back, mid + 1 }  -- safe fallback
-	rowOrder = { back, mid }  -- only use rows 0 and 1
-	local i = 0
-	while #positions < count do
-		local row = rowOrder[(i % #rowOrder) + 1]
-		local offset = math.floor(i / #rowOrder)
-		local sign = (i % 2 == 0) and 1 or -1
-		local col = centerCol + sign * math.floor((offset + 1) / 2)
-		col = math.clamp(col, 0, cols - 1)
-		table.insert(positions, { col = col, row = row })
-		i = i + 1
-		if i > 64 then break end   -- safety
+	local frontRow = Config.Board.PlayerRowStart - 1   -- closest to player
+	local backRow  = math.max(0, frontRow - 1)         -- one back of that
+
+	local function spread(count, row, takenCols)
+		local result = {}
+		local i = 0
+		while #result < count do
+			local offset = math.floor(i / 2)
+			local sign = (i % 2 == 0) and 1 or -1
+			local col = math.clamp(centerCol + sign * offset, 0, cols - 1)
+			-- Avoid stacking on a col already used in this row.
+			local key = row .. ":" .. col
+			if not takenCols[key] then
+				takenCols[key] = true
+				table.insert(result, { col = col, row = row })
+			end
+			i = i + 1
+			if i > 64 then break end
+		end
+		return result
+	end
+
+	-- Partition by role; default to "melee" for backwards compat.
+	local melees, rangeds = {}, {}
+	for idx, id in ipairs(creepIds) do
+		local def = Creeps.Get(id)
+		if def and def.role == "ranged" then
+			rangeds[#rangeds + 1] = idx
+		else
+			melees[#melees + 1] = idx
+		end
+	end
+
+	local taken = {}
+	local positions = {}
+	for slot, pos in ipairs(spread(#melees, frontRow, taken)) do
+		positions[melees[slot]] = pos
+	end
+	for slot, pos in ipairs(spread(#rangeds, backRow, taken)) do
+		positions[rangeds[slot]] = pos
 	end
 	return positions
 end
@@ -163,15 +189,16 @@ end
 -- Build a PvE enemy list from a list of creep IDs declared on a RoundFormat
 -- round entry. Positions are picked center-out on the back enemy rows so
 -- 1/2/3+ creeps look symmetric.
-local function buildPveList(creepIds)
+local function buildPveList(creepIds, stage)
 	if not creepIds or #creepIds == 0 then return {} end
-	local positions = creepPositions(#creepIds)
+	local positions = creepPositions(creepIds)
 	local list = {}
 	for i, id in ipairs(creepIds) do
 		local pos = positions[i]
 		if pos then
 			list[#list + 1] = {
 				id = id, isCreep = true, star = 1,
+				stage = stage or 1,
 				col = pos.col, row = pos.row,
 			}
 		end
@@ -208,7 +235,7 @@ end
 local function enemiesForRound(player, state, roundDef, pairings)
 	if not roundDef then return {} end
 	if roundDef.kind == "pve" then
-		return buildPveList(roundDef.enemies)
+		return buildPveList(roundDef.enemies, (state and state.stage) or 1)
 	elseif roundDef.kind == "pvp" then
 		local Matchmaker = require(ServerScriptService:WaitForChild("Combat"):WaitForChild("Matchmaker"))
 		local opponent = Matchmaker.PairFor(player, pairings)
@@ -230,7 +257,7 @@ local function enemiesForRound(player, state, roundDef, pairings)
 
 		-- Last-ditch fallback if the AI somehow generated nothing.
 		local RoundFormat = require(ReplicatedStorage:WaitForChild("RoundFormat"))
-		return buildPveList(RoundFormat.FallbackBye.enemies)
+		return buildPveList(RoundFormat.FallbackBye.enemies, (state and state.stage) or 1)
 	end
 	return {}
 end
@@ -238,17 +265,19 @@ end
 -- `roundDef` is the RoundFormat entry for the current (stage, round).
 -- RoundManager passes it in so CombatService never has to interpret the
 -- stage/round numbers itself.
-function CombatService.StartCombat(roundDef)
+function CombatService.StartCombat(roundDef, externalPairings)
 	-- Defensive: ensure nothing leaked from a prior round.
 	CombatService.EndCombat()
 
-	-- For PvP rounds, compute all pairings up-front so partners are
-	-- symmetric (A↔B) where possible.
-	local pairings
-	if roundDef and roundDef.kind == "pvp" then
+	-- For PvP rounds, RoundManager may pass pre-computed pairings (so the
+	-- same map can drive bot-vs-bot resolution after this returns). If
+	-- nothing's passed, compute locally — keeps standalone calls working.
+	local pairings = externalPairings
+	if not pairings and roundDef and roundDef.kind == "pvp" then
 		local Matchmaker = require(ServerScriptService:WaitForChild("Combat"):WaitForChild("Matchmaker"))
 		pairings = Matchmaker.PairAll()
 	end
+	CombatService._lastPairings = pairings
 
 	local EnemyTeleport = require(ServerScriptService:WaitForChild("Combat"):WaitForChild("EnemyTeleport"))
 
@@ -290,6 +319,10 @@ end
 function CombatService.GetEnemiesFor(player)
 	local active = activeByPlayer[player]
 	return active and active.enemies or nil
+end
+
+function CombatService.GetLastPairings()
+	return CombatService._lastPairings
 end
 
 return CombatService

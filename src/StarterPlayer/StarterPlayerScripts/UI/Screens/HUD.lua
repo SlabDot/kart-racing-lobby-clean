@@ -242,11 +242,14 @@ function HUD:Render()
 			Padding = UDim.new(0, 12),
 		},
 		Children = {
+			-- HP intentionally not duplicated here — the leaderboard rail
+			-- on the right edge is the canonical player-HP display (TFT
+			-- pattern). HUD keeps only the player-identity tag and the
+			-- team-size pill so players can see the team_cap at a glance.
 			Primitives.Stat({
-				caption = "HP", value = "100",
-				valueColor = Theme.Colors.Health,
-				valueRef = function(i) refs.health = i end,
-				frameProps = { Size = UDim2.fromOffset(50, 44), LayoutOrder = 1 },
+				caption = "BOARD", value = "0/1",
+				valueRef = function(i) refs.boardSize = i end,
+				frameProps = { Size = UDim2.fromOffset(72, 44), LayoutOrder = 1 },
 			}),
 			Primitives.Stat({
 				caption = "PLAYER", value = "—",
@@ -298,11 +301,20 @@ function HUD:OnUpdate(state)
 		paintPipStates(r, state.round or 1, state.phase or "planning")
 	end
 	if state.timer ~= nil then r.timerLabel.Text = tostring(state.timer) end
-	if state.health ~= nil then r.health.Text = tostring(state.health) end
+	-- (state.health intentionally not written here — leaderboard rail owns HP.)
 	if state.playerName ~= nil or state.slot ~= nil then
 		local slot = state.slot or self.state.slot
 		local name = state.playerName or self.state.playerName or ""
 		r.name.Text = slot and string.format("[%d] %s", slot, name) or name
+	end
+	if r.boardSize and (state.boardCount ~= nil or state.level ~= nil) then
+		local count = state.boardCount or self.state.boardCount or 0
+		local lvl   = state.level or self.state.level or 1
+		r.boardSize.Text = string.format("%d/%d", count, lvl)
+		-- Red when full so the player can see the cap at a glance.
+		r.boardSize.TextColor3 = (count >= lvl)
+			and Color3.fromRGB(255, 140, 140)
+			or Theme.Colors.Text
 	end
 end
 

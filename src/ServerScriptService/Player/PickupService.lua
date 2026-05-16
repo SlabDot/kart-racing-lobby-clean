@@ -73,27 +73,64 @@ local function floatPopup(parent, worldPos, text, color)
 end
 
 local function buildOrb(tier, worldPos)
-	local part = Instance.new("Part")
-	part.Name = "LootOrb_" .. tier.name
-	part.Anchored = true
-	part.CanCollide = false
-	part.CanQuery = false
-	part.CanTouch = true
-	part.Shape = Enum.PartType.Ball
-	part.Size = Vector3.new(tier.size, tier.size, tier.size)
-	part.Material = Enum.Material.Neon
-	part.Color = tier.color
-	part.Transparency = 0.1
-	part.CFrame = CFrame.new(worldPos)
+	-- Crystal look: wedge shape + neon inner glow + point light
+	local model = Instance.new("Model")
+	model.Name = "LootOrb_" .. tier.name
 
-	-- Bobbing tween — same animation regardless of tier; only size + color
-	-- differ between orbs. Reads at a glance.
-	local bob = TweenService:Create(part,
-		TweenInfo.new(0.9, Enum.EasingStyle.Sine, Enum.EasingDirection.InOut, -1, true),
-		{ CFrame = CFrame.new(worldPos + Vector3.new(0, 0.5, 0)) })
+	-- Outer crystal shard (wedge, slightly transparent)
+	local s = tier.size
+	local crystal = Instance.new("Part")
+	crystal.Name = "Crystal"
+	crystal.Anchored = true
+	crystal.CanCollide = false
+	crystal.CanQuery  = false
+	crystal.CanTouch  = true
+	crystal.Shape = Enum.PartType.Ball
+	crystal.Size = Vector3.new(s * 0.9, s * 1.3, s * 0.9)
+	crystal.Material = Enum.Material.Glass
+	crystal.Color = tier.color
+	crystal.Transparency = 0.35
+	crystal.CastShadow = false
+	crystal.CFrame = CFrame.new(worldPos) * CFrame.Angles(0, math.rad(45), 0)
+	crystal.Parent = model
+	model.PrimaryPart = crystal
+
+	-- Inner neon core
+	local core = Instance.new("Part")
+	core.Name = "Core"
+	core.Anchored = true
+	core.CanCollide = false
+	core.CanQuery  = false
+	core.CanTouch  = false
+	core.Shape = Enum.PartType.Ball
+	core.Size = Vector3.new(s * 0.45, s * 0.45, s * 0.45)
+	core.Material = Enum.Material.Neon
+	core.Color = tier.color
+	core.Transparency = 0
+	core.CastShadow = false
+	core.CFrame = CFrame.new(worldPos)
+	core.Parent = model
+
+	-- Point light for ambient glow
+	local light = Instance.new("PointLight")
+	light.Brightness = 2
+	light.Range = 10
+	light.Color = tier.color
+	light.Parent = core
+
+	-- Spinning + bobbing tween on the outer crystal
+	local topPos    = CFrame.new(worldPos + Vector3.new(0, 0.6, 0)) * CFrame.Angles(0, math.rad(45 + 180), 0)
+	local bottomPos = CFrame.new(worldPos) * CFrame.Angles(0, math.rad(45), 0)
+	local bob = TweenService:Create(crystal,
+		TweenInfo.new(1.1, Enum.EasingStyle.Sine, Enum.EasingDirection.InOut, -1, true),
+		{ CFrame = topPos })
+	local bobCore = TweenService:Create(core,
+		TweenInfo.new(1.1, Enum.EasingStyle.Sine, Enum.EasingDirection.InOut, -1, true),
+		{ CFrame = CFrame.new(worldPos + Vector3.new(0, 0.6, 0)) })
 	bob:Play()
+	bobCore:Play()
 
-	return part
+	return model
 end
 
 -- ─── Touched ─────────────────────────────────────────────────────────────
@@ -119,8 +156,11 @@ local function ownerForSlot(slotIndex)
 end
 
 local function wireOrb(podium, tier, outcome, orb)
+	-- orb is now a Model; the CanTouch crystal is the PrimaryPart
+	local touchPart = orb:IsA("Model") and orb.PrimaryPart or orb
+	if not touchPart then return end
 	local connection
-	connection = orb.Touched:Connect(function(other)
+	connection = touchPart.Touched:Connect(function(other)
 		if not orb.Parent then return end
 		if ownerSlotOfToucher(other) ~= podium.index then return end
 
@@ -144,13 +184,15 @@ local function wireOrb(podium, tier, outcome, orb)
 		if not ok then
 			-- Couldn't apply (bench full, etc.). Surface a one-shot popup so
 			-- the player knows why; keep the orb so they can come back later.
-			floatPopup(podium.effectsFolder or podium.model, orb.Position,
+			local pos = touchPart.Position
+			floatPopup(podium.effectsFolder or podium.model, pos,
 				"INVENTORY FULL", Color3.fromRGB(230, 90, 90))
 			return
 		end
 
 		if context.pushSnapshot then context.pushSnapshot(owner) end
-		floatPopup(podium.effectsFolder or podium.model, orb.Position,
+		local pos = touchPart.Position
+		floatPopup(podium.effectsFolder or podium.model, pos,
 			outcome.popup(), outcome.popupColor)
 
 		connection:Disconnect()
@@ -182,15 +224,30 @@ function PickupService.SpawnRoundLoot(podium, opts)
 	if not podium or not podium.model then return end
 	opts = opts or {}
 	local stage = opts.stage or 1
-	-- Count is data-driven now: LootData.OrbCountByStage decides how many
-	-- orbs a stage drops. Explicit `opts.count` still wins for ad-hoc calls.
-	local count = opts.count or LootTable.RollOrbCount(stage)
+
+	-- Tier list resolution: callers (RoundManager) pre-roll a shared list so
+	-- every player gets the same tier sequence (TFT 14.5+ fairness). If no
+	-- list was provided, fall back to a local roll (legacy/ad-hoc callers).
+	local tierDefs = {}
+	if opts.tiers then
+		for _, name in ipairs(opts.tiers) do
+			local def = LootTable.TierByName(name)
+			if def then table.insert(tierDefs, def) end
+		end
+	else
+		local count = opts.count or LootTable.RollOrbCount(stage)
+		for _ = 1, count do
+			local tier = LootTable.RollTier(stage)
+			if tier then table.insert(tierDefs, tier) end
+		end
+	end
 
 	liveOrbs[podium.index] = liveOrbs[podium.index] or {}
 	local parent = podium.effectsFolder or podium.model
 
-	for _ = 1, count do
-		local tier       = LootTable.RollTier(stage)
+	for _, tier in ipairs(tierDefs) do
+		-- Contents (outcome) roll PER PLAYER even with synchronized tiers —
+		-- two players can both have Silver orbs but different rolls inside.
 		local outcomeKey = LootTable.RollOutcomeKey(tier, stage)
 		if outcomeKey then
 			local outcome = LootTable.Resolve(outcomeKey)
