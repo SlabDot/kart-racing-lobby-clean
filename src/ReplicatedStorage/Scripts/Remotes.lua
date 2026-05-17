@@ -25,7 +25,8 @@ local EVENT_NAMES = {
 	"GunGoddessOffer",      -- { phase = "open"|"close", mode = "gunGoddess", choices = [{id, name, desc}, ...] }
 	"ArbiterOffer",         -- { phase = "open"|"close", mode = "arbiter", choices = [{id, name, desc}, ...] }
 	"NovaStrikerOffer",     -- { phase = "open"|"close", mode = "novaStriker", choices = [{id, name, desc}, ...] }
-	"MatchLobbyState",      -- { phase = "waiting"|"countdown"|"running", secondsLeft, slots = { [1..8] = { status = "empty"|"joining"|"ready", name?, level?, wins?, totalMatches?, bestPlacement? } } } — pre-match lobby snapshot
+	"MatchLobbyState",      -- { phase = "waiting"|"loading"|"countdown"|"running", secondsLeft, readyCount, readyNeeded, presentCount, localReady, slots = { [1..8] = { status = "empty"|"joining"|"ready", name?, userId?, isBot?, ready?, level?, wins?, totalMatches?, bestPlacement? } } } — pre-match lobby snapshot
+	"AnvilOffer",           -- { phase = "open"|"close", anvilId, kind = "completedItem"|"component", endsAt, cards = [{ id, name, description, color = {r,g,b} }, …] } — picker UI for Item / Component Anvil
 }
 
 -- Events that go client -> server (RemoteEvent, fire-and-forget)
@@ -45,7 +46,8 @@ local REQUEST_NAMES = {
 	"GunGoddessPick",   -- args: choiceIndex (1..3) — Miss Fortune mode selection
 	"ArbiterPick",      -- args: choiceIndex (1..3) — divine law selection
 	"NovaStrikerPick",  -- args: choiceIndex (1..3) — N.O.V.A. Striker champion selection
-	"RequestSimulate",  -- no args; pre-match lobby Simulate button: fills empty slots with bots and skips the wait timer
+	"ToggleReady",      -- no args; pre-match lobby Ready toggle. Server flips this player's ready state; once half of present players are ready the match begins (bots fill empty slots).
+	"AnvilPick",        -- args: anvilId (number), choiceIndex (1..N) — pick one of the offered items / components
 }
 
 local Remotes = {}

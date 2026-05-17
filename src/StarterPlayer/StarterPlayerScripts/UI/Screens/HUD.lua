@@ -21,13 +21,11 @@ Component.bindNew(HUD)
 local PHASE_LABEL = {
 	planning   = "PLANNING",
 	combat     = "COMBAT",
-	postcombat = "RESULT",
 }
 
 local PHASE_COLOR = {
 	planning   = Color3.fromRGB(120, 200, 255),
 	combat     = Color3.fromRGB(255, 110, 110),
-	postcombat = Color3.fromRGB(255, 200, 120),
 }
 
 local ROUNDS_PER_STAGE = 5

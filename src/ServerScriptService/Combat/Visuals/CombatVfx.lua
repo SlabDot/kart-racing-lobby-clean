@@ -25,11 +25,68 @@
 local TweenService = game:GetService("TweenService")
 local Workspace = game:GetService("Workspace")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local Debris = game:GetService("Debris")
 
 local Hex = require(ReplicatedStorage:WaitForChild("Scripts"):WaitForChild("Hex"))
 local UnitOverhead = require(ReplicatedStorage:WaitForChild("Scripts"):WaitForChild("UnitOverhead"))
+local SoundDefs = require(ReplicatedStorage:WaitForChild("Scripts"):WaitForChild("SoundDefs"))
 
 local CombatVfx = {}
+
+-- ─── Combat audio ─────────────────────────────────────────────────────────
+-- 3D-positional combat SFX. Sounds parented to a Part replicate to all
+-- clients automatically with rolloff falloff, so the server can fire and
+-- forget. We Debris-clean after 3s.
+--
+-- Hit sounds are throttled per-target so a 30Hz tick of auto-attacks
+-- doesn't carpet-bomb the player's ears.
+local HIT_THROTTLE = 0.13   -- seconds between consecutive hit sounds on same model
+local SOUND_ROLL_MIN = 8
+local SOUND_ROLL_MAX = 80
+local lastHitAt = setmetatable({}, { __mode = "k" })  -- model → os.clock
+
+local function playSoundAt(model, sfxName)
+	if not model or not model.PrimaryPart then return end
+	local def = SoundDefs.sfx and SoundDefs.sfx[sfxName]
+	if not def then return end
+	local s = Instance.new("Sound")
+	s.Name = "CombatSFX_" .. sfxName
+	s.SoundId = def.id
+	s.Volume = def.vol or 0.4
+	s.RollOffMode = Enum.RollOffMode.InverseTapered
+	s.RollOffMinDistance = SOUND_ROLL_MIN
+	s.RollOffMaxDistance = SOUND_ROLL_MAX
+	s.Parent = model.PrimaryPart
+	s:Play()
+	Debris:AddItem(s, 3)
+end
+
+function CombatVfx.PlayHit(targetCombatant, dmgType, isCrit)
+	if not targetCombatant or not targetCombatant.model then return end
+	local now = os.clock()
+	local last = lastHitAt[targetCombatant.model]
+	if last and now - last < HIT_THROTTLE then return end
+	lastHitAt[targetCombatant.model] = now
+	if isCrit then
+		playSoundAt(targetCombatant.model, "crit")
+	elseif dmgType == "magic" then
+		playSoundAt(targetCombatant.model, "hit_magic")
+	else
+		playSoundAt(targetCombatant.model, "hit_physical")
+	end
+end
+
+function CombatVfx.PlayCast(casterCombatant)
+	if casterCombatant and casterCombatant.model then
+		playSoundAt(casterCombatant.model, "cast")
+	end
+end
+
+function CombatVfx.PlayDeath(combatant)
+	if combatant and combatant.model then
+		playSoundAt(combatant.model, "death")
+	end
+end
 
 CombatVfx.BeamColors = {
 	attack = Color3.fromRGB(255, 220, 120),
@@ -438,6 +495,89 @@ function CombatVfx.DoomCrown(c)
 		end
 		if crown.Parent then crown:Destroy() end
 	end)
+end
+
+-- Floating damage number above a unit. Spawns a short-lived BillboardGui
+-- with a TextLabel that drifts up and fades. Color/prefix vary by dmg
+-- type so spell vs auto vs heal reads at a glance. Caller passes the raw
+-- (post-mitigation) amount; we floor + sign it here.
+--
+--   kind: "physical" | "magic" | "true" | "thorns" | "heal"
+local DMG_COLOR = {
+	physical = Color3.fromRGB(255, 235, 200),
+	magic    = Color3.fromRGB(210, 160, 255),
+	["true"] = Color3.fromRGB(255, 255, 255),
+	thorns   = Color3.fromRGB(255, 180, 120),
+	heal     = Color3.fromRGB(140, 240, 150),
+}
+
+local pendingByHost = setmetatable({}, { __mode = "k" })
+
+function CombatVfx.DamageNumber(c, amount, kind, isCrit)
+	if not c or amount == nil then return end
+	local rounded = math.floor(amount + 0.5)
+	if rounded <= 0 then return end
+	local body = c.model and c.model.PrimaryPart
+	if not body then return end
+
+	local prefix = (kind == "heal") and "+" or "-"
+	local color  = DMG_COLOR[kind] or DMG_COLOR.physical
+	-- Big-hit emphasis: scale text up a bit for chunky spells/crits so the
+	-- player can tell a 400-dmg crit from a 40-dmg auto without reading.
+	local big = rounded >= 100 or isCrit
+	local textSize = big and (isCrit and 26 or 22) or 16
+	-- Crits override the damage-type color with a hot yellow so they stand
+	-- out even on small numbers (e.g. a 30-dmg crit on a frontliner).
+	if isCrit then
+		color = Color3.fromRGB(255, 230, 90)
+		prefix = "✦-"
+	end
+
+	-- Stagger overlapping numbers on the same target — a 4-frame burst of
+	-- autos shouldn't all stack on the exact same pixel. Each new popup
+	-- this tick gets a small horizontal offset.
+	local now = Workspace:GetServerTimeNow()
+	local pending = pendingByHost[body] or { lastT = -1, count = 0 }
+	if now - pending.lastT > 0.18 then
+		pending.count = 0
+	end
+	local stagger = (pending.count % 5) - 2  -- -2 .. +2
+	pending.count = pending.count + 1
+	pending.lastT = now
+	pendingByHost[body] = pending
+
+	local bb = Instance.new("BillboardGui")
+	bb.Name = "DamagePop"
+	bb.Size = UDim2.fromOffset(80, 28)
+	bb.StudsOffset = Vector3.new(stagger * 0.35, body.Size.Y / 2 + 1.8, 0)
+	bb.AlwaysOnTop = true
+	bb.LightInfluence = 0
+	bb.Parent = body
+
+	local label = Instance.new("TextLabel")
+	label.Size = UDim2.fromScale(1, 1)
+	label.BackgroundTransparency = 1
+	label.Text = prefix .. tostring(rounded)
+	label.Font = Enum.Font.GothamBold
+	label.TextSize = textSize
+	label.TextColor3 = color
+	label.TextStrokeTransparency = 0.1
+	label.TextScaled = false
+	label.Parent = bb
+
+	-- Drift up + fade. Big numbers float a little farther so they don't
+	-- collide with follow-up popups on a target getting bursted.
+	local rise = big and 3.4 or 2.6
+	local life = big and 1.0 or 0.75
+	TweenService:Create(bb,
+		TweenInfo.new(life, Enum.EasingStyle.Quad, Enum.EasingDirection.Out),
+		{ StudsOffset = bb.StudsOffset + Vector3.new(0, rise, 0) }
+	):Play()
+	TweenService:Create(label,
+		TweenInfo.new(life, Enum.EasingStyle.Quad, Enum.EasingDirection.In),
+		{ TextTransparency = 1, TextStrokeTransparency = 1 }
+	):Play()
+	task.delay(life + 0.05, function() if bb.Parent then bb:Destroy() end end)
 end
 
 return CombatVfx

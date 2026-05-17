@@ -65,17 +65,6 @@ local function arrivedTotal()
 	return n
 end
 
--- Quorum: all expected players are here. Solo mode: any 1 player counts.
-local function haveQuorum()
-	if not expectedSet then
-		return arrivedTotal() >= 1
-	end
-	for uid in pairs(expectedSet) do
-		if not arrivedSet[uid] then return false end
-	end
-	return true
-end
-
 local fillEmptyCb = nil
 
 local function startLoading()
@@ -110,13 +99,13 @@ end
 -- Tick: a single coroutine that walks the WAITING → LOADING → COUNTDOWN →
 -- RUNNING transition. Started once from Init.
 local function runStateMachine()
-	-- WAITING phase: bail out early on quorum, otherwise wait for the
-	-- timeout to fire.
+	-- WAITING phase: hold here until either the wait deadline elapses or an
+	-- external trigger (the Ready button → RequestSimulate) collapses it.
+	-- We deliberately do NOT auto-advance on haveQuorum — the pre-match
+	-- lobby is gated on the ready vote, not on player arrivals, so a solo
+	-- Studio test still shows the lobby UI for the full 30s (or until the
+	-- player readies up).
 	while state == STATE_WAITING do
-		if haveQuorum() then
-			startLoading()
-			break
-		end
 		-- Empty server (every expected player disconnected, or solo who
 		-- left during WAITING) → skip the rest of the timeout and end
 		-- immediately. Saves a 30s idle on an abandoned match server.

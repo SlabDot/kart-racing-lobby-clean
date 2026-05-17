@@ -13,6 +13,7 @@ local e          = require(Framework:WaitForChild("Create"))
 local Component  = require(Framework:WaitForChild("Component"))
 local Primitives = require(Framework:WaitForChild("Primitives"))
 local Theme      = require(Framework:WaitForChild("Theme"))
+local Layout     = require(Framework:WaitForChild("Layout"))
 
 local Traits = require(ReplicatedStorage:WaitForChild("Scripts"):WaitForChild("Lists"):WaitForChild("Traits"))
 
@@ -131,6 +132,9 @@ function TraitTooltip:Render()
 		ResetOnSpawn = false,
 		IgnoreGuiInset = true,
 		ZIndexBehavior = Enum.ZIndexBehavior.Sibling,
+		-- Float above PermanentHUD so the trait detail card isn't clipped
+		-- by neighbouring rails (Shop, ItemBench, etc.).
+		DisplayOrder = Layout.Z.Tooltip,
 		Children = { card },
 	})
 end

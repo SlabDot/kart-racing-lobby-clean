@@ -1,15 +1,19 @@
 --[[
 	Round-loop state machine.
 
-	Phases cycle: Planning → (Combat | Carousel) → PostCombat → Planning …
+	Phases cycle: Planning → (Combat | Carousel) → Planning …
 
-	  Planning   : players shop / equip / re-arrange (timed)
+	  Planning   : players shop / equip / re-arrange (timed). The first
+	               `Config.Round.PostCombatSeconds` of every planning window
+	               doubles as the "result viewing" beat that used to be its
+	               own PostCombat phase — income/XP are paid right when this
+	               planning starts, the result banner flashes, and players
+	               can already swap and place units while reading it.
 	  Combat     : CombatService spawns enemies; per-player CombatSim runs in
 	               parallel; on tally, applyCombatResults damages losers and
 	               drops loot for winners. Skipped for carousel rounds.
 	  Carousel   : CarouselService.Run replaces combat for `kind = "carousel"`
 	               round defs — augment / item pick window, no damage.
-	  PostCombat : income + XP are paid; shop re-rolls for unlocked players.
 
 	Round content (PvE / PvP / carousel, enemies, rewards, label) is data —
 	see `ReplicatedStorage/RoundFormat.lua`. RoundManager never branches on
@@ -209,8 +213,8 @@ local function setPhase(name, duration)
 	current.endsAt = serverNow() + duration
 	broadcastPhase()
 	-- Round-intro splash: fire once when planning begins so the client can
-	-- pop a TFT-style "Stage X-Y — Label" card. Combat/postcombat don't need
-	-- their own splash; the HUD already shows the timer/label there.
+	-- pop a TFT-style "Stage X-Y — Label" card. Combat doesn't need its own
+	-- splash; the HUD already shows the timer/label there.
 	if name == "planning" then
 		local def = RoundFormat.GetRound(current.stage, current.round)
 		RoundIntro:FireAllClients({
@@ -293,9 +297,10 @@ local function playerOrbTiers(sharedTiers, state, stage)
 end
 
 -- Peek the stage/round/def the loop will move into next. Used to populate
--- the CombatResult banner's "Next: …" preview during postcombat, before
--- advanceStage() actually bumps the counters. Returns nil for `def` when
--- we walk off the end of the schedule (final round).
+-- the CombatResult banner's "Next: …" preview. Called from
+-- applyCombatResults, which runs before advanceStage() bumps the counters,
+-- so current.stage/round still point at the round we just played. Returns
+-- nil for `def` when we walk off the end of the schedule (final round).
 local function peekNextRound()
 	local nextStage, nextRound = current.stage, current.round + 1
 	if nextRound > RoundFormat.RoundsInStage(current.stage) then
@@ -640,16 +645,31 @@ function RoundManager.Start()
 	BotManager.Fill(Config.MaxPlayers, #Players:GetPlayers())
 	nextLoserPlace = math.max(1, #participants())
 	task.spawn(function()
-		-- Start-of-match patron ceremony: whisks every player to the
-		-- voting platform, two random gods to pick from, the choice is
-		-- stored on state.patron for the rest of the match. Blocks until
-		-- everyone picks or the deadline fires; runs once per server boot.
-		setPhase("patron", 20)
-		PatronService.Run(18)
+		-- TFT-identical opening: no patron ritual. Game begins, players spawn,
+		-- and round 1-1 (Space Gods carousel substitute) runs first thing.
+		-- PatronService is left in the codebase but isn't called — re-enable
+		-- here if you want the game-start patron ceremony back.
 
-		setPhase("planning", Config.Round.PlanningSeconds)
+		-- TFT's 1-1 carousel runs immediately after the patron pick with no
+		-- leading planning phase (player has 0g + 0 units, nothing to do in
+		-- a shop). For 1-1 only we use a 3-second transition instead of the
+		-- usual 30s window. Later pick rounds (2-1 augment, 2-4 carousel etc.)
+		-- KEEP their full planning so the player can rearrange their board
+		-- after the preceding PvP combat.
+		local function leadingPlanSeconds(stage, round)
+			if stage == 1 and round == 1 then
+				local def = RoundFormat.GetRound(stage, round)
+				if def and (RoundFormat.IsAugment(def) or RoundFormat.IsCarousel(def)
+					or RoundFormat.IsSpaceGod(def)) then
+					return 3
+				end
+			end
+			return Config.Round.PlanningSeconds
+		end
+
+		setPhase("planning", leadingPlanSeconds(current.stage, current.round))
 		while true do
-			task.wait(Config.Round.PlanningSeconds)
+			task.wait(leadingPlanSeconds(current.stage, current.round))
 
 			-- The whole round is driven by its declarative entry from
 			-- RoundFormat — no `if round == 1` branches in here.
@@ -659,12 +679,13 @@ function RoundManager.Start()
 			if RoundFormat.IsAugment(roundDef) then
 				setPhase("augment", 30)
 				AugmentService.Run(28)
-				setPhase("postcombat", Config.Round.PostCombatSeconds)
 				awardIncome()
+				advanceStage()
+				setPhase("planning",
+					Config.Round.PostCombatSeconds
+					+ leadingPlanSeconds(current.stage, current.round))
 				broadcastPhase()
 				task.wait(Config.Round.PostCombatSeconds)
-				advanceStage()
-				setPhase("planning", Config.Round.PlanningSeconds)
 				local over = isGameOver()
 				if over then
 					break
@@ -677,12 +698,13 @@ function RoundManager.Start()
 			elseif RoundFormat.IsCarousel(roundDef) then
 				setPhase("carousel", 14)
 				CarouselService.Run(12)
-				setPhase("postcombat", Config.Round.PostCombatSeconds)
 				awardIncome()
+				advanceStage()
+				setPhase("planning",
+					Config.Round.PostCombatSeconds
+					+ leadingPlanSeconds(current.stage, current.round))
 				broadcastPhase()
 				task.wait(Config.Round.PostCombatSeconds)
-				advanceStage()
-				setPhase("planning", Config.Round.PlanningSeconds)
 				local over = isGameOver()
 				if over then
 					broadcastMatchEnded(findSoleSurvivor())
@@ -695,12 +717,13 @@ function RoundManager.Start()
 			elseif RoundFormat.IsSpaceGod(roundDef) then
 				setPhase("spacegod", 16)
 				SpaceGodService.Run(14)
-				setPhase("postcombat", Config.Round.PostCombatSeconds)
 				awardIncome()
+				advanceStage()
+				setPhase("planning",
+					Config.Round.PostCombatSeconds
+					+ leadingPlanSeconds(current.stage, current.round))
 				broadcastPhase()
 				task.wait(Config.Round.PostCombatSeconds)
-				advanceStage()
-				setPhase("planning", Config.Round.PlanningSeconds)
 				local over = isGameOver()
 				if over then
 					broadcastMatchEnded(findSoleSurvivor())
@@ -723,6 +746,20 @@ function RoundManager.Start()
 					if pod then PickupService.ClearRoundLoot(pod) end
 				end
 			end
+			-- Auto-fill empty board hexes from each player's bench so a
+			-- fresh level-up isn't wasted by units sitting idle. Runs
+			-- before pairings are computed so the synthesised board is
+			-- what the opponent sees / fights.
+			do
+				local BoardService = require(ServerScriptService:WaitForChild("Unit"):WaitForChild("BoardService"))
+				for _, player in ipairs(Players:GetPlayers()) do
+					local state = PlayerState.Get(player)
+					if isAlive(state) then
+						BoardService.AutoFillBoard(player)
+					end
+				end
+			end
+
 			-- Refresh every alive bot's board to the current stage's AI
 			-- profile BEFORE pairings are computed — opponent snapshots are
 			-- read off bot state.board.
@@ -794,12 +831,13 @@ function RoundManager.Start()
 				RoundRewards.Award(player, roundDef, results[player])
 			end
 
-			setPhase("postcombat", Config.Round.PostCombatSeconds)
 			awardIncome()
+			advanceStage()
+			setPhase("planning",
+				Config.Round.PostCombatSeconds
+				+ leadingPlanSeconds(current.stage, current.round))
 			broadcastPhase()
 			task.wait(Config.Round.PostCombatSeconds)
-			advanceStage()
-			setPhase("planning", Config.Round.PlanningSeconds)
 
 			-- Game-over check. "Last player standing wins" only makes sense
 			-- when there are at least 2 players in the server — otherwise

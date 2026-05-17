@@ -38,6 +38,7 @@ local CarouselService = require(RoundServices:WaitForChild("CarouselService"))
 local SpaceGodService = require(RoundServices:WaitForChild("SpaceGodService"))
 local PatronService   = require(RoundServices:WaitForChild("PatronService"))
 local AugmentService  = require(RoundServices:WaitForChild("AugmentService"))
+local AnvilService    = require(RoundServices:WaitForChild("AnvilService"))
 
 Players.CharacterAutoLoads = false
 
@@ -99,12 +100,17 @@ local function spawnChampionLoot(player, cost)
 	return false
 end
 
+AnvilService.Init({
+	pushSnapshot = pushSnapshot,
+})
+
 PickupService.Init({
 	podiums         = podiums,
 	podiumForPlayer = podiumFor,
 	getPlayerState  = PlayerState.Get,
 	pushSnapshot    = pushSnapshot,
 	spawnChampion   = spawnChampionLoot,
+	offerAnvil      = AnvilService.OfferTo,
 })
 
 -- TFT-style carousel: each pedestal is a pre-rolled (champion, component)
@@ -152,9 +158,39 @@ local LOBBY_SLOT_COUNT = 8
 
 -- ─── Pre-match lobby broadcaster ────────────────────────────────────────────
 local MatchLobbyState = Remotes.Get("MatchLobbyState")
-local RequestSimulate = Remotes.Get("RequestSimulate")
+local ToggleReady     = Remotes.Get("ToggleReady")
 
-local function buildLobbySnapshot()
+-- Per-player ready state. Cleared on PlayerRemoving. Once `readyCount >=
+-- ceil(presentCount/2)` (and at least one player is ready) we skip the wait
+-- timer via MatchLifecycle.RequestSimulate(). Bots fill the rest at the
+-- WAITING→LOADING transition.
+local readySet = {}  -- { [userId] = true }
+
+local function presentCount()
+	return #Players:GetPlayers()
+end
+
+local function readyCount()
+	local n = 0
+	for _ in pairs(readySet) do n = n + 1 end
+	return n
+end
+
+local function readyNeeded()
+	-- ceil(present/2), clamped to ≥1 so the very first solo player can ready
+	-- up and start the match on their own.
+	local p = presentCount()
+	if p <= 0 then return 1 end
+	return math.max(1, math.ceil(p / 2))
+end
+
+local function checkReadyQuorum()
+	if readyCount() >= readyNeeded() then
+		MatchLifecycle.RequestSimulate()
+	end
+end
+
+local function buildLobbySnapshot(forPlayer)
 	local slots = table.create(LOBBY_SLOT_COUNT)
 	for i = 1, LOBBY_SLOT_COUNT do
 		slots[i] = { status = "empty" }
@@ -177,6 +213,7 @@ local function buildLobbySnapshot()
 				name   = p.DisplayName or p.Name,
 				userId = p.UserId,        -- client fetches AvatarHeadShot from this
 				isBot  = false,
+				ready  = readySet[p.UserId] == true,
 			}
 			local profile = PlayerProfile.Get(p)
 			if profile then
@@ -210,15 +247,27 @@ local function buildLobbySnapshot()
 	elseif state == "COUNTDOWN" then phase = "countdown"
 	elseif state == "RUNNING" or state == "ENDED" then phase = "running" end
 
-	return {
-		phase       = phase,
-		secondsLeft = MatchLifecycle.GetWaitSecondsLeft(),
-		slots       = slots,
+	local snapshot = {
+		phase        = phase,
+		secondsLeft  = MatchLifecycle.GetWaitSecondsLeft(),
+		readyCount   = readyCount(),
+		readyNeeded  = readyNeeded(),
+		presentCount = presentCount(),
+		slots        = slots,
 	}
+	if forPlayer then
+		snapshot.localReady = readySet[forPlayer.UserId] == true
+	end
+	return snapshot
 end
 
 local function broadcastLobby()
-	MatchLobbyState:FireAllClients(buildLobbySnapshot())
+	-- Each player needs their own `localReady` flag so the client knows
+	-- which state its button is in. Cheaper than a separate per-player
+	-- remote.
+	for _, p in ipairs(Players:GetPlayers()) do
+		MatchLobbyState:FireClient(p, buildLobbySnapshot(p))
+	end
 end
 
 -- Fill-empty-slots hook. Called once on every WAITING→COUNTDOWN transition
@@ -230,9 +279,18 @@ MatchLifecycle.SetFillEmptyCallback(function()
 	BotManager.Fill(LOBBY_SLOT_COUNT, realCount)
 end)
 
-RequestSimulate.OnServerEvent:Connect(function(_player)
-	MatchLifecycle.RequestSimulate()
-	broadcastLobby()  -- immediate refresh so the button hides without waiting for the next tick
+ToggleReady.OnServerEvent:Connect(function(player)
+	-- Late readies (after the wait timer has elapsed and we're in LOADING /
+	-- COUNTDOWN / RUNNING) are no-ops — the match is already on rails.
+	if MatchLifecycle.GetState() ~= "WAITING" then return end
+	local uid = player.UserId
+	if readySet[uid] then
+		readySet[uid] = nil
+	else
+		readySet[uid] = true
+	end
+	checkReadyQuorum()
+	broadcastLobby()
 end)
 
 -- Tick loop: push a snapshot every ~0.25s while in WAITING/COUNTDOWN, plus
@@ -340,4 +398,12 @@ Players.PlayerRemoving:Connect(function(player)
 	PlayerState.Destroy(player)
 	SlotManager.Release(player)
 	RoundManager.BroadcastLeaderboard()
+	-- A leaving player drops the readyNeeded threshold (ceil(present/2)),
+	-- so the remaining readies might now satisfy quorum.
+	if readySet[player.UserId] then
+		readySet[player.UserId] = nil
+	end
+	if MatchLifecycle.GetState() == "WAITING" then
+		checkReadyQuorum()
+	end
 end)

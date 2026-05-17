@@ -108,6 +108,7 @@ function CombatDamage.Apply(target, amount, source, dmgType)
 		source.hp = math.min(source.maxHp, source.hp + heal)
 		source.healingDone = (source.healingDone or 0) + heal
 		CombatBars.UpdateHp(source)
+		if heal >= 1 then CombatVfx.DamageNumber(source, heal, "heal") end
 	end
 
 	-- Thorns: target reflects fraction of physical damage to source (one hop).
@@ -117,11 +118,23 @@ function CombatDamage.Apply(target, amount, source, dmgType)
 	end
 
 	CombatBars.UpdateHp(target)
+	if amount > 0 then
+		local isCrit = source and source._lastCrit and dmgType == "physical"
+		CombatVfx.DamageNumber(target, amount, dmgType, isCrit)
+		-- 3D-positional hit SFX (per-target throttled inside PlayHit so
+		-- a burst of autos doesn't smother the player in noise). Skip
+		-- thorns reflections so the bouncing damage doesn't double-fire
+		-- a hit sound on top of the original attack's sound.
+		if dmgType ~= "thorns" then
+			CombatVfx.PlayHit(target, dmgType, isCrit)
+		end
+	end
 	CombatVfx.FlashHit(target)
 	if target.model then UnitAnim.Play(target.model, "hit") end
 	if target.hp <= 0 then
 		target.dead = true
 		CombatVfx.KillVisual(target)
+		CombatVfx.PlayDeath(target)
 		TraitHooks.FireUnitDeath(target, source, target._combatants)
 	end
 end

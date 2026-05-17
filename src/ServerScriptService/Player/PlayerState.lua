@@ -75,6 +75,7 @@ end
 -- A boot-time assertion below verifies the two don't drift.
 local CLIENT_FIELDS = {
 	"slot", "gold", "level", "xp", "health",
+	"streak", "lastResult",
 	"shop", "shopLocked",
 	"bench", "board", "itemBench",
 	"patron", "godAffinity", "activeBoon",

@@ -7,15 +7,22 @@
 
 	Driven by the `MatchLobbyState` remote. Snapshot shape:
 	  {
-	    phase       = "waiting" | "countdown" | "running",
-	    secondsLeft = number,        -- countdown or wait timer
-	    slots       = {              -- always length 8
+	    phase        = "waiting" | "loading" | "countdown" | "running",
+	    secondsLeft  = number,        -- countdown or wait timer
+	    readyCount   = number,        -- how many present players have readied
+	    readyNeeded  = number,        -- ceil(presentCount/2), min 1
+	    presentCount = number,        -- humans currently in the lobby
+	    localReady   = boolean,       -- this client's own ready state
+	    slots        = {              -- always length 8
 	      [i] = {
-	        status        = "empty" | "joining" | "ready",
-	        name?         = string,
-	        level?        = number,
-	        wins?         = number,
-	        totalMatches? = number,
+	        status         = "empty" | "joining" | "ready",
+	        name?          = string,
+	        userId?        = number,
+	        isBot?         = boolean,
+	        ready?         = boolean,
+	        level?         = number,
+	        wins?          = number,
+	        totalMatches?  = number,
 	        bestPlacement? = number,
 	      }
 	    },
@@ -24,7 +31,7 @@
 	Public:
 	  :Update(snapshot)   — apply a new snapshot; auto-shows if not running.
 	  :Hide()             — force-hide (server transitions to running).
-	  :SetSimulateHandler(fn)  — called when the Simulate button is clicked.
+	  :SetReadyHandler(fn)  — called when the Ready button is clicked.
 --]]
 
 local Players = game:GetService("Players")
@@ -93,6 +100,33 @@ local function buildCard(refs, index)
 				Size = UDim2.new(0, 30, 0, 16),
 				BackgroundTransparency = 1,
 				Ref = function(i) cardRefs.slotBadge = i end,
+			}),
+
+			-- "READY" badge (top-right). Visible only when a real player has
+			-- pressed ready in the lobby.
+			Primitives.Label({
+				Name = "ReadyBadge",
+				Text = "READY",
+				Font = Theme.Font,
+				TextSize = 12,
+				TextColor3 = Color3.fromRGB(120, 230, 150),
+				TextXAlignment = Enum.TextXAlignment.Center,
+				AnchorPoint = Vector2.new(1, 0),
+				Position = UDim2.new(1, -8, 0, 6),
+				Size = UDim2.new(0, 58, 0, 18),
+				BackgroundColor3 = Color3.fromRGB(20, 60, 36),
+				BackgroundTransparency = 0.15,
+				BorderSizePixel = 0,
+				Visible = false,
+				Ref = function(i) cardRefs.readyBadge = i end,
+				Children = {
+					e("UICorner", { CornerRadius = UDim.new(0, 4) }),
+					e("UIStroke", {
+						Color = Color3.fromRGB(120, 230, 150),
+						Thickness = 1,
+						Transparency = 0.3,
+					}),
+				},
 			}),
 
 			-- Roblox avatar headshot (circular). Loaded via rbxthumb URI when
@@ -241,18 +275,34 @@ function MatchLobby:Render()
 				},
 			}),
 
-			-- Simulate button — pinned bottom center.
+			-- Ready button — pinned bottom center. Toggle: starts the match
+			-- once half of the present players are ready (bots fill the rest).
 			Primitives.Button({
-				Name = "SimulateButton",
-				Text = "Simulate (fill with bots & start)",
-				TextSize = 18,
+				Name = "ReadyButton",
+				Text = "Ready",
+				TextSize = 20,
 				AnchorPoint = Vector2.new(0.5, 1),
 				Position = UDim2.new(0.5, 0, 1, -120),
-				Size = UDim2.fromOffset(320, 48),
-				Ref = function(i) refs.simulateBtn = i end,
+				Size = UDim2.fromOffset(260, 52),
+				Ref = function(i) refs.readyBtn = i end,
 				Children = {
 					e("UICorner", { CornerRadius = UDim.new(0, 8) }),
 				},
+			}),
+
+			-- "Ready X / Y" tally, just under the Ready button.
+			Primitives.Label({
+				Name = "ReadyTally",
+				Text = "",
+				Font = Theme.Font,
+				TextSize = 16,
+				TextColor3 = Theme.Colors.TextMuted,
+				TextXAlignment = Enum.TextXAlignment.Center,
+				AnchorPoint = Vector2.new(0.5, 1),
+				Position = UDim2.new(0.5, 0, 1, -84),
+				Size = UDim2.new(1, 0, 0, 22),
+				BackgroundTransparency = 1,
+				Ref = function(i) refs.readyTally = i end,
 			}),
 
 			-- Footer "Loading…" line — animated dots while the lifecycle
@@ -274,9 +324,9 @@ function MatchLobby:Render()
 		},
 	})
 
-	if refs.simulateBtn then
-		refs.simulateBtn.MouseButton1Click:Connect(function()
-			if self._simulateHandler then self._simulateHandler() end
+	if refs.readyBtn then
+		refs.readyBtn.MouseButton1Click:Connect(function()
+			if self._readyHandler then self._readyHandler() end
 		end)
 	end
 
@@ -330,6 +380,9 @@ local function applyCard(cardRefs, slotData, displayIndex)
 			cardRefs.stroke.Transparency = 0.4
 		end
 	end
+	if cardRefs.readyBadge then
+		cardRefs.readyBadge.Visible = slotData.ready == true and not slotData.isBot
+	end
 	if cardRefs.tldr then
 		local parts = {}
 		if slotData.level then table.insert(parts, string.format("Lv %d", slotData.level)) end
@@ -380,10 +433,31 @@ function MatchLobby:Update(snapshot)
 		end
 	end
 
-	if refs.simulateBtn then
-		-- Hide the button once we've moved past WAITING — no point simulating
-		-- a match that's already loading / counting down.
-		refs.simulateBtn.Visible = (snapshot.phase == "waiting")
+	if refs.readyBtn then
+		-- Hide the Ready button once we've moved past WAITING — quorum has
+		-- already been met (or the wait timer elapsed) and there's nothing
+		-- left to toggle.
+		local waiting = (snapshot.phase == "waiting")
+		refs.readyBtn.Visible = waiting
+		if waiting then
+			if snapshot.localReady then
+				refs.readyBtn.Text = "Cancel Ready"
+				refs.readyBtn.BackgroundColor3 = Color3.fromRGB(120, 60, 60)
+			else
+				refs.readyBtn.Text = "Ready"
+				refs.readyBtn.BackgroundColor3 = Color3.fromRGB(40, 110, 70)
+			end
+		end
+	end
+	if refs.readyTally then
+		if snapshot.phase == "waiting" then
+			local rc = snapshot.readyCount or 0
+			local rn = snapshot.readyNeeded or 1
+			refs.readyTally.Text = string.format("Ready %d / %d", rc, rn)
+			refs.readyTally.Visible = true
+		else
+			refs.readyTally.Visible = false
+		end
 	end
 
 	-- Reorder so the local player's slot lands on card #1, with the other
@@ -430,8 +504,8 @@ function MatchLobby:Hide()
 	end
 end
 
-function MatchLobby:SetSimulateHandler(fn)
-	self._simulateHandler = fn
+function MatchLobby:SetReadyHandler(fn)
+	self._readyHandler = fn
 end
 
 -- Fired with `true` when the lobby first becomes visible and `false` once it

@@ -45,6 +45,7 @@ local GHOST_INSET_OFFSET    = 36    -- matches the cursor offset used elsewhere
 
 local Remotes      = require(ReplicatedStorage:WaitForChild("Scripts"):WaitForChild("Remotes"))
 local Items        = require(ReplicatedStorage:WaitForChild("Scripts"):WaitForChild("Lists"):WaitForChild("Items"))
+local SoundManager = require(ReplicatedStorage:WaitForChild("Scripts"):WaitForChild("SoundManager"))
 local EquipItem    = Remotes.Get("EquipItem")
 local StateChanged = Remotes.Get("StateChanged")
 
@@ -330,6 +331,7 @@ local function commitDrag()
 		local uid = unitModel:GetAttribute("Uid")
 		if uid then
 			EquipItem:FireServer(dragging.itemBenchIndex, uid)
+			SoundManager.play("equip")
 		end
 		dragging = nil
 		setHover(nil)
@@ -349,6 +351,7 @@ end
 function ItemDragController.BeginItemDrag(itemBenchIndex, itemId)
 	if type(itemBenchIndex) ~= "number" or not itemId then return end
 	dragging = { itemBenchIndex = itemBenchIndex, itemId = itemId }
+	SoundManager.play("pickup")
 	createGhost(itemId)
 	-- Snap to the cursor on the very first frame so the pop-in starts at
 	-- the click point rather than wherever the previous drag ended.

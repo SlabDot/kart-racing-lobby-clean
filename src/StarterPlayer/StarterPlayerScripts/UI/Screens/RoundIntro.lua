@@ -24,6 +24,17 @@ local KIND_COLOR = {
 	carousel = Color3.fromRGB(180, 140, 255),
 }
 
+-- Slide-in motion + Back/Out overshoot makes the card feel like it
+-- *arrives* rather than just appearing in place. The Y offset is
+-- expressed as a screen-relative scalar so it works on any resolution.
+local SLIDE_FROM_Y_SCALE = 0.18  -- 0.32 final - 0.14 = 0.18 above final
+local CARD_SCALE_FROM    = 0.92
+local CARD_SCALE_TO      = 1.00
+local HOLD_SECONDS       = 3.2
+local TWEEN_IN_INFO      = TweenInfo.new(0.45, Enum.EasingStyle.Back,  Enum.EasingDirection.Out)
+local TWEEN_IN_TEXT      = TweenInfo.new(0.32, Enum.EasingStyle.Quart, Enum.EasingDirection.Out)
+local TWEEN_OUT_INFO     = TweenInfo.new(0.35, Enum.EasingStyle.Quad,  Enum.EasingDirection.In)
+
 function RoundIntro:Render()
 	local refs = self.refs
 
@@ -38,6 +49,13 @@ function RoundIntro:Render()
 		Visible = false,
 		Ref = function(i) refs.card = i end,
 		Children = {
+			-- UIScale drives the entrance overshoot independently from the
+			-- card's Size tween, so the slide + scale + size-grow stack
+			-- without fighting each other.
+			e("UIScale", {
+				Scale = CARD_SCALE_FROM,
+				Ref = function(i) refs.scale = i end,
+			}),
 			e("UICorner", { CornerRadius = UDim.new(0, 10) }),
 			e("UIStroke", {
 				Color = Color3.fromRGB(255, 220, 110),
@@ -118,33 +136,43 @@ function RoundIntro:Show(payload)
 
 	refs.root.Enabled = true
 	card.Visible = true
+	-- Start state: smaller size, fully transparent, scale collapsed,
+	-- and offset upward off-screen so the entrance reads as a slide-in
+	-- from above rather than a pop-in-place.
 	card.Size = UDim2.fromOffset(480, 110)
 	card.BackgroundTransparency = 1
+	card.Position = UDim2.new(0.5, 0, 0.32 - SLIDE_FROM_Y_SCALE, 0)
+	if refs.scale then refs.scale.Scale = CARD_SCALE_FROM end
 	for _, child in ipairs(card:GetChildren()) do
 		if child:IsA("TextLabel") then child.TextTransparency = 1 end
 	end
 
-	local tweenIn = TweenInfo.new(0.25, Enum.EasingStyle.Quad, Enum.EasingDirection.Out)
-	TweenService:Create(card, tweenIn, {
+	TweenService:Create(card, TWEEN_IN_INFO, {
 		Size = UDim2.fromOffset(560, 130),
 		BackgroundTransparency = 0.1,
+		Position = UDim2.new(0.5, 0, 0.32, 0),
 	}):Play()
+	if refs.scale then
+		TweenService:Create(refs.scale, TWEEN_IN_INFO, { Scale = CARD_SCALE_TO }):Play()
+	end
 	for _, child in ipairs(card:GetChildren()) do
 		if child:IsA("TextLabel") then
-			TweenService:Create(child, tweenIn, { TextTransparency = 0 }):Play()
+			TweenService:Create(child, TWEEN_IN_TEXT, { TextTransparency = 0 }):Play()
 		end
 	end
 
-	task.delay(2.8, function()
+	task.delay(HOLD_SECONDS, function()
 		if self._hideToken ~= token then return end
-		local tweenOut = TweenInfo.new(0.3, Enum.EasingStyle.Quad, Enum.EasingDirection.In)
-		TweenService:Create(card, tweenOut, { BackgroundTransparency = 1 }):Play()
+		TweenService:Create(card, TWEEN_OUT_INFO, {
+			BackgroundTransparency = 1,
+			Position = UDim2.new(0.5, 0, 0.32 + 0.04, 0),  -- gentle drift down on exit
+		}):Play()
 		for _, child in ipairs(card:GetChildren()) do
 			if child:IsA("TextLabel") then
-				TweenService:Create(child, tweenOut, { TextTransparency = 1 }):Play()
+				TweenService:Create(child, TWEEN_OUT_INFO, { TextTransparency = 1 }):Play()
 			end
 		end
-		task.wait(0.32)
+		task.wait(TWEEN_OUT_INFO.Time + 0.02)
 		if self._hideToken == token then
 			card.Visible = false
 			refs.root.Enabled = false

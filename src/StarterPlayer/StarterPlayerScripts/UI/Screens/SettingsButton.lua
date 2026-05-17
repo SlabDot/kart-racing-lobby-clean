@@ -10,14 +10,132 @@
 	                              (default: toggle the panel).
 --]]
 
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local UserInputService  = game:GetService("UserInputService")
+local RunService        = game:GetService("RunService")
+
 local Framework  = script.Parent.Parent:WaitForChild("Framework")
 local e          = require(Framework:WaitForChild("Create"))
 local Component  = require(Framework:WaitForChild("Component"))
+
+local SoundManager = require(ReplicatedStorage:WaitForChild("Scripts"):WaitForChild("SoundManager"))
 
 local SettingsButton = Component.extend("SettingsButton")
 Component.bindNew(SettingsButton)
 
 local BTN_SIZE = 36
+local PANEL_W  = 200
+local ROW_H    = 32
+
+-- Build a horizontal volume row: label on the left, click-and-drag track on
+-- the right, percent value at the far right. Calls cb(value) when the track
+-- is interacted with. `initial` is the current 0..1 volume.
+local function buildVolumeRow(label, initial, cb, layoutOrder)
+	local fillRef, percentRef
+	local function applyValue(v, fireCb)
+		v = math.clamp(v, 0, 1)
+		if fillRef then fillRef.Size = UDim2.new(v, 0, 1, 0) end
+		if percentRef then percentRef.Text = ("%d%%"):format(math.floor(v * 100 + 0.5)) end
+		if fireCb and cb then cb(v) end
+	end
+
+	local dragging = false
+	local trackRef
+	local function setFromInput(input)
+		if not trackRef then return end
+		local x = input.Position.X - trackRef.AbsolutePosition.X
+		local frac = math.clamp(x / math.max(1, trackRef.AbsoluteSize.X), 0, 1)
+		applyValue(frac, true)
+	end
+
+	return e("Frame", {
+		Name = label .. "Row",
+		Size = UDim2.new(1, 0, 0, ROW_H),
+		BackgroundTransparency = 1,
+		LayoutOrder = layoutOrder,
+		Children = {
+			-- Label
+			e("TextLabel", {
+				Text = label,
+				Size = UDim2.fromOffset(50, ROW_H),
+				Position = UDim2.fromOffset(8, 0),
+				BackgroundTransparency = 1,
+				Font = Enum.Font.Gotham,
+				TextSize = 12,
+				TextXAlignment = Enum.TextXAlignment.Left,
+				TextColor3 = Color3.fromRGB(200, 210, 230),
+			}),
+			-- Track (click + drag)
+			e("Frame", {
+				Name = "Track",
+				AnchorPoint = Vector2.new(0, 0.5),
+				Position = UDim2.new(0, 60, 0.5, 0),
+				Size = UDim2.new(1, -106, 0, 6),
+				BackgroundColor3 = Color3.fromRGB(40, 48, 65),
+				BorderSizePixel = 0,
+				Corner = UDim.new(1, 0),
+				Ref = function(inst)
+					trackRef = inst
+					inst.InputBegan:Connect(function(input)
+						if input.UserInputType == Enum.UserInputType.MouseButton1
+							or input.UserInputType == Enum.UserInputType.Touch then
+							dragging = true
+							setFromInput(input)
+						end
+					end)
+					inst.InputEnded:Connect(function(input)
+						if input.UserInputType == Enum.UserInputType.MouseButton1
+							or input.UserInputType == Enum.UserInputType.Touch then
+							dragging = false
+						end
+					end)
+				end,
+				Children = {
+					-- Fill (colored portion up to value)
+					e("Frame", {
+						Name = "Fill",
+						Size = UDim2.new(initial, 0, 1, 0),
+						BackgroundColor3 = Color3.fromRGB(120, 200, 255),
+						BorderSizePixel = 0,
+						Corner = UDim.new(1, 0),
+						Ref = function(inst) fillRef = inst end,
+					}),
+				},
+			}),
+			-- Percent value (right-aligned)
+			e("TextLabel", {
+				AnchorPoint = Vector2.new(1, 0.5),
+				Position = UDim2.new(1, -8, 0.5, 0),
+				Size = UDim2.fromOffset(36, ROW_H),
+				BackgroundTransparency = 1,
+				Font = Enum.Font.Gotham,
+				TextSize = 11,
+				TextXAlignment = Enum.TextXAlignment.Right,
+				TextColor3 = Color3.fromRGB(160, 175, 200),
+				Text = ("%d%%"):format(math.floor(initial * 100 + 0.5)),
+				Ref = function(inst) percentRef = inst end,
+			}),
+			-- Global mouse-move dragger: while `dragging`, follow the cursor
+			-- across the whole row so the user doesn't have to stay perfectly
+			-- on the 6-pixel-tall track.
+			e("Frame", {
+				BackgroundTransparency = 1,
+				Size = UDim2.fromScale(1, 1),
+				Ref = function(inst)
+					local conn
+					conn = UserInputService.InputChanged:Connect(function(input)
+						if dragging and input.UserInputType == Enum.UserInputType.MouseMovement then
+							setFromInput(input)
+						end
+					end)
+					inst.AncestryChanged:Connect(function(_, parent)
+						if not parent and conn then conn:Disconnect() conn = nil end
+					end)
+				end,
+			}),
+		},
+	})
+end
 
 function SettingsButton:Render()
 	local r = self.refs
@@ -75,7 +193,7 @@ function SettingsButton:Render()
 						Name             = "SettingsPanel",
 						AnchorPoint      = Vector2.new(0, 0),
 						Position         = UDim2.new(0, 0, 1, 4),
-						Size             = UDim2.fromOffset(160, 0),
+						Size             = UDim2.fromOffset(PANEL_W, 0),
 						BackgroundColor3 = Color3.fromRGB(20, 24, 34),
 						BackgroundTransparency = 0.05,
 						BorderSizePixel  = 0,
@@ -95,9 +213,9 @@ function SettingsButton:Render()
 							e("UIListLayout", {
 								FillDirection = Enum.FillDirection.Vertical,
 								SortOrder     = Enum.SortOrder.LayoutOrder,
-								Ref           = function(inst) inst.Padding = UDim.new(0, 0) end,
+								Ref           = function(inst) inst.Padding = UDim.new(0, 2) end,
 							}),
-							-- Settings rows added here; for now just a placeholder.
+							-- Return-to-board row
 							e("TextButton", {
 								Name             = "ReturnRow",
 								Size             = UDim2.new(1, 0, 0, 34),
@@ -125,6 +243,13 @@ function SettingsButton:Render()
 									end)
 								end,
 							}),
+							-- Music + SFX volume sliders. SoundGroup volumes
+							-- persist for the session; player closing the panel
+							-- doesn't reset them.
+							buildVolumeRow("Music", SoundManager.getVolume("music"),
+								function(v) SoundManager.setVolume("music", v) end, 2),
+							buildVolumeRow("SFX", SoundManager.getVolume("sfx"),
+								function(v) SoundManager.setVolume("sfx", v) end, 3),
 						},
 					}),
 				},
@@ -135,7 +260,7 @@ end
 
 function SettingsButton:_closePanel()
 	if self.refs.settingsPanel then
-		self.refs.settingsPanel.Size = UDim2.fromOffset(160, 0)
+		self.refs.settingsPanel.Size = UDim2.fromOffset(PANEL_W, 0)
 	end
 	self._panelOpen = false
 end
@@ -146,14 +271,18 @@ function SettingsButton:_togglePanel()
 	if self._panelOpen then
 		self:_closePanel()
 	else
-		-- Count rows to determine height.
-		local rowCount = 0
+		-- Sum each row's actual height + UIListLayout padding so the panel
+		-- fits its children exactly. Excludes the layout itself.
+		local h = 8  -- top + bottom padding
+		local rows = 0
 		for _, child in ipairs(panel:GetChildren()) do
 			if child:IsA("GuiObject") and not child:IsA("UIListLayout") then
-				rowCount = rowCount + 1
+				h = h + (child.AbsoluteSize.Y > 0 and child.AbsoluteSize.Y or child.Size.Y.Offset)
+				rows = rows + 1
 			end
 		end
-		panel.Size = UDim2.fromOffset(160, rowCount * 34 + 8)
+		h = h + math.max(0, rows - 1) * 2  -- ListLayout Padding = 2
+		panel.Size = UDim2.fromOffset(PANEL_W, h)
 		self._panelOpen = true
 	end
 end

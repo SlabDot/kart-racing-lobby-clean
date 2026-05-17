@@ -141,7 +141,21 @@ function ItemService.EquipItem(player, itemBenchIdx, unitUid)
 	end
 
 	local itemId = state.itemBench[itemBenchIdx]
-	if not itemId or not Items.Get(itemId) then return end
+	local itemDef = itemId and Items.Get(itemId) or nil
+	if not itemDef then return end
+
+	-- Utility items consume themselves on use, run an effect, and don't
+	-- equip. Dispatched by id; see Items.lua → utility entries.
+	if itemDef.kind == "utility" then
+		local ok = ItemService.ApplyUtility(player, state, slot, itemId)
+		if ok then
+			state.itemBench[itemBenchIdx] = nil
+			compactItemBench(state)
+			pushItemsVisual(player, slot)
+			PlayerState.PushSnapshot(player)
+		end
+		return
+	end
 
 	-- Drop into the first empty slot. No auto-combine on equip — each item
 	-- occupies its own slot so the second/third item land in slots 2 and 3
@@ -156,6 +170,62 @@ function ItemService.EquipItem(player, itemBenchIdx, unitUid)
 	compactItemBench(state)                  -- shift remaining items up
 	pushItemsVisual(player, slot)
 	PlayerState.PushSnapshot(player)
+end
+
+-- Apply a utility item's effect to a unit slot. Returns true if the effect
+-- ran (so the caller can consume the bench item). Utility ids:
+--   reforger          — reroll all completed items on the unit
+--   lesser_duplicator — copy the unit (3-cost or less) to the bench
+-- The legacy "remover" lives at itemBenchIdx 0 and never reaches here.
+function ItemService.ApplyUtility(player, state, slot, utilityId)
+	if utilityId == "reforger" then
+		if not slot.items or #slot.items == 0 then return false end
+		local completed = Items.AllCompleted()
+		if #completed == 0 then return false end
+		local rerolled = false
+		for i, id in ipairs(slot.items) do
+			local def = Items.Get(id)
+			if def and def.kind == "completed" then
+				-- Pick a different completed item.
+				local newId
+				for _ = 1, 8 do
+					newId = completed[math.random(1, #completed)]
+					if newId ~= id then break end
+				end
+				slot.items[i] = newId
+				rerolled = true
+			end
+		end
+		return rerolled
+
+	elseif utilityId == "lesser_duplicator" then
+		if not slot.championId then return false end
+		local Champions = require(ReplicatedStorage:WaitForChild("Scripts"):WaitForChild("Lists"):WaitForChild("Champions"))
+		local def = Champions.Get(slot.championId)
+		if not def or (def.cost or 1) > 3 then return false end
+		-- Duplicate the champion by grant-via-ShopService. Lazy require to
+		-- avoid the ShopService↔ItemService cycle at module load.
+		local ShopService = require(ServerScriptService:WaitForChild("Shop"):WaitForChild("ShopService"))
+		return ShopService.GrantChampion(player, slot.championId)
+
+	elseif utilityId == "masterwork" then
+		-- Upgrade the FIRST completed item on the unit to its radiant variant.
+		-- Components are skipped (need to combine into a completed item first).
+		if not slot.items or #slot.items == 0 then return false end
+		for i, id in ipairs(slot.items) do
+			local def = Items.Get(id)
+			if def and def.kind == "completed" then
+				local radId = "radiant_" .. id
+				if Items.Get(radId) then
+					slot.items[i] = radId
+					return true
+				end
+			end
+		end
+		return false
+	end
+
+	return false
 end
 
 -- Return all items currently on a slot back to the player's item bench.

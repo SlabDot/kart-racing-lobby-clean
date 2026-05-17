@@ -2,8 +2,9 @@ local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local Players           = game:GetService("Players")
 local RunService        = game:GetService("RunService")
 
-local Remotes    = require(ReplicatedStorage:WaitForChild("Scripts"):WaitForChild("Remotes"))
-local ShopConfig = require(ReplicatedStorage:WaitForChild("Scripts"):WaitForChild("Configs"):WaitForChild("ShopConfig"))
+local Remotes      = require(ReplicatedStorage:WaitForChild("Scripts"):WaitForChild("Remotes"))
+local ShopConfig   = require(ReplicatedStorage:WaitForChild("Scripts"):WaitForChild("Configs"):WaitForChild("ShopConfig"))
+local SoundManager = require(ReplicatedStorage:WaitForChild("Scripts"):WaitForChild("SoundManager"))
 
 local Boot   = script.Parent:WaitForChild("Boot")
 local Camera = script.Parent:WaitForChild("Camera")
@@ -30,6 +31,8 @@ local LeaderboardChanged  = Remotes.Get("LeaderboardChanged")
 local CarouselOffer       = Remotes.Get("CarouselOffer")
 local CarouselPick        = Remotes.Get("CarouselPick")
 local AugmentOffer        = Remotes.Get("AugmentOffer")
+local AnvilOffer          = Remotes.Get("AnvilOffer")
+local AnvilPick           = Remotes.Get("AnvilPick")
 local AugmentPick         = Remotes.Get("AugmentPick")
 local MatchEnded          = Remotes.Get("MatchEnded")
 local RoundIntroRemote    = Remotes.Get("RoundIntro")
@@ -87,17 +90,23 @@ do
 end
 
 local carousel = UI.MountCarousel({
-	onPick = function(i) CarouselPick:FireServer(i) end,
+	onPick = function(i) SoundManager.play("select") CarouselPick:FireServer(i) end,
 })
 local augmentPicker = UI.MountAugmentPicker({
-	onPick = function(id) AugmentPick:FireServer(id) end,
+	onPick = function(id) SoundManager.play("select") AugmentPick:FireServer(id) end,
+})
+local anvilPicker = UI.MountAnvilPicker({
+	onPick = function(anvilId, choiceIndex)
+		SoundManager.play("select")
+		AnvilPick:FireServer(anvilId, choiceIndex)
+	end,
 })
 local matchEnd   = UI.MountMatchEnd()
 local roundIntro = UI.MountRoundIntro()
 local moveToast  = UI.MountMoveToast()
 local matchLobby = UI.MountMatchLobby()
-matchLobby:SetSimulateHandler(function()
-	Remotes.Get("RequestSimulate"):FireServer()
+matchLobby:SetReadyHandler(function()
+	Remotes.Get("ToggleReady"):FireServer()
 end)
 -- Snapshot subscription + lobby ↔ mode hand-off are wired below, after the
 -- PLANNING_PANELS / PERSISTENT_PANELS locals are declared.
@@ -105,6 +114,7 @@ end)
 local spaceGodPicker
 spaceGodPicker = UI.MountSpaceGodPicker({
 	onPick = function(index)
+		SoundManager.play("select")
 		local mode = spaceGodPicker._currentMode
 		if mode == "patron"      then PatronPick:FireServer(index)
 		elseif mode == "gunGoddess"  then Remotes.Get("GunGoddessPick"):FireServer(index)
@@ -348,6 +358,12 @@ AugmentOffer.OnClientEvent:Connect(function(payload)
 	elseif payload.phase == "close" then augmentPicker:MarkPicked(payload.pickedId) end
 end)
 
+AnvilOffer.OnClientEvent:Connect(function(payload)
+	if not payload then return end
+	if payload.phase == "open"  then anvilPicker:Show(payload)
+	elseif payload.phase == "close" then anvilPicker:MarkPicked(payload.pickedId) end
+end)
+
 MatchEnded.OnClientEvent:Connect(function(payload)
 	matchEnd:Show(payload, selfSlot)
 end)
@@ -481,7 +497,7 @@ StateChanged.OnClientEvent:Connect(function(state)
 		phaseFlash:Show({
 			title = "STAGE " .. tostring(newStage),
 			color = Color3.fromRGB(180, 200, 255),
-			holdSeconds = 1.4,
+			holdSeconds = 1.7,
 		})
 	end
 	-- Match begin: Round 1-1 entering planning for the first time.
@@ -490,7 +506,7 @@ StateChanged.OnClientEvent:Connect(function(state)
 			title = "MATCH BEGIN",
 			subtitle = "Stage 1 · Round 1",
 			color = Color3.fromRGB(255, 220, 110),
-			holdSeconds = 1.6,
+			holdSeconds = 2.0,
 		})
 	end
 	-- Combat start flash.
@@ -498,7 +514,7 @@ StateChanged.OnClientEvent:Connect(function(state)
 		phaseFlash:Show({
 			title = "COMBAT",
 			color = Color3.fromRGB(255, 110, 110),
-			holdSeconds = 0.9,
+			holdSeconds = 1.3,
 		})
 	end
 	-- Universal transition cleanup. Runs on any phase change so a dragged
@@ -511,12 +527,13 @@ StateChanged.OnClientEvent:Connect(function(state)
 	currentPhase  = newPhase
 	lastSeenStage = newStage
 
-	if state.phase == "planning" or state.phase == "postcombat" then
+	if state.phase == "planning" then
 		hud:Update({ opponent = nil })
 	end
-	if state.phase == "planning" then
-		rightPanel:HideStats()
-	end
+	-- The stats panel intentionally is NOT hidden when planning starts —
+	-- the previous combat's stats stay readable so the player can study
+	-- DMG / tanking / healing while they re-arrange their board for the
+	-- next round. Stats refresh on the next CombatStatsReport.
 
 	local boardCount = 0
 	if state.board then

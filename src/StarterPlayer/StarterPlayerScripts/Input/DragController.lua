@@ -31,10 +31,11 @@ local Workspace = game:GetService("Workspace")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local TweenService = game:GetService("TweenService")
 
-local Remotes = require(ReplicatedStorage:WaitForChild("Scripts"):WaitForChild("Remotes"))
-local Champions = require(ReplicatedStorage:WaitForChild("Scripts"):WaitForChild("Lists"):WaitForChild("Champions"))
-local MoveUnit = Remotes.Get("MoveUnit")
-local SellUnit = Remotes.Get("SellUnit")
+local Remotes      = require(ReplicatedStorage:WaitForChild("Scripts"):WaitForChild("Remotes"))
+local Champions    = require(ReplicatedStorage:WaitForChild("Scripts"):WaitForChild("Lists"):WaitForChild("Champions"))
+local SoundManager = require(ReplicatedStorage:WaitForChild("Scripts"):WaitForChild("SoundManager"))
+local MoveUnit     = Remotes.Get("MoveUnit")
+local SellUnit     = Remotes.Get("SellUnit")
 local StateChanged = Remotes.Get("StateChanged")
 
 local DragController = {}
@@ -830,6 +831,7 @@ local function startDrag(unitModel)
 	hl.OutlineTransparency = 0
 	hl.Parent = unitModel
 	dragging.highlight = hl
+	SoundManager.play("pickup")
 end
 
 -- Compute info to surface to the shop UI's SELL preview while a unit is in
@@ -850,6 +852,7 @@ local function endDrag(commit)
 	local hadTarget = dragging.lastTarget ~= nil
 
 	if commit and hadTarget then
+		SoundManager.play("place")
 		-- Snap-to-slot happens on release: unit floats freely under cursor
 		-- while dragging, then settles into the exact rest position here
 		-- via a short ease-out tween. Server will either agree (replication

@@ -67,18 +67,28 @@ end
 -- ─── Combatant construction ────────────────────────────────────────────────
 
 local function makeCombatant(side, col, row, stats, model, def, star, items)
-	local hpFill, manaFill = CombatBars.Attach(model, side)
+	local hpFill, manaFill, hpGhost = CombatBars.Attach(model, side)
 	local ability = def and def.ability or nil
 	local agg = items and Items.AggregateStats(items) or {}
 	local maxMana = ability and (ability.manaCost or 100) or 0
 	local startingShield = agg.shieldOnStart or 0
-	return {
+	local c
+	-- Active destroy-hook: if the model is destroyed mid-combat (sold,
+	-- replaced via combine, etc.) flip `dead` immediately instead of
+	-- waiting for the next tick's model.Parent poll. Closes the race
+	-- window where a sold combatant deals one more tick of damage.
+	local destroyConn
+	destroyConn = model.Destroying:Connect(function()
+		if c then c.dead = true end
+		if destroyConn then destroyConn:Disconnect() destroyConn = nil end
+	end)
+	c = {
 		side = side,
 		col = col, row = row,
 		hp = stats.hp, maxHp = stats.hp,
 		ad = stats.ad, as = math.max(0.2, stats.as), range = stats.range,
 		cooldown = 0, moveCooldown = 0,
-		model = model, healthFill = hpFill, manaFill = manaFill,
+		model = model, healthFill = hpFill, healthGhost = hpGhost, manaFill = manaFill,
 		dead = false, target = nil,
 		def = def, star = star or 1,
 		ability = ability,
@@ -131,6 +141,7 @@ local function makeCombatant(side, col, row, stats, model, def, star, items)
 		damageTaken    = 0,
 		healingDone    = 0,
 	}
+	return c
 end
 
 local function buildCombatants(state, enemies)
@@ -305,6 +316,7 @@ local function tickCombat(combatants, podium, dt)
 		-- 4) Ability cast when mana is full.
 		if c.maxMana > 0 and c.mana >= c.maxMana then
 			TraitHooks.FireCastStart(c, c.target, combatants, podium)
+			CombatVfx.PlayCast(c)
 			CombatEffects.Cast(c, combatants, podium)
 			TraitHooks.FireCastEnd(c, c.target, combatants, podium)
 			-- Item: ability fires twice (doubleCast item stat).
@@ -406,10 +418,15 @@ local function tickCombat(combatants, podium, dt)
 
 					-- Split into true / physical portions.
 					local wasAlive = not c.target.dead
+					-- Stash crit flag so CombatDamage's hit-SFX can branch to
+					-- the punchier "crit" sound. Cleared right after the
+					-- attack lands so it doesn't leak into the next swing.
+					c._lastCrit = isCrit
 					local truePart = baseDmg * (c.trueDmgPct or 0)
 					local physPart = baseDmg - truePart
 					if physPart > 0 then CombatDamage.Apply(c.target, physPart, c, "physical") end
 					if truePart > 0 then CombatDamage.Apply(c.target, truePart, c, "true")     end
+					c._lastCrit = nil
 
 					TraitHooks.FireAttackHit(c, c.target, baseDmg, isCrit, combatants)
 					if wasAlive and c.target.dead then

@@ -31,6 +31,7 @@ local Colors = {
 	EnemyHp     = Color3.fromRGB(220,  80,  80),
 	Mana        = Color3.fromRGB(100, 170, 255),
 	BarBg       = Color3.fromRGB( 18,  18,  22),
+	HpGhost     = Color3.fromRGB(250, 250, 250),  -- TFT-style trailing white slice
 	Name        = Color3.fromRGB(255, 255, 255),
 	NameEnemy   = Color3.fromRGB(255, 210, 210),
 	SlotEmpty   = Color3.fromRGB( 30,  32,  40),
@@ -70,6 +71,7 @@ local function getRefs(modelOrBody)
 		name      = container:FindFirstChild("NameLabel"),
 		hpBg      = hpBg,
 		hpFill    = hpBg and hpBg:FindFirstChild("HpFill"),
+		hpGhost   = hpBg and hpBg:FindFirstChild("HpGhost"),
 		manaBg    = manaBg,
 		manaFill  = manaBg and manaBg:FindFirstChild("ManaFill"),
 		itemsRow  = itemsRow,
@@ -111,11 +113,27 @@ local function buildBar(parent, name, height, layoutOrder, fillColor)
 	bg.LayoutOrder = layoutOrder
 	bg.Parent = parent
 
+	-- HP bar gets a "ghost" slice underneath the live fill — sized to the
+	-- pre-damage HP and tweened down to the new value so the lost chunk
+	-- flashes white for a beat (TFT/SMITE style). Parent it FIRST so the
+	-- live fill paints on top.
+	if name == "Hp" then
+		local ghost = Instance.new("Frame")
+		ghost.Name = "HpGhost"
+		ghost.Size = UDim2.fromScale(1, 1)
+		ghost.BackgroundColor3 = Colors.HpGhost
+		ghost.BackgroundTransparency = 0.05
+		ghost.BorderSizePixel = 0
+		ghost.ZIndex = 0
+		ghost.Parent = bg
+	end
+
 	local fill = Instance.new("Frame")
 	fill.Name = name .. "Fill"
 	fill.Size = (name == "Hp") and UDim2.fromScale(1, 1) or UDim2.fromScale(0, 1)
 	fill.BackgroundColor3 = fillColor
 	fill.BorderSizePixel = 0
+	fill.ZIndex = 1
 	fill.Parent = bg
 
 	return bg, fill

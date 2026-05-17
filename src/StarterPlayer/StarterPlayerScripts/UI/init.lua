@@ -24,6 +24,7 @@ local ItemBench  = require(Screens:WaitForChild("ItemBench"))
 local StatsPanel = require(Screens:WaitForChild("StatsPanel"))
 local Carousel      = require(Screens:WaitForChild("Carousel"))
 local AugmentPicker = require(Screens:WaitForChild("AugmentPicker"))
+local AnvilPicker   = require(Screens:WaitForChild("AnvilPicker"))
 local MatchEnd      = require(Screens:WaitForChild("MatchEnd"))
 local RoundIntro = require(Screens:WaitForChild("RoundIntro"))
 local MoveToast  = require(Screens:WaitForChild("MoveToast"))
@@ -98,6 +99,10 @@ end
 
 function UI.MountAugmentPicker(props)
 	return AugmentPicker.new(props):Mount(getPlayerGui())
+end
+
+function UI.MountAnvilPicker(props)
+	return AnvilPicker.new(props):Mount(getPlayerGui())
 end
 
 function UI.MountMatchEnd()

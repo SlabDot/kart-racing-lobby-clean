@@ -43,11 +43,11 @@ RoundFormat.Stages = {
 		-- with no HP damage on loss.
 		name = "Stage 1: Tutorial",
 		rounds = {
-			{ kind = "spacegod", label = "First Pick" },                        -- 1-1: carousel substitute
+			{ kind = "spacegod", label = "First Pick" },                        -- 1-1: carousel substitute (champion + auto-granted component)
 			{ kind = "pve", label = "Lesser Krugs",   enemies = { "lesser_krug", "lesser_krug", "lesser_krug" },
 			  rewards = { gold = 0, components = 1 } },                          -- 1-2
 			{ kind = "pve", label = "Lesser Wolves",  enemies = { "lesser_wolf", "lesser_wolf", "lesser_wolf" },
-			  rewards = { gold = 2 } },                                          -- 1-3
+			  rewards = { gold = 2, components = 1 } },                          -- 1-3
 			{ kind = "pve", label = "Lesser Raptors", enemies = { "lesser_raptor", "lesser_raptor", "lesser_raptor", "lesser_raptor" },
 			  rewards = { gold = 2, components = 1 } },                          -- 1-4
 		},

@@ -33,8 +33,8 @@ Schema.PlayerState = {
 	xp            = { type = "number", writers = {"ShopService.BuyXP", "RoundManager.levelUpFromXP", "RoundRewards"}, client = true },
 	health        = { type = "number", writers = {"RoundManager.applyCombatResults"}, client = true,
 		notes = "0 → eliminated. Max from Config.Economy.StartingHealth." },
-	streak        = { type = "number", writers = {"RoundManager.applyCombatResults"}, client = false,
-		notes = "Signed; abs value used for streakBonus payout." },
+	streak        = { type = "number", writers = {"RoundManager.applyCombatResults"}, client = true,
+		notes = "Signed; abs value used for streakBonus payout. Shipped to client for the shop streak bar + income tooltip." },
 
 	-- ── shop / bench / board ───────────────────────────────────────────
 	shop          = { type = "{ [1..ShopSize] = championId | false }", writers = {"ShopService.Roll"}, client = true,
@@ -64,7 +64,7 @@ Schema.PlayerState = {
 
 	-- ── round / lifecycle (writes from RoundManager.broadcastPhase) ────
 	phase         = { type = "string", writers = {"RoundManager"}, client = true,
-		notes = "planning | combat | carousel | postcombat" },
+		notes = "planning | combat | carousel | augment | spacegod" },
 	stage         = { type = "number", writers = {"RoundManager"}, client = true },
 	round         = { type = "number", writers = {"RoundManager"}, client = true },
 	phaseEndsAt   = { type = "number", writers = {"RoundManager"}, client = true,
@@ -80,8 +80,8 @@ Schema.PlayerState = {
 	eliminated    = { type = "boolean", writers = {"RoundManager.markEliminated", "ShopService.OnPlayerLeaving"}, client = false },
 	placement     = { type = "number?", writers = {"RoundManager.markEliminated"}, client = false,
 		notes = "Final rank — 1 = winner, N = first out." },
-	lastResult    = { type = "string?", writers = {"RoundManager.applyCombatResults"}, client = false,
-		notes = "'win' | 'loss' — used for income bonus." },
+	lastResult    = { type = "string?", writers = {"RoundManager.applyCombatResults"}, client = true,
+		notes = "'win' | 'loss' — used for income bonus. Shipped to client so the income tooltip can show the +1g win bonus." },
 }
 
 -- Slot shape (referenced from `bench` and `board` above).

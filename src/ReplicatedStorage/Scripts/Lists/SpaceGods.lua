@@ -41,27 +41,29 @@ SpaceGods.Defs = {
 		title = "God of Opulence",
 		color = { 255, 130, 200 },
 		icon  = "✿",
-		boon  = { kind = "xp_per_round", amount = 3,
-		          desc = "+3 XP every round." },
+		boon  = { kind = "xp_per_round", amount = 2,
+		          desc = "+2 XP every round." },
+		-- TFT carousel value targets (researched): 4 / 7 / 7 / 10 / 10g per stage.
+		-- Ahri's offers are gold/XP-shaped alternatives; XP is 1:1 with gold.
 		offers = {
 			[1] = {
-				{ kind = "xp",   amount = 6,  label = "+6 XP" },
-				{ kind = "gold", amount = 12, label = "+12 Gold" },
+				{ kind = "xp",   amount = 4, label = "+4 XP" },
+				{ kind = "gold", amount = 4, label = "+4 Gold" },
 			},
 			[2] = {
-				{ kind = "xp",   amount = 8,  label = "+8 XP" },
-				{ kind = "gold", amount = 20, label = "+20 Gold" },
+				{ kind = "xp",   amount = 6, label = "+6 XP" },
+				{ kind = "gold", amount = 7, label = "+7 Gold" },
 			},
 			[3] = {
-				{ kind = "xp",       amount = 10, label = "+10 XP" },
-				{ kind = "level_up", amount = 1,  label = "Level Up (+1)" },
+				{ kind = "xp",       amount = 7, label = "+7 XP" },
+				{ kind = "level_up", amount = 1, label = "Level Up (+1)" },
 			},
 			[4] = {
 				{ kind = "level_up", amount = 1,  label = "Level Up (+1)" },
-				{ kind = "xp",       amount = 14, label = "+14 XP" },
+				{ kind = "xp",       amount = 10, label = "+10 XP" },
 			},
 			[5] = {
-				{ kind = "level_up", amount = 1,  label = "Level Up (+1)" },
+				{ kind = "level_up", amount = 1, label = "Level Up (+1)" },
 			},
 		},
 	},
@@ -142,27 +144,31 @@ SpaceGods.Defs = {
 		title = "God of Temptation",
 		color = { 160, 80, 200 },
 		icon  = "✦",
-		boon  = { kind = "gold_on_loss", amount = 5,
-		          desc = "+5 Gold every round you lose." },
+		boon  = { kind = "gold_on_loss", amount = 3,
+		          desc = "+3 Gold every round you lose." },
+		-- TFT carousel: 1-1=1-cost+component (4g). Evelynn matches that with
+		-- 1-cost champion or a gold pick of equal value. Stage 2+ ramps with
+		-- the carousel curve.
 		offers = {
 			[1] = {
-				{ kind = "champion_of_cost", cost = 2, label = "+ Tempted (2-cost Champion)" },
-				{ kind = "gold",             amount = 18, label = "+18 Gold (Tempted)" },
+				{ kind = "champion_of_cost", cost = 1, label = "+ Tempted (1-cost Champion)" },
+				{ kind = "gold",             amount = 4, label = "+4 Gold (Tempted)" },
 			},
 			[2] = {
-				{ kind = "champion_of_cost", cost = 3, label = "+ Tempted (3-cost Champion)" },
+				{ kind = "champion_of_cost", cost = 1, label = "+ Tempted (1-cost Champion)" },
 				{ kind = "completed_item",   count = 1, label = "+ Forbidden Item" },
 			},
 			[3] = {
-				{ kind = "champion_of_cost", cost = 4, label = "+ Tempted (4-cost Champion)" },
+				{ kind = "champion_of_cost", cost = 2, label = "+ Tempted (2-cost Champion)" },
 				{ kind = "completed_item",   count = 1, label = "+ Forbidden Item" },
 			},
 			[4] = {
 				{ kind = "champion_of_cost", cost = 4, label = "+ Tempted (4-cost Champion)" },
-				{ kind = "level_up",         amount = 1, label = "Level Up (Tempted)" },
+				{ kind = "completed_item",   count = 1, label = "+ Forbidden Item" },
 			},
 			[5] = {
-				{ kind = "champion_of_cost", cost = 5, label = "+ Tempted (5-cost Champion)" },
+				{ kind = "champion_of_cost", cost = 4, label = "+ Tempted (4-cost Champion)" },
+				{ kind = "completed_item",   count = 1, label = "+ Forbidden Item" },
 			},
 		},
 	},
@@ -208,24 +214,27 @@ SpaceGods.Defs = {
 		title = "God of Stars",
 		color = { 220, 230, 255 },
 		icon  = "☾",
-		boon  = { kind = "heal_and_gold_per_round", heal = 4, gold = 2,
-		          desc = "+4 HP and +2 Gold every round." },
+		boon  = { kind = "heal_and_gold_per_round", heal = 3, gold = 1,
+		          desc = "+3 HP and +1 Gold every round." },
+		-- TFT carousel band 4/7/7/10/10g. Soraka's gold offers sit at the
+		-- carousel ceiling. Heal values are non-econ (HP only) so they
+		-- stay generous and don't count against the band.
 		offers = {
 			[1] = {
 				{ kind = "heal", amount = 15, label = "Heal +15 HP" },
-				{ kind = "gold", amount = 10, label = "+10 Gold" },
+				{ kind = "gold", amount = 4,  label = "+4 Gold" },
 			},
 			[2] = {
 				{ kind = "heal", amount = 25, label = "Heal +25 HP" },
-				{ kind = "gold", amount = 18, label = "+18 Gold" },
+				{ kind = "gold", amount = 6,  label = "+6 Gold" },
 			},
 			[3] = {
 				{ kind = "heal", amount = 35, label = "Heal +35 HP" },
-				{ kind = "gold", amount = 25, label = "+25 Gold" },
+				{ kind = "gold", amount = 7,  label = "+7 Gold" },
 			},
 			[4] = {
 				{ kind = "heal", amount = 50, label = "Heal +50 HP" },
-				{ kind = "gold", amount = 35, label = "+35 Gold" },
+				{ kind = "gold", amount = 10, label = "+10 Gold" },
 			},
 			[5] = {
 				{ kind = "heal", amount = 75, label = "Heal +75 HP" },
@@ -274,8 +283,9 @@ SpaceGods.Defs = {
 		title = "God of Love",
 		color = { 220, 80, 80 },
 		icon  = "❤",
-		boon  = { kind = "gold_per_round", amount = 3,
-		          desc = "+3 Gold every round (board upkeep)." },
+		boon  = { kind = "gold_per_round", amount = 2,
+		          desc = "+2 Gold every round (board upkeep)." },
+		-- All champion offers — TFT-carousel-equivalent on every stage.
 		offers = {
 			[1] = {
 				{ kind = "champion_of_cost", cost = 1, label = "+ 1-cost Champion" },
@@ -309,13 +319,16 @@ SpaceGods.Defs = {
 		icon  = "〜",
 		boon  = { kind = "late_game_burst", stage = 5, levels = 1,
 		          desc = "Awakens with +1 free level." },
+		-- TFT carousel band: 4/7/7/10/10g. Yasuo offers slightly lean "tempo"
+		-- (level-ups, big champions) which fits the God of the Abyss theme.
+		-- 5-cost moved to stage 4 carousel slot (matches TFT 4-4 ramp).
 		offers = {
 			[1] = {
-				{ kind = "gold",             amount = 14, label = "+14 Gold (Abyss)" },
-				{ kind = "champion_of_cost", cost = 2, label = "+ 2-cost Champion" },
+				{ kind = "gold",             amount = 4, label = "+4 Gold (Abyss)" },
+				{ kind = "champion_of_cost", cost = 1, label = "+ 1-cost Champion" },
 			},
 			[2] = {
-				{ kind = "champion_of_cost", cost = 3, label = "+ 3-cost Champion" },
+				{ kind = "champion_of_cost", cost = 2, label = "+ 2-cost Champion" },
 				{ kind = "level_up",         amount = 1, label = "Level Up (+1)" },
 			},
 			[3] = {
@@ -323,12 +336,12 @@ SpaceGods.Defs = {
 				{ kind = "completed_item",   count = 1, label = "+ Abyssal Item" },
 			},
 			[4] = {
-				{ kind = "champion_of_cost", cost = 5, label = "+ 5-cost Champion" },
+				{ kind = "champion_of_cost", cost = 4, label = "+ 4-cost Champion" },
 				{ kind = "level_up",         amount = 1, label = "Level Up (+1)" },
 			},
 			[5] = {
 				{ kind = "champion_of_cost", cost = 5, label = "+ 5-cost Champion" },
-				{ kind = "completed_item",   count = 2, label = "+ 2 Abyssal Items" },
+				{ kind = "completed_item",   count = 1, label = "+ Abyssal Item" },
 			},
 		},
 	},

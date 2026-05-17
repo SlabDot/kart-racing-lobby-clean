@@ -87,6 +87,68 @@ local KIND_GRANTS = {
 		end
 		return any
 	end,
+	-- Composite outcome — applies a sequence of inner grants (e.g.
+	-- "champion + gold"). Mirrors TFT's bundled orb drops like
+	-- "1× 4-cost + 4 gold". Inner items are { kind, ...same fields }.
+	-- Succeeds if at least one inner grant succeeded.
+	bundle = function(state, def, ctx)
+		if not def.parts then return false end
+		local any = false
+		def._popupParts = {}
+		for _, part in ipairs(def.parts) do
+			local innerGrant = KIND_GRANTS[part.kind]
+			local innerPopup = KIND_POPUPS[part.kind]
+			if innerGrant and innerGrant(state, part, ctx) then
+				any = true
+				if innerPopup then table.insert(def._popupParts, innerPopup(part)) end
+			end
+		end
+		return any
+	end,
+	-- Item Anvil — offers a 5-item pick UI via AnvilService. The actual
+	-- grant happens async when the player picks; here we just open the
+	-- picker. Returns true so the orb consumes successfully.
+	item_anvil = function(_state, _def, ctx)
+		if not ctx or not ctx.offerAnvil or not ctx.player then return false end
+		return ctx.offerAnvil(ctx.player, "completedItem") ~= nil
+	end,
+	-- Component Anvil — offers all 9 components.
+	component_anvil = function(_state, _def, ctx)
+		if not ctx or not ctx.offerAnvil or not ctx.player then return false end
+		return ctx.offerAnvil(ctx.player, "component") ~= nil
+	end,
+	-- Drop a specific utility item id onto the bench (Reforger, Lesser
+	-- Duplicator, Masterwork). `def.utilityId` selects the item.
+	utility = function(state, def, _ctx)
+		if not def.utilityId then return false end
+		for i = 1, Items.BenchSize do
+			if state.itemBench[i] == nil then
+				state.itemBench[i] = def.utilityId
+				return true
+			end
+		end
+		return false
+	end,
+	-- Drop a random radiant (Masterwork-upgraded) completed item directly
+	-- onto the player's bench. The radiant variant has ~1.5× the base
+	-- item's stats. See Items.lua → radiant generator.
+	radiant_item = function(state, def, _ctx)
+		local list = Items.AllRadiant and Items.AllRadiant() or nil
+		if not list or #list == 0 then return false end
+		def._lastGrantedName = nil
+		local any = false
+		for _ = 1, (def.count or 1) do
+			local id = list[math.random(1, #list)]
+			for i = 1, Items.BenchSize do
+				if state.itemBench[i] == nil then
+					state.itemBench[i] = id
+					def._lastGrantedName = (Items.Get(id) and Items.Get(id).name) or id
+					any = true; break
+				end
+			end
+		end
+		return any
+	end,
 }
 
 -- ─── Kind popup formatting ───────────────────────────────────────────────
@@ -111,14 +173,38 @@ local KIND_POPUPS = {
 		if n == 1 then return "+ ITEM" end
 		return string.format("+ %d ITEMS", n)
 	end,
+	bundle = function(def)
+		if def._popupParts and #def._popupParts > 0 then
+			return table.concat(def._popupParts, "  ")
+		end
+		return "+ BUNDLE"
+	end,
+	item_anvil      = function() return "ITEM ANVIL" end,
+	component_anvil = function() return "COMPONENT ANVIL" end,
+	utility         = function(def)
+		local name = def.utilityId and Items.Get(def.utilityId) and Items.Get(def.utilityId).name or "Utility"
+		return "+ " .. string.upper(name)
+	end,
+	radiant_item = function(def)
+		local n = def.count or 1
+		local name = def._lastGrantedName
+		if name then return "+" .. string.upper(name) end
+		if n == 1 then return "+ RADIANT ITEM" end
+		return string.format("+ %d RADIANT ITEMS", n)
+	end,
 }
 
 local KIND_COLORS = {
-	gold          = Color3.fromRGB(255, 220, 120),
-	xp            = Color3.fromRGB(140, 220, 255),
-	component     = Color3.fromRGB(200, 140, 255),
-	champion      = Color3.fromRGB(180, 230, 140),
-	completedItem = Color3.fromRGB(255, 180, 100),
+	gold            = Color3.fromRGB(255, 220, 120),
+	xp              = Color3.fromRGB(140, 220, 255),
+	component       = Color3.fromRGB(200, 140, 255),
+	champion        = Color3.fromRGB(180, 230, 140),
+	completedItem   = Color3.fromRGB(255, 180, 100),
+	bundle          = Color3.fromRGB(220, 200, 130),
+	item_anvil      = Color3.fromRGB(255, 200, 140),
+	component_anvil = Color3.fromRGB(220, 160, 240),
+	utility         = Color3.fromRGB(120, 200, 230),
+	radiant_item    = Color3.fromRGB(255, 230, 160),
 }
 
 -- ─── Weighted picker ─────────────────────────────────────────────────────

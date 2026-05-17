@@ -182,6 +182,7 @@ local function applyPickup(podium, tier, outcome, orb, owner)
 		spawnChampion = context.spawnChampion
 			and function(cost) return context.spawnChampion(owner, cost) end
 			or nil,
+		offerAnvil = context.offerAnvil,
 	}
 
 	local ok = outcome.grant(state, grantCtx)
@@ -301,6 +302,9 @@ function PickupService.Init(opts)
 	-- Optional callbacks the runtime invokes for `champion` outcomes.
 	-- Signature: spawnChampion(player, cost) -> boolean.
 	context.spawnChampion   = opts.spawnChampion
+	-- Open an Item/Component Anvil picker for the player.
+	-- Signature: offerAnvil(player, kind) -> anvilId | nil.
+	context.offerAnvil      = opts.offerAnvil
 
 	-- Client-driven pickup. The Little Legend prefab is anchored and the
 	-- client writes its CFrame locally (PlayerWalk) — the server never

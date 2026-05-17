@@ -81,10 +81,22 @@ Items.Defs = {
 	},
 
 	-- ── Utility (non-equippable) ──────────────────────────────────────────────
+	-- All utility items consume themselves on use. ItemService dispatches
+	-- by id when an item with kind = "utility" is equipped on a unit.
 	remover = {
 		id = "remover", name = "Magnetic Remover", kind = "utility",
 		color = Color3.fromRGB(200, 100, 200),
 		description = "Drag onto a unit to return all of its items to your bench.",
+	},
+	reforger = {
+		id = "reforger", name = "Reforger", kind = "utility",
+		color = Color3.fromRGB(120, 200, 230),
+		description = "Drag onto a unit to reroll all of its completed items into different completed items.",
+	},
+	lesser_duplicator = {
+		id = "lesser_duplicator", name = "Lesser Champion Duplicator", kind = "utility",
+		color = Color3.fromRGB(180, 230, 140),
+		description = "Drag onto a unit to copy it (3-cost or less). The copy lands on your bench.",
 	},
 
 	-- ── Completed items (36 standard + 2 spatula) ─────────────────────────────
@@ -374,6 +386,64 @@ Items.Defs = {
 	},
 }
 
+-- ── Radiant variants ──────────────────────────────────────────────────────────
+-- For every completed item we auto-generate a `radiant_<id>` variant with
+-- 1.5× numeric stats. Boolean flags (ccImmune, abilityCanCrit) are preserved
+-- as-is. The name gets a "Radiant " prefix and the color is brightened.
+-- This is the substitute for TFT's "Masterwork Upgrade" reward — a single
+-- Prismatic Anvil drop or the Masterwork utility item produces one of these.
+
+local NUMERIC_STAT_KEYS = {
+	"hp", "ad", "asMult", "armor", "ward", "critChance", "critDmg",
+	"startMana", "manaPerHit", "lifesteal", "thorns", "regen",
+	"magicAmp", "shieldOnStart", "rampPerHit", "executionerThreshold",
+	"executionerBonus", "shred", "armorPen", "dodgeChance", "maxHpDmg",
+	"trueDmgPct", "ccReduce", "mana_on_dmg_taken", "mana_on_cast_ally",
+	"cast_shield_amount", "healOnCast", "postCastAS", "postCastASDuration",
+	"missingHpToAD",
+}
+
+local function brightenColor(c)
+	if not c then return Color3.fromRGB(255, 230, 160) end
+	return Color3.new(
+		math.min(1, c.R + 0.25),
+		math.min(1, c.G + 0.25),
+		math.min(1, c.B + 0.15)
+	)
+end
+
+do
+	local toAdd = {}
+	for id, def in pairs(Items.Defs) do
+		if def.kind == "completed" then
+			local rad = {
+				id          = "radiant_" .. id,
+				name        = "Radiant " .. (def.name or "Item"),
+				kind        = "radiant",
+				color       = brightenColor(def.color),
+				baseItem    = id,
+				description = "Radiant: 1.5× the base item's stats. " .. (def.description or ""),
+			}
+			for _, k in ipairs(NUMERIC_STAT_KEYS) do
+				local v = def[k]
+				if type(v) == "number" then rad[k] = v * 1.5 end
+			end
+			for _, k in ipairs({ "ccImmune", "abilityCanCrit", "doubleCast" }) do
+				if def[k] then rad[k] = def[k] end
+			end
+			toAdd[rad.id] = rad
+		end
+	end
+	for id, def in pairs(toAdd) do Items.Defs[id] = def end
+end
+
+-- ── Masterwork Upgrade utility ────────────────────────────────────────────────
+Items.Defs.masterwork = {
+	id = "masterwork", name = "Masterwork Upgrade", kind = "utility",
+	color = Color3.fromRGB(255, 230, 160),
+	description = "Drag onto a unit to upgrade one of its completed items to Radiant (1.5× stats).",
+}
+
 -- ── Recipe lookup ─────────────────────────────────────────────────────────────
 local RECIPE_MAP = {}
 do
@@ -421,16 +491,26 @@ function Items.AggregateStats(itemIds)
 		if def then
 			for k, v in pairs(def) do
 				if k ~= "id" and k ~= "name" and k ~= "kind" and k ~= "color"
-					and k ~= "recipe" and k ~= "description" then
+					and k ~= "recipe" and k ~= "description" and k ~= "baseItem" then
 					if type(v) == "boolean" then
 						out[k] = out[k] or v
-					else
+					elseif type(v) == "number" then
 						out[k] = (out[k] or 0) + v
 					end
 				end
 			end
 		end
 	end
+	return out
+end
+
+-- All radiant items as a flat list (used by the radiant_item loot kind).
+function Items.AllRadiant()
+	local out = {}
+	for id, def in pairs(Items.Defs) do
+		if def.kind == "radiant" then table.insert(out, id) end
+	end
+	table.sort(out)
 	return out
 end
 

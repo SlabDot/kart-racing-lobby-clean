@@ -23,6 +23,7 @@ local e          = require(Framework:WaitForChild("Create"))
 local Component  = require(Framework:WaitForChild("Component"))
 local Primitives = require(Framework:WaitForChild("Primitives"))
 local Theme      = require(Framework:WaitForChild("Theme"))
+local Layout     = require(Framework:WaitForChild("Layout"))
 
 local Items = require(ReplicatedStorage:WaitForChild("Scripts"):WaitForChild("Lists"):WaitForChild("Items"))
 local ItemDragController = require(script.Parent.Parent.Parent:WaitForChild("Input"):WaitForChild("ItemDragController"))
@@ -62,6 +63,32 @@ local STAT_FORMAT = {
 	{ key = "trueDmgPct",    fmt = "+%d%% True Dmg",   pct = true },
 }
 
+-- For a component id, return up to 4 names of completed items that use it.
+-- Cached on first call so the tooltip doesn't repeat a full Items.Defs walk
+-- every time the player hovers a slot.
+local _combinesCache = nil
+local function combinesFor(componentId)
+	if not _combinesCache then
+		_combinesCache = {}
+		for id, def in pairs(Items.Defs) do
+			if def.kind == "completed" and def.recipe then
+				local a, b = def.recipe[1], def.recipe[2]
+				if a then
+					_combinesCache[a] = _combinesCache[a] or {}
+					table.insert(_combinesCache[a], def.name)
+				end
+				-- Avoid double-listing self-combines (BF+BF → Deathblade).
+				if b and b ~= a then
+					_combinesCache[b] = _combinesCache[b] or {}
+					table.insert(_combinesCache[b], def.name)
+				end
+			end
+		end
+		for _, list in pairs(_combinesCache) do table.sort(list) end
+	end
+	return _combinesCache[componentId]
+end
+
 local function buildTooltipText(def)
 	if not def then return "" end
 	local lines = { def.name }
@@ -78,6 +105,27 @@ local function buildTooltipText(def)
 	if def.ccImmune        then table.insert(lines, "CC Immune") end
 	if def.executionerThreshold then
 		table.insert(lines, ("Executes <%d%% HP"):format(math.floor(def.executionerThreshold * 100 + 0.5)))
+	end
+
+	-- Recipe line — different shape for completed vs component.
+	if def.kind == "completed" and def.recipe then
+		local a = Items.Defs[def.recipe[1]]
+		local b = Items.Defs[def.recipe[2]]
+		if a and b then
+			table.insert(lines, "")
+			table.insert(lines, ("Recipe: %s + %s"):format(a.name, b.name))
+		end
+	elseif def.kind == "component" then
+		local combines = combinesFor(def.id)
+		if combines and #combines > 0 then
+			table.insert(lines, "")
+			-- TFT has 9 completed items per component; 4 names fit in a
+			-- legible tooltip, the rest count as "+N more".
+			local shown = {}
+			for i = 1, math.min(4, #combines) do shown[i] = combines[i] end
+			local suffix = (#combines > 4) and (", +%d more"):format(#combines - 4) or ""
+			table.insert(lines, "Combines into: " .. table.concat(shown, ", ") .. suffix)
+		end
 	end
 	return table.concat(lines, "\n")
 end
@@ -342,12 +390,22 @@ function ItemBench:Render()
 		ResetOnSpawn = false,
 		IgnoreGuiInset = true,
 		ZIndexBehavior = Enum.ZIndexBehavior.Sibling,
+		-- Sit on the Tooltip layer so the per-slot hover panels float above
+		-- the Traits rail (PermanentHUD = 15) instead of being clipped by
+		-- it. The bench itself lives in the bottom-left corner so the
+		-- higher DisplayOrder doesn't actually visually overlap anything
+		-- else in resting state.
+		DisplayOrder = Layout.Z.Tooltip,
 		Children = {
 			Primitives.Panel({
 				Name = "InventoryPanel",
-				-- Far left edge, vertically centered.
-				AnchorPoint = Vector2.new(0, 0.5),
-				Position = UDim2.new(0, 12, 0.5, 0),
+				-- Bottom-left, growing upward. Was previously centered on
+				-- the left edge but collided with AugmentDisplay (also
+				-- left-centered); bottom-left is empty (Shop is bottom-
+				-- center) and keeps both inventories visible without
+				-- overlap.
+				AnchorPoint = Vector2.new(0, 1),
+				Position = UDim2.new(0, 12, 1, -16),
 				Size = UDim2.fromOffset(panelW, panelH),
 				Padding = {
 					PaddingLeft = UDim.new(0, pad),

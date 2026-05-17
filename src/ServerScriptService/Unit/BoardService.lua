@@ -380,4 +380,96 @@ function BoardService.CheckCombines(player)
 	end
 end
 
+-- Auto-fill empty player-board hexes from the bench right before combat
+-- starts. TFT-style "fill the field" convenience so the player doesn't
+-- waste a round with units sitting idle on the bench after a level-up.
+--
+-- Selection: best bench units first (star desc → cost desc → bench index
+-- as a stable tiebreaker). Placement: melee/ranged-aware — units with
+-- range > 1 land on the back row first, range == 1 (melee) on the front
+-- row first, so the auto-arranged formation isn't a disaster.
+--
+-- Returns the number of units placed. No-op (returns 0) for eliminated
+-- players or when the board is already at the level cap. Safe to call
+-- repeatedly; only fills as many slots as `level - boardCount`.
+function BoardService.AutoFillBoard(player)
+	local state = PlayerState.Get(player)
+	if not state or state.eliminated then return 0 end
+
+	local level = state.level or 1
+	local capacity = level - boardCount(state)
+	if capacity <= 0 then return 0 end
+
+	-- Pick best units off the bench first. Ties broken by bench index so
+	-- the result is deterministic for a given board state.
+	local candidates = {}
+	for i = 1, Config.Economy.BenchSize do
+		local slot = state.bench[i]
+		if slot then
+			local def = Champions.Get(slot.championId)
+			table.insert(candidates, {
+				benchIndex = i,
+				slot       = slot,
+				star       = slot.star or 1,
+				cost       = def and def.cost  or 1,
+				range      = def and def.range or 1,
+			})
+		end
+	end
+	if #candidates == 0 then return 0 end
+	table.sort(candidates, function(a, b)
+		if a.star ~= b.star then return a.star > b.star end
+		if a.cost ~= b.cost then return a.cost > b.cost end
+		return a.benchIndex < b.benchIndex
+	end)
+
+	-- Scan empty player hexes in front-first or back-first order. Called
+	-- per candidate so each placement sees the up-to-date board (earlier
+	-- auto-placements are excluded from later candidates' options).
+	local function firstEmptyHex(frontFirst)
+		local rowFrom, rowTo, rowStep
+		if frontFirst then
+			-- PlayerRowStart row is the rank closest to the enemy line.
+			rowFrom, rowTo, rowStep = Config.Board.PlayerRowStart, Config.Board.Rows - 1, 1
+		else
+			rowFrom, rowTo, rowStep = Config.Board.Rows - 1, Config.Board.PlayerRowStart, -1
+		end
+		for row = rowFrom, rowTo, rowStep do
+			for col = 0, Config.Board.Cols - 1 do
+				if not state.board[Hex.Key(col, row)] then
+					return col, row
+				end
+			end
+		end
+		return nil
+	end
+
+	local placed = 0
+	for _, cand in ipairs(candidates) do
+		if placed >= capacity then break end
+		local frontFirst = (cand.range or 1) <= 1
+		local col, row = firstEmptyHex(frontFirst)
+		if not col then break end
+
+		local unit = context.unitsByUid[cand.slot.uid]
+		if unit and unit.owner == player then
+			local from = { kind = "bench", index = cand.benchIndex }
+			local to   = { kind = "board", col = col, row = row }
+			setSlot(state, from, nil)
+			setSlot(state, to, cand.slot)
+			unit.location = to
+			placeVisual(player, unit)
+			placed = placed + 1
+		end
+	end
+
+	if placed > 0 then
+		print(("[AUTOFILL] %s placed %d unit(s) from bench → board"):format(player.Name, placed))
+		-- The new board layout might unlock combines (3 of same champ).
+		BoardService.CheckCombines(player)
+		PlayerState.PushSnapshot(player)
+	end
+	return placed
+end
+
 return BoardService

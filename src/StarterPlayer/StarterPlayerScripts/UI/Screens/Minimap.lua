@@ -21,7 +21,7 @@
 
 	State shape:
 	  {
-	    snapshot         = { [slot] = { name, userId, health, eliminated } },
+	    snapshot         = { [slot] = { name, userId, level, health, eliminated } },
 	    selfSlot         = number,
 	    nextOpponentSlot = number?,
 	    altarActive      = bool?,    -- true during SpaceGod teleport round
@@ -210,6 +210,33 @@ local function buildCell(self, slot)
 				Text             = "",
 				Ref              = function(i) r.hpLabel = i end,
 			}),
+			-- Level chip — small pill in the top-left corner. Lets the
+			-- player scout opponent leveling cadence at a glance without
+			-- opening the spectate view. Hidden until OnUpdate populates.
+			e("Frame", {
+				Name             = "LevelChip",
+				AnchorPoint      = Vector2.new(0, 0),
+				Position         = UDim2.fromOffset(2, 2),
+				Size             = UDim2.fromOffset(18, 12),
+				BackgroundColor3 = Color3.fromRGB(40, 50, 70),
+				BackgroundTransparency = 0.15,
+				BorderSizePixel  = 0,
+				Corner           = UDim.new(0, 3),
+				Visible          = false,
+				Ref              = function(i) r.levelChip = i end,
+				Children = {
+					Primitives.Label({
+						Size             = UDim2.fromScale(1, 1),
+						Font             = Theme.Font,
+						TextSize         = 10,
+						TextColor3       = Color3.fromRGB(255, 220, 100),
+						TextXAlignment   = Enum.TextXAlignment.Center,
+						TextYAlignment   = Enum.TextYAlignment.Center,
+						Text             = "",
+						Ref              = function(i) r.levelLabel = i end,
+					}),
+				},
+			}),
 		},
 	})
 end
@@ -351,6 +378,18 @@ function Minimap:OnUpdate(state)
 			if r.hpLabel then
 				r.hpLabel.Text       = isElim and "✕" or tostring(hp)
 				r.hpLabel.TextColor3 = isElim and Color3.fromRGB(200, 60, 60) or color
+			end
+
+			-- Level chip — visible only when we have a level value AND the
+			-- player isn't out. Helps the player track opponent leveling
+			-- cadence without opening spectate.
+			if r.levelChip and r.levelLabel then
+				if isElim or not entry.level then
+					r.levelChip.Visible = false
+				else
+					r.levelChip.Visible = true
+					r.levelLabel.Text = tostring(entry.level)
+				end
 			end
 		else
 			r.frame.Visible = false

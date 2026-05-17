@@ -187,6 +187,15 @@ local function applyOffer(player, offer, godId)
 	if not state or state.eliminated then return end
 	local fn = APPLIERS[offer.kind]
 	if fn then fn(player, state, offer) end
+
+	-- Carousel-faithful bonus: in TFT every carousel champion HOLDS a
+	-- component, so every pick implicitly grants 1 component on top of the
+	-- chosen reward. Stages 1-4 carousels are "champion + component";
+	-- Stage 5 switches to completed items so we skip the auto-grant.
+	if (state.stage or 1) <= 4 and context.grantComponents then
+		context.grantComponents(player, 1)
+	end
+
 	-- Bump affinity for the source god so the Stage-5 awakening can pick
 	-- a winner. godId may be nil for legacy callers; in that case skip.
 	if godId then
