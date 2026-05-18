@@ -21,6 +21,9 @@ local Theme      = require(Framework:WaitForChild("Theme"))
 
 local CombatResult = Component.extend("CombatResult")
 Component.bindNew(CombatResult)
+CombatResult.SkipResponsiveScale = true  -- full-screen modal: avoid double-shrinking
+
+CombatResult.Transitions = { enter = "FadeScale", exit = "Fade" }
 
 local VICTORY_COLOR = Color3.fromRGB(120, 220, 140)
 local DEFEAT_COLOR  = Color3.fromRGB(255, 110, 110)

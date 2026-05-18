@@ -5,6 +5,10 @@ local ServerScriptService = game:GetService("ServerScriptService")
 local Remotes   = require(ReplicatedStorage:WaitForChild("Scripts"):WaitForChild("Remotes"))
 local Assets    = require(ReplicatedStorage:WaitForChild("Scripts"):WaitForChild("Assets"))
 local Champions = require(ReplicatedStorage:WaitForChild("Scripts"):WaitForChild("Lists"):WaitForChild("Champions"))
+local Logger    = require(ReplicatedStorage:WaitForChild("Scripts"):WaitForChild("Logger"))
+
+local bootLog = Logger.scope("Boot")
+bootLog:info("server boot started")
 
 local Combat = ServerScriptService:WaitForChild("Combat")
 local Player = ServerScriptService:WaitForChild("Player")
@@ -44,17 +48,26 @@ Players.CharacterAutoLoads = false
 
 -- Validate asset registry. Warns at boot for any required assets that are
 -- missing, instead of failing later at first use.
-Assets.Validate()
+bootLog:guard("Assets.Validate", Assets.Validate)
 
 -- Persistent profile system. Connects its own PlayerAdded / PlayerRemoving /
 -- BindToClose handlers and starts an auto-save loop. Do this before the
 -- match wiring below so a profile is loading concurrently with slot
 -- assignment — by the time the player makes a meaningful action it's there.
-PlayerProfile.Init()
+bootLog:guard("PlayerProfile.Init", PlayerProfile.Init)
 
-local podiums = Arena.Build()
-SlotManager.Init(podiums)
-ShopPool.Init()
+local ok, podiums = bootLog:guard("Arena.Build", Arena.Build)
+if not ok or type(podiums) ~= "table" then
+	bootLog:error("Arena.Build returned no podiums — match cannot start")
+	podiums = {}
+end
+bootLog:event("arena_built", { podiums = #podiums })
+
+bootLog:guard("SlotManager.Init", SlotManager.Init, podiums)
+bootLog:guard("ShopPool.Init",   ShopPool.Init)
+bootLog:event("shop_pool_ready", {
+	champions = (Champions.List and #Champions.List) or 0,
+})
 
 -- Shared service-context refs. The downstream Init() calls take named-kwarg
 -- tables so callsites stay self-documenting; these locals just keep the
@@ -62,28 +75,28 @@ ShopPool.Init()
 local podiumFor    = ShopService.PodiumFor
 local pushSnapshot = PlayerState.PushSnapshot
 
-ShopService.Init(podiums, function(player)
+bootLog:guard("ShopService.Init", ShopService.Init, podiums, function(player)
 	local slot = SlotManager.GetSlot(player)
 	return slot and slot.podium and slot.podium.index or nil
 end)
 
 local unitsByUid = ShopService.UnitsByUid()
 
-BoardService.Init({
+bootLog:guard("BoardService.Init", BoardService.Init, {
 	unitsByUid      = unitsByUid,
 	podiumForPlayer = podiumFor,
 })
-CombatService.Init({ podiumForPlayer = podiumFor })
-CombatSim.Init({
+bootLog:guard("CombatService.Init", CombatService.Init, { podiumForPlayer = podiumFor })
+bootLog:guard("CombatSim.Init", CombatSim.Init, {
 	podiumForPlayer = podiumFor,
 	unitsByUid      = unitsByUid,
 })
-ItemService.Init({
+bootLog:guard("ItemService.Init", ItemService.Init, {
 	podiumForPlayer = podiumFor,
 	unitsByUid      = unitsByUid,
 })
-ShopService.BindRemotes()
-ItemService.BindRemotes()
+bootLog:guard("ShopService.BindRemotes", ShopService.BindRemotes)
+bootLog:guard("ItemService.BindRemotes", ItemService.BindRemotes)
 
 -- Random champion of the requested cost (uses ShopPool stock and
 -- ShopService's bench-spawn logic). Returns true if the unit landed on the
@@ -100,11 +113,11 @@ local function spawnChampionLoot(player, cost)
 	return false
 end
 
-AnvilService.Init({
+bootLog:guard("AnvilService.Init", AnvilService.Init, {
 	pushSnapshot = pushSnapshot,
 })
 
-PickupService.Init({
+bootLog:guard("PickupService.Init", PickupService.Init, {
 	podiums         = podiums,
 	podiumForPlayer = podiumFor,
 	getPlayerState  = PlayerState.Get,
@@ -117,37 +130,39 @@ PickupService.Init({
 -- pair, so the service grants *specific* ids rather than rolling itself.
 -- GrantChampion returns false on "bench full" so the service can fall back
 -- to a compensating reward.
-CarouselService.Init({
+bootLog:guard("CarouselService.Init", CarouselService.Init, {
 	pushSnapshot      = pushSnapshot,
 	grantChampionById = ShopService.GrantChampion,
 	grantComponent    = ItemService.GrantComponent,
 })
 
-BotManager.Init({
+bootLog:guard("BotManager.Init", BotManager.Init, {
 	seatAvatar   = function(bot, podium) Arena.SeatPlayerCharacter(podium, bot) end,
 	unseatAvatar = Arena.UnseatPlayerCharacter,
 	setAvatar    = function(podium, opts) Arena.SetAvatar(podium, opts) end,
 })
 
-SpaceGodService.Init({
+bootLog:guard("SpaceGodService.Init", SpaceGodService.Init, {
 	pushSnapshot        = pushSnapshot,
 	grantChampionOfCost = spawnChampionLoot,
 	grantComponents     = ItemService.GrantComponents,
 	grantCompletedItem  = ItemService.GrantCompletedItem,
 })
 
-PatronService.Init({
+bootLog:guard("PatronService.Init", PatronService.Init, {
 	pushSnapshot    = pushSnapshot,
 	podiumForPlayer = podiumFor,
 })
 
-AugmentService.Init({
+bootLog:guard("AugmentService.Init", AugmentService.Init, {
 	pushSnapshot        = pushSnapshot,
 	grantComponent      = ItemService.GrantComponent,
 	grantCompletedItem  = ItemService.GrantCompletedItem,
 	grantChampionOfCost = spawnChampionLoot,
 	grantChampionById   = ShopService.GrantChampion,
 })
+
+bootLog:info("all services initialised — waiting for players")
 
 -- Round loop no longer runs immediately. MatchLifecycle waits for the
 -- expected players (from a lobby teleport's TeleportData) or, if none is
@@ -330,8 +345,10 @@ end
 
 local SlotAssigned       = Remotes.Get("SlotAssigned")
 local SpaceGodTeleportIn = Remotes.Get("SpaceGodTeleportIn")
+local playerLog = Logger.scope("Player")
 
 local function onPlayerAdded(player)
+	playerLog:info("joined: %s (userId=%d)", player.Name, player.UserId)
 	-- Read the lobby's TeleportData (if any) off the first arrival so the
 	-- match knows who else to wait for.
 	bootstrapLifecycleFrom(player)
@@ -339,15 +356,18 @@ local function onPlayerAdded(player)
 	-- Late-join policy: once the round loop is RUNNING, reject new joins.
 	-- Spectator mode would slot in here as a future feature.
 	if MatchLifecycle.IsRunning() then
+		playerLog:warn("kicking %s — match already running", player.Name)
 		player:Kick("This match has already started. Please queue for a new game.")
 		return
 	end
 
 	local slot = SlotManager.Assign(player)
 	if not slot then
+		playerLog:warn("kicking %s — lobby full", player.Name)
 		player:Kick("Lobby is full.")
 		return
 	end
+	playerLog:event("slot_assigned", { player = player.Name, slot = slot.index })
 	SlotAssigned:FireClient(player, {
 		index = slot.index,
 		boardCFrame = slot.podium.BoardCFrame,

@@ -32,6 +32,8 @@ local ServerScriptService = game:GetService("ServerScriptService")
 local Config = require(ReplicatedStorage:WaitForChild("Scripts"):WaitForChild("Configs"):WaitForChild("Config"))
 local ShopConfig = require(ReplicatedStorage:WaitForChild("Scripts"):WaitForChild("Configs"):WaitForChild("ShopConfig"))
 local Remotes = require(ReplicatedStorage:WaitForChild("Scripts"):WaitForChild("Remotes"))
+local Logger  = require(ReplicatedStorage:WaitForChild("Scripts"):WaitForChild("Logger"))
+local roundLog = Logger.scope("Round")
 local RoundFormat = require(ReplicatedStorage:WaitForChild("Scripts"):WaitForChild("Configs"):WaitForChild("RoundFormat"))
 local PlayerState = require(ServerScriptService:WaitForChild("Player"):WaitForChild("PlayerState"))
 
@@ -209,6 +211,7 @@ local function broadcastPhase()
 end
 
 local function setPhase(name, duration)
+	roundLog:event("phase", { phase = name, duration = duration, stage = current.stage, round = current.round })
 	current.phase = name
 	current.endsAt = serverNow() + duration
 	broadcastPhase()

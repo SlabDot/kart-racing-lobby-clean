@@ -158,6 +158,8 @@ end
 local CombatStats = Component.extend("CombatStats")
 Component.bindNew(CombatStats)
 
+CombatStats.Transitions = { enter = "Fade", exit = "Fade" }
+
 function CombatStats:Render()
 	local refs = self.refs
 
@@ -272,7 +274,7 @@ function CombatStats:Render()
 				tabBag.stroke = inst:FindFirstChildOfClass("UIStroke")
 			end,
 			Events = {
-				MouseButton1Click = function()
+				Activated = function()
 					self:SetTab(ti)
 				end,
 			},

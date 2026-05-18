@@ -34,6 +34,8 @@ local ROW_GAP    = 3
 local Leaderboard = Component.extend("Leaderboard")
 Component.bindNew(Leaderboard)
 
+Leaderboard.Transitions = { enter = "Fade", exit = "Fade" }
+
 function Leaderboard:SetRowClickHandler(fn)
 	self._onRowClick = fn
 end
@@ -86,7 +88,7 @@ local function buildRow(self, index, isSelf)
 		},
 		Ref = function(i)
 			r.frame = i
-			i.MouseButton1Click:Connect(function()
+			i.Activated:Connect(function()
 				if r.slot and self._onRowClick then
 					self._onRowClick(r.slot)
 				end
@@ -241,7 +243,7 @@ function Leaderboard:Render()
 			},
 			Ref = function(inst)
 				r.frame = inst
-				inst.MouseButton1Click:Connect(function()
+				inst.Activated:Connect(function()
 					if r.slot and self._onRowClick then
 						self._onRowClick(r.slot)
 					end

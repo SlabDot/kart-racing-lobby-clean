@@ -41,6 +41,7 @@ local e          = require(Framework:WaitForChild("Create"))
 local Component  = require(Framework:WaitForChild("Component"))
 local Primitives = require(Framework:WaitForChild("Primitives"))
 local Theme      = require(Framework:WaitForChild("Theme"))
+local Tokens     = require(Framework:WaitForChild("Tokens"))
 
 local BOT_AVATAR = "rbxasset://textures/ui/GuiImagePlaceholder.png"
 local function avatarUri(slotData)
@@ -50,9 +51,13 @@ end
 
 local MatchLobby = Component.extend("MatchLobby")
 Component.bindNew(MatchLobby)
+MatchLobby.SkipResponsiveScale = true  -- full-screen modal: avoid double-shrinking
 
-local CARD_SIZE   = Vector2.new(240, 320)
-local CARD_GAP    = 24
+MatchLobby.Transitions = { enter = "FadeScale", exit = "Fade", stagger = 0.04 }
+
+-- All platform-conditional sizing in Tokens.Lobby.
+local CARD_SIZE   = Vector2.new(Tokens.Pick(Tokens.Lobby.CardW), Tokens.Pick(Tokens.Lobby.CardH))
+local CARD_GAP    = Tokens.Pick(Tokens.Lobby.CardGap)
 local GRID_COLS   = 4
 local GRID_ROWS   = 2
 
@@ -72,14 +77,27 @@ local function buildCard(refs, index)
 	local cardRefs = {}
 	refs.cards[index] = cardRefs
 
-	return e("Frame", {
+	-- Card fills its UIGridLayout cell (Size scale 1,1), keeps its
+	-- authored portrait aspect via UIAspectRatioConstraint, AND its
+	-- internal pixel layout is scaled-to-fit via Primitives.BindAutoScale
+	-- on the frame (bound below after construction). That way the
+	-- avatar/name/badges/etc. — all authored at fixed pixel offsets —
+	-- shrink and grow as one unit instead of being stranded at their
+	-- desktop pixel sizes when the cell is smaller.
+	local cardAspect = CARD_SIZE.X / CARD_SIZE.Y
+	local card = e("Frame", {
 		Name = "Card_" .. index,
-		Size = UDim2.fromOffset(CARD_SIZE.X, CARD_SIZE.Y),
+		Size = UDim2.fromScale(1, 1),
 		BackgroundColor3 = STATUS_COLOR.empty,
 		BorderSizePixel = 0,
 		LayoutOrder = index,
 		Ref = function(i) cardRefs.frame = i end,
 		Children = {
+			e("UIAspectRatioConstraint", {
+				AspectRatio = cardAspect,
+				DominantAxis = Enum.DominantAxis.Height,
+				AspectType   = Enum.AspectType.FitWithinMaxSize,
+			}),
 			e("UICorner", { CornerRadius = UDim.new(0, 8) }),
 			e("UIStroke", {
 				Color = Color3.fromRGB(80, 90, 110),
@@ -204,14 +222,18 @@ local function buildCard(refs, index)
 			}),
 		},
 	})
+	-- Pin the card's authored pixel layout to its actual on-screen cell.
+	-- Reference size = the original authored card (CARD_SIZE), so when
+	-- the grid cell is exactly that size the internal scale is 1.0; when
+	-- the cell is smaller (mobile) or larger (4K), the whole card
+	-- (avatar, name, badges, status pill) scales as one composite.
+	Primitives.BindAutoScale(card, CARD_SIZE, 0.45, 1.6)
+	return card
 end
 
 function MatchLobby:Render()
 	local refs = self.refs
 	refs.cards = {}
-
-	local gridWidth  = GRID_COLS * CARD_SIZE.X + (GRID_COLS - 1) * CARD_GAP
-	local gridHeight = GRID_ROWS * CARD_SIZE.Y + (GRID_ROWS - 1) * CARD_GAP
 
 	local cardChildren = {}
 	for i = 1, GRID_ROWS * GRID_COLS do
@@ -228,62 +250,80 @@ function MatchLobby:Render()
 		BorderSizePixel = 0,
 		Ref = function(i) refs.panel = i end,
 		Children = {
-			-- Title (top center).
-			Primitives.Label({
+			-- Title — scale-sized (40% of viewport width, 8% tall) with
+			-- TextScaled so the text fills the box. UITextSizeConstraint
+			-- (baked into Primitives.ScaleLabel) keeps the font in a
+			-- legible range across phone → 4K.
+			Primitives.ScaleLabel({
 				Name = "Title",
 				Text = "Match Lobby",
 				Font = Theme.Font,
-				TextSize = 40,
 				TextColor3 = Theme.Colors.Accent,
 				TextXAlignment = Enum.TextXAlignment.Center,
 				AnchorPoint = Vector2.new(0.5, 0),
-				Position = UDim2.new(0.5, 0, 0, 48),
-				Size = UDim2.new(1, 0, 0, 48),
+				Position = UDim2.fromScale(0.5, 0.05),
+				Size = UDim2.fromScale(0.5, 0.08),
 				BackgroundTransparency = 1,
+				MinTextSize = 22, MaxTextSize = 60,
 			}),
 
-			-- Countdown / status line.
-			Primitives.Label({
+			-- Countdown — slightly smaller scale slot below the title.
+			Primitives.ScaleLabel({
 				Name = "Countdown",
 				Text = "Waiting for players…",
 				Font = Theme.Font,
-				TextSize = 24,
 				TextColor3 = Theme.Colors.Text,
 				TextXAlignment = Enum.TextXAlignment.Center,
 				AnchorPoint = Vector2.new(0.5, 0),
-				Position = UDim2.new(0.5, 0, 0, 104),
-				Size = UDim2.new(1, 0, 0, 32),
+				Position = UDim2.fromScale(0.5, 0.15),
+				Size = UDim2.fromScale(0.45, 0.05),
 				BackgroundTransparency = 1,
+				MinTextSize = 14, MaxTextSize = 32,
 				Ref = function(i) refs.countdown = i end,
 			}),
 
-			-- 2×4 card grid — centered.
+			-- 2×4 card grid — scale-sized so it always fits the viewport.
+			-- Width 86% / height 56% of the screen, with a UISizeConstraint
+			-- clamping max so 4K monitors don't get an absurd block and
+			-- phones don't shrink it past a usable floor. The grid's
+			-- CellSize uses scale too (via Primitives.ScaleGrid), so each
+			-- card gets exactly 1/4 width and 1/2 height of the grid
+			-- minus the configured gap.
 			e("Frame", {
 				Name = "Grid",
 				AnchorPoint = Vector2.new(0.5, 0.5),
-				Position = UDim2.fromScale(0.5, 0.5),
-				Size = UDim2.fromOffset(gridWidth, gridHeight),
+				Position = UDim2.fromScale(0.5, 0.52),
+				Size = UDim2.fromScale(0.86, 0.56),
 				BackgroundTransparency = 1,
-				Children = {
-					e("UIGridLayout", {
-						CellSize = UDim2.fromOffset(CARD_SIZE.X, CARD_SIZE.Y),
-						CellPadding = UDim2.fromOffset(CARD_GAP, CARD_GAP),
-						SortOrder = Enum.SortOrder.LayoutOrder,
-						HorizontalAlignment = Enum.HorizontalAlignment.Center,
-					}),
-					unpack(cardChildren),
-				},
+				Children = (function()
+					local out = {
+						e("UISizeConstraint", {
+							MinSize = Vector2.new(640, 280),
+							MaxSize = Vector2.new(1600, 760),
+						}),
+						Primitives.ScaleGrid({
+							Cols = GRID_COLS,
+							Rows = GRID_ROWS,
+							GapScale = 0.018,
+						}),
+					}
+					for _, c in ipairs(cardChildren) do table.insert(out, c) end
+					return out
+				end)(),
 			}),
 
-			-- Ready button — pinned bottom center. Toggle: starts the match
-			-- once half of the present players are ready (bots fill the rest).
-			Primitives.Button({
+			-- Ready button — scale-sized (22% width × 6% height) but
+			-- clamped via Primitives.ScaleButton's MinX/MinY (touch tap
+			-- floor) and MaxX/MaxY so it never balloons on 4K.
+			Primitives.ScaleButton({
 				Name = "ReadyButton",
 				Text = "Ready",
-				TextSize = 20,
 				AnchorPoint = Vector2.new(0.5, 1),
-				Position = UDim2.new(0.5, 0, 1, -120),
-				Size = UDim2.fromOffset(260, 52),
+				Position = UDim2.fromScale(0.5, 0.88),
+				Size = UDim2.fromScale(0.22, 0.07),
+				MinX = 200, MinY = 48,
+				MaxX = 420, MaxY = 80,
+				MinTextSize = 16, MaxTextSize = 28,
 				Ref = function(i) refs.readyBtn = i end,
 				Children = {
 					e("UICorner", { CornerRadius = UDim.new(0, 8) }),
@@ -291,41 +331,39 @@ function MatchLobby:Render()
 			}),
 
 			-- "Ready X / Y" tally, just under the Ready button.
-			Primitives.Label({
+			Primitives.ScaleLabel({
 				Name = "ReadyTally",
 				Text = "",
 				Font = Theme.Font,
-				TextSize = 16,
 				TextColor3 = Theme.Colors.TextMuted,
 				TextXAlignment = Enum.TextXAlignment.Center,
 				AnchorPoint = Vector2.new(0.5, 1),
-				Position = UDim2.new(0.5, 0, 1, -84),
-				Size = UDim2.new(1, 0, 0, 22),
+				Position = UDim2.fromScale(0.5, 0.95),
+				Size = UDim2.fromScale(0.3, 0.03),
 				BackgroundTransparency = 1,
+				MinTextSize = 12, MaxTextSize = 20,
 				Ref = function(i) refs.readyTally = i end,
 			}),
 
-			-- Footer "Loading…" line — animated dots while the lifecycle
-			-- spins up. Visible across waiting / loading / countdown so the
-			-- screen always looks alive.
-			Primitives.Label({
+			-- Footer "Loading…" line.
+			Primitives.ScaleLabel({
 				Name = "LoadingText",
 				Text = "Loading match",
 				Font = Theme.FontRegular,
-				TextSize = 18,
 				TextColor3 = Theme.Colors.TextMuted,
 				TextXAlignment = Enum.TextXAlignment.Center,
 				AnchorPoint = Vector2.new(0.5, 1),
-				Position = UDim2.new(0.5, 0, 1, -48),
-				Size = UDim2.new(1, 0, 0, 24),
+				Position = UDim2.fromScale(0.5, 0.99),
+				Size = UDim2.fromScale(0.3, 0.03),
 				BackgroundTransparency = 1,
+				MinTextSize = 12, MaxTextSize = 22,
 				Ref = function(i) refs.loading = i end,
 			}),
 		},
 	})
 
 	if refs.readyBtn then
-		refs.readyBtn.MouseButton1Click:Connect(function()
+		refs.readyBtn.Activated:Connect(function()
 			if self._readyHandler then self._readyHandler() end
 		end)
 	end

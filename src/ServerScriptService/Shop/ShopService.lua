@@ -13,6 +13,8 @@ local Config = require(ReplicatedStorage:WaitForChild("Scripts"):WaitForChild("C
 local Champions = require(ReplicatedStorage:WaitForChild("Scripts"):WaitForChild("Lists"):WaitForChild("Champions"))
 local ShopConfig = require(ReplicatedStorage:WaitForChild("Scripts"):WaitForChild("Configs"):WaitForChild("ShopConfig"))
 local Remotes = require(ReplicatedStorage:WaitForChild("Scripts"):WaitForChild("Remotes"))
+local Logger  = require(ReplicatedStorage:WaitForChild("Scripts"):WaitForChild("Logger"))
+local shopLog = Logger.scope("Shop")
 
 local PlayerState  = require(ServerScriptService:WaitForChild("Player"):WaitForChild("PlayerState"))
 local ShopPool     = require(ServerScriptService:WaitForChild("Shop"):WaitForChild("ShopPool"))
@@ -179,8 +181,7 @@ function ShopService.BuyShop(player, slotIndex)
 	local champ = Champions.Get(championId)
 	if not champ then return end
 	if state.gold < champ.cost then
-		print(("[SHOP] %s buy reject %s — insufficient gold (have %d, need %d)"):format(
-			player.Name, championId, state.gold, champ.cost))
+		shopLog:info("%s buy reject %s — gold %d/%d", player.Name, championId, state.gold, champ.cost)
 		MoveRejected:FireClient(player, {
 			reason = "insufficient_gold",
 			extra  = { have = state.gold, need = champ.cost, championId = championId },
@@ -189,7 +190,7 @@ function ShopService.BuyShop(player, slotIndex)
 	end
 	local benchIdx = firstEmptyBench(state)
 	if not benchIdx then
-		print(("[SHOP] %s buy reject %s — bench full"):format(player.Name, championId))
+		shopLog:info("%s buy reject %s — bench full", player.Name, championId)
 		MoveRejected:FireClient(player, {
 			reason = "bench_full",
 			extra  = { championId = championId },
@@ -224,6 +225,7 @@ function ShopService.BuyShop(player, slotIndex)
 	unit.model:SetAttribute("OwnerUserId", player.UserId)
 	unitsByUid[unit.uid] = unit
 	state.bench[benchIdx] = { uid = unit.uid, championId = championId, star = unit.star }
+	shopLog:info("%s bought %s (cost=%d, gold left=%d)", player.Name, championId, champ.cost, state.gold)
 
 	print(("[SHOP] %s bought %s uid=%d -> bench[%d]"):format(
 		player.Name, championId, unit.uid, benchIdx))

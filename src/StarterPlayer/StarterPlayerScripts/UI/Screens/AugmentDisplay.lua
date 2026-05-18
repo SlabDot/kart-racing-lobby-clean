@@ -47,6 +47,8 @@ local TIP_FADE    = TweenInfo.new(0.10, Enum.EasingStyle.Quad, Enum.EasingDirect
 local AugmentDisplay = Component.extend("AugmentDisplay")
 Component.bindNew(AugmentDisplay)
 
+AugmentDisplay.Transitions = { enter = "Fade", exit = "Fade" }
+
 -- Build one 60×60 circular pill. `self` is captured so the hover handlers
 -- can reach the component's tooltip helpers.
 local function buildPill(self, i)
@@ -100,10 +102,15 @@ local function buildPill(self, i)
 				Size = UDim2.fromScale(1, 1),
 				Text = "",
 				AutoButtonColor = false,
-				Events = {
-					MouseEnter = function() self:_showTooltipForPill(i) end,
-					MouseLeave = function() self:_hideTooltip() end,
-				},
+				Ref = function(btn)
+					-- Touch.BindHover keeps the hover→tooltip behavior on
+					-- desktop and gives touch players a tap-to-open
+					-- tooltip (tap again or outside to dismiss).
+					local Touch = require(script.Parent.Parent:WaitForChild("Framework"):WaitForChild("Touch"))
+					self:Track(Touch.BindHover(btn,
+						function() self:_showTooltipForPill(i) end,
+						function() self:_hideTooltip() end))
+				end,
 			}),
 		},
 	})

@@ -26,6 +26,9 @@ local Theme      = require(Framework:WaitForChild("Theme"))
 
 local BoonAwakening = Component.extend("BoonAwakening")
 Component.bindNew(BoonAwakening)
+BoonAwakening.SkipResponsiveScale = true  -- full-screen modal: avoid double-shrinking
+
+BoonAwakening.Transitions = { enter = "FadeScale", exit = "Fade", stagger = 0.05 }
 
 local function colorFromTuple(t)
 	if typeof(t) == "table" and #t >= 3 then

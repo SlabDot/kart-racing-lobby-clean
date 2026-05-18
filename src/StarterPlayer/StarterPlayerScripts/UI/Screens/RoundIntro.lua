@@ -17,6 +17,7 @@ local Theme      = require(Framework:WaitForChild("Theme"))
 
 local RoundIntro = Component.extend("RoundIntro")
 Component.bindNew(RoundIntro)
+RoundIntro.SkipResponsiveScale = true  -- full-screen modal: avoid double-shrinking
 
 local KIND_COLOR = {
 	pvp      = Color3.fromRGB(255, 110, 110),

@@ -2,6 +2,19 @@
 local RunService = game:GetService("RunService")
 if RunService:IsServer() then return {} end
 
+-- Audio disabled — current rbxassetids point at non-Sound assets and spam
+-- "Asset type does not match requested type" errors. Re-enable once a new
+-- pack is imported and SoundDefs.lua holds valid Sound asset ids.
+do
+    local Stub = {}
+    function Stub.play()      end
+    function Stub.playMusic() end
+    function Stub.stopMusic() end
+    function Stub.setVolume() end
+    function Stub.getVolume() return 0 end
+    return Stub
+end
+
 local SoundService    = game:GetService("SoundService")
 local TweenService    = game:GetService("TweenService")
 local ContentProvider = game:GetService("ContentProvider")

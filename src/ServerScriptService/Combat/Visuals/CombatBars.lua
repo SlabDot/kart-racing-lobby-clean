@@ -24,6 +24,11 @@ local CombatBars = {}
 -- live fill. Slightly slower for big hits so the chunk is readable.
 local GHOST_DELAY = 0.18
 local GHOST_TWEEN = TweenInfo.new(0.32, Enum.EasingStyle.Quad, Enum.EasingDirection.Out)
+-- Mana fill tween: short enough that bars feel responsive but smooth
+-- enough that the player can see mana building toward a cast instead of
+-- popping in chunks. Cancelled on each new update so rapid mana gains
+-- don't queue stale tweens.
+local MANA_TWEEN  = TweenInfo.new(0.14, Enum.EasingStyle.Quad, Enum.EasingDirection.Out)
 
 function CombatBars.Attach(model, side)
 	local body = model.PrimaryPart
@@ -88,9 +93,24 @@ function CombatBars.UpdateHp(c)
 end
 
 function CombatBars.UpdateMana(c)
-	if c.manaFill and c.maxMana and c.maxMana > 0 then
-		c.manaFill.Size = UDim2.fromScale(math.clamp(c.mana / c.maxMana, 0, 1), 1)
+	if not (c.manaFill and c.maxMana and c.maxMana > 0) then return end
+	local frac = math.clamp(c.mana / c.maxMana, 0, 1)
+	-- Cancel any in-flight tween so a fresh mana gain doesn't fight
+	-- a stale animation toward an older value.
+	if c._manaTween then c._manaTween:Cancel() end
+	-- Snap downward (cast just consumed mana → don't visually animate
+	-- "drain" since the cast effects already communicate that). Tween
+	-- upward so the player sees the bar building.
+	local current = c.manaFill.Size.X.Scale
+	if frac < current then
+		c.manaFill.Size = UDim2.fromScale(frac, 1)
+		c._manaTween = nil
+		return
 	end
+	c._manaTween = TweenService:Create(c.manaFill, MANA_TWEEN, {
+		Size = UDim2.fromScale(frac, 1),
+	})
+	c._manaTween:Play()
 end
 
 return CombatBars

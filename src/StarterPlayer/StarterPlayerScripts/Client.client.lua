@@ -5,6 +5,13 @@ local RunService        = game:GetService("RunService")
 local Remotes      = require(ReplicatedStorage:WaitForChild("Scripts"):WaitForChild("Remotes"))
 local ShopConfig   = require(ReplicatedStorage:WaitForChild("Scripts"):WaitForChild("Configs"):WaitForChild("ShopConfig"))
 local SoundManager = require(ReplicatedStorage:WaitForChild("Scripts"):WaitForChild("SoundManager"))
+local Logger       = require(ReplicatedStorage:WaitForChild("Scripts"):WaitForChild("Logger"))
+
+local bootLog   = Logger.scope("Boot")
+local camLog    = Logger.scope("Camera")
+local walkLog   = Logger.scope("Walk")
+local phaseLog  = Logger.scope("Phase")
+bootLog:info("client boot started")
 
 local Boot   = script.Parent:WaitForChild("Boot")
 local Camera = script.Parent:WaitForChild("Camera")
@@ -141,6 +148,17 @@ local shop = UI.MountShop({
 	end,
 })
 
+-- Mobile shell: bottom tab bar that toggles the togglable panels on phones.
+-- On desktop/tablet the shell stays hidden and panels behave normally.
+-- Transient panels (statsPanel, augmentDisplay, tooltips) aren't registered:
+-- they open via in-world interactions (RMB on unit, augment offer) and have
+-- their own show/hide entry points — putting them in the shell would just
+-- duplicate the trigger.
+local mobileShell = UI.MountMobileShell()
+mobileShell:RegisterPanel("traits", traits,     { label = "Traits" })
+mobileShell:RegisterPanel("score",  rightPanel, { label = "Score"  })
+mobileShell:RegisterPanel("items",  itemBench,  { label = "Items"  })
+
 -- ─── MODE SYSTEM ─────────────────────────────────────────────────────────────
 --
 -- The client is always in exactly one of three modes:
@@ -155,10 +173,22 @@ local shop = UI.MountShop({
 local clientMode = "normal"
 
 -- Panels hidden when spectating AND at the altar.
-local PLANNING_PANELS = { shop, traits, shopTooltip, settingsBtn }
+-- traits is mobile-shell-managed (see SHELL_PLANNING_PANELS below) so it's
+-- excluded here — direct SetEnabled on a shell-managed panel would fight
+-- the shell on mobile and re-show it without an active tab.
+local PLANNING_PANELS = { shop, shopTooltip, settingsBtn }
 
 -- Panels that stay visible while spectating but are hidden at the altar.
-local PERSISTENT_PANELS = { hud, itemBench }
+-- itemBench is mobile-shell-managed; see SHELL_PERSISTENT_PANELS below.
+local PERSISTENT_PANELS = { hud }
+
+-- Shell-managed panel IDs that follow the same gating rules as their
+-- non-shell counterparts. Mode logic toggles allowance on the shell;
+-- on desktop the shell ignores allowance and the panels stay visible
+-- because the shell's own SetEnabled path is mobile-only.
+local SHELL_PLANNING_PANELS   = { "traits" }
+local SHELL_PERSISTENT_PANELS = { "items" }
+local SHELL_OTHER_PANELS      = { "score" }  -- rightPanel: always available
 
 -- Transient floating overlays (tooltips + info popups) that the player may
 -- have opened mid-planning. They aren't part of the planning chrome but they
@@ -184,6 +214,7 @@ end
 
 local function hidePlanningUI()
 	for _, panel in ipairs(PLANNING_PANELS) do panel:SetEnabled(false) end
+	for _, id in ipairs(SHELL_PLANNING_PANELS) do mobileShell:SetPanelAllowed(id, false) end
 	cleanupTransients()
 	DragController.SetSpectating(true)
 end
@@ -191,6 +222,8 @@ end
 local function showPlanningUI()
 	for _, panel in ipairs(PLANNING_PANELS) do panel:SetEnabled(true) end
 	for _, panel in ipairs(PERSISTENT_PANELS) do panel:SetEnabled(true) end
+	for _, id in ipairs(SHELL_PLANNING_PANELS)   do mobileShell:SetPanelAllowed(id, true) end
+	for _, id in ipairs(SHELL_PERSISTENT_PANELS) do mobileShell:SetPanelAllowed(id, true) end
 	DragController.SetSpectating(false)
 end
 
@@ -219,6 +252,7 @@ local function setMode(mode, opts)
 		spectateOverlay:Show("altar")
 		hidePlanningUI()
 		for _, panel in ipairs(PERSISTENT_PANELS) do panel:SetEnabled(false) end
+		for _, id in ipairs(SHELL_PERSISTENT_PANELS) do mobileShell:SetPanelAllowed(id, false) end
 	end
 end
 
@@ -319,22 +353,28 @@ end)
 -- ─── Remote event handlers ───────────────────────────────────────────────────
 
 SlotAssigned.OnClientEvent:Connect(function(payload)
+	bootLog:event("slot_assigned_received", { slot = payload and payload.index })
+	if not payload or not payload.boardCFrame then
+		bootLog:error("SlotAssigned arrived with bad payload — boardCFrame missing")
+		return
+	end
 	LoadingScreen.SlotReady()
 	selfSlot = payload.index
-	CameraController.LockToBoard(payload.boardCFrame)
-	DebugCamera.Init(payload.boardCFrame)
-	DragController.Init(payload.boardCFrame)
-	PlayerWalk.Init(payload.index)
-	OrbPickup.Init(payload.index)
-	AltarVote.Init(payload.index)
+	local p = payload.boardCFrame.Position
+	camLog:info("LockToBoard slot=%d at (%.1f, %.1f, %.1f)", payload.index, p.X, p.Y, p.Z)
+	camLog:guard("LockToBoard",      CameraController.LockToBoard, payload.boardCFrame)
+	camLog:guard("DebugCamera.Init", DebugCamera.Init,             payload.boardCFrame)
+	camLog:guard("DragController.Init", DragController.Init,       payload.boardCFrame)
+	walkLog:guard("PlayerWalk.Init", PlayerWalk.Init,              payload.index)
+	bootLog:guard("OrbPickup.Init",  OrbPickup.Init,                payload.index)
+	bootLog:guard("AltarVote.Init",  AltarVote.Init,                payload.index)
 	if DebugCamera.IsEnabled then
 		PlayerWalk.SetSuppressor(DebugCamera.IsEnabled)
 	end
-	local p = payload.boardCFrame.Position
-	print(("[Arena] slot %d — (%.0f, %.0f, %.0f)"):format(payload.index, p.X, p.Y, p.Z))
 	hud:Update({ slot = payload.index, playerName = Players.LocalPlayer.DisplayName })
 	rightPanel:Update({ selfSlot = payload.index })
 	minimap:Update({ selfSlot = payload.index })
+	bootLog:info("client fully wired — slot=%d ready to play", payload.index)
 end)
 
 LeaderboardChanged.OnClientEvent:Connect(function(snapshot)
@@ -490,6 +530,13 @@ StateChanged.OnClientEvent:Connect(function(state)
 	local prevStage = lastSeenStage
 	local newPhase  = state.phase or currentPhase
 	local newStage  = state.stage
+
+	if newPhase ~= prevPhase then
+		phaseLog:event("phase_change", { from = prevPhase, to = newPhase, stage = newStage, round = state.round })
+	end
+	if newStage and newStage ~= prevStage then
+		phaseLog:info("stage rollover → %s", tostring(newStage))
+	end
 
 	-- Stage rollover (X-1 with X > 1): big "STAGE N" splash. Fires once per
 	-- stage thanks to the prevStage compare.

@@ -23,6 +23,7 @@ local Theme      = require(Framework:WaitForChild("Theme"))
 
 local PhaseFlash = Component.extend("PhaseFlash")
 Component.bindNew(PhaseFlash)
+PhaseFlash.SkipResponsiveScale = true  -- full-screen modal: avoid double-shrinking
 
 local DEFAULT_COLOR = Color3.fromRGB(255, 220, 110)
 local DEFAULT_HOLD  = 1.3

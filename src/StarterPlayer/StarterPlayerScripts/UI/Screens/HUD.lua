@@ -7,16 +7,20 @@
 	Traits rail (left) lives in Traits.lua; Shop / Level / XP / Gold lives in Shop.lua.
 --]]
 
-local UserInputService  = game:GetService("UserInputService")
-
 local Framework  = script.Parent.Parent:WaitForChild("Framework")
 local e          = require(Framework:WaitForChild("Create"))
 local Component  = require(Framework:WaitForChild("Component"))
 local Primitives = require(Framework:WaitForChild("Primitives"))
 local Theme      = require(Framework:WaitForChild("Theme"))
+local Platform   = require(Framework:WaitForChild("Platform"))
+local Tokens     = require(Framework:WaitForChild("Tokens"))
 
 local HUD = Component.extend("HUD")
 Component.bindNew(HUD)
+
+-- Subtle fade-in for persistent chrome — too aggressive an entrance would
+-- be distracting given the HUD shows on every round transition.
+HUD.Transitions = { enter = "Fade", exit = "Fade" }
 
 local PHASE_LABEL = {
 	planning   = "PLANNING",
@@ -51,10 +55,6 @@ local function roundTypeFor(stage, roundIdx)
 	if roundIdx <= 3 then return "pvp" end
 	if roundIdx == 4 then return "carousel" end
 	return "boss"
-end
-
-local function isMobile()
-	return UserInputService.TouchEnabled and not UserInputService.KeyboardEnabled
 end
 
 local function applyPipType(pip, roundType)
@@ -145,12 +145,12 @@ end
 
 function HUD:Render()
 	local refs = self.refs
-	local scale = isMobile() and 1.15 or 1.0
-	-- Hero-sized round banner. Reads across the whole arena instead of
-	-- hiding in a small chip — stage label is huge, phase + timer next to
-	-- it, pip row underneath.
-	local barW = math.floor(720 * scale)
-	local barH = math.floor(110 * scale)
+	-- Phone shrink driven by Tokens.HUD.BannerScale — see Tokens.lua.
+	-- (Previous code multiplied by 1.15 on mobile, which combined with
+	--  the global UIScale was the "way over big" regression.)
+	local scale = Tokens.Pick(Tokens.HUD.BannerScale)
+	local barW = math.floor(Tokens.HUD.BannerW * scale)
+	local barH = math.floor(Tokens.HUD.BannerH * scale)
 
 	local topBar = Primitives.Panel({
 		Name = "TopBar",

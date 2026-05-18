@@ -17,6 +17,14 @@ local Players      = game:GetService("Players")
 local RunService   = game:GetService("RunService")
 local TweenService = game:GetService("TweenService")
 
+-- Read sizing from the central Tokens module so this screen tunes the
+-- same way every Component-based screen does. Resolved at module-load
+-- time; LoadingScreen runs early enough that the camera viewport is
+-- already populated for the desktop/touch detection.
+local Framework = Players.LocalPlayer:WaitForChild("PlayerScripts")
+	:WaitForChild("UI"):WaitForChild("Framework")
+local Tokens = require(Framework:WaitForChild("Tokens"))
+
 local LoadingScreen = {}
 
 local gui
@@ -42,14 +50,21 @@ local function buildGui()
 	dim.BorderSizePixel = 0
 	dim.Parent = gui
 
+	-- Larger title + wider label on desktop so the text doesn't read as a
+	-- small island on a 1920×1080 monitor. Mobile shrinks via Tokens.
+	local titleSize = Tokens.Pick(Tokens.Loading.TitleSize)
+	local subSize   = Tokens.Pick(Tokens.Loading.SubSize)
+	local titleW    = Tokens.Pick(Tokens.Loading.TitleW)
+	local subW      = Tokens.Pick(Tokens.Loading.SubW)
+
 	titleLabel = Instance.new("TextLabel")
 	titleLabel.Name = "Title"
 	titleLabel.AnchorPoint = Vector2.new(0.5, 0.5)
 	titleLabel.Position = UDim2.fromScale(0.5, 0.5)
-	titleLabel.Size = UDim2.new(0, 600, 0, 60)
+	titleLabel.Size = UDim2.new(0, titleW, 0, titleSize + 24)
 	titleLabel.BackgroundTransparency = 1
 	titleLabel.Font = Enum.Font.GothamBold
-	titleLabel.TextSize = 36
+	titleLabel.TextSize = titleSize
 	titleLabel.TextColor3 = Color3.fromRGB(220, 225, 240)
 	titleLabel.Text = "ENTERING THE ARENA"
 	titleLabel.Parent = gui
@@ -57,11 +72,11 @@ local function buildGui()
 	subLabel = Instance.new("TextLabel")
 	subLabel.Name = "Sub"
 	subLabel.AnchorPoint = Vector2.new(0.5, 0)
-	subLabel.Position = UDim2.new(0.5, 0, 0.5, 50)
-	subLabel.Size = UDim2.new(0, 600, 0, 28)
+	subLabel.Position = UDim2.new(0.5, 0, 0.5, titleSize + 4)
+	subLabel.Size = UDim2.new(0, subW, 0, subSize + 12)
 	subLabel.BackgroundTransparency = 1
 	subLabel.Font = Enum.Font.Gotham
-	subLabel.TextSize = 16
+	subLabel.TextSize = subSize
 	subLabel.TextColor3 = Color3.fromRGB(150, 158, 180)
 	subLabel.Text = "Loading…"
 	subLabel.Parent = gui

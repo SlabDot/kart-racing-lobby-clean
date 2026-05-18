@@ -18,12 +18,18 @@ local e          = require(Framework:WaitForChild("Create"))
 local Component  = require(Framework:WaitForChild("Component"))
 local Primitives = require(Framework:WaitForChild("Primitives"))
 local Theme      = require(Framework:WaitForChild("Theme"))
+local Tokens     = require(Framework:WaitForChild("Tokens"))
 
 local AugmentPicker = Component.extend("AugmentPicker")
 Component.bindNew(AugmentPicker)
+AugmentPicker.SkipResponsiveScale = true  -- full-screen modal: avoid double-shrinking
 
-local CARD_W = 240
-local CARD_H = 340
+-- Modal entrance: scale-pop with stagger so the 3 cards land in sequence
+-- (Phase 2c "show at steps" ask). Exit fades the whole panel.
+AugmentPicker.Transitions = { enter = "FadeScale", exit = "Fade", stagger = 0.06 }
+
+local CARD_W = Tokens.Pick(Tokens.Picker.CardW)
+local CARD_H = Tokens.Pick(Tokens.Picker.CardH)
 
 local RARITY_COLOR = {
 	silver    = Color3.fromRGB(180, 195, 215),
@@ -125,7 +131,7 @@ local function buildCard(self, layoutOrder)
 				TextColor3 = Color3.fromRGB(16, 20, 32),
 				Ref = function(i) refs.button = i end,
 				Events = {
-					MouseButton1Click = function()
+					Activated = function()
 						if self._picked then return end
 						local id = refs.currentId
 						if id and self.props.onPick then self.props.onPick(id) end
@@ -141,17 +147,25 @@ function AugmentPicker:Render()
 	local refs = self.refs
 	refs.cards = {}
 
+	-- Mobile stacks the cards vertically so they fit in the narrow viewport
+	-- without overflowing horizontally; desktop keeps the original row.
+	local stackVertical = (Tokens.Pick(Tokens.Picker.StackDir) == "Vertical")
+	local cardGap = Tokens.Pick(Tokens.Picker.CardGap)
+	local rowW = stackVertical and CARD_W           or (CARD_W * 3 + cardGap * 2 + 8)
+	local rowH = stackVertical and (CARD_H * 3 + cardGap * 2) or CARD_H
 	local cardRow = e("Frame", {
 		BackgroundTransparency = 1,
-		Size = UDim2.fromOffset(CARD_W * 3 + 40, CARD_H),
+		Size = UDim2.fromOffset(rowW, rowH),
 		AnchorPoint = Vector2.new(0.5, 0.5),
 		Position = UDim2.fromScale(0.5, 0.52),
 		Layout = {
 			Type = "UIListLayout",
-			FillDirection = Enum.FillDirection.Horizontal,
+			FillDirection = stackVertical and Enum.FillDirection.Vertical
+				or Enum.FillDirection.Horizontal,
 			SortOrder = Enum.SortOrder.LayoutOrder,
-			Padding = UDim.new(0, 20),
-			VerticalAlignment = Enum.VerticalAlignment.Center,
+			Padding = UDim.new(0, cardGap),
+			VerticalAlignment   = Enum.VerticalAlignment.Center,
+			HorizontalAlignment = Enum.HorizontalAlignment.Center,
 		},
 	})
 	for i = 1, 3 do

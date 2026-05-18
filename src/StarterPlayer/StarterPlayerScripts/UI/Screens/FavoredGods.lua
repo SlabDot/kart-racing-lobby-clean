@@ -34,6 +34,8 @@ local Theme      = require(Framework:WaitForChild("Theme"))
 local FavoredGods = Component.extend("FavoredGods")
 Component.bindNew(FavoredGods)
 
+FavoredGods.Transitions = { enter = "Fade", exit = "Fade" }
+
 local PANEL_W    = 220
 local UPCOMING_N = 4         -- how many future X-4 rounds to list
 

@@ -19,6 +19,9 @@ local Component = require(Framework:WaitForChild("Component"))
 
 local SpectateOverlay = Component.extend("SpectateOverlay")
 Component.bindNew(SpectateOverlay)
+SpectateOverlay.SkipResponsiveScale = true  -- full-screen modal: avoid double-shrinking
+
+SpectateOverlay.Transitions = { enter = "Fade", exit = "Fade" }
 
 -- Internal constants --------------------------------------------------------
 
@@ -142,7 +145,7 @@ function SpectateOverlay:Render()
 							MouseLeave = function()
 								refs.returnBtn.BackgroundColor3 = COLOR_BTN
 							end,
-							MouseButton1Click = function()
+							Activated = function()
 								if self._returnCallback then
 									self._returnCallback()
 								end

@@ -21,12 +21,16 @@ local e          = require(Framework:WaitForChild("Create"))
 local Component  = require(Framework:WaitForChild("Component"))
 local Primitives = require(Framework:WaitForChild("Primitives"))
 local Theme      = require(Framework:WaitForChild("Theme"))
+local Tokens     = require(Framework:WaitForChild("Tokens"))
 
 local AnvilPicker = Component.extend("AnvilPicker")
 Component.bindNew(AnvilPicker)
+AnvilPicker.SkipResponsiveScale = true  -- full-screen modal: avoid double-shrinking
 
-local CARD_W = 160
-local CARD_H = 220
+AnvilPicker.Transitions = { enter = "FadeScale", exit = "Fade", stagger = 0.04 }
+
+local CARD_W = Tokens.Pick(Tokens.Anvil.CardW)
+local CARD_H = Tokens.Pick(Tokens.Anvil.CardH)
 local MAX_CARDS = 9   -- 5 for item anvil, 9 for component anvil
 
 local function colorFromTuple(t)
@@ -111,7 +115,7 @@ local function buildCard(self, layoutOrder)
 				TextColor3 = Color3.fromRGB(16, 20, 32),
 				Ref = function(i) refs.button = i end,
 				Events = {
-					MouseButton1Click = function()
+					Activated = function()
 						if self._picked then return end
 						local idx = refs.currentIndex
 						if idx and self.props.onPick then

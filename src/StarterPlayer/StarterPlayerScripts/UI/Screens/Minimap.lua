@@ -37,13 +37,15 @@ local e          = require(Framework:WaitForChild("Create"))
 local Component  = require(Framework:WaitForChild("Component"))
 local Primitives = require(Framework:WaitForChild("Primitives"))
 local Theme      = require(Framework:WaitForChild("Theme"))
+local Tokens     = require(Framework:WaitForChild("Tokens"))
 
 local MAX_SLOTS = 8
 
-local CELL_SZ   = 46   -- each square cell (portrait + altar)
-local GAP       = 4    -- gap between cells
-local PAD       = 8    -- outer panel padding
-local PANEL_SZ  = PAD * 2 + CELL_SZ * 3 + GAP * 2   -- = 16 + 138 + 8 = 162
+-- All platform-conditional sizing in Tokens.Minimap.
+local CELL_SZ   = Tokens.Pick(Tokens.Minimap.CellSize)
+local GAP       = Tokens.Pick(Tokens.Minimap.Gap)
+local PAD       = Tokens.Pick(Tokens.Minimap.Pad)
+local PANEL_SZ  = PAD * 2 + CELL_SZ * 3 + GAP * 2
 
 -- Slot → grid position (col, row) in 3×3, center = (2,2) = altar.
 -- Slots fill the ring going left→right, top→bottom, skipping center.
@@ -70,6 +72,8 @@ end
 
 local Minimap = Component.extend("Minimap")
 Component.bindNew(Minimap)
+
+Minimap.Transitions = { enter = "Fade", exit = "Fade" }
 
 function Minimap:SetPortraitClickHandler(fn)
 	self._onClick = fn
@@ -127,7 +131,7 @@ local function buildCell(self, slot)
 		Ref = function(i)
 			r.frame  = i
 			r.stroke = i:FindFirstChildOfClass("UIStroke")
-			i.MouseButton1Click:Connect(function()
+			i.Activated:Connect(function()
 				if r.slot and self._onClick then self._onClick(r.slot) end
 			end)
 			i.MouseEnter:Connect(function()
@@ -301,7 +305,12 @@ function Minimap:Render()
 			e("Frame", {
 				Name             = "Panel",
 				AnchorPoint      = Vector2.new(1, 1),
-				Position         = UDim2.new(1, -232, 1, -12),
+				-- Phone: pulled inward from the bottom-right corner so the
+				-- minimap clears the jump-button safe zone and sits above
+				-- the MobileShell tab bar.
+				Position         = UDim2.new(
+					1, -Tokens.Pick(Tokens.Minimap.OffsetX),
+					1, -Tokens.Pick(Tokens.Minimap.OffsetY)),
 				Size             = UDim2.fromOffset(PANEL_SZ, PANEL_SZ),
 				BackgroundColor3 = Color3.fromRGB(14, 17, 24),
 				BackgroundTransparency = 0.15,

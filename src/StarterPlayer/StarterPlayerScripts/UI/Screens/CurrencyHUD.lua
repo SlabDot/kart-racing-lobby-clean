@@ -14,9 +14,12 @@ local e          = require(Framework:WaitForChild("Create"))
 local Component  = require(Framework:WaitForChild("Component"))
 local Primitives = require(Framework:WaitForChild("Primitives"))
 local Theme      = require(Framework:WaitForChild("Theme"))
+local Tokens     = require(Framework:WaitForChild("Tokens"))
 
 local CurrencyHUD = Component.extend("CurrencyHUD")
 Component.bindNew(CurrencyHUD)
+
+CurrencyHUD.Transitions = { enter = "Fade", exit = "Fade" }
 
 -- XP curve mirror — same numbers as server `ProfileLevel.XpToNext` so the
 -- bar fills correctly without a server round-trip. Duplicated here so the
@@ -30,12 +33,17 @@ end
 
 function CurrencyHUD:Render()
 	local refs = self.refs
+	-- All platform-conditional sizing lives in Tokens.Currency so the
+	-- card can be retuned in one place.
+	local cardW = Tokens.Pick(Tokens.Currency.CardW)
+	local cardH = Tokens.Pick(Tokens.Currency.CardH)
+	local posY  = Tokens.Pick(Tokens.Currency.TopY)
 
 	local panel = Primitives.Panel({
 		Name = "Card",
 		AnchorPoint = Vector2.new(0, 0),
-		Position = UDim2.fromOffset(16, 16),
-		Size = UDim2.fromOffset(220, 56),
+		Position = UDim2.fromOffset(Tokens.Currency.LeftX, posY),
+		Size = UDim2.fromOffset(cardW, cardH),
 		BackgroundColor3 = Color3.fromRGB(18, 22, 32),
 		Padding = {
 			PaddingLeft   = UDim.new(0, 10),

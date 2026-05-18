@@ -17,15 +17,20 @@ local RunService        = game:GetService("RunService")
 local Framework  = script.Parent.Parent:WaitForChild("Framework")
 local e          = require(Framework:WaitForChild("Create"))
 local Component  = require(Framework:WaitForChild("Component"))
+local Tokens     = require(Framework:WaitForChild("Tokens"))
+local Touch      = require(Framework:WaitForChild("Touch"))
 
 local SoundManager = require(ReplicatedStorage:WaitForChild("Scripts"):WaitForChild("SoundManager"))
 
 local SettingsButton = Component.extend("SettingsButton")
 Component.bindNew(SettingsButton)
 
-local BTN_SIZE = 36
-local PANEL_W  = 200
-local ROW_H    = 32
+SettingsButton.Transitions = { enter = "Fade", exit = "Fade" }
+
+-- All platform-conditional sizing in Tokens.Settings.
+local BTN_SIZE = Tokens.Pick(Tokens.Settings.BtnSize)
+local PANEL_W  = Tokens.Pick(Tokens.Settings.PanelW)
+local ROW_H    = Tokens.Pick(Tokens.Settings.RowH)
 
 -- Build a horizontal volume row: label on the left, click-and-drag track on
 -- the right, percent value at the far right. Calls cb(value) when the track
@@ -176,13 +181,12 @@ function SettingsButton:Render()
 						},
 						Ref = function(i)
 							r.mainBtn = i
-							i.MouseEnter:Connect(function()
-								i.BackgroundTransparency = 0.0
-							end)
-							i.MouseLeave:Connect(function()
-								i.BackgroundTransparency = 0.1
-							end)
-							i.MouseButton1Click:Connect(function()
+							-- Touch.BindHover routes MouseEnter/Leave on desktop
+							-- and tap-toggle on touch — same visual on both.
+							self:Track(Touch.BindHover(i,
+								function() i.BackgroundTransparency = 0.0 end,
+								function() i.BackgroundTransparency = 0.1 end))
+							i.Activated:Connect(function()
 								if self._settingsCb then self._settingsCb() end
 							end)
 						end,
@@ -230,14 +234,13 @@ function SettingsButton:Render()
 								LayoutOrder      = 1,
 								Ref = function(i)
 									r.returnRow = i
-									i.MouseEnter:Connect(function()
-										i.BackgroundColor3 = Color3.fromRGB(40, 48, 65)
-										i.BackgroundTransparency = 0
-									end)
-									i.MouseLeave:Connect(function()
-										i.BackgroundTransparency = 1
-									end)
-									i.MouseButton1Click:Connect(function()
+									self:Track(Touch.BindHover(i,
+										function()
+											i.BackgroundColor3 = Color3.fromRGB(40, 48, 65)
+											i.BackgroundTransparency = 0
+										end,
+										function() i.BackgroundTransparency = 1 end))
+									i.Activated:Connect(function()
 										self:_closePanel()
 										if self._returnCb then self._returnCb() end
 									end)

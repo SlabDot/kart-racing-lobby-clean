@@ -196,6 +196,8 @@ local ROLE_LABEL = {
 local StatsPanel = Component.extend("StatsPanel")
 Component.bindNew(StatsPanel)
 
+StatsPanel.Transitions = { enter = "FadeScale", exit = "Fade" }
+
 local function parseItemsCsv(csv)
 	local out = {}
 	if not csv or csv == "" then return out end
@@ -664,7 +666,7 @@ function StatsPanel:Render()
 	end
 	refs._wireSell = function()
 		if not refs.sellBtn then return end
-		refs.sellBtn.MouseButton1Click:Connect(function()
+		refs.sellBtn.Activated:Connect(function()
 			local uid = self._currentUid
 			if uid then SellUnit:FireServer(uid) end
 			self:Hide()

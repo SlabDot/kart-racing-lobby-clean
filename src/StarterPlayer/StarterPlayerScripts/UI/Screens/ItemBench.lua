@@ -16,7 +16,6 @@
 --]]
 
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
-local UserInputService  = game:GetService("UserInputService")
 
 local Framework  = script.Parent.Parent:WaitForChild("Framework")
 local e          = require(Framework:WaitForChild("Create"))
@@ -24,6 +23,8 @@ local Component  = require(Framework:WaitForChild("Component"))
 local Primitives = require(Framework:WaitForChild("Primitives"))
 local Theme      = require(Framework:WaitForChild("Theme"))
 local Layout     = require(Framework:WaitForChild("Layout"))
+local Tokens     = require(Framework:WaitForChild("Tokens"))
+local Platform   = require(Framework:WaitForChild("Platform"))
 
 local Items = require(ReplicatedStorage:WaitForChild("Scripts"):WaitForChild("Lists"):WaitForChild("Items"))
 local ItemDragController = require(script.Parent.Parent.Parent:WaitForChild("Input"):WaitForChild("ItemDragController"))
@@ -31,13 +32,11 @@ local ItemDragController = require(script.Parent.Parent.Parent:WaitForChild("Inp
 local ItemBench = Component.extend("ItemBench")
 Component.bindNew(ItemBench)
 
+ItemBench.Transitions = { enter = "FadeScale", exit = "Fade" }
+
 local SLOTS    = 10
 local COLS     = 1                -- vertical strip on the left edge
 local ROWS     = SLOTS / COLS
-
-local function isMobile()
-	return UserInputService.TouchEnabled and not UserInputService.KeyboardEnabled
-end
 
 -- Tooltip rows: format any stat present on the def. Unknown fields are skipped.
 local STAT_FORMAT = {
@@ -220,6 +219,11 @@ local function buildSlot(self, index, slotSize)
 					ItemDragController.BeginItemDrag(index, refs.itemId)
 				end
 			end,
+			-- Hover and InputBegan-drag share the slot. On touch the drag
+			-- handler fires immediately; the tooltip toggle below also
+			-- responds to taps so players can inspect items without picking
+			-- them up. Two-finger usability: tap holds the tooltip until
+			-- another tap (drag will dismiss it via InputBegan path).
 			MouseEnter = function()
 				if refs.itemId and refs.tooltip then refs.tooltip.Visible = true end
 			end,
@@ -323,8 +327,10 @@ function ItemBench:Render()
 	self.refs.slots = {}
 	for i = 1, SLOTS do self.refs.slots[i] = {} end
 
-	local mobile = isMobile()
-	local slotSize = mobile and 46 or 40
+	-- On phones use a larger slot for tap targets; on tablet/desktop a
+	-- compact 40px slot. Driven by Tokens.ItemBench so it can be tuned
+	-- in one place.
+	local slotSize = Tokens.Pick(Tokens.ItemBench.SlotSize)
 	local gap = 4
 	local headerH = 18
 	local pad = 8
@@ -399,13 +405,15 @@ function ItemBench:Render()
 		Children = {
 			Primitives.Panel({
 				Name = "InventoryPanel",
-				-- Bottom-left, growing upward. Was previously centered on
-				-- the left edge but collided with AugmentDisplay (also
-				-- left-centered); bottom-left is empty (Shop is bottom-
-				-- center) and keeps both inventories visible without
-				-- overlap.
-				AnchorPoint = Vector2.new(0, 1),
-				Position = UDim2.new(0, 12, 1, -16),
+				-- Desktop: bottom-left, growing upward. Mobile: centered
+				-- drawer panel (shell-managed visibility) so it doesn't
+				-- fight AugmentDisplay or the shop dock for screen space.
+				AnchorPoint = Platform.IsMobile()
+					and Layout.MobileRegions.Drawer.AnchorPoint
+					or Vector2.new(0, 1),
+				Position = Platform.IsMobile()
+					and Layout.MobileRegions.Drawer.Position
+					or UDim2.new(0, 12, 1, -16),
 				Size = UDim2.fromOffset(panelW, panelH),
 				Padding = {
 					PaddingLeft = UDim.new(0, pad),

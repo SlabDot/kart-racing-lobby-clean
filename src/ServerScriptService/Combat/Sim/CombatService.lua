@@ -27,8 +27,11 @@ local Config    = require(ReplicatedStorage:WaitForChild("Scripts"):WaitForChild
 local Creeps    = require(ReplicatedStorage:WaitForChild("Scripts"):WaitForChild("Lists"):WaitForChild("Creeps"))
 local Hex       = require(ReplicatedStorage:WaitForChild("Scripts"):WaitForChild("Hex"))
 local UnitOverhead = require(ReplicatedStorage:WaitForChild("Scripts"):WaitForChild("UnitOverhead"))
+local Logger    = require(ReplicatedStorage:WaitForChild("Scripts"):WaitForChild("Logger"))
+local combatLog = Logger.scope("Combat")
 
 local PlayerState = require(ServerScriptService:WaitForChild("Player"):WaitForChild("PlayerState"))
+local UnitService = require(ServerScriptService:WaitForChild("Unit"):WaitForChild("UnitService"))
 
 local CombatService = {}
 
@@ -48,10 +51,7 @@ local function isAlive(state)
 end
 
 local function buildEnemyModel(enemy)
-	local model = Instance.new("Model")
-	model.Name = "Enemy_" .. enemy.id
-
-	local color, name, scale
+	local color, name, scale, champDef
 	if enemy.isCreep then
 		local def = Creeps.Get(enemy.id)
 		if not def then return nil end
@@ -59,24 +59,39 @@ local function buildEnemyModel(enemy)
 		name  = def.name
 		scale = 1.0 + (def.tier - 1) * 0.12
 	else
-		local def = Champions.Get(enemy.id)
-		if not def then return nil end
-		color = def.color
-		name  = def.name .. " " .. string.rep("★", enemy.star or 1)
+		champDef = Champions.Get(enemy.id)
+		if not champDef then return nil end
+		color = champDef.color
+		name  = champDef.name .. " " .. string.rep("★", enemy.star or 1)
 		scale = STAR_SCALE[enemy.star or 1] or 1.0
 	end
 
-	local body = Instance.new("Part")
-	body.Name = "Body"
-	body.Anchored = true
-	body.CanCollide = false
-	body.Size = Vector3.new(3 * scale, 5 * scale, 3 * scale)
-	-- Mute the base color so the red enemy tint reads cleanly.
-	body.Color = color:Lerp(Color3.fromRGB(120, 30, 30), 0.45)
-	body.Material = Enum.Material.SmoothPlastic
-	body.Parent = model
-	model.PrimaryPart = body
+	-- Try the anime prefab path for champion enemies. Creeps stay block-based
+	-- (no prefabs imported for them yet).
+	local model
+	if champDef then
+		model = UnitService.ClonePrefab(champDef.id, champDef.cost, enemy.star or 1)
+		if model then
+			model.Name = "Enemy_" .. enemy.id
+		end
+	end
 
+	if not model then
+		model = Instance.new("Model")
+		model.Name = "Enemy_" .. enemy.id
+		local body = Instance.new("Part")
+		body.Name = "Body"
+		body.Anchored = true
+		body.CanCollide = false
+		body.Size = Vector3.new(3 * scale, 5 * scale, 3 * scale)
+		body.Color = color:Lerp(Color3.fromRGB(120, 30, 30), 0.45)
+		body.Material = Enum.Material.SmoothPlastic
+		body.Parent = model
+		model.PrimaryPart = body
+	end
+
+	-- Red enemy tint as a Highlight overlay — works on both prefab and block
+	-- bodies and keeps the underlying mesh colors intact.
 	local hl = Instance.new("Highlight")
 	hl.FillColor = Color3.fromRGB(220, 40, 40)
 	hl.FillTransparency = 0.75
@@ -84,20 +99,24 @@ local function buildEnemyModel(enemy)
 	hl.OutlineTransparency = 0
 	hl.Parent = model
 
-	-- Same modular overhead as player units, with enemy palette.
-	UnitOverhead.Attach(body, {
-		displayName = name,
-		side = "enemy",
-	})
+	local anchor = model.PrimaryPart
+	if anchor then
+		UnitOverhead.Attach(anchor, {
+			displayName = name,
+			side = "enemy",
+		})
+	end
 
 	model:SetAttribute("Enemy", true)
 	return model
 end
 
 local function placeEnemyModel(model, podium, col, row)
-	local body = model.PrimaryPart
-	if not body then return end
-	local halfH = body.Size.Y / 2
+	if not model.PrimaryPart then return end
+	-- Use bounding box so anime prefabs (HumanoidRootPart-centered) sit on
+	-- the hex correctly, not the PrimaryPart size alone.
+	local _, size = model:GetBoundingBox()
+	local halfH   = (size and size.Y or 5) / 2
 	local localPos = Hex.GridToLocal(col, row)
 	local worldPos = (podium.boardCFrame * CFrame.new(localPos.X, halfH + 0.3, localPos.Z)).Position
 	model:PivotTo(CFrame.new(worldPos))
@@ -288,6 +307,11 @@ end
 -- RoundManager passes it in so CombatService never has to interpret the
 -- stage/round numbers itself.
 function CombatService.StartCombat(roundDef, externalPairings)
+	combatLog:event("combat_start", {
+		kind  = roundDef and roundDef.kind,
+		stage = roundDef and roundDef.stage,
+		round = roundDef and roundDef.round,
+	})
 	-- Defensive: ensure nothing leaked from a prior round.
 	CombatService.EndCombat()
 
@@ -389,6 +413,7 @@ function CombatService.StartCombat(roundDef, externalPairings)
 end
 
 function CombatService.EndCombat()
+	combatLog:debug("combat_end")
 	-- Clean up rival avatars
 	for _, model in pairs(rivalBanners) do
 		if model and model.Parent then

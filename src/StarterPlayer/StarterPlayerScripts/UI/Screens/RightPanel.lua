@@ -33,14 +33,18 @@ local e          = require(Framework:WaitForChild("Create"))
 local Component  = require(Framework:WaitForChild("Component"))
 local Primitives = require(Framework:WaitForChild("Primitives"))
 local Theme      = require(Framework:WaitForChild("Theme"))
+local Tokens     = require(Framework:WaitForChild("Tokens"))
+local Touch      = require(Framework:WaitForChild("Touch"))
+local Layout     = require(Framework:WaitForChild("Layout"))
+local Platform   = require(Framework:WaitForChild("Platform"))
 local Champions  = require(ReplicatedStorage:WaitForChild("Scripts"):WaitForChild("Lists"):WaitForChild("Champions"))
 
 -- ─── Leaderboard constants ────────────────────────────────────────────────────
 local LB_MAX    = 8
-local LB_ROW_W  = 200
-local LB_ROW_H  = 38
-local LB_HERO_W = 220
-local LB_HERO_H = 52
+local LB_ROW_W  = Tokens.Pick(Tokens.RightPanel.RowW)
+local LB_ROW_H  = Tokens.Pick(Tokens.RightPanel.RowH)
+local LB_HERO_W = Tokens.Pick(Tokens.RightPanel.HeroW)
+local LB_HERO_H = Tokens.Pick(Tokens.RightPanel.HeroH)
 local LB_GAP    = 3
 local LB_AV_SM  = 30
 local LB_AV_LG  = 44
@@ -106,6 +110,8 @@ local function cLetter(id) local d = getChamp(id); return d and string.upper(str
 local RightPanel = Component.extend("RightPanel")
 Component.bindNew(RightPanel)
 
+RightPanel.Transitions = { enter = "FadeScale", exit = "Fade" }
+
 function RightPanel:Render()
     local refs = self.refs
 
@@ -149,11 +155,16 @@ function RightPanel:Render()
             Stroke = { Color=Color3.fromRGB(60,72,95), Thickness=1, Transparency=0.5 },
             Ref = function(inst)
                 r.frame = inst
-                inst.MouseButton1Click:Connect(function()
+                -- Activated covers both mouse click and touch tap.
+                inst.Activated:Connect(function()
                     if r.slot and self._onRowClick then self._onRowClick(r.slot) end
                 end)
-                inst.MouseEnter:Connect(function() inst.BackgroundTransparency = 0    end)
-                inst.MouseLeave:Connect(function() inst.BackgroundTransparency = 0.08 end)
+                -- Hover-style highlight: on desktop fires on enter/leave, on
+                -- touch toggles per tap so the row briefly highlights when
+                -- selected before scouting takes over the camera.
+                self:Track(Touch.BindHover(inst,
+                    function() inst.BackgroundTransparency = 0    end,
+                    function() inst.BackgroundTransparency = 0.08 end))
             end,
             Children = {
                 -- Self accent bar (left gold strip)
@@ -295,7 +306,7 @@ function RightPanel:Render()
             Stroke={Color=TAB_DIM_ST,Thickness=1,Transparency=0},
             Ref=function(inst)
                 tb.btn=inst; tb.stroke=inst:FindFirstChildOfClass("UIStroke")
-                inst.MouseButton1Click:Connect(function()
+                inst.Activated:Connect(function()
                     self:_switchTab(ti)
                 end)
             end,
@@ -360,8 +371,14 @@ function RightPanel:Render()
             -- Outer container: transparent, stacks content + tab bar vertically
             e("Frame",{
                 Name="Rail",
-                AnchorPoint=Vector2.new(1,.5),
-                Position=UDim2.new(1,-6,.5,0),
+                -- Desktop: right-edge vertical rail. Mobile: centered
+                -- drawer panel (visibility owned by MobileShell).
+                AnchorPoint = Platform.IsMobile()
+                    and Layout.MobileRegions.Drawer.AnchorPoint
+                    or Vector2.new(1, .5),
+                Position = Platform.IsMobile()
+                    and Layout.MobileRegions.Drawer.Position
+                    or UDim2.new(1, -6, .5, 0),
                 Size=UDim2.fromOffset(LB_HERO_W+8,0),
                 AutomaticSize=Enum.AutomaticSize.Y,
                 BackgroundTransparency=1,BorderSizePixel=0,

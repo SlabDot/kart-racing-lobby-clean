@@ -22,6 +22,8 @@ local Theme      = require(Framework:WaitForChild("Theme"))
 local MoveToast = Component.extend("MoveToast")
 Component.bindNew(MoveToast)
 
+MoveToast.Transitions = { enter = "SlideDown", exit = "Fade" }
+
 local function messageFor(reason, extra)
 	if reason == "team_cap" then
 		local cur = extra and extra.count or "?"

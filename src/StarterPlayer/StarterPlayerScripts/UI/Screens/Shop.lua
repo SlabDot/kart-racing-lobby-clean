@@ -16,7 +16,6 @@
 --]]
 
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
-local UserInputService  = game:GetService("UserInputService")
 local TweenService      = game:GetService("TweenService")
 
 local Framework  = script.Parent.Parent:WaitForChild("Framework")
@@ -24,14 +23,12 @@ local e          = require(Framework:WaitForChild("Create"))
 local Component  = require(Framework:WaitForChild("Component"))
 local Primitives = require(Framework:WaitForChild("Primitives"))
 local Theme      = require(Framework:WaitForChild("Theme"))
+local Tokens     = require(Framework:WaitForChild("Tokens"))
+local Touch      = require(Framework:WaitForChild("Touch"))
 
 local Champions = require(ReplicatedStorage:WaitForChild("Scripts"):WaitForChild("Lists"):WaitForChild("Champions"))
 local Config       = require(ReplicatedStorage:WaitForChild("Scripts"):WaitForChild("Configs"):WaitForChild("Config"))
 local SoundManager = require(ReplicatedStorage:WaitForChild("Scripts"):WaitForChild("SoundManager"))
-
-local function isMobile()
-	return UserInputService.TouchEnabled and not UserInputService.KeyboardEnabled
-end
 
 local COST_COLOR = {
 	[1] = Color3.fromRGB(180, 180, 180),
@@ -195,12 +192,16 @@ end
 local Shop = Component.extend("Shop")
 Component.bindNew(Shop)
 
+-- Shop bar slides up from the bottom edge so the player sees it "dock"
+-- when planning starts. Exit slides back down at combat phase.
+Shop.Transitions = { enter = "SlideUp", exit = "SlideUp" }
+
 local function buildCard(self, index)
 	local refs = self.refs
 	local cardRefs = {}
 	refs.cards[index] = cardRefs
-	local cardW = isMobile() and 130 or 110
-	local cardH = isMobile() and 108 or 94
+	local cardW = Tokens.Pick(Tokens.Shop.CardW)
+	local cardH = Tokens.Pick(Tokens.Shop.CardH)
 
 	local card = Primitives.Panel({
 		Size = UDim2.fromOffset(cardW, cardH),
@@ -214,7 +215,7 @@ local function buildCard(self, index)
 				Position = UDim2.fromOffset(6, 4),
 				TextXAlignment = Enum.TextXAlignment.Center,
 				Font = Theme.Font,
-				TextSize = 16,
+				TextSize = Tokens.Pick(Tokens.Shop.NameTextSize),
 				Ref = function(i) cardRefs.name = i end,
 			}),
 			Primitives.Label({
@@ -223,7 +224,7 @@ local function buildCard(self, index)
 				Position = UDim2.fromOffset(6, 26),
 				TextXAlignment = Enum.TextXAlignment.Center,
 				TextColor3 = Theme.Colors.TextMuted,
-				TextSize = 11,
+				TextSize = Tokens.Pick(Tokens.Shop.TraitsTextSize),
 				Ref = function(i) cardRefs.traits = i end,
 			}),
 			e("Frame", {
@@ -239,7 +240,7 @@ local function buildCard(self, index)
 						TextXAlignment = Enum.TextXAlignment.Center,
 						TextColor3 = Theme.Colors.Gold,
 						Font = Theme.Font,
-						TextSize = 15,
+						TextSize = Tokens.Pick(Tokens.Shop.CostTextSize),
 						Ref = function(i) cardRefs.cost = i end,
 					}),
 				},
@@ -249,13 +250,13 @@ local function buildCard(self, index)
 				Size = UDim2.fromScale(1, 1),
 				Text = "",
 				AutoButtonColor = false,
-				Events = {
-					MouseButton1Click = function()
+				-- Activated (not Activated) so taps register on touch.
+				-- Hover lift + ShopTooltip trigger route through Touch.BindHover
+				-- so mobile gets tap-toggle, desktop keeps MouseEnter/Leave.
+				Ref = function(btn)
+					btn.Activated:Connect(function()
 						local cr = refs.cards[index]
 						if cr then
-							-- Predict can-afford locally so the click reads as
-							-- punch (accept) vs wobble (no). Server still owns
-							-- the outcome; this is purely feedback.
 							local cost = cr.currentCost
 							local affordable = cr.currentId and cost
 								and (self._gold or 0) >= cost
@@ -268,32 +269,31 @@ local function buildCard(self, index)
 							end
 						end
 						if self.props.onBuy then self.props.onBuy(index) end
-					end,
-					MouseEnter = function()
-						local cr = refs.cards[index]
-						if cr then
-							cr.hovered = true
-							-- Don't yank from a mid-flight punch/wobble — restScale
-							-- already accounts for hover when those finish.
-							if not cr.scaleTween or cr.scaleTween.PlaybackState ~= Enum.PlaybackState.Playing then
-								tweenCardScale(cr, CARD_SCALE_HOVER, HOVER_TWEEN_DUR)
+					end)
+					self:Track(Touch.BindHover(btn,
+						function()
+							local cr = refs.cards[index]
+							if cr then
+								cr.hovered = true
+								if not cr.scaleTween or cr.scaleTween.PlaybackState ~= Enum.PlaybackState.Playing then
+									tweenCardScale(cr, CARD_SCALE_HOVER, HOVER_TWEEN_DUR)
+								end
+								if cr.currentId and self.props.onHoverCard then
+									self.props.onHoverCard(cr.currentId)
+								end
 							end
-						end
-						if cr and cr.currentId and self.props.onHoverCard then
-							self.props.onHoverCard(cr.currentId)
-						end
-					end,
-					MouseLeave = function()
-						local cr = refs.cards[index]
-						if cr then
-							cr.hovered = false
-							if not cr.scaleTween or cr.scaleTween.PlaybackState ~= Enum.PlaybackState.Playing then
-								tweenCardScale(cr, CARD_SCALE_BASE, HOVER_TWEEN_DUR)
+						end,
+						function()
+							local cr = refs.cards[index]
+							if cr then
+								cr.hovered = false
+								if not cr.scaleTween or cr.scaleTween.PlaybackState ~= Enum.PlaybackState.Playing then
+									tweenCardScale(cr, CARD_SCALE_BASE, HOVER_TWEEN_DUR)
+								end
 							end
-						end
-						if self.props.onHoverCard then self.props.onHoverCard(nil) end
-					end,
-				},
+							if self.props.onHoverCard then self.props.onHoverCard(nil) end
+						end))
+				end,
 			}),
 			-- UIScale used by hover/punch/wobble tweens. Lives on the card
 			-- frame so the entire visual (background + labels + stroke)
@@ -320,8 +320,9 @@ end
 
 local function buildPlayerColumn(self, width, height)
 	local refs = self.refs
-	local mobile = isMobile()
-	local btnH = mobile and 34 or 30
+	local btnH = Tokens.Pick(Tokens.Shop.BtnH)
+	local btnTextSize  = Tokens.Pick(Tokens.Shop.BtnTextSize)
+	local lockTextSize = Tokens.Pick(Tokens.Shop.LockTextSize)
 
 	-- Build the streak pips up front so we can hand the array to the
 	-- Pips frame's Children list. Each pip stores its ref into
@@ -453,10 +454,14 @@ local function buildPlayerColumn(self, width, height)
 						Size = UDim2.fromScale(1, 1),
 						Text = "",
 						AutoButtonColor = false,
-						Events = {
-							MouseEnter = function() if self._showIncomeTip then self:_showIncomeTip(true) end end,
-							MouseLeave = function() if self._showIncomeTip then self:_showIncomeTip(false) end end,
-						},
+						Ref = function(btn)
+							-- Touch.BindHover routes MouseEnter/Leave on
+							-- desktop and tap-toggle on touch so mobile
+							-- players can still see the income preview.
+							self:Track(Touch.BindHover(btn,
+								function() if self._showIncomeTip then self:_showIncomeTip(true)  end end,
+								function() if self._showIncomeTip then self:_showIncomeTip(false) end end))
+						end,
 					}),
 				},
 			}),
@@ -501,10 +506,14 @@ local function buildPlayerColumn(self, width, height)
 						Size = UDim2.fromScale(1, 1),
 						Text = "",
 						AutoButtonColor = false,
-						Events = {
-							MouseEnter = function() if self._showIncomeTip then self:_showIncomeTip(true) end end,
-							MouseLeave = function() if self._showIncomeTip then self:_showIncomeTip(false) end end,
-						},
+						Ref = function(btn)
+							-- Touch.BindHover routes MouseEnter/Leave on
+							-- desktop and tap-toggle on touch so mobile
+							-- players can still see the income preview.
+							self:Track(Touch.BindHover(btn,
+								function() if self._showIncomeTip then self:_showIncomeTip(true)  end end,
+								function() if self._showIncomeTip then self:_showIncomeTip(false) end end))
+						end,
 					}),
 				},
 			}),
@@ -515,9 +524,9 @@ local function buildPlayerColumn(self, width, height)
 				LayoutOrder = 5,
 				BackgroundColor3 = Color3.fromRGB(80, 150, 220),
 				TextColor3 = Color3.fromRGB(255, 255, 255),
-				TextSize = mobile and 16 or 14,
+				TextSize = btnTextSize,
 				Events = {
-					MouseButton1Click = function()
+					Activated = function()
 						SoundManager.play("levelup")
 						if self.props.onBuyXP then self.props.onBuyXP() end
 					end,
@@ -543,9 +552,9 @@ local function buildPlayerColumn(self, width, height)
 						LayoutOrder = 1,
 						BackgroundColor3 = Color3.fromRGB(120, 180, 120),
 						TextColor3 = Color3.fromRGB(20, 30, 20),
-						TextSize = mobile and 16 or 14,
+						TextSize = btnTextSize,
 						Events = {
-							MouseButton1Click = function()
+							Activated = function()
 								SoundManager.play("refresh")
 								if self.props.onRefresh then self.props.onRefresh() end
 							end,
@@ -557,9 +566,9 @@ local function buildPlayerColumn(self, width, height)
 						LayoutOrder = 2,
 						BackgroundColor3 = Color3.fromRGB(60, 70, 90),
 						TextColor3 = Theme.Colors.TextMuted,
-						TextSize = mobile and 18 or 16,
+						TextSize = lockTextSize,
 						Events = {
-							MouseButton1Click = function()
+							Activated = function()
 								SoundManager.play("lock")
 								if self.props.onToggleLock then self.props.onToggleLock() end
 							end,
@@ -576,14 +585,13 @@ function Shop:Render()
 	local refs = self.refs
 	refs.cards = {}
 
-	local mobile = isMobile()
 	-- Sized so 5 cards + player column fit inside a 1280-wide screen without
 	-- horizontal overflow. The bar uses AutomaticSize.X so it hugs its
 	-- content; these numbers cap the per-card footprint, they don't pad it.
-	local cardW = mobile and 130 or 110
-	local cardH = mobile and 108 or 94
-	local colW  = mobile and 150 or 130
-	local colH  = mobile and 180 or 160  -- bumped for the new streak row
+	local cardW = Tokens.Pick(Tokens.Shop.CardW)
+	local cardH = Tokens.Pick(Tokens.Shop.CardH)
+	local colW  = Tokens.Pick(Tokens.Shop.ColW)
+	local colH  = Tokens.Pick(Tokens.Shop.ColH)
 	local barH  = math.max(cardH, colH) + 20
 
 	local cards = {}
@@ -678,7 +686,7 @@ function Shop:Render()
 										AutoButtonColor = false,
 										ZIndex = 22,
 										Events = {
-											MouseButton1Click = function()
+											Activated = function()
 												SoundManager.play("sell")
 												if self.props.onSellCarried then self.props.onSellCarried() end
 											end,

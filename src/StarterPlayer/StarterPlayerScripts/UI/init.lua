@@ -42,6 +42,7 @@ local SpectateOverlay  = require(Screens:WaitForChild("SpectateOverlay"))
 local MatchLobby       = require(Screens:WaitForChild("MatchLobby"))
 local CombatResult     = require(Screens:WaitForChild("CombatResult"))
 local PhaseFlash       = require(Screens:WaitForChild("PhaseFlash"))
+local MobileShell      = require(Screens:WaitForChild("MobileShell"))
 
 local UI = {}
 
@@ -171,6 +172,10 @@ end
 
 function UI.MountPhaseFlash()
 	return PhaseFlash.new():Mount(getPlayerGui())
+end
+
+function UI.MountMobileShell()
+	return MobileShell.new():Mount(getPlayerGui())
 end
 
 return UI

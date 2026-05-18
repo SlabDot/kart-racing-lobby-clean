@@ -19,6 +19,9 @@ local Theme      = require(Framework:WaitForChild("Theme"))
 
 local MatchEnd = Component.extend("MatchEnd")
 Component.bindNew(MatchEnd)
+MatchEnd.SkipResponsiveScale = true  -- full-screen modal: avoid double-shrinking
+
+MatchEnd.Transitions = { enter = "FadeScale", exit = "Fade", stagger = 0.04 }
 
 local ROW_H = 32
 

@@ -27,12 +27,16 @@ local e          = require(Framework:WaitForChild("Create"))
 local Component  = require(Framework:WaitForChild("Component"))
 local Primitives = require(Framework:WaitForChild("Primitives"))
 local Theme      = require(Framework:WaitForChild("Theme"))
+local Tokens     = require(Framework:WaitForChild("Tokens"))
 
 local Carousel = Component.extend("Carousel")
 Component.bindNew(Carousel)
+Carousel.SkipResponsiveScale = true  -- full-screen modal: avoid double-shrinking
 
-local CARD_W = 170
-local CARD_H = 270
+Carousel.Transitions = { enter = "FadeScale", exit = "Fade", stagger = 0.04 }
+
+local CARD_W = Tokens.Pick(Tokens.Carousel.CardW)
+local CARD_H = Tokens.Pick(Tokens.Carousel.CardH)
 local MAX_CARDS = 9   -- ring caps at MaxPlayers + 1; we provision enough slots
 
 local COST_COLOR = {
@@ -153,7 +157,7 @@ local function buildCard(self, layoutOrder)
 				TextColor3 = Color3.fromRGB(20, 24, 32),
 				Ref = function(i) refs.button = i end,
 				Events = {
-					MouseButton1Click = function()
+					Activated = function()
 						if self._haveIPicked then return end
 						local idx = refs.currentIndex
 						if idx and self.props.onPick then self.props.onPick(idx) end

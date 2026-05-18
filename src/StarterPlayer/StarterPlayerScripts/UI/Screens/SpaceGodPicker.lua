@@ -25,14 +25,18 @@ local e          = require(Framework:WaitForChild("Create"))
 local Component  = require(Framework:WaitForChild("Component"))
 local Primitives = require(Framework:WaitForChild("Primitives"))
 local Theme      = require(Framework:WaitForChild("Theme"))
+local Tokens     = require(Framework:WaitForChild("Tokens"))
 
 local SpaceGods = require(ReplicatedStorage:WaitForChild("Scripts"):WaitForChild("Lists"):WaitForChild("SpaceGods"))
 
 local SpaceGodPicker = Component.extend("SpaceGodPicker")
 Component.bindNew(SpaceGodPicker)
+SpaceGodPicker.SkipResponsiveScale = true  -- full-screen modal: avoid double-shrinking
 
-local CARD_W      = 320
-local CARD_H      = 460
+SpaceGodPicker.Transitions = { enter = "FadeScale", exit = "Fade", stagger = 0.08 }
+
+local CARD_W      = Tokens.Pick(Tokens.SpaceGod.CardW)
+local CARD_H      = Tokens.Pick(Tokens.SpaceGod.CardH)
 local PORTRAIT_H  = 200       -- top "splash" panel height inside the card
 
 local function colorFromTuple(t)
@@ -178,7 +182,7 @@ local function buildCard(self, slotIndex)
 				TextColor3 = Color3.fromRGB(20, 24, 32),
 				Ref = function(i) refs.button = i end,
 				Events = {
-					MouseButton1Click = function()
+					Activated = function()
 						if self.props.onPick then self.props.onPick(slotIndex) end
 					end,
 				},
@@ -192,16 +196,22 @@ function SpaceGodPicker:Render()
 	local refs = self.refs
 	refs.cards = {}
 
+	-- Mobile stacks the two god cards vertically so they fit on a phone.
+	local stackV = (Tokens.Pick(Tokens.SpaceGod.StackDir) == "Vertical")
+	local cardGap = Tokens.Pick(Tokens.SpaceGod.CardGap)
+	local rowW = stackV and CARD_W           or (CARD_W * 2 + cardGap)
+	local rowH = stackV and (CARD_H * 2 + cardGap) or CARD_H
 	local cardRow = e("Frame", {
 		BackgroundTransparency = 1,
-		Size = UDim2.fromOffset(CARD_W * 2 + 90, CARD_H),
+		Size = UDim2.fromOffset(rowW, rowH),
 		AnchorPoint = Vector2.new(0.5, 0.5),
 		Position = UDim2.fromScale(0.5, 0.55),
 		Layout = {
 			Type = "UIListLayout",
-			FillDirection = Enum.FillDirection.Horizontal,
+			FillDirection = stackV and Enum.FillDirection.Vertical
+				or Enum.FillDirection.Horizontal,
 			SortOrder = Enum.SortOrder.LayoutOrder,
-			Padding = UDim.new(0, 10),
+			Padding = UDim.new(0, cardGap),
 			VerticalAlignment = Enum.VerticalAlignment.Center,
 			HorizontalAlignment = Enum.HorizontalAlignment.Center,
 		},
