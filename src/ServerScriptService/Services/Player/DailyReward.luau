@@ -40,9 +40,7 @@ end
 function DailyReward.Init()
 	checkDailyFunc = Remotes.CheckDailyReward
 	claimDailyEvent = Remotes.ClaimDailyReward
-	-- Generic notification remote (authored elsewhere — not declared in Remotes).
-	notify = ReplicatedStorage:FindFirstChild("ShowNotification")
-		or ReplicatedStorage:FindFirstChild("Notify")
+	notify = Remotes.Notification
 end
 
 function DailyReward.Start()

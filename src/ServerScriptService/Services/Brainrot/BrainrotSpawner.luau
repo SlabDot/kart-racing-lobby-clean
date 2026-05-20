@@ -19,7 +19,6 @@ local BrainrotSpawner = {}
 local drillFullEvent = Remotes.DrillFullEvent
 local secretEvent = Remotes.SecretSpawnedEvent
 
-local templates
 local spawnedFolder
 
 local function ensureSpawnedFolder(): Folder
@@ -32,11 +31,16 @@ local function ensureSpawnedFolder(): Folder
 	return f
 end
 
+-- Live template-root lookup. Caching at Init is unsafe because ServerStorage
+-- can still be streaming brainrots in past the WaitForBrainrots window — a
+-- rejoining player would then race and silently miss restores ("invisible"
+-- brainrots).
+local function getTemplates()
+	return Assets.Brainrots()
+end
+
 function BrainrotSpawner.Init()
-	templates = Assets.WaitForBrainrots(10)
-	if not templates then
-		warn("[BrainrotSpawner] Brainrot templates missing from ServerStorage")
-	end
+	task.spawn(Assets.WaitForBrainrots, 30)
 	spawnedFolder = ensureSpawnedFolder()
 end
 
@@ -54,6 +58,7 @@ local function getTrueDistanceToFeet(item: Instance): number
 end
 
 local function pickMutationFolder(rarityPrefix: string): Folder?
+	local templates = getTemplates()
 	if not templates then return nil end
 	local roll = math.random() * 100
 	for _, mut in ipairs(BrainrotConfig.Mutations) do
@@ -242,7 +247,12 @@ local function rollRarity(stage: number, forceRarity: string?): string
 end
 
 spawnSingle = function(biomeCenter: Vector3, stage: number, specificX: number?, specificZ: number?, forceRarity: string?)
-	if not templates or not spawnedFolder then return end
+	local templates = getTemplates()
+	if not templates or not spawnedFolder then
+		-- Templates not yet streamed in from ServerStorage — try again shortly.
+		task.delay(1, function() spawnSingle(biomeCenter, stage, specificX, specificZ, forceRarity) end)
+		return
+	end
 
 	local x = specificX or (biomeCenter.X + (math.random() - 0.5) * BrainrotConfig.SpawnZoneSize)
 	local z = specificZ or (biomeCenter.Z + (math.random() - 0.5) * BrainrotConfig.SpawnZoneSize)
@@ -364,7 +374,6 @@ spawnSingle = function(biomeCenter: Vector3, stage: number, specificX: number?, 
 end
 
 function BrainrotSpawner.SpawnInBiome(biomeCenter: Vector3, stage: number)
-	if not templates then return end
 	local cols, rows = 4, 4
 	local cellW = BrainrotConfig.SpawnZoneSize / cols
 	local cellD = BrainrotConfig.SpawnZoneSize / rows
@@ -393,7 +402,8 @@ function BrainrotSpawner.StartSecretEngine()
 			local stage = pickStage9 and 9 or 10
 			local x = center.X + (math.random() - 0.5) * BrainrotConfig.SpawnZoneSize
 			local z = center.Z + (math.random() - 0.5) * BrainrotConfig.SpawnZoneSize
-			if templates and templates:FindFirstChild("Secret") then
+			local t = getTemplates()
+			if t and t:FindFirstChild("Secret") then
 				secretEvent:FireAllClients()
 				spawnSingle(center, stage, x, z, "Secret")
 				print("[BrainrotSpawner] Secret spawned (stage " .. stage .. ")")

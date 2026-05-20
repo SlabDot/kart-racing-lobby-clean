@@ -159,11 +159,10 @@ function PlotVisibility.Start()
 	plotsFolder = workspace:WaitForChild("Plots")
 	local getPlotSpawn = Remotes.GetPlotSpawn
 
-	task.wait(1)
-	for _, plot in pairs(plotsFolder:GetChildren()) do
-		if plot:IsA("Model") then hidePlotObjects(plot) end
-	end
-
+	-- Connect the listener BEFORE doing any waiting. The server may proactively
+	-- push our spawn position the moment the plot is assigned, and Roblox does
+	-- not queue RemoteEvent fires for missing listeners — miss the push, and
+	-- the player's own plot stays hidden until they re-ask, which they don't.
 	getPlotSpawn.OnClientEvent:Connect(function(spawnPosition)
 		if not (spawnPosition and plotsFolder) then return end
 		for _, plot in pairs(plotsFolder:GetChildren()) do
@@ -179,6 +178,15 @@ function PlotVisibility.Start()
 			end
 		end
 	end)
+
+	-- Small settle to let plot children replicate before we hide them all.
+	task.wait(1)
+	for _, plot in pairs(plotsFolder:GetChildren()) do
+		if plot:IsA("Model") then hidePlotObjects(plot) end
+	end
+
+	-- Ask the server in case the proactive push raced us / never happened.
+	-- Idempotent on the client side — `showMyPlotObjects` is safe to call twice.
 	getPlotSpawn:FireServer()
 
 	watchNewDescendants(plotsFolder)

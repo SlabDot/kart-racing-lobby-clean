@@ -29,6 +29,10 @@ export type Profile = {
 }
 
 local cache: { [number]: Profile } = {}
+-- Track whether each cached profile came from a real DataStore read. If the
+-- read failed and we fell back to a blank profile, saving would clobber the
+-- player's real data — we refuse to save in that case.
+local loadOk: { [number]: boolean } = {}
 
 local function blankProfile(): Profile
 	return { version = 2, stands = {} }
@@ -63,7 +67,22 @@ function PlotPersistence.Load(userId: number): Profile
 	local raw, ok = DataUtil.safeGet(store, "Player_" .. userId)
 	local profile = ok and migrate(raw) or blankProfile()
 	cache[userId] = profile
+	loadOk[userId] = ok
+	local standCount = 0
+	for _ in pairs(profile.stands) do standCount += 1 end
+	if ok then
+		print(string.format("[PlotPersistence] LOAD ok uid=%d stands=%d", userId, standCount))
+	else
+		warn(string.format(
+			"[PlotPersistence] LOAD FAILED uid=%d — using blank profile; save is now DISABLED for this session to protect existing data",
+			userId
+		))
+	end
 	return profile
+end
+
+function PlotPersistence.LoadOk(userId: number): boolean
+	return loadOk[userId] == true
 end
 
 function PlotPersistence.Get(userId: number): Profile?
@@ -84,11 +103,27 @@ end
 function PlotPersistence.Save(userId: number): boolean
 	local profile = cache[userId]
 	if not profile then return true end
-	return DataUtil.safeUpdate(store, "Player_" .. userId, function() return profile end)
+	if not loadOk[userId] then
+		warn(string.format(
+			"[PlotPersistence] SAVE SKIPPED uid=%d — load had failed, refusing to overwrite existing data with blank profile",
+			userId
+		))
+		return false
+	end
+	local standCount = 0
+	for _ in pairs(profile.stands) do standCount += 1 end
+	local ok = DataUtil.safeUpdate(store, "Player_" .. userId, function() return profile end)
+	if ok then
+		print(string.format("[PlotPersistence] SAVE ok uid=%d stands=%d", userId, standCount))
+	else
+		warn(string.format("[PlotPersistence] SAVE FAILED uid=%d stands=%d", userId, standCount))
+	end
+	return ok
 end
 
 function PlotPersistence.Unload(userId: number)
 	cache[userId] = nil
+	loadOk[userId] = nil
 end
 
 return PlotPersistence

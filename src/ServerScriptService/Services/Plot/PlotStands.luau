@@ -13,10 +13,10 @@ local Assets = require(game.ServerScriptService.Lib.Assets)
 
 local PlotPersistence = require(script.Parent.PlotPersistence)
 local LuckyBlock = require(script.Parent.Parent.Brainrot.LuckyBlock)
+local StealBrainrot = require(script.Parent.Parent.Economy.StealBrainrot)
 
 local PlotStands = {}
 
-local templates
 local privateEffectEvent = Remotes.PrivateEffectEvent
 local upgradeStandEvent = Remotes.UpgradeStand
 
@@ -92,13 +92,52 @@ local function syncStationToPersistence(station: Station)
 	end
 end
 
-local function placeBrainrot(station: Station, toolName: string, sourceFolder: string, baseIncome: number, level: number)
-	if not templates then return false end
+-- Search every rarity folder for a template by name. Used as a recovery
+-- path when the saved sourceFolder doesn't match where the template actually
+-- lives — falling back blindly to "Common" was producing the wrong visual
+-- whenever a Common brainrot happened to share a name with one from another
+-- rarity.
+local function findTemplateAnywhere(toolName: string): (Instance?, string?)
+	local brainrots = Assets.Brainrots()
+	if not brainrots then return nil, nil end
+	for _, folder in ipairs(brainrots:GetChildren()) do
+		if folder:IsA("Folder") then
+			local tpl = folder:FindFirstChild(toolName)
+			if tpl then return tpl, folder.Name end
+		end
+	end
+	return nil, nil
+end
 
-	local folder = templates:FindFirstChild(sourceFolder) or templates:FindFirstChild("Common")
-	if not folder then return false end
-	local template = folder:FindFirstChild(toolName)
-	if not template then return false end
+local function placeBrainrot(station: Station, toolName: string, sourceFolder: string, baseIncome: number, level: number)
+	-- Look up the template live each call. Caching the Brainrots folder at Init
+	-- time is fragile: if ServerStorage hasn't finished streaming the templates
+	-- within the 10s wait, the cached reference is nil/stale and every restore
+	-- silently no-ops — which manifests as "invisible" brainrots on rejoin.
+	local folder = Assets.GetBrainrotFolder(sourceFolder)
+	local template = folder and folder:FindFirstChild(toolName)
+
+	if not template then
+		-- Cross-folder recovery. Logs what we were looking for so the user
+		-- can see when the persisted sourceFolder is stale/wrong vs. when
+		-- the brainrot has actually been renamed or moved.
+		local found, foundFolder = findTemplateAnywhere(toolName)
+		if found then
+			warn(string.format("[PlotStands] template '%s' not in '%s' — recovered from '%s' (uid=%d, stand=%s)",
+				toolName, tostring(sourceFolder), foundFolder, station.owner.UserId, station.stand.Name))
+			template = found
+			sourceFolder = foundFolder  -- update so subsequent persistence saves the corrected folder
+		end
+	end
+
+	if not template then
+		warn(string.format("[PlotStands] place FAILED for %s (sourceFolder=%s, uid=%d, stand=%s) — template not found anywhere",
+			toolName, tostring(sourceFolder), station.owner.UserId, station.stand.Name))
+		return false
+	end
+
+	print(string.format("[PlotStands] placing %s on %s (sourceFolder=%s, income=%d, level=%d, uid=%d)",
+		toolName, station.stand.Name, sourceFolder, baseIncome, level, station.owner.UserId))
 
 	local stand = station.stand
 	local standPad = stand:FindFirstChild("Stand")
@@ -129,14 +168,22 @@ local function placeBrainrot(station: Station, toolName: string, sourceFolder: s
 	if display:IsA("Model") then display:ScaleTo(display:GetScale() * scaleF)
 	elseif display:IsA("BasePart") then display.Size = display.Size * scaleF end
 
+	-- Anchor the root too — GetDescendants doesn't include `display` itself,
+	-- so single-BasePart templates would otherwise stay unanchored and fall
+	-- between parenting and PivotTo.
+	if display:IsA("BasePart") then
+		display.Anchored, display.CanCollide, display.CanTouch = true, false, false
+	end
 	for _, d in ipairs(display:GetDescendants()) do
 		if d:IsA("BasePart") then d.Anchored, d.CanCollide, d.CanTouch = true, false, false end
 	end
 
-	display.Parent = stand
+	-- Pivot BEFORE parenting so the brainrot never replicates at the template's
+	-- original (far-away) CFrame, even for a frame.
 	local distance = getTrueDistanceToFeet(display)
 	local yOffset = (standPad.Size.Y / 2) + distance
 	display:PivotTo(standPad.CFrame * CFrame.new(0, yOffset, 0))
+	display.Parent = stand
 
 	-- Idle anim
 	local ctrl = display:FindFirstChildWhichIsA("AnimationController", true) or display:FindFirstChildWhichIsA("Humanoid", true)
@@ -146,15 +193,23 @@ local function placeBrainrot(station: Station, toolName: string, sourceFolder: s
 		if anim then animator:LoadAnimation(anim):Play() end
 	end
 
-	-- Pickup prompt
+	-- Pickup / steal prompt. Single ProximityPrompt server-side; the client
+	-- module Modules/UI/PromptText.luau swaps ActionText based on whether the
+	-- local player is the owner (via the OwnerId attribute we set below).
 	local pickupHost = display.PrimaryPart or display:FindFirstChildWhichIsA("BasePart")
 	if pickupHost then
 		local pickup = Instance.new("ProximityPrompt")
-		pickup.ActionText = "Pick Up"
+		pickup.ActionText = "Pick Up"  -- client overrides to "Steal" for non-owners
+		pickup.ObjectText = toolName
+		pickup.HoldDuration = 0          -- bumped to 1.5s by client for non-owners
+		pickup.MaxActivationDistance = 10
+		pickup:SetAttribute("OwnerId", station.owner.UserId)
+		pickup:SetAttribute("PromptKind", "PlotStand")
 		pickup.Parent = pickupHost
 
-		station.maid:Give(pickup.Triggered:Connect(function(picker: Player)
-			if picker ~= station.owner then return end
+		-- Extracted so both pickup (owner) and steal (non-owner) reuse the
+		-- exact same transfer flow — only the destination Backpack differs.
+		local function performTake(picker: Player)
 			hideUpgradeGui(stand)
 
 			local pristine: any = template:Clone()
@@ -177,7 +232,6 @@ local function placeBrainrot(station: Station, toolName: string, sourceFolder: s
 			tool.Parent = picker.Backpack
 			display:Destroy()
 
-			-- Clear station
 			station.income = 0
 			station.placedItemName = nil
 			station.sourceFolder = nil
@@ -186,6 +240,39 @@ local function placeBrainrot(station: Station, toolName: string, sourceFolder: s
 			syncStationToPersistence(station)
 
 			placePrompt.Enabled = true
+		end
+
+		station.maid:Give(pickup.Triggered:Connect(function(picker: Player)
+			if picker == station.owner then
+				print(string.format("[PlotStands] %s picked up own %s", picker.Name, toolName))
+				performTake(picker)
+				return
+			end
+
+			-- Non-owner: route through the Robux steal flow. Determine the
+			-- tier from the brainrot's rarity, stamp the target, and ask the
+			-- client to open the Robux prompt.
+			local tier = StealBrainrot.RarityToTier(sourceFolder)
+			if not tier then
+				warn(string.format("[PlotStands] cannot steal %s — unknown rarity '%s'",
+					toolName, tostring(sourceFolder)))
+				return
+			end
+			local productId = StealBrainrot.TIER_PRODUCT_IDS[tier]
+			if not productId then return end
+
+			StealBrainrot.SetTarget(picker, {
+				stand = stand,
+				display = display,
+				toolName = toolName,
+				sourceFolder = sourceFolder,
+				baseIncome = baseIncome,
+				upgradeLevel = station.upgradeLevel,
+				victimUserId = station.owner.UserId,
+			})
+			print(string.format("[PlotStands] %s wants to steal %s (%s) from %s — prompting tier %d (productId=%d)",
+				picker.Name, toolName, sourceFolder, station.owner.Name, tier, productId))
+			Remotes.OpenStealPrompt:FireClient(picker, productId)
 		end))
 	end
 
@@ -224,6 +311,10 @@ local function setupStand(plot: Model, stand: Instance, owner: Player)
 
 	placePrompt.Enabled = true
 	placePrompt.RequiresLineOfSight = false
+	-- Tag for the client-side visibility filter — only the plot owner should
+	-- see the "Place" prompt; non-owners get it disabled locally.
+	placePrompt:SetAttribute("OwnerId", owner.UserId)
+	placePrompt:SetAttribute("PromptKind", "PlotStandPlace")
 	hideUpgradeGui(stand)
 
 	local collectSg = collectPart:FindFirstChild("SurfaceGui")
@@ -297,12 +388,28 @@ local function setupStand(plot: Model, stand: Instance, owner: Player)
 	end)
 
 	-- Restore from persistence. Seed cash BEFORE placeBrainrot so the sync inside
-	-- placeBrainrot writes the real cash, not 0.
+	-- placeBrainrot writes the real cash, not 0. Retry until templates are
+	-- available — on rejoin we may race ServerStorage streaming, and giving up
+	-- silently leaves the stand empty until the player picks/places again.
 	local saved = PlotPersistence.GetStand(owner.UserId, stand.Name)
 	if saved then
 		station.cash = saved.cash or 0
-		placeBrainrot(station, saved.toolName, saved.sourceFolder, saved.baseIncome, saved.upgradeLevel)
 		if station.earningsLabel then station.earningsLabel.Text = "$" .. Format.Number(station.cash) end
+		task.spawn(function()
+			local attempts = 0
+			while stations[stand] == station and not station.placedItemName do
+				if placeBrainrot(station, saved.toolName, saved.sourceFolder, saved.baseIncome, saved.upgradeLevel) then
+					return
+				end
+				attempts += 1
+				if attempts > 60 then
+					warn(string.format("[PlotStands] gave up restoring %s/%s for uid=%d after %d attempts",
+						saved.sourceFolder, saved.toolName, owner.UserId, attempts))
+					return
+				end
+				task.wait(1)
+			end
+		end)
 	end
 end
 
@@ -317,7 +424,9 @@ local function eachPlotStand(plot: Model, fn: (Instance) -> ())
 end
 
 function PlotStands.Init()
-	templates = Assets.WaitForBrainrots()
+	-- Kick off the wait so Assets logs a warning early if templates are missing,
+	-- but don't store the result — placeBrainrot does a live lookup each call.
+	task.spawn(Assets.WaitForBrainrots, 30)
 end
 
 function PlotStands.AttachPlot(player: Player, plot: Model)
@@ -340,11 +449,11 @@ function PlotStands.FlushPlayer(userId: number)
 	for _, station in ipairs(list) do syncStationToPersistence(station) end
 end
 
-function PlotStands.DetachPlayer(userId: number)
+function PlotStands.DetachPlayer(userId: number, skipSave: boolean?)
 	local list = playerStations[userId]
 	if not list then return end
 	for _, station in ipairs(list) do
-		syncStationToPersistence(station)
+		if not skipSave then syncStationToPersistence(station) end
 		stations[station.stand] = nil
 		station.maid:Destroy()
 	end

@@ -42,6 +42,7 @@ local SERVICES = {
 	"Services/Player/Rebirth",
 	"Services/Player/KeepInventory",
 	"Services/Player/Gift",
+	"Services/Player/StealHeld",
 	"Services/Player/Tutorial",
 	"Services/Player/DailyReward",
 
@@ -50,6 +51,9 @@ local SERVICES = {
 	"Services/UI/OverheadUI",
 	"Services/World/GroupReward",
 	"Services/World/GlobalLeaderboard",
+
+	-- Admin tools (slash commands for resetting data, starting tutorial, etc.)
+	"Services/Admin/AdminCommands",
 }
 
 local function resolve(path)

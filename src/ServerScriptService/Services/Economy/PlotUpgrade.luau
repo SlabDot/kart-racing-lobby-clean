@@ -123,14 +123,14 @@ local function updateSignGui(plot)
 	local idx = getIndex(plot.Name)
 	local total = #UPGRADE_ORDER
 	if idx > total then
-		if currentLabel then currentLabel.Text = "LVL " .. total end
-		if nextLabel then nextLabel.Text = "LVL MAX" end
-		if priceLabel then priceLabel.Text = "MAX" end
+		if currentLabel then currentLabel.Text = "LVL " .. total; currentLabel.Visible = true end
+		if nextLabel then nextLabel.Text = "LVL MAX"; nextLabel.Visible = true end
+		if priceLabel then priceLabel.Text = "MAX"; priceLabel.Visible = true end
 		return
 	end
-	if currentLabel then currentLabel.Text = "LVL " .. math.max(1, idx - 1) end
-	if nextLabel then nextLabel.Text = "LVL " .. idx end
-	if priceLabel then priceLabel.Text = "$" .. Format.Number(getUpgradePrice(idx)) end
+	if currentLabel then currentLabel.Text = "LVL " .. (idx - 1); currentLabel.Visible = true end
+	if nextLabel then nextLabel.Text = "LVL " .. idx; nextLabel.Visible = true end
+	if priceLabel then priceLabel.Text = "$" .. Format.Number(getUpgradePrice(idx)); priceLabel.Visible = true end
 end
 
 local function onPlotAssigned(player, plot)
@@ -144,7 +144,11 @@ local function onPlotReleased(player, plot)
 	local uid = player.UserId
 	local idx = plotUpgradeIndex[plot.Name]
 	if pendingSave[uid] then task.cancel(pendingSave[uid]); pendingSave[uid] = nil end
-	if idx then saveUpgradeIndex(uid, idx) end
+	-- Admin /reset wipes the upgrade datastore directly — don't re-save here or
+	-- we'd resurrect the cleared index.
+	if idx and not (player:GetAttribute("AdminSkipSave") == true) then
+		saveUpgradeIndex(uid, idx)
+	end
 	clearPlotUpgrades(plot.Name)
 	plotUpgradeIndex[plot.Name] = nil
 end

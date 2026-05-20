@@ -46,11 +46,21 @@ local DEFS = {
 	OfflineEarningsEvent = "RE",
 	GiftRequest          = "RE",
 	GiftResponse         = "RE",
+	Notification         = "RE",  -- server → client toast: (text, [color])
 
 	-- Daily / group
 	CheckDailyReward     = "RF",
 	ClaimDailyReward     = "RE",
 	GroupRewardEvent     = "RE",
+
+	-- Steal: server → client to trigger the Robux purchase prompt for a tier
+	OpenStealPrompt      = "RE",  -- payload: productId (number)
+
+	-- Admin panel
+	AdminIsAdmin         = "RF",  -- client → server: am I an admin?
+	AdminAction          = "RE",  -- client → server: (action, ...args)
+	AdminNotify          = "RE",  -- server → client: (text) feedback for the admin panel log
+	AdminFly             = "RE",  -- server → client: (on: boolean) toggle fly on target
 }
 
 local CLASS_OF = { RE = "RemoteEvent", RF = "RemoteFunction" }

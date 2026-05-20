@@ -16,6 +16,18 @@ local PlayerData = {}
 local PlayerDataStore = DataStoreService:GetDataStore("GameSave_v2")
 local PlotDataStore = DataStoreService:GetDataStore("PlotBrainrotData_V1")
 local isSaving = {}
+-- Per-player flags so a failed load doesn't cascade into a wipe-on-save.
+-- coreLoadOk: was the GameSave_v2 read successful? If not, we refuse to save.
+-- inventoryRestored: did restoreInventory actually populate the Backpack from
+--   the saved Inventory? If not (e.g. templates didn't stream in time), we
+--   keep the previously-saved Inventory intact instead of overwriting with [].
+local coreLoadOk: { [number]: boolean } = {}
+local inventoryRestored: { [number]: boolean } = {}
+local lastSavedInventory: { [number]: any } = {}
+-- Cumulative playtime in seconds loaded from DataStore. Add (os.time() -
+-- sessionStart) to this to get the player's true total.
+local totalPlaytime: { [number]: number } = {}
+local sessionStart: { [number]: number } = {}
 
 local offlineEvent = Remotes.OfflineEarningsEvent
 
@@ -58,9 +70,28 @@ end
 
 local function restoreInventory(player, data)
 	local backpack = player:WaitForChild("Backpack")
-	local templates = Assets.WaitForBrainrots(10)
-	if not (templates and type(data) == "table" and data.Inventory) then return end
+	-- Bumped from 10s → 30s to match PlotStands/BrainrotSpawner. ServerStorage
+	-- templates can take >10s on cold start; the old timeout was silently
+	-- dropping inventories.
+	local templates = Assets.WaitForBrainrots(30)
+	if type(data) ~= "table" or not data.Inventory then
+		-- No saved inventory to restore — treat as a successful no-op.
+		inventoryRestored[player.UserId] = true
+		print(string.format("[PlayerData] restoreInventory uid=%d — no saved inventory", player.UserId))
+		return
+	end
+	if not templates then
+		warn(string.format(
+			"[PlayerData] restoreInventory FAILED uid=%d — templates not streamed (had %d items to restore); inventory save is now DISABLED for this session",
+			player.UserId, #data.Inventory
+		))
+		-- Preserve the original Inventory list so we re-save it verbatim instead
+		-- of wiping it with an empty Backpack snapshot.
+		lastSavedInventory[player.UserId] = data.Inventory
+		return
+	end
 
+	local restoredCount = 0
 	for _, item in ipairs(data.Inventory) do
 		local folder = templates:FindFirstChild(item.Folder) or templates:FindFirstChild("Common")
 		local pristine = folder and folder:FindFirstChild(item.Name)
@@ -101,7 +132,12 @@ local function restoreInventory(player, data)
 		local anim = Assets.GetCarryAnimation()
 		if anim then anim:Clone().Parent = newTool end
 		newTool.Parent = backpack
+		restoredCount += 1
 	end
+
+	inventoryRestored[player.UserId] = true
+	print(string.format("[PlayerData] restoreInventory uid=%d — restored %d/%d items",
+		player.UserId, restoredCount, #data.Inventory))
 end
 
 local function onPlayerAdded(player)
@@ -116,7 +152,20 @@ local function onPlayerAdded(player)
 	local drillMultiplier = makeStatValue(upgrades, "NumberValue", "DrillMultiplier", 1)
 
 	local saved, ok = DataUtil.safeGet(PlayerDataStore, tostring(player.UserId))
+	coreLoadOk[player.UserId] = ok
+	sessionStart[player.UserId] = os.time()
+	totalPlaytime[player.UserId] = (ok and type(saved) == "table" and saved.TotalPlaytime) or 0
 	local offlineCashEarned = 0
+
+	if not ok then
+		warn(string.format(
+			"[PlayerData] LOAD FAILED uid=%d (%s) — using fresh-account defaults; save is DISABLED for this session to protect existing data",
+			player.UserId, player.Name
+		))
+	else
+		print(string.format("[PlayerData] LOAD ok uid=%d (%s) hasSave=%s",
+			player.UserId, player.Name, tostring(type(saved) == "table")))
+	end
 
 	if ok and type(saved) == "table" then
 		money.Value = saved.Cash or saved.Money or 0
@@ -158,6 +207,17 @@ end
 
 local function savePlayerData(player)
 	if isSaving[player.UserId] then return end
+	-- Admin /reset sets this so the wipe isn't overwritten by the auto-save on kick.
+	if player:GetAttribute("AdminSkipSave") then return end
+	-- If the core load failed we don't have the player's real state — saving
+	-- would write fresh-account defaults over their existing DataStore record.
+	if not coreLoadOk[player.UserId] then
+		warn(string.format(
+			"[PlayerData] SAVE SKIPPED uid=%d (%s) — core load had failed",
+			player.UserId, player.Name
+		))
+		return
+	end
 	isSaving[player.UserId] = true
 
 	local upgrades = player:FindFirstChild("Upgrades")
@@ -169,6 +229,14 @@ local function savePlayerData(player)
 		return
 	end
 
+	-- Accumulate session playtime into the stored total before writing. We
+	-- reset sessionStart so a subsequent mid-session save (BindToClose, periodic
+	-- flush) doesn't double-count the same elapsed seconds.
+	local now = os.time()
+	local sStart = sessionStart[player.UserId] or now
+	totalPlaytime[player.UserId] = (totalPlaytime[player.UserId] or 0) + (now - sStart)
+	sessionStart[player.UserId] = now
+
 	local dataToSave = {
 		Cash = stats.Cash.Value,
 		Rebirths = stats.Rebirths.Value,
@@ -178,7 +246,8 @@ local function savePlayerData(player)
 		EquippedDrill = equipped.Value,
 		OwnedDrills = {},
 		Inventory = {},
-		LastSaveTime = os.time(),
+		LastSaveTime = now,
+		TotalPlaytime = totalPlaytime[player.UserId],
 	}
 
 	for _, drill in ipairs(owned:GetChildren()) do
@@ -199,11 +268,43 @@ local function savePlayerData(player)
 		end
 	end
 
-	saveTools(player:FindFirstChild("Backpack"))
-	if player.Character then saveTools(player.Character) end
+	if inventoryRestored[player.UserId] then
+		saveTools(player:FindFirstChild("Backpack"))
+		if player.Character then saveTools(player.Character) end
+	else
+		-- restoreInventory didn't run / failed — re-save whatever we originally
+		-- loaded so we don't wipe the player's stored inventory with an empty
+		-- Backpack snapshot.
+		dataToSave.Inventory = lastSavedInventory[player.UserId] or {}
+		warn(string.format(
+			"[PlayerData] SAVE uid=%d — inventory restore never completed; re-persisting original %d items instead of live Backpack",
+			player.UserId, #dataToSave.Inventory
+		))
+	end
 
-	DataUtil.safeSet(PlayerDataStore, tostring(player.UserId), dataToSave)
+	local ok = DataUtil.safeSet(PlayerDataStore, tostring(player.UserId), dataToSave)
+	if ok then
+		print(string.format("[PlayerData] SAVE ok uid=%d cash=%d inv=%d",
+			player.UserId, dataToSave.Cash, #dataToSave.Inventory))
+	else
+		warn(string.format("[PlayerData] SAVE FAILED uid=%d cash=%d inv=%d",
+			player.UserId, dataToSave.Cash, #dataToSave.Inventory))
+	end
 	isSaving[player.UserId] = false
+	coreLoadOk[player.UserId] = nil
+	inventoryRestored[player.UserId] = nil
+	lastSavedInventory[player.UserId] = nil
+	totalPlaytime[player.UserId] = nil
+	sessionStart[player.UserId] = nil
+end
+
+-- Returns (totalSeconds, sessionSeconds) including any unsaved session time.
+-- Used by AdminCommands /playtime.
+function PlayerData.GetPlaytime(userId: number): (number, number)
+	local stored = totalPlaytime[userId] or 0
+	local sStart = sessionStart[userId]
+	local sessionSecs = sStart and (os.time() - sStart) or 0
+	return stored + sessionSecs, sessionSecs
 end
 
 function PlayerData.Init() end

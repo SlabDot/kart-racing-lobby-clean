@@ -207,9 +207,11 @@ RunService.Stepped:Connect(function(_, dt)
 			breakIce(currentTarget)
 			lockedTarget = nil
 		end
+		vehicle:SetAttribute("Carving", true)
 	else
-		iceHighlight.Adornee = nil 
+		iceHighlight.Adornee = nil
 		masterHealthGui.Enabled = false
+		vehicle:SetAttribute("Carving", false)
 	end
 
 	-- Particles

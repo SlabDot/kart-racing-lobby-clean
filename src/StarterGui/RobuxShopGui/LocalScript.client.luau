@@ -42,15 +42,23 @@ mainFrame.Visible = false
 
 -- 🛒 Configuration Table (✨ FULLY UPDATED IDs & TYPES)
 local shopItems = {
-	MoneyBanner1      = { id = 3586460664, type = "Product" },  -- 50k Cash
-	MoneyBanner2      = { id = 3586460916, type = "Product" },  -- 1M Cash
-	MoneyBanner3      = { id = 3586461074, type = "Product" },  -- 10M Cash
-	SecretPack1       = { id = 3586461460, type = "Product" },  -- La Vacca Saturno Saturnita
-	SecretPack2       = { id = 3586461291, type = "Product" },  -- Esok Sekolah
-	LuckyBlockBanner  = { id = 3586461723, type = "Product" },  -- Meme Lucky Block
+	MoneyBanner1      = { id = 3586460664, type = "Product" },  -- 99R  · 50k Cash    → grants 50k
+	MoneyBanner2      = { id = 3586460916, type = "Product" },  -- 299R · 1M Cash     → grants 100M
+	MoneyBanner3      = { id = 3586461074, type = "Product" },  -- 599R · 10M Cash    → grants 100M
+	RebirthBanner     = { id = 3586460361, type = "Product" },  -- 65R  · +1 Rebirth
+	SecretPack1       = { id = 3586461460, type = "Product" },  -- 459R · La Vacca Saturno Saturnita
+	SecretPack2       = { id = 3586461291, type = "Product" },  -- 499R · Esok Sekolah
+	LuckyBlockBanner  = { id = 3586461723, type = "Product" },  -- 299R · Meme Lucky Block
 	VipBanner         = { id = 1823148445, type = "GamePass" }, -- VIP Gamepass
-	BrainrotPack1     = { id = 3586461904, type = "Product" },  -- Starter Pack
-	BrainrotPack2     = { id = 3586461845, type = "Product" }   -- Mythic Pack
+	BrainrotPack1     = { id = 3586461904, type = "Product" },  -- 59R  · Starter Pack
+	BrainrotPack2     = { id = 3586461845, type = "Product" },  -- 99R  · Mythic Pack
+
+	-- Steal Brainrot tiers (higher tier = pricier + steals rarer brainrots)
+	StealTier1        = { id = 3595394514, type = "Product" },  -- 19R  · Common only
+	StealTier2        = { id = 3595394559, type = "Product" },  -- 59R  · up to Epic
+	StealTier3        = { id = 3595394612, type = "Product" },  -- 99R  · up to Mythic
+	StealTier4        = { id = 3595394678, type = "Product" },  -- 299R · up to Celestial
+	StealTier5        = { id = 3595395445, type = "Product" }   -- 399R · up to Primordial
 }
 
 -- ==========================================

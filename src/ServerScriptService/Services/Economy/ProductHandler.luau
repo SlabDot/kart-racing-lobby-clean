@@ -7,24 +7,35 @@ local ServerScriptService = game:GetService("ServerScriptService")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local BrainrotConfig = require(ReplicatedStorage.Shared.Config.BrainrotConfig)
 local Assets = require(game.ServerScriptService.Lib.Assets)
+local StealBrainrot = require(script.Parent.StealBrainrot)
 
 local ProductHandler = {}
 
-local REBIRTH_PRODUCT_ID = 3586460361
-local LUCKY_BLOCK_PRODUCT_ID = 3586461723
-local STARTER_PACK_PRODUCT_ID = 3586461904
-local MYTHIC_PACK_PRODUCT_ID = 3586461845
+local REBIRTH_PRODUCT_ID = 3586460361       -- 65R  · +1 Rebirth
+local LUCKY_BLOCK_PRODUCT_ID = 3586461723   -- 299R · Meme Lucky Block
+local STARTER_PACK_PRODUCT_ID = 3586461904  -- 59R  · Starter Pack
+local MYTHIC_PACK_PRODUCT_ID = 3586461845   -- 99R  · Mythic Pack
 local VIP_GAMEPASS_ID = 1823148445
 
 local CASH_PRODUCTS = {
-	[3586460664] = 50000,
-	[3586460916] = 1000000,
-	[3586461074] = 10000000,
+	[3586460664] = 50000,         -- 99R  · "50,000 Cash"     → 50k
+	[3586460916] = 100000000,     -- 299R · "1,000,000 Cash"  → 100M
+	[3586461074] = 100000000,     -- 599R · "10,000,000 Cash" → 100M (premium tier bonus)
 }
 
 local SECRET_PRODUCTS = {
-	[3586461460] = "La Vacca Saturno Saturnita",
-	[3586461291] = "Esok Sekolah",
+	[3586461460] = "La Vacca Saturno Saturnita",  -- 459R
+	[3586461291] = "Esok Sekolah",                -- 499R
+}
+
+-- Steal Brainrot tier products: key = product ID, value = tier (1-5).
+-- Tier → max stealable rarity is defined in StealBrainrot.luau.
+local STEAL_TIER_PRODUCTS = {
+	[3595394514] = 1,  -- 19R  · Steal Tier 1 (Common only)
+	[3595394559] = 2,  -- 59R  · Steal Tier 2 (up to Epic)
+	[3595394612] = 3,  -- 99R  · Steal Tier 3 (up to Mythic)
+	[3595394678] = 4,  -- 299R · Steal Tier 4 (up to Celestial)
+	[3595395445] = 5,  -- 399R · Steal Tier 5 (up to Primordial)
 }
 
 local purchaseHistory = {}
@@ -160,6 +171,12 @@ local function processReceipt(receipt)
 		giveTool(player, "Celestial", "Torrtuginni Dragonfrutini")
 		giveTool(player, "Exotic", "Blueberrinni Octopusini")
 		granted = true
+	end
+
+	if STEAL_TIER_PRODUCTS[receipt.ProductId] then
+		if StealBrainrot.Execute(player, STEAL_TIER_PRODUCTS[receipt.ProductId]) then
+			granted = true
+		end
 	end
 
 	if granted then

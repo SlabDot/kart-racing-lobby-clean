@@ -10,6 +10,7 @@ local Debris = game:GetService("Debris")
 local PhysicsService = game:GetService("PhysicsService")
 local Remotes = require(ReplicatedStorage.Shared.Remotes)
 local Assets = require(game.ServerScriptService.Lib.Assets)
+local DrillControls = require(script.Parent.DrillControls)
 
 local AutoDrill = {}
 
@@ -18,6 +19,15 @@ local CUSTOM_SPEED = 30
 local CUSTOM_JUMP_POWER = 75
 local ACTION_COOLDOWN = 3
 local SIT_ANIM_ID = "rbxassetid://85606186471298"
+-- How long the player can be unseated (or have HRP outside the zone, with no
+-- seat) before we despawn the drill. Anything below ~2s false-positives during
+-- seating handshakes and physics-ownership transitions. The previous code had
+-- no grace at all — one bad Heartbeat frame killed the drill.
+local UNSEATED_GRACE = 3.0
+-- Brief window after equipDrill during which zone-exit despawn is suppressed.
+-- Only needs to cover the seating handshake (~200ms of HRP teleports), NOT the
+-- full anti-respawn cooldown.
+local HANDSHAKE_GRACE = 0.75
 
 local playerStates = {}
 local drillZonesFolder
@@ -35,10 +45,34 @@ zoneOverlap.FilterType = Enum.RaycastFilterType.Include
 local function getState(player)
 	local s = playerStates[player]
 	if not s then
-		s = { inZone = false, currentDrill = nil, animTrack = nil, spawnCooldown = 0 }
+		s = {
+			inZone = false,
+			currentDrill = nil,
+			animTrack = nil,
+			spawnCooldown = 0,
+			-- os.clock() of the most recent frame in which the player was
+			-- confirmed seated in their drill. Used by the despawn grace window
+			-- so we don't kill the drill on a single bad-luck frame.
+			lastSeatedAt = 0,
+			-- os.clock() of the most recent equipDrill. Used to gate the
+			-- zone-exit despawn so a seating handshake (which briefly puts
+			-- HRP outside the zone) doesn't kill the just-spawned drill.
+			spawnedAt = 0,
+			-- Edge-trigger trackers for the diagnostic logs. Initialized to the
+			-- "off" state so the first real read won't log a spurious change.
+			lastInZone = false,
+			lastSeated = false,
+		}
 		playerStates[player] = s
 	end
 	return s
+end
+
+-- True iff humanoid is currently seated specifically in *this* drill.
+local function isSeatedInDrill(humanoid, drill)
+	if not (humanoid and drill and drill.Parent) then return false end
+	local seat = humanoid.SeatPart
+	return seat and seat:IsDescendantOf(drill) or false
 end
 
 local function setDrillCollisions(model)
@@ -144,42 +178,62 @@ local function equipDrill(player, char, rootPart)
 	end
 
 	newDrill.Parent = vehicleFolder
+	DrillControls.Setup(newDrill)
 	state.currentDrill = newDrill
 	state.spawnCooldown = os.clock() + ACTION_COOLDOWN
+	state.spawnedAt = os.clock()
+	-- Seed the seated timestamp so the grace window starts NOW. Otherwise the
+	-- tick would see lastSeatedAt=0, compute a huge "unseated for" value, and
+	-- despawn the drill during the seating handshake.
+	state.lastSeatedAt = os.clock()
 	if not seat then return true end
 
+	-- Manually weld the player to the seat instead of relying on seat:Sit().
+	-- Sit() is a "request" — Roblox does a proximity / touch check that can
+	-- fail when the HRP is mid-air or the humanoid is in the wrong state,
+	-- which is why the old code teleported + retried for 6 frames. A direct
+	-- Weld + humanoid.Sit = true binds atomically. No loop, no race, no
+	-- moving-seat problem because the chassis stays anchored throughout.
+	rootPart.AssemblyLinearVelocity = Vector3.zero
+	rootPart.CFrame = seat.CFrame * CFrame.new(0, 1.5, 0)
+
+	local seatWeld = Instance.new("Weld")
+	seatWeld.Name = "SeatWeld"
+	seatWeld.Part0 = seat
+	seatWeld.Part1 = rootPart
+	seatWeld.C0 = CFrame.new(0, seat.Size.Y / 2 + 1.5, 0)
+	seatWeld.Parent = seat
+	humanoid.Sit = true
+
+	-- Player is now glued in. Safe to release the anchor and hand physics
+	-- ownership to the driver. Unanchor MUST come before SetNetworkOwner
+	-- (the API errors on anchored parts).
 	if chassis then
 		chassis.Anchored = false
-		pcall(function() chassis:SetNetworkOwner(player) end)
+		local ok = pcall(function() chassis:SetNetworkOwner(player) end)
+		if not ok then
+			warn(string.format("[AutoDrill] SetNetworkOwner failed for %s — drill may freeze", player.Name))
+		end
 	end
 
 	task.spawn(function()
-		local seated = false
-		for _ = 1, 6 do
-			if not newDrill.Parent or state.currentDrill ~= newDrill then return end
-			if not humanoid.Parent or humanoid.Health <= 0 then return end
-			if rootPart and rootPart.Parent then
-				rootPart.CFrame = seat.CFrame + Vector3.new(0, 3, 0)
-				rootPart.AssemblyLinearVelocity = Vector3.zero
-			end
-			seat:Sit(humanoid)
-			RunService.Stepped:Wait()
-			RunService.Stepped:Wait()
-			if humanoid.SeatPart == seat then seated = true; break end
-		end
-
-		if not seated then
+		-- One frame for the seat's Occupant property to settle, then apply
+		-- the jump-disable + sit animation. Bailout if the drill was yanked
+		-- out from under us by tick / CharacterRemoving during that frame.
+		RunService.Stepped:Wait()
+		if state.currentDrill ~= newDrill or not newDrill.Parent then
 			restoreHumanoid(humanoid)
-			if state.currentDrill == newDrill then
-				state.currentDrill = nil; state.inZone = false; state.spawnCooldown = 0
-			end
-			newDrill:Destroy()
+			if humanoid.SeatPart == seat then humanoid.Sit = false end
 			return
 		end
 
+		-- JumpPower = 0 prevents the player from physically jumping while
+		-- driving (so they don't bounce out accidentally), but we keep the
+		-- Jumping STATE enabled so pressing Space still triggers Roblox's
+		-- built-in VehicleSeat exit. Otherwise players get stuck in the
+		-- drill if it freezes and they can't drive out of the zone.
 		humanoid.UseJumpPower = true
 		humanoid.JumpPower = 0
-		humanoid:SetStateEnabled(Enum.HumanoidStateType.Jumping, false)
 
 		local animator = humanoid:FindFirstChildOfClass("Animator")
 		if animator then
@@ -219,14 +273,24 @@ local function removeDrill(player, char)
 
 	task.spawn(function()
 		local chassis = drill:FindFirstChild("Vehicle Body") or drill.PrimaryPart
+
+		-- Pass 1: turn off collisions on EVERY drill part before anything else.
+		-- The player was just unseated right above the chassis; if we anchored
+		-- + tweened the chassis upward while it was still collidable, it would
+		-- bump into the player and carry them 30 studs up with it. Now they
+		-- just fall to the floor.
+		for _, part in ipairs(drill:GetDescendants()) do
+			if part:IsA("BasePart") then part.CanCollide = false end
+		end
+
 		if chassis then chassis.Anchored = true end
 
+		-- Pass 2: fade visuals + the fly-up tween.
 		local fade = TweenInfo.new(0.6, Enum.EasingStyle.Sine, Enum.EasingDirection.Out)
 		local fly = TweenInfo.new(0.6, Enum.EasingStyle.Back, Enum.EasingDirection.In)
 
 		for _, part in ipairs(drill:GetDescendants()) do
 			if part:IsA("BasePart") then
-				part.CanCollide = false
 				TweenService:Create(part, fade, { Transparency = 1 }):Play()
 			elseif part:IsA("Decal") or part:IsA("Texture") then
 				TweenService:Create(part, fade, { Transparency = 1 }):Play()
@@ -244,9 +308,11 @@ end
 
 local function tick()
 	if not drillZonesFolder then return end
+	local now = os.clock()
 	for _, player in ipairs(Players:GetPlayers()) do
 		local state = getState(player)
 		local char = player.Character
+		local humanoid = char and char:FindFirstChildOfClass("Humanoid")
 		local hrp = char and char:FindFirstChild("HumanoidRootPart")
 		local inZone = false
 
@@ -260,20 +326,78 @@ local function tick()
 			end
 		end
 
-		local onCooldown = os.clock() < state.spawnCooldown
-		if inZone and not state.inZone then
-			if char and hrp and not onCooldown and equipDrill(player, char, hrp) then
+		-- Track whether they're currently seated in their drill. Used to gate
+		-- both the spawn trigger (don't double-spawn) and the despawn trigger
+		-- (don't kill a drill the player is still riding).
+		local seatedHere = isSeatedInDrill(humanoid, state.currentDrill)
+		if seatedHere then state.lastSeatedAt = now end
+
+		-- Edge detection for zone enter / exit and seat on / off. Capture
+		-- previous values BEFORE writing the new ones so the state machine
+		-- below can use the edges.
+		local wasInZone = state.lastInZone
+		local wasSeated = state.lastSeated
+		state.lastInZone = inZone
+		state.lastSeated = seatedHere
+		if wasInZone ~= inZone then
+			print(string.format("[AutoDrill] %s zone %s (currentDrill=%s)",
+				player.Name, inZone and "ENTER" or "EXIT",
+				state.currentDrill and state.currentDrill.Name or "nil"))
+		end
+		if wasSeated ~= seatedHere then
+			print(string.format("[AutoDrill] %s seat %s",
+				player.Name, seatedHere and "ON" or "OFF"))
+		end
+
+		local onCooldown = now < state.spawnCooldown
+
+		-- Spawn: only when they walk into the zone WITHOUT an active drill.
+		-- The `not state.currentDrill` guard prevents respawning a drill on
+		-- top of their existing one if they re-enter the pad mid-ride.
+		if inZone and not state.currentDrill and not onCooldown then
+			if char and hrp and equipDrill(player, char, hrp) then
 				state.inZone = true
+				print(string.format("[AutoDrill] %s drill SPAWNED", player.Name))
 			end
-		elseif not inZone and state.inZone then
+		end
+
+		-- Despawn path 1: outside the zone with an active drill. Level-
+		-- triggered (not edge) so a zone-exit that lands inside the
+		-- HANDSHAKE_GRACE window still fires the despawn once the grace
+		-- passes. The grace only shields the seating teleport (~200ms of
+		-- HRP outside the zone right after spawn).
+		local sinceSpawn = now - state.spawnedAt
+		if not inZone and state.currentDrill and sinceSpawn >= HANDSHAKE_GRACE then
+			print(string.format("[AutoDrill] %s drill DESPAWN (out of zone, %.2fs after spawn)",
+				player.Name, sinceSpawn))
 			state.inZone = false
 			removeDrill(player, char)
+		-- Despawn path 2: long-unseated. Covers the case where the player
+		-- pressed Space to exit the seat but is still standing inside the
+		-- zone — we don't want the drill to sit there forever.
+		elseif state.currentDrill and not seatedHere then
+			local unseatedFor = now - state.lastSeatedAt
+			if unseatedFor >= UNSEATED_GRACE then
+				print(string.format("[AutoDrill] %s drill DESPAWN (unseated for %.1fs)",
+					player.Name, unseatedFor))
+				state.inZone = false
+				removeDrill(player, char)
+			end
+		end
+
+		-- Track when the player walks back into the zone for the spawn edge
+		-- detector — but it's no longer load-bearing for despawn.
+		if not inZone and state.inZone and not state.currentDrill then
+			state.inZone = false
 		end
 
 		if state.currentDrill and not state.currentDrill.Parent then
+			-- Drill was destroyed externally; best-effort recover dropzone contents
+			-- before the references go stale.
+			autoDeposit(player, state.currentDrill)
 			state.currentDrill = nil
 			state.inZone = false
-			restoreHumanoid(char and char:FindFirstChildOfClass("Humanoid"))
+			restoreHumanoid(humanoid)
 			if state.animTrack then state.animTrack:Stop(0); state.animTrack = nil end
 		end
 	end
@@ -308,7 +432,16 @@ function AutoDrill.Start()
 		player.CharacterRemoving:Connect(function()
 			local s = playerStates[player]
 			if s then
-				if s.currentDrill then s.currentDrill:Destroy(); s.currentDrill = nil end
+				if s.currentDrill then
+					-- Critical: deposit Dropzone contents into Backpack BEFORE destroy.
+					-- Backpack survives character respawn; the drill (and its
+					-- dropzone children) do not. Without this, every respawn
+					-- silently deletes the player's stored brainrots — including
+					-- mid-tutorial respawns.
+					autoDeposit(player, s.currentDrill)
+					s.currentDrill:Destroy()
+					s.currentDrill = nil
+				end
 				s.inZone = false; s.spawnCooldown = 0
 			end
 		end)

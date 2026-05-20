@@ -90,8 +90,11 @@ end
 function Gift.Init()
 	giftRequest = Remotes.GiftRequest
 	giftResponse = Remotes.GiftResponse
-	notify = ReplicatedStorage:FindFirstChild("ShowNotification")
-		or ReplicatedStorage:FindFirstChild("Notify")
+	-- Was looking up a ReplicatedStorage child that never existed, so every
+	-- validation failure ("not holding a brainrot", "cooldown", "limit") was
+	-- silent — players assumed gifting was broken. Use the real Notification
+	-- remote instead.
+	notify = Remotes.Notification
 end
 
 function Gift.Start()

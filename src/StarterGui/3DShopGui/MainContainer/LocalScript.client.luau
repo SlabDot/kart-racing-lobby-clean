@@ -30,6 +30,7 @@ local strengthText = imgLabel:WaitForChild("StrengthText")
 
 local shopModel = Workspace:WaitForChild("PhysicalShop")
 local prompt = shopModel:WaitForChild("Proximity"):WaitForChild("ShopPrompt")
+prompt.MaxActivationDistance = 20  -- wider radius so E triggers from further away
 local cameraNodes = shopModel:WaitForChild("CameraNodes")
 
 local shopItems = {
@@ -92,11 +93,28 @@ function updateView()
 	TweenService:Create(camera, tweenInfo, {CFrame = currentItem.node.CFrame}):Play()
 end
 
+-- Centralized exit so every code path that leaves the shop restores the
+-- camera, the drill HUD, and the GUI visibility flags consistently.
+local function exitShop()
+	if not inShop then return end
+	inShop = false
+	gui.Enabled = false
+	mainContainer.Visible = false
+	if drillGui then drillGui.Enabled = true end
+	camera.CameraType = Enum.CameraType.Custom
+	local char = player.Character
+	local humanoid = char and char:FindFirstChildOfClass("Humanoid")
+	if humanoid then
+		camera.CameraSubject = humanoid
+	end
+end
+
 prompt.Triggered:Connect(function(triggerPlayer)
 	if triggerPlayer == player and not inShop then
 		inShop = true
 		gui.Enabled = true
-		if drillGui then drillGui.Enabled = false end 
+		mainContainer.Visible = true  -- ModalManager may have hidden it; restore.
+		if drillGui then drillGui.Enabled = false end
 
 		camera.CameraType = Enum.CameraType.Scriptable
 		currentIndex = 1
@@ -104,16 +122,114 @@ prompt.Triggered:Connect(function(triggerPlayer)
 	end
 end)
 
-exitBtn.MouseButton1Click:Connect(function()
-	if inShop then
-		inShop = false
-		gui.Enabled = false
-		if drillGui then drillGui.Enabled = true end 
+exitBtn.MouseButton1Click:Connect(exitShop)
 
-		camera.CameraType = Enum.CameraType.Custom
-		camera.CameraSubject = player.Character:FindFirstChild("Humanoid")
-	end
+-- If ModalManager force-closes us (sets MainContainer.Visible=false), do the
+-- full exit so the player isn't stuck staring at an empty scripted camera.
+mainContainer:GetPropertyChangedSignal("Visible"):Connect(function()
+	if not mainContainer.Visible and inShop then exitShop() end
 end)
+
+-- Resetting / dying / respawning while in the shop must release the camera.
+-- The new character has its own Humanoid; the old subject would be invalid.
+local function bindRespawnCleanup(character)
+	local humanoid = character:WaitForChild("Humanoid", 5)
+	if humanoid then
+		humanoid.Died:Connect(exitShop)
+	end
+end
+
+player.CharacterAdded:Connect(function(character)
+	if inShop then exitShop() end
+	bindRespawnCleanup(character)
+end)
+if player.Character then bindRespawnCleanup(player.Character) end
+
+-- ─────────────────────────────────────────────────────────────────────────
+-- Per-drill world prompts: walk near a drill display and press E to buy or
+-- equip it directly. The display search is permissive — first child of
+-- PhysicalShop whose name matches the item's model name, item name, or a
+-- distinctive suffix wins.
+-- ─────────────────────────────────────────────────────────────────────────
+
+local function findDisplay(item)
+	local model = item.model
+	local nameKey = item.name
+	local suffix = model:match("DrillVehicle_(.+)$")  -- "BasicBit", "GoldBit", ...
+	for _, desc in ipairs(shopModel:GetDescendants()) do
+		if desc:IsA("Model") or desc:IsA("BasePart") then
+			local n = desc.Name
+			if n == model or n == nameKey or (suffix and string.find(n, suffix, 1, true)) then
+				return desc
+			end
+		end
+	end
+	return nil
+end
+
+local function getAnchor(display)
+	if display:IsA("BasePart") then return display end
+	return display.PrimaryPart or display:FindFirstChildWhichIsA("BasePart")
+end
+
+local worldPrompts = {}
+
+local function refreshWorldPrompt(entry)
+	local p, item = entry.prompt, entry.item
+	if equippedDrill.Value == item.model then
+		p.ActionText = "Equipped"
+		p.ObjectText = item.name
+		p.Enabled = false
+	elseif ownedFolder:FindFirstChild(item.model) then
+		p.ActionText = "Equip"
+		p.ObjectText = item.name
+		p.Enabled = true
+	elseif item.price == "Gamepass" then
+		p.ActionText = "Buy with Robux"
+		p.ObjectText = item.name
+		p.Enabled = true
+	else
+		p.ActionText = "Buy " .. formatPrice(item.price)
+		p.ObjectText = item.name
+		p.Enabled = true
+	end
+end
+
+for _, item in pairs(shopItems) do
+	local display = findDisplay(item)
+	local anchor = display and getAnchor(display)
+	if anchor then
+		local p = Instance.new("ProximityPrompt")
+		p.Name = "BuyPrompt"
+		p.KeyboardKeyCode = Enum.KeyCode.E
+		p.MaxActivationDistance = 12
+		p.HoldDuration = 0
+		p.RequiresLineOfSight = false
+		p.Parent = anchor
+
+		local entry = { prompt = p, item = item }
+		table.insert(worldPrompts, entry)
+		refreshWorldPrompt(entry)
+
+		p.Triggered:Connect(function(triggerPlayer)
+			if triggerPlayer ~= player then return end
+			if equippedDrill.Value == item.model then return end
+			if ownedFolder:FindFirstChild(item.model) then
+				equipEvent:FireServer(item.model)
+			elseif item.price == "Gamepass" then
+				MarketplaceService:PromptGamePassPurchase(player, MYTHIC_GAMEPASS_ID)
+			else
+				buyEvent:FireServer(item.name, item.price, item.model)
+			end
+		end)
+	end
+end
+
+local function refreshAllWorldPrompts()
+	for _, entry in ipairs(worldPrompts) do refreshWorldPrompt(entry) end
+end
+ownedFolder.ChildAdded:Connect(refreshAllWorldPrompts)
+equippedDrill.Changed:Connect(refreshAllWorldPrompts)
 
 nextBtn.MouseButton1Click:Connect(function()
 	currentIndex = currentIndex < #shopItems and currentIndex + 1 or 1

@@ -19,6 +19,7 @@ local MODULES = {
 
 	-- Audio
 	"Modules/Audio/Music",
+	"Modules/Audio/DrillSound",
 
 	-- UI
 	"Modules/UI/UIScaler",
@@ -26,6 +27,10 @@ local MODULES = {
 	"Modules/UI/UnboxNotification",
 	"Modules/UI/UpgradeUIWirer",
 	"Modules/UI/DailyReward",
+	"Modules/UI/ModalManager",
+	"Modules/UI/PromptText",
+	"Modules/UI/Toast",
+	"Modules/UI/DrillHudHide",
 
 	-- Plot
 	"Modules/Plot/PlotUpgrade",
@@ -35,6 +40,12 @@ local MODULES = {
 	"Modules/Player/Gift",
 	"Modules/Player/Sell",
 	"Modules/Player/Tutorial",
+	"Modules/Player/DrillInput",
+	"Modules/Player/DrillPhysics",
+
+	-- Admin
+	"Modules/Admin/Spectate",
+	"Modules/Admin/AdminFly",
 }
 
 local function resolve(path)
