@@ -102,29 +102,46 @@ function Slider.new(parent, opts)
 		if opts.onChange then opts.onChange(self._value) end
 	end
 
+	-- Use a single module-level "active slider" reference so two sliders on
+	-- screen never fight over the same global mouse-move event.
 	self._maid:Give(handle.InputBegan:Connect(function(input)
 		if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
-			self._dragging = true
+			Slider._active = self
 		end
 	end))
 	self._maid:Give(track.InputBegan:Connect(function(input)
 		if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
 			updateFromPos(input.Position.X)
-			self._dragging = true
-		end
-	end))
-	self._maid:Give(UserInputService.InputEnded:Connect(function(input)
-		if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
-			self._dragging = false
-		end
-	end))
-	self._maid:Give(UserInputService.InputChanged:Connect(function(input)
-		if not self._dragging then return end
-		if input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch then
-			updateFromPos(input.Position.X)
+			Slider._active = self
 		end
 	end))
 	return self
+end
+
+-- Bind the shared global handlers ONCE per session
+if not Slider._bound then
+	Slider._bound = true
+	UserInputService.InputEnded:Connect(function(input)
+		if Slider._active == nil then return end
+		if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+			Slider._active = nil
+		end
+	end)
+	UserInputService.InputChanged:Connect(function(input)
+		local s = Slider._active
+		if s == nil then return end
+		if input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch then
+			-- Recompute from track abs pos using the active slider's _track
+			local track = s._track
+			local trackPos = track.AbsolutePosition.X
+			local trackSize = track.AbsoluteSize.X
+			if trackSize <= 0 then return end
+			local pct = math.clamp((input.Position.X - trackPos) / trackSize, 0, 1)
+			local v = s._min + (s._max - s._min) * pct
+			if s._step then v = math.floor(v / s._step + 0.5) * s._step end
+			s:setValue(v)
+		end
+	end)
 end
 
 function Class:setValue(v)

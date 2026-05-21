@@ -11,13 +11,15 @@
 -- Vote.Resolved:Connect(function(winnerId, tie) end)
 -- Vote.openUI(playerGui, { choices = ..., durationSecs = ..., onPick = fn })
 
-local RunService = game:GetService("RunService")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local RunService        = game:GetService("RunService")
 
-local Theme  = require(script.Parent.Parent.UI.Theme)
-local UI     = require(script.Parent.Parent.UI.Core)
-local Layout = require(script.Parent.Parent.UI.Layout)
-local Modal  = require(script.Parent.Parent.UI.Modal)
-local Signal = require(script.Parent.Parent.Signal)
+local Packages = ReplicatedStorage:WaitForChild("Packages")
+local Theme    = require(Packages.UI.Theme)
+local UI       = require(Packages.UI.Core)
+local Layout   = require(Packages.UI.Layout)
+local Modal    = require(Packages.UI.Modal)
+local Signal   = require(Packages.Signal)
 
 local Vote = {}
 

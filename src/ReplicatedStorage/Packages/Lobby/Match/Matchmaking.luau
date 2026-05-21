@@ -11,10 +11,13 @@
 --   onTeleportStart = function(players) ... end,
 -- })
 
-local TeleportService = game:GetService("TeleportService")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
 
-local Zone   = require(script.Parent.Parent.Mech.Zone)
-local Signal = require(script.Parent.Parent.Signal)
+local Packages = ReplicatedStorage:WaitForChild("Packages")
+local Lobby    = Packages.Lobby
+local Signal   = require(Packages.Signal)
+local Zone     = require(Packages.Mech.Zone)
+local Reserve  = require(Lobby.Match.Reserve)
 
 local Matchmaking = {}
 
@@ -41,12 +44,9 @@ function Matchmaking.attach(pad: BasePart, cfg)
 		state.started = true
 		local players = zone:players()
 		if cfg.onTeleportStart then cfg.onTeleportStart(players) end
-		local ok, code = pcall(function() return TeleportService:ReserveServer(cfg.placeId) end)
-		if not ok then warn("[Matchmaking] reserve failed: " .. tostring(code)); reset(); state.started = false; return end
-		local options = Instance.new("TeleportOptions")
-		options.ReservedServerAccessCode = code
-		TeleportService:TeleportAsync(cfg.placeId, players, options)
-		Started:Fire(players)
+		Reserve.send({ placeId = cfg.placeId, players = players })
+			:andThen(function() Started:Fire(players) end)
+			:catch(function(err) warn("[Matchmaking] launch failed: " .. tostring(err)) end)
 		state.started = false
 		reset()
 	end

@@ -9,10 +9,12 @@
 --   for i, e in ipairs(entries) do ... e.userId, e.value ... end
 -- end)
 
-local DataStoreService = game:GetService("DataStoreService")
-local Players = game:GetService("Players")
+local DataStoreService  = game:GetService("DataStoreService")
+local Players           = game:GetService("Players")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
 
-local Signal = require(script.Parent.Parent.Signal)
+local Packages = ReplicatedStorage:WaitForChild("Packages")
+local Signal   = require(Packages.Signal)
 
 local LeaderboardBoard = {}
 LeaderboardBoard.Updated = Signal.new()

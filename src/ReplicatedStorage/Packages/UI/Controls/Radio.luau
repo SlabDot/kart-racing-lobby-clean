@@ -24,6 +24,8 @@ Class.__index = Class
 
 function Radio.new(parent, opts)
 	opts = opts or {}
+	assert(type(opts.options) == "table" and #opts.options > 0,
+		"Radio.new: opts.options required (non-empty array)")
 	local root = UI.Frame{
 		Size = opts.size or UDim2.new(1, 0, 0, 24 * #opts.options),
 		Position = opts.position or UDim2.fromOffset(0, 0),

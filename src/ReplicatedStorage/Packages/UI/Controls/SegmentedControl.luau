@@ -24,6 +24,8 @@ Class.__index = Class
 
 function SegmentedControl.new(parent, opts)
 	opts = opts or {}
+	assert(type(opts.options) == "table" and #opts.options > 0,
+		"SegmentedControl.new: opts.options required (non-empty array)")
 	local root = UI.Frame{
 		Size = opts.size or UDim2.fromOffset(180, 30),
 		Position = opts.position or UDim2.fromOffset(0, 0),

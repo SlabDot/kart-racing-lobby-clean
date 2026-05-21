@@ -52,26 +52,37 @@ function Toast.mount(parent: Instance, opts)
 	mount = { holder = holder, anchor = anchor, max = opts.max or 5 }
 end
 
+local _layoutOrder = 0
+local function nextOrder() _layoutOrder -= 1; return _layoutOrder end
+
+-- Returns { wrapper, inner } — wrapper is the layout child (fixed in
+-- UIListLayout slot), inner does the slide (changes Position freely).
 local function buildToast(t)
 	local bgColor = Theme.color(KIND_COLOR[t.kind or "info"])
-	local frame = UI.Frame{
+	local wrapper = UI.Frame{
 		Name = "Toast",
 		Size = UDim2.fromOffset(300, 56),
-		BackgroundColor3 = bgColor,
-		AnchorPoint = Vector2.new(1, 0.5),
-		Position = UDim2.fromOffset(360, 0),  -- starts off-screen-right
-		LayoutOrder = -os.clock() * 1000,
+		BackgroundTransparency = 1,
+		LayoutOrder = nextOrder(),
 		ZIndex = 5001,
+		ClipsDescendants = false,
+	}
+	local inner = UI.Frame{
+		Name = "Inner",
+		Size = UDim2.fromScale(1, 1),
+		Position = UDim2.fromOffset(360, 0),   -- off-screen-right; we tween this
+		BackgroundColor3 = bgColor,
 		UI.Corner(8),
 		UI.Stroke(1, Theme.color("stroke")),
 		UI.Padding(10),
 	}
-	local hpad = Instance.new("UIListLayout", frame)
+	inner.Parent = wrapper
+	local hpad = Instance.new("UIListLayout", inner)
 	hpad.FillDirection = Enum.FillDirection.Horizontal
 	hpad.Padding = UDim.new(0, 8)
 	hpad.VerticalAlignment = Enum.VerticalAlignment.Center
 	if t.icon then
-		UI.Image{ Image = t.icon, Size = UDim2.fromOffset(28, 28), LayoutOrder = 1 }.Parent = frame
+		UI.Image{ Image = t.icon, Size = UDim2.fromOffset(28, 28), LayoutOrder = 1 }.Parent = inner
 	end
 	UI.Text{
 		Text = t.text or "",
@@ -81,8 +92,8 @@ local function buildToast(t)
 		TextSize = Theme.size("body"),
 		TextWrapped = true,
 		LayoutOrder = 2,
-	}.Parent = frame
-	return frame
+	}.Parent = inner
+	return wrapper, inner
 end
 
 local function removeExisting(id)
@@ -99,26 +110,25 @@ function Toast.show(t)
 	assert(mount, "Toast.show: call Toast.mount(parent) first")
 	if t.id then removeExisting(t.id) end
 
-	local frame = buildToast(t)
-	frame.Parent = mount.holder
-	table.insert(active, { frame = frame, id = t.id, killAt = os.clock() + (t.duration or 3) })
+	local wrapper, inner = buildToast(t)
+	wrapper.Parent = mount.holder
+	table.insert(active, { frame = wrapper, inner = inner, id = t.id, killAt = os.clock() + (t.duration or 3) })
 
-	-- Trim
 	while #active > mount.max do
 		local oldest = table.remove(active, 1)
 		oldest.frame:Destroy()
 	end
 
-	Motion.tween(frame, { Position = UDim2.fromOffset(0, 0) }, Theme.ease("toast"))
+	Motion.tween(inner, { Position = UDim2.fromOffset(0, 0) }, Theme.ease("toast"))
 	task.delay(t.duration or 3, function()
-		if not frame.Parent then return end
-		Motion.tween(frame, {
+		if not wrapper.Parent then return end
+		Motion.tween(inner, {
 			Position = UDim2.fromOffset(360, 0),
 			BackgroundTransparency = 1,
 		}, Theme.ease("toastOut")):andThen(function()
-			frame:Destroy()
+			wrapper:Destroy()
 			for i, a in ipairs(active) do
-				if a.frame == frame then table.remove(active, i); break end
+				if a.frame == wrapper then table.remove(active, i); break end
 			end
 		end)
 	end)

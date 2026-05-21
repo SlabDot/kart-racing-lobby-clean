@@ -59,6 +59,7 @@ function Card.new(parent, opts)
 	local self = setmetatable({
 		_root = root, _body = body, _header = nil, _footer = nil,
 		_pad = pad,
+		_headerH = 0, _footerH = 0,
 		_maid = Maid.new(),
 	}, Class)
 
@@ -70,15 +71,23 @@ function Card.new(parent, opts)
 	return self
 end
 
+-- Internal: recompute body size given current header/footer heights.
+function Class:_layoutBody()
+	local topOffset    = self._headerH > 0 and (self._headerH + 8) or 0
+	local bottomOffset = self._footerH > 0 and (self._footerH + 8) or 0
+	self._body.Position = UDim2.fromOffset(0, topOffset)
+	self._body.Size     = UDim2.new(1, 0, 1, -(topOffset + bottomOffset))
+end
+
 function Class:_buildHeader(title, subtitle, icon, onClose)
+	local headerH = 36
 	local h = UI.Frame{
-		Name = "_Header", Size = UDim2.new(1, 0, 0, 36),
+		Name = "_Header", Size = UDim2.new(1, 0, 0, headerH),
 		BackgroundTransparency = 1,
 	}
 	h.Parent = self._root
-	-- Push body down + shrink to fit
-	self._body.Position = UDim2.new(0, 0, 0, 44)
-	self._body.Size = UDim2.new(1, 0, 1, -44)
+	self._headerH = headerH
+	self:_layoutBody()
 
 	if icon then
 		UI.Image{
@@ -125,8 +134,13 @@ end
 function Class:body() return self._body end
 
 function Class:footer(height)
-	if self._footer then return self._footer end
 	height = height or 44
+	if self._footer then
+		self._footer.Size = UDim2.new(1, 0, 0, height)
+		self._footerH = height
+		self:_layoutBody()
+		return self._footer
+	end
 	local f = UI.Frame{
 		Name = "_Footer",
 		Size = UDim2.new(1, 0, 0, height),
@@ -135,10 +149,9 @@ function Class:footer(height)
 		BackgroundTransparency = 1,
 	}
 	f.Parent = self._root
-	-- Shrink body to make room
-	local bodyY = self._body.Position.Y.Offset
-	self._body.Size = UDim2.new(1, 0, 1, -(bodyY + height + 8))
 	self._footer = f
+	self._footerH = height
+	self:_layoutBody()
 	return f
 end
 

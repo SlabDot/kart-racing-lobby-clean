@@ -22,6 +22,8 @@ Class.__index = Class
 
 function Stepper.new(parent, opts)
 	opts = opts or {}
+	assert(type(opts.steps) == "table" and #opts.steps > 0,
+		"Stepper.new: opts.steps required (non-empty array)")
 	local root = UI.Frame{
 		Size = opts.size or UDim2.fromOffset(360, 60),
 		Position = opts.position or UDim2.fromOffset(0, 0),
@@ -36,7 +38,7 @@ function Stepper.new(parent, opts)
 
 	local n = #opts.steps
 	for i = 1, n do
-		local x = (i - 1) / (n - 1)
+		local x = n == 1 and 0.5 or (i - 1) / (n - 1)   -- single-step: center
 		local circle = UI.Frame{
 			Size = UDim2.fromOffset(28, 28),
 			AnchorPoint = Vector2.new(0.5, 0),

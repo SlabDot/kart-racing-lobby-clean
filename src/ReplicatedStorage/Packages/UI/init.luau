@@ -1,21 +1,22 @@
 --!nonstrict
 -- UI: single-require facade for the entire UI kit.
 --
--- Layout (flat .luau files grouped by role, no per-module init.luau bloat):
---   UI/init.luau           (this file — single entry point)
---   UI/Theme.luau          design tokens (color/font/spacing/radius/easing)
---   UI/Core.luau           Instance builders: Frame, Text, Button, Image, Corner...
+-- Layout (flat .luau files grouped by role):
+--   UI/init.luau           single entry point (this file)
+--   UI/_common.luau        shared imports for component files
+--   UI/Theme.luau          3-tier design tokens (primitive→semantic→component)
+--   UI/Core.luau           Instance builders: Frame, Text, Button, Image, ...
 --   UI/Layout.luau         List/Grid/Page/SafeArea helpers
 --   UI/Scaler.luau         viewport-relative UIScale
+--   UI/State.luau          Vide-style reactive primitive (callable source)
+--   UI/Variant.luau        interactive-state machine helper (rest/hover/...)
+--   UI/Focus.luau          focus stack + Tab cycling for keyboard/gamepad nav
+--   UI/Icons.luau          curated Roblox-asset icon registry
 --   UI/Surface/            overlay layers
---     Modal.luau           push/pop stack w/ backdrop
---     Drawer.luau          side-slide panel
---     Toast.luau           priority + dedupe notifications
---     Banner.luau          big screen announcement
---     Tooltip.luau         hover/touch tooltip
---     Dialog.luau          NPC dialogue tree
+--     Modal Drawer Toast Banner Tooltip Dialog ContextMenu Snackbar
 --   UI/Controls/           form controls
---     Button Input Slider Toggle Checkbox Radio Select SegmentedControl
+--     Button Input Slider RangeSlider NumberInput Toggle Checkbox Radio
+--     Select SegmentedControl ColorPicker
 --   UI/Containers/         grouping & lists
 --     Card Stack Accordion List Tabs
 --   UI/Display/            presentation
@@ -27,47 +28,57 @@
 -- Usage:
 --   local UI = require(Packages.UI)
 --
---   UI.Theme.override({ color = { accent = Color3.fromRGB(255, 180, 0) } })
+--   UI.Theme.override({ palette = { brand = { [500] = Color3.fromRGB(255,180,0) } } })
 --
 --   -- Build any component:
---   local btn = UI.Button.new(parent, { text = "Buy", variant = "Primary" })
---   local card = UI.Card.new(parent, { title = "Settings", size = ... })
+--   local btn = UI.Button.new(parent, { text = "Buy", variant = "solid", tone = "brand" })
+--   local card = UI.Card.new(parent, { title = "Settings" })
 --   local toggle = UI.Toggle.new(card:body(), { value = true })
 --
---   -- Push a modal:
+--   -- Reactive (optional):
+--   local cash = UI.State.new(0)
+--   cash:bind(label, "Text")
+--
+--   -- Push a modal w/ focus trap:
 --   UI.Modal.push{ parent = playerGui, build = function(root) ... end }
 --
---   -- Mount overlays once (idempotent):
---   UI.Toast.mount(playerGui)
---   UI.Banner.mount(playerGui)
+--   -- Persistent overlays:
+--   UI.mountOverlays(playerGui)         -- Toast + Banner + Snackbar
 --
--- Sub-modules can still be required directly (Packages.UI.Controls.Button)
--- if you want narrow imports — the facade just gives you one require for the
--- common case.
+-- Sub-modules can still be required directly (Packages.UI.Controls.Button).
 
 -- ---- foundations ---------------------------------------------------------
-local Theme  = require(script.Theme)
-local Core   = require(script.Core)
-local Layout = require(script.Layout)
-local Scaler = require(script.Scaler)
+local Theme   = require(script.Theme)
+local Core    = require(script.Core)
+local Layout  = require(script.Layout)
+local Scaler  = require(script.Scaler)
+local State   = require(script.State)
+local Variant = require(script.Variant)
+local Focus   = require(script.Focus)
+local Icons   = require(script.Icons)
 
 -- ---- surface (overlays) --------------------------------------------------
-local Modal   = require(script.Surface.Modal)
-local Drawer  = require(script.Surface.Drawer)
-local Toast   = require(script.Surface.Toast)
-local Banner  = require(script.Surface.Banner)
-local Tooltip = require(script.Surface.Tooltip)
-local Dialog  = require(script.Surface.Dialog)
+local Modal       = require(script.Surface.Modal)
+local Drawer      = require(script.Surface.Drawer)
+local Toast       = require(script.Surface.Toast)
+local Banner      = require(script.Surface.Banner)
+local Tooltip     = require(script.Surface.Tooltip)
+local Dialog      = require(script.Surface.Dialog)
+local ContextMenu = require(script.Surface.ContextMenu)
+local Snackbar    = require(script.Surface.Snackbar)
 
 -- ---- controls (form) -----------------------------------------------------
 local Button           = require(script.Controls.Button)
 local Input            = require(script.Controls.Input)
 local Slider           = require(script.Controls.Slider)
+local RangeSlider      = require(script.Controls.RangeSlider)
+local NumberInput      = require(script.Controls.NumberInput)
 local Toggle           = require(script.Controls.Toggle)
 local Checkbox         = require(script.Controls.Checkbox)
 local Radio            = require(script.Controls.Radio)
 local Select           = require(script.Controls.Select)
 local SegmentedControl = require(script.Controls.SegmentedControl)
+local ColorPicker      = require(script.Controls.ColorPicker)
 
 -- ---- containers ----------------------------------------------------------
 local Card      = require(script.Containers.Card)
@@ -96,28 +107,37 @@ local Minimap = require(script.Game.Minimap)
 
 local UI = {
 	-- foundations
-	Theme  = Theme,
-	Core   = Core,
-	Layout = Layout,
-	Scaler = Scaler,
+	Theme   = Theme,
+	Core    = Core,
+	Layout  = Layout,
+	Scaler  = Scaler,
+	State   = State,
+	Variant = Variant,
+	Focus   = Focus,
+	Icons   = Icons,
 
 	-- surface
-	Modal   = Modal,
-	Drawer  = Drawer,
-	Toast   = Toast,
-	Banner  = Banner,
-	Tooltip = Tooltip,
-	Dialog  = Dialog,
+	Modal       = Modal,
+	Drawer      = Drawer,
+	Toast       = Toast,
+	Banner      = Banner,
+	Tooltip     = Tooltip,
+	Dialog      = Dialog,
+	ContextMenu = ContextMenu,
+	Snackbar    = Snackbar,
 
 	-- controls
 	Button           = Button,
 	Input            = Input,
 	Slider           = Slider,
+	RangeSlider      = RangeSlider,
+	NumberInput      = NumberInput,
 	Toggle           = Toggle,
 	Checkbox         = Checkbox,
 	Radio            = Radio,
 	Select           = Select,
 	SegmentedControl = SegmentedControl,
+	ColorPicker      = ColorPicker,
 
 	-- containers
 	Card      = Card,
@@ -145,16 +165,14 @@ local UI = {
 	Minimap = Minimap,
 }
 
--- Convenience boot: mount the persistent overlays (Toast + Banner) in one call.
--- Idempotent; safe to call once at client boot.
+-- Convenience boot: mount persistent overlays in one call. Idempotent.
 function UI.mountOverlays(playerGui: Instance, opts)
 	opts = opts or {}
 	Toast.mount(playerGui, opts.toast or { anchor = "BottomRight", max = 5 })
 	Banner.mount(playerGui)
+	Snackbar.mount(playerGui)
 	if opts.cursor then Cursor.mount(playerGui) end
-	if opts.tooltip ~= false then
-		-- Tooltip auto-mounts on first .attach call; nothing to do here.
-	end
+	Focus.start()
 end
 
 return UI

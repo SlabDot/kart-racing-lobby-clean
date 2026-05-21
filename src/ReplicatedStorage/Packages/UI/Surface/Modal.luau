@@ -60,9 +60,10 @@ function Modal.push(cfg)
 
 	local backdrop = buildBackdrop(cfg.parent)
 	local holder = buildContentRoot(cfg.parent)
-	-- Apply UIScale at 0 for the entrance pop.
-	local scale = Instance.new("UIScale", holder); scale.Scale = 0.7
-	holder.GroupTransparency = nil -- holder is Frame not CanvasGroup, skip
+	-- Entrance pop via UIScale.
+	local scale = Instance.new("UIScale")
+	scale.Scale = 0.7
+	scale.Parent = holder
 
 	cfg.build(holder)
 
@@ -73,6 +74,7 @@ function Modal.push(cfg)
 		_closed = false,
 		_onClose = cfg.onClose,
 		_closable = cfg.closable ~= false,
+		Closed = Signal.new(),
 	}
 
 	-- Animate in
@@ -104,6 +106,7 @@ function Modal.push(cfg)
 				self._holder:Destroy()
 			end)
 		if self._onClose then task.spawn(self._onClose) end
+		self.Closed:Fire()
 		Modal.Changed:Fire(#stack)
 	end
 

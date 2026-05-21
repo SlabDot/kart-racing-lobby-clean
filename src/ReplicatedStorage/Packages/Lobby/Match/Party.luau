@@ -9,11 +9,13 @@
 -- Party.teleport(leader, placeId)  -> TeleportPartyAsync
 -- Party.PartyChanged:Connect(function(player, partyId, members) end)
 
-local Players = game:GetService("Players")
-local TeleportService = game:GetService("TeleportService")
+local Players           = game:GetService("Players")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local TeleportService   = game:GetService("TeleportService")
 
-local Net    = require(script.Parent.Parent.Net)
-local Signal = require(script.Parent.Parent.Signal)
+local Packages = ReplicatedStorage:WaitForChild("Packages")
+local Net      = require(Packages.Net)
+local Signal   = require(Packages.Signal)
 
 local Party = {}
 Party.PartyChanged = Signal.new()

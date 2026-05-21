@@ -23,32 +23,36 @@ function Currency.bind(label: TextLabel, opts)
 	local format = opts.format or Format.Number
 	local duration = opts.duration or 0.4
 
+	-- Strip non-digits before parsing — labels often arrive formatted ("12,345" / "$1.2K").
+	local stripped = (label.Text or ""):gsub("[^%d%-]", "")
+	local initial = tonumber(stripped) or (opts.initial or 0)
+
 	local self = setmetatable({
 		_label = label,
-		_value = tonumber(label.Text) or 0,
+		_value = initial,
 		_format = format,
 		_duration = duration,
-		_promise = nil,
+		_conn = nil,
 	}, Counter)
 	label.Text = format(self._value)
 	return self
 end
 
 function Counter:set(target: number)
-	if self._promise then self._promise:cancel() end
+	if self._conn then self._conn:Disconnect(); self._conn = nil end
 	local from = self._value
 	self._value = target
 	local elapsed = 0
-	local conn
 	local RunService = game:GetService("RunService")
-	conn = RunService.RenderStepped:Connect(function(dt)
+	self._conn = RunService.RenderStepped:Connect(function(dt)
 		elapsed += dt
 		local a = math.min(1, elapsed / self._duration)
-		-- ease-out quad
-		local t = 1 - (1 - a) * (1 - a)
+		local t = 1 - (1 - a) * (1 - a)        -- ease-out quad
 		local v = from + (target - from) * t
 		self._label.Text = self._format(math.floor(v + 0.5))
-		if a >= 1 then conn:Disconnect() end
+		if a >= 1 then
+			if self._conn then self._conn:Disconnect(); self._conn = nil end
+		end
 	end)
 end
 
@@ -74,6 +78,8 @@ function Counter:flash(text: string, color: Color3?)
 	}):andThen(function() pop:Destroy() end)
 end
 
-function Counter:Destroy() if self._promise then self._promise:cancel() end end
+function Counter:Destroy()
+	if self._conn then self._conn:Disconnect(); self._conn = nil end
+end
 
 return Currency

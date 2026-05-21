@@ -16,11 +16,13 @@
 --   Spectate.spectate(target)  -- sends a request to the server
 --   Spectate.stop()
 
-local RunService = game:GetService("RunService")
-local Players = game:GetService("Players")
+local Players           = game:GetService("Players")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local RunService        = game:GetService("RunService")
 
-local Net    = require(script.Parent.Parent.Net)
-local Signal = require(script.Parent.Parent.Signal)
+local Packages = ReplicatedStorage:WaitForChild("Packages")
+local Net      = require(Packages.Net)
+local Signal   = require(Packages.Signal)
 
 local Spectate = {}
 Spectate.SpectatingChanged = Signal.new()
