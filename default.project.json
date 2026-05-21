@@ -1,51 +1,11 @@
 {
-  "name": "SplitOrSteal",
+  "name": "Packages",
   "tree": {
     "$className": "DataModel",
-    "Workspace": {
-      "$path": "src/Workspace",
-      "$properties": {
-        "FilteringEnabled": true,
-        "StreamingEnabled": false
-      }
-    },
-    "ReplicatedFirst": {
-      "$path": "src/ReplicatedFirst"
-    },
     "ReplicatedStorage": {
-      "$path": "src/ReplicatedStorage"
-    },
-    "ServerScriptService": {
-      "$path": "src/ServerScriptService"
-    },
-    "ServerStorage": {
-      "$path": "src/ServerStorage"
-    },
-    "StarterGui": {
-      "$path": "src/StarterGui"
-    },
-    "StarterPack": {
-      "$path": "src/StarterPack"
-    },
-    "StarterPlayer": {
-      "StarterPlayerScripts": {
-        "$path": "src/StarterPlayer/StarterPlayerScripts"
-      },
-      "StarterCharacterScripts": {
-        "$path": "src/StarterPlayer/StarterCharacterScripts"
+      "Packages": {
+        "$path": "src/ReplicatedStorage/Packages"
       }
-    },
-    "Lighting": {
-      "$path": "src/Lighting"
-    },
-    "SoundService": {
-      "$path": "src/SoundService"
-    },
-    "Chat": {
-      "$path": "src/Chat"
-    },
-    "TextChatService": {
-      "$path": "src/TextChatService"
     }
   }
 }

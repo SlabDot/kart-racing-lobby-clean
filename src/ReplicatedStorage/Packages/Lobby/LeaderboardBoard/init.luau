@@ -1,0 +1,57 @@
+--!nonstrict
+-- Lobby/LeaderboardBoard: persisted top-N leaderboard with periodic refresh.
+-- Backed by an OrderedDataStore. World-board rendering is the caller's job:
+-- subscribe to LeaderboardBoard.entries[name] and update SurfaceGui rows.
+--
+-- LeaderboardBoard.create("CashAllTime", { storeName = "lb_cash", topN = 50, refreshSecs = 60 })
+-- LeaderboardBoard.report(player, "CashAllTime", 12345)   -- write current value
+-- LeaderboardBoard.Updated:Connect(function(name, entries)
+--   for i, e in ipairs(entries) do ... e.userId, e.value ... end
+-- end)
+
+local DataStoreService = game:GetService("DataStoreService")
+local Players = game:GetService("Players")
+
+local Signal = require(script.Parent.Parent.Signal)
+
+local LeaderboardBoard = {}
+LeaderboardBoard.Updated = Signal.new()
+LeaderboardBoard.entries = {}
+
+local boards = {}    -- [name] = { store, topN, refreshSecs }
+
+function LeaderboardBoard.create(name: string, opts)
+	boards[name] = {
+		store = DataStoreService:GetOrderedDataStore(opts.storeName),
+		topN = opts.topN or 50,
+		refreshSecs = opts.refreshSecs or 60,
+	}
+	task.spawn(function()
+		while boards[name] do
+			LeaderboardBoard.refresh(name)
+			task.wait(boards[name].refreshSecs)
+		end
+	end)
+end
+
+function LeaderboardBoard.report(player: Player, name: string, value: number)
+	local b = boards[name]; if not b then return end
+	pcall(function() b.store:SetAsync(tostring(player.UserId), value) end)
+end
+
+function LeaderboardBoard.refresh(name: string)
+	local b = boards[name]; if not b then return end
+	local ok, page = pcall(function()
+		local pages = b.store:GetSortedAsync(false, b.topN)
+		return pages:GetCurrentPage()
+	end)
+	if not ok then warn("[Leaderboard] refresh " .. name .. " failed"); return end
+	local entries = {}
+	for i, e in ipairs(page) do
+		table.insert(entries, { rank = i, userId = tonumber(e.key), value = e.value })
+	end
+	LeaderboardBoard.entries[name] = entries
+	LeaderboardBoard.Updated:Fire(name, entries)
+end
+
+return LeaderboardBoard
