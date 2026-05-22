@@ -3,58 +3,54 @@
 -- Bundles ReserveServer + TeleportAsync + retry + TeleportData passthrough so
 -- callers don't repeat the same boilerplate in every queue/party/pad flow.
 --
--- Server-only. Returns a Promise so the caller can chain UI updates / retries.
+-- Server-only. Returns a Promise so callers can chain UI updates / retries.
 --
 -- Reserve.send({
 --   placeId      = 12345,
 --   players      = { ... },          -- list of Player instances
 --   teleportData = { mode = "ranked", seed = 42 },   -- optional
 --   retries      = 3,                                -- optional, default 2
--- }):andThen(function(jobId) ... end)
+--   accessCode   = "abc...",         -- optional: pre-existing code (private match)
+-- }):andThen(function() ... end)
 --  :catch(function(err) ... end)
 --
--- Reserve.code(placeId)  -> (accessCode, privateServerId)   -- cached per place
--- Reserve.invalidate(placeId)                                -- drop cached code
+-- Reserve.mint(placeId)  -> (accessCode, privateServerId)   -- mint a fresh code
+-- Reserve.toPrivate(placeId, code, players)                 -- TeleportToPrivateServer
+-- Reserve.start()                                           -- wires TeleportInitFailed
+--
+-- ⚠ Access codes are one-shot per match. Never share or cache a code across
+-- unrelated batches — two batches that re-use the same code land in the same
+-- private server instance, which is almost never what you want. Use
+-- PrivateMatch.luau if you want a long-lived shareable code for friends.
 
-local Players         = game:GetService("Players")
+local Players           = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
-local RunService      = game:GetService("RunService")
-local TeleportService = game:GetService("TeleportService")
+local RunService        = game:GetService("RunService")
+local TeleportService   = game:GetService("TeleportService")
 
 local Packages = ReplicatedStorage:WaitForChild("Packages")
-local Lobby    = Packages.Lobby
 local Promise  = require(Packages.Promise)
 local Signal   = require(Packages.Signal)
 
+assert(RunService:IsServer(), "Lobby.Match.Reserve is server-only")
+
 local Reserve = {}
-Reserve.Failed = Signal.new()  -- (err, batch)
+Reserve.Failed = Signal.new()  -- (err, players)
 
 local DEFAULT_RETRIES = 2
 local RETRY_DELAY     = 1.5
 
-assert(RunService:IsServer(), "Lobby.Match.Reserve is server-only")
+local _started      = false
+local _failedConn: RBXScriptConnection? = nil
 
-local _codeCache = {}  -- [placeId] = { code, privateServerId }
-
-local function reserveCode(placeId: number)
-	local hit = _codeCache[placeId]
-	if hit then return hit.code, hit.privateServerId end
+function Reserve.mint(placeId: number)
 	local ok, code, privateServerId = pcall(function()
 		return TeleportService:ReserveServer(placeId)
 	end)
 	if not ok or not code then
-		error("Reserve.code: ReserveServer failed for " .. tostring(placeId) .. ": " .. tostring(code), 0)
+		error("Reserve.mint: ReserveServer failed for " .. tostring(placeId) .. ": " .. tostring(code), 0)
 	end
-	_codeCache[placeId] = { code = code, privateServerId = privateServerId }
 	return code, privateServerId
-end
-
-function Reserve.code(placeId: number)
-	return reserveCode(placeId)
-end
-
-function Reserve.invalidate(placeId: number)
-	_codeCache[placeId] = nil
 end
 
 local function aliveOnly(list: { Player }): { Player }
@@ -63,6 +59,19 @@ local function aliveOnly(list: { Player }): { Player }
 		if p.Parent == Players then table.insert(out, p) end
 	end
 	return out
+end
+
+function Reserve.toPrivate(placeId: number, code: string, players: { Player })
+	local alive = aliveOnly(players)
+	if #alive == 0 then return false, "no players still in server" end
+	local ok, err = pcall(function()
+		TeleportService:TeleportToPrivateServer(placeId, code, alive)
+	end)
+	if not ok then
+		Reserve.Failed:Fire(err, alive)
+		return false, err
+	end
+	return true
 end
 
 function Reserve.send(opts)
@@ -77,18 +86,19 @@ function Reserve.send(opts)
 		local lastErr
 		for attempt = 1, retries + 1 do
 			local ok, err = pcall(function()
-				local code = reserveCode(opts.placeId)
+				-- Mint a fresh code per attempt. Reusing a code across attempts
+				-- is safe (same private server), but minting per attempt also
+				-- recovers from a stale/expired code without extra logic.
+				local code = opts.accessCode or Reserve.mint(opts.placeId)
 				local tpOpts = Instance.new("TeleportOptions")
 				tpOpts.ReservedServerAccessCode = code
 				if opts.teleportData then
 					tpOpts:SetTeleportData(opts.teleportData)
 				end
-				return TeleportService:TeleportAsync(opts.placeId, players, tpOpts)
+				TeleportService:TeleportAsync(opts.placeId, players, tpOpts)
 			end)
 			if ok then resolve(true); return end
 			lastErr = err
-			-- A failed reservation may have been the cached code going stale.
-			Reserve.invalidate(opts.placeId)
 			if attempt <= retries then task.wait(RETRY_DELAY) end
 		end
 		Reserve.Failed:Fire(lastErr, players)
@@ -96,9 +106,20 @@ function Reserve.send(opts)
 	end)
 end
 
--- Wire Roblox's per-player teleport-failed signal so callers can react.
-TeleportService.TeleportInitFailed:Connect(function(player, result, errMsg)
-	Reserve.Failed:Fire(errMsg or tostring(result), { player })
-end)
+function Reserve.start()
+	if _started then return end
+	_started = true
+	-- TeleportInitFailed fires for every teleport in the game, not just ours;
+	-- callers who care can filter by the player argument. Wired here so it
+	-- isn't a require-time side effect.
+	_failedConn = TeleportService.TeleportInitFailed:Connect(function(player, result, errMsg)
+		Reserve.Failed:Fire(errMsg or tostring(result), { player })
+	end)
+end
+
+function Reserve.stop()
+	if _failedConn then _failedConn:Disconnect(); _failedConn = nil end
+	_started = false
+end
 
 return Reserve

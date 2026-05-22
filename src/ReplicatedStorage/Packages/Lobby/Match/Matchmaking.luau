@@ -1,67 +1,73 @@
 --!nonstrict
--- Lobby/Matchmaking: pad-based teleport. Stand on pad N seconds → reserve a
--- server → teleport everyone on the pad together.
+-- Lobby/Match/Matchmaking: pad-based queue trigger. Players standing on a pad
+-- are routed into a Queue, which handles the countdown and launch. This file
+-- is a thin adapter between a `Zone` (physical pad) and the Queue module so we
+-- don't duplicate countdown / launch logic.
 --
--- Matchmaking.attach(padPart, {
---   placeId        = 0,                -- target Roblox place
---   countdownSecs  = 5,
+-- Matchmaking.attach(pad, {
+--   placeId        = 12345,
 --   minPlayers     = 1,
 --   maxPlayers     = 8,
---   onCountdownTick = function(secsLeft, playersOnPad) ... end,
---   onTeleportStart = function(players) ... end,
+--   countdownSecs  = 5,
+--   fastFillSecs   = 2,
+--   teleportData   = function(batch) return { ... } end,
+--   onLaunch       = function(batch) ... end,        -- optional override
 -- })
+-- Returns { queueName, Destroy = function() ... end }.
 
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local RunService        = game:GetService("RunService")
 
 local Packages = ReplicatedStorage:WaitForChild("Packages")
 local Lobby    = Packages.Lobby
-local Signal   = require(Packages.Signal)
 local Zone     = require(Packages.Mech.Zone)
-local Reserve  = require(Lobby.Match.Reserve)
+local Queue    = require(Lobby.Match.Queue)
+
+assert(RunService:IsServer(), "Lobby.Match.Matchmaking is server-only")
 
 local Matchmaking = {}
 
+local _padCounter = 0
+
 function Matchmaking.attach(pad: BasePart, cfg)
-	assert(cfg.placeId, "Matchmaking.attach: placeId required")
+	assert(cfg.placeId or cfg.onLaunch, "Matchmaking.attach: placeId or onLaunch required")
+	_padCounter += 1
+	local queueName = "Pad_" .. pad.Name .. "_" .. _padCounter
+
+	Queue.create(queueName, {
+		placeId       = cfg.placeId,
+		minPlayers    = cfg.minPlayers or 1,
+		maxPlayers    = cfg.maxPlayers or 8,
+		countdownSecs = cfg.countdownSecs or 5,
+		fastFillSecs  = cfg.fastFillSecs or 2,
+		teleportData  = cfg.teleportData,
+		onLaunch      = cfg.onLaunch,
+	})
+
 	local zone = Zone.new({ pad }, { pollHz = 4 })
-	local state = {
-		countdown = nil,    -- nil if not counting, else seconds left
-		started = false,
+	local inside = {}  -- [player] = true; tracked locally so we can de-dupe enters
+
+	local enteredConn = zone.entered:Connect(function(player)
+		if inside[player] then return end
+		inside[player] = true
+		Queue.join(queueName, player)
+	end)
+	local exitedConn = zone.exited:Connect(function(player)
+		if not inside[player] then return end
+		inside[player] = nil
+		Queue.leave(queueName, player)
+	end)
+
+	return {
+		queueName = queueName,
+		zone      = zone,
+		Destroy   = function()
+			enteredConn:Disconnect()
+			exitedConn:Disconnect()
+			zone:Destroy()
+			Queue.destroy(queueName)
+		end,
 	}
-	local Started = Signal.new()
-
-	local function reset() state.countdown = nil end
-
-	local function tick()
-		while state.countdown and state.countdown > 0 do
-			local players = zone:players()
-			if #players < (cfg.minPlayers or 1) then reset(); return end
-			if cfg.onCountdownTick then cfg.onCountdownTick(state.countdown, players) end
-			task.wait(1)
-			if state.countdown then state.countdown -= 1 end
-		end
-		if not state.countdown then return end
-		state.started = true
-		local players = zone:players()
-		if cfg.onTeleportStart then cfg.onTeleportStart(players) end
-		Reserve.send({ placeId = cfg.placeId, players = players })
-			:andThen(function() Started:Fire(players) end)
-			:catch(function(err) warn("[Matchmaking] launch failed: " .. tostring(err)) end)
-		state.started = false
-		reset()
-	end
-
-	zone.entered:Connect(function()
-		if state.countdown == nil and not state.started then
-			state.countdown = cfg.countdownSecs or 5
-			task.spawn(tick)
-		end
-	end)
-	zone.exited:Connect(function()
-		if #zone:players() < (cfg.minPlayers or 1) then reset() end
-	end)
-
-	return { zone = zone, Started = Started, Destroy = function() zone:Destroy() end }
 end
 
 return Matchmaking

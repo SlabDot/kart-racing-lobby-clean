@@ -5,14 +5,11 @@
 --   1. Server defines a queue (Queue.create) with min/max players, countdown,
 --      and either a placeId (auto-teleport via Reserve) or an onLaunch callback.
 --   2. Players join from any UI (Queue.join). Queue fills up.
---   3. Once count >= minPlayers, the countdown starts. If count reaches
---      maxPlayers the countdown is short-circuited to fastFillSecs.
+--   3. Once count >= minPlayers, the countdown starts. If count later reaches
+--      maxPlayers the countdown shortens to fastFillSecs.
 --   4. If count drops below minPlayers during the countdown, it cancels.
 --   5. At t=0 the first maxPlayers entries are taken and launched. Stragglers
 --      stay in the queue for the next batch.
---
--- All state is server-authoritative; clients drive joins through whatever
--- remote they want (Lobby.init() wires a default one for you).
 --
 -- Queue.create("Ranked", {
 --   maxPlayers     = 8,
@@ -23,23 +20,6 @@
 --   teleportData   = function(batch) return { ... } end,   -- optional
 --   onLaunch       = function(batch) ... end,  -- optional: custom handoff
 -- })
---
--- Queue.join("Ranked", player)            -> ok, err
--- Queue.leave("Ranked", player)
--- Queue.size("Ranked")                    -> number
--- Queue.position("Ranked", player)        -> 1-indexed slot or nil
--- Queue.players("Ranked")                 -> { Player }
--- Queue.state("Ranked")                   -> { phase, secsLeft, count, min, max }
--- Queue.destroy("Ranked")
---
--- Signals (all fire (queueName, ...) so a single listener can serve many queues):
---   Queue.Joined          (name, player, count)
---   Queue.Left            (name, player, count)
---   Queue.CountdownStart  (name, secs)
---   Queue.CountdownTick   (name, secsLeft, players)
---   Queue.CountdownStop   (name, reason)       reason = "underflow" | "manual"
---   Queue.Launched        (name, players)
---   Queue.LaunchFailed    (name, err, players)
 
 local Players           = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
@@ -54,21 +34,24 @@ assert(RunService:IsServer(), "Lobby.Match.Queue is server-only")
 
 local Queue = {}
 
-Queue.Joined         = Signal.new()
-Queue.Left           = Signal.new()
-Queue.CountdownStart = Signal.new()
-Queue.CountdownTick  = Signal.new()
-Queue.CountdownStop  = Signal.new()
-Queue.Launched       = Signal.new()
-Queue.LaunchFailed   = Signal.new()
+Queue.Joined         = Signal.new()  -- (name, player, count)
+Queue.Left           = Signal.new()  -- (name, player, count)
+Queue.CountdownStart = Signal.new()  -- (name, secs)
+Queue.CountdownTick  = Signal.new()  -- (name, secsLeft, players)
+Queue.CountdownStop  = Signal.new()  -- (name, reason)
+Queue.Launched       = Signal.new()  -- (name, players)
+Queue.LaunchFailed   = Signal.new()  -- (name, err, players)
 
 local _queues = {}  -- [name] = state table
 
-local function findIndex(list, player): number?
-	for i, p in ipairs(list) do
-		if p == player then return i end
-	end
-	return nil
+local function playersCopy(q): { Player }
+	local out = {}; for _, p in ipairs(q.list) do table.insert(out, p) end
+	return out
+end
+
+local function rebuildIndex(q)
+	table.clear(q.indexOf)
+	for i, p in ipairs(q.list) do q.indexOf[p] = i end
 end
 
 local function stopCountdown(q, reason: string)
@@ -79,7 +62,66 @@ local function stopCountdown(q, reason: string)
 	Queue.CountdownStop:Fire(q.name, reason)
 end
 
-local function maybeStartCountdown(q)
+local maybeStartCountdown
+
+local function launch(q)
+	q.phase = "launching"
+	-- Snapshot the batch atomically so Queue.leave during launch can't corrupt it.
+	local batch = {}
+	while #batch < q.maxPlayers and #q.list > 0 do
+		table.insert(batch, table.remove(q.list, 1))
+	end
+	rebuildIndex(q)
+
+	local function requeue()
+		-- Put the batch back at the front so they don't lose their slot.
+		for i = #batch, 1, -1 do table.insert(q.list, 1, batch[i]) end
+		rebuildIndex(q)
+	end
+
+	local function fail(err)
+		requeue()
+		Queue.LaunchFailed:Fire(q.name, err, batch)
+		q.phase  = "waiting"
+		q.endsAt = nil
+		q.thread = nil
+		maybeStartCountdown(q)
+	end
+
+	local function ok()
+		Queue.Launched:Fire(q.name, batch)
+		q.phase  = "waiting"
+		q.endsAt = nil
+		q.thread = nil
+		-- Tail call after the launched signal so listeners see "waiting" again
+		-- before any next countdown announcement.
+		maybeStartCountdown(q)
+	end
+
+	if q.onLaunch then
+		local success, err = pcall(q.onLaunch, batch)
+		if success then ok() else fail(err) end
+		return
+	end
+	if not q.placeId then
+		fail("Queue '" .. q.name .. "' has no placeId or onLaunch")
+		return
+	end
+	local data = nil
+	if q.teleportData then
+		local dOk, d = pcall(q.teleportData, batch)
+		if dOk then data = d end
+	end
+	Reserve.send({
+		placeId      = q.placeId,
+		players      = batch,
+		teleportData = data,
+	})
+		:andThen(ok)
+		:catch(fail)
+end
+
+maybeStartCountdown = function(q)
 	if q.phase ~= "waiting" then return end
 	if #q.list < q.minPlayers then return end
 
@@ -92,56 +134,21 @@ local function maybeStartCountdown(q)
 	q.thread = task.spawn(function()
 		while q.phase == "counting" do
 			local left = math.max(0, math.ceil(q.endsAt - os.clock()))
-			Queue.CountdownTick:Fire(q.name, left, q:players())
+			Queue.CountdownTick:Fire(q.name, left, playersCopy(q))
 			if left <= 0 then break end
 			task.wait(1)
 		end
 		if q.phase ~= "counting" then return end  -- canceled
-		q.phase = "launching"
-		-- Take the first maxPlayers as the batch; rest stay for next round.
-		local batch = {}
-		while #batch < q.maxPlayers and #q.list > 0 do
-			table.insert(batch, table.remove(q.list, 1))
-		end
-		for _, p in ipairs(batch) do q.indexOf[p] = nil end
-
-		local ok, err = pcall(function()
-			if q.onLaunch then
-				q.onLaunch(batch)
-			elseif q.placeId then
-				local data = nil
-				if q.teleportData then data = q.teleportData(batch) end
-				local p = Reserve.send({
-					placeId      = q.placeId,
-					players      = batch,
-					teleportData = data,
-				})
-				-- We don't await: TeleportAsync returns quickly; failures
-				-- come through Reserve.Failed / our own LaunchFailed signal.
-				p:catch(function(e) Queue.LaunchFailed:Fire(q.name, e, batch) end)
-			else
-				error("Queue '" .. q.name .. "' has no placeId or onLaunch", 0)
-			end
-		end)
-		if ok then
-			Queue.Launched:Fire(q.name, batch)
-		else
-			-- Put the batch back at the front so they don't lose their slot.
-			for i = #batch, 1, -1 do
-				table.insert(q.list, 1, batch[i])
-				q.indexOf[batch[i]] = nil
-			end
-			-- Rebuild indices.
-			for i, p in ipairs(q.list) do q.indexOf[p] = i end
-			Queue.LaunchFailed:Fire(q.name, err, batch)
-		end
-
-		-- Reset to waiting; if leftovers still meet min, immediately recount.
-		q.phase  = "waiting"
-		q.endsAt = nil
-		q.thread = nil
-		maybeStartCountdown(q)
+		launch(q)
 	end)
+end
+
+local function shortenIfFull(q)
+	-- If a new join pushes us to maxPlayers mid-countdown, snap to fastFillSecs.
+	if q.phase ~= "counting" then return end
+	if #q.list < q.maxPlayers then return end
+	local fastEnd = os.clock() + q.fastFillSecs
+	if fastEnd < q.endsAt then q.endsAt = fastEnd end
 end
 
 local function recheckUnderflow(q)
@@ -169,28 +176,30 @@ function Queue.create(name: string, cfg)
 		endsAt         = nil,
 		thread         = nil,
 	}
-	function q:players()
-		local out = {}; for _, p in ipairs(self.list) do table.insert(out, p) end
-		return out
-	end
-
 	_queues[name] = q
 	return q
 end
 
 function Queue.join(name: string, player: Player): (boolean, string?)
 	local q = _queues[name]; if not q then return false, "unknown queue" end
+	if player.Parent ~= Players then return false, "player not in server" end
 	if q.indexOf[player] then return false, "already in queue" end
 	if q.phase == "launching" then return false, "queue is launching" end
 	table.insert(q.list, player)
 	q.indexOf[player] = #q.list
 	Queue.Joined:Fire(name, player, #q.list)
 	maybeStartCountdown(q)
+	shortenIfFull(q)
 	return true
 end
 
 function Queue.leave(name: string, player: Player): boolean
 	local q = _queues[name]; if not q then return false end
+	if q.phase == "launching" then
+		-- Can't mutate mid-launch. Most callers won't hit this; the
+		-- launch will finish in the same frame and they can try again.
+		return false
+	end
 	local idx = q.indexOf[player]; if not idx then return false end
 	table.remove(q.list, idx)
 	q.indexOf[player] = nil
@@ -209,7 +218,7 @@ function Queue.position(name: string, player: Player): number?
 end
 
 function Queue.players(name: string): { Player }
-	local q = _queues[name]; return q and q:players() or {}
+	local q = _queues[name]; return q and playersCopy(q) or {}
 end
 
 function Queue.state(name: string)
@@ -234,6 +243,7 @@ end
 
 function Queue.destroy(name: string)
 	local q = _queues[name]; if not q then return end
+	q.phase = "destroyed"
 	if q.thread then pcall(task.cancel, q.thread) end
 	_queues[name] = nil
 end
@@ -243,7 +253,6 @@ function Queue.list(): { string }
 	return out
 end
 
--- A leaving player should be pulled from every queue they're in.
 Players.PlayerRemoving:Connect(function(p)
 	for n in pairs(_queues) do Queue.leave(n, p) end
 end)
