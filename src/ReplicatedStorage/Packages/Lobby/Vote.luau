@@ -18,7 +18,7 @@ local Packages = ReplicatedStorage:WaitForChild("Packages")
 local Theme    = require(Packages.UI.Theme)
 local UI       = require(Packages.UI.Core)
 local Layout   = require(Packages.UI.Layout)
-local Modal    = require(Packages.UI.Modal)
+local Modal    = require(Packages.UI.Surface.Modal)
 local Signal   = require(Packages.Signal)
 
 local Vote = {}

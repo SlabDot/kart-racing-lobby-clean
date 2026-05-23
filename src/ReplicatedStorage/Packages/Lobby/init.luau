@@ -40,6 +40,7 @@ local Queue            = require(Self.Match.Queue)
 local Reserve          = require(Self.Match.Reserve)
 local Matchmaking      = require(Self.Match.Matchmaking)
 local Party            = require(Self.Match.Party)
+local PartyLobby       = require(Self.PartyLobby)
 local Vote             = require(Self.Vote)
 local Spectate         = require(Self.Spectate)
 local Cosmetics        = require(Self.Cosmetics)
@@ -50,6 +51,7 @@ local Lobby = {
 	Reserve          = Reserve,
 	Matchmaking      = Matchmaking,
 	Party            = Party,
+	PartyLobby       = PartyLobby,
 	Vote             = Vote,
 	Spectate         = Spectate,
 	Cosmetics        = Cosmetics,
@@ -70,6 +72,12 @@ function Lobby.init(cfg)
 
 	if cfg.party and isServer then
 		Party.start()
+	end
+
+	if cfg.partyLobby and isServer then
+		-- cfg.partyLobby may be `true` or `{ onLaunch = function(members) ... end }`
+		local plCfg = type(cfg.partyLobby) == "table" and cfg.partyLobby or {}
+		PartyLobby.start(plCfg)
 	end
 
 	if cfg.spectate then
