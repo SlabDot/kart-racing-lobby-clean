@@ -1,0 +1,57 @@
+--@title: DataTemplate
+--@author: wharkk
+--@date: 04/22/26
+--[[@description:
+	Per player persistent data schema. The table returned here is
+	cloned for every new profile and Reconcile'd into existing
+	profiles, so any new field you add is backfilled on next load
+	without wiping existing player data.
+
+	Whatever you put here is what DataService:Get/:Set reaches for
+	and what replicates to the client. Leaderstats can mirror any
+	top level field listed in the sibling Leaderstats module, with
+	the type inferred from the initial value here (number / string /
+	boolean).
+
+	Do not store Instances, userdata (Vector3, CFrame, Color3) or
+	functions. Do not create mixed tables (numeric + string keys in
+	one table). Do not leave gaps in numeric tables.
+
+	The OwnedGamepasses / PurchaseIdCache / GiftHistory fields are
+	used by MonetizationService. Leave them in if you use the
+	Monetization package, remove them otherwise.
+]]
+
+return {
+	Coins = 0,
+
+	EquippedKart = "Default",
+	OwnedKarts = { "Default" },
+
+	EquippedAbility = "Jump",
+	OwnedAbilities = { "Jump" },
+
+	EquippedCosmetic = {
+		Wheels = "Default",
+	},
+
+	OwnedCosmetics = {
+		Wheels = { "Default" },
+	},
+
+	OwnedGamepasses = {
+		VIP = { owned = false, awarded = false },
+	},
+
+	PurchaseIdCache = {} :: { number },
+
+	GiftHistory = {} :: { {
+		GifterUserId: number,
+		RecipientUserId: number,
+		ItemType: string,
+		ItemId: string | number,
+		ItemName: string,
+		Timestamp: number,
+		PurchaseId: number?,
+	} },
+}
