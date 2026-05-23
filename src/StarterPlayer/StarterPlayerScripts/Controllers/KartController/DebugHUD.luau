@@ -29,6 +29,7 @@ local LABEL_ORDER = {
 	"Speed", "Drift", "Slip", "Boost", "Sustain", "Coins",
 	"Surface", "OnGround", "Air",
 	"Stalls", "Lag", "Rollbacks", "RollbackInfo", "Stale",
+	"Sync", "SyncStatus", "SnapAge",
 }
 
 local function makeLabel(parent: ScreenGui, name: string, y: number): TextLabel
@@ -107,6 +108,36 @@ end
 function DebugHUD.updateStale(count: number)
 	if not labels.Stale then return end
 	labels.Stale.Text = "Stale: " .. tostring(count)
+end
+
+-- Per-snap sync diagnostics. snapBehind = distance from predictor to snap
+-- pose (the yellow viz line). depth = clientTick - snap.appliedClientTick
+-- (replay window). residual = post-replay vs pre-reconcile drift.
+function DebugHUD.updateSync(snapBehind: number, replayAdvance: number, residual: number, depth: number)
+	if not labels.Sync then return end
+	labels.Sync.Text = string.format(
+		"Sync: behind %5.1f | replay %5.1f | residual %4.2f | depth %2d",
+		snapBehind, replayAdvance, residual, depth)
+end
+
+-- Server-reported status from latest snap.
+function DebugHUD.updateSyncStatus(stalled: boolean, stallCount: number)
+	if not labels.SyncStatus then return end
+	if stalled then
+		labels.SyncStatus.Text = string.format("ServerStatus: STALLED (waiting for input) | stalls=%d", stallCount)
+		labels.SyncStatus.TextColor3 = Color3.fromRGB(255, 120, 80)
+	else
+		labels.SyncStatus.Text = string.format("ServerStatus: applying | stalls=%d", stallCount)
+		labels.SyncStatus.TextColor3 = Color3.fromRGB(120, 220, 120)
+	end
+end
+
+-- Wall-clock time since the last snap arrived. Spikes mean snap loss.
+function DebugHUD.updateSnapAge(ageMs: number)
+	if not labels.SnapAge then return end
+	local color = if ageMs > 100 then Color3.fromRGB(255, 200, 80) else Color3.fromRGB(220, 220, 220)
+	labels.SnapAge.Text = string.format("SnapAge: %4.0fms (last snap)", ageMs)
+	labels.SnapAge.TextColor3 = color
 end
 
 return DebugHUD

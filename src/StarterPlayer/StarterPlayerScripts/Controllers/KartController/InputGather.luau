@@ -13,9 +13,11 @@
 ]]
 
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local StarterGui = game:GetService("StarterGui")
 local UserInputService = game:GetService("UserInputService")
 
 local Types = require(ReplicatedStorage:WaitForChild("Shared"):WaitForChild("Kart"):WaitForChild("Types"))
+local RuntimeToggles = require(script.Parent:WaitForChild("RuntimeToggles"))
 
 local InputGather = {}
 
@@ -77,6 +79,23 @@ function InputGather.startListening()
 		elseif kc == UNSTUCK_KEY then fireUnstuck()
 		elseif kc == Enum.KeyCode.One then fireCoin(-1)
 		elseif kc == Enum.KeyCode.Two then fireCoin(1)
+		elseif kc == Enum.KeyCode.F2 then
+			-- Start a timed freeze. Auto-unfreezes after FreezeDurationFrames
+			-- frames; logs per-frame body/state/snap positions during the
+			-- window. The freeze start uses nil snapshots — OwnKartView's
+			-- next tick will populate position info via tickFreeze.
+			if not RuntimeToggles.FreezeClient then
+				RuntimeToggles.beginFreeze(nil, nil, nil)
+				pcall(function()
+					StarterGui:SetCore("SendNotification", {
+						Title = "Client FROZEN",
+						Text = string.format("Frozen for %d frames (~%dms). Check output console.",
+							RuntimeToggles.FreezeDurationFrames,
+							math.floor(RuntimeToggles.FreezeDurationFrames * 1000 / 60)),
+						Duration = 2,
+					})
+				end)
+			end
 		end
 	end)
 

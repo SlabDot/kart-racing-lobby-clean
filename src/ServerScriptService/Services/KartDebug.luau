@@ -30,36 +30,13 @@ local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local KartConfigs = require(ReplicatedStorage.Shared.Kart.KartConfigs)
 
-local KartService = require(script.Parent.KartService)
+local KartService = require(script.Parent.KartService.Main)
+local DummyBehaviors = require(script.Parent.DummyBehaviors)
 
 local KartDebug = {}
 
 local DEFAULT_DISTANCE = 20
 local DEFAULT_KART_ID = "Default"
-
-local function idleInput(_state, _tick)
-	return { tick = 0, steer = 0, throttle = false, brake = false, drift = false }
-end
-
-local function straightInput(_state, _tick)
-	return { tick = 0, steer = 0, throttle = true, brake = false, drift = false }
-end
-
-local function circleInput(_state, _tick)
-	return { tick = 0, steer = 0.6, throttle = true, brake = false, drift = false }
-end
-
-local Behaviors: { [string]: any } = {
-	idle = idleInput,
-	straight = straightInput,
-	circle = circleInput,
-}
-
-local function resolveBehavior(behavior: any): any?
-	if type(behavior) == "function" then return behavior end
-	if type(behavior) == "string" then return Behaviors[behavior] end
-	return Behaviors.idle
-end
 
 local function resolveTargetPlayer(playerName: string?): Player?
 	if playerName then
@@ -165,7 +142,7 @@ function KartDebug.Spawn(kartId: string?, where: string?, behavior: any?, player
 	local cframe = if where == nil then resolveDefaultSpawnCFrame(targetPlayer) else resolveSpawnCFrame(targetPlayer, where)
 	if not cframe then return nil end
 
-	local behaviorFn = resolveBehavior(behavior)
+	local behaviorFn = DummyBehaviors.Resolve(behavior)
 	if not behaviorFn then
 		warn(string.format("[KartDebug] unknown behavior %q (use idle/straight/circle or a function)", tostring(behavior)))
 		return nil
@@ -185,7 +162,7 @@ function KartDebug.SpawnAt(kartId: string, cframe: CFrame, behavior: any?): numb
 		warn(string.format("[KartDebug] unknown kartId %q", kartId))
 		return nil
 	end
-	local behaviorFn = resolveBehavior(behavior)
+	local behaviorFn = DummyBehaviors.Resolve(behavior)
 	if not behaviorFn then
 		warn(string.format("[KartDebug] unknown behavior %q", tostring(behavior)))
 		return nil

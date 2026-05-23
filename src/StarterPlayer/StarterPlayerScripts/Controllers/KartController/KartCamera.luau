@@ -64,7 +64,6 @@
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local RunService = game:GetService("RunService")
-local UserInputService = game:GetService("UserInputService")
 local Workspace = game:GetService("Workspace")
 
 local Shared = ReplicatedStorage:WaitForChild("Shared")
@@ -72,6 +71,7 @@ local Kart = Shared:WaitForChild("Kart")
 local KartConfigs = require(Kart:WaitForChild("KartConfigs"))
 local Types = require(Kart:WaitForChild("Types"))
 local MathUtil = require(Kart:WaitForChild("MathUtil"))
+local CameraFreeLook = require(script.Parent:WaitForChild("CameraFreeLook"))
 
 local KartCamera = {}
 
@@ -105,14 +105,6 @@ local TUNE = table.freeze({
 	AIR_Y_TAU = 0.60,
 	GROUND_Y_TAU = 0.10,
 
-	FREE_LOOK_SENSITIVITY = 0.003,
-	FREE_LOOK_RESPONSE_TAU = 0.08,
-	FREE_LOOK_RETURN_TAU = 0.28,
-	FREE_LOOK_BLEND_TAU = 0.12,
-	FREE_LOOK_MIN_PITCH = math.rad(-55),
-	FREE_LOOK_MAX_PITCH = math.rad(35),
-	FREE_LOOK_EPSILON = math.rad(0.05),
-
 	TELEPORT_THRESHOLD = 30,
 })
 
@@ -122,23 +114,9 @@ local kartModel: Model? = nil
 local stateRef: Types.KartState? = nil
 local statsRef: KartConfigs.Stats? = nil
 local respawnConn: RBXScriptConnection? = nil
-local inputBeganConn: RBXScriptConnection? = nil
-local inputEndedConn: RBXScriptConnection? = nil
-local inputChangedConn: RBXScriptConnection? = nil
-local focusReleasedConn: RBXScriptConnection? = nil
 local savedCameraType: Enum.CameraType? = nil
-local savedMouseBehavior: Enum.MouseBehavior? = nil
+local freeLook: CameraFreeLook.Handle? = nil
 local bound = false
-
-local isRightMouseHeld = false
-local currentYaw = 0
-local currentPitch = 0
-local targetYaw = 0
-local targetPitch = 0
-local defaultYaw = 0
-local defaultPitch = 0
-local returningToDefault = false
-local freeLookBlend = 0
 
 local smYaw = 0
 local prevSmYaw = 0
@@ -153,116 +131,6 @@ local initialized = false
 
 local function alpha(dt: number, tau: number): number
 	return 1 - math.exp(-dt / tau)
-end
-
-local function normalizeAngle(angle: number): number
-	return MathUtil.shortestArcDelta(angle, 0)
-end
-
-local function resetFreeLookState()
-	isRightMouseHeld = false
-	currentYaw = defaultYaw
-	currentPitch = defaultPitch
-	targetYaw = defaultYaw
-	targetPitch = defaultPitch
-	returningToDefault = false
-	freeLookBlend = 0
-end
-
-local function restoreMouseBehavior()
-	if savedMouseBehavior and UserInputService.MouseBehavior == Enum.MouseBehavior.LockCurrentPosition then
-		UserInputService.MouseBehavior = savedMouseBehavior
-	end
-	savedMouseBehavior = nil
-end
-
-local function setRightMouseHeld(held: boolean)
-	if isRightMouseHeld == held then return end
-
-	isRightMouseHeld = held
-	returningToDefault = not held
-
-	if held then
-		targetYaw = currentYaw
-		targetPitch = currentPitch
-		savedMouseBehavior = UserInputService.MouseBehavior
-		UserInputService.MouseBehavior = Enum.MouseBehavior.LockCurrentPosition
-	else
-		targetYaw = defaultYaw
-		targetPitch = defaultPitch
-		restoreMouseBehavior()
-	end
-end
-
-local function disconnectInput()
-	setRightMouseHeld(false)
-
-	if inputBeganConn then
-		inputBeganConn:Disconnect()
-		inputBeganConn = nil
-	end
-	if inputEndedConn then
-		inputEndedConn:Disconnect()
-		inputEndedConn = nil
-	end
-	if inputChangedConn then
-		inputChangedConn:Disconnect()
-		inputChangedConn = nil
-	end
-	if focusReleasedConn then
-		focusReleasedConn:Disconnect()
-		focusReleasedConn = nil
-	end
-end
-
-local function connectInput()
-	disconnectInput()
-
-	inputBeganConn = UserInputService.InputBegan:Connect(function(input, gameProcessedEvent)
-		if gameProcessedEvent or input.UserInputType ~= Enum.UserInputType.MouseButton2 then return end
-		setRightMouseHeld(true)
-	end)
-
-	inputEndedConn = UserInputService.InputEnded:Connect(function(input, _gameProcessedEvent)
-		if input.UserInputType == Enum.UserInputType.MouseButton2 then
-			setRightMouseHeld(false)
-		end
-	end)
-
-	inputChangedConn = UserInputService.InputChanged:Connect(function(input, _gameProcessedEvent)
-		if not isRightMouseHeld or input.UserInputType ~= Enum.UserInputType.MouseMovement then return end
-
-		local delta = input.Delta
-		targetYaw = normalizeAngle(targetYaw - delta.X * TUNE.FREE_LOOK_SENSITIVITY)
-		targetPitch = math.clamp(targetPitch - delta.Y * TUNE.FREE_LOOK_SENSITIVITY, TUNE.FREE_LOOK_MIN_PITCH, TUNE.FREE_LOOK_MAX_PITCH)
-	end)
-
-	focusReleasedConn = UserInputService.WindowFocusReleased:Connect(function()
-		setRightMouseHeld(false)
-	end)
-end
-
-local function updateFreeLook(dt: number)
-	local freeLookTau = if isRightMouseHeld then TUNE.FREE_LOOK_RESPONSE_TAU else TUNE.FREE_LOOK_RETURN_TAU
-	local freeLookAlpha = alpha(dt, freeLookTau)
-
-	currentYaw = normalizeAngle(currentYaw + MathUtil.shortestArcDelta(targetYaw, currentYaw) * freeLookAlpha)
-	currentPitch += (targetPitch - currentPitch) * freeLookAlpha
-
-	if returningToDefault
-		and math.abs(currentYaw - defaultYaw) <= TUNE.FREE_LOOK_EPSILON
-		and math.abs(currentPitch - defaultPitch) <= TUNE.FREE_LOOK_EPSILON
-	then
-		currentYaw = defaultYaw
-		currentPitch = defaultPitch
-		targetYaw = defaultYaw
-		targetPitch = defaultPitch
-		returningToDefault = false
-	end
-
-	local blendTarget = if isRightMouseHeld or returningToDefault then 1 else 0
-	freeLookBlend += (blendTarget - freeLookBlend) * alpha(dt, TUNE.FREE_LOOK_BLEND_TAU)
-	if freeLookBlend < 0.001 then freeLookBlend = 0 end
 end
 
 local function findCameraFocusAttachment(model: Model): Attachment?
@@ -309,14 +177,6 @@ local function resolveOrbitFocus(fallbackPosition: Vector3): Vector3
 	end
 
 	return model:GetPivot().Position
-end
-
-local function applyFreeLook(cameraPos: Vector3, focusPosition: Vector3, rightDir: Vector3): Vector3
-	local yawRotation = CFrame.fromAxisAngle(Vector3.yAxis, currentYaw)
-	local yawedOffset = yawRotation:VectorToWorldSpace(cameraPos - focusPosition)
-	local yawedRight = yawRotation:VectorToWorldSpace(rightDir)
-	local pitchRotation = CFrame.fromAxisAngle(yawedRight, -currentPitch)
-	return focusPosition + pitchRotation:VectorToWorldSpace(yawedOffset)
 end
 
 local function readKartPose(): (Vector3, number)
@@ -390,11 +250,16 @@ local function step(dt: number)
 	local cameraPos = anchorPos - forwardDir * smDist + Vector3.yAxis * smHeight + rightDir * smLateral
 	local lookAt = anchorPos + forwardDir * TUNE.LOOK_AHEAD - Vector3.yAxis * TUNE.LOOK_DOWN_OFFSET
 	local orbitFocus = resolveOrbitFocus(anchorPos)
-	updateFreeLook(dt)
-	if freeLookBlend > 0 then
-		cameraPos = applyFreeLook(cameraPos, orbitFocus, rightDir)
+	local fl = freeLook
+	local flBlend = 0
+	if fl then
+		fl.step(dt)
+		flBlend = fl.blend()
+		if flBlend > 0 then
+			cameraPos = fl.applyOffset(cameraPos, orbitFocus, rightDir)
+		end
 	end
-	local finalLookAt = lookAt:Lerp(orbitFocus, freeLookBlend)
+	local finalLookAt = lookAt:Lerp(orbitFocus, flBlend)
 
 	if DEBUG_CAMERA_LOG then
 		print(string.format("[CAMERA] kartYaw=%.4f camYaw=%.4f camYawDelta=%.4f kartPos=(%.2f,%.2f,%.2f) camPos=(%.2f,%.2f,%.2f)",
@@ -413,8 +278,10 @@ local function onCharacterAdded()
 	if cam then
 		cam.CameraType = Enum.CameraType.Scriptable
 	end
-	resetFreeLookState()
-	restoreMouseBehavior()
+	if freeLook then
+		freeLook.detach()
+		freeLook = CameraFreeLook.attach()
+	end
 	initialized = false
 end
 
@@ -429,7 +296,6 @@ function KartCamera.start(model: Model, state: Types.KartState, stats: KartConfi
 	initialized = false
 	lastKartPos = Vector3.zero
 	prevSmYaw = 0
-	resetFreeLookState()
 
 	local cam = Workspace.CurrentCamera
 	if cam then
@@ -441,7 +307,7 @@ function KartCamera.start(model: Model, state: Types.KartState, stats: KartConfi
 	if localPlayer then
 		respawnConn = localPlayer.CharacterAdded:Connect(onCharacterAdded)
 	end
-	connectInput()
+	freeLook = CameraFreeLook.attach()
 
 	RunService:BindToRenderStep(BIND_NAME, Enum.RenderPriority.Camera.Value, step)
 	bound = true
@@ -453,8 +319,10 @@ function KartCamera.stop()
 		bound = false
 	end
 
-	disconnectInput()
-	resetFreeLookState()
+	if freeLook then
+		freeLook.detach()
+		freeLook = nil
+	end
 
 	if respawnConn then
 		respawnConn:Disconnect()
