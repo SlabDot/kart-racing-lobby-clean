@@ -72,38 +72,70 @@ local KartConfigs = require(Kart:WaitForChild("KartConfigs"))
 local Types = require(Kart:WaitForChild("Types"))
 local MathUtil = require(Kart:WaitForChild("MathUtil"))
 local CameraFreeLook = require(script.Parent:WaitForChild("CameraFreeLook"))
+local InputGather = require(script.Parent:WaitForChild("InputGather"))
 
 local KartCamera = {}
 
 local DEBUG_CAMERA_LOG = false
 
--- visual tunables
+-- visual tunables. Tuned to feel like MK8DX's default chase: low seat,
+-- tight yaw lock, exaggerated drift outside-shift, predictive peek into
+-- the turn from steering input, punchy speed/boost FOV.
 local TUNE = table.freeze({
-	IDLE_DIST = 14,
-	TOP_DIST = 18,
-	BOOST_DIST_BONUS = 4,
+	IDLE_DIST = 12,
+	TOP_DIST = 15,
+	BOOST_DIST_BONUS = 3,
 
-	IDLE_HEIGHT = 10,
-	TOP_HEIGHT = 14,
+	IDLE_HEIGHT = 7.5,
+	TOP_HEIGHT = 9.5,
 
-	LOOK_AHEAD = 18,
-	LOOK_DOWN_OFFSET = 1.5,
+	LOOK_AHEAD = 12,
+	LOOK_DOWN_OFFSET = 0.5,
 
-	IDLE_FOV = 65,
-	TOP_FOV = 67,
-	BOOST_FOV_PEAK = 8,
+	IDLE_FOV = 70,
+	TOP_FOV = 82,
+	BOOST_FOV_PEAK = 10,
 
-	DRIFT_LATERAL = 1.0,
+	DRIFT_LATERAL = 3.0,
+	STEER_LATERAL = 0.6,
+	STEER_LOOK_AHEAD_BIAS = 3.0,
 
-	YAW_TAU = 0.15,
-	LATERAL_TAU = 0.15,
-	DIST_TAU = 0.20,
-	HEIGHT_TAU = 0.20,
-	FOV_TAU = 0.20,
+	-- Banking: subtle steer bank, moderate drift bank. Both scaled by
+	-- speed in the step so low-speed wiggles don't tip the horizon.
+	STEER_ROLL = math.rad(3),
+	DRIFT_ROLL = math.rad(8),
+	ROLL_TAU = 0.18,
+
+	-- Pitch follow: when on a ramp the kart's vertical velocity tilts
+	-- the camera up/down, so jumps feel like you're looking up the
+	-- launch and landings feel like the world drops back in.
+	PITCH_FROM_VVEL = 0.012,
+	MAX_PITCH = math.rad(22),
+	MIN_PITCH = math.rad(-18),
+	PITCH_TAU = 0.18,
+
+	-- Landing punch: small downward camera dip on touchdown so impact
+	-- registers. Decays out with HEIGHT_TAU.
+	LAND_DIP = 1.2,
+	LAND_TRIGGER_VVEL = -25,
+
+	-- Tighter follow: lower taus = camera tracks the kart more closely.
+	-- Was previously trailing by too much; user reported "camera lags too
+	-- much behind". These values keep things smooth without feeling like
+	-- the camera is on a rubber band.
+	YAW_TAU = 0.08,
+	LATERAL_TAU = 0.12,
+	STEER_TAU = 0.12,
+	DIST_TAU = 0.15,
+	HEIGHT_TAU = 0.10,
+	FOV_TAU = 0.15,
 	BOOST_FOV_ATTACK_TAU = 0.06,
 	BOOST_FOV_DECAY_TAU = 0.30,
-	AIR_Y_TAU = 0.60,
-	GROUND_Y_TAU = 0.10,
+	AIR_Y_TAU = 0.50,
+	GROUND_Y_TAU = 0.08,
+	-- VVEL smoothing kept (filters bump-induced single-tick spikes) but
+	-- short enough that real ramps still pitch the camera promptly.
+	VVEL_TAU = 0.10,
 
 	TELEPORT_THRESHOLD = 30,
 })
@@ -126,8 +158,21 @@ local smLateral = 0
 local smFov = 0
 local smBoostFov = 0
 local smAnchorY = 0
+local smSteer = 0
+local smRoll = 0
+local smPitch = 0
+local smLandDip = 0
+local smVerticalVel = 0
+local prevAirborne = false
 local lastKartPos = Vector3.zero
 local initialized = false
+
+local function readSteerInput(): number
+	-- Live keyboard intent, not the integrator's smoothed value. Camera
+	-- needs to peek into the turn the instant the player presses A/D.
+	local snap = InputGather.snapshot()
+	return math.clamp(snap.steer, -1, 1)
+end
 
 local function alpha(dt: number, tau: number): number
 	return 1 - math.exp(-dt / tau)
@@ -210,15 +255,39 @@ local function step(dt: number)
 	local targetHeight = TUNE.IDLE_HEIGHT + (TUNE.TOP_HEIGHT - TUNE.IDLE_HEIGHT) * speedNorm
 	local targetFov = TUNE.IDLE_FOV + (TUNE.TOP_FOV - TUNE.IDLE_FOV) * speedNorm
 	local targetBoostFov = if boosting then TUNE.BOOST_FOV_PEAK else 0
+	local steerInput = readSteerInput()
 	local targetLateral
 	if drifting then
+		-- Camera swings to the OUTSIDE of the drift (opposite the slip)
+		-- so the player sees where they're sliding toward — MK8DX feel.
 		local slip = MathUtil.shortestArcDelta(s.yaw, s.velDirAngle)
 		local slipRatio = math.clamp(slip / stats.DriftMaxSlipAngle, -1, 1)
-		targetLateral = slipRatio * TUNE.DRIFT_LATERAL
+		targetLateral = -slipRatio * TUNE.DRIFT_LATERAL
 	else
-		targetLateral = 0
+		-- While just turning, shift slightly into the turn to peek around
+		-- the corner. Scales with speed so low-speed wiggles don't slosh
+		-- the camera.
+		targetLateral = steerInput * TUNE.STEER_LATERAL * speedNorm
 	end
 	local targetAnchorY = kartPos.Y
+
+	-- Roll into the turn. Drift dominates; pure steer adds a faint bank.
+	local rollSign = if drifting
+		then -math.sign(MathUtil.shortestArcDelta(s.yaw, s.velDirAngle))
+		else -steerInput
+	local rollMagnitude = if drifting then TUNE.DRIFT_ROLL else TUNE.STEER_ROLL * speedNorm
+	local targetRoll = rollSign * rollMagnitude
+
+	-- Pitch from vertical velocity. Going up a ramp (vvel > 0) tilts the
+	-- camera up; falling tilts it down. Smooth the vvel signal first so
+	-- single-tick spikes from small surface bumps don't pitch the camera —
+	-- only sustained vertical motion (real ramps / jumps) registers.
+	smVerticalVel = smVerticalVel + (s.verticalVel - smVerticalVel) * alpha(dt, TUNE.VVEL_TAU)
+	local targetPitch = math.clamp(smVerticalVel * TUNE.PITCH_FROM_VVEL, TUNE.MIN_PITCH, TUNE.MAX_PITCH)
+
+	-- Landing punch: kart was airborne with downward velocity, now grounded.
+	local justLanded = prevAirborne and (not airborne) and (s.verticalVel <= TUNE.LAND_TRIGGER_VVEL)
+	prevAirborne = airborne
 
 	if needsSnap then
 		smYaw = kartYaw
@@ -228,6 +297,11 @@ local function step(dt: number)
 		smBoostFov = targetBoostFov
 		smLateral = targetLateral
 		smAnchorY = targetAnchorY
+		smSteer = steerInput
+		smRoll = targetRoll
+		smPitch = targetPitch
+		smLandDip = 0
+		smVerticalVel = s.verticalVel
 		initialized = true
 	else
 		local yTau = if airborne then TUNE.AIR_Y_TAU else TUNE.GROUND_Y_TAU
@@ -240,6 +314,13 @@ local function step(dt: number)
 		smLateral = smLateral + (targetLateral - smLateral) * alpha(dt, TUNE.LATERAL_TAU)
 		smAnchorY = smAnchorY + (targetAnchorY - smAnchorY) * alpha(dt, yTau)
 		smBoostFov = smBoostFov + (targetBoostFov - smBoostFov) * alpha(dt, boostFovTau)
+		smSteer = smSteer + (steerInput - smSteer) * alpha(dt, TUNE.STEER_TAU)
+		smRoll = smRoll + (targetRoll - smRoll) * alpha(dt, TUNE.ROLL_TAU)
+		smPitch = smPitch + (targetPitch - smPitch) * alpha(dt, TUNE.PITCH_TAU)
+		if justLanded then
+			smLandDip = TUNE.LAND_DIP
+		end
+		smLandDip = smLandDip + (0 - smLandDip) * alpha(dt, TUNE.HEIGHT_TAU)
 	end
 
 	-- Kart Body's visual front is its local -X (per Integrator.forwardFromYaw),
@@ -247,8 +328,12 @@ local function step(dt: number)
 	local forwardDir = Vector3.new(-math.cos(smYaw), 0, math.sin(smYaw))
 	local rightDir = Vector3.new(-forwardDir.Z, 0, forwardDir.X)
 	local anchorPos = Vector3.new(kartPos.X, smAnchorY, kartPos.Z)
-	local cameraPos = anchorPos - forwardDir * smDist + Vector3.yAxis * smHeight + rightDir * smLateral
-	local lookAt = anchorPos + forwardDir * TUNE.LOOK_AHEAD - Vector3.yAxis * TUNE.LOOK_DOWN_OFFSET
+	local cameraPos = anchorPos - forwardDir * smDist + Vector3.yAxis * (smHeight - smLandDip) + rightDir * smLateral
+	local lookAt = anchorPos
+		+ forwardDir * TUNE.LOOK_AHEAD
+		+ rightDir * (smSteer * TUNE.STEER_LOOK_AHEAD_BIAS * speedNorm)
+		- Vector3.yAxis * TUNE.LOOK_DOWN_OFFSET
+		+ Vector3.yAxis * (smPitch * TUNE.LOOK_AHEAD)
 	local orbitFocus = resolveOrbitFocus(anchorPos)
 	local fl = freeLook
 	local flBlend = 0
@@ -269,7 +354,9 @@ local function step(dt: number)
 	end
 	prevSmYaw = smYaw
 
-	cam.CFrame = CFrame.lookAt(cameraPos, finalLookAt)
+	-- Bake roll around the camera's own forward axis so banking tips the
+	-- horizon without disturbing the look direction.
+	cam.CFrame = CFrame.lookAt(cameraPos, finalLookAt) * CFrame.fromAxisAngle(Vector3.zAxis, smRoll)
 	cam.FieldOfView = smFov + smBoostFov
 end
 

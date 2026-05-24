@@ -136,6 +136,17 @@ function Lifecycle.new(ctx: Context)
 		local stats = KartConfigs.resolveForModel(kartId, kartModel)
 		local state = Tick.initialState(body.CFrame, 0)
 
+		-- Wall-detection probe: yaw-oriented box matching the kart's visual
+		-- OBB footprint, so collision response depends on which face contacts
+		-- the wall (rear-end vs side-swipe vs head-on) instead of being
+		-- rotation-symmetric. Welded to the body, so the weld carries its
+		-- spawn-time orientation and the probe rotates with kart yaw.
+		--
+		-- X/Z dimensions = full OBB footprint (kart visual envelope).
+		-- Y band starts at body bottom and reaches the OBB top: this keeps the
+		-- probe at kart-body level (walls register) while the bottom seam
+		-- stays above the floor (ramps and floor seams slip under instead of
+		-- triggering as wall overlaps).
 		local bbCFrame, bbSize = kartModel:GetBoundingBox()
 		local bodyBottomY = body.Position.Y - body.Size.Y / 2
 		local obbTopY = bbCFrame.Position.Y + bbSize.Y / 2

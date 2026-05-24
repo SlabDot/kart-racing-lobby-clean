@@ -48,7 +48,9 @@ local function newBasePart(): Part
 	p.CanQuery = false
 	p.CanTouch = false
 	p.Massless = true
-	p.Material = Enum.Material.Neon
+	-- SmoothPlastic = matte, no glow. Was Neon (over-bright in dark areas
+	-- and harder to read at a glance).
+	p.Material = Enum.Material.SmoothPlastic
 	p.CastShadow = false
 	return p
 end
