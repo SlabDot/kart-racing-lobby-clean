@@ -60,9 +60,21 @@ local function fireUnstuck()
 end
 
 function InputGather.startListening()
+	print("[KartDebug] InputGather.startListening() -- key listener attached")
 	UserInputService.InputBegan:Connect(function(input, gpe)
-		if gpe then return end
 		local kc = input.KeyCode
+		-- Diagnostic logging for the debug-toggle keys. Logged BEFORE the
+		-- gpe early-return so we can see when Roblox is silently dropping
+		-- them (chat focused, another UI swallowed it, etc).
+		if kc == Enum.KeyCode.P
+			or kc == Enum.KeyCode.F7
+			or kc == Enum.KeyCode.F3
+			or kc == Enum.KeyCode.F2
+		then
+			print(string.format("[KartDebug] InputBegan kc=%s gpe=%s",
+				tostring(kc), tostring(gpe)))
+		end
+		if gpe then return end
 		if isSteerLeft(kc) then
 			steerLeft = true
 			if drift then driftSteer = -1 end
@@ -79,6 +91,40 @@ function InputGather.startListening()
 		elseif kc == UNSTUCK_KEY then fireUnstuck()
 		elseif kc == Enum.KeyCode.One then fireCoin(-1)
 		elseif kc == Enum.KeyCode.Two then fireCoin(1)
+		elseif kc == Enum.KeyCode.P then
+			-- Toggle the Ground-Y debug panel in DebugHUD. Shows raw vs.
+			-- smoothed resting Y, filter err and tau used this tick, and
+			-- kart Y itself — useful when tuning the integrator's low-pass
+			-- against a bumpy mesh road. Bound to P (not F5/F7) because
+			-- Studio reserves F5 for Play and laptops often map F-keys to
+			-- media controls behind a Fn-lock that swallows the keypress.
+			local now = workspace:GetAttribute("Kart_GroundY") == true
+			local nextVal = not now
+			workspace:SetAttribute("Kart_GroundY", nextVal)
+			print(string.format("[KartDebug] P pressed -- Ground-Y debug %s (workspace.Kart_GroundY=%s)",
+				if nextVal then "ON" else "OFF",
+				tostring(nextVal)))
+			pcall(function()
+				StarterGui:SetCore("SendNotification", {
+					Title = "Ground-Y debug",
+					Text = if nextVal then "ON (P to toggle)" else "OFF",
+					Duration = 2,
+				})
+			end)
+		elseif kc == Enum.KeyCode.F3 then
+			-- Toggle the kart debug viz (3D arrows + classified contact spheres).
+			-- Same workspace attribute OwnKartView's render bind reads via
+			-- DebugFlags.read("Viz"); flipping it here makes the viz visible
+			-- in-game without command-bar access.
+			local now = workspace:GetAttribute("Kart_Viz") == true
+			workspace:SetAttribute("Kart_Viz", not now)
+			pcall(function()
+				StarterGui:SetCore("SendNotification", {
+					Title = "Kart debug viz",
+					Text = if not now then "ON (F3 to toggle)" else "OFF",
+					Duration = 2,
+				})
+			end)
 		elseif kc == Enum.KeyCode.F2 then
 			-- Start a timed freeze. Auto-unfreezes after FreezeDurationFrames
 			-- frames; logs per-frame body/state/snap positions during the

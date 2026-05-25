@@ -66,6 +66,9 @@
         "Kart": {
           "$path": "src/ReplicatedStorage/Shared/Kart"
         },
+        "Abilities": {
+          "$path": "src/ReplicatedStorage/Shared/Abilities"
+        },
         "Network": {
           "$className": "ModuleScript",
           "$properties": {

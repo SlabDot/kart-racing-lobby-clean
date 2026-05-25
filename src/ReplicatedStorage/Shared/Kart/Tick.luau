@@ -27,7 +27,7 @@
 
 local Types = require(script.Parent.Types)
 local KartConfigs = require(script.Parent.KartConfigs)
-local SurfaceQuery = require(script.Parent.SurfaceQuery)
+local SurfaceFollow = require(script.Parent.SurfaceFollow)
 local Integrator = require(script.Parent.Integrator)
 local MathUtil = require(script.Parent.MathUtil)
 
@@ -40,7 +40,13 @@ function Tick.initialState(rootCFrame: CFrame, coins: number?): Types.KartState
 		yaw = yaw,
 		velDirAngle = yaw,
 		velocity = 0,
-		onGround = true,
+		-- onGround starts FALSE so the first integrator tick's surface query
+		-- decides reality. With onGround=true the stick-ground hack in the
+		-- integrator (within 3 studs of resting Y, force grounded) snaps the
+		-- kart down to ground level on tick 1 -- but if the kart was spawned
+		-- in air (floating spawn part, no ground below), that incorrectly
+		-- pins it instead of letting gravity take over.
+		onGround = false,
 		drift = false,
 		boostTimer = 0,
 		boostMagnitude = 0,
@@ -52,49 +58,14 @@ function Tick.initialState(rootCFrame: CFrame, coins: number?): Types.KartState
 		airHorizontalVel = nil,
 		justLeftGround = false,
 		lastGroundNormal = Vector3.yAxis,
-		groundYBias = 0,
+		rampTickCount = 0,
+		lastGroundInstance = nil,
 		pendingImpulse = Vector3.zero,
 		pendingSeparation = Vector3.zero,
 		collidedThisTick = false,
 		bounceStunTicksRemaining = 0,
 		sustainTimer = 0,
 		sustainBonus = 0,
-	}
-end
-
-function Tick.toSnapshot(
-	state: Types.KartState,
-	tickNum: number,
-	appliedClientTick: number,
-	stalled: boolean,
-	stallCount: number,
-	clientLagOffset: number,
-	kartId: string,
-	appliedSteer: number
-): Types.Snapshot
-	return {
-		tick = tickNum,
-		kartId = kartId,
-		position = state.position,
-		yaw = state.yaw,
-		velDirAngle = state.velDirAngle,
-		velocity = state.velocity,
-		drift = state.drift,
-		boostRemaining = state.boostTimer,
-		coins = state.coins,
-		surfaceName = state.surfaceName,
-		onGround = state.onGround,
-		verticalVel = state.verticalVel,
-		airHorizontalVel = state.airHorizontalVel,
-		steer = appliedSteer,
-		lastGroundNormal = state.lastGroundNormal,
-		appliedClientTick = appliedClientTick,
-		stalled = stalled,
-		stallCount = stallCount,
-		clientLagOffset = clientLagOffset,
-		collidedThisTick = state.collidedThisTick,
-		sustainTimer = state.sustainTimer,
-		sustainBonus = state.sustainBonus,
 	}
 end
 
@@ -106,7 +77,7 @@ function Tick.run(
 ): ()
 	local dt = stats.FixedDt
 
-	local surface = SurfaceQuery.sample(state.position, state.yaw, state.velocity, state.velDirAngle, stats, world.rcParams)
+	local surface = SurfaceFollow.sample(state.position, state.yaw, state.velocity, state.velDirAngle, stats, world.rcParams)
 
 	-- Boost panel rising-edge. Generic max-rule on boost magnitude / timer.
 	if surface.onGround then

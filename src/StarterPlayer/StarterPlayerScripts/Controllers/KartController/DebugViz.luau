@@ -5,7 +5,7 @@
 	a Part (and optional BillboardGui label) parented under
 	workspace._KartDebugViz, with a Debris lifetime for auto-cleanup.
 
-	Designed for immediate-mode use: call drawArrow/drawRay/etc. each frame
+	Designed for immediate-mode use: call drawArrow/drawLine/etc. each frame
 	you want the shape visible. The previous frame's parts fade out via
 	Debris over `lifetime` seconds (default ~0.1s = ~6 render frames at
 	60Hz), producing a short motion trail.
@@ -107,22 +107,6 @@ function DebugViz.drawArrow(origin: Vector3, direction: Vector3, color: Color3, 
 	Debris:AddItem(head, lifetime or DEFAULT_LIFETIME)
 end
 
--- Draw a ray from origin in unit direction of given length. Optionally show
--- a marker at the hit point if hitPos is provided.
-function DebugViz.drawRay(origin: Vector3, direction: Vector3, length: number, color: Color3, hitPos: Vector3?, lifetime: number?)
-	local end_ = origin + direction.Unit * length
-	DebugViz.drawLine(origin, end_, color, 0.08, lifetime)
-	if hitPos then
-		local hit = newBasePart()
-		hit.Color = color
-		hit.Shape = Enum.PartType.Ball
-		hit.Size = Vector3.new(0.4, 0.4, 0.4)
-		hit.CFrame = CFrame.new(hitPos)
-		hit.Parent = ensureContainer()
-		Debris:AddItem(hit, lifetime or DEFAULT_LIFETIME)
-	end
-end
-
 -- Draw a sphere at pos with given radius, color, and transparency.
 function DebugViz.drawSphere(pos: Vector3, radius: number, color: Color3, transparency: number?, label: string?, lifetime: number?)
 	local s = newBasePart()
@@ -134,24 +118,6 @@ function DebugViz.drawSphere(pos: Vector3, radius: number, color: Color3, transp
 	s.Parent = ensureContainer()
 	if label then attachLabel(s, label, color) end
 	Debris:AddItem(s, lifetime or DEFAULT_LIFETIME)
-end
-
--- Draw a box (kart-shape ghost) at given CFrame and size, transparent.
-function DebugViz.drawGhostBox(cf: CFrame, size: Vector3, color: Color3, transparency: number?, label: string?, lifetime: number?)
-	local b = newBasePart()
-	b.Color = color
-	b.Size = size
-	b.CFrame = cf
-	b.Transparency = transparency or 0.7
-	b.Parent = ensureContainer()
-	if label then attachLabel(b, label, color) end
-	Debris:AddItem(b, lifetime or DEFAULT_LIFETIME)
-end
-
--- Clear every active debug part. Useful when toggling viz off.
-function DebugViz.clearAll()
-	local c = container
-	if c and c.Parent then c:ClearAllChildren() end
 end
 
 return DebugViz

@@ -39,14 +39,6 @@ return {
 	EquippedAbility = "Jump",
 	OwnedAbilities = { "Jump" },
 
-	EquippedCosmetic = {
-		Wheels = "Default",
-	},
-
-	OwnedCosmetics = {
-		Wheels = { "Default" },
-	},
-	
 	OwnedGamepasses = ownedGamepasses,
 	PurchaseIdCache = purchaseIdCache,
 	GiftHistory = giftHistory,

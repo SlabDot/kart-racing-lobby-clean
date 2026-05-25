@@ -31,7 +31,6 @@ local DataService = require(script.Parent.Parent.DataService)
 local Config = require(script.Parent.Config)
 
 local CollisionGroups = require(script.Parent.Physics.Groups)
-local CastParams = require(script.Parent.Physics.CastParams)
 local DriverMount = require(script.Parent.Lifecycle.DriverMount)
 local Lifecycle = require(script.Parent.Lifecycle.Spawn)
 local Unstuck = require(script.Parent.Lifecycle.Unstuck)
@@ -86,6 +85,25 @@ local function destroyKart(player: Player) lifecycle.destroyKart(player) end
 local function spawnKart(player: Player) lifecycle.spawnKart(player) end
 local function onCharacterAdded(player: Player, character: Model) lifecycle.onCharacterAdded(player, character) end
 
+-- Switch the active kart for a player. Validates ownership, persists the
+-- selection (so it survives respawn/rejoin), and respawns the kart in
+-- place. Returns (success, errorReason?) -- errorReason is one of
+-- "unknown-kart" / "not-owned" / "no-profile" / "no-character" /
+-- "spawn-failed". Callers: network event handler (KartEquipRequest), the
+-- monetization award flow (after granting a paid kart), debug commands.
+function KartService.SetEquippedKart(player: Player, kartId: string): (boolean, string?)
+	if not lifecycle then return false, "not-ready" end
+	return lifecycle.setEquippedKart(player, kartId)
+end
+
+-- Destroy and respawn the player's active kart with whatever kartId is
+-- currently equipped (no equip change). Useful for "reset to spawn" UX or
+-- recovering from an unrecoverable stuck state.
+function KartService.RespawnKart(player: Player): boolean
+	if not lifecycle then return false end
+	return lifecycle.respawnKart(player)
+end
+
 function KartService:Init()
 	CollisionGroups.setup()
 	templatesFolder = ReplicatedStorage:WaitForChild("KartTemplates") :: Folder
@@ -127,6 +145,7 @@ function KartService:Start()
 		karts = karts,
 		COIN_RATE = Config.COIN_RATE,
 		UNSTUCK_RATE = Config.UNSTUCK_RATE,
+		EQUIP_RATE = Config.EQUIP_RATE,
 		UNSTUCK_COOLDOWN_SECONDS = Config.UNSTUCK_COOLDOWN_SECONDS,
 		DEBUG_COIN_REMOTE_ENABLED = DEBUG_COIN_REMOTE_ENABLED,
 		Unstuck = Unstuck,
@@ -135,6 +154,7 @@ function KartService:Start()
 		isDriverMounted = isDriverMounted,
 		destroyKart = destroyKart,
 		rebuildServerCastFilters = lifecycle.rebuildServerCastFilters,
+		setEquippedKart = lifecycle.setEquippedKart,
 	})
 
 	local function bindPlayer(player: Player)
@@ -149,34 +169,11 @@ function KartService:Start()
 	for _, player in Players:GetPlayers() do
 		bindPlayer(player)
 	end
-end
 
--- Dummy karts are not supported in the network-ownership rebuild — they
--- needed a server-side simulation loop to drive their behavior, and that
--- loop no longer exists. Stubs left so KartDebug.luau loads without errors;
--- they warn and return nil/empty.
-function KartService.SpawnDummy(_kartId: string, _cframe: CFrame, _behaviorFn: any): number?
-	warn("[KartService] SpawnDummy is not supported in the network-ownership build")
-	return nil
+	if Config.ADMIN_COMMANDS_ENABLED then
+		local AdminCommands = require(script.Parent.AdminCommands)
+		AdminCommands.attach({ KartService = KartService, DataService = DataService })
+	end
 end
-
-function KartService.DespawnDummy(_id: number): boolean
-	return false
-end
-
-function KartService.ListDummies(): { number }
-	return {}
-end
-
--- CastParams kept reachable for external callers (e.g. unstuck after
--- ownership swap may want refreshed filters). Server filters are kept in
--- inst.world directly now; this is a no-op shim.
-function KartService.RebuildCastParams(inst: any)
-	if lifecycle and inst then lifecycle.rebuildServerCastFilters(inst) end
-end
-
--- Reference CastParams so the require stays live for any future helper that
--- needs the shared filter-building helpers.
-local _CastParams = CastParams
 
 return KartService

@@ -190,6 +190,15 @@ function KartConfigs.exists(kartId: string): boolean
 	return PerKartConfigs[kartId] ~= nil
 end
 
+function KartConfigs.allKartIds(): { string }
+	local ids: { string } = {}
+	for id in PerKartConfigs do
+		table.insert(ids, id)
+	end
+	table.sort(ids)
+	return ids
+end
+
 function KartConfigs.massOf(kartId: string): number
 	local p = PerKartConfigs[kartId]
 	return if p then p.Mass else 1.0

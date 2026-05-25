@@ -20,13 +20,9 @@
 	    from Body.CFrame after a server-driven teleport.
 ]]
 
-local CollectionService = game:GetService("CollectionService")
-local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local RunService = game:GetService("RunService")
 local StarterGui = game:GetService("StarterGui")
-
-local KART_PROBE_TAG = "KartProbe"
 
 local Shared = ReplicatedStorage:WaitForChild("Shared")
 local Utilities = Shared:WaitForChild("Utilities")
@@ -42,18 +38,35 @@ local ZapClient = require(ReplicatedStorage:WaitForChild("ZapClient"))
 local InputGather = require(script.Parent:WaitForChild("InputGather"))
 local DebugHUD = require(script.Parent:WaitForChild("DebugHUD"))
 local WheelAnimator = require(script.Parent:WaitForChild("WheelAnimator"))
+local AbilityClient = require(script.Parent:WaitForChild("AbilityClient"))
 local KartCamera = require(script.Parent:WaitForChild("KartCamera"))
 local ChassisTilt = require(script.Parent:WaitForChild("ChassisTilt"))
 local KartFX = require(script.Parent:WaitForChild("KartFX"))
 local RemoteContactProvider = require(script.Parent:WaitForChild("RemoteContactProvider"))
-local Debug = require(script.Parent:WaitForChild("Debug"))
-local DebugViz = require(script.Parent:WaitForChild("DebugViz"))
 local KartDebug = require(script.Parent:WaitForChild("KartDebug"))
+local DebugFlags = require(Kart:WaitForChild("DebugFlags"))
 
 -- Cap on sim ticks per Heartbeat so a single long hitch doesn't burn CPU
 -- catching up indefinitely. Anything dropped is silently skipped — the kart
 -- just doesn't move during the hitch, which is correct.
 local MAX_SIM_TICKS_PER_HEARTBEAT = 4
+
+-- Vanilla UnreliableRemoteEvent for high-frequency driver-to-server pose
+-- updates. Created server-side in KartService/Net/Inbound.luau. We use a
+-- plain remote (not Zap) because the Zap-generated client is regenerated
+-- by hand-running the plugin, and the pose hot path can't quietly noop
+-- when the codegen is behind the IDL.
+local eventsFolder = ReplicatedStorage:WaitForChild("Events", 30)
+local kartPoseRemote: UnreliableRemoteEvent? = nil
+if eventsFolder then
+	local found = eventsFolder:WaitForChild("KartPoseUpdate", 30)
+	if found and found:IsA("UnreliableRemoteEvent") then
+		kartPoseRemote = found
+	end
+end
+if not kartPoseRemote then
+	warn("[OwnKartView] KartPoseUpdate remote missing — peers will see frozen karts")
+end
 
 local function showUnstuckResult(result)
 	local success = result.Success == true
@@ -117,6 +130,7 @@ function OwnKartView.attach(kartModel: Model, kartId: string): Handle
 	local templateModel = ReplicatedStorage.KartTemplates:FindFirstChild(kartId) :: Model?
 	local stats = KartConfigs.resolveForModel(kartId, templateModel or kartModel)
 	local state = Tick.initialState(rootPart.CFrame, 0)
+
 	local snapshotBoostMagnitudeFallback = inferBoostMagnitudeFallback()
 	local viewTrove = ModuleUtils.Trove.new()
 
@@ -144,7 +158,16 @@ function OwnKartView.attach(kartModel: Model, kartId: string): Handle
 	local latestInput: Types.Input? = nil
 	local clientTick = 0
 
+	-- Per-tick wall-hit / collision pulse counters. Spectators detect the
+	-- attribute value change (not its absolute number) and trigger a
+	-- one-frame VFX. Saves having to flip a boolean back to false.
+	local wallHitPulse = 0
+	local collidedPulse = 0
 	local function publishContactAttributes()
+		-- Local-only attributes (RemoteContactProvider on this client reads
+		-- these for kart-vs-kart contact prediction). Client-set attributes
+		-- do NOT replicate to other clients; cross-client pose sync goes via
+		-- the KartPoseUpdate Unreliable event below.
 		local cosA = math.cos(state.velDirAngle)
 		local sinA = math.sin(state.velDirAngle)
 		local velVec = Vector3.new(-cosA * state.velocity, 0, sinA * state.velocity)
@@ -152,15 +175,31 @@ function OwnKartView.attach(kartModel: Model, kartId: string): Handle
 		kartModel:SetAttribute("SnapYaw", state.yaw)
 		kartModel:SetAttribute("SnapVelocity", velVec)
 		kartModel:SetAttribute("SnapTimestamp", os.clock())
-	end
-
-	local function syncCharacterToSeat()
-		if not seatPart or not seatPart.Parent then return end
-		local character = Players.LocalPlayer.Character
-		if not character then return end
-		local hrp = character:FindFirstChild("HumanoidRootPart") :: BasePart?
-		if not hrp then return end
-		hrp.CFrame = seatPart.CFrame + Vector3.new(0, 1.5, 0)
+		kartModel:SetAttribute("Drifting", state.drift)
+		kartModel:SetAttribute("OnGround", state.onGround)
+		kartModel:SetAttribute("BoostActive", state.boostTimer > 0)
+		if state.wallHitFlag then
+			wallHitPulse += 1
+			kartModel:SetAttribute("WallHitPulse", wallHitPulse)
+		end
+		if state.collidedThisTick then
+			collidedPulse += 1
+			kartModel:SetAttribute("CollidedPulse", collidedPulse)
+		end
+		-- Stream pose to the server via Unreliable event. Server applies
+		-- yaw-only Body.CFrame; chassis tilt is per-client cosmetic via
+		-- ChassisTilt's Body.PivotOffset and doesn't go over the wire.
+		if kartPoseRemote then
+			kartPoseRemote:FireServer(
+				state.position,
+				state.yaw,
+				state.velDirAngle,
+				state.velocity,
+				state.drift,
+				state.onGround,
+				state.boostTimer > 0
+			)
+		end
 	end
 
 	-- Re-bootstrap predicted state from the live Body whenever the server
@@ -184,7 +223,6 @@ function OwnKartView.attach(kartModel: Model, kartId: string): Handle
 		state.collidedThisTick = false
 		state.justLeftGround = false
 		state.lastGroundNormal = Vector3.yAxis
-		state.groundYBias = 0
 		state.bounceStunTicksRemaining = 0
 		state.sustainTimer = 0
 		state.sustainBonus = 0
@@ -354,10 +392,12 @@ function OwnKartView.attach(kartModel: Model, kartId: string): Handle
 	local wheelHandle = WheelAnimator.attach(kartModel, state, getInput, stats)
 	local tiltHandle = ChassisTilt.attach(kartModel, state)
 	local fxHandle = KartFX.attach(kartModel, state, getInput)
+	local abilityHandle = AbilityClient.attach(state)
 	KartCamera.start(kartModel, state, stats)
 	viewTrove:Add(function() wheelHandle.detach() end)
 	viewTrove:Add(function() tiltHandle.detach() end)
 	viewTrove:Add(function() fxHandle.detach() end)
+	viewTrove:Add(function() abilityHandle.detach() end)
 	viewTrove:Add(function() KartCamera.stop() end)
 
 	InputGather.coinDeltaCallback = function(delta)
@@ -381,22 +421,89 @@ function OwnKartView.attach(kartModel: Model, kartId: string): Handle
 	end)
 
 	-- ===== Render: write pose to Body =====
-	-- Alpha-lerp between prev and current physics states. alpha rises
-	-- through the current sim window as the accumulator fills, then resets
-	-- to 0 when fixedStep snapshots prev = state and advances state. Result:
-	-- one Body.CFrame write per render frame, smoothly interpolated, frame-
-	-- rate independent.
-	viewTrove:BindToRenderStep(poseBindName, Enum.RenderPriority.Camera.Value - 2, function()
+	-- Yaw-only PivotTo. Tilt is applied separately by ChassisTilt
+	-- (attached above), which sets Body.PivotOffset = tilt:Inverse() at
+	-- render priority Camera-1, AFTER this write. Net Body.CFrame =
+	-- yaw_only * tilt, but Model:GetPivot() stays yaw-only so KartCamera
+	-- reads clean yaw. Trying to bake tilt into this PivotTo races
+	-- ChassisTilt at the same frame — don't.
+	--
+	-- Y de-jitter on the rendered position only (state.position.Y is
+	-- still the raw ground sample for the integrator).
+	local renderY = prevPos.Y
+	local Y_TAU = 0.05
+
+	-- Welded debug "tilt rod" — a single tall thin Part on the kart's
+	-- left side, rigidly attached to Body. Because it's part of the
+	-- kart's rigid assembly, whatever tilt the PivotTo applies to Body
+	-- the rod inherits visibly. When the chassis is upright the rod
+	-- points straight up; when the kart leans on a bank the rod tips
+	-- with it. Created lazily on first P-toggle.
+	local tiltRods: { Part } = {}
+	local function ensureTiltRods()
+		if #tiltRods > 0 then return end
+		-- Horizontal bar lying along the kart's local forward axis (X).
+		-- When the kart is flat the bar is parallel to the ground; when
+		-- the kart pitches, the bar visibly tips out of horizontal so
+		-- the tilt is easy to read against the world. Offset places it
+		-- 1 stud above the chassis on the side. 10 studs long so even
+		-- a few degrees of pitch is clearly visible at the ends.
+		local sideOffset = Vector3.new(0, 1, -4)
+		local p = Instance.new("Part")
+		p.Name = "_kartTiltRod"
+		p.Anchored = false
+		p.CanCollide = false
+		p.CanQuery = false
+		p.CanTouch = false
+		p.Massless = true
+		p.Material = Enum.Material.Neon
+		p.Color = Color3.fromRGB(255, 230, 60)
+		p.Size = Vector3.new(10, 0.3, 0.3)
+		p.CFrame = rootPart.CFrame * CFrame.new(sideOffset)
+		p.Parent = kartModel
+		local w = Instance.new("Weld")
+		w.Part0 = rootPart
+		w.Part1 = p
+		w.C0 = CFrame.new(sideOffset)
+		w.Parent = p
+		table.insert(tiltRods, p)
+		print("[KartDebug] Tilt rod created — horizontal bar along kart forward, tips with chassis pitch.")
+	end
+	local function destroyTiltRods()
+		for _, p in tiltRods do p:Destroy() end
+		table.clear(tiltRods)
+	end
+	local lastDebugOn = false
+	viewTrove:Add(destroyTiltRods)
+	viewTrove:BindToRenderStep(poseBindName, Enum.RenderPriority.Camera.Value - 2, function(dt)
 		if not kartModel.Parent or not rootPart.Parent then return end
 		local alpha = math.clamp(accumulator / stats.FixedDt, 0, 1)
-		local renderPos = prevPos:Lerp(state.position, alpha)
+		local targetPos = prevPos:Lerp(state.position, alpha)
 		local renderYaw = prevYaw + MathUtil.shortestArcDelta(state.yaw, prevYaw) * alpha
+
+		-- Y de-jitter on the rendered Y (state.position.Y is still raw).
+		local yAlpha = 1 - math.exp(-dt / Y_TAU)
+		renderY = renderY + (targetPos.Y - renderY) * yAlpha
+		local renderPos = Vector3.new(targetPos.X, renderY, targetPos.Z)
+
 		kartModel:PivotTo(CFrame.new(renderPos) * CFrame.fromOrientation(0, renderYaw, 0))
-		syncCharacterToSeat()
+
+		-- Show/hide the welded debug rods based on the P toggle. They
+		-- visually expose Body.PivotOffset (set by ChassisTilt) so the
+		-- tilt is easy to verify in-world.
+		local debugOn = workspace:GetAttribute("Kart_GroundY") == true
+		if debugOn ~= lastDebugOn then
+			lastDebugOn = debugOn
+			if debugOn then
+				ensureTiltRods()
+			else
+				destroyTiltRods()
+			end
+		end
 	end)
 
 	-- ===== Debug viz =====
-	-- Minimal wall debug viz (Debug.Viz = true). Three arrows + status:
+	-- Minimal wall debug viz (workspace:SetAttribute("Kart_Viz", true)). Three arrows + status:
 	--   ORANGE arrow  yaw — where kart body is facing
 	--   YELLOW arrow  velocity — where kart is actually moving
 	--   RED arrow     wall force — direction of wall push (only on contact)
@@ -404,37 +511,18 @@ function OwnKartView.attach(kartModel: Model, kartId: string): Handle
 	-- overlap contact spheres at wall touch points.
 	local vizBindName = "KartOwnViz_" .. nextHandleId
 
-	-- Single RaycastParams reused per frame for the wall probes. Exclude self
-	-- + characters (same set the integrator excludes).
-	local wallProbeRcp = RaycastParams.new()
-	wallProbeRcp.FilterType = Enum.RaycastFilterType.Exclude
-	wallProbeRcp.IgnoreWater = true
-
-	local function probeRay(originPos: Vector3, direction: Vector3, length: number, labelPrefix: string)
-		wallProbeRcp.FilterDescendantsInstances = { kartModel,
-			Players.LocalPlayer and Players.LocalPlayer.Character or nil }
-		local dir = direction.Unit * length
-		local hit = workspace:Raycast(originPos, dir, wallProbeRcp)
-		if not hit then
-			DebugViz.drawLine(originPos, originPos + dir,
-				Color3.fromRGB(120, 120, 120), 0.06, nil, labelPrefix .. " (clear)")
-			return
-		end
-		local isWallLike = hit.Normal.Y <= 0.7
-		local color = if isWallLike then Color3.fromRGB(255, 60, 60) else Color3.fromRGB(60, 255, 100)
-		local tag = if isWallLike then "WALL" else "floor"
-		local partName = if hit.Instance then hit.Instance.Name else "?"
-		DebugViz.drawLine(originPos, hit.Position, color, 0.1, nil,
-			string.format("%s %s %s nY=%.2f d=%.1f", labelPrefix, tag, partName, hit.Normal.Y, hit.Distance))
-		DebugViz.drawSphere(hit.Position, 0.35, color, 0.2, nil)
-		DebugViz.drawArrow(hit.Position, hit.Normal * 2.5, color, nil)
-	end
-
 	-- One-time HUD setup (idempotent).
 	KartDebug.setup()
 
 	viewTrove:BindToRenderStep(vizBindName, Enum.RenderPriority.Camera.Value + 10, function()
-		if not Debug.Viz or not kartModel.Parent then return end
+		if not kartModel.Parent then return end
+		-- Either the F3 master viz flag (Kart_Viz) OR the P ground-Y
+		-- flag (Kart_GroundY) keeps the viz call alive. Each individual
+		-- block inside KartDebug.update gates itself on the right flag,
+		-- so this only decides "is anyone interested at all".
+		local vizOn = DebugFlags.read("Viz")
+		local groundOn = workspace:GetAttribute("Kart_GroundY") == true
+		if not vizOn and not groundOn then return end
 		KartDebug.update({
 			state = state,
 			stats = stats,
@@ -457,8 +545,6 @@ function OwnKartView.attach(kartModel: Model, kartId: string): Handle
 		viewTrove:Clean()
 	end
 
-	-- onSnapshot is a no-op now (the controller still calls it for any
-	-- legacy code paths that haven't been pruned yet).
 	return { onSnapshot = function(_snap) end, detach = detach }
 end
 

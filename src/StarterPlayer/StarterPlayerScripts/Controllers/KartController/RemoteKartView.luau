@@ -10,9 +10,10 @@
 	local Body.CFrame toward the latest snap pose with a short time
 	constant — smooth motion without a snapshot queue.
 
-	HRP sync: the driver character's HRP is anchored on every machine
-	(DriverMount). Each frame we set the local HRP CFrame from the seat so
-	the rider appears in the kart.
+	HRP sync: handled by a real Weld on the server in DriverMount (HRP
+	Part1, anchored seat Part0). The seat moves with the kart on every
+	machine via the server's PivotTo replication, and the weld pulls the
+	rider along automatically — no per-frame HRP.CFrame writes here.
 
 	Cosmetics (wheels, tilt, FX) read state.* — we synthesize state.velocity
 	and synthInput.steer from the published attributes + Body yaw rate.
@@ -84,19 +85,6 @@ function RemoteKartView.attach(kartModel: Model, kartId: string): Handle
 	}
 	local getInput = function() return synthInput end
 
-	local seatPart = kartModel:FindFirstChildOfClass("Seat") :: Seat?
-	local ownerUserId = kartModel:GetAttribute("OwnerUserId")
-	local function resolveDriverHRP(): BasePart?
-		if typeof(ownerUserId) ~= "number" then return nil end
-		local driver = Players:GetPlayerByUserId(ownerUserId)
-		if not driver or driver == Players.LocalPlayer then return nil end
-		local character = driver.Character
-		if not character then return nil end
-		local hrp = character:FindFirstChild("HumanoidRootPart")
-		if hrp and hrp:IsA("BasePart") then return hrp end
-		return nil
-	end
-
 	-- ===== Cosmetic LOD =====
 	local function getLocalFocusPosition(): Vector3?
 		local localPlayer = Players.LocalPlayer
@@ -140,25 +128,15 @@ function RemoteKartView.attach(kartModel: Model, kartId: string): Handle
 	viewTrove:Add(function() wheelHandle.detach() end)
 
 	-- ===== Target pose tracking =====
-	-- targetPos / targetYaw are the latest values published by the driver
-	-- (read from attributes). renderPos / renderYaw are what we actually
-	-- draw — exponentially smoothed toward target each frame.
+	-- Read directly from Body.CFrame each frame. The server applies the
+	-- driver's pose updates (via KartPoseUpdate) to the anchored Body, so
+	-- Body.CFrame is the authoritative source on every other client.
+	-- renderPos / renderYaw are what we actually draw -- exponentially
+	-- smoothed toward target.
 	local function readTargetPose(): (Vector3, number)
-		local snapPosAttr = kartModel:GetAttribute("SnapPosition")
-		local snapYawAttr = kartModel:GetAttribute("SnapYaw")
-		local pos: Vector3
-		local yaw: number
-		if typeof(snapPosAttr) == "Vector3" then
-			pos = snapPosAttr
-		else
-			pos = rootPart.Position
-		end
-		if typeof(snapYawAttr) == "number" then
-			yaw = snapYawAttr
-		else
-			yaw = select(2, rootPart.CFrame:ToOrientation())
-		end
-		return pos, yaw
+		local cf = rootPart.CFrame
+		local _, yaw = cf:ToOrientation()
+		return cf.Position, yaw
 	end
 
 	local initialPos, initialYaw = readTargetPose()
@@ -166,15 +144,6 @@ function RemoteKartView.attach(kartModel: Model, kartId: string): Handle
 	local targetYaw = initialYaw
 	local renderPos = initialPos
 	local renderYaw = initialYaw
-
-	viewTrove:Connect(kartModel:GetAttributeChangedSignal("SnapPosition"), function()
-		local p = kartModel:GetAttribute("SnapPosition")
-		if typeof(p) == "Vector3" then targetPos = p end
-	end)
-	viewTrove:Connect(kartModel:GetAttributeChangedSignal("SnapYaw"), function()
-		local y = kartModel:GetAttribute("SnapYaw")
-		if typeof(y) == "number" then targetYaw = y end
-	end)
 
 	-- ===== Cosmetic state pull =====
 	local lastYaw: number = initialYaw
@@ -198,6 +167,13 @@ function RemoteKartView.attach(kartModel: Model, kartId: string): Handle
 			state.velDirAngle = yawForCosmetics
 		end
 
+		-- Effect-sync attributes published by the driver's OwnKartView. KartFX
+		-- gates on state.drift / state.onGround / state.boostTimer; pulling
+		-- these here lets spectators see the same FX the driver sees.
+		state.drift = kartModel:GetAttribute("Drifting") == true
+		state.onGround = kartModel:GetAttribute("OnGround") ~= false
+		state.boostTimer = if kartModel:GetAttribute("BoostActive") == true then 1 else 0
+
 		-- Steer estimate from yaw rate (no extra attribute traffic needed).
 		local dt = math.max(now - lastYawAt, 1 / 240)
 		local yawDelta = MathUtil.shortestArcDelta(yawForCosmetics, lastYaw)
@@ -205,14 +181,28 @@ function RemoteKartView.attach(kartModel: Model, kartId: string): Handle
 		synthInput.steer = math.clamp(yawRate / 2.0, -1, 1)
 		lastYaw = yawForCosmetics
 		lastYawAt = now
-
-		local coinsAttr = kartModel:GetAttribute("Coins")
-		if typeof(coinsAttr) == "number" then state.coins = coinsAttr end
 	end
 
 	-- ===== Render =====
+	-- Spectator-side surface tilt: quick downward raycast at the rendered
+	-- kart position each frame, smooth the normal, tilt the kart with it.
+	-- We don't have state.lastGroundNormal from the driver — adding a
+	-- Vector3 normal attribute would inflate the pose stream. A local
+	-- 1-ray probe is cheap (~60 ray/s per remote kart) and stays in sync
+	-- with whatever the driver is actually seeing.
+	local renderNormal = Vector3.yAxis
+	local NORMAL_TAU = 0.08
+	local PROBE_LEN = 12
+	local normalRcParams = RaycastParams.new()
+	normalRcParams.FilterType = Enum.RaycastFilterType.Exclude
+	normalRcParams.FilterDescendantsInstances = { kartModel }
 	viewTrove:BindToRenderStep(syncBindName, Enum.RenderPriority.Camera.Value - 2, function(dt)
 		if not kartModel.Parent then return end
+
+		-- Refresh target each frame from Body.CFrame (authoritative; server
+		-- writes it when the driver's pose update arrives, and anchored
+		-- server writes replicate to all clients).
+		targetPos, targetYaw = readTargetPose()
 
 		-- Teleport guard: if the driver got snapped (unstuck / respawn) the
 		-- target jumps far; chase would crawl for a second. Hard-snap instead.
@@ -227,16 +217,33 @@ function RemoteKartView.attach(kartModel: Model, kartId: string): Handle
 			renderYaw = renderYaw + yawErr * alphaYaw
 		end
 
-		kartModel:PivotTo(CFrame.new(renderPos) * CFrame.fromOrientation(0, renderYaw, 0))
+		-- Local ground normal probe + exponential smoothing. Off-ground or
+		-- missed-ground falls back to +Y so airborne karts return upright.
+		local probeOrigin = renderPos + Vector3.new(0, 4, 0)
+		local hit = workspace:Raycast(probeOrigin, Vector3.new(0, -PROBE_LEN, 0), normalRcParams)
+		local targetN = if hit and hit.Normal.Y > 0.1 then hit.Normal else Vector3.yAxis
+		local nAlpha = 1 - math.exp(-dt / NORMAL_TAU)
+		renderNormal = (renderNormal + (targetN - renderNormal) * nAlpha)
+		if renderNormal.Magnitude < 1e-3 then renderNormal = Vector3.yAxis end
+		renderNormal = renderNormal.Unit
 
-		pullCosmeticState(os.clock(), renderPos, renderYaw)
-
-		if seatPart and seatPart.Parent then
-			local hrp = resolveDriverHRP()
-			if hrp then
-				hrp.CFrame = seatPart.CFrame + Vector3.new(0, 1.5, 0)
+		local yawCFrame = CFrame.fromOrientation(0, renderYaw, 0)
+		local upDot = math.clamp(renderNormal.Y, -1, 1)
+		local tiltCFrame: CFrame
+		if upDot > 0.9999 then
+			tiltCFrame = CFrame.identity
+		else
+			local axis = Vector3.yAxis:Cross(renderNormal)
+			local axisMag = axis.Magnitude
+			if axisMag < 1e-4 then
+				tiltCFrame = CFrame.identity
+			else
+				tiltCFrame = CFrame.fromAxisAngle(axis / axisMag, math.acos(upDot))
 			end
 		end
+		kartModel:PivotTo(CFrame.new(renderPos) * tiltCFrame * yawCFrame)
+
+		pullCosmeticState(os.clock(), renderPos, renderYaw)
 	end)
 
 	-- ===== LOD loop =====

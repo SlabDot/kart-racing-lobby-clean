@@ -3,15 +3,9 @@
 --[[
 	"My kart is stuck against a wall / flipped over" recovery flow.
 
-	Three stages:
-	  1. Continuously updateCandidate() each tick. Track the timestamp at
-	     which the kart became eligible (flipped OR trying-to-move but
-	     blocked and slow). Reset when conditions relax.
-	  2. canRespawn() returns true when the candidate has held long enough
-	     (or the kart is flipped right now).
-	  3. findSafePosition() raycasts down from above and tries lifts upward
-	     until Wallcast.overlap finds no penetration. Returns the safe pose
-	     or a failure reason. resetKartAt() snaps the kart there.
+	findSafePosition() raycasts down from above and tries lifts upward
+	until Wallcast.overlap finds no penetration. Returns the safe pose
+	or a failure reason. resetKartAt() snaps the kart there.
 
 	sendResult() centralises the Zap reply payload shape used by the
 	client-side "Kart unstuck / Unstuck failed" notification.
@@ -22,10 +16,6 @@ local ZapServer = require(game.ServerScriptService.ZapServer)
 local KartUnstuck = {}
 
 -- Tuning. All unstuck-specific, only this module needs them.
-KartUnstuck.STEER_EPSILON = 0.1
-KartUnstuck.LOW_SPEED = 2
-KartUnstuck.UPRIGHT_MIN_Y = 0.25
-KartUnstuck.STUCK_SECONDS = 0.75
 KartUnstuck.LIFT = 4
 KartUnstuck.MAX_LIFT = 10
 KartUnstuck.LIFT_STEP = 2
@@ -48,29 +38,6 @@ export type KartLike = {
 
 local function collisionQueryPosition(position: Vector3): Vector3
 	return Vector3.new(position.X, 0, position.Z)
-end
-
-function KartUnstuck.inputIsTryingToMove(input: any): boolean
-	if input == nil then return false end
-	return input.throttle or input.brake or math.abs(input.steer) > KartUnstuck.STEER_EPSILON
-end
-
-function KartUnstuck.updateCandidate(inst: KartLike, now: number)
-	local flipped = inst.rootPart.CFrame.UpVector.Y < KartUnstuck.UPRIGHT_MIN_Y
-	local lowSpeed = math.abs(inst.state.velocity) <= KartUnstuck.LOW_SPEED
-	local trying = KartUnstuck.inputIsTryingToMove(inst.lastInput)
-	local blockedByWall = inst.state.wallHitFlag or inst.state.collidedThisTick
-	if flipped or (trying and lowSpeed and blockedByWall) then
-		inst.unstuckCandidateSince = inst.unstuckCandidateSince or now
-	else
-		inst.unstuckCandidateSince = nil
-	end
-end
-
-function KartUnstuck.canRespawn(inst: KartLike, now: number): boolean
-	if inst.rootPart.CFrame.UpVector.Y < KartUnstuck.UPRIGHT_MIN_Y then return true end
-	local since = inst.unstuckCandidateSince
-	return since ~= nil and now - since >= KartUnstuck.STUCK_SECONDS
 end
 
 -- Wallcast is passed in (instead of require'd) because the module is host-
@@ -111,7 +78,6 @@ function KartUnstuck.resetKartAt(inst: KartLike, position: Vector3, groundNormal
 	state.airHorizontalVel = nil
 	state.justLeftGround = false
 	state.lastGroundNormal = groundNormal or Vector3.yAxis
-	state.groundYBias = 0
 	state.bounceStunTicksRemaining = 0
 	state.sustainTimer = 0
 	state.sustainBonus = 0

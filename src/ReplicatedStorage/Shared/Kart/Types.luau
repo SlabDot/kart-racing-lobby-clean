@@ -77,10 +77,41 @@ export type KartState = {
 	airHorizontalVel: Vector3?,
 	justLeftGround: boolean,
 	lastGroundNormal: Vector3,
-	groundYBias: number,
+	-- Consecutive grounded ticks the kart has been on a ramp-tilted normal.
+	-- Ramp launch on takeoff requires this to be >= a small N so a single-
+	-- tick normal blip from a part-to-part seam can't fake a launch.
+	rampTickCount: number,
+	-- Last grounded surface instance. Used by the air-branch ramp launch
+	-- to check whether that surface was a Ramp-tagged part -- only those
+	-- launch the kart.
+	lastGroundInstance: Instance?,
 	bounceStunTicksRemaining: number,
 	sustainTimer: number,
 	sustainBonus: number,
+	-- Last-tick wall response trace. Slide source (sweep/preOv/postOv) is
+	-- tracked separately from push source (trans/rot/air overlap) because a
+	-- single tick can fire both, and slide is the one that actually changes
+	-- velocity (so it's what "what stopped me" should report).
+	wallSlideSource: string?,
+	wallPushSource: string?,
+	wallResponseAmount: number?,
+	-- Name of one of the parts classified as a wall this tick. Captured by
+	-- rot-overlap so when the loop flickers on/off the user can identify
+	-- the exact geometry the classifier is borderline on.
+	wallContactPart: string?,
+	-- Direction of the wall normal the slide pipeline used this tick. If
+	-- slide fires "for no reason", this names the direction the system
+	-- thinks the surface faces.
+	wallContactNormal: Vector3?,
+	-- Distance from kart to the closest OBB point on the contact part.
+	-- Suspiciously large values (>~6 studs) mean the overlap returned a
+	-- part whose collision bounds extend past visible geometry.
+	wallContactDist: number?,
+	-- Last-tick velocity-change diagnostics. velocityDelta = post - pre, so
+	-- negative = slowdown. stopReason names the dominant cause when the
+	-- kart slows or stops (wall, brake, coast, offroad, bounce-stun, kart-hit).
+	velocityDelta: number?,
+	stopReason: string?,
 }
 
 export type KartContactInfo = {
@@ -110,18 +141,9 @@ export type Snapshot = {
 	airHorizontalVel: Vector3?,
 	steer: number,
 	lastGroundNormal: Vector3,
-	appliedClientTick: number,
-	stalled: boolean,
-	stallCount: number,
-	clientLagOffset: number,
 	collidedThisTick: boolean,
 	sustainTimer: number,
 	sustainBonus: number,
-}
-
-export type SnapshotBatch = {
-	serverTick: number,
-	snapshots: { [string]: Snapshot },
 }
 
 export type SurfaceInfo = {
@@ -129,7 +151,6 @@ export type SurfaceInfo = {
 	groundY: number?,
 	groundNormal: Vector3?,
 	instance: Instance?,
-	isOffRoad: boolean,
 	speedMult: number,
 	accelMult: number,
 	surfaceName: string?,

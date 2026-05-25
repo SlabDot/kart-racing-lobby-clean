@@ -6,8 +6,7 @@
 	Top-left ScreenGui that displays the live kart state: speed in
 	studs/s and km/h (1 stud ~ 0.28 m), drift on/off, slip angle in
 	degrees (yaw - velDirAngle), boost remaining, coins, surface name,
-	on-ground flag, plus airborne lines for the air system. Netcode
-	rows surface stalls and lag for diagnostics.
+	on-ground flag, plus airborne lines for the air system.
 ]]
 
 local Players = game:GetService("Players")
@@ -24,12 +23,19 @@ local STUDS_TO_KMH = 1.008
 
 local screenGui: ScreenGui? = nil
 local labels: { [string]: TextLabel } = {}
+local lastGroundYOn: boolean = false
 
 local LABEL_ORDER = {
 	"Speed", "Drift", "Slip", "Boost", "Sustain", "Coins",
 	"Surface", "OnGround", "Air",
-	"Stalls", "Lag", "Rollbacks", "RollbackInfo", "Stale",
-	"Sync", "SyncStatus", "SnapAge",
+}
+
+-- Optional Ground-Y panel: toggled by workspace attribute "Kart_GroundY"
+-- (bound to F5 in InputGather). Lazy-created on first toggle-on so
+-- there's no UI cost for players who never enable it. Numbers refresh
+-- every DebugHUD.update; visibility is driven off the attribute.
+local GROUND_Y_LABEL_ORDER = {
+	"GY_KartY", "GY_Normal", "GY_NormalAngle", "GY_Surface",
 }
 
 local function makeLabel(parent: ScreenGui, name: string, y: number): TextLabel
@@ -63,6 +69,23 @@ function DebugHUD.create()
 	end
 end
 
+local function ensureGroundYLabels()
+	if not screenGui then return end
+	if labels.GY_KartY then return end
+	-- Stack the ground-Y panel below the standard labels with a small gap.
+	local baseY = 12 + (#LABEL_ORDER + 1) * 26
+	for i, name in GROUND_Y_LABEL_ORDER do
+		labels[name] = makeLabel(screenGui, name, baseY + (i - 1) * 26)
+	end
+end
+
+local function setGroundYVisible(visible: boolean)
+	for _, name in GROUND_Y_LABEL_ORDER do
+		local lbl = labels[name]
+		if lbl then lbl.Visible = visible end
+	end
+end
+
 function DebugHUD.update(state: Types.KartState)
 	if not labels.Speed then return end
 
@@ -87,57 +110,27 @@ function DebugHUD.update(state: Types.KartState)
 		airDesc = string.format("airborne | vY %5.1f | h %5.1f", state.verticalVel, hSpeed)
 	end
 	labels.Air.Text = "Air: " .. airDesc
-end
 
-function DebugHUD.updateNetcode(stallCount: number, clientLagOffset: number)
-	if not labels.Stalls then return end
-	labels.Stalls.Text = "Stalls: " .. tostring(stallCount)
-	labels.Lag.Text = string.format("Lag: %d ticks", clientLagOffset)
-end
-
-function DebugHUD.updateRollbacks(count: number)
-	if not labels.Rollbacks then return end
-	labels.Rollbacks.Text = "Rollbacks: " .. tostring(count)
-end
-
-function DebugHUD.updateRollbackInfo(reason: string, depth: number, posDelta: number, velDelta: number, dirDelta: number)
-	if not labels.RollbackInfo then return end
-	labels.RollbackInfo.Text = string.format("RB: %s | depth %d | pos %.2f | vel %.1f | dir %.1f", reason, depth, posDelta, velDelta, math.deg(dirDelta))
-end
-
-function DebugHUD.updateStale(count: number)
-	if not labels.Stale then return end
-	labels.Stale.Text = "Stale: " .. tostring(count)
-end
-
--- Per-snap sync diagnostics. snapBehind = distance from predictor to snap
--- pose (the yellow viz line). depth = clientTick - snap.appliedClientTick
--- (replay window). residual = post-replay vs pre-reconcile drift.
-function DebugHUD.updateSync(snapBehind: number, replayAdvance: number, residual: number, depth: number)
-	if not labels.Sync then return end
-	labels.Sync.Text = string.format(
-		"Sync: behind %5.1f | replay %5.1f | residual %4.2f | depth %2d",
-		snapBehind, replayAdvance, residual, depth)
-end
-
--- Server-reported status from latest snap.
-function DebugHUD.updateSyncStatus(stalled: boolean, stallCount: number)
-	if not labels.SyncStatus then return end
-	if stalled then
-		labels.SyncStatus.Text = string.format("ServerStatus: STALLED (waiting for input) | stalls=%d", stallCount)
-		labels.SyncStatus.TextColor3 = Color3.fromRGB(255, 120, 80)
-	else
-		labels.SyncStatus.Text = string.format("ServerStatus: applying | stalls=%d", stallCount)
-		labels.SyncStatus.TextColor3 = Color3.fromRGB(120, 220, 120)
+	-- Ground panel — toggled by P (workspace.Kart_GroundY). Shows the
+	-- kart's current Y and the surface normal it's tilting to.
+	local groundYOn = workspace:GetAttribute("Kart_GroundY") == true
+	if groundYOn ~= lastGroundYOn then
+		lastGroundYOn = groundYOn
+		print(string.format("[KartDebug] Ground HUD %s",
+			if groundYOn then "shown" else "hidden"))
 	end
-end
-
--- Wall-clock time since the last snap arrived. Spikes mean snap loss.
-function DebugHUD.updateSnapAge(ageMs: number)
-	if not labels.SnapAge then return end
-	local color = if ageMs > 100 then Color3.fromRGB(255, 200, 80) else Color3.fromRGB(220, 220, 220)
-	labels.SnapAge.Text = string.format("SnapAge: %4.0fms (last snap)", ageMs)
-	labels.SnapAge.TextColor3 = color
+	if groundYOn then
+		ensureGroundYLabels()
+		setGroundYVisible(true)
+		local n = state.lastGroundNormal or Vector3.yAxis
+		local angleDeg = math.deg(math.acos(math.clamp(n.Y, -1, 1)))
+		labels.GY_KartY.Text       = string.format("KartY:     %8.3f", state.position.Y)
+		labels.GY_Normal.Text      = string.format("Normal:    (%+5.3f, %+5.3f, %+5.3f)", n.X, n.Y, n.Z)
+		labels.GY_NormalAngle.Text = string.format("Tilt:      %5.2f deg", angleDeg)
+		labels.GY_Surface.Text     = "Surface:   " .. (state.surfaceName or "-")
+	elseif labels.GY_KartY then
+		setGroundYVisible(false)
+	end
 end
 
 return DebugHUD

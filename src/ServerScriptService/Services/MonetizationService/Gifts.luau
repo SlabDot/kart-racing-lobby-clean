@@ -239,10 +239,6 @@ local function claimGiftSlot(gifter: Player, giftId: number, recipientUserId: nu
 	return true
 end
 
-local function clearGiftSlot(gifter: Player)
-	clearPendingGift(gifter, nil, false)
-end
-
 function Gifts.GiftGamepass(gifter: Player, recipient: Player, name: string): number?
 	if not recipient then
 		tryFail(gifter, name, "Recipient not found")

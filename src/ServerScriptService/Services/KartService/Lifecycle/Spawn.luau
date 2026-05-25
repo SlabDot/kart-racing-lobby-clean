@@ -3,21 +3,31 @@
 --[[
 	Build, spawn, mount and destroy kart instances.
 
-	Sync model is attribute-driven, anchored body:
-	  * Body is anchored everywhere (server + clients). Massless = true,
-	    CanCollide = false. No network ownership: anchored parts don't have
-	    one, and the engine never runs physics on the body.
-	  * The driver's OwnKartView runs the Tick integrator locally and writes
-	    Body.CFrame on their machine each fixedStep. That write is local-
-	    only (anchored), so it does not replicate.
-	  * The driver also publishes SnapPosition / SnapYaw / SnapVelocity as
-	    kart-model attributes. Roblox replicates attribute changes via its
-	    built-in channel at ~30 Hz. Each spectator's RemoteKartView reads
-	    those attributes and writes its own Body.CFrame with a short render-
-	    side lerp for smoothness.
-	  * Unstuck: server writes Body.CFrame + the SnapPosition attribute
-	    directly, bumps an UnstuckTick attribute, and the driver's
-	    OwnKartView rebootstraps its predicted state from the live Body.
+	Sync model: client-authoritative, anchored rigid-body assembly.
+	  * Body is the ONLY anchored part in the kart. Massless = true,
+	    CanCollide = false. Every other BasePart in the model is
+	    unanchored and joined to Body with a WeldConstraint, so the whole
+	    kart moves as one rigid assembly driven by Body.CFrame.
+	  * Why single-anchor: anchored parts replicate as independent CFrame
+	    property updates. Multiple anchored parts can arrive on a peer at
+	    slightly different ages, and the receiver's PivotTo translates
+	    uniformly so it can't restore lost relative offsets — the model
+	    visibly fell apart on the driver's own machine, worst going
+	    backwards. With only Body anchored, replication is one CFrame and
+	    the constraint solver on every machine carries the welded parts.
+	  * The driver's OwnKartView runs the Tick integrator and PivotTo's
+	    the kart locally each render. It also fires KartPoseUpdate to the
+	    server (vanilla UnreliableRemoteEvent at ReplicatedStorage.Events).
+	    The server applies the pose to body.CFrame, and that single
+	    anchored CFrame replicates to every peer; their RemoteKartView
+	    reads it and lerps for smoothness.
+	  * Driver character: HRP is unanchored and Weld'd to the seat (also
+	    unanchored, welded to Body). Body anchored → seat follows → HRP
+	    follows, on server and all clients, so the rider stays glued to
+	    the kart everywhere without per-frame HRP.CFrame writes.
+	  * Unstuck: server writes Body.CFrame directly, bumps an UnstuckTick
+	    attribute, and the driver's OwnKartView rebootstraps its predicted
+	    state from the live Body.
 
 	Server keeps a minimal KartInstance per kart: model + parts + stats +
 	last-known state (read from Body lazily for unstuck). No input buffer,
@@ -76,14 +86,12 @@ function Lifecycle.new(ctx: Context)
 		end
 		return nil
 	end
-	self.claimSpawn = claimSpawn
 
 	local function releaseSpawn(spawnPart: BasePart?)
 		if spawnPart and spawnPart.Parent then
 			spawnPart:SetAttribute("Busy", false)
 		end
 	end
-	self.releaseSpawn = releaseSpawn
 
 	-- Build a kart from a template. Body is left unanchored + Massless + non-
 	-- colliding so the driver's CFrame writes don't fight the physics engine.
@@ -118,11 +126,17 @@ function Lifecycle.new(ctx: Context)
 
 		kartModel:PivotTo(spawnCFrame)
 
-		-- Body stays anchored everywhere for the lifetime of the kart.
-		-- The driver's OwnKartView writes Body.CFrame locally each Heartbeat;
-		-- spectators' RemoteKartView writes it from replicated SnapPosition/
-		-- SnapYaw attributes. Anchored writes don't replicate or engage the
-		-- physics engine, so there's no fight between writers.
+		-- Body is the ONLY anchored part in the kart assembly. Every other
+		-- BasePart in the model is unanchored and welded to Body via a
+		-- WeldConstraint. Why: anchored parts replicate as independent
+		-- property updates, so if we had multiple anchored parts and the
+		-- server pushed pose updates, each part could arrive on a peer at
+		-- a slightly different age — the model would visibly fall apart
+		-- on the driver's own machine (their local PivotTo translates the
+		-- whole assembly uniformly and can't restore lost relative
+		-- offsets). With only Body anchored, the server writes one CFrame,
+		-- it replicates atomically, and the constraint solver pulls the
+		-- welded parts along on every machine — driver, peers, server.
 		body.Anchored = true
 		body.Massless = true
 		body.CanCollide = false
@@ -130,8 +144,56 @@ function Lifecycle.new(ctx: Context)
 
 		local seatPart = kartModel:FindFirstChildOfClass("Seat")
 		if seatPart then
-			seatPart.Anchored = true
-			seatPart.Disabled = true
+			seatPart.Disabled = true   -- prevent collision-driven auto-Sit
+		end
+
+		-- Unanchor and weld loose parts to Body — but skip anything already
+		-- joined to Body via the template's own Welds / WeldConstraints /
+		-- Motor6Ds. Adding a rigid WeldConstraint on top of a Motor6D
+		-- sub-tree (wheels and their decorations) locks the wheel and
+		-- kills spin/steer animation; adding one on top of an existing
+		-- Weld is at best redundant and at worst over-constrains the
+		-- solver. We walk the template's joint graph once and only weld
+		-- parts that aren't already reachable from Body.
+		local jointEdges: { [BasePart]: { BasePart } } = {}
+		local function addEdge(a: BasePart?, b: BasePart?)
+			if not a or not b or a == b then return end
+			jointEdges[a] = jointEdges[a] or {}
+			table.insert(jointEdges[a], b)
+			jointEdges[b] = jointEdges[b] or {}
+			table.insert(jointEdges[b], a)
+		end
+		for _, descendant in kartModel:GetDescendants() do
+			if descendant:IsA("JointInstance") or descendant:IsA("WeldConstraint") then
+				addEdge((descendant :: any).Part0, (descendant :: any).Part1)
+			end
+		end
+		local connectedToBody: { [BasePart]: true } = { [body] = true }
+		local stack: { BasePart } = { body }
+		while #stack > 0 do
+			local p = table.remove(stack) :: BasePart
+			local neighbors = jointEdges[p]
+			if neighbors then
+				for _, n in neighbors do
+					if not connectedToBody[n] then
+						connectedToBody[n] = true
+						table.insert(stack, n)
+					end
+				end
+			end
+		end
+
+		for _, descendant in kartModel:GetDescendants() do
+			if not descendant:IsA("BasePart") then continue end
+			if descendant == body then continue end
+			if descendant.Name == "_overlapProbe" then continue end
+			descendant.Anchored = false
+			if connectedToBody[descendant] then continue end
+			local w = Instance.new("WeldConstraint")
+			w.Name = "_kartBodyWeld"
+			w.Part0 = body
+			w.Part1 = descendant
+			w.Parent = descendant
 		end
 		local stats = KartConfigs.resolveForModel(kartId, kartModel)
 		local state = Tick.initialState(body.CFrame, 0)
@@ -204,7 +266,6 @@ function Lifecycle.new(ctx: Context)
 		inst.octreeNode = ctx.collisionOctree:CreateNode(contactQueryPosition(state.position), overlapProbe)
 		return inst
 	end
-	self.buildKartInstance = buildKartInstance
 
 	-- Refresh server-side raycast filters so unstuck queries skip own + other
 	-- kart geometry. Cheap; only run on lifecycle transitions.
@@ -234,7 +295,6 @@ function Lifecycle.new(ctx: Context)
 			if other ~= except then rebuildServerCastFilters(other) end
 		end
 	end
-	self.refreshAllServerCastFilters = refreshAllServerCastFilters
 
 	local function destroyKart(player: Player)
 		local inst = ctx.karts[player]
@@ -268,7 +328,6 @@ function Lifecycle.new(ctx: Context)
 		sig:Disconnect()
 		return resolved
 	end
-	self.ensureProfile = ensureProfile
 
 	local function resolveKartIdForPlayer(player: Player): string
 		local equipped = ctx.DataService:Get(player, "EquippedKart")
@@ -283,7 +342,6 @@ function Lifecycle.new(ctx: Context)
 		ctx.DataService:Set(player, "EquippedKart", DEFAULT_KART_ID)
 		return DEFAULT_KART_ID
 	end
-	self.resolveKartIdForPlayer = resolveKartIdForPlayer
 
 	local function spawnKart(player: Player)
 		local character = player.Character
@@ -332,6 +390,54 @@ function Lifecycle.new(ctx: Context)
 		-- body. Anchored writes don't replicate, so each view is independent.
 	end
 	self.spawnKart = spawnKart
+
+	-- Despawn and re-spawn the player's kart without touching the character.
+	-- Picks up whatever kartId is currently resolved for the player
+	-- (EquippedKart from the profile, validated against OwnedKarts and the
+	-- template catalog). Used for mid-game kart switching: the caller updates
+	-- the profile first (typically via setEquippedKart below) and then calls
+	-- this to materialize the change. No-op if the player has no character
+	-- (will respawn when the character does).
+	local function respawnKart(player: Player): boolean
+		if not player.Character then return false end
+		destroyKart(player)
+		spawnKart(player)
+		return ctx.karts[player] ~= nil
+	end
+	self.respawnKart = respawnKart
+
+	-- Set the player's equipped kart and respawn it. Single entry point for
+	-- mid-game kart switching: validates the kartId exists in the catalog
+	-- and the player owns it, persists the choice through DataService (so
+	-- it survives respawn/rejoin), and triggers a respawn so the active
+	-- kart immediately reflects the new selection.
+	--
+	-- Returns true on success, false with a reason string on failure
+	-- ("unknown-kart" / "not-owned" / "no-profile" / "no-character" /
+	-- "spawn-failed"). Callers (network handler, monetization callback,
+	-- debug commands) should treat false as "do not surface success UI".
+	local function setEquippedKart(player: Player, kartId: string): (boolean, string?)
+		if not ctx.DataService:GetProfile(player) then
+			return false, "no-profile"
+		end
+		if not KartConfigs.exists(kartId) then
+			return false, "unknown-kart"
+		end
+		local owned = ctx.DataService:Get(player, "OwnedKarts")
+		if type(owned) ~= "table" or not table.find(owned, kartId) then
+			return false, "not-owned"
+		end
+		ctx.DataService:Set(player, "EquippedKart", kartId)
+		if not player.Character then
+			-- Profile updated; next CharacterAdded spawn will pick it up.
+			return true, nil
+		end
+		if not respawnKart(player) then
+			return false, "spawn-failed"
+		end
+		return true, nil
+	end
+	self.setEquippedKart = setEquippedKart
 
 	local function onCharacterAdded(player: Player, character: Model)
 		destroyKart(player)

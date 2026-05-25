@@ -28,6 +28,27 @@ local RateLimit = require(Shared:WaitForChild("RateLimit"))
 
 local ZapServer = require(game.ServerScriptService.ZapServer)
 
+-- Vanilla RemoteEvent for high-frequency driver-to-server pose updates.
+-- Lives in ReplicatedStorage.Events alongside other ad-hoc remotes. Created
+-- here at server load so the client can WaitForChild it.
+local eventsFolder = ReplicatedStorage:FindFirstChild("Events")
+if not eventsFolder then
+	eventsFolder = Instance.new("Folder")
+	eventsFolder.Name = "Events"
+	eventsFolder.Parent = ReplicatedStorage
+end
+local kartPoseRemote = eventsFolder:FindFirstChild("KartPoseUpdate") :: UnreliableRemoteEvent?
+if not kartPoseRemote then
+	-- Unreliable: we send pose every tick (60 Hz). Dropping the occasional
+	-- packet is fine -- the next one is ~16ms away. Saves bandwidth and
+	-- avoids head-of-line blocking on reliable channels.
+	local remote = Instance.new("UnreliableRemoteEvent")
+	remote.Name = "KartPoseUpdate"
+	remote.Parent = eventsFolder
+	kartPoseRemote = remote
+end
+assert(kartPoseRemote, "KartPoseUpdate remote must exist")
+
 local Network = {}
 
 export type Context = {
@@ -36,6 +57,7 @@ export type Context = {
 	COIN_RATE: number,
 	UNSTUCK_RATE: number,
 	UNSTUCK_COOLDOWN_SECONDS: number,
+	EQUIP_RATE: number,
 	DEBUG_COIN_REMOTE_ENABLED: boolean,
 
 	Unstuck: any,
@@ -45,6 +67,7 @@ export type Context = {
 	isDriverMounted: (player: Player, inst: any) -> boolean,
 	destroyKart: (player: Player) -> (),
 	rebuildServerCastFilters: (inst: any) -> (),
+	setEquippedKart: (player: Player, kartId: string) -> (boolean, string?),
 }
 
 -- Snap inst.state.position/yaw from the live Body before the unstuck
@@ -61,6 +84,72 @@ end
 function Network.attach(ctx: Context)
 	local coinLimits: { [Player]: any } = {}
 	local unstuckLimits: { [Player]: any } = {}
+	local equipLimits: { [Player]: any } = {}
+
+	-- KartEquipRequest / KartEquipResult are defined in __ZappySettings.luau
+	-- but only materialize after running the Zap codegen. Guard the wiring
+	-- behind a nil check so this module still loads in repos that haven't
+	-- regenerated yet.
+	if ZapServer.KartEquipRequest and ZapServer.KartEquipResult and ctx.setEquippedKart then
+		ZapServer.KartEquipRequest.SetCallback(function(player, kartId)
+			local limit = equipLimits[player]
+			if not limit then
+				limit = RateLimit.New(ctx.EQUIP_RATE or 2)
+				equipLimits[player] = limit
+			end
+			if not limit:CheckRate(player) then return end
+			if type(kartId) ~= "string" or #kartId == 0 then
+				ZapServer.KartEquipResult.Fire(player, { Success = false, KartId = "", Reason = "BadId" })
+				return
+			end
+			local ok, reason = ctx.setEquippedKart(player, kartId)
+			ZapServer.KartEquipResult.Fire(player, {
+				Success = ok,
+				KartId = if ok then kartId else "",
+				Reason = if ok then "Ok" else (reason or "Failed"),
+			})
+		end)
+	end
+
+	-- KartPoseUpdate: high-frequency unreliable pose stream from each driver.
+	-- We apply the driver-supplied position/yaw to their Body's CFrame so
+	-- server-anchored writes replicate to every other client. The pose also
+	-- mirrors to a small set of cosmetic attributes (Drifting / OnGround /
+	-- BoostActive) that RemoteKartView reads for effect syncing.
+	--
+	-- Wired against the vanilla UnreliableRemoteEvent above (not Zap): the
+	-- Zap codegen is stale and the pose hot path can't silently disappear
+	-- when the IDL outruns the regenerated client.
+	kartPoseRemote.OnServerEvent:Connect(function(player, position, yaw, velDirAngle, velocity, drift, onGround, boostActive)
+		if typeof(position) ~= "Vector3" then return end
+		if typeof(yaw) ~= "number" or yaw ~= yaw then return end
+		if typeof(velDirAngle) ~= "number" or velDirAngle ~= velDirAngle then return end
+		if typeof(velocity) ~= "number" or velocity ~= velocity then return end
+		local inst = ctx.karts[player]
+		if not inst then return end
+		local body = inst.rootPart
+		if not body or not body.Parent then return end
+		-- Lightweight sanity gate: reject teleport-magnitude jumps from
+		-- the current Body pose (1000 studs). Real movement is far below.
+		if (position - body.Position).Magnitude > 1000 then return end
+		-- Yaw-only Body.CFrame. Chassis tilt is purely a per-client
+		-- cosmetic effect applied via Body.PivotOffset in ChassisTilt;
+		-- it doesn't need to (and shouldn't) live in the replicated
+		-- CFrame. Each client samples the ground locally to compute
+		-- its own tilt.
+		body.CFrame = CFrame.new(position) * CFrame.fromOrientation(0, yaw, 0)
+		-- Cache server state so unstuck / spawn logic stays in sync.
+		inst.state.position = position
+		inst.state.yaw = yaw
+		inst.state.velDirAngle = velDirAngle
+		inst.state.velocity = velocity
+		inst.state.drift = drift == true
+		inst.state.onGround = onGround == true
+		-- Effect-sync attributes (server-set -> replicate).
+		inst.kartModel:SetAttribute("Drifting", drift == true)
+		inst.kartModel:SetAttribute("OnGround", onGround == true)
+		inst.kartModel:SetAttribute("BoostActive", boostActive == true)
+	end)
 
 	ZapServer.KartCoinDelta.SetCallback(function(player, delta)
 		if not ctx.DEBUG_COIN_REMOTE_ENABLED then return end
@@ -139,8 +228,11 @@ function Network.attach(ctx: Context)
 		if cl then cl:Destroy() end
 		local ul = unstuckLimits[player]
 		if ul then ul:Destroy() end
+		local el = equipLimits[player]
+		if el then el:Destroy() end
 		coinLimits[player] = nil
 		unstuckLimits[player] = nil
+		equipLimits[player] = nil
 	end)
 end
 

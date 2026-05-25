@@ -1,0 +1,165 @@
+--!strict
+--@title: SurfaceFollow
+--[[
+	4-wheel ground sampling. One downward raycast at each of the kart's
+	wheel positions (FL, FR, BL, BR, yaw-rotated). Returns:
+
+	  groundY: average Y of the 4 hits — kart's body center sits there
+	    (plus RestingYOffset).
+	  groundNormal: plane normal through the 4 hit points, captures both
+	    pitch (front-back) and roll (left-right) as one rotation.
+
+	No clamping, no scaling, no lift compensation. The kart's body
+	tilted to this normal at this Y has its 4 wheels on the 4 sampled
+	ground points by construction. If the road is too steep visually,
+	the road is too steep — not a problem for the math.
+
+	Smoothing of the resulting renderNormal / renderY is the render
+	layer's job (OwnKartView). That's where time-domain smoothing
+	belongs; here we just report what we sampled this tick.
+
+	Per-hit dispatch for the fallback (some rays missed) — when we
+	don't have a full 4-point plane, we use a single hit's normal,
+	substituting part.CFrame.UpVector if the part is RoadSurface-tagged
+	(smooths across tessellated mesh hulls).
+]]
+
+local CollectionService = game:GetService("CollectionService")
+
+local Types = require(script.Parent.Types)
+local KartConfigs = require(script.Parent.KartConfigs)
+
+local ROAD_SURFACE_TAG = "RoadSurface"
+
+-- Wheel raycast offset as a fraction of body half-extent. 0.7 is the
+-- old wheel-inset convention so a wheel hanging off an edge still hits
+-- something.
+local WHEEL_RATIO = 0.7
+
+local SurfaceFollow = {}
+
+local function emptySurface(): Types.SurfaceInfo
+	return {
+		onGround = false,
+		groundY = nil,
+		groundNormal = nil,
+		instance = nil,
+		speedMult = 1,
+		accelMult = 1,
+		surfaceName = nil,
+		boostHit = false,
+		boostPower = 0,
+		boostDuration = 0,
+	}
+end
+
+local function forwardFromYaw(yaw: number): Vector3
+	return Vector3.new(-math.cos(yaw), 0, math.sin(yaw))
+end
+
+function SurfaceFollow.sample(
+	rootPosition: Vector3,
+	yaw: number,
+	_velocity: number,
+	_velDirAngle: number,
+	stats: KartConfigs.Stats,
+	rcParams: RaycastParams
+): Types.SurfaceInfo
+	local startY = stats.KartHalfHeight
+	local probeLen = stats.KartHalfHeight * 2 + stats.GroundProbeExtra
+	local fwd = forwardFromYaw(yaw)
+	local rightDir = Vector3.new(fwd.Z, 0, -fwd.X)
+	local halfL = stats.KartHalfLength * WHEEL_RATIO
+	local halfW = stats.KartHalfWidth * WHEEL_RATIO
+	local down = Vector3.new(0, -probeLen, 0)
+
+	local function castAt(p: Vector3): RaycastResult?
+		local o = Vector3.new(p.X, rootPosition.Y + startY, p.Z)
+		return workspace:Raycast(o, down, rcParams)
+	end
+
+	local flH = castAt(rootPosition + fwd * halfL - rightDir * halfW)
+	local frH = castAt(rootPosition + fwd * halfL + rightDir * halfW)
+	local blH = castAt(rootPosition - fwd * halfL - rightDir * halfW)
+	local brH = castAt(rootPosition - fwd * halfL + rightDir * halfW)
+
+	-- Average available hits for body Y. Airborne = all 4 miss.
+	local sumY, count = 0, 0
+	local lastHit: RaycastResult? = nil
+	for _, h in { flH, frH, blH, brH } :: { RaycastResult? } do
+		if h then
+			sumY += h.Position.Y
+			count += 1
+			lastHit = h
+		end
+	end
+	if count == 0 then return emptySurface() end
+	local groundY = sumY / count
+
+	-- Plane normal: with all 4 hits, take cross of the two diagonals.
+	-- The kart's body tilted to this normal has its wheels on the 4
+	-- sampled points exactly. Diagonals cancel hull-tessellation noise
+	-- better than adjacent-edge cross products.
+	local groundNormal: Vector3
+	if flH and frH and blH and brH then
+		local d1 = frH.Position - blH.Position
+		local d2 = flH.Position - brH.Position
+		local n = d2:Cross(d1)
+		if n.Y < 0 then n = -n end
+		groundNormal = if n.Magnitude > 1e-3 then n.Unit else Vector3.yAxis
+	elseif lastHit then
+		-- Partial sample: one hit's normal, optionally smoothed by tag.
+		local part = lastHit.Instance
+		local up = part and part.CFrame.UpVector
+		if part and CollectionService:HasTag(part, ROAD_SURFACE_TAG)
+			and up and up.Y > 0.1
+		then
+			groundNormal = up
+		else
+			groundNormal = lastHit.Normal
+		end
+	else
+		groundNormal = Vector3.yAxis
+	end
+
+	-- Surface metadata: prefer a back-wheel hit so "what we're driving
+	-- on" matches a wheel that's still planted during transitions.
+	local metaHit: RaycastResult = (blH or brH or flH or frH) :: RaycastResult
+	local instance = metaHit.Instance
+
+	local restingY = groundY + stats.RestingYOffset
+	local touching = (rootPosition.Y - restingY) <= stats.GroundContactEpsilon
+
+	local offRoad = instance:GetAttribute("OffRoad") == true
+	local speedAttr = instance:GetAttribute("SpeedMultiplier")
+	local accelAttr = instance:GetAttribute("AccelMultiplier")
+	local boostPowerAttr = instance:GetAttribute("BoostPower")
+	local boostDurAttr = instance:GetAttribute("BoostDuration")
+
+	local speedMult = if typeof(speedAttr) == "number"
+		then speedAttr
+		elseif offRoad then stats.DefaultOffRoadSpeedMult
+		else 1
+	local accelMult = if typeof(accelAttr) == "number"
+		then accelAttr
+		elseif offRoad then stats.DefaultOffRoadAccelMult
+		else 1
+
+	local boostPower = if typeof(boostPowerAttr) == "number" then boostPowerAttr else 0
+	local boostDuration = if typeof(boostDurAttr) == "number" then boostDurAttr else 1
+
+	return {
+		onGround = touching,
+		groundY = groundY,
+		groundNormal = groundNormal,
+		instance = instance,
+		speedMult = speedMult,
+		accelMult = accelMult,
+		surfaceName = instance.Name,
+		boostHit = boostPower > 0,
+		boostPower = boostPower,
+		boostDuration = boostDuration,
+	}
+end
+
+return SurfaceFollow

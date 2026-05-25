@@ -18,6 +18,5 @@
 ]]
 
 return {
-	-- "Coins",
 	"Coins",
 } :: { string }

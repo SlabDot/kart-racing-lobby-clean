@@ -37,9 +37,12 @@
 local Types = require(script.Parent.Types)
 local KartConfigs = require(script.Parent.KartConfigs)
 local MathUtil = require(script.Parent.MathUtil)
+local DebugFlags = require(script.Parent.DebugFlags)
+local WallClassify = require(script.Parent.WallClassify)
 
-local DEBUG_WALLHIT_LOG = false
-local DEBUG_OVERLAP_LOG = false
+-- Debug flags read live from DebugFlags ("Kart_WALLHIT_LOG",
+-- "Kart_OVERLAP_LOG" workspace attributes). Both default off when the
+-- attribute is absent, matching the previous hardcoded false semantics.
 
 local Wallcast = {}
 
@@ -103,16 +106,15 @@ function Wallcast.sweep(
 	end
 	local result = workspace:Blockcast(cframe, size, motionVec, rcParams)
 
-	-- Reject hits whose surface normal points mostly upward. These are
-	-- ramps and floor bumps that the kart should be able to drive over,
-	-- not vertical walls. Threshold 0.7 matches the air-branch convention
-	-- in the integrator (|n.Y| > 0.7 = floor/ceiling, otherwise wall).
-	if result and result.Normal.Y > 0.7 then
+	-- Reject hits that aren't walls (drivable normal OR too short). The
+	-- height check (part top must be >=MIN_WALL_HEIGHT above the kart Y)
+	-- means low curbs / speed bumps are driven over, not bonked.
+	if result and not WallClassify.isWall(result.Normal, result.Instance, position.Y) then
 		result = nil
 	end
 
 	if result then
-		if DEBUG_WALLHIT_LOG then
+		if DebugFlags.read("WALLHIT_LOG") then
 			local hitInst = result.Instance
 			print(string.format("[WALLHIT] instance=%s shape=%s planeNormal=(%.2f, %.2f, %.2f) approachDir=(%.2f, %.2f, %.2f) motionMag=%.2f",
 				hitInst and hitInst.Name or "<nil>",
@@ -162,7 +164,7 @@ function Wallcast.overlap(
 			continue
 		end
 		table.insert(result, part)
-		if DEBUG_OVERLAP_LOG then
+		if DebugFlags.read("OVERLAP_LOG") then
 			print(string.format("[OVERLAP] instance=%s shape=%s kartPos=(%.1f, %.1f, %.1f) partPos=(%.1f, %.1f, %.1f) partSize=(%.1f, %.1f, %.1f)",
 				part.Name,
 				tostring(part:IsA("Part") and part.Shape or "n/a"),
