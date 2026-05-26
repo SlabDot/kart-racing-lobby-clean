@@ -25,6 +25,7 @@ local Workspace = game:GetService("Workspace")
 
 local InputGather = require(script:WaitForChild("InputGather"))
 local DebugHUD = require(script:WaitForChild("DebugHUD"))
+local AbilityHUD = require(script:WaitForChild("AbilityHUD"))
 local OwnKartView = require(script:WaitForChild("OwnKartView"))
 local RemoteKartView = require(script:WaitForChild("RemoteKartView"))
 
@@ -149,6 +150,7 @@ end
 function KartController:Init()
 	InputGather.startListening()
 	DebugHUD.create()
+	AbilityHUD.attach()
 end
 
 function KartController:Start()

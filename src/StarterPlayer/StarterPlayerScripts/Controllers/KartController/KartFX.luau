@@ -6,9 +6,14 @@
 	Per-kart visual effect controller. Driver-side or spectator-side;
 	no replication.
 
-	Mutual-exclusive state machine over three folders under
+	Mutual-exclusive state machine over folders under
 	kartModel.VFXContainer:
 	  Drifting    active when state.drift and the kart is moving and grounded.
+	              Mario-Kart tier-aware: if VFXContainer has Drifting1 /
+	              Drifting2 / Drifting3 subfolders, the one matching
+	              state.driftTier is enabled (with Drifting itself as a
+	              fallback if the tier subfolder is missing). The base
+	              Drifting folder is used while tier == 0.
 	  SideTurns   active when |input.steer| > STEER_THRESHOLD and moving and grounded AND the drift key is not held. Held drift suppresses SideTurns so only the Drifting FX (or nothing, when state.drift is false due to velocity/airborne) shows.
 	  TireTrails  active when moving and grounded with no significant steer.
 	  none        when stationary, airborne, or stateRef/input unavailable.
@@ -71,6 +76,12 @@ function KartFX.attach(
 	getInput: () -> Types.Input?
 ): Handle
 	local driftingFx: { EffectInstance } = {}
+	-- Tier subfolders are optional. Empty list = "no separate FX for this
+	-- tier"; we fall through to the base driftingFx in that case so the
+	-- existing single-folder VFX still works.
+	local driftingTier1Fx: { EffectInstance } = {}
+	local driftingTier2Fx: { EffectInstance } = {}
+	local driftingTier3Fx: { EffectInstance } = {}
 	local sideTurnsFx: { EffectInstance } = {}
 	local tireTrailsFx: { EffectInstance } = {}
 	local currentActive: string? = nil
@@ -90,6 +101,13 @@ function KartFX.attach(
 		warn("[KartFX] VFXContainer.Drifting missing, drifting effect disabled")
 	end
 
+	local driftingTier1 = vfxContainer:FindFirstChild("Drifting1")
+	if driftingTier1 then collectEffects(driftingTier1, driftingTier1Fx) end
+	local driftingTier2 = vfxContainer:FindFirstChild("Drifting2")
+	if driftingTier2 then collectEffects(driftingTier2, driftingTier2Fx) end
+	local driftingTier3 = vfxContainer:FindFirstChild("Drifting3")
+	if driftingTier3 then collectEffects(driftingTier3, driftingTier3Fx) end
+
 	local sideTurns = vfxContainer:FindFirstChild("SideTurns")
 	if sideTurns then
 		collectEffects(sideTurns, sideTurnsFx)
@@ -106,8 +124,26 @@ function KartFX.attach(
 
 	-- start from a known state regardless of authored Enabled defaults
 	setEnabled(driftingFx, false)
+	setEnabled(driftingTier1Fx, false)
+	setEnabled(driftingTier2Fx, false)
+	setEnabled(driftingTier3Fx, false)
 	setEnabled(sideTurnsFx, false)
 	setEnabled(tireTrailsFx, false)
+
+	-- Pick which Drifting* list to enable for a given tier. Returns the
+	-- tier-specific list when authored AND non-empty, base Drifting
+	-- otherwise. Empty tier subfolders deliberately fall back so the user
+	-- can opt in tier-by-tier (e.g. ship Drifting3 sparks first, leave
+	-- t1/t2 as the base FX) without authoring every level.
+	local function fxForTier(tier: number): { EffectInstance }
+		if tier == 3 and #driftingTier3Fx > 0 then return driftingTier3Fx end
+		if tier == 2 and #driftingTier2Fx > 0 then return driftingTier2Fx end
+		if tier == 1 and #driftingTier1Fx > 0 then return driftingTier1Fx end
+		return driftingFx
+	end
+
+	local currentDriftFx: { EffectInstance }? = nil
+	local currentTier = 0
 
 	trove:Connect(RunService.Heartbeat, function()
 		if not bound or not kartModel.Parent then return end
@@ -126,10 +162,26 @@ function KartFX.attach(
 			end
 		end
 
+		local tier = state.driftTier or 0
+		-- Tier-change while drifting: swap the active Drifting* list even
+		-- if target didn't change. Done before the target-change branch so
+		-- a target swap also re-resolves the right tier list.
+		if target == "Drifting" and target == currentActive and tier ~= currentTier then
+			if currentDriftFx then setEnabled(currentDriftFx, false) end
+			currentDriftFx = fxForTier(tier)
+			setEnabled(currentDriftFx, true)
+			currentTier = tier
+			if DEBUG_FX_LOG then
+				print(string.format("[FX] drift tier -> %d", tier))
+			end
+		end
+
 		if target == currentActive then return end
 
 		if currentActive == "Drifting" then
-			setEnabled(driftingFx, false)
+			if currentDriftFx then setEnabled(currentDriftFx, false) end
+			currentDriftFx = nil
+			currentTier = 0
 		elseif currentActive == "SideTurns" then
 			setEnabled(sideTurnsFx, false)
 		elseif currentActive == "TireTrails" then
@@ -137,7 +189,9 @@ function KartFX.attach(
 		end
 
 		if target == "Drifting" then
-			setEnabled(driftingFx, true)
+			currentDriftFx = fxForTier(tier)
+			setEnabled(currentDriftFx, true)
+			currentTier = tier
 		elseif target == "SideTurns" then
 			setEnabled(sideTurnsFx, true)
 		elseif target == "TireTrails" then
@@ -147,13 +201,16 @@ function KartFX.attach(
 		currentActive = target
 
 		if DEBUG_FX_LOG then
-			print(string.format("[FX] -> %s", tostring(target)))
+			print(string.format("[FX] -> %s (tier=%d)", tostring(target), tier))
 		end
 	end)
 
 	trove:Add(function()
 		if kartModel.Parent then
 			setEnabled(driftingFx, false)
+			setEnabled(driftingTier1Fx, false)
+			setEnabled(driftingTier2Fx, false)
+			setEnabled(driftingTier3Fx, false)
 			setEnabled(sideTurnsFx, false)
 			setEnabled(tireTrailsFx, false)
 		end

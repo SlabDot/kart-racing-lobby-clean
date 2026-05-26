@@ -11,9 +11,18 @@
 	client-side "Kart unstuck / Unstuck failed" notification.
 ]]
 
-local ZapServer = require(game.ServerScriptService.ZapServer)
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
 
 local KartUnstuck = {}
+
+-- Resolves the KartUnstuckResult vanilla RemoteEvent that Inbound.luau
+-- creates at server load. Called lazily so we don't fight load order.
+local function getResultRemote(): RemoteEvent?
+	local folder = ReplicatedStorage:FindFirstChild("Events")
+	if not folder then return nil end
+	local r = folder:FindFirstChild("KartUnstuckResult")
+	return if r and r:IsA("RemoteEvent") then r else nil
+end
 
 -- Tuning. All unstuck-specific, only this module needs them.
 KartUnstuck.LIFT = 4
@@ -69,6 +78,10 @@ function KartUnstuck.resetKartAt(inst: KartLike, position: Vector3, groundNormal
 	state.velocity = 0
 	state.onGround = false
 	state.drift = false
+	state.driftDir = 0
+	state.driftCharge = 0
+	state.driftTier = 0
+	state.prevDriftInput = false
 	state.lastBoostSurface = nil
 	state.wallHitFlag = false
 	state.pendingImpulse = Vector3.zero
@@ -91,11 +104,9 @@ function KartUnstuck.resetKartAt(inst: KartLike, position: Vector3, groundNormal
 end
 
 function KartUnstuck.sendResult(player: Player, success: boolean, reason: string, cooldownRemaining: number?)
-	ZapServer.KartUnstuckResult.Fire(player, {
-		Success = success,
-		Reason = reason,
-		CooldownRemaining = math.max(0, cooldownRemaining or 0),
-	})
+	local remote = getResultRemote()
+	if not remote then return end
+	remote:FireClient(player, success, reason, math.max(0, cooldownRemaining or 0))
 end
 
 return KartUnstuck

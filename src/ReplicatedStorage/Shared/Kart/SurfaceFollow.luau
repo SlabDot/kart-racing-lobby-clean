@@ -60,28 +60,50 @@ end
 function SurfaceFollow.sample(
 	rootPosition: Vector3,
 	yaw: number,
-	_velocity: number,
-	_velDirAngle: number,
+	velocity: number,
+	velDirAngle: number,
 	stats: KartConfigs.Stats,
 	rcParams: RaycastParams
 ): Types.SurfaceInfo
-	local startY = stats.KartHalfHeight
-	local probeLen = stats.KartHalfHeight * 2 + stats.GroundProbeExtra
+	-- Ray origin sits above the kart so we can probe ground that may be
+	-- ABOVE the current rootPosition.Y too — important for the spectator
+	-- path, where renderPos extrapolates ~5 studs forward in XZ but
+	-- keeps the broadcasted Y. On an ascending ramp, the ground at the
+	-- extrapolated XZ is higher than the broadcasted Y; with a low ray
+	-- origin, all 4 rays start *below* the actual ground there, miss,
+	-- and groundNormal defaults to yAxis → spectator's chassis tilt
+	-- visibly resets to flat.
+	--
+	-- 15 stud headroom covers ~70° slopes at 5-stud extrapolation
+	-- (5 * tan(70°) = 13.7) while staying small enough that low
+	-- overpasses / bridges 15+ studs above the road still work.
+	local START_Y = 15
+	local startY = START_Y
+	local probeLen = START_Y + stats.GroundProbeExtra
 	local fwd = forwardFromYaw(yaw)
 	local rightDir = Vector3.new(fwd.Z, 0, -fwd.X)
 	local halfL = stats.KartHalfLength * WHEEL_RATIO
 	local halfW = stats.KartHalfWidth * WHEEL_RATIO
 	local down = Vector3.new(0, -probeLen, 0)
 
+	-- Forward look-ahead on ground sampling — sample the ground at
+	-- where the kart WILL be next tick, not where it currently is, so
+	-- on continuous climbs / descents the Y matches the kart's actual
+	-- forward position when rendered.
+	local LOOK_AHEAD_TICKS = 1.0
+	local motionDir = forwardFromYaw(velDirAngle)
+	local lookAhead = velocity * stats.FixedDt * LOOK_AHEAD_TICKS
+	local lookOffset = motionDir * lookAhead
+
 	local function castAt(p: Vector3): RaycastResult?
 		local o = Vector3.new(p.X, rootPosition.Y + startY, p.Z)
 		return workspace:Raycast(o, down, rcParams)
 	end
 
-	local flH = castAt(rootPosition + fwd * halfL - rightDir * halfW)
-	local frH = castAt(rootPosition + fwd * halfL + rightDir * halfW)
-	local blH = castAt(rootPosition - fwd * halfL - rightDir * halfW)
-	local brH = castAt(rootPosition - fwd * halfL + rightDir * halfW)
+	local flH = castAt(rootPosition + lookOffset + fwd * halfL - rightDir * halfW)
+	local frH = castAt(rootPosition + lookOffset + fwd * halfL + rightDir * halfW)
+	local blH = castAt(rootPosition + lookOffset - fwd * halfL - rightDir * halfW)
+	local brH = castAt(rootPosition + lookOffset - fwd * halfL + rightDir * halfW)
 
 	-- Average available hits for body Y. Airborne = all 4 miss.
 	local sumY, count = 0, 0

@@ -33,7 +33,22 @@ local KartConfigs = require(Kart:WaitForChild("KartConfigs"))
 local Types = require(Kart:WaitForChild("Types"))
 local MathUtil = require(Kart:WaitForChild("MathUtil"))
 local ModuleUtils = require(Utilities:WaitForChild("ModuleUtils"))
-local ZapClient = require(ReplicatedStorage:WaitForChild("ZapClient"))
+local KartRemotes = (function()
+	-- Vanilla RemoteEvent lookup helpers. Replace the prior ZapClient
+	-- require — the codegen step was fragile and silently broke any
+	-- event whose codegen lagged the IDL.
+	local function eventsFolder(): Folder
+		return ReplicatedStorage:WaitForChild("Events") :: Folder
+	end
+	local function wait(name: string): RemoteEvent
+		return eventsFolder():WaitForChild(name) :: RemoteEvent
+	end
+	return {
+		CoinDelta = function() return wait("KartCoinDelta") end,
+		UnstuckRequest = function() return wait("KartUnstuckRequest") end,
+		UnstuckResult = function() return wait("KartUnstuckResult") end,
+	}
+end)()
 
 local InputGather = require(script.Parent:WaitForChild("InputGather"))
 local DebugHUD = require(script.Parent:WaitForChild("DebugHUD"))
@@ -42,6 +57,7 @@ local AbilityClient = require(script.Parent:WaitForChild("AbilityClient"))
 local KartCamera = require(script.Parent:WaitForChild("KartCamera"))
 local ChassisTilt = require(script.Parent:WaitForChild("ChassisTilt"))
 local KartFX = require(script.Parent:WaitForChild("KartFX"))
+local CollisionFX = require(script.Parent:WaitForChild("CollisionFX"))
 local RemoteContactProvider = require(script.Parent:WaitForChild("RemoteContactProvider"))
 local KartDebug = require(script.Parent:WaitForChild("KartDebug"))
 local DebugFlags = require(Kart:WaitForChild("DebugFlags"))
@@ -108,6 +124,12 @@ export type Handle = {
 
 local OwnKartView = {}
 
+-- Build marker, do not remove — proves which version of this file is
+-- actually loaded in Studio. If the error you're seeing references a
+-- line that doesn't match the current source, this print will be
+-- silent and you're running cached code.
+print("[OwnKartView] BUILD: collision-fx-fix-v2 loaded")
+
 function OwnKartView.attach(kartModel: Model, kartId: string): Handle
 	nextHandleId = nextHandleId + 1
 	local poseBindName = "KartOwnRender_" .. nextHandleId
@@ -157,12 +179,23 @@ function OwnKartView.attach(kartModel: Model, kartId: string): Handle
 	local accumulator = 0
 	local latestInput: Types.Input? = nil
 	local clientTick = 0
+	-- Outbound pose sequence — monotonically incrementing. Server forwards
+	-- it; spectators use it to discard out-of-order broadcasts (the
+	-- KartPoseBroadcast is UnreliableRemoteEvent → can deliver out of
+	-- order on lossy networks, briefly setting the kart back in time).
+	local outSeq = 0
 
 	-- Per-tick wall-hit / collision pulse counters. Spectators detect the
 	-- attribute value change (not its absolute number) and trigger a
 	-- one-frame VFX. Saves having to flip a boolean back to false.
 	local wallHitPulse = 0
 	local collidedPulse = 0
+	-- Forward-declared so publishContactAttributes below captures it as
+	-- an upvalue. The actual assignment happens further down in attach()
+	-- (CollisionFX.attach call). Without this forward declaration the
+	-- name resolves as global (nil) at function-define time and we get
+	-- "attempt to index nil with 'trigger'" on first collision.
+	local collisionFxHandle: CollisionFX.Handle? = nil
 	local function publishContactAttributes()
 		-- Local-only attributes (RemoteContactProvider on this client reads
 		-- these for kart-vs-kart contact prediction). Client-set attributes
@@ -176,19 +209,38 @@ function OwnKartView.attach(kartModel: Model, kartId: string): Handle
 		kartModel:SetAttribute("SnapVelocity", velVec)
 		kartModel:SetAttribute("SnapTimestamp", os.clock())
 		kartModel:SetAttribute("Drifting", state.drift)
+		kartModel:SetAttribute("DriftTier", state.driftTier)
 		kartModel:SetAttribute("OnGround", state.onGround)
 		kartModel:SetAttribute("BoostActive", state.boostTimer > 0)
 		if state.wallHitFlag then
 			wallHitPulse += 1
 			kartModel:SetAttribute("WallHitPulse", wallHitPulse)
+			-- Wall bonk also fires the collision FX (sparks + thud).
+			-- The CollisionFX module's internal cooldown prevents
+			-- stacking when wall contact is sustained.
+			if collisionFxHandle then collisionFxHandle.trigger() end
+			if workspace:GetAttribute("Kart_CollisionLog") == true then
+				print("[CollisionFX] WALL HIT → trigger()")
+			end
 		end
 		if state.collidedThisTick then
 			collidedPulse += 1
 			kartModel:SetAttribute("CollidedPulse", collidedPulse)
+			-- Kart-vs-kart collision burst.
+			if collisionFxHandle then collisionFxHandle.trigger() end
+			if workspace:GetAttribute("Kart_CollisionLog") == true then
+				print("[CollisionFX] KART HIT → trigger()")
+			end
 		end
 		-- Stream pose to the server via Unreliable event. Server applies
 		-- yaw-only Body.CFrame; chassis tilt is per-client cosmetic via
-		-- ChassisTilt's Body.PivotOffset and doesn't go over the wire.
+		-- ChassisTilt's Body.PivotOffset and is computed locally on
+		-- each spectator (not sent over the wire) so the tilt matches
+		-- the ground under the *rendered* kart position rather than the
+		-- driver's possibly-extrapolation-delayed actual position.
+		local steerInput = if latestInput then latestInput.steer else 0
+		outSeq = outSeq + 1
+		local sendT = os.clock()
 		if kartPoseRemote then
 			kartPoseRemote:FireServer(
 				state.position,
@@ -197,7 +249,12 @@ function OwnKartView.attach(kartModel: Model, kartId: string): Handle
 				state.velocity,
 				state.drift,
 				state.onGround,
-				state.boostTimer > 0
+				state.boostTimer > 0,
+				steerInput,
+				state.collidedThisTick == true,
+				outSeq,
+				sendT,
+				state.driftTier
 			)
 		end
 	end
@@ -217,6 +274,10 @@ function OwnKartView.attach(kartModel: Model, kartId: string): Handle
 		state.airHorizontalVel = nil
 		state.onGround = false
 		state.drift = false
+		state.driftDir = 0
+		state.driftCharge = 0
+		state.driftTier = 0
+		state.prevDriftInput = false
 		state.wallHitFlag = false
 		state.pendingImpulse = Vector3.zero
 		state.pendingSeparation = Vector3.zero
@@ -392,23 +453,35 @@ function OwnKartView.attach(kartModel: Model, kartId: string): Handle
 	local wheelHandle = WheelAnimator.attach(kartModel, state, getInput, stats)
 	local tiltHandle = ChassisTilt.attach(kartModel, state)
 	local fxHandle = KartFX.attach(kartModel, state, getInput)
+	collisionFxHandle = CollisionFX.attach(kartModel)
 	local abilityHandle = AbilityClient.attach(state)
 	KartCamera.start(kartModel, state, stats)
 	viewTrove:Add(function() wheelHandle.detach() end)
 	viewTrove:Add(function() tiltHandle.detach() end)
 	viewTrove:Add(function() fxHandle.detach() end)
+	viewTrove:Add(function() if collisionFxHandle then collisionFxHandle.detach() end end)
 	viewTrove:Add(function() abilityHandle.detach() end)
 	viewTrove:Add(function() KartCamera.stop() end)
 
+	local coinRemote = KartRemotes.CoinDelta()
+	local unstuckReq = KartRemotes.UnstuckRequest()
+	local unstuckResult = KartRemotes.UnstuckResult()
 	InputGather.coinDeltaCallback = function(delta)
-		ZapClient.KartCoinDelta.Fire(delta)
+		coinRemote:FireServer(delta)
 	end
 	viewTrove:Add(function() InputGather.coinDeltaCallback = nil end)
 	InputGather.unstuckCallback = function()
-		ZapClient.KartUnstuckRequest.Fire(true)
+		unstuckReq:FireServer(true)
 	end
 	viewTrove:Add(function() InputGather.unstuckCallback = nil end)
-	viewTrove:Add(ZapClient.KartUnstuckResult.SetCallback(showUnstuckResult))
+	local unstuckConn = unstuckResult.OnClientEvent:Connect(function(success, reason, cooldownRemaining)
+		showUnstuckResult({
+			Success = success,
+			Reason = reason,
+			CooldownRemaining = cooldownRemaining,
+		})
+	end)
+	viewTrove:Add(function() unstuckConn:Disconnect() end)
 
 	-- ===== Heartbeat: sim only =====
 	viewTrove:Connect(RunService.Heartbeat, function(dt)
@@ -428,10 +501,20 @@ function OwnKartView.attach(kartModel: Model, kartId: string): Handle
 	-- reads clean yaw. Trying to bake tilt into this PivotTo races
 	-- ChassisTilt at the same frame — don't.
 	--
-	-- Y de-jitter on the rendered position only (state.position.Y is
-	-- still the raw ground sample for the integrator).
+	-- Light Y smoothing. We need ONLY enough to absorb the sub-tick
+	-- noise from SurfaceFollow's 4-wheel plane fit (each tick the rays
+	-- sample slightly different XZ positions, so the averaged Y wobbles
+	-- by ~0.1-0.2 studs even on flat ground). We do NOT want enough to
+	-- create steady-state lag on continuous climbs/descents — that's
+	-- what made the kart clip into the ground going up and float going
+	-- down.
+	--
+	-- tau = 0.015s sweet spot: at 60fps that's alpha~0.67/frame, so
+	-- jitter spikes are absorbed in 3-4 frames, while a 3 stud/sec
+	-- continuous Y rate has only ~0.045 studs of steady-state lag
+	-- (well below the threshold for visible clipping).
 	local renderY = prevPos.Y
-	local Y_TAU = 0.05
+	local Y_TAU = 0.015
 
 	-- Welded debug "tilt rod" — a single tall thin Part on the kart's
 	-- left side, rigidly attached to Body. Because it's part of the
@@ -481,11 +564,9 @@ function OwnKartView.attach(kartModel: Model, kartId: string): Handle
 		local targetPos = prevPos:Lerp(state.position, alpha)
 		local renderYaw = prevYaw + MathUtil.shortestArcDelta(state.yaw, prevYaw) * alpha
 
-		-- Y de-jitter on the rendered Y (state.position.Y is still raw).
 		local yAlpha = 1 - math.exp(-dt / Y_TAU)
 		renderY = renderY + (targetPos.Y - renderY) * yAlpha
 		local renderPos = Vector3.new(targetPos.X, renderY, targetPos.Z)
-
 		kartModel:PivotTo(CFrame.new(renderPos) * CFrame.fromOrientation(0, renderYaw, 0))
 
 		-- Show/hide the welded debug rods based on the P toggle. They
@@ -499,6 +580,15 @@ function OwnKartView.attach(kartModel: Model, kartId: string): Handle
 			else
 				destroyTiltRods()
 			end
+		end
+
+		-- Hitbox viz: toggle the _hitboxViz part's transparency based on
+		-- workspace.Kart_HitboxViz (H key in InputGather). Local-only
+		-- transparency change; per-client toggle.
+		local hitboxOn = workspace:GetAttribute("Kart_HitboxViz") == true
+		local hitboxViz = kartModel:FindFirstChild("_hitboxViz") :: BasePart?
+		if hitboxViz then
+			hitboxViz.Transparency = if hitboxOn then 0.4 else 1
 		end
 	end)
 

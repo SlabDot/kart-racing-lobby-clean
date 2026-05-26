@@ -253,13 +253,36 @@ function RemoteContactProvider.new(opts: Options): Provider
 			local cosRY = math.cos(rYaw)
 			local sinRY = math.sin(rYaw)
 			local rFwdX, rFwdZ = -cosRY, sinRY
-			local rOwn = math.abs(stats.KartHalfLength * (ownFwdX * nx + ownFwdZ * nz))
-				+ math.abs(stats.KartHalfWidth * (ownFwdZ * nx - ownFwdX * nz))
-			local rRemote = math.abs(rHalfLength * (rFwdX * nx + rFwdZ * nz))
-				+ math.abs(rHalfWidth * (rFwdZ * nx - rFwdX * nz))
+			-- Scale own and remote half-extents by the configured hitbox
+			-- scale so the contact threshold matches the visual chassis
+			-- (not the full model BB, which includes spoilers / antennas
+			-- and made kart-vs-kart bumps trigger from too far away).
+			local hbs = stats.KartHitboxScale or 1.0
+			local rOwn = (math.abs(stats.KartHalfLength * (ownFwdX * nx + ownFwdZ * nz))
+				+ math.abs(stats.KartHalfWidth * (ownFwdZ * nx - ownFwdX * nz))) * hbs
+			local rRemote = (math.abs(rHalfLength * (rFwdX * nx + rFwdZ * nz))
+				+ math.abs(rHalfWidth * (rFwdZ * nx - rFwdX * nz))) * hbs
 			local bm = 1.0 + math.abs(ownState.velocity) * stats.FixedDt
-			if dist < rOwn + rRemote + bm then
+			local trigger = dist < rOwn + rRemote + bm
+			if trigger then
 				table.insert(preTickOwnContacts, probe)
+			end
+
+			-- Toggled by workspace.Kart_ContactLog = true. Prints the
+			-- contact geometry so you can see when a kart's effective
+			-- hitbox is bigger than expected (e.g. AFK kart whose
+			-- bounding box has somehow ballooned). Shows the remote
+			-- kart's BB size, the projected half-extents (rOwn/rRemote),
+			-- the actual contact distance, and the contact threshold.
+			-- Compare rHalfLength/rHalfWidth between karts to spot
+			-- abnormally large bounding boxes.
+			if trigger and workspace:GetAttribute("Kart_ContactLog") == true then
+				print(string.format(
+					"[Contact] %s  bbSize=(%.2f x %.2f)  rOwn=%.2f rRemote=%.2f  dist=%.2f  threshold=%.2f  ownV=%.1f",
+					model.Name,
+					rBBSize.X, rBBSize.Z,
+					rOwn, rRemote, dist, rOwn + rRemote + bm,
+					ownState.velocity))
 			end
 		end
 	end

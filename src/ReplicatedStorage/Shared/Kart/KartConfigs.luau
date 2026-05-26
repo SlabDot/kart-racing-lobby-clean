@@ -51,6 +51,39 @@ export type PerKart = {
 	DriftMaxSlipAngle: number,
 	DriftReleaseTau: number,
 
+	-- Mario-Kart drift mechanics.
+	-- Vertical velocity injected on rising edge of input.drift when
+	-- grounded + steered + moving. > GroundContactEpsilon so the kart
+	-- visibly leaves the ground.
+	DriftHopSpeed: number,
+	-- Steer-blend multipliers applied to the drift yawRate magnitude.
+	-- Inward = steer aligned with driftDir (tightens the arc), Neutral
+	-- = no steer input (natural drift arc, kart still turns), Outward
+	-- = steer opposed to driftDir (straightens / cancels arc).
+	DriftSteerInwardMul: number,
+	DriftSteerNeutralMul: number,
+	DriftSteerOutwardMul: number,
+	-- Charge accumulation rate (units/sec) when steered inward and
+	-- moving above DriftMinSpeed. Neutral steer earns the same rate;
+	-- outward steer earns DriftChargeOutwardScale * rate (lower, since
+	-- straightening the kart shouldn't farm tiers).
+	DriftChargeRate: number,
+	DriftChargeOutwardScale: number,
+	-- Charge thresholds for tiers 1/2/3. Crossing them latches the
+	-- tier; releasing drift fires the corresponding boost.
+	DriftTier1Charge: number,
+	DriftTier2Charge: number,
+	DriftTier3Charge: number,
+	-- Release boost magnitudes (studs/sec added to BaseTopSpeed via
+	-- the existing boost max-rule) and durations (seconds) per tier.
+	-- Index 1/2/3 = tier 1/2/3.
+	DriftReleaseBoost1Magnitude: number,
+	DriftReleaseBoost1Duration: number,
+	DriftReleaseBoost2Magnitude: number,
+	DriftReleaseBoost2Duration: number,
+	DriftReleaseBoost3Magnitude: number,
+	DriftReleaseBoost3Duration: number,
+
 	CoinTopSpeedBonusPerCoin: number,
 	MaxCoins: number,
 
@@ -91,15 +124,16 @@ export type Extents = {
 export type Stats = PerKart & Tuning.World & Tuning.Net & Extents
 
 local Default: PerKart = {
-	BaseTopSpeed = 80,
-	BaseAccel = 25,
-	BrakeAccel = 60,
-	-- RollingFriction is the stud/s² deceleration when no input is held on
-	-- flat ground. 8 was very low (~10 s to coast from 80 to 0). 20 = ~4 s
-	-- coast, kart still has momentum but stops without continuous input.
-	RollingFriction = 20,
-	ReverseTopSpeed = 30,
-	ReverseAccel = 18,
+	-- Punchier baseline. Was 80, felt slow even at top speed.
+	BaseTopSpeed = 130,
+	-- Reaches top speed in ~2.5s of held throttle.
+	BaseAccel = 50,
+	BrakeAccel = 80,
+	-- RollingFriction stud/s². Bumped slightly so the kart still feels
+	-- like it has weight at the new higher top speeds.
+	RollingFriction = 25,
+	ReverseTopSpeed = 40,
+	ReverseAccel = 28,
 	OverspeedDecay = 50,
 
 	-- Yaw-rate tuning calibrated against MK8DX reference values:
@@ -109,21 +143,66 @@ local Default: PerKart = {
 	-- keeps it from snapping in immediately as the kart picks up speed.
 	-- Tapers to ~37 deg/s at top speed, matching MK mid-handling.
 	LowSpeedYawRate = 1.3,
-	HighSpeedYawRate = 0.65,
+	-- Bumped from 0.65 so the kart keeps real turning authority at top
+	-- speed (~57 deg/s instead of ~37). Was a known sticking point --
+	-- corners at top speed felt like the wheel went mushy. Drift inherits
+	-- this via Steering.yawRateMagAt * DriftYawMultiplier, so high-speed
+	-- drift also gets the lift.
+	HighSpeedYawRate = 1.0,
 	-- Higher ramp speed = more gradual onramp. At 18 the kart doesn't get
 	-- full yaw authority until it's moving briskly, killing the spin-out-
 	-- at-standstill feel.
 	YawRateRampSpeed = 18,
-	SteerCurveExp = 1.0,
+	-- < 1 = falloff bows toward low-speed yaw rate, so mid-speed corners
+	-- (~50-70% of top) keep more authority. Linear (1.0) gave a too-rapid
+	-- handoff that felt like the kart "let go" of the road near top.
+	SteerCurveExp = 0.7,
 
-	DriftMinSpeed = 10,
-	DriftYawMultiplier = 2.0,
+	-- Lower entry gate so you can drift out of slow corners and from
+	-- standing-start rolls without having to accelerate first.
+	DriftMinSpeed = 6,
+	-- Lower yaw amp = more controllable arc. 2.0 was a tight pull; 1.6
+	-- keeps drift visibly more turny than non-drift steering but doesn't
+	-- yank the kart sideways.
+	DriftYawMultiplier = 1.6,
 	DriftMaxSlipAngle = math.rad(60),
 	-- Time constant for velDirAngle easing back to yaw. Controls both
 	-- drift-release feel AND post-wall-slide recovery (= how fast motion
 	-- direction returns to following the player's facing after the kart
 	-- slides on a wall). 0.1 = ~15%/tick = recovers in ~0.3 s.
 	DriftReleaseTau = 0.1,
+
+	-- Hop just needs to clear stick-ground (vY < 5). 14 = ~0.18s up,
+	-- ~0.35s total airtime -- short enough to feel responsive and lets
+	-- the player commit to the slide quickly.
+	DriftHopSpeed = 14,
+	DriftSteerInwardMul = 1.0,
+	-- Neutral steer should still produce a strong arc -- this is the
+	-- "auto-turn" feel from MK where releasing the stick still circles.
+	DriftSteerNeutralMul = 0.8,
+	-- Outward steer straightens the line but never reverses yaw. Old
+	-- negative value (-0.15) flipped yaw direction on the wrong key
+	-- press and made release feel chaotic.
+	DriftSteerOutwardMul = 0.3,
+	-- ~1.2s for tier 1, ~2.6s for tier 2, ~4.0s for tier 3 of held
+	-- inward drift at full charge rate. Tweak the rate (not the
+	-- thresholds) if you want to scale the whole curve.
+	-- Faster charge + lower thresholds = tier 1 in ~0.7s of inward
+	-- drift, tier 3 in ~2.6s. Old values doubled both feel like a
+	-- chore on short corners.
+	DriftChargeRate = 130,
+	DriftChargeOutwardScale = 0.4,
+	DriftTier1Charge = 90,
+	DriftTier2Charge = 200,
+	DriftTier3Charge = 330,
+	-- Boost magnitudes stack additively with BaseTopSpeed via the boost
+	-- max-rule. T1 ~ short pop, T2 ~ real boost, T3 ~ panel-equivalent.
+	DriftReleaseBoost1Magnitude = 12,
+	DriftReleaseBoost1Duration = 0.55,
+	DriftReleaseBoost2Magnitude = 22,
+	DriftReleaseBoost2Duration = 1.1,
+	DriftReleaseBoost3Magnitude = 34,
+	DriftReleaseBoost3Duration = 1.7,
 
 	CoinTopSpeedBonusPerCoin = 0.015,
 	MaxCoins = 10,
@@ -153,14 +232,36 @@ local Heavy: PerKart = {
 
 	-- Scaled from Default (~0.81x), so Heavy turns ~20% lazier.
 	LowSpeedYawRate = 1.05,
-	HighSpeedYawRate = 0.55,
+	-- Matched proportionally to Default's bump (0.65 -> 1.0): Heavy
+	-- 0.55 -> 0.85 keeps the relative gap and gives high-speed corners
+	-- real authority.
+	HighSpeedYawRate = 0.85,
 	YawRateRampSpeed = 18,
-	SteerCurveExp = 1.0,
+	SteerCurveExp = 0.7,
 
-	DriftMinSpeed = 14,
-	DriftYawMultiplier = 1.7,
+	DriftMinSpeed = 9,
+	DriftYawMultiplier = 1.4,
 	DriftMaxSlipAngle = math.rad(50),
 	DriftReleaseTau = 0.25,
+
+	-- Heavier kart: same low hop, lazier charge (longer hold to tier),
+	-- bigger boost reward on release so the payoff justifies the longer
+	-- commit. Steer blends match Default but slightly lazier.
+	DriftHopSpeed = 12,
+	DriftSteerInwardMul = 1.0,
+	DriftSteerNeutralMul = 0.7,
+	DriftSteerOutwardMul = 0.25,
+	DriftChargeRate = 105,
+	DriftChargeOutwardScale = 0.35,
+	DriftTier1Charge = 100,
+	DriftTier2Charge = 220,
+	DriftTier3Charge = 360,
+	DriftReleaseBoost1Magnitude = 14,
+	DriftReleaseBoost1Duration = 0.65,
+	DriftReleaseBoost2Magnitude = 26,
+	DriftReleaseBoost2Duration = 1.25,
+	DriftReleaseBoost3Magnitude = 40,
+	DriftReleaseBoost3Duration = 1.9,
 
 	CoinTopSpeedBonusPerCoin = 0.012,
 	MaxCoins = 10,

@@ -26,28 +26,36 @@ local Kart = Shared:WaitForChild("Kart")
 local Wallcast = require(Kart:WaitForChild("Wallcast"))
 local RateLimit = require(Shared:WaitForChild("RateLimit"))
 
-local ZapServer = require(game.ServerScriptService.ZapServer)
-
--- Vanilla RemoteEvent for high-frequency driver-to-server pose updates.
--- Lives in ReplicatedStorage.Events alongside other ad-hoc remotes. Created
--- here at server load so the client can WaitForChild it.
+-- All kart/ability networking is on vanilla RemoteEvents under
+-- ReplicatedStorage.Events. The previous Zap-codegen route was removed
+-- because the regen step was fragile and silently broke any event whose
+-- codegen hadn't caught up with the IDL (most visibly: the ability
+-- pipeline, which never fired because ZapServer.AbilityActivateRequest
+-- was nil after the IDL was extended).
 local eventsFolder = ReplicatedStorage:FindFirstChild("Events")
 if not eventsFolder then
 	eventsFolder = Instance.new("Folder")
 	eventsFolder.Name = "Events"
 	eventsFolder.Parent = ReplicatedStorage
 end
-local kartPoseRemote = eventsFolder:FindFirstChild("KartPoseUpdate") :: UnreliableRemoteEvent?
-if not kartPoseRemote then
-	-- Unreliable: we send pose every tick (60 Hz). Dropping the occasional
-	-- packet is fine -- the next one is ~16ms away. Saves bandwidth and
-	-- avoids head-of-line blocking on reliable channels.
-	local remote = Instance.new("UnreliableRemoteEvent")
-	remote.Name = "KartPoseUpdate"
-	remote.Parent = eventsFolder
-	kartPoseRemote = remote
+
+local function ensureRemote(name: string, className: string): any
+	local existing = eventsFolder:FindFirstChild(name)
+	if existing and existing:IsA(className) then return existing end
+	if existing then existing:Destroy() end
+	local fresh = Instance.new(className)
+	fresh.Name = name
+	fresh.Parent = eventsFolder
+	return fresh
 end
-assert(kartPoseRemote, "KartPoseUpdate remote must exist")
+
+local kartPoseRemote = ensureRemote("KartPoseUpdate", "UnreliableRemoteEvent") :: UnreliableRemoteEvent
+local kartPoseBroadcast = ensureRemote("KartPoseBroadcast", "UnreliableRemoteEvent") :: UnreliableRemoteEvent
+local kartCoinDeltaRemote = ensureRemote("KartCoinDelta", "RemoteEvent") :: RemoteEvent
+local kartUnstuckRequestRemote = ensureRemote("KartUnstuckRequest", "RemoteEvent") :: RemoteEvent
+local kartUnstuckResultRemote = ensureRemote("KartUnstuckResult", "RemoteEvent") :: RemoteEvent
+local kartEquipRequestRemote = ensureRemote("KartEquipRequest", "RemoteEvent") :: RemoteEvent
+local kartEquipResultRemote = ensureRemote("KartEquipResult", "RemoteEvent") :: RemoteEvent
 
 local Network = {}
 
@@ -86,12 +94,8 @@ function Network.attach(ctx: Context)
 	local unstuckLimits: { [Player]: any } = {}
 	local equipLimits: { [Player]: any } = {}
 
-	-- KartEquipRequest / KartEquipResult are defined in __ZappySettings.luau
-	-- but only materialize after running the Zap codegen. Guard the wiring
-	-- behind a nil check so this module still loads in repos that haven't
-	-- regenerated yet.
-	if ZapServer.KartEquipRequest and ZapServer.KartEquipResult and ctx.setEquippedKart then
-		ZapServer.KartEquipRequest.SetCallback(function(player, kartId)
+	if ctx.setEquippedKart then
+		kartEquipRequestRemote.OnServerEvent:Connect(function(player, kartId)
 			local limit = equipLimits[player]
 			if not limit then
 				limit = RateLimit.New(ctx.EQUIP_RATE or 2)
@@ -99,15 +103,14 @@ function Network.attach(ctx: Context)
 			end
 			if not limit:CheckRate(player) then return end
 			if type(kartId) ~= "string" or #kartId == 0 then
-				ZapServer.KartEquipResult.Fire(player, { Success = false, KartId = "", Reason = "BadId" })
+				kartEquipResultRemote:FireClient(player, false, "", "BadId")
 				return
 			end
 			local ok, reason = ctx.setEquippedKart(player, kartId)
-			ZapServer.KartEquipResult.Fire(player, {
-				Success = ok,
-				KartId = if ok then kartId else "",
-				Reason = if ok then "Ok" else (reason or "Failed"),
-			})
+			kartEquipResultRemote:FireClient(player,
+				ok,
+				if ok then kartId else "",
+				if ok then "Ok" else (reason or "Failed"))
 		end)
 	end
 
@@ -120,24 +123,36 @@ function Network.attach(ctx: Context)
 	-- Wired against the vanilla UnreliableRemoteEvent above (not Zap): the
 	-- Zap codegen is stale and the pose hot path can't silently disappear
 	-- when the IDL outruns the regenerated client.
-	kartPoseRemote.OnServerEvent:Connect(function(player, position, yaw, velDirAngle, velocity, drift, onGround, boostActive)
+	kartPoseRemote.OnServerEvent:Connect(function(player, position, yaw, velDirAngle, velocity, drift, onGround, boostActive, steer, collided, seq, sendT, driftTier)
 		if typeof(position) ~= "Vector3" then return end
 		if typeof(yaw) ~= "number" or yaw ~= yaw then return end
 		if typeof(velDirAngle) ~= "number" or velDirAngle ~= velDirAngle then return end
 		if typeof(velocity) ~= "number" or velocity ~= velocity then return end
+		local steerNum = if typeof(steer) == "number" and steer == steer then math.clamp(steer, -1, 1) else 0
+		local collidedBool = collided == true
+		local seqNum = if typeof(seq) == "number" and seq == seq then seq else 0
+		local sendTime = if typeof(sendT) == "number" and sendT == sendT then sendT else 0
 		local inst = ctx.karts[player]
 		if not inst then return end
 		local body = inst.rootPart
 		if not body or not body.Parent then return end
 		-- Lightweight sanity gate: reject teleport-magnitude jumps from
-		-- the current Body pose (1000 studs). Real movement is far below.
-		if (position - body.Position).Magnitude > 1000 then return end
-		-- Yaw-only Body.CFrame. Chassis tilt is purely a per-client
-		-- cosmetic effect applied via Body.PivotOffset in ChassisTilt;
-		-- it doesn't need to (and shouldn't) live in the replicated
-		-- CFrame. Each client samples the ground locally to compute
-		-- its own tilt.
-		body.CFrame = CFrame.new(position) * CFrame.fromOrientation(0, yaw, 0)
+		-- the last cached pose (1000 studs). Compares against
+		-- inst.state.position rather than body.Position because we no
+		-- longer write body.CFrame per pose update (see below).
+		local lastPos = inst.state.position or body.Position
+		if (position - lastPos).Magnitude > 1000 then return end
+		-- IMPORTANT: We intentionally do NOT write body.CFrame here.
+		-- Spectators drive the visible kart position via the 60Hz
+		-- KartPoseBroadcast remote below and write body.CFrame
+		-- themselves each render frame. If we ALSO wrote body.CFrame
+		-- server-side, Roblox's ~20-30Hz anchored-part replication
+		-- would briefly snap spectators' body.CFrame to the un-smoothed
+		-- server value between render frames — visible as the kart
+		-- jumping forward/up on ramps then resetting. By keeping the
+		-- server's body.CFrame static (last written at spawn / unstuck),
+		-- there's no replication conflict; spectator's PivotTo is the
+		-- only writer they see.
 		-- Cache server state so unstuck / spawn logic stays in sync.
 		inst.state.position = position
 		inst.state.yaw = yaw
@@ -149,9 +164,37 @@ function Network.attach(ctx: Context)
 		inst.kartModel:SetAttribute("Drifting", drift == true)
 		inst.kartModel:SetAttribute("OnGround", onGround == true)
 		inst.kartModel:SetAttribute("BoostActive", boostActive == true)
+		-- Drift tier (0..3) is the MK mini-turbo charge level. Clamp
+		-- defensively in case a bad client sends garbage; spectators read
+		-- this to switch the spark-color VFX subfolder.
+		local tierNum = if typeof(driftTier) == "number" and driftTier == driftTier
+			then math.clamp(math.floor(driftTier + 0.5), 0, 3) else 0
+		inst.state.driftTier = tierNum
+		inst.kartModel:SetAttribute("DriftTier", tierNum)
+
+		-- Broadcast at 60Hz to every other client. Bypasses Roblox's
+		-- anchored-part replication throttling (~20-30Hz) so spectators
+		-- get smooth motion instead of the "kart teleports forward every
+		-- 30ms" feel. Sender excluded because they're already running
+		-- their own integrator locally. The OwnerUserId on the kart model
+		-- is the routing key — spectators apply this pose to whichever
+		-- kart has that owner. Includes velocity (for wheel spin rate)
+		-- and steer (for front-wheel turning visual) so spectators can
+		-- animate the wheels matching the driver's actual inputs.
+		local ownerId = player.UserId
+		for _, other in Players:GetPlayers() do
+			if other ~= player then
+				kartPoseBroadcast:FireClient(other, ownerId, position, yaw, velocity, steerNum, collidedBool, seqNum, sendTime)
+			end
+		end
+		if collidedBool and workspace:GetAttribute("Kart_CollisionLog") == true then
+			print(string.format(
+				"[CollisionFX/Server] broadcast collided=true for ownerId=%d to %d player(s)",
+				ownerId, #Players:GetPlayers() - 1))
+		end
 	end)
 
-	ZapServer.KartCoinDelta.SetCallback(function(player, delta)
+	kartCoinDeltaRemote.OnServerEvent:Connect(function(player, delta)
 		if not ctx.DEBUG_COIN_REMOTE_ENABLED then return end
 		local limit = coinLimits[player]
 		if not limit then
@@ -166,7 +209,7 @@ function Network.attach(ctx: Context)
 		ctx.applyCoinDelta(inst, delta)
 	end)
 
-	ZapServer.KartUnstuckRequest.SetCallback(function(player, _request)
+	kartUnstuckRequestRemote.OnServerEvent:Connect(function(player, _request)
 		local limit = unstuckLimits[player]
 		if not limit then
 			limit = RateLimit.New(ctx.UNSTUCK_RATE)

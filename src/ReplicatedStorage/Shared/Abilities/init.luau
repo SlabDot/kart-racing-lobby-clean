@@ -1,67 +1,105 @@
 --!strict
 --@title: AbilityConfigs
 --[[@description:
-	Catalog of equippable kart abilities. Each entry defines cooldown +
-	an Apply function that mutates the kart's state when the ability
-	fires. Apply runs on the driver's client (driver-authoritative
-	simulation); the server only validates ownership + cooldown.
+	Catalog loader for kart abilities. Each child ModuleScript under
+	this folder is a single ability descriptor; they're discovered at
+	load time and indexed by Id.
+
+	Ability module shape:
+	  return {
+	    Id = "Shockwave",          -- string, matches DataService EquippedAbility
+	    Name = "Shockwave",        -- display
+	    Icon = "🟣",               -- emoji / glyph for HUD
+	    Description = "...",       -- HUD subtitle / tooltip
+	    Cooldown = 8.0,            -- seconds, server-enforced
+	    Apply = function(state)    -- OPTIONAL — driver-only mutation on success
+	      state.boostMagnitude = ...
+	    end,
+	    OnActivated = function(ownerId, abilityId, kartModel)  -- OPTIONAL
+	      -- Runs on every client (driver + spectators) when AbilityActivated
+	      -- multicasts. Spawn world-VFX, world-props, apply local AoE pushes
+	      -- against the local player's kart, etc. If absent, a fallback
+	      -- colored-sphere burst is drawn (AbilityHUD.playActivationFX).
+	    end,
+	  }
 
 	To add a new ability:
-	  1. Add an entry below.
-	  2. Add its id to a player's OwnedAbilities (DataService or via
-	     /grantability admin command).
-	  3. Optionally set their EquippedAbility to the new id.
-	  4. The AbilityClient + AbilityService pipelines pick it up
-	     automatically -- no codegen step required.
+	  1. Drop a ModuleScript next to this init.luau (kart Abilities folder).
+	  2. Return the descriptor above. No registry edits required.
+	  3. Optionally /grantability + /equipability or use the K dev panel.
 ]]
 
 local Types = require(script.Parent.Kart:WaitForChild("Types"))
 
 export type Ability = {
+	Id: string,
+	Name: string,
+	Icon: string,
+	Description: string,
 	Cooldown: number,
-	Apply: (state: Types.KartState) -> (),
+	Apply: ((state: Types.KartState) -> ())?,
+	OnActivated: ((ownerId: number, abilityId: string, kartModel: Model?) -> ())?,
 }
 
 local AbilityConfigs = {}
+local Catalog: { [string]: Ability } = {}
+local OrderList: { string } = {}
 
-local Catalog: { [string]: Ability } = {
-	Jump = {
-		Cooldown = 3.0,
-		Apply = function(state)
-			-- Small vertical hop. Setting verticalVel > 0 + clearing onGround
-			-- makes the airborne branch take over next tick; the existing
-			-- ramp-launch / gravity loop handles the arc.
-			state.verticalVel = 40
-			state.onGround = false
-			state.justLeftGround = true
-			local fwd = Vector3.new(-math.cos(state.yaw), 0, math.sin(state.yaw))
-			state.airHorizontalVel = Vector3.new(fwd.X * state.velocity, 0, fwd.Z * state.velocity)
-		end,
-	},
-	Boost = {
-		Cooldown = 5.0,
-		Apply = function(state)
-			-- Forward speed surge via the existing panel-boost channel.
-			-- Stacks max-rule with any concurrent panel boost.
-			if 30 > state.boostMagnitude then state.boostMagnitude = 30 end
-			if 1.5 > state.boostTimer then state.boostTimer = 1.5 end
-		end,
-	},
+local function tryLoad(child: ModuleScript): Ability?
+	local ok, result = pcall(require, child)
+	if not ok then
+		warn(string.format("[AbilityConfigs] failed to load %q: %s", child.Name, tostring(result)))
+		return nil
+	end
+	if type(result) ~= "table" then
+		warn(string.format("[AbilityConfigs] %q did not return a table", child.Name))
+		return nil
+	end
+	if type(result.Id) ~= "string" or #result.Id == 0 then
+		warn(string.format("[AbilityConfigs] %q missing Id field", child.Name))
+		return nil
+	end
+	if type(result.Cooldown) ~= "number" then
+		warn(string.format("[AbilityConfigs] %q missing numeric Cooldown", child.Name))
+		return nil
+	end
+	return result :: any
+end
+
+for _, child in script:GetChildren() do
+	if child:IsA("ModuleScript") then
+		local ability = tryLoad(child)
+		if ability then
+			if Catalog[ability.Id] then
+				warn(string.format("[AbilityConfigs] duplicate Id %q (from %q)", ability.Id, child.Name))
+			else
+				Catalog[ability.Id] = ability
+				table.insert(OrderList, ability.Id)
+			end
+		end
+	end
+end
+table.sort(OrderList)
+
+-- Aliases preserve compatibility with profiles saved under earlier ids.
+local Aliases: { [string]: string } = {
+	Boost = "NitroBoost",
 }
 
+local function resolve(id: string): string
+	return Aliases[id] or id
+end
+
 function AbilityConfigs.get(id: string): Ability?
-	return Catalog[id]
+	return Catalog[resolve(id)]
 end
 
 function AbilityConfigs.exists(id: string): boolean
-	return Catalog[id] ~= nil
+	return Catalog[resolve(id)] ~= nil
 end
 
 function AbilityConfigs.allIds(): { string }
-	local ids: { string } = {}
-	for id in Catalog do table.insert(ids, id) end
-	table.sort(ids)
-	return ids
+	return table.clone(OrderList)
 end
 
 return AbilityConfigs

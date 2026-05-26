@@ -93,7 +93,9 @@ function DebugHUD.update(state: Types.KartState)
 	local slipDeg = math.deg(MathUtil.shortestArcDelta(state.yaw, state.velDirAngle))
 
 	labels.Speed.Text = string.format("Speed: %6.1f studs/s | %6.1f km/h", speed, speed * STUDS_TO_KMH)
-	labels.Drift.Text = "Drift: " .. tostring(state.drift)
+	local driftDirLabel = if state.driftDir > 0 then "R" elseif state.driftDir < 0 then "L" else "-"
+	labels.Drift.Text = string.format("Drift: %s dir=%s tier=%d chg=%.0f",
+		tostring(state.drift), driftDirLabel, state.driftTier, state.driftCharge)
 	labels.Slip.Text = string.format("Slip:  %+5.1f deg", slipDeg)
 	labels.Boost.Text = string.format("Boost: %.2fs (mag %d)", state.boostTimer, math.floor(state.boostMagnitude + 0.5))
 	labels.Sustain.Text = string.format("Sustain: %.2fs bonus %5.2f", state.sustainTimer, state.sustainBonus)

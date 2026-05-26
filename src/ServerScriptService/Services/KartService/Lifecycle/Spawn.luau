@@ -235,6 +235,33 @@ function Lifecycle.new(ctx: Context)
 		probeWeld.Part1 = overlapProbe
 		probeWeld.Parent = overlapProbe
 
+		-- Hitbox visualization. Always present, default invisible
+		-- (Transparency = 1). Clients flip Transparency to ~0.4 when
+		-- the workspace.Kart_HitboxViz attribute is true, giving a
+		-- live-toggleable view of the actual kart-vs-kart contact
+		-- footprint (= body OBB × KartHitboxScale). CanCollide / CanTouch
+		-- / CanQuery all false so it never affects gameplay.
+		local hbs = stats.KartHitboxScale or 1.0
+		local hitboxViz = Instance.new("Part")
+		hitboxViz.Name = "_hitboxViz"
+		hitboxViz.Shape = Enum.PartType.Block
+		hitboxViz.Size = Vector3.new(bbSize.X * hbs, bbSize.Y, bbSize.Z * hbs)
+		hitboxViz.Anchored = false
+		hitboxViz.CanCollide = false
+		hitboxViz.CanTouch = false
+		hitboxViz.CanQuery = false
+		hitboxViz.Massless = true
+		hitboxViz.Material = Enum.Material.ForceField
+		hitboxViz.Color = Color3.fromRGB(80, 220, 100)
+		hitboxViz.Transparency = 1
+		hitboxViz.CFrame = bbCFrame
+		hitboxViz.Parent = kartModel
+		local hitboxWeld = Instance.new("WeldConstraint")
+		hitboxWeld.Name = "_hitboxVizWeld"
+		hitboxWeld.Part0 = body
+		hitboxWeld.Part1 = hitboxViz
+		hitboxWeld.Parent = hitboxViz
+
 		-- Server-side world for unstuck raycasts. Filters are stale relative
 		-- to the driver client's view but that's fine — unstuck only needs to
 		-- find a safe ground slab, and we update FilterDescendantsInstances
