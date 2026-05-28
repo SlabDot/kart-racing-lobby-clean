@@ -38,6 +38,9 @@ export type World = {
 	BounceStunTicks: number,
 	BounceFloorSpeed: number,
 	SideHitTangentDamp: number,
+	KartHitboxScale: number,
+	BounceMagnitudeBoost: number,
+	BounceYawSpinFactor: number,
 }
 
 export type Net = {
@@ -71,12 +74,48 @@ local World: World = {
 	-- clearing typical sub-stud penetration in 2-3 ticks of contact.
 	WallOverlapPushDistance = 0.1,
 	WallOverlapMaxIterations = 5,
-	Restitution = 0.7, 
-	ImpulseMagnitudeCap = 200, 
-	MaxSeparationPush = 2.5, 
-	BounceStunTicks = 80, 
-	BounceFloorSpeed = 16, 
-	SideHitTangentDamp = 0.3,
+	-- Kart-vs-kart bounce feel. Speed-proportional rebound: the kick
+	-- magnitude is the elastic impulse / mass, with BounceFloorSpeed
+	-- as a minimum guarantee (see Integrator's bounce velocity block).
+	--
+	-- The applied velocity change at a contact = max(BFS, j/Mass)
+	--   where j = -(1 + Restitution) * vRelN * (Mass * otherMass / (Mass+otherMass))
+	-- For equal-mass karts this simplifies to:
+	--   kick ≈ (1 + Restitution) * closingSpeed / 2
+	-- so at Restitution = 0.85, a 80-stud/sec head-on returns
+	-- ~74 studs/sec of bounce velocity — a real kick.
+	-- Subtle bounce — the kart should feel like it FOLLOWS the road,
+	-- with walls nudging it back on course, not pinging off them.
+	-- Energy-losing reflection: (1 + R) * boost = 1.3 * 0.5 = 0.65,
+	-- so a wall hit returns 65% of the approach speed as outward
+	-- push, then preserves tangent for forward motion. Net effect:
+	-- glancing hits scrape, head-on hits get a soft rebound, no
+	-- pinball.
+	-- Middle ground: bounce is felt, but speed cap and yaw snap keep
+	-- it from snowballing. (1 + R) * boost = 1.5 * 0.9 = 1.35 — a 50
+	-- stud/sec hit returns ~67 of outward push, then preTickVel cap
+	-- prevents the kart ever leaving with more speed than it came in.
+	Restitution = 0.5,
+	ImpulseMagnitudeCap = 3000,
+	MaxSeparationPush = 2.5,
+	BounceStunTicks = 5,
+	BounceFloorSpeed = 7,
+	-- Mild tangent friction on the bounce. Below 0.1 = barely
+	-- noticeable, just enough to bleed off corner-clipping speed.
+	SideHitTangentDamp = 0.08,
+	-- Slightly under-elastic when combined with R=0.5: bounce reads
+	-- clearly but the speed-cap in the integrator prevents pinball.
+	BounceMagnitudeBoost = 0.9,
+	-- Subtle but readable yaw spin on side hits. ≈14° on a 30
+	-- stud/sec side hit — kart visibly reacts, doesn't spin out.
+	BounceYawSpinFactor = 0.008,
+	-- Scales the kart's collision footprint (rOwn/rRemote) without
+	-- changing the underlying model bounding box. 1.0 = use the full
+	-- model BB (includes spoilers / decorations / antennas — kart's
+	-- hitbox often extends well past the visual chassis). 0.85 ≈
+	-- "use the visible body, ignore the trim". Drop further if karts
+	-- still feel like they collide from too far away.
+	KartHitboxScale = 0.85,
 }
 
 local Net: Net = {

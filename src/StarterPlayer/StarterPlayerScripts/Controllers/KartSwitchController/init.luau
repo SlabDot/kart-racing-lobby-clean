@@ -11,10 +11,8 @@
 	The currently equipped kart (DataController:Get("EquippedKart")) is
 	highlighted. Tab toggles the frame's visibility (UserInputService,
 	gameProcessedEvent guarded). Clicking a button fires
-	ZapClient.KartEquipRequest with the kartId, but only if the Zap
-	codegen has produced ReplicatedStorage.ZapClient with that event.
-	Otherwise we warn loudly and do nothing — UI is fully tolerant of
-	a pre-codegen workspace.
+	ReplicatedStorage.Events.KartEquipRequest with the kartId via a
+	vanilla RemoteEvent (no codegen step required).
 
 	Refresh:
 	  - OnChange("EquippedKart", ...) re-applies highlight colors.
@@ -40,23 +38,14 @@ local rootFrame: Frame? = nil
 local scrollFrame: ScrollingFrame? = nil
 local buttons: { [string]: TextButton } = {}
 
-local function tryGetZapClient(): any?
-	local mod = ReplicatedStorage:FindFirstChild("ZapClient")
-	if not mod or not mod:IsA("ModuleScript") then
-		return nil
-	end
-	local ok, zap = pcall(require, mod)
-	if not ok then return nil end
-	return zap
-end
-
 local function fireEquipRequest(kartId: string)
-	local zap = tryGetZapClient()
-	if not zap or not zap.KartEquipRequest or type(zap.KartEquipRequest.Fire) ~= "function" then
-		warn("[KartSwitch] Zap codegen has not been run; KartEquipRequest unavailable")
+	local events = ReplicatedStorage:FindFirstChild("Events")
+	local remote = events and events:FindFirstChild("KartEquipRequest")
+	if not remote or not remote:IsA("RemoteEvent") then
+		warn("[KartSwitch] KartEquipRequest remote not yet replicated; ignoring click")
 		return
 	end
-	zap.KartEquipRequest.Fire(kartId)
+	(remote :: RemoteEvent):FireServer(kartId)
 end
 
 local function applyHighlight()

@@ -148,6 +148,7 @@ function KartService:Start()
 		EQUIP_RATE = Config.EQUIP_RATE,
 		UNSTUCK_COOLDOWN_SECONDS = Config.UNSTUCK_COOLDOWN_SECONDS,
 		DEBUG_COIN_REMOTE_ENABLED = DEBUG_COIN_REMOTE_ENABLED,
+		DataService = DataService,
 		Unstuck = Unstuck,
 		CollisionGroups = CollisionGroups,
 		applyCoinDelta = applyCoinDelta,
@@ -174,6 +175,29 @@ function KartService:Start()
 		local AdminCommands = require(script.Parent.AdminCommands)
 		AdminCommands.attach({ KartService = KartService, DataService = DataService })
 	end
+
+	-- Fall-out-of-world watchdog. Karts are anchored on Body, so they don't
+	-- get auto-destroyed by Workspace.FallenPartsDestroyHeight the way an
+	-- unanchored character would — we have to detect it ourselves. The
+	-- driver's client integrator keeps gravity ticking when off-ground, so
+	-- the broadcast pose's Y drops past the floor; we read state.position.Y
+	-- (which Inbound caches from each pose update) and respawn the kart.
+	-- Throttled to ~4Hz: no need to react sooner than that for a fall, and
+	-- it avoids racing with respawn flow (destroyKart clears karts[player]
+	-- before spawnKart re-adds it).
+	local FALL_CHECK_INTERVAL = 0.25
+	task.spawn(function()
+		while true do
+			task.wait(FALL_CHECK_INTERVAL)
+			local fallY = workspace.FallenPartsDestroyHeight
+			for player, inst in karts do
+				local pos = inst.state and inst.state.position
+				if pos and pos.Y < fallY then
+					lifecycle.respawnKart(player)
+				end
+			end
+		end
+	end)
 end
 
 return KartService

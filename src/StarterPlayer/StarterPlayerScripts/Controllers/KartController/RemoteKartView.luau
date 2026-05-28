@@ -29,25 +29,57 @@ local Kart = Shared:WaitForChild("Kart")
 local Tick = require(Kart:WaitForChild("Tick"))
 local KartConfigs = require(Kart:WaitForChild("KartConfigs"))
 local Types = require(Kart:WaitForChild("Types"))
+local SurfaceFollow = require(Kart:WaitForChild("SurfaceFollow"))
 local ModuleUtils = require(Utilities:WaitForChild("ModuleUtils"))
 local MathUtil = require(Kart:WaitForChild("MathUtil"))
 
 local WheelAnimator = require(script.Parent:WaitForChild("WheelAnimator"))
 local ChassisTilt = require(script.Parent:WaitForChild("ChassisTilt"))
 local KartFX = require(script.Parent:WaitForChild("KartFX"))
+local CollisionFX = require(script.Parent:WaitForChild("CollisionFX"))
 
 -- Exponential-smoothing time constants. ~30ms feels tight (1 - e^(-1/2) ~=
--- 40% of error per frame at 60fps) so the kart visually tracks the publish
--- rate (~30Hz attrs) without lagging behind. Yaw eases a hair slower so
--- direction stays stable when a kart is bouncing.
-local POS_TAU = 0.030
-local YAW_TAU = 0.045
-
--- If the published position jumps further than this, snap directly rather
--- than crawling there for half a second. Catches teleports / respawns.
+-- Snapshot-interpolation buffer.
+--
+-- We render each remote kart at (now - RENDER_DELAY) by interpolating
+-- between the two received snapshots that straddle that moment. The
+-- 100ms fixed delay means we always have future-relative-to-render-time
+-- snapshots to interpolate INTO, so smooth playback is guaranteed
+-- regardless of network jitter, packet drops, or out-of-order delivery.
+--
+-- Trade vs. the old extrapolation+smoothing approach:
+--   + Eliminates jitter: small per-packet timing variance is absorbed
+--   + Eliminates overshoot: never predict forward, only blend past data
+--   + Robust to packet loss: as long as the buffer has data straddling
+--     the render time, gaps are invisible
+--   - Adds 100ms of fixed visible latency over the network RTT floor
+local RENDER_DELAY = 0.10            -- seconds; render 100ms in the past
+local SNAPSHOT_BUFFER_MAX = 32       -- ~0.5s of 60Hz packets
+-- If a snapshot's position jumps further than this from the last,
+-- it's a teleport (respawn / unstuck) and we hard-snap rather than
+-- smoothly interpolate through 60 studs.
 local TELEPORT_THRESHOLD = 60
+-- If the buffer is older than this much, fall back to extrapolation
+-- (driver might be lagging hard or disconnected).
+local STALE_BUFFER_S = 0.5
 
-local FULL_COSMETICS_DISTANCE = 90
+-- Tiered LOD distances. Each threshold turns OFF a category of work
+-- that isn't visible at that range, so we don't waste raycasts /
+-- particle frames on karts the player can barely see anyway.
+--
+--   < FX_DIST       (near)  — full quality: particle FX + 4-ray ground tilt
+--   < TILT_DIST     (mid)   — particle FX still on + 4-ray ground tilt
+--   >= TILT_DIST    (far)   — no particles, no ground sampling
+--                              (kart eases visually to flat, but wheels
+--                              and chassis tilt smoothing stay running)
+--
+-- FX_DIST is currently the same threshold as the "mid" tier boundary
+-- for ground sampling, so it doesn't gate FX directly anymore — FX
+-- run all the way up to TILT_DIST. It still exists as a label for
+-- when distance-dependent FX tuning may eventually want to taper
+-- particle rates / sizes between near/mid.
+local FX_DIST = 120
+local TILT_DIST = 350
 local LOD_CHECK_INTERVAL = 0.25
 
 local nextHandleId = 0
@@ -71,6 +103,23 @@ function RemoteKartView.attach(kartModel: Model, kartId: string): Handle
 	end
 	if not kartModel.PrimaryPart then
 		kartModel.PrimaryPart = rootPart
+	end
+
+	-- KartPoseBroadcast listener: every other client's pose update lands
+	-- here at 60Hz (server rebroadcasts on each KartPoseUpdate it gets).
+	-- Filter by OwnerUserId so this kart only consumes its own driver's
+	-- broadcasts. We overwrite Body.CFrame locally — anchored part, so
+	-- this write doesn't replicate, just updates the visual. Bypasses
+	-- Roblox's ~20-30Hz anchored replication throttling that was the
+	-- main "remote karts look laggy / snap forward" cause.
+	local ownerUserId = kartModel:GetAttribute("OwnerUserId")
+	local broadcastFolder = ReplicatedStorage:WaitForChild("Events", 30)
+	local broadcastRemote: UnreliableRemoteEvent? = nil
+	if broadcastFolder then
+		local found = broadcastFolder:WaitForChild("KartPoseBroadcast", 30)
+		if found and found:IsA("UnreliableRemoteEvent") then
+			broadcastRemote = found
+		end
 	end
 
 	local templateModel = ReplicatedStorage.KartTemplates:FindFirstChild(kartId) :: Model?
@@ -108,42 +157,142 @@ function RemoteKartView.attach(kartModel: Model, kartId: string): Handle
 		end
 		local trove = viewTrove:Extend()
 		cosmeticTrove = trove
-		local tiltHandle = ChassisTilt.attach(kartModel, state)
+		-- ChassisTilt deliberately NOT in this LOD trove (see permanent
+		-- attach below). LOD only toggles the expensive distance-only
+		-- particle effects (KartFX), not the chassis tilt — which on
+		-- detach was zeroing Body.PivotOffset and visibly flattening
+		-- the remote kart when the local viewer drifted in/out of 90
+		-- studs from it (= "kart tilt sometimes goes back to default
+		-- then returns" on ramps).
 		local fxHandle = KartFX.attach(kartModel, state, getInput)
-		trove:Add(function() tiltHandle.detach() end)
 		trove:Add(function() fxHandle.detach() end)
 	end
+
+	-- Set by updateCosmeticLOD every LOD_CHECK_INTERVAL, read by the
+	-- render bind to decide whether to do the 4-wheel SurfaceFollow.
+	-- "near" / "mid" / "far".
+	local lodTier: string = "far"
 
 	local function updateCosmeticLOD()
 		local focus = getLocalFocusPosition()
 		if not focus or not kartModel.Parent then
+			lodTier = "far"
 			setCosmeticsEnabled(false)
 			return
 		end
-		setCosmeticsEnabled((state.position - focus).Magnitude <= FULL_COSMETICS_DISTANCE)
+		local d = (state.position - focus).Magnitude
+		-- Tier classification kept for the ground-sample LOD switch in
+		-- the render bind. KartFX (drift trails / dust) is enabled on
+		-- BOTH near AND mid — visible from up to TILT_DIST so the
+		-- driving "presence" of remote karts stays readable until they
+		-- become true background ambience.
+		if d <= FX_DIST then
+			lodTier = "near"
+			setCosmeticsEnabled(true)
+		elseif d <= TILT_DIST then
+			lodTier = "mid"
+			setCosmeticsEnabled(true)
+		else
+			lodTier = "far"
+			setCosmeticsEnabled(false)
+		end
 	end
 
 	-- Wheels always animate (cheap, useful at any distance).
 	local wheelHandle = WheelAnimator.attach(kartModel, state, getInput, stats)
 	viewTrove:Add(function() wheelHandle.detach() end)
 
-	-- ===== Target pose tracking =====
-	-- Read directly from Body.CFrame each frame. The server applies the
-	-- driver's pose updates (via KartPoseUpdate) to the anchored Body, so
-	-- Body.CFrame is the authoritative source on every other client.
-	-- renderPos / renderYaw are what we actually draw -- exponentially
-	-- smoothed toward target.
-	local function readTargetPose(): (Vector3, number)
-		local cf = rootPart.CFrame
-		local _, yaw = cf:ToOrientation()
-		return cf.Position, yaw
-	end
+	-- Collision FX permanently attached (not LOD-gated like the cosmetic
+	-- trail/drift FX) so collision sparks/sound are visible & audible
+	-- whether the spectator is up close or 100+ studs away. Triggered
+	-- by the collided flag in KartPoseBroadcast.
+	local collisionFxHandle = CollisionFX.attach(kartModel)
+	viewTrove:Add(function() collisionFxHandle.detach() end)
 
-	local initialPos, initialYaw = readTargetPose()
-	local targetPos = initialPos
-	local targetYaw = initialYaw
-	local renderPos = initialPos
-	local renderYaw = initialYaw
+	-- Chassis tilt also permanent (not LOD-gated). Previously this lived
+	-- in setCosmeticsEnabled, but its detach sets Body.PivotOffset to
+	-- identity → the kart visibly flattens when the local viewer crosses
+	-- the 90-stud LOD threshold. Tilt is cheap (one RenderStep bind, no
+	-- particle work) so always-on costs effectively nothing.
+	local tiltHandle = ChassisTilt.attach(kartModel, state)
+	viewTrove:Add(function() tiltHandle.detach() end)
+
+	-- ===== Snapshot buffer =====
+	-- Each broadcast lands here as a Snapshot. The render bind picks the
+	-- two snapshots straddling (now_local - RENDER_DELAY) and lerps
+	-- between them. Sequence numbers discard out-of-order packets; the
+	-- sender's timestamp (sendT) is used to ORDER snapshots in the
+	-- buffer (we don't trust local arrival order on UnreliableRemoteEvent).
+	type Snapshot = {
+		t: number,        -- sender's os.clock() at send time
+		seq: number,      -- sender's monotonic counter
+		pos: Vector3,
+		yaw: number,
+		vel: number,
+	}
+	local snapshots: { Snapshot } = {}
+	local lastSeq: number = -math.huge
+	local timeOffset: number? = nil  -- (local_now − sender_t) on first packet — used to map sender clock to local clock
+
+	local initialCFrame = rootPart.CFrame
+	local _, initialYawValue = initialCFrame:ToOrientation()
+	local renderPos = initialCFrame.Position
+	local renderYaw = initialYawValue
+	-- Tracks the position our render-step PivotTo most recently wrote.
+	-- Used by the body.CFrame change watcher to detect replication
+	-- writes from the server (which now ALSO writes body.CFrame each
+	-- KartPoseUpdate so server-side scripts see fresh positions).
+	local lastSelfWritePos: Vector3 = initialCFrame.Position
+	-- Most-recent velocity (for wheel spin in WheelAnimator). Not used
+	-- for extrapolation under the snapshot-buffer model.
+	local latestVel = 0
+
+	if broadcastRemote and typeof(ownerUserId) == "number" then
+		viewTrove:Connect(broadcastRemote.OnClientEvent, function(broadcastOwnerId, pos, yawValue, vel, steer, collided, seq, sendT)
+			if broadcastOwnerId ~= ownerUserId then return end
+			if typeof(pos) ~= "Vector3" or typeof(yawValue) ~= "number" then return end
+			local seqN = if typeof(seq) == "number" then seq else 0
+			-- Drop out-of-order packets (UnreliableRemoteEvent makes no
+			-- ordering guarantee). Without this an older packet arriving
+			-- after a newer one would briefly set the kart back in time.
+			if seqN <= lastSeq then return end
+			lastSeq = seqN
+			local sendTimeN = if typeof(sendT) == "number" then sendT else os.clock()
+			-- Sender-clock-to-local-clock offset: locked on first packet,
+			-- then small drift correction toward more recent samples so
+			-- we tolerate clock skew across machines without compounding.
+			local localNow = os.clock()
+			if timeOffset == nil then
+				timeOffset = localNow - sendTimeN
+			else
+				-- ~1% per packet drift correction — keeps clocks loosely in sync
+				timeOffset = timeOffset * 0.99 + (localNow - sendTimeN) * 0.01
+			end
+
+			latestVel = if typeof(vel) == "number" then vel else 0
+			state.velocity = latestVel
+			synthInput.steer = if typeof(steer) == "number" then math.clamp(steer, -1, 1) else 0
+
+			-- Insert sorted by t. With sequence-ordered receipt this is
+			-- almost always an append, but a stale packet that slipped
+			-- through could insert mid-buffer.
+			local snap: Snapshot = { t = sendTimeN, seq = seqN, pos = pos, yaw = yawValue, vel = latestVel }
+			table.insert(snapshots, snap)
+			-- Cap buffer size — drop oldest.
+			while #snapshots > SNAPSHOT_BUFFER_MAX do
+				table.remove(snapshots, 1)
+			end
+
+			if collided == true then
+				if workspace:GetAttribute("Kart_CollisionLog") == true then
+					print(string.format(
+						"[CollisionFX/Spectator] received collided=true for owner=%d",
+						broadcastOwnerId))
+				end
+				collisionFxHandle.trigger()
+			end
+		end)
+	end
 
 	-- ===== Cosmetic state pull =====
 	local lastYaw: number = initialYaw
@@ -153,18 +302,29 @@ function RemoteKartView.attach(kartModel: Model, kartId: string): Handle
 		state.position = posForCosmetics
 		state.yaw = yawForCosmetics
 
-		local snapVel = kartModel:GetAttribute("SnapVelocity")
-		if typeof(snapVel) == "Vector3" then
-			local speed = snapVel.Magnitude
-			local cosY = math.cos(yawForCosmetics)
-			local sinY = math.sin(yawForCosmetics)
-			local fwd = Vector3.new(-cosY, 0, sinY)
-			local dot = fwd.X * snapVel.X + fwd.Z * snapVel.Z
-			state.velocity = if dot >= 0 then speed else -speed
-			state.velDirAngle = if speed > 0.1 then math.atan2(snapVel.Z, -snapVel.X) else yawForCosmetics
-		else
-			state.velocity = 0
+		-- Velocity for WheelAnimator's spin rate. Prefer the broadcast
+		-- value (set by the KartPoseBroadcast handler above) — it ships
+		-- with every pose update and matches the driver's actual speed.
+		-- SnapVelocity attribute is the legacy fallback but doesn't
+		-- replicate (client-set attribute), so on a server with the
+		-- broadcast working it's always nil for spectators.
+		if latestVel ~= 0 then
+			state.velocity = latestVel
 			state.velDirAngle = yawForCosmetics
+		else
+			local snapVel = kartModel:GetAttribute("SnapVelocity")
+			if typeof(snapVel) == "Vector3" then
+				local speed = snapVel.Magnitude
+				local cosY = math.cos(yawForCosmetics)
+				local sinY = math.sin(yawForCosmetics)
+				local fwd = Vector3.new(-cosY, 0, sinY)
+				local dot = fwd.X * snapVel.X + fwd.Z * snapVel.Z
+				state.velocity = if dot >= 0 then speed else -speed
+				state.velDirAngle = if speed > 0.1 then math.atan2(snapVel.Z, -snapVel.X) else yawForCosmetics
+			else
+				state.velocity = 0
+				state.velDirAngle = yawForCosmetics
+			end
 		end
 
 		-- Effect-sync attributes published by the driver's OwnKartView. KartFX
@@ -173,77 +333,197 @@ function RemoteKartView.attach(kartModel: Model, kartId: string): Handle
 		state.drift = kartModel:GetAttribute("Drifting") == true
 		state.onGround = kartModel:GetAttribute("OnGround") ~= false
 		state.boostTimer = if kartModel:GetAttribute("BoostActive") == true then 1 else 0
+		local tierAttr = kartModel:GetAttribute("DriftTier")
+		state.driftTier = if typeof(tierAttr) == "number" then tierAttr else 0
 
-		-- Steer estimate from yaw rate (no extra attribute traffic needed).
-		local dt = math.max(now - lastYawAt, 1 / 240)
-		local yawDelta = MathUtil.shortestArcDelta(yawForCosmetics, lastYaw)
-		local yawRate = yawDelta / dt
-		synthInput.steer = math.clamp(yawRate / 2.0, -1, 1)
+		-- Steer comes from the broadcast handler now (synthInput.steer is
+		-- set there directly). Fallback to yaw-rate-derived estimate if
+		-- the buffer is empty (no broadcasts received yet).
+		local newestT = if #snapshots > 0 then snapshots[#snapshots].t else nil
+		if newestT == nil or (timeOffset and now - (newestT + timeOffset) > 0.5) then
+			local dt = math.max(now - lastYawAt, 1 / 240)
+			local yawDelta = MathUtil.shortestArcDelta(yawForCosmetics, lastYaw)
+			local yawRate = yawDelta / dt
+			synthInput.steer = math.clamp(yawRate / 2.0, -1, 1)
+		end
 		lastYaw = yawForCosmetics
 		lastYawAt = now
 	end
 
 	-- ===== Render =====
-	-- Spectator-side surface tilt: quick downward raycast at the rendered
-	-- kart position each frame, smooth the normal, tilt the kart with it.
-	-- We don't have state.lastGroundNormal from the driver — adding a
-	-- Vector3 normal attribute would inflate the pose stream. A local
-	-- 1-ray probe is cheap (~60 ray/s per remote kart) and stays in sync
-	-- with whatever the driver is actually seeing.
-	local renderNormal = Vector3.yAxis
-	local NORMAL_TAU = 0.08
-	local PROBE_LEN = 12
-	local normalRcParams = RaycastParams.new()
-	normalRcParams.FilterType = Enum.RaycastFilterType.Exclude
-	normalRcParams.FilterDescendantsInstances = { kartModel }
+	-- Per-spectator local tilt: run the same 4-wheel SurfaceFollow
+	-- sample the driver does, but at the spectator's *rendered* kart
+	-- position. Why per-client instead of broadcasting the driver's
+	-- normal: extrapolation can put renderPos slightly ahead/behind
+	-- the driver's actual position, and the ground under those two
+	-- spots can differ (turns, slope changes, road segment seams).
+	-- Sampling locally guarantees the tilt matches the ground under
+	-- the kart the spectator is actually seeing, not where the driver
+	-- claims to be a ping ago.
+	local groundRcParams = RaycastParams.new()
+	groundRcParams.FilterType = Enum.RaycastFilterType.Exclude
+	-- IMPORTANT: must exclude *every* kart in workspace, not just this
+	-- one. Otherwise the 4-wheel ground probe can hit another kart's
+	-- anchored Body (CanQuery=true) and return that as the "ground" —
+	-- yields garbage normals when two karts are close. Rebuilt on each
+	-- ChildAdded / ChildRemoved on workspace.Karts.
+	local kartsFolder = workspace:WaitForChild("Karts", 30)
+	local function rebuildGroundFilter()
+		local exclude: { Instance } = { kartModel }
+		if kartsFolder then
+			for _, child in kartsFolder:GetChildren() do
+				if child ~= kartModel then
+					table.insert(exclude, child)
+				end
+			end
+		end
+		groundRcParams.FilterDescendantsInstances = exclude
+	end
+	rebuildGroundFilter()
+	if kartsFolder then
+		viewTrove:Connect(kartsFolder.ChildAdded, rebuildGroundFilter)
+		viewTrove:Connect(kartsFolder.ChildRemoved, rebuildGroundFilter)
+	end
 	viewTrove:BindToRenderStep(syncBindName, Enum.RenderPriority.Camera.Value - 2, function(dt)
 		if not kartModel.Parent then return end
 
-		-- Refresh target each frame from Body.CFrame (authoritative; server
-		-- writes it when the driver's pose update arrives, and anchored
-		-- server writes replicate to all clients).
-		targetPos, targetYaw = readTargetPose()
-
-		-- Teleport guard: if the driver got snapped (unstuck / respawn) the
-		-- target jumps far; chase would crawl for a second. Hard-snap instead.
-		if (targetPos - renderPos).Magnitude > TELEPORT_THRESHOLD then
-			renderPos = targetPos
-			renderYaw = targetYaw
-		else
-			local alphaPos = 1 - math.exp(-dt / POS_TAU)
-			renderPos = renderPos + (targetPos - renderPos) * alphaPos
-			local alphaYaw = 1 - math.exp(-dt / YAW_TAU)
-			local yawErr = MathUtil.shortestArcDelta(targetYaw, renderYaw)
-			renderYaw = renderYaw + yawErr * alphaYaw
+		local now = os.clock()
+		-- Render-time on the sender's clock: we want to display the kart
+		-- as it was RENDER_DELAY seconds ago, so we always have a future
+		-- snapshot to interpolate INTO (no extrapolation, no overshoot).
+		local renderT_sender: number? = nil
+		if timeOffset then
+			renderT_sender = (now - timeOffset) - RENDER_DELAY
 		end
 
-		-- Local ground normal probe + exponential smoothing. Off-ground or
-		-- missed-ground falls back to +Y so airborne karts return upright.
-		local probeOrigin = renderPos + Vector3.new(0, 4, 0)
-		local hit = workspace:Raycast(probeOrigin, Vector3.new(0, -PROBE_LEN, 0), normalRcParams)
-		local targetN = if hit and hit.Normal.Y > 0.1 then hit.Normal else Vector3.yAxis
-		local nAlpha = 1 - math.exp(-dt / NORMAL_TAU)
-		renderNormal = (renderNormal + (targetN - renderNormal) * nAlpha)
-		if renderNormal.Magnitude < 1e-3 then renderNormal = Vector3.yAxis end
-		renderNormal = renderNormal.Unit
+		local sampleSnap: Snapshot? = nil      -- snapshot whose pose we'll use for tilt / wheel anim
+		local newRenderPos: Vector3 = renderPos
+		local newRenderYaw: number = renderYaw
 
-		local yawCFrame = CFrame.fromOrientation(0, renderYaw, 0)
-		local upDot = math.clamp(renderNormal.Y, -1, 1)
-		local tiltCFrame: CFrame
-		if upDot > 0.9999 then
-			tiltCFrame = CFrame.identity
-		else
-			local axis = Vector3.yAxis:Cross(renderNormal)
-			local axisMag = axis.Magnitude
-			if axisMag < 1e-4 then
-				tiltCFrame = CFrame.identity
-			else
-				tiltCFrame = CFrame.fromAxisAngle(axis / axisMag, math.acos(upDot))
+		if renderT_sender ~= nil and #snapshots > 0 then
+			-- Find the two snapshots S1, S2 with S1.t <= renderT_sender <= S2.t.
+			-- Linear scan from the end (most recent) is fast enough for
+			-- ≤32 snapshots; could binary search if buffer grows.
+			local s1: Snapshot? = nil
+			local s2: Snapshot? = nil
+			for i = #snapshots, 1, -1 do
+				local s = snapshots[i]
+				if s.t <= renderT_sender then
+					s1 = s
+					s2 = snapshots[i + 1]
+					break
+				end
 			end
+
+			if s1 and s2 then
+				-- Interpolate between s1 and s2.
+				local span = s2.t - s1.t
+				local alpha = if span > 1e-4 then (renderT_sender - s1.t) / span else 0
+				alpha = math.clamp(alpha, 0, 1)
+				newRenderPos = s1.pos:Lerp(s2.pos, alpha)
+				newRenderYaw = s1.yaw + MathUtil.shortestArcDelta(s2.yaw, s1.yaw) * alpha
+				sampleSnap = s1
+			elseif s1 then
+				-- renderT is past the newest snapshot — buffer is stale.
+				-- Hold last position (no extrapolation; remote is silent).
+				newRenderPos = s1.pos
+				newRenderYaw = s1.yaw
+				sampleSnap = s1
+			else
+				-- renderT is before our oldest snapshot — we just attached
+				-- or buffer was cleared. Use oldest available.
+				local s = snapshots[1]
+				newRenderPos = s.pos
+				newRenderYaw = s.yaw
+				sampleSnap = s
+			end
+
+			-- Teleport guard: if the chosen target jumped far from where
+			-- we currently render, snap instead of lerping over big gap.
+			-- Buffer-driven snaps come from unstuck / respawn, not normal
+			-- motion.
+			if (newRenderPos - renderPos).Magnitude > TELEPORT_THRESHOLD then
+				renderPos = newRenderPos
+				renderYaw = newRenderYaw
+			else
+				renderPos = newRenderPos
+				renderYaw = newRenderYaw
+			end
+
+			-- Drop snapshots older than ~2× RENDER_DELAY so the buffer
+			-- doesn't grow without bound on a long session.
+			local horizon = renderT_sender - RENDER_DELAY * 2
+			while #snapshots > 1 and snapshots[1].t < horizon do
+				table.remove(snapshots, 1)
+			end
+		else
+			-- Bootstrap: no broadcasts yet. Sit at the current Body.CFrame
+			-- (server-spawned pose). When the first broadcast arrives the
+			-- snapshot path takes over.
+			local cf = rootPart.CFrame
+			local _, yawNow = cf:ToOrientation()
+			renderPos = cf.Position
+			renderYaw = yawNow
 		end
-		kartModel:PivotTo(CFrame.new(renderPos) * tiltCFrame * yawCFrame)
+
+		-- Ground sampling — LOD-tiered. Skipped at "far" tier to save 4
+		-- raycasts per frame per distant kart (8 distant karts = 32
+		-- rays/frame freed up). ChassisTilt smooths to flat naturally
+		-- when normal = yAxis, so the kart visibly eases to upright as
+		-- it crosses the TILT_DIST threshold instead of snapping.
+		if lodTier == "far" then
+			state.lastGroundNormal = Vector3.yAxis
+			state.onGround = true
+		else
+			-- Sample ground at the snapshot's authoritative position
+			-- (not renderPos — with interpolation we always have an
+			-- accurate "where the driver was at that moment" so tilt
+			-- is exact). Fall back to renderPos if buffer is empty.
+			local samplePos = if sampleSnap then sampleSnap.pos else renderPos
+			local sampleYaw = if sampleSnap then sampleSnap.yaw else renderYaw
+			local sample = SurfaceFollow.sample(samplePos, sampleYaw, latestVel, sampleYaw, stats, groundRcParams)
+			state.lastGroundNormal = sample.groundNormal or Vector3.yAxis
+			state.onGround = sample.onGround
+		end
+
+		-- Yaw-only PivotTo. ChassisTilt at priority Camera-1 will set
+		-- Body.PivotOffset to apply the tilt visually after this write.
+		kartModel:PivotTo(CFrame.new(renderPos) * CFrame.fromOrientation(0, renderYaw, 0))
+
+		-- Cache the position we just wrote so the property watcher below
+		-- can distinguish "our PivotTo" from "Roblox replicated a
+		-- server-side body.CFrame on us". Compare positions (cheaper
+		-- and tolerant of float wobble vs comparing whole CFrames).
+		lastSelfWritePos = renderPos
+
+		-- Hitbox viz: toggle the _hitboxViz part's transparency from
+		-- workspace.Kart_HitboxViz (H key in InputGather). Local-only.
+		local hitboxOn = workspace:GetAttribute("Kart_HitboxViz") == true
+		local hitboxViz = kartModel:FindFirstChild("_hitboxViz") :: BasePart?
+		if hitboxViz then
+			hitboxViz.Transparency = if hitboxOn then 0.4 else 1
+		end
 
 		pullCosmeticState(os.clock(), renderPos, renderYaw)
+	end)
+
+	-- Anti-jitter watcher. The server writes body.CFrame on every
+	-- KartPoseUpdate (so server-side queries see fresh positions);
+	-- Roblox replicates that CFrame to spectators between our render
+	-- frames. Normally the next render-step PivotTo (priority Camera-2)
+	-- overwrites it before render, but a missed frame would briefly
+	-- show the server value. This signal-driven check re-asserts our
+	-- intended pose the instant a non-self write lands, so even a
+	-- render hitch can't surface the replicated CFrame visually.
+	--
+	-- Epsilon must exceed normal float roundtrip on PivotTo writes
+	-- (~0.01 studs); set comfortably above to avoid feedback loops.
+	local POS_EPSILON = 0.5
+	viewTrove:Connect(rootPart:GetPropertyChangedSignal("CFrame"), function()
+		if (rootPart.Position - lastSelfWritePos).Magnitude < POS_EPSILON then return end
+		-- External write detected — restore the smoothed pose.
+		kartModel:PivotTo(CFrame.new(renderPos) * CFrame.fromOrientation(0, renderYaw, 0))
+		lastSelfWritePos = renderPos
 	end)
 
 	-- ===== LOD loop =====

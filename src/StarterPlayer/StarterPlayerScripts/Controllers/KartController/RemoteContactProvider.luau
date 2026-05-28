@@ -202,10 +202,28 @@ function RemoteContactProvider.new(opts: Options): Provider
 		local broadMargin = 1.0 + math.abs(ownState.velocity) * stats.FixedDt
 		local queryRadius = math.sqrt(stats.KartHalfLength * stats.KartHalfLength + stats.KartHalfWidth * stats.KartHalfWidth) + broadMargin + 96
 		local candidates = octree:RadiusSearch(contactQueryPosition(Vector3.new(ownCenterX, 0, ownCenterZ)), queryRadius)
+		-- Magnet pairs (and any future "paired no-collide" effects) skip
+		-- the kart-vs-kart contact resolver so the integrator doesn't
+		-- generate pendingImpulse / pendingSeparation between two karts
+		-- that are explicitly meant to ghost through each other. The
+		-- Roblox CollisionGroup path (MagnetActive ↔ MagnetActive = false)
+		-- handles physics-engine collision; this path handles the custom
+		-- contact predictor — different pipelines, both need to opt out.
+		local nowClock = os.clock()
+		local ownNoCollideUntil = kartModel:GetAttribute("Effect_NoCollide_Until")
+		local ownNoColActive = typeof(ownNoCollideUntil) == "number" and nowClock <= ownNoCollideUntil
 		for _, probe in candidates do
 			local model = modelByProbe[probe]
 			local body = if model then model:FindFirstChild("Body") :: BasePart? else nil
 			if not model or not model.Parent or not body or not probe.Parent then continue end
+			if ownNoColActive then
+				local rUntil = model:GetAttribute("Effect_NoCollide_Until")
+				if typeof(rUntil) == "number" and nowClock <= rUntil then
+					-- Both karts in a no-collide window: ghost through each
+					-- other. Other (non-paired) karts still bump normally.
+					continue
+				end
+			end
 			local kartIdAttr = model:GetAttribute("KartId")
 			local rKartId = if typeof(kartIdAttr) == "string" then kartIdAttr else "Default"
 			local snapTimeAttr = model:GetAttribute("SnapTimestamp")
@@ -253,13 +271,36 @@ function RemoteContactProvider.new(opts: Options): Provider
 			local cosRY = math.cos(rYaw)
 			local sinRY = math.sin(rYaw)
 			local rFwdX, rFwdZ = -cosRY, sinRY
-			local rOwn = math.abs(stats.KartHalfLength * (ownFwdX * nx + ownFwdZ * nz))
-				+ math.abs(stats.KartHalfWidth * (ownFwdZ * nx - ownFwdX * nz))
-			local rRemote = math.abs(rHalfLength * (rFwdX * nx + rFwdZ * nz))
-				+ math.abs(rHalfWidth * (rFwdZ * nx - rFwdX * nz))
+			-- Scale own and remote half-extents by the configured hitbox
+			-- scale so the contact threshold matches the visual chassis
+			-- (not the full model BB, which includes spoilers / antennas
+			-- and made kart-vs-kart bumps trigger from too far away).
+			local hbs = stats.KartHitboxScale or 1.0
+			local rOwn = (math.abs(stats.KartHalfLength * (ownFwdX * nx + ownFwdZ * nz))
+				+ math.abs(stats.KartHalfWidth * (ownFwdZ * nx - ownFwdX * nz))) * hbs
+			local rRemote = (math.abs(rHalfLength * (rFwdX * nx + rFwdZ * nz))
+				+ math.abs(rHalfWidth * (rFwdZ * nx - rFwdX * nz))) * hbs
 			local bm = 1.0 + math.abs(ownState.velocity) * stats.FixedDt
-			if dist < rOwn + rRemote + bm then
+			local trigger = dist < rOwn + rRemote + bm
+			if trigger then
 				table.insert(preTickOwnContacts, probe)
+			end
+
+			-- Toggled by workspace.Kart_ContactLog = true. Prints the
+			-- contact geometry so you can see when a kart's effective
+			-- hitbox is bigger than expected (e.g. AFK kart whose
+			-- bounding box has somehow ballooned). Shows the remote
+			-- kart's BB size, the projected half-extents (rOwn/rRemote),
+			-- the actual contact distance, and the contact threshold.
+			-- Compare rHalfLength/rHalfWidth between karts to spot
+			-- abnormally large bounding boxes.
+			if trigger and workspace:GetAttribute("Kart_ContactLog") == true then
+				print(string.format(
+					"[Contact] %s  bbSize=(%.2f x %.2f)  rOwn=%.2f rRemote=%.2f  dist=%.2f  threshold=%.2f  ownV=%.1f",
+					model.Name,
+					rBBSize.X, rBBSize.Z,
+					rOwn, rRemote, dist, rOwn + rRemote + bm,
+					ownState.velocity))
 			end
 		end
 	end

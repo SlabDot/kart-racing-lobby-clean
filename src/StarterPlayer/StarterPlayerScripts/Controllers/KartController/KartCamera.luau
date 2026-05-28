@@ -304,7 +304,12 @@ local function step(dt: number)
 		smVerticalVel = s.verticalVel
 		initialized = true
 	else
-		local yTau = if airborne then TUNE.AIR_Y_TAU else TUNE.GROUND_Y_TAU
+		-- Ability-driven floats (Jump, BalloonBoost) flag the camera to
+		-- follow altitude tightly. Without this, the airborne Y-hold
+		-- meant for ramp hops leaves the camera grounded while the kart
+		-- sails overhead.
+		local followAir = s.cameraFollowAirUntil ~= nil and os.clock() < s.cameraFollowAirUntil
+		local yTau = if airborne and not followAir then TUNE.AIR_Y_TAU else TUNE.GROUND_Y_TAU
 		local boostFovTau = if (boosting and smBoostFov < targetBoostFov) then TUNE.BOOST_FOV_ATTACK_TAU else TUNE.BOOST_FOV_DECAY_TAU
 
 		smYaw = smYaw + MathUtil.shortestArcDelta(kartYaw, smYaw) * alpha(dt, TUNE.YAW_TAU)

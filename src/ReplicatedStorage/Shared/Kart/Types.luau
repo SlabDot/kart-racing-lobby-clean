@@ -9,15 +9,32 @@
 	authoritative per-kart state mutated by the integrator. Snapshot
 	is what the server ships to clients at 60 Hz.
 
-	Drift is a Rocket-League-style powerslide: a continuous boolean.
-	When drift is true, yaw integrates at an amplified rate (set by
-	stats.DriftYawMultiplier) while velDirAngle stays put. The slip
-	angle (yaw - velDirAngle) emerges naturally from the rate gap and
-	is bounded by stats.DriftMaxSlipAngle. Kart impacts cancel drift for
-	the bounce-stun window so the collision impulse can settle. When drift is false,
-	velDirAngle exponentially eases toward yaw with tau
-	stats.DriftReleaseTau so motion direction realigns with facing
-	as grip returns. No hop, no charge tier, no boost reward.
+	Drift is a Mario-Kart-style powerslide. The driver TAPS the drift
+	key to hop while holding a steer direction; the hop locks the
+	drift direction in state.driftDir (+1 right / -1 left). While
+	drift is held and driftDir != 0 and the kart is grounded above
+	DriftMinSpeed, state.drift = true and yaw integrates at an
+	amplified rate (rate sign is driftDir, not input.steer). The
+	player's live steer modulates rate magnitude:
+	  - steer aligned with driftDir -> tight arc
+	  - neutral                     -> natural arc (auto-turn)
+	  - steer opposed to driftDir   -> straightens / cancels arc
+	velDirAngle stays put while drift is true; slip = yaw - velDirAngle
+	is bounded by stats.DriftMaxSlipAngle.
+
+	While drifting, state.driftCharge accumulates each tick weighted
+	by steer alignment and the kart's speed. Crossing the per-tier
+	thresholds (DriftTier1Charge, DriftTier2Charge, DriftTier3Charge)
+	bumps state.driftTier (0..3). When drift is released or canceled
+	with driftTier > 0, the integrator applies a release boost via
+	the existing boostMagnitude / boostTimer max-rule, sized by
+	stats.DriftReleaseBoostMagnitude[tier] and
+	stats.DriftReleaseBoostDuration[tier].
+
+	Kart impacts cancel drift (driftDir, charge, tier all reset, no
+	boost) for the bounce-stun window. When drift is false, velDirAngle
+	exponentially eases toward yaw with tau stats.DriftReleaseTau so
+	motion direction realigns with facing as grip returns.
 
 	velDirAngle is the angle of the kart's actual motion direction in
 	world space, same convention as yaw. Outside drift, velDirAngle
@@ -64,6 +81,18 @@ export type KartState = {
 	velocity: number,
 	onGround: boolean,
 	drift: boolean,
+	-- Mario-Kart drift state. driftDir is the locked steer direction
+	-- (+1 right / -1 left / 0 not armed); set on rising edge of
+	-- input.drift while grounded + steered, cleared on release / stun.
+	-- driftCharge accumulates while drift is true, weighted by steer
+	-- alignment; driftTier (0..3) reflects which charge threshold has
+	-- been crossed. On falling edge of input.drift with driftTier > 0,
+	-- a release boost is fired via the boost system (max-rule).
+	driftDir: number,
+	driftCharge: number,
+	driftTier: number,
+	-- Last tick's input.drift, captured to detect rising/falling edge.
+	prevDriftInput: boolean,
 	boostTimer: number,
 	boostMagnitude: number,
 	coins: number,
@@ -88,6 +117,34 @@ export type KartState = {
 	bounceStunTicksRemaining: number,
 	sustainTimer: number,
 	sustainBonus: number,
+	-- Runtime size multiplier driven by abilities (e.g. Mini Mode). When
+	-- present, the integrator multiplies the kart's hitbox half-extents
+	-- AND its RestingYOffset by this value, so the simulated kart matches
+	-- the visually-scaled model. nil = full size. The Until timestamp is
+	-- the os.clock() value at which the integrator auto-clears both
+	-- fields and the kart returns to full size.
+	hitboxScale: number?,
+	hitboxScaleUntil: number?,
+	-- Runtime gravity multiplier driven by abilities (e.g. BalloonBoost).
+	-- When present, the integrator multiplies stats.Gravity by this value
+	-- in the airborne branch so floats hang longer / falls feel lighter.
+	-- nil = normal gravity. Until is the os.clock() at which both fields
+	-- auto-clear, matching the hitboxScale pattern above.
+	gravityScale: number?,
+	gravityScaleUntil: number?,
+	-- Runtime air-control multiplier driven by abilities (e.g.
+	-- BalloonBoost). When present, the airborne branch lets throttle
+	-- apply forward thrust and bends airHorizontalVel toward the kart's
+	-- yaw, so the player can steer + accelerate mid-flight. nil = the
+	-- original "throttle/brake inert" air physics. 1.0 ≈ ground-feel.
+	airControl: number?,
+	airControlUntil: number?,
+	-- Ability-driven hint to the camera that this airborne window is
+	-- intentional (Jump, BalloonBoost) and the camera should track the
+	-- kart's altitude tightly instead of holding ground level. Without
+	-- this, the default airborne Y-hold (designed for short ramp hops)
+	-- leaves the camera grounded while the kart floats overhead.
+	cameraFollowAirUntil: number?,
 	-- Last-tick wall response trace. Slide source (sweep/preOv/postOv) is
 	-- tracked separately from push source (trans/rot/air overlap) because a
 	-- single tick can fire both, and slide is the one that actually changes
@@ -133,6 +190,7 @@ export type Snapshot = {
 	velDirAngle: number,
 	velocity: number,
 	drift: boolean,
+	driftTier: number,
 	boostRemaining: number,
 	coins: number,
 	surfaceName: string?,

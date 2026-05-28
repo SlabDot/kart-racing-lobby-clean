@@ -4,22 +4,23 @@
 	Server-side ability validation and cooldown gate.
 
 	Pipeline:
-	  client AbilityController fires AbilityActivateRequest(abilityId)
+	  client fires AbilityActivateRequest(abilityId) (vanilla RemoteEvent)
 	    -> AbilityService validates ownership + equip + cooldown
 	    -> on success: AbilityActivateResult(success=true) to driver,
 	                   AbilityActivated multicast to all clients
 	    -> on failure: AbilityActivateResult(success=false, reason)
 
 	The driver client applies the ability effect to its own kart state
-	(driver-authoritative simulation). Spectator clients can listen on
+	(driver-authoritative simulation). Spectator clients listen on
 	AbilityActivated to play one-shot VFX for the activator.
 
-	No-op when the Zap codegen hasn't materialized the events yet --
-	all wiring is gated on `ZapServer.AbilityActivateRequest` existing.
+	Uses vanilla RemoteEvents under ReplicatedStorage.Events rather
+	than Zap. The earlier Zap-routed implementation depended on
+	regenerated codegen which is fragile — same lesson the kart-pose
+	sync hit. Vanilla remotes need no codegen step.
 ]]
 
 local Players = game:GetService("Players")
-local RunService = game:GetService("RunService")
 local ServerScriptService = game:GetService("ServerScriptService")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 
@@ -28,8 +29,27 @@ local AbilityConfigs = require(ReplicatedStorage.Shared.Abilities)
 
 local AbilityService = {}
 
-local zapServer: any = nil
 local cooldowns: { [Player]: { [string]: number } } = {}
+
+local function ensureEventsFolder(): Folder
+	local folder = ReplicatedStorage:FindFirstChild("Events")
+	if not folder then
+		folder = Instance.new("Folder")
+		folder.Name = "Events"
+		folder.Parent = ReplicatedStorage
+	end
+	return folder :: Folder
+end
+
+local function ensureRemote(name: string): RemoteEvent
+	local folder = ensureEventsFolder()
+	local r = folder:FindFirstChild(name)
+	if r and r:IsA("RemoteEvent") then return r end
+	local fresh = Instance.new("RemoteEvent")
+	fresh.Name = name
+	fresh.Parent = folder
+	return fresh
+end
 
 local function getCooldown(player: Player, id: string): number
 	local pc = cooldowns[player]
@@ -69,49 +89,71 @@ function AbilityService.tryActivate(player: Player, abilityId: string): (boolean
 	if cdUntil > now then
 		return false, "cooldown", cdUntil - now
 	end
+	-- Per-ability activation gate (e.g. Magnetizer needs a target in
+	-- front). Runs BEFORE we set cooldown so a no-op cast isn't
+	-- punished by an unnecessary lockout.
+	if cfg.CanActivate then
+		local ok, reason = cfg.CanActivate(player.UserId)
+		if not ok then
+			return false, reason or "no-target", 0
+		end
+	end
 	setCooldown(player, abilityId, now + cfg.Cooldown)
-	-- Broadcast to all clients so spectators can play activator FX.
-	if zapServer and zapServer.AbilityActivated then
-		zapServer.AbilityActivated.FireAll({
-			OwnerUserId = player.UserId,
-			AbilityId = abilityId,
-		})
+	local activatedRemote = ensureRemote("AbilityActivated")
+	activatedRemote:FireAllClients(player.UserId, abilityId)
+	if cfg.OnServerActivated then
+		local ok, err = pcall(cfg.OnServerActivated, player.UserId)
+		if not ok then
+			warn(string.format("[AbilityService] OnServerActivated for %s errored: %s", abilityId, tostring(err)))
+		end
 	end
 	return true, nil, cfg.Cooldown
 end
 
 function AbilityService:Init()
-	-- ZapServer is resolved lazily; the codegen output may or may not
-	-- have the new events depending on whether the user has regenerated.
-	local ok, mod = pcall(function() return require(ServerScriptService.ZapServer) end)
-	if ok then zapServer = mod end
 end
 
 function AbilityService:Start()
-	if zapServer and zapServer.AbilityActivateRequest then
-		zapServer.AbilityActivateRequest.SetCallback(function(player, abilityId)
-			if type(abilityId) ~= "string" or #abilityId == 0 then
-				if zapServer.AbilityActivateResult then
-					zapServer.AbilityActivateResult.Fire(player, {
-						Success = false,
-						AbilityId = "",
-						Reason = "BadId",
-						CooldownRemaining = 0,
-					})
-				end
-				return
-			end
-			local ok, reason, cdRemain = AbilityService.tryActivate(player, abilityId)
-			if zapServer.AbilityActivateResult then
-				zapServer.AbilityActivateResult.Fire(player, {
-					Success = ok,
-					AbilityId = if ok then abilityId else "",
-					Reason = if ok then "Ok" else (reason or "Failed"),
-					CooldownRemaining = cdRemain or 0,
-				})
-			end
-		end)
+	local requestRemote = ensureRemote("AbilityActivateRequest")
+	local resultRemote = ensureRemote("AbilityActivateResult")
+	ensureRemote("AbilityActivated")
+	local devEquip = ensureRemote("AbilityDevSetEquipped")
+
+	requestRemote.OnServerEvent:Connect(function(player, abilityId)
+		if type(abilityId) ~= "string" or #abilityId == 0 then
+			resultRemote:FireClient(player, false, "", "BadId", 0)
+			return
+		end
+		local ok, reason, cdRemain = AbilityService.tryActivate(player, abilityId)
+		resultRemote:FireClient(player,
+			ok,
+			if ok then abilityId else "",
+			if ok then "Ok" else (reason or "Failed"),
+			cdRemain or 0)
+	end)
+
+	-- Dev-mode equip endpoint. The HUD's dev panel uses this to swap
+	-- the player's EquippedAbility without going through the chat-based
+	-- admin commands. Auto-grants the ability if the player doesn't own
+	-- it yet so a fresh profile can try every ability immediately.
+	-- Gated by workspace.AbilityDevMode (defaults to true while we're
+	-- prototyping the roster); flip the attribute off to disable.
+	if workspace:GetAttribute("AbilityDevMode") == nil then
+		workspace:SetAttribute("AbilityDevMode", true)
 	end
+	devEquip.OnServerEvent:Connect(function(player, abilityId)
+		if workspace:GetAttribute("AbilityDevMode") ~= true then return end
+		if type(abilityId) ~= "string" or not AbilityConfigs.exists(abilityId) then return end
+		if not DataService:GetProfile(player) then return end
+		local owned = DataService:Get(player, "OwnedAbilities")
+		if type(owned) ~= "table" then owned = {} end
+		if not table.find(owned, abilityId) then
+			local copy = table.clone(owned)
+			table.insert(copy, abilityId)
+			DataService:Set(player, "OwnedAbilities", copy)
+		end
+		DataService:Set(player, "EquippedAbility", abilityId)
+	end)
 
 	Players.PlayerRemoving:Connect(function(player)
 		cooldowns[player] = nil

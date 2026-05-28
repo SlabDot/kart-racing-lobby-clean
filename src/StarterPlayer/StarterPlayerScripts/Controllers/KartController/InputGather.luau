@@ -10,6 +10,13 @@
 	startListening() wires UIS once. snapshot() returns the current
 	input state on demand. coinDeltaCallback is called with -1 or +1
 	on the coin keys.
+
+	input.steer is always the raw -1/0/+1 from currently-held arrow /
+	A-D keys. The sim layer (Tick.run) reads input.steer at the rising
+	edge of input.drift to lock state.driftDir for Mario-Kart-style
+	drift; the live input.steer during a held drift modulates the arc
+	width (tighten / widen / straighten) without flipping drift
+	direction. This module no longer snaps the value at drift press.
 ]]
 
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
@@ -26,7 +33,6 @@ local steerRight = false
 local throttle = false
 local brake = false
 local drift = false
-local driftSteer = 0
 
 local UNSTUCK_KEY = Enum.KeyCode.V
 
@@ -75,22 +81,33 @@ function InputGather.startListening()
 				tostring(kc), tostring(gpe)))
 		end
 		if gpe then return end
-		if isSteerLeft(kc) then
-			steerLeft = true
-			if drift then driftSteer = -1 end
-		elseif isSteerRight(kc) then
-			steerRight = true
-			if drift then driftSteer = 1 end
+		if isSteerLeft(kc) then steerLeft = true
+		elseif isSteerRight(kc) then steerRight = true
 		elseif isThrottle(kc) then throttle = true
 		elseif isBrake(kc) then brake = true
-		elseif isDrift(kc) then
-			drift = true
-			driftSteer = 0
-			if steerLeft then driftSteer = driftSteer - 1 end
-			if steerRight then driftSteer = driftSteer + 1 end
+		elseif isDrift(kc) then drift = true
 		elseif kc == UNSTUCK_KEY then fireUnstuck()
 		elseif kc == Enum.KeyCode.One then fireCoin(-1)
 		elseif kc == Enum.KeyCode.Two then fireCoin(1)
+		elseif kc == Enum.KeyCode.H then
+			-- Toggle the kart hitbox visualization. Each kart has a
+			-- transparent _hitboxViz part welded to its Body (created
+			-- in Spawn.luau); flipping this attribute makes the part
+			-- visible on every kart you can see (own + remote).
+			-- ForceField material green box = the actual contact OBB
+			-- the integrator uses for kart-vs-kart collision.
+			local now = workspace:GetAttribute("Kart_HitboxViz") == true
+			local nextVal = not now
+			workspace:SetAttribute("Kart_HitboxViz", nextVal)
+			print(string.format("[KartDebug] H pressed -- Hitbox viz %s",
+				if nextVal then "ON" else "OFF"))
+			pcall(function()
+				StarterGui:SetCore("SendNotification", {
+					Title = "Kart hitbox viz",
+					Text = if nextVal then "ON (H to toggle)" else "OFF",
+					Duration = 2,
+				})
+			end)
 		elseif kc == Enum.KeyCode.P then
 			-- Toggle the Ground-Y debug panel in DebugHUD. Shows raw vs.
 			-- smoothed resting Y, filter err and tau used this tick, and
@@ -157,14 +174,30 @@ function InputGather.startListening()
 end
 
 function InputGather.snapshot(): Types.Input
-	local steer
-	if drift then
-		steer = driftSteer
-	else
-		steer = 0
-		if steerLeft then steer = steer - 1 end
-		if steerRight then steer = steer + 1 end
-	end
+	-- Re-poll the simple keys via UIS:IsKeyDown each snapshot. The
+	-- InputBegan/InputEnded events fire reliably in isolation, but with
+	-- 3-4 keys held simultaneously (e.g. Shift+W+A+S) cheap keyboards
+	-- and OS focus-loss can drop individual events. The most painful
+	-- symptom: hold A, tap+release S → InputEnded for S never arrives,
+	-- so `brake` stays "true" forever. Polling IsKeyDown each tick
+	-- forces module state to match what the OS *currently* reports the
+	-- key state to be — no missed events can leave anything stuck.
+	steerLeft = UserInputService:IsKeyDown(Enum.KeyCode.A)
+		or UserInputService:IsKeyDown(Enum.KeyCode.Left)
+	steerRight = UserInputService:IsKeyDown(Enum.KeyCode.D)
+		or UserInputService:IsKeyDown(Enum.KeyCode.Right)
+	throttle = UserInputService:IsKeyDown(Enum.KeyCode.W)
+		or UserInputService:IsKeyDown(Enum.KeyCode.Up)
+	brake = UserInputService:IsKeyDown(Enum.KeyCode.S)
+		or UserInputService:IsKeyDown(Enum.KeyCode.Down)
+	-- drift is kept event-driven (InputBegan/InputEnded). A missed
+	-- release just leaves drift held until the next press-release pair --
+	-- annoying but never produces stuck steering, since input.steer is
+	-- always derived from live key state below.
+
+	local steer = 0
+	if steerLeft then steer = steer - 1 end
+	if steerRight then steer = steer + 1 end
 	return {
 		tick = 0,
 		steer = steer,

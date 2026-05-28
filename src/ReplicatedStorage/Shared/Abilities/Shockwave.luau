@@ -1,0 +1,121 @@
+--!strict
+local Debris = game:GetService("Debris")
+local TweenService = game:GetService("TweenService")
+
+local Karts = require(script.Parent.Util:WaitForChild("Karts"))
+local VFX = require(script.Parent.Util:WaitForChild("VFX"))
+local Assets = require(script.Parent.Util:WaitForChild("Assets"))
+
+local RADIUS = 22
+local PUSH_OUT = 8
+local PUSH_OUT_LOCAL = 11      -- slightly stronger kick when LocalPlayer is the victim
+local PUSH_UP = 2
+local PUSH_UP_LOCAL = 3
+local RING_COLOR = Color3.fromRGB(180, 80, 255)
+local CORE_COLOR = Color3.fromRGB(230, 160, 255)
+local CRACK_COLOR = Color3.fromRGB(90, 30, 130)
+
+-- Procedural debris specks: small neon shards flying out + up from the
+-- origin, fading as they ride a quick tween. Anchored so they don't
+-- fight any active integrator.
+local function spawnDebris(origin: Vector3, count: number)
+	for i = 1, count do
+		local angle = (i / count) * math.pi * 2 + math.random() * 0.4
+		local dir = Vector3.new(math.cos(angle), 0, math.sin(angle))
+		local p = Instance.new("Part")
+		p.Size = Vector3.new(0.6, 0.6, 0.6)
+		p.Material = Enum.Material.Neon
+		p.Color = if math.random() < 0.5 then RING_COLOR else CORE_COLOR
+		p.Anchored = true
+		p.CanCollide = false
+		p.CanQuery = false
+		p.CanTouch = false
+		p.CFrame = CFrame.new(origin + Vector3.new(0, 1, 0))
+		p.Parent = workspace
+		local outDist = 8 + math.random() * 14
+		local up = 4 + math.random() * 6
+		local target = origin + dir * outDist + Vector3.new(0, up, 0)
+		TweenService:Create(p, TweenInfo.new(0.55, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), {
+			CFrame = CFrame.new(target) * CFrame.Angles(math.random() * 6, math.random() * 6, math.random() * 6),
+			Size = Vector3.new(0.05, 0.05, 0.05),
+			Transparency = 1,
+		}):Play()
+		Debris:AddItem(p, 0.7)
+	end
+end
+
+-- Ground crack ring: a darker cylinder etched into the floor that
+-- expands fast and fades — reads as a fracturing shockwave underfoot.
+local function groundCrack(origin: Vector3, toRadius: number)
+	local p = Instance.new("Part")
+	p.Shape = Enum.PartType.Cylinder
+	p.Material = Enum.Material.Slate
+	p.Color = CRACK_COLOR
+	p.Transparency = 0.2
+	-- Long axis on X; rotate so it lies flat. Sit just above ground
+	-- height of the kart body so it's visible from above.
+	p.CFrame = CFrame.new(origin - Vector3.new(0, 2.5, 0)) * CFrame.Angles(0, 0, math.rad(90))
+	p.Size = Vector3.new(0.2, 2, 2)
+	p.Anchored = true
+	p.CanCollide = false
+	p.CanQuery = false
+	p.CanTouch = false
+	p.Parent = workspace
+	TweenService:Create(p, TweenInfo.new(0.55, Enum.EasingStyle.Quint, Enum.EasingDirection.Out), {
+		Size = Vector3.new(0.2, toRadius * 2, toRadius * 2),
+		Transparency = 1,
+	}):Play()
+	Debris:AddItem(p, 0.7)
+end
+
+return {
+	Id = "Shockwave",
+	Name = "Shockwave",
+	Icon = "🟣",
+	Description = "Burst of purple energy that flings nearby karts off-course.",
+	Cooldown = 8.0,
+	OnActivated = function(ownerId: number, _abilityId: string, _kartModel: Model?)
+		local activator = Karts.findByOwner(ownerId)
+		local body = Karts.getBody(activator)
+		if not body then return end
+
+		local origin = body.Position
+
+		-- Asset-authored burst first, layered procedural juice second.
+		-- We always draw the procedural ring/crack so the visual reads
+		-- even with the asset present; only the central explosive ball
+		-- is gated behind the asset miss.
+		Assets.spawnVFX("Shockwave", "Burst", workspace, CFrame.new(origin), 0.8)
+
+		-- Outer flat ring + ground crack stack: ring on top, crack
+		-- underneath. Both expand to full radius in ~0.55s.
+		VFX.burstRing(origin, RING_COLOR, 0.5, RADIUS, 0.5)
+		groundCrack(origin, RADIUS)
+
+		-- Bigger explosive core: brighter, slightly bigger than the
+		-- legacy sphere, with a quick inner flash for punch.
+		local core = VFX.burstSphere(origin, CORE_COLOR, 1.5, RADIUS, 0.45)
+		core.Transparency = 0.35
+		VFX.burstSphere(origin, RING_COLOR, 0.8, 8, 0.2)
+
+		-- Debris specks fly out alongside the ring.
+		spawnDebris(origin, 14)
+
+		-- Deep boom: asset Sound if authored, else a punchy default
+		-- explosion id so even without uploaded audio there's a thump.
+		if not Assets.playSound("Shockwave", "Boom", body, 1.0) then
+			VFX.playSound(body, "rbxassetid://138186576", 1.0)
+		end
+
+		-- Knockback every opponent in range.
+		for _, opp in Karts.opponentsInRadius(origin, ownerId, RADIUS) do
+			local flat = opp.body.Position - origin
+			flat = Vector3.new(flat.X, 0, flat.Z)
+			local dir = if flat.Magnitude > 0.001 then flat.Unit else Vector3.new(1, 0, 0)
+			local isLocal = Karts.isLocalActivator(opp.ownerId)
+			local out = if isLocal then PUSH_OUT_LOCAL else PUSH_OUT
+			local up = if isLocal then PUSH_UP_LOCAL else PUSH_UP
+			VFX.knockbackTween(opp.body, dir, out, up, 0.25, 0.4)
+		end
+	end,
+}

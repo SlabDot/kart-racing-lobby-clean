@@ -123,7 +123,11 @@ function CameraFreeLook.attach(): Handle
 
 		local delta = input.Delta
 		targetYaw = normalizeAngle(targetYaw - delta.X * TUNE.SENSITIVITY)
-		targetPitch = math.clamp(targetPitch - delta.Y * TUNE.SENSITIVITY, TUNE.MIN_PITCH, TUNE.MAX_PITCH)
+		-- Inverted Y feel-fix: with the previous "- delta.Y" the camera
+		-- looked down when the player moved the mouse up. Sign flipped
+		-- so mouse-up → camera-up (non-inverted, matches standard FPS /
+		-- racing camera convention).
+		targetPitch = math.clamp(targetPitch + delta.Y * TUNE.SENSITIVITY, TUNE.MIN_PITCH, TUNE.MAX_PITCH)
 	end)
 
 	focusReleasedConn = UserInputService.WindowFocusReleased:Connect(function()

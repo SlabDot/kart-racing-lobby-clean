@@ -1,0 +1,227 @@
+--!strict
+--@title: Abilities.Util.Karts
+--[[
+	Shared kart lookups for ability modules. Every ability used to roll
+	its own `findKartByOwner` / iterate-workspace-Karts helper; this
+	collects the common ones in one place.
+
+	Conventions:
+	  * Karts live under workspace.Karts as Model instances with an
+	    OwnerUserId number attribute and a child BasePart named "Body".
+	  * "Opponent" = any kart whose OwnerUserId differs from the
+	    excludeOwnerId argument (callers usually pass the activator's id).
+	  * Returns nil / empty arrays when prerequisites are missing — never
+	    asserts. Abilities fire on every client and many edges (mid-
+	    respawn, network race) leave the folder briefly empty.
+]]
+
+local Players = game:GetService("Players")
+
+local Karts = {}
+
+export type KartRef = {
+	kart: Model,
+	body: BasePart,
+	ownerId: number,
+}
+
+local function getFolder(): Folder?
+	local f = workspace:FindFirstChild("Karts")
+	return if f and f:IsA("Folder") then f :: Folder else nil
+end
+
+function Karts.findByOwner(ownerId: number): Model?
+	local folder = getFolder()
+	if not folder then return nil end
+	for _, m in folder:GetChildren() do
+		if m:IsA("Model") and m:GetAttribute("OwnerUserId") == ownerId then
+			return m
+		end
+	end
+	return nil
+end
+
+function Karts.getBody(kartModel: Model?): BasePart?
+	if not kartModel then return nil end
+	local body = kartModel:FindFirstChild("Body")
+	return if body and body:IsA("BasePart") then body :: BasePart else nil
+end
+
+function Karts.isLocalActivator(ownerId: number): boolean
+	local lp = Players.LocalPlayer
+	return lp ~= nil and lp.UserId == ownerId
+end
+
+function Karts.getRiderCharacter(ownerId: number): Model?
+	local p = Players:GetPlayerByUserId(ownerId)
+	return if p then p.Character else nil
+end
+
+-- Reads the equipped skin id for a given ability off the kart Model.
+-- The Spawn lifecycle stamps `Skin_<abilityId>` attributes when the
+-- kart spawns based on the player's profile, and re-stamps them on
+-- equip changes. Returns nil = use default look.
+function Karts.getSkin(kart: Model?, abilityId: string): string?
+	if not kart then return nil end
+	local v = kart:GetAttribute("Skin_" .. abilityId)
+	return if typeof(v) == "string" and #v > 0 then v else nil
+end
+
+-- Per-kart mount point convention. Each kart Model's Body may carry
+-- named Attachments that define WHERE abilities should weld props
+-- onto that specific kart, so we don't have to guess offsets that
+-- only work for one body size.
+--
+-- Lookup order (first found wins):
+--   1. `AbilityMount_<id>`            — per-ability mount, direction-agnostic
+--   2. `<id>Mount`                    — alt naming for the per-ability mount
+--   3. `<FrontMount|BackMount>`       — generic mount for the requested direction
+--
+-- `direction` is "front" (default) or "back". The directional generic
+-- fallback lets multiple "spawn-behind" abilities share a single
+-- `BackMount` attachment without each authoring its own.
+--
+-- The attachment's WorldCFrame is the spawn pose for the prop, so
+-- artists can rotate the attachment in Studio to set the prop's facing
+-- without code changes.
+export type MountDirection = "front" | "back"
+
+function Karts.getMount(kart: Model?, abilityId: string, direction: MountDirection?): Attachment?
+	if not kart then return nil end
+	local genericMount = if direction == "back" then "BackMount" else "FrontMount"
+	-- Names to try in order. The recursive search walks the WHOLE kart
+	-- Model, so the artist can place the Attachment under Body or any
+	-- nested cosmetic part — wherever feels natural in Studio.
+	local names = {
+		"AbilityMount_" .. abilityId,
+		abilityId .. "Mount",
+		genericMount,
+		-- Common artist mistakes — accept these too so a misnamed
+		-- attachment still works instead of silently falling back.
+		(if direction == "back" then "Back" else "Front"),
+		(if direction == "back" then "BackAttachment" else "FrontAttachment"),
+	}
+	for _, n in names do
+		local found = kart:FindFirstChild(n, true)
+		if found and found:IsA("Attachment") then return found end
+	end
+	-- One-shot warn per kart so the user sees in Output why the mount
+	-- isn't being picked up. Stamped as an attribute so we don't spam
+	-- on every re-activation.
+	local warnFlag = "MountWarned_" .. abilityId .. "_" .. (direction or "front")
+	if not kart:GetAttribute(warnFlag) then
+		kart:SetAttribute(warnFlag, true)
+		warn(string.format(
+			"[Karts.getMount] no %s mount found on kart %q for ability %q — tried: %s. Falling back to body-local offset.",
+			direction or "front",
+			kart.Name,
+			abilityId,
+			table.concat(names, ", ")
+		))
+	end
+	return nil
+end
+
+-- Team membership convention. Server stamps `TeamId` (a string) onto
+-- the kart Model at spawn from the player's matchmaking assignment.
+-- "FFA" or missing = no team (free-for-all). Two karts on the SAME
+-- non-FFA TeamId are allies.
+local FFA = "FFA"
+
+function Karts.getTeam(kart: Model?): string?
+	if not kart then return nil end
+	local v = kart:GetAttribute("TeamId")
+	return if typeof(v) == "string" and #v > 0 then v else FFA
+end
+
+function Karts.areAllies(a: Model?, b: Model?): boolean
+	if not a or not b or a == b then return false end
+	local ta, tb = Karts.getTeam(a), Karts.getTeam(b)
+	if not ta or not tb or ta == FFA or tb == FFA then return false end
+	return ta == tb
+end
+
+-- Team color for nameplates / outlines / HUD. Stays out of the data
+-- layer so we can re-skin without touching profiles. "FFA" and unknown
+-- teams use a neutral gray.
+local TEAM_COLORS: { [string]: Color3 } = {
+	Red = Color3.fromRGB(235, 70, 70),
+	Blue = Color3.fromRGB(80, 150, 240),
+}
+function Karts.teamColor(teamId: string?): Color3
+	if not teamId then return Color3.fromRGB(180, 180, 180) end
+	return TEAM_COLORS[teamId] or Color3.fromRGB(180, 180, 180)
+end
+
+-- Convenience: returns the world CFrame at which an ability should
+-- spawn its prop. Uses the mount Attachment if the kart has one,
+-- otherwise applies a body-local fallback CFrame (for legacy karts
+-- without mounts). `direction` picks which generic mount to fall back
+-- to ("front" vs "back").
+function Karts.mountCFrame(
+	kart: Model?,
+	abilityId: string,
+	direction: MountDirection?,
+	fallbackLocal: CFrame?
+): CFrame?
+	local mount = Karts.getMount(kart, abilityId, direction)
+	if mount then return mount.WorldCFrame end
+	local body = Karts.getBody(kart)
+	if not body then return nil end
+	local default = if direction == "back"
+		then CFrame.new(0, 0.5, 4)
+		else CFrame.new(0, 1.5, -4)
+	return body.CFrame * (fallbackLocal or default)
+end
+
+-- Every kart in workspace.Karts whose OwnerUserId differs from
+-- excludeOwnerId AND that has a Body part. Order is not guaranteed.
+function Karts.opponents(excludeOwnerId: number): { KartRef }
+	local out: { KartRef } = {}
+	local folder = getFolder()
+	if not folder then return out end
+	for _, m in folder:GetChildren() do
+		if m:IsA("Model") then
+			local oid = m:GetAttribute("OwnerUserId")
+			if typeof(oid) == "number" and oid ~= excludeOwnerId then
+				local body = Karts.getBody(m)
+				if body then
+					table.insert(out, { kart = m, body = body, ownerId = oid :: number })
+				end
+			end
+		end
+	end
+	return out
+end
+
+-- Nearest opponent kart within maxRange of fromKart's Body. Returns nil
+-- if no kart matches. Useful for targeted abilities (Slime, BEWARE,
+-- FreakyFriday, CutTheBrakes).
+function Karts.findNearestOpponent(fromKart: Model, excludeOwnerId: number, maxRange: number): (KartRef?, number)
+	local fromBody = Karts.getBody(fromKart)
+	if not fromBody then return nil, math.huge end
+	local best: KartRef? = nil
+	local bestDist = math.huge
+	for _, opp in Karts.opponents(excludeOwnerId) do
+		local d = (opp.body.Position - fromBody.Position).Magnitude
+		if d <= maxRange and d < bestDist then
+			best = opp
+			bestDist = d
+		end
+	end
+	return best, bestDist
+end
+
+-- Every opponent kart whose Body sits within `radius` studs of `origin`.
+-- Cheap broad-phase for AoE abilities (Shockwave, BlackHole, Magnetizer).
+function Karts.opponentsInRadius(origin: Vector3, excludeOwnerId: number, radius: number): { KartRef }
+	local out: { KartRef } = {}
+	for _, opp in Karts.opponents(excludeOwnerId) do
+		if (opp.body.Position - origin).Magnitude <= radius then
+			table.insert(out, opp)
+		end
+	end
+	return out
+end
+
+return Karts

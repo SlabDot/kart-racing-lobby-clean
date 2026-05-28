@@ -192,6 +192,31 @@ function Integrator.step(
 	-- after contact ends (useful for diagnosing "did the kart actually leave
 	-- the wall this frame, or just stop registering").
 	local prevWallHitFlag = state.wallHitFlag
+
+	-- Ability-driven runtime size scale (Mini Mode etc). Auto-expires on
+	-- timer so abilities don't need a separate "restore" RPC. When scale
+	-- is in effect we also shrink RestingYOffset so the smaller kart sits
+	-- ON the road instead of hovering at full-size ground clearance.
+	if state.hitboxScaleUntil and os.clock() > state.hitboxScaleUntil then
+		state.hitboxScale = nil
+		state.hitboxScaleUntil = nil
+	end
+	if state.gravityScaleUntil and os.clock() > state.gravityScaleUntil then
+		state.gravityScale = nil
+		state.gravityScaleUntil = nil
+	end
+	if state.airControlUntil and os.clock() > state.airControlUntil then
+		state.airControl = nil
+		state.airControlUntil = nil
+	end
+	if state.cameraFollowAirUntil and os.clock() > state.cameraFollowAirUntil then
+		state.cameraFollowAirUntil = nil
+	end
+	local sizeScale = state.hitboxScale or 1
+	local halfL = stats.KartHalfLength * sizeScale
+	local halfW = stats.KartHalfWidth * sizeScale
+	local halfH = stats.KartHalfHeight * sizeScale
+	local restingYOffset = stats.RestingYOffset * sizeScale
 	state.wallHitFlag = false
 	state.wallSlideSource = nil
 	state.wallPushSource = nil
@@ -223,7 +248,7 @@ function Integrator.step(
 	-- jumps (positive verticalVel from intentional launch) bypass this.
 	local STICK_GROUND_THRESHOLD = 3.0
 	if not grounded and prevGrounded and surface.groundY ~= nil then
-		local kartGroundDelta = state.position.Y - (surface.groundY + stats.RestingYOffset)
+		local kartGroundDelta = state.position.Y - (surface.groundY + restingYOffset)
 		local notLaunched = math.abs(state.verticalVel or 0) < 5.0
 		if kartGroundDelta < STICK_GROUND_THRESHOLD and notLaunched then
 			grounded = true
@@ -546,15 +571,21 @@ function Integrator.step(
 		end
 
 		-- Wall-steer. Exponential ease of yaw toward wall-parallel with
-		-- WallSteerTau (frame-rate-independent via dt). Self-tapering --
-		-- big deltas rotate fast, small deltas slow. Gated on:
-		--   - motionVec > 1e-3: idle kart shouldn't oscillate, and at
-		--     corners with flickering wall counts an idle wall-steer
-		--     bounces yaw between the two walls' tangents.
-		--   - |input.steer| < 0.1: player input is authority over wall.
-		--     Without this, wall-steer fights the player and the kart
-		--     rotates opposite to what they pressed.
-		if wallNormal and motionVec.Magnitude > 1e-3 and math.abs(input.steer) < 0.1 then
+		-- WallSteerTau (frame-rate-independent via dt). Always fires
+		-- while in wall contact and moving — even when the player is
+		-- actively steering — so that on a curved wall the kart rotates
+		-- to follow the wall's tangent as the contact point sweeps
+		-- around the curve (instead of staying nose-into-it).
+		--
+		-- The steer/wall conflict that motivated the old gate (player
+		-- steers away from wall, wall-steer pulls them back) is handled
+		-- by SCALING down the effect when player input opposes the
+		-- wall-steer direction, and SCALING up when it aligns (curve
+		-- case). Net effect:
+		--   * no input              → full wall lock (eases to parallel)
+		--   * input matches wall    → strong, snappy follow through curves
+		--   * input fights wall     → very weak so the player can leave
+		if wallNormal and motionVec.Magnitude > 1e-3 then
 			local fwdYaw = forwardFromYaw(state.yaw)
 			local nDotFwd = fwdYaw.X * wallNormal.X + fwdYaw.Z * wallNormal.Z
 			local tangentX = fwdYaw.X - wallNormal.X * nDotFwd
@@ -564,8 +595,7 @@ function Integrator.step(
 			-- tangent projection collapses to zero. The wall has two valid
 			-- tangent directions; pick one (the left-hand perpendicular
 			-- (n.Z, -n.X)) so the kart still rotates out instead of sitting
-			-- head-on indefinitely. Without this the wall-steer skipped the
-			-- whole ease and the only way out was player steer input.
+			-- head-on indefinitely.
 			if tMag < 1e-3 then
 				tangentX = wallNormal.Z
 				tangentZ = -wallNormal.X
@@ -575,7 +605,26 @@ function Integrator.step(
 				local wallSteerAngle = math.atan2(tangentZ / tMag, -(tangentX / tMag))
 				local wallSteerDelta = MathUtil.shortestArcDelta(wallSteerAngle, state.yaw)
 				local wallSteerTau = stats.WallSteerTau or 0.35
-				local alpha = 1 - math.exp(-dt / wallSteerTau)
+
+				-- Scale wall-steer by input alignment. wallSteerDelta is
+				-- the yaw rotation wall-steer wants to apply (signed).
+				-- The player's steer input maps to a yaw rate via
+				-- Steering.computeYawRate, where input.steer > 0 is one
+				-- direction. Convention check: state.yaw -= yawRate*dt
+				-- with yawRate from steer, so positive steer DECREASES
+				-- yaw — so a wallSteerDelta with sign opposite to
+				-- input.steer means the two AGREE in world direction.
+				local steer = input.steer
+				local scale: number
+				if math.abs(steer) < 0.1 then
+					scale = 1.0                      -- no input: full lock
+				elseif steer * wallSteerDelta < 0 then
+					scale = 1.5                      -- input matches: snappier
+				else
+					scale = 0.25                     -- input fights: very weak
+				end
+				local alpha = (1 - math.exp(-dt / wallSteerTau)) * scale
+				if alpha > 1 then alpha = 1 end       -- clamp so single tick doesn't overshoot
 				state.yaw = state.yaw + wallSteerDelta * alpha
 			end
 		end
@@ -603,7 +652,7 @@ function Integrator.step(
 			local probeOffset = MathUtil.yawRotate(stats.KartCenter, state.yaw)
 			local probePos = Vector3.new(newX + probeOffset.X, state.position.Y + probeOffset.Y, newZ + probeOffset.Z)
 			local probeCF = CFrame.new(probePos) * CFrame.fromOrientation(0, state.yaw, 0)
-			local probeSz = Vector3.new(stats.KartHalfLength * 2, stats.KartHalfHeight * 2, stats.KartHalfWidth * 2)
+			local probeSz = Vector3.new(halfL * 2, halfH * 2, halfW * 2)
 			local parts = workspace:GetPartBoundsInBox(probeCF, probeSz, overlapParams)
 			if #parts > 0 then
 				local names = {}
@@ -653,7 +702,7 @@ function Integrator.step(
 			if stuck then
 				local probeOffset = MathUtil.yawRotate(stats.KartCenter, state.yaw)
 				local probeCF = CFrame.new(newX + probeOffset.X, state.position.Y + probeOffset.Y, newZ + probeOffset.Z) * CFrame.fromOrientation(0, state.yaw, 0)
-				local probeSz = Vector3.new(stats.KartHalfLength * 2, stats.KartHalfHeight * 2, stats.KartHalfWidth * 2)
+				local probeSz = Vector3.new(halfL * 2, halfH * 2, halfW * 2)
 				local parts = workspace:GetPartBoundsInBox(probeCF, probeSz, overlapParams)
 				logOverlapStuck("translation grounded", state, surface, parts)
 				wallStuck = true
@@ -663,7 +712,23 @@ function Integrator.step(
 		local yawRateBase = Steering.computeYawRate(state, input, stats)
 		local yawRate = yawRateBase
 		if state.drift then
-			yawRate = yawRate * stats.DriftYawMultiplier
+			-- Mario-Kart drift yaw: rate sign is driftDir (locked at hop),
+			-- not input.steer. Live steer modulates magnitude via
+			-- DriftSteer{Inward,Neutral,Outward}Mul so the player can
+			-- tighten / widen / straighten the arc without flipping the
+			-- drift direction. Sign convention matches Steering: positive
+			-- steer (and positive driftDir) produces positive yawRate,
+			-- which decreases yaw -> turns kart right (clockwise from above).
+			local mag = Steering.yawRateMagAt(state.velocity, stats) * stats.DriftYawMultiplier
+			local blend
+			if math.abs(input.steer) < 0.1 then
+				blend = stats.DriftSteerNeutralMul
+			elseif input.steer * state.driftDir > 0 then
+				blend = stats.DriftSteerInwardMul
+			else
+				blend = stats.DriftSteerOutwardMul
+			end
+			yawRate = state.driftDir * mag * blend
 		end
 		-- Wall-pinned steer override. The wall response collapses velocity to
 		-- ~0 on head-on contact, which would zero out Steering.yawRateMagAt's
@@ -727,7 +792,7 @@ function Integrator.step(
 		if stuck then
 			local probeOffset = MathUtil.yawRotate(stats.KartCenter, state.yaw)
 			local probeCF = CFrame.new(newX + probeOffset.X, state.position.Y + probeOffset.Y, newZ + probeOffset.Z) * CFrame.fromOrientation(0, state.yaw, 0)
-			local probeSz = Vector3.new(stats.KartHalfLength * 2, stats.KartHalfHeight * 2, stats.KartHalfWidth * 2)
+			local probeSz = Vector3.new(halfL * 2, halfH * 2, halfW * 2)
 			local parts = workspace:GetPartBoundsInBox(probeCF, probeSz, overlapParams)
 			logOverlapStuck("rotation-clip", state, surface, parts)
 			wallStuck = true
@@ -780,6 +845,100 @@ function Integrator.step(
 		state.verticalVel = 0
 		state.airHorizontalVel = nil
 
+		-- ===== Wall bounce =====
+		-- Without this, walls just *slide* motion parallel and a head-on
+		-- impact collapses velocity to 0 — no rebound. Add a proper
+		-- reflective kick whenever the pre-tick velocity had a real
+		-- approach component into the wall.
+		--
+		-- Reflection: v' = v - (1 + R) * boost * (v · n) * n
+		-- where (v · n) is the approach (negative when moving into n).
+		-- Wall is treated as infinite mass (kart bounces, wall doesn't),
+		-- matching standard textbook elastic-wall reflection.
+		if wallNormal then
+			local preFwd = forwardFromYaw(prevVelDirAngle)
+			local preVx = preFwd.X * preTickVel
+			local preVz = preFwd.Z * preTickVel
+			local approach = -(preVx * wallNormal.X + preVz * wallNormal.Z)
+			-- Angle-aware bounce. The reflective kick magnitude is
+			-- (1 + R) * boost * approach, which is naturally
+			-- proportional to the angle of attack — `approach` is just
+			-- velocity·(-normal), i.e. velocity magnitude × sin(angle
+			-- between velocity and wall). So:
+			--   Glancing scrape  (small approach) → small kick — kart
+			--     gets a gentle "nudge off the wall" while sliding
+			--     forward (tangent component preserved by preVx/preVz).
+			--   Head-on slam     (large approach) → big kick — kart
+			--     reverses direction sharply, energy capped at the
+			--     pre-tick speed below.
+			-- Threshold: very shallow scrapes use pure slide so you can
+			-- ride a wall. Anything past ~5 stud/sec into-the-wall is a
+			-- real impact and gets the rebound kick.
+			local WALL_BOUNCE_MIN_APPROACH = 5
+			if approach > WALL_BOUNCE_MIN_APPROACH then
+				local boost = stats.BounceMagnitudeBoost or 1
+				local kick = (1 + stats.Restitution) * boost * approach
+				local newVx = preVx + wallNormal.X * kick
+				local newVz = preVz + wallNormal.Z * kick
+				local newSpeed = math.sqrt(newVx * newVx + newVz * newVz)
+				-- Cap so a single wall bounce can't return MORE speed
+				-- than you entered with. (1 + R) * boost > 2 was making
+				-- pinball bounces gain energy each rebound → kart
+				-- accelerated to absurd speeds wedged between two walls.
+				-- Cap at 1.0 × preTickVel = energy-preserving max.
+				if newSpeed > preTickVel and preTickVel > 1e-3 then
+					local scale = preTickVel / newSpeed
+					newVx = newVx * scale
+					newVz = newVz * scale
+					newSpeed = preTickVel
+				end
+				if newSpeed > 1e-3 then
+					local prevSpeed = state.velocity
+					state.velocity = newSpeed
+					state.velDirAngle = math.atan2(newVz, -newVx)
+					state.bounceStunTicksRemaining = math.max(
+						state.bounceStunTicksRemaining, stats.BounceStunTicks)
+
+					-- ARCADE YAW SPIN on wall hits — same idea as kart-vs-
+					-- kart. Side-swiping a wall twists the kart's facing;
+					-- head-on hits just rebound. Spin direction = sign of
+					-- fwd × wallNormal.
+					local fwdNow = forwardFromYaw(prevYaw)
+					local sideness = 1 - math.abs(fwdNow.X * wallNormal.X + fwdNow.Z * wallNormal.Z)
+					local spinSign = fwdNow.X * wallNormal.Z - fwdNow.Z * wallNormal.X
+					if spinSign > 0 then spinSign = 1
+					elseif spinSign < 0 then spinSign = -1
+					else spinSign = 0 end
+					local yawSpin = kick * sideness * (stats.BounceYawSpinFactor or 0) * spinSign
+					state.yaw = state.yaw + yawSpin
+
+					-- Yaw snap toward the rebound direction. Used to be
+					-- multiplied by `sideness`, which meant head-on hits
+					-- (sideness ≈ 0) got no facing correction at all and
+					-- subsequent bounces against the same wall felt
+					-- "stuck pointing into the wall." Give a baseline
+					-- weight so every meaningful hit redirects facing,
+					-- with side hits redirecting more strongly.
+					local YAW_SNAP_FACTOR = 0.35
+					local snapWeight = 0.5 + 0.5 * sideness
+					local yawErr = MathUtil.shortestArcDelta(state.velDirAngle, state.yaw)
+					state.yaw = state.yaw + yawErr * YAW_SNAP_FACTOR * snapWeight
+
+					if workspace:GetAttribute("Kart_BounceLog") == true then
+						print(string.format(
+							"[WallBounce] approach=%5.1f kick=%6.1f sideness=%.2f yawSpin=%+.3f  vBefore=%6.1f → vAfter=%6.1f  wallN=(%+.2f,%+.2f)",
+							approach, kick, sideness, yawSpin,
+							prevSpeed, state.velocity,
+							wallNormal.X, wallNormal.Z))
+					end
+				end
+			elseif workspace:GetAttribute("Kart_BounceLog") == true then
+				print(string.format(
+					"[WallBounce] skip — approach=%5.1f below MIN=%d (glancing slide)",
+					approach, WALL_BOUNCE_MIN_APPROACH))
+			end
+		end
+
 		-- Two-pass: pass 1 accumulates per-contact impulse and separation against pre-tick velocity for order independence, pass 2 applies.
 		local getKartContact = world.getKartContact
 		if getKartContact then
@@ -790,10 +949,22 @@ function Integrator.step(
 			local selfMass = stats.Mass
 			local fwdSelf = forwardFromYaw(prevYaw)
 			local rightSelfX, rightSelfZ = fwdSelf.Z, -fwdSelf.X
+			local logBounce = workspace:GetAttribute("Kart_BounceLog") == true
+			local seenAnyProbe = false
+			local seenAnyInfo = false
 			for _, part in hits do
 				if not CollectionService:HasTag(part, KART_PROBE_TAG) then continue end
+				seenAnyProbe = true
 				local info = getKartContact(part)
-				if info == nil or not info.grounded then continue end
+				if info == nil then
+					if logBounce then print(string.format("[Bounce] skip part=%s reason=no-info", part:GetFullName())) end
+					continue
+				end
+				if not info.grounded then
+					if logBounce then print(string.format("[Bounce] skip part=%s reason=remote-not-grounded", part.Name)) end
+					continue
+				end
+				seenAnyInfo = true
 				-- Normal/pen are computed against the POST-motion position (newX,newZ), not prevPosition. At high speed (~1.5+ studs/tick) prevPosition can be outside the contact margin while newX/newZ is already inside the other kart's OBB; using prevPosition there would either miss the impulse (probe not in broad-phase) or compute a negative penetration that math.max-clamps to zero (no separation push), so the kart visibly overshoots the contact point by 1+ studs before bouncing. newX/newZ reflects where the kart actually ends up this tick after the motion sweep.
 				-- Project from each kart's OBB center, not its rootPart, so contact distance matches the visual envelope when the body mesh is offset from the bounding box.
 				local ownOff = MathUtil.yawRotate(stats.KartCenter, state.yaw)
@@ -806,10 +977,15 @@ function Integrator.step(
 				local nz = nzRaw / nMag
 				local fwdOther = forwardFromYaw(info.yaw)
 				local rightOtherX, rightOtherZ = fwdOther.Z, -fwdOther.X
-				local rSelf = math.abs(stats.KartHalfLength * (fwdSelf.X * nx + fwdSelf.Z * nz))
-					+ math.abs(stats.KartHalfWidth * (rightSelfX * nx + rightSelfZ * nz))
-				local rOther = math.abs(info.halfLength * (fwdOther.X * nx + fwdOther.Z * nz))
-					+ math.abs(info.halfWidth * (rightOtherX * nx + rightOtherZ * nz))
+				-- Hitbox scale: shrinks the contact OBB so collision matches
+				-- the visible chassis rather than the full model bounding
+				-- box (decorations / spoilers excluded). Same scale used
+				-- by the broad-phase contact list in RemoteContactProvider.
+				local hbs = stats.KartHitboxScale or 1.0
+				local rSelf = (math.abs(halfL * (fwdSelf.X * nx + fwdSelf.Z * nz))
+					+ math.abs(halfW * (rightSelfX * nx + rightSelfZ * nz))) * hbs
+				local rOther = (math.abs(info.halfLength * (fwdOther.X * nx + fwdOther.Z * nz))
+					+ math.abs(info.halfWidth * (rightOtherX * nx + rightOtherZ * nz))) * hbs
 				local vRelN = (selfVxPre - info.velocity.X) * nx + (selfVzPre - info.velocity.Z) * nz
 				local pen = math.max(0, rSelf + rOther - nMag)
 				-- Skip only true phantoms: no overlap AND no approach. pen > 0 (geometric overlap, e.g. side-by-side parallel motion) fires the bounce even when vRelN >= 0, because the BounceFloorSpeed floor enforcement below boosts j to give a perpendicular push at BFS regardless of the elastic term's sign.
@@ -838,15 +1014,24 @@ function Integrator.step(
 			if state.collidedThisTick then
 				-- Kart impacts cancel drift immediately. The follow-up bounce-stun gate in Tick.run
 				-- keeps held drift input from re-entering powerslide while the impulse settles.
+				-- Charge/tier are wiped here so the next-tick stun-driven driftEnded in
+				-- Tick.run finds tier=0 and awards no release boost (you got bumped, you
+				-- lose the slide reward -- matches MK behavior).
 				state.drift = false
+				state.driftDir = 0
+				state.driftCharge = 0
+				state.driftTier = 0
 				-- Wall-bounce along the contact normal (sum of per-contact normals as pendingImpulse). Cancel velocity into the contact direction, then damp the velocity component along the contact tangent (so glancing/sideswipe hits scrub forward speed instead of just sliding along), then push along the contact normal at BounceFloorSpeed. Head-on bounces aren't affected by tangent damping because vAlongOpposite cancellation already zeros out the tangential velocity.
 				local impulseMag = state.pendingImpulse.Magnitude
 				if impulseMag > 1e-3 then
 					local nx = state.pendingImpulse.X / impulseMag
 					local nz = state.pendingImpulse.Z / impulseMag
 					local preFwd = forwardFromYaw(state.velDirAngle)
+					local vBeforeSpeed = state.velocity
 					local vx = preFwd.X * state.velocity
 					local vz = preFwd.Z * state.velocity
+					-- Save the closing-speed component for logging.
+					local closingSpeed = -vx * nx - vz * nz
 					local vAlongOpposite = -vx * nx - vz * nz
 					if vAlongOpposite > 0 then
 						vx = vx + vAlongOpposite * nx
@@ -857,14 +1042,44 @@ function Integrator.step(
 					local vAlongTangent = vx * tx + vz * tz
 					vx = vx - vAlongTangent * tx * stats.SideHitTangentDamp
 					vz = vz - vAlongTangent * tz * stats.SideHitTangentDamp
-					vx = vx + nx * stats.BounceFloorSpeed
-					vz = vz + nz * stats.BounceFloorSpeed
+					-- Speed-proportional kick: applies the elastic impulse
+					-- magnitude divided by mass (= velocity change from j),
+					-- with BounceFloorSpeed as a minimum guarantee, then
+					-- scaled by BounceMagnitudeBoost for arcade feel.
+					local boost = stats.BounceMagnitudeBoost or 1
+					local kickFromImpulse = (impulseMag / stats.Mass) * boost
+					local kickMag = math.max(stats.BounceFloorSpeed * boost, kickFromImpulse)
+					vx = vx + nx * kickMag
+					vz = vz + nz * kickMag
+
+					-- ARCADE YAW SPIN: side hits (contact normal perpendicular
+					-- to kart's forward) twist the kart's facing. Front/back
+					-- hits give no spin (kart's forward is aligned with the
+					-- normal, sideness = 0). The cross product fwd × normal
+					-- gives the sign — positive = normal is to the right of
+					-- forward → spin one way, negative → other way.
+					local sideness = 1 - math.abs(fwdSelf.X * nx + fwdSelf.Z * nz)
+					local spinSign = fwdSelf.X * nz - fwdSelf.Z * nx
+					-- math.sign without the 0 case: keep deterministic sign.
+					if spinSign > 0 then spinSign = 1
+					elseif spinSign < 0 then spinSign = -1
+					else spinSign = 0 end
+					local yawSpin = kickMag * sideness * (stats.BounceYawSpinFactor or 0) * spinSign
+					state.yaw = state.yaw + yawSpin
 					local newSpeed = math.sqrt(vx * vx + vz * vz)
 					if newSpeed > 1e-3 then
 						state.velocity = newSpeed
 						state.velDirAngle = math.atan2(vz, -vx)
 					else
 						state.velocity = 0
+					end
+					if workspace:GetAttribute("Kart_BounceLog") == true then
+						print(string.format(
+							"[Bounce] vBefore=%6.1f closing=%6.1f impulseMag=%7.1f boost=%.2f kickFromImpulse=%6.1f BFS×boost=%5.1f → kickUsed=%6.1f vAfter=%6.1f  (R=%.2f cap=%.0f mass=%.1f)",
+							vBeforeSpeed, closingSpeed,
+							impulseMag, boost, kickFromImpulse, stats.BounceFloorSpeed * boost,
+							kickMag, state.velocity,
+							stats.Restitution, stats.ImpulseMagnitudeCap, stats.Mass))
 					end
 				end
 			end
@@ -876,7 +1091,7 @@ function Integrator.step(
 		-- orientation taken from the plane normal SurfaceFollow returned.
 		-- Time-domain smoothing is the render layer's job (OwnKartView).
 		local groundY = surface.groundY :: number
-		state.position = Vector3.new(newX, groundY + stats.RestingYOffset, newZ)
+		state.position = Vector3.new(newX, groundY + restingYOffset, newZ)
 		state.lastGroundNormal = surface.groundNormal or Vector3.yAxis
 		state.lastGroundInstance = surface.instance
 		-- Tick-count how long the kart has been on a Ramp-tagged surface.
@@ -938,10 +1153,59 @@ function Integrator.step(
 			state.lastGroundInstance = nil
 		end
 
-		local yawRate = Steering.computeYawRate(state, input, stats) * stats.AirYawRateMultiplier
+		-- airControl raises the yaw multiplier toward 1.0 (ground feel)
+		-- so steering doesn't feel mushy mid-air. Without this, even with
+		-- thrust + bend the kart turns at AirYawRateMultiplier (~0.4),
+		-- which reads as "unresponsive" to the player.
+		local airCtrlForYaw = state.airControl or 0
+		local yawMul = stats.AirYawRateMultiplier + (1 - stats.AirYawRateMultiplier) * airCtrlForYaw
+		local yawRate = Steering.computeYawRate(state, input, stats) * yawMul
 		state.yaw = state.yaw - yawRate * dt
 
-		state.verticalVel = state.verticalVel - stats.Gravity * dt
+		local gravMul = state.gravityScale or 1
+		state.verticalVel = state.verticalVel - stats.Gravity * gravMul * dt
+
+		-- Ability-driven air control. When set, throttle thrusts the kart
+		-- forward along yaw and the existing horizontal velocity bends
+		-- toward yaw so steering re-aims the flight path instead of just
+		-- yawing the visual. Capped at the current top-speed envelope so
+		-- you can't accelerate forever mid-air.
+		local airCtrl = state.airControl
+		if airCtrl and airCtrl > 0 then
+			local airV0 = state.airHorizontalVel or Vector3.zero
+			local fwd = forwardFromYaw(state.yaw)
+			if input.throttle and not input.brake then
+				local thrustAccel = stats.BaseAccel * 1.4 * airCtrl
+				airV0 = airV0 + Vector3.new(fwd.X * thrustAccel * dt, 0, fwd.Z * thrustAccel * dt)
+			elseif input.brake and not input.throttle then
+				local decay = math.clamp(1 - 2.0 * airCtrl * dt, 0, 1)
+				airV0 = airV0 * decay
+			end
+			-- Bend horizontal velocity toward yaw direction. Higher rate
+			-- = snappier — steering re-aims the flight path almost
+			-- immediately at airCtrl=1.
+			local horzSpeed = math.sqrt(airV0.X * airV0.X + airV0.Z * airV0.Z)
+			if horzSpeed > 0.1 then
+				local bendRate = 7.0 * airCtrl
+				local lerpT = math.clamp(bendRate * dt, 0, 1)
+				local desired = Vector3.new(fwd.X * horzSpeed, 0, fwd.Z * horzSpeed)
+				airV0 = airV0:Lerp(desired, lerpT)
+			end
+			-- Idle drift bleed: even with no input the kart shouldn't
+			-- coast forever at peak air speed. Light decay so floating
+			-- feels like you can stop by releasing throttle.
+			if not input.throttle and not input.brake then
+				local idleDecay = math.clamp(1 - 0.4 * airCtrl * dt, 0, 1)
+				airV0 = airV0 * idleDecay
+			end
+			-- Cap to current top speed so thrust doesn't run away.
+			local cap = (stats.BaseTopSpeed or 0) * 1.05
+			local newSpeed = math.sqrt(airV0.X * airV0.X + airV0.Z * airV0.Z)
+			if cap > 0 and newSpeed > cap then
+				airV0 = airV0 * (cap / newSpeed)
+			end
+			state.airHorizontalVel = airV0
+		end
 
 		local airV = state.airHorizontalVel or Vector3.zero
 		local motionVec = Vector3.new(airV.X * dt, state.verticalVel * dt, airV.Z * dt)
@@ -1003,7 +1267,7 @@ function Integrator.step(
 			if stuck then
 				local probeOffset = MathUtil.yawRotate(stats.KartCenter, state.yaw)
 				local probeCF = CFrame.new(newX + probeOffset.X, newY + probeOffset.Y, newZ + probeOffset.Z) * CFrame.fromOrientation(0, state.yaw, 0)
-				local probeSz = Vector3.new(stats.KartHalfLength * 2, stats.KartHalfHeight * 2, stats.KartHalfWidth * 2)
+				local probeSz = Vector3.new(halfL * 2, halfH * 2, halfW * 2)
 				local parts = workspace:GetPartBoundsInBox(probeCF, probeSz, overlapParams)
 				logOverlapStuck("translation airborne", state, surface, parts)
 				wallStuck = true
@@ -1011,7 +1275,7 @@ function Integrator.step(
 		end
 
 		if surface.groundY ~= nil and state.verticalVel <= 0 then
-			local restingY = (surface.groundY :: number) + stats.RestingYOffset
+			local restingY = (surface.groundY :: number) + restingYOffset
 			if newY <= restingY then
 				local correctionY = restingY - newY
 				if groundDebugEnabled() then
