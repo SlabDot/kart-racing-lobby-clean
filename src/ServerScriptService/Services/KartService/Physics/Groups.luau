@@ -4,15 +4,21 @@
 	One place for all collision-group setup and per-part assignment used by
 	the kart system. Keeps KartService focused on netcode and lifecycle.
 
+	The MagnetActive group is used to temporarily swap a kart's Body group
+	while a magnet/pair effect is active, so paired karts pass through each
+	other without disturbing collision behaviour against other karts/track.
+
 	Exposes:
-	  .Groups               -- group name constants
-	  .setup()              -- register groups and configure pairwise matrix
+	  .Groups                                       -- group name constants
+	  .setup()                                      -- register groups and configure pairwise matrix
 	  .prepareKartVisualPart(part)
 	  .prepareKartModelCollision(kartModel, body)
 	  .applyCharacterCollisionGroup(character)
-	  .bindCharacterCollision(player, character)   -- owns the DescendantAdded conn
+	  .bindCharacterCollision(player, character)    -- owns the DescendantAdded conn
 	  .unbindCharacterCollision(player)
-	  .classifyTrackPart(part, opts)               -- ramps + track auto-tagging
+	  .classifyTrackPart(part, opts)                -- ramps + track auto-tagging
+	  .setKartGroup(kart, groupName)                -- per-effect group swap on Body
+	  .restoreKartGroup(kart)                       -- undo setKartGroup
 ]]
 
 local CollectionService = game:GetService("CollectionService")
@@ -27,6 +33,7 @@ KartCollisionGroups.Groups = table.freeze({
 	Track = "Track",
 	PickupTrigger = "PickupTrigger",
 	Ramps = "Ramps",
+	MagnetActive = "MagnetActive",
 })
 
 local G = KartCollisionGroups.Groups
@@ -49,6 +56,7 @@ function KartCollisionGroups.setup()
 	ensureGroup(G.Track)
 	ensureGroup(G.PickupTrigger)
 	ensureGroup(G.Ramps)
+	ensureGroup(G.MagnetActive)
 
 	setPair(G.KartVisual, G.KartVisual, false)
 	setPair(G.KartVisual, G.PlayerCharacter, false)
@@ -67,6 +75,15 @@ function KartCollisionGroups.setup()
 
 	setPair(G.PickupTrigger, G.KartVisual, false)
 	setPair(G.PickupTrigger, G.PlayerCharacter, false)
+
+	setPair(G.MagnetActive, G.MagnetActive, false)
+	setPair(G.MagnetActive, G.Kart, true)
+	setPair(G.MagnetActive, G.KartVisual, false)
+	setPair(G.MagnetActive, G.PlayerCharacter, false)
+	setPair(G.MagnetActive, G.Track, true)
+	setPair(G.MagnetActive, "Default", true)
+	setPair(G.MagnetActive, G.Ramps, true)
+	setPair(G.MagnetActive, G.PickupTrigger, false)
 end
 
 function KartCollisionGroups.prepareKartVisualPart(part: BasePart)
@@ -132,6 +149,41 @@ function KartCollisionGroups.classifyTrackPart(part: BasePart, opts: ClassifyOpt
 		part.CollisionGroup = G.Ramps
 	elseif part.Anchored and part.CanCollide then
 		part.CollisionGroup = G.Track
+	end
+end
+
+-- Swap the collision group of every kart part currently in the
+-- COLLIDING group (G.Kart / "Probes"). The Body itself sits in
+-- G.KartVisual / "KartGhost" (non-colliding), so swapping just the
+-- Body has no physical effect — the part that actually bumps other
+-- karts is the overlapProbe (Spawn.luau:219 sets it to G.Kart).
+-- Originals saved per-part as an attribute so restoreKartGroup can
+-- put each one back exactly where it was. Idempotent: parts already
+-- holding a SavedCollisionGroup attribute are skipped.
+function KartCollisionGroups.setKartGroup(kart: Model, groupName: string): boolean
+	local found = false
+	for _, p in kart:GetDescendants() do
+		if not p:IsA("BasePart") then continue end
+		if p:GetAttribute("SavedCollisionGroup") ~= nil then continue end
+		if p.CollisionGroup == G.Kart then
+			p:SetAttribute("SavedCollisionGroup", p.CollisionGroup)
+			p.CollisionGroup = groupName
+			found = true
+		end
+	end
+	return found
+end
+
+-- Restore every kart part's collision group from its saved attribute.
+-- No-op for parts that were never swapped.
+function KartCollisionGroups.restoreKartGroup(kart: Model)
+	for _, p in kart:GetDescendants() do
+		if not p:IsA("BasePart") then continue end
+		local saved = p:GetAttribute("SavedCollisionGroup")
+		if typeof(saved) == "string" then
+			p.CollisionGroup = saved
+			p:SetAttribute("SavedCollisionGroup", nil)
+		end
 	end
 end
 

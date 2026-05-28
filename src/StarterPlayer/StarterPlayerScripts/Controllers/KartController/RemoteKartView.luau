@@ -238,6 +238,11 @@ function RemoteKartView.attach(kartModel: Model, kartId: string): Handle
 	local _, initialYawValue = initialCFrame:ToOrientation()
 	local renderPos = initialCFrame.Position
 	local renderYaw = initialYawValue
+	-- Tracks the position our render-step PivotTo most recently wrote.
+	-- Used by the body.CFrame change watcher to detect replication
+	-- writes from the server (which now ALSO writes body.CFrame each
+	-- KartPoseUpdate so server-side scripts see fresh positions).
+	local lastSelfWritePos: Vector3 = initialCFrame.Position
 	-- Most-recent velocity (for wheel spin in WheelAnimator). Not used
 	-- for extrapolation under the snapshot-buffer model.
 	local latestVel = 0
@@ -485,6 +490,12 @@ function RemoteKartView.attach(kartModel: Model, kartId: string): Handle
 		-- Body.PivotOffset to apply the tilt visually after this write.
 		kartModel:PivotTo(CFrame.new(renderPos) * CFrame.fromOrientation(0, renderYaw, 0))
 
+		-- Cache the position we just wrote so the property watcher below
+		-- can distinguish "our PivotTo" from "Roblox replicated a
+		-- server-side body.CFrame on us". Compare positions (cheaper
+		-- and tolerant of float wobble vs comparing whole CFrames).
+		lastSelfWritePos = renderPos
+
 		-- Hitbox viz: toggle the _hitboxViz part's transparency from
 		-- workspace.Kart_HitboxViz (H key in InputGather). Local-only.
 		local hitboxOn = workspace:GetAttribute("Kart_HitboxViz") == true
@@ -494,6 +505,25 @@ function RemoteKartView.attach(kartModel: Model, kartId: string): Handle
 		end
 
 		pullCosmeticState(os.clock(), renderPos, renderYaw)
+	end)
+
+	-- Anti-jitter watcher. The server writes body.CFrame on every
+	-- KartPoseUpdate (so server-side queries see fresh positions);
+	-- Roblox replicates that CFrame to spectators between our render
+	-- frames. Normally the next render-step PivotTo (priority Camera-2)
+	-- overwrites it before render, but a missed frame would briefly
+	-- show the server value. This signal-driven check re-asserts our
+	-- intended pose the instant a non-self write lands, so even a
+	-- render hitch can't surface the replicated CFrame visually.
+	--
+	-- Epsilon must exceed normal float roundtrip on PivotTo writes
+	-- (~0.01 studs); set comfortably above to avoid feedback loops.
+	local POS_EPSILON = 0.5
+	viewTrove:Connect(rootPart:GetPropertyChangedSignal("CFrame"), function()
+		if (rootPart.Position - lastSelfWritePos).Magnitude < POS_EPSILON then return end
+		-- External write detected — restore the smoothed pose.
+		kartModel:PivotTo(CFrame.new(renderPos) * CFrame.fromOrientation(0, renderYaw, 0))
+		lastSelfWritePos = renderPos
 	end)
 
 	-- ===== LOD loop =====

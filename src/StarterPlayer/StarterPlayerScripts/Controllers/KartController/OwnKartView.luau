@@ -20,6 +20,7 @@
 	    from Body.CFrame after a server-driven teleport.
 ]]
 
+local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local RunService = game:GetService("RunService")
 local StarterGui = game:GetService("StarterGui")
@@ -54,6 +55,10 @@ local InputGather = require(script.Parent:WaitForChild("InputGather"))
 local DebugHUD = require(script.Parent:WaitForChild("DebugHUD"))
 local WheelAnimator = require(script.Parent:WaitForChild("WheelAnimator"))
 local AbilityClient = require(script.Parent:WaitForChild("AbilityClient"))
+local Karts = require(ReplicatedStorage:WaitForChild("Shared")
+	:WaitForChild("Abilities"):WaitForChild("Util"):WaitForChild("Karts"))
+local Effects = require(ReplicatedStorage:WaitForChild("Shared")
+	:WaitForChild("Abilities"):WaitForChild("Util"):WaitForChild("Effects"))
 local KartCamera = require(script.Parent:WaitForChild("KartCamera"))
 local ChassisTilt = require(script.Parent:WaitForChild("ChassisTilt"))
 local KartFX = require(script.Parent:WaitForChild("KartFX"))
@@ -424,6 +429,11 @@ function OwnKartView.attach(kartModel: Model, kartId: string): Handle
 		Wallcast.setCurrentKart(rootPart, overlapProbe)
 		contactProvider.captureContacts(state)
 		Tick.run(state, input, world, stats)
+
+		-- Abilities-driven per-tick state mutations (pull, speed floor,
+		-- no-collide expiry). Reads Effect_* attributes the server stamps
+		-- via Abilities.Util.Effects.
+		Effects.apply(state, kartModel, stats)
 
 		-- Stuck tracking: input wanted motion, but state.position didn't move.
 		local moved = (state.position - prevPos).Magnitude

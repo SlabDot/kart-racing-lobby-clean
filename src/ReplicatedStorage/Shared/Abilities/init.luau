@@ -39,6 +39,17 @@ export type Ability = {
 	Cooldown: number,
 	Apply: ((state: Types.KartState) -> ())?,
 	OnActivated: ((ownerId: number, abilityId: string, kartModel: Model?) -> ())?,
+	-- Optional server-side activation gate. Called inside tryActivate
+	-- BEFORE the cooldown is committed; returning false refuses the
+	-- activation with the given reason string. Use for abilities that
+	-- need a valid target (e.g. Magnetizer requires someone in front)
+	-- and shouldn't trigger cooldown on a no-op cast.
+	CanActivate: ((ownerId: number) -> (boolean, string?))?,
+	-- Called server-side AFTER tryActivate succeeds and AbilityActivated
+	-- has been broadcast. Use to stamp Effects on kart Models (Magnetizer
+	-- pull, slow, etc.) so the effect lifecycle isn't tangled with the
+	-- per-client OnActivated VFX path.
+	OnServerActivated: ((ownerId: number) -> ())?,
 }
 
 local AbilityConfigs = {}

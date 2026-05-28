@@ -3,7 +3,55 @@ local Debris = game:GetService("Debris")
 local TweenService = game:GetService("TweenService")
 local RunService = game:GetService("RunService")
 
+local Assets = require(script.Parent.Util:WaitForChild("Assets"))
+local VFX = require(script.Parent.Util:WaitForChild("VFX"))
+
 local LIFETIME = 10
+local ECHO_COLOR = Color3.fromRGB(255, 170, 60)
+
+-- Build a procedural "echo" attachment that rides the clone body so it
+-- visibly leaves a trail of warm sparks. Returned so the despawn pass
+-- can disable + clean it.
+local function makeEchoAttachment(cloneBody: BasePart): Instance
+	local att = Instance.new("Attachment")
+	att.Name = "CloneCar_Echo"
+	att.Parent = cloneBody
+
+	local pe = Instance.new("ParticleEmitter")
+	pe.Texture = "rbxasset://textures/particles/smoke_main.dds"
+	pe.Color = ColorSequence.new({
+		ColorSequenceKeypoint.new(0, ECHO_COLOR),
+		ColorSequenceKeypoint.new(1, Color3.fromRGB(120, 60, 20)),
+	})
+	pe.Transparency = NumberSequence.new({
+		NumberSequenceKeypoint.new(0, 0.45),
+		NumberSequenceKeypoint.new(1, 1),
+	})
+	pe.Lifetime = NumberRange.new(0.5, 1.0)
+	pe.Rate = 18
+	pe.Size = NumberSequence.new(0.6, 2.4)
+	pe.Speed = NumberRange.new(0.5, 2)
+	pe.SpreadAngle = Vector2.new(90, 90)
+	pe.LightEmission = 0.35
+	pe.Parent = att
+
+	local spark = Instance.new("ParticleEmitter")
+	spark.Texture = "rbxasset://textures/particles/sparkles_main.dds"
+	spark.Color = ColorSequence.new(ECHO_COLOR)
+	spark.Transparency = NumberSequence.new({
+		NumberSequenceKeypoint.new(0, 0.3),
+		NumberSequenceKeypoint.new(1, 1),
+	})
+	spark.Lifetime = NumberRange.new(0.3, 0.6)
+	spark.Rate = 12
+	spark.Size = NumberSequence.new(0.25, 0.05)
+	spark.Speed = NumberRange.new(0.2, 1.0)
+	spark.SpreadAngle = Vector2.new(160, 160)
+	spark.LightEmission = 0.7
+	spark.Parent = att
+
+	return att
+end
 
 -- Independent kinematic model. The clone is NOT slaved to the activator's
 -- pose; it tracks its own position, yaw, and forward speed, and only uses
@@ -150,24 +198,89 @@ return {
 
 		clone.Parent = clonesFolder
 
-		-- Spawn-in aura
-		local aura = Instance.new("Part")
-		aura.Shape = Enum.PartType.Ball
-		aura.Size = Vector3.new(1, 1, 1)
-		aura.Material = Enum.Material.Neon
-		aura.Color = Color3.fromRGB(255, 150, 40)
-		aura.Anchored = true
-		aura.CanCollide = false
-		aura.CanQuery = false
-		aura.CanTouch = false
-		aura.Transparency = 0
-		aura.CFrame = cloneBody.CFrame
-		aura.Parent = workspace
-		TweenService:Create(aura, TweenInfo.new(0.2, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), {
-			Size = Vector3.new(8, 8, 8),
-			Transparency = 1,
-		}):Play()
-		Debris:AddItem(aura, 0.25)
+		-- Optional cosmetic skin: additive only. We don't replace existing
+		-- decoy parts (that breaks the kinematic Body reference) — we just
+		-- attach the skin model to the clone's body via WeldConstraint.
+		local skin = Assets.get("CloneCar", "Models/DecoySkin")
+		if skin then
+			if skin:IsA("Model") then
+				skin:PivotTo(cloneBody.CFrame)
+				for _, d in skin:GetDescendants() do
+					if d:IsA("BasePart") then
+						d.Anchored = false
+						d.CanCollide = false
+						d.CanQuery = false
+						d.CanTouch = false
+						local weld = Instance.new("WeldConstraint")
+						weld.Part0 = cloneBody
+						weld.Part1 = d
+						weld.Parent = d
+					end
+				end
+				skin.Parent = clone
+			elseif skin:IsA("BasePart") then
+				skin.Anchored = false
+				skin.CanCollide = false
+				skin.CanQuery = false
+				skin.CanTouch = false
+				skin.CFrame = cloneBody.CFrame
+				local weld = Instance.new("WeldConstraint")
+				weld.Part0 = cloneBody
+				weld.Part1 = skin
+				weld.Parent = skin
+				skin.Parent = clone
+			else
+				skin.Parent = clone
+			end
+		end
+
+		-- Spawn-in VFX: asset clone first, procedural fallback otherwise.
+		if not Assets.spawnVFX("CloneCar", "Spawn", workspace, cloneBody.CFrame, 0.6) then
+			local aura = Instance.new("Part")
+			aura.Shape = Enum.PartType.Ball
+			aura.Size = Vector3.new(1, 1, 1)
+			aura.Material = Enum.Material.Neon
+			aura.Color = Color3.fromRGB(255, 150, 40)
+			aura.Anchored = true
+			aura.CanCollide = false
+			aura.CanQuery = false
+			aura.CanTouch = false
+			aura.Transparency = 0
+			aura.CFrame = cloneBody.CFrame
+			aura.Parent = workspace
+			TweenService:Create(aura, TweenInfo.new(0.2, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), {
+				Size = Vector3.new(8, 8, 8),
+				Transparency = 1,
+			}):Play()
+			Debris:AddItem(aura, 0.25)
+			VFX.burstRing(cloneBody.Position, ECHO_COLOR, 1, 7, 0.35)
+		end
+		Assets.playSound("CloneCar", "Spawn", cloneBody, 0.6)
+
+		-- Sustained echo trail riding the clone body.
+		local echoHolder: Instance? = nil
+		local echoClone = Assets.get("CloneCar", "VFX/Echo")
+		if echoClone then
+			if echoClone:IsA("Attachment") then
+				echoClone.Parent = cloneBody
+			elseif echoClone:IsA("BasePart") then
+				echoClone.Anchored = false
+				echoClone.CanCollide = false
+				echoClone.CanQuery = false
+				echoClone.CanTouch = false
+				echoClone.CFrame = cloneBody.CFrame
+				local weld = Instance.new("WeldConstraint")
+				weld.Part0 = cloneBody
+				weld.Part1 = echoClone
+				weld.Parent = echoClone
+				echoClone.Parent = workspace
+			else
+				echoClone.Parent = cloneBody
+			end
+			echoHolder = echoClone
+		else
+			echoHolder = makeEchoAttachment(cloneBody)
+		end
 
 		-- ── Kinematic state ─────────────────────────────────────────────
 		local pos = spawnPos
@@ -353,24 +466,38 @@ return {
 				cloneBody.CFrame = CFrame.new(startPos) * CFrame.fromOrientation(0, curYaw, 0)
 			end)
 
-			-- Skid-burst flash
-			local burst = Instance.new("Part")
-			burst.Shape = Enum.PartType.Ball
-			burst.Size = Vector3.new(2, 2, 2)
-			burst.Material = Enum.Material.Neon
-			burst.Color = Color3.fromRGB(255, 200, 100)
-			burst.Anchored = true
-			burst.CanCollide = false
-			burst.CanQuery = false
-			burst.CanTouch = false
-			burst.Transparency = 0.2
-			burst.CFrame = cloneBody.CFrame
-			burst.Parent = workspace
-			TweenService:Create(burst, TweenInfo.new(0.5, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), {
-				Size = Vector3.new(10, 10, 10),
-				Transparency = 1,
-			}):Play()
-			Debris:AddItem(burst, 0.55)
+			-- Despawn VFX: prefer authored asset, otherwise the procedural
+			-- skid-burst + ring combo.
+			if not Assets.spawnVFX("CloneCar", "Despawn", workspace, cloneBody.CFrame, 0.8) then
+				local burst = Instance.new("Part")
+				burst.Shape = Enum.PartType.Ball
+				burst.Size = Vector3.new(2, 2, 2)
+				burst.Material = Enum.Material.Neon
+				burst.Color = Color3.fromRGB(255, 200, 100)
+				burst.Anchored = true
+				burst.CanCollide = false
+				burst.CanQuery = false
+				burst.CanTouch = false
+				burst.Transparency = 0.2
+				burst.CFrame = cloneBody.CFrame
+				burst.Parent = workspace
+				TweenService:Create(burst, TweenInfo.new(0.5, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), {
+					Size = Vector3.new(10, 10, 10),
+					Transparency = 1,
+				}):Play()
+				Debris:AddItem(burst, 0.55)
+				VFX.burstRing(cloneBody.Position, ECHO_COLOR, 1, 9, 0.5)
+			end
+			Assets.playSound("CloneCar", "Despawn", cloneBody, 0.6)
+
+			-- Stop the echo trail so leftover particles can finish their
+			-- lifetime naturally instead of popping with the clone.
+			if echoHolder and echoHolder.Parent then
+				for _, d in echoHolder:GetDescendants() do
+					if d:IsA("ParticleEmitter") then d.Enabled = false end
+				end
+				Debris:AddItem(echoHolder, 1)
+			end
 
 			local fade = TweenInfo.new(0.5, Enum.EasingStyle.Quad, Enum.EasingDirection.Out)
 			for _, d in clone:GetDescendants() do

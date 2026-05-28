@@ -1,32 +1,30 @@
 --!strict
-local Types = require(script.Parent.Parent.Kart:WaitForChild("Types"))
-
 local Debris = game:GetService("Debris")
 local TweenService = game:GetService("TweenService")
 local RunService = game:GetService("RunService")
+
+local Karts = require(script.Parent.Util:WaitForChild("Karts"))
+local Assets = require(script.Parent.Util:WaitForChild("Assets"))
+local VFX = require(script.Parent.Util:WaitForChild("VFX"))
 
 local RANGE = 60
 local WINDUP = 0.4
 local SWAP_TIME = 0.3
 local SETTLE = 0.3
 
-local function findKartByOwner(ownerId: number): Model?
-	local folder = workspace:FindFirstChild("Karts")
-	if not folder then return nil end
-	for _, m in folder:GetChildren() do
-		if m:IsA("Model") and m:GetAttribute("OwnerUserId") == ownerId then
-			return m
-		end
-	end
-	return nil
-end
+local SWIRL_PRIMARY = Color3.fromRGB(255, 100, 200)
+local SWIRL_SECONDARY = Color3.fromRGB(130, 70, 255)
+local SPARK_COLOR = Color3.fromRGB(255, 220, 120)
 
-local function makePortal(pos: Vector3): (Part, RBXScriptConnection)
+-- Procedural swirl: spinning ring + neon pulse sphere. Synced across two
+-- call sites by passing the same starT clock so both portals rotate in
+-- phase.
+local function spawnSwirl(parent: Instance, pos: Vector3, color: Color3, startT: number): (Part, RBXScriptConnection)
 	local p = Instance.new("Part")
 	p.Shape = Enum.PartType.Cylinder
 	p.Size = Vector3.new(0.3, 5, 5)
 	p.Material = Enum.Material.Neon
-	p.Color = Color3.fromRGB(255, 100, 200)
+	p.Color = color
 	p.Transparency = 0.2
 	p.Anchored = true
 	p.CanCollide = false
@@ -34,13 +32,20 @@ local function makePortal(pos: Vector3): (Part, RBXScriptConnection)
 	p.CanTouch = false
 	-- Cylinder long-axis is local X; rotate so flat face is horizontal.
 	p.CFrame = CFrame.new(pos) * CFrame.Angles(0, 0, math.rad(90))
-	p.Parent = workspace
-	local spin = 0
+	p.Parent = parent
+
 	local conn
-	conn = RunService.Heartbeat:Connect(function(dt)
-		spin += dt * 5
-		p.CFrame = CFrame.new(p.Position) * CFrame.Angles(0, spin, 0) * CFrame.Angles(0, 0, math.rad(90))
+	conn = RunService.Heartbeat:Connect(function()
+		if not p.Parent then return end
+		local elapsed = os.clock() - startT
+		p.CFrame = CFrame.new(p.Position)
+			* CFrame.Angles(0, elapsed * 8, 0)
+			* CFrame.Angles(0, 0, math.rad(90))
 	end)
+
+	-- Secondary expanding glow under the disc.
+	VFX.burstSphere(pos, color, 1, 6, 0.45)
+	VFX.burstRing(pos, color, 0.5, 5, 0.5)
 	return p, conn
 end
 
@@ -53,13 +58,69 @@ local function fadeParts(model: Model, transparency: number, time: number)
 	end
 end
 
-local function playWhoosh(parent: Instance)
-	local s = Instance.new("Sound")
-	s.SoundId = "rbxassetid://138081500"
-	s.Volume = 1
-	s.Parent = parent
-	s:Play()
-	Debris:AddItem(s, 2)
+-- Streak-trail Beam connecting two bodies via attachments. Procedural
+-- fallback when no Beam asset is authored. Returns the beam so caller
+-- can fade it out.
+local function streakBeam(bodyA: BasePart, bodyB: BasePart, color: Color3): (Beam, Attachment, Attachment)
+	local attA = Instance.new("Attachment")
+	attA.Name = "FreakyFridayBeamA"
+	attA.Parent = bodyA
+	local attB = Instance.new("Attachment")
+	attB.Name = "FreakyFridayBeamB"
+	attB.Parent = bodyB
+
+	local beam = Instance.new("Beam")
+	beam.Attachment0 = attA
+	beam.Attachment1 = attB
+	beam.LightEmission = 1
+	beam.LightInfluence = 0
+	beam.FaceCamera = true
+	beam.Width0 = 1.6
+	beam.Width1 = 1.6
+	beam.Texture = "rbxasset://textures/particles/sparkles_main.dds"
+	beam.TextureSpeed = 3
+	beam.TextureLength = 2
+	beam.Color = ColorSequence.new(color)
+	beam.Transparency = NumberSequence.new({
+		NumberSequenceKeypoint.new(0, 0.1),
+		NumberSequenceKeypoint.new(0.5, 0.35),
+		NumberSequenceKeypoint.new(1, 0.1),
+	})
+	beam.Parent = bodyA
+	return beam, attA, attB
+end
+
+local function settlingSparks(pos: Vector3)
+	for _ = 1, 8 do
+		local s = Instance.new("Part")
+		s.Size = Vector3.new(0.25, 0.25, 0.25)
+		s.Shape = Enum.PartType.Ball
+		s.Material = Enum.Material.Neon
+		s.Color = SPARK_COLOR
+		s.Anchored = true
+		s.CanCollide = false
+		s.CanQuery = false
+		s.CanTouch = false
+		local off = Vector3.new(math.random(-25, 25) / 10, math.random(0, 30) / 10, math.random(-25, 25) / 10)
+		s.CFrame = CFrame.new(pos + off)
+		s.Parent = workspace
+		TweenService:Create(s, TweenInfo.new(0.5, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), {
+			Transparency = 1,
+			Size = Vector3.new(0.05, 0.05, 0.05),
+			CFrame = s.CFrame + Vector3.new(0, 1.5, 0),
+		}):Play()
+		Debris:AddItem(s, 0.6)
+	end
+end
+
+local function spawnSwirlAt(pos: Vector3, color: Color3, startT: number): (Instance, RBXScriptConnection?)
+	-- Try authored asset first; fall back to procedural swirl.
+	local clone = Assets.spawnVFX("FreakyFriday", "Swirl", workspace, CFrame.new(pos), WINDUP + SWAP_TIME + SETTLE + 0.5)
+	if clone then
+		return clone, nil
+	end
+	local part, conn = spawnSwirl(workspace, pos, color, startT)
+	return part, conn
 end
 
 return {
@@ -69,32 +130,14 @@ return {
 	Description = "Swap places with the nearest opponent in range.",
 	Cooldown = 20.0,
 	OnActivated = function(ownerId: number, _abilityId: string, _kartModel: Model?)
-		local activator = findKartByOwner(ownerId)
+		local activator = Karts.findByOwner(ownerId)
 		if not activator then return end
-		local actBody = activator:FindFirstChild("Body")
-		if not actBody or not actBody:IsA("BasePart") then return end
+		local actBody = Karts.getBody(activator)
+		if not actBody then return end
 
-		local kartsFolder = workspace:FindFirstChild("Karts")
-		if not kartsFolder then return end
+		local target, _dist = Karts.findNearestOpponent(activator, ownerId, RANGE)
 
-		local bestKart: Model? = nil
-		local bestBody: BasePart? = nil
-		local bestDist = RANGE
-		for _, m in kartsFolder:GetChildren() do
-			if m:IsA("Model") and m ~= activator and m:GetAttribute("OwnerUserId") ~= ownerId then
-				local b = m:FindFirstChild("Body")
-				if b and b:IsA("BasePart") then
-					local d = (b.Position - actBody.Position).Magnitude
-					if d < bestDist then
-						bestDist = d
-						bestKart = m
-						bestBody = b
-					end
-				end
-			end
-		end
-
-		if not bestKart or not bestBody then
+		if not target then
 			-- Fizzle
 			local fizz = Instance.new("BillboardGui")
 			fizz.Size = UDim2.new(0, 100, 0, 100)
@@ -114,14 +157,26 @@ return {
 			return
 		end
 
+		local bestKart = target.kart
+		local bestBody = target.body
+
 		local actPos = actBody.Position
 		local tgtPos = bestBody.Position
 
-		local portalA, connA = makePortal(actPos)
-		local portalB, connB = makePortal(tgtPos)
+		-- Shared clock so the two swirls rotate in phase.
+		local syncT = os.clock()
+		local swirlA, connA = spawnSwirlAt(actPos, SWIRL_PRIMARY, syncT)
+		local swirlB, connB = spawnSwirlAt(tgtPos, SWIRL_SECONDARY, syncT)
 
-		playWhoosh(actBody)
-		playWhoosh(bestBody)
+		-- Chime sound at both ends.
+		if not Assets.playSound("FreakyFriday", "Chime", actBody, 0.8) then
+			VFX.playSound(actBody, "rbxassetid://138081500", 0.6)
+		end
+		Assets.playSound("FreakyFriday", "Chime", bestBody, 0.8)
+
+		-- Streak-trail beam between the two karts. Lives only through the
+		-- swap so it sells the "place swap" visually.
+		local beam, beamA, beamB = streakBeam(actBody, bestBody, SWIRL_PRIMARY)
 
 		fadeParts(activator, 0.5, 0.2)
 		fadeParts(bestKart, 0.5, 0.2)
@@ -133,8 +188,13 @@ return {
 
 		task.delay(WINDUP, function()
 			if not actBodyRef.Parent or not tgtBodyRef.Parent then
-				connA:Disconnect(); connB:Disconnect()
-				portalA:Destroy(); portalB:Destroy()
+				if connA then connA:Disconnect() end
+				if connB then connB:Disconnect() end
+				swirlA:Destroy()
+				swirlB:Destroy()
+				beam:Destroy()
+				beamA:Destroy()
+				beamB:Destroy()
 				return
 			end
 			local ti = TweenInfo.new(SWAP_TIME, Enum.EasingStyle.Sine, Enum.EasingDirection.InOut)
@@ -147,14 +207,31 @@ return {
 				if activatorRef.Parent then fadeParts(activatorRef, 0, 0.2) end
 				if targetRef.Parent then fadeParts(targetRef, 0, 0.2) end
 
+				-- Post-swap settling sparks at each kart's NEW position.
+				if actBodyRef.Parent then settlingSparks(actBodyRef.Position) end
+				if tgtBodyRef.Parent then settlingSparks(tgtBodyRef.Position) end
+
+				-- Fade the streak beam out as karts settle.
+				TweenService:Create(beam, TweenInfo.new(SETTLE, Enum.EasingStyle.Sine), {
+					Width0 = 0,
+					Width1 = 0,
+				}):Play()
+
 				task.delay(SETTLE, function()
-					connA:Disconnect()
-					connB:Disconnect()
+					if connA then connA:Disconnect() end
+					if connB then connB:Disconnect() end
 					local fade = TweenInfo.new(0.3, Enum.EasingStyle.Quad)
-					TweenService:Create(portalA, fade, { Transparency = 1 }):Play()
-					TweenService:Create(portalB, fade, { Transparency = 1 }):Play()
-					Debris:AddItem(portalA, 0.35)
-					Debris:AddItem(portalB, 0.35)
+					if swirlA:IsA("BasePart") then
+						TweenService:Create(swirlA, fade, { Transparency = 1 }):Play()
+					end
+					if swirlB:IsA("BasePart") then
+						TweenService:Create(swirlB, fade, { Transparency = 1 }):Play()
+					end
+					Debris:AddItem(swirlA, 0.35)
+					Debris:AddItem(swirlB, 0.35)
+					Debris:AddItem(beam, 0.35)
+					Debris:AddItem(beamA, 0.4)
+					Debris:AddItem(beamB, 0.4)
 				end)
 			end)
 		end)

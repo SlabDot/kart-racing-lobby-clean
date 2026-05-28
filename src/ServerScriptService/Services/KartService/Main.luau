@@ -148,6 +148,7 @@ function KartService:Start()
 		EQUIP_RATE = Config.EQUIP_RATE,
 		UNSTUCK_COOLDOWN_SECONDS = Config.UNSTUCK_COOLDOWN_SECONDS,
 		DEBUG_COIN_REMOTE_ENABLED = DEBUG_COIN_REMOTE_ENABLED,
+		DataService = DataService,
 		Unstuck = Unstuck,
 		CollisionGroups = CollisionGroups,
 		applyCoinDelta = applyCoinDelta,

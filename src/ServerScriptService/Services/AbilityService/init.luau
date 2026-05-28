@@ -89,9 +89,24 @@ function AbilityService.tryActivate(player: Player, abilityId: string): (boolean
 	if cdUntil > now then
 		return false, "cooldown", cdUntil - now
 	end
+	-- Per-ability activation gate (e.g. Magnetizer needs a target in
+	-- front). Runs BEFORE we set cooldown so a no-op cast isn't
+	-- punished by an unnecessary lockout.
+	if cfg.CanActivate then
+		local ok, reason = cfg.CanActivate(player.UserId)
+		if not ok then
+			return false, reason or "no-target", 0
+		end
+	end
 	setCooldown(player, abilityId, now + cfg.Cooldown)
 	local activatedRemote = ensureRemote("AbilityActivated")
 	activatedRemote:FireAllClients(player.UserId, abilityId)
+	if cfg.OnServerActivated then
+		local ok, err = pcall(cfg.OnServerActivated, player.UserId)
+		if not ok then
+			warn(string.format("[AbilityService] OnServerActivated for %s errored: %s", abilityId, tostring(err)))
+		end
+	end
 	return true, nil, cfg.Cooldown
 end
 

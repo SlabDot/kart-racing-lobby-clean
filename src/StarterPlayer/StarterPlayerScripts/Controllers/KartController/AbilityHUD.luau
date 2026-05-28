@@ -377,7 +377,11 @@ function AbilityHUD.attach(): Handle
 		if req then
 			print(string.format("[AbilityHUD] fire: sending request for %s", equipped))
 			req:FireServer(equipped)
-			startVisualCooldown(cfg.Cooldown)
+			-- DON'T start visual cooldown here. The server may refuse
+			-- (e.g. Magnetizer with no target in front) — burning the
+			-- cooldown bar on a refused cast made the ability look like
+			-- it was on cooldown when it wasn't. Wait for the
+			-- AbilityActivateResult listener to confirm success.
 		else
 			print("[AbilityHUD] fire: AbilityActivateRequest remote not available")
 		end
@@ -385,18 +389,25 @@ function AbilityHUD.attach(): Handle
 
 	table.insert(conns, fireBtn.Activated:Connect(fire))
 
-	-- Keyboard fire path lives in AbilityClient; we still want to
-	-- sync our visual CD when the player uses E. Tap the same input
-	-- here too (separate from the activation call) and just start
-	-- the visual CD. The actual remote fire is owned by AbilityClient.
+	-- Listen for AbilityActivateResult to start the visual cooldown only
+	-- on confirmed success. Multiple listeners on the same RemoteEvent
+	-- are fine — AbilityClient also subscribes for Apply.
+	local resultRemote = findRemote("AbilityActivateResult")
+	if resultRemote then
+		table.insert(conns, resultRemote.OnClientEvent:Connect(function(success, abilityId, _reason, _cdRemain)
+			if not success then return end
+			if type(abilityId) ~= "string" or #abilityId == 0 then return end
+			local cfg = AbilityConfigs.get(abilityId)
+			if cfg then startVisualCooldown(cfg.Cooldown) end
+		end))
+	end
+
+	-- Keyboard fire path: do NOT optimistically start cooldown here
+	-- either. The server result listener above handles both keyboard
+	-- and button paths uniformly.
 	table.insert(conns, UserInputService.InputBegan:Connect(function(input, gp)
 		if gp then return end
-		if input.KeyCode == Enum.KeyCode.E and currentId then
-			local cfg = AbilityConfigs.get(currentId)
-			if cfg and os.clock() >= cdEndsAt then
-				startVisualCooldown(cfg.Cooldown)
-			end
-		elseif input.KeyCode == DEV_PANEL_KEY then
+		if input.KeyCode == DEV_PANEL_KEY then
 			panel.Visible = not panel.Visible
 		end
 	end))

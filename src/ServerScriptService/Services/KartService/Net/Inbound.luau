@@ -54,6 +54,7 @@ local kartPoseBroadcast = ensureRemote("KartPoseBroadcast", "UnreliableRemoteEve
 local kartCoinDeltaRemote = ensureRemote("KartCoinDelta", "RemoteEvent") :: RemoteEvent
 local kartUnstuckRequestRemote = ensureRemote("KartUnstuckRequest", "RemoteEvent") :: RemoteEvent
 local kartUnstuckResultRemote = ensureRemote("KartUnstuckResult", "RemoteEvent") :: RemoteEvent
+local kartSetTeamRemote = ensureRemote("KartSetTeam", "RemoteEvent") :: RemoteEvent
 local kartEquipRequestRemote = ensureRemote("KartEquipRequest", "RemoteEvent") :: RemoteEvent
 local kartEquipResultRemote = ensureRemote("KartEquipResult", "RemoteEvent") :: RemoteEvent
 
@@ -142,17 +143,29 @@ function Network.attach(ctx: Context)
 		-- longer write body.CFrame per pose update (see below).
 		local lastPos = inst.state.position or body.Position
 		if (position - lastPos).Magnitude > 1000 then return end
-		-- IMPORTANT: We intentionally do NOT write body.CFrame here.
-		-- Spectators drive the visible kart position via the 60Hz
-		-- KartPoseBroadcast remote below and write body.CFrame
-		-- themselves each render frame. If we ALSO wrote body.CFrame
-		-- server-side, Roblox's ~20-30Hz anchored-part replication
-		-- would briefly snap spectators' body.CFrame to the un-smoothed
-		-- server value between render frames — visible as the kart
-		-- jumping forward/up on ramps then resetting. By keeping the
-		-- server's body.CFrame static (last written at spawn / unstuck),
-		-- there's no replication conflict; spectator's PivotTo is the
-		-- only writer they see.
+		-- Write body.CFrame on the server so the kart visibly reflects
+		-- its real pose: Studio server-view shows movement, and any
+		-- server-side script that reads body.Position (raycasts,
+		-- proximity checks, debug UIs) gets fresh data instead of the
+		-- spawn-time snapshot.
+		--
+		-- Trade-off (per the original comment that this replaces):
+		-- Roblox's anchored-part replication ticks at ~20-30Hz, slower
+		-- than the 60Hz KartPoseBroadcast spectators use. If a
+		-- spectator hasn't yet run PivotTo for a given frame, the
+		-- replicated body.CFrame could briefly show. In practice
+		-- spectators' PivotTo runs at render rate (~60+ Hz) and stomps
+		-- the replicated value within the same frame; the worst-case
+		-- micro-flicker is a render-glitch problem, not a sync problem.
+		-- A workspace attribute `Kart_ServerWriteBody = false` disables
+		-- this if a project ever needs the old behavior.
+		if workspace:GetAttribute("Kart_ServerWriteBody") ~= false then
+			-- Match Unstuck/Spawn convention: position + Y-only yaw via
+			-- fromOrientation, so the server pose composes identically
+			-- to those code paths and the kart Model PivotTo'd off Body
+			-- lands at the same world transform.
+			inst.kartModel:PivotTo(CFrame.new(position) * CFrame.fromOrientation(0, yaw, 0))
+		end
 		-- Cache server state so unstuck / spawn logic stays in sync.
 		inst.state.position = position
 		inst.state.yaw = yaw
@@ -164,6 +177,11 @@ function Network.attach(ctx: Context)
 		inst.kartModel:SetAttribute("Drifting", drift == true)
 		inst.kartModel:SetAttribute("OnGround", onGround == true)
 		inst.kartModel:SetAttribute("BoostActive", boostActive == true)
+		-- Live forward speed scalar (studs/sec). Read by client systems
+		-- that need to know a foreign kart's pace — e.g. Magnetizer
+		-- scales its pull step by the source kart's speed so the pulled
+		-- kart catches up like a speed boost instead of a slow drag.
+		inst.kartModel:SetAttribute("Speed", velocity)
 		-- Drift tier (0..3) is the MK mini-turbo charge level. Clamp
 		-- defensively in case a bad client sends garbage; spectators read
 		-- this to switch the spark-color VFX subfolder.
@@ -262,6 +280,19 @@ function Network.attach(ctx: Context)
 		inst.lastUnstuckAt = now
 
 		ctx.Unstuck.sendResult(player, true, "Ok", 0)
+	end)
+
+	-- KartSetTeam: dev/test path for flipping a player's team without
+	-- going through matchmaking. Whitelist the legal team values so a
+	-- bad client can't write arbitrary strings into the profile.
+	local LEGAL_TEAMS = { Red = true, Blue = true, FFA = true }
+	kartSetTeamRemote.OnServerEvent:Connect(function(player, teamId)
+		if typeof(teamId) ~= "string" or not LEGAL_TEAMS[teamId] then return end
+		ctx.DataService:Set(player, "TeamId", teamId)
+		local inst = ctx.karts[player]
+		if inst and inst.kartModel then
+			inst.kartModel:SetAttribute("TeamId", teamId)
+		end
 	end)
 
 	Players.PlayerRemoving:Connect(function(player)

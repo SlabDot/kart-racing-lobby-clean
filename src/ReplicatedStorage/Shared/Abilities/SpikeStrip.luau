@@ -1,46 +1,117 @@
 --!strict
-local Types = require(script.Parent.Parent.Kart:WaitForChild("Types"))
-
-local Players = game:GetService("Players")
-local RunService = game:GetService("RunService")
 local TweenService = game:GetService("TweenService")
 local Debris = game:GetService("Debris")
 
-local DROP_BEHIND = 8
-local STRIP_LIFETIME = 12
-local SPIKE_COUNT = 6
-local SPIKE_SPACING = 1
-local TRIGGER_RADIUS = 3
+local Karts = require(script.Parent.Util:WaitForChild("Karts"))
+local Assets = require(script.Parent.Util:WaitForChild("Assets"))
+local VFX = require(script.Parent.Util:WaitForChild("VFX"))
+local Scope = require(script.Parent.Util:WaitForChild("Scope"))
+local Traps = require(script.Parent.Util:WaitForChild("Traps"))
 
-local function findKart(ownerId: number): Model?
-	local karts = workspace:FindFirstChild("Karts")
-	if not karts then return nil end
-	for _, k in karts:GetChildren() do
-		if k:IsA("Model") and k:GetAttribute("OwnerUserId") == ownerId then
-			return k
-		end
+local CONFIG = {
+	DropBehindStuds = 8,
+	LifetimeSeconds = 12,
+
+	-- 14 × 1.5 = ~21 studs wide, spans most of the road. Trigger radius
+	-- is per-spike so the effective hitbox is one big rectangle.
+	SpikeCount = 14,
+	SpikeSpacingStuds = 1.5,
+	TriggerRadiusPerSpike = 3,
+
+	-- Reaction tuning
+	FlashDurationSeconds = 0.1,
+	JoltDistanceStuds = 2,
+	JoltOutSeconds = 0.15,
+	JoltBackSeconds = 0.15,
+
+	Cooldown = 7.0,
+}
+
+local function buildProceduralStrip(placeCFrame: CFrame): (Model, BasePart, { BasePart })
+	local container = Instance.new("Model")
+	container.Name = "SpikeStrip"
+
+	local lookVec = placeCFrame.LookVector
+	local rightVec = placeCFrame.RightVector
+	local centerPos = placeCFrame.Position
+
+	local base = Instance.new("Part")
+	base.Name = "Base"
+	base.Size = Vector3.new(CONFIG.SpikeCount * CONFIG.SpikeSpacingStuds + 0.6, 0.3, 1.4)
+	base.Anchored = true
+	base.CanCollide = false
+	base.CanQuery = false
+	base.Material = Enum.Material.DiamondPlate
+	base.Color = Color3.fromRGB(60, 60, 70)
+	base.CFrame = CFrame.lookAt(centerPos, centerPos + lookVec) * CFrame.Angles(0, math.rad(90), 0)
+	base.Parent = container
+	container.PrimaryPart = base
+
+	local spikes: { BasePart } = {}
+	local halfRange = (CONFIG.SpikeCount - 1) / 2
+	for i = 1, CONFIG.SpikeCount do
+		local offset = (i - 1 - halfRange) * CONFIG.SpikeSpacingStuds
+		local pos = centerPos + rightVec * offset + Vector3.new(0, 0.4, 0)
+		local spike = Instance.new("WedgePart")
+		spike.Name = "Spike" .. i
+		spike.Size = Vector3.new(0.4, 1.2, 0.8)
+		spike.Anchored = true
+		spike.CanCollide = false
+		spike.CanQuery = false
+		spike.Material = Enum.Material.Metal
+		spike.Color = Color3.fromRGB(180, 180, 195)
+		spike.Reflectance = 0.45
+		spike.CFrame = CFrame.lookAt(pos, pos + lookVec)
+		spike.Parent = container
+		table.insert(spikes, spike)
 	end
-	return nil
+	return container, base, spikes
 end
 
-local function joltKart(kart: Model)
-	local body = kart:FindFirstChild("Body")
-	if not body or not body:IsA("BasePart") then return end
+local function popTires(kart: Model)
+	local body = Karts.getBody(kart)
+	if not body then return end
 	local origCFrame = body.CFrame
 	local origColor = body.Color
 
 	body.Color = Color3.fromRGB(255, 50, 50)
-	task.delay(0.1, function()
+	task.delay(CONFIG.FlashDurationSeconds, function()
 		if body.Parent then body.Color = origColor end
 	end)
 
-	-- Backward jolt relative to the kart's facing.
-	local back = origCFrame * CFrame.new(0, 0, 2)
-	local out = TweenService:Create(body, TweenInfo.new(0.15, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), { CFrame = back })
+	local att = Instance.new("Attachment")
+	att.Parent = body
+	local sparks = Instance.new("ParticleEmitter")
+	sparks.Texture = "rbxasset://textures/particles/sparkles_main.dds"
+	sparks.Color = ColorSequence.new({
+		ColorSequenceKeypoint.new(0, Color3.fromRGB(255, 230, 150)),
+		ColorSequenceKeypoint.new(1, Color3.fromRGB(255, 120, 30)),
+	})
+	sparks.Transparency = NumberSequence.new({
+		NumberSequenceKeypoint.new(0, 0),
+		NumberSequenceKeypoint.new(1, 1),
+	})
+	sparks.Lifetime = NumberRange.new(0.3, 0.6)
+	sparks.Rate = 0
+	sparks.Size = NumberSequence.new(0.4, 0.05)
+	sparks.Speed = NumberRange.new(8, 16)
+	sparks.SpreadAngle = Vector2.new(180, 180)
+	sparks.LightEmission = 0.9
+	sparks.Acceleration = Vector3.new(0, -30, 0)
+	sparks.Parent = att
+	sparks:Emit(40)
+	Debris:AddItem(att, 1.2)
+
+	if not Assets.playSound("SpikeStrip", "TirePop", body, 0.9) then
+		VFX.playSound(body, "rbxassetid://138081500", 0.4)
+	end
+
+	local back = origCFrame * CFrame.new(0, 0, CONFIG.JoltDistanceStuds)
+	local out = TweenService:Create(body, TweenInfo.new(CONFIG.JoltOutSeconds, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), { CFrame = back })
 	out:Play()
 	out.Completed:Connect(function()
 		if not body.Parent then return end
-		TweenService:Create(body, TweenInfo.new(0.15, Enum.EasingStyle.Quad, Enum.EasingDirection.In), { CFrame = origCFrame }):Play()
+		TweenService:Create(body, TweenInfo.new(CONFIG.JoltBackSeconds, Enum.EasingStyle.Quad, Enum.EasingDirection.In), { CFrame = origCFrame }):Play()
 	end)
 end
 
@@ -49,74 +120,47 @@ return {
 	Name = "Spike Strip",
 	Icon = "🔩",
 	Description = "Lay a strip of spikes across the road. Damages and slows opponents.",
-	Cooldown = 7.0,
-	OnActivated = function(ownerId: number, abilityId: string, kartModel: Model?)
-		local kart = kartModel or findKart(ownerId)
-		if not kart then return end
-		local body = kart:FindFirstChild("Body")
-		if not body or not body:IsA("BasePart") then return end
+	Cooldown = CONFIG.Cooldown,
+	Config = CONFIG,
+	OnActivated = function(ownerId: number, _abilityId: string, kartModel: Model?)
+		local kart = kartModel or Karts.findByOwner(ownerId)
+		local body = Karts.getBody(kart)
+		if not body then return end
 
-		local lookVec = body.CFrame.LookVector
-		local rightVec = body.CFrame.RightVector
-		local behind = lookVec * -DROP_BEHIND
-		local centerPos = body.Position + behind
+		local placeCFrame = Traps.placementBehind(body, CONFIG.DropBehindStuds, 0, kart, "SpikeStrip")
 
-		local container = Instance.new("Model")
-		container.Name = "SpikeStrip"
-		container.Parent = workspace
-
+		-- We need the per-spike list for the watcher, so this trap can't
+		-- use the generic Traps.loadProp (which only returns one trigger
+		-- part). Inline the asset-or-procedural choice.
+		local container: Model
 		local spikes: { BasePart } = {}
-		-- Place 6 spikes perpendicular to facing, centered on centerPos.
-		local halfRange = (SPIKE_COUNT - 1) / 2
-		for i = 1, SPIKE_COUNT do
-			local offset = (i - 1 - halfRange) * SPIKE_SPACING
-			local pos = centerPos + rightVec * offset
-			local spike = Instance.new("Part")
-			spike.Name = "Spike" .. i
-			spike.Size = Vector3.new(1, 1, 1)
-			spike.Anchored = true
-			spike.CanCollide = false
-			spike.CanQuery = true
-			spike.Material = Enum.Material.Metal
-			spike.Color = Color3.fromRGB(140, 140, 150)
-			spike.Reflectance = 0.3
-			-- Tilt 45° so a 1x1x1 part reads as a sharp point.
-			spike.CFrame = CFrame.new(pos) * CFrame.Angles(math.rad(45), 0, math.rad(45))
-			spike.Parent = container
-			table.insert(spikes, spike)
-		end
-
-		Debris:AddItem(container, STRIP_LIFETIME)
-
-		local affected: { [number]: boolean } = {}
-		local conn: RBXScriptConnection? = nil
-
-		container.Destroying:Connect(function()
-			if conn then conn:Disconnect(); conn = nil end
-		end)
-
-		conn = RunService.Heartbeat:Connect(function()
-			if not container.Parent then return end
-			local karts = workspace:FindFirstChild("Karts")
-			if not karts then return end
-			for _, k in karts:GetChildren() do
-				if k:IsA("Model") then
-					local oid = k:GetAttribute("OwnerUserId")
-					if typeof(oid) == "number" and oid ~= ownerId and not affected[oid] then
-						local kBody = k:FindFirstChild("Body")
-						if kBody and kBody:IsA("BasePart") then
-							local kPos = kBody.Position
-							for _, spike in spikes do
-								if (spike.Position - kPos).Magnitude <= TRIGGER_RADIUS then
-									affected[oid] = true
-									joltKart(k)
-									break
-								end
-							end
-						end
-					end
-				end
+		local clone = Assets.get("SpikeStrip", "Models/Strip")
+		if clone and clone:IsA("Model") then
+			if clone.PrimaryPart then clone:PivotTo(placeCFrame) end
+			clone.Parent = workspace
+			container = clone
+			for _, d in clone:GetDescendants() do
+				if d:IsA("BasePart") then table.insert(spikes, d) end
 			end
-		end)
+		else
+			if clone then clone:Destroy() end
+			local built, _base, builtSpikes = buildProceduralStrip(placeCFrame)
+			built.Parent = workspace
+			container = built
+			spikes = builtSpikes
+		end
+		Traps.scrubCollidable(container)
+
+		if #spikes == 0 then return end
+
+		Traps.lifetime(container, CONFIG.LifetimeSeconds)
+
+		local scope = Scope.new()
+		Traps.bindLifecycle(scope, container)
+
+		Traps.watchAnyPart(scope, ownerId, container, spikes,
+			CONFIG.TriggerRadiusPerSpike,
+			{ onHit = function(localKart) popTires(localKart) end }
+		)
 	end,
 }

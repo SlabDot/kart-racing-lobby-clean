@@ -80,11 +80,15 @@ function AbilityClient.attach(state: Types.KartState): Handle
 				print(string.format("[AbilityClient] result success but catalog miss: %s", tostring(abilityId)))
 				return
 			end
-			print(string.format("[AbilityClient] activation success: %s — running Apply", abilityId))
-			-- pcall so a single bad Apply doesn't strand the listener.
-			local ok, err = pcall(cfg.Apply, state)
-			if not ok then
-				warn(string.format("[AbilityClient] Apply for %s errored: %s", abilityId, tostring(err)))
+			if cfg.Apply then
+				print(string.format("[AbilityClient] activation success: %s — running Apply", abilityId))
+				-- pcall so a single bad Apply doesn't strand the listener.
+				local ok, err = pcall(cfg.Apply, state)
+				if not ok then
+					warn(string.format("[AbilityClient] Apply for %s errored: %s", abilityId, tostring(err)))
+				end
+			else
+				print(string.format("[AbilityClient] activation success: %s (no Apply — VFX-only)", abilityId))
 			end
 		end))
 	else

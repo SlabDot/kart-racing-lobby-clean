@@ -39,6 +39,21 @@ return {
 	EquippedAbility = "Jump",
 	OwnedAbilities = { "Jump" },
 
+	-- Cosmetic skin per ability. Keys are ability ids ("NitroBoost",
+	-- "Invisibility", ...). Empty / missing = default look. Skin assets
+	-- live at RS.Shared.AbilityAssets.<AbilityId>.Skins.<skinId>/...
+	-- and override only the slots they author.
+	EquippedAbilitySkins = {} :: { [string]: string },
+	OwnedAbilitySkins = {} :: { string },  -- entries formatted as "<AbilityId>:<SkinId>"
+
+	-- Matchmaking-assigned team id. "FFA" = no team / free-for-all,
+	-- "Red"/"Blue" for 2-team modes. Spawn stamps this onto the kart
+	-- Model so client systems (teammate markers, team-aware abilities)
+	-- can read it. Not persisted across sessions in production —
+	-- matchmaking should overwrite it each round — but stored here so
+	-- the test GUI / admin commands can flip teams in dev.
+	TeamId = "FFA",
+
 	OwnedGamepasses = ownedGamepasses,
 	PurchaseIdCache = purchaseIdCache,
 	GiftHistory = giftHistory,

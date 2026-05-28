@@ -399,6 +399,26 @@ function Lifecycle.new(ctx: Context)
 
 		inst.player = player
 		inst.kartModel:SetAttribute("OwnerUserId", player.UserId)
+		-- Why: ability VFX read `Skin_<abilityId>` off the kart Model
+		-- to pick which skin overlay to use. Stamped at spawn from the
+		-- player's profile; equip changes update them in-place.
+		do
+			local skins = ctx.DataService:Get(player, "EquippedAbilitySkins")
+			if typeof(skins) == "table" then
+				for abilityId, skinId in skins :: { [string]: string } do
+					if typeof(abilityId) == "string" and typeof(skinId) == "string" and #skinId > 0 then
+						inst.kartModel:SetAttribute("Skin_" .. abilityId, skinId)
+					end
+				end
+			end
+		end
+		-- Team membership — client team-aware systems (TeammateMarker,
+		-- Magnetizer cone rule) read this from the kart Model.
+		do
+			local teamId = ctx.DataService:Get(player, "TeamId")
+			if typeof(teamId) ~= "string" or #teamId == 0 then teamId = "FFA" end
+			inst.kartModel:SetAttribute("TeamId", teamId)
+		end
 		inst.kartModel.Parent = ctx.kartsFolder
 		inst.spawnPart = spawnPart
 

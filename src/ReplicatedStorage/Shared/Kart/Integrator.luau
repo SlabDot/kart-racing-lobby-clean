@@ -201,6 +201,17 @@ function Integrator.step(
 		state.hitboxScale = nil
 		state.hitboxScaleUntil = nil
 	end
+	if state.gravityScaleUntil and os.clock() > state.gravityScaleUntil then
+		state.gravityScale = nil
+		state.gravityScaleUntil = nil
+	end
+	if state.airControlUntil and os.clock() > state.airControlUntil then
+		state.airControl = nil
+		state.airControlUntil = nil
+	end
+	if state.cameraFollowAirUntil and os.clock() > state.cameraFollowAirUntil then
+		state.cameraFollowAirUntil = nil
+	end
 	local sizeScale = state.hitboxScale or 1
 	local halfL = stats.KartHalfLength * sizeScale
 	local halfW = stats.KartHalfWidth * sizeScale
@@ -1142,10 +1153,59 @@ function Integrator.step(
 			state.lastGroundInstance = nil
 		end
 
-		local yawRate = Steering.computeYawRate(state, input, stats) * stats.AirYawRateMultiplier
+		-- airControl raises the yaw multiplier toward 1.0 (ground feel)
+		-- so steering doesn't feel mushy mid-air. Without this, even with
+		-- thrust + bend the kart turns at AirYawRateMultiplier (~0.4),
+		-- which reads as "unresponsive" to the player.
+		local airCtrlForYaw = state.airControl or 0
+		local yawMul = stats.AirYawRateMultiplier + (1 - stats.AirYawRateMultiplier) * airCtrlForYaw
+		local yawRate = Steering.computeYawRate(state, input, stats) * yawMul
 		state.yaw = state.yaw - yawRate * dt
 
-		state.verticalVel = state.verticalVel - stats.Gravity * dt
+		local gravMul = state.gravityScale or 1
+		state.verticalVel = state.verticalVel - stats.Gravity * gravMul * dt
+
+		-- Ability-driven air control. When set, throttle thrusts the kart
+		-- forward along yaw and the existing horizontal velocity bends
+		-- toward yaw so steering re-aims the flight path instead of just
+		-- yawing the visual. Capped at the current top-speed envelope so
+		-- you can't accelerate forever mid-air.
+		local airCtrl = state.airControl
+		if airCtrl and airCtrl > 0 then
+			local airV0 = state.airHorizontalVel or Vector3.zero
+			local fwd = forwardFromYaw(state.yaw)
+			if input.throttle and not input.brake then
+				local thrustAccel = stats.BaseAccel * 1.4 * airCtrl
+				airV0 = airV0 + Vector3.new(fwd.X * thrustAccel * dt, 0, fwd.Z * thrustAccel * dt)
+			elseif input.brake and not input.throttle then
+				local decay = math.clamp(1 - 2.0 * airCtrl * dt, 0, 1)
+				airV0 = airV0 * decay
+			end
+			-- Bend horizontal velocity toward yaw direction. Higher rate
+			-- = snappier — steering re-aims the flight path almost
+			-- immediately at airCtrl=1.
+			local horzSpeed = math.sqrt(airV0.X * airV0.X + airV0.Z * airV0.Z)
+			if horzSpeed > 0.1 then
+				local bendRate = 7.0 * airCtrl
+				local lerpT = math.clamp(bendRate * dt, 0, 1)
+				local desired = Vector3.new(fwd.X * horzSpeed, 0, fwd.Z * horzSpeed)
+				airV0 = airV0:Lerp(desired, lerpT)
+			end
+			-- Idle drift bleed: even with no input the kart shouldn't
+			-- coast forever at peak air speed. Light decay so floating
+			-- feels like you can stop by releasing throttle.
+			if not input.throttle and not input.brake then
+				local idleDecay = math.clamp(1 - 0.4 * airCtrl * dt, 0, 1)
+				airV0 = airV0 * idleDecay
+			end
+			-- Cap to current top speed so thrust doesn't run away.
+			local cap = (stats.BaseTopSpeed or 0) * 1.05
+			local newSpeed = math.sqrt(airV0.X * airV0.X + airV0.Z * airV0.Z)
+			if cap > 0 and newSpeed > cap then
+				airV0 = airV0 * (cap / newSpeed)
+			end
+			state.airHorizontalVel = airV0
+		end
 
 		local airV = state.airHorizontalVel or Vector3.zero
 		local motionVec = Vector3.new(airV.X * dt, state.verticalVel * dt, airV.Z * dt)

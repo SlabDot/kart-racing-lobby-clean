@@ -202,10 +202,28 @@ function RemoteContactProvider.new(opts: Options): Provider
 		local broadMargin = 1.0 + math.abs(ownState.velocity) * stats.FixedDt
 		local queryRadius = math.sqrt(stats.KartHalfLength * stats.KartHalfLength + stats.KartHalfWidth * stats.KartHalfWidth) + broadMargin + 96
 		local candidates = octree:RadiusSearch(contactQueryPosition(Vector3.new(ownCenterX, 0, ownCenterZ)), queryRadius)
+		-- Magnet pairs (and any future "paired no-collide" effects) skip
+		-- the kart-vs-kart contact resolver so the integrator doesn't
+		-- generate pendingImpulse / pendingSeparation between two karts
+		-- that are explicitly meant to ghost through each other. The
+		-- Roblox CollisionGroup path (MagnetActive ↔ MagnetActive = false)
+		-- handles physics-engine collision; this path handles the custom
+		-- contact predictor — different pipelines, both need to opt out.
+		local nowClock = os.clock()
+		local ownNoCollideUntil = kartModel:GetAttribute("Effect_NoCollide_Until")
+		local ownNoColActive = typeof(ownNoCollideUntil) == "number" and nowClock <= ownNoCollideUntil
 		for _, probe in candidates do
 			local model = modelByProbe[probe]
 			local body = if model then model:FindFirstChild("Body") :: BasePart? else nil
 			if not model or not model.Parent or not body or not probe.Parent then continue end
+			if ownNoColActive then
+				local rUntil = model:GetAttribute("Effect_NoCollide_Until")
+				if typeof(rUntil) == "number" and nowClock <= rUntil then
+					-- Both karts in a no-collide window: ghost through each
+					-- other. Other (non-paired) karts still bump normally.
+					continue
+				end
+			end
 			local kartIdAttr = model:GetAttribute("KartId")
 			local rKartId = if typeof(kartIdAttr) == "string" then kartIdAttr else "Default"
 			local snapTimeAttr = model:GetAttribute("SnapTimestamp")

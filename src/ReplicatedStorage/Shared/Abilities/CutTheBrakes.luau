@@ -1,26 +1,21 @@
 --!strict
-local Types = require(script.Parent.Parent.Kart:WaitForChild("Types"))
-
 local Players = game:GetService("Players")
 local Debris = game:GetService("Debris")
 local TweenService = game:GetService("TweenService")
 
+local Karts = require(script.Parent.Util:WaitForChild("Karts"))
+local Assets = require(script.Parent.Util:WaitForChild("Assets"))
+local VFX = require(script.Parent.Util:WaitForChild("VFX"))
+
 local RANGE = 80
 local DURATION = 4
 
-local function findKartByOwner(ownerId: number): Model?
-	local folder = workspace:FindFirstChild("Karts")
-	if not folder then return nil end
-	for _, m in folder:GetChildren() do
-		if m:IsA("Model") and m:GetAttribute("OwnerUserId") == ownerId then
-			return m
-		end
-	end
-	return nil
-end
+-- Attribute-backed token: a second CutTheBrakes onto the same target
+-- should not have its trail despawned early by the first one's timer.
+local TOKEN_ATTR = "CutTheBrakes_Token"
 
 local function sparkFizzle(body: BasePart)
-	for i = 1, 6 do
+	for _ = 1, 6 do
 		local s = Instance.new("Part")
 		s.Size = Vector3.new(0.25, 0.25, 0.25)
 		s.Material = Enum.Material.Neon
@@ -40,6 +35,103 @@ local function sparkFizzle(body: BasePart)
 	end
 end
 
+local function nextToken(model: Model): number
+	local cur = model:GetAttribute(TOKEN_ATTR)
+	local n = (if typeof(cur) == "number" then cur else 0) + 1
+	model:SetAttribute(TOKEN_ATTR, n)
+	return n
+end
+
+local function tokenStillCurrent(model: Model, token: number): boolean
+	return model:GetAttribute(TOKEN_ATTR) == token
+end
+
+-- Procedural grinding-skid trail: ride a particle emitter on the target
+-- body. Returns the holder so caller can dispose at status end.
+local function attachSkidTrail(body: BasePart): Instance
+	local holder = Assets.get("CutTheBrakes", "VFX/SkidTrail")
+	if holder then
+		if holder:IsA("Attachment") then
+			holder.Parent = body
+		elseif holder:IsA("BasePart") then
+			holder.Anchored = false
+			holder.CanCollide = false
+			holder.CanQuery = false
+			holder.CanTouch = false
+			holder.CFrame = body.CFrame
+			local weld = Instance.new("WeldConstraint")
+			weld.Part0 = body
+			weld.Part1 = holder
+			weld.Parent = holder
+			holder.Parent = workspace
+		else
+			holder.Parent = body
+		end
+		return holder
+	end
+
+	-- Procedural fallback: two attachments low at the rear corners with
+	-- screech-orange particle emitters, gathered under one Folder so a
+	-- single Destroy cleans everything.
+	local container = Instance.new("Folder")
+	container.Name = "CutTheBrakesSkid"
+	container.Parent = body
+
+	for _, side in { -1, 1 } do
+		local att = Instance.new("Attachment")
+		att.Name = "SkidAtt"
+		-- Why: parented under the container Folder so cleanup is one
+		-- Destroy; WorldPosition tracks the body via attribute-driven
+		-- update below.
+		att.Position = Vector3.new(side * 1.5, -1.2, 1.5)
+		att.Parent = body
+
+		-- Tag for cleanup discovery.
+		att:SetAttribute("_CTB_Trail", true)
+
+		local pe = Instance.new("ParticleEmitter")
+		pe.Texture = "rbxasset://textures/particles/smoke_main.dds"
+		pe.Color = ColorSequence.new({
+			ColorSequenceKeypoint.new(0, Color3.fromRGB(255, 200, 80)),
+			ColorSequenceKeypoint.new(0.5, Color3.fromRGB(255, 100, 40)),
+			ColorSequenceKeypoint.new(1, Color3.fromRGB(80, 60, 60)),
+		})
+		pe.Transparency = NumberSequence.new({
+			NumberSequenceKeypoint.new(0, 0.2),
+			NumberSequenceKeypoint.new(1, 1),
+		})
+		pe.Lifetime = NumberRange.new(0.4, 0.7)
+		pe.Rate = 50
+		pe.Size = NumberSequence.new(0.8, 0.1)
+		pe.Speed = NumberRange.new(2, 5)
+		pe.SpreadAngle = Vector2.new(35, 35)
+		pe.LightEmission = 0.6
+		pe.Rotation = NumberRange.new(0, 360)
+		pe.Acceleration = Vector3.new(0, -4, 0)
+		pe.Parent = att
+	end
+
+	return container
+end
+
+local function disposeSkidTrail(body: BasePart?, holder: Instance)
+	-- Stop all emitters first so in-flight particles fade naturally.
+	if body and body.Parent then
+		for _, c in body:GetChildren() do
+			if c:IsA("Attachment") and c:GetAttribute("_CTB_Trail") then
+				for _, d in c:GetDescendants() do
+					if d:IsA("ParticleEmitter") then d.Enabled = false end
+				end
+				Debris:AddItem(c, 1.2)
+			end
+		end
+	end
+	for _, d in holder:GetDescendants() do
+		if d:IsA("ParticleEmitter") then d.Enabled = false end
+	end
+	Debris:AddItem(holder, 1.2)
+end
+
 return {
 	Id = "CutTheBrakes",
 	Name = "Cut the Brakes",
@@ -47,37 +139,23 @@ return {
 	Description = "Disables a nearby opponent's brakes for a few seconds.",
 	Cooldown = 12.0,
 	OnActivated = function(ownerId: number, _abilityId: string, _kartModel: Model?)
-		local activator = findKartByOwner(ownerId)
+		local activator = Karts.findByOwner(ownerId)
 		if not activator then return end
-		local activatorBody = activator:FindFirstChild("Body")
-		if not activatorBody or not activatorBody:IsA("BasePart") then return end
+		local activatorBody = Karts.getBody(activator)
+		if not activatorBody then return end
 
-		local kartsFolder = workspace:FindFirstChild("Karts")
-		if not kartsFolder then return end
+		local target, _dist = Karts.findNearestOpponent(activator, ownerId, RANGE)
 
-		local bestKart: Model? = nil
-		local bestBody: BasePart? = nil
-		local bestDist = RANGE
-		for _, m in kartsFolder:GetChildren() do
-			if m:IsA("Model") and m ~= activator and m:GetAttribute("OwnerUserId") ~= ownerId then
-				local b = m:FindFirstChild("Body")
-				if b and b:IsA("BasePart") then
-					local d = (b.Position - activatorBody.Position).Magnitude
-					if d < bestDist then
-						bestDist = d
-						bestKart = m
-						bestBody = b
-					end
-				end
-			end
-		end
-
-		if not bestKart or not bestBody then
+		if not target then
 			sparkFizzle(activatorBody)
 			return
 		end
 
+		local bestKart = target.kart
+		local bestBody = target.body
+
 		bestKart:SetAttribute("BrakesCutUntil", os.clock() + DURATION)
+		local myToken = nextToken(bestKart)
 
 		-- Marker billboard above target
 		local marker = Instance.new("BillboardGui")
@@ -96,6 +174,17 @@ return {
 		lbl.Parent = marker
 		marker.Parent = bestBody
 		Debris:AddItem(marker, DURATION)
+
+		-- Brake-light flash: kart briefly tints red.
+		VFX.kartFlash(bestKart, Color3.fromRGB(255, 40, 40), 0.5)
+
+		-- Screechy sound + asset hook.
+		if not Assets.playSound("CutTheBrakes", "Screech", bestBody, 0.8) then
+			VFX.playSound(bestBody, "rbxassetid://138081500", 0.7)
+		end
+
+		-- Skid trail rides the body for the duration.
+		local trailHolder = attachSkidTrail(bestBody)
 
 		-- Red lightning-bolt-like beam between activator and target
 		local a = activatorBody.Position
@@ -138,5 +227,13 @@ return {
 				Debris:AddItem(sg, 2)
 			end
 		end
+
+		-- Despawn trail when status ends — but only if WE are still the
+		-- current effect on this target. A later CutTheBrakes would have
+		-- bumped the token and own the trail now.
+		task.delay(DURATION, function()
+			if not tokenStillCurrent(bestKart, myToken) then return end
+			disposeSkidTrail(bestBody, trailHolder)
+		end)
 	end,
 }

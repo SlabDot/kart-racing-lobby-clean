@@ -1,44 +1,70 @@
 --!strict
-local Types = require(script.Parent.Parent.Kart:WaitForChild("Types"))
-
 local TweenService = game:GetService("TweenService")
 local Debris = game:GetService("Debris")
+
+local Karts = require(script.Parent.Util:WaitForChild("Karts"))
+local Assets = require(script.Parent.Util:WaitForChild("Assets"))
+local VFX = require(script.Parent.Util:WaitForChild("VFX"))
 
 local RANGE = 100
 local SPAWN_AHEAD = 14
 local POPUP_TIME = 0.35
 local LIFETIME = 8
 local DESCENT_TIME = 0.4
+local RETICLE_TIME = 0.55
 
-local function findKart(ownerId: number): Model?
-	local karts = workspace:FindFirstChild("Karts")
-	if not karts then return nil end
-	for _, k in karts:GetChildren() do
-		if k:IsA("Model") and k:GetAttribute("OwnerUserId") == ownerId then
-			return k
-		end
+local OMINOUS = Color3.fromRGB(180, 30, 30)
+local DEEP_PURPLE = Color3.fromRGB(60, 10, 60)
+
+-- Ominous reticle billboard that hovers above the target, scaling in,
+-- then pulses red, then dissolves. Procedural fallback used when the
+-- artist hasn't authored a Reticle asset under BEWARE/VFX/Reticle.
+local function spawnReticle(targetBody: BasePart)
+	if Assets.spawnVFX("BEWARE", "Reticle", targetBody, CFrame.new(), RETICLE_TIME) then
+		return
 	end
-	return nil
+
+	local bb = Instance.new("BillboardGui")
+	bb.Name = "BewareReticle"
+	bb.Size = UDim2.fromOffset(160, 160)
+	bb.StudsOffset = Vector3.new(0, 6, 0)
+	bb.AlwaysOnTop = true
+	bb.LightInfluence = 0
+	bb.Adornee = targetBody
+
+	local lbl = Instance.new("TextLabel")
+	lbl.Size = UDim2.fromScale(1, 1)
+	lbl.BackgroundTransparency = 1
+	lbl.Text = "⚠ BEWARE ⚠"
+	lbl.TextScaled = true
+	lbl.Font = Enum.Font.GothamBlack
+	lbl.TextColor3 = Color3.fromRGB(255, 60, 60)
+	lbl.TextStrokeTransparency = 0
+	lbl.TextStrokeColor3 = Color3.fromRGB(0, 0, 0)
+	lbl.Parent = bb
+
+	bb.Parent = targetBody
+
+	-- Pulse: alternate textcolor between red and dark, scaling the
+	-- billboard for a heartbeat effect.
+	local pulse = TweenInfo.new(0.18, Enum.EasingStyle.Sine, Enum.EasingDirection.InOut, 2, true)
+	TweenService:Create(lbl, pulse, { TextTransparency = 0.4 }):Play()
+	TweenService:Create(bb, TweenInfo.new(RETICLE_TIME, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), {
+		Size = UDim2.fromOffset(220, 220),
+	}):Play()
+	Debris:AddItem(bb, RETICLE_TIME)
 end
 
-local function nearestOpponent(ownerId: number, fromPos: Vector3): BasePart?
-	local karts = workspace:FindFirstChild("Karts")
-	if not karts then return nil end
-	local bestBody: BasePart? = nil
-	local bestDist = RANGE
-	for _, k in karts:GetChildren() do
-		if k:IsA("Model") and k:GetAttribute("OwnerUserId") ~= ownerId then
-			local b = k:FindFirstChild("Body")
-			if b and b:IsA("BasePart") then
-				local d = (b.Position - fromPos).Magnitude
-				if d <= bestDist then
-					bestDist = d
-					bestBody = b
-				end
-			end
-		end
+local function darkPulse(pos: Vector3)
+	if Assets.spawnVFX("BEWARE", "DarkPulse", workspace, CFrame.new(pos), 0.8) then
+		return
 	end
-	return bestBody
+	VFX.burstSphere(pos, OMINOUS, 1.5, 9, 0.45)
+	VFX.burstRing(pos, DEEP_PURPLE, 1, 13, 0.55)
+	-- Why: secondary inner burst sells the "impact" beat against the ring.
+	task.delay(0.08, function()
+		VFX.burstSphere(pos, Color3.fromRGB(20, 0, 0), 0.8, 5, 0.35)
+	end)
 end
 
 return {
@@ -47,15 +73,23 @@ return {
 	Icon = "🚧",
 	Description = "Spawns a brick wall directly in front of an opponent. React fast or crash.",
 	Cooldown = 10.0,
-	OnActivated = function(ownerId: number, abilityId: string, kartModel: Model?)
-		local kart = kartModel or findKart(ownerId)
+	OnActivated = function(ownerId: number, _abilityId: string, kartModel: Model?)
+		local kart = kartModel or Karts.findByOwner(ownerId)
 		if not kart then return end
-		local body = kart:FindFirstChild("Body")
-		if not body or not body:IsA("BasePart") then return end
+		local body = Karts.getBody(kart)
+		if not body then return end
 
-		local targetBody = nearestOpponent(ownerId, body.Position)
+		local target, _dist = Karts.findNearestOpponent(kart, ownerId, RANGE)
 		-- Fallback to activator so training-mode usage still produces a wall.
-		local anchorBody: BasePart = if targetBody then targetBody else body
+		local anchorBody: BasePart = if target then target.body else body
+
+		-- Telegraph the target with a reticle BEFORE the wall pops, plus
+		-- a jumpscare sound. Even on the fallback (self) branch this
+		-- gives a beat of anticipation.
+		spawnReticle(anchorBody)
+		if not Assets.playSound("BEWARE", "Jumpscare", anchorBody, 0.85) then
+			VFX.playSound(anchorBody, "rbxassetid://138081500", 0.75)
+		end
 
 		-- Strip pitch/roll so the wall stands vertically regardless of kart tilt.
 		local fwd = anchorBody.CFrame.LookVector
@@ -98,11 +132,6 @@ return {
 		weld.Part1 = trim
 		weld.Parent = trim
 
-		local sound = Instance.new("Sound")
-		sound.SoundId = "rbxassetid://138081500"
-		sound.Volume = 0.6
-		sound.Parent = wall
-
 		TweenService:Create(wall, TweenInfo.new(POPUP_TIME, Enum.EasingStyle.Back, Enum.EasingDirection.Out), {
 			CFrame = finalCFrame,
 		}):Play()
@@ -110,7 +139,14 @@ return {
 		TweenService:Create(trim, TweenInfo.new(POPUP_TIME, Enum.EasingStyle.Back, Enum.EasingDirection.Out), {
 			CFrame = finalCFrame * CFrame.new(0, 0, -0.5),
 		}):Play()
-		sound:Play()
+
+		-- Dark-pulse burst at the wall's landing site when it finishes
+		-- popping up. Coincides with the reticle's final beat.
+		task.delay(POPUP_TIME, function()
+			if wall.Parent then
+				darkPulse(wall.Position)
+			end
+		end)
 
 		-- Quick descent in the final stretch so removal isn't a hard pop.
 		task.delay(LIFETIME - DESCENT_TIME, function()

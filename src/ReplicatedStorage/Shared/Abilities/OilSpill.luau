@@ -1,32 +1,98 @@
 --!strict
-local Types = require(script.Parent.Parent.Kart:WaitForChild("Types"))
-
-local Players = game:GetService("Players")
-local RunService = game:GetService("RunService")
 local TweenService = game:GetService("TweenService")
 local Debris = game:GetService("Debris")
 
-local DROP_BEHIND = 8
-local PUDDLE_LIFETIME = 8
-local TRIGGER_RADIUS = 5
+local Karts = require(script.Parent.Util:WaitForChild("Karts"))
+local Assets = require(script.Parent.Util:WaitForChild("Assets"))
+local VFX = require(script.Parent.Util:WaitForChild("VFX"))
+local Scope = require(script.Parent.Util:WaitForChild("Scope"))
+local Traps = require(script.Parent.Util:WaitForChild("Traps"))
 
-local function findKart(ownerId: number): Model?
-	local karts = workspace:FindFirstChild("Karts")
-	if not karts then return nil end
-	for _, k in karts:GetChildren() do
-		if k:IsA("Model") and k:GetAttribute("OwnerUserId") == ownerId then
-			return k
-		end
-	end
-	return nil
+local CONFIG = {
+	-- Placement
+	DropBehindStuds = 8,
+	DropBelowStuds = 1,
+
+	-- Lifetime + trigger
+	LifetimeSeconds = 8,
+	TriggerRadius = 11,
+	StunDurationSeconds = 1.5,
+
+	-- Puddle visual (procedural fallback)
+	PuddleDiameterStuds = 22,
+	SheenDiameterStuds = 15,
+	OilColor = Color3.fromRGB(20, 25, 30),
+	SheenColor = Color3.fromRGB(80, 60, 110),
+
+	-- Cooldown shown in init
+	Cooldown = 7.0,
+}
+
+local function buildProceduralPuddle(placeCFrame: CFrame): (Model, BasePart)
+	local container = Instance.new("Model")
+	container.Name = "OilSpill"
+
+	local puddle = Instance.new("Part")
+	puddle.Name = "Puddle"
+	puddle.Shape = Enum.PartType.Cylinder
+	-- Cylinder long axis is X; rotate so the disc lies flat.
+	puddle.Size = Vector3.new(0.2, CONFIG.PuddleDiameterStuds, CONFIG.PuddleDiameterStuds)
+	puddle.Anchored = true
+	puddle.CanCollide = false
+	puddle.CanQuery = true
+	puddle.Material = Enum.Material.Slate
+	puddle.Color = CONFIG.OilColor
+	puddle.Reflectance = 0.35
+	puddle.Transparency = 0.15
+	puddle.CFrame = placeCFrame * CFrame.Angles(0, 0, math.rad(90))
+	puddle.Parent = container
+
+	local sheen = Instance.new("Part")
+	sheen.Name = "Sheen"
+	sheen.Shape = Enum.PartType.Cylinder
+	sheen.Size = Vector3.new(0.22, CONFIG.SheenDiameterStuds, CONFIG.SheenDiameterStuds)
+	sheen.Anchored = true
+	sheen.CanCollide = false
+	sheen.CanQuery = false
+	sheen.Material = Enum.Material.Neon
+	sheen.Color = CONFIG.SheenColor
+	sheen.Transparency = 0.75
+	sheen.CFrame = puddle.CFrame
+	sheen.Parent = container
+
+	container.PrimaryPart = puddle
+	return container, puddle
 end
 
-local function wobbleKart(kart: Model)
-	local body = kart:FindFirstChild("Body")
-	if not body or not body:IsA("BasePart") then return end
+local function slipKart(kart: Model)
+	local body = Karts.getBody(kart)
+	if not body then return end
 	local origCFrame = body.CFrame
 
-	-- Oscillate ±15° around Y once.
+	local skidAtt = Instance.new("Attachment")
+	skidAtt.Parent = body
+	local skid = Instance.new("ParticleEmitter")
+	skid.Texture = "rbxasset://textures/particles/smoke_main.dds"
+	skid.Color = ColorSequence.new(CONFIG.OilColor, CONFIG.SheenColor)
+	skid.Transparency = NumberSequence.new({
+		NumberSequenceKeypoint.new(0, 0.2),
+		NumberSequenceKeypoint.new(1, 1),
+	})
+	skid.Lifetime = NumberRange.new(0.4, 0.8)
+	skid.Rate = 0
+	skid.Size = NumberSequence.new(0.6, 2.2)
+	skid.Speed = NumberRange.new(1, 4)
+	skid.SpreadAngle = Vector2.new(40, 40)
+	skid.Acceleration = Vector3.new(0, -4, 0)
+	skid.Rotation = NumberRange.new(0, 360)
+	skid.Parent = skidAtt
+	skid:Emit(24)
+	Debris:AddItem(skidAtt, 1.5)
+
+	if not Assets.playSound("OilSpill", "Slip", body, 0.8) then
+		VFX.playSound(body, "rbxassetid://9114471324", 0.6)
+	end
+
 	task.spawn(function()
 		local left = origCFrame * CFrame.Angles(0, math.rad(15), 0)
 		local right = origCFrame * CFrame.Angles(0, math.rad(-15), 0)
@@ -39,8 +105,21 @@ local function wobbleKart(kart: Model)
 		TweenService:Create(body, TweenInfo.new(0.1, Enum.EasingStyle.Sine, Enum.EasingDirection.InOut), { CFrame = origCFrame }):Play()
 	end)
 
-	-- Attribute so other systems can later read it.
-	kart:SetAttribute("OilStunUntil", os.clock() + 1.5)
+	kart:SetAttribute("OilStunUntil", os.clock() + CONFIG.StunDurationSeconds)
+end
+
+local function animateSheen(propRoot: Model)
+	local sheen = propRoot:FindFirstChild("Sheen")
+	if not sheen or not sheen:IsA("BasePart") then return end
+	task.spawn(function()
+		while sheen.Parent do
+			local up = TweenService:Create(sheen, TweenInfo.new(0.5, Enum.EasingStyle.Sine, Enum.EasingDirection.InOut), { Transparency = 0.55 })
+			up:Play(); up.Completed:Wait()
+			if not sheen.Parent then return end
+			local down = TweenService:Create(sheen, TweenInfo.new(0.5, Enum.EasingStyle.Sine, Enum.EasingDirection.InOut), { Transparency = 0.85 })
+			down:Play(); down.Completed:Wait()
+		end
+	end)
 end
 
 return {
@@ -48,68 +127,27 @@ return {
 	Name = "Oil Spill",
 	Icon = "🛢️",
 	Description = "Spill slippery oil. Cars driving through lose traction.",
-	Cooldown = 7.0,
-	OnActivated = function(ownerId: number, abilityId: string, kartModel: Model?)
-		local kart = kartModel or findKart(ownerId)
-		if not kart then return end
-		local body = kart:FindFirstChild("Body")
-		if not body or not body:IsA("BasePart") then return end
+	Cooldown = CONFIG.Cooldown,
+	Config = CONFIG,
+	OnActivated = function(ownerId: number, _abilityId: string, kartModel: Model?)
+		local kart = kartModel or Karts.findByOwner(ownerId)
+		local body = Karts.getBody(kart)
+		if not body then return end
 
-		local behind = body.CFrame.LookVector * -DROP_BEHIND
-		local spawnPos = body.Position + behind - Vector3.new(0, 1, 0)
+		local placeCFrame = Traps.placementBehind(body, CONFIG.DropBehindStuds, CONFIG.DropBelowStuds, kart, "OilSpill")
+		local prop = Traps.loadProp("OilSpill", "Models/Puddle", placeCFrame, buildProceduralPuddle)
 
-		local puddle = Instance.new("Part")
-		puddle.Name = "OilSpill"
-		puddle.Size = Vector3.new(5, 0.2, 8) -- width X, height Y, length Z (aligned with LookVector)
-		puddle.Anchored = true
-		puddle.CanCollide = false
-		puddle.CanQuery = true
-		puddle.Material = Enum.Material.SmoothPlastic
-		puddle.Color = Color3.fromRGB(20, 25, 30)
-		puddle.Transparency = 0.2
-		-- Align long axis with the kart's facing direction.
-		puddle.CFrame = CFrame.new(spawnPos, spawnPos + body.CFrame.LookVector)
-		puddle.Parent = workspace
+		Traps.lifetime(prop.container, CONFIG.LifetimeSeconds)
 
-		Debris:AddItem(puddle, PUDDLE_LIFETIME)
+		if not prop.fromAsset then animateSheen(prop.container) end
 
-		-- Subtle pulsing sheen loop.
-		task.spawn(function()
-			while puddle.Parent do
-				local up = TweenService:Create(puddle, TweenInfo.new(0.5, Enum.EasingStyle.Sine, Enum.EasingDirection.InOut), { Transparency = 0.4 })
-				up:Play(); up.Completed:Wait()
-				if not puddle.Parent then return end
-				local down = TweenService:Create(puddle, TweenInfo.new(0.5, Enum.EasingStyle.Sine, Enum.EasingDirection.InOut), { Transparency = 0.2 })
-				down:Play(); down.Completed:Wait()
-			end
-		end)
+		local scope = Scope.new()
+		Traps.bindLifecycle(scope, prop.container)
 
-		local affected: { [number]: boolean } = {}
-		local conn: RBXScriptConnection? = nil
-
-		puddle.Destroying:Connect(function()
-			if conn then conn:Disconnect(); conn = nil end
-		end)
-
-		conn = RunService.Heartbeat:Connect(function()
-			if not puddle.Parent then return end
-			local karts = workspace:FindFirstChild("Karts")
-			if not karts then return end
-			local puddlePos = puddle.Position
-			for _, k in karts:GetChildren() do
-				if k:IsA("Model") then
-					local oid = k:GetAttribute("OwnerUserId")
-					if typeof(oid) == "number" and oid ~= ownerId and not affected[oid] then
-						local kBody = k:FindFirstChild("Body")
-						if kBody and kBody:IsA("BasePart") then
-							if (kBody.Position - puddlePos).Magnitude <= TRIGGER_RADIUS then
-								affected[oid] = true
-								wobbleKart(k)
-							end
-						end
-					end
-				end
-			end
-		end)
+		Traps.watchPoint(scope, ownerId, prop.container,
+			function() return prop.trigger.Position end,
+			CONFIG.TriggerRadius,
+			{ onHit = function(localKart) slipKart(localKart) end }
+		)
 	end,
 }

@@ -125,6 +125,26 @@ export type KartState = {
 	-- fields and the kart returns to full size.
 	hitboxScale: number?,
 	hitboxScaleUntil: number?,
+	-- Runtime gravity multiplier driven by abilities (e.g. BalloonBoost).
+	-- When present, the integrator multiplies stats.Gravity by this value
+	-- in the airborne branch so floats hang longer / falls feel lighter.
+	-- nil = normal gravity. Until is the os.clock() at which both fields
+	-- auto-clear, matching the hitboxScale pattern above.
+	gravityScale: number?,
+	gravityScaleUntil: number?,
+	-- Runtime air-control multiplier driven by abilities (e.g.
+	-- BalloonBoost). When present, the airborne branch lets throttle
+	-- apply forward thrust and bends airHorizontalVel toward the kart's
+	-- yaw, so the player can steer + accelerate mid-flight. nil = the
+	-- original "throttle/brake inert" air physics. 1.0 ≈ ground-feel.
+	airControl: number?,
+	airControlUntil: number?,
+	-- Ability-driven hint to the camera that this airborne window is
+	-- intentional (Jump, BalloonBoost) and the camera should track the
+	-- kart's altitude tightly instead of holding ground level. Without
+	-- this, the default airborne Y-hold (designed for short ramp hops)
+	-- leaves the camera grounded while the kart floats overhead.
+	cameraFollowAirUntil: number?,
 	-- Last-tick wall response trace. Slide source (sweep/preOv/postOv) is
 	-- tracked separately from push source (trans/rot/air overlap) because a
 	-- single tick can fire both, and slide is the one that actually changes
