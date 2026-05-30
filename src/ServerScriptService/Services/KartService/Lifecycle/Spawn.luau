@@ -42,6 +42,7 @@ local Shared = ReplicatedStorage:WaitForChild("Shared")
 local Kart = Shared:WaitForChild("Kart")
 local Tick = require(Kart:WaitForChild("Tick"))
 local KartConfigs = require(Kart:WaitForChild("KartConfigs"))
+local KartValidator = require(Kart:WaitForChild("KartValidator"))
 local Types = require(Kart:WaitForChild("Types"))
 
 local DEFAULT_KART_ID = "Default"
@@ -108,6 +109,11 @@ function Lifecycle.new(ctx: Context)
 				warn(string.format("[Lifecycle] No %s template, cannot build kart", DEFAULT_KART_ID))
 				return nil
 			end
+		end
+
+		if not KartValidator.validateAndLog(template :: Model, kartId) then
+			warn(string.format("[Lifecycle] kart template %q failed validation; refusing to spawn", kartId))
+			return nil
 		end
 
 		local kartModel = template:Clone()

@@ -174,6 +174,96 @@ function Karts.mountCFrame(
 	return body.CFrame * (fallbackLocal or default)
 end
 
+-- Returns the Player whose UserId matches the kart's OwnerUserId
+-- attribute. Nil if the player has left, the kart is nil, or the
+-- attribute is missing/not a number.
+function Karts.getOwnerPlayer(kart: Model?): Player?
+	if not kart then return nil end
+	local oid = kart:GetAttribute("OwnerUserId")
+	if typeof(oid) ~= "number" then return nil end
+	return Players:GetPlayerByUserId(oid :: number)
+end
+
+-- Active effect kinds applied to a kart. Effects are stamped as
+-- `Effect_<Kind>_Until` number attributes (os.clock() deadline) by
+-- whichever ability owns the effect. Returns the kinds whose deadline
+-- is still in the future, sorted alphabetically for determinism.
+export type EffectName = string
+
+function Karts.getActiveEffects(kart: Model?): { EffectName }
+	local out: { EffectName } = {}
+	if not kart then return out end
+	local now = os.clock()
+	for name, value in kart:GetAttributes() do
+		if typeof(value) == "number" then
+			local kind = string.match(name, "^Effect_(.+)_Until$")
+			if kind and now <= value then
+				table.insert(out, kind)
+			end
+		end
+	end
+	table.sort(out)
+	return out
+end
+
+-- Flat (XZ) distance between two karts' Body parts. Returns math.huge
+-- if either kart or Body is missing — callers comparing against a
+-- finite range will correctly reject.
+function Karts.distance(a: Model?, b: Model?): number
+	local ba, bb = Karts.getBody(a), Karts.getBody(b)
+	if not ba or not bb then return math.huge end
+	local delta = bb.Position - ba.Position
+	return Vector3.new(delta.X, 0, delta.Z).Magnitude
+end
+
+-- Iterator over every Model child of workspace.Karts. The child list
+-- is snapshotted once at iteration start so mid-loop spawns/despawns
+-- don't trip the iteration. Use as:
+--   for kart in Karts.iterateAll() do ... end
+function Karts.iterateAll(): () -> Model?
+	local folder = getFolder()
+	local snapshot: { Instance } = if folder then folder:GetChildren() else {}
+	local i = 0
+	return function(): Model?
+		while i < #snapshot do
+			i += 1
+			local child = snapshot[i]
+			if child:IsA("Model") then
+				return child :: Model
+			end
+		end
+		return nil
+	end
+end
+
+-- Heuristic "is this kart driveable right now": exists, is parented
+-- to workspace.Karts, and has a Body part still inside workspace.
+-- Abilities use this to refuse activation against a target that's
+-- mid-teleport / despawning.
+function Karts.isAlive(kart: Model?): boolean
+	if not kart then return false end
+	local folder = getFolder()
+	if not folder or kart.Parent ~= folder then return false end
+	local body = Karts.getBody(kart)
+	if not body then return false end
+	return body:IsDescendantOf(workspace)
+end
+
+-- Walks up `descendant`'s Parent chain looking for the kart Model
+-- (identified by a numeric OwnerUserId attribute). Used by hit /
+-- collision code that gets a BasePart and needs to know which kart
+-- it belongs to. Stops at workspace.
+function Karts.modelFromDescendant(descendant: Instance?): Model?
+	local cur: Instance? = descendant
+	while cur and cur ~= workspace do
+		if cur:IsA("Model") and typeof(cur:GetAttribute("OwnerUserId")) == "number" then
+			return cur :: Model
+		end
+		cur = cur.Parent
+	end
+	return nil
+end
+
 -- Every kart in workspace.Karts whose OwnerUserId differs from
 -- excludeOwnerId AND that has a Body part. Order is not guaranteed.
 function Karts.opponents(excludeOwnerId: number): { KartRef }

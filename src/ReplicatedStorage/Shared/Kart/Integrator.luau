@@ -1232,6 +1232,14 @@ function Integrator.step(
 				local slideHorz = Vector3.new(slideMove.X, 0, slideMove.Z)
 				if slideHorz.Magnitude > 1e-4 and horzSpeed > 1e-4 then
 					state.airHorizontalVel = slideHorz.Unit * horzSpeed
+				elseif state.airControl and state.airControl > 0 and horzSpeed > 1e-4 then
+					-- Head-on hit under air control (BalloonBoost): the slide
+					-- collapses to zero, but DON'T kill horizontal speed --
+					-- keep the magnitude along the current direction so the
+					-- air-control bend can rotate it toward yaw as the player
+					-- steers away. Zeroing it here pinned the kart against the
+					-- wall mid-float with nothing for the bend to redirect.
+					state.airHorizontalVel = Vector3.new(airV.X, 0, airV.Z).Unit * horzSpeed
 				else
 					state.airHorizontalVel = Vector3.zero
 				end
@@ -1335,15 +1343,22 @@ function Integrator.step(
 			-- continues escaping from there. Velocity untouched so the
 			-- player's brake/reverse input compounds across ticks.
 		else
-			-- Airborne: revert X/Z and yaw, but KEEP Y and verticalVel so
-			-- gravity still pulls the kart down. Without this, a kart wedged
-			-- against any geometry mid-air resets vY to 0 every tick and
-			-- hangs there forever.
+			-- Airborne: revert X/Z so the kart doesn't tunnel, but KEEP Y and
+			-- verticalVel so gravity still pulls it down. We do NOT revert yaw
+			-- here -- the player's steer must land so they can rotate away from
+			-- the wall.
+			--
+			-- Crucially we PRESERVE airHorizontalVel instead of zeroing it.
+			-- Under air control (BalloonBoost) the bend block above re-aims
+			-- horizontal velocity toward yaw, but only when horzSpeed > 0.1.
+			-- Zeroing it left nothing to redirect, so a kart that flew into a
+			-- wall mid-float was pinned forever -- gravity is cut, so it never
+			-- descended past the wall, and every tick wiped the momentum the
+			-- player was trying to build to fly out. Keeping the magnitude lets
+			-- steering rotate the velocity off the wall over a few ticks until
+			-- the sweep clears and the kart slides free.
 			state.position = Vector3.new(prevPosition.X, state.position.Y, prevPosition.Z)
-			state.yaw = prevYaw
 			state.velDirAngle = prevVelDirAngle
-			state.velocity = 0
-			state.airHorizontalVel = Vector3.zero
 		end
 		state.wallHitFlag = true
 	end

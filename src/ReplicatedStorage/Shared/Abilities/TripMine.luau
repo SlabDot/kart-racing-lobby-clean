@@ -53,6 +53,23 @@ local function distanceToWall(origin: Vector3, dir: Vector3, maxDist: number): n
 	return if result then result.Distance else maxDist
 end
 
+-- Drop `pos` straight down until it hits non-kart geometry, return the
+-- ground hit position (or nil if nothing under the kart for `maxDrop`
+-- studs). Kart bodies are anchored at hip-height above the road; the
+-- mine should sit FLAT on the road, not float at hip-height.
+local function snapToGround(pos: Vector3, maxDrop: number): Vector3?
+	local kartsFolder = workspace:FindFirstChild("Karts")
+	local rcp = RaycastParams.new()
+	rcp.FilterType = Enum.RaycastFilterType.Exclude
+	rcp.IgnoreWater = true
+	rcp.FilterDescendantsInstances = if kartsFolder then { kartsFolder } else {}
+	-- Start a few studs above pos so a kart standing right at the drop
+	-- point doesn't make the ray miss the road immediately below.
+	local origin = pos + Vector3.new(0, 3, 0)
+	local result = workspace:Raycast(origin, Vector3.new(0, -(maxDrop + 3), 0), rcp)
+	return if result then result.Position else nil
+end
+
 local function spinOutKart(kart: Model)
 	local body = Karts.getBody(kart)
 	if not body then return end
@@ -194,6 +211,17 @@ return {
 		local clampedBehind = math.max(2, math.min(maxBehind, wallBehind - CONFIG.WallMarginStuds))
 
 		local placeCFrame = Traps.placementBehind(body, clampedBehind, CONFIG.DropBelowStuds, kart, "TripMine")
+		-- Snap to the actual ground so the mine doesn't float at hip
+		-- height. Drop up to 12 studs (covers stairs / bridges); if the
+		-- ray finds nothing under the drop point (kart was airborne over
+		-- a gap), leave the placement at the kart's height.
+		local groundHit = snapToGround(placeCFrame.Position, 12)
+		if groundHit then
+			-- Lift the disc by half its thickness (0.2) so it sits ON the
+			-- ground, not inside it.
+			placeCFrame = CFrame.new(groundHit + Vector3.new(0, 0.2, 0))
+				* (placeCFrame - placeCFrame.Position)
+		end
 		local wireDir = placeCFrame.RightVector
 
 		-- The asset path is special-cased because we need the wire

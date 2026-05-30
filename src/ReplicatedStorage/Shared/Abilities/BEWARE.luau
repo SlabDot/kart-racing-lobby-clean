@@ -91,8 +91,13 @@ return {
 			VFX.playSound(anchorBody, "rbxassetid://138081500", 0.75)
 		end
 
-		-- Strip pitch/roll so the wall stands vertically regardless of kart tilt.
-		local fwd = anchorBody.CFrame.LookVector
+		-- Kart's visual front is its local -X axis (project convention,
+		-- see KartCamera + Integrator.forwardFromYaw). LookVector points
+		-- 90° off that, so using it placed the wall perpendicular to the
+		-- opponent's actual travel direction. -RightVector = -X = correct
+		-- forward. Strip pitch/roll so the wall stands vertically
+		-- regardless of kart tilt.
+		local fwd = -anchorBody.CFrame.RightVector
 		local fwdFlat = Vector3.new(fwd.X, 0, fwd.Z)
 		if fwdFlat.Magnitude < 0.01 then
 			fwdFlat = Vector3.new(0, 0, -1)

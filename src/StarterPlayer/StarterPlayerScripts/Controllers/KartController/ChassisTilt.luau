@@ -63,6 +63,13 @@ local DEBUG_TILT_LOG = false
 local TILT_TAU = 0.1
 local MAX_TILT_RAD = math.rad(35)
 
+-- BalloonBoost: rear-mounted balloons lift the back of the kart, so the
+-- chassis pitches nose-down for the float. Positive tiltZ = nose-down
+-- (an uphill ramp produces negative tiltZ = nose-up, so this is the
+-- opposite sign). Overrides the airborne neutral target while the
+-- balloon window is live.
+local BALLOON_TILT_RAD = math.rad(22)
+
 local nextHandleId = 0
 
 export type Handle = {
@@ -109,7 +116,13 @@ function ChassisTilt.attach(kartModel: Model, state: Types.KartState): Handle
 
 		local targetTiltX: number
 		local targetTiltZ: number
-		if state.onGround then
+		local ballooning = state.balloonTiltUntil ~= nil and os.clock() < state.balloonTiltUntil
+		if ballooning then
+			-- Rear balloons hold the back up: nose-down pitch, no roll.
+			-- Wins over the airborne neutral target below.
+			targetTiltX = 0
+			targetTiltZ = BALLOON_TILT_RAD
+		elseif state.onGround then
 			targetTiltZ = math.asin(math.clamp(forwardWorld:Dot(normal), -1, 1))
 			targetTiltX = -math.asin(math.clamp(rightWorld:Dot(normal), -1, 1))
 			targetTiltX = math.clamp(targetTiltX, -MAX_TILT_RAD, MAX_TILT_RAD)

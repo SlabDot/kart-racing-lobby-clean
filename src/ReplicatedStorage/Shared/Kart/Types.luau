@@ -145,6 +145,12 @@ export type KartState = {
 	-- this, the default airborne Y-hold (designed for short ramp hops)
 	-- leaves the camera grounded while the kart floats overhead.
 	cameraFollowAirUntil: number?,
+	-- Ability-driven cosmetic tilt window (BalloonBoost). While the
+	-- os.clock() deadline is in the future, ChassisTilt pitches the
+	-- chassis nose-down — the rear-mounted balloons "lift" the back of
+	-- the kart. Purely visual, never replicated or read by the
+	-- integrator; nil = no balloon tilt.
+	balloonTiltUntil: number?,
 	-- Last-tick wall response trace. Slide source (sweep/preOv/postOv) is
 	-- tracked separately from push source (trans/rot/air overlap) because a
 	-- single tick can fire both, and slide is the one that actually changes
