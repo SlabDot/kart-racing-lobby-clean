@@ -4,8 +4,8 @@
 --@date: 04/28/26
 --[[@description:
 	Reads UserInputService into the kart Input struct. Keyboard only
-	for the demo: WASD or arrows for steer/throttle/brake, Space or
-	LeftShift for drift hop, U for unstuck, keys 1/2 for coin delta (-1 / +1).
+	for the demo: WASD or arrows for steer/throttle/brake, Shift for drift hop,
+	Space to slow (soft corner lift-off), U for unstuck, keys 1/2 for coin (-1/+1).
 
 	startListening() wires UIS once. snapshot() returns the current
 	input state on demand. coinDeltaCallback is called with -1 or +1
@@ -52,7 +52,10 @@ local function isBrake(kc: Enum.KeyCode): boolean
 	return kc == Enum.KeyCode.S or kc == Enum.KeyCode.Down
 end
 local function isDrift(kc: Enum.KeyCode): boolean
-	return kc == Enum.KeyCode.Space or kc == Enum.KeyCode.LeftShift
+	-- Drift / handbrake is on Shift (the big slide button). Space is the soft
+	-- "slow" modifier — polled in snapshot. (Swapped from the earlier Space-drift /
+	-- Shift-slow layout per request.)
+	return kc == Enum.KeyCode.LeftShift or kc == Enum.KeyCode.RightShift
 end
 
 local function fireCoin(delta: number)
@@ -190,6 +193,10 @@ function InputGather.snapshot(): Types.Input
 		or UserInputService:IsKeyDown(Enum.KeyCode.Up)
 	brake = UserInputService:IsKeyDown(Enum.KeyCode.S)
 		or UserInputService:IsKeyDown(Enum.KeyCode.Down)
+	-- Space = brake ("frana"), priority over throttle (see Integrator): held, it
+	-- stops the kart and holds it. Holding it together with W (gas) at a standstill
+	-- is a burnout. Field is `slow` for back-compat. Polled like the other held keys.
+	local slow = UserInputService:IsKeyDown(Enum.KeyCode.Space)
 	-- drift is kept event-driven (InputBegan/InputEnded). A missed
 	-- release just leaves drift held until the next press-release pair --
 	-- annoying but never produces stuck steering, since input.steer is
@@ -204,6 +211,7 @@ function InputGather.snapshot(): Types.Input
 		throttle = throttle,
 		brake = brake,
 		drift = drift,
+		slow = slow,
 	}
 end
 

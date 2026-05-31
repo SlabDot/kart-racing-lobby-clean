@@ -36,11 +36,19 @@ export type World = {
 	ImpulseMagnitudeCap: number,
 	MaxSeparationPush: number,
 	BounceStunTicks: number,
-	BounceFloorSpeed: number,
-	SideHitTangentDamp: number,
+	KartBounceStunTicks: number,
+	KartBumpMinClosing: number,
+	KartRestitution: number,
+	KartBounceYawSpinFactor: number,
 	KartHitboxScale: number,
 	BounceMagnitudeBoost: number,
 	BounceYawSpinFactor: number,
+	WallRideEnabled: boolean,
+	WallRideMinEntrySpeed: number,
+	WallRideDetachSpeed: number,
+	WallRideGravityScale: number,
+	WallRideMaxNormalY: number,
+	WallRideEntryLift: number,
 }
 
 export type Net = {
@@ -74,35 +82,47 @@ local World: World = {
 	-- clearing typical sub-stud penetration in 2-3 ticks of contact.
 	WallOverlapPushDistance = 0.1,
 	WallOverlapMaxIterations = 5,
-	-- Kart-vs-kart bounce feel. Speed-proportional rebound: the kick
-	-- magnitude is the elastic impulse / mass, with BounceFloorSpeed
-	-- as a minimum guarantee (see Integrator's bounce velocity block).
-	--
-	-- The applied velocity change at a contact = max(BFS, j/Mass)
-	--   where j = -(1 + Restitution) * vRelN * (Mass * otherMass / (Mass+otherMass))
-	-- For equal-mass karts this simplifies to:
-	--   kick ≈ (1 + Restitution) * closingSpeed / 2
-	-- so at Restitution = 0.85, a 80-stud/sec head-on returns
-	-- ~74 studs/sec of bounce velocity — a real kick.
-	-- Subtle bounce — the kart should feel like it FOLLOWS the road,
-	-- with walls nudging it back on course, not pinging off them.
-	-- Energy-losing reflection: (1 + R) * boost = 1.3 * 0.5 = 0.65,
-	-- so a wall hit returns 65% of the approach speed as outward
-	-- push, then preserves tangent for forward motion. Net effect:
-	-- glancing hits scrape, head-on hits get a soft rebound, no
-	-- pinball.
-	-- Middle ground: bounce is felt, but speed cap and yaw snap keep
-	-- it from snowballing. (1 + R) * boost = 1.5 * 0.9 = 1.35 — a 50
-	-- stud/sec hit returns ~67 of outward push, then preTickVel cap
-	-- prevents the kart ever leaving with more speed than it came in.
+	-- WALL bounce feel (kart-vs-kart has its OWN knobs below). Energy-losing
+	-- reflection: the kart should FOLLOW the road with walls nudging it back
+	-- on course, not ping off them. kick = (1 + Restitution) * BounceMagnitudeBoost
+	-- * approach, capped at the pre-tick speed so a wall can't add energy. At
+	-- R=0.5, boost=0.9 a hit returns ~1.35x approach along the normal, then the
+	-- cap + yaw snap keep it from pinballing.
 	Restitution = 0.5,
 	ImpulseMagnitudeCap = 3000,
 	MaxSeparationPush = 2.5,
 	BounceStunTicks = 5,
-	BounceFloorSpeed = 7,
-	-- Mild tangent friction on the bounce. Below 0.1 = barely
-	-- noticeable, just enough to bleed off corner-clipping speed.
-	SideHitTangentDamp = 0.08,
+	-- ── Kart-vs-kart contact ─────────────────────────────────────────────
+	-- Rethought as a clean momentum-conserving impulse (see Integrator's kart
+	-- contact block): the contact impulse is applied straight to the velocity
+	-- vector, changing only the NORMAL component and preserving the TANGENTIAL,
+	-- so rubbing keeps your speed and only real rams redirect you. Rear-ends
+	-- punt the kart ahead. None of the old "zero velocity + kick + tangent damp
+	-- + stun + drift cancel" stack -- that compounding is what made a bump feel
+	-- like hitting a wall.
+	--
+	-- Throttle/drift freeze ticks on a bump. 0 = control + powerslide never
+	-- pause, so you keep driving and drifting THROUGH contact (the competitive
+	-- bumper feel). Raise to 1-2 only if hard rams need a beat to read.
+	KartBounceStunTicks = 0,
+	-- Normal-direction closing speed (studs/sec) a contact must exceed to be a
+	-- BUMP (gets the rebound impulse). Below it the contact is a RUB: pure
+	-- gentle separation with full speed + drift kept, so you can lean
+	-- side-by-side and trade paint. Higher = more contact is harmless rubbing;
+	-- lower = more taps register as bumps.
+	KartBumpMinClosing = 14,
+	-- Kart-vs-kart restitution, SEPARATE from the wall Restitution above so
+	-- softening car contact never makes wall hits mushy. How much closing
+	-- speed bounces back vs. is absorbed/redirected: 0 = fully inelastic
+	-- (momentum merges, rear-ends punt cleanly, no pop), 1 = fully elastic
+	-- (springy). 0.25 = mostly absorb with a slight readable pop. THE main
+	-- "how hard do bumps feel" lever -- raise for poppier, lower for softer.
+	KartRestitution = 0.25,
+	-- Mild yaw twist when you get clipped on the side (kart-only; wall spin is
+	-- BounceYawSpinFactor). Scaled by the impulse so a harder clip turns you
+	-- more. Keep small -- a nudge to your heading, not a spin-out.
+	KartBounceYawSpinFactor = 0.005,
+	-- ─────────────────────────────────────────────────────────────────────
 	-- Slightly under-elastic when combined with R=0.5: bounce reads
 	-- clearly but the speed-cap in the integrator prevents pinball.
 	BounceMagnitudeBoost = 0.9,
@@ -116,6 +136,34 @@ local World: World = {
 	-- "use the visible body, ignore the trim". Drop further if karts
 	-- still feel like they collide from too far away.
 	KartHitboxScale = 0.85,
+	-- ── Wall riding ───────────────────────────────────────────────────────
+	-- Opt-in: drive/jump into a part tagged "WallRide" (CollectionService) with
+	-- enough speed and the kart clings and glides along it instead of stopping
+	-- or plummeting. Inert until walls are tagged, so this can ship on by
+	-- default. Set false to disable the whole feature regardless of tags.
+	WallRideEnabled = false,
+	-- Along-wall speed needed to START a ride. Below this a tagged wall behaves
+	-- like any other wall (you just slide/stop normally). Keeps slow bonks from
+	-- sticking you to the wall.
+	WallRideMinEntrySpeed = 45,
+	-- While riding, if along-wall speed decays below this you peel off and drop.
+	-- Lower than entry so there's hysteresis (you don't flicker on/off near the
+	-- entry threshold).
+	WallRideDetachSpeed = 22,
+	-- Gravity multiplier while riding. The whole point: << 1 turns a plummet
+	-- into a glide. 0 = ride dead-level along the wall; 0.25 = drift gently
+	-- downward as you ride (matches "forwards and maybe down").
+	WallRideGravityScale = 0.25,
+	-- Only walls at least this vertical can be ridden: |faceNormal.Y| must be
+	-- <= this. 0.5 ≈ steeper than ~60° from horizontal. Stops ramps / banked
+	-- road (which are tagged differently anyway) from ever counting as ride
+	-- walls even if someone mis-tags one.
+	WallRideMaxNormalY = 0.5,
+	-- Upward kick (studs/sec) given when a ride STARTS from the ground, just
+	-- enough to lift the kart off the floor onto the wall face so it doesn't
+	-- instantly re-land — NOT a big climb (a large value rockets it up the wall
+	-- and off the top). 0 = no lift (rides level/down only).
+	WallRideEntryLift = 12,
 }
 
 local Net: Net = {

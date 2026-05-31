@@ -1,11 +1,11 @@
 --!strict
-local TweenService = game:GetService("TweenService")
 local Debris = game:GetService("Debris")
 
 local Karts = require(script.Parent.Util:WaitForChild("Karts"))
 local Assets = require(script.Parent.Util:WaitForChild("Assets"))
 local VFX = require(script.Parent.Util:WaitForChild("VFX"))
 local Traps = require(script.Parent.Util:WaitForChild("Traps"))
+local Effects = require(script.Parent.Util:WaitForChild("Effects"))
 
 local CONFIG = {
 	DropBehindStuds = 8,
@@ -13,15 +13,22 @@ local CONFIG = {
 
 	FuseSeconds = 2.0,
 
-	ExplosionRadiusStuds = 18,
-	ExplosionPeakStuds = 20,
+	ExplosionRadiusStuds = 32,
+	ExplosionPeakStuds = 34,
 
 	BoomColor = Color3.fromRGB(255, 140, 30),
 	BoomCore = Color3.fromRGB(255, 90, 30),
 
-	KnockbackHeightStuds = 6,
-	KnockbackOutSeconds = 0.15,
-	KnockbackBackSeconds = 0.25,
+	-- Detonation YEETS the victim sky-high + outward (cartoon launch) and spins
+	-- them like a helicopter on the way up: big air + dizzy = funny. Routed
+	-- through Fling + Tumble so it moves the victim's authoritative kart (not a
+	-- cosmetic CFrame tween the integrator would overwrite). Out shoves them
+	-- radially; Up gives the launch arc; the spin is pure comedy (mid-air yaw
+	-- doesn't change trajectory, so the arc stays clean).
+	BlastFlingOutStudsSec = 48,
+	BlastFlingUpStudsSec = 58,
+	TumbleSpinRate = math.rad(540), -- ~1.5 helicopter revolutions/sec
+	TumbleSeconds = 1.5,
 
 	Cooldown = 6.0,
 }
@@ -79,38 +86,60 @@ local function buildProceduralCrate(placeCFrame: CFrame): (Model, BasePart)
 	return container, crate
 end
 
-local function knockbackKart(kart: Model)
+-- Detonation reaction for a caught kart. Runs on the VICTIM's own client
+-- (Traps.applyLocalAoE skips the activator and only ever passes the local
+-- player's kart), so stamping a Fling effect here lands on the kart whose
+-- integrator is running locally — the launch actually takes effect on the
+-- next tick. The old code tweened body.CFrame directly, which the integrator
+-- (it PivotTos every kart from authoritative state each tick) immediately
+-- overwrote, so the explosion never moved anyone.
+local function blastKart(kart: Model, detonationPos: Vector3)
 	local body = Karts.getBody(kart)
 	if not body then return end
-	local origColor = body.Color
-	local origCFrame = body.CFrame
-	body.Color = Color3.fromRGB(255, 80, 60)
-	local up = TweenService:Create(body, TweenInfo.new(CONFIG.KnockbackOutSeconds, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), {
-		CFrame = origCFrame * CFrame.new(0, CONFIG.KnockbackHeightStuds, 0),
-	})
-	up:Play()
-	up.Completed:Connect(function()
-		if not body.Parent then return end
-		TweenService:Create(body, TweenInfo.new(CONFIG.KnockbackBackSeconds, Enum.EasingStyle.Quad, Enum.EasingDirection.In), {
-			CFrame = origCFrame,
-			Color = origColor,
-		}):Play()
-	end)
+	-- Throw the kart radially outward from the blast. Flat XZ direction so
+	-- karts are launched away across the ground; Fling adds the upward kick.
+	local away = body.Position - detonationPos
+	local flat = Vector3.new(away.X, 0, away.Z)
+	-- Degenerate case (kart sitting dead-center on the crate): shove it in
+	-- its own forward so Fling still has a direction to work with.
+	if flat.Magnitude < 1e-3 then
+		flat = -body.CFrame.RightVector
+	end
+	Effects.fling(kart, flat, CONFIG.BlastFlingOutStudsSec, CONFIG.BlastFlingUpStudsSec)
+	-- Helicopter spin on the way up -- the comedy beat. Harmless mid-air
+	-- (yaw is decoupled from trajectory), a dizzy donut if they never left the ground.
+	Effects.tumble(kart, CONFIG.TumbleSpinRate, CONFIG.TumbleSeconds)
 end
 
-local function fuseBlinker(container: Model, fuseLabel: TextLabel)
+-- Comedic crate anticipation: the crate jitters + hops harder as the fuse
+-- runs down, swells up like it's about to pop in the final stretch, and shows
+-- a 3-2-1 countdown that flashes hotter toward zero. Pure per-client cosmetics
+-- on the spawned prop. Wobble moves the whole model (PivotTo), so stripes ride
+-- along; the swell grows the body part for the "about to burst" beat.
+local function animateCrate(container: Model, body: BasePart, label: TextLabel?, fuseSeconds: number)
 	task.spawn(function()
-		local elapsed = 0
-		local on = false
-		while elapsed < CONFIG.FuseSeconds and container.Parent and fuseLabel.Parent do
-			local frac = elapsed / CONFIG.FuseSeconds
-			local interval = 0.5 - frac * 0.4
-			on = not on
-			fuseLabel.BackgroundColor3 = if on
-				then Color3.fromRGB(255, 200, 60)
-				else Color3.fromRGB(120, 30, 25)
-			task.wait(interval)
-			elapsed += interval
+		local baseCF = body.CFrame
+		local baseSize = body.Size
+		local t = 0
+		while container.Parent and body.Parent and t < fuseSeconds do
+			local dt = task.wait()
+			t += dt
+			local frac = math.clamp(t / fuseSeconds, 0, 1)
+			-- Jitter + little hops, both ramping up as detonation nears.
+			local wob = math.sin(t * (10 + frac * 35)) * math.rad(3 + frac * 12)
+			local hop = math.abs(math.sin(t * (7 + frac * 22))) * frac * 0.7
+			container:PivotTo(baseCF * CFrame.new(0, hop, 0) * CFrame.Angles(wob * 0.4, wob, wob * 0.6))
+			-- Final quarter: swell up like it's about to burst.
+			if frac > 0.75 then
+				body.Size = baseSize * (1 + (frac - 0.75) / 0.25 * 0.5)
+			end
+			-- 3-2-1 countdown, flashing hotter toward zero.
+			if label and label.Parent then
+				local remaining = math.max(0, fuseSeconds - t)
+				label.Text = tostring(math.ceil(remaining))
+				local hot = 1 - (remaining % 1)
+				label.TextColor3 = Color3.fromRGB(255, math.floor(230 - hot * 150), math.floor(80 - hot * 60))
+			end
 		end
 	end)
 end
@@ -160,7 +189,7 @@ return {
 	Id = "TNTDrop",
 	Name = "TNT Drop",
 	Icon = "💣",
-	Description = "Drop an explosive crate behind your kart. Knocks back nearby opponents.",
+	Description = "Drop a wobbling, beeping TNT crate. On 3-2-1 it YEETS anyone nearby sky-high in a dizzy helicopter spin.",
 	Cooldown = CONFIG.Cooldown,
 	Config = CONFIG,
 	OnActivated = function(ownerId: number, _abilityId: string, kartModel: Model?)
@@ -172,14 +201,17 @@ return {
 		local prop = Traps.loadProp("TNTDrop", "Models/TNTCrate", placeCFrame, buildProceduralCrate)
 
 		local lbl = prop.container:FindFirstChild("FuseLabel", true)
-		if lbl and lbl:IsA("TextLabel") then fuseBlinker(prop.container, lbl) end
+		local label: TextLabel? = if lbl and lbl:IsA("TextLabel") then lbl else nil
+		animateCrate(prop.container, prop.trigger, label, CONFIG.FuseSeconds)
 
 		Traps.fuse(prop.container, prop.trigger, CONFIG.FuseSeconds, function(detonationPos)
 			playDetonationVFX(detonationPos)
 			-- Each client checks their own kart against the blast — no
 			-- server-side iteration, so out-of-sync kart positions on
 			-- the server don't cause missed/false hits.
-			Traps.applyLocalAoE(ownerId, detonationPos, CONFIG.ExplosionRadiusStuds, knockbackKart)
+			Traps.applyLocalAoE(ownerId, detonationPos, CONFIG.ExplosionRadiusStuds, function(kart)
+				blastKart(kart, detonationPos)
+			end)
 		end)
 	end,
 }

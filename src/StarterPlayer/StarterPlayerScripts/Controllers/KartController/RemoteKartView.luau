@@ -36,6 +36,8 @@ local MathUtil = require(Kart:WaitForChild("MathUtil"))
 local WheelAnimator = require(script.Parent:WaitForChild("WheelAnimator"))
 local ChassisTilt = require(script.Parent:WaitForChild("ChassisTilt"))
 local KartFX = require(script.Parent:WaitForChild("KartFX"))
+local NitroFlames = require(script.Parent:WaitForChild("NitroFlames"))
+local DriftSparks = require(script.Parent:WaitForChild("DriftSparks"))
 local CollisionFX = require(script.Parent:WaitForChild("CollisionFX"))
 
 -- Exponential-smoothing time constants. ~30ms feels tight (1 - e^(-1/2) ~=
@@ -62,6 +64,17 @@ local TELEPORT_THRESHOLD = 60
 -- If the buffer is older than this much, fall back to extrapolation
 -- (driver might be lagging hard or disconnected).
 local STALE_BUFFER_S = 0.5
+
+-- Render-side vertical suspension, mirroring OwnKartView. Snapshots carry the
+-- driver's hard-snapped (raycast) Y, so a stud-scale step lands as a near-instant
+-- vertical jump in the interpolated pose. We absorb it the same asymmetric way:
+-- follow a rising ground firmly (no wheel clip), but let the body FALL under
+-- gravity over a sudden drop (cushioned droop) instead of teleporting down. Keeps
+-- spectated karts as smooth over bumps as the local one.
+local SUSP_UP_TAU = 0.03
+local SUSP_GRAVITY = 100
+local SUSP_MAX_FALL = 320
+local SUSP_SNAP_THRESHOLD = 6
 
 -- Tiered LOD distances. Each threshold turns OFF a category of work
 -- that isn't visible at that range, so we don't waste raycasts /
@@ -130,7 +143,7 @@ function RemoteKartView.attach(kartModel: Model, kartId: string): Handle
 	local cosmeticsEnabled = false
 
 	local synthInput: Types.Input = {
-		tick = 0, steer = 0, throttle = false, brake = false, drift = false,
+		tick = 0, steer = 0, throttle = false, brake = false, drift = false, slow = false,
 	}
 	local getInput = function() return synthInput end
 
@@ -166,6 +179,11 @@ function RemoteKartView.attach(kartModel: Model, kartId: string): Handle
 		-- then returns" on ramps).
 		local fxHandle = KartFX.attach(kartModel, state, getInput)
 		trove:Add(function() fxHandle.detach() end)
+		-- Boost flames driven by replicated boost state (BoostActive -> boostTimer).
+		local nitroHandle = NitroFlames.attach(kartModel, state, false)
+		trove:Add(function() nitroHandle.detach() end)
+		local driftSparksHandle = DriftSparks.attach(kartModel, state)
+		trove:Add(function() driftSparksHandle.detach() end)
 	end
 
 	-- Set by updateCosmeticLOD every LOD_CHECK_INTERVAL, read by the
@@ -238,6 +256,11 @@ function RemoteKartView.attach(kartModel: Model, kartId: string): Handle
 	local _, initialYawValue = initialCFrame:ToOrientation()
 	local renderPos = initialCFrame.Position
 	local renderYaw = initialYawValue
+	-- Suspension state. suspY is the rendered (cushioned) Y; renderPos.Y stays the
+	-- raw interpolation target. Both are upvalues so the anti-jitter watcher below
+	-- re-asserts the SAME cushioned pose the render bind wrote.
+	local suspY = initialCFrame.Position.Y
+	local suspYVel = 0
 	-- Tracks the position our render-step PivotTo most recently wrote.
 	-- Used by the body.CFrame change watcher to detect replication
 	-- writes from the server (which now ALSO writes body.CFrame each
@@ -295,7 +318,7 @@ function RemoteKartView.attach(kartModel: Model, kartId: string): Handle
 	end
 
 	-- ===== Cosmetic state pull =====
-	local lastYaw: number = initialYaw
+	local lastYaw: number = initialYawValue
 	local lastYawAt = os.clock()
 
 	local function pullCosmeticState(now: number, posForCosmetics: Vector3, yawForCosmetics: number)
@@ -335,6 +358,10 @@ function RemoteKartView.attach(kartModel: Model, kartId: string): Handle
 		state.boostTimer = if kartModel:GetAttribute("BoostActive") == true then 1 else 0
 		local tierAttr = kartModel:GetAttribute("DriftTier")
 		state.driftTier = if typeof(tierAttr) == "number" then tierAttr else 0
+		-- Wall-ride: mirror the driver's roll-onto-wall (ChassisTilt reads these).
+		state.wallRideActive = kartModel:GetAttribute("WallRide") == true
+		local wallNormalAttr = kartModel:GetAttribute("WallRideNormal")
+		state.wallRideNormal = if typeof(wallNormalAttr) == "Vector3" then wallNormalAttr else nil
 
 		-- Steer comes from the broadcast handler now (synthInput.steer is
 		-- set there directly). Fallback to yaw-rate-derived estimate if
@@ -486,15 +513,40 @@ function RemoteKartView.attach(kartModel: Model, kartId: string): Handle
 			state.onGround = sample.onGround
 		end
 
+		-- Vertical suspension on the interpolated Y (state.onGround is set just
+		-- above from the ground sample). Same asymmetric rule as OwnKartView:
+		-- firm follow up, gravity-cushioned fall down, snap on teleport-scale
+		-- jumps, follow exactly while airborne.
+		do
+			local targetY = renderPos.Y
+			if not state.onGround then
+				suspY = targetY
+				suspYVel = 0
+			elseif math.abs(targetY - suspY) > SUSP_SNAP_THRESHOLD then
+				suspY = targetY
+				suspYVel = 0
+			elseif targetY >= suspY then
+				suspY = suspY + (targetY - suspY) * (1 - math.exp(-dt / SUSP_UP_TAU))
+				suspYVel = 0
+			else
+				suspYVel = math.max(suspYVel - SUSP_GRAVITY * dt, -SUSP_MAX_FALL)
+				suspY = suspY + suspYVel * dt
+				if suspY < targetY then
+					suspY = targetY
+				end
+			end
+		end
+		local cushionedPos = Vector3.new(renderPos.X, suspY, renderPos.Z)
+
 		-- Yaw-only PivotTo. ChassisTilt at priority Camera-1 will set
 		-- Body.PivotOffset to apply the tilt visually after this write.
-		kartModel:PivotTo(CFrame.new(renderPos) * CFrame.fromOrientation(0, renderYaw, 0))
+		kartModel:PivotTo(CFrame.new(cushionedPos) * CFrame.fromOrientation(0, renderYaw, 0))
 
 		-- Cache the position we just wrote so the property watcher below
 		-- can distinguish "our PivotTo" from "Roblox replicated a
 		-- server-side body.CFrame on us". Compare positions (cheaper
 		-- and tolerant of float wobble vs comparing whole CFrames).
-		lastSelfWritePos = renderPos
+		lastSelfWritePos = cushionedPos
 
 		-- Hitbox viz: toggle the _hitboxViz part's transparency from
 		-- workspace.Kart_HitboxViz (H key in InputGather). Local-only.
@@ -521,9 +573,11 @@ function RemoteKartView.attach(kartModel: Model, kartId: string): Handle
 	local POS_EPSILON = 0.5
 	viewTrove:Connect(rootPart:GetPropertyChangedSignal("CFrame"), function()
 		if (rootPart.Position - lastSelfWritePos).Magnitude < POS_EPSILON then return end
-		-- External write detected — restore the smoothed pose.
-		kartModel:PivotTo(CFrame.new(renderPos) * CFrame.fromOrientation(0, renderYaw, 0))
-		lastSelfWritePos = renderPos
+		-- External write detected — restore the smoothed (cushioned) pose. Rebuild
+		-- it from the same upvalues the render bind used so the suspension Y holds.
+		local cushionedPos = Vector3.new(renderPos.X, suspY, renderPos.Z)
+		kartModel:PivotTo(CFrame.new(cushionedPos) * CFrame.fromOrientation(0, renderYaw, 0))
+		lastSelfWritePos = cushionedPos
 	end)
 
 	-- ===== LOD loop =====

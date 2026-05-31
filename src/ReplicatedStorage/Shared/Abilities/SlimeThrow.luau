@@ -7,10 +7,17 @@ local RunService = game:GetService("RunService")
 local Karts = require(script.Parent.Util:WaitForChild("Karts"))
 local Assets = require(script.Parent.Util:WaitForChild("Assets"))
 local VFX = require(script.Parent.Util:WaitForChild("VFX"))
+local Effects = require(script.Parent.Util:WaitForChild("Effects"))
+local Targeting = require(script.Parent.Util:WaitForChild("Targeting"))
 
 local RANGE = 80
 local TRAVEL_TIME = 0.4
 local OVERLAY_DURATION = 3
+-- Slimed screen blinds the victim; the matching gameplay bite is a brief
+-- slow (they can't see to hold the line). Factor/duration roughly track
+-- the green vision overlay so the cap lifts as the screen clears.
+local SLIME_SLOW_FACTOR = 0.55
+local SLIME_SLOW_DURATION = OVERLAY_DURATION
 local SLIME_GREEN = Color3.fromRGB(80, 220, 80)
 local SLIME_DARK = Color3.fromRGB(40, 160, 40)
 
@@ -174,6 +181,29 @@ return {
 	Icon = "🟢",
 	Description = "Launches sticky slime onto the nearest opponent's screen, obscuring their vision.",
 	Cooldown = 10.0,
+	-- Enemy-gated: needs an opponent in range. Refuse without burning the
+	-- cooldown (a slime ball lobbed at nothing shouldn't cost a cast), and
+	-- lock the chosen victim so the server slow + every client's projectile
+	-- VFX agree on WHO got slimed instead of each re-picking a nearest.
+	CanActivate = function(ownerId: number): (boolean, string?)
+		local activator = Karts.findByOwner(ownerId)
+		if not activator then return false, "no-kart" end
+		local target = Karts.findNearestOpponent(activator, ownerId, RANGE)
+		if not target then return false, "no-target" end
+		Targeting.stampLockedTarget(activator, "SlimeThrow", target.kart)
+		return true
+	end,
+	-- Authoritative gameplay: stamp the slow on the locked victim. Their own
+	-- integrator reads it (via Effects.apply) and caps forward speed for the
+	-- window. This is the ONLY thing that actually affects the victim --
+	-- OnActivated below is purely the projectile / splat / drip / screen VFX.
+	OnServerActivated = function(ownerId: number)
+		local activator = Karts.findByOwner(ownerId)
+		if not activator then return end
+		local target = Targeting.getLockedTarget(activator, "SlimeThrow")
+		if not target then return end
+		Effects.slow(target, SLIME_SLOW_FACTOR, SLIME_SLOW_DURATION)
+	end,
 	OnActivated = function(ownerId: number, _abilityId: string, kartModel: Model?)
 		local kart = kartModel or Karts.findByOwner(ownerId)
 		if not kart then return end
@@ -181,17 +211,27 @@ return {
 		if not body then return end
 
 		local startPos = body.Position + Vector3.new(0, 2, 0)
-		local target, _dist = Karts.findNearestOpponent(kart, ownerId, RANGE)
+		-- Read the victim CanActivate locked; fall back to a fresh nearest
+		-- pick if the lock hasn't replicated to this client yet / despawned,
+		-- so the projectile still flies at the right kart.
+		local targetKart: Model? = Targeting.getLockedTarget(kart, "SlimeThrow")
+		local targetBody: BasePart? = if targetKart then Karts.getBody(targetKart) else nil
+		if not (targetKart and targetBody) then
+			local nearest = Karts.findNearestOpponent(kart, ownerId, RANGE)
+			if nearest then
+				targetKart = nearest.kart
+				targetBody = nearest.body
+			else
+				targetKart = nil
+				targetBody = nil
+			end
+		end
 
 		local endPos: Vector3
-		local targetKart: Model? = nil
-		local targetBody: BasePart? = nil
 		local targetUserId: number? = nil
-		if target then
-			targetKart = target.kart
-			targetBody = target.body
-			endPos = target.body.Position
-			targetUserId = target.ownerId
+		if targetKart and targetBody then
+			endPos = targetBody.Position
+			targetUserId = targetKart:GetAttribute("OwnerUserId") :: number?
 		else
 			-- Fallback: lob it in front so the cast still produces a visible splat.
 			endPos = body.Position + body.CFrame.LookVector * 10

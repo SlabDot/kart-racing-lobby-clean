@@ -181,19 +181,48 @@ function KartService:Start()
 	-- unanchored character would — we have to detect it ourselves. The
 	-- driver's client integrator keeps gravity ticking when off-ground, so
 	-- the broadcast pose's Y drops past the floor; we read state.position.Y
-	-- (which Inbound caches from each pose update) and respawn the kart.
-	-- Throttled to ~4Hz: no need to react sooner than that for a fall, and
-	-- it avoids racing with respawn flow (destroyKart clears karts[player]
-	-- before spawnKart re-adds it).
+	-- (which Inbound caches from each pose update) and recover the kart.
+	--
+	-- We trigger at (FallenPartsDestroyHeight + margin), NOT at the destroy
+	-- height itself. At the destroy height the welded driver character is being
+	-- deleted by the engine on the very same frame, so a respawn that needs
+	-- player.Character loses the race: respawnKart early-returns, the kart is
+	-- never torn down, and its orphaned anchored Body sits in the void where
+	-- every spectator keeps rendering it ("other karts stuck down in the void").
+	-- Catching the fall a check or two earlier lets us re-mount the still-alive
+	-- character onto the fresh seat and yank it back up — no avatar reload.
+	--
+	-- Recovery is also made race-proof: if the character IS already gone, we
+	-- still tear down the void kart and fall back to a full LoadCharacter (which
+	-- respawns a fresh kart via onCharacterAdded). Either way the void kart dies.
 	local FALL_CHECK_INTERVAL = 0.25
 	task.spawn(function()
 		while true do
 			task.wait(FALL_CHECK_INTERVAL)
-			local fallY = workspace.FallenPartsDestroyHeight
+			local rescueY = workspace.FallenPartsDestroyHeight + Config.FALL_RESCUE_MARGIN_STUDS
+			-- Collect first: recovery mutates `karts` (destroy + spawn), which
+			-- would corrupt a live walk of the same table.
+			local fallen: { Player } = {}
 			for player, inst in karts do
 				local pos = inst.state and inst.state.position
-				if pos and pos.Y < fallY then
+				if pos and pos.Y < rescueY then
+					table.insert(fallen, player)
+				end
+			end
+			for _, player in fallen do
+				local character = player.Character
+				local hum: Humanoid? = if character then character:FindFirstChildOfClass("Humanoid") else nil
+				if character and hum and hum.Health > 0 then
+					-- Character still alive: respawnKart re-mounts it onto the
+					-- new seat, rescuing it from the fall before the void claims it.
 					lifecycle.respawnKart(player)
+				else
+					-- Character already void-destroyed (or never there): drop the
+					-- orphaned kart so spectators stop seeing it, then reload.
+					lifecycle.destroyKart(player)
+					if player.Parent == Players then
+						player:LoadCharacter()
+					end
 				end
 			end
 		end

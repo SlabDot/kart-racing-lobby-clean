@@ -7,6 +7,7 @@ local Assets = require(script.Parent.Util:WaitForChild("Assets"))
 local Scope = require(script.Parent.Util:WaitForChild("Scope"))
 local VFX = require(script.Parent.Util:WaitForChild("VFX"))
 local Traps = require(script.Parent.Util:WaitForChild("Traps"))
+local Effects = require(script.Parent.Util:WaitForChild("Effects"))
 
 local CONFIG = {
 	DropBehindStuds = 8,
@@ -28,6 +29,14 @@ local CONFIG = {
 	-- Explosion + reaction
 	ExplosionPeakStuds = 14,
 	LaserColor = Color3.fromRGB(255, 30, 30),
+
+	-- Detonation throws the victim up + outward (an explosion launch, same
+	-- shape BlackHole's collapse / a ramp jump use) and briefly suppresses
+	-- control so they lose their line — but it's a short window, not a long
+	-- hard freeze, so the racer keeps their momentum feel.
+	FlingOutStudsSec = 55,
+	FlingUpStudsSec = 60,
+	StunSeconds = 0.6,
 
 	-- Pre-arm pulse runs faster as a "warming up" tell; armed pulse
 	-- slows into a steady menacing throb.
@@ -70,33 +79,39 @@ local function snapToGround(pos: Vector3, maxDrop: number): Vector3?
 	return if result then result.Position else nil
 end
 
-local function spinOutKart(kart: Model)
+-- Detonation reaction on the local victim's kart. `blastPos` is where the
+-- mine went off (the closest point on the wire the kart tripped).
+--
+-- Gameplay is applied through the Effects channel, NOT a client TweenService
+-- on body.CFrame: the victim's integrator PivotTos the kart from its
+-- authoritative state every tick, so a CFrame tween here would be instantly
+-- overwritten — a visual no-op that never actually launches or stuns the
+-- victim. The trip-watcher already runs on the victim's OWN client (Traps
+-- architecture), so these stamps land on the kart whose integrator reads
+-- them. We fling them up + outward (the blast throws them off their line)
+-- and briefly stun control so the spin-out reads as a real loss of control.
+local function spinOutKart(kart: Model, blastPos: Vector3)
 	local body = Karts.getBody(kart)
 	if not body then return end
-	local origCFrame = body.CFrame
+
+	-- Cosmetic-only scorch flash; the integrator owns position, so this is
+	-- the one safe thing to tween directly on the body.
 	local origColor = body.Color
 	body.Color = Color3.fromRGB(255, 100, 60)
-
-	task.spawn(function()
-		local steps = 6
-		local stepTime = 0.6 / steps
-		for i = 1, steps do
-			if not body.Parent then return end
-			local lift = if i <= 3 then (i / 3) * 4 else ((6 - i) / 3) * 4
-			local angle = math.rad(360 * (i / steps))
-			local target = origCFrame * CFrame.new(0, lift, 0) * CFrame.Angles(0, angle, 0)
-			TweenService:Create(body, TweenInfo.new(stepTime, Enum.EasingStyle.Linear), {
-				CFrame = target,
-			}):Play()
-			task.wait(stepTime)
-		end
+	task.delay(0.35, function()
 		if body.Parent then
-			TweenService:Create(body, TweenInfo.new(0.15), {
-				CFrame = origCFrame,
-				Color = origColor,
-			}):Play()
+			TweenService:Create(body, TweenInfo.new(0.15), { Color = origColor }):Play()
 		end
 	end)
+
+	-- Outward = horizontal direction from the blast toward the kart, so the
+	-- explosion shoves them away from the wire. Fall back to the kart's
+	-- forward if it's sitting dead-centre on the blast.
+	local away = body.Position - blastPos
+	local flatAway = Vector3.new(away.X, 0, away.Z)
+	local outDir = if flatAway.Magnitude > 0.5 then flatAway.Unit else -body.CFrame.RightVector
+	Effects.fling(kart, outDir, CONFIG.FlingOutStudsSec, CONFIG.FlingUpStudsSec)
+	Effects.stun(kart, CONFIG.StunSeconds)
 end
 
 local function buildProceduralMine(placeCFrame: CFrame, endA: Vector3, endB: Vector3): (Model, BasePart, BasePart, Beam)
@@ -331,7 +346,7 @@ return {
 						VFX.playSound(workspace.Terrain, "rbxassetid://138081500", 1)
 					end
 
-					spinOutKart(localKart)
+					spinOutKart(localKart, hitPos)
 				end,
 			}
 		)

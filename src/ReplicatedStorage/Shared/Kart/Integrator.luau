@@ -95,6 +95,47 @@ local SEAM_NORMAL_Y_DELTA = 0.01
 local MOTION_FALLBACK_MIN_MAG = 1e-3
 local KART_PROBE_TAG = WallClassify.KART_PROBE_TAG
 local RAMP_TAG = WallClassify.RAMP_TAG
+-- Walls tagged with this (CollectionService) can be wall-ridden when
+-- Config.WallRideEnabled. See the wall-ride blocks in the grounded entry +
+-- airborne branch below.
+local WALL_RIDE_TAG = "WallRide"
+-- Contact-loss grace for a ride (ticks ≈ 1/60s). Spans the entry tick (kart
+-- hasn't reached the wall yet) and brief seam separations before detach.
+local WALL_RIDE_GRACE_TICKS = 8
+-- Per-tick easing of the kart toward its wall standoff. 0.5 ≈ converges in a
+-- few ticks (smooth pull onto the wall on entry, no overshoot so it can't punch
+-- through). Raise toward 1 for a harder/instant snap, lower for a lazier hug.
+local WALL_FOLLOW_ALPHA = 0.5
+
+-- Steer response rate (units/sec) for the direct, auto-centering model (Rocket
+-- League feel): how fast the smoothed steer chases the raw key, AND how fast it
+-- returns to 0 when you release -- press A/D to turn, let go to straighten, no
+-- held angle to counter out of. 9 ≈ ~0.11s to full lock: responsive, with just
+-- enough smoothing to take the snap off the onset. Higher = sharper/twitchier.
+local STEER_RESPONSE_RATE = 9.0
+
+-- Rocket-League throttle feel: real RL acceleration is ~1600 uu/s² at a standstill
+-- and tapers to ~0 as you approach the throttle-only cap -- a punchy launch with a
+-- soft, "earned" top end, NOT the flat constant accel we had. These multiply
+-- BaseAccel by the launch value at rest and the top value near the cap, lerped by
+-- speed fraction. Launch >1 so off-the-line is snappy; top <1 so the last stretch
+-- to max eases in instead of slamming the cap.
+-- Free-steer authority multiplier during the Drift+Nitro spin window (so the
+-- controllable boost turns sharply where you point). 1.0 = normal steering.
+local SPIN_STEER_MULT = 1.6
+
+-- Getting hit by a battering ram (other kart's info.ramming): you're flung away
+-- along the contact normal at RAM_KNOCKBACK studs/s, shoved RAM_SEPARATION apart,
+-- and stunned RAM_VICTIM_STUN ticks -- a hard launch, not a normal bump.
+local RAM_KNOCKBACK = 95
+local RAM_SEPARATION = 1.2
+local RAM_VICTIM_STUN = 14
+
+local ACCEL_LAUNCH_MULT = 1.6
+-- Raised 0.3->0.5: at 0.3 the push faded to almost nothing near the cap, so top
+-- speed felt floaty/weak. 0.5 keeps real pull into the top end (still tapered from
+-- the punchy launch), then the sustain surge carries you past base top speed.
+local ACCEL_TOP_MULT = 0.5
 
 -- Debug flag reads centralized in DebugFlags (Workspace attribute
 -- "Kart_<NAME>"). Defaults to false when the attribute is absent, matching
@@ -107,6 +148,12 @@ local DEBUG_ATTRIBUTE = "KartGroundDebug"
 
 local function groundDebugEnabled(): boolean
 	return DebugFlags.read("PHASE_LOG") or workspace:GetAttribute(DEBUG_ATTRIBUTE) == true
+end
+
+-- Toggle in Studio: workspace:SetAttribute("Kart_WallRideLog", true) to trace
+-- wall-ride entry / detach in the output.
+local function wallRideLogEnabled(): boolean
+	return workspace:GetAttribute("Kart_WallRideLog") == true
 end
 
 local function logOverlapStuck(
@@ -278,7 +325,79 @@ function Integrator.step(
 		end
 	end
 
+	-- Direct, auto-centering steer (Rocket League feel): the smoothed steer eases
+	-- toward the raw key and back to 0 the instant you release, so pressing A/D
+	-- turns and letting go straightens the kart -- no held angle to counter-steer
+	-- out of. Rate-limited so the onset isn't an instant snap. Raw input.steer is
+	-- left as-is for drift-lock, side-FX, and the camera peek; only the yaw
+	-- integration reads steerSmoothed.
+	do
+		local steerDelta = input.steer - state.steerSmoothed
+		local maxStep = STEER_RESPONSE_RATE * dt
+		if steerDelta > maxStep then
+			steerDelta = maxStep
+		elseif steerDelta < -maxStep then
+			steerDelta = -maxStep
+		end
+		state.steerSmoothed = state.steerSmoothed + steerDelta
+	end
+
+	-- ── Wall-ride entry (grounded → cling) ────────────────────────────────
+	-- Before committing to the grounded branch: if we're driving into a
+	-- WallRide-tagged wall fast enough, convert to airborne THIS tick and seed
+	-- the air-branch wall-ride. We do this here (not in the grounded wall
+	-- response) so the existing, heavily-tuned grounded slide/stop logic is
+	-- untouched — riding is purely additive. Inert unless the feature is on,
+	-- a wall ahead is tagged, and it's steep enough. justLeftGround was already
+	-- computed (as false, since we were grounded), so flipping grounded here
+	-- does NOT trip the ramp-launch path — exactly what we want.
+	if stats.WallRideEnabled and grounded and not state.wallRideActive
+		and state.velocity >= stats.WallRideMinEntrySpeed
+	then
+		local fdir = forwardFromYaw(state.velDirAngle)
+		local reach = halfL + 2.0
+		local origin = Vector3.new(state.position.X, state.position.Y, state.position.Z)
+		local hit = workspace:Raycast(origin, fdir * reach, rcParams)
+		if hit
+			and CollectionService:HasTag(hit.Instance, WALL_RIDE_TAG)
+			and math.abs(hit.Normal.Y) <= stats.WallRideMaxNormalY
+		then
+			-- Redirect momentum ALONG the wall (project out the into-wall part)
+			-- and only commit if that along-wall speed clears the entry bar — so
+			-- a glancing approach grabs on with its speed kept, while a dead
+			-- head-on hit (along-wall ≈ 0) just does the normal wall stop. A
+			-- small upward kick lifts the kart onto the face so it climbs the
+			-- wall instead of skimming the floor and instantly re-landing.
+			local n = hit.Normal
+			local along = fdir - n * fdir:Dot(n)
+			local alongMag = along.Magnitude
+			local alongSpeed = state.velocity * alongMag
+			if alongMag > 1e-3 and alongSpeed >= stats.WallRideMinEntrySpeed then
+				local alongDir = along / alongMag
+				grounded = false
+				state.onGround = false
+				state.verticalVel = stats.WallRideEntryLift
+				state.airHorizontalVel = alongDir * state.velocity
+				state.wallRideActive = true
+				state.wallRideNormal = n
+				state.wallRideGrace = WALL_RIDE_GRACE_TICKS
+				if wallRideLogEnabled() then
+					print(string.format("[WallRide] START (ground) v=%.1f along=%.1f wall=%s", state.velocity, alongSpeed, hit.Instance.Name))
+				end
+			end
+		end
+	end
+
 	if grounded then
+		-- Any time we're genuinely on the ground we are NOT wall-riding. Clear
+		-- stale ride state so a ride that touched down doesn't block re-entry on
+		-- the next wall. (The grounded→ride entry above runs BEFORE this branch
+		-- and flips grounded=false, so a fresh entry never reaches here.)
+		if state.wallRideActive then
+			state.wallRideActive = false
+			state.wallRideNormal = nil
+			state.wallRideGrace = 0
+		end
 		if DebugFlags.read("SLOPE_ENTRY") then
 			local prevGNY = state.lastGroundNormal.Y
 			local currGNY = if surface.groundNormal then surface.groundNormal.Y else 1
@@ -336,17 +455,40 @@ function Integrator.step(
 			state.sustainBonus = math.max(0, state.sustainBonus - stats.SustainBoostRampDownRate * dt)
 		end
 		local topSpeed = (stats.BaseTopSpeed + boostBonus + state.sustainBonus) * coinFactor * speedMult
-		local accel = stats.BaseAccel * accelMult
 		local v = state.velocity
+		-- Surface grip: scales how fast the kart bleeds/brakes to a stop. < 1 on
+		-- loose surfaces (sand/ice) so you slide and take longer to stop; 1 on road.
+		local surfFric = surface.frictionMult or 1
+		-- RL-style throttle curve: punchy at low speed, easing toward the cap.
+		local speedFrac = if topSpeed > 1e-3 then math.clamp(math.abs(v) / topSpeed, 0, 1) else 0
+		local accelCurve = ACCEL_LAUNCH_MULT + (ACCEL_TOP_MULT - ACCEL_LAUNCH_MULT) * speedFrac
+		local accel = stats.BaseAccel * accelMult * accelCurve
+
+		-- CutTheBrakes: while brakesCut is set (Effects BrakesCut kind), the
+		-- brake input is dead -- the kart can only coast down via rolling
+		-- friction, never hard-brake or reverse. Throttle still wins if both
+		-- are held. Treating brake as unpressed routes those cases to the
+		-- throttle / coast branches below.
+		local braking = input.brake and not state.brakesCut
 
 		if state.bounceStunTicksRemaining > 0 then
 			-- Throttle and brake muted during post-collision stun so the knockback is visible instead of being instantly canceled by held input.
 			if v > 0 then
-				v = math.max(0, v - stats.RollingFriction * dt)
+				v = math.max(0, v - stats.RollingFriction * surfFric * dt)
 			elseif v < 0 then
-				v = math.min(0, v + stats.RollingFriction * dt)
+				v = math.min(0, v + stats.RollingFriction * surfFric * dt)
 			end
-		elseif input.throttle and not input.brake then
+		elseif input.slow then
+			-- Space = brake (frana) with PRIORITY over throttle: ease to 0 and HOLD
+			-- (no reverse). Because it wins over W, holding W + Space at a stop is a
+			-- real-life burnout -- the gas fights the held brake, so the kart stays
+			-- planted and revs (ChassisTilt rear-sway via state.revActive).
+			if v > 0 then
+				v = math.max(0, v - stats.BrakeAccel * surfFric * dt)
+			elseif v < 0 then
+				v = math.min(0, v + stats.BrakeAccel * surfFric * dt)
+			end
+		elseif input.throttle and not braking then
 			if v < 1e-3 then
 				state.velDirAngle = state.yaw
 			end
@@ -361,23 +503,23 @@ function Integrator.step(
 			elseif v > topSpeed then
 				v = math.max(topSpeed, v - stats.OverspeedDecay * dt)
 			end
-		elseif input.brake and not input.throttle then
+		elseif braking and not input.throttle then
 			if v > 0 then
-				v = math.max(0, v - stats.BrakeAccel * dt)
+				v = math.max(0, v - stats.BrakeAccel * surfFric * dt)
 			else
 				v = math.max(-stats.ReverseTopSpeed, v - stats.ReverseAccel * dt)
 			end
-		elseif input.throttle and input.brake then
+		elseif input.throttle and braking then
 			if v > 0 then
-				v = math.max(0, v - stats.BrakeAccel * dt)
+				v = math.max(0, v - stats.BrakeAccel * surfFric * dt)
 			else
-				v = math.min(0, v + stats.BrakeAccel * dt)
+				v = math.min(0, v + stats.BrakeAccel * surfFric * dt)
 			end
 		else
 			if v > 0 then
-				v = math.max(0, v - stats.RollingFriction * dt)
+				v = math.max(0, v - stats.RollingFriction * surfFric * dt)
 			elseif v < 0 then
-				v = math.min(0, v + stats.RollingFriction * dt)
+				v = math.min(0, v + stats.RollingFriction * surfFric * dt)
 			end
 			-- Ramp rollback. Gravity along the slope (g*sin(theta)) projected onto velDirAngle, which is the 1D axis state.velocity lives on. Threshold gates the false-positive normals from micro-geometry so a stopped kart doesn't seismograph. Friction above bounds the climb-side terminal speed; on real downhill the kart accelerates without cap (no air resistance modeled), same as before.
 			local gn = surface.groundNormal
@@ -426,6 +568,9 @@ function Integrator.step(
 		-- one that hits a wall-tilted surface within touching range becomes
 		-- a Contact. Replaces the old GetPartsInPart -> isWallPart ->
 		-- wallNormalForPart chain that was fooled by MeshPart AABBs.
+		-- Runs EVERY tick: it's the primary detector for walls beside / behind
+		-- the kart (hugging a corner, scraping a side wall) that the forward
+		-- sweep -- which only looks along the motion direction -- never sees.
 		local preContacts = WallProbe.probe(state.position, state.yaw, stats, rcParams)
 		local preWallNormal, preWallCount = WallProbe.aggregateNormal(preContacts)
 		local inWallContact = preWallCount > 0
@@ -497,10 +642,14 @@ function Integrator.step(
 		end
 
 		-- Post-motion wall probe. Re-project totalMove against any wall that
-		-- the kart would now be touching at the post-move position.
+		-- the kart would now be touching at the post-move position. Skipped when
+		-- no wall was found this tick (wallNormal == nil): the forward sweep
+		-- already swept the kart's full footprint through the destination volume
+		-- and found it clear, so a probe there is provably empty. Only runs to
+		-- catch a SECOND wall (corner) once a first wall has redirected motion.
 		local postContacts: { WallProbe.Contact } = {}
 		local postOverlapWalls = 0
-		if totalMove.Magnitude > 1e-4 then
+		if wallNormal ~= nil and totalMove.Magnitude > 1e-4 then
 			local hypoPos = Vector3.new(
 				state.position.X + totalMove.X,
 				state.position.Y,
@@ -711,7 +860,16 @@ function Integrator.step(
 
 		local yawRateBase = Steering.computeYawRate(state, input, stats)
 		local yawRate = yawRateBase
-		if state.drift then
+		-- Drift+Nitro spinning boost is CONTROLLABLE: during its window the kart
+		-- steers FREELY (not drift-locked) with extra authority. velDirAngle is NOT
+		-- snapped to yaw -- the drift slip-cap drags your momentum along as you steer,
+		-- so the surge keeps going where you were MOVING and just curves toward where
+		-- you point, instead of teleporting to face-forward.
+		local spinControl = state.driftSpinUntil ~= nil
+			and os.clock() < (state.driftSpinUntil :: number)
+		if spinControl then
+			yawRate = yawRateBase * SPIN_STEER_MULT
+		elseif state.drift then
 			-- Mario-Kart drift yaw: rate sign is driftDir (locked at hop),
 			-- not input.steer. Live steer modulates magnitude via
 			-- DriftSteer{Inward,Neutral,Outward}Mul so the player can
@@ -947,6 +1105,10 @@ function Integrator.step(
 			local selfVxPre = fwdPre.X * preTickVel
 			local selfVzPre = fwdPre.Z * preTickVel
 			local selfMass = stats.Mass
+			-- Battering ram (Drift+Nitro): shrug off ALL kart contact -- no impulse,
+			-- separation, or stun -- so we plow through. The other kart still gets
+			-- knocked away by our high boost speed on its own client.
+			local iAmRamming = state.ramUntil ~= nil and os.clock() < (state.ramUntil :: number)
 			local fwdSelf = forwardFromYaw(prevYaw)
 			local rightSelfX, rightSelfZ = fwdSelf.Z, -fwdSelf.X
 			local logBounce = workspace:GetAttribute("Kart_BounceLog") == true
@@ -965,6 +1127,8 @@ function Integrator.step(
 					continue
 				end
 				seenAnyInfo = true
+				-- Ramming: ignore this contact entirely (we plow through unaffected).
+				if iAmRamming then continue end
 				-- Normal/pen are computed against the POST-motion position (newX,newZ), not prevPosition. At high speed (~1.5+ studs/tick) prevPosition can be outside the contact margin while newX/newZ is already inside the other kart's OBB; using prevPosition there would either miss the impulse (probe not in broad-phase) or compute a negative penetration that math.max-clamps to zero (no separation push), so the kart visibly overshoots the contact point by 1+ studs before bouncing. newX/newZ reflects where the kart actually ends up this tick after the motion sweep.
 				-- Project from each kart's OBB center, not its rootPart, so contact distance matches the visual envelope when the body mesh is offset from the bounding box.
 				local ownOff = MathUtil.yawRotate(stats.KartCenter, state.yaw)
@@ -975,6 +1139,17 @@ function Integrator.step(
 				if nMag < 1e-3 then continue end
 				local nx = nxRaw / nMag
 				local nz = nzRaw / nMag
+				-- Hit by a battering ram: fling away along the normal (nx,nz point
+				-- from the rammer toward us) + stun, regardless of closing speed --
+				-- skip the normal bump entirely. Gated on not-already-stunned so it
+				-- launches once instead of compounding while the rammer passes through.
+				if info.ramming and state.bounceStunTicksRemaining == 0 then
+					state.pendingSeparation = state.pendingSeparation + Vector3.new(nx * RAM_SEPARATION, 0, nz * RAM_SEPARATION)
+					state.pendingImpulse = state.pendingImpulse + Vector3.new(nx * RAM_KNOCKBACK * selfMass, 0, nz * RAM_KNOCKBACK * selfMass)
+					state.collidedThisTick = true
+					state.bounceStunTicksRemaining = RAM_VICTIM_STUN
+					continue
+				end
 				local fwdOther = forwardFromYaw(info.yaw)
 				local rightOtherX, rightOtherZ = fwdOther.Z, -fwdOther.X
 				-- Hitbox scale: shrinks the contact OBB so collision matches
@@ -988,7 +1163,7 @@ function Integrator.step(
 					+ math.abs(info.halfWidth * (rightOtherX * nx + rightOtherZ * nz))) * hbs
 				local vRelN = (selfVxPre - info.velocity.X) * nx + (selfVzPre - info.velocity.Z) * nz
 				local pen = math.max(0, rSelf + rOther - nMag)
-				-- Skip only true phantoms: no overlap AND no approach. pen > 0 (geometric overlap, e.g. side-by-side parallel motion) fires the bounce even when vRelN >= 0, because the BounceFloorSpeed floor enforcement below boosts j to give a perpendicular push at BFS regardless of the elastic term's sign.
+				-- Skip only true phantoms: no overlap AND no approach. pen > 0 (geometric overlap, e.g. side-by-side parallel motion) still falls through so the separation push below resolves the interpenetration; whether it also BUMPS is decided later by the KartBumpMinClosing rub gate.
 				if pen <= 0 and vRelN >= 0 then continue end
 				local sepDist = math.min(pen, stats.MaxSeparationPush) * info.mass / (selfMass + info.mass)
 				state.pendingSeparation = state.pendingSeparation + Vector3.new(nx * sepDist, 0, nz * sepDist)
@@ -996,76 +1171,64 @@ function Integrator.step(
 				if state.bounceStunTicksRemaining > 0 then continue end
 				-- DriftMinSpeed gate filters weak approach jitter, but pen > 0 (actual overlap) overrides it.
 				if pen <= 0 and -vRelN < stats.DriftMinSpeed then continue end
+				-- RUB vs BUMP: a contact whose normal-direction closing speed is
+				-- below KartBumpMinClosing is treated as a rub -- it already took
+				-- the separation push above, so bail here before the rebound
+				-- impulse (and before collidedThisTick is set, so it never
+				-- reaches the apply block). This is what lets karts lean on each
+				-- other and trade paint side-by-side without getting stopped or
+				-- knocked off line; only real rams bump.
+				if -vRelN < stats.KartBumpMinClosing then continue end
+				-- Momentum-conserving elastic normal impulse. KartRestitution
+				-- (kart-only; wall uses Restitution) sets how much closing speed
+				-- bounces back vs. is absorbed. No BounceFloorSpeed floor and no
+				-- velocity-zeroing: the rub gate above already routes low-closing
+				-- contact to pure separation, so anything here is a real ram the
+				-- elastic term separates cleanly, and the apply block adds j/mass
+				-- straight to the velocity vector (tangential preserved).
 				local invMassSum = 1 / selfMass + 1 / info.mass
 				local jMax = stats.ImpulseMagnitudeCap * math.min(selfMass, info.mass)
-				local jElastic = math.clamp(-(1 + stats.Restitution) * vRelN / invMassSum, -jMax, jMax)
-				-- Elastic alone can't reverse the driver in rear-ends or low-closing-speed contacts. Boost j so the driver's own velocity along contact normal post-impulse is at least BounceFloorSpeed (separating). Asymmetric per side; each kart's own pass enforces its own floor.
-				local selfVNPre = selfVxPre * nx + selfVzPre * nz
-				local selfVNPostElastic = selfVNPre + jElastic / selfMass
-				local j = jElastic
-				if selfVNPostElastic < stats.BounceFloorSpeed then
-					local extraJ = (stats.BounceFloorSpeed - selfVNPostElastic) * selfMass
-					j = math.min(jElastic + extraJ, jMax)
-				end
+				local j = math.clamp(-(1 + stats.KartRestitution) * vRelN / invMassSum, -jMax, jMax)
 				state.pendingImpulse = state.pendingImpulse + Vector3.new(nx * j, 0, nz * j)
 				state.collidedThisTick = true
-				state.bounceStunTicksRemaining = math.max(state.bounceStunTicksRemaining, stats.BounceStunTicks)
+				state.bounceStunTicksRemaining = math.max(state.bounceStunTicksRemaining, stats.KartBounceStunTicks)
 			end
 			if state.collidedThisTick then
-				-- Kart impacts cancel drift immediately. The follow-up bounce-stun gate in Tick.run
-				-- keeps held drift input from re-entering powerslide while the impulse settles.
-				-- Charge/tier are wiped here so the next-tick stun-driven driftEnded in
-				-- Tick.run finds tier=0 and awards no release boost (you got bumped, you
-				-- lose the slide reward -- matches MK behavior).
-				state.drift = false
-				state.driftDir = 0
-				state.driftCharge = 0
-				state.driftTier = 0
-				-- Wall-bounce along the contact normal (sum of per-contact normals as pendingImpulse). Cancel velocity into the contact direction, then damp the velocity component along the contact tangent (so glancing/sideswipe hits scrub forward speed instead of just sliding along), then push along the contact normal at BounceFloorSpeed. Head-on bounces aren't affected by tangent damping because vAlongOpposite cancellation already zeros out the tangential velocity.
+				-- Apply the accumulated contact impulse STRAIGHT to velocity
+				-- (Δv = impulse / mass). It changes only the component along the
+				-- contact normal and leaves the tangential component intact, so
+				-- you keep your speed in glancing / side-by-side contact and only
+				-- get redirected by a real head-on or angled ram. Momentum is
+				-- conserved across the pair: a rear-end PUNTS the kart ahead
+				-- forward and bleeds the rammer (each kart's own integrator adds
+				-- the matching impulse from its side). No velocity zeroing, no
+				-- tangent scrub, no throttle/drift freeze, and drift is NOT
+				-- cancelled -- a bump costs you line, not your momentum or slide.
+				-- Pure separation-only rubs never set collidedThisTick, so they
+				-- never reach here.
 				local impulseMag = state.pendingImpulse.Magnitude
 				if impulseMag > 1e-3 then
 					local nx = state.pendingImpulse.X / impulseMag
 					local nz = state.pendingImpulse.Z / impulseMag
 					local preFwd = forwardFromYaw(state.velDirAngle)
 					local vBeforeSpeed = state.velocity
-					local vx = preFwd.X * state.velocity
-					local vz = preFwd.Z * state.velocity
-					-- Save the closing-speed component for logging.
-					local closingSpeed = -vx * nx - vz * nz
-					local vAlongOpposite = -vx * nx - vz * nz
-					if vAlongOpposite > 0 then
-						vx = vx + vAlongOpposite * nx
-						vz = vz + vAlongOpposite * nz
-					end
-					local tx = -nz
-					local tz = nx
-					local vAlongTangent = vx * tx + vz * tz
-					vx = vx - vAlongTangent * tx * stats.SideHitTangentDamp
-					vz = vz - vAlongTangent * tz * stats.SideHitTangentDamp
-					-- Speed-proportional kick: applies the elastic impulse
-					-- magnitude divided by mass (= velocity change from j),
-					-- with BounceFloorSpeed as a minimum guarantee, then
-					-- scaled by BounceMagnitudeBoost for arcade feel.
-					local boost = stats.BounceMagnitudeBoost or 1
-					local kickFromImpulse = (impulseMag / stats.Mass) * boost
-					local kickMag = math.max(stats.BounceFloorSpeed * boost, kickFromImpulse)
-					vx = vx + nx * kickMag
-					vz = vz + nz * kickMag
+					local vx = preFwd.X * state.velocity + state.pendingImpulse.X / stats.Mass
+					local vz = preFwd.Z * state.velocity + state.pendingImpulse.Z / stats.Mass
 
-					-- ARCADE YAW SPIN: side hits (contact normal perpendicular
-					-- to kart's forward) twist the kart's facing. Front/back
-					-- hits give no spin (kart's forward is aligned with the
-					-- normal, sideness = 0). The cross product fwd × normal
-					-- gives the sign — positive = normal is to the right of
-					-- forward → spin one way, negative → other way.
+					-- Mild arcade yaw twist on side clips (contact normal
+					-- perpendicular to forward). Head-on hits don't spin
+					-- (sideness ~ 0). Scaled by the impulse so a harder clip
+					-- turns you more -- a heading nudge, not a spin-out.
+					-- KartBounceYawSpinFactor is kart-only (wall uses
+					-- BounceYawSpinFactor).
+					local dvMag = impulseMag / stats.Mass
 					local sideness = 1 - math.abs(fwdSelf.X * nx + fwdSelf.Z * nz)
 					local spinSign = fwdSelf.X * nz - fwdSelf.Z * nx
-					-- math.sign without the 0 case: keep deterministic sign.
 					if spinSign > 0 then spinSign = 1
 					elseif spinSign < 0 then spinSign = -1
 					else spinSign = 0 end
-					local yawSpin = kickMag * sideness * (stats.BounceYawSpinFactor or 0) * spinSign
-					state.yaw = state.yaw + yawSpin
+					state.yaw = state.yaw + dvMag * sideness * (stats.KartBounceYawSpinFactor or 0) * spinSign
+
 					local newSpeed = math.sqrt(vx * vx + vz * vz)
 					if newSpeed > 1e-3 then
 						state.velocity = newSpeed
@@ -1075,11 +1238,9 @@ function Integrator.step(
 					end
 					if workspace:GetAttribute("Kart_BounceLog") == true then
 						print(string.format(
-							"[Bounce] vBefore=%6.1f closing=%6.1f impulseMag=%7.1f boost=%.2f kickFromImpulse=%6.1f BFS×boost=%5.1f → kickUsed=%6.1f vAfter=%6.1f  (R=%.2f cap=%.0f mass=%.1f)",
-							vBeforeSpeed, closingSpeed,
-							impulseMag, boost, kickFromImpulse, stats.BounceFloorSpeed * boost,
-							kickMag, state.velocity,
-							stats.Restitution, stats.ImpulseMagnitudeCap, stats.Mass))
+							"[KartBump] impulseMag=%7.1f dv=%6.1f sideness=%.2f vBefore=%6.1f vAfter=%6.1f  (Rk=%.2f stun=%d mass=%.1f)",
+							impulseMag, dvMag, sideness, vBeforeSpeed, state.velocity,
+							stats.KartRestitution, stats.KartBounceStunTicks, stats.Mass))
 					end
 				end
 			end
@@ -1163,6 +1324,13 @@ function Integrator.step(
 		state.yaw = state.yaw - yawRate * dt
 
 		local gravMul = state.gravityScale or 1
+		-- Wall-ride cuts gravity so a cling becomes a glide, not a plummet.
+		-- Sticky: wallRideActive is set on entry / by last tick's slide block
+		-- and applies BEFORE this tick's sweep re-confirms the wall, so the
+		-- glide is already in effect on the tick we re-touch the wall.
+		if state.wallRideActive then
+			gravMul = gravMul * stats.WallRideGravityScale
+		end
 		state.verticalVel = state.verticalVel - stats.Gravity * gravMul * dt
 
 		-- Ability-driven air control. When set, throttle thrusts the kart
@@ -1208,18 +1376,43 @@ function Integrator.step(
 		end
 
 		local airV = state.airHorizontalVel or Vector3.zero
+		-- Along-wall "ride speed": used to re-aim momentum after the slide and to
+		-- gate detach. The hug is now a positional wall-follow snap below (the old
+		-- velocity stick let the kart drift through the face), so airV is the kart's
+		-- true horizontal velocity with nothing injected into it.
+		local rideSpeed = math.sqrt(airV.X * airV.X + airV.Z * airV.Z)
 		local motionVec = Vector3.new(airV.X * dt, state.verticalVel * dt, airV.Z * dt)
-		local sweep = Wallcast.sweep(state.position, state.yaw, motionVec, stats, rcParams)
-		if sweep.hit and sweep.instance and CollectionService:HasTag(sweep.instance, KART_PROBE_TAG) then
+		-- While ALREADY riding, the wall-follow snap below fully owns the kart's
+		-- position against the ridden wall. Skip the normal sweep/slide/overlap-
+		-- push entirely so they can't fight it: the integrator reasons about an
+		-- UPRIGHT collision box (yaw-only), but the visual is rolled flat onto the
+		-- wall, so that upright box overlaps the wall and the wall-response shoves
+		-- the kart around every tick — the jitter that was boring it through the
+		-- face. The sweep is still run when NOT yet riding so airborne contact can
+		-- initiate a ride.
+		local sweep
+		if state.wallRideActive then
 			sweep = { hit = false, distance = 0, planeNormal = Vector3.zero, instance = nil }
+		else
+			sweep = Wallcast.sweep(state.position, state.yaw, motionVec, stats, rcParams)
+			if sweep.hit and sweep.instance and CollectionService:HasTag(sweep.instance, KART_PROBE_TAG) then
+				sweep = { hit = false, distance = 0, planeNormal = Vector3.zero, instance = nil }
+			end
 		end
 
 		local totalMove: Vector3
+		-- Set true the moment we slide along a tagged ride wall this tick; used
+		-- by the detach check just past this block.
+		local ridingThisTick = false
 		if sweep.hit then
 			local moveDir = motionVec.Unit
 			local actualMove = moveDir * sweep.distance
 			local remainder = motionVec - actualMove
 			local n = sweep.planeNormal
+			local rideWall = stats.WallRideEnabled
+				and sweep.instance ~= nil
+				and CollectionService:HasTag(sweep.instance :: Instance, WALL_RIDE_TAG)
+				and math.abs(n.Y) <= stats.WallRideMaxNormalY
 
 			if math.abs(n.Y) > CEILING_FLOOR_NORMAL_Y then
 				state.verticalVel = 0
@@ -1231,7 +1424,34 @@ function Integrator.step(
 				local horzSpeed = math.sqrt(airV.X * airV.X + airV.Z * airV.Z)
 				local slideHorz = Vector3.new(slideMove.X, 0, slideMove.Z)
 				if slideHorz.Magnitude > 1e-4 and horzSpeed > 1e-4 then
-					state.airHorizontalVel = slideHorz.Unit * horzSpeed
+					-- Wall-ride: START or CONTINUE a ride along this tagged wall.
+					-- A glancing airborne contact (jump/ramp into a tagged wall, or
+					-- a grounded-entry launch) with enough along-wall speed grabs
+					-- on; a dead head-on hit collapses slideHorz to ~0 and falls to
+					-- the branches below, so it can't stick you facing the wall.
+					-- While riding we re-aim at the preserved RIDE speed (not the
+					-- stick-inflated horzSpeed) and refresh the normal so the cling
+					-- tracks gentle bends.
+					if rideWall and not state.wallRideActive and rideSpeed >= stats.WallRideMinEntrySpeed then
+						state.wallRideActive = true
+						-- Treat grabbing the wall like LANDING on it: kill any upward
+						-- velocity so the kart doesn't coast its jump momentum 40 studs
+						-- up the face and fly off the top (which read as "loses speed
+						-- and reverts"). It keeps its full HORIZONTAL ride speed and
+						-- then drifts down the wall under the cut gravity. Downward
+						-- velocity is kept (falling into a wall still rides down).
+						state.verticalVel = math.min(state.verticalVel, 0)
+						if wallRideLogEnabled() then
+							print(string.format("[WallRide] START (air) v=%.1f wall=%s", rideSpeed, (sweep.instance :: Instance).Name))
+						end
+					end
+					if rideWall and state.wallRideActive then
+						ridingThisTick = true
+						state.wallRideNormal = n
+						state.airHorizontalVel = slideHorz.Unit * rideSpeed
+					else
+						state.airHorizontalVel = slideHorz.Unit * horzSpeed
+					end
 				elseif state.airControl and state.airControl > 0 and horzSpeed > 1e-4 then
 					-- Head-on hit under air control (BalloonBoost): the slide
 					-- collapses to zero, but DON'T kill horizontal speed --
@@ -1308,6 +1528,68 @@ function Integrator.step(
 			end
 		end
 
+		-- ── Wall-follow hug (lateral SurfaceFollow) ───────────────────────────
+		-- The real fix for "kart sinks into the wall": instead of nudging the
+		-- kart inward and hoping the sweep catches it (it grazes a near-parallel
+		-- wall and misses, so the kart drifts through), we cast TOWARD the wall
+		-- from just outside it and ease the kart to a fixed standoff — the lateral
+		-- twin of how SurfaceFollow pins the kart above the ground. Casting from a
+		-- point pushed OUT along the normal first means we recover even if the
+		-- center already slipped inside the face. We also project velocity onto
+		-- the wall plane so the kart can't keep accelerating into it. Skipped once
+		-- we've landed (grounded) — then it's a ground kart again.
+		if state.wallRideActive and state.wallRideNormal and not grounded then
+			local N = state.wallRideNormal
+			local centerNow = Vector3.new(newX, newY, newZ)
+			local backOff = math.max(halfL, halfW) + 2.0
+			local standoff = restingYOffset
+			local origin = centerNow + N * backOff
+			local whit = workspace:Raycast(origin, -N * (backOff + standoff + 4.0), rcParams)
+			if whit
+				and CollectionService:HasTag(whit.Instance, WALL_RIDE_TAG)
+				and math.abs(whit.Normal.Y) <= stats.WallRideMaxNormalY
+			then
+				local N2 = whit.Normal
+				-- Current center distance from the wall face along its normal, then
+				-- ease toward the standoff (no overshoot → never punches through).
+				local curDist = (centerNow - whit.Position):Dot(N2)
+				local newDist = curDist + (standoff - curDist) * WALL_FOLLOW_ALPHA
+				local snapped = whit.Position + N2 * newDist
+				newX, newY, newZ = snapped.X, snapped.Y, snapped.Z
+				-- Strip any into/out-of-wall velocity so it stays glued + tangent.
+				-- Keep it purely horizontal (Y is carried by verticalVel, and the
+				-- downstream motion only reads X/Z).
+				local v = state.airHorizontalVel or Vector3.zero
+				local proj = v - N2 * v:Dot(N2)
+				state.airHorizontalVel = Vector3.new(proj.X, 0, proj.Z)
+				state.wallRideNormal = N2
+				ridingThisTick = true
+			end
+		end
+
+		-- Wall-ride detach (after the wall-follow so ridingThisTick is current).
+		-- Refresh the grace while we keep contact; burn it down when we don't.
+		-- Peel off (full gravity returns → the kart drops away) once the grace
+		-- runs out (wall ended / we left it) or the ride speed bleeds too low.
+		if state.wallRideActive then
+			if ridingThisTick then
+				state.wallRideGrace = WALL_RIDE_GRACE_TICKS
+			else
+				state.wallRideGrace = (state.wallRideGrace or 0) - 1
+			end
+			if grounded or state.wallRideGrace <= 0 or rideSpeed < stats.WallRideDetachSpeed then
+				if wallRideLogEnabled() then
+					local why = if grounded then "landed"
+						elseif rideSpeed < stats.WallRideDetachSpeed then "slow"
+						else "lost-wall"
+					print(string.format("[WallRide] DETACH (%s) v=%.1f", why, rideSpeed))
+				end
+				state.wallRideActive = false
+				state.wallRideNormal = nil
+				state.wallRideGrace = 0
+			end
+		end
+
 		state.position = Vector3.new(newX, newY, newZ)
 	end
 
@@ -1364,6 +1646,23 @@ function Integrator.step(
 	end
 
 	state.onGround = grounded
+	-- Landing ends any active air-float modifiers (BalloonBoost / Jump) right
+	-- away instead of lingering to their timers: the nose-down balloon tilt,
+	-- cut gravity, air-control and air-camera all stop the instant we touch
+	-- down. These fields are only set while airborne by those abilities
+	-- (cameraFollowAir is shared with Jump, which also wants the camera back on
+	-- landing), so clearing on the airborne->grounded edge is safe.
+	if grounded and not prevGrounded then
+		-- Jump trick is purely cosmetic -- NO landing boost. Just end the flip
+		-- window so ChassisTilt settles upright the instant we touch down.
+		state.jumpTrickUntil = nil
+		state.gravityScale = nil
+		state.gravityScaleUntil = nil
+		state.airControl = nil
+		state.airControlUntil = nil
+		state.balloonTiltUntil = nil
+		state.cameraFollowAirUntil = nil
+	end
 	state.surfaceName = surface.surfaceName
 
 	-- Velocity-change diagnostic. Slide source (sweep/preOv/postOv/air-sweep)

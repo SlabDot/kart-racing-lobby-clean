@@ -6,6 +6,8 @@ local RunService = game:GetService("RunService")
 local Karts = require(script.Parent.Util:WaitForChild("Karts"))
 local Assets = require(script.Parent.Util:WaitForChild("Assets"))
 local VFX = require(script.Parent.Util:WaitForChild("VFX"))
+local Effects = require(script.Parent.Util:WaitForChild("Effects"))
+local Targeting = require(script.Parent.Util:WaitForChild("Targeting"))
 
 local RANGE = 60
 local WINDUP = 0.4
@@ -49,11 +51,33 @@ local function spawnSwirl(parent: Instance, pos: Vector3, color: Color3, startT:
 	return p, conn
 end
 
-local function fadeParts(model: Model, transparency: number, time: number)
+-- Dematerialize/rematerialize without clobbering parts that are meant to be
+-- invisible (the kart's _overlapProbe and hitboxViz both ship Transparency=1).
+-- fadeOut snapshots each part's current transparency before tweening to 1;
+-- fadeIn restores that snapshot instead of forcing 0, so the collision probe
+-- doesn't pop into view after a swap.
+local FADE_ATTR = "FreakyFridayOrigTransparency"
+
+local function fadeOut(model: Model, time: number)
 	local ti = TweenInfo.new(time, Enum.EasingStyle.Sine)
 	for _, d in model:GetDescendants() do
 		if d:IsA("BasePart") then
-			TweenService:Create(d, ti, { Transparency = transparency }):Play()
+			if d:GetAttribute(FADE_ATTR) == nil then
+				d:SetAttribute(FADE_ATTR, d.Transparency)
+			end
+			TweenService:Create(d, ti, { Transparency = 1 }):Play()
+		end
+	end
+end
+
+local function fadeIn(model: Model, time: number)
+	local ti = TweenInfo.new(time, Enum.EasingStyle.Sine)
+	for _, d in model:GetDescendants() do
+		if d:IsA("BasePart") then
+			local orig = d:GetAttribute(FADE_ATTR)
+			local target = if typeof(orig) == "number" then orig else 0
+			TweenService:Create(d, ti, { Transparency = target }):Play()
+			d:SetAttribute(FADE_ATTR, nil)
 		end
 	end
 end
@@ -129,15 +153,78 @@ return {
 	Icon = "🔄",
 	Description = "Swap places with the nearest opponent in range.",
 	Cooldown = 20.0,
+	-- Enemy-only: needs an opponent in range. Refuse (no wasted cooldown — a
+	-- 20s swap is expensive to throw away on empty air) and lock the chosen
+	-- target so the server swap and every client's portal VFX agree on WHO we
+	-- swap with, instead of each independently re-running findNearestOpponent
+	-- (which can race / drift and pick different karts on server vs client).
+	CanActivate = function(ownerId: number): (boolean, string?)
+		local activator = Karts.findByOwner(ownerId)
+		if not activator then return false, "no-kart" end
+		local target = Karts.findNearestOpponent(activator, ownerId, RANGE)
+		if not target then return false, "no-target" end
+		Targeting.stampLockedTarget(activator, "FreakyFriday", target.kart)
+		return true
+	end,
+	-- Authoritative swap. The position swap can't be done by the client tween
+	-- (each kart is driver-simulated, so a Body.CFrame tween gets overwritten by
+	-- the owner's integrator and snaps back). Instead we stamp a one-shot
+	-- Teleport effect on BOTH karts at each other's current spot; each owner's
+	-- OwnKartView consumes it and hard-sets its own state.position. Fired at the
+	-- WINDUP mark so it lands when the portal VFX peaks. Runs once on the server.
+	OnServerActivated = function(ownerId: number)
+		local activator = Karts.findByOwner(ownerId)
+		if not activator then return end
+		local actBody = Karts.getBody(activator)
+		if not actBody then return end
+		-- Use the CanActivate-locked target so server + clients swap the SAME
+		-- kart; re-resolve nearest only as a safety net (target despawned).
+		local lockedKart = Targeting.getLockedTarget(activator, "FreakyFriday")
+		local lockedBody = if lockedKart then Karts.getBody(lockedKart) else nil
+		local targetKart: Model
+		local targetBody: BasePart
+		if lockedKart and lockedBody then
+			targetKart = lockedKart
+			targetBody = lockedBody
+		else
+			local nearest = Karts.findNearestOpponent(activator, ownerId, RANGE)
+			if not nearest then return end
+			targetKart = nearest.kart
+			targetBody = nearest.body
+		end
+
+		-- Snapshot the spots now (matches where the client paints the portals);
+		-- swap to those even if a kart drifts a little during the windup.
+		local actPos = actBody.Position
+		local tgtPos = targetBody.Position
+
+		task.delay(WINDUP, function()
+			if not actBody.Parent or not targetBody.Parent then return end
+			-- Keep each kart's own heading (yaw = nil): swap positions, not facing.
+			Effects.teleport(activator, tgtPos)
+			Effects.teleport(targetKart, actPos)
+		end)
+	end,
 	OnActivated = function(ownerId: number, _abilityId: string, _kartModel: Model?)
 		local activator = Karts.findByOwner(ownerId)
 		if not activator then return end
 		local actBody = Karts.getBody(activator)
 		if not actBody then return end
 
-		local target, _dist = Karts.findNearestOpponent(activator, ownerId, RANGE)
+		-- Prefer the CanActivate-locked target so the portals paint over the
+		-- SAME kart the server swaps; re-resolve nearest only if the lock hasn't
+		-- replicated yet / the target despawned.
+		local bestKart = Targeting.getLockedTarget(activator, "FreakyFriday")
+		local bestBody = if bestKart then Karts.getBody(bestKart) else nil
+		if not bestKart or not bestBody then
+			local nearest = Karts.findNearestOpponent(activator, ownerId, RANGE)
+			if nearest then
+				bestKart = nearest.kart
+				bestBody = nearest.body
+			end
+		end
 
-		if not target then
+		if not bestKart or not bestBody then
 			-- Fizzle
 			local fizz = Instance.new("BillboardGui")
 			fizz.Size = UDim2.new(0, 100, 0, 100)
@@ -157,9 +244,6 @@ return {
 			return
 		end
 
-		local bestKart = target.kart
-		local bestBody = target.body
-
 		local actPos = actBody.Position
 		local tgtPos = bestBody.Position
 
@@ -178,8 +262,12 @@ return {
 		-- swap so it sells the "place swap" visually.
 		local beam, beamA, beamB = streakBeam(actBody, bestBody, SWIRL_PRIMARY)
 
-		fadeParts(activator, 0.5, 0.2)
-		fadeParts(bestKart, 0.5, 0.2)
+		-- Dematerialize fully over the windup. The authoritative swap (server
+		-- Teleport effect) fires at the same WINDUP mark while both karts are
+		-- invisible, so the position jump is hidden — reads as a portal blink
+		-- rather than a teleport pop.
+		fadeOut(activator, WINDUP)
+		fadeOut(bestKart, WINDUP)
 
 		local activatorRef = activator
 		local targetRef = bestKart
@@ -197,15 +285,14 @@ return {
 				beamB:Destroy()
 				return
 			end
-			local ti = TweenInfo.new(SWAP_TIME, Enum.EasingStyle.Sine, Enum.EasingDirection.InOut)
-			local goalA = { CFrame = actBodyRef.CFrame.Rotation + tgtPos }
-			local goalB = { CFrame = tgtBodyRef.CFrame.Rotation + actPos }
-			TweenService:Create(actBodyRef, ti, goalA):Play()
-			TweenService:Create(tgtBodyRef, ti, goalB):Play()
+			-- No client-side body move here. The server's Teleport effect
+			-- (stamped at this same WINDUP mark) hard-sets each kart's
+			-- authoritative position and that replicates; tweening Body.CFrame
+			-- here would just fight the owner's integrator and snap back.
 
 			task.delay(SWAP_TIME, function()
-				if activatorRef.Parent then fadeParts(activatorRef, 0, 0.2) end
-				if targetRef.Parent then fadeParts(targetRef, 0, 0.2) end
+				if activatorRef.Parent then fadeIn(activatorRef, 0.2) end
+				if targetRef.Parent then fadeIn(targetRef, 0.2) end
 
 				-- Post-swap settling sparks at each kart's NEW position.
 				if actBodyRef.Parent then settlingSparks(actBodyRef.Position) end

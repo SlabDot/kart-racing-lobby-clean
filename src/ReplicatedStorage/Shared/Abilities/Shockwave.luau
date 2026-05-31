@@ -5,12 +5,13 @@ local TweenService = game:GetService("TweenService")
 local Karts = require(script.Parent.Util:WaitForChild("Karts"))
 local VFX = require(script.Parent.Util:WaitForChild("VFX"))
 local Assets = require(script.Parent.Util:WaitForChild("Assets"))
+local Effects = require(script.Parent.Util:WaitForChild("Effects"))
 
 local RADIUS = 22
-local PUSH_OUT = 8
-local PUSH_OUT_LOCAL = 11      -- slightly stronger kick when LocalPlayer is the victim
-local PUSH_UP = 2
-local PUSH_UP_LOCAL = 3
+-- Knockback shove in studs/sec, fed to Effects.knockback (one-shot impulse
+-- on the victim's own integrator). Replaces the old PUSH_OUT/PUSH_UP studs
+-- which only described the cosmetic CFrame nudge and never moved the kart.
+local KNOCKBACK_STUDS_SEC = 80
 local RING_COLOR = Color3.fromRGB(180, 80, 255)
 local CORE_COLOR = Color3.fromRGB(230, 160, 255)
 local CRACK_COLOR = Color3.fromRGB(90, 30, 130)
@@ -74,6 +75,30 @@ return {
 	Icon = "🟣",
 	Description = "Burst of purple energy that flings nearby karts off-course.",
 	Cooldown = 8.0,
+
+	-- Authoritative gameplay. The knockback used to live in OnActivated as a
+	-- client-side VFX.knockbackTween on opp.body -- but that anchors + CFrame-
+	-- tweens the body, which the victim's integrator PivotTos over every tick
+	-- from authoritative state, so it never actually shoved anyone (a visual
+	-- no-op on the victim's own machine). Stamp the impulse through the Effects
+	-- channel instead so each victim's own integrator applies it. Runs once on
+	-- the server; the attribute write replicates so every client's sim agrees.
+	OnServerActivated = function(ownerId: number)
+		local activator = Karts.findByOwner(ownerId)
+		local body = Karts.getBody(activator)
+		if not body then return end
+
+		local origin = body.Position
+		for _, opp in Karts.opponentsInRadius(origin, ownerId, RADIUS) do
+			local flat = opp.body.Position - origin
+			flat = Vector3.new(flat.X, 0, flat.Z)
+			-- Degenerate (kart sitting exactly on the origin): pick an
+			-- arbitrary horizontal so it still gets shoved somewhere.
+			local dir = if flat.Magnitude > 0.001 then flat.Unit else Vector3.new(1, 0, 0)
+			Effects.knockback(opp.kart, dir, KNOCKBACK_STUDS_SEC)
+		end
+	end,
+
 	OnActivated = function(ownerId: number, _abilityId: string, _kartModel: Model?)
 		local activator = Karts.findByOwner(ownerId)
 		local body = Karts.getBody(activator)
@@ -107,15 +132,11 @@ return {
 			VFX.playSound(body, "rbxassetid://138186576", 1.0)
 		end
 
-		-- Knockback every opponent in range.
-		for _, opp in Karts.opponentsInRadius(origin, ownerId, RADIUS) do
-			local flat = opp.body.Position - origin
-			flat = Vector3.new(flat.X, 0, flat.Z)
-			local dir = if flat.Magnitude > 0.001 then flat.Unit else Vector3.new(1, 0, 0)
-			local isLocal = Karts.isLocalActivator(opp.ownerId)
-			local out = if isLocal then PUSH_OUT_LOCAL else PUSH_OUT
-			local up = if isLocal then PUSH_UP_LOCAL else PUSH_UP
-			VFX.knockbackTween(opp.body, dir, out, up, 0.25, 0.4)
-		end
+		-- NOTE: the actual knockback is applied server-side via the Effects
+		-- channel (OnServerActivated above), so each victim's own integrator
+		-- shoves them and the motion replicates everywhere. We deliberately do
+		-- NOT VFX.knockbackTween here: anchoring + CFrame-tweening the victim
+		-- body fights its integrator (which re-PivotTos from authoritative
+		-- state each tick), so it was a visual no-op on the victim's machine.
 	end,
 }

@@ -6,6 +6,8 @@ local TweenService = game:GetService("TweenService")
 local Karts = require(script.Parent.Util:WaitForChild("Karts"))
 local Assets = require(script.Parent.Util:WaitForChild("Assets"))
 local VFX = require(script.Parent.Util:WaitForChild("VFX"))
+local Effects = require(script.Parent.Util:WaitForChild("Effects"))
+local Targeting = require(script.Parent.Util:WaitForChild("Targeting"))
 
 local RANGE = 80
 local DURATION = 4
@@ -138,23 +140,50 @@ return {
 	Icon = "🛑",
 	Description = "Disables a nearby opponent's brakes for a few seconds.",
 	Cooldown = 12.0,
+	-- Enemy-only: needs an opponent in range. Refuse (no wasted cooldown) and
+	-- lock the chosen target so the server effect and every client's VFX agree
+	-- on WHO got their brakes cut instead of each re-picking a nearest.
+	CanActivate = function(ownerId: number): (boolean, string?)
+		local activator = Karts.findByOwner(ownerId)
+		if not activator then return false, "no-kart" end
+		local target = Karts.findNearestOpponent(activator, ownerId, RANGE)
+		if not target then return false, "no-target" end
+		Targeting.stampLockedTarget(activator, "CutTheBrakes", target.kart)
+		return true
+	end,
+	-- Authoritative gameplay: stamp the BrakesCut effect on the locked target.
+	-- The victim's own integrator reads it (via Effects.apply) and ignores
+	-- brake/reverse input for the window. This is the ONLY thing that actually
+	-- disables the brakes -- OnActivated below is purely cosmetic.
+	OnServerActivated = function(ownerId: number)
+		local activator = Karts.findByOwner(ownerId)
+		if not activator then return end
+		local target = Targeting.getLockedTarget(activator, "CutTheBrakes")
+		if not target then return end
+		Effects.brakesCut(target, DURATION)
+	end,
 	OnActivated = function(ownerId: number, _abilityId: string, _kartModel: Model?)
 		local activator = Karts.findByOwner(ownerId)
 		if not activator then return end
 		local activatorBody = Karts.getBody(activator)
 		if not activatorBody then return end
 
-		local target, _dist = Karts.findNearestOpponent(activator, ownerId, RANGE)
-
-		if not target then
+		-- Read the opponent CanActivate locked; re-resolve nearest as a safety
+		-- net (lock not yet replicated / target despawned).
+		local bestKart = Targeting.getLockedTarget(activator, "CutTheBrakes")
+		local bestBody = if bestKart then Karts.getBody(bestKart) else nil
+		if not bestBody then
+			local nearest = Karts.findNearestOpponent(activator, ownerId, RANGE)
+			if nearest then
+				bestKart = nearest.kart
+				bestBody = nearest.body
+			end
+		end
+		if not bestKart or not bestBody then
 			sparkFizzle(activatorBody)
 			return
 		end
 
-		local bestKart = target.kart
-		local bestBody = target.body
-
-		bestKart:SetAttribute("BrakesCutUntil", os.clock() + DURATION)
 		local myToken = nextToken(bestKart)
 
 		-- Marker billboard above target

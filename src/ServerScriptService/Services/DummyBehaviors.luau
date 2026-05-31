@@ -17,15 +17,15 @@
 local DummyBehaviors = {}
 
 local function idleInput(_state, _tick)
-	return { tick = 0, steer = 0, throttle = false, brake = false, drift = false }
+	return { tick = 0, steer = 0, throttle = false, brake = false, drift = false, slow = false }
 end
 
 local function straightInput(_state, _tick)
-	return { tick = 0, steer = 0, throttle = true, brake = false, drift = false }
+	return { tick = 0, steer = 0, throttle = true, brake = false, drift = false, slow = false }
 end
 
 local function circleInput(_state, _tick)
-	return { tick = 0, steer = 0.6, throttle = true, brake = false, drift = false }
+	return { tick = 0, steer = 0.6, throttle = true, brake = false, drift = false, slow = false }
 end
 
 local Behaviors: { [string]: any } = {

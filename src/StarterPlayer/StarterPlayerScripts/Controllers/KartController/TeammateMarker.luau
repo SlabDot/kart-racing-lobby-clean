@@ -220,8 +220,10 @@ local function updateVisibility()
 		end
 		-- Always visible — team awareness matters more than screen real
 		-- estate. (Prior distance/off-screen gating made it hard to read
-		-- who's on your team during pack racing.)
-		e.gui.Enabled = true
+		-- who's on your team during pack racing.) EXCEPT a cloaked teammate:
+		-- this billboard is AlwaysOnTop and would betray an invisible kart's
+		-- position through walls.
+		e.gui.Enabled = not Karts.isCloaked(e.kart)
 	end
 end
 

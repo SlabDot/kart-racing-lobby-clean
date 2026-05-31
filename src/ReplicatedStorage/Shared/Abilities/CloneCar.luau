@@ -2,9 +2,17 @@
 local Debris = game:GetService("Debris")
 local TweenService = game:GetService("TweenService")
 local RunService = game:GetService("RunService")
+local Players = game:GetService("Players")
 
 local Assets = require(script.Parent.Util:WaitForChild("Assets"))
 local VFX = require(script.Parent.Util:WaitForChild("VFX"))
+
+-- Reuse the real kart's ground sampling so the decoy rides exactly like a
+-- live kart (same 4-wheel probe, same resting offset) instead of copying the
+-- player's Y and clipping through slopes.
+local KartShared = script.Parent.Parent:WaitForChild("Kart")
+local SurfaceFollow = require(KartShared:WaitForChild("SurfaceFollow"))
+local KartConfigs = require(KartShared:WaitForChild("KartConfigs"))
 
 local LIFETIME = 10
 local ECHO_COLOR = Color3.fromRGB(255, 170, 60)
@@ -53,23 +61,23 @@ local function makeEchoAttachment(cloneBody: BasePart): Instance
 	return att
 end
 
--- Independent kinematic model. The clone is NOT slaved to the activator's
--- pose; it tracks its own position, yaw, and forward speed, and only uses
--- the activator's pose to pick waypoints. This is what makes it read as
--- "another driver" rather than a welded shadow.
-local TOP_SPEED = 110           -- studs/s, near a default kart
-local ACCEL = 90                -- studs/s^2 toward target speed
-local DECEL = 140               -- studs/s^2 when slowing
-local MAX_TURN_RATE = math.rad(220) -- rad/s ceiling so it doesn't snap
-local WAYPOINT_REACHED = 6      -- studs — switch to next waypoint when this close
+-- Steady follower model. The clone is NOT slaved (no weld), but it tracks a
+-- FIXED relative offset behind + to one side of the activator and matches the
+-- activator's heading. It eases toward that target each frame so it reads as a
+-- calm wingman that holds formation — it never drives ahead, peels off, or
+-- spins, which is what was confusing other players.
+local FOLLOW_DISTANCE = 16      -- studs directly behind the activator
+local LANE_OFFSET = 7           -- studs to the side so it doesn't clip the player
+local POS_SMOOTH = 9            -- position ease responsiveness (higher = snappier)
+local YAW_SMOOTH = 9            -- heading ease responsiveness
 
--- Behavior tuning
-local CRUISE_OFFSET_MIN = 12    -- lateral lane width when cruising
-local CRUISE_OFFSET_MAX = 22
-local CRUISE_LEAD = 8           -- studs ahead of the activator
-local SPRINT_LEAD = 40          -- studs way out front
-local TAIL_TRAIL = -18          -- studs behind
-local JOUST_OVERSHOOT = -6      -- aim slightly past the activator (collision dodge)
+-- SurfaceFollow.sample expects its own yaw convention (forward =
+-- <-cos(yaw), 0, sin(yaw)>) for placing the 4 wheel probes; CloneCar tracks
+-- yaw as <-sin(yaw), 0, -cos(yaw)>. Convert so the wheel box is oriented
+-- correctly under the decoy on slopes.
+local function cloneYawToSurfaceYaw(fwd: Vector3): number
+	return math.atan2(fwd.Z, -fwd.X)
+end
 
 local function findKartByOwner(ownerId: number): Model?
 	local folder = workspace:FindFirstChild("Karts")
@@ -100,8 +108,86 @@ local function shortestArcDelta(target: number, current: number): number
 	return d
 end
 
-local function yawFromForward(fwd: Vector3): number
-	return math.atan2(-fwd.X, -fwd.Z)
+-- Unique RenderStep bind names per spawned decoy.
+local nextCloneBindId = 0
+
+-- ChassisTilt / WheelAnimator / Tick are the real kart's cosmetic + state
+-- modules. ChassisTilt and WheelAnimator live in the LocalPlayer's controller
+-- scripts (client only); CloneCar is ALSO required on the server (AbilityService
+-- reads its config), so we must resolve them lazily on the client inside
+-- OnActivated — never at module load. Cached after the first success.
+local renderModules: any = nil
+local function getRenderModules(): any
+	if renderModules then return renderModules end
+	if not RunService:IsClient() then return nil end
+	local ok, mods = pcall(function()
+		local kc = Players.LocalPlayer
+			:WaitForChild("PlayerScripts", 5)
+			:WaitForChild("Controllers", 5)
+			:WaitForChild("KartController", 5)
+		return {
+			Tilt = require(kc:WaitForChild("ChassisTilt", 5)),
+			Wheels = require(kc:WaitForChild("WheelAnimator", 5)),
+			Tick = require(KartShared:WaitForChild("Tick", 5)),
+		}
+	end)
+	if ok then renderModules = mods end
+	return renderModules
+end
+
+-- Matches DriverMount.SEAT_OFFSET — the driver's HRP rides 1.5 studs above the
+-- seat part, in seat-local space.
+local DRIVER_SEAT_OFFSET = Vector3.new(0, 1.5, 0)
+
+-- Clone the activator's character and weld it into the decoy's seat so the
+-- decoy visibly has a driver. The character (which replicates to every client)
+-- is cloned, stripped of its Humanoid + scripts so it freezes in its current
+-- sit pose (the limb Motor6D Transforms are captured at clone time), made
+-- non-colliding, and welded HRP→seat with the same offset DriverMount uses.
+local function mountDriver(clone: Model, ownerId: number)
+	local plr = Players:GetPlayerByUserId(ownerId)
+	local char = plr and plr.Character
+	if not char then return end
+	local seat = clone:FindFirstChildWhichIsA("Seat", true)
+		or clone:FindFirstChildWhichIsA("VehicleSeat", true)
+	if not seat then return end
+
+	local driver = char:Clone()
+	if not driver then return end -- character not Archivable
+	driver.Name = "CloneDriver"
+	for _, d in driver:GetDescendants() do
+		if d:IsA("BasePart") then
+			d.Anchored = false
+			d.CanCollide = false
+			d.CanQuery = false
+			d.CanTouch = false
+			d.Massless = true
+			pcall(function()
+				d.CollisionGroup = "KartGhost"
+			end)
+		elseif d:IsA("Humanoid") then
+			-- Drop the Humanoid: freezes the sit pose and removes the nametag
+			-- so we don't get a duplicate floating name over the decoy.
+			d:Destroy()
+		elseif d:IsA("LuaSourceContainer") then
+			d:Destroy()
+		end
+	end
+
+	local hrp = driver:FindFirstChild("HumanoidRootPart") :: BasePart?
+	if not hrp then
+		driver:Destroy()
+		return
+	end
+	hrp.CFrame = seat.CFrame * CFrame.new(DRIVER_SEAT_OFFSET)
+	local weld = Instance.new("Weld")
+	weld.Name = "CloneSeatWeld"
+	weld.Part0 = seat
+	weld.Part1 = hrp
+	weld.C0 = CFrame.new(DRIVER_SEAT_OFFSET)
+	weld.C1 = CFrame.new()
+	weld.Parent = seat
+	driver.Parent = clone
 end
 
 -- Removes anything in the cloned model whose joints reference parts OUTSIDE
@@ -171,21 +257,96 @@ return {
 			clone:Destroy()
 			return
 		end
+		-- PivotTo / GetPivot (used by ChassisTilt and our pose write) key off
+		-- PrimaryPart; ensure it's the Body even if the clone lost it.
+		clone.PrimaryPart = cloneBody
+
+		-- If the activator is cloaked (Invisibility), the clone inherits the
+		-- faded transparency + cloak attributes and would spawn invisible. A
+		-- decoy must be fully visible to fool anyone, so strip all cloak state.
+		clone:SetAttribute("Effect_Cloak_Until", nil)
+		clone:SetAttribute("Invisibility_Token", nil)
+		for _, d in clone:GetDescendants() do
+			local origT = d:GetAttribute("Invisibility_Orig")
+			if typeof(origT) == "number" then
+				(d :: any).Transparency = origT
+				d:SetAttribute("Invisibility_Orig", nil)
+			end
+		end
+
+		-- Resolve this kart's stats from its own bounding box so we can drive
+		-- the shared SurfaceFollow probe (half-extents, RestingYOffset, probe
+		-- length all come from here). Unknown kart id → leave stats nil and we
+		-- fall back to copying the activator's Y.
+		local kartId = activator:GetAttribute("KartId")
+		local stats: any = nil
+		if typeof(kartId) == "string" then
+			local ok, resolved = pcall(KartConfigs.resolveForModel, kartId, clone)
+			if ok then stats = resolved end
+		end
+
+		-- Ground-probe params: exclude this clone, every real kart, and every
+		-- other decoy so the downward ray only ever lands on the track — same
+		-- precaution RemoteKartView takes for spectated karts.
+		local groundRcParams = RaycastParams.new()
+		groundRcParams.FilterType = Enum.RaycastFilterType.Exclude
+		groundRcParams.IgnoreWater = false
+		local function rebuildGroundFilter()
+			local exclude: { Instance } = { clone }
+			local karts = workspace:FindFirstChild("Karts")
+			if karts then
+				for _, c in karts:GetChildren() do
+					table.insert(exclude, c)
+				end
+			end
+			for _, c in clonesFolder:GetChildren() do
+				if c ~= clone then
+					table.insert(exclude, c)
+				end
+			end
+			groundRcParams.FilterDescendantsInstances = exclude
+		end
+		rebuildGroundFilter()
+
+		-- Resting Y + slope normal for the body at a planar position, via the
+		-- shared 4-wheel probe. velocity = 0 disables SurfaceFollow's look-ahead
+		-- so we sample exactly under the decoy. surfYaw is the decoy's heading
+		-- in SurfaceFollow's convention (orients the 4-wheel box). Returns nil Y
+		-- when airborne / no hit; the normal feeds ChassisTilt.
+		local function sampleGround(planarPos: Vector3, surfYaw: number): (number?, Vector3?)
+			if not stats then return nil, nil end
+			local surf = SurfaceFollow.sample(planarPos, surfYaw, 0, 0, stats, groundRcParams)
+			if surf.groundY then
+				return surf.groundY + stats.RestingYOffset, surf.groundNormal
+			end
+			return nil, nil
+		end
 
 		-- Pick a side: random initial lane.
 		local side = if math.random() < 0.5 then -1 else 1
 
-		local actRight0 = Vector3.new(activatorBody.CFrame.RightVector.X, 0, activatorBody.CFrame.RightVector.Z)
-		actRight0 = if actRight0.Magnitude < 1e-3 then Vector3.new(1, 0, 0) else actRight0.Unit
-		local actFwd0 = Vector3.new(activatorBody.CFrame.LookVector.X, 0, activatorBody.CFrame.LookVector.Z)
+		-- Kart visual forward is the Body's local -X (= -RightVector), NOT its
+		-- LookVector. The Z axis (LookVector) is the lateral used for the lane
+		-- offset. Getting this wrong rotates the decoy 90°.
+		local actFwd0 = Vector3.new(-activatorBody.CFrame.RightVector.X, 0, -activatorBody.CFrame.RightVector.Z)
 		actFwd0 = if actFwd0.Magnitude < 1e-3 then Vector3.new(0, 0, -1) else actFwd0.Unit
+		local actSide0 = Vector3.new(activatorBody.CFrame.LookVector.X, 0, activatorBody.CFrame.LookVector.Z)
+		actSide0 = if actSide0.Magnitude < 1e-3 then Vector3.new(1, 0, 0) else actSide0.Unit
 
 		local spawnPos = activatorBody.Position
-			+ actRight0 * side * CRUISE_OFFSET_MIN
-			+ actFwd0 * CRUISE_LEAD
+			- actFwd0 * FOLLOW_DISTANCE
+			+ actSide0 * side * LANE_OFFSET
 		spawnPos = Vector3.new(spawnPos.X, activatorBody.Position.Y, spawnPos.Z)
+		local spawnYaw = cloneYawToSurfaceYaw(actFwd0)
+		-- Snap onto the ground at the decoy's own spawn XZ.
+		local spawnGroundY = sampleGround(spawnPos, spawnYaw)
+		if spawnGroundY then
+			spawnPos = Vector3.new(spawnPos.X, spawnGroundY, spawnPos.Z)
+		end
 
-		cloneBody.CFrame = CFrame.lookAt(spawnPos, spawnPos + actFwd0)
+		-- Face the same way a real kart does (Body's local -X is forward), posed
+		-- exactly how RemoteKartView poses spectated karts so ChassisTilt agrees.
+		cloneBody.CFrame = CFrame.new(spawnPos) * CFrame.fromOrientation(0, spawnYaw, 0)
 
 		for _, d in clone:GetDescendants() do
 			if d:IsA("BasePart") then
@@ -193,10 +354,21 @@ return {
 				d.CanCollide = false
 				d.CanQuery = false
 				d.CanTouch = false
+				-- Force the non-colliding kart group too, in case any cloned
+				-- part (e.g. an inherited overlap probe) carried a colliding
+				-- group over. CanCollide already kills physical contact, but
+				-- this guarantees the decoy can never push players around.
+				pcall(function()
+					d.CollisionGroup = "KartGhost"
+				end)
 			end
 		end
 
 		clone.Parent = clonesFolder
+
+		-- Put a copy of the activator's driver in the seat so the decoy reads
+		-- as a real racer, not an empty kart.
+		mountDriver(clone, ownerId)
 
 		-- Optional cosmetic skin: additive only. We don't replace existing
 		-- decoy parts (that breaks the kinematic Body reference) — we just
@@ -282,53 +454,31 @@ return {
 			echoHolder = makeEchoAttachment(cloneBody)
 		end
 
-		-- ── Kinematic state ─────────────────────────────────────────────
+		-- ── Follower state ──────────────────────────────────────────────
 		local pos = spawnPos
-		local yaw = yawFromForward(actFwd0)
-		local speed = 0
-		local waypoint = spawnPos
-		local waypointSpeed = 60
-		local lastWaypointPick = 0
+		local yaw = spawnYaw -- SurfaceFollow / kart yaw convention
+		local lastPos = spawnPos -- for deriving speed (puff cadence + wheel spin)
 
-		-- ── Behavior FSM ────────────────────────────────────────────────
-		-- States: "Cruise", "Sprint", "Tail", "Joust"
-		-- Each state biases how the waypoint is chosen and how aggressive
-		-- the target speed is. Transitions on a timer + occasional
-		-- triggered swap (e.g. close to activator → start a Joust).
-		local state = "Cruise"
-		local stateUntil = os.clock() + 1.5 + math.random() * 1.2
-
-		local function rollNextState(): (string, number)
-			-- Weighted random — cruise dominates so the clone is mostly
-			-- a believable lane-mate, but the spikes are what sell it.
-			local r = math.random()
-			if r < 0.55 then return "Cruise", 1.8 + math.random() * 1.5
-			elseif r < 0.78 then return "Sprint", 1.2 + math.random() * 0.8
-			elseif r < 0.92 then return "Tail",   1.4 + math.random() * 1.0
-			else                  return "Joust",  0.8 + math.random() * 0.4 end
+		-- Reuse the real kart's cosmetic modules so the decoy tilts to slopes
+		-- and spins/steers its wheels exactly like a driven kart. They read a
+		-- live KartState we mutate each frame — the same contract RemoteKartView
+		-- uses for spectated karts. If the modules can't load, the decoy still
+		-- follows + ground-snaps; it just won't tilt or animate wheels.
+		local mods = getRenderModules()
+		local kartState: any = nil
+		local tiltHandle: any = nil
+		local wheelHandle: any = nil
+		if mods and stats then
+			kartState = mods.Tick.initialState(cloneBody.CFrame, yaw)
+			local synthInput = { tick = 0, steer = 0, throttle = false, brake = false, drift = false, slow = false }
+			wheelHandle = mods.Wheels.attach(clone, kartState, function()
+				return synthInput
+			end, stats)
+			tiltHandle = mods.Tilt.attach(clone, kartState)
 		end
-
-		local function pickWaypoint(actPos: Vector3, actFwd: Vector3, actRight: Vector3, actSpeed: number): (Vector3, number)
-			-- Returns: (waypoint world position, desired forward speed)
-			-- Anchor the waypoint to where the activator IS RIGHT NOW so the
-			-- clone is always reacting to live position, not a stale snapshot.
-			if state == "Cruise" then
-				local lateral = CRUISE_OFFSET_MIN + math.random() * (CRUISE_OFFSET_MAX - CRUISE_OFFSET_MIN)
-				local lead = CRUISE_LEAD + math.random() * 6
-				local p = actPos + actRight * side * lateral + actFwd * lead
-				return Vector3.new(p.X, actPos.Y, p.Z), math.max(actSpeed * 1.0, 70)
-			elseif state == "Sprint" then
-				local lateral = (math.random() - 0.5) * 18
-				local p = actPos + actRight * lateral + actFwd * (SPRINT_LEAD + math.random() * 10)
-				return Vector3.new(p.X, actPos.Y, p.Z), TOP_SPEED
-			elseif state == "Tail" then
-				local lateral = side * (CRUISE_OFFSET_MIN + math.random() * 8)
-				local p = actPos + actRight * lateral + actFwd * (TAIL_TRAIL - math.random() * 8)
-				return Vector3.new(p.X, actPos.Y, p.Z), math.max(actSpeed * 0.9, 55)
-			else -- Joust: aim across the activator's nose, then peel
-				local p = actPos + actRight * (-side) * 4 + actFwd * JOUST_OVERSHOOT
-				return Vector3.new(p.X, actPos.Y, p.Z), TOP_SPEED
-			end
+		local function stopCosmetics()
+			if tiltHandle then tiltHandle.detach() tiltHandle = nil end
+			if wheelHandle then wheelHandle.detach() wheelHandle = nil end
 		end
 
 		-- Exhaust puffs from a rear emitter point so the decoy looks alive.
@@ -344,7 +494,8 @@ return {
 			puff.CanQuery = false
 			puff.CanTouch = false
 			puff.Transparency = 0.35
-			local back = cloneBody.CFrame * CFrame.new(0, 0.2, 3.5)
+			-- Kart visual forward is local -X, so the rear emitter point is +X.
+			local back = cloneBody.CFrame * CFrame.new(3.5, 0.2, 0)
 			puff.CFrame = back
 			puff.Parent = workspace
 			TweenService:Create(puff, TweenInfo.new(0.4, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), {
@@ -355,79 +506,73 @@ return {
 		end
 
 		local alive = true
-		local conn: RBXScriptConnection? = nil
-		conn = RunService.Heartbeat:Connect(function(dt)
+		local renderBindName = "CloneCar_" .. tostring(nextCloneBindId)
+		nextCloneBindId += 1
+
+		-- Pose at Camera-2 (just like RemoteKartView) so ChassisTilt at Camera-1
+		-- reads our fresh yaw-only pivot and layers the slope tilt on top.
+		local function stopFollow()
+			if not alive then return end
+			alive = false
+			pcall(function()
+				RunService:UnbindFromRenderStep(renderBindName)
+			end)
+		end
+
+		RunService:BindToRenderStep(renderBindName, Enum.RenderPriority.Camera.Value - 2, function(dt)
 			if not alive then return end
 			if not activatorBody.Parent or not cloneBody.Parent then
-				alive = false
-				if conn then conn:Disconnect() end
+				stopFollow()
+				stopCosmetics()
 				return
 			end
 
-			-- State transitions
 			local now = os.clock()
-			if now >= stateUntil then
-				state, stateUntil = rollNextState()
-				stateUntil = now + stateUntil
-				-- Flip lane often when entering Cruise / Tail so the clone
-				-- doesn't camp the same side forever.
-				if state == "Cruise" or state == "Tail" then
-					if math.random() < 0.6 then side = -side end
-				end
-				lastWaypointPick = 0 -- force a fresh waypoint immediately
-			end
 
-			-- Activator basis
-			local actRight = Vector3.new(activatorBody.CFrame.RightVector.X, 0, activatorBody.CFrame.RightVector.Z)
-			actRight = if actRight.Magnitude < 1e-3 then Vector3.new(1, 0, 0) else actRight.Unit
-			local actFwd = Vector3.new(activatorBody.CFrame.LookVector.X, 0, activatorBody.CFrame.LookVector.Z)
+			-- Activator basis (flattened). Forward = Body's local -X (-RightVector);
+			-- LookVector is the lateral lane axis.
+			local actCF = activatorBody.CFrame
+			local actFwd = Vector3.new(-actCF.RightVector.X, 0, -actCF.RightVector.Z)
 			actFwd = if actFwd.Magnitude < 1e-3 then Vector3.new(0, 0, -1) else actFwd.Unit
-			local actVel = activatorBody.AssemblyLinearVelocity
-			local actSpeed = Vector3.new(actVel.X, 0, actVel.Z).Magnitude
+			local actSide = Vector3.new(actCF.LookVector.X, 0, actCF.LookVector.Z)
+			actSide = if actSide.Magnitude < 1e-3 then Vector3.new(1, 0, 0) else actSide.Unit
 
-			-- Re-pick waypoint when reached, when stale, or when state changed
-			local flatToWp = Vector3.new(waypoint.X - pos.X, 0, waypoint.Z - pos.Z)
-			if flatToWp.Magnitude < WAYPOINT_REACHED or (now - lastWaypointPick) > 1.0 then
-				local wp, desired = pickWaypoint(activatorBody.Position, actFwd, actRight, actSpeed)
-				waypoint = wp
-				waypointSpeed = desired
-				lastWaypointPick = now
+			-- Fixed formation target: a constant offset behind + to one side of
+			-- the activator. No leading, no lane-swapping — it just holds station.
+			local target = activatorBody.Position
+				- actFwd * FOLLOW_DISTANCE
+				+ actSide * side * LANE_OFFSET
+
+			-- Match the activator's heading exactly (no independent spin/drift).
+			local targetYaw = cloneYawToSurfaceYaw(actFwd)
+			yaw += shortestArcDelta(targetYaw, yaw) * clamp01(YAW_SMOOTH * dt)
+
+			-- Own ground check at the decoy's own XZ + heading: gives the rest Y
+			-- (so it rides slopes instead of sinking) and the slope normal for
+			-- ChassisTilt. Fall back to the player's Y if nothing's under it.
+			local groundTargetY, groundNormal = sampleGround(target, yaw)
+			target = Vector3.new(target.X, groundTargetY or activatorBody.Position.Y, target.Z)
+
+			-- Ease toward the target so it glides into place instead of snapping.
+			pos = pos:Lerp(target, clamp01(POS_SMOOTH * dt))
+
+			-- Yaw-only pose; ChassisTilt applies tilt via Body.PivotOffset after.
+			clone:PivotTo(CFrame.new(pos) * CFrame.fromOrientation(0, yaw, 0))
+
+			-- Speed from per-frame displacement, for puff cadence + wheel spin.
+			local speed = if dt > 1e-4 then (pos - lastPos).Magnitude / dt else 0
+			lastPos = pos
+
+			if kartState then
+				kartState.position = pos
+				kartState.yaw = yaw
+				kartState.velocity = speed
+				kartState.velDirAngle = yaw
+				kartState.lastGroundNormal = groundNormal or Vector3.yAxis
+				kartState.onGround = groundTargetY ~= nil
 			end
 
-			-- Desired speed eases off near the waypoint so the clone doesn't shoot past
-			local toWp = Vector3.new(waypoint.X - pos.X, 0, waypoint.Z - pos.Z)
-			local toWpDist = toWp.Magnitude
-			local desiredSpeed = waypointSpeed
-			if toWpDist < 12 then
-				desiredSpeed = math.max(desiredSpeed * 0.6, 40)
-			end
-
-			-- Steer: rotate yaw toward direction of waypoint, capped by MAX_TURN_RATE
-			if toWpDist > 1e-3 then
-				local desiredYaw = math.atan2(-toWp.Unit.X, -toWp.Unit.Z)
-				local delta = shortestArcDelta(desiredYaw, yaw)
-				local maxStep = MAX_TURN_RATE * dt
-				if delta > maxStep then delta = maxStep
-				elseif delta < -maxStep then delta = -maxStep end
-				yaw += delta
-			end
-
-			-- Throttle: accel/decel toward desired speed
-			if speed < desiredSpeed then
-				speed = math.min(desiredSpeed, speed + ACCEL * dt)
-			else
-				speed = math.max(desiredSpeed, speed - DECEL * dt)
-			end
-
-			-- Integrate position along current heading
-			local heading = Vector3.new(-math.sin(yaw), 0, -math.cos(yaw))
-			pos = pos + heading * (speed * dt)
-			-- Keep clone planar at activator's Y so it stays on-road
-			pos = Vector3.new(pos.X, activatorBody.Position.Y, pos.Z)
-
-			cloneBody.CFrame = CFrame.new(pos) * CFrame.fromOrientation(0, yaw, 0)
-
-			-- Exhaust puff cadence scales with speed; never below 0.18s apart
+			-- Exhaust puff cadence scales with speed; never below 0.12s apart
 			local puffGap = math.max(0.12, 0.5 - speed / 400)
 			if now - lastPuff > puffGap then
 				emitPuff()
@@ -440,8 +585,11 @@ return {
 		-- pops. Reads like the decoy "wiped out" — much more fun than a
 		-- silent transparency tween.
 		task.delay(LIFETIME, function()
-			alive = false
-			if conn then conn:Disconnect() end
+			stopFollow()
+			-- Detach tilt/wheels first: ChassisTilt.detach resets Body.PivotOffset
+			-- to identity, so the direct cloneBody.CFrame writes in the spin below
+			-- aren't fighting a leftover tilt offset.
+			stopCosmetics()
 			if not clone.Parent then return end
 
 			local spinStart = os.clock()

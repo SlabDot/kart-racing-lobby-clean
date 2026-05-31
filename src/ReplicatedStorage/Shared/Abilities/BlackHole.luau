@@ -6,12 +6,26 @@ local Debris = game:GetService("Debris")
 local Karts = require(script.Parent.Util:WaitForChild("Karts"))
 local Scope = require(script.Parent.Util:WaitForChild("Scope"))
 local Assets = require(script.Parent.Util:WaitForChild("Assets"))
+local Effects = require(script.Parent.Util:WaitForChild("Effects"))
 
 local SUCTION_DURATION = 4.0
 local COLLAPSE_DURATION = 0.5
-local SUCTION_RADIUS = 30
-local SUCTION_INNER = 5      -- below this, don't pull (avoid karts merging into the hole)
-local LAUNCH_RADIUS = 18
+-- Only karts within LAUNCH_RADIUS of the hole at collapse get flung. The
+-- suction radius itself now lives in Effects' Vortex kind (server-stamped,
+-- radius-gated each tick), so it isn't duplicated here.
+local LAUNCH_RADIUS = 34
+-- Fling velocities (studs/sec): outward shove + upward kick at collapse. Tuned
+-- big -- after being whirled into the throat, the collapse should YEET the
+-- victims up and out for a dramatic payoff (they keep air control on the way).
+local LAUNCH_OUT_SPEED = 65
+local LAUNCH_UP_SPEED = 58
+
+-- Where the hole sits relative to the activator: 12 studs behind, 2 up so
+-- it hovers at kart-eye-level. Shared by the server gameplay stamp and the
+-- per-client visual so both land in the same spot.
+local function holePosition(body: BasePart): Vector3
+	return body.Position - body.CFrame.LookVector * 12 + Vector3.new(0, 2, 0)
+end
 
 local CORE_COLOR = Color3.fromRGB(40, 20, 80)
 local DISC_COLOR = Color3.fromRGB(170, 70, 230)
@@ -105,6 +119,37 @@ return {
 	Icon = "🕳️",
 	Description = "Drops a singularity behind you that sucks in racers, then flings them.",
 	Cooldown = 18.0,
+	-- Authoritative gameplay. Stamp a Vortex pull (toward the hole) on every
+	-- opponent for the suction window; each victim's own integrator reads the
+	-- stamp and drags itself in, radius-gated per tick. At the deadline, fling
+	-- whoever's still near the throat up and outward. Runs once on the server;
+	-- the attribute writes replicate so every client's sim agrees.
+	OnServerActivated = function(ownerId: number)
+		local activator = Karts.findByOwner(ownerId)
+		local body = Karts.getBody(activator)
+		if not body then return end
+		local holePos = holePosition(body)
+
+		for _, opp in Karts.opponents(ownerId) do
+			Effects.singularity(opp.kart, holePos, SUCTION_DURATION)
+		end
+
+		task.delay(SUCTION_DURATION, function()
+			for _, opp in Karts.opponents(ownerId) do
+				if not opp.body.Parent then continue end
+				-- Clear the pull first so this tick is a clean launch, not a
+				-- tug-of-war between Vortex (order 15) and Fling (order 65).
+				Effects.clear(opp.kart, "Vortex")
+				local away = opp.body.Position - holePos
+				local flat = Vector3.new(away.X, 0, away.Z)
+				if flat.Magnitude > LAUNCH_RADIUS then continue end
+				-- Degenerate (kart sitting on the throat): pick an arbitrary
+				-- horizontal so it still gets thrown somewhere.
+				local dir = if flat.Magnitude > 1e-3 then flat.Unit else Vector3.new(1, 0, 0)
+				Effects.fling(opp.kart, dir, LAUNCH_OUT_SPEED, LAUNCH_UP_SPEED)
+			end
+		end)
+	end,
 	OnActivated = function(ownerId: number, _abilityId: string, _kartModel: Model?)
 		local activator = Karts.findByOwner(ownerId)
 		local body = Karts.getBody(activator)
@@ -112,10 +157,8 @@ return {
 
 		local scope = Scope.new()
 
-		-- "Behind" = opposite of LookVector. Drop the hole 12 studs back,
-		-- 2 studs up so it sits at kart-eye-level.
-		local backVec = -body.CFrame.LookVector
-		local holePos = body.Position + backVec * 12 + Vector3.new(0, 2, 0)
+		-- Same spot the server stamps the Vortex pull toward (behind the kart).
+		local holePos = holePosition(body)
 
 		-- Asset model first; on miss, build the procedural layered vortex.
 		local assetVortex = Assets.get("BlackHole", "Models/Vortex")
@@ -171,39 +214,9 @@ return {
 			scope:Add(hum)
 		end
 
-		local elapsed = 0
-
-		scope:Connect(RunService.Heartbeat, function(dt)
-			elapsed += dt
-			if elapsed >= SUCTION_DURATION then return end
-			for _, opp in Karts.opponents(ownerId) do
-				local toHole = holePos - opp.body.Position
-				local dist = toHole.Magnitude
-				if dist > SUCTION_RADIUS or dist < SUCTION_INNER then continue end
-				local dir = toHole.Unit
-				TweenService:Create(
-					opp.body,
-					TweenInfo.new(0.08, Enum.EasingStyle.Linear),
-					{ CFrame = opp.body.CFrame + dir * 0.6 }
-				):Play()
-			end
-		end)
-
+		-- Gameplay (suction + fling) is server-driven via Effects; this client
+		-- path only owns the visuals. At the suction deadline, collapse them.
 		task.delay(SUCTION_DURATION, function()
-			-- Launch phase. Cleanup happens after the collapse via scope.
-			for _, opp in Karts.opponents(ownerId) do
-				local away = opp.body.Position - holePos
-				local dist = away.Magnitude
-				if dist > LAUNCH_RADIUS then continue end
-				local dir = if dist > 0.001 then away.Unit else Vector3.new(1, 0, 0)
-				local target = opp.body.CFrame + dir * 25 + Vector3.new(0, 15, 0)
-				TweenService:Create(
-					opp.body,
-					TweenInfo.new(COLLAPSE_DURATION, Enum.EasingStyle.Quad, Enum.EasingDirection.Out),
-					{ CFrame = target }
-				):Play()
-			end
-
 			-- Collapse visuals: fade every BasePart we spawned inside the
 			-- scope. Scope:Clean will Destroy them when the timer hits.
 			for _, item in (scope :: any).items do

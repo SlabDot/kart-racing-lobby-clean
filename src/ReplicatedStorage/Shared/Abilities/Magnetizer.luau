@@ -1,6 +1,5 @@
 --!strict
 local CollectionService = game:GetService("CollectionService")
-local Debris = game:GetService("Debris")
 local RunService = game:GetService("RunService")
 
 local Karts = require(script.Parent.Util:WaitForChild("Karts"))
@@ -23,10 +22,33 @@ local function tagAsProbe(inst: Instance)
 	end
 end
 
+-- Collect every emitter/beam/trail under `root` (and root itself) that is
+-- currently ENABLED, into `into`. We only ever toggle these, so effects the
+-- artist authored OFF stay off -- the engage/disengage just flips the ones
+-- that were "on".
+local TOGGLE_CLASSES = { ParticleEmitter = true, Beam = true, Trail = true }
+local function collectEnabled(root: Instance?, into: { Instance })
+	if not root then return end
+	local function consider(x: Instance)
+		if TOGGLE_CLASSES[x.ClassName] and (x :: any).Enabled then
+			table.insert(into, x)
+		end
+	end
+	consider(root)
+	for _, d in root:GetDescendants() do
+		consider(d)
+	end
+end
+
 local CONFIG = {
 	-- Targeting range
 	PullMinStuds = 5,
 	PullMaxStuds = 50,
+	-- Proximity at which the welded magnet VFX ENGAGES. While a target is
+	-- within this many studs the rig (OnEffects emitters + Beam1/Beam2 +
+	-- EndBeam) switches on and the beam tracks them; beyond it the whole rig
+	-- switches off so the magnet only "fires" when something's actually near.
+	EngageRange = 50,
 	-- LoS per relationship. Allies skip the wall check by default —
 	-- helping a teammate is forgiving and avoids the false-rejection
 	-- where the LoS raycast grazes the track on banked turns. Enemies
@@ -35,13 +57,18 @@ local CONFIG = {
 	RequireLineOfSightAlly = false,
 	RequireLineOfSightEnemy = true,
 
+	-- How long the magnet DEVICE stays equipped + scanning (the prop, the
+	-- proximity engage/disengage, the VFX rig). This is the "magnet time".
+	-- Keep it <= Cooldown so two casts can't overlap into duplicate props.
+	MagnetDuration = 20,
+
 	-- Ally branch: mutual top-speed buff (drafting). +AllyBoostMag to
 	-- the cap on both karts for AllyDurSec so they naturally stay close.
-	AllyDurSec = 15,
+	AllyDurSec = 18,
 	AllyBoostMag = 35,
 
 	-- Enemy branch: slowdown to EnemySlowFactor of normal top speed.
-	EnemyDurSec = 8,
+	EnemyDurSec = 12,
 	EnemySlowFactor = 0.5,
 
 	-- Magnet prop placement. Per-kart mount attachment (Karts.getMount)
@@ -66,7 +93,19 @@ local CONFIG = {
 	ArcColorAlly = Color3.fromRGB(120, 240, 140),
 	ArcColorEnemy = Color3.fromRGB(140, 230, 255),
 
-	Cooldown = 22.0,
+	-- EndBeam endpoint placement on the TARGET, in the target's LOCAL frame so
+	-- it stays parallel to them as they turn (offset rides + rotates with the
+	-- kart). The kart's visual FRONT is local -X and up is +Y, so these knobs
+	-- read naturally: + Ahead = toward the target's nose, + Down = lower,
+	-- + Side = toward the target's left/right. Sitting it on the bare pivot
+	-- looked wrong, so nudge it ahead/down to taste.
+	EndBeamAheadStuds = 3.0,
+	EndBeamDownStuds = 1.5,
+	EndBeamSideStuds = 0,
+
+	-- Cooldown (the "delay" before you can re-equip the magnet). Kept >=
+	-- MagnetDuration (20) so a recast can't overlap into duplicate props.
+	Cooldown = 35.0,
 }
 
 -- World CFrame at which the magnet should weld onto the activator's
@@ -96,10 +135,15 @@ return {
 	Id = "Magnetizer",
 	Name = "Magnetizer",
 	Icon = "🧲",
-	Description = "Magnet locks the closest kart in front. Ally → mutual top-speed boost. Enemy → slowdown.",
+	Description = "Equip the magnet: it pulses on whenever a kart comes near. Ally → mutual top-speed boost. Enemy → slowdown.",
 	Cooldown = CONFIG.Cooldown,
 	Config = CONFIG,
 
+	-- ALWAYS activatable: the magnet is a device you switch on, not a shot
+	-- that needs a lock. We still look for a kart in range to drive the
+	-- one-time ally-boost / enemy-slow, and stamp it for the server; if
+	-- there's nobody, we clear any stale lock and activate anyway (the
+	-- proximity rig in OnActivated engages whoever shows up).
 	CanActivate = function(ownerId: number): (boolean, string?)
 		local activator = Karts.findByOwner(ownerId)
 		if not activator then return false, "no-kart" end
@@ -130,8 +174,13 @@ return {
 			target = ally or enemy
 		end
 
-		if not target then return false, "no-target" end
-		Targeting.stampLockedTarget(activator, "Magnetizer", target.kart)
+		if target then
+			Targeting.stampLockedTarget(activator, "Magnetizer", target.kart)
+		else
+			-- No one in range: drop any stale lock so OnServerActivated
+			-- doesn't re-apply an effect to a kart from a previous cast.
+			Targeting.clearLockedTarget(activator, "Magnetizer")
+		end
 		return true
 	end,
 
@@ -173,26 +222,11 @@ return {
 
 		local scope = Scope.new()
 
-		-- Read the server-stamped target BEFORE the lock is cleared.
-		local target = Targeting.getLockedTarget(activator, "Magnetizer")
-		if not target then
-			scope:Clean()
-			return
-		end
-		local lockedBody = Karts.getBody(target)
-		if not lockedBody then
-			scope:Clean()
-			return
-		end
-		local lockedAlly = Karts.areAllies(activator, target)
-		local duration = if lockedAlly then CONFIG.AllyDurSec else CONFIG.EnemyDurSec
-		local arcColor = if lockedAlly then CONFIG.ArcColorAlly else CONFIG.ArcColorEnemy
-
-		-- Magnet attachment sitting on top of the kart body. Asset model
-		-- if authored, else a glowing horseshoe-style procedural prop:
-		-- two red prongs joined by a dark crossbar.
-		local magnetHolder: Instance? = nil
-		local magnetAttach: Attachment? = nil  -- arc endpoint
+		-- The magnet always equips for MagnetDuration -- no locked target
+		-- required. The one-time ally-boost / enemy-slow (if anyone was in
+		-- range at cast) is handled server-side; here the device just spawns
+		-- and the proximity loop engages whoever comes near.
+		local duration = CONFIG.MagnetDuration
 
 		local function nonCollidable(p: BasePart)
 			p.Anchored = false
@@ -209,8 +243,19 @@ return {
 			w.Parent = child
 		end
 
+		-- Magnet prop welded onto the activator. Asset model if authored
+		-- (carries Beam1/Beam2 anchors + EndBeam + any authored Beams/VFX);
+		-- else a simple procedural crossbar prop. No laser is drawn in code
+		-- anymore -- the beam look lives entirely in the authored model.
+		local magnetHolder: Instance? = nil
+		local magnetPrim: BasePart? = nil
+		-- EndBeam must NOT weld to the activator -- it rides the target. We
+		-- find it before welding so we can skip it (and its descendants).
+		local endBeamInst: Instance? = nil
+
 		local assetMagnet = Assets.get("Magnetizer", "Models/Magnet")
 		if assetMagnet then
+			endBeamInst = assetMagnet:FindFirstChild("EndBeam", true)
 			if assetMagnet:IsA("BasePart") then
 				nonCollidable(assetMagnet)
 				assetMagnet.CFrame = magnetMountCFrame(activator, body)
@@ -219,8 +264,7 @@ return {
 				tagAsProbe(assetMagnet)
 				scope:Add(assetMagnet)
 				magnetHolder = assetMagnet
-				magnetAttach = Instance.new("Attachment")
-				magnetAttach.Parent = assetMagnet
+				magnetPrim = assetMagnet
 			elseif assetMagnet:IsA("Model") then
 				-- Auto-resolve PrimaryPart if the artist didn't set one.
 				local prim = assetMagnet.PrimaryPart
@@ -233,27 +277,30 @@ return {
 					for _, d in assetMagnet:GetDescendants() do
 						if d:IsA("BasePart") then
 							nonCollidable(d)
-							if d ~= prim then weldTo(prim, d) end
+							-- Skip welding the EndBeam (and anything under it):
+							-- it gets detached below to follow the target.
+							local isEndBeam = endBeamInst ~= nil
+								and (d == endBeamInst or d:IsDescendantOf(endBeamInst :: Instance))
+							if d ~= prim and not isEndBeam then weldTo(prim, d) end
 						end
 					end
 					weldTo(body, prim)
-					magnetAttach = Instance.new("Attachment")
-					magnetAttach.Parent = prim
+					magnetPrim = prim
 				end
 				assetMagnet.Parent = activator
 				tagAsProbe(assetMagnet)
 				scope:Add(assetMagnet)
 				magnetHolder = assetMagnet
-			elseif assetMagnet:IsA("Attachment") then
-				assetMagnet.Parent = body
+			else
+				assetMagnet.Parent = activator
 				scope:Add(assetMagnet)
-				magnetAttach = assetMagnet
+				magnetHolder = assetMagnet
 			end
 		end
 
-		if not magnetAttach then
-			-- Procedural fallback: a red glowing crossbar with two prongs
-			-- and a tip attachment for the arc endpoint.
+		if not magnetHolder then
+			-- Procedural fallback prop (no authored beams): a red glowing
+			-- crossbar with two prongs. Targets still get the particles below.
 			local magnet = Instance.new("Part")
 			magnet.Name = "MagnetProp"
 			magnet.Size = Vector3.new(1.6, 1.4, 0.8)
@@ -266,6 +313,7 @@ return {
 			tagAsProbe(magnet)
 			scope:Add(magnet)
 			magnetHolder = magnet
+			magnetPrim = magnet
 
 			for _, dx in { -0.6, 0.6 } do
 				local prong = Instance.new("Part")
@@ -285,80 +333,154 @@ return {
 			light.Range = 12
 			light.Brightness = 2
 			light.Parent = magnet
-
-			local att = Instance.new("Attachment")
-			att.Name = "MagnetTip"
-			att.Position = Vector3.new(0, 1.8, 0)
-			att.Parent = magnet
-			magnetAttach = att
 		end
 
-		-- Activation chime if the artist authored Sounds/Chime under
-		-- AbilityAssets/Magnetizer.
-		if magnetHolder and magnetHolder:IsA("BasePart") then
-			Assets.playSound("Magnetizer", "Chime", magnetHolder, 0.8)
+		-- Activation chime if the artist authored Sounds/Chime.
+		if magnetPrim then
+			Assets.playSound("Magnetizer", "Chime", magnetPrim, 0.8)
 		end
 
-		-- Single arc to the locked target. Built once, jittered each
-		-- frame, destroyed on scope end.
-		local endAtt = Instance.new("Attachment")
-		endAtt.Name = "MagnetArcEnd"
-		endAtt.Parent = lockedBody
-		scope:Add(endAtt)
-		local beam = Instance.new("Beam")
-		beam.Attachment0 = magnetAttach
-		beam.Attachment1 = endAtt
-		beam.FaceCamera = true
-		beam.LightEmission = 1
-		beam.LightInfluence = 0
-		beam.Width0 = 0.6
-		beam.Width1 = 0.2
-		beam.Color = ColorSequence.new(arcColor)
-		beam.Transparency = NumberSequence.new({
-			NumberSequenceKeypoint.new(0, 0.1),
-			NumberSequenceKeypoint.new(0.5, 0.4),
-			NumberSequenceKeypoint.new(1, 0.1),
-		})
-		beam.Texture = "rbxasset://textures/particles/sparkles_main.dds"
-		beam.TextureLength = 4
-		beam.TextureSpeed = 6
-		beam.Segments = 8
-		beam.Parent = magnetAttach
-		scope:Add(beam)
+		-- EndBeam drives the far end of whatever beam/VFX the model authors.
+		-- Detach it from the welded magnet so it can follow the TARGET (your
+		-- authored Beams reference its attachment by instance, so they stretch
+		-- to wherever it goes). Part -> anchored + driven by CFrame each frame
+		-- (with fallbacks). Attachment -> reparented onto the target body so
+		-- it simply rides along.
+		-- Offset in the target's LOCAL frame (front = -X, down = -Y, side = +Z),
+		-- so the endpoint rides + rotates with the target and stays parallel.
+		local endBeamOffset = CFrame.new(
+			-CONFIG.EndBeamAheadStuds,
+			-CONFIG.EndBeamDownStuds,
+			CONFIG.EndBeamSideStuds
+		)
+		local endBeamPart: BasePart? = nil
+		local endBeamAtt: Attachment? = nil
+		local savedEndCF: CFrame? = nil
+		if endBeamInst and endBeamInst:IsA("BasePart") then
+			for _, w in endBeamInst:GetChildren() do
+				if w:IsA("WeldConstraint") or w:IsA("Weld") then w:Destroy() end
+			end
+			local p = endBeamInst :: BasePart
+			p.Anchored = true
+			p.CanCollide = false
+			p.CanQuery = false
+			p.CanTouch = false
+			savedEndCF = p.CFrame
+			p.Parent = workspace
+			scope:Add(p)
+			endBeamPart = p
+		elseif endBeamInst and endBeamInst:IsA("Attachment") then
+			local a = endBeamInst :: Attachment
+			savedEndCF = a.WorldCFrame
+			scope:Add(a)
+			endBeamAtt = a -- (re)parented onto the engaged kart in the loop
+		end
 
+		-- Fallback endpoint when there's no live target: 2 studs ahead of the
+		-- Beam1/Beam2 midpoint on the activator's magnet, else the saved spawn pose.
+		local function fallbackEndCF(): CFrame?
+			local function anchorCF(name: string): CFrame?
+				local inst = magnetHolder and magnetHolder:FindFirstChild(name, true)
+				if inst and inst:IsA("Attachment") then return inst.WorldCFrame end
+				if inst and inst:IsA("BasePart") then return inst.CFrame end
+				return nil
+			end
+			local c1, c2 = anchorCF("Beam1"), anchorCF("Beam2")
+			if c1 and c2 then
+				local mid = c1.Position:Lerp(c2.Position, 0.5)
+				return CFrame.new(mid + (-body.CFrame.RightVector) * 2)
+			end
+			return savedEndCF
+		end
+
+		-- Clone the authored particle emitters. They aren't parented yet --
+		-- they get (re)bound onto whichever kart the magnet is engaging.
+		-- Path is forgiving: VFX/<name> then <name>.
+		local particleClones: { Instance } = {}
+		local function loadParticle(name: string)
+			local fx = Assets.get("Magnetizer", "VFX/" .. name) or Assets.get("Magnetizer", name)
+			if not fx then return end
+			if fx:IsA("BasePart") then
+				nonCollidable(fx)
+				tagAsProbe(fx)
+			end
+			table.insert(particleClones, fx)
+			scope:Add(fx)
+		end
+		loadParticle("Breaking Apart Dark")
+		loadParticle("Different Lightning")
+
+		-- The whole magnet VFX rig, toggled as one. Capture the authored-ON
+		-- effects across OnEffects folder + Beam1/Beam2 + EndBeam (found at any
+		-- depth) + the target crackle; engage/disengage only flips those.
+		-- (Instance refs stay valid no matter where they're later reparented.)
+		local engagedFx: { Instance } = {}
+		collectEnabled(magnetHolder and magnetHolder:FindFirstChild("OnEffects", true), engagedFx)
+		collectEnabled(magnetHolder and magnetHolder:FindFirstChild("Beam1", true), engagedFx)
+		collectEnabled(magnetHolder and magnetHolder:FindFirstChild("Beam2", true), engagedFx)
+		collectEnabled(endBeamInst, engagedFx)
+		for _, fx in particleClones do collectEnabled(fx, engagedFx) end
+
+		local lastEngaged: boolean? = nil
+		local function setEngaged(on: boolean)
+			if on == lastEngaged then return end -- only flip on change
+			lastEngaged = on
+			for _, e in engagedFx do (e :: any).Enabled = on end
+		end
+
+		-- Bind the EndBeam endpoint + target crackle onto the kart currently
+		-- being engaged. Only reparents when the engaged kart CHANGES.
+		local boundBody: BasePart? = nil
+		local function bindToTarget(b: BasePart)
+			if b == boundBody then return end
+			boundBody = b
+			if endBeamAtt then
+				endBeamAtt.Parent = b
+				endBeamAtt.CFrame = endBeamOffset
+			end
+			for _, fx in particleClones do
+				if fx:IsA("BasePart") then
+					for _, w in fx:GetChildren() do
+						if w:IsA("WeldConstraint") and w.Name == "MagFxWeld" then w:Destroy() end
+					end
+					fx.CFrame = b.CFrame
+					local w = Instance.new("WeldConstraint")
+					w.Name = "MagFxWeld"
+					w.Part0 = b
+					w.Part1 = fx
+					w.Parent = fx
+					fx.Parent = b.Parent
+				else
+					fx.Parent = b -- emitters/attachments ride the body
+				end
+			end
+		end
+
+		-- Start disengaged so authored "on" emitters don't flash before the
+		-- first proximity check this frame.
+		setEngaged(false)
+
+		-- The magnet runs on PROXIMITY: it starts when any opponent is within
+		-- EngageRange and stops when none are. Each frame we grab the nearest
+		-- in-range opponent and point the rig at them; if there's no one, the
+		-- whole rig switches off and EndBeam falls back. Aborts if our body dies.
 		scope:Connect(RunService.Heartbeat, function()
-			-- Activator OR target can disappear mid-effect — abort visuals.
-			if not body.Parent or not magnetAttach or not magnetAttach.Parent then
+			if not body.Parent or not activator.Parent then
 				scope:Clean()
 				return
 			end
-			if not lockedBody.Parent then
-				scope:Clean()
-				return
+			local near = Karts.findNearestOpponent(activator, ownerId, CONFIG.EngageRange)
+			local nearBody = if near then near.body else nil
+			setEngaged(nearBody ~= nil)
+			if nearBody then
+				bindToTarget(nearBody)
+				if endBeamPart then
+					endBeamPart.CFrame = nearBody.CFrame * endBeamOffset
+				end
+			elseif endBeamPart then
+				local fb = fallbackEndCF()
+				if fb then endBeamPart.CFrame = fb end
 			end
-
-			-- Per-frame curve jitter so the arc squirms like a live wire.
-			beam.CurveSize0 = (math.random() - 0.5) * 4
-			beam.CurveSize1 = (math.random() - 0.5) * 4
-
-			-- Crackle spark on the target body.
-			local spark = Instance.new("Part")
-			spark.Shape = Enum.PartType.Ball
-			spark.Material = Enum.Material.Neon
-			spark.Color = arcColor
-			spark.Size = Vector3.new(0.6, 0.6, 0.6)
-			spark.Anchored = true
-			spark.CanCollide = false
-			spark.CanQuery = false
-			spark.CanTouch = false
-			spark.Massless = true
-			spark.CFrame = lockedBody.CFrame * CFrame.new(
-				math.random(-15, 15) / 10,
-				math.random(-5, 15) / 10,
-				math.random(-15, 15) / 10
-			)
-			spark.Parent = workspace
-			Debris:AddItem(spark, 0.1)
 		end)
 
 		task.delay(duration, function() scope:Clean() end)

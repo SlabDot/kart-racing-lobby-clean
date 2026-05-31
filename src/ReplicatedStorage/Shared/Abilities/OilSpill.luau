@@ -7,6 +7,7 @@ local Assets = require(script.Parent.Util:WaitForChild("Assets"))
 local VFX = require(script.Parent.Util:WaitForChild("VFX"))
 local Scope = require(script.Parent.Util:WaitForChild("Scope"))
 local Traps = require(script.Parent.Util:WaitForChild("Traps"))
+local Effects = require(script.Parent.Util:WaitForChild("Effects"))
 
 local CONFIG = {
 	-- Placement
@@ -16,7 +17,11 @@ local CONFIG = {
 	-- Lifetime + trigger
 	LifetimeSeconds = 8,
 	TriggerRadius = 11,
-	StunDurationSeconds = 1.5,
+	-- "Lose traction" = a brief momentum-preserving slow rather than a hard
+	-- stop, so a kart that hits the oil skids and bleeds speed but keeps
+	-- gliding (matches the feel; see ability bug pattern 4).
+	SlipDurationSeconds = 1.5,
+	SlipFactor = 0.45,
 
 	-- Puddle visual (procedural fallback)
 	PuddleDiameterStuds = 22,
@@ -67,7 +72,15 @@ end
 local function slipKart(kart: Model)
 	local body = Karts.getBody(kart)
 	if not body then return end
-	local origCFrame = body.CFrame
+
+	-- Gameplay via the Effects channel. The trap watcher runs on the
+	-- VICTIM's own client (Traps.watchPoint only checks the local kart),
+	-- so stamping Effect_Slow_* here lands on the kart whose integrator
+	-- reads it next tick — the slow actually sticks. The old code tweened
+	-- body.CFrame directly, which the integrator PivotTos over every tick
+	-- (it never moved the kart), and stamped a dead `OilStunUntil`
+	-- attribute that nothing consumed.
+	Effects.slow(kart, CONFIG.SlipFactor, CONFIG.SlipDurationSeconds)
 
 	local skidAtt = Instance.new("Attachment")
 	skidAtt.Parent = body
@@ -92,20 +105,6 @@ local function slipKart(kart: Model)
 	if not Assets.playSound("OilSpill", "Slip", body, 0.8) then
 		VFX.playSound(body, "rbxassetid://9114471324", 0.6)
 	end
-
-	task.spawn(function()
-		local left = origCFrame * CFrame.Angles(0, math.rad(15), 0)
-		local right = origCFrame * CFrame.Angles(0, math.rad(-15), 0)
-		local t1 = TweenService:Create(body, TweenInfo.new(0.1, Enum.EasingStyle.Sine, Enum.EasingDirection.Out), { CFrame = left })
-		t1:Play(); t1.Completed:Wait()
-		if not body.Parent then return end
-		local t2 = TweenService:Create(body, TweenInfo.new(0.15, Enum.EasingStyle.Sine, Enum.EasingDirection.InOut), { CFrame = right })
-		t2:Play(); t2.Completed:Wait()
-		if not body.Parent then return end
-		TweenService:Create(body, TweenInfo.new(0.1, Enum.EasingStyle.Sine, Enum.EasingDirection.InOut), { CFrame = origCFrame }):Play()
-	end)
-
-	kart:SetAttribute("OilStunUntil", os.clock() + CONFIG.StunDurationSeconds)
 end
 
 local function animateSheen(propRoot: Model)

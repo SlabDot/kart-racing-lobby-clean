@@ -1,5 +1,4 @@
 --!strict
-local TweenService = game:GetService("TweenService")
 local Debris = game:GetService("Debris")
 
 local Karts = require(script.Parent.Util:WaitForChild("Karts"))
@@ -7,6 +6,7 @@ local Assets = require(script.Parent.Util:WaitForChild("Assets"))
 local VFX = require(script.Parent.Util:WaitForChild("VFX"))
 local Scope = require(script.Parent.Util:WaitForChild("Scope"))
 local Traps = require(script.Parent.Util:WaitForChild("Traps"))
+local Effects = require(script.Parent.Util:WaitForChild("Effects"))
 
 local CONFIG = {
 	DropBehindStuds = 8,
@@ -20,9 +20,14 @@ local CONFIG = {
 
 	-- Reaction tuning
 	FlashDurationSeconds = 0.1,
-	JoltDistanceStuds = 2,
-	JoltOutSeconds = 0.15,
-	JoltBackSeconds = 0.15,
+	-- Popped tires = lost traction. Routed through the Slow effect (a
+	-- multiplicative cap on forward velocity) instead of a CFrame tween
+	-- so it actually bites the victim's authoritative kart. Momentum-
+	-- preserving: the kart keeps rolling, just capped to SlowFactor of
+	-- top speed for SlowDurationSeconds — the "limping on shredded tires"
+	-- feel the description promises ("damages and slows").
+	SlowFactor = 0.45,
+	SlowDurationSeconds = 2.5,
 
 	Cooldown = 7.0,
 }
@@ -71,7 +76,6 @@ end
 local function popTires(kart: Model)
 	local body = Karts.getBody(kart)
 	if not body then return end
-	local origCFrame = body.CFrame
 	local origColor = body.Color
 
 	body.Color = Color3.fromRGB(255, 50, 50)
@@ -106,13 +110,16 @@ local function popTires(kart: Model)
 		VFX.playSound(body, "rbxassetid://138081500", 0.4)
 	end
 
-	local back = origCFrame * CFrame.new(0, 0, CONFIG.JoltDistanceStuds)
-	local out = TweenService:Create(body, TweenInfo.new(CONFIG.JoltOutSeconds, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), { CFrame = back })
-	out:Play()
-	out.Completed:Connect(function()
-		if not body.Parent then return end
-		TweenService:Create(body, TweenInfo.new(CONFIG.JoltBackSeconds, Enum.EasingStyle.Quad, Enum.EasingDirection.In), { CFrame = origCFrame }):Play()
-	end)
+	-- The actual gameplay. popTires runs on the VICTIM's own client
+	-- (Traps.watchAnyPart only ever tests the local player's kart and
+	-- skips the activator), so stamping the Slow effect here lands on the
+	-- kart whose integrator is running locally — it takes effect on the
+	-- next tick. The old code tweened body.CFrame for a little jolt, which
+	-- the integrator (it PivotTos every kart from authoritative state each
+	-- tick) immediately overwrote: a visual no-op that never slowed anyone,
+	-- so the "slows opponents" promise was dead. Slow caps forward velocity
+	-- while preserving momentum, matching the shredded-tire feel.
+	Effects.slow(kart, CONFIG.SlowFactor, CONFIG.SlowDurationSeconds)
 end
 
 return {

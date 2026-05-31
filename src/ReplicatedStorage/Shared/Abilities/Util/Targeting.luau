@@ -375,6 +375,7 @@ function Targeting.findInSphere(opts: SphereOpts): { SphereHit }
 		if excludeId and (oid :: number) == excludeId then continue end
 		local body = Karts.getBody(m)
 		if not body then continue end
+		if Karts.isCloaked(m) then continue end -- untargetable while cloaked
 
 		local rel = body.Position - origin
 		local distance = Vector3.new(rel.X, 0, rel.Z).Magnitude
@@ -483,6 +484,7 @@ function Targeting.findInConeFrom(opts: ConeFromOpts): { SphereHit }
 		if excludeId and (oid :: number) == excludeId then continue end
 		local body = Karts.getBody(m)
 		if not body then continue end
+		if Karts.isCloaked(m) then continue end -- untargetable while cloaked
 
 		local rel = body.Position - origin
 		local relFlat = Vector3.new(rel.X, 0, rel.Z)
@@ -540,7 +542,10 @@ end
 function Targeting.getLockedTarget(activator: Model, abilityId: string): Model?
 	local id = activator:GetAttribute(attrName(abilityId))
 	if typeof(id) ~= "number" then return nil end
-	return Karts.findByOwner(id :: number)
+	local target = Karts.findByOwner(id :: number)
+	-- A lock stamped before the target cloaked must not resolve — re-validate.
+	if target and Karts.isCloaked(target) then return nil end
+	return target
 end
 
 function Targeting.clearLockedTarget(activator: Model, abilityId: string)

@@ -42,6 +42,7 @@ local Utilities = Shared:WaitForChild("Utilities")
 local Kart = Shared:WaitForChild("Kart")
 local Types = require(Kart:WaitForChild("Types"))
 local ModuleUtils = require(Utilities:WaitForChild("ModuleUtils"))
+local MathUtil = require(Kart:WaitForChild("MathUtil"))
 
 local KartFX = {}
 
@@ -49,6 +50,12 @@ local DEBUG_FX_LOG = false
 
 local STEER_THRESHOLD = 0.1
 local VELOCITY_THRESHOLD = 5
+-- Slip angle (yaw vs motion direction) gating the authored Drifting/Forward trails
+-- on top of Drifting/Back. The slip ramps up to and PINS at the drift cap (60 deg =
+-- DriftMaxSlipAngle) when fully committed, so we only want Forward right up against
+-- that cap. On at 57 deg (essentially maxed), off at 50 (eased out of the slide).
+local SIDEWAYS_SLIP_ON = math.rad(58)
+local SIDEWAYS_SLIP_OFF = math.rad(51)
 
 export type Handle = {
 	detach: () -> (),
@@ -60,6 +67,26 @@ local function collectEffects(folder: Instance, into: { EffectInstance })
 	for _, d in folder:GetDescendants() do
 		if d:IsA("ParticleEmitter") or d:IsA("Trail") then
 			table.insert(into, d :: EffectInstance)
+		end
+	end
+end
+
+-- Collect a folder's FX, but skip anything inside the excluded subfolders (used to
+-- keep the Drifting/Back + Drifting/Forward subfolders out of the base drift list
+-- so they can be toggled independently).
+local function collectEffectsExcluding(folder: Instance, exclude: { Instance? }, into: { EffectInstance })
+	for _, d in folder:GetDescendants() do
+		if d:IsA("ParticleEmitter") or d:IsA("Trail") then
+			local skip = false
+			for _, ex in exclude do
+				if ex and d:IsDescendantOf(ex) then
+					skip = true
+					break
+				end
+			end
+			if not skip then
+				table.insert(into, d :: EffectInstance)
+			end
 		end
 	end
 end
@@ -84,6 +111,10 @@ function KartFX.attach(
 	local driftingTier3Fx: { EffectInstance } = {}
 	local sideTurnsFx: { EffectInstance } = {}
 	local tireTrailsFx: { EffectInstance } = {}
+	-- Authored Drifting subfolders, toggled independently of the base/tier drift FX:
+	-- Back trails the whole slide; Forward only switches on when the drift is sideways.
+	local driftBackFx: { EffectInstance } = {}
+	local driftForwardFx: { EffectInstance } = {}
 	local currentActive: string? = nil
 	local bound = true
 	local trove = ModuleUtils.Trove.new()
@@ -96,7 +127,20 @@ function KartFX.attach(
 
 	local drifting = vfxContainer:FindFirstChild("Drifting")
 	if drifting then
-		collectEffects(drifting, driftingFx)
+		-- Pull Drifting/Back and Drifting/Forward into their own lists; the base
+		-- driftingFx is everything else under Drifting.
+		local backFolder = drifting:FindFirstChild("Back")
+		-- Accept the common misspelling "Foward" so a mis-named rig folder still
+		-- gets controlled (an unfound folder = empty list = we can't disable it, so
+		-- its emitters would play on their authored default = "shown whenever").
+		local forwardFolder = drifting:FindFirstChild("Forward") or drifting:FindFirstChild("Foward")
+		if backFolder then collectEffects(backFolder, driftBackFx) end
+		if forwardFolder then
+			collectEffects(forwardFolder, driftForwardFx)
+		else
+			warn("[KartFX] VFXContainer.Drifting has no 'Forward'/'Foward' subfolder -- Forward trails can't be gated")
+		end
+		collectEffectsExcluding(drifting, { backFolder, forwardFolder }, driftingFx)
 	else
 		warn("[KartFX] VFXContainer.Drifting missing, drifting effect disabled")
 	end
@@ -127,6 +171,8 @@ function KartFX.attach(
 	setEnabled(driftingTier1Fx, false)
 	setEnabled(driftingTier2Fx, false)
 	setEnabled(driftingTier3Fx, false)
+	setEnabled(driftBackFx, false)
+	setEnabled(driftForwardFx, false)
 	setEnabled(sideTurnsFx, false)
 	setEnabled(tireTrailsFx, false)
 
@@ -144,6 +190,8 @@ function KartFX.attach(
 
 	local currentDriftFx: { EffectInstance }? = nil
 	local currentTier = 0
+	local currentForwardOn = false
+	local lastDriftLog = 0
 
 	trove:Connect(RunService.Heartbeat, function()
 		if not bound or not kartModel.Parent then return end
@@ -152,7 +200,11 @@ function KartFX.attach(
 
 		local target: string? = nil
 		local moving = math.abs(state.velocity) > VELOCITY_THRESHOLD
-		if state.onGround and moving then
+		if state.revActive then
+			-- Stationary burnout (brake+gas hold): throw the same Drifting trail/smoke
+			-- the powerslide uses, even though we're not moving.
+			target = "Drifting"
+		elseif state.onGround and moving then
 			if state.drift then
 				target = "Drifting"
 			elseif math.abs(input.steer) > STEER_THRESHOLD and not input.drift then
@@ -176,10 +228,43 @@ function KartFX.attach(
 			end
 		end
 
+		-- Forward trails: switch on only once the slide is sideways enough, updated
+		-- every frame while drifting (not just on transitions). Back is already on.
+		if currentActive == "Drifting" then
+			local slip = math.abs(MathUtil.shortestArcDelta(state.yaw, state.velDirAngle))
+			-- Hysteresis: turn Forward ON only past the high threshold, OFF below the
+			-- low one, so it stays on through small slip wobble while fully sideways.
+			local sideways = currentForwardOn
+			if slip > SIDEWAYS_SLIP_ON then
+				sideways = true
+			elseif slip < SIDEWAYS_SLIP_OFF then
+				sideways = false
+			end
+			if sideways ~= currentForwardOn then
+				currentForwardOn = sideways
+				setEnabled(driftForwardFx, sideways)
+			end
+
+			-- Debug: set workspace attribute Kart_DriftLog = true to print the live
+			-- slip angle (degrees) and the Forward on/off state while drifting.
+			if workspace:GetAttribute("Kart_DriftLog") == true and (os.clock() - lastDriftLog) > 0.15 then
+				lastDriftLog = os.clock()
+				print(string.format(
+					"[DriftFX] slip=%.1f deg  fwd=%s  (on>=%.0f / off<%.0f)  yaw=%.1f velDir=%.1f tier=%d v=%.1f",
+					math.deg(slip), tostring(currentForwardOn),
+					math.deg(SIDEWAYS_SLIP_ON), math.deg(SIDEWAYS_SLIP_OFF),
+					math.deg(state.yaw), math.deg(state.velDirAngle), tier, state.velocity
+				))
+			end
+		end
+
 		if target == currentActive then return end
 
 		if currentActive == "Drifting" then
 			if currentDriftFx then setEnabled(currentDriftFx, false) end
+			setEnabled(driftBackFx, false)
+			setEnabled(driftForwardFx, false)
+			currentForwardOn = false
 			currentDriftFx = nil
 			currentTier = 0
 		elseif currentActive == "SideTurns" then
@@ -191,6 +276,10 @@ function KartFX.attach(
 		if target == "Drifting" then
 			currentDriftFx = fxForTier(tier)
 			setEnabled(currentDriftFx, true)
+			-- Back trails the whole slide; Forward only if already fully sideways on entry.
+			setEnabled(driftBackFx, true)
+			currentForwardOn = math.abs(MathUtil.shortestArcDelta(state.yaw, state.velDirAngle)) > SIDEWAYS_SLIP_ON
+			setEnabled(driftForwardFx, currentForwardOn)
 			currentTier = tier
 		elseif target == "SideTurns" then
 			setEnabled(sideTurnsFx, true)
@@ -211,6 +300,8 @@ function KartFX.attach(
 			setEnabled(driftingTier1Fx, false)
 			setEnabled(driftingTier2Fx, false)
 			setEnabled(driftingTier3Fx, false)
+			setEnabled(driftBackFx, false)
+			setEnabled(driftForwardFx, false)
 			setEnabled(sideTurnsFx, false)
 			setEnabled(tireTrailsFx, false)
 		end

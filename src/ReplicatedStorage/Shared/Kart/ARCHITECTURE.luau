@@ -217,7 +217,7 @@ the per-kart gameplay descriptor. World + Net + Extents are folded in by
 
 Merges:
   1. The kart's PerKart descriptor (`KartConfigs/<Id>.luau`).
-  2. `Tuning.World` (Gravity, MinRampAngle, Restitution, BounceFloorSpeed,
+  2. `Tuning.World` (Gravity, MinRampAngle, Restitution, KartRestitution,
      KartHitboxScale, ...).
   3. `Tuning.Net` (FixedDt = 1/60).
   4. Computed half-extents from `Model:GetBoundingBox`:

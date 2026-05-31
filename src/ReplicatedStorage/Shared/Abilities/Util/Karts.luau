@@ -185,15 +185,17 @@ function Karts.getOwnerPlayer(kart: Model?): Player?
 end
 
 -- Active effect kinds applied to a kart. Effects are stamped as
--- `Effect_<Kind>_Until` number attributes (os.clock() deadline) by
--- whichever ability owns the effect. Returns the kinds whose deadline
--- is still in the future, sorted alphabetically for determinism.
+-- `Effect_<Kind>_Until` number attributes (workspace:GetServerTimeNow()
+-- deadline) by whichever ability owns the effect. Returns the kinds whose
+-- deadline is still in the future, sorted alphabetically for determinism.
 export type EffectName = string
 
 function Karts.getActiveEffects(kart: Model?): { EffectName }
 	local out: { EffectName } = {}
 	if not kart then return out end
-	local now = os.clock()
+	-- Synced server clock to match the stamps (see Effects.luau `now`); the
+	-- stamper and this reader are usually on different machines.
+	local now = workspace:GetServerTimeNow()
 	for name, value in kart:GetAttributes() do
 		if typeof(value) == "number" then
 			local kind = string.match(name, "^Effect_(.+)_Until$")
@@ -264,9 +266,21 @@ function Karts.modelFromDescendant(descendant: Instance?): Model?
 	return nil
 end
 
+-- A kart is "cloaked" (Invisibility) while its Effect_Cloak_Until deadline is
+-- in the future. Cloaked karts are untargetable: opponents() and the Targeting
+-- helpers skip them, so no opponent ability can select one. Synced server clock
+-- to match the stamp (see Effects.luau `now`).
+function Karts.isCloaked(kart: Model?): boolean
+	if not kart then return false end
+	local until_ = kart:GetAttribute("Effect_Cloak_Until")
+	return typeof(until_) == "number" and workspace:GetServerTimeNow() <= until_
+end
+
 -- Every kart in workspace.Karts whose OwnerUserId differs from
--- excludeOwnerId AND that has a Body part. Order is not guaranteed.
-function Karts.opponents(excludeOwnerId: number): { KartRef }
+-- excludeOwnerId AND that has a Body part. Cloaked karts are skipped (so
+-- targeted abilities can't pick an invisible kart); pass includeCloaked = true
+-- to override. Order is not guaranteed.
+function Karts.opponents(excludeOwnerId: number, includeCloaked: boolean?): { KartRef }
 	local out: { KartRef } = {}
 	local folder = getFolder()
 	if not folder then return out end
@@ -275,7 +289,7 @@ function Karts.opponents(excludeOwnerId: number): { KartRef }
 			local oid = m:GetAttribute("OwnerUserId")
 			if typeof(oid) == "number" and oid ~= excludeOwnerId then
 				local body = Karts.getBody(m)
-				if body then
+				if body and (includeCloaked or not Karts.isCloaked(m)) then
 					table.insert(out, { kart = m, body = body, ownerId = oid :: number })
 				end
 			end

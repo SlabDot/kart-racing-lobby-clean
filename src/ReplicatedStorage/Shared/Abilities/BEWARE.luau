@@ -6,19 +6,38 @@ local Karts = require(script.Parent.Util:WaitForChild("Karts"))
 local Assets = require(script.Parent.Util:WaitForChild("Assets"))
 local VFX = require(script.Parent.Util:WaitForChild("VFX"))
 
-local RANGE = 100
-local SPAWN_AHEAD = 14
+-- Studs behind the activator's own kart to drop the wall. No targeting:
+-- it's a defensive trap planted behind you to block whoever's chasing.
+local SPAWN_BEHIND = 14
 local POPUP_TIME = 0.35
 local LIFETIME = 8
 local DESCENT_TIME = 0.4
 local RETICLE_TIME = 0.55
 
+-- Wall geometry. HEIGHT matters for detection, not just looks: the kart
+-- wall-sweep (Kart/WallClassify.isWall) only treats a part as a wall when
+-- its top rises >= MIN_WALL_HEIGHT_ABOVE_KART (5) studs above the kart's
+-- Y -- anything shorter is classified as a drive-over curb and the kart
+-- passes straight through it. The old 6-tall wall centered just above the
+-- kart topped out ~4 studs up, under the threshold, so karts drove over
+-- it. WALL_RISE lifts the center so the bottom sinks into the ground and
+-- the top clears the threshold with margin.
+local WALL_SIZE = Vector3.new(18, 18, 1)
+local TRIM_SIZE = Vector3.new(17, 17, 0.6)
+local WALL_RISE = 5
+-- Static blocking-geometry group so the wall reads to the kart's collision
+-- detection exactly like authored track walls (the overlap probe queries
+-- the "Probes" group, which collides with "Track"). The forward sweep is
+-- group-agnostic raycast, so this is belt-and-suspenders on top of HEIGHT.
+local WALL_COLLISION_GROUP = "Track"
+
 local OMINOUS = Color3.fromRGB(180, 30, 30)
 local DEEP_PURPLE = Color3.fromRGB(60, 10, 60)
 
--- Ominous reticle billboard that hovers above the target, scaling in,
--- then pulses red, then dissolves. Procedural fallback used when the
--- artist hasn't authored a Reticle asset under BEWARE/VFX/Reticle.
+-- Ominous reticle billboard that hovers above the wall, scaling in,
+-- then pulses red, then dissolves -- a "BEWARE" sign on the obstacle.
+-- Procedural fallback used when the artist hasn't authored a Reticle
+-- asset under BEWARE/VFX/Reticle.
 local function spawnReticle(targetBody: BasePart)
 	if Assets.spawnVFX("BEWARE", "Reticle", targetBody, CFrame.new(), RETICLE_TIME) then
 		return
@@ -71,7 +90,7 @@ return {
 	Id = "BEWARE",
 	Name = "BEWARE",
 	Icon = "🚧",
-	Description = "Spawns a brick wall directly in front of an opponent. React fast or crash.",
+	Description = "Drops a tall brick wall right behind your kart to block whoever's chasing.",
 	Cooldown = 10.0,
 	OnActivated = function(ownerId: number, _abilityId: string, kartModel: Model?)
 		local kart = kartModel or Karts.findByOwner(ownerId)
@@ -79,51 +98,50 @@ return {
 		local body = Karts.getBody(kart)
 		if not body then return end
 
-		local target, _dist = Karts.findNearestOpponent(kart, ownerId, RANGE)
-		-- Fallback to activator so training-mode usage still produces a wall.
-		local anchorBody: BasePart = if target then target.body else body
-
-		-- Telegraph the target with a reticle BEFORE the wall pops, plus
-		-- a jumpscare sound. Even on the fallback (self) branch this
-		-- gives a beat of anticipation.
-		spawnReticle(anchorBody)
-		if not Assets.playSound("BEWARE", "Jumpscare", anchorBody, 0.85) then
-			VFX.playSound(anchorBody, "rbxassetid://138081500", 0.75)
+		-- Jumpscare sound on cast -- a beat of "oh no" for anyone tailing.
+		if not Assets.playSound("BEWARE", "Jumpscare", body, 0.85) then
+			VFX.playSound(body, "rbxassetid://138081500", 0.75)
 		end
 
-		-- Kart's visual front is its local -X axis (project convention,
-		-- see KartCamera + Integrator.forwardFromYaw). LookVector points
-		-- 90° off that, so using it placed the wall perpendicular to the
-		-- opponent's actual travel direction. -RightVector = -X = correct
-		-- forward. Strip pitch/roll so the wall stands vertically
-		-- regardless of kart tilt.
-		local fwd = -anchorBody.CFrame.RightVector
-		local fwdFlat = Vector3.new(fwd.X, 0, fwd.Z)
-		if fwdFlat.Magnitude < 0.01 then
-			fwdFlat = Vector3.new(0, 0, -1)
+		-- Place the wall BEHIND the activator's own kart. Visual front is
+		-- local -X, so the REAR is local +X = +RightVector (same convention
+		-- BalloonBoost's back-mount uses). Strip pitch/roll so the wall
+		-- stands vertically regardless of kart tilt.
+		local behind = body.CFrame.RightVector
+		local behindFlat = Vector3.new(behind.X, 0, behind.Z)
+		if behindFlat.Magnitude < 0.01 then
+			behindFlat = Vector3.new(0, 0, -1)
 		end
-		fwdFlat = fwdFlat.Unit
+		behindFlat = behindFlat.Unit
 
-		local centerPos = anchorBody.Position + fwdFlat * SPAWN_AHEAD + Vector3.new(0, 1, 0)
-		local finalCFrame = CFrame.lookAt(centerPos, centerPos + fwdFlat)
-		local startCFrame = finalCFrame - Vector3.new(0, 6, 0)
+		local centerPos = body.Position + behindFlat * SPAWN_BEHIND + Vector3.new(0, WALL_RISE, 0)
+		-- Face the wall across the chaser's path (look along the kart's
+		-- travel axis) so its broad face blocks them, not its thin edge.
+		local finalCFrame = CFrame.lookAt(centerPos, centerPos + behindFlat)
+		-- Start fully buried (drop by the wall's own height) so the pop-up
+		-- rises the whole thing out of the ground, not just a sliver.
+		local startCFrame = finalCFrame - Vector3.new(0, WALL_SIZE.Y, 0)
 
 		local wall = Instance.new("Part")
 		wall.Name = "BewareWall"
-		wall.Size = Vector3.new(12, 6, 1)
+		wall.Size = WALL_SIZE
 		wall.Anchored = true
 		wall.CanCollide = true
 		wall.CanQuery = true
+		wall.CollisionGroup = WALL_COLLISION_GROUP
 		wall.Material = Enum.Material.Brick
 		wall.Color = Color3.fromRGB(170, 75, 50)
 		wall.CFrame = startCFrame
 		wall.Parent = workspace
 
+		-- "BEWARE" warning sign hovering over the wall itself.
+		spawnReticle(wall)
+
 		-- Trim part sits ~just in front of the wall face and is slightly smaller
 		-- and darker -- gives the wall some readable depth at a glance.
 		local trim = Instance.new("Part")
 		trim.Name = "BewareWallTrim"
-		trim.Size = Vector3.new(11, 5, 0.6)
+		trim.Size = TRIM_SIZE
 		trim.Anchored = true
 		trim.CanCollide = false
 		trim.CanQuery = false
@@ -156,7 +174,7 @@ return {
 		-- Quick descent in the final stretch so removal isn't a hard pop.
 		task.delay(LIFETIME - DESCENT_TIME, function()
 			if not wall.Parent then return end
-			local sinkTarget = finalCFrame - Vector3.new(0, 6, 0)
+			local sinkTarget = finalCFrame - Vector3.new(0, WALL_SIZE.Y, 0)
 			TweenService:Create(wall, TweenInfo.new(DESCENT_TIME, Enum.EasingStyle.Quad, Enum.EasingDirection.In), {
 				CFrame = sinkTarget,
 			}):Play()

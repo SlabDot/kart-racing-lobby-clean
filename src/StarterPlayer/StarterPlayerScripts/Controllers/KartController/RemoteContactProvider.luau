@@ -209,7 +209,12 @@ function RemoteContactProvider.new(opts: Options): Provider
 		-- Roblox CollisionGroup path (MagnetActive ↔ MagnetActive = false)
 		-- handles physics-engine collision; this path handles the custom
 		-- contact predictor — different pipelines, both need to opt out.
-		local nowClock = os.clock()
+		-- Synced server clock. Effect_NoCollide_Until is stamped server-side
+		-- (Effects.luau, on workspace:GetServerTimeNow()) and SnapTimestamp
+		-- below is server-stamped too — os.clock() here is a different
+		-- per-process timeline, so the comparisons would be garbage in a real
+		-- (non-local) server.
+		local nowClock = workspace:GetServerTimeNow()
 		local ownNoCollideUntil = kartModel:GetAttribute("Effect_NoCollide_Until")
 		local ownNoColActive = typeof(ownNoCollideUntil) == "number" and nowClock <= ownNoCollideUntil
 		for _, probe in candidates do
@@ -227,7 +232,7 @@ function RemoteContactProvider.new(opts: Options): Provider
 			local kartIdAttr = model:GetAttribute("KartId")
 			local rKartId = if typeof(kartIdAttr) == "string" then kartIdAttr else "Default"
 			local snapTimeAttr = model:GetAttribute("SnapTimestamp")
-			local dtSinceSnap = if typeof(snapTimeAttr) == "number" then math.min(math.max(0, os.clock() - snapTimeAttr), 0.1) else 0
+			local dtSinceSnap = if typeof(snapTimeAttr) == "number" then math.min(math.max(0, nowClock - snapTimeAttr), 0.1) else 0
 			local snapYawAttr = model:GetAttribute("SnapYaw")
 			local snapYawRateAttr = model:GetAttribute("SnapYawRate")
 			local rYaw: number
@@ -260,6 +265,7 @@ function RemoteContactProvider.new(opts: Options): Provider
 				halfLength = rHalfLength,
 				halfWidth = rHalfWidth,
 				centerLocal = rCenterLocal,
+				ramming = model:GetAttribute("Ramming") == true,
 			}
 			local rOffset = MathUtil.yawRotate(rCenterLocal, rYaw)
 			local dx = (curr.X + rOffset.X) - ownCenterX

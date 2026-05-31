@@ -11,6 +11,10 @@ local SHIELD_COLOR = Color3.fromRGB(100, 200, 255)
 local CRACK_COLOR = Color3.fromRGB(180, 230, 255)
 local FULL_SIZE = Vector3.new(10, 10, 10)
 
+-- Which effects the bubble shrugs off lives in Effects.isShielded (the stamp
+-- gate): hostile kinds (Slow/Knockback/Fling/Stun/Pull/Vortex/BrakesCut) refuse
+-- to land on a kart whose ShieldActive is set; beneficial kinds pass through.
+
 local TOKEN_ATTR = "Shield_Token"
 
 local function nextToken(inst: Instance): number
@@ -90,25 +94,30 @@ return {
 	Icon = "🛡️",
 	Description = "Energy bubble that blocks damage, knockback, and collision force for a few seconds.",
 	Cooldown = 12.0,
-	-- No Apply: the contract for other abilities is the ShieldActive
-	-- attribute on the kart Model -- they read it to decide whether to
-	-- skip their effect on this target. Set in OnActivated below.
+	-- Authoritative shield flag. Set on the SERVER so it both reads true here
+	-- (where most hostile effects are stamped) and replicates to every client
+	-- (where trap reactions stamp on the local victim). Effects' hostile stamp
+	-- functions refuse to land on a kart while ShieldActive is true, so the
+	-- bubble actually blocks knockback/slow/stun/etc. instead of being inert.
+	OnServerActivated = function(ownerId: number)
+		local kart = Karts.findByOwner(ownerId)
+		if not kart then return end
+		local token = nextToken(kart)
+		kart:SetAttribute("ShieldActive", true)
+		task.delay(DURATION, function()
+			-- Guard against the model being destroyed mid-respawn and against
+			-- a newer activation extending the window (token supersession).
+			if kart.Parent and tokenStillCurrent(kart, token) then
+				kart:SetAttribute("ShieldActive", false)
+			end
+		end)
+	end,
+	-- Per-client visuals only. The block itself is server-authoritative above.
 	OnActivated = function(ownerId: number, _abilityId: string, kartModel: Model?)
 		local kart = kartModel or Karts.findByOwner(ownerId)
 		if not kart then return end
 		local body = Karts.getBody(kart)
 		if not body then return end
-
-		local token = nextToken(kart)
-
-		kart:SetAttribute("ShieldActive", true)
-		task.delay(DURATION, function()
-			-- Guard against the model being destroyed mid-respawn and
-			-- against a newer activation extending the shield window.
-			if kart.Parent and tokenStillCurrent(kart, token) then
-				kart:SetAttribute("ShieldActive", false)
-			end
-		end)
 
 		-- Activation pulse at the body.
 		if not Assets.spawnVFX("Shield", "Pulse", workspace, body.CFrame, 0.8) then

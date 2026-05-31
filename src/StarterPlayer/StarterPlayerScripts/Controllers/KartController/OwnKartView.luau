@@ -62,6 +62,10 @@ local Effects = require(ReplicatedStorage:WaitForChild("Shared")
 local KartCamera = require(script.Parent:WaitForChild("KartCamera"))
 local ChassisTilt = require(script.Parent:WaitForChild("ChassisTilt"))
 local KartFX = require(script.Parent:WaitForChild("KartFX"))
+local NitroFlames = require(script.Parent:WaitForChild("NitroFlames"))
+local DriftSparks = require(script.Parent:WaitForChild("DriftSparks"))
+local RevFX = require(script.Parent:WaitForChild("RevFX"))
+local SpeedHUD = require(script.Parent:WaitForChild("SpeedHUD"))
 local CollisionFX = require(script.Parent:WaitForChild("CollisionFX"))
 local RemoteContactProvider = require(script.Parent:WaitForChild("RemoteContactProvider"))
 local KartDebug = require(script.Parent:WaitForChild("KartDebug"))
@@ -212,11 +216,18 @@ function OwnKartView.attach(kartModel: Model, kartId: string): Handle
 		kartModel:SetAttribute("SnapPosition", state.position)
 		kartModel:SetAttribute("SnapYaw", state.yaw)
 		kartModel:SetAttribute("SnapVelocity", velVec)
-		kartModel:SetAttribute("SnapTimestamp", os.clock())
+		-- Synced server clock so a spectator's RemoteContactProvider computes a
+		-- correct time-since-snapshot (os.clock() is per-process, not shared).
+		kartModel:SetAttribute("SnapTimestamp", workspace:GetServerTimeNow())
 		kartModel:SetAttribute("Drifting", state.drift)
 		kartModel:SetAttribute("DriftTier", state.driftTier)
 		kartModel:SetAttribute("OnGround", state.onGround)
 		kartModel:SetAttribute("BoostActive", state.boostTimer > 0)
+		-- Wall-ride state for cosmetics (chassis bank toward the wall) and so
+		-- spectators can mirror it. Normal is the wall's outward face; nil/none
+		-- when not riding.
+		kartModel:SetAttribute("WallRide", state.wallRideActive)
+		kartModel:SetAttribute("WallRideNormal", state.wallRideNormal)
 		if state.wallHitFlag then
 			wallHitPulse += 1
 			kartModel:SetAttribute("WallHitPulse", wallHitPulse)
@@ -259,7 +270,8 @@ function OwnKartView.attach(kartModel: Model, kartId: string): Handle
 				state.collidedThisTick == true,
 				outSeq,
 				sendT,
-				state.driftTier
+				state.driftTier,
+				state.ramUntil ~= nil and os.clock() < (state.ramUntil :: number)
 			)
 		end
 	end
@@ -292,6 +304,9 @@ function OwnKartView.attach(kartModel: Model, kartId: string): Handle
 		state.bounceStunTicksRemaining = 0
 		state.sustainTimer = 0
 		state.sustainBonus = 0
+		state.wallRideActive = false
+		state.wallRideNormal = nil
+		state.wallRideGrace = 0
 	end
 
 	viewTrove:Connect(kartModel:GetAttributeChangedSignal("UnstuckTick"), rebootstrapFromBody)
@@ -463,12 +478,24 @@ function OwnKartView.attach(kartModel: Model, kartId: string): Handle
 	local wheelHandle = WheelAnimator.attach(kartModel, state, getInput, stats)
 	local tiltHandle = ChassisTilt.attach(kartModel, state)
 	local fxHandle = KartFX.attach(kartModel, state, getInput)
+	-- Boost flames (drift release / panels / NitroBoost) fire off boost state.
+	local nitroHandle = NitroFlames.attach(kartModel, state, true)
+	-- Mario-style tier-colored drift sparks.
+	local driftSparksHandle = DriftSparks.attach(kartModel, state)
+	-- Stationary engine-rev audio (state.revActive / Space while stopped).
+	local revFxHandle = RevFX.attach(kartModel, state)
+	-- Bottom-center speedometer.
+	local speedHudHandle = SpeedHUD.attach(state, stats)
 	collisionFxHandle = CollisionFX.attach(kartModel)
 	local abilityHandle = AbilityClient.attach(state)
 	KartCamera.start(kartModel, state, stats)
 	viewTrove:Add(function() wheelHandle.detach() end)
 	viewTrove:Add(function() tiltHandle.detach() end)
 	viewTrove:Add(function() fxHandle.detach() end)
+	viewTrove:Add(function() nitroHandle.detach() end)
+	viewTrove:Add(function() driftSparksHandle.detach() end)
+	viewTrove:Add(function() revFxHandle.detach() end)
+	viewTrove:Add(function() speedHudHandle.detach() end)
 	viewTrove:Add(function() if collisionFxHandle then collisionFxHandle.detach() end end)
 	viewTrove:Add(function() abilityHandle.detach() end)
 	viewTrove:Add(function() KartCamera.stop() end)
@@ -511,20 +538,30 @@ function OwnKartView.attach(kartModel: Model, kartId: string): Handle
 	-- reads clean yaw. Trying to bake tilt into this PivotTo races
 	-- ChassisTilt at the same frame — don't.
 	--
-	-- Light Y smoothing. We need ONLY enough to absorb the sub-tick
-	-- noise from SurfaceFollow's 4-wheel plane fit (each tick the rays
-	-- sample slightly different XZ positions, so the averaged Y wobbles
-	-- by ~0.1-0.2 studs even on flat ground). We do NOT want enough to
-	-- create steady-state lag on continuous climbs/descents — that's
-	-- what made the kart clip into the ground going up and float going
-	-- down.
-	--
-	-- tau = 0.015s sweet spot: at 60fps that's alpha~0.67/frame, so
-	-- jitter spikes are absorbed in 3-4 frames, while a 3 stud/sec
-	-- continuous Y rate has only ~0.045 studs of steady-state lag
-	-- (well below the threshold for visible clipping).
+	-- Render-side suspension ("amortizoare"). The integrator hard-snaps
+	-- state.position.Y to the raycast every tick, so over stud-scale steps —
+	-- where ground-sticking keeps the kart "grounded" but the sampled ground Y
+	-- jumps — the body would teleport vertically. We absorb that here, ASYMMETRY
+	-- is the whole trick because a single linear filter can't both track a slope
+	-- without lag AND cushion a step:
+	--   * Ground RISES (up-bump / climb): follow firmly via SUSP_UP_TAU so the
+	--     wheels never sink into the rising ground and slopes get ~no lag. The
+	--     tight tau still takes the hard edge off a step over ~3 frames.
+	--   * Ground DROPS (cresting a bump, stud-step down, a ledge the integrator
+	--     still calls grounded): don't snap down — let the body FALL under
+	--     SUSP_GRAVITY, an accelerating droop that reads as shock travel, clamped
+	--     so it never sinks past the new ground. renderYVel persists across
+	--     frames, so a continuous downslope saturates the velocity and tracks the
+	--     ground exactly (no float), while a sudden drop eases in from rest.
+	-- When airborne the air branch already integrates real gravity, so we follow
+	-- it exactly and zero the suspension so the next landing eases in cleanly.
 	local renderY = prevPos.Y
+	local renderYVel = 0
 	local Y_TAU = 0.015
+	local SUSP_UP_TAU = 0.03
+	local SUSP_GRAVITY = 100
+	local SUSP_MAX_FALL = 320
+	local SUSP_SNAP_THRESHOLD = 6
 
 	-- Welded debug "tilt rod" — a single tall thin Part on the kart's
 	-- left side, rigidly attached to Body. Because it's part of the
@@ -574,8 +611,32 @@ function OwnKartView.attach(kartModel: Model, kartId: string): Handle
 		local targetPos = prevPos:Lerp(state.position, alpha)
 		local renderYaw = prevYaw + MathUtil.shortestArcDelta(state.yaw, prevYaw) * alpha
 
-		local yAlpha = 1 - math.exp(-dt / Y_TAU)
-		renderY = renderY + (targetPos.Y - renderY) * yAlpha
+		local targetY = targetPos.Y
+		if not state.onGround then
+			-- Airborne: real physics already smooth. Follow exactly; reset susp.
+			local yAlpha = 1 - math.exp(-dt / Y_TAU)
+			renderY = renderY + (targetY - renderY) * yAlpha
+			renderYVel = 0
+		elseif math.abs(targetY - renderY) > SUSP_SNAP_THRESHOLD then
+			-- Too big to be a bump (ground-sticking caps a real grounded step at
+			-- ~3 studs; larger drops go airborne). This is a teleport / unstuck /
+			-- FreakyFriday swap — snap so the body doesn't glide to the new spot.
+			renderY = targetY
+			renderYVel = 0
+		elseif targetY >= renderY then
+			-- Ground at/above the body: rise (up-bump or climb). Follow firmly so
+			-- wheels never sink in; cancel any leftover downward suspension vel.
+			local upAlpha = 1 - math.exp(-dt / SUSP_UP_TAU)
+			renderY = renderY + (targetY - renderY) * upAlpha
+			renderYVel = 0
+		else
+			-- Ground dropped beneath the body: fall under gravity, clamp at ground.
+			renderYVel = math.max(renderYVel - SUSP_GRAVITY * dt, -SUSP_MAX_FALL)
+			renderY = renderY + renderYVel * dt
+			if renderY < targetY then
+				renderY = targetY
+			end
+		end
 		local renderPos = Vector3.new(targetPos.X, renderY, targetPos.Z)
 		kartModel:PivotTo(CFrame.new(renderPos) * CFrame.fromOrientation(0, renderYaw, 0))
 

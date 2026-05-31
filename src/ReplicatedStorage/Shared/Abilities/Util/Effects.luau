@@ -17,13 +17,18 @@
 
 	Effect kinds:
 	  - Pull        : home this kart toward a source kart (Magnetizer)
+	  - Vortex      : home this kart toward a fixed world point (BlackHole
+	                  suction); radius-gated each tick
 	  - NoCollide   : swap to "MagnetActive" collision group (server-side)
 	                  so the puller / pulled pair don't bump each other
 	  - SpeedFloor  : clamp state.velocity to a minimum each tick
 	  - Boost       : feed the integrator's top-speed boost channel
 	  - Slow        : multiplicative cap on forward velocity each tick
 	  - Knockback   : one-shot translational impulse (consumed first tick)
+	  - Fling       : one-shot launch up + outward (BlackHole collapse)
+	  - Tumble      : spin the kart's heading for a window (comedic helicopter)
 	  - Stun        : suppress throttle / decay velocity for a window
+	  - BrakesCut   : disable brake/reverse input for a window (CutTheBrakes)
 
 	Each kind has its own Until timestamp, so they expire independently.
 ]]
@@ -39,6 +44,17 @@ local Karts = require(script.Parent:WaitForChild("Karts"))
 
 local Effects = {}
 
+-- Synchronized server time. Effect deadlines are stamped on one machine
+-- (usually the SERVER, in OnServerActivated) and read on another (the VICTIM's
+-- client, in Effects.apply). now() is per-process uptime and is NOT
+-- comparable across machines: a freshly-booted server stamps a small `until_`
+-- that a client whose app has been open a while reads as already expired, so
+-- the effect (e.g. BlackHole suction) never applies. GetServerTimeNow() reports
+-- the same synced clock on the server and every client, so deadlines line up.
+local function now(): number
+	return workspace:GetServerTimeNow()
+end
+
 export type PullMode = "park-front" | "park-behind"
 
 -- Pull tuning. Kept module-local (not stats) because these are gameplay
@@ -50,6 +66,25 @@ local PULL_BEHIND_PARK_STUDS = 10
 local PULL_STOP_RADIUS = 4
 local PULL_TETHER_BREAK_STUDS = 70
 local PULL_YAW_MAX_RATE_RAD = 0.4
+
+-- Vortex (BlackHole suction) tuning. The kart gets dragged toward a fixed
+-- world point, but NOT in a straight line -- it SPIRALS: a radial pull inward
+-- plus a tangential swirl around the center, so it orbits the singularity like
+-- an accretion disc and whips faster the closer it gets (angular-momentum
+-- feel), while a yaw tumble spins the kart so the driver is dizzy and fighting
+-- for control. All three ramp from EDGE (rim) to CENTER (throat). The driver
+-- keeps enough thrust to resist at the rim but is helpless near the throat.
+local VORTEX_RADIUS = 52
+local VORTEX_INNER = 5
+-- Radial pull (studs/sec) -- how hard it sucks you toward the center.
+local VORTEX_EDGE_SPEED = 40
+local VORTEX_CENTER_SPEED = 130
+-- Tangential swirl (studs/sec) -- how fast you orbit AROUND the center.
+local VORTEX_ORBIT_EDGE = 28
+local VORTEX_ORBIT_CENTER = 110
+-- Kart yaw tumble (radians/sec) -- the disorienting spin of the chassis.
+local VORTEX_SPIN_EDGE = math.rad(70)
+local VORTEX_SPIN_CENTER = math.rad(320)
 
 -- Resolve KartService.Physics.Groups on the SERVER only. CollisionGroup
 -- is a Part property that replicates, so the server-side group swap is
@@ -149,7 +184,7 @@ register({
 		local until_ = kartModel:GetAttribute("Effect_Pull_Until")
 		local mode = kartModel:GetAttribute("Effect_Pull_Mode")
 		if typeof(srcId) ~= "number" or typeof(until_) ~= "number" then return end
-		if os.clock() > until_ then
+		if now() > until_ then
 			Effects.clear(kartModel, "Pull")
 			return
 		end
@@ -213,6 +248,62 @@ register({
 })
 
 -- ============================================================
+-- VORTEX (BlackHole suction)
+-- ============================================================
+-- Like Pull, but homes toward a FIXED world point (the singularity) -- and it
+-- SPIRALS rather than pulling straight in. Stamped on every opponent for the
+-- suction window; the radius gate here -- not the stamp -- decides who actually
+-- gets caught, so a kart that drives INTO range mid-window starts orbiting too
+-- (a real field, not a one-time snapshot). Horizontal drag (the kart stays on
+-- the ground) but the chassis tumbles via yaw so it FEELS like a whirlpool.
+
+register({
+	name = "Vortex",
+	order = 15,
+	attrs = { "Effect_Vortex_Pos", "Effect_Vortex_Until" },
+	apply = function(state: any, kartModel: Model, stats: any)
+		local pos = kartModel:GetAttribute("Effect_Vortex_Pos")
+		local until_ = kartModel:GetAttribute("Effect_Vortex_Until")
+		if typeof(pos) ~= "Vector3" or typeof(until_) ~= "number" then return end
+		if now() > until_ then
+			Effects.clear(kartModel, "Vortex")
+			return
+		end
+		local toHole = Vector3.new(pos.X - state.position.X, 0, pos.Z - state.position.Z)
+		local d = toHole.Magnitude
+		if d > VORTEX_RADIUS then return end -- outside the rim: no grip yet
+		local dt = stats.FixedDt
+		-- Closeness 0 at the rim -> 1 at the throat (clamped, since d can dip
+		-- below INNER while still swirling). Drives all three intensities.
+		local closeness = math.clamp(
+			1 - (math.max(d, VORTEX_INNER) - VORTEX_INNER) / (VORTEX_RADIUS - VORTEX_INNER),
+			0, 1
+		)
+		local inward = if d > 1e-3 then toHole / d else Vector3.xAxis
+		-- Tangent = inward rotated 90 deg in XZ (consistent swirl direction),
+		-- so the position eases AROUND the center instead of straight at it.
+		local tangent = Vector3.new(-inward.Z, 0, inward.X)
+
+		-- Radial suck inward -- only outside the throat, clamped so it can't
+		-- overshoot the center in one tick.
+		if d > VORTEX_INNER then
+			local radial = (VORTEX_EDGE_SPEED + (VORTEX_CENTER_SPEED - VORTEX_EDGE_SPEED) * closeness) * dt
+			radial = math.min(radial, d - VORTEX_INNER)
+			state.position = state.position + inward * radial
+		end
+		-- Tangential orbit -- always (even at the throat, so it keeps whirling
+		-- tightly until the collapse flings it).
+		local orbit = (VORTEX_ORBIT_EDGE + (VORTEX_ORBIT_CENTER - VORTEX_ORBIT_EDGE) * closeness) * dt
+		state.position = state.position + tangent * orbit
+		-- Chassis tumble -- spin the kart's heading so it whirls in the funnel.
+		local spin = (VORTEX_SPIN_EDGE + (VORTEX_SPIN_CENTER - VORTEX_SPIN_EDGE) * closeness) * dt
+		state.yaw = state.yaw + spin
+		-- Goofy spectacle camera instead of chasing the whirl (see Tumble).
+		state.cameraSpectacleUntil = os.clock() + 0.3
+	end,
+})
+
+-- ============================================================
 -- SPEED FLOOR
 -- ============================================================
 
@@ -224,7 +315,7 @@ register({
 		local mag = kartModel:GetAttribute("Effect_SpeedFloor_Mag")
 		local until_ = kartModel:GetAttribute("Effect_SpeedFloor_Until")
 		if typeof(mag) ~= "number" or typeof(until_) ~= "number" then return end
-		if os.clock() > until_ then
+		if now() > until_ then
 			Effects.clear(kartModel, "SpeedFloor")
 			return
 		end
@@ -253,14 +344,14 @@ register({
 		local mag = kartModel:GetAttribute("Effect_Boost_Mag")
 		local until_ = kartModel:GetAttribute("Effect_Boost_Until")
 		if typeof(mag) ~= "number" or typeof(until_) ~= "number" then return end
-		if os.clock() > until_ then
+		if now() > until_ then
 			Effects.clear(kartModel, "Boost")
 			return
 		end
 		if (state.boostMagnitude or 0) < mag then
 			state.boostMagnitude = mag
 		end
-		local remaining = until_ - os.clock()
+		local remaining = until_ - now()
 		if (state.boostTimer or 0) < remaining then
 			state.boostTimer = remaining
 		end
@@ -285,7 +376,7 @@ register({
 		local factor = kartModel:GetAttribute("Effect_Slow_Factor")
 		local until_ = kartModel:GetAttribute("Effect_Slow_Until")
 		if typeof(factor) ~= "number" or typeof(until_) ~= "number" then return end
-		if os.clock() > until_ then
+		if now() > until_ then
 			Effects.clear(kartModel, "Slow")
 			return
 		end
@@ -319,7 +410,7 @@ register({
 			end
 			return
 		end
-		if os.clock() > until_ then
+		if now() > until_ then
 			Effects.clear(kartModel, "NoCollide")
 			return
 		end
@@ -373,7 +464,7 @@ register({
 		local mag = kartModel:GetAttribute("Effect_Knockback_Mag")
 		local until_ = kartModel:GetAttribute("Effect_Knockback_Until")
 		if typeof(dir) ~= "Vector3" or typeof(mag) ~= "number" then return end
-		if typeof(until_) == "number" and os.clock() > until_ then
+		if typeof(until_) == "number" and now() > until_ then
 			-- Window elapsed without a tick consuming it. Drop the stamp.
 			Effects.clear(kartModel, "Knockback")
 			return
@@ -384,6 +475,84 @@ register({
 		end
 		-- One-shot: consume immediately.
 		Effects.clear(kartModel, "Knockback")
+	end,
+})
+
+-- ============================================================
+-- FLING (BlackHole launch)
+-- ============================================================
+-- One-shot launch that throws the kart up AND outward -- the black hole's
+-- collapse spitting racers out. Unlike Knockback (horizontal shove only),
+-- Fling also kicks verticalVel and marks the kart airborne, so it arcs like
+-- a ramp jump instead of skidding. Out speed and up speed are velocities in
+-- studs/sec, set directly on the air-physics fields (same shape Jump /
+-- BalloonBoost use), not impulse*dt. Consumed on the first apply tick.
+
+-- Pre-launch nudge so a Fling from the ground actually takes off (see apply).
+-- Must exceed the integrator's GroundContactEpsilon (1.5).
+local FLING_LIFT_STUDS = 2.5
+
+register({
+	name = "Fling",
+	order = 65,
+	attrs = { "Effect_Fling_Dir", "Effect_Fling_Out", "Effect_Fling_Up", "Effect_Fling_Until" },
+	apply = function(state: any, kartModel: Model, _stats: any)
+		local dir = kartModel:GetAttribute("Effect_Fling_Dir")
+		local out = kartModel:GetAttribute("Effect_Fling_Out")
+		local up = kartModel:GetAttribute("Effect_Fling_Up")
+		local until_ = kartModel:GetAttribute("Effect_Fling_Until")
+		if typeof(dir) ~= "Vector3" or typeof(out) ~= "number" or typeof(up) ~= "number" then
+			return
+		end
+		if typeof(until_) == "number" and now() > until_ then
+			Effects.clear(kartModel, "Fling")
+			return
+		end
+		local flat = Vector3.new(dir.X, 0, dir.Z)
+		if flat.Magnitude > 1e-3 then
+			state.airHorizontalVel = (state.airHorizontalVel or Vector3.zero) + flat.Unit * out
+		end
+		-- Lift the kart a hair off the floor BEFORE handing it to the air
+		-- branch. Without this the next surface raycast still reads "grounded"
+		-- (the kart hasn't risen yet), so the grounded branch zeroes verticalVel
+		-- and ignores airHorizontalVel -- the launch never leaves the ground (it
+		-- only spins). 2.5 > GroundContactEpsilon (1.5), same trick Jump /
+		-- BalloonBoost use to actually take off.
+		state.position = state.position + Vector3.new(0, FLING_LIFT_STUDS, 0)
+		-- Kick straight up and hand control to the air integrator.
+		state.verticalVel = math.max(state.verticalVel or 0, up)
+		state.onGround = false
+		state.justLeftGround = true
+		Effects.clear(kartModel, "Fling")
+	end,
+})
+
+-- ============================================================
+-- TUMBLE  (comedic helicopter spin)
+-- ============================================================
+-- Spins the kart's heading at a fixed rate for a window -- a dizzy
+-- helicopter/donut. Mid-AIR this only twirls the chassis (the air branch
+-- decouples yaw from trajectory), so it's a pure visual gag that doesn't wreck
+-- a Fling arc; on the GROUND it makes the kart spin out / donut. Pairs with
+-- Fling for "bomb yeet + helicopter". Reusable for any spin-out gag.
+
+register({
+	name = "Tumble",
+	order = 68,
+	attrs = { "Effect_Tumble_Rate", "Effect_Tumble_Until" },
+	apply = function(state: any, kartModel: Model, stats: any)
+		local rate = kartModel:GetAttribute("Effect_Tumble_Rate")
+		local until_ = kartModel:GetAttribute("Effect_Tumble_Until")
+		if typeof(rate) ~= "number" or typeof(until_) ~= "number" then return end
+		if now() > until_ then
+			Effects.clear(kartModel, "Tumble")
+			return
+		end
+		state.yaw = state.yaw + rate * stats.FixedDt
+		-- Tell the camera to go goofy-spectacle instead of chasing this spin
+		-- (os.clock() = the client-local clock KartCamera reads; refreshed each
+		-- tick so it lingers ~0.3s past the last spin).
+		state.cameraSpectacleUntil = os.clock() + 0.3
 	end,
 })
 
@@ -404,7 +573,7 @@ register({
 	apply = function(state: any, kartModel: Model, _stats: any)
 		local until_ = kartModel:GetAttribute("Effect_Stun_Until")
 		if typeof(until_) ~= "number" then return end
-		if os.clock() > until_ then
+		if now() > until_ then
 			Effects.clear(kartModel, "Stun")
 			return
 		end
@@ -424,18 +593,121 @@ register({
 })
 
 -- ============================================================
+-- BRAKES CUT (CutTheBrakes)
+-- ============================================================
+-- Disables the victim's brakes for a window. No velocity math here -- we
+-- only set state.brakesCut, and the integrator's brake branch bypasses brake
+-- + reverse input while it's true, so the kart can only coast down, never
+-- hard-brake. Set every tick from the replicated Until so the flag tracks
+-- the window and self-clears; the integrator reads it the following tick.
+
+register({
+	name = "BrakesCut",
+	order = 5,
+	attrs = { "Effect_BrakesCut_Until" },
+	apply = function(state: any, kartModel: Model, _stats: any)
+		local until_ = kartModel:GetAttribute("Effect_BrakesCut_Until")
+		if typeof(until_) ~= "number" or now() > until_ then
+			-- Inactive/expired: make sure the flag is down (and tidy a stale stamp).
+			if until_ ~= nil then Effects.clear(kartModel, "BrakesCut") end
+			state.brakesCut = false
+			return
+		end
+		state.brakesCut = true
+	end,
+})
+
+-- ============================================================
+-- TELEPORT  (one-shot hard place-swap; FreakyFriday)
+-- ============================================================
+-- Hard-sets the kart's authoritative position (and optional yaw) to a fixed
+-- world point on the next apply tick, then consumes itself. This is the
+-- driver-authoritative equivalent of the Unstuck server teleport: the owning
+-- client moves its OWN integrator state, so the swap actually sticks instead
+-- of being a cosmetic CFrame tween that the integrator overwrites. Momentum is
+-- zeroed so the kart doesn't shoot off in its pre-swap direction at the new
+-- spot. Order 1 so it lands before any same-tick positional effect (Pull /
+-- Vortex) reads state.position.
+
+register({
+	name = "Teleport",
+	order = 1,
+	attrs = { "Effect_Teleport_Pos", "Effect_Teleport_Yaw", "Effect_Teleport_Until" },
+	apply = function(state: any, kartModel: Model, _stats: any)
+		local pos = kartModel:GetAttribute("Effect_Teleport_Pos")
+		local until_ = kartModel:GetAttribute("Effect_Teleport_Until")
+		if typeof(pos) ~= "Vector3" or typeof(until_) ~= "number" then return end
+		if now() > until_ then
+			Effects.clear(kartModel, "Teleport")
+			return
+		end
+		state.position = pos
+		local yaw = kartModel:GetAttribute("Effect_Teleport_Yaw")
+		if typeof(yaw) == "number" then
+			state.yaw = yaw
+			state.velDirAngle = yaw
+		end
+		-- Zero momentum so the swap is a clean arrival, not a fly-off.
+		state.velocity = 0
+		state.verticalVel = 0
+		state.airHorizontalVel = nil
+		Effects.clear(kartModel, "Teleport")
+	end,
+})
+
+-- ============================================================
+-- CLOAK  (Invisibility — untargetable marker)
+-- ============================================================
+-- Pure marker: no integrator mutation. While Effect_Cloak_Until is in the
+-- future the kart is UNTARGETABLE — Karts.opponents / Targeting skip it, and
+-- CollisionFX / TeammateMarker read it to stay silent. The render hide is
+-- driven per-client by Invisibility.OnActivated. apply only tidies the stamp
+-- once it expires (runs on the owner's client).
+
+register({
+	name = "Cloak",
+	order = 80,
+	attrs = { "Effect_Cloak_Until" },
+	apply = function(_state: any, kartModel: Model, _stats: any)
+		local until_ = kartModel:GetAttribute("Effect_Cloak_Until")
+		if typeof(until_) == "number" and now() > until_ then
+			Effects.clear(kartModel, "Cloak")
+		end
+	end,
+})
+
+-- ============================================================
 -- SERVER API (PUBLIC)
 -- ============================================================
 
+-- A kart with an active Shield shrugs off HOSTILE effects: we refuse to even
+-- stamp them (Slow / Knockback / Fling / Stun / Pull / Vortex / BrakesCut).
+-- Beneficial kinds (Boost / SpeedFloor / NoCollide / Cloak) and the
+-- FreakyFriday Teleport swap are intentionally NOT gated. Shield sets
+-- ShieldActive AUTHORITATIVELY on the server (OnServerActivated), so it both
+-- reads true on the server -- where most hostile effects are stamped -- and
+-- replicates to every client, where trap reactions stamp on the local victim.
+local function isShielded(kart: Model): boolean
+	return kart:GetAttribute("ShieldActive") == true
+end
+
+-- Cloak the kart (Invisibility): the authoritative untargetable window. Stamp
+-- on the server so it replicates; server-side targeting reads Effect_Cloak_Until
+-- to skip the kart. Synced clock so the deadline is comparable everywhere.
+function Effects.cloak(kart: Model, durationSec: number)
+	kart:SetAttribute("Effect_Cloak_Until", now() + durationSec)
+end
+
 function Effects.pull(pulledKart: Model, sourceUserId: number, mode: PullMode, durationSec: number)
-	local until_ = os.clock() + durationSec
+	if isShielded(pulledKart) then return end
+	local until_ = now() + durationSec
 	pulledKart:SetAttribute("Effect_Pull_SrcId", sourceUserId)
 	pulledKart:SetAttribute("Effect_Pull_Until", until_)
 	pulledKart:SetAttribute("Effect_Pull_Mode", mode)
 end
 
 function Effects.noCollide(kart: Model, durationSec: number)
-	local until_ = os.clock() + durationSec
+	local until_ = now() + durationSec
 	kart:SetAttribute("Effect_NoCollide_Until", until_)
 	if not RunService:IsServer() then return end
 	local g = ensureGroups()
@@ -453,7 +725,7 @@ function Effects.noCollide(kart: Model, durationSec: number)
 	task.delay(durationSec, function()
 		if not kart.Parent then return end
 		local stillUntil = kart:GetAttribute("Effect_NoCollide_Until")
-		if typeof(stillUntil) == "number" and os.clock() < stillUntil - 0.01 then
+		if typeof(stillUntil) == "number" and now() < stillUntil - 0.01 then
 			return  -- window was extended; the later task.delay will run instead
 		end
 		kart:SetAttribute("Effect_NoCollide_Until", nil)
@@ -468,7 +740,7 @@ function Effects.noCollide(kart: Model, durationSec: number)
 end
 
 function Effects.speedFloor(kart: Model, floorSpeed: number, durationSec: number)
-	local until_ = os.clock() + durationSec
+	local until_ = now() + durationSec
 	kart:SetAttribute("Effect_SpeedFloor_Mag", floorSpeed)
 	kart:SetAttribute("Effect_SpeedFloor_Until", until_)
 end
@@ -479,7 +751,7 @@ end
 -- topSpeed math; we just keep state.boostMagnitude / state.boostTimer
 -- fed for as long as the effect is active.
 function Effects.boost(kart: Model, magnitude: number, durationSec: number)
-	local until_ = os.clock() + durationSec
+	local until_ = now() + durationSec
 	kart:SetAttribute("Effect_Boost_Mag", magnitude)
 	kart:SetAttribute("Effect_Boost_Until", until_)
 end
@@ -490,7 +762,8 @@ end
 -- some other system reduced their cap, though typically used for
 -- slowdowns). Stomps quietly if a stronger slow is already active.
 function Effects.slow(kart: Model, factor: number, durationSec: number)
-	local until_ = os.clock() + durationSec
+	if isShielded(kart) then return end
+	local until_ = now() + durationSec
 	kart:SetAttribute("Effect_Slow_Factor", factor)
 	kart:SetAttribute("Effect_Slow_Until", until_)
 end
@@ -502,16 +775,67 @@ end
 -- just a safety leash so a kart that fails to tick still self-cleans
 -- the attributes -- consumers should not depend on the value.
 function Effects.knockback(kart: Model, direction: Vector3, magnitudeStudsSec: number)
+	if isShielded(kart) then return end
 	kart:SetAttribute("Effect_Knockback_Dir", direction)
 	kart:SetAttribute("Effect_Knockback_Mag", magnitudeStudsSec)
-	kart:SetAttribute("Effect_Knockback_Until", os.clock() + 0.1)
+	kart:SetAttribute("Effect_Knockback_Until", now() + 0.1)
+end
+
+-- Pull a kart toward a FIXED world point each tick for the window (the
+-- BlackHole singularity). Stamp every candidate; the apply-side radius gate
+-- decides who's actually in range, so the field captures late arrivals too.
+function Effects.singularity(kart: Model, holePos: Vector3, durationSec: number)
+	if isShielded(kart) then return end
+	kart:SetAttribute("Effect_Vortex_Pos", holePos)
+	kart:SetAttribute("Effect_Vortex_Until", now() + durationSec)
+end
+
+-- One-shot launch up + outward (BlackHole collapse). outwardDir is
+-- world-space (horizontal component used, unit-normalized at apply);
+-- outwardSpeed and upSpeed are velocities in studs/sec set directly on the
+-- kart's air-physics fields. The 0.1s Until is a safety leash like Knockback.
+function Effects.fling(kart: Model, outwardDir: Vector3, outwardSpeed: number, upSpeed: number)
+	if isShielded(kart) then return end
+	kart:SetAttribute("Effect_Fling_Dir", outwardDir)
+	kart:SetAttribute("Effect_Fling_Out", outwardSpeed)
+	kart:SetAttribute("Effect_Fling_Up", upSpeed)
+	kart:SetAttribute("Effect_Fling_Until", now() + 0.1)
+end
+
+-- Spin the kart's heading at `radPerSec` for `durationSec` (a dizzy helicopter
+-- in the air / donut on the ground). Pair with fling for a comedic bomb yeet.
+function Effects.tumble(kart: Model, radPerSec: number, durationSec: number)
+	if isShielded(kart) then return end
+	kart:SetAttribute("Effect_Tumble_Rate", radPerSec)
+	kart:SetAttribute("Effect_Tumble_Until", now() + durationSec)
+end
+
+-- One-shot hard place-swap: move the kart's authoritative position to `pos`
+-- (and optionally face `yaw`) on its owner's next tick, zeroing momentum.
+-- Used by FreakyFriday — stamp both karts at each other's spot. The 0.3s Until
+-- is a safety leash (like Fling/Knockback) in case the target's client is
+-- mid-hitch when stamped; apply consumes it on the first tick regardless.
+function Effects.teleport(kart: Model, pos: Vector3, yaw: number?)
+	kart:SetAttribute("Effect_Teleport_Pos", pos)
+	kart:SetAttribute("Effect_Teleport_Yaw", yaw) -- nil keeps the kart's current heading
+	kart:SetAttribute("Effect_Teleport_Until", now() + 0.3)
 end
 
 -- Brake + control-suppress window. Used by explosions, wall collisions,
 -- TripMine detonations. While active, the apply path halves velocity
 -- per tick (floored at 0) and zeroes state.input if present.
 function Effects.stun(kart: Model, durationSec: number)
-	kart:SetAttribute("Effect_Stun_Until", os.clock() + durationSec)
+	if isShielded(kart) then return end
+	kart:SetAttribute("Effect_Stun_Until", now() + durationSec)
+end
+
+-- Disable a kart's brakes for a window (CutTheBrakes). The victim's
+-- integrator reads state.brakesCut (set by the BrakesCut kind from this
+-- attribute) and ignores brake / reverse input until the deadline, so the
+-- kart can only coast down.
+function Effects.brakesCut(kart: Model, durationSec: number)
+	if isShielded(kart) then return end
+	kart:SetAttribute("Effect_BrakesCut_Until", now() + durationSec)
 end
 
 function Effects.clear(kart: Model, kind: string?)
