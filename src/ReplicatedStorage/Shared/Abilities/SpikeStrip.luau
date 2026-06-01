@@ -1,16 +1,18 @@
 --!strict
-local TweenService = game:GetService("TweenService")
 local Debris = game:GetService("Debris")
 
 local Karts = require(script.Parent.Util:WaitForChild("Karts"))
 local Assets = require(script.Parent.Util:WaitForChild("Assets"))
-local VFX = require(script.Parent.Util:WaitForChild("VFX"))
 local Scope = require(script.Parent.Util:WaitForChild("Scope"))
 local Traps = require(script.Parent.Util:WaitForChild("Traps"))
+local Effects = require(script.Parent.Util:WaitForChild("Effects"))
 
 local CONFIG = {
 	DropBehindStuds = 8,
-	LifetimeSeconds = 12,
+	LifetimeSeconds = 12, -- max time on the road if nobody ever hits it
+	-- Single-use: the strip is spent on the first car that drives over it. A
+	-- short beat after the pop so the spark/VFX reads, then it's gone.
+	ConsumeFadeSeconds = 0.5,
 
 	-- 14 × 1.5 = ~21 studs wide, spans most of the road. Trigger radius
 	-- is per-spike so the effective hitbox is one big rectangle.
@@ -18,11 +20,29 @@ local CONFIG = {
 	SpikeSpacingStuds = 1.5,
 	TriggerRadiusPerSpike = 3,
 
+	-- Authored DefaultSpike model path: scatter a handful of single
+	-- spikes across the road instead of the dense procedural strip.
+	-- ModelSpacing × count spans ~road width; ScatterDepth jitters them
+	-- fore/aft so the field reads as dropped, not ruled.
+	SpikeModelCount = 8,
+	ModelSpacingStuds = 2.8,
+	ScatterDepthStuds = 1.6,
+	-- How long each spike's own authored VFX plays after a kart trips it.
+	VFXDurationSeconds = 2.5,
+
 	-- Reaction tuning
 	FlashDurationSeconds = 0.1,
-	JoltDistanceStuds = 2,
-	JoltOutSeconds = 0.15,
-	JoltBackSeconds = 0.15,
+	-- Popped tires = lost traction. Routed through the Slow effect (a
+	-- multiplicative cap on forward velocity) instead of a CFrame tween
+	-- so it actually bites the victim's authoritative kart. Momentum-
+	-- preserving: the kart keeps rolling, just capped to SlowFactor of
+	-- top speed for SlowDurationSeconds — the "limping on shredded tires"
+	-- feel the description promises ("damages and slows").
+	SlowFactor = 0.45,
+	SlowDurationSeconds = 2.5,
+
+	-- Fallback tire-pop id when no authored Sounds/TirePop asset exists.
+	FallbackPopId = "rbxassetid://138081500",
 
 	Cooldown = 7.0,
 }
@@ -71,7 +91,6 @@ end
 local function popTires(kart: Model)
 	local body = Karts.getBody(kart)
 	if not body then return end
-	local origCFrame = body.CFrame
 	local origColor = body.Color
 
 	body.Color = Color3.fromRGB(255, 50, 50)
@@ -102,16 +121,37 @@ local function popTires(kart: Model)
 	sparks:Emit(40)
 	Debris:AddItem(att, 1.2)
 
-	if not Assets.playSound("SpikeStrip", "TirePop", body, 0.9) then
-		VFX.playSound(body, "rbxassetid://138081500", 0.4)
-	end
+	Assets.playSoundWithFallback("SpikeStrip", "TirePop", body, 0.9, CONFIG.FallbackPopId, 0.4)
 
-	local back = origCFrame * CFrame.new(0, 0, CONFIG.JoltDistanceStuds)
-	local out = TweenService:Create(body, TweenInfo.new(CONFIG.JoltOutSeconds, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), { CFrame = back })
-	out:Play()
-	out.Completed:Connect(function()
-		if not body.Parent then return end
-		TweenService:Create(body, TweenInfo.new(CONFIG.JoltBackSeconds, Enum.EasingStyle.Quad, Enum.EasingDirection.In), { CFrame = origCFrame }):Play()
+	-- The actual gameplay. popTires runs on the VICTIM's own client
+	-- (Traps.watchAnyPart only ever tests the local player's kart and
+	-- skips the activator), so stamping the Slow effect here lands on the
+	-- kart whose integrator is running locally — it takes effect on the
+	-- next tick. The old code tweened body.CFrame for a little jolt, which
+	-- the integrator (it PivotTos every kart from authoritative state each
+	-- tick) immediately overwrote: a visual no-op that never slowed anyone,
+	-- so the "slows opponents" promise was dead. Slow caps forward velocity
+	-- while preserving momentum, matching the shredded-tire feel.
+	Effects.slow(kart, CONFIG.SlowFactor, CONFIG.SlowDurationSeconds)
+end
+
+-- Toggle a spike's authored VFX (emitters / beams / trails / lights under
+-- its VFX folder). Spawned spikes start with VFX off; tripping the trap
+-- turns them on for VFXDurationSeconds. Runs on the victim's own client,
+-- the same as every trap reaction in this architecture.
+local function setSpikeVFX(spikeModel: Instance, on: boolean)
+	local vfxRoot = spikeModel:FindFirstChild("VFX") or spikeModel
+	for _, d in vfxRoot:GetDescendants() do
+		if d:IsA("ParticleEmitter") or d:IsA("Beam") or d:IsA("Trail") or d:IsA("Light") then
+			d.Enabled = on
+		end
+	end
+end
+
+local function playSpikeVFX(spikeModel: Instance, duration: number)
+	setSpikeVFX(spikeModel, true)
+	task.delay(duration, function()
+		if spikeModel.Parent then setSpikeVFX(spikeModel, false) end
 	end)
 end
 
@@ -123,27 +163,51 @@ return {
 	Cooldown = CONFIG.Cooldown,
 	Config = CONFIG,
 	OnActivated = function(ownerId: number, _abilityId: string, kartModel: Model?)
-		local kart = kartModel or Karts.findByOwner(ownerId)
-		local body = Karts.getBody(kart)
-		if not body then return end
+		local kart, body = Karts.onActivatedSetup(ownerId, kartModel)
+		if not kart or not body then return end
 
 		local placeCFrame = Traps.placementBehind(body, CONFIG.DropBehindStuds, 0, kart, "SpikeStrip")
+		-- Activator's spike skin (if any) overrides the dropped spike model;
+		-- nil falls through to the default model, then the procedural strip.
+		local skinId = Karts.getSkin(kart, "SpikeStrip")
 
-		-- We need the per-spike list for the watcher, so this trap can't
-		-- use the generic Traps.loadProp (which only returns one trigger
-		-- part). Inline the asset-or-procedural choice.
+		-- We need the per-spike list for the watcher (and per-spike VFX),
+		-- so this trap can't use the generic Traps.loadProp. Inline the
+		-- asset-or-procedural choice.
 		local container: Model
-		local spikes: { BasePart } = {}
-		local clone = Assets.get("SpikeStrip", "Models/Strip")
-		if clone and clone:IsA("Model") then
-			if clone.PrimaryPart then clone:PivotTo(placeCFrame) end
-			clone.Parent = workspace
-			container = clone
-			for _, d in clone:GetDescendants() do
-				if d:IsA("BasePart") then table.insert(spikes, d) end
+		local spikes: { BasePart } = {}      -- trigger parts, one per spike
+		local spikeModels: { Instance } = {} -- authored spike models (for VFX)
+
+		if Assets.has("SpikeStrip", "Models/DefaultSpike", skinId) then
+			-- DefaultSpike is a single small spike, so scatter
+			-- SpikeModelCount copies across the road behind the kart.
+			-- Each carries its own VFX, which we start disabled and fire
+			-- on trip.
+			container = Instance.new("Model")
+			container.Name = "SpikeStrip"
+			container.Parent = workspace
+
+			local lookVec = placeCFrame.LookVector
+			local rightVec = placeCFrame.RightVector
+			local center = placeCFrame.Position
+			local half = (CONFIG.SpikeModelCount - 1) / 2
+			for i = 1, CONFIG.SpikeModelCount do
+				local spike = Assets.get("SpikeStrip", "Models/DefaultSpike", skinId)
+				if not spike or not spike:IsA("Model") then continue end
+				-- Tolerate an unset PrimaryPart so PivotTo lands the spike
+				-- instead of leaving it at the origin.
+				spike.PrimaryPart = spike.PrimaryPart or (spike:FindFirstChildWhichIsA("BasePart") :: BasePart?)
+				local across = (i - 1 - half) * CONFIG.ModelSpacingStuds
+				local depth = (if i % 2 == 0 then 1 else -1) * CONFIG.ScatterDepthStuds
+				local pos = center + rightVec * across + lookVec * depth
+				spike:PivotTo(CFrame.lookAt(pos, pos + lookVec))
+				spike.Parent = container
+				setSpikeVFX(spike, false)
+				table.insert(spikeModels, spike)
+				local trig = spike.PrimaryPart or (spike:FindFirstChildWhichIsA("BasePart") :: BasePart?)
+				if trig then table.insert(spikes, trig) end
 			end
 		else
-			if clone then clone:Destroy() end
 			local built, _base, builtSpikes = buildProceduralStrip(placeCFrame)
 			built.Parent = workspace
 			container = built
@@ -160,7 +224,16 @@ return {
 
 		Traps.watchAnyPart(scope, ownerId, container, spikes,
 			CONFIG.TriggerRadiusPerSpike,
-			{ onHit = function(localKart) popTires(localKart) end }
+			{ onHit = function(localKart)
+				popTires(localKart)
+				for _, m in spikeModels do
+					playSpikeVFX(m, CONFIG.VFXDurationSeconds)
+				end
+				-- Spent on first contact: retire the whole strip shortly after
+				-- the pop (overrides the lifetime). The watcher already fired
+				-- once and won't re-trigger; this just makes it disappear.
+				Traps.lifetime(container, CONFIG.ConsumeFadeSeconds)
+			end }
 		)
 	end,
 }

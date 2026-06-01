@@ -105,6 +105,13 @@ function CollisionFX.attach(kartModel: Model): Handle
 	local lastTriggered = 0
 
 	local function trigger()
+		-- A cloaked (invisible) kart must not emit collision sparks/smoke/thud —
+		-- that would reveal its position to opponents. Synced clock matches the
+		-- Effect_Cloak_Until stamp (Effects.luau).
+		local cloakUntil = kartModel:GetAttribute("Effect_Cloak_Until")
+		if typeof(cloakUntil) == "number" and workspace:GetServerTimeNow() <= cloakUntil then
+			return
+		end
 		local now = os.clock()
 		local sinceLast = now - lastTriggered
 		if sinceLast < COOLDOWN_S then

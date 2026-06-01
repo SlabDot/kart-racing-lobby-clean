@@ -72,6 +72,11 @@ export type FindOpts = {
 	requireLineOfSight: boolean?,
 	-- "ally" / "enemy" / "any" (default).
 	allyFilter: ("ally" | "enemy" | "any")?,
+	-- Optional cap on result count after sort. Nil = unlimited.
+	limit: number?,
+	-- Custom predicate, applied after all other filters and before
+	-- distance sort. Return true to keep the target.
+	filter: ((kart: Model, body: BasePart, classification: Classification) -> boolean)?,
 }
 
 export type Target = {
@@ -243,21 +248,33 @@ function Targeting.findAll(activator: Model, opts: FindOpts): { Target }
 			if not hasLoS then continue end
 		end
 
+		local classification: Classification = {
+			direction = direction,
+			angleDeg = angleDeg,
+			distance = distance,
+			hasLineOfSight = hasLoS,
+			ally = ally,
+		}
+		if opts.filter and not opts.filter(opp.kart, opp.body, classification) then
+			continue
+		end
+
 		table.insert(results, {
 			kart = opp.kart,
 			body = opp.body,
-			classification = {
-				direction = direction,
-				angleDeg = angleDeg,
-				distance = distance,
-				hasLineOfSight = hasLoS,
-				ally = ally,
-			},
+			classification = classification,
 		})
 	end
 	table.sort(results, function(a, b)
 		return a.classification.distance < b.classification.distance
 	end)
+	local limit = opts.limit
+	if limit and limit >= 0 and #results > limit then
+		-- Truncate to top-N closest.
+		for i = #results, limit + 1, -1 do
+			results[i] = nil
+		end
+	end
 	return results
 end
 
@@ -303,6 +320,208 @@ function Targeting.findInCone(activator: Model, opts: ConeOpts): ConeTarget?
 end
 
 -- =======================================================================
+-- SPHERE / AOE DETECTION
+-- =======================================================================
+-- Anchored to a POINT, not a kart's forward. For Shockwave / BlackHole
+-- / magnet field type abilities where everyone in radius matters and
+-- there's no "in front of me" axis.
+
+export type SphereOpts = {
+	origin: Vector3,
+	radius: number,
+	-- Skip this kart (usually the activator's OwnerUserId).
+	excludeOwnerId: number?,
+	requireLineOfSight: boolean?,
+	-- LoS is measured from this point if requireLineOfSight = true.
+	-- Defaults to `origin`.
+	losFromPos: Vector3?,
+	-- If set, classify ally/enemy against this kart.
+	allyKart: Model?,
+	allyFilter: ("ally" | "enemy" | "any")?,
+	-- Custom predicate, applied after range/ally/LoS filters and before
+	-- distance sort.
+	filter: ((kart: Model, body: BasePart) -> boolean)?,
+}
+
+export type SphereHit = {
+	kart: Model,
+	body: BasePart,
+	-- Flat XZ distance from origin to body, studs.
+	distance: number,
+	-- Only set when allyKart was provided.
+	ally: boolean?,
+}
+
+-- Every kart within `radius` studs of `origin` (flat XZ), sorted
+-- nearest first. Empty array on missing karts folder or radius <= 0.
+function Targeting.findInSphere(opts: SphereOpts): { SphereHit }
+	local radius = opts.radius
+	if not radius or radius <= 0 then return {} end
+	local kartsFolder = workspace:FindFirstChild("Karts")
+	if not kartsFolder then return {} end
+
+	local origin = opts.origin
+	local excludeId = opts.excludeOwnerId
+	local allyKart = opts.allyKart
+	local allyFilter = opts.allyFilter or "any"
+	local requireLoS = opts.requireLineOfSight == true
+	local losFrom = opts.losFromPos or origin
+
+	local out: { SphereHit } = {}
+	for _, m in kartsFolder:GetChildren() do
+		if not m:IsA("Model") then continue end
+		local oid = m:GetAttribute("OwnerUserId")
+		if typeof(oid) ~= "number" then continue end
+		if excludeId and (oid :: number) == excludeId then continue end
+		local body = Karts.getBody(m)
+		if not body then continue end
+		if Karts.isCloaked(m) then continue end -- untargetable while cloaked
+
+		local rel = body.Position - origin
+		local distance = Vector3.new(rel.X, 0, rel.Z).Magnitude
+		if distance > radius then continue end
+
+		local ally: boolean? = nil
+		if allyKart then
+			ally = Karts.areAllies(allyKart, m)
+			if allyFilter == "ally" and not ally then continue end
+			if allyFilter == "enemy" and ally then continue end
+		end
+
+		if requireLoS and not Targeting.lineOfSight(losFrom, body.Position) then
+			continue
+		end
+
+		if opts.filter and not opts.filter(m, body) then continue end
+
+		table.insert(out, {
+			kart = m,
+			body = body,
+			distance = distance,
+			ally = ally,
+		})
+	end
+	table.sort(out, function(a, b) return a.distance < b.distance end)
+	return out
+end
+
+-- Common case: AoE centered on the activator's body, excluding the
+-- activator themselves. `extra` fields override the defaults.
+function Targeting.findSphereAroundActivator(
+	activator: Model,
+	radius: number,
+	extra: SphereOpts?
+): { SphereHit }
+	local body = Karts.getBody(activator)
+	if not body then return {} end
+	local ownerId = activator:GetAttribute("OwnerUserId")
+	local opts: SphereOpts = {
+		origin = body.Position,
+		radius = radius,
+		excludeOwnerId = if typeof(ownerId) == "number" then ownerId :: number else nil,
+		losFromPos = body.Position,
+		allyKart = activator,
+	}
+	if extra then
+		if extra.origin then opts.origin = extra.origin end
+		if extra.radius then opts.radius = extra.radius end
+		if extra.excludeOwnerId ~= nil then opts.excludeOwnerId = extra.excludeOwnerId end
+		if extra.requireLineOfSight ~= nil then opts.requireLineOfSight = extra.requireLineOfSight end
+		if extra.losFromPos then opts.losFromPos = extra.losFromPos end
+		if extra.allyKart ~= nil then opts.allyKart = extra.allyKart end
+		if extra.allyFilter then opts.allyFilter = extra.allyFilter end
+		if extra.filter then opts.filter = extra.filter end
+	end
+	return Targeting.findInSphere(opts)
+end
+
+-- =======================================================================
+-- ANCHOR-POINT CONE
+-- =======================================================================
+-- Same shape as findInSphere but the candidate must sit within the
+-- half-angle of `forward`. For wave-front AoE (Shockwave 90° forward
+-- arc from the activator's nose, etc).
+
+export type ConeFromOpts = {
+	origin: Vector3,
+	-- Direction the cone points. Will be flattened to XZ.
+	forward: Vector3,
+	halfAngleDeg: number,
+	minStuds: number?,
+	maxStuds: number,
+	excludeOwnerId: number?,
+	requireLineOfSight: boolean?,
+	-- LoS is measured from this point if requireLineOfSight = true.
+	-- Defaults to `origin`.
+	losFromPos: Vector3?,
+	allyKart: Model?,
+	allyFilter: ("ally" | "enemy" | "any")?,
+	filter: ((kart: Model, body: BasePart) -> boolean)?,
+}
+
+function Targeting.findInConeFrom(opts: ConeFromOpts): { SphereHit }
+	local maxStuds = opts.maxStuds
+	if not maxStuds or maxStuds <= 0 then return {} end
+	local fwd = flattenUnit(opts.forward)
+	if not fwd then return {} end
+	local kartsFolder = workspace:FindFirstChild("Karts")
+	if not kartsFolder then return {} end
+
+	local origin = opts.origin
+	local minStuds = opts.minStuds or 0
+	local halfAngle = opts.halfAngleDeg
+	local excludeId = opts.excludeOwnerId
+	local allyKart = opts.allyKart
+	local allyFilter = opts.allyFilter or "any"
+	local requireLoS = opts.requireLineOfSight == true
+	local losFrom = opts.losFromPos or origin
+
+	local out: { SphereHit } = {}
+	for _, m in kartsFolder:GetChildren() do
+		if not m:IsA("Model") then continue end
+		local oid = m:GetAttribute("OwnerUserId")
+		if typeof(oid) ~= "number" then continue end
+		if excludeId and (oid :: number) == excludeId then continue end
+		local body = Karts.getBody(m)
+		if not body then continue end
+		if Karts.isCloaked(m) then continue end -- untargetable while cloaked
+
+		local rel = body.Position - origin
+		local relFlat = Vector3.new(rel.X, 0, rel.Z)
+		local distance = relFlat.Magnitude
+		if distance < minStuds or distance > maxStuds then continue end
+
+		if distance >= 1e-3 then
+			local angleDeg = angleFromForward(relFlat / distance, fwd)
+			if math.abs(angleDeg) > halfAngle then continue end
+		end
+		-- Co-located: always inside the cone.
+
+		local ally: boolean? = nil
+		if allyKart then
+			ally = Karts.areAllies(allyKart, m)
+			if allyFilter == "ally" and not ally then continue end
+			if allyFilter == "enemy" and ally then continue end
+		end
+
+		if requireLoS and not Targeting.lineOfSight(losFrom, body.Position) then
+			continue
+		end
+
+		if opts.filter and not opts.filter(m, body) then continue end
+
+		table.insert(out, {
+			kart = m,
+			body = body,
+			distance = distance,
+			ally = ally,
+		})
+	end
+	table.sort(out, function(a, b) return a.distance < b.distance end)
+	return out
+end
+
+-- =======================================================================
 -- TARGET LOCK CHANNEL
 -- =======================================================================
 -- Server-side CanActivate stamps the chosen target on the activator's
@@ -323,7 +542,10 @@ end
 function Targeting.getLockedTarget(activator: Model, abilityId: string): Model?
 	local id = activator:GetAttribute(attrName(abilityId))
 	if typeof(id) ~= "number" then return nil end
-	return Karts.findByOwner(id :: number)
+	local target = Karts.findByOwner(id :: number)
+	-- A lock stamped before the target cloaked must not resolve — re-validate.
+	if target and Karts.isCloaked(target) then return nil end
+	return target
 end
 
 function Targeting.clearLockedTarget(activator: Model, abilityId: string)

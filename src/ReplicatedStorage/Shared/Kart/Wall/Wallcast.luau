@@ -34,10 +34,10 @@
 	tested. No physics state touched.
 ]]
 
-local Types = require(script.Parent.Types)
-local KartConfigs = require(script.Parent.KartConfigs)
-local MathUtil = require(script.Parent.MathUtil)
-local DebugFlags = require(script.Parent.DebugFlags)
+local Types = require(script.Parent.Parent.Types)
+local KartConfigs = require(script.Parent.Parent.KartConfigs)
+local MathUtil = require(script.Parent.Parent.MathUtil)
+local DebugFlags = require(script.Parent.Parent.DebugFlags)
 local WallClassify = require(script.Parent.WallClassify)
 
 -- Debug flags read live from DebugFlags ("Kart_WALLHIT_LOG",

@@ -34,7 +34,9 @@ end
 
 function Steering.computeYawRate(state: Types.KartState, input: Types.Input, stats: KartConfigs.Stats): number
 	local reverseSign = if state.velocity < -0.01 then -1 else 1
-	return input.steer * Steering.yawRateMagAt(state.velocity, stats) * reverseSign
+	-- Use the eased steer (ramped toward the raw key in the integrator) so the
+	-- yaw builds in over a beat instead of snapping the instant A/D is pressed.
+	return state.steerSmoothed * Steering.yawRateMagAt(state.velocity, stats) * reverseSign
 end
 
 return Steering

@@ -26,8 +26,10 @@
 
 local CollectionService = game:GetService("CollectionService")
 
-local Types = require(script.Parent.Types)
-local KartConfigs = require(script.Parent.KartConfigs)
+local Types = require(script.Parent.Parent.Types)
+local KartConfigs = require(script.Parent.Parent.KartConfigs)
+local SurfaceMaterials = require(script.Parent.SurfaceMaterials)
+local MathUtil = require(script.Parent.Parent.MathUtil)
 
 local ROAD_SURFACE_TAG = "RoadSurface"
 
@@ -46,6 +48,7 @@ local function emptySurface(): Types.SurfaceInfo
 		instance = nil,
 		speedMult = 1,
 		accelMult = 1,
+		frictionMult = 1,
 		surfaceName = nil,
 		boostHit = false,
 		boostPower = 0,
@@ -53,9 +56,7 @@ local function emptySurface(): Types.SurfaceInfo
 	}
 end
 
-local function forwardFromYaw(yaw: number): Vector3
-	return Vector3.new(-math.cos(yaw), 0, math.sin(yaw))
-end
+local forwardFromYaw = MathUtil.forwardFromYaw
 
 function SurfaceFollow.sample(
 	rootPosition: Vector3,
@@ -158,14 +159,22 @@ function SurfaceFollow.sample(
 	local boostPowerAttr = instance:GetAttribute("BoostPower")
 	local boostDurAttr = instance:GetAttribute("BoostDuration")
 
+	-- Named-material multipliers (from the "Material" attribute / RoadSurface tag /
+	-- terrain enum). An explicit SpeedMultiplier/AccelMultiplier number still wins
+	-- as a manual override; then the material; then legacy OffRoad; then the default
+	-- (DEFAULT_SPEED = 0.8, so untagged ground is a bit slow and you want the road).
+	local mat = SurfaceMaterials.resolve(instance, metaHit.Material)
 	local speedMult = if typeof(speedAttr) == "number"
 		then speedAttr
+		elseif mat then mat.speed
 		elseif offRoad then stats.DefaultOffRoadSpeedMult
-		else 1
+		else SurfaceMaterials.DEFAULT_SPEED
 	local accelMult = if typeof(accelAttr) == "number"
 		then accelAttr
+		elseif mat then mat.accel
 		elseif offRoad then stats.DefaultOffRoadAccelMult
-		else 1
+		else SurfaceMaterials.DEFAULT_ACCEL
+	local frictionMult = if mat then mat.friction else SurfaceMaterials.DEFAULT_FRICTION
 
 	local boostPower = if typeof(boostPowerAttr) == "number" then boostPowerAttr else 0
 	local boostDuration = if typeof(boostDurAttr) == "number" then boostDurAttr else 1
@@ -177,6 +186,7 @@ function SurfaceFollow.sample(
 		instance = instance,
 		speedMult = speedMult,
 		accelMult = accelMult,
+		frictionMult = frictionMult,
 		surfaceName = instance.Name,
 		boostHit = boostPower > 0,
 		boostPower = boostPower,

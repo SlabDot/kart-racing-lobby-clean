@@ -94,6 +94,9 @@ function KartUnstuck.resetKartAt(inst: KartLike, position: Vector3, groundNormal
 	state.bounceStunTicksRemaining = 0
 	state.sustainTimer = 0
 	state.sustainBonus = 0
+	state.wallRideActive = false
+	state.wallRideNormal = nil
+	state.wallRideGrace = 0
 	inst.unstuckCandidateSince = nil
 	inst.kartModel:PivotTo(CFrame.new(state.position) * CFrame.fromOrientation(0, state.yaw, 0))
 	inst.kartModel:SetAttribute("SnapPosition", state.position)

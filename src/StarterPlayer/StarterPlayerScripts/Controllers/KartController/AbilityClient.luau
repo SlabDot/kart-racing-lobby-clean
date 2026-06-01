@@ -87,6 +87,16 @@ function AbilityClient.attach(state: Types.KartState): Handle
 				if not ok then
 					warn(string.format("[AbilityClient] Apply for %s errored: %s", abilityId, tostring(err)))
 				end
+				-- Relay any one-shot cosmetic animation the ability staged
+				-- (KartAnim.stage) so spectators replay it too. The owner already
+				-- animates via the fields stage wrote; this just broadcasts the
+				-- descriptor over the server. Cleared so it fires exactly once.
+				local pending = state.pendingAnim
+				state.pendingAnim = nil
+				if pending then
+					local relay = getRemote("KartAnimRelay")
+					if relay then relay:FireServer(pending) end
+				end
 			else
 				print(string.format("[AbilityClient] activation success: %s (no Apply — VFX-only)", abilityId))
 			end

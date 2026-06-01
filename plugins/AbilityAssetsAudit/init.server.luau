@@ -8,129 +8,46 @@
 	ReplicatedStorage.Shared.AbilityAssets are marked ✓; missing slots
 	are marked ✗ so artists can see what still needs authoring.
 
+	Slot data is DERIVED from ability source code at scan time — the
+	plugin reads each ability ModuleScript's .Source and greps for
+	Assets.get / Assets.spawnVFX / Assets.playSound / Assets.has and
+	Traps.loadProp calls. No hand-maintained manifest. The ability list
+	itself comes from AbilityConfigs.allIds().
+
 	Installation:
 	  1. In Studio, open Plugins → Plugins Folder.
 	  2. Copy `AbilityAssetsAudit` into that folder.
 	  3. Restart Studio. A toolbar button "Audit Assets" appears.
-
-	The manifest below is the source of truth for what each ability
-	looks for at runtime. Update it when adding/removing slots from an
-	ability module.
 ]]
 
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 
 type Slot = { path: string, kind: string, note: string }
-type AbilityManifest = { id: string, slots: { Slot } }
-
-local MANIFEST: { AbilityManifest } = {
-	{ id = "Invisibility", slots = {
-		{ path = "VFX/Shimmer",        kind = "VFX",   note = "Trail attached while invisible" },
-		{ path = "VFX/VanishBurst",    kind = "VFX",   note = "Burst on vanish" },
-		{ path = "VFX/ReappearBurst",  kind = "VFX",   note = "Burst on reappear" },
-		{ path = "Sounds/Vanish",      kind = "Sound", note = "On vanish" },
-		{ path = "Sounds/Reappear",    kind = "Sound", note = "On reappear" },
-	}},
-	{ id = "NitroBoost", slots = {
-		{ path = "VFX/Burst",       kind = "VFX",   note = "Ignition flash" },
-		{ path = "VFX/FlameTrail",  kind = "VFX",   note = "Flame trail attached during boost" },
-		{ path = "Sounds/Ignite",   kind = "Sound", note = "Ignition" },
-		{ path = "Sounds/Fizzle",   kind = "Sound", note = "Boost end" },
-	}},
-	{ id = "Jump", slots = {
-		{ path = "VFX/LaunchPuff", kind = "VFX",   note = "Dust at wheels on launch" },
-		{ path = "Sounds/Boing",   kind = "Sound", note = "Jump sound" },
-	}},
-	{ id = "BalloonBoost", slots = {
-		{ path = "Models/Balloon",     kind = "Model", note = "Balloon welded above kart" },
-		{ path = "VFX/LaunchBurst",    kind = "VFX",   note = "Liftoff burst at ground" },
-		{ path = "Sounds/Liftoff",     kind = "Sound", note = "Liftoff sound" },
-	}},
-	{ id = "Shield", slots = {
-		{ path = "VFX/Bubble",     kind = "VFX",   note = "Translucent bubble sphere" },
-		{ path = "VFX/Pulse",      kind = "VFX",   note = "Activation pulse" },
-		{ path = "VFX/CrackBurst", kind = "VFX",   note = "Shatter on expire" },
-		{ path = "Sounds/Raise",   kind = "Sound", note = "On activation" },
-		{ path = "Sounds/Break",   kind = "Sound", note = "On expire" },
-	}},
-	{ id = "MiniMode", slots = {
-		{ path = "VFX/Sparkle",      kind = "VFX",   note = "Sustained sparkle while shrunk" },
-		{ path = "VFX/ShrinkBurst",  kind = "VFX",   note = "Shrink-in flash" },
-		{ path = "VFX/GrowBurst",    kind = "VFX",   note = "Grow-out flash" },
-		{ path = "Sounds/Shrink",    kind = "Sound", note = "Shrink-in" },
-		{ path = "Sounds/Grow",      kind = "Sound", note = "Grow-out" },
-	}},
-	{ id = "CloneCar", slots = {
-		{ path = "Models/DecoySkin", kind = "Model", note = "Cosmetic decoy skin (optional)" },
-		{ path = "VFX/Echo",         kind = "VFX",   note = "Echo trail on each clone" },
-		{ path = "VFX/Spawn",        kind = "VFX",   note = "Clone spawn burst" },
-		{ path = "VFX/Despawn",      kind = "VFX",   note = "Clone fade burst" },
-		{ path = "Sounds/Spawn",     kind = "Sound", note = "Clone spawn" },
-		{ path = "Sounds/Despawn",   kind = "Sound", note = "Clone fade" },
-	}},
-	{ id = "Shockwave", slots = {
-		{ path = "VFX/Burst",   kind = "VFX",   note = "Origin flash" },
-		{ path = "Sounds/Boom", kind = "Sound", note = "Boom" },
-	}},
-	{ id = "BlackHole", slots = {
-		{ path = "Models/Vortex", kind = "Model", note = "Spinning vortex at spawn" },
-		{ path = "Sounds/Hum",    kind = "Sound", note = "Looped ambient hum (set Looped=true)" },
-	}},
-	{ id = "Magnetizer", slots = {
-		{ path = "Models/Magnet", kind = "Model", note = "Magnet prop welded in front of kart" },
-		{ path = "Sounds/Chime",  kind = "Sound", note = "Activation chime" },
-	}},
-	{ id = "SmokeScreen", slots = {
-		{ path = "VFX/SmokeCloud", kind = "VFX",   note = "Smoke rig merged with procedural layers" },
-		{ path = "Sounds/Hiss",    kind = "Sound", note = "Smoke hiss (optional)" },
-	}},
-	{ id = "BEWARE", slots = {
-		{ path = "VFX/Reticle",      kind = "VFX",   note = "Warning marker over target" },
-		{ path = "VFX/DarkPulse",    kind = "VFX",   note = "Wall-touchdown pulse" },
-		{ path = "Sounds/Jumpscare", kind = "Sound", note = "Scare sound" },
-	}},
-	{ id = "FreakyFriday", slots = {
-		{ path = "VFX/Swirl",    kind = "VFX",   note = "Swirl at activator AND target" },
-		{ path = "Sounds/Chime", kind = "Sound", note = "Swap chime" },
-	}},
-	{ id = "CutTheBrakes", slots = {
-		{ path = "VFX/SkidTrail", kind = "VFX",   note = "Skid trail on victim's rear" },
-		{ path = "Sounds/Screech", kind = "Sound", note = "Screech" },
-	}},
-	{ id = "SlimeThrow", slots = {
-		{ path = "Models/Projectile", kind = "Model", note = "In-flight slime ball" },
-		{ path = "VFX/Drip",          kind = "VFX",   note = "Drip particles on slimed victim" },
-		{ path = "VFX/Splat",         kind = "VFX",   note = "Impact splat" },
-		{ path = "Sounds/Throw",      kind = "Sound", note = "On throw" },
-		{ path = "Sounds/Splat",      kind = "Sound", note = "On impact" },
-	}},
-	{ id = "OilSpill", slots = {
-		{ path = "Models/Puddle", kind = "Model", note = "Oil puddle prop" },
-		{ path = "Sounds/Slip",   kind = "Sound", note = "Slip sound" },
-	}},
-	{ id = "SpikeStrip", slots = {
-		{ path = "Models/Strip",   kind = "Model", note = "Spike strip prop" },
-		{ path = "Sounds/TirePop", kind = "Sound", note = "Tire pop" },
-	}},
-	{ id = "TNTDrop", slots = {
-		{ path = "Models/TNTCrate", kind = "Model", note = "TNT crate (optional FuseLabel TextLabel)" },
-		{ path = "VFX/Explosion",   kind = "VFX",   note = "Detonation flash + ring" },
-		{ path = "Sounds/Boom",     kind = "Sound", note = "Boom" },
-	}},
-	{ id = "TripMine", slots = {
-		{ path = "Models/Mine",   kind = "Model", note = "Mine prop. Beam+Attachments define wire endpoints" },
-		{ path = "VFX/Explosion", kind = "VFX",   note = "Mine pop" },
-		{ path = "Sounds/Alarm",  kind = "Sound", note = "Alarm" },
-	}},
+type AbilityEntry = {
+	id: string,
+	name: string,
+	icon: string,
+	description: string,
+	cooldown: number?,
+	slots: { Slot },
+	moduleFound: boolean,
 }
 
 local ROOT_NAME = "AbilityAssets"
+local ABILITIES_NAME = "Abilities"
+local SHARED_NAME = "Shared"
 
 local function getRoot(): Folder?
-	local shared = ReplicatedStorage:FindFirstChild("Shared")
+	local shared = ReplicatedStorage:FindFirstChild(SHARED_NAME)
 	if not shared then return nil end
 	local root = shared:FindFirstChild(ROOT_NAME)
 	return if root and root:IsA("Folder") then root else nil
+end
+
+local function getAbilitiesFolder(): Instance?
+	local shared = ReplicatedStorage:FindFirstChild(SHARED_NAME)
+	if not shared then return nil end
+	return shared:FindFirstChild(ABILITIES_NAME)
 end
 
 local function resolve(root, abilityId, path)
@@ -142,6 +59,120 @@ local function resolve(root, abilityId, path)
 		cur = nxt
 	end
 	return cur
+end
+
+-- Classify a slot path into VFX / Sound / Model / Other.
+local function classify(path: string): string
+	if path:sub(1, 4) == "VFX/" then return "VFX" end
+	if path:sub(1, 7) == "Sounds/" then return "Sound" end
+	if path:sub(1, 7) == "Models/" then return "Model" end
+	return "Other"
+end
+
+-- Derive the set of asset slots an ability references by greping its
+-- ModuleScript .Source for Assets.* / Traps.loadProp calls. Tolerant of
+-- whitespace variations; single-line calls only.
+local function deriveSlotsForAbility(abilityId: string, abilitiesFolder: Instance?): { Slot }
+	if not abilitiesFolder then return {} end
+	local module = abilitiesFolder:FindFirstChild(abilityId)
+	if not module or not module:IsA("ModuleScript") then return {} end
+
+	local ok, source = pcall(function() return module.Source end)
+	if not ok or type(source) ~= "string" then return {} end
+
+	local seen: { [string]: Slot } = {}
+	local function add(path: string, kind: string, note: string)
+		if seen[path] then return end
+		seen[path] = { path = path, kind = kind, note = note }
+	end
+
+	-- Lua patterns: %s* = optional whitespace, %( escapes paren. Match
+	-- the ability id literally to scope to this module's own calls.
+	local idEscaped = string.gsub(abilityId, "([%(%)%.%%%+%-%*%?%[%]%^%$])", "%%%1")
+
+	-- Assets.spawnVFX("ID", "Name", ...) -> path = "VFX/Name"
+	local pSpawnVFX = 'Assets%s*%.%s*spawnVFX%s*%(%s*"' .. idEscaped .. '"%s*,%s*"([^"]+)"'
+	for name in string.gmatch(source, pSpawnVFX) do
+		add("VFX/" .. name, "VFX", "Used in Assets.spawnVFX call")
+	end
+
+	-- Assets.playSound("ID", "Name", ...) -> path = "Sounds/Name"
+	local pPlaySound = 'Assets%s*%.%s*playSound%s*%(%s*"' .. idEscaped .. '"%s*,%s*"([^"]+)"'
+	for name in string.gmatch(source, pPlaySound) do
+		add("Sounds/" .. name, "Sound", "Used in Assets.playSound call")
+	end
+
+	-- Assets.get("ID", "Path/Sub", ...) -> full path
+	local pGet = 'Assets%s*%.%s*get%s*%(%s*"' .. idEscaped .. '"%s*,%s*"([^"]+)"'
+	for path in string.gmatch(source, pGet) do
+		add(path, classify(path), "Used in Assets.get call")
+	end
+
+	-- Assets.has("ID", "Path/Sub")
+	local pHas = 'Assets%s*%.%s*has%s*%(%s*"' .. idEscaped .. '"%s*,%s*"([^"]+)"'
+	for path in string.gmatch(source, pHas) do
+		add(path, classify(path), "Probed via Assets.has")
+	end
+
+	-- Traps.loadProp("ID", "Models/Name", ...)
+	local pLoadProp = 'Traps%s*%.%s*loadProp%s*%(%s*"' .. idEscaped .. '"%s*,%s*"([^"]+)"'
+	for path in string.gmatch(source, pLoadProp) do
+		add(path, classify(path), "Loaded via Traps.loadProp")
+	end
+
+	-- Flatten + sort by kind then path so the UI is stable.
+	local list: { Slot } = {}
+	for _, slot in seen do table.insert(list, slot) end
+	local kindOrder = { Model = 1, VFX = 2, Sound = 3, Other = 4 }
+	table.sort(list, function(a, b)
+		local ka = kindOrder[a.kind] or 99
+		local kb = kindOrder[b.kind] or 99
+		if ka ~= kb then return ka < kb end
+		return a.path < b.path
+	end)
+	return list
+end
+
+-- Load AbilityConfigs once; pcall in case the plugin is opened before
+-- the project is synced, so we degrade gracefully.
+local function loadAbilityConfigs()
+	local shared = ReplicatedStorage:FindFirstChild(SHARED_NAME)
+	if not shared then return nil end
+	local mod = shared:FindFirstChild(ABILITIES_NAME)
+	if not mod or not mod:IsA("ModuleScript") then return nil end
+	local ok, result = pcall(require, mod)
+	if not ok then
+		warn("[AbilityAssetsAudit] failed to require AbilityConfigs:", result)
+		return nil
+	end
+	return result
+end
+
+-- Build the live entry list — abilities driven by AbilityConfigs.allIds(),
+-- slots derived by static analysis of each module's source.
+local function buildEntries(): { AbilityEntry }
+	local cfg = loadAbilityConfigs()
+	local abilitiesFolder = getAbilitiesFolder()
+	local entries: { AbilityEntry } = {}
+
+	if not cfg or type(cfg.allIds) ~= "function" then return entries end
+
+	local ids = cfg.allIds()
+	for _, id in ids do
+		local desc = if type(cfg.get) == "function" then cfg.get(id) else nil
+		local slots = deriveSlotsForAbility(id, abilitiesFolder)
+		local module = abilitiesFolder and abilitiesFolder:FindFirstChild(id)
+		table.insert(entries, {
+			id = id,
+			name = if desc and desc.Name then desc.Name else id,
+			icon = if desc and desc.Icon then desc.Icon else "",
+			description = if desc and desc.Description then desc.Description else "",
+			cooldown = if desc then desc.Cooldown else nil,
+			slots = slots,
+			moduleFound = module ~= nil and module:IsA("ModuleScript"),
+		})
+	end
+	return entries
 end
 
 -- Walk an asset and produce a short multi-line summary describing what
@@ -226,22 +257,6 @@ widget.Name = "AbilityAssetsAudit"
 
 -- Build UI ------------------------------------------------------------
 
-local function makeText(parent: Instance, text: string, layoutOrder: number, color: Color3?, bold: boolean?)
-	local lbl = Instance.new("TextLabel")
-	lbl.BackgroundTransparency = 1
-	lbl.Size = UDim2.new(1, -16, 0, 18)
-	lbl.Position = UDim2.new(0, 8, 0, 0)
-	lbl.TextXAlignment = Enum.TextXAlignment.Left
-	lbl.TextYAlignment = Enum.TextYAlignment.Center
-	lbl.Font = if bold then Enum.Font.GothamBold else Enum.Font.Gotham
-	lbl.TextSize = 13
-	lbl.TextColor3 = color or Color3.fromRGB(220, 220, 220)
-	lbl.Text = text
-	lbl.LayoutOrder = layoutOrder
-	lbl.Parent = parent
-	return lbl
-end
-
 local root = Instance.new("Frame")
 root.Size = UDim2.new(1, 0, 1, 0)
 root.BackgroundColor3 = Color3.fromRGB(30, 30, 32)
@@ -249,14 +264,14 @@ root.BorderSizePixel = 0
 root.Parent = widget
 
 local header = Instance.new("Frame")
-header.Size = UDim2.new(1, 0, 0, 40)
+header.Size = UDim2.new(1, 0, 0, 56)
 header.BackgroundColor3 = Color3.fromRGB(40, 40, 44)
 header.BorderSizePixel = 0
 header.Parent = root
 
 local title = Instance.new("TextLabel")
-title.Size = UDim2.new(1, -110, 1, 0)
-title.Position = UDim2.new(0, 12, 0, 0)
+title.Size = UDim2.new(1, -110, 0, 22)
+title.Position = UDim2.new(0, 12, 0, 4)
 title.BackgroundTransparency = 1
 title.Text = "Ability Assets Audit"
 title.Font = Enum.Font.GothamBold
@@ -265,9 +280,20 @@ title.TextColor3 = Color3.fromRGB(240, 240, 240)
 title.TextXAlignment = Enum.TextXAlignment.Left
 title.Parent = header
 
+local subtitle = Instance.new("TextLabel")
+subtitle.Size = UDim2.new(1, -24, 0, 14)
+subtitle.Position = UDim2.new(0, 12, 0, 24)
+subtitle.BackgroundTransparency = 1
+subtitle.Text = "Slots derived from ability source code"
+subtitle.Font = Enum.Font.GothamItalic
+subtitle.TextSize = 10
+subtitle.TextColor3 = Color3.fromRGB(140, 180, 220)
+subtitle.TextXAlignment = Enum.TextXAlignment.Left
+subtitle.Parent = header
+
 local summary = Instance.new("TextLabel")
-summary.Size = UDim2.new(0, 100, 1, 0)
-summary.Position = UDim2.new(1, -108, 0, 0)
+summary.Size = UDim2.new(0, 100, 0, 22)
+summary.Position = UDim2.new(1, -108, 0, 4)
 summary.BackgroundTransparency = 1
 summary.Font = Enum.Font.Gotham
 summary.TextSize = 12
@@ -290,8 +316,8 @@ rCorner.CornerRadius = UDim.new(0, 4)
 rCorner.Parent = refresh
 
 local scrolling = Instance.new("ScrollingFrame")
-scrolling.Position = UDim2.new(0, 0, 0, 44)
-scrolling.Size = UDim2.new(1, 0, 1, -76)
+scrolling.Position = UDim2.new(0, 0, 0, 60)
+scrolling.Size = UDim2.new(1, 0, 1, -92)
 scrolling.BackgroundTransparency = 1
 scrolling.BorderSizePixel = 0
 scrolling.ScrollBarThickness = 6
@@ -303,12 +329,6 @@ local layout = Instance.new("UIListLayout")
 layout.SortOrder = Enum.SortOrder.LayoutOrder
 layout.Padding = UDim.new(0, 4)
 layout.Parent = scrolling
-
-local function buildRow(): (Frame, () -> ())
-	-- not used; left for future per-row interaction extension.
-	return Instance.new("Frame"), function() end
-end
-buildRow = nil :: any
 
 local function clearScroll()
 	for _, c in scrolling:GetChildren() do
@@ -324,8 +344,25 @@ end
 local function render()
 	clearScroll()
 	local rootFolder = getRoot()
+	local entries = buildEntries()
 	local totalSlots = 0
 	local filledSlots = 0
+
+	if #entries == 0 then
+		local warn = Instance.new("TextLabel")
+		warn.Size = UDim2.new(1, -16, 0, 80)
+		warn.Position = UDim2.new(0, 8, 0, 0)
+		warn.BackgroundTransparency = 1
+		warn.TextWrapped = true
+		warn.Font = Enum.Font.Gotham
+		warn.TextSize = 13
+		warn.TextColor3 = Color3.fromRGB(255, 180, 100)
+		warn.Text = "Could not load AbilityConfigs. Make sure ReplicatedStorage.Shared.Abilities exists and sync your project (Rojo)."
+		warn.LayoutOrder = 0
+		warn.Parent = scrolling
+		summary.Text = "—"
+		return
+	end
 
 	if not rootFolder then
 		local warn = Instance.new("TextLabel")
@@ -334,24 +371,21 @@ local function render()
 		warn.BackgroundTransparency = 1
 		warn.TextWrapped = true
 		warn.Font = Enum.Font.Gotham
-		warn.TextSize = 13
+		warn.TextSize = 12
 		warn.TextColor3 = Color3.fromRGB(255, 180, 100)
-		warn.Text = "ReplicatedStorage.Shared.AbilityAssets not found. Sync your project (Rojo) and try again."
+		warn.Text = "ReplicatedStorage.Shared.AbilityAssets not found. All slots will show as missing."
 		warn.LayoutOrder = 0
 		warn.Parent = scrolling
-		summary.Text = "—"
-		return
 	end
 
-	for idx, manifest in MANIFEST do
-		-- Section header for the ability.
+	for idx, entry in entries do
 		local section = Instance.new("Frame")
 		section.Size = UDim2.new(1, -16, 0, 0)
 		section.AutomaticSize = Enum.AutomaticSize.Y
 		section.BackgroundColor3 = Color3.fromRGB(38, 38, 42)
 		section.BorderSizePixel = 0
 		section.Position = UDim2.new(0, 8, 0, 0)
-		section.LayoutOrder = idx
+		section.LayoutOrder = idx + 1
 		section.Parent = scrolling
 		local corner = Instance.new("UICorner")
 		corner.CornerRadius = UDim.new(0, 4)
@@ -374,22 +408,56 @@ local function render()
 		hdr.TextSize = 14
 		hdr.TextXAlignment = Enum.TextXAlignment.Left
 		hdr.TextColor3 = Color3.fromRGB(255, 255, 255)
-		hdr.Text = manifest.id
+		hdr.Text = entry.id
 		hdr.LayoutOrder = 0
 		hdr.AutoButtonColor = false
 		hdr.Parent = section
 
+		-- Meta row: cooldown + description (truncated).
+		local metaParts = {}
+		if entry.cooldown then
+			table.insert(metaParts, string.format("CD %.1fs", entry.cooldown))
+		end
+		if not entry.moduleFound then
+			table.insert(metaParts, "[no module]")
+		end
+		if #entry.slots == 0 and entry.moduleFound then
+			table.insert(metaParts, "no slots derived — procedural only")
+		end
+		local metaText = if #metaParts > 0 then table.concat(metaParts, "  •  ") else ""
+		local descText = entry.description or ""
+		if #descText > 0 then
+			if #metaText > 0 then
+				metaText = metaText .. "  —  " .. descText
+			else
+				metaText = descText
+			end
+		end
+		if #metaText > 0 then
+			local meta = Instance.new("TextLabel")
+			meta.Size = UDim2.new(1, 0, 0, 14)
+			meta.BackgroundTransparency = 1
+			meta.Font = Enum.Font.Gotham
+			meta.TextSize = 11
+			meta.TextColor3 = Color3.fromRGB(160, 160, 170)
+			meta.TextXAlignment = Enum.TextXAlignment.Left
+			meta.TextTruncate = Enum.TextTruncate.AtEnd
+			meta.Text = metaText
+			meta.LayoutOrder = 1
+			meta.Parent = section
+		end
+
 		local sectionFilled = 0
-		local sectionTotal = #manifest.slots
-		local abilityFolder = rootFolder:FindFirstChild(manifest.id)
+		local sectionTotal = #entry.slots
+		local abilityFolder = if rootFolder then rootFolder:FindFirstChild(entry.id) else nil
 
 		hdr.MouseButton1Click:Connect(function()
 			if abilityFolder then selectInExplorer(abilityFolder) end
 		end)
 
-		for slotIdx, slot in manifest.slots do
+		for slotIdx, slot in entry.slots do
 			totalSlots += 1
-			local resolved = if abilityFolder ~= nil then resolve(rootFolder, manifest.id, slot.path) else nil
+			local resolved = if rootFolder and abilityFolder ~= nil then resolve(rootFolder, entry.id, slot.path) else nil
 			local present = resolved ~= nil
 			if present then
 				sectionFilled += 1
@@ -403,7 +471,7 @@ local function render()
 			wrapper.Size = UDim2.new(1, 0, 0, 0)
 			wrapper.AutomaticSize = Enum.AutomaticSize.Y
 			wrapper.BackgroundTransparency = 1
-			wrapper.LayoutOrder = slotIdx
+			wrapper.LayoutOrder = slotIdx + 10
 			wrapper.Parent = section
 			local wLayout = Instance.new("UIListLayout")
 			wLayout.SortOrder = Enum.SortOrder.LayoutOrder
@@ -516,7 +584,9 @@ local function render()
 			end)
 		end
 
-		hdr.Text = string.format("%s  (%d / %d)", manifest.id, sectionFilled, sectionTotal)
+		-- Header label: emoji + Name + slot count, or 0/0 when no slots derived.
+		local iconPrefix = if #entry.icon > 0 then entry.icon .. "  " else ""
+		hdr.Text = string.format("%s%s  (%d / %d)", iconPrefix, entry.name, sectionFilled, sectionTotal)
 	end
 
 	summary.Text = string.format("%d / %d filled", filledSlots, totalSlots)

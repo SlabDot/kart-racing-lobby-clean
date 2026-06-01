@@ -40,11 +40,27 @@
 
 local Types = require(script.Parent.Types)
 local KartConfigs = require(script.Parent.KartConfigs)
-local SurfaceFollow = require(script.Parent.SurfaceFollow)
-local Integrator = require(script.Parent.Integrator)
+local SurfaceFollow = require(script.Parent.Surface.SurfaceFollow)
+local Integrator = require(script.Parent.Step.Integrator)
 local MathUtil = require(script.Parent.MathUtil)
 
 local Tick = {}
+
+-- Below this speed (studs/s) the kart counts as "stopped" for the rev/burnout.
+local REV_SPEED_THRESHOLD = 3.0
+-- Rev wind-up rate (per second): revCharge reaches full in ~1/this seconds.
+local REV_CHARGE_RATE = 0.7
+-- Launch nitro fired when you release a charged burnout into the throttle.
+-- Boost magnitude = LAUNCH_BOOST_MAX * revCharge (so a full ~1.4s rev = full kick),
+-- held for LAUNCH_BOOST_DURATION. Needs at least LAUNCH_MIN_CHARGE so a tiny tap
+-- doesn't launch. 32 ≈ NitroBoost-tier; tune for how strong the rocket start is.
+local LAUNCH_BOOST_MAX = 32
+local LAUNCH_BOOST_DURATION = 1.3
+local LAUNCH_MIN_CHARGE = 0.25
+-- Instant speed (studs/s) injected on a full-charge launch (scaled by revCharge).
+-- This is the actual "leap off the line" -- without it the launch is invisible
+-- from a standstill since the boost only lifts the cap. ~55% of base top.
+local LAUNCH_KICK_SPEED = 78
 
 function Tick.initialState(rootCFrame: CFrame, coins: number?): Types.KartState
 	local _, yaw, _ = rootCFrame:ToOrientation()
@@ -71,6 +87,9 @@ function Tick.initialState(rootCFrame: CFrame, coins: number?): Types.KartState
 		surfaceName = nil,
 		lastBoostSurface = nil,
 		wallHitFlag = false,
+		steerSmoothed = 0,
+		revActive = false,
+		revCharge = 0,
 		verticalVel = 0,
 		airHorizontalVel = nil,
 		justLeftGround = false,
@@ -83,6 +102,10 @@ function Tick.initialState(rootCFrame: CFrame, coins: number?): Types.KartState
 		bounceStunTicksRemaining = 0,
 		sustainTimer = 0,
 		sustainBonus = 0,
+		brakesCut = false,
+		wallRideActive = false,
+		wallRideNormal = nil,
+		wallRideGrace = 0,
 	}
 end
 
@@ -93,6 +116,10 @@ function Tick.run(
 	stats: KartConfigs.Stats
 ): ()
 	local dt = stats.FixedDt
+
+	-- Expose the live input on state so abilities whose Apply runs outside the
+	-- tick loop (directional Jump) can read the held keys.
+	state.input = input
 
 	local surface = SurfaceFollow.sample(state.position, state.yaw, state.velocity, state.velDirAngle, stats, world.rcParams)
 
@@ -134,23 +161,16 @@ function Tick.run(
 	then
 		state.driftCharge = 0
 		state.driftTier = 0
-		state.verticalVel = stats.DriftHopSpeed
+		-- No hop: the kart breaks straight into a grounded slide (reworked drift).
+		-- Powerslide activates THIS tick since we stay grounded -- immediate, no jump.
 		if math.abs(input.steer) > 0.1 then
 			state.driftDir = if input.steer > 0 then 1 else -1
 		else
-			-- Armed but not locked. The late-lock branch below will set
-			-- driftDir on the first non-zero steer that arrives while
-			-- drift is still held. Until then the kart hops and arcs
-			-- naturally with no drift yaw amp.
+			-- Armed but not locked. The late-lock branch below sets driftDir on the
+			-- first non-zero steer that arrives while drift is still held, so you can
+			-- tap drift before committing to a direction.
 			state.driftDir = 0
 		end
-		-- Force this tick through the airborne branch so the hop's
-		-- verticalVel survives -- the grounded branch unconditionally
-		-- writes verticalVel = 0 at end of step, which would eat the hop
-		-- if we stayed grounded. The integrator's stick-ground logic
-		-- (verticalVel < 5 forces re-ground) won't fire because
-		-- DriftHopSpeed is set above 5.
-		surface.onGround = false
 	end
 
 	-- Live re-lock while drift is held. Three cases:
@@ -273,6 +293,48 @@ function Tick.run(
 	end
 
 	Integrator.step(state, input, surface, stats, dt, world)
+
+	-- Rev / burnout: stopped on the ground while holding the BRAKE (Space) AND a
+	-- "go" input -- throttle (W) or the drift/Shift key. Brake + gas at a standstill
+	-- = a real-life burnout: the brake (priority over throttle, see Integrator) keeps
+	-- you planted while the gas revs. Cosmetic layers (ChassisTilt rear-sway, rev
+	-- sound) read this flag. Computed after the step so velocity/onGround are final.
+	local prevRev = state.revActive
+	state.revActive = state.onGround
+		and math.abs(state.velocity) < REV_SPEED_THRESHOLD
+		and input.slow
+		and (input.throttle or input.drift)
+		and state.bounceStunTicksRemaining == 0
+
+	-- Wind-up + launch nitro. While holding the burnout, revCharge ramps 0->1 (full
+	-- in ~1/REV_CHARGE_RATE seconds). On RELEASE -- you let off the brake (Space)
+	-- while still on the gas (W) -- a rocket-start boost fires, scaled by how much
+	-- you charged. Uses the shared boost channel (max-rule), so it surges speed AND
+	-- lights the NitroFlames automatically. Over-revving doesn't punish; charge caps.
+	if state.revActive then
+		state.revCharge = math.min(1, state.revCharge + REV_CHARGE_RATE * dt)
+	else
+		if prevRev
+			and input.throttle
+			and state.bounceStunTicksRemaining == 0
+			and state.revCharge > LAUNCH_MIN_CHARGE
+		then
+			-- Instant velocity KICK so you physically leap off the line -- the boost
+			-- channel only raises the cap, which from a standstill gives no felt
+			-- burst. Forward along yaw, scaled by charge.
+			local kick = LAUNCH_KICK_SPEED * state.revCharge
+			if kick > math.abs(state.velocity) then
+				state.velocity = kick
+				state.velDirAngle = state.yaw
+			end
+			-- Plus the boost cap + NitroFlames so you keep surging past the kick.
+			local mag = LAUNCH_BOOST_MAX * state.revCharge
+			if mag > state.boostMagnitude then state.boostMagnitude = mag end
+			if LAUNCH_BOOST_DURATION > state.boostTimer then state.boostTimer = LAUNCH_BOOST_DURATION end
+			print(string.format("[Launch] FIRED charge=%.2f kick=%.1f boostMag=%.1f", state.revCharge, kick, mag))
+		end
+		state.revCharge = 0
+	end
 end
 
 return Tick

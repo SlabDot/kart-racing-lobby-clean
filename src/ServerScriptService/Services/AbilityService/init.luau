@@ -26,10 +26,17 @@ local ReplicatedStorage = game:GetService("ReplicatedStorage")
 
 local DataService = require(ServerScriptService.Services.DataService)
 local AbilityConfigs = require(ReplicatedStorage.Shared.Abilities)
+local KartAnim = require(ReplicatedStorage.Shared.Kart.KartAnim)
 
 local AbilityService = {}
 
 local cooldowns: { [Player]: { [string]: number } } = {}
+
+-- Per-player throttle on the cosmetic animation relay (anti-spam). Abilities are
+-- cooldown-gated server-side anyway, so legitimate traffic is ~1 per several
+-- seconds; this only caps a client spamming the relay directly.
+local ANIM_RELAY_MIN_INTERVAL = 0.15
+local animRelayLast: { [Player]: number } = {}
 
 local function ensureEventsFolder(): Folder
 	local folder = ReplicatedStorage:FindFirstChild("Events")
@@ -155,8 +162,31 @@ function AbilityService:Start()
 		DataService:Set(player, "EquippedAbility", abilityId)
 	end)
 
+	-- KartAnimRelay: the driver relays a one-shot cosmetic ability animation
+	-- (drift-nitro spin, jump trick-flip, balloon tilt) it staged via
+	-- KartAnim.stage. We clamp it and rebroadcast to everyone ELSE, whose
+	-- RemoteKartView stamps it onto their synthetic kart state so the
+	-- already-attached ChassisTilt plays the identical animation. Cosmetic only:
+	-- owner-trusted (clamped) + lightly throttled, never touches gameplay state.
+	local animRelay = ensureRemote("KartAnimRelay")
+	animRelay.OnServerEvent:Connect(function(player, anim)
+		local now = os.clock()
+		local last = animRelayLast[player]
+		if last and now - last < ANIM_RELAY_MIN_INTERVAL then return end
+		local clean = KartAnim.sanitize(anim)
+		if not clean then return end
+		animRelayLast[player] = now
+		local ownerId = player.UserId
+		for _, other in Players:GetPlayers() do
+			if other ~= player then
+				animRelay:FireClient(other, ownerId, clean)
+			end
+		end
+	end)
+
 	Players.PlayerRemoving:Connect(function(player)
 		cooldowns[player] = nil
+		animRelayLast[player] = nil
 	end)
 end
 

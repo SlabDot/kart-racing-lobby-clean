@@ -13,6 +13,15 @@ local Config = {
 	-- Unstuck feature.
 	UNSTUCK_COOLDOWN_SECONDS = 8,
 
+	-- Fall-out recovery. Karts are anchored on Body, so FallenPartsDestroyHeight
+	-- never auto-removes them — the watchdog respawns a kart whose Y drops below
+	-- (FallenPartsDestroyHeight + this margin). The margin must be large enough
+	-- to catch a fast fall a check-or-two BEFORE the welded driver character
+	-- reaches the destroy height (else the character is gone when we try to
+	-- re-mount it). Raise if karts still vanish into the void; lower only if your
+	-- track legitimately has playable areas this far below the destroy height.
+	FALL_RESCUE_MARGIN_STUDS = 150,
+
 	-- Workspace folder name for spawn pads.
 	SPAWNS_FOLDER_NAME = "KartSpawns",
 

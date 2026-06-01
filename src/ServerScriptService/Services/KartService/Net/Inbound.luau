@@ -23,7 +23,7 @@ local ReplicatedStorage = game:GetService("ReplicatedStorage")
 
 local Shared = ReplicatedStorage:WaitForChild("Shared")
 local Kart = Shared:WaitForChild("Kart")
-local Wallcast = require(Kart:WaitForChild("Wallcast"))
+local Wallcast = require(Kart:WaitForChild("Wall"):WaitForChild("Wallcast"))
 local RateLimit = require(Shared:WaitForChild("RateLimit"))
 
 -- All kart/ability networking is on vanilla RemoteEvents under
@@ -124,7 +124,7 @@ function Network.attach(ctx: Context)
 	-- Wired against the vanilla UnreliableRemoteEvent above (not Zap): the
 	-- Zap codegen is stale and the pose hot path can't silently disappear
 	-- when the IDL outruns the regenerated client.
-	kartPoseRemote.OnServerEvent:Connect(function(player, position, yaw, velDirAngle, velocity, drift, onGround, boostActive, steer, collided, seq, sendT, driftTier)
+	kartPoseRemote.OnServerEvent:Connect(function(player, position, yaw, velDirAngle, velocity, drift, onGround, boostActive, steer, collided, seq, sendT, driftTier, ramming)
 		if typeof(position) ~= "Vector3" then return end
 		if typeof(yaw) ~= "number" or yaw ~= yaw then return end
 		if typeof(velDirAngle) ~= "number" or velDirAngle ~= velDirAngle then return end
@@ -189,6 +189,10 @@ function Network.attach(ctx: Context)
 			then math.clamp(math.floor(driftTier + 0.5), 0, 3) else 0
 		inst.state.driftTier = tierNum
 		inst.kartModel:SetAttribute("DriftTier", tierNum)
+		-- Battering ram (Drift+Nitro): replicated so every spectator's
+		-- RemoteContactProvider knows this kart is plowing and applies a hard
+		-- knockback to itself on contact (server-set attribute = replicates).
+		inst.kartModel:SetAttribute("Ramming", ramming == true)
 
 		-- Broadcast at 60Hz to every other client. Bypasses Roblox's
 		-- anchored-part replication throttling (~20-30Hz) so spectators
@@ -274,7 +278,9 @@ function Network.attach(ctx: Context)
 		inst.kartModel:SetAttribute("SnapPosition", inst.state.position)
 		inst.kartModel:SetAttribute("SnapYaw", inst.state.yaw)
 		inst.kartModel:SetAttribute("SnapVelocity", Vector3.zero)
-		inst.kartModel:SetAttribute("SnapTimestamp", os.clock())
+		-- Synced server clock so spectators' RemoteContactProvider computes a
+		-- correct time-since-snapshot (os.clock() is per-process, not shared).
+		inst.kartModel:SetAttribute("SnapTimestamp", workspace:GetServerTimeNow())
 		-- Trip the driver-side rebootstrap so its predicted state matches.
 		inst.kartModel:SetAttribute("UnstuckTick", (inst.kartModel:GetAttribute("UnstuckTick") or 0) + 1)
 		inst.lastUnstuckAt = now

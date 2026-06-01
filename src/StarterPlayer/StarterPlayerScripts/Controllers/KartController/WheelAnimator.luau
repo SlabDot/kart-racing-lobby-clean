@@ -56,6 +56,9 @@ local DEBUG_WHEEL_LOG = false
 
 local MAX_STEER = math.rad(30)
 local REAR_STEER_RATIO = 0.3
+-- Burnout: while state.revActive the REAR wheels spin fast in place (the front
+-- stays locked under the held brake), so a standstill burnout shreds rubber.
+local BURNOUT_SPIN_RATE = 48   -- rad/s of rear-wheel spin during a rev
 local STEER_TAU = 0.05
 local SLIP_RATIO_TAU = 0.15
 local DRIFT_VISUAL_BIAS = 0.5
@@ -138,11 +141,11 @@ function WheelAnimator.attach(
 		else
 			targetRatio = 0
 		end
-		local ratioAlpha = 1 - math.exp(-dt / SLIP_RATIO_TAU)
+		local ratioAlpha = MathUtil.expAlpha(dt, SLIP_RATIO_TAU)
 		smoothedSlipRatio = smoothedSlipRatio + (targetRatio - smoothedSlipRatio) * ratioAlpha
 		local targetSteer = math.clamp(steer + smoothedSlipRatio * DRIFT_VISUAL_BIAS, -1, 1) * MAX_STEER
 
-		local alpha = 1 - math.exp(-dt / STEER_TAU)
+		local alpha = MathUtil.expAlpha(dt, STEER_TAU)
 		currentSteer = currentSteer + (targetSteer - currentSteer) * alpha
 
 		if DEBUG_WHEEL_LOG then
@@ -154,7 +157,13 @@ function WheelAnimator.attach(
 		local spinRate = state.velocity / wheelRadius
 
 		for _, w in wheels do
-			w.spinAngle = wrap(w.spinAngle + spinRate * dt)
+			-- Burnout: rear wheels spin in place (front stays locked), winding up from
+			-- slow to fast as revCharge builds -- "starts slow then picks up speed".
+			local wheelSpin = spinRate
+			if state.revActive and not w.isFront then
+				wheelSpin = BURNOUT_SPIN_RATE * (0.12 + 0.88 * (state.revCharge or 0))
+			end
+			w.spinAngle = wrap(w.spinAngle + wheelSpin * dt)
 			if w.isFront then
 				w.motor.Transform = CFrame.Angles(0, -currentSteer, 0) * CFrame.Angles(0, 0, w.spinAngle)
 			else

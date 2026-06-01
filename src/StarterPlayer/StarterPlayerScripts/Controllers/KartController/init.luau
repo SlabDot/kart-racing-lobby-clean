@@ -30,6 +30,7 @@ local OwnKartView = require(script:WaitForChild("OwnKartView"))
 local RemoteKartView = require(script:WaitForChild("RemoteKartView"))
 local TeammateMarker = require(script:WaitForChild("TeammateMarker"))
 local TeamSwitchHUD = require(script:WaitForChild("TeamSwitchHUD"))
+local KartSwitchHUD = require(script:WaitForChild("KartSwitchHUD"))
 
 local DEFAULT_KART_ID = "Default"
 
@@ -178,6 +179,7 @@ function KartController:Start()
 
 	TeammateMarker.start()
 	TeamSwitchHUD.start()
+	KartSwitchHUD.start()
 end
 
 return KartController
