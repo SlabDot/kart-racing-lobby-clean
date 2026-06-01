@@ -9,17 +9,33 @@ local Assets = require(script.Parent.Util:WaitForChild("Assets"))
 local VFX = require(script.Parent.Util:WaitForChild("VFX"))
 local Effects = require(script.Parent.Util:WaitForChild("Effects"))
 local Targeting = require(script.Parent.Util:WaitForChild("Targeting"))
+local Scope = require(script.Parent.Util:WaitForChild("Scope"))
 
-local RANGE = 80
-local TRAVEL_TIME = 0.4
-local OVERLAY_DURATION = 3
--- Slimed screen blinds the victim; the matching gameplay bite is a brief
--- slow (they can't see to hold the line). Factor/duration roughly track
--- the green vision overlay so the cap lifts as the screen clears.
-local SLIME_SLOW_FACTOR = 0.55
+local ABILITY_ID = "SlimeThrow"
+
+local CONFIG = {
+	Range = 80,
+	TravelTime = 0.4,
+	OverlayDuration = 3,
+	-- Slimed screen blinds the victim; the matching gameplay bite is a brief
+	-- slow (they can't see to hold the line). Factor/duration roughly track
+	-- the green vision overlay so the cap lifts as the screen clears.
+	SlimeSlowFactor = 0.55,
+	-- Raw-id fallback for the splat impact when no authored Sounds/Splat asset
+	-- exists (procedural-art path).
+	FallbackSplatId = "rbxassetid://138081500",
+
+	SlimeGreen = Color3.fromRGB(80, 220, 80),
+	SlimeDark = Color3.fromRGB(40, 160, 40),
+}
+
+local RANGE = CONFIG.Range
+local TRAVEL_TIME = CONFIG.TravelTime
+local OVERLAY_DURATION = CONFIG.OverlayDuration
+local SLIME_SLOW_FACTOR = CONFIG.SlimeSlowFactor
 local SLIME_SLOW_DURATION = OVERLAY_DURATION
-local SLIME_GREEN = Color3.fromRGB(80, 220, 80)
-local SLIME_DARK = Color3.fromRGB(40, 160, 40)
+local SLIME_GREEN = CONFIG.SlimeGreen
+local SLIME_DARK = CONFIG.SlimeDark
 
 -- Per-target token so overlapping SlimeThrows don't tear down each
 -- other's drip particles early.
@@ -77,8 +93,8 @@ local function makeProceduralProjectile(): BasePart
 	return proj
 end
 
-local function spawnSplat(pos: Vector3)
-	if Assets.spawnVFX("SlimeThrow", "Splat", workspace, CFrame.new(pos), 0.6) then
+local function spawnSplat(pos: Vector3, skinId: string?)
+	if Assets.spawnVFX(ABILITY_ID, "Splat", workspace, CFrame.new(pos), 0.6, skinId) then
 		return
 	end
 
@@ -109,9 +125,9 @@ end
 -- Sticky drip particle holder welded to the victim's body. Lives for
 -- `duration` then disposes itself unless a newer activation took the
 -- token.
-local function attachDrip(targetKart: Model, body: BasePart, duration: number)
+local function attachDrip(targetKart: Model, body: BasePart, duration: number, skinId: string?)
 	local myToken = nextToken(targetKart)
-	local clone = Assets.get("SlimeThrow", "VFX/Drip")
+	local clone = Assets.get(ABILITY_ID, "VFX/Drip", skinId)
 	local holder: Instance
 
 	if clone then
@@ -181,6 +197,7 @@ return {
 	Icon = "🟢",
 	Description = "Launches sticky slime onto the nearest opponent's screen, obscuring their vision.",
 	Cooldown = 10.0,
+	Config = CONFIG,
 	-- Enemy-gated: needs an opponent in range. Refuse without burning the
 	-- cooldown (a slime ball lobbed at nothing shouldn't cost a cast), and
 	-- lock the chosen victim so the server slow + every client's projectile
@@ -205,16 +222,18 @@ return {
 		Effects.slow(target, SLIME_SLOW_FACTOR, SLIME_SLOW_DURATION)
 	end,
 	OnActivated = function(ownerId: number, _abilityId: string, kartModel: Model?)
-		local kart = kartModel or Karts.findByOwner(ownerId)
-		if not kart then return end
-		local body = Karts.getBody(kart)
-		if not body then return end
+		local kart, body = Karts.onActivatedSetup(ownerId, kartModel)
+		if not kart or not body then return end
+
+		-- Activator's equipped skin drives every authored-asset lookup below;
+		-- each call falls back to the procedural look when the slot is absent.
+		local skinId = Karts.getSkin(kart, ABILITY_ID)
 
 		local startPos = body.Position + Vector3.new(0, 2, 0)
 		-- Read the victim CanActivate locked; fall back to a fresh nearest
 		-- pick if the lock hasn't replicated to this client yet / despawned,
 		-- so the projectile still flies at the right kart.
-		local targetKart: Model? = Targeting.getLockedTarget(kart, "SlimeThrow")
+		local targetKart: Model? = Targeting.getLockedTarget(kart, ABILITY_ID)
 		local targetBody: BasePart? = if targetKart then Karts.getBody(targetKart) else nil
 		if not (targetKart and targetBody) then
 			local nearest = Karts.findNearestOpponent(kart, ownerId, RANGE)
@@ -238,7 +257,7 @@ return {
 		end
 
 		-- Try the authored projectile Model first; fall back procedural.
-		local projInstance: Instance? = Assets.get("SlimeThrow", "Models/Projectile")
+		local projInstance: Instance? = Assets.get(ABILITY_ID, "Models/Projectile", skinId)
 		local proj: BasePart
 		local model: Model? = nil
 		if projInstance and projInstance:IsA("Model") and projInstance.PrimaryPart then
@@ -259,13 +278,15 @@ return {
 		end
 
 		-- Launch sound on the activator's body.
-		Assets.playSound("SlimeThrow", "Throw", body, 0.6)
+		Assets.playSound(ABILITY_ID, "Throw", body, 0.6, skinId)
 
 		-- Tween: prefer pivoting the whole model when present so any
-		-- visual children move together.
+		-- visual children move together. Scope owns the Heartbeat so the
+		-- per-frame closure can't outlive the throw (e.g. activator despawns
+		-- mid-flight) and leak.
+		local scope = Scope.new()
 		local elapsed = 0
-		local conn: RBXScriptConnection
-		conn = RunService.Heartbeat:Connect(function(dt)
+		scope:Connect(RunService.Heartbeat, function(dt)
 			elapsed += dt
 			local t = math.clamp(elapsed / TRAVEL_TIME, 0, 1)
 			local cur = startPos:Lerp(endPos, t)
@@ -278,15 +299,15 @@ return {
 				proj.CFrame = cf
 			end
 			if t >= 1 then
-				conn:Disconnect()
-				spawnSplat(endPos)
-				if not Assets.playSound("SlimeThrow", "Splat", proj, 0.8) and proj.Parent then
-					VFX.playSound(proj, "rbxassetid://138081500", 0.5)
+				scope:Clean()
+				spawnSplat(endPos, skinId)
+				if proj.Parent then
+					Assets.playSoundWithFallback(ABILITY_ID, "Splat", proj, 0.8, CONFIG.FallbackSplatId, 0.5, skinId)
 				end
 
 				-- Sticky drip particles ride the victim's body for the slow.
 				if targetKart and targetBody and targetBody.Parent then
-					attachDrip(targetKart, targetBody, OVERLAY_DURATION)
+					attachDrip(targetKart, targetBody, OVERLAY_DURATION, skinId)
 				end
 
 				if model and model.Parent then

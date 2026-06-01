@@ -8,10 +8,28 @@ local Scale = require(script.Parent.Util:WaitForChild("Scale"))
 local Assets = require(script.Parent.Util:WaitForChild("Assets"))
 local VFX = require(script.Parent.Util:WaitForChild("VFX"))
 
-local SHRINK_SCALE = 0.55
-local DURATION = 12
-local TRANSITION_IN = 0.35
-local TRANSITION_OUT = 0.35
+local CONFIG = {
+	-- Fraction of original size while shrunk. Apply uses the SAME factor for
+	-- the integrator hitbox so the visual and the collision box agree.
+	ShrinkScale = 0.55,
+	-- Must match the hitbox window stamped in Apply (state.hitboxScaleUntil)
+	-- so the visual grow-out lands as the integrator restores the hitbox.
+	Duration = 12,
+	TransitionIn = 0.35,
+	TransitionOut = 0.35,
+
+	ShrinkColor = Color3.fromRGB(120, 220, 255),
+	GrowColor = Color3.fromRGB(255, 220, 140),
+	-- TODO(skins): drop authored bursts under
+	-- AbilityAssets/MiniMode/Skins/<skinId>/VFX/{ShrinkBurst,GrowBurst}
+	-- and Sounds/{Shrink,Grow}; getSkin already wires the slot below.
+}
+
+-- Local aliases keep the (already tuned) call sites terse.
+local SHRINK_SCALE = CONFIG.ShrinkScale
+local DURATION = CONFIG.Duration
+local TRANSITION_IN = CONFIG.TransitionIn
+local TRANSITION_OUT = CONFIG.TransitionOut
 
 -- Persisted on the model so a second activation (fired while still
 -- shrunk) doesn't capture the already-shrunk scale as "original".
@@ -20,8 +38,8 @@ local ORIG_ATTR = "MiniMode_OrigScale"
 -- skip themselves when superseded.
 local TOKEN_ATTR = "MiniMode_Token"
 
-local SHRINK_COLOR = Color3.fromRGB(120, 220, 255)
-local GROW_COLOR = Color3.fromRGB(255, 220, 140)
+local SHRINK_COLOR = CONFIG.ShrinkColor
+local GROW_COLOR = CONFIG.GrowColor
 
 -- Procedural sparkle attachment so the shrunk kart visibly glitters
 -- while small. Returned so we can disable + clean it on restore.
@@ -82,6 +100,8 @@ return {
 
 		local body = Karts.getBody(kart)
 		local character = Karts.getRiderCharacter(ownerId)
+		-- Skin overlay slot: Assets.* fall back to default then procedural.
+		local skin = Karts.getSkin(kart, "MiniMode")
 
 		local kartOriginal = Scale.captureOriginal(kart, ORIG_ATTR)
 		local charOriginal: number? = nil
@@ -95,18 +115,18 @@ return {
 		-- Shrink-in burst: asset first, procedural fallback otherwise.
 		if body then
 			local pivot = body.CFrame
-			if not Assets.spawnVFX("MiniMode", "ShrinkBurst", workspace, pivot, 1.0) then
+			if not Assets.spawnVFX("MiniMode", "ShrinkBurst", workspace, pivot, 1.0, skin) then
 				VFX.burstRing(body.Position, SHRINK_COLOR, 1, 8, 0.4)
 				VFX.burstSphere(body.Position, SHRINK_COLOR, 2, 6, 0.35)
 			end
-			Assets.playSound("MiniMode", "Shrink", body, 0.7)
+			Assets.playSound("MiniMode", "Shrink", body, 0.7, skin)
 		end
 
 		-- Sustained tiny sparkle: asset-authored attachment if available,
 		-- else a procedural sparkle rig parented to the body.
 		local sparkleHolder: Instance? = nil
 		if body then
-			local clone = Assets.get("MiniMode", "VFX/Sparkle")
+			local clone = Assets.get("MiniMode", "VFX/Sparkle", skin)
 			if clone then
 				if clone:IsA("Attachment") then
 					clone.Parent = body
@@ -170,11 +190,11 @@ return {
 			task.delay(TRANSITION_OUT, function()
 				local now = Karts.getBody(kart)
 				if not now then return end
-				if not Assets.spawnVFX("MiniMode", "GrowBurst", workspace, now.CFrame, 1.0) then
+				if not Assets.spawnVFX("MiniMode", "GrowBurst", workspace, now.CFrame, 1.0, skin) then
 					VFX.burstRing(now.Position, GROW_COLOR, 1, 10, 0.45)
 					VFX.burstSphere(now.Position, GROW_COLOR, 3, 8, 0.4)
 				end
-				Assets.playSound("MiniMode", "Grow", now, 0.7)
+				Assets.playSound("MiniMode", "Grow", now, 0.7, skin)
 			end)
 		end)
 	end,

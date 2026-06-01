@@ -3,6 +3,8 @@ local Debris = game:GetService("Debris")
 local TweenService = game:GetService("TweenService")
 
 local Types = require(script.Parent.Parent.Kart:WaitForChild("Types"))
+local MathUtil = require(script.Parent.Parent.Kart:WaitForChild("MathUtil"))
+local KartAnim = require(script.Parent.Parent.Kart:WaitForChild("KartAnim"))
 local Karts = require(script.Parent.Util:WaitForChild("Karts"))
 local Assets = require(script.Parent.Util:WaitForChild("Assets"))
 local VFX = require(script.Parent.Util:WaitForChild("VFX"))
@@ -15,45 +17,67 @@ local SPRING_COLOR = Color3.fromRGB(255, 90, 160)
 -- gravity so it crests quickly and drops back fast (committed ballistic arc),
 -- and barely any air steer so you commit to the hop instead of piloting it.
 -- Momentum is preserved (nudged forward a hair) so it reads as a hop FORWARD.
-local JUMP_IMPULSE = 82 -- punchy pop
-local FORWARD_KICK = 1.0 -- carry current speed 1:1 (don't amplify it -- it's ballistic, no air drag)
--- Flat launch speed along your TRAVEL direction (the way you're going), so the
--- hop leaps forward even from a standstill instead of going straight up.
-local JUMP_LAUNCH = 60
--- How much A/D LEANS the jump off your travel line. < 1 so steering only angles
--- the leap (W+A = a forward-left diagonal); it never becomes a pure sideways hop.
-local LATERAL_BIAS = 0.55
--- > 1 = stronger than ground gravity: snappy rise, fast fall, no float. This
--- is the main thing that makes Jump feel like a jump and not the balloons.
-local HANG_GRAVITY_SCALE = 1.45
-local AIR_CONTROL = 0.1 -- straight jump: committed, almost no mid-air steer
--- A LEANED (A/D) jump is the skill move: it leaps the way you're going but
--- bigger, faster, floatier and WAY more steerable -- a long controllable
--- glide-dodge. The straight jump stays a snappy committed hop.
-local AIR_CONTROL_SIDEWAYS = 2.2 -- well past ground-feel: steering visibly drags your momentum mid-air
-local SIDEWAYS_SPEED_MULT = 1.4 -- faster/farther horizontal launch
-local SIDEWAYS_IMPULSE_BONUS = 28 -- noticeably higher pop
-local SIDEWAYS_GRAVITY = 0.85 -- floatier = goes up more + hangs
--- Jumping WITH a boost active (drift-release nitro / NitroBoost / panel) is a
--- SUPER jump: amplified height + distance, and we hold the boost alive so the
--- nitro pipe flames keep burning through the whole hop (NitroFlames lights off
--- boostTimer > 0).
-local JUMP_BOOST_MULT = 1.3 -- amplification at a FULL boost
-local JUMP_BOOST_REF_MAG = 15 -- boost magnitude that earns the full amplification
-local JUMP_BOOST_HOLD = 1.5 -- seconds of boost/flames kept alive into the jump
--- HARD CEILINGS. The sideways and boost multipliers (and your current speed)
--- could otherwise COMPOUND into a launch to the moon -- this is what made a
--- post-drift / NitroBoost jump fling you absurdly. Everything is clamped here
--- regardless of how it was built up.
-local MAX_JUMP_IMPULSE = 125 -- vertical ceiling (raised so the higher sideways pop isn't clipped)
-local MAX_LAUNCH_SPEED = 150 -- horizontal ceiling
--- The air-float modifiers run UNTIL LANDING, not on a timer: the integrator
--- clears gravityScale / airControl / cameraFollowAir on the airborne->grounded
--- edge (Integrator ~1366). So we set these deadlines to a generous backstop the
--- hop can't outlast (covers any reachable hang time); touchdown is the real
--- terminator. The cap only matters if the kart somehow never lands (fell off
--- the map, etc.), where respawn takes over anyway.
-local AIR_SAFETY_CAP = 8.0
+local CONFIG = {
+	JumpImpulse = 82, -- punchy pop
+	ForwardKick = 1.0, -- carry current speed 1:1 (don't amplify it -- it's ballistic, no air drag)
+	-- Flat launch speed along your TRAVEL direction (the way you're going), so the
+	-- hop leaps forward even from a standstill instead of going straight up.
+	JumpLaunch = 60,
+	-- How much A/D LEANS the jump off your travel line. < 1 so steering only angles
+	-- the leap (W+A = a forward-left diagonal); it never becomes a pure sideways hop.
+	LateralBias = 0.55,
+	-- > 1 = stronger than ground gravity: snappy rise, fast fall, no float. This
+	-- is the main thing that makes Jump feel like a jump and not the balloons.
+	HangGravityScale = 1.45,
+	AirControl = 0.1, -- straight jump: committed, almost no mid-air steer
+	-- A LEANED (A/D) jump is the skill move: it leaps the way you're going but
+	-- bigger, faster, floatier and WAY more steerable -- a long controllable
+	-- glide-dodge. The straight jump stays a snappy committed hop.
+	AirControlSideways = 2.2, -- well past ground-feel: steering visibly drags your momentum mid-air
+	SidewaysSpeedMult = 1.4, -- faster/farther horizontal launch
+	SidewaysImpulseBonus = 28, -- noticeably higher pop
+	SidewaysGravity = 0.85, -- floatier = goes up more + hangs
+	-- Jumping WITH a boost active (drift-release nitro / NitroBoost / panel) is a
+	-- SUPER jump: amplified height + distance, and we hold the boost alive so the
+	-- nitro pipe flames keep burning through the whole hop (NitroFlames lights off
+	-- boostTimer > 0).
+	JumpBoostMult = 1.3, -- amplification at a FULL boost
+	JumpBoostRefMag = 15, -- boost magnitude that earns the full amplification
+	JumpBoostHold = 1.5, -- seconds of boost/flames kept alive into the jump
+	-- HARD CEILINGS. The sideways and boost multipliers (and your current speed)
+	-- could otherwise COMPOUND into a launch to the moon -- this is what made a
+	-- post-drift / NitroBoost jump fling you absurdly. Everything is clamped here
+	-- regardless of how it was built up.
+	MaxJumpImpulse = 125, -- vertical ceiling (raised so the higher sideways pop isn't clipped)
+	MaxLaunchSpeed = 150, -- horizontal ceiling
+	-- The air-float modifiers run UNTIL LANDING, not on a timer: the integrator
+	-- clears gravityScale / airControl / cameraFollowAir on the airborne->grounded
+	-- edge (Integrator ~1366). So we set these deadlines to a generous backstop the
+	-- hop can't outlast (covers any reachable hang time); touchdown is the real
+	-- terminator. The cap only matters if the kart somehow never lands (fell off
+	-- the map, etc.), where respawn takes over anyway.
+	AirSafetyCap = 8.0,
+
+	Cooldown = 3.0,
+}
+
+-- Back-compat aliases so the dense Apply math below reads cleanly.
+local JUMP_IMPULSE = CONFIG.JumpImpulse
+local FORWARD_KICK = CONFIG.ForwardKick
+local JUMP_LAUNCH = CONFIG.JumpLaunch
+local LATERAL_BIAS = CONFIG.LateralBias
+local HANG_GRAVITY_SCALE = CONFIG.HangGravityScale
+local AIR_CONTROL = CONFIG.AirControl
+local AIR_CONTROL_SIDEWAYS = CONFIG.AirControlSideways
+local SIDEWAYS_SPEED_MULT = CONFIG.SidewaysSpeedMult
+local SIDEWAYS_IMPULSE_BONUS = CONFIG.SidewaysImpulseBonus
+local SIDEWAYS_GRAVITY = CONFIG.SidewaysGravity
+local JUMP_BOOST_MULT = CONFIG.JumpBoostMult
+local JUMP_BOOST_REF_MAG = CONFIG.JumpBoostRefMag
+local JUMP_BOOST_HOLD = CONFIG.JumpBoostHold
+local MAX_JUMP_IMPULSE = CONFIG.MaxJumpImpulse
+local MAX_LAUNCH_SPEED = CONFIG.MaxLaunchSpeed
+local AIR_SAFETY_CAP = CONFIG.AirSafetyCap
 
 -- The gag: a pogo coil that SPROINGs out of the ground at the kart's
 -- wheels. Starts squashed + fat, snaps tall + thin (the "launch"), then
@@ -129,8 +153,7 @@ local function dustPuff(pos: Vector3)
 	pe.Parent = att
 	pe:Emit(18)
 
-	local game_TweenService = game:GetService("TweenService")
-	game_TweenService:Create(part, TweenInfo.new(0.35, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), {
+	TweenService:Create(part, TweenInfo.new(0.35, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), {
 		Size = Vector3.new(5, 1, 5),
 		Transparency = 1,
 	}):Play()
@@ -143,7 +166,8 @@ return {
 	Name = "Jump",
 	Icon = "⤴️",
 	Description = "Spring-loaded pogo hop — boing over bumps and short walls.",
-	Cooldown = 3.0,
+	Cooldown = CONFIG.Cooldown,
+	Config = CONFIG,
 	Apply = function(state: Types.KartState)
 		-- Lift the kart a few studs FIRST so the next integrator
 		-- tick's surface raycast registers airborne. Without this,
@@ -182,7 +206,7 @@ return {
 		-- Leap ALONG the travel direction (velDirAngle = "where you're going"),
 		-- so it goes the way you're driving. A/D only LEAN it (W+A = forward-left
 		-- diagonal), never a pure sideways hop. A drift jump leaps straight ahead.
-		local move = Vector3.new(-math.cos(state.velDirAngle), 0, math.sin(state.velDirAngle))
+		local move = MathUtil.forwardFromYaw(state.velDirAngle)
 		local rightMove = Vector3.new(-move.Z, 0, move.X)
 		local dir = move * forwardSign
 		if not drifting then
@@ -234,8 +258,12 @@ return {
 		-- Mario-style trick flip: ChassisTilt spins the chassis a full flip
 		-- while airborne. The flip itself runs ~FLIP_DURATION; this window just
 		-- has to be live at takeoff (and the flip gates on being airborne, so
-		-- landing ends it). Cosmetic, own-kart only.
-		state.jumpTrickUntil = os.clock() + 1.0
+		-- landing ends it). Staged through KartAnim so spectators replay the
+		-- identical flip, not just the driver. Axis/dir come from the fields set
+		-- just above; stage also writes jumpTrickUntil and re-asserts them.
+		local flipAxis = if (state.jumpFlipRollDir or 0) ~= 0 then "roll" else "pitch"
+		local flipDir = if flipAxis == "roll" then state.jumpFlipRollDir else state.jumpFlipPitchDir
+		KartAnim.stage(state, { name = "JumpFlip", duration = 1.0, axis = flipAxis, dir = flipDir })
 		-- Hold the boost alive so the nitro pipe flames (NitroFlames lights off
 		-- boostTimer > 0) keep burning through the whole hop.
 		-- Flames burn through the jump when you have a boost OR are jumping out
@@ -249,17 +277,18 @@ return {
 		end
 	end,
 	OnActivated = function(ownerId: number, _abilityId: string, kartModel: Model?)
-		local kart = kartModel or Karts.findByOwner(ownerId)
-		if not kart then return end
-		local body = Karts.getBody(kart)
-		if not body then return end
+		local kart, body = Karts.onActivatedSetup(ownerId, kartModel)
+		if not kart or not body then return end
+
+		-- Per-kart cosmetic skin slot for authored launch VFX / sound variants.
+		local skinId = Karts.getSkin(kart, "Jump")
 
 		-- Anchor visuals at the wheels (slightly below body center).
 		local groundPos = body.Position - Vector3.new(0, 1.5, 0)
 
 		-- The pogo spring is the gag; the dust kicks up under it.
 		pogoSpring(groundPos)
-		if not Assets.spawnVFX("Jump", "LaunchPuff", workspace, CFrame.new(groundPos), 1.5) then
+		if not Assets.spawnVFX("Jump", "LaunchPuff", workspace, CFrame.new(groundPos), 1.5, skinId) then
 			dustPuff(groundPos)
 			-- Two quick staggered rings = a cartoon "sproing" off the ground.
 			VFX.burstRing(groundPos, DUST_COLOR, 1, 8, 0.45)
@@ -268,6 +297,6 @@ return {
 			end)
 		end
 
-		Assets.playSound("Jump", "Boing", body, 0.8)
+		Assets.playSound("Jump", "Boing", body, 0.8, skinId)
 	end,
 }

@@ -271,6 +271,7 @@ function AbilityHUD.attach(): Handle
 		SlimeThrow = Color3.fromRGB(100, 255, 100),
 		CloneCar = Color3.fromRGB(160, 160, 255),
 		FreakyFriday = Color3.fromRGB(255, 100, 200),
+		Rocket = Color3.fromRGB(255, 140, 30),
 	}
 
 	local function findKartByOwner(ownerId: number): Model?

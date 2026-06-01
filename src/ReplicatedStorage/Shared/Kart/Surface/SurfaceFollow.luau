@@ -26,9 +26,10 @@
 
 local CollectionService = game:GetService("CollectionService")
 
-local Types = require(script.Parent.Types)
-local KartConfigs = require(script.Parent.KartConfigs)
+local Types = require(script.Parent.Parent.Types)
+local KartConfigs = require(script.Parent.Parent.KartConfigs)
 local SurfaceMaterials = require(script.Parent.SurfaceMaterials)
+local MathUtil = require(script.Parent.Parent.MathUtil)
 
 local ROAD_SURFACE_TAG = "RoadSurface"
 
@@ -55,9 +56,7 @@ local function emptySurface(): Types.SurfaceInfo
 	}
 end
 
-local function forwardFromYaw(yaw: number): Vector3
-	return Vector3.new(-math.cos(yaw), 0, math.sin(yaw))
-end
+local forwardFromYaw = MathUtil.forwardFromYaw
 
 function SurfaceFollow.sample(
 	rootPosition: Vector3,

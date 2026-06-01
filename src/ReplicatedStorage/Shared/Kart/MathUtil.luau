@@ -33,4 +33,23 @@ function MathUtil.yawRotate(localOffset: Vector3, yaw: number): Vector3
 	)
 end
 
+-- Frame-rate-independent exponential smoothing factor for a step of length
+-- `dt` (seconds) with time constant `tau` (seconds): blend = lerp(cur, target,
+-- alpha). Larger tau = slower follow. The same tau converges at the same
+-- wall-clock rate regardless of frame time. Centralized here because every
+-- per-frame cosmetic smoother reconstructs it (ChassisTilt, KartCamera, RevFX,
+-- CameraFreeLook, WheelAnimator, the render-side suspension in both kart views).
+function MathUtil.expAlpha(dt: number, tau: number): number
+	return 1 - math.exp(-dt / tau)
+end
+
+-- World-space forward unit vector for a kart at heading `yaw`. The kart's
+-- PrimaryPart local -X is forward (see yawRotate, which maps (-1,0,0) to this),
+-- so forward is (-cos yaw, 0, sin yaw). Works for any heading angle, so it also
+-- serves velDirAngle -> direction. Centralized because the integrator, surface
+-- follow, wall probe, camera, chassis cosmetics and debug overlays all rebuild it.
+function MathUtil.forwardFromYaw(yaw: number): Vector3
+	return Vector3.new(-math.cos(yaw), 0, math.sin(yaw))
+end
+
 return MathUtil

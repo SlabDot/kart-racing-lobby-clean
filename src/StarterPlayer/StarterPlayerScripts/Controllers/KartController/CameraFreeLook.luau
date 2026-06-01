@@ -59,9 +59,7 @@ export type Handle = {
 	detach: () -> (),
 }
 
-local function alpha(dt: number, tau: number): number
-	return 1 - math.exp(-dt / tau)
-end
+local alpha = MathUtil.expAlpha
 
 local function normalizeAngle(angle: number): number
 	return MathUtil.shortestArcDelta(angle, 0)

@@ -29,8 +29,8 @@ local CollectionService = game:GetService("CollectionService")
 local Shared = ReplicatedStorage:WaitForChild("Shared")
 local Kart = Shared:WaitForChild("Kart")
 local MathUtil = require(Kart:WaitForChild("MathUtil"))
-local WallClassify = require(Kart:WaitForChild("WallClassify"))
-local WallProbe = require(Kart:WaitForChild("WallProbe"))
+local WallClassify = require(Kart:WaitForChild("Wall"):WaitForChild("WallClassify"))
+local WallProbe = require(Kart:WaitForChild("Wall"):WaitForChild("WallProbe"))
 
 local DebugViz = require(script.Parent:WaitForChild("DebugViz"))
 
@@ -148,7 +148,7 @@ function KartDebug.update(opts: UpdateOpts)
 	local state = opts.state
 	local input = opts.input
 	local origin = state.position
-	local yawDir = Vector3.new(-math.cos(state.yaw), 0, math.sin(state.yaw))
+	local yawDir = MathUtil.forwardFromYaw(state.yaw)
 
 	-- HUD text
 	if hud then
@@ -188,7 +188,7 @@ function KartDebug.update(opts: UpdateOpts)
 			COLORS.yaw, "yaw")
 		-- Velocity (yellow): length proportional to speed.
 		if math.abs(state.velocity) > 0.3 then
-			local velDir = Vector3.new(-math.cos(state.velDirAngle), 0, math.sin(state.velDirAngle))
+			local velDir = MathUtil.forwardFromYaw(state.velDirAngle)
 			local len = math.clamp(math.abs(state.velocity) * 0.08, 1, 8)
 			DebugViz.drawArrow(origin + Vector3.new(0, 5, 0), velDir * len,
 				COLORS.velocity, string.format("v %.0f", state.velocity))
@@ -281,7 +281,7 @@ function KartDebug.update(opts: UpdateOpts)
 		-- Slide direction arrow when actively scraping (only meaningful
 		-- when motion direction differs from yaw direction noticeably).
 		if state.wallHitFlag and math.abs(state.velocity) > 1 then
-			local velDir = Vector3.new(-math.cos(state.velDirAngle), 0, math.sin(state.velDirAngle))
+			local velDir = MathUtil.forwardFromYaw(state.velDirAngle)
 			DebugViz.drawArrow(origin + Vector3.new(0, 6, 0), velDir * 5,
 				COLORS.slide, "slide")
 		end
@@ -359,7 +359,7 @@ function KartDebug.update(opts: UpdateOpts)
 		local WHEEL_RATIO = 0.7
 		local startY = stats.KartHalfHeight
 		local probeLen = stats.KartHalfHeight * 2 + stats.GroundProbeExtra
-		local fwd = Vector3.new(-math.cos(state.yaw), 0, math.sin(state.yaw))
+		local fwd = MathUtil.forwardFromYaw(state.yaw)
 		local rightDir = Vector3.new(fwd.Z, 0, -fwd.X)
 		local halfLength = stats.KartHalfLength * WHEEL_RATIO
 		local halfWidth = stats.KartHalfWidth * WHEEL_RATIO
@@ -475,7 +475,7 @@ function KartDebug.update(opts: UpdateOpts)
 		-- vertical while right tips with the ground, the chassis isn't
 		-- responding to the normal (server overwrite, smoothing too
 		-- slow, math bug, etc.).
-		local fwdDir = Vector3.new(-math.cos(state.yaw), 0, math.sin(state.yaw))
+		local fwdDir = MathUtil.forwardFromYaw(state.yaw)
 		local rightDir = Vector3.new(fwdDir.Z, 0, -fwdDir.X)
 		-- Anchor on the side opposite the welded chassis-tilt rod so the
 		-- two are visible side-by-side. Welded rod moved to local -Z, so

@@ -212,9 +212,12 @@ return {
 	Cooldown = CONFIG.Cooldown,
 	Config = CONFIG,
 	OnActivated = function(ownerId: number, _abilityId: string, kartModel: Model?)
-		local kart = kartModel or Karts.findByOwner(ownerId)
-		local body = Karts.getBody(kart)
-		if not body then return end
+		local kart, body = Karts.onActivatedSetup(ownerId, kartModel)
+		if not kart or not body then return end
+
+		-- Skin overlay (if the owner equipped a TripMine cosmetic): every
+		-- Assets.* lookup below prefers Skins/<skinId>/... then the default.
+		local skinId = Karts.getSkin(kart, "TripMine")
 
 		-- Clamp the drop-behind distance against a wall behind the kart
 		-- so the mine doesn't end up half-buried in geometry when the
@@ -262,7 +265,7 @@ return {
 		local clippedWireA = centerPos - wireDir * leftReach + Vector3.new(0, 0.3, 0)
 		local clippedWireB = centerPos + wireDir * rightReach + Vector3.new(0, 0.3, 0)
 
-		local clone = Assets.get("TripMine", "Models/Mine")
+		local clone = Assets.get("TripMine", "Models/Mine", skinId)
 		if clone and clone:IsA("Model") then
 			if clone.PrimaryPart then clone:PivotTo(placeCFrame) end
 			clone.Parent = workspace
@@ -315,7 +318,7 @@ return {
 				onHit = function(localKart, hitPos)
 					if not armed then return end
 					local detonationCF = CFrame.new(hitPos)
-					if not Assets.spawnVFX("TripMine", "Explosion", workspace, detonationCF, 1.0) then
+					if not Assets.spawnVFX("TripMine", "Explosion", workspace, detonationCF, 1.0, skinId) then
 						local boom = VFX.burstSphere(hitPos, Color3.fromRGB(255, 200, 60), 1, CONFIG.ExplosionPeakStuds, 0.25)
 						boom.Color = Color3.fromRGB(255, 80, 30)
 						VFX.burstRing(hitPos, CONFIG.LaserColor, 1, CONFIG.ExplosionPeakStuds * 0.9, 0.4)
@@ -342,9 +345,7 @@ return {
 						Debris:AddItem(att, 1.5)
 					end
 
-					if not Assets.playSound("TripMine", "Alarm", workspace, 0.9) then
-						VFX.playSound(workspace.Terrain, "rbxassetid://138081500", 1)
-					end
+					Assets.playSoundWithFallback("TripMine", "Alarm", workspace, 0.9, "rbxassetid://138081500", 1, skinId)
 
 					spinOutKart(localKart, hitPos)
 				end,

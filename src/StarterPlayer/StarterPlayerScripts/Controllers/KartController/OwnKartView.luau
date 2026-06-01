@@ -29,10 +29,11 @@ local Shared = ReplicatedStorage:WaitForChild("Shared")
 local Utilities = Shared:WaitForChild("Utilities")
 local Kart = Shared:WaitForChild("Kart")
 local Tick = require(Kart:WaitForChild("Tick"))
-local Wallcast = require(Kart:WaitForChild("Wallcast"))
+local Wallcast = require(Kart:WaitForChild("Wall"):WaitForChild("Wallcast"))
 local KartConfigs = require(Kart:WaitForChild("KartConfigs"))
 local Types = require(Kart:WaitForChild("Types"))
 local MathUtil = require(Kart:WaitForChild("MathUtil"))
+local SuspensionPhysics = require(Kart:WaitForChild("SuspensionPhysics"))
 local ModuleUtils = require(Utilities:WaitForChild("ModuleUtils"))
 local KartRemotes = (function()
 	-- Vanilla RemoteEvent lookup helpers. Replace the prior ZapClient
@@ -385,7 +386,7 @@ function OwnKartView.attach(kartModel: Model, kartId: string): Handle
 		end
 
 		-- Forward probe (same direction as integrator's sweep).
-		local fwd = Vector3.new(-math.cos(state.yaw), 0, math.sin(state.yaw))
+		local fwd = MathUtil.forwardFromYaw(state.yaw)
 		local fwdOrigin = state.position + Vector3.new(0, 0.5, 0)
 		local fwdRes = workspace:Raycast(fwdOrigin, fwd * 8, world.rcParams)
 		if fwdRes then
@@ -558,10 +559,6 @@ function OwnKartView.attach(kartModel: Model, kartId: string): Handle
 	local renderY = prevPos.Y
 	local renderYVel = 0
 	local Y_TAU = 0.015
-	local SUSP_UP_TAU = 0.03
-	local SUSP_GRAVITY = 100
-	local SUSP_MAX_FALL = 320
-	local SUSP_SNAP_THRESHOLD = 6
 
 	-- Welded debug "tilt rod" — a single tall thin Part on the kart's
 	-- left side, rigidly attached to Body. Because it's part of the
@@ -614,28 +611,11 @@ function OwnKartView.attach(kartModel: Model, kartId: string): Handle
 		local targetY = targetPos.Y
 		if not state.onGround then
 			-- Airborne: real physics already smooth. Follow exactly; reset susp.
-			local yAlpha = 1 - math.exp(-dt / Y_TAU)
+			local yAlpha = MathUtil.expAlpha(dt, Y_TAU)
 			renderY = renderY + (targetY - renderY) * yAlpha
 			renderYVel = 0
-		elseif math.abs(targetY - renderY) > SUSP_SNAP_THRESHOLD then
-			-- Too big to be a bump (ground-sticking caps a real grounded step at
-			-- ~3 studs; larger drops go airborne). This is a teleport / unstuck /
-			-- FreakyFriday swap — snap so the body doesn't glide to the new spot.
-			renderY = targetY
-			renderYVel = 0
-		elseif targetY >= renderY then
-			-- Ground at/above the body: rise (up-bump or climb). Follow firmly so
-			-- wheels never sink in; cancel any leftover downward suspension vel.
-			local upAlpha = 1 - math.exp(-dt / SUSP_UP_TAU)
-			renderY = renderY + (targetY - renderY) * upAlpha
-			renderYVel = 0
 		else
-			-- Ground dropped beneath the body: fall under gravity, clamp at ground.
-			renderYVel = math.max(renderYVel - SUSP_GRAVITY * dt, -SUSP_MAX_FALL)
-			renderY = renderY + renderYVel * dt
-			if renderY < targetY then
-				renderY = targetY
-			end
+			renderY, renderYVel = SuspensionPhysics.groundedStep(renderY, renderYVel, targetY, dt)
 		end
 		local renderPos = Vector3.new(targetPos.X, renderY, targetPos.Z)
 		kartModel:PivotTo(CFrame.new(renderPos) * CFrame.fromOrientation(0, renderYaw, 0))

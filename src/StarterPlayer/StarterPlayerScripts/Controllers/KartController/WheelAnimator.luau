@@ -141,11 +141,11 @@ function WheelAnimator.attach(
 		else
 			targetRatio = 0
 		end
-		local ratioAlpha = 1 - math.exp(-dt / SLIP_RATIO_TAU)
+		local ratioAlpha = MathUtil.expAlpha(dt, SLIP_RATIO_TAU)
 		smoothedSlipRatio = smoothedSlipRatio + (targetRatio - smoothedSlipRatio) * ratioAlpha
 		local targetSteer = math.clamp(steer + smoothedSlipRatio * DRIFT_VISUAL_BIAS, -1, 1) * MAX_STEER
 
-		local alpha = 1 - math.exp(-dt / STEER_TAU)
+		local alpha = MathUtil.expAlpha(dt, STEER_TAU)
 		currentSteer = currentSteer + (targetSteer - currentSteer) * alpha
 
 		if DEBUG_WHEEL_LOG then

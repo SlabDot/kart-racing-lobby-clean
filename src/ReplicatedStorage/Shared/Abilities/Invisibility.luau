@@ -7,18 +7,32 @@ local Assets = require(script.Parent.Util:WaitForChild("Assets"))
 local VFX = require(script.Parent.Util:WaitForChild("VFX"))
 local Effects = require(script.Parent.Util:WaitForChild("Effects"))
 
-local DURATION = 12.0
--- The activator stays faintly visible (so they can steer) with an energy
--- outline. Everyone else loses the kart entirely. Allies are treated like
--- opponents here (fully hidden) — the untargetable gate already protects you,
--- so teammates don't need to see you to avoid friendly fire.
-local SELF_TARGET = 0.62
-local OPPONENT_TARGET = 1.0
-local HIDE_TIME = 0.35   -- dissolve-out
-local REVEAL_TIME = 0.4  -- materialize-in
+local ABILITY_ID = "Invisibility"
 
-local GHOST_COLOR = Color3.fromRGB(150, 215, 255)
-local FLASH_COLOR = Color3.fromRGB(225, 245, 255)
+local CONFIG = {
+	Duration = 12.0,
+	-- The activator stays faintly visible (so they can steer) with an energy
+	-- outline. Everyone else loses the kart entirely. Allies are treated like
+	-- opponents here (fully hidden) — the untargetable gate already protects you,
+	-- so teammates don't need to see you to avoid friendly fire.
+	SelfTarget = 0.62,
+	OpponentTarget = 1.0,
+	HideTime = 0.35, -- dissolve-out
+	RevealTime = 0.4, -- materialize-in
+
+	GhostColor = Color3.fromRGB(150, 215, 255),
+	FlashColor = Color3.fromRGB(225, 245, 255),
+	OutlineColor = Color3.fromRGB(130, 235, 255),
+}
+
+local DURATION = CONFIG.Duration
+local SELF_TARGET = CONFIG.SelfTarget
+local OPPONENT_TARGET = CONFIG.OpponentTarget
+local HIDE_TIME = CONFIG.HideTime
+local REVEAL_TIME = CONFIG.RevealTime
+
+local GHOST_COLOR = CONFIG.GhostColor
+local FLASH_COLOR = CONFIG.FlashColor
 
 -- Persisted per-instance so a re-activation that lands while a fade is still
 -- live doesn't capture the already-faded value as "original".
@@ -143,8 +157,8 @@ end
 
 -- Vanish: implode a ring + core inward to a point with rising wisps — reads as
 -- "pulled out of reality". Telegraph everyone sees, so cloaking has counterplay.
-local function vanishBurst(pos: Vector3, color: Color3)
-	if Assets.spawnVFX("Invisibility", "VanishBurst", workspace, CFrame.new(pos), 1.5) then
+local function vanishBurst(pos: Vector3, color: Color3, skinId: string?)
+	if Assets.spawnVFX(ABILITY_ID, "VanishBurst", workspace, CFrame.new(pos), 1.5, skinId) then
 		return
 	end
 	VFX.burstRing(pos, color, 13, 0.5, 0.30)
@@ -153,8 +167,8 @@ local function vanishBurst(pos: Vector3, color: Color3)
 end
 
 -- Reappear: bright flash + expanding ring/core + settling sparks.
-local function reappearBurst(pos: Vector3, color: Color3)
-	if Assets.spawnVFX("Invisibility", "ReappearBurst", workspace, CFrame.new(pos), 1.2) then
+local function reappearBurst(pos: Vector3, color: Color3, skinId: string?)
+	if Assets.spawnVFX(ABILITY_ID, "ReappearBurst", workspace, CFrame.new(pos), 1.2, skinId) then
 		return
 	end
 	VFX.burstSphere(pos, Color3.fromRGB(235, 250, 255), 0.5, 5, 0.18)
@@ -169,6 +183,7 @@ return {
 	Icon = "👻",
 	Description = "Cloak for 12s: opponents can't see OR target you. You stay faintly visible with an energy outline so you can still steer.",
 	Cooldown = 18.0,
+	Config = CONFIG,
 	-- Authoritative untargetable window. Stamp the Cloak effect on the server so
 	-- it replicates: opponents' targeting (Karts.opponents / Targeting) skips a
 	-- cloaked kart, and CollisionFX / TeammateMarker read it to stay silent. No
@@ -187,13 +202,16 @@ return {
 		local body = Karts.getBody(kart)
 		local isSelf = Karts.isLocalActivator(ownerId)
 		local character = Karts.getRiderCharacter(ownerId)
+		-- Equipped skin (if any) drives every authored-asset lookup below; each
+		-- call falls back to the procedural look when the slot is absent.
+		local skinId = Karts.getSkin(kart, ABILITY_ID)
 
 		-- Vanish telegraph (everyone): flash the kart white, then dissolve into
 		-- the implode burst. This is the tell that lets nearby racers know
 		-- someone just cloaked here.
 		if body then
-			vanishBurst(body.Position, GHOST_COLOR)
-			Assets.playSound("Invisibility", "Vanish", body, 0.6)
+			vanishBurst(body.Position, GHOST_COLOR, skinId)
+			Assets.playSound(ABILITY_ID, "Vanish", body, 0.6, skinId)
 		end
 		VFX.kartFlash(kart, FLASH_COLOR, math.min(0.18, HIDE_TIME))
 
@@ -227,14 +245,14 @@ return {
 			hl.Name = "Invisibility_Outline"
 			hl.FillColor = GHOST_COLOR
 			hl.FillTransparency = 0.85
-			hl.OutlineColor = Color3.fromRGB(130, 235, 255)
+			hl.OutlineColor = CONFIG.OutlineColor
 			hl.OutlineTransparency = 0.1
 			hl.DepthMode = Enum.HighlightDepthMode.Occluded
 			hl.Adornee = kart
 			hl.Parent = kart
 			table.insert(selfHolders, hl)
 
-			local shimmer = Assets.get("Invisibility", "VFX/Shimmer")
+			local shimmer = Assets.get(ABILITY_ID, "VFX/Shimmer", skinId)
 			if shimmer and shimmer:IsA("Attachment") then
 				shimmer.Parent = body
 				table.insert(selfHolders, shimmer)
@@ -304,10 +322,10 @@ return {
 			end
 
 			if reappearPos then
-				reappearBurst(reappearPos, GHOST_COLOR)
+				reappearBurst(reappearPos, GHOST_COLOR, skinId)
 				VFX.kartFlash(kart, FLASH_COLOR, 0.2)
 				if body and body.Parent then
-					Assets.playSound("Invisibility", "Reappear", body, 0.7)
+					Assets.playSound(ABILITY_ID, "Reappear", body, 0.7, skinId)
 				end
 			end
 		end)

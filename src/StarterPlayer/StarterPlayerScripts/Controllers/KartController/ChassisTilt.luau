@@ -54,6 +54,7 @@ local Shared = ReplicatedStorage:WaitForChild("Shared")
 local Utilities = Shared:WaitForChild("Utilities")
 local Kart = Shared:WaitForChild("Kart")
 local Types = require(Kart:WaitForChild("Types"))
+local MathUtil = require(Kart:WaitForChild("MathUtil"))
 local ModuleUtils = require(Utilities:WaitForChild("ModuleUtils"))
 
 local ChassisTilt = {}
@@ -153,9 +154,7 @@ export type Handle = {
 	detach: () -> (),
 }
 
-local function alphaFn(dt: number, tau: number): number
-	return 1 - math.exp(-dt / tau)
-end
+local alphaFn = MathUtil.expAlpha
 
 function ChassisTilt.attach(kartModel: Model, state: Types.KartState): Handle
 	nextHandleId = nextHandleId + 1
@@ -333,7 +332,7 @@ function ChassisTilt.attach(kartModel: Model, state: Types.KartState): Handle
 			normal = Vector3.yAxis
 		end
 
-		local forwardWorld = Vector3.new(-math.cos(state.yaw), 0, math.sin(state.yaw))
+		local forwardWorld = MathUtil.forwardFromYaw(state.yaw)
 		local rightWorld = Vector3.new(-forwardWorld.Z, 0, forwardWorld.X)
 
 		-- Yaw rate (rad/s) for the in-air bank, wrapped to the short arc.

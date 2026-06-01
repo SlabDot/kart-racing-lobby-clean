@@ -200,6 +200,10 @@ export type KartState = {
 	driftSpinUntil: number?,
 	driftSpinTurns: number?,
 	driftSpinDir: number?,
+	-- One-shot cosmetic animation staged by an ability's Apply (via KartAnim.stage)
+	-- for AbilityClient to relay to spectators, who replay it through the same
+	-- ChassisTilt fields above. Driver-only scratch field; cleared once relayed.
+	pendingAnim: { name: string, duration: number, turns: number?, dir: number?, axis: string? }?,
 	-- Battering-ram window (set by the Drift+Nitro boost). While os.clock() is below
 	-- this, the kart shrugs off kart-vs-kart contact entirely -- no impulse, no
 	-- separation, no bounce-stun -- so it plows through other karts. The OTHER kart

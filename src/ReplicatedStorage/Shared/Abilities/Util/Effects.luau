@@ -680,15 +680,48 @@ register({
 -- SERVER API (PUBLIC)
 -- ============================================================
 
--- A kart with an active Shield shrugs off HOSTILE effects: we refuse to even
--- stamp them (Slow / Knockback / Fling / Stun / Pull / Vortex / BrakesCut).
--- Beneficial kinds (Boost / SpeedFloor / NoCollide / Cloak) and the
--- FreakyFriday Teleport swap are intentionally NOT gated. Shield sets
--- ShieldActive AUTHORITATIVELY on the server (OnServerActivated), so it both
--- reads true on the server -- where most hostile effects are stamped -- and
--- replicates to every client, where trap reactions stamp on the local victim.
-local function isShielded(kart: Model): boolean
-	return kart:GetAttribute("ShieldActive") == true
+-- An IMMUNE kart shrugs off HOSTILE effects: we refuse to even stamp them
+-- (Slow / Knockback / Fling / Stun / Pull / Vortex / BrakesCut). Beneficial
+-- kinds (Boost / SpeedFloor / NoCollide / Cloak) and the FreakyFriday Teleport
+-- swap are intentionally NOT gated.
+--
+-- Immunity has two sources, so abilities other than Shield can grant it:
+--   * Shield's `ShieldActive` flag (a held bubble until it breaks), and
+--   * a timed `Effect_Immune_Until` window (Effects.grantImmunity) — e.g.
+--     NitroBoost's drift-nitro making you untouchable while you plow forward.
+-- Both MUST be stamped on the SERVER (where most hostile effects are stamped),
+-- so they also replicate to every client where trap reactions stamp on the
+-- local victim. Synced clock so the deadline is comparable everywhere.
+local function isImmune(kart: Model): boolean
+	if kart:GetAttribute("ShieldActive") == true then
+		return true
+	end
+	local until_ = kart:GetAttribute("Effect_Immune_Until")
+	return typeof(until_) == "number" and now() <= until_
+end
+
+-- Public query: is this kart currently immune to hostile abilities? Useful for
+-- targeting (skip immune karts) and for VFX that want to react to a "blocked".
+function Effects.isImmune(kart: Model): boolean
+	return isImmune(kart)
+end
+
+-- Grant a timed ability-immunity window. Any ability can call this (server-side
+-- so it replicates). Max-rule: never shortens an already-longer window, so two
+-- overlapping grants don't cut each other off.
+function Effects.grantImmunity(kart: Model, durationSec: number)
+	local until_ = now() + durationSec
+	local cur = kart:GetAttribute("Effect_Immune_Until")
+	if typeof(cur) == "number" and cur > until_ then
+		return
+	end
+	kart:SetAttribute("Effect_Immune_Until", until_)
+end
+
+-- Cancel a timed immunity window early (e.g. a counter-ability that strips
+-- immunity). Does NOT touch Shield's separate ShieldActive flag.
+function Effects.clearImmunity(kart: Model)
+	kart:SetAttribute("Effect_Immune_Until", nil)
 end
 
 -- Cloak the kart (Invisibility): the authoritative untargetable window. Stamp
@@ -699,7 +732,7 @@ function Effects.cloak(kart: Model, durationSec: number)
 end
 
 function Effects.pull(pulledKart: Model, sourceUserId: number, mode: PullMode, durationSec: number)
-	if isShielded(pulledKart) then return end
+	if isImmune(pulledKart) then return end
 	local until_ = now() + durationSec
 	pulledKart:SetAttribute("Effect_Pull_SrcId", sourceUserId)
 	pulledKart:SetAttribute("Effect_Pull_Until", until_)
@@ -762,7 +795,7 @@ end
 -- some other system reduced their cap, though typically used for
 -- slowdowns). Stomps quietly if a stronger slow is already active.
 function Effects.slow(kart: Model, factor: number, durationSec: number)
-	if isShielded(kart) then return end
+	if isImmune(kart) then return end
 	local until_ = now() + durationSec
 	kart:SetAttribute("Effect_Slow_Factor", factor)
 	kart:SetAttribute("Effect_Slow_Until", until_)
@@ -775,7 +808,7 @@ end
 -- just a safety leash so a kart that fails to tick still self-cleans
 -- the attributes -- consumers should not depend on the value.
 function Effects.knockback(kart: Model, direction: Vector3, magnitudeStudsSec: number)
-	if isShielded(kart) then return end
+	if isImmune(kart) then return end
 	kart:SetAttribute("Effect_Knockback_Dir", direction)
 	kart:SetAttribute("Effect_Knockback_Mag", magnitudeStudsSec)
 	kart:SetAttribute("Effect_Knockback_Until", now() + 0.1)
@@ -785,7 +818,7 @@ end
 -- BlackHole singularity). Stamp every candidate; the apply-side radius gate
 -- decides who's actually in range, so the field captures late arrivals too.
 function Effects.singularity(kart: Model, holePos: Vector3, durationSec: number)
-	if isShielded(kart) then return end
+	if isImmune(kart) then return end
 	kart:SetAttribute("Effect_Vortex_Pos", holePos)
 	kart:SetAttribute("Effect_Vortex_Until", now() + durationSec)
 end
@@ -795,7 +828,7 @@ end
 -- outwardSpeed and upSpeed are velocities in studs/sec set directly on the
 -- kart's air-physics fields. The 0.1s Until is a safety leash like Knockback.
 function Effects.fling(kart: Model, outwardDir: Vector3, outwardSpeed: number, upSpeed: number)
-	if isShielded(kart) then return end
+	if isImmune(kart) then return end
 	kart:SetAttribute("Effect_Fling_Dir", outwardDir)
 	kart:SetAttribute("Effect_Fling_Out", outwardSpeed)
 	kart:SetAttribute("Effect_Fling_Up", upSpeed)
@@ -805,7 +838,7 @@ end
 -- Spin the kart's heading at `radPerSec` for `durationSec` (a dizzy helicopter
 -- in the air / donut on the ground). Pair with fling for a comedic bomb yeet.
 function Effects.tumble(kart: Model, radPerSec: number, durationSec: number)
-	if isShielded(kart) then return end
+	if isImmune(kart) then return end
 	kart:SetAttribute("Effect_Tumble_Rate", radPerSec)
 	kart:SetAttribute("Effect_Tumble_Until", now() + durationSec)
 end
@@ -825,7 +858,7 @@ end
 -- TripMine detonations. While active, the apply path halves velocity
 -- per tick (floored at 0) and zeroes state.input if present.
 function Effects.stun(kart: Model, durationSec: number)
-	if isShielded(kart) then return end
+	if isImmune(kart) then return end
 	kart:SetAttribute("Effect_Stun_Until", now() + durationSec)
 end
 
@@ -834,7 +867,7 @@ end
 -- attribute) and ignores brake / reverse input until the deadline, so the
 -- kart can only coast down.
 function Effects.brakesCut(kart: Model, durationSec: number)
-	if isShielded(kart) then return end
+	if isImmune(kart) then return end
 	kart:SetAttribute("Effect_BrakesCut_Until", now() + durationSec)
 end
 

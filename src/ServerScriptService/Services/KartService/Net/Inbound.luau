@@ -23,7 +23,7 @@ local ReplicatedStorage = game:GetService("ReplicatedStorage")
 
 local Shared = ReplicatedStorage:WaitForChild("Shared")
 local Kart = Shared:WaitForChild("Kart")
-local Wallcast = require(Kart:WaitForChild("Wallcast"))
+local Wallcast = require(Kart:WaitForChild("Wall"):WaitForChild("Wallcast"))
 local RateLimit = require(Shared:WaitForChild("RateLimit"))
 
 -- All kart/ability networking is on vanilla RemoteEvents under

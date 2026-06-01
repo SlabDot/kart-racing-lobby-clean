@@ -5,6 +5,8 @@ local RunService = game:GetService("RunService")
 local TweenService = game:GetService("TweenService")
 
 local Types = require(script.Parent.Parent.Kart:WaitForChild("Types"))
+local MathUtil = require(script.Parent.Parent.Kart:WaitForChild("MathUtil"))
+local KartAnim = require(script.Parent.Parent.Kart:WaitForChild("KartAnim"))
 local Karts = require(script.Parent.Util:WaitForChild("Karts"))
 local Assets = require(script.Parent.Util:WaitForChild("Assets"))
 local VFX = require(script.Parent.Util:WaitForChild("VFX"))
@@ -324,7 +326,7 @@ local function animateAssembly(body: BasePart, motor: Motor6D, deadline: number)
 		-- out through turns. Capped so a fast launch can't fold it flat.
 		local targetFB = math.clamp(localVel.X * LEAN_RAD_PER_STUD, -LEAN_MAX_RAD, LEAN_MAX_RAD)
 		local targetLR = math.clamp(localVel.Z * LEAN_RAD_PER_STUD, -LEAN_MAX_RAD, LEAN_MAX_RAD)
-		local a = 1 - math.exp(-dt / LEAN_TAU)
+		local a = MathUtil.expAlpha(dt, LEAN_TAU)
 		leanFB += (targetFB - leanFB) * a
 		leanLR += (targetLR - leanLR) * a
 		-- Idle side-to-side rock only (no vertical bob -> tie stays on mount).
@@ -456,8 +458,8 @@ end
 -- procedural juice always layered so it reads even without an uploaded asset.
 -- Purely cosmetic; the knockback is authoritative server-side. (`pos` = landing
 -- point, `body` parents the sound.)
-local function slamShockwave(pos: Vector3, body: BasePart)
-	Assets.spawnVFX("BalloonBoost", "Slam", workspace, CFrame.new(pos), 1.2)
+local function slamShockwave(pos: Vector3, body: BasePart, skinId: string?)
+	Assets.spawnVFX("BalloonBoost", "Slam", workspace, CFrame.new(pos), 1.2, skinId)
 	-- Bright instant flash core for the "blast" pop.
 	local flash = VFX.burstSphere(pos, Color3.fromRGB(255, 245, 210), 0.5, 16, 0.18)
 	flash.Transparency = 0.1
@@ -471,9 +473,7 @@ local function slamShockwave(pos: Vector3, body: BasePart)
 	slamDebris(pos, 26)
 	-- Deep boom; fall back to a default explosion id so there's a thump even
 	-- without an uploaded asset (mirrors Shockwave).
-	if not Assets.playSound("BalloonBoost", "Slam", body, 1.0) then
-		VFX.playSound(body, "rbxassetid://138186576", 1.0)
-	end
+	Assets.playSoundWithFallback("BalloonBoost", "Slam", body, 1.0, "rbxassetid://138186576", 1.0, skinId)
 end
 
 return {
@@ -494,7 +494,7 @@ return {
 		-- velDirAngle is where it's actually going (it lags yaw through a drift),
 		-- so the leap follows momentum instead of where the nose points. Carries
 		-- the current speed (philosophy: never freeze the player). Both variants.
-		local fwd = Vector3.new(-math.cos(state.velDirAngle), 0, math.sin(state.velDirAngle))
+		local fwd = MathUtil.forwardFromYaw(state.velDirAngle)
 		state.airHorizontalVel = Vector3.new(fwd.X * state.velocity, 0, fwd.Z * state.velocity)
 
 		-- SHIFT VARIANT: casting mid-drift is the Balloon BOMB. Phase 1 here -- a
@@ -548,7 +548,7 @@ return {
 		state.cameraFollowAirUntil = os.clock() + FLOAT_DURATION + CAMERA_RETURN_DELAY
 		-- Rear-mounted balloons lift the back of the kart -> nose-down
 		-- cosmetic tilt for the whole float (ChassisTilt reads this).
-		state.balloonTiltUntil = os.clock() + FLOAT_DURATION
+		KartAnim.stage(state, { name = "BalloonTilt", duration = FLOAT_DURATION })
 	end,
 	-- Authoritative slam knockback for the BOMB variant. Runs once on the
 	-- server. We only bomb when the cast happened mid-drift -- the driver's live
@@ -602,18 +602,20 @@ return {
 	end,
 
 	OnActivated = function(ownerId: number, _abilityId: string, kartModel: Model?)
-		local kart = kartModel or Karts.findByOwner(ownerId)
-		if not kart then return end
-		local body = Karts.getBody(kart)
-		if not body then return end
+		local kart, body = Karts.onActivatedSetup(ownerId, kartModel)
+		if not kart or not body then return end
+
+		-- Cosmetic skin overlay (balloon model / launch burst / sounds). nil =
+		-- default look; gameplay is identical regardless of skin.
+		local skinId = Karts.getSkin(kart, "BalloonBoost")
 
 		-- Launch burst at the ground for the upward leap.
 		local groundPos = body.Position - Vector3.new(0, 1.5, 0)
-		if not Assets.spawnVFX("BalloonBoost", "LaunchBurst", workspace, CFrame.new(groundPos), 1.2) then
+		if not Assets.spawnVFX("BalloonBoost", "LaunchBurst", workspace, CFrame.new(groundPos), 1.2, skinId) then
 			VFX.burstRing(groundPos, LAUNCH_COLOR, 1, 12, 0.55)
 			VFX.burstSphere(groundPos, LAUNCH_COLOR, 1, 6, 0.4)
 		end
-		Assets.playSound("BalloonBoost", "Liftoff", body, 0.7)
+		Assets.playSound("BalloonBoost", "Liftoff", body, 0.7, skinId)
 
 		-- Balloon prop: prefer asset, else procedural balloons. Mount at the
 		-- kart's BackMount attachment (artist-placed) so the balloons sit at
@@ -630,8 +632,8 @@ return {
 
 		-- Accept either "Balloon" or "Balloons" as the asset name so the
 		-- model name doesn't have to be exact.
-		local clone = Assets.get("BalloonBoost", "Models/Balloon")
-			or Assets.get("BalloonBoost", "Models/Balloons")
+		local clone = Assets.get("BalloonBoost", "Models/Balloon", skinId)
+			or Assets.get("BalloonBoost", "Models/Balloons", skinId)
 		if clone then
 			scrubCollidable(clone)
 			if clone:IsA("Model") then
@@ -706,7 +708,7 @@ return {
 					p.Transparency = 1 -- visually gone; the part is freed at final cleanup
 					if not soundPlayed then
 						-- MOCK: add an authored "Pop" sound asset later; silent if absent.
-						Assets.playSound("BalloonBoost", "Pop", p, 0.6)
+						Assets.playSound("BalloonBoost", "Pop", p, 0.6, skinId)
 						soundPlayed = true
 					end
 				end
@@ -766,7 +768,7 @@ return {
 			-- makes the freshness check cross-machine). The balloons already
 			-- popped in the air at the apex, so this is just the slam.
 			if isBombNow() then
-				slamShockwave(body.Position, body)
+				slamShockwave(body.Position, body, skinId)
 			end
 			for _, inst in spawned do
 				if inst.Parent then

@@ -29,9 +29,10 @@
 	same RaycastParams the integrator already uses (kart + driver excluded).
 ]]
 
-local Types = require(script.Parent.Types)
-local KartConfigs = require(script.Parent.KartConfigs)
+local Types = require(script.Parent.Parent.Types)
+local KartConfigs = require(script.Parent.Parent.KartConfigs)
 local WallClassify = require(script.Parent.WallClassify)
+local MathUtil = require(script.Parent.Parent.MathUtil)
 
 export type Contact = {
 	position: Vector3,
@@ -59,9 +60,7 @@ local WallProbe = {}
 -- that aren't actually touching the kart.
 local CONTACT_MARGIN = 0.3
 
-local function forwardFromYaw(yaw: number): Vector3
-	return Vector3.new(-math.cos(yaw), 0, math.sin(yaw))
-end
+local forwardFromYaw = MathUtil.forwardFromYaw
 
 function WallProbe.probe(
 	kartPosition: Vector3,

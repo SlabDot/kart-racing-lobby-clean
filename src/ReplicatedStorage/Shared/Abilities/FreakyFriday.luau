@@ -8,6 +8,7 @@ local Assets = require(script.Parent.Util:WaitForChild("Assets"))
 local VFX = require(script.Parent.Util:WaitForChild("VFX"))
 local Effects = require(script.Parent.Util:WaitForChild("Effects"))
 local Targeting = require(script.Parent.Util:WaitForChild("Targeting"))
+local Scope = require(script.Parent.Util:WaitForChild("Scope"))
 
 local RANGE = 60
 local WINDUP = 0.4
@@ -137,9 +138,9 @@ local function settlingSparks(pos: Vector3)
 	end
 end
 
-local function spawnSwirlAt(pos: Vector3, color: Color3, startT: number): (Instance, RBXScriptConnection?)
-	-- Try authored asset first; fall back to procedural swirl.
-	local clone = Assets.spawnVFX("FreakyFriday", "Swirl", workspace, CFrame.new(pos), WINDUP + SWAP_TIME + SETTLE + 0.5)
+local function spawnSwirlAt(pos: Vector3, color: Color3, startT: number, skinId: string?): (Instance, RBXScriptConnection?)
+	-- Try authored asset first (skin overlay wins); fall back to procedural swirl.
+	local clone = Assets.spawnVFX("FreakyFriday", "Swirl", workspace, CFrame.new(pos), WINDUP + SWAP_TIME + SETTLE + 0.5, skinId)
 	if clone then
 		return clone, nil
 	end
@@ -247,20 +248,38 @@ return {
 		local actPos = actBody.Position
 		local tgtPos = bestBody.Position
 
+		-- One scope owns every spawned Instance + Heartbeat connection so an
+		-- early abort (kart despawns mid-swap) folds the whole effect up
+		-- instead of leaking a per-frame swirl spin closure.
+		local scope = Scope.new()
+
+		-- Skin overlay for the activator's portals/chime (nil = default look).
+		local skinId = Karts.getSkin(activator, "FreakyFriday")
+
 		-- Shared clock so the two swirls rotate in phase.
 		local syncT = os.clock()
-		local swirlA, connA = spawnSwirlAt(actPos, SWIRL_PRIMARY, syncT)
-		local swirlB, connB = spawnSwirlAt(tgtPos, SWIRL_SECONDARY, syncT)
+		local swirlA, connA = spawnSwirlAt(actPos, SWIRL_PRIMARY, syncT, skinId)
+		local swirlB, connB = spawnSwirlAt(tgtPos, SWIRL_SECONDARY, syncT, skinId)
+		scope:Add(swirlA)
+		scope:Add(swirlB)
+		if connA then scope:Add(connA) end
+		if connB then scope:Add(connB) end
 
 		-- Chime sound at both ends.
-		if not Assets.playSound("FreakyFriday", "Chime", actBody, 0.8) then
-			VFX.playSound(actBody, "rbxassetid://138081500", 0.6)
-		end
-		Assets.playSound("FreakyFriday", "Chime", bestBody, 0.8)
+		Assets.playSoundWithFallback("FreakyFriday", "Chime", actBody, 0.8, "rbxassetid://138081500", 0.6, skinId)
+		Assets.playSound("FreakyFriday", "Chime", bestBody, 0.8, skinId)
 
 		-- Streak-trail beam between the two karts. Lives only through the
 		-- swap so it sells the "place swap" visually.
 		local beam, beamA, beamB = streakBeam(actBody, bestBody, SWIRL_PRIMARY)
+		scope:Add(beam)
+		scope:Add(beamA)
+		scope:Add(beamB)
+
+		-- Hard backstop: whatever the staged tweens do, the scope tears down
+		-- every Instance + connection once the full sequence window has
+		-- elapsed (with a little slack for the trailing fade tweens).
+		scope:CleanAfter(WINDUP + SWAP_TIME + SETTLE + 0.5)
 
 		-- Dematerialize fully over the windup. The authoritative swap (server
 		-- Teleport effect) fires at the same WINDUP mark while both karts are
@@ -276,13 +295,8 @@ return {
 
 		task.delay(WINDUP, function()
 			if not actBodyRef.Parent or not tgtBodyRef.Parent then
-				if connA then connA:Disconnect() end
-				if connB then connB:Disconnect() end
-				swirlA:Destroy()
-				swirlB:Destroy()
-				beam:Destroy()
-				beamA:Destroy()
-				beamB:Destroy()
+				-- A kart despawned during the windup: fold the whole effect up.
+				scope:Clean()
 				return
 			end
 			-- No client-side body move here. The server's Teleport effect
@@ -305,6 +319,8 @@ return {
 				}):Play()
 
 				task.delay(SETTLE, function()
+					-- Stop the spin so the swirls fade out cleanly, then let
+					-- scope:CleanAfter own the actual Destroy (registered above).
 					if connA then connA:Disconnect() end
 					if connB then connB:Disconnect() end
 					local fade = TweenInfo.new(0.3, Enum.EasingStyle.Quad)
@@ -314,11 +330,6 @@ return {
 					if swirlB:IsA("BasePart") then
 						TweenService:Create(swirlB, fade, { Transparency = 1 }):Play()
 					end
-					Debris:AddItem(swirlA, 0.35)
-					Debris:AddItem(swirlB, 0.35)
-					Debris:AddItem(beam, 0.35)
-					Debris:AddItem(beamA, 0.4)
-					Debris:AddItem(beamB, 0.4)
 				end)
 			end)
 		end)

@@ -1,7 +1,10 @@
 --!strict
 local Types = require(script.Parent.Parent.Kart:WaitForChild("Types"))
+local KartAnim = require(script.Parent.Parent.Kart:WaitForChild("KartAnim"))
 local Karts = require(script.Parent.Util:WaitForChild("Karts"))
 local Assets = require(script.Parent.Util:WaitForChild("Assets"))
+local Scale = require(script.Parent.Util:WaitForChild("Scale"))
+local Effects = require(script.Parent.Util:WaitForChild("Effects"))
 
 -- Punchy burst: a lot more top speed but a SHORT window (was 30 over 5s). A hard
 -- shove rather than a long cruise.
@@ -20,18 +23,10 @@ local SPIN_DURATION = 1.6           -- how long the pirouette + free-steer contr
 -- Must be integers so the spin lands back on the kart's real heading, no snap.
 local SPIN_TURNS_BY_TIER: { [number]: number } = { [0] = 5, [1] = 6, [2] = 8, [3] = 10 }
 
+-- Bumped per activation so a re-fire that extends the boost window doesn't
+-- let an older fizzle task fire early. Reuses Scale's shared token helpers
+-- (same supersede pattern MiniMode uses) rather than a bespoke copy.
 local TOKEN_ATTR = "NitroBoost_Token"
-
-local function nextToken(inst: Instance): number
-	local cur = inst:GetAttribute(TOKEN_ATTR)
-	local n = (if typeof(cur) == "number" then cur else 0) + 1
-	inst:SetAttribute(TOKEN_ATTR, n)
-	return n
-end
-
-local function tokenStillCurrent(inst: Instance, token: number): boolean
-	return inst:GetAttribute(TOKEN_ATTR) == token
-end
 
 -- NOTE: the sustained pipe flames are NOT mounted here anymore. They're driven
 -- by boost STATE in the per-kart NitroFlames controller (StarterPlayerScripts/
@@ -45,6 +40,19 @@ return {
 	Icon = "🚀",
 	Description = "A long surge of acceleration + top speed, flames building red to blue.",
 	Cooldown = 14.0,
+	-- A drift-nitro doesn't just plow through karts (ramUntil in Apply) — it
+	-- also makes you IMMUNE to abilities for the surge, so a rival can't slow/
+	-- knock/stun you out of the play. Gate on the server-replicated "Drifting"
+	-- flag so only a mid-powerslide cast grants it (a normal nitro doesn't).
+	-- Stamped on the server via Effects.grantImmunity so it replicates to every
+	-- client's hostile-effect gate (Effects.isImmune).
+	OnServerActivated = function(ownerId: number)
+		local kart = Karts.findByOwner(ownerId)
+		if not kart then return end
+		if kart:GetAttribute("Drifting") == true then
+			Effects.grantImmunity(kart, DRIFT_NITRO_DURATION)
+		end
+	end,
 	Apply = function(state: Types.KartState)
 		-- Drift Nitro: if fired mid-powerslide, scale the boost by the drift tier and
 		-- launch a cosmetic spinning pirouette (ChassisTilt reads driftSpin*). Else a
@@ -56,9 +64,12 @@ return {
 			if DRIFT_NITRO_DURATION > state.boostTimer then state.boostTimer = DRIFT_NITRO_DURATION end
 			-- Spin the chassis: more/faster turns at higher tier (it whirls the same
 			-- SPIN_DURATION regardless, so more turns = faster spin).
-			state.driftSpinUntil = os.clock() + SPIN_DURATION
-			state.driftSpinTurns = SPIN_TURNS_BY_TIER[tier] or 5
-			state.driftSpinDir = state.driftDir
+			KartAnim.stage(state, {
+				name = "DriftSpin",
+				duration = SPIN_DURATION,
+				turns = SPIN_TURNS_BY_TIER[tier] or 5,
+				dir = state.driftDir,
+			})
 			-- Battering ram for the whole boost: plow through karts unaffected; they
 			-- get knocked off your high boost speed (Integrator skips your contact).
 			state.ramUntil = os.clock() + DRIFT_NITRO_DURATION
@@ -70,10 +81,8 @@ return {
 		end
 	end,
 	OnActivated = function(ownerId: number, _abilityId: string, kartModel: Model?)
-		local kart = kartModel or Karts.findByOwner(ownerId)
-		if not kart then return end
-		local body = Karts.getBody(kart)
-		if not body then return end
+		local kart, body = Karts.onActivatedSetup(ownerId, kartModel)
+		if not kart or not body then return end
 
 		local isSelf = Karts.isLocalActivator(ownerId)
 		-- Skin overlay: Spawn stamps `Skin_NitroBoost` on the kart Model from
@@ -86,10 +95,17 @@ return {
 		Assets.playSound("NitroBoost", "Ignite", body, if isSelf then 0.9 else 0.6, skin)
 
 		-- Fizzle sound when the surge ends (guarded against a re-activation
-		-- extending the window via the token).
-		local token = nextToken(kart)
-		task.delay(BOOST_DURATION, function()
-			if kart.Parent and tokenStillCurrent(kart, token) and body.Parent then
+		-- extending the window via the token). Match the delay to the actual
+		-- boost window: a drift-nitro (fired mid-powerslide) runs the longer
+		-- DRIFT_NITRO_DURATION, a normal cast BOOST_DURATION. "Drifting" is the
+		-- server-replicated drift state (same signal BalloonBoost reads), so
+		-- every client picks the right delay instead of fizzling ~0.6s early.
+		local fizzleDelay = if kart:GetAttribute("Drifting") == true
+			then DRIFT_NITRO_DURATION
+			else BOOST_DURATION
+		local token = Scale.nextToken(kart, TOKEN_ATTR)
+		task.delay(fizzleDelay, function()
+			if kart.Parent and Scale.tokenStillCurrent(kart, TOKEN_ATTR, token) and body.Parent then
 				Assets.playSound("NitroBoost", "Fizzle", body, 0.4, skin)
 			end
 		end)

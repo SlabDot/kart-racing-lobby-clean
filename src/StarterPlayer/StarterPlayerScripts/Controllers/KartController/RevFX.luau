@@ -12,7 +12,10 @@
 	attach(kartModel, state) -> Handle{ detach }.
 ]]
 
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local RunService = game:GetService("RunService")
+
+local MathUtil = require(ReplicatedStorage:WaitForChild("Shared"):WaitForChild("Kart"):WaitForChild("MathUtil"))
 
 local RevFX = {}
 
@@ -26,9 +29,7 @@ local BASE_PITCH = 1.0
 local PITCH_WOBBLE = 0.12       -- +/- playback-speed wobble for the "vrmm"
 local WOBBLE_HZ = 9
 
-local function alpha(dt: number, tau: number): number
-	return 1 - math.exp(-dt / tau)
-end
+local alpha = MathUtil.expAlpha
 
 function RevFX.attach(kartModel: Model, state: any): Handle
 	local body = kartModel:FindFirstChild("Body") :: BasePart?

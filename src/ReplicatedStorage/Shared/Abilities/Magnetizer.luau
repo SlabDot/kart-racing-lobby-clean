@@ -1,5 +1,4 @@
 --!strict
-local CollectionService = game:GetService("CollectionService")
 local RunService = game:GetService("RunService")
 
 local Karts = require(script.Parent.Util:WaitForChild("Karts"))
@@ -7,20 +6,12 @@ local Assets = require(script.Parent.Util:WaitForChild("Assets"))
 local Scope = require(script.Parent.Util:WaitForChild("Scope"))
 local Effects = require(script.Parent.Util:WaitForChild("Effects"))
 local Targeting = require(script.Parent.Util:WaitForChild("Targeting"))
+local Traps = require(script.Parent.Util:WaitForChild("Traps"))
 
 -- Tag every welded prop part so other karts' wall-sweeps treat them as
 -- part of the kart, not a wall. Same convention as the Body itself.
-local KART_PROBE_TAG = "KartProbe"
-local function tagAsProbe(inst: Instance)
-	if inst:IsA("BasePart") then
-		CollectionService:AddTag(inst, KART_PROBE_TAG)
-	end
-	for _, d in inst:GetDescendants() do
-		if d:IsA("BasePart") then
-			CollectionService:AddTag(d, KART_PROBE_TAG)
-		end
-	end
-end
+-- Reuses the shared probe-tagger (was a byte-identical local copy).
+local tagAsProbe = Traps.tagAsKartProbe
 
 -- Collect every emitter/beam/trail under `root` (and root itself) that is
 -- currently ENABLED, into `into`. We only ever toggle these, so effects the
@@ -31,6 +22,22 @@ local function collectEnabled(root: Instance?, into: { Instance })
 	if not root then return end
 	local function consider(x: Instance)
 		if TOGGLE_CLASSES[x.ClassName] and (x :: any).Enabled then
+			table.insert(into, x)
+		end
+	end
+	consider(root)
+	for _, d in root:GetDescendants() do
+		consider(d)
+	end
+end
+
+-- Like collectEnabled but grabs EVERY toggle-class emitter regardless of
+-- its authored Enabled state. Used for VFX authored OFF that the code is
+-- meant to switch on (the body-mounted Magnetic Ray / Sparkle rigs).
+local function collectAll(root: Instance?, into: { Instance })
+	if not root then return end
+	local function consider(x: Instance)
+		if TOGGLE_CLASSES[x.ClassName] then
 			table.insert(into, x)
 		end
 	end
@@ -220,6 +227,11 @@ return {
 		local body = Karts.getBody(activator)
 		if not body then return end
 
+		-- Skin overlay slot: authored Skins/<skinId>/Models/Magnet,
+		-- VFX/*, Sounds/Chime win over the default rig (procedural fallback
+		-- if neither). Spawn stamps Skin_Magnetizer from the profile.
+		local skin = Karts.getSkin(activator, "Magnetizer")
+
 		local scope = Scope.new()
 
 		-- The magnet always equips for MagnetDuration -- no locked target
@@ -253,7 +265,7 @@ return {
 		-- find it before welding so we can skip it (and its descendants).
 		local endBeamInst: Instance? = nil
 
-		local assetMagnet = Assets.get("Magnetizer", "Models/Magnet")
+		local assetMagnet = Assets.get("Magnetizer", "Models/Magnet", skin)
 		if assetMagnet then
 			endBeamInst = assetMagnet:FindFirstChild("EndBeam", true)
 			if assetMagnet:IsA("BasePart") then
@@ -337,7 +349,7 @@ return {
 
 		-- Activation chime if the artist authored Sounds/Chime.
 		if magnetPrim then
-			Assets.playSound("Magnetizer", "Chime", magnetPrim, 0.8)
+			Assets.playSound("Magnetizer", "Chime", magnetPrim, 0.8, skin)
 		end
 
 		-- EndBeam drives the far end of whatever beam/VFX the model authors.
@@ -376,6 +388,23 @@ return {
 			endBeamAtt = a -- (re)parented onto the engaged kart in the loop
 		end
 
+		-- Effect attachments authored UNDER the EndBeam (a "main" rig etc.)
+		-- that should ride the ENGAGED ENEMY's body directly -- the
+		-- enemy-side counterpart to the player's Magnetic Ray / Sparkle.
+		-- Reparented onto the target in bindToTarget; their emitters are
+		-- folded into engagedFx (via collectAll above) so they light up
+		-- while the magnet is on the enemy. Scope-tracked so they don't leak
+		-- onto the enemy kart after the magnet ends.
+		local endBeamRiders: { Attachment } = {}
+		if endBeamInst then
+			for _, d in endBeamInst:GetDescendants() do
+				if d:IsA("Attachment") then
+					table.insert(endBeamRiders, d :: Attachment)
+					scope:Add(d)
+				end
+			end
+		end
+
 		-- Fallback endpoint when there's no live target: 2 studs ahead of the
 		-- Beam1/Beam2 midpoint on the activator's magnet, else the saved spawn pose.
 		local function fallbackEndCF(): CFrame?
@@ -398,7 +427,7 @@ return {
 		-- Path is forgiving: VFX/<name> then <name>.
 		local particleClones: { Instance } = {}
 		local function loadParticle(name: string)
-			local fx = Assets.get("Magnetizer", "VFX/" .. name) or Assets.get("Magnetizer", name)
+			local fx = Assets.get("Magnetizer", "VFX/" .. name, skin) or Assets.get("Magnetizer", name, skin)
 			if not fx then return end
 			if fx:IsA("BasePart") then
 				nonCollidable(fx)
@@ -418,8 +447,35 @@ return {
 		collectEnabled(magnetHolder and magnetHolder:FindFirstChild("OnEffects", true), engagedFx)
 		collectEnabled(magnetHolder and magnetHolder:FindFirstChild("Beam1", true), engagedFx)
 		collectEnabled(magnetHolder and magnetHolder:FindFirstChild("Beam2", true), engagedFx)
-		collectEnabled(endBeamInst, engagedFx)
+		-- collectAll (not collectEnabled): the EndBeam's "main" rig is
+		-- authored OFF and meant to switch on while the magnet is on the
+		-- enemy, so grab its emitters regardless of authored state.
+		collectAll(endBeamInst, engagedFx)
 		for _, fx in particleClones do collectEnabled(fx, engagedFx) end
+
+		-- Authored VFX that ride the ACTIVATOR's OWN body: "Magnetic Ray"
+		-- and "Sparkle" are Attachments with emitters inside, authored OFF.
+		-- Parent them onto the body and fold ALL their emitters (regardless
+		-- of authored Enabled state) into the engage toggle, so they switch
+		-- on with the magnet and off when it disengages.
+		local function loadBodyVFX(name: string)
+			local fx = Assets.get("Magnetizer", "VFX/" .. name, skin) or Assets.get("Magnetizer", name, skin)
+			if not fx then return end
+			if fx:IsA("BasePart") then
+				nonCollidable(fx)
+				fx.CFrame = body.CFrame
+				weldTo(body, fx)
+				fx.Parent = activator
+				tagAsProbe(fx)
+			else
+				-- Attachment (or a bare emitter): ride the body directly.
+				fx.Parent = body
+			end
+			scope:Add(fx)
+			collectAll(fx, engagedFx)
+		end
+		loadBodyVFX("Magnetic Ray")
+		loadBodyVFX("Sparkle")
 
 		local lastEngaged: boolean? = nil
 		local function setEngaged(on: boolean)
@@ -437,6 +493,11 @@ return {
 			if endBeamAtt then
 				endBeamAtt.Parent = b
 				endBeamAtt.CFrame = endBeamOffset
+			end
+			-- The EndBeam's "main" rig rides the enemy directly. Keep its
+			-- authored local CFrame (artist places it relative to the kart).
+			for _, att in endBeamRiders do
+				att.Parent = b
 			end
 			for _, fx in particleClones do
 				if fx:IsA("BasePart") then

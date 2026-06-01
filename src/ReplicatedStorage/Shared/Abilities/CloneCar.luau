@@ -6,12 +6,14 @@ local Players = game:GetService("Players")
 
 local Assets = require(script.Parent.Util:WaitForChild("Assets"))
 local VFX = require(script.Parent.Util:WaitForChild("VFX"))
+local Karts = require(script.Parent.Util:WaitForChild("Karts"))
+local Scope = require(script.Parent.Util:WaitForChild("Scope"))
 
 -- Reuse the real kart's ground sampling so the decoy rides exactly like a
 -- live kart (same 4-wheel probe, same resting offset) instead of copying the
 -- player's Y and clipping through slopes.
 local KartShared = script.Parent.Parent:WaitForChild("Kart")
-local SurfaceFollow = require(KartShared:WaitForChild("SurfaceFollow"))
+local SurfaceFollow = require(KartShared:WaitForChild("Surface"):WaitForChild("SurfaceFollow"))
 local KartConfigs = require(KartShared:WaitForChild("KartConfigs"))
 
 local LIFETIME = 10
@@ -77,17 +79,6 @@ local YAW_SMOOTH = 9            -- heading ease responsiveness
 -- correctly under the decoy on slopes.
 local function cloneYawToSurfaceYaw(fwd: Vector3): number
 	return math.atan2(fwd.Z, -fwd.X)
-end
-
-local function findKartByOwner(ownerId: number): Model?
-	local folder = workspace:FindFirstChild("Karts")
-	if not folder then return nil end
-	for _, m in folder:GetChildren() do
-		if m:IsA("Model") and m:GetAttribute("OwnerUserId") == ownerId then
-			return m
-		end
-	end
-	return nil
 end
 
 local function clamp01(v: number): number
@@ -230,11 +221,15 @@ return {
 	Icon = "👥",
 	Description = "Spawns a decoy kart that drives around you on its own.",
 	Cooldown = 14.0,
-	OnActivated = function(ownerId: number, _abilityId: string, _kartModel: Model?)
-		local activator = findKartByOwner(ownerId)
+	OnActivated = function(ownerId: number, _abilityId: string, kartModel: Model?)
+		local activator = kartModel or Karts.findByOwner(ownerId)
 		if not activator then return end
-		local activatorBody = activator:FindFirstChild("Body")
-		if not activatorBody or not activatorBody:IsA("BasePart") then return end
+		local activatorBody = Karts.getBody(activator)
+		if not activatorBody then return end
+
+		-- Per-kart cosmetic skin slot: lets an authored DecoySkin model / spawn
+		-- + despawn VFX / sounds override the default look per equipped skin.
+		local skinId = Karts.getSkin(activator, "CloneCar")
 
 		local clonesFolder = workspace:FindFirstChild("AbilityClones")
 		if not clonesFolder then
@@ -373,7 +368,7 @@ return {
 		-- Optional cosmetic skin: additive only. We don't replace existing
 		-- decoy parts (that breaks the kinematic Body reference) — we just
 		-- attach the skin model to the clone's body via WeldConstraint.
-		local skin = Assets.get("CloneCar", "Models/DecoySkin")
+		local skin = Assets.get("CloneCar", "Models/DecoySkin", skinId)
 		if skin then
 			if skin:IsA("Model") then
 				skin:PivotTo(cloneBody.CFrame)
@@ -407,7 +402,7 @@ return {
 		end
 
 		-- Spawn-in VFX: asset clone first, procedural fallback otherwise.
-		if not Assets.spawnVFX("CloneCar", "Spawn", workspace, cloneBody.CFrame, 0.6) then
+		if not Assets.spawnVFX("CloneCar", "Spawn", workspace, cloneBody.CFrame, 0.6, skinId) then
 			local aura = Instance.new("Part")
 			aura.Shape = Enum.PartType.Ball
 			aura.Size = Vector3.new(1, 1, 1)
@@ -427,11 +422,11 @@ return {
 			Debris:AddItem(aura, 0.25)
 			VFX.burstRing(cloneBody.Position, ECHO_COLOR, 1, 7, 0.35)
 		end
-		Assets.playSound("CloneCar", "Spawn", cloneBody, 0.6)
+		Assets.playSound("CloneCar", "Spawn", cloneBody, 0.6, skinId)
 
 		-- Sustained echo trail riding the clone body.
 		local echoHolder: Instance? = nil
-		local echoClone = Assets.get("CloneCar", "VFX/Echo")
+		local echoClone = Assets.get("CloneCar", "VFX/Echo", skinId)
 		if echoClone then
 			if echoClone:IsA("Attachment") then
 				echoClone.Parent = cloneBody
@@ -598,25 +593,30 @@ return {
 			local startYaw = yaw
 			local startPos = pos
 
-			local spinConn: RBXScriptConnection? = nil
-			spinConn = RunService.Heartbeat:Connect(function(_dt)
+			-- Scope guarantees the spin Heartbeat is torn down even if the clone
+			-- is destroyed out from under us (round end / respawn) before the
+			-- loop's own parent check or duration cutoff fires. Cleaned on the
+			-- two natural exits below and as a backstop after the spin window.
+			local spinScope = Scope.new()
+			spinScope:Connect(RunService.Heartbeat, function(_dt)
 				if not cloneBody.Parent then
-					if spinConn then spinConn:Disconnect() end
+					spinScope:Clean()
 					return
 				end
 				local t = os.clock() - spinStart
 				if t >= spinDuration then
-					if spinConn then spinConn:Disconnect() end
+					spinScope:Clean()
 					return
 				end
 				local frac = t / spinDuration
 				local curYaw = startYaw + spinSpeed * t * (1 - frac * 0.5)
 				cloneBody.CFrame = CFrame.new(startPos) * CFrame.fromOrientation(0, curYaw, 0)
 			end)
+			spinScope:CleanAfter(spinDuration + 0.5)
 
 			-- Despawn VFX: prefer authored asset, otherwise the procedural
 			-- skid-burst + ring combo.
-			if not Assets.spawnVFX("CloneCar", "Despawn", workspace, cloneBody.CFrame, 0.8) then
+			if not Assets.spawnVFX("CloneCar", "Despawn", workspace, cloneBody.CFrame, 0.8, skinId) then
 				local burst = Instance.new("Part")
 				burst.Shape = Enum.PartType.Ball
 				burst.Size = Vector3.new(2, 2, 2)
@@ -636,7 +636,7 @@ return {
 				Debris:AddItem(burst, 0.55)
 				VFX.burstRing(cloneBody.Position, ECHO_COLOR, 1, 9, 0.5)
 			end
-			Assets.playSound("CloneCar", "Despawn", cloneBody, 0.6)
+			Assets.playSound("CloneCar", "Despawn", cloneBody, 0.6, skinId)
 
 			-- Stop the echo trail so leftover particles can finish their
 			-- lifetime naturally instead of popping with the clone.

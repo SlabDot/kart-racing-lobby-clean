@@ -7,6 +7,7 @@ local Debris = game:GetService("Debris")
 local Karts = require(script.Parent.Util:WaitForChild("Karts"))
 local Assets = require(script.Parent.Util:WaitForChild("Assets"))
 local Effects = require(script.Parent.Util:WaitForChild("Effects"))
+local Scope = require(script.Parent.Util:WaitForChild("Scope"))
 
 local EMIT_DURATION = 9
 -- Gameplay bite of driving into the cloud: a brief slow that re-arms on
@@ -149,10 +150,12 @@ return {
 	Description = "Leaves a thick gray cloud behind your kart that blinds opponents driving through it.",
 	Cooldown = 8.0,
 	OnActivated = function(ownerId: number, _abilityId: string, kartModel: Model?)
-		local kart = kartModel or Karts.findByOwner(ownerId)
-		if not kart then return end
-		local body = Karts.getBody(kart)
-		if not body then return end
+		local kart, body = Karts.onActivatedSetup(ownerId, kartModel)
+		if not kart or not body then return end
+
+		-- Skin overlay slot: an authored Skins/<skinId>/VFX/Smoke (or
+		-- Sounds/Hiss) wins over the default rig, else procedural fallback.
+		local skin = Karts.getSkin(kart, "SmokeScreen")
 
 		-- Spawn the cloud at the kart's BackMount attachment (artist-placed) so
 		-- the smoke pours out the back; falls back to a body-local rear offset
@@ -186,10 +189,10 @@ return {
 		local lasts: { Instance } = {}    -- the "Last" smoke -- lingers longest
 		local halfSpread = (SPREAD_ANCHORS - 1) / 2
 
-		if Assets.has("SmokeScreen", "VFX/Smoke") then
+		if Assets.has("SmokeScreen", "VFX/Smoke", skin) then
 			for i = 1, SPREAD_ANCHORS do
 				local offset = (i - 1 - halfSpread) * (SPREAD_WIDTH / math.max(SPREAD_ANCHORS - 1, 1))
-				local rig = Assets.get("SmokeScreen", "VFX/Smoke")
+				local rig = Assets.get("SmokeScreen", "VFX/Smoke", skin)
 				if rig then
 					if rig:IsA("BasePart") then
 						rig.Anchored = true
@@ -223,7 +226,7 @@ return {
 		end
 
 		-- Optional looped hiss while the cloud is emitting.
-		Assets.playSound("SmokeScreen", "Hiss", cloud, 0.5)
+		Assets.playSound("SmokeScreen", "Hiss", cloud, 0.5, skin)
 
 		-- Stop the main emitters when the cloud stops biting; let the "Last"
 		-- smoke keep emitting a few seconds longer so it trails off latest.
@@ -251,17 +254,22 @@ return {
 
 		-- The cloud only BITES (slow + blind) while it's actively emitting --
 		-- once EMIT_DURATION passes the smoke is just dissipating particles
-		-- and shouldn't grab a kart driving through the wisps.
+		-- and shouldn't grab a kart driving through the wisps. Deadline is
+		-- computed and read on this same client, so os.clock() (driver-local,
+		-- matching the integrator) is correct here -- no cross-machine stamp.
 		local emitDeadline = os.clock() + EMIT_DURATION
+
+		-- Scope owns the watcher so the Heartbeat can't leak if the kart
+		-- despawns mid-cloud; it's force-cleaned on the safety timer below.
+		local scope = Scope.new()
 
 		-- Blind GUI is a one-shot (don't restack overlays); the slow re-arms
 		-- every tick the kart is inside the cloud so sitting in it keeps you
 		-- capped, and it lifts shortly after you punch out the far side.
 		local blinded = false
-		local conn: RBXScriptConnection? = nil
-		conn = RunService.Heartbeat:Connect(function()
+		scope:Connect(RunService.Heartbeat, function()
 			if not cloud.Parent or not localBody.Parent or not localKart.Parent then
-				if conn then conn:Disconnect() end
+				scope:Clean()
 				return
 			end
 			if os.clock() > emitDeadline then return end
@@ -272,10 +280,12 @@ return {
 			Effects.slow(localKart, BLIND_SLOW_FACTOR, BLIND_SLOW_DURATION)
 
 			if not blinded then
-				blinded = true
-
+				-- Resolve PlayerGui BEFORE marking blinded — otherwise a momentary
+				-- nil PlayerGui would latch blinded=true and the overlay would
+				-- never draw for this entry. Retry next frame instead.
 				local pg = lp:FindFirstChildOfClass("PlayerGui")
 				if not pg then return end
+				blinded = true
 
 				local gui = Instance.new("ScreenGui")
 				gui.Name = "SmokeScreenOverlay"
@@ -299,8 +309,6 @@ return {
 		end)
 
 		-- Safety: drop the watcher when the cloud goes away even if no entry.
-		task.delay(EMIT_DURATION + PARTICLE_TAIL + 0.1, function()
-			if conn then conn:Disconnect() end
-		end)
+		scope:CleanAfter(EMIT_DURATION + PARTICLE_TAIL + 0.1)
 	end,
 }

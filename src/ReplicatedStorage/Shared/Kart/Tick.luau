@@ -40,8 +40,8 @@
 
 local Types = require(script.Parent.Types)
 local KartConfigs = require(script.Parent.KartConfigs)
-local SurfaceFollow = require(script.Parent.SurfaceFollow)
-local Integrator = require(script.Parent.Integrator)
+local SurfaceFollow = require(script.Parent.Surface.SurfaceFollow)
+local Integrator = require(script.Parent.Step.Integrator)
 local MathUtil = require(script.Parent.MathUtil)
 
 local Tick = {}

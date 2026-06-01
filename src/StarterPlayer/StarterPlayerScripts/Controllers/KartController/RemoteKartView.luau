@@ -29,9 +29,11 @@ local Kart = Shared:WaitForChild("Kart")
 local Tick = require(Kart:WaitForChild("Tick"))
 local KartConfigs = require(Kart:WaitForChild("KartConfigs"))
 local Types = require(Kart:WaitForChild("Types"))
-local SurfaceFollow = require(Kart:WaitForChild("SurfaceFollow"))
+local SurfaceFollow = require(Kart:WaitForChild("Surface"):WaitForChild("SurfaceFollow"))
 local ModuleUtils = require(Utilities:WaitForChild("ModuleUtils"))
 local MathUtil = require(Kart:WaitForChild("MathUtil"))
+local SuspensionPhysics = require(Kart:WaitForChild("SuspensionPhysics"))
+local KartAnim = require(Kart:WaitForChild("KartAnim"))
 
 local WheelAnimator = require(script.Parent:WaitForChild("WheelAnimator"))
 local ChassisTilt = require(script.Parent:WaitForChild("ChassisTilt"))
@@ -64,6 +66,16 @@ local TELEPORT_THRESHOLD = 60
 -- If the buffer is older than this much, fall back to extrapolation
 -- (driver might be lagging hard or disconnected).
 local STALE_BUFFER_S = 0.5
+-- When the snapshot buffer starves (a network gap), coast forward at most this
+-- long from the newest snapshot before holding, so a stall can't fling the kart
+-- far past where it actually is. ~0.2s ≈ 12 frames: long enough to ride out a
+-- typical jitter burst, short enough that a real stop doesn't overshoot. This is
+-- what stops remote karts from freezing then snapping forward ("teleporting").
+local MAX_EXTRAPOLATION = 0.2
+-- Re-sample interval for the spectator's 4-wheel ground tilt raycast. The sample
+-- doesn't need 60Hz (ChassisTilt smooths the normal), so ~30Hz halves the raycast
+-- load per visible kart with no visible difference.
+local GROUND_SAMPLE_INTERVAL = 1 / 30
 
 -- Render-side vertical suspension, mirroring OwnKartView. Snapshots carry the
 -- driver's hard-snapped (raycast) Y, so a stud-scale step lands as a near-instant
@@ -71,10 +83,6 @@ local STALE_BUFFER_S = 0.5
 -- follow a rising ground firmly (no wheel clip), but let the body FALL under
 -- gravity over a sudden drop (cushioned droop) instead of teleporting down. Keeps
 -- spectated karts as smooth over bumps as the local one.
-local SUSP_UP_TAU = 0.03
-local SUSP_GRAVITY = 100
-local SUSP_MAX_FALL = 320
-local SUSP_SNAP_THRESHOLD = 6
 
 -- Tiered LOD distances. Each threshold turns OFF a category of work
 -- that isn't visible at that range, so we don't waste raycasts /
@@ -266,9 +274,12 @@ function RemoteKartView.attach(kartModel: Model, kartId: string): Handle
 	-- writes from the server (which now ALSO writes body.CFrame each
 	-- KartPoseUpdate so server-side scripts see fresh positions).
 	local lastSelfWritePos: Vector3 = initialCFrame.Position
-	-- Most-recent velocity (for wheel spin in WheelAnimator). Not used
-	-- for extrapolation under the snapshot-buffer model.
+	-- Most-recent velocity (for wheel spin in WheelAnimator).
 	local latestVel = 0
+	-- Throttle timer for the 4-wheel ground tilt raycast (GROUND_SAMPLE_INTERVAL).
+	local lastGroundSampleAt = 0
+	-- Tracks the hitbox-viz debug flag so we only FindFirstChild on change.
+	local lastHitboxOn = false
 
 	if broadcastRemote and typeof(ownerUserId) == "number" then
 		viewTrove:Connect(broadcastRemote.OnClientEvent, function(broadcastOwnerId, pos, yawValue, vel, steer, collided, seq, sendT)
@@ -315,6 +326,25 @@ function RemoteKartView.attach(kartModel: Model, kartId: string): Handle
 				collisionFxHandle.trigger()
 			end
 		end)
+	end
+
+	-- Ability animation relay: the driver fires a one-shot cosmetic anim it
+	-- staged (KartAnim) through the server, which rebroadcasts it here. We stamp
+	-- the same os.clock-deadline fields the driver's ChassisTilt reads onto THIS
+	-- synthetic state, so our already-attached ChassisTilt plays the identical
+	-- flip / spin / balloon-tilt. os.clock is per-process, so applyToState
+	-- recomputes the deadline against our local clock; network latency only
+	-- phase-shifts the start, which reads as natural lag. pullCosmeticState below
+	-- never touches these fields, so the stamped window survives until it expires.
+	if broadcastFolder and typeof(ownerUserId) == "number" then
+		local animRelay = broadcastFolder:WaitForChild("KartAnimRelay", 5)
+		if animRelay and animRelay:IsA("RemoteEvent") then
+			viewTrove:Connect(animRelay.OnClientEvent, function(relayOwnerId, anim)
+				if relayOwnerId ~= ownerUserId then return end
+				if type(anim) ~= "table" then return end
+				KartAnim.applyToState(state, anim)
+			end)
+		end
 	end
 
 	-- ===== Cosmetic state pull =====
@@ -451,11 +481,24 @@ function RemoteKartView.attach(kartModel: Model, kartId: string): Handle
 				newRenderYaw = s1.yaw + MathUtil.shortestArcDelta(s2.yaw, s1.yaw) * alpha
 				sampleSnap = s1
 			elseif s1 then
-				-- renderT is past the newest snapshot — buffer is stale.
-				-- Hold last position (no extrapolation; remote is silent).
-				newRenderPos = s1.pos
-				newRenderYaw = s1.yaw
-				sampleSnap = s1
+				-- renderT is past the newest snapshot: a network gap starved the
+				-- buffer. Freezing here (then snapping to the next packet) is the
+				-- "remote kart teleports" jump. COAST instead: extrapolate from the
+				-- newest snapshot along the velocity + yaw-rate estimated from the
+				-- last two, capped at MAX_EXTRAPOLATION so a long gap can't fling it.
+				-- The next packet corrects the small remaining error smoothly.
+				local newest = s1
+				local prev = snapshots[#snapshots - 1]
+				local extrapT = math.min(renderT_sender - newest.t, MAX_EXTRAPOLATION)
+				if prev and newest.t > prev.t then
+					local segDt = newest.t - prev.t
+					newRenderPos = newest.pos + (newest.pos - prev.pos) / segDt * extrapT
+					newRenderYaw = newest.yaw + MathUtil.shortestArcDelta(newest.yaw, prev.yaw) / segDt * extrapT
+				else
+					newRenderPos = newest.pos
+					newRenderYaw = newest.yaw
+				end
+				sampleSnap = newest
 			else
 				-- renderT is before our oldest snapshot — we just attached
 				-- or buffer was cleared. Use oldest available.
@@ -501,7 +544,9 @@ function RemoteKartView.attach(kartModel: Model, kartId: string): Handle
 		if lodTier == "far" then
 			state.lastGroundNormal = Vector3.yAxis
 			state.onGround = true
-		else
+		elseif now - lastGroundSampleAt >= GROUND_SAMPLE_INTERVAL then
+			lastGroundSampleAt = now
+			-- Throttled to ~30Hz (ChassisTilt smooths the normal); ~halves raycasts.
 			-- Sample ground at the snapshot's authoritative position
 			-- (not renderPos — with interpolation we always have an
 			-- accurate "where the driver was at that moment" so tilt
@@ -520,20 +565,11 @@ function RemoteKartView.attach(kartModel: Model, kartId: string): Handle
 		do
 			local targetY = renderPos.Y
 			if not state.onGround then
+				-- Airborne: snapshot interpolation already smooths the motion; snap.
 				suspY = targetY
-				suspYVel = 0
-			elseif math.abs(targetY - suspY) > SUSP_SNAP_THRESHOLD then
-				suspY = targetY
-				suspYVel = 0
-			elseif targetY >= suspY then
-				suspY = suspY + (targetY - suspY) * (1 - math.exp(-dt / SUSP_UP_TAU))
 				suspYVel = 0
 			else
-				suspYVel = math.max(suspYVel - SUSP_GRAVITY * dt, -SUSP_MAX_FALL)
-				suspY = suspY + suspYVel * dt
-				if suspY < targetY then
-					suspY = targetY
-				end
+				suspY, suspYVel = SuspensionPhysics.groundedStep(suspY, suspYVel, targetY, dt)
 			end
 		end
 		local cushionedPos = Vector3.new(renderPos.X, suspY, renderPos.Z)
@@ -550,11 +586,16 @@ function RemoteKartView.attach(kartModel: Model, kartId: string): Handle
 
 		-- Hitbox viz: toggle the _hitboxViz part's transparency from
 		-- workspace.Kart_HitboxViz (H key in InputGather). Local-only.
+		-- Hitbox viz (H key, debug). Only touch the part when the flag is on or
+		-- just turned off, so the common (off) case skips the per-frame FindFirstChild.
 		local hitboxOn = workspace:GetAttribute("Kart_HitboxViz") == true
-		local hitboxViz = kartModel:FindFirstChild("_hitboxViz") :: BasePart?
-		if hitboxViz then
-			hitboxViz.Transparency = if hitboxOn then 0.4 else 1
+		if hitboxOn or hitboxOn ~= lastHitboxOn then
+			local hitboxViz = kartModel:FindFirstChild("_hitboxViz") :: BasePart?
+			if hitboxViz then
+				hitboxViz.Transparency = if hitboxOn then 0.4 else 1
+			end
 		end
+		lastHitboxOn = hitboxOn
 
 		pullCosmeticState(os.clock(), renderPos, renderYaw)
 	end)

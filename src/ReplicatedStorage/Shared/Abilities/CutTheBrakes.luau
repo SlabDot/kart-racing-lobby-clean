@@ -50,8 +50,8 @@ end
 
 -- Procedural grinding-skid trail: ride a particle emitter on the target
 -- body. Returns the holder so caller can dispose at status end.
-local function attachSkidTrail(body: BasePart): Instance
-	local holder = Assets.get("CutTheBrakes", "VFX/SkidTrail")
+local function attachSkidTrail(body: BasePart, skinId: string?): Instance
+	local holder = Assets.get("CutTheBrakes", "VFX/SkidTrail", skinId)
 	if holder then
 		if holder:IsA("Attachment") then
 			holder.Parent = body
@@ -184,6 +184,9 @@ return {
 			return
 		end
 
+		-- Skin overlay for the activator's CutTheBrakes VFX/SFX (nil = default).
+		local skinId = Karts.getSkin(activator, "CutTheBrakes")
+
 		local myToken = nextToken(bestKart)
 
 		-- Marker billboard above target
@@ -208,12 +211,10 @@ return {
 		VFX.kartFlash(bestKart, Color3.fromRGB(255, 40, 40), 0.5)
 
 		-- Screechy sound + asset hook.
-		if not Assets.playSound("CutTheBrakes", "Screech", bestBody, 0.8) then
-			VFX.playSound(bestBody, "rbxassetid://138081500", 0.7)
-		end
+		Assets.playSoundWithFallback("CutTheBrakes", "Screech", bestBody, 0.8, "rbxassetid://138081500", 0.7, skinId)
 
 		-- Skid trail rides the body for the duration.
-		local trailHolder = attachSkidTrail(bestBody)
+		local trailHolder = attachSkidTrail(bestBody, skinId)
 
 		-- Red lightning-bolt-like beam between activator and target
 		local a = activatorBody.Position

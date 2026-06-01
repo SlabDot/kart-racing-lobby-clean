@@ -7,14 +7,27 @@ local VFX = require(script.Parent.Util:WaitForChild("VFX"))
 local Assets = require(script.Parent.Util:WaitForChild("Assets"))
 local Effects = require(script.Parent.Util:WaitForChild("Effects"))
 
-local RADIUS = 22
--- Knockback shove in studs/sec, fed to Effects.knockback (one-shot impulse
--- on the victim's own integrator). Replaces the old PUSH_OUT/PUSH_UP studs
--- which only described the cosmetic CFrame nudge and never moved the kart.
-local KNOCKBACK_STUDS_SEC = 80
-local RING_COLOR = Color3.fromRGB(180, 80, 255)
-local CORE_COLOR = Color3.fromRGB(230, 160, 255)
-local CRACK_COLOR = Color3.fromRGB(90, 30, 130)
+local CONFIG = {
+	Radius = 22,
+	-- Knockback shove in studs/sec, fed to Effects.knockback (one-shot impulse
+	-- on the victim's own integrator). Replaces the old PUSH_OUT/PUSH_UP studs
+	-- which only described the cosmetic CFrame nudge and never moved the kart.
+	KnockbackStudsSec = 80,
+	-- Procedural-fallback palette. Authored VFX/Burst overrides the look
+	-- entirely; these only colour the always-on procedural ring/crack/debris.
+	RingColor = Color3.fromRGB(180, 80, 255),
+	CoreColor = Color3.fromRGB(230, 160, 255),
+	CrackColor = Color3.fromRGB(90, 30, 130),
+	DebrisCount = 14,
+	-- Fallback boom id when no authored Sounds/Boom asset exists.
+	FallbackBoomId = "rbxassetid://138186576",
+	-- TODO(skins): per-skin knockback magnitude / radius knobs could be read
+	-- off the kart's Skin_Shockwave attribute here for cosmetic-tier variants.
+}
+
+local RING_COLOR = CONFIG.RingColor
+local CORE_COLOR = CONFIG.CoreColor
+local CRACK_COLOR = CONFIG.CrackColor
 
 -- Procedural debris specks: small neon shards flying out + up from the
 -- origin, fading as they ride a quick tween. Anchored so they don't
@@ -75,6 +88,7 @@ return {
 	Icon = "🟣",
 	Description = "Burst of purple energy that flings nearby karts off-course.",
 	Cooldown = 8.0,
+	Config = CONFIG,
 
 	-- Authoritative gameplay. The knockback used to live in OnActivated as a
 	-- client-side VFX.knockbackTween on opp.body -- but that anchors + CFrame-
@@ -89,48 +103,48 @@ return {
 		if not body then return end
 
 		local origin = body.Position
-		for _, opp in Karts.opponentsInRadius(origin, ownerId, RADIUS) do
+		for _, opp in Karts.opponentsInRadius(origin, ownerId, CONFIG.Radius) do
 			local flat = opp.body.Position - origin
 			flat = Vector3.new(flat.X, 0, flat.Z)
 			-- Degenerate (kart sitting exactly on the origin): pick an
 			-- arbitrary horizontal so it still gets shoved somewhere.
 			local dir = if flat.Magnitude > 0.001 then flat.Unit else Vector3.new(1, 0, 0)
-			Effects.knockback(opp.kart, dir, KNOCKBACK_STUDS_SEC)
+			Effects.knockback(opp.kart, dir, CONFIG.KnockbackStudsSec)
 		end
 	end,
 
-	OnActivated = function(ownerId: number, _abilityId: string, _kartModel: Model?)
-		local activator = Karts.findByOwner(ownerId)
-		local body = Karts.getBody(activator)
-		if not body then return end
+	OnActivated = function(ownerId: number, _abilityId: string, kartModel: Model?)
+		local kart, body = Karts.onActivatedSetup(ownerId, kartModel)
+		if not kart or not body then return end
 
 		local origin = body.Position
+		-- Skin overlay: a cosmetic skin can override the burst/boom slots
+		-- without touching gameplay (procedural fallback stays in place).
+		local skinId = Karts.getSkin(kart, "Shockwave")
 
 		-- Asset-authored burst first, layered procedural juice second.
 		-- We always draw the procedural ring/crack so the visual reads
 		-- even with the asset present; only the central explosive ball
 		-- is gated behind the asset miss.
-		Assets.spawnVFX("Shockwave", "Burst", workspace, CFrame.new(origin), 0.8)
+		Assets.spawnVFX("Shockwave", "Burst", workspace, CFrame.new(origin), 0.8, skinId)
 
 		-- Outer flat ring + ground crack stack: ring on top, crack
 		-- underneath. Both expand to full radius in ~0.55s.
-		VFX.burstRing(origin, RING_COLOR, 0.5, RADIUS, 0.5)
-		groundCrack(origin, RADIUS)
+		VFX.burstRing(origin, RING_COLOR, 0.5, CONFIG.Radius, 0.5)
+		groundCrack(origin, CONFIG.Radius)
 
 		-- Bigger explosive core: brighter, slightly bigger than the
 		-- legacy sphere, with a quick inner flash for punch.
-		local core = VFX.burstSphere(origin, CORE_COLOR, 1.5, RADIUS, 0.45)
+		local core = VFX.burstSphere(origin, CORE_COLOR, 1.5, CONFIG.Radius, 0.45)
 		core.Transparency = 0.35
 		VFX.burstSphere(origin, RING_COLOR, 0.8, 8, 0.2)
 
 		-- Debris specks fly out alongside the ring.
-		spawnDebris(origin, 14)
+		spawnDebris(origin, CONFIG.DebrisCount)
 
 		-- Deep boom: asset Sound if authored, else a punchy default
 		-- explosion id so even without uploaded audio there's a thump.
-		if not Assets.playSound("Shockwave", "Boom", body, 1.0) then
-			VFX.playSound(body, "rbxassetid://138186576", 1.0)
-		end
+		Assets.playSoundWithFallback("Shockwave", "Boom", body, 1.0, CONFIG.FallbackBoomId, 1.0, skinId)
 
 		-- NOTE: the actual knockback is applied server-side via the Effects
 		-- channel (OnServerActivated above), so each victim's own integrator

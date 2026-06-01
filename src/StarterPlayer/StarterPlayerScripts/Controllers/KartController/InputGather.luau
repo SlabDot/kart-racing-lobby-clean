@@ -197,10 +197,16 @@ function InputGather.snapshot(): Types.Input
 	-- stops the kart and holds it. Holding it together with W (gas) at a standstill
 	-- is a burnout. Field is `slow` for back-compat. Polled like the other held keys.
 	local slow = UserInputService:IsKeyDown(Enum.KeyCode.Space)
-	-- drift is kept event-driven (InputBegan/InputEnded). A missed
-	-- release just leaves drift held until the next press-release pair --
-	-- annoying but never produces stuck steering, since input.steer is
-	-- always derived from live key state below.
+	-- drift (Shift) is ALSO polled via IsKeyDown, not just the InputBegan
+	-- event. When the player has Roblox shift-lock enabled, pressing Shift
+	-- arrives with gameProcessedEvent=true and the InputBegan handler bails
+	-- at the `if gpe then return end` guard before `drift = true` ever runs,
+	-- so event-only drift silently never fired for shift-lock users.
+	-- IsKeyDown reports the raw physical key state regardless of shift-lock,
+	-- so polling it here makes drift work for everyone (and, like the other
+	-- keys, self-heals any dropped InputEnded release).
+	drift = UserInputService:IsKeyDown(Enum.KeyCode.LeftShift)
+		or UserInputService:IsKeyDown(Enum.KeyCode.RightShift)
 
 	local steer = 0
 	if steerLeft then steer = steer - 1 end

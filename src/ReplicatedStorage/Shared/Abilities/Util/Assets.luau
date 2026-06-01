@@ -39,6 +39,10 @@ local ReplicatedStorage = game:GetService("ReplicatedStorage")
 
 local Assets = {}
 
+-- Used only by playSoundWithFallback below. VFX has no requires of its own, so
+-- this sibling require introduces no dependency cycle.
+local VFX = require(script.Parent.VFX)
+
 local ROOT_NAME = "AbilityAssets"
 
 local function getRoot(): Instance?
@@ -115,6 +119,19 @@ function Assets.playSound(abilityId: string, name: string, parent: Instance, vol
 	local Debris = game:GetService("Debris")
 	Debris:AddItem(clone, math.max(clone.TimeLength + 0.25, 5))
 	return clone
+end
+
+-- Asset-first sound with a raw-id fallback: play the authored Sounds/<name>
+-- asset; if it's missing, play `fallbackId` on the same parent at the same (or
+-- an override) volume. Collapses the `if not Assets.playSound(...) then
+-- VFX.playSound(...) end` block every ability hand-wrote. Returns the asset
+-- Sound (or nil if the fallback was used).
+function Assets.playSoundWithFallback(abilityId: string, name: string, parent: Instance, volume: number, fallbackId: string, fallbackVolume: number?, skinId: string?): Sound?
+	local s = Assets.playSound(abilityId, name, parent, volume, skinId)
+	if not s then
+		VFX.playSound(parent, fallbackId, fallbackVolume or volume)
+	end
+	return s
 end
 
 -- Clones the VFX template under AbilityAssets/<id>/VFX/<name> and

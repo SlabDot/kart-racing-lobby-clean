@@ -47,6 +47,18 @@ function Karts.getBody(kartModel: Model?): BasePart?
 	return if body and body:IsA("BasePart") then body :: BasePart else nil
 end
 
+-- OnActivated convenience: resolve (kart, body) for the standard per-client
+-- effect entrypoint. kartModel is the dispatcher-supplied model (preferred);
+-- falls back to an owner lookup. Returns (nil, nil) if either is missing so
+-- callers early-out uniformly with `if not kart or not body then return end`
+-- (that form narrows both to non-nil for strict typing).
+function Karts.onActivatedSetup(ownerId: number, kartModel: Model?): (Model?, BasePart?)
+	local kart = kartModel or Karts.findByOwner(ownerId)
+	local body = Karts.getBody(kart)
+	if not kart or not body then return nil, nil end
+	return kart, body
+end
+
 function Karts.isLocalActivator(ownerId: number): boolean
 	local lp = Players.LocalPlayer
 	return lp ~= nil and lp.UserId == ownerId

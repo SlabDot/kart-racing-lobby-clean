@@ -11,9 +11,11 @@ local SHIELD_COLOR = Color3.fromRGB(100, 200, 255)
 local CRACK_COLOR = Color3.fromRGB(180, 230, 255)
 local FULL_SIZE = Vector3.new(10, 10, 10)
 
--- Which effects the bubble shrugs off lives in Effects.isShielded (the stamp
+-- Which effects the bubble shrugs off lives in Effects.isImmune (the stamp
 -- gate): hostile kinds (Slow/Knockback/Fling/Stun/Pull/Vortex/BrakesCut) refuse
 -- to land on a kart whose ShieldActive is set; beneficial kinds pass through.
+-- ShieldActive is one of two immunity sources — the timed Effects.grantImmunity
+-- window (e.g. NitroBoost drift-nitro) feeds the same gate.
 
 local TOKEN_ATTR = "Shield_Token"
 
@@ -114,21 +116,32 @@ return {
 	end,
 	-- Per-client visuals only. The block itself is server-authoritative above.
 	OnActivated = function(ownerId: number, _abilityId: string, kartModel: Model?)
-		local kart = kartModel or Karts.findByOwner(ownerId)
-		if not kart then return end
-		local body = Karts.getBody(kart)
-		if not body then return end
+		local kart, body = Karts.onActivatedSetup(ownerId, kartModel)
+		if not kart or not body then return end
+
+		-- Skin overlay for the bubble/pulse/sounds (nil = default look).
+		local skinId = Karts.getSkin(kart, "Shield")
 
 		-- Activation pulse at the body.
-		if not Assets.spawnVFX("Shield", "Pulse", workspace, body.CFrame, 0.8) then
+		if not Assets.spawnVFX("Shield", "Pulse", workspace, body.CFrame, 0.8, skinId) then
 			VFX.burstSphere(body.Position, SHIELD_COLOR, 2, 11, 0.5)
 		end
-		Assets.playSound("Shield", "Raise", body, 0.7)
+		Assets.playSound("Shield", "Raise", body, 0.7, skinId)
+
+		-- Re-cast supersession (mirrors the server's ShieldActive token): a fresh
+		-- cast extends protection, so replace the old bubble with a new one whose
+		-- DURATION timer re-aligns with the extended server window. Destroying the
+		-- prior bubble also makes its pending pop task no-op (it guards on
+		-- bubble.Parent), so the visible bubble no longer blinks off while you're
+		-- still protected.
+		local prior = body:FindFirstChild("ShieldBubble")
+		if prior then prior:Destroy() end
 
 		-- Bubble: asset clone first, else procedural welded sphere.
 		local bubble: BasePart? = nil
-		local clone = Assets.get("Shield", "VFX/Bubble")
+		local clone = Assets.get("Shield", "VFX/Bubble", skinId)
 		if clone and clone:IsA("BasePart") then
+			clone.Name = "ShieldBubble"
 			clone.Anchored = false
 			clone.CanCollide = false
 			clone.CanQuery = false
@@ -170,11 +183,11 @@ return {
 				shrink:Play()
 				Debris:AddItem(bubble, 0.25)
 
-				if not Assets.spawnVFX("Shield", "CrackBurst", workspace, CFrame.new(crackPos), 1.0) then
+				if not Assets.spawnVFX("Shield", "CrackBurst", workspace, CFrame.new(crackPos), 1.0, skinId) then
 					emitCrackBurst(crackPos)
 				end
 				if body.Parent then
-					Assets.playSound("Shield", "Break", body, 0.6)
+					Assets.playSound("Shield", "Break", body, 0.6, skinId)
 				end
 			end
 		end)

@@ -7,6 +7,8 @@ local VFX = require(script.Parent.Util:WaitForChild("VFX"))
 local Traps = require(script.Parent.Util:WaitForChild("Traps"))
 local Effects = require(script.Parent.Util:WaitForChild("Effects"))
 
+local ABILITY_ID = "TNTDrop"
+
 local CONFIG = {
 	DropBehindStuds = 8,
 	DropLiftStuds = 1,
@@ -29,6 +31,9 @@ local CONFIG = {
 	BlastFlingUpStudsSec = 58,
 	TumbleSpinRate = math.rad(540), -- ~1.5 helicopter revolutions/sec
 	TumbleSeconds = 1.5,
+
+	-- Raw-id fallback for the boom when no authored Sounds/Boom asset exists.
+	FallbackBoomId = "rbxassetid://138081500",
 
 	Cooldown = 6.0,
 }
@@ -116,7 +121,7 @@ end
 -- a 3-2-1 countdown that flashes hotter toward zero. Pure per-client cosmetics
 -- on the spawned prop. Wobble moves the whole model (PivotTo), so stripes ride
 -- along; the swell grows the body part for the "about to burst" beat.
-local function animateCrate(container: Model, body: BasePart, label: TextLabel?, fuseSeconds: number)
+local function animateCrate(container: Model, body: BasePart, label: TextLabel?, fuseSeconds: number, allowSwell: boolean)
 	task.spawn(function()
 		local baseCF = body.CFrame
 		local baseSize = body.Size
@@ -129,8 +134,10 @@ local function animateCrate(container: Model, body: BasePart, label: TextLabel?,
 			local wob = math.sin(t * (10 + frac * 35)) * math.rad(3 + frac * 12)
 			local hop = math.abs(math.sin(t * (7 + frac * 22))) * frac * 0.7
 			container:PivotTo(baseCF * CFrame.new(0, hop, 0) * CFrame.Angles(wob * 0.4, wob, wob * 0.6))
-			-- Final quarter: swell up like it's about to burst.
-			if frac > 0.75 then
+			-- Final quarter: swell up like it's about to burst. Only on
+			-- the procedural crate — swelling a single PrimaryPart of an
+			-- authored model would distort it (other parts stay put).
+			if allowSwell and frac > 0.75 then
 				body.Size = baseSize * (1 + (frac - 0.75) / 0.25 * 0.5)
 			end
 			-- 3-2-1 countdown, flashing hotter toward zero.
@@ -144,9 +151,9 @@ local function animateCrate(container: Model, body: BasePart, label: TextLabel?,
 	end)
 end
 
-local function playDetonationVFX(detonationPos: Vector3)
+local function playDetonationVFX(detonationPos: Vector3, skinId: string?)
 	local detonationCF = CFrame.new(detonationPos)
-	if not Assets.spawnVFX("TNTDrop", "Explosion", workspace, detonationCF, 1.5) then
+	if not Assets.spawnVFX(ABILITY_ID, "Explosion", workspace, detonationCF, 1.5, skinId) then
 		VFX.burstSphere(detonationPos, CONFIG.BoomColor, 1, CONFIG.ExplosionPeakStuds, 0.4)
 		VFX.burstRing(detonationPos, CONFIG.BoomCore, 2, CONFIG.ExplosionPeakStuds * 1.3, 0.55)
 
@@ -175,14 +182,7 @@ local function playDetonationVFX(detonationPos: Vector3)
 		Debris:AddItem(debrisAtt, 2)
 	end
 
-	if not Assets.playSound("TNTDrop", "Boom", workspace, 1.0) then
-		local s = Instance.new("Sound")
-		s.SoundId = "rbxassetid://138081500"
-		s.Volume = 1
-		s.Parent = workspace.Terrain
-		s:Play()
-		Debris:AddItem(s, 5)
-	end
+	Assets.playSoundWithFallback(ABILITY_ID, "Boom", workspace, 1.0, CONFIG.FallbackBoomId, 1.0, skinId)
 end
 
 return {
@@ -193,19 +193,22 @@ return {
 	Cooldown = CONFIG.Cooldown,
 	Config = CONFIG,
 	OnActivated = function(ownerId: number, _abilityId: string, kartModel: Model?)
-		local kart = kartModel or Karts.findByOwner(ownerId)
-		local body = Karts.getBody(kart)
-		if not body then return end
+		local kart, body = Karts.onActivatedSetup(ownerId, kartModel)
+		if not kart or not body then return end
 
-		local placeCFrame = Traps.placementBehind(body, CONFIG.DropBehindStuds, -CONFIG.DropLiftStuds, kart, "TNTDrop")
-		local prop = Traps.loadProp("TNTDrop", "Models/TNTCrate", placeCFrame, buildProceduralCrate)
+		-- Equipped skin drives the detonation VFX / boom asset lookups (the crate
+		-- model is loaded through Traps.loadProp, which uses the default look).
+		local skinId = Karts.getSkin(kart, ABILITY_ID)
+
+		local placeCFrame = Traps.placementBehind(body, CONFIG.DropBehindStuds, -CONFIG.DropLiftStuds, kart, ABILITY_ID)
+		local prop = Traps.loadProp(ABILITY_ID, "Models/DefaultTNT", placeCFrame, buildProceduralCrate)
 
 		local lbl = prop.container:FindFirstChild("FuseLabel", true)
 		local label: TextLabel? = if lbl and lbl:IsA("TextLabel") then lbl else nil
-		animateCrate(prop.container, prop.trigger, label, CONFIG.FuseSeconds)
+		animateCrate(prop.container, prop.trigger, label, CONFIG.FuseSeconds, not prop.fromAsset)
 
 		Traps.fuse(prop.container, prop.trigger, CONFIG.FuseSeconds, function(detonationPos)
-			playDetonationVFX(detonationPos)
+			playDetonationVFX(detonationPos, skinId)
 			-- Each client checks their own kart against the blast — no
 			-- server-side iteration, so out-of-sync kart positions on
 			-- the server don't cause missed/false hits.

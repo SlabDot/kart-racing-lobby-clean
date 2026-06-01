@@ -238,9 +238,7 @@ local function readSteerInput(): number
 	return math.clamp(snap.steer, -1, 1)
 end
 
-local function alpha(dt: number, tau: number): number
-	return 1 - math.exp(-dt / tau)
-end
+local alpha = MathUtil.expAlpha
 
 local function findCameraFocusAttachment(model: Model): Attachment?
 	local focus = model:FindFirstChild("CameraFocus", true)
@@ -438,7 +436,7 @@ local function step(dt: number)
 
 	-- Kart Body's visual front is its local -X (per Integrator.forwardFromYaw),
 	-- not the standard Roblox -Z LookVector. Do not "fix" to (-sin, 0, -cos).
-	local forwardDir = Vector3.new(-math.cos(smYaw), 0, math.sin(smYaw))
+	local forwardDir = MathUtil.forwardFromYaw(smYaw)
 	local rightDir = Vector3.new(-forwardDir.Z, 0, forwardDir.X)
 	local anchorPos = Vector3.new(kartPos.X, smAnchorY, kartPos.Z)
 	local cameraPos = anchorPos - forwardDir * (smDist + smAccelPunch * TUNE.ACCEL_DIST_BONUS) + Vector3.yAxis * (smHeight - smLandDip) + rightDir * smLateral
