@@ -68,6 +68,10 @@ export type Context = {
 	CollisionGroups: any,
 	DriverMount: any,
 	DataService: any,
+
+	-- Round-based play gate. When false, onCharacterAdded skips the auto-spawn
+	-- and RoundService owns spawning. Defaults to true (lobby free-roam) if nil.
+	autoSpawnOnCharacter: boolean?,
 }
 
 local function contactQueryPosition(p: Vector3): Vector3
@@ -333,6 +337,14 @@ function Lifecycle.new(ctx: Context)
 		local inst = ctx.karts[player]
 		if not inst then return end
 		ctx.karts[player] = nil
+		-- Restore the driver's humanoid (WalkSpeed/JumpPower/Sit) that mount zeroed,
+		-- so they can walk on foot once the kart is gone — e.g. the round-based
+		-- lobby between races. Harmless in the auto-spawn flow: the immediate
+		-- re-spawn re-mounts. No-op if the character is gone (death/leave).
+		local character = player.Character
+		if character then
+			ctx.DriverMount.unmount(character)
+		end
 		releaseSpawn(inst.spawnPart)
 		if inst.octreeNode then
 			inst.octreeNode:Destroy()
@@ -376,7 +388,11 @@ function Lifecycle.new(ctx: Context)
 		return DEFAULT_KART_ID
 	end
 
-	local function spawnKart(player: Player)
+	-- floorCFrameOverride: when provided (RoundService at race start), the kart is
+	-- placed sitting on that floor CFrame at the given location instead of claiming
+	-- a lobby KartSpawn pad. The kart is lifted by half its height so its Body
+	-- center clears the floor (the override is the top face of a map spawn part).
+	local function spawnKart(player: Player, floorCFrameOverride: CFrame?)
 		local character = player.Character
 		if not character then return end
 		local hrp = character:FindFirstChild("HumanoidRootPart") :: BasePart?
@@ -386,15 +402,22 @@ function Lifecycle.new(ctx: Context)
 		end
 
 		local kartId = resolveKartIdForPlayer(player)
-		local spawnPart = claimSpawn()
+		local spawnPart: BasePart? = nil
 		local spawnCFrame: CFrame
-		if spawnPart then
-			spawnCFrame = spawnPart.CFrame
-		elseif not ctx.spawnsFolder then
-			spawnCFrame = CFrame.new(0, 5, 0)
+		if floorCFrameOverride then
+			local template = ctx.templatesFolder:FindFirstChild(kartId)
+			local halfHeight = if template and template:IsA("Model") then template:GetExtentsSize().Y / 2 else 0
+			spawnCFrame = floorCFrameOverride + Vector3.new(0, halfHeight, 0)
 		else
-			warn(string.format("[Lifecycle] No free spawn for %s", player.Name))
-			return
+			spawnPart = claimSpawn()
+			if spawnPart then
+				spawnCFrame = spawnPart.CFrame
+			elseif not ctx.spawnsFolder then
+				spawnCFrame = CFrame.new(0, 5, 0)
+			else
+				warn(string.format("[Lifecycle] No free spawn for %s", player.Name))
+				return
+			end
 		end
 
 		local inst = buildKartInstance(kartId, spawnCFrame)
@@ -481,8 +504,11 @@ function Lifecycle.new(ctx: Context)
 			return false, "not-owned"
 		end
 		ctx.DataService:Set(player, "EquippedKart", kartId)
-		if not player.Character then
-			-- Profile updated; next CharacterAdded spawn will pick it up.
+		-- Only respawn to apply the change live when a kart is actually active
+		-- (e.g. mid-race). In the on-foot round-based lobby there is no kart to
+		-- swap and we must NOT spawn one — the choice is materialized when the next
+		-- race spawns the kart. Equipping in the lobby therefore just persists.
+		if not player.Character or not ctx.karts[player] then
 			return true, nil
 		end
 		if not respawnKart(player) then
@@ -516,6 +542,10 @@ function Lifecycle.new(ctx: Context)
 			return
 		end
 		if player.Parent ~= Players or player.Character ~= character then return end
+		-- Round-based play: RoundService owns spawning, so don't auto-spawn a kart
+		-- here. The character stays on-foot in the lobby; collision groups are
+		-- already bound above and any stale kart was destroyed at the top.
+		if ctx.autoSpawnOnCharacter == false then return end
 		spawnKart(player)
 	end
 	self.onCharacterAdded = onCharacterAdded

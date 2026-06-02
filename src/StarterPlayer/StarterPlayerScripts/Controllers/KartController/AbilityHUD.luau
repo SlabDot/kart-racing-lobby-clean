@@ -272,6 +272,7 @@ function AbilityHUD.attach(): Handle
 		CloneCar = Color3.fromRGB(160, 160, 255),
 		FreakyFriday = Color3.fromRGB(255, 100, 200),
 		Rocket = Color3.fromRGB(255, 140, 30),
+		GiantMode = Color3.fromRGB(255, 170, 60),
 	}
 
 	local function findKartByOwner(ownerId: number): Model?

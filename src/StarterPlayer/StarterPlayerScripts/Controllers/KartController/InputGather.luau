@@ -36,8 +36,32 @@ local drift = false
 
 local UNSTUCK_KEY = Enum.KeyCode.V
 
+-- Touch / on-screen input source, merged into snapshot() on top of the keyboard.
+-- The mobile HUD (MobileHud controller) writes these fields; when `active` is
+-- false this whole block is ignored, so keyboard-only play is unaffected. Kept
+-- as plain public state (no require back into the HUD) to avoid a cycle.
+InputGather.touch = {
+	active = false,
+	steer = 0, -- -1 / 0 / +1
+	throttle = false,
+	brake = false,
+	drift = false,
+	slow = false,
+}
+
 InputGather.coinDeltaCallback = nil :: ((number) -> ())?
 InputGather.unstuckCallback = nil :: (() -> ())?
+
+-- Race start-line gate. RoundService freezes karts before GO via the
+-- KartDriveEnable remote (wired in KartController:Init). While false the kart is
+-- held on the line but can still charge a Mario-Kart rocket start: we force the
+-- handbrake (slow) on so brake-priority pins the kart at 0, zero the steer, but
+-- let THROTTLE (W) pass through. Holding W against the forced brake is a burnout
+-- that winds up state.revCharge. At GO driveEnabled flips true: the forced brake
+-- releases, and a player still holding W gets the falling-edge launch (the kick +
+-- boost in Tick.luau) sized by how long they revved. Server also drops this
+-- driver's pose stream while locked, so nobody rolls off the line early.
+InputGather.driveEnabled = true
 
 local function isSteerLeft(kc: Enum.KeyCode): boolean
 	return kc == Enum.KeyCode.A or kc == Enum.KeyCode.Left
@@ -66,6 +90,12 @@ end
 local function fireUnstuck()
 	local cb = InputGather.unstuckCallback
 	if cb then cb() end
+end
+
+-- Public trigger so on-screen buttons (MobileHud) can fire the same unstuck
+-- path as the V key without re-implementing the remote wiring.
+function InputGather.requestUnstuck()
+	fireUnstuck()
 end
 
 function InputGather.startListening()
@@ -177,6 +207,24 @@ function InputGather.startListening()
 end
 
 function InputGather.snapshot(): Types.Input
+	-- Start-line freeze with rocket-start charging: handbrake forced on (slow) so
+	-- the kart stays pinned at 0, steer zeroed so it can't rotate off the line, but
+	-- throttle is read live so holding W winds up the burnout rev (Tick.luau). At GO
+	-- driveEnabled flips and the falling edge of the forced brake launches a player
+	-- who kept W held. drift/brake suppressed so no hop or reverse pre-GO.
+	if not InputGather.driveEnabled then
+		local throttleHeld = UserInputService:IsKeyDown(Enum.KeyCode.W)
+			or UserInputService:IsKeyDown(Enum.KeyCode.Up)
+			or (InputGather.touch.active and InputGather.touch.throttle)
+		return {
+			tick = 0,
+			steer = 0,
+			throttle = throttleHeld,
+			brake = false,
+			drift = false,
+			slow = true,
+		}
+	end
 	-- Re-poll the simple keys via UIS:IsKeyDown each snapshot. The
 	-- InputBegan/InputEnded events fire reliably in isolation, but with
 	-- 3-4 keys held simultaneously (e.g. Shift+W+A+S) cheap keyboards
@@ -211,6 +259,18 @@ function InputGather.snapshot(): Types.Input
 	local steer = 0
 	if steerLeft then steer = steer - 1 end
 	if steerRight then steer = steer + 1 end
+
+	-- Merge the on-screen touch source on top of the keyboard. No-op unless the
+	-- mobile HUD set touch.active, so PC play is byte-for-byte unchanged.
+	local t = InputGather.touch
+	if t.active then
+		steer = math.clamp(steer + t.steer, -1, 1)
+		throttle = throttle or t.throttle
+		brake = brake or t.brake
+		drift = drift or t.drift
+		slow = slow or t.slow
+	end
+
 	return {
 		tick = 0,
 		steer = steer,

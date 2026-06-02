@@ -57,6 +57,12 @@ local kartUnstuckResultRemote = ensureRemote("KartUnstuckResult", "RemoteEvent")
 local kartSetTeamRemote = ensureRemote("KartSetTeam", "RemoteEvent") :: RemoteEvent
 local kartEquipRequestRemote = ensureRemote("KartEquipRequest", "RemoteEvent") :: RemoteEvent
 local kartEquipResultRemote = ensureRemote("KartEquipResult", "RemoteEvent") :: RemoteEvent
+-- Round start-line gate. RoundService locks/unlocks each kart via
+-- KartService:SetLockedForRound, which fires this per-driver: enabled=false during
+-- Loading/Countdown so the kart sits frozen on the line, enabled=true at GO. The
+-- driver client (InputGather) zeros its input while disabled; the server also drops
+-- that driver's pose updates (see the lockedByRound gate in the pose handler).
+local kartDriveEnableRemote = ensureRemote("KartDriveEnable", "RemoteEvent") :: RemoteEvent
 
 local Network = {}
 
@@ -82,6 +88,12 @@ export type Context = {
 -- Snap inst.state.position/yaw from the live Body before the unstuck
 -- raycast — the driver has been writing Body.CFrame for us via network
 -- ownership, so the server's cached state may be stale by minutes.
+-- Fired by KartService:SetLockedForRound to flip the per-driver start-line gate.
+-- enabled=false freezes the kart (Loading/Countdown); enabled=true releases at GO.
+function Network.setDriveEnabled(player: Player, enabled: boolean)
+	kartDriveEnableRemote:FireClient(player, enabled)
+end
+
 local function syncStateFromBody(inst: any)
 	if not inst.rootPart or not inst.rootPart.Parent then return end
 	local cf = inst.rootPart.CFrame
@@ -135,6 +147,10 @@ function Network.attach(ctx: Context)
 		local sendTime = if typeof(sendT) == "number" and sendT == sendT then sendT else 0
 		local inst = ctx.karts[player]
 		if not inst then return end
+		-- Start-line lock: while RoundService holds this kart frozen, drop the
+		-- driver's pose stream so a hacked client can't roll off the line before
+		-- GO. The honest client already zeroes its input via KartDriveEnable.
+		if inst.lockedByRound then return end
 		local body = inst.rootPart
 		if not body or not body.Parent then return end
 		-- Lightweight sanity gate: reject teleport-magnitude jumps from

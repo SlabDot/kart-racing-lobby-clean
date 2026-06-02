@@ -21,11 +21,13 @@
 ]]
 
 local Players = game:GetService("Players")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local Workspace = game:GetService("Workspace")
 
 local InputGather = require(script:WaitForChild("InputGather"))
 local DebugHUD = require(script:WaitForChild("DebugHUD"))
 local AbilityHUD = require(script:WaitForChild("AbilityHUD"))
+local MobileHud = require(script:WaitForChild("MobileHud"))
 local OwnKartView = require(script:WaitForChild("OwnKartView"))
 local RemoteKartView = require(script:WaitForChild("RemoteKartView"))
 local TeammateMarker = require(script:WaitForChild("TeammateMarker"))
@@ -154,6 +156,18 @@ function KartController:Init()
 	InputGather.startListening()
 	DebugHUD.create()
 	AbilityHUD.attach()
+	MobileHud.attach()
+
+	-- Race start-line gate: RoundService fires KartDriveEnable(false) to freeze
+	-- this driver's kart before GO and (true) to release it. InputGather returns
+	-- neutral input while disabled so the kart holds on the line.
+	task.spawn(function()
+		local events = ReplicatedStorage:WaitForChild("Events")
+		local driveEnable = events:WaitForChild("KartDriveEnable") :: RemoteEvent
+		driveEnable.OnClientEvent:Connect(function(enabled)
+			InputGather.driveEnabled = enabled ~= false
+		end)
+	end)
 end
 
 function KartController:Start()

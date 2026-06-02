@@ -25,6 +25,14 @@ local Config = {
 	-- Workspace folder name for spawn pads.
 	SPAWNS_FOLDER_NAME = "KartSpawns",
 
+	-- Round-based play: when false, the server does NOT auto-spawn a kart on
+	-- CharacterAdded. Players stay on-foot in the lobby and RoundService becomes
+	-- the sole owner of spawning (KartService:SpawnFor at race start, DespawnAll
+	-- at race end). Set true to restore lobby free-roam karts.
+	-- TEMPORARILY TRUE: round system is disabled (see IgnoreLoader on the
+	-- Round/Map services + round controllers). Set back to false when re-enabling.
+	AUTO_SPAWN_ON_CHARACTER = true,
+
 	-- Server-side admin chat commands (/equipkart, /respawnkart, /grantkart,
 	-- /listkarts). Gated by Studio / hardcoded ADMIN_USER_IDS / game creator
 	-- inside AdminCommands itself. Set false to disable wiring entirely.
