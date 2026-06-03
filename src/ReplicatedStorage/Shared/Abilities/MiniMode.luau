@@ -31,12 +31,11 @@ local DURATION = CONFIG.Duration
 local TRANSITION_IN = CONFIG.TransitionIn
 local TRANSITION_OUT = CONFIG.TransitionOut
 
--- Persisted on the model so a second activation (fired while still
--- shrunk) doesn't capture the already-shrunk scale as "original".
-local ORIG_ATTR = "MiniMode_OrigScale"
--- Bumped per activation. Older restore tasks compare against this and
--- skip themselves when superseded.
-local TOKEN_ATTR = "MiniMode_Token"
+-- SHARED across all scale abilities (see Scale.luau) so a Mini cast layered on
+-- a Giant (or vice-versa) captures the TRUE original, not a mid-transform size,
+-- and a newer cast's token cleanly supersedes the other's in-flight restore.
+local ORIG_ATTR = Scale.ORIG_ATTR
+local TOKEN_ATTR = Scale.TOKEN_ATTR
 
 local SHRINK_COLOR = CONFIG.ShrinkColor
 local GROW_COLOR = CONFIG.GrowColor
@@ -175,10 +174,12 @@ return {
 				task.spawn(Scale.tween, character, character:GetScale(), charOriginal, TRANSITION_OUT)
 			end
 
-			-- Only clean the sparkle when this is still the current
-			-- activation. Otherwise a newer MiniMode is in flight and
-			-- owns its own sparkle holder.
-			if kartCurrent and sparkleHolder and sparkleHolder.Parent then
+			-- Always clean THIS activation's sparkle holder at its window end,
+			-- even if a newer scale ability superseded the token (which skips the
+			-- tween above). The new ability owns its OWN holder; leaving this one
+			-- gated on kartCurrent would leak the rig permanently on a Mini→Giant
+			-- (or Giant→Mini) overlap.
+			if sparkleHolder and sparkleHolder.Parent then
 				-- Stop emitting so spawned particles can finish naturally.
 				for _, d in sparkleHolder:GetDescendants() do
 					if d:IsA("ParticleEmitter") then d.Enabled = false end

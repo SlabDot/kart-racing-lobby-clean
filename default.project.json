@@ -72,11 +72,11 @@
         "AbilityAssets": {
           "$path": "src/ReplicatedStorage/Shared/AbilityAssets"
         },
-        "Kart": {
-          "$path": "src/ReplicatedStorage/Shared/Kart"
-        },
         "Enums": {
           "$path": "src/ReplicatedStorage/Shared/Enums.luau"
+        },
+        "Kart": {
+          "$path": "src/ReplicatedStorage/Shared/Kart"
         },
         "Network": {
           "$className": "ModuleScript",

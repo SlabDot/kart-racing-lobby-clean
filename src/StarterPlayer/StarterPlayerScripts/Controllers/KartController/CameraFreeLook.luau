@@ -1,7 +1,8 @@
 --!strict
 --@title: CameraFreeLook
---@author: wharkk
---@date: 05/23/26
+--@author: Catalinz9
+--@copyright: (c) 2026 Catalinz9. All Rights Reserved. Unauthorized use prohibited. See LICENSE in repo root.
+--@date: 06/03/26
 --[[@description:
 	Right-mouse-drag free-look orbit for KartCamera. Owns its own
 	input connections, decay state, and mouse-behavior swap.

@@ -1,7 +1,8 @@
 --!strict
 --@title: MathUtil
---@author: wharkk
---@date: 05/17/26
+--@author: Catalinz9
+--@copyright: (c) 2026 Catalinz9. All Rights Reserved. Unauthorized use prohibited. See LICENSE in repo root.
+--@date: 06/03/26
 --[[@description:
 	Tiny shared math helpers for the kart system. shortestArcDelta returns
 	the wrapped signed angle from `from` to `to`, in (-pi, pi]. Used wherever

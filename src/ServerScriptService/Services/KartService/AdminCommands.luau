@@ -1,7 +1,8 @@
 --!strict
 --@title: AdminCommands
---@author: wharkk
---@date: 05/25/26
+--@author: Catalinz9
+--@copyright: (c) 2026 Catalinz9. All Rights Reserved. Unauthorized use prohibited. See LICENSE in repo root.
+--@date: 06/03/26
 --[[@description:
 	Server-side chat-command interface for kart system testing. Listens on
 	each player's Chatted signal and dispatches slash commands when the
@@ -28,13 +29,13 @@
 local Players = game:GetService("Players")
 local RunService = game:GetService("RunService")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local ServerScriptService = game:GetService("ServerScriptService")
 
 local KartConfigs = require(ReplicatedStorage.Shared.Kart.KartConfigs)
 local AbilityConfigs = require(ReplicatedStorage.Shared.Abilities)
-
--- Fill with your UserId(s) to allow chat-command use in a published place.
--- Studio always has access regardless of this list.
-local ADMIN_USER_IDS: { number } = {}
+-- Shared admin gate (same allowlist the abuse panel uses). Keeps the two
+-- privileged surfaces from drifting apart.
+local AdminAuth = require(ServerScriptService.Services.AdminAuth)
 
 local AdminCommands = {}
 
@@ -50,14 +51,9 @@ export type Deps = {
 	},
 }
 
-local function isAdmin(player: Player): boolean
-	if RunService:IsStudio() then return true end
-	if game.CreatorId ~= 0 and player.UserId == game.CreatorId then return true end
-	for _, id in ADMIN_USER_IDS do
-		if id == player.UserId then return true end
-	end
-	return false
-end
+-- Single shared gate (AdminAuth owns the allowlist). The previous inline copy
+-- referenced an undeclared ADMIN_USER_IDS global and crashed attach() at boot.
+local isAdmin = AdminAuth.isAdmin
 
 local function tag(player: Player): string
 	return string.format("[AdminCommands][%s]", player.Name)
@@ -250,8 +246,8 @@ function AdminCommands.attach(deps: Deps)
 	for _, p in Players:GetPlayers() do
 		bind(p)
 	end
-	print(string.format("[AdminCommands] attached (studio=%s, admin_ids=%d)",
-		tostring(RunService:IsStudio()), #ADMIN_USER_IDS))
+	print(string.format("[AdminCommands] attached (studio=%s)",
+		tostring(RunService:IsStudio())))
 end
 
 return AdminCommands

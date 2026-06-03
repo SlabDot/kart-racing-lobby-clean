@@ -1,7 +1,8 @@
 --!strict
 --@title: Wallcast
---@author: wharkk
---@date: 05/17/26
+--@author: Catalinz9
+--@copyright: (c) 2026 Catalinz9. All Rights Reserved. Unauthorized use prohibited. See LICENSE in repo root.
+--@date: 06/03/26
 --[[@description:
 	Forward wall sweep + overlap test for the kart's body volume.
 

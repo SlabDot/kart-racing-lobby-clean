@@ -1,4 +1,5 @@
 --!strict
+-- Copyright (c) 2026 Catalinz9. All Rights Reserved. Part of the proprietary kart system -- unauthorized use prohibited. See LICENSE. Contact: github.com/SlabDot
 --@title: KartStepShared
 --[[@description:
 	Shared constants, tuning and helper functions for the kart integrator's

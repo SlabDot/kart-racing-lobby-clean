@@ -1,7 +1,8 @@
 --!strict
 --@title: Types
---@author: wharkk
---@date: 04/30/26
+--@author: Catalinz9
+--@copyright: (c) 2026 Catalinz9. All Rights Reserved. Unauthorized use prohibited. See LICENSE in repo root.
+--@date: 06/03/26
 --[[@description:
 	Shared kart types. No runtime behavior.
 
@@ -176,6 +177,10 @@ export type KartState = {
 	-- instead of chasing the kart's dizzy spin. Set (os.clock() deadline,
 	-- refreshed each tick) by the Tumble + Vortex effects; read by KartCamera.
 	cameraSpectacleUntil: number?,
+	-- Ability-driven hint that the kart is GIANT (GiantMode): the camera pulls
+	-- up + back so the larger kart fits the frame. Set (os.clock() deadline) by
+	-- GiantMode.Apply; read by KartCamera.
+	cameraGiantUntil: number?,
 	-- Ability-driven cosmetic tilt window (BalloonBoost). While the
 	-- os.clock() deadline is in the future, ChassisTilt pitches the
 	-- chassis nose-down — the rear-mounted balloons "lift" the back of

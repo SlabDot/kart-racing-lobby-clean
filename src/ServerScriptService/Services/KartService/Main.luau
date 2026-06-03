@@ -1,7 +1,8 @@
 --!strict
 --@title: KartService
---@author: wharkk
---@date: 05/23/26
+--@author: Catalinz9
+--@copyright: (c) 2026 Catalinz9. All Rights Reserved. Unauthorized use prohibited. See LICENSE in repo root.
+--@date: 06/03/26
 --[[@description:
 	Server-side kart spawning + lifecycle. Movement is replicated via Roblox
 	network ownership: on driver mount we hand Body ownership to the player

@@ -1,4 +1,5 @@
 --!strict
+-- Copyright (c) 2026 Catalinz9. All Rights Reserved. Part of the proprietary kart system -- unauthorized use prohibited. See LICENSE. Contact: github.com/SlabDot
 --@title: KartConfigs/Heavy
 --[[@description:
 	Heavy kart descriptor + per-kart stats. Slower top-end, lazier

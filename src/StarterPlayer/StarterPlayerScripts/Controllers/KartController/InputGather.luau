@@ -1,7 +1,8 @@
 --!strict
 --@title: InputGather
---@author: wharkk
---@date: 04/28/26
+--@author: Catalinz9
+--@copyright: (c) 2026 Catalinz9. All Rights Reserved. Unauthorized use prohibited. See LICENSE in repo root.
+--@date: 06/03/26
 --[[@description:
 	Reads UserInputService into the kart Input struct. Keyboard only
 	for the demo: WASD or arrows for steer/throttle/brake, Shift for drift hop,
@@ -96,6 +97,17 @@ end
 -- path as the V key without re-implementing the remote wiring.
 function InputGather.requestUnstuck()
 	fireUnstuck()
+end
+
+-- Look-behind (rear-view camera) is a purely visual, driver-side peek read by
+-- KartCamera each render frame -- it is NOT part of the simmed Input struct, so
+-- it lives here as a poll rather than a field on snapshot(). Bound to Ctrl. The
+-- touch field lets the mobile HUD wire a rear-view button without a require cycle.
+InputGather.touch.lookBehind = false
+function InputGather.isLookBehindHeld(): boolean
+	return UserInputService:IsKeyDown(Enum.KeyCode.LeftControl)
+		or UserInputService:IsKeyDown(Enum.KeyCode.RightControl)
+		or (InputGather.touch.active and InputGather.touch.lookBehind == true)
 end
 
 function InputGather.startListening()

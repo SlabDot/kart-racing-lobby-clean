@@ -1,4 +1,5 @@
 --!strict
+-- Copyright (c) 2026 Catalinz9. All Rights Reserved. Part of the proprietary kart system -- unauthorized use prohibited. See LICENSE. Contact: github.com/SlabDot
 --@title: SpeedHUD
 --[[@description:
 	Small bottom-center speedometer: a live speed readout plus a thin fill bar

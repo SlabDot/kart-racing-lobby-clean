@@ -1,4 +1,5 @@
 --!strict
+-- Copyright (c) 2026 Catalinz9. All Rights Reserved. Part of the proprietary kart system -- unauthorized use prohibited. See LICENSE. Contact: github.com/SlabDot
 --@title: AbilityHUD
 --[[@description:
 	Driver-facing ability HUD. Bottom-center button shows the currently
@@ -182,7 +183,9 @@ function AbilityHUD.attach(): Handle
 	layout.Padding = UDim.new(0, 4)
 	layout.Parent = scroll
 
-	for i, id in AbilityConfigs.allIds() do
+	-- playerIds() excludes admin-only abilities (Abilities/Admin/*) — those are
+	-- never equippable by a normal player, only force-cast from the admin panel.
+	for i, id in AbilityConfigs.playerIds() do
 		local cfg = AbilityConfigs.get(id)
 		if not cfg then continue end
 		local row = Instance.new("TextButton")
@@ -286,7 +289,10 @@ function AbilityHUD.attach(): Handle
 		return nil
 	end
 
-	local function playActivationFX(ownerId: number, abilityId: string)
+	-- forcedVictimId (admin force-cast of an offensive ability) is threaded to
+	-- OnActivated as a ctx so the VFX draws on the chosen victim, matching the
+	-- server effect; nil for normal casts (each ability resolves nearest itself).
+	local function playActivationFX(ownerId: number, abilityId: string, forcedVictimId: number?, act: any?)
 		local kart = findKartByOwner(ownerId)
 		-- Per-ability OnActivated wins. Lets each ability author its
 		-- own world-VFX, spawn drops/projectiles, apply local pushes
@@ -294,7 +300,10 @@ function AbilityHUD.attach(): Handle
 		-- colored-sphere burst below.
 		local cfg = AbilityConfigs.get(abilityId)
 		if cfg and cfg.OnActivated then
-			local ok, err = pcall(cfg.OnActivated, ownerId, abilityId, kart)
+			-- ctx carries the forced victim (admin force-cast) + the activation
+			-- context (input/state at cast) so client VFX picks the same variant.
+			local ctx = if forcedVictimId or act then { forcedVictimId = forcedVictimId, act = act } else nil
+			local ok, err = pcall(cfg.OnActivated, ownerId, abilityId, kart, ctx)
 			if not ok then
 				warn(string.format("[AbilityHUD] OnActivated for %s errored: %s", abilityId, tostring(err)))
 			end
@@ -330,12 +339,16 @@ function AbilityHUD.attach(): Handle
 		end)
 	end
 
+	local function onActivated(ownerId, abilityId, forcedVictimId, act)
+		if type(ownerId) ~= "number" or type(abilityId) ~= "string" then return end
+		playActivationFX(ownerId, abilityId,
+			if type(forcedVictimId) == "number" then forcedVictimId else nil,
+			if type(act) == "table" then act else nil)
+	end
+
 	local activated = findRemote("AbilityActivated")
 	if activated then
-		table.insert(conns, activated.OnClientEvent:Connect(function(ownerId, abilityId)
-			if type(ownerId) ~= "number" or type(abilityId) ~= "string" then return end
-			playActivationFX(ownerId, abilityId)
-		end))
+		table.insert(conns, activated.OnClientEvent:Connect(onActivated))
 	else
 		-- May arrive after this script runs; retry via ChildAdded.
 		local events = ReplicatedStorage:FindFirstChild("Events")
@@ -344,10 +357,7 @@ function AbilityHUD.attach(): Handle
 			addConn = events.ChildAdded:Connect(function(child)
 				if child:IsA("RemoteEvent") and child.Name == "AbilityActivated" then
 					addConn:Disconnect()
-					table.insert(conns, child.OnClientEvent:Connect(function(ownerId, abilityId)
-						if type(ownerId) ~= "number" or type(abilityId) ~= "string" then return end
-						playActivationFX(ownerId, abilityId)
-					end))
+					table.insert(conns, child.OnClientEvent:Connect(onActivated))
 				end
 			end)
 			table.insert(conns, addConn)

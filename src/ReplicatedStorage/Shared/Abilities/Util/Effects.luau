@@ -19,6 +19,8 @@
 	  - Pull        : home this kart toward a source kart (Magnetizer)
 	  - Vortex      : home this kart toward a fixed world point (BlackHole
 	                  suction); radius-gated each tick
+	  - Levitate    : lift this kart to a hover height and hold it there with
+	                  traction gone (UFO tractor beam); falls on expiry
 	  - NoCollide   : swap to "MagnetActive" collision group (server-side)
 	                  so the puller / pulled pair don't bump each other
 	  - SpeedFloor  : clamp state.velocity to a minimum each tick
@@ -85,6 +87,15 @@ local VORTEX_ORBIT_CENTER = 110
 -- Kart yaw tumble (radians/sec) -- the disorienting spin of the chassis.
 local VORTEX_SPIN_EDGE = math.rad(70)
 local VORTEX_SPIN_CENTER = math.rad(320)
+
+-- Levitate (UFO tractor beam) tuning. The victim eases up to BaseY + lift, hangs
+-- there with no traction, and slowly spins ("abducted"). RISE_ALPHA is the
+-- per-tick approach to the hover height; the damps bleed off ground/air momentum
+-- so the driver can't steer out; SPIN is the lazy helpless rotation.
+local LEVITATE_RISE_ALPHA = 0.18
+local LEVITATE_VEL_DAMP = 0.9
+local LEVITATE_AIRVEL_DAMP = 0.85
+local LEVITATE_SPIN_RAD = math.rad(50)
 
 -- Resolve KartService.Physics.Groups on the SERVER only. CollisionGroup
 -- is a Part property that replicates, so the server-side group swap is
@@ -170,6 +181,53 @@ local function clearKind(kart: Model, spec: EffectKind)
 		spec.onClear(kart)
 	end
 end
+
+-- ============================================================
+-- ONE-SHOT (Knockback / Fling / Teleport) — replication-safe consume
+-- ============================================================
+-- These impulses are stamped by the SERVER and consumed by the VICTIM's OWN
+-- client (driver-authoritative). The victim USED to clear the attributes after
+-- consuming — but client-side attribute writes don't replicate back to the
+-- server, so the server kept the old values. A second stamp with IDENTICAL
+-- values (e.g. UFO always Up=140, Shockwave always Mag=80) was then a no-op
+-- from the server's view → it never re-replicated → the victim's client still
+-- had its locally-cleared nils → the launch silently failed on every repeat
+-- ("I see the VFX but the kart doesn't go up the second time").
+--
+-- Fix: the client NEVER clears the value attributes; it instead records the
+-- `Until` deadline of the stamp it last consumed (`ConsumedUntil`) and only
+-- re-fires when a NEW Until appears. `Until = now() + WINDOW` where now() is the
+-- SYNCED server clock (GetServerTimeNow), so every stamp event gets a distinct,
+-- monotonically-increasing value — even when the *values* are constant, the
+-- Until always changes and re-replicates.
+--
+-- Critically, using the clock-derived Until as the identity (rather than a
+-- per-machine integer counter) is collision-proof when a kart is flung by BOTH
+-- the server (most abilities) AND its own client (GiantMode's bulldoze fling):
+-- a private integer counter on each machine would diverge and a server stamp
+-- could land on a Seq the client already consumed; two clock timestamps from
+-- distinct stamp events never collide.
+local function freshOneShot(kart: Model, kind: string): boolean
+	local until_ = kart:GetAttribute("Effect_" .. kind .. "_Until")
+	if typeof(until_) ~= "number" then return false end
+	-- Already consumed THIS exact stamp.
+	if kart:GetAttribute("Effect_" .. kind .. "_ConsumedUntil") == until_ then return false end
+	if now() > until_ then
+		-- Stale (kart wasn't ticking in time): mark consumed so it never fires late.
+		kart:SetAttribute("Effect_" .. kind .. "_ConsumedUntil", until_)
+		return false
+	end
+	return true
+end
+
+local function markOneShot(kart: Model, kind: string)
+	kart:SetAttribute("Effect_" .. kind .. "_ConsumedUntil", kart:GetAttribute("Effect_" .. kind .. "_Until"))
+end
+
+-- One-shot safety window (seconds). Generous vs. attribute replication latency
+-- so the victim reliably ticks within it; a stale impulse older than this is
+-- dropped instead of firing late.
+local ONESHOT_WINDOW = 0.5
 
 -- ============================================================
 -- PULL
@@ -300,6 +358,61 @@ register({
 		state.yaw = state.yaw + spin
 		-- Goofy spectacle camera instead of chasing the whirl (see Tumble).
 		state.cameraSpectacleUntil = os.clock() + 0.3
+	end,
+})
+
+-- ============================================================
+-- LEVITATE  (UFO tractor beam)
+-- ============================================================
+-- Lifts the kart off the ground and HOLDS it at hover height with its traction
+-- gone -- a tractor-beam abduction. Records the lift-off altitude once
+-- (Effect_Levitate_BaseY, a client-local marker on the victim) so the hover
+-- target is BaseY + lift; eases the kart up to it each tick, cancels the fall,
+-- keeps it airborne, bleeds off ground + air momentum so the driver can't steer
+-- out, and adds a lazy spin. On expiry it drops the marker and hands the kart
+-- back to gravity, so it falls out of the beam. Order 18: after the positional
+-- homing kinds (Pull/Vortex) but before the velocity caps.
+
+register({
+	name = "Levitate",
+	order = 18,
+	attrs = { "Effect_Levitate_Until", "Effect_Levitate_Lift", "Effect_Levitate_BaseY" },
+	apply = function(state: any, kartModel: Model, stats: any)
+		local until_ = kartModel:GetAttribute("Effect_Levitate_Until")
+		local lift = kartModel:GetAttribute("Effect_Levitate_Lift")
+		if typeof(until_) ~= "number" or typeof(lift) ~= "number" then return end
+		if now() > until_ then
+			-- Release: drop the baseline and let gravity pull it back down.
+			Effects.clear(kartModel, "Levitate")
+			state.onGround = false
+			state.justLeftGround = true
+			return
+		end
+
+		-- Lock in the take-off altitude on the first tick of the window.
+		local baseY = kartModel:GetAttribute("Effect_Levitate_BaseY")
+		if typeof(baseY) ~= "number" then
+			baseY = state.position.Y
+			kartModel:SetAttribute("Effect_Levitate_BaseY", baseY)
+		end
+
+		-- Ease up to the hover height; cancel the fall and stay airborne.
+		local targetY = baseY + lift
+		local newY = state.position.Y + (targetY - state.position.Y) * LEVITATE_RISE_ALPHA
+		state.position = Vector3.new(state.position.X, newY, state.position.Z)
+		state.verticalVel = 0
+		state.onGround = false
+		state.justLeftGround = false
+
+		-- No traction while suspended: bleed off forward + air momentum.
+		if typeof(state.velocity) == "number" then
+			state.velocity = state.velocity * LEVITATE_VEL_DAMP
+		end
+		state.airHorizontalVel = (state.airHorizontalVel or Vector3.zero) * LEVITATE_AIRVEL_DAMP
+
+		-- Lazy abduction spin + a follow-cam so the helpless float reads clearly.
+		state.yaw = state.yaw + LEVITATE_SPIN_RAD * stats.FixedDt
+		state.cameraFollowAirUntil = os.clock() + 0.3
 	end,
 })
 
@@ -458,23 +571,22 @@ register({
 register({
 	name = "Knockback",
 	order = 60,
-	attrs = { "Effect_Knockback_Dir", "Effect_Knockback_Mag", "Effect_Knockback_Until" },
+	attrs = {
+		"Effect_Knockback_Dir", "Effect_Knockback_Mag", "Effect_Knockback_Until",
+		"Effect_Knockback_ConsumedUntil",
+	},
 	apply = function(state: any, kartModel: Model, stats: any)
+		if not freshOneShot(kartModel, "Knockback") then return end
 		local dir = kartModel:GetAttribute("Effect_Knockback_Dir")
 		local mag = kartModel:GetAttribute("Effect_Knockback_Mag")
-		local until_ = kartModel:GetAttribute("Effect_Knockback_Until")
 		if typeof(dir) ~= "Vector3" or typeof(mag) ~= "number" then return end
-		if typeof(until_) == "number" and now() > until_ then
-			-- Window elapsed without a tick consuming it. Drop the stamp.
-			Effects.clear(kartModel, "Knockback")
-			return
-		end
 		if dir.Magnitude > 0 then
 			local impulse = dir.Unit * (mag * stats.FixedDt)
 			state.airHorizontalVel = (state.airHorizontalVel or Vector3.zero) + impulse
 		end
-		-- One-shot: consume immediately.
-		Effects.clear(kartModel, "Knockback")
+		-- One-shot consumed: mark the Seq (client-local) instead of clearing the
+		-- server-owned value attrs, so an identical re-stamp still re-fires.
+		markOneShot(kartModel, "Knockback")
 	end,
 })
 
@@ -495,17 +607,16 @@ local FLING_LIFT_STUDS = 2.5
 register({
 	name = "Fling",
 	order = 65,
-	attrs = { "Effect_Fling_Dir", "Effect_Fling_Out", "Effect_Fling_Up", "Effect_Fling_Until" },
+	attrs = {
+		"Effect_Fling_Dir", "Effect_Fling_Out", "Effect_Fling_Up", "Effect_Fling_Until",
+		"Effect_Fling_ConsumedUntil",
+	},
 	apply = function(state: any, kartModel: Model, _stats: any)
+		if not freshOneShot(kartModel, "Fling") then return end
 		local dir = kartModel:GetAttribute("Effect_Fling_Dir")
 		local out = kartModel:GetAttribute("Effect_Fling_Out")
 		local up = kartModel:GetAttribute("Effect_Fling_Up")
-		local until_ = kartModel:GetAttribute("Effect_Fling_Until")
 		if typeof(dir) ~= "Vector3" or typeof(out) ~= "number" or typeof(up) ~= "number" then
-			return
-		end
-		if typeof(until_) == "number" and now() > until_ then
-			Effects.clear(kartModel, "Fling")
 			return
 		end
 		local flat = Vector3.new(dir.X, 0, dir.Z)
@@ -523,7 +634,7 @@ register({
 		state.verticalVel = math.max(state.verticalVel or 0, up)
 		state.onGround = false
 		state.justLeftGround = true
-		Effects.clear(kartModel, "Fling")
+		markOneShot(kartModel, "Fling")
 	end,
 })
 
@@ -632,15 +743,14 @@ register({
 register({
 	name = "Teleport",
 	order = 1,
-	attrs = { "Effect_Teleport_Pos", "Effect_Teleport_Yaw", "Effect_Teleport_Until" },
+	attrs = {
+		"Effect_Teleport_Pos", "Effect_Teleport_Yaw", "Effect_Teleport_Until",
+		"Effect_Teleport_ConsumedUntil",
+	},
 	apply = function(state: any, kartModel: Model, _stats: any)
+		if not freshOneShot(kartModel, "Teleport") then return end
 		local pos = kartModel:GetAttribute("Effect_Teleport_Pos")
-		local until_ = kartModel:GetAttribute("Effect_Teleport_Until")
-		if typeof(pos) ~= "Vector3" or typeof(until_) ~= "number" then return end
-		if now() > until_ then
-			Effects.clear(kartModel, "Teleport")
-			return
-		end
+		if typeof(pos) ~= "Vector3" then return end
 		state.position = pos
 		local yaw = kartModel:GetAttribute("Effect_Teleport_Yaw")
 		if typeof(yaw) == "number" then
@@ -651,7 +761,7 @@ register({
 		state.velocity = 0
 		state.verticalVel = 0
 		state.airHorizontalVel = nil
-		Effects.clear(kartModel, "Teleport")
+		markOneShot(kartModel, "Teleport")
 	end,
 })
 
@@ -811,7 +921,9 @@ function Effects.knockback(kart: Model, direction: Vector3, magnitudeStudsSec: n
 	if isImmune(kart) then return end
 	kart:SetAttribute("Effect_Knockback_Dir", direction)
 	kart:SetAttribute("Effect_Knockback_Mag", magnitudeStudsSec)
-	kart:SetAttribute("Effect_Knockback_Until", now() + 0.1)
+	-- Until (synced-clock deadline) is the stamp identity: a fresh value each
+	-- cast that re-replicates even when Mag is unchanged. See freshOneShot.
+	kart:SetAttribute("Effect_Knockback_Until", now() + ONESHOT_WINDOW)
 end
 
 -- Pull a kart toward a FIXED world point each tick for the window (the
@@ -823,6 +935,17 @@ function Effects.singularity(kart: Model, holePos: Vector3, durationSec: number)
 	kart:SetAttribute("Effect_Vortex_Until", now() + durationSec)
 end
 
+-- Tractor-beam lift (UFO): raise the kart `liftStuds` above its take-off height
+-- and hold it there, traction gone, for `durationSec`. Hostile, so immune karts
+-- shrug it off. BaseY is cleared so the victim's first apply tick re-records the
+-- lift-off altitude; the Levitate kind on the victim's client does the rest.
+function Effects.levitate(kart: Model, liftStuds: number, durationSec: number)
+	if isImmune(kart) then return end
+	kart:SetAttribute("Effect_Levitate_BaseY", nil)
+	kart:SetAttribute("Effect_Levitate_Lift", liftStuds)
+	kart:SetAttribute("Effect_Levitate_Until", now() + durationSec)
+end
+
 -- One-shot launch up + outward (BlackHole collapse). outwardDir is
 -- world-space (horizontal component used, unit-normalized at apply);
 -- outwardSpeed and upSpeed are velocities in studs/sec set directly on the
@@ -832,7 +955,9 @@ function Effects.fling(kart: Model, outwardDir: Vector3, outwardSpeed: number, u
 	kart:SetAttribute("Effect_Fling_Dir", outwardDir)
 	kart:SetAttribute("Effect_Fling_Out", outwardSpeed)
 	kart:SetAttribute("Effect_Fling_Up", upSpeed)
-	kart:SetAttribute("Effect_Fling_Until", now() + 0.1)
+	-- Until is the stamp identity (fresh synced-clock value each cast); the
+	-- victim re-fires on a new Until even when Out/Up are constant. See freshOneShot.
+	kart:SetAttribute("Effect_Fling_Until", now() + ONESHOT_WINDOW)
 end
 
 -- Spin the kart's heading at `radPerSec` for `durationSec` (a dizzy helicopter
@@ -851,7 +976,9 @@ end
 function Effects.teleport(kart: Model, pos: Vector3, yaw: number?)
 	kart:SetAttribute("Effect_Teleport_Pos", pos)
 	kart:SetAttribute("Effect_Teleport_Yaw", yaw) -- nil keeps the kart's current heading
-	kart:SetAttribute("Effect_Teleport_Until", now() + 0.3)
+	-- Until is the stamp identity (fresh synced-clock value each cast); a
+	-- same-position re-teleport still re-fires. See freshOneShot.
+	kart:SetAttribute("Effect_Teleport_Until", now() + ONESHOT_WINDOW)
 end
 
 -- Brake + control-suppress window. Used by explosions, wall collisions,

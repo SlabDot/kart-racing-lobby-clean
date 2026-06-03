@@ -1,4 +1,5 @@
 --!strict
+-- Copyright (c) 2026 Catalinz9. All Rights Reserved. Part of the proprietary kart system -- unauthorized use prohibited. See LICENSE. Contact: github.com/SlabDot
 --@title: OwnKartView
 --[[
 	Driver-side view for the local player's kart under the network-ownership
@@ -187,6 +188,13 @@ function OwnKartView.attach(kartModel: Model, kartId: string): Handle
 	end)
 
 	local accumulator = 0
+	-- Wall-clock of the most recent fixedStep, used to interpolate the render
+	-- pose. The Heartbeat `accumulator` can't drive the render alpha: Heartbeat
+	-- runs AFTER RenderStep within a frame, so the render bind would read last
+	-- frame's leftover, giving ~1-tick latency at 60/30 fps and a sawtooth at
+	-- odd framerates. Measuring elapsed time since the last tick at RENDER time
+	-- is framerate-independent and smooth (mirrors RemoteKartView).
+	local lastTickClock = os.clock()
 	local latestInput: Types.Input? = nil
 	local clientTick = 0
 	-- Outbound pose sequence — monotonically incrementing. Server forwards
@@ -469,6 +477,9 @@ function OwnKartView.attach(kartModel: Model, kartId: string): Handle
 
 		publishContactAttributes()
 		DebugHUD.update(state)
+		-- Anchor the render interpolation to this tick (the last of any catch-up
+		-- burst), so the pose bind lerps prev→current over the real elapsed time.
+		lastTickClock = os.clock()
 	end
 
 	-- Expose stuckTicks so the viz can show it.
@@ -604,7 +615,9 @@ function OwnKartView.attach(kartModel: Model, kartId: string): Handle
 	viewTrove:Add(destroyTiltRods)
 	viewTrove:BindToRenderStep(poseBindName, Enum.RenderPriority.Camera.Value - 2, function(dt)
 		if not kartModel.Parent or not rootPart.Parent then return end
-		local alpha = math.clamp(accumulator / stats.FixedDt, 0, 1)
+		-- Elapsed time since the last sim tick (not the post-Heartbeat leftover),
+		-- so the interpolation is smooth and framerate-independent.
+		local alpha = math.clamp((os.clock() - lastTickClock) / stats.FixedDt, 0, 1)
 		local targetPos = prevPos:Lerp(state.position, alpha)
 		local renderYaw = prevYaw + MathUtil.shortestArcDelta(state.yaw, prevYaw) * alpha
 

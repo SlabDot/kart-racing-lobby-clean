@@ -25,6 +25,7 @@ local ServerScriptService = game:GetService("ServerScriptService")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 
 local DataService = require(ServerScriptService.Services.DataService)
+local AdminAuth = require(ServerScriptService.Services.AdminAuth)
 local AbilityConfigs = require(ReplicatedStorage.Shared.Abilities)
 local KartAnim = require(ReplicatedStorage.Shared.Kart.KartAnim)
 
@@ -75,13 +76,50 @@ end
 
 -- Public: server-side dispatcher. Used by the AbilityActivateRequest
 -- handler and by admin debug commands.
-function AbilityService.tryActivate(player: Player, abilityId: string): (boolean, string?, number)
+-- ActivationContext ("act"): captured at the client press (sanitized below) or a
+-- neutral one for force-casts. It only selects which VARIANT/combo an ability
+-- runs — never gates security (ownership/equip/cooldown are validated
+-- separately) — so client trust here is low-stakes.
+local NEUTRAL_ACT = {
+	steer = 0, throttle = false, brake = false, drift = false, shift = false,
+	airborne = false, grounded = true, justJumped = false, driftTier = 0,
+	speed = 0, boosting = false, yaw = 0, velDirAngle = 0,
+}
+local function sanitizeAct(raw: any)
+	if type(raw) ~= "table" then return NEUTRAL_ACT end
+	local function num(v: any): number
+		return if type(v) == "number" and v == v then v else 0
+	end
+	return {
+		steer = math.clamp(num(raw.steer), -1, 1),
+		throttle = raw.throttle == true,
+		brake = raw.brake == true,
+		drift = raw.drift == true,
+		shift = raw.shift == true,
+		airborne = raw.airborne == true,
+		grounded = raw.grounded == true,
+		justJumped = raw.justJumped == true,
+		driftTier = math.clamp(math.floor(num(raw.driftTier)), 0, 5),
+		speed = math.clamp(num(raw.speed), 0, 1000),
+		boosting = raw.boosting == true,
+		yaw = num(raw.yaw),
+		velDirAngle = num(raw.velDirAngle),
+	}
+end
+
+function AbilityService.tryActivate(player: Player, abilityId: string, act: any?): (boolean, string?, number)
 	if not DataService:GetProfile(player) then
 		return false, "no-profile", 0
 	end
 	local cfg = AbilityConfigs.get(abilityId)
 	if not cfg then
 		return false, "unknown-ability", 0
+	end
+	-- Admin-only abilities (Abilities/Admin/*) can never be self-cast by a
+	-- normal player, even if one somehow ends up owned + equipped. They're
+	-- delivered exclusively through the admin panel's force path.
+	if cfg.AdminOnly and not AdminAuth.isAdmin(player) then
+		return false, "admin-only", 0
 	end
 	local owned = DataService:Get(player, "OwnedAbilities")
 	if type(owned) ~= "table" or not table.find(owned, abilityId) then
@@ -106,15 +144,93 @@ function AbilityService.tryActivate(player: Player, abilityId: string): (boolean
 		end
 	end
 	setCooldown(player, abilityId, now + cfg.Cooldown)
+	local useAct = act or NEUTRAL_ACT
 	local activatedRemote = ensureRemote("AbilityActivated")
-	activatedRemote:FireAllClients(player.UserId, abilityId)
+	-- arg3 forcedVictimId stays nil on a self-cast; arg4 carries the activation
+	-- context so context-variant/combo abilities pick the same branch everywhere.
+	activatedRemote:FireAllClients(player.UserId, abilityId, nil, useAct)
 	if cfg.OnServerActivated then
-		local ok, err = pcall(cfg.OnServerActivated, player.UserId)
+		local ok, err = pcall(cfg.OnServerActivated, player.UserId, { act = useAct })
 		if not ok then
 			warn(string.format("[AbilityService] OnServerActivated for %s errored: %s", abilityId, tostring(err)))
 		end
 	end
 	return true, nil, cfg.Cooldown
+end
+
+-- Public: admin "abuse" dispatcher. Force an ability's effects onto an
+-- ARBITRARY target, bypassing ownership / equip / cooldown. The caller is
+-- responsible for the admin gate (the AdminActions service, which owns the
+-- AdminActionRequest remote and AdminAuth check, is the only caller).
+--
+-- This deliberately reuses the SAME three activation surfaces a real
+-- self-cast uses, so the forced effect is authentic rather than a hollow
+-- VFX shell:
+--   * AbilityActivated multicast -> every client runs cfg.OnActivated for
+--     the target (world VFX + victim-authoritative pushes, e.g. GiantMode's
+--     bulldoze watcher treats the target as the giant).
+--   * cfg.OnServerActivated -> server-stamped Effects.* on the target's kart
+--     (knockback, boost, slow, fling...) which replicate to every sim.
+--   * AbilityForceApply -> the TARGET's OWN client runs cfg.Apply against
+--     its predicted KartState — the driver-only half (the actual jump
+--     impulse, the hitbox shrink/grow, brakes-cut, camera pull). Without
+--     this the victim would only see cosmetic VFX and never genuinely jump
+--     or shrink. No-ops safely if the target has no kart / no AbilityClient.
+--
+-- Note we do NOT fire AbilityActivateResult at the target (that path is the
+-- self-cast cooldown-bar signal); the dedicated ForceApply remote carries
+-- the Apply instead, so the victim's HUD cooldown is untouched.
+-- ownerUserId = who is treated as the CASTER. ctx.forcedVictimId (optional) is
+-- the explicit victim for offensive shapes — when set, the ability hits that
+-- kart directly (see Karts.resolveOffensive) instead of the caster's nearest
+-- opponent. AdminActions routes self/trap abilities with owner == victim (ctx
+-- nil) and offensive abilities with owner == admin + ctx.forcedVictimId == the
+-- chosen player, so "apply ability to X" always lands on X.
+export type ForceCtx = { forcedVictimId: number?, act: any? }
+function AbilityService.forceActivate(ownerUserId: number, abilityId: string, ctx: ForceCtx?): (boolean, string?)
+	local cfg = AbilityConfigs.get(abilityId)
+	if not cfg then
+		return false, "unknown-ability"
+	end
+	local forcedVictimId = ctx and ctx.forcedVictimId
+
+	-- Gate like a self-cast UNLESS we already have an explicit victim (then the
+	-- range/lock pre-checks are moot). Running CanActivate also populates the
+	-- per-ability target lock (Magnetizer/SlimeThrow/FreakyFriday/CutTheBrakes)
+	-- so the server effect and every client's VFX agree on the victim instead of
+	-- each independently re-picking nearest. pcall so a CanActivate error can't
+	-- abort the forced cast; only refuse on an explicit false (e.g. no-target).
+	if cfg.CanActivate and not forcedVictimId then
+		local pok, canOk, reason = pcall(cfg.CanActivate, ownerUserId)
+		if pok and canOk == false then
+			return false, reason or "no-target"
+		end
+	end
+
+	local act = (ctx and ctx.act) or NEUTRAL_ACT
+	local activatedRemote = ensureRemote("AbilityActivated")
+	activatedRemote:FireAllClients(ownerUserId, abilityId, forcedVictimId, act)
+
+	if cfg.OnServerActivated then
+		local serverCtx = { forcedVictimId = forcedVictimId, act = act }
+		local ok, err = pcall(cfg.OnServerActivated, ownerUserId, serverCtx)
+		if not ok then
+			warn(string.format("[AbilityService] forced OnServerActivated for %s errored: %s",
+				abilityId, tostring(err)))
+		end
+	end
+
+	-- Driver-only Apply (Jump impulse, hitbox scale, ...) only makes sense for
+	-- owner-centric (self/trap) casts where owner == victim. Never push it when
+	-- there's a forced victim (owner is the admin, not the victim).
+	if cfg.Apply and not forcedVictimId then
+		local target = Players:GetPlayerByUserId(ownerUserId)
+		if target then
+			ensureRemote("AbilityForceApply"):FireClient(target, abilityId)
+		end
+	end
+
+	return true, nil
 end
 
 function AbilityService:Init()
@@ -126,12 +242,12 @@ function AbilityService:Start()
 	ensureRemote("AbilityActivated")
 	local devEquip = ensureRemote("AbilityDevSetEquipped")
 
-	requestRemote.OnServerEvent:Connect(function(player, abilityId)
+	requestRemote.OnServerEvent:Connect(function(player, abilityId, rawAct)
 		if type(abilityId) ~= "string" or #abilityId == 0 then
 			resultRemote:FireClient(player, false, "", "BadId", 0)
 			return
 		end
-		local ok, reason, cdRemain = AbilityService.tryActivate(player, abilityId)
+		local ok, reason, cdRemain = AbilityService.tryActivate(player, abilityId, sanitizeAct(rawAct))
 		resultRemote:FireClient(player,
 			ok,
 			if ok then abilityId else "",
@@ -151,6 +267,9 @@ function AbilityService:Start()
 	devEquip.OnServerEvent:Connect(function(player, abilityId)
 		if workspace:GetAttribute("AbilityDevMode") ~= true then return end
 		if type(abilityId) ~= "string" or not AbilityConfigs.exists(abilityId) then return end
+		-- Don't let the dev-equip menu grant/equip an admin-only ability to a
+		-- non-admin (the K menu hides them, but re-check here — never trust the client).
+		if AbilityConfigs.isAdminOnly(abilityId) and not AdminAuth.isAdmin(player) then return end
 		if not DataService:GetProfile(player) then return end
 		local owned = DataService:Get(player, "OwnedAbilities")
 		if type(owned) ~= "table" then owned = {} end
@@ -161,6 +280,12 @@ function AbilityService:Start()
 		end
 		DataService:Set(player, "EquippedAbility", abilityId)
 	end)
+
+	-- Ensure the force-apply channel exists early so a victim's AbilityClient
+	-- can bind it on first getRemote. forceActivate (driven by the admin
+	-- AdminActions service, which owns the admin gate) fires it to push the
+	-- driver-only cfg.Apply onto a forced target.
+	ensureRemote("AbilityForceApply")
 
 	-- KartAnimRelay: the driver relays a one-shot cosmetic ability animation
 	-- (drift-nitro spin, jump trick-flip, balloon tilt) it staged via

@@ -1,64 +1,35 @@
 --!strict
 --@title: KartCamera
---@author: wharkk
---@date: 04/29/26
+--@author: Catalinz9
+--@copyright: (c) 2026 Catalinz9. All Rights Reserved. Unauthorized use prohibited. See LICENSE in repo root.
+--@date: 06/03/26
 --[[@description:
-	Custom MK8DX-style chase camera. Driver-side, no replication.
+	Bespoke chase camera for the kart, run on the driver only (no replication).
 
-	Bound via BindToRenderStep at Camera priority. Reads the live
-	KartState reference and the kart model's rendered pivot every
-	render frame. Writes Camera.CFrame and Camera.FieldOfView. Sets
-	CameraType = Scriptable on start; restores Custom on stop and
-	resets CameraSubject to the local player's Humanoid.
+	Driven from BindToRenderStep at Camera priority. Every render frame it reads
+	the live KartState and the kart model's rendered pivot, then writes
+	Camera.CFrame and Camera.FieldOfView. start() flips CameraType to Scriptable;
+	stop() restores it and points CameraSubject back at the player's Humanoid.
 
-	Anchor source is kartModel:GetPivot(), not state.position/yaw.
-	The visible kart pose is the interpolated pose written by
-	KartController's RenderStep handler at Camera.Value - 2 (which
-	lerps between prev/curr fixedStep poses based on time-since-
-	last-fixedStep), then re-pivoted with tilt by ChassisTilt at
-	Camera.Value - 1. Reading the pivot keeps the camera locked to
-	whatever the player actually sees, including any rollback
-	reconciliation offsets baked into the pose.
+	The anchor is taken from kartModel:GetPivot() rather than state.position --
+	the pivot is the pose the player actually sees (interpolated, tilt-applied,
+	reconciliation baked in), so the camera stays locked to the visible kart.
 
-	All smoothing uses dt-based exponential lerp:
-		alpha = 1 - exp(-dt / tau)
-		scalar += (target - scalar) * alpha
-	Per-channel time constants tuned for: yaw lag ~150ms, airborne Y
-	hold ~600ms, boost FOV fast attack ~60ms, slow ~300ms decay.
+	Every channel is smoothed with the same frame-rate-independent filter:
+		a = 1 - exp(-dt / tau);  value += (target - value) * a
+	with a per-channel tau (yaw lag, airborne altitude hold, boost FOV attack,
+	etc.). All smoothed channels live in one `Sm` record so a snap can reset them
+	together.
 
-	Speed channel and boost channel are independent. speedNorm clamps
-	at 1.0; boost adds an additive distance bump and a separate FOV
-	spike that stacks on top of the speed-driven FOV.
+	Framing reacts to speed (distance / height / FOV), to acceleration (an
+	elastic FOV+pullback "punch" driven by the speed-vs-lag gap, not a derivative),
+	to drift (lateral shift + bank toward the slide), to airtime, to ability float,
+	to Giant Mode, to a goofy spectacle orbit when flung, to a wall-ride up-vector
+	tilt, and to a rear-view look-behind. A pivot jump larger than the teleport
+	threshold snaps every channel to target instead of easing across the gap.
 
-	Airborne altitude hold: smAnchorY lerps toward kart Y with the
-	long tau while not state.onGround, short tau while grounded. The
-	kart leaps in the frame on ramps and falls back down without
-	dragging the camera vertically.
-
-	Drift framing: while state.drift is true, lateral target is
-	slipRatio * DRIFT_LATERAL studs along the camera's right vector,
-	where slipRatio = (yaw - velDirAngle) / DriftMaxSlipAngle clamped
-	to [-1, 1]. Camera shifts proportionally to slip depth toward the
-	side the kart is sliding on. Same time constant as yaw.
-
-	Teleport reset: a single-frame pivot delta larger than
-	TELEPORT_THRESHOLD hard-resets every smoothed scalar to its
-	current target. Covers fall-out respawns and any controller-side
-	hard-snap reconciliation without easing across the gap.
-
-	On character respawn, Roblox flips CameraType back to Custom and
-	resets the subject; the local CharacterAdded handler re-asserts
-	Scriptable and forces the next step to snap so the camera doesn't
-	ease through the spawn-frame transient.
-
-	dt is clamped at math.max(0, dt) at the top of the step. The
-	exp lerp formula is mathematically safe at dt = 0 (alpha = 0,
-	scalars unchanged) since tau is a frozen non-zero constant; the
-	clamp is defense-in-depth against any future engine quirk.
-
-	stats is passed in by KartController at start(). Only two fields
-	are read: BaseTopSpeed (for speedNorm normalization) and
-	DriftMaxSlipAngle (for slipRatio normalization).
+	Only two stats fields are read: BaseTopSpeed (speed normalization) and
+	DriftMaxSlipAngle (slide-depth normalization).
 ]]
 
 local Players = game:GetService("Players")
@@ -76,58 +47,46 @@ local InputGather = require(script.Parent:WaitForChild("InputGather"))
 
 local KartCamera = {}
 
-local DEBUG_CAMERA_LOG = false
+local LOG_CAMERA = false
+local alpha = MathUtil.expAlpha
 
--- visual tunables. Tuned to feel like MK8DX's default chase: low seat,
--- tight yaw lock, exaggerated drift outside-shift, predictive peek into
--- the turn from steering input, punchy speed/boost FOV.
+-- Feel constants. Low seat, tight yaw lock, drift swings the camera to the
+-- outside, steering peeks into the corner, speed + boost open the lens.
 local TUNE = table.freeze({
+	-- Trail distance: idle -> top (top is slightly closer so the kart fills more
+	-- frame at speed), plus additive bonuses for boost / ability-float / spectacle / giant.
 	IDLE_DIST = 12,
-	-- Pull in slightly at speed (was 15, a pull-BACK) so the kart fills more frame
-	-- and the world rushes past closer -- reads faster, not smaller-and-further.
 	TOP_DIST = 13,
 	BOOST_DIST_BONUS = 3,
-	-- Ability float (BalloonBoost / Jump) pulls the camera back and up a
-	-- bit so the kart doesn't feel zoomed-in while sailing high overhead.
 	FOLLOW_AIR_DIST_BONUS = 8,
 	FOLLOW_AIR_HEIGHT_BONUS = 4,
 
+	-- Giant Mode: lift + back off + a touch wider so the oversized kart fits.
+	GIANT_DIST_BONUS = 11,
+	GIANT_HEIGHT_BONUS = 13,
+	GIANT_FOV_BONUS = 6,
+
+	-- Height drops a little at speed while SPEED_LOOK_DOWN angles the view down the
+	-- road, keeping near-field ground motion in frame.
 	IDLE_HEIGHT = 7.5,
-	-- Drop the camera lower at speed (but not as low as a full Burnout dive) and
-	-- ANGLE it down (SPEED_LOOK_DOWN) so you sit a bit up and look along the road as
-	-- the ground rushes past -- the angle keeps the road in frame while still giving
-	-- near-field ground motion. Reached at surge speed via the speed-feel curve.
 	TOP_HEIGHT = 6.5,
-	-- Extra downward look that eases in with speed: tilts the camera to look DOWN the
-	-- road at high speed (the "leaning over watching it scream away" angle).
 	SPEED_LOOK_DOWN = 3.0,
 
 	LOOK_AHEAD = 12,
 	LOOK_DOWN_OFFSET = 0.5,
 
-	-- FOV is the single strongest "feels fast" lever: a wider lens at speed
-	-- stretches the periphery and rushes it past -- but too wide reads as fisheye
-	-- and disorients. 88 at top (from 82) is a clear speed swing that stays
-	-- comfortable; the boost spike adds a smooth punch when you floor it.
+	-- FOV: the main "feels fast" lever. Opens with speed up to the surge ceiling,
+	-- with a separate additive boost spike on top.
 	IDLE_FOV = 70,
-	-- TOP_FOV is reached at the SURGE ceiling (see SPEED_FEEL_CEILING), not base top,
-	-- so base top sits a bit under this and shift+boost opens the lens the rest of the
-	-- way -- a visible "I'm actually going faster now" at the high end.
 	TOP_FOV = 92,
 	BOOST_FOV_PEAK = 14,
-	-- Speed-feel ceiling: camera framing normalizes against this multiple of base top
-	-- speed so it keeps ramping up to surge speed instead of capping at base top.
-	SPEED_FEEL_CEILING = 1.2,
-	-- Elastic throttle-pull (the "feel the acceleration" effect). While the kart
-	-- is GAINING speed, FOV opens by up to ACCEL_FOV_BONUS and the camera eases
-	-- back ACCEL_DIST_BONUS studs, then settles once you stop accelerating. Smooth
-	-- and low-frequency (NOT a shake). Driven by the speed-vs-lag gap (see below),
-	-- not a /dt derivative, so it never spikes; PUNCH_TAU smooths the output.
+	SPEED_FEEL_CEILING = 1.2, -- framing normalizes to this * BaseTopSpeed
+
+	-- Elastic throttle-pull: while gaining speed the lens opens and the camera eases
+	-- back, settling at cruise. Driven by (speed - laggedSpeed), so no per-frame spikes.
 	ACCEL_FOV_BONUS = 11,
 	ACCEL_DIST_BONUS = 4.0,
-	-- ACCEL_REF is now the speed-vs-lag GAP (studs/s) that maps to a full punch,
-	-- not an acceleration -- LAG_TAU sets how big that gap grows while accelerating.
-	ACCEL_REF = 9,
+	ACCEL_REF = 9, -- speed-vs-lag gap (studs/s) that maps to a full punch
 	ACCEL_LAG_TAU = 0.3,
 	ACCEL_PUNCH_TAU = 0.18,
 
@@ -135,37 +94,26 @@ local TUNE = table.freeze({
 	STEER_LATERAL = 0.6,
 	STEER_LOOK_AHEAD_BIAS = 3.0,
 
-	-- Banking: subtle steer bank, moderate drift bank. Both scaled by
-	-- speed in the step so low-speed wiggles don't tip the horizon.
+	-- Bank into turns: faint on steer, stronger on drift; both speed-scaled.
 	STEER_ROLL = math.rad(3),
 	DRIFT_ROLL = math.rad(8),
 	ROLL_TAU = 0.24,
 
-	-- Wall-ride: the camera's UP eases toward the ridden wall's normal so the
-	-- wall reads as the floor (the kart looks upright in frame instead of
-	-- sideways). Eased in/out so entering/leaving a ride banks smoothly.
+	-- Wall-ride: ease the camera up-vector toward the wall normal so the wall reads
+	-- as the floor and the kart looks upright.
 	WALL_UP_TAU = 0.22,
 
-	-- Pitch follow: when on a ramp the kart's vertical velocity tilts
-	-- the camera up/down, so jumps feel like you're looking up the
-	-- launch and landings feel like the world drops back in.
+	-- Ramp pitch: vertical velocity tilts the view up on launch, down on fall.
 	PITCH_FROM_VVEL = 0.012,
 	MAX_PITCH = math.rad(22),
 	MIN_PITCH = math.rad(-18),
 	PITCH_TAU = 0.24,
 
-	-- Landing punch: small downward camera dip on touchdown so impact
-	-- registers. Decays out with HEIGHT_TAU.
+	-- Touchdown dip so landings register; decays on HEIGHT_TAU.
 	LAND_DIP = 1.2,
 	LAND_TRIGGER_VVEL = -25,
 
-	-- Tighter follow: lower taus = camera tracks the kart more closely.
-	-- Was previously trailing by too much; user reported "camera lags too
-	-- much behind". These values keep things smooth without feeling like
-	-- the camera is on a rubber band.
-	-- Higher = camera eases into turns instead of snapping left/right with the
-	-- kart's yaw. 0.08 felt instant/twitchy when cornering; 0.17 keeps it
-	-- following but smooth. (Raise more for lazier, lower for tighter.)
+	-- Per-channel smoothing time constants (seconds).
 	YAW_TAU = 0.17,
 	LATERAL_TAU = 0.14,
 	STEER_TAU = 0.16,
@@ -176,27 +124,29 @@ local TUNE = table.freeze({
 	BOOST_FOV_DECAY_TAU = 0.30,
 	AIR_Y_TAU = 0.50,
 	GROUND_Y_TAU = 0.08,
-	-- VVEL smoothing kept (filters bump-induced single-tick spikes) but
-	-- short enough that real ramps still pitch the camera promptly.
 	VVEL_TAU = 0.10,
+
+	-- Rear-view: holding Ctrl or genuinely reversing sweeps the rig to the front
+	-- and looks back. The blend orbits 180deg over LOOK_BEHIND_TAU. The reverse
+	-- gate needs real backward speed so a momentary brake-through-zero doesn't flip.
+	LOOK_BEHIND_TAU = 0.16,
+	REVERSE_LOOK_THRESHOLD = -4,
 
 	TELEPORT_THRESHOLD = 30,
 
-	-- GOOFY SPECTACLE: while the kart is being violently spun/flung (TNT
-	-- Tumble, BlackHole Vortex; flagged via state.cameraSpectacleUntil), the
-	-- camera stops chasing the dizzy kart spin and instead pulls way back + up
-	-- into a wide "watch yourself get yeeted" shot, drifts a lazy showcase
-	-- orbit, and wobbles a comedic dutch tilt. Reads goofy, never nauseating.
+	-- Spectacle: while flung/spun (TNT, BlackHole) the camera stops chasing the
+	-- spin, pulls way back and up, orbits lazily, and adds a comedic dutch wobble.
 	SPECTACLE_DIST_BONUS = 16,
 	SPECTACLE_HEIGHT_BONUS = 10,
 	SPECTACLE_FOV_BONUS = 8,
-	SPECTACLE_ORBIT_RATE = math.rad(35), -- rad/s lazy showcase orbit (NOT the kart's spin)
-	SPECTACLE_ROLL = math.rad(13), -- comedic dutch-tilt amplitude
-	SPECTACLE_ROLL_FREQ = 1.6, -- wobble speed (rad/s of the sine)
+	SPECTACLE_ORBIT_RATE = math.rad(35),
+	SPECTACLE_ROLL = math.rad(13),
+	SPECTACLE_ROLL_FREQ = 1.6,
 })
 
 local BIND_NAME = "KartCameraStep"
 
+-- Bound target + connections.
 local kartModel: Model? = nil
 local stateRef: Types.KartState? = nil
 local statsRef: KartConfigs.Stats? = nil
@@ -205,92 +155,69 @@ local savedCameraType: Enum.CameraType? = nil
 local freeLook: CameraFreeLook.Handle? = nil
 local bound = false
 
-local smYaw = 0
-local prevSmYaw = 0
-local smDist = 0
-local smHeight = 0
-local smLateral = 0
-local smFov = 0
-local smBoostFov = 0
-local smAnchorY = 0
-local smSteer = 0
-local smRoll = 0
-local smPitch = 0
-local smLandDip = 0
-local smVerticalVel = 0
-local smUp = Vector3.yAxis
+-- All smoothed channels in one record so snaps reset them together.
+local Sm = {
+	yaw = 0,
+	dist = 0,
+	height = 0,
+	lateral = 0,
+	fov = 0,
+	boostFov = 0,
+	anchorY = 0,
+	steer = 0,
+	roll = 0,
+	pitch = 0,
+	landDip = 0,
+	lookBehind = 0, -- 0 = chase, 1 = swept to front looking back
+	vvel = 0,
+	accelPunch = 0, -- 0..1 "gaining speed" signal for the elastic pull
+	speedLag = 0, -- trailing average of speed; gap vs current = the gain
+	up = Vector3.yAxis,
+}
+
+local prevYaw = 0
 local prevAirborne = false
-local lastKartPos = Vector3.zero
--- Elastic throttle-pull: smAccelPunch is a smoothed 0..1 "you are gaining speed"
--- signal. It opens the FOV and pulls the camera back WHILE you accelerate,
--- settling once you reach speed -- so flooring it punches the view instead of
--- sliding smoothly to top with no feedback. smSpeedLag is a slow trailing average
--- of speed; the gap (current - lag) is the gain signal -- NOT a /dt derivative,
--- which amplifies the 60Hz speed steps into spikes (same bug fixed in ChassisTilt).
-local smAccelPunch = 0
-local smSpeedLag = 0
-local initialized = false
+local lastPos = Vector3.zero
+local primed = false
 
-local function readSteerInput(): number
-	-- Live keyboard intent, not the integrator's smoothed value. Camera
-	-- needs to peek into the turn the instant the player presses A/D.
-	local snap = InputGather.snapshot()
-	return math.clamp(snap.steer, -1, 1)
+local function liveSteer(): number
+	-- Raw keyboard intent (not the integrator's eased value) so the camera peeks
+	-- the instant A/D is pressed.
+	return math.clamp(InputGather.snapshot().steer, -1, 1)
 end
 
-local alpha = MathUtil.expAlpha
+-- Where free-look orbits around: an authored focus attachment, else the kart
+-- center, else the seat, else the pivot.
+local function orbitFocus(fallback: Vector3): Vector3
+	local m = kartModel
+	if not m or not m.Parent then return fallback end
 
-local function findCameraFocusAttachment(model: Model): Attachment?
-	local focus = model:FindFirstChild("CameraFocus", true)
-		or model:FindFirstChild("CameraFocusAttachment", true)
-		or model:FindFirstChild("FocusAttachment", true)
+	local focus = m:FindFirstChild("CameraFocus", true)
+		or m:FindFirstChild("CameraFocusAttachment", true)
+		or m:FindFirstChild("FocusAttachment", true)
 	if focus and focus:IsA("Attachment") then
-		return focus
-	end
-	return nil
-end
-
-local function findDriverSeat(model: Model): BasePart?
-	local seat = model:FindFirstChild("DriverSeat", true)
-	if seat and seat:IsA("BasePart") then
-		return seat
-	end
-	return model:FindFirstChildWhichIsA("VehicleSeat", true)
-end
-
-local function resolveOrbitFocus(fallbackPosition: Vector3): Vector3
-	local model = kartModel
-	local stats = statsRef
-	if not model or not model.Parent then
-		return fallbackPosition
+		return focus.WorldPosition
 	end
 
-	local focusAttachment = findCameraFocusAttachment(model)
-	if focusAttachment then
-		return focusAttachment.WorldPosition
-	end
-
-	local primary = model.PrimaryPart
+	local primary = m.PrimaryPart
 	if primary and primary.Parent then
-		if stats then
-			return primary.CFrame:PointToWorldSpace(stats.KartCenter)
-		end
+		local stats = statsRef
+		if stats then return primary.CFrame:PointToWorldSpace(stats.KartCenter) end
 		return primary.Position
 	end
 
-	local driverSeat = findDriverSeat(model)
-	if driverSeat then
-		return driverSeat.Position
-	end
+	local seat = m:FindFirstChild("DriverSeat", true)
+	if seat and seat:IsA("BasePart") then return seat.Position end
+	local vseat = m:FindFirstChildWhichIsA("VehicleSeat", true)
+	if vseat then return vseat.Position end
 
-	return model:GetPivot().Position
+	return m:GetPivot().Position
 end
 
-local function readKartPose(): (Vector3, number)
-	local m = kartModel :: Model
-	local pivot = m:GetPivot()
-	local _, kartYaw, _ = pivot:ToOrientation()
-	return pivot.Position, kartYaw
+local function readPose(): (Vector3, number)
+	local pivot = (kartModel :: Model):GetPivot()
+	local _, yaw = pivot:ToOrientation()
+	return pivot.Position, yaw
 end
 
 local function step(dt: number)
@@ -299,208 +226,200 @@ local function step(dt: number)
 	local m = kartModel
 	local stats = statsRef
 	if not s or not m or not m.Parent or not stats then return end
-
 	local cam = Workspace.CurrentCamera
 	if not cam then return end
 
-	local kartPos, kartYaw = readKartPose()
+	local pos, yaw = readPose()
+	local snap = (not primed) or ((pos - lastPos).Magnitude > TUNE.TELEPORT_THRESHOLD)
+	lastPos = pos
 
-	local needsSnap = (not initialized) or ((kartPos - lastKartPos).Magnitude > TUNE.TELEPORT_THRESHOLD)
-	lastKartPos = kartPos
+	-- Speed fraction (against the surge ceiling, ^1.5 so the swing lives at the
+	-- high end) drives distance / height / FOV.
+	local speed = math.abs(s.velocity)
+	local speedNorm = math.clamp(speed / (stats.BaseTopSpeed * TUNE.SPEED_FEEL_CEILING), 0, 1) ^ 1.5
 
-	-- Speed fraction drives FOV / distance / height. Normalized against the
-	-- boost+sustain CEILING (1.2x base top, ~the surge speed you hit on shift+boost)
-	-- instead of base top, so the camera keeps reacting from base top all the way to
-	-- surge speed instead of saturating at 1.0 by ~138. The ^1.5 bias pushes most of
-	-- the change into the HIGH range -- the old linear ramp was nearly maxed by ~60%
-	-- speed, so 80 and 160 looked identical. Now the upper end is where it opens up.
-	local speedNorm = math.clamp(math.abs(s.velocity) / (stats.BaseTopSpeed * TUNE.SPEED_FEEL_CEILING), 0, 1) ^ 1.5
-	-- Acceleration signal for the elastic throttle-pull. Derivative-FREE: the gap
-	-- between current speed and a lagged average of it is positive while gaining,
-	-- ~0 at cruise. Only GAINING drives the punch (clamped to 0..1). No /dt, so the
-	-- 60Hz speed steps don't spike it (the same vibration bug that hit ChassisTilt).
-	local curSpeed = math.abs(s.velocity)
-	smSpeedLag = smSpeedLag + (curSpeed - smSpeedLag) * alpha(dt, TUNE.ACCEL_LAG_TAU)
-	local speedGain = curSpeed - smSpeedLag
-	local accelPunchTarget = math.clamp(speedGain / TUNE.ACCEL_REF, 0, 1)
+	-- Elastic acceleration punch: gap between speed and its lagged average.
+	Sm.speedLag += (speed - Sm.speedLag) * alpha(dt, TUNE.ACCEL_LAG_TAU)
+	local punchTarget = math.clamp((speed - Sm.speedLag) / TUNE.ACCEL_REF, 0, 1)
+
 	local boosting = s.boostTimer > 0
 	local drifting = s.drift
 	local airborne = not s.onGround
-	-- Ability-driven float (BalloonBoost / Jump): pull the camera back +
-	-- up so the kart reads from a wider shot instead of zoomed-in up high.
-	local followAir = s.cameraFollowAirUntil ~= nil and os.clock() < s.cameraFollowAirUntil
-	-- Goofy spectacle while being violently spun/flung (TNT Tumble / BlackHole Vortex).
-	local spectacle = s.cameraSpectacleUntil ~= nil and os.clock() < s.cameraSpectacleUntil
+	local now = os.clock()
+	local followAir = s.cameraFollowAirUntil ~= nil and now < s.cameraFollowAirUntil
+	local spectacle = s.cameraSpectacleUntil ~= nil and now < s.cameraSpectacleUntil
+	local giant = s.cameraGiantUntil ~= nil and now < s.cameraGiantUntil
 
-	-- Wall-ride: bank the camera's up toward the wall normal so the wall
-	-- reads as the floor (kart upright in frame instead of sideways).
+	-- Rear-view: Ctrl held or really reversing; never while flung or free-looking.
+	local lookBehindOn = (InputGather.isLookBehindHeld() or s.velocity < TUNE.REVERSE_LOOK_THRESHOLD)
+		and not spectacle
+		and not (freeLook ~= nil and freeLook.blend() > 0)
+	local lookBehindTarget = if lookBehindOn then 1 else 0
+
+	-- Wall-ride up vector.
 	local riding = s.wallRideActive == true and s.wallRideNormal ~= nil
-	local targetUp = if riding then (s.wallRideNormal :: Vector3) else Vector3.yAxis
-	targetUp = if targetUp.Magnitude > 1e-3 then targetUp.Unit else Vector3.yAxis
+	local upTarget = if riding then (s.wallRideNormal :: Vector3) else Vector3.yAxis
+	upTarget = if upTarget.Magnitude > 1e-3 then upTarget.Unit else Vector3.yAxis
 
-	local targetDist = TUNE.IDLE_DIST + (TUNE.TOP_DIST - TUNE.IDLE_DIST) * speedNorm
+	-- Distance / height / FOV targets with their additive situational bonuses.
+	local distTarget = TUNE.IDLE_DIST + (TUNE.TOP_DIST - TUNE.IDLE_DIST) * speedNorm
 		+ (if boosting then TUNE.BOOST_DIST_BONUS else 0)
 		+ (if followAir then TUNE.FOLLOW_AIR_DIST_BONUS else 0)
 		+ (if spectacle then TUNE.SPECTACLE_DIST_BONUS else 0)
-	local targetHeight = TUNE.IDLE_HEIGHT + (TUNE.TOP_HEIGHT - TUNE.IDLE_HEIGHT) * speedNorm
+		+ (if giant then TUNE.GIANT_DIST_BONUS else 0)
+	local heightTarget = TUNE.IDLE_HEIGHT + (TUNE.TOP_HEIGHT - TUNE.IDLE_HEIGHT) * speedNorm
 		+ (if followAir then TUNE.FOLLOW_AIR_HEIGHT_BONUS else 0)
 		+ (if spectacle then TUNE.SPECTACLE_HEIGHT_BONUS else 0)
-	local targetFov = TUNE.IDLE_FOV + (TUNE.TOP_FOV - TUNE.IDLE_FOV) * speedNorm
+		+ (if giant then TUNE.GIANT_HEIGHT_BONUS else 0)
+	local fovTarget = TUNE.IDLE_FOV + (TUNE.TOP_FOV - TUNE.IDLE_FOV) * speedNorm
 		+ (if spectacle then TUNE.SPECTACLE_FOV_BONUS else 0)
-	local targetBoostFov = if boosting then TUNE.BOOST_FOV_PEAK else 0
-	local steerInput = readSteerInput()
-	local targetLateral
+		+ (if giant then TUNE.GIANT_FOV_BONUS else 0)
+	local boostFovTarget = if boosting then TUNE.BOOST_FOV_PEAK else 0
+
+	local steerIn = liveSteer()
+
+	-- Lateral: swing to the outside of a drift (toward the slide), else a small
+	-- speed-scaled peek into the steer direction.
+	local slip = MathUtil.shortestArcDelta(s.yaw, s.velDirAngle)
+	local lateralTarget
 	if drifting then
-		-- Camera swings to the OUTSIDE of the drift (opposite the slip)
-		-- so the player sees where they're sliding toward — MK8DX feel.
-		local slip = MathUtil.shortestArcDelta(s.yaw, s.velDirAngle)
-		local slipRatio = math.clamp(slip / stats.DriftMaxSlipAngle, -1, 1)
-		targetLateral = -slipRatio * TUNE.DRIFT_LATERAL
+		lateralTarget = -math.clamp(slip / stats.DriftMaxSlipAngle, -1, 1) * TUNE.DRIFT_LATERAL
 	else
-		-- While just turning, shift slightly into the turn to peek around
-		-- the corner. Scales with speed so low-speed wiggles don't slosh
-		-- the camera.
-		targetLateral = steerInput * TUNE.STEER_LATERAL * speedNorm
+		lateralTarget = steerIn * TUNE.STEER_LATERAL * speedNorm
 	end
-	local targetAnchorY = kartPos.Y
 
-	-- Roll into the turn. Drift dominates; pure steer adds a faint bank.
-	local rollSign = if drifting
-		then -math.sign(MathUtil.shortestArcDelta(s.yaw, s.velDirAngle))
-		else -steerInput
-	local rollMagnitude = if drifting then TUNE.DRIFT_ROLL else TUNE.STEER_ROLL * speedNorm
-	local targetRoll = rollSign * rollMagnitude
+	-- Bank: drift dominates, steer adds a faint speed-scaled tilt; spectacle wobbles.
+	local rollTarget
 	if spectacle then
-		-- Comedic dutch-tilt wobble instead of the drive bank.
-		targetRoll = math.sin(os.clock() * TUNE.SPECTACLE_ROLL_FREQ) * TUNE.SPECTACLE_ROLL
+		rollTarget = math.sin(now * TUNE.SPECTACLE_ROLL_FREQ) * TUNE.SPECTACLE_ROLL
+	elseif drifting then
+		rollTarget = -math.sign(slip) * TUNE.DRIFT_ROLL
+	else
+		rollTarget = -steerIn * TUNE.STEER_ROLL * speedNorm
 	end
 
-	-- Pitch from vertical velocity. Going up a ramp (vvel > 0) tilts the
-	-- camera up; falling tilts it down. Smooth the vvel signal first so
-	-- single-tick spikes from small surface bumps don't pitch the camera —
-	-- only sustained vertical motion (real ramps / jumps) registers.
-	smVerticalVel = smVerticalVel + (s.verticalVel - smVerticalVel) * alpha(dt, TUNE.VVEL_TAU)
-	local targetPitch = math.clamp(smVerticalVel * TUNE.PITCH_FROM_VVEL, TUNE.MIN_PITCH, TUNE.MAX_PITCH)
+	-- Pitch from (smoothed) vertical velocity so only real ramps register.
+	Sm.vvel += (s.verticalVel - Sm.vvel) * alpha(dt, TUNE.VVEL_TAU)
+	local pitchTarget = math.clamp(Sm.vvel * TUNE.PITCH_FROM_VVEL, TUNE.MIN_PITCH, TUNE.MAX_PITCH)
 
-	-- Landing punch: kart was airborne with downward velocity, now grounded.
-	local justLanded = prevAirborne and (not airborne) and (s.verticalVel <= TUNE.LAND_TRIGGER_VVEL)
+	local landed = prevAirborne and (not airborne) and (s.verticalVel <= TUNE.LAND_TRIGGER_VVEL)
 	prevAirborne = airborne
 
-	if needsSnap then
-		smYaw = kartYaw
-		smDist = targetDist
-		smHeight = targetHeight
-		smFov = targetFov
-		smBoostFov = targetBoostFov
-		smLateral = targetLateral
-		smAnchorY = targetAnchorY
-		smSteer = steerInput
-		smRoll = targetRoll
-		smPitch = targetPitch
-		smLandDip = 0
-		smVerticalVel = s.verticalVel
-		smUp = targetUp
-		smAccelPunch = 0
-		smSpeedLag = curSpeed
-		initialized = true
+	if snap then
+		Sm.yaw = yaw
+		Sm.dist = distTarget
+		Sm.height = heightTarget
+		Sm.fov = fovTarget
+		Sm.boostFov = boostFovTarget
+		Sm.lateral = lateralTarget
+		Sm.anchorY = pos.Y
+		Sm.steer = steerIn
+		Sm.roll = rollTarget
+		Sm.pitch = pitchTarget
+		Sm.landDip = 0
+		Sm.vvel = s.verticalVel
+		Sm.up = upTarget
+		Sm.lookBehind = lookBehindTarget
+		Sm.accelPunch = 0
+		Sm.speedLag = speed
+		primed = true
 	else
-		-- followAir (computed above) flags the camera to follow altitude
-		-- tightly. Without this, the airborne Y-hold meant for ramp hops
-		-- leaves the camera grounded while the kart sails overhead.
+		-- Hold altitude loosely in the air (unless an ability wants tight follow),
+		-- tightly on the ground.
 		local yTau = if airborne and not followAir then TUNE.AIR_Y_TAU else TUNE.GROUND_Y_TAU
-		local boostFovTau = if (boosting and smBoostFov < targetBoostFov) then TUNE.BOOST_FOV_ATTACK_TAU else TUNE.BOOST_FOV_DECAY_TAU
+		local boostFovTau = if (boosting and Sm.boostFov < boostFovTarget)
+			then TUNE.BOOST_FOV_ATTACK_TAU else TUNE.BOOST_FOV_DECAY_TAU
 
 		if spectacle then
-			-- Don't chase the kart's dizzy spin -- drift a slow showcase orbit
-			-- so you watch yourself flail from the outside (goofy, not nauseating).
-			smYaw = smYaw + TUNE.SPECTACLE_ORBIT_RATE * dt
+			Sm.yaw += TUNE.SPECTACLE_ORBIT_RATE * dt -- lazy showcase orbit, not the spin
 		else
-			smYaw = smYaw + MathUtil.shortestArcDelta(kartYaw, smYaw) * alpha(dt, TUNE.YAW_TAU)
+			Sm.yaw += MathUtil.shortestArcDelta(yaw, Sm.yaw) * alpha(dt, TUNE.YAW_TAU)
 		end
-		smDist = smDist + (targetDist - smDist) * alpha(dt, TUNE.DIST_TAU)
-		smHeight = smHeight + (targetHeight - smHeight) * alpha(dt, TUNE.HEIGHT_TAU)
-		smFov = smFov + (targetFov - smFov) * alpha(dt, TUNE.FOV_TAU)
-		smLateral = smLateral + (targetLateral - smLateral) * alpha(dt, TUNE.LATERAL_TAU)
-		smAnchorY = smAnchorY + (targetAnchorY - smAnchorY) * alpha(dt, yTau)
-		smBoostFov = smBoostFov + (targetBoostFov - smBoostFov) * alpha(dt, boostFovTau)
-		smSteer = smSteer + (steerInput - smSteer) * alpha(dt, TUNE.STEER_TAU)
-		smRoll = smRoll + (targetRoll - smRoll) * alpha(dt, TUNE.ROLL_TAU)
-		smPitch = smPitch + (targetPitch - smPitch) * alpha(dt, TUNE.PITCH_TAU)
-		smUp = smUp:Lerp(targetUp, alpha(dt, TUNE.WALL_UP_TAU))
-		smAccelPunch = smAccelPunch + (accelPunchTarget - smAccelPunch) * alpha(dt, TUNE.ACCEL_PUNCH_TAU)
-		if justLanded then
-			smLandDip = TUNE.LAND_DIP
-		end
-		smLandDip = smLandDip + (0 - smLandDip) * alpha(dt, TUNE.HEIGHT_TAU)
+		Sm.dist += (distTarget - Sm.dist) * alpha(dt, TUNE.DIST_TAU)
+		Sm.height += (heightTarget - Sm.height) * alpha(dt, TUNE.HEIGHT_TAU)
+		Sm.fov += (fovTarget - Sm.fov) * alpha(dt, TUNE.FOV_TAU)
+		Sm.lateral += (lateralTarget - Sm.lateral) * alpha(dt, TUNE.LATERAL_TAU)
+		Sm.anchorY += (pos.Y - Sm.anchorY) * alpha(dt, yTau)
+		Sm.boostFov += (boostFovTarget - Sm.boostFov) * alpha(dt, boostFovTau)
+		Sm.steer += (steerIn - Sm.steer) * alpha(dt, TUNE.STEER_TAU)
+		Sm.roll += (rollTarget - Sm.roll) * alpha(dt, TUNE.ROLL_TAU)
+		Sm.pitch += (pitchTarget - Sm.pitch) * alpha(dt, TUNE.PITCH_TAU)
+		Sm.up = Sm.up:Lerp(upTarget, alpha(dt, TUNE.WALL_UP_TAU))
+		Sm.accelPunch += (punchTarget - Sm.accelPunch) * alpha(dt, TUNE.ACCEL_PUNCH_TAU)
+		Sm.lookBehind += (lookBehindTarget - Sm.lookBehind) * alpha(dt, TUNE.LOOK_BEHIND_TAU)
+		if landed then Sm.landDip = TUNE.LAND_DIP end
+		Sm.landDip += (0 - Sm.landDip) * alpha(dt, TUNE.HEIGHT_TAU)
 	end
 
-	-- Kart Body's visual front is its local -X (per Integrator.forwardFromYaw),
-	-- not the standard Roblox -Z LookVector. Do not "fix" to (-sin, 0, -cos).
-	local forwardDir = MathUtil.forwardFromYaw(smYaw)
-	local rightDir = Vector3.new(-forwardDir.Z, 0, forwardDir.X)
-	local anchorPos = Vector3.new(kartPos.X, smAnchorY, kartPos.Z)
-	local cameraPos = anchorPos - forwardDir * (smDist + smAccelPunch * TUNE.ACCEL_DIST_BONUS) + Vector3.yAxis * (smHeight - smLandDip) + rightDir * smLateral
-	local lookAt = anchorPos
-		+ forwardDir * TUNE.LOOK_AHEAD
-		+ rightDir * (smSteer * TUNE.STEER_LOOK_AHEAD_BIAS * speedNorm)
+	-- The Body's visual front is local -X (see MathUtil.forwardFromYaw), not -Z.
+	-- Look-behind adds up to PI to the framing yaw, orbiting the whole rig to the
+	-- front; everything downstream just works in that rotated frame.
+	local viewYaw = Sm.yaw + Sm.lookBehind * math.pi
+	local fwd = MathUtil.forwardFromYaw(viewYaw)
+	local right = Vector3.new(-fwd.Z, 0, fwd.X)
+	local anchor = Vector3.new(pos.X, Sm.anchorY, pos.Z)
+
+	local camPos = anchor
+		- fwd * (Sm.dist + Sm.accelPunch * TUNE.ACCEL_DIST_BONUS)
+		+ Vector3.yAxis * (Sm.height - Sm.landDip)
+		+ right * Sm.lateral
+	local lookAt = anchor
+		+ fwd * TUNE.LOOK_AHEAD
+		+ right * (Sm.steer * TUNE.STEER_LOOK_AHEAD_BIAS * speedNorm)
 		- Vector3.yAxis * (TUNE.LOOK_DOWN_OFFSET + speedNorm * TUNE.SPEED_LOOK_DOWN)
-		+ Vector3.yAxis * (smPitch * TUNE.LOOK_AHEAD)
-	local orbitFocus = resolveOrbitFocus(anchorPos)
+		+ Vector3.yAxis * (Sm.pitch * TUNE.LOOK_AHEAD)
+
+	local focus = orbitFocus(anchor)
+	local blend = 0
 	local fl = freeLook
-	local flBlend = 0
 	if fl then
 		fl.step(dt)
-		flBlend = fl.blend()
-		if flBlend > 0 then
-			cameraPos = fl.applyOffset(cameraPos, orbitFocus, rightDir)
+		blend = fl.blend()
+		if blend > 0 then
+			camPos = fl.applyOffset(camPos, focus, right)
 		end
 	end
-	local finalLookAt = lookAt:Lerp(orbitFocus, flBlend)
+	local finalLookAt = lookAt:Lerp(focus, blend)
 
-	if DEBUG_CAMERA_LOG then
-		print(string.format("[CAMERA] kartYaw=%.4f camYaw=%.4f camYawDelta=%.4f kartPos=(%.2f,%.2f,%.2f) camPos=(%.2f,%.2f,%.2f)",
-			kartYaw, smYaw, smYaw - prevSmYaw,
-			kartPos.X, kartPos.Y, kartPos.Z,
-			cameraPos.X, cameraPos.Y, cameraPos.Z))
+	if LOG_CAMERA then
+		print(string.format("[CAMERA] yaw=%.3f sm=%.3f d=%.3f pos=(%.1f,%.1f,%.1f)",
+			yaw, Sm.yaw, Sm.yaw - prevYaw, camPos.X, camPos.Y, camPos.Z))
 	end
-	prevSmYaw = smYaw
+	prevYaw = Sm.yaw
 
-	-- Bake roll around the camera's own forward axis so banking tips the
-	-- horizon without disturbing the look direction. The up hint eases toward
-	-- the wall normal during a wall-ride so the horizon rolls onto the wall;
-	-- guard against it going parallel to the view direction (degenerate lookAt).
-	local upHint = if smUp.Magnitude > 1e-3 then smUp.Unit else Vector3.yAxis
-	local viewDir = (finalLookAt - cameraPos)
-	if viewDir.Magnitude > 1e-3 and math.abs(viewDir.Unit:Dot(upHint)) > 0.99 then
-		upHint = Vector3.yAxis
+	-- Bake roll around the view axis so the horizon tips without changing the look
+	-- direction. Up eases onto the wall during a ride; guard the degenerate case
+	-- where up is nearly parallel to the view.
+	local up = if Sm.up.Magnitude > 1e-3 then Sm.up.Unit else Vector3.yAxis
+	local viewDir = finalLookAt - camPos
+	if viewDir.Magnitude > 1e-3 and math.abs(viewDir.Unit:Dot(up)) > 0.99 then
+		up = Vector3.yAxis
 	end
-	cam.CFrame = CFrame.lookAt(cameraPos, finalLookAt, upHint) * CFrame.fromAxisAngle(Vector3.zAxis, smRoll)
-	cam.FieldOfView = smFov + smBoostFov + smAccelPunch * TUNE.ACCEL_FOV_BONUS
+	cam.CFrame = CFrame.lookAt(camPos, finalLookAt, up) * CFrame.fromAxisAngle(Vector3.zAxis, Sm.roll)
+	cam.FieldOfView = Sm.fov + Sm.boostFov + Sm.accelPunch * TUNE.ACCEL_FOV_BONUS
 end
 
+-- On respawn Roblox reverts the camera; re-assert Scriptable, rebuild free-look,
+-- and force the next step to snap so we don't ease through the spawn transient.
 local function onCharacterAdded()
 	local cam = Workspace.CurrentCamera
-	if cam then
-		cam.CameraType = Enum.CameraType.Scriptable
-	end
+	if cam then cam.CameraType = Enum.CameraType.Scriptable end
 	if freeLook then
 		freeLook.detach()
 		freeLook = CameraFreeLook.attach()
 	end
-	initialized = false
+	primed = false
 end
 
 function KartCamera.start(model: Model, state: Types.KartState, stats: KartConfigs.Stats)
-	if bound then
-		KartCamera.stop()
-	end
+	if bound then KartCamera.stop() end
 
 	kartModel = model
 	stateRef = state
 	statsRef = stats
-	initialized = false
-	lastKartPos = Vector3.zero
-	prevSmYaw = 0
+	primed = false
+	lastPos = Vector3.zero
+	prevYaw = 0
 
 	local cam = Workspace.CurrentCamera
 	if cam then
@@ -508,9 +427,9 @@ function KartCamera.start(model: Model, state: Types.KartState, stats: KartConfi
 		cam.CameraType = Enum.CameraType.Scriptable
 	end
 
-	local localPlayer = Players.LocalPlayer
-	if localPlayer then
-		respawnConn = localPlayer.CharacterAdded:Connect(onCharacterAdded)
+	local lp = Players.LocalPlayer
+	if lp then
+		respawnConn = lp.CharacterAdded:Connect(onCharacterAdded)
 	end
 	freeLook = CameraFreeLook.attach()
 
@@ -523,12 +442,10 @@ function KartCamera.stop()
 		RunService:UnbindFromRenderStep(BIND_NAME)
 		bound = false
 	end
-
 	if freeLook then
 		freeLook.detach()
 		freeLook = nil
 	end
-
 	if respawnConn then
 		respawnConn:Disconnect()
 		respawnConn = nil
@@ -537,17 +454,16 @@ function KartCamera.stop()
 	local cam = Workspace.CurrentCamera
 	if cam then
 		cam.CameraType = savedCameraType or Enum.CameraType.Custom
-		local localPlayer = Players.LocalPlayer
-		local character = localPlayer and localPlayer.Character
-		local humanoid = character and character:FindFirstChildOfClass("Humanoid")
-		cam.CameraSubject = humanoid
+		local lp = Players.LocalPlayer
+		local char = lp and lp.Character
+		cam.CameraSubject = char and char:FindFirstChildOfClass("Humanoid")
 	end
 
 	savedCameraType = nil
 	kartModel = nil
 	stateRef = nil
 	statsRef = nil
-	initialized = false
+	primed = false
 end
 
 return KartCamera

@@ -33,26 +33,32 @@ local CONFIG = {
 	-- hitbox so the visual and collision box agree.
 	GiantScale = 1.8,
 	-- Must match the hitbox window stamped in Apply (state.hitboxScaleUntil).
-	Duration = 10,
+	-- Short on purpose: a brief power moment, not a long state.
+	Duration = 6,
 	TransitionIn = 0.3,
 	TransitionOut = 0.35,
 
 	-- "A bit faster": sustained top-speed bonus (studs/sec added) for the window.
 	BoostMagnitude = 14,
 
-	-- Bulldoze: while giant, any kart within PushRadius gets a shove away. It's a
-	-- repeated small fling (a fling, not knockback, since GroundedStep wipes
-	-- airHorizontalVel — a tiny hop is what makes a ground shove actually land).
-	PushRadiusStuds = 11, -- the giant's "reach" (grows with GiantScale)
-	PushOutStudsSec = 46, -- outward shove strength
-	PushUpStudsSec = 14, -- little hop so the shove registers on the ground
-	PushIntervalSec = 0.45, -- min time between shoves on the same victim
+	-- Bulldoze: while giant, any kart you run into is FLUNG away — a hard launch,
+	-- not a gentle shove (still a fling, not knockback, since GroundedStep wipes
+	-- airHorizontalVel — the strong up-speed sends the victim airborne so the big
+	-- outward speed actually carries them flying). Reach scales with the giant's
+	-- size so the bigger body has the bigger hit range.
+	PushRadiusStuds = 13, -- base reach; multiplied by GiantScale at runtime
+	PushOutStudsSec = 115, -- outward launch (well above kart top speed)
+	PushUpStudsSec = 46, -- strong hop so the victim really flies, not just slides
+	PushIntervalSec = 0.6, -- one big hit per contact, not a rapid stutter
 
 	GiantColor = Color3.fromRGB(255, 170, 60),
 }
 
-local ORIG_ATTR = "GiantMode_OrigScale"
-local TOKEN_ATTR = "GiantMode_Token"
+-- SHARED across all scale abilities (see Scale.luau): a Giant cast layered on a
+-- Mini (or vice-versa) reads the TRUE original instead of a mid-transform size,
+-- and the shared token lets a newer cast supersede the other's restore.
+local ORIG_ATTR = Scale.ORIG_ATTR
+local TOKEN_ATTR = Scale.TOKEN_ATTR
 
 local GIANT_SCALE = CONFIG.GiantScale
 local DURATION = CONFIG.Duration
@@ -106,7 +112,8 @@ local function startPushWatcher(giantOwnerId: number)
 
 		local away = myBody.Position - giantBody.Position
 		local flat = Vector3.new(away.X, 0, away.Z)
-		if flat.Magnitude <= CONFIG.PushRadiusStuds then
+		-- Reach grows with the giant's size: a bigger body lands its fling sooner.
+		if flat.Magnitude <= CONFIG.PushRadiusStuds * GIANT_SCALE then
 			nextPush = t + CONFIG.PushIntervalSec
 			local dir = if flat.Magnitude > 1e-3 then flat else Vector3.new(1, 0, 0)
 			Effects.fling(myKart :: Model, dir, CONFIG.PushOutStudsSec, CONFIG.PushUpStudsSec)
@@ -127,6 +134,16 @@ return {
 		-- Until timestamp, no restore RPC).
 		state.hitboxScale = GIANT_SCALE
 		state.hitboxScaleUntil = os.clock() + DURATION
+		-- Plow through: while giant, ignore ALL kart-vs-kart contact (no bounce,
+		-- separation, or stun) so a collision never stops the giant — same
+		-- battering-ram path NitroBoost's Drift+Nitro uses. As a bonus this
+		-- broadcasts `Ramming` (OwnKartView derives it from ramUntil), so any kart
+		-- the giant actually hits is knocked away + briefly stunned on its own
+		-- client — a true on-collision fling on top of the proximity bulldoze.
+		state.ramUntil = os.clock() + DURATION
+		-- Pull the chase camera up + back for the window so the bigger kart fits
+		-- the frame (KartCamera reads this deadline). Auto-clears with the window.
+		state.cameraGiantUntil = os.clock() + DURATION
 	end,
 	-- Authoritative speed bonus, stamped server-side so it replicates and the
 	-- integrator applies it. Separate from the visual scale below.
@@ -216,7 +233,10 @@ return {
 				task.spawn(Scale.tween, character, character:GetScale(), charOriginal, TRANSITION_OUT)
 			end
 
-			if kartCurrent and dustHolder and dustHolder.Parent then
+			-- Always clean THIS activation's dust holder at its window end, even if
+			-- a newer scale ability superseded the shared token (which skips the
+			-- tween). Gating on kartCurrent would leak the rig on a Giant→Mini overlap.
+			if dustHolder and dustHolder.Parent then
 				for _, d in dustHolder:GetDescendants() do
 					if d:IsA("ParticleEmitter") then d.Enabled = false end
 				end
