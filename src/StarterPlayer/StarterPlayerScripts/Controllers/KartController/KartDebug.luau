@@ -2,25 +2,9 @@
 -- Copyright (c) 2026 Catalinz9. All Rights Reserved. Part of the proprietary kart system -- unauthorized use prohibited. See LICENSE. Contact: github.com/SlabDot
 --@title: KartDebug
 --[[
-	Unified kart debug system. Single entry point for HUD + in-world
-	arrows + event logging.
-
-	Architecture:
-	  * HUD = ScreenGui in the corner with text rows (always readable, no
-	    occlusion of the kart). Categorized sections — only enabled ones
-	    render.
-	  * Viz = matte (non-glow) arrows / spheres / lines in the world,
-	    drawn via DebugViz primitives. Auto-clean via Debris.
-
-	Categories (toggle via KartDebug.Categories):
-	  movement   yaw, velocity, steering input arrows + HUD speed/slip
-	  walls      wall contact spheres + force arrow + HUD wall info
-	  ground     ground normal arrow + HUD surface info
-
-	Public:
-	  KartDebug.setup()                 — one-time HUD init
-	  KartDebug.update(opts)            — per render frame
-	  KartDebug.Categories.<cat> = bool — per-cat toggle (live)
+	Unified kart debug: corner HUD text rows + in-world matte arrows/spheres (via
+	DebugViz, auto-cleaned by Debris). Per-category toggles live in KartDebug.Categories
+	(movement / walls / ground). setup() inits the HUD once; update(opts) runs per frame.
 ]]
 
 local Players = game:GetService("Players")
@@ -47,10 +31,9 @@ KartDebug.Categories = {
 	ground = false,
 }
 
--- Snap-tracking: holds last frame's averaged groundY so the
--- ground-debug viz block can log meaningful diffs when it jumps.
+-- Last frame's averaged groundY so the ground-debug block can log jumps.
 local lastAvgY: number? = nil
-local SNAP_DELTA_THRESHOLD = 0.15  -- studs; anything above logs.
+local SNAP_DELTA_THRESHOLD = 0.15
 
 local COLORS = {
 	yaw       = Color3.fromRGB(255, 150, 50),
@@ -65,7 +48,6 @@ local COLORS = {
 	hudErr    = Color3.fromRGB(255, 80, 80),
 }
 
--- ===== HUD =====
 local hud = nil :: any
 
 local function row(parent: Instance, name: string, y: number): TextLabel
@@ -122,13 +104,11 @@ function KartDebug.setup()
 	hud.title.TextColor3 = Color3.fromRGB(160, 220, 255)
 end
 
--- ===== Vector drawing helpers (matte, non-glow via DebugViz Material change) =====
 local function arrow(origin: Vector3, dir: Vector3, length: number, color: Color3, label: string?)
 	if dir.Magnitude < 1e-4 then return end
 	DebugViz.drawArrow(origin, dir.Unit * length, color, label)
 end
 
--- ===== Per-frame update =====
 type UpdateOpts = {
 	state: any,
 	stats: any,
@@ -151,7 +131,6 @@ function KartDebug.update(opts: UpdateOpts)
 	local origin = state.position
 	local yawDir = MathUtil.forwardFromYaw(state.yaw)
 
-	-- HUD text
 	if hud then
 		local slipDeg = math.deg(MathUtil.shortestArcDelta(state.velDirAngle, state.yaw))
 		hud.speed.Text = string.format("v=%6.1f   slip=%5.1f°", state.velocity, slipDeg)
@@ -169,7 +148,6 @@ function KartDebug.update(opts: UpdateOpts)
 			state.wallContactPart or "-",
 			state.wallResponseAmount or 0)
 		hud.wall.TextColor3 = if state.wallHitFlag then COLORS.hudWarn else COLORS.hudOk
-		-- "Why am I stopped" — velocity delta + dominant reason.
 		local dv = state.velocityDelta or 0
 		local reason = state.stopReason or "-"
 		hud.speed.Text = string.format("v=%6.1f  dv=%+5.1f  why=%s",
@@ -206,11 +184,8 @@ function KartDebug.update(opts: UpdateOpts)
 	-- ── Wall arrows / contacts ──
 	if KartDebug.Categories.walls and opts.overlapProbe and opts.overlapProbe.Parent then
 		local probe = opts.overlapProbe
-		-- Forward look-ahead sweep: walks rays forward up to 50 studs,
-		-- skipping past each hit to find the NEXT one, so we can see what's
-		-- coming and how the classifier labels it. Each hit gets a dot +
-		-- classifier label so it's easy to scan a ramp/stair sequence and
-		-- spot a misclassification before driving into it.
+		-- Forward look-ahead sweep: walk rays forward, skipping past each hit to find
+		-- the next, labelling each so a misclassified ramp/stair is easy to spot.
 		local LOOKAHEAD = 50
 		local restingY = (opts.stats and opts.stats.RestingYOffset) or 0
 		local rcp = RaycastParams.new()
@@ -222,9 +197,7 @@ function KartDebug.update(opts: UpdateOpts)
 		local remaining = LOOKAHEAD
 		local foundAny = false
 		local seen: {[Instance]: true} = {}
-		-- Anything below this slope (rise / horizontal-run) is drivable --
-		-- the kart will climb up to meet it. tan(75 deg) ≈ 3.73. A part 10
-		-- studs ahead and 5 up has slope 0.5, way under -- not a wall.
+		-- Slope below this (rise/run) is drivable; the kart climbs to meet it.
 		local MAX_DRIVE_SLOPE = math.tan(math.rad(75))
 		while remaining > 1 do
 			local hit = workspace:Raycast(cursor, yawDir * remaining, rcp)
@@ -234,8 +207,7 @@ function KartDebug.update(opts: UpdateOpts)
 			local horizDist = math.max(0.1,
 				Vector3.new(hit.Position.X - fwdStart.X, 0, hit.Position.Z - fwdStart.Z).Magnitude)
 			local upY = hit.Instance.CFrame.UpVector.Y
-			-- Sample the part top AT THIS XZ via a tiny downcast filtered
-			-- to just this part, so step= matches the surface at the hit.
+			-- Downcast filtered to just this part so step matches the surface at the hit.
 			local downRcp = RaycastParams.new()
 			downRcp.FilterType = Enum.RaycastFilterType.Include
 			downRcp.FilterDescendantsInstances = { hit.Instance }
@@ -244,9 +216,8 @@ function KartDebug.update(opts: UpdateOpts)
 			local topAtXZ = downHit and downHit.Position.Y or hit.Position.Y
 			local step = topAtXZ - (origin.Y - restingY)
 			local slope = step / horizDist
-			-- Wall iff the implied slope from kart wheels to part top is
-			-- steeper than the kart can climb. Distance-aware: a tall part
-			-- far away is just a hill, not a wall.
+			-- Wall iff the wheels-to-top slope is steeper than the kart can climb
+			-- (distance-aware: a tall part far away is a hill, not a wall).
 			local isWall = slope > MAX_DRIVE_SLOPE
 			local color = if isWall then COLORS.wall else COLORS.wallFloor
 			DebugViz.drawSphere(hit.Position, 0.4, color, 0.2,
@@ -254,13 +225,11 @@ function KartDebug.update(opts: UpdateOpts)
 					if isWall then "WALL" else "ok",
 					dist, hit.Instance.Name, upY, step, slope))
 			DebugViz.drawLine(cursor, hit.Position, color, 0.08, nil)
-			-- Step past this hit by adding a small epsilon along motion dir.
 			local advance = (hit.Position - cursor).Magnitude + 0.5
 			remaining = remaining - advance
 			cursor = hit.Position + yawDir * 0.5
 			seen[hit.Instance] = true
-			-- Filter this instance out of subsequent rays so we walk PAST it
-			-- instead of re-hitting the same back face.
+			-- Filter this instance out of later rays so we walk past it, not re-hit it.
 			local exclude = {}
 			for inst, _ in seen do table.insert(exclude, inst) end
 			table.insert(exclude, opts.kartModel)
@@ -279,18 +248,15 @@ function KartDebug.update(opts: UpdateOpts)
 				Color3.fromRGB(100, 100, 100), 0.04, nil, "clear")
 		end
 
-		-- Slide direction arrow when actively scraping (only meaningful
-		-- when motion direction differs from yaw direction noticeably).
+		-- Slide direction arrow while actively scraping.
 		if state.wallHitFlag and math.abs(state.velocity) > 1 then
 			local velDir = MathUtil.forwardFromYaw(state.velDirAngle)
 			DebugViz.drawArrow(origin + Vector3.new(0, 6, 0), velDir * 5,
 				COLORS.slide, "slide")
 		end
 
-		-- wallN visualization with latch. Slide fires per-tick, often only
-		-- on alternating ticks while scraping; without a latch the arrow
-		-- would strobe and be unreadable. Hold the last seen normal for
-		-- LATCH_SECONDS so you can comfortably look at the direction.
+		-- Latch the last wall normal for LATCH_SECONDS: slide fires on alternating
+		-- ticks while scraping, so without a latch the arrow strobes unreadably.
 		local LATCH_SECONDS = 1.0
 		local now = os.clock()
 		if state.wallContactNormal and state.wallContactNormal.Magnitude > 1e-3 then
@@ -313,12 +279,12 @@ function KartDebug.update(opts: UpdateOpts)
 					KartDebug._lastWallPart or "?"))
 		end
 
-		-- WallProbe visualization. 8 rays around the kart at body height.
-		-- Each ray that hits a wall-tilted surface within touching range
-		-- becomes a Contact. This is the EXACT data the slide pipeline
-		-- reacts to -- what you see is what the integrator sees.
+		-- WallProbe viz: the EXACT contacts the slide pipeline reacts to. Pass the
+		-- same ground reference (kart Y minus ride height) so it filters short
+		-- obstacles exactly like the real run.
 		if opts.world and opts.world.rcParams and opts.stats then
-			local contacts = WallProbe.probe(origin, state.yaw, opts.stats, opts.world.rcParams)
+			local vizGroundY = origin.Y - opts.stats.RestingYOffset
+			local contacts = WallProbe.probe(origin, state.yaw, opts.stats, opts.world.rcParams, vizGroundY, state.lastGroundInstance)
 			for _, contact in contacts do
 				local isTrigger = state.wallContactPart == contact.instance.Name
 				local angleDeg = math.deg(math.acos(math.clamp(contact.normal.Y, -1, 1)))
@@ -341,19 +307,10 @@ function KartDebug.update(opts: UpdateOpts)
 		end
 	end
 
-	-- ── SurfaceFollow ray viz ──
-	-- Toggled by P (sets workspace.Kart_GroundY, same flag as the HUD
-	-- ground-Y panel — one keypress turns on both text + in-world viz).
-	-- Two downward raycasts (front + back, matching SurfaceFollow):
-	--   * BLUE = front ray, RED = back ray. Sphere at each hit.
-	--   * Cyan / magenta normal arrows per hit (cyan = tagged road
-	--     UpVector path, magenta = raw hull normal).
-	--   * Dim grey arrow shows the raw hull normal alongside the smooth
-	--     one when the tag substituted (so you can see the noise the
-	--     tag is suppressing).
-	--   * GREEN sphere at the averaged groundY (this is what the
-	--     integrator actually places the kart at).
-	--   * Yellow sphere at the kart's resting Y target.
+	-- SurfaceFollow ray viz (toggled by P / Kart_GroundY). Four corner downcasts:
+	-- front blue / back red spheres, cyan-or-magenta normal arrows (tagged road
+	-- UpVector vs raw hull), grey arrow for the raw normal the tag suppressed, green
+	-- sphere at the averaged groundY the integrator uses, yellow at resting Y target.
 	local groundDebugOn = workspace:GetAttribute("Kart_GroundY") == true
 	if groundDebugOn and opts.stats and opts.world and opts.world.rcParams then
 		local stats = opts.stats
@@ -380,8 +337,7 @@ function KartDebug.update(opts: UpdateOpts)
 		local blHit = workspace:Raycast(blOrigin, down, opts.world.rcParams)
 		local brHit = workspace:Raycast(brOrigin, down, opts.world.rcParams)
 
-		-- Front rays blue/cyan, back rays red/orange so you can tell at
-		-- a glance which corner is hitting what.
+		-- Front rays blue/cyan, back rays red/orange so each corner is distinct.
 		local FL_COL = Color3.fromRGB(80, 160, 255)
 		local FR_COL = Color3.fromRGB(140, 200, 255)
 		local BL_COL = Color3.fromRGB(255, 100, 100)
@@ -443,10 +399,8 @@ function KartDebug.update(opts: UpdateOpts)
 				0.35, COLORS.hudWarn, 0.5, "kart resting Y target")
 		end
 
-		-- ── Snap-event logging ──
-		-- Prints per-frame avg Y delta when it crosses SNAP_DELTA_THRESHOLD.
-		-- With 4 rays the individual deltas are less interesting than the
-		-- aggregate; the avg is what the integrator actually uses.
+		-- Log the avg Y delta when it crosses SNAP_DELTA_THRESHOLD (avg is what the
+		-- integrator uses).
 		if avgY and lastAvgY then
 			local dAvg = avgY - lastAvgY
 			if math.abs(dAvg) >= SNAP_DELTA_THRESHOLD then
@@ -463,28 +417,13 @@ function KartDebug.update(opts: UpdateOpts)
 			COLORS.ground,
 			string.format("state.lastGroundNormal Y=%.3f", intN.Y))
 
-		-- ── Right-side ground-normal rod ──
-		-- Mirror of the welded LEFT chassis-tilt rod created in
-		-- OwnKartView, but this rod is drawn each frame oriented along
-		-- the RAW surface normal (state.lastGroundNormal). Side-by-side
-		-- comparison at runtime:
-		--   * LEFT yellow rod (welded to chassis) → what the chassis is
-		--     ACTUALLY rendering. Tilts as the kart tilts.
-		--   * RIGHT orange rod (this) → what the surface normal SAYS
-		--     the tilt should be, with no smoothing applied.
-		-- If left and right agree, tilt math is working. If left stays
-		-- vertical while right tips with the ground, the chassis isn't
-		-- responding to the normal (server overwrite, smoothing too
-		-- slow, math bug, etc.).
+		-- Right-side rod along the RAW surface normal, mirroring OwnKartView's welded
+		-- LEFT chassis-tilt rod. If the two agree, tilt math works; if the left stays
+		-- vertical while this tips, the chassis isn't following the normal.
 		local fwdDir = MathUtil.forwardFromYaw(state.yaw)
 		local rightDir = Vector3.new(fwdDir.Z, 0, -fwdDir.X)
-		-- Anchor on the side opposite the welded chassis-tilt rod so the
-		-- two are visible side-by-side. Welded rod moved to local -Z, so
-		-- this one goes to local +Z.
+		-- Anchor on local +Z, opposite the welded rod (local -Z), so they sit side-by-side.
 		local rightAnchor = origin + (-rightDir) * 4
-		-- Rod is 10 studs long along the surface normal, centered 5
-		-- studs out from the anchor along the normal so its base sits
-		-- at the kart's roof level.
 		local rodTip = rightAnchor + intN * 10
 		DebugViz.drawLine(rightAnchor, rodTip, Color3.fromRGB(255, 140, 60), 0.4, nil,
 			string.format("GROUND NORMAL rod  n.Y=%.3f angle=%.1fdeg",

@@ -4,26 +4,12 @@
 --@copyright: (c) 2026 Catalinz9. All Rights Reserved. Unauthorized use prohibited. See LICENSE in repo root.
 --@date: 06/03/26
 --[[@description:
-	Server-side chat-command interface for kart system testing. Listens on
-	each player's Chatted signal and dispatches slash commands when the
-	caller passes the access gate.
+	Server-side chat-command interface for kart system testing (Studio
+	iteration). Dispatches slash commands from Chatted when the caller passes
+	the AdminAuth gate; output is server-console print/warn only.
 
-	Output is server-console print/warn only — no UI, no remotes. The goal
-	is fast Studio iteration: grant a paid kart, equip it, respawn it, all
-	without the monetization or selection UI being wired yet.
-
-	Access control (any one passes):
-	  * RunService:IsStudio() — Studio test sessions are always permitted.
-	  * ADMIN_USER_IDS — hardcoded allowlist below. Initially empty; fill
-	    in your own UserId to use these commands in a published build.
-	  * game.CreatorId == player.UserId — the game owner.
-
-	Commands:
-	  /equipkart <kartId>   Switch the active kart via KartService.SetEquippedKart.
-	  /respawnkart          Respawn the active kart in place.
-	  /grantkart <kartId>   Append kartId to OwnedKarts (pre-monetization test path).
-	  /listkarts            Print catalog kartIds + which the player owns.
-	  /karts                Alias for /listkarts.
+	Commands: /equipkart, /respawnkart, /grantkart, /listkarts (/karts),
+	/equipability, /grantability, /listabilities (/abilities).
 ]]
 
 local Players = game:GetService("Players")
@@ -33,8 +19,7 @@ local ServerScriptService = game:GetService("ServerScriptService")
 
 local KartConfigs = require(ReplicatedStorage.Shared.Kart.KartConfigs)
 local AbilityConfigs = require(ReplicatedStorage.Shared.Abilities)
--- Shared admin gate (same allowlist the abuse panel uses). Keeps the two
--- privileged surfaces from drifting apart.
+-- Shared admin gate (same allowlist the abuse panel uses).
 local AdminAuth = require(ServerScriptService.Services.AdminAuth)
 
 local AdminCommands = {}
@@ -51,8 +36,6 @@ export type Deps = {
 	},
 }
 
--- Single shared gate (AdminAuth owns the allowlist). The previous inline copy
--- referenced an undeclared ADMIN_USER_IDS global and crashed attach() at boot.
 local isAdmin = AdminAuth.isAdmin
 
 local function tag(player: Player): string

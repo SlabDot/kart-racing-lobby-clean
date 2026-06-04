@@ -2,22 +2,7 @@
 --@title: KartSwitchController
 --@author: wharkk
 --@date: 05/25/26
---[[@description:
-	Minimal client-side kart selection UI.
-
-	On :Start (after DataController is ready) builds a hidden ScreenGui
-	in PlayerGui with a centered Frame + ScrollingFrame containing one
-	TextButton per owned kart (read from DataController:Get("OwnedKarts")).
-	The currently equipped kart (DataController:Get("EquippedKart")) is
-	highlighted. Tab toggles the frame's visibility (UserInputService,
-	gameProcessedEvent guarded). Clicking a button fires
-	ReplicatedStorage.Events.KartEquipRequest with the kartId via a
-	vanilla RemoteEvent (no codegen step required).
-
-	Refresh:
-	  - OnChange("EquippedKart", ...) re-applies highlight colors.
-	  - OnChange("OwnedKarts", ...) rebuilds buttons.
-]]
+--[[@description: Minimal client-side kart selection UI. Tab toggles a button-per-owned-kart panel; clicking fires KartEquipRequest. ]]
 
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
@@ -188,8 +173,7 @@ function KartSwitchController:Start()
 		buildGui()
 		buildButtons()
 
-		-- Tab toggles visibility. UserInputService directly, NOT InputGather,
-		-- since this is UI input and not part of the kart driving inputs.
+		-- Tab toggles visibility via UserInputService (UI input, not InputGather).
 		UserInputService.InputBegan:Connect(function(input, gameProcessedEvent)
 			if gameProcessedEvent then return end
 			if input.KeyCode == Enum.KeyCode.Tab then
@@ -209,11 +193,7 @@ function KartSwitchController:Start()
 		end)
 
 		if not okEquipped or not okOwned then
-			-- TODO: DataController:OnChange path failed (likely missing or
-			-- the underlying Replica :OnSet has a different shape for these
-			-- keys). Falling back to a 1Hz poll so the UI still refreshes.
-			-- Replace with proper subscriptions once the data shape is
-			-- confirmed.
+			-- TODO: replace this 1Hz-poll fallback with proper OnChange subscriptions once the data shape is confirmed.
 			warn("[KartSwitch] OnChange subscription failed; falling back to 1Hz poll")
 			task.spawn(function()
 				local lastEquipped = DataController:Get("EquippedKart")

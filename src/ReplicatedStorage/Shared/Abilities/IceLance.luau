@@ -1,9 +1,4 @@
---[[
-	IceLance — declarative AbilityKit example (nearest, targeted). Fires an ice
-	lance at the nearest kart: it slows hard and loses grip. `requireTarget` makes
-	the kit auto-refuse a no-target cast (no cooldown burned). The beam draws from
-	the caster to the chosen victim, matching the server effect.
-]]
+-- IceLance: fire an ice lance at the nearest kart — it slows hard and loses grip.
 local Kit = require(script.Parent.Util:WaitForChild("Kit"))
 
 local FROST = Color3.fromRGB(120, 220, 255)

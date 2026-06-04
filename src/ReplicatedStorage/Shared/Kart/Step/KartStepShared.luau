@@ -1,17 +1,7 @@
 --!strict
 -- Copyright (c) 2026 Catalinz9. All Rights Reserved. Part of the proprietary kart system -- unauthorized use prohibited. See LICENSE. Contact: github.com/SlabDot
 --@title: KartStepShared
---[[@description:
-	Shared constants, tuning and helper functions for the kart integrator's
-	per-tick step. Factored out of Integrator so the grounded and airborne
-	branches can each live in their own module (GroundedStep / AirborneStep)
-	while Integrator keeps only the top-of-step bookkeeping, branch dispatch and
-	post-step finalization. Everything here is exactly what it was inline in
-	Integrator -- same values, same logic -- just addressable from three files.
-
-	The branch modules require this and alias the bits they use to bare locals,
-	so their (byte-exact) bodies reference the same names they did inline.
-]]
+--[[@description: Shared constants, tuning and helpers for the kart integrator's per-tick step, so GroundedStep / AirborneStep / Integrator pull them from one place. ]]
 
 local CollectionService = game:GetService("CollectionService")
 
@@ -25,7 +15,7 @@ local Types = require(script.Parent.Parent.Types)
 
 local M = {}
 
--- Re-exported requires (so the branch modules pull everything from one place).
+-- Re-exported requires.
 M.CollectionService = CollectionService
 M.MathUtil = MathUtil
 M.Wallcast = Wallcast
@@ -35,7 +25,6 @@ M.Steering = Steering
 M.DebugFlags = DebugFlags
 M.forwardFromYaw = MathUtil.forwardFromYaw
 
--- Tuning / tags (unchanged values).
 M.CEILING_FLOOR_NORMAL_Y = 0.7
 M.SEAM_NORMAL_Y_DELTA = 0.01
 M.MOTION_FALLBACK_MIN_MAG = 1e-3
@@ -45,6 +34,11 @@ M.WALL_RIDE_TAG = "WallRide"
 M.WALL_RIDE_GRACE_TICKS = 8
 M.WALL_FOLLOW_ALPHA = 0.5
 M.STEER_RESPONSE_RATE = 9.0
+-- Depth-aware depenetration: overlap-push loops move out by the actual WallProbe
+-- penetration (+ skin), capped per iteration. A 1-stud overlap pops free in one
+-- tick; the cap keeps a deep tunnel from reading as a teleport.
+M.WALL_PUSH_SKIN = 0.05
+M.WALL_PUSH_MAX_PER_ITER = 1.0
 M.SPIN_STEER_MULT = 1.6
 M.ACCEL_LAUNCH_MULT = 1.6
 M.ACCEL_TOP_MULT = 0.5
@@ -82,6 +76,13 @@ function M.logOverlapStuck(
 	))
 end
 
+-- Per-iteration push distance for overlap-escape: deepest penetration in the
+-- contact set (+ skin), clamped to [WallOverlapPushDistance, WALL_PUSH_MAX_PER_ITER].
+function M.depenetrationStep(contacts, stats): number
+	local pen = WallProbe.maxPenetration(contacts)
+	return math.clamp(pen + M.WALL_PUSH_SKIN, stats.WallOverlapPushDistance, M.WALL_PUSH_MAX_PER_ITER)
+end
+
 -- Sum-then-normalize the outward direction across a set of WallProbe.Contact
 -- entries. Used by overlap-push loops as the direction to nudge the kart.
 function M.pushDirFromContacts(contacts, fallbackDir: Vector3): Vector3
@@ -98,7 +99,7 @@ end
 -- Decide whether to drop a sweep hit. For ramp-tagged hits, slope-top
 -- contacts drop only when motion is aligned with the slope's horizontal
 -- axis. For everything else, the shared drive-angle threshold decides.
-function M.shouldDropSweepHit(instance: BasePart?, planeNormal: Vector3, motionVec: Vector3, kartY: number): boolean
+function M.shouldDropSweepHit(instance: BasePart?, planeNormal: Vector3, motionVec: Vector3, groundY: number?): boolean
 	if instance and CollectionService:HasTag(instance, M.RAMP_TAG) then
 		if WallClassify.isWallNormal(planeNormal) then
 			return false
@@ -114,8 +115,8 @@ function M.shouldDropSweepHit(instance: BasePart?, planeNormal: Vector3, motionV
 		local alignment = math.abs(motionHoriz.Unit:Dot(slopeHoriz.Unit))
 		return alignment > 0.5
 	end
-	-- Drop if NOT a wall (normal angle + height).
-	return not WallClassify.isWall(planeNormal, instance, kartY)
+	-- Drop if NOT a wall (normal angle + height above the kart's ground level).
+	return not WallClassify.isWall(planeNormal, instance, groundY)
 end
 
 return M

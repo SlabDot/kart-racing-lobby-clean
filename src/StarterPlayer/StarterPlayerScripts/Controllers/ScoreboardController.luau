@@ -2,27 +2,9 @@
 --@author: wharkk
 --@date: 04/23/26
 --[[@description:
-	Final standings shown during the PostRace phase. Clones
-	RowTemplate (child of this controller) once per result row and
-	populates Position, Name, Time, and PlayerIcon. Since races are
-	timed (no lap goal), the Time label displays each player's lap
-	count instead of a finish time. Headshots are fetched via
-	Players:GetUserThumbnailAsync on a background thread and kept
-	in a small LRU cache keyed by UserId so repeat rounds don't
-	refetch while the cache stays bounded across long sessions.
-
-	Expects in StarterGui:
-		Scoreboard (ScreenGui)
-			Panel (Frame)
-				Title (TextLabel)
-				List  (Frame with UIListLayout)
-
-	Expects as a child of this controller:
-		RowTemplate (Frame)
-			Position   (TextLabel)
-			Name       (TextLabel)
-			Time       (TextLabel)
-			PlayerIcon (ImageLabel)
+	Final standings for the PostRace phase. Clones RowTemplate per result row.
+	Races are timed (no lap goal), so the Time label shows lap count, not a finish time.
+	Headshots fetched async into a small UserId-keyed LRU cache.
 ]]
 
 local Players = game:GetService("Players")
@@ -42,8 +24,7 @@ local player = Players.LocalPlayer
 local screenGui: ScreenGui
 local listFrame: Instance
 local template: Frame
--- Set true only when every required GUI part resolved. Guards Start so a missing
--- Scoreboard GUI never blocks the client loader or errors at runtime.
+-- True only when every required GUI part resolved; guards Start against a missing Scoreboard.
 local enabled = false
 
 local thumbnailCache: { [number]: string } = {}
@@ -154,10 +135,7 @@ local function onRoundPhase(payload: any)
 end
 
 function ScoreboardController:Init()
-	-- Time-bounded lookups so a missing/half-built Scoreboard GUI disables this
-	-- controller instead of infinite-yielding and stalling the module loader. The
-	-- RowTemplate now lives INSIDE the Scoreboard ScreenGui (a Rojo-synced script
-	-- can't carry child instances), found recursively.
+	-- Time-bounded lookups so a missing Scoreboard GUI disables this controller, not stalls the loader.
 	local playerGui = player:WaitForChild("PlayerGui")
 	screenGui = playerGui:WaitForChild("Scoreboard", 10) :: ScreenGui
 	if not screenGui then

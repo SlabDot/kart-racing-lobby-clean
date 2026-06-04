@@ -4,79 +4,18 @@
 --@copyright: (c) 2026 Catalinz9. All Rights Reserved. Unauthorized use prohibited. See LICENSE in repo root.
 --@date: 06/03/26
 --[[@description:
-	Pure kinematic integrator. Two branches per tick: GROUNDED and AIRBORNE.
+	Pure kinematic integrator. This file holds top-of-step bookkeeping, branch
+	dispatch (GroundedStep / AirborneStep), and post-step finalize; the per-tick
+	physics lives in those branch modules.
 
-	GROUNDED
-	========
-	Longitudinal velocity from throttle/brake/coast updates a scalar v.
-	Motion direction is state.velDirAngle (= state.yaw outside drift and
-	outside the wall snap). motionVec = forwardFromYaw(velDirAngle) * v * dt.
-
-	Wall response (driven by two contact sources):
-	  - sweep:       forward Blockcast against motionVec. Detects walls
-	                 the kart is moving into. Yields an exact surface
-	                 normal in sweep.planeNormal.
-	  - WallProbe:   8 horizontal raycasts from kart center (kart-local
-	                 forward/back/sides/diagonals) at body height, each
-	                 reaching just past the kart envelope. Each hit with
-	                 a wall-tilted normal is a Contact. Probe is run at
-	                 the pre-motion pose (preContacts), at the post-move
-	                 position (postContacts), and again after yaw rotation
-	                 to drive the rotation-overlap loop. Replaces the
-	                 old GetPartsInPart -> isWallPart -> wallNormalForPart
-	                 chain that was fooled by MeshPart AABBs.
-	The wall response then runs:
-	  1. slideAlongWall(motionVec, wallNormal) projects motion onto the
-	     wall plane, dropping the into-wall component.
-	  2. Head-on collapse: if slide retained < WallSlideCollapseFraction
-	     (0.4 default) of the original magnitude, totalMove := 0. The
-	     kart stops dead instead of vibrating perpendicular to the wall.
-	  3. Post-motion slide projects totalMove against any second wall
-	     (tighter 5% collapse threshold for double-wall freeze).
-	  4. velDirAngle snap: when a single-wall slide actually redirected
-	     motion, velDirAngle := slide direction. Preserves slide
-	     magnitude through the velocity projection at end-of-tick.
-	     Skipped at corners (2+ walls) to keep player's intended
-	     direction stable.
-	  5. Wall-steer: when the player isn't actively steering, yaw
-	     exponentially eases toward wall-parallel with WallSteerTau
-	     (0.35s). Gated on motion attempted; idle karts don't oscillate.
-	  6. Wall-pinned steer override: when wallHitFlag is set, the
-	     player's steer input bypasses Steering.yawRateMagAt's speed
-	     gate and uses LowSpeedYawRate. Without this, slide-induced low
-	     velocity zeroes the speed-gated rampGate and player steer has
-	     no authority.
-
-	Yaw then integrates from player steer (rate * DriftYawMultiplier if
-	drifting). DriftMaxSlipAngle bounds yaw - velDirAngle. Translation-
-	overlap and rotation-clip overlap-and-push loops escape any
-	penetration left by the slide. RAMP-tagged parts are filtered from
-	the wall set so the kart drives over ramps regardless of angle.
-
-	velocity at end of tick = horizMove . forwardFromYaw(velDirAngle) / dt.
-	Combined with the snap above, this preserves glancing-hit speed and
-	naturally zeroes head-on hits.
-
-	AIRBORNE
-	========
-	Throttle/brake inert (preserves momentum). Yaw rate scaled by
-	AirYawRateMultiplier. Horizontal velocity captured at takeoff in
-	airHorizontalVel and decoupled from yaw -- rotating mid-air does NOT
-	change trajectory. Gravity advances verticalVel each tick. Single
-	Blockcast on combined horizontal + vertical motion. Wall hits
-	(|n.Y| <= 0.7) slide horizontally and re-aim airHorizontalVel along
-	the slide; floor/ceiling hits (|n.Y| > 0.7) cancel verticalVel and
-	preserve horizontal remainder.
-
-	justLeftGround set on grounded->airborne transition; consumed by the
-	air branch this same tick to compute ramp launch verticalVel.
-	Forward axis is the kart Body's local -X (mesh visual front).
+	justLeftGround is set on the grounded->airborne transition and consumed by the
+	air branch this same tick to compute ramp launch verticalVel. Forward axis is
+	the kart Body's local -X (mesh visual front).
 
 	Debug flags read via DebugFlags ("Kart_<NAME>" workspace attributes):
-	PHASE_LOG, SLOPE_LOG, STATE_LOG, OVERLAP_LOG, SLOPE_ENTRY, WALL_LOG.
-	All default off. PHASE_LOG and ground/landing prints also fire when
-	workspace.KartGroundDebug attribute is true. Toggle live e.g.:
-	workspace:SetAttribute("Kart_WALL_LOG", true).
+	PHASE_LOG, SLOPE_LOG, STATE_LOG, OVERLAP_LOG, SLOPE_ENTRY, WALL_LOG (default
+	off). PHASE_LOG and ground/landing prints also fire when
+	workspace.KartGroundDebug is true.
 ]]
 
 local CollectionService = game:GetService("CollectionService")
@@ -90,10 +29,8 @@ local AirborneStep = require(script.Parent.AirborneStep)
 
 local Integrator = {}
 
--- The grounded/airborne per-tick branches now live in GroundedStep / AirborneStep
--- (sharing constants + helpers via KartStepShared). This file keeps the top-of-step
--- bookkeeping, the branch dispatch, and the post-step finalize. These aliases are
--- the shared names the remaining top/post code still references.
+-- Aliases the remaining top/post-step code references (branches live in
+-- GroundedStep / AirborneStep, sharing constants via KartStepShared).
 local forwardFromYaw = MathUtil.forwardFromYaw
 local STEER_RESPONSE_RATE = KartStepShared.STEER_RESPONSE_RATE
 local WALL_RIDE_TAG = KartStepShared.WALL_RIDE_TAG
@@ -111,16 +48,13 @@ function Integrator.step(
 ): ()
 	local rcParams = world.rcParams
 	local overlapParams = world.overlapParams
-	-- Capture last tick's wall-contact bit before clearing -- used by the
-	-- DEBUG_WALL_LOG filter so the [WALL] line continues firing on the tick
-	-- after contact ends (useful for diagnosing "did the kart actually leave
-	-- the wall this frame, or just stop registering").
+	-- Last tick's wall-contact bit, captured before clearing so the WALL_LOG line
+	-- keeps firing on the tick after contact ends.
 	local prevWallHitFlag = state.wallHitFlag
 
-	-- Ability-driven runtime size scale (Mini Mode etc). Auto-expires on
-	-- timer so abilities don't need a separate "restore" RPC. When scale
-	-- is in effect we also shrink RestingYOffset so the smaller kart sits
-	-- ON the road instead of hovering at full-size ground clearance.
+	-- Ability-driven runtime size scale (Mini Mode etc), auto-expiring on timer so
+	-- abilities need no "restore" RPC. While scaled we also shrink RestingYOffset so
+	-- the smaller kart sits ON the road instead of hovering.
 	if state.hitboxScaleUntil and os.clock() > state.hitboxScaleUntil then
 		state.hitboxScale = nil
 		state.hitboxScaleUntil = nil
@@ -155,8 +89,7 @@ function Integrator.step(
 		state.bounceStunTicksRemaining -= 1
 	end
 
-	-- Snapshot pre-step pose. Used by the air branch's wallStuck rollback
-	-- (grounded no longer rolls back — see end-of-step block).
+	-- Snapshot pre-step pose for the air branch's wallStuck rollback.
 	local prevPosition = state.position
 	local prevYaw = state.yaw
 	local prevVelDirAngle = state.velDirAngle
@@ -164,18 +97,31 @@ function Integrator.step(
 	local wallStuck = false
 	local prevGrounded = state.onGround
 	local grounded = surface.onGround
-	-- Ground-sticking: if we were grounded last tick and the surface query
-	-- still finds ground close enough, force grounded this tick too. Prevents
-	-- micro-airborne transitions over road bumps (where the kart's Y rises
-	-- briefly past GroundContactEpsilon and the surface query says "airborne"
-	-- — which then fires the air-branch ramp launch on landing = hop). Real
-	-- jumps (positive verticalVel from intentional launch) bypass this.
-	local STICK_GROUND_THRESHOLD = 3.0
-	if not grounded and prevGrounded and surface.groundY ~= nil then
-		local kartGroundDelta = state.position.Y - (surface.groundY + restingYOffset)
-		local notLaunched = math.abs(state.verticalVel or 0) < 5.0
-		if kartGroundDelta < STICK_GROUND_THRESHOLD and notLaunched then
-			grounded = true
+	-- Ground-sticking: if grounded last tick and the surface query still finds
+	-- ground close enough, force grounded this tick too. Prevents micro-airborne
+	-- transitions over road bumps that would fire the air-branch ramp launch on
+	-- landing (= hop). Real jumps (positive verticalVel) bypass this.
+	if state.simSusp then
+		-- Spring-band stick: stay grounded while the chassis sits within
+		-- GroundStickBand above the wheel rest height, unless a real launch
+		-- (verticalVel > 0) is underway. footprintGroundY is count-stable so this
+		-- can't false-trip on a crest.
+		local footY = surface.footprintGroundY or surface.groundY
+		if not grounded and prevGrounded and footY ~= nil then
+			local delta = state.chassisY - (footY + restingYOffset)
+			local notLaunched = (state.verticalVel or 0) < 5.0
+			if delta <= stats.GroundStickBand and notLaunched then
+				grounded = true
+			end
+		end
+	else
+		local STICK_GROUND_THRESHOLD = 3.0
+		if not grounded and prevGrounded and surface.groundY ~= nil then
+			local kartGroundDelta = state.position.Y - (surface.groundY + restingYOffset)
+			local notLaunched = math.abs(state.verticalVel or 0) < 5.0
+			if kartGroundDelta < STICK_GROUND_THRESHOLD and notLaunched then
+				grounded = true
+			end
 		end
 	end
 	state.justLeftGround = prevGrounded and not grounded
@@ -202,12 +148,10 @@ function Integrator.step(
 		end
 	end
 
-	-- Direct, auto-centering steer (Rocket League feel): the smoothed steer eases
-	-- toward the raw key and back to 0 the instant you release, so pressing A/D
-	-- turns and letting go straightens the kart -- no held angle to counter-steer
-	-- out of. Rate-limited so the onset isn't an instant snap. Raw input.steer is
-	-- left as-is for drift-lock, side-FX, and the camera peek; only the yaw
-	-- integration reads steerSmoothed.
+	-- Direct, auto-centering steer: steerSmoothed eases toward the raw key and back
+	-- to 0 on release (press A/D to turn, let go to straighten — no held angle to
+	-- counter-steer out of), rate-limited so the onset isn't an instant snap. Raw
+	-- input.steer stays as-is for drift-lock, side-FX, and the camera peek.
 	do
 		local steerDelta = input.steer - state.steerSmoothed
 		local maxStep = STEER_RESPONSE_RATE * dt
@@ -219,15 +163,11 @@ function Integrator.step(
 		state.steerSmoothed = state.steerSmoothed + steerDelta
 	end
 
-	-- ── Wall-ride entry (grounded → cling) ────────────────────────────────
-	-- Before committing to the grounded branch: if we're driving into a
-	-- WallRide-tagged wall fast enough, convert to airborne THIS tick and seed
-	-- the air-branch wall-ride. We do this here (not in the grounded wall
-	-- response) so the existing, heavily-tuned grounded slide/stop logic is
-	-- untouched — riding is purely additive. Inert unless the feature is on,
-	-- a wall ahead is tagged, and it's steep enough. justLeftGround was already
-	-- computed (as false, since we were grounded), so flipping grounded here
-	-- does NOT trip the ramp-launch path — exactly what we want.
+	-- Wall-ride entry (grounded -> cling): driving into a tagged wall fast enough
+	-- converts to airborne THIS tick and seeds the air-branch wall-ride. Done here
+	-- (not in the grounded wall response) so the tuned grounded slide/stop logic is
+	-- untouched — riding is purely additive. justLeftGround was already computed as
+	-- false, so flipping grounded here does NOT trip the ramp-launch path.
 	if stats.WallRideEnabled and grounded and not state.wallRideActive
 		and state.velocity >= stats.WallRideMinEntrySpeed
 	then
@@ -239,12 +179,11 @@ function Integrator.step(
 			and CollectionService:HasTag(hit.Instance, WALL_RIDE_TAG)
 			and math.abs(hit.Normal.Y) <= stats.WallRideMaxNormalY
 		then
-			-- Redirect momentum ALONG the wall (project out the into-wall part)
-			-- and only commit if that along-wall speed clears the entry bar — so
-			-- a glancing approach grabs on with its speed kept, while a dead
-			-- head-on hit (along-wall ≈ 0) just does the normal wall stop. A
-			-- small upward kick lifts the kart onto the face so it climbs the
-			-- wall instead of skimming the floor and instantly re-landing.
+			-- Redirect momentum along the wall and only commit if that along-wall
+			-- speed clears the entry bar — a glancing approach grabs on with its
+			-- speed kept, a head-on hit (along-wall ≈ 0) does the normal wall stop.
+			-- A small upward kick lifts the kart onto the face so it climbs instead
+			-- of skimming the floor and instantly re-landing.
 			local n = hit.Normal
 			local along = fdir - n * fdir:Dot(n)
 			local alongMag = along.Magnitude
@@ -265,9 +204,8 @@ function Integrator.step(
 		end
 	end
 
-	-- Dispatch the per-tick physics to the grounded or airborne branch module.
-	-- ctx carries the top-of-step locals both branches read; each mutates state
-	-- in place and returns wallStuck for the rollback below.
+	-- ctx carries the top-of-step locals both branches read; each mutates state in
+	-- place and returns wallStuck for the rollback below.
 	local ctx = {
 		rcParams = rcParams,
 		overlapParams = overlapParams,
@@ -310,36 +248,21 @@ function Integrator.step(
 		))
 	end
 
-	-- Anti-tunneling rollback: if any overlap loop exhausted iterations
-	-- without escape, the kart is jammed deeper than the push budget can
-	-- recover. Revert position and yaw to pre-step values and kill velocity
-	-- so the kart bonks the wall rather than tunneling through it; next
-	-- tick's sweep can see the wall again because we're back outside it.
+	-- Anti-tunneling rollback when an overlap loop exhausted its budget.
 	if wallStuck then
 		if grounded then
-			-- Grounded: NO rollback. The overlap-push at end-of-step has
-			-- already moved the kart outward along wall normals as far as the
-			-- iteration budget allowed; committing that position is strictly
-			-- safer than reverting to a prevPosition that may itself be
-			-- inside a wall (= the "snap-back / teleport" feel). If the kart
-			-- ends up briefly inside geometry, next tick's overlap-push
-			-- continues escaping from there. Velocity untouched so the
-			-- player's brake/reverse input compounds across ticks.
+			-- Grounded: NO rollback. The end-of-step overlap-push already moved the
+			-- kart outward as far as the budget allowed; committing that is safer than
+			-- reverting to a prevPosition that may itself be inside a wall (snap-back
+			-- feel). Next tick's push continues escaping. Velocity untouched so
+			-- brake/reverse compounds across ticks.
 		else
-			-- Airborne: revert X/Z so the kart doesn't tunnel, but KEEP Y and
-			-- verticalVel so gravity still pulls it down. We do NOT revert yaw
-			-- here -- the player's steer must land so they can rotate away from
-			-- the wall.
-			--
-			-- Crucially we PRESERVE airHorizontalVel instead of zeroing it.
-			-- Under air control (BalloonBoost) the bend block above re-aims
-			-- horizontal velocity toward yaw, but only when horzSpeed > 0.1.
-			-- Zeroing it left nothing to redirect, so a kart that flew into a
-			-- wall mid-float was pinned forever -- gravity is cut, so it never
-			-- descended past the wall, and every tick wiped the momentum the
-			-- player was trying to build to fly out. Keeping the magnitude lets
-			-- steering rotate the velocity off the wall over a few ticks until
-			-- the sweep clears and the kart slides free.
+			-- Airborne: revert X/Z so the kart doesn't tunnel, but keep Y/verticalVel
+			-- (gravity still pulls down) and yaw (steer must land to rotate away).
+			-- PRESERVE airHorizontalVel: the air-control bend only re-aims when
+			-- horzSpeed > 0.1, so zeroing it pinned a kart that flew into a wall
+			-- mid-float forever (gravity cut, momentum wiped every tick). Keeping the
+			-- magnitude lets steering rotate off the wall until the sweep clears.
 			state.position = Vector3.new(prevPosition.X, state.position.Y, prevPosition.Z)
 			state.velDirAngle = prevVelDirAngle
 		end
@@ -347,15 +270,13 @@ function Integrator.step(
 	end
 
 	state.onGround = grounded
-	-- Landing ends any active air-float modifiers (BalloonBoost / Jump) right
-	-- away instead of lingering to their timers: the nose-down balloon tilt,
-	-- cut gravity, air-control and air-camera all stop the instant we touch
-	-- down. These fields are only set while airborne by those abilities
-	-- (cameraFollowAir is shared with Jump, which also wants the camera back on
-	-- landing), so clearing on the airborne->grounded edge is safe.
+	-- Landing ends any active air-float modifiers (BalloonBoost / Jump) immediately
+	-- instead of lingering to their timers: balloon tilt, cut gravity, air-control
+	-- and air-camera all stop on touchdown. Those fields are only set while airborne,
+	-- so clearing on the airborne->grounded edge is safe.
 	if grounded and not prevGrounded then
-		-- Jump trick is purely cosmetic -- NO landing boost. Just end the flip
-		-- window so ChassisTilt settles upright the instant we touch down.
+		-- Jump trick is cosmetic, no landing boost: just end the flip window so
+		-- ChassisTilt settles upright on touchdown.
 		state.jumpTrickUntil = nil
 		state.gravityScale = nil
 		state.gravityScaleUntil = nil
@@ -366,10 +287,9 @@ function Integrator.step(
 	end
 	state.surfaceName = surface.surfaceName
 
-	-- Velocity-change diagnostic. Slide source (sweep/preOv/postOv/air-sweep)
-	-- actually changes velocity -> blamed first. Push source is shown
-	-- separately in the HUD so the user can see when push loops fired
-	-- without conflating them with slowdown.
+	-- Velocity-change diagnostic. Slide source actually changes velocity so it's
+	-- blamed first; push source is shown separately so push loops aren't conflated
+	-- with slowdown.
 	local postVel = state.velocity
 	local dv = postVel - preTickVel
 	state.velocityDelta = dv

@@ -1,16 +1,9 @@
 --!strict
 -- Copyright (c) 2026 Catalinz9. All Rights Reserved. Part of the proprietary kart system -- unauthorized use prohibited. See LICENSE. Contact: github.com/SlabDot
 --@title: CollisionFX
---[[
-	One-shot spark / smoke burst fired when this kart contacts another.
-	Same module is attached on driver side (fires from local
-	state.collidedThisTick) and spectator side (fires from collision
-	flag in KartPoseBroadcast), so both viewer's effects match.
-
-	Particle emitter is created in code, attached to Body, set to
-	non-emitting. Trigger calls Emit(N) for a single burst. No
-	per-frame state machine, no replication.
-]]
+--[[ One-shot spark/smoke burst when this kart contacts another. Attached on both
+	driver (state.collidedThisTick) and spectator (KartPoseBroadcast flag) sides so
+	effects match. Emitters created non-emitting; trigger() calls Emit(N). ]]
 
 local CollisionFX = {}
 
@@ -37,9 +30,7 @@ function CollisionFX.attach(kartModel: Model): Handle
 		print(string.format("[CollisionFX] attach OK for %s (Body=%s)", kartModel.Name, body.Name))
 	end
 
-	-- Bright yellow-orange spark burst. No explicit Texture so we use
-	-- Roblox's default (known-renders) rather than an asset URI that
-	-- might silently 404 to invisible.
+	-- No explicit Texture: Roblox's default renders, an asset URI might 404 invisible.
 	local sparks = Instance.new("ParticleEmitter")
 	sparks.Name = "_collisionSparks"
 	sparks.Color = ColorSequence.new({
@@ -66,7 +57,6 @@ function CollisionFX.attach(kartModel: Model): Handle
 	sparks.Drag = 3
 	sparks.Parent = body
 
-	-- Big grey smoke puff for visible mass / impact feel.
 	local smoke = Instance.new("ParticleEmitter")
 	smoke.Name = "_collisionSmoke"
 	smoke.Color = ColorSequence.new(Color3.fromRGB(200, 200, 200))
@@ -87,28 +77,21 @@ function CollisionFX.attach(kartModel: Model): Handle
 	smoke.Drag = 2
 	smoke.Parent = body
 
-	-- Audible thud — short, only present on local triggers (server
-	-- replicates the broadcast so both sides hear it locally).
 	local sound = Instance.new("Sound")
 	sound.Name = "_collisionSfx"
-	sound.SoundId = "rbxassetid://138081500"  -- generic impact thud
+	sound.SoundId = "rbxassetid://138081500"
 	sound.Volume = 0.6
 	sound.RollOffMaxDistance = 120
 	sound.RollOffMinDistance = 8
 	sound.Parent = body
 
-	-- Throttle: 1.2s — at racing speeds you can rack up multiple
-	-- collisions per second when bumping aggressively. Without this the
-	-- particle burst + thud sound stack into a continuous mess. Long
-	-- cooldown reads each "encounter" as one event, not a string of
-	-- micro-bumps.
+	-- Throttle so aggressive bumping reads as one encounter instead of stacking
+	-- bursts/thuds into a continuous mess.
 	local COOLDOWN_S = 1.2
 	local lastTriggered = 0
 
 	local function trigger()
-		-- A cloaked (invisible) kart must not emit collision sparks/smoke/thud —
-		-- that would reveal its position to opponents. Synced clock matches the
-		-- Effect_Cloak_Until stamp (Effects.luau).
+		-- A cloaked kart must not emit FX or it reveals its position to opponents.
 		local cloakUntil = kartModel:GetAttribute("Effect_Cloak_Until")
 		if typeof(cloakUntil) == "number" and workspace:GetServerTimeNow() <= cloakUntil then
 			return

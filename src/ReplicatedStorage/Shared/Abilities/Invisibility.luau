@@ -1,25 +1,22 @@
 --!strict
+--@title: Abilities.Invisibility
+
+local Runtime = require(script.Parent.Util:WaitForChild("Runtime"))
+
 local Debris = game:GetService("Debris")
 local TweenService = game:GetService("TweenService")
-
 local Karts = require(script.Parent.Util:WaitForChild("Karts"))
 local Assets = require(script.Parent.Util:WaitForChild("Assets"))
 local VFX = require(script.Parent.Util:WaitForChild("VFX"))
-local Effects = require(script.Parent.Util:WaitForChild("Effects"))
 
 local ABILITY_ID = "Invisibility"
 
 local CONFIG = {
 	Duration = 12.0,
-	-- The activator stays faintly visible (so they can steer) with an energy
-	-- outline. Everyone else loses the kart entirely. Allies are treated like
-	-- opponents here (fully hidden) — the untargetable gate already protects you,
-	-- so teammates don't need to see you to avoid friendly fire.
 	SelfTarget = 0.62,
 	OpponentTarget = 1.0,
-	HideTime = 0.35, -- dissolve-out
-	RevealTime = 0.4, -- materialize-in
-
+	HideTime = 0.35,
+	RevealTime = 0.4,
 	GhostColor = Color3.fromRGB(150, 215, 255),
 	FlashColor = Color3.fromRGB(225, 245, 255),
 	OutlineColor = Color3.fromRGB(130, 235, 255),
@@ -34,12 +31,8 @@ local REVEAL_TIME = CONFIG.RevealTime
 local GHOST_COLOR = CONFIG.GhostColor
 local FLASH_COLOR = CONFIG.FlashColor
 
--- Persisted per-instance so a re-activation that lands while a fade is still
--- live doesn't capture the already-faded value as "original".
 local ORIG_ATTR = "Invisibility_Orig"
--- Bumped per activation; stale restore tasks compare and skip when superseded.
 local TOKEN_ATTR = "Invisibility_Token"
--- Mirrors the server-stamped cloak deadline (Effects.cloak / Effect_Cloak_Until).
 local CLOAK_ATTR = "Effect_Cloak_Until"
 
 local FADE_OUT = TweenInfo.new(HIDE_TIME, Enum.EasingStyle.Quad, Enum.EasingDirection.Out)
@@ -53,9 +46,6 @@ local function isEmitter(inst: Instance): boolean
 	return inst:IsA("ParticleEmitter") or inst:IsA("Beam") or inst:IsA("Trail") or inst:IsA("Light")
 end
 
--- Tween one instance toward `target`, recording its original transparency once.
--- We only ever push MORE transparent (math.max) so a part that was already
--- hidden (e.g. balloon props mid-float) is never revealed.
 local function fadeInst(inst: Instance, target: number, tween: TweenInfo)
 	if not isFadeable(inst) then return end
 	if inst:GetAttribute(ORIG_ATTR) == nil then
@@ -85,9 +75,6 @@ local function restoreModel(model: Model, tween: TweenInfo)
 	end
 end
 
--- Disable every emitter/beam/trail/light so a fully-hidden kart leaves no
--- particle / beam / light trail for opponents. Captures the prior Enabled
--- state into `store` for a faithful restore.
 local function setEmitters(model: Model, enabled: boolean, store: { [Instance]: boolean })
 	for _, d in model:GetDescendants() do
 		if isEmitter(d) then
@@ -118,9 +105,6 @@ local function tokenStillCurrent(inst: Instance, token: number): boolean
 	return inst:GetAttribute(TOKEN_ATTR) == token
 end
 
--- Reveal at the replicated deadline (set by the server) so every client
--- un-cloaks together regardless of activation-broadcast latency. Falls back
--- to DURATION if the attribute hasn't replicated to this client yet.
 local function cloakRemaining(kart: Model): number
 	local until_ = kart:GetAttribute(CLOAK_ATTR)
 	if typeof(until_) == "number" then
@@ -128,8 +112,6 @@ local function cloakRemaining(kart: Model): number
 	end
 	return DURATION
 end
-
--- ===== Juicy vanish / reveal VFX =====
 
 local function wisps(pos: Vector3, color: Color3, count: number, up: boolean)
 	for _ = 1, count do
@@ -155,8 +137,6 @@ local function wisps(pos: Vector3, color: Color3, count: number, up: boolean)
 	end
 end
 
--- Vanish: implode a ring + core inward to a point with rising wisps — reads as
--- "pulled out of reality". Telegraph everyone sees, so cloaking has counterplay.
 local function vanishBurst(pos: Vector3, color: Color3, skinId: string?)
 	if Assets.spawnVFX(ABILITY_ID, "VanishBurst", workspace, CFrame.new(pos), 1.5, skinId) then
 		return
@@ -166,7 +146,6 @@ local function vanishBurst(pos: Vector3, color: Color3, skinId: string?)
 	wisps(pos, color, 7, true)
 end
 
--- Reappear: bright flash + expanding ring/core + settling sparks.
 local function reappearBurst(pos: Vector3, color: Color3, skinId: string?)
 	if Assets.spawnVFX(ABILITY_ID, "ReappearBurst", workspace, CFrame.new(pos), 1.2, skinId) then
 		return
@@ -177,38 +156,28 @@ local function reappearBurst(pos: Vector3, color: Color3, skinId: string?)
 	wisps(pos, color, 6, false)
 end
 
-return {
+return Runtime.compile({
 	Id = "Invisibility",
 	Name = "Invisibility",
 	Icon = "👻",
 	Description = "Cloak for 12s: opponents can't see OR target you. You stay faintly visible with an energy outline so you can still steer.",
 	Cooldown = 18.0,
-	Config = CONFIG,
-	-- Authoritative untargetable window. Stamp the Cloak effect on the server so
-	-- it replicates: opponents' targeting (Karts.opponents / Targeting) skips a
-	-- cloaked kart, and CollisionFX / TeammateMarker read it to stay silent. No
-	-- Apply — there's no physics change, only render + targetability.
-	OnServerActivated = function(ownerId: number)
-		local kart = Karts.findByOwner(ownerId)
-		if not kart then return end
-		Effects.cloak(kart, DURATION)
-	end,
-	-- Per-client render. The activator sees a cloaked-with-outline kart; everyone
-	-- else loses it entirely (geometry dissolved out + every emitter/beam/light
-	-- disabled so nothing leaks the position).
+	Shape = "self",
+
+	Steps = {
+		-- Authoritative untargetable cloak: replicates so opponents' targeting skips the
+		-- kart and CollisionFX/TeammateMarker stay silent.
+		{ prim = "effect", on = "server", kind = "cloak", duration = DURATION },
+	},
+
 	OnActivated = function(ownerId: number, _abilityId: string, kartModel: Model?)
 		local kart = kartModel or Karts.findByOwner(ownerId)
 		if not kart then return end
 		local body = Karts.getBody(kart)
 		local isSelf = Karts.isLocalActivator(ownerId)
 		local character = Karts.getRiderCharacter(ownerId)
-		-- Equipped skin (if any) drives every authored-asset lookup below; each
-		-- call falls back to the procedural look when the slot is absent.
 		local skinId = Karts.getSkin(kart, ABILITY_ID)
 
-		-- Vanish telegraph (everyone): flash the kart white, then dissolve into
-		-- the implode burst. This is the tell that lets nearby racers know
-		-- someone just cloaked here.
 		if body then
 			vanishBurst(body.Position, GHOST_COLOR, skinId)
 			Assets.playSound(ABILITY_ID, "Vanish", body, 0.6, skinId)
@@ -217,7 +186,6 @@ return {
 
 		local target = if isSelf then SELF_TARGET else OPPONENT_TARGET
 
-		-- Dissolve geometry out.
 		fadeModel(kart, target, FADE_OUT)
 		local kartToken = nextToken(kart)
 		if character then
@@ -229,8 +197,6 @@ return {
 		local selfHolders: { Instance } = {}
 
 		if not isSelf then
-			-- Opponent/ally view: after the dissolve, kill every emitter/beam/
-			-- trail/light so no particle or glow leaks the kart's position.
 			task.delay(HIDE_TIME, function()
 				if not tokenStillCurrent(kart, kartToken) then return end
 				setEmitters(kart, false, emitterStore)
@@ -239,8 +205,6 @@ return {
 				end
 			end)
 		elseif body then
-			-- Self view: energy outline so you can clearly track your own cloaked
-			-- kart (Occluded so it never shows through walls), plus shimmer wisps.
 			local hl = Instance.new("Highlight")
 			hl.Name = "Invisibility_Outline"
 			hl.FillColor = GHOST_COLOR
@@ -280,8 +244,6 @@ return {
 			end
 		end
 
-		-- Robustness: parts/effects that stream in or are welded on mid-cloak
-		-- (e.g. another ability's props) still get hidden. Dropped at reveal.
 		local addedConn = kart.DescendantAdded:Connect(function(d)
 			if not tokenStillCurrent(kart, kartToken) then return end
 			if isFadeable(d) then
@@ -294,7 +256,6 @@ return {
 			end
 		end)
 
-		-- Reveal at the replicated deadline so all clients un-cloak in sync.
 		task.delay(cloakRemaining(kart), function()
 			addedConn:Disconnect()
 			local reappearPos: Vector3? = if body and body.Parent then body.Position else nil
@@ -309,7 +270,6 @@ return {
 
 			for _, h in selfHolders do
 				if h:IsA("Attachment") then
-					-- Let in-flight shimmer particles finish naturally.
 					for _, pe in h:GetDescendants() do
 						if pe:IsA("ParticleEmitter") then
 							(pe :: any).Enabled = false
@@ -330,4 +290,4 @@ return {
 			end
 		end)
 	end,
-}
+})

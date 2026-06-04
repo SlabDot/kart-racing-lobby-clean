@@ -2,10 +2,9 @@
 --@author: wharkk
 --@date: 04/22/26
 --[[@description:
-	Client side wrapper for the Replica the DataService creates for the
-	local player. Exposes generic Get on the current Data table plus
-	OnChange subscriptions with dot or array path access, and fires
-	Ready once the first replica arrives.
+	Client wrapper for the local player's DataService Replica. Generic Get over the
+	Data table, OnChange subscriptions (dot or array path), fires Ready on first
+	replica.
 
 	API:
 		DataController:IsReady(): boolean

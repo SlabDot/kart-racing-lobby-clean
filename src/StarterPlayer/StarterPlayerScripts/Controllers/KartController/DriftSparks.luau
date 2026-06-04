@@ -2,19 +2,9 @@
 -- Copyright (c) 2026 Catalinz9. All Rights Reserved. Part of the proprietary kart system -- unauthorized use prohibited. See LICENSE. Contact: github.com/SlabDot
 --@title: DriftSparks
 --[[@description:
-	Per-kart Mario-Kart-style drift sparks. While the kart is power-sliding
-	(state.drift, grounded, moving), two emitters at the rear corners throw
-	sparks whose COLOUR escalates with the drift charge tier -- the classic
-	"the longer you hold, the hotter the sparks" tell:
-	  tier 0  warm white  (charging toward the first boost)
-	  tier 1  blue
-	  tier 2  orange
-	  tier 3  pink/purple (max charge)
-	So you can read your boost level at a glance, and the higher tiers look
-	progressively cooler. Pure cosmetic, no replication.
-
-	attach(kartModel, state) -> Handle{ detach }. One Heartbeat per kart;
-	colour/rate only update on a tier change, not every frame.
+	Per-kart drift sparks whose colour escalates with charge tier (warm white -> blue
+	-> orange -> pink), so boost level reads at a glance. Cosmetic, no replication.
+	One Heartbeat per kart; colour/rate update only on a tier change.
 ]]
 
 local RunService = game:GetService("RunService")

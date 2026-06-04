@@ -2,24 +2,10 @@
 -- Copyright (c) 2026 Catalinz9. All Rights Reserved. Part of the proprietary kart system -- unauthorized use prohibited. See LICENSE. Contact: github.com/SlabDot
 --@title: KartCollisionGroups
 --[[
-	One place for all collision-group setup and per-part assignment used by
-	the kart system. Keeps KartService focused on netcode and lifecycle.
-
-	The MagnetActive group is used to temporarily swap a kart's Body group
-	while a magnet/pair effect is active, so paired karts pass through each
-	other without disturbing collision behaviour against other karts/track.
-
-	Exposes:
-	  .Groups                                       -- group name constants
-	  .setup()                                      -- register groups and configure pairwise matrix
-	  .prepareKartVisualPart(part)
-	  .prepareKartModelCollision(kartModel, body)
-	  .applyCharacterCollisionGroup(character)
-	  .bindCharacterCollision(player, character)    -- owns the DescendantAdded conn
-	  .unbindCharacterCollision(player)
-	  .classifyTrackPart(part, opts)                -- ramps + track auto-tagging
-	  .setKartGroup(kart, groupName)                -- per-effect group swap on Body
-	  .restoreKartGroup(kart)                       -- undo setKartGroup
+	All collision-group setup and per-part assignment for the kart system.
+	MagnetActive temporarily swaps a kart's group while a magnet/pair effect is
+	active so paired karts pass through each other without disturbing other
+	kart/track collisions.
 ]]
 
 local CollectionService = game:GetService("CollectionService")
@@ -139,8 +125,7 @@ export type ClassifyOptions = {
 	vfxFolder: Folder?,
 }
 
--- Classify world parts into the right collision group. Skips parts that
--- belong to karts, spawns or VFX (which have their own groups already).
+-- Classify world parts into a collision group. Skips kart/spawn/VFX parts.
 function KartCollisionGroups.classifyTrackPart(part: BasePart, opts: ClassifyOptions)
 	if part:IsDescendantOf(opts.kartsFolder) then return end
 	if opts.spawnsFolder and part:IsDescendantOf(opts.spawnsFolder) then return end
@@ -153,14 +138,10 @@ function KartCollisionGroups.classifyTrackPart(part: BasePart, opts: ClassifyOpt
 	end
 end
 
--- Swap the collision group of every kart part currently in the
--- COLLIDING group (G.Kart / "Probes"). The Body itself sits in
--- G.KartVisual / "KartGhost" (non-colliding), so swapping just the
--- Body has no physical effect — the part that actually bumps other
--- karts is the overlapProbe (Spawn.luau:219 sets it to G.Kart).
--- Originals saved per-part as an attribute so restoreKartGroup can
--- put each one back exactly where it was. Idempotent: parts already
--- holding a SavedCollisionGroup attribute are skipped.
+-- Swap the group of every kart part in the colliding group (G.Kart). The
+-- overlapProbe is the part that bumps other karts; Body is non-colliding.
+-- Saves originals per-part so restoreKartGroup can undo. Idempotent: parts
+-- already holding SavedCollisionGroup are skipped.
 function KartCollisionGroups.setKartGroup(kart: Model, groupName: string): boolean
 	local found = false
 	for _, p in kart:GetDescendants() do
@@ -175,8 +156,7 @@ function KartCollisionGroups.setKartGroup(kart: Model, groupName: string): boole
 	return found
 end
 
--- Restore every kart part's collision group from its saved attribute.
--- No-op for parts that were never swapped.
+-- Restore every swapped kart part's group from its saved attribute.
 function KartCollisionGroups.restoreKartGroup(kart: Model)
 	for _, p in kart:GetDescendants() do
 		if not p:IsA("BasePart") then continue end

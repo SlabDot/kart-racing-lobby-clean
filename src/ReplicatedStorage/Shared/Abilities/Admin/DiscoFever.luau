@@ -1,12 +1,6 @@
 --!strict
---[[
-	DiscoFever ("Dance Party") — drop a disco ball over your head and force every
-	kart nearby to boogie: a goofy dizzy wobble + a speed sap so they can't drive
-	straight, while the floor strobes in disco colours. Nobody escapes the dance.
-
-	Slow + wobble are deliberately MILD (momentum-preserving, never a freeze —
-	game-feel rule); the comedy is the synchronized flailing, not a stun.
-]]
+-- DiscoFever ("Dance Party") — forces nearby karts into a wobble + speed sap.
+-- Slow + wobble are deliberately MILD (momentum-preserving, never a freeze — game-feel rule).
 
 local Debris = game:GetService("Debris")
 
@@ -44,14 +38,12 @@ return {
 	end,
 
 	OnActivated = function(ownerId: number, _abilityId: string, _kartModel: Model?, ctx: Karts.ForceCtx?)
-		-- The disco ball hovers over the epicentre kart (the forced victim on an
-		-- admin cast, else the caster) and follows it.
+		-- Epicentre is the forced victim on an admin cast, else the caster.
 		local epicentreId = if ctx and ctx.forcedVictimId then ctx.forcedVictimId else ownerId
 		local kart = Karts.findByOwner(epicentreId)
 		local body = Karts.getBody(kart)
 		if not (kart and body) then return end
 
-		-- Disco ball that hovers above the activator and follows the kart.
 		local ball = Instance.new("Part")
 		ball.Name = "DiscoBall"
 		ball.Shape = Enum.PartType.Ball
@@ -62,8 +54,7 @@ return {
 		ball.CanQuery = false
 		ball.CanTouch = false
 		ball.CFrame = body.CFrame * CFrame.new(0, 8, 0)
-		-- Same follow pattern GiantMode uses for its welded dust: unanchor first,
-		-- weld to the (unanchored, network-owned) body, then parent into the world.
+		-- Welded-follow gotcha: unanchor first, weld to the network-owned body, THEN parent into the world.
 		ball.Anchored = false
 		local weld = Instance.new("WeldConstraint")
 		weld.Part0 = body
@@ -79,7 +70,6 @@ return {
 
 		VFX.burstRing(body.Position, CONFIG.BallColors[1], 1, CONFIG.Radius, 0.5)
 
-		-- Strobe the colours for the duration, then clean up.
 		task.spawn(function()
 			local i = 0
 			while ball.Parent do

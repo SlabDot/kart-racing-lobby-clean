@@ -2,22 +2,16 @@
 -- Copyright (c) 2026 Catalinz9. All Rights Reserved. Part of the proprietary kart system -- unauthorized use prohibited. See LICENSE. Contact: github.com/SlabDot
 --@title: KartUnstuck
 --[[
-	"My kart is stuck against a wall / flipped over" recovery flow.
-
-	findSafePosition() raycasts down from above and tries lifts upward
-	until Wallcast.overlap finds no penetration. Returns the safe pose
-	or a failure reason. resetKartAt() snaps the kart there.
-
-	sendResult() centralises the Zap reply payload shape used by the
-	client-side "Kart unstuck / Unstuck failed" notification.
+	Kart unstuck/recovery. findSafePosition() raycasts down and lifts upward
+	until Wallcast.overlap finds no penetration; resetKartAt() snaps the kart
+	there; sendResult() fires the client notification reply.
 ]]
 
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 
 local KartUnstuck = {}
 
--- Resolves the KartUnstuckResult vanilla RemoteEvent that Inbound.luau
--- creates at server load. Called lazily so we don't fight load order.
+-- Resolves the KartUnstuckResult RemoteEvent lazily to avoid load-order races.
 local function getResultRemote(): RemoteEvent?
 	local folder = ReplicatedStorage:FindFirstChild("Events")
 	if not folder then return nil end
@@ -25,15 +19,13 @@ local function getResultRemote(): RemoteEvent?
 	return if r and r:IsA("RemoteEvent") then r else nil
 end
 
--- Tuning. All unstuck-specific, only this module needs them.
 KartUnstuck.LIFT = 4
 KartUnstuck.MAX_LIFT = 10
 KartUnstuck.LIFT_STEP = 2
 KartUnstuck.RAY_UP = 80
 KartUnstuck.RAY_DOWN = 220
 
--- Minimal kart shape this module needs. Loose typing so KartService's
--- richer KartInstance type assigns cleanly.
+-- Minimal kart shape this module needs (loose so KartInstance assigns cleanly).
 export type KartLike = {
 	rootPart: BasePart,
 	overlapProbe: BasePart,
@@ -50,8 +42,7 @@ local function collisionQueryPosition(position: Vector3): Vector3
 	return Vector3.new(position.X, 0, position.Z)
 end
 
--- Wallcast is passed in (instead of require'd) because the module is host-
--- agnostic and Wallcast carries global state that the host already manages.
+-- Wallcast is passed in (not require'd) to keep this module host-agnostic.
 function KartUnstuck.findSafePosition(inst: KartLike, Wallcast: any): (Vector3?, Vector3?, Instance?, string?)
 	local origin = inst.state.position + Vector3.new(0, KartUnstuck.RAY_UP, 0)
 	local direction = Vector3.new(0, -(KartUnstuck.RAY_UP + KartUnstuck.RAY_DOWN), 0)

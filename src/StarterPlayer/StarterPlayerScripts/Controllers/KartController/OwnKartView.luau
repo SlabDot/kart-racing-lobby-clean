@@ -2,29 +2,16 @@
 -- Copyright (c) 2026 Catalinz9. All Rights Reserved. Part of the proprietary kart system -- unauthorized use prohibited. See LICENSE. Contact: github.com/SlabDot
 --@title: OwnKartView
 --[[
-	Driver-side view for the local player's kart under the network-ownership
-	sync model.
-
-	The server has given this client physics ownership of the kart Body. We
-	run the Tick integrator at a fixed step (60 Hz), write Body.CFrame each
-	step, and the Roblox engine replicates those writes to every other
-	client at native rate with built-in receive-side smoothing. No snapshot
-	round-trip, no server reconcile, no replay buffer, no render chase.
-
-	Things we still do client-side:
-	  * Fixed-step accumulator drives Tick.run(state, input, world, stats).
-	  * Pose write: PivotTo to the post-tick CFrame.
-	  * Publish "Velocity" / "Yaw" attributes so RemoteContactProvider on
-	    other clients can run their kart-vs-kart contact predictor against
-	    a known velocity (not derived from Body.CFrame deltas).
-	  * Listen for the server's UnstuckTick attribute to re-bootstrap state
-	    from Body.CFrame after a server-driven teleport.
+	Driver-side view for the local player's network-owned kart. Runs the Tick
+	integrator at a fixed 60Hz step, writes Body.CFrame each step (replicated to
+	peers by the engine), publishes pose attributes for other clients'
+	RemoteContactProvider, and re-bootstraps from Body.CFrame on the server's
+	UnstuckTick. No server reconcile, replay buffer, or render chase.
 ]]
 
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local RunService = game:GetService("RunService")
-local StarterGui = game:GetService("StarterGui")
 
 local Shared = ReplicatedStorage:WaitForChild("Shared")
 local Utilities = Shared:WaitForChild("Utilities")
@@ -37,9 +24,6 @@ local MathUtil = require(Kart:WaitForChild("MathUtil"))
 local SuspensionPhysics = require(Kart:WaitForChild("SuspensionPhysics"))
 local ModuleUtils = require(Utilities:WaitForChild("ModuleUtils"))
 local KartRemotes = (function()
-	-- Vanilla RemoteEvent lookup helpers. Replace the prior ZapClient
-	-- require — the codegen step was fragile and silently broke any
-	-- event whose codegen lagged the IDL.
 	local function eventsFolder(): Folder
 		return ReplicatedStorage:WaitForChild("Events") :: Folder
 	end
@@ -71,18 +55,14 @@ local SpeedHUD = require(script.Parent:WaitForChild("SpeedHUD"))
 local CollisionFX = require(script.Parent:WaitForChild("CollisionFX"))
 local RemoteContactProvider = require(script.Parent:WaitForChild("RemoteContactProvider"))
 local KartDebug = require(script.Parent:WaitForChild("KartDebug"))
+local OwnKartViewUnstuck = require(script.Parent:WaitForChild("OwnKartView_Unstuck"))
 local DebugFlags = require(Kart:WaitForChild("DebugFlags"))
 
--- Cap on sim ticks per Heartbeat so a single long hitch doesn't burn CPU
--- catching up indefinitely. Anything dropped is silently skipped — the kart
--- just doesn't move during the hitch, which is correct.
+-- Cap sim ticks per Heartbeat so one long hitch doesn't burn CPU catching up;
+-- dropped ticks are skipped (the kart just doesn't move during the hitch).
 local MAX_SIM_TICKS_PER_HEARTBEAT = 4
 
--- Vanilla UnreliableRemoteEvent for high-frequency driver-to-server pose
--- updates. Created server-side in KartService/Net/Inbound.luau. We use a
--- plain remote (not Zap) because the Zap-generated client is regenerated
--- by hand-running the plugin, and the pose hot path can't quietly noop
--- when the codegen is behind the IDL.
+-- UnreliableRemoteEvent for high-frequency driver-to-server pose updates.
 local eventsFolder = ReplicatedStorage:WaitForChild("Events", 30)
 local kartPoseRemote: UnreliableRemoteEvent? = nil
 if eventsFolder then
@@ -93,25 +73,6 @@ if eventsFolder then
 end
 if not kartPoseRemote then
 	warn("[OwnKartView] KartPoseUpdate remote missing — peers will see frozen karts")
-end
-
-local function showUnstuckResult(result)
-	local success = result.Success == true
-	local reason = tostring(result.Reason or "Failed")
-	local text = reason
-	if reason == "Cooldown" then
-		text = string.format("Cooldown %.1fs", tonumber(result.CooldownRemaining) or 0)
-	end
-	local ok = pcall(function()
-		StarterGui:SetCore("SendNotification", {
-			Title = if success then "Kart unstuck" else "Unstuck failed",
-			Text = text,
-			Duration = 2,
-		})
-	end)
-	if not ok then
-		if success then print("[Kart] Unstuck succeeded") else warn("[Kart] Unstuck failed: " .. text) end
-	end
 end
 
 local function inferBoostMagnitudeFallback(): number
@@ -135,10 +96,7 @@ export type Handle = {
 
 local OwnKartView = {}
 
--- Build marker, do not remove — proves which version of this file is
--- actually loaded in Studio. If the error you're seeing references a
--- line that doesn't match the current source, this print will be
--- silent and you're running cached code.
+-- Build marker: proves which version of this file Studio actually loaded.
 print("[OwnKartView] BUILD: collision-fx-fix-v2 loaded")
 
 function OwnKartView.attach(kartModel: Model, kartId: string): Handle
@@ -167,8 +125,7 @@ function OwnKartView.attach(kartModel: Model, kartId: string): Handle
 	local snapshotBoostMagnitudeFallback = inferBoostMagnitudeFallback()
 	local viewTrove = ModuleUtils.Trove.new()
 
-	-- Kart-kart contact provider. Reads other karts' position/velocity
-	-- attributes to feed the integrator's bump resolver.
+	-- Kart-vs-kart contact provider feeding the integrator's bump resolver.
 	local contactProvider = RemoteContactProvider.new({
 		kartModel = kartModel,
 		rootPart = rootPart,
@@ -188,61 +145,45 @@ function OwnKartView.attach(kartModel: Model, kartId: string): Handle
 	end)
 
 	local accumulator = 0
-	-- Wall-clock of the most recent fixedStep, used to interpolate the render
-	-- pose. The Heartbeat `accumulator` can't drive the render alpha: Heartbeat
-	-- runs AFTER RenderStep within a frame, so the render bind would read last
-	-- frame's leftover, giving ~1-tick latency at 60/30 fps and a sawtooth at
-	-- odd framerates. Measuring elapsed time since the last tick at RENDER time
-	-- is framerate-independent and smooth (mirrors RemoteKartView).
+	-- Wall-clock of the last fixedStep, used for the render alpha. The Heartbeat
+	-- accumulator can't drive it (Heartbeat runs after RenderStep, giving ~1-tick
+	-- latency); measuring elapsed time at render is framerate-independent.
 	local lastTickClock = os.clock()
 	local latestInput: Types.Input? = nil
 	local clientTick = 0
-	-- Outbound pose sequence — monotonically incrementing. Server forwards
-	-- it; spectators use it to discard out-of-order broadcasts (the
-	-- KartPoseBroadcast is UnreliableRemoteEvent → can deliver out of
-	-- order on lossy networks, briefly setting the kart back in time).
+	-- Monotonic outbound pose sequence; spectators discard out-of-order broadcasts
+	-- (KartPoseBroadcast is Unreliable).
 	local outSeq = 0
 
-	-- Per-tick wall-hit / collision pulse counters. Spectators detect the
-	-- attribute value change (not its absolute number) and trigger a
-	-- one-frame VFX. Saves having to flip a boolean back to false.
+	-- Wall-hit / collision pulse counters: spectators trigger one-frame VFX on the
+	-- value CHANGE, so we never have to flip a bool back.
 	local wallHitPulse = 0
 	local collidedPulse = 0
-	-- Forward-declared so publishContactAttributes below captures it as
-	-- an upvalue. The actual assignment happens further down in attach()
-	-- (CollisionFX.attach call). Without this forward declaration the
-	-- name resolves as global (nil) at function-define time and we get
-	-- "attempt to index nil with 'trigger'" on first collision.
+	-- Forward-declared so publishContactAttributes captures it as an upvalue;
+	-- without this it resolves as nil global and indexing .trigger errors.
 	local collisionFxHandle: CollisionFX.Handle? = nil
 	local function publishContactAttributes()
-		-- Local-only attributes (RemoteContactProvider on this client reads
-		-- these for kart-vs-kart contact prediction). Client-set attributes
-		-- do NOT replicate to other clients; cross-client pose sync goes via
-		-- the KartPoseUpdate Unreliable event below.
+		-- Local-only attributes for this client's RemoteContactProvider; client-set
+		-- attrs don't replicate, so cross-client pose goes via KartPoseUpdate below.
 		local cosA = math.cos(state.velDirAngle)
 		local sinA = math.sin(state.velDirAngle)
 		local velVec = Vector3.new(-cosA * state.velocity, 0, sinA * state.velocity)
 		kartModel:SetAttribute("SnapPosition", state.position)
 		kartModel:SetAttribute("SnapYaw", state.yaw)
 		kartModel:SetAttribute("SnapVelocity", velVec)
-		-- Synced server clock so a spectator's RemoteContactProvider computes a
-		-- correct time-since-snapshot (os.clock() is per-process, not shared).
+		-- Server clock so a spectator computes a correct time-since-snapshot.
 		kartModel:SetAttribute("SnapTimestamp", workspace:GetServerTimeNow())
 		kartModel:SetAttribute("Drifting", state.drift)
 		kartModel:SetAttribute("DriftTier", state.driftTier)
 		kartModel:SetAttribute("OnGround", state.onGround)
 		kartModel:SetAttribute("BoostActive", state.boostTimer > 0)
-		-- Wall-ride state for cosmetics (chassis bank toward the wall) and so
-		-- spectators can mirror it. Normal is the wall's outward face; nil/none
-		-- when not riding.
+		-- Wall-ride state for cosmetics and spectator mirroring; normal is the wall face.
 		kartModel:SetAttribute("WallRide", state.wallRideActive)
 		kartModel:SetAttribute("WallRideNormal", state.wallRideNormal)
 		if state.wallHitFlag then
 			wallHitPulse += 1
 			kartModel:SetAttribute("WallHitPulse", wallHitPulse)
-			-- Wall bonk also fires the collision FX (sparks + thud).
-			-- The CollisionFX module's internal cooldown prevents
-			-- stacking when wall contact is sustained.
+			-- Wall bonk fires collision FX too (its cooldown prevents stacking).
 			if collisionFxHandle then collisionFxHandle.trigger() end
 			if workspace:GetAttribute("Kart_CollisionLog") == true then
 				print("[CollisionFX] WALL HIT → trigger()")
@@ -257,12 +198,8 @@ function OwnKartView.attach(kartModel: Model, kartId: string): Handle
 				print("[CollisionFX] KART HIT → trigger()")
 			end
 		end
-		-- Stream pose to the server via Unreliable event. Server applies
-		-- yaw-only Body.CFrame; chassis tilt is per-client cosmetic via
-		-- ChassisTilt's Body.PivotOffset and is computed locally on
-		-- each spectator (not sent over the wire) so the tilt matches
-		-- the ground under the *rendered* kart position rather than the
-		-- driver's possibly-extrapolation-delayed actual position.
+		-- Stream pose to the server. Tilt is per-client cosmetic (ChassisTilt's
+		-- PivotOffset), computed locally on each spectator, not sent over the wire.
 		local steerInput = if latestInput then latestInput.steer else 0
 		outSeq = outSeq + 1
 		local sendT = os.clock()
@@ -280,14 +217,13 @@ function OwnKartView.attach(kartModel: Model, kartId: string): Handle
 				outSeq,
 				sendT,
 				state.driftTier,
-				state.ramUntil ~= nil and os.clock() < (state.ramUntil :: number)
+				state.ramUntil ~= nil and workspace:GetServerTimeNow() < (state.ramUntil :: number)
 			)
 		end
 	end
 
-	-- Re-bootstrap predicted state from the live Body whenever the server
-	-- teleports us (unstuck / respawn). Avoids the integrator carrying
-	-- pre-warp velocity through the snap.
+	-- Re-seed predicted state from the live Body on a server teleport (unstuck/
+	-- respawn) so the integrator doesn't carry pre-warp velocity through the snap.
 	local function rebootstrapFromBody()
 		if not rootPart.Parent then return end
 		local cf = rootPart.CFrame
@@ -313,6 +249,17 @@ function OwnKartView.attach(kartModel: Model, kartId: string): Handle
 		state.bounceStunTicksRemaining = 0
 		state.sustainTimer = 0
 		state.sustainBonus = 0
+		-- Re-seed the sim-suspension spring at the warped pose so it doesn't spring.
+		state.chassisY = cf.Position.Y
+		state.chassisYVel = 0
+		state.smoothNormal = Vector3.yAxis
+		local y0 = cf.Position.Y
+		state.wheelY = { y0, y0, y0, y0 }
+		state.wheelHoldTicks = { 0, 0, 0, 0 }
+		state.rampSlopeTicks = 0
+		-- Reset ramp tracking so a teleport can't fake a launch or rollback.
+		state.rampTickCount = 0
+		state.lastGroundInstance = nil
 		state.wallRideActive = false
 		state.wallRideNormal = nil
 		state.wallRideGrace = 0
@@ -320,8 +267,7 @@ function OwnKartView.attach(kartModel: Model, kartId: string): Handle
 
 	viewTrove:Connect(kartModel:GetAttributeChangedSignal("UnstuckTick"), rebootstrapFromBody)
 
-	-- Coin attribute push: server is authoritative for the Coins counter,
-	-- so reflect changes into our local state for HUD/FX.
+	-- Server owns the Coins counter; mirror it into local state for HUD/FX.
 	viewTrove:Connect(kartModel:GetAttributeChangedSignal("Coins"), function()
 		local n = kartModel:GetAttribute("Coins")
 		if typeof(n) == "number" then state.coins = n end
@@ -329,25 +275,18 @@ function OwnKartView.attach(kartModel: Model, kartId: string): Handle
 	local coinsAttr = kartModel:GetAttribute("Coins")
 	if typeof(coinsAttr) == "number" then state.coins = coinsAttr end
 
-	-- Mirror boost-magnitude fallback so KartFX has something to draw on the
-	-- first boost frame.
+	-- Seed boost magnitude so KartFX has a value on the first boost frame.
 	if snapshotBoostMagnitudeFallback > 0 then
 		state.boostMagnitude = math.max(state.boostMagnitude, 0)
 	end
 
-	-- ===== Fixed-step predictor =====
-	-- Sim runs at 60 Hz on Heartbeat. PivotTo lives in the RenderStep bind
-	-- below and interpolates between the last two physics states based on
-	-- the accumulator fraction — the textbook "fix your timestep" pattern.
-	-- Visual stays smooth even when Heartbeat dt jitters between 14–18 ms.
+	-- Sim runs at 60Hz on Heartbeat; the RenderStep bind interpolates between the
+	-- last two states by the accumulator fraction (fix-your-timestep).
 	local prevPos = state.position
 	local prevYaw = state.yaw
 
-	-- Stuck diagnostic. Counts consecutive sim ticks where the player gave a
-	-- non-neutral input but state.position barely moved. After a threshold,
-	-- prints a one-shot diagnostic of what the integrator saw (overlapping
-	-- parts + their wall/floor classification + key state fields). Counter
-	-- resets the moment the kart actually moves.
+	-- Stuck diagnostic: after STUCK_TICKS_BEFORE_DIAG ticks of meaningful input with
+	-- ~no motion, dump once what the integrator saw. Resets when the kart moves.
 	local stuckTicks = 0
 	local stuckDiagPrinted = false
 	local STUCK_TICKS_BEFORE_DIAG = 30        -- ~0.5 s of attempted motion blocked
@@ -454,9 +393,7 @@ function OwnKartView.attach(kartModel: Model, kartId: string): Handle
 		contactProvider.captureContacts(state)
 		Tick.run(state, input, world, stats)
 
-		-- Abilities-driven per-tick state mutations (pull, speed floor,
-		-- no-collide expiry). Reads Effect_* attributes the server stamps
-		-- via Abilities.Util.Effects.
+		-- Abilities-driven per-tick mutations (pull, speed floor, no-collide expiry).
 		Effects.apply(state, kartModel, stats)
 
 		-- Stuck tracking: input wanted motion, but state.position didn't move.
@@ -477,8 +414,7 @@ function OwnKartView.attach(kartModel: Model, kartId: string): Handle
 
 		publishContactAttributes()
 		DebugHUD.update(state)
-		-- Anchor the render interpolation to this tick (the last of any catch-up
-		-- burst), so the pose bind lerps prev→current over the real elapsed time.
+		-- Anchor the render interp to this tick so the pose bind lerps over real elapsed time.
 		lastTickClock = os.clock()
 	end
 
@@ -524,7 +460,7 @@ function OwnKartView.attach(kartModel: Model, kartId: string): Handle
 	end
 	viewTrove:Add(function() InputGather.unstuckCallback = nil end)
 	local unstuckConn = unstuckResult.OnClientEvent:Connect(function(success, reason, cooldownRemaining)
-		showUnstuckResult({
+		OwnKartViewUnstuck.showUnstuckResult({
 			Success = success,
 			Reason = reason,
 			CooldownRemaining = cooldownRemaining,
@@ -622,7 +558,14 @@ function OwnKartView.attach(kartModel: Model, kartId: string): Handle
 		local renderYaw = prevYaw + MathUtil.shortestArcDelta(state.yaw, prevYaw) * alpha
 
 		local targetY = targetPos.Y
-		if not state.onGround then
+		if state.simSusp then
+			-- Sim-suspension: state.position.Y IS the critically-damped chassisY,
+			-- already smooth and authoritative (baked into Body.CFrame, replicates
+			-- to spectators). The render layer must NOT re-filter it — just use the
+			-- interpolated Y. Retires the asymmetric render-only suspension band-aid.
+			renderY = targetY
+			renderYVel = 0
+		elseif not state.onGround then
 			-- Airborne: real physics already smooth. Follow exactly; reset susp.
 			local yAlpha = MathUtil.expAlpha(dt, Y_TAU)
 			renderY = renderY + (targetY - renderY) * yAlpha
@@ -670,7 +613,7 @@ function OwnKartView.attach(kartModel: Model, kartId: string): Handle
 
 	viewTrove:BindToRenderStep(vizBindName, Enum.RenderPriority.Camera.Value + 10, function()
 		if not kartModel.Parent then return end
-		-- Either the F3 master viz flag (Kart_Viz) OR the P ground-Y
+		-- Either the X master viz flag (Kart_Viz) OR the P ground-Y
 		-- flag (Kart_GroundY) keeps the viz call alive. Each individual
 		-- block inside KartDebug.update gates itself on the right flag,
 		-- so this only decides "is anyone interested at all".

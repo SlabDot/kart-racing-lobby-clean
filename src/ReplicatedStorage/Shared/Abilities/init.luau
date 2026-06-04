@@ -1,44 +1,19 @@
 --!strict
 --@title: AbilityConfigs
 --[[@description:
-	Catalog loader for kart abilities. Each child ModuleScript under
-	this folder is a single ability descriptor; they're discovered at
-	load time and indexed by Id.
-
-	Ability module shape:
-	  return {
-	    Id = "Shockwave",          -- string, matches DataService EquippedAbility
-	    Name = "Shockwave",        -- display
-	    Icon = "🟣",               -- emoji / glyph for HUD
-	    Description = "...",       -- HUD subtitle / tooltip
-	    Cooldown = 8.0,            -- seconds, server-enforced
-	    Apply = function(state)    -- OPTIONAL — driver-only mutation on success
-	      state.boostMagnitude = ...
-	    end,
-	    OnActivated = function(ownerId, abilityId, kartModel)  -- OPTIONAL
-	      -- Runs on every client (driver + spectators) when AbilityActivated
-	      -- multicasts. Spawn world-VFX, world-props, apply local AoE pushes
-	      -- against the local player's kart, etc. If absent, a fallback
-	      -- colored-sphere burst is drawn (AbilityHUD.playActivationFX).
-	    end,
-	  }
-
-	To add a new ability:
-	  1. Drop a ModuleScript next to this init.luau (kart Abilities folder).
-	  2. Return the descriptor above. No registry edits required.
-	  3. Optionally /grantability + /equipability or use the K dev panel.
+	Catalog loader for kart abilities. Each child ModuleScript is an ability
+	descriptor (shape = the Ability type below), discovered at load and indexed by
+	Id. To add one: drop a ModuleScript here returning the descriptor — no registry
+	edits required.
 ]]
 
 local RunService = game:GetService("RunService")
 
 local Types = require(script.Parent.Kart:WaitForChild("Types"))
 
--- Context threaded to OnActivated/OnServerActivated/Apply. `forcedVictimId` is
--- the admin force-cast victim (nil on a normal cast; offensive abilities resolve
--- via Karts.resolveOffensive). `act` is the ActivationContext — a snapshot of
--- HOW the ability was cast (input modifier + kart state) — used to pick context
--- variants (airborne/drift/Shift-charged) and resolve combos. Structurally
--- identical to Karts.ForceCtx + AbilityClient.ActivationContext.
+-- Threaded to OnActivated/OnServerActivated/Apply. `forcedVictimId` = admin
+-- force-cast victim (nil on normal cast). `act` = ActivationContext snapshot of how
+-- the ability was cast (input modifier + kart state), for context variants + combos.
 export type ForceCtx = { forcedVictimId: number?, act: any? }
 
 export type Ability = {
@@ -47,36 +22,27 @@ export type Ability = {
 	Icon: string,
 	Description: string,
 	Cooldown: number,
-	-- Apply's optional 2nd arg is the ActivationContext (input/state at cast).
+	-- Optional driver-only mutation on success. 2nd arg = ActivationContext.
 	Apply: ((state: Types.KartState, act: any?) -> ())?,
+	-- Runs on every client when AbilityActivated multicasts (VFX, world props, local
+	-- AoE). Absent -> a fallback colored-sphere burst is drawn.
 	OnActivated: ((ownerId: number, abilityId: string, kartModel: Model?, ctx: ForceCtx?) -> ())?,
-	-- Optional server-side activation gate. Called inside tryActivate
-	-- BEFORE the cooldown is committed; returning false refuses the
-	-- activation with the given reason string. Use for abilities that
-	-- need a valid target (e.g. Magnetizer requires someone in front)
-	-- and shouldn't trigger cooldown on a no-op cast.
+	-- Optional server-side gate, called in tryActivate BEFORE cooldown commits;
+	-- returning false refuses without burning cooldown (e.g. Magnetizer needs a target).
 	CanActivate: ((ownerId: number) -> (boolean, string?))?,
-	-- Called server-side AFTER tryActivate succeeds and AbilityActivated
-	-- has been broadcast. Use to stamp Effects on kart Models (Magnetizer
-	-- pull, slow, etc.) so the effect lifecycle isn't tangled with the
-	-- per-client OnActivated VFX path. `ctx` carries the forced victim on an
-	-- admin force-cast (nil on a normal cast).
+	-- Server-side, AFTER tryActivate succeeds + broadcast. Stamp Effects on kart
+	-- Models here (keeps effect lifecycle off the per-client OnActivated VFX path).
 	OnServerActivated: ((ownerId: number, ctx: ForceCtx?) -> ())?,
-	-- ADMIN-ONLY: set automatically for any module dropped under the
-	-- `Admin/` subfolder. These never reach normal players — they can't be
-	-- self-cast or dev-equipped (the server gate in AbilityService rejects
-	-- them) and are hidden from the K dev menu. They live in the SAME catalog
-	-- so the client still resolves their VFX when an admin force-casts them
-	-- via the admin panel.
+	-- Auto-set for any module under the `Admin/` subfolder. Never reach normal
+	-- players (server gate rejects self-cast / dev-equip, hidden from K menu) but
+	-- stay in the catalog so the client resolves their VFX on admin force-cast.
 	AdminOnly: boolean?,
-	-- TARGET SHAPE: how the ability picks who it affects. Drives admin
-	-- force-cast routing so "apply ability to player X" lands correctly:
-	--   "self"    (default) — affects the caster; force-cast makes X the caster.
-	--   "trap"    — deploys near the caster; force-cast drops it near X.
-	--   "nearest" — hits the caster's nearest opponent; force-cast hits X.
-	--   "aoe"     — hits everyone around the caster; force-cast centres on X.
-	-- Offensive shapes ("nearest"/"aoe") read a forced-victim ctx via
-	-- Karts.resolveOffensive; self/trap omit this and behave unchanged.
+	-- How the ability picks targets; drives admin force-cast routing:
+	--   "self" (default) — caster; force-cast makes X the caster.
+	--   "trap"    — near the caster; force-cast drops it near X.
+	--   "nearest" — caster's nearest opponent; force-cast hits X.
+	--   "aoe"     — everyone around the caster; force-cast centres on X.
+	-- Offensive shapes read forced-victim ctx via Karts.resolveOffensive.
 	Shape: ("self" | "trap" | "nearest" | "aoe")?,
 }
 
@@ -84,22 +50,17 @@ local AbilityConfigs = {}
 local Catalog: { [string]: Ability } = {}
 local OrderList: { string } = {}
 
--- DEV cooldowns: clamp every ability's Cooldown to a tiny value so you can
--- spam-test abilities. On by default in Studio; controllable anywhere via the
--- Workspace attribute "AbilityDevCooldowns" (see resolveDevCooldown below).
--- Computed once at catalog load; this module is shared, so the server gate and the
--- client HUD ring use the same reduced value.
+-- DEV cooldowns: clamp every ability's Cooldown to a tiny value for spam-testing.
+-- On by default in Studio; override anywhere via Workspace "AbilityDevCooldowns".
+-- Computed once at load so the server gate and client HUD ring share the value.
 local DEV_COOLDOWN_DEFAULT = 0.5
 local function resolveDevCooldown(): number?
 	local attr = workspace:GetAttribute("AbilityDevCooldowns")
-	-- Explicit override wins (works in any environment):
-	--   false   -> off, even in Studio (use real cooldowns)
-	--   true    -> default tiny cooldown
-	--   number  -> that many seconds (0 = no cooldown at all)
+	-- Explicit override wins: false = off (real cooldowns), true = default tiny,
+	-- number = that many seconds (0 = none).
 	if attr == false then return nil end
 	if attr == true then return DEV_COOLDOWN_DEFAULT end
 	if typeof(attr) == "number" and attr >= 0 then return attr end
-	-- No explicit override: on by default in Studio, off in a live game.
 	if RunService:IsStudio() then return DEV_COOLDOWN_DEFAULT end
 	return nil
 end
@@ -144,12 +105,14 @@ local function register(child: ModuleScript, adminOnly: boolean)
 	table.insert(OrderList, ability.Id)
 end
 
+-- Co-located doc modules (e.g. ARCHITECTURE.luau) return {} on purpose; skip them
+-- so they don't warn as malformed, while still catching a real ability missing Id.
+local NON_ABILITY_MODULES: { [string]: boolean } = { ARCHITECTURE = true }
+
 for _, child in script:GetChildren() do
-	if child:IsA("ModuleScript") then
-		-- Direct children are normal, player-facing abilities.
+	if child:IsA("ModuleScript") and not NON_ABILITY_MODULES[child.Name] then
 		register(child, false)
 	elseif child:IsA("Folder") and child.Name == "Admin" then
-		-- Anything under Abilities/Admin is auto-flagged admin-only.
 		for _, sub in child:GetChildren() do
 			if sub:IsA("ModuleScript") then
 				register(sub, true)
@@ -159,7 +122,7 @@ for _, child in script:GetChildren() do
 end
 table.sort(OrderList)
 
--- Aliases preserve compatibility with profiles saved under earlier ids.
+-- Aliases keep profiles saved under earlier ids resolving.
 local Aliases: { [string]: string } = {
 	Boost = "NitroBoost",
 }
@@ -176,29 +139,23 @@ function AbilityConfigs.exists(id: string): boolean
 	return Catalog[resolve(id)] ~= nil
 end
 
--- Every id in the catalog (player + admin-only). Use this where the caller is
--- already admin-gated (the admin panel) or for diagnostics.
+-- Every id in the catalog (player + admin-only). For admin-gated callers / diagnostics.
 function AbilityConfigs.allIds(): { string }
 	return table.clone(OrderList)
 end
 
--- True if `id` is an admin-only ability (lives under Abilities/Admin). The
--- server gate and the normal-player UI both branch on this.
 function AbilityConfigs.isAdminOnly(id: string): boolean
 	local cfg = Catalog[resolve(id)]
 	return cfg ~= nil and cfg.AdminOnly == true
 end
 
--- Target shape (defaults to "self"). Admin force-cast routing branches on this:
--- self/trap → owner becomes the victim; nearest/aoe → admin casts, effect on
--- the chosen victim via Karts.resolveOffensive.
+-- Target shape (defaults to "self"). See the Ability.Shape field for routing.
 function AbilityConfigs.shapeOf(id: string): string
 	local cfg = Catalog[resolve(id)]
 	return (cfg and cfg.Shape) or "self"
 end
 
--- Player-facing ids only (admin-only abilities filtered out). Used by the K
--- dev menu and anything a normal player can equip.
+-- Player-facing ids only (admin-only filtered out).
 function AbilityConfigs.playerIds(): { string }
 	local out: { string } = {}
 	for _, id in OrderList do
@@ -209,8 +166,7 @@ function AbilityConfigs.playerIds(): { string }
 	return out
 end
 
--- Admin-only ids only. Used by the admin panel to render them as a separate
--- section from the normal roster.
+-- Admin-only ids only.
 function AbilityConfigs.adminIds(): { string }
 	local out: { string } = {}
 	for _, id in OrderList do

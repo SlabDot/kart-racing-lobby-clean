@@ -1,103 +1,79 @@
---@title: Abilities.Util.Kit
+--@title: Abilities.Util.Kit  (v4 ADAPTER — overwrites the live v3 standalone on integrate)
 --[[
-	Declarative ability builder ("AbilityKit"). An ability becomes mostly DATA —
-	a Target spec + an ordered list of Effect specs + a list of VFX specs — and
-	Kit.define() compiles it into a plain Abilities.Ability table (the same shape
-	the catalog loader and AbilityService already consume). New mechanics drop to
-	~10-20 lines instead of a hand-written file, and they are FORCE-CAST-AWARE BY
-	DEFAULT: every offensive ability resolves its victims through the one shared
-	Karts.resolveOffensive path, so admin "apply ability to player X" lands on X
-	for free (most hand-written abilities forget this).
+	THIN ADAPTER over the v4 Runtime engine.
 
-	This is OPT-IN and additive: existing imperative abilities are untouched, and
-	anything the kit can't express drops back to onServer/onClient escape hatches
-	or a fully hand-written descriptor.
+	This file reproduces the EXACT v3 `Kit.define` authoring surface (Target /
+	Effects / VFX / canActivate / onServer / onClient) so every existing kit
+	ability (FrostNova / IceLance / StaticShock) keeps compiling byte-for-byte —
+	but instead of owning its own victim-resolution + effect + VFX loops, it now
+	LOWERS the spec into a Runtime step list and delegates to `Runtime.compile`.
+	One engine, one victim path, one combo/variant resolver underneath everything.
 
-	Spec shape (all fields optional unless noted):
+	The v3 → v4 translation, term by term:
+	  Target.shape          -> Shape          (self|trap|nearest|aoe)
+	  Target.range          -> Range
+	  Target.requireTarget  -> requireTarget
+	  Effects = { {kind,...} }  -> a { prim="effect", on="server", kind, ... } step each
+	  VFX     = { {kind,...} }  -> a { prim="vfx",    on="client", kind, ... } step each
+	  canActivate           -> CanActivate
+	  onServer(c)           -> wrapped into a Runtime OnServerActivated escape hook
+	  onClient(c)           -> wrapped into a Runtime OnActivated     escape hook
+	  AdminOnly / Variants / Combos  -> passed straight through to Runtime
+
+	The legacy escape hooks (onServer/onClient) receive the SAME ctx table v3 gave
+	them — { ownerId, ctx, victims, origin, casterBody } (+ casterKart/scope on the
+	client) — reconstructed here via Karts so hand-written escape code is untouched.
+
+	Authoring surface (all fields optional unless noted) — IDENTICAL to v3:
 	  Kit.define({
-	    Id, Name, Icon, Description, Cooldown,   -- passed straight through (required: Id, Cooldown)
-	    AdminOnly = true?,                        -- usually inferred from the Admin/ folder instead
+	    Id, Name, Icon, Description, Cooldown,        -- passed through (required: Id, Cooldown)
+	    AdminOnly = true?,                            -- usually inferred from the Admin/ folder
 	    Target = { shape = "self"|"trap"|"nearest"|"aoe", range = 40?, requireTarget = false? },
-	    Effects = { { kind = "fling", up = 140, out = 6 }, { kind = "tumble", radPerSec = .., duration = .. } },
-	    VFX     = { { kind = "ring", at = "origin", color = .., to = 22 }, { kind = "beam", color = .. } },
-	    canActivate = function(ownerId) -> (ok, reason),   -- extra gate, chained after the auto one
-	    onServer    = function(c) end,            -- escape hatch, runs AFTER the declarative Effects
-	    onClient    = function(c) end,            -- escape hatch, runs AFTER the declarative VFX (c.scope)
+	    Effects = { { kind = "fling", up = 140, out = 6 }, ... },
+	    VFX     = { { kind = "ring", at = "origin", color = .., to = 22 }, ... },
+	    canActivate = function(ownerId) -> (ok, reason),
+	    onServer    = function(c) end,   -- c = { ownerId, ctx, victims, origin, casterBody }
+	    onClient    = function(c) end,   -- c = { ..., casterKart, scope }
+	    -- v4 extras (ignored by old abilities, available to new ones authored via Kit):
+	    Variants = { { match=(act)->bool, steps={Step} } },
+	    Combos   = { { needs={...}, steps={Step}, consume=bool } },
 	  })
-
-	Effect kinds map 1:1 onto the existing Effects.* setters; see EFFECT below.
-	The compiler owns the three things hand-written abilities repeat: iterating
-	victims, wiring source/origin (pull's srcId, vortex's centre, fling/knockback's
-	outward direction), and immunity (free — every hostile setter self-gates).
 ]]
 
+local Runtime = require(script.Parent:WaitForChild("Runtime"))
 local Karts = require(script.Parent:WaitForChild("Karts"))
-local Effects = require(script.Parent:WaitForChild("Effects"))
-local Scope = require(script.Parent:WaitForChild("Scope"))
-local VfxKit = require(script.Parent:WaitForChild("VfxKit"))
 
 local Kit = {}
 
--- ── effect-spec registry ──────────────────────────────────────────────────
--- Each handler: (victimKart, victimBody, entry, c) where
---   c = { ownerId, origin: Vector3?, casterBody: BasePart? }
--- entry is the declarative { kind = ..., <params> } table.
-local EFFECT: { [string]: (Model, BasePart, any, any) -> () } = {}
+-- Custom effect kinds register straight onto the shared Runtime EFFECT table so
+-- both Kit-authored and Step-authored abilities see them. (Same signature as v3.)
+Kit.registerEffect = Runtime.registerEffect
 
-local function flatten(v: Vector3): Vector3
-	local f = Vector3.new(v.X, 0, v.Z)
-	return if f.Magnitude > 1e-3 then f.Unit else Vector3.new(0, 0, 1)
-end
-
--- Outward direction for fling/knockback: explicit `dir`, or flatten(victim - from)
--- where `from` is the AoE origin by default (or the caster for dirFrom="caster").
-local function dirFor(entry: any, victimBody: BasePart, c: any): Vector3
-	if typeof(entry.dir) == "Vector3" then return flatten(entry.dir) end
-	local from = if entry.dirFrom == "caster" and c.casterBody then c.casterBody.Position else c.origin
-	if not from then return Vector3.new(0, 0, 1) end
-	return flatten(victimBody.Position - from)
-end
-
-EFFECT.slow = function(kart, _b, e, _c) Effects.slow(kart, e.factor or 0.5, e.duration or 2) end
-EFFECT.stun = function(kart, _b, e, _c) Effects.stun(kart, e.duration or 1.5) end
-EFFECT.tumble = function(kart, _b, e, _c) Effects.tumble(kart, e.radPerSec or math.rad(360), e.duration or 1) end
-EFFECT.brakesCut = function(kart, _b, e, _c) Effects.brakesCut(kart, e.duration or 1.5) end
-EFFECT.boost = function(kart, _b, e, _c) Effects.boost(kart, e.magnitude or 30, e.duration or 5) end
-EFFECT.speedFloor = function(kart, _b, e, _c) Effects.speedFloor(kart, e.floor or 60, e.duration or 2) end
-EFFECT.fling = function(kart, b, e, c) Effects.fling(kart, dirFor(e, b, c), e.out or 60, e.up or 80) end
-EFFECT.knockback = function(kart, b, e, c) Effects.knockback(kart, dirFor(e, b, c), e.speed or 80) end
-EFFECT.levitate = function(kart, _b, e, _c) Effects.levitate(kart, e.lift or 20, e.duration or 1.5) end
-EFFECT.pull = function(kart, _b, e, c) Effects.pull(kart, c.ownerId, e.mode or "park-behind", e.duration or 3) end
-EFFECT.vortex = function(kart, _b, e, c) if c.origin then Effects.singularity(kart, c.origin, e.duration or 3) end end
-EFFECT.teleport = function(kart, _b, e, _c) if typeof(e.pos) == "Vector3" then Effects.teleport(kart, e.pos, e.yaw) end end
-EFFECT.cloak = function(kart, _b, e, _c) Effects.cloak(kart, e.duration or 4) end
-EFFECT.noCollide = function(kart, _b, e, _c) Effects.noCollide(kart, e.duration or 3) end
-EFFECT.immune = function(kart, _b, e, _c) Effects.grantImmunity(kart, e.duration or 3) end
-
--- Register a custom effect kind (kind -> handler(kart, body, entry, c)).
-function Kit.registerEffect(kind: string, handler: (Model, BasePart, any, any) -> ())
-	EFFECT[kind] = handler
-end
-
-local warnedEffect: { [string]: boolean } = {}
-local function applyEffect(victim: any, entry: any, c: any)
-	local fn = EFFECT[entry.kind]
-	if not fn then
-		if not warnedEffect[entry.kind] then
-			warnedEffect[entry.kind] = true
-			warn(string.format("[Kit] unknown effect kind %q (ability dropped this entry)", tostring(entry.kind)))
-		end
-		return
+-- ── spec lowering ──────────────────────────────────────────────────────────
+-- Effects entry -> a server `effect` step (kind + its params ride along verbatim).
+local function effectStep(entry: any): any
+	local step: any = { prim = "effect", on = "server" }
+	for k, v in entry do
+		step[k] = v
 	end
-	local ok, err = pcall(fn, victim.kart, victim.body, entry, c)
-	if not ok then
-		warn(string.format("[Kit] effect %q errored: %s", tostring(entry.kind), tostring(err)))
-	end
+	return step
 end
 
--- ── victim resolution (the ONE shared path; force-cast correct for free) ───
-local function resolveVictims(ownerId: number, ctx: any, target: any): { any }
-	local shape = target.shape or "self"
+-- VFX entry -> a client `vfx` step (kind + its params ride along verbatim).
+local function vfxStep(entry: any): any
+	local step: any = { prim = "vfx", on = "client" }
+	for k, v in entry do
+		step[k] = v
+	end
+	return step
+end
+
+-- ── legacy ctx reconstruction (so onServer/onClient escape hooks are faithful) ─
+-- v3 handed onServer { ownerId, ctx, victims, origin, casterBody } and onClient
+-- the same plus { casterKart, scope }. Runtime's escape hooks fire with the raw
+-- (ownerId, ctxIn) / (ownerId, abilityId, kart, ctxIn) — so rebuild the v3 shape
+-- here through the SAME shared Karts paths the engine uses.
+local function resolveVictims(ownerId: number, ctxIn: any, shape: string, range: number): { any }
 	if shape == "self" or shape == "trap" then
 		local kart = Karts.findByOwner(ownerId)
 		local body = Karts.getBody(kart)
@@ -106,97 +82,95 @@ local function resolveVictims(ownerId: number, ctx: any, target: any): { any }
 		end
 		return {}
 	end
-	-- nearest / aoe — admin force-cast (ctx.forcedVictimId) is handled inside.
-	return Karts.resolveOffensive(ownerId, ctx, shape, target.range or 40)
+	return Karts.resolveOffensive(ownerId, ctxIn, shape, range)
 end
 
--- ── the builder ────────────────────────────────────────────────────────────
+-- ── the builder ─────────────────────────────────────────────────────────────
 function Kit.define(spec: any): any
 	local target = spec.Target or { shape = "self" }
 	local shape = target.shape or "self"
+	local range = target.range or 40
 
-	local ability: any = {
+	-- Lower the declarative Effects/VFX lists into Runtime Steps.
+	local steps: { any } = {}
+	if spec.Effects then
+		for _, entry in spec.Effects do
+			table.insert(steps, effectStep(entry))
+		end
+	end
+	if spec.VFX then
+		for _, entry in spec.VFX do
+			table.insert(steps, vfxStep(entry))
+		end
+	end
+
+	local rspec: any = {
 		Id = spec.Id,
 		Name = spec.Name,
 		Icon = spec.Icon,
 		Description = spec.Description,
 		Cooldown = spec.Cooldown,
 		Shape = shape,
+		Range = range,
+		requireTarget = target.requireTarget,
+		Steps = steps,
+		-- v4 extras pass straight through; nil for plain v3 specs.
+		Variants = spec.Variants,
+		Combos = spec.Combos,
 	}
 	if spec.AdminOnly ~= nil then
-		ability.AdminOnly = spec.AdminOnly
+		rspec.AdminOnly = spec.AdminOnly
 	end
 
-	-- Auto CanActivate: refuse a no-target offensive cast (so no cooldown is
-	-- burned) when the spec asks for it, then chain any custom gate.
-	if (target.requireTarget and (shape == "nearest" or shape == "aoe")) or spec.canActivate then
-		ability.CanActivate = function(ownerId: number): (boolean, string?)
-			if target.requireTarget and (shape == "nearest" or shape == "aoe") then
-				if #resolveVictims(ownerId, nil, target) == 0 then
-					return false, "no-target"
-				end
-			end
-			if spec.canActivate then
-				return spec.canActivate(ownerId)
-			end
-			return true
+	-- canActivate -> CanActivate (Runtime already chains its own no-target gate
+	-- in front when requireTarget is set, so we just forward the custom one).
+	if spec.canActivate then
+		rspec.CanActivate = function(ownerId: number): (boolean, string?)
+			return spec.canActivate(ownerId)
 		end
 	end
 
-	-- Server: apply declarative Effects to each resolved victim, then onServer.
-	if spec.Effects or spec.onServer then
-		ability.OnServerActivated = function(ownerId: number, ctx: any)
-			local origin = Karts.resolveOrigin(ownerId, ctx)
+	-- onServer escape hook -> Runtime OnServerActivated, fed the faithful legacy
+	-- ctx. Runs AFTER the declarative `effect` steps (same ordering as v3, where
+	-- onServer ran after the Effects loop).
+	if spec.onServer then
+		rspec.OnServerActivated = function(ownerId: number, ctxIn: any)
+			local origin = Karts.resolveOrigin(ownerId, ctxIn)
 			local casterBody = Karts.getBody(Karts.findByOwner(ownerId))
-			local victims = resolveVictims(ownerId, ctx, target)
-			local c = { ownerId = ownerId, origin = origin, casterBody = casterBody }
-			if spec.Effects then
-				for _, victim in victims do
-					for _, entry in spec.Effects do
-						applyEffect(victim, entry, c)
-					end
-				end
-			end
-			if spec.onServer then
-				local ok, err = pcall(spec.onServer, {
-					ownerId = ownerId, ctx = ctx, victims = victims,
-					origin = origin, casterBody = casterBody,
-				})
-				if not ok then warn(string.format("[Kit] %s onServer errored: %s", tostring(spec.Id), tostring(err))) end
+			local victims = resolveVictims(ownerId, ctxIn, shape, range)
+			local ok, err = pcall(spec.onServer, {
+				ownerId = ownerId, ctx = ctxIn, victims = victims,
+				origin = origin, casterBody = casterBody,
+			})
+			if not ok then
+				warn(string.format("[Kit] %s onServer errored: %s", tostring(spec.Id), tostring(err)))
 			end
 		end
 	end
 
-	-- Client: draw declarative VFX per victim/origin under one Scope, then onClient.
-	if spec.VFX or spec.onClient then
-		ability.OnActivated = function(ownerId: number, _abilityId: string, kartModel: Model?, ctx: any)
-			local origin = Karts.resolveOrigin(ownerId, ctx)
+	-- onClient escape hook -> Runtime OnActivated, fed the faithful legacy ctx
+	-- (incl. casterKart + a fresh Scope). Runs AFTER the declarative `vfx` steps.
+	if spec.onClient then
+		rspec.OnActivated = function(ownerId: number, _abilityId: string, kartModel: Model?, ctxIn: any)
+			local origin = Karts.resolveOrigin(ownerId, ctxIn)
 			local casterKart = kartModel or Karts.findByOwner(ownerId)
 			local casterBody = Karts.getBody(casterKart)
-			local victims = resolveVictims(ownerId, ctx, target)
-			local scope = Scope.new()
-			local c = {
-				ownerId = ownerId, origin = origin,
-				casterKart = casterKart, casterBody = casterBody, scope = scope,
-			}
-			if spec.VFX then
-				for _, entry in spec.VFX do
-					VfxKit.draw(c, entry, victims)
-				end
+			local victims = resolveVictims(ownerId, ctxIn, shape, range)
+			-- Tracked VFX (beams/props) self-clean on this scope after the longest
+			-- decay, mirroring v3's scope:CleanAfter(spec.vfxLifetime or 6).
+			local scope = require(script.Parent:WaitForChild("Scope")).new()
+			local ok, err = pcall(spec.onClient, {
+				ownerId = ownerId, ctx = ctxIn, victims = victims,
+				origin = origin, casterKart = casterKart, casterBody = casterBody, scope = scope,
+			})
+			if not ok then
+				warn(string.format("[Kit] %s onClient errored: %s", tostring(spec.Id), tostring(err)))
 			end
-			if spec.onClient then
-				local ok, err = pcall(spec.onClient, {
-					ownerId = ownerId, ctx = ctx, victims = victims,
-					origin = origin, casterBody = casterBody, scope = scope,
-				})
-				if not ok then warn(string.format("[Kit] %s onClient errored: %s", tostring(spec.Id), tostring(err))) end
-			end
-			-- Self-clean any Scope-tracked VFX (beams/props) after the longest decay.
 			scope:CleanAfter(spec.vfxLifetime or 6)
 		end
 	end
 
-	return ability
+	return Runtime.compile(rspec)
 end
 
 return Kit

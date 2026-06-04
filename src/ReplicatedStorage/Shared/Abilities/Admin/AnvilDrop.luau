@@ -1,13 +1,5 @@
 --!strict
---[[
-	AnvilDrop — an ACME anvil plummets out of the sky and BONKS the nearest kart
-	flat: a hard stun + a heavy crawl while they shake off the cartoon stars.
-	Clang.
-
-	* OnServerActivated: nearest opponent → Effects.stun + a brief heavy slow.
-	* OnActivated: the anvil falls from above onto the victim's spot, with an
-	  impact burst + dust on landing.
-]]
+-- AnvilDrop — an anvil drops on the nearest kart: stun + heavy slow.
 
 local Debris = game:GetService("Debris")
 local TweenService = game:GetService("TweenService")
@@ -39,7 +31,6 @@ local function dropAnvilAt(landing: Vector3)
 	anvil.CFrame = CFrame.new(landing + Vector3.new(0, CONFIG.DropHeight, 0))
 	anvil.Parent = workspace
 
-	-- Fast plummet, then impact juice.
 	TweenService:Create(anvil, TweenInfo.new(0.28, Enum.EasingStyle.Quad, Enum.EasingDirection.In), {
 		CFrame = CFrame.new(landing),
 	}):Play()
@@ -48,7 +39,6 @@ local function dropAnvilAt(landing: Vector3)
 		VFX.burstRing(landing, CONFIG.DustColor, 1, 10, 0.45)
 		VFX.burstSphere(landing, CONFIG.AnvilColor, 2, 6, 0.3)
 		VFX.playSound(anvil, "rbxassetid://138186576", 0.9)
-		-- Anvil sits a beat, then fades.
 		TweenService:Create(anvil, TweenInfo.new(0.5, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), {
 			Transparency = 1,
 		}):Play()

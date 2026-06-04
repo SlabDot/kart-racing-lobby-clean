@@ -2,37 +2,22 @@
 -- Copyright (c) 2026 Catalinz9. All Rights Reserved. Part of the proprietary kart system -- unauthorized use prohibited. See LICENSE. Contact: github.com/SlabDot
 --@title: KartAnim
 --[[@description:
-	Cross-client one-shot ability animations.
+	Cross-client one-shot ability animations. ChassisTilt drives the jump flip /
+	drift spin / balloon tilt from os.clock()-deadline fields on KartState. Those
+	deadlines live only on the driver's predicted state, and os.clock() is
+	per-process so the raw number can't be replicated. This module bridges it:
 
-	The chassis cosmetics (ChassisTilt) drive the jump trick-flip, the
-	drift-nitro spin and the balloon float-tilt from os.clock()-deadline fields
-	on the kart's KartState (jumpTrickUntil, driftSpinUntil, balloonTiltUntil,
-	plus their axis/turns/dir companions). Those deadlines are written by the
-	driver's ability Apply and live only on the driver's predicted state. A
-	spectator's RemoteKartView builds a SEPARATE synthetic state from replicated
-	attributes and never sees them, so spectators never play the animation. The
-	deadline can't simply be replicated either: os.clock() is per-process, so the
-	driver's number is meaningless on another machine's clock.
+	  stage(state, anim)        DRIVER: write deadlines locally now + stash the
+	                            descriptor on state.pendingAnim for relay.
+	  sanitize(anim) -> Anim?   SERVER: clamp an untrusted relayed descriptor.
+	  applyToState(state, anim) SPECTATOR: re-derive deadlines against the local
+	                            clock so the attached ChassisTilt plays the same anim.
 
-	This module is the bridge. One descriptor, one field mapping, every client
-	agrees:
+	Flow: driver Apply -> stage -> AbilityClient relays over KartAnimRelay ->
+	AbilityService.sanitize + rebroadcast -> spectator RemoteKartView applyToState.
 
-	  stage(state, anim)        -- DRIVER: write the deadline fields locally now
-	                               (owner animates immediately) AND stash the
-	                               descriptor on state.pendingAnim for relay.
-	  sanitize(anim) -> Anim?   -- SERVER: clamp an untrusted relayed descriptor;
-	                               nil drops a malformed / illegal one.
-	  applyToState(state, anim) -- SPECTATOR: re-derive the SAME deadline fields
-	                               against the local clock so the already-attached
-	                               ChassisTilt plays the identical animation.
-
-	Flow: driver Apply -> KartAnim.stage -> AbilityClient relays state.pendingAnim
-	over the KartAnimRelay remote -> AbilityService.sanitize + rebroadcast to
-	everyone else -> each spectator's RemoteKartView calls applyToState. Network
-	latency only phase-shifts the spectator's start, which reads as natural lag.
-
-	applyToState/stage take `state: any` (not Types.KartState) so this module has
-	no dependency cycle with Types; the fields it writes are declared on KartState.
+	state is typed `any` to avoid a dependency cycle with Types; the fields it writes
+	are declared on KartState.
 ]]
 
 local KartAnim = {}
@@ -54,9 +39,8 @@ local NAMES: { [string]: boolean } = {
 local MAX_DURATION = 4
 local MAX_TURNS = 16
 
--- Write the os.clock()-deadline fields ChassisTilt reads. Shared by the driver
--- (stage, immediate) and every spectator (relay receipt) so the descriptor ->
--- state-field mapping lives in exactly one place.
+-- Write the os.clock()-deadline fields ChassisTilt reads. The one place the
+-- descriptor -> state-field mapping lives (used by driver and spectators).
 function KartAnim.applyToState(state: any, anim: Anim)
 	-- Defensive: this also runs on raw relayed network data (RemoteKartView).
 	if type(anim) ~= "table" or type(anim.duration) ~= "number" then return end

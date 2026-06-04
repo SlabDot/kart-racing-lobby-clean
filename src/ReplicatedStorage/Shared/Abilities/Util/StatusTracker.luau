@@ -1,23 +1,17 @@
 --!strict
 --@title: Abilities.Util.StatusTracker
 --[[
-	Buffs / debuffs as first-class, combo-queryable state — with ZERO new wire
-	protocol. A status is just an `Effect_Status_<id>_Until` attribute stamped on
-	the kart Model by the SERVER (synced GetServerTimeNow clock), exactly the
-	convention Effects.* and Karts.getActiveEffects already use:
-	  * server-set attributes replicate to every client AND are readable on the
-	    server, so combos resolve identically on server + spectators;
-	  * Karts.getActiveEffects already surfaces them (its ^Effect_(.+)_Until$
-	    regex returns "Status_<id>"), so nothing else needs teaching.
+	Buffs / debuffs as combo-queryable state with no new wire protocol: a status is
+	an `Effect_Status_<id>_Until` attribute stamped by the SERVER (synced
+	GetServerTimeNow clock), the same convention Effects.* / Karts.getActiveEffects
+	use. Server-set attributes replicate to clients and are readable server-side, so
+	combos resolve identically on server + spectators.
 
-	This is the substrate the v4 combo engine queries: "did the victim already
-	have Frost when Shockwave hit?" → Status.active(victimKart, "Frost").
-
-	Stamp on the SERVER only (client attribute writes don't replicate up).
-
-	Optional metadata (Status.register) lets cleanse target a class of statuses
-	("debuff") and lets a HUD show an icon — but a status works with no metadata.
+	GOTCHA: grant/clear/cleanse hard-require the server — client SetAttribute doesn't
+	replicate up, so a client-side status would be invisible to combos + spectators.
 ]]
+
+local RunService = game:GetService("RunService")
 
 local Status = {}
 
@@ -29,45 +23,48 @@ local META: { [string]: StatusMeta } = {}
 local function now(): number
 	return workspace:GetServerTimeNow()
 end
-
 local function attrName(id: string): string
 	return "Effect_Status_" .. id .. "_Until"
 end
 
--- Declare a status's display/cleanse metadata (optional; call once at load).
+-- Statuses must be stamped server-side. Warn-once-and-no-op on a client caller.
+local warnedClient = false
+local function assertServer(fnName: string): boolean
+	if RunService:IsServer() then return true end
+	if not warnedClient then
+		warnedClient = true
+		warn(string.format("[StatusTracker] %s called on the client — ignored (statuses must be server-stamped to replicate)", fnName))
+	end
+	return false
+end
+
 function Status.register(id: string, meta: StatusMeta)
 	META[id] = meta
 end
-
 function Status.meta(id: string): StatusMeta?
 	return META[id]
 end
 
--- Stamp `id` on the kart for `durationSec`. SERVER ONLY (replicates down). A
--- re-grant extends via the later deadline (max-rule), never shortens.
 function Status.grant(kart: Model, id: string, durationSec: number)
+	if not assertServer("grant") then return end
 	local untilT = now() + durationSec
 	local cur = kart:GetAttribute(attrName(id))
-	if typeof(cur) == "number" and cur > untilT then
-		return
-	end
+	if typeof(cur) == "number" and cur > untilT then return end
 	kart:SetAttribute(attrName(id), untilT)
 end
 
--- Clear a single status (e.g. a combo consuming Frost). SERVER ONLY.
 function Status.clear(kart: Model, id: string)
+	if not assertServer("clear") then return end
 	kart:SetAttribute(attrName(id), nil)
 end
 
--- Is `id` currently active on the kart? (Synced clock — valid on server + every
--- client.)
+-- Read-only: valid on server AND every client (synced clock).
 function Status.active(kart: Model?, id: string): boolean
 	if not kart then return false end
 	local untilT = kart:GetAttribute(attrName(id))
 	return typeof(untilT) == "number" and now() <= untilT
 end
 
--- Set of active status ids on the kart, e.g. { Frost = true, Empower_Next = true }.
 function Status.activeSet(kart: Model?): { [string]: boolean }
 	local out: { [string]: boolean } = {}
 	if not kart then return out end
@@ -75,19 +72,14 @@ function Status.activeSet(kart: Model?): { [string]: boolean }
 	for name, val in kart:GetAttributes() do
 		if typeof(val) == "number" then
 			local id = string.match(name, "^Effect_Status_(.+)_Until$")
-			if id and t <= val then
-				out[id] = true
-			end
+			if id and t <= val then out[id] = true end
 		end
 	end
 	return out
 end
 
--- Remove every active status whose metadata kind matches `kindFilter`
--- ("buff" | "debuff" | "any"). The cleanse/dispel primitive. SERVER ONLY.
--- Statuses with no registered metadata are treated as "debuff" (the common case)
--- so a generic cleanse still strips them unless `kindFilter == "buff"`.
 function Status.cleanse(kart: Model, kindFilter: string): number
+	if not assertServer("cleanse") then return 0 end
 	local removed = 0
 	for name, val in kart:GetAttributes() do
 		if typeof(val) == "number" then

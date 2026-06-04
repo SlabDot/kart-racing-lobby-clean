@@ -1,24 +1,11 @@
 --@title: MatchService
---@author: wharkk
+--@author: Catalinz9
 --[[@description:
-	Resolves the active match mode (team size) and assigns players to teams for
-	RoundService. Mode is resolved in priority order:
-
-	  1. Dev override  - set via SetModeOverride(teamSize), the `/mode <n>` admin
-	                     chat command, the Workspace `RoundMode` attribute, or the
-	                     gated SetMatchMode remote (Studio / creator only). For
-	                     testing or a same-place picker.
-	  2. TeleportData  - production. The lobby/matchmaking place teleports the
-	                     group in with TeleportData = {
-	                         teamSize = <number>,
-	                         teams = { { userId, userId }, { userId, ... }, ... },
-	                     }. teamSize sets the mode; `teams` pre-forms the pairings.
-	  3. RoundConfig.TeamSize - standalone fallback.
-
-	Team assignment (AssignTeams) honors pre-formed groups first (TeleportData
-	`teams`, else players sharing a saved DataService TeamId), then auto-balances
-	the remaining players into teams of the active size. teamSize <= 1 is FFA: one
-	player per team.
+	Resolves the active match mode (team size) and assigns teams for RoundService.
+	Mode priority: dev override (SetModeOverride / `/mode <n>` / Workspace RoundMode
+	attr / gated SetMatchMode remote) > TeleportData (teamSize + pre-formed teams) >
+	RoundConfig.TeamSize. AssignTeams honors pre-formed groups (TeleportData teams,
+	else shared saved TeamId) then auto-balances leftovers. teamSize <= 1 is FFA.
 
 	API:
 		MatchService:GetTeamSize(): number
@@ -57,13 +44,9 @@ end
 
 local function isAdmin(player: Player): boolean
 	if RunService:IsStudio() then return true end
-	-- Group/standalone creator. Extend with an explicit admin id list if needed.
 	return player.UserId == game.CreatorId
 end
 
--- Pull teamSize + teams out of a player's join TeleportData, if present. Called
--- per arrival; the whole group is teleported with the same data so last-writer
--- consistency is fine.
 local function ingestTeleportData(player: Player)
 	local ok, joinData = pcall(function()
 		return player:GetJoinData()
@@ -110,7 +93,6 @@ function MatchService:SetModeOverride(teamSize: number?)
 		tostring(overrideTeamSize), MatchService:GetTeamSize()))
 end
 
--- (teamOf, teams). See module header for the assignment rules.
 function MatchService:AssignTeams(players: { Player }): ({ [Player]: number }, { [number]: { Player } })
 	local size = MatchService:GetTeamSize()
 	local teamOf: { [Player]: number } = {}
@@ -129,7 +111,7 @@ function MatchService:AssignTeams(players: { Player }): ({ [Player]: number }, {
 		present[p.UserId] = p
 	end
 
-	-- 1) Pre-formed groups: TeleportData pairings, else saved TeamId groupings.
+	-- Pre-formed groups: TeleportData pairings, else saved TeamId groupings.
 	local preformed: { { Player } } = {}
 	local assigned: { [Player]: boolean } = {}
 
@@ -158,15 +140,15 @@ function MatchService:AssignTeams(players: { Player }): ({ [Player]: number }, {
 		for _, g in byTeamId do table.insert(preformed, g) end
 	end
 
-	-- 2) Leftovers, shuffled for balance.
+	-- Leftovers, shuffled for balance.
 	local leftovers: { Player } = {}
 	for _, p in players do
 		if not assigned[p] then table.insert(leftovers, p) end
 	end
 	shuffle(leftovers)
 
-	-- 3) Build team slots from pre-formed groups (splitting any group larger than
-	-- `size`), then fill each to `size` with leftovers, opening new teams as needed.
+	-- Build slots from pre-formed groups (splitting any larger than `size`), then
+	-- fill each to `size` with leftovers, opening new teams as needed.
 	local teamList: { { Player } } = {}
 	local function newTeam(): { Player }
 		local t: { Player } = {}
@@ -216,7 +198,7 @@ function MatchService:Start()
 	end
 	Players.PlayerAdded:Connect(ingestTeleportData)
 
-	-- Dev override: Workspace `RoundMode` number attribute.
+	-- Dev override: Workspace RoundMode number attribute.
 	local function readAttr()
 		local v = workspace:GetAttribute(MODE_ATTRIBUTE)
 		if typeof(v) == "number" then
@@ -226,7 +208,7 @@ function MatchService:Start()
 	workspace:GetAttributeChangedSignal(MODE_ATTRIBUTE):Connect(readAttr)
 	readAttr()
 
-	-- Dev override: `/mode <n>` and `/mode clear` admin chat command.
+	-- Dev override: `/mode <n>` / `/mode clear` admin chat command.
 	local function bindChat(player: Player)
 		player.Chatted:Connect(function(message)
 			if not isAdmin(player) then return end
@@ -243,7 +225,7 @@ function MatchService:Start()
 	for _, p in Players:GetPlayers() do bindChat(p) end
 	Players.PlayerAdded:Connect(bindChat)
 
-	-- Gated remote so a same-place picker (Studio / creator) can set the mode.
+	-- Gated remote: same-place picker (Studio / creator) can set the mode.
 	Network.OnServerEvent("SetMatchMode"):Connect(function(player, teamSize)
 		if not isAdmin(player) then return end
 		if teamSize == nil then

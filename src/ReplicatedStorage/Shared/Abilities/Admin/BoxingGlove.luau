@@ -1,15 +1,5 @@
 --!strict
---[[
-	BoxingGlove ("Punch It") — a spring-loaded ACME boxing glove SPROINGs out
-	and decks the nearest kart, flinging them across the track with a spin.
-	Looney-Tunes energy.
-
-	* OnServerActivated (authoritative): find the nearest opponent in range and
-	  Effects.fling them away + tumble.
-	* CanActivate: refuses (no cooldown burned) if nobody's in range.
-	* OnActivated (every client): the comedic glove animation — a fist on a
-	  telescoping arm that punches out toward the victim and recoils back.
-]]
+-- BoxingGlove ("Punch It") — flings the nearest kart away with a spin. Refuses (no cooldown) if nobody's in range.
 
 local Debris = game:GetService("Debris")
 local TweenService = game:GetService("TweenService")
@@ -19,15 +9,14 @@ local VFX = require(script.Parent.Parent.Util:WaitForChild("VFX"))
 local Effects = require(script.Parent.Parent.Util:WaitForChild("Effects"))
 
 local CONFIG = {
-	Range = 32, -- how far the punch can reach
-	OutSpeed = 120, -- horizontal launch (well above kart top speed)
-	UpSpeed = 40, -- a hop so the fling really carries
+	Range = 32,
+	OutSpeed = 120,
+	UpSpeed = 40,
 	SpinRate = math.rad(540),
 	SpinSeconds = 1.0,
 	GloveColor = Color3.fromRGB(220, 60, 70),
 }
 
--- Flat (XZ) direction from a to b; degenerate -> +Z.
 local function flatDir(from: Vector3, to: Vector3): Vector3
 	local d = Vector3.new(to.X - from.X, 0, to.Z - from.Z)
 	return if d.Magnitude > 1e-3 then d.Unit else Vector3.new(0, 0, 1)
@@ -51,7 +40,7 @@ return {
 	end,
 
 	OnServerActivated = function(ownerId: number, ctx: Karts.ForceCtx?)
-		local body = Karts.getBody(Karts.findByOwner(ownerId)) -- caster body, for punch direction
+		local body = Karts.getBody(Karts.findByOwner(ownerId))
 		for _, v in Karts.resolveOffensive(ownerId, ctx, "nearest", CONFIG.Range) do
 			local dir = if body then flatDir(body.Position, v.body.Position) else Vector3.new(0, 0, 1)
 			Effects.fling(v.kart, dir, CONFIG.OutSpeed, CONFIG.UpSpeed)
@@ -63,9 +52,7 @@ return {
 		local kart, body = Karts.onActivatedSetup(ownerId, kartModel)
 		if not kart or not body then return end
 
-		-- Aim the glove from the caster toward the victim (force-cast: the chosen
-		-- kart; normal: nearest opponent). Fall back to the kart's forward —
-		-- local -X (i.e. -RightVector) per MathUtil.forwardFromYaw, NOT LookVector.
+		-- Fallback aim is the kart's forward = -RightVector (per MathUtil.forwardFromYaw), NOT LookVector.
 		local victims = Karts.resolveOffensive(ownerId, ctx, "nearest", CONFIG.Range)
 		local aimPos = if victims[1] then victims[1].body.Position else (body.Position - body.CFrame.RightVector * 12)
 		local dir = flatDir(body.Position, aimPos)

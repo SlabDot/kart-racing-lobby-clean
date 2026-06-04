@@ -1,10 +1,5 @@
 --!strict
---[[
-	CongaLine ("Choo Choo") — yank every nearby kart in and tether them BEHIND
-	you, so the whole lobby gets dragged along in a chaotic conga line for a few
-	seconds whether they like it or not. Reuses the Magnetizer pull channel
-	(park-behind) on every opponent in range at once.
-]]
+-- CongaLine ("Choo Choo") — pulls every opponent in range into a line behind you. Reuses the Magnetizer park-behind pull channel.
 
 local Karts = require(script.Parent.Parent.Util:WaitForChild("Karts"))
 local VFX = require(script.Parent.Parent.Util:WaitForChild("VFX"))
@@ -34,8 +29,7 @@ return {
 		return true
 	end,
 
-	-- Force-cast: the chosen victim becomes the engine — everyone near THEM is
-	-- pulled into a line behind THEM (not behind the admin).
+	-- Force-cast: the chosen victim is the engine — everyone near THEM is pulled behind THEM, not behind the admin.
 	OnServerActivated = function(ownerId: number, ctx: Karts.ForceCtx?)
 		local engineId = if ctx and ctx.forcedVictimId then ctx.forcedVictimId else ownerId
 		local body = Karts.getBody(Karts.findByOwner(engineId))

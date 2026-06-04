@@ -2,39 +2,34 @@
 -- Copyright (c) 2026 Catalinz9. All Rights Reserved. Part of the proprietary kart system -- unauthorized use prohibited. See LICENSE. Contact: github.com/SlabDot
 --@title: AbilityHUD
 --[[@description:
-	Driver-facing ability HUD. Bottom-center button shows the currently
-	equipped ability's icon + name with a cooldown ring; click (or the
-	`E` keybind handled by AbilityClient) fires the ability. Backtick
-	(`) toggles a dev panel listing every ability in the catalog so a
-	tester can hot-swap mid-race without typing /equipability.
-
-	The HUD does not own activation — it just forwards to the same
-	Zap request AbilityClient does. AbilityClient still drives the
-	keyboard path and the cfg.Apply call on result. The HUD subscribes
-	to AbilityActivateResult to start its own visual cooldown timer
-	(server-authoritative duration arrives in the result payload).
-
-	Dev panel uses the vanilla AbilityDevSetEquipped RemoteEvent
-	(server-side gated by workspace.AbilityDevMode). On non-dev
-	deployments the panel is harmless: clicking does nothing because
-	the server refuses the request.
+	Driver-facing ability HUD: a bottom-center row of three slot cards for the
+	loadout (EquippedAbilities[1..3], keys Q/E/R), each with an independent cooldown
+	ring. K toggles a dev panel to drop any ability into a chosen slot mid-race via
+	AbilityDevSetEquipped (server-gated by workspace.AbilityDevMode). The HUD does
+	not own activation - it forwards to AbilityActivateRequest and starts a slot's
+	visual cooldown only on a confirmed AbilityActivateResult success.
 ]]
 
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local RunService = game:GetService("RunService")
 local TweenService = game:GetService("TweenService")
-local UserInputService = game:GetService("UserInputService")
 local Workspace = game:GetService("Workspace")
 
 local AbilityConfigs = require(ReplicatedStorage.Shared.Abilities)
 local DataController = require(script.Parent.Parent.DataController)
+local MenuManager = require(script.Parent.Parent:WaitForChild("MenuManager"))
+local SlotConfig = require(ReplicatedStorage.Shared.Abilities.Util.AbilitySlotConfig)
+local SlotState = require(script.Parent:WaitForChild("AbilitySlotState"))
 
 local AbilityHUD = {}
 
 export type Handle = { detach: () -> () }
 
 local DEV_PANEL_KEY = Enum.KeyCode.K
+local SLOT_COUNT = 3
+-- Display labels for each slot's keybind; must match AbilityClient.ABILITY_KEYS.
+local SLOT_KEY_LABELS = { "Q", "E", "R" }
 
 local function findRemote(name: string): RemoteEvent?
 	local events = ReplicatedStorage:FindFirstChild("Events")
@@ -49,19 +44,29 @@ local function makeRounded(parent: Instance, radius: number)
 	c.Parent = parent
 end
 
-local function makeStroke(parent: Instance, thickness: number, color: Color3)
+local function makeStroke(parent: Instance, thickness: number, color: Color3): UIStroke
 	local s = Instance.new("UIStroke")
 	s.Thickness = thickness
 	s.Color = color
 	s.Parent = parent
+	return s
 end
+
+type SlotUI = {
+	abilityId: string?,
+	cdEndsAt: number,
+	cdTotal: number,
+	icon: TextLabel,
+	name: TextLabel,
+	cdOverlay: Frame,
+	stroke: UIStroke,
+}
 
 function AbilityHUD.attach(): Handle
 	local player = Players.LocalPlayer
 	local playerGui = player:WaitForChild("PlayerGui") :: PlayerGui
 	local conns: { RBXScriptConnection } = {}
 
-	-- Root ScreenGui ───────────────────────────────────────────────
 	local gui = Instance.new("ScreenGui")
 	gui.Name = "AbilityHUD"
 	gui.ResetOnSpawn = false
@@ -69,85 +74,192 @@ function AbilityHUD.attach(): Handle
 	gui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
 	gui.Parent = playerGui
 
-	-- Equipped-ability button (bottom-center) ──────────────────────
-	local card = Instance.new("Frame")
-	card.Name = "AbilityCard"
-	card.AnchorPoint = Vector2.new(0.5, 1)
-	card.Position = UDim2.new(0.5, 0, 1, -28)
-	card.Size = UDim2.new(0, 160, 0, 160)
-	card.BackgroundColor3 = Color3.fromRGB(20, 20, 28)
-	card.BackgroundTransparency = 0.15
-	card.BorderSizePixel = 0
-	card.Parent = gui
-	makeRounded(card, 18)
-	makeStroke(card, 2, Color3.fromRGB(120, 200, 255))
+	-- Bottom-center row holding the 3 slot cards.
+	local row = Instance.new("Frame")
+	row.Name = "AbilityRow"
+	row.AnchorPoint = Vector2.new(0.5, 1)
+	row.Position = UDim2.new(0.5, 0, 1, -20)
+	row.Size = UDim2.new(0, 3 * 132 + 2 * 14, 0, 148)
+	row.BackgroundTransparency = 1
+	row.Parent = gui
 
-	local iconLabel = Instance.new("TextLabel")
-	iconLabel.Name = "Icon"
-	iconLabel.AnchorPoint = Vector2.new(0.5, 0)
-	iconLabel.Position = UDim2.new(0.5, 0, 0, 14)
-	iconLabel.Size = UDim2.new(1, -16, 0, 80)
-	iconLabel.BackgroundTransparency = 1
-	iconLabel.Text = "·"
-	iconLabel.TextScaled = true
-	iconLabel.Font = Enum.Font.GothamBold
-	iconLabel.TextColor3 = Color3.fromRGB(255, 255, 255)
-	iconLabel.Parent = card
+	local rowLayout = Instance.new("UIListLayout")
+	rowLayout.FillDirection = Enum.FillDirection.Horizontal
+	rowLayout.HorizontalAlignment = Enum.HorizontalAlignment.Center
+	rowLayout.VerticalAlignment = Enum.VerticalAlignment.Bottom
+	rowLayout.Padding = UDim.new(0, 14)
+	rowLayout.SortOrder = Enum.SortOrder.LayoutOrder
+	rowLayout.Parent = row
 
-	local nameLabel = Instance.new("TextLabel")
-	nameLabel.Name = "AbilityName"
-	nameLabel.AnchorPoint = Vector2.new(0.5, 1)
-	nameLabel.Position = UDim2.new(0.5, 0, 1, -28)
-	nameLabel.Size = UDim2.new(1, -10, 0, 18)
-	nameLabel.BackgroundTransparency = 1
-	nameLabel.Text = "—"
-	nameLabel.TextScaled = true
-	nameLabel.Font = Enum.Font.GothamMedium
-	nameLabel.TextColor3 = Color3.fromRGB(220, 220, 230)
-	nameLabel.Parent = card
+	local slots: { SlotUI } = {}
 
-	local hint = Instance.new("TextLabel")
-	hint.Name = "Hint"
-	hint.AnchorPoint = Vector2.new(0.5, 1)
-	hint.Position = UDim2.new(0.5, 0, 1, -8)
-	hint.Size = UDim2.new(1, -10, 0, 14)
-	hint.BackgroundTransparency = 1
-	hint.Text = "[E] or click  ·  [K] menu"
-	hint.TextScaled = true
-	hint.Font = Enum.Font.Gotham
-	hint.TextColor3 = Color3.fromRGB(140, 145, 155)
-	hint.Parent = card
+	-- Build one slot card; fireFn(slot) runs on click (keybind path is in
+	-- AbilityClient). Returns the SlotUI refs the renderer/cooldown drive.
+	local function makeSlotCard(slot: number, fireFn: (number) -> ()): SlotUI
+		local card = Instance.new("Frame")
+		card.Name = "Slot" .. slot
+		card.Size = UDim2.new(0, 132, 0, 148)
+		card.BackgroundColor3 = Color3.fromRGB(20, 20, 28)
+		card.BackgroundTransparency = 0.15
+		card.BorderSizePixel = 0
+		card.LayoutOrder = slot
+		card.Parent = row
+		makeRounded(card, 16)
+		local stroke = makeStroke(card, 2, Color3.fromRGB(120, 200, 255))
 
-	-- Cooldown overlay: opaque dark rectangle that shrinks top-to-
-	-- bottom while CD is active. AnchorPoint at top-left, Size.Y
-	-- driven by remaining/total each frame.
-	local cdOverlay = Instance.new("Frame")
-	cdOverlay.Name = "Cooldown"
-	cdOverlay.AnchorPoint = Vector2.new(0, 0)
-	cdOverlay.Position = UDim2.new(0, 0, 0, 0)
-	cdOverlay.Size = UDim2.new(1, 0, 0, 0)
-	cdOverlay.BackgroundColor3 = Color3.fromRGB(0, 0, 0)
-	cdOverlay.BackgroundTransparency = 0.45
-	cdOverlay.BorderSizePixel = 0
-	cdOverlay.ZIndex = 5
-	cdOverlay.Parent = card
-	makeRounded(cdOverlay, 18)
+		local keyBadge = Instance.new("TextLabel")
+		keyBadge.Name = "Key"
+		keyBadge.AnchorPoint = Vector2.new(0, 0)
+		keyBadge.Position = UDim2.new(0, 6, 0, 6)
+		keyBadge.Size = UDim2.new(0, 22, 0, 18)
+		keyBadge.BackgroundColor3 = Color3.fromRGB(40, 44, 58)
+		keyBadge.BackgroundTransparency = 0.2
+		keyBadge.Text = SLOT_KEY_LABELS[slot] or tostring(slot)
+		keyBadge.Font = Enum.Font.GothamBold
+		keyBadge.TextSize = 12
+		keyBadge.TextColor3 = Color3.fromRGB(200, 220, 255)
+		keyBadge.ZIndex = 8
+		keyBadge.Parent = card
+		makeRounded(keyBadge, 5)
 
-	local fireBtn = Instance.new("TextButton")
-	fireBtn.Name = "FireBtn"
-	fireBtn.BackgroundTransparency = 1
-	fireBtn.Size = UDim2.new(1, 0, 1, 0)
-	fireBtn.Text = ""
-	fireBtn.ZIndex = 10
-	fireBtn.AutoButtonColor = false
-	fireBtn.Parent = card
+		local iconLabel = Instance.new("TextLabel")
+		iconLabel.Name = "Icon"
+		iconLabel.AnchorPoint = Vector2.new(0.5, 0)
+		iconLabel.Position = UDim2.new(0.5, 0, 0, 16)
+		iconLabel.Size = UDim2.new(1, -16, 0, 64)
+		iconLabel.BackgroundTransparency = 1
+		iconLabel.Text = "·"
+		iconLabel.TextScaled = true
+		iconLabel.Font = Enum.Font.GothamBold
+		iconLabel.TextColor3 = Color3.fromRGB(255, 255, 255)
+		iconLabel.Parent = card
 
-	-- Dev panel (toggleable) ───────────────────────────────────────
+		local nameLabel = Instance.new("TextLabel")
+		nameLabel.Name = "AbilityName"
+		nameLabel.AnchorPoint = Vector2.new(0.5, 1)
+		nameLabel.Position = UDim2.new(0.5, 0, 1, -8)
+		nameLabel.Size = UDim2.new(1, -8, 0, 16)
+		nameLabel.BackgroundTransparency = 1
+		nameLabel.Text = "—"
+		nameLabel.TextScaled = true
+		nameLabel.Font = Enum.Font.GothamMedium
+		nameLabel.TextColor3 = Color3.fromRGB(220, 220, 230)
+		nameLabel.Parent = card
+
+		-- Dark rect shrinking top-to-bottom while CD is active.
+		local cdOverlay = Instance.new("Frame")
+		cdOverlay.Name = "Cooldown"
+		cdOverlay.AnchorPoint = Vector2.new(0, 0)
+		cdOverlay.Position = UDim2.new(0, 0, 0, 0)
+		cdOverlay.Size = UDim2.new(1, 0, 0, 0)
+		cdOverlay.BackgroundColor3 = Color3.fromRGB(0, 0, 0)
+		cdOverlay.BackgroundTransparency = 0.45
+		cdOverlay.BorderSizePixel = 0
+		cdOverlay.ZIndex = 5
+		cdOverlay.Parent = card
+		makeRounded(cdOverlay, 16)
+
+		local fireBtn = Instance.new("TextButton")
+		fireBtn.Name = "FireBtn"
+		fireBtn.BackgroundTransparency = 1
+		fireBtn.Size = UDim2.new(1, 0, 1, 0)
+		fireBtn.Text = ""
+		fireBtn.ZIndex = 10
+		fireBtn.AutoButtonColor = false
+		fireBtn.Parent = card
+		table.insert(conns, fireBtn.Activated:Connect(function()
+			fireFn(slot)
+		end))
+
+		return {
+			abilityId = nil,
+			cdEndsAt = 0.0,
+			cdTotal = 0.0,
+			icon = iconLabel,
+			name = nameLabel,
+			cdOverlay = cdOverlay,
+			stroke = stroke,
+		}
+	end
+
+	-- Activation request for slot `i` (click path). Cooldown starts only on the
+	-- confirmed success, not here, so a refused cast doesn't burn the bar.
+	local function fireSlot(i: number)
+		local loadout: any = nil
+		pcall(function() loadout = DataController:Get("EquippedAbilities") end)
+		local equipped: any = if type(loadout) == "table" then loadout[i] else nil
+		if (type(equipped) ~= "string" or #equipped == 0) and i == 1 then
+			pcall(function() equipped = DataController:Get("EquippedAbility") end)
+		end
+		if type(equipped) ~= "string" or #equipped == 0 then return end
+		if not AbilityConfigs.get(equipped) then return end
+		if os.clock() < slots[i].cdEndsAt then return end
+		local req = findRemote("AbilityActivateRequest")
+		if req then req:FireServer(equipped) end
+	end
+
+	for i = 1, SLOT_COUNT do
+		slots[i] = makeSlotCard(i, fireSlot)
+	end
+
+	-- Render a slot from EquippedAbilities[i]; slot 1 falls back to the legacy
+	-- single EquippedAbility while a profile loads.
+	local function renderSlot(i: number)
+		local loadout: any = nil
+		pcall(function() loadout = DataController:Get("EquippedAbilities") end)
+		local id: any = if type(loadout) == "table" then loadout[i] else nil
+		if type(id) ~= "string" and i == 1 then
+			pcall(function() id = DataController:Get("EquippedAbility") end)
+		end
+		if type(id) ~= "string" then id = nil end
+		slots[i].abilityId = id
+		local cfg = id and AbilityConfigs.get(id) or nil
+		slots[i].icon.Text = cfg and cfg.Icon or "·"
+		slots[i].name.Text = cfg and cfg.Name or "—"
+	end
+
+	local function renderAll()
+		for i = 1, SLOT_COUNT do
+			renderSlot(i)
+		end
+	end
+
+	DataController:OnReady(function()
+		renderAll()
+		-- GOTCHA: re-render off the replica's GENERAL change listener; a per-key
+		-- OnSet on the EquippedAbilities ARRAY only refreshes slot 1. Falls back to
+		-- per-key listeners if the raw replica isn't exposed.
+		local replica: any = nil
+		pcall(function()
+			replica = DataController:GetReplica()
+		end)
+		if replica and type(replica.OnChange) == "function" then
+			pcall(function()
+				replica:OnChange(function(_action: any, path: any)
+					local key = if type(path) == "table" then path[1] else nil
+					if key == "EquippedAbilities" or key == "EquippedAbility" then
+						renderAll()
+					end
+				end)
+			end)
+		else
+			pcall(function()
+				DataController:OnChange("EquippedAbilities", renderAll)
+			end)
+			pcall(function()
+				DataController:OnChange("EquippedAbility", renderAll)
+			end)
+		end
+	end)
+
+	-- Dev panel: target-slot selector + ability list.
+	local selectedSlot = 1
+
 	local panel = Instance.new("Frame")
 	panel.Name = "DevPanel"
 	panel.AnchorPoint = Vector2.new(1, 1)
-	panel.Position = UDim2.new(1, -16, 1, -200)
-	panel.Size = UDim2.new(0, 220, 0, 360)
+	panel.Position = UDim2.new(1, -16, 1, -180)
+	panel.Size = UDim2.new(0, 230, 0, 380)
 	panel.BackgroundColor3 = Color3.fromRGB(15, 16, 22)
 	panel.BackgroundTransparency = 0.1
 	panel.BorderSizePixel = 0
@@ -157,20 +269,50 @@ function AbilityHUD.attach(): Handle
 	makeStroke(panel, 1.5, Color3.fromRGB(80, 90, 110))
 
 	local panelTitle = Instance.new("TextLabel")
-	panelTitle.Size = UDim2.new(1, -12, 0, 24)
+	panelTitle.Size = UDim2.new(1, -12, 0, 22)
 	panelTitle.Position = UDim2.new(0, 6, 0, 6)
 	panelTitle.BackgroundTransparency = 1
-	panelTitle.Text = "Equip ability (dev)"
+	panelTitle.Text = "Equip -> Slot 1 (dev)"
 	panelTitle.Font = Enum.Font.GothamBold
 	panelTitle.TextSize = 14
 	panelTitle.TextXAlignment = Enum.TextXAlignment.Left
 	panelTitle.TextColor3 = Color3.fromRGB(220, 220, 230)
 	panelTitle.Parent = panel
 
+	-- Slot selector row (which slot a clicked ability is dropped into).
+	local slotBtns: { TextButton } = {}
+	local function refreshSlotButtons()
+		panelTitle.Text = string.format("Equip -> Slot %d (dev)", selectedSlot)
+		for i, btn in slotBtns do
+			local on = i == selectedSlot
+			btn.BackgroundColor3 = if on then Color3.fromRGB(70, 110, 180) else Color3.fromRGB(35, 38, 50)
+			btn.TextColor3 = if on then Color3.fromRGB(255, 255, 255) else Color3.fromRGB(190, 195, 205)
+		end
+	end
+	for i = 1, SLOT_COUNT do
+		local btn = Instance.new("TextButton")
+		btn.Name = "SelectSlot" .. i
+		btn.Size = UDim2.new(0, 66, 0, 24)
+		btn.Position = UDim2.new(0, 6 + (i - 1) * 72, 0, 32)
+		btn.BackgroundColor3 = Color3.fromRGB(35, 38, 50)
+		btn.BorderSizePixel = 0
+		btn.Text = string.format("Slot %d (%s)", i, SLOT_KEY_LABELS[i] or tostring(i))
+		btn.Font = Enum.Font.GothamMedium
+		btn.TextSize = 11
+		btn.TextColor3 = Color3.fromRGB(190, 195, 205)
+		btn.Parent = panel
+		makeRounded(btn, 6)
+		slotBtns[i] = btn
+		table.insert(conns, btn.Activated:Connect(function()
+			selectedSlot = i
+			refreshSlotButtons()
+		end))
+	end
+
 	local scroll = Instance.new("ScrollingFrame")
 	scroll.AnchorPoint = Vector2.new(0, 0)
-	scroll.Position = UDim2.new(0, 6, 0, 36)
-	scroll.Size = UDim2.new(1, -12, 1, -42)
+	scroll.Position = UDim2.new(0, 6, 0, 64)
+	scroll.Size = UDim2.new(1, -12, 1, -70)
 	scroll.BackgroundTransparency = 1
 	scroll.BorderSizePixel = 0
 	scroll.ScrollBarThickness = 4
@@ -178,82 +320,51 @@ function AbilityHUD.attach(): Handle
 	scroll.AutomaticCanvasSize = Enum.AutomaticSize.Y
 	scroll.Parent = panel
 
-	local layout = Instance.new("UIListLayout")
-	layout.SortOrder = Enum.SortOrder.LayoutOrder
-	layout.Padding = UDim.new(0, 4)
-	layout.Parent = scroll
+	local listLayout = Instance.new("UIListLayout")
+	listLayout.SortOrder = Enum.SortOrder.LayoutOrder
+	listLayout.Padding = UDim.new(0, 4)
+	listLayout.Parent = scroll
 
-	-- playerIds() excludes admin-only abilities (Abilities/Admin/*) — those are
-	-- never equippable by a normal player, only force-cast from the admin panel.
+	-- playerIds() excludes admin-only abilities (Abilities/Admin/*).
 	for i, id in AbilityConfigs.playerIds() do
 		local cfg = AbilityConfigs.get(id)
 		if not cfg then continue end
-		local row = Instance.new("TextButton")
-		row.Name = id
-		row.Size = UDim2.new(1, -4, 0, 28)
-		row.BackgroundColor3 = Color3.fromRGB(35, 38, 50)
-		row.BackgroundTransparency = 0.2
-		row.BorderSizePixel = 0
-		row.Text = string.format("  %s  %s", cfg.Icon, cfg.Name)
-		row.TextXAlignment = Enum.TextXAlignment.Left
-		row.Font = Enum.Font.Gotham
-		row.TextSize = 13
-		row.TextColor3 = Color3.fromRGB(220, 225, 235)
-		row.LayoutOrder = i
-		row.AutoButtonColor = true
-		row.Parent = scroll
-		makeRounded(row, 6)
-		table.insert(conns, row.Activated:Connect(function()
+		local rowBtn = Instance.new("TextButton")
+		rowBtn.Name = id
+		rowBtn.Size = UDim2.new(1, -4, 0, 28)
+		rowBtn.BackgroundColor3 = Color3.fromRGB(35, 38, 50)
+		rowBtn.BackgroundTransparency = 0.2
+		rowBtn.BorderSizePixel = 0
+		rowBtn.Text = string.format("  %s  %s", cfg.Icon, cfg.Name)
+		rowBtn.TextXAlignment = Enum.TextXAlignment.Left
+		rowBtn.Font = Enum.Font.Gotham
+		rowBtn.TextSize = 13
+		rowBtn.TextColor3 = Color3.fromRGB(220, 225, 235)
+		rowBtn.LayoutOrder = i
+		rowBtn.AutoButtonColor = true
+		rowBtn.Parent = scroll
+		makeRounded(rowBtn, 6)
+		table.insert(conns, rowBtn.Activated:Connect(function()
 			local devEquip = findRemote("AbilityDevSetEquipped")
 			if devEquip then
-				devEquip:FireServer(id)
+				devEquip:FireServer(id, selectedSlot)
+				-- Optimistic: update the target slot card now for instant feedback;
+				-- replicated EquippedAbilities stays the source of truth.
+				local s = slots[selectedSlot]
+				if s then
+					s.abilityId = id
+					s.icon.Text = cfg.Icon
+					s.name.Text = cfg.Name
+				end
 			else
 				print("[AbilityHUD] dev equip remote not available")
 			end
 		end))
 	end
+	refreshSlotButtons()
 
-	-- Render state ─────────────────────────────────────────────────
-	local currentId: string? = nil
-	local cdEndsAt = 0.0
-	local cdTotal = 0.0
-
-	local function renderEquipped()
-		local id: any = nil
-		pcall(function() id = DataController:Get("EquippedAbility") end)
-		if type(id) ~= "string" then id = nil end
-		currentId = id
-		local cfg = id and AbilityConfigs.get(id) or nil
-		if cfg then
-			iconLabel.Text = cfg.Icon
-			nameLabel.Text = cfg.Name
-		else
-			iconLabel.Text = "·"
-			nameLabel.Text = "—"
-		end
-	end
-
-	-- Subscribe to data changes for equip swap. OnChange may not be
-	-- present until DataController:OnReady, so we defer the bind.
-	DataController:OnReady(function()
-		renderEquipped()
-		pcall(function()
-			DataController:OnChange("EquippedAbility", function()
-				renderEquipped()
-			end)
-		end)
-	end)
-
-	-- Cooldown driver: AbilityClient already owns the AbilityActivateResult
-	-- callback (it calls cfg.Apply on success). We can't safely chain
-	-- onto the same SetCallback slot, so the HUD starts a local visual
-	-- cooldown whenever we send a request and relies on the server's
-	-- own rate-limit to keep the two in sync. Good enough for the mock.
-
-	-- Spectator FX: every client (including the activator) sees a brief
-	-- placeholder burst on the activator's kart. This is the "effects
-	-- syncing" hook — each new ability can later look up its config
-	-- and choose its own VFX from here.
+	-- Spectator FX: every client (incl. the activator) sees the ability's world VFX
+	-- on the activator's kart, keyed off the broadcast abilityId.
 	local ABILITY_TINT: { [string]: Color3 } = {
 		NitroBoost = Color3.fromRGB(255, 130, 40),
 		Jump = Color3.fromRGB(120, 220, 255),
@@ -289,19 +400,10 @@ function AbilityHUD.attach(): Handle
 		return nil
 	end
 
-	-- forcedVictimId (admin force-cast of an offensive ability) is threaded to
-	-- OnActivated as a ctx so the VFX draws on the chosen victim, matching the
-	-- server effect; nil for normal casts (each ability resolves nearest itself).
 	local function playActivationFX(ownerId: number, abilityId: string, forcedVictimId: number?, act: any?)
 		local kart = findKartByOwner(ownerId)
-		-- Per-ability OnActivated wins. Lets each ability author its
-		-- own world-VFX, spawn drops/projectiles, apply local pushes
-		-- to nearby karts, etc. If absent, fall back to the generic
-		-- colored-sphere burst below.
 		local cfg = AbilityConfigs.get(abilityId)
 		if cfg and cfg.OnActivated then
-			-- ctx carries the forced victim (admin force-cast) + the activation
-			-- context (input/state at cast) so client VFX picks the same variant.
 			local ctx = if forcedVictimId or act then { forcedVictimId = forcedVictimId, act = act } else nil
 			local ok, err = pcall(cfg.OnActivated, ownerId, abilityId, kart, ctx)
 			if not ok then
@@ -313,7 +415,6 @@ function AbilityHUD.attach(): Handle
 		local body = kart:FindFirstChild("Body") :: BasePart?
 		if not body then return end
 		local color = ABILITY_TINT[abilityId] or Color3.fromRGB(255, 255, 255)
-		-- Expanding tinted sphere — simple, readable, no asset deps.
 		local burst = Instance.new("Part")
 		burst.Name = "_AbilityBurst"
 		burst.Shape = Enum.PartType.Ball
@@ -350,7 +451,6 @@ function AbilityHUD.attach(): Handle
 	if activated then
 		table.insert(conns, activated.OnClientEvent:Connect(onActivated))
 	else
-		-- May arrive after this script runs; retry via ChildAdded.
 		local events = ReplicatedStorage:FindFirstChild("Events")
 		if events then
 			local addConn: RBXScriptConnection
@@ -364,80 +464,51 @@ function AbilityHUD.attach(): Handle
 		end
 	end
 
-	local function startVisualCooldown(seconds: number)
-		cdTotal = math.max(0.05, seconds)
-		cdEndsAt = os.clock() + cdTotal
-	end
-
-	local function fire()
-		-- Read fresh from DataController in case the dev-equip flow
-		-- just updated EquippedAbility but renderEquipped hasn't run
-		-- yet (Replica OnSet callback ordering vs button click).
-		local equipped: any = nil
-		pcall(function() equipped = DataController:Get("EquippedAbility") end)
-		if type(equipped) ~= "string" or #equipped == 0 then
-			print("[AbilityHUD] fire: no EquippedAbility yet")
-			return
-		end
-		local cfg = AbilityConfigs.get(equipped)
-		if not cfg then
-			print(string.format("[AbilityHUD] fire: catalog miss for %q", equipped))
-			return
-		end
-		if os.clock() < cdEndsAt then return end
-		local req = findRemote("AbilityActivateRequest")
-		if req then
-			print(string.format("[AbilityHUD] fire: sending request for %s", equipped))
-			req:FireServer(equipped)
-			-- DON'T start visual cooldown here. The server may refuse
-			-- (e.g. Magnetizer with no target in front) — burning the
-			-- cooldown bar on a refused cast made the ability look like
-			-- it was on cooldown when it wasn't. Wait for the
-			-- AbilityActivateResult listener to confirm success.
-		else
-			print("[AbilityHUD] fire: AbilityActivateRequest remote not available")
-		end
-	end
-
-	table.insert(conns, fireBtn.Activated:Connect(fire))
-
-	-- Listen for AbilityActivateResult to start the visual cooldown only
-	-- on confirmed success. Multiple listeners on the same RemoteEvent
-	-- are fine — AbilityClient also subscribes for Apply.
+	-- Start the visual cooldown on slot(s) holding the just-confirmed ability.
+	-- Keyboard (AbilityClient) and click paths both land here via the broadcast.
 	local resultRemote = findRemote("AbilityActivateResult")
 	if resultRemote then
 		table.insert(conns, resultRemote.OnClientEvent:Connect(function(success, abilityId, _reason, _cdRemain)
-			if not success then return end
-			if type(abilityId) ~= "string" or #abilityId == 0 then return end
+			if not success or type(abilityId) ~= "string" or #abilityId == 0 then return end
 			local cfg = AbilityConfigs.get(abilityId)
-			if cfg then startVisualCooldown(cfg.Cooldown) end
+			if not cfg then return end
+			local dur = math.max(0.05, cfg.Cooldown)
+			for i = 1, SLOT_COUNT do
+				if slots[i].abilityId == abilityId then
+					slots[i].cdTotal = dur
+					slots[i].cdEndsAt = os.clock() + dur
+				end
+			end
 		end))
 	end
 
-	-- Keyboard fire path: do NOT optimistically start cooldown here
-	-- either. The server result listener above handles both keyboard
-	-- and button paths uniformly.
-	table.insert(conns, UserInputService.InputBegan:Connect(function(input, gp)
-		if gp then return end
-		if input.KeyCode == DEV_PANEL_KEY then
-			panel.Visible = not panel.Visible
-		end
-	end))
+	-- Managed menu: MenuManager owns the K hotkey, Escape-to-close, and the
+	-- one-panel-open-at-a-time group.
+	MenuManager.register("AbilityLoadout", {
+		key = DEV_PANEL_KEY,
+		group = "panel",
+		setOpen = function(open)
+			panel.Visible = open
+		end,
+	})
 
-	-- Per-frame cooldown overlay update.
+	-- Per-frame per-slot cooldown overlay.
 	table.insert(conns, RunService.RenderStepped:Connect(function()
 		local now = os.clock()
-		local remaining = cdEndsAt - now
-		if remaining <= 0 then
-			cdOverlay.Size = UDim2.new(1, 0, 0, 0)
-		else
-			local frac = math.clamp(remaining / cdTotal, 0, 1)
-			cdOverlay.Size = UDim2.new(1, 0, frac, 0)
+		for i = 1, SLOT_COUNT do
+			local s = slots[i]
+			local remaining = s.cdEndsAt - now
+			if remaining <= 0 then
+				s.cdOverlay.Size = UDim2.new(1, 0, 0, 0)
+			else
+				s.cdOverlay.Size = UDim2.new(1, 0, math.clamp(remaining / s.cdTotal, 0, 1), 0)
+			end
 		end
 	end))
 
 	return {
 		detach = function()
+			MenuManager.unregister("AbilityLoadout")
 			for _, c in conns do c:Disconnect() end
 			conns = {}
 			if gui and gui.Parent then gui:Destroy() end

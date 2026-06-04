@@ -1,8 +1,4 @@
---[[
-	FrostNova — declarative AbilityKit example (AoE). Proves the kit: pure data,
-	force-cast-aware for free (admins can apply it TO a chosen kart and it centres
-	on them). A burst of frost: nearby karts skid, spin, and freeze for a beat.
-]]
+-- FrostNova: AoE burst of frost — nearby karts skid, spin, and freeze for a beat.
 local Kit = require(script.Parent.Util:WaitForChild("Kit"))
 
 local FROST = Color3.fromRGB(120, 220, 255)

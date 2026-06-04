@@ -2,22 +2,12 @@
 -- Copyright (c) 2026 Catalinz9. All Rights Reserved. Part of the proprietary kart system -- unauthorized use prohibited. See LICENSE. Contact: github.com/SlabDot
 --@title: NitroFlames
 --[[@description:
-	Per-kart boost-flame controller. Mounts the authored Default nitro pipe
-	flames whenever the kart is BOOSTING (state.boostTimer > 0) -- a drift-
-	release boost, a speed panel, the NitroBoost ability, anything. Flames are a
-	function of boost STATE, not tied to one ability: a quick drift boost shows
-	"a bit" of nitro (mostly red), a long ability boost shows the full
-	red -> blue build.
-
-	The asset's PipeLeft/Right/Middle attachments (AbilityAssets/NitroBoost/
-	VFX/Default) are mounted onto the kart's matching Body > Pipes > Pipe*
-	mounts, rig preserved (so the authored aim survives) and snapped to the
-	mount's WorldCFrame. Each emitter ramps up after its colour cue (red leads,
-	blue follows), holds while boosting, and burns out on release. The kart's
-	own Pipe* mounts are permanent -- only the cloned rig is added/removed.
-
-	attach(kartModel, state, isSelf) -> Handle{ detach }. Mirror of the other
-	cosmetic controllers; one Heartbeat per kart.
+	Per-kart boost-flame controller, driven by boost STATE (state.boostTimer > 0), not
+	any one ability: a quick drift boost shows mostly red, a long boost the full
+	red -> blue build. The authored PipeLeft/Right/Middle rigs (NitroBoost/VFX/Default)
+	are cloned onto the kart's Pipe* mounts (rig preserved, snapped to WorldCFrame),
+	ramp up after their colour cue, hold while boosting, and burn out on release.
+	Only the cloned rig is added/removed; the kart's own mounts are permanent.
 ]]
 
 local RunService = game:GetService("RunService")
@@ -36,10 +26,9 @@ export type Handle = { detach: () -> () }
 
 local PIPES = { "PipeLeft", "PipeRight", "PipeMiddle" }
 
--- Ramp shape, in ABSOLUTE seconds since the boost started (not a fraction of
--- duration, since the boost length is unknown up front). A flame stays dark
--- until its colour cue, then grows to full over RAMP_UP and holds. Red leads
--- from t=0; blue waits, so short boosts only ever show red ("a bit").
+-- Ramp shape in ABSOLUTE seconds since boost start (boost length is unknown up
+-- front). A flame stays dark until its cue, then grows over RAMP_UP. Red leads from
+-- t=0, blue waits, so short boosts only ever show red.
 local RAMP_UP = 0.5
 local RED_CUE = 0.0
 local OTHER_CUE = 0.1

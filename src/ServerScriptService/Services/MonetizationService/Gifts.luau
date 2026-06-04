@@ -4,23 +4,10 @@
 --@author: wharkk
 --@date: 04/22/26
 --[[@description:
-	Internal module used by MonetizationService. Owns the gift flow
-	for both gamepasses (prompted as a paired GiftProductId so the
-	gifter can always be prompted, even if they already own the pass)
-	and developer products.
-
-	Fetches each player's regional price level at join via
-	GetUsersPriceLevelsAsync and refuses gifts where the sender's
-	price level is lower than the recipient's to prevent cross region
-	exploits. 
-	For more info, see: https://create.roblox.com/docs/production/monetization/regional-pricing
-
-	Tracks one pending gift per player (via a player attribute),
-	processes the gift out of the Products receipt hook, and records
-	completed gifts into recipient profile history for persistence.
-
-	Do not require this directly; MonetizationService:Init wires it
-	up with DataService, Gamepasses, and Products.
+	Gift flow for MonetizationService (gamepasses via a paired GiftProductId so the
+	gifter is always promptable, plus developer products). Refuses gifts where the
+	sender's regional price level is below the recipient's (cross-region exploit).
+	Wired up by MonetizationService:Init; do not require directly.
 ]]
 
 local MarketplaceService = game:GetService("MarketplaceService")

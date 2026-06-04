@@ -4,24 +4,13 @@
 --@author: wharkk
 --@date: 04/22/26
 --[[@description:
-	Per player persistent data schema. The table returned here is
-	cloned for every new profile and Reconcile'd into existing
-	profiles, so any new field you add is backfilled on next load
-	without wiping existing player data.
+	Per-player persistent data schema. Cloned for new profiles and
+	Reconcile'd into existing ones, so added fields backfill on next load.
 
-	Whatever you put here is what DataService:Get/:Set reaches for
-	and what replicates to the client. Leaderstats can mirror any
-	top level field listed in the sibling Leaderstats module, with
-	the type inferred from the initial value here (number / string /
-	boolean).
-
-	Do not store Instances, userdata (Vector3, CFrame, Color3) or
-	functions. Do not create mixed tables (numeric + string keys in
-	one table). Do not leave gaps in numeric tables.
-
-	The OwnedGamepasses / PurchaseIdCache / GiftHistory fields are
-	used by MonetizationService. Leave them in if you use the
-	Monetization package, remove them otherwise.
+	Do not store Instances, userdata (Vector3/CFrame/Color3), functions,
+	mixed numeric+string tables, or gappy numeric tables. The
+	OwnedGamepasses / PurchaseIdCache / GiftHistory fields are for
+	MonetizationService; drop them if you don't use it.
 ]]
 
 local ownedGamepasses: { [string]: { owned: boolean, awarded: boolean } } = { 
@@ -36,22 +25,19 @@ return {
 	EquippedKart = "Default",
 	OwnedKarts = { "Default" },
 
+	-- 3-slot ability loadout (keys Q/E/R). EquippedAbility mirrors slot 1 for
+	-- single-ability readers and is kept in sync on every loadout change.
+	EquippedAbilities = { "Jump", "BalloonBoost", "GiantMode" },
 	EquippedAbility = "Jump",
-	OwnedAbilities = { "Jump" },
+	OwnedAbilities = { "Jump", "BalloonBoost", "GiantMode" },
 
-	-- Cosmetic skin per ability. Keys are ability ids ("NitroBoost",
-	-- "Invisibility", ...). Empty / missing = default look. Skin assets
-	-- live at RS.Shared.AbilityAssets.<AbilityId>.Skins.<skinId>/...
-	-- and override only the slots they author.
+	-- Cosmetic skin per ability, keyed by ability id. Missing = default look.
+	-- Assets live at RS.Shared.AbilityAssets.<AbilityId>.Skins.<skinId>/...
 	EquippedAbilitySkins = {} :: { [string]: string },
 	OwnedAbilitySkins = {} :: { string },  -- entries formatted as "<AbilityId>:<SkinId>"
 
-	-- Matchmaking-assigned team id. "FFA" = no team / free-for-all,
-	-- "Red"/"Blue" for 2-team modes. Spawn stamps this onto the kart
-	-- Model so client systems (teammate markers, team-aware abilities)
-	-- can read it. Not persisted across sessions in production —
-	-- matchmaking should overwrite it each round — but stored here so
-	-- the test GUI / admin commands can flip teams in dev.
+	-- Team id. "FFA" = free-for-all, "Red"/"Blue" for 2-team modes. Spawn
+	-- stamps this onto the kart Model for client team-aware systems.
 	TeamId = "FFA",
 
 	OwnedGamepasses = ownedGamepasses,

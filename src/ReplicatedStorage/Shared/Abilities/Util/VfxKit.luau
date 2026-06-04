@@ -1,18 +1,13 @@
 --@title: Abilities.Util.VfxKit
 --[[
-	Declarative VFX library for the AbilityKit. Each VFX spec is a
-	{ kind = "ring"|"burst"|"flash"|"sound"|"beam"|"particles"|"hover", at = ..., <params> }
-	table; VfxKit.draw resolves WHERE to draw (per-victim, at the caster, or at the
-	AoE origin) and renders it. Thin procedural primitives over Util/VFX with no
-	asset dependency — abilities that want authored assets keep using onClient.
+	Declarative VFX library for the AbilityKit. Each spec is a
+	{ kind, at, <params> } table; VfxKit.draw resolves where to draw and renders it.
+	Thin procedural primitives over Util/VFX, no asset deps (use onClient for assets).
 
-	`at` (default "victim"):
-	  "victim" — draw once per resolved victim (most offensive VFX)
-	  "caster" — draw once at the caster's body
-	  "origin" — draw once at the AoE epicentre (resolveOrigin: forced victim or caster)
+	`at` (default "victim"): "victim" draws once per resolved victim, "caster" at the
+	caster's body, "origin" at the AoE epicentre.
 
-	Common params: color, time (duration), from/to (sizes/radii), thickness,
-	sound (assetId), volume, count, texture.
+	Common params: color, time, from/to, thickness, sound, volume, count, texture.
 ]]
 
 local Debris = game:GetService("Debris")
@@ -55,8 +50,7 @@ KINDS.sound = function(c, e, _pos, vb)
 	end
 end
 
--- Neon beam (block) from the caster to the draw point — generalizes the
--- tractor-beam / lightning-arc look. Caster-relative even at="victim".
+-- Neon beam (block) from the caster to the draw point (tractor-beam / lightning-arc).
 KINDS.beam = function(c, e, pos, _vb)
 	local from = if c.casterBody then c.casterBody.Position else pos
 	local axis = pos - from
@@ -107,8 +101,8 @@ KINDS.particles = function(c, e, _pos, vb)
 	Debris:AddItem(att, 1.2)
 end
 
--- A prop that appears above the point and (optionally) drops onto it, then fades.
--- Generalizes the UFO saucer / anvil look without asset deps.
+-- A prop that appears above the point, optionally drops onto it, then fades
+-- (UFO saucer / anvil look).
 KINDS.hover = function(_c, e, pos, _vb)
 	local height = e.height or 30
 	local p = Instance.new("Part")
@@ -144,8 +138,6 @@ end
 
 local warnedVfx: { [string]: boolean } = {}
 
--- Draw one VFX entry. at="victim" renders once per victim; otherwise once at the
--- caster's body or the AoE origin.
 function VfxKit.draw(c: any, entry: any, victims: { any })
 	local fn = KINDS[entry.kind]
 	if not fn then

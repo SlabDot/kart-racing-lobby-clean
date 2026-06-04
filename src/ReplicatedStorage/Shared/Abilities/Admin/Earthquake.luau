@@ -1,12 +1,5 @@
 --!strict
---[[
-	Earthquake ("Ground Pound") — slam the ground and POP every nearby kart
-	straight up into the air like popcorn. Where Shockwave shoves outward, this
-	launches UP, so the whole pack goes airborne and rains back down. Chaos.
-
-	Authoritative launch server-side (Effects.fling, up-heavy); each client draws
-	the crack rings + flying rubble so the boom reads for everyone.
-]]
+-- Earthquake ("Ground Pound") — launches every nearby kart straight UP (Shockwave shoves outward; this goes vertical).
 
 local Debris = game:GetService("Debris")
 local TweenService = game:GetService("TweenService")
@@ -15,8 +8,6 @@ local Karts = require(script.Parent.Parent.Util:WaitForChild("Karts"))
 local VFX = require(script.Parent.Parent.Util:WaitForChild("VFX"))
 local Effects = require(script.Parent.Parent.Util:WaitForChild("Effects"))
 
--- Chunks of rubble that leap up + outward from the slam point and tumble back
--- down, fading as they go. Pure cosmetic juice so the pound has weight.
 local function spewRubble(origin: Vector3, color: Color3, count: number)
 	for i = 1, count do
 		local angle = (i / count) * math.pi * 2 + math.random() * 0.6
@@ -43,7 +34,7 @@ end
 
 local CONFIG = {
 	Radius = 26,
-	UpSpeed = 95, -- big vertical pop
+	UpSpeed = 95,
 	OutSpeed = 22, -- only a light outward scatter; the gag is the HEIGHT
 	SpinRate = math.rad(300),
 	SpinSeconds = 1.2,
@@ -75,7 +66,6 @@ return {
 		local origin = Karts.resolveOrigin(ownerId, ctx)
 		if not origin then return end
 
-		-- Stacked expanding rings = a thumping ground crack.
 		VFX.burstRing(origin, CONFIG.CrackColor, 1, CONFIG.Radius, 0.5)
 		task.delay(0.06, function()
 			VFX.burstRing(origin, CONFIG.RingColor, 1, CONFIG.Radius * 0.8, 0.45)

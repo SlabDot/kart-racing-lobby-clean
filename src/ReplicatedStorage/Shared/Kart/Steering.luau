@@ -4,13 +4,9 @@
 --@copyright: (c) 2026 Catalinz9. All Rights Reserved. Unauthorized use prohibited. See LICENSE in repo root.
 --@date: 06/03/26
 --[[@description:
-	Pure speed-and-state -> yaw rate function.
-
-	Yaw rate is tight at low speed, gentle near top; SteerCurveExp in
-	stats controls how fast the falloff happens. Drift amplification
-	is applied by the Integrator (multiplies this base rate by
-	DriftYawMultiplier when state.drift is true). Air physics uses
-	stats.AirYawRateMultiplier directly in the airborne branch.
+	Pure speed-and-state -> yaw rate. Tight at low speed, gentle near top
+	(SteerCurveExp shapes the falloff). Drift amplification (DriftYawMultiplier) and
+	air authority (AirYawRateMultiplier) are applied by the Integrator, not here.
 ]]
 
 local Types = require(script.Parent.Types)

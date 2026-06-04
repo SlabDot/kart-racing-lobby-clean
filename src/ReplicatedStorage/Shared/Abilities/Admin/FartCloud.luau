@@ -1,10 +1,5 @@
 --!strict
---[[
-	FartCloud ("Crop Duster") — let one rip. A lingering green stink cloud blooms
-	behind your kart; anyone who drives through gags out: a dizzy wobble, a
-	speed sap, and they turn briefly green. Pure immaturity. Single gas per
-	victim (their own client triggers once), cloud lingers a few seconds.
-]]
+-- FartCloud ("Crop Duster") — a lingering stink cloud behind you; karts that drive through wobble + slow. Each victim's own client triggers once.
 
 local Debris = game:GetService("Debris")
 
@@ -20,7 +15,7 @@ local CONFIG = {
 	CloudLifetime = 8,
 	SlowFactor = 0.55,
 	SlowSeconds = 1.6,
-	WobbleRate = math.rad(150), -- gentle dizzy wobble, not a full spin (stays funny, not punishing)
+	WobbleRate = math.rad(150), -- gentle wobble, not a full spin (stays funny, not punishing)
 	WobbleSeconds = 1.1,
 	Gas = Color3.fromRGB(130, 210, 70),
 }
@@ -78,7 +73,6 @@ return {
 		local container, anchor = buildCloud(cf.Position)
 		container.Parent = workspace
 
-		-- A loud first puff so the deployment reads.
 		VFX.burstSphere(cf.Position, CONFIG.Gas, 2, CONFIG.TriggerRadius * 1.6, 0.6)
 
 		local scope = Scope.new()
@@ -86,8 +80,7 @@ return {
 		Traps.watchPoint(scope, ownerId, container, function()
 			return anchor.Position
 		end, CONFIG.TriggerRadius, {
-			-- NOT destroyOnHit: the cloud lingers so several karts can each
-			-- gag as they pass (each victim's own watcher fires once).
+			-- NOT destroyOnHit: the cloud lingers so several karts can each gag as they pass.
 			onHit = function(victim: Model, _hitPos: Vector3)
 				Effects.slow(victim, CONFIG.SlowFactor, CONFIG.SlowSeconds)
 				Effects.tumble(victim, CONFIG.WobbleRate, CONFIG.WobbleSeconds)

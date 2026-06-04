@@ -2,24 +2,11 @@
 --@author: wharkk
 --@date: 04/23/26
 --[[@description:
-	Loads and unloads race maps. Clones a chosen map out of
-	ReplicatedStorage.Assets.Maps into Workspace.CurrentMap at its
-	baked world position - maps are designed with fixed coordinates
-	so LapDetection, SpawnLocations, and decor land exactly where
-	the level designer placed them.
-
-	Exposes helpers that other services need: the LapDetection part
-	(for the touch connection in LapService) and the SpawnLocations
-	parts in numeric order (for kart spawning in RoundService -
-	consumers read .CFrame and .Size so they can stack things on
-	the top face of each spawn part).
-
-	API:
-		MapService:Load(mapName): Model or nil
-		MapService:Unload()
-		MapService:GetCurrent(): (mapName, model, gameLogic)
-		MapService:GetLapDetection(): BasePart or nil
-		MapService:GetSpawnParts(): { BasePart } indexed 1..N
+	Loads/unloads race maps. Clones the chosen map from
+	ReplicatedStorage.Assets.Maps into Workspace.CurrentMap at its baked world
+	position (fixed coordinates, so LapDetection/SpawnLocations/decor land as
+	placed). Exposes the LapDetection part and the SpawnLocations parts in
+	numeric order for LapService / RoundService.
 ]]
 
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
@@ -32,9 +19,8 @@ local currentModel: Model? = nil
 local currentName: string? = nil
 
 function MapService:Init()
-	-- Resolve ReplicatedStorage.Assets.Maps defensively: if it's missing we warn
-	-- once and leave mapsFolder nil (Load guards on it) rather than erroring out of
-	-- Init, which would also abort currentFolder setup and break the whole service.
+	-- Resolve Assets.Maps defensively: warn and leave nil (Load guards) rather
+	-- than erroring out of Init and aborting currentFolder setup.
 	local assets = ReplicatedStorage:FindFirstChild("Assets")
 	mapsFolder = assets and assets:FindFirstChild("Maps")
 	if not mapsFolder then
@@ -53,11 +39,8 @@ end
 
 function MapService:Start() end
 
--- Verify the map has the contract every consumer relies on: a GameLogic folder
--- with a LapDetection BasePart and a SpawnLocations folder holding at least one
--- Spawn<n> part. Warns with the exact missing piece so a misauthored map fails
--- loudly at load instead of silently producing zero laps / no spawns mid-round.
--- Returns the spawn-part count (0 = unusable).
+-- Verify the map contract (GameLogic + LapDetection + SpawnLocations/Spawn<n>),
+-- warning on the exact missing piece. Returns spawn-part count (0 = unusable).
 local function validateMap(model: Model, mapName: string): number
 	local gameLogic = model:FindFirstChild("GameLogic")
 	if not gameLogic then
@@ -86,6 +69,11 @@ local function validateMap(model: Model, mapName: string): number
 end
 
 function MapService:Load(mapName: string): Model?
+	-- Re-resolve lazily: Assets.Maps may have synced in after Init ran.
+	if not mapsFolder then
+		local assets = ReplicatedStorage:FindFirstChild("Assets")
+		mapsFolder = assets and assets:FindFirstChild("Maps")
+	end
 	if not mapsFolder then
 		warn(`[{script.Name}]: cannot load '{mapName}' - ReplicatedStorage.Assets.Maps is missing`)
 		return nil

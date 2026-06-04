@@ -32,6 +32,7 @@ local KartAnim = require(ReplicatedStorage.Shared.Kart.KartAnim)
 local AbilityService = {}
 
 local cooldowns: { [Player]: { [string]: number } } = {}
+local cooldownScale: { [Player]: number } = {} -- admin cooldown%: 1 = normal, 0 = instant
 
 -- Per-player throttle on the cosmetic animation relay (anti-spam). Abilities are
 -- cooldown-gated server-side anyway, so legitimate traffic is ~1 per several
@@ -57,6 +58,10 @@ local function ensureRemote(name: string): RemoteEvent
 	fresh.Name = name
 	fresh.Parent = folder
 	return fresh
+end
+
+local function getCooldownScale(player: Player): number
+	return cooldownScale[player] or 1
 end
 
 local function getCooldown(player: Player, id: string): number
@@ -125,8 +130,15 @@ function AbilityService.tryActivate(player: Player, abilityId: string, act: any?
 	if type(owned) ~= "table" or not table.find(owned, abilityId) then
 		return false, "not-owned", 0
 	end
-	local equipped = DataService:Get(player, "EquippedAbility")
-	if equipped ~= abilityId then
+	-- The ability must be in the player's 3-slot loadout (EquippedAbilities), with
+		-- the legacy single EquippedAbility honoured as a fallback. Per-ability
+		-- cooldowns (below) keep all three slots independent.
+		local loadout = DataService:Get(player, "EquippedAbilities")
+		local equipped = type(loadout) == "table" and table.find(loadout, abilityId) ~= nil
+		if not equipped and DataService:Get(player, "EquippedAbility") == abilityId then
+			equipped = true
+		end
+	if not equipped then
 		return false, "not-equipped", 0
 	end
 	local now = os.clock()
@@ -143,7 +155,7 @@ function AbilityService.tryActivate(player: Player, abilityId: string, act: any?
 			return false, reason or "no-target", 0
 		end
 	end
-	setCooldown(player, abilityId, now + cfg.Cooldown)
+	setCooldown(player, abilityId, now + cfg.Cooldown * getCooldownScale(player))
 	local useAct = act or NEUTRAL_ACT
 	local activatedRemote = ensureRemote("AbilityActivated")
 	-- arg3 forcedVictimId stays nil on a self-cast; arg4 carries the activation
@@ -155,7 +167,7 @@ function AbilityService.tryActivate(player: Player, abilityId: string, act: any?
 			warn(string.format("[AbilityService] OnServerActivated for %s errored: %s", abilityId, tostring(err)))
 		end
 	end
-	return true, nil, cfg.Cooldown
+	return true, nil, cfg.Cooldown * getCooldownScale(player)
 end
 
 -- Public: admin "abuse" dispatcher. Force an ability's effects onto an
@@ -187,6 +199,11 @@ end
 -- nil) and offensive abilities with owner == admin + ctx.forcedVictimId == the
 -- chosen player, so "apply ability to X" always lands on X.
 export type ForceCtx = { forcedVictimId: number?, act: any? }
+-- Admin cooldown%: per-player multiplier on every ability cooldown (0 = instant). Cleared on leave.
+function AbilityService.setCooldownScale(player: Player, scale: number)
+	cooldownScale[player] = if scale == 1 then nil else math.clamp(scale, 0, 5)
+end
+
 function AbilityService.forceActivate(ownerUserId: number, abilityId: string, ctx: ForceCtx?): (boolean, string?)
 	local cfg = AbilityConfigs.get(abilityId)
 	if not cfg then
@@ -264,7 +281,7 @@ function AbilityService:Start()
 	if workspace:GetAttribute("AbilityDevMode") == nil then
 		workspace:SetAttribute("AbilityDevMode", true)
 	end
-	devEquip.OnServerEvent:Connect(function(player, abilityId)
+	devEquip.OnServerEvent:Connect(function(player, abilityId, slot)
 		if workspace:GetAttribute("AbilityDevMode") ~= true then return end
 		if type(abilityId) ~= "string" or not AbilityConfigs.exists(abilityId) then return end
 		-- Don't let the dev-equip menu grant/equip an admin-only ability to a
@@ -278,7 +295,21 @@ function AbilityService:Start()
 			table.insert(copy, abilityId)
 			DataService:Set(player, "OwnedAbilities", copy)
 		end
-		DataService:Set(player, "EquippedAbility", abilityId)
+		-- Assign to a loadout slot (1..3); no/invalid slot = slot 1 (legacy equip).
+		-- Always rebuild a clean 3-slot array so a short/legacy profile is normalised.
+		local idx = if type(slot) == "number" then math.clamp(math.floor(slot), 1, 3) else 1
+		local existing = DataService:Get(player, "EquippedAbilities")
+		local single = DataService:Get(player, "EquippedAbility")
+		local fallback = if type(single) == "string" and #single > 0 then single else abilityId
+		local newLoadout = {}
+		for i = 1, 3 do
+			local cur = if type(existing) == "table" then existing[i] else nil
+			newLoadout[i] = if type(cur) == "string" and #cur > 0 then cur else fallback
+		end
+		newLoadout[idx] = abilityId
+		DataService:Set(player, "EquippedAbilities", newLoadout)
+		-- Keep the legacy single mirror = slot 1 for any single-ability reader.
+		DataService:Set(player, "EquippedAbility", newLoadout[1])
 	end)
 
 	-- Ensure the force-apply channel exists early so a victim's AbilityClient
@@ -311,6 +342,7 @@ function AbilityService:Start()
 
 	Players.PlayerRemoving:Connect(function(player)
 		cooldowns[player] = nil
+		cooldownScale[player] = nil
 		animRelayLast[player] = nil
 	end)
 end

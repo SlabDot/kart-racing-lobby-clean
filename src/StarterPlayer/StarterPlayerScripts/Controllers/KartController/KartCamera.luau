@@ -4,32 +4,17 @@
 --@copyright: (c) 2026 Catalinz9. All Rights Reserved. Unauthorized use prohibited. See LICENSE in repo root.
 --@date: 06/03/26
 --[[@description:
-	Bespoke chase camera for the kart, run on the driver only (no replication).
+	Driver-only chase camera (no replication), bound at Camera priority. Reads the
+	live KartState plus the kart's rendered pivot and writes Camera.CFrame / FieldOfView.
 
-	Driven from BindToRenderStep at Camera priority. Every render frame it reads
-	the live KartState and the kart model's rendered pivot, then writes
-	Camera.CFrame and Camera.FieldOfView. start() flips CameraType to Scriptable;
-	stop() restores it and points CameraSubject back at the player's Humanoid.
+	GOTCHA -- the anchor is kartModel:GetPivot(), not state.position: the pivot is the
+	pose the player actually sees (interpolated, tilt-applied, reconciliation baked in),
+	so the camera stays locked to the visible kart.
 
-	The anchor is taken from kartModel:GetPivot() rather than state.position --
-	the pivot is the pose the player actually sees (interpolated, tilt-applied,
-	reconciliation baked in), so the camera stays locked to the visible kart.
-
-	Every channel is smoothed with the same frame-rate-independent filter:
-		a = 1 - exp(-dt / tau);  value += (target - value) * a
-	with a per-channel tau (yaw lag, airborne altitude hold, boost FOV attack,
-	etc.). All smoothed channels live in one `Sm` record so a snap can reset them
-	together.
-
-	Framing reacts to speed (distance / height / FOV), to acceleration (an
-	elastic FOV+pullback "punch" driven by the speed-vs-lag gap, not a derivative),
-	to drift (lateral shift + bank toward the slide), to airtime, to ability float,
-	to Giant Mode, to a goofy spectacle orbit when flung, to a wall-ride up-vector
-	tilt, and to a rear-view look-behind. A pivot jump larger than the teleport
-	threshold snaps every channel to target instead of easing across the gap.
-
-	Only two stats fields are read: BaseTopSpeed (speed normalization) and
-	DriftMaxSlipAngle (slide-depth normalization).
+	Every channel uses the same frame-rate-independent filter with a per-channel tau;
+	all live in one `Sm` record so a teleport-sized pivot jump snaps them together.
+	Framing reacts to speed, acceleration, drift, airtime, float, Giant, spectacle
+	fling, wall-ride, and look-behind.
 ]]
 
 local Players = game:GetService("Players")

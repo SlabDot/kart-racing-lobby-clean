@@ -2,20 +2,11 @@
 -- Copyright (c) 2026 Catalinz9. All Rights Reserved. Part of the proprietary kart system -- unauthorized use prohibited. See LICENSE. Contact: github.com/SlabDot
 --@title: AbilityClient
 --[[@description:
-	Driver-side ability input + effect application. Attached by
-	OwnKartView with a reference to the kart's predicted KartState so
-	successful ability activations can mutate state directly.
-
-	Press the ability key (default `E`) -> fire AbilityActivateRequest
-	(vanilla RemoteEvent under ReplicatedStorage.Events) with the
-	locally-known EquippedAbility. Server validates ownership + cooldown
-	and replies via AbilityActivateResult; on success, the matching
-	AbilityConfigs.Apply runs against the kart state.
-
-	Vanilla remotes are used instead of Zap because the ability events
-	depend on Zap codegen that may not have been regenerated. The kart
-	pose pipeline ran into the same problem earlier and resolved it the
-	same way.
+	Driver-side ability input + effect application. Attached by OwnKartView with the
+	kart's predicted KartState so activations can mutate it directly. Pressing a slot
+	key fires AbilityActivateRequest (vanilla RemoteEvent under Events); the server
+	validates ownership + cooldown and replies via AbilityActivateResult, on which
+	the matching AbilityConfigs.Apply runs against the kart state.
 ]]
 
 local UserInputService = game:GetService("UserInputService")
@@ -24,17 +15,18 @@ local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local AbilityConfigs = require(ReplicatedStorage.Shared.Abilities)
 local Types = require(ReplicatedStorage.Shared.Kart:WaitForChild("Types"))
 local DataController = require(script.Parent.Parent.DataController)
+local SlotConfig = require(ReplicatedStorage.Shared.Abilities.Util.AbilitySlotConfig)
+local SlotState = require(script.Parent:WaitForChild("AbilitySlotState"))
 
-local ABILITY_KEY = Enum.KeyCode.E
--- Ability MODIFIER: held while activating to access an ability's "charged"
--- variant. Bound to LeftAlt because LeftShift is already drift/handbrake.
+-- 3-slot loadout keys. ABILITY_KEYS[i] fires EquippedAbilities[i].
+-- Full bind list (Q/E/R/F/C/V/...); only the first SlotState.get() are live.
+local ABILITY_KEYS = SlotConfig.KEYS
+-- Held while activating for an ability's "charged" variant. LeftShift is drift.
 local ABILITY_MODIFIER_KEY = Enum.KeyCode.LeftAlt
 
--- ActivationContext ("act"): a snapshot of HOW the ability was cast (input
--- modifier + kart state) captured at the press, sent with the request and used
--- for the driver Apply, so abilities can pick a context variant (cast-while-
--- airborne, while-drifting, Shift-charged) and resolve combos. Server sanitizes
--- it; it never affects security, only which branch runs.
+-- ActivationContext ("act"): snapshot of HOW the ability was cast (modifier + kart
+-- state) at the press, sent with the request and replayed into Apply so abilities
+-- can pick a context variant. Server sanitizes it; affects branch only, not security.
 export type ActivationContext = {
 	steer: number, throttle: boolean, brake: boolean, drift: boolean, shift: boolean,
 	airborne: boolean, grounded: boolean, justJumped: boolean, driftTier: number,
@@ -79,35 +71,45 @@ end
 
 function AbilityClient.attach(state: Types.KartState): Handle
 	local conns: { RBXScriptConnection } = {}
-	-- The context captured at the last activation press, replayed into Apply
-	-- (which runs async on AbilityActivateResult, after the request).
-	local lastAct: ActivationContext = NEUTRAL_ACT
+	-- Context captured at each press, keyed by abilityId so chaining slot casts
+	-- never crosses the wrong context into a pending async Apply.
+	local lastActByAbility: { [string]: ActivationContext } = {}
 
-	local function requestActivate()
+	local function requestActivate(slot: number)
 		local req = getRemote("AbilityActivateRequest")
 		if not req then
 			print("[AbilityClient] press ignored: AbilityActivateRequest remote not yet replicated")
 			return
 		end
-		local equipped: any = nil
-		pcall(function() equipped = DataController:Get("EquippedAbility") end)
+		local loadout: any = nil
+		pcall(function() loadout = DataController:Get("EquippedAbilities") end)
+		local equipped: any = if type(loadout) == "table" then loadout[slot] else nil
+		if (type(equipped) ~= "string" or #equipped == 0) and slot == 1 then
+			-- legacy single-equip fallback for slot 1 while a profile is still loading
+			pcall(function() equipped = DataController:Get("EquippedAbility") end)
+		end
 		if type(equipped) ~= "string" or #equipped == 0 then
-			print("[AbilityClient] press ignored: EquippedAbility not a string yet")
 			return
 		end
 		if not AbilityConfigs.exists(equipped) then
 			print(string.format("[AbilityClient] press ignored: unknown abilityId %q in catalog", equipped))
 			return
 		end
-		print(string.format("[AbilityClient] firing request: %s", equipped))
-		lastAct = captureAct(state)
-		req:FireServer(equipped, lastAct)
+		print(string.format("[AbilityClient] slot %d firing request: %s", slot, equipped))
+		local act = captureAct(state)
+		lastActByAbility[equipped] = act
+		req:FireServer(equipped, act)
 	end
 
 	table.insert(conns, UserInputService.InputBegan:Connect(function(input, gameProcessed)
 		if gameProcessed then return end
-		if input.KeyCode == ABILITY_KEY then
-			requestActivate()
+		local active = SlotState.get()
+		for slot, key in ABILITY_KEYS do
+			if slot > active then break end
+			if input.KeyCode == key then
+				requestActivate(slot)
+				break
+			end
 		end
 	end))
 
@@ -126,16 +128,14 @@ function AbilityClient.attach(state: Types.KartState): Handle
 			end
 			if cfg.Apply then
 				print(string.format("[AbilityClient] activation success: %s — running Apply", abilityId))
-				-- pcall so a single bad Apply doesn't strand the listener. Pass the
-				-- captured context so context-variant abilities react to how it was cast.
-				local ok, err = pcall(cfg.Apply, state, lastAct)
+				-- pcall so one bad Apply doesn't strand the listener.
+				local act = lastActByAbility[abilityId] or NEUTRAL_ACT
+				local ok, err = pcall(cfg.Apply, state, act)
 				if not ok then
 					warn(string.format("[AbilityClient] Apply for %s errored: %s", abilityId, tostring(err)))
 				end
-				-- Relay any one-shot cosmetic animation the ability staged
-				-- (KartAnim.stage) so spectators replay it too. The owner already
-				-- animates via the fields stage wrote; this just broadcasts the
-				-- descriptor over the server. Cleared so it fires exactly once.
+				-- Relay any one-shot cosmetic anim the ability staged so spectators
+				-- replay it. Cleared so it fires exactly once.
 				local pending = state.pendingAnim
 				state.pendingAnim = nil
 				if pending then
@@ -150,24 +150,19 @@ function AbilityClient.attach(state: Types.KartState): Handle
 		print("[AbilityClient] WARNING: AbilityActivateResult remote not found — no Apply will run")
 	end
 
-	-- Admin-abuse path: the server force-applies an ability to THIS kart by
-	-- firing AbilityForceApply(abilityId). Run cfg.Apply on our own predicted
-	-- state — identical to a self-cast's success branch, but with no request,
-	-- no equip requirement and no cooldown gate. This is the driver-only half
-	-- of a forced ability (the real jump impulse / hitbox shrink); the server
-	-- already handled OnServerActivated + the OnActivated multicast.
+	-- Admin-abuse path: server force-applies an ability to THIS kart via
+	-- AbilityForceApply(abilityId). Driver-only half (the real impulse / hitbox
+	-- shrink); server already did OnServerActivated + the OnActivated multicast.
 	local function runForcedApply(abilityId: any)
 		if type(abilityId) ~= "string" then return end
 		local cfg = AbilityConfigs.get(abilityId)
 		if not cfg or not cfg.Apply then return end
-		-- Force-casts carry no real input; run the neutral/base variant.
+		-- Force-casts carry no real input; run the neutral variant.
 		local ok, err = pcall(cfg.Apply, state, NEUTRAL_ACT)
 		if not ok then
 			warn(string.format("[AbilityClient] forced Apply for %s errored: %s", abilityId, tostring(err)))
 			return
 		end
-		-- Relay any staged one-shot cosmetic anim (jump flip, etc.) so
-		-- spectators replay it, mirroring the normal success branch above.
 		local pending = state.pendingAnim
 		state.pendingAnim = nil
 		if pending then

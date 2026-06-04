@@ -3,26 +3,15 @@
 --@author: wharkk
 --@date: 05/19/26
 --[[@description:
-	Debug helper for studying kart-to-kart collisions. Spawns dummy
-	karts that share the player kart pipeline (template clone, anchored
-	Body tagged Kart, welded overlap probe, broad-phase + integrator
-	bump response) but skip the Player + Seat + input-buffer plumbing.
-	Their input is produced each fixedStep by a behavior callback
-	(idle, straight, circle, or a caller-supplied function).
-
-	Spawned dummies replicate visually for free via anchored-part
-	replication. They appear in clients' worlds at the server-driven
-	CFrame, no snapshot wire needed.
-
-	Surface: _G.KartDebug is set in :Start() for command-bar use.
+	Debug helper for studying kart-to-kart collisions. Spawns dummy karts that
+	share the player kart pipeline but skip Player + Seat + input-buffer
+	plumbing; their input comes from a behavior callback (idle/straight/circle
+	or a custom function). _G.KartDebug is set in :Start() for command-bar use.
 	Examples:
 		_G.KartDebug.Spawn()                              -- Default kart, idle, 20 studs ahead of first player
 		_G.KartDebug.Spawn("Heavy", "ahead 25", "idle")
-		_G.KartDebug.Spawn("Default", "left 8",  "straight")
 		_G.KartDebug.Spawn("Default", "behind 30", "circle", "Wharkk")
-		_G.KartDebug.List()
-		_G.KartDebug.Despawn(2)
-		_G.KartDebug.DespawnAll()
+		_G.KartDebug.List() / .Despawn(2) / .DespawnAll()
 ]]
 
 local Players = game:GetService("Players")
@@ -48,12 +37,10 @@ local function resolveTargetPlayer(playerName: string?): Player?
 		end
 		return nil
 	end
-	-- No name given: pick the first connected player.
 	return Players:GetPlayers()[1]
 end
 
--- Parses "ahead", "ahead 25", "left 8", etc. Returns direction word and
--- distance in studs. Defaults to 20 studs when distance is omitted.
+-- Parses "ahead", "ahead 25", "left 8" -> (direction, distance studs).
 local function parseRelativeSpec(spec: string): (string, number)
 	spec = string.lower(spec)
 	local word, distStr = string.match(spec, "^(%a+)%s*(%-?%d*%.?%d*)$")
@@ -62,12 +49,8 @@ local function parseRelativeSpec(spec: string): (string, number)
 	return direction, dist
 end
 
--- Resolves a relative spawn spec to a world CFrame. The dummy's yaw
--- depends on the spec:
---   ahead   -> face back toward player (head-on collision setup)
---   behind  -> face same direction as player (rear-end setup)
---   left    -> face same direction as player (side-by-side, side-swipe)
---   right   -> same
+-- Resolves a relative spawn spec to a world CFrame. "ahead" faces back toward
+-- the player (head-on); behind/left/right face the player's direction.
 local function resolveSpawnCFrame(targetPlayer: Player, spec: string): CFrame?
 	local char = targetPlayer.Character
 	if not char then return nil end
@@ -77,9 +60,8 @@ local function resolveSpawnCFrame(targetPlayer: Player, spec: string): CFrame?
 	local origin = hrp.CFrame
 	local direction, dist = parseRelativeSpec(spec)
 
-	-- Player yaw, derived from LookVector flattened into the XZ plane.
-	-- Matches the convention used by Tick.initialState so the dummy's
-	-- starting state aligns with the visual model orientation.
+	-- Player yaw from LookVector flattened to XZ; matches Tick.initialState's
+	-- convention so the dummy's starting state aligns with the visual model.
 	local look = origin.LookVector
 	local playerYaw = math.atan2(-look.X, -look.Z)
 

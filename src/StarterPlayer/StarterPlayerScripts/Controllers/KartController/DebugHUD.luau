@@ -4,13 +4,8 @@
 --@copyright: (c) 2026 Catalinz9. All Rights Reserved. Unauthorized use prohibited. See LICENSE in repo root.
 --@date: 06/03/26
 --[[@description:
-	A small top-left overlay that mirrors the live kart state for debugging:
-	speed (studs/s and km/h), drift status, slip angle, boost/sustain timers,
-	coin count, surface, grounded flag, and an airborne readout.
-
-	An extra ground-probe panel (kart Y, surface normal, tilt) can be toggled
-	on with the workspace attribute "Kart_GroundY"; its labels are built lazily
-	the first time it is shown so there is no cost otherwise.
+	Top-left overlay mirroring live kart state for debugging. An extra ground-probe
+	panel toggles on the "Kart_GroundY" attribute; its labels build lazily on first show.
 ]]
 
 local Players = game:GetService("Players")
@@ -111,9 +106,19 @@ end
 function DebugHUD.update(state: Types.KartState)
 	if not rowLabels.Speed then return end
 
+	-- Gated on a debug flag so it's off during normal play; format only while visible.
+	local show = workspace:GetAttribute("Kart_Viz") == true
+		or workspace:GetAttribute("Kart_GroundY") == true
 	for _, row in ROWS do
 		local l = rowLabels[row.key]
-		if l then l.Text = row.fmt(state) end
+		if l then
+			l.Visible = show
+			if show then l.Text = row.fmt(state) end
+		end
+	end
+	if not show then
+		showGroundRows(false)
+		return
 	end
 
 	local on = workspace:GetAttribute("Kart_GroundY") == true

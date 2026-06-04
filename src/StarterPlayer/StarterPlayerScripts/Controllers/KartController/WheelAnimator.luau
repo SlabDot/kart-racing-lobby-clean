@@ -4,32 +4,11 @@
 --@copyright: (c) 2026 Catalinz9. All Rights Reserved. Unauthorized use prohibited. See LICENSE in repo root.
 --@date: 06/03/26
 --[[@description:
-	Cosmetic wheel motion for one kart, run locally (own kart or a spectated
-	one). Nothing here replicates -- it only writes Motor6D.Transform on the
-	four wheel joints from the kart's live state.
+	Cosmetic wheel motion for one kart, run locally. Writes Motor6D.Transform on the
+	four wheel joints from live state; nothing replicates.
 
-	Driven off Heartbeat. Each frame it reads the shared KartState plus the
-	latest input (via the supplied getter) and updates two things per wheel:
-	a roll angle around the axle and, for the front pair, a steer angle.
-
-	Mesh axis convention: the axle is the wheel's local Z and the upright
-	steer axis is local Y. Front joints therefore take a yaw (steer) rotation
-	followed by the roll; rear joints take only the roll.
-
-	Steer angle: when not drifting it is just steer * peakSteer. While drifting
-	the front wheels are biased by the normalized slide depth
-	(slip / DriftMaxSlipAngle, clamped) so they visibly countersteer. Both the
-	slide-bias and the final steer are eased with exponential smoothing.
-
-	Roll: angular rate is velocity / wheelRadius, accumulated and kept inside
-	[0, 2pi). During a standstill rev (state.revActive) the REAR wheels instead
-	spin in place at a charge-scaled burnout rate while the front stay put.
-
-	Survives airtime untouched: velocity is not cleared mid-air, so the wheels
-	coast at their last rate until landing fixes the speed up.
-
-	attach() wires one Heartbeat connection and returns a Handle whose detach()
-	tears it down (safe to call more than once).
+	Mesh axis convention: axle is the wheel's local Z, steer axis is local Y -- front
+	joints take a yaw then roll, rear joints take only roll.
 ]]
 
 local RunService = game:GetService("RunService")
@@ -47,9 +26,6 @@ local WheelAnimator = {}
 
 local LOG_WHEELS = false
 
--- Tunables. Steer peak and the rear's reduced share; smoothing constants for
--- the steer and the drift slide-bias; the in-place burnout rate and how its
--- visual intensity scales from idle to fully charged.
 local PEAK_STEER_RAD = math.rad(30)
 local REAR_STEER_SHARE = 0.3
 local STEER_SMOOTH_TAU = 0.05
@@ -89,16 +65,14 @@ function WheelAnimator.attach(
 ): Handle
 	local noop: Handle = { detach = function() end }
 
-	-- Spectators may see the model before Body/joints replicate, so wait rather
-	-- than FindFirstChild (which would miss permanently and freeze the wheels).
+	-- Spectators may see the model before Body/joints replicate; wait, don't FindFirstChild.
 	local body = kartModel:WaitForChild("Body", 5) :: BasePart?
 	if not body then
 		warn("[WheelAnimator] Body did not replicate in time; wheel motion off")
 		return noop
 	end
 
-	-- Radius drives the roll rate; fall back to 1 stud if the reference wheel is
-	-- missing (rate will be wrong but nothing errors).
+	-- Radius drives the roll rate; fall back to 1 stud if the reference wheel is missing.
 	local refWheel = kartModel:WaitForChild("WheelFL", 2) :: BasePart?
 	local radius = if refWheel then refWheel.Size.X / 2 else 1.0
 	if not refWheel then
@@ -129,8 +103,7 @@ function WheelAnimator.attach(
 		local input = getInput()
 		if not input then return end
 
-		-- Resolve the steer target. The drift slide-bias eases toward the
-		-- normalized slide depth (0 when not drifting) and nudges the raw steer.
+		-- Steer target: drift slide-bias eases toward normalized slide depth, nudging raw steer.
 		local rawSteer = math.clamp(input.steer, -1, 1)
 		local biasTarget = 0
 		if state.drift then
@@ -152,8 +125,7 @@ function WheelAnimator.attach(
 		local rearYaw = -steerAngle * REAR_STEER_SHARE
 
 		for _, w in wheels do
-			-- During a held rev the rear wheels burn out in place (fronts locked
-			-- under the brake), ramping from idle to full as charge builds.
+			-- During a held rev the rear wheels burn out in place (fronts stay locked).
 			local rate = rollRate
 			if state.revActive and not w.front then
 				local charge = state.revCharge or 0

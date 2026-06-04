@@ -4,31 +4,10 @@
 --@copyright: (c) 2026 Catalinz9. All Rights Reserved. Unauthorized use prohibited. See LICENSE in repo root.
 --@date: 06/03/26
 --[[@description:
-	Right-mouse-drag free-look orbit for KartCamera. Owns its own
-	input connections, decay state, and mouse-behavior swap.
-
-	Attached by KartCamera.start; detached by KartCamera.stop. While
-	the right mouse button is held, mouse delta drives yaw/pitch
-	targets and MouseBehavior is forced to LockCurrentPosition; on
-	release the targets ease back to (0, 0) using a longer time
-	constant. A separate blend scalar (0..1) controls how much of the
-	free-look offset is applied each frame, so the transition in and
-	out is smooth.
-
-	All smoothing uses the same dt-based exponential lerp as the main
-	camera:
-		alpha = 1 - exp(-dt / tau)
-		scalar += (target - scalar) * alpha
-
-	Sensitivity, pitch clamps, time constants, and the epsilon for
-	"close enough to default" live in TUNE below. WindowFocusReleased
-	is treated as a synthetic mouse-up so the camera doesn't latch on
-	when the player alt-tabs out mid-drag.
-
-	Pure transform module: step(dt) advances state, applyOffset()
-	consumes a base camera position and the kart's right vector and
-	returns the orbited position. It does not read or write the
-	Camera object directly.
+	Right-mouse-drag free-look orbit for KartCamera. Pure transform module:
+	step(dt) advances state, applyOffset() returns the orbited position; it
+	never touches the Camera object. WindowFocusReleased is treated as a
+	synthetic mouse-up so the camera doesn't latch on when alt-tabbing mid-drag.
 ]]
 
 local UserInputService = game:GetService("UserInputService")
@@ -122,10 +101,6 @@ function CameraFreeLook.attach(): Handle
 
 		local delta = input.Delta
 		targetYaw = normalizeAngle(targetYaw - delta.X * TUNE.SENSITIVITY)
-		-- Inverted Y feel-fix: with the previous "- delta.Y" the camera
-		-- looked down when the player moved the mouse up. Sign flipped
-		-- so mouse-up → camera-up (non-inverted, matches standard FPS /
-		-- racing camera convention).
 		targetPitch = math.clamp(targetPitch + delta.Y * TUNE.SENSITIVITY, TUNE.MIN_PITCH, TUNE.MAX_PITCH)
 	end)
 

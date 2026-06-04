@@ -1,11 +1,6 @@
 --!strict
 --@title: AnnounceBanner
---[[@description:
-	Server-wide announcement banner. Listens on the AdminAnnounce RemoteEvent
-	(fired by AdminActions when an admin sends a message) and shows a top-center
-	banner to EVERY player — so this is attached for all clients, not gated to
-	admins like the panel. Slides in, holds, slides out.
-]]
+--[[@description: Top-center banner shown to every client on the AdminAnnounce remote. ]]
 
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
@@ -33,13 +28,12 @@ function AnnounceBanner.attach()
 	gui.DisplayOrder = 60
 	gui.Parent = playerGui
 
-	-- token guards overlapping announcements: a newer one supersedes the older's
-	-- pending hide/slide-out so the banner doesn't flicker away early.
+	-- token guards overlapping announcements: a newer one supersedes the older's pending hide so it doesn't flicker away early.
 	local token = 0
 
 	local card = Instance.new("Frame")
 	card.AnchorPoint = Vector2.new(0.5, 0)
-	card.Position = UDim2.new(0.5, 0, 0, -90) -- parked just off the top
+	card.Position = UDim2.new(0.5, 0, 0, -90)
 	card.Size = UDim2.new(0, 560, 0, 64)
 	card.BackgroundColor3 = Color3.fromRGB(24, 18, 28)
 	card.BorderSizePixel = 0

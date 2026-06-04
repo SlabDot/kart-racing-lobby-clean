@@ -3,28 +3,9 @@
 --@author: Catalinz9
 --@copyright: (c) 2026 Catalinz9. All Rights Reserved. Unauthorized use prohibited. See LICENSE in repo root.
 --@date: 06/03/26
---[[@description:
-	UFO abduction. Spawns a flying saucer above the activator that flies over to
-	the nearest enemy karts, drops a tractor beam on each, and LEVITATES them --
-	they lift off the road, lose all traction, and hang helpless for a few seconds
-	before dropping back down.
-
-	Layering:
-	  CanActivate        -- find up to MaxTargets nearby enemies; refuse (no
-	                        cooldown burn) if there are none. Stamps the chosen
-	                        UserIds on the activator as a comma-separated list.
-	  OnServerActivated  -- read the list back, Effects.levitate each target (the
-	                        data lane; the victim's client runs the lift).
-	  OnActivated        -- per-client procedural saucer + beams that fly in,
-	                        hover over the targets, and beam down while they float.
-
-	VISUALS ARE A MOCKUP: a neon disc + dome + box tractor beams, no authored
-	assets yet. Drop a Models/Saucer (etc.) under AbilityAssets/UFO later and swap
-	the procedural builder for an Assets.get without touching the gameplay.
-
-	Multi-target lock uses a private attribute (UFOTargetIds) instead of the
-	single-slot Targeting lock, since one cast grabs several karts.
-]]
+--[[@description: UFO abduction — a saucer flies to the nearest enemies and
+	levitates them helplessly for a few seconds. Multi-target lock rides a private
+	UFOTargetIds attr (the single-slot Targeting lock holds only one). ]]
 
 local RunService = game:GetService("RunService")
 
@@ -41,8 +22,7 @@ local TARGET_ATTR = "UFOTargetIds"
 local CONFIG = {
 	Cooldown = 24,
 
-	-- Targeting: nearest enemies in a wide radius (any direction -- the saucer
-	-- flies to them), up to MaxTargets at once.
+	-- Targeting: nearest enemies in a wide radius, any direction.
 	MinStuds = 0,
 	MaxStuds = 90,
 	MaxTargets = 3,
@@ -109,13 +89,13 @@ local function newPart(name: string, size: Vector3, color: Color3, transparency:
 	return p
 end
 
--- Build the saucer as a Model (disc hull + glass dome) so one PivotTo moves it.
+-- Saucer as a Model (disc hull + glass dome) so one PivotTo moves it.
 local function buildSaucer(): (Model, BasePart)
 	local model = Instance.new("Model")
 	model.Name = "UFO_Mockup"
 
 	local d = CONFIG.SaucerDiameter
-	-- Disc: a flat cylinder (long axis X rotated onto Y, same trick as a ground ring).
+	-- Disc: a flat cylinder (long axis X rotated onto Y).
 	local hull = newPart("Hull", Vector3.new(1.4, d, d), CONFIG.HullColor, 0.1)
 	hull.Shape = Enum.PartType.Cylinder
 	hull.Parent = model
@@ -134,8 +114,6 @@ local function buildSaucer(): (Model, BasePart)
 	return model, hull
 end
 
--- Place the saucer at `pos` with `spin` yaw. The hull cylinder lies flat
--- (X->Y rotation); the dome sits on top.
 local function poseSaucer(model: Model, pos: Vector3, spin: number)
 	local base = CFrame.new(pos) * CFrame.Angles(0, spin, 0)
 	model:PivotTo(base * CFrame.Angles(0, 0, math.rad(90)))
@@ -251,7 +229,6 @@ return {
 			spin += CONFIG.SpinRad * dt
 			poseSaucer(saucer, ufoPos, spin)
 
-			-- Point one beam (and ground ring) at each target.
 			for i, b in targetBodies do
 				local beam, ring = beams[i], rings[i]
 				if not (beam and ring) then continue end

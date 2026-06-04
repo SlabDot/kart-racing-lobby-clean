@@ -35,12 +35,22 @@
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local ServerScriptService = game:GetService("ServerScriptService")
+local Debris = game:GetService("Debris")
+local TweenService = game:GetService("TweenService")
 
 local AdminAuth = require(ServerScriptService.Services.AdminAuth)
 local AbilityService = require(ServerScriptService.Services.AbilityService)
 local AbilityConfigs = require(ReplicatedStorage.Shared.Abilities)
 local Effects = require(ReplicatedStorage.Shared.Abilities.Util.Effects)
 local Karts = require(ReplicatedStorage.Shared.Abilities.Util.Karts)
+local KartFly = require(ReplicatedStorage.Shared.Abilities.Util.KartFly)
+local SlotConfig = require(ReplicatedStorage.Shared.Abilities.Util.AbilitySlotConfig)
+local KartService = require(ServerScriptService.Services.KartService.Main)
+local DataService = require(ServerScriptService.Services.DataService)
+local DriverMount = require(ServerScriptService.Services.KartService.Lifecycle.DriverMount)
+local AdminRocketRain = require(ServerScriptService.Services.AdminRocketRain)
+local AdminVehicleSwap = require(ServerScriptService.Services.AdminVehicleSwap)
+local Sabotage = require(ServerScriptService.Services.AdminVehicleSabotage)
 
 local AdminActions = {}
 
@@ -59,6 +69,14 @@ local T = {
 	},
 	scramble = { pulses = { 3, 6, 10 }, interval = 0.34, base = 26, growth = 16, up = 7 },
 }
+local BOMB = {
+	radius = { 60, 95, 140 },   -- super-large blast radius (studs)
+	out = { 95, 150, 210 },     -- outward knockback -- harder than a normal bomb
+	up = { 90, 130, 185 },
+	spin = { math.rad(540), math.rad(720), math.rad(900) },
+}
+local BOMB_BEHIND = 20 -- studs the charge drops behind the admin kart
+local BOMB_FUSE = 1.0  -- seconds of fuse before it blows
 local COMBO_STAGGER = 0.2
 local TP_LIFT = Vector3.new(0, 3, 0) -- nudge teleport targets off the floor so they don't clip in
 
@@ -97,15 +115,29 @@ end
 -- God-mode roster: userIds whose karts we keep immune. We re-stamp on a loop
 -- because immunity is a timed window (and a fresh kart after respawn loses it).
 local godUsers: { [number]: boolean } = {}
+local speedUsers: { [number]: number } = {} -- uid -> persistent top-speed bonus (admin speed-max)
+local flyUsers: { [number]: number } = {} -- uid -> persistent fly speed (admin fly mode)
+local FLY_DEFAULT_SPEED = 90
 local GOD_REFRESH = 3 -- seconds; immunity stamped a bit longer so it never lapses
+local SABOTAGE_DUR = GOD_REFRESH + 1 -- wheelless immobilise stamp; outlasts one loop tick
 
 -- ── per-kart direct effects ───────────────────────────────────────────────
 
--- amount (optional) is an explicit top-speed bonus in studs/sec from the panel's
--- number box; when absent we fall back to the intensity-tier magnitude.
-local function doSpeed(kart: Model, i: number, amount: number?)
-	local mag = if amount then math.clamp(amount, 0, 400) else T.speed.mag[i]
-	Effects.boost(kart, mag, T.speed.dur[i])
+-- Persistent top-speed bonus: amount (studs/sec) sets the MAX and HOLDS it (registered
+-- in speedUsers, re-stamped by the keep-alive loop) until Reset, instead of fading.
+local function doSpeed(kart: Model, uid: number, i: number, amount: number?)
+	local mag = if amount then math.clamp(amount, 0, 800) else T.speed.mag[i]
+	speedUsers[uid] = mag
+	Effects.boost(kart, mag, GOD_REFRESH + 1)
+end
+
+-- Persistent FLY: register the kart in flyUsers (re-stamped by the keep-alive loop)
+-- and stamp the Fly effect window. Disables gravity/ground-snap and lets the OWNER
+-- fly with WASD + Space/Shift at `speed` studs/sec (see KartFly). Held until Reset.
+local function doFly(kart: Model, uid: number, amount: number?)
+	local speed = if amount then math.clamp(amount, 0, KartFly.MAX_SPEED) else FLY_DEFAULT_SPEED
+	flyUsers[uid] = speed
+	KartFly.start(kart, speed, GOD_REFRESH + 1)
 end
 
 local function doSlow(kart: Model, i: number)
@@ -149,6 +181,75 @@ local function doScramble(kart: Model, i: number)
 			Effects.teleport(kart, body.Position + off)
 		end)
 	end
+end
+
+-- ── giant bomb (admin drops a huge AoE charge behind their kart) ─────────
+
+-- Drops a fused bomb a few studs BEHIND the admin; on detonation it flings every
+-- OTHER kart inside a big radius outward (stronger near the centre) -- bigger radius
+-- and harder knockback than any normal ability bomb. Skips the admin so a "behind me"
+-- charge clears chasers without launching the caster.
+local function doBomb(adminKart: Model, adminId: number, i: number)
+	local adminBody = Karts.getBody(adminKart)
+	if not adminBody then return end
+	local center = adminBody.Position - flatForward(adminBody) * BOMB_BEHIND + Vector3.new(0, 2, 0)
+	local radius, out, up, spin = BOMB.radius[i], BOMB.out[i], BOMB.up[i], BOMB.spin[i]
+
+	local bomb = Instance.new("Part")
+	bomb.Shape = Enum.PartType.Ball
+	bomb.Size = Vector3.new(7, 7, 7)
+	bomb.Color = Color3.fromRGB(22, 22, 26)
+	bomb.Material = Enum.Material.Metal
+	bomb.Anchored = true
+	bomb.CanCollide = false
+	bomb.CanQuery = false
+	bomb.CanTouch = false
+	bomb.CFrame = CFrame.new(center)
+	bomb.Parent = workspace
+	local glow = Instance.new("PointLight")
+	glow.Color = Color3.fromRGB(255, 90, 40)
+	glow.Range = 30
+	glow.Brightness = 5
+	glow.Parent = bomb
+	TweenService:Create(bomb, TweenInfo.new(BOMB_FUSE, Enum.EasingStyle.Quad), { Size = Vector3.new(12, 12, 12) }):Play()
+	Debris:AddItem(bomb, BOMB_FUSE + 0.15)
+
+	task.delay(BOMB_FUSE, function()
+		local boom = Instance.new("Part")
+		boom.Shape = Enum.PartType.Ball
+		boom.Size = Vector3.new(8, 8, 8)
+		boom.Color = Color3.fromRGB(255, 170, 60)
+		boom.Material = Enum.Material.Neon
+		boom.Transparency = 0.05
+		boom.Anchored = true
+		boom.CanCollide = false
+		boom.CanQuery = false
+		boom.CanTouch = false
+		boom.CFrame = CFrame.new(center)
+		boom.Parent = workspace
+		TweenService:Create(boom, TweenInfo.new(0.45, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), {
+			Size = Vector3.new(radius * 2, radius * 2, radius * 2),
+			Transparency = 1,
+		}):Play()
+		Debris:AddItem(boom, 0.5)
+
+		for _, p in Players:GetPlayers() do
+			if p.UserId == adminId then continue end
+			local kart = Karts.findByOwner(p.UserId)
+			local body = Karts.getBody(kart)
+			if kart and body then
+				local flat = Vector3.new(body.Position.X - center.X, 0, body.Position.Z - center.Z)
+				local dist = flat.Magnitude
+				if dist <= radius then
+					bypassImmunity(kart)
+					local dir = if flat.Magnitude > 1e-3 then flat.Unit else Vector3.new(1, 0, 0)
+					local fall = 0.45 + 0.55 * (1 - dist / radius)
+					Effects.fling(kart, dir, out * fall, up * fall)
+					Effects.tumble(kart, spin, 2.0)
+				end
+			end
+		end
+	end)
 end
 
 -- ── teleport-family (needs the admin's own kart as a reference point) ──────
@@ -225,11 +326,29 @@ local SELF_OK_ON_ALL: { [string]: boolean } = {
 	speed = true,
 	reset = true,
 	god = true,
+	fly = true,
 }
 
 local function isOffensiveAbility(abilityId: string): boolean
 	local shape = AbilityConfigs.shapeOf(abilityId)
 	return shape == "nearest" or shape == "aoe"
+end
+
+-- True if the resolved target set contains anyone besides the admin. Gates the
+-- "skip the caster on a → EVERYONE offensive cast" rule: in a populated lobby we
+-- skip the admin (no self-nuke), but when the admin is the ONLY player (solo
+-- test) we must NOT skip them — otherwise an offensive ability fired at EVERYONE
+-- resolves to zero targets and silently does nothing (the "anvil doesn't work"
+-- bug). Mirrors the SELF_OK_ON_ALL solo affordance the action commands already
+-- have. Explicitly selecting your own name always applies regardless (target is
+-- a UserId, not "all", so skipSelfOff is false there too).
+local function hasOtherTargets(targets: { number }, selfId: number): boolean
+	for _, uid in targets do
+		if uid ~= selfId then
+			return true
+		end
+	end
+	return false
 end
 
 -- Route an ability force-cast by its target SHAPE so "apply ability to victim"
@@ -272,15 +391,89 @@ local function dispatch(player: Player, payload: any): (string, boolean?)
 		text = string.sub(text, 1, 200)
 		ensureRemote("AdminAnnounce"):FireAllClients(player.DisplayName, text)
 		return "📢 announced to everyone"
+	elseif action == "size" then
+		local scale = if amount then math.clamp(amount, 0.15, 6) else 2
+		local sizeRemote = ensureRemote("AdminSize")
+		local n = 0
+		for _, uid in resolveTargets(payload.target) do
+			sizeRemote:FireAllClients(uid, scale)
+			n += 1
+		end
+		return string.format("📐 size x%.2f → %d", scale, n)
+	elseif action == "cooldown" then
+		-- Per-player ability-cooldown reduction; amount is the % reduced (100 = instant,
+		-- 0 = normal, negative = longer). Buffs the admin too on EVERYONE.
+		local scale = math.clamp(1 - (amount or 100) / 100, 0, 5)
+		local n = 0
+		for _, uid in resolveTargets(payload.target) do
+			local p = Players:GetPlayerByUserId(uid)
+			if p then
+				AbilityService.setCooldownScale(p, scale)
+				n += 1
+			end
+		end
+		return string.format("⏱ cooldown -%d%% → %d player(s)", math.floor(amount or 100), n)
+	elseif action == "slots" then
+		-- ">3 abilities": widen each target's EquippedAbilities array to N slots.
+		-- N comes from the number box (payload.amount), clamped to the supported
+		-- key range. Filler slots are taken from the player's owned pool (else a
+		-- safe default), and any filler id is granted into OwnedAbilities so the
+		-- new slots pass tryActivate's owned/equipped gates and actually fire.
+		local n = SlotConfig.clampCount(amount)
+		local applied = 0
+		for _, uid in resolveTargets(payload.target) do
+			local p = Players:GetPlayerByUserId(uid)
+			if p and DataService:GetProfile(p) then
+				local existing = DataService:Get(p, "EquippedAbilities")
+				local owned = DataService:Get(p, "OwnedAbilities")
+				if type(owned) ~= "table" then owned = {} end
+				local single = DataService:Get(p, "EquippedAbility")
+				local fallback = if type(single) == "string" and #single > 0
+					then single
+					else (if type(existing) == "table" and type(existing[1]) == "string" then existing[1] else "Jump")
+				local newLoadout = {}
+				for slot = 1, n do
+					local cur = if type(existing) == "table" then existing[slot] else nil
+					if type(cur) == "string" and #cur > 0 then
+						newLoadout[slot] = cur
+					else
+						-- fill from the owned pool, wrapping; default to the fallback.
+						local pick = owned[((slot - 1) % math.max(#owned, 1)) + 1]
+						newLoadout[slot] = if type(pick) == "string" and #pick > 0 then pick else fallback
+					end
+				end
+				-- Grant ownership of every filler so the extra slots aren't "not-owned".
+				local ownedCopy = table.clone(owned)
+				local changedOwned = false
+				for _, id in newLoadout do
+					if not table.find(ownedCopy, id) then
+						table.insert(ownedCopy, id)
+						changedOwned = true
+					end
+				end
+				if changedOwned then
+					DataService:Set(p, "OwnedAbilities", ownedCopy)
+				end
+				DataService:Set(p, "EquippedAbilities", newLoadout)
+				DataService:Set(p, "EquippedAbility", newLoadout[1])
+				applied += 1
+			end
+		end
+		return string.format("🎰 slots → %d on %d player(s)", n, applied)
 	elseif action == "ability" then
 		local abilityId = payload.abilityId
 		if type(abilityId) ~= "string" or not AbilityConfigs.exists(abilityId) then
 			return "unknown ability", false
 		end
-		-- Offensive on EVERYONE: don't catch the admin in their own cast.
-		local skipSelfOff = payload.target == "all" and isOffensiveAbility(abilityId)
+		-- Offensive on EVERYONE: don't catch the admin in their own cast — UNLESS
+		-- they're the only player (solo test), where skipping self leaves zero
+		-- targets and the cast silently no-ops. Then include self so it lands.
+		local targets = resolveTargets(payload.target)
+		local skipSelfOff = payload.target == "all"
+			and isOffensiveAbility(abilityId)
+			and hasOtherTargets(targets, player.UserId)
 		local hit, miss = 0, 0
-		for _, uid in resolveTargets(payload.target) do
+		for _, uid in targets do
 			if not (skipSelfOff and uid == player.UserId) then
 				if castAbilityOn(player.UserId, uid, abilityId) then
 					hit += 1
@@ -298,9 +491,11 @@ local function dispatch(player: Player, payload: any): (string, boolean?)
 	elseif action == "combo" then
 		if type(payload.seq) ~= "table" then return "bad combo", false end
 		local targets = resolveTargets(payload.target)
+		local comboHasOthers = hasOtherTargets(targets, player.UserId)
 		for step, abilityId in ipairs(payload.seq) do
 			if type(abilityId) == "string" and AbilityConfigs.exists(abilityId) then
 				local skipSelfOff = payload.target == "all" and isOffensiveAbility(abilityId)
+					and comboHasOthers
 				task.delay((step - 1) * COMBO_STAGGER, function()
 					for _, uid in targets do
 						if not (skipSelfOff and uid == player.UserId) then
@@ -311,6 +506,32 @@ local function dispatch(player: Player, payload: any): (string, boolean?)
 			end
 		end
 		return string.format("🌀 combo → %d", #targets)
+	elseif action == "bomb" then
+		if adminKart then
+			doBomb(adminKart, player.UserId, i)
+			return "💣 giant bomb dropped behind you"
+		end
+		return "bomb needs your kart in the match"
+	elseif action == "rocketRain" then
+		-- Rain telegraphed rockets onto each target over ~5s; each detonates with a
+		-- doBomb-style AoE fling. Skip the admin on EVERYONE so a server-wide rain
+		-- doesn't nuke the caster, but a kart explicitly named (target = UserId) still
+		-- gets rained on. The AoE itself spares `skipUid` from every blast.
+		local skipUid = if payload.target == "all" then player.UserId else -1
+		local n = 0
+		for _, uid in resolveTargets(payload.target) do
+			if payload.target == "all" and uid == player.UserId then continue end
+			local kart = Karts.findByOwner(uid)
+			local body = Karts.getBody(kart)
+			if kart and body then
+				AdminRocketRain.rainOn(body.Position, i, skipUid)
+				n += 1
+			end
+		end
+		if n == 0 then
+			return "🚀 rocket rain → no target", false
+		end
+		return string.format("🚀 rocket rain → %d", n), true
 	elseif action == "shuffle" then
 		doShuffle()
 		return "🎲 shuffled everyone"
@@ -332,6 +553,59 @@ local function dispatch(player: Player, payload: any): (string, boolean?)
 			end
 		end
 		return "go-to needs a player target + your kart"
+	elseif action == "changeCar" then
+		local kartId = payload.kartId
+		if type(kartId) ~= "string" or #kartId == 0 then
+			return "change-car needs a kartId", false
+		end
+		local applied, miss = 0, 0
+		for _, uid in resolveTargets(payload.target) do
+			local p = Players:GetPlayerByUserId(uid)
+			if p then
+				local ok = AdminVehicleSwap.giveVehicle(p, kartId)
+				if ok then applied += 1 else miss += 1 end
+			else
+				miss += 1
+			end
+		end
+		if applied == 0 then
+			return string.format("🚗 %s → no target", kartId), false
+		end
+		return string.format("🚗 %s → %d car(s) swapped", kartId, applied), true
+	elseif action == "removeWheels" then
+		local applied = 0
+		for _, uid in resolveTargets(payload.target) do
+			local kart = Karts.findByOwner(uid)
+			if kart then
+				Sabotage.removeWheels(uid, kart, bypassImmunity, SABOTAGE_DUR)
+				applied += 1
+			end
+		end
+		return string.format("🛞 wheels removed → %d", applied), applied > 0
+	elseif action == "addWheels" then
+		local applied = 0
+		for _, uid in resolveTargets(payload.target) do
+			Sabotage.addWheels(uid, Karts.findByOwner(uid))
+			applied += 1
+		end
+		return string.format("🛞 wheels restored → %d", applied)
+	elseif action == "deleteCar" then
+		local applied = 0
+		for _, uid in resolveTargets(payload.target) do
+			local kart = Karts.findByOwner(uid)
+			if kart then
+				Sabotage.deleteCar(uid, kart, DriverMount)
+				applied += 1
+			end
+		end
+		return string.format("🚗 car deleted → %d", applied), applied > 0
+	elseif action == "restoreCar" then
+		local applied = 0
+		for _, uid in resolveTargets(payload.target) do
+			Sabotage.restoreCar(uid, Karts.findByOwner(uid), DriverMount)
+			applied += 1
+		end
+		return string.format("🚗 car restored → %d", applied)
 	end
 
 	-- per-target actions
@@ -343,8 +617,10 @@ local function dispatch(player: Player, payload: any): (string, boolean?)
 		if kart then
 			if action == "bringToMe" then
 				if adminKart and kart ~= adminKart then doBringToMe(adminKart, kart); applied += 1 end
+			elseif action == "fly" then
+				doFly(kart, uid, amount); applied += 1
 			elseif action == "speed" then
-				doSpeed(kart, i, amount); applied += 1
+				doSpeed(kart, uid, i, amount); applied += 1
 			elseif action == "slow" then
 				doSlow(kart, i); applied += 1
 			elseif action == "freeze" then
@@ -356,7 +632,26 @@ local function dispatch(player: Player, payload: any): (string, boolean?)
 			elseif action == "reset" then
 				Effects.clear(kart)
 				godUsers[uid] = nil
+				speedUsers[uid] = nil
+				flyUsers[uid] = nil
+				KartFly.stop(kart)
+				AdminVehicleSwap.restore(uid)
+				ensureRemote("AdminSize"):FireAllClients(uid, 1)
 				Effects.clearImmunity(kart)
+				Sabotage.clear(uid, kart, DriverMount)
+				-- Shrink an admin-widened loadout back to the default 3 slots.
+				local p = Players:GetPlayerByUserId(uid)
+				if p and DataService:GetProfile(p) then
+					local cur = DataService:Get(p, "EquippedAbilities")
+					if type(cur) == "table" and #cur > SlotConfig.DEFAULT_SLOTS then
+						local trimmed = {}
+						for slot = 1, SlotConfig.DEFAULT_SLOTS do
+							trimmed[slot] = cur[slot]
+						end
+						DataService:Set(p, "EquippedAbilities", trimmed)
+						DataService:Set(p, "EquippedAbility", trimmed[1])
+					end
+				end
 				applied += 1
 			elseif action == "god" then
 				if payload.on == false then
@@ -382,6 +677,8 @@ function AdminActions:Start()
 	local remote = ensureRemote("AdminActionRequest")
 	local result = ensureRemote("AdminActionResult")
 	ensureRemote("AdminAnnounce")
+	ensureRemote("AdminSize")
+	AdminVehicleSwap.configure({ KartService = KartService, DataService = DataService })
 
 	remote.OnServerEvent:Connect(function(player, payload)
 		if not AdminAuth.isAdmin(player) then return end
@@ -408,11 +705,33 @@ function AdminActions:Start()
 					Effects.grantImmunity(kart, GOD_REFRESH + 1)
 				end
 			end
+			for uid, mag in speedUsers do
+				local kart = Karts.findByOwner(uid)
+				if kart then
+					Effects.boost(kart, mag, GOD_REFRESH + 1)
+				end
+			end
+			for uid, speed in flyUsers do
+				local kart = Karts.findByOwner(uid)
+				if kart then
+					KartFly.start(kart, speed, GOD_REFRESH + 1)
+				end
+			end
+			for uid in Sabotage.wheelless do
+				local kart = Karts.findByOwner(uid)
+				if kart then
+					Sabotage.stampImmobile(kart, bypassImmunity, SABOTAGE_DUR)
+				end
+			end
 		end
 	end)
 
 	Players.PlayerRemoving:Connect(function(p)
 		godUsers[p.UserId] = nil
+		speedUsers[p.UserId] = nil
+		flyUsers[p.UserId] = nil
+		AdminVehicleSwap.forget(p.UserId)
+		Sabotage.clear(p.UserId, Karts.findByOwner(p.UserId), DriverMount)
 	end)
 end
 

@@ -1,24 +1,13 @@
 --!strict
 --@title: AdminAuth
 --[[@description:
-	Single source of truth for "is this player an admin?". Both the chat
-	command interface (KartService/AdminCommands) and the chaos panel
-	(AdminActions.AdminActionRequest) gate on this so there's exactly one
-	allowlist to maintain instead of divergent copies.
-
-	Access (any one passes):
-	  * RunService:IsStudio() — Studio test sessions are always permitted.
-	  * game.CreatorId == player.UserId — the game owner (user-owned places).
-	  * ADMIN_USER_IDS — hardcoded allowlist below.
+	Single source of truth for "is this player an admin?". Passes if Studio,
+	game owner, or in ADMIN_USER_IDS. The replicated IsAdmin attribute is
+	advisory UI sugar; every privileged remote re-checks server-side.
 
 	NOTE: group-owned places set game.CreatorId to the GROUP id, not the
-	owner's UserId, so the CreatorId check won't match there — add your
-	UserId to ADMIN_USER_IDS for a published group game.
-
-	On Start we stamp `player.IsAdmin` (a replicated attribute) so the
-	client can decide whether to even build the abuse panel. The attribute
-	is advisory UI sugar only; every privileged remote re-checks isAdmin
-	server-side, so spoofing the attribute client-side buys nothing.
+	owner's UserId, so the CreatorId check won't match — add your UserId to
+	ADMIN_USER_IDS for a published group game.
 ]]
 
 local Players = game:GetService("Players")

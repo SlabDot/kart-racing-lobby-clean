@@ -4,14 +4,10 @@
 --@author: wharkk
 --@date: 04/22/26
 --[[@description:
-	Internal module used by MonetizationService. Handles gamepass
-	ownership lookups (profile cache + Roblox API fallback), direct
-	purchase prompts, award function dispatch, and the join time
-	SyncAll pass that catches gamepasses a player owns on Roblox but
-	that weren't awarded yet in their profile.
-
-	Do not require this directly; MonetizationService:Init wires it
-	up with DataService, GamepassList, and GamepassAwards.
+	Internal MonetizationService module: gamepass ownership lookups (profile
+	cache + Roblox API fallback), purchase prompts, award dispatch, and the
+	join-time SyncAll that catches passes owned on Roblox but not yet awarded.
+	Do not require directly; MonetizationService:Init wires up its deps.
 ]]
 
 local MarketplaceService = game:GetService("MarketplaceService")

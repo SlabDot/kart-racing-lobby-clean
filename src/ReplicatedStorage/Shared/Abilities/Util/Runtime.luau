@@ -364,6 +364,10 @@ function Runtime.compile(spec: any): any
 		Description = spec.Description, Cooldown = spec.Cooldown, Shape = shape,
 	}
 	if spec.AdminOnly ~= nil then ability.AdminOnly = spec.AdminOnly end
+	-- Preserve an ability's public `Config` table (some abilities expose CONFIG for
+	-- tooling/debug). compile would otherwise drop it; passthrough keeps the output
+	-- table shape identical to the pre-compile raw-table abilities.
+	if spec.Config ~= nil then ability.Config = spec.Config end
 
 	local function buildCtx(ownerId: number, ctxIn: any, surface: string, kartModel: Model?): any
 		local act = (ctxIn and ctxIn.act) or {}
@@ -444,6 +448,19 @@ function Runtime.compile(spec: any): any
 	end
 
 	return ability
+end
+
+-- Wire the "affect the whole kart" layer: registers kartGravity / kartAirControl /
+-- reverseSteer / kartHitbox / superJump effect kinds onto this engine and installs
+-- their victim-side consume kinds. No require cycle — KartEffects requires Effects,
+-- not Runtime; we hand it the Runtime table. Zero-break: new kinds are inert until
+-- an ability stamps them (reverseSteer stays inert until its integrator patch lands;
+-- see KART_EFFECTS.md).
+local ok, kartEffects = pcall(function()
+	return require(script.Parent:WaitForChild("KartEffects"))
+end)
+if ok and type(kartEffects) == "table" and type(kartEffects.registerRuntime) == "function" then
+	kartEffects.registerRuntime(Runtime)
 end
 
 return Runtime

@@ -1,26 +1,7 @@
 --@title: RaceHUDController
 --@author: wharkk
 --@date: 04/23/26
---[[@description:
-	Race HUD. Drives four labels on StarterGui.RaceHUD:
-
-	  - Laps          current lap the local player is on ("LAP 3")
-	  - FinishedLaps  completed lap count ("FINISHED LAPS: 2")
-	  - Timer         remaining race time (MM:SS, counts down);
-	                  flickers red/white on each second change once
-	                  remaining <= RoundConfig.WarningEffectStartingTime
-	  - Countdown     big 3, 2, 1, GO label during the Countdown phase
-
-	Only the local player's laps are tracked here; everyone else
-	shows up on the final scoreboard.
-
-	Expects in StarterGui:
-		RaceHUD (ScreenGui)
-			Laps         (TextLabel)
-			FinishedLaps (TextLabel)
-			Timer        (TextLabel, the MM:SS countdown)
-			Countdown    (TextLabel, starts Visible=false)
-]]
+--[[@description: Race HUD. Drives Laps / FinishedLaps / Timer / Countdown labels on PlayerGui.RaceHUD for the local player only. ]]
 
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
@@ -43,8 +24,7 @@ local lapsLabel: TextLabel
 local finishedLapsLabel: TextLabel
 local timerLabel: TextLabel
 local countdownLabel: TextLabel
--- Set true only when every required GUI label resolved. Guards Start so a missing
--- RaceHUD never blocks the client loader or errors at runtime.
+-- True only when every required GUI label resolved; guards Start against a missing RaceHUD.
 local enabled = false
 
 local currentPhase: string? = nil
@@ -107,8 +87,7 @@ local function onLapUpdated(payload: any)
 end
 
 function RaceHUDController:Init()
-	-- Time-bounded lookups so a missing/half-built RaceHUD disables this controller
-	-- instead of infinite-yielding and stalling the module loader.
+	-- Time-bounded lookups so a missing RaceHUD disables this controller, not stalls the loader.
 	local playerGui = player:WaitForChild("PlayerGui")
 	screenGui = playerGui:WaitForChild("RaceHUD", 10) :: ScreenGui
 	if not screenGui then

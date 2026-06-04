@@ -1,11 +1,7 @@
 --!strict
 -- Copyright (c) 2026 Catalinz9. All Rights Reserved. Part of the proprietary kart system -- unauthorized use prohibited. See LICENSE. Contact: github.com/SlabDot
 --@title: GroundedStep
---[[@description:
-	The integrator's GROUNDED per-tick branch, extracted verbatim from
-	Integrator.step: throttle/brake, drift yaw, wall sweep + slide + steer +
-	overlap push, wall-bounce + kart-contact (delegated), and surface sit.
-]]
+--[[@description: Integrator's grounded per-tick branch: throttle/brake, drift yaw, wall sweep + slide + steer + overlap push, wall-bounce + kart-contact, surface sit. ]]
 
 local S = require(script.Parent.KartStepShared)
 local forwardFromYaw = S.forwardFromYaw
@@ -16,23 +12,15 @@ local WallClassify = S.WallClassify
 local Steering = S.Steering
 local CollectionService = S.CollectionService
 local DebugFlags = S.DebugFlags
-local CEILING_FLOOR_NORMAL_Y = S.CEILING_FLOOR_NORMAL_Y
-local SEAM_NORMAL_Y_DELTA = S.SEAM_NORMAL_Y_DELTA
 local MOTION_FALLBACK_MIN_MAG = S.MOTION_FALLBACK_MIN_MAG
 local KART_PROBE_TAG = S.KART_PROBE_TAG
 local RAMP_TAG = S.RAMP_TAG
-local WALL_RIDE_TAG = S.WALL_RIDE_TAG
-local WALL_RIDE_GRACE_TICKS = S.WALL_RIDE_GRACE_TICKS
-local WALL_FOLLOW_ALPHA = S.WALL_FOLLOW_ALPHA
-local STEER_RESPONSE_RATE = S.STEER_RESPONSE_RATE
 local SPIN_STEER_MULT = S.SPIN_STEER_MULT
 local ACCEL_LAUNCH_MULT = S.ACCEL_LAUNCH_MULT
 local ACCEL_TOP_MULT = S.ACCEL_TOP_MULT
-local DEBUG_ATTRIBUTE = S.DEBUG_ATTRIBUTE
-local groundDebugEnabled = S.groundDebugEnabled
-local wallRideLogEnabled = S.wallRideLogEnabled
 local logOverlapStuck = S.logOverlapStuck
 local pushDirFromContacts = S.pushDirFromContacts
+local depenetrationStep = S.depenetrationStep
 local shouldDropSweepHit = S.shouldDropSweepHit
 local WallBounce = require(script.Parent.WallBounce)
 local KartContact = require(script.Parent.KartContact)
@@ -61,10 +49,9 @@ function GroundedStep.run(state, input, surface, stats, dt, world, ctx): boolean
 	local kartZPre = ctx.kartZPre
 	local vYPre = ctx.vYPre
 	local wallStuck = false
-	-- Any time we're genuinely on the ground we are NOT wall-riding. Clear
-	-- stale ride state so a ride that touched down doesn't block re-entry on
-	-- the next wall. (The grounded→ride entry above runs BEFORE this branch
-	-- and flips grounded=false, so a fresh entry never reaches here.)
+	-- Genuinely grounded = not wall-riding. Clear stale ride state so a ride that
+	-- touched down doesn't block re-entry on the next wall. (A fresh grounded→ride
+	-- entry runs before this branch and flips grounded=false, never reaching here.)
 	if state.wallRideActive then
 		state.wallRideActive = false
 		state.wallRideNormal = nil
@@ -96,18 +83,15 @@ function GroundedStep.run(state, input, surface, stats, dt, world, ctx): boolean
 	local accelMult = surface.accelMult
 	local coinFactor = 1 + state.coins * stats.CoinTopSpeedBonusPerCoin
 	local boostBonus = if state.boostTimer > 0 then state.boostMagnitude else 0
-	-- Sustain-boost eligibility uses the non-boosted driving cap. Panel
-	-- boosts can raise gameplay topSpeed below, but they should not move
-	-- the sustain threshold and make an already-qualified driver fail it.
-	-- Tested against state.velocity (last tick's end velocity). The gate
-	-- also requires forward throttle and no drift - letting off the throttle
-	-- or breaking into a drift is what cues the bonus to decay. While the
-	-- gate holds, sustainTimer counts up and past SustainBoostHoldTime the
-	-- bonus ramps up at RampUpRate toward SustainBoostMagnitude. On any
-	-- gate break the timer resets and the bonus ramps down at RampDownRate
-	-- (set faster than ramp-up so falloff bites harder than buildup). In air
-	-- this block is skipped so brief hops freeze both timer and bonus rather
-	-- than reset them.
+	-- A live boost propels the kart forward on its own (routed through the throttle
+	-- accelerate branch toward the boosted topSpeed), not just raising the cap.
+	local boosting = state.boostTimer > 0
+	-- Sustain-boost eligibility uses the non-boosted cap so a panel boost can't move
+	-- the threshold and fail an already-qualified driver. Gate (forward throttle, no
+	-- drift, speed >= threshold) counts sustainTimer up; past SustainBoostHoldTime the
+	-- bonus ramps up toward SustainBoostMagnitude. Any gate break resets the timer and
+	-- ramps the bonus down (faster than up). Skipped in air so brief hops freeze rather
+	-- than reset both.
 	local naturalTopSpeed = stats.BaseTopSpeed * coinFactor * speedMult
 	local sustainHold = stats.SustainBoostEnabled
 		and state.bounceStunTicksRemaining == 0
@@ -128,39 +112,36 @@ function GroundedStep.run(state, input, surface, stats, dt, world, ctx): boolean
 	end
 	local topSpeed = (stats.BaseTopSpeed + boostBonus + state.sustainBonus) * coinFactor * speedMult
 	local v = state.velocity
-	-- Surface grip: scales how fast the kart bleeds/brakes to a stop. < 1 on
-	-- loose surfaces (sand/ice) so you slide and take longer to stop; 1 on road.
+	-- Surface grip: scales how fast the kart bleeds/brakes to a stop. < 1 on loose
+	-- surfaces (sand/ice) so you slide and take longer to stop; 1 on road.
 	local surfFric = surface.frictionMult or 1
-	-- RL-style throttle curve: punchy at low speed, easing toward the cap.
+	-- Throttle curve: punchy at low speed, easing toward the cap.
 	local speedFrac = if topSpeed > 1e-3 then math.clamp(math.abs(v) / topSpeed, 0, 1) else 0
 	local accelCurve = ACCEL_LAUNCH_MULT + (ACCEL_TOP_MULT - ACCEL_LAUNCH_MULT) * speedFrac
 	local accel = stats.BaseAccel * accelMult * accelCurve
 
-	-- CutTheBrakes: while brakesCut is set (Effects BrakesCut kind), the
-	-- brake input is dead -- the kart can only coast down via rolling
-	-- friction, never hard-brake or reverse. Throttle still wins if both
-	-- are held. Treating brake as unpressed routes those cases to the
-	-- throttle / coast branches below.
+	-- CutTheBrakes: while brakesCut is set, brake input is dead -- the kart only
+	-- coasts down via rolling friction, never hard-brakes or reverses. Throttle
+	-- still wins if both held.
 	local braking = input.brake and not state.brakesCut
 
 	if state.bounceStunTicksRemaining > 0 then
-		-- Throttle and brake muted during post-collision stun so the knockback is visible instead of being instantly canceled by held input.
+		-- Throttle/brake muted during post-collision stun so the knockback is visible.
 		if v > 0 then
 			v = math.max(0, v - stats.RollingFriction * surfFric * dt)
 		elseif v < 0 then
 			v = math.min(0, v + stats.RollingFriction * surfFric * dt)
 		end
 	elseif input.slow then
-		-- Space = brake (frana) with PRIORITY over throttle: ease to 0 and HOLD
-		-- (no reverse). Because it wins over W, holding W + Space at a stop is a
-		-- real-life burnout -- the gas fights the held brake, so the kart stays
-		-- planted and revs (ChassisTilt rear-sway via state.revActive).
+		-- Space = brake with PRIORITY over throttle: ease to 0 and hold (no reverse).
+		-- Winning over W means holding W + Space at a stop is a burnout (gas fights
+		-- the held brake; kart stays planted and revs via state.revActive).
 		if v > 0 then
 			v = math.max(0, v - stats.BrakeAccel * surfFric * dt)
 		elseif v < 0 then
 			v = math.min(0, v + stats.BrakeAccel * surfFric * dt)
 		end
-	elseif input.throttle and not braking then
+	elseif (input.throttle or boosting) and not braking then
 		if v < 1e-3 then
 			state.velDirAngle = state.yaw
 		end
@@ -168,7 +149,9 @@ function GroundedStep.run(state, input, surface, stats, dt, world, ctx): boolean
 		local fwdMotion = forwardFromYaw(state.velDirAngle)
 		local cosSlip = fwdYaw.X * fwdMotion.X + fwdYaw.Z * fwdMotion.Z
 		if v > 1e-3 and cosSlip < 0 then
-			-- Motion is backward of yaw (post-bounce). Throttle fights it: decelerate v toward 0 instead of adding speed in the bounce direction. Once v hits 0 the block above snaps velDirAngle to yaw so the next tick accelerates forward.
+			-- Motion is backward of yaw (post-bounce): throttle decelerates v toward 0
+			-- instead of adding speed in the bounce direction. At v=0 the block above
+			-- snaps velDirAngle to yaw so the next tick accelerates forward.
 			v = math.max(0, v - accel * dt)
 		elseif v < topSpeed then
 			v = math.min(topSpeed, v + accel * dt)
@@ -193,9 +176,14 @@ function GroundedStep.run(state, input, surface, stats, dt, world, ctx): boolean
 		elseif v < 0 then
 			v = math.min(0, v + stats.RollingFriction * surfFric * dt)
 		end
-		-- Ramp rollback. Gravity along the slope (g*sin(theta)) projected onto velDirAngle, which is the 1D axis state.velocity lives on. Threshold gates the false-positive normals from micro-geometry so a stopped kart doesn't seismograph. Friction above bounds the climb-side terminal speed; on real downhill the kart accelerates without cap (no air resistance modeled), same as before.
-		local gn = surface.groundNormal
-		if gn then
+		-- Ramp rollback: gravity along the slope (g*sin(theta)) projected onto
+		-- velDirAngle (the 1D axis velocity lives on). The angle threshold gates
+		-- micro-geometry false-positives so a stopped kart doesn't seismograph.
+		-- Under sim-suspension, read the smoothed normal (a single seam-spike can't
+		-- inject velocity) and require the slope to persist RampSlopePersistTicks.
+		local gn = if state.simSusp then state.smoothNormal else surface.groundNormal
+		local persistOk = (not state.simSusp) or (state.rampSlopeTicks >= stats.RampSlopePersistTicks)
+		if gn and persistOk then
 			local slopeAngle = math.acos(math.clamp(gn.Y, -1, 1))
 			if slopeAngle > stats.RampRollbackMinAngle then
 				local horizN = Vector3.new(gn.X, 0, gn.Z)
@@ -211,24 +199,30 @@ function GroundedStep.run(state, input, surface, stats, dt, world, ctx): boolean
 	end
 
 	-- Motion direction is velDirAngle (= yaw outside drift, lags yaw during drift).
-	-- Sweep cframe orientation stays at yaw because the kart's BODY box is yaw-
-	-- aligned regardless of slip; only the sweep direction shifts.
+	-- Sweep cframe stays at yaw because the BODY box is yaw-aligned regardless of
+	-- slip; only the sweep direction shifts.
 	local forwardPre = forwardFromYaw(state.velDirAngle)
 	local motionVec = forwardPre * v * dt
-	local sweep = Wallcast.sweep(state.position, state.yaw, motionVec, stats, rcParams)
-	if sweep.hit and shouldDropSweepHit(sweep.instance, sweep.planeNormal, motionVec, state.position.Y) then
+	-- Road level under the kart: the reference the wall height-gate measures obstacle
+	-- tops against. Use sampled ground, NOT state.position.Y (the center sits
+	-- RestingYOffset above the road, which would inflate the bar).
+	local groundRefY = surface.groundY
+	local groundInst = surface.instance
+	local sweep = Wallcast.sweep(state.position, state.yaw, motionVec, stats, rcParams, groundRefY, groundInst)
+	if sweep.hit and shouldDropSweepHit(sweep.instance, sweep.planeNormal, motionVec, groundRefY) then
 		sweep = { hit = false, distance = 0, planeNormal = Vector3.zero, instance = nil }
 	end
 	if sweep.hit and sweep.instance and CollectionService:HasTag(sweep.instance, KART_PROBE_TAG) then
 		sweep = { hit = false, distance = 0, planeNormal = Vector3.zero, instance = nil }
 	end
-	-- Step-over: if the obstacle is short enough that a ray cast at kart-
-	-- center height + STEP_OVER_HEIGHT clears it, the kart can drive on top
-	-- (small curbs, road seams, slightly uneven surfaces). Without this, the
-	-- sweep hard-stops the kart on every minor bump. The surface query at the
-	-- next position will snap groundY up onto the step.
+	-- Step-over: if a ray at ground level + step height clears the obstacle, the
+	-- kart drives on top (curbs, seams, uneven ground) and the next surface query
+	-- snaps groundY up onto it. Origin anchored to the road (groundRefY), using the
+	-- same WALL_MIN_HEIGHT_ABOVE_GROUND bar so "drivable curb" and "wall" agree.
 	if sweep.hit then
-		local stepRayOrigin = state.position + Vector3.new(0, stats.StepOverHeight or 2.0, 0)
+		local stepHeight = WallClassify.WALL_MIN_HEIGHT_ABOVE_GROUND
+		local stepRefY = (groundRefY or (state.position.Y - restingYOffset)) + stepHeight
+		local stepRayOrigin = Vector3.new(state.position.X, stepRefY, state.position.Z)
 		local stepRayDir = motionVec.Unit * (sweep.distance + 1.0)
 		local stepRay = workspace:Raycast(stepRayOrigin, stepRayDir, rcParams)
 		if not stepRay then
@@ -236,19 +230,15 @@ function GroundedStep.run(state, input, surface, stats, dt, world, ctx): boolean
 		end
 	end
 
-	-- Pre-motion wall probe. 8 horizontal rays from kart center; each
-	-- one that hits a wall-tilted surface within touching range becomes
-	-- a Contact. Replaces the old GetPartsInPart -> isWallPart ->
-	-- wallNormalForPart chain that was fooled by MeshPart AABBs.
-	-- Runs EVERY tick: it's the primary detector for walls beside / behind
-	-- the kart (hugging a corner, scraping a side wall) that the forward
-	-- sweep -- which only looks along the motion direction -- never sees.
-	local preContacts = WallProbe.probe(state.position, state.yaw, stats, rcParams)
+	-- Pre-motion wall probe. Runs every tick: it's the primary detector for walls
+	-- beside/behind the kart (hugging a corner, scraping a side wall) that the
+	-- forward sweep -- which only looks along the motion direction -- never sees.
+	local preContacts = WallProbe.probe(state.position, state.yaw, stats, rcParams, groundRefY, groundInst)
 	local preWallNormal, preWallCount = WallProbe.aggregateNormal(preContacts)
 	local inWallContact = preWallCount > 0
 
-	-- Wall normal: sweep.planeNormal is exact, prefer it. Otherwise
-	-- pre-overlap geometry. Post-overlap fills in below as fallback.
+	-- Wall normal: prefer the exact sweep.planeNormal, else pre-overlap geometry.
+	-- Post-overlap fills in below as fallback.
 	local wallNormal: Vector3? = nil
 	if sweep.hit then
 		wallNormal = sweep.planeNormal
@@ -256,10 +246,9 @@ function GroundedStep.run(state, input, surface, stats, dt, world, ctx): boolean
 		wallNormal = preWallNormal
 	end
 
-	-- Project motion onto the wall plane: drop the into-wall component,
-	-- keep the tangent. Returns mv unchanged when motion is already
-	-- along or away from the wall (nDot >= 0). WallSlideFriction is an
-	-- optional per-tick multiplier on the tangent (default 1.0).
+	-- Project motion onto the wall plane: drop the into-wall component, keep the
+	-- tangent (mv unchanged when already along/away, nDot >= 0). WallSlideFriction
+	-- is an optional per-tick multiplier on the tangent.
 	local function slideAlongWall(mv: Vector3, n: Vector3): Vector3
 		local nDot = mv.X * n.X + mv.Z * n.Z
 		if nDot >= 0 then
@@ -272,21 +261,19 @@ function GroundedStep.run(state, input, surface, stats, dt, world, ctx): boolean
 	end
 
 	local totalMove: Vector3
-	-- Diagnostic: which wall response branch fired this tick. Only written
-	-- when DEBUG_WALL_LOG is on; safe default lets the log line render if
-	-- the flag is ever flipped mid-run.
+	-- Diagnostic: which wall response branch fired (only written under WALL_LOG).
 	local wallBranch = ""
-	local wallRedirectedMotion = false  -- true when slide produced a motion direction different from motionVec
+	local wallRedirectedMotion = false  -- slide produced a direction different from motionVec
 	if wallNormal then
 		totalMove = slideAlongWall(motionVec, wallNormal)
-		-- Head-on collapse. When the slide retained less than
-		-- WallSlideCollapseFraction of the original magnitude, the kart
-		-- is hitting nearly head-on; drop motion to zero so the kart
-		-- stops dead instead of vibrating perpendicular to the wall by
-		-- tiny crumbs. Wall-steer rotates yaw until the angle is
-		-- shallow enough for motion to flow again.
-		local collapseFrac = stats.WallSlideCollapseFraction or 0.4
-		if totalMove.Magnitude < motionVec.Magnitude * collapseFrac then
+		-- Head-on collapse: when the slide retained less than WallSlideCollapseFraction
+		-- of the original magnitude the hit is nearly head-on, so drop motion to zero
+		-- (stop dead instead of vibrating perpendicular by tiny crumbs); wall-steer then
+		-- rotates yaw until motion can flow again. Under wallV2 don't collapse: slide
+		-- keeps the position tangent and WallBounce owns the velocity reflection (one
+		-- writer, no fight). Legacy keeps the dead-stop.
+		local collapseFrac = stats.WallSlideCollapseFraction or 0.25
+		if not state.wallV2 and totalMove.Magnitude < motionVec.Magnitude * collapseFrac then
 			totalMove = Vector3.zero
 			if DebugFlags.read("WALL_LOG") then
 				wallBranch = if sweep.hit then "freeze-sweep" elseif inWallContact then "freeze-overlap" else "freeze"
@@ -313,12 +300,10 @@ function GroundedStep.run(state, input, surface, stats, dt, world, ctx): boolean
 		totalMove = motionVec
 	end
 
-	-- Post-motion wall probe. Re-project totalMove against any wall that
-	-- the kart would now be touching at the post-move position. Skipped when
-	-- no wall was found this tick (wallNormal == nil): the forward sweep
-	-- already swept the kart's full footprint through the destination volume
-	-- and found it clear, so a probe there is provably empty. Only runs to
-	-- catch a SECOND wall (corner) once a first wall has redirected motion.
+	-- Post-motion wall probe: re-project totalMove against any wall the kart would
+	-- now touch. Skipped when no wall was found (wallNormal == nil) — the forward
+	-- sweep already cleared the destination volume. Catches a SECOND wall (corner)
+	-- once a first has redirected motion.
 	local postContacts: { WallProbe.Contact } = {}
 	local postOverlapWalls = 0
 	if wallNormal ~= nil and totalMove.Magnitude > 1e-4 then
@@ -327,7 +312,7 @@ function GroundedStep.run(state, input, surface, stats, dt, world, ctx): boolean
 			state.position.Y,
 			state.position.Z + totalMove.Z
 		)
-		postContacts = WallProbe.probe(hypoPos, state.yaw, stats, rcParams)
+		postContacts = WallProbe.probe(hypoPos, state.yaw, stats, rcParams, groundRefY, groundInst)
 		local postWallNormal, postCount = WallProbe.aggregateNormal(postContacts)
 		postOverlapWalls = postCount
 		if postWallNormal then
@@ -342,20 +327,16 @@ function GroundedStep.run(state, input, surface, stats, dt, world, ctx): boolean
 				if DebugFlags.read("WALL_LOG") then
 					wallBranch = if wallBranch == "" then "slide-post" else wallBranch .. "+slide-post"
 				end
-				-- Guard against identity slides (motion already tangent).
-				-- Marking those as redirected would feed atan2(motion)
-				-- into the snap below; for v<0 that yields velDir+180,
-				-- which sign-flips the (velDir, v) encoding without
-				-- changing world-space motion and wedges the kart.
+				-- Guard against identity slides (motion already tangent): marking
+				-- those redirected feeds atan2(motion) into the snap, which for v<0
+				-- yields velDir+180 — sign-flips the (velDir, v) encoding and wedges.
 				if (totalMove - prevTotal).Magnitude > 1e-3 then
 					wallRedirectedMotion = true
 				end
 			end
-			-- Combine pre/sweep and post wall normals for wall-steer below.
-			-- When both contact sources have a wall, averaging the normals
-			-- gives the corner bisector; wall-steer then rotates the kart
-			-- toward the bisector tangent (= out of the corner) instead of
-			-- toward one wall's tangent (which may point into the other).
+			-- Combine pre/sweep and post wall normals: averaging gives the corner
+			-- bisector, so wall-steer rotates toward the bisector tangent (out of the
+			-- corner) instead of one wall's tangent (which may point into the other).
 			if wallNormal then
 				local cx = wallNormal.X + postWallNormal.X
 				local cz = wallNormal.Z + postWallNormal.Z
@@ -376,47 +357,32 @@ function GroundedStep.run(state, input, surface, stats, dt, world, ctx): boolean
 		end
 	end
 
-	-- velDirAngle snap. Preserves slide magnitude through the
-	-- end-of-tick velocity projection (without this, velocity drops to
-	-- v * sin^2(angle) even on glancing hits). Gated on:
-	--   - wallRedirectedMotion: avoid 180-flip when slide was identity.
-	--   - totalMove > 1e-3: atan2 needs a non-degenerate direction.
-	--   - Single wall: at corners (2+ walls) the slide direction varies
-	--     between ticks based on which wall the overlap picked; keep
-	--     velDirAngle on the player's intent so they can drive out.
-	-- Head-on collapses never reach here (totalMove.Magnitude < 1e-3).
+	-- velDirAngle snap to the slide direction: preserves slide magnitude through the
+	-- end-of-tick velocity projection (else velocity drops to v*sin^2(angle) on
+	-- glancing hits). Gated on wallRedirectedMotion (avoid 180-flip on identity
+	-- slide), non-degenerate totalMove, and single wall — at corners (2+ walls) the
+	-- slide direction varies per tick, so keep velDirAngle on player intent.
 	local totalWallCount = preWallCount + postOverlapWalls
 	local singleWallContact = (sweep.hit and totalWallCount == 0) or (totalWallCount == 1)
 	if wallRedirectedMotion and totalMove.Magnitude > 1e-3 and singleWallContact then
 		state.velDirAngle = math.atan2(totalMove.Z, -totalMove.X)
 	end
 
-	-- Wall-steer. Exponential ease of yaw toward wall-parallel with
-	-- WallSteerTau (frame-rate-independent via dt). Always fires
-	-- while in wall contact and moving — even when the player is
-	-- actively steering — so that on a curved wall the kart rotates
-	-- to follow the wall's tangent as the contact point sweeps
-	-- around the curve (instead of staying nose-into-it).
-	--
-	-- The steer/wall conflict that motivated the old gate (player
-	-- steers away from wall, wall-steer pulls them back) is handled
-	-- by SCALING down the effect when player input opposes the
-	-- wall-steer direction, and SCALING up when it aligns (curve
-	-- case). Net effect:
-	--   * no input              → full wall lock (eases to parallel)
-	--   * input matches wall    → strong, snappy follow through curves
-	--   * input fights wall     → very weak so the player can leave
+	-- Wall-steer: exponential ease of yaw toward wall-parallel (WallSteerTau, dt-
+	-- independent). Always fires in wall contact while moving — even under active
+	-- steer — so on a curved wall the kart follows the tangent instead of staying
+	-- nose-into-it. Scaled by input alignment so the player can still leave:
+	--   * no input           → full wall lock (eases to parallel)
+	--   * input matches wall  → strong, snappy follow through curves
+	--   * input fights wall   → very weak
 	if wallNormal and motionVec.Magnitude > 1e-3 then
 		local fwdYaw = forwardFromYaw(state.yaw)
 		local nDotFwd = fwdYaw.X * wallNormal.X + fwdYaw.Z * wallNormal.Z
 		local tangentX = fwdYaw.X - wallNormal.X * nDotFwd
 		local tangentZ = fwdYaw.Z - wallNormal.Z * nDotFwd
 		local tMag = math.sqrt(tangentX * tangentX + tangentZ * tangentZ)
-		-- Exact head-on: forward is anti-parallel to wallNormal and the
-		-- tangent projection collapses to zero. The wall has two valid
-		-- tangent directions; pick one (the left-hand perpendicular
-		-- (n.Z, -n.X)) so the kart still rotates out instead of sitting
-		-- head-on indefinitely.
+		-- Exact head-on: tangent projection collapses to zero. Pick one of the wall's
+		-- two valid tangents (left-hand perpendicular) so the kart still rotates out.
 		if tMag < 1e-3 then
 			tangentX = wallNormal.Z
 			tangentZ = -wallNormal.X
@@ -427,14 +393,9 @@ function GroundedStep.run(state, input, surface, stats, dt, world, ctx): boolean
 			local wallSteerDelta = MathUtil.shortestArcDelta(wallSteerAngle, state.yaw)
 			local wallSteerTau = stats.WallSteerTau or 0.35
 
-			-- Scale wall-steer by input alignment. wallSteerDelta is
-			-- the yaw rotation wall-steer wants to apply (signed).
-			-- The player's steer input maps to a yaw rate via
-			-- Steering.computeYawRate, where input.steer > 0 is one
-			-- direction. Convention check: state.yaw -= yawRate*dt
-			-- with yawRate from steer, so positive steer DECREASES
-			-- yaw — so a wallSteerDelta with sign opposite to
-			-- input.steer means the two AGREE in world direction.
+			-- Scale wall-steer by input alignment. Since positive steer DECREASES
+			-- yaw (state.yaw -= yawRate*dt), a wallSteerDelta with sign opposite to
+			-- input.steer means the two agree in world direction.
 			local steer = input.steer
 			local scale: number
 			if math.abs(steer) < 0.1 then
@@ -495,25 +456,31 @@ function GroundedStep.run(state, input, surface, stats, dt, world, ctx): boolean
 		local stuck = true
 		for _ = 1, stats.WallOverlapMaxIterations do
 			local probePos = Vector3.new(newX, state.position.Y, newZ)
-			local transContacts = WallProbe.probe(probePos, state.yaw, stats, rcParams)
+			local transContacts = WallProbe.probe(probePos, state.yaw, stats, rcParams, groundRefY, groundInst)
 			if #transContacts == 0 then
 				stuck = false
 				break
 			end
-			local pushDir: Vector3
-			if sweep.hit then
-				pushDir = sweep.planeNormal
-			elseif motionVec.Magnitude > MOTION_FALLBACK_MIN_MAG then
-				pushDir = -motionVec.Unit
-			else
-				break
+			-- Push out along the actual contact normals (preferred over the sweep
+			-- normal so side/corner overlaps escape correctly), falling back to the
+			-- sweep normal then reverse-motion when they degenerate.
+			local pushDir = pushDirFromContacts(transContacts, (if sweep.hit then sweep.planeNormal else Vector3.zero))
+			if pushDir.Magnitude < 1e-3 then
+				if motionVec.Magnitude > MOTION_FALLBACK_MIN_MAG then
+					pushDir = -motionVec.Unit
+				else
+					break
+				end
 			end
-			newX = newX + pushDir.X * stats.WallOverlapPushDistance
-			newZ = newZ + pushDir.Z * stats.WallOverlapPushDistance
-			-- wallHitFlag intentionally NOT set here. Push loops nudge
-			-- by sub-stud increments but don't change velocity.
+			-- Move out by the real penetration (capped) so a deep overlap pops free
+			-- in ~1 tick instead of crawling out 0.1/iter.
+			local step = depenetrationStep(transContacts, stats)
+			newX = newX + pushDir.X * step
+			newZ = newZ + pushDir.Z * step
+			-- wallHitFlag intentionally NOT set: push loops reposition out of overlap
+			-- but don't change velocity.
 			state.wallPushSource = "trans-overlap"
-			state.wallResponseAmount = (state.wallResponseAmount or 0) + stats.WallOverlapPushDistance
+			state.wallResponseAmount = (state.wallResponseAmount or 0) + step
 			state.wallContactPart = transContacts[1].instance.Name
 			state.wallContactDist = transContacts[1].distance
 			if DebugFlags.read("WALL_LOG") then
@@ -532,23 +499,17 @@ function GroundedStep.run(state, input, surface, stats, dt, world, ctx): boolean
 
 	local yawRateBase = Steering.computeYawRate(state, input, stats)
 	local yawRate = yawRateBase
-	-- Drift+Nitro spinning boost is CONTROLLABLE: during its window the kart
-	-- steers FREELY (not drift-locked) with extra authority. velDirAngle is NOT
-	-- snapped to yaw -- the drift slip-cap drags your momentum along as you steer,
-	-- so the surge keeps going where you were MOVING and just curves toward where
-	-- you point, instead of teleporting to face-forward.
+	-- Drift+Nitro spinning boost is controllable: steers freely (not drift-locked)
+	-- with extra authority. velDirAngle is NOT snapped to yaw, so the surge keeps
+	-- going where you were moving and curves toward where you point.
 	local spinControl = state.driftSpinUntil ~= nil
 		and os.clock() < (state.driftSpinUntil :: number)
 	if spinControl then
 		yawRate = yawRateBase * SPIN_STEER_MULT
 	elseif state.drift then
-		-- Mario-Kart drift yaw: rate sign is driftDir (locked at hop),
-		-- not input.steer. Live steer modulates magnitude via
-		-- DriftSteer{Inward,Neutral,Outward}Mul so the player can
-		-- tighten / widen / straighten the arc without flipping the
-		-- drift direction. Sign convention matches Steering: positive
-		-- steer (and positive driftDir) produces positive yawRate,
-		-- which decreases yaw -> turns kart right (clockwise from above).
+		-- Drift yaw: rate sign is driftDir (locked at hop), not input.steer. Live
+		-- steer modulates magnitude via DriftSteer{Inward,Neutral,Outward}Mul to
+		-- tighten/widen/straighten the arc without flipping the drift direction.
 		local mag = Steering.yawRateMagAt(state.velocity, stats) * stats.DriftYawMultiplier
 		local blend
 		if math.abs(input.steer) < 0.1 then
@@ -560,12 +521,10 @@ function GroundedStep.run(state, input, surface, stats, dt, world, ctx): boolean
 		end
 		yawRate = state.driftDir * mag * blend
 	end
-	-- Wall-pinned steer override. The wall response collapses velocity to
-	-- ~0 on head-on contact, which would zero out Steering.yawRateMagAt's
-	-- speed-gated rampGate and leave the player no yaw authority. Force
-	-- LowSpeedYawRate when the kart is in wall contact and the player is
-	-- actively steering. Skipped during drift so DriftYawMultiplier stays
-	-- the source of truth.
+	-- Wall-pinned steer override. Head-on contact collapses velocity to ~0, which
+	-- would zero Steering.yawRateMagAt's speed gate and leave no yaw authority, so
+	-- force LowSpeedYawRate while in wall contact + actively steering. Skipped in
+	-- drift so DriftYawMultiplier stays the source of truth.
 	local wallOverrideFired = false
 	if state.wallHitFlag and not state.drift and math.abs(input.steer) > 0.05 then
 		local pinnedRate = input.steer * stats.LowSpeedYawRate
@@ -582,9 +541,9 @@ function GroundedStep.run(state, input, surface, stats, dt, world, ctx): boolean
 	end
 	state.yaw = state.yaw - yawRate * dt
 
-	-- Drift slip cap: if yaw amplification has pushed slip past the cap,
-	-- drag velDirAngle forward just enough to maintain the cap. When the
-	-- kart isn't drifting, Tick.run keeps velDirAngle locked to yaw.
+	-- Drift slip cap: if yaw amplification pushed slip past the cap, drag
+	-- velDirAngle forward just enough to maintain it. (Outside drift, Tick.run
+	-- keeps velDirAngle locked to yaw.)
 	if state.drift then
 		local slip = MathUtil.shortestArcDelta(state.yaw, state.velDirAngle)
 		if math.abs(slip) > stats.DriftMaxSlipAngle then
@@ -598,7 +557,7 @@ function GroundedStep.run(state, input, surface, stats, dt, world, ctx): boolean
 	local stuck = true
 	for _ = 1, stats.WallOverlapMaxIterations do
 		local probePos = Vector3.new(newX, state.position.Y, newZ)
-		local rotContacts = WallProbe.probe(probePos, state.yaw, stats, rcParams)
+		local rotContacts = WallProbe.probe(probePos, state.yaw, stats, rcParams, groundRefY, groundInst)
 		if DebugFlags.read("WALL_LOG") then
 			rotationOverlapWalls = math.max(rotationOverlapWalls, #rotContacts)
 		end
@@ -609,10 +568,11 @@ function GroundedStep.run(state, input, surface, stats, dt, world, ctx): boolean
 		local rescueSign = if v >= 0 then 1 else -1
 		local fallbackDir = -forwardFromYaw(state.yaw) * rescueSign
 		local pushDir = pushDirFromContacts(rotContacts, fallbackDir)
-		newX = newX + pushDir.X * stats.WallOverlapPushDistance
-		newZ = newZ + pushDir.Z * stats.WallOverlapPushDistance
+		local step = depenetrationStep(rotContacts, stats)
+		newX = newX + pushDir.X * step
+		newZ = newZ + pushDir.Z * step
 		state.wallPushSource = "rot-overlap"
-		state.wallResponseAmount = (state.wallResponseAmount or 0) + stats.WallOverlapPushDistance
+		state.wallResponseAmount = (state.wallResponseAmount or 0) + step
 		state.wallContactPart = rotContacts[1].instance.Name
 		state.wallContactDist = rotContacts[1].distance
 		if DebugFlags.read("WALL_LOG") then
@@ -664,42 +624,80 @@ function GroundedStep.run(state, input, surface, stats, dt, world, ctx): boolean
 		))
 	end
 
-	-- Velocity = horizontal motion projected onto the live velDirAngle.
-	-- On a single-wall slide the snap above redirected velDirAngle to the
-	-- slide direction, so this preserves the slide magnitude. On head-on
-	-- collapse (totalMove := 0), velocity drops to 0 naturally. On a
-	-- clean tick velDirAngle == forwardPre and this is identity.
+	-- Velocity = horizontal motion projected onto the live velDirAngle. The slide
+	-- snap above preserves slide magnitude; head-on collapse (totalMove := 0) drops
+	-- velocity to 0; a clean tick is identity (velDirAngle == forwardPre).
 	local horizMove = Vector3.new(totalMove.X, 0, totalMove.Z)
 	local forwardForVelocity = forwardFromYaw(state.velDirAngle)
 	state.velocity = horizMove:Dot(forwardForVelocity) / dt
 	state.verticalVel = 0
 	state.airHorizontalVel = nil
 
-	-- ===== Wall bounce =====
-	-- Without this, walls just *slide* motion parallel and a head-on
-	-- impact collapses velocity to 0 — no rebound. Add a proper
-	-- reflective kick whenever the pre-tick velocity had a real
-	-- approach component into the wall.
-	--
-	-- Reflection: v' = v - (1 + R) * boost * (v · n) * n
-	-- where (v · n) is the approach (negative when moving into n).
-	-- Wall is treated as infinite mass (kart bounces, wall doesn't),
-	-- matching standard textbook elastic-wall reflection.
+	-- Wall bounce: reflective kick when pre-tick velocity had a real approach into
+	-- the wall (slide alone gives no rebound on head-on). Reflection
+	-- v' = v - (1 + R) * boost * (v · n) * n, wall treated as infinite mass.
 	WallBounce.apply(state, wallNormal, prevVelDirAngle, preTickVel, prevYaw, stats)
 
-	-- Two-pass: pass 1 accumulates per-contact impulse and separation against pre-tick velocity for order independence, pass 2 applies.
+	-- Two-pass kart contact (order-independent): accumulate impulse + separation
+	-- against pre-tick velocity, then apply.
 	newX, newZ = KartContact.resolve(state, newX, newZ, prevVelDirAngle, preTickVel, prevYaw, halfL, halfW, stats, world, surface, overlapParams)
 
-	-- Sit on the surface: kart center Y = sampled ground Y + offset,
-	-- orientation taken from the plane normal SurfaceFollow returned.
-	-- Time-domain smoothing is the render layer's job (OwnKartView).
-	local groundY = surface.groundY :: number
-	state.position = Vector3.new(newX, groundY + restingYOffset, newZ)
-	state.lastGroundNormal = surface.groundNormal or Vector3.yAxis
+	if state.simSusp then
+		-- chassisY follows the wheel-supported rest height via a critically-damped
+		-- spring (zeta=1: fastest settle, no overshoot/chatter) at fixed dt, so the
+		-- authoritative Body.CFrame.Y is already smooth and spectators inherit it. A
+		-- stud step is absorbed by the spring instead of teleporting Y.
+		local restY = (surface.footprintGroundY or (surface.groundY :: number)) + restingYOffset
+		if math.abs(restY - state.chassisY) > stats.SuspTeleportSnap then
+			-- Big delta = teleport/unstuck/respawn — snap, don't spring across it.
+			state.chassisY = restY
+			state.chassisYVel = 0
+		else
+			local omega = 2 * math.pi * stats.SuspFreq
+			local k = omega * omega
+			local c = 2 * omega -- zeta = 1 (critical)
+			-- Semi-implicit Euler (stable for stiff springs at fixed dt).
+			local a = -k * (state.chassisY - restY) - c * state.chassisYVel
+			state.chassisYVel = state.chassisYVel + a * dt
+			state.chassisY = state.chassisY + state.chassisYVel * dt
+			-- Hard floor: never sink more than SuspMaxPenetration below rest.
+			local floorY = restY - stats.SuspMaxPenetration
+			if state.chassisY < floorY then
+				state.chassisY = floorY
+				if state.chassisYVel < 0 then state.chassisYVel = 0 end
+			end
+		end
+		state.position = Vector3.new(newX, state.chassisY, newZ)
+		-- Deterministic ground-normal smoothing (skip on a partial/absent plane: hold
+		-- the previous smoothNormal rather than snapping to a noisy one).
+		local rawN = surface.groundNormal
+		if rawN and not surface.partialHit then
+			local cosA = math.clamp(state.smoothNormal:Dot(rawN), -1, 1)
+			if math.acos(cosA) > stats.NormalDeadbandRad then
+				local alpha = 1 - math.exp(-dt / stats.NormalTau)
+				local lerped = state.smoothNormal:Lerp(rawN, alpha)
+				-- Guard the degenerate lerp (near-opposite normals -> ~0 length -> .Unit
+				-- is NaN and poisons tilt/rollback). Cheap insurance.
+				state.smoothNormal = if lerped.Magnitude > 1e-6 then lerped.Unit else rawN
+			end
+		end
+		state.lastGroundNormal = state.smoothNormal
+		-- Advance the ramp-rollback persistence counter off the SMOOTHED slope.
+		local slopeA = math.acos(math.clamp(state.smoothNormal.Y, -1, 1))
+		state.rampSlopeTicks = if slopeA > stats.RampRollbackMinAngle then state.rampSlopeTicks + 1 else 0
+	else
+		-- Hard-snap to ground + offset; render layer smooths (OwnKartView).
+		local groundY = surface.groundY :: number
+		state.position = Vector3.new(newX, groundY + restingYOffset, newZ)
+		state.lastGroundNormal = surface.groundNormal or Vector3.yAxis
+		-- Keep spring state synced so toggling Kart_SimSusp on mid-drive starts the
+		-- spring at the current pose (no jump).
+		state.chassisY = state.position.Y
+		state.chassisYVel = 0
+	end
 	state.lastGroundInstance = surface.instance
-	-- Tick-count how long the kart has been on a Ramp-tagged surface.
-	-- Used by the air-branch ramp-launch to refuse single-tick blips
-	-- and to fire only on intentional ramps.
+	-- Tick-count consecutive ticks on a Ramp-tagged surface so the air-branch
+	-- ramp-launch refuses single-tick blips and fires only on intentional ramps.
 	local onRamp = surface.instance ~= nil
 		and CollectionService:HasTag(surface.instance, RAMP_TAG)
 	if onRamp then

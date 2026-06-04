@@ -1,14 +1,5 @@
 --!strict
---[[
-	UFOAbduction ("Abduction") — a little green tractor beam locks onto the
-	nearest kart and yanks it WAY up into the sky, where it spins helplessly
-	before plummeting back down. Beam me up.
-
-	* OnServerActivated: nearest opponent → Effects.fling straight up (huge up,
-	  tiny out) + a tumble so they twirl in the beam.
-	* OnActivated: a hovering saucer + a translucent green beam from it down to
-	  the victim, on every client.
-]]
+-- UFOAbduction ("Abduction") — a tractor beam flings the nearest kart straight up (huge up, tiny out) + tumbles it.
 
 local Debris = game:GetService("Debris")
 local TweenService = game:GetService("TweenService")
@@ -19,8 +10,8 @@ local Effects = require(script.Parent.Parent.Util:WaitForChild("Effects"))
 
 local CONFIG = {
 	Range = 36,
-	UpSpeed = 140, -- straight to orbit
-	OutSpeed = 6, -- barely any sideways — the gag is the vertical yank
+	UpSpeed = 140,
+	OutSpeed = 6, -- barely any sideways; the gag is the vertical yank
 	SpinRate = math.rad(480),
 	SpinSeconds = 1.6,
 	BeamColor = Color3.fromRGB(120, 255, 150),
@@ -34,7 +25,6 @@ local function flatDir(from: Vector3, to: Vector3): Vector3
 end
 
 local function drawAbduction(groundPos: Vector3)
-	-- Saucer hovering above the victim.
 	local saucer = Instance.new("Part")
 		saucer.Name = "Saucer"
 		saucer.Shape = Enum.PartType.Cylinder
@@ -49,7 +39,6 @@ local function drawAbduction(groundPos: Vector3)
 		saucer.CFrame = CFrame.new(groundPos + Vector3.new(0, CONFIG.SaucerHeight, 0)) * CFrame.Angles(0, 0, math.rad(90))
 		saucer.Parent = workspace
 
-		-- Green tractor beam from the saucer down to the victim.
 		local beam = Instance.new("Part")
 		beam.Name = "Beam"
 		beam.Shape = Enum.PartType.Cylinder
@@ -94,7 +83,7 @@ return {
 	end,
 
 	OnServerActivated = function(ownerId: number, ctx: Karts.ForceCtx?)
-		local body = Karts.getBody(Karts.findByOwner(ownerId)) -- caster body, for beam direction
+		local body = Karts.getBody(Karts.findByOwner(ownerId))
 		for _, v in Karts.resolveOffensive(ownerId, ctx, "nearest", CONFIG.Range) do
 			local dir = if body then flatDir(body.Position, v.body.Position) else Vector3.new(0, 0, 1)
 			Effects.fling(v.kart, dir, CONFIG.OutSpeed, CONFIG.UpSpeed)

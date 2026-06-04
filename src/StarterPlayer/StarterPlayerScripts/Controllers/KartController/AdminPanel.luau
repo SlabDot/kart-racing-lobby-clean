@@ -1,23 +1,13 @@
 --!strict
 --@title: AdminPanel
 --[[@description:
-	Admin "chaos" panel — a control surface for messing with other players'
-	karts. Three tabs:
-	  * ACTIONS  — direct chaos: bring/teleport/swap/shuffle, launch, TP-spam,
-	               speed-hack, slow, freeze, reset.
-	  * ABILITIES— force ANY catalog ability onto the target (Jump, Mini,
-	               Giant, Shockwave, ...). Roster is read live from the catalog.
-	  * COMBOS   — preset chains (e.g. Mini + Shockwave).
-	An INTENSITY selector (Mild / Wild / Insane) in the header scales the
-	magnitude of the direct actions.
-
-	Everything funnels to ONE remote: AdminActionRequest(payload). The server
-	(AdminActions) re-checks admin authority and owns all tuning, so this UI is
-	a dumb sender — the replicated `IsAdmin` attribute only decides whether the
-	panel is even built/shown; spoofing it client-side buys nothing.
-
-	Toggle with `P` or the floating 🛠 button (both admin-gated). The window is
-	draggable by its header.
+	Admin "chaos" panel for messing with other players' karts. Three tabs: Actions
+	(teleport/swap/launch/speed/freeze/reset), Abilities (force any catalog ability
+	onto the target), Combos (preset chains). A header Intensity selector scales the
+	direct actions. Everything funnels to ONE remote, AdminActionRequest(payload);
+	the server re-checks admin authority and owns all tuning, so this UI is a dumb
+	sender (spoofing the client IsAdmin attribute buys nothing). Toggle with P or the
+	floating button (both admin-gated); the window drags by its header.
 ]]
 
 local Players = game:GetService("Players")
@@ -25,6 +15,8 @@ local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local UserInputService = game:GetService("UserInputService")
 
 local AbilityConfigs = require(ReplicatedStorage.Shared.Abilities)
+local UiKit = require(script.Parent:WaitForChild("AdminPanel_UiKit"))
+local MenuManager = require(script.Parent.Parent:WaitForChild("MenuManager"))
 
 local AdminPanel = {}
 
@@ -34,7 +26,7 @@ local TOGGLE_KEY = Enum.KeyCode.P
 local EVERYONE = "all" -- sentinel target meaning "every player in the server"
 local INTENSITY_NAMES = { "Mild", "Wild", "Insane" }
 
--- Palette ───────────────────────────────────────────────────────────────────
+-- Palette
 local BG = Color3.fromRGB(15, 16, 23)
 local PANEL = Color3.fromRGB(21, 23, 33)
 local CARD = Color3.fromRGB(31, 34, 48)
@@ -57,9 +49,12 @@ local MOVE_ACTIONS = {
 	{ id = "shuffle", icon = "🎲", label = "Shuffle All", color = VIOLET },
 	{ id = "launch", icon = "🚀", label = "Launch", color = RED },
 	{ id = "scramble", icon = "🌀", label = "TP Spam", color = RED },
+	{ id = "bomb", icon = "💣", label = "Giant Bomb", color = RED },
+	{ id = "rocketRain", icon = "☄️", label = "Rocket Rain", color = RED },
 }
 local STATE_ACTIONS = {
 	{ id = "speed", icon = "⚡", label = "Speed Hack", color = AMBER },
+	{ id = "cooldown", icon = "⏱️", label = "Cooldown %", color = AMBER },
 	{ id = "slow", icon = "🐌", label = "Slow", color = AMBER },
 	{ id = "freeze", icon = "🧊", label = "Freeze", color = CYAN },
 	{ id = "reset", icon = "🧹", label = "Reset", color = GREEN },
@@ -75,41 +70,12 @@ local COMBOS = {
 	{ name = "Full Chaos", icon = "🌀", seq = { "MiniMode", "Jump", "Shockwave", "OilSpill" } },
 }
 
--- UI helpers ──────────────────────────────────────────────────────────────
-local function round(parent: Instance, radius: number)
-	local c = Instance.new("UICorner")
-	c.CornerRadius = UDim.new(0, radius)
-	c.Parent = parent
-end
-
-local function stroke(parent: Instance, thickness: number, color: Color3): UIStroke
-	local s = Instance.new("UIStroke")
-	s.Thickness = thickness
-	s.Color = color
-	s.Parent = parent
-	return s
-end
-
-local function pad(parent: Instance, px: number)
-	local p = Instance.new("UIPadding")
-	p.PaddingTop = UDim.new(0, px)
-	p.PaddingBottom = UDim.new(0, px)
-	p.PaddingLeft = UDim.new(0, px)
-	p.PaddingRight = UDim.new(0, px)
-	p.Parent = parent
-end
-
-local function label(parent: Instance, text: string, size: number, color: Color3): TextLabel
-	local l = Instance.new("TextLabel")
-	l.BackgroundTransparency = 1
-	l.Text = text
-	l.Font = Enum.Font.GothamBold
-	l.TextSize = size
-	l.TextXAlignment = Enum.TextXAlignment.Left
-	l.TextColor3 = color
-	l.Parent = parent
-	return l
-end
+-- UI helpers: stateless Instance constructors from the sibling AdminPanel_UiKit,
+-- aliased so the call sites stay unchanged.
+local round = UiKit.round
+local stroke = UiKit.stroke
+local pad = UiKit.pad
+local label = UiKit.label
 
 local function findRemote(name: string): RemoteEvent?
 	local events = ReplicatedStorage:FindFirstChild("Events")
@@ -130,7 +96,7 @@ function AdminPanel.attach(): Handle
 	local refreshIntensity: () -> () = function() end
 	local setStatus: (msg: string, good: boolean?) -> () = function() end
 
-	-- Root + floating toggle ───────────────────────────────────────────
+	-- Root + floating toggle
 	local gui = Instance.new("ScreenGui")
 	gui.Name = "AdminPanel"
 	gui.ResetOnSpawn = false
@@ -155,7 +121,7 @@ function AdminPanel.attach(): Handle
 	round(toggleBtn, 14)
 	stroke(toggleBtn, 2, MAGENTA)
 
-	-- Window ────────────────────────────────────────────────────────────
+	-- Window
 	local window = Instance.new("Frame")
 	window.Name = "Window"
 	window.AnchorPoint = Vector2.new(0.5, 0.5)
@@ -168,7 +134,7 @@ function AdminPanel.attach(): Handle
 	round(window, 18)
 	stroke(window, 2, Color3.fromRGB(70, 48, 70))
 
-	-- Header (drag handle) ──────────────────────────────────────────────
+	-- Header (drag handle)
 	local header = Instance.new("Frame")
 	header.Name = "Header"
 	header.Size = UDim2.new(1, 0, 0, 58)
@@ -279,7 +245,7 @@ function AdminPanel.attach(): Handle
 		end))
 	end
 
-	-- Body ──────────────────────────────────────────────────────────────
+	-- Body
 	local body = Instance.new("Frame")
 	body.Position = UDim2.new(0, 0, 0, 58)
 	body.Size = UDim2.new(1, 0, 1, -58)
@@ -371,7 +337,7 @@ function AdminPanel.attach(): Handle
 		remote:FireServer(payload)
 	end
 
-	-- Tab plumbing ───────────────────────────────────────────────────────
+	-- Tab plumbing
 	local pages: { [string]: Frame } = {}
 	local tabBtns: { [string]: TextButton } = {}
 	local currentTab = "Actions"
@@ -416,7 +382,7 @@ function AdminPanel.attach(): Handle
 		end))
 	end
 
-	-- ACTIONS page ────────────────────────────────────────────────────────
+	-- ACTIONS page
 	local function makeActionCard(parent: Instance, icon: string, text: string, color: Color3, onClick: () -> ())
 		local card = Instance.new("TextButton")
 		card.Size = UDim2.new(0, 118, 0, 62)
@@ -495,7 +461,7 @@ function AdminPanel.attach(): Handle
 		section("SPEED & STATE", STATE_ACTIONS)
 
 		-- Explicit magnitude box (used by Speed / Launch; blank = intensity tier).
-		local amtHdr = label(scroll, "AMOUNT  ·  Speed / Launch power (blank = use intensity)", 12, SUBTLE)
+		local amtHdr = label(scroll, "AMOUNT  ·  Speed / Launch / Cooldown% / Size×  (blank = tier)", 12, SUBTLE)
 		amtHdr.Size = UDim2.new(1, 0, 0, 16)
 		local box = Instance.new("TextBox")
 		box.Size = UDim2.new(0, 180, 0, 32)
@@ -526,6 +492,60 @@ function AdminPanel.attach(): Handle
 		end)
 
 		-- Server-wide announcement.
+		-- Size: forces the proven Giant / Mini abilities (visual + hitbox + spectator-synced).
+		local sizeHdr = label(scroll, "SIZE", 12, SUBTLE)
+		sizeHdr.Size = UDim2.new(1, 0, 0, 16)
+		local sizeGrid = makeGrid(scroll, 3)
+		makeActionCard(sizeGrid, "🦣", "Make Giant", VIOLET, function()
+			send({ action = "ability", abilityId = "GiantMode" })
+			setStatus(string.format("🦣 Giant → %s", targetLabel()), true)
+		end)
+		makeActionCard(sizeGrid, "🐜", "Make Tiny", VIOLET, function()
+			send({ action = "ability", abilityId = "MiniMode" })
+			setStatus(string.format("🐜 Tiny → %s", targetLabel()), true)
+		end)
+		makeActionCard(sizeGrid, "📐", "Resize [x]", VIOLET, function()
+			send({ action = "size" })
+			setStatus(string.format("📐 Resize → %s  (AMOUNT = scale, e.g. 2 or 0.5)", targetLabel()), true)
+		end)
+
+		-- More: fly / wheels / delete-restore car / give car / ability slots.
+		local moreHdr = label(scroll, "MORE  ·  AMOUNT = fly speed · slot count", 12, SUBTLE)
+		moreHdr.Size = UDim2.new(1, 0, 0, 16)
+		local moreGrid = makeGrid(scroll, 8)
+		makeActionCard(moreGrid, "🦅", "Fly [x]", CYAN, function()
+			send({ action = "fly" })
+			setStatus(string.format("🦅 Fly → %s  (Reset = land)", targetLabel()), true)
+		end)
+		makeActionCard(moreGrid, "🛞", "Remove Wheels", AMBER, function()
+			send({ action = "removeWheels" })
+			setStatus(string.format("🛞 wheels off → %s", targetLabel()), true)
+		end)
+		makeActionCard(moreGrid, "🔧", "Add Wheels", GREEN, function()
+			send({ action = "addWheels" })
+			setStatus(string.format("🔧 wheels back → %s", targetLabel()), true)
+		end)
+		makeActionCard(moreGrid, "🚮", "Delete Car", RED, function()
+			send({ action = "deleteCar" })
+			setStatus(string.format("🚮 car gone → %s  (walk!)", targetLabel()), true)
+		end)
+		makeActionCard(moreGrid, "🚗", "Restore Car", GREEN, function()
+			send({ action = "restoreCar" })
+			setStatus(string.format("🚗 car back → %s", targetLabel()), true)
+		end)
+		makeActionCard(moreGrid, "🏎️", "Give Default", VIOLET, function()
+			send({ action = "changeCar", kartId = "Default" })
+			setStatus(string.format("🏎️ Default → %s", targetLabel()), true)
+		end)
+		makeActionCard(moreGrid, "🚙", "Give Heavy", VIOLET, function()
+			send({ action = "changeCar", kartId = "Heavy" })
+			setStatus(string.format("🚙 Heavy → %s", targetLabel()), true)
+		end)
+		makeActionCard(moreGrid, "🎰", "Ability Slots", AMBER, function()
+			send({ action = "slots" })
+			setStatus(string.format("🎰 slots → %s  (AMOUNT = count)", targetLabel()), true)
+		end)
+
 		local annHdr = label(scroll, "ANNOUNCEMENT  ·  shown to everyone", 12, SUBTLE)
 		annHdr.Size = UDim2.new(1, 0, 0, 16)
 		local annRow = Instance.new("Frame")
@@ -569,7 +589,7 @@ function AdminPanel.attach(): Handle
 		end))
 	end
 
-	-- ABILITIES page ──────────────────────────────────────────────────────
+	-- ABILITIES page
 	do
 		local page = makePage("Abilities")
 		local scroll = Instance.new("ScrollingFrame")
@@ -585,8 +605,7 @@ function AdminPanel.attach(): Handle
 		list.Padding = UDim.new(0, 8)
 		list.Parent = scroll
 
-		-- A grid frame (fixed height from row count) so each section can sit
-		-- inside the vertical list with its own header.
+		-- Grid frame (fixed height from row count) so each section sits in the list.
 		local function abilityGrid(count: number): Frame
 			local perRow = 3
 			local rows = math.ceil(count / perRow)
@@ -635,7 +654,7 @@ function AdminPanel.attach(): Handle
 		abilitySection("ADMIN ABILITIES  ·  force-only", AbilityConfigs.adminIds(), true)
 	end
 
-	-- COMBOS page ─────────────────────────────────────────────────────────
+	-- COMBOS page
 	do
 		local page = makePage("Combos")
 		local scroll = Instance.new("ScrollingFrame")
@@ -676,7 +695,7 @@ function AdminPanel.attach(): Handle
 
 	setTab("Actions")
 
-	-- Target rows ───────────────────────────────────────────────────────
+	-- Target rows
 	local function makeTargetRow(value: number | string, displayName: string, userId: number?, order: number)
 		local row = Instance.new("TextButton")
 		row.Size = UDim2.new(1, 0, 0, 42)
@@ -747,22 +766,15 @@ function AdminPanel.attach(): Handle
 		task.defer(refreshTargets)
 	end))
 
-	-- Open / close + admin gate ─────────────────────────────────────────
+	-- Open / close + admin gate
 	local function setOpen(open: boolean)
 		window.Visible = open
 		if open then subLbl.Text = "Target: " .. targetLabel() end
 	end
-	table.insert(conns, toggleBtn.Activated:Connect(function() setOpen(not window.Visible) end))
-	table.insert(conns, closeBtn.Activated:Connect(function() setOpen(false) end))
-	table.insert(conns, UserInputService.InputBegan:Connect(function(input, gp)
-		if gp then return end
-		if gui.Enabled and input.KeyCode == TOGGLE_KEY then
-			setOpen(not window.Visible)
-		end
-	end))
+	table.insert(conns, toggleBtn.Activated:Connect(function() MenuManager.toggle("AdminPanel") end))
+	table.insert(conns, closeBtn.Activated:Connect(function() MenuManager.close("AdminPanel") end))
 
-	-- Server feedback: AdminActions relays a one-line summary of what each
-	-- request actually did ("applied to 0 karts" instantly explains a no-op).
+	-- Server feedback: AdminActions relays a one-line summary of each request.
 	local function bindResult()
 		local r = findRemote("AdminActionResult")
 		if not r then return false end
@@ -788,13 +800,19 @@ function AdminPanel.attach(): Handle
 	local function applyAdminState()
 		local isAdmin = player:GetAttribute("IsAdmin") == true
 		gui.Enabled = isAdmin
-		if not isAdmin then setOpen(false) end
+		if isAdmin then
+			MenuManager.register("AdminPanel", { key = TOGGLE_KEY, group = "panel", setOpen = setOpen })
+		else
+			setOpen(false)
+			MenuManager.unregister("AdminPanel")
+		end
 	end
 	applyAdminState()
 	table.insert(conns, player:GetAttributeChangedSignal("IsAdmin"):Connect(applyAdminState))
 
 	return {
 		detach = function()
+			MenuManager.unregister("AdminPanel")
 			for _, c in conns do c:Disconnect() end
 			conns = {}
 			if gui and gui.Parent then gui:Destroy() end

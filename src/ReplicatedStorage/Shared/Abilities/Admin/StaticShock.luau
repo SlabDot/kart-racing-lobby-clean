@@ -1,9 +1,4 @@
---[[
-	StaticShock — declarative AbilityKit example (admin, nearest). Auto-flagged
-	AdminOnly by the Admin/ folder. Zap the nearest kart: a jolt that stuns and
-	spins them out. Demonstrates the kit reaching one level deeper for its Util
-	require (script.Parent.Parent.Util).
-]]
+-- StaticShock (admin) — zap the nearest kart: a jolt that stuns and spins them out.
 local Kit = require(script.Parent.Parent.Util:WaitForChild("Kit"))
 
 local SPARK = Color3.fromRGB(255, 240, 90)

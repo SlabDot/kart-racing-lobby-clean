@@ -83,7 +83,9 @@ function Wallcast.sweep(
 	yaw: number,
 	motionVec: Vector3,
 	stats: KartConfigs.Stats,
-	rcParams: RaycastParams
+	rcParams: RaycastParams,
+	groundY: number?,
+	groundInstance: Instance?
 ): Types.WallHit
 	if motionVec.Magnitude < 1e-4 then
 		return { hit = false, distance = 0, planeNormal = Vector3.zero, instance = nil }
@@ -108,9 +110,17 @@ function Wallcast.sweep(
 	local result = workspace:Blockcast(cframe, size, motionVec, rcParams)
 
 	-- Reject hits that aren't walls (drivable normal OR too short). The
-	-- height check (part top must be >=MIN_WALL_HEIGHT above the kart Y)
-	-- means low curbs / speed bumps are driven over, not bonked.
-	if result and not WallClassify.isWall(result.Normal, result.Instance, position.Y) then
+	-- height check (part top must rise >=WALL_MIN_HEIGHT_ABOVE_GROUND above
+	-- the kart's ground level) means low curbs / speed bumps are driven
+	-- over, not bonked. groundY comes from the caller's surface query;
+	-- nil (unbound / unit-test callers) skips the height check. ALSO drop
+	-- Roblox "fake walls" — collision-hull facets on the drive surface whose
+	-- geometry doesn't actually reach step height here (isLocalWall), instance-
+	-- agnostic so multi-part / mesh / terrain roads all work.
+	if result and (
+		not WallClassify.isWall(result.Normal, result.Instance, groundY)
+		or not WallClassify.isLocalWall(result.Instance, result.Position, groundY, rcParams)
+	) then
 		result = nil
 	end
 

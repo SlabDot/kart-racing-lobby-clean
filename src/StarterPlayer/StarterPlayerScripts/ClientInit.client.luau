@@ -1,14 +1,10 @@
 --@title: ServerInit
---@author: wharkk
+--@author: Catalizn9
 --@date: 04/22/26
 --[[@description:
-    Client entry point. Hands StarterPlayerScripts.Controllers to the
-    ModuleLoader which requires every child, calls :Init() on each,
-    then :Start() on each (two sequential phases).
-
-    Add new controllers by dropping a ModuleScript under
-    StarterPlayerScripts.Controllers, add :Init()/:Start() 
-    and you're good to go!
+    Client entry point. Hands Controllers to the ModuleLoader, which requires each
+    child then runs :Init() on all, then :Start() on all. Add a controller by
+    dropping a ModuleScript under Controllers with :Init()/:Start().
 ]]
 
 local StarterPlayer = game:GetService("StarterPlayer")

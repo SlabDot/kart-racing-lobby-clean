@@ -4,67 +4,15 @@
 --@copyright: (c) 2026 Catalinz9. All Rights Reserved. Unauthorized use prohibited. See LICENSE in repo root.
 --@date: 06/03/26
 --[[@description:
-	Shared kart types. No runtime behavior.
+	Shared kart types. No runtime behavior. Input is what the driver client sends
+	each tick; KartState is the authoritative per-kart state the integrator mutates;
+	Snapshot is what the server ships to clients at 60 Hz.
 
-	Input is what the driver client sends each tick. KartState is the
-	authoritative per-kart state mutated by the integrator. Snapshot
-	is what the server ships to clients at 60 Hz.
-
-	Drift is a Mario-Kart-style powerslide. The driver TAPS the drift
-	key to hop while holding a steer direction; the hop locks the
-	drift direction in state.driftDir (+1 right / -1 left). While
-	drift is held and driftDir != 0 and the kart is grounded above
-	DriftMinSpeed, state.drift = true and yaw integrates at an
-	amplified rate (rate sign is driftDir, not input.steer). The
-	player's live steer modulates rate magnitude:
-	  - steer aligned with driftDir -> tight arc
-	  - neutral                     -> natural arc (auto-turn)
-	  - steer opposed to driftDir   -> straightens / cancels arc
-	velDirAngle stays put while drift is true; slip = yaw - velDirAngle
-	is bounded by stats.DriftMaxSlipAngle.
-
-	While drifting, state.driftCharge accumulates each tick weighted
-	by steer alignment and the kart's speed. Crossing the per-tier
-	thresholds (DriftTier1Charge, DriftTier2Charge, DriftTier3Charge)
-	bumps state.driftTier (0..3). When drift is released or canceled
-	with driftTier > 0, the integrator applies a release boost via
-	the existing boostMagnitude / boostTimer max-rule, sized by
-	stats.DriftReleaseBoostMagnitude[tier] and
-	stats.DriftReleaseBoostDuration[tier].
-
-	Kart impacts cancel drift (driftDir, charge, tier all reset, no
-	boost) for the bounce-stun window. When drift is false, velDirAngle
-	exponentially eases toward yaw with tau stats.DriftReleaseTau so
-	motion direction realigns with facing as grip returns.
-
-	velDirAngle is the angle of the kart's actual motion direction in
-	world space, same convention as yaw. Outside drift, velDirAngle
-	eases toward yaw with tau stats.DriftReleaseTau; inside drift,
-	it lags. Position integration uses velDirAngle for the motion
-	direction; yaw is for facing only.
-
-	Air physics fields:
-		airHorizontalVel  -- nil while grounded; on takeoff captures
-		                     forward * velocity at that moment.
-		                     Position update in air uses this directly,
-		                     decoupled from yaw, so yaw rotation
-		                     doesn't rotate the trajectory.
-		justLeftGround    -- transient flag, set by integrator when
-		                     prev grounded & not now. Consumed by the
-		                     air branch to compute ramp launch.
-		lastGroundNormal  -- updated each grounded tick from surface
-		                     normal. Used at takeoff to compute ramp
-		                     launch velocity.
-
-	WallHit carries distance (studs traveled in motionVec direction
-	before contact) so the caller can split the move into pre-hit
-	translation + slide remainder. planeNormal is the surface normal
-	at the contact point.
-
-	World plumbs a shared RaycastParams (used by SurfaceQuery and
-	Wallcast.sweep) and an OverlapParams (used by Wallcast.overlap
-	for rotation-clip detection). Both filter the kart model and the
-	driver character.
+	velDirAngle is the kart's actual motion direction in world space (same convention
+	as yaw); position integration uses it, yaw is for facing only. Outside drift it
+	eases toward yaw with stats.DriftReleaseTau; inside drift it lags, bounded by
+	DriftMaxSlipAngle. Drift, charge/tier, and the air-physics fields are documented
+	at their field definitions below.
 ]]
 
 export type Input = {
@@ -73,10 +21,9 @@ export type Input = {
 	throttle: boolean,
 	brake: boolean,
 	drift: boolean,
-	-- Space key = brake ("frana") with PRIORITY over throttle: held, it eases the
-	-- kart to 0 and holds it there (no reverse), beating W. Brake + gas at a stop is
-	-- a burnout (see state.revActive). Field name kept as `slow` for back-compat.
-	-- Separate from `brake` (S), which brakes AND reverses.
+	-- Space = brake with PRIORITY over throttle: held, eases to 0 and holds (no
+	-- reverse). Brake + gas at a stop is a burnout (state.revActive). Separate from
+	-- `brake` (S), which brakes AND reverses. Name kept as `slow` for back-compat.
 	slow: boolean,
 }
 
@@ -86,21 +33,16 @@ export type KartState = {
 	velDirAngle: number,
 	velocity: number,
 	onGround: boolean,
-	-- Steer input eased toward the raw key value (-1/0/+1) at STEER_RESPONSE_RATE,
-	-- and back to 0 on release (auto-centering), so the yaw onset isn't an instant
-	-- snap when you tap A/D and the kart straightens when you let go. The raw
-	-- input.steer is
-	-- still used for drift-direction lock, side-FX, and the camera peek; only the
-	-- grounded yaw integration reads this smoothed value.
+	-- Steer eased toward the raw key (-1/0/+1) at STEER_RESPONSE_RATE and back to 0
+	-- on release (auto-centering), so the yaw onset isn't an instant snap. Raw
+	-- input.steer still drives drift-lock, side-FX, and the camera peek; only the
+	-- grounded yaw integration reads this.
 	steerSmoothed: number,
 	drift: boolean,
-	-- Mario-Kart drift state. driftDir is the locked steer direction
-	-- (+1 right / -1 left / 0 not armed); set on rising edge of
-	-- input.drift while grounded + steered, cleared on release / stun.
-	-- driftCharge accumulates while drift is true, weighted by steer
-	-- alignment; driftTier (0..3) reflects which charge threshold has
-	-- been crossed. On falling edge of input.drift with driftTier > 0,
-	-- a release boost is fired via the boost system (max-rule).
+	-- Mario-Kart drift state. driftDir: locked steer direction (+1 right / -1 left /
+	-- 0 not armed). driftCharge accumulates while drifting, weighted by steer
+	-- alignment; driftTier (0..3) reflects the crossed charge threshold. A clean
+	-- release with driftTier > 0 fires a boost via the max-rule.
 	driftDir: number,
 	driftCharge: number,
 	driftTier: number,
@@ -112,13 +54,11 @@ export type KartState = {
 	surfaceName: string?,
 	lastBoostSurface: Instance?,
 	wallHitFlag: boolean,
-	-- True while the kart is stopped on the ground and holding the slow key (Space):
-	-- arms the stationary engine-rev / burnout. Cosmetic only (ChassisTilt shimmy +
-	-- rev sound read it); the integrator doesn't act on it.
+	-- True while stopped on the ground holding slow (Space): arms the engine-rev /
+	-- burnout. Cosmetic only (ChassisTilt shimmy + rev sound).
 	revActive: boolean,
-	-- 0..1 wind-up while revActive (ramps up the longer you hold, resets to 0 on
-	-- release). Drives the "starts slow, picks up speed" feel: rear-wheel spin,
-	-- sway speed/width, and rev pitch all scale by it. Cosmetic.
+	-- 0..1 wind-up while revActive (resets to 0 on release). Scales rear-wheel spin,
+	-- sway, and rev pitch. Cosmetic.
 	revCharge: number,
 	pendingImpulse: Vector3,
 	pendingSeparation: Vector3,
@@ -127,138 +67,119 @@ export type KartState = {
 	airHorizontalVel: Vector3?,
 	justLeftGround: boolean,
 	lastGroundNormal: Vector3,
-	-- Consecutive grounded ticks the kart has been on a ramp-tilted normal.
-	-- Ramp launch on takeoff requires this to be >= a small N so a single-
-	-- tick normal blip from a part-to-part seam can't fake a launch.
+	-- Consecutive grounded ticks on a ramp-tilted normal. Ramp launch requires this
+	-- >= a small N so a single-tick seam blip can't fake a launch.
 	rampTickCount: number,
-	-- Last grounded surface instance. Used by the air-branch ramp launch
-	-- to check whether that surface was a Ramp-tagged part -- only those
-	-- launch the kart.
+	-- Last grounded surface instance, used by the air-branch ramp launch to check it
+	-- was a Ramp-tagged part (only those launch).
 	lastGroundInstance: Instance?,
 	bounceStunTicksRemaining: number,
 	sustainTimer: number,
 	sustainBonus: number,
-	-- Brakes disabled (CutTheBrakes ability). Maintained each tick by the
-	-- Effects BrakesCut kind from the replicated Effect_BrakesCut_Until
-	-- attribute; when true the integrator ignores brake input so the kart
-	-- can only coast down, never hard-brake. false when no effect is active.
+	-- Brakes disabled (CutTheBrakes). Maintained each tick from the replicated
+	-- Effect_BrakesCut_Until attribute; when true the integrator ignores brake input
+	-- so the kart can only coast down.
 	brakesCut: boolean,
-	-- Runtime size multiplier driven by abilities (e.g. Mini Mode). When
-	-- present, the integrator multiplies the kart's hitbox half-extents
-	-- AND its RestingYOffset by this value, so the simulated kart matches
-	-- the visually-scaled model. nil = full size. The Until timestamp is
-	-- the os.clock() value at which the integrator auto-clears both
-	-- fields and the kart returns to full size.
+	-- Runtime size multiplier driven by abilities (e.g. Mini Mode): the integrator
+	-- scales hitbox half-extents AND RestingYOffset by it so the sim matches the
+	-- visual model. nil = full size. Until = os.clock() to auto-clear both fields.
 	hitboxScale: number?,
 	hitboxScaleUntil: number?,
-	-- Runtime gravity multiplier driven by abilities (e.g. BalloonBoost).
-	-- When present, the integrator multiplies stats.Gravity by this value
-	-- in the airborne branch so floats hang longer / falls feel lighter.
-	-- nil = normal gravity. Until is the os.clock() at which both fields
-	-- auto-clear, matching the hitboxScale pattern above.
+	-- Runtime gravity multiplier (e.g. BalloonBoost): scales stats.Gravity in the
+	-- airborne branch so floats hang longer. nil = normal. Until auto-clears both.
 	gravityScale: number?,
 	gravityScaleUntil: number?,
-	-- Runtime air-control multiplier driven by abilities (e.g.
-	-- BalloonBoost). When present, the airborne branch lets throttle
-	-- apply forward thrust and bends airHorizontalVel toward the kart's
-	-- yaw, so the player can steer + accelerate mid-flight. nil = the
-	-- original "throttle/brake inert" air physics. 1.0 ≈ ground-feel.
+	-- Runtime air-control multiplier (e.g. BalloonBoost): the airborne branch lets
+	-- throttle thrust forward and bends airHorizontalVel toward yaw so you can steer
+	-- + accelerate mid-flight. nil = throttle/brake-inert air physics. 1.0 ≈ ground.
 	airControl: number?,
 	airControlUntil: number?,
-	-- Ability-driven hint to the camera that this airborne window is
-	-- intentional (Jump, BalloonBoost) and the camera should track the
-	-- kart's altitude tightly instead of holding ground level. Without
-	-- this, the default airborne Y-hold (designed for short ramp hops)
-	-- leaves the camera grounded while the kart floats overhead.
+	-- Hint that this airborne window is intentional (Jump, BalloonBoost) so the
+	-- camera tracks altitude tightly instead of holding ground level.
 	cameraFollowAirUntil: number?,
-	-- Ability-driven hint that the kart is being violently spun/flung (TNT
-	-- Tumble, BlackHole Vortex) so the camera should switch to a GOOFY
-	-- "spectacle" framing: pull way back + up and hold a lazy showcase heading
-	-- instead of chasing the kart's dizzy spin. Set (os.clock() deadline,
-	-- refreshed each tick) by the Tumble + Vortex effects; read by KartCamera.
+	-- Hint that the kart is being violently spun/flung (TNT Tumble, BlackHole Vortex)
+	-- so the camera pulls way back + up and holds a lazy showcase heading instead of
+	-- chasing the spin. os.clock() deadline, refreshed each tick; read by KartCamera.
 	cameraSpectacleUntil: number?,
-	-- Ability-driven hint that the kart is GIANT (GiantMode): the camera pulls
-	-- up + back so the larger kart fits the frame. Set (os.clock() deadline) by
-	-- GiantMode.Apply; read by KartCamera.
+	-- Hint that the kart is GIANT (GiantMode) so the camera pulls up + back to fit
+	-- the frame. os.clock() deadline set by GiantMode.Apply; read by KartCamera.
 	cameraGiantUntil: number?,
-	-- Ability-driven cosmetic tilt window (BalloonBoost). While the
-	-- os.clock() deadline is in the future, ChassisTilt pitches the
-	-- chassis nose-down — the rear-mounted balloons "lift" the back of
-	-- the kart. Purely visual, never replicated or read by the
-	-- integrator; nil = no balloon tilt.
+	-- Cosmetic tilt window (BalloonBoost): while the deadline is future, ChassisTilt
+	-- pitches the chassis nose-down (balloons "lift" the rear). Visual only.
 	balloonTiltUntil: number?,
-	-- Ability-driven cosmetic trick-flip window (Jump). While the os.clock()
-	-- deadline is in the future and the kart is airborne, ChassisTilt spins the
-	-- chassis a full Mario-style flip and lands it upright. Purely visual,
-	-- own-kart only; nil = no flip.
+	-- Cosmetic trick-flip window (Jump): while future + airborne, ChassisTilt spins a
+	-- full flip and lands upright. Visual, own-kart only.
 	jumpTrickUntil: number?,
-	-- Per-jump trick rotation axes (set by Jump.Apply from the held input):
-	-- exactly one is non-zero so the flip is a clean single-axis spin. Pitch =
-	-- somersault (+ front / - back), Roll = barrel toward a side. ChassisTilt
-	-- reads these to orient the flip to match the leap direction.
+	-- Per-jump trick rotation axes (set by Jump.Apply): exactly one non-zero for a
+	-- clean single-axis spin. Pitch = somersault (+ front / - back), Roll = barrel.
 	jumpFlipPitchDir: number?,
 	jumpFlipRollDir: number?,
-	-- Drift+Nitro spin (NitroBoost fired mid-drift): a cosmetic YAW pirouette while
-	-- the boost rockets you forward, scaled by drift tier (more/faster turns at
-	-- higher tier). ChassisTilt spins the chassis through driftSpinTurns full turns
-	-- over its window; the camera stays on clean yaw (PivotOffset). Own-kart visual.
+	-- Drift+Nitro spin (NitroBoost fired mid-drift): cosmetic yaw pirouette while the
+	-- boost rockets you forward, scaled by drift tier. ChassisTilt spins through
+	-- driftSpinTurns; the camera stays on clean yaw. Own-kart visual.
 	driftSpinUntil: number?,
 	driftSpinTurns: number?,
 	driftSpinDir: number?,
-	-- One-shot cosmetic animation staged by an ability's Apply (via KartAnim.stage)
-	-- for AbilityClient to relay to spectators, who replay it through the same
-	-- ChassisTilt fields above. Driver-only scratch field; cleared once relayed.
+	-- One-shot cosmetic animation staged by an ability's Apply (KartAnim.stage) for
+	-- AbilityClient to relay to spectators. Driver-only scratch; cleared once relayed.
 	pendingAnim: { name: string, duration: number, turns: number?, dir: number?, axis: string? }?,
-	-- Battering-ram window (set by the Drift+Nitro boost). While os.clock() is below
-	-- this, the kart shrugs off kart-vs-kart contact entirely -- no impulse, no
-	-- separation, no bounce-stun -- so it plows through other karts. The OTHER kart
-	-- still gets bumped by this kart's high boost speed on its own client. nil = off.
+	-- Battering-ram window (Drift+Nitro): while os.clock() is below this the kart
+	-- shrugs off all kart-vs-kart contact and plows through. The other kart is still
+	-- bumped by this kart's boost speed on its own client. nil = off.
 	ramUntil: number?,
-	-- Last tick's input snapshot, stored by Tick.run so abilities whose Apply
-	-- runs outside the tick loop (e.g. directional Jump) can read the held
-	-- steer/throttle/brake. nil before the first tick.
+	-- Last tick's input snapshot, so abilities whose Apply runs outside the tick loop
+	-- (e.g. directional Jump) can read the held input. nil before the first tick.
 	input: Input?,
-	-- Last-tick wall response trace. Slide source (sweep/preOv/postOv) is
-	-- tracked separately from push source (trans/rot/air overlap) because a
-	-- single tick can fire both, and slide is the one that actually changes
-	-- velocity (so it's what "what stopped me" should report).
+	-- Last-tick wall response trace. Slide source (sweep/preOv/postOv) is tracked
+	-- separately from push source (trans/rot/air overlap) because slide is what
+	-- actually changes velocity, so it's what "what stopped me" reports.
 	wallSlideSource: string?,
 	wallPushSource: string?,
 	wallResponseAmount: number?,
-	-- Name of one of the parts classified as a wall this tick. Captured by
-	-- rot-overlap so when the loop flickers on/off the user can identify
-	-- the exact geometry the classifier is borderline on.
+	-- A part classified as a wall this tick, so a flickering classifier can be traced.
 	wallContactPart: string?,
-	-- Direction of the wall normal the slide pipeline used this tick. If
-	-- slide fires "for no reason", this names the direction the system
-	-- thinks the surface faces.
+	-- Direction of the wall normal the slide used (names which way the system thinks
+	-- the surface faces if slide fires unexpectedly).
 	wallContactNormal: Vector3?,
-	-- Distance from kart to the closest OBB point on the contact part.
-	-- Suspiciously large values (>~6 studs) mean the overlap returned a
-	-- part whose collision bounds extend past visible geometry.
+	-- Distance to the closest OBB point on the contact part; large values (>~6) mean
+	-- the overlap returned a part whose collision bounds exceed visible geometry.
 	wallContactDist: number?,
-	-- Last-tick velocity-change diagnostics. velocityDelta = post - pre, so
-	-- negative = slowdown. stopReason names the dominant cause when the
-	-- kart slows or stops (wall, brake, coast, offroad, bounce-stun, kart-hit).
+	-- velocityDelta = post - pre (negative = slowdown); stopReason names the dominant
+	-- cause on a slow/stop (wall, brake, coast, offroad, bounce-stun, kart-hit).
 	velocityDelta: number?,
 	stopReason: string?,
-	-- Wall-riding (Config.WallRideEnabled + CollectionService "WallRide" tag).
-	-- When the kart presses into a WallRide-tagged wall at speed it clings and
-	-- glides along it instead of plummeting: gravity is cut to
-	-- WallRideGravityScale and along-wall momentum is preserved, so it rides
-	-- forward (and gently down) until it slows below WallRideDetachSpeed or the
-	-- wall ends. Sticky across ticks (set on entry, cleared on detach) because
-	-- the gravity cut is applied at the top of the air branch, before this
-	-- tick's wall sweep re-confirms contact. wallRideNormal is the outward face
-	-- normal of the ridden wall — used to keep pressing inward (hug) and, on the
-	-- view side, to bank the chassis toward the wall. nil normal = not riding.
+	-- Wall-riding (WallRideEnabled + "WallRide" tag): pressing into a tagged wall at
+	-- speed clings and glides instead of plummeting (gravity cut to
+	-- WallRideGravityScale, along-wall momentum preserved). Sticky across ticks (set
+	-- on entry, cleared on detach) because the gravity cut runs at the top of the air
+	-- branch, before this tick's sweep re-confirms. wallRideNormal is the ridden
+	-- wall's outward face normal (drives the inward hug + the view-side bank).
+	-- Whether the sim-suspension path is active this tick (read once from
+	-- workspace.Kart_SimSusp). false = legacy hard-snap.
+	simSusp: boolean,
+	-- Whether the v2 wall-collision response is active this tick (read once from
+	-- workspace.Kart_WallV2). true = momentum-preserving reflection + never-freeze.
+	wallV2: boolean,
+	-- Deterministic fixed-dt vertical follow state. When Kart_SimSusp is on, chassisY
+	-- (not raw groundY) is written to Body.CFrame.Y, so the authoritative pose is
+	-- already smooth for spectators. smoothNormal is the temporally-eased ground
+	-- normal (feeds tilt + ramp-rollback). MUST be re-seeded on teleport/unstuck/
+	-- respawn (else the spring springs across the warp).
+	chassisY: number,
+	chassisYVel: number,
+	smoothNormal: Vector3,
+	-- Per-wheel last-good ground height + held-tick counts (count-stable sampling: a
+	-- wheel that briefly stops hitting holds its value so a 4->3 transition doesn't
+	-- step the averaged groundY). 4 entries FL/FR/BL/BR.
+	wheelY: { number },
+	wheelHoldTicks: { number },
+	-- Consecutive ticks the sampled slope has exceeded RampRollbackMinAngle;
+	-- ramp-rollback only injects once this passes RampSlopePersistTicks.
+	rampSlopeTicks: number,
 	wallRideActive: boolean,
 	wallRideNormal: Vector3?,
-	-- Ticks of contact-loss tolerated before a ride detaches. Reset to a small
-	-- window each tick the kart actually touches a ride wall, decremented when
-	-- it doesn't. Covers the entry tick (kart hasn't reached the wall yet) and
-	-- brief separations over seams without a slow speed-based detach. 0/absent
-	-- while not riding.
+	-- Ticks of contact-loss tolerated before a ride detaches: reset on contact,
+	-- decremented otherwise. Covers the entry tick and brief seam separations.
 	wallRideGrace: number,
 }
 
@@ -271,8 +192,8 @@ export type KartContactInfo = {
 	halfLength: number,
 	halfWidth: number,
 	centerLocal: Vector3,
-	-- True if this (other) kart is mid battering-ram (Drift+Nitro). The kart we're
-	-- resolving contact FOR gets flung hard + stunned instead of a normal bump.
+	-- True if this (other) kart is mid battering-ram (Drift+Nitro): the kart we're
+	-- resolving FOR gets flung + stunned instead of a normal bump.
 	ramming: boolean?,
 }
 
@@ -302,6 +223,13 @@ export type SurfaceInfo = {
 	onGround: boolean,
 	groundY: number?,
 	groundNormal: Vector3?,
+	-- Sim-suspension sampling (SurfaceFollow.sampleSuspension). footprintGroundY: avg
+	-- ground under the CURRENT XZ (the spring rest target). predictedGroundY: ground
+	-- at the clamped look-ahead (grounded gate + pitch bias only). partialHit: only 2
+	-- wheels hit, so the plane normal is unreliable and the caller holds its previous.
+	footprintGroundY: number?,
+	predictedGroundY: number?,
+	partialHit: boolean?,
 	instance: Instance?,
 	speedMult: number,
 	accelMult: number,

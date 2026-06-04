@@ -1,10 +1,5 @@
 --!strict
---[[
-	BananaPeel — the classic. Drop a banana behind you; the first kart to drive
-	over it spins out in a cartoon donut. Single-use trap (vanishes on the hit),
-	victim-authoritative like every other trap (each client watches only its own
-	kart, see Util/Traps).
-]]
+-- BananaPeel — drop a banana behind you; first kart to hit it spins out. Single-use, victim-authoritative trap (see Util/Traps).
 
 local Karts = require(script.Parent.Parent.Util:WaitForChild("Karts"))
 local VFX = require(script.Parent.Parent.Util:WaitForChild("VFX"))
@@ -15,12 +10,12 @@ local Effects = require(script.Parent.Parent.Util:WaitForChild("Effects"))
 local CONFIG = {
 	BehindStuds = 5,
 	TriggerRadius = 5,
-	Lifetime = 60, -- sits on the road up to a minute, waiting for a victim
-	SpinRate = math.rad(900), -- ~2.5 rev/sec — a proper humiliating donut
+	Lifetime = 60,
+	SpinRate = math.rad(900),
 	SpinSeconds = 0.9,
 	SlowFactor = 0.5,
 	SlowSeconds = 1.0,
-	BrakesSeconds = 1.2, -- can't grip while they whirl out
+	BrakesSeconds = 1.2,
 	Peel = Color3.fromRGB(245, 220, 60),
 }
 

@@ -1,18 +1,8 @@
 --!strict
 --@title: Abilities.Util.VFX
 --[[
-	One-shot visual / audio primitives shared across abilities.
-
-	  burstSphere     — expanding neon sphere; explosions, impact flashes.
-	  burstRing       — flat horizontal disc that expands outward; shockwaves.
-	  kartFlash       — briefly tint every BasePart in a model toward `color`.
-	  playSound       — one-shot sound parented to `parent`, auto-cleaned.
-	  knockbackTween  — visual knockback kick on a kart Body (CFrame nudge
-	                    out + up, then back). Doesn't fight the integrator
-	                    on the activator's own kart — call only on
-	                    non-activator karts or accept the brief override.
-
-	All of these auto-clean via Debris. No instance leaks.
+	One-shot visual / audio primitives shared across abilities (burstSphere,
+	burstRing, kartFlash, playSound, knockbackTween). All auto-clean via Debris.
 ]]
 
 local Debris = game:GetService("Debris")
@@ -40,15 +30,13 @@ function VFX.burstSphere(pos: Vector3, color: Color3, fromSize: number, toSize: 
 	return part
 end
 
--- Flat horizontal ring centered at `pos`. fromRadius/toRadius are
--- horizontal radii; height stays at 0.3 studs.
+-- Flat horizontal ring at `pos`; from/toRadius are horizontal radii, height 0.3.
 function VFX.burstRing(pos: Vector3, color: Color3, fromRadius: number, toRadius: number, duration: number): BasePart
 	local part = Instance.new("Part")
 	part.Shape = Enum.PartType.Cylinder
 	part.Material = Enum.Material.Neon
 	part.Color = color
-	-- Roblox cylinder long axis is local X. Rotate so the long axis
-	-- aligns with world Y (the cylinder lies flat).
+	-- Cylinder long axis is local X; rotate so it aligns with world Y (lies flat).
 	part.CFrame = CFrame.new(pos) * CFrame.Angles(0, 0, math.rad(90))
 	part.Size = Vector3.new(0.3, fromRadius * 2, fromRadius * 2)
 	part.Anchored = true
@@ -88,11 +76,9 @@ function VFX.playSound(parent: Instance, soundId: string, volume: number)
 	Debris:AddItem(s, 5)
 end
 
--- Visual knockback kick: temporarily anchors the body, tweens it `out`
--- studs in `direction` plus `up` studs upward over `outDuration`, then
--- returns to origin over `returnDuration`, restoring the original
--- Anchored flag. Use on non-activator karts (calling on the local kart
--- fights the integrator).
+-- Visual knockback kick: anchors the body, tweens it `out`+`up` then back,
+-- restoring the original Anchored flag. Use on non-activator karts only (calling
+-- on the local kart fights the integrator).
 function VFX.knockbackTween(body: BasePart, direction: Vector3, out: number, up: number, outDuration: number, returnDuration: number)
 	local origCF = body.CFrame
 	local origAnchored = body.Anchored

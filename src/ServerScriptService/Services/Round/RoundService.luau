@@ -1,38 +1,14 @@
 --@title: RoundService
---@author: wharkk
+--@author: Catalinz9
 --@date: 04/23/26
 --[[@description:
-	Top level game loop. Drives an endless state machine:
-
-	  Intermission  - wait for MinPlayers then sit idle a few seconds
-	  Voting        - pick candidate maps and open a transferable vote
-	  Loading       - unload previous map, load the winner, spawn a
-	                  kart for each player on top of their SpawnX
-	                  part, then fire KartDriveEnable(false) per
-	                  driver (KartPhysics respects it and zeros
-	                  throttle/steer input) so karts fall under
-	                  gravity to the floor but nobody can roll off
-	                  the line before the countdown finishes
-	  Countdown     - HUD countdown 3, 2, 1, GO
-	  Racing        - fire KartDriveEnable(true) per driver, start
-	                  lap counting, run for the full MaxRaceTime;
-	                  winner is whoever has the most laps when the
-	                  buzzer hits
-	  PostRace      - pay out coins (winner gets Rewards.WinnerCoins,
-	                  everyone else who completed MinLapsForPayout+
-	                  laps gets Rewards.LoserCoins), broadcast the
-	                  scoreboard, and MAP_UNLOAD_LEAD_TIME seconds
-	                  before the map disappears despawn all karts
-	                  and pivot every player back to
-	                  Workspace.Lobby.GameLogic.LobbySpawnLocation
-
-	Vote candidates rotate through every C(mapCount, VoteCandidateCount)
-	combination in random order before any trio repeats. With 4 maps
-	and 3 slots that means the 4 possible trios each show exactly
-	once per cycle before reshuffling.
-
-	The player's equipped kart is used when RoundService auto-spawns karts 
-	at race start; otherwise the FALLBACK_KART entry is used.
+	Top-level game loop: an endless Intermission -> Voting -> Loading -> Countdown
+	-> Racing -> PostRace state machine. Karts spawn locked (KartDriveEnable(false))
+	through Loading/Countdown so nobody rolls off the line, then unlock for Racing.
+	PostRace pays out coins, broadcasts the scoreboard, and teleports everyone back
+	to the lobby. Vote candidates rotate through every C(maps, VoteCandidateCount)
+	combination before any repeats. Auto-spawn uses the player's equipped kart, else
+	FALLBACK_KART.
 
 	Remotes:
 		RoundPhase (S->C)      { phase, duration, data }
@@ -55,14 +31,13 @@ local MapConfig = require(Config.MapConfig)
 local RoundConfig = require(Config.RoundConfig)
 local Rewards = require(Config.Rewards)
 
--- Siblings in Services/Round; cross-group services via absolute Services path.
 local MapService = require(Services.Map.MapService)
 local VotingService = require(script.Parent.VotingService)
 local LapService = require(script.Parent.LapService)
 local MatchService = require(script.Parent.MatchService)
--- KartService is a folder service: the module is the LOAD_MODULE-tagged Main.
 local KartService = require(Services.KartService.Main)
 local DataService = require(Services.DataService)
+local AdminVehicleSwap = require(Services.AdminVehicleSwap)
 
 local FALLBACK_KART = "Default"
 local MAP_UNLOAD_LEAD_TIME = 1
@@ -72,10 +47,8 @@ local RoundService = {}
 local usedCombinations: { [string]: boolean } = {}
 local lobbySpawn: BasePart? = nil
 
--- Current round's team assignment, set at spawn. teamOf maps Player -> team id
--- (1-based); teams maps team id -> member list (as assigned at spawn). teamSize is
--- the active mode (0/1 = FFA). participantSpawnFloor remembers each player's start
--- pad floor CFrame for a death-respawn fallback when no road sample exists yet.
+-- Current round's team assignment, set at spawn. participantSpawnFloor holds each
+-- player's start-pad floor CFrame for the death-respawn fallback.
 local currentTeamOf: { [Player]: number } = {}
 local currentTeams: { [number]: { Player } } = {}
 local currentTeamSize: number = 0
@@ -167,8 +140,6 @@ local function setKartsDriving(enabled: boolean)
 		return
 	end
 
-	-- KartService:SetLockedForRound handles ownership flip + KartDriveEnable
-	-- fire + ownership-propagation delay (on unlock) per kart internally.
 	for _, kart in karts:GetChildren() do
 		if kart:IsA("Model") then
 			KartService:SetLockedForRound(kart, not enabled)
@@ -198,10 +169,8 @@ local function teleportToLobby(players: { Player })
 	end
 end
 
--- Assign teams, then spawn each player's kart. Players are spawned grouped by
--- team so teammates land on adjacent Spawn<n> pads, and each kart is stamped with
--- its team tag so TeammateMarker / team-aware abilities light up. Records the
--- assignment + per-player start floor for the round.
+-- Assign teams, then spawn each player's kart grouped by team (teammates land on
+-- adjacent pads) and stamp the team tag. Records the assignment + start floors.
 local function spawnKartsAtMap(players: { Player }): { Player }
 	local spawnParts = MapService:GetSpawnParts()
 	local spawned: { Player } = {}
@@ -212,7 +181,7 @@ local function spawnKartsAtMap(players: { Player }): { Player }
 	currentTeamSize = MatchService:GetTeamSize()
 	table.clear(participantSpawnFloor)
 
-	-- Flatten players in team order so teammates get neighbouring pads.
+	-- Team order so teammates get neighbouring pads.
 	local ordered: { Player } = {}
 	local teamIds: { number } = {}
 	for teamId in teams do
@@ -225,8 +194,13 @@ local function spawnKartsAtMap(players: { Player }): { Player }
 		end
 	end
 
+	-- One kart per pad, capped at MaxPlayers. Extra players sit the round out.
+	local cap = math.min(RoundConfig.MaxPlayers or #spawnParts, #spawnParts)
 	for index, player in ordered do
-		local part = spawnParts[index] or spawnParts[1]
+		if index > cap then
+			break
+		end
+		local part = spawnParts[index]
 		if not part then
 			continue
 		end
@@ -244,12 +218,9 @@ local function spawnKartsAtMap(players: { Player }): { Player }
 	return spawned
 end
 
--- Team scoring with leave-balance. A team's score is its members' summed laps
--- scaled by (configured team size / members still present). So a 2v2 team reduced
--- to one player scores 2x, a 3-team down to two scores 1.5x — the remaining
--- racers aren't punished for a teammate quitting. FFA (size <= 1) collapses to one
--- player per team, factor 1, so the winner is simply the most laps. Returns the
--- per-team score table and the winning team id (nil if no team scored).
+-- Team score = summed laps scaled by (configured size / members still present), so
+-- a team isn't punished when a teammate quits. FFA (size <= 1) is just most laps.
+-- Returns the per-team scores and the winning team id (nil if none scored).
 local function computeTeamScores(results: { any }): ({ [number]: { score: number, laps: number, present: number } }, number?)
 	local effectiveSize = math.max(1, currentTeamSize)
 	local lapByTeam: { [number]: number } = {}
@@ -283,9 +254,8 @@ local function computeTeamScores(results: { any }): ({ [number]: { score: number
 	return scores, bestId
 end
 
--- Enrich each result entry with its team, pay out coins (winning team's members
--- get WinnerCoins, everyone else who raced enough gets LoserCoins), and return the
--- winning team id. Mutates `results` entries in place (adds teamId/teamScore/won).
+-- Tag each result with its team, pay out coins (winning team WinnerCoins, others
+-- who raced enough LoserCoins), and return the winning team id. Mutates `results`.
 local function scoreAndAward(results: { any }): number?
 	local scores, winningTeamId = computeTeamScores(results)
 
@@ -305,10 +275,8 @@ local function scoreAndAward(results: { any }): number?
 	return winningTeamId
 end
 
--- Re-spawn a participant's kart mid-race after a death (auto-spawn is off, so a
--- death otherwise strands them on-foot). Places them at their last on-road pose
--- (fallback: their start pad) and re-stamps the team tag; the race is live so the
--- kart is drivable immediately.
+-- Re-spawn a participant's kart mid-race after a death (auto-spawn is off, so they
+-- otherwise strand on-foot). Last on-road pose, fallback to their start pad.
 local function respawnRacerAfterDeath(player: Player, character: Model)
 	if not character:FindFirstChild("HumanoidRootPart") then
 		character:WaitForChild("HumanoidRootPart", 5)
@@ -372,7 +340,16 @@ local function runRound()
 
 	broadcastPhase(Enums.Phase.Loading, RoundConfig.LoadingTime, { mapName = winner })
 	KartService:DespawnAll()
-	MapService:Load(winner)
+	local mapModel = MapService:Load(winner)
+	if not mapModel then
+		-- No Model under Assets.Maps; bail this round cleanly (loop restarts at
+		-- Intermission) rather than race with no ground.
+		warn(`[{script.Name}]: map '{winner}' failed to load; skipping round`)
+		teleportToLobby(Players:GetPlayers())
+		broadcastPhase(Enums.Phase.Intermission, RoundConfig.IntermissionTime)
+		task.wait(RoundConfig.IntermissionTime)
+		return
+	end
 	local participants = spawnKartsAtMap(Players:GetPlayers())
 	setKartsDriving(false)
 	task.wait(RoundConfig.LoadingTime)
@@ -391,6 +368,7 @@ local function runRound()
 	Network:FireAllClients("Scoreboard", results)
 	task.wait(math.max(0, RoundConfig.PostRaceTime - MAP_UNLOAD_LEAD_TIME))
 
+	AdminVehicleSwap.restoreAll()
 	KartService:DespawnAll()
 	task.delay(0.1, function()
 		teleportToLobby(Players:GetPlayers())

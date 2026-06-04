@@ -4,19 +4,10 @@
 --@copyright: (c) 2026 Catalinz9. All Rights Reserved. Unauthorized use prohibited. See LICENSE in repo root.
 --@date: 06/03/26
 --[[@description:
-	Client coordinator for the karts under Workspace.Karts in the
-	network-ownership model.
-
-	What it does:
-	  - Tracks kart Models entering/leaving Workspace.Karts.
-	  - Reads each kart's OwnerUserId + KartId attributes (server-set on clone,
-	    replicated with the model).
-	  - Routes the local player's kart to an OwnKartView (the locally simulated
-	    predictor running under engine network ownership) and every other kart
-	    to a RemoteKartView (cosmetic only; the engine replicates the Body CFrame).
-
-	There is no snapshot stream in this build: per-kart motion comes from engine
-	physics replication plus a handful of driver-published attributes.
+	Client coordinator for karts under Workspace.Karts. Routes the local player's kart to
+	OwnKartView (locally simulated under network ownership) and all others to RemoteKartView
+	(cosmetic; engine replicates the Body CFrame). No snapshot stream -- motion is engine
+	physics replication plus a few driver-published attributes.
 ]]
 
 local Players = game:GetService("Players")
@@ -26,7 +17,12 @@ local Workspace = game:GetService("Workspace")
 local InputGather = require(script:WaitForChild("InputGather"))
 local DebugHUD = require(script:WaitForChild("DebugHUD"))
 local AbilityHUD = require(script:WaitForChild("AbilityHUD"))
+local StatsMenu = require(script:WaitForChild("StatsMenu"))
+local MenuManager = require(script.Parent:WaitForChild("MenuManager"))
 local AdminPanel = require(script:WaitForChild("AdminPanel"))
+local AdminSizeFX = require(script:WaitForChild("AdminSizeFX"))
+local AdminFlyFX = require(script:WaitForChild("AdminFlyFX"))
+local AbilitySlotState = require(script:WaitForChild("AbilitySlotState"))
 local AnnounceBanner = require(script:WaitForChild("AnnounceBanner"))
 local MobileHud = require(script:WaitForChild("MobileHud"))
 local OwnKartView = require(script:WaitForChild("OwnKartView"))
@@ -58,8 +54,7 @@ local byModel: { [Model]: KartEntry } = {}
 local byOwner: { [number]: KartEntry } = {}
 local waiting: { [Model]: boolean } = {}
 
--- Read OwnerUserId (nil if not replicated yet) and KartId (falling back to the
--- default skin id) off a kart model's attributes.
+-- Read OwnerUserId (nil until replicated) and KartId (falls back to default skin) off a kart model.
 local function resolveIdentity(model: Model): (number?, string)
 	local owner = model:GetAttribute("OwnerUserId")
 	local kartId = model:GetAttribute("KartId")
@@ -110,8 +105,7 @@ local function onKartAdded(model: Model)
 		return
 	end
 
-	-- OwnerUserId hasn't arrived yet (common on late joins). Wait for it via the
-	-- attribute-changed signal with a poll+deadline backstop, then bind.
+	-- OwnerUserId not here yet (common on late joins): wait via attribute signal + poll/deadline, then bind.
 	waiting[model] = true
 	task.spawn(function()
 		local deadline = os.clock() + IDENTITY_WAIT
@@ -149,13 +143,16 @@ function KartController:Init()
 	InputGather.startListening()
 	DebugHUD.create()
 	AbilityHUD.attach()
+	StatsMenu.attach()
 	AdminPanel.attach()
+	AdminSizeFX.start()
+	AdminFlyFX.start()
+	AbilitySlotState.start()
 	AnnounceBanner.attach()
 	MobileHud.attach()
+	MenuManager.attachLauncher() -- the "☰" menu button (touch entry point for every menu)
 
-	-- Start-line gate: RoundService toggles KartDriveEnable(false/true) to hold
-	-- and release this driver before/after GO. InputGather returns neutral input
-	-- while disabled so the kart stays put.
+	-- Start-line gate: RoundService toggles KartDriveEnable to hold/release the driver around GO.
 	task.spawn(function()
 		local events = ReplicatedStorage:WaitForChild("Events")
 		local driveEnable = events:WaitForChild("KartDriveEnable") :: RemoteEvent

@@ -4,28 +4,14 @@
 --@copyright: (c) 2026 Catalinz9. All Rights Reserved. Unauthorized use prohibited. See LICENSE in repo root.
 --@date: 06/03/26
 --[[@description:
-	Ground-effect controller for one kart (own or spectated; no replication).
+	Ground-effect controller for one kart (own or spectated; no replication). Runs a
+	single-winner selector over kartModel.VFXContainer, keeping exactly one folder
+	emitting (or none): Drifting (drift or standstill rev; tier-aware via Drifting1/2/3),
+	SideTurns (steering, drift key up), TireTrails (moving straight), or nil.
 
-	It runs a single-winner selector over the folders inside
-	kartModel.VFXContainer and keeps exactly one of them emitting (or none):
-
-	  "Drifting"   -- grounded + moving + state.drift, or a standstill rev.
-	                  Tier-aware: a Drifting1/2/3 subfolder matching
-	                  state.driftTier is used when present and non-empty,
-	                  otherwise the base Drifting folder.
-	  "SideTurns"  -- grounded + moving + |steer| past threshold, drift key up.
-	  "TireTrails" -- grounded + moving with negligible steer.
-	  nil          -- stopped, airborne, or no state/input yet.
-
-	Inside Drifting, two extra subfolders are gated separately from the base
-	emitters: "Back" runs for the whole slide, while "Forward"/"Foward" only
-	switches on once the slide is sufficiently sideways (slip-angle hysteresis).
-
-	Exhaust/Nitro folders are owned elsewhere and never touched here. Per-frame
-	cost is a few state reads and an early-out unless something actually changes;
-	emitter lists are gathered once at attach().
-
-	attach() returns a Handle with an idempotent detach().
+	Inside Drifting, "Back" runs the whole slide while "Forward"/"Foward" only lights up
+	once the slide is sufficiently sideways (slip-angle hysteresis). Exhaust/Nitro folders
+	are owned elsewhere. Emitter lists are gathered once at attach().
 ]]
 
 local RunService = game:GetService("RunService")
@@ -44,9 +30,8 @@ local LOG_FX = false
 
 local STEER_DEADZONE = 0.1
 local MOVING_SPEED = 5
--- Slip thresholds (with hysteresis) that gate Drifting/Forward on top of
--- Drifting/Back. Slip pins at the drift cap (~60deg) when fully committed, so
--- Forward only lights up right against the cap and releases as the slide eases.
+-- Slip thresholds with hysteresis gating Drifting/Forward over Drifting/Back.
+-- Slip pins near the drift cap when committed, so Forward only lights up there.
 local FORWARD_ON_SLIP = math.rad(58)
 local FORWARD_OFF_SLIP = math.rad(51)
 
@@ -128,9 +113,8 @@ function KartFX.attach(
 	local trailFolder = container:FindFirstChild("TireTrails")
 	if trailFolder then tireTrails = gather(trailFolder) else warn("[KartFX] TireTrails missing") end
 
-	-- Pick the emitter list for a drift tier: the tier-specific one when it was
-	-- authored and non-empty, else the base list. This lets a tier be opted into
-	-- one at a time without authoring all of them.
+	-- Tier-specific list when authored and non-empty, else the base list, so tiers
+	-- can be opted into one at a time.
 	local function listForTier(tier: number): { Emitter }
 		local t = tierDrift[tier]
 		if t and #t > 0 then return t end
