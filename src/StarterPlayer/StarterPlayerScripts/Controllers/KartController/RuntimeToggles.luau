@@ -1,31 +1,14 @@
 --!strict
+-- Copyright (c) 2026 Catalinz9. All Rights Reserved. Part of the proprietary kart system -- unauthorized use prohibited. See LICENSE. Contact: github.com/SlabDot
 --@title: RuntimeToggles
---[[
-	Runtime-mutable diagnostic toggles for the kart system. Unlike Debug.luau
-	(which is a frozen profile loaded at attach time), these can be flipped
-	mid-game via keybinds without rejoining.
-
-	Exposed state:
-	  FreezeClient            true while the local kart is frozen
-	  FreezeFramesRemaining   how many render frames until auto-unfreeze
-	  FreezeDurationFrames    how many frames a F2 press freezes for
-
-	Public functions:
-	  RuntimeToggles.beginFreeze()  start a timed freeze
-	  RuntimeToggles.tickFreeze()   call each render frame to decrement and auto-unfreeze
-
-	F2 triggers beginFreeze. tickFreeze runs at the start of OwnKartView's
-	render bind. When it auto-unfreezes, it logs a summary of what happened
-	during the freeze window.
-]]
+--[[ Runtime-mutable diagnostic freeze toggles, flippable mid-game via keybind (F2). ]]
 
 local RuntimeToggles = {
 	FreezeClient = false,
 	FreezeFramesRemaining = 0,
-	FreezeDurationFrames = 30,    -- ~0.5s at 60fps; bump for longer freezes
+	FreezeDurationFrames = 30,    -- ~0.5s at 60fps
 }
 
--- Captured at freeze start so we can compare what changed during the window.
 local freezeStartTime = 0
 local freezeStartPos: Vector3? = nil
 local freezeStartBodyPos: Vector3? = nil
@@ -48,15 +31,12 @@ function RuntimeToggles.beginFreeze(startPos: Vector3?, bodyPos: Vector3?, state
 		statePos and string.format("(%.1f,%.1f,%.1f)", statePos.X, statePos.Y, statePos.Z) or "nil"))
 end
 
--- Call every render frame from OwnKartView. Logs per-frame deltas and
--- auto-unfreezes when the counter hits zero.
 function RuntimeToggles.tickFreeze(currentBodyPos: Vector3?, currentStatePos: Vector3?, currentSnapPos: Vector3?)
 	if not RuntimeToggles.FreezeClient then return end
 	frameCounter = frameCounter + 1
 
-	-- First tick of the freeze: capture the starting positions if the
-	-- beginFreeze caller didn't have them yet (F2 fires from InputGather
-	-- which doesn't have access to render-time state).
+	-- First tick: capture start positions if beginFreeze lacked them (F2 fires from
+	-- InputGather, which has no render-time state).
 	if frameCounter == 1 then
 		if not freezeStartBodyPos then freezeStartBodyPos = currentBodyPos end
 		if not freezeStartStatePos then freezeStartStatePos = currentStatePos end

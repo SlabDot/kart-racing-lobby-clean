@@ -1,27 +1,8 @@
 --@title: map_config
 --@author: wharkk
 --@date: 04/23/26
---[[@description:
-	Per map tuning. Each entry key must match a Model name under
-	ReplicatedStorage.Assets.Maps. Fields not listed fall back to
-	Defaults.
-
-	Fields:
-		DisplayName: string shown on the vote UI; defaults to the key
-		ImageId: full rbxassetid:// url used as the vote card image
-		MinLapTime: seconds that must elapse since a player's last
-			LapDetection touch for a new lap to count. This is the
-			time-lock that stops players from farming laps by going
-			back and forth through the finish line. Tune it per map
-			to a little less than a realistic lap time
-
-	USAGE:
-		MapConfig.MyMap = {
-			DisplayName = "My Map",
-			ImageId = "rbxassetid://0",
-			MinLapTime = 25,
-		}
-]]
+--[[@description: Per-map tuning; entry key must match a Model under Assets.Maps, missing fields fall back to Defaults. ]]
+-- MinLapTime: min seconds since a player's last LapDetection touch for a new lap to count (anti lap-farming); set under a realistic lap time.
 
 local MapConfig = {}
 

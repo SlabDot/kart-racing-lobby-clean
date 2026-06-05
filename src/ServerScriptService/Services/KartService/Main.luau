@@ -1,22 +1,13 @@
 --!strict
 --@title: KartService
---@author: wharkk
---@date: 05/23/26
+--@author: Catalinz9
+--@copyright: (c) 2026 Catalinz9. All Rights Reserved. Unauthorized use prohibited. See LICENSE in repo root.
+--@date: 06/03/26
 --[[@description:
-	Server-side kart spawning + lifecycle. Movement is replicated via Roblox
-	network ownership: on driver mount we hand Body ownership to the player
-	and the engine carries CFrame updates to every other client at native
-	rate. No server simulation loop, no custom snapshot protocol.
-
-	The server still owns:
-	  * Spawn/despawn lifecycle (character-added flow, free-spawn pool).
-	  * Authoritative coin counter (KartCoinDelta remote, debug-only by
-	    default).
-	  * Unstuck: server temporarily takes ownership, raycasts a safe spot,
-	    pivots the body, hands ownership back to the driver.
-
-	No KartInput remote — driver simulates locally under its own ownership.
-	No KartSnapshotBatch — engine replication replaces it.
+Server-side kart spawning + lifecycle. The driver simulates locally and
+streams pose; the server writes the anchored Body.CFrame and that replicates
+to peers. Server owns: spawn/despawn lifecycle, the authoritative coin
+counter (debug-only), and unstuck (raycast a safe spot, pivot the body).
 ]]
 
 local Players = game:GetService("Players")
@@ -92,35 +83,28 @@ local function destroyKart(player: Player) lifecycle.destroyKart(player) end
 local function spawnKart(player: Player) lifecycle.spawnKart(player) end
 local function onCharacterAdded(player: Player, character: Model) lifecycle.onCharacterAdded(player, character) end
 
--- Switch the active kart for a player. Validates ownership, persists the
--- selection (so it survives respawn/rejoin), and respawns the kart in
--- place. Returns (success, errorReason?) -- errorReason is one of
--- "unknown-kart" / "not-owned" / "no-profile" / "no-character" /
--- "spawn-failed". Callers: network event handler (KartEquipRequest), the
--- monetization award flow (after granting a paid kart), debug commands.
+-- Switch the active kart (validates ownership, persists, respawns in place).
+-- Returns (false, reason) on failure: "unknown-kart" / "not-owned" /
+-- "no-profile" / "spawn-failed".
 function KartService.SetEquippedKart(player: Player, kartId: string): (boolean, string?)
 	if not lifecycle then return false, "not-ready" end
 	return lifecycle.setEquippedKart(player, kartId)
 end
 
--- Destroy and respawn the player's active kart with whatever kartId is
--- currently equipped (no equip change). Useful for "reset to spawn" UX or
--- recovering from an unrecoverable stuck state.
+-- Destroy and respawn the player's active kart (no equip change).
 function KartService.RespawnKart(player: Player): boolean
 	if not lifecycle then return false end
 	return lifecycle.respawnKart(player)
 end
 
--- ===========================================================================
--- Round-control API (consumed by RoundService)
---
--- RoundService drives the race loop and owns kart lifecycle during a round:
--- it spawns a kart per player on the map's start line, freezes them through
--- the countdown, releases them at GO, and tears them all down at race end.
--- These four methods are the surface it calls. They delegate to the same
--- lifecycle the rest of KartService uses, so spawned race karts are
--- indistinguishable from any other kart (FX, unstuck, fall-rescue all apply).
--- ===========================================================================
+-- Flip the per-driver client drive gate (KartDriveEnable). enabled=false puts the
+-- player in non-drivable mode (input ignored); true restores it. Same remote the
+-- round start-line lock uses; exposed for admin sabotage (deleteCar/restoreCar).
+function KartService.SetDriveEnabled(player: Player, enabled: boolean)
+	Network.setDriveEnabled(player, enabled)
+end
+
+-- Round-control API (RoundService): spawn/despawn/lock karts during a race.
 
 -- Spawn (or respawn) player's kart sitting on floorCFrame (top face of a map
 -- spawn part). kartName is accepted for call-site clarity but the actual kart
@@ -128,8 +112,8 @@ end
 -- is the same value RoundService passes. Returns the kart Model or nil.
 function KartService:SpawnFor(player: Player, _kartName: string?, floorCFrame: CFrame?): Model?
 	if not lifecycle then return nil end
-	-- Tear down any existing kart first so a re-spawn can't orphan the old model
-	-- (spawnKart overwrites karts[player] without destroying a prior entry).
+	-- Tear down any existing kart first; spawnKart overwrites karts[player]
+	-- without destroying a prior entry, which would orphan the old model.
 	if karts[player] then
 		lifecycle.destroyKart(player)
 	end
@@ -157,10 +141,8 @@ function KartService:DespawnAll()
 	end
 end
 
--- Freeze/unfreeze a kart on the start line. locked=true drops the driver's
--- pose stream server-side and tells the client to zero its input; locked=false
--- releases it at GO. Looks up the instance by its Model (RoundService iterates
--- workspace.Karts and hands us Models).
+-- Freeze/unfreeze a kart on the start line: locked=true drops the driver's
+-- pose stream and zeroes client input; locked=false releases at GO.
 function KartService:SetLockedForRound(model: Model, locked: boolean)
 	for player, inst in karts do
 		if inst.kartModel == model then
@@ -171,12 +153,9 @@ function KartService:SetLockedForRound(model: Model, locked: boolean)
 	end
 end
 
--- Recover a kart to the player's last on-road pose (track middle-ish) rather than
--- a lobby pad: seed state at that pose, then let Unstuck find a clean ground slab
--- there (lifting out of any wall/penetration) and snap the kart down. Keeps the
--- same kart + mounted driver. Returns false if we have no road sample yet (caller
--- falls back to a normal respawn). Used by the fall watchdog (2B) and the
--- death-during-race flow (2C, via RoundService).
+-- Recover a kart to the player's last on-road pose (keeps same kart + driver):
+-- seed state there, let Unstuck find a clean slab, snap down. Returns false if
+-- there's no road sample yet (caller falls back to a normal respawn).
 local function respawnOnRoad(player: Player): boolean
 	local inst = karts[player]
 	if not inst then return false end
@@ -192,16 +171,14 @@ local function respawnOnRoad(player: Player): boolean
 	if pos then
 		Unstuck.resetKartAt(inst, pos, normal, groundInst)
 	else
-		-- No clean slab under the last sample; place slightly above it and let the
-		-- integrator settle. Better than dropping back to the start line.
+		-- No clean slab under the last sample; place just above it and let the
+		-- integrator settle.
 		Unstuck.resetKartAt(inst, target.Position + Vector3.new(0, 3, 0), nil, nil)
 	end
 
-	-- Same post-reset sync the manual unstuck does (Net/Inbound): push the new pose
-	-- through the Snap* attribute channel so spectators retarget, and bump
-	-- UnstuckTick so the DRIVER's OwnKartView rebootstraps its predicted state —
-	-- without this the client keeps its old prediction and rubber-bands back into
-	-- the void it just fell into.
+	-- Same post-reset sync as manual unstuck: push the new pose via Snap* so
+	-- spectators retarget, and bump UnstuckTick so the driver's OwnKartView
+	-- rebootstraps (else it rubber-bands back into the void).
 	inst.kartModel:SetAttribute("SnapPosition", inst.state.position)
 	inst.kartModel:SetAttribute("SnapYaw", inst.state.yaw)
 	inst.kartModel:SetAttribute("SnapVelocity", Vector3.zero)
@@ -210,13 +187,11 @@ local function respawnOnRoad(player: Player): boolean
 	return true
 end
 
--- Public: recover the player's kart to its last on-road pose. Returns success.
 function KartService:RespawnOnRoad(player: Player): boolean
 	return respawnOnRoad(player)
 end
 
--- Public: last grounded pose for a player (persists across kart destroy), or nil.
--- RoundService reads this to respawn a fresh kart on the track after a death.
+-- Last grounded pose for a player (persists across kart destroy), or nil.
 function KartService:GetLastRoadCFrame(player: Player): CFrame?
 	return lastRoadCFrame[player]
 end
@@ -293,9 +268,9 @@ function KartService:Start()
 		lastRoadCFrame[player] = nil
 	end)
 
-	-- Road-pose sampler. Records each kart's pose while it is grounded so the fall
-	-- watchdog and death-respawn can put the player back on the track instead of a
-	-- lobby pad. Cheap: reads cached state set by the pose handler, no raycasts.
+	-- Road-pose sampler: records each kart's grounded pose so the fall watchdog
+	-- and death-respawn can put the player back on the track. Reads cached state,
+	-- no raycasts.
 	task.spawn(function()
 		while true do
 			task.wait(ROAD_SAMPLE_INTERVAL)
@@ -313,32 +288,18 @@ function KartService:Start()
 		AdminCommands.attach({ KartService = KartService, DataService = DataService })
 	end
 
-	-- Fall-out-of-world watchdog. Karts are anchored on Body, so they don't
-	-- get auto-destroyed by Workspace.FallenPartsDestroyHeight the way an
-	-- unanchored character would — we have to detect it ourselves. The
-	-- driver's client integrator keeps gravity ticking when off-ground, so
-	-- the broadcast pose's Y drops past the floor; we read state.position.Y
-	-- (which Inbound caches from each pose update) and recover the kart.
-	--
-	-- We trigger at (FallenPartsDestroyHeight + margin), NOT at the destroy
-	-- height itself. At the destroy height the welded driver character is being
-	-- deleted by the engine on the very same frame, so a respawn that needs
-	-- player.Character loses the race: respawnKart early-returns, the kart is
-	-- never torn down, and its orphaned anchored Body sits in the void where
-	-- every spectator keeps rendering it ("other karts stuck down in the void").
-	-- Catching the fall a check or two earlier lets us re-mount the still-alive
-	-- character onto the fresh seat and yank it back up — no avatar reload.
-	--
-	-- Recovery is also made race-proof: if the character IS already gone, we
-	-- still tear down the void kart and fall back to a full LoadCharacter (which
-	-- respawns a fresh kart via onCharacterAdded). Either way the void kart dies.
+	-- Fall-out-of-world watchdog. Anchored karts aren't auto-destroyed by
+	-- FallenPartsDestroyHeight, so we detect it: read state.position.Y (cached by
+	-- Inbound) and recover. Trigger at (destroy height + margin), NOT at the
+	-- height itself, so we catch the fall while the welded driver character is
+	-- still alive and can be re-mounted. If it's already gone, tear down the void
+	-- kart and LoadCharacter. Either way the void kart dies.
 	local FALL_CHECK_INTERVAL = 0.25
 	task.spawn(function()
 		while true do
 			task.wait(FALL_CHECK_INTERVAL)
 			local rescueY = workspace.FallenPartsDestroyHeight + Config.FALL_RESCUE_MARGIN_STUDS
-			-- Collect first: recovery mutates `karts` (destroy + spawn), which
-			-- would corrupt a live walk of the same table.
+			-- Collect first: recovery mutates `karts`, which would corrupt a live walk.
 			local fallen: { Player } = {}
 			for player, inst in karts do
 				local pos = inst.state and inst.state.position
@@ -350,16 +311,13 @@ function KartService:Start()
 				local character = player.Character
 				local hum: Humanoid? = if character then character:FindFirstChildOfClass("Humanoid") else nil
 				if character and hum and hum.Health > 0 then
-					-- Character still alive: drop it back on the track at its last
-					-- on-road pose (keeps the same kart + mounted driver). If we
-					-- have no road sample yet (kart never grounded), fall back to a
-					-- full respawn so the void still can't keep the kart.
+					-- Alive: drop back on the track at the last on-road pose; if no road
+					-- sample yet, fall back to a full respawn.
 					if not respawnOnRoad(player) then
 						lifecycle.respawnKart(player)
 					end
 				else
-					-- Character already void-destroyed (or never there): drop the
-					-- orphaned kart so spectators stop seeing it, then reload.
+					-- Character already void-destroyed: drop the orphaned kart, then reload.
 					lifecycle.destroyKart(player)
 					if player.Parent == Players then
 						player:LoadCharacter()

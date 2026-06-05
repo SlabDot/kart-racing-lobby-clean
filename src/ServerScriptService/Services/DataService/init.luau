@@ -2,29 +2,11 @@
 --@author: wharkk
 --@date: 04/22/26
 --[[@description:
-	Server side persistent player data built on ProfileStore + Replica.
-	Loads a Profile session per player, creates a Replica that mirrors
-	profile.Data to the owning client, and exposes generic Get/Set/
-	Increment/Update helpers that route writes through Replica so the
-	client sees them automatically.
-
-	Schema lives in the sibling DataTemplate module. Top level fields
-	listed in the Leaderstats sibling module are also mirrored into a
-	Roblox leaderstats Folder per player and kept in sync on writes.
-
-	Other services listen on ProfileLoaded / ProfileReleased to react
-	to player data lifecycle.
-
-	API:
-		DataService:GetProfile(player): raw ProfileStore profile
-		DataService:Get(player, path)
-		DataService:Set(player, path, value)
-		DataService:Increment(player, path, amount)
-		DataService:Update(player, path, fn)
-
-	Signals:
-		ProfileLoaded(player, profile)
-		ProfileReleased(player)
+	Server-side persistent player data on ProfileStore + Replica. Loads a
+	Profile session per player, mirrors profile.Data to the owning client via
+	Replica, and routes Get/Set/Increment/Update writes through it. Schema in
+	the sibling DataTemplate; Leaderstats-listed fields mirror into a
+	leaderstats Folder. Fires ProfileLoaded / ProfileReleased signals.
 ]]
 
 local Players = game:GetService("Players")

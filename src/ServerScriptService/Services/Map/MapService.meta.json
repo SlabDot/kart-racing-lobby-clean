@@ -1,8 +1,8 @@
 {
   "properties": {
     "Attributes": {
-      "LoaderPriority": 0,
-      "IgnoreLoader": true
+      "IgnoreLoader": true,
+      "LoaderPriority": 0
     },
     "Tags": ["LOAD_MODULE"]
   }

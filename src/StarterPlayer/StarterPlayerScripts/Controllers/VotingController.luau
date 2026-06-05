@@ -1,27 +1,7 @@
 --@title: VotingController
 --@author: wharkk
 --@date: 04/23/26
---[[@description:
-	Client side voting UI. Clones MapButtonTemplate (child of this
-	controller) once per candidate and parents each copy under
-	StarterGui.VotingUI.Panel.Buttons. Each card's Image, Name, and
-	Tally children are filled from the server's OpenVote payload and
-	live-updated on VoteUpdated. Clicking a card fires CastVote and
-	transfers the vote.
-
-	Expects in StarterGui:
-		VotingUI (ScreenGui)
-			Panel (Frame)
-				Title (TextLabel)
-				Timer (TextLabel)
-				Buttons (Frame with UIListLayout)
-
-	Expects as a child of this controller:
-		MapButtonTemplate (TextButton)
-			Image (ImageLabel)
-			Name  (TextLabel)
-			Tally (TextLabel)
-]]
+--[[@description: Client voting UI. Clones MapButtonTemplate per candidate from the OpenVote payload, live-updates tallies, fires CastVote on click. ]]
 
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
@@ -39,8 +19,7 @@ local timerLabel: TextLabel
 local buttonsFrame: Instance
 local template: TextButton
 local defaultColor: Color3
--- Set true only when every required GUI part resolved. Guards Start so a missing
--- VotingUI never blocks the client loader or errors at runtime.
+-- True only when every required GUI part resolved; guards Start against a missing VotingUI.
 local enabled = false
 
 local buttons: { [string]: { button: TextButton, tally: TextLabel } } = {}
@@ -113,10 +92,7 @@ local function onVoteResolved(_winner: string)
 end
 
 function VotingController:Init()
-	-- All lookups are time-bounded so a missing/half-built VotingUI disables this
-	-- controller instead of infinite-yielding and stalling the whole module loader.
-	-- The MapButtonTemplate now lives INSIDE the VotingUI ScreenGui (a Rojo-synced
-	-- script can't carry child instances), found recursively.
+	-- Time-bounded lookups so a missing VotingUI disables this controller, not stalls the loader.
 	local playerGui = player:WaitForChild("PlayerGui")
 	screenGui = playerGui:WaitForChild("VotingUI", 10) :: ScreenGui
 	if not screenGui then

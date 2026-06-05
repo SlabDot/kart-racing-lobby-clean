@@ -1,12 +1,7 @@
 --!strict
+-- Copyright (c) 2026 Catalinz9. All Rights Reserved. Part of the proprietary kart system -- unauthorized use prohibited. See LICENSE. Contact: github.com/SlabDot
 --@title: SpeedHUD
---[[@description:
-	Small bottom-center speedometer: a live speed readout plus a thin fill bar
-	showing speed as a fraction of top speed. Reads state.velocity (abs, so reverse
-	still reads a magnitude) and stats.BaseTopSpeed. Own-kart, cosmetic, no replication.
-
-	attach(state, stats) -> Handle{ detach }.
-]]
+--[[@description: Top-right speed pill: live speed readout + a fill bar (speed as a fraction of top speed). Own-kart, cosmetic. ]]
 
 local Players = game:GetService("Players")
 local RunService = game:GetService("RunService")
@@ -34,49 +29,55 @@ function SpeedHUD.attach(state: any, stats: any): Handle
 	gui.Parent = pg
 
 	local root = Instance.new("Frame")
-	root.AnchorPoint = Vector2.new(0.5, 1)
-	root.Position = UDim2.new(0.5, 0, 1, -18)
-	root.Size = UDim2.fromOffset(150, 56)
+	root.AnchorPoint = Vector2.new(1, 0)
+	root.Position = UDim2.new(1, -14, 0, 14)
+	root.Size = UDim2.fromOffset(152, 46)
 	root.BackgroundColor3 = Color3.fromRGB(18, 20, 26)
 	root.BackgroundTransparency = 0.25
 	root.BorderSizePixel = 0
 	root.Parent = gui
 	local corner = Instance.new("UICorner")
-	corner.CornerRadius = UDim.new(0, 10)
+	corner.CornerRadius = UDim.new(0, 12)
 	corner.Parent = root
+	local stroke = Instance.new("UIStroke")
+	stroke.Thickness = 1.5
+	stroke.Color = Color3.fromRGB(120, 200, 255)
+	stroke.Transparency = 0.45
+	stroke.Parent = root
 
-	-- Big speed number.
 	local value = Instance.new("TextLabel")
-	value.AnchorPoint = Vector2.new(0.5, 0)
-	value.Position = UDim2.new(0.5, 0, 0, 4)
-	value.Size = UDim2.new(1, 0, 0, 30)
+	value.Name = "Value"
+	value.AnchorPoint = Vector2.new(0, 0)
+	value.Position = UDim2.new(0, 14, 0, 4)
+	value.Size = UDim2.new(0, 82, 0, 28)
 	value.BackgroundTransparency = 1
 	value.Font = Enum.Font.GothamBold
 	value.TextScaled = true
+	value.TextXAlignment = Enum.TextXAlignment.Left
 	value.TextColor3 = Color3.fromRGB(240, 245, 255)
 	value.Text = "0"
 	value.Parent = root
-	-- keep the scaled text from getting huge
 	local valConstraint = Instance.new("UITextSizeConstraint")
-	valConstraint.MaxTextSize = 26
+	valConstraint.MaxTextSize = 28
 	valConstraint.Parent = value
 
 	local unit = Instance.new("TextLabel")
-	unit.AnchorPoint = Vector2.new(0.5, 0)
-	unit.Position = UDim2.new(0.5, 0, 0, 30)
-	unit.Size = UDim2.new(1, 0, 0, 12)
+	unit.Name = "Unit"
+	unit.AnchorPoint = Vector2.new(1, 1)
+	unit.Position = UDim2.new(1, -12, 0, 30)
+	unit.Size = UDim2.new(0, 46, 0, 14)
 	unit.BackgroundTransparency = 1
 	unit.Font = Enum.Font.GothamMedium
-	unit.TextSize = 10
+	unit.TextSize = 11
+	unit.TextXAlignment = Enum.TextXAlignment.Right
 	unit.TextColor3 = Color3.fromRGB(150, 160, 175)
-	unit.Text = "SPD"
+	unit.Text = "km/h"
 	unit.Parent = root
 
-	-- Fill bar at the bottom.
 	local barBg = Instance.new("Frame")
 	barBg.AnchorPoint = Vector2.new(0.5, 1)
-	barBg.Position = UDim2.new(0.5, 0, 1, -6)
-	barBg.Size = UDim2.new(1, -16, 0, 5)
+	barBg.Position = UDim2.new(0.5, 0, 1, -5)
+	barBg.Size = UDim2.new(1, -18, 0, 4)
 	barBg.BackgroundColor3 = BAR_BASE
 	barBg.BackgroundTransparency = 0.3
 	barBg.BorderSizePixel = 0
@@ -106,7 +107,6 @@ function SpeedHUD.attach(state: any, stats: any): Handle
 		value.Text = tostring(math.floor(speed + 0.5))
 		local frac = math.clamp(speed / topSpeed, 0, 1.2)
 		barFill.Size = UDim2.new(math.min(frac, 1), 0, 1, 0)
-		-- Turn the bar hot as you reach / exceed the base top speed (boost/sustain).
 		barFill.BackgroundColor3 = if frac >= 0.99 then BAR_FILL_HOT else BAR_FILL
 	end)
 

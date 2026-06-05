@@ -1,38 +1,19 @@
 --!strict
 --@title: KartConfigs
---@author: wharkk
---@date: 05/17/26
+--@author: Catalinz9
+--@copyright: (c) 2026 Catalinz9. All Rights Reserved. Unauthorized use prohibited. See LICENSE in repo root.
+--@date: 06/03/26
 --[[@description:
-	Single source of truth for per-kart gameplay tunables. PerKart holds
-	only the gameplay-relevant fields. Tuning.World and Tuning.Net hold
-	the world physics and netcode constants that must be identical across
-	every kart.
+	Single source of truth for per-kart gameplay tunables. Catalog loader: each
+	child ModuleScript is a kart descriptor + stats table, discovered at load and
+	indexed by Id (mirrors Shared/Abilities/init.luau).
 
-	Catalog loader: each child ModuleScript under this folder is a single
-	kart descriptor + stats table; they're discovered at load time and
-	indexed by Id. Mirrors the Shared/Abilities/init.luau discovery
-	pattern. To add a new kart drop a ModuleScript next to this init.luau
-	with at minimum {Id, Name, Description, Icon, <PerKart stats>} — no
-	registry edits required.
-
-	resolveForModel(kartId, model) returns a frozen merged table of
-	PerKart with the World and Net fields folded in PLUS the kart's
-	visual-envelope half-extents and OBB center, resolved at spawn-time
-	from Model:GetBoundingBox. Errors loudly when kartId is unknown or
-	the model has no PrimaryPart.
-
-	Half-extents and KartCenter describe the kart's full visual OBB:
-	KartHalfLength / KartHalfHeight / KartHalfWidth are the OBB
-	half-sizes; KartCenter is the offset from rootPart origin to OBB
-	center, in rootPart-local space. Sweep boxes, stuck-check probes,
-	and kart-kart contact projection all key off these values to test
-	against the kart's actual visual envelope.
-
-	The overlap _probe_ has its own shape (an upper band above the
-	Body part) and is computed directly in KartService.spawnKart
-	from the kart model's bounding box and the Body's Y size. It is
-	intentionally NOT a Stats field, so per-kart probe geometry stays
-	a property of the spawned instance, not the config.
+	resolveForModel(kartId, model) returns a frozen merge of PerKart + Tuning.World
+	+ Tuning.Net + the kart's visual-envelope half-extents/OBB center (from
+	Model:GetBoundingBox). KartHalfLength/Height/Width are OBB half-sizes;
+	KartCenter is the rootPart-local offset to OBB center. The overlap _probe_ is
+	NOT a Stats field — it's built in KartService.spawnKart so probe geometry stays
+	per-instance, not per-config.
 
 	Speeds in studs/second, times in seconds, angles in radians.
 ]]
@@ -63,32 +44,25 @@ export type PerKart = {
 	DriftMaxSlipAngle: number,
 	DriftReleaseTau: number,
 
-	-- Mario-Kart drift mechanics.
-	-- Vertical velocity injected on rising edge of input.drift when
-	-- grounded + steered + moving. > GroundContactEpsilon so the kart
-	-- visibly leaves the ground.
+	-- Vertical velocity injected on the rising edge of input.drift when grounded +
+	-- steered + moving.
 	DriftHopSpeed: number,
-	-- Steer-blend multipliers applied to the drift yawRate magnitude.
-	-- Inward = steer aligned with driftDir (tightens the arc), Neutral
-	-- = no steer input (natural drift arc, kart still turns), Outward
-	-- = steer opposed to driftDir (straightens / cancels arc).
+	-- Steer-blend multipliers on the drift yawRate. Inward = steer aligned with
+	-- driftDir (tightens), Neutral = no steer (natural arc), Outward = opposed
+	-- (straightens).
 	DriftSteerInwardMul: number,
 	DriftSteerNeutralMul: number,
 	DriftSteerOutwardMul: number,
-	-- Charge accumulation rate (units/sec) when steered inward and
-	-- moving above DriftMinSpeed. Neutral steer earns the same rate;
-	-- outward steer earns DriftChargeOutwardScale * rate (lower, since
-	-- straightening the kart shouldn't farm tiers).
+	-- Charge rate (units/sec) when inward/neutral above DriftMinSpeed; outward earns
+	-- DriftChargeOutwardScale * rate so straightening doesn't farm tiers.
 	DriftChargeRate: number,
 	DriftChargeOutwardScale: number,
-	-- Charge thresholds for tiers 1/2/3. Crossing them latches the
-	-- tier; releasing drift fires the corresponding boost.
+	-- Thresholds for tiers 1/2/3; crossing latches the tier, releasing fires its boost.
 	DriftTier1Charge: number,
 	DriftTier2Charge: number,
 	DriftTier3Charge: number,
-	-- Release boost magnitudes (studs/sec added to BaseTopSpeed via
-	-- the existing boost max-rule) and durations (seconds) per tier.
-	-- Index 1/2/3 = tier 1/2/3.
+	-- Release boost magnitudes (studs/sec added to BaseTopSpeed via the boost
+	-- max-rule) and durations (seconds) per tier.
 	DriftReleaseBoost1Magnitude: number,
 	DriftReleaseBoost1Duration: number,
 	DriftReleaseBoost2Magnitude: number,
@@ -105,19 +79,13 @@ export type PerKart = {
 	RampLaunchVelocityScale: number,
 	Mass: number,
 
-	-- Sustain-boost: once the kart has been at or above
-	-- SustainBoostSpeedThreshold * naturalTopSpeed for SustainBoostHoldTime
-	-- seconds while throttling, not braking, not drifting, and not
-	-- bounce-stunned, sustainBonus ramps up at SustainBoostRampUpRate
-	-- toward SustainBoostMagnitude and is added to BaseTopSpeed like
-	-- a panel boost. The reference top speed used for the gate excludes
-	-- sustain and panel boost bonuses, so panel activation does not reset
-	-- sustain progress. When the gate breaks (let off throttle, brake,
-	-- drift, drop below threshold, bounce-stun) the timer resets and
-	-- sustainBonus ramps back down at SustainBoostRampDownRate (which
-	-- should be set larger than the ramp-up so falloff is faster than
-	-- buildup). In air the block is skipped so brief hops freeze progress
-	-- rather than reset it.
+	-- After holding >= SustainBoostSpeedThreshold * naturalTopSpeed for
+	-- SustainBoostHoldTime (throttling, not braking/drifting/bounce-stunned),
+	-- sustainBonus ramps up toward SustainBoostMagnitude and adds to BaseTopSpeed.
+	-- The gate's reference top speed excludes sustain + panel boost, so a panel
+	-- doesn't reset progress. Breaking the gate ramps back down at
+	-- SustainBoostRampDownRate (set > ramp-up). Skipped in air so hops freeze, not
+	-- reset, progress.
 	SustainBoostEnabled: boolean,
 	SustainBoostHoldTime: number,
 	SustainBoostMagnitude: number,
@@ -131,6 +99,10 @@ export type Extents = {
 	KartHalfHeight: number,
 	KartHalfWidth: number,
 	KartCenter: Vector3,
+	-- Half-height of the BODY part alone (not the whole-model bounding box, which
+	-- a tall antenna / flag / spoiler inflates). Used to place the wall probe's
+	-- low band on the actual chassis instead of dropping it to curb height.
+	ChassisHalfHeight: number,
 }
 
 export type Stats = PerKart & Tuning.World & Tuning.Net & Extents
@@ -236,6 +208,8 @@ function KartConfigs.resolveForModel(kartId: string, model: Model): Stats
 	out.KartHalfHeight = bbSize.Y / 2
 	out.KartHalfWidth = bbSize.Z / 2
 	out.KartCenter = centerLocal
+	-- From the Body part alone, so a tall decoration doesn't inflate it.
+	out.ChassisHalfHeight = primary.Size.Y / 2
 	return table.freeze(out) :: any
 end
 

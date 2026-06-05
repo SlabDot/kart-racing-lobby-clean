@@ -1,25 +1,7 @@
 --@title: MonetizationController
 --@author: wharkk
 --@date: 04/22/26
---[[@description:
-	Client side wrapper around the Monetization remotes. Typed entry
-	points for prompting purchases and gifts plus signals for every
-	server side event, so UI code never touches RemoteEvents directly.
-
-	API:
-		MonetizationController:PromptGamepass(name)
-		MonetizationController:PromptProduct(name)
-		MonetizationController:GiftGamepass(recipientUserId, name)
-		MonetizationController:GiftProduct(recipientUserId, name)
-
-	Signals:
-		OnPaymentFinished(success)
-		OnPurchaseStatus(status)            -- "Begin" / "End" / "Success"
-		OnGiftSent(recipientName, itemName)
-		OnGiftFailed(recipientName, itemName, reason)
-		OnGiftReceived(gifterName, itemType, itemName)
-		OnGiftValidationFailed(itemName, reason)
-]]
+--[[@description: Client wrapper around the Monetization remotes: typed prompt/gift entry points + signals, so UI never touches RemoteEvents directly. ]]
 
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 

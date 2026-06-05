@@ -1,20 +1,13 @@
 --!strict
+-- Copyright (c) 2026 Catalinz9. All Rights Reserved. Part of the proprietary kart system -- unauthorized use prohibited. See LICENSE. Contact: github.com/SlabDot
 --@title: SuspensionPhysics
 --[[@description:
-	Render-side vertical suspension shared by OwnKartView and RemoteKartView.
-	Snapshots / interpolation carry the driver's hard-snapped (raycast) Y, so a
-	stud-scale ground step lands as a near-instant vertical jump in the rendered
-	pose. groundedStep absorbs it asymmetrically:
-	  * teleport-scale jump  -> snap (unstuck / respawn / FreakyFriday swap),
-	  * ground RISES          -> follow firmly (no wheel clip), via SUSP_UP_TAU,
-	  * ground DROPS          -> fall under SUSP_GRAVITY, clamped at the ground,
-	                             an accelerating droop that reads as shock travel.
-
-	GROUNDED only -- the airborne case differs by view and stays at the call
-	site: the own kart eases its rendered Y toward the (already smooth) physics
-	Y, while a remote kart snaps, because its snapshot interpolation has already
-	smoothed the motion. Returns the updated (y, yVel). Pure; one home for the
-	SUSP_* tuning both views share.
+	Render-side vertical suspension shared by OwnKartView and RemoteKartView. The
+	driver's hard-snapped Y makes a stud-scale ground step a near-instant jump;
+	groundedStep absorbs it asymmetrically: teleport-scale -> snap, ground rises ->
+	follow firmly (SUSP_UP_TAU), ground drops -> droop under SUSP_GRAVITY clamped at
+	the ground. Grounded only (the airborne case stays at the call site). Returns the
+	updated (y, yVel).
 ]]
 
 local MathUtil = require(script.Parent.MathUtil)

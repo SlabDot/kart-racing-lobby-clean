@@ -1,22 +1,10 @@
 --!strict
+-- Copyright (c) 2026 Catalinz9. All Rights Reserved. Part of the proprietary kart system -- unauthorized use prohibited. See LICENSE. Contact: github.com/SlabDot
 --@title: DebugViz
 --[[
-	3D visual debug primitives for the kart system. Each draw call creates
-	a Part (and optional BillboardGui label) parented under
-	workspace._KartDebugViz, with a Debris lifetime for auto-cleanup.
-
-	Designed for immediate-mode use: call drawArrow/drawLine/etc. each frame
-	you want the shape visible. The previous frame's parts fade out via
-	Debris over `lifetime` seconds (default ~0.1s = ~6 render frames at
-	60Hz), producing a short motion trail.
-
-	All parts are anchored, non-collidable, non-query, non-touch, Massless.
-	They won't affect physics or raycasts. Material = Neon so they glow
-	in the dark and pop against the environment.
-
-	Performance: each draw creates 1-2 parts. For a kart with all viz on,
-	that's ~10 parts/frame. At 60Hz with 0.1s lifetime, peak ~60 parts
-	alive. Negligible cost.
+	Immediate-mode 3D debug primitives. Each draw call creates an anchored,
+	non-collidable, Massless Part (+ optional label) under workspace._KartDebugViz
+	with a Debris lifetime, so calling each frame leaves a short motion trail.
 ]]
 
 local Debris = game:GetService("Debris")
@@ -48,8 +36,6 @@ local function newBasePart(): Part
 	p.CanQuery = false
 	p.CanTouch = false
 	p.Massless = true
-	-- SmoothPlastic = matte, no glow. Was Neon (over-bright in dark areas
-	-- and harder to read at a glance).
 	p.Material = Enum.Material.SmoothPlastic
 	p.CastShadow = false
 	return p
@@ -75,7 +61,6 @@ local function attachLabel(part: BasePart, text: string, color: Color3)
 	txt.Parent = bb
 end
 
--- Draw a line segment from p1 to p2 with given color and thickness.
 function DebugViz.drawLine(p1: Vector3, p2: Vector3, color: Color3, thickness: number?, lifetime: number?, label: string?)
 	local v = p2 - p1
 	local len = v.Magnitude
@@ -89,8 +74,7 @@ function DebugViz.drawLine(p1: Vector3, p2: Vector3, color: Color3, thickness: n
 	Debris:AddItem(part, lifetime or DEFAULT_LIFETIME)
 end
 
--- Draw an arrow from origin in direction (vector with magnitude) of given color.
--- Adds a sphere at the tip so direction is visually unambiguous.
+-- Sphere at the tip so direction is visually unambiguous.
 function DebugViz.drawArrow(origin: Vector3, direction: Vector3, color: Color3, label: string?, lifetime: number?)
 	local len = direction.Magnitude
 	if len < 1e-3 then return end
@@ -107,7 +91,6 @@ function DebugViz.drawArrow(origin: Vector3, direction: Vector3, color: Color3, 
 	Debris:AddItem(head, lifetime or DEFAULT_LIFETIME)
 end
 
--- Draw a sphere at pos with given radius, color, and transparency.
 function DebugViz.drawSphere(pos: Vector3, radius: number, color: Color3, transparency: number?, label: string?, lifetime: number?)
 	local s = newBasePart()
 	s.Color = color

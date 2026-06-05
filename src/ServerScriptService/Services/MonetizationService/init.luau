@@ -2,16 +2,10 @@
 --@author: wharkk
 --@date: 04/22/26
 --[[@description:
-	Server side monetization: gamepass + developer product purchases,
-	gifting (gamepasses gifted via a paired GiftProductId so the gifter
-	can always be prompted, even if they already own the pass),
-	GamepassAwards / ProductHandlers hooks, session gift history, and
-	regional pricing arbitrage protection via GetUsersPriceLevelsAsync
-	(sender price level must be >= recipient's to gift).
-
-	Rate limited per player (2/s for purchase prompts, 1/s for gifts).
-	Config lives in sibling modules: GamepassList, GamepassAwards,
-	ProductHandlers.
+	Server-side monetization: gamepass + developer-product purchases, gifting,
+	session gift history, and regional-pricing arbitrage protection (sender price
+	level must be >= recipient's). Rate limited per player. Config lives in sibling
+	modules GamepassList / GamepassAwards / ProductHandlers.
 
 	API:
 		MonetizationService:HasGamepass(player, name): boolean

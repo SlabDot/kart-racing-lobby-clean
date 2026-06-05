@@ -1,9 +1,7 @@
 --!strict
+-- Copyright (c) 2026 Catalinz9. All Rights Reserved. Part of the proprietary kart system -- unauthorized use prohibited. See LICENSE. Contact: github.com/SlabDot
 --@title: KartConfigs/Heavy
---[[@description:
-	Heavy kart descriptor + per-kart stats. Slower top-end, lazier
-	steering, fatter drift payoff. Pure data — no functions.
-]]
+--[[@description: Heavy kart: slower top-end, lazier steering, fatter drift payoff. Pure data. ]]
 
 return {
 	Id = "Heavy",
@@ -21,9 +19,6 @@ return {
 
 	-- Scaled from Default (~0.81x), so Heavy turns ~20% lazier.
 	LowSpeedYawRate = 1.05,
-	-- Matched proportionally to Default's bump (0.65 -> 1.0): Heavy
-	-- 0.55 -> 0.85 keeps the relative gap and gives high-speed corners
-	-- real authority.
 	HighSpeedYawRate = 0.85,
 	YawRateRampSpeed = 18,
 	SteerCurveExp = 0.7,

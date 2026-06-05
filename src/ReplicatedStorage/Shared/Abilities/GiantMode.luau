@@ -1,26 +1,13 @@
 --!strict
 --@title: Abilities.GiantMode
---[[
-	Become a GIANT for a few seconds: the kart + rider + hitbox scale up, you get
-	a bit faster, and you bulldoze — any kart you run into gets shoved away.
 
-	Architecture (mirrors MiniMode, inverted):
-	  * Apply (driver) stamps state.hitboxScale > 1 + hitboxScaleUntil so the
-	    integrator uses a bigger collision box that auto-clears.
-	  * OnServerActivated stamps a sustained Effects.boost (server-authoritative,
-	    replicated) for the "a bit faster" part.
-	  * OnActivated (every client) animates the visual scale-up of the kart and
-	    rider, and — on every NON-giant client — runs a push watcher that shoves
-	    the LOCAL kart away whenever the giant overlaps it (victim-authoritative,
-	    same model as traps: each victim moves their own kart so it replicates).
-]]
+local Runtime = require(script.Parent.Util:WaitForChild("Runtime"))
 
 local Debris = game:GetService("Debris")
 local Players = game:GetService("Players")
 local RunService = game:GetService("RunService")
 
 local Types = require(script.Parent.Parent.Kart:WaitForChild("Types"))
-
 local Karts = require(script.Parent.Util:WaitForChild("Karts"))
 local Scale = require(script.Parent.Util:WaitForChild("Scale"))
 local Assets = require(script.Parent.Util:WaitForChild("Assets"))
@@ -29,38 +16,26 @@ local Effects = require(script.Parent.Util:WaitForChild("Effects"))
 local Scope = require(script.Parent.Util:WaitForChild("Scope"))
 
 local CONFIG = {
-	-- Size multiplier while giant. Apply feeds the SAME factor to the integrator
-	-- hitbox so the visual and collision box agree.
 	GiantScale = 1.8,
-	-- Must match the hitbox window stamped in Apply (state.hitboxScaleUntil).
-	Duration = 10,
+	Duration = 6,
 	TransitionIn = 0.3,
 	TransitionOut = 0.35,
-
-	-- "A bit faster": sustained top-speed bonus (studs/sec added) for the window.
 	BoostMagnitude = 14,
-
-	-- Bulldoze: while giant, any kart within PushRadius gets a shove away. It's a
-	-- repeated small fling (a fling, not knockback, since GroundedStep wipes
-	-- airHorizontalVel — a tiny hop is what makes a ground shove actually land).
-	PushRadiusStuds = 11, -- the giant's "reach" (grows with GiantScale)
-	PushOutStudsSec = 46, -- outward shove strength
-	PushUpStudsSec = 14, -- little hop so the shove registers on the ground
-	PushIntervalSec = 0.45, -- min time between shoves on the same victim
-
+	PushRadiusStuds = 13,
+	PushOutStudsSec = 115,
+	PushUpStudsSec = 46,
+	PushIntervalSec = 0.6,
 	GiantColor = Color3.fromRGB(255, 170, 60),
 }
 
-local ORIG_ATTR = "GiantMode_OrigScale"
-local TOKEN_ATTR = "GiantMode_Token"
+local ORIG_ATTR = Scale.ORIG_ATTR
+local TOKEN_ATTR = Scale.TOKEN_ATTR
 
 local GIANT_SCALE = CONFIG.GiantScale
 local DURATION = CONFIG.Duration
 local TRANSITION_IN = CONFIG.TransitionIn
 local TRANSITION_OUT = CONFIG.TransitionOut
 
--- Sustained stomp dust while giant (procedural fallback). Returned so we can
--- disable + clean it on restore.
 local function makeProceduralDust(body: BasePart): Instance
 	local att = Instance.new("Attachment")
 	att.Name = "GiantMode_Dust"
@@ -85,12 +60,11 @@ local function makeProceduralDust(body: BasePart): Instance
 	return att
 end
 
--- Push watcher: runs on a NON-giant client. While the giant's body overlaps the
--- local kart, shove the local kart outward (throttled). Self-cleans after the
--- giant window. Each victim moves only their own kart, so it replicates cleanly.
+-- Bulldoze push watcher: runs on every NON-giant client and flings its own local kart
+-- when the giant overlaps it (victim-authoritative; can't be a Runtime primitive).
 local function startPushWatcher(giantOwnerId: number)
 	local lp = Players.LocalPlayer
-	if not lp or lp.UserId == giantOwnerId then return end -- the giant doesn't shove itself
+	if not lp or lp.UserId == giantOwnerId then return end
 
 	local scope = Scope.new()
 	local t = 0
@@ -106,7 +80,7 @@ local function startPushWatcher(giantOwnerId: number)
 
 		local away = myBody.Position - giantBody.Position
 		local flat = Vector3.new(away.X, 0, away.Z)
-		if flat.Magnitude <= CONFIG.PushRadiusStuds then
+		if flat.Magnitude <= CONFIG.PushRadiusStuds * GIANT_SCALE then
 			nextPush = t + CONFIG.PushIntervalSec
 			local dir = if flat.Magnitude > 1e-3 then flat else Vector3.new(1, 0, 0)
 			Effects.fling(myKart :: Model, dir, CONFIG.PushOutStudsSec, CONFIG.PushUpStudsSec)
@@ -115,26 +89,30 @@ local function startPushWatcher(giantOwnerId: number)
 	scope:CleanAfter(DURATION + 0.5)
 end
 
-return {
+return Runtime.compile({
 	Id = "GiantMode",
 	Name = "Giant Mode",
 	Icon = "🦣",
 	Description = "Grow into a giant — bigger, a bit faster, and you bulldoze any kart you run into.",
 	Cooldown = 16.0,
-	Config = CONFIG,
-	Apply = function(state: Types.KartState)
-		-- Driver: grow the integrator hitbox for the window (auto-clears via the
-		-- Until timestamp, no restore RPC).
-		state.hitboxScale = GIANT_SCALE
-		state.hitboxScaleUntil = os.clock() + DURATION
-	end,
-	-- Authoritative speed bonus, stamped server-side so it replicates and the
-	-- integrator applies it. Separate from the visual scale below.
-	OnServerActivated = function(ownerId: number)
-		local kart = Karts.findByOwner(ownerId)
-		if not kart then return end
-		Effects.boost(kart, CONFIG.BoostMagnitude, DURATION)
-	end,
+	Shape = "self",
+
+	Steps = {
+		{
+			prim = "apply",
+			on = "driver",
+			fn = function(state: Types.KartState)
+				state.hitboxScale = GIANT_SCALE
+				state.hitboxScaleUntil = os.clock() + DURATION
+				-- ramUntil is consumed cross-client, so it uses the SHARED server clock
+				-- (GetServerTimeNow), unlike the local-only os.clock timers around it.
+				state.ramUntil = workspace:GetServerTimeNow() + DURATION
+				state.cameraGiantUntil = os.clock() + DURATION
+			end,
+		},
+		{ prim = "effect", on = "server", kind = "boost", magnitude = CONFIG.BoostMagnitude, duration = DURATION },
+	},
+
 	OnActivated = function(ownerId: number, _abilityId: string, kartModel: Model?)
 		local kart = kartModel or Karts.findByOwner(ownerId)
 		if not kart or not kart.PrimaryPart then return end
@@ -152,7 +130,6 @@ return {
 		local kartToken = Scale.nextToken(kart, TOKEN_ATTR)
 		local charToken: number? = if character then Scale.nextToken(character, TOKEN_ATTR) else nil
 
-		-- Grow-in burst + sound.
 		if body then
 			if not Assets.spawnVFX("GiantMode", "GrowBurst", workspace, body.CFrame, 1.0, skin) then
 				VFX.burstRing(body.Position, CONFIG.GiantColor, 1, 14, 0.45)
@@ -161,7 +138,6 @@ return {
 			Assets.playSound("GiantMode", "Grow", body, 0.8, skin)
 		end
 
-		-- Sustained stomp dust: asset attachment if available, else procedural.
 		local dustHolder: Instance? = nil
 		if body then
 			local clone = Assets.get("GiantMode", "VFX/Dust", skin)
@@ -188,17 +164,13 @@ return {
 			end
 		end
 
-		-- Animated grow for kart + character.
 		task.spawn(Scale.tween, kart, kart:GetScale(), kartOriginal * GIANT_SCALE, TRANSITION_IN)
 		if character and character.PrimaryPart and charOriginal then
 			task.spawn(Scale.tween, character, character:GetScale(), charOriginal * GIANT_SCALE, TRANSITION_IN)
 		end
 
-		-- Bulldoze: every non-giant client shoves its own kart when overlapped.
 		startPushWatcher(ownerId)
 
-		-- Shrink back slightly before the hitbox auto-clears so the visual lands
-		-- at normal size right as the integrator resets.
 		task.delay(DURATION - TRANSITION_OUT, function()
 			local kartCurrent = kart.Parent and Scale.tokenStillCurrent(kart, TOKEN_ATTR, kartToken)
 			if kartCurrent then
@@ -216,14 +188,13 @@ return {
 				task.spawn(Scale.tween, character, character:GetScale(), charOriginal, TRANSITION_OUT)
 			end
 
-			if kartCurrent and dustHolder and dustHolder.Parent then
+			if dustHolder and dustHolder.Parent then
 				for _, d in dustHolder:GetDescendants() do
 					if d:IsA("ParticleEmitter") then d.Enabled = false end
 				end
 				Debris:AddItem(dustHolder, 1)
 			end
 
-			-- Shrink-out burst at the end of the restore tween.
 			task.delay(TRANSITION_OUT, function()
 				local now = Karts.getBody(kart)
 				if not now then return end
@@ -234,4 +205,4 @@ return {
 			end)
 		end)
 	end,
-}
+})

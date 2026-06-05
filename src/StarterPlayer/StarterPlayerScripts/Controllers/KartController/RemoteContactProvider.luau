@@ -1,24 +1,12 @@
 --!strict
+-- Copyright (c) 2026 Catalinz9. All Rights Reserved. Part of the proprietary kart system -- unauthorized use prohibited. See LICENSE. Contact: github.com/SlabDot
 --@title: RemoteContactProvider
 --[[
-	Owns the client-side kart-vs-kart contact prediction. Watches Workspace.Karts
-	for sibling karts, keeps a spatial index of their SnapPosition attributes,
-	and on each tick produces:
-	  * an updated preTickInfoByProbe table for Tick.run's bump resolver,
-	  * a preTickOwnContacts list for the upcoming tick's broad phase.
-
-	Also produces the RaycastParams / OverlapParams that exclude other karts'
-	models from world raycasts (so wall queries don't trip on neighbour kart
-	geometry).
-
-	Constructor returns a handle:
-	  provider.preTickContacts: { BasePart }      -- table reference, stable
-	  provider.getKartContact(probe): info?        -- live lookup
-	  provider.captureContacts()                   -- call once per fixedStep
-	  provider.makeRaycastParams(): RaycastParams
-	  provider.makeOverlapParams(): OverlapParams
-	  provider.onFiltersChanged: Signal-ish (subscribe(cb): unsubscribe)
-	  provider.detach()
+	Client-side kart-vs-kart contact prediction. Watches Workspace.Karts, keeps a
+	spatial index of sibling karts' SnapPosition, and each tick produces the
+	preTickInfoByProbe table for Tick.run's bump resolver plus a preTickOwnContacts
+	broad-phase list. Also makes the RaycastParams / OverlapParams that exclude other
+	karts so wall queries don't trip on neighbour geometry. See the Provider type below.
 ]]
 
 local CollectionService = game:GetService("CollectionService")
@@ -186,9 +174,8 @@ function RemoteContactProvider.new(opts: Options): Provider
 		local ownCenterX = ownState.position.X + ownOffset.X
 		local ownCenterZ = ownState.position.Z + ownOffset.Z
 
-		-- Refresh node positions in case a remote SnapPosition arrived but
-		-- the AttributeChanged listener hasn't fired yet (race with frame
-		-- ordering).
+		-- Refresh node positions in case a SnapPosition arrived but its
+		-- AttributeChanged listener hasn't fired yet (frame-ordering race).
 		for probe, node in nodes do
 			local model = modelByProbe[probe]
 			local body = if model then model:FindFirstChild("Body") :: BasePart? else nil
@@ -202,18 +189,10 @@ function RemoteContactProvider.new(opts: Options): Provider
 		local broadMargin = 1.0 + math.abs(ownState.velocity) * stats.FixedDt
 		local queryRadius = math.sqrt(stats.KartHalfLength * stats.KartHalfLength + stats.KartHalfWidth * stats.KartHalfWidth) + broadMargin + 96
 		local candidates = octree:RadiusSearch(contactQueryPosition(Vector3.new(ownCenterX, 0, ownCenterZ)), queryRadius)
-		-- Magnet pairs (and any future "paired no-collide" effects) skip
-		-- the kart-vs-kart contact resolver so the integrator doesn't
-		-- generate pendingImpulse / pendingSeparation between two karts
-		-- that are explicitly meant to ghost through each other. The
-		-- Roblox CollisionGroup path (MagnetActive ↔ MagnetActive = false)
-		-- handles physics-engine collision; this path handles the custom
-		-- contact predictor — different pipelines, both need to opt out.
-		-- Synced server clock. Effect_NoCollide_Until is stamped server-side
-		-- (Effects.luau, on workspace:GetServerTimeNow()) and SnapTimestamp
-		-- below is server-stamped too — os.clock() here is a different
-		-- per-process timeline, so the comparisons would be garbage in a real
-		-- (non-local) server.
+		-- No-collide pairs skip the custom contact resolver (the CollisionGroup path
+		-- handles physics-engine collision separately; both pipelines must opt out).
+		-- Must use server time, not os.clock(): Effect_NoCollide_Until and SnapTimestamp
+		-- are server-stamped, so a per-process os.clock() would compare garbage.
 		local nowClock = workspace:GetServerTimeNow()
 		local ownNoCollideUntil = kartModel:GetAttribute("Effect_NoCollide_Until")
 		local ownNoColActive = typeof(ownNoCollideUntil) == "number" and nowClock <= ownNoCollideUntil
@@ -224,8 +203,7 @@ function RemoteContactProvider.new(opts: Options): Provider
 			if ownNoColActive then
 				local rUntil = model:GetAttribute("Effect_NoCollide_Until")
 				if typeof(rUntil) == "number" and nowClock <= rUntil then
-					-- Both karts in a no-collide window: ghost through each
-					-- other. Other (non-paired) karts still bump normally.
+					-- Both in a no-collide window: ghost through each other.
 					continue
 				end
 			end
@@ -277,10 +255,8 @@ function RemoteContactProvider.new(opts: Options): Provider
 			local cosRY = math.cos(rYaw)
 			local sinRY = math.sin(rYaw)
 			local rFwdX, rFwdZ = -cosRY, sinRY
-			-- Scale own and remote half-extents by the configured hitbox
-			-- scale so the contact threshold matches the visual chassis
-			-- (not the full model BB, which includes spoilers / antennas
-			-- and made kart-vs-kart bumps trigger from too far away).
+			-- Scale half-extents by the hitbox scale so the threshold matches the
+			-- visual chassis, not the full BB (spoilers/antennas bumped from too far).
 			local hbs = stats.KartHitboxScale or 1.0
 			local rOwn = (math.abs(stats.KartHalfLength * (ownFwdX * nx + ownFwdZ * nz))
 				+ math.abs(stats.KartHalfWidth * (ownFwdZ * nx - ownFwdX * nz))) * hbs
@@ -292,14 +268,8 @@ function RemoteContactProvider.new(opts: Options): Provider
 				table.insert(preTickOwnContacts, probe)
 			end
 
-			-- Toggled by workspace.Kart_ContactLog = true. Prints the
-			-- contact geometry so you can see when a kart's effective
-			-- hitbox is bigger than expected (e.g. AFK kart whose
-			-- bounding box has somehow ballooned). Shows the remote
-			-- kart's BB size, the projected half-extents (rOwn/rRemote),
-			-- the actual contact distance, and the contact threshold.
-			-- Compare rHalfLength/rHalfWidth between karts to spot
-			-- abnormally large bounding boxes.
+			-- Kart_ContactLog: dump contact geometry to spot a kart whose effective
+			-- hitbox ballooned past expected (compare rHalfLength/rHalfWidth).
 			if trigger and workspace:GetAttribute("Kart_ContactLog") == true then
 				print(string.format(
 					"[Contact] %s  bbSize=(%.2f x %.2f)  rOwn=%.2f rRemote=%.2f  dist=%.2f  threshold=%.2f  ownV=%.1f",

@@ -1,27 +1,15 @@
 --!strict
+-- Copyright (c) 2026 Catalinz9. All Rights Reserved. Part of the proprietary kart system -- unauthorized use prohibited. See LICENSE. Contact: github.com/SlabDot
 --@title: TeamSwitchHUD
---[[
-	Dev / test panel to flip your own team without going through
-	matchmaking. Three buttons (Red / Blue / FFA), top-right corner.
-
-	Behavior:
-	  * Clicking fires KartSetTeam RemoteEvent with the chosen team id.
-	  * Server validates against the whitelist (Red/Blue/FFA), writes
-	    the profile, and re-stamps the kart Model TeamId attribute.
-	  * The current team button is highlighted; updates when the local
-	    kart's TeamId attribute changes (server reply / matchmaking).
-
-	Lives client-side. Toggles with `T` (configurable below) so the
-	HUD stays out of the way when you're not testing.
-]]
+--[[ Dev panel to flip your own team (Red / Blue / FFA) without matchmaking. Toggles with T. ]]
 
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
-local UserInputService = game:GetService("UserInputService")
 local Workspace = game:GetService("Workspace")
 
 local Karts = require(ReplicatedStorage:WaitForChild("Shared")
 	:WaitForChild("Abilities"):WaitForChild("Util"):WaitForChild("Karts"))
+local MenuManager = require(script.Parent.Parent:WaitForChild("MenuManager"))
 
 local TOGGLE_KEY = Enum.KeyCode.T
 
@@ -131,8 +119,7 @@ local function build()
 
 	watchLocalKart()
 
-	-- The local kart Model is rebuilt on respawn; re-watch on kart-folder
-	-- additions so the highlight stays in sync.
+	-- Kart Model is rebuilt on respawn; re-watch on folder additions to keep the highlight in sync.
 	local kartsFolder = Workspace:WaitForChild("Karts")
 	kartsFolder.ChildAdded:Connect(function(child)
 		if child:IsA("Model") and child:GetAttribute("OwnerUserId") == lp.UserId then
@@ -143,12 +130,16 @@ end
 
 function TeamSwitchHUD.start()
 	build()
-	UserInputService.InputBegan:Connect(function(input, processed)
-		if processed then return end
-		if input.KeyCode == TOGGLE_KEY and screenGui then
-			screenGui.Enabled = not screenGui.Enabled
-		end
-	end)
+	-- Managed menu: MenuManager owns the T hotkey, Escape, and exclusivity.
+	MenuManager.register("TeamSwitch", {
+		key = TOGGLE_KEY,
+		group = "panel",
+		setOpen = function(open)
+			if screenGui then
+				screenGui.Enabled = open
+			end
+		end,
+	})
 end
 
 return TeamSwitchHUD

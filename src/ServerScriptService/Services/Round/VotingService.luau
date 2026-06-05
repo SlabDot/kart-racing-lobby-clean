@@ -1,16 +1,11 @@
 --@title: VotingService
---@author: wharkk
+--@author: Catalinz9
 --@date: 04/23/26
 --[[@description:
-	Map voting. Opens a vote with a fixed list of candidate maps;
-	every player gets one transferable vote. Clicking a different
-	map transfers the vote instead of duplicating it. Closing the
-	vote returns the candidate with the most votes; ties are broken
-	randomly between the top ranks, and if nobody voted the winner
-	is a random candidate.
-
-	Candidate selection happens up in RoundService; this service
-	only handles the vote itself.
+	Map voting over a fixed candidate list. Every player gets one transferable vote
+	(re-clicking moves it). Close returns the top candidate, breaking ties randomly;
+	a no-vote close picks a random candidate. Candidate selection lives in
+	RoundService.
 
 	Remotes:
 		OpenVote (S->C)      { candidates: { { name, displayName, imageId } }, duration: number }

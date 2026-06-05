@@ -1,32 +1,14 @@
 --!strict
 --@title: Abilities.Util.Scope
 --[[
-	Lightweight resource tracker for ability OnActivated bodies. One
-	Scope per activation: every spawned Instance, RBXScriptConnection,
-	and cleanup function gets handed to it; calling :Clean() once at
-	the end (or on early abort) disposes them all in reverse order.
+	Lightweight resource tracker for ability OnActivated bodies. One Scope per
+	activation: hand it every spawned Instance / RBXScriptConnection / cleanup fn,
+	then call :Clean() once (end or early abort) to dispose them all in reverse.
+	Mainly catches leaked Heartbeat connections and folds an effect up cleanly when
+	the activator's kart dies mid-effect.
 
-	Why every ability needs it:
-	  * Heartbeat connections leak otherwise — even after the visual
-	    is gone, the closure keeps firing every frame.
-	  * Tweens and Sounds parented to a Part get cleaned by Debris on
-	    the Part, but free-standing TweenService:Create results need
-	    Tween:Cancel/Destroy if the ability aborts.
-	  * When the activator's kart is destroyed mid-effect (death /
-	    respawn), the ability should fold up cleanly instead of erroring
-	    every Heartbeat against a nil parent.
-
-	Pattern:
-		local Scope = require(script.Parent.Util:WaitForChild("Scope"))
-		...
-		local s = Scope.new()
-		s:Add(somePart)
-		s:Connect(RunService.Heartbeat, function() ... end)
-		s:Add(function() print("custom cleanup") end)
-		task.delay(DURATION, function() s:Clean() end)
-
-	Items added after :Clean has run are disposed immediately (safe to
-	call helpers that may complete after the scope is gone).
+	Items added after :Clean has run are disposed immediately (safe to call helpers
+	that may complete after the scope is gone).
 ]]
 
 local Scope = {}
@@ -56,9 +38,7 @@ local function disposeOne(item: any)
 	end
 end
 
--- Add an Instance, RBXScriptConnection, or function to the scope. The
--- input is returned so calls can be chained inline:
---   local part = s:Add(Instance.new("Part"))
+-- Add an Instance, RBXScriptConnection, or function. Returns the input for chaining.
 function Scope.Add<T>(self: Scope, item: T): T
 	if self.dead then
 		disposeOne(item)

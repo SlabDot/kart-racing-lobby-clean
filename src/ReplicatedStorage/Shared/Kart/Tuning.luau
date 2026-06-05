@@ -1,24 +1,15 @@
 --!strict
 --@title: Tuning
---@author: wharkk
---@date: 05/10/26
+--@author: Catalinz9
+--@copyright: (c) 2026 Catalinz9. All Rights Reserved. Unauthorized use prohibited. See LICENSE in repo root.
+--@date: 06/03/26
 --[[@description:
-	Shared world physics and netcode constants. Not per-kart. These
-	values must be identical between server and client and across
-	every kart entry in KartConfigs, because they govern the shared
-	simulation clock and physics world.
-
-	World holds the physics constants the integrator and surface
-	query share regardless of which kart is rolling on top of them
-	(Gravity, off-road defaults, wall-overlap loop bounds, ground
-	probe geometry).
-
-	Net holds the simulation clock constant. FixedDt differing between
-	client and server would break any rollback / replay path.
-
-	KartConfigs.resolveForModel merges these into the per-kart Stats
-	table consumers take alongside model-derived half-extents, so every
-	consumer sees one flat bag indexed by the same field names.
+	Shared world physics + netcode constants (not per-kart). Must be identical
+	between server and client and across every KartConfigs entry, since they govern
+	the shared simulation clock and physics world. World holds physics constants the
+	integrator + surface query share; Net holds FixedDt (a client/server mismatch
+	breaks rollback/replay). KartConfigs.resolveForModel merges these into the
+	per-kart Stats table.
 ]]
 
 export type World = {
@@ -43,12 +34,22 @@ export type World = {
 	KartHitboxScale: number,
 	BounceMagnitudeBoost: number,
 	BounceYawSpinFactor: number,
+	WallSlideCollapseFraction: number,
 	WallRideEnabled: boolean,
 	WallRideMinEntrySpeed: number,
 	WallRideDetachSpeed: number,
 	WallRideGravityScale: number,
 	WallRideMaxNormalY: number,
 	WallRideEntryLift: number,
+	-- ── Sim-side suspension (Kart_SimSusp) ──
+	SuspFreq: number,
+	SuspMaxPenetration: number,
+	SuspTeleportSnap: number,
+	NormalTau: number,
+	NormalDeadbandRad: number,
+	GroundStickBand: number,
+	RampSlopePersistTicks: number,
+	WheelHoldMaxTicks: number,
 }
 
 export type Net = {
@@ -57,113 +58,116 @@ export type Net = {
 
 local World: World = {
 	Gravity = 80,
-	-- MinRampAngle is the threshold for the air-branch ramp launch
-	-- (upward verticalVel when leaving ground on a sloped surface). 5° was
-	-- so low that any bumpy road triggered launches and the kart felt like
-	-- it was teleporting upward. Raised to 15° = real ramps still launch,
-	-- bumps don't.
+	-- Slope threshold for the air-branch ramp launch (upward verticalVel when
+	-- leaving a sloped surface): high enough that bumpy road doesn't launch.
 	MinRampAngle = math.rad(45),
-	-- RampRollbackMinAngle controls when gravity-along-slope adds velocity
-	-- on a coasting kart. 5° was too low (slight road grade kept the kart
-	-- coasting forever). 12° = only noticeable downhills cause coast accel.
+	-- Slope threshold above which gravity-along-slope adds velocity to a coasting
+	-- kart, so only noticeable downhills cause coast accel.
 	RampRollbackMinAngle = math.rad(12),
 	RampRollbackMultiplier = 1.0,
 	GroundProbeExtra = 500,
 	GroundContactEpsilon = 1.5,
 	DefaultOffRoadSpeedMult = 0.55,
 	DefaultOffRoadAccelMult = 0.6,
-	-- Per-iteration push distance × max iterations = escape budget per tick.
-	-- Kept gentle: the slide projection already prevents penetration during
-	-- normal motion; this push is the safety net for cases where the kart
-	-- still ends up overlapping (corner geometry, fast tangent contact). A
-	-- big budget here (5+ studs) makes contact feel like a teleport because
-	-- the kart visibly jumps along the wall normal. 0.1 × 5 = 0.5 studs
-	-- max push per pass is below what the eye reads as a snap, while still
-	-- clearing typical sub-stud penetration in 2-3 ticks of contact.
+	-- Per-iteration push distance × max iterations = escape budget per tick. Kept
+	-- gentle (slide projection already prevents penetration in normal motion; this
+	-- is the safety net for corner/fast-tangent overlap). A big budget reads as a
+	-- teleport along the wall normal; 0.1 × 5 = 0.5 studs/pass is below a visible
+	-- snap while still clearing sub-stud penetration in 2-3 ticks.
 	WallOverlapPushDistance = 0.1,
 	WallOverlapMaxIterations = 5,
-	-- WALL bounce feel (kart-vs-kart has its OWN knobs below). Energy-losing
-	-- reflection: the kart should FOLLOW the road with walls nudging it back
-	-- on course, not ping off them. kick = (1 + Restitution) * BounceMagnitudeBoost
-	-- * approach, capped at the pre-tick speed so a wall can't add energy. At
-	-- R=0.5, boost=0.9 a hit returns ~1.35x approach along the normal, then the
-	-- cap + yaw snap keep it from pinballing.
+	-- WALL bounce feel (kart-vs-kart has its own knobs below). Energy-losing
+	-- reflection so the kart follows the road with walls nudging it back on course:
+	-- kick = (1 + Restitution) * BounceMagnitudeBoost * approach, capped at the
+	-- pre-tick speed so a wall can't add energy.
 	Restitution = 0.5,
 	ImpulseMagnitudeCap = 3000,
 	MaxSeparationPush = 2.5,
 	BounceStunTicks = 5,
-	-- ── Kart-vs-kart contact ─────────────────────────────────────────────
-	-- Rethought as a clean momentum-conserving impulse (see Integrator's kart
-	-- contact block): the contact impulse is applied straight to the velocity
-	-- vector, changing only the NORMAL component and preserving the TANGENTIAL,
-	-- so rubbing keeps your speed and only real rams redirect you. Rear-ends
-	-- punt the kart ahead. None of the old "zero velocity + kick + tangent damp
-	-- + stun + drift cancel" stack -- that compounding is what made a bump feel
-	-- like hitting a wall.
+	-- Kart-vs-kart contact: a momentum-conserving impulse applied straight to the
+	-- velocity vector, changing only the normal component and preserving the
+	-- tangential, so rubbing keeps your speed and only real rams redirect you.
 	--
-	-- Throttle/drift freeze ticks on a bump. 0 = control + powerslide never
-	-- pause, so you keep driving and drifting THROUGH contact (the competitive
-	-- bumper feel). Raise to 1-2 only if hard rams need a beat to read.
+	-- Throttle/drift freeze ticks on a bump. 0 = control + powerslide never pause,
+	-- so you drive/drift through contact. Raise to 1-2 only if hard rams need a beat.
 	KartBounceStunTicks = 0,
-	-- Normal-direction closing speed (studs/sec) a contact must exceed to be a
-	-- BUMP (gets the rebound impulse). Below it the contact is a RUB: pure
-	-- gentle separation with full speed + drift kept, so you can lean
-	-- side-by-side and trade paint. Higher = more contact is harmless rubbing;
-	-- lower = more taps register as bumps.
+	-- Normal-direction closing speed (studs/sec) a contact must exceed to BUMP
+	-- (rebound impulse). Below it is a RUB: gentle separation with full speed + drift
+	-- kept, so you can lean side-by-side. Higher = more contact is harmless rubbing.
 	KartBumpMinClosing = 14,
-	-- Kart-vs-kart restitution, SEPARATE from the wall Restitution above so
-	-- softening car contact never makes wall hits mushy. How much closing
-	-- speed bounces back vs. is absorbed/redirected: 0 = fully inelastic
-	-- (momentum merges, rear-ends punt cleanly, no pop), 1 = fully elastic
-	-- (springy). 0.25 = mostly absorb with a slight readable pop. THE main
-	-- "how hard do bumps feel" lever -- raise for poppier, lower for softer.
+	-- Kart-vs-kart restitution, separate from the wall Restitution so softening car
+	-- contact never makes wall hits mushy. How much closing speed bounces back: 0 =
+	-- inelastic (rear-ends punt cleanly, no pop), 1 = springy. The main "how hard do
+	-- bumps feel" lever.
 	KartRestitution = 0.25,
-	-- Mild yaw twist when you get clipped on the side (kart-only; wall spin is
-	-- BounceYawSpinFactor). Scaled by the impulse so a harder clip turns you
-	-- more. Keep small -- a nudge to your heading, not a spin-out.
+	-- Mild yaw twist when clipped on the side (kart-only; wall spin is
+	-- BounceYawSpinFactor), scaled by the impulse. Small -- a heading nudge.
 	KartBounceYawSpinFactor = 0.005,
-	-- ─────────────────────────────────────────────────────────────────────
-	-- Slightly under-elastic when combined with R=0.5: bounce reads
-	-- clearly but the speed-cap in the integrator prevents pinball.
+	-- Slightly under-elastic with R=0.5: bounce reads clearly but the integrator's
+	-- speed-cap prevents pinball.
 	BounceMagnitudeBoost = 0.9,
-	-- Subtle but readable yaw spin on side hits. ≈14° on a 30
-	-- stud/sec side hit — kart visibly reacts, doesn't spin out.
+	-- Subtle but readable yaw spin on side hits (≈14° on a 30 stud/sec side hit).
 	BounceYawSpinFactor = 0.008,
-	-- Scales the kart's collision footprint (rOwn/rRemote) without
-	-- changing the underlying model bounding box. 1.0 = use the full
-	-- model BB (includes spoilers / decorations / antennas — kart's
-	-- hitbox often extends well past the visual chassis). 0.85 ≈
-	-- "use the visible body, ignore the trim". Drop further if karts
-	-- still feel like they collide from too far away.
+	-- Head-on collapse: when a wall slide retains less than this fraction of the
+	-- pre-slide motion, drop the leftover so the kart doesn't crumb perpendicular to
+	-- the wall. Lower = keeps sliding on more head-on hits (only a near-perpendicular
+	-- slam stops dead); 0.25 ~ scrapes through up to ~75deg-into-the-wall hits.
+	WallSlideCollapseFraction = 0.25,
+	-- Scales the kart's collision footprint without changing the model bbox. 1.0 =
+	-- full BB (spoilers/decorations included, often past the visual chassis); 0.85 ≈
+	-- the visible body. Drop further if karts collide from too far away.
 	KartHitboxScale = 0.85,
-	-- ── Wall riding ───────────────────────────────────────────────────────
-	-- Opt-in: drive/jump into a part tagged "WallRide" (CollectionService) with
-	-- enough speed and the kart clings and glides along it instead of stopping
-	-- or plummeting. Inert until walls are tagged, so this can ship on by
-	-- default. Set false to disable the whole feature regardless of tags.
+	-- ── Wall riding ──
+	-- Opt-in: drive/jump into a "WallRide"-tagged part with enough speed and the kart
+	-- clings and glides instead of stopping/plummeting. Inert until walls are tagged.
+	-- false disables the whole feature regardless of tags.
 	WallRideEnabled = false,
-	-- Along-wall speed needed to START a ride. Below this a tagged wall behaves
-	-- like any other wall (you just slide/stop normally). Keeps slow bonks from
-	-- sticking you to the wall.
+	-- Along-wall speed needed to START a ride; below it a tagged wall behaves
+	-- normally. Keeps slow bonks from sticking you to the wall.
 	WallRideMinEntrySpeed = 45,
-	-- While riding, if along-wall speed decays below this you peel off and drop.
-	-- Lower than entry so there's hysteresis (you don't flicker on/off near the
-	-- entry threshold).
+	-- Along-wall speed below which you peel off and drop. Lower than entry for
+	-- hysteresis (no flicker near the entry threshold).
 	WallRideDetachSpeed = 22,
-	-- Gravity multiplier while riding. The whole point: << 1 turns a plummet
-	-- into a glide. 0 = ride dead-level along the wall; 0.25 = drift gently
-	-- downward as you ride (matches "forwards and maybe down").
+	-- Gravity multiplier while riding (<< 1 turns a plummet into a glide). 0 = ride
+	-- dead-level; 0.25 = drift gently downward.
 	WallRideGravityScale = 0.25,
-	-- Only walls at least this vertical can be ridden: |faceNormal.Y| must be
-	-- <= this. 0.5 ≈ steeper than ~60° from horizontal. Stops ramps / banked
-	-- road (which are tagged differently anyway) from ever counting as ride
-	-- walls even if someone mis-tags one.
+	-- Only walls with |faceNormal.Y| <= this can be ridden (0.5 ≈ steeper than ~60°
+	-- from horizontal), so a mis-tagged ramp/banked road never counts.
 	WallRideMaxNormalY = 0.5,
-	-- Upward kick (studs/sec) given when a ride STARTS from the ground, just
-	-- enough to lift the kart off the floor onto the wall face so it doesn't
-	-- instantly re-land — NOT a big climb (a large value rockets it up the wall
-	-- and off the top). 0 = no lift (rides level/down only).
+	-- Upward kick (studs/sec) on a ground-started ride, just enough to lift the kart
+	-- onto the face so it doesn't instantly re-land (a large value rockets it off the
+	-- top). 0 = no lift.
 	WallRideEntryLift = 12,
+
+	-- ── Sim-side suspension (Kart_SimSusp) ──
+	-- Deterministic critically-damped vertical follow that REPLACES the per-tick hard
+	-- Y-snap when workspace.Kart_SimSusp is true, run in the 60Hz fixed step so the
+	-- authoritative Body.CFrame.Y is already smooth and spectators inherit it.
+	-- Chassis spring natural frequency (Hz); k=(2*pi*f)^2, c=2*sqrt(k) (zeta=1,
+	-- critically damped: fastest settle, no overshoot/chatter). Lower = floatier.
+	SuspFreq = 6,
+	-- Max studs the chassis may dip below its rest height before a hard clamp, so a
+	-- fast drop into rising ground can't sink the body through the road for a frame.
+	SuspMaxPenetration = 0.5,
+	-- Delta (studs) between rest height and chassisY past which the spring snaps
+	-- instantly instead of easing — preserves the teleport/unstuck/respawn escape.
+	SuspTeleportSnap = 6,
+	-- Time constant (s) for ground-normal smoothing: the 4-ray normal is noisy on
+	-- bumpy/tessellated ground; easing it here feeds clean tilt + ramp-rollback.
+	NormalTau = 0.12,
+	-- Skip normal re-targeting under this angular change (rad) so micro-noise doesn't
+	-- perpetually nudge the smoothed normal.
+	NormalDeadbandRad = math.rad(1.5),
+	-- The kart stays grounded while chassisY is within this many studs above rest
+	-- height. Set near the mountable-step height so a curb/step keeps you grounded.
+	GroundStickBand = 2.5,
+	-- A slope must persist this many consecutive ticks before ramp-rollback injects
+	-- velocity, so a single-tick normal spike on a seam adds nothing.
+	RampSlopePersistTicks = 2,
+	-- Bound (ticks) on the per-wheel last-good ground cache: a wheel that stops
+	-- hitting holds its height this long so a 4->3 hit-count transition doesn't step
+	-- the averaged groundY; past it, it's a true miss.
+	WheelHoldMaxTicks = 6,
 }
 
 local Net: Net = {

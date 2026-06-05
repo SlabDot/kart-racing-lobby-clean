@@ -1,21 +1,11 @@
 --!strict
+-- Copyright (c) 2026 Catalinz9. All Rights Reserved. Part of the proprietary kart system -- unauthorized use prohibited. See LICENSE. Contact: github.com/SlabDot
 --@title: Network
 --[[
-	Server-side Zap callback wiring for KartService under the
-	network-ownership sync model.
-
-	Two remote endpoints actually used:
-	  KartCoinDelta      — debug-only signed coin adjust. Studio only.
-	  KartUnstuckRequest — manual respawn request. Cooldowned. Server
-	                       temporarily reclaims physics ownership of the
-	                       Body, raycasts a safe pose, snaps it there, then
-	                       hands ownership back to the driver.
-
-	KartInput / KartSnapshotBatch are dead in this build — the engine's
-	network-owner replication carries the driver's CFrame writes to peers
-	at native rate, so no per-tick input round-trip is needed.
-
-	Rate-limit state is per-player. Cleanup hooks to PlayerRemoving.
+Server-side remote wiring for KartService: the driver pose stream
+(KartPoseUpdate -> Body.CFrame + KartPoseBroadcast), a debug-only coin
+adjust, the cooldowned unstuck request, plus team/equip/drive-enable.
+Rate-limit state is per-player; cleanup hooks to PlayerRemoving.
 ]]
 
 local Players = game:GetService("Players")
@@ -27,11 +17,7 @@ local Wallcast = require(Kart:WaitForChild("Wall"):WaitForChild("Wallcast"))
 local RateLimit = require(Shared:WaitForChild("RateLimit"))
 
 -- All kart/ability networking is on vanilla RemoteEvents under
--- ReplicatedStorage.Events. The previous Zap-codegen route was removed
--- because the regen step was fragile and silently broke any event whose
--- codegen hadn't caught up with the IDL (most visibly: the ability
--- pipeline, which never fired because ZapServer.AbilityActivateRequest
--- was nil after the IDL was extended).
+-- ReplicatedStorage.Events (Zap codegen was too fragile for the hot paths).
 local eventsFolder = ReplicatedStorage:FindFirstChild("Events")
 if not eventsFolder then
 	eventsFolder = Instance.new("Folder")
@@ -57,11 +43,9 @@ local kartUnstuckResultRemote = ensureRemote("KartUnstuckResult", "RemoteEvent")
 local kartSetTeamRemote = ensureRemote("KartSetTeam", "RemoteEvent") :: RemoteEvent
 local kartEquipRequestRemote = ensureRemote("KartEquipRequest", "RemoteEvent") :: RemoteEvent
 local kartEquipResultRemote = ensureRemote("KartEquipResult", "RemoteEvent") :: RemoteEvent
--- Round start-line gate. RoundService locks/unlocks each kart via
--- KartService:SetLockedForRound, which fires this per-driver: enabled=false during
--- Loading/Countdown so the kart sits frozen on the line, enabled=true at GO. The
--- driver client (InputGather) zeros its input while disabled; the server also drops
--- that driver's pose updates (see the lockedByRound gate in the pose handler).
+-- Round start-line gate (per-driver): enabled=false freezes the kart on the
+-- line during Loading/Countdown, enabled=true releases at GO. Driver zeroes
+-- input while disabled; server also drops its pose updates (lockedByRound).
 local kartDriveEnableRemote = ensureRemote("KartDriveEnable", "RemoteEvent") :: RemoteEvent
 
 local Network = {}
@@ -85,11 +69,7 @@ export type Context = {
 	setEquippedKart: (player: Player, kartId: string) -> (boolean, string?),
 }
 
--- Snap inst.state.position/yaw from the live Body before the unstuck
--- raycast — the driver has been writing Body.CFrame for us via network
--- ownership, so the server's cached state may be stale by minutes.
 -- Fired by KartService:SetLockedForRound to flip the per-driver start-line gate.
--- enabled=false freezes the kart (Loading/Countdown); enabled=true releases at GO.
 function Network.setDriveEnabled(player: Player, enabled: boolean)
 	kartDriveEnableRemote:FireClient(player, enabled)
 end
@@ -127,15 +107,9 @@ function Network.attach(ctx: Context)
 		end)
 	end
 
-	-- KartPoseUpdate: high-frequency unreliable pose stream from each driver.
-	-- We apply the driver-supplied position/yaw to their Body's CFrame so
-	-- server-anchored writes replicate to every other client. The pose also
-	-- mirrors to a small set of cosmetic attributes (Drifting / OnGround /
-	-- BoostActive) that RemoteKartView reads for effect syncing.
-	--
-	-- Wired against the vanilla UnreliableRemoteEvent above (not Zap): the
-	-- Zap codegen is stale and the pose hot path can't silently disappear
-	-- when the IDL outruns the regenerated client.
+	-- KartPoseUpdate: high-frequency unreliable pose stream from each driver. We
+	-- write the supplied position/yaw to Body.CFrame so the anchored write
+	-- replicates to peers, and mirror cosmetic attrs (Drifting/OnGround/BoostActive).
 	kartPoseRemote.OnServerEvent:Connect(function(player, position, yaw, velDirAngle, velocity, drift, onGround, boostActive, steer, collided, seq, sendT, driftTier, ramming)
 		if typeof(position) ~= "Vector3" then return end
 		if typeof(yaw) ~= "number" or yaw ~= yaw then return end
@@ -147,42 +121,24 @@ function Network.attach(ctx: Context)
 		local sendTime = if typeof(sendT) == "number" and sendT == sendT then sendT else 0
 		local inst = ctx.karts[player]
 		if not inst then return end
-		-- Start-line lock: while RoundService holds this kart frozen, drop the
-		-- driver's pose stream so a hacked client can't roll off the line before
-		-- GO. The honest client already zeroes its input via KartDriveEnable.
+		-- Start-line lock: drop the pose stream while frozen so a hacked client
+		-- can't roll off the line before GO.
 		if inst.lockedByRound then return end
 		local body = inst.rootPart
 		if not body or not body.Parent then return end
-		-- Lightweight sanity gate: reject teleport-magnitude jumps from
-		-- the last cached pose (1000 studs). Compares against
-		-- inst.state.position rather than body.Position because we no
-		-- longer write body.CFrame per pose update (see below).
+		-- Sanity gate: reject teleport-magnitude jumps (>1000 studs) from the last
+		-- cached pose.
 		local lastPos = inst.state.position or body.Position
 		if (position - lastPos).Magnitude > 1000 then return end
-		-- Write body.CFrame on the server so the kart visibly reflects
-		-- its real pose: Studio server-view shows movement, and any
-		-- server-side script that reads body.Position (raycasts,
-		-- proximity checks, debug UIs) gets fresh data instead of the
-		-- spawn-time snapshot.
-		--
-		-- Trade-off (per the original comment that this replaces):
-		-- Roblox's anchored-part replication ticks at ~20-30Hz, slower
-		-- than the 60Hz KartPoseBroadcast spectators use. If a
-		-- spectator hasn't yet run PivotTo for a given frame, the
-		-- replicated body.CFrame could briefly show. In practice
-		-- spectators' PivotTo runs at render rate (~60+ Hz) and stomps
-		-- the replicated value within the same frame; the worst-case
-		-- micro-flicker is a render-glitch problem, not a sync problem.
-		-- A workspace attribute `Kart_ServerWriteBody = false` disables
-		-- this if a project ever needs the old behavior.
+		-- Write body.CFrame on the server so server-side reads (raycasts, proximity,
+		-- Studio server-view) see the real pose. Spectators rely on the 60Hz
+		-- KartPoseBroadcast below, not this slower anchored replication.
+		-- Kart_ServerWriteBody = false disables this.
 		if workspace:GetAttribute("Kart_ServerWriteBody") ~= false then
-			-- Match Unstuck/Spawn convention: position + Y-only yaw via
-			-- fromOrientation, so the server pose composes identically
-			-- to those code paths and the kart Model PivotTo'd off Body
-			-- lands at the same world transform.
+			-- Y-only yaw via fromOrientation, matching Unstuck/Spawn so the pose composes
+			-- to the same world transform.
 			inst.kartModel:PivotTo(CFrame.new(position) * CFrame.fromOrientation(0, yaw, 0))
 		end
-		-- Cache server state so unstuck / spawn logic stays in sync.
 		inst.state.position = position
 		inst.state.yaw = yaw
 		inst.state.velDirAngle = velDirAngle
@@ -193,32 +149,23 @@ function Network.attach(ctx: Context)
 		inst.kartModel:SetAttribute("Drifting", drift == true)
 		inst.kartModel:SetAttribute("OnGround", onGround == true)
 		inst.kartModel:SetAttribute("BoostActive", boostActive == true)
-		-- Live forward speed scalar (studs/sec). Read by client systems
-		-- that need to know a foreign kart's pace — e.g. Magnetizer
-		-- scales its pull step by the source kart's speed so the pulled
-		-- kart catches up like a speed boost instead of a slow drag.
+		-- Live forward speed (studs/sec). Magnetizer scales its pull by the source
+		-- kart's speed so the pulled kart catches up.
 		inst.kartModel:SetAttribute("Speed", velocity)
-		-- Drift tier (0..3) is the MK mini-turbo charge level. Clamp
-		-- defensively in case a bad client sends garbage; spectators read
-		-- this to switch the spark-color VFX subfolder.
+		-- Drift tier (0..3) mini-turbo charge; clamped against bad clients.
+		-- Spectators read it to switch the spark-color VFX subfolder.
 		local tierNum = if typeof(driftTier) == "number" and driftTier == driftTier
 			then math.clamp(math.floor(driftTier + 0.5), 0, 3) else 0
 		inst.state.driftTier = tierNum
 		inst.kartModel:SetAttribute("DriftTier", tierNum)
-		-- Battering ram (Drift+Nitro): replicated so every spectator's
-		-- RemoteContactProvider knows this kart is plowing and applies a hard
-		-- knockback to itself on contact (server-set attribute = replicates).
+		-- Battering ram (Drift+Nitro): replicated so spectators apply a hard
+		-- knockback to themselves on contact.
 		inst.kartModel:SetAttribute("Ramming", ramming == true)
 
-		-- Broadcast at 60Hz to every other client. Bypasses Roblox's
-		-- anchored-part replication throttling (~20-30Hz) so spectators
-		-- get smooth motion instead of the "kart teleports forward every
-		-- 30ms" feel. Sender excluded because they're already running
-		-- their own integrator locally. The OwnerUserId on the kart model
-		-- is the routing key — spectators apply this pose to whichever
-		-- kart has that owner. Includes velocity (for wheel spin rate)
-		-- and steer (for front-wheel turning visual) so spectators can
-		-- animate the wheels matching the driver's actual inputs.
+		-- Broadcast at 60Hz to every other client, bypassing the slower anchored-part
+		-- replication so spectators get smooth motion. Sender excluded (runs its own
+		-- integrator). OwnerUserId is the routing key; velocity/steer drive wheel
+		-- spin and turning visuals.
 		local ownerId = player.UserId
 		for _, other in Players:GetPlayers() do
 			if other ~= player then
@@ -275,9 +222,8 @@ function Network.attach(ctx: Context)
 			end
 		end
 
-		-- Body is anchored everywhere. Server writes Body.CFrame and the
-		-- new SnapPosition/SnapYaw attributes; the driver's OwnKartView
-		-- rebootstraps from the live Body when it sees UnstuckTick change.
+		-- Server writes Body.CFrame + Snap* attributes; the driver's OwnKartView
+		-- rebootstraps from the live Body when UnstuckTick changes.
 		ctx.rebuildServerCastFilters(inst)
 		syncStateFromBody(inst)
 
@@ -288,25 +234,21 @@ function Network.attach(ctx: Context)
 		end
 
 		ctx.Unstuck.resetKartAt(inst, position, groundNormal, groundInstance)
-		-- Push the new pose through the same attribute channel spectators
-		-- read so they retarget immediately instead of crawling toward the
-		-- old SnapPosition.
+		-- Push the new pose via the Snap* attrs so spectators retarget immediately.
 		inst.kartModel:SetAttribute("SnapPosition", inst.state.position)
 		inst.kartModel:SetAttribute("SnapYaw", inst.state.yaw)
 		inst.kartModel:SetAttribute("SnapVelocity", Vector3.zero)
-		-- Synced server clock so spectators' RemoteContactProvider computes a
-		-- correct time-since-snapshot (os.clock() is per-process, not shared).
+		-- Synced server clock so spectators compute a correct time-since-snapshot
+		-- (os.clock() is per-process, not shared).
 		inst.kartModel:SetAttribute("SnapTimestamp", workspace:GetServerTimeNow())
-		-- Trip the driver-side rebootstrap so its predicted state matches.
 		inst.kartModel:SetAttribute("UnstuckTick", (inst.kartModel:GetAttribute("UnstuckTick") or 0) + 1)
 		inst.lastUnstuckAt = now
 
 		ctx.Unstuck.sendResult(player, true, "Ok", 0)
 	end)
 
-	-- KartSetTeam: dev/test path for flipping a player's team without
-	-- going through matchmaking. Whitelist the legal team values so a
-	-- bad client can't write arbitrary strings into the profile.
+	-- KartSetTeam: dev/test path to flip a player's team. Whitelist legal values
+	-- so a bad client can't write arbitrary strings into the profile.
 	local LEGAL_TEAMS = { Red = true, Blue = true, FFA = true }
 	kartSetTeamRemote.OnServerEvent:Connect(function(player, teamId)
 		if typeof(teamId) ~= "string" or not LEGAL_TEAMS[teamId] then return end

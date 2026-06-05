@@ -20,6 +20,16 @@ local RunService = game:GetService("RunService")
 
 local Scale = {}
 
+-- Shared keys so EVERY scale ability (MiniMode, GiantMode, future ones) reads
+-- the SAME true original and shares ONE supersession token. With per-ability
+-- keys, casting GiantMode while MiniMode is mid-transform made Giant capture the
+-- shrunk 0.55 as "original" and restore to it — the kart got stuck at the wrong
+-- size permanently, and the poisoned attribute corrupted all later casts. One
+-- shared key means captureOriginal always returns the real original and a newer
+-- cast's token cleanly supersedes the older ability's in-flight restore.
+Scale.ORIG_ATTR = "Kart_OrigScale"
+Scale.TOKEN_ATTR = "Kart_ScaleToken"
+
 -- Reads the model's true original scale, persisting it on attribute
 -- `attr` the first time we see this model. Subsequent calls return the
 -- stored value — never the currently-scaled value.

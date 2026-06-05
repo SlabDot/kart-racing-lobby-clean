@@ -1,33 +1,16 @@
 --!strict
+-- Copyright (c) 2026 Catalinz9. All Rights Reserved. Part of the proprietary kart system -- unauthorized use prohibited. See LICENSE. Contact: github.com/SlabDot
 --@title: KartSwitchHUD
 --[[
-	Dev / test panel for hot-swapping the local player's kart without
-	going through the chat-command path (/equipkart) or the legacy
-	KartSwitchController center-screen modal.
-
-	Behavior:
-	  * Reads the kart catalog via KartConfigs.allDescriptors() — one
-	    button per registered kart, rendered "<Icon> <Name>".
-	  * Filters to OwnedKarts from DataController when available so the
-	    panel matches what the server will actually let through. Falls
-	    back to the full catalog if DataController isn't ready (or the
-	    field is missing), so a partially-loaded session still works.
-	  * Click → fires ReplicatedStorage.Events.KartEquipRequest with the
-	    kartId. Server is the source of truth; if the remote isn't
-	    replicated yet the click is a silent no-op.
-	  * Active button is highlighted (green tint) whenever the local
-	    kart Model in workspace.Karts has a KartId attribute matching
-	    that button. Re-paints on KartId attribute change AND on kart
-	    Model re-spawn (server destroys + re-clones on equip).
-
-	Lives client-side. Toggles with `K` so the panel stays out of the
-	way during normal play. Stacks below TeamSwitchHUD on the right
-	edge to avoid overlap.
+	Dev panel for hot-swapping the local kart. One button per kart from
+	KartConfigs.allDescriptors(), filtered to DataController's OwnedKarts when ready
+	(full catalog as fallback). Click fires Events.KartEquipRequest; the server gates.
+	Active button is green-tinted and re-paints on KartId change and kart re-spawn.
+	Toggles with G; stacks below TeamSwitchHUD on the right edge.
 ]]
 
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
-local UserInputService = game:GetService("UserInputService")
 local Workspace = game:GetService("Workspace")
 
 local Karts = require(ReplicatedStorage:WaitForChild("Shared")
@@ -35,8 +18,9 @@ local Karts = require(ReplicatedStorage:WaitForChild("Shared")
 local KartConfigs = require(ReplicatedStorage:WaitForChild("Shared")
 	:WaitForChild("Kart"):WaitForChild("KartConfigs"))
 local DataController = require(script.Parent.Parent:WaitForChild("DataController"))
+local MenuManager = require(script.Parent.Parent:WaitForChild("MenuManager"))
 
-local TOGGLE_KEY = Enum.KeyCode.K
+local TOGGLE_KEY = Enum.KeyCode.G
 local EQUIP_REMOTE_NAME = "KartEquipRequest"
 
 local INACTIVE_BG = Color3.fromRGB(40, 40, 44)
@@ -133,9 +117,8 @@ local function visibleDescriptors(): { Descriptor }
 			table.insert(out, desc)
 		end
 	end
-	-- Defensive: if the profile somehow has OwnedKarts but none match
-	-- the catalog, show the full catalog so the tester isn't locked
-	-- out. The server will still gate the actual equip.
+	-- If OwnedKarts matched nothing in the catalog, fall back to full so the
+	-- tester isn't locked out (server still gates the equip).
 	if #out == 0 then return all end
 	return out
 end
@@ -169,9 +152,8 @@ local function rebuildButtons()
 		local bc = Instance.new("UICorner"); bc.CornerRadius = UDim.new(0, 4); bc.Parent = btn
 		buttons[desc.Id] = btn
 		btn.MouseButton1Click:Connect(function()
-			-- Re-resolve remote per-click in case it replicated after
-			-- panel build. Defensive against missing remote: silent
-			-- no-op, no error. Hook up the equip RPC once it exists.
+			-- Re-resolve the remote per click in case it replicated after build;
+			-- silent no-op if still missing.
 			local r = remote or findEquipRemote()
 			if r then
 				r:FireServer(desc.Id)
@@ -193,9 +175,7 @@ local function build()
 	screenGui.IgnoreGuiInset = true
 	screenGui.Parent = lp:WaitForChild("PlayerGui")
 
-	-- Top-right edge, stacked BELOW TeamSwitchHUD. TeamSwitchHUD lives
-	-- at (1, -16, 0, 80) with size (120, 168) → bottom edge at y≈248.
-	-- Anchor ours at y=260 to leave a small gap.
+	-- Top-right edge, stacked below TeamSwitchHUD (bottom edge ~y=248) with a gap.
 	local frame = Instance.new("Frame")
 	frame.Name = "Panel"
 	frame.AnchorPoint = Vector2.new(1, 0)
@@ -223,7 +203,7 @@ local function build()
 	title.Font = Enum.Font.GothamBold
 	title.TextSize = 12
 	title.TextColor3 = Color3.fromRGB(220, 220, 220)
-	title.Text = "KART (K to toggle)"
+	title.Text = "KART (G to toggle)"
 	title.Parent = frame
 
 	panel = frame
@@ -231,9 +211,7 @@ local function build()
 	rebuildButtons()
 	watchLocalKart()
 
-	-- The local kart Model is destroyed + re-cloned on equip / respawn.
-	-- Re-watch on Karts-folder ChildAdded so the highlight follows the
-	-- new Model.
+	-- Re-watch on Karts ChildAdded so the highlight follows the re-cloned Model.
 	local kartsFolder = Workspace:WaitForChild("Karts")
 	kartsFolder.ChildAdded:Connect(function(child)
 		if child:IsA("Model") and child:GetAttribute("OwnerUserId") == lp.UserId then
@@ -241,9 +219,7 @@ local function build()
 		end
 	end)
 
-	-- React to OwnedKarts changing (grant/revoke) by rebuilding the
-	-- list. Wrapped in pcall like KartSwitchController does — different
-	-- Replica shapes for different keys.
+	-- Rebuild on OwnedKarts change (grant/revoke); pcall'd for varying Replica shapes.
 	pcall(function()
 		DataController:OnChange("OwnedKarts", function(_new, _old)
 			rebuildButtons()
@@ -252,9 +228,8 @@ local function build()
 end
 
 function KartSwitchHUD.start()
-	-- Wait for DataController so the OwnedKarts filter is meaningful
-	-- on first paint. If it never readies (degenerate case), still
-	-- build after a short timeout so the panel is at least usable.
+	-- Wait for DataController so the OwnedKarts filter is meaningful on first paint;
+	-- build after a timeout anyway so the panel is usable if it never readies.
 	task.spawn(function()
 		local readied = false
 		pcall(function()
@@ -269,12 +244,16 @@ function KartSwitchHUD.start()
 		end
 	end)
 
-	UserInputService.InputBegan:Connect(function(input, processed)
-		if processed then return end
-		if input.KeyCode == TOGGLE_KEY and screenGui then
-			screenGui.Enabled = not screenGui.Enabled
-		end
-	end)
+	-- Managed menu: MenuManager owns the G hotkey, Escape-close, and one-panel-open.
+	MenuManager.register("KartSwitch", {
+		key = TOGGLE_KEY,
+		group = "panel",
+		setOpen = function(open)
+			if screenGui then
+				screenGui.Enabled = open
+			end
+		end,
+	})
 end
 
 return KartSwitchHUD

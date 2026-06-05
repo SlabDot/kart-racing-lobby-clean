@@ -3,15 +3,10 @@
 --@author: wharkk
 --@date: 05/23/26
 --[[@description:
-	AI input callbacks for KartDebug dummies. Each behavior is a function
-	matching the (state, tick) -> input signature consumed by
-	KartService.SpawnDummy. Kept separate from KartDebug.luau so that file
-	stays focused on its command surface.
-
-	Resolve(behavior) accepts:
-	  - a function: returned as-is (caller-supplied custom behavior)
-	  - a string:   looked up by name ("idle"/"straight"/"circle")
-	  - nil/other:  defaults to idle
+	AI input callbacks for KartDebug dummies, each matching the (state, tick)
+	-> input signature consumed by KartService.SpawnDummy. Resolve accepts a
+	function (returned as-is), a name string ("idle"/"straight"/"circle"), or
+	nil (defaults to idle).
 ]]
 
 local DummyBehaviors = {}

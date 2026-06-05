@@ -1,28 +1,13 @@
 --!strict
+-- Copyright (c) 2026 Catalinz9. All Rights Reserved. Part of the proprietary kart system -- unauthorized use prohibited. See LICENSE. Contact: github.com/SlabDot
 --@title: KartController.MobileHud
 --[[
-	MOCK on-screen touch HUD for phones / tablets. Renders driving controls
-	(steer, gas, brake, drift = Shift, slow = Space) plus an Unstuck button, and
-	feeds them into InputGather.touch — the merge seam added to InputGather, OR'd
-	on top of the keyboard. The kart sim reads InputGather.snapshot() exactly as
-	before; nothing else had to change.
-
-	Design for "swap the real UI in later":
-	  * buildUI() owns EVERY visual (colors/sizes live in THEME). Replace it with
-	    authored art and keep the same control ids — the wiring below doesn't care
-	    what the buttons look like.
-	  * bindHold() maps a button to a press/release pair; the control logic only
-	    ever writes InputGather.touch fields. No physics or ability code here.
-
-	Toggling on/off:
-	  * Auto-on when the device is touch-only (UserInputService.TouchEnabled and
-	    not KeyboardEnabled).
-	  * Force on/off at runtime for PC testing via the workspace attribute
-	    "MobileHudForce" (true / false) — watched live.
-	  * Or call MobileHud.setEnabled(bool) / MobileHud.toggle() from anywhere.
-
-	Ability activation is intentionally NOT here — AbilityHUD already shows a
-	tappable fire button that works on touch.
+	MOCK on-screen touch HUD for phones/tablets: steer/gas/brake/drift + Unstuck,
+	feeding InputGather.touch (OR'd on top of the keyboard, so the sim is unchanged).
+	buildUI() owns every visual (THEME) for swapping in real art later; bindHold()
+	maps a button to press/release writing only InputGather.touch. Shown on touch
+	devices; the "MobileHudForce" attribute forces on/off for testing. Ability fire
+	is NOT here -- AbilityHUD already has a touch button.
 ]]
 
 local Players = game:GetService("Players")
@@ -31,7 +16,6 @@ local Workspace = game:GetService("Workspace")
 
 local InputGather = require(script.Parent:WaitForChild("InputGather"))
 
--- ───────────────────────── theme (restyle here) ─────────────────────────
 local THEME = {
 	Pad = 24, -- screen-edge padding
 	Btn = 96, -- standard button diameter (px)
@@ -49,7 +33,6 @@ local THEME = {
 	Font = Enum.Font.GothamBold,
 }
 
--- ───────────────────────── module state ─────────────────────────
 local state = {
 	gui = nil :: ScreenGui?,
 	conns = {} :: { RBXScriptConnection },
@@ -58,7 +41,6 @@ local state = {
 	held = { left = false, right = false },
 }
 
--- ───────────────────────── input wiring (decoupled from visuals) ─────────
 local function clearTouch()
 	state.held.left = false
 	state.held.right = false
@@ -109,7 +91,6 @@ local function bindTap(button: GuiButton, onTap: () -> ())
 	table.insert(state.conns, button.Activated:Connect(onTap))
 end
 
--- ───────────────────────── visuals (swap this whole fn for real art) ─────
 local function styleButton(btn: TextButton, label: string, color: Color3?)
 	btn.AutoButtonColor = false
 	btn.BackgroundColor3 = THEME.Idle
@@ -148,8 +129,7 @@ local function mkButton(name: string, label: string, size: number, anchor: Vecto
 	return btn
 end
 
--- Builds the ScreenGui + every control, wires each to InputGather.touch.
--- Returns the ScreenGui. All layout/look is confined to this function.
+-- Builds the ScreenGui + every control and wires each to InputGather.touch.
 local function buildUI(): ScreenGui
 	local gui = Instance.new("ScreenGui")
 	gui.Name = "MobileHud"
@@ -168,14 +148,13 @@ local function buildUI(): ScreenGui
 	local gas = mkButton("Gas", "GAS", THEME.BigBtn, Vector2.new(1, 1), UDim2.new(1, -P, 1, -P), THEME.GasColor)
 	local brake = mkButton("Brake", "BRAKE", B, Vector2.new(1, 1), UDim2.new(1, -P - THEME.BigBtn - G, 1, -P), THEME.BrakeColor)
 
-	-- Drift / slow (stacked above the gas pedal)
+	-- Drift (stacked above the gas pedal).
 	local drift = mkButton("Drift", "DRIFT", B, Vector2.new(1, 1), UDim2.new(1, -P, 1, -P - THEME.BigBtn - G), THEME.Accent)
-	local slow = mkButton("Slow", "SLOW", B, Vector2.new(1, 1), UDim2.new(1, -P - B - G, 1, -P - THEME.BigBtn - G))
 
 	-- Unstuck (small, top-right corner; momentary)
 	local unstuck = mkButton("Unstuck", "↺", 56, Vector2.new(1, 0), UDim2.new(1, -P, 0, P))
 
-	for _, b in { steerL, steerR, gas, brake, drift, slow, unstuck } do
+	for _, b in { steerL, steerR, gas, brake, drift, unstuck } do
 		b.Parent = gui
 	end
 
@@ -190,14 +169,11 @@ local function buildUI(): ScreenGui
 		function() InputGather.touch.brake = false end)
 	bindHold(drift, function() InputGather.touch.drift = true end,
 		function() InputGather.touch.drift = false end)
-	bindHold(slow, function() InputGather.touch.slow = true end,
-		function() InputGather.touch.slow = false end)
 	bindTap(unstuck, function() InputGather.requestUnstuck() end)
 
 	return gui
 end
 
--- ───────────────────────── show / hide / enable ─────────────────────────
 local function getLocalKart(): Model?
 	local lp = Players.LocalPlayer
 	if not lp then return nil end
@@ -211,9 +187,8 @@ local function getLocalKart(): Model?
 	return nil
 end
 
--- Visible when enabled AND (driving, OR force-enabled for testing). Gating
--- normal play on "driving" means a hidden HUD never leaves a phantom input held;
--- the MobileHudForce override bypasses that so you can see it on PC outside a kart.
+-- Visible when enabled AND (driving OR forced). Gating on "driving" means a hidden
+-- HUD never leaves a phantom input held; MobileHudForce bypasses it for PC testing.
 local function refresh()
 	local forced = Workspace:GetAttribute("MobileHudForce") == true
 	local show = state.enabled and (state.driving or forced)
@@ -227,7 +202,6 @@ local function applyEnabled(on: boolean)
 	refresh()
 end
 
--- ───────────────────────── public API ─────────────────────────
 local MobileHud = {}
 
 function MobileHud.setEnabled(on: boolean)
@@ -242,11 +216,9 @@ function MobileHud.isEnabled(): boolean
 	return state.enabled
 end
 
--- Default policy: on for touch devices; the "MobileHudForce" workspace attribute
--- overrides (true forces on, false forces off) for testing on any device.
--- We use `not MouseEnabled` (true mobile + Studio's device emulator both report
--- MouseEnabled=false) rather than `not KeyboardEnabled` — phones and the emulator
--- often still report a keyboard, which made the old check never fire.
+-- On for touch devices, overridden by MobileHudForce. Uses `not MouseEnabled`
+-- (true on mobile + Studio's emulator), not `not KeyboardEnabled`: phones and the
+-- emulator often still report a keyboard, which made that check never fire.
 local function resolveEnabled(): boolean
 	local force = Workspace:GetAttribute("MobileHudForce")
 	if typeof(force) == "boolean" then return force end
@@ -268,9 +240,8 @@ function MobileHud.attach()
 		refresh()
 	end
 
-	-- Bind the Karts folder without YIELDING (a WaitForChild here would block the
-	-- whole controller Init phase until karts exist). Resolve it now if present,
-	-- otherwise wait for it to appear via a non-blocking ChildAdded listener.
+	-- Bind the Karts folder without yielding (a WaitForChild would block controller
+	-- Init until karts exist); resolve now if present, else via a ChildAdded listener.
 	local function bindFolder(folder: Instance)
 		table.insert(state.conns, folder.ChildAdded:Connect(updateDriving))
 		table.insert(state.conns, folder.ChildRemoved:Connect(updateDriving))

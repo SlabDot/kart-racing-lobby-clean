@@ -1,10 +1,7 @@
 --!strict
+-- Copyright (c) 2026 Catalinz9. All Rights Reserved. Part of the proprietary kart system -- unauthorized use prohibited. See LICENSE. Contact: github.com/SlabDot
 --@title: AirborneStep
---[[@description:
-	The integrator's AIRBORNE per-tick branch, extracted verbatim from
-	Integrator.step: air yaw + air-control, gravity, ramp launch, the airborne
-	wall sweep/slide and the wall-ride controller (entry hug + detach).
-]]
+--[[@description: Integrator's airborne per-tick branch: air yaw + air-control, gravity, ramp launch, wall sweep/slide, wall-ride. ]]
 
 local S = require(script.Parent.KartStepShared)
 local forwardFromYaw = S.forwardFromYaw
@@ -32,6 +29,7 @@ local groundDebugEnabled = S.groundDebugEnabled
 local wallRideLogEnabled = S.wallRideLogEnabled
 local logOverlapStuck = S.logOverlapStuck
 local pushDirFromContacts = S.pushDirFromContacts
+local depenetrationStep = S.depenetrationStep
 local shouldDropSweepHit = S.shouldDropSweepHit
 
 local AirborneStep = {}
@@ -61,14 +59,8 @@ function AirborneStep.run(state, input, surface, stats, dt, world, ctx): boolean
 	if state.justLeftGround then
 		local lastNormal = state.lastGroundNormal
 		local slopeAngle = math.acos(math.clamp(lastNormal.Y, -1, 1))
-		-- Gates for ramp launch (all must hold; otherwise the kart
-		-- just leaves the ground horizontally):
-		--   (1) Last ground surface was tagged "Ramp".
-		--   (2) Slope angle >= MinRampAngle.
-		--   (3) Kart was on this ramp for >= RAMP_LAUNCH_MIN_TICKS
-		--       consecutive ticks.
-		--   (4) Kart was moving forward (verticalVel wasn't negative;
-		--       motion uphill).
+		-- Ramp launch gates (all must hold, else kart leaves ground horizontally):
+		-- Ramp-tagged surface, slope >= MinRampAngle, >= RAMP_LAUNCH_MIN_TICKS on it, moving uphill.
 		local RAMP_LAUNCH_MIN_TICKS = 3
 		local lastInst = state.lastGroundInstance
 		local wasOnRamp = lastInst ~= nil and CollectionService:HasTag(lastInst, RAMP_TAG)
@@ -91,33 +83,31 @@ function AirborneStep.run(state, input, surface, stats, dt, world, ctx): boolean
 		state.airHorizontalVel = Vector3.new(fwd.X * state.velocity, 0, fwd.Z * state.velocity)
 		state.lastGroundNormal = Vector3.yAxis
 		state.rampTickCount = 0
+		-- Reset ramp-rollback persistence on takeoff so a stale high count can't
+		-- fire rollback on the first grounded tick after landing elsewhere.
+		state.rampSlopeTicks = 0
 		state.lastGroundInstance = nil
 	end
 
-	-- airControl raises the yaw multiplier toward 1.0 (ground feel)
-	-- so steering doesn't feel mushy mid-air. Without this, even with
-	-- thrust + bend the kart turns at AirYawRateMultiplier (~0.4),
-	-- which reads as "unresponsive" to the player.
+	-- airControl raises the yaw multiplier toward 1.0 (ground feel) so steering
+	-- isn't mushy mid-air (without it the kart turns at AirYawRateMultiplier ~0.4).
 	local airCtrlForYaw = state.airControl or 0
 	local yawMul = stats.AirYawRateMultiplier + (1 - stats.AirYawRateMultiplier) * airCtrlForYaw
 	local yawRate = Steering.computeYawRate(state, input, stats) * yawMul
 	state.yaw = state.yaw - yawRate * dt
 
 	local gravMul = state.gravityScale or 1
-	-- Wall-ride cuts gravity so a cling becomes a glide, not a plummet.
-	-- Sticky: wallRideActive is set on entry / by last tick's slide block
-	-- and applies BEFORE this tick's sweep re-confirms the wall, so the
-	-- glide is already in effect on the tick we re-touch the wall.
+	-- Wall-ride cuts gravity so a cling glides instead of plummeting. Sticky:
+	-- applied BEFORE this tick's sweep re-confirms the wall, so the glide is
+	-- already in effect on the tick we re-touch.
 	if state.wallRideActive then
 		gravMul = gravMul * stats.WallRideGravityScale
 	end
 	state.verticalVel = state.verticalVel - stats.Gravity * gravMul * dt
 
-	-- Ability-driven air control. When set, throttle thrusts the kart
-	-- forward along yaw and the existing horizontal velocity bends
-	-- toward yaw so steering re-aims the flight path instead of just
-	-- yawing the visual. Capped at the current top-speed envelope so
-	-- you can't accelerate forever mid-air.
+	-- Ability-driven air control: throttle thrusts forward along yaw and bends
+	-- horizontal velocity toward yaw so steering re-aims the flight path. Capped
+	-- at the top-speed envelope so you can't accelerate forever mid-air.
 	local airCtrl = state.airControl
 	if airCtrl and airCtrl > 0 then
 		local airV0 = state.airHorizontalVel or Vector3.zero
@@ -129,9 +119,7 @@ function AirborneStep.run(state, input, surface, stats, dt, world, ctx): boolean
 			local decay = math.clamp(1 - 2.0 * airCtrl * dt, 0, 1)
 			airV0 = airV0 * decay
 		end
-		-- Bend horizontal velocity toward yaw direction. Higher rate
-		-- = snappier — steering re-aims the flight path almost
-		-- immediately at airCtrl=1.
+		-- Bend horizontal velocity toward yaw. Higher rate = snappier.
 		local horzSpeed = math.sqrt(airV0.X * airV0.X + airV0.Z * airV0.Z)
 		if horzSpeed > 0.1 then
 			local bendRate = 7.0 * airCtrl
@@ -139,14 +127,11 @@ function AirborneStep.run(state, input, surface, stats, dt, world, ctx): boolean
 			local desired = Vector3.new(fwd.X * horzSpeed, 0, fwd.Z * horzSpeed)
 			airV0 = airV0:Lerp(desired, lerpT)
 		end
-		-- Idle drift bleed: even with no input the kart shouldn't
-		-- coast forever at peak air speed. Light decay so floating
-		-- feels like you can stop by releasing throttle.
+		-- Idle bleed so floating stops when you release throttle.
 		if not input.throttle and not input.brake then
 			local idleDecay = math.clamp(1 - 0.4 * airCtrl * dt, 0, 1)
 			airV0 = airV0 * idleDecay
 		end
-		-- Cap to current top speed so thrust doesn't run away.
 		local cap = (stats.BaseTopSpeed or 0) * 1.05
 		local newSpeed = math.sqrt(airV0.X * airV0.X + airV0.Z * airV0.Z)
 		if cap > 0 and newSpeed > cap then
@@ -156,33 +141,26 @@ function AirborneStep.run(state, input, surface, stats, dt, world, ctx): boolean
 	end
 
 	local airV = state.airHorizontalVel or Vector3.zero
-	-- Along-wall "ride speed": used to re-aim momentum after the slide and to
-	-- gate detach. The hug is now a positional wall-follow snap below (the old
-	-- velocity stick let the kart drift through the face), so airV is the kart's
-	-- true horizontal velocity with nothing injected into it.
+	-- Along-wall ride speed: re-aims momentum after the slide and gates detach.
 	local rideSpeed = math.sqrt(airV.X * airV.X + airV.Z * airV.Z)
 	local motionVec = Vector3.new(airV.X * dt, state.verticalVel * dt, airV.Z * dt)
-	-- While ALREADY riding, the wall-follow snap below fully owns the kart's
-	-- position against the ridden wall. Skip the normal sweep/slide/overlap-
-	-- push entirely so they can't fight it: the integrator reasons about an
-	-- UPRIGHT collision box (yaw-only), but the visual is rolled flat onto the
-	-- wall, so that upright box overlaps the wall and the wall-response shoves
-	-- the kart around every tick — the jitter that was boring it through the
-	-- face. The sweep is still run when NOT yet riding so airborne contact can
-	-- initiate a ride.
+	-- While already riding, the wall-follow snap below owns position against the
+	-- wall; skip sweep/slide/overlap-push so they can't fight it (the integrator's
+	-- upright collision box overlaps the wall the visual is rolled flat onto, and
+	-- the wall-response would jitter the kart through the face). Sweep still runs
+	-- when NOT riding so airborne contact can initiate a ride.
 	local sweep
 	if state.wallRideActive then
 		sweep = { hit = false, distance = 0, planeNormal = Vector3.zero, instance = nil }
 	else
-		sweep = Wallcast.sweep(state.position, state.yaw, motionVec, stats, rcParams)
+		sweep = Wallcast.sweep(state.position, state.yaw, motionVec, stats, rcParams, surface.groundY)
 		if sweep.hit and sweep.instance and CollectionService:HasTag(sweep.instance, KART_PROBE_TAG) then
 			sweep = { hit = false, distance = 0, planeNormal = Vector3.zero, instance = nil }
 		end
 	end
 
 	local totalMove: Vector3
-	-- Set true the moment we slide along a tagged ride wall this tick; used
-	-- by the detach check just past this block.
+	-- True once we slide along a tagged ride wall this tick; read by the detach check.
 	local ridingThisTick = false
 	if sweep.hit then
 		local moveDir = motionVec.Unit
@@ -204,22 +182,16 @@ function AirborneStep.run(state, input, surface, stats, dt, world, ctx): boolean
 			local horzSpeed = math.sqrt(airV.X * airV.X + airV.Z * airV.Z)
 			local slideHorz = Vector3.new(slideMove.X, 0, slideMove.Z)
 			if slideHorz.Magnitude > 1e-4 and horzSpeed > 1e-4 then
-				-- Wall-ride: START or CONTINUE a ride along this tagged wall.
-				-- A glancing airborne contact (jump/ramp into a tagged wall, or
-				-- a grounded-entry launch) with enough along-wall speed grabs
-				-- on; a dead head-on hit collapses slideHorz to ~0 and falls to
-				-- the branches below, so it can't stick you facing the wall.
-				-- While riding we re-aim at the preserved RIDE speed (not the
-				-- stick-inflated horzSpeed) and refresh the normal so the cling
-				-- tracks gentle bends.
+				-- Start or continue a ride along this tagged wall. A glancing contact
+				-- with enough along-wall speed grabs on; a head-on hit collapses
+				-- slideHorz to ~0 and falls through, so it can't stick you facing the
+				-- wall. While riding, re-aim at the preserved ride speed and refresh
+				-- the normal so the cling tracks gentle bends.
 				if rideWall and not state.wallRideActive and rideSpeed >= stats.WallRideMinEntrySpeed then
 					state.wallRideActive = true
-					-- Treat grabbing the wall like LANDING on it: kill any upward
-					-- velocity so the kart doesn't coast its jump momentum 40 studs
-					-- up the face and fly off the top (which read as "loses speed
-					-- and reverts"). It keeps its full HORIZONTAL ride speed and
-					-- then drifts down the wall under the cut gravity. Downward
-					-- velocity is kept (falling into a wall still rides down).
+					-- Grabbing the wall = landing on it: kill upward velocity so the kart
+					-- doesn't coast its jump momentum up the face and fly off the top. Keeps
+					-- full horizontal ride speed; downward velocity is kept (rides down).
 					state.verticalVel = math.min(state.verticalVel, 0)
 					if wallRideLogEnabled() then
 						print(string.format("[WallRide] START (air) v=%.1f wall=%s", rideSpeed, (sweep.instance :: Instance).Name))
@@ -233,12 +205,10 @@ function AirborneStep.run(state, input, surface, stats, dt, world, ctx): boolean
 					state.airHorizontalVel = slideHorz.Unit * horzSpeed
 				end
 			elseif state.airControl and state.airControl > 0 and horzSpeed > 1e-4 then
-				-- Head-on hit under air control (BalloonBoost): the slide
-				-- collapses to zero, but DON'T kill horizontal speed --
-				-- keep the magnitude along the current direction so the
-				-- air-control bend can rotate it toward yaw as the player
-				-- steers away. Zeroing it here pinned the kart against the
-				-- wall mid-float with nothing for the bend to redirect.
+				-- Head-on hit under air control: slide collapses to zero, but keep the
+				-- horizontal magnitude along the current direction so the air-control
+				-- bend can rotate it toward yaw as the player steers away (zeroing it
+				-- pinned the kart against the wall mid-float).
 				state.airHorizontalVel = Vector3.new(airV.X, 0, airV.Z).Unit * horzSpeed
 			else
 				state.airHorizontalVel = Vector3.zero
@@ -258,17 +228,18 @@ function AirborneStep.run(state, input, surface, stats, dt, world, ctx): boolean
 		local stuck = true
 		for _ = 1, stats.WallOverlapMaxIterations do
 			local probePos = Vector3.new(newX, newY, newZ)
-			local airContacts = WallProbe.probe(probePos, state.yaw, stats, rcParams)
+			local airContacts = WallProbe.probe(probePos, state.yaw, stats, rcParams, surface.groundY)
 			if #airContacts == 0 then
 				stuck = false
 				break
 			end
 			local pushDir = sweep.planeNormal
-			newX = newX + pushDir.X * stats.WallOverlapPushDistance
-			newY = newY + pushDir.Y * stats.WallOverlapPushDistance
-			newZ = newZ + pushDir.Z * stats.WallOverlapPushDistance
+			local step = depenetrationStep(airContacts, stats)
+			newX = newX + pushDir.X * step
+			newY = newY + pushDir.Y * step
+			newZ = newZ + pushDir.Z * step
 			state.wallPushSource = "air-overlap"
-			state.wallResponseAmount = (state.wallResponseAmount or 0) + stats.WallOverlapPushDistance
+			state.wallResponseAmount = (state.wallResponseAmount or 0) + step
 			state.wallContactPart = airContacts[1].instance.Name
 			state.wallContactDist = airContacts[1].distance
 		end
@@ -297,6 +268,12 @@ function AirborneStep.run(state, input, surface, stats, dt, world, ctx): boolean
 					surface.surfaceName or "nil"
 				))
 			end
+			-- Seed the chassis spring at the touchdown height carrying descent velocity
+			-- so the first grounded tick eases up from where the wheels hit instead of
+			-- lurching off a stale chassisY. Unconditional: harmless when simSusp is off
+			-- (hard-snap resyncs anyway), keeps it correct if toggled on mid-air.
+			state.chassisY = newY
+			state.chassisYVel = state.verticalVel -- negative = downward impact
 			newY = restingY
 			state.verticalVel = 0
 			state.lastGroundNormal = surface.groundNormal or Vector3.yAxis
@@ -308,16 +285,11 @@ function AirborneStep.run(state, input, surface, stats, dt, world, ctx): boolean
 		end
 	end
 
-	-- ── Wall-follow hug (lateral SurfaceFollow) ───────────────────────────
-	-- The real fix for "kart sinks into the wall": instead of nudging the
-	-- kart inward and hoping the sweep catches it (it grazes a near-parallel
-	-- wall and misses, so the kart drifts through), we cast TOWARD the wall
-	-- from just outside it and ease the kart to a fixed standoff — the lateral
-	-- twin of how SurfaceFollow pins the kart above the ground. Casting from a
-	-- point pushed OUT along the normal first means we recover even if the
-	-- center already slipped inside the face. We also project velocity onto
-	-- the wall plane so the kart can't keep accelerating into it. Skipped once
-	-- we've landed (grounded) — then it's a ground kart again.
+	-- Wall-follow hug (lateral SurfaceFollow): cast toward the wall from just
+	-- outside it and ease the kart to a fixed standoff (the lateral twin of how
+	-- SurfaceFollow pins above the ground). Casting from a point pushed out along
+	-- the normal recovers even if the center already slipped inside the face;
+	-- velocity is projected onto the wall plane so it can't accelerate into it.
 	if state.wallRideActive and state.wallRideNormal and not grounded then
 		local N = state.wallRideNormal
 		local centerNow = Vector3.new(newX, newY, newZ)
@@ -330,15 +302,14 @@ function AirborneStep.run(state, input, surface, stats, dt, world, ctx): boolean
 			and math.abs(whit.Normal.Y) <= stats.WallRideMaxNormalY
 		then
 			local N2 = whit.Normal
-			-- Current center distance from the wall face along its normal, then
-			-- ease toward the standoff (no overshoot → never punches through).
+			-- Ease center distance from the wall face toward the standoff (no
+			-- overshoot, so it never punches through).
 			local curDist = (centerNow - whit.Position):Dot(N2)
 			local newDist = curDist + (standoff - curDist) * WALL_FOLLOW_ALPHA
 			local snapped = whit.Position + N2 * newDist
 			newX, newY, newZ = snapped.X, snapped.Y, snapped.Z
-			-- Strip any into/out-of-wall velocity so it stays glued + tangent.
-			-- Keep it purely horizontal (Y is carried by verticalVel, and the
-			-- downstream motion only reads X/Z).
+			-- Strip into/out-of-wall velocity so it stays glued + tangent. Horizontal
+			-- only (Y is carried by verticalVel; downstream motion reads only X/Z).
 			local v = state.airHorizontalVel or Vector3.zero
 			local proj = v - N2 * v:Dot(N2)
 			state.airHorizontalVel = Vector3.new(proj.X, 0, proj.Z)
@@ -348,9 +319,8 @@ function AirborneStep.run(state, input, surface, stats, dt, world, ctx): boolean
 	end
 
 	-- Wall-ride detach (after the wall-follow so ridingThisTick is current).
-	-- Refresh the grace while we keep contact; burn it down when we don't.
-	-- Peel off (full gravity returns → the kart drops away) once the grace
-	-- runs out (wall ended / we left it) or the ride speed bleeds too low.
+	-- Refresh grace on contact, burn it down otherwise; peel off (full gravity
+	-- returns) once grace runs out or ride speed bleeds too low.
 	if state.wallRideActive then
 		if ridingThisTick then
 			state.wallRideGrace = WALL_RIDE_GRACE_TICKS

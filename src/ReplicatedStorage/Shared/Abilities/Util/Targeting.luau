@@ -1,34 +1,17 @@
 --!strict
 -- @title Abilities.Util.Targeting
 --[[
-	Shared targeting / detection primitives for kart abilities.
+	Shared targeting / detection primitives for kart abilities: lineOfSight,
+	classify, findAll/find, findInCone, sphere + cone AoE, and a server<->client
+	target-lock channel.
 
-	Layers, smallest to largest:
-	  * lineOfSight(a, b)             — raycast, karts ignored
-	  * classify(activator, target)   — direction quadrant + distance + LoS + ally flag
-	  * findAll(activator, opts)      — every opponent that matches; sorted nearest first
-	  * find(activator, opts)         — convenience for "closest match"
-	  * findInCone(activator, opts)   — backwards-compat half-space (180°) "in front" pick
+	Direction quadrants (relative to forward, flattened to XZ): front ±45°, right
+	45-135°, behind beyond ±135°, left −45 to −135°. Abilities pick directions or
+	use `coneHalfAngleDeg` for tighter cones.
 
-	Plus a server↔client target-lock channel:
-	  * stampLockedTarget / getLockedTarget / clearLockedTarget
-
-	Direction quadrants (relative to the activator's forward axis,
-	flattened to the XZ plane):
-	  * front  — ±45° around forward
-	  * right  — 45° to 135°
-	  * behind — beyond ±135°
-	  * left   — −45° to −135°
-	Abilities pick which directions they care about (or use the angle
-	directly with `coneHalfAngleDeg` for tighter custom cones).
-
-	Conventions (mirrored from Magnetizer + KartCamera):
-	  * Kart visual front = Body's local -X axis.
-	  * Per-ability mount attachments use their own +X (RightVector) as
-	    the "outward" / forward direction so artists can rotate the
-	    attachment in Studio to set ability facing without code.
-	  * All directional math is XZ-plane only — ramp pitch never culls
-	    a target the player can clearly see ahead of them.
+	Conventions: kart visual front = Body local -X; per-ability mounts use their own
+	+X (RightVector) as outward so artists set facing in Studio; all directional math
+	is XZ-only so ramp pitch never culls a target visible ahead.
 ]]
 
 local Karts = require(script.Parent:WaitForChild("Karts"))
@@ -63,10 +46,8 @@ export type FindOpts = {
 	maxStuds: number,
 	-- Which direction quadrants count. Nil = all four.
 	directions: { Direction }?,
-	-- Tighter angular gate: only include targets within this half-angle
-	-- of the forward axis. Use with directions={"front"} for a narrow
-	-- cone, or alone for a single arc that ignores quadrant boundaries.
-	-- Half-angle: 90 = 180° full half-space, 45 = 90° cone, 30 = 60° cone.
+	-- Tighter angular gate: only targets within this half-angle of forward.
+	-- 90 = 180° half-space, 45 = 90° cone, 30 = 60° cone.
 	coneHalfAngleDeg: number?,
 	-- If true, only include targets with no walls between us. Default off.
 	requireLineOfSight: boolean?,
@@ -84,10 +65,6 @@ export type Target = {
 	body: BasePart,
 	classification: Classification,
 }
-
--- =======================================================================
--- INTERNALS
--- =======================================================================
 
 local function flattenUnit(v: Vector3): Vector3?
 	local flat = Vector3.new(v.X, 0, v.Z)
@@ -111,10 +88,9 @@ local function resolveForward(activator: Model, body: BasePart, abilityId: strin
 	return flattenUnit(-body.CFrame.RightVector)
 end
 
--- atan2(rightDot, frontDot) → [-180°, 180°]. 0 = ahead, +right, -left,
--- ±180 = behind.
+-- atan2(rightDot, frontDot) → [-180°, 180°]. 0 = ahead, +right, -left, ±180 = behind.
 local function angleFromForward(relUnit: Vector3, fwd: Vector3): number
-	-- right = up × forward → (fwd.Z, 0, -fwd.X). When fwd=(0,0,1), right=(1,0,0). ✓
+	-- right = up × forward → (fwd.Z, 0, -fwd.X).
 	local right = Vector3.new(fwd.Z, 0, -fwd.X)
 	local frontDot = relUnit:Dot(fwd)
 	local rightDot = relUnit:Dot(right)
@@ -128,19 +104,10 @@ local function quadrantFromAngle(angleDeg: number): Direction
 	return if angleDeg > 0 then "right" else "left"
 end
 
--- =======================================================================
--- PUBLIC API
--- =======================================================================
-
--- Pure-horizontal line-of-sight: raycast excluding workspace.Karts so
--- neither participant's own parts block the ray. Permissive when the
--- karts folder is missing (mid-load).
---
--- Both endpoints are LIFTED a few studs above the body so the ray
--- doesn't catch the road / ramp surface on banked turns or slight
--- elevation differences — that's what made allies more than ~3 studs
--- ahead get falsely rejected: the body-to-body ray would graze the
--- track and report a "wall in the way" hit.
+-- Pure-horizontal line-of-sight: raycast excluding workspace.Karts so neither
+-- participant's parts block the ray. Permissive when the karts folder is missing.
+-- GOTCHA: both endpoints are lifted a few studs so the ray doesn't graze the
+-- road/ramp on banked turns and falsely report a wall.
 local LOS_LIFT_STUDS = 3
 function Targeting.lineOfSight(fromPos: Vector3, toPos: Vector3): boolean
 	local kartsFolder = workspace:FindFirstChild("Karts")
@@ -175,8 +142,7 @@ function Targeting.classify(
 	local rel = tgtBody.Position - actBody.Position
 	local relFlat = Vector3.new(rel.X, 0, rel.Z)
 	local distance = relFlat.Magnitude
-	-- Co-located: arbitrary direction, treat as front so callers don't
-	-- get nil-back. LoS trivially true at zero distance.
+	-- Co-located: treat as front (LoS trivially true) so callers don't get nil.
 	if distance < 1e-3 then
 		return {
 			direction = "front",
@@ -270,7 +236,6 @@ function Targeting.findAll(activator: Model, opts: FindOpts): { Target }
 	end)
 	local limit = opts.limit
 	if limit and limit >= 0 and #results > limit then
-		-- Truncate to top-N closest.
 		for i = #results, limit + 1, -1 do
 			results[i] = nil
 		end
@@ -283,9 +248,8 @@ function Targeting.find(activator: Model, opts: FindOpts): Target?
 	return Targeting.findAll(activator, opts)[1]
 end
 
--- Backwards-compat: half-space (180°) "in front" pick that Magnetizer
--- originally used. `findInCone` is preserved so existing call sites
--- keep compiling; new abilities should prefer `find` / `findAll`.
+-- Backwards-compat half-space (180°) "in front" pick. New abilities should prefer
+-- `find` / `findAll`.
 export type ConeOpts = {
 	abilityId: string,
 	minStuds: number,
@@ -319,13 +283,8 @@ function Targeting.findInCone(activator: Model, opts: ConeOpts): ConeTarget?
 	}
 end
 
--- =======================================================================
--- SPHERE / AOE DETECTION
--- =======================================================================
--- Anchored to a POINT, not a kart's forward. For Shockwave / BlackHole
--- / magnet field type abilities where everyone in radius matters and
--- there's no "in front of me" axis.
-
+-- SPHERE / AOE: anchored to a POINT, not a kart's forward. For Shockwave /
+-- BlackHole / magnet-field abilities where everyone in radius matters.
 export type SphereOpts = {
 	origin: Vector3,
 	radius: number,
@@ -435,13 +394,8 @@ function Targeting.findSphereAroundActivator(
 	return Targeting.findInSphere(opts)
 end
 
--- =======================================================================
--- ANCHOR-POINT CONE
--- =======================================================================
--- Same shape as findInSphere but the candidate must sit within the
--- half-angle of `forward`. For wave-front AoE (Shockwave 90° forward
--- arc from the activator's nose, etc).
-
+-- ANCHOR-POINT CONE: like findInSphere but the candidate must sit within the
+-- half-angle of `forward`. For wave-front AoE (Shockwave's 90° nose arc, etc).
 export type ConeFromOpts = {
 	origin: Vector3,
 	-- Direction the cone points. Will be flattened to XZ.
@@ -521,14 +475,9 @@ function Targeting.findInConeFrom(opts: ConeFromOpts): { SphereHit }
 	return out
 end
 
--- =======================================================================
--- TARGET LOCK CHANNEL
--- =======================================================================
--- Server-side CanActivate stamps the chosen target on the activator's
--- Model; client-side OnActivated reads it back instead of re-picking
--- (avoids server/client disagreement from replication lag). Keyed by
--- abilityId so two abilities don't clobber each other.
-
+-- TARGET LOCK: server CanActivate stamps the chosen target on the activator's
+-- Model; client OnActivated reads it back instead of re-picking (avoids
+-- server/client disagreement from replication lag). Keyed by abilityId.
 local function attrName(abilityId: string): string
 	return "LockedTarget_" .. abilityId
 end

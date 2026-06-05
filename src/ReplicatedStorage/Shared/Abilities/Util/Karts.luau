@@ -340,4 +340,46 @@ function Karts.opponentsInRadius(origin: Vector3, excludeOwnerId: number, radius
 	return out
 end
 
+export type ForceCtx = { forcedVictimId: number? }
+
+-- Resolve the victim list for an OFFENSIVE ability cast — the single place that
+-- reconciles a normal cast with an admin force-cast.
+--   * Normal cast (ctx nil / no forcedVictimId): the owner's nearest opponent
+--     ("nearest") or everyone in radius around the owner ("aoe").
+--   * Force-cast (ctx.forcedVictimId set, owner = the admin caster): the CHOSEN
+--     kart is hit directly ("nearest") or is the AoE epicentre ("aoe") — so an
+--     admin "apply ability to player X" reliably lands ON X, never on X's
+--     neighbour, and never depends on range/cooldown. The caster (owner) is
+--     excluded from the AoE so the admin isn't caught in their own cast.
+-- Returns {} when nothing resolves (no kart / out of range).
+function Karts.resolveOffensive(ownerId: number, ctx: ForceCtx?, mode: string, range: number): { KartRef }
+	if ctx and ctx.forcedVictimId then
+		local vkart = Karts.findByOwner(ctx.forcedVictimId)
+		local vbody = Karts.getBody(vkart)
+		if not (vkart and vbody) then return {} end
+		if mode == "aoe" then
+			return Karts.opponentsInRadius(vbody.Position, ownerId, range)
+		end
+		return { { kart = vkart :: Model, body = vbody :: BasePart, ownerId = ctx.forcedVictimId } }
+	end
+	local kart = Karts.findByOwner(ownerId)
+	local body = Karts.getBody(kart)
+	if not (kart and body) then return {} end
+	if mode == "aoe" then
+		return Karts.opponentsInRadius(body.Position, ownerId, range)
+	end
+	local ref = Karts.findNearestOpponent(kart, ownerId, range)
+	return if ref then { ref } else {}
+end
+
+-- The epicentre an AoE ability should draw its VFX at: the forced victim's body
+-- on an admin cast, else the caster's own body. Pairs with resolveOffensive so
+-- the visual and the gameplay agree on where the blast is centred. nil if the
+-- relevant kart isn't present.
+function Karts.resolveOrigin(ownerId: number, ctx: ForceCtx?): Vector3?
+	local who = if ctx and ctx.forcedVictimId then ctx.forcedVictimId else ownerId
+	local body = Karts.getBody(Karts.findByOwner(who))
+	return if body then body.Position else nil
+end
+
 return Karts

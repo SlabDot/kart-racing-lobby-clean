@@ -4,14 +4,10 @@
 --@author: wharkk
 --@date: 04/22/26
 --[[@description:
-	Internal module used by MonetizationService. Fetches the developer
-	product catalog at init, owns the MarketplaceService.ProcessReceipt
-	flow, deduplicates receipts via profile.Data.PurchaseIdCache, and
-	routes successful receipts through the registered ProductHandlers
-	(or the gift hook, if the receipt belongs to a pending gift).
-
-	Do not require this directly; MonetizationService:Init wires it
-	up with DataService, ProductHandlers, and the gift hook.
+	Developer-product catalog + MarketplaceService.ProcessReceipt flow for
+	MonetizationService. Deduplicates receipts via profile.Data.PurchaseIdCache and
+	routes them through ProductHandlers (or the gift hook for pending gifts). Wired
+	up by MonetizationService:Init; do not require directly.
 ]]
 
 local MarketplaceService = game:GetService("MarketplaceService")
