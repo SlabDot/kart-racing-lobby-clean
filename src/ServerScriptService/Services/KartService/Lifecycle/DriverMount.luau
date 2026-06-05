@@ -26,13 +26,17 @@ local function findHumanoid(character: Model): Humanoid?
 	return character:FindFirstChildOfClass("Humanoid")
 end
 
+-- The seat weld is parented to the SEAT (see mount) but its Part1 is the HRP.
+-- GetJoints() finds joints by what they CONNECT, not where they're parented, so
+-- this locates the weld whether the kart is alive or only hidden (deleteCar).
 local function findSeatWeld(seatPart: BasePart?, hrp: BasePart?): Weld?
+	if hrp then
+		for _, j in hrp:GetJoints() do
+			if j:IsA("Weld") and j.Name == SEAT_WELD_NAME then return j end
+		end
+	end
 	if seatPart then
 		local w = seatPart:FindFirstChild(SEAT_WELD_NAME)
-		if w and w:IsA("Weld") then return w end
-	end
-	if hrp then
-		local w = hrp:FindFirstChild(SEAT_WELD_NAME)
 		if w and w:IsA("Weld") then return w end
 	end
 	return nil
@@ -40,8 +44,13 @@ end
 
 function KartDriverMount.unmount(character: Model)
 	local hrp = findHRP(character)
-	local oldWeld = findSeatWeld(nil, hrp)
-	if oldWeld then oldWeld:Destroy() end
+	-- A character can only ever hold one seat weld, but loop so a stale duplicate
+	-- (e.g. two mounts that raced) never leaves the rider pinned to a dead seat.
+	while true do
+		local oldWeld = findSeatWeld(nil, hrp)
+		if not oldWeld then break end
+		oldWeld:Destroy()
+	end
 	if hrp then
 		hrp.Anchored = false
 		local legacy = hrp:FindFirstChild("KartWeld")

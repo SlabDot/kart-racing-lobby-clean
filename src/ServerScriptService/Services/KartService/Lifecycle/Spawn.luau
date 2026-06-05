@@ -455,6 +455,12 @@ function Lifecycle.new(ctx: Context)
 			conn = hum.HealthChanged:Connect(function(health)
 				if health > 0 then return end
 				if conn then conn:Disconnect(); conn = nil end
+				-- Tear the kart down the INSTANT the driver dies, not when the next
+				-- character spawns. Otherwise the anchored Body hangs frozen at the death
+				-- pose for spectators (a "ghost kart") for the whole LoadCharacter round-
+				-- trip while the player themself respawns at spawn. destroyKart destroys
+				-- the model (every client's onKartRemoved fires) and unmounts the corpse.
+				destroyKart(player)
 				if player.Parent == Players then player:LoadCharacter() end
 			end)
 		end

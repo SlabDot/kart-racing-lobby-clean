@@ -47,7 +47,6 @@ local KartFly = require(ReplicatedStorage.Shared.Abilities.Util.KartFly)
 local SlotConfig = require(ReplicatedStorage.Shared.Abilities.Util.AbilitySlotConfig)
 local KartService = require(ServerScriptService.Services.KartService.Main)
 local DataService = require(ServerScriptService.Services.DataService)
-local DriverMount = require(ServerScriptService.Services.KartService.Lifecycle.DriverMount)
 local AdminRocketRain = require(ServerScriptService.Services.AdminRocketRain)
 local AdminVehicleSwap = require(ServerScriptService.Services.AdminVehicleSwap)
 local Sabotage = require(ServerScriptService.Services.AdminVehicleSabotage)
@@ -592,9 +591,7 @@ local function dispatch(player: Player, payload: any): (string, boolean?)
 	elseif action == "deleteCar" then
 		local applied = 0
 		for _, uid in resolveTargets(payload.target) do
-			local kart = Karts.findByOwner(uid)
-			if kart then
-				Sabotage.deleteCar(uid, kart, DriverMount)
+			if Sabotage.deleteCar(uid, KartService, KartService.SetDriveEnabled) then
 				applied += 1
 			end
 		end
@@ -602,7 +599,7 @@ local function dispatch(player: Player, payload: any): (string, boolean?)
 	elseif action == "restoreCar" then
 		local applied = 0
 		for _, uid in resolveTargets(payload.target) do
-			Sabotage.restoreCar(uid, Karts.findByOwner(uid), DriverMount)
+			Sabotage.restoreCar(uid, KartService, KartService.SetDriveEnabled)
 			applied += 1
 		end
 		return string.format("🚗 car restored → %d", applied)
@@ -638,7 +635,7 @@ local function dispatch(player: Player, payload: any): (string, boolean?)
 				AdminVehicleSwap.restore(uid)
 				ensureRemote("AdminSize"):FireAllClients(uid, 1)
 				Effects.clearImmunity(kart)
-				Sabotage.clear(uid, kart, DriverMount)
+				Sabotage.clear(uid, kart, KartService, KartService.SetDriveEnabled)
 				-- Shrink an admin-widened loadout back to the default 3 slots.
 				local p = Players:GetPlayerByUserId(uid)
 				if p and DataService:GetProfile(p) then
@@ -723,6 +720,9 @@ function AdminActions:Start()
 					Sabotage.stampImmobile(kart, bypassImmunity, SABOTAGE_DUR)
 				end
 			end
+			-- Re-despawn anyone whose car was admin-deleted but a death-respawn handed
+			-- a fresh kart back, so the deletion stays in effect until restoreCar.
+			Sabotage.restampCarless(KartService)
 		end
 	end)
 
@@ -731,7 +731,7 @@ function AdminActions:Start()
 		speedUsers[p.UserId] = nil
 		flyUsers[p.UserId] = nil
 		AdminVehicleSwap.forget(p.UserId)
-		Sabotage.clear(p.UserId, Karts.findByOwner(p.UserId), DriverMount)
+		Sabotage.clear(p.UserId, Karts.findByOwner(p.UserId), KartService, KartService.SetDriveEnabled)
 	end)
 end
 

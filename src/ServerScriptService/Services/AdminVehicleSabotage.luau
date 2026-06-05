@@ -6,42 +6,49 @@
 	dispatcher. Both are PERSISTENT (re-stamped by the AdminActions keep-alive
 	loop) and reversible.
 
-	  * removeWheels / addWheels — hide the 4 wheel PARTS (the Part1 of the
-	    Motor6D_WheelFL/FR/RL/RR joints under Body) and PIN the kart in place
+	  * removeWheels / addWheels — hide every BasePart tagged "Wheel" in the kart
+	    (wheels, rims, tires — whatever the author tagged; falls back to the
+	    Motor6D_WheelFL/FR/RL/RR joint meshes on un-tagged karts) and PIN it in place
 	    until restored. Immobilise = Effects.slow(0) + Effects.stun every refresh
 	    (re-applied so the integrator can't accelerate back between stamps),
 	    bypassing immunity first so a God'd victim still locks up. addWheels un-
 	    hides the wheels and drops the registration (the loop stops re-stamping;
 	    the slow/stun self-expire on their next deadline).
 
-	  * deleteCar / restoreCar — make the WHOLE kart vanish (every BasePart goes
-	    transparent + non-colliding + non-query, so the player can't ride or bump
-	    it) and unmount the driver so they DROP OUT and walk on foot. restoreCar
-	    un-hides every part and re-mounts the driver into the seat. In-round only:
-	    both no-op unless the victim currently has a spawned kart.
+	  * deleteCar / restoreCar — route through the real kart lifecycle instead of
+	    hiding parts. deleteCar = KartService:DespawnFor (destroys the model, so
+	    every client tears down: spectators drop the kart, the victim's camera frees
+	    back to their character and all FX stop, and the driver is unmounted on
+	    foot). restoreCar = KartService:SpawnFor at the victim's last on-road pose
+	    (re-equips a fresh kart + re-mounts). The keep-alive loop re-despawns anyone
+	    still in `carless`, so a death-respawn can't hand the car back.
 
 	State lives in module-scoped sets keyed by UserId so AdminActions' single keep-
-	alive loop can re-stamp the immobilise each tick and the reset / PlayerRemoving
-	paths can wipe a victim cleanly. The caller owns the loop; this module owns the
-	per-kart mechanics and the bookkeeping sets.
+	alive loop can re-stamp the immobilise / re-despawn each tick and the reset /
+	PlayerRemoving paths can wipe a victim cleanly. The caller owns the loop; this
+	module owns the per-kart mechanics and the bookkeeping sets.
 ]]
 
+local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
-local ServerScriptService = game:GetService("ServerScriptService")
+local CollectionService = game:GetService("CollectionService")
 
 local Effects = require(ReplicatedStorage.Shared.Abilities.Util.Effects)
 local Karts = require(ReplicatedStorage.Shared.Abilities.Util.Karts)
 
 local AdminVehicleSabotage = {}
 
--- The four drive-wheel joints; their Part1 is the visible wheel mesh.
+-- Any BasePart tagged with this in Studio (wheels, rims, tires — whatever the
+-- kart author wants gone) is hidden by removeWheels.
+local WHEEL_TAG = "Wheel"
+
+-- Legacy fallback: the four drive-wheel joints; their Part1 is the visible wheel
+-- mesh. Used only when a kart has no "Wheel"-tagged parts.
 local WHEEL_JOINTS = { "Motor6D_WheelFL", "Motor6D_WheelFR", "Motor6D_WheelRL", "Motor6D_WheelRR" }
 
--- Marker so a restore knows which parts WE hid (vs. parts already invisible by
--- design — e.g. probes/hitbox viz) and what to put back. Stamped per-part.
+-- Marker so addWheels knows which parts WE hid (vs. parts already invisible by
+-- design — e.g. probes/hitbox viz) and the transparency to put back. Per-part.
 local HIDDEN_T_ATTR = "AdminHide_OrigT"
-local HIDDEN_COLL_ATTR = "AdminHide_OrigColl"
-local HIDDEN_QUERY_ATTR = "AdminHide_OrigQuery"
 
 -- Persistent rosters (UserId -> true). AdminActions' keep-alive loop re-stamps
 -- the immobilise for everyone in wheelless; both are cleared on reset / leave.
@@ -51,8 +58,18 @@ AdminVehicleSabotage.carless = {} :: { [number]: boolean }
 -- ── wheel hiding ───────────────────────────────────────────────────────────
 
 local function wheelParts(kart: Model): { BasePart }
-	local body = Karts.getBody(kart)
 	local out: { BasePart } = {}
+
+	-- Preferred: every BasePart in the kart tagged "Wheel" (wheels + rims + tires).
+	for _, d in kart:GetDescendants() do
+		if d:IsA("BasePart") and CollectionService:HasTag(d, WHEEL_TAG) then
+			table.insert(out, d)
+		end
+	end
+	if #out > 0 then return out end
+
+	-- Fallback for un-tagged karts: the four drive-wheel joint meshes.
+	local body = Karts.getBody(kart)
 	if not body then return out end
 	for _, jointName in WHEEL_JOINTS do
 		local joint = body:FindFirstChild(jointName)
@@ -74,37 +91,6 @@ local function showPart(part: BasePart)
 	if typeof(orig) == "number" then
 		part.Transparency = orig
 		part:SetAttribute(HIDDEN_T_ATTR, nil)
-	end
-end
-
--- ── whole-kart hiding (delete car) ───────────────────────────────────────────
-
-local function hideWholeKart(kart: Model)
-	for _, d in kart:GetDescendants() do
-		if d:IsA("BasePart") and d:GetAttribute(HIDDEN_T_ATTR) == nil then
-			d:SetAttribute(HIDDEN_T_ATTR, d.Transparency)
-			d:SetAttribute(HIDDEN_COLL_ATTR, d.CanCollide)
-			d:SetAttribute(HIDDEN_QUERY_ATTR, d.CanQuery)
-			d.Transparency = 1
-			d.CanCollide = false
-			d.CanQuery = false
-		end
-	end
-end
-
-local function showWholeKart(kart: Model)
-	for _, d in kart:GetDescendants() do
-		if d:IsA("BasePart") and d:GetAttribute(HIDDEN_T_ATTR) ~= nil then
-			local t = d:GetAttribute(HIDDEN_T_ATTR)
-			local coll = d:GetAttribute(HIDDEN_COLL_ATTR)
-			local query = d:GetAttribute(HIDDEN_QUERY_ATTR)
-			if typeof(t) == "number" then d.Transparency = t end
-			if typeof(coll) == "boolean" then d.CanCollide = coll end
-			if typeof(query) == "boolean" then d.CanQuery = query end
-			d:SetAttribute(HIDDEN_T_ATTR, nil)
-			d:SetAttribute(HIDDEN_COLL_ATTR, nil)
-			d:SetAttribute(HIDDEN_QUERY_ATTR, nil)
-		end
 	end
 end
 
@@ -143,40 +129,62 @@ function AdminVehicleSabotage.addWheels(uid: number, kart: Model?)
 	end
 end
 
--- deleteCar: hide the whole kart + unmount the driver so they walk. Needs the
--- DriverMount module passed in (server-only require lives in AdminActions). Returns
--- true if it landed (victim had a kart).
-function AdminVehicleSabotage.deleteCar(uid: number, kart: Model, driverMount: any): boolean
-	hideWholeKart(kart)
+-- The slice of KartService.Main this module drives. Injected by the caller so we
+-- stay a plain module (no KartService require fighting the load order).
+export type KartLifecycle = {
+	DespawnFor: (self: any, player: Player) -> (),
+	SpawnFor: (self: any, player: Player, kartName: string?, floorCFrame: CFrame?) -> Model?,
+	GetLastRoadCFrame: (self: any, player: Player) -> CFrame?,
+}
+
+-- deleteCar: UNEQUIP the victim — route through the real lifecycle so the teardown
+-- syncs to everyone. DespawnFor destroys the kart model (spectators drop it, the
+-- victim's camera frees + FX stop, driver unmounts on foot). Registers `carless`
+-- so the keep-alive loop re-despawns through any death-respawn. `setDriveEnabled`
+-- (nil-safe) flips the client drive gate off so input is ignored on foot. Returns
+-- true if it landed (victim had a kart to remove).
+function AdminVehicleSabotage.deleteCar(uid: number, kartService: KartLifecycle, setDriveEnabled: ((Player, boolean) -> ())?): boolean
+	local player = Players:GetPlayerByUserId(uid)
+	if not player then return false end
+	local hadKart = Karts.findByOwner(uid) ~= nil
 	AdminVehicleSabotage.carless[uid] = true
-	local character = Karts.getRiderCharacter(uid)
-	if character and driverMount then
-		driverMount.unmount(character)
-	end
-	return true
+	if setDriveEnabled then setDriveEnabled(player, false) end
+	kartService:DespawnFor(player)
+	return hadKart
 end
 
--- restoreCar: un-hide + re-mount the driver into the seat (re-pin so they ride
--- again). No-op restore of mount if the seat or character is gone (respawn handles it).
-function AdminVehicleSabotage.restoreCar(uid: number, kart: Model?, driverMount: any)
+-- restoreCar: RE-EQUIP the victim — SpawnFor a fresh kart at their last on-road
+-- pose (falls back to a lobby pad when there's no sample) and flip the drive gate
+-- back on. No-op if the player is gone (they'll get a kart on their next spawn).
+function AdminVehicleSabotage.restoreCar(uid: number, kartService: KartLifecycle, setDriveEnabled: ((Player, boolean) -> ())?)
 	AdminVehicleSabotage.carless[uid] = nil
-	if not kart then return end
-	showWholeKart(kart)
-	local seatPart = kart:FindFirstChildOfClass("Seat")
-	local character = Karts.getRiderCharacter(uid)
-	if seatPart and character and driverMount then
-		driverMount.mount(seatPart, character)
+	local player = Players:GetPlayerByUserId(uid)
+	if not player then return end
+	local floor = kartService:GetLastRoadCFrame(player)
+	kartService:SpawnFor(player, nil, floor)
+	if setDriveEnabled then setDriveEnabled(player, true) end
+end
+
+-- Re-assert the deleted-car state for everyone still in `carless`: if a death-
+-- respawn (or any path) handed them a kart back, despawn it again. Called each
+-- keep-alive tick, mirroring the wheelless immobilise re-stamp.
+function AdminVehicleSabotage.restampCarless(kartService: KartLifecycle)
+	for uid in AdminVehicleSabotage.carless do
+		if Karts.findByOwner(uid) then
+			local player = Players:GetPlayerByUserId(uid)
+			if player then kartService:DespawnFor(player) end
+		end
 	end
 end
 
--- Full per-victim cleanup for the reset branch + PlayerRemoving. `kart` may be nil
--- (player already gone); the roster drops regardless so the loop stops re-stamping.
-function AdminVehicleSabotage.clear(uid: number, kart: Model?, driverMount: any)
+-- Full per-victim cleanup for the reset branch + PlayerRemoving. The roster drops
+-- regardless so the loop stops re-stamping; restoreCar no-ops if the player left.
+function AdminVehicleSabotage.clear(uid: number, kart: Model?, kartService: KartLifecycle, setDriveEnabled: ((Player, boolean) -> ())?)
 	if AdminVehicleSabotage.wheelless[uid] then
 		AdminVehicleSabotage.addWheels(uid, kart)
 	end
 	if AdminVehicleSabotage.carless[uid] then
-		AdminVehicleSabotage.restoreCar(uid, kart, driverMount)
+		AdminVehicleSabotage.restoreCar(uid, kartService, setDriveEnabled)
 	end
 end
 

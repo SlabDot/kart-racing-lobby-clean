@@ -97,6 +97,13 @@ function KartService.RespawnKart(player: Player): boolean
 	return lifecycle.respawnKart(player)
 end
 
+-- Flip the per-driver client drive gate (KartDriveEnable). enabled=false puts the
+-- player in non-drivable mode (input ignored); true restores it. Same remote the
+-- round start-line lock uses; exposed for admin sabotage (deleteCar/restoreCar).
+function KartService.SetDriveEnabled(player: Player, enabled: boolean)
+	Network.setDriveEnabled(player, enabled)
+end
+
 -- Round-control API (RoundService): spawn/despawn/lock karts during a race.
 
 -- Spawn (or respawn) player's kart sitting on floorCFrame (top face of a map

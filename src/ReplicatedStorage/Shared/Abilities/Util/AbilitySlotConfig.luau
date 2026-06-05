@@ -24,7 +24,7 @@ local AbilitySlotConfig = {}
 AbilitySlotConfig.DEFAULT_SLOTS = 3
 
 -- Index-aligned bind + badge text. Append-only; slot i is KEYS[i]/LABELS[i].
-AbilitySlotConfig.KEYS: { Enum.KeyCode } = {
+AbilitySlotConfig.KEYS = {
 	Enum.KeyCode.Q,
 	Enum.KeyCode.E,
 	Enum.KeyCode.R,
@@ -38,7 +38,7 @@ AbilitySlotConfig.KEYS: { Enum.KeyCode } = {
 	Enum.KeyCode.H,
 }
 
-AbilitySlotConfig.LABELS: { string } = {
+AbilitySlotConfig.LABELS = {
 	"Q", "E", "R", "F", "C", "V", "G", "B", "T", "Y", "H",
 }
 

@@ -5,8 +5,10 @@
 	Spectator-side view for someone else's kart. Body is anchored; the driver
 	publishes its post-tick pose at 60Hz via KartPoseBroadcast, and each render frame
 	we render the kart at (now - RENDER_DELAY) by interpolating the two snapshots that
-	straddle that moment. HRP sync is a server-side Weld (DriverMount), so no per-frame
-	HRP writes here. Cosmetics read state.*, synthesized from the broadcast.
+	straddle that moment. The driver's character is welded to the (server-owned) Body, so
+	it renders at the current server pose and would float off our delayed kart -- we pin
+	the driver's HRP to the seat locally each frame (see the driver-pin bind below) so the
+	avatar tracks what this spectator sees. Cosmetics read state.*, from the broadcast.
 ]]
 
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
@@ -67,6 +69,7 @@ local RemoteKartView = {}
 function RemoteKartView.attach(kartModel: Model, kartId: string): Handle
 	nextHandleId = nextHandleId + 1
 	local syncBindName = "KartRemoteSync_" .. nextHandleId
+	local driverPinBindName = "KartDriverPin_" .. nextHandleId
 
 	local rootPart = kartModel:WaitForChild("Body", 30) :: BasePart?
 	if not rootPart then
@@ -76,6 +79,11 @@ function RemoteKartView.attach(kartModel: Model, kartId: string): Handle
 	if not kartModel.PrimaryPart then
 		kartModel.PrimaryPart = rootPart
 	end
+
+	-- The driver's seat (its KartSeatWeld pins the driver's HRP -- see DriverMount).
+	local seatPart = kartModel:FindFirstChildOfClass("Seat")
+	-- Name of the DriverMount seat weld (parented to the seat, Part1 = driver HRP).
+	local SEAT_WELD_NAME = "KartSeatWeld"
 
 	-- KartPoseBroadcast: this owner's 60Hz pose updates. We overwrite Body.CFrame
 	-- locally (anchored, so no replication), bypassing Roblox's ~20-30Hz anchored
@@ -479,6 +487,28 @@ function RemoteKartView.attach(kartModel: Model, kartId: string): Handle
 		kartModel:PivotTo(CFrame.new(cushionedPos) * CFrame.fromOrientation(0, renderYaw, 0))
 		lastSelfWritePos = cushionedPos
 	end)
+
+	-- Driver-character pin (spectator-only). The kart Body is moved LOCALLY here at the
+	-- interpolated (RENDER_DELAY-in-the-past) pose, but the driver's character is welded
+	-- to the anchored Body so it's SERVER-owned and renders at the *current* server pose
+	-- -- it floats off our delayed kart (worst right after mount, before motion masks it).
+	-- Fix: re-apply the seat weld LOCALLY every frame -- snap the driver's HRP to the seat
+	-- at OUR rendered pose -- so the avatar tracks the kart this spectator actually sees.
+	-- Runs at Camera (after ChassisTilt's Camera-1 re-pivot) so it uses the final tilted
+	-- seat CFrame. No-op when nobody's mounted (no weld). The driver's own view is handled
+	-- by OwnKartView, which renders in real time and never needs this.
+	if seatPart then
+		viewTrove:BindToRenderStep(driverPinBindName, Enum.RenderPriority.Camera.Value, function()
+			if not kartModel.Parent then return end
+			local weld = seatPart:FindFirstChild(SEAT_WELD_NAME)
+			if not weld or not weld:IsA("Weld") or weld.Part0 ~= seatPart then return end
+			local hrp = weld.Part1
+			if hrp and hrp.Parent then
+				-- Same constraint the weld enforces: hrp = seat * C0 * C1:Inverse().
+				hrp.CFrame = seatPart.CFrame * weld.C0 * weld.C1:Inverse()
+			end
+		end)
+	end
 
 	local lodRunning = true
 	viewTrove:Add(function()

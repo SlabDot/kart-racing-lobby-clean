@@ -27,9 +27,7 @@ local AbilityHUD = {}
 export type Handle = { detach: () -> () }
 
 local DEV_PANEL_KEY = Enum.KeyCode.K
-local SLOT_COUNT = 3
--- Display labels for each slot's keybind; must match AbilityClient.ABILITY_KEYS.
-local SLOT_KEY_LABELS = { "Q", "E", "R" }
+local MAX_SLOTS = SlotConfig.MAX_SLOTS
 
 local function findRemote(name: string): RemoteEvent?
 	local events = ReplicatedStorage:FindFirstChild("Events")
@@ -60,6 +58,7 @@ type SlotUI = {
 	name: TextLabel,
 	cdOverlay: Frame,
 	stroke: UIStroke,
+	card: Frame,
 }
 
 function AbilityHUD.attach(): Handle
@@ -79,7 +78,8 @@ function AbilityHUD.attach(): Handle
 	row.Name = "AbilityRow"
 	row.AnchorPoint = Vector2.new(0.5, 1)
 	row.Position = UDim2.new(0.5, 0, 1, -20)
-	row.Size = UDim2.new(0, 3 * 132 + 2 * 14, 0, 148)
+	row.Size = UDim2.new(0, 0, 0, 148)
+	row.AutomaticSize = Enum.AutomaticSize.X
 	row.BackgroundTransparency = 1
 	row.Parent = gui
 
@@ -114,7 +114,7 @@ function AbilityHUD.attach(): Handle
 		keyBadge.Size = UDim2.new(0, 22, 0, 18)
 		keyBadge.BackgroundColor3 = Color3.fromRGB(40, 44, 58)
 		keyBadge.BackgroundTransparency = 0.2
-		keyBadge.Text = SLOT_KEY_LABELS[slot] or tostring(slot)
+		keyBadge.Text = SlotConfig.LABELS[slot] or tostring(slot)
 		keyBadge.Font = Enum.Font.GothamBold
 		keyBadge.TextSize = 12
 		keyBadge.TextColor3 = Color3.fromRGB(200, 220, 255)
@@ -179,6 +179,7 @@ function AbilityHUD.attach(): Handle
 			name = nameLabel,
 			cdOverlay = cdOverlay,
 			stroke = stroke,
+			card = card,
 		}
 	end
 
@@ -198,7 +199,7 @@ function AbilityHUD.attach(): Handle
 		if req then req:FireServer(equipped) end
 	end
 
-	for i = 1, SLOT_COUNT do
+	for i = 1, MAX_SLOTS do
 		slots[i] = makeSlotCard(i, fireSlot)
 	end
 
@@ -219,7 +220,7 @@ function AbilityHUD.attach(): Handle
 	end
 
 	local function renderAll()
-		for i = 1, SLOT_COUNT do
+		for i = 1, MAX_SLOTS do
 			renderSlot(i)
 		end
 	end
@@ -289,14 +290,14 @@ function AbilityHUD.attach(): Handle
 			btn.TextColor3 = if on then Color3.fromRGB(255, 255, 255) else Color3.fromRGB(190, 195, 205)
 		end
 	end
-	for i = 1, SLOT_COUNT do
+	for i = 1, MAX_SLOTS do
 		local btn = Instance.new("TextButton")
 		btn.Name = "SelectSlot" .. i
 		btn.Size = UDim2.new(0, 66, 0, 24)
-		btn.Position = UDim2.new(0, 6 + (i - 1) * 72, 0, 32)
+		btn.Position = UDim2.new(0, 6 + ((i - 1) % 3) * 72, 0, 32 + math.floor((i - 1) / 3) * 28)
 		btn.BackgroundColor3 = Color3.fromRGB(35, 38, 50)
 		btn.BorderSizePixel = 0
-		btn.Text = string.format("Slot %d (%s)", i, SLOT_KEY_LABELS[i] or tostring(i))
+		btn.Text = string.format("Slot %d (%s)", i, SlotConfig.LABELS[i] or tostring(i))
 		btn.Font = Enum.Font.GothamMedium
 		btn.TextSize = 11
 		btn.TextColor3 = Color3.fromRGB(190, 195, 205)
@@ -362,6 +363,32 @@ function AbilityHUD.attach(): Handle
 		end))
 	end
 	refreshSlotButtons()
+
+	-- Dynamic slot count: only `activeCount` cards + slot-buttons show; SlotState widens
+	-- it live when the admin grants this player >3 abilities.
+	local activeCount = SlotState.get()
+	local function applyActive()
+		for i, s in slots do
+			s.card.Visible = i <= activeCount
+		end
+		for i, btn in slotBtns do
+			btn.Visible = i <= activeCount
+		end
+		if selectedSlot > activeCount then
+			selectedSlot = activeCount
+			refreshSlotButtons()
+		end
+		local rows = math.ceil(activeCount / 3)
+		local top = 32 + rows * 28 + 8
+		scroll.Position = UDim2.new(0, 6, 0, top)
+		scroll.Size = UDim2.new(1, -12, 1, -(top + 6))
+	end
+	applyActive()
+	table.insert(conns, { Disconnect = SlotState.subscribe(function(n)
+		activeCount = n
+		applyActive()
+		renderAll()
+	end) } :: any)
 
 	-- Spectator FX: every client (incl. the activator) sees the ability's world VFX
 	-- on the activator's kart, keyed off the broadcast abilityId.
@@ -473,7 +500,7 @@ function AbilityHUD.attach(): Handle
 			local cfg = AbilityConfigs.get(abilityId)
 			if not cfg then return end
 			local dur = math.max(0.05, cfg.Cooldown)
-			for i = 1, SLOT_COUNT do
+			for i = 1, MAX_SLOTS do
 				if slots[i].abilityId == abilityId then
 					slots[i].cdTotal = dur
 					slots[i].cdEndsAt = os.clock() + dur
@@ -495,7 +522,7 @@ function AbilityHUD.attach(): Handle
 	-- Per-frame per-slot cooldown overlay.
 	table.insert(conns, RunService.RenderStepped:Connect(function()
 		local now = os.clock()
-		for i = 1, SLOT_COUNT do
+		for i = 1, MAX_SLOTS do
 			local s = slots[i]
 			local remaining = s.cdEndsAt - now
 			if remaining <= 0 then

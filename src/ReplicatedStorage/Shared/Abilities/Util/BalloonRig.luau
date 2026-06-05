@@ -10,7 +10,6 @@ local KartAnim = require(script.Parent.Parent.Parent.Kart:WaitForChild("KartAnim
 local Karts = require(script.Parent:WaitForChild("Karts"))
 local Assets = require(script.Parent:WaitForChild("Assets"))
 local VFX = require(script.Parent:WaitForChild("VFX"))
-local Effects = require(script.Parent:WaitForChild("Effects"))
 local Mockups = require(script.Parent:WaitForChild("Mockups"))
 
 local BalloonRig = {}
@@ -54,38 +53,6 @@ local CAMERA_RETURN_DELAY = 0.6
 -- so the kart stays pilotable mid-float.
 local AIR_CONTROL = 1.0
 local LAUNCH_COLOR = Color3.fromRGB(255, 200, 120)
-
--- BOMB (shift / drift variant): casting mid-drift swaps the float for a two-phase
--- ground-pound. RISE = a hard pop under light gravity along velocity; at the apex
--- the balloons pop and gravity flips heavy for a fast SLAM. The asymmetric gravity
--- (slow up, fast down) is what reads as pop+slam; touchdown shockwaves nearby karts
--- (authoritative knockback fired server-side from the landing position).
-local BOMB_RISE_IMPULSE = 96   -- fast, hard pop UP
-local BOMB_RISE_GRAVITY = 1.6  -- > 1 = decelerates the climb so the apex is snappy
--- Slam is a deliberate downward rocket at the apex (verticalVel slammed negative),
--- not a gentle accel, so it spikes down fast regardless of height.
-local BOMB_SLAM_SPEED = 130    -- instant downward velocity at the apex (studs/s)
-local BOMB_SLAM_GRAVITY = 3.0  -- > 1 = heavy: keeps accelerating the smash down
-local BOMB_AIR_CONTROL = 0.1   -- committed: you can't pilot the bomb
--- Keep only a fraction of entry speed so the pop goes UP and smashes nearly in place
--- (not fully killed — never freeze the player).
-local BOMB_FORWARD_KEEP = 0.35
--- Apex time = riseImpulse / (Gravity * riseGravity) = 96/(80*1.6) = 0.75s, where
--- verticalVel ~ 0. Both Apply (downward rocket) and OnActivated (air pop) key off it.
-local BOMB_HANG_TIME = 0.75
--- Backstop window for the air modifiers + knockback fallback (full air time ~1.0s).
-local BOMB_AIR_CAP = 2.5
--- Slam knockback, fired from the kart's landing position when it touches down.
--- Big blast radius -- ~2x the original, so the smash genuinely clears space.
-local BOMB_RADIUS = 44
-local BOMB_KNOCKBACK_STUDS_SEC = 200
-local SLAM_COLOR = Color3.fromRGB(255, 150, 70)
--- Cross-machine marker (synced GetServerTimeNow) the server stamps on a mid-drift
--- bomb so every client pops the balloons at the apex + draws the slam at landing.
--- BOMB_MARKER_FRESH covers the full air time yet is short enough that a base float
--- can never land within it after a prior bomb (no false-positive shockwave).
-local BOMB_MARKER_ATTR = "BalloonBombShot"
-local BOMB_MARKER_FRESH = 2.5
 
 -- Where the balloon prop welds: the kart's BackMount attachment, else a body-local
 -- rear+up offset. Local +X is the kart's REAR (visual forward is local -X).
@@ -289,57 +256,9 @@ local function popBurst(pos: Vector3, color: Color3)
 	end
 end
 
--- Shrapnel blasted outward along the ground from the impact. Heavier/faster than the
--- balloon confetti so the slam reads as an explosion, not a pop.
-local SLAM_DEBRIS = {
-	Color3.fromRGB(255, 150, 70),
-	Color3.fromRGB(255, 210, 110),
-	Color3.fromRGB(200, 90, 40),
-	Color3.fromRGB(120, 120, 120),
-}
-local function slamDebris(pos: Vector3, count: number)
-	for i = 1, count do
-		local angle = (i / count) * math.pi * 2 + math.random() * 0.5
-		local out = Vector3.new(math.cos(angle), 0, math.sin(angle))
-		local bit = Instance.new("Part")
-		bit.Name = "BombShrapnel"
-		bit.Size = Vector3.new(0.6, 0.6, 0.6)
-		bit.Material = Enum.Material.Neon
-		bit.Color = SLAM_DEBRIS[(i % #SLAM_DEBRIS) + 1]
-		bit.CanCollide = false
-		bit.CanQuery = false
-		bit.CanTouch = false
-		bit.Anchored = false
-		bit.CFrame = CFrame.new(pos + Vector3.new(0, 0.5, 0))
-			* CFrame.Angles(math.random() * 6, math.random() * 6, math.random() * 6)
-		bit.Parent = workspace
-		-- Mostly horizontal blast with a small upward kick; reach scaled to the radius.
-		bit.AssemblyLinearVelocity = out * (75 + math.random() * 55) + Vector3.new(0, math.random(10, 26), 0)
-		bit.AssemblyAngularVelocity = Vector3.new(math.random(-30, 30), math.random(-30, 30), math.random(-30, 30))
-		Debris:AddItem(bit, 1.5)
-	end
-end
-
--- The bomb's touchdown explosion: asset-authored "Slam" burst first, procedural juice
--- always layered so it reads without an asset. Cosmetic; the knockback is authoritative.
-local function slamShockwave(pos: Vector3, body: BasePart, skinId: string?)
-	Assets.spawnVFX("BalloonBoost", "Slam", workspace, CFrame.new(pos), 1.2, skinId)
-	local flash = VFX.burstSphere(pos, Color3.fromRGB(255, 245, 210), 0.5, 16, 0.18)
-	flash.Transparency = 0.1
-	-- Fast outer shock ring, then a second slightly-bigger ring on its heels.
-	VFX.burstRing(pos, SLAM_COLOR, 0.5, BOMB_RADIUS, 0.45)
-	VFX.burstSphere(pos, SLAM_COLOR, 1.2, BOMB_RADIUS * 0.55, 0.35)
-	task.delay(0.06, function()
-		VFX.burstRing(pos, Color3.fromRGB(255, 210, 110), 0.5, BOMB_RADIUS * 1.25, 0.55)
-	end)
-	slamDebris(pos, 26)
-	-- Deep boom; fall back to a default explosion id so there's a thump without an asset.
-	Assets.playSoundWithFallback("BalloonBoost", "Slam", body, 1.0, "rbxassetid://138186576", 1.0, skinId)
-end
-
 function BalloonRig.apply(state: Types.KartState)
 		-- Lift first so the next surface raycast registers airborne (else the grounded
-		-- branch zeroes verticalVel before we leave the floor). Both variants.
+		-- branch zeroes verticalVel before we leave the floor).
 		state.position = state.position + Vector3.new(0, LIFT_STUDS, 0)
 		state.onGround = false
 		state.justLeftGround = true
@@ -348,32 +267,7 @@ function BalloonRig.apply(state: Types.KartState)
 		local fwd = MathUtil.forwardFromYaw(state.velDirAngle)
 		state.airHorizontalVel = Vector3.new(fwd.X * state.velocity, 0, fwd.Z * state.velocity)
 
-		-- SHIFT VARIANT: casting mid-drift is the Balloon BOMB. Phase 1 (pop under light
-		-- gravity) here; phase 2 (heavy slam) flips in at the apex via a timed mutation
-		-- of this same live state table. Knockback is authoritative (OnServerActivated).
-		if state.drift and state.driftDir ~= 0 then
-			-- Trim the forward carry so the pop goes UP and smashes nearly in place.
-			state.airHorizontalVel = state.airHorizontalVel * BOMB_FORWARD_KEEP
-			state.verticalVel = BOMB_RISE_IMPULSE
-			state.gravityScale = BOMB_RISE_GRAVITY
-			state.gravityScaleUntil = os.clock() + BOMB_AIR_CAP
-			state.airControl = BOMB_AIR_CONTROL
-			state.airControlUntil = os.clock() + BOMB_AIR_CAP
-			state.cameraFollowAirUntil = os.clock() + BOMB_AIR_CAP
-			-- At the apex, rocket the kart straight down (instant negative verticalVel +
-			-- heavy gravity). Mutating the live state from a delayed closure is safe on
-			-- the owner's client. Skip if we already landed (integrator clears these).
-			task.delay(BOMB_HANG_TIME, function()
-				if not state.onGround then
-					state.verticalVel = -BOMB_SLAM_SPEED
-					state.gravityScale = BOMB_SLAM_GRAVITY
-					state.gravityScaleUntil = os.clock() + BOMB_AIR_CAP
-				end
-			end)
-			return
-		end
-
-		-- BASE: gentle defensive float.
+		-- Gentle defensive float.
 		state.verticalVel = VERTICAL_IMPULSE
 		-- Cut gravity to ~22% so the impulse carries the kart up fast then floats it
 		-- down slowly. The integrator auto-clears both fields at the Until.
@@ -385,51 +279,6 @@ function BalloonRig.apply(state: Types.KartState)
 		state.cameraFollowAirUntil = os.clock() + FLOAT_DURATION + CAMERA_RETURN_DELAY
 		-- Rear-mounted balloons -> nose-down cosmetic tilt (ChassisTilt reads this).
 		KartAnim.stage(state, { name = "BalloonTilt", duration = FLOAT_DURATION })
-end
-	-- Authoritative slam knockback for the BOMB variant (server, once). Only bombs on a
-	-- mid-drift cast (the replicated "Drifting" attribute). The shove is deferred to
-	-- TOUCHDOWN so it reads as the slam landing: watch the replicated OnGround attr, arm
-	-- once airborne, detonate on the next ground contact, with a timer backstop.
-function BalloonRig.onServerActivated(ownerId: number)
-		local kart = Karts.findByOwner(ownerId)
-		if not kart then return end
-		if kart:GetAttribute("Drifting") ~= true then return end
-		local body = Karts.getBody(kart)
-		if not body then return end
-
-		-- Cross-machine marker so every client's landing handler draws the slam shockwave.
-		kart:SetAttribute(BOMB_MARKER_ATTR, workspace:GetServerTimeNow())
-
-		local detonated = false
-		local conn: RBXScriptConnection? = nil
-		-- Already airborne when we cast (e.g. off a ramp): arm immediately.
-		local armed = kart:GetAttribute("OnGround") == false
-		local function detonate()
-			if detonated then return end
-			detonated = true
-			if conn then
-				conn:Disconnect()
-				conn = nil
-			end
-			local origin = body.Position
-			for _, opp in Karts.opponentsInRadius(origin, ownerId, BOMB_RADIUS) do
-				local flat = opp.body.Position - origin
-				flat = Vector3.new(flat.X, 0, flat.Z)
-				-- Degenerate (kart on the origin): shove it any horizontal way.
-				local dir = if flat.Magnitude > 0.001 then flat.Unit else Vector3.new(1, 0, 0)
-				Effects.knockback(opp.kart, dir, BOMB_KNOCKBACK_STUDS_SEC)
-			end
-		end
-		conn = kart:GetAttributeChangedSignal("OnGround"):Connect(function()
-			local og = kart:GetAttribute("OnGround")
-			if og == false then
-				armed = true
-			elseif og == true and armed then
-				detonate()
-			end
-		end)
-		-- Backstop if the landing edge never replicates, so the bomb always pays off.
-		task.delay(BOMB_AIR_CAP, detonate)
 end
 
 function BalloonRig.onActivated(ownerId: number, _abilityId: string, kartModel: Model?)
@@ -537,30 +386,11 @@ function BalloonRig.onActivated(ownerId: number, _abilityId: string, kartModel: 
 			end
 		end
 
-		-- Is THIS cast the drift-variant bomb? The server's marker has replicated by the
-		-- apex (~1.5s), so anything firing after takeoff can rely on it (never at t=0).
-		local function isBombNow(): boolean
-			local stamp = kart:GetAttribute(BOMB_MARKER_ATTR)
-			return typeof(stamp) == "number"
-				and workspace:GetServerTimeNow() - stamp <= BOMB_MARKER_FRESH
-		end
-
 		local unitCount = #units
 
-		-- BOMB: all balloons pop in the air at the apex. Scheduled every cast, gated on
-		-- isBombNow so a base float ignores it.
-		task.delay(BOMB_HANG_TIME, function()
-			if not isBombNow() then return end
-			for i = 1, unitCount do
-				popUnit(i)
-			end
-		end)
-
-		-- Base FLOAT only: stagger pops so one balloon remains for the final stretch.
-		-- A bomb suppresses these (its balloons burst together at the apex above).
+		-- Stagger pops so one balloon remains for the final stretch.
 		for i = 1, unitCount - 1 do
 			task.delay(FLOAT_DURATION * (i / unitCount), function()
-				if isBombNow() then return end
 				popUnit(i)
 			end)
 		end
@@ -578,11 +408,6 @@ function BalloonRig.onActivated(ownerId: number, _abilityId: string, kartModel: 
 			end
 			for i = 1, unitCount do
 				popUnit(i)
-			end
-			-- BOMB landing: draw the touchdown shockwave (the balloons already popped at
-			-- the apex, so this is just the slam).
-			if isBombNow() then
-				slamShockwave(body.Position, body, skinId)
 			end
 			for _, inst in spawned do
 				if inst.Parent then

@@ -22,6 +22,15 @@ if not configModule or not configModule:IsA("ModuleScript") then
 end
 local config = require(configModule)
 
+local kartScanModule = script.Parent and script.Parent:FindFirstChild("KartScan")
+if not kartScanModule or not kartScanModule:IsA("ModuleScript") then
+	error(
+		"[KartValidator] Could not find the sibling ModuleScript \"KartScan\". "
+			.. "Keep KartValidator.plugin and KartScan together under one folder."
+	)
+end
+local KartScan = require(kartScanModule)
+
 local PLUGIN_NAME = "Kart Validator"
 local LOG_PREFIX = "[KartValidator]"
 local TICK = "\u{2713}" -- ✓
@@ -58,152 +67,10 @@ local function vecStr(v: Vector3): string
 	return string.format("(%.2f, %.2f, %.2f)", v.X, v.Y, v.Z)
 end
 
--- Resolve the single Model the user means (selected Model, or adopt a selected
--- BasePart's nearest Model ancestor). Returns nil + reason when ambiguous/wrong.
-local function resolveModel(): (Model?, string?)
-	local sel = Selection:Get()
-	if #sel == 0 then
-		return nil, "nothing selected -- select the kart Model in the Explorer"
-	end
-	if #sel > 1 then
-		return nil, string.format("%d items selected -- select exactly ONE kart Model", #sel)
-	end
-
-	local inst = sel[1]
-	if inst:IsA("Model") then
-		return inst, nil
-	end
-
-	if inst:IsA("BasePart") then
-		local model = inst:FindFirstAncestorOfClass("Model")
-		if model then
-			return model, string.format("(adopted Model \"%s\" from selected part \"%s\")", model.Name, inst.Name)
-		end
-		return nil, string.format("selected \"%s\" is a BasePart with no Model ancestor", inst.Name)
-	end
-
-	return nil, string.format("selected \"%s\" is a %s, not a Model", inst.Name, inst.ClassName)
-end
-
--- Scan: one pass over the model, gathering everything the checks need.
-
-type Scan = {
-	model: Model,
-	baseParts: { BasePart },
-	byName: { [string]: { BasePart } }, -- name -> all baseparts with that name
-	attachments: { Attachment },
-	primaryPart: BasePart?,
-	wheels: { BasePart },
-	steeringWheel: BasePart?,
-	seat: Instance?,
-	seatCount: number,
-}
-
-local function nameMatchesPattern(name: string, pattern: string): boolean
-	-- Guard a bad pattern so a config typo doesn't error the whole plugin.
-	local ok, matched = pcall(function()
-		return string.match(name, pattern) ~= nil
-	end)
-	return ok and matched == true
-end
-
-local function scanModel(model: Model): Scan
-	local baseParts: { BasePart } = {}
-	local byName: { [string]: { BasePart } } = {}
-	local attachments: { Attachment } = {}
-	local wheels: { BasePart } = {}
-	local seatCount = 0
-	local seat: Instance? = nil
-
-	for _, d in model:GetDescendants() do
-		if d:IsA("BasePart") then
-			table.insert(baseParts, d)
-			local bucket = byName[d.Name]
-			if not bucket then
-				bucket = {}
-				byName[d.Name] = bucket
-			end
-			table.insert(bucket, d)
-		elseif d:IsA("Attachment") then
-			table.insert(attachments, d)
-		end
-		if d:IsA("Seat") or d:IsA("VehicleSeat") then
-			seatCount += 1
-			if not seat then
-				seat = d
-			end
-		end
-	end
-
-	-- Primary part by configured name.
-	local primaryPart: BasePart? = nil
-	do
-		local bucket = byName[config.primaryPart]
-		if bucket and bucket[1] then
-			primaryPart = bucket[1]
-		end
-	end
-
-	-- Wheels: explicit names OR pattern.
-	if config.wheels.mode == "names" then
-		for _, wname in config.wheels.names do
-			local bucket = byName[wname]
-			if bucket then
-				for _, p in bucket do
-					table.insert(wheels, p)
-				end
-			end
-		end
-	else
-		for _, p in baseParts do
-			if nameMatchesPattern(p.Name, config.wheels.pattern) then
-				table.insert(wheels, p)
-			end
-		end
-	end
-
-	-- Steering wheel.
-	local steeringWheel: BasePart? = nil
-	if config.steeringWheel ~= "" then
-		local bucket = byName[config.steeringWheel]
-		if bucket and bucket[1] then
-			steeringWheel = bucket[1]
-		end
-	end
-
-	return {
-		model = model,
-		baseParts = baseParts,
-		byName = byName,
-		attachments = attachments,
-		primaryPart = primaryPart,
-		wheels = wheels,
-		steeringWheel = steeringWheel,
-		seat = seat,
-		seatCount = seatCount,
-	}
-end
-
--- Find an attachment by name (optionally constrained to a parent BasePart name).
--- Returns the attachment and whether the parent matched expectation.
-local function findMount(scan: Scan, spec): (Attachment?, boolean)
-	for _, att in scan.attachments do
-		if att.Name == spec.name then
-			if spec.expectedParent == nil then
-				return att, true
-			end
-			local parent = att.Parent
-			local parentOk = parent ~= nil and parent.Name == spec.expectedParent
-			return att, parentOk
-		end
-	end
-	return nil, false
-end
-
 -- Is `part` rigidly joined to `body` via a WeldConstraint or Weld/Motor6D
 -- referencing both? Checks joints parented anywhere under the model that
 -- reference the pair (constraints don't have to live on the Body).
-local function isWeldedTo(scan: Scan, part: BasePart, body: BasePart): boolean
+local function isWeldedTo(scan: KartScan.Scan, part: BasePart, body: BasePart): boolean
 	if part == body then
 		return true
 	end
@@ -227,7 +94,7 @@ end
 
 type CheckResult = {
 	pass: boolean,
-	scan: Scan?,
+	scan: KartScan.Scan?,
 	failCount: number,
 	warnCount: number,
 }
@@ -235,7 +102,7 @@ type CheckResult = {
 local function runCheck(): CheckResult
 	header("CHECK KART")
 
-	local model, note = resolveModel()
+	local model, note = KartScan.resolveModel()
 	if not model then
 		checkItem("Selection is a kart Model", false, note)
 		line("FAIL -- fix the selection and try again.")
@@ -246,7 +113,7 @@ local function runCheck(): CheckResult
 	end
 	checkItem("Selection is a Model", true, string.format("\"%s\"", model.Name))
 
-	local scan = scanModel(model)
+	local scan = KartScan.scanModel(model)
 	local fails = 0
 	local warns = 0
 
@@ -318,7 +185,7 @@ local function runCheck(): CheckResult
 
 	-- VFX mount attachments.
 	for _, spec in config.mounts do
-		local att, parentOk = findMount(scan, spec)
+		local att, parentOk = KartScan.findMount(scan, spec)
 		local found = att ~= nil
 		local detail: string? = nil
 		if found and not parentOk and spec.expectedParent then
@@ -400,7 +267,7 @@ end
 
 -- Strip Body<->part WeldConstraints before a rebuild so stale joints don't pile up
 -- (the rebuild re-creates them).
-local function clearStaleJoints(scan: Scan, body: BasePart)
+local function clearStaleJoints(scan: KartScan.Scan, body: BasePart)
 	if not config.build.clearStaleWelds then
 		return
 	end
@@ -422,7 +289,7 @@ end
 local function buildKart()
 	header("BUILD KART")
 
-	local model, note = resolveModel()
+	local model, note = KartScan.resolveModel()
 	if not model then
 		line(string.format("%s ABORT -- %s", CROSS, note))
 		return
@@ -431,7 +298,7 @@ local function buildKart()
 		line(note)
 	end
 
-	local scan = scanModel(model)
+	local scan = KartScan.scanModel(model)
 	local body = scan.primaryPart
 	if not body then
 		line(string.format("%s ABORT -- no BasePart named \"%s\" to weld to. Set config.primaryPart or rename the part.",
@@ -597,7 +464,7 @@ local function fullReport()
 		print("")
 		line("Mount attachment world positions (for VFX placement):")
 		for _, spec in config.mounts do
-			local att = findMount(scan, spec)
+			local att = KartScan.findMount(scan, spec)
 			if att then
 				local wp = att.WorldPosition
 				local parentName = att.Parent and att.Parent.Name or "?"
@@ -610,6 +477,158 @@ local function fullReport()
 
 	print("")
 	line("END OF REPORT")
+end
+
+-- Anchor / un-anchor every BasePart in the kart (quick in-place editing toggle).
+-- Undoable. Anchoring a template before moving it stops the rig from drifting.
+local function setAnchored(anchored: boolean)
+	local model, note = KartScan.resolveModel()
+	if not model then
+		line(string.format("%s %s", CROSS, note or "no model selected"))
+		return
+	end
+	if note then line(note) end
+	local scan = KartScan.scanModel(model)
+
+	local recording = ChangeHistoryService:TryBeginRecording(
+		"KartValidator.Anchor",
+		if anchored then "Anchor Kart" else "Un-anchor Kart")
+	if not recording then
+		line(string.format("%s ABORT -- could not begin a ChangeHistory recording.", CROSS))
+		return
+	end
+	local changed = 0
+	local ok, err = pcall(function()
+		for _, part in scan.baseParts do
+			if part.Anchored ~= anchored then
+				part.Anchored = anchored
+				changed += 1
+			end
+		end
+	end)
+	ChangeHistoryService:FinishRecording(
+		recording,
+		if ok then Enum.FinishRecordingOperation.Commit else Enum.FinishRecordingOperation.Cancel)
+	if ok then
+		line(string.format("%s %s %d part(s) in \"%s\".",
+			TICK, if anchored then "anchored" else "un-anchored", changed, model.Name))
+	else
+		warn(string.format("%s anchor failed: %s", LOG_PREFIX, tostring(err)))
+	end
+end
+
+-- Create stubs for everything the config says the kart NEEDS but is missing:
+-- PrimaryPart, required parts, named wheels, seat, steering wheel, and every mount
+-- Attachment (parented to its expected Body part). Undoable; selects what it made.
+local function addMissing()
+	local model, note = KartScan.resolveModel()
+	if not model then
+		line(string.format("%s %s", CROSS, note or "no model selected"))
+		return
+	end
+	if note then line(note) end
+	local scan = KartScan.scanModel(model)
+
+	local recording = ChangeHistoryService:TryBeginRecording(
+		"KartValidator.AddMissing", "Add missing kart parts")
+	if not recording then
+		line(string.format("%s ABORT -- could not begin a ChangeHistory recording.", CROSS))
+		return
+	end
+
+	local created: { Instance } = {}
+	local ok, err = pcall(function()
+		local function stubPart(name: string, size: Vector3): BasePart
+			local p = Instance.new("Part")
+			p.Name = name
+			p.Size = size
+			p.Anchored = true
+			p.CanCollide = false
+			p.Transparency = 0.5
+			p.Parent = model
+			table.insert(created, p)
+			return p
+		end
+
+		-- PrimaryPart / Body.
+		local body = scan.primaryPart
+		if not body then
+			body = stubPart(config.primaryPart, Vector3.new(6, 2, 12))
+			body.Transparency = 0
+			model.PrimaryPart = body
+		end
+
+		-- Required parts (Body handled above).
+		for _, reqName in config.requiredParts do
+			if reqName ~= config.primaryPart and not scan.byName[reqName] then
+				stubPart(reqName, Vector3.new(2, 2, 2))
+			end
+		end
+
+		-- Named wheels (pattern-mode names can't be inferred -- reported below).
+		if config.wheels.mode == "names" then
+			for _, wname in config.wheels.names do
+				if not scan.byName[wname] then
+					local w = stubPart(wname, Vector3.new(1, 2, 2))
+					w.Shape = Enum.PartType.Cylinder
+				end
+			end
+		end
+
+		-- Seat.
+		if config.seat ~= "" and not scan.seat then
+			local seat = Instance.new("Seat")
+			seat.Name = config.seat
+			seat.Size = Vector3.new(2, 1, 2)
+			seat.Anchored = true
+			seat.Parent = model
+			table.insert(created, seat)
+		end
+
+		-- Steering wheel.
+		if config.steeringWheel ~= "" and not scan.steeringWheel then
+			local sw = stubPart(config.steeringWheel, Vector3.new(0.3, 2, 2))
+			sw.Shape = Enum.PartType.Cylinder
+		end
+
+		-- Mount attachments, parented to their expected Body part (fallback: PrimaryPart).
+		local existingAtt: { [string]: boolean } = {}
+		for _, a in scan.attachments do existingAtt[a.Name] = true end
+		for _, spec in config.mounts do
+			if not existingAtt[spec.name] then
+				local parent: BasePart? = body
+				if spec.expectedParent and scan.byName[spec.expectedParent] then
+					parent = scan.byName[spec.expectedParent][1]
+				end
+				if parent then
+					local att = Instance.new("Attachment")
+					att.Name = spec.name
+					att.Parent = parent
+					table.insert(created, att)
+				end
+			end
+		end
+	end)
+
+	ChangeHistoryService:FinishRecording(
+		recording,
+		if ok and #created > 0 then Enum.FinishRecordingOperation.Commit else Enum.FinishRecordingOperation.Cancel)
+
+	if not ok then
+		warn(string.format("%s add-missing failed: %s", LOG_PREFIX, tostring(err)))
+		return
+	end
+	if #created == 0 then
+		line(string.format("%s nothing missing -- kart already has every configured part.", TICK))
+		return
+	end
+	Selection:Set(created)
+	line(string.format("%s created %d missing item(s) in \"%s\" (selected). Position them, then Build Kart.",
+		TICK, #created, model.Name))
+	if config.wheels.mode == "pattern" then
+		line(string.format("%s wheels use pattern \"%s\" -- can't auto-name; add wheels by hand.",
+			DASH, config.wheels.pattern))
+	end
 end
 
 -- Toolbar / buttons
@@ -637,6 +656,27 @@ local reportButton = toolbar:CreateButton(
 )
 reportButton.ClickableWhenViewportHidden = true
 
+local addMissingButton = toolbar:CreateButton(
+	"Add Missing",
+	"Create stubs for every configured part the kart is missing (PrimaryPart, parts, named wheels, seat, steering wheel, mount Attachments). Undoable.",
+	"rbxasset://textures/ui/GuiImagePlaceholder.png"
+)
+addMissingButton.ClickableWhenViewportHidden = true
+
+local anchorButton = toolbar:CreateButton(
+	"Anchor",
+	"Anchor every BasePart in the selected kart (edit-in-place). Undoable.",
+	"rbxasset://textures/ui/GuiImagePlaceholder.png"
+)
+anchorButton.ClickableWhenViewportHidden = true
+
+local unanchorButton = toolbar:CreateButton(
+	"Un-anchor",
+	"Un-anchor every BasePart in the selected kart. Undoable.",
+	"rbxasset://textures/ui/GuiImagePlaceholder.png"
+)
+unanchorButton.ClickableWhenViewportHidden = true
+
 -- Buttons stay visually "pressed" until reset.
 local function wrap(button, fn)
 	button.Click:Connect(function()
@@ -651,6 +691,9 @@ end
 wrap(checkButton, runCheck)
 wrap(buildButton, buildKart)
 wrap(reportButton, fullReport)
+wrap(addMissingButton, addMissing)
+wrap(anchorButton, function() setAnchored(true) end)
+wrap(unanchorButton, function() setAnchored(false) end)
 
 line(string.format("loaded. Config: primaryPart=\"%s\", wheels mode=\"%s\". Edit PartNames.config to retarget.",
 	config.primaryPart, config.wheels.mode))
