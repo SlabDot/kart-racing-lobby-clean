@@ -381,7 +381,11 @@ local function step(dt: number)
 		up = Vector3.yAxis
 	end
 	cam.CFrame = CFrame.lookAt(camPos, finalLookAt, up) * CFrame.fromAxisAngle(Vector3.zAxis, Sm.roll)
+	-- Additive FOV warp fed by BlackHole (spaghettification): widens the view as the
+	-- kart is pulled into a hole. 0 / absent when no hole is acting on this kart.
+	local warpFov = if kartModel then kartModel:GetAttribute("BlackHoleWarpFov") else nil
 	cam.FieldOfView = Sm.fov + Sm.boostFov + Sm.accelPunch * TUNE.ACCEL_FOV_BONUS
+		+ (if typeof(warpFov) == "number" then warpFov else 0)
 end
 
 -- On respawn Roblox reverts the camera; re-assert Scriptable, rebuild free-look,

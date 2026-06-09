@@ -17,6 +17,7 @@
 ]]
 
 local AssetPaths = require(script.Parent:FindFirstChild("AssetPaths"))
+local SoundManifest = require(script.Parent:FindFirstChild("SoundManifest"))
 
 local Scaffold = {}
 
@@ -100,11 +101,72 @@ function Scaffold.paths(id: string, paths: { string }): { Instance }
 
 		if parent:FindFirstChild(leafName) then continue end -- already there
 		local stub = Scaffold.stub(category, leafName)
+		-- If the SoundManifest knows this id/Sounds/<leaf>, fill the stub's id so the
+		-- scaffold lands a ready-to-play Sound instead of a blank one.
+		if category == "Sounds" and stub:IsA("Sound") then
+			local entry = SoundManifest.ABILITY[id] and SoundManifest.ABILITY[id][leafName]
+			if entry then Scaffold.applySound(stub, entry) end
+		end
 		stub.Parent = parent
 		table.insert(created, stub)
 	end
 
 	return created
+end
+
+-- ── public: fill Sound ids from the manifest ─────────────────────────────────
+
+-- Copy a manifest entry { id, volume?, looped? } onto a Sound.
+function Scaffold.applySound(s: Sound, entry: { id: string, volume: number?, looped: boolean? })
+	s.SoundId = entry.id
+	if entry.volume ~= nil then s.Volume = entry.volume end
+	if entry.looped ~= nil then s.Looped = entry.looped end
+end
+
+-- Create / fill every Sound in the manifest: ability sounds at
+-- AbilityAssets/<id>/Sounds/<name> (so Assets.playSound resolves them) and the loose
+-- kart / race / UI library at Shared/SoundLibrary/<name>. Idempotent — an existing
+-- Sound keeps its place; only its id/volume/looped are (re)written from the manifest.
+-- Returns the touched Instances (caller owns ChangeHistory + Selection).
+function Scaffold.fillFromManifest(): { Instance }
+	local froot = AssetPaths.assetsRoot()
+	if not froot then
+		warn("[AssetManager] AbilityAssets root not found under ReplicatedStorage.Shared")
+		return {}
+	end
+	local touched: { Instance } = {}
+
+	-- Find-or-create a Sound named `name` under `parent`, then apply `entry`.
+	local function ensureSound(parent: Instance, name: string, entry)
+		local s = parent:FindFirstChild(name)
+		if not (s and s:IsA("Sound")) then
+			if s then s:Destroy() end -- a non-Sound squatting the name
+			s = Instance.new("Sound")
+			s.Name = name
+			s.Parent = parent
+		end
+		Scaffold.applySound(s, entry)
+		table.insert(touched, s)
+	end
+
+	for id, sounds in SoundManifest.ABILITY do
+		local soundsFolder = ensureFolder(ensureFolder(froot, id), "Sounds")
+		for name, entry in sounds do
+			ensureSound(soundsFolder, name, entry)
+		end
+	end
+
+	-- Loose library under ReplicatedStorage.Shared.SoundLibrary (froot is AbilityAssets,
+	-- so froot.Parent is Shared).
+	local shared = froot.Parent
+	if shared and #SoundManifest.LIBRARY > 0 then
+		local lib = ensureFolder(shared, "SoundLibrary")
+		for _, entry in SoundManifest.LIBRARY do
+			ensureSound(lib, entry.name, entry)
+		end
+	end
+
+	return touched
 end
 
 return Scaffold

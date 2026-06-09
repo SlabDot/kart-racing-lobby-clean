@@ -74,6 +74,10 @@ function AbilityClient.attach(state: Types.KartState): Handle
 	-- Context captured at each press, keyed by abilityId so chaining slot casts
 	-- never crosses the wrong context into a pending async Apply.
 	local lastActByAbility: { [string]: ActivationContext } = {}
+	-- Client-side cooldown gate (per ability), fed by the server's result. Stops a
+	-- mashed key from flooding the server with requests that'll just be rejected — the
+	-- press is dropped locally instead of queueing up and firing "late".
+	local cdEndsAt: { [string]: number } = {}
 
 	local function requestActivate(slot: number)
 		local req = getRemote("AbilityActivateRequest")
@@ -94,6 +98,9 @@ function AbilityClient.attach(state: Types.KartState): Handle
 		if not AbilityConfigs.exists(equipped) then
 			print(string.format("[AbilityClient] press ignored: unknown abilityId %q in catalog", equipped))
 			return
+		end
+		if os.clock() < (cdEndsAt[equipped] or 0) then
+			return -- still cooling down locally; drop the press instead of flooding the server
 		end
 		print(string.format("[AbilityClient] slot %d firing request: %s", slot, equipped))
 		local act = captureAct(state)
@@ -126,6 +133,8 @@ function AbilityClient.attach(state: Types.KartState): Handle
 				print(string.format("[AbilityClient] result success but catalog miss: %s", tostring(abilityId)))
 				return
 			end
+			-- Start the local cooldown gate from the server's actual remaining time.
+			cdEndsAt[abilityId] = os.clock() + (tonumber(cdRemaining) or cfg.Cooldown)
 			if cfg.Apply then
 				print(string.format("[AbilityClient] activation success: %s — running Apply", abilityId))
 				-- pcall so one bad Apply doesn't strand the listener.

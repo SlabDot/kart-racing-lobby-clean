@@ -18,11 +18,11 @@
 local Selection = game:GetService("Selection")
 local ChangeHistoryService = game:GetService("ChangeHistoryService")
 
-local configModule = script.Parent and script.Parent:FindFirstChild("MapNames.config")
+local configModule = script:FindFirstChild("MapNames.config")
 if not configModule or not configModule:IsA("ModuleScript") then
 	error(
-		"[MapValidator] Could not find the sibling ModuleScript \"MapNames.config\". "
-			.. "Keep MapValidator.plugin and MapNames.config together under one folder. (See README -> Install.)"
+		"[MapValidator] Could not find the child ModuleScript \"MapNames.config\". "
+			.. "Keep MapNames.config as a child of the MapValidatorPlugin script. (See README -> Install.)"
 	)
 end
 local config = require(configModule)

@@ -147,6 +147,19 @@ local CONFIG = {
 	LauncherModelPath = "Models/Rocket Launcher", -- (reference; the rig holds it)
 	AmmoSpawnAttach = "RocketAmmoSpawn", -- muzzle: attachment in the rig/launcher
 	LaunchVfxAttach = "RocketLaunchVfx", -- launch flame: attachment in the Ammo model
+	-- Launcher backblast: when a rocket fires, the launcher's OWN RocketLaunchVfx
+	-- (rear muzzle blast — named the same as the Ammo's, but it lives on the
+	-- launcher; resolved before the loaded rocket is parented so they don't clash)
+	-- and its RocketWind attachment each burst once, firing each emitter's authored
+	-- @EmitCount. Procedural rigs have neither, so this is skipped.
+	LauncherWindAttach = "RocketWind",
+
+	-- High-speed wind/ring VFX baked into the Ammo model. OFF at launch; kicked on
+	-- once the missile ramps past HighSpeedVfxFrac of its top speed (the rocket's
+	-- OWN speed), so the wind streaks only show when it's really moving. Each named
+	-- attachment's whole subtree (emitters/trails/beams/lights) is enabled.
+	HighSpeedVfxAttaches = { "FontWind", "FontRing" },
+	HighSpeedVfxFrac = 0.7, -- fraction of MissileMaxSpeedStudsSec that counts as "high speed"
 
 	-- If RocketRig doesn't already carry the launcher, the standalone
 	-- Models/Rocket Launcher gets welded onto the NPC's shoulder. Place a
@@ -343,9 +356,33 @@ local function blastKart(kart: Model, detonationPos: Vector3)
 	end
 end
 
+-- One-shot particle burst: fire every ParticleEmitter under `root` once, using
+-- each emitter's authored @EmitCount (the particle-kit convention) so the burst
+-- matches what was tuned in Studio, with a sane fallback. Used for the launcher
+-- backblast and the explosion rig (both ship as Enabled=false burst emitters).
+-- No-op on nil.
+local function burstEmitters(root: Instance?)
+	if not root then return end
+	local function fire(d: Instance)
+		if d:IsA("ParticleEmitter") then
+			local n = d:GetAttribute("EmitCount")
+			d:Emit(if typeof(n) == "number" and n > 0 then n else 12)
+		end
+	end
+	fire(root)
+	for _, d in root:GetDescendants() do
+		fire(d)
+	end
+end
+
 local function detonate(ownerId: number, pos: Vector3)
-	-- Boom VFX (authored or procedural).
-	if not Assets.spawnVFX("Rocket", "Explosion", workspace, CFrame.new(pos), 1.5) then
+	-- Boom VFX (authored or procedural). The authored VFX/Explosion is a burst rig
+	-- (Enabled=false emitters with @EmitCount), so parenting it isn't enough — kick
+	-- every emitter once. Lifetime is generous so the slowest smoke finishes.
+	local boom = Assets.spawnVFX("Rocket", "RocketExplosion", workspace, CFrame.new(pos), 3)
+	if boom then
+		burstEmitters(boom)
+	else
 		VFX.burstSphere(pos, CONFIG.BoomColor, 1, CONFIG.ExplosionPeakStuds, 0.4)
 		VFX.burstRing(pos, CONFIG.BoomCore, 2, CONFIG.ExplosionPeakStuds * 1.3, 0.55)
 	end
@@ -463,6 +500,33 @@ local function fireMissile(ownerId: number, launcherKart: Model, startCF: CFrame
 
 	Assets.playSound("Rocket", "Launch", proj, 0.7)
 
+	-- High-speed streaks (FontWind / FontRing): resolve the authored attachments
+	-- once (procedural fallback has none), then flip them on the frame the rocket
+	-- ramps past the high-speed threshold. One-shot — they ride on for the rest of
+	-- the flight.
+	local speedVfxNodes: { Instance } = {}
+	if model then
+		for _, name in CONFIG.HighSpeedVfxAttaches do
+			local n = model:FindFirstChild(name, true)
+			if n then table.insert(speedVfxNodes, n) end
+		end
+	end
+	local highSpeedThreshold = CONFIG.MissileMaxSpeedStudsSec * CONFIG.HighSpeedVfxFrac
+	local speedVfxOn = false
+	local function enableSpeedVfx()
+		local function on(d: Instance)
+			if d:IsA("ParticleEmitter") or d:IsA("Trail") or d:IsA("Beam")
+				or d:IsA("Light") or d:IsA("PointLight")
+				or d:IsA("SpotLight") or d:IsA("SurfaceLight") then
+				(d :: any).Enabled = true
+			end
+		end
+		for _, node in speedVfxNodes do
+			on(node)
+			for _, d in node:GetDescendants() do on(d) end
+		end
+	end
+
 	-- Home onto the enemy that triggered the shot; re-acquire if it vanishes.
 	local lockedKart: Model? = initialTarget
 
@@ -564,6 +628,11 @@ local function fireMissile(ownerId: number, launcherKart: Model, startCF: CFrame
 
 		-- Accelerate toward the cap each frame (faster and faster), then advance.
 		speed = math.min(speedCap, speed + CONFIG.MissileAccelStudsSec2 * dt)
+		-- Kick the high-speed wind streaks on once it's really moving.
+		if not speedVfxOn and #speedVfxNodes > 0 and speed >= highSpeedThreshold then
+			speedVfxOn = true
+			enableSpeedVfx()
+		end
 		local step = speed * dt
 		pos += dir * step
 		travelled += step
@@ -815,6 +884,13 @@ local function armLauncher(ownerId: number, launcherKart: Model, rig: Model, bod
 	local armedFor = 0
 	local ended = false
 
+	-- Launcher muzzle/backblast VFX. Resolved from the rig BEFORE the first loaded
+	-- rocket is parented under it, so the recursive lookup can't grab the Ammo's
+	-- identically-named RocketLaunchVfx. Both burst once per shot; nil on a
+	-- procedural rig (skipped).
+	local launcherBlast = rig:FindFirstChild(CONFIG.LaunchVfxAttach, true)
+	local launcherWind = rig:FindFirstChild(CONFIG.LauncherWindAttach, true)
+
 	-- A rocket sits visibly loaded in the muzzle; firing launches it and reloads.
 	local loaded: Instance? = makeLoadedRocket(rig, body)
 
@@ -870,6 +946,11 @@ local function armLauncher(ownerId: number, launcherKart: Model, rig: Model, bod
 
 		-- PLAY_FIRE_ANIM: trigger the rig's fire/reload animation here once
 		-- the authored Launcher rig ships with an Animator.
+
+		-- Backblast out the rear of the launcher as the rocket leaves the tube.
+		burstEmitters(launcherBlast)
+		burstEmitters(launcherWind)
+
 		local muzzleCF = muzzleCFrame(rig, body)
 		if rapid then
 			-- Drift combo: a cluster rocket (carrier + 3 spiralling subs). It

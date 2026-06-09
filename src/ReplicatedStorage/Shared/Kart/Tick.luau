@@ -108,9 +108,12 @@ function Tick.run(
 	-- v2 wall-collision response (momentum-preserving reflection, never-freeze).
 	state.wallV2 = workspace:GetAttribute("Kart_WallV2") == true
 
+	-- Hitbox scale (GiantMode/MiniMode) so the ground-contact test rests the kart at
+	-- the right height; without it a scaled kart can't re-ground after going airborne.
+	local sizeScale = state.hitboxScale or 1
 	local surface = if simSusp
-		then SurfaceFollow.sampleSuspension(state.position, state.yaw, state.velocity, state.velDirAngle, stats, world.rcParams, state.wheelY, state.wheelHoldTicks)
-		else SurfaceFollow.sample(state.position, state.yaw, state.velocity, state.velDirAngle, stats, world.rcParams)
+		then SurfaceFollow.sampleSuspension(state.position, state.yaw, state.velocity, state.velDirAngle, stats, world.rcParams, state.wheelY, state.wheelHoldTicks, sizeScale)
+		else SurfaceFollow.sample(state.position, state.yaw, state.velocity, state.velDirAngle, stats, world.rcParams, sizeScale)
 
 	-- Boost panel rising-edge. Generic max-rule on boost magnitude / timer.
 	if surface.onGround then

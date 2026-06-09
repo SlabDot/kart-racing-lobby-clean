@@ -13,8 +13,8 @@ return {
 	BaseAccel = 18,
 	BrakeAccel = 65,
 	RollingFriction = 6,
-	ReverseTopSpeed = 28,
-	ReverseAccel = 15,
+	ReverseTopSpeed = 44,
+	ReverseAccel = 30,
 	OverspeedDecay = 50,
 
 	-- Scaled from Default (~0.81x), so Heavy turns ~20% lazier.

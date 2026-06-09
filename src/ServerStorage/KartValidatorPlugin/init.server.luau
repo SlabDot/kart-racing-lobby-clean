@@ -12,21 +12,21 @@
 local Selection = game:GetService("Selection")
 local ChangeHistoryService = game:GetService("ChangeHistoryService")
 
-local configModule = script.Parent and script.Parent:FindFirstChild("PartNames.config")
+local configModule = script:FindFirstChild("PartNames.config")
 if not configModule or not configModule:IsA("ModuleScript") then
 	error(
-		"[KartValidator] Could not find the sibling ModuleScript \"PartNames.config\". "
-			.. "Keep KartValidator.plugin and PartNames.config together under one folder. "
+		"[KartValidator] Could not find the child ModuleScript \"PartNames.config\". "
+			.. "Keep PartNames.config as a child of the KartValidatorPlugin script. "
 			.. "(See README -> Install.)"
 	)
 end
 local config = require(configModule)
 
-local kartScanModule = script.Parent and script.Parent:FindFirstChild("KartScan")
+local kartScanModule = script:FindFirstChild("KartScan")
 if not kartScanModule or not kartScanModule:IsA("ModuleScript") then
 	error(
-		"[KartValidator] Could not find the sibling ModuleScript \"KartScan\". "
-			.. "Keep KartValidator.plugin and KartScan together under one folder."
+		"[KartValidator] Could not find the child ModuleScript \"KartScan\". "
+			.. "Keep KartScan as a child of the KartValidatorPlugin script."
 	)
 end
 local KartScan = require(kartScanModule)

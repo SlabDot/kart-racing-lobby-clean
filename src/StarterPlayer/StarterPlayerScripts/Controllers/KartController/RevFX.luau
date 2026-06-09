@@ -6,19 +6,24 @@
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local RunService = game:GetService("RunService")
 
-local MathUtil = require(ReplicatedStorage:WaitForChild("Shared"):WaitForChild("Kart"):WaitForChild("MathUtil"))
+local Shared = ReplicatedStorage:WaitForChild("Shared")
+local MathUtil = require(Shared:WaitForChild("Kart"):WaitForChild("MathUtil"))
+local SoundKit = require(Shared:WaitForChild("SoundKit"))
 
 local RevFX = {}
 
 export type Handle = { detach: () -> () }
 
--- TODO: replace with the authored engine-rev loop asset id.
-local REV_SOUND_ID = "rbxassetid://0"
+-- Looped engine sound pulled from Shared.SoundLibrary; pitch/volume are driven below.
+-- Absent library => no engine audio (graceful no-op), same as the old placeholder id.
+local ENGINE_LOOP_NAME = "Car Idle"
 local MAX_VOLUME = 0.6
 local VOLUME_TAU = 0.08
 local BASE_PITCH = 1.0
 local PITCH_WOBBLE = 0.12
 local WOBBLE_HZ = 9
+local IDLE_VOLUME = 0.3 -- steady engine idle bed while grounded + stopped
+local IDLE_SPEED_CUTOFF = 12 -- idle fades out by this speed (Drive Forward takes over)
 
 local alpha = MathUtil.expAlpha
 
@@ -28,17 +33,17 @@ function RevFX.attach(kartModel: Model, state: any): Handle
 		return { detach = function() end }
 	end
 
-	local sound = Instance.new("Sound")
+	local sound = SoundKit.get(ENGINE_LOOP_NAME)
+	if not sound then
+		-- No authored engine loop in the library yet — no-op handle (no audio).
+		return { detach = function() end }
+	end
 	sound.Name = "EngineRev"
-	sound.SoundId = REV_SOUND_ID
 	sound.Looped = true
 	sound.Volume = 0
 	sound.RollOffMaxDistance = 80
 	sound.Parent = body
-	-- Only start the loop if a real asset is set; id "0" is the no-op placeholder.
-	if REV_SOUND_ID ~= "rbxassetid://0" then
-		sound:Play()
-	end
+	sound:Play()
 
 	local smVol = 0
 	local bound = true
@@ -46,14 +51,27 @@ function RevFX.attach(kartModel: Model, state: any): Handle
 		if not bound or not sound.Parent then
 			return
 		end
-		local target = if state.revActive then MAX_VOLUME else 0
+		local v = math.abs(if typeof(state.velocity) == "number" then state.velocity else 0)
+		local grounded = state.onGround ~= false
+		-- Idle bed when grounded + nearly stopped, full volume while revving, silent
+		-- when moving (Drive Forward takes over) or airborne.
+		local target = 0
+		if grounded then
+			if state.revActive then
+				target = MAX_VOLUME
+			elseif v < IDLE_SPEED_CUTOFF then
+				target = IDLE_VOLUME * (1 - v / IDLE_SPEED_CUTOFF)
+			end
+		end
 		smVol = smVol + (target - smVol) * alpha(dt, VOLUME_TAU)
 		sound.Volume = smVol
-		if smVol > 1e-3 then
-			local charge = state.revCharge or 0
-			sound.PlaybackSpeed = BASE_PITCH * (0.7 + 0.6 * charge)
-				+ math.sin(os.clock() * WOBBLE_HZ * math.pi * 2) * PITCH_WOBBLE
+		-- Pitch climbs with rev charge while revving; otherwise a steady idle.
+		local pitch = BASE_PITCH
+		if state.revActive then
+			local charge = if typeof(state.revCharge) == "number" then state.revCharge else 0
+			pitch = BASE_PITCH * (0.7 + 0.6 * charge)
 		end
+		sound.PlaybackSpeed = pitch + math.sin(os.clock() * WOBBLE_HZ * math.pi * 2) * PITCH_WOBBLE
 	end)
 
 	local function detach()

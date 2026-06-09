@@ -48,6 +48,85 @@ end
 -- Unique RenderStep bind names per spawned decoy.
 local nextCloneBindId = 0
 
+-- Fire every ParticleEmitter under `root` once, honoring its authored @EmitCount
+-- (the particle-kit convention — the Spawn/Despawn rigs ship as Enabled=false burst
+-- emitters, so parenting them isn't enough; each one needs a kick). Matches
+-- RocketLauncher.burstEmitters. No-op on nil.
+local function burstEmitters(root: Instance?)
+	if not root then return end
+	local function fire(d: Instance)
+		if d:IsA("ParticleEmitter") then
+			local n = d:GetAttribute("EmitCount")
+			d:Emit(if typeof(n) == "number" and n > 0 then n else 12)
+		end
+	end
+	fire(root)
+	for _, d in root:GetDescendants() do
+		fire(d)
+	end
+end
+
+-- Roblox can't run a ParticleEmitter backwards, so we fake the "play the spawn in
+-- reverse" read for the despawn: per emitter, flip the Size envelope end-to-start
+-- (particles SHRINK away instead of growing in) and negate Speed + Acceleration
+-- (they pull INWARD / implode instead of bursting out). Transparency is left as-is
+-- so they still fade OUT — net effect is the spawn pop run back-to-front: a vanish.
+local function reverseEmitter(pe: ParticleEmitter)
+	local kps = pe.Size.Keypoints
+	local flipped: { NumberSequenceKeypoint } = {}
+	for i = #kps, 1, -1 do
+		local kp = kps[i]
+		table.insert(flipped, NumberSequenceKeypoint.new(1 - kp.Time, kp.Value, kp.Envelope))
+	end
+	pe.Size = NumberSequence.new(flipped)
+	pe.Speed = NumberRange.new(-pe.Speed.Max, -pe.Speed.Min)
+	pe.Acceleration = -pe.Acceleration
+end
+
+local function reverseAllEmitters(root: Instance?)
+	if not root then return end
+	if root:IsA("ParticleEmitter") then reverseEmitter(root) end
+	for _, d in root:GetDescendants() do
+		if d:IsA("ParticleEmitter") then reverseEmitter(d) end
+	end
+end
+
+-- Play the authored CloneCar VFX (a bare Attachment at VFX/CloneCar) at `cframe`
+-- — the kart's middle. A bare Attachment can't position its emitters when parented
+-- to workspace, so host it on a tiny invisible anchored part centred on the kart;
+-- the host also outlives the (about-to-despawn) clone so the burst isn't cut short.
+-- `reverse` flips each emitter into an implosion (the spawn pop run backwards).
+local function playCloneVfx(cframe: CFrame, lifetime: number, reverse: boolean, skinId: string?)
+	local vfx = Assets.get("CloneCar", "VFX/CloneCar", skinId)
+	if not vfx then return end
+	local host = Instance.new("Part")
+	host.Name = "_CloneVfxHost"
+	host.Transparency = 1
+	host.Size = Vector3.one
+	host.Anchored = true
+	host.CanCollide = false
+	host.CanQuery = false
+	host.CanTouch = false
+	host.CFrame = cframe
+	host.Parent = workspace
+	if vfx:IsA("Attachment") then
+		vfx.CFrame = CFrame.new() -- centred on the host = the kart's middle
+		vfx.Parent = host
+	elseif vfx:IsA("BasePart") then
+		vfx.CFrame = cframe
+		vfx.Anchored = true
+		vfx.CanCollide = false
+		vfx.CanQuery = false
+		vfx.CanTouch = false
+		vfx.Parent = host
+	else
+		vfx.Parent = host
+	end
+	if reverse then reverseAllEmitters(vfx) end
+	burstEmitters(vfx)
+	Debris:AddItem(host, lifetime)
+end
+
 -- ChassisTilt / WheelAnimator live in the LocalPlayer's controller scripts (client
 -- only), but this module is also required on the server, so resolve them lazily on
 -- the client inside OnActivated — never at module load. Cached after first success.
@@ -170,7 +249,8 @@ local function scrubExternalJointsAndSeats(clone: Model)
 	end
 end
 
-function CloneDecoy.onActivated(ownerId: number, _abilityId: string, kartModel: Model?)
+-- Build ONE decoy on `side` (-1 = left, +1 = right). CloneCar spawns two (one each).
+local function spawnDecoy(ownerId: number, kartModel: Model?, side: number)
 		local activator = kartModel or Karts.findByOwner(ownerId)
 		if not activator then return end
 		local activatorBody = Karts.getBody(activator)
@@ -257,7 +337,7 @@ function CloneDecoy.onActivated(ownerId: number, _abilityId: string, kartModel: 
 			return nil, nil
 		end
 
-		local side = if math.random() < 0.5 then -1 else 1
+		-- `side` (−1 left / +1 right) is passed in — one decoy per side.
 
 		-- Kart visual forward is the Body's local -X (-RightVector), NOT LookVector;
 		-- LookVector is the lateral lane axis. Getting this wrong rotates the decoy 90.
@@ -291,6 +371,12 @@ function CloneDecoy.onActivated(ownerId: number, _abilityId: string, kartModel: 
 				pcall(function()
 					d.CollisionGroup = "KartGhost"
 				end)
+			elseif d:IsA("ParticleEmitter") or d:IsA("Trail") or d:IsA("Beam")
+				or d:IsA("Smoke") or d:IsA("Fire") or d:IsA("Sparkles") then
+				-- Strip any cosmetic VFX that rode along on the cloned kart (boost flames,
+				-- drift trails, etc. attached at runtime to the live kart). The decoy's
+				-- only VFX is the authored CloneCar spawn/despawn burst.
+				d:Destroy()
 			end
 		end
 
@@ -334,32 +420,10 @@ function CloneDecoy.onActivated(ownerId: number, _abilityId: string, kartModel: 
 			end
 		end
 
-		-- Spawn-in: authored asset VFX + sound only.
-		Assets.spawnVFX("CloneCar", "Spawn", workspace, cloneBody.CFrame, 0.6, skinId)
+		-- Spawn-in: authored burst at the kart's middle + sound. This is the decoy's
+		-- ONLY VFX — no echo trail / procedural effects.
+		playCloneVfx(cloneBody.CFrame, 1.2, false, skinId)
 		Assets.playSound("CloneCar", "Spawn", cloneBody, 0.6, skinId)
-
-		-- Optional authored echo trail only.
-		local echoHolder: Instance? = nil
-		local echoClone = Assets.get("CloneCar", "VFX/Echo", skinId)
-		if echoClone then
-			if echoClone:IsA("Attachment") then
-				echoClone.Parent = cloneBody
-			elseif echoClone:IsA("BasePart") then
-				echoClone.Anchored = false
-				echoClone.CanCollide = false
-				echoClone.CanQuery = false
-				echoClone.CanTouch = false
-				echoClone.CFrame = cloneBody.CFrame
-				local weld = Instance.new("WeldConstraint")
-				weld.Part0 = cloneBody
-				weld.Part1 = echoClone
-				weld.Parent = echoClone
-				echoClone.Parent = workspace
-			else
-				echoClone.Parent = cloneBody
-			end
-			echoHolder = echoClone
-		end
 
 		-- Follower state.
 		local pos = spawnPos
@@ -483,17 +547,11 @@ function CloneDecoy.onActivated(ownerId: number, _abilityId: string, kartModel: 
 			end)
 			spinScope:CleanAfter(spinDuration + 0.5)
 
-			-- Despawn: authored asset VFX + sound only.
-			Assets.spawnVFX("CloneCar", "Despawn", workspace, cloneBody.CFrame, 0.8, skinId)
+			-- Despawn = the same burst at the kart's middle, played BACKWARDS (implosion
+			-- / vanish): reverse=true flips each emitter so particles shrink + pull inward.
+			-- Generous lifetime so the slowest reversed particle finishes after the clone.
+			playCloneVfx(cloneBody.CFrame, 1.4, true, skinId)
 			Assets.playSound("CloneCar", "Despawn", cloneBody, 0.6, skinId)
-
-			-- Stop the echo trail so leftover particles finish naturally, not pop with the clone.
-			if echoHolder and echoHolder.Parent then
-				for _, d in echoHolder:GetDescendants() do
-					if d:IsA("ParticleEmitter") then d.Enabled = false end
-				end
-				Debris:AddItem(echoHolder, 1)
-			end
 
 			local fade = TweenInfo.new(0.5, Enum.EasingStyle.Quad, Enum.EasingDirection.Out)
 			for _, d in clone:GetDescendants() do
@@ -504,5 +562,11 @@ function CloneDecoy.onActivated(ownerId: number, _abilityId: string, kartModel: 
 			Debris:AddItem(clone, 0.6)
 		end)
 	end
+
+-- CloneCar fires TWO decoys: one flanking each side of the racer.
+function CloneDecoy.onActivated(ownerId: number, _abilityId: string, kartModel: Model?)
+	spawnDecoy(ownerId, kartModel, -1)
+	spawnDecoy(ownerId, kartModel, 1)
+end
 
 return CloneDecoy

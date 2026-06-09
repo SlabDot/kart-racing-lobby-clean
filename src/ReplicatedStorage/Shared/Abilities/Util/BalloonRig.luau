@@ -54,6 +54,14 @@ local CAMERA_RETURN_DELAY = 0.6
 local AIR_CONTROL = 1.0
 local LAUNCH_COLOR = Color3.fromRGB(255, 200, 120)
 
+-- Authored VFX node names under AbilityAssets/BalloonBoost/VFX (each an Attachment
+-- or Part of burst emitters). Any missing one falls back to procedural.
+local VFX_AIR_UP = "Air Up Effect" -- launch speed-lines flash
+local VFX_WIND = "Wind Effects" -- sustained wind during the float
+local VFX_POP = "Pop Effect" -- per-balloon pop burst
+local VFX_POP_SMOKE = "Pop Smoke" -- per-balloon pop smoke
+local VFX_FULL_POP = "FullPopEffect" -- finale when the float ends
+
 -- Where the balloon prop welds: the kart's BackMount attachment, else a body-local
 -- rear+up offset. Local +X is the kart's REAR (visual forward is local -X).
 local FALLBACK_BACK_STUDS = 4.0
@@ -66,15 +74,27 @@ local PROP_LIFT_STUDS = 0.0
 local PROP_BACK_STUDS = 0.0
 -- Slight see-through on the balloons (0 = opaque, 1 = invisible).
 local BALLOON_TRANSPARENCY = 0.5
-local PROP_PITCH_DEG = 0
+-- Pitch the bunch BACKWARD about the tie so the balloons lean behind the kart while
+-- the tie stays pinned to the mount. Positive = lean back; flip sign if it tips forward.
+local PROP_PITCH_DEG = 22
 local PROP_YAW_DEG = 0
 local PROP_ROLL_DEG = 0
 
 local function balloonMountCFrame(kart: Model, body: BasePart): CFrame
 	local mount = Karts.getMount(kart, "BalloonBoost", "back")
-	local base = if mount
-		then mount.WorldCFrame
-		else body.CFrame * CFrame.new(FALLBACK_BACK_STUDS, FALLBACK_UP_STUDS, 0)
+	local basePos = if mount
+		then mount.WorldCFrame.Position
+		else (body.CFrame * CFrame.new(FALLBACK_BACK_STUDS, FALLBACK_UP_STUDS, 0)).Position
+	-- Stand the bunch WORLD-UP, yaw-aligned to the kart's ACTUAL forward. These karts
+	-- drive along body-local -X (front = -X, rear = +RightVector), NOT -Z — so we must
+	-- use that, or the frame is rotated 90° and the pitch lean tips sideways. With the
+	-- frame's +X = kart's right, PROP_PITCH_DEG then leans the bunch cleanly fore/aft.
+	local forward = -body.CFrame.RightVector -- kart front = body-local -X
+	local flat = Vector3.new(forward.X, 0, forward.Z)
+	if flat.Magnitude < 1e-3 then
+		flat = -body.CFrame.LookVector
+	end
+	local base = CFrame.lookAt(basePos, basePos + flat.Unit)
 	-- Rotate about the base origin, then nudge in world space so the lift/back knobs
 	-- behave the same regardless of base orientation. Kart rear = body-local +X.
 	local rotated = base * CFrame.Angles(
@@ -116,11 +136,15 @@ end
 -- point, so the tie stays pinned to the BackMount. No vertical bob (it would lift the
 -- tie off the mount). Idle side-to-side rock + a velocity-reactive lean.
 local TWO_PI = math.pi * 2
-local IDLE_ROCK_RAD = math.rad(7) -- amplitude of the resting side-to-side rock
-local IDLE_FREQ_A_HZ = 0.6 -- two desynced frequencies for an organic sway
+local IDLE_ROCK_RAD = math.rad(7) -- resting side-to-side rock (roll) amplitude
+local IDLE_BOB_RAD = math.rad(4) -- resting fore/aft sway (pitch) amplitude
+local IDLE_YAW_RAD = math.rad(5) -- gentle swivel so the bunch isn't stiff
+local IDLE_FREQ_A_HZ = 0.6 -- desynced frequencies so the float never visibly loops
 local IDLE_FREQ_B_HZ = 0.95
-local LEAN_RAD_PER_STUD = math.rad(0.32) -- reactive lean per stud/s of kart speed
-local LEAN_MAX_RAD = math.rad(30)
+local IDLE_FREQ_C_HZ = 0.5
+local IDLE_FREQ_D_HZ = 0.37
+local LEAN_RAD_PER_STUD = math.rad(0.28) -- reactive lean per stud/s of kart speed
+local LEAN_MAX_RAD = math.rad(22) -- cap so a fast launch doesn't fold it flat
 local LEAN_TAU = 0.16 -- lean smoothing; higher = lazier, more pendulum-y
 
 -- Welds every part into a rigid bunch around `root`, then joints `root` to `body`
@@ -168,15 +192,23 @@ local function animateAssembly(body: BasePart, motor: Motor6D, deadline: number)
 		-- (BackMount axes). Body forward is local -X, so +localVel.X trails the bunch
 		-- BACK under acceleration; localVel.Z leans it out through turns. Capped so a
 		-- fast launch can't fold it flat.
-		local targetFB = math.clamp(localVel.X * LEAN_RAD_PER_STUD, -LEAN_MAX_RAD, LEAN_MAX_RAD)
+		-- Body forward = -X, so forward motion (localVel.X < 0) should trail the bunch
+		-- BACKWARD — negate so accelerating forward leans it back, not over the kart.
+		local targetFB = math.clamp(-localVel.X * LEAN_RAD_PER_STUD, -LEAN_MAX_RAD, LEAN_MAX_RAD)
 		local targetLR = math.clamp(localVel.Z * LEAN_RAD_PER_STUD, -LEAN_MAX_RAD, LEAN_MAX_RAD)
 		local a = MathUtil.expAlpha(dt, LEAN_TAU)
 		leanFB += (targetFB - leanFB) * a
 		leanLR += (targetLR - leanLR) * a
-		-- Idle side-to-side rock only (no vertical bob -> tie stays on mount).
+		-- Organic idle float: a side-to-side rock (roll), a softer fore/aft sway (pitch)
+		-- and a gentle swivel (yaw), all desynced so it never visibly loops. Pure
+		-- rotation about the tie, so the tie stays pinned to the mount.
 		local idleLR = (math.sin(t * IDLE_FREQ_A_HZ * TWO_PI) * 0.7
 			+ math.sin(t * IDLE_FREQ_B_HZ * TWO_PI + 1.3) * 0.3) * IDLE_ROCK_RAD
-		motor.Transform = CFrame.Angles(leanLR + idleLR, 0, leanFB)
+		local idleFB = math.sin(t * IDLE_FREQ_C_HZ * TWO_PI + 0.6) * IDLE_BOB_RAD
+		local idleYaw = math.sin(t * IDLE_FREQ_D_HZ * TWO_PI) * IDLE_YAW_RAD
+		-- Tie frame (lookAt): X = kart's side axis (pitch = fore/aft), Z = kart's forward
+		-- axis (roll = side-to-side), Y = up (yaw swivel).
+		motor.Transform = CFrame.Angles(leanFB + idleFB, idleYaw, leanLR + idleLR)
 	end)
 end
 
@@ -227,6 +259,123 @@ local function chunkUnits(allParts: { BasePart }, groups: number): { { BasePart 
 	return units
 end
 
+-- True if `p` is a string/tail rather than a balloon: named like one, a Cylinder,
+-- or just long-and-thin. Used to pair each balloon with its own tail.
+local STRING_NAME_HINTS = { "string", "tie", "tail", "cord", "knot", "thread" }
+local function isTail(p: BasePart): boolean
+	local n = string.lower(p.Name)
+	for _, hint in STRING_NAME_HINTS do
+		if string.find(n, hint, 1, true) then
+			return true
+		end
+	end
+	if p:IsA("Part") and p.Shape == Enum.PartType.Cylinder then
+		return true
+	end
+	local s = p.Size
+	local maxd = math.max(s.X, s.Y, s.Z)
+	local mind = math.min(s.X, s.Y, s.Z)
+	return maxd > 1.5 and mind <= 0.4 and mind <= 0.25 * maxd
+end
+
+-- Group parts so each balloon bursts WITH its own string: every non-tail part seeds
+-- a unit, and each tail joins its NEAREST balloon. Replaces the flat chunker, which
+-- mispaired (wrong/leftover string) on authored bunches or odd part counts. Falls
+-- back to even chunks if nothing reads as a balloon.
+local function proximityUnits(allParts: { BasePart }): { { BasePart } }
+	local balloons: { BasePart } = {}
+	local tails: { BasePart } = {}
+	for _, p in allParts do
+		if isTail(p) then
+			table.insert(tails, p)
+		else
+			table.insert(balloons, p)
+		end
+	end
+	if #balloons == 0 then
+		return chunkUnits(allParts, POP_GROUPS)
+	end
+	local units: { { BasePart } } = {}
+	for i, b in balloons do
+		units[i] = { b }
+	end
+	for _, t in tails do
+		local best, bestD = 1, math.huge
+		for i, b in balloons do
+			local d = (t.Position - b.Position).Magnitude
+			if d < bestD then
+				bestD, best = d, i
+			end
+		end
+		table.insert(units[best], t)
+	end
+	return units
+end
+
+-- Prefer the authored sub-model layout: each balloon is its own Model (Head + Tail),
+-- so group parts by their parent Model and fold any string-only group (a lone Tie)
+-- or loose parts into the nearest balloon. Falls back to proximity pairing for a flat
+-- (procedural) bunch that has no sub-models.
+local function buildPopUnits(allParts: { BasePart }): { { BasePart } }
+	local byModel: { [Instance]: { BasePart } } = {}
+	local order: { Instance } = {}
+	local loose: { BasePart } = {}
+	for _, p in allParts do
+		local par = p.Parent
+		if par and par:IsA("Model") then
+			if not byModel[par] then
+				byModel[par] = {}
+				table.insert(order, par)
+			end
+			table.insert(byModel[par], p)
+		else
+			table.insert(loose, p)
+		end
+	end
+	if #order < 2 then
+		return proximityUnits(allParts)
+	end
+	local function hasBalloon(u: { BasePart }): boolean
+		for _, p in u do
+			if not isTail(p) then
+				return true
+			end
+		end
+		return false
+	end
+	local main: { { BasePart } } = {}
+	local leftover: { BasePart } = {}
+	for _, m in order do
+		local u = byModel[m]
+		if hasBalloon(u) then
+			table.insert(main, u)
+		else
+			for _, p in u do
+				table.insert(leftover, p)
+			end
+		end
+	end
+	for _, p in loose do
+		table.insert(leftover, p)
+	end
+	if #main == 0 then
+		return proximityUnits(allParts)
+	end
+	for _, p in leftover do
+		local best, bestD = main[1], math.huge
+		for _, u in main do
+			for _, q in u do
+				local d = (p.Position - q.Position).Magnitude
+				if d < bestD then
+					bestD, best = d, u
+				end
+			end
+		end
+		table.insert(best, p)
+	end
+	return main
+end
+
 -- One balloon popping: a ring flash + tumbling neon shreds that arc out and fall.
 -- MOCK confetti; per-client cosmetic.
 local POP_CONFETTI = {
@@ -256,6 +405,112 @@ local function popBurst(pos: Vector3, color: Color3)
 	end
 end
 
+-- ── authored VFX helpers ─────────────────────────────────────────────────────
+
+-- Fire every ParticleEmitter under `root` once, honoring its authored @EmitCount.
+local function burstEmitters(root: Instance)
+	local function fire(d: Instance)
+		if d:IsA("ParticleEmitter") then
+			local n = d:GetAttribute("EmitCount")
+			d:Emit(if typeof(n) == "number" and n > 0 then n else 10)
+		end
+	end
+	fire(root)
+	for _, d in root:GetDescendants() do
+		fire(d)
+	end
+end
+
+-- Longest emitter lifetime under `root`, so we free the host only after it finishes.
+local function maxEmitterLifetime(root: Instance): number
+	local m = 0.5
+	for _, d in root:GetDescendants() do
+		if d:IsA("ParticleEmitter") then
+			m = math.max(m, d.Lifetime.Max)
+		end
+	end
+	return m
+end
+
+-- One-shot burst of an authored VFX node (Attachment / Part / Model) at a world
+-- CFrame. Attachments ride a temp invisible anchor part. Returns true if the asset
+-- existed, so the caller can skip its procedural fallback.
+local function spawnAuthoredBurst(name: string, worldCF: CFrame, skinId: string?, tint: Color3?): boolean
+	local clone = Assets.get("BalloonBoost", "VFX/" .. name, skinId)
+	if not clone then
+		return false
+	end
+	local toClean: Instance = clone
+	if clone:IsA("Attachment") then
+		local host = Instance.new("Part")
+		host.Anchored = true
+		host.CanCollide = false
+		host.CanQuery = false
+		host.CanTouch = false
+		host.Transparency = 1
+		host.Size = Vector3.one
+		host.CFrame = worldCF
+		clone.Parent = host
+		host.Parent = workspace
+		toClean = host
+	elseif clone:IsA("BasePart") then
+		clone.Anchored = true
+		clone.CanCollide = false
+		clone.CanQuery = false
+		clone.CanTouch = false
+		clone.CFrame = worldCF
+		clone.Parent = workspace
+	elseif clone:IsA("Model") then
+		if clone.PrimaryPart then clone:PivotTo(worldCF) end
+		clone.Parent = workspace
+	else
+		clone:Destroy()
+		return false
+	end
+	-- Recolor every emitter to the balloon's colour so a blue balloon pops blue, etc.
+	if tint then
+		local seq = ColorSequence.new(tint)
+		local function recolor(d: Instance)
+			if d:IsA("ParticleEmitter") then d.Color = seq end
+		end
+		recolor(clone)
+		for _, d in clone:GetDescendants() do recolor(d) end
+	end
+	burstEmitters(clone)
+	Debris:AddItem(toClean, maxEmitterLifetime(clone) + 0.4)
+	return true
+end
+
+-- Mount a sustained authored VFX (Attachment/Part) on the body, enabled. Returns a
+-- cleanup that disables the emitters and frees it after they fade — or nil if absent.
+local function mountSustainedVfx(name: string, body: BasePart, skinId: string?): (() -> ())?
+	local clone = Assets.get("BalloonBoost", "VFX/" .. name, skinId)
+	if not clone then
+		return nil
+	end
+	if clone:IsA("BasePart") then
+		scrubCollidable(clone)
+		clone.Anchored = false
+		clone.CFrame = body.CFrame
+		local w = Instance.new("WeldConstraint")
+		w.Part0 = body
+		w.Part1 = clone
+		w.Parent = clone
+	end
+	clone.Parent = body
+	local function setEnabled(on: boolean)
+		if clone:IsA("ParticleEmitter") then clone.Enabled = on end
+		for _, d in clone:GetDescendants() do
+			if d:IsA("ParticleEmitter") then d.Enabled = on end
+		end
+	end
+	setEnabled(true)
+	return function()
+		setEnabled(false)
+		Debris:AddItem(clone, maxEmitterLifetime(clone) + 0.4)
+	end
+end
+
 function BalloonRig.apply(state: Types.KartState)
 		-- Lift first so the next surface raycast registers airborne (else the grounded
 		-- branch zeroes verticalVel before we leave the floor).
@@ -264,8 +519,20 @@ function BalloonRig.apply(state: Types.KartState)
 		state.justLeftGround = true
 		-- Launch along VELOCITY (velDirAngle lags yaw through a drift), not facing, so
 		-- the leap follows momentum. Carries current speed (never freeze the player).
-		local fwd = MathUtil.forwardFromYaw(state.velDirAngle)
-		state.airHorizontalVel = Vector3.new(fwd.X * state.velocity, 0, fwd.Z * state.velocity)
+		-- BUT if the player was REVERSING (velocity < 0), following backward momentum
+		-- strands the float going backward — you can't thrust forward and you land still
+		-- reversing. A balloon is an escape leap, so flip it FORWARD along facing and
+		-- clear the reverse velocity so steering/landing read forward.
+		local launchSpeed = state.velocity
+		local launchAngle = state.velDirAngle
+		if launchSpeed < 0 then
+			launchSpeed = -launchSpeed
+			launchAngle = state.yaw
+			state.velocity = launchSpeed
+			state.velDirAngle = state.yaw
+		end
+		local fwd = MathUtil.forwardFromYaw(launchAngle)
+		state.airHorizontalVel = Vector3.new(fwd.X * launchSpeed, 0, fwd.Z * launchSpeed)
 
 		-- Gentle defensive float.
 		state.verticalVel = VERTICAL_IMPULSE
@@ -288,13 +555,19 @@ function BalloonRig.onActivated(ownerId: number, _abilityId: string, kartModel: 
 		-- Cosmetic skin overlay; nil = default look.
 		local skinId = Karts.getSkin(kart, "BalloonBoost")
 
-		-- Launch burst at the ground for the upward leap.
-		local groundPos = body.Position - Vector3.new(0, 1.5, 0)
-		if not Assets.spawnVFX("BalloonBoost", "LaunchBurst", workspace, CFrame.new(groundPos), 1.2, skinId) then
-			VFX.burstRing(groundPos, LAUNCH_COLOR, 1, 12, 0.55)
-			VFX.burstSphere(groundPos, LAUNCH_COLOR, 1, 6, 0.4)
+		-- Launch flash: authored "Air Up Effect" (speed lines) if present, else the
+		-- legacy LaunchBurst asset, else procedural rings at the ground.
+		if not spawnAuthoredBurst(VFX_AIR_UP, body.CFrame, skinId) then
+			local groundPos = body.Position - Vector3.new(0, 1.5, 0)
+			if not Assets.spawnVFX("BalloonBoost", "LaunchBurst", workspace, CFrame.new(groundPos), 1.2, skinId) then
+				VFX.burstRing(groundPos, LAUNCH_COLOR, 1, 12, 0.55)
+				VFX.burstSphere(groundPos, LAUNCH_COLOR, 1, 6, 0.4)
+			end
 		end
 		Assets.playSound("BalloonBoost", "Liftoff", body, 0.7, skinId)
+
+		-- Wind streaks for the whole float (authored; nil if absent).
+		local stopWind = mountSustainedVfx(VFX_WIND, body, skinId)
 
 		-- Balloon prop: asset if present, else procedural, mounted at the rear.
 		local mountCF = balloonMountCFrame(kart, body)
@@ -366,21 +639,39 @@ function BalloonRig.onActivated(ownerId: number, _abilityId: string, kartModel: 
 
 		-- Balloons burst one at a time across the float, down to the last before the
 		-- drop. Each pop = confetti + a pop sound. Purely cosmetic.
-		local units = chunkUnits(parts, POP_GROUPS)
+		local units = buildPopUnits(parts)
 		local popped: { boolean } = {}
 		local function popUnit(i: number)
 			if popped[i] then return end
 			local unit = units[i]
 			if not unit then return end
 			popped[i] = true
-			local soundPlayed = false
+			-- The balloon head (not its string) drives the pop colour + position.
+			local head: BasePart? = nil
+			for _, p in unit do
+				if p.Parent and not isTail(p) then
+					head = p
+					break
+				end
+			end
+			head = head or unit[1]
+			if head and head.Parent then
+				local at = CFrame.new(head.Position)
+				if not spawnAuthoredBurst(VFX_POP, at, skinId, head.Color) then
+					popBurst(head.Position, head.Color)
+				end
+				spawnAuthoredBurst(VFX_POP_SMOKE, at, skinId)
+				Assets.playSound("BalloonBoost", "Pop", body, 0.6, skinId)
+			end
+			-- Remove the whole balloon (head + string) so nothing — and no leftover
+			-- Highlight outline — lingers. Keep the rig root (it carries the Motor6D);
+			-- just hide it, it's freed with the bunch at endFloat.
 			for _, p in unit do
 				if p.Parent then
-					popBurst(p.Position, p.Color)
-					p.Transparency = 1 -- visually gone; freed at final cleanup
-					if not soundPlayed then
-						Assets.playSound("BalloonBoost", "Pop", p, 0.6, skinId)
-						soundPlayed = true
+					if p == root then
+						p.Transparency = 1
+					else
+						p:Destroy()
 					end
 				end
 			end
@@ -409,6 +700,9 @@ function BalloonRig.onActivated(ownerId: number, _abilityId: string, kartModel: 
 			for i = 1, unitCount do
 				popUnit(i)
 			end
+			-- Finale burst + stop the wind streaks.
+			spawnAuthoredBurst(VFX_FULL_POP, body.CFrame, skinId)
+			if stopWind then stopWind() end
 			for _, inst in spawned do
 				if inst.Parent then
 					for _, d in inst:GetDescendants() do

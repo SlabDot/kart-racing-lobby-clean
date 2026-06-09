@@ -35,7 +35,6 @@ local SKIP_MODULE_NAMES = { Assets = true }
 -- the report stays honest about what was statically proven vs. hand-listed. Anything
 -- the parser CAN see (direct Assets.* calls) is authoritative and overrides this.
 local SUPPLEMENT: { [string]: { string } } = {
-	BEWARE = { "VFX/Reticle", "VFX/DarkPulse", "Sounds/Jumpscare" },
 	CutTheBrakes = { "VFX/SkidTrail", "Sounds/Screech" },
 	FreakyFriday = { "VFX/Swirl", "Sounds/Chime" },
 	Magnetizer = { "VFX/Magnetic Ray", "VFX/Sparkle" },

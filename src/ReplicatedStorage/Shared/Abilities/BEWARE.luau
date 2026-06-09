@@ -4,7 +4,8 @@
 	Drops REAL collidable geometry behind the caster (CanCollide on the "Track" group,
 	height tuned to clear the kart wall-sweep threshold) so the chaser's wall-sweep
 	bounces off it. Not a Runtime `trap`: that spawns a non-colliding onHit marker.
-	The wall placement + reticle therefore stay in the OnActivated closure.
+	The wall placement therefore stays in the OnActivated closure; all cosmetics are
+	authored assets (Models/BewareDefault + VFX/Beware), no procedural VFX.
 ]]
 
 local Runtime = require(script.Parent.Util:WaitForChild("Runtime"))
@@ -12,59 +13,44 @@ local Runtime = require(script.Parent.Util:WaitForChild("Runtime"))
 local TweenService = game:GetService("TweenService")
 local Debris = game:GetService("Debris")
 local Karts = require(script.Parent.Util:WaitForChild("Karts"))
+local Assets = require(script.Parent.Util:WaitForChild("Assets"))
 
 local CONFIG = {
 	SpawnBehind = 14,
 	PopupTime = 0.35,
 	Lifetime = 8,
 	DescentTime = 0.4,
-	ReticleTime = 0.55,
 	WallSize = Vector3.new(18, 18, 1),
 	TrimSize = Vector3.new(17, 17, 0.6),
 	WallRise = 5,
 	WallCollisionGroup = "Track",
+	-- Authored blocker (a brick + warning beam) at AbilityAssets/BEWARE/Models/BewareDefault.
+	-- Used if present; otherwise the procedural brick below. Its main part becomes
+	-- the Track-group collider; the beam + attachments ride it (so we just move the part).
+	WallModelPath = "Models/BewareDefault",
+	-- Spin the authored wall so its broad face blocks ACROSS the track. This model's
+	-- thin axis is X while the procedural one is Z, so 90° lines them up — flip to
+	-- -90 / 0 / 180 if the wall faces the wrong way.
+	WallModelYawOffsetDeg = 90,
+	-- Authored warning-sign VFX (an Attachment of emitters) at BEWARE/VFX/Beware.
+	-- Mounted onto the wall part and switched on for the wall's life. Optional.
+	VfxPath = "VFX/Beware",
 	WallColor = Color3.fromRGB(170, 75, 50),
 	TrimColor = Color3.fromRGB(110, 50, 35),
 	Cooldown = 10.0,
 }
-local OMINOUS = Color3.fromRGB(180, 30, 30)
-local DEEP_PURPLE = Color3.fromRGB(60, 10, 60)
-
-local function spawnReticle(targetBody: BasePart)
-	local bb = Instance.new("BillboardGui")
-	bb.Name = "BewareReticle"
-	bb.Size = UDim2.fromOffset(160, 160)
-	bb.StudsOffset = Vector3.new(0, 6, 0)
-	bb.AlwaysOnTop = true
-	bb.LightInfluence = 0
-	bb.Adornee = targetBody
-	local lbl = Instance.new("TextLabel")
-	lbl.Size = UDim2.fromScale(1, 1)
-	lbl.BackgroundTransparency = 1
-	lbl.Text = "⚠ BEWARE ⚠"
-	lbl.TextScaled = true
-	lbl.Font = Enum.Font.GothamBlack
-	lbl.TextColor3 = Color3.fromRGB(255, 60, 60)
-	lbl.TextStrokeTransparency = 0
-	lbl.TextStrokeColor3 = Color3.fromRGB(0, 0, 0)
-	lbl.Parent = bb
-	bb.Parent = targetBody
-	local pulse = TweenInfo.new(0.18, Enum.EasingStyle.Sine, Enum.EasingDirection.InOut, 2, true)
-	TweenService:Create(lbl, pulse, { TextTransparency = 0.4 }):Play()
-	TweenService:Create(bb, TweenInfo.new(CONFIG.ReticleTime, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), {
-		Size = UDim2.fromOffset(220, 220),
-	}):Play()
-	Debris:AddItem(bb, CONFIG.ReticleTime)
-end
-
--- Dark pulse at the wall landing site (kept in-closure: draws at the wall, not the caster body).
-local function darkPulse(pos: Vector3)
-	local VFX = require(script.Parent.Util:WaitForChild("VFX"))
-	VFX.burstSphere(pos, OMINOUS, 1.5, 9, 0.45)
-	VFX.burstRing(pos, DEEP_PURPLE, 1, 13, 0.55)
-	task.delay(0.08, function()
-		VFX.burstSphere(pos, Color3.fromRGB(20, 0, 0), 0.8, 5, 0.35)
-	end)
+-- Mount the authored warning-sign VFX (BEWARE/VFX/Beware — an Attachment of
+-- emitters) onto the wall part and switch it on for the wall's life. No-op if it
+-- isn't authored (the wall just rises without the warning glow).
+local function mountBewareVfx(primary: BasePart)
+	local vfx = Assets.get("BEWARE", CONFIG.VfxPath)
+	if not vfx then return end
+	vfx.Parent = primary
+	local function enable(d: Instance)
+		if d:IsA("ParticleEmitter") then d.Enabled = true end
+	end
+	enable(vfx)
+	for _, d in vfx:GetDescendants() do enable(d) end
 end
 
 return Runtime.compile({
@@ -75,9 +61,10 @@ return Runtime.compile({
 	Cooldown = CONFIG.Cooldown,
 	Shape = "self",
 
-	Steps = {
-		{ prim = "vfx", on = "client", kind = "sound", at = "caster", volume = 0.85 },
-	},
+	-- No declarative Steps: all cosmetics are authored assets played in OnActivated
+	-- (the Spawn sound + VFX/Beware). The old kind="sound" step had no id and fired
+	-- VfxKit's FALLBACK_SOUND (an explosion), so it's gone.
+	Steps = {},
 
 	-- The collidable pop-up/descend wall + reticle: a physical blocker with no Runtime primitive.
 	OnActivated = function(ownerId: number, _abilityId: string, kartModel: Model?)
@@ -89,62 +76,96 @@ return Runtime.compile({
 		if behindFlat.Magnitude < 0.01 then behindFlat = Vector3.new(0, 0, -1) end
 		behindFlat = behindFlat.Unit
 
+		-- Build the blocker: the authored Models/BewareDefault (brick + warning beam)
+		-- if present, else a procedural brick + trim. Either way we end with `root`
+		-- (to parent / despawn) and `primary` (the collidable part we tween up/down);
+		-- any extra authored parts ride `primary` via welds, so we only move the part.
+		local root: Instance
+		local primary: BasePart
+		local spin = CFrame.identity
+
+		local authored = Assets.get("BEWARE", CONFIG.WallModelPath)
+		if authored and authored:IsA("Model") then
+			local prim = authored.PrimaryPart or authored:FindFirstChildWhichIsA("BasePart")
+			if prim then
+				authored.PrimaryPart = prim
+				for _, d in authored:GetDescendants() do
+					if d:IsA("BasePart") then
+						d.CanQuery = false
+						d.CanTouch = false
+						if d ~= prim then
+							d.Anchored = false
+							d.CanCollide = false
+							local w = Instance.new("WeldConstraint")
+							w.Part0 = prim
+							w.Part1 = d
+							w.Parent = d
+						end
+					end
+				end
+				prim.Anchored = true
+				prim.CanCollide = true
+				prim.CanQuery = true
+				prim.CollisionGroup = CONFIG.WallCollisionGroup
+				root, primary = authored, prim
+				spin = CFrame.Angles(0, math.rad(CONFIG.WallModelYawOffsetDeg), 0)
+			else
+				authored:Destroy()
+			end
+		end
+
+		if not primary then
+			local wall = Instance.new("Part")
+			wall.Name = "BewareWall"
+			wall.Size = CONFIG.WallSize
+			wall.Anchored = true
+			wall.CanCollide = true
+			wall.CanQuery = true
+			wall.CollisionGroup = CONFIG.WallCollisionGroup
+			wall.Material = Enum.Material.Brick
+			wall.Color = CONFIG.WallColor
+
+			local trim = Instance.new("Part")
+			trim.Name = "BewareWallTrim"
+			trim.Size = CONFIG.TrimSize
+			trim.Anchored = false
+			trim.CanCollide = false
+			trim.CanQuery = false
+			trim.Material = Enum.Material.Brick
+			trim.Color = CONFIG.TrimColor
+			trim.CFrame = wall.CFrame * CFrame.new(0, 0, -0.5)
+			trim.Parent = wall
+			local weld = Instance.new("WeldConstraint")
+			weld.Part0 = wall
+			weld.Part1 = trim
+			weld.Parent = trim
+
+			root, primary = wall, wall
+		end
+
+		-- Rise distance = the wall's actual height, so it starts fully underground and
+		-- sinks fully on retract regardless of authored vs procedural size.
+		local riseDist = primary.Size.Y
 		local centerPos = body.Position + behindFlat * CONFIG.SpawnBehind + Vector3.new(0, CONFIG.WallRise, 0)
 		local finalCFrame = CFrame.lookAt(centerPos, centerPos + behindFlat)
-		local startCFrame = finalCFrame - Vector3.new(0, CONFIG.WallSize.Y, 0)
+		local startCFrame = finalCFrame - Vector3.new(0, riseDist, 0)
 
-		local wall = Instance.new("Part")
-		wall.Name = "BewareWall"
-		wall.Size = CONFIG.WallSize
-		wall.Anchored = true
-		wall.CanCollide = true
-		wall.CanQuery = true
-		wall.CollisionGroup = CONFIG.WallCollisionGroup
-		wall.Material = Enum.Material.Brick
-		wall.Color = CONFIG.WallColor
-		wall.CFrame = startCFrame
-		wall.Parent = workspace
+		primary.CFrame = startCFrame * spin
+		root.Parent = workspace
 
-		spawnReticle(wall)
+		mountBewareVfx(primary)
+		Assets.playSound("BEWARE", "Spawn", primary, 0.85)
 
-		local trim = Instance.new("Part")
-		trim.Name = "BewareWallTrim"
-		trim.Size = CONFIG.TrimSize
-		trim.Anchored = true
-		trim.CanCollide = false
-		trim.CanQuery = false
-		trim.Material = Enum.Material.Brick
-		trim.Color = CONFIG.TrimColor
-		trim.CFrame = startCFrame * CFrame.new(0, 0, -0.5)
-		trim.Parent = wall
-		local weld = Instance.new("WeldConstraint")
-		weld.Part0 = wall
-		weld.Part1 = trim
-		weld.Parent = trim
-
-		TweenService:Create(wall, TweenInfo.new(CONFIG.PopupTime, Enum.EasingStyle.Back, Enum.EasingDirection.Out), {
-			CFrame = finalCFrame,
+		TweenService:Create(primary, TweenInfo.new(CONFIG.PopupTime, Enum.EasingStyle.Back, Enum.EasingDirection.Out), {
+			CFrame = finalCFrame * spin,
 		}):Play()
-		TweenService:Create(trim, TweenInfo.new(CONFIG.PopupTime, Enum.EasingStyle.Back, Enum.EasingDirection.Out), {
-			CFrame = finalCFrame * CFrame.new(0, 0, -0.5),
-		}):Play()
-
-		task.delay(CONFIG.PopupTime, function()
-			if wall.Parent then darkPulse(wall.Position) end
-		end)
 
 		task.delay(CONFIG.Lifetime - CONFIG.DescentTime, function()
-			if not wall.Parent then return end
-			local sinkTarget = finalCFrame - Vector3.new(0, CONFIG.WallSize.Y, 0)
-			TweenService:Create(wall, TweenInfo.new(CONFIG.DescentTime, Enum.EasingStyle.Quad, Enum.EasingDirection.In), {
-				CFrame = sinkTarget,
+			if not primary.Parent then return end
+			TweenService:Create(primary, TweenInfo.new(CONFIG.DescentTime, Enum.EasingStyle.Quad, Enum.EasingDirection.In), {
+				CFrame = startCFrame * spin,
 			}):Play()
-			if trim.Parent then
-				TweenService:Create(trim, TweenInfo.new(CONFIG.DescentTime, Enum.EasingStyle.Quad, Enum.EasingDirection.In), {
-					CFrame = sinkTarget * CFrame.new(0, 0, -0.5),
-				}):Play()
-			end
 		end)
-		Debris:AddItem(wall, CONFIG.Lifetime)
+		Debris:AddItem(root, CONFIG.Lifetime)
 	end,
 })

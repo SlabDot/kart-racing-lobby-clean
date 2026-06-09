@@ -5,6 +5,9 @@
 	driver (state.collidedThisTick) and spectator (KartPoseBroadcast flag) sides so
 	effects match. Emitters created non-emitting; trigger() calls Emit(N). ]]
 
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local SoundKit = require(ReplicatedStorage:WaitForChild("Shared"):WaitForChild("SoundKit"))
+
 local CollisionFX = {}
 
 export type Handle = {
@@ -77,9 +80,13 @@ function CollisionFX.attach(kartModel: Model): Handle
 	smoke.Drag = 2
 	smoke.Parent = body
 
-	local sound = Instance.new("Sound")
+	-- Impact thud from the library ("Car Bump"); keep the old id as a fallback so
+	-- collisions still sound if the library hasn't been authored yet.
+	local sound: Sound = SoundKit.get("Car Bump") or Instance.new("Sound")
+	if sound.SoundId == "" then
+		sound.SoundId = "rbxassetid://138081500"
+	end
 	sound.Name = "_collisionSfx"
-	sound.SoundId = "rbxassetid://138081500"
 	sound.Volume = 0.6
 	sound.RollOffMaxDistance = 120
 	sound.RollOffMinDistance = 8

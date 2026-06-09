@@ -51,6 +51,8 @@ local KartFX = require(script.Parent:WaitForChild("KartFX"))
 local NitroFlames = require(script.Parent:WaitForChild("NitroFlames"))
 local DriftSparks = require(script.Parent:WaitForChild("DriftSparks"))
 local RevFX = require(script.Parent:WaitForChild("RevFX"))
+local EngineAudio = require(script.Parent:WaitForChild("EngineAudio"))
+local BoostAudio = require(script.Parent:WaitForChild("BoostAudio"))
 local SpeedHUD = require(script.Parent:WaitForChild("SpeedHUD"))
 local CollisionFX = require(script.Parent:WaitForChild("CollisionFX"))
 local RemoteContactProvider = require(script.Parent:WaitForChild("RemoteContactProvider"))
@@ -145,10 +147,15 @@ function OwnKartView.attach(kartModel: Model, kartId: string): Handle
 	end)
 
 	local accumulator = 0
-	-- Wall-clock of the last fixedStep, used for the render alpha. The Heartbeat
-	-- accumulator can't drive it (Heartbeat runs after RenderStep, giving ~1-tick
-	-- latency); measuring elapsed time at render is framerate-independent.
-	local lastTickClock = os.clock()
+	-- Render interpolation phase is driven by the SIM ACCUMULATOR (canonical
+	-- fix-your-timestep), not wall-clock-since-the-last-tick. Ticks fire whenever the
+	-- accumulator crosses FixedDt, so their wall-clock spacing is jittered by frame
+	-- timing; dividing that uneven spacing by a fixed FixedDt made the interp phase
+	-- advance unevenly (a ~40% per-tick velocity ripple = "snappy"). The accumulator
+	-- tracks sub-tick phase EXACTLY. `lastHeartbeatClock` stamps when the post-loop
+	-- accumulator was sampled so the render bind can add the elapsed sub-frame time —
+	-- keeping it zero-added-latency (the reason the old code went wall-clock).
+	local lastHeartbeatClock = os.clock()
 	local latestInput: Types.Input? = nil
 	local clientTick = 0
 	-- Monotonic outbound pose sequence; spectators discard out-of-order broadcasts
@@ -414,8 +421,6 @@ function OwnKartView.attach(kartModel: Model, kartId: string): Handle
 
 		publishContactAttributes()
 		DebugHUD.update(state)
-		-- Anchor the render interp to this tick so the pose bind lerps over real elapsed time.
-		lastTickClock = os.clock()
 	end
 
 	-- Expose stuckTicks so the viz can show it.
@@ -432,6 +437,10 @@ function OwnKartView.attach(kartModel: Model, kartId: string): Handle
 	local driftSparksHandle = DriftSparks.attach(kartModel, state)
 	-- Stationary engine-rev audio (state.revActive / Space while stopped).
 	local revFxHandle = RevFX.attach(kartModel, state)
+	-- Moving engine loops (drive / reverse) + drift skid, driven by signed speed.
+	local engineAudioHandle = EngineAudio.attach(kartModel, state, stats)
+	-- Boost/nitro audio: tiered drift-release kick + sustained boost loop.
+	local boostAudioHandle = BoostAudio.attach(kartModel, state, stats)
 	-- Bottom-center speedometer.
 	local speedHudHandle = SpeedHUD.attach(state, stats)
 	collisionFxHandle = CollisionFX.attach(kartModel)
@@ -443,6 +452,8 @@ function OwnKartView.attach(kartModel: Model, kartId: string): Handle
 	viewTrove:Add(function() nitroHandle.detach() end)
 	viewTrove:Add(function() driftSparksHandle.detach() end)
 	viewTrove:Add(function() revFxHandle.detach() end)
+	viewTrove:Add(function() engineAudioHandle.detach() end)
+	viewTrove:Add(function() boostAudioHandle.detach() end)
 	viewTrove:Add(function() speedHudHandle.detach() end)
 	viewTrove:Add(function() if collisionFxHandle then collisionFxHandle.detach() end end)
 	viewTrove:Add(function() abilityHandle.detach() end)
@@ -476,6 +487,9 @@ function OwnKartView.attach(kartModel: Model, kartId: string): Handle
 			if not kartModel.Parent or not rootPart.Parent then break end
 			fixedStep()
 		end
+		-- Stamp when this (post-loop) accumulator was sampled, so the render bind can add
+		-- the elapsed sub-frame time to it for a zero-latency interpolation phase.
+		lastHeartbeatClock = os.clock()
 	end)
 
 	-- ===== Render: write pose to Body =====
@@ -551,9 +565,12 @@ function OwnKartView.attach(kartModel: Model, kartId: string): Handle
 	viewTrove:Add(destroyTiltRods)
 	viewTrove:BindToRenderStep(poseBindName, Enum.RenderPriority.Camera.Value - 2, function(dt)
 		if not kartModel.Parent or not rootPart.Parent then return end
-		-- Elapsed time since the last sim tick (not the post-Heartbeat leftover),
-		-- so the interpolation is smooth and framerate-independent.
-		local alpha = math.clamp((os.clock() - lastTickClock) / stats.FixedDt, 0, 1)
+		-- Interpolation phase = how far into the current tick interval we are, from the
+		-- SIM ACCUMULATOR (exact sub-tick leftover) plus the sub-frame time elapsed since
+		-- it was sampled. Even spacing → no per-tick velocity ripple, and zero added
+		-- latency. (The old wall-clock-since-last-tick alpha rippled because tick spacing
+		-- isn't evenly FixedDt.)
+		local alpha = math.clamp((accumulator + (os.clock() - lastHeartbeatClock)) / stats.FixedDt, 0, 1)
 		local targetPos = prevPos:Lerp(state.position, alpha)
 		local renderYaw = prevYaw + MathUtil.shortestArcDelta(state.yaw, prevYaw) * alpha
 

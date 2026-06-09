@@ -52,7 +52,8 @@ function SurfaceFollow.sample(
 	velocity: number,
 	velDirAngle: number,
 	stats: KartConfigs.Stats,
-	rcParams: RaycastParams
+	rcParams: RaycastParams,
+	sizeScale: number?
 ): Types.SurfaceInfo
 	-- Ray origin sits above the kart so we can probe ground ABOVE the current
 	-- rootPosition.Y — important for spectators, where renderPos extrapolates
@@ -128,7 +129,11 @@ function SurfaceFollow.sample(
 	local metaHit: RaycastResult = (blH or brH or flH or frH) :: RaycastResult
 	local instance = metaHit.Instance
 
-	local restingY = groundY + stats.RestingYOffset
+	-- Scale the resting height by the kart's hitbox scale (GiantMode/MiniMode), or
+	-- the contact test strands a scaled kart: a giant rests at RestingYOffset*scale
+	-- but an unscaled restingY puts it ~0.8*RestingYOffset above contact, past the
+	-- epsilon, so onGround never fires and it can't re-ground after going airborne.
+	local restingY = groundY + stats.RestingYOffset * (sizeScale or 1)
 	local touching = (rootPosition.Y - restingY) <= stats.GroundContactEpsilon
 
 	local offRoad = instance:GetAttribute("OffRoad") == true
@@ -215,7 +220,8 @@ function SurfaceFollow.sampleSuspension(
 	stats: KartConfigs.Stats,
 	rcParams: RaycastParams,
 	wheelY: { number }?,
-	wheelHoldTicks: { number }?
+	wheelHoldTicks: { number }?,
+	sizeScale: number?
 ): Types.SurfaceInfo
 	local START_Y = 15
 	local probeLen = START_Y + stats.GroundProbeExtra
@@ -301,8 +307,9 @@ function SurfaceFollow.sampleSuspension(
 	end
 
 	-- Touch test against the CURRENT footprint (not look-ahead) so a crest/ledge
-	-- stays grounded until the wheels actually leave it.
-	local restingY = footprintGroundY + stats.RestingYOffset
+	-- stays grounded until the wheels actually leave it. Resting height scales with
+	-- the kart's hitbox (GiantMode/MiniMode) so a scaled kart can still re-ground.
+	local restingY = footprintGroundY + stats.RestingYOffset * (sizeScale or 1)
 	local touching = (rootPosition.Y - restingY) <= stats.GroundContactEpsilon
 
 	-- Surface metadata: prefer a live back-wheel hit; nil if all corners are held.

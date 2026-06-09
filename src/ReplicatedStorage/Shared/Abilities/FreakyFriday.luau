@@ -1,119 +1,124 @@
 --!strict
 --@title: Abilities.FreakyFriday
+--[[
+	A position SHUFFLE: the caster + up to (MaxParticipants-1) nearest racers in range
+	rotate one seat around a cycle (1→2→3→4→1) — 2 racers is the classic swap, 3-4 is
+	freaky chaos. During the wind-up each participant gets its own colour-coded arrow
+	marker spinning + bobbing above it (authored VFX/<n> Arrow) and a "disappear" cue;
+	then everyone GLIDES smoothly to the next seat (keeping their momentum) with a dust
+	poof + "summon" cue on arrival. The glide is server-authoritative via Effects.swap.
+]]
 
 local Runtime = require(script.Parent.Util:WaitForChild("Runtime"))
 
 local Debris = game:GetService("Debris")
-local TweenService = game:GetService("TweenService")
 local RunService = game:GetService("RunService")
 local Karts = require(script.Parent.Util:WaitForChild("Karts"))
-local VFX = require(script.Parent.Util:WaitForChild("VFX"))
+local Assets = require(script.Parent.Util:WaitForChild("Assets"))
 local Effects = require(script.Parent.Util:WaitForChild("Effects"))
 local Scope = require(script.Parent.Util:WaitForChild("Scope"))
 
 local RANGE = 60
-local WINDUP = 0.4
-local SWAP_TIME = 0.3
-local SETTLE = 0.3
-local SWIRL_PRIMARY = Color3.fromRGB(255, 100, 200)
-local SWIRL_SECONDARY = Color3.fromRGB(130, 70, 255)
-local SPARK_COLOR = Color3.fromRGB(255, 220, 120)
-local FADE_ATTR = "FreakyFridayOrigTransparency"
+local MAX_PARTICIPANTS = 4
+local WINDUP = 0.45 -- arrows charge above each kart
+local SWAP_TIME = 0.35 -- smooth glide to the next seat
+local ARROW_HEIGHT = 6 -- studs above each kart
+-- One coloured arrow marker per swap slot (authored under FreakyFriday/VFX).
+local ARROW_NAMES = { "1st Arrow", "2nd Arrow", "3rd Arrow", "4thArrow" }
+-- Funk: arrows spin + bob while charging.
+local ARROW_SPIN = 5 -- rad/sec
+local ARROW_BOB = 0.6 -- studs
 
-local function spawnSwirl(parent: Instance, pos: Vector3, color: Color3, startT: number): (Part, RBXScriptConnection)
-	local p = Instance.new("Part")
-	p.Shape = Enum.PartType.Cylinder
-	p.Size = Vector3.new(0.3, 5, 5)
-	p.Material = Enum.Material.Neon
-	p.Color = color
-	p.Transparency = 0.2
-	p.Anchored = true
-	p.CanCollide = false
-	p.CanQuery = false
-	p.CanTouch = false
-	p.CFrame = CFrame.new(pos) * CFrame.Angles(0, 0, math.rad(90))
-	p.Parent = parent
-	local conn
-	conn = RunService.Heartbeat:Connect(function()
-		if not p.Parent then return end
-		local elapsed = os.clock() - startT
-		p.CFrame = CFrame.new(p.Position) * CFrame.Angles(0, elapsed * 8, 0) * CFrame.Angles(0, 0, math.rad(90))
+type Participant = { kart: Model, body: BasePart }
+
+-- Caster + the nearest opponents in range, capped at MAX_PARTICIPANTS, in cycle order.
+-- An admin force (ctx.forcedVictimId) makes it a plain caster↔target pair.
+local function gatherParticipants(ownerId: number, ctx: any): { Participant }
+	local out: { Participant } = {}
+	local activator = Karts.findByOwner(ownerId)
+	local actBody = Karts.getBody(activator)
+	if not activator or not actBody then
+		return out
+	end
+	table.insert(out, { kart = activator, body = actBody })
+
+	if ctx and ctx.forcedVictimId then
+		local v = Karts.findByOwner(ctx.forcedVictimId)
+		local vb = Karts.getBody(v)
+		if v and vb then
+			table.insert(out, { kart = v, body = vb })
+		end
+		return out
+	end
+
+	local opps: { { kart: Model, body: BasePart, d: number } } = {}
+	for _, o in Karts.opponents(ownerId) do
+		if o.body then
+			local d = (o.body.Position - actBody.Position).Magnitude
+			if d <= RANGE then
+				table.insert(opps, { kart = o.kart, body = o.body, d = d })
+			end
+		end
+	end
+	table.sort(opps, function(a, b)
+		return a.d < b.d
 	end)
-	VFX.burstSphere(pos, color, 1, 6, 0.45)
-	VFX.burstRing(pos, color, 0.5, 5, 0.5)
-	return p, conn
+	for i = 1, math.min(MAX_PARTICIPANTS - 1, #opps) do
+		table.insert(out, { kart = opps[i].kart, body = opps[i].body })
+	end
+	return out
 end
 
-local function fadeOut(model: Model, time: number)
-	local ti = TweenInfo.new(time, Enum.EasingStyle.Sine)
-	for _, d in model:GetDescendants() do
-		if d:IsA("BasePart") then
-			if d:GetAttribute(FADE_ATTR) == nil then d:SetAttribute(FADE_ATTR, d.Transparency) end
-			TweenService:Create(d, ti, { Transparency = 1 }):Play()
+local function setEmitters(root: Instance, on: boolean)
+	for _, d in root:GetDescendants() do
+		if d:IsA("ParticleEmitter") then
+			d.Enabled = on
 		end
 	end
 end
 
-local function fadeIn(model: Model, time: number)
-	local ti = TweenInfo.new(time, Enum.EasingStyle.Sine)
-	for _, d in model:GetDescendants() do
-		if d:IsA("BasePart") then
-			local orig = d:GetAttribute(FADE_ATTR)
-			local target = if typeof(orig) == "number" then orig else 0
-			TweenService:Create(d, ti, { Transparency = target }):Play()
-			d:SetAttribute(FADE_ATTR, nil)
+-- Authored arrow marker hovering above `body`, emitters on. Returns it (or nil).
+local function spawnArrow(body: BasePart, name: string): Attachment?
+	local att = Assets.get("FreakyFriday", "VFX/" .. name)
+	if not (att and att:IsA("Attachment")) then
+		if att then
+			att:Destroy()
 		end
+		return nil
 	end
+	att.Position = Vector3.new(0, ARROW_HEIGHT, 0)
+	att.Parent = body
+	setEmitters(att, true)
+	return att
 end
 
-local function streakBeam(bodyA: BasePart, bodyB: BasePart, color: Color3): (Beam, Attachment, Attachment)
-	local attA = Instance.new("Attachment")
-	attA.Name = "FreakyFridayBeamA"
-	attA.Parent = bodyA
-	local attB = Instance.new("Attachment")
-	attB.Name = "FreakyFridayBeamB"
-	attB.Parent = bodyB
-	local beam = Instance.new("Beam")
-	beam.Attachment0 = attA
-	beam.Attachment1 = attB
-	beam.LightEmission = 1
-	beam.LightInfluence = 0
-	beam.FaceCamera = true
-	beam.Width0 = 1.6
-	beam.Width1 = 1.6
-	beam.Texture = "rbxasset://textures/particles/sparkles_main.dds"
-	beam.TextureSpeed = 3
-	beam.TextureLength = 2
-	beam.Color = ColorSequence.new(color)
-	beam.Transparency = NumberSequence.new({
-		NumberSequenceKeypoint.new(0, 0.1),
-		NumberSequenceKeypoint.new(0.5, 0.35),
-		NumberSequenceKeypoint.new(1, 0.1),
-	})
-	beam.Parent = bodyA
-	return beam, attA, attB
+-- Authored DustPlump poof at a world position (Attachment ridden by a temp anchor part).
+local function dustAt(pos: Vector3)
+	local dust = Assets.get("FreakyFriday", "VFX/DustPlump")
+	if not dust then
+		return
+	end
+	local host = Instance.new("Part")
+	host.Size = Vector3.one
+	host.Transparency = 1
+	host.Anchored = true
+	host.CanCollide = false
+	host.CanQuery = false
+	host.CanTouch = false
+	host.CFrame = CFrame.new(pos)
+	dust.Parent = host
+	host.Parent = workspace
+	setEmitters(host, true)
+	task.delay(0.45, function()
+		setEmitters(host, false)
+	end)
+	Debris:AddItem(host, 2.5)
 end
 
-local function settlingSparks(pos: Vector3)
-	for _ = 1, 8 do
-		local s = Instance.new("Part")
-		s.Size = Vector3.new(0.25, 0.25, 0.25)
-		s.Shape = Enum.PartType.Ball
-		s.Material = Enum.Material.Neon
-		s.Color = SPARK_COLOR
-		s.Anchored = true
-		s.CanCollide = false
-		s.CanQuery = false
-		s.CanTouch = false
-		local off = Vector3.new(math.random(-25, 25) / 10, math.random(0, 30) / 10, math.random(-25, 25) / 10)
-		s.CFrame = CFrame.new(pos + off)
-		s.Parent = workspace
-		TweenService:Create(s, TweenInfo.new(0.5, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), {
-			Transparency = 1,
-			Size = Vector3.new(0.05, 0.05, 0.05),
-			CFrame = s.CFrame + Vector3.new(0, 1.5, 0),
-		}):Play()
-		Debris:AddItem(s, 0.6)
+-- "Car Disappear" / "Car Summon" cues (tolerant of the dump's spelling).
+local function playDisappear(parent: Instance)
+	if not Assets.playSound("FreakyFriday", "Car Disappear", parent, 0.8) then
+		Assets.playSound("FreakyFriday", "Car Dissapear", parent, 0.8)
 	end
 end
 
@@ -121,107 +126,84 @@ return Runtime.compile({
 	Id = "FreakyFriday",
 	Name = "Freaky Friday",
 	Icon = "🔄",
-	Description = "Swap places with the nearest opponent in range.",
+	Description = "Shuffle places with up to 3 nearby racers at once.",
 	Cooldown = 20.0,
 	Shape = "nearest",
 	Range = RANGE,
 	requireTarget = true,
 
-	Steps = {
-		{ prim = "vfx", on = "client", kind = "burst", at = "victim", color = SWIRL_SECONDARY, from = 1, to = 6, time = 0.45 },
-		{ prim = "vfx", on = "client", kind = "ring", at = "victim", color = SWIRL_SECONDARY, from = 0.5, to = 5, time = 0.5 },
-		{ prim = "vfx", on = "client", kind = "burst", at = "caster", color = SWIRL_PRIMARY, from = 1, to = 6, time = 0.45 },
-		{ prim = "vfx", on = "client", kind = "ring", at = "caster", color = SWIRL_PRIMARY, from = 0.5, to = 5, time = 0.5 },
-		{ prim = "vfx", on = "client", kind = "sound", at = "victim", volume = 0.8 },
-		{ prim = "vfx", on = "client", kind = "sound", at = "caster", volume = 0.8 },
-	},
+	-- VFX + sound handled in OnActivated.
+	Steps = {},
 
-	-- The swap: teleport caster + victim to each other's runtime position, deferred by
-	-- WINDUP. Authoritative (Effects.teleport hard-sets state.position; a client CFrame
-	-- tween would be overwritten by the integrator).
+	-- The shuffle: after WINDUP, recapture everyone's current spot and GLIDE each kart to
+	-- the next one's (cyclic), smoothly + keeping momentum.
 	OnServerActivated = function(ownerId: number, ctx: any)
-		local activator = Karts.findByOwner(ownerId)
-		if not activator then return end
-		local actBody = Karts.getBody(activator)
-		if not actBody then return end
-		local targetKart: Model? = nil
-		if ctx and ctx.forcedVictimId then
-			targetKart = Karts.findByOwner(ctx.forcedVictimId)
-		else
-			local nearest = Karts.findNearestOpponent(activator, ownerId, RANGE)
-			targetKart = if nearest then nearest.kart else nil
+		local parts = gatherParticipants(ownerId, ctx)
+		if #parts < 2 then
+			return
 		end
-		local targetBody = Karts.getBody(targetKart)
-		if not targetKart or not targetBody then return end
-
-		local actPos = actBody.Position
-		local tgtPos = targetBody.Position
 		task.delay(WINDUP, function()
-			if not actBody.Parent or not targetBody.Parent then return end
-			Effects.teleport(activator, tgtPos)
-			Effects.teleport(targetKart :: Model, actPos)
+			local pos: { Vector3 } = {}
+			for i, p in parts do
+				if not p.body.Parent then
+					return
+				end
+				pos[i] = p.body.Position
+			end
+			local n = #parts
+			for i, p in parts do
+				Effects.swap(p.kart, pos[(i % n) + 1], SWAP_TIME)
+			end
 		end)
 	end,
 
 	OnActivated = function(ownerId: number, _abilityId: string, _kartModel: Model?, ctx: any)
-		local activator = Karts.findByOwner(ownerId)
-		if not activator then return end
-		local actBody = Karts.getBody(activator)
-		if not actBody then return end
-
-		local bestKart: Model? = nil
-		if ctx and ctx.forcedVictimId then
-			bestKart = Karts.findByOwner(ctx.forcedVictimId)
-		else
-			local nearest = Karts.findNearestOpponent(activator, ownerId, RANGE)
-			bestKart = if nearest then nearest.kart else nil
+		local parts = gatherParticipants(ownerId, ctx)
+		if #parts < 2 then
+			return
 		end
-		local bestBody = Karts.getBody(bestKart)
-		if not bestKart or not bestBody then return end
 
-		local actPos = actBody.Position
-		local tgtPos = bestBody.Position
 		local scope = Scope.new()
 		local syncT = os.clock()
-		local swirlA, connA = spawnSwirl(workspace, actPos, SWIRL_PRIMARY, syncT)
-		local swirlB, connB = spawnSwirl(workspace, tgtPos, SWIRL_SECONDARY, syncT)
-		scope:Add(swirlA)
-		scope:Add(swirlB)
-		scope:Add(connA)
-		scope:Add(connB)
-
-		local beam, beamA, beamB = streakBeam(actBody, bestBody, SWIRL_PRIMARY)
-		scope:Add(beam)
-		scope:Add(beamA)
-		scope:Add(beamB)
-		scope:CleanAfter(WINDUP + SWAP_TIME + SETTLE + 0.5)
-
-		fadeOut(activator, WINDUP)
-		fadeOut(bestKart, WINDUP)
-
-		local activatorRef = activator
-		local targetRef = bestKart
-		local actBodyRef = actBody
-		local tgtBodyRef = bestBody
-		task.delay(WINDUP, function()
-			if not actBodyRef.Parent or not tgtBodyRef.Parent then
-				scope:Clean()
-				return
+		local arrows: { Attachment } = {}
+		for i, p in parts do
+			local att = spawnArrow(p.body, ARROW_NAMES[((i - 1) % #ARROW_NAMES) + 1])
+			if att then
+				scope:Add(att)
+				table.insert(arrows, att)
 			end
-			task.delay(SWAP_TIME, function()
-				if activatorRef.Parent then fadeIn(activatorRef, 0.2) end
-				if targetRef.Parent then fadeIn(targetRef, 0.2) end
-				if actBodyRef.Parent then settlingSparks(actBodyRef.Position) end
-				if tgtBodyRef.Parent then settlingSparks(tgtBodyRef.Position) end
-				TweenService:Create(beam, TweenInfo.new(SETTLE, Enum.EasingStyle.Sine), { Width0 = 0, Width1 = 0 }):Play()
-				task.delay(SETTLE, function()
-					connA:Disconnect()
-					connB:Disconnect()
-					local fade = TweenInfo.new(0.3, Enum.EasingStyle.Quad)
-					if swirlA:IsA("BasePart") then TweenService:Create(swirlA, fade, { Transparency = 1 }):Play() end
-					if swirlB:IsA("BasePart") then TweenService:Create(swirlB, fade, { Transparency = 1 }):Play() end
-				end)
-			end)
+			playDisappear(p.body)
+			dustAt(p.body.Position)
+		end
+
+		-- Funky: spin + bob each arrow while it charges.
+		scope:Connect(RunService.Heartbeat, function()
+			local e = os.clock() - syncT
+			for i, att in arrows do
+				if att.Parent then
+					att.CFrame = CFrame.new(0, ARROW_HEIGHT + math.sin(e * 6 + i) * ARROW_BOB, 0)
+						* CFrame.Angles(0, e * ARROW_SPIN, 0)
+				end
+			end
 		end)
+
+		-- Glide starts: kill the arrow particles so the swap reads clean.
+		task.delay(WINDUP, function()
+			for _, att in arrows do
+				setEmitters(att, false)
+			end
+		end)
+
+		-- Arrival: dust poof + summon cue where each kart has glided to.
+		task.delay(WINDUP + SWAP_TIME, function()
+			for _, p in parts do
+				if p.body.Parent then
+					dustAt(p.body.Position)
+					Assets.playSound("FreakyFriday", "Car Summon", p.body, 0.8)
+				end
+			end
+		end)
+
+		scope:CleanAfter(WINDUP + SWAP_TIME + 0.8)
 	end,
 })

@@ -66,6 +66,31 @@ function AbilityHUD.attach(): Handle
 	local playerGui = player:WaitForChild("PlayerGui") :: PlayerGui
 	local conns: { RBXScriptConnection } = {}
 
+	-- Bind an Events RemoteEvent's OnClientEvent now, or as soon as it replicates. The
+	-- Events remotes can land AFTER the HUD attaches (it attaches in KartController:Init,
+	-- before the server's AbilityService finishes creating them); without this fallback
+	-- the listener silently never binds — which is exactly why the cooldown bar wasn't
+	-- showing.
+	local function bindRemote(name: string, fn: (...any) -> ())
+		local r = findRemote(name)
+		if r then
+			table.insert(conns, r.OnClientEvent:Connect(fn))
+			return
+		end
+		local events = ReplicatedStorage:FindFirstChild("Events")
+		if not events then
+			return
+		end
+		local addConn: RBXScriptConnection
+		addConn = events.ChildAdded:Connect(function(child)
+			if child:IsA("RemoteEvent") and child.Name == name then
+				addConn:Disconnect()
+				table.insert(conns, child.OnClientEvent:Connect(fn))
+			end
+		end)
+		table.insert(conns, addConn)
+	end
+
 	local gui = Instance.new("ScreenGui")
 	gui.Name = "AbilityHUD"
 	gui.ResetOnSpawn = false
@@ -474,40 +499,23 @@ function AbilityHUD.attach(): Handle
 			if type(act) == "table" then act else nil)
 	end
 
-	local activated = findRemote("AbilityActivated")
-	if activated then
-		table.insert(conns, activated.OnClientEvent:Connect(onActivated))
-	else
-		local events = ReplicatedStorage:FindFirstChild("Events")
-		if events then
-			local addConn: RBXScriptConnection
-			addConn = events.ChildAdded:Connect(function(child)
-				if child:IsA("RemoteEvent") and child.Name == "AbilityActivated" then
-					addConn:Disconnect()
-					table.insert(conns, child.OnClientEvent:Connect(onActivated))
-				end
-			end)
-			table.insert(conns, addConn)
-		end
-	end
+	bindRemote("AbilityActivated", onActivated)
 
 	-- Start the visual cooldown on slot(s) holding the just-confirmed ability.
 	-- Keyboard (AbilityClient) and click paths both land here via the broadcast.
-	local resultRemote = findRemote("AbilityActivateResult")
-	if resultRemote then
-		table.insert(conns, resultRemote.OnClientEvent:Connect(function(success, abilityId, _reason, _cdRemain)
-			if not success or type(abilityId) ~= "string" or #abilityId == 0 then return end
-			local cfg = AbilityConfigs.get(abilityId)
-			if not cfg then return end
-			local dur = math.max(0.05, cfg.Cooldown)
-			for i = 1, MAX_SLOTS do
-				if slots[i].abilityId == abilityId then
-					slots[i].cdTotal = dur
-					slots[i].cdEndsAt = os.clock() + dur
-				end
+	bindRemote("AbilityActivateResult", function(success, abilityId, _reason, cdRemain)
+		if not success or type(abilityId) ~= "string" or #abilityId == 0 then return end
+		local cfg = AbilityConfigs.get(abilityId)
+		if not cfg then return end
+		-- Prefer the server's actual remaining (honours admin cooldown%); fall back to cfg.
+		local dur = if type(cdRemain) == "number" and cdRemain > 0 then cdRemain else math.max(0.05, cfg.Cooldown)
+		for i = 1, MAX_SLOTS do
+			if slots[i].abilityId == abilityId then
+				slots[i].cdTotal = dur
+				slots[i].cdEndsAt = os.clock() + dur
 			end
-		end))
-	end
+		end
+	end)
 
 	-- Managed menu: MenuManager owns the K hotkey, Escape-to-close, and the
 	-- one-panel-open-at-a-time group.

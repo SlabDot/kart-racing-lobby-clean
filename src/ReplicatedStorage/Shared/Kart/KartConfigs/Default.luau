@@ -16,8 +16,8 @@ return {
 	BaseAccel = 26,
 	BrakeAccel = 120,
 	RollingFriction = 45,
-	ReverseTopSpeed = 40,
-	ReverseAccel = 28,
+	ReverseTopSpeed = 65,
+	ReverseAccel = 50,
 	OverspeedDecay = 50,
 
 	-- Speed-sensitive steering lets one A/D key take both tight and wide curves:

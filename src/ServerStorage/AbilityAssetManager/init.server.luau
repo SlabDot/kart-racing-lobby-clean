@@ -30,10 +30,10 @@ local PLUGIN_NAME = "Ability Assets"
 local LOG_PREFIX = "[AssetManager]"
 
 local function sibling(name: string): ModuleScript
-	local m = script.Parent and script.Parent:FindFirstChild(name)
+	local m = script:FindFirstChild(name)
 	if not m or not m:IsA("ModuleScript") then
 		error(string.format(
-			"[AssetManager] missing sibling ModuleScript %q -- keep every AbilityAssetManager file in one folder.",
+			"[AssetManager] missing child ModuleScript %q -- keep every AbilityAssetManager module as a child of the plugin script.",
 			name))
 	end
 	return m
@@ -44,6 +44,7 @@ local Scaffold = require(sibling("AssetManager.scaffold"))
 local UiKit = require(sibling("UiKit"))
 local Preview = require(sibling("Preview"))
 local MockKart = require(sibling("MockKart"))
+local DumpTree = require(sibling("DumpTree"))
 
 local theme = UiKit.theme
 
@@ -87,19 +88,83 @@ local function scaffoldAll(): number
 	return total
 end
 
+-- Roblox caps Script.Source at 200_000 chars; leave headroom for the comment wrapper.
+local MAX_SOURCE = 190000
+
+-- Split `text` into newline-aligned pieces, each <= MAX_SOURCE chars. A single line
+-- longer than the cap is hard-split (rare; only pathological one-line dumps).
+local function chunkText(text: string): { string }
+	local pieces: { string } = {}
+	local cur: { string } = {}
+	local curLen = 0
+	local function flush()
+		if curLen > 0 then
+			table.insert(pieces, table.concat(cur, "\n"))
+			cur = {}; curLen = 0
+		end
+	end
+	for line in (text .. "\n"):gmatch("([^\n]*)\n") do
+		while #line > MAX_SOURCE do
+			flush()
+			table.insert(pieces, line:sub(1, MAX_SOURCE))
+			line = line:sub(MAX_SOURCE + 1)
+		end
+		if curLen + #line + 1 > MAX_SOURCE then flush() end
+		table.insert(cur, line)
+		curLen += #line + 1
+	end
+	flush()
+	if #pieces == 0 then pieces = { "" } end
+	return pieces
+end
+
+-- Drop `text` into ServerStorage Script(s) inside a block comment, select + open the
+-- first. Large dumps that blow past Script.Source's 200k cap are split across
+-- `<name>`, `<name>_2`, `<name>_3`, … (stale prior parts are cleared first). With
+-- Rojo/Argon two-way sync these Scripts land on disk, round-tripping back to chat.
+local function writeScript(name: string, header: string, text: string): Script
+	-- Clear any prior parts so an old, larger dump doesn't leave orphan chunks behind.
+	for _, c in ServerStorage:GetChildren() do
+		if c:IsA("Script") and (c.Name == name or c.Name:match("^" .. name .. "_%d+$")) then
+			c:Destroy()
+		end
+	end
+
+	local pieces = chunkText((text:gsub("%]%]", "] ]"))) -- guard the block comment
+	local n = #pieces
+	local created: { Instance } = {}
+	local first: Script = nil :: any
+	for i, piece in pieces do
+		local s = Instance.new("Script")
+		s.Name = if i == 1 then name else string.format("%s_%d", name, i)
+		local part = if n > 1 then string.format("  [part %d/%d]", i, n) else ""
+		s.Source = "--[[ " .. header .. part .. "\n\n" .. piece .. "\n]]\n"
+		s.Parent = ServerStorage
+		table.insert(created, s)
+		if i == 1 then first = s end
+	end
+	Selection:Set(created)
+	pcall(function() plugin:OpenScript(first) end)
+	return first
+end
+
 local function writeReport()
 	local report = Core.scan()
-	local text = Core.formatReport(report)
-	local safe = text:gsub("%]%]", "] ]") -- guard the block comment
-	local existing = ServerStorage:FindFirstChild("_AbilityAssetReport")
-	local s = if existing and existing:IsA("Script") then existing else Instance.new("Script")
-	s.Name = "_AbilityAssetReport"
-	s.Source = "--[[ Ability Asset Report — copy this block and paste it back to chat.\n\n"
-		.. safe .. "\n]]\n"
-	s.Parent = ServerStorage
-	Selection:Set({ s })
-	pcall(function() plugin:OpenScript(s) end)
+	writeScript("_AbilityAssetReport", "Ability Asset Report — copy this block and paste it back to chat.", Core.formatReport(report))
 	line("wrote report to ServerStorage._AbilityAssetReport (opened for copy).")
+end
+
+-- Dump whatever is selected in the Explorer (a workspace VFX rig, a Model, a folder)
+-- to a text tree in ServerStorage._SelectionDump, so it can be handed to chat for
+-- import. Records nothing in the scene; just reads the selection.
+local function dumpSelection()
+	local sel = Selection:Get()
+	if #sel == 0 then
+		line("select a folder / VFX / model in the Explorer first, then press Dump Selection.")
+		return
+	end
+	writeScript("_SelectionDump", "Instance Dump — copy this block and paste it back to chat.", DumpTree.dump(sel))
+	line(string.format("dumped %d selected instance(s) to ServerStorage._SelectionDump (opened for copy).", #sel))
 end
 
 -- Preview whatever the user has selected: Sound -> play, Model -> insert, BasePart/
@@ -156,15 +221,17 @@ root.Parent = widget
 
 local BAR_H = 30
 
--- Two button bars stacked at the top; the list fills the rest.
+-- Three button bars stacked at the top; the list fills the rest.
 local bar1 = UiKit.hbar(root, BAR_H)
 bar1.Position = UDim2.new(0, 0, 0, 0)
 local bar2 = UiKit.hbar(root, BAR_H)
 bar2.Position = UDim2.new(0, 0, 0, BAR_H)
+local bar3 = UiKit.hbar(root, BAR_H)
+bar3.Position = UDim2.new(0, 0, 0, BAR_H * 2)
 
 local listHolder = Instance.new("Frame")
-listHolder.Position = UDim2.new(0, 0, 0, BAR_H * 2)
-listHolder.Size = UDim2.new(1, 0, 1, -BAR_H * 2)
+listHolder.Position = UDim2.new(0, 0, 0, BAR_H * 3)
+listHolder.Size = UDim2.new(1, 0, 1, -BAR_H * 3)
 listHolder.BackgroundTransparency = 1
 listHolder.BorderSizePixel = 0
 listHolder.Parent = root
@@ -253,6 +320,15 @@ UiKit.button(bar2, { text = "Preview Sel", order = 2, onClick = previewSelected 
 UiKit.button(bar2, { text = "Clear Preview", order = 3, color = theme.miss, onClick = function()
 	Preview.clear(); line("cleared the preview stage.")
 end })
+UiKit.button(bar3, { text = "Dump Selection", order = 1, width = 150, onClick = dumpSelection })
+UiKit.button(bar3, { text = "Fill Sounds", order = 2, width = 120, onClick = function()
+	recorded("AssetManager.FillSounds", "Fill Sound ids from the manifest", function()
+		local touched = Scaffold.fillFromManifest()
+		if #touched > 0 then Selection:Set(touched) end
+		line(string.format("filled %d sound(s) from the manifest.", #touched))
+	end)
+	render()
+end })
 
 widget:GetPropertyChangedSignal("Enabled"):Connect(function()
 	if widget.Enabled then render() end
@@ -296,6 +372,35 @@ scaffoldButton.Click:Connect(function()
 	end)
 	if not ok then warn(string.format("%s %s", LOG_PREFIX, tostring(err))) end
 	scaffoldButton:SetActive(false)
+end)
+
+local dumpButton = toolbar:CreateButton(
+	"Dump Selection",
+	"Dump the SELECTED instances (a workspace VFX rig / Model / folder) to a text tree in ServerStorage._SelectionDump, so you can paste it to chat for import.",
+	"rbxasset://textures/ui/GuiImagePlaceholder.png")
+dumpButton.ClickableWhenViewportHidden = true
+dumpButton.Click:Connect(function()
+	local ok, err = pcall(dumpSelection)
+	if not ok then warn(string.format("%s %s", LOG_PREFIX, tostring(err))) end
+	dumpButton:SetActive(false)
+end)
+
+local fillSoundsButton = toolbar:CreateButton(
+	"Fill Sounds",
+	"Create / fill every Sound from SoundManifest: ability sounds under AbilityAssets/<id>/Sounds and the loose kart/race library under Shared/SoundLibrary. Idempotent + undoable.",
+	"rbxasset://textures/ui/GuiImagePlaceholder.png")
+fillSoundsButton.ClickableWhenViewportHidden = true
+fillSoundsButton.Click:Connect(function()
+	local ok, err = pcall(function()
+		recorded("AssetManager.FillSounds", "Fill Sound ids from the manifest", function()
+			local touched = Scaffold.fillFromManifest()
+			if #touched > 0 then Selection:Set(touched) end
+			line(string.format("filled %d sound(s) from the manifest.", #touched))
+		end)
+		if widget.Enabled then render() end
+	end)
+	if not ok then warn(string.format("%s %s", LOG_PREFIX, tostring(err))) end
+	fillSoundsButton:SetActive(false)
 end)
 
 local clearButton = toolbar:CreateButton(

@@ -93,7 +93,9 @@ function AirborneStep.run(state, input, surface, stats, dt, world, ctx): boolean
 	-- isn't mushy mid-air (without it the kart turns at AirYawRateMultiplier ~0.4).
 	local airCtrlForYaw = state.airControl or 0
 	local yawMul = stats.AirYawRateMultiplier + (1 - stats.AirYawRateMultiplier) * airCtrlForYaw
-	local yawRate = Steering.computeYawRate(state, input, stats) * yawMul
+	-- ignoreReverse: no reverse-steer inversion in the air, so steering stays intuitive
+	-- even if this air launch (balloon/jump) was taken while reversing (velocity < 0).
+	local yawRate = Steering.computeYawRate(state, input, stats, true) * yawMul
 	state.yaw = state.yaw - yawRate * dt
 
 	local gravMul = state.gravityScale or 1

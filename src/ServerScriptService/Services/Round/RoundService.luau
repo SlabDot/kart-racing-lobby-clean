@@ -359,12 +359,17 @@ local function runRound()
 		Network:FireAllClients("Countdown", i)
 		task.wait(1)
 	end
+	-- RESERVED (race SFX, wire later): client should SoundKit.play("Go", …) on
+	-- this Countdown==0 GO. Sounds are already authored in Shared.SoundLibrary:
+	--   "Go" → here · "Lap" → LapService lap-complete · "Finish" → Scoreboard below
+	--   "Coin" → coin pickup. Play them client-side off these broadcasts.
 	Network:FireAllClients("Countdown", 0)
 
 	local results = runRacingPhase(participants, winner)
 	scoreAndAward(results)
 
 	broadcastPhase(Enums.Phase.PostRace, RoundConfig.PostRaceTime, { mapName = winner })
+	-- RESERVED (race SFX, wire later): client should SoundKit.play("Finish", …) on Scoreboard.
 	Network:FireAllClients("Scoreboard", results)
 	task.wait(math.max(0, RoundConfig.PostRaceTime - MAP_UNLOAD_LEAD_TIME))
 

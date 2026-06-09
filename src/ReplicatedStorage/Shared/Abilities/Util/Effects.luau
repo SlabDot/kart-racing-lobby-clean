@@ -572,6 +572,41 @@ register({
 	end,
 })
 
+-- SWAP (FreakyFriday): smoothly GLIDE the integrator position from where the kart was
+-- when the swap fired to a target over a window, easing in-out — a "smooth teleport".
+-- Unlike Teleport it does NOT zero momentum, so the kart keeps its speed + heading and
+-- resumes cruising the instant it arrives. Order 1 so it lands before Pull/Vortex.
+local swapOrigin: { [Model]: { start: number, from: Vector3 } } = {}
+register({
+	name = "Swap",
+	order = 1,
+	attrs = { "Effect_Swap_Target", "Effect_Swap_Start", "Effect_Swap_Dur", "Effect_Swap_Until" },
+	apply = function(state: any, kartModel: Model, _stats: any)
+		local until_ = kartModel:GetAttribute("Effect_Swap_Until")
+		if typeof(until_) ~= "number" or now() > until_ then
+			swapOrigin[kartModel] = nil
+			return
+		end
+		local target = kartModel:GetAttribute("Effect_Swap_Target")
+		local start = kartModel:GetAttribute("Effect_Swap_Start")
+		local dur = kartModel:GetAttribute("Effect_Swap_Dur")
+		if typeof(target) ~= "Vector3" or typeof(start) ~= "number" or typeof(dur) ~= "number" or dur <= 0 then
+			return
+		end
+		-- Capture the glide origin on THIS swap's first tick (client-side, so the start
+		-- point is the kart's own predicted position — no server-lag snap).
+		local rec = swapOrigin[kartModel]
+		if not rec or rec.start ~= start then
+			rec = { start = start, from = state.position }
+			swapOrigin[kartModel] = rec
+		end
+		local t = math.clamp((now() - start) / dur, 0, 1)
+		local e = t * t * (3 - 2 * t) -- smoothstep
+		state.position = rec.from:Lerp(target, e)
+		-- Velocity + heading untouched: momentum resumes the moment the glide ends.
+	end,
+})
+
 -- CLOAK (Invisibility): pure untargetable marker, no integrator mutation. While
 -- Effect_Cloak_Until is future the kart is skipped by Karts.opponents / Targeting; the
 -- render hide is driven by Invisibility.OnActivated. apply only tidies an expired stamp.
@@ -761,6 +796,16 @@ function Effects.teleport(kart: Model, pos: Vector3, yaw: number?)
 	-- Until is the stamp identity (fresh synced-clock value each cast); a
 	-- same-position re-teleport still re-fires. See freshOneShot.
 	kart:SetAttribute("Effect_Teleport_Until", now() + ONESHOT_WINDOW)
+end
+
+-- Smooth FreakyFriday glide: ease the kart to `target` over `durationSec`, KEEPING its
+-- momentum (unlike teleport, which stops it dead). Not immunity-gated — it's the swap.
+function Effects.swap(kart: Model, target: Vector3, durationSec: number)
+	local start = now()
+	kart:SetAttribute("Effect_Swap_Target", target)
+	kart:SetAttribute("Effect_Swap_Start", start)
+	kart:SetAttribute("Effect_Swap_Dur", durationSec)
+	kart:SetAttribute("Effect_Swap_Until", start + durationSec + 0.1)
 end
 
 -- Brake + control-suppress window. Used by explosions, wall collisions,

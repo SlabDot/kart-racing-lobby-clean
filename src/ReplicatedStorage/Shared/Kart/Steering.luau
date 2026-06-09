@@ -29,8 +29,12 @@ function Steering.yawRateMagAt(speed: number, stats: KartConfigs.Stats): number
 	return base * rampGate
 end
 
-function Steering.computeYawRate(state: Types.KartState, input: Types.Input, stats: KartConfigs.Stats): number
-	local reverseSign = if state.velocity < -0.01 then -1 else 1
+function Steering.computeYawRate(state: Types.KartState, input: Types.Input, stats: KartConfigs.Stats, ignoreReverse: boolean?): number
+	-- Reverse-steer inversion (turning the wheel backward swings the tail the other
+	-- way) is a GROUND concept. In the AIR there's no reverse, so the airborne caller
+	-- passes ignoreReverse=true to keep A/D intuitive — else a balloon/jump taken while
+	-- reversing flies with swapped steering (state.velocity stays negative the whole float).
+	local reverseSign = if (not ignoreReverse) and state.velocity < -0.01 then -1 else 1
 	-- Use the eased steer (ramped toward the raw key in the integrator) so the
 	-- yaw builds in over a beat instead of snapping the instant A/D is pressed.
 	return state.steerSmoothed * Steering.yawRateMagAt(state.velocity, stats) * reverseSign
