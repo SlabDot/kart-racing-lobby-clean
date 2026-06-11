@@ -57,6 +57,7 @@ end
 
 return Runtime.compile({
 	Id = "SmokeScreen",
+	Disabled = true, -- parked: out of the active roster (see Abilities/init.luau)
 	Name = "Smoke Screen",
 	Icon = "🌫️",
 	Description = "Leaves a thick gray cloud behind your kart that blinds opponents driving through it.",

@@ -22,6 +22,29 @@ local giftHistory: { { GifterUserId: number, RecipientUserId: number, ItemType: 
 return {
 	Coins = 0,
 
+	-- Race record. Races counts every round you were spawned into; Wins counts
+	-- rounds where your team (or you, in FFA) topped the score.
+	Wins = 0,
+	Races = 0,
+
+	-- Progression (see Config.Progression): Level is 1-based, XP is progress
+	-- INTO the current level (not lifetime). XP comes from racing.
+	Level = 1,
+	XP = 0,
+
+	-- Daily quests (see Config.QuestConfig). Day is the UTC date the set was
+	-- rolled for; Progress/Claimed are keyed by quest id and reset with Day.
+	Quests = {
+		Day = "",
+		Progress = {} :: { [string]: number },
+		Claimed = {} :: { [string]: boolean },
+	},
+	-- Consecutive-UTC-days-played streak; multiplies quest rewards.
+	Streak = {
+		Count = 0,
+		LastDay = "",
+	},
+
 	EquippedKart = "Default",
 	OwnedKarts = { "Default" },
 

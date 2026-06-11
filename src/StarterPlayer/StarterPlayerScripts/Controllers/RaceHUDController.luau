@@ -12,6 +12,7 @@ local Config = ReplicatedStorage.Config
 local Network = require(Shared.Network)
 local Enums = require(Shared.Enums)
 local RoundConfig = require(Config.RoundConfig)
+local MapConfig = require(Config.MapConfig)
 
 local WARNING_COLOR = Color3.fromRGB(255, 60, 60)
 local NORMAL_COLOR = Color3.fromRGB(255, 255, 255)
@@ -30,6 +31,17 @@ local enabled = false
 local currentPhase: string? = nil
 local racingStartedAt: number? = nil
 local lastCountdownSecond = -1
+local lapGoal: number? = nil
+
+local function lapText(currentLap: number): string
+	if lapGoal and currentLap > lapGoal then
+		return "FINISHED"
+	end
+	if lapGoal then
+		return `LAP {currentLap}/{lapGoal}`
+	end
+	return `LAP {currentLap}`
+end
 
 local function formatCountdown(seconds: number): string
 	return string.format("%02d:%02d", math.floor(seconds / 60), seconds % 60)
@@ -48,7 +60,10 @@ local function onRoundPhase(payload: any)
 	currentPhase = payload.phase
 
 	if currentPhase == Enums.Phase.Countdown then
-		lapsLabel.Text = "LAP 1"
+		local mapName = if type(payload.data) == "table" then payload.data.mapName else nil
+		local mapCfg = if type(mapName) == "string" then MapConfig.Get(mapName) else nil
+		lapGoal = mapCfg and mapCfg.LapGoal or nil
+		lapsLabel.Text = lapText(1)
 		finishedLapsLabel.Text = "FINISHED LAPS: 0"
 		lastCountdownSecond = RoundConfig.MaxRaceTime
 		renderCountdown(RoundConfig.MaxRaceTime)
@@ -82,7 +97,10 @@ local function onLapUpdated(payload: any)
 	if payload.userId ~= player.UserId then
 		return
 	end
-	lapsLabel.Text = `LAP {payload.lap + 1}`
+	if type(payload.lapGoal) == "number" then
+		lapGoal = payload.lapGoal
+	end
+	lapsLabel.Text = lapText(payload.lap + 1)
 	finishedLapsLabel.Text = `FINISHED LAPS: {payload.lap}`
 end
 

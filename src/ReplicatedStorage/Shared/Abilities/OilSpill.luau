@@ -24,6 +24,7 @@ local LEAK_COUNT = math.floor(CONFIG.LeakDurationSeconds / CONFIG.LeakIntervalSe
 
 return Runtime.compile({
 	Id = "OilSpill",
+	Disabled = true, -- parked: out of the active roster (see Abilities/init.luau)
 	Name = "Oil Spill",
 	Icon = "🛢️",
 	Description = "Spill slippery oil. Cars driving through lose traction.",

@@ -71,6 +71,7 @@ end
 
 return Runtime.compile({
 	Id = "Shockwave",
+	Disabled = true, -- parked: out of the active roster (see Abilities/init.luau)
 	Name = "Shockwave",
 	Icon = "🟣",
 	Description = "Burst of purple energy that flings nearby karts off-course.",

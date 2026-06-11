@@ -15,6 +15,7 @@ local CONFIG = {
 
 return Runtime.compile({
 	Id = "SpikeStrip",
+	Disabled = true, -- parked: out of the active roster (see Abilities/init.luau)
 	Name = "Spike Strip",
 	Icon = "🔩",
 	Description = "Lay a strip of spikes across the road. Damages and slows opponents.",

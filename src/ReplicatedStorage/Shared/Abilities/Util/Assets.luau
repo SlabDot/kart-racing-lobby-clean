@@ -121,4 +121,58 @@ function Assets.spawnVFX(abilityId: string, name: string, parent: Instance, cfra
 	return clone
 end
 
+-- One-shot VFX burst: clone VFX/<name>, place it at `cframe`, fire every emitter's
+-- authored @EmitCount, then auto-clean. Attachments (which can't sit in workspace) ride
+-- a temp invisible anchor part; Parts/Models are placed directly. Returns true if the
+-- asset existed. For appear/disappear "pop" effects where parenting alone won't emit.
+function Assets.burstVFX(abilityId: string, name: string, cframe: CFrame, skinId: string?): boolean
+	local clone = Assets.get(abilityId, "VFX/" .. name, skinId)
+	if not clone then
+		return false
+	end
+	local toClean: Instance = clone
+	if clone:IsA("Attachment") then
+		local host = Instance.new("Part")
+		host.Transparency = 1
+		host.Size = Vector3.one
+		host.Anchored = true
+		host.CanCollide = false
+		host.CanQuery = false
+		host.CanTouch = false
+		host.CFrame = cframe
+		clone.Parent = host
+		host.Parent = workspace
+		toClean = host
+	elseif clone:IsA("BasePart") then
+		clone.Anchored = true
+		clone.CanCollide = false
+		clone.CanQuery = false
+		clone.CanTouch = false
+		clone.CFrame = cframe
+		clone.Parent = workspace
+	elseif clone:IsA("Model") then
+		if clone.PrimaryPart then
+			clone:PivotTo(cframe)
+		end
+		clone.Parent = workspace
+	else
+		clone:Destroy()
+		return false
+	end
+	local maxLife = 0.5
+	local function fire(d: Instance)
+		if d:IsA("ParticleEmitter") then
+			local n = d:GetAttribute("EmitCount")
+			d:Emit(if typeof(n) == "number" and n > 0 then n else 12)
+			maxLife = math.max(maxLife, d.Lifetime.Max)
+		end
+	end
+	fire(clone)
+	for _, d in clone:GetDescendants() do
+		fire(d)
+	end
+	game:GetService("Debris"):AddItem(toClean, maxLife + 0.4)
+	return true
+end
+
 return Assets

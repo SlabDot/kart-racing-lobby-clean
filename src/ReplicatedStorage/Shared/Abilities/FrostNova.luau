@@ -6,6 +6,7 @@ local ICE = Color3.fromRGB(220, 245, 255)
 
 return Kit.define({
 	Id = "FrostNova",
+	Disabled = true, -- parked: out of the active roster (see Abilities/init.luau)
 	Name = "Frost Nova",
 	Icon = "❄️",
 	Description = "Burst of frost — nearby karts skid, spin, and freeze for a beat.",

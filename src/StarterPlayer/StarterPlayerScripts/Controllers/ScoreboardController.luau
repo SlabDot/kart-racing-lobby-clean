@@ -134,6 +134,68 @@ local function onRoundPhase(payload: any)
 	end
 end
 
+-- Procedural standings row used when ReplicatedStorage.Assets.Templates.
+-- RowTemplate is absent — an authored template is an upgrade, not a
+-- requirement. Same child contract as addRow reads: Position / Name / Time /
+-- PlayerIcon.
+local function buildDefaultTemplate(): Frame
+	local row = Instance.new("Frame")
+	row.Name = "RowTemplate"
+	row.Size = UDim2.new(1, -8, 0, 44)
+	row.BackgroundColor3 = Color3.fromRGB(35, 38, 50)
+	row.BackgroundTransparency = 0.2
+	row.BorderSizePixel = 0
+	local corner = Instance.new("UICorner")
+	corner.CornerRadius = UDim.new(0, 8)
+	corner.Parent = row
+
+	local position = Instance.new("TextLabel")
+	position.Name = "Position"
+	position.BackgroundTransparency = 1
+	position.Position = UDim2.new(0, 8, 0, 0)
+	position.Size = UDim2.new(0, 40, 1, 0)
+	position.Font = Enum.Font.GothamBlack
+	position.TextSize = 18
+	position.TextColor3 = Color3.fromRGB(255, 220, 120)
+	position.Parent = row
+
+	local icon = Instance.new("ImageLabel")
+	icon.Name = "PlayerIcon"
+	icon.Position = UDim2.new(0, 52, 0.5, -16)
+	icon.Size = UDim2.new(0, 32, 0, 32)
+	icon.BackgroundColor3 = Color3.fromRGB(20, 22, 30)
+	icon.BorderSizePixel = 0
+	icon.Parent = row
+	local ic = Instance.new("UICorner")
+	ic.CornerRadius = UDim.new(1, 0)
+	ic.Parent = icon
+
+	local nameLabel = Instance.new("TextLabel")
+	nameLabel.Name = "Name"
+	nameLabel.BackgroundTransparency = 1
+	nameLabel.Position = UDim2.new(0, 94, 0, 0)
+	nameLabel.Size = UDim2.new(1, -190, 1, 0)
+	nameLabel.Font = Enum.Font.GothamBold
+	nameLabel.TextSize = 15
+	nameLabel.TextColor3 = Color3.fromRGB(235, 238, 248)
+	nameLabel.TextXAlignment = Enum.TextXAlignment.Left
+	nameLabel.Parent = row
+
+	local time = Instance.new("TextLabel")
+	time.Name = "Time"
+	time.BackgroundTransparency = 1
+	time.AnchorPoint = Vector2.new(1, 0)
+	time.Position = UDim2.new(1, -10, 0, 0)
+	time.Size = UDim2.new(0, 86, 1, 0)
+	time.Font = Enum.Font.GothamMedium
+	time.TextSize = 14
+	time.TextColor3 = Color3.fromRGB(190, 195, 210)
+	time.TextXAlignment = Enum.TextXAlignment.Right
+	time.Parent = row
+
+	return row
+end
+
 function ScoreboardController:Init()
 	-- Time-bounded lookups so a missing Scoreboard GUI disables this controller, not stalls the loader.
 	local playerGui = player:WaitForChild("PlayerGui")
@@ -144,12 +206,15 @@ function ScoreboardController:Init()
 	end
 	local panel = screenGui:WaitForChild("Panel", 5)
 	listFrame = panel and panel:WaitForChild("List", 5)
-	-- Row template lives in the shared ReplicatedStorage.Assets.Templates folder.
+	-- Authored row template (optional) lives in ReplicatedStorage.Assets.Templates.
 	local assets = ReplicatedStorage:FindFirstChild("Assets")
 	local templates = assets and assets:FindFirstChild("Templates")
 	template = templates and templates:FindFirstChild("RowTemplate") :: Frame
-	if not listFrame or not template then
-		warn("[ScoreboardController] missing Scoreboard.Panel.List or ReplicatedStorage.Assets.Templates.RowTemplate; scoreboard disabled")
+	if not template then
+		template = buildDefaultTemplate()
+	end
+	if not listFrame then
+		warn("[ScoreboardController] missing Scoreboard.Panel.List; scoreboard disabled")
 		return
 	end
 	template.Visible = false

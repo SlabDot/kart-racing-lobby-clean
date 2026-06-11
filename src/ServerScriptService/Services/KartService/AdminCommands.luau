@@ -130,6 +130,10 @@ local function cmdEquipAbility(deps: Deps, player: Player, args: { string })
 		warn(string.format("%s /equipability unknown abilityId %q", tag(player), abilityId))
 		return
 	end
+	if AbilityConfigs.isDisabled(abilityId) then
+		warn(string.format("%s /equipability %q is disabled", tag(player), abilityId))
+		return
+	end
 	local owned = deps.DataService:Get(player, "OwnedAbilities")
 	if type(owned) ~= "table" or not table.find(owned, abilityId) then
 		warn(string.format("%s /equipability player does not own %q", tag(player), abilityId))
@@ -147,6 +151,10 @@ local function cmdGrantAbility(deps: Deps, player: Player, args: { string })
 	end
 	if not AbilityConfigs.exists(abilityId) then
 		warn(string.format("%s /grantability unknown abilityId %q", tag(player), abilityId))
+		return
+	end
+	if AbilityConfigs.isDisabled(abilityId) then
+		warn(string.format("%s /grantability %q is disabled", tag(player), abilityId))
 		return
 	end
 	if not deps.DataService:GetProfile(player) then
@@ -179,8 +187,9 @@ local function cmdListAbilities(deps: Deps, player: Player, _args: { string })
 	print(string.format("%s catalog abilities:", tag(player)))
 	for _, id in all do
 		local mark = if ownedSet[id] then "[owned]" else "[locked]"
+		local off = if AbilityConfigs.isDisabled(id) then " [DISABLED]" else ""
 		local eq = if id == equipped then " (equipped)" else ""
-		print(string.format("  %s %s%s", mark, id, eq))
+		print(string.format("  %s %s%s%s", mark, id, off, eq))
 	end
 end
 

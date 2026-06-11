@@ -55,6 +55,21 @@ local function typeToValueClass(v: any): string?
 	return nil
 end
 
+-- Leaderstats entries are "Key" or { key, display } (display = board label when
+-- it differs from the data key, e.g. Coins shown as "Volts").
+local function leaderstatKeyDisplay(entry: any): (string, string)
+	if type(entry) == "table" then
+		return entry.key, entry.display or entry.key
+	end
+	return entry, entry
+end
+
+local leaderstatDisplayByKey: { [string]: string } = {}
+for _, entry in Leaderstats do
+	local key, display = leaderstatKeyDisplay(entry)
+	leaderstatDisplayByKey[key] = display
+end
+
 local function buildLeaderstats(player: Player, profile: any)
 	if #Leaderstats == 0 then return end
 	if player:FindFirstChild("leaderstats") then return end
@@ -62,15 +77,16 @@ local function buildLeaderstats(player: Player, profile: any)
 	local folder = Instance.new("Folder")
 	folder.Name = "leaderstats"
 
-	for _, name in Leaderstats do
-		local v = profile.Data[name]
+	for _, entry in Leaderstats do
+		local key, display = leaderstatKeyDisplay(entry)
+		local v = profile.Data[key]
 		local className = typeToValueClass(v)
 		if not className then
-			warn(`[DataService] Leaderstat "{name}" has unsupported type {typeof(v)}`)
+			warn(`[DataService] Leaderstat "{key}" has unsupported type {typeof(v)}`)
 			continue
 		end
 		local stat = Instance.new(className) :: any
-		stat.Name = name
+		stat.Name = display
 		stat.Value = v
 		stat.Parent = folder
 	end
@@ -80,9 +96,11 @@ end
 
 local function updateLeaderstat(player: Player, path: {any}, value: any)
 	if #path ~= 1 then return end
+	local display = leaderstatDisplayByKey[path[1]]
+	if not display then return end
 	local leaderstats = player:FindFirstChild("leaderstats")
 	if not leaderstats then return end
-	local stat = leaderstats:FindFirstChild(path[1])
+	local stat = leaderstats:FindFirstChild(display)
 	if stat and stat:IsA("ValueBase") then
 		(stat :: any).Value = value
 	end
@@ -202,6 +220,14 @@ function DataService:Start()
 			task.spawn(function()
 				profile:EndSession()
 			end)
+		end
+		-- BindToClose must YIELD until the final saves land — returning early lets
+		-- the shutdown cut EndSession's async DataStore writes short and lose the
+		-- last session's progress. OnSessionEnd clears profiles[player], so wait
+		-- for the table to drain (bounded under Roblox's ~30s shutdown budget).
+		local deadline = os.clock() + 25
+		while next(profiles) ~= nil and os.clock() < deadline do
+			task.wait(0.2)
 		end
 	end)
 end

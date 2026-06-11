@@ -98,6 +98,7 @@ end
 
 return Runtime.compile({
 	Id = "CutTheBrakes",
+	Disabled = true, -- parked: out of the active roster (see Abilities/init.luau)
 	Name = "Cut the Brakes",
 	Icon = "🛑",
 	Description = "Disables a nearby opponent's brakes for a few seconds.",

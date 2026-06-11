@@ -125,6 +125,7 @@ end
 
 return {
 	Id = "UFO",
+	Disabled = true, -- parked: out of the active roster (see Abilities/init.luau)
 	Name = "UFO",
 	Icon = "🛸",
 	Description = "Call down a saucer that beams up nearby enemies — they float helpless with no traction for a few seconds.",

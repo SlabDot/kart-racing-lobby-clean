@@ -117,6 +117,7 @@ end
 
 return Runtime.compile({
 	Id = "SlimeThrow",
+	Disabled = true, -- parked: out of the active roster (see Abilities/init.luau)
 	Name = "Slime Throw",
 	Icon = "🟢",
 	Description = "Launches sticky slime onto the nearest opponent's screen, obscuring their vision.",

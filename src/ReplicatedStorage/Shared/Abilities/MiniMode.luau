@@ -3,21 +3,16 @@
 
 local Runtime = require(script.Parent.Util:WaitForChild("Runtime"))
 
-local Debris = game:GetService("Debris")
-
 local Types = require(script.Parent.Parent.Kart:WaitForChild("Types"))
 local Karts = require(script.Parent.Util:WaitForChild("Karts"))
 local Scale = require(script.Parent.Util:WaitForChild("Scale"))
 local Assets = require(script.Parent.Util:WaitForChild("Assets"))
-local VFX = require(script.Parent.Util:WaitForChild("VFX"))
 
 local CONFIG = {
 	ShrinkScale = 0.55,
 	Duration = 12,
 	TransitionIn = 0.35,
 	TransitionOut = 0.35,
-	ShrinkColor = Color3.fromRGB(120, 220, 255),
-	GrowColor = Color3.fromRGB(255, 220, 140),
 }
 
 local SHRINK_SCALE = CONFIG.ShrinkScale
@@ -27,47 +22,6 @@ local TRANSITION_OUT = CONFIG.TransitionOut
 
 local ORIG_ATTR = Scale.ORIG_ATTR
 local TOKEN_ATTR = Scale.TOKEN_ATTR
-
-local SHRINK_COLOR = CONFIG.ShrinkColor
-local GROW_COLOR = CONFIG.GrowColor
-
-local function makeProceduralSparkle(body: BasePart): Instance
-	local att = Instance.new("Attachment")
-	att.Name = "MiniMode_Sparkle"
-	att.Parent = body
-
-	local pe = Instance.new("ParticleEmitter")
-	pe.Texture = "rbxasset://textures/particles/sparkles_main.dds"
-	pe.Color = ColorSequence.new(SHRINK_COLOR)
-	pe.Transparency = NumberSequence.new({
-		NumberSequenceKeypoint.new(0, 0.2),
-		NumberSequenceKeypoint.new(1, 1),
-	})
-	pe.Lifetime = NumberRange.new(0.35, 0.7)
-	pe.Rate = 22
-	pe.Size = NumberSequence.new(0.35, 0.05)
-	pe.Speed = NumberRange.new(0.4, 1.6)
-	pe.SpreadAngle = Vector2.new(180, 180)
-	pe.LightEmission = 0.6
-	pe.Parent = att
-
-	local glow = Instance.new("ParticleEmitter")
-	glow.Texture = "rbxasset://textures/particles/sparkles_main.dds"
-	glow.Color = ColorSequence.new(Color3.fromRGB(200, 240, 255))
-	glow.Transparency = NumberSequence.new({
-		NumberSequenceKeypoint.new(0, 0.6),
-		NumberSequenceKeypoint.new(1, 1),
-	})
-	glow.Lifetime = NumberRange.new(0.5, 0.9)
-	glow.Rate = 10
-	glow.Size = NumberSequence.new(0.15, 0.6)
-	glow.Speed = NumberRange.new(0.1, 0.4)
-	glow.SpreadAngle = Vector2.new(60, 60)
-	glow.LightEmission = 0.8
-	glow.Parent = att
-
-	return att
-end
 
 return Runtime.compile({
 	Id = "MiniMode",
@@ -107,39 +61,10 @@ return Runtime.compile({
 		local kartToken = Scale.nextToken(kart, TOKEN_ATTR)
 		local charToken: number? = if character then Scale.nextToken(character, TOKEN_ATTR) else nil
 
+		-- PopUp burst + sound as it shrinks (the effect appearing).
 		if body then
-			local pivot = body.CFrame
-			if not Assets.spawnVFX("MiniMode", "ShrinkBurst", workspace, pivot, 1.0, skin) then
-				VFX.burstRing(body.Position, SHRINK_COLOR, 1, 8, 0.4)
-				VFX.burstSphere(body.Position, SHRINK_COLOR, 2, 6, 0.35)
-			end
+			Assets.burstVFX("MiniMode", "PopUp", body.CFrame, skin)
 			Assets.playSound("MiniMode", "Shrink", body, 0.7, skin)
-		end
-
-		local sparkleHolder: Instance? = nil
-		if body then
-			local clone = Assets.get("MiniMode", "VFX/Sparkle", skin)
-			if clone then
-				if clone:IsA("Attachment") then
-					clone.Parent = body
-				elseif clone:IsA("BasePart") then
-					clone.Anchored = false
-					clone.CanCollide = false
-					clone.CanQuery = false
-					clone.CanTouch = false
-					clone.CFrame = body.CFrame
-					local weld = Instance.new("WeldConstraint")
-					weld.Part0 = body
-					weld.Part1 = clone
-					weld.Parent = clone
-					clone.Parent = workspace
-				else
-					clone.Parent = body
-				end
-				sparkleHolder = clone
-			else
-				sparkleHolder = makeProceduralSparkle(body)
-			end
 		end
 
 		task.spawn(Scale.tween, kart, kart:GetScale(), kartOriginal * SHRINK_SCALE, TRANSITION_IN)
@@ -164,20 +89,10 @@ return Runtime.compile({
 				task.spawn(Scale.tween, character, character:GetScale(), charOriginal, TRANSITION_OUT)
 			end
 
-			if sparkleHolder and sparkleHolder.Parent then
-				for _, d in sparkleHolder:GetDescendants() do
-					if d:IsA("ParticleEmitter") then d.Enabled = false end
-				end
-				Debris:AddItem(sparkleHolder, 1)
-			end
-
 			task.delay(TRANSITION_OUT, function()
 				local now = Karts.getBody(kart)
 				if not now then return end
-				if not Assets.spawnVFX("MiniMode", "GrowBurst", workspace, now.CFrame, 1.0, skin) then
-					VFX.burstRing(now.Position, GROW_COLOR, 1, 10, 0.45)
-					VFX.burstSphere(now.Position, GROW_COLOR, 3, 8, 0.4)
-				end
+				Assets.burstVFX("MiniMode", "PopUp", now.CFrame, skin)
 				Assets.playSound("MiniMode", "Grow", now, 0.7, skin)
 			end)
 		end)

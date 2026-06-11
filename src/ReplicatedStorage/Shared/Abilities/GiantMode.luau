@@ -3,7 +3,6 @@
 
 local Runtime = require(script.Parent.Util:WaitForChild("Runtime"))
 
-local Debris = game:GetService("Debris")
 local Players = game:GetService("Players")
 local RunService = game:GetService("RunService")
 
@@ -11,7 +10,6 @@ local Types = require(script.Parent.Parent.Kart:WaitForChild("Types"))
 local Karts = require(script.Parent.Util:WaitForChild("Karts"))
 local Scale = require(script.Parent.Util:WaitForChild("Scale"))
 local Assets = require(script.Parent.Util:WaitForChild("Assets"))
-local VFX = require(script.Parent.Util:WaitForChild("VFX"))
 local Effects = require(script.Parent.Util:WaitForChild("Effects"))
 local Scope = require(script.Parent.Util:WaitForChild("Scope"))
 
@@ -25,7 +23,6 @@ local CONFIG = {
 	PushOutStudsSec = 115,
 	PushUpStudsSec = 46,
 	PushIntervalSec = 0.6,
-	GiantColor = Color3.fromRGB(255, 170, 60),
 }
 
 local ORIG_ATTR = Scale.ORIG_ATTR
@@ -35,30 +32,6 @@ local GIANT_SCALE = CONFIG.GiantScale
 local DURATION = CONFIG.Duration
 local TRANSITION_IN = CONFIG.TransitionIn
 local TRANSITION_OUT = CONFIG.TransitionOut
-
-local function makeProceduralDust(body: BasePart): Instance
-	local att = Instance.new("Attachment")
-	att.Name = "GiantMode_Dust"
-	att.Position = Vector3.new(0, -1.5, 0)
-	att.Parent = body
-
-	local pe = Instance.new("ParticleEmitter")
-	pe.Texture = "rbxasset://textures/particles/smoke_main.dds"
-	pe.Color = ColorSequence.new(Color3.fromRGB(180, 150, 110))
-	pe.Transparency = NumberSequence.new({
-		NumberSequenceKeypoint.new(0, 0.4),
-		NumberSequenceKeypoint.new(1, 1),
-	})
-	pe.Lifetime = NumberRange.new(0.4, 0.8)
-	pe.Rate = 14
-	pe.Size = NumberSequence.new(1.2, 3)
-	pe.Speed = NumberRange.new(1, 3)
-	pe.SpreadAngle = Vector2.new(40, 40)
-	pe.Acceleration = Vector3.new(0, 4, 0)
-	pe.Parent = att
-
-	return att
-end
 
 -- Bulldoze push watcher: runs on every NON-giant client and flings its own local kart
 -- when the giant overlaps it (victim-authoritative; can't be a Runtime primitive).
@@ -130,38 +103,10 @@ return Runtime.compile({
 		local kartToken = Scale.nextToken(kart, TOKEN_ATTR)
 		local charToken: number? = if character then Scale.nextToken(character, TOKEN_ATTR) else nil
 
+		-- PopUp burst + sound as it grows (the giant appearing).
 		if body then
-			if not Assets.spawnVFX("GiantMode", "GrowBurst", workspace, body.CFrame, 1.0, skin) then
-				VFX.burstRing(body.Position, CONFIG.GiantColor, 1, 14, 0.45)
-				VFX.burstSphere(body.Position, CONFIG.GiantColor, 3, 10, 0.4)
-			end
+			Assets.burstVFX("GiantMode", "PopUp", body.CFrame, skin)
 			Assets.playSound("GiantMode", "Grow", body, 0.8, skin)
-		end
-
-		local dustHolder: Instance? = nil
-		if body then
-			local clone = Assets.get("GiantMode", "VFX/Dust", skin)
-			if clone then
-				if clone:IsA("Attachment") then
-					clone.Parent = body
-				elseif clone:IsA("BasePart") then
-					clone.Anchored = false
-					clone.CanCollide = false
-					clone.CanQuery = false
-					clone.CanTouch = false
-					clone.CFrame = body.CFrame
-					local weld = Instance.new("WeldConstraint")
-					weld.Part0 = body
-					weld.Part1 = clone
-					weld.Parent = clone
-					clone.Parent = workspace
-				else
-					clone.Parent = body
-				end
-				dustHolder = clone
-			else
-				dustHolder = makeProceduralDust(body)
-			end
 		end
 
 		task.spawn(Scale.tween, kart, kart:GetScale(), kartOriginal * GIANT_SCALE, TRANSITION_IN)
@@ -188,19 +133,11 @@ return Runtime.compile({
 				task.spawn(Scale.tween, character, character:GetScale(), charOriginal, TRANSITION_OUT)
 			end
 
-			if dustHolder and dustHolder.Parent then
-				for _, d in dustHolder:GetDescendants() do
-					if d:IsA("ParticleEmitter") then d.Enabled = false end
-				end
-				Debris:AddItem(dustHolder, 1)
-			end
-
 			task.delay(TRANSITION_OUT, function()
 				local now = Karts.getBody(kart)
 				if not now then return end
-				if not Assets.spawnVFX("GiantMode", "ShrinkBurst", workspace, now.CFrame, 1.0, skin) then
-					VFX.burstRing(now.Position, CONFIG.GiantColor, 1, 10, 0.4)
-				end
+				-- PopUp burst + sound as it shrinks back (the effect disappearing).
+				Assets.burstVFX("GiantMode", "PopUp", now.CFrame, skin)
 				Assets.playSound("GiantMode", "Shrink", now, 0.6, skin)
 			end)
 		end)

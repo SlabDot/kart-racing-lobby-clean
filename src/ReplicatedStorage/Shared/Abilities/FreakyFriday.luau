@@ -124,6 +124,7 @@ end
 
 return Runtime.compile({
 	Id = "FreakyFriday",
+	Disabled = true, -- parked: out of the active roster (see Abilities/init.luau)
 	Name = "Freaky Friday",
 	Icon = "🔄",
 	Description = "Shuffle places with up to 3 nearby racers at once.",

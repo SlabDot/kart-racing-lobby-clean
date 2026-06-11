@@ -39,6 +39,7 @@ local isOpen = false
 local candidates: { string } = {}
 local candidateSet: { [string]: boolean } = {}
 local playerVotes: { [Player]: string } = {}
+local voteEndsAt = 0
 local voteRateLimit
 
 local function buildTallies(): { [string]: number }
@@ -115,12 +116,26 @@ function VotingService:OpenVote(candidateMaps: { string }, duration: number)
 	end
 	playerVotes = {}
 	isOpen = true
+	voteEndsAt = os.clock() + duration
 
 	Network:FireAllClients("OpenVote", {
 		candidates = buildCandidatePayload(),
 		duration = duration,
 	})
 	broadcastTallies()
+end
+
+-- Replay the open ballot to ONE player (late join mid-vote). Remaining duration
+-- so their vote timer lines up with everyone else's.
+function VotingService:SyncTo(player: Player)
+	if not isOpen then
+		return
+	end
+	Network:FireClient("OpenVote", player, {
+		candidates = buildCandidatePayload(),
+		duration = math.max(0, voteEndsAt - os.clock()),
+	})
+	Network:FireClient("VoteUpdated", player, buildTallies())
 end
 
 function VotingService:Close(): (string?, { [string]: number })

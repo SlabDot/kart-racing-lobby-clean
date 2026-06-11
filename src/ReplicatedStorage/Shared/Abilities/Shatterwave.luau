@@ -8,6 +8,7 @@ local ICE = Color3.fromRGB(220, 245, 255)
 
 return Runtime.compile({
 	Id = "Shatterwave",
+	Disabled = true, -- parked: out of the active roster (see Abilities/init.luau)
 	Name = "Shatterwave",
 	Icon = "🌀",
 	Description = "Shockwave that knocks karts back — SHATTERS any frosted kart, flinging it skyward.",

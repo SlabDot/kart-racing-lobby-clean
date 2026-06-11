@@ -10,6 +10,13 @@ local Defaults = {
 	DisplayName = nil,
 	ImageId = "",
 	MinLapTime = 20,
+	-- Laps to finish the race. Reaching it locks the racer's result; the race ends
+	-- early once everyone finishes (or FinishGraceTime after the first finisher).
+	LapGoal = 3,
+	-- Falling this far below the map's lowest geometry triggers the on-road rescue
+	-- (instead of the slow plunge to FallenPartsDestroyHeight). A map can override
+	-- the computed plane outright with a GameLogic.KillPlane marker part.
+	FallRescueBelowMap = 30,
 }
 
 local Maps = {
@@ -32,7 +39,12 @@ local Maps = {
 		DisplayName = "Ocean",
 		ImageId = "rbxassetid://92444806781153",
 		MinLapTime = 25,
-	}
+	},
+	Desert = {
+		DisplayName = "Desert",
+		ImageId = "",
+		MinLapTime = 10,
+	},
 }
 
 function MapConfig.Get(mapName: string)

@@ -426,6 +426,17 @@ local function dispatch(player: Player, payload: any): (string, boolean?)
 				local existing = DataService:Get(p, "EquippedAbilities")
 				local owned = DataService:Get(p, "OwnedAbilities")
 				if type(owned) ~= "table" then owned = {} end
+				-- Filler pool must skip parked (Disabled) ids or the widened slots
+				-- would render abilities tryActivate refuses.
+				do
+					local usable = {}
+					for _, id in owned do
+						if type(id) == "string" and not AbilityConfigs.isDisabled(id) then
+							table.insert(usable, id)
+						end
+					end
+					owned = usable
+				end
 				local single = DataService:Get(p, "EquippedAbility")
 				local fallback = if type(single) == "string" and #single > 0
 					then single

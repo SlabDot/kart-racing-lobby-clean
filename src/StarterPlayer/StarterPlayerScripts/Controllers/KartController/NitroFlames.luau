@@ -3,11 +3,10 @@
 --@title: NitroFlames
 --[[@description:
 	Per-kart boost-flame controller, driven by boost STATE (state.boostTimer > 0), not
-	any one ability: a quick drift boost shows mostly red, a long boost the full
-	red -> blue build. The authored PipeLeft/Right/Middle rigs (NitroBoost/VFX/Default)
-	are cloned onto the kart's Pipe* mounts (rig preserved, snapped to WorldCFrame),
-	ramp up after their colour cue, hold while boosting, and burn out on release.
-	Only the cloned rig is added/removed; the kart's own mounts are permanent.
+	any one ability. On boost, the chosen nitro VFX is cloned onto the kart's LEFT and
+	RIGHT pipe mounts (PipeLeft / PipeRight) and welded so it rides along; on release the
+	emitters cut and the clones burn out. Skin picks the VFX part: the player's NitroBoost
+	skin if it names a real VFX part (e.g. "BlueNitro"), else "DefaultNitro".
 ]]
 
 local RunService = game:GetService("RunService")
@@ -24,117 +23,136 @@ local NitroFlames = {}
 
 export type Handle = { detach: () -> () }
 
-local PIPES = { "PipeLeft", "PipeRight", "PipeMiddle" }
+-- Left + right exhaust mounts on the kart (authored attachments, named per the model).
+local MOUNTS = { "PipeLeft", "PipeRight" }
+local SPECTATOR_RATE = 0.6 -- lighter emission on other players' karts
 
--- Ramp shape in ABSOLUTE seconds since boost start (boost length is unknown up
--- front). A flame stays dark until its cue, then grows over RAMP_UP. Red leads from
--- t=0, blue waits, so short boosts only ever show red.
-local RAMP_UP = 0.5
-local RED_CUE = 0.0
-local OTHER_CUE = 0.1
-local BLUE_CUE = 0.45
-local MAX_INTENSITY = 1.3
-
-type Rec = { e: ParticleEmitter, rate: number, speed: NumberRange, size: NumberSequence, cue: number }
-
-local function scaleSeq(seq: NumberSequence, k: number): NumberSequence
-	local kps = {}
-	for _, kp in seq.Keypoints do
-		table.insert(kps, NumberSequenceKeypoint.new(kp.Time, kp.Value * k, kp.Envelope * k))
+-- Which VFX part to use: the player's NitroBoost skin if it names a real VFX part
+-- (e.g. "BlueNitro"), else the default orange one.
+local function resolveVfxName(skin: string?): string
+	if skin and #skin > 0 and Assets.has("NitroBoost", "VFX/" .. skin) then
+		return skin
 	end
-	return NumberSequence.new(kps)
+	return "DefaultNitro"
 end
 
-local function cueFor(name: string): number
-	local n = string.lower(name)
-	if string.find(n, "red", 1, true) then return RED_CUE end
-	if string.find(n, "blue", 1, true) then return BLUE_CUE end
-	return OTHER_CUE
+local function scrub(part: BasePart)
+	part.CanCollide = false
+	part.CanQuery = false
+	part.CanTouch = false
+	part.Massless = true
 end
 
--- Mount one pipe's authored rig (preserved, snapped to the kart mount).
--- Pushes its emitters into `emitters` and the rig root into `roots`.
-local function mountPipe(
+-- Clone the nitro VFX onto one mount, welded so it rides the kart. Pushes the clone into
+-- `roots`. Spectator karts emit lighter.
+local function mountNitro(
 	kart: Model,
 	body: BasePart,
-	name: string,
-	skin: string?,
+	mountName: string,
+	vfxName: string,
 	isSelf: boolean,
-	emitters: { Rec },
 	roots: { Instance }
 )
-	local clone = Assets.get("NitroBoost", "VFX/Default/" .. name, skin)
-	if not clone then return end
-	clone.Name = "_NitroPipeFX" -- never shadow the kart's own mount in lookups
+	local clone = Assets.get("NitroBoost", "VFX/" .. vfxName)
+	if not clone then
+		return
+	end
+	clone.Name = "_NitroFX"
 
-	local mount = kart:FindFirstChild(name, true)
-	if clone:IsA("Attachment") and mount and mount:IsA("Attachment") then
-		clone.Parent = mount:FindFirstAncestorWhichIsA("BasePart") or body
-		clone.WorldCFrame = mount.WorldCFrame
-	elseif clone:IsA("Attachment") and mount and mount:IsA("BasePart") then
-		clone.Parent = mount
-		clone.CFrame = CFrame.identity
+	-- The pipe offset comes FROM THE MODEL (Models/Default/<PipeLeft|PipeRight>),
+	-- applied relative to the kart body so the nitro sits on the kart at the authored
+	-- spot. Falls back to a same-named attachment on the kart, then a rough L/R offset.
+	local placeCF: CFrame
+	local offsetAtt = Assets.get("NitroBoost", "Models/Default/" .. mountName)
+	if offsetAtt and offsetAtt:IsA("Attachment") then
+		placeCF = body.CFrame * offsetAtt.CFrame
+		offsetAtt:Destroy()
+	else
+		if offsetAtt then
+			offsetAtt:Destroy()
+		end
+		local kmount = kart:FindFirstChild(mountName, true)
+		if kmount and kmount:IsA("Attachment") then
+			placeCF = kmount.WorldCFrame
+		else
+			local sideSign = if mountName == "PipeLeft" then 1 else -1
+			placeCF = body.CFrame * CFrame.new(0, 0, 2 * sideSign)
+		end
+	end
+
+	-- Weld to the body so it rides the kart, parented under the body.
+	if clone:IsA("BasePart") then
+		scrub(clone)
+		clone.Anchored = false
+		clone.CFrame = placeCF
+		local w = Instance.new("WeldConstraint")
+		w.Part0 = body
+		w.Part1 = clone
+		w.Parent = clone
+		clone.Parent = body
+	elseif clone:IsA("Attachment") then
+		clone.Parent = body
+		clone.WorldCFrame = placeCF
 	else
 		clone.Parent = body
 	end
-	table.insert(roots, clone)
 
-	local function note(e: ParticleEmitter)
-		if not isSelf then e.Rate = e.Rate * 0.6 end -- lighter on spectators
-		table.insert(emitters, { e = e, rate = e.Rate, speed = e.Speed, size = e.Size, cue = cueFor(e.Name) })
-	end
-	if clone:IsA("ParticleEmitter") then note(clone) end
 	for _, d in clone:GetDescendants() do
-		if d:IsA("ParticleEmitter") then note(d) end
+		if d:IsA("BasePart") then
+			scrub(d)
+		elseif d:IsA("ParticleEmitter") and not isSelf then
+			d.Rate = d.Rate * SPECTATOR_RATE
+		end
 	end
+	table.insert(roots, clone)
 end
 
 function NitroFlames.attach(kartModel: Model, state: Types.KartState, isSelf: boolean): Handle
-	local skin = Karts.getSkin(kartModel, "NitroBoost")
+	local vfxName = resolveVfxName(Karts.getSkin(kartModel, "NitroBoost"))
 	local active = false
-	local elapsed = 0
-	local emitters: { Rec } = {}
 	local roots: { Instance } = {}
 
 	local function startFlames()
-		if active then return end
-		local body = Karts.getBody(kartModel)
-		if not body then return end
-		emitters = {}
-		roots = {}
-		for _, name in PIPES do
-			mountPipe(kartModel, body, name, skin, isSelf, emitters, roots)
-		end
-		if #emitters == 0 then
-			-- No authored Default rig on this kart -- nothing to do.
-			for _, r in roots do r:Destroy() end
-			roots = {}
+		if active then
 			return
 		end
-		for _, rec in emitters do
-			rec.e.Rate = 0
-			rec.e.Size = scaleSeq(rec.size, 0)
+		local body = Karts.getBody(kartModel)
+		if not body then
+			return
 		end
-		elapsed = 0
+		roots = {}
+		for _, name in MOUNTS do
+			mountNitro(kartModel, body, name, vfxName, isSelf, roots)
+		end
+		if #roots == 0 then
+			return
+		end
 		active = true
 	end
 
 	local function stopFlames()
-		if not active then return end
+		if not active then
+			return
+		end
 		active = false
-		-- Disable so particles burn out, then Debris the cloned rig (the kart's
-		-- own Pipe* mounts are untouched).
-		for _, rec in emitters do
-			if rec.e.Parent then rec.e.Enabled = false end
-		end
+		-- Cut emission and let the live particles burn out before freeing the clone.
 		for _, r in roots do
-			if r.Parent then Debris:AddItem(r, 1.2) end
+			if r.Parent then
+				if r:IsA("ParticleEmitter") then
+					(r :: any).Enabled = false
+				end
+				for _, d in r:GetDescendants() do
+					if d:IsA("ParticleEmitter") then
+						d.Enabled = false
+					end
+				end
+				Debris:AddItem(r, 1.2)
+			end
 		end
-		emitters = {}
 		roots = {}
 	end
 
-	local conn = RunService.Heartbeat:Connect(function(dt)
+	local conn = RunService.Heartbeat:Connect(function()
 		if not kartModel.Parent then
 			stopFlames()
 			return
@@ -145,28 +163,13 @@ function NitroFlames.attach(kartModel: Model, state: Types.KartState, isSelf: bo
 		elseif (not boosting) and active then
 			stopFlames()
 		end
-		if active then
-			elapsed += dt
-			for _, rec in emitters do
-				local e = rec.e
-				if e.Parent then
-					local f
-					if elapsed < rec.cue then
-						f = 0
-					else
-						f = math.min(MAX_INTENSITY, (elapsed - rec.cue) / RAMP_UP * MAX_INTENSITY)
-					end
-					e.Rate = rec.rate * f
-					e.Speed = NumberRange.new(rec.speed.Min * f, rec.speed.Max * f)
-					e.Size = scaleSeq(rec.size, f)
-				end
-			end
-		end
 	end)
 
 	local bound = true
 	local function detach()
-		if not bound then return end
+		if not bound then
+			return
+		end
 		bound = false
 		conn:Disconnect()
 		stopFlames()

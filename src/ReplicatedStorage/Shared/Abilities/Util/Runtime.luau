@@ -364,6 +364,7 @@ function Runtime.compile(spec: any): any
 		Description = spec.Description, Cooldown = spec.Cooldown, Shape = shape,
 	}
 	if spec.AdminOnly ~= nil then ability.AdminOnly = spec.AdminOnly end
+	if spec.Disabled ~= nil then ability.Disabled = spec.Disabled end
 	-- Preserve an ability's public `Config` table (some abilities expose CONFIG for
 	-- tooling/debug). compile would otherwise drop it; passthrough keeps the output
 	-- table shape identical to the pre-compile raw-table abilities.

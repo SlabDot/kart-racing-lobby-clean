@@ -87,7 +87,7 @@ local CONFIG = {
 	-- Applied on TOP of the mount's orientation; one global knob to
 	-- correct an asset authored in the wrong orientation.
 	MagnetPitchRadians = math.rad(90),
-	MagnetYawRadians = 0,
+	MagnetYawRadians = math.rad(180),
 	MagnetRollRadians = 0,
 
 	-- Translational offset along the FrontMount attachment's local axes

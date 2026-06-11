@@ -9,6 +9,7 @@
 	gifts the player argument is the recipient, so awards land on the right player.
 ]]
 
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local ServerScriptService = game:GetService("ServerScriptService")
 
 type ReceiptInfo = {
@@ -22,13 +23,28 @@ type ReceiptInfo = {
 }
 
 local DataService = require(ServerScriptService.Services.DataService)
+local ShopConfig = require(ReplicatedStorage.Config.ShopConfig)
 
-return {
+local handlers: { [string]: (player: Player, receipt: ReceiptInfo) -> () } = {
 	["100 Coins"] = function(player: Player, receipt: ReceiptInfo)
 		DataService:Increment(player, "Coins", 100)
 	end,
-	
+
 	["Gift: 100 Coins"] = function(player: Player, receipt: ReceiptInfo)
 		DataService:Increment(player, "Coins", 100)
 	end,
-} :: { [string]: (player: Player, receipt: ReceiptInfo) -> () }
+}
+
+-- Volts packs come from the shared ShopConfig so the client shop and the award
+-- amounts can never drift. Each pack also registers a "Gift: <name>" handler
+-- (the gift flow routes the recipient through here as `player`).
+for _, pack in ShopConfig.VoltPacks do
+	local amount = pack.amount
+	local function award(player: Player, _receipt: ReceiptInfo)
+		DataService:Increment(player, "Coins", amount)
+	end
+	handlers[pack.product] = award
+	handlers["Gift: " .. pack.product] = award
+end
+
+return handlers :: { [string]: (player: Player, receipt: ReceiptInfo) -> () }

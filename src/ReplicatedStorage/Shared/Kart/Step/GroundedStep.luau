@@ -343,6 +343,10 @@ function GroundedStep.run(state, input, surface, stats, dt, world, ctx): boolean
 				local cmag = math.sqrt(cx * cx + cz * cz)
 				if cmag > 1e-3 then
 					wallNormal = Vector3.new(cx / cmag, 0, cz / cmag)
+				else
+					-- Wedged between near-opposite walls: the bisector degenerates, so
+					-- prefer the fresh post-motion normal over the stale pre/sweep one.
+					wallNormal = postWallNormal
 				end
 			else
 				wallNormal = postWallNormal

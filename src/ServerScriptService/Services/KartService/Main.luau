@@ -196,6 +196,15 @@ function KartService:GetLastRoadCFrame(player: Player): CFrame?
 	return lastRoadCFrame[player]
 end
 
+-- Map-relative fall-rescue plane. RoundService sets this from
+-- MapService:GetFallRescueY() when a race map loads (and clears it on unload)
+-- so a kart that drives off the track is rescued ~1 second into the fall
+-- instead of plunging all the way to FallenPartsDestroyHeight.
+local customFallRescueY: number? = nil
+function KartService:SetFallRescueY(y: number?)
+	customFallRescueY = y
+end
+
 function KartService:Init()
 	CollisionGroups.setup()
 	templatesFolder = ReplicatedStorage:WaitForChild("KartTemplates") :: Folder
@@ -299,6 +308,10 @@ function KartService:Start()
 		while true do
 			task.wait(FALL_CHECK_INTERVAL)
 			local rescueY = workspace.FallenPartsDestroyHeight + Config.FALL_RESCUE_MARGIN_STUDS
+			-- Map-relative plane (set during races) catches the fall far earlier.
+			if customFallRescueY and customFallRescueY > rescueY then
+				rescueY = customFallRescueY
+			end
 			-- Collect first: recovery mutates `karts`, which would corrupt a live walk.
 			local fallen: { Player } = {}
 			for player, inst in karts do

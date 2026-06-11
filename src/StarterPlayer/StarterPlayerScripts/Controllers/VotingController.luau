@@ -91,6 +91,57 @@ local function onVoteResolved(_winner: string)
 	currentVote = nil
 end
 
+-- Procedural vote card used when ReplicatedStorage.Assets.Templates.
+-- MapButtonTemplate is absent — an authored template is an upgrade, not a
+-- requirement. Same child contract as addCard reads: Name / Image / Tally.
+local function buildDefaultTemplate(): TextButton
+	local card = Instance.new("TextButton")
+	card.Name = "MapButtonTemplate"
+	card.Size = UDim2.new(1, -8, 0, 64)
+	card.BackgroundColor3 = Color3.fromRGB(35, 38, 50)
+	card.BorderSizePixel = 0
+	card.Text = ""
+	card.AutoButtonColor = true
+	local corner = Instance.new("UICorner")
+	corner.CornerRadius = UDim.new(0, 8)
+	corner.Parent = card
+
+	local image = Instance.new("ImageLabel")
+	image.Name = "Image"
+	image.Position = UDim2.new(0, 6, 0.5, -26)
+	image.Size = UDim2.new(0, 52, 0, 52)
+	image.BackgroundColor3 = Color3.fromRGB(20, 22, 30)
+	image.BorderSizePixel = 0
+	image.Parent = card
+	local ic = Instance.new("UICorner")
+	ic.CornerRadius = UDim.new(0, 6)
+	ic.Parent = image
+
+	local nameLabel = Instance.new("TextLabel")
+	nameLabel.Name = "Name"
+	nameLabel.BackgroundTransparency = 1
+	nameLabel.Position = UDim2.new(0, 66, 0, 10)
+	nameLabel.Size = UDim2.new(1, -74, 0, 22)
+	nameLabel.Font = Enum.Font.GothamBold
+	nameLabel.TextSize = 17
+	nameLabel.TextColor3 = Color3.fromRGB(235, 238, 248)
+	nameLabel.TextXAlignment = Enum.TextXAlignment.Left
+	nameLabel.Parent = card
+
+	local tally = Instance.new("TextLabel")
+	tally.Name = "Tally"
+	tally.BackgroundTransparency = 1
+	tally.Position = UDim2.new(0, 66, 0, 34)
+	tally.Size = UDim2.new(1, -74, 0, 18)
+	tally.Font = Enum.Font.GothamMedium
+	tally.TextSize = 13
+	tally.TextColor3 = Color3.fromRGB(170, 175, 195)
+	tally.TextXAlignment = Enum.TextXAlignment.Left
+	tally.Parent = card
+
+	return card
+end
+
 function VotingController:Init()
 	-- Time-bounded lookups so a missing VotingUI disables this controller, not stalls the loader.
 	local playerGui = player:WaitForChild("PlayerGui")
@@ -102,12 +153,15 @@ function VotingController:Init()
 	local panel = screenGui:WaitForChild("Panel", 5)
 	timerLabel = panel and panel:WaitForChild("Timer", 5) :: TextLabel
 	buttonsFrame = panel and panel:WaitForChild("Buttons", 5)
-	-- Card template lives in the shared ReplicatedStorage.Assets.Templates folder.
+	-- Authored card template (optional) lives in ReplicatedStorage.Assets.Templates.
 	local assets = ReplicatedStorage:FindFirstChild("Assets")
 	local templates = assets and assets:FindFirstChild("Templates")
 	template = templates and templates:FindFirstChild("MapButtonTemplate") :: TextButton
-	if not timerLabel or not buttonsFrame or not template then
-		warn("[VotingController] missing VotingUI.Panel.Timer/Buttons or ReplicatedStorage.Assets.Templates.MapButtonTemplate; voting UI disabled")
+	if not template then
+		template = buildDefaultTemplate()
+	end
+	if not timerLabel or not buttonsFrame then
+		warn("[VotingController] missing VotingUI.Panel.Timer/Buttons; voting UI disabled")
 		return
 	end
 	template.Visible = false

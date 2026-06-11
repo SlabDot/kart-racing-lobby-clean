@@ -2,13 +2,13 @@
 -- nonstrict: Studio plugin; `plugin` + plugin APIs aren't in Luau's strict defs.
 --@title: MapValidator.plugin
 --[[@description:
-	Studio plugin to check / build / validate a race MAP Model against the contract
+	Studio plugin to check / build / validate a race MAP against the contract
 	the round system reads at runtime:
-	  Map (Model, name == a MapConfig key)
+	  Map (Folder, preferred — or Model; name == a MapConfig key)
 	    GameLogic (Folder)
 	      LapDetection   (BasePart)  -- finish-line .Touched trigger
 	      SpawnLocations (Folder) -> Spawn1..SpawnN (BaseParts, up to MaxSpawns)
-	    <drivable ground geometry + decor anywhere in the Model>
+	    <drivable ground geometry + decor anywhere in the map>
 	GOTCHA: maps are cloned AS-IS at their baked world coordinates - there is no
 	re-pivot at load, so build/position the map where it should live. Buttons: Check
 	Map, Build Starter, Send to Maps, Full Report. Names/sizes -> MapNames.config.
@@ -85,25 +85,39 @@ end
 
 -- Selection resolution
 
-local function resolveModel(): (Model?, string?)
+-- A map root is a Folder (preferred) or a Model — anything that can carry the
+-- GameLogic contract. (Resolved by the GameLogic child, not the class, so a
+-- decorative inner Model never gets mistaken for the map root.)
+local function isMapRoot(inst: Instance): boolean
+	return (inst:IsA("Folder") or inst:IsA("Model")) and inst:FindFirstChild("GameLogic") ~= nil
+end
+
+local function resolveModel(): (Instance?, string?)
 	local sel = Selection:Get()
 	if #sel == 0 then
-		return nil, "nothing selected -- select the map Model in the Explorer"
+		return nil, "nothing selected -- select the map Folder in the Explorer"
 	end
 	if #sel > 1 then
-		return nil, string.format("%d items selected -- select exactly ONE map Model", #sel)
+		return nil, string.format("%d items selected -- select exactly ONE map Folder/Model", #sel)
 	end
 	local inst = sel[1]
-	if inst:IsA("Model") then
+	-- Direct hit: a Folder/Model that owns GameLogic.
+	if isMapRoot(inst) then
 		return inst, nil
 	end
-	if inst:IsA("BasePart") or inst:IsA("Folder") then
-		local model = inst:FindFirstAncestorOfClass("Model")
-		if model then
-			return model, string.format("(adopted Model \"%s\" from selected \"%s\")", model.Name, inst.Name)
+	-- Adopt the nearest ancestor that owns GameLogic (selected a child part/folder).
+	local ancestor = inst.Parent
+	while ancestor and ancestor ~= game do
+		if isMapRoot(ancestor) then
+			return ancestor, string.format("(adopted map \"%s\" from selected \"%s\")", ancestor.Name, inst.Name)
 		end
+		ancestor = ancestor.Parent
 	end
-	return nil, string.format("selected \"%s\" is a %s, not a Model", inst.Name, inst.ClassName)
+	-- Fall back to a bare Folder/Model so Check can report the missing GameLogic.
+	if inst:IsA("Folder") or inst:IsA("Model") then
+		return inst, nil
+	end
+	return nil, string.format("selected \"%s\" is a %s, not a map Folder/Model", inst.Name, inst.ClassName)
 end
 
 -- Spawn collection
@@ -174,7 +188,27 @@ local function kartFacing(pad: BasePart): Vector3
 	return -pad.CFrame.RightVector
 end
 
-local function checkMap(model: Model, t: Tally): { SpawnEntry }
+-- Manual AABB over every BasePart (a Folder has no GetBoundingBox). Returns
+-- (centerCFrame, size); zero-size at origin when the map has no parts.
+local function mapBoundingBox(root: Instance): (CFrame, Vector3)
+	local minV = Vector3.new(math.huge, math.huge, math.huge)
+	local maxV = Vector3.new(-math.huge, -math.huge, -math.huge)
+	local any = false
+	for _, d in root:GetDescendants() do
+		if d:IsA("BasePart") then
+			any = true
+			local half = d.Size * 0.5
+			minV = minV:Min(d.Position - half)
+			maxV = maxV:Max(d.Position + half)
+		end
+	end
+	if not any then
+		return CFrame.new(), Vector3.zero
+	end
+	return CFrame.new((minV + maxV) * 0.5), (maxV - minV)
+end
+
+local function checkMap(model: Instance, t: Tally): { SpawnEntry }
 	header("CHECK  " .. model.Name)
 
 	-- GameLogic
@@ -307,14 +341,15 @@ local function buildStarterMap()
 	local b = config.Build
 	local recording = ChangeHistoryService:TryBeginRecording("MapValidator: Build Starter Map")
 
-	local map = Instance.new("Model")
+	-- Maps are Folders (cloned as-is at baked coordinates — no pivot needed, so
+	-- no PrimaryPart). A Model still validates, but Folder is the house style.
+	local map = Instance.new("Folder")
 	map.Name = b.MapName
 
 	-- Ground (top face at y = GroundSize.Y/2). Built at origin; reposition after.
 	local groundTopY = b.GroundSize.Y / 2
 	local ground = newPart("Ground", b.GroundSize, CFrame.new(0, 0, 0), b.GroundColor, map)
 	ground.Material = b.GroundMaterial
-	map.PrimaryPart = ground
 
 	local gameLogic = Instance.new("Folder")
 	gameLogic.Name = config.GameLogicFolder
@@ -356,8 +391,8 @@ local function buildStarterMap()
 	header("BUILD")
 	line(string.format("%s built '%s' at the origin with %d spawn pads + a finish line.", TICK, b.MapName, n))
 	infoRow("next", "position/dress the map, then run Check Map. When happy, move it into ReplicatedStorage.Assets.Maps")
-	infoRow("note", "name the Model to match a MapConfig key (Default / Blue / Yellow / Ocean / your own)")
-	infoRow("karts face", "-X (toward the finish line). Rotate the whole Model so that points down YOUR track.")
+	infoRow("note", "name the Folder to match a MapConfig key (Default / Blue / Yellow / Ocean / your own)")
+	infoRow("karts face", "-X (toward the finish line). To aim the grid down YOUR track, select the Folder's CONTENTS and rotate (a Folder can't be dragged as a unit like a Model).")
 end
 
 -- SEND TO MAPS  (publish into ReplicatedStorage.Assets.Maps so it's playable)
@@ -409,16 +444,16 @@ local function sendToMaps()
 	header("SEND TO MAPS")
 	line(string.format("%s published '%s' to ReplicatedStorage.Assets.Maps (%s).",
 		TICK, model.Name, if existing then "replaced existing" else "new"))
-	infoRow("ballot", "the Model name must match a MapConfig key to appear on the vote")
+	infoRow("ballot", "the Folder name must match a MapConfig key to appear on the vote")
 	infoRow("iterate", "keep editing the workspace copy, then Send to Maps again to re-publish")
 end
 
 -- FULL REPORT
 
-local function fullReport(model: Model, t: Tally, spawns: { SpawnEntry })
+local function fullReport(model: Instance, t: Tally, spawns: { SpawnEntry })
 	header("REPORT  " .. model.Name)
 
-	local cf, size = model:GetBoundingBox()
+	local cf, size = mapBoundingBox(model)
 	infoRow("bounding box", string.format("%s centred at %s", vecStr(size), vecStr(cf.Position)))
 
 	local partCount = 0
@@ -482,7 +517,7 @@ end
 
 local toolbar = plugin:CreateToolbar(PLUGIN_NAME)
 
-local checkButton = toolbar:CreateButton("Check Map", "Validate the selected map Model against the round-system contract", "")
+local checkButton = toolbar:CreateButton("Check Map", "Validate the selected map Folder against the round-system contract", "")
 checkButton.ClickableWhenViewportHidden = true
 checkButton.Click:Connect(function()
 	checkButton:SetActive(false)

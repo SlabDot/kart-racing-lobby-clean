@@ -121,6 +121,9 @@ function Kit.define(spec: any): any
 	if spec.AdminOnly ~= nil then
 		rspec.AdminOnly = spec.AdminOnly
 	end
+	if spec.Disabled ~= nil then
+		rspec.Disabled = spec.Disabled
+	end
 
 	-- canActivate -> CanActivate (Runtime already chains its own no-target gate
 	-- in front when requireTarget is set, so we just forward the custom one).

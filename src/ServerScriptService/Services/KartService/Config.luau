@@ -24,10 +24,9 @@ local Config = {
 	SPAWNS_FOLDER_NAME = "KartSpawns",
 
 	-- When false, no auto-spawn on CharacterAdded; RoundService owns spawning
-	-- (lobby stays on-foot). True restores lobby free-roam karts.
-	-- NOTE: currently true because the round system is disabled; set false when
-	-- re-enabling it.
-	AUTO_SPAWN_ON_CHARACTER = true,
+	-- (lobby stays on-foot, karts spawn at race start on the map's pads). True
+	-- restores lobby free-roam karts. False now that the round system is live.
+	AUTO_SPAWN_ON_CHARACTER = false,
 
 	-- Server-side admin chat commands (gated inside AdminCommands). False to
 	-- disable wiring entirely.

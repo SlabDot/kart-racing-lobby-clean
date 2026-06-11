@@ -6,6 +6,7 @@ local FROST = Color3.fromRGB(120, 220, 255)
 
 return Runtime.compile({
 	Id = "FrostBlast",
+	Disabled = true, -- parked: out of the active roster (see Abilities/init.luau)
 	Name = "Frost Blast",
 	Icon = "❄️",
 	Description = "Freeze the nearest kart — it slows hard and is left frosted (set up a Shatter).",

@@ -91,6 +91,7 @@ end
 
 return Runtime.compile({
 	Id = "Shield",
+	Disabled = true, -- parked: out of the active roster (see Abilities/init.luau)
 	Name = "Shield",
 	Icon = "🛡️",
 	Description = "Energy bubble that blocks damage, knockback, and collision force for a few seconds.",

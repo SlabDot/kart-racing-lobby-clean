@@ -6,6 +6,7 @@ local ICE = Color3.fromRGB(220, 245, 255)
 
 return Kit.define({
 	Id = "IceLance",
+	Disabled = true, -- parked: out of the active roster (see Abilities/init.luau)
 	Name = "Ice Lance",
 	Icon = "🧊",
 	Description = "Fire an ice lance at the nearest kart — it slows hard and loses grip.",

@@ -16,6 +16,7 @@ local LASER = Color3.fromRGB(255, 30, 30)
 
 return Runtime.compile({
 	Id = "TripMine",
+	Disabled = true, -- parked: out of the active roster (see Abilities/init.luau)
 	Name = "Trip Mine",
 	Icon = "⚠️",
 	Description = "Drop a proximity mine. Explodes when an opponent drives over it.",

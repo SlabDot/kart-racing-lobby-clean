@@ -27,6 +27,8 @@ local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local DataService = require(ServerScriptService.Services.DataService)
 local AdminAuth = require(ServerScriptService.Services.AdminAuth)
 local AbilityConfigs = require(ReplicatedStorage.Shared.Abilities)
+local AbilityShopConfig = require(ReplicatedStorage.Config.AbilityShopConfig)
+local AbilitySlotConfig = require(ReplicatedStorage.Shared.Abilities.Util.AbilitySlotConfig)
 local KartAnim = require(ReplicatedStorage.Shared.Kart.KartAnim)
 
 local AbilityService = {}
@@ -119,6 +121,11 @@ function AbilityService.tryActivate(player: Player, abilityId: string, act: any?
 	local cfg = AbilityConfigs.get(abilityId)
 	if not cfg then
 		return false, "unknown-ability", 0
+	end
+	-- Parked roster entries refuse outright (stale equips are scrubbed on profile
+	-- load, but never trust the client to only ask for enabled ids).
+	if cfg.Disabled then
+		return false, "disabled", 0
 	end
 	-- Admin-only abilities (Abilities/Admin/*) can never be self-cast by a
 	-- normal player, even if one somehow ends up owned + equipped. They're
@@ -250,10 +257,55 @@ function AbilityService.forceActivate(ownerUserId: number, abilityId: string, ct
 	return true, nil
 end
 
+-- Scrub parked (Disabled) ids out of a freshly loaded profile's loadout so the
+-- HUD never renders a slot the activation gate would refuse. OwnedAbilities is
+-- left untouched — re-enabling an ability later restores it with zero migration.
+local function scrubLoadout(player: Player)
+	local fallback = "Jump"
+	local owned = DataService:Get(player, "OwnedAbilities")
+	if type(owned) == "table" then
+		for _, id in owned do
+			if type(id) == "string" and not AbilityConfigs.isDisabled(id) and not AbilityConfigs.isAdminOnly(id) then
+				fallback = id
+				break
+			end
+		end
+	end
+	local loadout = DataService:Get(player, "EquippedAbilities")
+	if type(loadout) == "table" then
+		local clean = table.clone(loadout)
+		local changed = false
+		for i, id in clean do
+			if type(id) ~= "string" or AbilityConfigs.isDisabled(id) then
+				clean[i] = fallback
+				changed = true
+			end
+		end
+		if changed then
+			DataService:Set(player, "EquippedAbilities", clean)
+			DataService:Set(player, "EquippedAbility", clean[1])
+		end
+	end
+	-- Legacy single-slot mirror can hold a stale id even when the array is clean.
+	local single = DataService:Get(player, "EquippedAbility")
+	if type(single) == "string" and AbilityConfigs.isDisabled(single) then
+		DataService:Set(player, "EquippedAbility", fallback)
+	end
+end
+
 function AbilityService:Init()
 end
 
 function AbilityService:Start()
+	DataService.ProfileLoaded:Connect(function(player)
+		scrubLoadout(player)
+	end)
+	-- Catch-up: profiles that finished loading before this service started.
+	for _, player in Players:GetPlayers() do
+		if DataService:GetProfile(player) then
+			scrubLoadout(player)
+		end
+	end
 	local requestRemote = ensureRemote("AbilityActivateRequest")
 	local resultRemote = ensureRemote("AbilityActivateResult")
 	ensureRemote("AbilityActivated")
@@ -283,7 +335,7 @@ function AbilityService:Start()
 	end
 	devEquip.OnServerEvent:Connect(function(player, abilityId, slot)
 		if workspace:GetAttribute("AbilityDevMode") ~= true then return end
-		if type(abilityId) ~= "string" or not AbilityConfigs.exists(abilityId) then return end
+		if type(abilityId) ~= "string" or AbilityConfigs.isDisabled(abilityId) then return end
 		-- Don't let the dev-equip menu grant/equip an admin-only ability to a
 		-- non-admin (the K menu hides them, but re-check here — never trust the client).
 		if AbilityConfigs.isAdminOnly(abilityId) and not AdminAuth.isAdmin(player) then return end
@@ -310,6 +362,72 @@ function AbilityService:Start()
 		DataService:Set(player, "EquippedAbilities", newLoadout)
 		-- Keep the legacy single mirror = slot 1 for any single-ability reader.
 		DataService:Set(player, "EquippedAbility", newLoadout[1])
+	end)
+
+	-- Player-facing ability shop: buy with Volts (the Coins field) + equip into a
+	-- loadout slot. Unlike the dev-equip endpoint above this is NOT gated by
+	-- AbilityDevMode — it's the production path. Result event answers both.
+	local shopResult = ensureRemote("AbilityShopResult")
+	local function shopReply(player: Player, action: string, ok: boolean, abilityId: string, reason: string?)
+		shopResult:FireClient(player, action, ok, abilityId, reason or "")
+	end
+
+	ensureRemote("AbilityBuyRequest").OnServerEvent:Connect(function(player, abilityId)
+		if type(abilityId) ~= "string" then return end
+		if AbilityConfigs.isDisabled(abilityId) or AbilityConfigs.isAdminOnly(abilityId) then
+			return shopReply(player, "buy", false, abilityId, "unavailable")
+		end
+		if not DataService:GetProfile(player) then
+			return shopReply(player, "buy", false, abilityId, "no-profile")
+		end
+		local owned = DataService:Get(player, "OwnedAbilities")
+		if type(owned) ~= "table" then owned = {} end
+		if table.find(owned, abilityId) then
+			return shopReply(player, "buy", false, abilityId, "already-owned")
+		end
+		local price = AbilityShopConfig.Prices[abilityId] or AbilityShopConfig.DefaultPrice
+		local volts = tonumber(DataService:Get(player, "Coins")) or 0
+		if volts < price then
+			return shopReply(player, "buy", false, abilityId, "not-enough-volts")
+		end
+		DataService:Increment(player, "Coins", -price)
+		local copy = table.clone(owned)
+		table.insert(copy, abilityId)
+		DataService:Set(player, "OwnedAbilities", copy)
+		shopReply(player, "buy", true, abilityId)
+	end)
+
+	ensureRemote("AbilityEquipRequest").OnServerEvent:Connect(function(player, abilityId, slot)
+		if type(abilityId) ~= "string" then return end
+		if AbilityConfigs.isDisabled(abilityId) or AbilityConfigs.isAdminOnly(abilityId) then
+			return shopReply(player, "equip", false, abilityId, "unavailable")
+		end
+		if not DataService:GetProfile(player) then
+			return shopReply(player, "equip", false, abilityId, "no-profile")
+		end
+		local owned = DataService:Get(player, "OwnedAbilities")
+		if type(owned) ~= "table" or not table.find(owned, abilityId) then
+			return shopReply(player, "equip", false, abilityId, "not-owned")
+		end
+		-- Preserve the player's current loadout WIDTH (admins can widen past 3);
+		-- clamp the requested slot into it and backfill any holes with slot 1's id.
+		local existing = DataService:Get(player, "EquippedAbilities")
+		local width = math.clamp(
+			if type(existing) == "table" then #existing else 0,
+			AbilitySlotConfig.DEFAULT_SLOTS,
+			AbilitySlotConfig.MAX_SLOTS)
+		local idx = if type(slot) == "number" then math.clamp(math.floor(slot), 1, width) else 1
+		local single = DataService:Get(player, "EquippedAbility")
+		local fallback = if type(single) == "string" and #single > 0 then single else abilityId
+		local newLoadout = {}
+		for i = 1, width do
+			local cur = if type(existing) == "table" then existing[i] else nil
+			newLoadout[i] = if type(cur) == "string" and #cur > 0 then cur else fallback
+		end
+		newLoadout[idx] = abilityId
+		DataService:Set(player, "EquippedAbilities", newLoadout)
+		DataService:Set(player, "EquippedAbility", newLoadout[1])
+		shopReply(player, "equip", true, abilityId)
 	end)
 
 	-- Ensure the force-apply channel exists early so a victim's AbilityClient

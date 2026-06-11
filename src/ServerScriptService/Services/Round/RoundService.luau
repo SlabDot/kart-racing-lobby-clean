@@ -30,8 +30,10 @@ local Enums = require(Shared.Enums)
 local MapConfig = require(Config.MapConfig)
 local RoundConfig = require(Config.RoundConfig)
 local Rewards = require(Config.Rewards)
+local Progression = require(Config.Progression)
 
 local MapService = require(Services.Map.MapService)
+local QuestService = require(Services.QuestService)
 local VotingService = require(script.Parent.VotingService)
 local LapService = require(script.Parent.LapService)
 local MatchService = require(script.Parent.MatchService)
@@ -46,6 +48,10 @@ local RoundService = {}
 
 local usedCombinations: { [string]: boolean } = {}
 local lobbySpawn: BasePart? = nil
+local currentPhase: string = Enums.Phase.Intermission
+local currentPhaseDuration: number? = nil
+local currentPhaseData: any = nil
+local currentPhaseSetAt: number = os.clock()
 
 -- Current round's team assignment, set at spawn. participantSpawnFloor holds each
 -- player's start-pad floor CFrame for the death-respawn fallback.
@@ -59,11 +65,33 @@ local function teamTag(teamId: number): string
 end
 
 local function broadcastPhase(phase: string, duration: number?, data: any?)
+	currentPhase = phase
+	currentPhaseDuration = duration
+	currentPhaseData = data
+	currentPhaseSetAt = os.clock()
 	Network:FireAllClients("RoundPhase", {
 		phase = phase,
 		duration = duration,
 		data = data,
 	})
+end
+
+-- Late-join catch-up: phase broadcasts aren't replayed by Roblox, so a client
+-- that joins mid-phase would see nothing until the NEXT transition (up to a full
+-- race later). The client asks once its controllers are bound; we reply on the
+-- same RoundPhase remote with the REMAINING duration so countdowns line up.
+local function syncPhaseToPlayer(player: Player)
+	local remaining: number? = nil
+	if currentPhaseDuration then
+		remaining = math.max(0, currentPhaseDuration - (os.clock() - currentPhaseSetAt))
+	end
+	Network:FireClient("RoundPhase", player, {
+		phase = currentPhase,
+		duration = remaining,
+		data = currentPhaseData,
+	})
+	-- The voting UI runs on VotingService's own OpenVote remote; replay that too.
+	VotingService:SyncTo(player)
 end
 
 local function shuffle<T>(list: { T })
@@ -220,15 +248,21 @@ end
 
 -- Team score = summed laps scaled by (configured size / members still present), so
 -- a team isn't punished when a teammate quits. FFA (size <= 1) is just most laps.
+-- Equal scores (the COMMON case with a lap goal — every finisher has LapGoal laps)
+-- tie-break on the team's best finishing position, so first across the line wins
+-- rather than table iteration order.
 -- Returns the per-team scores and the winning team id (nil if none scored).
 local function computeTeamScores(results: { any }): ({ [number]: { score: number, laps: number, present: number } }, number?)
 	local effectiveSize = math.max(1, currentTeamSize)
 	local lapByTeam: { [number]: number } = {}
+	local bestPosByTeam: { [number]: number } = {}
 	for _, entry in results do
 		local player = Players:GetPlayerByUserId(entry.userId)
 		local teamId = player and currentTeamOf[player]
 		if teamId then
 			lapByTeam[teamId] = (lapByTeam[teamId] or 0) + entry.lap
+			local pos = tonumber(entry.position) or math.huge
+			bestPosByTeam[teamId] = math.min(bestPosByTeam[teamId] or math.huge, pos)
 		end
 	end
 
@@ -245,17 +279,26 @@ local function computeTeamScores(results: { any }): ({ [number]: { score: number
 
 	local bestId: number? = nil
 	local bestScore = -1
+	local bestPos = math.huge
 	for teamId, s in scores do
-		if s.score > bestScore then
+		local pos = bestPosByTeam[teamId] or math.huge
+		if s.score > bestScore or (s.score == bestScore and pos < bestPos) then
 			bestScore = s.score
+			bestPos = pos
 			bestId = teamId
 		end
+	end
+	-- Nobody scored a lap: no winner (everyone gets the loser payout path).
+	if bestScore <= 0 then
+		return scores, nil
 	end
 	return scores, bestId
 end
 
 -- Tag each result with its team, pay out coins (winning team WinnerCoins, others
--- who raced enough LoserCoins), and return the winning team id. Mutates `results`.
+-- who raced enough LoserCoins, plus FinishBonus for hitting the lap goal), and
+-- persist Wins/Races. Stamps entry.coins so the client win screen can show the
+-- payout. Returns the winning team id. Mutates `results`.
 local function scoreAndAward(results: { any }): number?
 	local scores, winningTeamId = computeTeamScores(results)
 
@@ -267,8 +310,49 @@ local function scoreAndAward(results: { any }): number?
 		entry.won = teamId ~= nil and teamId == winningTeamId
 
 		if not player then continue end
-		if entry.lap < Rewards.MinLapsForPayout then continue end
+		DataService:Increment(player, "Races", 1)
+		if entry.won then
+			DataService:Increment(player, "Wins", 1)
+		end
+
+		-- XP: every lap pays, finishing and winning stack on top. Level-ups are
+		-- applied here (server-authoritative); the win screen reads entry.xp /
+		-- entry.newLevel for its "+XP" and "LEVEL UP" lines.
+		local xpGain = entry.lap * (Rewards.XPPerLap or 0)
+		if entry.finished then
+			xpGain += Rewards.XPFinish or 0
+		end
+		if entry.won then
+			xpGain += Rewards.XPWin or 0
+		end
+		entry.xp = xpGain
+		if xpGain > 0 then
+			local level = tonumber(DataService:Get(player, "Level")) or 1
+			local xp = tonumber(DataService:Get(player, "XP")) or 0
+			local newLevel, newXp, gained = Progression.grant(level, xp, xpGain)
+			DataService:Set(player, "XP", newXp)
+			if gained > 0 then
+				DataService:Set(player, "Level", newLevel)
+				entry.newLevel = newLevel
+				-- Level-up Volts drop, per level gained (separate from the race payout
+				-- below so it pays even on a 0-lap MinLapsForPayout miss).
+				local levelVolts = (Rewards.LevelUpVolts or 0) * gained
+				if levelVolts > 0 then
+					entry.levelVolts = levelVolts
+					DataService:Increment(player, "Coins", levelVolts)
+				end
+			end
+		end
+
+		if entry.lap < Rewards.MinLapsForPayout then
+			entry.coins = 0
+			continue
+		end
 		local amount = if entry.won then Rewards.WinnerCoins else Rewards.LoserCoins
+		if entry.finished then
+			amount += Rewards.FinishBonus or 0
+		end
+		entry.coins = amount
 		DataService:Increment(player, "Coins", amount)
 	end
 
@@ -307,7 +391,41 @@ local function runRacingPhase(players: { Player }, mapName: string): { any }
 		end))
 	end
 
-	task.wait(RoundConfig.MaxRaceTime)
+	-- MaxRaceTime is the hard cap; the race ends early once every racer has hit
+	-- the lap goal, or FinishGraceTime after the first finisher (stragglers rank
+	-- by laps). Abandonment also ends it: every racer gone, or — in team mode —
+	-- the entire opposition gone (no point driving out the clock unopposed; the
+	-- remaining team takes the win via team scoring). Poll cheap server state.
+	local deadline = os.clock() + RoundConfig.MaxRaceTime
+	while os.clock() < deadline do
+		task.wait(0.25)
+		if LapService:IsRaceComplete() then
+			break
+		end
+		local firstAt = LapService:FirstFinishAt()
+		if firstAt and os.clock() - firstAt >= RoundConfig.FinishGraceTime then
+			break
+		end
+		local present = 0
+		local teamCount = 0
+		local teamsSeen: { [number]: true } = {}
+		for _, p in players do
+			if p.Parent == Players then
+				present += 1
+				local t = currentTeamOf[p]
+				if t and not teamsSeen[t] then
+					teamsSeen[t] = true
+					teamCount += 1
+				end
+			end
+		end
+		if present == 0 then
+			break -- race abandoned
+		end
+		if currentTeamSize >= 2 and teamCount <= 1 then
+			break -- whole opposing team left; FFA (size <= 1) is exempt so solo runs finish
+		end
+	end
 
 	racing = false
 	for _, c in conns do c:Disconnect() end
@@ -318,6 +436,9 @@ local function runRacingPhase(players: { Player }, mapName: string): { any }
 end
 
 local function runRound()
+	-- A crashed previous round (pcall in Start) can skip its cleanup; make sure a
+	-- stale map rescue plane never harasses the lobby.
+	KartService:SetFallRescueY(nil)
 	broadcastPhase(Enums.Phase.Intermission, RoundConfig.IntermissionTime)
 	waitForMinPlayers()
 	task.wait(RoundConfig.IntermissionTime)
@@ -329,20 +450,26 @@ local function runRound()
 		return
 	end
 
-	local candidates = pickCandidates(allMaps)
-	broadcastPhase(Enums.Phase.Voting, RoundConfig.VoteTime, { candidates = candidates })
-	VotingService:OpenVote(candidates, RoundConfig.VoteTime)
-	task.wait(RoundConfig.VoteTime)
-	local winner = VotingService:Close()
-	if not winner then
-		winner = candidates[math.random(1, #candidates)]
+	-- DEV FAST-PATH: a configured ForcedMap skips the vote ceremony and loads that
+	-- map straight away (solo auto-play). Clear RoundConfig.ForcedMap to restore
+	-- the normal candidates → vote → winner flow.
+	local winner: string
+	local forced = RoundConfig.ForcedMap
+	if type(forced) == "string" and #forced > 0 then
+		winner = forced
+	else
+		local candidates = pickCandidates(allMaps)
+		broadcastPhase(Enums.Phase.Voting, RoundConfig.VoteTime, { candidates = candidates })
+		VotingService:OpenVote(candidates, RoundConfig.VoteTime)
+		task.wait(RoundConfig.VoteTime)
+		winner = VotingService:Close() or candidates[math.random(1, #candidates)]
 	end
 
 	broadcastPhase(Enums.Phase.Loading, RoundConfig.LoadingTime, { mapName = winner })
 	KartService:DespawnAll()
 	local mapModel = MapService:Load(winner)
 	if not mapModel then
-		-- No Model under Assets.Maps; bail this round cleanly (loop restarts at
+		-- No usable map under Assets.Maps; bail this round cleanly (loop restarts at
 		-- Intermission) rather than race with no ground.
 		warn(`[{script.Name}]: map '{winner}' failed to load; skipping round`)
 		teleportToLobby(Players:GetPlayers())
@@ -350,6 +477,9 @@ local function runRound()
 		task.wait(RoundConfig.IntermissionTime)
 		return
 	end
+	-- Rescue plane just under the loaded map: driving off the track recovers in
+	-- ~a second instead of falling to FallenPartsDestroyHeight.
+	KartService:SetFallRescueY(MapService:GetFallRescueY())
 	local participants = spawnKartsAtMap(Players:GetPlayers())
 	setKartsDriving(false)
 	task.wait(RoundConfig.LoadingTime)
@@ -367,6 +497,13 @@ local function runRound()
 
 	local results = runRacingPhase(participants, winner)
 	scoreAndAward(results)
+	-- Daily quest progress rides the same result rows (races/laps/wins).
+	for _, entry in results do
+		local p = Players:GetPlayerByUserId(entry.userId)
+		if p then
+			QuestService.AddRaceResult(p, entry)
+		end
+	end
 
 	broadcastPhase(Enums.Phase.PostRace, RoundConfig.PostRaceTime, { mapName = winner })
 	-- RESERVED (race SFX, wire later): client should SoundKit.play("Finish", …) on Scoreboard.
@@ -381,6 +518,7 @@ local function runRound()
 	
 	task.wait(MAP_UNLOAD_LEAD_TIME)
 
+	KartService:SetFallRescueY(nil)
 	MapService:Unload()
 end
 
@@ -389,6 +527,8 @@ function RoundService:Init()
 	Network.getRemoteEvent("Countdown")
 	Network.getRemoteEvent("Scoreboard")
 	Network.getRemoteEvent("KartDriveEnable")
+	Network.getRemoteEvent("RoundPhaseSyncRequest")
+	Network.OnServerEvent("RoundPhaseSyncRequest"):Connect(syncPhaseToPlayer)
 
 	local maybeSpawn = workspace:FindFirstChild("LobbySpawnLocation", true)
 	if maybeSpawn and maybeSpawn:IsA("BasePart") then
@@ -399,6 +539,35 @@ function RoundService:Init()
 end
 
 function RoundService:Start()
+	-- Out-of-race respawns land in the lobby, not the world spawn. SpawnLocation
+	-- lobby pads get the engine-native RespawnLocation; a plain Part lobby spawn
+	-- falls back to the CharacterAdded pivot below. Restricted to non-race phases
+	-- so mid-race death recovery (respawnRacerAfterDeath) keeps full control.
+	local function bindLobbyRespawn(player: Player)
+		if lobbySpawn and lobbySpawn:IsA("SpawnLocation") then
+			player.RespawnLocation = lobbySpawn
+		end
+		player.CharacterAdded:Connect(function(character)
+			if not lobbySpawn then return end
+			if currentPhase == Enums.Phase.Racing
+				or currentPhase == Enums.Phase.Loading
+				or currentPhase == Enums.Phase.Countdown then
+				return
+			end
+			task.defer(function()
+				if player.Character ~= character then return end
+				local root = character:FindFirstChild("HumanoidRootPart") or character:WaitForChild("HumanoidRootPart", 5)
+				if root and character.Parent then
+					character:PivotTo((lobbySpawn :: BasePart).CFrame + Vector3.new(0, 4, 0))
+				end
+			end)
+		end)
+	end
+	Players.PlayerAdded:Connect(bindLobbyRespawn)
+	for _, p in Players:GetPlayers() do
+		bindLobbyRespawn(p)
+	end
+
 	task.spawn(function()
 		while true do
 			local ok, err = pcall(runRound)

@@ -107,6 +107,29 @@ returns an Ability table (typed in `init.luau`). Fields:
                                           -- the framework -- just a place
                                           -- to keep magic numbers.
 
+  Disabled?    : boolean                  -- roster kill-switch. The ability
+                                          -- stays in the catalog (saved
+                                          -- profiles + admin force-cast VFX
+                                          -- still resolve) but is hidden from
+                                          -- playerIds() (HUD dev panel, admin
+                                          -- NORMAL list) and refused by
+                                          -- tryActivate / dev-equip /
+                                          -- /grantability / /equipability.
+                                          -- AbilityService scrubs disabled ids
+                                          -- out of loadout slots on profile
+                                          -- load. Both Runtime.compile and
+                                          -- Kit.define pass it through.
+
+## Active Roster
+
+Enabled:  Jump, NitroBoost, BalloonBoost, Magnetizer, DiveStomp, GiantMode,
+          MiniMode, BlackHole, Invisibility, CloneCar, BEWARE, TNTDrop, Rocket.
+Parked (Disabled = true): CutTheBrakes, FreakyFriday, FrostBlast, FrostNova,
+          IceLance, OilSpill, Shatterwave, Shield, Shockwave, SlimeThrow,
+          SmokeScreen, SpikeStrip, TripMine, UFO.
+To re-enable one, delete its `Disabled = true` line — everything else
+(ownership, profiles, assets) picks it back up automatically.
+
 Example layering (Magnetizer):
   CanActivate         -> picks closest valid ally/enemy via Targeting.find
                          and stamps `LockedTarget_Magnetizer` on the

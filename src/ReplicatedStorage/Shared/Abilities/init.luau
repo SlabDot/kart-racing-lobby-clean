@@ -37,6 +37,12 @@ export type Ability = {
 	-- players (server gate rejects self-cast / dev-equip, hidden from K menu) but
 	-- stay in the catalog so the client resolves their VFX on admin force-cast.
 	AdminOnly: boolean?,
+	-- Roster kill-switch. A disabled ability stays in the catalog (saved profiles
+	-- and admin force-cast VFX keep resolving) but is hidden from every player
+	-- surface (HUD dev panel, admin NORMAL list) and refused by the server gates
+	-- (tryActivate, dev-equip, /grantability, /equipability). Loadout slots holding
+	-- a disabled id are scrubbed to an enabled ability on profile load.
+	Disabled: boolean?,
 	-- How the ability picks targets; drives admin force-cast routing:
 	--   "self" (default) — caster; force-cast makes X the caster.
 	--   "trap"    — near the caster; force-cast drops it near X.
@@ -149,17 +155,25 @@ function AbilityConfigs.isAdminOnly(id: string): boolean
 	return cfg ~= nil and cfg.AdminOnly == true
 end
 
+-- Disabled = parked roster entry; see the Disabled field doc above. Unknown ids
+-- report disabled so callers can use this as a single "usable?" check.
+function AbilityConfigs.isDisabled(id: string): boolean
+	local cfg = Catalog[resolve(id)]
+	return cfg == nil or cfg.Disabled == true
+end
+
 -- Target shape (defaults to "self"). See the Ability.Shape field for routing.
 function AbilityConfigs.shapeOf(id: string): string
 	local cfg = Catalog[resolve(id)]
 	return (cfg and cfg.Shape) or "self"
 end
 
--- Player-facing ids only (admin-only filtered out).
+-- Player-facing ids only (admin-only and disabled filtered out).
 function AbilityConfigs.playerIds(): { string }
 	local out: { string } = {}
 	for _, id in OrderList do
-		if not Catalog[id].AdminOnly then
+		local cfg = Catalog[id]
+		if not cfg.AdminOnly and not cfg.Disabled then
 			table.insert(out, id)
 		end
 	end
