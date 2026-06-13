@@ -18,6 +18,11 @@
 	    (vs the old 0.7..1.7 single-sample stretch) so the top end never chipmunks —
 	    the gears + crossfade carry the speed read instead. The bed ducks during a
 	    stationary burnout (state.revActive) so RevFX's rev owns that moment, no double.
+	  * Redline — a top-end "Redline" loop that CROSSFADES IN above Drive past
+	    REDLINE_IN_RPM (Drive fades out by the same fraction), so the very top of the
+	    rev range shifts into a higher/whinier scream instead of Drive just pitching up.
+	  * Engine Air Loop — a free-rev whine while airborne; every ground layer is gated
+	    to onGround, so they duck to silence and this owns the sound in the air.
 	  * Reverse Engine — a single loop rising while reversing (state.velocity < 0).
 	  * Car Skid Loop — rises while drifting on the ground with some speed.
 
@@ -41,6 +46,8 @@ export type Handle = { detach: () -> () }
 -- Library sound names (see AbilityAssetManager/SoundManifest LIBRARY).
 local IDLE_NAME = "Car Idle" -- low-RPM bed (own clone; RevFX clones its own separately)
 local DRIVE_NAME = "Drive Forward" -- high-RPM layer
+local REDLINE_NAME = "Redline" -- top-end layer, crossfades in ABOVE Drive (higher/whinier)
+local AIR_NAME = "Engine Air Loop" -- free-rev whine while airborne (wheels unloaded)
 local REVERSE_NAME = "Reverse Engine"
 local SKID_NAME = "Car Skid Loop"
 
@@ -63,6 +70,15 @@ local GEAR_PITCH_HIGH = 1.35 -- pitch just BEFORE an upshift (top of a gear)
 local TOPEND_PITCH_RISE = 0.18 -- global pitch added across the whole rev range, so higher
 -- gears still sit higher overall (not a flat repeating sawtooth)
 
+-- ── Redline layer (very top-end — higher/whinier, crossfades ABOVE Drive) ────
+-- Past REDLINE_IN_RPM this layer fades UP while Drive fades DOWN, so the timbre
+-- shifts into a scream at the top instead of Drive just pitching higher.
+local REDLINE_MAX_VOLUME = 0.15 -- subtle top harmonic LAYERED on Drive (not a replacement)
+local REDLINE_IN_RPM = 0.86 -- only screams in at the very top of the rev range
+local REDLINE_MIN_PITCH = 0.95
+local REDLINE_MAX_PITCH = 1.25
+local REDLINE_BOOST_PITCH_BONUS = 0.1 -- extra scream while boosting (pinned at redline)
+
 -- ── Idle layer (low-RPM bed — the "Car Idle" loop) ──────────────────────────
 local IDLE_MAX_VOLUME = 0.42 -- loudest at a standstill
 local IDLE_FADE_RPM = 0.5 -- idle is fully gone by this RPM (drive has taken over)
@@ -82,9 +98,16 @@ local MIN_SKID_SPEED_FRAC = 0.1 -- need some motion for the skid to sound
 local VOLUME_TAU = 0.08 -- volume smoothing time-constant (s)
 local PITCH_TAU = 0.05 -- pitch smoothing — also softens the gear-shift snap into a quick blip
 
--- Airborne free-rev volume (wheels off the ground = no engine load). Raise toward
--- ~0.4 if you'd rather hear a faint free-rev whine while jumping.
+-- Drive is silent in the air — the dedicated "Engine Air Loop" owns the free-rev
+-- whine instead (see the air layer below), so Drive doesn't double up aloft.
 local DRIVE_AIR_VOLUME_FRAC = 0 -- fraction of DRIVE_MAX_VOLUME while in the air
+
+-- ── Airborne free-rev loop ("Engine Air Loop") ──────────────────────────────
+-- Wheels off the ground = no engine load, so the motor free-revs. This loop owns
+-- the sound aloft while every ground layer (idle/drive/redline/skid) ducks out.
+local AIR_MAX_VOLUME = 0.4
+local AIR_MIN_PITCH = 1.05
+local AIR_MAX_PITCH = 1.3
 
 -- One-shot air transitions (pulled from the library; silent if absent).
 local LAND_NAME = "Land"
@@ -126,9 +149,11 @@ function EngineAudio.attach(kartModel: Model, state: any, stats: any): Handle
 
 	local idle = makeLoop(IDLE_NAME, body)
 	local drive = makeLoop(DRIVE_NAME, body)
+	local redline = makeLoop(REDLINE_NAME, body)
+	local air = makeLoop(AIR_NAME, body)
 	local reverse = makeLoop(REVERSE_NAME, body)
 	local skid = makeLoop(SKID_NAME, body)
-	if not (idle or drive or reverse or skid) then
+	if not (idle or drive or redline or air or reverse or skid) then
 		-- Nothing authored in the library yet — nothing to drive.
 		return { detach = function() end }
 	end
@@ -142,7 +167,9 @@ function EngineAudio.attach(kartModel: Model, state: any, stats: any): Handle
 
 	local rpm = 0
 	local iVol, dVol, rVol, sVol = 0, 0, 0, 0
+	local rlVol, aVol = 0, 0
 	local dPitch, iPitch, rPitch = GEAR_PITCH_LOW, IDLE_MIN_PITCH, REVERSE_MIN_PITCH
+	local rlPitch, aPitch = REDLINE_MIN_PITCH, AIR_MIN_PITCH
 	local prevOnGround = true
 	local airTime = 0
 	local bound = true
@@ -197,6 +224,10 @@ function EngineAudio.attach(kartModel: Model, state: any, stats: any): Handle
 		local rpmTau = if rpmTarget > rpm then RPM_ATTACK_TAU else RPM_DECAY_TAU
 		rpm = rpm + (rpmTarget - rpm) * alpha(dt, rpmTau)
 
+		-- How far into the top-end we are — Redline fades UP and Drive fades DOWN
+		-- across this, so the two crossfade instead of stacking at the top.
+		local redlineFrac = math.clamp((rpm - REDLINE_IN_RPM) / (1 - REDLINE_IN_RPM), 0, 1)
+
 		-- ── Idle bed (low-RPM tone) ─────────────────────────────────────────
 		if idle then
 			-- Loud at rest, gone once the drive layer owns the sound. Silenced in
@@ -220,14 +251,30 @@ function EngineAudio.attach(kartModel: Model, state: any, stats: any): Handle
 			elseif v < 0 then
 				vTarget = 0
 			else
-				-- Comes up over the idle bed past DRIVE_IN_RPM, full by redline.
-				vTarget = DRIVE_MAX_VOLUME * math.clamp((rpm - DRIVE_IN_RPM) / (1 - DRIVE_IN_RPM), 0, 1)
+				-- Comes up over the idle bed past DRIVE_IN_RPM and STAYS full through the top —
+				-- Redline layers ON TOP of it (same motor screaming), not a swap, so the
+				-- engine never changes character at redline.
+				vTarget = DRIVE_MAX_VOLUME
+					* math.clamp((rpm - DRIVE_IN_RPM) / (1 - DRIVE_IN_RPM), 0, 1)
 			end
 			local pTarget = gearPitch(rpm) + (if boosting then BOOST_PITCH_BONUS else 0)
 			dVol = dVol + (vTarget - dVol) * a
 			dPitch = dPitch + (pTarget - dPitch) * pa
 			drive.Volume = dVol
 			drive.PlaybackSpeed = dPitch
+		end
+
+		-- ── Redline layer (very top-end — owns the scream above REDLINE_IN_RPM) ─
+		if redline then
+			-- Ground + forward only; airborne free-rev is owned by the air loop.
+			local vTarget = if onGround and v >= 0 then REDLINE_MAX_VOLUME * redlineFrac else 0
+			local pTarget = REDLINE_MIN_PITCH
+				+ (REDLINE_MAX_PITCH - REDLINE_MIN_PITCH) * redlineFrac
+				+ (if boosting then REDLINE_BOOST_PITCH_BONUS else 0)
+			rlVol = rlVol + (vTarget - rlVol) * a
+			rlPitch = rlPitch + (pTarget - rlPitch) * pa
+			redline.Volume = rlVol
+			redline.PlaybackSpeed = rlPitch
 		end
 
 		-- ── Reverse layer ───────────────────────────────────────────────────
@@ -251,6 +298,19 @@ function EngineAudio.attach(kartModel: Model, state: any, stats: any): Handle
 			sVol = sVol + (target - sVol) * a
 			skid.Volume = sVol
 		end
+
+		-- ── Airborne free-rev loop (wheels unloaded → the engine free-revs) ──
+		if air then
+			-- Only aloft; every ground layer (idle/drive/redline/skid) is gated to
+			-- onGround, so they duck to silence and this owns the sound in the air.
+			local vTarget = if not onGround then AIR_MAX_VOLUME else 0
+			-- Pitch rides the (high) air RPM so it reads as a free-rev whine.
+			local pTarget = AIR_MIN_PITCH + (AIR_MAX_PITCH - AIR_MIN_PITCH) * math.clamp(rpm, 0, 1)
+			aVol = aVol + (vTarget - aVol) * a
+			aPitch = aPitch + (pTarget - aPitch) * pa
+			air.Volume = aVol
+			air.PlaybackSpeed = aPitch
+		end
 	end)
 
 	local function detach()
@@ -261,6 +321,8 @@ function EngineAudio.attach(kartModel: Model, state: any, stats: any): Handle
 		conn:Disconnect()
 		if idle then idle:Destroy() end
 		if drive then drive:Destroy() end
+		if redline then redline:Destroy() end
+		if air then air:Destroy() end
 		if reverse then reverse:Destroy() end
 		if skid then skid:Destroy() end
 	end

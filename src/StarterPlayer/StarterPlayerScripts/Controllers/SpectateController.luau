@@ -7,6 +7,10 @@
 	LapService's RacePositions broadcast (always the current 1st place); a small
 	"Spectating <name>" chip says who you're watching. Restores the camera to your
 	own Humanoid the moment the phase ends or you get a kart.
+
+	The VISUALS are AUTHORED at StarterGui.SpectateHUD (a Root frame holding a hidden
+	"Chip" TextLabel). This driver just finds the chip and drives its text/visibility;
+	restyle freely in Studio. A missing GUI disables the HUD gracefully.
 ]]
 
 local Players = game:GetService("Players")
@@ -15,41 +19,31 @@ local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local Shared = ReplicatedStorage.Shared
 local Network = require(Shared.Network)
 local Enums = require(Shared.Enums)
+local HudScale = require(script.Parent:WaitForChild("HudScale"))
 
 local SpectateController = {}
 
 local player = Players.LocalPlayer
-local gui: ScreenGui
-local chip: TextLabel
+local gui: ScreenGui?
+local chip: TextLabel?
 
 local racing = false
 local spectating = false
 local leaderId: number? = nil
 
 local function buildGui()
-	gui = Instance.new("ScreenGui")
-	gui.Name = "SpectateHUD"
-	gui.ResetOnSpawn = false
-	gui.IgnoreGuiInset = true
-	gui.DisplayOrder = 45
-	gui.Parent = player:WaitForChild("PlayerGui")
-
-	chip = Instance.new("TextLabel")
-	chip.AnchorPoint = Vector2.new(0.5, 1)
-	chip.Position = UDim2.new(0.5, 0, 1, -28)
-	chip.Size = UDim2.new(0, 320, 0, 34)
-	chip.BackgroundColor3 = Color3.fromRGB(14, 15, 22)
-	chip.BackgroundTransparency = 0.3
-	chip.BorderSizePixel = 0
-	chip.Font = Enum.Font.GothamMedium
-	chip.TextSize = 16
-	chip.TextColor3 = Color3.fromRGB(210, 215, 230)
-	chip.Text = ""
-	chip.Visible = false
-	chip.Parent = gui
-	local corner = Instance.new("UICorner")
-	corner.CornerRadius = UDim.new(0, 17)
-	corner.Parent = chip
+	-- Authored GUI (StarterGui.SpectateHUD). Missing → disable the HUD gracefully.
+	local g = player:WaitForChild("PlayerGui"):WaitForChild("SpectateHUD", 10) :: ScreenGui?
+	local root = g and g:FindFirstChild("Root")
+	local c = root and root:FindFirstChild("Chip", true)
+	if not (g and root and c and c:IsA("TextLabel")) then
+		warn("[SpectateController] StarterGui.SpectateHUD missing expected structure; HUD disabled")
+		return
+	end
+	gui = g
+	chip = c
+	-- Scale the chip to the viewport.
+	HudScale.attach(root :: GuiObject)
 end
 
 local function findKartByOwner(ownerId: number): Model?
@@ -65,7 +59,7 @@ end
 
 local function restoreCamera()
 	spectating = false
-	chip.Visible = false
+	if chip then chip.Visible = false end
 	local character = player.Character
 	local humanoid = character and character:FindFirstChildOfClass("Humanoid")
 	local camera = workspace.CurrentCamera
@@ -104,8 +98,10 @@ local function retarget()
 	end
 	local ownerId = target:GetAttribute("OwnerUserId")
 	local owner = if typeof(ownerId) == "number" then Players:GetPlayerByUserId(ownerId) else nil
-	chip.Text = `👁 Spectating {if owner then owner.Name else "the race"} — race in progress`
-	chip.Visible = true
+	if chip then
+		chip.Text = `👁 Spectating {if owner then owner.Name else "the race"} — race in progress`
+		chip.Visible = true
+	end
 	spectating = true
 end
 
@@ -125,7 +121,7 @@ end
 
 local function onRacePositions(payload: any)
 	if type(payload) ~= "table" or type(payload.order) ~= "table" then return end
-	leaderId = payload.order[1]
+	leaderId = if type(payload.order[1]) == "table" then payload.order[1].userId else nil
 end
 
 function SpectateController:Init()

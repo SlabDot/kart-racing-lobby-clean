@@ -1,7 +1,12 @@
 --!strict
+-- Copyright (c) 2026 Catalinz9. All Rights Reserved. Part of the proprietary kart system -- unauthorized use prohibited. See LICENSE. Contact: github.com/SlabDot
 --@title: WrongWayController
 --[[@description:
 	"⚠ WRONG WAY" indicator for racers driving against the track direction.
+
+	The VISUAL is routed through the shared Notice system (Notice.setWarning); this
+	controller owns no GUI — it only decides when the warning is on/off, and Notice
+	owns the flashing label. A missing Notice GUI disables the warning gracefully.
 
 	Direction data comes from the map's OPTIONAL GameLogic.Checkpoints folder:
 	BaseParts named Checkpoint1..CheckpointN laid along the track in racing order
@@ -17,11 +22,11 @@
 
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
-local RunService = game:GetService("RunService")
 
 local Shared = ReplicatedStorage.Shared
 local Network = require(Shared.Network)
 local Enums = require(Shared.Enums)
+local Notice = require(script.Parent:WaitForChild("Notice"))
 
 local MIN_CHECKPOINTS = 3
 local SAMPLE_INTERVAL = 0.15
@@ -33,51 +38,16 @@ local WRONG_TIME = 0.9        -- sustained seconds against the track before the 
 local WrongWayController = {}
 
 local player = Players.LocalPlayer
-local gui: ScreenGui
-local label: TextLabel
 
 local racing = false
 local checkpoints: { Vector3 } = {}
 local lastPos: Vector3? = nil
 local wrongTimer = 0
-local flashConn: RBXScriptConnection? = nil
 
-local function buildGui()
-	gui = Instance.new("ScreenGui")
-	gui.Name = "WrongWay"
-	gui.ResetOnSpawn = false
-	gui.IgnoreGuiInset = true
-	gui.DisplayOrder = 60
-	gui.Parent = player:WaitForChild("PlayerGui")
-
-	label = Instance.new("TextLabel")
-	label.AnchorPoint = Vector2.new(0.5, 0)
-	label.Position = UDim2.new(0.5, 0, 0.3, 0)
-	label.Size = UDim2.new(0, 600, 0, 64)
-	label.BackgroundTransparency = 1
-	label.Font = Enum.Font.GothamBlack
-	label.TextSize = 48
-	label.TextColor3 = Color3.fromRGB(255, 70, 70)
-	label.TextStrokeTransparency = 0.3
-	label.Text = "⚠ WRONG WAY"
-	label.Visible = false
-	label.Parent = gui
-end
-
+-- Show/hide the wrong-way warning via the shared Notice system, which owns the
+-- flashing label. A missing Notice GUI just no-ops.
 local function setWarning(on: boolean)
-	if on and not label.Visible then
-		label.Visible = true
-		local t0 = os.clock()
-		flashConn = RunService.RenderStepped:Connect(function()
-			label.TextTransparency = if (os.clock() - t0) % 0.6 < 0.3 then 0 else 0.55
-		end)
-	elseif not on and label.Visible then
-		label.Visible = false
-		if flashConn then
-			flashConn:Disconnect()
-			flashConn = nil
-		end
-	end
+	Notice.setWarning(on)
 end
 
 -- Pull ordered Checkpoint1..N world positions from the live map; {} when the
@@ -209,7 +179,6 @@ local function onRoundPhase(payload: any)
 end
 
 function WrongWayController:Init()
-	buildGui()
 end
 
 function WrongWayController:Start()

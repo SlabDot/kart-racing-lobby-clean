@@ -2,12 +2,13 @@
 -- Copyright (c) 2026 Catalinz9. All Rights Reserved. Part of the proprietary kart system -- unauthorized use prohibited. See LICENSE. Contact: github.com/SlabDot
 --@title: KartController.MobileHud
 --[[
-	MOCK on-screen touch HUD for phones/tablets: steer/gas/brake/drift + Unstuck,
-	feeding InputGather.touch (OR'd on top of the keyboard, so the sim is unchanged).
-	buildUI() owns every visual (THEME) for swapping in real art later; bindHold()
-	maps a button to press/release writing only InputGather.touch. Shown on touch
-	devices; the "MobileHudForce" attribute forces on/off for testing. Ability fire
-	is NOT here -- AbilityHUD already has a touch button.
+	On-screen touch HUD for phones/tablets: steer/gas/brake/drift + Unstuck, feeding
+	InputGather.touch (OR'd on top of the keyboard, so the sim is unchanged). The VISUALS
+	are now AUTHORED at StarterGui.MobileHud (6 styled TextButtons named SteerLeft/SteerRight/
+	Gas/Brake/Drift/Unstuck) — swap art there freely. This driver only finds those buttons
+	and wires each to InputGather.touch via bindHold(); a missing GUI just disables the HUD.
+	Shown on touch devices; the "MobileHudForce" attribute forces on/off for testing. Ability
+	fire is NOT here -- AbilityHUD already has a touch button.
 ]]
 
 local Players = game:GetService("Players")
@@ -15,23 +16,14 @@ local UserInputService = game:GetService("UserInputService")
 local Workspace = game:GetService("Workspace")
 
 local InputGather = require(script.Parent:WaitForChild("InputGather"))
+local HudScale = require(script.Parent.Parent:WaitForChild("HudScale"))
 
-local THEME = {
-	Pad = 24, -- screen-edge padding
-	Btn = 96, -- standard button diameter (px)
-	BigBtn = 120, -- gas pedal
-	Gap = 14,
-
-	Idle = Color3.fromRGB(24, 26, 34),
-	IdleAlpha = 0.35,
-	Held = Color3.fromRGB(120, 200, 255),
-	HeldAlpha = 0.1,
-	Accent = Color3.fromRGB(120, 200, 255),
-	GasColor = Color3.fromRGB(70, 200, 120),
-	BrakeColor = Color3.fromRGB(235, 90, 80),
-	Text = Color3.fromRGB(235, 240, 250),
-	Font = Enum.Font.GothamBold,
-}
+-- Press/release tint applied to the authored buttons (the rest of each button's look
+-- lives in StarterGui.MobileHud).
+local HELD = Color3.fromRGB(34, 200, 255) -- cyan accent on press
+local HELD_ALPHA = 0.1
+local IDLE = Color3.fromRGB(20, 23, 30)
+local IDLE_ALPHA = 0.35
 
 local state = {
 	gui = nil :: ScreenGui?,
@@ -70,14 +62,14 @@ local function bindHold(button: GuiButton, onDown: () -> (), onUp: () -> ())
 			return
 		end
 		activeInput = io
-		button.BackgroundColor3 = THEME.Held
-		button.BackgroundTransparency = THEME.HeldAlpha
+		button.BackgroundColor3 = HELD
+		button.BackgroundTransparency = HELD_ALPHA
 		onDown()
 	end
 	local function release()
 		activeInput = nil
-		button.BackgroundColor3 = THEME.Idle
-		button.BackgroundTransparency = THEME.IdleAlpha
+		button.BackgroundColor3 = IDLE
+		button.BackgroundTransparency = IDLE_ALPHA
 		onUp()
 	end
 	table.insert(state.conns, button.InputBegan:Connect(press))
@@ -91,87 +83,38 @@ local function bindTap(button: GuiButton, onTap: () -> ())
 	table.insert(state.conns, button.Activated:Connect(onTap))
 end
 
-local function styleButton(btn: TextButton, label: string, color: Color3?)
-	btn.AutoButtonColor = false
-	btn.BackgroundColor3 = THEME.Idle
-	btn.BackgroundTransparency = THEME.IdleAlpha
-	btn.BorderSizePixel = 0
-	btn.Text = label
-	btn.TextColor3 = color or THEME.Text
-	btn.TextScaled = true
-	btn.Font = THEME.Font
-
-	local corner = Instance.new("UICorner")
-	corner.CornerRadius = UDim.new(1, 0) -- circular
-	corner.Parent = btn
-
-	local stroke = Instance.new("UIStroke")
-	stroke.Thickness = 2
-	stroke.Color = color or THEME.Accent
-	stroke.Transparency = 0.3
-	stroke.Parent = btn
-
-	local pad = Instance.new("UIPadding")
-	pad.PaddingTop = UDim.new(0, 14)
-	pad.PaddingBottom = UDim.new(0, 14)
-	pad.PaddingLeft = UDim.new(0, 10)
-	pad.PaddingRight = UDim.new(0, 10)
-	pad.Parent = btn
-end
-
-local function mkButton(name: string, label: string, size: number, anchor: Vector2, pos: UDim2, color: Color3?): TextButton
-	local btn = Instance.new("TextButton")
-	btn.Name = name
-	btn.Size = UDim2.fromOffset(size, size)
-	btn.AnchorPoint = anchor
-	btn.Position = pos
-	styleButton(btn, label, color)
-	return btn
-end
-
--- Builds the ScreenGui + every control and wires each to InputGather.touch.
-local function buildUI(): ScreenGui
-	local gui = Instance.new("ScreenGui")
-	gui.Name = "MobileHud"
-	gui.ResetOnSpawn = false
-	gui.IgnoreGuiInset = true
-	gui.DisplayOrder = 15 -- under AbilityHUD(?) — adjust when wiring real UI
-	gui.Enabled = false
-
-	local P, B, G = THEME.Pad, THEME.Btn, THEME.Gap
-
-	-- Steering (bottom-left): ◀ ▶
-	local steerL = mkButton("SteerLeft", "◀", B, Vector2.new(0, 1), UDim2.new(0, P, 1, -P))
-	local steerR = mkButton("SteerRight", "▶", B, Vector2.new(0, 1), UDim2.new(0, P + B + G, 1, -P))
-
-	-- Gas / brake (bottom-right): GAS big, BRAKE left of it
-	local gas = mkButton("Gas", "GAS", THEME.BigBtn, Vector2.new(1, 1), UDim2.new(1, -P, 1, -P), THEME.GasColor)
-	local brake = mkButton("Brake", "BRAKE", B, Vector2.new(1, 1), UDim2.new(1, -P - THEME.BigBtn - G, 1, -P), THEME.BrakeColor)
-
-	-- Drift (stacked above the gas pedal).
-	local drift = mkButton("Drift", "DRIFT", B, Vector2.new(1, 1), UDim2.new(1, -P, 1, -P - THEME.BigBtn - G), THEME.Accent)
-
-	-- Unstuck (small, top-right corner; momentary)
-	local unstuck = mkButton("Unstuck", "↺", 56, Vector2.new(1, 0), UDim2.new(1, -P, 0, P))
-
-	for _, b in { steerL, steerR, gas, brake, drift, unstuck } do
-		b.Parent = gui
+-- Find the authored buttons and wire each to InputGather.touch. Each button is
+-- optional, so a partial GUI still wires whatever exists.
+local function wireControls(gui: ScreenGui)
+	local function btn(name: string): GuiButton?
+		local b = gui:FindFirstChild(name, true) -- recursive: buttons live under Controls
+		return if b and b:IsA("GuiButton") then b else nil
 	end
-
-	-- Wire controls -> input. (Logic only; nothing visual past this point.)
-	bindHold(steerL, function() state.held.left = true; recomputeSteer() end,
-		function() state.held.left = false; recomputeSteer() end)
-	bindHold(steerR, function() state.held.right = true; recomputeSteer() end,
-		function() state.held.right = false; recomputeSteer() end)
-	bindHold(gas, function() InputGather.touch.throttle = true end,
-		function() InputGather.touch.throttle = false end)
-	bindHold(brake, function() InputGather.touch.brake = true end,
-		function() InputGather.touch.brake = false end)
-	bindHold(drift, function() InputGather.touch.drift = true end,
-		function() InputGather.touch.drift = false end)
-	bindTap(unstuck, function() InputGather.requestUnstuck() end)
-
-	return gui
+	local steerL, steerR = btn("SteerLeft"), btn("SteerRight")
+	local gas, brake, drift, unstuck = btn("Gas"), btn("Brake"), btn("Drift"), btn("Unstuck")
+	if steerL then
+		bindHold(steerL, function() state.held.left = true; recomputeSteer() end,
+			function() state.held.left = false; recomputeSteer() end)
+	end
+	if steerR then
+		bindHold(steerR, function() state.held.right = true; recomputeSteer() end,
+			function() state.held.right = false; recomputeSteer() end)
+	end
+	if gas then
+		bindHold(gas, function() InputGather.touch.throttle = true end,
+			function() InputGather.touch.throttle = false end)
+	end
+	if brake then
+		bindHold(brake, function() InputGather.touch.brake = true end,
+			function() InputGather.touch.brake = false end)
+	end
+	if drift then
+		bindHold(drift, function() InputGather.touch.drift = true end,
+			function() InputGather.touch.drift = false end)
+	end
+	if unstuck then
+		bindTap(unstuck, function() InputGather.requestUnstuck() end)
+	end
 end
 
 local function getLocalKart(): Model?
@@ -231,8 +174,19 @@ function MobileHud.attach()
 	if not lp then return end
 	local playerGui = lp:WaitForChild("PlayerGui")
 
-	state.gui = buildUI()
-	state.gui.Parent = playerGui
+	local gui = playerGui:WaitForChild("MobileHud", 10) :: ScreenGui?
+	if not gui then
+		warn("[MobileHud] StarterGui.MobileHud not found; touch HUD disabled")
+		return
+	end
+	state.gui = gui
+	gui.Enabled = false
+	-- Scale the whole control cluster to the viewport (kept tappable on phones).
+	local controls = gui:FindFirstChild("Controls")
+	if controls and controls:IsA("GuiObject") then
+		HudScale.attach(controls, { min = 0.7, max = 1.1 })
+	end
+	wireControls(gui)
 
 	-- Track whether we're driving (mirrors AbilityHUD's kart-folder watch).
 	local function updateDriving()
@@ -274,7 +228,9 @@ end
 function MobileHud.detach()
 	for _, c in state.conns do c:Disconnect() end
 	state.conns = {}
-	if state.gui then state.gui:Destroy(); state.gui = nil end
+	-- The GUI is authored (StarterGui), not ours to destroy — just hide it.
+	if state.gui then state.gui.Enabled = false end
+	state.gui = nil
 	clearTouch()
 	InputGather.touch.active = false
 end

@@ -5,6 +5,11 @@
 	Unified kart debug: corner HUD text rows + in-world matte arrows/spheres (via
 	DebugViz, auto-cleaned by Debris). Per-category toggles live in KartDebug.Categories
 	(movement / walls / ground). setup() inits the HUD once; update(opts) runs per frame.
+
+	The HUD VISUALS are AUTHORED at StarterGui.KartDebugPanelHUD (a "Panel" frame holding
+	the named rows title/speed/yaw/input/wall/ground/extra). setup() just finds those labels
+	and drives their text per frame; restyle freely in Studio. A missing GUI disables the
+	HUD text overlay gracefully (in-world DebugViz still runs).
 ]]
 
 local Players = game:GetService("Players")
@@ -18,12 +23,13 @@ local WallClassify = require(Kart:WaitForChild("Wall"):WaitForChild("WallClassif
 local WallProbe = require(Kart:WaitForChild("Wall"):WaitForChild("WallProbe"))
 
 local DebugViz = require(script.Parent:WaitForChild("DebugViz"))
+local HudScale = require(script.Parent.Parent:WaitForChild("HudScale"))
 
 local KART_PROBE_TAG = "KartProbe"
 
 local KartDebug = {}
 
-KartDebug.Enabled = true
+KartDebug.Enabled = false -- retired: DebugHUD is the single debug overlay (gate via UiConfig.Debug). Set true to revive.
 
 KartDebug.Categories = {
 	movement = false,
@@ -50,55 +56,36 @@ local COLORS = {
 
 local hud = nil :: any
 
-local function row(parent: Instance, name: string, y: number): TextLabel
-	local t = Instance.new("TextLabel")
-	t.Name = name
-	t.AnchorPoint = Vector2.new(0, 0)
-	t.Position = UDim2.fromOffset(8, y)
-	t.Size = UDim2.fromOffset(360, 18)
-	t.BackgroundTransparency = 1
-	t.Font = Enum.Font.RobotoMono
-	t.TextSize = 14
-	t.TextXAlignment = Enum.TextXAlignment.Left
-	t.TextColor3 = COLORS.hudOk
-	t.TextStrokeTransparency = 0.3
-	t.TextStrokeColor3 = Color3.new(0, 0, 0)
-	t.Text = ""
-	t.Parent = parent
-	return t
-end
-
 function KartDebug.setup()
+	if not KartDebug.Enabled then return end -- retired by default; nothing to build (no warn)
 	if hud then return end
 	local lp = Players.LocalPlayer
 	if not lp then return end
 	local pg = lp:WaitForChild("PlayerGui")
-	local gui = Instance.new("ScreenGui")
-	gui.Name = "KartDebugHUD"
-	gui.IgnoreGuiInset = true
-	gui.ResetOnSpawn = false
-	gui.DisplayOrder = 9999
-	gui.Parent = pg
-	local frame = Instance.new("Frame")
-	frame.Name = "Panel"
-	frame.AnchorPoint = Vector2.new(0, 0)
-	frame.Position = UDim2.fromOffset(8, 8)
-	frame.Size = UDim2.fromOffset(380, 140)
-	frame.BackgroundTransparency = 0.5
-	frame.BackgroundColor3 = Color3.fromRGB(0, 0, 0)
-	frame.BorderSizePixel = 0
-	frame.Parent = gui
+	-- Authored GUI (StarterGui.KartDebugPanelHUD). Missing → disable the text HUD gracefully.
+	local gui = pg:WaitForChild("KartDebugPanelHUD", 10) :: ScreenGui?
+	local frame = gui and gui:FindFirstChild("Panel") :: Frame?
+	if not (gui and frame) then
+		warn("[KartDebug] StarterGui.KartDebugPanelHUD missing expected structure; text HUD disabled")
+		return
+	end
+	-- Shrink the panel on small / mobile viewports.
+	HudScale.attach(frame :: GuiObject)
+
+	local function row(name: string): TextLabel
+		return frame:FindFirstChild(name, true) :: TextLabel
+	end
 
 	hud = {
 		gui = gui,
 		frame = frame,
-		title = row(frame, "title", 4),
-		speed = row(frame, "speed", 22),
-		yaw   = row(frame, "yaw",   40),
-		input = row(frame, "input", 58),
-		wall  = row(frame, "wall",  76),
-		ground = row(frame, "ground", 94),
-		extra = row(frame, "extra", 112),
+		title = row("title"),
+		speed = row("speed"),
+		yaw   = row("yaw"),
+		input = row("input"),
+		wall  = row("wall"),
+		ground = row("ground"),
+		extra = row("extra"),
 	}
 	hud.title.Text = "KART DEBUG"
 	hud.title.TextColor3 = Color3.fromRGB(160, 220, 255)

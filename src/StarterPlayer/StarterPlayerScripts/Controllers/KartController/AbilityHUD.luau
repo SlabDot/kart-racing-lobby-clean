@@ -2,18 +2,25 @@
 -- Copyright (c) 2026 Catalinz9. All Rights Reserved. Part of the proprietary kart system -- unauthorized use prohibited. See LICENSE. Contact: github.com/SlabDot
 --@title: AbilityHUD
 --[[@description:
-	Driver-facing ability HUD: a bottom-center row of three slot cards for the
-	loadout (EquippedAbilities[1..3], keys Q/E/R), each with an independent cooldown
-	ring. K toggles a dev panel to drop any ability into a chosen slot mid-race via
-	AbilityDevSetEquipped (server-gated by workspace.AbilityDevMode). The HUD does
-	not own activation - it forwards to AbilityActivateRequest and starts a slot's
-	visual cooldown only on a confirmed AbilityActivateResult success.
+	Driver-facing ability HUD: a bottom-center row of slot cards for the loadout
+	(EquippedAbilities[1..N], keys Q/E/R…), each with an independent cooldown ring. K
+	toggles a dev panel to drop any ability into a chosen slot mid-race via
+	AbilityDevSetEquipped (server-gated by workspace.AbilityDevMode). The HUD does not
+	own activation - it forwards to AbilityActivateRequest and starts a slot's visual
+	cooldown only on a confirmed AbilityActivateResult success.
+
+	The VISUALS are AUTHORED at StarterGui.AbilityHUD:
+	  AbilityRow.SlotTemplate          -- one slot card (cloned per slot)
+	  DevPanel.SlotSelectTemplate      -- one slot-select button (cloned per slot)
+	  DevPanel.Scroll.AbilityRowTemplate -- one dev ability row (cloned per ability)
+	This driver clones those templates and binds data/events; restyle freely in Studio.
 ]]
 
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local RunService = game:GetService("RunService")
 local TweenService = game:GetService("TweenService")
+local UserInputService = game:GetService("UserInputService")
 local Workspace = game:GetService("Workspace")
 
 local AbilityConfigs = require(ReplicatedStorage.Shared.Abilities)
@@ -21,6 +28,7 @@ local DataController = require(script.Parent.Parent.DataController)
 local MenuManager = require(script.Parent.Parent:WaitForChild("MenuManager"))
 local SlotConfig = require(ReplicatedStorage.Shared.Abilities.Util.AbilitySlotConfig)
 local SlotState = require(script.Parent:WaitForChild("AbilitySlotState"))
+local HudScale = require(script.Parent.Parent:WaitForChild("HudScale"))
 
 local AbilityHUD = {}
 
@@ -34,20 +42,6 @@ local function findRemote(name: string): RemoteEvent?
 	if not events then return nil end
 	local r = events:FindFirstChild(name)
 	return if r and r:IsA("RemoteEvent") then r else nil
-end
-
-local function makeRounded(parent: Instance, radius: number)
-	local c = Instance.new("UICorner")
-	c.CornerRadius = UDim.new(0, radius)
-	c.Parent = parent
-end
-
-local function makeStroke(parent: Instance, thickness: number, color: Color3): UIStroke
-	local s = Instance.new("UIStroke")
-	s.Thickness = thickness
-	s.Color = color
-	s.Parent = parent
-	return s
 end
 
 type SlotUI = {
@@ -65,6 +59,7 @@ function AbilityHUD.attach(): Handle
 	local player = Players.LocalPlayer
 	local playerGui = player:WaitForChild("PlayerGui") :: PlayerGui
 	local conns: { RBXScriptConnection } = {}
+	local clones: { Instance } = {} -- cloned cards/buttons/rows, torn down on detach
 
 	-- Bind an Events RemoteEvent's OnClientEvent now, or as soon as it replicates. The
 	-- Events remotes can land AFTER the HUD attaches (it attaches in KartController:Init,
@@ -91,107 +86,111 @@ function AbilityHUD.attach(): Handle
 		table.insert(conns, addConn)
 	end
 
-	local gui = Instance.new("ScreenGui")
-	gui.Name = "AbilityHUD"
-	gui.ResetOnSpawn = false
-	gui.IgnoreGuiInset = true
-	gui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
-	gui.Parent = playerGui
+	-- Authored GUI (StarterGui.AbilityHUD). Missing → disable the HUD gracefully.
+	local gui = playerGui:WaitForChild("AbilityHUD", 10) :: ScreenGui?
+	local row = gui and gui:FindFirstChild("AbilityRow") :: Frame?
+	local slotTemplate = row and row:FindFirstChild("SlotTemplate") :: Frame?
+	local panel = gui and gui:FindFirstChild("DevPanel") :: Frame?
+	if not (gui and row and slotTemplate and panel) then
+		warn("[AbilityHUD] StarterGui.AbilityHUD missing expected structure; HUD disabled")
+		return { detach = function() end }
+	end
 
-	-- Bottom-center row holding the 3 slot cards.
-	local row = Instance.new("Frame")
-	row.Name = "AbilityRow"
-	row.AnchorPoint = Vector2.new(0.5, 1)
-	row.Position = UDim2.new(0.5, 0, 1, -20)
-	row.Size = UDim2.new(0, 0, 0, 148)
-	row.AutomaticSize = Enum.AutomaticSize.X
-	row.BackgroundTransparency = 1
-	row.Parent = gui
+	-- Visibility is gated on actually owning a kart: hidden during voting/intermission
+	-- and whenever you have no kart (benched), shown once your kart spawns.
+	local function localHasKart(): boolean
+		local kartsFolder = Workspace:FindFirstChild("Karts")
+		if not kartsFolder then return false end
+		for _, kart in kartsFolder:GetChildren() do
+			if kart:IsA("Model") and kart:GetAttribute("OwnerUserId") == player.UserId then
+				return true
+			end
+		end
+		return false
+	end
+	local function refreshVisible()
+		gui.Enabled = localHasKart()
+	end
 
-	local rowLayout = Instance.new("UIListLayout")
-	rowLayout.FillDirection = Enum.FillDirection.Horizontal
-	rowLayout.HorizontalAlignment = Enum.HorizontalAlignment.Center
-	rowLayout.VerticalAlignment = Enum.VerticalAlignment.Bottom
-	rowLayout.Padding = UDim.new(0, 14)
-	rowLayout.SortOrder = Enum.SortOrder.LayoutOrder
-	rowLayout.Parent = row
+	-- Watch the Karts folder so the HUD appears/disappears with the local kart. The
+	-- OwnerUserId attribute can land a frame after the model, so refresh again when it
+	-- arrives on a freshly added kart.
+	local function watchKart(model: Instance)
+		if not model:IsA("Model") then return end
+		refreshVisible()
+		if model:GetAttribute("OwnerUserId") == nil then
+			model:GetAttributeChangedSignal("OwnerUserId"):Once(refreshVisible)
+		end
+	end
+	local function bindKartsFolder(folder: Instance)
+		table.insert(conns, folder.ChildAdded:Connect(watchKart))
+		table.insert(conns, folder.ChildRemoved:Connect(refreshVisible))
+		refreshVisible()
+	end
+	local existingKarts = Workspace:FindFirstChild("Karts")
+	if existingKarts then
+		bindKartsFolder(existingKarts)
+	else
+		local addConn: RBXScriptConnection
+		addConn = Workspace.ChildAdded:Connect(function(child)
+			if child.Name == "Karts" then
+				addConn:Disconnect()
+				bindKartsFolder(child)
+			end
+		end)
+		table.insert(conns, addConn)
+	end
+
+	-- Shrink the card row + dev panel on small / mobile viewports (designed at ~1280×800).
+	HudScale.attach(row, { min = 0.65, max = 1.0 })
+	HudScale.attach(panel, { min = 0.6, max = 1.0 })
+
+	-- Device-aware ability placement. The authored layout is a vertical column on the
+	-- mid-right edge (great on PC). On touch, the bottom-right corner is taken by the
+	-- Gas/Brake/Drift buttons, so lift the column to sit just ABOVE that cluster — same
+	-- right edge, no overlap. Mirrors MobileHud's touch detection + MobileHudForce override.
+	local function isTouchLayout(): boolean
+		local force = Workspace:GetAttribute("MobileHudForce")
+		if typeof(force) == "boolean" then return force end
+		return UserInputService.TouchEnabled and not UserInputService.MouseEnabled
+	end
+	local function placeRow()
+		if isTouchLayout() then
+			row.AnchorPoint = Vector2.new(1, 1)
+			row.Position = UDim2.new(1, -14, 1, -210) -- bottom edge ~10px above the Drift button
+		else
+			row.AnchorPoint = Vector2.new(1, 0.5)
+			row.Position = UDim2.new(1, -14, 0.5, 0)
+		end
+	end
+	placeRow()
+	-- Re-place if MobileHudForce is toggled live (Studio testing).
+	table.insert(conns, Workspace:GetAttributeChangedSignal("MobileHudForce"):Connect(placeRow))
 
 	local slots: { SlotUI } = {}
 
-	-- Build one slot card; fireFn(slot) runs on click (keybind path is in
+	-- Clone the authored slot template; fireFn(slot) runs on click (keybind path is in
 	-- AbilityClient). Returns the SlotUI refs the renderer/cooldown drive.
 	local function makeSlotCard(slot: number, fireFn: (number) -> ()): SlotUI
-		local card = Instance.new("Frame")
-		card.Name = "Slot" .. slot
-		card.Size = UDim2.new(0, 132, 0, 148)
-		card.BackgroundColor3 = Color3.fromRGB(20, 20, 28)
-		card.BackgroundTransparency = 0.15
-		card.BorderSizePixel = 0
-		card.LayoutOrder = slot
-		card.Parent = row
-		makeRounded(card, 16)
-		local stroke = makeStroke(card, 2, Color3.fromRGB(120, 200, 255))
+		-- Reuse the authored default cards (Slot1..DEFAULT_SLOTS, visible in Studio);
+		-- clone the hidden template for any admin-widened overflow slots.
+		local card = row:FindFirstChild("Slot" .. slot) :: Frame?
+		if not card then
+			card = slotTemplate:Clone()
+			card.Name = "Slot" .. slot
+			card.LayoutOrder = slot
+			card.Parent = row
+			table.insert(clones, card) -- only torn down on detach; authored cards persist
+		end
+		card.Visible = true
 
-		local keyBadge = Instance.new("TextLabel")
-		keyBadge.Name = "Key"
-		keyBadge.AnchorPoint = Vector2.new(0, 0)
-		keyBadge.Position = UDim2.new(0, 6, 0, 6)
-		keyBadge.Size = UDim2.new(0, 22, 0, 18)
-		keyBadge.BackgroundColor3 = Color3.fromRGB(40, 44, 58)
-		keyBadge.BackgroundTransparency = 0.2
+		local keyBadge = card:FindFirstChild("Key") :: TextLabel
 		keyBadge.Text = SlotConfig.LABELS[slot] or tostring(slot)
-		keyBadge.Font = Enum.Font.GothamBold
-		keyBadge.TextSize = 12
-		keyBadge.TextColor3 = Color3.fromRGB(200, 220, 255)
-		keyBadge.ZIndex = 8
-		keyBadge.Parent = card
-		makeRounded(keyBadge, 5)
-
-		local iconLabel = Instance.new("TextLabel")
-		iconLabel.Name = "Icon"
-		iconLabel.AnchorPoint = Vector2.new(0.5, 0)
-		iconLabel.Position = UDim2.new(0.5, 0, 0, 16)
-		iconLabel.Size = UDim2.new(1, -16, 0, 64)
-		iconLabel.BackgroundTransparency = 1
-		iconLabel.Text = "·"
-		iconLabel.TextScaled = true
-		iconLabel.Font = Enum.Font.GothamBold
-		iconLabel.TextColor3 = Color3.fromRGB(255, 255, 255)
-		iconLabel.Parent = card
-
-		local nameLabel = Instance.new("TextLabel")
-		nameLabel.Name = "AbilityName"
-		nameLabel.AnchorPoint = Vector2.new(0.5, 1)
-		nameLabel.Position = UDim2.new(0.5, 0, 1, -8)
-		nameLabel.Size = UDim2.new(1, -8, 0, 16)
-		nameLabel.BackgroundTransparency = 1
-		nameLabel.Text = "—"
-		nameLabel.TextScaled = true
-		nameLabel.Font = Enum.Font.GothamMedium
-		nameLabel.TextColor3 = Color3.fromRGB(220, 220, 230)
-		nameLabel.Parent = card
-
-		-- Dark rect shrinking top-to-bottom while CD is active.
-		local cdOverlay = Instance.new("Frame")
-		cdOverlay.Name = "Cooldown"
-		cdOverlay.AnchorPoint = Vector2.new(0, 0)
-		cdOverlay.Position = UDim2.new(0, 0, 0, 0)
-		cdOverlay.Size = UDim2.new(1, 0, 0, 0)
-		cdOverlay.BackgroundColor3 = Color3.fromRGB(0, 0, 0)
-		cdOverlay.BackgroundTransparency = 0.45
-		cdOverlay.BorderSizePixel = 0
-		cdOverlay.ZIndex = 5
-		cdOverlay.Parent = card
-		makeRounded(cdOverlay, 16)
-
-		local fireBtn = Instance.new("TextButton")
-		fireBtn.Name = "FireBtn"
-		fireBtn.BackgroundTransparency = 1
-		fireBtn.Size = UDim2.new(1, 0, 1, 0)
-		fireBtn.Text = ""
-		fireBtn.ZIndex = 10
-		fireBtn.AutoButtonColor = false
-		fireBtn.Parent = card
+		local iconLabel = card:FindFirstChild("Icon") :: TextLabel
+		local nameLabel = card:FindFirstChild("AbilityName") :: TextLabel
+		local cdOverlay = card:FindFirstChild("Cooldown") :: Frame
+		local stroke = card:FindFirstChildOfClass("UIStroke") :: UIStroke
+		local fireBtn = card:FindFirstChild("FireBtn") :: TextButton
 		table.insert(conns, fireBtn.Activated:Connect(function()
 			fireFn(slot)
 		end))
@@ -278,32 +277,12 @@ function AbilityHUD.attach(): Handle
 		end
 	end)
 
-	-- Dev panel: target-slot selector + ability list.
+	-- Dev panel: target-slot selector + ability list (templates authored in DevPanel).
 	local selectedSlot = 1
-
-	local panel = Instance.new("Frame")
-	panel.Name = "DevPanel"
-	panel.AnchorPoint = Vector2.new(1, 1)
-	panel.Position = UDim2.new(1, -16, 1, -180)
-	panel.Size = UDim2.new(0, 230, 0, 380)
-	panel.BackgroundColor3 = Color3.fromRGB(15, 16, 22)
-	panel.BackgroundTransparency = 0.1
-	panel.BorderSizePixel = 0
-	panel.Visible = false
-	panel.Parent = gui
-	makeRounded(panel, 12)
-	makeStroke(panel, 1.5, Color3.fromRGB(80, 90, 110))
-
-	local panelTitle = Instance.new("TextLabel")
-	panelTitle.Size = UDim2.new(1, -12, 0, 22)
-	panelTitle.Position = UDim2.new(0, 6, 0, 6)
-	panelTitle.BackgroundTransparency = 1
-	panelTitle.Text = "Equip -> Slot 1 (dev)"
-	panelTitle.Font = Enum.Font.GothamBold
-	panelTitle.TextSize = 14
-	panelTitle.TextXAlignment = Enum.TextXAlignment.Left
-	panelTitle.TextColor3 = Color3.fromRGB(220, 220, 230)
-	panelTitle.Parent = panel
+	local panelTitle = panel:FindFirstChild("Title") :: TextLabel
+	local slotSelectTemplate = panel:FindFirstChild("SlotSelectTemplate") :: TextButton
+	local scroll = panel:FindFirstChild("Scroll") :: ScrollingFrame
+	local abilityRowTemplate = scroll and scroll:FindFirstChild("AbilityRowTemplate") :: TextButton
 
 	-- Slot selector row (which slot a clicked ability is dropped into).
 	local slotBtns: { TextButton } = {}
@@ -316,18 +295,13 @@ function AbilityHUD.attach(): Handle
 		end
 	end
 	for i = 1, MAX_SLOTS do
-		local btn = Instance.new("TextButton")
+		local btn = slotSelectTemplate:Clone()
 		btn.Name = "SelectSlot" .. i
-		btn.Size = UDim2.new(0, 66, 0, 24)
+		btn.Visible = true
 		btn.Position = UDim2.new(0, 6 + ((i - 1) % 3) * 72, 0, 32 + math.floor((i - 1) / 3) * 28)
-		btn.BackgroundColor3 = Color3.fromRGB(35, 38, 50)
-		btn.BorderSizePixel = 0
 		btn.Text = string.format("Slot %d (%s)", i, SlotConfig.LABELS[i] or tostring(i))
-		btn.Font = Enum.Font.GothamMedium
-		btn.TextSize = 11
-		btn.TextColor3 = Color3.fromRGB(190, 195, 205)
 		btn.Parent = panel
-		makeRounded(btn, 6)
+		table.insert(clones, btn)
 		slotBtns[i] = btn
 		table.insert(conns, btn.Activated:Connect(function()
 			selectedSlot = i
@@ -335,57 +309,35 @@ function AbilityHUD.attach(): Handle
 		end))
 	end
 
-	local scroll = Instance.new("ScrollingFrame")
-	scroll.AnchorPoint = Vector2.new(0, 0)
-	scroll.Position = UDim2.new(0, 6, 0, 64)
-	scroll.Size = UDim2.new(1, -12, 1, -70)
-	scroll.BackgroundTransparency = 1
-	scroll.BorderSizePixel = 0
-	scroll.ScrollBarThickness = 4
-	scroll.CanvasSize = UDim2.new(0, 0, 0, 0)
-	scroll.AutomaticCanvasSize = Enum.AutomaticSize.Y
-	scroll.Parent = panel
-
-	local listLayout = Instance.new("UIListLayout")
-	listLayout.SortOrder = Enum.SortOrder.LayoutOrder
-	listLayout.Padding = UDim.new(0, 4)
-	listLayout.Parent = scroll
-
 	-- playerIds() excludes admin-only abilities (Abilities/Admin/*).
-	for i, id in AbilityConfigs.playerIds() do
-		local cfg = AbilityConfigs.get(id)
-		if not cfg then continue end
-		local rowBtn = Instance.new("TextButton")
-		rowBtn.Name = id
-		rowBtn.Size = UDim2.new(1, -4, 0, 28)
-		rowBtn.BackgroundColor3 = Color3.fromRGB(35, 38, 50)
-		rowBtn.BackgroundTransparency = 0.2
-		rowBtn.BorderSizePixel = 0
-		rowBtn.Text = string.format("  %s  %s", cfg.Icon, cfg.Name)
-		rowBtn.TextXAlignment = Enum.TextXAlignment.Left
-		rowBtn.Font = Enum.Font.Gotham
-		rowBtn.TextSize = 13
-		rowBtn.TextColor3 = Color3.fromRGB(220, 225, 235)
-		rowBtn.LayoutOrder = i
-		rowBtn.AutoButtonColor = true
-		rowBtn.Parent = scroll
-		makeRounded(rowBtn, 6)
-		table.insert(conns, rowBtn.Activated:Connect(function()
-			local devEquip = findRemote("AbilityDevSetEquipped")
-			if devEquip then
-				devEquip:FireServer(id, selectedSlot)
-				-- Optimistic: update the target slot card now for instant feedback;
-				-- replicated EquippedAbilities stays the source of truth.
-				local s = slots[selectedSlot]
-				if s then
-					s.abilityId = id
-					s.icon.Text = cfg.Icon
-					s.name.Text = cfg.Name
+	if abilityRowTemplate then
+		for i, id in AbilityConfigs.playerIds() do
+			local cfg = AbilityConfigs.get(id)
+			if not cfg then continue end
+			local rowBtn = abilityRowTemplate:Clone()
+			rowBtn.Name = id
+			rowBtn.Visible = true
+			rowBtn.Text = string.format("  %s  %s", cfg.Icon, cfg.Name)
+			rowBtn.LayoutOrder = i
+			rowBtn.Parent = scroll
+			table.insert(clones, rowBtn)
+			table.insert(conns, rowBtn.Activated:Connect(function()
+				local devEquip = findRemote("AbilityDevSetEquipped")
+				if devEquip then
+					devEquip:FireServer(id, selectedSlot)
+					-- Optimistic: update the target slot card now for instant feedback;
+					-- replicated EquippedAbilities stays the source of truth.
+					local s = slots[selectedSlot]
+					if s then
+						s.abilityId = id
+						s.icon.Text = cfg.Icon
+						s.name.Text = cfg.Name
+					end
+				else
+					print("[AbilityHUD] dev equip remote not available")
 				end
-			else
-				print("[AbilityHUD] dev equip remote not available")
-			end
-		end))
+			end))
+		end
 	end
 	refreshSlotButtons()
 
@@ -546,7 +498,12 @@ function AbilityHUD.attach(): Handle
 			MenuManager.unregister("AbilityLoadout")
 			for _, c in conns do c:Disconnect() end
 			conns = {}
-			if gui and gui.Parent then gui:Destroy() end
+			-- Tear down clones but keep the authored ScreenGui + templates intact.
+			for _, inst in clones do
+				if inst and inst.Parent then inst:Destroy() end
+			end
+			clones = {}
+			if panel then panel.Visible = false end
 		end,
 	}
 end

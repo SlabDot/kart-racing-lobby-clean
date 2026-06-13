@@ -1,0 +1,11 @@
+{
+  "properties": {
+    "Attributes": {
+      "Initialized": false,
+      "Loaded": false,
+      "LoadedModule": false,
+      "Started": false
+    },
+    "Disabled": true
+  }
+}

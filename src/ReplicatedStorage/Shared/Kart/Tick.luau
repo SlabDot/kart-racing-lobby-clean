@@ -72,6 +72,7 @@ function Tick.initialState(rootCFrame: CFrame, coins: number?): Types.KartState
 		bounceStunTicksRemaining = 0,
 		sustainTimer = 0,
 		sustainBonus = 0,
+		catchupBonus = 0,
 		brakesCut = false,
 		-- Sim-suspension state seeded at the spawn pose so the spring starts at rest.
 		-- Re-seeded on teleport/unstuck via OwnKartView.rebootstrapFromBody.

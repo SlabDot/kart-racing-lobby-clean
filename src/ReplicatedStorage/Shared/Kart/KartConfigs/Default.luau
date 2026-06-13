@@ -8,6 +8,7 @@ return {
 	Name = "Standard",
 	Description = "Balanced stats. Friendly to new players.",
 	Icon = "🏎️",
+	Rarity = "Common",
 
 	BaseTopSpeed = 138,
 	-- NOTE: BaseAccel is the MID reference for the throttle curve (Integrator

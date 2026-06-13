@@ -35,6 +35,7 @@ local Progression = require(Config.Progression)
 local MapService = require(Services.Map.MapService)
 local QuestService = require(Services.QuestService)
 local VotingService = require(script.Parent.VotingService)
+local ShowcasePrep = require(script.Parent.ShowcasePrep)
 local LapService = require(script.Parent.LapService)
 local MatchService = require(script.Parent.MatchService)
 local KartService = require(Services.KartService.Main)
@@ -222,6 +223,39 @@ local function spawnKartsAtMap(players: { Player }): { Player }
 		end
 	end
 
+	-- Face every kart DOWN THE TRACK (toward Checkpoint1), not however the spawn pad
+	-- happens to be rotated. Pad authoring is inconsistent across maps (Desert's local
+	-- -X points down-track, Default/Ocean's -Z does), which left karts spawning sideways
+	-- or backwards. Kart forward is local -X (see MathUtil.forwardFromYaw), so we build
+	-- the spawn CFrame with +X = -trackForward. Falls back to the raw pad pose if the map
+	-- has no Checkpoint1 to aim at.
+	local gridForward: Vector3? = nil
+	do
+		local _, _, gameLogic = MapService:GetCurrent()
+		local cps = gameLogic and gameLogic:FindFirstChild("Checkpoints")
+		local cp1 = cps and cps:FindFirstChild("Checkpoint1")
+		if cp1 and cp1:IsA("BasePart") and #spawnParts > 0 then
+			local sum = Vector3.zero
+			for _, p in spawnParts do
+				sum += p.Position
+			end
+			local d = cp1.Position - sum / #spawnParts
+			local flat = Vector3.new(d.X, 0, d.Z)
+			if flat.Magnitude > 1e-3 then
+				gridForward = flat.Unit
+			end
+		end
+	end
+	local function spawnCFrameFor(part: BasePart): CFrame
+		local top = part.Position + Vector3.new(0, part.Size.Y / 2, 0)
+		if gridForward then
+			local up = Vector3.yAxis
+			local plusX = -gridForward -- kart forward is -X, so local +X = -trackForward
+			return CFrame.fromMatrix(top, plusX, up, plusX:Cross(up))
+		end
+		return part.CFrame + Vector3.new(0, part.Size.Y / 2, 0)
+	end
+
 	-- One kart per pad, capped at MaxPlayers. Extra players sit the round out.
 	local cap = math.min(RoundConfig.MaxPlayers or #spawnParts, #spawnParts)
 	for index, player in ordered do
@@ -233,7 +267,7 @@ local function spawnKartsAtMap(players: { Player }): { Player }
 			continue
 		end
 
-		local floorCFrame = part.CFrame + Vector3.new(0, part.Size.Y / 2, 0)
+		local floorCFrame = spawnCFrameFor(part)
 		participantSpawnFloor[player] = floorCFrame
 		local choice = DataService:Get(player, "EquippedKart") or FALLBACK_KART
 		local model = KartService:SpawnFor(player, choice, floorCFrame)
@@ -435,6 +469,195 @@ local function runRacingPhase(players: { Player }, mapName: string): { any }
 	return results
 end
 
+-- ===== Winner cinematic (PostRace) =====
+-- Side-by-side spacing of the winning karts in the hero line (spawn-grid fallback).
+local SHOWCASE_SPACING = 9
+-- Podium tier offsets (in the Showcase marker's local frame) when a map provides a
+-- GameLogic.Showcase marker but no explicit P1/P2/P3 slot parts. X = sideways (right),
+-- Y = raised height (world up), Z = back (away from the camera/anchor forward). Rank 1
+-- is centred + highest; 2 left, 3 right; 4+ fan out along a back row at ground level.
+-- Y values rest the kart pivot ~2.7 studs (pivot-to-wheel) above each step top; step
+-- tops are at +3 / +2 / +1 above the marker's ground plane, matching the authored
+-- podium geometry. Tune these together with the podium model if a kart floats/sinks.
+local KART_REST = 2.7
+local PODIUM_OFFSETS: { [number]: Vector3 } = {
+	[1] = Vector3.new(0, 3 + KART_REST, 0),
+	[2] = Vector3.new(-8, 2 + KART_REST, 1.5),
+	[3] = Vector3.new(8, 1 + KART_REST, 1.5),
+}
+local PODIUM_BACKROW_SPACING = 8
+local PODIUM_BACKROW_DEPTH = 6
+-- Victory celebration id every winner gets for now. Maps to a VictoryConfig entry on
+-- the client (anim + VFX). Per-player / random selection can replace this later.
+local DEFAULT_CELEBRATION = "cheer"
+-- Grace between firing WinnerShowcase (clients release their local kart control)
+-- and the server planting the hero pose, so the authoritative anchored Body
+-- CFrame is what the now-frozen clients see — not a frame the driver still owned.
+local SHOWCASE_FREEZE_LEAD = 0.25
+
+-- Tiered podium slot for `rank` (1-based, 1 = highest finisher among the winners),
+-- facing the camera. Used when a map has a GameLogic.Showcase marker but no explicit
+-- P1/P2/P3 slot parts. Karts sit AT the tier height — the map's podium geometry is
+-- what they rest on.
+local function podiumCFrame(anchor: CFrame, rank: number): CFrame
+	local o = PODIUM_OFFSETS[rank]
+	if not o then
+		-- 4+ winners (big team): fan out along a back row at ground level.
+		local backIdx = rank - 3
+		local side = if backIdx % 2 == 1 then -1 else 1
+		local mag = math.ceil(backIdx / 2) * PODIUM_BACKROW_SPACING
+		o = Vector3.new(side * mag, KART_REST, PODIUM_BACKROW_DEPTH)
+	end
+	local pos = anchor.Position
+		+ anchor.RightVector * o.X
+		+ Vector3.new(0, o.Y, 0)
+		- anchor.LookVector * o.Z
+	return CFrame.lookAt(pos, pos + anchor.LookVector)
+end
+
+-- Compute the hero formation: where each winning kart should sit, plus the payload
+-- the clients need to drive the orbit camera + banner. Does NOT move karts yet
+-- (see stageWinnerKarts) so we can freeze clients first. Returns nil when nobody won.
+--
+-- Placement priority: (1) a per-map Workspace.CurrentMap.GameLogic.Showcase marker —
+-- if it has explicit child parts P1..Pn those ARE the rank slots; otherwise its CFrame
+-- anchors a computed tiered podium. (2) Fallback: the start-grid hero line (legacy).
+local function buildShowcase(results: { any }, winningTeamId: number?): any?
+	if winningTeamId == nil then
+		return nil
+	end
+
+	-- Winner rows, in result (finish-sorted) order, so index = finish rank.
+	local winners: { any } = {}
+	for _, entry in results do
+		if entry.won then
+			table.insert(winners, {
+				name = entry.name,
+				userId = entry.userId,
+				teamId = entry.teamId,
+				rank = #winners + 1,
+				celebrationId = DEFAULT_CELEBRATION,
+			})
+		end
+	end
+	if #winners == 0 then
+		return nil
+	end
+
+	-- Map ownerUserId -> kart, then order karts to match the winner (finish) order so
+	-- rank 1 really is the top finisher on the podium centre.
+	local kartsFolder = workspace:FindFirstChild("Karts")
+	local kartByOwner: { [number]: Model } = {}
+	if kartsFolder then
+		for _, kart in kartsFolder:GetChildren() do
+			if kart:IsA("Model") then
+				local owner = kart:GetAttribute("OwnerUserId")
+				if typeof(owner) == "number" then
+					kartByOwner[owner] = kart
+				end
+			end
+		end
+	end
+	local winningKarts: { Model } = {}
+	for _, w in winners do
+		local k = kartByOwner[w.userId]
+		if k then
+			table.insert(winningKarts, k)
+		end
+	end
+
+	-- Resolve the podium marker for the current map (optional).
+	local _name, _map, gameLogic = MapService:GetCurrent()
+	local marker = gameLogic and gameLogic:FindFirstChild("Showcase")
+	local markerPart = (marker and marker:IsA("BasePart")) and marker or nil
+	local slotParts: { BasePart } = {}
+	if marker then
+		local i = 1
+		while true do
+			local p = marker:FindFirstChild("P" .. i)
+			if p and p:IsA("BasePart") then
+				table.insert(slotParts, p)
+				i += 1
+			else
+				break
+			end
+		end
+	end
+
+	-- Anchor: the marker's CFrame if present, else the start grid (avg pad + first
+	-- pad facing), else the first winning kart's pose.
+	local anchorCFrame: CFrame
+	if markerPart then
+		anchorCFrame = markerPart.CFrame
+	else
+		local spawnParts = MapService:GetSpawnParts()
+		if #spawnParts > 0 then
+			local sum = Vector3.zero
+			for _, part in spawnParts do
+				sum += part.Position
+			end
+			local center = sum / #spawnParts
+			local floorY = spawnParts[1].Position.Y + spawnParts[1].Size.Y / 2
+			local at = Vector3.new(center.X, floorY, center.Z)
+			anchorCFrame = CFrame.lookAt(at, at + spawnParts[1].CFrame.LookVector)
+		else
+			local body = if #winningKarts > 0 then winningKarts[1]:FindFirstChild("Body") else nil
+			if body and body:IsA("BasePart") then
+				anchorCFrame = CFrame.lookAt(body.Position, body.Position + body.CFrame.LookVector)
+			else
+				anchorCFrame = CFrame.new()
+			end
+		end
+	end
+
+	-- Per-kart slot. Explicit P-parts win; else tiered podium if a marker exists; else
+	-- the legacy flat hero line centred on the anchor.
+	local right = anchorCFrame.RightVector
+	local forward = anchorCFrame.LookVector
+	local n = #winningKarts
+	local placements: { { model: Model, cframe: CFrame, rank: number } } = {}
+	for i, kart in winningKarts do
+		local cf: CFrame
+		if slotParts[i] then
+			cf = slotParts[i].CFrame
+		elseif marker then
+			cf = podiumCFrame(anchorCFrame, i)
+		else
+			local off = (i - 1 - (n - 1) / 2) * SHOWCASE_SPACING
+			local pos = anchorCFrame.Position + right * off
+			cf = CFrame.lookAt(pos, pos + forward)
+		end
+		table.insert(placements, { model = kart, cframe = cf, rank = i })
+	end
+
+	-- Camera focus: the rank-1 kart's slot (raised winner), so the orbit frames the
+	-- champion rather than the geometric centre.
+	local focusPosition = if #placements > 0 then placements[1].cframe.Position else anchorCFrame.Position
+
+	return {
+		placements = placements,
+		payload = {
+			anchorCFrame = anchorCFrame,
+			focusPosition = focusPosition,
+			winners = winners,
+			teamId = winningTeamId,
+			isTeam = currentTeamSize >= 2,
+			duration = RoundConfig.ShowcaseTime,
+		},
+	}
+end
+
+-- Plant the hero pose. Bodies are anchored (server-authoritative), so once the
+-- clients have frozen their local kart views these CFrames are what everyone
+-- sees. The seated riders are welded to the seats and follow the move.
+local function stageWinnerKarts(showcase: any)
+	for _, place in showcase.placements do
+		if place.model.Parent then
+			place.model:PivotTo(place.cframe)
+		end
+	end
+end
+
 local function runRound()
 	-- A crashed previous round (pcall in Start) can skip its cleanup; make sure a
 	-- stale map rescue plane never harasses the lobby.
@@ -496,7 +719,7 @@ local function runRound()
 	Network:FireAllClients("Countdown", 0)
 
 	local results = runRacingPhase(participants, winner)
-	scoreAndAward(results)
+	local winningTeamId = scoreAndAward(results)
 	-- Daily quest progress rides the same result rows (races/laps/wins).
 	for _, entry in results do
 		local p = Players:GetPlayerByUserId(entry.userId)
@@ -506,9 +729,37 @@ local function runRound()
 	end
 
 	broadcastPhase(Enums.Phase.PostRace, RoundConfig.PostRaceTime, { mapName = winner })
+
+	-- CS:GO-style victory cinematic: clients release local kart control, the
+	-- winning karts snap into a hero line, the camera orbits them while the winner
+	-- banner animates in. Then the scoreboard card replaces it. No winner (nobody
+	-- scored) skips straight to the card.
+	local showcase = buildShowcase(results, winningTeamId)
+	local cinematicElapsed = 0
+	if showcase and RoundConfig.ShowcaseTime > 0 then
+		Network:FireAllClients("WinnerShowcase", showcase.payload)
+		task.wait(SHOWCASE_FREEZE_LEAD)
+		-- Clean each winner kart (clear lingering ability effects/scale/rigs) and
+		-- sweep decoy clones BEFORE posing them, so the podium shot is pristine.
+		for _, place in showcase.placements do
+			ShowcasePrep.resetKart(place.model)
+		end
+		ShowcasePrep.sweepClones()
+		local _gName, _gMap, gameLogic = MapService:GetCurrent()
+		ShowcasePrep.revealPodium(gameLogic)
+		stageWinnerKarts(showcase)
+		-- Re-assert once mid-cinematic so any late driver frame can't leave a kart
+		-- out of formation on a client that froze a beat late.
+		task.delay(0.5, function()
+			stageWinnerKarts(showcase)
+		end)
+		task.wait(RoundConfig.ShowcaseTime)
+		cinematicElapsed = SHOWCASE_FREEZE_LEAD + RoundConfig.ShowcaseTime
+	end
+
 	-- RESERVED (race SFX, wire later): client should SoundKit.play("Finish", …) on Scoreboard.
 	Network:FireAllClients("Scoreboard", results)
-	task.wait(math.max(0, RoundConfig.PostRaceTime - MAP_UNLOAD_LEAD_TIME))
+	task.wait(math.max(0, RoundConfig.PostRaceTime - MAP_UNLOAD_LEAD_TIME - cinematicElapsed))
 
 	AdminVehicleSwap.restoreAll()
 	KartService:DespawnAll()
@@ -526,6 +777,7 @@ function RoundService:Init()
 	Network.getRemoteEvent("RoundPhase")
 	Network.getRemoteEvent("Countdown")
 	Network.getRemoteEvent("Scoreboard")
+	Network.getRemoteEvent("WinnerShowcase")
 	Network.getRemoteEvent("KartDriveEnable")
 	Network.getRemoteEvent("RoundPhaseSyncRequest")
 	Network.OnServerEvent("RoundPhaseSyncRequest"):Connect(syncPhaseToPlayer)

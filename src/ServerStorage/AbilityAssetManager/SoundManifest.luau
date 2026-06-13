@@ -108,10 +108,18 @@ return {
 		-- engine / movement
 		{ name = "Car Idle", id = "rbxassetid://102934372423077", looped = true },
 		{ name = "Drive Forward", id = "rbxassetid://130230011783464" },
+		-- Redline: the top-end engine layer EngineAudio crossfades in above Drive
+		-- (higher/whinier). Engine Air Loop: the free-rev whine while airborne.
+		{ name = "Redline", id = "rbxassetid://85626495468779", looped = true },
+		{ name = "Engine Air Loop", id = "rbxassetid://103316529820643", looped = true },
 		{ name = "Reverse Engine", id = "rbxassetid://130318476827216" },
+		-- Turbo kicks: BoostAudio plays "Turbo N" AND "Turbo N v2" layered together.
 		{ name = "Turbo 1", id = "rbxassetid://93235786973883" },
+		{ name = "Turbo 1 v2", id = "rbxassetid://106793382382005" },
 		{ name = "Turbo 2", id = "rbxassetid://129612274235248" },
+		{ name = "Turbo 2 v2", id = "rbxassetid://82356661571852" },
 		{ name = "Turbo 3", id = "rbxassetid://94450491094118" },
+		{ name = "Turbo 3 v2", id = "rbxassetid://125568715057201" },
 		{ name = "Boost Loop", id = "rbxassetid://111970044180088", looped = true },
 		-- tyres / surface
 		{ name = "Drift Skid", id = "rbxassetid://127640952499743" },
@@ -134,6 +142,13 @@ return {
 		{ name = "TNT Fuse", id = "rbxassetid://103607738665997" },
 		{ name = "Tripmine Explosion", id = "rbxassetid://86768467751517" },
 		{ name = "Volta", id = "rbxassetid://96911548069188" },
+		-- parked turbo-kick candidates (the dump's "Maybe Turbo" pair) — ids saved;
+		-- swap one into a "Turbo N"/"Turbo N v2" slot above once you've picked it.
+		{ name = "Turbo Alt A", id = "rbxassetid://82685932934779" }, -- "Maybe Turbo idk"
+		{ name = "Turbo Alt B", id = "rbxassetid://71636860075833" }, -- "Maybe Turbo idkas well"
+		-- looped alternative to "Reverse Engine" (the dump's "Reverse Loop"); rehome
+		-- onto Reverse Engine's id if it sounds better in the kart.
+		{ name = "Reverse Loop", id = "rbxassetid://123675018458924", looped = true },
 	},
 
 	-- ── TODO: abilities the code asks for but the dump had no clear sound for ──

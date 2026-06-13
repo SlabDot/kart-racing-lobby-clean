@@ -4,6 +4,10 @@
 --[[@description: Round/game-loop tunables read by RoundService. Not hot-applied; a running round keeps the values live at its start. ]]
 
 return {
+	-- Global default laps per race. A map overrides it with its own MapConfig.LapGoal;
+	-- otherwise every race runs this many laps. (One knob for "how many laps per game".)
+	DefaultLapGoal = 3,
+
 	MinPlayers = 1,
 	-- Effective racer cap is min(MaxPlayers, #SpawnLocations); excess players sit out in the lobby.
 	MaxPlayers = 12,
@@ -18,7 +22,13 @@ return {
 	-- Once the FIRST racer hits the map's LapGoal, everyone else has this long to
 	-- finish before the race is called (MaxRaceTime stays the hard cap).
 	FinishGraceTime = 20,
-	PostRaceTime = 8,
+	-- Post-race window. Must fit the winner cinematic (ShowcaseTime) plus the
+	-- scoreboard card that follows it, with MAP_UNLOAD_LEAD_TIME headroom.
+	PostRaceTime = 14,
+	-- Length of the CS:GO-style victory cinematic (orbit around the winning karts
+	-- + winner banner) that plays at the very start of PostRace, before the
+	-- scoreboard card. Set to 0 to skip the cinematic and go straight to the card.
+	ShowcaseTime = 6,
 	VoteCandidateCount = 3,
 	WarningEffectStartingTime = 10,
 
@@ -26,7 +36,7 @@ return {
 	-- this map every round (single-player auto-play / iteration). Set to nil to
 	-- restore the normal pick-candidates → vote → load flow. The name must be a
 	-- MapConfig key with a matching Folder in ReplicatedStorage.Assets.Maps.
-	ForcedMap = "Desert",
+	ForcedMap = nil,
 
 	-- Default team size when unoverridden. 0/1 = free-for-all; 2 = 2v2, etc. Production reads teamSize from lobby TeleportData; this is the standalone fallback.
 	TeamSize = 0,

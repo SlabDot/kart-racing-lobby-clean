@@ -40,6 +40,7 @@ end)()
 local InputGather = require(script.Parent:WaitForChild("InputGather"))
 local DebugHUD = require(script.Parent:WaitForChild("DebugHUD"))
 local WheelAnimator = require(script.Parent:WaitForChild("WheelAnimator"))
+local DriverAnimator = require(script.Parent:WaitForChild("DriverAnimator"))
 local AbilityClient = require(script.Parent:WaitForChild("AbilityClient"))
 local Karts = require(ReplicatedStorage:WaitForChild("Shared")
 	:WaitForChild("Abilities"):WaitForChild("Util"):WaitForChild("Karts"))
@@ -53,7 +54,7 @@ local DriftSparks = require(script.Parent:WaitForChild("DriftSparks"))
 local RevFX = require(script.Parent:WaitForChild("RevFX"))
 local EngineAudio = require(script.Parent:WaitForChild("EngineAudio"))
 local BoostAudio = require(script.Parent:WaitForChild("BoostAudio"))
-local SpeedHUD = require(script.Parent:WaitForChild("SpeedHUD"))
+local KartHUD = require(script.Parent:WaitForChild("KartHUD"))
 local CollisionFX = require(script.Parent:WaitForChild("CollisionFX"))
 local RemoteContactProvider = require(script.Parent:WaitForChild("RemoteContactProvider"))
 local KartDebug = require(script.Parent:WaitForChild("KartDebug"))
@@ -282,6 +283,14 @@ function OwnKartView.attach(kartModel: Model, kartId: string): Handle
 	local coinsAttr = kartModel:GetAttribute("Coins")
 	if typeof(coinsAttr) == "number" then state.coins = coinsAttr end
 
+	-- Server sets CatchupBonus (rubber-band top-speed bonus) by race position; mirror it.
+	viewTrove:Connect(kartModel:GetAttributeChangedSignal("CatchupBonus"), function()
+		local n = kartModel:GetAttribute("CatchupBonus")
+		state.catchupBonus = if typeof(n) == "number" then n else 0
+	end)
+	local catchupAttr = kartModel:GetAttribute("CatchupBonus")
+	state.catchupBonus = if typeof(catchupAttr) == "number" then catchupAttr else 0
+
 	-- Seed boost magnitude so KartFX has a value on the first boost frame.
 	if snapshotBoostMagnitudeFallback > 0 then
 		state.boostMagnitude = math.max(state.boostMagnitude, 0)
@@ -429,6 +438,8 @@ function OwnKartView.attach(kartModel: Model, kartId: string): Handle
 	-- ===== Cosmetics =====
 	local getInput = function() return latestInput end
 	local wheelHandle = WheelAnimator.attach(kartModel, state, getInput, stats)
+	-- Player (R15 driver) sit/steer/brake animation, run locally; replicates to peers.
+	local driverAnimHandle = DriverAnimator.attach(kartModel, state, getInput, kartId)
 	local tiltHandle = ChassisTilt.attach(kartModel, state)
 	local fxHandle = KartFX.attach(kartModel, state, getInput)
 	-- Boost flames (drift release / panels / NitroBoost) fire off boost state.
@@ -441,12 +452,13 @@ function OwnKartView.attach(kartModel: Model, kartId: string): Handle
 	local engineAudioHandle = EngineAudio.attach(kartModel, state, stats)
 	-- Boost/nitro audio: tiered drift-release kick + sustained boost loop.
 	local boostAudioHandle = BoostAudio.attach(kartModel, state, stats)
-	-- Bottom-center speedometer.
-	local speedHudHandle = SpeedHUD.attach(state, stats)
+	-- Speedometer — drives the authored StarterGui.KartHUD.
+	local speedHudHandle = KartHUD.attach(state, stats)
 	collisionFxHandle = CollisionFX.attach(kartModel)
 	local abilityHandle = AbilityClient.attach(state)
 	KartCamera.start(kartModel, state, stats)
 	viewTrove:Add(function() wheelHandle.detach() end)
+	viewTrove:Add(function() driverAnimHandle.detach() end)
 	viewTrove:Add(function() tiltHandle.detach() end)
 	viewTrove:Add(function() fxHandle.detach() end)
 	viewTrove:Add(function() nitroHandle.detach() end)

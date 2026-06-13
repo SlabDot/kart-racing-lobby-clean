@@ -6,6 +6,11 @@
 --[[@description:
 	Top-left overlay mirroring live kart state for debugging. An extra ground-probe
 	panel toggles on the "Kart_GroundY" attribute; its labels build lazily on first show.
+
+	The VISUALS are AUTHORED at StarterGui.KartDebugHUD (a Root frame holding one TextLabel
+	per stat row, named by key — main rows visible, GY_* ground rows hidden). This driver
+	just finds those labels and drives their text/visibility; restyle freely in Studio. A
+	missing GUI disables the HUD gracefully.
 ]]
 
 local Players = game:GetService("Players")
@@ -15,6 +20,7 @@ local Shared = ReplicatedStorage:WaitForChild("Shared")
 local Kart = Shared:WaitForChild("Kart")
 local Types = require(Kart:WaitForChild("Types"))
 local MathUtil = require(Kart:WaitForChild("MathUtil"))
+local HudScale = require(script.Parent.Parent:WaitForChild("HudScale"))
 
 local DebugHUD = {}
 
@@ -54,45 +60,34 @@ local ROWS: { { key: string, fmt: (Types.KartState) -> string } } = {
 local GROUND_ROWS = { "GY_KartY", "GY_Normal", "GY_NormalAngle", "GY_Surface" }
 
 local gui: ScreenGui? = nil
+local root: Instance? = nil
 local rowLabels: { [string]: TextLabel } = {}
 local groundShown = false
-
-local function newRow(parent: ScreenGui, key: string, y: number): TextLabel
-	local l = Instance.new("TextLabel")
-	l.Name = key
-	l.Size = UDim2.fromOffset(380, 22)
-	l.Position = UDim2.fromOffset(12, y)
-	l.BackgroundColor3 = Color3.new(0, 0, 0)
-	l.BackgroundTransparency = 0.4
-	l.BorderSizePixel = 0
-	l.Font = Enum.Font.Code
-	l.TextSize = 16
-	l.TextColor3 = Color3.fromRGB(220, 220, 220)
-	l.TextXAlignment = Enum.TextXAlignment.Left
-	l.Text = key .. ":"
-	l.Parent = parent
-	return l
-end
 
 function DebugHUD.create()
 	if gui then return end
 	local pg = Players.LocalPlayer:WaitForChild("PlayerGui")
-	local g = Instance.new("ScreenGui")
-	g.Name = "KartDebugHUD"
-	g.ResetOnSpawn = false
-	g.Parent = pg
+	-- Authored GUI (StarterGui.KartDebugHUD). Missing → disable the HUD gracefully.
+	local g = pg:WaitForChild("KartDebugHUD", 10) :: ScreenGui?
+	local r = g and g:FindFirstChild("Root")
+	if not (g and r) then
+		warn("[DebugHUD] StarterGui.KartDebugHUD missing expected structure; HUD disabled")
+		return
+	end
 	gui = g
-	for i, row in ROWS do
-		rowLabels[row.key] = newRow(g, row.key, TOP_PAD + (i - 1) * ROW_HEIGHT)
+	root = r
+	-- Shrink the stat stack on small / mobile viewports.
+	HudScale.attach(r :: GuiObject)
+	for _, row in ROWS do
+		rowLabels[row.key] = r:FindFirstChild(row.key, true) :: TextLabel
 	end
 end
 
 local function ensureGroundRows()
-	if not gui or rowLabels.GY_KartY then return end
-	-- Stacked under the main rows with a one-row gap.
-	local baseY = TOP_PAD + (#ROWS + 1) * ROW_HEIGHT
-	for i, key in GROUND_ROWS do
-		rowLabels[key] = newRow(gui, key, baseY + (i - 1) * ROW_HEIGHT)
+	if not root or rowLabels.GY_KartY then return end
+	-- Find the authored (hidden) ground rows on first show.
+	for _, key in GROUND_ROWS do
+		rowLabels[key] = (root :: Instance):FindFirstChild(key, true) :: TextLabel
 	end
 end
 

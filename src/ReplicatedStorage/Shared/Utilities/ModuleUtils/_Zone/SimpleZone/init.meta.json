@@ -1,0 +1,8 @@
+{
+  "properties": {
+    "Attributes": {
+      "ClientOnlyDetectLocalPlayer": true
+    },
+    "Sandboxed": true
+  }
+}

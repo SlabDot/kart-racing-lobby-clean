@@ -28,8 +28,7 @@ local MobileHud = require(script:WaitForChild("MobileHud"))
 local OwnKartView = require(script:WaitForChild("OwnKartView"))
 local RemoteKartView = require(script:WaitForChild("RemoteKartView"))
 local TeammateMarker = require(script:WaitForChild("TeammateMarker"))
-local TeamSwitchHUD = require(script:WaitForChild("TeamSwitchHUD"))
-local KartSwitchHUD = require(script:WaitForChild("KartSwitchHUD"))
+local UiConfig = require(script.Parent:WaitForChild("UiConfig"))
 
 local FALLBACK_KART_ID = "Default"
 local IDENTITY_WAIT = 5
@@ -53,6 +52,10 @@ local KartController = {}
 local byModel: { [Model]: KartEntry } = {}
 local byOwner: { [number]: KartEntry } = {}
 local waiting: { [Model]: boolean } = {}
+-- While true, every kart view is detached and none rebind. Used by the PostRace
+-- winner cinematic so the server's authoritative (anchored) Body pose is the
+-- single source of truth — no local sim / RemoteKartView fighting the hero line.
+local frozen = false
 
 -- Read OwnerUserId (nil until replicated) and KartId (falls back to default skin) off a kart model.
 local function resolveIdentity(model: Model): (number?, string)
@@ -97,7 +100,7 @@ function bindView(model: Model, ownerUserId: number, kartId: string)
 end
 
 local function onKartAdded(model: Model)
-	if byModel[model] or waiting[model] then return end
+	if frozen or byModel[model] or waiting[model] then return end
 
 	local owner, kartId = resolveIdentity(model)
 	if owner ~= nil then
@@ -139,9 +142,30 @@ local function onKartRemoved(model: Model)
 	entry.handle.detach()
 end
 
+-- Detach every kart view (stops local sim, chase camera, and spectator pose
+-- writes) and block rebinds, handing kart poses to the server for the cinematic.
+function KartController.freezeAll()
+	frozen = true
+	for model, entry in byModel do
+		byModel[model] = nil
+		if byOwner[entry.ownerUserId] == entry then
+			byOwner[entry.ownerUserId] = nil
+		end
+		entry.handle.detach()
+	end
+end
+
+-- Re-enable view binding. Karts present at this point have no view; the next
+-- round's freshly spawned karts (the normal case) bind cleanly via ChildAdded.
+function KartController.unfreeze()
+	frozen = false
+end
+
 function KartController:Init()
 	InputGather.startListening()
-	DebugHUD.create()
+	if UiConfig.Debug then
+		DebugHUD.create() -- single debug overlay, off by default (UiConfig.Debug)
+	end
 	AbilityHUD.attach()
 	StatsMenu.attach()
 	AdminPanel.attach()
@@ -176,8 +200,6 @@ function KartController:Start()
 	end
 
 	TeammateMarker.start()
-	TeamSwitchHUD.start()
-	KartSwitchHUD.start()
 end
 
 return KartController

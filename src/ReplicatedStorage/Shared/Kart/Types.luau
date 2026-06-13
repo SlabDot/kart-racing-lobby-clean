@@ -76,6 +76,9 @@ export type KartState = {
 	bounceStunTicksRemaining: number,
 	sustainTimer: number,
 	sustainBonus: number,
+	-- Rubber-band catch-up: studs/s added to top speed, mirrored from the server-set
+	-- CatchupBonus kart attribute (scaled by race position). 0 for the leader.
+	catchupBonus: number,
 	-- Brakes disabled (CutTheBrakes). Maintained each tick from the replicated
 	-- Effect_BrakesCut_Until attribute; when true the integrator ignores brake input
 	-- so the kart can only coast down.

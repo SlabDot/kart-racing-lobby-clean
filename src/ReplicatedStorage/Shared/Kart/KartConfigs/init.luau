@@ -25,6 +25,7 @@ export type PerKart = {
 	Name: string,
 	Description: string,
 	Icon: string,
+	Rarity: string?, -- display tier for shop/selector UI (defaults to "Common" if omitted)
 
 	BaseTopSpeed: number,
 	BaseAccel: number,
@@ -112,6 +113,13 @@ export type Descriptor = {
 	Name: string,
 	Description: string,
 	Icon: string,
+	Rarity: string,
+	-- Headline stats surfaced by the selector UI (the Info rows). Pulled straight
+	-- from PerKart so the UI needs no spawned model to render a card.
+	BaseTopSpeed: number,
+	BaseAccel: number,
+	BrakeAccel: number,
+	Mass: number,
 }
 
 local KartConfigs = {}
@@ -157,6 +165,11 @@ local function descriptorFrom(p: PerKart): Descriptor
 		Name = p.Name,
 		Description = p.Description,
 		Icon = p.Icon,
+		Rarity = p.Rarity or "Common",
+		BaseTopSpeed = p.BaseTopSpeed,
+		BaseAccel = p.BaseAccel,
+		BrakeAccel = p.BrakeAccel,
+		Mass = p.Mass,
 	}
 end
 

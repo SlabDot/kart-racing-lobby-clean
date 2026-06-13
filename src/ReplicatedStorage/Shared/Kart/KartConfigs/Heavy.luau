@@ -8,6 +8,7 @@ return {
 	Name = "Heavy",
 	Description = "Higher mass and bigger drift payoffs. Lazier steering.",
 	Icon = "🚚",
+	Rarity = "Common",
 
 	BaseTopSpeed = 92,
 	BaseAccel = 18,

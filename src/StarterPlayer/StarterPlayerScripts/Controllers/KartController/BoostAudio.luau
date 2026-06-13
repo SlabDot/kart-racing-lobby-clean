@@ -3,8 +3,9 @@
 --@title: BoostAudio
 --[[@description:
 	Own-kart boost / nitro SFX, driven by the live integrator state:
-	  * Turbo KICK — the instant a drift-release mini-turbo fires, a one-shot
-	    "Turbo <tier>" picked by the drift tier reached (1/2/3). Gated on the boost
+	  * Turbo KICK — the instant a drift-release mini-turbo fires, a layered pair
+	    "Turbo <tier>" + "Turbo <tier> v2" picked by the drift tier reached (1/2/3).
+	    Both are optional, so a missing v2 just leaves the v1 kick. Gated on the boost
 	    actually being granted (boostTimer rising) so a slow / stunned drift cancel
 	    that earns no boost stays silent.
 	  * Boost LOOP — a sustained "Boost Loop" that rises while ANY boost is active
@@ -26,8 +27,10 @@ export type Handle = { detach: () -> () }
 
 local LOOP_NAME = "Boost Loop"
 local KICK_PREFIX = "Turbo " -- + tier (1/2/3) -> "Turbo 1" etc. in SoundLibrary
+local KICK_V2_SUFFIX = " v2" -- layered on top: "Turbo 1 v2" etc. (fuller NOS fwoosh+backfire)
 local LOOP_MAX_VOLUME = 0.45
-local KICK_VOLUME = 0.6
+local KICK_VOLUME = 0.55 -- primary (v1) kick
+local KICK_V2_VOLUME = 0.4 -- layered v2 kick, quieter so the stacked pair doesn't clip
 local VOLUME_TAU = 0.06
 
 local alpha = MathUtil.expAlpha
@@ -75,7 +78,12 @@ function BoostAudio.attach(kartModel: Model, state: any, _stats: any): Handle
 		-- the sustain.)
 		if boosting and not prevBoosting then
 			if lastTier > 0 then
-				SoundKit.play(KICK_PREFIX .. math.clamp(lastTier, 1, 3), body, KICK_VOLUME)
+				local tier = math.clamp(lastTier, 1, 3)
+				-- Layer v1 + v2 of this tier's kick for a fuller fwoosh+backfire. Each is
+				-- optional (SoundKit.play no-ops if absent), so a missing v2 just leaves
+				-- the v1 kick on its own.
+				SoundKit.play(KICK_PREFIX .. tier, body, KICK_VOLUME)
+				SoundKit.play(KICK_PREFIX .. tier .. KICK_V2_SUFFIX, body, KICK_V2_VOLUME)
 			end
 			lastTier = 0 -- consumed
 		end

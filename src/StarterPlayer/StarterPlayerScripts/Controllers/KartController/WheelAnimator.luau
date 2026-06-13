@@ -73,7 +73,9 @@ function WheelAnimator.attach(
 	end
 
 	-- Radius drives the roll rate; fall back to 1 stud if the reference wheel is missing.
-	local refWheel = kartModel:WaitForChild("WheelFL", 2) :: BasePart?
+	-- FindFirstChild (not WaitForChild): Body already replicated above, so blocking here
+	-- just stalls the kart for seconds when a model has no wheels.
+	local refWheel = kartModel:FindFirstChild("WheelFL") :: BasePart?
 	local radius = if refWheel then refWheel.Size.X / 2 else 1.0
 	if not refWheel then
 		warn("[WheelAnimator] WheelFL missing; roll rate defaulting to radius 1.0")
@@ -81,7 +83,7 @@ function WheelAnimator.attach(
 
 	local wheels: { Wheel } = {}
 	for _, def in WHEEL_JOINTS do
-		local joint = body:WaitForChild(def.name, 2) :: Motor6D?
+		local joint = body:FindFirstChild(def.name) :: Motor6D?
 		if joint then
 			table.insert(wheels, { joint = joint, front = def.front, roll = 0 })
 		else

@@ -9,7 +9,7 @@ local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local Shared = ReplicatedStorage.Shared
 local Network = require(Shared.Network)
 
-local SELECTED_COLOR = Color3.fromRGB(80, 160, 120)
+local SELECTED_COLOR = Color3.fromRGB(20, 75, 100) -- cyan-tinted "your vote" highlight
 
 local VotingController = {}
 
@@ -98,7 +98,7 @@ local function buildDefaultTemplate(): TextButton
 	local card = Instance.new("TextButton")
 	card.Name = "MapButtonTemplate"
 	card.Size = UDim2.new(1, -8, 0, 64)
-	card.BackgroundColor3 = Color3.fromRGB(35, 38, 50)
+	card.BackgroundColor3 = Color3.fromRGB(18, 21, 28)
 	card.BorderSizePixel = 0
 	card.Text = ""
 	card.AutoButtonColor = true

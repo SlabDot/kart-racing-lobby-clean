@@ -26,6 +26,7 @@ local ReplicatedStorage = game:GetService("ReplicatedStorage")
 
 local DataService = require(ServerScriptService.Services.DataService)
 local AdminAuth = require(ServerScriptService.Services.AdminAuth)
+local LapService = require(ServerScriptService.Services.Round.LapService)
 local AbilityConfigs = require(ReplicatedStorage.Shared.Abilities)
 local AbilityShopConfig = require(ReplicatedStorage.Config.AbilityShopConfig)
 local AbilitySlotConfig = require(ReplicatedStorage.Shared.Abilities.Util.AbilitySlotConfig)
@@ -115,6 +116,12 @@ local function sanitizeAct(raw: any)
 end
 
 function AbilityService.tryActivate(player: Player, abilityId: string, act: any?): (boolean, string?, number)
+	-- Race-only: abilities can't be cast while the round is waiting (lobby / intermission /
+	-- countdown). IsRacing() goes true at GO and false at race end. (Admin forceActivate
+	-- bypasses this — it doesn't go through tryActivate.)
+	if not LapService:IsRacing() then
+		return false, "not-racing", 0
+	end
 	if not DataService:GetProfile(player) then
 		return false, "no-profile", 0
 	end

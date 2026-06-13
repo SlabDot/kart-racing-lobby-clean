@@ -110,7 +110,7 @@ function GroundedStep.run(state, input, surface, stats, dt, world, ctx): boolean
 		state.sustainTimer = 0
 		state.sustainBonus = math.max(0, state.sustainBonus - stats.SustainBoostRampDownRate * dt)
 	end
-	local topSpeed = (stats.BaseTopSpeed + boostBonus + state.sustainBonus) * coinFactor * speedMult
+	local topSpeed = (stats.BaseTopSpeed + boostBonus + state.sustainBonus + state.catchupBonus) * coinFactor * speedMult
 	local v = state.velocity
 	-- Surface grip: scales how fast the kart bleeds/brakes to a stop. < 1 on loose
 	-- surfaces (sand/ice) so you slide and take longer to stop; 1 on road.
