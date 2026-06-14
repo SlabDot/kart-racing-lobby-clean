@@ -1,0 +1,184 @@
+--!strict
+--@title: MusicController
+--[[@description:
+	Client music manager. Listens to the RoundPhase broadcast and keeps the track
+	set mapped in Config.MusicConfig playing for the current phase: same set
+	across a transition keeps the song going, a different set volume-crossfades.
+	Tracks resolve from Shared.SoundLibrary by name (SoundKit) or from raw
+	"rbxassetid://" entries; an unresolvable set just stays silent (music is an
+	upgrade, never a dependency). All Sounds route through one SoundService
+	"Music" SoundGroup so volume / mute is a single fader.
+
+	API (for a future settings menu):
+		MusicController:SetVolume(scale: number)  -- 0..1 master music level
+		MusicController:SetMuted(muted: boolean)
+]]
+
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local SoundService = game:GetService("SoundService")
+local TweenService = game:GetService("TweenService")
+
+local Shared = ReplicatedStorage.Scripts
+local Config = ReplicatedStorage.Config
+
+local Network = require(Shared.Network)
+local SoundKit = require(Shared.SoundKit)
+local MusicConfig = require(Config.MusicConfig)
+
+local MusicController = {}
+
+local musicGroup: SoundGroup
+local currentSetName: string? = nil
+local currentSound: Sound? = nil
+local currentTrackIndex = 0
+local endedConn: RBXScriptConnection? = nil
+-- Generation token: every set change bumps it so stale Ended/fade callbacks
+-- from the previous set can't advance or stop the new one.
+local generation = 0
+local muted = false
+local warnedSets: { [string]: boolean } = {}
+
+local function fadeInfo(): TweenInfo
+	return TweenInfo.new(MusicConfig.CrossfadeTime, Enum.EasingStyle.Linear)
+end
+
+-- Resolve one config entry to an owned, unparented Sound (nil if unplayable).
+local function resolveTrack(entry: string): Sound?
+	if entry:match("^rbxassetid://") then
+		local s = Instance.new("Sound")
+		s.SoundId = entry
+		s.Volume = MusicConfig.DefaultTrackVolume
+		return s
+	end
+	return SoundKit.get(entry)
+end
+
+local function pickNextIndex(count: number): number
+	if count <= 1 then
+		return 1
+	end
+	if not MusicConfig.Shuffle then
+		return (currentTrackIndex % count) + 1
+	end
+	if currentTrackIndex == 0 then
+		return math.random(1, count)
+	end
+	local idx = math.random(1, count - 1)
+	if idx >= currentTrackIndex then
+		idx += 1
+	end
+	return idx
+end
+
+local function fadeOutAndStop(sound: Sound)
+	local tween = TweenService:Create(sound, fadeInfo(), { Volume = 0 })
+	tween.Completed:Once(function()
+		sound:Stop()
+		sound:Destroy()
+	end)
+	tween:Play()
+end
+
+local playTrack -- forward decl: playTrack and the Ended advance recurse
+
+playTrack = function(setName: string)
+	local tracks = MusicConfig.Sets[setName]
+	if not tracks or #tracks == 0 then
+		return
+	end
+
+	-- Try every track once, starting from the shuffled pick, so one bad entry
+	-- doesn't silence a set that has playable siblings.
+	local myGen = generation
+	local count = #tracks
+	local idx = pickNextIndex(count)
+	for attempt = 1, count do
+		local tryIdx = ((idx + attempt - 2) % count) + 1
+		local sound = resolveTrack(tracks[tryIdx])
+		if sound then
+			currentTrackIndex = tryIdx
+			local targetVolume = sound.Volume
+			sound.Volume = 0
+			sound.Looped = false
+			sound.SoundGroup = musicGroup
+			sound.Name = `Music_{setName}_{tryIdx}`
+			sound.Parent = SoundService
+			sound:Play()
+			TweenService:Create(sound, fadeInfo(), { Volume = targetVolume }):Play()
+			currentSound = sound
+			endedConn = sound.Ended:Once(function()
+				sound:Destroy()
+				if generation == myGen then
+					currentSound = nil
+					playTrack(setName)
+				end
+			end)
+			return
+		end
+	end
+	if not warnedSets[setName] then
+		warnedSets[setName] = true
+		warn(`[MusicController] no playable track in set '{setName}' (SoundLibrary missing entries?); staying silent`)
+	end
+end
+
+local function switchToSet(setName: string?)
+	if setName == currentSetName then
+		return
+	end
+	currentSetName = setName
+	generation += 1
+	currentTrackIndex = 0
+	if endedConn then
+		endedConn:Disconnect()
+		endedConn = nil
+	end
+	if currentSound then
+		fadeOutAndStop(currentSound)
+		currentSound = nil
+	end
+	if setName then
+		playTrack(setName)
+	end
+end
+
+local function onRoundPhase(payload: any)
+	local phase = if type(payload) == "table" then payload.phase else nil
+	if type(phase) ~= "string" then
+		return
+	end
+	switchToSet(MusicConfig.PhaseSets[phase])
+end
+
+function MusicController:SetVolume(scale: number)
+	MusicConfig.Volume = math.clamp(scale, 0, 1)
+	if not muted then
+		musicGroup.Volume = MusicConfig.Volume
+	end
+end
+
+function MusicController:SetMuted(value: boolean)
+	muted = value
+	musicGroup.Volume = if muted then 0 else MusicConfig.Volume
+end
+
+function MusicController:Init()
+	local existing = SoundService:FindFirstChild("Music")
+	if existing and existing:IsA("SoundGroup") then
+		musicGroup = existing
+	else
+		musicGroup = Instance.new("SoundGroup")
+		musicGroup.Name = "Music"
+		musicGroup.Parent = SoundService
+	end
+	musicGroup.Volume = MusicConfig.Volume
+end
+
+function MusicController:Start()
+	Network.OnClientEvent("RoundPhase"):Connect(onRoundPhase)
+	-- Before the first phase broadcast lands (fresh join mid-intermission),
+	-- default to the lobby mood instead of silence.
+	switchToSet(MusicConfig.PhaseSets.Intermission)
+end
+
+return MusicController

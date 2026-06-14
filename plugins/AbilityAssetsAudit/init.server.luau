@@ -5,7 +5,7 @@
 
 	Adds a toolbar button that opens a panel listing every ability and
 	every asset slot it expects. Slots that resolve to an Instance under
-	ReplicatedStorage.Shared.AbilityAssets are marked ✓; missing slots
+	ReplicatedStorage.Assets.AbilityAssets are marked ✓; missing slots
 	are marked ✗ so artists can see what still needs authoring.
 
 	Slot data is DERIVED from ability source code at scan time — the
@@ -35,12 +35,12 @@ type AbilityEntry = {
 
 local ROOT_NAME = "AbilityAssets"
 local ABILITIES_NAME = "Abilities"
-local SHARED_NAME = "Shared"
+local SHARED_NAME = "Scripts"
 
 local function getRoot(): Folder?
-	local shared = ReplicatedStorage:FindFirstChild(SHARED_NAME)
-	if not shared then return nil end
-	local root = shared:FindFirstChild(ROOT_NAME)
+	local assets = ReplicatedStorage:FindFirstChild("Assets")
+	if not assets then return nil end
+	local root = assets:FindFirstChild(ROOT_NAME)
 	return if root and root:IsA("Folder") then root else nil
 end
 
@@ -357,7 +357,7 @@ local function render()
 		warn.Font = Enum.Font.Gotham
 		warn.TextSize = 13
 		warn.TextColor3 = Color3.fromRGB(255, 180, 100)
-		warn.Text = "Could not load AbilityConfigs. Make sure ReplicatedStorage.Shared.Abilities exists and sync your project (Rojo)."
+		warn.Text = "Could not load AbilityConfigs. Make sure ReplicatedStorage.Scripts.Abilities exists and sync your project (Rojo)."
 		warn.LayoutOrder = 0
 		warn.Parent = scrolling
 		summary.Text = "—"
@@ -373,7 +373,7 @@ local function render()
 		warn.Font = Enum.Font.Gotham
 		warn.TextSize = 12
 		warn.TextColor3 = Color3.fromRGB(255, 180, 100)
-		warn.Text = "ReplicatedStorage.Shared.AbilityAssets not found. All slots will show as missing."
+		warn.Text = "ReplicatedStorage.Assets.AbilityAssets not found. All slots will show as missing."
 		warn.LayoutOrder = 0
 		warn.Parent = scrolling
 	end

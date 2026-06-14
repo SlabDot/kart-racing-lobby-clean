@@ -67,7 +67,7 @@ MAD STUDIO
 
 ----- Dependencies -----
 
-local ReplicaShared = game:GetService("ReplicatedStorage").Shared.ReplicaShared
+local ReplicaShared = game:GetService("ReplicatedStorage").Scripts.ReplicaShared
 local Remote = require(ReplicaShared.Remote)
 local Signal = require(ReplicaShared.Signal)
 local Maid = require(ReplicaShared.Maid)

@@ -5,21 +5,17 @@
 	Server-side lap counting + live race standings, from a single ~12 Hz poll of kart
 	positions (reliable at high speed; a thin .Touched gate tunnels).
 
-	CHECKPOINT-VALIDATED LAPS — robust against shortcuts AND reverse-cheats:
-	  * FORGIVING SEQUENTIAL checkpoints: each racer advances `nextCp` to the FURTHEST gate they actually reach within
-	    GameLogic.Checkpoint[nextCp] (within CHECKPOINT_RADIUS). You can't tag gates out of
-	    order backward; a forward gate that did not register never strands you, while genuinely
-	    jumped gates tally as misses so a real cut or reverse is still rejected. Abilities are fine (caught at
-	    12 Hz × 60 studs); it doesn't teleport you past it.
-	  * DIRECTIONAL SWEPT finish line: a lap registers on a forward sign-change of the signed
-	    distance to the finish plane, within a lateral band (cross AT the line). Forward-only
-	    (reversing over the line does nothing) and never tunnels at any speed.
-	  * A finish crossing counts a lap only when `nextCp > N` (all gates cleared in order).
-	    Crossing at the very start (nextCp==1, leaving the grid) is silently ignored; a
-	    partial-then-cut crossing nudges (LapRejected).
-	  Maps with NO checkpoints fall back to a plain directional finish crossing.
+	Checkpoint-validated laps, robust against shortcuts and reverse-cheats:
+	  * Forgiving sequential checkpoints: nextCp advances to the furthest gate the racer
+	    is inside (CHECKPOINT_RADIUS). Skipped gates tally as misses; up to
+	    MAX_CHECKPOINT_MISS are tolerated, beyond that the lap is rejected (LapRejected).
+	  * Directional swept finish line: a lap counts on a forward sign-change of signed
+	    distance to the finish plane, within a lateral band. Forward-only, never tunnels.
+	  * A crossing counts a lap only with all gates cleared; the grid-leaving crossing
+	    (nextCp==1) is ignored.
+	  Maps with no checkpoints fall back to a plain directional finish crossing.
 
-	A racer who reaches the LapGoal is FINISHED (result locks: finish position + time).
+	Reaching LapGoal locks a racer's result (finish position + time).
 
 	Remotes:
 		LapUpdated (S->C)     { userId, lap, lapGoal }
@@ -35,7 +31,7 @@ local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local ServerScriptService = game:GetService("ServerScriptService")
 
-local Shared = ReplicatedStorage.Shared
+local Shared = ReplicatedStorage.Scripts
 local Config = ReplicatedStorage.Config
 
 local Network = require(Shared.Network)
@@ -232,9 +228,8 @@ local function advanceAndDetect(positions: { [number]: Vector3 })
 		local pos = positions[state.userId]
 		if not pos then continue end
 
-		-- Forward-only progress: reaching ANY gate from nextCp onward advances you straight to
-		-- the furthest one you are inside, so a gate that did not register (a fast or boosted
-		-- pass, an off-line clip, a 12 Hz poll between frames) never strands you. Genuinely jumped gates still tally as misses, so a real cut or reverse is caught by the lap check below.
+		-- Forward-only: advance to the furthest gate we're inside, so an unregistered
+		-- gate never strands the racer. Jumped gates tally as misses (caught below).
 		if n > 0 and state.nextCp <= n then
 			local reached: number? = nil
 			for i = state.nextCp, n do

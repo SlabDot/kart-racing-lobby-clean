@@ -1,14 +1,10 @@
 --!strict
 --@title: QuestConfig
 --[[@description:
-	Daily quest definitions + the play-streak bonus, shared by QuestService
-	(progress/rewards, server) and QuestsController (panel UI, client).
-
-	Each quest tracks one race stat (`stat` is fed by QuestService from race
-	results): "races" = races played, "laps" = laps completed, "wins" = races won.
-	Rewards auto-claim the moment the target is hit, multiplied by the streak:
-	consecutive UTC days played add StreakBonusPerDay each (capped), so the more
-	days in a row you show up, the more every quest pays.
+	Daily quest definitions + play-streak bonus, shared by QuestService (server) and
+	QuestsController (client UI). Each quest tracks one race `stat` ("races"/"laps"/"wins")
+	and auto-claims when the target is hit. Rewards scale by streak: consecutive UTC days
+	played add StreakBonusPerDay each, capped at StreakBonusCap.
 ]]
 
 return {

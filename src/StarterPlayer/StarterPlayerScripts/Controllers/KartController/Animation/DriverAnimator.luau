@@ -1,0 +1,315 @@
+--!strict
+--@title: DriverAnimator
+--@author: Catalinz9
+--@copyright: (c) 2026 Catalinz9. All Rights Reserved. Unauthorized use prohibited. See LICENSE in repo root.
+--[[@description:
+	Animates the PLAYER sitting in the kart (R15 character), not the kart mesh. Local
+	player's own kart only -- tracks on the network-owned character replicate to others.
+
+	Packs are Animation instances under ReplicatedStorage.DriverAnimations.<PackName>,
+	11 clips each:
+		Idle, Moving                         -- base layer, speed-blended
+		MovingLeft, LeftLoop, LeftStop       -- steer-left triplet (intro -> loop -> outro)
+		MovingRight, RightLoop, RightStop    -- steer-right triplet
+		ToBrake, Braking, BrakingStop        -- brake triplet
+
+	Pack selection: kart "DriverAnims" attr, else pack named after kartId, else DEFAULT_PACK.
+	Layered by AnimationPriority: Idle (base) < Movement (steer) < Action (brake); Idle
+	also beats Humanoid.Sit (Core) to replace the welded sit pose.
+]]
+
+local Players = game:GetService("Players")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local RunService = game:GetService("RunService")
+
+local Shared = ReplicatedStorage:WaitForChild("Scripts")
+local Utilities = Shared:WaitForChild("Utilities")
+local Kart = Shared:WaitForChild("Kart")
+local Types = require(Kart:WaitForChild("Types"))
+local ModuleUtils = require(Utilities:WaitForChild("ModuleUtils"))
+
+local DriverAnimator = {}
+
+-- Every kart falls back to this pack until per-kart packs exist.
+local DEFAULT_PACK = "Kart3"
+
+-- Workspace attribute that gates the whole system (false = off). See `enabled`.
+local ENABLE_ATTR = "Kart_DriverAnims"
+
+-- Where the driver sits relative to the seat, in the Root joint's local space
+-- (≈ character-local: +Y up, +X/-X sideways, +Z/-Z fwd/back, studs). The clips
+-- rest a bit low/left, so nudge this to line the body up. Tunable LIVE in Studio
+-- via the workspace attribute "Kart_DriverSeatFix" (a Vector3) — set it, watch the
+-- body move, then bake the final value into SEAT_FIX_DEFAULT here.
+local SEAT_FIX_ATTR = "Kart_DriverSeatFix"
+-- Starting guess: a touch up (+Y) and back (+Z) to seat the body. Dial via the attribute.
+local SEAT_FIX_DEFAULT = Vector3.new(0, 0.6, 0.6)
+
+-- Steering deadzone (smoothed steer magnitude) before a turn pose engages.
+local STEER_DEADZONE = 0.22
+-- Speed (studs/s) at which the base layer is fully in the "Moving" pose; below
+-- ~0 it's fully Idle. Linear blend between.
+local MOVING_FULL_SPEED = 26
+-- Minimum forward/backward speed for the brake pose to engage (no brake pose at a standstill).
+local BRAKE_MIN_SPEED = 4
+
+local FADE = 0.18 -- default crossfade for layer swaps
+
+export type Handle = { detach: () -> () }
+
+-- One intro->loop->outro clip group. enter() plays intro then chains the looped
+-- hold; exit() drops the hold and plays the outro once. A generation counter
+-- guards the async intro->loop chain so a fast re-trigger can't resurrect a stale loop.
+type Triplet = {
+	enter: () -> (),
+	exit: () -> (),
+	active: () -> boolean,
+}
+
+local function makeTriplet(intro: AnimationTrack, loop: AnimationTrack, stop: AnimationTrack, priority: Enum.AnimationPriority): Triplet
+	intro.Priority = priority
+	loop.Priority = priority
+	stop.Priority = priority
+	intro.Looped = false
+	loop.Looped = true
+	stop.Looped = false
+
+	local gen = 0
+	local isActive = false
+	local introConn: RBXScriptConnection? = nil
+
+	local function clearConn()
+		if introConn then introConn:Disconnect(); introConn = nil end
+	end
+
+	local function enter()
+		if isActive then return end
+		isActive = true
+		gen += 1
+		local myGen = gen
+		clearConn()
+		stop:Stop(FADE)
+		intro.Looped = false
+		intro:Play(FADE)
+		-- Chain into the looped hold once the intro finishes (if still wanted).
+		introConn = intro.Stopped:Connect(function()
+			clearConn()
+			if isActive and gen == myGen then
+				loop:Play(FADE)
+			end
+		end)
+	end
+
+	local function exit()
+		if not isActive then return end
+		isActive = false
+		gen += 1
+		clearConn()
+		intro:Stop(FADE)
+		loop:Stop(FADE)
+		stop:Play(FADE)
+	end
+
+	return { enter = enter, exit = exit, active = function() return isActive end }
+end
+
+local function resolvePackFolder(kartModel: Model, kartId: string): Folder?
+	local root = ReplicatedStorage:FindFirstChild("DriverAnimations")
+	if not root then return nil end
+	local attr = kartModel:GetAttribute("DriverAnims")
+	local wanted = if typeof(attr) == "string" and #attr > 0 then attr else kartId
+	local folder = root:FindFirstChild(wanted) or root:FindFirstChild(DEFAULT_PACK)
+	return folder :: Folder?
+end
+
+-- kartModel: the local player's kart. state/getInput: live sim state (same tables
+-- OwnKartView feeds WheelAnimator). kartId: skin id, used for pack selection.
+function DriverAnimator.attach(
+	kartModel: Model,
+	state: Types.KartState,
+	getInput: () -> Types.Input?,
+	kartId: string
+): Handle
+	local noop: Handle = { detach = function() end }
+
+	local pack = resolvePackFolder(kartModel, kartId)
+	if not pack then
+		warn("[DriverAnimator] no DriverAnimations pack found (looked for "
+			.. kartId .. " / " .. DEFAULT_PACK .. "); driver anims off")
+		return noop
+	end
+
+	local function clip(name: string): Animation?
+		local a = pack:FindFirstChild(name)
+		return (a and a:IsA("Animation")) and a or nil
+	end
+
+	local trove = ModuleUtils.Trove.new()
+	local alive = true
+	-- Runtime kill switch: set workspace attribute "Kart_DriverAnims" = false to turn
+	-- the driver animations off (tracks stop and the seat snaps back to the default
+	-- pose); set true / clear to turn back on. Honored live, no rejoin needed.
+	local enabled = workspace:GetAttribute(ENABLE_ATTR) ~= false
+
+	-- Tracks are rebuilt whenever the driver's Animator (re)appears (respawn).
+	local idle: AnimationTrack?, moving: AnimationTrack? = nil, nil
+	local steerL: Triplet?, steerR: Triplet?, brake: Triplet? = nil, nil, nil
+	local loaded = false
+	-- The Root Motor6D (HumanoidRootPart -> LowerTorso). These animations carry
+	-- root motion, which would slide the welded driver around the seat; we pin this
+	-- joint to its rest pose every frame so only the limbs/torso animate.
+	local rootMotor: Motor6D? = nil
+
+	local function loadInto(animator: Animator)
+		local function track(name: string): AnimationTrack?
+			local anim = clip(name)
+			if not anim then
+				warn("[DriverAnimator] pack '" .. pack.Name .. "' missing clip '" .. name .. "'")
+				return nil
+			end
+			return animator:LoadAnimation(anim)
+		end
+
+		idle = track("Idle")
+		moving = track("Moving")
+		if idle then idle.Priority = Enum.AnimationPriority.Idle; idle.Looped = true end
+		if moving then moving.Priority = Enum.AnimationPriority.Idle; moving.Looped = true end
+
+		local ml, ll, ls = track("MovingLeft"), track("LeftLoop"), track("LeftStop")
+		local mr, rl, rs = track("MovingRight"), track("RightLoop"), track("RightStop")
+		local tb, bk, bs = track("ToBrake"), track("Braking"), track("BrakingStop")
+		if ml and ll and ls then steerL = makeTriplet(ml, ll, ls, Enum.AnimationPriority.Movement) end
+		if mr and rl and rs then steerR = makeTriplet(mr, rl, rs, Enum.AnimationPriority.Movement) end
+		if tb and bk and bs then brake = makeTriplet(tb, bk, bs, Enum.AnimationPriority.Action) end
+
+		-- Base layer always playing; blended by speed each frame.
+		if idle then idle:Play(0); idle:AdjustWeight(1, 0) end
+		if moving then moving:Play(0); moving:AdjustWeight(0.001, 0) end
+		loaded = true
+	end
+
+	local function unload()
+		loaded = false
+		-- Stopping the character's tracks is enough; they GC with the Animator on respawn.
+		if idle then idle:Stop(0) end
+		if moving then moving:Stop(0) end
+		if steerL then steerL.exit() end
+		if steerR then steerR.exit() end
+		if brake then brake.exit() end
+		idle, moving, steerL, steerR, brake = nil, nil, nil, nil, nil
+		rootMotor = nil
+	end
+
+	-- The Root Motor6D is named "Root", parented under LowerTorso, Part0 = HRP.
+	local function findRootMotor(char: Model): Motor6D?
+		local hrp = char:FindFirstChild("HumanoidRootPart")
+		for _, d in char:GetDescendants() do
+			if d:IsA("Motor6D") and d.Name == "Root" and (d.Part0 == hrp or d.Part1 == hrp) then
+				return d
+			end
+		end
+		return nil
+	end
+
+	-- Resolve the local player's Animator (driver of this own-kart) and keep it
+	-- bound across respawns.
+	local function bindCharacter(char: Model?)
+		unload()
+		if not char then return end
+		local hum = char:FindFirstChildOfClass("Humanoid")
+		if not hum then return end
+		local animator = hum:FindFirstChildOfClass("Animator")
+		if not animator then
+			-- Animator is created with the Humanoid; wait briefly.
+			animator = hum:WaitForChild("Animator", 5) :: Animator?
+		end
+		if animator and alive then
+			rootMotor = findRootMotor(char)
+			loadInto(animator)
+		end
+	end
+
+	local player = Players.LocalPlayer
+	trove:Add(player.CharacterAdded:Connect(function(char)
+		if enabled then bindCharacter(char) end
+	end))
+	trove:Add(player.CharacterRemoving:Connect(function() unload() end))
+	if enabled then bindCharacter(player.Character) end
+
+	-- Live on/off: flip workspace.Kart_DriverAnims and tracks start/stop immediately.
+	trove:Add(workspace:GetAttributeChangedSignal(ENABLE_ATTR):Connect(function()
+		enabled = workspace:GetAttribute(ENABLE_ATTR) ~= false
+		if enabled then
+			bindCharacter(player.Character)
+		else
+			unload()
+		end
+	end))
+
+	-- Per-frame state machine.
+	trove:Connect(RunService.Heartbeat, function()
+		if not alive or not enabled or not loaded or not kartModel.Parent then return end
+		local input = getInput()
+		local speed = state.velocity
+		local absSpeed = math.abs(speed)
+
+		-- Base layer: blend Idle <-> Moving by speed.
+		if idle and moving then
+			local w = math.clamp(absSpeed / MOVING_FULL_SPEED, 0, 1)
+			moving:AdjustWeight(math.max(w, 0.001), 0.1)
+			idle:AdjustWeight(math.max(1 - w, 0.001), 0.1)
+			-- Drive the loop speed a touch with travel speed so the pose feels alive.
+			moving:AdjustSpeed(0.85 + 0.3 * w)
+		end
+
+		-- Brake layer (highest): held brake/space while actually moving.
+		local braking = input ~= nil
+			and (input.brake or input.slow)
+			and absSpeed > BRAKE_MIN_SPEED
+		if brake then
+			if braking then brake.enter() else brake.exit() end
+		end
+
+		-- Steer layer: suppressed while braking so the brake pose reads cleanly.
+		local steer = state.steerSmoothed
+		local wantL = (not braking) and steer < -STEER_DEADZONE
+		local wantR = (not braking) and steer > STEER_DEADZONE
+		if steerL and steerR then
+			if wantL then
+				steerR.exit(); steerL.enter()
+			elseif wantR then
+				steerL.exit(); steerR.enter()
+			else
+				steerL.exit(); steerR.exit()
+			end
+		end
+	end)
+
+	-- Root-motion lock + seat fix. The Animator writes joint Transforms during the
+	-- animation phase (after Stepped/Heartbeat); a late RenderStepped wins, so here
+	-- we overwrite the Root joint (HRP->LowerTorso). Setting it to a fixed offset
+	-- both KILLS the baked root motion (no drift) AND seats the body where we want
+	-- via SEAT_FIX — i.e. it counters whatever the clip does to the torso/root and
+	-- holds it at one spot. The offset is read live from "Kart_DriverSeatFix" so it
+	-- can be dialed in-Studio without a re-sync.
+	trove:Add(RunService.RenderStepped:Connect(function()
+		if not alive or not enabled or not loaded then return end
+		local m = rootMotor
+		if m and m.Parent then
+			local fix = workspace:GetAttribute(SEAT_FIX_ATTR)
+			local v = if typeof(fix) == "Vector3" then fix else SEAT_FIX_DEFAULT
+			m.Transform = CFrame.new(v)
+		end
+	end))
+
+	return {
+		detach = function()
+			if not alive then return end
+			alive = false
+			unload()
+			trove:Clean()
+		end,
+	}
+end
+
+return DriverAnimator

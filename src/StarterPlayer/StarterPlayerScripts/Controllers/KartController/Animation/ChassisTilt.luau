@@ -1,0 +1,352 @@
+--!strict
+--@title: ChassisTilt
+--@author: Catalinz9
+--@copyright: (c) 2026 Catalinz9. All Rights Reserved. Unauthorized use prohibited. See LICENSE in repo root.
+--@date: 06/03/26
+--[[@description:
+	Per-kart chassis pitch/roll matching the surface normal. Cosmetic only, no
+	replication. Bound at Camera.Value - 1, after the pose interpolation binding
+	(Camera.Value - 2) writes yaw-only and before KartCamera samples at Camera.Value.
+
+	Tilt is composed via Body.PivotOffset, not by overwriting the model pivot:
+	PivotOffset = tilt:Inverse() then PivotTo each frame, so Body.CFrame = yaw * tilt
+	while Model:GetPivot() = yaw (tilt cancelled) -- camera yaw extraction stays clean,
+	wheels follow Body via Motor6D.
+
+	GOTCHA -- axis convention: visual forward is local -X, so local X is roll and
+	local Z is pitch. The composed CFrame.Angles(tiltX, 0, tiltZ) is (roll, _, pitch),
+	NOT the standard (pitch, _, roll). Propagates to every module until Body is
+	re-authored to standard -Z forward.
+]]
+
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local RunService = game:GetService("RunService")
+
+local Shared = ReplicatedStorage:WaitForChild("Scripts")
+local Utilities = Shared:WaitForChild("Utilities")
+local Kart = Shared:WaitForChild("Kart")
+local Types = require(Kart:WaitForChild("Types"))
+local MathUtil = require(Kart:WaitForChild("Util"):WaitForChild("MathUtil"))
+local ModuleUtils = require(Utilities:WaitForChild("ModuleUtils"))
+
+local ChassisTilt = {}
+
+local DEBUG_TILT_LOG = false
+
+local TILT_TAU = 0.1
+-- Tighter smoothing when the ground normal is already clean (sim-suspension feeds
+-- its smoothed normal into lastGroundNormal). Raw per-tick normal keeps TILT_TAU.
+local TILT_TAU_CLEAN = 0.06
+local MAX_TILT_RAD = math.rad(60)
+
+-- Chassis bank INTO a powerslide, scaling 0.55x (tier 0) to 1.0x (tier 3), clamped
+-- to MAX_TILT_RAD. Multiplied by driftDir; flip sign if it leans out of the slide.
+local DRIFT_LEAN_RAD = math.rad(14)
+
+-- Acceleration weight-shift: nose up on throttle (squat), down on brake (dive).
+-- Driven by current-speed minus a LAGGED average (speedDelta), not a raw /dt
+-- derivative, which vibrates on 60Hz-stepped velocity. Flip ACCEL_PITCH_GAIN's
+-- sign if it dives on throttle instead of squatting.
+local ACCEL_PITCH_GAIN = 0.011
+local ACCEL_PITCH_LAG_TAU = 0.35
+local MAX_ACCEL_PITCH_RAD = math.rad(7)
+local ACCEL_PITCH_TAU = 0.12
+
+-- Rev/burnout sway: while state.revActive the rear sweeps slow+wide left-right
+-- (nose planted via the front pivot) and the body leans into each swing, through
+-- PivotOffset so the camera stays locked on clean yaw. Eased by REV_BLEND_TAU.
+local REV_YAW_AMP = math.rad(7)
+local REV_ROLL_AMP = math.rad(5)
+local REV_PITCH_AMP = math.rad(0)
+local REV_FREQ = 1.2
+local REV_BLEND_TAU = 0.1
+-- Pivot point as a fraction of body half-length forward: 1.0 = front edge (nose
+-- planted, full rear swing), 0 = center. Forward is local -X.
+local REV_PIVOT_FRACTION = 1.0
+
+-- BalloonBoost: rear balloons lift the back, so the chassis pitches nose-down to
+-- float (positive tiltZ = nose-down, opposite of an uphill ramp). Overrides the
+-- airborne neutral only while the window is live AND off the ground, so a kart that
+-- lands mid-float settles onto the surface tilt instead of sitting nose-down.
+local BALLOON_TILT_RAD = math.rad(22)
+
+-- Liveliness layered on the float so it reads buoyant: ROCK (idle pitch+roll wobble
+-- on two desynced freqs), BANK (roll into turns by yaw rate), VPITCH (nose up rising
+-- / down sinking).
+local TWO_PI = math.pi * 2
+local BALLOON_ROCK_PITCH_RAD = math.rad(4)
+local BALLOON_ROCK_ROLL_RAD = math.rad(6)
+local BALLOON_ROCK_FREQ_A = 0.55
+local BALLOON_ROCK_FREQ_B = 0.8
+local BALLOON_BANK_PER_YAWRATE = 0.45
+local BALLOON_BANK_MAX_RAD = math.rad(18)
+local BALLOON_VPITCH_PER_SPEED = math.rad(0.4)
+local BALLOON_VPITCH_MAX_RAD = math.rad(14)
+
+-- Jump trick flip: while state.jumpTrickUntil is live and airborne, whip a full
+-- trick and land upright. Axis is chosen by Jump (jumpFlipPitchDir = somersault,
+-- jumpFlipRollDir = barrel roll; exactly one non-zero). Time-driven for a clean
+-- rotation; FLIP_DURATION must stay < hop airtime so it finishes before touchdown.
+local FLIP_DURATION = 0.85
+local FLIP_COUNT = 1
+local FLIP_DIR = 1 -- fallback somersault direction if Jump didn't set an axis
+
+-- Wall-ride roll: while state.wallRideActive the chassis rotates so its up becomes
+-- the wall normal. FULL rotation (~90deg), so it bypasses the small-angle pitch/roll
+-- decomposition and applies the world rotation directly via PivotOffset. Eased by
+-- wallBlend.
+local WALL_ROLL_TAU = 0.12
+
+local nextHandleId = 0
+
+export type Handle = {
+	detach: () -> (),
+}
+
+local alphaFn = MathUtil.expAlpha
+
+function ChassisTilt.attach(kartModel: Model, state: Types.KartState): Handle
+	nextHandleId = nextHandleId + 1
+	local bindName = "KartChassisTiltStep_" .. nextHandleId
+
+	local body = kartModel:FindFirstChild("Body") :: BasePart?
+	if not body then
+		warn("[ChassisTilt] No Body in kartModel, tilt disabled")
+		return { detach = function() end }
+	end
+
+	body.PivotOffset = CFrame.identity
+	-- Front-axle pivot point for the rev fishtail (Body-local; forward is -X).
+	local revPivot = Vector3.new(-(body.Size.X / 2) * REV_PIVOT_FRACTION, 0, 0)
+	local trove = ModuleUtils.Trove.new()
+	trove:Add(function()
+		if body and body.Parent then
+			body.PivotOffset = CFrame.identity
+		end
+	end)
+
+	local currentTiltX = 0
+	local currentTiltZ = 0
+	local prevYaw = state.yaw
+	local smVelLag = state.velocity
+	local smAccelPitch = 0
+	local revBlend = 0
+	-- Accumulated sway phase so the frequency can ramp with revCharge without the
+	-- phase jumps a sin(t * varyingFreq) would cause.
+	local revPhase = 0
+	local bound = true
+	local trickActive = false
+	local trickStart = 0
+	local spinActive = false
+	local spinStart = 0
+	local spinTotal = 1
+	-- wallBlend eases 0->1 while riding; lastWallNormal held through blend-out so we
+	-- keep rolling against the right face after wallRideNormal clears.
+	local wallBlend = 0
+	local lastWallNormal = Vector3.yAxis
+
+	local function step(dt: number)
+		dt = math.max(0, dt)
+		if not bound or not kartModel.Parent or not body then return end
+
+		-- Weight-shift signal (applied in the grounded branch). Updated every frame
+		-- so it stays continuous through the flip / wall-ride early-returns below.
+		smVelLag = smVelLag + (state.velocity - smVelLag) * alphaFn(dt, ACCEL_PITCH_LAG_TAU)
+		local speedDelta = state.velocity - smVelLag
+		local accelPitchTarget = math.clamp(-speedDelta * ACCEL_PITCH_GAIN, -MAX_ACCEL_PITCH_RAD, MAX_ACCEL_PITCH_RAD)
+		smAccelPitch = smAccelPitch + (accelPitchTarget - smAccelPitch) * alphaFn(dt, ACCEL_PITCH_TAU)
+
+		local revTarget = if state.revActive then 1 else 0
+		revBlend = revBlend + (revTarget - revBlend) * alphaFn(dt, REV_BLEND_TAU)
+
+		-- Jump trick flip: full somersault driven by time (not smoothed) while the
+		-- window is live and airborne, landing upright. Overrides surface tilt.
+		local flipping = state.jumpTrickUntil ~= nil
+			and os.clock() < (state.jumpTrickUntil :: number)
+			and not state.onGround
+		if flipping then
+			if not trickActive then
+				trickActive = true
+				trickStart = os.clock()
+			end
+			local progress = math.clamp((os.clock() - trickStart) / FLIP_DURATION, 0, 1)
+			if progress < 1 then
+				local eased = progress * progress * (3 - 2 * progress)
+				local pitchDir = state.jumpFlipPitchDir or FLIP_DIR
+				local rollDir = state.jumpFlipRollDir or 0
+				if (state.jumpFlipPitchDir or 0) == 0 and (state.jumpFlipRollDir or 0) == 0 then
+					pitchDir = FLIP_DIR
+				end
+				local turn = eased * (TWO_PI * FLIP_COUNT)
+				local flip = pitchDir * turn
+				local roll = rollDir * turn
+				-- Both end on a multiple of 2pi so it lands upright; park the smoothed
+				-- tilt at neutral so resuming after the flip doesn't snap.
+				currentTiltX = 0
+				currentTiltZ = 0
+				local currentPivot = kartModel:GetPivot()
+				body.PivotOffset = CFrame.Angles(roll, 0, flip):Inverse()
+				kartModel:PivotTo(currentPivot)
+				return
+			end
+		else
+			trickActive = false
+		end
+
+		-- Drift+Nitro spin: cosmetic full-yaw pirouette (driftSpinTurns turns) during
+		-- the boost. Like the jump flip but around Y and works grounded; PivotOffset
+		-- spins the body while GetPivot stays clean yaw so the camera doesn't whirl.
+		local spinning = state.driftSpinUntil ~= nil
+			and os.clock() < (state.driftSpinUntil :: number)
+		if spinning then
+			if not spinActive then
+				spinActive = true
+				spinStart = os.clock()
+				spinTotal = math.max(0.05, (state.driftSpinUntil :: number) - spinStart)
+			end
+			local progress = math.clamp((os.clock() - spinStart) / spinTotal, 0, 1)
+			if progress < 1 then
+				local eased = progress * progress * (3 - 2 * progress)
+				local turns = state.driftSpinTurns or 2
+				local dir = state.driftSpinDir or 1
+				local spinYaw = dir * eased * TWO_PI * turns
+				currentTiltX = 0
+				currentTiltZ = 0
+				local currentPivot = kartModel:GetPivot()
+				body.PivotOffset = CFrame.Angles(0, spinYaw, 0):Inverse()
+				kartModel:PivotTo(currentPivot)
+				return
+			end
+		else
+			spinActive = false
+		end
+
+		-- Wall-ride roll: lay the chassis onto the wall (up → wall normal).
+		-- Runs before the ground/air tilt and takes over while the blend is live.
+		local riding = state.wallRideActive == true and state.wallRideNormal ~= nil
+		if riding then
+			lastWallNormal = state.wallRideNormal :: Vector3
+		end
+		local wallTarget = if riding then 1 else 0
+		wallBlend = wallBlend + (wallTarget - wallBlend) * alphaFn(dt, WALL_ROLL_TAU)
+		if wallBlend > 1e-3 then
+			local N = lastWallNormal
+			if N.Magnitude > 1e-3 then
+				N = N.Unit
+				local up0 = Vector3.yAxis
+				local axis = up0:Cross(N)
+				local axisMag = axis.Magnitude
+				if axisMag > 1e-4 then
+					-- Minimal rotation world-up -> N, scaled by blend (0 = upright).
+					local angle = math.acos(math.clamp(up0:Dot(N), -1, 1)) * wallBlend
+					local Rworld = CFrame.fromAxisAngle(axis / axisMag, angle)
+					local currentPivot = kartModel:GetPivot()
+					local yawRot = currentPivot - currentPivot.Position
+					-- To land Body rotation = Rworld * yawRot, set offset to the inverse
+					-- of the yaw-local form of Rworld (PivotOffset math, see header).
+					local localR = yawRot:Inverse() * Rworld * yawRot
+					body.PivotOffset = localR:Inverse()
+					kartModel:PivotTo(currentPivot)
+					currentTiltX = 0
+					currentTiltZ = 0
+					return
+				end
+			end
+		end
+
+		local normal = state.lastGroundNormal
+		if normal.Magnitude < 1e-3 then
+			normal = Vector3.yAxis
+		end
+
+		local forwardWorld = MathUtil.forwardFromYaw(state.yaw)
+		local rightWorld = Vector3.new(-forwardWorld.Z, 0, forwardWorld.X)
+
+		-- Yaw rate (rad/s) for the in-air bank, wrapped to the short arc.
+		local dYaw = state.yaw - prevYaw
+		if dYaw > math.pi then
+			dYaw -= TWO_PI
+		elseif dYaw < -math.pi then
+			dYaw += TWO_PI
+		end
+		prevYaw = state.yaw
+		local yawRate = if dt > 1e-4 then dYaw / dt else 0
+
+		local targetTiltX: number
+		local targetTiltZ: number
+		local ballooning = state.balloonTiltUntil ~= nil
+			and os.clock() < state.balloonTiltUntil
+			and not state.onGround
+		if ballooning then
+			local now = os.clock()
+			local rockPitch = math.sin(now * BALLOON_ROCK_FREQ_A * TWO_PI) * BALLOON_ROCK_PITCH_RAD
+			local rockRoll = math.sin(now * BALLOON_ROCK_FREQ_B * TWO_PI + 1.0) * BALLOON_ROCK_ROLL_RAD
+			local bank = math.clamp(yawRate * BALLOON_BANK_PER_YAWRATE, -BALLOON_BANK_MAX_RAD, BALLOON_BANK_MAX_RAD)
+			local vVel = state.verticalVel or 0
+			local vPitch = math.clamp(-vVel * BALLOON_VPITCH_PER_SPEED, -BALLOON_VPITCH_MAX_RAD, BALLOON_VPITCH_MAX_RAD)
+			targetTiltZ = BALLOON_TILT_RAD + rockPitch + vPitch
+			targetTiltX = rockRoll + bank
+		elseif state.onGround then
+			targetTiltZ = math.asin(math.clamp(forwardWorld:Dot(normal), -1, 1))
+			targetTiltX = -math.asin(math.clamp(rightWorld:Dot(normal), -1, 1))
+			-- Lean into the powerslide, scaling with charge tier (see DRIFT_LEAN_RAD).
+			if state.drift and state.driftDir ~= 0 then
+				local tierF = 0.55 + 0.15 * math.clamp(state.driftTier or 0, 0, 3)
+				targetTiltX = targetTiltX + state.driftDir * DRIFT_LEAN_RAD * tierF
+			end
+			targetTiltX = math.clamp(targetTiltX, -MAX_TILT_RAD, MAX_TILT_RAD)
+			-- Acceleration weight-shift: squat on throttle, dive on brake.
+			targetTiltZ = targetTiltZ + smAccelPitch
+			targetTiltZ = math.clamp(targetTiltZ, -MAX_TILT_RAD, MAX_TILT_RAD)
+		else
+			targetTiltX = 0
+			targetTiltZ = 0
+		end
+
+		local a = alphaFn(dt, if state.simSusp then TILT_TAU_CLEAN else TILT_TAU)
+		currentTiltX = currentTiltX + (targetTiltX - currentTiltX) * a
+		currentTiltZ = currentTiltZ + (targetTiltZ - currentTiltZ) * a
+
+		if DEBUG_TILT_LOG then
+			print(string.format("[TILT] tiltX=%.4f tiltZ=%.4f rotMag=%.4f onGround=%s",
+				currentTiltX, currentTiltZ,
+				math.sqrt(currentTiltX * currentTiltX + currentTiltZ * currentTiltZ),
+				tostring(state.onGround)))
+		end
+
+		local rot = CFrame.Angles(currentTiltX, 0, currentTiltZ)
+		if revBlend > 1e-3 then
+			-- Wind-up: sway arc starts tiny and grows wide as the burnout charges;
+			-- speed ramps more gently. Phase is integrated so the ramp doesn't jump.
+			local charge = state.revCharge or 0
+			local ampScale = 0.15 + 0.85 * charge
+			local freqScale = 0.5 + 0.5 * charge
+			revPhase = revPhase + REV_FREQ * freqScale * TWO_PI * dt
+			local osc = math.sin(revPhase)
+			local revYaw = osc * REV_YAW_AMP * revBlend * ampScale
+			local revRoll = osc * REV_ROLL_AMP * revBlend * ampScale
+			local revBounce = math.abs(osc) * REV_PITCH_AMP * revBlend
+			-- Pivot the whole rev rotation about the front point so the nose anchors
+			-- and only the rear swings: translate-to-front -> rotate -> translate back.
+			local revRot = CFrame.Angles(revRoll, revYaw, 0)
+			local aboutFront = CFrame.new(revPivot) * revRot * CFrame.new(-revPivot)
+			rot = CFrame.Angles(currentTiltX, 0, currentTiltZ - revBounce) * aboutFront
+		end
+
+		local currentPivot = kartModel:GetPivot()
+		body.PivotOffset = rot:Inverse()
+		kartModel:PivotTo(currentPivot)
+	end
+
+	trove:BindToRenderStep(bindName, Enum.RenderPriority.Camera.Value - 1, step)
+
+	local function detach()
+		if not bound then return end
+		bound = false
+		trove:Clean()
+	end
+
+	return { detach = detach }
+end
+
+return ChassisTilt

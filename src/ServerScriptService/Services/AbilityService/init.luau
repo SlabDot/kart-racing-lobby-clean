@@ -14,10 +14,7 @@
 	(driver-authoritative simulation). Spectator clients listen on
 	AbilityActivated to play one-shot VFX for the activator.
 
-	Uses vanilla RemoteEvents under ReplicatedStorage.Events rather
-	than Zap. The earlier Zap-routed implementation depended on
-	regenerated codegen which is fragile — same lesson the kart-pose
-	sync hit. Vanilla remotes need no codegen step.
+	Uses vanilla RemoteEvents under ReplicatedStorage.Events (no Zap codegen).
 ]]
 
 local Players = game:GetService("Players")
@@ -25,12 +22,12 @@ local ServerScriptService = game:GetService("ServerScriptService")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 
 local DataService = require(ServerScriptService.Services.DataService)
-local AdminAuth = require(ServerScriptService.Services.AdminAuth)
+local AdminAuth = require(ServerScriptService.Services.AdminService.AdminAuth)
 local LapService = require(ServerScriptService.Services.Round.LapService)
-local AbilityConfigs = require(ReplicatedStorage.Shared.Abilities)
+local AbilityConfigs = require(ReplicatedStorage.Scripts.Abilities)
 local AbilityShopConfig = require(ReplicatedStorage.Config.AbilityShopConfig)
-local AbilitySlotConfig = require(ReplicatedStorage.Shared.Abilities.Util.AbilitySlotConfig)
-local KartAnim = require(ReplicatedStorage.Shared.Kart.KartAnim)
+local AbilitySlotConfig = require(ReplicatedStorage.Scripts.Abilities.Util.AbilitySlotConfig)
+local KartAnim = require(ReplicatedStorage.Scripts.Kart.KartAnim)
 
 local AbilityService = {}
 

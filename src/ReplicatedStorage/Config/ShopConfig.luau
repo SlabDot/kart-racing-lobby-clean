@@ -1,17 +1,13 @@
 --!strict
 --@title: ShopConfig
 --[[@description:
-	Robux shop catalog, shared by the server (ProductHandlers awards Volts packs
-	from this table) and the client ShopController (renders the same entries).
+	Robux shop catalog, shared by the server (ProductHandlers awards Volts packs) and the
+	client ShopController (renders the entries).
 
-	VoltPacks: `product` must EXACTLY match a developer product's name on the
-	Roblox dashboard — MonetizationService maps products by name at startup
-	(Products.Init fetches the live catalog), so creating the dashboard products
-	with these names is the only setup step. `amount` is the Volts granted.
-
-	Gamepasses: names must exist in MonetizationService/GamepassList (which maps
-	name -> gamepass id); join-time SyncAll + GamepassAwards already handle the
-	granting side.
+	VoltPacks: `product` must EXACTLY match a developer product name on the Roblox dashboard
+	(MonetizationService maps products by name at startup); `amount` is the Volts granted.
+	Gamepasses: names must exist in MonetizationService/GamepassList; join-time SyncAll +
+	GamepassAwards handle granting.
 ]]
 
 return {

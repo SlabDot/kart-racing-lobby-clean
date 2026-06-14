@@ -1,14 +1,10 @@
 --!strict
 --@title: LoadingScreen
 --[[@description:
-	Custom join loading screen (ReplicatedFirst, so it shows before anything else
-	streams in). Replaces the Roblox default, then holds through two real gates:
-	  1. game.Loaded            -- world replicated
-	  2. player.leaderstats     -- profile loaded server-side (DataService builds
-	                               leaderstats right after ProfileStore hands the
-	                               profile over, so it doubles as a data-ready proxy)
-	then fades out. A hard 30s failsafe means a hiccup can never trap the player
-	behind the overlay.
+	Custom join loading screen (ReplicatedFirst). Replaces the Roblox default, holds until
+	game.Loaded (world replicated) and player.leaderstats (a data-ready proxy, since
+	DataService builds leaderstats once the profile loads), then fades out. A 30s failsafe
+	guarantees the overlay never traps the player.
 ]]
 
 local ReplicatedFirst = game:GetService("ReplicatedFirst")

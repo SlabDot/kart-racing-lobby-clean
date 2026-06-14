@@ -1,5 +1,5 @@
 --!strict
--- Copyright (c) 2026 Catalinz9. All Rights Reserved. Part of the proprietary kart system -- unauthorized use prohibited. See LICENSE. Contact: github.com/SlabDot
+-- Copyright (c) 2026 Catalinz9. All Rights Reserved. Part of the proprietary kart system -- unauthorized use prohibited. See LICENSE.
 --@title: Lifecycle
 --[[
 	Build, spawn, mount and destroy kart instances.
@@ -18,11 +18,11 @@ local Players = game:GetService("Players")
 local CollectionService = game:GetService("CollectionService")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 
-local Shared = ReplicatedStorage:WaitForChild("Shared")
+local Shared = ReplicatedStorage:WaitForChild("Scripts")
 local Kart = Shared:WaitForChild("Kart")
-local Tick = require(Kart:WaitForChild("Tick"))
-local KartConfigs = require(Kart:WaitForChild("KartConfigs"))
-local KartValidator = require(Kart:WaitForChild("KartValidator"))
+local Tick = require(Kart:WaitForChild("Sim"):WaitForChild("Tick"))
+local KartConfigs = require(Kart:WaitForChild("Config"):WaitForChild("KartConfigs"))
+local KartValidator = require(Kart:WaitForChild("Util"):WaitForChild("KartValidator"))
 local Types = require(Kart:WaitForChild("Types"))
 
 local DEFAULT_KART_ID = "Default"

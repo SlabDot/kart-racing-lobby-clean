@@ -2,15 +2,10 @@
 --@title: MusicConfig
 --[[@description:
 	Phase-driven music for MusicController. PhaseSets maps each round phase
-	(Shared.Enums.Phase) to a track-set name in Sets; phases that share a set keep
-	the current song playing across the transition (no restart, no refade).
-
-	A track entry is either:
-	  * the NAME of a Sound under ReplicatedStorage.Shared.SoundLibrary
-	    (preferred — author the Sound there with its mix volume baked in), or
-	  * a raw "rbxassetid://<id>" string (played at DefaultTrackVolume).
-	A set that is missing, empty, or resolves no playable track = silence for
-	that phase (the controller fades out and warns once).
+	(Shared.Enums.Phase) to a track-set in Sets; phases sharing a set keep the song playing
+	across the transition. A track entry is either a SoundLibrary Sound name (preferred) or
+	a raw "rbxassetid://<id>" (played at DefaultTrackVolume). A missing/empty/unresolvable
+	set means silence for that phase.
 ]]
 
 return {

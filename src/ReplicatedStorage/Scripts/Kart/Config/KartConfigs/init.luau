@@ -1,0 +1,223 @@
+--!strict
+--@title: KartConfigs
+--@author: Catalinz9
+--@copyright: (c) 2026 Catalinz9. All Rights Reserved. Unauthorized use prohibited. See LICENSE in repo root.
+--@date: 06/03/26
+--[[@description:
+	Single source of truth for per-kart gameplay tunables. Catalog loader: each child
+	ModuleScript is a kart descriptor + stats table, indexed by Id. resolveForModel
+	returns a frozen merge of PerKart + Tuning.World + Tuning.Net + the kart's
+	visual-envelope half-extents/OBB center (from Model:GetBoundingBox). The overlap
+	probe is built per-instance in KartService.spawnKart, not a Stats field.
+	Speeds in studs/second, times in seconds, angles in radians.
+]]
+
+local Tuning = require(script.Parent:WaitForChild("Tuning"))
+
+export type PerKart = {
+	Id: string,
+	Name: string,
+	Description: string,
+	Icon: string,
+	Rarity: string?, -- display tier for shop/selector UI (defaults to "Common" if omitted)
+
+	BaseTopSpeed: number,
+	BaseAccel: number,
+	BrakeAccel: number,
+	RollingFriction: number,
+	ReverseTopSpeed: number,
+	ReverseAccel: number,
+	OverspeedDecay: number,
+
+	LowSpeedYawRate: number,
+	HighSpeedYawRate: number,
+	YawRateRampSpeed: number,
+	SteerCurveExp: number,
+
+	DriftMinSpeed: number,
+	DriftYawMultiplier: number,
+	DriftMaxSlipAngle: number,
+	DriftReleaseTau: number,
+
+	-- Vertical velocity injected on the rising edge of input.drift when grounded +
+	-- steered + moving.
+	DriftHopSpeed: number,
+	-- Steer-blend multipliers on the drift yawRate. Inward = steer aligned with
+	-- driftDir (tightens), Neutral = no steer (natural arc), Outward = opposed
+	-- (straightens).
+	DriftSteerInwardMul: number,
+	DriftSteerNeutralMul: number,
+	DriftSteerOutwardMul: number,
+	-- Charge rate (units/sec) when inward/neutral above DriftMinSpeed; outward earns
+	-- DriftChargeOutwardScale * rate so straightening doesn't farm tiers.
+	DriftChargeRate: number,
+	DriftChargeOutwardScale: number,
+	-- Thresholds for tiers 1/2/3; crossing latches the tier, releasing fires its boost.
+	DriftTier1Charge: number,
+	DriftTier2Charge: number,
+	DriftTier3Charge: number,
+	-- Release boost magnitudes (studs/sec added to BaseTopSpeed via the boost
+	-- max-rule) and durations (seconds) per tier.
+	DriftReleaseBoost1Magnitude: number,
+	DriftReleaseBoost1Duration: number,
+	DriftReleaseBoost2Magnitude: number,
+	DriftReleaseBoost2Duration: number,
+	DriftReleaseBoost3Magnitude: number,
+	DriftReleaseBoost3Duration: number,
+
+	CoinTopSpeedBonusPerCoin: number,
+	MaxCoins: number,
+
+	RestingYOffset: number,
+
+	AirYawRateMultiplier: number,
+	RampLaunchVelocityScale: number,
+	Mass: number,
+
+	-- After holding >= SustainBoostSpeedThreshold * naturalTopSpeed for
+	-- SustainBoostHoldTime (throttling, not braking/drifting/bounce-stunned),
+	-- sustainBonus ramps up toward SustainBoostMagnitude and adds to BaseTopSpeed.
+	-- The gate's reference top speed excludes sustain + panel boost, so a panel
+	-- doesn't reset progress. Breaking the gate ramps back down at
+	-- SustainBoostRampDownRate (set > ramp-up). Skipped in air so hops freeze, not
+	-- reset, progress.
+	SustainBoostEnabled: boolean,
+	SustainBoostHoldTime: number,
+	SustainBoostMagnitude: number,
+	SustainBoostSpeedThreshold: number,
+	SustainBoostRampUpRate: number,
+	SustainBoostRampDownRate: number,
+}
+
+export type Extents = {
+	KartHalfLength: number,
+	KartHalfHeight: number,
+	KartHalfWidth: number,
+	KartCenter: Vector3,
+	-- Half-height of the BODY part alone (not the whole-model bounding box, which
+	-- a tall antenna / flag / spoiler inflates). Used to place the wall probe's
+	-- low band on the actual chassis instead of dropping it to curb height.
+	ChassisHalfHeight: number,
+}
+
+export type Stats = PerKart & Tuning.World & Tuning.Net & Extents
+
+export type Descriptor = {
+	Id: string,
+	Name: string,
+	Description: string,
+	Icon: string,
+	Rarity: string,
+	-- Headline stats surfaced by the selector UI (the Info rows). Pulled straight
+	-- from PerKart so the UI needs no spawned model to render a card.
+	BaseTopSpeed: number,
+	BaseAccel: number,
+	BrakeAccel: number,
+	Mass: number,
+}
+
+local KartConfigs = {}
+local Catalog: { [string]: PerKart } = {}
+local OrderList: { string } = {}
+
+local function tryLoad(child: ModuleScript)
+	local ok, result = pcall(require, child)
+	if not ok then
+		warn(string.format("[KartConfigs] failed to load %q: %s", child.Name, tostring(result)))
+		return
+	end
+	if type(result) ~= "table" then
+		warn(string.format("[KartConfigs] %q did not return a table", child.Name))
+		return
+	end
+	if type(result.Id) ~= "string" or #result.Id == 0 then
+		warn(string.format("[KartConfigs] %q missing Id field", child.Name))
+		return
+	end
+	if type(result.Name) ~= "string" then
+		warn(string.format("[KartConfigs] %q missing Name field", child.Name))
+		return
+	end
+	if Catalog[result.Id] then
+		warn(string.format("[KartConfigs] duplicate Id %q (from %q)", result.Id, child.Name))
+		return
+	end
+	Catalog[result.Id] = result :: any
+	table.insert(OrderList, result.Id)
+end
+
+for _, child in script:GetChildren() do
+	if child:IsA("ModuleScript") then
+		tryLoad(child)
+	end
+end
+table.sort(OrderList)
+
+local function descriptorFrom(p: PerKart): Descriptor
+	return {
+		Id = p.Id,
+		Name = p.Name,
+		Description = p.Description,
+		Icon = p.Icon,
+		Rarity = p.Rarity or "Common",
+		BaseTopSpeed = p.BaseTopSpeed,
+		BaseAccel = p.BaseAccel,
+		BrakeAccel = p.BrakeAccel,
+		Mass = p.Mass,
+	}
+end
+
+function KartConfigs.exists(kartId: string): boolean
+	return Catalog[kartId] ~= nil
+end
+
+function KartConfigs.allKartIds(): { string }
+	return table.clone(OrderList)
+end
+
+function KartConfigs.massOf(kartId: string): number
+	local p = Catalog[kartId]
+	return if p then p.Mass else 1.0
+end
+
+function KartConfigs.descriptorOf(kartId: string): Descriptor?
+	local p = Catalog[kartId]
+	return if p then descriptorFrom(p) else nil
+end
+
+function KartConfigs.allDescriptors(): { Descriptor }
+	local out: { Descriptor } = {}
+	for _, id in OrderList do
+		local p = Catalog[id]
+		if p then
+			table.insert(out, descriptorFrom(p))
+		end
+	end
+	return out
+end
+
+function KartConfigs.resolveForModel(kartId: string, model: Model): Stats
+	local perKart = Catalog[kartId]
+	if not perKart then
+		error(string.format("[KartConfigs] unknown kartId %q", kartId), 2)
+	end
+	local primary = model.PrimaryPart or (model:FindFirstChild("Body") :: BasePart?)
+	if not primary then
+		error(string.format("[KartConfigs] kart model %q has no PrimaryPart or Body part", kartId), 2)
+	end
+	local bbCFrame, bbSize = model:GetBoundingBox()
+	local centerLocal = primary.CFrame:ToObjectSpace(bbCFrame).Position
+	local out: { [string]: any } = {}
+	for k, v in perKart :: any do out[k] = v end
+	for k, v in Tuning.World :: any do out[k] = v end
+	for k, v in Tuning.Net :: any do out[k] = v end
+	out.KartHalfLength = bbSize.X / 2
+	out.KartHalfHeight = bbSize.Y / 2
+	out.KartHalfWidth = bbSize.Z / 2
+	out.KartCenter = centerLocal
+	-- From the Body part alone, so a tall decoration doesn't inflate it.
+	out.ChassisHalfHeight = primary.Size.Y / 2
+	return table.freeze(out) :: any
+end
+
+return KartConfigs

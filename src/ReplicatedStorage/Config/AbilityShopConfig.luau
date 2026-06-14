@@ -2,10 +2,9 @@
 --@title: AbilityShopConfig
 --[[@description:
 	Volts price per ability id, shared by AbilityService (buy validation) and
-	AbilityShopController (price tags). Starter abilities (the DataTemplate
-	OwnedAbilities defaults) are listed at 0 for clarity; an ability missing
-	from this table sells at DefaultPrice. Parked (Disabled) abilities are
-	unbuyable regardless of price — the server gate checks the catalog flag.
+	AbilityShopController (price tags). Starters are listed at 0; an ability missing from
+	this table sells at DefaultPrice. Disabled abilities are unbuyable (server checks the
+	catalog flag, not price).
 ]]
 
 return {

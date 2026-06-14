@@ -6,7 +6,7 @@
 
 	  * scan()              — for every ability, cross-reference what the CODE asks
 	    for (parsed from each ModuleScript's Source) against what EXISTS under
-	    ReplicatedStorage.Shared.AbilityAssets, returning a structured report.
+	    ReplicatedStorage.Scripts.AbilityAssets, returning a structured report.
 	  * formatReport(report)— a copy-paste text dump (for feeding the state back).
 
 	Stub CREATION lives in AssetManager.scaffold; location/resolve helpers live in

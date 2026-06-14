@@ -1,5 +1,5 @@
 --!strict
--- Copyright (c) 2026 Catalinz9. All Rights Reserved. Part of the proprietary kart system -- unauthorized use prohibited. See LICENSE. Contact: github.com/SlabDot
+-- Copyright (c) 2026 Catalinz9. All Rights Reserved. Part of the proprietary kart system -- unauthorized use prohibited. See LICENSE.
 --@title: TeammateMarker
 --[[ Client-only nameplate marker over each teammate's kart. Team source: kart Model `TeamId` attribute. ]]
 
@@ -8,7 +8,7 @@ local RunService = game:GetService("RunService")
 local Workspace = game:GetService("Workspace")
 
 local Karts = require(game:GetService("ReplicatedStorage")
-	:WaitForChild("Shared"):WaitForChild("Abilities"):WaitForChild("Util"):WaitForChild("Karts"))
+	:WaitForChild("Scripts"):WaitForChild("Abilities"):WaitForChild("Util"):WaitForChild("Karts"))
 
 local TeammateMarker = {}
 

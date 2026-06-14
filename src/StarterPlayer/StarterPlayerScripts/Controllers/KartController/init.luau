@@ -4,31 +4,30 @@
 --@copyright: (c) 2026 Catalinz9. All Rights Reserved. Unauthorized use prohibited. See LICENSE in repo root.
 --@date: 06/03/26
 --[[@description:
-	Client coordinator for karts under Workspace.Karts. Routes the local player's kart to
-	OwnKartView (locally simulated under network ownership) and all others to RemoteKartView
-	(cosmetic; engine replicates the Body CFrame). No snapshot stream -- motion is engine
-	physics replication plus a few driver-published attributes.
+	Client coordinator for karts under Workspace.Karts. Local player's kart goes to OwnKartView
+	(locally simulated under network ownership), all others to RemoteKartView (cosmetic; engine
+	replicates the Body CFrame). No snapshot stream -- just physics replication plus a few attributes.
 ]]
 
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local Workspace = game:GetService("Workspace")
 
-local InputGather = require(script:WaitForChild("InputGather"))
-local DebugHUD = require(script:WaitForChild("DebugHUD"))
-local AbilityHUD = require(script:WaitForChild("AbilityHUD"))
-local StatsMenu = require(script:WaitForChild("StatsMenu"))
-local MenuManager = require(script.Parent:WaitForChild("MenuManager"))
-local AdminPanel = require(script:WaitForChild("AdminPanel"))
-local AdminSizeFX = require(script:WaitForChild("AdminSizeFX"))
-local AdminFlyFX = require(script:WaitForChild("AdminFlyFX"))
-local AbilitySlotState = require(script:WaitForChild("AbilitySlotState"))
-local AnnounceBanner = require(script:WaitForChild("AnnounceBanner"))
-local MobileHud = require(script:WaitForChild("MobileHud"))
-local OwnKartView = require(script:WaitForChild("OwnKartView"))
-local RemoteKartView = require(script:WaitForChild("RemoteKartView"))
+local InputGather = require(script:WaitForChild("Input"):WaitForChild("InputGather"))
+local DebugHUD = require(script:WaitForChild("Debug"):WaitForChild("DebugHUD"))
+local AbilityHUD = require(script:WaitForChild("Abilities"):WaitForChild("AbilityHUD"))
+local StatsMenu = require(script:WaitForChild("Debug"):WaitForChild("StatsMenu"))
+local MenuManager = require(script.Parent:WaitForChild("Scripts"):WaitForChild("MenuManager"))
+local AdminPanel = require(script:WaitForChild("Admin"):WaitForChild("AdminPanel"))
+local AdminSizeFX = require(script:WaitForChild("Admin"):WaitForChild("AdminSizeFX"))
+local AdminFlyFX = require(script:WaitForChild("Admin"):WaitForChild("AdminFlyFX"))
+local AbilitySlotState = require(script:WaitForChild("Abilities"):WaitForChild("AbilitySlotState"))
+local AnnounceBanner = require(script:WaitForChild("UI"):WaitForChild("AnnounceBanner"))
+local MobileHud = require(script:WaitForChild("UI"):WaitForChild("MobileHud"))
+local OwnKartView = require(script:WaitForChild("Views"):WaitForChild("OwnKartView"))
+local RemoteKartView = require(script:WaitForChild("Views"):WaitForChild("RemoteKartView"))
 local TeammateMarker = require(script:WaitForChild("TeammateMarker"))
-local UiConfig = require(script.Parent:WaitForChild("UiConfig"))
+local UiConfig = require(script.Parent:WaitForChild("Scripts"):WaitForChild("UiConfig"))
 
 local FALLBACK_KART_ID = "Default"
 local IDENTITY_WAIT = 5

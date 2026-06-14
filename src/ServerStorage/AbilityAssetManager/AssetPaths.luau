@@ -3,7 +3,7 @@
 --@title: AssetPaths
 --[[@description:
 	Shared location / resolve helpers for the Ability Asset Manager plugin, mirroring
-	Util/Assets.luau's path scheme (ReplicatedStorage.Shared.AbilityAssets.<id>.<Cat>.<Name>).
+	Util/Assets.luau's path scheme (ReplicatedStorage.Assets.AbilityAssets.<id>.<Cat>.<Name>).
 
 	Factored out of AssetManager.core so the core (scan/report) and the scaffold
 	(stub creation) navigate the tree through ONE nil-safe implementation instead of
@@ -15,8 +15,8 @@ local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local AssetPaths = {}
 
 -- ── locations (mirror Util/Assets.luau's scheme) ─────────────────────────────
-local ASSETS_ROOT_PATH = { "Shared", "AbilityAssets" } -- under ReplicatedStorage
-local ABILITIES_ROOT_PATH = { "Shared", "Abilities" }  -- code to parse
+local ASSETS_ROOT_PATH = { "Assets", "AbilityAssets" } -- under ReplicatedStorage
+local ABILITIES_ROOT_PATH = { "Scripts", "Abilities" }  -- code to parse
 
 -- The leaf categories under each ability folder.
 AssetPaths.CATEGORIES = { "VFX", "Sounds", "Models" }
@@ -31,7 +31,7 @@ local function resolvePathArray(root: Instance?, parts: { string }): Instance?
 	return cur
 end
 
--- ReplicatedStorage.Shared.AbilityAssets (the asset tree root), or nil if absent.
+-- ReplicatedStorage.Assets.AbilityAssets (the asset tree root), or nil if absent.
 function AssetPaths.assetsRoot(): Instance?
 	return resolvePathArray(ReplicatedStorage, ASSETS_ROOT_PATH)
 end

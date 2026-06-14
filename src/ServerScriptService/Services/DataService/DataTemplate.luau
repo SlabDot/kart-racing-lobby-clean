@@ -55,7 +55,7 @@ return {
 	OwnedAbilities = { "Jump", "BalloonBoost", "GiantMode" },
 
 	-- Cosmetic skin per ability, keyed by ability id. Missing = default look.
-	-- Assets live at RS.Shared.AbilityAssets.<AbilityId>.Skins.<skinId>/...
+	-- Assets live at RS.Shared.Assets.AbilityAssets.<AbilityId>.Skins.<skinId>/...
 	EquippedAbilitySkins = {} :: { [string]: string },
 	OwnedAbilitySkins = {} :: { string },  -- entries formatted as "<AbilityId>:<SkinId>"
 

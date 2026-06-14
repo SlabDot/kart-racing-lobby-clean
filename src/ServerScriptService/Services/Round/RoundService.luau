@@ -21,7 +21,7 @@ local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local ServerScriptService = game:GetService("ServerScriptService")
 
-local Shared = ReplicatedStorage.Shared
+local Shared = ReplicatedStorage.Scripts
 local Config = ReplicatedStorage.Config
 local Services = ServerScriptService.Services
 
@@ -40,7 +40,7 @@ local LapService = require(script.Parent.LapService)
 local MatchService = require(script.Parent.MatchService)
 local KartService = require(Services.KartService.Main)
 local DataService = require(Services.DataService)
-local AdminVehicleSwap = require(Services.AdminVehicleSwap)
+local AdminVehicleSwap = require(Services.AdminService.AdminVehicleSwap)
 
 local FALLBACK_KART = "Default"
 local MAP_UNLOAD_LEAD_TIME = 1

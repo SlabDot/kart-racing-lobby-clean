@@ -8,7 +8,7 @@
 	cosmetic entrypoint — without launching the game.
 
 	The rig mirrors just enough of the real kart convention (see
-	ReplicatedStorage.Shared.Abilities.Util.Karts) for ability cosmetic code to
+	ReplicatedStorage.Scripts.Abilities.Util.Karts) for ability cosmetic code to
 	resolve it:
 	  * a "Body" BasePart set as the Model.PrimaryPart (forward is local -X),
 	  * the standard mount Attachments (FrontMount / BackMount / AbilityMount_*),
@@ -235,7 +235,7 @@ end
 -- ── experimental: run real ability code ──────────────────────────────────────
 
 -- Locate the descriptor table whose `.Id == abilityId` among the direct-child
--- ModuleScripts of ReplicatedStorage.Shared.Abilities. Each require is pcall'd
+-- ModuleScripts of ReplicatedStorage.Scripts.Abilities. Each require is pcall'd
 -- because requiring an ability in edit mode can error (it may pull in runtime-only
 -- dependencies). Returns the descriptor table, or nil.
 local function findDescriptor(abilityId: string): any?

@@ -17,7 +17,7 @@
 local Players = game:GetService("Players")
 
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
-local KartConfigs = require(ReplicatedStorage.Shared.Kart.KartConfigs)
+local KartConfigs = require(ReplicatedStorage.Scripts.Kart.Config.KartConfigs)
 
 local KartService = require(script.Parent.KartService.Main)
 local DummyBehaviors = require(script.Parent.DummyBehaviors)

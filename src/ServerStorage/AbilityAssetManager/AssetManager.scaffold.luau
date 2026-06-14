@@ -77,7 +77,7 @@ end
 function Scaffold.paths(id: string, paths: { string }): { Instance }
 	local froot = AssetPaths.assetsRoot()
 	if not froot then
-		warn("[AssetManager] AbilityAssets root not found under ReplicatedStorage.Shared")
+		warn("[AssetManager] AbilityAssets root not found under ReplicatedStorage.Assets")
 		return {}
 	end
 	local idFolder = ensureFolder(froot, id)
@@ -131,7 +131,7 @@ end
 function Scaffold.fillFromManifest(): { Instance }
 	local froot = AssetPaths.assetsRoot()
 	if not froot then
-		warn("[AssetManager] AbilityAssets root not found under ReplicatedStorage.Shared")
+		warn("[AssetManager] AbilityAssets root not found under ReplicatedStorage.Assets")
 		return {}
 	end
 	local touched: { Instance } = {}
@@ -156,11 +156,12 @@ function Scaffold.fillFromManifest(): { Instance }
 		end
 	end
 
-	-- Loose library under ReplicatedStorage.Shared.SoundLibrary (froot is AbilityAssets,
-	-- so froot.Parent is Shared).
-	local shared = froot.Parent
-	if shared and #SoundManifest.LIBRARY > 0 then
-		local lib = ensureFolder(shared, "SoundLibrary")
+	-- Loose library under ReplicatedStorage.Sounds.SoundLibrary (froot is now the
+	-- top-level Assets folder, so froot.Parent is ReplicatedStorage).
+	local rs = froot.Parent
+	if rs and #SoundManifest.LIBRARY > 0 then
+		local sounds = ensureFolder(rs, "Sounds")
+		local lib = ensureFolder(sounds, "SoundLibrary")
 		for _, entry in SoundManifest.LIBRARY do
 			ensureSound(lib, entry.name, entry)
 		end

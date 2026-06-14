@@ -14,7 +14,7 @@ local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local RunService = game:GetService("RunService")
 
-local Shared = ReplicatedStorage.Shared
+local Shared = ReplicatedStorage.Scripts
 local ModuleUtils = require(Shared.Utilities.ModuleUtils)
 
 local DataService = require(script.Parent.Parent.DataService)
@@ -26,7 +26,7 @@ local DriverMount = require(script.Parent.Lifecycle.DriverMount)
 local Lifecycle = require(script.Parent.Lifecycle.Spawn)
 local Unstuck = require(script.Parent.Lifecycle.Unstuck)
 local Network = require(script.Parent.Net.Inbound)
-local Wallcast = require(Shared.Kart.Wall.Wallcast)
+local Wallcast = require(Shared.Kart.Sim.Wall.Wallcast)
 
 local G = CollisionGroups.Groups
 

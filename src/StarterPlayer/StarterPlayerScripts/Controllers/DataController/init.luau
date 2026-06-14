@@ -18,7 +18,7 @@
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 
-local Shared = ReplicatedStorage.Shared
+local Shared = ReplicatedStorage.Scripts
 
 local Replica = require(script:WaitForChild("ReplicaClient"))
 local Signal = require(Shared:WaitForChild("Signal"))

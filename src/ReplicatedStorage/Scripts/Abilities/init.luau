@@ -1,0 +1,166 @@
+--!strict
+--@title: AbilityConfigs
+--[[@description:
+	Catalog loader: each child ModuleScript returns an Ability descriptor, indexed
+	by Id. Add one by dropping a module in this folder.
+]]
+
+local RunService = game:GetService("RunService")
+
+local Types = require(script.Parent.Kart:WaitForChild("Types"))
+
+export type ForceCtx = { forcedVictimId: number?, act: any? }
+
+export type Ability = {
+	Id: string,
+	Name: string,
+	Icon: string,
+	Description: string,
+	Cooldown: number,
+	-- Driver-only state mutation on success.
+	Apply: ((state: Types.KartState, act: any?) -> ())?,
+	-- Every client: VFX / props / local AoE. Absent -> fallback sphere burst.
+	OnActivated: ((ownerId: number, abilityId: string, kartModel: Model?, ctx: ForceCtx?) -> ())?,
+	-- Server gate before cooldown commits; false refuses without burning it.
+	CanActivate: ((ownerId: number) -> (boolean, string?))?,
+	-- Server-side, after success + broadcast. Stamp Effects on kart Models here.
+	OnServerActivated: ((ownerId: number, ctx: ForceCtx?) -> ())?,
+	-- Auto-set for Admin/ modules: refused for players, kept for force-cast VFX.
+	AdminOnly: boolean?,
+	-- Roster kill-switch: kept in the catalog but hidden from players and gated off.
+	Disabled: boolean?,
+	-- Admin force-cast routing: "self" (default) | "trap" | "nearest" | "aoe".
+	Shape: ("self" | "trap" | "nearest" | "aoe")?,
+}
+
+local AbilityConfigs = {}
+local Catalog: { [string]: Ability } = {}
+local OrderList: { string } = {}
+
+-- Clamp every Cooldown to a tiny value for spam-testing. On by default in Studio;
+-- override via Workspace "AbilityDevCooldowns" (false = off, true = default, number = seconds).
+local DEV_COOLDOWN_DEFAULT = 0.5
+local function resolveDevCooldown(): number?
+	local attr = workspace:GetAttribute("AbilityDevCooldowns")
+	if attr == false then return nil end	
+	if attr == true then return DEV_COOLDOWN_DEFAULT end
+	if typeof(attr) == "number" and attr >= 0 then return attr end
+	if RunService:IsStudio() then return DEV_COOLDOWN_DEFAULT end
+	return nil
+end
+local DEV_COOLDOWN = resolveDevCooldown()
+
+local function tryLoad(child: ModuleScript): Ability?
+	local ok, result = pcall(require, child)
+	if not ok then
+		warn(string.format("[AbilityConfigs] failed to load %q: %s", child.Name, tostring(result)))
+		return nil
+	end
+	if type(result) ~= "table" then
+		warn(string.format("[AbilityConfigs] %q did not return a table", child.Name))
+		return nil
+	end
+	if type(result.Id) ~= "string" or #result.Id == 0 then
+		warn(string.format("[AbilityConfigs] %q missing Id field", child.Name))
+		return nil
+	end
+	if type(result.Cooldown) ~= "number" then
+		warn(string.format("[AbilityConfigs] %q missing numeric Cooldown", child.Name))
+		return nil
+	end
+	if DEV_COOLDOWN ~= nil then
+		result.Cooldown = math.min(result.Cooldown, DEV_COOLDOWN)
+	end
+	return result :: any
+end
+
+local function register(child: ModuleScript, adminOnly: boolean)
+	local ability = tryLoad(child)
+	if not ability then return end
+	if Catalog[ability.Id] then
+		warn(string.format("[AbilityConfigs] duplicate Id %q (from %q)", ability.Id, child.Name))
+		return
+	end
+	if adminOnly then
+		ability.AdminOnly = true
+	end
+	Catalog[ability.Id] = ability
+	table.insert(OrderList, ability.Id)
+end
+
+-- Doc-only modules return {} on purpose; skip them so they don't warn as malformed.
+local NON_ABILITY_MODULES: { [string]: boolean } = { ARCHITECTURE = true }
+
+for _, child in script:GetChildren() do
+	if child:IsA("ModuleScript") and not NON_ABILITY_MODULES[child.Name] then
+		register(child, false)
+	elseif child:IsA("Folder") and child.Name == "Admin" then
+		for _, sub in child:GetChildren() do
+			if sub:IsA("ModuleScript") then
+				register(sub, true)
+			end
+		end
+	end
+end
+table.sort(OrderList)
+
+-- Aliases keep profiles saved under earlier ids resolving.
+local Aliases: { [string]: string } = {
+	Boost = "NitroBoost",
+}
+
+local function resolve(id: string): string
+	return Aliases[id] or id
+end
+
+function AbilityConfigs.get(id: string): Ability?
+	return Catalog[resolve(id)]
+end
+
+function AbilityConfigs.exists(id: string): boolean
+	return Catalog[resolve(id)] ~= nil
+end
+
+function AbilityConfigs.allIds(): { string }
+	return table.clone(OrderList)
+end
+
+function AbilityConfigs.isAdminOnly(id: string): boolean
+	local cfg = Catalog[resolve(id)]
+	return cfg ~= nil and cfg.AdminOnly == true
+end
+
+-- Unknown ids report disabled, so this doubles as a "usable?" check.
+function AbilityConfigs.isDisabled(id: string): boolean
+	local cfg = Catalog[resolve(id)]
+	return cfg == nil or cfg.Disabled == true
+end
+
+function AbilityConfigs.shapeOf(id: string): string
+	local cfg = Catalog[resolve(id)]
+	return (cfg and cfg.Shape) or "self"
+end
+
+-- Player-facing ids only (admin-only and disabled filtered out).
+function AbilityConfigs.playerIds(): { string }
+	local out: { string } = {}
+	for _, id in OrderList do
+		local cfg = Catalog[id]
+		if not cfg.AdminOnly and not cfg.Disabled then
+			table.insert(out, id)
+		end
+	end
+	return out
+end
+
+function AbilityConfigs.adminIds(): { string }
+	local out: { string } = {}
+	for _, id in OrderList do
+		if Catalog[id].AdminOnly then
+			table.insert(out, id)
+		end
+	end
+	return out
+end
+
+return AbilityConfigs

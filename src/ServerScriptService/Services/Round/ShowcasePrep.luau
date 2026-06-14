@@ -3,31 +3,15 @@
 --@author: Catalinz9
 --@copyright: (c) 2026 Catalinz9. All Rights Reserved. Unauthorized use prohibited. See LICENSE in repo root.
 --[[@description:
-	Server-side cleanup so the winner showcase shows CLEAN karts. A race can end
-	with abilities still mid-effect (giant/mini scale, boosts, cloak, balloons,
-	rockets) and decoy clones still in the world; this wipes that per winning kart
-	right before they're posed on the podium.
-
-	What it resets, and why each needs it:
-	  - Effects.clear(kart) / clearImmunity — every Effect_* attribute the ability
-	    channel stamps. Tidy + stops anything still server-driven.
-	  - Scale (kart + driver character) — GiantMode/MiniMode only un-scale on their
-	    own expiry; a race ending mid-effect leaves the model giant/tiny. We restore
-	    the shared Kart_OrigScale and bump the scale token so any in-flight tween bails.
-	  - Ability rig children (balloons, rocket gunner) — short-lived via Debris, but a
-	    last-second cast can linger into the shot; best-effort destroy by name.
-	  - sweepClones — decoy karts live in Workspace.AbilityClones; clear the folder so
-	    a fake kart doesn't photobomb the podium.
-
-	NOTE: client kart views are frozen during the showcase, so client-applied cosmetics
-	that read Effect_* each tick (e.g. Cloak transparency) won't re-evaluate from the
-	attribute clear here. Karts despawn seconds later, so that's an accepted edge case.
+	Wipes lingering ability state per winning kart before the podium showcase:
+	clears Effect_* attributes, restores GiantMode/MiniMode scale, destroys ability
+	rigs (balloons, rocket gunner), reveals the podium, and sweeps decoy clones.
 ]]
 
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 
-local Util = ReplicatedStorage:WaitForChild("Shared"):WaitForChild("Abilities"):WaitForChild("Util")
+local Util = ReplicatedStorage:WaitForChild("Scripts"):WaitForChild("Abilities"):WaitForChild("Util")
 local Effects = require(Util:WaitForChild("Effects"))
 local Scale = require(Util:WaitForChild("Scale"))
 

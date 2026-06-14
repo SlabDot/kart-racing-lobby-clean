@@ -13,7 +13,7 @@
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local ServerScriptService = game:GetService("ServerScriptService")
 
-local Shared = ReplicatedStorage.Shared
+local Shared = ReplicatedStorage.Scripts
 local Config = ReplicatedStorage.Config
 
 local Network = require(Shared.Network)

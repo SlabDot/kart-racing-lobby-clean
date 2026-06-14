@@ -1,5 +1,5 @@
 --!strict
--- Copyright (c) 2026 Catalinz9. All Rights Reserved. Part of the proprietary kart system -- unauthorized use prohibited. See LICENSE. Contact: github.com/SlabDot
+-- Copyright (c) 2026 Catalinz9. All Rights Reserved. Part of the proprietary kart system -- unauthorized use prohibited. See LICENSE.
 --@title: KartUnstuck
 --[[
 	Kart unstuck/recovery. findSafePosition() raycasts down and lifts upward

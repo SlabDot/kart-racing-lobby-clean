@@ -1,5 +1,5 @@
 --!strict
--- Copyright (c) 2026 Catalinz9. All Rights Reserved. Part of the proprietary kart system -- unauthorized use prohibited. See LICENSE. Contact: github.com/SlabDot
+-- Copyright (c) 2026 Catalinz9. All Rights Reserved. Part of the proprietary kart system -- unauthorized use prohibited. See LICENSE.
 --@title: Network
 --[[
 Server-side remote wiring for KartService: the driver pose stream
@@ -11,9 +11,9 @@ Rate-limit state is per-player; cleanup hooks to PlayerRemoving.
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 
-local Shared = ReplicatedStorage:WaitForChild("Shared")
+local Shared = ReplicatedStorage:WaitForChild("Scripts")
 local Kart = Shared:WaitForChild("Kart")
-local Wallcast = require(Kart:WaitForChild("Wall"):WaitForChild("Wallcast"))
+local Wallcast = require(Kart:WaitForChild("Sim"):WaitForChild("Wall"):WaitForChild("Wallcast"))
 local RateLimit = require(Shared:WaitForChild("RateLimit"))
 
 -- All kart/ability networking is on vanilla RemoteEvents under

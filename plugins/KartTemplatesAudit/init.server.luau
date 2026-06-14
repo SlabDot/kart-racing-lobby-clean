@@ -5,7 +5,7 @@
 
 	Adds a toolbar button that opens a panel cross-referencing every
 	kart Model under ReplicatedStorage.KartTemplates against the kart
-	descriptors registered in ReplicatedStorage.Shared.Kart.KartConfigs.
+	descriptors registered in ReplicatedStorage.Scripts.Kart.Config.KartConfigs.
 
 	Three row classes:
 	  * Template + Config — Model present AND stats registered (healthy).
@@ -27,7 +27,7 @@ local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local Selection = game:GetService("Selection")
 
 local TEMPLATES_NAME = "KartTemplates"
-local SHARED_NAME = "Shared"
+local SHARED_NAME = "Scripts"
 local KART_NAME = "Kart"
 local CONFIGS_NAME = "KartConfigs"
 local VALIDATOR_NAME = "KartValidator"
@@ -52,7 +52,8 @@ end
 local function getConfigsModule(): ModuleScript?
 	local kart = getKartFolder()
 	if not kart then return nil end
-	local mod = kart:FindFirstChild(CONFIGS_NAME)
+	local config = kart:FindFirstChild("Config")
+	local mod = config and config:FindFirstChild(CONFIGS_NAME)
 	-- KartConfigs is a Folder with init.luau in source, but Rojo syncs
 	-- that into a single ModuleScript named "KartConfigs". Support both
 	-- forms so the plugin survives different sync states.
@@ -67,7 +68,8 @@ end
 local function getValidatorModule(): ModuleScript?
 	local kart = getKartFolder()
 	if not kart then return nil end
-	local mod = kart:FindFirstChild(VALIDATOR_NAME)
+	local util = kart:FindFirstChild("Util")
+	local mod = util and util:FindFirstChild(VALIDATOR_NAME)
 	return if mod and mod:IsA("ModuleScript") then mod else nil
 end
 
@@ -174,7 +176,7 @@ local function buildEntries(): ({ Entry }, string?)
 	local warning: string? = nil
 
 	if not cfg then
-		warning = "Could not load KartConfigs. Make sure ReplicatedStorage.Shared.Kart.KartConfigs is synced (Rojo)."
+		warning = "Could not load KartConfigs. Make sure ReplicatedStorage.Scripts.Kart.Config.KartConfigs is synced (Rojo)."
 	end
 
 	local entries: { Entry } = {}

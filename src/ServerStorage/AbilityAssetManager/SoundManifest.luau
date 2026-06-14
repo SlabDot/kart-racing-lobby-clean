@@ -4,9 +4,9 @@
 --[[@description:
 	The single source of truth mapping authored SoundIds onto the names the CODE
 	asks for. AssetManager.scaffold's "Fill Sounds" reads this to create / fill the
-	Sound instances at ReplicatedStorage.Shared.AbilityAssets/<id>/Sounds/<name>
+	Sound instances at ReplicatedStorage.Scripts.AbilityAssets/<id>/Sounds/<name>
 	(so Assets.playSound resolves them) and to materialize the loose kart / race /
-	UI library under ReplicatedStorage.Shared.SoundLibrary.
+	UI library under ReplicatedStorage.Scripts.SoundLibrary.
 
 	HOW IT WAS BUILT: the descriptive dump names (e.g. "RPG Launch", "Shield
 	Activate") were mapped onto the canonical (ability, Sounds/<Name>) the code +
@@ -102,7 +102,7 @@ return {
 	},
 
 	-- ── loose library: kart / race / UI sounds (no ability home) ─────────────
-	-- Materialized flat under ReplicatedStorage.Shared.SoundLibrary/<name> so they
+	-- Materialized flat under ReplicatedStorage.Scripts.SoundLibrary/<name> so they
 	-- exist in ReplicatedStorage for whatever wires the engine / race systems.
 	LIBRARY = {
 		-- engine / movement

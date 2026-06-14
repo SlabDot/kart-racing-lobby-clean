@@ -1,0 +1,120 @@
+--!strict
+-- Copyright (c) 2026 Catalinz9. All Rights Reserved. Part of the proprietary kart system -- unauthorized use prohibited. See LICENSE.
+--@title: BoostAudio
+--[[@description:
+	Own-kart boost / nitro SFX, driven by the live integrator state:
+	  * Turbo KICK — the instant a drift-release mini-turbo fires, a layered pair
+	    "Turbo <tier>" + "Turbo <tier> v2" picked by the drift tier reached (1/2/3).
+	    Both are optional, so a missing v2 just leaves the v1 kick. Gated on the boost
+	    actually being granted (boostTimer rising) so a slow / stunned drift cancel
+	    that earns no boost stays silent.
+	  * Boost LOOP — a sustained "Boost Loop" that rises while ANY boost is active
+	    (drift-nitro, speed panels, the NitroBoost ability) and fades on release.
+	Pulls from Shared.SoundLibrary via SoundKit; a missing sound just leaves that
+	layer silent — never a hard dependency.
+]]
+
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local RunService = game:GetService("RunService")
+
+local Shared = ReplicatedStorage:WaitForChild("Scripts")
+local MathUtil = require(Shared:WaitForChild("Kart"):WaitForChild("Util"):WaitForChild("MathUtil"))
+local SoundKit = require(Shared:WaitForChild("SoundKit"))
+
+local BoostAudio = {}
+
+export type Handle = { detach: () -> () }
+
+local LOOP_NAME = "Boost Loop"
+local KICK_PREFIX = "Turbo " -- + tier (1/2/3) -> "Turbo 1" etc. in SoundLibrary
+local KICK_V2_SUFFIX = " v2" -- layered on top: "Turbo 1 v2" etc. (fuller NOS fwoosh+backfire)
+local LOOP_MAX_VOLUME = 0.45
+local KICK_VOLUME = 0.55 -- primary (v1) kick
+local KICK_V2_VOLUME = 0.4 -- layered v2 kick, quieter so the stacked pair doesn't clip
+local VOLUME_TAU = 0.06
+
+local alpha = MathUtil.expAlpha
+
+function BoostAudio.attach(kartModel: Model, state: any, _stats: any): Handle
+	local body = kartModel:FindFirstChild("Body") :: BasePart?
+	if not body then
+		return { detach = function() end }
+	end
+
+	-- Sustained loop (optional — silent if absent).
+	local loop = SoundKit.get(LOOP_NAME)
+	if loop then
+		loop.Looped = true
+		loop.Volume = 0
+		loop.RollOffMaxDistance = 90
+		loop.Parent = body
+		loop:Play()
+	end
+
+	local lastTier = 0 -- peak drift tier seen during the current slide
+	local prevBoosting = false
+	local lVol = 0
+	local bound = true
+
+	local conn = RunService.Heartbeat:Connect(function(dt)
+		if not bound or not body.Parent then
+			return
+		end
+
+		-- Track the peak tier while drifting; it's reset in-state on release, so we
+		-- capture it here for the kick that fires the same frame the boost lands.
+		if state.drift == true then
+			local t = if typeof(state.driftTier) == "number" then state.driftTier else 0
+			if t > lastTier then
+				lastTier = t
+			end
+		end
+
+		local boosting = (if typeof(state.boostTimer) == "number" then state.boostTimer else 0) > 0
+
+		-- Boost just granted: if we were mid-drift, it's a drift-release mini-turbo —
+		-- fire the tiered kick. (Non-drift boosts have lastTier == 0 and stay quiet
+		-- here; the NitroBoost ability plays its own Ignite + the loop below covers
+		-- the sustain.)
+		if boosting and not prevBoosting then
+			if lastTier > 0 then
+				local tier = math.clamp(lastTier, 1, 3)
+				-- Layer v1 + v2 of this tier's kick for a fuller fwoosh+backfire. Each is
+				-- optional (SoundKit.play no-ops if absent), so a missing v2 just leaves
+				-- the v1 kick on its own.
+				SoundKit.play(KICK_PREFIX .. tier, body, KICK_VOLUME)
+				SoundKit.play(KICK_PREFIX .. tier .. KICK_V2_SUFFIX, body, KICK_V2_VOLUME)
+			end
+			lastTier = 0 -- consumed
+		end
+
+		-- Settle: once neither drifting nor boosting, drop any stale tier so a later
+		-- non-drift boost can't inherit it (e.g. a drift cancelled with no boost).
+		if not boosting and state.drift ~= true then
+			lastTier = 0
+		end
+
+		if loop then
+			local target = if boosting then LOOP_MAX_VOLUME else 0
+			lVol = lVol + (target - lVol) * alpha(dt, VOLUME_TAU)
+			loop.Volume = lVol
+		end
+
+		prevBoosting = boosting
+	end)
+
+	local function detach()
+		if not bound then
+			return
+		end
+		bound = false
+		conn:Disconnect()
+		if loop then
+			loop:Destroy()
+		end
+	end
+
+	return { detach = detach }
+end
+
+return BoostAudio
