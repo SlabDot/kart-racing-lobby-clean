@@ -8,6 +8,9 @@ local Enums = {}
 Enums.Phase = table.freeze({
 	Intermission = "Intermission",
 	Voting = "Voting",
+	-- Post-vote loadout pick: clients open the SelectionController (kart + 3 ability
+	-- slots), choices persist via the existing equip remotes, then Loading spawns them.
+	Selection = "Selection",
 	Loading = "Loading",
 	Countdown = "Countdown",
 	Racing = "Racing",

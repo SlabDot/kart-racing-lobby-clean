@@ -297,16 +297,38 @@ local function scrubLoadout(player: Player)
 	end
 end
 
+-- Grant the full active player-ability roster (non-disabled, non-admin) into
+-- OwnedAbilities so the post-vote selection can equip any of them. Prototype-phase
+-- convenience (AbilityDevMode is on by default); gate behind a shop later by removing
+-- this and seeding OwnedAbilities from purchases instead. Idempotent.
+local function grantAllAbilities(player: Player)
+	if not DataService:GetProfile(player) then return end
+	local owned = DataService:Get(player, "OwnedAbilities")
+	if type(owned) ~= "table" then owned = {} end
+	local changed = false
+	for _, id in AbilityConfigs.playerIds() do
+		if not table.find(owned, id) then
+			table.insert(owned, id)
+			changed = true
+		end
+	end
+	if changed then
+		DataService:Set(player, "OwnedAbilities", owned)
+	end
+end
+
 function AbilityService:Init()
 end
 
 function AbilityService:Start()
 	DataService.ProfileLoaded:Connect(function(player)
+		grantAllAbilities(player) -- before scrub so the loadout can settle on owned ids
 		scrubLoadout(player)
 	end)
 	-- Catch-up: profiles that finished loading before this service started.
 	for _, player in Players:GetPlayers() do
 		if DataService:GetProfile(player) then
+			grantAllAbilities(player)
 			scrubLoadout(player)
 		end
 	end

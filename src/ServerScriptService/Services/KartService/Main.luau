@@ -20,6 +20,12 @@ local ModuleUtils = require(Shared.Utilities.ModuleUtils)
 local DataService = require(script.Parent.Parent.DataService)
 
 local Config = require(script.Parent.Config)
+local KartConfigs = require(Shared.Kart.Config.KartConfigs)
+
+-- Base karts every player owns for free (the post-vote selection phase lets them
+-- pick any of these). Backfilled on profile load so pre-roster save files (which
+-- only had "Default") can still select the new karts. "Default" is the spawn backup.
+local BASE_KARTS = { "Kart1", "Kart2", "Kart3", "Kart4", "Kart5", "Kart6", "Kart7", "Kart8", "Default" }
 
 local CollisionGroups = require(script.Parent.Physics.Groups)
 local DriverMount = require(script.Parent.Lifecycle.DriverMount)
@@ -259,6 +265,33 @@ function KartService:Start()
 		rebuildServerCastFilters = lifecycle.rebuildServerCastFilters,
 		setEquippedKart = lifecycle.setEquippedKart,
 	})
+
+	-- Backfill the free base roster into a profile's OwnedKarts and repair a stale
+	-- EquippedKart (e.g. an old "Default"-only save, or an id whose config was
+	-- removed). Idempotent; safe to run on every load.
+	local function ensureBaseKarts(player: Player)
+		if not DataService:GetProfile(player) then return end
+		local owned = DataService:Get(player, "OwnedKarts")
+		if type(owned) ~= "table" then owned = {} end
+		local changed = false
+		for _, id in BASE_KARTS do
+			if not table.find(owned, id) then
+				table.insert(owned, id)
+				changed = true
+			end
+		end
+		if changed then
+			DataService:Set(player, "OwnedKarts", owned)
+		end
+		local equipped = DataService:Get(player, "EquippedKart")
+		if type(equipped) ~= "string" or not KartConfigs.exists(equipped) or not table.find(owned, equipped) then
+			DataService:Set(player, "EquippedKart", "Kart1")
+		end
+	end
+	DataService.ProfileLoaded:Connect(ensureBaseKarts)
+	for _, player in Players:GetPlayers() do
+		ensureBaseKarts(player)
+	end
 
 	local function bindPlayer(player: Player)
 		player.CharacterAdded:Connect(function(character)

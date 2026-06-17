@@ -688,6 +688,16 @@ local function runRound()
 		winner = VotingService:Close() or candidates[math.random(1, #candidates)]
 	end
 
+	-- Loadout selection: clients open the SelectionController (kart + 3 ability slots)
+	-- for SelectionTime. Choices persist live through the existing KartEquipRequest /
+	-- AbilityEquipRequest remotes, so spawnKartsAtMap below just reads EquippedKart /
+	-- EquippedAbilities. Anyone who doesn't pick keeps their current loadout. Skipped
+	-- when SelectionTime <= 0 (dev fast-path / disabled).
+	if RoundConfig.SelectionTime and RoundConfig.SelectionTime > 0 then
+		broadcastPhase(Enums.Phase.Selection, RoundConfig.SelectionTime, { mapName = winner })
+		task.wait(RoundConfig.SelectionTime)
+	end
+
 	broadcastPhase(Enums.Phase.Loading, RoundConfig.LoadingTime, { mapName = winner })
 	KartService:DespawnAll()
 	local mapModel = MapService:Load(winner)

@@ -13,6 +13,10 @@ return {
 	MaxPlayers = 12,
 	IntermissionTime = 5,
 	VoteTime = 10,
+	-- Post-vote kart + ability loadout pick. Clients open the selection UI for this
+	-- long; equips persist as players choose, so anyone who doesn't pick just keeps
+	-- their current loadout (or the Default backup).
+	SelectionTime = 15,
 	LoadingTime = 1,
 	CountdownTime = 3,
 	-- Hard cap, not the expected length — races normally end at the lap goal.

@@ -142,12 +142,26 @@ local function switchToSet(setName: string?)
 	end
 end
 
+-- Resolve which set a phase should play. Race phases (Countdown/Racing) prefer the
+-- map-specific set keyed off payload.data.mapName, falling back to the plain PhaseSets
+-- entry when the map has no dedicated music.
+local function setForPhase(phase: string, data: any): string?
+	if MusicConfig.RacePhases and MusicConfig.RacePhases[phase] then
+		local mapName = if type(data) == "table" then data.mapName else nil
+		local mapSet = mapName and MusicConfig.MapSets and MusicConfig.MapSets[mapName]
+		if mapSet and MusicConfig.Sets[mapSet] then
+			return mapSet
+		end
+	end
+	return MusicConfig.PhaseSets[phase]
+end
+
 local function onRoundPhase(payload: any)
 	local phase = if type(payload) == "table" then payload.phase else nil
 	if type(phase) ~= "string" then
 		return
 	end
-	switchToSet(MusicConfig.PhaseSets[phase])
+	switchToSet(setForPhase(phase, payload.data))
 end
 
 function MusicController:SetVolume(scale: number)
