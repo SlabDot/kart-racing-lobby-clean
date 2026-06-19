@@ -9,6 +9,7 @@
 
 	API:
 		MatchService:GetTeamSize(): number
+		MatchService:GetRequiredPlayers(): number   -- pre-round wait target
 		MatchService:SetModeOverride(teamSize: number?)   -- nil clears
 		MatchService:AssignTeams(players): (teamOf, teams)
 			teamOf : { [Player]: number }   -- 1-based team id
@@ -34,6 +35,10 @@ local MatchService = {}
 local overrideTeamSize: number? = nil
 local teleportTeamSize: number? = nil
 local teleportTeams: { { number } }? = nil
+-- How many players the lobby teleported here expecting. Used only when
+-- RoundConfig.UseTeleportPlayerCount is set (else MinPlayers wins). Resolved from the
+-- first arrival's TeleportData; the same value rides on every group-teleported join.
+local teleportPlayerCount: number? = nil
 
 local function shuffle<T>(list: { T })
 	for i = #list, 2, -1 do
@@ -58,6 +63,17 @@ local function ingestTeleportData(player: Player)
 	if typeof(td.teamSize) == "number" then
 		teleportTeamSize = math.max(0, math.floor(td.teamSize))
 	end
+	-- Player count the lobby is sending: explicit `expectedPlayers`, else the length of
+	-- the `expectedUserIds` roster (the field the match-lifecycle docs already document).
+	if typeof(td.expectedPlayers) == "number" then
+		teleportPlayerCount = math.max(1, math.floor(td.expectedPlayers))
+	elseif typeof(td.expectedUserIds) == "table" then
+		local n = 0
+		for _, uid in td.expectedUserIds do
+			if typeof(uid) == "number" then n += 1 end
+		end
+		if n > 0 then teleportPlayerCount = n end
+	end
 	if typeof(td.teams) == "table" then
 		local parsed: { { number } } = {}
 		for _, group in td.teams do
@@ -81,6 +97,16 @@ function MatchService:GetTeamSize(): number
 	if overrideTeamSize ~= nil then return overrideTeamSize end
 	if teleportTeamSize ~= nil then return teleportTeamSize end
 	return RoundConfig.TeamSize or 0
+end
+
+-- How many players the round should wait for before it starts. TeleportData wins only
+-- when UseTeleportPlayerCount is set AND the lobby sent a count (production matchmaking);
+-- otherwise MinPlayers — so Studio / standalone "just goes" at MinPlayers present.
+function MatchService:GetRequiredPlayers(): number
+	if RoundConfig.UseTeleportPlayerCount and teleportPlayerCount ~= nil then
+		return math.max(1, teleportPlayerCount)
+	end
+	return math.max(1, RoundConfig.MinPlayers or 1)
 end
 
 function MatchService:SetModeOverride(teamSize: number?)

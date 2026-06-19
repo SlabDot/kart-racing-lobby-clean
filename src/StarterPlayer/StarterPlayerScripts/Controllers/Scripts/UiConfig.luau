@@ -12,9 +12,9 @@
 
 return {
 	-- Player menus
-	CarSelector = true, -- kart select (Tab) — the kept menu
-	-- (Shop/AbilityShop/Quests/TeamSwitch/KartSwitch were deleted — re-add a flag here
-	--  if you ever rebuild one.)
+	-- (CarSelector/Shop/AbilityShop/Quests/TeamSwitch/KartSwitch were deleted — kart
+	--  selection now lives in the in-round Selection phase, on the shared SelectorUI
+	--  template. Re-add a flag here if you ever rebuild a lobby menu.)
 
 	-- Single debug overlay (DebugHUD); KartDebug is retired. Off by default.
 	Debug = false,

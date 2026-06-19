@@ -93,6 +93,11 @@ local function syncPhaseToPlayer(player: Player)
 	})
 	-- The voting UI runs on VotingService's own OpenVote remote; replay that too.
 	VotingService:SyncTo(player)
+	-- Replay the lobby counts so a fresh client's loading screen shows the right target.
+	Network:FireClient("MatchInfo", player, {
+		required = MatchService:GetRequiredPlayers(),
+		current = #Players:GetPlayers(),
+	})
 end
 
 local function shuffle<T>(list: { T })
@@ -157,9 +162,21 @@ local function pickCandidates(allMaps: { string }): { string }
 	return subset
 end
 
+-- Broadcast the pre-round lobby state (players present vs. needed) so the client
+-- loading screen can show "waiting for players (x/N)". `required` comes from
+-- MatchService (TeleportData when UseTeleportPlayerCount is set, else MinPlayers).
+local function broadcastMatchInfo()
+	Network:FireAllClients("MatchInfo", {
+		required = MatchService:GetRequiredPlayers(),
+		current = #Players:GetPlayers(),
+	})
+end
+
 local function waitForMinPlayers()
-	while #Players:GetPlayers() < RoundConfig.MinPlayers do
+	broadcastMatchInfo()
+	while #Players:GetPlayers() < MatchService:GetRequiredPlayers() do
 		task.wait(1)
+		broadcastMatchInfo()
 	end
 end
 
@@ -789,6 +806,7 @@ function RoundService:Init()
 	Network.getRemoteEvent("Scoreboard")
 	Network.getRemoteEvent("WinnerShowcase")
 	Network.getRemoteEvent("KartDriveEnable")
+	Network.getRemoteEvent("MatchInfo")
 	Network.getRemoteEvent("RoundPhaseSyncRequest")
 	Network.OnServerEvent("RoundPhaseSyncRequest"):Connect(syncPhaseToPlayer)
 
@@ -829,6 +847,16 @@ function RoundService:Start()
 	for _, p in Players:GetPlayers() do
 		bindLobbyRespawn(p)
 	end
+
+	-- Keep clients' loading-screen lobby counts live as players come and go.
+	Players.PlayerAdded:Connect(broadcastMatchInfo)
+	Players.PlayerRemoving:Connect(function()
+		-- PlayerRemoving fires before the player leaves the list; discount them.
+		Network:FireAllClients("MatchInfo", {
+			required = MatchService:GetRequiredPlayers(),
+			current = math.max(0, #Players:GetPlayers() - 1),
+		})
+	end)
 
 	task.spawn(function()
 		while true do
