@@ -683,9 +683,16 @@ local function runRound()
 	waitForMinPlayers()
 	task.wait(RoundConfig.IntermissionTime)
 
-	local allMaps = MapConfig.GetAll()
+	-- Only vote on maps that actually have a loadable asset under Assets.Maps; a stale
+	-- config entry (no folder) would otherwise be picked and waste the round on a failed load.
+	local allMaps = {}
+	for _, name in MapConfig.GetAll() do
+		if MapService:Exists(name) then
+			table.insert(allMaps, name)
+		end
+	end
 	if #allMaps == 0 then
-		warn(`[{script.Name}]: no maps configured in MapConfig`)
+		warn(`[{script.Name}]: no loadable maps (MapConfig entries with a matching Assets.Maps folder)`)
 		task.wait(5)
 		return
 	end

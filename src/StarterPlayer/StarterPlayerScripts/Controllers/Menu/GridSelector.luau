@@ -15,10 +15,12 @@
 		Title.Completed                      header text
 		Title.LeftFlag / RightFlag           decorative flags
 		TopSmallBoxBar.Item1..Item4          up to 4 tabs (each .MainHolder ImageButton)
-		BottomBiggerBox                      grid area (we replace its static rows with a
-		                                     ScrollingFrame so any item count fits)
-		BottomBiggerBox.*.KartTemplate       tile prototype (.MainHolder + .Title)
-		BottomBiggerBox.*.Random             "random" tile prototype
+		BottomBiggerBox.Grid                 authored ScrollingFrame we fill with tiles
+
+	Tile prefabs are SHARED, in ReplicatedStorage.Assets.Templates (so any system can reuse
+	them and spawn as many as needed):
+		SelectorTile                         tile prefab (.MainHolder + .Title), cloned per item
+		SelectorRandom                       "random" tile prefab
 
 	API:
 		GridSelector.bind(): boolean         resolve + cache the authored UI (call in :Init)
@@ -40,32 +42,53 @@
 ]]
 
 local Players = game:GetService("Players")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local TweenService = game:GetService("TweenService")
 local player = Players.LocalPlayer
 
+local ScreenManager = require(script.Parent.Parent:WaitForChild("Scripts"):WaitForChild("ScreenManager"))
+
 local GridSelector = {}
+
+-- hover / selected lift (a UIScale per tile, so the grid layout is untouched)
+local HOVER_SCALE = 1.06
+local SELECT_SCALE = 1.1
+local selectedId: string? = nil
+
+local function scaleTo(uiScale: UIScale?, target: number)
+	if not uiScale then return end
+	TweenService:Create(uiScale, TweenInfo.new(0.12, Enum.EasingStyle.Quad), { Scale = target }):Play()
+end
 
 -- palette (matches the authored dark/gold theme)
 local GOLD = Color3.fromRGB(255, 209, 92)
 local IDLE_STROKE = Color3.fromRGB(255, 255, 255)
 local TEXT = Color3.fromRGB(245, 247, 255)
-local COLS = 5 -- tiles per row in the scrolling grid
 
 -- cached refs to the single authored UI
 local gui: ScreenGui? = nil
-local root: Frame? = nil
+local root: Frame? = nil -- the active frame (MapSelector or KartSelector)
+local mapFrame: Frame? = nil
+local kartFrame: Frame? = nil
 local header: TextLabel? = nil
 local tabBar: Instance? = nil
 local timerLabel: TextLabel? = nil
 local grid: ScrollingFrame? = nil
 local gridLayout: UIGridLayout? = nil
+local boxFrame: Frame? = nil -- BottomBiggerBox; open() can resize it per layout
 local tilePrototype: GuiObject? = nil
 local randomPrototype: GuiObject? = nil
+
+-- ScreenManager screen id for each mode (the central manager owns the transitions)
+local function screenIdFor(mode: string?): string
+	return mode == "kart" and "selection" or "vote"
+end
 
 -- per-tab refs { holder = ImageButton, label = TextLabel, stroke = UIStroke?, frame = Frame }
 local tabs: { { holder: ImageButton, label: TextLabel, stroke: UIStroke?, frame: GuiObject } } = {}
 
 -- live state
-local tiles: { [string]: { tile: GuiObject, holder: ImageButton, stroke: UIStroke?, badge: TextLabel } } = {}
+local tiles: { [string]: { tile: GuiObject, holder: ImageButton, stroke: UIStroke?, badge: TextLabel, scale: UIScale? } } = {}
 local onSelectCb: ((string) -> ())? = nil
 local onTabCb: ((number) -> ())? = nil
 local onRandomCb: (() -> ())? = nil
@@ -85,11 +108,66 @@ local function strokeOf(holder: Instance): UIStroke?
 	return s and s:IsA("UIStroke") and s or holder:FindFirstChildOfClass("UIStroke")
 end
 
+-- Selection = colour/opacity only. Thickness is authored on the OuterStroke in Studio
+-- (Studio is the source of truth for the look), so we never touch it here.
 local function paintStroke(s: UIStroke?, selected: boolean)
 	if not s then return end
 	s.Color = selected and GOLD or IDLE_STROKE
-	s.Thickness = selected and 3 or 1
-	s.Transparency = selected and 0 or 0.55
+	s.Transparency = selected and 0 or 0.6
+end
+
+-- ── frame binding ─────────────────────────────────────────────────────────────
+-- Point all the live refs at ONE authored selector frame (MapSelector / KartSelector).
+-- Each frame's whole design — size, position, columns, tabs — is authored in StarterGui.
+local function bindFrame(frame: Frame)
+	root = frame
+
+	local title = frame:FindFirstChild("Title")
+	header = title and title:FindFirstChild("Completed") :: TextLabel?
+	timerLabel = frame:FindFirstChild("SelectorTimer") :: TextLabel?
+
+	tabBar = frame:FindFirstChild("TopSmallBoxBar")
+	tabs = {}
+	if tabBar then
+		for i = 1, 4 do
+			local item = tabBar:FindFirstChild("Item" .. i)
+			local holder = item and item:FindFirstChild("MainHolder")
+			if item and holder and holder:IsA("ImageButton") then
+				if not holder:GetAttribute("Wired") then
+					holder:SetAttribute("Wired", true)
+					local idx = i
+					holder.Activated:Connect(function()
+						if onTabCb then onTabCb(idx) end
+					end)
+				end
+				table.insert(tabs, {
+					holder = holder,
+					label = holder:FindFirstChild("TabLabel") :: TextLabel,
+					stroke = strokeOf(holder),
+					frame = item,
+				})
+			end
+		end
+	end
+
+	boxFrame = frame:FindFirstChild("BottomBiggerBox") :: Frame?
+	grid = boxFrame and boxFrame:FindFirstChild("Grid")
+	gridLayout = grid and grid:FindFirstChildOfClass("UIGridLayout")
+end
+
+-- Bind refs to the frame for this mode. Visibility is owned by ScreenManager, not here.
+local function selectFrame(mode: string?): boolean
+	local frame = (mode == "kart" and kartFrame) or mapFrame
+	if not frame then return false end
+	bindFrame(frame)
+	return true
+end
+
+-- Keep SelectorUI enabled while either frame is shown (ScreenManager toggles the frames).
+local function updateEnabled()
+	if gui then
+		gui.Enabled = (mapFrame ~= nil and mapFrame.Visible) or (kartFrame ~= nil and kartFrame.Visible)
+	end
 end
 
 -- ── one-time bind to the authored design ──────────────────────────────────────
@@ -101,124 +179,45 @@ function GridSelector.bind(): boolean
 		warn("[GridSelector] PlayerGui.SelectorUI missing; selector UIs disabled")
 		return false
 	end
-	root = gui:WaitForChild("Selector", 5) :: Frame
-	if not root then
-		warn("[GridSelector] SelectorUI.Selector missing; disabled")
+	gui.Enabled = false -- start hidden at runtime even if left visible in Studio for editing
+	mapFrame = gui:WaitForChild("MapSelector", 5) :: Frame?
+	kartFrame = gui:FindFirstChild("KartSelector") :: Frame?
+	if not mapFrame then
+		warn("[GridSelector] SelectorUI.MapSelector missing; disabled")
 		return false
 	end
 
-	local title = root:FindFirstChild("Title")
-	header = title and title:FindFirstChild("Completed") :: TextLabel
+	-- Register the two selector frames as ScreenManager screens; it owns showing/hiding
+	-- (and the dark-wipe transition) so handing off loading -> vote -> selection is smooth.
+	ScreenManager.register("vote", function(v)
+		if mapFrame then mapFrame.Visible = v end
+		updateEnabled()
+	end)
+	ScreenManager.register("selection", function(v)
+		if kartFrame then kartFrame.Visible = v end
+		updateEnabled()
+	end)
 
-	-- countdown label (authored design has none) — add once, top-right
-	timerLabel = root:FindFirstChild("SelectorTimer") :: TextLabel
-	if not timerLabel then
-		local t = Instance.new("TextLabel")
-		t.Name = "SelectorTimer"
-		t.BackgroundTransparency = 1
-		t.AnchorPoint = Vector2.new(1, 0)
-		t.Position = UDim2.new(1, -24, 0, 14)
-		t.Size = UDim2.fromOffset(140, 40)
-		t.Font = Enum.Font.GothamBlack
-		t.TextScaled = false
-		t.TextSize = 28
-		t.TextXAlignment = Enum.TextXAlignment.Right
-		t.TextColor3 = GOLD
-		t.ZIndex = 10
-		t.Text = ""
-		t.Parent = root
-		timerLabel = t
+	-- Tiles spawn from a SHARED prefab in ReplicatedStorage.Assets.Templates.
+	local assets = ReplicatedStorage:WaitForChild("Assets", 10)
+	local templates = assets and assets:WaitForChild("Templates", 10)
+	local protoTile = templates and templates:WaitForChild("SelectorTile", 10)
+	local protoRandom = templates and templates:FindFirstChild("SelectorRandom")
+	tilePrototype = protoTile and protoTile:Clone()
+	randomPrototype = protoRandom and protoRandom:Clone()
+	if tilePrototype then tilePrototype.Visible = true end
+	if randomPrototype then randomPrototype.Visible = true end
+	if not tilePrototype then
+		warn("[GridSelector] ReplicatedStorage.Assets.Templates.SelectorTile missing; tiles disabled")
 	end
 
-	-- tabs
-	tabBar = root:FindFirstChild("TopSmallBoxBar")
-	tabs = {}
-	if tabBar then
-		for i = 1, 4 do
-			local item = tabBar:FindFirstChild("Item" .. i)
-			local holder = item and item:FindFirstChild("MainHolder")
-			if item and holder and holder:IsA("ImageButton") then
-				local lbl = holder:FindFirstChild("TabLabel") :: TextLabel
-				if not lbl then
-					lbl = Instance.new("TextLabel")
-					lbl.Name = "TabLabel"
-					lbl.BackgroundTransparency = 1
-					lbl.Size = UDim2.fromScale(1, 1)
-					lbl.Font = Enum.Font.GothamBlack
-					lbl.TextScaled = true
-					lbl.TextColor3 = TEXT
-					lbl.ZIndex = 6
-					lbl.Text = ""
-					local pad = Instance.new("UIPadding")
-					pad.PaddingLeft = UDim.new(0.18, 0)
-					pad.PaddingRight = UDim.new(0.18, 0)
-					pad.PaddingTop = UDim.new(0.28, 0)
-					pad.PaddingBottom = UDim.new(0.28, 0)
-					pad.Parent = lbl
-					lbl.Parent = holder
-				end
-				local idx = i
-				holder.Activated:Connect(function()
-					if onTabCb then onTabCb(idx) end
-				end)
-				table.insert(tabs, { holder = holder, label = lbl, stroke = strokeOf(holder), frame = item })
-			end
-		end
-	end
-
-	-- grid: stash tile prototypes, then replace the static rows with a scrolling grid
-	local box = root:FindFirstChild("BottomBiggerBox")
-	if box then
-		local protoTile = box:FindFirstChild("KartTemplate", true)
-		local protoRandom = box:FindFirstChild("Random", true)
-		tilePrototype = protoTile and protoTile:Clone()
-		randomPrototype = protoRandom and protoRandom:Clone()
-		-- hide the authored static rows (kept as layout reference / fallback)
-		for _, c in box:GetChildren() do
-			if c:IsA("GuiObject") then c.Visible = false end
-		end
-		local scroll = Instance.new("ScrollingFrame")
-		scroll.Name = "Grid"
-		scroll.BackgroundTransparency = 1
-		scroll.BorderSizePixel = 0
-		scroll.Size = UDim2.fromScale(1, 1)
-		scroll.Position = UDim2.fromScale(0, 0)
-		scroll.ScrollingDirection = Enum.ScrollingDirection.Y
-		scroll.AutomaticCanvasSize = Enum.AutomaticSize.Y
-		scroll.CanvasSize = UDim2.new()
-		scroll.ScrollBarThickness = 5
-		scroll.ZIndex = 3
-		local layout = Instance.new("UIGridLayout")
-		layout.SortOrder = Enum.SortOrder.LayoutOrder
-		layout.CellPadding = UDim2.fromOffset(10, 10)
-		layout.CellSize = UDim2.fromOffset(120, 104)
-		layout.HorizontalAlignment = Enum.HorizontalAlignment.Center
-		layout.Parent = scroll
-		local pad = Instance.new("UIPadding")
-		pad.PaddingTop = UDim.new(0, 6)
-		pad.Parent = scroll
-		scroll.Parent = box
-		grid = scroll
-		gridLayout = layout
-	end
-
+	selectFrame("map") -- default until open() picks
 	bound = true
 	return true
 end
 
 function GridSelector.isBound(): boolean
 	return bound
-end
-
--- Size grid cells to fit COLS across the live width (AbsoluteSize valid once shown).
-local function fitCells()
-	if not (grid and gridLayout) then return end
-	local w = grid.AbsoluteSize.X
-	if w <= 0 then return end
-	local padX = gridLayout.CellPadding.X.Offset
-	local cell = math.floor((w - padX * (COLS + 1)) / COLS)
-	cell = math.clamp(cell, 64, 200)
-	gridLayout.CellSize = UDim2.fromOffset(cell, math.floor(cell * 0.88))
 end
 
 -- ── tile construction ─────────────────────────────────────────────────────────
@@ -281,12 +280,30 @@ local function decorateTile(tile: GuiObject, item)
 	return holder, badge
 end
 
+-- Make a tile clickable + hover-lifted. `id` nil for the Random tile (no selected state).
+-- Returns the UIScale driving the lift.
+local function wireTile(tile: GuiObject, holder: ImageButton, id: string?): UIScale?
+	if not holder then return nil end
+	holder.Active = true -- without this, Activated never fires (imported design had it off)
+	holder.AutoButtonColor = false
+	local sc = tile:FindFirstChildOfClass("UIScale") or Instance.new("UIScale")
+	sc.Parent = tile
+	holder.MouseEnter:Connect(function()
+		scaleTo(sc, (id ~= nil and selectedId == id) and SELECT_SCALE or HOVER_SCALE)
+	end)
+	holder.MouseLeave:Connect(function()
+		scaleTo(sc, (id ~= nil and selectedId == id) and SELECT_SCALE or 1)
+	end)
+	return sc
+end
+
 function GridSelector.setItems(items)
 	if not (grid and tilePrototype) then return end
 	for _, c in grid:GetChildren() do
 		if c:IsA("GuiObject") then c:Destroy() end
 	end
 	tiles = {}
+	selectedId = nil
 
 	local order = 0
 	if onRandomCb and randomPrototype then
@@ -299,6 +316,7 @@ function GridSelector.setItems(items)
 		local titleLabel = r:FindFirstChild("Title") :: TextLabel
 		if titleLabel then titleLabel.Text = "RANDOM" end
 		if holder then
+			wireTile(r, holder, nil)
 			holder.Activated:Connect(function()
 				if onRandomCb then onRandomCb() end
 			end)
@@ -316,22 +334,23 @@ function GridSelector.setItems(items)
 		local stroke = strokeOf(holder)
 		paintStroke(stroke, false)
 		local id = item.id
+		local scale = wireTile(tile, holder, id)
 		if holder then
 			holder.Activated:Connect(function()
 				if onSelectCb then onSelectCb(id) end
 			end)
 		end
 		tile.Parent = grid
-		tiles[id] = { tile = tile, holder = holder, stroke = stroke, badge = badge }
+		tiles[id] = { tile = tile, holder = holder, stroke = stroke, badge = badge, scale = scale }
 	end
-
-	fitCells()
 end
 
+-- Selection = gold OuterStroke + a persistent lift (the selected tile stays scaled up).
 function GridSelector.setSelected(id: string?)
+	selectedId = id
 	for tid, e in tiles do
 		paintStroke(e.stroke, tid == id)
-		e.holder.BackgroundTransparency = (tid == id) and 0.15 or 1
+		scaleTo(e.scale, tid == id and SELECT_SCALE or 1)
 	end
 end
 
@@ -348,17 +367,33 @@ function GridSelector.setActiveTab(index: number)
 	end
 end
 
+-- Replace a tab's text (e.g. show the picked ability/kart icon in the upper bar).
+function GridSelector.setTabContent(index: number, text: string)
+	local t = tabs[index]
+	if t and t.label then t.label.Text = text or "" end
+end
+
 function GridSelector.setTimer(text: string)
 	if timerLabel then timerLabel.Text = text or "" end
 end
 
+-- Update the header after open() (e.g. to track the active tab step-by-step).
+function GridSelector.setTitle(text: string)
+	if header then header.Text = text or "" end
+end
+
 -- ── open / close ───────────────────────────────────────────────────────────────
+-- Configure for this mode, then hand the show/transition to ScreenManager. Content is set
+-- on the (still-hidden) frame; the wipe reveals it populated.
 function GridSelector.open(config)
 	if not bound then return end
 	config = config or {}
 	onSelectCb = config.onSelect
 	onTabCb = config.onTab
 	onRandomCb = config.showRandom and config.onRandom or nil
+
+	-- pick the authored frame for this layout (its size/columns/tabs are all in StarterGui)
+	selectFrame(config.mode)
 
 	if header then header.Text = config.title or "" end
 
@@ -374,14 +409,21 @@ function GridSelector.open(config)
 	end
 
 	GridSelector.setTimer("")
-	if gui then gui.Enabled = true end
-	-- defer cell fit one frame so AbsoluteSize is valid
-	task.defer(fitCells)
+	ScreenManager.show(screenIdFor(config.mode))
 end
 
 function GridSelector.close()
 	onSelectCb, onTabCb, onRandomCb = nil, nil, nil
-	if gui then gui.Enabled = false end
+	-- Bow out after a beat — if a newer screen (selection after vote) took over meanwhile,
+	-- ScreenManager.requestHide is a no-op, so we don't cause an extra wipe to nothing.
+	local was = ScreenManager.getCurrent()
+	if was == "vote" or was == "selection" then
+		task.delay(0.05, function()
+			if ScreenManager.getCurrent() == was then
+				ScreenManager.requestHide(was)
+			end
+		end)
+	end
 end
 
 return GridSelector

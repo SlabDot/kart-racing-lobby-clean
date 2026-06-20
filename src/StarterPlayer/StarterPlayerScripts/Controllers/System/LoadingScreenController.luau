@@ -2,16 +2,11 @@
 --@author: wharkk
 --@date: 06/19/26
 --[[@description:
-	Full-screen overlay on PlayerGui.LoadingScreen, in two modes:
-
-	1. JOIN (once, at client start): a player-loading screen with a 10->0 countdown
-	   while the game finishes loading and we wait for others to join. Reveals the
-	   game when the count hits zero AND game:IsLoaded() is true.
-
-	2. ROUND (after join): driven by the RoundPhase broadcast — "WAITING FOR PLAYERS"
-	   during Intermission and "LOADING <map>" during the Loading phase (bar runs over
-	   the phase's remaining duration so late-joiners line up). Hidden otherwise; Voting
-	   and Selection have their own UIs.
+	Full-screen overlay on PlayerGui.LoadingScreen, two modes:
+	  JOIN  — once at start; ready-driven hold (game loaded + data + lobby filled) with a
+	          short minimum. Owns BootGate until done so Voting/Selection don't open under it.
+	  ROUND — RoundPhase-driven: "WAITING FOR PLAYERS" (Intermission) and "LOADING <map>"
+	          (Loading phase, bar over remaining duration). Hidden otherwise.
 ]]
 
 local Players = game:GetService("Players")
@@ -24,11 +19,13 @@ local Config = ReplicatedStorage.Config
 local Network = require(Shared.Network)
 local Enums = require(Shared.Enums)
 local MapConfig = require(Config.MapConfig)
+local BootGate = require(script.Parent.Parent:WaitForChild("Scripts"):WaitForChild("BootGate"))
+local ScreenManager = require(script.Parent.Parent:WaitForChild("Scripts"):WaitForChild("ScreenManager"))
 
--- Seconds the join/player-loading countdown runs (also the "waiting for others to
--- join" grace). The reveal also waits for game:IsLoaded(), so on a slow load it can
--- run a touch longer than this.
-local JOIN_COUNTDOWN = 10
+-- Minimum the join screen stays up even on an instant load, so it doesn't flash.
+local JOIN_MIN_SHOW = 1.5
+-- Never trap the player on the join screen.
+local JOIN_FAILSAFE = 30
 
 local LoadingScreenController = {}
 
@@ -80,11 +77,6 @@ local function runFill(duration: number?)
 end
 
 -- ===== JOIN sequence =====
-local function pop(label: TextLabel, base: UDim2)
-	label.Size = UDim2.new(base.X.Scale * 0.6, base.X.Offset * 0.6, base.Y.Scale * 0.6, base.Y.Offset * 0.6)
-	TweenService:Create(label, TweenInfo.new(0.3, Enum.EasingStyle.Back, Enum.EasingDirection.Out), { Size = base }):Play()
-end
-
 -- Join-screen status line: show "(x/N)" only when more than one player is needed,
 -- otherwise the plain wait text (solo Studio / MinPlayers = 1).
 local function updateWaitStatus()
@@ -99,45 +91,40 @@ local function updateWaitStatus()
 	end
 end
 
+-- leaderstats is DataService's data-ready proxy (built once the profile loads).
+local function clientReady(): boolean
+	return game:IsLoaded() and player:FindFirstChild("leaderstats") ~= nil
+end
+
 local function runJoinSequence()
 	titleLabel.Text = "LOADING"
 	mapLabel.Visible = false
-	countLabel.Visible = true
-	sweep.Visible = false
-	barFill.Visible = false
-	barBG.Visible = false -- no progress bar during the join countdown
+	countLabel.Visible = false -- ready-driven: no countdown number
+	barBG.Visible = true
+	barFill.Visible = false -- indeterminate sweep, not a determinate fill
+	sweep.Visible = true
 	joinWaiting = true
 	updateWaitStatus()
 	screenGui.Enabled = true
 
-	local base = countLabel.Size
-	for n = JOIN_COUNTDOWN, 1, -1 do
-		countLabel.Text = tostring(n)
-		pop(countLabel, base)
+	local startedAt = os.clock()
+	local deadline = startedAt + JOIN_FAILSAFE
+
+	while currentPlayers < requiredPlayers and os.clock() < deadline do
 		updateWaitStatus()
-		task.wait(1)
-	end
-	countLabel.Text = "0"
-	-- Hold past zero until the lobby has the players it's waiting for. The big "0"
-	-- gives way to the (x/N) status so the hold doesn't look frozen.
-	if currentPlayers < requiredPlayers then
-		countLabel.Visible = false
-		while currentPlayers < requiredPlayers do
-			updateWaitStatus()
-			task.wait(0.2)
-		end
-	end
-	joinWaiting = false
-	-- Don't reveal until the client has actually finished loading content.
-	while not game:IsLoaded() do
-		statusLabel.Text = "Finishing up\226\128\166"
 		task.wait(0.1)
 	end
+	joinWaiting = false
 
-	-- Fade the whole screen out, then hand control to the round-phase logic.
+	-- Release the moment content + data are ready and the minimum has elapsed.
+	while (not clientReady() or os.clock() - startedAt < JOIN_MIN_SHOW) and os.clock() < deadline do
+		statusLabel.Text = if clientReady() then "Ready!" else "Finishing up\226\128\166"
+		task.wait(0.05)
+	end
+
 	local fade = TweenInfo.new(0.5, Enum.EasingStyle.Quad)
 	TweenService:Create(backdrop, fade, { BackgroundTransparency = 1 }):Play()
-	for _, lbl in { titleLabel, countLabel, statusLabel } do
+	for _, lbl in { titleLabel, statusLabel } do
 		TweenService:Create(lbl, fade, { TextTransparency = 1 }):Play()
 	end
 	task.wait(0.5)
@@ -147,10 +134,8 @@ local function runJoinSequence()
 	for _, lbl in { titleLabel, countLabel, statusLabel } do
 		lbl.TextTransparency = 0
 	end
-	countLabel.Visible = false
 	mapLabel.Visible = true
 	barBG.Visible = true
-	countLabel.Size = base
 	joinComplete = true
 end
 
@@ -176,7 +161,7 @@ local function onRoundPhase(payload: any)
 		stopFillTween()
 		barFill.Visible = false
 		sweep.Visible = true
-		screenGui.Enabled = true
+		ScreenManager.show("loading")
 	elseif phase == Enums.Phase.Loading then
 		local mapName = if type(payload.data) == "table" then payload.data.mapName else nil
 		local cfg = if type(mapName) == "string" then MapConfig.Get(mapName) else nil
@@ -185,10 +170,12 @@ local function onRoundPhase(payload: any)
 		statusLabel.Text = "Loading track\226\128\166"
 		sweep.Visible = true
 		runFill(payload.duration)
-		screenGui.Enabled = true
-	else
+		ScreenManager.show("loading")
+	elseif phase ~= Enums.Phase.Voting and phase ~= Enums.Phase.Selection then
+		-- Countdown / Racing / PostRace: no modal, so bow out. (For Voting/Selection the
+		-- selector's own ScreenManager.show replaces us, so we don't hide here.)
 		stopFillTween()
-		screenGui.Enabled = false
+		ScreenManager.requestHide("loading")
 	end
 end
 
@@ -197,6 +184,7 @@ function LoadingScreenController:Init()
 	screenGui = playerGui:WaitForChild("LoadingScreen", 10) :: ScreenGui
 	if not screenGui then
 		warn("[LoadingScreenController] PlayerGui.LoadingScreen missing; loading screen disabled")
+		BootGate.release() -- disabled: don't trap the menus behind a screen that'll never show
 		return
 	end
 	backdrop = screenGui:WaitForChild("Backdrop", 5) :: Frame
@@ -209,6 +197,7 @@ function LoadingScreenController:Init()
 	sweep = barBG and barBG:WaitForChild("Sweep", 5) :: Frame
 	if not (titleLabel and mapLabel and countLabel and statusLabel and barFill and sweep) then
 		warn("[LoadingScreenController] LoadingScreen is missing expected children; disabled")
+		BootGate.release()
 		return
 	end
 	enabled = true
@@ -223,11 +212,17 @@ function LoadingScreenController:Start()
 	Network.OnClientEvent("MatchInfo"):Connect(onMatchInfo)
 	pcall(function() Network:FireServer("RoundPhaseSyncRequest") end)
 
-	-- Run the join/player-loading countdown first, then bind round-phase handling.
+	-- Run the join sequence first, then release the gate (lets Voting/Selection open) and
+	-- bind round-phase handling. Re-request so the server replays the current phase now.
 	task.spawn(function()
 		runJoinSequence()
+		BootGate.release()
+		-- Register only now (after the intro) so the join sequence keeps direct control of the
+		-- screen; from here ScreenManager owns its visibility + the crossfades to the selector.
+		ScreenManager.register("loading", function(visible: boolean)
+			screenGui.Enabled = visible
+		end)
 		Network.OnClientEvent("RoundPhase"):Connect(onRoundPhase)
-		-- Re-request now that the phase handler is bound (server answers on RoundPhase).
 		pcall(function() Network:FireServer("RoundPhaseSyncRequest") end)
 	end)
 

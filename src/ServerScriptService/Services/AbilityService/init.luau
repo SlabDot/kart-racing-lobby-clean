@@ -162,7 +162,12 @@ function AbilityService.tryActivate(player: Player, abilityId: string, act: any?
 	-- punished by an unnecessary lockout.
 	if cfg.CanActivate then
 		local ok, reason = cfg.CanActivate(player.UserId)
-		if not ok then
+		-- In AbilityDevMode a target-less offensive cast is let through so abilities
+		-- (UFO, Magnetizer, requireTarget casts, …) are testable solo: it fires and
+		-- plays VFX, just hits nobody. Genuine can't-cast reasons (no-kart) still block.
+		local soloTestBypass = workspace:GetAttribute("AbilityDevMode") == true
+			and (reason == nil or reason == "no-target")
+		if not ok and not soloTestBypass then
 			return false, reason or "no-target", 0
 		end
 	end
@@ -449,6 +454,15 @@ function AbilityService:Start()
 		for i = 1, width do
 			local cur = if type(existing) == "table" then existing[i] else nil
 			newLoadout[i] = if type(cur) == "string" and #cur > 0 then cur else fallback
+		end
+		-- Unique abilities: no ability may occupy two slots. If the requested one already
+		-- sits in another slot, swap it with whatever is in the target slot (keeps every
+		-- slot filled and avoids duplicates).
+		local displaced = newLoadout[idx]
+		for i = 1, width do
+			if i ~= idx and newLoadout[i] == abilityId then
+				newLoadout[i] = displaced
+			end
 		end
 		newLoadout[idx] = abilityId
 		DataService:Set(player, "EquippedAbilities", newLoadout)

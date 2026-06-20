@@ -31,7 +31,7 @@ local AbilityConfigs = require(Shared:WaitForChild("Abilities"))
 local AbilitySlotConfig = require(Shared:WaitForChild("Abilities"):WaitForChild("Util"):WaitForChild("AbilitySlotConfig"))
 
 local GridSelector = require(script.Parent:WaitForChild("GridSelector"))
-local DataController = require(script.Parent.Parent:WaitForChild("DataController"))
+local BootGate = require(script.Parent.Parent:WaitForChild("Scripts"):WaitForChild("BootGate"))
 
 local SelectionController = {}
 
@@ -58,23 +58,6 @@ local function fireEquip(remoteName: string, ...)
 	end
 end
 
--- ── data reads ────────────────────────────────────────────────────────────────
-local function refreshSlotMirror()
-	local eq = DataController:Get("EquippedAbilities")
-	slotAbilities = {}
-	for i = 1, SLOT_COUNT do
-		slotAbilities[i] = if type(eq) == "table" and type(eq[i]) == "string" then eq[i] else ""
-	end
-end
-
-local function currentKart(): string?
-	local equipped = DataController:Get("EquippedKart")
-	if type(equipped) == "string" and KartConfigs.exists(equipped) and not HIDDEN_KARTS[equipped] then
-		return equipped
-	end
-	return selectedKart
-end
-
 -- ── tab rendering ────────────────────────────────────────────────────────────
 -- KART roster from the catalog (allDescriptors minus the backup karts).
 local function renderKarts()
@@ -89,19 +72,24 @@ local function renderKarts()
 		})
 	end
 	GridSelector.setItems(items)
-
-	local sel = currentKart()
-	if not sel and items[1] then sel = items[1].id end
-	selectedKart = sel
-	GridSelector.setSelected(sel)
+	GridSelector.setSelected(selectedKart) -- nil until the player picks (empty first)
 end
 
--- One ability slot's roster (full player ability roster); selection = what's in slot.
+-- One ability slot's roster. Abilities already chosen in ANOTHER slot are hidden, so the
+-- loadout stays unique (the server enforces this too). selection = what's in this slot.
 local function renderSlot(slotIndex: number)
 	local items = {}
 	for _, id in AbilityConfigs.playerIds() do
 		local cfg = AbilityConfigs.get(id)
 		if not cfg then continue end
+		local takenElsewhere = false
+		for j = 1, SLOT_COUNT do
+			if j ~= slotIndex and slotAbilities[j] == id then
+				takenElsewhere = true
+				break
+			end
+		end
+		if takenElsewhere then continue end
 		table.insert(items, {
 			id = id,
 			name = cfg.Name or id,
@@ -122,10 +110,41 @@ local function renderActiveTab()
 	end
 end
 
+-- Header text for the current step, so the loadout reads one-by-one (KART -> Q -> E -> R).
+local function titleForTab(index: number): string
+	if index == 1 then
+		return "CHOOSE YOUR KART"
+	end
+	local label = AbilitySlotConfig.LABELS[index - 1] or tostring(index - 1)
+	return ("CHOOSE ABILITY  %s"):format(label)
+end
+
 local function selectTab(index: number)
 	activeTab = index
 	GridSelector.setActiveTab(index)
+	GridSelector.setTitle(titleForTab(index))
 	renderActiveTab()
+end
+
+-- Look up a kart's icon (emoji) from the catalog.
+local function kartIcon(id: string?): string?
+	if type(id) ~= "string" then return nil end
+	for _, desc in KartConfigs.allDescriptors() do
+		if desc.Id == id then return desc.Icon end
+	end
+	return nil
+end
+
+-- Mirror the loadout into the upper tab bar: KART tab shows the chosen kart's icon, each
+-- ability tab shows the icon of the ability picked for that slot (else the Q/E/R label).
+local function refreshTabIcons()
+	GridSelector.setTabContent(1, kartIcon(selectedKart) or "KART")
+	for i = 1, SLOT_COUNT do
+		local label = AbilitySlotConfig.LABELS[i] or tostring(i)
+		local abilityId = slotAbilities[i]
+		local cfg = (type(abilityId) == "string" and abilityId ~= "") and AbilityConfigs.get(abilityId) or nil
+		GridSelector.setTabContent(i + 1, (cfg and cfg.Icon) or label)
+	end
 end
 
 -- ── tile pick dispatch ────────────────────────────────────────────────────────
@@ -141,31 +160,57 @@ local function onPick(id: string)
 		slotAbilities[slotIndex] = id -- optimistic; OnChange re-asserts
 		GridSelector.setSelected(id)
 	end
+	refreshTabIcons() -- reflect the pick in the upper tab bar
+	-- Sequential flow: after picking, step to the next tab (KART -> Q -> E -> R) so the
+	-- player fills the loadout in order. Stops on the last tab; a brief beat lets the pick
+	-- register first, and we only advance if they haven't switched tabs meanwhile.
+	local fromTab = activeTab
+	if fromTab < (1 + SLOT_COUNT) then
+		task.delay(0.18, function()
+			if isOpen and activeTab == fromTab then
+				selectTab(fromTab + 1)
+			end
+		end)
+	else
+		-- Last slot picked: the loadout is set. The round spawns the kart at the Loading
+		-- phase; until then we wait out the rest of the Selection timer for other players.
+		GridSelector.setTitle("LOADOUT SET \226\128\148 WAITING FOR PLAYERS\226\128\166")
+	end
 end
 
 -- ── open / close ──────────────────────────────────────────────────────────────
 local function open(duration: number?)
 	if not GridSelector.isBound() then return end
+	-- Idempotent: a re-sync or duplicate Selection broadcast must NOT reset us to tab 1
+	-- (that was the "loops back to the first" bug). Just refresh the timer and bail.
+	if isOpen then
+		if type(duration) == "number" then endsAt = os.clock() + duration end
+		return
+	end
 	isOpen = true
 	endsAt = if type(duration) == "number" then os.clock() + duration else nil
 	activeTab = 1
-	refreshSlotMirror()
+	-- Start EMPTY — the player fills the loadout as they pick (no default pre-fill).
+	selectedKart = nil
+	slotAbilities = {}
 
 	local labels = { "KART" }
 	for i = 1, SLOT_COUNT do
 		labels[i + 1] = AbilitySlotConfig.LABELS[i] or tostring(i)
 	end
 
+	-- KART/ABILITY layout lives in StarterGui.SelectorUI.KartSelector (design it there).
 	GridSelector.open({
-		title = "SELECT LOADOUT",
+		title = titleForTab(1),
 		tabs = labels,
+		mode = "kart",
 		onTab = selectTab,
 		onSelect = onPick,
 	})
 
-	GridSelector.setActiveTab(1)
 	GridSelector.setTimer(if endsAt then tostring(math.ceil(duration or 0)) .. "s" else "")
-	renderActiveTab()
+	selectTab(1)
+	refreshTabIcons()
 end
 
 local function close()
@@ -179,6 +224,8 @@ end
 
 local function onRoundPhase(payload: any)
 	if type(payload) ~= "table" then return end
+	-- Don't open under the join loading screen; BootGate.onRelease re-syncs once it's gone.
+	if BootGate.isActive() then return end
 	if payload.phase == Enums.Phase.Selection then
 		open(payload.duration)
 	elseif isOpen then
@@ -201,21 +248,13 @@ function SelectionController:Start()
 	Network.OnClientEvent("RoundPhase"):Connect(onRoundPhase)
 	pcall(function() Network:FireServer("RoundPhaseSyncRequest") end)
 
-	-- OnChange needs the replica; defer until data is ready (it errors otherwise).
-	DataController:OnReady(function()
-		-- Data may have arrived AFTER the panel opened (replica lag / a glitched
-		-- session) — refresh the current tab now that player data exists.
-		if isOpen then
-			refreshSlotMirror()
-			renderActiveTab()
-		end
-		DataController:OnChange("EquippedAbilities", function()
-			if isOpen then
-				refreshSlotMirror()
-				renderActiveTab()
-			end
-		end)
+	BootGate.onRelease(function()
+		pcall(function() Network:FireServer("RoundPhaseSyncRequest") end)
 	end)
+
+	-- No server-data re-render: the loadout UI is driven by the player's own picks (the
+	-- session), so re-rendering on every EquippedAbilities change just fought the
+	-- auto-advance (the "click -> next -> back" flicker).
 
 	task.spawn(function()
 		while true do

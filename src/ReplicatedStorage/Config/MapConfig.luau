@@ -25,13 +25,8 @@ local Maps = {
 		ImageId = "rbxassetid://78571360920360",
 		MinLapTime = 10,
 	},
-	-- Blue/Yellow removed: no matching Folder exists under Assets.Maps, so voting
+	-- Blue/Yellow/Ocean removed: no matching Folder exists under Assets.Maps, so voting
 	-- could pick a map that can't load. Re-add an entry only with its map folder.
-	Ocean = {
-		DisplayName = "Ocean",
-		ImageId = "rbxassetid://92444806781153",
-		MinLapTime = 25,
-	},
 	Desert = {
 		DisplayName = "Desert",
 		ImageId = "",

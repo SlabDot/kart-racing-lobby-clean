@@ -12,6 +12,7 @@ local Shared = ReplicatedStorage.Scripts
 local Network = require(Shared.Network)
 
 local GridSelector = require(script.Parent.GridSelector)
+local BootGate = require(script.Parent.Parent:WaitForChild("Scripts"):WaitForChild("BootGate"))
 
 local VotingController = {}
 
@@ -27,6 +28,10 @@ local voteEndsAt: number? = nil
 local isOpen = false
 
 local function onOpenVote(payload: any)
+	-- Don't pop the vote grid under the join loading screen; BootGate.onRelease re-syncs
+	-- so a vote in progress opens then, with the server's remaining time.
+	if BootGate.isActive() then return end
+
 	local items = {}
 	candidateIds = {}
 	for _, cand in payload.candidates do
@@ -39,8 +44,10 @@ local function onOpenVote(payload: any)
 	end
 
 	-- No tabs for voting: omit `tabs` so GridSelector hides the tab bar.
+	-- MAPS layout lives in StarterGui.SelectorUI.MapSelector (design it there).
 	GridSelector.open({
 		title = "VOTE: NEXT MAP",
+		mode = "map",
 		onSelect = function(id: string)
 			currentVote = id
 			Network:FireServer("CastVote", id)
@@ -86,6 +93,12 @@ function VotingController:Start()
 	Network.OnClientEvent("OpenVote"):Connect(onOpenVote)
 	Network.OnClientEvent("VoteUpdated"):Connect(onVoteUpdated)
 	Network.OnClientEvent("VoteResolved"):Connect(onVoteResolved)
+
+	-- Loading screen gone: ask the server to replay the current phase, so a vote opened
+	-- while we were loading shows now.
+	BootGate.onRelease(function()
+		pcall(function() Network:FireServer("RoundPhaseSyncRequest") end)
+	end)
 
 	task.spawn(function()
 		while true do
