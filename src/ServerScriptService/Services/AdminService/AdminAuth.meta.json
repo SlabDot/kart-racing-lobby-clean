@@ -1,0 +1,8 @@
+{
+  "properties": {
+    "Attributes": {
+      "LoaderPriority": 10
+    },
+    "Tags": ["LOAD_MODULE"]
+  }
+}

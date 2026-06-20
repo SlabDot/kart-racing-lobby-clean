@@ -162,7 +162,12 @@ function AbilityService.tryActivate(player: Player, abilityId: string, act: any?
 	-- punished by an unnecessary lockout.
 	if cfg.CanActivate then
 		local ok, reason = cfg.CanActivate(player.UserId)
-		if not ok then
+		-- In AbilityDevMode a target-less offensive cast is let through so abilities
+		-- (UFO, Magnetizer, requireTarget casts, …) are testable solo: it fires and
+		-- plays VFX, just hits nobody. Genuine can't-cast reasons (no-kart) still block.
+		local soloTestBypass = workspace:GetAttribute("AbilityDevMode") == true
+			and (reason == nil or reason == "no-target")
+		if not ok and not soloTestBypass then
 			return false, reason or "no-target", 0
 		end
 	end
@@ -297,16 +302,38 @@ local function scrubLoadout(player: Player)
 	end
 end
 
+-- Grant the full active player-ability roster (non-disabled, non-admin) into
+-- OwnedAbilities so the post-vote selection can equip any of them. Prototype-phase
+-- convenience (AbilityDevMode is on by default); gate behind a shop later by removing
+-- this and seeding OwnedAbilities from purchases instead. Idempotent.
+local function grantAllAbilities(player: Player)
+	if not DataService:GetProfile(player) then return end
+	local owned = DataService:Get(player, "OwnedAbilities")
+	if type(owned) ~= "table" then owned = {} end
+	local changed = false
+	for _, id in AbilityConfigs.playerIds() do
+		if not table.find(owned, id) then
+			table.insert(owned, id)
+			changed = true
+		end
+	end
+	if changed then
+		DataService:Set(player, "OwnedAbilities", owned)
+	end
+end
+
 function AbilityService:Init()
 end
 
 function AbilityService:Start()
 	DataService.ProfileLoaded:Connect(function(player)
+		grantAllAbilities(player) -- before scrub so the loadout can settle on owned ids
 		scrubLoadout(player)
 	end)
 	-- Catch-up: profiles that finished loading before this service started.
 	for _, player in Players:GetPlayers() do
 		if DataService:GetProfile(player) then
+			grantAllAbilities(player)
 			scrubLoadout(player)
 		end
 	end
@@ -427,6 +454,15 @@ function AbilityService:Start()
 		for i = 1, width do
 			local cur = if type(existing) == "table" then existing[i] else nil
 			newLoadout[i] = if type(cur) == "string" and #cur > 0 then cur else fallback
+		end
+		-- Unique abilities: no ability may occupy two slots. If the requested one already
+		-- sits in another slot, swap it with whatever is in the target slot (keeps every
+		-- slot filled and avoids duplicates).
+		local displaced = newLoadout[idx]
+		for i = 1, width do
+			if i ~= idx and newLoadout[i] == abilityId then
+				newLoadout[i] = displaced
+			end
 		end
 		newLoadout[idx] = abilityId
 		DataService:Set(player, "EquippedAbilities", newLoadout)

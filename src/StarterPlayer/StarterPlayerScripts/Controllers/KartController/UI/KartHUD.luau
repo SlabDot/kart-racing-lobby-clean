@@ -3,12 +3,21 @@
 --@title: KartHUD
 --[[@description:
 	Drives the authored speedometer at StarterGui.KartHUD (Frame > Speed, Unit) from
-	the live kart `state.velocity`. Own-kart, cosmetic, no replication. Shown on attach
-	/ hidden on detach; a missing GUI makes attach a silent no-op.
+	the live kart `state.velocity`. Own-kart, cosmetic, no replication.
+
+	Only visible during the RACING phase — the kart spawns (and this attaches) back in
+	Loading/Countdown where it would just read "0", so we gate gui.Enabled on the round
+	phase (RoundPhase remote) and request a sync so a mid-race respawn shows it at once.
+	A missing GUI makes attach a silent no-op.
 ]]
 
 local Players = game:GetService("Players")
 local RunService = game:GetService("RunService")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+
+local Shared = ReplicatedStorage:WaitForChild("Scripts")
+local Network = require(Shared:WaitForChild("Network"))
+local Enums = require(Shared:WaitForChild("Enums"))
 
 local KartHUD = {}
 
@@ -30,9 +39,22 @@ function KartHUD.attach(state: any, _stats: any): Handle
 		unitLabel.Text = UNIT_TEXT
 	end
 
-	gui.Enabled = true
-
 	local bound = true
+	-- Hidden until the race actually starts; the RoundPhase listener flips it on at
+	-- Racing and back off for every other phase.
+	gui.Enabled = false
+	local function applyPhase(phase: any)
+		if bound and gui.Parent then
+			gui.Enabled = (phase == Enums.Phase.Racing)
+		end
+	end
+	local phaseConn = Network.OnClientEvent("RoundPhase"):Connect(function(payload)
+		if type(payload) == "table" then applyPhase(payload.phase) end
+	end)
+	-- Mid-race respawn: ask the server to replay the current phase so we don't wait
+	-- for the next transition to reveal the speedo.
+	pcall(function() Network:FireServer("RoundPhaseSyncRequest") end)
+
 	local conn = RunService.RenderStepped:Connect(function()
 		if not bound then
 			return
@@ -47,6 +69,7 @@ function KartHUD.attach(state: any, _stats: any): Handle
 		end
 		bound = false
 		conn:Disconnect()
+		phaseConn:Disconnect()
 		if gui.Parent then
 			gui.Enabled = false
 		end

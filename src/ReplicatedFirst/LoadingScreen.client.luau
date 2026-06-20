@@ -19,8 +19,10 @@ local FAILSAFE_SECONDS = 30
 local player = Players.LocalPlayer
 local playerGui = player:WaitForChild("PlayerGui")
 
+-- "BootSplash", not "LoadingScreen": the authored PlayerGui.LoadingScreen is a different
+-- GUI that LoadingScreenController binds by name — sharing the name races that lookup.
 local gui = Instance.new("ScreenGui")
-gui.Name = "LoadingScreen"
+gui.Name = "BootSplash"
 gui.IgnoreGuiInset = true
 gui.ResetOnSpawn = false
 gui.DisplayOrder = 1000

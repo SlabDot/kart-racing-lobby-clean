@@ -9,10 +9,20 @@ return {
 	DefaultLapGoal = 3,
 
 	MinPlayers = 1,
+	-- Where the pre-round "players needed" count (the loading-screen wait target) comes
+	-- from. When true AND the server was reached by teleport, it's read from the lobby's
+	-- TeleportData (expectedPlayers, else #expectedUserIds) — matchmaking decides how many
+	-- to wait for. When false (default; Studio + standalone) the server ignores TeleportData
+	-- and just uses MinPlayers, so a solo test starts the moment MinPlayers are present.
+	UseTeleportPlayerCount = false,
 	-- Effective racer cap is min(MaxPlayers, #SpawnLocations); excess players sit out in the lobby.
 	MaxPlayers = 12,
 	IntermissionTime = 5,
 	VoteTime = 10,
+	-- Post-vote kart + ability loadout pick. Clients open the selection UI for this
+	-- long; equips persist as players choose, so anyone who doesn't pick just keeps
+	-- their current loadout (or the Default backup).
+	SelectionTime = 15,
 	LoadingTime = 1,
 	CountdownTime = 3,
 	-- Hard cap, not the expected length — races normally end at the lap goal.

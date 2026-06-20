@@ -45,8 +45,11 @@ return {
 		LastDay = "",
 	},
 
-	EquippedKart = "Default",
-	OwnedKarts = { "Default" },
+	-- Base roster is owned by everyone (the selection phase lets you pick any of them).
+	-- "Default" stays in the catalog as a spawn backup. New karts that should NOT be
+	-- free go in KartConfigs but are left out of this list and gated by the shop.
+	EquippedKart = "Kart1",
+	OwnedKarts = { "Kart1", "Kart2", "Kart3", "Kart4", "Kart5", "Kart6", "Kart7", "Kart8", "Default" },
 
 	-- 3-slot ability loadout (keys Q/E/R). EquippedAbility mirrors slot 1 for
 	-- single-ability readers and is kept in sync on every loadout change.

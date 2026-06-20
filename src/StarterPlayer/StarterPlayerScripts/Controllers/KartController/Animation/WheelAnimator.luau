@@ -27,6 +27,16 @@ local WheelAnimator = {}
 local LOG_WHEELS = false
 
 local PEAK_STEER_RAD = math.rad(30)
+-- In-cockpit steering wheel (the mesh the driver's hands grip): driven off the same
+-- smoothed steer as the road wheels but turned harder so it reads like a real wheel.
+-- RATIO/SIGN are live-tunable in Studio via the workspace attributes below (no re-sync):
+-- bump "Kart_SteerWheelRatio" to turn it more; flip "Kart_SteerWheelSign" to -1/1 if it
+-- spins the wrong way for a given mesh.
+local STEER_WHEEL_RATIO = 4.0
+local STEER_WHEEL_MAX = math.rad(150)
+local STEER_WHEEL_SIGN = -1
+local STEER_WHEEL_RATIO_ATTR = "Kart_SteerWheelRatio"
+local STEER_WHEEL_SIGN_ATTR = "Kart_SteerWheelSign"
 local REAR_STEER_SHARE = 0.3
 local STEER_SMOOTH_TAU = 0.05
 local SLIDE_BIAS_TAU = 0.15
@@ -94,6 +104,15 @@ function WheelAnimator.attach(
 		return noop
 	end
 
+	-- Optional in-cockpit steering wheel joint (Body -> SteeringWheel). Some karts
+	-- (e.g. Kart8) have no cockpit wheel; it just stays nil and is skipped.
+	local steerWheelJoint = body:FindFirstChild("Motor6D_SteeringWheel") :: Motor6D?
+	local steerWheelAxis = Vector3.xAxis
+	if steerWheelJoint then
+		local a = steerWheelJoint:GetAttribute("SpinAxis")
+		steerWheelAxis = if a == "Y" then Vector3.yAxis elseif a == "Z" then Vector3.zAxis else Vector3.xAxis
+	end
+
 	local steerAngle = 0
 	local slideBias = 0
 	local prevSteerLogged = 0
@@ -136,6 +155,18 @@ function WheelAnimator.attach(
 			w.roll = clampTurn(w.roll + rate * dt)
 			local yaw = if w.front then frontYaw else rearYaw
 			w.joint.Transform = CFrame.Angles(0, yaw, 0) * CFrame.Angles(0, 0, w.roll)
+		end
+
+		-- In-cockpit steering wheel: spin about its disc normal by the steer angle,
+		-- amplified so it reads like a real wheel. Mirrors the driver's hand turn (same
+		-- steerAngle the body/road wheels use). Ratio/sign are live-tunable via attrs.
+		if steerWheelJoint and steerWheelJoint.Parent then
+			local ratio = workspace:GetAttribute(STEER_WHEEL_RATIO_ATTR)
+			ratio = if typeof(ratio) == "number" then ratio else STEER_WHEEL_RATIO
+			local sign = workspace:GetAttribute(STEER_WHEEL_SIGN_ATTR)
+			sign = if typeof(sign) == "number" then sign else STEER_WHEEL_SIGN
+			local ang = math.clamp(steerAngle * ratio, -STEER_WHEEL_MAX, STEER_WHEEL_MAX) * sign
+			steerWheelJoint.Transform = CFrame.fromAxisAngle(steerWheelAxis, ang)
 		end
 	end)
 

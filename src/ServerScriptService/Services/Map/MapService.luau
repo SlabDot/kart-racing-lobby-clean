@@ -170,6 +170,17 @@ function MapService:Load(mapName: string): Instance?
 	return clone
 end
 
+-- True if `mapName` has a loadable asset (exists AND carries GameLogic). Vote-candidate
+-- selection filters on this so a config entry without a real map folder can't be picked.
+function MapService:Exists(mapName: string): boolean
+	if not mapsFolder then
+		local assets = ReplicatedStorage:FindFirstChild("Assets")
+		mapsFolder = assets and assets:FindFirstChild("Maps")
+	end
+	local template = mapsFolder and mapsFolder:FindFirstChild(mapName)
+	return template ~= nil and isMapRoot(template)
+end
+
 -- World Y below which a racing kart should be rescued back onto the road.
 -- Explicit GameLogic.KillPlane marker wins (its top face); otherwise the map's
 -- bounding-box bottom minus the per-map FallRescueBelowMap margin. Nil = no map.

@@ -93,6 +93,11 @@ local function syncPhaseToPlayer(player: Player)
 	})
 	-- The voting UI runs on VotingService's own OpenVote remote; replay that too.
 	VotingService:SyncTo(player)
+	-- Replay the lobby counts so a fresh client's loading screen shows the right target.
+	Network:FireClient("MatchInfo", player, {
+		required = MatchService:GetRequiredPlayers(),
+		current = #Players:GetPlayers(),
+	})
 end
 
 local function shuffle<T>(list: { T })
@@ -157,9 +162,21 @@ local function pickCandidates(allMaps: { string }): { string }
 	return subset
 end
 
+-- Broadcast the pre-round lobby state (players present vs. needed) so the client
+-- loading screen can show "waiting for players (x/N)". `required` comes from
+-- MatchService (TeleportData when UseTeleportPlayerCount is set, else MinPlayers).
+local function broadcastMatchInfo()
+	Network:FireAllClients("MatchInfo", {
+		required = MatchService:GetRequiredPlayers(),
+		current = #Players:GetPlayers(),
+	})
+end
+
 local function waitForMinPlayers()
-	while #Players:GetPlayers() < RoundConfig.MinPlayers do
+	broadcastMatchInfo()
+	while #Players:GetPlayers() < MatchService:GetRequiredPlayers() do
 		task.wait(1)
+		broadcastMatchInfo()
 	end
 end
 
@@ -666,9 +683,16 @@ local function runRound()
 	waitForMinPlayers()
 	task.wait(RoundConfig.IntermissionTime)
 
-	local allMaps = MapConfig.GetAll()
+	-- Only vote on maps that actually have a loadable asset under Assets.Maps; a stale
+	-- config entry (no folder) would otherwise be picked and waste the round on a failed load.
+	local allMaps = {}
+	for _, name in MapConfig.GetAll() do
+		if MapService:Exists(name) then
+			table.insert(allMaps, name)
+		end
+	end
 	if #allMaps == 0 then
-		warn(`[{script.Name}]: no maps configured in MapConfig`)
+		warn(`[{script.Name}]: no loadable maps (MapConfig entries with a matching Assets.Maps folder)`)
 		task.wait(5)
 		return
 	end
@@ -686,6 +710,16 @@ local function runRound()
 		VotingService:OpenVote(candidates, RoundConfig.VoteTime)
 		task.wait(RoundConfig.VoteTime)
 		winner = VotingService:Close() or candidates[math.random(1, #candidates)]
+	end
+
+	-- Loadout selection: clients open the SelectionController (kart + 3 ability slots)
+	-- for SelectionTime. Choices persist live through the existing KartEquipRequest /
+	-- AbilityEquipRequest remotes, so spawnKartsAtMap below just reads EquippedKart /
+	-- EquippedAbilities. Anyone who doesn't pick keeps their current loadout. Skipped
+	-- when SelectionTime <= 0 (dev fast-path / disabled).
+	if RoundConfig.SelectionTime and RoundConfig.SelectionTime > 0 then
+		broadcastPhase(Enums.Phase.Selection, RoundConfig.SelectionTime, { mapName = winner })
+		task.wait(RoundConfig.SelectionTime)
 	end
 
 	broadcastPhase(Enums.Phase.Loading, RoundConfig.LoadingTime, { mapName = winner })
@@ -779,6 +813,7 @@ function RoundService:Init()
 	Network.getRemoteEvent("Scoreboard")
 	Network.getRemoteEvent("WinnerShowcase")
 	Network.getRemoteEvent("KartDriveEnable")
+	Network.getRemoteEvent("MatchInfo")
 	Network.getRemoteEvent("RoundPhaseSyncRequest")
 	Network.OnServerEvent("RoundPhaseSyncRequest"):Connect(syncPhaseToPlayer)
 
@@ -819,6 +854,16 @@ function RoundService:Start()
 	for _, p in Players:GetPlayers() do
 		bindLobbyRespawn(p)
 	end
+
+	-- Keep clients' loading-screen lobby counts live as players come and go.
+	Players.PlayerAdded:Connect(broadcastMatchInfo)
+	Players.PlayerRemoving:Connect(function()
+		-- PlayerRemoving fires before the player leaves the list; discount them.
+		Network:FireAllClients("MatchInfo", {
+			required = MatchService:GetRequiredPlayers(),
+			current = math.max(0, #Players:GetPlayers() - 1),
+		})
+	end)
 
 	task.spawn(function()
 		while true do

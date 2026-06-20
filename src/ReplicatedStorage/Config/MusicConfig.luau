@@ -14,7 +14,7 @@ return {
 
 	-- Master music level (SoundService "Music" SoundGroup). Per-track authored
 	-- volume is preserved; this scales everything at once (also the mute target).
-	Volume = 0.4,
+	Volume = 0.18,
 
 	-- Volume used for raw rbxassetid entries that carry no authored Sound.
 	DefaultTrackVolume = 0.5,
@@ -32,13 +32,39 @@ return {
 		PostRace = "Results",
 	},
 
-	-- Set name -> track entries. Fill these with SoundLibrary names or asset ids.
+	-- Phases whose RoundPhase payload carries data.mapName and should use map-specific
+	-- race music when MapSets has an entry for that map (else they fall back to PhaseSets).
+	RacePhases = {
+		Countdown = true,
+		Racing = true,
+	},
+
+	-- mapName (MapConfig key) -> set name. Overrides PhaseSets for the RacePhases above,
+	-- so each track gets its own race music. A map without an entry uses the "Race" set.
+	MapSets = {
+		Ocean = "RaceOcean",
+		Desert = "RaceDesert",
+	},
+
+	-- Set name -> track entries. Entries are a SoundLibrary Sound name OR a raw
+	-- "rbxassetid://<id>" (played at DefaultTrackVolume). Multiple entries shuffle.
 	Sets = {
 		Lobby = {
-			"Music Lobby",
+			"rbxassetid://70585660195571", -- Lobby theme
+			"rbxassetid://109104310033261", -- Race Lobby loop
 		},
+		-- Fallback race set for maps without a MapSets entry (e.g. Default):
+		-- a generic mix of the available race tracks instead of silence.
 		Race = {
-			"Music Race",
+			"rbxassetid://113532570663121", -- Water Race
+			"rbxassetid://121446233265216", -- Desert Race
+		},
+		RaceOcean = {
+			"rbxassetid://113532570663121", -- Water Race
+			"rbxassetid://138329871916448", -- Water Race (Underwater)
+		},
+		RaceDesert = {
+			"rbxassetid://121446233265216", -- Desert Race
 		},
 		Results = {
 			"Music Results",
