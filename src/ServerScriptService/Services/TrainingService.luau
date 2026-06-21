@@ -1,0 +1,168 @@
+--@title: TrainingService
+--[[@description:
+	Lobby training area. Walking into the TpTraining trigger spawns the player into
+	the training area on their equipped kart with driving + abilities enabled (the
+	racing gate reads the InTraining player attribute this service stamps). They
+	leave via the client Leave button / M key, which despawns the kart and returns
+	them to the lobby spawn.
+
+	Remotes:
+		TrainingState (S->C) inTraining: boolean   -- toggles the client leave HUD
+		TrainingLeave (C->S)                        -- request to exit training
+]]
+
+local Players = game:GetService("Players")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local ServerScriptService = game:GetService("ServerScriptService")
+
+local Shared = ReplicatedStorage.Scripts
+local Services = ServerScriptService.Services
+
+local Network = require(Shared.Network)
+local KartService = require(Services.KartService.Main)
+local DataService = require(Services.DataService)
+
+local TP_PART_NAME = "TpTraining"
+local SPAWN_PART_NAME = "TrainingSpawn"
+local ENTER_DEBOUNCE = 1.5
+local LOBBY_SPAWN_NAMES = { "LobbySpawnLocation", "SpawnLocation" }
+
+local TrainingService = {}
+
+local trainingPlayers: { [Player]: boolean } = {}
+local lastEnterAttempt: { [Player]: number } = {}
+local trainingSpawn: BasePart? = nil
+local lobbySpawn: BasePart? = nil
+
+local function isTraining(player: Player): boolean
+	return trainingPlayers[player] == true
+end
+TrainingService.isTraining = isTraining
+
+-- Floor CFrame (bottom face of the marker); SpawnFor lifts the kart onto it.
+local function spawnFloorCFrame(): CFrame?
+	if not trainingSpawn then
+		return nil
+	end
+	return CFrame.new(trainingSpawn.Position - Vector3.new(0, trainingSpawn.Size.Y / 2, 0))
+end
+
+local function enterTraining(player: Player)
+	if isTraining(player) then
+		return
+	end
+	local floor = spawnFloorCFrame()
+	if not floor then
+		warn(`[TrainingService] {SPAWN_PART_NAME} missing; cannot enter training`)
+		return
+	end
+	trainingPlayers[player] = true
+	player:SetAttribute("InTraining", true)
+	-- kartName nil: SpawnFor resolves the player's EquippedKart internally.
+	local model = KartService:SpawnFor(player, nil, floor)
+	if not model then
+		trainingPlayers[player] = nil
+		player:SetAttribute("InTraining", nil)
+		return
+	end
+	KartService.SetDriveEnabled(player, true)
+	Network:FireClient("TrainingState", player, true)
+end
+
+local function leaveTraining(player: Player)
+	if not isTraining(player) then
+		return
+	end
+	trainingPlayers[player] = nil
+	player:SetAttribute("InTraining", nil)
+	KartService:DespawnFor(player)
+
+	local character = player.Character
+	if character and lobbySpawn then
+		local humanoid = character:FindFirstChildOfClass("Humanoid")
+		if humanoid then
+			humanoid.Sit = false
+		end
+		character:PivotTo(lobbySpawn.CFrame + Vector3.new(0, 4, 0))
+	end
+	Network:FireClient("TrainingState", player, false)
+end
+TrainingService.leaveTraining = leaveTraining
+
+-- Swap the training kart live: persist the equipped kart and respawn it at the training
+-- spawn (NOT the lobby pads a normal respawn would use). Owned-only.
+local function switchKart(player: Player, kartId: string)
+	if not isTraining(player) or type(kartId) ~= "string" then
+		return
+	end
+	local owned = DataService:Get(player, "OwnedKarts")
+	if type(owned) ~= "table" or not table.find(owned, kartId) then
+		return
+	end
+	DataService:Set(player, "EquippedKart", kartId)
+	local floor = spawnFloorCFrame()
+	if floor and KartService:SpawnFor(player, kartId, floor) then
+		KartService.SetDriveEnabled(player, true)
+	end
+end
+
+local function onTouched(hit: BasePart)
+	local character = hit and hit.Parent
+	local humanoid = character and character:FindFirstChildOfClass("Humanoid")
+	if not humanoid then
+		return
+	end
+	local player = Players:GetPlayerFromCharacter(character)
+	if not player or isTraining(player) then
+		return
+	end
+	local now = os.clock()
+	if (lastEnterAttempt[player] or 0) + ENTER_DEBOUNCE > now then
+		return
+	end
+	lastEnterAttempt[player] = now
+	enterTraining(player)
+end
+
+function TrainingService:Init()
+	Network.getRemoteEvent("TrainingState")
+	Network.getRemoteEvent("TrainingLeave")
+	Network.getRemoteEvent("TrainingSwitchKart")
+
+	for _, name in LOBBY_SPAWN_NAMES do
+		local found = workspace:FindFirstChild(name, true)
+		if found and found:IsA("BasePart") then
+			lobbySpawn = found
+			break
+		end
+	end
+end
+
+function TrainingService:Start()
+	trainingSpawn = workspace:FindFirstChild(SPAWN_PART_NAME, true) :: BasePart?
+	if not trainingSpawn then
+		warn(`[TrainingService] {SPAWN_PART_NAME} not found in Workspace`)
+	end
+
+	local tpPart = workspace:FindFirstChild(TP_PART_NAME, true)
+	if tpPart and tpPart:IsA("BasePart") then
+		tpPart.Touched:Connect(onTouched)
+	else
+		warn(`[TrainingService] {TP_PART_NAME} not found in Workspace`)
+	end
+
+	Network.OnServerEvent("TrainingLeave"):Connect(function(player)
+		leaveTraining(player)
+	end)
+
+	Network.OnServerEvent("TrainingSwitchKart"):Connect(function(player, kartId)
+		switchKart(player, kartId)
+	end)
+
+	Players.PlayerRemoving:Connect(function(player)
+		trainingPlayers[player] = nil
+		lastEnterAttempt[player] = nil
+	end)
+end
+
+return TrainingService

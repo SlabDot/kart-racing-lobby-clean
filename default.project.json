@@ -21,6 +21,12 @@
       "$path": "src/StarterPack"
     },
     "StarterPlayer": {
+      "$properties": {
+        "CameraMaxZoomDistance": 128,
+        "CharacterBreakJointsOnDeath": false,
+        "CharacterUseJumpPower": false,
+        "CharacterWalkSpeed": 35
+      },
       "StarterCharacterScripts": {
         "$path": "src/StarterPlayer/StarterCharacterScripts"
       },

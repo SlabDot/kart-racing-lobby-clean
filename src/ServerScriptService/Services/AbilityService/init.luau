@@ -116,7 +116,9 @@ function AbilityService.tryActivate(player: Player, abilityId: string, act: any?
 	-- Race-only: abilities can't be cast while the round is waiting (lobby / intermission /
 	-- countdown). IsRacing() goes true at GO and false at race end. (Admin forceActivate
 	-- bypasses this — it doesn't go through tryActivate.)
-	if not LapService:IsRacing() then
+	-- Training players (InTraining attribute, set by TrainingService) can cast in the
+	-- lobby training area; everyone else is race-only.
+	if not LapService:IsRacing() and player:GetAttribute("InTraining") ~= true then
 		return false, "not-racing", 0
 	end
 	if not DataService:GetProfile(player) then

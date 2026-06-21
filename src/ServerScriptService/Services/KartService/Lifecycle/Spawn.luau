@@ -39,7 +39,7 @@ export type Context = {
 	counters: { nextCollisionId: number },
 
 	kartsFolder: Folder,
-	templatesFolder: Folder,
+	templatesFolder: Folder?,
 	spawnsFolder: Folder?,
 
 	collisionOctree: any,
@@ -80,6 +80,10 @@ function Lifecycle.new(ctx: Context)
 
 	-- Build a kart from a template. Caller owns parenting + ownership setup.
 	local function buildKartInstance(kartId: string, spawnCFrame: CFrame): KartInstanceLike?
+		if not ctx.templatesFolder then
+			warn("[Lifecycle] no KartTemplates — cannot spawn a kart")
+			return nil
+		end
 		local template = ctx.templatesFolder:FindFirstChild(kartId)
 		if not template or not template:IsA("Model") then
 			if kartId ~= DEFAULT_KART_ID then
@@ -339,6 +343,10 @@ function Lifecycle.new(ctx: Context)
 	-- floor CFrame instead of a lobby pad, lifted half its height so the Body
 	-- center clears the floor.
 	local function spawnKart(player: Player, floorCFrameOverride: CFrame?)
+		if not ctx.templatesFolder then
+			warn("[Lifecycle] no KartTemplates — cannot spawn a kart")
+			return
+		end
 		local character = player.Character
 		if not character then return end
 		local hrp = character:FindFirstChild("HumanoidRootPart") :: BasePart?

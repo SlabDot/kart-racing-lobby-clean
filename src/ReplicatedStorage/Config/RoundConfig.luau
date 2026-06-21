@@ -14,7 +14,7 @@ return {
 	-- TeleportData (expectedPlayers, else #expectedUserIds) — matchmaking decides how many
 	-- to wait for. When false (default; Studio + standalone) the server ignores TeleportData
 	-- and just uses MinPlayers, so a solo test starts the moment MinPlayers are present.
-	UseTeleportPlayerCount = false,
+	UseTeleportPlayerCount = true,
 	-- Effective racer cap is min(MaxPlayers, #SpawnLocations); excess players sit out in the lobby.
 	MaxPlayers = 12,
 	IntermissionTime = 5,

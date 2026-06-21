@@ -50,7 +50,7 @@ local lastRoadCFrame: { [Player]: CFrame } = {}
 local ROAD_SAMPLE_INTERVAL = 0.4
 local collisionOctree = ModuleUtils.Octree.new()
 local kartsFolder: Folder
-local templatesFolder: Folder
+local templatesFolder: Folder?
 local spawnsFolder: Folder?
 
 local function classifyWorkspacePart(part: BasePart)
@@ -213,7 +213,12 @@ end
 
 function KartService:Init()
 	CollisionGroups.setup()
-	templatesFolder = ReplicatedStorage:WaitForChild("KartTemplates") :: Folder
+	-- KartTemplates may be absent in a lobby/hub-only place. Wait briefly (the full game
+	-- place creates it at boot), then move on without karts rather than yielding forever.
+	templatesFolder = ReplicatedStorage:WaitForChild("KartTemplates", 5) :: Folder?
+	if not templatesFolder then
+		warn("[KartService] no KartTemplates found — karts disabled for this place")
+	end
 	kartsFolder = workspace:FindFirstChild("Karts") :: Folder
 	if not kartsFolder then
 		kartsFolder = Instance.new("Folder")

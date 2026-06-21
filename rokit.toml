@@ -1,0 +1,9 @@
+# Rokit toolchain (https://github.com/rojo-rbx/rokit). Run `rokit install` to fetch.
+# Blink is the buffer-networking IDL compiler; rebuild with `blink network/kart.blink`
+# after editing the schema. See docs/networking-blink.md.
+#
+# NOTE: use Rokit, not Aftman — Aftman 0.3.0 can't unpack Blink's release assets
+# (tar.gz / mislabeled zips). Rokit handles them. The generated Net/ modules are
+# committed, so you only need the toolchain when the schema changes.
+[tools]
+blink = "1Axen/blink@0.18.8"

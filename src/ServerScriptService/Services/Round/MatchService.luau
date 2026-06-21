@@ -109,6 +109,32 @@ function MatchService:GetRequiredPlayers(): number
 	return math.max(1, RoundConfig.MinPlayers or 1)
 end
 
+-- A reserved match server: spun up by the lobby queue's ReserveServer + teleport. It has a
+-- PrivateServerId with no owner (VIP servers set PrivateServerOwnerId). Studio is never
+-- "reserved" so it behaves as both hub + match for solo testing.
+local function isReservedMatchServer(): boolean
+	return not RunService:IsStudio() and game.PrivateServerId ~= "" and game.PrivateServerOwnerId == 0
+end
+
+-- Whether THIS server runs the race loop: live reserved match servers always; the public
+-- lobby never (it's a hub). Studio defaults to hub too so the lobby/queue stays stable for
+-- testing — set Workspace.StudioRaceLoop = true to also run races locally.
+function MatchService:ShouldRunRaceLoop(): boolean
+	if isReservedMatchServer() then
+		return true
+	end
+	if RunService:IsStudio() then
+		return workspace:GetAttribute("StudioRaceLoop") == true
+	end
+	return false
+end
+
+-- Whether THIS server hosts the matchmaking queue pads: the public lobby + Studio, but
+-- never a live reserved match server (whose players are racing, not matchmaking).
+function MatchService:IsHubServer(): boolean
+	return not isReservedMatchServer()
+end
+
 function MatchService:SetModeOverride(teamSize: number?)
 	if teamSize == nil then
 		overrideTeamSize = nil

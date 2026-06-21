@@ -1,0 +1,54 @@
+-- Blink schema for the kart hot paths (the high-frequency, bandwidth-heavy streams Blink
+-- is worth adopting for). Build with `blink network/kart.blink` (see docs/networking-blink.md).
+-- Low-frequency UI/lobby remotes stay on the simple Network module — buffer packing buys
+-- nothing there and would add build-step coupling.
+--
+-- Outputs are relative to THIS file. Server module is server-only (ServerScriptService);
+-- client + shared types live in ReplicatedStorage.
+option ServerOutput = "../src/ServerScriptService/Net/BlinkServer.luau"
+option ClientOutput = "../src/ReplicatedStorage/Net/BlinkClient.luau"
+option TypesOutput = "../src/ReplicatedStorage/Net/BlinkTypes.luau"
+option Casing = Pascal
+
+-- Driver -> server, per simulation tick (unreliable: newest pose wins, drops are fine).
+struct KartInput {
+	Position: vector,
+	Yaw: f32,
+	VelDirAngle: f32,
+	Velocity: f32,
+	Steer: f32,
+	Drift: boolean,
+	OnGround: boolean,
+	BoostActive: boolean,
+	Collided: boolean,
+	Ramming: boolean,
+	DriftTier: u8(0..3),
+	Seq: u32,
+	SendTime: f64,
+}
+
+-- Server -> spectators at 60Hz. Owner is the kart's UserId (f64: UserIds exceed u32).
+struct KartPose {
+	Owner: f64,
+	Position: vector,
+	Yaw: f32,
+	Velocity: f32,
+	Steer: f32,
+	Collided: boolean,
+	Seq: u32,
+	SendTime: f64,
+}
+
+event KartPoseUpdate {
+	From: Client,
+	Type: Unreliable,
+	Call: SingleSync,
+	Data: KartInput,
+}
+
+event KartPoseBroadcast {
+	From: Server,
+	Type: Unreliable,
+	Call: SingleSync,
+	Data: KartPose,
+}

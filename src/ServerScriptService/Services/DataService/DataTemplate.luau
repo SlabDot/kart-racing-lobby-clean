@@ -62,6 +62,10 @@ return {
 	EquippedAbilitySkins = {} :: { [string]: string },
 	OwnedAbilitySkins = {} :: { string },  -- entries formatted as "<AbilityId>:<SkinId>"
 
+	-- Generic item inventory (see Config.ItemConfig): itemId -> quantity. Holds crates,
+	-- consumables, materials, cosmetics. Equipped cosmetics use the Equipped* fields above.
+	Inventory = {} :: { [string]: number },
+
 	-- Team id. "FFA" = free-for-all, "Red"/"Blue" for 2-team modes. Spawn
 	-- stamps this onto the kart Model for client team-aware systems.
 	TeamId = "FFA",

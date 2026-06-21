@@ -865,6 +865,14 @@ function RoundService:Start()
 		})
 	end)
 
+	-- Hub vs match server: the public lobby never auto-races (players matchmake on the
+	-- queue pads, which teleport parties to reserved match servers). Only a reserved
+	-- match server (or Studio) runs the round loop.
+	if not MatchService:ShouldRunRaceLoop() then
+		print(`[{script.Name}]: lobby/hub server — race loop disabled (queue pads matchmake)`)
+		return
+	end
+
 	task.spawn(function()
 		while true do
 			local ok, err = pcall(runRound)

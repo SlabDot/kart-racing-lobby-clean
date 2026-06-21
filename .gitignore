@@ -5,6 +5,9 @@ src/ReplicatedStorage/Packages/_index/
 ServerPackages/_index/
 DevPackages/_index/
 
+# Downloaded toolchains (Blink compiler fetched by scripts/build-net.sh).
+.tools/
+
 # Rojo build artifacts.
 *.rbxl
 *.rbxlx
