@@ -3,9 +3,10 @@
 -- Low-frequency UI/lobby remotes stay on the simple Network module — buffer packing buys
 -- nothing there and would add build-step coupling.
 --
--- Outputs are relative to THIS file. Server module is server-only (ServerScriptService);
--- client + shared types live in ReplicatedStorage.
-option ServerOutput = "../src/ServerScriptService/Net/BlinkServer.luau"
+-- All three modules live together under the ReplicatedStorage.Net package; Net/init.luau
+-- (hand-written, not generated) returns the right side per context. Paths are relative to
+-- THIS file.
+option ServerOutput = "../src/ReplicatedStorage/Net/BlinkServer.luau"
 option ClientOutput = "../src/ReplicatedStorage/Net/BlinkClient.luau"
 option TypesOutput = "../src/ReplicatedStorage/Net/BlinkTypes.luau"
 option Casing = Pascal

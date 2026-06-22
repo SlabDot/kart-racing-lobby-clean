@@ -82,7 +82,7 @@ function AdminPanel.attach(): Handle
 	local clones: { Instance } = {} -- cloned rows/cards/buttons, torn down on detach
 
 	-- Authored GUI (StarterGui.AdminPanel). Missing structure → disable gracefully.
-	local gui = playerGui:WaitForChild("AdminPanel", 10) :: ScreenGui?
+	local gui = playerGui:WaitForChild("AdminPanel", 2) :: ScreenGui?
 	local toggleBtn = gui and gui:FindFirstChild("ToggleBtn") :: TextButton?
 	local window = gui and gui:FindFirstChild("Window") :: Frame?
 	local header = window and window:FindFirstChild("Header") :: Frame?

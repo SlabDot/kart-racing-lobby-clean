@@ -76,7 +76,7 @@ end
 
 function CheckpointArrowController:Init()
 	local pg = player:WaitForChild("PlayerGui")
-	gui = pg:WaitForChild("CheckpointArrow", 10) :: ScreenGui?
+	gui = pg:WaitForChild("CheckpointArrow", 2) :: ScreenGui?
 	if not gui then
 		warn("[CheckpointArrow] StarterGui.CheckpointArrow missing; arrow disabled")
 		return

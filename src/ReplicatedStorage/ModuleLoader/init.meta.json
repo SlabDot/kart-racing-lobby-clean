@@ -5,7 +5,7 @@
       "FolderSearchDepth": 1,
       "LoaderTag": "LOAD_MODULE",
       "UseCollectionService": true,
-      "VerboseLoading": true,
+      "VerboseLoading": false,
       "YieldThreshold": 10
     }
   }

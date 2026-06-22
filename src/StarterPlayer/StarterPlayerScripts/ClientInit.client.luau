@@ -21,7 +21,25 @@ if script.Parent == StarterPlayer.StarterPlayerScripts then
 end
 
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local RunService = game:GetService("RunService")
 
 local ModuleLoader = require(ReplicatedStorage.ModuleLoader)
+
+-- This place doubles as both the hub/lobby and the reserved match server (matches teleport
+-- to a reserved server of the same PlaceId), so the race controllers must stay in the build.
+-- On the hub (and in Studio without a race loop) they're useless — skip loading any module
+-- attributed MatchOnly. Mirrors MatchService:ShouldRunRaceLoop, decided client-side from the
+-- replicated private-server properties so no server handshake is needed.
+local isStudio = RunService:IsStudio()
+local studioRace = workspace:GetAttribute("StudioRaceLoop") == true
+local reservedMatch = not isStudio and game.PrivateServerId ~= "" and game.PrivateServerOwnerId == 0
+local isMatchServer = reservedMatch or (isStudio and studioRace)
+if not isMatchServer then
+	for _, m in script.Parent.Controllers:GetDescendants() do
+		if m:IsA("ModuleScript") and m:GetAttribute("MatchOnly") then
+			m:SetAttribute("IgnoreLoader", true)
+		end
+	end
+end
 
 ModuleLoader.Start(script.Parent.Controllers)

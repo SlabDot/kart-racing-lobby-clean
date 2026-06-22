@@ -65,7 +65,7 @@ function DebugHUD.create()
 	if gui then return end
 	local pg = Players.LocalPlayer:WaitForChild("PlayerGui")
 	-- Authored GUI (StarterGui.KartDebugHUD). Missing → disable the HUD gracefully.
-	local g = pg:WaitForChild("KartDebugHUD", 10) :: ScreenGui?
+	local g = pg:WaitForChild("KartDebugHUD", 2) :: ScreenGui?
 	local r = g and g:FindFirstChild("Root")
 	if not (g and r) then
 		warn("[DebugHUD] StarterGui.KartDebugHUD missing expected structure; HUD disabled")

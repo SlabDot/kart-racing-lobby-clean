@@ -16,6 +16,8 @@ local QueueScreenController = {}
 type PanelRefs = { count: TextLabel, avatar: ImageLabel, name: TextLabel, holder: Frame }
 -- stationName -> padIndex -> refs
 local byStation: { [string]: { [number]: PanelRefs } } = {}
+-- stationName -> padIndex -> the slot's teleporter Beams (lit while occupied)
+local teleByStation: { [string]: { [number]: { Beam } } } = {}
 
 local EMPTY_BG = Color3.fromRGB(18, 22, 34)
 local ACCENT = Color3.fromRGB(120, 90, 255)
@@ -104,16 +106,76 @@ local function updatePad(refs: PanelRefs, userId: number)
 	end
 end
 
+local function setBeams(beams: { Beam }, lit: boolean)
+	for _, beam in beams do
+		beam.Enabled = lit
+	end
+end
+
+-- Match each parsed pad to the Que slot whose teleporter sits closest to it (XZ), so the
+-- beams light on the right slot regardless of "Que N" naming/order. Beams start hidden.
+local function mapTeleporters(station)
+	local queue = station.folder:FindFirstChild("Queque")
+	if not queue then
+		return
+	end
+	local slots: { { pos: Vector3, beams: { Beam } } } = {}
+	for _, que in queue:GetChildren() do
+		local tele = que:FindFirstChild("Teleporter")
+		if not tele then
+			continue
+		end
+		local beams: { Beam } = {}
+		for _, d in tele:GetDescendants() do
+			if d:IsA("Beam") then
+				d.Enabled = false
+				table.insert(beams, d)
+			end
+		end
+		local zone = tele:FindFirstChild("ZoneVolume")
+		local pos = if zone and zone:IsA("BasePart") then zone.Position else tele:GetPivot().Position
+		table.insert(slots, { pos = pos, beams = beams })
+	end
+
+	local map: { [number]: { Beam } } = {}
+	local used: { [number]: boolean } = {}
+	for _, pad in station.pads do
+		local bestIdx, bestDist = nil, math.huge
+		for i, slot in slots do
+			if not used[i] then
+				local dx, dz = slot.pos.X - pad.center.X, slot.pos.Z - pad.center.Z
+				local d = dx * dx + dz * dz
+				if d < bestDist then
+					bestDist = d
+					bestIdx = i
+				end
+			end
+		end
+		if bestIdx then
+			used[bestIdx] = true
+			map[pad.index] = slots[bestIdx].beams
+		end
+	end
+	teleByStation[station.name] = map
+end
+
 local function onState(payload: any)
 	if type(payload) ~= "table" then
 		return
 	end
 	for stationName, info in payload do
+		local pads = info.pads or {}
 		local stationPanels = byStation[stationName]
 		if stationPanels then
-			local pads = info.pads or {}
 			for padIndex, refs in stationPanels do
 				updatePad(refs, pads[padIndex] or 0)
+			end
+		end
+		local stationTele = teleByStation[stationName]
+		if stationTele then
+			for padIndex, beams in stationTele do
+				local userId = pads[padIndex] or 0
+				setBeams(beams, userId ~= 0)
 			end
 		end
 	end
@@ -131,6 +193,7 @@ function QueueScreenController:Init()
 				byStation[station.name][pad.index] = buildPanel(pad.panel, face)
 			end
 		end
+		mapTeleporters(station)
 	end
 end
 

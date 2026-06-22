@@ -635,7 +635,21 @@ local function getModules(containers: { Instance }): { ModuleScript }
 				warn(`item: {module} with tag: {TAG} is not a module script!`)
 				continue
 			end
-			if not keepModule(module.Parent, module) then
+			-- Only load tagged modules that live inside one of the passed containers.
+			-- StarterPlayerScripts is copied into each player's PlayerScripts at runtime, but
+			-- the originals stay put and keep their tag; without this scope check those
+			-- originals load a second time (every controller initialized twice).
+			local owningContainer: Instance? = nil
+			for _, container in containers do
+				if module == container or module:IsDescendantOf(container) then
+					owningContainer = container
+					break
+				end
+			end
+			if not owningContainer then
+				continue
+			end
+			if not keepModule(owningContainer, module) then
 				continue
 			end
 			if table.find(totalModules, module) then

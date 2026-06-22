@@ -61,7 +61,7 @@ function KartDebug.setup()
 	if not lp then return end
 	local pg = lp:WaitForChild("PlayerGui")
 	-- Authored GUI (StarterGui.KartDebugPanelHUD). Missing → disable the text HUD gracefully.
-	local gui = pg:WaitForChild("KartDebugPanelHUD", 10) :: ScreenGui?
+	local gui = pg:WaitForChild("KartDebugPanelHUD", 2) :: ScreenGui?
 	local frame = gui and gui:FindFirstChild("Panel") :: Frame?
 	if not (gui and frame) then
 		warn("[KartDebug] StarterGui.KartDebugPanelHUD missing expected structure; text HUD disabled")

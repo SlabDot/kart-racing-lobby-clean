@@ -181,7 +181,7 @@ end
 
 function LoadingScreenController:Init()
 	local playerGui = player:WaitForChild("PlayerGui")
-	screenGui = playerGui:WaitForChild("LoadingScreen", 10) :: ScreenGui
+	screenGui = playerGui:WaitForChild("LoadingScreen", 2) :: ScreenGui
 	if not screenGui then
 		warn("[LoadingScreenController] PlayerGui.LoadingScreen missing; loading screen disabled")
 		BootGate.release() -- disabled: don't trap the menus behind a screen that'll never show

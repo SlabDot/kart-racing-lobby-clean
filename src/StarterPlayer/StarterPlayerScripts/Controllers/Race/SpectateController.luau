@@ -27,7 +27,7 @@ local leaderId: number? = nil
 
 local function buildGui()
 	-- Authored GUI (StarterGui.SpectateHUD). Missing → disable the HUD gracefully.
-	local g = player:WaitForChild("PlayerGui"):WaitForChild("SpectateHUD", 10) :: ScreenGui?
+	local g = player:WaitForChild("PlayerGui"):WaitForChild("SpectateHUD", 2) :: ScreenGui?
 	local root = g and g:FindFirstChild("Root")
 	local c = root and root:FindFirstChild("Chip", true)
 	if not (g and root and c and c:IsA("TextLabel")) then
