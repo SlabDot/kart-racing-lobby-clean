@@ -19,6 +19,7 @@ export type Pad = {
 	stand: CFrame, -- where a player stands (pad top, facing the panel)
 	center: Vector3,
 	topY: number,
+	radius: number, -- XZ stand radius, from the pad footprint (a 4v4 pad holds a whole team)
 	panel: BasePart?,
 }
 
@@ -26,7 +27,8 @@ export type Station = {
 	folder: Instance,
 	name: string,
 	mode: string,
-	teamCount: number,
+	teamCount: number, -- number of teams = number of pads (one pad per team)
+	teamSize: number, -- players per pad/team (the "N" in NvN)
 	pads: { Pad },
 }
 
@@ -120,17 +122,23 @@ local function cluster(cands: { Cand }): { Cand }
 	return clusters
 end
 
-function QueueLayout.modeOf(folderName: string): (string, number)
+-- "1v1"->teams 2,size 1 ; "2v2"->teams 2,size 2 ; "2v2v2"->teams 3,size 2. teamSize is the
+-- first token's value (modes are symmetric); teamCount is how many tokens (= pad count).
+function QueueLayout.modeOf(folderName: string): (string, number, number)
 	local mode = folderName:match("^Queue%s+(.-)%s+%d+$") or folderName:match("^Queue%s+(.+)$") or folderName
 	local teamCount = 0
-	for _ in string.gmatch(mode, "%d+") do
+	local teamSize = 0
+	for num in string.gmatch(mode, "%d+") do
 		teamCount += 1
+		if teamSize == 0 then
+			teamSize = tonumber(num) or 1
+		end
 	end
-	return mode, math.max(1, teamCount)
+	return mode, math.max(1, teamCount), math.max(1, teamSize)
 end
 
 function QueueLayout.parseStation(folder: Instance): Station
-	local mode, teamCount = QueueLayout.modeOf(folder.Name)
+	local mode, teamCount, teamSize = QueueLayout.modeOf(folder.Name)
 
 	local padCands: { Cand } = {}
 	local panelCands: { Cand } = {}
@@ -195,6 +203,7 @@ function QueueLayout.parseStation(folder: Instance): Station
 			stand = stand,
 			center = center,
 			topY = pc.top,
+			radius = math.max(pc.size.X, pc.size.Z) / 2 + 1,
 			panel = panelPart,
 		})
 	end
@@ -204,6 +213,7 @@ function QueueLayout.parseStation(folder: Instance): Station
 		name = folder.Name,
 		mode = mode,
 		teamCount = teamCount,
+		teamSize = teamSize,
 		pads = pads,
 	}
 end

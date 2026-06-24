@@ -30,6 +30,22 @@ loadingGui.Parent = playerGui
 local FAILSAFE_SECONDS = 30
 local introDone = false
 
+-- Live load-time readout on the boot screen ("how long did it take"), counting from script start.
+local startClock = os.clock()
+local timerLabel = Instance.new("TextLabel")
+timerLabel.Name = "LoadTimer"
+timerLabel.AnchorPoint = Vector2.new(0.5, 1)
+timerLabel.Position = UDim2.fromScale(0.5, 0.97)
+timerLabel.Size = UDim2.fromScale(0.6, 0.06)
+timerLabel.BackgroundTransparency = 1
+timerLabel.Font = Enum.Font.GothamBold
+timerLabel.TextScaled = true
+timerLabel.TextColor3 = Color3.fromRGB(230, 230, 245)
+timerLabel.TextStrokeTransparency = 0.5
+timerLabel.Text = "0.0s"
+timerLabel.ZIndex = 100
+timerLabel.Parent = UI
+
 local Letters = {
 	[1] = UI.Logo.E2;
 	[2] = UI.Logo.K;
@@ -175,9 +191,20 @@ end
 task.spawn(RunLoadingScreen)
 
 -- Hold until the intro has fully played AND the game is actually ready (failsafe-bounded), so
--- a fast load never destroys the GUI mid-animation.
+-- a fast load never destroys the GUI mid-animation. The label ticks the elapsed load time.
 local deadline = os.clock() + FAILSAFE_SECONDS
 while (not introDone or not ready()) and os.clock() < deadline do
+	timerLabel.Text = string.format("Loading… %.1fs", os.clock() - startClock)
 	task.wait(0.1)
 end
+
+timerLabel.Text = string.format("Loaded in %.1fs", os.clock() - startClock)
+task.wait(0.6)
+
+-- Short "get ready" countdown before handing over to the game.
+for n = 3, 1, -1 do
+	timerLabel.Text = tostring(n)
+	task.wait(0.6)
+end
+
 fadeOutAndDestroy()

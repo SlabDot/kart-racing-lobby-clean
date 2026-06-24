@@ -51,7 +51,7 @@ return {
 	CoinTopSpeedBonusPerCoin = 0.012,
 	MaxCoins = 10,
 
-	RestingYOffset = 2.54,
+	-- Ride height is auto-derived from model geometry; set RestingYOffsetOverride to force.
 
 	AirYawRateMultiplier = 0.35,
 	RampLaunchVelocityScale = 0.45,

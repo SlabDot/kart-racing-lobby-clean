@@ -174,7 +174,7 @@ end
 function GridSelector.bind(): boolean
 	if bound then return true end
 	local pg = player:WaitForChild("PlayerGui")
-	gui = pg:WaitForChild("SelectorUI", 2) :: ScreenGui
+	gui = pg:WaitForChild("SelectorUI", 10) :: ScreenGui
 	if not gui then
 		warn("[GridSelector] PlayerGui.SelectorUI missing; selector UIs disabled")
 		return false

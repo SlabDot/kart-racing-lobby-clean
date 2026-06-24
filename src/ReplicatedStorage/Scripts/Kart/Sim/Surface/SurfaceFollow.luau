@@ -131,7 +131,7 @@ function SurfaceFollow.sample(
 	-- the contact test strands a scaled kart: a giant rests at RestingYOffset*scale
 	-- but an unscaled restingY puts it ~0.8*RestingYOffset above contact, past the
 	-- epsilon, so onGround never fires and it can't re-ground after going airborne.
-	local restingY = groundY + stats.RestingYOffset * (sizeScale or 1)
+	local restingY = groundY + MathUtil.slopeRideOffset(stats.RestingYOffset * (sizeScale or 1), groundNormal.Y)
 	local touching = (rootPosition.Y - restingY) <= stats.GroundContactEpsilon
 
 	local offRoad = instance:GetAttribute("OffRoad") == true
@@ -307,7 +307,8 @@ function SurfaceFollow.sampleSuspension(
 	-- Touch test against the CURRENT footprint (not look-ahead) so a crest/ledge
 	-- stays grounded until the wheels actually leave it. Resting height scales with
 	-- the kart's hitbox (GiantMode/MiniMode) so a scaled kart can still re-ground.
-	local restingY = footprintGroundY + stats.RestingYOffset * (sizeScale or 1)
+	local restNormalY = if groundNormal then groundNormal.Y else 1
+	local restingY = footprintGroundY + MathUtil.slopeRideOffset(stats.RestingYOffset * (sizeScale or 1), restNormalY)
 	local touching = (rootPosition.Y - restingY) <= stats.GroundContactEpsilon
 
 	-- Surface metadata: prefer a live back-wheel hit; nil if all corners are held.

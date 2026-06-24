@@ -14,6 +14,7 @@ local Scope = require(script.Parent:WaitForChild("Scope"))
 local KartShared = script.Parent.Parent.Parent:WaitForChild("Kart")
 local SurfaceFollow = require(KartShared:WaitForChild("Sim"):WaitForChild("Surface"):WaitForChild("SurfaceFollow"))
 local KartConfigs = require(KartShared:WaitForChild("Config"):WaitForChild("KartConfigs"))
+local MathUtil = require(KartShared:WaitForChild("Util"):WaitForChild("MathUtil"))
 
 local LIFETIME = 10
 
@@ -332,7 +333,8 @@ local function spawnDecoy(ownerId: number, kartModel: Model?, side: number)
 			if not stats then return nil, nil end
 			local surf = SurfaceFollow.sample(planarPos, surfYaw, 0, 0, stats, groundRcParams)
 			if surf.groundY then
-				return surf.groundY + stats.RestingYOffset, surf.groundNormal
+				local nY = if surf.groundNormal then surf.groundNormal.Y else 1
+				return surf.groundY + MathUtil.slopeRideOffset(stats.RestingYOffset, nY), surf.groundNormal
 			end
 			return nil, nil
 		end

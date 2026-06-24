@@ -185,6 +185,13 @@ function InteractionController.notifyClosed()
 	suppressed = false
 end
 
+-- Panels opened outside the Q flow (e.g. hotbar buttons) call this to hide prompts while up.
+function InteractionController.suppress()
+	suppressed = true
+	billboard.Enabled = false
+	hintGui.Enabled = false
+end
+
 function InteractionController.open(action: string)
 	local openFn = panels[action]
 	if not openFn then

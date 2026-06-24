@@ -80,7 +80,7 @@ function AbilityHUD.attach(): Handle
 	end
 
 	-- Authored GUI (StarterGui.AbilityHUD). Missing → disable the HUD gracefully.
-	local gui = playerGui:WaitForChild("AbilityHUD", 2) :: ScreenGui?
+	local gui = playerGui:WaitForChild("AbilityHUD", 10) :: ScreenGui?
 	local row = gui and gui:FindFirstChild("AbilityRow") :: Frame?
 	local slotTemplate = row and row:FindFirstChild("SlotTemplate") :: Frame?
 	local panel = gui and gui:FindFirstChild("DevPanel") :: Frame?

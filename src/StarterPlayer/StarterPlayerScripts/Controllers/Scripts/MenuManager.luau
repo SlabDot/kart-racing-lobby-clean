@@ -19,90 +19,88 @@ export type MenuDef = {
 	-- Provide exactly one of setOpen / build:
 	setOpen: ((open: boolean) -> ())?, -- menu owns its own UI
 	build: ((gui: ScreenGui) -> ())?, -- manager owns a ScreenGui, lazy-built on first open
-	onOpen: (() -> ())?,
-	onClose: (() -> ())?,
+}
+
+type Entry = {
+	def: MenuDef,
+	open: boolean,
+	gui: ScreenGui?,
+	built: boolean,
 }
 
 local MenuManager = {}
 
-local menus: { [string]: MenuDef } = {}
-local openState: { [string]: boolean } = {}
+local entries: { [string]: Entry } = {}
 local byKey: { [Enum.KeyCode]: string } = {}
-local guis: { [string]: ScreenGui } = {}
-local built: { [string]: boolean } = {}
-local openStack: { string } = {} -- most-recent-open last (for Escape)
+local openStack: { string } = {} -- most-recent-open last (Escape closes the top)
+
+local function playerGui(): PlayerGui?
+	local lp = Players.LocalPlayer
+	return lp and lp:FindFirstChildOfClass("PlayerGui")
+end
 
 -- For `build` menus: create the ScreenGui on first open and run the build fn once.
-local function ensureBuilt(id: string)
-	local def = menus[id]
-	if not def or not def.build or built[id] then
+local function ensureBuilt(id: string, entry: Entry)
+	if entry.built or not entry.def.build then
 		return
 	end
-	built[id] = true
-	local lp = Players.LocalPlayer
-	local pg = lp and lp:FindFirstChildOfClass("PlayerGui")
+	local pg = playerGui()
 	if not pg then
-		built[id] = false -- let it retry once PlayerGui exists
-		return
+		return -- retry on next open, once PlayerGui exists
 	end
+	entry.built = true
 	local gui = Instance.new("ScreenGui")
 	gui.Name = "Menu_" .. id
 	gui.ResetOnSpawn = false
 	gui.IgnoreGuiInset = true
 	gui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
-	gui.DisplayOrder = def.displayOrder or 40
+	gui.DisplayOrder = entry.def.displayOrder or 40
 	gui.Enabled = false
 	gui.Parent = pg
-	guis[id] = gui
-	local ok, err = pcall(def.build, gui)
+	entry.gui = gui
+	local ok, err = pcall(entry.def.build, gui)
 	if not ok then
 		warn(string.format("[MenuManager] build for %q errored: %s", id, tostring(err)))
 	end
 end
 
-local function show(id: string, open: boolean)
-	local def = menus[id]
-	if not def then
-		return
-	end
-	if def.build then
-		ensureBuilt(id)
-		local gui = guis[id]
-		if gui then
-			gui.Enabled = open
+local function render(id: string, entry: Entry, open: boolean)
+	if entry.def.build then
+		ensureBuilt(id, entry)
+		if entry.gui then
+			entry.gui.Enabled = open
 		end
 	end
-	if def.setOpen then
-		local ok, err = pcall(def.setOpen, open)
+	if entry.def.setOpen then
+		local ok, err = pcall(entry.def.setOpen, open)
 		if not ok then
 			warn(string.format("[MenuManager] setOpen for %q errored: %s", id, tostring(err)))
 		end
 	end
 end
 
-local function applyOpen(id: string, open: boolean)
-	local def = menus[id]
-	if not def then
+local function setOpen(id: string, open: boolean)
+	local entry = entries[id]
+	if not entry then
 		warn(string.format("[MenuManager] open/close of unknown menu %q", id))
 		return
 	end
-	if openState[id] == open then
+	if entry.open == open then
 		return
 	end
 
-	-- Exclusivity: opening a grouped menu closes the others in its group first.
-	if open and def.group then
-		for otherId, otherDef in menus do
-			if otherId ~= id and otherDef.group == def.group and openState[otherId] then
-				applyOpen(otherId, false)
+	-- Exclusivity: opening a grouped menu closes its peers first.
+	if open and entry.def.group then
+		for otherId, other in entries do
+			if otherId ~= id and other.open and other.def.group == entry.def.group then
+				setOpen(otherId, false)
 			end
 		end
 	end
 
-	openState[id] = open
-	show(id, open)
+	entry.open = open
+	render(id, entry, open)
 
-	-- Maintain the open-stack (Escape closes the most recent).
 	local idx = table.find(openStack, id)
 	if idx then
 		table.remove(openStack, idx)
@@ -110,90 +108,81 @@ local function applyOpen(id: string, open: boolean)
 	if open then
 		table.insert(openStack, id)
 	end
-
-	local hook = if open then def.onOpen else def.onClose
-	if hook then
-		pcall(hook)
-	end
 end
 
 function MenuManager.register(id: string, def: MenuDef)
-	if menus[id] then
+	local existing = entries[id]
+	if existing then
 		warn(string.format("[MenuManager] menu %q re-registered (replacing previous def)", id))
-		-- drop the old key binding before rebinding below
-		local old = menus[id]
-		if old.key and byKey[old.key] == id then
-			byKey[old.key] = nil
+		if existing.def.key and byKey[existing.def.key] == id then
+			byKey[existing.def.key] = nil
 		end
-	end
-	menus[id] = def
-	if openState[id] == nil then
-		openState[id] = false
+		existing.def = def
+	else
+		entries[id] = { def = def, open = false, gui = nil, built = false }
 	end
 	if def.key then
-		local existing = byKey[def.key]
-		if existing and existing ~= id then
+		local bound = byKey[def.key]
+		if bound and bound ~= id then
 			warn(string.format("[MenuManager] key %s is already bound to %q — %q now overrides it (pick distinct keys)",
-				tostring(def.key), existing, id))
+				tostring(def.key), bound, id))
 		end
 		byKey[def.key] = id
 	end
 end
 
 function MenuManager.unregister(id: string)
-	if not menus[id] then
-		return -- idempotent: unregistering an already-gone menu is a no-op, not a warn
+	local entry = entries[id]
+	if not entry then
+		return -- idempotent
 	end
-	applyOpen(id, false)
-	local def = menus[id]
-	if def and def.key and byKey[def.key] == id then
-		byKey[def.key] = nil
+	setOpen(id, false)
+	if entry.def.key and byKey[entry.def.key] == id then
+		byKey[entry.def.key] = nil
 	end
-	if guis[id] then
-		guis[id]:Destroy()
-		guis[id] = nil
+	if entry.gui then
+		entry.gui:Destroy()
 	end
-	built[id] = nil
-	menus[id] = nil
-	openState[id] = nil
+	entries[id] = nil
 end
 
 function MenuManager.open(id: string)
-	applyOpen(id, true)
+	setOpen(id, true)
 end
 function MenuManager.close(id: string)
-	applyOpen(id, false)
+	setOpen(id, false)
 end
 function MenuManager.toggle(id: string)
-	applyOpen(id, not openState[id])
+	local entry = entries[id]
+	setOpen(id, not (entry and entry.open))
 end
 function MenuManager.isOpen(id: string): boolean
-	return openState[id] == true
+	local entry = entries[id]
+	return entry ~= nil and entry.open
 end
 function MenuManager.closeAll()
-	for id in menus do
-		applyOpen(id, false)
+	for id in entries do
+		setOpen(id, false)
 	end
 end
 function MenuManager.closeGroup(group: string)
-	for id, def in menus do
-		if def.group == group then
-			applyOpen(id, false)
+	for id, entry in entries do
+		if entry.def.group == group then
+			setOpen(id, false)
 		end
 	end
 end
 
 -- "AbilityLoadout" -> "Ability Loadout"
 local function prettify(id: string): string
-	local s = (id:gsub("(%l)(%u)", "%1 %2"))
-	return s
+	return (id:gsub("(%l)(%u)", "%1 %2"))
 end
 
 -- Drives the launcher list, rebuilt on open so admin-gated menus appear only while registered.
 function MenuManager.listMenus(): { { id: string, label: string, key: Enum.KeyCode? } }
 	local out = {}
-	for id, def in menus do
-		table.insert(out, { id = id, label = def.label or prettify(id), key = def.key })
+	for id, entry in entries do
+		table.insert(out, { id = id, label = entry.def.label or prettify(id), key = entry.def.key })
 	end
 	table.sort(out, function(a, b)
 		return a.label < b.label
@@ -208,8 +197,7 @@ function MenuManager.attachLauncher()
 	if launcherGui then
 		return
 	end
-	local lp = Players.LocalPlayer
-	local pg = lp and lp:FindFirstChildOfClass("PlayerGui")
+	local pg = playerGui()
 	if not pg then
 		return
 	end
@@ -308,13 +296,13 @@ UserInputService.InputBegan:Connect(function(input, gameProcessed)
 	if input.KeyCode == Enum.KeyCode.Escape then
 		local top = openStack[#openStack]
 		if top then
-			applyOpen(top, false)
+			setOpen(top, false)
 		end
 		return
 	end
 	if gameProcessed then
-		return
-	end -- typing in a TextBox, etc. — don't fire menu hotkeys
+		return -- typing in a TextBox, etc. — don't fire menu hotkeys
+	end
 	local id = byKey[input.KeyCode]
 	if id then
 		MenuManager.toggle(id)

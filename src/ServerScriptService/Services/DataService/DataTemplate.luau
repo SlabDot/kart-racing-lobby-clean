@@ -23,9 +23,21 @@ return {
 	Coins = 0,
 
 	-- Race record. Races counts every round you were spawned into; Wins counts
-	-- rounds where your team (or you, in FFA) topped the score.
+	-- rounds where your team (or you, in FFA) topped the score. Laps is lifetime laps
+	-- completed (feeds the leaderboard); RobuxSpent is lifetime Robux across products/passes.
 	Wins = 0,
 	Races = 0,
+	Laps = 0,
+	RobuxSpent = 0,
+
+	-- Current consecutive-win streak: +1 per won round, reset to 0 on a non-win. Feeds the
+	-- "Win Streaks" leaderboard + the streak fire-flame.
+	WinStreak = 0,
+
+	-- Lifetime play counts keyed by id, bumped once per race (RoundService). Drive the
+	-- "Most Played" kart + abilities on the player profile card.
+	KartPlays = {} :: { [string]: number },
+	AbilityPlays = {} :: { [string]: number },
 
 	-- Progression (see Config.Progression): Level is 1-based, XP is progress
 	-- INTO the current level (not lifetime). XP comes from racing.

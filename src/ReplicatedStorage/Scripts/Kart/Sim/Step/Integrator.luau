@@ -67,7 +67,11 @@ function Integrator.step(
 	local halfL = stats.KartHalfLength * sizeScale
 	local halfW = stats.KartHalfWidth * sizeScale
 	local halfH = stats.KartHalfHeight * sizeScale
-	local restingYOffset = stats.RestingYOffset * sizeScale
+	-- Slope-compensated so the tilted chassis (ChassisTilt) rides on the surface
+	-- instead of sinking its wheels into an up-ramp. Same normal the surface query
+	-- used for its contact test, so placement and onGround agree.
+	local rideNormalY = if surface.groundNormal then surface.groundNormal.Y else state.lastGroundNormal.Y
+	local restingYOffset = MathUtil.slopeRideOffset(stats.RestingYOffset * sizeScale, rideNormalY)
 	state.wallHitFlag = false
 	state.wallSlideSource = nil
 	state.wallPushSource = nil

@@ -20,6 +20,21 @@ local gui: ScreenGui? = nil
 
 local LEAVE_KEY = Enum.KeyCode.M
 
+-- Lobby HUD ScreenGuis hidden while in the training area (restored on leave).
+local LOBBY_HUDS = { "LobbyHUD", "LobbyInfoHud" }
+local function setLobbyHudVisible(visible: boolean)
+	local pg = player:FindFirstChild("PlayerGui")
+	if not pg then
+		return
+	end
+	for _, name in LOBBY_HUDS do
+		local screen = pg:FindFirstChild(name)
+		if screen and screen:IsA("ScreenGui") then
+			screen.Enabled = visible
+		end
+	end
+end
+
 local function buildGui(): ScreenGui
 	local screen = Instance.new("ScreenGui")
 	screen.Name = "TrainingHud"
@@ -60,9 +75,9 @@ local function buildGui(): ScreenGui
 	hint.Name = "Hint"
 	hint.AnchorPoint = Vector2.new(0.5, 1)
 	hint.Position = UDim2.new(0.5, 0, 1, 0)
-	hint.Size = UDim2.fromOffset(220, 18)
+	hint.Size = UDim2.fromOffset(260, 18)
 	hint.BackgroundTransparency = 1
-	hint.Text = "or press M"
+	hint.Text = "[Q] Kart   [T] Ability   [M] Leave"
 	hint.TextColor3 = Color3.fromRGB(220, 220, 220)
 	hint.TextScaled = true
 	hint.Font = Enum.Font.Gotham
@@ -80,6 +95,7 @@ local function setInTraining(state: boolean)
 	if gui then
 		gui.Enabled = state
 	end
+	setLobbyHudVisible(not state) -- hide the lobby HUD while training
 	-- While training, Q switches kart (handled by KartSwitchPanel + InteractionController).
 	InteractionController.setContext("trainKart", if state then "Switch Kart" else nil, "kart-switch")
 end

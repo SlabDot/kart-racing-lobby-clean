@@ -19,6 +19,7 @@ local KartConfigs = require(Shared.Kart.Config.KartConfigs)
 
 local DataController = require(script.Parent.DataController)
 local InteractionController = require(script.Parent.InteractionController)
+local UIAnim = require(script.Parent:WaitForChild("Scripts"):WaitForChild("UIAnim"))
 
 local LobbyUIController = {}
 
@@ -28,6 +29,7 @@ local screen: ScreenGui
 local tasksFrame: Frame
 local shopFrame: Frame
 local carFrame: Frame
+local hotbar: Frame
 
 -- Captured authored templates (cloned per entry; originals are removed from layout).
 local packTemplate: Frame
@@ -65,7 +67,7 @@ end
 
 -- DAILY TASKS ---------------------------------------------------------------
 
-local function paintTasks()
+local function paintTasks(animate: boolean?)
 	local quests = DataController:Get("Quests")
 	local progress = if type(quests) == "table" and type(quests.Progress) == "table" then quests.Progress else {}
 	local claimed = if type(quests) == "table" and type(quests.Claimed) == "table" then quests.Claimed else {}
@@ -90,14 +92,32 @@ local function paintTasks()
 		local bar = row:FindFirstChild("EmptyBar")
 		local fill = bar and bar:FindFirstChild("BarFilled")
 		if fill and fill:IsA("Frame") then
-			fill.Size = UDim2.new(pct, 0, 1, 0)
-			fill.Position = UDim2.new(pct / 2, 0, 0.5, 0)
+			if animate then
+				UIAnim.fillBar(fill, pct)
+			else
+				fill.Size = UDim2.new(pct, 0, 1, 0)
+				fill.Position = UDim2.new(pct / 2, 0, 0.5, 0)
+			end
 		end
 
 		local done = claimed[quest.id] == true
 		local label = row:FindFirstChild("Completed")
 		if label and label:IsA("TextLabel") then
 			label.Text = if done then "✓" else `{have}/{quest.target}`
+		end
+	end
+end
+
+-- Pulse the row whose quest just completed (QuestCompleted carries the quest id).
+local function flashCompletedTask(id: string)
+	local holder = tasksFrame.TaskHolder.TaskHolder
+	for i, quest in QuestConfig.Daily do
+		if quest.id == id then
+			local row = holder:FindFirstChild("Task" .. i)
+			if row and row:IsA("GuiObject") then
+				UIAnim.flash(row)
+			end
+			return
 		end
 	end
 end
@@ -134,6 +154,7 @@ local function makePack(title: string, sub: string, rarity: string?, onClick: ()
 	hit.Text = ""
 	hit.ZIndex = 50
 	hit.Parent = card
+	UIAnim.bindButton(hit)
 	hit.Activated:Connect(onClick)
 	card.Parent = shopGrid
 	return card
@@ -323,6 +344,7 @@ local function paintKarts()
 				else (RARITY_COLOR[desc.Rarity] or RARITY_COLOR.Common)
 		end
 		tile.Parent = carGrid
+		UIAnim.bindButton(tile)
 		tile.Activated:Connect(function()
 			selectKart(desc, isOwned)
 		end)
@@ -343,26 +365,41 @@ end
 local function showShop(mode: string)
 	shopMode = mode
 	carFrame.Visible = false
-	shopFrame.Visible = true
+	UIAnim.popIn(shopFrame) -- sets Visible = true, then animates
 	repaintShop()
+	InteractionController.suppress()
 end
 
 local function showKarts()
 	shopFrame.Visible = false
-	carFrame.Visible = true
+	UIAnim.popIn(carFrame)
 	paintKarts()
+	InteractionController.suppress()
 end
 
 local function closePanels()
-	shopFrame.Visible = false
-	carFrame.Visible = false
+	if shopFrame.Visible then
+		UIAnim.popOut(shopFrame)
+	end
+	if carFrame.Visible then
+		UIAnim.popOut(carFrame)
+	end
 	InteractionController.notifyClosed()
+end
+
+-- The task strip is always on; the Tasks button just closes any open panel and re-pops it.
+local function focusTasks()
+	closePanels()
+	UIAnim.popIn(tasksFrame.TaskHolder)
 end
 
 -- HOTBAR --------------------------------------------------------------------
 
 local function hotbarButton(name: string): ImageButton?
-	local entry = tasksFrame.BottomHotbar:FindFirstChild(name)
+	if not hotbar then
+		return nil
+	end
+	local entry = hotbar:FindFirstChild(name)
 	local holder = entry and entry:FindFirstChild("MainHolder")
 	return holder and holder:IsA("ImageButton") and holder or nil
 end
@@ -372,12 +409,15 @@ local function wireHotbar()
 		Shop = function() showShop("shop") end,
 		Backpack = function() showShop("backpack") end,
 		Karts = showKarts,
-		Tasks = closePanels,
+		Tasks = focusTasks,
 	}
 	for name, fn in map do
 		local btn = hotbarButton(name)
 		if btn then
+			UIAnim.bindButton(btn)
 			btn.Activated:Connect(fn)
+		else
+			warn("[LobbyUIController] hotbar button missing: " .. name)
 		end
 	end
 end
@@ -385,10 +425,12 @@ end
 local function wireCloseButtons()
 	local shopClose = shopFrame.ShopHolder.Header:FindFirstChild("Close")
 	if shopClose and shopClose:IsA("GuiButton") then
+		UIAnim.bindButton(shopClose)
 		shopClose.Activated:Connect(closePanels)
 	end
 	local carClose = carFrame:FindFirstChild("CloseButton")
 	if carClose and carClose:IsA("GuiButton") then
+		UIAnim.bindButton(carClose)
 		carClose.Activated:Connect(closePanels)
 	end
 end
@@ -403,12 +445,36 @@ end
 
 -- LIFECYCLE -----------------------------------------------------------------
 
+-- Each lobby frame now lives in its own ScreenGui (LobbyHUD / ShopUI / KartUI); find it by frame
+-- name across PlayerGui so this works whatever ScreenGui owns it (and tolerates the old single
+-- "Import UI" if the split hasn't synced yet).
+local function findFrame(gui: Instance, frameName: string): Frame?
+	for _ = 1, 50 do
+		for _, s in gui:GetChildren() do
+			if s:IsA("ScreenGui") then
+				local f = s:FindFirstChild(frameName)
+				if f and f:IsA("Frame") then
+					return f :: Frame
+				end
+			end
+		end
+		task.wait(0.1)
+	end
+	return nil
+end
+
 function LobbyUIController:Init()
 	local gui = player:WaitForChild("PlayerGui")
-	screen = gui:WaitForChild("Import UI") :: ScreenGui
-	tasksFrame = screen:WaitForChild("TasksFrame") :: Frame
-	shopFrame = screen:WaitForChild("ShopFrame") :: Frame
-	carFrame = screen:WaitForChild("CarFrame") :: Frame
+	tasksFrame = findFrame(gui, "TasksFrame") :: Frame
+	shopFrame = findFrame(gui, "ShopFrame") :: Frame
+	carFrame = findFrame(gui, "CarFrame") :: Frame
+	if not (tasksFrame and shopFrame and carFrame) then
+		warn("[LobbyUIController] lobby UI frames missing (TasksFrame/ShopFrame/CarFrame)")
+		return
+	end
+	screen = tasksFrame.Parent :: ScreenGui -- the crate-reveal overlay parents here
+	-- BottomHotbar sits beside TasksFrame under the HUD ScreenGui (no longer inside TasksFrame).
+	hotbar = (screen:FindFirstChild("BottomHotbar") or tasksFrame:FindFirstChild("BottomHotbar")) :: Frame
 
 	shopFrame.Visible = false
 	carFrame.Visible = false
@@ -449,15 +515,23 @@ function LobbyUIController:Init()
 
 	-- Paint the always-on strip now; other controllers' Init stalls delay the global
 	-- Start phase, and the task/currency display shouldn't wait on that barrier.
-	paintTasks()
+	paintTasks(false)
 	paintCurrency()
 end
 
 function LobbyUIController:Start()
-	paintTasks()
+	if not tasksFrame then
+		return
+	end
+	paintTasks(false)
 	paintCurrency()
 
-	Network.OnClientEvent("QuestCompleted"):Connect(paintTasks)
+	Network.OnClientEvent("QuestCompleted"):Connect(function(data)
+		paintTasks(true)
+		if type(data) == "table" and data.id then
+			flashCompletedTask(data.id)
+		end
+	end)
 	Network.OnClientEvent("ShopResult"):Connect(repaintShop)
 	Network.OnClientEvent("InventoryResult"):Connect(function(action, ok, _reason, extra)
 		if ok and action == "open" and type(extra) == "table" and extra.itemId then
@@ -467,9 +541,9 @@ function LobbyUIController:Start()
 	end)
 
 	DataController:OnReady(function()
-		paintTasks()
+		paintTasks(false)
 		paintCurrency()
-		DataController:OnChange("Quests", paintTasks)
+		DataController:OnChange("Quests", function() paintTasks(true) end)
 		DataController:OnChange("Coins", function()
 			paintCurrency()
 			repaintShop()

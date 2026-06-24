@@ -172,7 +172,7 @@ function MobileHud.attach()
 	if not lp then return end
 	local playerGui = lp:WaitForChild("PlayerGui")
 
-	local gui = playerGui:WaitForChild("MobileHud", 2) :: ScreenGui?
+	local gui = playerGui:WaitForChild("MobileHud", 10) :: ScreenGui?
 	if not gui then
 		warn("[MobileHud] StarterGui.MobileHud not found; touch HUD disabled")
 		return

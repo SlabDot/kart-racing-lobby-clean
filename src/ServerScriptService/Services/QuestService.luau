@@ -59,19 +59,15 @@ local function rollDaily(player: Player)
 	end
 end
 
--- Apply one race's outcome to the player's dailies. `entry` is a scoreAndAward
--- result row (lap / won fields). Completion pays instantly (streak-scaled).
-function QuestService.AddRaceResult(player: Player, entry: any)
+-- Credit a set of stat gains (e.g. { races = 1, laps = 3 }) to today's dailies, auto-claiming
+-- + paying (streak-scaled) any that hit target, then persisting. The ONE place quest progress
+-- is written, so every entry point (races, dev tools, future lobby tasks) shares the same
+-- claim/save logic.
+local function applyGains(player: Player, gains: { [string]: number })
 	if not DataService:GetProfile(player) then
 		return
 	end
-	rollDaily(player) -- race may straddle a UTC midnight; re-check before crediting
-
-	local gains: { [string]: number } = {
-		races = 1,
-		laps = math.max(0, tonumber(entry.lap) or 0),
-		wins = if entry.won then 1 else 0,
-	}
+	rollDaily(player) -- may straddle a UTC midnight; re-check before crediting
 
 	local quests = DataService:Get(player, "Quests")
 	if type(quests) ~= "table" then
@@ -115,6 +111,21 @@ function QuestService.AddRaceResult(player: Player, entry: any)
 			Claimed = claimed,
 		})
 	end
+end
+
+-- Credit a single quest stat ("races" / "laps" / "wins"). Public so any system — a match server,
+-- a lobby/training hook, or a dev command — can advance dailies; persists + auto-claims + pays.
+function QuestService.AddProgress(player: Player, stat: string, amount: number?)
+	applyGains(player, { [stat] = math.max(0, tonumber(amount) or 1) })
+end
+
+-- Apply one race's outcome to the player's dailies. `entry` is a scoreAndAward result row.
+function QuestService.AddRaceResult(player: Player, entry: any)
+	applyGains(player, {
+		races = 1,
+		laps = math.max(0, tonumber(entry.lap) or 0),
+		wins = if entry.won then 1 else 0,
+	})
 end
 
 function QuestService:Init()

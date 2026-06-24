@@ -78,10 +78,8 @@ return {
 	CoinTopSpeedBonusPerCoin = 0.015,
 	MaxCoins = 10,
 
-	-- Body-center height above the ground the sim follows (SurfaceFollow). The Body is
-	-- ~6.35 tall, so this lifts the whole welded assembly; too low and the chassis/wheels
-	-- clip into the road. Kart1-8 inherit this (they table.clone Default).
-	RestingYOffset = 3.2,
+	-- Ride height is auto-derived from model geometry (KartConfigs.resolveForModel);
+	-- set RestingYOffsetOverride here only to force a value.
 
 	AirYawRateMultiplier = 0.4,
 	RampLaunchVelocityScale = 0.4,

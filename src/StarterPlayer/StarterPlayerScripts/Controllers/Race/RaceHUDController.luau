@@ -297,7 +297,7 @@ end
 function RaceHUDController:Init()
 	-- Time-bounded lookups so a missing RaceHUD disables this controller, not stalls the loader.
 	local playerGui = player:WaitForChild("PlayerGui")
-	screenGui = playerGui:WaitForChild("RaceHUD", 2) :: ScreenGui
+	screenGui = playerGui:WaitForChild("RaceHUD", 10) :: ScreenGui
 	if not screenGui then
 		warn("[RaceHUDController] PlayerGui.RaceHUD missing; race HUD disabled")
 		return

@@ -102,7 +102,7 @@ end
 -- Find the authored card and bind nodes. Missing → disabled.
 local function buildGui()
 	local playerGui = player:WaitForChild("PlayerGui") :: PlayerGui
-	local found = playerGui:WaitForChild("RaceResults", 2) :: ScreenGui?
+	local found = playerGui:WaitForChild("RaceResults", 10) :: ScreenGui?
 	local root = found and found:FindFirstChild("Root") :: Frame?
 	local foundCard = root and root:FindFirstChild("Card", true) :: Frame?
 	if not (found and root and foundCard) then

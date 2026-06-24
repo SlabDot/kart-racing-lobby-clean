@@ -13,6 +13,7 @@
 
 local RunService = game:GetService("RunService")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local Players = game:GetService("Players")
 
 local Shared = ReplicatedStorage:WaitForChild("Scripts")
 local Kart = Shared:WaitForChild("Kart")
@@ -23,6 +24,9 @@ local KartConfigs = require(Kart:WaitForChild("Config"):WaitForChild("KartConfig
 local ModuleUtils = require(Utilities:WaitForChild("ModuleUtils"))
 
 local WheelAnimator = {}
+
+-- Unique RenderStep bind name per attached kart.
+local nextBindId = 0
 
 local LOG_WHEELS = false
 
@@ -45,6 +49,25 @@ local REV_SPIN_RATE = 48 -- rad/s for the stationary rear-wheel burnout
 local REV_SPIN_FLOOR = 0.12 -- intensity at zero charge
 local FULL_TURN = math.pi * 2
 
+-- Per-wheel cosmetic suspension: each wheel raycasts to the ground from its rest
+-- position and the joint is offset vertically so the tyre stays planted while the
+-- chassis bobs (render suspension) or tilts (ChassisTilt). Without it the wheels ride
+-- rigidly with the body and lift off the road. Cosmetic + local, like the rest of this
+-- module. Disable live in Studio via the workspace attribute.
+local SUSP_ENABLED = true
+local SUSP_DISABLE_ATTR = "Kart_NoWheelSuspension"
+local SUSP_TAU = 0.08            -- per-wheel travel smoothing
+local SUSP_MAX_COMPRESS = 0.6    -- studs the wheel may rise toward the body
+local SUSP_MAX_DROOP = 0.6       -- studs the wheel may hang below rest
+local SUSP_PROBE_UP = 2.0        -- ray start above rest
+-- Hold travel when the target moves less than this: the ground ray jitters a few
+-- hundredths on tessellated/seamed parts, which the smoothing alone would chase into a
+-- visible wheel buzz. Ignoring sub-deadband changes kills the vibration.
+local SUSP_DEADBAND = 0.05
+-- Hard cap on how fast a wheel may move (studs/sec), so one bad ray (a spike, a part
+-- popping in) can never snap the wheel -- it eases at most this fast.
+local SUSP_MAX_RATE = 8.0
+
 export type Handle = {
 	detach: () -> (),
 }
@@ -53,14 +76,20 @@ type Wheel = {
 	joint: Motor6D,
 	front: boolean,
 	roll: number,
+	-- Suspension: wheel part, its radius, and its rest CFrame relative to Body (so
+	-- the no-suspension world position is bodyCF * restInBody each frame).
+	part: BasePart?,
+	radius: number,
+	restInBody: CFrame,
+	travel: number,
 }
 
--- Joint name -> is it a front (steering) wheel.
+-- Joint name + matching wheel part name + is it a front (steering) wheel.
 local WHEEL_JOINTS = {
-	{ name = "Motor6D_WheelFL", front = true },
-	{ name = "Motor6D_WheelFR", front = true },
-	{ name = "Motor6D_WheelRL", front = false },
-	{ name = "Motor6D_WheelRR", front = false },
+	{ name = "Motor6D_WheelFL", part = "WheelFL", front = true },
+	{ name = "Motor6D_WheelFR", part = "WheelFR", front = true },
+	{ name = "Motor6D_WheelRL", part = "WheelRL", front = false },
+	{ name = "Motor6D_WheelRR", part = "WheelRR", front = false },
 }
 
 local function clampTurn(a: number): number
@@ -95,7 +124,20 @@ function WheelAnimator.attach(
 	for _, def in WHEEL_JOINTS do
 		local joint = body:FindFirstChild(def.name) :: Motor6D?
 		if joint then
-			table.insert(wheels, { joint = joint, front = def.front, roll = 0 })
+			local part = kartModel:FindFirstChild(def.part) :: BasePart?
+			-- Rest offset captured now (before we write any Transform), so bodyCF *
+			-- restInBody reconstructs the wheel's no-suspension world pose each frame.
+			local restInBody = if part then body.CFrame:ToObjectSpace(part.CFrame) else CFrame.identity
+			local wheelRadius = if part then part.Size.X / 2 else radius
+			table.insert(wheels, {
+				joint = joint,
+				front = def.front,
+				roll = 0,
+				part = part,
+				radius = wheelRadius,
+				restInBody = restInBody,
+				travel = 0,
+			})
 		else
 			warn(string.format("[WheelAnimator] %s missing under Body; that wheel stays still", def.name))
 		end
@@ -103,6 +145,28 @@ function WheelAnimator.attach(
 	if #wheels == 0 then
 		return noop
 	end
+
+	-- Ground probe for wheel suspension. Exclude this kart AND every player character
+	-- (the seated driver's legs sit at wheel height and animate each frame, which the
+	-- ray would otherwise hit and shake the wheels) AND every other kart, so only the
+	-- map is left to land on. Rebuilt when characters/karts come and go.
+	local suspParams = RaycastParams.new()
+	suspParams.FilterType = Enum.RaycastFilterType.Exclude
+	suspParams.IgnoreWater = true
+	local function rebuildSuspFilter()
+		local exclude: { Instance } = { kartModel }
+		for _, plr in Players:GetPlayers() do
+			if plr.Character then
+				table.insert(exclude, plr.Character)
+			end
+		end
+		local karts = workspace:FindFirstChild("Karts")
+		if karts then
+			table.insert(exclude, karts)
+		end
+		suspParams.FilterDescendantsInstances = exclude
+	end
+	rebuildSuspFilter()
 
 	-- Optional in-cockpit steering wheel joint (Body -> SteeringWheel). Some karts
 	-- (e.g. Kart8) have no cockpit wheel; it just stays nil and is skipped.
@@ -117,9 +181,29 @@ function WheelAnimator.attach(
 	local slideBias = 0
 	local prevSteerLogged = 0
 	local alive = true
+	nextBindId += 1
+	local bindName = "KartWheelStep_" .. nextBindId
 	local trove = ModuleUtils.Trove.new()
 
-	trove:Connect(RunService.Heartbeat, function(dt)
+	-- Keep the suspension ray's exclude list fresh as drivers spawn/despawn and karts
+	-- join/leave, so a newly-seated driver's limbs never start shaking the wheels.
+	trove:Connect(Players.PlayerAdded, function(plr)
+		trove:Connect(plr.CharacterAdded, rebuildSuspFilter)
+		rebuildSuspFilter()
+	end)
+	for _, plr in Players:GetPlayers() do
+		trove:Connect(plr.CharacterAdded, rebuildSuspFilter)
+	end
+	local kartsFolder = workspace:FindFirstChild("Karts")
+	if kartsFolder then
+		trove:Connect(kartsFolder.ChildAdded, rebuildSuspFilter)
+		trove:Connect(kartsFolder.ChildRemoved, rebuildSuspFilter)
+	end
+
+	-- RenderStep (after the pose bind at Camera-2 and ChassisTilt at Camera-1) so the
+	-- wheels are computed against the SAME final body pose they render with. On Heartbeat
+	-- they ran a frame out of phase with the body, which is what made them vibrate.
+	trove:BindToRenderStep(bindName, Enum.RenderPriority.Camera.Value, function(dt)
 		if not alive or not kartModel.Parent then return end
 		local input = getInput()
 		if not input then return end
@@ -145,6 +229,9 @@ function WheelAnimator.attach(
 		local frontYaw = -steerAngle
 		local rearYaw = -steerAngle * REAR_STEER_SHARE
 
+		local bodyCF = body.CFrame
+		local suspOn = SUSP_ENABLED and workspace:GetAttribute(SUSP_DISABLE_ATTR) ~= true
+
 		for _, w in wheels do
 			-- During a held rev the rear wheels burn out in place (fronts stay locked).
 			local rate = rollRate
@@ -154,7 +241,36 @@ function WheelAnimator.attach(
 			end
 			w.roll = clampTurn(w.roll + rate * dt)
 			local yaw = if w.front then frontYaw else rearYaw
-			w.joint.Transform = CFrame.Angles(0, yaw, 0) * CFrame.Angles(0, 0, w.roll)
+
+			-- Suspension travel: where the wheel sits vs its rigid rest position. Raycast
+			-- straight down from just above the rest point; plant the tyre on the hit
+			-- (center = ground + radius). No hit (airborne) -> hang to full droop.
+			-- Default: hold current travel. Only a clean static-ground hit moves it, so
+			-- airborne / over-a-gap / only-dynamic-stuff never yanks the wheel.
+			local targetTravel = if suspOn then w.travel else 0
+			if suspOn and w.part then
+				local worldRest = (bodyCF * w.restInBody).Position
+				local origin = Vector3.new(worldRest.X, worldRest.Y + SUSP_PROBE_UP, worldRest.Z)
+				local len = SUSP_PROBE_UP + SUSP_MAX_DROOP + w.radius + 2
+				local hit = workspace:Raycast(origin, Vector3.new(0, -len, 0), suspParams)
+				-- Plant ONLY on anchored (static map) geometry. This rejects the seated
+				-- driver's limbs, other karts and debris even if the filter misses them --
+				-- those move every frame and were the source of the wheel vibration.
+				if hit and hit.Instance.Anchored then
+					targetTravel = math.clamp((hit.Position.Y + w.radius) - worldRest.Y, -SUSP_MAX_DROOP, SUSP_MAX_COMPRESS)
+				end
+			end
+			if math.abs(targetTravel - w.travel) > SUSP_DEADBAND then
+				local step = (targetTravel - w.travel) * MathUtil.expAlpha(dt, SUSP_TAU)
+				local maxStep = SUSP_MAX_RATE * dt
+				w.travel += math.clamp(step, -maxStep, maxStep)
+			end
+
+			-- Vertical-world offset expressed in the joint's C0 frame, so it survives the
+			-- body's tilt/yaw. Prepended to the existing steer + roll rotation.
+			local base = bodyCF * w.joint.C0
+			local localShift = base:VectorToObjectSpace(Vector3.new(0, w.travel, 0))
+			w.joint.Transform = CFrame.new(localShift) * CFrame.Angles(0, yaw, 0) * CFrame.Angles(0, 0, w.roll)
 		end
 
 		-- In-cockpit steering wheel: spin about its disc normal by the steer angle,
