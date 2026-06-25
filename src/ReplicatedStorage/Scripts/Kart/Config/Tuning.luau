@@ -58,7 +58,7 @@ local World: World = {
 	Gravity = 80,
 	-- Slope threshold for the air-branch ramp launch (upward verticalVel when
 	-- leaving a sloped surface): high enough that bumpy road doesn't launch.
-	MinRampAngle = math.rad(45),
+	MinRampAngle = math.rad(35),
 	-- Slope threshold above which gravity-along-slope adds velocity to a coasting
 	-- kart, so only noticeable downhills cause coast accel.
 	RampRollbackMinAngle = math.rad(12),

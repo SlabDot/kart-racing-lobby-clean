@@ -33,8 +33,13 @@ local function bind(player: Player)
 		if not lobbySpawn then
 			return
 		end
-		-- TrainingService owns placement for players in the training area.
+		-- TrainingService owns placement for players in the training area; Match owns it for
+		-- players in an instanced match (so an on-death respawn lands back on the track, not here).
 		if player:GetAttribute("InTraining") then
+			return
+		end
+		local matchId = player:GetAttribute("MatchId")
+		if typeof(matchId) == "string" and matchId ~= "" then
 			return
 		end
 		task.defer(function()

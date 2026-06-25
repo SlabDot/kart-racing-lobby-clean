@@ -20,10 +20,12 @@
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 
 local MapConfig = require(ReplicatedStorage.Config.MapConfig)
+local MapInstance = require(script.Parent.MapInstance)
 
 local MapService = {}
 
 local mapsFolder: Instance? = nil
+local arenasFolder: Folder? = nil
 local currentFolder: Folder
 -- The live map root: a Folder (preferred) or a Model. Both clone as-is at their
 -- baked world coordinates; the only Model-only API we relied on was
@@ -126,6 +128,14 @@ function MapService:Load(mapName: string): Instance?
 
 	MapService:Unload()
 
+	-- Lazy-ensure the holder: in the lobby place MapService is MatchOnly so its :Init() (which
+	-- creates CurrentMap) is skipped, but MatchManager still loads the shared map through here.
+	if not currentFolder or not currentFolder.Parent then
+		currentFolder = (workspace:FindFirstChild("CurrentMap") :: Folder?) or Instance.new("Folder")
+		currentFolder.Name = "CurrentMap"
+		currentFolder.Parent = workspace
+	end
+
 	local clone = template:Clone()
 	clone.Parent = currentFolder
 
@@ -168,6 +178,28 @@ function MapService:Load(mapName: string): Instance?
 	end
 
 	return clone
+end
+
+-- MULTI-MATCH: load an INDEPENDENT map handle (see MapInstance) under Workspace.Arenas, at its
+-- baked coords (offset nil) or a free arena-slot offset for a duplicate. Coexists with other
+-- instances and with the legacy single CurrentMap, so several matches can run in one server.
+-- Returns a MapInstance.Handle, or nil if the map is unusable.
+function MapService:LoadInstance(mapName: string, offset: Vector3?): MapInstance.Handle?
+	if not mapsFolder then
+		local assets = ReplicatedStorage:FindFirstChild("Assets")
+		mapsFolder = assets and assets:FindFirstChild("Maps")
+	end
+	local template = mapsFolder and mapsFolder:FindFirstChild(mapName)
+	if not template or not isMapRoot(template) then
+		warn(`[{script.Name}]: LoadInstance — no map '{mapName}' (Folder/Model) in Assets.Maps`)
+		return nil
+	end
+	if not arenasFolder or not arenasFolder.Parent then
+		arenasFolder = Instance.new("Folder")
+		arenasFolder.Name = "Arenas"
+		arenasFolder.Parent = workspace
+	end
+	return MapInstance.new(template, arenasFolder, mapName, offset)
 end
 
 -- True if `mapName` has a loadable asset (exists AND carries GameLogic). Vote-candidate

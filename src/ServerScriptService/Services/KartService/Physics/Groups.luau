@@ -21,6 +21,9 @@ KartCollisionGroups.Groups = table.freeze({
 	PickupTrigger = "PickupTrigger",
 	Ramps = "Ramps",
 	MagnetActive = "MagnetActive",
+	-- Knock-around props (balls, cones): driven by an impulse, never by the kart contact
+	-- system, so they sit outside every kart-side group (see setup + setKartPassthrough).
+	BounceBall = "BounceBall",
 })
 
 local G = KartCollisionGroups.Groups
@@ -44,6 +47,7 @@ function KartCollisionGroups.setup()
 	ensureGroup(G.PickupTrigger)
 	ensureGroup(G.Ramps)
 	ensureGroup(G.MagnetActive)
+	ensureGroup(G.BounceBall)
 
 	setPair(G.KartVisual, G.KartVisual, false)
 	setPair(G.KartVisual, G.PlayerCharacter, false)
@@ -71,6 +75,23 @@ function KartCollisionGroups.setup()
 	setPair(G.MagnetActive, "Default", true)
 	setPair(G.MagnetActive, G.Ramps, true)
 	setPair(G.MagnetActive, G.PickupTrigger, false)
+
+	-- Bounce balls are invisible to the kart contact system (its wall/contact queries run on
+	-- the Kart group), so a kart drives straight through one instead of bumping off it. They
+	-- still collide with the world (Track/Default/Ramps stay collidable) so they bounce.
+	setPair(G.BounceBall, G.Kart, false)
+	setPair(G.BounceBall, G.KartVisual, false)
+	setPair(G.BounceBall, G.PlayerCharacter, false)
+	setPair(G.BounceBall, G.MagnetActive, false)
+	setPair(G.BounceBall, G.PickupTrigger, false)
+end
+
+-- Drop a part into the BounceBall group so the kart contact system drives straight through it
+-- (used by knock-around props: balls, cones). Idempotent; safe to call before setup() — the
+-- group is ensured here too. The prop's KIND tag is managed by the prop service, not here.
+function KartCollisionGroups.setKartPassthrough(part: BasePart)
+	ensureGroup(G.BounceBall)
+	part.CollisionGroup = G.BounceBall
 end
 
 function KartCollisionGroups.prepareKartVisualPart(part: BasePart)

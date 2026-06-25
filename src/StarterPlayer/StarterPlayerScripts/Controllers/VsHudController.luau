@@ -154,16 +154,22 @@ end
 
 function VsHudController:Init()
 	local gui = player:WaitForChild("PlayerGui")
-	local hud = gui:WaitForChild("LobbyHUD", 10)
-	if not hud then
-		warn("[VsHudController] LobbyHUD missing")
+	-- Bounded waits: the bare WaitForChild here used to infinite-yield (stalling the whole
+	-- loader for minutes) whenever the LobbyHUD hadn't replicated yet at Init time.
+	local hud = gui:WaitForChild("LobbyHUD", 5)
+	local vs = hud and hud:WaitForChild("VsFrame", 5)
+	local r = vs and vs:WaitForChild("Row", 5)
+	local st = vs and vs:WaitForChild("SlotTemplate", 5)
+	local vt = vs and vs:WaitForChild("VsTemplate", 5)
+	if not (vs and r and st and vt) then
+		warn("[VsHudController] LobbyHUD VsFrame/Row/SlotTemplate/VsTemplate missing; VS strip disabled")
 		return
 	end
-	vsFrame = hud:WaitForChild("VsFrame") :: Frame
-	row = vsFrame:WaitForChild("Row") :: Frame
-	slotTemplate = vsFrame:WaitForChild("SlotTemplate") :: Frame
-	vsTemplate = vsFrame:WaitForChild("VsTemplate") :: TextLabel
-	hotbar = hud:FindFirstChild("BottomHotbar") :: Frame?
+	vsFrame = vs :: Frame
+	row = r :: Frame
+	slotTemplate = st :: Frame
+	vsTemplate = vt :: TextLabel
+	hotbar = (hud :: Instance):FindFirstChild("BottomHotbar") :: Frame?
 	vsFrame.Visible = false
 end
 

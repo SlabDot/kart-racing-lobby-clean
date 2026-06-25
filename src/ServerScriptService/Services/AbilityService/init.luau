@@ -113,12 +113,13 @@ local function sanitizeAct(raw: any)
 end
 
 function AbilityService.tryActivate(player: Player, abilityId: string, act: any?): (boolean, string?, number)
-	-- Race-only: abilities can't be cast while the round is waiting (lobby / intermission /
-	-- countdown). IsRacing() goes true at GO and false at race end. (Admin forceActivate
-	-- bypasses this — it doesn't go through tryActivate.)
-	-- Training players (InTraining attribute, set by TrainingService) can cast in the
-	-- lobby training area; everyone else is race-only.
-	if not LapService:IsRacing() and player:GetAttribute("InTraining") ~= true then
+	-- Castable while: the legacy global race is running (LapService:IsRacing), OR the player is
+	-- in the training area (InTraining), OR the player is in an instanced match (MatchId set —
+	-- those run on a per-match LapTracker, not the global LapService). Otherwise blocked
+	-- (lobby / intermission). Admin forceActivate bypasses this (doesn't go through tryActivate).
+	local matchId = player:GetAttribute("MatchId")
+	local inMatch = typeof(matchId) == "string" and matchId ~= ""
+	if not LapService:IsRacing() and player:GetAttribute("InTraining") ~= true and not inMatch then
 		return false, "not-racing", 0
 	end
 	if not DataService:GetProfile(player) then

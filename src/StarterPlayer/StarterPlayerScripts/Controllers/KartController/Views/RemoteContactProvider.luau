@@ -20,7 +20,9 @@ local KartConfigs = require(Kart:WaitForChild("Config"):WaitForChild("KartConfig
 local Types = require(Kart:WaitForChild("Types"))
 local MathUtil = require(Kart:WaitForChild("Util"):WaitForChild("MathUtil"))
 local ModuleUtils = require(Utilities:WaitForChild("ModuleUtils"))
+local MatchLayer = require(Shared:WaitForChild("MatchLayer"))
 
+local LOCAL_PLAYER = Players.LocalPlayer
 local KART_BODY_TAG = "Kart"
 
 export type Provider = {
@@ -99,6 +101,10 @@ function RemoteContactProvider.new(opts: Options): Provider
 		rcp.FilterType = Enum.RaycastFilterType.Exclude
 		rcp.FilterDescendantsInstances = buildIgnoreList()
 		rcp.IgnoreWater = false
+		-- Match makeOverlapParams' group so the wall-sweep Blockcast / ground raycasts skip
+		-- parts non-collidable with the kart group (e.g. BounceBall). Raycasts ignore
+		-- collision groups unless one is set here.
+		rcp.CollisionGroup = "Probes"
 		return rcp
 	end
 
@@ -200,6 +206,12 @@ function RemoteContactProvider.new(opts: Options): Provider
 			local model = modelByProbe[probe]
 			local body = if model then model:FindFirstChild("Body") :: BasePart? else nil
 			if not model or not model.Parent or not body or not probe.Parent then continue end
+			-- Match instancing: never contact a kart in a different layer than the one we're
+			-- viewing — overlapping matches on the same shared map stay separate. Per-frame so it
+			-- follows layer changes (entering a match / switching spectate target).
+			if not MatchLayer.shares(MatchLayer.kartLayer(model), MatchLayer.viewLayer(LOCAL_PLAYER)) then
+				continue
+			end
 			if ownNoColActive then
 				local rUntil = model:GetAttribute("Effect_NoCollide_Until")
 				if typeof(rUntil) == "number" and nowClock <= rUntil then

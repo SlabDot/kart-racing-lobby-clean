@@ -19,6 +19,7 @@ local KartConfigs = require(Shared.Kart.Config.KartConfigs)
 
 local DataController = require(script.Parent.DataController)
 local InteractionController = require(script.Parent.InteractionController)
+local KartShowcaseController = require(script.Parent.KartShowcaseController)
 local UIAnim = require(script.Parent:WaitForChild("Scripts"):WaitForChild("UIAnim"))
 
 local LobbyUIController = {}
@@ -364,20 +365,26 @@ end
 
 local function showShop(mode: string)
 	shopMode = mode
+	KartShowcaseController.Close()
 	carFrame.Visible = false
 	UIAnim.popIn(shopFrame) -- sets Visible = true, then animates
 	repaintShop()
 	InteractionController.suppress()
 end
 
+-- The Karts button now opens the code-built KartShowcaseController (podium + skins),
+-- replacing the old CarFrame grid. The authored CarFrame stays hidden.
 local function showKarts()
-	shopFrame.Visible = false
-	UIAnim.popIn(carFrame)
-	paintKarts()
+	if shopFrame.Visible then
+		UIAnim.popOut(shopFrame)
+	end
+	carFrame.Visible = false
+	KartShowcaseController.Open()
 	InteractionController.suppress()
 end
 
 local function closePanels()
+	KartShowcaseController.Close()
 	if shopFrame.Visible then
 		UIAnim.popOut(shopFrame)
 	end

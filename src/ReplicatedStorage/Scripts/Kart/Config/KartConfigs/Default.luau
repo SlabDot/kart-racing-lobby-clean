@@ -40,8 +40,11 @@ return {
 	DriftMinSpeed = 4,
 	-- Drift yaw amp. With the steer blends below, NEUTRAL drift tracks roughly a
 	-- normal arc, INWARD tightens to ~1.4x (hairpins), OUTWARD widens/straightens.
-	DriftYawMultiplier = 1.4,
-	DriftMaxSlipAngle = math.rad(60),
+	-- Higher = rotates harder into the slide, so it reaches the slip cap faster.
+	DriftYawMultiplier = 1.7,
+	-- Hard cap on the slide angle (facing vs travel). This is the "how sideways" lever;
+	-- raise for a deeper, more dramatic drift.
+	DriftMaxSlipAngle = math.rad(78),
 	-- velDirAngle easing back to yaw. Controls drift-release feel AND post-wall-slide
 	-- recovery (how fast motion direction returns to facing). 0.1 = recovers in ~0.3s.
 	DriftReleaseTau = 0.1,
@@ -82,7 +85,9 @@ return {
 	-- set RestingYOffsetOverride here only to force a value.
 
 	AirYawRateMultiplier = 0.4,
-	RampLaunchVelocityScale = 0.4,
+	-- Upward launch off a ramp as a fraction of the geometric (speed * tan(slope))
+	-- amount. Higher = more airtime off jumps.
+	RampLaunchVelocityScale = 0.7,
 	Mass = 1.0,
 
 	-- Top-end surge: holding top speed digs in and pulls harder instead of sitting

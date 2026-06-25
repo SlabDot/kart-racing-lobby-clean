@@ -23,6 +23,7 @@ local QueueLayout = require(Shared.QueueLayout)
 local Network = require(Shared.Network)
 local MatchService = require(script.Parent.MatchService)
 local QueueDisplay = require(script.Parent.QueueDisplay)
+local MatchManager = require(script.Parent.MatchManager)
 local MatchmakingConfig = require(Config.MatchmakingConfig)
 
 local POLL_INTERVAL = 0.25
@@ -56,6 +57,11 @@ local function padUnderPlayer(player: Player): (QueueLayout.Station?, number?, n
 		return nil, nil, math.huge
 	end
 	if player:GetAttribute("InTraining") == true then
+		return nil, nil, math.huge
+	end
+	-- In an active match (instancing): not available to matchmake.
+	local matchId = player:GetAttribute("MatchId")
+	if typeof(matchId) == "string" and matchId ~= "" then
 		return nil, nil, math.huge
 	end
 	local pos = hrp.Position
@@ -172,12 +178,18 @@ local function launch(station: QueueLayout.Station)
 	end
 	local data = buildTeleportData(station)
 
-	-- Target the separate round-system place; 0 = not configured → reserve THIS place so the
-	-- flow still works in dev (with a warning). See MatchmakingConfig.
+	-- MatchPlaceId unset = in-lobby (instanced) matchmaking: run the match RIGHT HERE as a layer
+	-- on the shared map (no teleport). The short delay lets the party mount their karts + leave
+	-- the pads (and they're excluded from occupancy once they carry a MatchId) before the station
+	-- re-evaluates. Set MatchmakingConfig.MatchPlaceId to switch to the reserved-server path below.
 	local targetPlace = MatchmakingConfig.MatchPlaceId
 	if targetPlace == nil or targetPlace == 0 then
-		warn("[LobbyQueueService] MatchmakingConfig.MatchPlaceId not set — reserving THIS place as a fallback")
-		targetPlace = game.PlaceId
+		MatchManager:Begin({ players = players, teams = data.teams })
+		task.delay(2, function()
+			r.launching = false
+			r.deadline = nil
+		end)
+		return
 	end
 
 	if RunService:IsStudio() then

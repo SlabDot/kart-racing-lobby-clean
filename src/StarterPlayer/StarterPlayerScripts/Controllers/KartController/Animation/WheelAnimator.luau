@@ -43,6 +43,9 @@ local STEER_WHEEL_RATIO_ATTR = "Kart_SteerWheelRatio"
 local STEER_WHEEL_SIGN_ATTR = "Kart_SteerWheelSign"
 local REAR_STEER_SHARE = 0.3
 local STEER_SMOOTH_TAU = 0.05
+-- Wheel-spin speed smoothing: rides out a single interp-stalled frame (no body delta
+-- between sim ticks) so the spin never momentarily freezes, and reads like coasting.
+local ROLL_SPEED_TAU = 0.08
 local SLIDE_BIAS_TAU = 0.15
 local SLIDE_BIAS_GAIN = 0.5
 local REV_SPIN_RATE = 48 -- rad/s for the stationary rear-wheel burnout
@@ -180,6 +183,7 @@ function WheelAnimator.attach(
 	local steerAngle = 0
 	local slideBias = 0
 	local prevSteerLogged = 0
+	local smoothRollSpeed = 0
 	local alive = true
 	nextBindId += 1
 	local bindName = "KartWheelStep_" .. nextBindId
@@ -225,11 +229,30 @@ function WheelAnimator.attach(
 			prevSteerLogged = steerAngle
 		end
 
-		local rollRate = state.velocity / radius
+		local bodyCF = body.CFrame
+		-- Wheel spin from the SIM speed, NOT the rendered position delta. The interpolated
+		-- body can sit still for a frame between sim ticks, which made the spin go-stop-go
+		-- even cruising straight. state.velocity is the clean per-tick travel speed (full
+		-- during a drift, responds to throttle); in the air it isn't updated, so fall back
+		-- to airHorizontalVel. Lightly smoothed across the ground<->air handoff.
+		local rollSpeed: number
+		if state.onGround then
+			rollSpeed = state.velocity or 0
+		else
+			local av = state.airHorizontalVel
+			if av then
+				local mag = math.sqrt(av.X * av.X + av.Z * av.Z)
+				local fwd = MathUtil.forwardFromYaw(state.yaw)
+				rollSpeed = if (av.X * fwd.X + av.Z * fwd.Z) < 0 then -mag else mag
+			else
+				rollSpeed = state.velocity or 0
+			end
+		end
+		smoothRollSpeed += (rollSpeed - smoothRollSpeed) * MathUtil.expAlpha(dt, ROLL_SPEED_TAU)
+		local rollRate = smoothRollSpeed / radius
 		local frontYaw = -steerAngle
 		local rearYaw = -steerAngle * REAR_STEER_SHARE
 
-		local bodyCF = body.CFrame
 		local suspOn = SUSP_ENABLED and workspace:GetAttribute(SUSP_DISABLE_ATTR) ~= true
 
 		for _, w in wheels do

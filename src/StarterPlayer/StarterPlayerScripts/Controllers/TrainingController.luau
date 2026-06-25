@@ -1,6 +1,6 @@
 --@title: TrainingController
 --[[@description: Client-side training HUD. While the server reports the player is in
-	the training area (TrainingState), shows a Leave button + hint; pressing M or the
+	the training area (TrainingState), shows a Leave button + hint; pressing L or the
 	button fires TrainingLeave to exit. Built in code — no authored ScreenGui. ]]
 
 local Players = game:GetService("Players")
@@ -18,22 +18,10 @@ local player = Players.LocalPlayer
 local inTraining = false
 local gui: ScreenGui? = nil
 
-local LEAVE_KEY = Enum.KeyCode.M
+local LEAVE_KEY = Enum.KeyCode.L
 
--- Lobby HUD ScreenGuis hidden while in the training area (restored on leave).
-local LOBBY_HUDS = { "LobbyHUD", "LobbyInfoHud" }
-local function setLobbyHudVisible(visible: boolean)
-	local pg = player:FindFirstChild("PlayerGui")
-	if not pg then
-		return
-	end
-	for _, name in LOBBY_HUDS do
-		local screen = pg:FindFirstChild(name)
-		if screen and screen:IsA("ScreenGui") then
-			screen.Enabled = visible
-		end
-	end
-end
+-- Lobby chrome (hotbar/tasks/etc.) is hidden centrally by the UI module, keyed off the
+-- InTraining attribute — see Controllers/UIController + Scripts/UI.
 
 local function buildGui(): ScreenGui
 	local screen = Instance.new("ScreenGui")
@@ -77,7 +65,7 @@ local function buildGui(): ScreenGui
 	hint.Position = UDim2.new(0.5, 0, 1, 0)
 	hint.Size = UDim2.fromOffset(260, 18)
 	hint.BackgroundTransparency = 1
-	hint.Text = "[Q] Kart   [T] Ability   [M] Leave"
+	hint.Text = "[M] Kart   [T] Ability   [L] Leave"
 	hint.TextColor3 = Color3.fromRGB(220, 220, 220)
 	hint.TextScaled = true
 	hint.Font = Enum.Font.Gotham
@@ -95,8 +83,7 @@ local function setInTraining(state: boolean)
 	if gui then
 		gui.Enabled = state
 	end
-	setLobbyHudVisible(not state) -- hide the lobby HUD while training
-	-- While training, Q switches kart (handled by KartSwitchPanel + InteractionController).
+	-- While training, M switches kart (handled by KartSwitchPanel + InteractionController).
 	InteractionController.setContext("trainKart", if state then "Switch Kart" else nil, "kart-switch")
 end
 
