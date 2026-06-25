@@ -39,9 +39,13 @@ local TILT_TAU = 0.1
 local TILT_TAU_CLEAN = 0.06
 local MAX_TILT_RAD = math.rad(60)
 
+-- How much the chassis leans to MATCH the ground slope. 1.0 = lean the full slope angle;
+-- lower = subtler. Kept near full so slopes/ramps clearly tilt the kart.
+local SURFACE_TILT_SCALE = 0.9
+
 -- Chassis bank INTO a powerslide, scaling 0.55x (tier 0) to 1.0x (tier 3), clamped
 -- to MAX_TILT_RAD. Multiplied by driftDir; flip sign if it leans out of the slide.
-local DRIFT_LEAN_RAD = math.rad(14)
+local DRIFT_LEAN_RAD = math.rad(9)
 
 -- Acceleration weight-shift: nose up on throttle (squat), down on brake (dive).
 -- Driven by current-speed minus a LAGGED average (speedDelta), not a raw /dt
@@ -287,8 +291,8 @@ function ChassisTilt.attach(kartModel: Model, state: Types.KartState): Handle
 			targetTiltZ = BALLOON_TILT_RAD + rockPitch + vPitch
 			targetTiltX = rockRoll + bank
 		elseif state.onGround then
-			targetTiltZ = math.asin(math.clamp(forwardWorld:Dot(normal), -1, 1))
-			targetTiltX = -math.asin(math.clamp(rightWorld:Dot(normal), -1, 1))
+			targetTiltZ = math.asin(math.clamp(forwardWorld:Dot(normal), -1, 1)) * SURFACE_TILT_SCALE
+			targetTiltX = -math.asin(math.clamp(rightWorld:Dot(normal), -1, 1)) * SURFACE_TILT_SCALE
 			-- Lean into the powerslide, scaling with charge tier (see DRIFT_LEAN_RAD).
 			if state.drift and state.driftDir ~= 0 then
 				local tierF = 0.55 + 0.15 * math.clamp(state.driftTier or 0, 0, 3)

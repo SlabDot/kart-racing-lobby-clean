@@ -227,7 +227,9 @@ function KartService:Init()
 	end
 
 	spawnsFolder = workspace:FindFirstChild(Config.SPAWNS_FOLDER_NAME) :: Folder?
-	if not spawnsFolder then
+	-- Only a concern where karts actually race; the lobby/hub (no KartTemplates) doesn't use
+	-- race spawn pads, and player spawning is LobbySpawnService's job, not this one's.
+	if not spawnsFolder and templatesFolder then
 		warn(string.format("[KartService] No %s folder in Workspace, spawn fallback to origin", Config.SPAWNS_FOLDER_NAME))
 	end
 

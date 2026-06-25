@@ -68,7 +68,10 @@ export type PerKart = {
 	CoinTopSpeedBonusPerCoin: number,
 	MaxCoins: number,
 
-	RestingYOffset: number,
+	-- Ride height is auto-derived from the model geometry (see Extents.RestingYOffset).
+	-- Set this only to force a specific value (e.g. a model whose lowest part isn't the
+	-- wheels); nil = use the geometric value.
+	RestingYOffsetOverride: number?,
 
 	AirYawRateMultiplier: number,
 	RampLaunchVelocityScale: number,
@@ -94,6 +97,9 @@ export type Extents = {
 	KartHalfHeight: number,
 	KartHalfWidth: number,
 	KartCenter: Vector3,
+	-- Body-center height above the ground, derived so the model's lowest point (wheels)
+	-- rests on the road. Scaled by sizeScale at runtime (GiantMode/MiniMode).
+	RestingYOffset: number,
 	-- Half-height of the BODY part alone (not the whole-model bounding box, which
 	-- a tall antenna / flag / spoiler inflates). Used to place the wall probe's
 	-- low band on the actual chassis instead of dropping it to curb height.
@@ -217,6 +223,12 @@ function KartConfigs.resolveForModel(kartId: string, model: Model): Stats
 	out.KartCenter = centerLocal
 	-- From the Body part alone, so a tall decoration doesn't inflate it.
 	out.ChassisHalfHeight = primary.Size.Y / 2
+	-- Ride height: lift the Body center so the model's lowest point (wheels) sits on the
+	-- ground. Auto so each kart sits right regardless of size; a config may pin
+	-- RestingYOffsetOverride to force a value (model whose lowest part isn't the wheels).
+	local modelBottomY = bbCFrame.Position.Y - bbSize.Y / 2
+	local autoRestingYOffset = primary.CFrame.Position.Y - modelBottomY
+	out.RestingYOffset = perKart.RestingYOffsetOverride or autoRestingYOffset
 	return table.freeze(out) :: any
 end
 

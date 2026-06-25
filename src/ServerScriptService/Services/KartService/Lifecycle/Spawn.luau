@@ -22,6 +22,7 @@ local Shared = ReplicatedStorage:WaitForChild("Scripts")
 local Kart = Shared:WaitForChild("Kart")
 local Tick = require(Kart:WaitForChild("Sim"):WaitForChild("Tick"))
 local KartConfigs = require(Kart:WaitForChild("Config"):WaitForChild("KartConfigs"))
+local KartShopConfig = require(ReplicatedStorage:WaitForChild("Config"):WaitForChild("KartShopConfig"))
 local KartValidator = require(Kart:WaitForChild("Util"):WaitForChild("KartValidator"))
 local Types = require(Kart:WaitForChild("Types"))
 
@@ -270,6 +271,10 @@ function Lifecycle.new(ctx: Context)
 		local rcp = RaycastParams.new()
 		rcp.FilterType = Enum.RaycastFilterType.Exclude
 		rcp.FilterDescendantsInstances = ignore
+		-- Same group as the overlap params below, so wall-sweep Blockcasts / ground raycasts
+		-- skip anything non-collidable with the kart group (e.g. BounceBall) just like the
+		-- overlap test does — raycasts otherwise ignore collision groups entirely.
+		rcp.CollisionGroup = "Probes"
 		inst.world.rcParams = rcp
 
 		local olp = OverlapParams.new()
@@ -393,11 +398,25 @@ function Lifecycle.new(ctx: Context)
 				end
 			end
 		end
+		-- Cosmetic kart skin: recolour the chassis to the player's equipped skin for this kart.
+		do
+			local kartSkins = ctx.DataService:Get(player, "EquippedKartSkins")
+			local skinId = if typeof(kartSkins) == "table" then kartSkins[kartId] else nil
+			if typeof(skinId) == "string" then
+				KartShopConfig.applySkin(inst.kartModel, skinId)
+			end
+		end
 		-- Team membership: client team-aware systems read this off the Model.
 		do
 			local teamId = ctx.DataService:Get(player, "TeamId")
 			if typeof(teamId) ~= "string" or #teamId == 0 then teamId = "FFA" end
 			inst.kartModel:SetAttribute("TeamId", teamId)
+		end
+		-- Match layer (instancing): the kart inherits the player's MatchId so clients only
+		-- render/collide their own layer. "" = lobby/training free-roam (visible to all).
+		do
+			local matchId = player:GetAttribute("MatchId")
+			inst.kartModel:SetAttribute("MatchId", if typeof(matchId) == "string" then matchId else "")
 		end
 		inst.kartModel.Parent = ctx.kartsFolder
 		inst.spawnPart = spawnPart

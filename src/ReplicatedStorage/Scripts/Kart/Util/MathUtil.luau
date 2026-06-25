@@ -36,4 +36,14 @@ function MathUtil.forwardFromYaw(yaw: number): Vector3
 	return Vector3.new(-math.cos(yaw), 0, math.sin(yaw))
 end
 
+-- Vertical ride-height offset on a slope. The chassis tilts to the surface about its
+-- center (ChassisTilt), so the VERTICAL center-to-wheels distance grows to
+-- baseOffset / cos(theta), where cos(theta) = the ground normal's Y. Without this a
+-- tilted chassis on an up-ramp sinks its wheels into the road. Clamped so a
+-- near-vertical face can't lift the kart toward infinity.
+local RIDE_MIN_COS = 0.34 -- ~70deg; steeper reads as a wall/launch, not a drivable ramp
+function MathUtil.slopeRideOffset(baseOffset: number, normalY: number): number
+	return baseOffset / math.clamp(normalY, RIDE_MIN_COS, 1)
+end
+
 return MathUtil

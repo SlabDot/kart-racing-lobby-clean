@@ -364,6 +364,23 @@ local function scoreAndAward(results: { any }): number?
 		DataService:Increment(player, "Races", 1)
 		if entry.won then
 			DataService:Increment(player, "Wins", 1)
+			DataService:Increment(player, "WinStreak", 1)
+		else
+			DataService:Set(player, "WinStreak", 0)
+		end
+
+		-- "Most Played" tallies for the profile card: the kart raced + each equipped ability.
+		local kartId = DataService:Get(player, "EquippedKart")
+		if type(kartId) == "string" and kartId ~= "" then
+			DataService:Increment(player, { "KartPlays", kartId }, 1)
+		end
+		local abilities = DataService:Get(player, "EquippedAbilities")
+		if type(abilities) == "table" then
+			for _, abilityId in abilities do
+				if type(abilityId) == "string" and abilityId ~= "" then
+					DataService:Increment(player, { "AbilityPlays", abilityId }, 1)
+				end
+			end
 		end
 
 		-- XP: every lap pays, finishing and winning stack on top. Level-ups are

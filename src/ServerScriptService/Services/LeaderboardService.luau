@@ -1,0 +1,444 @@
+--@title: LeaderboardService
+--[[@description:
+	Drives the world leaderboard board (Workspace."Spawn Area".Leaderboards). One board cycles
+	through stat tabs (Win Streaks / Most Laps / Most Wins / Highest Level), each backed by an
+	OrderedDataStore; present players' stats are pushed on join/leave/periodically, the global top N
+	is fetched on a cadence and cached, and the display auto-rotates through the tabs (with a
+	"Loading…" state until the first fetch lands). The Duels board renders the live 1v1 queue. All
+	rendered server-side (replicates to every client). Every DataStore call is pcall-guarded.
+]]
+
+local Players = game:GetService("Players")
+local DataStoreService = game:GetService("DataStoreService")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local ServerScriptService = game:GetService("ServerScriptService")
+local UserService = game:GetService("UserService")
+
+local Config = require(ReplicatedStorage.Config.LeaderboardConfig)
+local DataService = require(ServerScriptService.Services.DataService)
+
+local LeaderboardService = {}
+
+local BG = Color3.fromRGB(13, 16, 28)
+local PANEL = Color3.fromRGB(20, 26, 44)
+local ROW = Color3.fromRGB(26, 32, 52)
+local TOP_ROW = Color3.fromRGB(38, 44, 70)
+local SUBTLE = Color3.fromRGB(150, 158, 185)
+local WHITE = Color3.fromRGB(245, 247, 255)
+
+type StatRefs = {
+	header: TextLabel, live: GuiObject, rows: Frame, rowTemplate: Frame,
+	loading: TextLabel, empty: TextLabel, tabs: { GuiObject? },
+}
+
+local stores: { [string]: OrderedDataStore } = {}
+local nameCache: { [number]: { display: string, user: string } } = {}
+local cachedRows: { [string]: { { userId: number, value: number } } } = {}
+local statRefs: StatRefs? = nil
+local duelsHolder: Frame? = nil
+local currentTab = 1
+
+local function accentOf(board): Color3
+	local a = board.accent
+	return if a then Color3.fromRGB(a[1], a[2], a[3]) else Color3.fromRGB(120, 90, 255)
+end
+
+local function comma(n: number): string
+	local s = tostring(math.floor(n + 0.5))
+	local out = s:reverse():gsub("(%d%d%d)", "%1,"):reverse()
+	return (out:gsub("^,", ""))
+end
+
+local function infoFor(userId: number): { display: string, user: string }
+	local p = Players:GetPlayerByUserId(userId)
+	if p then
+		return { display = p.DisplayName, user = p.Name }
+	end
+	if nameCache[userId] then
+		return nameCache[userId]
+	end
+	return { display = "User " .. userId, user = "user" .. userId }
+end
+
+-- Batch-resolve display + @usernames for absent users (present players read from the Player).
+local function cacheNames(userIds: { number })
+	local missing: { number } = {}
+	for _, uid in userIds do
+		if not nameCache[uid] and not Players:GetPlayerByUserId(uid) then
+			table.insert(missing, uid)
+		end
+	end
+	if #missing == 0 then
+		return
+	end
+	local ok, infos = pcall(function()
+		return UserService:GetUserInfosByUserIdsAsync(missing)
+	end)
+	if ok and infos then
+		for _, info in infos do
+			nameCache[info.Id] = { display = info.DisplayName, user = info.Username }
+		end
+	end
+end
+
+local function clear(holder: Frame)
+	for _, c in holder:GetChildren() do
+		if c:IsA("GuiObject") then
+			c:Destroy()
+		end
+	end
+end
+
+local function label(parent: Instance, text: string, color: Color3, font: Enum.Font, xAlign: Enum.TextXAlignment): TextLabel
+	local l = Instance.new("TextLabel")
+	l.BackgroundTransparency = 1
+	l.Text = text
+	l.TextColor3 = color
+	l.TextScaled = true
+	l.Font = font
+	l.TextXAlignment = xAlign
+	l.Parent = parent
+	return l
+end
+
+-- A SurfaceGui on a MeshPart maps to the MESH bounds (not the resized part), so it renders skewed/
+-- offset off the visible screen. We mount the GUI on a flat primitive Part overlaying the Screen's
+-- front face instead — created/refreshed here, reused if it already exists.
+local function displaySurfaceOf(model: Instance): BasePart?
+	local screen = model:FindFirstChild("Screen")
+	if not (screen and screen:IsA("BasePart")) then
+		return nil
+	end
+	local surf = model:FindFirstChild("DisplaySurface")
+	if not (surf and surf:IsA("BasePart")) then
+		local p = Instance.new("Part")
+		p.Name = "DisplaySurface"
+		p.Anchored = true
+		p.CanCollide = false
+		p.CanQuery = false
+		p.Transparency = 1
+		p.Parent = model
+		surf = p
+	end
+	;(surf :: BasePart).Size = Vector3.new(screen.Size.X, screen.Size.Y, 0.2)
+	;(surf :: BasePart).CFrame = screen.CFrame * CFrame.new(0, 0, -screen.Size.Z / 2)
+	return surf :: BasePart
+end
+
+local function ensureSurface(boardModelName: string): Frame?
+	local lb = workspace:FindFirstChild("Spawn Area")
+	lb = lb and lb:FindFirstChild("Leaderboards")
+	local model = lb and lb:FindFirstChild(boardModelName)
+	local surf = model and displaySurfaceOf(model)
+	if not surf then
+		warn("[LeaderboardService] no Screen part for board " .. boardModelName)
+		return nil
+	end
+	for _, existing in surf:GetChildren() do
+		if existing:IsA("SurfaceGui") then
+			existing:Destroy()
+		end
+	end
+
+	local sg = Instance.new("SurfaceGui")
+	sg.Name = "LeaderboardDisplay"
+	sg.Face = Enum.NormalId.Front
+	sg.SizingMode = Enum.SurfaceGuiSizingMode.PixelsPerStud
+	sg.PixelsPerStud = 50
+	sg.LightInfluence = 0
+	sg.Brightness = 2
+	sg.Parent = surf
+
+	local holder = Instance.new("Frame")
+	holder.Size = UDim2.fromScale(1, 1)
+	holder.BackgroundColor3 = BG
+	holder.BorderSizePixel = 0
+	holder.Parent = sg
+	return holder
+end
+
+-- BOARD (fills the authored Workspace SurfaceGui) ----------------------------
+
+local function findStatSurface(): StatRefs?
+	local lb = workspace:FindFirstChild("Spawn Area")
+	lb = lb and lb:FindFirstChild("Leaderboards")
+	local model = lb and lb:FindFirstChild(Config.StatBoardModel)
+	-- Authored SurfaceGui lives on the DisplaySurface part (mounted off the Screen mesh).
+	local sg = model and model:FindFirstChild("LeaderboardDisplay", true)
+	local holder = sg and sg:FindFirstChild("Holder")
+	local body = holder and holder:FindFirstChild("Body")
+	local tabsFrame = holder and holder:FindFirstChild("Tabs")
+	if not (holder and body and tabsFrame) then
+		warn("[LeaderboardService] authored LeaderboardDisplay missing on the stat board")
+		return nil
+	end
+	local tabs: { GuiObject? } = {}
+	for i = 1, #Config.Boards do
+		tabs[i] = tabsFrame:FindFirstChild("Tab" .. i) :: GuiObject?
+	end
+	return {
+		header = holder:FindFirstChild("Header") :: TextLabel,
+		live = holder:FindFirstChild("Live") :: GuiObject,
+		rows = body:FindFirstChild("Rows") :: Frame,
+		rowTemplate = body:FindFirstChild("RowTemplate") :: Frame,
+		loading = body:FindFirstChild("Loading") :: TextLabel,
+		empty = body:FindFirstChild("Empty") :: TextLabel,
+		tabs = tabs,
+	}
+end
+
+local function buildRow(refs: StatRefs, rank: number, userId: number, value: number, board, isTop: boolean)
+	local info = infoFor(userId)
+	local row = refs.rowTemplate:Clone()
+	row.Name = "Row" .. rank
+	row.LayoutOrder = rank
+	row.Visible = true
+	row.Size = UDim2.fromScale(1, if isTop then 0.2 else 0.145)
+	row.BackgroundColor3 = if isTop then TOP_ROW else ROW
+	local stroke = row:FindFirstChild("Stroke")
+	if stroke and stroke:IsA("UIStroke") then
+		stroke.Enabled = isTop
+		stroke.Color = accentOf(board)
+	end
+	local rankL = row:FindFirstChild("Rank") :: TextLabel?
+	if rankL then
+		rankL.Text = "#" .. rank
+		rankL.TextColor3 = if isTop then accentOf(board) else SUBTLE
+	end
+	local avatar = row:FindFirstChild("Avatar") :: ImageLabel?
+	if avatar then
+		avatar.Image = "rbxthumb://type=AvatarHeadShot&id=" .. userId .. "&w=150&h=150"
+	end
+	local nameL = row:FindFirstChild("PlayerName") :: TextLabel?
+	if nameL then
+		nameL.Text = info.display
+	end
+	local userL = row:FindFirstChild("Username") :: TextLabel?
+	if userL then
+		userL.Text = "@" .. info.user
+	end
+	local pill = row:FindFirstChild("Pill")
+	if pill then
+		(pill :: Frame).BackgroundColor3 = accentOf(board)
+		local icon = pill:FindFirstChild("Icon") :: TextLabel?
+		if icon then
+			icon.Text = board.icon
+		end
+		local val = pill:FindFirstChild("Value") :: TextLabel?
+		if val then
+			val.Text = comma(value)
+		end
+	end
+	row.Parent = refs.rows
+end
+
+local function renderStatBoard(boardIndex: number, rows: { { userId: number, value: number } }?, loading: boolean)
+	local refs = statRefs
+	if not refs then
+		return
+	end
+	local board = Config.Boards[boardIndex]
+
+	refs.header.Text = if loading then "Loading…" else board.title
+	refs.live.Visible = not loading
+	for _, c in refs.rows:GetChildren() do
+		if c:IsA("Frame") then
+			c:Destroy()
+		end
+	end
+	refs.loading.Visible = loading
+	refs.empty.Visible = (not loading) and (not rows or #rows == 0)
+	if not loading and rows then
+		for rank, entry in rows do
+			buildRow(refs, rank, entry.userId, entry.value, board, rank == 1)
+		end
+	end
+
+	for i, tab in refs.tabs do
+		if tab then
+			local active = i == boardIndex
+			tab.BackgroundColor3 = if active then accentOf(Config.Boards[i]) else PANEL
+			tab.BackgroundTransparency = if active then 0 else 0.2
+			local icon = tab:FindFirstChild("Icon") :: TextLabel?
+			if icon then
+				icon.TextTransparency = if active then 0 else 0.25
+			end
+		end
+	end
+end
+
+-- DUELS (unchanged live board) ----------------------------------------------
+
+local function renderDuelsBoard(snapshot: { [string]: any })
+	if not duelsHolder then
+		return
+	end
+	clear(duelsHolder)
+	label(duelsHolder, "⚔️ LIVE DUELS", WHITE, Enum.Font.GothamBold, Enum.TextXAlignment.Center).Size = UDim2.fromScale(1, 0.08)
+
+	local list = Instance.new("Frame")
+	list.Position = UDim2.fromScale(0.04, 0.1)
+	list.Size = UDim2.fromScale(0.92, 0.88)
+	list.BackgroundTransparency = 1
+	list.Parent = duelsHolder
+	local layout = Instance.new("UIListLayout")
+	layout.Padding = UDim.new(0.015, 0)
+	layout.Parent = list
+
+	local active = 0
+	for stationName, info in snapshot do
+		if not stationName:match("^Queue 1v1 %d") then
+			continue
+		end
+		local pads = info.pads or {}
+		local a = (type(pads[1]) == "table" and pads[1][1]) or 0
+		local b = (type(pads[2]) == "table" and pads[2][1]) or 0
+		if a == 0 and b == 0 then
+			continue
+		end
+		active += 1
+		local row = Instance.new("Frame")
+		row.Size = UDim2.fromScale(1, 0.09)
+		row.BackgroundColor3 = ROW
+		row.BorderSizePixel = 0
+		row.Parent = list
+		Instance.new("UICorner").Parent = row
+		local text = ("%s  vs  %s"):format(
+			if a ~= 0 then infoFor(a).display else "…",
+			if b ~= 0 then infoFor(b).display else "…"
+		)
+		if info.countdown then
+			text = text .. "  ▶"
+		end
+		local l = label(row, text, Color3.fromRGB(225, 225, 240), Enum.Font.GothamMedium, Enum.TextXAlignment.Center)
+		l.Size = UDim2.fromScale(1, 1)
+	end
+
+	if active == 0 then
+		local none = label(list, "No duels right now — hop on a 1v1 pad!", SUBTLE, Enum.Font.Gotham, Enum.TextXAlignment.Center)
+		none.Size = UDim2.fromScale(1, 0.1)
+	end
+end
+
+-- DATA ----------------------------------------------------------------------
+
+local function pushFor(player: Player)
+	if not DataService:GetProfile(player) then
+		return
+	end
+	for _, board in Config.Boards do
+		local value = tonumber(DataService:Get(player, board.path or board.stat)) or 0
+		local store = stores[board.store]
+		if store then
+			pcall(function()
+				store:SetAsync(tostring(player.UserId), value)
+			end)
+		end
+	end
+end
+
+local function fetchAll()
+	for _, board in Config.Boards do
+		local rows: { { userId: number, value: number } } = {}
+		local store = stores[board.store]
+		if store then
+			local ok, pages = pcall(function()
+				return store:GetSortedAsync(false, Config.TopN)
+			end)
+			if ok and pages then
+				for _, entry in pages:GetCurrentPage() do
+					local uid = tonumber(entry.key)
+					if uid then
+						table.insert(rows, { userId = uid, value = entry.value })
+					end
+				end
+			end
+		end
+		cachedRows[board.stat] = rows
+		local ids: { number } = {}
+		for _, r in rows do
+			table.insert(ids, r.userId)
+		end
+		cacheNames(ids)
+	end
+end
+
+local function duelsSnapshot(): { [string]: any }
+	local ok, queue = pcall(function()
+		return require(ServerScriptService.Services.Round.LobbyQueueService)
+	end)
+	if ok and queue and queue.GetSnapshot then
+		local ok2, snap = pcall(queue.GetSnapshot)
+		if ok2 and type(snap) == "table" then
+			return snap
+		end
+	end
+	return {}
+end
+
+function LeaderboardService:Init()
+	for _, board in Config.Boards do
+		local ok, store = pcall(function()
+			return DataStoreService:GetOrderedDataStore(board.store)
+		end)
+		stores[board.store] = if ok then store else nil
+	end
+	statRefs = findStatSurface()
+	duelsHolder = ensureSurface(Config.DuelsBoardModel)
+end
+
+function LeaderboardService:Start()
+	if not (statRefs or duelsHolder) then
+		return -- no boards in this place (e.g. a match server)
+	end
+
+	DataService.ProfileLoaded:Connect(pushFor)
+	Players.PlayerRemoving:Connect(pushFor)
+	for _, p in Players:GetPlayers() do
+		if DataService:GetProfile(p) then
+			task.spawn(pushFor, p)
+		end
+	end
+
+	-- First paint: Loading until the first fetch lands.
+	renderStatBoard(currentTab, nil, true)
+
+	-- Fetch the global top N on a cadence into the cache.
+	task.spawn(function()
+		while true do
+			fetchAll()
+			task.wait(Config.RefreshSeconds)
+		end
+	end)
+
+	-- Push present players' stats on a cadence.
+	task.spawn(function()
+		while true do
+			task.wait(Config.PushSeconds)
+			for _, p in Players:GetPlayers() do
+				pushFor(p)
+			end
+		end
+	end)
+
+	-- Auto-rotate the displayed tab from cache.
+	task.spawn(function()
+		while true do
+			local board = Config.Boards[currentTab]
+			local rows = cachedRows[board.stat]
+			renderStatBoard(currentTab, rows, rows == nil)
+			task.wait(Config.DisplaySeconds)
+			currentTab = (currentTab % #Config.Boards) + 1
+		end
+	end)
+
+	-- Duels board: cheap local read, refresh fast so it feels live.
+	task.spawn(function()
+		while true do
+			renderDuelsBoard(duelsSnapshot())
+			task.wait(2)
+		end
+	end)
+end
+
+return LeaderboardService

@@ -83,7 +83,13 @@ local function leaveTraining(player: Player)
 		if humanoid then
 			humanoid.Sit = false
 		end
-		character:PivotTo(lobbySpawn.CFrame + Vector3.new(0, 4, 0))
+		-- Defer the pivot: the kart unmount/weld teardown from DespawnFor settles a frame later,
+		-- and pivoting in the same frame gets stomped (the character stays in the training area).
+		task.delay(0.1, function()
+			if player.Character == character and character.Parent and lobbySpawn then
+				character:PivotTo(lobbySpawn.CFrame + Vector3.new(0, 4, 0))
+			end
+		end)
 	end
 	Network:FireClient("TrainingState", player, false)
 end

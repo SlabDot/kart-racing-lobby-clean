@@ -23,9 +23,21 @@ return {
 	Coins = 0,
 
 	-- Race record. Races counts every round you were spawned into; Wins counts
-	-- rounds where your team (or you, in FFA) topped the score.
+	-- rounds where your team (or you, in FFA) topped the score. Laps is lifetime laps
+	-- completed (feeds the leaderboard); RobuxSpent is lifetime Robux across products/passes.
 	Wins = 0,
 	Races = 0,
+	Laps = 0,
+	RobuxSpent = 0,
+
+	-- Current consecutive-win streak: +1 per won round, reset to 0 on a non-win. Feeds the
+	-- "Win Streaks" leaderboard + the streak fire-flame.
+	WinStreak = 0,
+
+	-- Lifetime play counts keyed by id, bumped once per race (RoundService). Drive the
+	-- "Most Played" kart + abilities on the player profile card.
+	KartPlays = {} :: { [string]: number },
+	AbilityPlays = {} :: { [string]: number },
 
 	-- Progression (see Config.Progression): Level is 1-based, XP is progress
 	-- INTO the current level (not lifetime). XP comes from racing.
@@ -45,11 +57,10 @@ return {
 		LastDay = "",
 	},
 
-	-- Base roster is owned by everyone (the selection phase lets you pick any of them).
-	-- "Default" stays in the catalog as a spawn backup. New karts that should NOT be
-	-- free go in KartConfigs but are left out of this list and gated by the shop.
+	-- Kart1 is the free starter ("Default" is the spawn backup). Kart2..Kart8 are gated by
+	-- the Kart showcase shop (KartShopConfig.Prices) and added here on purchase.
 	EquippedKart = "Kart1",
-	OwnedKarts = { "Kart1", "Kart2", "Kart3", "Kart4", "Kart5", "Kart6", "Kart7", "Kart8", "Default" },
+	OwnedKarts = { "Kart1", "Default" },
 
 	-- 3-slot ability loadout (keys Q/E/R). EquippedAbility mirrors slot 1 for
 	-- single-ability readers and is kept in sync on every loadout change.
@@ -61,6 +72,11 @@ return {
 	-- Assets live at RS.Shared.Assets.AbilityAssets.<AbilityId>.Skins.<skinId>/...
 	EquippedAbilitySkins = {} :: { [string]: string },
 	OwnedAbilitySkins = {} :: { string },  -- entries formatted as "<AbilityId>:<SkinId>"
+
+	-- Cosmetic skin per kart, keyed by kart id. Missing = the kart's default colours.
+	-- Buyable in the Kart showcase; recolours the chassis on spawn (KartShopConfig.applySkin).
+	EquippedKartSkins = {} :: { [string]: string },
+	OwnedKartSkins = {} :: { string },  -- entries formatted as "<KartId>:<SkinId>"
 
 	-- Generic item inventory (see Config.ItemConfig): itemId -> quantity. Holds crates,
 	-- consumables, materials, cosmetics. Equipped cosmetics use the Equipped* fields above.

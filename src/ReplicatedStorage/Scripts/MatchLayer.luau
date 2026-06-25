@@ -1,0 +1,44 @@
+--!strict
+--@title: MatchLayer
+--[[@description:
+	Instancing primitive ("layers"). Several matches share ONE physical map at the same
+	coordinates; a player only perceives and interacts with their own layer. Conventions:
+	  - a kart Model carries a `MatchId` string attribute = its match ("" / absent = lobby or
+	    training free-roam, visible to everyone).
+	  - a Player carries a `ViewMatchId` string attribute = the match they're racing OR
+	    spectating ("" in the lobby).
+	A kart is hidden from / non-interactive to a viewer ONLY when both carry non-empty MatchIds
+	that differ — so free-roam karts are always visible and same-match karts see each other.
+
+	Shared by client layer scoping (visibility in LayerVisibilityController, collision in
+	RemoteContactProvider) and server scoping (abilities / VFX / pickups). Pure helpers.
+]]
+
+local MatchLayer = {}
+
+MatchLayer.KART_ATTR = "MatchId"
+MatchLayer.VIEW_ATTR = "ViewMatchId"
+
+local function attr(inst: Instance, name: string): string
+	local v = inst:GetAttribute(name)
+	return if typeof(v) == "string" then v else ""
+end
+
+function MatchLayer.kartLayer(kart: Instance): string
+	return attr(kart, MatchLayer.KART_ATTR)
+end
+
+function MatchLayer.viewLayer(player: Player): string
+	return attr(player, MatchLayer.VIEW_ATTR)
+end
+
+-- Can a kart on `kartLayer` be perceived/touched by a viewer on `viewLayer`?
+-- Separated ONLY when both are non-empty and differ.
+function MatchLayer.shares(kartLayer: string, viewLayer: string): boolean
+	if kartLayer == "" or viewLayer == "" then
+		return true
+	end
+	return kartLayer == viewLayer
+end
+
+return MatchLayer

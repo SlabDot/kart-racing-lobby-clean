@@ -11,6 +11,14 @@ local CollectionService = game:GetService("CollectionService")
 local TAG = "LobbyInteract"
 local DEFAULT_RANGE = 14
 local KEY = Enum.KeyCode.Q
+-- Per-action key overrides; anything not listed uses KEY. The kart switch (training)
+-- is on M by request, so the rest of the lobby prompts stay on Q.
+local ACTION_KEYS: { [string]: Enum.KeyCode } = {
+	["kart-switch"] = Enum.KeyCode.M,
+}
+local function keyFor(action: string?): Enum.KeyCode
+	return (action and ACTION_KEYS[action]) or KEY
+end
 local ACCENT = Color3.fromRGB(120, 90, 255)
 
 local InteractionController = {}
@@ -27,9 +35,12 @@ local billboard: BillboardGui
 local hintGui: ScreenGui
 local worldLabel: TextLabel
 local hintLabel: TextLabel
+local worldKeycap: TextLabel
+local hintKeycap: TextLabel
 
 -- "[Q]  <text>" keycap + label, reused for both the world billboard and the hint.
-local function makeBadge(parent: GuiObject): TextLabel
+-- Returns (label, keycap) so the caller can retitle the keycap per active action.
+local function makeBadge(parent: GuiObject): (TextLabel, TextLabel)
 	local row = Instance.new("Frame")
 	row.Size = UDim2.fromScale(1, 1)
 	row.BackgroundColor3 = Color3.fromRGB(15, 17, 26)
@@ -74,7 +85,7 @@ local function makeBadge(parent: GuiObject): TextLabel
 	label.Font = Enum.Font.GothamMedium
 	label.LayoutOrder = 2
 	label.Parent = row
-	return label
+	return label, keycap
 end
 
 local function buildGuis()
@@ -85,7 +96,7 @@ local function buildGuis()
 	billboard.AlwaysOnTop = true
 	billboard.Enabled = false
 	billboard.Parent = player:WaitForChild("PlayerGui")
-	worldLabel = makeBadge(billboard)
+	worldLabel, worldKeycap = makeBadge(billboard)
 
 	hintGui = Instance.new("ScreenGui")
 	hintGui.Name = "InteractHint"
@@ -99,7 +110,7 @@ local function buildGuis()
 	frame.Size = UDim2.fromOffset(260, 46)
 	frame.BackgroundTransparency = 1
 	frame.Parent = hintGui
-	hintLabel = makeBadge(frame)
+	hintLabel, hintKeycap = makeBadge(frame)
 end
 
 -- nearest tagged part within its range, or nil
@@ -147,6 +158,7 @@ local function refresh()
 	local part, prompt, action = nearestWorld()
 	if part then
 		worldLabel.Text = prompt :: string
+		worldKeycap.Text = keyFor(action).Name
 		billboard.Adornee = part
 		billboard.Enabled = true
 		hintGui.Enabled = false
@@ -157,6 +169,7 @@ local function refresh()
 	local ctx = firstContext()
 	if ctx then
 		hintLabel.Text = ctx.prompt
+		hintKeycap.Text = keyFor(ctx.action).Name
 		hintGui.Enabled = true
 		activeAction = ctx.action
 	else
@@ -185,6 +198,13 @@ function InteractionController.notifyClosed()
 	suppressed = false
 end
 
+-- Panels opened outside the Q flow (e.g. hotbar buttons) call this to hide prompts while up.
+function InteractionController.suppress()
+	suppressed = true
+	billboard.Enabled = false
+	hintGui.Enabled = false
+end
+
 function InteractionController.open(action: string)
 	local openFn = panels[action]
 	if not openFn then
@@ -203,10 +223,10 @@ end
 
 function InteractionController:Start()
 	UserInputService.InputBegan:Connect(function(input, gameProcessed)
-		if gameProcessed or input.KeyCode ~= KEY then
+		if gameProcessed or suppressed or not activeAction then
 			return
 		end
-		if not suppressed and activeAction then
+		if input.KeyCode == keyFor(activeAction) then
 			InteractionController.open(activeAction)
 		end
 	end)

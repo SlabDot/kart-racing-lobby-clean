@@ -26,6 +26,7 @@ local Config = ReplicatedStorage.Config
 
 local Network = require(Shared.Network)
 local RoundConfig = require(Config.RoundConfig)
+local MatchmakingConfig = require(Config.MatchmakingConfig)
 local DataService = require(ServerScriptService.Services.DataService)
 
 local MODE_ATTRIBUTE = "RoundMode"
@@ -111,15 +112,24 @@ end
 
 -- A reserved match server: spun up by the lobby queue's ReserveServer + teleport. It has a
 -- PrivateServerId with no owner (VIP servers set PrivateServerOwnerId). Studio is never
--- "reserved" so it behaves as both hub + match for solo testing.
+-- "reserved" so it behaves as both hub + match for solo testing. A lobby-only place
+-- (MatchmakingConfig not pointed here) is NEVER a match server, even a reserved instance —
+-- otherwise a reserved copy of the lobby would run the round loop and drag players to a map.
 local function isReservedMatchServer(): boolean
+	if not MatchmakingConfig.IsMatchPlace() then
+		return false
+	end
 	return not RunService:IsStudio() and game.PrivateServerId ~= "" and game.PrivateServerOwnerId == 0
 end
 
 -- Whether THIS server runs the race loop: live reserved match servers always; the public
 -- lobby never (it's a hub). Studio defaults to hub too so the lobby/queue stays stable for
--- testing — set Workspace.StudioRaceLoop = true to also run races locally.
+-- testing — set Workspace.StudioRaceLoop = true to also run races locally. Only ever true in
+-- the configured match place; the lobby place returns false unconditionally.
 function MatchService:ShouldRunRaceLoop(): boolean
+	if not MatchmakingConfig.IsMatchPlace() then
+		return false
+	end
 	if isReservedMatchServer() then
 		return true
 	end

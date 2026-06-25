@@ -26,4 +26,4 @@ fi
 
 echo "Generating network modules from network/kart.blink…"
 (cd "$ROOT" && "$BLINK" network/kart.blink -y)
-echo "Done — see src/ServerScriptService/Net/ and src/ReplicatedStorage/Net/"
+echo "Done — see src/ReplicatedStorage/Net/ (the Net package)"

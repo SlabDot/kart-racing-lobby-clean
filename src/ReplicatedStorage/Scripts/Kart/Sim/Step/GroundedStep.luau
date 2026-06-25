@@ -670,6 +670,15 @@ function GroundedStep.run(state, input, surface, stats, dt, world, ctx): boolean
 				state.chassisY = floorY
 				if state.chassisYVel < 0 then state.chassisYVel = 0 end
 			end
+			-- Hard ceiling: on a fast descent the spring lags above the dropping rest
+			-- height; left unbounded the lag crosses SuspTeleportSnap and the branch
+			-- above teleports the body down in chunks. Cap the lag just under that
+			-- threshold so a steep descent tracks smoothly instead.
+			local ceilY = restY + (stats.SuspTeleportSnap - 1)
+			if state.chassisY > ceilY then
+				state.chassisY = ceilY
+				if state.chassisYVel > 0 then state.chassisYVel = 0 end
+			end
 		end
 		state.position = Vector3.new(newX, state.chassisY, newZ)
 		-- Deterministic ground-normal smoothing (skip on a partial/absent plane: hold
