@@ -70,6 +70,19 @@ return Runtime.compile({
 	Cooldown = 16.0,
 	Shape = "self",
 
+	Preview = function(kart, kit, ctx)
+		kit.lean(-7, 0, 0.18, 0)
+		task.delay(0.16, function()
+			kit.scale(GIANT_SCALE, 0.22, 1.5)
+			kit.sound("Grow", 0.8)
+			kit.vfx("PopUp", "center")
+		end)
+		task.delay(0.24, function()
+			kit.shake(2.6, 0.4)
+			kit.flash(Color3.fromRGB(150, 220, 120), 0.25)
+		end)
+	end,
+
 	Steps = {
 		{
 			prim = "apply",

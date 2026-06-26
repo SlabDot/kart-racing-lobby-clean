@@ -24,4 +24,13 @@ return Kit.define({
 		{ kind = "particles", at = "victim", color = FROST, count = 24 },
 		{ kind = "sound", at = "origin", volume = 0.7 },
 	},
+
+	Preview = function(kart, kit, ctx)
+		if not kit.authored("ground") then
+			kit.ring(FROST, 0.5, 24, 0.55)
+			kit.burst(ICE, 24, { size = 12, speedMin = 10, speedMax = 20 })
+			kit.burst(FROST, 24, { speedMin = 4, speedMax = 10, lifeMax = 1.1 })
+			kit.flash(FROST, 1.0)
+		end
+	end,
 })

@@ -21,7 +21,8 @@ local function sync()
 end
 
 function UIController:Init()
-	UI.init() -- flatten before the panels' Start-phase lookups
+	-- UI.init() is called earlier from ClientInit (before the loader) so the flatten beats the
+	-- controllers' WaitForChilds; this controller just drives the chrome.
 end
 
 function UIController:Start()

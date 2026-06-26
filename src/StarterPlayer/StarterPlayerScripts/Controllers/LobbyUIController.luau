@@ -421,6 +421,7 @@ local function wireHotbar()
 	for name, fn in map do
 		local btn = hotbarButton(name)
 		if btn then
+			btn.Active = true -- authored as Active=false, which silently blocks Activated
 			UIAnim.bindButton(btn)
 			btn.Activated:Connect(fn)
 		else
@@ -455,14 +456,17 @@ end
 -- Each lobby frame now lives in its own ScreenGui (LobbyHUD / ShopUI / KartUI); find it by frame
 -- name across PlayerGui so this works whatever ScreenGui owns it (and tolerates the old single
 -- "Import UI" if the split hasn't synced yet).
-local function findFrame(gui: Instance, frameName: string): Frame?
+-- Find a frame by the SPECIFIC ScreenGui that owns it (recursive find, so it works whether the
+-- ScreenGui sits directly under PlayerGui or inside a StarterGui folder, flattened or not). Going
+-- via the named ScreenGui avoids grabbing a same-named frame from a different ScreenGui (e.g. the
+-- legacy Import1.ShopFrame vs ShopUI.ShopFrame, whose structures differ).
+local function findFrame(gui: Instance, screenName: string, frameName: string): Frame?
 	for _ = 1, 50 do
-		for _, s in gui:GetChildren() do
-			if s:IsA("ScreenGui") then
-				local f = s:FindFirstChild(frameName)
-				if f and f:IsA("Frame") then
-					return f :: Frame
-				end
+		local sgui = gui:FindFirstChild(screenName, true)
+		if sgui and sgui:IsA("ScreenGui") then
+			local f = sgui:FindFirstChild(frameName)
+			if f and f:IsA("Frame") then
+				return f :: Frame
 			end
 		end
 		task.wait(0.1)
@@ -472,11 +476,11 @@ end
 
 function LobbyUIController:Init()
 	local gui = player:WaitForChild("PlayerGui")
-	tasksFrame = findFrame(gui, "TasksFrame") :: Frame
-	shopFrame = findFrame(gui, "ShopFrame") :: Frame
-	carFrame = findFrame(gui, "CarFrame") :: Frame
+	tasksFrame = findFrame(gui, "LobbyHUD", "TasksFrame") :: Frame
+	shopFrame = findFrame(gui, "ShopUI", "ShopFrame") :: Frame
+	carFrame = findFrame(gui, "KartUI", "CarFrame") :: Frame
 	if not (tasksFrame and shopFrame and carFrame) then
-		warn("[LobbyUIController] lobby UI frames missing (TasksFrame/ShopFrame/CarFrame)")
+		warn("[LobbyUIController] lobby UI frames missing (TasksFrame/ShopFrame/CarFrame) — hotbar NOT wired")
 		return
 	end
 	screen = tasksFrame.Parent :: ScreenGui -- the crate-reveal overlay parents here

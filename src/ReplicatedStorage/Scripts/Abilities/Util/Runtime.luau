@@ -341,6 +341,8 @@ function Runtime.compile(spec: any): any
 	if spec.Disabled ~= nil then ability.Disabled = spec.Disabled end
 	-- Preserve an ability's public `Config` table; compile would otherwise drop it.
 	if spec.Config ~= nil then ability.Config = spec.Config end
+	-- Preserve a co-located Garage PREVIEW fn (kart, kit, ctx) -> (); client-only, run by AbilityPreviews.
+	if spec.Preview ~= nil then ability.Preview = spec.Preview end
 
 	local function buildCtx(ownerId: number, ctxIn: any, surface: string, kartModel: Model?): any
 		local act = (ctxIn and ctxIn.act) or {}

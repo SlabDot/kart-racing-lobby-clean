@@ -106,4 +106,14 @@ return Runtime.compile({
 
 		Assets.playSoundWithFallback("Shockwave", "Boom", body, 1.0, CONFIG.FallbackBoomId, 1.0, skinId)
 	end,
+
+	Preview = function(kart, kit, ctx)
+		kit.sound("Boom")
+		if not kit.vfx("Burst", "ground") then
+			kit.ring(RING_COLOR, 0.5, CONFIG.Radius, 0.5)
+			kit.sphere(CORE_COLOR, 1.5, CONFIG.Radius, 0.45)
+			kit.sphere(RING_COLOR, 0.8, 8, 0.2)
+			kit.debris(RING_COLOR, CONFIG.DebrisCount)
+		end
+	end,
 })

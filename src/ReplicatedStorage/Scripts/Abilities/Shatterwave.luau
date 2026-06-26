@@ -30,4 +30,13 @@ return Runtime.compile({
 			},
 		},
 	},
+
+	Preview = function(kart, kit, ctx)
+		if not kit.authored("ground") then
+			kit.ring(SHOCK, 0.5, 22, 0.55)
+			kit.burst(ICE, 30, { size = 14, speedMin = 14, speedMax = 26 })
+			kit.debris(SHOCK, 14)
+			kit.flash(FROST, 0.9)
+		end
+	end,
 })

@@ -136,6 +136,20 @@ return Runtime.compile({
 	Cooldown = CONFIG.Cooldown,
 	Shape = "self",
 
+	Preview = function(kart, kit, ctx)
+		kit.lean(8, 0, 0.14, 0)
+		task.delay(0.28, function()
+			kit.bounce(13, 3, 1.1)
+			kit.sound("Boing")
+			if not kit.vfx("LaunchPuff", "ground") then
+				kit.ring(DUST_COLOR, 1, 9, 0.45)
+				task.delay(0.08, function()
+					kit.ring(SPRING_COLOR, 0.7, 6, 0.35)
+				end)
+			end
+		end)
+	end,
+
 	Steps = {
 		-- One driver step — the only legal way to mutate the caster's predicted KartState.
 		{

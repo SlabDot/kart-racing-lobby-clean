@@ -96,6 +96,21 @@ return Runtime.compile({
 	Cooldown = 12.0,
 	Shape = "self",
 
+	Preview = function(kart, kit, ctx)
+		kit.bubble(SHIELD_COLOR, 1.6)
+		if not kit.vfx("Pulse", "center") then
+			kit.ring(SHIELD_COLOR, 1, 11, 0.5)
+		end
+		kit.sound("Raise", 0.7)
+		task.delay(1.6, function()
+			if not kit.vfx("CrackBurst", "center") then
+				kit.burst(CRACK_COLOR, 24, { size = 1.2, speedMin = 12, speedMax = 22, light = 1, lifeMax = 0.7 })
+				kit.ring(SHIELD_COLOR, 1, 10, 0.45)
+			end
+			kit.sound("Break", 0.6)
+		end)
+	end,
+
 	OnServerActivated = function(ownerId: number)
 		local kart = Karts.findByOwner(ownerId)
 		if not kart then return end

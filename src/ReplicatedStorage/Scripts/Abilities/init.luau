@@ -31,6 +31,9 @@ export type Ability = {
 	Disabled: boolean?,
 	-- Admin force-cast routing: "self" (default) | "trap" | "nearest" | "aoe".
 	Shape: ("self" | "trap" | "nearest" | "aoe")?,
+	-- Co-located Garage preview: plays a tailored effect on the showroom kart. Client-only (run by
+	-- AbilityPreviews); `kit` is the bound PreviewKit, `ctx` = { color, shape, setOffset }.
+	Preview: ((kart: Model, kit: any, ctx: any) -> ())?,
 }
 
 local AbilityConfigs = {}

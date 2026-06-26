@@ -11,4 +11,13 @@ return Runtime.compile({
 	Cooldown = 14.0,
 
 	OnActivated = CloneDecoy.onActivated,
+
+	Preview = function(kart, kit, ctx)
+		kit.flash(Color3.fromRGB(150, 200, 255), 0.3)
+		kit.vfx("CloneCar", "center")
+		kit.sound("Spawn")
+		kit.clone({ dist = 9, hold = 1.8 })
+		kit.clone({ dist = -9, hold = 1.8 })
+		kit.wobble(7, 0.9)
+	end,
 })

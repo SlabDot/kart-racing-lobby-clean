@@ -328,4 +328,30 @@ return Runtime.compile({
 			scope:CleanAfter(CONFIG.CollapseDuration)
 		end)
 	end,
+
+	Preview = function(kart, kit, ctx)
+		local pull = CONFIG.SuctionDuration
+		-- The singularity forms AT THE KART (centre), scaled down so the 42-stud RocksEffect fits the
+		-- showroom instead of swallowing the camera.
+		kit.sound("Hum", 0.7)
+		-- Play just the BlackHole CORE (its emitters are authored 30-68 studs — full size swallows the
+		-- camera; 0.5 keeps it a big visible singularity right on the kart). RocksEffect debris skipped.
+		if not kit.vfx("BlackHole", "center", pull, 0.5) then
+			kit.orb(Color3.fromRGB(125, 45, 205), { up = 0, size = 4, collapse = true, hold = pull })
+		end
+
+		-- The kart is dragged into the throat: it leans in and is whirled, faster and faster — no
+		-- shrinking, just caught in the pull — then jolts back when the horizon collapses.
+		kit.anim(pull, function(a, el)
+			local lean = math.rad(15) * a
+			local whirl = el * el * 1.6
+			return CFrame.Angles(lean, whirl, math.rad(8) * math.sin(el * 7))
+		end)
+
+		task.delay(pull, function()
+			kit.flash(Color3.fromRGB(190, 130, 255), 0.3)
+			kit.ring(Color3.fromRGB(130, 60, 220), CONFIG.LaunchRadius, 2, 0.5)
+			kit.shake(2.6, CONFIG.CollapseDuration + 0.2)
+		end)
+	end,
 })

@@ -95,6 +95,10 @@ function Kit.define(spec: any): any
 	if spec.Disabled ~= nil then
 		rspec.Disabled = spec.Disabled
 	end
+	-- Forward a co-located Garage preview (compile preserves it; Kit.define would otherwise drop it).
+	if spec.Preview ~= nil then
+		rspec.Preview = spec.Preview
+	end
 
 	-- Runtime already chains its own no-target gate when requireTarget is set; just forward.
 	if spec.canActivate then

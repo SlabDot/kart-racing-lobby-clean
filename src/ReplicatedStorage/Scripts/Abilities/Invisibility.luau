@@ -113,6 +113,20 @@ return Runtime.compile({
 	Cooldown = 18.0,
 	Shape = "self",
 
+	Preview = function(kart, kit, ctx)
+		kit.wobble(5, 0.4)
+		task.delay(0.4, function()
+			kit.sound("Vanish", 0.6)
+			kit.vfx("PopDown", "center")
+			kit.fade(0.85, 0.4, 1.4)
+		end)
+		task.delay(0.4 + 0.4 + 1.4, function()
+			kit.sound("Reappear", 0.7)
+			kit.vfx("PopUp", "center")
+			kit.hop(3, 0.3)
+		end)
+	end,
+
 	Steps = {
 		-- Replicates so opponents' targeting skips the kart and CollisionFX stays silent.
 		{ prim = "effect", on = "server", kind = "cloak", duration = DURATION },

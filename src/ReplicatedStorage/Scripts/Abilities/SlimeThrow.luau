@@ -159,4 +159,14 @@ return Runtime.compile({
 			drawVictimOverlay(targetUserId)
 		end
 	end,
+
+	Preview = function(kart, kit, ctx)
+		kit.projectile(SLIME_GREEN, { size = Vector3.new(1.8, 1.8, 1.8), boom = 6, dist = 38, dur = 0.55 })
+		task.delay(0.55, function()
+			kit.tint(SLIME_GREEN, Enum.Material.SmoothPlastic, 2.5)
+			kit.flash(SLIME_GREEN, 0.5)
+			kit.burst(SLIME_GREEN, 16, { up = 3 })
+			kit.ring(SLIME_DARK, 0.5, 7, 0.5)
+		end)
+	end,
 })

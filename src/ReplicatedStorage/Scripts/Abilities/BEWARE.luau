@@ -44,6 +44,20 @@ return Runtime.compile({
 	Cooldown = CONFIG.Cooldown,
 	Shape = "self",
 
+	Preview = function(kart, kit, ctx)
+		-- wall + VFX go IN FRONT of the kart (at its true front); the 3/4 freeze keeps both in view
+		if not kit.dropModel("Models/BewareDefault", "kartfront", 2.0) then
+			kit.prop({ size = Vector3.new(18, 18, 1), color = CONFIG.WallColor, material = Enum.Material.Brick, back = -14, life = 2.0 })
+		end
+		kit.vfx("Beware", "front")
+		kit.sound("Spawn", 0.85)
+		-- One motion at a time (latest-wins): jolt from the slam, then settle into a lean-back.
+		kit.shake(1.6, 0.3)
+		task.delay(0.3, function()
+			kit.lean(6, 0, 0.15, 0.6)
+		end)
+	end,
+
 	Steps = {},
 
 	OnActivated = function(ownerId: number, _abilityId: string, kartModel: Model?)

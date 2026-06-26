@@ -29,6 +29,15 @@ return Runtime.compile({
 	Cooldown = 7.0,
 	Shape = "trap",
 
+	Preview = function(kart, kit, ctx)
+		for i = 0, LEAK_COUNT - 1 do
+			task.delay(i * 0.45, function()
+				kit.prop({ size = Vector3.new(CONFIG.PuddleDiameterStuds, 0.2, CONFIG.PuddleDiameterStuds), color = OIL, material = Enum.Material.Slate, back = CONFIG.LeakBehindStuds + i * 8, life = 1.8 })
+			end)
+		end
+		kit.authored("behind")
+	end,
+
 	Steps = {
 		-- behindStuds re-reads the live caster pose per drop so the trail follows the line.
 		{ prim = "sequence", on = "client",

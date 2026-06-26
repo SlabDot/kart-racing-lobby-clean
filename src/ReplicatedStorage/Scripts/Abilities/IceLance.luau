@@ -20,4 +20,11 @@ return Kit.define({
 		{ kind = "flash", at = "victim", color = FROST, time = 1.0 },
 		{ kind = "burst", at = "victim", color = ICE, to = 8, time = 0.35 },
 	},
+
+	Preview = function(kart, kit, ctx)
+		if not kit.vfx("Beam", "front") then
+			kit.projectile(ICE, { size = Vector3.new(0.6, 0.6, 4), boom = 8, dist = 30, dur = 0.35 })
+		end
+		kit.flash(FROST, 1.0)
+	end,
 })

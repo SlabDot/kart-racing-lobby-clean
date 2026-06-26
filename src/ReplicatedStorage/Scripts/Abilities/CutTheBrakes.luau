@@ -154,4 +154,12 @@ return Runtime.compile({
 			disposeSkidTrail(bestBody, trailHolder)
 		end)
 	end,
+
+	Preview = function(kart, kit, ctx)
+		kit.beam(RED, { len = 32, thick = 0.5, dur = 0.35 })
+		task.delay(0.2, function()
+			kit.flash(RED, 0.6)
+			kit.burst(Color3.fromRGB(255, 120, 40), 18, { speedMin = 3, speedMax = 8, size = 3, light = 0.4 })
+		end)
+	end,
 })

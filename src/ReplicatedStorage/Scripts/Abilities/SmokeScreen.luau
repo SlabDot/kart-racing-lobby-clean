@@ -62,6 +62,14 @@ return Runtime.compile({
 	Cooldown = 8.0,
 	Shape = "self",
 
+	Preview = function(kart, kit, ctx)
+		kit.fade(0.7, 0.6, 2.5)
+		kit.authored("rear")
+		local at = kit.anchor("rear").Position
+		kit.burst(Color3.fromRGB(110, 110, 115), 50, { size = 22, speedMin = 1, speedMax = 6, light = 0, lifeMin = 1.5, lifeMax = 3, accel = Vector3.new(0, 1.2, 0), at = at })
+		kit.burst(Color3.fromRGB(150, 150, 150), 30, { size = 16, speedMin = 2, speedMax = 7, light = 0, lifeMax = 2.5, at = at })
+	end,
+
 	Steps = {
 		{ prim = "vfx", on = "client", kind = "sound", at = "caster", volume = 0.5 },
 	},

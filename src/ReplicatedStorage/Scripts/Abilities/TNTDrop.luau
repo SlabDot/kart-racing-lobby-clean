@@ -151,6 +151,37 @@ return Runtime.compile({
 	Cooldown = 6.0,
 	Shape = "trap",
 
+	Preview = function(kart, kit, ctx)
+		-- ANTICIPATION: drop the crate out the back; kart bobs from losing the load.
+		if not kit.dropModel("Models/DefaultTNT", "behind", CONFIG.FuseSeconds) then
+			kit.prop({ size = Vector3.new(4, 4, 4), color = Color3.fromRGB(170, 40, 30), material = Enum.Material.WoodPlanks, back = CONFIG.DropBehindStuds, life = CONFIG.FuseSeconds })
+		end
+		kit.hop(1.2, 0.2)
+		local boomAt = kit.anchor("behind").Position
+
+		-- A nervous wobble through the rest of the fuse, after the drop-hop settles
+		-- (one motion at a time — starting it now would cancel the hop mid-air).
+		task.delay(0.2, function()
+			kit.wobble(4, CONFIG.FuseSeconds - 0.2)
+		end)
+
+		-- ACTION → REACTION: BOOM behind, the blast rocks the kart forward.
+		task.delay(CONFIG.FuseSeconds, function()
+			if not kit.vfx("Explosion", "behind") then
+				kit.burst(CONFIG.BoomColor, 30, { size = 6, speedMin = 30, speedMax = 70, light = 1, lifeMax = 0.8, at = boomAt })
+				kit.ring(CONFIG.BoomCore, 2, CONFIG.ExplosionPeakStuds, 0.5)
+				kit.debris(Color3.fromRGB(60, 40, 30), 18)
+			end
+			kit.sound("Boom", 1.0)
+			-- One motion at a time: jolt first, then rock forward once it settles
+			-- (firing the lean now would cancel the shake).
+			kit.shake(2.6, 0.5)
+			task.delay(0.5, function()
+				kit.lean(6, 0, 0.12, 0.06)
+			end)
+		end)
+	end,
+
 	OnActivated = function(ownerId: number, _abilityId: string, kartModel: Model?)
 		local kart, body = Karts.onActivatedSetup(ownerId, kartModel)
 		if not kart or not body then return end

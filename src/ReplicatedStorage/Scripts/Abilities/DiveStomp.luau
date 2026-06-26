@@ -101,6 +101,31 @@ return Runtime.compile({
 	-- AoE is handled in OnServerActivated (scaled by fall), so no fixed Range here.
 	Shape = "self",
 
+	Preview = function(kart, kit, ctx)
+		-- ANTICIPATION → ACTION: leap up, hang at the apex, then SLAM straight down.
+		kit.anim(0.85, function(a)
+			local y
+			if a < 0.4 then
+				y = math.sin((a / 0.4) * (math.pi / 2)) * 12
+			elseif a < 0.55 then
+				y = 12
+			else
+				y = 12 * (1 - ((a - 0.55) / 0.45))
+			end
+			return CFrame.new(0, y, 0)
+		end)
+
+		-- REACTION: impact at touchdown — ground cracks, dust plume erupts, kart shudders.
+		task.delay(0.62, function()
+			kit.shake(3, 0.5)
+			kit.sound("Stomp", 0.8)
+			if not kit.authored("ground") then
+				kit.ring(Color3.fromRGB(150, 110, 70), 1, 16, 0.4)
+				kit.burst(Color3.fromRGB(150, 110, 70), 16, { spread = Vector2.new(50, 50), accel = Vector3.new(0, -40, 0) })
+			end
+		end)
+	end,
+
 	-- Casting mid-air plunges the caster straight down (driver-predicted).
 	Variants = {
 		{

@@ -194,4 +194,22 @@ return Runtime.compile({
 
 		scope:CleanAfter(WINDUP + SWAP_TIME + 0.8)
 	end,
+
+	Preview = function(kart, kit, ctx)
+		local purple = Color3.fromRGB(190, 90, 255)
+		kit.vfx("1st Arrow", "above")
+		kit.vfx("DustPlump", "center")
+		kit.sound("Car Disappear")
+		kit.clone({ dist = 7, hold = 1.6 })
+		for i = 1, 3 do
+			task.delay((i - 1) * 0.12, function()
+				kit.ring(purple, 0.5, 8, 0.45)
+			end)
+		end
+		kit.flash(purple, 0.5)
+		task.delay(WINDUP + SWAP_TIME, function()
+			kit.vfx("DustPlump", "center")
+			kit.sound("Car Summon")
+		end)
+	end,
 })

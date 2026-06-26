@@ -236,4 +236,12 @@ return {
 		VFX.burstSphere(ufoPos, CONFIG.BeamColor, 2, 10, 0.5)
 		scope:CleanAfter(CONFIG.LevitateDuration + CONFIG.VisualLinger)
 	end,
+
+	Preview = function(kart, kit, ctx)
+		kit.orb(CONFIG.DomeColor, { up = CONFIG.HoverAbove * 0.6, size = CONFIG.SaucerDiameter, collapse = false, hold = CONFIG.LevitateDuration })
+		kit.beam(CONFIG.BeamColor, { len = 16, thick = CONFIG.BeamWidth, dir = Vector3.new(0, -1, 0), dur = CONFIG.LevitateDuration })
+		kit.sound("Hum")
+		kit.burst(CONFIG.BeamColor, 24, { up = CONFIG.HoverAbove * 0.5, speedMin = 4, speedMax = 10 })
+		kit.hop(CONFIG.Lift * 0.4, CONFIG.LevitateDuration)
+	end,
 }

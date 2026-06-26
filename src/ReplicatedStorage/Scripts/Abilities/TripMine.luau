@@ -22,6 +22,13 @@ return Runtime.compile({
 	Cooldown = 6.0,
 	Shape = "trap",
 
+	Preview = function(kart, kit, ctx)
+		kit.prop({ size = Vector3.new(0.4, 0.4, 3), color = LASER, material = Enum.Material.Neon, back = CONFIG.DropBehindStuds, life = 2.2 })
+		kit.authored("behind")
+		local at = kit.anchor("behind").Position
+		kit.burst(LASER, 10, { size = 1.2, speedMin = 1, speedMax = 4, light = 1, lifeMax = 0.6, at = at })
+	end,
+
 	Steps = {
 		{ prim = "trap", on = "client",
 			behindStuds = CONFIG.DropBehindStuds,

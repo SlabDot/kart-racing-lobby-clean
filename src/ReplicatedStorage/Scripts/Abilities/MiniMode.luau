@@ -31,6 +31,18 @@ return Runtime.compile({
 	Cooldown = 1.0,
 	Shape = "self",
 
+	Preview = function(kart, kit, ctx)
+		kit.hop(2, 0.16)
+		task.delay(0.1, function()
+			kit.scale(SHRINK_SCALE, 0.16, 1.6)
+			kit.sound("Shrink", 0.7)
+			kit.vfx("PopUp", "center")
+		end)
+		task.delay(0.18, function()
+			kit.wobble(16, 1.2)
+		end)
+	end,
+
 	Steps = {
 		-- The Until timestamp lets Integrator.step auto-clear without a restore RPC.
 		{

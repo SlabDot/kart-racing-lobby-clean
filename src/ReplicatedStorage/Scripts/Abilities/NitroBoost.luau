@@ -29,6 +29,31 @@ return Runtime.compile({
 	Cooldown = 14.0,
 	Shape = "self",
 
+	Preview = function(kart, kit, ctx)
+		-- ANTICIPATION: rev up — squat back on the rear, engine whining to ignite.
+		kit.lean(-7, 0, 0.08, 0.02)
+		kit.sound("Ignite", 0.9)
+
+		-- ACTION: real nitro flames light off BOTH exhaust pipes (exactly like NitroFlames in-game)
+		-- and the kart LURCHES forward, vibrating from the speed.
+		task.delay(0.18, function()
+			if not kit.mount("DefaultNitro", { "PipeLeft", "PipeRight" }, 2.0) then
+				kit.burst(Color3.fromRGB(255, 90, 30), 16, { spread = Vector2.new(20, 20) })
+			end
+			kit.anim(0.9, function(a)
+				local fwd = math.rad(8) * math.sin(a * math.pi)
+				local vib = (1 - a) * 0.35
+				return CFrame.Angles(fwd, 0, 0) * CFrame.new((math.random() - 0.5) * vib, 0, 0)
+			end)
+		end)
+
+		-- REACTION: surge spends out — flames sputter, kart settles back level.
+		task.delay(BOOST_DURATION, function()
+			kit.sound("Fizzle", 0.4)
+			kit.lean(2, 0, 0.25, 0)
+		end)
+	end,
+
 	Steps = {
 		-- must go through predicted KartState so NitroFlames lights off boostTimer
 		{

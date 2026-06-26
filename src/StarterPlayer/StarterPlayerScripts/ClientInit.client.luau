@@ -42,4 +42,11 @@ if not isMatchServer then
 	end
 end
 
+-- Centralized UI: StarterGui is organized into Lobby/Training/Match/Spectate/Shared folders;
+-- flatten them up to PlayerGui BEFORE the loader runs so every controller's
+-- playerGui:WaitForChild("RaceHUD"/"MobileHud"/…) finds its ScreenGui (and ResetOnSpawn re-copies
+-- are caught by the watcher UI.init connects). MUST be before ModuleLoader.Start.
+local UI = require(script.Parent.Controllers:WaitForChild("Scripts"):WaitForChild("UI"))
+UI.init()
+
 ModuleLoader.Start(script.Parent.Controllers)

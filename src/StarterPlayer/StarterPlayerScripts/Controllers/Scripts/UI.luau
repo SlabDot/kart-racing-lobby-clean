@@ -37,10 +37,13 @@ local FOLDER_NAMES = { Lobby = true, Training = true, Match = true, Spectate = t
 -- Lobby chrome that hides while karting/spectating. RESTORE is toggled both ways; HIDE_ONLY is
 -- only forced off (its own controllers decide when it comes back — panel open / profile hover).
 local CHROME_RESTORE = { "LobbyHUD", "LobbyInfoHud", "ShopUI", "KartUI", "Import1" }
-local CHROME_HIDE_ONLY = { "KartShowcase", "PlayerProfileUI" }
+-- KartShowcase is intentionally NOT here: it's a full-screen showroom HUD that its own controller
+-- opens via UI.setHidden("showcase", true) — force-hiding it would fight that.
+local CHROME_HIDE_ONLY = { "PlayerProfileUI" }
 
 local pg: Instance? = nil
 local hideSources: { [string]: true } = {}
+local initialized = false
 
 local function gui(): Instance?
 	pg = pg or player:FindFirstChild("PlayerGui")
@@ -130,8 +133,14 @@ local function watchFolder(node: Instance)
 	end
 end
 
--- Called once by UIController (Init phase, before panels' Start-phase lookups).
+-- Called ONCE from ClientInit, BEFORE ModuleLoader.Start — so the watcher is connected and the
+-- existing ScreenGuis are hoisted before any controller's Init does playerGui:WaitForChild.
+-- Idempotent (a stray second call is a no-op).
 function UI.init()
+	if initialized then
+		return
+	end
+	initialized = true
 	local g = player:WaitForChild("PlayerGui")
 	pg = g
 	for _, node in g:GetChildren() do

@@ -1,0 +1,546 @@
+--!nonstrict
+--@title: PreviewKit
+--[[@description:
+	Client preview primitives for the Garage ability previews (used by AbilityPreviews). Reuses
+	Abilities.Util.VFX where possible. Everything self-cleans and is safe on the SPINNING showroom
+	kart: scale / transparency / colour / child-parts survive the turntable PivotTo; loose props +
+	particles spawn in world space; a vertical hop routes through ctx.setOffset (the garage's spin
+	applies it). "Target" abilities fire toward the camera (camDir) since there's no real target.
+]]
+
+local TweenService = game:GetService("TweenService")
+local Workspace = game:GetService("Workspace")
+local RunService = game:GetService("RunService")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+
+local VFX = require(ReplicatedStorage.Scripts.Abilities.Util.VFX)
+
+local CollectionService = game:GetService("CollectionService")
+
+-- Everything a preview spawns is tagged so the next preview can wipe it instantly (see
+-- AbilityPreviews.play), and auto-destroys after its own lifetime.
+local PREVIEW_TAG = "AbilityPreviewFX"
+local function perish(inst: Instance, after: number)
+	CollectionService:AddTag(inst, PREVIEW_TAG)
+	task.delay(after, function()
+		if inst.Parent then
+			inst:Destroy()
+		end
+	end)
+end
+
+local PreviewKit = {}
+PreviewKit.TAG = PREVIEW_TAG
+
+local function info(kart: Model): (Vector3, Vector3)
+	local cf, size = kart:GetBoundingBox()
+	return cf.Position, size
+end
+
+-- Horizontal direction from the kart toward the camera (for projectiles/beams).
+function PreviewKit.camDir(kart: Model): Vector3
+	local cam = Workspace.CurrentCamera
+	local pos = info(kart)
+	if not cam then
+		return Vector3.zAxis
+	end
+	local d = cam.CFrame.Position - pos
+	d = Vector3.new(d.X, 0, d.Z)
+	return if d.Magnitude < 0.1 then Vector3.zAxis else d.Unit
+end
+
+local function tweenScalar(get, set, to, dur, hold, back)
+	local nv = Instance.new("NumberValue")
+	nv.Value = get()
+	local conn = nv.Changed:Connect(set)
+	local up = TweenService:Create(nv, TweenInfo.new(dur, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), { Value = to })
+	up.Completed:Once(function()
+		if back == nil then
+			conn:Disconnect()
+			nv:Destroy()
+			return
+		end
+		task.delay(hold or 0, function()
+			local dn = TweenService:Create(nv, TweenInfo.new(dur, Enum.EasingStyle.Quad), { Value = back })
+			dn.Completed:Once(function()
+				conn:Disconnect()
+				nv:Destroy()
+			end)
+			dn:Play()
+		end)
+	end)
+	up:Play()
+end
+
+-- TRANSFORMS ON THE KART (survive the spin) ---------------------------------
+
+function PreviewKit.scale(kart: Model, to: number, dur: number?, hold: number?)
+	tweenScalar(function()
+		return kart:GetScale()
+	end, function(v)
+		kart:ScaleTo(v)
+	end, to, dur or 0.4, hold or 0.6, 1)
+end
+
+function PreviewKit.fade(kart: Model, to: number, dur: number?, hold: number?)
+	local parts = {}
+	for _, d in kart:GetDescendants() do
+		if d:IsA("BasePart") then
+			table.insert(parts, d)
+		end
+	end
+	tweenScalar(function()
+		return 0
+	end, function(v)
+		for _, p in parts do
+			p.LocalTransparencyModifier = v
+		end
+	end, to, dur or 0.4, hold or 0.7, 0)
+end
+
+function PreviewKit.flash(kart: Model, color: Color3, dur: number?)
+	VFX.kartFlash(kart, color, dur or 0.9)
+end
+
+function PreviewKit.tint(kart: Model, color: Color3, material: Enum.Material?, dur: number?)
+	for _, d in kart:GetDescendants() do
+		if d:IsA("BasePart") and (d.Name == "Body" or d.Name:match("^Rim")) then
+			local oc, om = d.Color, d.Material
+			d.Color = color
+			if material then
+				d.Material = material
+			end
+			task.delay(dur or 1.1, function()
+				if d.Parent then
+					d.Color = oc
+					d.Material = om
+				end
+			end)
+		end
+	end
+end
+
+function PreviewKit.bubble(kart: Model, color: Color3, dur: number?)
+	local _, size = info(kart)
+	local b = Instance.new("Part")
+	b.Shape = Enum.PartType.Ball
+	b.Size = Vector3.one * (math.max(size.X, size.Z) * 1.7)
+	b.Anchored = true
+	b.CanCollide = false
+	b.CanQuery = false
+	b.CanTouch = false
+	b.Color = color
+	b.Material = Enum.Material.ForceField
+	b.Transparency = 0.3
+	b.CFrame = kart:GetPivot()
+	b.Parent = kart -- child of the model → rides the spin
+	TweenService:Create(b, TweenInfo.new(dur or 1.2, Enum.EasingStyle.Quad), { Transparency = 1 }):Play()
+	perish(b, (dur or 1.2) + 0.2)
+end
+
+-- WORLD-SPACE EFFECTS AT THE KART -------------------------------------------
+
+-- color ground ring; fromR>toR contracts (pull-in), else expands.
+function PreviewKit.ring(kart: Model, color: Color3, fromR: number?, toR: number?, dur: number?)
+	local pos, size = info(kart)
+	VFX.burstRing(Vector3.new(pos.X, pos.Y - size.Y * 0.4, pos.Z), color, fromR or 1, toR or math.max(size.X, size.Z) * 3, dur or 0.7)
+end
+
+function PreviewKit.sphere(kart: Model, color: Color3, fromS: number?, toS: number?, dur: number?)
+	local pos, size = info(kart)
+	VFX.burstSphere(pos, color, fromS or 0.5, toS or math.max(size.X, size.Z) * 2, dur or 0.6)
+end
+
+function PreviewKit.burst(kart: Model, color: Color3, count: number?, o)
+	o = o or {}
+	local pos = info(kart)
+	local host = Instance.new("Part")
+	host.Size = Vector3.one
+	host.Transparency = 1
+	host.Anchored = true
+	host.CanCollide = false
+	host.CanQuery = false
+	host.CanTouch = false
+	host.CFrame = CFrame.new(o.at or pos)
+	host.Parent = workspace
+	local a = Instance.new("Attachment")
+	a.Parent = host
+	local pe = Instance.new("ParticleEmitter")
+	pe.Color = ColorSequence.new(color, color:Lerp(Color3.new(1, 1, 1), 0.6))
+	pe.Size = NumberSequence.new({ NumberSequenceKeypoint.new(0, o.size or 2.2), NumberSequenceKeypoint.new(1, 0) })
+	pe.Transparency = NumberSequence.new({ NumberSequenceKeypoint.new(0, 0.05), NumberSequenceKeypoint.new(1, 1) })
+	pe.Lifetime = NumberRange.new(o.lifeMin or 0.4, o.lifeMax or 0.9)
+	pe.Speed = NumberRange.new(o.speedMin or 12, o.speedMax or 22)
+	pe.SpreadAngle = o.spread or Vector2.new(180, 180)
+	pe.Acceleration = o.accel or Vector3.zero
+	pe.Rate = 0
+	pe.LightEmission = o.light or 0.6
+	pe.Rotation = NumberRange.new(0, 360)
+	pe.Parent = a
+	pe:Emit(count or 40)
+	perish(host, (o.lifeMax or 0.9) + 0.5)
+end
+
+-- flying neon cubes (shockwave debris)
+function PreviewKit.debris(kart: Model, color: Color3, count: number?)
+	local pos, size = info(kart)
+	for i = 1, count or 12 do
+		local p = Instance.new("Part")
+		p.Size = Vector3.one * (1 + math.random() * 1.5)
+		p.Color = color
+		p.Material = Enum.Material.Neon
+		p.Anchored = true
+		p.CanCollide = false
+		p.CanQuery = false
+		p.CanTouch = false
+		p.CFrame = CFrame.new(pos)
+		p.Parent = workspace
+		local dir = Vector3.new(math.cos(i), 0.3 + math.random() * 0.5, math.sin(i)).Unit
+		local dest = pos + dir * (size.X * 3 + math.random() * 8)
+		TweenService:Create(p, TweenInfo.new(0.7, Enum.EasingStyle.Quad), {
+			CFrame = CFrame.new(dest) * CFrame.Angles(math.random() * 6, math.random() * 6, 0),
+			Transparency = 1,
+		}):Play()
+		perish(p, 0.9)
+	end
+end
+
+-- floating neon orb above/at the kart (black hole / UFO / magnet rig)
+function PreviewKit.orb(kart: Model, color: Color3, o)
+	o = o or {}
+	local pos, size = info(kart)
+	local at = pos + Vector3.new(0, o.up or size.Y * 1.3, 0)
+	local orb = Instance.new("Part")
+	orb.Shape = Enum.PartType.Ball
+	orb.Material = Enum.Material.Neon
+	orb.Color = color
+	orb.Anchored = true
+	orb.CanCollide = false
+	orb.CanQuery = false
+	orb.CanTouch = false
+	orb.Size = Vector3.one * 0.5
+	orb.CFrame = CFrame.new(at)
+	orb.Parent = workspace
+	TweenService:Create(orb, TweenInfo.new(0.35, Enum.EasingStyle.Back), { Size = Vector3.one * (o.size or 5) }):Play()
+	PreviewKit.burst(kart, color, 30, { at = at, speedMin = 3, speedMax = 9, lifeMax = 0.8 })
+	local hold = o.hold or 0.85
+	if o.collapse ~= false then
+		task.delay(hold, function()
+			if orb.Parent then
+				TweenService:Create(orb, TweenInfo.new(0.4, Enum.EasingStyle.Quad), { Size = Vector3.one * 0.1, Transparency = 1 }):Play()
+			end
+		end)
+	else
+		task.delay(hold, function()
+			if orb.Parent then
+				TweenService:Create(orb, TweenInfo.new(0.4), { Transparency = 1 }):Play()
+			end
+		end)
+	end
+	perish(orb, hold + 0.6)
+end
+
+function PreviewKit.balloons(kart: Model)
+	local pos, size = info(kart)
+	local top = pos + Vector3.new(0, size.Y * 0.5, 0)
+	local cols = { Color3.fromRGB(255, 90, 90), Color3.fromRGB(90, 160, 255), Color3.fromRGB(255, 210, 80), Color3.fromRGB(120, 230, 120), Color3.fromRGB(220, 120, 255) }
+	for i = 1, 5 do
+		local off = Vector3.new(math.cos(i * 1.3) * size.X * 0.35, 0, math.sin(i * 1.3) * size.Z * 0.35)
+		local b = Instance.new("Part")
+		b.Shape = Enum.PartType.Ball
+		b.Size = Vector3.one * 2.2
+		b.Color = cols[(i - 1) % #cols + 1]
+		b.Material = Enum.Material.SmoothPlastic
+		b.Anchored = true
+		b.CanCollide = false
+		b.CanQuery = false
+		b.CanTouch = false
+		b.CFrame = CFrame.new(top + off)
+		b.Parent = workspace
+		TweenService:Create(b, TweenInfo.new(1.2, Enum.EasingStyle.Quad), { CFrame = CFrame.new(top + off + Vector3.new(0, 9, 0)), Transparency = 1, Size = Vector3.one }):Play()
+		perish(b, 1.4)
+	end
+end
+
+-- a ghosted duplicate of the kart beside it, then fades (CloneCar / FreakyFriday)
+function PreviewKit.clone(kart: Model, o)
+	o = o or {}
+	local _, size = info(kart)
+	local toCam = PreviewKit.camDir(kart)
+	local side = Vector3.new(-toCam.Z, 0, toCam.X) -- horizontal, perpendicular to view
+	local c = kart:Clone()
+	for _, d in c:GetDescendants() do
+		if d:IsA("BasePart") then
+			d.Anchored = true
+			d.CanCollide = false
+			d.CanQuery = false
+			d.CanTouch = false
+		end
+	end
+	c.Parent = workspace
+	-- Solid same-colour twins placed BEHIND the kart (away from camera) + staggered to a side. Lock
+	-- the pose into the kart's LOCAL frame, then track its pivot each frame so they RIDE the kart.
+	local pose = kart:GetPivot() + (-toCam) * (size.Z * 0.85 + 2) + side * (o.dist or size.X * 0.9)
+	local rel = kart:GetPivot():ToObjectSpace(pose)
+	local conn
+	conn = RunService.RenderStepped:Connect(function()
+		if c.Parent and kart.Parent then
+			c:PivotTo(kart:GetPivot() * rel)
+		elseif conn then
+			conn:Disconnect()
+		end
+	end)
+	local life = (o.hold or 0.9) + 0.6
+	task.delay(o.hold or 0.9, function()
+		for _, d in c:GetDescendants() do
+			if d:IsA("BasePart") then
+				TweenService:Create(d, TweenInfo.new(0.4), { Transparency = 1 }):Play()
+			end
+		end
+	end)
+	task.delay(life, function()
+		if conn then
+			conn:Disconnect()
+		end
+	end)
+	perish(c, life)
+	return c
+end
+
+-- a part that flies out (toward camera by default) and bursts at the end
+function PreviewKit.projectile(kart: Model, color: Color3, o)
+	o = o or {}
+	local pos, size = info(kart)
+	local start = pos + Vector3.new(0, o.up or 1, 0)
+	local dir = o.dir or PreviewKit.camDir(kart)
+	local dest = start + dir * (o.dist or (size.X * 3))
+	local p = Instance.new("Part")
+	p.Shape = o.shape or Enum.PartType.Ball
+	p.Size = o.size or (Vector3.one * 2)
+	p.Color = color
+	p.Material = o.material or Enum.Material.Neon
+	p.Anchored = true
+	p.CanCollide = false
+	p.CanQuery = false
+	p.CanTouch = false
+	p.CFrame = CFrame.new(start, dest)
+	p.Parent = workspace
+	local a0 = Instance.new("Attachment")
+	a0.Position = Vector3.new(0, 0, 0.6)
+	a0.Parent = p
+	local a1 = Instance.new("Attachment")
+	a1.Position = Vector3.new(0, 0, -0.6)
+	a1.Parent = p
+	local tr = Instance.new("Trail")
+	tr.Attachment0 = a0
+	tr.Attachment1 = a1
+	tr.Color = ColorSequence.new(color)
+	tr.Lifetime = 0.3
+	tr.Transparency = NumberSequence.new(0, 1)
+	tr.Parent = p
+	local dur = o.dur or 0.4
+	TweenService:Create(p, TweenInfo.new(dur, Enum.EasingStyle.Linear), { CFrame = CFrame.new(dest, dest + dir) }):Play()
+	task.delay(dur, function()
+		if p.Parent then
+			VFX.burstSphere(dest, color, 1, o.boom or 7, 0.4)
+			p:Destroy()
+		end
+	end)
+	perish(p, dur + 0.6)
+end
+
+-- a neon beam from the kart toward the camera (or o.dir), fading out
+function PreviewKit.beam(kart: Model, color: Color3, o)
+	o = o or {}
+	local pos = info(kart)
+	local dir = o.dir or PreviewKit.camDir(kart)
+	local len = o.len or 30
+	local mid = pos + dir * (len / 2)
+	local up = if math.abs(dir.Y) > 0.9 then Vector3.xAxis else Vector3.yAxis
+	local b = Instance.new("Part")
+	b.Shape = Enum.PartType.Cylinder
+	b.Material = Enum.Material.Neon
+	b.Color = color
+	b.Size = Vector3.new(len, o.thick or 0.6, o.thick or 0.6)
+	b.CFrame = CFrame.fromMatrix(mid, dir, up) -- long axis (local X) along dir
+	b.Anchored = true
+	b.CanCollide = false
+	b.CanQuery = false
+	b.CanTouch = false
+	b.Transparency = 0.1
+	b.Parent = workspace
+	TweenService:Create(b, TweenInfo.new(o.dur or 0.4, Enum.EasingStyle.Quad), { Transparency = 1 }):Play()
+	perish(b, (o.dur or 0.4) + 0.2)
+end
+
+-- drop a prop behind the kart (wall / crate / strip / mine), then fade it out
+function PreviewKit.prop(kart: Model, o)
+	o = o or {}
+	local pos, size = info(kart)
+	local dir = o.dir or -PreviewKit.camDir(kart) -- behind = away from camera
+	local sz = o.size or Vector3.new(6, 6, 1)
+	local at = pos + dir * (o.back or size.X * 1.5)
+	local p = Instance.new("Part")
+	p.Size = sz
+	p.Color = o.color or Color3.fromRGB(150, 110, 70)
+	p.Material = o.material or Enum.Material.Wood
+	p.Anchored = true
+	p.CanCollide = false
+	p.CanQuery = false
+	p.CanTouch = false
+	p.CFrame = CFrame.new(Vector3.new(at.X, pos.Y - size.Y * 0.4 + sz.Y / 2, at.Z))
+	p.Transparency = 1
+	p.Parent = workspace
+	TweenService:Create(p, TweenInfo.new(0.18), { Transparency = 0 }):Play()
+	local life = o.life or 1.5
+	task.delay(life, function()
+		if p.Parent then
+			TweenService:Create(p, TweenInfo.new(0.4), { Transparency = 1 }):Play()
+		end
+	end)
+	perish(p, life + 0.6)
+	return p
+end
+
+-- CHOREOGRAPHY (kart motion via the garage spin offset — gives previews personality) -----------
+-- All routed through one RenderStepped animator with a LATEST-WINS token: starting a new motion
+-- cancels the previous one (so sequential choreography via task.delay never leaves a stuck pose).
+-- For SIMULTANEOUS motion, write one PreviewKit.anim(setOffset, dur, fn) returning a combined CFrame.
+
+PreviewKit._animToken = 0
+
+function PreviewKit.anim(setOffset, dur: number, fn: (number, number) -> CFrame)
+	if not setOffset then
+		return
+	end
+	PreviewKit._animToken += 1
+	local token = PreviewKit._animToken
+	local el = 0
+	local conn
+	conn = RunService.RenderStepped:Connect(function(dt)
+		if PreviewKit._animToken ~= token then
+			conn:Disconnect()
+			return
+		end
+		el += dt
+		local a = math.min(el / dur, 1)
+		local ok, cf = pcall(fn, a, el)
+		setOffset(if ok and typeof(cf) == "CFrame" then cf else CFrame.identity)
+		if el >= dur then
+			if PreviewKit._animToken == token then
+				setOffset(CFrame.identity)
+			end
+			conn:Disconnect()
+		end
+	end)
+end
+
+-- single up-and-down hop
+function PreviewKit.hop(setOffset, height: number?, dur: number?)
+	local h = height or 8
+	PreviewKit.anim(setOffset, dur or 0.5, function(a)
+		return CFrame.new(0, math.sin(a * math.pi) * h, 0)
+	end)
+end
+
+-- springy multi-bounce that decays (pogo / landing)
+function PreviewKit.bounce(setOffset, height: number?, count: number?, dur: number?)
+	local h, c = height or 8, count or 3
+	PreviewKit.anim(setOffset, dur or 0.9, function(a)
+		return CFrame.new(0, math.abs(math.sin(a * math.pi * c)) * h * (1 - a), 0)
+	end)
+end
+
+-- side-to-side rocking that settles (balloons sway, mini wobble)
+function PreviewKit.wobble(setOffset, deg: number?, dur: number?)
+	local d = deg or 8
+	PreviewKit.anim(setOffset, dur or 1.0, function(a, el)
+		return CFrame.Angles(0, 0, math.sin(el * 10) * math.rad(d) * (1 - a))
+	end)
+end
+
+-- rapid jitter that decays (impacts, explosions, magnetic buzz)
+function PreviewKit.shake(setOffset, intensity: number?, dur: number?)
+	local i = intensity or 1.5
+	PreviewKit.anim(setOffset, dur or 0.45, function(a)
+		local m = (1 - a) * i
+		return CFrame.new((math.random() - 0.5) * m, (math.random() - 0.5) * m, 0)
+			* CFrame.Angles(0, 0, (math.random() - 0.5) * math.rad(m * 6))
+	end)
+end
+
+-- tilt to a pose, hold, return (anticipation / nose-up / lean-back recoil)
+function PreviewKit.lean(setOffset, pitchDeg: number?, rollDeg: number?, dur: number?, hold: number?)
+	local px, rz, d, hd = math.rad(pitchDeg or 0), math.rad(rollDeg or 0), dur or 0.25, hold or 0.4
+	PreviewKit.anim(setOffset, d * 2 + hd, function(_, el)
+		local t
+		if el < d then
+			t = el / d
+		elseif el < d + hd then
+			t = 1
+		else
+			t = math.max(0, 1 - (el - d - hd) / d)
+		end
+		return CFrame.Angles(px * t, 0, rz * t)
+	end)
+end
+
+function PreviewKit.highlight(kart: Model, color: Color3)
+	local hl = Instance.new("Highlight")
+	hl.FillColor = color
+	hl.OutlineColor = color
+	hl.FillTransparency = 0.45
+	hl.OutlineTransparency = 0
+	hl.Adornee = kart
+	hl.Parent = kart
+	TweenService:Create(hl, TweenInfo.new(0.8, Enum.EasingStyle.Quad), { FillTransparency = 1, OutlineTransparency = 1 }):Play()
+	perish(hl, 1)
+end
+
+-- CAMERA CHOREOGRAPHY — drives the garage's camera offset/FOV (camera-local) the same latest-wins
+-- way as the kart animator. fn(a, el) returns (CFrame offset, number fovDelta).
+PreviewKit._camToken = 0
+
+function PreviewKit.camAnim(setCam, dur: number, fn: (number, number) -> (CFrame, number))
+	if not setCam then
+		return
+	end
+	PreviewKit._camToken += 1
+	local token = PreviewKit._camToken
+	local el = 0
+	local conn
+	conn = RunService.RenderStepped:Connect(function(dt)
+		if PreviewKit._camToken ~= token then
+			conn:Disconnect()
+			return
+		end
+		el += dt
+		local a = math.min(el / dur, 1)
+		local ok, cf, fov = pcall(fn, a, el)
+		setCam(if ok and typeof(cf) == "CFrame" then cf else CFrame.identity, if ok and type(fov) == "number" then fov else 0)
+		if el >= dur then
+			if PreviewKit._camToken == token then
+				setCam(CFrame.identity, 0)
+			end
+			conn:Disconnect()
+		end
+	end)
+end
+
+-- cancel any running camera shot + snap back to the hero framing (call on each new preview)
+function PreviewKit.camStop(setCam)
+	PreviewKit._camToken += 1
+	if setCam then
+		setCam(CFrame.identity, 0)
+	end
+end
+
+-- cancel any running kart motion + snap the spin offset back to identity (call on each new preview)
+function PreviewKit.animStop(setOffset)
+	PreviewKit._animToken += 1
+	if setOffset then
+		setOffset(CFrame.identity)
+	end
+end
+
+return PreviewKit

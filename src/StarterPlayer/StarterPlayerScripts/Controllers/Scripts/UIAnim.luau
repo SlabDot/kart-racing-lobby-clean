@@ -34,6 +34,10 @@ end
 
 function UIAnim.bindButton(button: GuiButton, opts: { hover: number?, press: number? }?): () -> ()
 	opts = opts or {}
+	-- Authored buttons sometimes ship with Active=false, which silently blocks Activated (the
+	-- press anim still fires via InputBegan, so it looks responsive but does nothing). Anything we
+	-- bind feedback to is meant to be clicked, so force it interactive.
+	button.Active = true
 	local hover = opts.hover or HOVER_SCALE
 	local press = opts.press or PRESS_SCALE
 	local scale = ensureScale(button)

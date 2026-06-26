@@ -21,6 +21,11 @@ return Runtime.compile({
 	Cooldown = 7.0,
 	Shape = "trap",
 
+	Preview = function(kart, kit, ctx)
+		kit.prop({ size = Vector3.new(21, 0.4, 1.4), color = Color3.fromRGB(180, 180, 195), material = Enum.Material.Metal, back = CONFIG.DropBehindStuds, life = 2.2 })
+		kit.authored("behind")
+	end,
+
 	Steps = {
 		{ prim = "trap", on = "client",
 			behindStuds = CONFIG.DropBehindStuds,
