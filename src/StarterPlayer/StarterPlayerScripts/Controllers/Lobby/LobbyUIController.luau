@@ -15,12 +15,13 @@ local Network = require(Shared.Network)
 local QuestConfig = require(Config.QuestConfig)
 local ItemConfig = require(Config.ItemConfig)
 local ItemShopConfig = require(Config.ItemShopConfig)
+local KartShopConfig = require(Config.KartShopConfig)
 local KartConfigs = require(Shared.Kart.Config.KartConfigs)
 
-local DataController = require(script.Parent.DataController)
-local InteractionController = require(script.Parent.InteractionController)
+local DataController = require(script.Parent.Parent.DataController)
+local InteractionController = require(script.Parent.Parent.InteractionController)
 local KartShowcaseController = require(script.Parent.KartShowcaseController)
-local UIAnim = require(script.Parent:WaitForChild("Scripts"):WaitForChild("UIAnim"))
+local UIAnim = require(script.Parent.Parent:WaitForChild("Scripts"):WaitForChild("UIAnim"))
 
 local LobbyUIController = {}
 
@@ -214,12 +215,9 @@ local function repaintShop()
 	end
 end
 
--- Crate-open reveal, centered over the panel.
-local function reveal(itemId: string, qty: number)
-	local item = ItemConfig.get(itemId)
-	if not item then
-		return
-	end
+-- Crate-open reveal, centered over the panel. `iconColor` (a skin swatch) is shown instead of an
+-- emoji icon when provided.
+local function showReward(iconText: string, name: string, tier: string, tierColor: Color3, iconColor: Color3?)
 	local overlay = Instance.new("Frame")
 	overlay.Size = UDim2.fromScale(1, 1)
 	overlay.BackgroundColor3 = Color3.new(0, 0, 0)
@@ -236,7 +234,7 @@ local function reveal(itemId: string, qty: number)
 	Instance.new("UICorner").Parent = card
 	local stroke = Instance.new("UIStroke")
 	stroke.Thickness = 3
-	stroke.Color = ItemConfig.rarityColor(item.rarity)
+	stroke.Color = tierColor
 	stroke.Parent = card
 	local function lbl(text, y, h, color, font)
 		local l = Instance.new("TextLabel")
@@ -251,9 +249,20 @@ local function reveal(itemId: string, qty: number)
 		l.Parent = card
 	end
 	lbl("You got", 18, 20, Color3.fromRGB(190, 195, 210), Enum.Font.Gotham)
-	lbl(item.icon, 46, 90, Color3.new(1, 1, 1), Enum.Font.GothamBold)
-	lbl(`{item.name}{if qty > 1 then ` x{qty}` else ""}`, 148, 26, Color3.new(1, 1, 1), Enum.Font.GothamBold)
-	lbl(item.rarity, 180, 18, ItemConfig.rarityColor(item.rarity), Enum.Font.GothamMedium)
+	if iconColor then
+		local sw = Instance.new("Frame")
+		sw.AnchorPoint = Vector2.new(0.5, 0)
+		sw.Position = UDim2.fromScale(0.5, 0.2)
+		sw.Size = UDim2.fromOffset(76, 76)
+		sw.BackgroundColor3 = iconColor
+		sw.ZIndex = 102
+		Instance.new("UICorner").Parent = sw
+		sw.Parent = card
+	else
+		lbl(iconText, 46, 90, Color3.new(1, 1, 1), Enum.Font.GothamBold)
+	end
+	lbl(name, 148, 26, Color3.new(1, 1, 1), Enum.Font.GothamBold)
+	lbl(tier, 180, 18, tierColor, Enum.Font.GothamMedium)
 	task.delay(3.5, function()
 		if overlay.Parent then
 			overlay:Destroy()
@@ -264,6 +273,22 @@ local function reveal(itemId: string, qty: number)
 			overlay:Destroy()
 		end
 	end)
+end
+
+local function reveal(itemId: string, qty: number)
+	local item = ItemConfig.get(itemId)
+	if not item then
+		return
+	end
+	showReward(item.icon, `{item.name}{if qty > 1 then ` x{qty}` else ""}`, item.rarity, ItemConfig.rarityColor(item.rarity))
+end
+
+local function revealSkin(skinId: string)
+	local skin = KartShopConfig.skinById(skinId)
+	if not skin then
+		return
+	end
+	showReward("", `{skin.Name} Skin`, "KART SKIN", skin.Color, skin.Color)
 end
 
 -- KARTS ---------------------------------------------------------------------
@@ -545,8 +570,12 @@ function LobbyUIController:Start()
 	end)
 	Network.OnClientEvent("ShopResult"):Connect(repaintShop)
 	Network.OnClientEvent("InventoryResult"):Connect(function(action, ok, _reason, extra)
-		if ok and action == "open" and type(extra) == "table" and extra.itemId then
-			reveal(extra.itemId, extra.qty or 1)
+		if ok and action == "open" and type(extra) == "table" then
+			if extra.skin then
+				revealSkin(extra.skin)
+			elseif extra.itemId then
+				reveal(extra.itemId, extra.qty or 1)
+			end
 		end
 		repaintShop()
 	end)

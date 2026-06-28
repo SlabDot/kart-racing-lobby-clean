@@ -11,8 +11,8 @@ local Shared = ReplicatedStorage.Scripts
 local Network = require(Shared.Network)
 local KartConfigs = require(Shared.Kart.Config.KartConfigs)
 
-local DataController = require(script.Parent.DataController)
-local InteractionController = require(script.Parent.InteractionController)
+local DataController = require(script.Parent.Parent.DataController)
+local InteractionController = require(script.Parent.Parent.InteractionController)
 
 local KartSwitchPanel = {}
 

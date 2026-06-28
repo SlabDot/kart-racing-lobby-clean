@@ -13,8 +13,8 @@ local Network = require(Shared.Network)
 local AbilityConfigs = require(Shared.Abilities)
 local AbilitySlotConfig = require(Shared.Abilities.Util.AbilitySlotConfig)
 
-local DataController = require(script.Parent.DataController)
-local InteractionController = require(script.Parent.InteractionController)
+local DataController = require(script.Parent.Parent.DataController)
+local InteractionController = require(script.Parent.Parent.InteractionController)
 
 local AbilitySwitchPanel = {}
 

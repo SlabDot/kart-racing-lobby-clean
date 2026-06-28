@@ -22,6 +22,7 @@ local CrateConfig = require(Config.CrateConfig)
 
 local ServerScriptService = game:GetService("ServerScriptService")
 local DataService = require(ServerScriptService.Services.DataService)
+local KartShopService = require(ServerScriptService.Services.KartShopService)
 
 local InventoryService = {}
 
@@ -79,8 +80,10 @@ function InventoryService:UseItem(player: Player, itemId: string): boolean
 	return true
 end
 
--- Consume one crate, roll a single weighted drop, grant it. Returns (ok, reason, wonItemId, qty).
-function InventoryService:OpenCrate(player: Player, crateId: string): (boolean, string?, string?, number?)
+-- Consume one crate, roll a single weighted drop, grant it. A drop is either an inventory item
+-- (itemId) or a kart skin (skin). Returns (ok, reason, extra) where extra describes the reward
+-- for the client reveal: { itemId, qty } or { skin }.
+function InventoryService:OpenCrate(player: Player, crateId: string): (boolean, string?, { [string]: any }?)
 	local drops = CrateConfig.dropsFor(crateId)
 	if not drops or #drops == 0 then
 		return false, "not-a-crate"
@@ -101,9 +104,13 @@ function InventoryService:OpenCrate(player: Player, crateId: string): (boolean, 
 			break
 		end
 	end
+	if chosen.skin then
+		KartShopService.GrantSkin(player, chosen.skin)
+		return true, nil, { skin = chosen.skin }
+	end
 	local qty = math.random(chosen.min or 1, chosen.max or 1)
 	self:AddItem(player, chosen.itemId, qty)
-	return true, nil, chosen.itemId, qty
+	return true, nil, { itemId = chosen.itemId, qty = qty }
 end
 
 function InventoryService:Init()
@@ -117,9 +124,9 @@ function InventoryService:Start()
 		if type(crateId) ~= "string" then
 			return
 		end
-		local ok, reasonOrNil, wonItem, qty = self:OpenCrate(player, crateId)
+		local ok, reasonOrNil, extra = self:OpenCrate(player, crateId)
 		if ok then
-			reply(player, "open", true, nil, { itemId = wonItem, qty = qty })
+			reply(player, "open", true, nil, extra)
 		else
 			reply(player, "open", false, reasonOrNil)
 		end

@@ -13,7 +13,7 @@ local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local Network = require(ReplicatedStorage.Scripts.Network)
 local KartConfigs = require(ReplicatedStorage.Scripts.Kart.Config.KartConfigs)
 local AbilityConfigs = require(ReplicatedStorage.Scripts.Abilities)
-local Blur = require(script.Parent:WaitForChild("Scripts"):WaitForChild("Blur"))
+local Blur = require(script.Parent.Parent:WaitForChild("Scripts"):WaitForChild("Blur"))
 
 local PlayerProfileController = {}
 

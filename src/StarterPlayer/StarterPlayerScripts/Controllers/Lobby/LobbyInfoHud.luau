@@ -8,7 +8,7 @@ local Players = game:GetService("Players")
 local UserInputService = game:GetService("UserInputService")
 local GuiService = game:GetService("GuiService")
 
-local DataController = require(script.Parent.DataController)
+local DataController = require(script.Parent.Parent.DataController)
 
 local LobbyInfoHud = {}
 

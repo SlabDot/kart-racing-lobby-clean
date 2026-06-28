@@ -1,15 +1,13 @@
 --@title: AbilityLoadoutPanel
 --[[@description:
 	The ABILITIES half of the Garage (toggled by KartShowcaseController's KARTS/ABILITIES tabs). A
-	bottom codex card: a Q/E/R slot bar, a detail panel describing the selected ability (icon, name,
-	full description, cooldown, shape), an ability grid, and PREVIEW / EQUIP-BUY buttons. Selecting
-	an ability previews its REAL effect on whichever kart is currently on the stand (scale/fade/
-	tint/bubble that survive the turntable spin, plus staged VFX + sound + a shape-tinted highlight)
-	— so you see what it does on any kart before you commit. Reads the profile via DataController;
-	equips/buys over AbilityEquipRequest / AbilityBuyRequest.
+	preview-only codex: a detail panel describing the selected ability (icon, name, full
+	description, cooldown, shape) and a rail of the player's UNLOCKED abilities. Selecting one
+	previews its REAL effect on the kart on the focused stand. Abilities are NOT equipped here —
+	that happens in-match (the Selection phase); the lobby only lets you browse/preview what you own.
 
 	Driven by KartShowcaseController: show(getKart) / hide() / setMode(abilities) / onKartChanged().
-	getKart returns the live center kart (dependency-injected — no circular require).
+	getKart returns the focused kart (dependency-injected — no circular require).
 ]]
 
 local Players = game:GetService("Players")
@@ -17,13 +15,10 @@ local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local TweenService = game:GetService("TweenService")
 
 local Shared = ReplicatedStorage.Scripts
-local Config = ReplicatedStorage.Config
-local Network = require(Shared.Network)
 local AbilityConfigs = require(Shared.Abilities)
-local AbilityShopConfig = require(Config.AbilityShopConfig)
-local DataController = require(script.Parent.DataController)
-local UIAnim = require(script.Parent:WaitForChild("Scripts"):WaitForChild("UIAnim"))
-local AbilityPreviews = require(script.Parent:WaitForChild("Scripts"):WaitForChild("AbilityPreviews"))
+local DataController = require(script.Parent.Parent.DataController)
+local UIAnim = require(script.Parent.Parent:WaitForChild("Scripts"):WaitForChild("UIAnim"))
+local AbilityPreviews = require(script.Parent.Parent:WaitForChild("Scripts"):WaitForChild("AbilityPreviews"))
 
 local AbilityLoadoutPanel = {}
 
@@ -35,10 +30,7 @@ local SEL = Color3.fromRGB(46, 58, 84)
 local LINE = Color3.fromRGB(70, 80, 112)
 local TEXT = Color3.fromRGB(236, 240, 250)
 local SUBTLE = Color3.fromRGB(150, 158, 180)
-local GOLD = Color3.fromRGB(245, 205, 90)
-local GREEN = Color3.fromRGB(100, 215, 140)
 local BLUE = Color3.fromRGB(90, 150, 250)
-local RED = Color3.fromRGB(225, 95, 95)
 local SHAPE_COLOR = {
 	self = Color3.fromRGB(100, 200, 130),
 	trap = Color3.fromRGB(230, 170, 70),
@@ -47,7 +39,6 @@ local SHAPE_COLOR = {
 }
 local SHAPE_LABEL = { self = "SELF", trap = "TRAP", aoe = "AREA", nearest = "TARGET" }
 
-local SLOT_KEYS = { "Q", "E", "R" }
 local UI_TWEEN = TweenInfo.new(0.22, Enum.EasingStyle.Quint, Enum.EasingDirection.Out)
 
 local roster: { string } = {}
@@ -56,12 +47,10 @@ local setOffset: ((CFrame) -> ())? = nil -- garage applies this to the spinning 
 local holdFacing: ((number, number?) -> ())? = nil -- garage freezes the spin + faces the camera for a preview
 local setCam: ((CFrame?, number?) -> ())? = nil -- garage applies a camera dolly/shake/lens for a preview
 local shown = false
-local activeSlot = 1
 local selectedId: string? = nil
 
 local screen: ScreenGui
 local card: Frame
-local slotChips: { TextButton } = {}
 local cards: { [string]: TextButton } = {}
 local grid: ScrollingFrame
 local dIcon: TextLabel
@@ -70,13 +59,9 @@ local dDesc: TextLabel
 local dCooldown: TextLabel
 local dShape: TextLabel
 local previewBtn: TextButton
-local actionBtn: TextButton
 
 -- DATA ----------------------------------------------------------------------
 
-local function coins(): number
-	return tonumber(DataController:Get("Coins")) or 0
-end
 local function ownedSet(): { [string]: boolean }
 	local set = {}
 	local owned = DataController:Get("OwnedAbilities")
@@ -87,20 +72,17 @@ local function ownedSet(): { [string]: boolean }
 	end
 	return set
 end
-local function equipped(): { string }
-	local e = DataController:Get("EquippedAbilities")
-	return if type(e) == "table" then e else {}
-end
-local function priceOf(id: string): number
-	return (AbilityShopConfig.Prices :: any)[id] or AbilityShopConfig.DefaultPrice
-end
-local function slotOf(id: string): number?
-	for i, e in equipped() do
-		if e == id then
-			return i
+-- The unlocked abilities, in the master roster order. The lobby codex only ever shows these —
+-- equipping happens in-match (the Selection phase), not here.
+local function ownedRoster(): { string }
+	local set = ownedSet()
+	local out = {}
+	for _, id in roster do
+		if set[id] then
+			table.insert(out, id)
 		end
 	end
-	return nil
+	return out
 end
 
 -- UI HELPERS ----------------------------------------------------------------
@@ -172,54 +154,20 @@ end
 -- CARDS ---------------------------------------------------------------------
 
 local function styleCard(cell: TextButton, id: string)
-	local owned = ownedSet()[id] == true
-	local inSlot = slotOf(id)
 	local isSel = id == selectedId
-	cell.BackgroundColor3 = if isSel then SEL elseif inSlot then Color3.fromRGB(38, 50, 70) else INK2
+	cell.BackgroundColor3 = if isSel then SEL else INK2
 	local s = cell:FindFirstChildOfClass("UIStroke")
 	if s then
-		s.Color = if isSel then BLUE elseif inSlot then GREEN else Color3.fromRGB(54, 60, 84)
-		s.Thickness = if isSel then 3 elseif inSlot then 2.5 else 1
-	end
-	local tag = cell:FindFirstChild("Tag") :: TextLabel?
-	if tag then
-		if inSlot then
-			tag.Text = SLOT_KEYS[inSlot] or "ON"
-			tag.TextColor3 = GREEN
-		elseif owned then
-			tag.Text = "OWNED"
-			tag.TextColor3 = SUBTLE
-		else
-			local p = priceOf(id)
-			tag.Text = `{p}⚡`
-			tag.TextColor3 = if coins() >= p then GOLD else RED
-		end
+		s.Color = if isSel then BLUE else Color3.fromRGB(54, 60, 84)
+		s.Thickness = if isSel then 3 else 1
 	end
 end
 
 -- ACTIONS -------------------------------------------------------------------
 
 local function updateAction()
-	if not actionBtn then
-		return
-	end
-	local id = selectedId
-	actionBtn.Visible = id ~= nil
-	previewBtn.Visible = id ~= nil
-	if not id then
-		return
-	end
-	local owned = ownedSet()[id] == true
-	if not owned then
-		local p = priceOf(id)
-		actionBtn.Text = `BUY · {p} ⚡`
-		actionBtn.BackgroundColor3 = if coins() >= p then GOLD else Color3.fromRGB(70, 64, 46)
-	elseif equipped()[activeSlot] == id then
-		actionBtn.Text = `EQUIPPED · {SLOT_KEYS[activeSlot] or activeSlot}`
-		actionBtn.BackgroundColor3 = GREEN
-	else
-		actionBtn.Text = `EQUIP → {SLOT_KEYS[activeSlot] or activeSlot}`
-		actionBtn.BackgroundColor3 = BLUE
+	if previewBtn then
+		previewBtn.Visible = selectedId ~= nil
 	end
 end
 
@@ -253,21 +201,7 @@ local function select(id: string, skipPreview: boolean?)
 	end
 end
 
-local function onAction()
-	local id = selectedId
-	if not id then
-		return
-	end
-	if ownedSet()[id] ~= true then
-		if coins() >= priceOf(id) then
-			Network:FireServer("AbilityBuyRequest", id)
-		end
-	elseif equipped()[activeSlot] ~= id then
-		Network:FireServer("AbilityEquipRequest", id, activeSlot)
-	end
-end
-
--- GRID / CHIPS --------------------------------------------------------------
+-- GRID ----------------------------------------------------------------------
 
 -- One square icon tab in the bottom rail (the name/desc show in the right detail panel).
 local function makeCard(order: number, id: string)
@@ -284,9 +218,7 @@ local function makeCard(order: number, id: string)
 	stroke(cell, LINE, 1)
 	cell.Parent = grid
 	UIAnim.bindButton(cell)
-	label(cell, desc.Icon or "❓", UDim2.fromScale(1, 0.62), UDim2.fromScale(0, 0.04), Enum.Font.GothamBlack, TEXT)
-	local tag = label(cell, "", UDim2.new(1, -6, 0, 13), UDim2.fromScale(0, 0.72), Enum.Font.GothamBold, SUBTLE)
-	tag.Name = "Tag"
+	label(cell, desc.Icon or "❓", UDim2.fromScale(1, 0.78), UDim2.fromScale(0, 0.11), Enum.Font.GothamBlack, TEXT)
 	cards[id] = cell
 	styleCard(cell, id)
 	cell.Activated:Connect(function()
@@ -294,6 +226,7 @@ local function makeCard(order: number, id: string)
 	end)
 end
 
+-- Only unlocked abilities appear; equipping is done in-match, not here.
 local function renderGrid()
 	local pos = grid.CanvasPosition
 	for _, c in grid:GetChildren() do
@@ -302,62 +235,22 @@ local function renderGrid()
 		end
 	end
 	table.clear(cards)
-	for i, id in roster do
+	for i, id in ownedRoster() do
 		makeCard(i, id)
 	end
 	grid.CanvasPosition = pos
-end
-
-local function refreshChips()
-	local eq = equipped()
-	for i, chip in slotChips do
-		local id = eq[i]
-		local desc = id and AbilityConfigs.get(id)
-		local icon = chip:FindFirstChild("Icon") :: TextLabel?
-		if icon then
-			icon.Text = desc and desc.Icon or "—"
-		end
-		local s = chip:FindFirstChildOfClass("UIStroke")
-		if s then
-			s.Color = if i == activeSlot then BLUE else LINE
-			s.Thickness = if i == activeSlot then 2.5 else 1
-		end
-	end
 end
 
 local function refresh()
 	if not shown or not card.Visible then
 		return
 	end
-	refreshChips()
 	renderGrid()
 	updateAction()
 end
 AbilityLoadoutPanel._refresh = refresh
 
 -- BUILD ---------------------------------------------------------------------
-
-local function buildChip(slot: number): TextButton
-	local chip = Instance.new("TextButton")
-	chip.Size = UDim2.fromOffset(64, 46)
-	chip.BackgroundColor3 = INK2
-	chip.AutoButtonColor = false
-	chip.Text = ""
-	chip.LayoutOrder = slot
-	corner(chip, 10)
-	stroke(chip, LINE, 1)
-	UIAnim.bindButton(chip)
-	local key = label(chip, SLOT_KEYS[slot] or tostring(slot), UDim2.fromOffset(16, 16), UDim2.fromOffset(7, 6), Enum.Font.GothamBlack, SUBTLE)
-	key.TextXAlignment = Enum.TextXAlignment.Left
-	local icon = label(chip, "—", UDim2.fromOffset(40, 26), UDim2.fromOffset(20, 16), Enum.Font.GothamBlack, TEXT)
-	icon.Name = "Icon"
-	chip.Activated:Connect(function()
-		activeSlot = slot
-		refreshChips()
-		updateAction()
-	end)
-	return chip
-end
 
 local function build()
 	screen = Instance.new("ScreenGui")
@@ -472,35 +365,17 @@ local function build()
 	dDesc.TextScaled = false
 	dDesc.TextSize = 15
 
-	-- slots
-	local slotLbl = label(detail, "EQUIP TO", UDim2.fromScale(0.5, 0.04), UDim2.fromScale(0, 0.72), Enum.Font.GothamBold, SUBTLE)
-	slotLbl.TextXAlignment = Enum.TextXAlignment.Left
-	local slotRow = Instance.new("Frame")
-	slotRow.Size = UDim2.fromScale(1, 0.1)
-	slotRow.Position = UDim2.fromScale(0, 0.765)
-	slotRow.BackgroundTransparency = 1
-	slotRow.Parent = detail
-	local srl = Instance.new("UIListLayout")
-	srl.FillDirection = Enum.FillDirection.Horizontal
-	srl.HorizontalAlignment = Enum.HorizontalAlignment.Left
-	srl.VerticalAlignment = Enum.VerticalAlignment.Center
-	srl.Padding = UDim.new(0, 8)
-	srl.Parent = slotRow
-	for i = 1, #SLOT_KEYS do
-		local chip = buildChip(i)
-		chip.Parent = slotRow
-		slotChips[i] = chip
-	end
+	-- Lobby is preview-only: a note that equipping happens in the match, then a full-width PREVIEW.
+	local note = label(detail, "Equip abilities in the match", UDim2.fromScale(1, 0.05), UDim2.fromScale(0, 0.74), Enum.Font.GothamMedium, SUBTLE)
+	note.TextXAlignment = Enum.TextXAlignment.Center
 
-	previewBtn = button(detail, "▶ PREVIEW", UDim2.fromScale(0.46, 0.12), UDim2.fromScale(0, 0.88), INK2, function()
+	previewBtn = button(detail, "▶ PREVIEW", UDim2.fromScale(1, 0.12), UDim2.fromScale(0, 0.88), BLUE, function()
 		if selectedId then
 			previewAbility(selectedId)
 		end
 	end)
-	previewBtn.TextColor3 = TEXT
+	previewBtn.TextColor3 = INK
 	previewBtn.Visible = false
-	actionBtn = button(detail, "EQUIP", UDim2.fromScale(0.46, 0.12), UDim2.fromScale(0.54, 0.88), BLUE, onAction)
-	actionBtn.Visible = false
 
 	-- ── BOTTOM: selector rail  [ ‹  icon icon …  › ] ─────────────────────
 	local railBar = Instance.new("Frame")
@@ -599,9 +474,13 @@ function AbilityLoadoutPanel.setMode(abilities: boolean)
 	card.Visible = abilities
 	if abilities then
 		refresh()
-		local cur = equipped()[activeSlot]
-		if cur then
-			select(cur, true)
+		local owned = ownedRoster()
+		if selectedId and not table.find(owned, selectedId) then
+			selectedId = nil
+		end
+		local pick = selectedId or owned[1]
+		if pick then
+			select(pick, true)
 		end
 	end
 end

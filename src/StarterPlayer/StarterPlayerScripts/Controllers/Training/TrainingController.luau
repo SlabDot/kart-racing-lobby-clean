@@ -10,7 +10,7 @@ local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local Shared = ReplicatedStorage.Scripts
 local Network = require(Shared.Network)
 
-local InteractionController = require(script.Parent.InteractionController)
+local InteractionController = require(script.Parent.Parent.InteractionController)
 
 local TrainingController = {}
 

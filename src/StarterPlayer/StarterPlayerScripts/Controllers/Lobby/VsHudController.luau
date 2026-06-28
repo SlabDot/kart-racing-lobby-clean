@@ -11,7 +11,7 @@ local GuiService = game:GetService("GuiService")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 
 local Network = require(ReplicatedStorage.Scripts.Network)
-local DataController = require(script.Parent.DataController)
+local DataController = require(script.Parent.Parent.DataController)
 
 local VsHudController = {}
 
