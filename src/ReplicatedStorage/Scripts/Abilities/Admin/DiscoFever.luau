@@ -3,6 +3,7 @@
 
 local Debris = game:GetService("Debris")
 
+local MatchScene = require(script.Parent.Parent.Parent:WaitForChild("MatchScene"))
 local Karts = require(script.Parent.Parent.Util:WaitForChild("Karts"))
 local VFX = require(script.Parent.Parent.Util:WaitForChild("VFX"))
 local Effects = require(script.Parent.Parent.Util:WaitForChild("Effects"))
@@ -58,7 +59,7 @@ return {
 		weld.Part0 = body
 		weld.Part1 = ball
 		weld.Parent = ball
-		ball.Parent = workspace
+		ball.Parent = MatchScene.localVfxParent()
 
 		local light = Instance.new("PointLight")
 		light.Range = CONFIG.Radius

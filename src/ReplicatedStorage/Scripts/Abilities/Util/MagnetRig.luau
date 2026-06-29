@@ -1,6 +1,7 @@
 --!strict
 local RunService = game:GetService("RunService")
 
+local MatchScene = require(script.Parent.Parent.Parent:WaitForChild("MatchScene"))
 local Karts = require(script.Parent:WaitForChild("Karts"))
 local Assets = require(script.Parent:WaitForChild("Assets"))
 local Scope = require(script.Parent:WaitForChild("Scope"))
@@ -324,7 +325,7 @@ function MagnetRig.onActivated(ownerId: number, _abilityId: string, _kartModel: 
 			p.CanQuery = false
 			p.CanTouch = false
 			savedEndCF = p.CFrame
-			p.Parent = workspace
+			p.Parent = MatchScene.localVfxParent()
 			scope:Add(p)
 			endBeamPart = p
 		elseif endBeamInst and endBeamInst:IsA("Attachment") then

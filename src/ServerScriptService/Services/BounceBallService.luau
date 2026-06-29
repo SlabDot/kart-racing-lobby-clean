@@ -15,6 +15,7 @@ local CollectionService = game:GetService("CollectionService")
 local ServerScriptService = game:GetService("ServerScriptService")
 
 local KartCollisionGroups = require(ServerScriptService.Services.KartService.Physics.Groups)
+local MatchScene = require(game:GetService("ReplicatedStorage").Scripts.MatchScene)
 
 local BounceBallService = {}
 
@@ -95,12 +96,8 @@ end
 
 local function kartPosByPlayer(): { [Player]: Vector3 }
 	local out: { [Player]: Vector3 } = {}
-	local folder = workspace:FindFirstChild("Karts")
-	if not folder then
-		return out
-	end
-	for _, model in folder:GetChildren() do
-		if model:IsA("Model") then
+	for _, model in MatchScene.eachKart() do
+		do
 			local uid = model:GetAttribute("OwnerUserId")
 			local p = if typeof(uid) == "number" then Players:GetPlayerByUserId(uid) else nil
 			if p then

@@ -10,6 +10,7 @@ local Karts = require(script.Parent.Util:WaitForChild("Karts"))
 local Assets = require(script.Parent.Util:WaitForChild("Assets"))
 local Effects = require(script.Parent.Util:WaitForChild("Effects"))
 local Scope = require(script.Parent.Util:WaitForChild("Scope"))
+local MatchScene = require(script.Parent.Parent:WaitForChild("MatchScene"))
 
 local RANGE = 60
 local MAX_PARTICIPANTS = 4
@@ -97,7 +98,7 @@ local function dustAt(pos: Vector3)
 	host.CanTouch = false
 	host.CFrame = CFrame.new(pos)
 	dust.Parent = host
-	host.Parent = workspace
+	host.Parent = MatchScene.localVfxParent()
 	setEmitters(host, true)
 	task.delay(0.45, function()
 		setEmitters(host, false)

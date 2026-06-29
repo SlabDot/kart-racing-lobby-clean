@@ -6,7 +6,7 @@
 	right here. Caps concurrency. Not the legacy auto-loop RoundService (which stays disabled in
 	the lobby); this is on-demand, party-formed matches.
 
-	party = { players: { Player }, teams: { { userId } }? }   -- teams nil ⇒ FFA (one per player)
+	party = { players: { Player }, teams: { { userId } }?, bots: number? }   -- teams nil ⇒ FFA; bots fill the grid
 ]]
 
 local Players = game:GetService("Players")
@@ -56,7 +56,13 @@ function MatchManager:ActiveCount(): number
 	return activeCount
 end
 
-function MatchManager:Begin(party: { players: { Player }, teams: { { number } }? }): string?
+-- Load the shared race map if it isn't already (so callers — e.g. MatchDebug — can place karts on
+-- the real track instead of the lobby). Returns true once a map is live.
+function MatchManager:EnsureMapLoaded(): boolean
+	return ensureMap()
+end
+
+function MatchManager:Begin(party: { players: { Player }, teams: { { number } }?, bots: number? }): string?
 	if not party or type(party.players) ~= "table" or #party.players == 0 then
 		return nil
 	end
@@ -68,26 +74,43 @@ function MatchManager:Begin(party: { players: { Player }, teams: { { number } }?
 		return nil
 	end
 
+	-- Never put a player who's already in a match into a second one: their kart would inherit the new
+	-- layer while the old match still lists them, and the old match's teardown would despawn it out
+	-- from under this one. Drop any already-in-match member (the queue path can't hit this, but the
+	-- debug entrypoints can).
+	local players: { Player } = {}
+	for _, p in party.players do
+		local mid = p:GetAttribute("MatchId")
+		if typeof(mid) == "string" and mid ~= "" then
+			warn(string.format("[MatchManager] %s already in match %q — not starting a duplicate", p.Name, mid))
+		else
+			table.insert(players, p)
+		end
+	end
+	if #players == 0 then
+		return nil
+	end
+
 	local teams = party.teams
 	if type(teams) ~= "table" or #teams == 0 then
 		teams = {} -- FFA: one team per player
-		for _, p in party.players do
+		for _, p in players do
 			table.insert(teams, { p.UserId })
 		end
 	end
 
 	counter += 1
 	local id = "M" .. counter
-	local match = Match.new(id, party.players, sharedMap :: string, teams, function(m)
+	local match = Match.new(id, players, sharedMap :: string, teams, function(m)
 		if active[m.id] then
 			active[m.id] = nil
 			activeCount -= 1
 		end
 		print(`[MatchManager] match {m.id} ended ({activeCount} active)`)
-	end)
+	end, party.bots)
 	active[id] = match
 	activeCount += 1
-	print(`[MatchManager] starting {id} on {sharedMap} ({#party.players} player(s), {activeCount} active)`)
+	print(`[MatchManager] starting {id} on {sharedMap} ({#players} player(s), {activeCount} active)`)
 
 	task.spawn(function()
 		local ok, err = pcall(match.run)

@@ -21,6 +21,7 @@ local KartConfigs = require(Shared.Kart.Config.KartConfigs)
 local DataController = require(script.Parent.Parent.DataController)
 local InteractionController = require(script.Parent.Parent.InteractionController)
 local KartShowcaseController = require(script.Parent.KartShowcaseController)
+local BackpackController = require(script.Parent.BackpackController)
 local UIAnim = require(script.Parent.Parent:WaitForChild("Scripts"):WaitForChild("UIAnim"))
 
 local LobbyUIController = {}
@@ -28,6 +29,7 @@ local LobbyUIController = {}
 local player = Players.LocalPlayer
 
 local screen: ScreenGui
+local revealLayer: ScreenGui -- top-most layer so crate rewards float above the shop/backpack panels
 local tasksFrame: Frame
 local shopFrame: Frame
 local carFrame: Frame
@@ -39,7 +41,6 @@ local carTemplate: ImageButton
 local shopGrid: ScrollingFrame
 local carGrid: ScrollingFrame
 
-local shopMode = "shop" -- "shop" | "backpack"
 local selectedKart: string? = nil
 
 local RARITY_COLOR = {
@@ -177,42 +178,11 @@ local function paintShop()
 	end
 end
 
-local function paintBackpack()
-	clearShopGrid()
-	local inv = DataController:Get("Inventory")
-	if type(inv) ~= "table" then
-		inv = {}
-	end
-	local any = false
-	for itemId, qty in inv do
-		local item = ItemConfig.get(itemId)
-		if item and qty > 0 then
-			any = true
-			makePack(item.name, `x{qty}`, item.rarity, function()
-				if item.kind == "crate" then
-					Network:FireServer("CrateOpenRequest", itemId)
-				elseif item.kind == "consumable" then
-					Network:FireServer("ItemUseRequest", itemId)
-				else
-					Network:FireServer("ShopSellRequest", itemId)
-				end
-			end)
-		end
-	end
-	if not any then
-		makePack("Empty", "Buy a crate!", "Common", function() end)
-	end
-end
-
 local function repaintShop()
 	if not shopFrame.Visible then
 		return
 	end
-	if shopMode == "shop" then
-		paintShop()
-	else
-		paintBackpack()
-	end
+	paintShop()
 end
 
 -- Crate-open reveal, centered over the panel. `iconColor` (a skin swatch) is shown instead of an
@@ -223,7 +193,7 @@ local function showReward(iconText: string, name: string, tier: string, tierColo
 	overlay.BackgroundColor3 = Color3.new(0, 0, 0)
 	overlay.BackgroundTransparency = 0.45
 	overlay.ZIndex = 100
-	overlay.Parent = screen
+	overlay.Parent = revealLayer
 	local card = Instance.new("Frame")
 	card.AnchorPoint = Vector2.new(0.5, 0.5)
 	card.Position = UDim2.fromScale(0.5, 0.5)
@@ -388,8 +358,8 @@ end
 
 -- PANEL VISIBILITY ----------------------------------------------------------
 
-local function showShop(mode: string)
-	shopMode = mode
+local function showShop(_mode: string)
+	BackpackController.Close()
 	KartShowcaseController.Close()
 	carFrame.Visible = false
 	UIAnim.popIn(shopFrame) -- sets Visible = true, then animates
@@ -397,9 +367,22 @@ local function showShop(mode: string)
 	InteractionController.suppress()
 end
 
+-- Backpack is its own code-built panel (BackpackController) now; close the authored panels first.
+local function showBackpack()
+	KartShowcaseController.Close()
+	if shopFrame.Visible then
+		UIAnim.popOut(shopFrame)
+	end
+	if carFrame.Visible then
+		UIAnim.popOut(carFrame)
+	end
+	BackpackController.Open()
+end
+
 -- The Karts button now opens the code-built KartShowcaseController (podium + skins),
 -- replacing the old CarFrame grid. The authored CarFrame stays hidden.
 local function showKarts()
+	BackpackController.Close()
 	if shopFrame.Visible then
 		UIAnim.popOut(shopFrame)
 	end
@@ -409,6 +392,7 @@ local function showKarts()
 end
 
 local function closePanels()
+	BackpackController.Close()
 	KartShowcaseController.Close()
 	if shopFrame.Visible then
 		UIAnim.popOut(shopFrame)
@@ -439,7 +423,7 @@ end
 local function wireHotbar()
 	local map = {
 		Shop = function() showShop("shop") end,
-		Backpack = function() showShop("backpack") end,
+		Backpack = showBackpack,
 		Karts = showKarts,
 		Tasks = focusTasks,
 	}
@@ -508,9 +492,17 @@ function LobbyUIController:Init()
 		warn("[LobbyUIController] lobby UI frames missing (TasksFrame/ShopFrame/CarFrame) — hotbar NOT wired")
 		return
 	end
-	screen = tasksFrame.Parent :: ScreenGui -- the crate-reveal overlay parents here
+	screen = tasksFrame.Parent :: ScreenGui
 	-- BottomHotbar sits beside TasksFrame under the HUD ScreenGui (no longer inside TasksFrame).
 	hotbar = (screen:FindFirstChild("BottomHotbar") or tasksFrame:FindFirstChild("BottomHotbar")) :: Frame
+
+	-- Dedicated top layer so the crate-open reveal sits above every panel (incl. the backpack).
+	revealLayer = Instance.new("ScreenGui")
+	revealLayer.Name = "RewardLayer"
+	revealLayer.ResetOnSpawn = false
+	revealLayer.IgnoreGuiInset = true
+	revealLayer.DisplayOrder = 50
+	revealLayer.Parent = gui
 
 	shopFrame.Visible = false
 	carFrame.Visible = false
@@ -546,7 +538,7 @@ function LobbyUIController:Init()
 	wireCloseButtons()
 
 	InteractionController.registerPanel("shop", function() showShop("shop") end)
-	InteractionController.registerPanel("inventory", function() showShop("backpack") end)
+	InteractionController.registerPanel("inventory", showBackpack)
 	InteractionController.registerPanel("quests", closePanels)
 
 	-- Paint the always-on strip now; other controllers' Init stalls delay the global

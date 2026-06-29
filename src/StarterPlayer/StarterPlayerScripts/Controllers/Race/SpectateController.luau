@@ -16,6 +16,7 @@ local ContextActionService = game:GetService("ContextActionService")
 local Shared = ReplicatedStorage.Scripts
 local Network = require(Shared.Network)
 local Enums = require(Shared.Enums)
+local MatchScene = require(Shared.MatchScene)
 local HudScale = require(script.Parent.Parent:WaitForChild("Scripts"):WaitForChild("HudScale"))
 local UI = require(script.Parent.Parent:WaitForChild("Scripts"):WaitForChild("UI"))
 
@@ -44,14 +45,7 @@ local ACTION_NEXT = "SpectateNext"
 local ACTION_AUTO = "SpectateAuto"
 
 local function findKartByOwner(ownerId: number): Model?
-	local kartsFolder = workspace:FindFirstChild("Karts")
-	if not kartsFolder then return nil end
-	for _, kart in kartsFolder:GetChildren() do
-		if kart:IsA("Model") and kart:GetAttribute("OwnerUserId") == ownerId then
-			return kart
-		end
-	end
-	return nil
+	return MatchScene.findByOwner(ownerId)
 end
 
 -- Racers that currently have a kart to watch, in standings order (leader first). Falls back
@@ -64,14 +58,11 @@ local function spectatableTargets(): { { userId: number, name: string } }
 		end
 	end
 	if #list == 0 then
-		local kartsFolder = workspace:FindFirstChild("Karts")
-		if kartsFolder then
-			for _, kart in kartsFolder:GetChildren() do
-				local owner = kart:GetAttribute("OwnerUserId")
-				if kart:IsA("Model") and typeof(owner) == "number" then
-					local p = Players:GetPlayerByUserId(owner)
-					table.insert(list, { userId = owner, name = if p then p.Name else "Racer" })
-				end
+		for _, kart in MatchScene.eachKart() do
+			local owner = kart:GetAttribute("OwnerUserId")
+			if typeof(owner) == "number" then
+				local p = Players:GetPlayerByUserId(owner)
+				table.insert(list, { userId = owner, name = if p then p.Name else "Racer" })
 			end
 		end
 	end

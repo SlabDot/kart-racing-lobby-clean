@@ -26,16 +26,19 @@ local MapService = require(Services.Map.MapService)
 local KartService = require(Services.KartService.Main)
 local DataService = require(Services.DataService)
 local MatchLayer = require(Shared.MatchLayer)
+local MatchScene = require(Shared.MatchScene)
 local LapTracker = require(script.Parent.LapTracker)
+local BotDriver = require(script.Parent.BotDriver)
 
 local FALLBACK_KART = "Default"
 
 local Match = {}
 
 -- id: unique layer string; players: the party; mapName: shared map; teams: { { userId } };
--- onEnd(self): called when the match is fully torn down.
-function Match.new(id: string, players: { Player }, mapName: string, teams: { { number } }, onEnd: (any) -> ())
+-- onEnd(self): called when the match is fully torn down; botCount: AI racers to fill the grid.
+function Match.new(id: string, players: { Player }, mapName: string, teams: { { number } }, onEnd: (any) -> (), botCount: number?)
 	local self = { id = id }
+	local fillBots = botCount or 0
 
 	local teamOf: { [number]: number } = {}
 	for ti, team in teams do
@@ -75,12 +78,12 @@ function Match.new(id: string, players: { Player }, mapName: string, teams: { { 
 	end
 
 	local function lockMyKarts(locked: boolean)
-		local folder = workspace:FindFirstChild("Karts")
+		local folder = MatchScene.kartsFolder(id) -- this match's own scene Karts folder
 		if not folder then
 			return
 		end
 		for _, kart in folder:GetChildren() do
-			if kart:IsA("Model") and kart:GetAttribute(MatchLayer.KART_ATTR) == id then
+			if kart:IsA("Model") then
 				KartService:SetLockedForRound(kart, locked)
 			end
 		end
@@ -95,6 +98,7 @@ function Match.new(id: string, players: { Player }, mapName: string, teams: { { 
 		table.sort(ordered, function(a, b)
 			return (teamOf[a.UserId] or 99) < (teamOf[b.UserId] or 99)
 		end)
+		local placed = 0
 		for i, p in ordered do
 			local pad = pads[i]
 			if not pad then
@@ -108,6 +112,11 @@ function Match.new(id: string, players: { Player }, mapName: string, teams: { { 
 				model:SetAttribute("TeamId", "T" .. tostring(teamOf[p.UserId] or i))
 				KartService:SetLockedForRound(model, true)
 			end
+			placed += 1
+		end
+		-- Fill the rest of the grid with AI racers, held on the line until the countdown's GO.
+		if fillBots > 0 then
+			BotDriver.spawnOnPads(id, pads, placed + 1, fillBots, true)
 		end
 	end
 
@@ -206,71 +215,97 @@ function Match.new(id: string, players: { Player }, mapName: string, teams: { { 
 	end
 
 	function self.run()
-		setLayer(true)
-		KartService:SetFallRescueY(MapService:GetFallRescueY())
-
-		phase(Enums.Phase.Loading, RoundConfig.LoadingTime, { mapName = mapName })
-		spawnGrid()
-		task.wait(RoundConfig.LoadingTime)
-
-		phase(Enums.Phase.Countdown, RoundConfig.CountdownTime, { mapName = mapName })
-		for i = RoundConfig.CountdownTime, 1, -1 do
-			send("Countdown", i)
-			task.wait(1)
-		end
-		send("Countdown", 0)
-		lockMyKarts(false)
-
-		phase(Enums.Phase.Racing, RoundConfig.MaxRaceTime, { mapName = mapName })
-		local lap = LapTracker.new(mapName, members(), send)
-		lap.start()
-
-		-- Recover mid-race deaths into a kart on the track (see respawnRacer).
-		local racing = true
 		local conns: { RBXScriptConnection } = {}
-		for _, p in members() do
-			table.insert(conns, p.CharacterAdded:Connect(function(char)
-				if racing then
-					task.spawn(respawnRacer, p, char)
+		local lap: any = nil
+		local tornDown = false
+
+		-- One guaranteed teardown, run on normal end AND on any error in the body below. Without this
+		-- a throw anywhere mid-run would strand the party — players keep their MatchId (so they can
+		-- never re-queue or get pivoted home) and the karts/bots/scene leak. Idempotent.
+		local function teardown()
+			if tornDown then
+				return
+			end
+			tornDown = true
+			for _, c in conns do
+				c:Disconnect()
+			end
+			table.clear(conns)
+			if lap then
+				pcall(lap.stop)
+			end
+			despawnAll()
+			BotDriver.clearLayer(id) -- remove this match's AI racers before the scene is dropped
+			setLayer(false)
+			task.wait(0.15) -- let the kart unmount settle, else the pivot below gets stomped
+			pcall(returnToLobby)
+			MatchScene.destroyScene(id) -- karts despawned + players cleared → drop the empty scene
+			phase(Enums.Phase.Intermission, nil, nil) -- clears the client race HUD back to lobby
+			if onEnd then
+				onEnd(self)
+			end
+		end
+		self.cleanup = teardown
+
+		local ok, err = pcall(function()
+			setLayer(true)
+			KartService:SetFallRescueY(MapService:GetFallRescueY())
+
+			phase(Enums.Phase.Loading, RoundConfig.LoadingTime, { mapName = mapName })
+			spawnGrid()
+			task.wait(RoundConfig.LoadingTime)
+
+			phase(Enums.Phase.Countdown, RoundConfig.CountdownTime, { mapName = mapName })
+			for i = RoundConfig.CountdownTime, 1, -1 do
+				send("Countdown", i)
+				task.wait(1)
+			end
+			send("Countdown", 0)
+			lockMyKarts(false)
+			BotDriver.release(id) -- AI racers off the line at GO, same instant as players
+
+			phase(Enums.Phase.Racing, RoundConfig.MaxRaceTime, { mapName = mapName })
+			lap = LapTracker.new(mapName, members(), send)
+			lap.start()
+
+			-- Recover mid-race deaths into a kart on the track (see respawnRacer).
+			local racing = true
+			for _, p in members() do
+				table.insert(conns, p.CharacterAdded:Connect(function(char)
+					if racing then
+						task.spawn(respawnRacer, p, char)
+					end
+				end))
+			end
+
+			local deadline = os.clock() + RoundConfig.MaxRaceTime
+			while os.clock() < deadline do
+				task.wait(0.25)
+				if lap.isComplete() then
+					break
 				end
-			end))
-		end
-
-		local deadline = os.clock() + RoundConfig.MaxRaceTime
-		while os.clock() < deadline do
-			task.wait(0.25)
-			if lap.isComplete() then
-				break
+				local firstAt = lap.firstFinishAt()
+				if firstAt and os.clock() - firstAt >= RoundConfig.FinishGraceTime then
+					break
+				end
+				if #members() == 0 then
+					break
+				end
 			end
-			local firstAt = lap.firstFinishAt()
-			if firstAt and os.clock() - firstAt >= RoundConfig.FinishGraceTime then
-				break
-			end
-			if #members() == 0 then
-				break
-			end
-		end
-		racing = false
-		for _, c in conns do
-			c:Disconnect()
-		end
-		lap.stop()
+			racing = false
+			lap.stop()
 
-		local results = lap.results()
-		payout(results)
-		send("Scoreboard", results)
-		phase(Enums.Phase.PostRace, RoundConfig.PostRaceTime, { mapName = mapName })
-		task.wait(RoundConfig.PostRaceTime)
+			local results = lap.results()
+			payout(results)
+			send("Scoreboard", results)
+			phase(Enums.Phase.PostRace, RoundConfig.PostRaceTime, { mapName = mapName })
+			task.wait(RoundConfig.PostRaceTime)
+		end)
 
-		despawnAll()
-		setLayer(false)
-		task.wait(0.15) -- let the kart unmount settle, else the pivot below gets stomped
-		returnToLobby()
-		phase(Enums.Phase.Intermission, nil, nil) -- clears the client race HUD back to lobby
-
-		if onEnd then
-			onEnd(self)
+		if not ok then
+			warn(string.format("[Match] %s run error: %s", id, tostring(err)))
 		end
+		teardown()
 	end
 
 	return self

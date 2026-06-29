@@ -19,6 +19,7 @@ local RunService = game:GetService("RunService")
 
 local Shared = ReplicatedStorage:WaitForChild("Scripts")
 local Network = require(Shared:WaitForChild("Network"))
+local MatchScene = require(Shared:WaitForChild("MatchScene"))
 local VictoryConfig = require(ReplicatedStorage:WaitForChild("Config"):WaitForChild("VictoryConfig"))
 local VictoryVfx = require(script.Parent:WaitForChild("VictoryVfx"))
 
@@ -41,16 +42,7 @@ local function runCleanups()
 end
 
 local function findWinnerKart(userId: number): Model?
-	local karts = workspace:FindFirstChild("Karts")
-	if not karts then
-		return nil
-	end
-	for _, k in karts:GetChildren() do
-		if k:IsA("Model") and k:GetAttribute("OwnerUserId") == userId then
-			return k
-		end
-	end
-	return nil
+	return MatchScene.findByOwner(userId)
 end
 
 -- Root Motor6D (HRP -> LowerTorso); pinned each frame so root motion can't slide the

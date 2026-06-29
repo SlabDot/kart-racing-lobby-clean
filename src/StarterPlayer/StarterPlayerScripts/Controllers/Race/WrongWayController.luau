@@ -19,6 +19,7 @@ local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local Shared = ReplicatedStorage.Scripts
 local Network = require(Shared.Network)
 local Enums = require(Shared.Enums)
+local MatchScene = require(Shared.MatchScene)
 local Notice = require(script.Parent.Parent:WaitForChild("Scripts"):WaitForChild("Notice"))
 
 local MIN_CHECKPOINTS = 3
@@ -72,14 +73,7 @@ local function loadCheckpoints(): { Vector3 }
 end
 
 local function findLocalKart(): Model?
-	local kartsFolder = workspace:FindFirstChild("Karts")
-	if not kartsFolder then return nil end
-	for _, kart in kartsFolder:GetChildren() do
-		if kart:IsA("Model") and kart:GetAttribute("OwnerUserId") == player.UserId then
-			return kart
-		end
-	end
-	return nil
+	return MatchScene.findByOwner(player.UserId)
 end
 
 -- Track direction at world position `pos`: from the nearest checkpoint toward

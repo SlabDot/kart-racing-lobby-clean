@@ -34,7 +34,6 @@ UI.Huds = {
 	LobbyInfoHud = "lobby",
 	ShopUI = "lobby",
 	KartUI = "lobby",
-	Import1 = "lobby",
 	PlayMenu = "lobby", -- the PLAY dock + party strip
 	MatchmakeSearch = "lobby", -- the "Searching for players" banner
 	-- The Exit-Training toggle survives the training context but hides everywhere else.

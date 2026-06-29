@@ -12,6 +12,8 @@ local Players = game:GetService("Players")
 local RunService = game:GetService("RunService")
 local CollectionService = game:GetService("CollectionService")
 
+local MatchScene = require(game:GetService("ReplicatedStorage"):WaitForChild("Scripts"):WaitForChild("MatchScene"))
+
 local BounceBallController = {}
 
 local player = Players.LocalPlayer
@@ -39,16 +41,7 @@ local PROFILES: { Profile } = {
 local lastKartPos: Vector3? = nil
 
 local function localKart(): Model?
-	local folder = workspace:FindFirstChild("Karts")
-	if not folder then
-		return nil
-	end
-	for _, model in folder:GetChildren() do
-		if model:IsA("Model") and model:GetAttribute(KART_OWNER_ATTR) == player.UserId then
-			return model
-		end
-	end
-	return nil
+	return MatchScene.findByOwner(player.UserId)
 end
 
 local function kick(prop: BasePart, p: Profile, kartPos: Vector3, kartReach: number, kartVel: Vector3, kartLook: Vector3)

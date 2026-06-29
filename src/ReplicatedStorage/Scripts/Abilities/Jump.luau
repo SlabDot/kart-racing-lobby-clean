@@ -12,6 +12,7 @@ local KartAnim = require(script.Parent.Parent.Kart:WaitForChild("KartAnim"))
 local Karts = require(script.Parent.Util:WaitForChild("Karts"))
 local Assets = require(script.Parent.Util:WaitForChild("Assets"))
 local VFX = require(script.Parent.Util:WaitForChild("VFX"))
+local MatchScene = require(script.Parent.Parent:WaitForChild("MatchScene"))
 
 local DUST_COLOR = Color3.fromRGB(220, 210, 180)
 local PUFF_COLOR = Color3.fromRGB(250, 250, 250)
@@ -69,7 +70,7 @@ local function pogoSpring(groundPos: Vector3)
 	coil.Size = Vector3.new(START_H, FAT, FAT)
 	coil.CFrame = CFrame.new(groundPos + Vector3.new(0, START_H / 2, 0))
 		* CFrame.Angles(0, 0, math.rad(90))
-	coil.Parent = workspace
+	coil.Parent = MatchScene.localVfxParent()
 
 	local EXT_H, THIN = 7, 1.0
 	TweenService:Create(coil, TweenInfo.new(0.12, Enum.EasingStyle.Back, Enum.EasingDirection.Out), {
@@ -101,7 +102,7 @@ local function dustPuff(pos: Vector3)
 	part.CanQuery = false
 	part.CanTouch = false
 	part.CFrame = CFrame.new(pos)
-	part.Parent = workspace
+	part.Parent = MatchScene.localVfxParent()
 
 	local att = Instance.new("Attachment")
 	att.Parent = part

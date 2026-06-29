@@ -141,16 +141,16 @@ function KartCollisionGroups.unbindCharacterCollision(player: Player)
 end
 
 export type ClassifyOptions = {
-	kartsFolder: Folder,
+	-- The runtime scene root (Workspace.Matches): all karts + their VFX live under it, so skipping
+	-- it covers both. nil before any scene exists (nothing to skip yet).
+	sceneRoot: Instance?,
 	spawnsFolder: Folder?,
-	vfxFolder: Folder?,
 }
 
--- Classify world parts into a collision group. Skips kart/spawn/VFX parts.
+-- Classify static MAP parts into a collision group. Skips dynamic scene parts (karts/VFX) + spawns.
 function KartCollisionGroups.classifyTrackPart(part: BasePart, opts: ClassifyOptions)
-	if part:IsDescendantOf(opts.kartsFolder) then return end
+	if opts.sceneRoot and part:IsDescendantOf(opts.sceneRoot) then return end
 	if opts.spawnsFolder and part:IsDescendantOf(opts.spawnsFolder) then return end
-	if opts.vfxFolder and part:IsDescendantOf(opts.vfxFolder) then return end
 	if part.Name == "_overlapProbe" then return end
 	if CollectionService:HasTag(part, "Ramp") then
 		part.CollisionGroup = G.Ramps

@@ -27,6 +27,7 @@ local Services = ServerScriptService.Services
 
 local Network = require(Shared.Network)
 local Enums = require(Shared.Enums)
+local MatchScene = require(Shared.MatchScene)
 local MapConfig = require(Config.MapConfig)
 local RoundConfig = require(Config.RoundConfig)
 local Rewards = require(Config.Rewards)
@@ -181,12 +182,7 @@ local function waitForMinPlayers()
 end
 
 local function setKartsDriving(enabled: boolean)
-	local karts = workspace:FindFirstChild("Karts")
-	if not karts then
-		return
-	end
-
-	for _, kart in karts:GetChildren() do
+	for _, kart in MatchScene.eachKart() do
 		if kart:IsA("Model") then
 			KartService:SetLockedForRound(kart, not enabled)
 		end
@@ -580,16 +576,11 @@ local function buildShowcase(results: { any }, winningTeamId: number?): any?
 
 	-- Map ownerUserId -> kart, then order karts to match the winner (finish) order so
 	-- rank 1 really is the top finisher on the podium centre.
-	local kartsFolder = workspace:FindFirstChild("Karts")
 	local kartByOwner: { [number]: Model } = {}
-	if kartsFolder then
-		for _, kart in kartsFolder:GetChildren() do
-			if kart:IsA("Model") then
-				local owner = kart:GetAttribute("OwnerUserId")
-				if typeof(owner) == "number" then
-					kartByOwner[owner] = kart
-				end
-			end
+	for _, kart in MatchScene.eachKart() do
+		local owner = kart:GetAttribute("OwnerUserId")
+		if typeof(owner) == "number" then
+			kartByOwner[owner] = kart
 		end
 	end
 	local winningKarts: { Model } = {}

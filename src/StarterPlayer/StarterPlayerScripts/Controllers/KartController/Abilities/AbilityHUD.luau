@@ -18,6 +18,7 @@ local UserInputService = game:GetService("UserInputService")
 local Workspace = game:GetService("Workspace")
 
 local AbilityConfigs = require(ReplicatedStorage.Scripts.Abilities)
+local MatchScene = require(ReplicatedStorage.Scripts.MatchScene)
 local DataController = require(script.Parent.Parent.Parent.DataController)
 local MenuManager = require(script.Parent.Parent.Parent:WaitForChild("Scripts"):WaitForChild("MenuManager"))
 local SlotConfig = require(ReplicatedStorage.Scripts.Abilities.Util.AbilitySlotConfig)
@@ -92,14 +93,7 @@ function AbilityHUD.attach(): Handle
 	-- Visibility is gated on actually owning a kart: hidden during voting/intermission
 	-- and whenever you have no kart (benched), shown once your kart spawns.
 	local function localHasKart(): boolean
-		local kartsFolder = Workspace:FindFirstChild("Karts")
-		if not kartsFolder then return false end
-		for _, kart in kartsFolder:GetChildren() do
-			if kart:IsA("Model") and kart:GetAttribute("OwnerUserId") == player.UserId then
-				return true
-			end
-		end
-		return false
+		return MatchScene.findByOwner(player.UserId) ~= nil
 	end
 	local function refreshVisible()
 		gui.Enabled = localHasKart()
@@ -115,24 +109,8 @@ function AbilityHUD.attach(): Handle
 			model:GetAttributeChangedSignal("OwnerUserId"):Once(refreshVisible)
 		end
 	end
-	local function bindKartsFolder(folder: Instance)
-		table.insert(conns, folder.ChildAdded:Connect(watchKart))
-		table.insert(conns, folder.ChildRemoved:Connect(refreshVisible))
-		refreshVisible()
-	end
-	local existingKarts = Workspace:FindFirstChild("Karts")
-	if existingKarts then
-		bindKartsFolder(existingKarts)
-	else
-		local addConn: RBXScriptConnection
-		addConn = Workspace.ChildAdded:Connect(function(child)
-			if child.Name == "Karts" then
-				addConn:Disconnect()
-				bindKartsFolder(child)
-			end
-		end)
-		table.insert(conns, addConn)
-	end
+	table.insert(conns, { Disconnect = MatchScene.observeKarts(watchKart, refreshVisible) } :: any)
+	refreshVisible()
 
 	-- Shrink the card row + dev panel on small / mobile viewports (designed at ~1280×800).
 	HudScale.attach(row, { min = 0.65, max = 1.0 })
@@ -386,14 +364,7 @@ function AbilityHUD.attach(): Handle
 	}
 
 	local function findKartByOwner(ownerId: number): Model?
-		local kartsFolder = Workspace:FindFirstChild("Karts")
-		if not kartsFolder then return nil end
-		for _, child in kartsFolder:GetChildren() do
-			if child:IsA("Model") and child:GetAttribute("OwnerUserId") == ownerId then
-				return child
-			end
-		end
-		return nil
+		return MatchScene.findByOwner(ownerId)
 	end
 
 	local function playActivationFX(ownerId: number, abilityId: string, forcedVictimId: number?, act: any?)

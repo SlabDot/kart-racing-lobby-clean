@@ -21,6 +21,7 @@ local Types = require(Kart:WaitForChild("Types"))
 local MathUtil = require(Kart:WaitForChild("Util"):WaitForChild("MathUtil"))
 local ModuleUtils = require(Utilities:WaitForChild("ModuleUtils"))
 local MatchLayer = require(Shared:WaitForChild("MatchLayer"))
+local MatchScene = require(Shared:WaitForChild("MatchScene"))
 
 local LOCAL_PLAYER = Players.LocalPlayer
 local KART_BODY_TAG = "Kart"
@@ -156,12 +157,8 @@ function RemoteContactProvider.new(opts: Options): Provider
 		end))
 	end
 
-	local kartsFolder = workspace:FindFirstChild("Karts")
-	if kartsFolder then
-		for _, child in kartsFolder:GetChildren() do register(child) end
-		trove:Connect(kartsFolder.ChildAdded, register)
-		trove:Connect(kartsFolder.ChildRemoved, unregister)
-	end
+	-- Karts live in per-match scenes; observe them all (present + future matches) via MatchScene.
+	trove:Add(MatchScene.observeKarts(register, unregister))
 
 	trove:Connect(CollectionService:GetInstanceAddedSignal(KART_BODY_TAG), function(part)
 		if part ~= rootPart then notifyFiltersChanged() end
@@ -210,6 +207,10 @@ function RemoteContactProvider.new(opts: Options): Provider
 			-- viewing — overlapping matches on the same shared map stay separate. Per-frame so it
 			-- follows layer changes (entering a match / switching spectate target).
 			if not MatchLayer.shares(MatchLayer.kartLayer(model), MatchLayer.viewLayer(LOCAL_PLAYER)) then
+				continue
+			end
+			-- Held on the start line (countdown) — don't push off it, or a packed grid jitters.
+			if model:GetAttribute("Parked") == true then
 				continue
 			end
 			if ownNoColActive then

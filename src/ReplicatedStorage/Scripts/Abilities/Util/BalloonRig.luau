@@ -7,6 +7,7 @@ local TweenService = game:GetService("TweenService")
 local Types = require(script.Parent.Parent.Parent.Kart:WaitForChild("Types"))
 local MathUtil = require(script.Parent.Parent.Parent.Kart:WaitForChild("Util"):WaitForChild("MathUtil"))
 local KartAnim = require(script.Parent.Parent.Parent.Kart:WaitForChild("KartAnim"))
+local MatchScene = require(script.Parent.Parent.Parent:WaitForChild("MatchScene"))
 local Karts = require(script.Parent:WaitForChild("Karts"))
 local Assets = require(script.Parent:WaitForChild("Assets"))
 local VFX = require(script.Parent:WaitForChild("VFX"))
@@ -366,7 +367,7 @@ local function popBurst(pos: Vector3, color: Color3)
 		bit.CanTouch = false
 		bit.Anchored = false
 		bit.CFrame = CFrame.new(pos) * CFrame.Angles(math.random() * 6, math.random() * 6, math.random() * 6)
-		bit.Parent = workspace
+		bit.Parent = MatchScene.localVfxParent()
 		bit.AssemblyLinearVelocity = Vector3.new(math.random(-12, 12), math.random(6, 18), math.random(-12, 12))
 		bit.AssemblyAngularVelocity = Vector3.new(math.random(-25, 25), math.random(-25, 25), math.random(-25, 25))
 		Debris:AddItem(bit, 1.8)
@@ -419,7 +420,7 @@ local function spawnAuthoredBurst(name: string, worldCF: CFrame, skinId: string?
 		host.Size = Vector3.one
 		host.CFrame = worldCF
 		clone.Parent = host
-		host.Parent = workspace
+		host.Parent = MatchScene.localVfxParent()
 		toClean = host
 	elseif clone:IsA("BasePart") then
 		clone.Anchored = true
@@ -427,10 +428,10 @@ local function spawnAuthoredBurst(name: string, worldCF: CFrame, skinId: string?
 		clone.CanQuery = false
 		clone.CanTouch = false
 		clone.CFrame = worldCF
-		clone.Parent = workspace
+		clone.Parent = MatchScene.localVfxParent()
 	elseif clone:IsA("Model") then
 		if clone.PrimaryPart then clone:PivotTo(worldCF) end
-		clone.Parent = workspace
+		clone.Parent = MatchScene.localVfxParent()
 	else
 		clone:Destroy()
 		return false
@@ -527,7 +528,7 @@ function BalloonRig.onActivated(ownerId: number, _abilityId: string, kartModel: 
 		-- legacy LaunchBurst asset, else procedural rings at the ground.
 		if not spawnAuthoredBurst(VFX_AIR_UP, body.CFrame, skinId) then
 			local groundPos = body.Position - Vector3.new(0, 1.5, 0)
-			if not Assets.spawnVFX("BalloonBoost", "LaunchBurst", workspace, CFrame.new(groundPos), 1.2, skinId) then
+			if not Assets.spawnVFX("BalloonBoost", "LaunchBurst", MatchScene.localVfxParent(), CFrame.new(groundPos), 1.2, skinId) then
 				VFX.burstRing(groundPos, LAUNCH_COLOR, 1, 12, 0.55)
 				VFX.burstSphere(groundPos, LAUNCH_COLOR, 1, 6, 0.4)
 			end

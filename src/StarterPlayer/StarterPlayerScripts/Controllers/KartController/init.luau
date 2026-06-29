@@ -28,6 +28,7 @@ local OwnKartView = require(script:WaitForChild("Views"):WaitForChild("OwnKartVi
 local RemoteKartView = require(script:WaitForChild("Views"):WaitForChild("RemoteKartView"))
 local TeammateMarker = require(script:WaitForChild("TeammateMarker"))
 local UiConfig = require(script.Parent:WaitForChild("Scripts"):WaitForChild("UiConfig"))
+local MatchScene = require(game:GetService("ReplicatedStorage"):WaitForChild("Scripts"):WaitForChild("MatchScene"))
 
 local FALLBACK_KART_ID = "Default"
 local IDENTITY_WAIT = 5
@@ -186,17 +187,9 @@ function KartController:Init()
 end
 
 function KartController:Start()
-	local folder = Workspace:WaitForChild("Karts") :: Folder
-
-	folder.ChildAdded:Connect(function(child)
-		if child:IsA("Model") then onKartAdded(child) end
-	end)
-	folder.ChildRemoved:Connect(function(child)
-		if child:IsA("Model") then onKartRemoved(child) end
-	end)
-	for _, child in folder:GetChildren() do
-		if child:IsA("Model") then task.spawn(onKartAdded, child) end
-	end
+	-- Karts live in per-match scenes (Workspace.Matches.<id>.Karts), not a flat folder; observe
+	-- them all (present + future matches) through MatchScene.
+	MatchScene.observeKarts(onKartAdded, onKartRemoved)
 
 	TeammateMarker.start()
 end

@@ -3,6 +3,7 @@
 local Debris = game:GetService("Debris")
 local TweenService = game:GetService("TweenService")
 
+local MatchScene = require(script.Parent.Parent.Parent:WaitForChild("MatchScene"))
 local Karts = require(script.Parent.Parent.Util:WaitForChild("Karts"))
 local VFX = require(script.Parent.Parent.Util:WaitForChild("VFX"))
 local Effects = require(script.Parent.Parent.Util:WaitForChild("Effects"))
@@ -36,7 +37,7 @@ local function drawAbduction(groundPos: Vector3)
 		saucer.CanTouch = false
 		-- Cylinder long axis is local X; rotate so the disc lies flat.
 		saucer.CFrame = CFrame.new(groundPos + Vector3.new(0, CONFIG.SaucerHeight, 0)) * CFrame.Angles(0, 0, math.rad(90))
-		saucer.Parent = workspace
+		saucer.Parent = MatchScene.localVfxParent()
 
 		local beam = Instance.new("Part")
 		beam.Name = "Beam"
@@ -50,7 +51,7 @@ local function drawAbduction(groundPos: Vector3)
 		beam.CanQuery = false
 		beam.CanTouch = false
 		beam.CFrame = CFrame.new(groundPos + Vector3.new(0, CONFIG.SaucerHeight / 2, 0)) * CFrame.Angles(0, 0, math.rad(90))
-		beam.Parent = workspace
+		beam.Parent = MatchScene.localVfxParent()
 
 		VFX.burstRing(groundPos, CONFIG.BeamColor, 1, 8, 0.4)
 

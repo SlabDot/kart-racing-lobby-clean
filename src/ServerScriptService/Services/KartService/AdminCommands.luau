@@ -193,7 +193,35 @@ local function cmdListAbilities(deps: Deps, player: Player, _args: { string })
 	end
 end
 
+-- Match isolation sim (see Services/Round/MatchDebug). Spawns fake matchmaking: N matches each
+-- with M ability-casting bots; you join match 1. You should see/feel only YOUR match's bots.
+local function cmdMatchmaking(_deps: Deps, player: Player, args: { string })
+	local MatchDebug = require(ServerScriptService.Services.Round.MatchDebug)
+	local matches = tonumber(args[1]) or 2
+	local bots = tonumber(args[2]) or 3
+	MatchDebug.simulate(matches, bots, 1, player)
+	print(string.format("%s /matchmaking: %d matches × %d bots — you joined match SIM1", tag(player), matches, bots))
+end
+
+local function cmdMatchClear(_deps: Deps, player: Player, _args: { string })
+	require(ServerScriptService.Services.Round.MatchDebug).clearSim()
+	print(string.format("%s /matchclear", tag(player)))
+end
+
+local function cmdMatchCheck(_deps: Deps, _player: Player, _args: { string })
+	require(ServerScriptService.Services.Round.MatchDebug).checkIsolation()
+end
+
+local function cmdMatchSplit(_deps: Deps, _player: Player, _args: { string })
+	require(ServerScriptService.Services.Round.MatchDebug).startSplit()
+end
+
 local handlers: { [string]: (deps: Deps, player: Player, args: { string }) -> () } = {
+	matchmaking = cmdMatchmaking,
+	simmatch = cmdMatchmaking,
+	matchclear = cmdMatchClear,
+	matchcheck = cmdMatchCheck,
+	matchsplit = cmdMatchSplit,
 	equipkart = cmdEquipKart,
 	respawnkart = cmdRespawnKart,
 	grantkart = cmdGrantKart,

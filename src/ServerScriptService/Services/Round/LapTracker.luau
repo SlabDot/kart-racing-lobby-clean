@@ -16,6 +16,7 @@ local Config = ReplicatedStorage.Config
 local MapConfig = require(Config.MapConfig)
 local RoundConfig = require(Config.RoundConfig)
 local MapService = require(ServerScriptService.Services.Map.MapService)
+local MatchScene = require(ReplicatedStorage.Scripts.MatchScene)
 
 local LapTracker = {}
 
@@ -41,16 +42,7 @@ type RacerState = {
 }
 
 local function kartByOwner(ownerId: number): Model?
-	local folder = workspace:FindFirstChild("Karts")
-	if not folder then
-		return nil
-	end
-	for _, kart in folder:GetChildren() do
-		if kart:IsA("Model") and kart:GetAttribute("OwnerUserId") == ownerId then
-			return kart
-		end
-	end
-	return nil
+	return MatchScene.findByOwner(ownerId)
 end
 
 -- mapName: the shared map; players: this match's racers; send: scoped fan-out.

@@ -1,10 +1,14 @@
 --!strict
 --@title: Abilities.Util.Karts
--- Shared kart lookups. Karts live under workspace.Karts as Models with an OwnerUserId
--- attribute and a child BasePart "Body". Returns nil/empty rather than asserting — the
--- folder is briefly empty mid-respawn / on network races.
+-- Shared kart lookups. Karts are Models (OwnerUserId attribute + child BasePart "Body") living in
+-- their match's scene (MatchScene: workspace.Matches.<id>.Karts). Always go through MatchScene, never
+-- a hardcoded folder. Returns nil/empty rather than asserting — scenes are briefly empty mid-respawn.
 
 local Players = game:GetService("Players")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+
+local MatchLayer = require(ReplicatedStorage.Scripts.MatchLayer)
+local MatchScene = require(ReplicatedStorage.Scripts.MatchScene)
 
 local Karts = {}
 
@@ -14,20 +18,8 @@ export type KartRef = {
 	ownerId: number,
 }
 
-local function getFolder(): Folder?
-	local f = workspace:FindFirstChild("Karts")
-	return if f and f:IsA("Folder") then f :: Folder else nil
-end
-
 function Karts.findByOwner(ownerId: number): Model?
-	local folder = getFolder()
-	if not folder then return nil end
-	for _, m in folder:GetChildren() do
-		if m:IsA("Model") and m:GetAttribute("OwnerUserId") == ownerId then
-			return m
-		end
-	end
-	return nil
+	return MatchScene.findByOwner(ownerId)
 end
 
 function Karts.getBody(kartModel: Model?): BasePart?
@@ -177,30 +169,23 @@ function Karts.distance(a: Model?, b: Model?): number
 	return Vector3.new(delta.X, 0, delta.Z).Magnitude
 end
 
--- Iterator over every Model child of workspace.Karts. Children snapshotted at start so
--- mid-loop spawns/despawns don't trip iteration.
+-- Iterator over every kart Model across all match scenes. Snapshotted at start so mid-loop
+-- spawns/despawns don't trip iteration.
 function Karts.iterateAll(): () -> Model?
-	local folder = getFolder()
-	local snapshot: { Instance } = if folder then folder:GetChildren() else {}
+	local snapshot = MatchScene.eachKart()
 	local i = 0
 	return function(): Model?
-		while i < #snapshot do
-			i += 1
-			local child = snapshot[i]
-			if child:IsA("Model") then
-				return child :: Model
-			end
-		end
-		return nil
+		i += 1
+		return snapshot[i]
 	end
 end
 
--- Driveable now: parented to workspace.Karts with a Body still in workspace. Refuses a
+-- Driveable now: still parented in a scene's Karts folder with a Body in workspace. Refuses a
 -- target that's mid-teleport / despawning.
 function Karts.isAlive(kart: Model?): boolean
 	if not kart then return false end
-	local folder = getFolder()
-	if not folder or kart.Parent ~= folder then return false end
+	local parent = kart.Parent
+	if not (parent and parent.Name == "Karts") then return false end
 	local body = Karts.getBody(kart)
 	if not body then return false end
 	return body:IsDescendantOf(workspace)
@@ -227,20 +212,28 @@ function Karts.isCloaked(kart: Model?): boolean
 	return typeof(until_) == "number" and workspace:GetServerTimeNow() <= until_
 end
 
--- Every kart whose OwnerUserId differs from excludeOwnerId and that has a Body.
--- Cloaked karts are skipped unless includeCloaked = true. Order not guaranteed.
+-- Match-layer scoping: abilities only ever target karts on the caster's layer. A free-roam
+-- kart (empty "MatchId") shares with everyone, so lobby/training casting is unaffected; karts
+-- in a different match are invisible to targeting. Mirrors client visibility/collision.
+function Karts.layer(kart: Model?): string
+	return if kart then MatchLayer.kartLayer(kart) else ""
+end
+
+function Karts.sameLayer(a: Model?, b: Model?): boolean
+	return MatchLayer.shares(Karts.layer(a), Karts.layer(b))
+end
+
+-- Every kart whose OwnerUserId differs from excludeOwnerId, on the same match layer as the
+-- excluder, and that has a Body. Cloaked karts are skipped unless includeCloaked = true.
 function Karts.opponents(excludeOwnerId: number, includeCloaked: boolean?): { KartRef }
 	local out: { KartRef } = {}
-	local folder = getFolder()
-	if not folder then return out end
-	for _, m in folder:GetChildren() do
-		if m:IsA("Model") then
-			local oid = m:GetAttribute("OwnerUserId")
-			if typeof(oid) == "number" and oid ~= excludeOwnerId then
-				local body = Karts.getBody(m)
-				if body and (includeCloaked or not Karts.isCloaked(m)) then
-					table.insert(out, { kart = m, body = body, ownerId = oid :: number })
-				end
+	local selfKart = Karts.findByOwner(excludeOwnerId)
+	for _, m in MatchScene.eachKart() do
+		local oid = m:GetAttribute("OwnerUserId")
+		if typeof(oid) == "number" and oid ~= excludeOwnerId then
+			local body = Karts.getBody(m)
+			if body and (includeCloaked or not Karts.isCloaked(m)) and Karts.sameLayer(m, selfKart) then
+				table.insert(out, { kart = m, body = body, ownerId = oid :: number })
 			end
 		end
 	end

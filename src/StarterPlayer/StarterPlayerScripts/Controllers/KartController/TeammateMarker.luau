@@ -9,6 +9,10 @@ local Workspace = game:GetService("Workspace")
 
 local Karts = require(game:GetService("ReplicatedStorage")
 	:WaitForChild("Scripts"):WaitForChild("Abilities"):WaitForChild("Util"):WaitForChild("Karts"))
+local MatchLayer = require(game:GetService("ReplicatedStorage")
+	:WaitForChild("Scripts"):WaitForChild("MatchLayer"))
+local MatchScene = require(game:GetService("ReplicatedStorage")
+	:WaitForChild("Scripts"):WaitForChild("MatchScene"))
 
 local TeammateMarker = {}
 
@@ -29,10 +33,9 @@ type Entry = {
 }
 
 local entries: { [Model]: Entry } = {}
-local kartsFolder: Folder? = nil
 local heartbeatConn: RBXScriptConnection? = nil
-local kartAddedConn: RBXScriptConnection? = nil
-local kartRemovedConn: RBXScriptConnection? = nil
+local kartObserveStop: (() -> ())? = nil
+local teamObserveStop: (() -> ())? = nil
 
 local function ownerNameFor(kart: Model): string
 	local owner = kart:GetAttribute("OwnerUserId")
@@ -145,28 +148,19 @@ end
 
 -- Re-scan every kart; used when the local player's own team flips.
 local function rescanAll()
-	if not kartsFolder then return end
-	for _, kart in kartsFolder:GetChildren() do
-		if kart:IsA("Model") then
-			TeammateMarker.detach(kart)
-			attach(kart)
-		end
+	for _, kart in MatchScene.eachKart() do
+		TeammateMarker.detach(kart)
+		attach(kart)
 	end
 end
 
 local function watchLocalTeamChanges()
-	if not kartsFolder then return end
 	local function hookKart(kart: Model)
 		if kart:GetAttribute("OwnerUserId") ~= localPlayer.UserId then return end
 		kart:GetAttributeChangedSignal("TeamId"):Connect(rescanAll)
 		rescanAll() -- local team may already be set before we hooked
 	end
-	for _, k in kartsFolder:GetChildren() do
-		if k:IsA("Model") then hookKart(k) end
-	end
-	kartsFolder.ChildAdded:Connect(function(k)
-		if k:IsA("Model") then hookKart(k) end
-	end)
+	teamObserveStop = MatchScene.observeKarts(hookKart, function() end)
 end
 
 local function updateVisibility()
@@ -177,28 +171,24 @@ local function updateVisibility()
 	local localBody = Karts.getBody(localKart)
 	local localPos = localBody and localBody.Position or cam.CFrame.Position
 
+	local viewLayer = MatchLayer.viewLayer(lp)
 	for _, e in entries do
 		if not e.body.Parent then
 			TeammateMarker.detach(e.kart)
 			continue
 		end
-		-- Always visible, EXCEPT a cloaked teammate: this billboard is AlwaysOnTop
-		-- and would betray an invisible kart's position through walls.
-		e.gui.Enabled = not Karts.isCloaked(e.kart)
+		-- Hidden for a kart on a different match layer (this billboard lives under PlayerGui, so
+		-- LayerVisibilityController never touches it) or a cloaked teammate (AlwaysOnTop would
+		-- betray an invisible kart's position through walls).
+		e.gui.Enabled = MatchLayer.shares(MatchLayer.kartLayer(e.kart), viewLayer)
+			and not Karts.isCloaked(e.kart)
 	end
 end
 
 function TeammateMarker.start()
-	kartsFolder = Workspace:WaitForChild("Karts") :: Folder
-
-	for _, c in kartsFolder:GetChildren() do
-		if c:IsA("Model") then attach(c) end
-	end
-	kartAddedConn = kartsFolder.ChildAdded:Connect(function(c)
-		if c:IsA("Model") then attach(c) end
-	end)
-	kartRemovedConn = kartsFolder.ChildRemoved:Connect(function(c)
-		if c:IsA("Model") then TeammateMarker.detach(c) end
+	-- Karts live in per-match scenes (MatchScene); track them all (present + future matches).
+	kartObserveStop = MatchScene.observeKarts(attach, function(c)
+		TeammateMarker.detach(c)
 	end)
 
 	watchLocalTeamChanges()
@@ -216,8 +206,8 @@ end
 
 function TeammateMarker.stop()
 	if heartbeatConn then heartbeatConn:Disconnect(); heartbeatConn = nil end
-	if kartAddedConn then kartAddedConn:Disconnect(); kartAddedConn = nil end
-	if kartRemovedConn then kartRemovedConn:Disconnect(); kartRemovedConn = nil end
+	if kartObserveStop then kartObserveStop(); kartObserveStop = nil end
+	if teamObserveStop then teamObserveStop(); teamObserveStop = nil end
 	for k, _ in entries do TeammateMarker.detach(k) end
 end
 

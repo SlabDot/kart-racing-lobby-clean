@@ -11,6 +11,7 @@ local RunService = game:GetService("RunService")
 local TweenService = game:GetService("TweenService")
 local Debris = game:GetService("Debris")
 
+local MatchScene = require(script.Parent.Parent.Parent:WaitForChild("MatchScene"))
 local Karts = require(script.Parent:WaitForChild("Karts"))
 local Effects = require(script.Parent:WaitForChild("Effects"))
 local VfxKit = require(script.Parent:WaitForChild("VfxKit"))
@@ -160,7 +161,7 @@ Runtime.registerPrim("trap", "client", function(ctx)
 	marker.CFrame = cf
 	marker.Parent = container
 	container.PrimaryPart = marker
-	container.Parent = workspace
+	container.Parent = MatchScene.propsFolderForOwner(ctx.ownerId)
 	local scope = Scope.new()
 	Traps.bindLifecycle(scope, container)
 	Traps.watchPoint(scope, ctx.ownerId, container, function()
@@ -219,7 +220,7 @@ Runtime.registerPrim("projectile", "client", function(ctx)
 	proj.CanQuery = false
 	proj.CanTouch = false
 	proj.CFrame = CFrame.lookAt(startPos, startPos + dir)
-	proj.Parent = workspace
+	proj.Parent = MatchScene.vfxFolderForOwner(ctx.ownerId)
 
 	local scope = ctx.scope or Scope.new()
 	local speed = step.speed or 90

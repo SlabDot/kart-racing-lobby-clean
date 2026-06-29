@@ -5,6 +5,8 @@
 local Debris = game:GetService("Debris")
 local TweenService = game:GetService("TweenService")
 
+local MatchScene = require(script.Parent.Parent.Parent:WaitForChild("MatchScene"))
+
 local VFX = {}
 
 function VFX.burstSphere(pos: Vector3, color: Color3, fromSize: number, toSize: number, duration: number): BasePart
@@ -18,7 +20,7 @@ function VFX.burstSphere(pos: Vector3, color: Color3, fromSize: number, toSize: 
 	part.CanCollide = false
 	part.CanQuery = false
 	part.CanTouch = false
-	part.Parent = workspace
+	part.Parent = MatchScene.localVfxParent()
 	TweenService:Create(part, TweenInfo.new(duration, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), {
 		Size = Vector3.new(toSize, toSize, toSize),
 		Transparency = 1,
@@ -39,7 +41,7 @@ function VFX.burstRing(pos: Vector3, color: Color3, fromRadius: number, toRadius
 	part.CanCollide = false
 	part.CanQuery = false
 	part.CanTouch = false
-	part.Parent = workspace
+	part.Parent = MatchScene.localVfxParent()
 	TweenService:Create(part, TweenInfo.new(duration, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), {
 		Size = Vector3.new(0.3, toRadius * 2, toRadius * 2),
 		Transparency = 1,

@@ -15,6 +15,7 @@ local Workspace = game:GetService("Workspace")
 
 local InputGather = require(script.Parent.Parent:WaitForChild("Input"):WaitForChild("InputGather"))
 local HudScale = require(script.Parent.Parent.Parent:WaitForChild("Scripts"):WaitForChild("HudScale"))
+local MatchScene = require(game:GetService("ReplicatedStorage"):WaitForChild("Scripts"):WaitForChild("MatchScene"))
 
 -- Press/release tint applied to the authored buttons (the rest of each button's look
 -- lives in StarterGui.MobileHud).
@@ -118,14 +119,7 @@ end
 local function getLocalKart(): Model?
 	local lp = Players.LocalPlayer
 	if not lp then return nil end
-	local folder = Workspace:FindFirstChild("Karts")
-	if not folder then return nil end
-	for _, m in folder:GetChildren() do
-		if m:IsA("Model") and m:GetAttribute("OwnerUserId") == lp.UserId then
-			return m
-		end
-	end
-	return nil
+	return MatchScene.findByOwner(lp.UserId)
 end
 
 -- Visible when enabled AND (driving OR forced). Gating on "driving" means a hidden
@@ -192,26 +186,10 @@ function MobileHud.attach()
 		refresh()
 	end
 
-	-- Bind the Karts folder without yielding (a WaitForChild would block controller
-	-- Init until karts exist); resolve now if present, else via a ChildAdded listener.
-	local function bindFolder(folder: Instance)
-		table.insert(state.conns, folder.ChildAdded:Connect(updateDriving))
-		table.insert(state.conns, folder.ChildRemoved:Connect(updateDriving))
-		updateDriving()
-	end
-	local existing = Workspace:FindFirstChild("Karts")
-	if existing then
-		bindFolder(existing)
-	else
-		local c: RBXScriptConnection
-		c = Workspace.ChildAdded:Connect(function(child)
-			if child.Name == "Karts" then
-				c:Disconnect()
-				bindFolder(child)
-			end
-		end)
-		table.insert(state.conns, c)
-	end
+	-- Watch karts across all match scenes (no yield) so driving-state tracks the
+	-- local kart appearing/disappearing.
+	table.insert(state.conns, { Disconnect = MatchScene.observeKarts(updateDriving, updateDriving) } :: any)
+	updateDriving()
 
 	-- Live toggle from the workspace attribute (Studio-friendly).
 	table.insert(state.conns, Workspace:GetAttributeChangedSignal("MobileHudForce"):Connect(function()

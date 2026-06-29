@@ -16,6 +16,7 @@ local AbilUtil = Shared:WaitForChild("Abilities"):WaitForChild("Util")
 local Assets = require(AbilUtil:WaitForChild("Assets"))
 local Karts = require(AbilUtil:WaitForChild("Karts"))
 local Types = require(Shared:WaitForChild("Kart"):WaitForChild("Types"))
+local VfxGate = require(script.Parent:WaitForChild("VfxGate"))
 
 local NitroFlames = {}
 
@@ -153,6 +154,13 @@ function NitroFlames.attach(kartModel: Model, state: Types.KartState, isSelf: bo
 	local conn = RunService.Heartbeat:Connect(function()
 		if not kartModel.Parent then
 			stopFlames()
+			return
+		end
+		-- Cross-layer kart (another match): cut its flames so they don't leak.
+		if VfxGate.suppressed(kartModel) then
+			if active then
+				stopFlames()
+			end
 			return
 		end
 		local boosting = (state.boostTimer or 0) > 0

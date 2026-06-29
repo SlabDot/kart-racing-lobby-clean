@@ -6,6 +6,7 @@ local Runtime = require(script.Parent.Util:WaitForChild("Runtime"))
 
 local Debris = game:GetService("Debris")
 local TweenService = game:GetService("TweenService")
+local MatchScene = require(script.Parent.Parent:WaitForChild("MatchScene"))
 local Karts = require(script.Parent.Util:WaitForChild("Karts"))
 local Assets = require(script.Parent.Util:WaitForChild("Assets"))
 local VFX = require(script.Parent.Util:WaitForChild("VFX"))
@@ -64,7 +65,7 @@ local function emitCrackBurst(pos: Vector3)
 	anchor.CanQuery = false
 	anchor.CanTouch = false
 	anchor.CFrame = CFrame.new(pos)
-	anchor.Parent = workspace
+	anchor.Parent = MatchScene.localVfxParent()
 
 	local att = Instance.new("Attachment")
 	att.Parent = anchor
@@ -129,7 +130,7 @@ return Runtime.compile({
 
 		local skinId = Karts.getSkin(kart, "Shield")
 
-		if not Assets.spawnVFX("Shield", "Pulse", workspace, body.CFrame, 0.8, skinId) then
+		if not Assets.spawnVFX("Shield", "Pulse", MatchScene.localVfxParent(), body.CFrame, 0.8, skinId) then
 			VFX.burstSphere(body.Position, SHIELD_COLOR, 2, 11, 0.5)
 		end
 		Assets.playSound("Shield", "Raise", body, 0.7, skinId)
@@ -179,7 +180,7 @@ return Runtime.compile({
 				shrink:Play()
 				Debris:AddItem(bubble, 0.25)
 
-				if not Assets.spawnVFX("Shield", "CrackBurst", workspace, CFrame.new(crackPos), 1.0, skinId) then
+				if not Assets.spawnVFX("Shield", "CrackBurst", MatchScene.localVfxParent(), CFrame.new(crackPos), 1.0, skinId) then
 					emitCrackBurst(crackPos)
 				end
 				if body.Parent then

@@ -14,6 +14,7 @@
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local ServerScriptService = game:GetService("ServerScriptService")
+local RunService = game:GetService("RunService")
 
 local Shared = ReplicatedStorage.Scripts
 local Services = ServerScriptService.Services
@@ -24,6 +25,7 @@ local DataService = require(Services.DataService)
 local TrainingDisplay = require(Services.Round.TrainingDisplay)
 
 local TP_PART_NAME = "TpTraining"
+local GOBACK_PART_NAME = "KartToGoBack"
 local SPAWN_PART_NAME = "TrainingSpawn"
 local ENTER_DEBOUNCE = 1.5
 local LOBBY_SPAWN_NAMES = { "LobbySpawnLocation", "SpawnLocation" }
@@ -34,6 +36,7 @@ local trainingPlayers: { [Player]: boolean } = {}
 local lastEnterAttempt: { [Player]: number } = {}
 local trainingSpawn: BasePart? = nil
 local lobbySpawn: BasePart? = nil
+local goBackPart: BasePart? = nil
 
 local function isTraining(player: Player): boolean
 	return trainingPlayers[player] == true
@@ -147,6 +150,26 @@ local function onTouched(hit: BasePart)
 	enterTraining(player)
 end
 
+-- Karts are server-anchored, so .Touched never fires for them. Instead poll each training player's
+-- kart position against the pad's box every tick (throttled) and leave when it's inside.
+local function insideBox(part: BasePart, point: Vector3): boolean
+	local rel = part.CFrame:PointToObjectSpace(point)
+	local half = part.Size / 2
+	return math.abs(rel.X) <= half.X and math.abs(rel.Y) <= half.Y and math.abs(rel.Z) <= half.Z
+end
+
+local function checkGoBack()
+	if not goBackPart then
+		return
+	end
+	for player in trainingPlayers do
+		local kart = KartService:GetKartModel(player)
+		if kart and insideBox(goBackPart, kart:GetPivot().Position) then
+			leaveTraining(player)
+		end
+	end
+end
+
 function TrainingService:Init()
 	Network.getRemoteEvent("TrainingState")
 	Network.getRemoteEvent("TrainingLeave")
@@ -173,6 +196,22 @@ function TrainingService:Start()
 		tpPart.Touched:Connect(onTouched)
 	else
 		warn(`[TrainingService] {TP_PART_NAME} not found in Workspace`)
+	end
+
+	goBackPart = workspace:FindFirstChild(GOBACK_PART_NAME, true) :: BasePart?
+	if goBackPart and goBackPart:IsA("BasePart") then
+		local acc = 0
+		RunService.Heartbeat:Connect(function(dt)
+			acc += dt
+			if acc < 0.2 then
+				return
+			end
+			acc = 0
+			checkGoBack()
+		end)
+	else
+		goBackPart = nil
+		warn(`[TrainingService] {GOBACK_PART_NAME} not found in Workspace`)
 	end
 
 	-- Build the TpTraining roster board and seed it (empty until someone enters).

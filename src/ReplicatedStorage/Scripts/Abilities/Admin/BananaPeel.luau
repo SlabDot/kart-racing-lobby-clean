@@ -1,5 +1,6 @@
 --!strict
 
+local MatchScene = require(script.Parent.Parent.Parent:WaitForChild("MatchScene"))
 local Karts = require(script.Parent.Parent.Util:WaitForChild("Karts"))
 local VFX = require(script.Parent.Parent.Util:WaitForChild("VFX"))
 local Scope = require(script.Parent.Parent.Util:WaitForChild("Scope"))
@@ -51,7 +52,7 @@ return {
 
 		local cf = Traps.placementBehind(body, CONFIG.BehindStuds, 1.5, kart, "BananaPeel")
 		local container, peel = buildBanana(cf)
-		container.Parent = workspace
+		container.Parent = MatchScene.propsFolderForOwner(ownerId)
 		Traps.scrubCollidable(container)
 
 		local scope = Scope.new()

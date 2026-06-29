@@ -24,6 +24,7 @@ local Shared = ReplicatedStorage.Scripts
 local Network = require(Shared.Network)
 local Enums = require(Shared.Enums)
 local SoundKit = require(Shared.SoundKit)
+local MatchScene = require(Shared.MatchScene)
 local SharedUI = script.Parent.Parent:WaitForChild("Scripts")
 local HudScale = require(SharedUI:WaitForChild("HudScale"))
 local Notice = require(SharedUI:WaitForChild("Notice"))
@@ -164,16 +165,7 @@ local function statText(entry: any): string
 end
 
 local function localHasKart(): boolean
-	local kartsFolder = workspace:FindFirstChild("Karts")
-	if not kartsFolder then
-		return false
-	end
-	for _, kart in kartsFolder:GetChildren() do
-		if kart:IsA("Model") and kart:GetAttribute("OwnerUserId") == player.UserId then
-			return true
-		end
-	end
-	return false
+	return MatchScene.findByOwner(player.UserId) ~= nil
 end
 
 local function fillPodium(ordered: { any })

@@ -1,6 +1,7 @@
 -- Ground-pound: fling + stun AoE below the caster; mid-air casts dive-bomb. Scales with fall height.
 local Runtime = require(script.Parent.Util:WaitForChild("Runtime"))
 local Karts = require(script.Parent.Util:WaitForChild("Karts"))
+local MatchScene = require(script.Parent.Parent:WaitForChild("MatchScene"))
 local Assets = require(script.Parent.Util:WaitForChild("Assets"))
 local Effects = require(script.Parent.Util:WaitForChild("Effects"))
 
@@ -25,8 +26,8 @@ local function fallHeight(body: BasePart): (number, Vector3)
 	local rcp = RaycastParams.new()
 	rcp.FilterType = Enum.RaycastFilterType.Exclude
 	rcp.IgnoreWater = true
-	local karts = workspace:FindFirstChild("Karts")
-	rcp.FilterDescendantsInstances = if karts then { karts } else {}
+	local sceneRoot = workspace:FindFirstChild(MatchScene.MATCHES_ROOT)
+	rcp.FilterDescendantsInstances = if sceneRoot then { sceneRoot } else {}
 	local hit = workspace:Raycast(body.Position, Vector3.new(0, -CONFIG.GroundProbeStuds, 0), rcp)
 	if hit then
 		return math.max(0, body.Position.Y - hit.Position.Y), hit.Position
@@ -57,7 +58,7 @@ local function spawnVfx(clone: Instance?, cf: CFrame, flat: boolean)
 		host.CanTouch = false
 		host.CFrame = placeCF
 		clone.Parent = host
-		host.Parent = workspace
+		host.Parent = MatchScene.localVfxParent()
 		toClean = host
 	elseif clone:IsA("BasePart") then
 		clone.Anchored = true
@@ -65,12 +66,12 @@ local function spawnVfx(clone: Instance?, cf: CFrame, flat: boolean)
 		clone.CanQuery = false
 		clone.CanTouch = false
 		clone.CFrame = placeCF
-		clone.Parent = workspace
+		clone.Parent = MatchScene.localVfxParent()
 	elseif clone:IsA("Model") then
 		if clone.PrimaryPart then
 			clone:PivotTo(placeCF)
 		end
-		clone.Parent = workspace
+		clone.Parent = MatchScene.localVfxParent()
 	else
 		clone:Destroy()
 		return

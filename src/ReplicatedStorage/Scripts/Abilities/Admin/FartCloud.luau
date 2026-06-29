@@ -2,6 +2,7 @@
 
 local Debris = game:GetService("Debris")
 
+local MatchScene = require(script.Parent.Parent.Parent:WaitForChild("MatchScene"))
 local Karts = require(script.Parent.Parent.Util:WaitForChild("Karts"))
 local VFX = require(script.Parent.Parent.Util:WaitForChild("VFX"))
 local Scope = require(script.Parent.Parent.Util:WaitForChild("Scope"))
@@ -70,7 +71,7 @@ return {
 
 		local cf = Traps.placementBehind(body, CONFIG.BehindStuds, 0, kart, "FartCloud")
 		local container, anchor = buildCloud(cf.Position)
-		container.Parent = workspace
+		container.Parent = MatchScene.propsFolderForOwner(ownerId)
 
 		VFX.burstSphere(cf.Position, CONFIG.Gas, 2, CONFIG.TriggerRadius * 1.6, 0.6)
 

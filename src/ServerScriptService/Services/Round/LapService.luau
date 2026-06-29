@@ -35,6 +35,7 @@ local Shared = ReplicatedStorage.Scripts
 local Config = ReplicatedStorage.Config
 
 local Network = require(Shared.Network)
+local MatchScene = require(Shared.MatchScene)
 local MapConfig = require(Config.MapConfig)
 local RoundConfig = require(Config.RoundConfig)
 
@@ -113,12 +114,7 @@ end
 -- Live world position per racing userId (SnapPosition pose attribute, Body.Position fallback).
 local function kartPositions(): { [number]: Vector3 }
 	local out: { [number]: Vector3 } = {}
-	local kartsFolder = workspace:FindFirstChild("Karts")
-	if not kartsFolder then
-		return out
-	end
-	for _, kart in kartsFolder:GetChildren() do
-		if not kart:IsA("Model") then continue end
+	for _, kart in MatchScene.eachKart() do
 		local ownerId = kart:GetAttribute("OwnerUserId")
 		if typeof(ownerId) ~= "number" then continue end
 		local snap = kart:GetAttribute("SnapPosition")
@@ -135,16 +131,7 @@ local function kartPositions(): { [number]: Vector3 }
 end
 
 local function kartByOwner(ownerId: number): Model?
-	local kartsFolder = workspace:FindFirstChild("Karts")
-	if not kartsFolder then
-		return nil
-	end
-	for _, kart in kartsFolder:GetChildren() do
-		if kart:IsA("Model") and kart:GetAttribute("OwnerUserId") == ownerId then
-			return kart
-		end
-	end
-	return nil
+	return MatchScene.findByOwner(ownerId)
 end
 
 -- Horizontal signed distance from `pos` across the finish plane (>0 = past it, forward).

@@ -16,6 +16,7 @@ local RunService = game:GetService("RunService")
 
 local Shared = ReplicatedStorage.Scripts
 local ModuleUtils = require(Shared.Utilities.ModuleUtils)
+local MatchScene = require(Shared.MatchScene)
 
 local DataService = require(script.Parent.Parent.DataService)
 
@@ -55,9 +56,8 @@ local spawnsFolder: Folder?
 
 local function classifyWorkspacePart(part: BasePart)
 	CollisionGroups.classifyTrackPart(part, {
-		kartsFolder = kartsFolder,
+		sceneRoot = workspace:FindFirstChild(MatchScene.MATCHES_ROOT),
 		spawnsFolder = spawnsFolder,
-		vfxFolder = workspace:FindFirstChild("VFX") :: Folder?,
 	})
 end
 
@@ -128,10 +128,28 @@ function KartService:SpawnFor(player: Player, _kartName: string?, floorCFrame: C
 	return inst and inst.kartModel or nil
 end
 
+-- The player's live kart model, or nil if they have none spawned.
+function KartService:GetKartModel(player: Player): Model?
+	local inst = karts[player]
+	return inst and inst.kartModel or nil
+end
+
 -- Despawn the player's kart, if any.
 function KartService:DespawnFor(player: Player)
 	if not lifecycle then return end
 	lifecycle.destroyKart(player)
+end
+
+-- Spawn a server-driven bot kart: the real rig, no Player. BotDriver runs Tick.run for it and
+-- writes the pose. Returns the kart instance (.kartModel/.rootPart/.overlapProbe/.state/.world/
+-- .stats) or nil. attrs are set on the Model (OwnerUserId/KartId/MatchId/TeamId).
+function KartService:SpawnBotKart(kartId: string, cframe: CFrame, attrs: { [string]: any }?): any
+	if not lifecycle then return nil end
+	return lifecycle.spawnBotKart(kartId, cframe, attrs)
+end
+
+function KartService:DestroyBotKart(inst: any)
+	if lifecycle then lifecycle.destroyBotKart(inst) end
 end
 
 -- Despawn every kart in the world (race end / map unload).
@@ -148,8 +166,11 @@ function KartService:DespawnAll()
 end
 
 -- Freeze/unfreeze a kart on the start line: locked=true drops the driver's
--- pose stream and zeroes client input; locked=false releases at GO.
+-- pose stream and zeroes client input; locked=false releases at GO. The replicated
+-- "Parked" attr also makes peers' contact resolver ignore it, so a crowded grid
+-- doesn't shove neighbours around during the countdown.
 function KartService:SetLockedForRound(model: Model, locked: boolean)
+	model:SetAttribute("Parked", locked or nil)
 	for player, inst in karts do
 		if inst.kartModel == model then
 			inst.lockedByRound = locked
@@ -225,6 +246,10 @@ function KartService:Init()
 		kartsFolder.Name = "Karts"
 		kartsFolder.Parent = workspace
 	end
+
+	-- Ensure the free-roam Lobby scene (+ its VFX/SFX/Props folders) exists at boot so it replicates
+	-- before any effect spawns — clients route VFX into it as a fallback (MatchScene.localVfxParent).
+	MatchScene.scene("")
 
 	spawnsFolder = workspace:FindFirstChild(Config.SPAWNS_FOLDER_NAME) :: Folder?
 	-- Only a concern where karts actually race; the lobby/hub (no KartTemplates) doesn't use

@@ -8,6 +8,7 @@ local TweenService = game:GetService("TweenService")
 local Debris = game:GetService("Debris")
 local Karts = require(script.Parent.Util:WaitForChild("Karts"))
 local Assets = require(script.Parent.Util:WaitForChild("Assets"))
+local MatchScene = require(script.Parent.Parent:WaitForChild("MatchScene"))
 
 local CONFIG = {
 	SpawnBehind = 14,
@@ -140,7 +141,7 @@ return Runtime.compile({
 		local startCFrame = finalCFrame - Vector3.new(0, riseDist, 0)
 
 		primary.CFrame = startCFrame * spin
-		root.Parent = workspace
+		root.Parent = MatchScene.localVfxParent()
 
 		mountBewareVfx(primary)
 		Assets.playSound("BEWARE", "Spawn", primary, 0.85)

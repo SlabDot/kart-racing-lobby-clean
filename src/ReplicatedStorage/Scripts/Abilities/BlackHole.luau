@@ -10,6 +10,7 @@ local Karts = require(script.Parent.Util:WaitForChild("Karts"))
 local Scope = require(script.Parent.Util:WaitForChild("Scope"))
 local Assets = require(script.Parent.Util:WaitForChild("Assets"))
 local Effects = require(script.Parent.Util:WaitForChild("Effects"))
+local MatchScene = require(script.Parent.Parent:WaitForChild("MatchScene"))
 
 local ABILITY_ID = "BlackHole"
 local CONFIG = {
@@ -112,7 +113,7 @@ local function makeSpaghetti(kart: Model, holePos: Vector3): ((number) -> (), ()
 			table.insert(parts, { p = d, rel = clonePivot:Inverse() * d.CFrame })
 		end
 	end
-	clone.Parent = workspace
+	clone.Parent = MatchScene.localVfxParent()
 
 	-- LocalTransparencyModifier never replicates, so this hides only on this client.
 	local hidden: { BasePart } = {}
@@ -224,7 +225,7 @@ return Runtime.compile({
 			end
 		end
 
-		holder.Parent = workspace
+		holder.Parent = MatchScene.localVfxParent()
 		scope:Add(holder)
 
 		-- Ramp every emitter's particle SIZE up over GrowTime; ScaleTo doesn't reliably
