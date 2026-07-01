@@ -249,11 +249,11 @@ end
 local function resolvePads(): boolean
 	table.clear(pads)
 	table.clear(lightGroups)
-	local room = Workspace:FindFirstChild("ShopRoom")
-	local holders = room and room:FindFirstChild("Kart Holders")
+	-- Recursive: "Kart Holders" moved (now under Workspace."Kart Selecting"); find it wherever it lives.
+	local holders = Workspace:FindFirstChild("Kart Holders", true)
 	local standsFolder = holders and holders:FindFirstChild("Stands")
 	if not standsFolder then
-		warn("[KartShowcase] Workspace.ShopRoom.'Kart Holders'.Stands not found")
+		warn("[KartShowcase] 'Kart Holders'.Stands not found — needs a Stands folder of Stand* models")
 		return false
 	end
 	local raw: { { stand: Model, platform: BasePart } } = {}

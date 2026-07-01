@@ -517,9 +517,17 @@ function BalloonRig.apply(state: Types.KartState)
 		KartAnim.stage(state, { name = "BalloonTilt", duration = FLOAT_DURATION })
 end
 
+-- One balloon rig per owner. Cooldown (10) > FLOAT_DURATION (6) already prevents overlap, but
+-- ending the owner's prior float before building a new one makes "replace, don't stack" hold by
+-- construction — so a cooldown change or force-cast can't leave two bunches + two sway loops.
+local activeByOwner: { [number]: () -> () } = {}
+
 function BalloonRig.onActivated(ownerId: number, _abilityId: string, kartModel: Model?)
 		local kart, body = Karts.onActivatedSetup(ownerId, kartModel)
 		if not kart or not body then return end
+
+		local prevEnd = activeByOwner[ownerId]
+		if prevEnd then prevEnd() end
 
 		-- Cosmetic skin overlay; nil = default look.
 		local skinId = Karts.getSkin(kart, "BalloonBoost")
@@ -662,6 +670,7 @@ function BalloonRig.onActivated(ownerId: number, _abilityId: string, kartModel: 
 		local function endFloat()
 			if ended then return end
 			ended = true
+			if activeByOwner[ownerId] == endFloat then activeByOwner[ownerId] = nil end
 			if landConn then
 				landConn:Disconnect()
 				landConn = nil
@@ -681,6 +690,8 @@ function BalloonRig.onActivated(ownerId: number, _abilityId: string, kartModel: 
 				end
 			end
 		end
+
+		activeByOwner[ownerId] = endFloat
 
 		-- Hard cap at the float duration.
 		task.delay(FLOAT_DURATION, endFloat)

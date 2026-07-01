@@ -1,21 +1,19 @@
 --@title: LapTracker
 --[[@description:
-	Per-match lap counting + live standings — the multi-match form of LapService. All matches
-	share ONE physical map (instancing), so the checkpoints / finish line are SHARED geometry;
-	a LapTracker only watches ITS OWN racers crossing them and sends lap/standings events to its
-	match's members via `send` (not FireAllClients). Closure-table handle (no metatables), driven
-	by Match. Mirrors LapService's checkpoint-validated, swept-finish logic.
+	Per-match lap counting + live standings — the multi-match form of LapService. Each match runs on
+	its OWN map instance (its own arena slot), so a LapTracker is handed THAT instance's lap-detection
+	part + checkpoints (from the match's mapHandle) and only watches its own racers crossing them,
+	sending lap/standings events to its match's members via `send` (not FireAllClients). Closure-table
+	handle (no metatables), driven by Match. Mirrors LapService's checkpoint-validated, swept-finish logic.
 
 	send(remoteName, payload) — fan out to this match's recipients (members + spectators).
 ]]
 
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
-local ServerScriptService = game:GetService("ServerScriptService")
 
 local Config = ReplicatedStorage.Config
 local MapConfig = require(Config.MapConfig)
 local RoundConfig = require(Config.RoundConfig)
-local MapService = require(ServerScriptService.Services.Map.MapService)
 local MatchScene = require(ReplicatedStorage.Scripts.MatchScene)
 
 local LapTracker = {}
@@ -45,8 +43,9 @@ local function kartByOwner(ownerId: number): Model?
 	return MatchScene.findByOwner(ownerId)
 end
 
--- mapName: the shared map; players: this match's racers; send: scoped fan-out.
-function LapTracker.new(mapName: string, players: { Player }, send: (string, any) -> ())
+-- mapName: drives lap/min-lap config; gameLogic + lapPart: this match's map-instance geometry;
+-- players: this match's racers; send: scoped fan-out.
+function LapTracker.new(mapName: string, gameLogic: Instance?, lapPart: BasePart?, players: { Player }, send: (string, any) -> ())
 	local self = {}
 
 	local mapConfig = MapConfig.Get(mapName)
@@ -252,7 +251,6 @@ function LapTracker.new(mapName: string, players: { Player }, send: (string, any
 		firstFinishAt = nil
 		racers = {}
 
-		local _, _, gameLogic = MapService:GetCurrent()
 		checkpoints = {}
 		local cpFolder = gameLogic and gameLogic:FindFirstChild("Checkpoints")
 		if cpFolder then
@@ -272,8 +270,7 @@ function LapTracker.new(mapName: string, players: { Player }, send: (string, any
 			end
 		end
 
-		local part = MapService:GetLapDetection()
-		finishPos = part and part.Position or nil
+		finishPos = lapPart and lapPart.Position or nil
 		finishFwd, finishRight = nil, nil
 		if finishPos and #checkpoints > 0 then
 			local flat = Vector3.new((checkpoints[1] - finishPos).X, 0, (checkpoints[1] - finishPos).Z)

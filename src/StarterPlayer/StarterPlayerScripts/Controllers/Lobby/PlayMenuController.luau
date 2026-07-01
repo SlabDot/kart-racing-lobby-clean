@@ -16,6 +16,7 @@ local Network = require(Shared.Network)
 local MatchModes = require(Config.MatchModes)
 local UIAnim = require(script.Parent.Parent:WaitForChild("Scripts"):WaitForChild("UIAnim"))
 local HudScale = require(script.Parent.Parent:WaitForChild("Scripts"):WaitForChild("HudScale"))
+local LoadingScreen = require(script.Parent.Parent:WaitForChild("System"):WaitForChild("LoadingScreenController"))
 
 local PlayMenuController = {}
 
@@ -118,6 +119,11 @@ local function openPanel()
 	end
 end
 
+-- Public: open the Play/matchmaking panel from elsewhere (e.g. the spectate bar's Play button).
+function PlayMenuController.Open()
+	openPanel()
+end
+
 local function closePanel()
 	if panel then
 		UIAnim.popOut(panel)
@@ -142,6 +148,9 @@ local function onStatus(payload: any)
 	elseif payload.state == "starting" then
 		searchActive = false
 		if bannerTitle then bannerTitle.Text = "Match found! Starting…" end
+		-- Full loading screen over the handoff into the match (the match's own Loading phase takes over).
+		local m = if type(payload.modeId) == "string" then MatchModes.byId(payload.modeId) else nil
+		LoadingScreen.showMatchmaking(m and m.label or nil)
 		task.delay(1.5, hideBanner)
 	elseif payload.state == "left" then
 		hideBanner()

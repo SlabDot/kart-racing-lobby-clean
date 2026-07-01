@@ -8,10 +8,13 @@
 	accelerate, corner, follow terrain and bounce off walls like a human driver, and cast a self
 	ability now and then. Bots live on a match layer (MatchId) in that match's scene.
 
+	Each match runs on its own arena instance, so its checkpoints are passed in (waypoints are kept
+	per layer); the loaded single CurrentMap / a circle is only a fallback when none are given.
+
 	Two entry points:
-	  • spawnMatch(layer, count, base)         — bot-only isolation match; bots drive immediately.
-	  • spawnOnPads(layer, pads, from, n, lock) — fill a real Match's start grid; spawn `lock`ed
-	      (parked on the line) until release(layer) is called at GO.
+	  • spawnMatch(layer, count, base, checkpoints)         — bot-only isolation match; bots drive now.
+	  • spawnOnPads(layer, pads, from, n, lock, checkpoints) — fill a real Match's start grid; spawn
+	      `lock`ed (parked on the line) until release(layer) is called at GO.
 	Self-contained; MatchDebug / Match drive it.
 ]]
 
@@ -23,18 +26,22 @@ local Kart = ReplicatedStorage.Scripts.Kart
 local Tick = require(Kart.Sim.Tick)
 local Wallcast = require(Kart.Sim.Wall.Wallcast)
 local MathUtil = require(Kart.Util.MathUtil)
+local Effects = require(ReplicatedStorage.Scripts.Abilities.Util.Effects)
+local AbilityConfigs = require(ReplicatedStorage.Scripts.Abilities)
 
 local KartService = require(ServerScriptService.Services.KartService.Main)
 local MapService = require(ServerScriptService.Services.Map.MapService)
 
 local BotDriver = {}
 
-local STEER_GAIN = 2.2 -- proportional yaw-error → steer (saturates past ~0.45 rad off)
-local REACH = 22 -- distance to a checkpoint before advancing to the next
-local TARGET_SPEED = 42 -- bots coast at ~this (throttle releases above it) so they're not flat-out
-local CAST_EVERY = 3.0 -- seconds between bot ability casts
-local MAX_TICKS_PER_FRAME = 4 -- catch-up cap, mirrors OwnKartView
-local STUCK_TICKS = 90 -- ~1.5s of no progress → skip a waypoint + nudge
+-- Tuning
+local STEER_GAIN = 2.2 -- proportional yaw-error → steer gain (saturates past ~0.45 rad off)
+local REACH = 22 -- studs from a checkpoint before advancing to the next
+local TARGET_SPEED = 42 -- studs/s cruise; throttle releases above it so bots aren't flat-out
+local CAST_EVERY = 3.0 -- seconds floor between bot ability casts (real Cooldown wins if larger)
+local STARTUP_GRACE = 10 -- seconds at the start of a race before bots may cast (no instant-spam)
+local MAX_TICKS_PER_FRAME = 4 -- sim catch-up cap per Heartbeat, mirrors OwnKartView
+local STUCK_TICKS = 90 -- fixed steps (~1.5s) of no progress → skip a waypoint + nudge
 local FALL_BELOW = 90 -- studs under the lowest checkpoint → recover to current waypoint
 
 type Bot = {
@@ -53,32 +60,43 @@ type Bot = {
 
 local bots: { Bot } = {}
 local conn: RBXScriptConnection? = nil
+local abilityServiceRef: any = nil -- set in ensureRunning; used to relay bot cast anims
 local accumulator = 0
-local waypointsCache: { Vector3 }? = nil
-local fallY = -math.huge
+-- Per-match arena: each layer runs on its own map instance, so waypoints/fall plane are keyed by layer.
+local waypointsByLayer: { [string]: { Vector3 } } = {}
+local fallYByLayer: { [string]: number } = {}
 local castAbilities: { string } = {}
 local ownerCounter = 0
 local stopIfEmpty: () -> () -- forward decl: the Heartbeat (defined below) prunes + calls it
 
--- Ordered Checkpoint1..N from the loaded map; a circle around `base` if the map has none.
-local function buildWaypoints(base: Vector3): { Vector3 }
+-- This match's ordered track waypoints: the passed-in checkpoints (the match's arena instance), the
+-- legacy single CurrentMap if none were passed, else a circle around `base`.
+local function buildWaypoints(base: Vector3, checkpoints: { Vector3 }?): { Vector3 }
 	local pts: { Vector3 } = {}
-	local _, _, gameLogic = MapService:GetCurrent()
-	local folder = gameLogic and gameLogic:FindFirstChild("Checkpoints")
-	if folder then
-		local byIndex: { [number]: Vector3 } = {}
-		for _, c in folder:GetChildren() do
-			if c:IsA("BasePart") then
-				local idx = tonumber(c.Name:match("^Checkpoint(%d+)$"))
-				if idx then
-					byIndex[idx] = c.Position
+	if checkpoints then
+		for _, c in checkpoints do
+			table.insert(pts, c)
+		end
+	end
+	if #pts < 2 then
+		pts = {}
+		local _, _, gameLogic = MapService:GetCurrent()
+		local folder = gameLogic and gameLogic:FindFirstChild("Checkpoints")
+		if folder then
+			local byIndex: { [number]: Vector3 } = {}
+			for _, c in folder:GetChildren() do
+				if c:IsA("BasePart") then
+					local idx = tonumber(c.Name:match("^Checkpoint(%d+)$"))
+					if idx then
+						byIndex[idx] = c.Position
+					end
 				end
 			end
-		end
-		local i = 1
-		while byIndex[i] do
-			table.insert(pts, byIndex[i])
-			i += 1
+			local i = 1
+			while byIndex[i] do
+				table.insert(pts, byIndex[i])
+				i += 1
+			end
 		end
 	end
 	if #pts < 2 then
@@ -91,23 +109,23 @@ local function buildWaypoints(base: Vector3): { Vector3 }
 	return pts
 end
 
-local function ensureWaypoints(basePos: Vector3)
-	if waypointsCache then
+local function ensureWaypoints(layer: string, basePos: Vector3, checkpoints: { Vector3 }?)
+	if waypointsByLayer[layer] then
 		return
 	end
-	waypointsCache = buildWaypoints(basePos)
+	local wps = buildWaypoints(basePos, checkpoints)
+	waypointsByLayer[layer] = wps
 	local minY = math.huge
-	for _, p in waypointsCache do
+	for _, p in wps do
 		if p.Y < minY then
 			minY = p.Y
 		end
 	end
-	fallY = minY - FALL_BELOW
+	fallYByLayer[layer] = minY - FALL_BELOW
 end
 
 -- Self-cast player abilities (no CanActivate target gate) so a bot can fire one without a victim.
 local function resolveCastAbilities(): { string }
-	local AbilityConfigs = require(ReplicatedStorage.Scripts.Abilities)
 	local out = {}
 	for _, id in AbilityConfigs.playerIds() do
 		local cfg = AbilityConfigs.get(id)
@@ -156,7 +174,7 @@ local function addBot(layer: string, cf: CFrame, locked: boolean)
 		wp = 1,
 		tick = 0,
 		seq = 0,
-		nextCast = os.clock() + (#bots % 3),
+		nextCast = os.clock() + STARTUP_GRACE + (#bots % 3),
 		stuck = 0,
 		lastDir = forwardFromYaw(yaw),
 		locked = locked,
@@ -165,7 +183,10 @@ end
 
 -- Steer (-1..1) that turns the bot toward the current waypoint, advancing it on arrival.
 local function aiSteer(b: Bot): number
-	local wps = waypointsCache :: { Vector3 }
+	local wps = waypointsByLayer[b.layer]
+	if not wps then
+		return 0
+	end
 	local pos = b.inst.state.position
 	local target = wps[b.wp]
 	local flat = Vector3.new(target.X - pos.X, 0, target.Z - pos.Z)
@@ -185,7 +206,10 @@ end
 
 -- Drop the bot back onto its current waypoint (fell off the track / wedged).
 local function recover(b: Bot)
-	local wps = waypointsCache :: { Vector3 }
+	local wps = waypointsByLayer[b.layer]
+	if not wps then
+		return
+	end
 	local st = b.inst.state
 	st.position = wps[b.wp] + Vector3.new(0, 6, 0)
 	st.velocity = 0
@@ -204,7 +228,7 @@ local function stepBot(b: Bot, remote: any)
 	end
 	local state = inst.state
 
-	if not b.locked and state.position.Y < fallY then
+	if not b.locked and state.position.Y < (fallYByLayer[b.layer] or -math.huge) then
 		recover(b)
 	end
 
@@ -224,12 +248,16 @@ local function stepBot(b: Bot, remote: any)
 	-- Mirror the driver client's pre-tick setup, then run the authoritative sim.
 	Wallcast.setCurrentKart(inst.rootPart, inst.overlapProbe)
 	Tick.run(state, input, inst.world, inst.stats)
+	-- Pump server-stamped ability effects (slow/knockback/brakesCut/stun/fling/…) into the bot's state,
+	-- post-tick like OwnKartView does for a player, so bots actually react to abilities used on them.
+	Effects.apply(state, inst.kartModel, inst.stats)
 
 	-- Stuck watchdog (racing only — a held bot is meant to sit still, never skip ahead).
 	if not b.locked and math.abs(state.velocity) < 3 then
 		b.stuck += 1
-		if b.stuck >= STUCK_TICKS then
-			b.wp = (b.wp % #(waypointsCache :: { Vector3 })) + 1
+		local wps = waypointsByLayer[b.layer]
+		if b.stuck >= STUCK_TICKS and wps then
+			b.wp = (b.wp % #wps) + 1
 			state.velocity = 12
 			state.velDirAngle = state.yaw
 			b.stuck = 0
@@ -261,11 +289,39 @@ local function poseRemote(): any
 	return if r and r:IsA("UnreliableRemoteEvent") then r else nil
 end
 
+-- Server-side stand-in for the client's AbilityClient: run an ability's driver-half (cfg.Apply) on a
+-- bot's predicted sim state, so a clientless bot actually reacts to the abilities it casts (boost,
+-- shield, jump, ...). Registered as AbilityService's bot-apply hook; called when a clientless owner casts.
+function BotDriver.applyAbility(ownerId: number, abilityId: string, act: any)
+	local cfg = AbilityConfigs.get(abilityId)
+	if not (cfg and cfg.Apply) then
+		return
+	end
+	for _, b in bots do
+		if b.ownerId == ownerId then
+			local ok, err = pcall(cfg.Apply, b.inst.state, act)
+			if not ok then
+				warn(string.format("[BotDriver] Apply %q for bot %d errored: %s", abilityId, ownerId, tostring(err)))
+			end
+			-- Relay the one-shot cast anim the Apply staged so every client's RemoteKartView plays it
+			-- on the bot (the server stand-in for AbilityClient's KartAnimRelay:FireServer).
+			local anim = b.inst.state.pendingAnim
+			b.inst.state.pendingAnim = nil
+			if anim and abilityServiceRef then
+				abilityServiceRef.broadcastBotAnim(ownerId, anim)
+			end
+			return
+		end
+	end
+end
+
 local function ensureRunning()
 	if conn then
 		return
 	end
 	local AbilityService = require(ServerScriptService.Services.AbilityService)
+	AbilityService.setBotApplyHook(BotDriver.applyAbility) -- so bots run the driver-half of their casts
+	abilityServiceRef = AbilityService -- for relaying bot cast anims (broadcastBotAnim)
 	local remote = poseRemote()
 	accumulator = 0
 	conn = RunService.Heartbeat:Connect(function(dt)
@@ -304,8 +360,15 @@ local function ensureRunning()
 		local now = os.clock()
 		for _, b in bots do
 			if not b.locked and b.abilityId and now >= b.nextCast then
-				b.nextCast = now + CAST_EVERY
+				-- Respect the ability's real cooldown (CAST_EVERY is just a floor), so bots don't spam
+				-- abilities with effectively no cooldown.
+				local cfg = AbilityConfigs.get(b.abilityId)
+				local cd = math.max(CAST_EVERY, (cfg and cfg.Cooldown) or CAST_EVERY)
+				b.nextCast = now + cd
 				pcall(AbilityService.forceActivate, b.ownerId, b.abilityId)
+				-- One cast per frame across the whole grid: a packed match can't fire N casts (each a
+				-- multicast + ability logic + VFX) in a single frame and hitch the server/clients.
+				break
 			end
 		end
 	end)
@@ -313,27 +376,52 @@ end
 
 -- Bot-only isolation match: bots lined up across the start (around `base`) facing checkpoint 1 and
 -- driving the track immediately.
-function BotDriver.spawnMatch(layer: string, count: number, base: CFrame)
-	ensureWaypoints(base.Position)
-	local first = (waypointsCache :: { Vector3 })[1]
+function BotDriver.spawnMatch(layer: string, count: number, base: CFrame, checkpoints: { Vector3 }?)
+	ensureWaypoints(layer, base.Position, checkpoints)
+	local first = waypointsByLayer[layer][1]
 	local basePos = base.Position
 	local flat = Vector3.new(first.X - basePos.X, 0, first.Z - basePos.Z)
 	local heading = if flat.Magnitude > 1 then flat.Unit else base.LookVector
 	local headingYaw = math.atan2(heading.Z, -heading.X)
 	local perp = Vector3.new(-heading.Z, 0, heading.X)
 
-	for i = 1, count do
-		local pos = basePos + perp * ((i - (count + 1) / 2) * 9) + Vector3.new(0, 3, 0)
-		addBot(layer, CFrame.new(pos) * CFrame.fromOrientation(0, headingYaw, 0), false)
-	end
-	ensureRunning()
+	ensureRunning() -- start the loop first so bots drive the moment each one appears
+	-- Spread spawns across frames: a full grid spawned in one synchronous loop hitches when the match
+	-- starts ("goes to the bots"). Each SpawnBotKart clones a rig, so a few per frame keeps it smooth.
+	task.spawn(function()
+		for i = 1, count do
+			local pos = basePos + perp * ((i - (count + 1) / 2) * 9) + Vector3.new(0, 3, 0)
+			addBot(layer, CFrame.new(pos) * CFrame.fromOrientation(0, headingYaw, 0), false)
+			if i % 3 == 0 then
+				task.wait()
+			end
+		end
+	end)
 end
 
 -- Fill a real Match's start grid: spawn up to `count` bots on pads[from], pads[from+1], … keeping
 -- each pad's orientation (down the track), `lock`ed on the line until release(layer). Returns count.
-function BotDriver.spawnOnPads(layer: string, pads: { BasePart }, fromIndex: number, count: number, lock: boolean): number
+function BotDriver.spawnOnPads(layer: string, pads: { BasePart }, fromIndex: number, count: number, lock: boolean, checkpoints: { Vector3 }?): number
 	if #pads > 0 then
-		ensureWaypoints(pads[1].Position)
+		ensureWaypoints(layer, pads[1].Position, checkpoints)
+	end
+	-- Face bots down the track (toward waypoint 1), not the raw pad rotation — kart forward is
+	-- local -X, so pad.CFrame alone leaves them sideways. One shared heading keeps the grid
+	-- parallel; matches Match.spawnGrid. Falls back to the raw pad pose with no waypoints.
+	local headingYaw: number? = nil
+	local layerWps = waypointsByLayer[layer]
+	local wp = layerWps and layerWps[1]
+	if wp and #pads > 0 then
+		local sum = Vector3.zero
+		for _, p in pads do
+			sum += p.Position
+		end
+		local d = wp - sum / #pads
+		local flat = Vector3.new(d.X, 0, d.Z)
+		if flat.Magnitude > 1e-3 then
+			local h = flat.Unit
+			headingYaw = math.atan2(h.Z, -h.X)
+		end
 	end
 	local spawned = 0
 	for i = 0, count - 1 do
@@ -341,7 +429,12 @@ function BotDriver.spawnOnPads(layer: string, pads: { BasePart }, fromIndex: num
 		if not pad then
 			break
 		end
-		local cf = pad.CFrame + Vector3.new(0, pad.Size.Y / 2 + 3, 0)
+		local cf
+		if headingYaw then
+			cf = CFrame.new(pad.Position + Vector3.new(0, pad.Size.Y / 2 + 3, 0)) * CFrame.fromOrientation(0, headingYaw, 0)
+		else
+			cf = pad.CFrame + Vector3.new(0, pad.Size.Y / 2 + 3, 0)
+		end
 		addBot(layer, cf, lock)
 		spawned += 1
 	end
@@ -351,10 +444,14 @@ end
 
 -- Release every held bot on `layer` (called at GO) so they start driving.
 function BotDriver.release(layer: string)
+	-- The race truly starts at GO (release), not when the locked grid was built. Push the first
+	-- cast STARTUP_GRACE seconds past now so bots aren't flinging abilities the instant the lights go.
+	local castFloor = os.clock() + STARTUP_GRACE
 	for _, b in bots do
 		if b.layer == layer then
 			b.locked = false
 			b.inst.kartModel:SetAttribute("Parked", nil)
+			b.nextCast = math.max(b.nextCast, castFloor)
 		end
 	end
 end
@@ -369,13 +466,11 @@ function stopIfEmpty()
 			conn:Disconnect()
 			conn = nil
 		end
-		waypointsCache = nil
-		fallY = -math.huge
 		accumulator = 0
 	end
 end
 
--- Destroy only the bots on `layer` (one match's bots).
+-- Destroy only the bots on `layer` (one match's bots) and drop that arena's waypoints.
 function BotDriver.clearLayer(layer: string)
 	local kept: { Bot } = {}
 	for _, b in bots do
@@ -386,6 +481,8 @@ function BotDriver.clearLayer(layer: string)
 		end
 	end
 	bots = kept
+	waypointsByLayer[layer] = nil
+	fallYByLayer[layer] = nil
 	stopIfEmpty()
 end
 
@@ -398,8 +495,8 @@ function BotDriver.clearAll()
 		KartService:DestroyBotKart(b.inst)
 	end
 	bots = {}
-	waypointsCache = nil
-	fallY = -math.huge
+	table.clear(waypointsByLayer)
+	table.clear(fallYByLayer)
 	accumulator = 0
 end
 

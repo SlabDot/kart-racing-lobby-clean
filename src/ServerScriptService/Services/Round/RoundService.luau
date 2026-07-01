@@ -34,6 +34,7 @@ local Rewards = require(Config.Rewards)
 local Progression = require(Config.Progression)
 
 local MapService = require(Services.Map.MapService)
+local GridCamera = require(script.Parent.GridCamera)
 local QuestService = require(Services.QuestService)
 local VotingService = require(script.Parent.VotingService)
 local ShowcasePrep = require(script.Parent.ShowcasePrep)
@@ -189,6 +190,16 @@ local function setKartsDriving(enabled: boolean)
 	end
 end
 
+-- StreamingEnabled streams content around each player's character; during Selection the character
+-- is still in the lobby, so the just-loaded map by the grid never reaches the client and the
+-- selection camera would frame empty space. Pointing ReplicationFocus at a grid part streams the
+-- track in there instead. nil restores the default (character-centred) focus once karts spawn.
+local function setStreamFocus(part: BasePart?)
+	for _, player in Players:GetPlayers() do
+		player.ReplicationFocus = part
+	end
+end
+
 local function teleportToLobby(players: { Player })
 	if not lobbySpawn then
 		warn(`[{script.Name}]: teleportToLobby skipped - lobbySpawn was not resolved at Init`)
@@ -209,6 +220,14 @@ local function teleportToLobby(players: { Player })
 
 		character:PivotTo(pivot)
 	end
+end
+
+-- The start-grid camera pose + grid centre, framing the loaded map so the client match view
+-- (MatchViewController) reads over the real spawn instead of a flat backdrop. Checkpoint1 gives
+-- the down-track heading. Both nil if the map has no pads (client stays on the sky view).
+local function buildGridCamera(): (CFrame?, Vector3?)
+	local _, _, gameLogic = MapService:GetCurrent()
+	return GridCamera.compute(MapService:GetSpawnParts(), gameLogic)
 end
 
 -- Assign teams, then spawn each player's kart grouped by team (teammates land on
@@ -236,29 +255,13 @@ local function spawnKartsAtMap(players: { Player }): { Player }
 		end
 	end
 
-	-- Face every kart DOWN THE TRACK (toward Checkpoint1), not however the spawn pad
-	-- happens to be rotated. Pad authoring is inconsistent across maps (Desert's local
-	-- -X points down-track, Default/Ocean's -Z does), which left karts spawning sideways
-	-- or backwards. Kart forward is local -X (see MathUtil.forwardFromYaw), so we build
-	-- the spawn CFrame with +X = -trackForward. Falls back to the raw pad pose if the map
-	-- has no Checkpoint1 to aim at.
-	local gridForward: Vector3? = nil
-	do
-		local _, _, gameLogic = MapService:GetCurrent()
-		local cps = gameLogic and gameLogic:FindFirstChild("Checkpoints")
-		local cp1 = cps and cps:FindFirstChild("Checkpoint1")
-		if cp1 and cp1:IsA("BasePart") and #spawnParts > 0 then
-			local sum = Vector3.zero
-			for _, p in spawnParts do
-				sum += p.Position
-			end
-			local d = cp1.Position - sum / #spawnParts
-			local flat = Vector3.new(d.X, 0, d.Z)
-			if flat.Magnitude > 1e-3 then
-				gridForward = flat.Unit
-			end
-		end
-	end
+	-- Face every kart DOWN THE TRACK, not however the spawn pad happens to be rotated. Pad
+	-- authoring is inconsistent across maps, which left karts spawning sideways/backwards. Kart
+	-- forward is local -X (see MathUtil.forwardFromYaw), so we build the spawn CFrame with
+	-- +X = -trackForward. Shared resolver aims at Checkpoint1 → LapDetection → pad, so it matches
+	-- the grid camera and works on maps with no checkpoints (UnderwaterMap).
+	local _, _, gameLogic = MapService:GetCurrent()
+	local gridForward = GridCamera.trackForward(spawnParts, gameLogic)
 	local function spawnCFrameFor(part: BasePart): CFrame
 		local top = part.Position + Vector3.new(0, part.Size.Y / 2, 0)
 		if gridForward then
@@ -720,33 +723,46 @@ local function runRound()
 		winner = VotingService:Close() or candidates[math.random(1, #candidates)]
 	end
 
-	-- Loadout selection: clients open the SelectionController (kart + 3 ability slots)
-	-- for SelectionTime. Choices persist live through the existing KartEquipRequest /
-	-- AbilityEquipRequest remotes, so spawnKartsAtMap below just reads EquippedKart /
-	-- EquippedAbilities. Anyone who doesn't pick keeps their current loadout. Skipped
-	-- when SelectionTime <= 0 (dev fast-path / disabled).
-	if RoundConfig.SelectionTime and RoundConfig.SelectionTime > 0 then
-		broadcastPhase(Enums.Phase.Selection, RoundConfig.SelectionTime, { mapName = winner })
-		task.wait(RoundConfig.SelectionTime)
-	end
-
-	broadcastPhase(Enums.Phase.Loading, RoundConfig.LoadingTime, { mapName = winner })
+	-- Load the winning map UP FRONT — before the loadout pick — so clients can frame the real
+	-- start grid (blurred) behind the kart/ability picker instead of a flat backdrop. The map
+	-- sits loaded with no karts through Selection; karts still spawn at the Loading phase below.
+	-- No usable map = bail cleanly here (loop restarts at Intermission) rather than race with no
+	-- ground; failing now also spares players the selection screen for a round that won't happen.
 	KartService:DespawnAll()
 	local mapModel = MapService:Load(winner)
 	if not mapModel then
-		-- No usable map under Assets.Maps; bail this round cleanly (loop restarts at
-		-- Intermission) rather than race with no ground.
 		warn(`[{script.Name}]: map '{winner}' failed to load; skipping round`)
 		teleportToLobby(Players:GetPlayers())
 		broadcastPhase(Enums.Phase.Intermission, RoundConfig.IntermissionTime)
 		task.wait(RoundConfig.IntermissionTime)
 		return
 	end
+	-- Camera pose + grid centre framing the grid; rides along in the phase data so the client's
+	-- match view looks down the track the player is about to race (see MatchViewController). The
+	-- grid centre doubles as the client's stream-readiness anchor.
+	local gridCamera, gridPos = buildGridCamera()
+	local gridFocus = MapService:GetSpawnParts()[1]
+
+	-- Loadout selection: clients open the SelectionController (kart + 3 ability slots)
+	-- for SelectionTime. Choices persist live through the existing KartEquipRequest /
+	-- AbilityEquipRequest remotes, so spawnKartsAtMap below just reads EquippedKart /
+	-- EquippedAbilities. Anyone who doesn't pick keeps their current loadout. Skipped
+	-- when SelectionTime <= 0 (dev fast-path / disabled). ReplicationFocus streams the track
+	-- to the lobby-bound clients so the selection camera has real geometry to frame.
+	if RoundConfig.SelectionTime and RoundConfig.SelectionTime > 0 then
+		setStreamFocus(gridFocus)
+		broadcastPhase(Enums.Phase.Selection, RoundConfig.SelectionTime, { mapName = winner, cameraCFrame = gridCamera, gridPos = gridPos })
+		task.wait(RoundConfig.SelectionTime)
+	end
+
+	broadcastPhase(Enums.Phase.Loading, RoundConfig.LoadingTime, { mapName = winner, cameraCFrame = gridCamera, gridPos = gridPos })
 	-- Rescue plane just under the loaded map: driving off the track recovers in
 	-- ~a second instead of falling to FallenPartsDestroyHeight.
 	KartService:SetFallRescueY(MapService:GetFallRescueY())
 	local participants = spawnKartsAtMap(Players:GetPlayers())
 	setKartsDriving(false)
+	-- Karts (and their drivers) are on the grid now, so let streaming follow the character again.
+	setStreamFocus(nil)
 	task.wait(RoundConfig.LoadingTime)
 
 	broadcastPhase(Enums.Phase.Countdown, RoundConfig.CountdownTime, { mapName = winner })
@@ -825,11 +841,17 @@ function RoundService:Init()
 	Network.getRemoteEvent("RoundPhaseSyncRequest")
 	Network.OnServerEvent("RoundPhaseSyncRequest"):Connect(syncPhaseToPlayer)
 
-	local maybeSpawn = workspace:FindFirstChild("LobbySpawnLocation", true)
-	if maybeSpawn and maybeSpawn:IsA("BasePart") then
-		lobbySpawn = maybeSpawn
-	else
-		warn(`[{script.Name}]: Workspace.Lobby.GameLogic.LobbySpawnLocation missing; post-race teleport disabled`)
+	-- The lobby spawn moved (now Workspace.Lobby.LobbySpawnLocation, a Folder holding a SpawnLocation),
+	-- so search recursively and accept either the named part or the SpawnLocation inside it.
+	for _, name in { "LobbySpawnLocation", "SpawnLocation" } do
+		local found = workspace:FindFirstChild(name, true)
+		if found and found:IsA("BasePart") then
+			lobbySpawn = found
+			break
+		end
+	end
+	if not lobbySpawn then
+		warn(`[{script.Name}]: no LobbySpawnLocation/SpawnLocation BasePart in Workspace; post-race teleport disabled`)
 	end
 end
 

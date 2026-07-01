@@ -47,6 +47,7 @@ local TweenService = game:GetService("TweenService")
 local player = Players.LocalPlayer
 
 local ScreenManager = require(script.Parent.Parent:WaitForChild("Scripts"):WaitForChild("ScreenManager"))
+local MatchBackdrop = require(script.Parent.Parent:WaitForChild("Scripts"):WaitForChild("MatchBackdrop"))
 
 local GridSelector = {}
 
@@ -163,10 +164,23 @@ local function selectFrame(mode: string?): boolean
 	return true
 end
 
--- Keep SelectorUI enabled while either frame is shown (ScreenManager toggles the frames).
+-- Keep SelectorUI enabled while either frame is shown (ScreenManager toggles the frames). The shared
+-- MatchBackdrop (same as the map vote) is the background; toggle it with the selector so vote +
+-- selection read on ONE background. SelectorUI's own Backdrop is hidden at bind in favor of it.
+local backdropShown = false
 local function updateEnabled()
-	if gui then
-		gui.Enabled = (mapFrame ~= nil and mapFrame.Visible) or (kartFrame ~= nil and kartFrame.Visible)
+	if not gui then
+		return
+	end
+	local on = (mapFrame ~= nil and mapFrame.Visible) or (kartFrame ~= nil and kartFrame.Visible)
+	gui.Enabled = on
+	if on ~= backdropShown then
+		backdropShown = on
+		if on then
+			MatchBackdrop.show()
+		else
+			MatchBackdrop.hide()
+		end
 	end
 end
 
@@ -180,6 +194,15 @@ function GridSelector.bind(): boolean
 		return false
 	end
 	gui.Enabled = false -- start hidden at runtime even if left visible in Studio for editing
+	-- Drop SelectorUI's own Backdrop in favor of the shared MatchBackdrop (toggled in updateEnabled), so
+	-- the vote and selection screens read on ONE background. SelectorUI stays above MatchBackdrop's order.
+	local ownBackdrop = gui:FindFirstChild("Backdrop")
+	if ownBackdrop and ownBackdrop:IsA("GuiObject") then
+		ownBackdrop.Visible = false
+	end
+	if gui.DisplayOrder <= MatchBackdrop.DISPLAY_ORDER then
+		gui.DisplayOrder = MatchBackdrop.DISPLAY_ORDER + 1
+	end
 	mapFrame = gui:WaitForChild("MapSelector", 5) :: Frame?
 	kartFrame = gui:FindFirstChild("KartSelector") :: Frame?
 	if not mapFrame then

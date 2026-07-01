@@ -56,6 +56,9 @@ local waiting: { [Model]: boolean } = {}
 -- winner cinematic so the server's authoritative (anchored) Body pose is the
 -- single source of truth — no local sim / RemoteKartView fighting the hero line.
 local frozen = false
+-- While true, the LOCAL player's own kart view stays detached (and won't rebind) so its KartCamera
+-- doesn't fight a spectate camera; remote karts keep rendering. Toggled by suspendOwn/resumeOwn.
+local ownSuspended = false
 
 -- Read OwnerUserId (nil until replicated) and KartId (falls back to default skin) off a kart model.
 local function resolveIdentity(model: Model): (number?, string)
@@ -69,6 +72,8 @@ local bindView -- forward decl so the retry closure can call it
 
 function bindView(model: Model, ownerUserId: number, kartId: string)
 	if byModel[model] or not model.Parent then return end
+	-- Spectating: don't re-grab the camera by rebinding our own kart while it's suspended.
+	if ownSuspended and Players.LocalPlayer and ownerUserId == Players.LocalPlayer.UserId then return end
 
 	-- One kart per owner: if this owner already had a different model, drop it.
 	local prev = byOwner[ownerUserId]
@@ -161,6 +166,31 @@ function KartController.unfreeze()
 	frozen = false
 end
 
+-- Detach ONLY the local player's own kart view (releasing its KartCamera) so a spectate camera can
+-- take over; every remote kart keeps rendering so the spectated match stays live. Idempotent.
+function KartController.suspendOwn()
+	ownSuspended = true
+	local lp = Players.LocalPlayer
+	local entry = lp and byOwner[lp.UserId]
+	if entry then
+		byModel[entry.model] = nil
+		byOwner[entry.ownerUserId] = nil
+		entry.handle.detach()
+	end
+end
+
+-- Re-bind the local player's own kart (KartCamera retakes the camera). Call when spectate stops.
+function KartController.resumeOwn()
+	ownSuspended = false
+	local lp = Players.LocalPlayer
+	if not lp then return end
+	local model = MatchScene.findByOwner(lp.UserId)
+	if model and model.Parent and not byModel[model] then
+		local o, k = resolveIdentity(model)
+		if o ~= nil then bindView(model, o, k) end
+	end
+end
+
 function KartController:Init()
 	InputGather.startListening()
 	if UiConfig.Debug then
@@ -183,6 +213,14 @@ function KartController:Init()
 		driveEnable.OnClientEvent:Connect(function(enabled)
 			InputGather.driveEnabled = enabled ~= false
 		end)
+
+		-- Permanent no-op sink so the server's pose stream (bots/peers) never hits "no OnClientEvent"
+		-- — the per-kart RemoteKartView listeners attach a beat later, and when we're alone there are
+		-- none at all; this closes the startup window that spammed the output.
+		local pose = events:WaitForChild("KartPoseBroadcast", 30)
+		if pose and pose:IsA("UnreliableRemoteEvent") then
+			pose.OnClientEvent:Connect(function() end)
+		end
 	end)
 end
 

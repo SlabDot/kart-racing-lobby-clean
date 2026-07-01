@@ -107,16 +107,53 @@ function MatchDebug.dump()
 	MatchDebug.checkIsolation()
 end
 
+-- A one-shot snapshot of every live match: phase, chosen map, player + bot counts. Pairs with the
+-- always-on [Match <id>] log stream (MatchLog) for tracking the per-match flow.
+function MatchDebug.status()
+	local MatchManager = require(script.Parent.MatchManager)
+	local MatchLog = require(script.Parent.MatchLog)
+	local snap = MatchManager:GetActiveSnapshot()
+	local lines = { string.format("=== LIVE MATCHES (%d)  verbose=%s ===", #snap, tostring(MatchLog.isVerbose())) }
+	for _, m in snap do
+		lines[#lines + 1] = string.format(
+			"  %-5s phase=%-12s map=%-12s players=%d bots=%d",
+			m.id, tostring(m.phase), tostring(m.mapName), #m.players, m.botCount
+		)
+	end
+	if #snap == 0 then
+		lines[#lines + 1] = "  (none)"
+	end
+	print(table.concat(lines, "\n"))
+end
+
 -- FAKE MATCHMAKING (on the map) ---------------------------------------------
 
 -- Put `who` into a REAL match (the full Match flow: grid spawn → held on the start line → 3-2-1-GO
 -- countdown → race → results → back to lobby), with `botsPerMatch` AI racers filling the grid. Any
 -- extra `matches` spin up bot-only races on hidden SIM layers so cross-match isolation still gets
 -- exercised. This is the real system — not a drop-in sandbox — so you feel the actual race.
-function MatchDebug.simulate(matches: number?, botsPerMatch: number?, _joinIndex: number?, who: Player?)
+-- excludeSelf: don't put `who` in a match — spin up ALL `matches` as bot-only races on SIM layers
+-- and leave the caller in the lobby (free to spectate with V / watch the Matches board / checkIsolation).
+function MatchDebug.simulate(matches: number?, botsPerMatch: number?, _joinIndex: number?, who: Player?, excludeSelf: boolean?)
 	MatchDebug.clearSim()
 	local nMatches = matches or 1
 	local perMatch = botsPerMatch or 5
+
+	local MatchManager = require(script.Parent.MatchManager)
+
+	if excludeSelf then
+		if not MatchManager:EnsureMapLoaded() then
+			warn("[MatchDebug] no map to host bot matches — aborting")
+			return
+		end
+		local pads = mapSpawnParts()
+		local base = (pads[1] and pads[1].CFrame) or CFrame.new(0, 8, 0)
+		for mi = 1, nMatches do
+			BotDriver.spawnMatch(SIM_PREFIX .. mi, perMatch, base)
+		end
+		print(string.format("[MatchDebug] %d bot-only match(es) × %d bots — caller excluded (spectate with V)", nMatches, perMatch))
+		return
+	end
 
 	local me = who or Players:GetPlayers()[1]
 	if not me then
@@ -124,7 +161,6 @@ function MatchDebug.simulate(matches: number?, botsPerMatch: number?, _joinIndex
 		return
 	end
 
-	local MatchManager = require(script.Parent.MatchManager)
 	local id = MatchManager:Begin({ players = { me }, bots = perMatch })
 	if not id then
 		warn("[MatchDebug] could not start a real match (no map / at capacity). Aborting.")

@@ -247,6 +247,29 @@ function AbilityService.setCooldownScale(player: Player, scale: number)
 	cooldownScale[player] = if scale == 1 then nil else math.clamp(scale, 0, 5)
 end
 
+-- A clientless owner (a server-driven bot) has no AbilityClient to run cfg.Apply, so BotDriver
+-- registers a hook here to run the driver-half against the bot's server sim instead.
+local botApplyHook: ((number, string, any) -> ())? = nil
+function AbilityService.setBotApplyHook(fn: (number, string, any) -> ())
+	botApplyHook = fn
+end
+
+-- Broadcast a bot's one-shot cosmetic cast animation to every client on its layer (bots have no client
+-- to relay it themselves). Mirrors the KartAnimRelay rebroadcast, minus the sender exclusion.
+function AbilityService.broadcastBotAnim(ownerId: number, anim: any)
+	local clean = KartAnim.sanitize(anim)
+	if not clean then
+		return
+	end
+	local relay = ensureRemote("KartAnimRelay")
+	local layer = layerForOwner(ownerId)
+	for _, p in Players:GetPlayers() do
+		if MatchLayer.shares(layer, MatchLayer.viewLayer(p)) then
+			relay:FireClient(p, ownerId, clean)
+		end
+	end
+end
+
 function AbilityService.forceActivate(ownerUserId: number, abilityId: string, ctx: ForceCtx?): (boolean, string?)
 	local cfg = AbilityConfigs.get(abilityId)
 	if not cfg then
@@ -287,6 +310,8 @@ function AbilityService.forceActivate(ownerUserId: number, abilityId: string, ct
 		local target = Players:GetPlayerByUserId(ownerUserId)
 		if target then
 			ensureRemote("AbilityForceApply"):FireClient(target, abilityId)
+		elseif botApplyHook then
+			botApplyHook(ownerUserId, abilityId, act) -- clientless bot: run the driver-half on its server sim
 		end
 	end
 

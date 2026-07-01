@@ -41,4 +41,12 @@ function MatchLayer.shares(kartLayer: string, viewLayer: string): boolean
 	return kartLayer == viewLayer
 end
 
+-- Stricter than shares(): two karts physically COLLIDE only on the EXACT same layer. Perception is
+-- lenient (lobby "" is visible to all); contact is not — a free-roam lobby kart must never bump a kart
+-- racing in an overlaid match (or in a different match) even though it can see it. Same lobby = bump,
+-- same match = bump, anything else = pass through.
+function MatchLayer.collides(layerA: string, layerB: string): boolean
+	return layerA == layerB
+end
+
 return MatchLayer

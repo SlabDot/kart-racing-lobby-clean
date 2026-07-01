@@ -107,6 +107,11 @@ function Lifecycle.new(ctx: Context)
 		local kartModel = template:Clone()
 		kartModel:SetAttribute("KartId", kartId)
 		kartModel:SetAttribute("Coins", 0)
+		-- Per-player streaming (no global bandwidth cost): a match's karts replicate only to players
+		-- pinned to that match. MatchStreaming owns the pinning — it pins each match's karts to its
+		-- racers + spectators (by perceived layer) so they always stream in, lobby karts stay on plain
+		-- distance streaming. Without this mode every kart would replicate to everyone.
+		kartModel.ModelStreamingMode = Enum.ModelStreamingMode.PersistentPerPlayer
 
 		local body = kartModel:FindFirstChild("Body") :: BasePart?
 		if not body then

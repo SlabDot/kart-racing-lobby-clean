@@ -1,7 +1,6 @@
 {
   "properties": {
     "Attributes": {
-      "MatchOnly": true,
       "ClientOnly": true,
       "LoaderPriority": 0
     },

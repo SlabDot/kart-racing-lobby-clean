@@ -38,6 +38,14 @@ UI.Huds = {
 	MatchmakeSearch = "lobby", -- the "Searching for players" banner
 	-- The Exit-Training toggle survives the training context but hides everywhere else.
 	TrainingButton = { keep = { training = true } },
+	-- Legacy authored spectate HUD (the MatchOnly Race/SpectateController's): only while spectating,
+	-- so it can't sit orphaned in the lobby where its controller never loads.
+	SpectateHUD = { show = { spectate = true } },
+	-- Authored spectate bar (driven by MatchSpectateController, which binds its ◀/▶/exit + name) —
+	-- present only while actively spectating.
+	SpectateUI = { show = { spectate = true } },
+	-- Authored map-vote screen (driven by VotingController) — present only during a vote.
+	MapVoting = { show = { vote = true } },
 	-- Self-managed popup: only force-hidden when a context starts; its controller reopens it.
 	-- (KartShowcase is intentionally absent — its own controller fully owns it via setContext.)
 	PlayerProfileUI = "manual",
@@ -45,8 +53,17 @@ UI.Huds = {
 
 local FOLDER_NAMES = { Lobby = true, Training = true, Match = true, Spectate = true, Shared = true }
 
+-- An EXCLUSIVE context blanks the screen down to a whitelist: while it's active EVERY other ScreenGui
+-- (registered or not — kart HUD, mobile controls, banners, …) is hidden and restored on exit. Spectate
+-- shows only its bar for now; add the "top" standings etc. to the whitelist when they exist.
+local EXCLUSIVE = {
+	-- LoadingScreen stays allowed so the lobby→spectate handoff overlay can cover the stream-in.
+	spectate = { SpectateUI = true, SpectateHUD = true, LoadingScreen = true },
+}
+
 local pg: Instance? = nil
 local activeContexts: { [string]: boolean } = {}
+local exclusiveHidden: { [ScreenGui]: boolean } = {} -- ScreenGuis we force-hid for an exclusive context
 local initialized = false
 
 local function gui(): Instance?
@@ -112,6 +129,42 @@ local function visibleUnder(policy: any): boolean?
 	return nil
 end
 
+-- The whitelist of the active exclusive context, or nil if none is active.
+local function exclusiveWhitelist(): { [string]: boolean }?
+	for ctx in activeContexts do
+		local wl = EXCLUSIVE[ctx]
+		if wl then
+			return wl
+		end
+	end
+	return nil
+end
+
+-- While an exclusive context is active, hide every ScreenGui not on its whitelist (remembering the
+-- ones we hid); once it clears, re-enable exactly those. Runs after the per-HUD policy pass.
+local function applyExclusive()
+	local g = gui()
+	if not g then
+		return
+	end
+	local wl = exclusiveWhitelist()
+	if wl then
+		for _, s in g:GetDescendants() do
+			if s:IsA("ScreenGui") and not wl[s.Name] and s.Enabled then
+				exclusiveHidden[s] = true
+				s.Enabled = false
+			end
+		end
+	else
+		for s in exclusiveHidden do
+			if s.Parent then
+				s.Enabled = true
+			end
+			exclusiveHidden[s] = nil
+		end
+	end
+end
+
 local function applyHuds()
 	local g = gui()
 	if not g then
@@ -126,6 +179,7 @@ local function applyHuds()
 			end
 		end
 	end
+	applyExclusive()
 end
 
 -- Mark a context active/inactive (training / match / spectate / showcase / …) and re-apply.
@@ -153,6 +207,14 @@ local function hoist(child: Instance)
 	local g = gui()
 	if g and child:IsA("ScreenGui") then
 		child.Parent = g
+		-- A managed screen that (re)appears — e.g. ResetOnSpawn re-copies it into its folder — must
+		-- take its POLICY visibility, not whatever Enabled it was authored with, or it can leak.
+		if UI.Huds[child.Name] ~= nil then
+			local enabled = visibleUnder(UI.Huds[child.Name])
+			if enabled ~= nil then
+				(child :: ScreenGui).Enabled = enabled
+			end
+		end
 	end
 end
 

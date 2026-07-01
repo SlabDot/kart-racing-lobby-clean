@@ -122,21 +122,11 @@ local function isReservedMatchServer(): boolean
 	return not RunService:IsStudio() and game.PrivateServerId ~= "" and game.PrivateServerOwnerId == 0
 end
 
--- Whether THIS server runs the race loop: live reserved match servers always; the public
--- lobby never (it's a hub). Studio defaults to hub too so the lobby/queue stays stable for
--- testing — set Workspace.StudioRaceLoop = true to also run races locally. Only ever true in
--- the configured match place; the lobby place returns false unconditionally.
+-- Whether THIS server runs the race loop: ONLY a live reserved match server (a party was teleported
+-- in). The public lobby and any Studio session are the hub and never auto-run a race — matches are
+-- exercised in-lobby via /matchmaking; the reserved-server flow is only live (Studio can't ReserveServer).
 function MatchService:ShouldRunRaceLoop(): boolean
-	if not MatchmakingConfig.IsMatchPlace() then
-		return false
-	end
-	if isReservedMatchServer() then
-		return true
-	end
-	if RunService:IsStudio() then
-		return workspace:GetAttribute("StudioRaceLoop") == true
-	end
-	return false
+	return isReservedMatchServer()
 end
 
 -- Whether THIS server hosts the matchmaking queue pads: the public lobby + Studio, but

@@ -23,7 +23,6 @@ local ModuleUtils = require(Utilities:WaitForChild("ModuleUtils"))
 local MatchLayer = require(Shared:WaitForChild("MatchLayer"))
 local MatchScene = require(Shared:WaitForChild("MatchScene"))
 
-local LOCAL_PLAYER = Players.LocalPlayer
 local KART_BODY_TAG = "Kart"
 
 export type Provider = {
@@ -203,10 +202,11 @@ function RemoteContactProvider.new(opts: Options): Provider
 			local model = modelByProbe[probe]
 			local body = if model then model:FindFirstChild("Body") :: BasePart? else nil
 			if not model or not model.Parent or not body or not probe.Parent then continue end
-			-- Match instancing: never contact a kart in a different layer than the one we're
-			-- viewing — overlapping matches on the same shared map stay separate. Per-frame so it
-			-- follows layer changes (entering a match / switching spectate target).
-			if not MatchLayer.shares(MatchLayer.kartLayer(model), MatchLayer.viewLayer(LOCAL_PLAYER)) then
+			-- Match instancing: only ever contact a kart on the EXACT same layer as our own kart, so
+			-- overlapping matches (and the lobby) sharing one physical map never bump across instances.
+			-- Strict equality, NOT shares(): a lobby kart ("") can SEE a racing match kart but must not
+			-- collide with it. Per-frame so it follows layer changes (entering a match / leaving it).
+			if not MatchLayer.collides(MatchLayer.kartLayer(model), MatchLayer.kartLayer(kartModel)) then
 				continue
 			end
 			-- Held on the start line (countdown) — don't push off it, or a packed grid jitters.

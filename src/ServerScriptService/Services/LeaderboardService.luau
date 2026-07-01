@@ -15,6 +15,7 @@ local ServerScriptService = game:GetService("ServerScriptService")
 local UserService = game:GetService("UserService")
 
 local Config = require(ReplicatedStorage.Config.LeaderboardConfig)
+local MatchScene = require(ReplicatedStorage.Scripts.MatchScene)
 local DataService = require(ServerScriptService.Services.DataService)
 
 local LeaderboardService = {}
@@ -36,6 +37,7 @@ local nameCache: { [number]: { display: string, user: string } } = {}
 local cachedRows: { [string]: { { userId: number, value: number } } } = {}
 local statRefs: StatRefs? = nil
 local duelsHolder: Frame? = nil
+local matchesRefs: any = nil
 local currentTab = 1
 
 local function accentOf(board): Color3
@@ -126,8 +128,7 @@ local function displaySurfaceOf(model: Instance): BasePart?
 end
 
 local function ensureSurface(boardModelName: string): Frame?
-	local lb = workspace:FindFirstChild("Spawn Area")
-	lb = lb and lb:FindFirstChild("Leaderboards")
+	local lb = workspace:FindFirstChild("Leaderboards", true)
 	local model = lb and lb:FindFirstChild(boardModelName)
 	local surf = model and displaySurfaceOf(model)
 	if not surf then
@@ -160,8 +161,7 @@ end
 -- BOARD (fills the authored Workspace SurfaceGui) ----------------------------
 
 local function findStatSurface(): StatRefs?
-	local lb = workspace:FindFirstChild("Spawn Area")
-	lb = lb and lb:FindFirstChild("Leaderboards")
+	local lb = workspace:FindFirstChild("Leaderboards", true)
 	local model = lb and lb:FindFirstChild(Config.StatBoardModel)
 	-- Authored SurfaceGui lives on the DisplaySurface part (mounted off the Screen mesh).
 	local sg = model and model:FindFirstChild("LeaderboardDisplay", true)
@@ -320,6 +320,176 @@ local function renderDuelsBoard(snapshot: { [string]: any })
 	end
 end
 
+-- MATCHES (live instanced races) --------------------------------------------
+
+-- One entry per live match scene (real M* matches + debug SIM* ones): id, the connected players'
+-- display names, the AI-racer count, and (for real matches) the current phase from MatchManager.
+local function matchesSnapshot(): { { id: string, players: { string }, bots: number, phase: string? } }
+	local phaseById: { [string]: string? } = {}
+	local ok, mm = pcall(function()
+		return require(ServerScriptService.Services.Round.MatchManager)
+	end)
+	if ok and mm and mm.GetActiveSnapshot then
+		local ok2, snap = pcall(function()
+			return mm:GetActiveSnapshot()
+		end)
+		if ok2 and type(snap) == "table" then
+			for _, e in snap do
+				phaseById[e.id] = e.phase
+			end
+		end
+	end
+
+	local out: { { id: string, players: { string }, bots: number, phase: string? } } = {}
+	local root = workspace:FindFirstChild(MatchScene.MATCHES_ROOT)
+	if root then
+		for _, scene in root:GetChildren() do
+			if scene.Name == MatchScene.LOBBY_SCENE then
+				continue
+			end
+			local kf = scene:FindFirstChild("Karts")
+			local players: { string } = {}
+			local bots = 0
+			if kf then
+				for _, k in kf:GetChildren() do
+					if not k:IsA("Model") then
+						continue
+					end
+					if k:GetAttribute("SimBot") then
+						bots += 1
+					else
+						local oid = k:GetAttribute("OwnerUserId")
+						if typeof(oid) == "number" then
+							table.insert(players, infoFor(oid :: number).display)
+						end
+					end
+				end
+			end
+			table.insert(out, { id = scene.Name, players = players, bots = bots, phase = phaseById[scene.Name] })
+		end
+	end
+	table.sort(out, function(a, b)
+		return a.id < b.id
+	end)
+	return out
+end
+
+type MatchesRefs = { header: TextLabel?, count: TextLabel?, rows: Frame, rowTemplate: Frame, empty: GuiObject? }
+
+-- The Matches board is an AUTHORED SurfaceGui (designed in Studio, visible in edit), mirroring the
+-- stat board: a RowTemplate we clone per match + a Rows holder + an Empty state.
+local function findMatchesSurface(): MatchesRefs?
+	local lb = workspace:FindFirstChild("Leaderboards", true)
+	local model = lb and lb:FindFirstChild(Config.MatchesBoardModel)
+	local sg = model and model:FindFirstChild("MatchesDisplay", true)
+	local holder = sg and sg:FindFirstChild("Holder")
+	local body = holder and holder:FindFirstChild("Body")
+	local rows = body and body:FindFirstChild("Rows")
+	local rowTemplate = body and body:FindFirstChild("RowTemplate")
+	if not (rows and rowTemplate) then
+		warn("[LeaderboardService] authored MatchesDisplay (Holder/Body/Rows/RowTemplate) missing on the Matches board")
+		return nil
+	end
+	return {
+		header = holder:FindFirstChild("Header", true) :: TextLabel?,
+		count = holder:FindFirstChild("Count", true) :: TextLabel?,
+		rows = rows :: Frame,
+		rowTemplate = rowTemplate :: Frame,
+		empty = body:FindFirstChild("Empty") :: GuiObject?,
+	}
+end
+
+-- Pill / accent-bar tint per round phase (matches the authored sample colors). Substring-matched so
+-- it's robust to the exact Enums.Phase casing; nil phase (bot-only SIM matches) → neutral.
+local function phaseColor(phase: string?): Color3
+	local p = string.lower(phase or "")
+	if p:find("rac") then
+		return Color3.fromRGB(60, 200, 110)
+	elseif p:find("count") then
+		return Color3.fromRGB(250, 190, 60)
+	elseif p:find("load") then
+		return Color3.fromRGB(90, 160, 255)
+	elseif p:find("post") then
+		return Color3.fromRGB(180, 120, 255)
+	elseif p:find("inter") then
+		return Color3.fromRGB(110, 120, 150)
+	end
+	return Color3.fromRGB(90, 100, 130)
+end
+
+local function buildMatchRow(refs: MatchesRefs, m: { id: string, players: { string }, bots: number, phase: string? }, order: number)
+	local row = refs.rowTemplate:Clone()
+	row.Name = "Row_" .. m.id
+	row.LayoutOrder = order
+	row.Visible = true
+	-- The client spectate-binder (MatchesBoardController) reads this to know which match to watch.
+	row:SetAttribute("MatchId", m.id)
+
+	local idL = row:FindFirstChild("MatchId") :: TextLabel?
+	if idL then
+		idL.Text = m.id
+	end
+	local who = if #m.players > 0 then table.concat(m.players, ", ") else "—"
+	if m.bots > 0 then
+		who ..= string.format("  +%d 🤖", m.bots)
+	end
+	local infoL = row:FindFirstChild("Info") :: TextLabel?
+	if infoL then
+		infoL.Text = who
+	end
+
+	local color = phaseColor(m.phase)
+	local pill = row:FindFirstChild("PhasePill") :: GuiObject?
+	if pill then
+		pill.BackgroundColor3 = color
+		local lbl = pill:FindFirstChild("Label") :: TextLabel?
+		if lbl then
+			lbl.Text = m.phase or "Live"
+		end
+	end
+	local bar = row:FindFirstChild("AccentBar") :: GuiObject?
+	if bar then
+		bar.BackgroundColor3 = color
+	end
+	row.Parent = refs.rows
+end
+
+-- nil (not "") so the first paint always runs — clearing the edit-time sample rows.
+local lastMatchesSig: string? = nil
+
+local function renderMatchesBoard(snapshot: { { id: string, players: { string }, bots: number, phase: string? } })
+	local refs = matchesRefs
+	if not refs then
+		return
+	end
+	-- Only repaint when the data actually changed, so the live Spectate buttons aren't destroyed and
+	-- rebuilt under the player's cursor every tick.
+	local parts = {}
+	for _, m in snapshot do
+		table.insert(parts, m.id .. "|" .. (m.phase or "") .. "|" .. table.concat(m.players, ",") .. "|" .. m.bots)
+	end
+	local sig = table.concat(parts, ";")
+	if sig == lastMatchesSig then
+		return
+	end
+	lastMatchesSig = sig
+
+	for _, c in refs.rows:GetChildren() do
+		if c:IsA("Frame") then
+			c:Destroy()
+		end
+	end
+	if refs.empty then
+		refs.empty.Visible = #snapshot == 0
+	end
+	if refs.count then
+		refs.count.Text = string.format("%d LIVE", #snapshot)
+	end
+	for i, m in snapshot do
+		buildMatchRow(refs, m, i)
+	end
+end
+
 -- DATA ----------------------------------------------------------------------
 
 local function pushFor(player: Player)
@@ -385,10 +555,11 @@ function LeaderboardService:Init()
 	end
 	statRefs = findStatSurface()
 	duelsHolder = ensureSurface(Config.DuelsBoardModel)
+	matchesRefs = findMatchesSurface()
 end
 
 function LeaderboardService:Start()
-	if not (statRefs or duelsHolder) then
+	if not (statRefs or duelsHolder or matchesRefs) then
 		return -- no boards in this place (e.g. a match server)
 	end
 
@@ -439,6 +610,16 @@ function LeaderboardService:Start()
 			task.wait(2)
 		end
 	end)
+
+	-- Matches board: live instanced races (players + AI fill + phase), same fast cadence.
+	if matchesRefs then
+		task.spawn(function()
+			while true do
+				renderMatchesBoard(matchesSnapshot())
+				task.wait(2)
+			end
+		end)
+	end
 end
 
 return LeaderboardService

@@ -50,6 +50,11 @@ end
 -- Unique RenderStep bind names per spawned decoy.
 local nextCloneBindId = 0
 
+-- Active decoys per owner (set of teardown fns), so a re-cast can enforce the one-pair cap
+-- instead of stacking decoys forever — the bug behind bots piling them up (they cast on a timer
+-- while the previous pair is still alive). Client-local: each viewer tracks its own clones.
+local activeByOwner: { [number]: { [() -> ()]: boolean } } = {}
+
 -- Fire every ParticleEmitter under `root` once, honoring its authored @EmitCount
 -- (the particle-kit convention — the Spawn/Despawn rigs ship as Enabled=false burst
 -- emitters, so parenting them isn't enough; each one needs a kick). Matches
@@ -479,11 +484,38 @@ local function spawnDecoy(ownerId: number, kartModel: Model?, side: number)
 			end)
 		end
 
+		-- Registry handle: tears the decoy down NOW (used when a re-cast replaces the pair) and
+		-- drops it from the owner's active set. Idempotent.
+		local teardown: () -> ()
+		local function unregister()
+			local set = activeByOwner[ownerId]
+			if set then
+				set[teardown] = nil
+				if next(set) == nil then activeByOwner[ownerId] = nil end
+			end
+		end
+		teardown = function()
+			stopFollow()
+			stopCosmetics()
+			unregister()
+			if clone.Parent then clone:Destroy() end
+		end
+		do
+			local set = activeByOwner[ownerId]
+			if not set then
+				set = {}
+				activeByOwner[ownerId] = set
+			end
+			set[teardown] = true
+		end
+
 		RunService:BindToRenderStep(renderBindName, Enum.RenderPriority.Camera.Value - 2, function(dt)
 			if not alive then return end
 			if not activatorBody.Parent or not cloneBody.Parent then
-				stopFollow()
-				stopCosmetics()
+				-- Activator (or the decoy) is gone — e.g. the kart respawned, streamed out, or the match
+				-- ended. Fully tear the decoy down (destroy + unregister), NOT just stop it: leaving it
+				-- frozen-and-unregistered is what let decoys leak forever and stop following.
+				teardown()
 				return
 			end
 
@@ -535,6 +567,7 @@ local function spawnDecoy(ownerId: number, kartModel: Model?, side: number)
 			-- Detach tilt/wheels first: ChassisTilt.detach resets Body.PivotOffset to
 			-- identity, so the spin's direct CFrame writes don't fight a leftover offset.
 			stopCosmetics()
+			unregister() -- a decoy mid-despawn no longer counts toward the owner's pair
 			if not clone.Parent then return end
 
 			local spinStart = os.clock()
@@ -578,8 +611,20 @@ local function spawnDecoy(ownerId: number, kartModel: Model?, side: number)
 		end)
 	end
 
--- CloneCar fires TWO decoys: one flanking each side of the racer.
+-- CloneCar fires TWO decoys: one flanking each side of the racer. Duplication caps at this one
+-- pair — a re-cast (or a bot's timed re-cast) tears down the owner's existing decoys first instead
+-- of stacking a new pair on top, so there are never more than 2 alive per owner.
 function CloneDecoy.onActivated(ownerId: number, _abilityId: string, kartModel: Model?)
+	local existing = activeByOwner[ownerId]
+	if existing then
+		local fns: { () -> () } = {}
+		for fn in existing do
+			table.insert(fns, fn)
+		end
+		for _, fn in fns do
+			fn()
+		end
+	end
 	spawnDecoy(ownerId, kartModel, -1)
 	spawnDecoy(ownerId, kartModel, 1)
 end

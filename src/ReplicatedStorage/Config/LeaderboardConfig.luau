@@ -18,6 +18,8 @@ return {
 	StatBoardModel = "Leaderboards",
 	-- Model name that holds the live duels board.
 	DuelsBoardModel = "Duels",
+	-- Model name that holds the live "current matches" board (the instanced matchmaking races).
+	MatchesBoardModel = "Matches",
 
 	-- Tabs in display/rotation order. `stat` is the DataTemplate field; `path` overrides it when the
 	-- value is nested (Streak.Count). `store` is the OrderedDataStore name (bump the suffix to reset).

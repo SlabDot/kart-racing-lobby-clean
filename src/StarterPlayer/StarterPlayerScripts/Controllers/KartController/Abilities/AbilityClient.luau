@@ -79,7 +79,6 @@ function AbilityClient.attach(state: Types.KartState): Handle
 	local function requestActivate(slot: number)
 		local req = getRemote("AbilityActivateRequest")
 		if not req then
-			print("[AbilityClient] press ignored: AbilityActivateRequest remote not yet replicated")
 			return
 		end
 		local loadout: any = nil
@@ -93,13 +92,12 @@ function AbilityClient.attach(state: Types.KartState): Handle
 			return
 		end
 		if not AbilityConfigs.exists(equipped) then
-			print(string.format("[AbilityClient] press ignored: unknown abilityId %q in catalog", equipped))
+			warn(string.format("[AbilityClient] unknown abilityId %q in catalog", equipped))
 			return
 		end
 		if os.clock() < (cdEndsAt[equipped] or 0) then
 			return -- still cooling down locally; drop the press instead of flooding the server
 		end
-		print(string.format("[AbilityClient] slot %d firing request: %s", slot, equipped))
 		local act = captureAct(state)
 		lastActByAbility[equipped] = act
 		req:FireServer(equipped, act)
@@ -121,19 +119,16 @@ function AbilityClient.attach(state: Types.KartState): Handle
 	if result then
 		table.insert(conns, result.OnClientEvent:Connect(function(success, abilityId, reason, cdRemaining)
 			if not success then
-				print(string.format("[AbilityClient] activation refused: reason=%s cd=%.2f",
-					tostring(reason), tonumber(cdRemaining) or 0))
 				return
 			end
 			local cfg = AbilityConfigs.get(abilityId)
 			if not cfg then
-				print(string.format("[AbilityClient] result success but catalog miss: %s", tostring(abilityId)))
+				warn(string.format("[AbilityClient] result success but catalog miss: %s", tostring(abilityId)))
 				return
 			end
 			-- Start the local cooldown gate from the server's actual remaining time.
 			cdEndsAt[abilityId] = os.clock() + (tonumber(cdRemaining) or cfg.Cooldown)
 			if cfg.Apply then
-				print(string.format("[AbilityClient] activation success: %s — running Apply", abilityId))
 				-- pcall so one bad Apply doesn't strand the listener.
 				local act = lastActByAbility[abilityId] or NEUTRAL_ACT
 				local ok, err = pcall(cfg.Apply, state, act)
@@ -148,12 +143,10 @@ function AbilityClient.attach(state: Types.KartState): Handle
 					local relay = getRemote("KartAnimRelay")
 					if relay then relay:FireServer(pending) end
 				end
-			else
-				print(string.format("[AbilityClient] activation success: %s (no Apply — VFX-only)", abilityId))
 			end
 		end))
 	else
-		print("[AbilityClient] WARNING: AbilityActivateResult remote not found — no Apply will run")
+		warn("[AbilityClient] AbilityActivateResult remote not found — no Apply will run")
 	end
 
 	-- Admin-abuse path: server force-applies an ability to THIS kart via

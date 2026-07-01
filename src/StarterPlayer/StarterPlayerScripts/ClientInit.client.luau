@@ -30,10 +30,10 @@ local MatchmakingConfig = require(ReplicatedStorage.Config.MatchmakingConfig)
 -- (MatchmakingConfig not pointed here) they're useless — skip loading any module attributed
 -- MatchOnly. Mirrors MatchService:ShouldRunRaceLoop, decided client-side from the replicated
 -- private-server properties + place id so no server handshake is needed.
-local isStudio = RunService:IsStudio()
-local studioRace = workspace:GetAttribute("StudioRaceLoop") == true
-local reservedMatch = not isStudio and game.PrivateServerId ~= "" and game.PrivateServerOwnerId == 0
-local isMatchServer = MatchmakingConfig.IsMatchPlace() and (reservedMatch or (isStudio and studioRace))
+-- Match server = ONLY a reserved instance a party was teleported into. A normal join (public lobby) or
+-- any Studio session is the lobby/hub. Mirrors MatchService:ShouldRunRaceLoop.
+local reservedMatch = not RunService:IsStudio() and game.PrivateServerId ~= "" and game.PrivateServerOwnerId == 0
+local isMatchServer = MatchmakingConfig.IsMatchPlace() and reservedMatch
 if not isMatchServer then
 	for _, m in script.Parent.Controllers:GetDescendants() do
 		if m:IsA("ModuleScript") and m:GetAttribute("MatchOnly") then

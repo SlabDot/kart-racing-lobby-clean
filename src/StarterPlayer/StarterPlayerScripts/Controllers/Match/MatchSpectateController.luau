@@ -1,12 +1,12 @@
 --!strict
 --@title: MatchSpectateController
 --[[@description:
-	Lobby / multi-match spectator. With no kart of your own, press V (or the on-screen 👁 button) to
-	watch live matches; the camera follows a racer and ◀/▶ cycle through them. Each pick tells the
-	server (Spectate remote) to set our ViewMatchId to that kart's match layer, so we see/hear ONLY
-	that match — LayerVisibilityController + server-side VFX scoping follow. Pressing V again restores
-	the camera. Code-built chip + buttons; no authored GUI required. Loads in the lobby (NOT MatchOnly,
-	unlike the legacy in-race SpectateController).
+	Lobby / multi-match spectator. With no kart of your own, press V to watch live matches; the
+	camera follows a racer and ◀/▶ cycle through them. Each pick tells the server (Spectate remote)
+	to set our ViewMatchId to that kart's match layer, so we see/hear ONLY that match — visibility +
+	server-side VFX scoping follow. Drives the authored SpectateUI (StarterGui.Match.SpectateUI),
+	registered {show=spectate} in the central UI, so the bar is present ONLY while actively
+	spectating. Loads in the lobby (NOT MatchOnly, unlike the legacy in-race SpectateController).
 ]]
 
 local Players = game:GetService("Players")
@@ -16,6 +16,10 @@ local RunService = game:GetService("RunService")
 
 local Network = require(ReplicatedStorage.Scripts.Network)
 local MatchScene = require(ReplicatedStorage.Scripts.MatchScene)
+local UI = require(script.Parent.Parent:WaitForChild("Scripts"):WaitForChild("UI"))
+local KartController = require(script.Parent.Parent:WaitForChild("KartController"))
+local LoadingScreen = require(script.Parent.Parent:WaitForChild("System"):WaitForChild("LoadingScreenController"))
+local PlayMenu = require(script.Parent.Parent:WaitForChild("Lobby"):WaitForChild("PlayMenuController"))
 
 local MatchSpectateController = {}
 
@@ -24,28 +28,58 @@ local OWNER_ATTR = "OwnerUserId"
 
 local spectating = false
 local currentTargetId: number? = nil
+local currentMatchId: string? = nil
+local spectateGen = 0 -- bumped on each (re)entry so a stale "wait for karts" task can't hijack
 local savedCamType: Enum.CameraType? = nil
 local savedCamCFrame: CFrame? = nil
 
-local gui: ScreenGui?
-local chip: TextLabel?
+-- Authored SpectateUI label refs (bound once in Init). The display name is drawn twice — a Shadow
+-- label behind the DisplayName label — so both must be set together or the shadow shows stale text.
+local nameLabel: TextLabel? = nil
+local nameShadow: TextLabel? = nil
+local userLabel: TextLabel? = nil
 
 local ACTION_PREV = "MatchSpectatePrev"
 local ACTION_NEXT = "MatchSpectateNext"
+local ACTION_LEAVE = "MatchSpectateLeave"
+
+type Target = { userId: number, name: string, user: string? }
 
 local function findKartByOwner(ownerId: number): Model?
 	return MatchScene.findByOwner(ownerId)
 end
 
--- Every other-owner kart (real racers + bots), stable by userId so ◀/▶ are deterministic.
-local function targets(): { { userId: number, name: string } }
-	local list = {}
-	for _, k in MatchScene.eachKart() do
-		local oid = k:GetAttribute(OWNER_ATTR)
-		if typeof(oid) == "number" and oid ~= player.UserId then
-			local p = Players:GetPlayerByUserId(oid :: number)
-			local name = if p then p.Name elseif k:GetAttribute("SimBot") then "Bot" else "Racer"
-			table.insert(list, { userId = oid :: number, name = name })
+-- In an actual match (vs free-roaming the lobby, where you still own a kart). Racers keep their
+-- own view; lobby free-roamers may spectate.
+local function inMatch(): boolean
+	local mid = player:GetAttribute("MatchId")
+	return typeof(mid) == "string" and mid ~= ""
+end
+
+-- A spectate Target from a kart (its owner's display + @username), or nil if it's ours / ownerless.
+local function entryForKart(k: Instance): Target?
+	local oid = k:GetAttribute(OWNER_ATTR)
+	if typeof(oid) ~= "number" or oid == player.UserId then
+		return nil
+	end
+	local p = Players:GetPlayerByUserId(oid :: number)
+	local display = if p then p.DisplayName elseif k:GetAttribute("SimBot") then "Bot" else "Racer"
+	return { userId = oid :: number, name = display, user = if p then p.Name else nil }
+end
+
+-- Spectatable racers in ONE match only — ◀/▶ and the target-gone fallback stay inside the match
+-- we're watching (an empty result means the match is over → caller drops back to the lobby).
+local function targetsInMatch(matchId: string): { Target }
+	local list: { Target } = {}
+	local kf = MatchScene.kartsFolder(matchId)
+	if kf then
+		for _, k in kf:GetChildren() do
+			if k:IsA("Model") then
+				local entry = entryForKart(k)
+				if entry then
+					table.insert(list, entry)
+				end
+			end
 		end
 	end
 	table.sort(list, function(a, b)
@@ -54,34 +88,55 @@ local function targets(): { { userId: number, name: string } }
 	return list
 end
 
-local function setChip(text: string)
-	if chip then
-		chip.Text = text
-		chip.Visible = true
+local function setName(display: string, user: string?)
+	if nameLabel then
+		nameLabel.Text = display
+	end
+	if nameShadow then
+		nameShadow.Text = display -- keep the drop-shadow in sync with the name
+	end
+	if userLabel then
+		userLabel.Text = if user then "@" .. user else ""
 	end
 end
 
-local function follow(entry: { userId: number, name: string })
+-- Bind the camera to one racer. The match is already pinned by beginSpectate, so this just tells the
+-- server to refocus replication on this racer and waits for its Body to stream in. Assumes we're
+-- already in the spectate state (set up by beginSpectate); called there and by cycle().
+local function follow(entry: Target)
 	local kart = findKartByOwner(entry.userId)
-	local body = kart and kart:FindFirstChild("Body")
-	if not (body and body:IsA("BasePart")) then
+	if not kart then
 		return
 	end
-	local camera = workspace.CurrentCamera
-	if not camera then
-		return
+	local layerAttr = kart:GetAttribute("MatchId")
+	if typeof(layerAttr) == "string" then
+		currentMatchId = layerAttr -- the match we're watching; ◀/▶ + fallback stay inside it
 	end
-	if not spectating then
-		savedCamType = camera.CameraType
-		savedCamCFrame = camera.CFrame
-	end
-	camera.CameraType = Enum.CameraType.Custom
-	camera.CameraSubject = body
 	currentTargetId = entry.userId
-	spectating = true
-	-- Server sets our ViewMatchId to this kart's layer (visibility + VFX scope follow it).
+	setName(entry.name, entry.user)
+	-- Refocus server replication on this racer (ViewMatchId + ReplicationFocus) so the area around them
+	-- streams in. The whole match is already pinned, so this is just a focus move (no stream churn).
 	Network:FireServer("Spectate", "watch", entry.userId)
-	setChip(`👁 {entry.name}   ◀ ▶`)
+	-- The Body may take a moment to stream in. Wait in a spawned task so follow() never yields its
+	-- caller (Heartbeat / ContextAction); re-find the kart in case streaming swaps the Model, and bail
+	-- if we cycled to another target meanwhile.
+	task.spawn(function()
+		local camera = workspace.CurrentCamera
+		for _ = 1, 80 do
+			if currentTargetId ~= entry.userId or not spectating then
+				return
+			end
+			local k = findKartByOwner(entry.userId)
+			local b = k and k:FindFirstChild("Body")
+			if b and b:IsA("BasePart") and camera then
+				camera.CameraType = Enum.CameraType.Custom
+				camera.CameraSubject = b
+				LoadingScreen.hideSpectate() -- racer is on screen now; drop the handoff overlay
+				return
+			end
+			task.wait(0.1)
+		end
+	end)
 end
 
 local function stop()
@@ -90,12 +145,13 @@ local function stop()
 	end
 	spectating = false
 	currentTargetId = nil
+	currentMatchId = nil
+	LoadingScreen.hideSpectate() -- in case we bailed before a racer ever showed
+	UI.setContext("spectate", false) -- bar hides, lobby chrome returns
 	Network:FireServer("Spectate", "stop")
-	if chip then
-		chip.Visible = false
-	end
 	ContextActionService:UnbindAction(ACTION_PREV)
 	ContextActionService:UnbindAction(ACTION_NEXT)
+	ContextActionService:UnbindAction(ACTION_LEAVE)
 
 	local camera = workspace.CurrentCamera
 	if camera then
@@ -105,13 +161,16 @@ local function stop()
 			camera.CFrame = savedCamCFrame
 		end
 	end
+	KartController.resumeOwn() -- rebind our own kart; its KartCamera retakes the camera if we have one
 end
 
 local function cycle(delta: number)
-	if not spectating then
+	if not spectating or not currentMatchId then
 		return
 	end
-	local list = targets()
+	-- Stay within the watched match; if no one's left in it (match ended / everyone left), the
+	-- spectator drops back to the lobby.
+	local list = targetsInMatch(currentMatchId)
 	if #list == 0 then
 		stop()
 		return
@@ -140,112 +199,186 @@ local function bindCycle()
 		end
 		return Enum.ContextActionResult.Sink
 	end, false, Enum.KeyCode.Right, Enum.KeyCode.ButtonR1)
+	-- K leaves spectate back to the lobby (only bound while spectating, so it doesn't shadow K elsewhere).
+	ContextActionService:BindAction(ACTION_LEAVE, function(_, state)
+		if state == Enum.UserInputState.Begin then
+			MatchSpectateController.Leave()
+		end
+		return Enum.ContextActionResult.Sink
+	end, false, Enum.KeyCode.K)
+end
+
+-- Enter spectate for `matchId` (from the board) or any active match (nil, the V key). A lobby player
+-- can't see an overlaid match's karts until the server pins them, so we ask the server to pin, then
+-- wait for a racer to stream in and follow them — falling back to the lobby if nothing shows up.
+local function beginSpectate(matchId: string?, action: string?)
+	if inMatch() then
+		return -- racing in our own match — keep our view
+	end
+	local prevMatchId = currentMatchId -- for "switch": wait until the server moves us off this one
+	if not spectating then
+		local camera = workspace.CurrentCamera
+		if camera then
+			savedCamType = camera.CameraType
+			savedCamCFrame = camera.CFrame
+		end
+		KartController.suspendOwn() -- release our own kart's KartCamera so it doesn't fight the spectate cam
+		bindCycle()
+	end
+	spectating = true
+	currentMatchId = matchId
+	UI.setContext("spectate", true) -- show the spectate bar, hide lobby chrome
+	spectateGen += 1
+	local gen = spectateGen
+	LoadingScreen.showSpectate() -- cover the stream-in until the camera lands on a racer
+	-- Pin the match server-side (streams its karts in for us alone), then follow the first racer.
+	local serverAction = action or (if matchId then "watchMatch" else "watchAny")
+	Network:FireServer("Spectate", serverAction, matchId)
+	task.spawn(function()
+		for _ = 1, 80 do
+			if not spectating or spectateGen ~= gen then
+				return
+			end
+			-- For watchAny/watchNext we don't know the match up front — trust the ViewMatchId the server
+			-- stamps. For a "switch", wait until it actually moves off the match we were just watching.
+			local mid = matchId
+			if not mid then
+				local v = player:GetAttribute("ViewMatchId")
+				v = if typeof(v) == "string" and v ~= "" then v else nil
+				if action == "watchNext" and v == prevMatchId then
+					v = nil
+				end
+				mid = v
+			end
+			if mid then
+				currentMatchId = mid
+				local list = targetsInMatch(mid)
+				if #list > 0 then
+					follow(list[1])
+					return
+				end
+			end
+			task.wait(0.1)
+		end
+		if spectateGen == gen then
+			if action == "watchNext" and prevMatchId then
+				-- No other live match to switch to — stay on the one we were watching.
+				currentMatchId = prevMatchId
+				local list = targetsInMatch(prevMatchId)
+				if #list > 0 then
+					follow(list[1])
+				else
+					stop()
+				end
+			else
+				stop()
+			end
+		end
+	end)
 end
 
 function MatchSpectateController.Toggle()
 	if spectating then
 		stop()
-		return
+	else
+		beginSpectate(nil)
 	end
-	if findKartByOwner(player.UserId) then
-		setChip("Exit your kart to spectate")
-		task.delay(1.5, function()
-			if chip and not spectating then
-				chip.Visible = false
-			end
-		end)
-		return
-	end
-	local list = targets()
-	if #list == 0 then
-		setChip("No live matches to spectate")
-		task.delay(1.5, function()
-			if chip and not spectating then
-				chip.Visible = false
-			end
-		end)
-		return
-	end
-	bindCycle()
-	follow(list[1])
 end
 
-local function buildGui()
-	local g = Instance.new("ScreenGui")
-	g.Name = "MatchSpectateHUD"
-	g.ResetOnSpawn = false
-	g.DisplayOrder = 6
-	g.IgnoreGuiInset = true
-	g.Parent = player:WaitForChild("PlayerGui")
+-- Spectate bar buttons (also K for Leave). Leave → lobby; Play → lobby + open matchmaking; Switch →
+-- hop to another live match.
+function MatchSpectateController.Leave()
+	stop()
+end
 
-	local bar = Instance.new("Frame")
-	bar.AnchorPoint = Vector2.new(0.5, 1)
-	bar.Position = UDim2.fromScale(0.5, 0.96)
-	bar.Size = UDim2.fromOffset(340, 52)
-	bar.BackgroundColor3 = Color3.fromRGB(18, 20, 30)
-	bar.BackgroundTransparency = 0.2
-	bar.BorderSizePixel = 0
-	bar.Parent = g
-	local corner = Instance.new("UICorner")
-	corner.CornerRadius = UDim.new(0, 12)
-	corner.Parent = bar
-	local layout = Instance.new("UIListLayout")
-	layout.FillDirection = Enum.FillDirection.Horizontal
-	layout.HorizontalAlignment = Enum.HorizontalAlignment.Center
-	layout.VerticalAlignment = Enum.VerticalAlignment.Center
-	layout.Padding = UDim.new(0, 8)
-	layout.Parent = bar
-	local pad = Instance.new("UIPadding")
-	pad.PaddingLeft = UDim.new(0, 10)
-	pad.PaddingRight = UDim.new(0, 10)
-	pad.Parent = bar
+function MatchSpectateController.Play()
+	stop()
+	PlayMenu.Open()
+end
 
-	local function button(text: string, order: number, onClick: () -> ()): TextButton
-		local b = Instance.new("TextButton")
-		b.LayoutOrder = order
-		b.Size = UDim2.fromOffset(44, 36)
-		b.BackgroundColor3 = Color3.fromRGB(34, 200, 255)
-		b.BackgroundTransparency = 0.1
-		b.Text = text
-		b.TextColor3 = Color3.fromRGB(8, 12, 20)
-		b.TextScaled = true
-		b.Font = Enum.Font.GothamBold
-		b.BorderSizePixel = 0
-		local c = Instance.new("UICorner")
-		c.CornerRadius = UDim.new(0, 8)
-		c.Parent = b
-		b.Activated:Connect(onClick)
-		b.Parent = bar
-		return b
+function MatchSpectateController.SwitchMatch()
+	if not spectating then
+		return
 	end
+	beginSpectate(nil, "watchNext")
+end
 
-	button("◀", 1, function()
-		cycle(-1)
-	end)
+-- Spectate a SPECIFIC match — used by the world Matches board's per-row Spectate button.
+function MatchSpectateController.WatchMatch(matchId: string)
+	if typeof(matchId) ~= "string" or matchId == "" then
+		return
+	end
+	beginSpectate(matchId)
+end
 
-	local label = Instance.new("TextLabel")
-	label.LayoutOrder = 2
-	label.Size = UDim2.fromOffset(180, 40)
-	label.BackgroundTransparency = 1
-	label.Text = "👁 Spectate (V)"
-	label.TextColor3 = Color3.fromRGB(235, 240, 255)
-	label.TextScaled = true
-	label.Font = Enum.Font.GothamMedium
-	label.Parent = bar
-	chip = label
+-- The authored ◀/▶/exit controls are display Frames (Active=false), not GuiButtons, so we lay a
+-- transparent TextButton over each to capture clicks without editing the authored layout.
+local function overlayButton(frame: Instance, onClick: () -> ())
+	local b = Instance.new("TextButton")
+	b.Name = "ClickCapture"
+	b.BackgroundTransparency = 1
+	b.Text = ""
+	b.AutoButtonColor = false
+	b.Size = UDim2.fromScale(1, 1)
+	b.ZIndex = 50
+	b.Active = true
+	b.Selectable = true
+	b.Parent = frame
+	b.Activated:Connect(onClick)
+end
 
-	button("▶", 3, function()
-		cycle(1)
-	end)
-	button("👁", 4, function()
-		MatchSpectateController.Toggle()
-	end)
-
-	gui = g
+local function bindGui()
+	local screen = UI.wait("SpectateUI", 10)
+	if not screen then
+		warn("[MatchSpectateController] authored SpectateUI not found; spectate UI disabled")
+		return
+	end
+	local nameTab = screen:FindFirstChild("NameTab", true)
+	if nameTab then
+		local dn = nameTab:FindFirstChild("DisplayName")
+		nameLabel = (dn and dn:FindFirstChild("DisplayName")) :: TextLabel?
+		nameShadow = (dn and dn:FindFirstChild("Shadow")) :: TextLabel?
+		local main = nameTab:FindFirstChild("Main")
+		if main then
+			userLabel = main:FindFirstChild("Username") :: TextLabel?
+			local prev = main:FindFirstChild("PreviousPlayer")
+			local nxt = main:FindFirstChild("NextPlayer")
+			if prev then
+				overlayButton(prev, function()
+					cycle(-1)
+				end)
+			end
+			if nxt then
+				overlayButton(nxt, function()
+					cycle(1)
+				end)
+			end
+		end
+	end
+	-- Bottom-bar buttons (visible only while spectating). Switch (authored as the "Spectate" frame) hops
+	-- to another live match; Play returns to the lobby and opens matchmaking; Leave returns to the lobby.
+	local switchFrame = screen:FindFirstChild("Switch", true) or screen:FindFirstChild("Spectate", true)
+	if switchFrame then
+		overlayButton(switchFrame, function()
+			MatchSpectateController.SwitchMatch()
+		end)
+	end
+	local playFrame = screen:FindFirstChild("Play", true)
+	if playFrame then
+		overlayButton(playFrame, function()
+			MatchSpectateController.Play()
+		end)
+	end
+	local leaveFrame = screen:FindFirstChild("Leave", true)
+	if leaveFrame then
+		overlayButton(leaveFrame, function()
+			MatchSpectateController.Leave()
+		end)
+	end
 end
 
 function MatchSpectateController:Init()
-	buildGui()
+	bindGui()
 end
 
 function MatchSpectateController:Start()
@@ -267,8 +400,8 @@ function MatchSpectateController:Start()
 			return
 		end
 		acc = 0
-		if findKartByOwner(player.UserId) then
-			stop()
+		if inMatch() then
+			stop() -- we just entered a match of our own; hand the view back to our kart
 			return
 		end
 		if currentTargetId and not findKartByOwner(currentTargetId) then

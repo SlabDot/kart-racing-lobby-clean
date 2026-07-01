@@ -1,9 +1,14 @@
 --@title: SpectateService
 --[[@description:
-	Server half of spectate. A kart-less client asks to watch a kart owner; we set the spectator's
-	ViewMatchId to that kart's match layer so BOTH client visibility (LayerVisibilityController) and
-	server-side ability/VFX scoping follow the watched match. "stop" restores their own layer. Racers
-	(players who own a kart) are refused — their camera/view is owned by the kart controller.
+	Server half of spectate: maps a spectate request to the watcher's ViewMatchId. A kart-less lobby
+	client asks to watch a match (by id), the next/any live match, or a specific racer (cycling); we set
+	their ViewMatchId to that match's layer so client visibility (LayerVisibilityController), server-side
+	ability/VFX scoping, AND kart replication all follow it. Players actually IN a match (non-empty
+	MatchId) are refused — their view is owned by the kart controller.
+
+	Streaming is NOT done here: MatchStreaming owns it. It watches ViewMatchId and pins that match's
+	karts to the spectator (PersistentPerPlayer) + sets ReplicationFocus, re-pinning as karts spawn. So
+	this service just records intent.
 ]]
 
 local Players = game:GetService("Players")
@@ -16,21 +21,90 @@ local MatchScene = require(Shared.MatchScene)
 
 local SpectateService = {}
 
-local function onRequest(player: Player, action: any, targetUserId: any)
-	if action == "watch" then
-		if MatchScene.findByOwner(player.UserId) then
-			return -- racers keep their own view
+local function racing(player: Player): boolean
+	local mid = player:GetAttribute(MatchLayer.KART_ATTR)
+	return typeof(mid) == "string" and mid ~= ""
+end
+
+local function hasKart(layer: string): boolean
+	local folder = MatchScene.kartsFolder(layer)
+	if folder then
+		for _, k in folder:GetChildren() do
+			if k:IsA("Model") then
+				return true
+			end
 		end
-		if typeof(targetUserId) ~= "number" then
+	end
+	return false
+end
+
+-- Match layers that currently have a racer to watch, name-sorted for deterministic cycling.
+local function watchableLayers(): { string }
+	local out: { string } = {}
+	local root = workspace:FindFirstChild(MatchScene.MATCHES_ROOT)
+	if root then
+		for _, scene in root:GetChildren() do
+			if scene.Name ~= MatchScene.LOBBY_SCENE and hasKart(scene.Name) then
+				table.insert(out, scene.Name)
+			end
+		end
+	end
+	table.sort(out)
+	return out
+end
+
+-- First watchable match (watchAny / the V key).
+local function anyWatchableLayer(): string?
+	return watchableLayers()[1]
+end
+
+-- The next watchable match after `current` (cyclic) — the spectate "Switch" button hops between live
+-- matches. Falls back to the first if `current` isn't (or no longer is) watchable.
+local function nextWatchableLayer(current: string?): string?
+	local layers = watchableLayers()
+	if #layers == 0 then
+		return nil
+	end
+	local idx = current and table.find(layers, current)
+	if not idx then
+		return layers[1]
+	end
+	return layers[(idx % #layers) + 1]
+end
+
+local function watch(player: Player, layer: string)
+	player:SetAttribute(MatchLayer.VIEW_ATTR, layer) -- MatchStreaming reacts: pins the match + focuses us
+end
+
+local function onRequest(player: Player, action: any, arg: any)
+	if racing(player) then
+		return -- in your own match: your kart controller owns the view
+	end
+	if action == "watchMatch" then
+		if typeof(arg) == "string" and arg ~= "" then
+			watch(player, arg)
+		end
+	elseif action == "watchAny" then
+		local layer = anyWatchableLayer()
+		if layer then
+			watch(player, layer)
+		end
+	elseif action == "watchNext" then
+		-- Switch to a different live match than the one we're watching.
+		local layer = nextWatchableLayer(player:GetAttribute(MatchLayer.VIEW_ATTR))
+		if layer then
+			watch(player, layer)
+		end
+	elseif action == "watch" then
+		-- Cycle to a specific racer; resolve their match layer (same match while cycling = no-op).
+		if typeof(arg) ~= "number" then
 			return
 		end
-		local kart = MatchScene.findByOwner(targetUserId)
-		if not kart then
-			return
+		local kart = MatchScene.findByOwner(arg)
+		if kart then
+			watch(player, MatchLayer.kartLayer(kart))
 		end
-		player:SetAttribute(MatchLayer.VIEW_ATTR, MatchLayer.kartLayer(kart))
 	elseif action == "stop" then
-		-- Back to our own layer (nil ⇒ "" lobby free-roam).
 		player:SetAttribute(MatchLayer.VIEW_ATTR, player:GetAttribute(MatchLayer.KART_ATTR))
 	end
 end
@@ -41,8 +115,6 @@ end
 
 function SpectateService:Start()
 	Network.OnServerEvent("Spectate"):Connect(onRequest)
-	-- A spectator who loses their watched target (match ended / left) is reset to their own layer
-	-- on stop; nothing to clean up server-side beyond that.
 end
 
 return SpectateService

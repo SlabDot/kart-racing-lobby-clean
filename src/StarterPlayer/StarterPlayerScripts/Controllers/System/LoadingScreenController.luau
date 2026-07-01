@@ -26,6 +26,9 @@ local ScreenManager = require(script.Parent.Parent:WaitForChild("Scripts"):WaitF
 local JOIN_MIN_SHOW = 1.5
 -- Never trap the player on the join screen.
 local JOIN_FAILSAFE = 30
+-- Matchmaking handoff: max time the "joining match" screen holds before the match's own RoundPhase
+-- takes over, so a never-arriving phase (failed start / cancel) can't trap the player.
+local MATCHMAKING_FAILSAFE = 15
 
 local LoadingScreenController = {}
 
@@ -45,6 +48,8 @@ local enabled = false
 -- until then so a RoundPhase broadcast can't tear the loading screen down early.
 local joinComplete = false
 local fillTween: Tween? = nil
+-- Identity token for the active matchmaking-handoff show, so its failsafe only hides its own show.
+local matchmakingToken: any = nil
 
 -- Lobby state from the server MatchInfo broadcast: how many players are present vs.
 -- needed. `required` is server-resolved (TeleportData when UseTeleportPlayerCount is
@@ -151,6 +156,7 @@ end
 -- ===== ROUND mode =====
 local function onRoundPhase(payload: any)
 	if not joinComplete then return end -- join screen owns the GUI until then
+	matchmakingToken = nil -- the round flow now owns the screen; cancel the matchmaking failsafe
 	if type(payload) ~= "table" then return end
 	local phase = payload.phase
 
@@ -171,12 +177,58 @@ local function onRoundPhase(payload: any)
 		sweep.Visible = true
 		runFill(payload.duration)
 		ScreenManager.show("loading")
-	elseif phase ~= Enums.Phase.Voting and phase ~= Enums.Phase.Selection then
-		-- Countdown / Racing / PostRace: no modal, so bow out. (For Voting/Selection the
-		-- selector's own ScreenManager.show replaces us, so we don't hide here.)
+	elseif phase ~= Enums.Phase.Selection then
+		-- Countdown / Racing / PostRace / Voting: no loading modal, so bow out. The vote uses the
+		-- authored MapVoting screen (UI context), NOT ScreenManager, so nothing else hides us there.
+		-- Selection IS handed off by the selector's own ScreenManager.show, so we don't fight it.
 		stopFillTween()
 		ScreenManager.requestHide("loading")
 	end
+end
+
+-- Public: bridge the matchmaking → match handoff. PlayMenuController calls this when a match is found
+-- ("starting"), so the full screen is up before the match's own Loading phase (onRoundPhase) takes it
+-- over. A failsafe hides it if no phase ever arrives (failed start), so the player is never trapped.
+function LoadingScreenController.showMatchmaking(label: string?)
+	if not (enabled and joinComplete) then
+		return
+	end
+	titleLabel.Text = "JOINING MATCH"
+	mapLabel.Text = label or ""
+	statusLabel.Text = "Match found\226\128\166"
+	stopFillTween()
+	barFill.Visible = false
+	sweep.Visible = true
+	ScreenManager.show("loading")
+	local token = {}
+	matchmakingToken = token
+	task.delay(MATCHMAKING_FAILSAFE, function()
+		if matchmakingToken == token then
+			matchmakingToken = nil
+			ScreenManager.requestHide("loading")
+		end
+	end)
+end
+
+-- Public: cover the lobby → spectate handoff while the watched match streams in. MatchSpectateController
+-- shows this on entry and hides it once the camera lands on a racer (or spectate bails). Same overlay
+-- as the round loading screen, via ScreenManager.
+function LoadingScreenController.showSpectate()
+	if not (enabled and joinComplete) then
+		return
+	end
+	matchmakingToken = nil
+	titleLabel.Text = "ENTERING SPECTATE"
+	mapLabel.Text = ""
+	statusLabel.Text = "Loading match\226\128\166"
+	stopFillTween()
+	barFill.Visible = false
+	sweep.Visible = true
+	ScreenManager.show("loading")
+end
+
+function LoadingScreenController.hideSpectate()
+	ScreenManager.requestHide("loading")
 end
 
 function LoadingScreenController:Init()

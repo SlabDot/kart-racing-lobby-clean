@@ -232,6 +232,16 @@ function KartService:SetFallRescueY(y: number?)
 	customFallRescueY = y
 end
 
+-- Per-match-layer fall plane: concurrent instanced matches live on their own maps at different arena
+-- slots, so each match's karts need that map's rescue Y (keyed by MatchId), falling back to the global
+-- one. Match sets/clears this for its layer.
+local fallRescueYByLayer: { [string]: number } = {}
+function KartService:SetFallRescueYForLayer(layer: string, y: number?)
+	if typeof(layer) == "string" and layer ~= "" then
+		fallRescueYByLayer[layer] = y
+	end
+end
+
 function KartService:Init()
 	CollisionGroups.setup()
 	-- KartTemplates may be absent in a lobby/hub-only place. Wait briefly (the full game
@@ -372,17 +382,23 @@ function KartService:Start()
 	task.spawn(function()
 		while true do
 			task.wait(FALL_CHECK_INTERVAL)
-			local rescueY = workspace.FallenPartsDestroyHeight + Config.FALL_RESCUE_MARGIN_STUDS
-			-- Map-relative plane (set during races) catches the fall far earlier.
-			if customFallRescueY and customFallRescueY > rescueY then
-				rescueY = customFallRescueY
-			end
+			local baseRescueY = workspace.FallenPartsDestroyHeight + Config.FALL_RESCUE_MARGIN_STUDS
 			-- Collect first: recovery mutates `karts`, which would corrupt a live walk.
 			local fallen: { Player } = {}
 			for player, inst in karts do
 				local pos = inst.state and inst.state.position
-				if pos and pos.Y < rescueY then
-					table.insert(fallen, player)
+				if pos then
+					-- Map-relative plane (set during races) catches the fall far earlier — per the kart's
+					-- match layer first (instanced matches), else the global one.
+					local layer = inst.kartModel and inst.kartModel:GetAttribute("MatchId")
+					local mapY = (typeof(layer) == "string" and fallRescueYByLayer[layer]) or customFallRescueY
+					local rescueY = baseRescueY
+					if mapY and mapY > rescueY then
+						rescueY = mapY
+					end
+					if pos.Y < rescueY then
+						table.insert(fallen, player)
+					end
 				end
 			end
 			for _, player in fallen do

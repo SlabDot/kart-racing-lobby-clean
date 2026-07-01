@@ -176,6 +176,11 @@ function MagnetRig.onServerActivated(ownerId: number)
 		-- build VFX. The next CanActivate cycle overwrites it.
 end
 
+-- One magnet rig per owner. Cooldown (35) > MagnetDuration (20) already prevents overlap, but
+-- this makes "replace, don't stack" hold by construction too — so a cooldown change or force-cast
+-- can never leave two welded props + two proximity loops on one kart.
+local activeByOwner: { [number]: () -> () } = {}
+
 function MagnetRig.onActivated(ownerId: number, _abilityId: string, _kartModel: Model?)
 		local activator = Karts.findByOwner(ownerId)
 		if not activator then return end
@@ -187,6 +192,16 @@ function MagnetRig.onActivated(ownerId: number, _abilityId: string, _kartModel: 
 		local skin = Karts.getSkin(activator, "Magnetizer")
 
 		local scope = Scope.new()
+
+		-- Supersede any prior rig for this owner before building a new one.
+		local teardown
+		teardown = function()
+			if activeByOwner[ownerId] == teardown then activeByOwner[ownerId] = nil end
+			scope:Clean()
+		end
+		local prev = activeByOwner[ownerId]
+		if prev then prev() end
+		activeByOwner[ownerId] = teardown
 
 		-- The magnet always equips for MagnetDuration; no locked target required. The
 		-- one-time ally-boost / enemy-slow is server-side. Here the device spawns and
@@ -465,7 +480,7 @@ function MagnetRig.onActivated(ownerId: number, _abilityId: string, _kartModel: 
 		-- switches off and EndBeam falls back. Aborts if our body dies.
 		scope:Connect(RunService.Heartbeat, function()
 			if not body.Parent or not activator.Parent then
-				scope:Clean()
+				teardown()
 				return
 			end
 			local near = Karts.findNearestOpponent(activator, ownerId, CONFIG.EngageRange)
@@ -482,7 +497,7 @@ function MagnetRig.onActivated(ownerId: number, _abilityId: string, _kartModel: 
 			end
 		end)
 
-		task.delay(duration, function() scope:Clean() end)
+		task.delay(duration, teardown)
 end
 
 return MagnetRig

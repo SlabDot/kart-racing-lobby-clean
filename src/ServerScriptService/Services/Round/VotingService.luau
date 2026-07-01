@@ -53,8 +53,24 @@ local function buildTallies(): { [string]: number }
 	return tallies
 end
 
+-- Who voted for each map (userIds) — the VoteUpdated payload, so the client can show each voter's
+-- avatar on their pick (count is derived from the list length client-side). buildTallies stays for
+-- Close()'s winner tie-break.
+local function votersByMap(): { [string]: { number } }
+	local byMap: { [string]: { number } } = {}
+	for _, mapName in candidates do
+		byMap[mapName] = {}
+	end
+	for player, mapName in playerVotes do
+		if byMap[mapName] then
+			table.insert(byMap[mapName], player.UserId)
+		end
+	end
+	return byMap
+end
+
 local function broadcastTallies()
-	Network:FireAllClients("VoteUpdated", buildTallies())
+	Network:FireAllClients("VoteUpdated", votersByMap())
 end
 
 local function buildCandidatePayload()
