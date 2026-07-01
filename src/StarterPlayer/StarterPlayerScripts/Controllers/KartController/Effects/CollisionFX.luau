@@ -7,6 +7,7 @@
 
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local SoundKit = require(ReplicatedStorage:WaitForChild("Scripts"):WaitForChild("SoundKit"))
+local VfxGate = require(script.Parent:WaitForChild("VfxGate"))
 
 local CollisionFX = {}
 
@@ -98,6 +99,10 @@ function CollisionFX.attach(kartModel: Model): Handle
 	local lastTriggered = 0
 
 	local function trigger()
+		-- Cross-layer kart (another match): no burst, it's not on our track.
+		if VfxGate.suppressed(kartModel) then
+			return
+		end
 		-- A cloaked kart must not emit FX or it reveals its position to opponents.
 		local cloakUntil = kartModel:GetAttribute("Effect_Cloak_Until")
 		if typeof(cloakUntil) == "number" and workspace:GetServerTimeNow() <= cloakUntil then

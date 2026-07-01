@@ -19,6 +19,7 @@ local Assets = {}
 
 -- Used only by playSoundWithFallback. VFX requires nothing, so no dependency cycle.
 local VFX = require(script.Parent.VFX)
+local MatchScene = require(script.Parent.Parent.Parent:WaitForChild("MatchScene"))
 
 local ROOT_NAME = "AbilityAssets"
 
@@ -141,7 +142,7 @@ function Assets.burstVFX(abilityId: string, name: string, cframe: CFrame, skinId
 		host.CanTouch = false
 		host.CFrame = cframe
 		clone.Parent = host
-		host.Parent = workspace
+		host.Parent = MatchScene.localVfxParent()
 		toClean = host
 	elseif clone:IsA("BasePart") then
 		clone.Anchored = true
@@ -149,12 +150,12 @@ function Assets.burstVFX(abilityId: string, name: string, cframe: CFrame, skinId
 		clone.CanQuery = false
 		clone.CanTouch = false
 		clone.CFrame = cframe
-		clone.Parent = workspace
+		clone.Parent = MatchScene.localVfxParent()
 	elseif clone:IsA("Model") then
 		if clone.PrimaryPart then
 			clone:PivotTo(cframe)
 		end
-		clone.Parent = workspace
+		clone.Parent = MatchScene.localVfxParent()
 	else
 		clone:Destroy()
 		return false

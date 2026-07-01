@@ -5,22 +5,20 @@
 	the pad is occupied. Server-authoritative: built once and replicated, so every client sees the
 	same thing. Driven by LobbyQueueService's occupancy snapshot (QueueDisplay.apply). ]]
 
-local Players = game:GetService("Players")
-local ServerScriptService = game:GetService("ServerScriptService")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
 
-local DataService = require(ServerScriptService.Services.DataService)
+local PlayerCard = require(ReplicatedStorage.Scripts.PlayerCard)
+local ProfileInfo = require(script.Parent.ProfileInfo)
 
 local QueueDisplay = {}
 
-type SlotRefs = { holder: Frame, avatar: ImageLabel, name: TextLabel, level: TextLabel, flame: TextLabel }
+type SlotRefs = PlayerCard.Refs
 type PanelRefs = { header: TextLabel, slots: { SlotRefs } }
 local byStation: { [string]: { [number]: PanelRefs } } = {}
 local teleByStation: { [string]: { [number]: { Instance } } } = {}
 
 local EMPTY_BG = Color3.fromRGB(18, 22, 34)
-local FILLED_BG = Color3.fromRGB(26, 32, 50)
 local ACCENT = Color3.fromRGB(120, 90, 255)
-local GOLD = Color3.fromRGB(240, 210, 90)
 
 local EFFECT_CLASSES = { "Beam", "ParticleEmitter", "PointLight", "SpotLight", "SurfaceLight", "Highlight", "Trail" }
 
@@ -51,16 +49,6 @@ local function isEffect(inst: Instance): boolean
 		end
 	end
 	return false
-end
-
-local function levelOf(player: Player): number?
-	local ls = player:FindFirstChild("leaderstats")
-	local lvl = ls and ls:FindFirstChild("Level")
-	return lvl and lvl:IsA("ValueBase") and (lvl :: any).Value or nil
-end
-
-local function streakOf(player: Player): number
-	return tonumber(DataService:Get(player, "WinStreak")) or 0
 end
 
 local function makeLabel(holder: Instance, name: string, posY: number, sizeY: number, color: Color3, font: Enum.Font): TextLabel
@@ -96,76 +84,9 @@ local function screenFace(part: BasePart, target: Vector3): Enum.NormalId
 	return if (a[2] :: Vector3):Dot(toTarget) >= (b[2] :: Vector3):Dot(toTarget) then a[1] else b[1]
 end
 
--- One profile cell (avatar + name + level), placed by the corner grid in buildPanel.
+-- One profile cell — the shared PlayerCard prefab, placed by the corner grid in buildPanel.
 local function buildSlot(parent: Frame, pos: UDim2, size: UDim2): SlotRefs
-	local cell = Instance.new("Frame")
-	cell.Name = "Slot"
-	cell.AnchorPoint = Vector2.new(0.5, 0.5)
-	cell.Position = pos
-	cell.Size = size
-	cell.BackgroundColor3 = EMPTY_BG
-	cell.BorderSizePixel = 0
-	cell.Parent = parent
-	local cc = Instance.new("UICorner")
-	cc.CornerRadius = UDim.new(0, 10)
-	cc.Parent = cell
-
-	local avatar = Instance.new("ImageLabel")
-	avatar.Name = "Avatar"
-	avatar.AnchorPoint = Vector2.new(0.5, 0)
-	avatar.Position = UDim2.fromScale(0.5, 0.05)
-	avatar.Size = UDim2.fromScale(0.66, 0.58)
-	avatar.BackgroundColor3 = Color3.fromRGB(10, 12, 20)
-	avatar.BorderSizePixel = 0
-	avatar.Image = ""
-	avatar.Visible = false
-	avatar.Parent = cell
-	-- Keep the headshot square no matter the cell shape (2v2/3v3 cells are narrow).
-	local ar = Instance.new("UIAspectRatioConstraint")
-	ar.AspectRatio = 1
-	ar.Parent = avatar
-	local ac = Instance.new("UICorner")
-	ac.CornerRadius = UDim.new(0, 10)
-	ac.Parent = avatar
-	local stroke = Instance.new("UIStroke")
-	stroke.Color = ACCENT
-	stroke.Thickness = 2
-	stroke.Parent = avatar
-
-	local name = makeLabel(cell, "PlayerName", 0.92, 0.14, Color3.fromRGB(225, 225, 240), Enum.Font.GothamMedium)
-
-	-- Level badge pinned to the LEFT, streak fire count to the RIGHT.
-	local level = Instance.new("TextLabel")
-	level.Name = "Level"
-	level.AnchorPoint = Vector2.new(0, 0)
-	level.Position = UDim2.fromScale(0.04, 0.04)
-	level.Size = UDim2.fromScale(0.34, 0.18)
-	level.BackgroundColor3 = Color3.fromRGB(40, 120, 230)
-	level.Text = ""
-	level.TextColor3 = Color3.new(1, 1, 1)
-	level.TextScaled = true
-	level.Font = Enum.Font.GothamBold
-	level.Visible = false
-	level.Parent = cell
-	local lc = Instance.new("UICorner")
-	lc.CornerRadius = UDim.new(0, 6)
-	lc.Parent = level
-
-	local flame = Instance.new("TextLabel")
-	flame.Name = "Flame"
-	flame.AnchorPoint = Vector2.new(1, 0)
-	flame.Position = UDim2.fromScale(0.96, 0.04)
-	flame.Size = UDim2.fromScale(0.4, 0.18)
-	flame.BackgroundTransparency = 1
-	flame.Text = ""
-	flame.TextColor3 = Color3.fromRGB(255, 170, 60)
-	flame.TextScaled = true
-	flame.TextXAlignment = Enum.TextXAlignment.Right
-	flame.Font = Enum.Font.GothamBold
-	flame.Visible = false
-	flame.Parent = cell
-
-	return { holder = cell, avatar = avatar, name = name, level = level, flame = flame }
+	return PlayerCard.build(parent, { position = pos, size = size, accent = ACCENT })
 end
 
 -- teamSize profile cells in a near-square grid (1->full, 2->row, 4->2x2 corners, ...).
@@ -219,27 +140,7 @@ local function buildPanel(panelPart: BasePart, face: Enum.NormalId, teamSize: nu
 end
 
 local function fillSlot(slot: SlotRefs, userId: number?)
-	if userId and userId ~= 0 then
-		slot.holder.BackgroundColor3 = FILLED_BG
-		slot.avatar.Visible = true
-		slot.avatar.Image = "rbxthumb://type=AvatarHeadShot&id=" .. userId .. "&w=150&h=150"
-		local p = Players:GetPlayerByUserId(userId)
-		slot.name.Text = if p then p.DisplayName else ("User " .. userId)
-		local lvl = if p then levelOf(p) else nil
-		slot.level.Visible = lvl ~= nil
-		slot.level.Text = if lvl then tostring(lvl) else ""
-		local streak = if p then streakOf(p) else 0
-		slot.flame.Visible = streak > 0
-		if streak > 0 then
-			slot.flame.Text = "🔥" .. streak
-		end
-	else
-		slot.holder.BackgroundColor3 = EMPTY_BG
-		slot.avatar.Visible = false
-		slot.name.Text = "···"
-		slot.level.Visible = false
-		slot.flame.Visible = false
-	end
+	PlayerCard.fill(slot, if userId and userId ~= 0 then ProfileInfo.forUserId(userId) else nil)
 end
 
 local function updatePad(refs: PanelRefs, members: { number })

@@ -4,6 +4,7 @@
 local Debris = game:GetService("Debris")
 local TweenService = game:GetService("TweenService")
 
+local MatchScene = require(script.Parent.Parent.Parent:WaitForChild("MatchScene"))
 local Karts = require(script.Parent.Parent.Util:WaitForChild("Karts"))
 local VFX = require(script.Parent.Parent.Util:WaitForChild("VFX"))
 local Effects = require(script.Parent.Parent.Util:WaitForChild("Effects"))
@@ -21,7 +22,7 @@ local function spewRubble(origin: Vector3, color: Color3, count: number)
 		rock.CanQuery = false
 		rock.CanTouch = false
 		rock.CFrame = CFrame.new(origin + Vector3.new(0, 1, 0))
-		rock.Parent = workspace
+		rock.Parent = MatchScene.localVfxParent()
 		local target = origin + dir * (10 + math.random() * 16) + Vector3.new(0, 6 + math.random() * 8, 0)
 		TweenService:Create(rock, TweenInfo.new(0.6, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), {
 			CFrame = CFrame.new(target) * CFrame.Angles(math.random() * 6, math.random() * 6, math.random() * 6),

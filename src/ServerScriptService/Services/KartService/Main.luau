@@ -16,6 +16,7 @@ local RunService = game:GetService("RunService")
 
 local Shared = ReplicatedStorage.Scripts
 local ModuleUtils = require(Shared.Utilities.ModuleUtils)
+local MatchScene = require(Shared.MatchScene)
 
 local DataService = require(script.Parent.Parent.DataService)
 
@@ -55,9 +56,8 @@ local spawnsFolder: Folder?
 
 local function classifyWorkspacePart(part: BasePart)
 	CollisionGroups.classifyTrackPart(part, {
-		kartsFolder = kartsFolder,
+		sceneRoot = workspace:FindFirstChild(MatchScene.MATCHES_ROOT),
 		spawnsFolder = spawnsFolder,
-		vfxFolder = workspace:FindFirstChild("VFX") :: Folder?,
 	})
 end
 
@@ -128,10 +128,28 @@ function KartService:SpawnFor(player: Player, _kartName: string?, floorCFrame: C
 	return inst and inst.kartModel or nil
 end
 
+-- The player's live kart model, or nil if they have none spawned.
+function KartService:GetKartModel(player: Player): Model?
+	local inst = karts[player]
+	return inst and inst.kartModel or nil
+end
+
 -- Despawn the player's kart, if any.
 function KartService:DespawnFor(player: Player)
 	if not lifecycle then return end
 	lifecycle.destroyKart(player)
+end
+
+-- Spawn a server-driven bot kart: the real rig, no Player. BotDriver runs Tick.run for it and
+-- writes the pose. Returns the kart instance (.kartModel/.rootPart/.overlapProbe/.state/.world/
+-- .stats) or nil. attrs are set on the Model (OwnerUserId/KartId/MatchId/TeamId).
+function KartService:SpawnBotKart(kartId: string, cframe: CFrame, attrs: { [string]: any }?): any
+	if not lifecycle then return nil end
+	return lifecycle.spawnBotKart(kartId, cframe, attrs)
+end
+
+function KartService:DestroyBotKart(inst: any)
+	if lifecycle then lifecycle.destroyBotKart(inst) end
 end
 
 -- Despawn every kart in the world (race end / map unload).
@@ -148,8 +166,11 @@ function KartService:DespawnAll()
 end
 
 -- Freeze/unfreeze a kart on the start line: locked=true drops the driver's
--- pose stream and zeroes client input; locked=false releases at GO.
+-- pose stream and zeroes client input; locked=false releases at GO. The replicated
+-- "Parked" attr also makes peers' contact resolver ignore it, so a crowded grid
+-- doesn't shove neighbours around during the countdown.
 function KartService:SetLockedForRound(model: Model, locked: boolean)
+	model:SetAttribute("Parked", locked or nil)
 	for player, inst in karts do
 		if inst.kartModel == model then
 			inst.lockedByRound = locked
@@ -211,6 +232,16 @@ function KartService:SetFallRescueY(y: number?)
 	customFallRescueY = y
 end
 
+-- Per-match-layer fall plane: concurrent instanced matches live on their own maps at different arena
+-- slots, so each match's karts need that map's rescue Y (keyed by MatchId), falling back to the global
+-- one. Match sets/clears this for its layer.
+local fallRescueYByLayer: { [string]: number } = {}
+function KartService:SetFallRescueYForLayer(layer: string, y: number?)
+	if typeof(layer) == "string" and layer ~= "" then
+		fallRescueYByLayer[layer] = y
+	end
+end
+
 function KartService:Init()
 	CollisionGroups.setup()
 	-- KartTemplates may be absent in a lobby/hub-only place. Wait briefly (the full game
@@ -225,6 +256,10 @@ function KartService:Init()
 		kartsFolder.Name = "Karts"
 		kartsFolder.Parent = workspace
 	end
+
+	-- Ensure the free-roam Lobby scene (+ its VFX/SFX/Props folders) exists at boot so it replicates
+	-- before any effect spawns — clients route VFX into it as a fallback (MatchScene.localVfxParent).
+	MatchScene.scene("")
 
 	spawnsFolder = workspace:FindFirstChild(Config.SPAWNS_FOLDER_NAME) :: Folder?
 	-- Only a concern where karts actually race; the lobby/hub (no KartTemplates) doesn't use
@@ -347,17 +382,23 @@ function KartService:Start()
 	task.spawn(function()
 		while true do
 			task.wait(FALL_CHECK_INTERVAL)
-			local rescueY = workspace.FallenPartsDestroyHeight + Config.FALL_RESCUE_MARGIN_STUDS
-			-- Map-relative plane (set during races) catches the fall far earlier.
-			if customFallRescueY and customFallRescueY > rescueY then
-				rescueY = customFallRescueY
-			end
+			local baseRescueY = workspace.FallenPartsDestroyHeight + Config.FALL_RESCUE_MARGIN_STUDS
 			-- Collect first: recovery mutates `karts`, which would corrupt a live walk.
 			local fallen: { Player } = {}
 			for player, inst in karts do
 				local pos = inst.state and inst.state.position
-				if pos and pos.Y < rescueY then
-					table.insert(fallen, player)
+				if pos then
+					-- Map-relative plane (set during races) catches the fall far earlier — per the kart's
+					-- match layer first (instanced matches), else the global one.
+					local layer = inst.kartModel and inst.kartModel:GetAttribute("MatchId")
+					local mapY = (typeof(layer) == "string" and fallRescueYByLayer[layer]) or customFallRescueY
+					local rescueY = baseRescueY
+					if mapY and mapY > rescueY then
+						rescueY = mapY
+					end
+					if pos.Y < rescueY then
+						table.insert(fallen, player)
+					end
 				end
 			end
 			for _, player in fallen do

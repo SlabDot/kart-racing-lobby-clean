@@ -3,6 +3,7 @@
 local Debris = game:GetService("Debris")
 local TweenService = game:GetService("TweenService")
 
+local MatchScene = require(script.Parent.Parent.Parent:WaitForChild("MatchScene"))
 local Karts = require(script.Parent.Parent.Util:WaitForChild("Karts"))
 local VFX = require(script.Parent.Parent.Util:WaitForChild("VFX"))
 local Effects = require(script.Parent.Parent.Util:WaitForChild("Effects"))
@@ -28,7 +29,7 @@ local function dropAnvilAt(landing: Vector3)
 	anvil.CanQuery = false
 	anvil.CanTouch = false
 	anvil.CFrame = CFrame.new(landing + Vector3.new(0, CONFIG.DropHeight, 0))
-	anvil.Parent = workspace
+	anvil.Parent = MatchScene.localVfxParent()
 
 	TweenService:Create(anvil, TweenInfo.new(0.28, Enum.EasingStyle.Quad, Enum.EasingDirection.In), {
 		CFrame = CFrame.new(landing),

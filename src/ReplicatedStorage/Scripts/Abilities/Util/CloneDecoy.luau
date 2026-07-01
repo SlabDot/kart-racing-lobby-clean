@@ -7,6 +7,7 @@ local Players = game:GetService("Players")
 local Assets = require(script.Parent:WaitForChild("Assets"))
 local Runtime = require(script.Parent:WaitForChild("Runtime"))
 local Karts = require(script.Parent:WaitForChild("Karts"))
+local MatchScene = require(script.Parent.Parent.Parent:WaitForChild("MatchScene"))
 local Scope = require(script.Parent:WaitForChild("Scope"))
 
 -- Reuse the real kart's ground sampling so the decoy rides slopes like a live kart
@@ -48,6 +49,11 @@ end
 
 -- Unique RenderStep bind names per spawned decoy.
 local nextCloneBindId = 0
+
+-- Active decoys per owner (set of teardown fns), so a re-cast can enforce the one-pair cap
+-- instead of stacking decoys forever — the bug behind bots piling them up (they cast on a timer
+-- while the previous pair is still alive). Client-local: each viewer tracks its own clones.
+local activeByOwner: { [number]: { [() -> ()]: boolean } } = {}
 
 -- Fire every ParticleEmitter under `root` once, honoring its authored @EmitCount
 -- (the particle-kit convention — the Spawn/Despawn rigs ship as Enabled=false burst
@@ -97,7 +103,7 @@ end
 -- to workspace, so host it on a tiny invisible anchored part centred on the kart;
 -- the host also outlives the (about-to-despawn) clone so the burst isn't cut short.
 -- `reverse` flips each emitter into an implosion (the spawn pop run backwards).
-local function playCloneVfx(cframe: CFrame, lifetime: number, reverse: boolean, skinId: string?)
+local function playCloneVfx(cframe: CFrame, lifetime: number, reverse: boolean, skinId: string?, parent: Instance)
 	local vfx = Assets.get("CloneCar", "VFX/CloneCar", skinId)
 	if not vfx then return end
 	local host = Instance.new("Part")
@@ -109,7 +115,7 @@ local function playCloneVfx(cframe: CFrame, lifetime: number, reverse: boolean, 
 	host.CanQuery = false
 	host.CanTouch = false
 	host.CFrame = cframe
-	host.Parent = workspace
+	host.Parent = parent
 	if vfx:IsA("Attachment") then
 		vfx.CFrame = CFrame.new() -- centred on the host = the kart's middle
 		vfx.Parent = host
@@ -260,17 +266,30 @@ local function spawnDecoy(ownerId: number, kartModel: Model?, side: number)
 		-- Per-kart cosmetic skin slot; nil = default look.
 		local skinId = Karts.getSkin(activator, "CloneCar")
 
-		local clonesFolder = workspace:FindFirstChild("AbilityClones")
+		-- Group the decoy + its burst in the CASTER's match scene (Props/VFX), not a flat workspace
+		-- folder: keeps matches physically separated and lets destroyScene() sweep leftover decoys at
+		-- match end. The decoy is client-local (OnActivated only runs on same-layer viewers), so it
+		-- needs no extra layer hiding — but tag MatchId for consistency. Props (not Karts) so it isn't
+		-- pulled into KartController / the kart-vs-kart contact resolver.
+		local matchId = activator:GetAttribute("MatchId")
+		local layerId = if typeof(matchId) == "string" then matchId else ""
+		local sceneVfx: Instance = MatchScene.subFolder(layerId, "VFX") or workspace
+		local clonesFolder: Instance? = MatchScene.subFolder(layerId, "Props")
 		if not clonesFolder then
-			clonesFolder = Instance.new("Folder")
-			clonesFolder.Name = "AbilityClones"
-			clonesFolder.Parent = workspace
+			clonesFolder = workspace:FindFirstChild("AbilityClones")
+			if not clonesFolder then
+				local made = Instance.new("Folder")
+				made.Name = "AbilityClones"
+				made.Parent = workspace
+				clonesFolder = made
+			end
 		end
 
 		local clone = activator:Clone()
 		clone.Name = activator.Name .. "_Clone"
 		clone:SetAttribute("OwnerUserId", nil)
 		clone:SetAttribute("IsAbilityClone", true)
+		clone:SetAttribute("MatchId", layerId)
 
 		-- Strip references to the activator's character before any property writes.
 		scrubExternalJointsAndSeats(clone)
@@ -311,11 +330,10 @@ local function spawnDecoy(ownerId: number, kartModel: Model?, side: number)
 		groundRcParams.IgnoreWater = false
 		local function rebuildGroundFilter()
 			local exclude: { Instance } = { clone }
-			local karts = workspace:FindFirstChild("Karts")
-			if karts then
-				for _, c in karts:GetChildren() do
-					table.insert(exclude, c)
-				end
+			-- The scene root holds every kart across all matches, so one entry excludes them all.
+			local sceneRoot = workspace:FindFirstChild(MatchScene.MATCHES_ROOT)
+			if sceneRoot then
+				table.insert(exclude, sceneRoot)
 			end
 			for _, c in clonesFolder:GetChildren() do
 				if c ~= clone then
@@ -424,7 +442,7 @@ local function spawnDecoy(ownerId: number, kartModel: Model?, side: number)
 
 		-- Spawn-in: authored burst at the kart's middle + sound. This is the decoy's
 		-- ONLY VFX — no echo trail / procedural effects.
-		playCloneVfx(cloneBody.CFrame, 1.2, false, skinId)
+		playCloneVfx(cloneBody.CFrame, 1.2, false, skinId, sceneVfx)
 		Assets.playSound("CloneCar", "Spawn", cloneBody, 0.6, skinId)
 
 		-- Follower state.
@@ -466,11 +484,38 @@ local function spawnDecoy(ownerId: number, kartModel: Model?, side: number)
 			end)
 		end
 
+		-- Registry handle: tears the decoy down NOW (used when a re-cast replaces the pair) and
+		-- drops it from the owner's active set. Idempotent.
+		local teardown: () -> ()
+		local function unregister()
+			local set = activeByOwner[ownerId]
+			if set then
+				set[teardown] = nil
+				if next(set) == nil then activeByOwner[ownerId] = nil end
+			end
+		end
+		teardown = function()
+			stopFollow()
+			stopCosmetics()
+			unregister()
+			if clone.Parent then clone:Destroy() end
+		end
+		do
+			local set = activeByOwner[ownerId]
+			if not set then
+				set = {}
+				activeByOwner[ownerId] = set
+			end
+			set[teardown] = true
+		end
+
 		RunService:BindToRenderStep(renderBindName, Enum.RenderPriority.Camera.Value - 2, function(dt)
 			if not alive then return end
 			if not activatorBody.Parent or not cloneBody.Parent then
-				stopFollow()
-				stopCosmetics()
+				-- Activator (or the decoy) is gone — e.g. the kart respawned, streamed out, or the match
+				-- ended. Fully tear the decoy down (destroy + unregister), NOT just stop it: leaving it
+				-- frozen-and-unregistered is what let decoys leak forever and stop following.
+				teardown()
 				return
 			end
 
@@ -522,6 +567,7 @@ local function spawnDecoy(ownerId: number, kartModel: Model?, side: number)
 			-- Detach tilt/wheels first: ChassisTilt.detach resets Body.PivotOffset to
 			-- identity, so the spin's direct CFrame writes don't fight a leftover offset.
 			stopCosmetics()
+			unregister() -- a decoy mid-despawn no longer counts toward the owner's pair
 			if not clone.Parent then return end
 
 			local spinStart = os.clock()
@@ -552,7 +598,7 @@ local function spawnDecoy(ownerId: number, kartModel: Model?, side: number)
 			-- Despawn = the same burst at the kart's middle, played BACKWARDS (implosion
 			-- / vanish): reverse=true flips each emitter so particles shrink + pull inward.
 			-- Generous lifetime so the slowest reversed particle finishes after the clone.
-			playCloneVfx(cloneBody.CFrame, 1.4, true, skinId)
+			playCloneVfx(cloneBody.CFrame, 1.4, true, skinId, sceneVfx)
 			Assets.playSound("CloneCar", "Despawn", cloneBody, 0.6, skinId)
 
 			local fade = TweenInfo.new(0.5, Enum.EasingStyle.Quad, Enum.EasingDirection.Out)
@@ -565,8 +611,20 @@ local function spawnDecoy(ownerId: number, kartModel: Model?, side: number)
 		end)
 	end
 
--- CloneCar fires TWO decoys: one flanking each side of the racer.
+-- CloneCar fires TWO decoys: one flanking each side of the racer. Duplication caps at this one
+-- pair — a re-cast (or a bot's timed re-cast) tears down the owner's existing decoys first instead
+-- of stacking a new pair on top, so there are never more than 2 alive per owner.
 function CloneDecoy.onActivated(ownerId: number, _abilityId: string, kartModel: Model?)
+	local existing = activeByOwner[ownerId]
+	if existing then
+		local fns: { () -> () } = {}
+		for fn in existing do
+			table.insert(fns, fn)
+		end
+		for _, fn in fns do
+			fn()
+		end
+	end
 	spawnDecoy(ownerId, kartModel, -1)
 	spawnDecoy(ownerId, kartModel, 1)
 end

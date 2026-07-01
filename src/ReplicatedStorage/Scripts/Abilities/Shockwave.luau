@@ -5,6 +5,7 @@ local Runtime = require(script.Parent.Util:WaitForChild("Runtime"))
 
 local Debris = game:GetService("Debris")
 local TweenService = game:GetService("TweenService")
+local MatchScene = require(script.Parent.Parent:WaitForChild("MatchScene"))
 local Karts = require(script.Parent.Util:WaitForChild("Karts"))
 local VFX = require(script.Parent.Util:WaitForChild("VFX"))
 local Assets = require(script.Parent.Util:WaitForChild("Assets"))
@@ -36,7 +37,7 @@ local function spawnDebris(origin: Vector3, count: number)
 		p.CanQuery = false
 		p.CanTouch = false
 		p.CFrame = CFrame.new(origin + Vector3.new(0, 1, 0))
-		p.Parent = workspace
+		p.Parent = MatchScene.localVfxParent()
 		local outDist = 8 + math.random() * 14
 		local up = 4 + math.random() * 6
 		local target = origin + dir * outDist + Vector3.new(0, up, 0)
@@ -61,7 +62,7 @@ local function groundCrack(origin: Vector3, toRadius: number)
 	p.CanCollide = false
 	p.CanQuery = false
 	p.CanTouch = false
-	p.Parent = workspace
+	p.Parent = MatchScene.localVfxParent()
 	TweenService:Create(p, TweenInfo.new(0.55, Enum.EasingStyle.Quint, Enum.EasingDirection.Out), {
 		Size = Vector3.new(0.2, toRadius * 2, toRadius * 2),
 		Transparency = 1,
@@ -93,7 +94,7 @@ return Runtime.compile({
 		local origin = body.Position
 		local skinId = Karts.getSkin(kart, "Shockwave")
 
-		Assets.spawnVFX("Shockwave", "Burst", workspace, CFrame.new(origin), 0.8, skinId)
+		Assets.spawnVFX("Shockwave", "Burst", MatchScene.localVfxParent(), CFrame.new(origin), 0.8, skinId)
 
 		VFX.burstRing(origin, RING_COLOR, 0.5, CONFIG.Radius, 0.5)
 		groundCrack(origin, CONFIG.Radius)

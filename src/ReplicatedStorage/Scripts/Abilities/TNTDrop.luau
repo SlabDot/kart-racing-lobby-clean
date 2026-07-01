@@ -5,6 +5,7 @@
 local Runtime = require(script.Parent.Util:WaitForChild("Runtime"))
 
 local Debris = game:GetService("Debris")
+local MatchScene = require(script.Parent.Parent:WaitForChild("MatchScene"))
 local Karts = require(script.Parent.Util:WaitForChild("Karts"))
 local Assets = require(script.Parent.Util:WaitForChild("Assets"))
 local VFX = require(script.Parent.Util:WaitForChild("VFX"))
@@ -113,7 +114,7 @@ end
 
 local function playDetonationVFX(detonationPos: Vector3, skinId: string?)
 	local detonationCF = CFrame.new(detonationPos)
-	if not Assets.spawnVFX(ABILITY_ID, "Explosion", workspace, detonationCF, 1.5, skinId) then
+	if not Assets.spawnVFX(ABILITY_ID, "Explosion", MatchScene.localVfxParent(), detonationCF, 1.5, skinId) then
 		VFX.burstSphere(detonationPos, CONFIG.BoomColor, 1, CONFIG.ExplosionPeakStuds, 0.4)
 		VFX.burstRing(detonationPos, CONFIG.BoomCore, 2, CONFIG.ExplosionPeakStuds * 1.3, 0.55)
 		local debrisAtt = Instance.new("Attachment")

@@ -10,6 +10,7 @@ local Karts = require(script.Parent.Util:WaitForChild("Karts"))
 local Scope = require(script.Parent.Util:WaitForChild("Scope"))
 local Assets = require(script.Parent.Util:WaitForChild("Assets"))
 local Effects = require(script.Parent.Util:WaitForChild("Effects"))
+local MatchScene = require(script.Parent.Parent:WaitForChild("MatchScene"))
 
 local ABILITY_ID = "BlackHole"
 local CONFIG = {
@@ -92,7 +93,13 @@ end
 local SPAGHETTI_MAX_STRETCH = 4.0
 local SPAGHETTI_START_T = 0.1
 
+-- One spaghetti clone per kart on this client. Without this, overlapping black holes (e.g. bots
+-- casting on a timer) each clone the same victim and hide the original — then the first to clean up
+-- un-hides the real kart while another clone is still up, so you briefly see TWO karts.
+local activeSpaghetti: { [Model]: boolean } = {}
+
 local function makeSpaghetti(kart: Model, holePos: Vector3): ((number) -> (), () -> ())
+	activeSpaghetti[kart] = true
 	local clone = kart:Clone()
 	clone.Name = "_BlackHoleSpaghetti"
 	for _, d in clone:GetDescendants() do
@@ -112,7 +119,7 @@ local function makeSpaghetti(kart: Model, holePos: Vector3): ((number) -> (), ()
 			table.insert(parts, { p = d, rel = clonePivot:Inverse() * d.CFrame })
 		end
 	end
-	clone.Parent = workspace
+	clone.Parent = MatchScene.localVfxParent()
 
 	-- LocalTransparencyModifier never replicates, so this hides only on this client.
 	local hidden: { BasePart } = {}
@@ -140,6 +147,7 @@ local function makeSpaghetti(kart: Model, holePos: Vector3): ((number) -> (), ()
 	end
 
 	local function cleanup()
+		activeSpaghetti[kart] = nil
 		clone:Destroy()
 		for _, d in hidden do
 			if d.Parent then
@@ -224,7 +232,7 @@ return Runtime.compile({
 			end
 		end
 
-		holder.Parent = workspace
+		holder.Parent = MatchScene.localVfxParent()
 		scope:Add(holder)
 
 		-- Ramp every emitter's particle SIZE up over GrowTime; ScaleTo doesn't reliably
@@ -307,7 +315,7 @@ return Runtime.compile({
 				end
 				-- Spaghettification: once genuinely caught, swap the kart for a clone that
 				-- elongates toward the hole. Built lazily so it costs nothing until pulled in.
-				if not spaghettiUpdate and localKart and t > SPAGHETTI_START_T then
+				if not spaghettiUpdate and localKart and t > SPAGHETTI_START_T and not activeSpaghetti[localKart] then
 					local up, clean = makeSpaghetti(localKart, holePos)
 					spaghettiUpdate = up
 					scope:Add(clean)

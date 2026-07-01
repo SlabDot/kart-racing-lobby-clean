@@ -4,6 +4,7 @@
 -- Kart visual front = Body local -X; mounts use +X (RightVector) outward; math is XZ-only so ramp pitch never culls.
 
 local Karts = require(script.Parent:WaitForChild("Karts"))
+local MatchScene = require(game:GetService("ReplicatedStorage"):WaitForChild("Scripts"):WaitForChild("MatchScene"))
 
 local Targeting = {}
 
@@ -86,11 +87,12 @@ end
 -- graze the road/ramp on banked turns and falsely report a wall.
 local LOS_LIFT_STUDS = 3
 function Targeting.lineOfSight(fromPos: Vector3, toPos: Vector3): boolean
-	local kartsFolder = workspace:FindFirstChild("Karts")
+	-- Exclude the whole scene world (all karts + their VFX) so only static walls block LoS.
+	local sceneRoot = workspace:FindFirstChild(MatchScene.MATCHES_ROOT)
 	local rcp = RaycastParams.new()
 	rcp.FilterType = Enum.RaycastFilterType.Exclude
 	rcp.IgnoreWater = true
-	rcp.FilterDescendantsInstances = if kartsFolder then { kartsFolder } else {}
+	rcp.FilterDescendantsInstances = if sceneRoot then { sceneRoot } else {}
 	local lifted = Vector3.new(0, LOS_LIFT_STUDS, 0)
 	local from = fromPos + lifted
 	local to = toPos + lifted
@@ -283,8 +285,6 @@ export type SphereHit = {
 function Targeting.findInSphere(opts: SphereOpts): { SphereHit }
 	local radius = opts.radius
 	if not radius or radius <= 0 then return {} end
-	local kartsFolder = workspace:FindFirstChild("Karts")
-	if not kartsFolder then return {} end
 
 	local origin = opts.origin
 	local excludeId = opts.excludeOwnerId
@@ -292,13 +292,15 @@ function Targeting.findInSphere(opts: SphereOpts): { SphereHit }
 	local allyFilter = opts.allyFilter or "any"
 	local requireLoS = opts.requireLineOfSight == true
 	local losFrom = opts.losFromPos or origin
+	-- Match-layer anchor: only hit karts on the caster's layer (allyKart or the excluded owner).
+	local anchorKart = allyKart or (if excludeId then Karts.findByOwner(excludeId) else nil)
 
 	local out: { SphereHit } = {}
-	for _, m in kartsFolder:GetChildren() do
-		if not m:IsA("Model") then continue end
+	for _, m in MatchScene.eachKart() do
 		local oid = m:GetAttribute("OwnerUserId")
 		if typeof(oid) ~= "number" then continue end
 		if excludeId and (oid :: number) == excludeId then continue end
+		if not Karts.sameLayer(m, anchorKart) then continue end
 		local body = Karts.getBody(m)
 		if not body then continue end
 		if Karts.isCloaked(m) then continue end
@@ -382,8 +384,6 @@ function Targeting.findInConeFrom(opts: ConeFromOpts): { SphereHit }
 	if not maxStuds or maxStuds <= 0 then return {} end
 	local fwd = flattenUnit(opts.forward)
 	if not fwd then return {} end
-	local kartsFolder = workspace:FindFirstChild("Karts")
-	if not kartsFolder then return {} end
 
 	local origin = opts.origin
 	local minStuds = opts.minStuds or 0
@@ -393,13 +393,15 @@ function Targeting.findInConeFrom(opts: ConeFromOpts): { SphereHit }
 	local allyFilter = opts.allyFilter or "any"
 	local requireLoS = opts.requireLineOfSight == true
 	local losFrom = opts.losFromPos or origin
+	-- Match-layer anchor: only hit karts on the caster's layer (allyKart or the excluded owner).
+	local anchorKart = allyKart or (if excludeId then Karts.findByOwner(excludeId) else nil)
 
 	local out: { SphereHit } = {}
-	for _, m in kartsFolder:GetChildren() do
-		if not m:IsA("Model") then continue end
+	for _, m in MatchScene.eachKart() do
 		local oid = m:GetAttribute("OwnerUserId")
 		if typeof(oid) ~= "number" then continue end
 		if excludeId and (oid :: number) == excludeId then continue end
+		if not Karts.sameLayer(m, anchorKart) then continue end
 		local body = Karts.getBody(m)
 		if not body then continue end
 		if Karts.isCloaked(m) then continue end

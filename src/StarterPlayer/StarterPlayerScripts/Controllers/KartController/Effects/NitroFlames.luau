@@ -16,6 +16,7 @@ local AbilUtil = Shared:WaitForChild("Abilities"):WaitForChild("Util")
 local Assets = require(AbilUtil:WaitForChild("Assets"))
 local Karts = require(AbilUtil:WaitForChild("Karts"))
 local Types = require(Shared:WaitForChild("Kart"):WaitForChild("Types"))
+local VfxGate = require(script.Parent:WaitForChild("VfxGate"))
 
 local NitroFlames = {}
 
@@ -57,30 +58,34 @@ local function mountNitro(
 	end
 	clone.Name = "_NitroFX"
 
-	-- The pipe offset comes FROM THE MODEL (Models/Default/<PipeLeft|PipeRight>),
-	-- applied relative to the kart body so the nitro sits on the kart at the authored
-	-- spot. Falls back to a same-named attachment on the kart, then a rough L/R offset.
-	local placeCF: CFrame
-	local offsetAtt = Assets.get("NitroBoost", "Models/Default/" .. mountName)
-	if offsetAtt and offsetAtt:IsA("Attachment") then
-		placeCF = body.CFrame * offsetAtt.CFrame
-		offsetAtt:Destroy()
+	-- Position the flame at the kart's real pipe attachment (authored at the rear, +X), falling
+	-- back to the Models/Default offset, then a rough rear-corner offset. Orientation is NOT taken
+	-- from those attachments: every pipe attachment is authored Look=-Z while kart forward is local
+	-- -X (MathUtil.forwardFromYaw), so a raw body.CFrame*offset vents the Back-emitting flames out
+	-- the side. Instead aim the clone's front (-Z) down the kart's forward, so Back fires out the rear.
+	local pos: Vector3
+	local kmount = kart:FindFirstChild(mountName, true)
+	if kmount and kmount:IsA("Attachment") then
+		pos = kmount.WorldPosition
 	else
-		if offsetAtt then
+		local offsetAtt = Assets.get("NitroBoost", "Models/Default/" .. mountName)
+		if offsetAtt and offsetAtt:IsA("Attachment") then
+			pos = (body.CFrame * offsetAtt.CFrame).Position
 			offsetAtt:Destroy()
-		end
-		local kmount = kart:FindFirstChild(mountName, true)
-		if kmount and kmount:IsA("Attachment") then
-			placeCF = kmount.WorldCFrame
 		else
-			local sideSign = if mountName == "PipeLeft" then 1 else -1
-			placeCF = body.CFrame * CFrame.new(0, 0, 2 * sideSign)
+			if offsetAtt then
+				offsetAtt:Destroy()
+			end
+			local sideSign = if mountName == "PipeLeft" then -1 else 1
+			pos = (body.CFrame * CFrame.new(5, -1.5, sideSign * 1.5)).Position
 		end
 	end
+	local placeCF = CFrame.lookAt(pos, pos - body.CFrame.RightVector, body.CFrame.UpVector)
 
 	-- Weld to the body so it rides the kart, parented under the body.
 	if clone:IsA("BasePart") then
 		scrub(clone)
+		clone.Transparency = 1 -- the VFX root is just an emitter carrier (authored as a solid block)
 		clone.Anchored = false
 		clone.CFrame = placeCF
 		local w = Instance.new("WeldConstraint")
@@ -153,6 +158,13 @@ function NitroFlames.attach(kartModel: Model, state: Types.KartState, isSelf: bo
 	local conn = RunService.Heartbeat:Connect(function()
 		if not kartModel.Parent then
 			stopFlames()
+			return
+		end
+		-- Cross-layer kart (another match): cut its flames so they don't leak.
+		if VfxGate.suppressed(kartModel) then
+			if active then
+				stopFlames()
+			end
 			return
 		end
 		local boosting = (state.boostTimer or 0) > 0

@@ -15,6 +15,7 @@ local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local Shared = ReplicatedStorage:WaitForChild("Scripts")
 local Network = require(Shared:WaitForChild("Network"))
 local Enums = require(Shared:WaitForChild("Enums"))
+local MatchScene = require(Shared:WaitForChild("MatchScene"))
 local HudScale = require(script.Parent.Parent:WaitForChild("Scripts"):WaitForChild("HudScale"))
 
 local CheckpointArrowController = {}
@@ -64,14 +65,7 @@ local function loadTargets()
 end
 
 local function localKart(): Model?
-	local folder = Workspace:FindFirstChild("Karts")
-	if not folder then return nil end
-	for _, kart in ipairs(folder:GetChildren()) do
-		if kart:IsA("Model") and kart:GetAttribute("OwnerUserId") == player.UserId then
-			return kart
-		end
-	end
-	return nil
+	return MatchScene.findByOwner(player.UserId)
 end
 
 function CheckpointArrowController:Init()

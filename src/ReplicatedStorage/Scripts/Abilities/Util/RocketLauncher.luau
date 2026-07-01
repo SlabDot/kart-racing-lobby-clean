@@ -29,6 +29,7 @@ local RunService = game:GetService("RunService")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 
 local Karts = require(script.Parent:WaitForChild("Karts"))
+local MatchScene = require(script.Parent.Parent.Parent:WaitForChild("MatchScene"))
 local Assets = require(script.Parent:WaitForChild("Assets"))
 local VFX = require(script.Parent:WaitForChild("VFX"))
 local Traps = require(script.Parent:WaitForChild("Traps"))
@@ -328,7 +329,7 @@ end
 local function detonate(ownerId: number, pos: Vector3)
 	-- Boom VFX. The authored VFX/Explosion is a burst rig (Enabled=false emitters), so
 	-- parenting isn't enough — kick every emitter once. Generous lifetime for slow smoke.
-	local boom = Assets.spawnVFX("Rocket", "RocketExplosion", workspace, CFrame.new(pos), 3)
+	local boom = Assets.spawnVFX("Rocket", "RocketExplosion", MatchScene.localVfxParent(), CFrame.new(pos), 3)
 	if boom then
 		burstEmitters(boom)
 	else
@@ -396,13 +397,13 @@ local function fireMissile(ownerId: number, launcherKart: Model, startCF: CFrame
 			end
 		end
 		model:PivotTo(startCF)
-		model.Parent = workspace
+		model.Parent = MatchScene.localVfxParent()
 		proj = model.PrimaryPart :: BasePart
 	else
 		if missileInst then missileInst:Destroy() end
 		proj = Mockups.dartMissile(MISSILE_OPTS)
 		proj.CFrame = startCF
-		proj.Parent = workspace
+		proj.Parent = MatchScene.localVfxParent()
 	end
 	scope:Add(if model then (model :: any) else proj)
 
@@ -676,13 +677,13 @@ local function spawnRocketVisual(cf: CFrame): RocketViz
 			end
 		end
 		ammo:PivotTo(cf * spin)
-		ammo.Parent = workspace
+		ammo.Parent = MatchScene.localVfxParent()
 		return { root = ammo, place = function(c) if ammo.Parent then ammo:PivotTo(c * spin) end end }
 	end
 	if ammo then ammo:Destroy() end
 	local p = Mockups.dartMissile(MISSILE_OPTS)
 	p.CFrame = cf
-	p.Parent = workspace
+	p.Parent = MatchScene.localVfxParent()
 	return { root = p, place = function(c) if p.Parent then p.CFrame = c end end }
 end
 
@@ -690,8 +691,8 @@ local function groundBelow(pos: Vector3, dist: number): Vector3?
 	local rcp = RaycastParams.new()
 	rcp.FilterType = Enum.RaycastFilterType.Exclude
 	rcp.IgnoreWater = true
-	local karts = workspace:FindFirstChild("Karts")
-	rcp.FilterDescendantsInstances = if karts then { karts } else {}
+	local sceneRoot = workspace:FindFirstChild(MatchScene.MATCHES_ROOT)
+	rcp.FilterDescendantsInstances = if sceneRoot then { sceneRoot } else {}
 	local hit = workspace:Raycast(pos, Vector3.new(0, -dist, 0), rcp)
 	return if hit then hit.Position else nil
 end
@@ -915,7 +916,7 @@ function RocketLauncher.onActivated(ownerId: number, _abilityId: string, kartMod
 		else
 			rig:MoveTo(mountCF.Position)
 		end
-		rig.Parent = workspace
+		rig.Parent = MatchScene.localVfxParent()
 		mountRig(rig, body)
 
 		-- If the authored rig lacks its launcher, bolt the standalone Rocket

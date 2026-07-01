@@ -3,6 +3,7 @@
 local Debris = game:GetService("Debris")
 local TweenService = game:GetService("TweenService")
 
+local MatchScene = require(script.Parent.Parent.Parent:WaitForChild("MatchScene"))
 local Karts = require(script.Parent.Parent.Util:WaitForChild("Karts"))
 local VFX = require(script.Parent.Parent.Util:WaitForChild("VFX"))
 local Effects = require(script.Parent.Parent.Util:WaitForChild("Effects"))
@@ -69,7 +70,7 @@ return {
 		glove.CanQuery = false
 		glove.CanTouch = false
 		glove.CFrame = CFrame.new(startPos)
-		glove.Parent = workspace
+		glove.Parent = MatchScene.localVfxParent()
 
 		local apex = startPos + dir * reach
 		TweenService:Create(glove, TweenInfo.new(0.12, Enum.EasingStyle.Back, Enum.EasingDirection.Out), {

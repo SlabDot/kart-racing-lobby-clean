@@ -76,7 +76,7 @@ return {
 	-- Cosmetic skin per kart, keyed by kart id. Missing = the kart's default colours.
 	-- Buyable in the Kart showcase; recolours the chassis on spawn (KartShopConfig.applySkin).
 	EquippedKartSkins = {} :: { [string]: string },
-	OwnedKartSkins = {} :: { string },  -- entries formatted as "<KartId>:<SkinId>"
+	OwnedKartSkins = {} :: { string },  -- global skin ids unlocked from crates (legacy "<KartId>:<SkinId>" entries still honoured)
 
 	-- Generic item inventory (see Config.ItemConfig): itemId -> quantity. Holds crates,
 	-- consumables, materials, cosmetics. Equipped cosmetics use the Equipped* fields above.

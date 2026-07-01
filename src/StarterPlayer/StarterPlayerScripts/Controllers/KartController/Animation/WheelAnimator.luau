@@ -22,6 +22,7 @@ local Types = require(Kart:WaitForChild("Types"))
 local MathUtil = require(Kart:WaitForChild("Util"):WaitForChild("MathUtil"))
 local KartConfigs = require(Kart:WaitForChild("Config"):WaitForChild("KartConfigs"))
 local ModuleUtils = require(Utilities:WaitForChild("ModuleUtils"))
+local MatchScene = require(Shared:WaitForChild("MatchScene"))
 
 local WheelAnimator = {}
 
@@ -163,9 +164,8 @@ function WheelAnimator.attach(
 				table.insert(exclude, plr.Character)
 			end
 		end
-		local karts = workspace:FindFirstChild("Karts")
-		if karts then
-			table.insert(exclude, karts)
+		for _, kart in MatchScene.eachKart() do
+			table.insert(exclude, kart)
 		end
 		suspParams.FilterDescendantsInstances = exclude
 	end
@@ -198,11 +198,7 @@ function WheelAnimator.attach(
 	for _, plr in Players:GetPlayers() do
 		trove:Connect(plr.CharacterAdded, rebuildSuspFilter)
 	end
-	local kartsFolder = workspace:FindFirstChild("Karts")
-	if kartsFolder then
-		trove:Connect(kartsFolder.ChildAdded, rebuildSuspFilter)
-		trove:Connect(kartsFolder.ChildRemoved, rebuildSuspFilter)
-	end
+	trove:Add(MatchScene.observeKarts(rebuildSuspFilter, rebuildSuspFilter))
 
 	-- RenderStep (after the pose bind at Camera-2 and ChassisTilt at Camera-1) so the
 	-- wheels are computed against the SAME final body pose they render with. On Heartbeat

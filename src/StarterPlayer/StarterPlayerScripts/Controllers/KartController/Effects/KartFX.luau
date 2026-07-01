@@ -23,6 +23,7 @@ local Utilities = Shared:WaitForChild("Utilities")
 local Types = require(Kart:WaitForChild("Types"))
 local MathUtil = require(Kart:WaitForChild("Util"):WaitForChild("MathUtil"))
 local ModuleUtils = require(Utilities:WaitForChild("ModuleUtils"))
+local VfxGate = require(script.Parent:WaitForChild("VfxGate"))
 
 local KartFX = {}
 
@@ -134,6 +135,7 @@ function KartFX.attach(
 	local forwardOn = false
 	local lastLog = 0
 	local alive = true
+	local suppressedNow = false
 	local trove = ModuleUtils.Trove.new()
 
 	local function slipAngle(): number
@@ -142,6 +144,18 @@ function KartFX.attach(
 
 	trove:Connect(RunService.Heartbeat, function()
 		if not alive or not kartModel.Parent then return end
+
+		-- Cross-layer kart (another match): kill every emitter so its dust/trails don't leak.
+		if VfxGate.suppressed(kartModel) then
+			if not suppressedNow then
+				suppressedNow = true
+				allOff()
+				active, activeDrift, activeTier, forwardOn = nil, nil, 0, false
+			end
+			return
+		end
+		suppressedNow = false
+
 		local input = getInput()
 		if not input then return end
 

@@ -14,6 +14,7 @@ local Scope = require(script.Parent.Util:WaitForChild("Scope"))
 local VFX = require(script.Parent.Util:WaitForChild("VFX"))
 local Traps = require(script.Parent.Util:WaitForChild("Traps"))
 local Assets = require(script.Parent.Util:WaitForChild("Assets"))
+local MatchScene = require(script.Parent.Parent:WaitForChild("MatchScene"))
 
 local TARGET_ATTR = "UFOTargetIds"
 
@@ -168,20 +169,20 @@ return {
 
 		local scope = Scope.new()
 		local saucer, _hull = buildSaucer()
-		saucer.Parent = workspace
+		saucer.Parent = MatchScene.localVfxParent()
 		scope:Add(saucer)
 
 		local beams: { BasePart } = {}
 		local rings: { BasePart } = {}
 		for i = 1, #targetBodies do
 			local beam = newPart("Beam" .. i, Vector3.new(CONFIG.BeamWidth, CONFIG.BeamWidth, 1), CONFIG.BeamColor, CONFIG.BeamTransparency)
-			beam.Parent = workspace
+			beam.Parent = MatchScene.localVfxParent()
 			scope:Add(beam)
 			beams[i] = beam
 
 			local ring = newPart("Ring" .. i, Vector3.new(0.4, CONFIG.BeamWidth * 2.4, CONFIG.BeamWidth * 2.4), CONFIG.BeamColor, 0.3)
 			ring.Shape = Enum.PartType.Cylinder
-			ring.Parent = workspace
+			ring.Parent = MatchScene.localVfxParent()
 			scope:Add(ring)
 			rings[i] = ring
 		end

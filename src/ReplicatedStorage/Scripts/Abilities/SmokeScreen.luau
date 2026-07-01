@@ -8,6 +8,7 @@ local Players = game:GetService("Players")
 local RunService = game:GetService("RunService")
 local TweenService = game:GetService("TweenService")
 local Debris = game:GetService("Debris")
+local MatchScene = require(script.Parent.Parent:WaitForChild("MatchScene"))
 local Karts = require(script.Parent.Util:WaitForChild("Karts"))
 local Effects = require(script.Parent.Util:WaitForChild("Effects"))
 local Scope = require(script.Parent.Util:WaitForChild("Scope"))
@@ -92,7 +93,7 @@ return Runtime.compile({
 		cloud.CanTouch = false
 		cloud.Transparency = 1
 		cloud.CFrame = centerCFrame
-		cloud.Parent = workspace
+		cloud.Parent = MatchScene.localVfxParent()
 
 		local primary: { Instance } = {}
 		local halfSpread = (SPREAD_ANCHORS - 1) / 2

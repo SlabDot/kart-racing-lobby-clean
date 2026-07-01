@@ -193,7 +193,65 @@ local function cmdListAbilities(deps: Deps, player: Player, _args: { string })
 	end
 end
 
+-- Match isolation sim (see Services/Round/MatchDebug). Spawns fake matchmaking: N matches each
+-- with M ability-casting bots; you join match 1. You should see/feel only YOUR match's bots.
+-- /matchmaking <matches> <bots> [exclude]  — add "exclude" (or nojoin / watch / -x) to spawn
+-- bot-only matches and stay OUT of them (spectate with V instead of racing).
+local function cmdMatchmaking(_deps: Deps, player: Player, args: { string })
+	local MatchDebug = require(ServerScriptService.Services.Round.MatchDebug)
+	local matches = tonumber(args[1]) or 2
+	local bots = tonumber(args[2]) or 3
+	local exclude = false
+	for _, a in args do
+		local l = string.lower(a)
+		if l == "exclude" or l == "nojoin" or l == "watch" or l == "-x" then
+			exclude = true
+		end
+	end
+	MatchDebug.simulate(matches, bots, 1, player, exclude)
+	if exclude then
+		print(string.format("%s /matchmaking: %d bot-only matches × %d bots — you stayed OUT (spectate with V)", tag(player), matches, bots))
+	else
+		print(string.format("%s /matchmaking: %d matches × %d bots — you joined the real match", tag(player), matches, bots))
+	end
+end
+
+local function cmdMatchClear(_deps: Deps, player: Player, _args: { string })
+	require(ServerScriptService.Services.Round.MatchDebug).clearSim()
+	print(string.format("%s /matchclear", tag(player)))
+end
+
+local function cmdMatchCheck(_deps: Deps, _player: Player, _args: { string })
+	require(ServerScriptService.Services.Round.MatchDebug).checkIsolation()
+end
+
+local function cmdMatchSplit(_deps: Deps, _player: Player, _args: { string })
+	require(ServerScriptService.Services.Round.MatchDebug).startSplit()
+end
+
+-- /matchstatus — print every live match's phase / map / players / bots.
+local function cmdMatchStatus(_deps: Deps, _player: Player, _args: { string })
+	require(ServerScriptService.Services.Round.MatchDebug).status()
+end
+
+-- /matchverbose [on|off] — toggle the gated MatchLog.trace stream (arena slots, vote detail, …).
+local function cmdMatchVerbose(_deps: Deps, player: Player, args: { string })
+	local MatchLog = require(ServerScriptService.Services.Round.MatchLog)
+	local arg = (args[1] or ""):lower()
+	local on = arg ~= "off" and arg ~= "0" and arg ~= "false"
+	MatchLog.setVerbose(on)
+	print(string.format("%s /matchverbose: %s", tag(player), if on then "ON" else "off"))
+end
+
 local handlers: { [string]: (deps: Deps, player: Player, args: { string }) -> () } = {
+	matchmaking = cmdMatchmaking,
+	simmatch = cmdMatchmaking,
+	matchclear = cmdMatchClear,
+	matchcheck = cmdMatchCheck,
+	matchsplit = cmdMatchSplit,
+	matchstatus = cmdMatchStatus,
+	matches = cmdMatchStatus,
+	matchverbose = cmdMatchVerbose,
 	equipkart = cmdEquipKart,
 	respawnkart = cmdRespawnKart,
 	grantkart = cmdGrantKart,

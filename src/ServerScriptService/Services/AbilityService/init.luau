@@ -28,6 +28,8 @@ local AbilityConfigs = require(ReplicatedStorage.Scripts.Abilities)
 local AbilityShopConfig = require(ReplicatedStorage.Config.AbilityShopConfig)
 local AbilitySlotConfig = require(ReplicatedStorage.Scripts.Abilities.Util.AbilitySlotConfig)
 local KartAnim = require(ReplicatedStorage.Scripts.Kart.KartAnim)
+local MatchLayer = require(ReplicatedStorage.Scripts.MatchLayer)
+local Karts = require(ReplicatedStorage.Scripts.Abilities.Util.Karts)
 
 local AbilityService = {}
 
@@ -112,6 +114,28 @@ local function sanitizeAct(raw: any)
 	}
 end
 
+-- The activator's match layer: their kart's MatchId (covers bots/sim karts with no Player), else
+-- their player ViewMatchId, else "" (free-roam = seen by all).
+local function layerForOwner(ownerUserId: number): string
+	local kart = Karts.findByOwner(ownerUserId)
+	if kart then
+		return Karts.layer(kart)
+	end
+	local p = Players:GetPlayerByUserId(ownerUserId)
+	return if p then MatchLayer.viewLayer(p) else ""
+end
+
+-- AbilityActivated only reaches clients on the activator's layer (free-roam "" = everyone), so a
+-- cast in match M1 isn't shown to viewers in M2. Mirrors kart visibility + ability targeting.
+local function fireActivated(remote: RemoteEvent, ownerUserId: number, abilityId: string, forcedVictimId: number?, act: any)
+	local layer = layerForOwner(ownerUserId)
+	for _, p in Players:GetPlayers() do
+		if MatchLayer.shares(layer, MatchLayer.viewLayer(p)) then
+			remote:FireClient(p, ownerUserId, abilityId, forcedVictimId, act)
+		end
+	end
+end
+
 function AbilityService.tryActivate(player: Player, abilityId: string, act: any?): (boolean, string?, number)
 	-- Castable while: the legacy global race is running (LapService:IsRacing), OR the player is
 	-- in the training area (InTraining), OR the player is in an instanced match (MatchId set —
@@ -179,7 +203,7 @@ function AbilityService.tryActivate(player: Player, abilityId: string, act: any?
 	local activatedRemote = ensureRemote("AbilityActivated")
 	-- arg3 forcedVictimId stays nil on a self-cast; arg4 carries the activation
 	-- context so context-variant/combo abilities pick the same branch everywhere.
-	activatedRemote:FireAllClients(player.UserId, abilityId, nil, useAct)
+	fireActivated(activatedRemote, player.UserId, abilityId, nil, useAct)
 	if cfg.OnServerActivated then
 		local ok, err = pcall(cfg.OnServerActivated, player.UserId, { act = useAct })
 		if not ok then
@@ -223,6 +247,29 @@ function AbilityService.setCooldownScale(player: Player, scale: number)
 	cooldownScale[player] = if scale == 1 then nil else math.clamp(scale, 0, 5)
 end
 
+-- A clientless owner (a server-driven bot) has no AbilityClient to run cfg.Apply, so BotDriver
+-- registers a hook here to run the driver-half against the bot's server sim instead.
+local botApplyHook: ((number, string, any) -> ())? = nil
+function AbilityService.setBotApplyHook(fn: (number, string, any) -> ())
+	botApplyHook = fn
+end
+
+-- Broadcast a bot's one-shot cosmetic cast animation to every client on its layer (bots have no client
+-- to relay it themselves). Mirrors the KartAnimRelay rebroadcast, minus the sender exclusion.
+function AbilityService.broadcastBotAnim(ownerId: number, anim: any)
+	local clean = KartAnim.sanitize(anim)
+	if not clean then
+		return
+	end
+	local relay = ensureRemote("KartAnimRelay")
+	local layer = layerForOwner(ownerId)
+	for _, p in Players:GetPlayers() do
+		if MatchLayer.shares(layer, MatchLayer.viewLayer(p)) then
+			relay:FireClient(p, ownerId, clean)
+		end
+	end
+end
+
 function AbilityService.forceActivate(ownerUserId: number, abilityId: string, ctx: ForceCtx?): (boolean, string?)
 	local cfg = AbilityConfigs.get(abilityId)
 	if not cfg then
@@ -245,7 +292,7 @@ function AbilityService.forceActivate(ownerUserId: number, abilityId: string, ct
 
 	local act = (ctx and ctx.act) or NEUTRAL_ACT
 	local activatedRemote = ensureRemote("AbilityActivated")
-	activatedRemote:FireAllClients(ownerUserId, abilityId, forcedVictimId, act)
+	fireActivated(activatedRemote, ownerUserId, abilityId, forcedVictimId, act)
 
 	if cfg.OnServerActivated then
 		local serverCtx = { forcedVictimId = forcedVictimId, act = act }
@@ -263,6 +310,8 @@ function AbilityService.forceActivate(ownerUserId: number, abilityId: string, ct
 		local target = Players:GetPlayerByUserId(ownerUserId)
 		if target then
 			ensureRemote("AbilityForceApply"):FireClient(target, abilityId)
+		elseif botApplyHook then
+			botApplyHook(ownerUserId, abilityId, act) -- clientless bot: run the driver-half on its server sim
 		end
 	end
 
@@ -494,8 +543,9 @@ function AbilityService:Start()
 		if not clean then return end
 		animRelayLast[player] = now
 		local ownerId = player.UserId
+		local layer = layerForOwner(ownerId)
 		for _, other in Players:GetPlayers() do
-			if other ~= player then
+			if other ~= player and MatchLayer.shares(layer, MatchLayer.viewLayer(other)) then
 				animRelay:FireClient(other, ownerId, clean)
 			end
 		end

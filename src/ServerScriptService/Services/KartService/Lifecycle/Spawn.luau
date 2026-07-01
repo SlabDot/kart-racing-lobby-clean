@@ -25,6 +25,7 @@ local KartConfigs = require(Kart:WaitForChild("Config"):WaitForChild("KartConfig
 local KartShopConfig = require(ReplicatedStorage:WaitForChild("Config"):WaitForChild("KartShopConfig"))
 local KartValidator = require(Kart:WaitForChild("Util"):WaitForChild("KartValidator"))
 local Types = require(Kart:WaitForChild("Types"))
+local MatchScene = require(Shared:WaitForChild("MatchScene"))
 
 local DEFAULT_KART_ID = "Default"
 local PROFILE_WAIT_TIMEOUT = 10
@@ -106,6 +107,11 @@ function Lifecycle.new(ctx: Context)
 		local kartModel = template:Clone()
 		kartModel:SetAttribute("KartId", kartId)
 		kartModel:SetAttribute("Coins", 0)
+		-- Per-player streaming (no global bandwidth cost): a match's karts replicate only to players
+		-- pinned to that match. MatchStreaming owns the pinning — it pins each match's karts to its
+		-- racers + spectators (by perceived layer) so they always stream in, lobby karts stay on plain
+		-- distance streaming. Without this mode every kart would replicate to everyone.
+		kartModel.ModelStreamingMode = Enum.ModelStreamingMode.PersistentPerPlayer
 
 		local body = kartModel:FindFirstChild("Body") :: BasePart?
 		if not body then
@@ -413,12 +419,15 @@ function Lifecycle.new(ctx: Context)
 			inst.kartModel:SetAttribute("TeamId", teamId)
 		end
 		-- Match layer (instancing): the kart inherits the player's MatchId so clients only
-		-- render/collide their own layer. "" = lobby/training free-roam (visible to all).
+		-- render/collide their own layer. "" = lobby/training free-roam (visible to all). The kart
+		-- also physically lives in that match's scene (MatchScene), not a flat folder.
+		local resolvedMatchId = ""
 		do
 			local matchId = player:GetAttribute("MatchId")
-			inst.kartModel:SetAttribute("MatchId", if typeof(matchId) == "string" then matchId else "")
+			resolvedMatchId = if typeof(matchId) == "string" then matchId else ""
+			inst.kartModel:SetAttribute("MatchId", resolvedMatchId)
 		end
-		inst.kartModel.Parent = ctx.kartsFolder
+		inst.kartModel.Parent = MatchScene.kartsFolder(resolvedMatchId) or ctx.kartsFolder
 		inst.spawnPart = spawnPart
 
 		ctx.karts[player] = inst
@@ -467,6 +476,38 @@ function Lifecycle.new(ctx: Context)
 		return true, nil
 	end
 	self.setEquippedKart = setEquippedKart
+
+	-- Server-driven "bot" kart: the full real rig (clone/weld/collision/probe + Tick state/world/
+	-- stats) but with NO Player or DriverMount. The caller (BotDriver) runs Tick.run for it each
+	-- fixed step and writes the pose, exactly as a driver client would. NOT registered in
+	-- ctx.karts (Player-keyed); the caller owns its lifetime via destroyBotKart.
+	local function spawnBotKart(kartId: string, spawnCFrame: CFrame, attrs: { [string]: any }?): KartInstanceLike?
+		local inst = buildKartInstance(kartId, spawnCFrame)
+		if not inst then return nil end
+		if attrs then
+			for k, v in attrs do
+				inst.kartModel:SetAttribute(k, v)
+			end
+		end
+		local botMatchId = inst.kartModel:GetAttribute("MatchId")
+		inst.kartModel.Parent = MatchScene.kartsFolder(if typeof(botMatchId) == "string" then botMatchId else "")
+			or ctx.kartsFolder
+		rebuildServerCastFilters(inst)
+		return inst
+	end
+	self.spawnBotKart = spawnBotKart
+
+	local function destroyBotKart(inst: KartInstanceLike)
+		if not inst then return end
+		if inst.octreeNode then
+			inst.octreeNode:Destroy()
+			inst.octreeNode = nil
+		end
+		if inst.kartModel and inst.kartModel.Parent then
+			inst.kartModel:Destroy()
+		end
+	end
+	self.destroyBotKart = destroyBotKart
 
 	local function onCharacterAdded(player: Player, character: Model)
 		destroyKart(player)

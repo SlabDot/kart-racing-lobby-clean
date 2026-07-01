@@ -6,6 +6,7 @@ local Debris = game:GetService("Debris")
 local TweenService = game:GetService("TweenService")
 
 local VFX = require(script.Parent:WaitForChild("VFX"))
+local MatchScene = require(script.Parent.Parent.Parent:WaitForChild("MatchScene"))
 
 local VfxKit = {}
 
@@ -60,7 +61,7 @@ KINDS.beam = function(c, e, pos, _vb)
 	part.CanCollide = false
 	part.CanQuery = false
 	part.CanTouch = false
-	part.Parent = workspace
+	part.Parent = MatchScene.localVfxParent()
 	TweenService:Create(part, TweenInfo.new(e.time or 0.5, Enum.EasingStyle.Quad, Enum.EasingDirection.In), {
 		Transparency = 1,
 		Size = Vector3.new(0.1, 0.1, len),
@@ -107,7 +108,7 @@ KINDS.hover = function(_c, e, pos, _vb)
 	p.CanQuery = false
 	p.CanTouch = false
 	p.CFrame = CFrame.new(pos + Vector3.new(0, height, 0))
-	p.Parent = workspace
+	p.Parent = MatchScene.localVfxParent()
 	local time = e.time or 0.6
 	if e.drop then
 		TweenService:Create(p, TweenInfo.new(time * 0.45, Enum.EasingStyle.Quad, Enum.EasingDirection.In), {

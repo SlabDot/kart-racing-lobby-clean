@@ -1,0 +1,203 @@
+--@title: LightingController
+--[[@description:
+	Swaps the local Lighting between captured presets in ReplicatedStorage.Assets.Lightning:
+	"OnKart" (training or an instanced match) vs "Lobby" (everything else), keyed off the
+	InTraining / MatchId player attributes — same pair UIController drives the chrome from.
+	Lighting is changed client-side so each player sees their own preset in a shared lobby.
+
+	A preset folder holds a Settings ModuleScript ({ Captured, Scalars, Effects }) and, optionally,
+	the real effect instances (Sky/Atmosphere/Clouds/post-process) you tune in Studio. The controller
+	clones those instances if present, else builds them from Settings.Effects — so live-instance
+	editing drives it, but it still works after the one-way src->place sync strips the instances.
+	Scalars are the Lighting service's own props. No Captured preset = boot-time Lighting (a no-op).
+]]
+
+local Players = game:GetService("Players")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local Lighting = game:GetService("Lighting")
+local TweenService = game:GetService("TweenService")
+
+local Shared = ReplicatedStorage:WaitForChild("Scripts")
+local Network = require(Shared:WaitForChild("Network"))
+local Enums = require(Shared:WaitForChild("Enums"))
+
+local TRANSITION_TIME = 0.6
+
+local SCALAR_KEYS = {
+	"Ambient", "OutdoorAmbient", "Brightness", "ColorShift_Bottom", "ColorShift_Top",
+	"EnvironmentDiffuseScale", "EnvironmentSpecularScale", "ExposureCompensation",
+	"ShadowSoftness", "ClockTime", "GeographicLatitude", "FogColor", "FogStart", "FogEnd",
+}
+local BOOL_KEYS = { "GlobalShadows" } -- can't be tweened; applied instantly
+
+local LightingController = {}
+
+local player = Players.LocalPlayer
+
+local presets: Instance? = nil
+local parked: Folder = nil
+local baselineScalars: { [string]: any } = {}
+local baselineEffects: { Instance } = {}
+local applied: { Instance } = {}
+local current: string? = nil
+-- True while a match is running (map vote onward); flips the whole flow to the OnKart look even
+-- though the player is still standing in the lobby without a MatchId yet.
+local matchActive = false
+
+local function isEffect(inst: Instance): boolean
+	return inst:IsA("Sky") or inst:IsA("Atmosphere") or inst:IsA("Clouds") or inst:IsA("PostEffect")
+end
+
+local function effectChildren(folder: Instance): { Instance }
+	local out = {}
+	for _, child in folder:GetChildren() do
+		if isEffect(child) then
+			table.insert(out, child)
+		end
+	end
+	return out
+end
+
+local function settingsOf(folder: Instance): { [string]: any }?
+	local module = folder:FindFirstChild("Settings")
+	if module and module:IsA("ModuleScript") then
+		local ok, result = pcall(require, module)
+		if ok and type(result) == "table" and result.Captured == true then
+			return result
+		end
+	end
+	return nil
+end
+
+local function applyScalars(source: { [string]: any })
+	local goal = {}
+	for _, key in SCALAR_KEYS do
+		if source[key] ~= nil then
+			goal[key] = source[key]
+		end
+	end
+	for _, key in BOOL_KEYS do
+		if source[key] ~= nil then
+			(Lighting :: any)[key] = source[key]
+		end
+	end
+	if next(goal) then
+		TweenService:Create(Lighting, TweenInfo.new(TRANSITION_TIME), goal):Play()
+	end
+end
+
+local function parkBaseline()
+	for _, inst in baselineEffects do
+		if inst.Parent == Lighting then
+			inst.Parent = parked
+		end
+	end
+end
+
+local function restoreBaseline()
+	for _, inst in baselineEffects do
+		if inst.Parent ~= Lighting then
+			inst.Parent = Lighting
+		end
+	end
+end
+
+local function applyPreset(name: string)
+	if current == name or not presets then
+		return
+	end
+	current = name
+
+	local folder = presets:FindFirstChild(name)
+	local settings = folder and settingsOf(folder)
+	local instances = if folder then effectChildren(folder) else {}
+	local data = settings and settings.Effects or {}
+
+	for _, inst in applied do
+		inst:Destroy()
+	end
+	table.clear(applied)
+
+	if #instances > 0 then
+		parkBaseline()
+		for _, source in instances do
+			local clone = source:Clone()
+			clone.Parent = Lighting
+			table.insert(applied, clone)
+		end
+	elseif #data > 0 then
+		parkBaseline()
+		for _, def in data do
+			local inst = Instance.new(def.ClassName)
+			for prop, value in def.Props or {} do
+				(inst :: any)[prop] = value
+			end
+			inst.Parent = Lighting
+			table.insert(applied, inst)
+		end
+	else
+		restoreBaseline()
+	end
+
+	applyScalars(settings and settings.Scalars or baselineScalars)
+end
+
+local function resolve(): string
+	local inTraining = player:GetAttribute("InTraining") == true
+	local matchId = player:GetAttribute("MatchId")
+	local inMatch = typeof(matchId) == "string" and matchId ~= ""
+	return if inTraining or inMatch or matchActive then "OnKart" else "Lobby"
+end
+
+local function sync()
+	applyPreset(resolve())
+end
+
+-- The match flow (Voting → … → PostRace) uses the OnKart look; Intermission drops back to the
+-- lobby look. RoundPhase already reaches this client via the other controllers' sync requests, so
+-- we just piggyback on it — no request of our own (which would pull the lobby server's Intermission).
+local function onRoundPhase(payload: any)
+	if type(payload) ~= "table" then
+		return
+	end
+	matchActive = payload.phase ~= nil and payload.phase ~= Enums.Phase.Intermission
+	sync()
+end
+
+function LightingController:Init()
+	local assets = ReplicatedStorage:WaitForChild("Assets", 10)
+	presets = assets and assets:WaitForChild("Lightning", 10)
+
+	parked = Instance.new("Folder")
+	parked.Name = "LightingParked"
+	parked.Parent = ReplicatedStorage
+
+	for _, key in SCALAR_KEYS do
+		baselineScalars[key] = (Lighting :: any)[key]
+	end
+	for _, key in BOOL_KEYS do
+		baselineScalars[key] = (Lighting :: any)[key]
+	end
+	for _, child in Lighting:GetChildren() do
+		if isEffect(child) then
+			table.insert(baselineEffects, child)
+		end
+	end
+end
+
+function LightingController:Start()
+	if not presets then
+		warn("[LightingController] Assets.Lightning missing; lighting swap disabled")
+		return
+	end
+	player:GetAttributeChangedSignal("InTraining"):Connect(sync)
+	player:GetAttributeChangedSignal("MatchId"):Connect(sync)
+	-- RoundPhase WaitForChilds on the client; keep it off the loader thread so a late remote can't
+	-- stall startup. sync() below applies the lobby look immediately in the meantime.
+	task.spawn(function()
+		Network.OnClientEvent("RoundPhase"):Connect(onRoundPhase)
+	end)
+	sync()
+end
+
+return LightingController

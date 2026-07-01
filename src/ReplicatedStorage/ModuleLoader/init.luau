@@ -686,8 +686,12 @@ local function start(...: Instance)
 	if SETTINGS.VERBOSE_LOADING then
 		newWarn("=== LOADING MODULES ===")
 		local modules = getModules(containers)
-		for _, module in modules do
+		-- Yield every few modules so a long synchronous load run can't trip Roblox's 10s
+		-- script-timeout watchdog on a cold start: loadModule only yields when a module itself
+		-- suspends, so a stretch of fast modules would otherwise never let the scheduler breathe.
+		for i, module in modules do
 			loadModule(module)
+			if i % 25 == 0 then task.wait() end
 		end
 
 		newWarn("=== INITIALIZING MODULES ===")
@@ -709,8 +713,11 @@ local function start(...: Instance)
 		newWarn("=== LOADING FINISHED ===")
 	else
 		local modules = getModules(containers)
-		for _, module in modules do
+		-- Periodic yield: keep the synchronous load run under Roblox's 10s script-timeout watchdog
+		-- (see the verbose branch above for why loadModule alone isn't enough).
+		for i, module in modules do
 			loadModule(module)
+			if i % 25 == 0 then task.wait() end
 		end
 		for _, module in modules do
 			if not tracker.Load[module] then

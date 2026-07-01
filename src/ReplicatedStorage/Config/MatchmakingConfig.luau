@@ -1,20 +1,24 @@
 --!strict
 --@title: MatchmakingConfig
 --[[@description:
-	Where the lobby queue sends a full party. The round-system game lives in a SEPARATE place,
-	so set MatchPlaceId to that place's id. The queue reserves a private server of that place
-	(TeleportService:ReserveServer) and teleports the party there with the station's TeleportData
-	(mode / teamSize / expectedUserIds / teams) — see LobbyQueueService.buildTeleportData.
+	Where the lobby queue sends a full party. ONE-PLACE model (default): the match runs in a RESERVED
+	instance of THIS same place — on a matchup the queue calls TeleportService:ReserveServer(this place)
+	+ TeleportAsync(party) with the station's TeleportData (mode / teamSize / expectedUserIds / teams,
+	see LobbyQueueService.buildTeleportData). A public instance is the lobby/hub; a reserved instance
+	(PrivateServerId set, no owner) is a match server (MatchService.isReservedMatchServer →
+	ShouldRunRaceLoop → RoundService runs vote → selection → race). Point MatchPlaceId at a DIFFERENT
+	PlaceId only if the round system lives in a separate place.
 
-	MatchPlaceId = 0 means "not configured": this is treated as a LOBBY-ONLY place. The
-	round/match system (RoundService loop, map loading, the to-the-map teleport) never loads
-	here — not even on a reserved instance of the lobby — and the queue holds players in the
-	lobby instead of teleporting them into a broken race. Fill in the real id to enable races.
+	MatchPlaceId = 0 means "not configured" → no teleport: a LOBBY-ONLY place. The queue then runs the
+	match RIGHT HERE in-lobby (MatchManager arenas) instead. `game.PlaceId` is 0 in an unpublished
+	Studio place, so Studio testing automatically uses the in-lobby path (no teleport); a published
+	place reserves + teleports.
 ]]
 
 local MatchmakingConfig = {
-	-- TODO: set to the round-system game's PlaceId.
-	MatchPlaceId = 0,
+	-- This place IS the match place (reserved instances host matches). Set a different id only for a
+	-- separate round-system place; set 0 to force lobby-only / in-lobby matchmaking.
+	MatchPlaceId = game.PlaceId,
 }
 
 -- True only when THIS running place IS the configured match place (so its PlaceId matches).

@@ -1,18 +1,24 @@
 --@title: UI
 --[[@description:
-	Centralized client UI registry + control point (sits alongside ScreenManager for modal screens
-	and MenuManager for toggleable menus). It owns three cross-cutting concerns so individual
-	controllers don't each reinvent them:
+	Centralized client UI control point (sits alongside ScreenManager for modal screens and
+	MenuManager for toggleable menus). Three concerns, so controllers don't reinvent them:
 
-	  * LAYOUT — StarterGui is organized into Lobby/Training/Match/Spectate/Shared folders for
-	    clarity; at runtime UI flattens those folders up to PlayerGui so every name lookup works
-	    regardless of editor nesting (legacy `playerGui:WaitForChild("RaceHUD")` and UI.get alike).
-	  * LOOKUP — UI.get(name) / UI.wait(name, t): one folder-agnostic way to find any ScreenGui.
-	  * CHROME — UI.setHidden(source, bool): reason-based hiding of the lobby chrome while karting /
-	    spectating. Stays hidden while ANY source wants it; restores when they've all cleared.
+	  * LAYOUT  — StarterGui is organized into Lobby/Training/Match/Spectate/Shared folders; at
+	    runtime these are flattened up to PlayerGui so every name lookup works regardless of nesting.
+	  * LOOKUP  — UI.get(name) / UI.wait(name, t): one folder-agnostic way to find any ScreenGui.
+	  * VISIBILITY — one declarative registry (UI.Huds) maps each managed ScreenGui to a POLICY; the
+	    active CONTEXT set (training / match / spectate / showcase / …) drives show/hide. Controllers
+	    flip a context with UI.setContext(name, on); the registry does the rest.
 
-	UI.init() is called once (by UIController). Groups below are the source of truth for which
-	ScreenGui belongs to which context.
+	ADD A NEW UI — pick ONE of:
+	  * Authored lobby HUD that should hide while karting → add a line to UI.Huds below.
+	  * Code-built / dynamic HUD → call UI.register("MyHud", policy) from its controller's Init.
+	Policies:
+	  "lobby"            visible only in the idle lobby; hides when ANY context is active (chrome).
+	  { keep = {ctx} }   visible in the lobby AND these contexts; hidden in any other.
+	  { show = {ctx} }   hidden by default; visible ONLY while one of these contexts is active.
+	  "manual"           only force-HIDDEN when a context starts; its own controller decides return.
+	See docs/ui-system.md.
 ]]
 
 local Players = game:GetService("Players")
@@ -21,28 +27,43 @@ local UI = {}
 
 local player = Players.LocalPlayer
 
--- Source of truth: which ScreenGui belongs to which context (matches the StarterGui folders;
--- code-built ones like KartShowcase/MatchHud/TrainingHud are listed too so callers can reason
--- about them even though their controllers create them at runtime).
-UI.Groups = {
-	Shared = { "KartHUD", "AbilityHUD", "MobileHud", "KartDebugHUD", "AdminPanel" },
-	Lobby = { "LobbyHUD", "LobbyInfoHud", "ShopUI", "KartUI", "Import1", "PlayerProfileUI", "KartShowcase" },
-	Match = { "RaceHUD", "Scoreboard", "RaceResults", "CheckpointArrow", "LoadingScreen", "SelectorUI", "MatchHud" },
-	Spectate = { "SpectateHUD" },
-	Training = { "TrainingHud" },
+-- Managed ScreenGuis -> visibility policy (see header). The single place to reason about chrome.
+UI.Huds = {
+	-- Idle-lobby chrome: present only when nothing else is going on.
+	LobbyHUD = "lobby",
+	LobbyInfoHud = "lobby",
+	ShopUI = "lobby",
+	KartUI = "lobby",
+	PlayMenu = "lobby", -- the PLAY dock + party strip
+	MatchmakeSearch = "lobby", -- the "Searching for players" banner
+	-- The Exit-Training toggle survives the training context but hides everywhere else.
+	TrainingButton = { keep = { training = true } },
+	-- Legacy authored spectate HUD (the MatchOnly Race/SpectateController's): only while spectating,
+	-- so it can't sit orphaned in the lobby where its controller never loads.
+	SpectateHUD = { show = { spectate = true } },
+	-- Authored spectate bar (driven by MatchSpectateController, which binds its ◀/▶/exit + name) —
+	-- present only while actively spectating.
+	SpectateUI = { show = { spectate = true } },
+	-- Authored map-vote screen (driven by VotingController) — present only during a vote.
+	MapVoting = { show = { vote = true } },
+	-- Self-managed popup: only force-hidden when a context starts; its controller reopens it.
+	-- (KartShowcase is intentionally absent — its own controller fully owns it via setContext.)
+	PlayerProfileUI = "manual",
 }
 
 local FOLDER_NAMES = { Lobby = true, Training = true, Match = true, Spectate = true, Shared = true }
 
--- Lobby chrome that hides while karting/spectating. RESTORE is toggled both ways; HIDE_ONLY is
--- only forced off (its own controllers decide when it comes back — panel open / profile hover).
-local CHROME_RESTORE = { "LobbyHUD", "LobbyInfoHud", "ShopUI", "KartUI", "Import1" }
--- KartShowcase is intentionally NOT here: it's a full-screen showroom HUD that its own controller
--- opens via UI.setHidden("showcase", true) — force-hiding it would fight that.
-local CHROME_HIDE_ONLY = { "PlayerProfileUI" }
+-- An EXCLUSIVE context blanks the screen down to a whitelist: while it's active EVERY other ScreenGui
+-- (registered or not — kart HUD, mobile controls, banners, …) is hidden and restored on exit. Spectate
+-- shows only its bar for now; add the "top" standings etc. to the whitelist when they exist.
+local EXCLUSIVE = {
+	-- LoadingScreen stays allowed so the lobby→spectate handoff overlay can cover the stream-in.
+	spectate = { SpectateUI = true, SpectateHUD = true, LoadingScreen = true },
+}
 
 local pg: Instance? = nil
-local hideSources: { [string]: true } = {}
+local activeContexts: { [string]: boolean } = {}
+local exclusiveHidden: { [ScreenGui]: boolean } = {} -- ScreenGuis we force-hid for an exclusive context
 local initialized = false
 
 local function gui(): Instance?
@@ -75,44 +96,109 @@ function UI.wait(name: string, timeout: number?): Instance?
 	return nil
 end
 
--- CHROME --------------------------------------------------------------------
+-- VISIBILITY ----------------------------------------------------------------
 
-local function applyChrome()
+local function anyActive(): boolean
+	return next(activeContexts) ~= nil
+end
+
+-- Resolve a single HUD's Enabled from its policy + the active contexts. `manual` HUDs are only
+-- ever forced off (returns nil = "leave Enabled alone" when no context is active).
+local function visibleUnder(policy: any): boolean?
+	if policy == "lobby" then
+		return not anyActive()
+	elseif policy == "manual" then
+		return if anyActive() then false else nil
+	elseif type(policy) == "table" then
+		if policy.keep then
+			for ctx in activeContexts do
+				if not policy.keep[ctx] then
+					return false
+				end
+			end
+			return true
+		elseif policy.show then
+			for ctx in policy.show do
+				if activeContexts[ctx] then
+					return true
+				end
+			end
+			return false
+		end
+	end
+	return nil
+end
+
+-- The whitelist of the active exclusive context, or nil if none is active.
+local function exclusiveWhitelist(): { [string]: boolean }?
+	for ctx in activeContexts do
+		local wl = EXCLUSIVE[ctx]
+		if wl then
+			return wl
+		end
+	end
+	return nil
+end
+
+-- While an exclusive context is active, hide every ScreenGui not on its whitelist (remembering the
+-- ones we hid); once it clears, re-enable exactly those. Runs after the per-HUD policy pass.
+local function applyExclusive()
 	local g = gui()
 	if not g then
 		return
 	end
-	local hide = next(hideSources) ~= nil
-	for _, name in CHROME_RESTORE do
-		local s = g:FindFirstChild(name, true)
-		if s and s:IsA("ScreenGui") then
-			s.Enabled = not hide
-		end
-	end
-	if hide then
-		for _, name in CHROME_HIDE_ONLY do
-			local s = g:FindFirstChild(name, true)
-			if s and s:IsA("ScreenGui") then
+	local wl = exclusiveWhitelist()
+	if wl then
+		for _, s in g:GetDescendants() do
+			if s:IsA("ScreenGui") and not wl[s.Name] and s.Enabled then
+				exclusiveHidden[s] = true
 				s.Enabled = false
 			end
 		end
-	end
-end
-
-function UI.setHidden(source: string, hidden: boolean)
-	local had = hideSources[source] == true
-	if hidden then
-		hideSources[source] = true
 	else
-		hideSources[source] = nil
-	end
-	if had ~= hidden then
-		applyChrome()
+		for s in exclusiveHidden do
+			if s.Parent then
+				s.Enabled = true
+			end
+			exclusiveHidden[s] = nil
+		end
 	end
 end
 
-function UI.isHidden(): boolean
-	return next(hideSources) ~= nil
+local function applyHuds()
+	local g = gui()
+	if not g then
+		return
+	end
+	for name, policy in UI.Huds do
+		local s = g:FindFirstChild(name, true)
+		if s and s:IsA("ScreenGui") then
+			local enabled = visibleUnder(policy)
+			if enabled ~= nil then
+				s.Enabled = enabled
+			end
+		end
+	end
+	applyExclusive()
+end
+
+-- Mark a context active/inactive (training / match / spectate / showcase / …) and re-apply.
+function UI.setContext(context: string, active: boolean)
+	local was = activeContexts[context] == true
+	activeContexts[context] = active or nil
+	if was ~= active then
+		applyHuds()
+	end
+end
+
+-- Register (or replace) a HUD's policy at runtime, then apply it immediately.
+function UI.register(name: string, policy: any)
+	UI.Huds[name] = policy
+	applyHuds()
+end
+
+function UI.isLobby(): boolean
+	return not anyActive()
 end
 
 -- LAYOUT (flatten) ----------------------------------------------------------
@@ -121,6 +207,14 @@ local function hoist(child: Instance)
 	local g = gui()
 	if g and child:IsA("ScreenGui") then
 		child.Parent = g
+		-- A managed screen that (re)appears — e.g. ResetOnSpawn re-copies it into its folder — must
+		-- take its POLICY visibility, not whatever Enabled it was authored with, or it can leak.
+		if UI.Huds[child.Name] ~= nil then
+			local enabled = visibleUnder(UI.Huds[child.Name])
+			if enabled ~= nil then
+				(child :: ScreenGui).Enabled = enabled
+			end
+		end
 	end
 end
 
@@ -147,7 +241,7 @@ function UI.init()
 		watchFolder(node)
 	end
 	g.ChildAdded:Connect(watchFolder)
-	applyChrome()
+	applyHuds()
 end
 
 return UI

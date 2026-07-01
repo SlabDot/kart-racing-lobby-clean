@@ -14,6 +14,7 @@
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local ServerScriptService = game:GetService("ServerScriptService")
+local RunService = game:GetService("RunService")
 
 local Shared = ReplicatedStorage.Scripts
 local Services = ServerScriptService.Services
@@ -21,8 +22,10 @@ local Services = ServerScriptService.Services
 local Network = require(Shared.Network)
 local KartService = require(Services.KartService.Main)
 local DataService = require(Services.DataService)
+local TrainingDisplay = require(Services.Round.TrainingDisplay)
 
 local TP_PART_NAME = "TpTraining"
+local GOBACK_PART_NAME = "KartToGoBack"
 local SPAWN_PART_NAME = "TrainingSpawn"
 local ENTER_DEBOUNCE = 1.5
 local LOBBY_SPAWN_NAMES = { "LobbySpawnLocation", "SpawnLocation" }
@@ -33,11 +36,21 @@ local trainingPlayers: { [Player]: boolean } = {}
 local lastEnterAttempt: { [Player]: number } = {}
 local trainingSpawn: BasePart? = nil
 local lobbySpawn: BasePart? = nil
+local goBackPart: BasePart? = nil
 
 local function isTraining(player: Player): boolean
 	return trainingPlayers[player] == true
 end
 TrainingService.isTraining = isTraining
+
+-- Push the current training roster to the TpTraining board (shared PlayerCard prefab).
+local function refreshDisplay()
+	local ids: { number } = {}
+	for p in trainingPlayers do
+		table.insert(ids, p.UserId)
+	end
+	TrainingDisplay.apply(ids)
+end
 
 -- Floor CFrame (bottom face of the marker); SpawnFor lifts the kart onto it.
 local function spawnFloorCFrame(): CFrame?
@@ -49,6 +62,11 @@ end
 
 local function enterTraining(player: Player)
 	if isTraining(player) then
+		return
+	end
+	-- Don't pull a player into training out of an active (instanced) match.
+	local matchId = player:GetAttribute("MatchId")
+	if typeof(matchId) == "string" and matchId ~= "" then
 		return
 	end
 	local floor = spawnFloorCFrame()
@@ -67,6 +85,7 @@ local function enterTraining(player: Player)
 	end
 	KartService.SetDriveEnabled(player, true)
 	Network:FireClient("TrainingState", player, true)
+	refreshDisplay()
 end
 
 local function leaveTraining(player: Player)
@@ -92,6 +111,7 @@ local function leaveTraining(player: Player)
 		end)
 	end
 	Network:FireClient("TrainingState", player, false)
+	refreshDisplay()
 end
 TrainingService.leaveTraining = leaveTraining
 
@@ -130,9 +150,30 @@ local function onTouched(hit: BasePart)
 	enterTraining(player)
 end
 
+-- Karts are server-anchored, so .Touched never fires for them. Instead poll each training player's
+-- kart position against the pad's box every tick (throttled) and leave when it's inside.
+local function insideBox(part: BasePart, point: Vector3): boolean
+	local rel = part.CFrame:PointToObjectSpace(point)
+	local half = part.Size / 2
+	return math.abs(rel.X) <= half.X and math.abs(rel.Y) <= half.Y and math.abs(rel.Z) <= half.Z
+end
+
+local function checkGoBack()
+	if not goBackPart then
+		return
+	end
+	for player in trainingPlayers do
+		local kart = KartService:GetKartModel(player)
+		if kart and insideBox(goBackPart, kart:GetPivot().Position) then
+			leaveTraining(player)
+		end
+	end
+end
+
 function TrainingService:Init()
 	Network.getRemoteEvent("TrainingState")
 	Network.getRemoteEvent("TrainingLeave")
+	Network.getRemoteEvent("TrainingEnter")
 	Network.getRemoteEvent("TrainingSwitchKart")
 
 	for _, name in LOBBY_SPAWN_NAMES do
@@ -157,8 +198,38 @@ function TrainingService:Start()
 		warn(`[TrainingService] {TP_PART_NAME} not found in Workspace`)
 	end
 
+	goBackPart = workspace:FindFirstChild(GOBACK_PART_NAME, true) :: BasePart?
+	if goBackPart and goBackPart:IsA("BasePart") then
+		local acc = 0
+		RunService.Heartbeat:Connect(function(dt)
+			acc += dt
+			if acc < 0.2 then
+				return
+			end
+			acc = 0
+			checkGoBack()
+		end)
+	else
+		goBackPart = nil
+		warn(`[TrainingService] {GOBACK_PART_NAME} not found in Workspace`)
+	end
+
+	-- Build the TpTraining roster board and seed it (empty until someone enters).
+	TrainingDisplay.build()
+	refreshDisplay()
+
 	Network.OnServerEvent("TrainingLeave"):Connect(function(player)
 		leaveTraining(player)
+	end)
+
+	-- Button-driven entry (the lobby "Go to Training" toggle), debounced like the touch pad.
+	Network.OnServerEvent("TrainingEnter"):Connect(function(player)
+		local now = os.clock()
+		if (lastEnterAttempt[player] or 0) + ENTER_DEBOUNCE > now then
+			return
+		end
+		lastEnterAttempt[player] = now
+		enterTraining(player)
 	end)
 
 	Network.OnServerEvent("TrainingSwitchKart"):Connect(function(player, kartId)
@@ -168,6 +239,7 @@ function TrainingService:Start()
 	Players.PlayerRemoving:Connect(function(player)
 		trainingPlayers[player] = nil
 		lastEnterAttempt[player] = nil
+		refreshDisplay()
 	end)
 end
 

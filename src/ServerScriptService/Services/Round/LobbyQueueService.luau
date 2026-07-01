@@ -178,25 +178,13 @@ local function launch(station: QueueLayout.Station)
 	end
 	local data = buildTeleportData(station)
 
-	-- MatchPlaceId unset = in-lobby (instanced) matchmaking: run the match RIGHT HERE as a layer
-	-- on the shared map (no teleport). The short delay lets the party mount their karts + leave
-	-- the pads (and they're excluded from occupancy once they carry a MatchId) before the station
-	-- re-evaluates. Set MatchmakingConfig.MatchPlaceId to switch to the reserved-server path below.
+	-- Run the match IN-LOBBY (MatchManager arenas, no teleport) when there's no match place configured
+	-- OR in Studio (which can't reserve a server). The short delay lets the party mount their karts +
+	-- leave the pads (excluded from occupancy once they carry a MatchId) before the station re-evaluates.
+	-- A LIVE server with MatchPlaceId set reserves + teleports below instead.
 	local targetPlace = MatchmakingConfig.MatchPlaceId
-	if targetPlace == nil or targetPlace == 0 then
+	if targetPlace == nil or targetPlace == 0 or RunService:IsStudio() then
 		MatchManager:Begin({ players = players, teams = data.teams })
-		task.delay(2, function()
-			r.launching = false
-			r.deadline = nil
-		end)
-		return
-	end
-
-	if RunService:IsStudio() then
-		warn(string.format(
-			"[LobbyQueueService] (Studio) would teleport %d player(s) to place %d for a %s match | teamSize=%d teams=%d",
-			#players, targetPlace, station.mode, data.teamSize, #data.teams
-		))
 		task.delay(2, function()
 			r.launching = false
 			r.deadline = nil
@@ -291,11 +279,12 @@ function LobbyQueueService:Start()
 		return
 	end
 
-	local queueRoot = workspace:FindFirstChild("QUEUE 1")
+	-- Recursive: the queue rig moved (Workspace.Lobby."QUEUE 1".Queues); find it wherever it lives.
+	local queueRoot = workspace:FindFirstChild("QUEUE 1", true)
 	local queuesFolder = queueRoot and queueRoot:FindFirstChild("Queues")
 	stations = QueueLayout.allStations(queuesFolder)
 	if #stations == 0 then
-		warn("[LobbyQueueService] no queue stations found under Workspace.QUEUE 1.Queues")
+		warn("[LobbyQueueService] no queue stations found under \"QUEUE 1\".Queues")
 		return
 	end
 	for _, s in stations do

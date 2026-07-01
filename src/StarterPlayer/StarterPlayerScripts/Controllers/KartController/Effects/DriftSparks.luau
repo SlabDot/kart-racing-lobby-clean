@@ -11,6 +11,7 @@ local RunService = game:GetService("RunService")
 
 local Shared = game:GetService("ReplicatedStorage"):WaitForChild("Scripts")
 local Types = require(Shared:WaitForChild("Kart"):WaitForChild("Types"))
+local VfxGate = require(script.Parent:WaitForChild("VfxGate"))
 
 local DriftSparks = {}
 
@@ -76,6 +77,17 @@ function DriftSparks.attach(kartModel: Model, state: Types.KartState): Handle
 
 	local conn = RunService.Heartbeat:Connect(function()
 		if not bound or not kartModel.Parent then
+			return
+		end
+		-- Cross-layer kart (another match): don't emit sparks for it.
+		if VfxGate.suppressed(kartModel) then
+			if active then
+				active = false
+				curTier = -1
+				for _, pe in emitters do
+					pe.Enabled = false
+				end
+			end
 			return
 		end
 		local sliding = state.drift and state.onGround and math.abs(state.velocity) > VELOCITY_THRESHOLD
