@@ -20,6 +20,7 @@ local TweenService = game:GetService("TweenService")
 local Shared = ReplicatedStorage:WaitForChild("Scripts")
 local Network = require(Shared:WaitForChild("Network"))
 local Enums = require(Shared:WaitForChild("Enums"))
+local MapConfig = require(ReplicatedStorage:WaitForChild("Config"):WaitForChild("MapConfig"))
 
 local TRANSITION_TIME = 0.6
 
@@ -43,6 +44,9 @@ local current: string? = nil
 -- True while a match is running (map vote onward); flips the whole flow to the OnKart look even
 -- though the player is still standing in the lobby without a MatchId yet.
 local matchActive = false
+-- The active match map (from RoundPhase payloads, Selection onward); lets a map opt into its own
+-- captured Lighting via MapConfig.LightingPreset. nil = no specific map -> the generic OnKart look.
+local currentMapName: string? = nil
 
 local function isEffect(inst: Instance): boolean
 	return inst:IsA("Sky") or inst:IsA("Atmosphere") or inst:IsA("Clouds") or inst:IsA("PostEffect")
@@ -146,7 +150,17 @@ local function resolve(): string
 	local inTraining = player:GetAttribute("InTraining") == true
 	local matchId = player:GetAttribute("MatchId")
 	local inMatch = typeof(matchId) == "string" and matchId ~= ""
-	return if inTraining or inMatch or matchActive then "OnKart" else "Lobby"
+	if not (inTraining or inMatch or matchActive) then
+		return "Lobby"
+	end
+	if currentMapName and presets then
+		local cfg = MapConfig.Get(currentMapName)
+		local preset = cfg and cfg.LightingPreset
+		if preset and presets:FindFirstChild(preset) then
+			return preset
+		end
+	end
+	return "OnKart"
 end
 
 local function sync()
@@ -161,6 +175,11 @@ local function onRoundPhase(payload: any)
 		return
 	end
 	matchActive = payload.phase ~= nil and payload.phase ~= Enums.Phase.Intermission
+	if not matchActive then
+		currentMapName = nil
+	elseif type(payload.mapName) == "string" and payload.mapName ~= "" then
+		currentMapName = payload.mapName
+	end
 	sync()
 end
 

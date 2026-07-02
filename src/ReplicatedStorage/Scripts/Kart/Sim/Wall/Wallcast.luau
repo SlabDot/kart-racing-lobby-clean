@@ -4,25 +4,25 @@
 --@copyright: (c) 2026 Catalinz9. All Rights Reserved. Unauthorized use prohibited. See LICENSE in repo root.
 --@date: 06/03/26
 --[[@description:
-	Forward wall sweep + overlap test for the kart's body volume.
-	sweep: a yaw-aligned Blockcast matching the welded _overlapProbe's footprint, so
-	the swept volume rotates with the kart (broadside vs head-on). Probe Size/offset
-	come from CURRENT_PROBE (cached in setCurrentKart); the probe Y band starts at the
-	Body bottom so floor seams slip under instead of reading as walls.
-	overlap: each kart's _overlapProbe is permanently welded to the body at spawn, so
-	a PivotTo moves both atomically -- no per-step weld/Size work. Ramp detection is
-	gated by the "Probes"/"Ramps" collision-group pair. No physics state touched.
+	Collide-and-slide motion solver for the kart body, plus the welded-probe overlap
+	test. moveAndSlide sweeps the body volume along the motion; on a hit the leftover
+	motion slides along the surface, so geometry resolves itself: a ramp redirects
+	motion up its slope, a wall strips the into-wall component, a ceiling stops a
+	rise. Surface normals classify FEEL only (walkable / wall / ceiling) — whether
+	you collide is never a per-part guess. The swept volume's bottom is lifted by
+	STEP_CLIMB_HEIGHT (kart-anchored), so curbs/seams/ramp end-caps below climb
+	height never register — SurfaceFollow lifts the kart over them. Probe
+	Size/offset come from CURRENT_PROBE (cached in setCurrentKart). No physics
+	state touched.
 ]]
 
-local Types = require(script.Parent.Parent.Parent.Types)
+local CollectionService = game:GetService("CollectionService")
+
 local KartConfigs = require(script.Parent.Parent.Parent.Config.KartConfigs)
 local MathUtil = require(script.Parent.Parent.Parent.Util.MathUtil)
 local DebugFlags = require(script.Parent.Parent.Parent.Util.DebugFlags)
 local WallClassify = require(script.Parent.WallClassify)
-
--- Debug flags read live from DebugFlags ("Kart_WALLHIT_LOG",
--- "Kart_OVERLAP_LOG" workspace attributes). Both default off when the
--- attribute is absent, matching the previous hardcoded false semantics.
+local SimViz = require(script.Parent.SimViz)
 
 local Wallcast = {}
 
@@ -30,6 +30,12 @@ local CURRENT_BODY: BasePart? = nil
 local CURRENT_MODEL: Model? = nil
 local CURRENT_PROBE: BasePart? = nil
 local CURRENT_PROBE_LOCAL: Vector3 = Vector3.zero
+
+-- Gap kept between the body and any surface it slides against, so the next
+-- tick's sweep never starts overlapping (shapecasts can't see geometry they
+-- start inside).
+local SKIN = 0.1
+local MAX_SLIDE_ITERS = 3
 
 local function buildBodyCFrame(position: Vector3, yaw: number): CFrame
 	return CFrame.new(position) * CFrame.fromOrientation(0, yaw, 0)
@@ -57,65 +63,160 @@ function Wallcast.setCurrentKart(body: BasePart, probe: BasePart)
 	CURRENT_PROBE_LOCAL = body.CFrame:ToObjectSpace(probe.CFrame).Position
 end
 
-function Wallcast.sweep(
-	position: Vector3,
-	yaw: number,
-	motionVec: Vector3,
-	stats: KartConfigs.Stats,
-	rcParams: RaycastParams,
-	groundY: number?,
-	groundInstance: Instance?
-): Types.WallHit
-	if motionVec.Magnitude < 1e-4 then
-		return { hit = false, distance = 0, planeNormal = Vector3.zero, instance = nil }
+-- Rotation that maps world +Y onto `up`, for tilting the swept volume to the
+-- ground plane. Near-vertical or degenerate ups fall back to identity.
+local function tiltFromUp(up: Vector3): CFrame
+	if up.Y > 0.999 then
+		return CFrame.identity
 	end
+	local axis = Vector3.yAxis:Cross(up)
+	if axis.Magnitude < 1e-4 then
+		return CFrame.identity
+	end
+	return CFrame.fromAxisAngle(axis.Unit, math.acos(math.clamp(up.Y, -1, 1)))
+end
 
-	-- Yaw-oriented Blockcast against the welded probe's footprint. Rotating
-	-- the kart rotates the swept volume, so the kart's long axis blocks walls
-	-- when broadside and its narrow front clears tight gaps — same envelope
-	-- the visible body presents.
+-- Swept WALL volume: the probe box TILTED to the ground normal (so on a slope
+-- it hugs the surface exactly like the kart does, instead of an upright box
+-- digging its leading corner into the incline), with its bottom lifted by
+-- STEP_CLIMB_HEIGHT along that normal. Anything below climb height — curbs,
+-- seams, ramp end-caps, the next platform's side face at a crest — is
+-- SurfaceFollow's job (it lifts the kart), so the sweep must not see it.
+local function wallVolumeAt(position: Vector3, yaw: number, stats: KartConfigs.Stats, up: Vector3?): (CFrame, Vector3)
+	local upV = if up and up.Y >= 0.5 then up else Vector3.yAxis
+	local rot = tiltFromUp(upV) * CFrame.fromOrientation(0, yaw, 0)
 	local probe = CURRENT_PROBE
+	local localOffset: Vector3
 	local size: Vector3
-	local cframe: CFrame
 	if probe and probe.Parent then
+		localOffset = CURRENT_PROBE_LOCAL
 		size = probe.Size
-		cframe = buildProbeCFrame(position, yaw)
 	else
 		-- Fallback for unit tests / unbound callers.
+		localOffset = stats.KartCenter
 		size = Vector3.new(stats.KartHalfLength * 2, stats.KartHalfHeight * 2, stats.KartHalfWidth * 2)
-		local offset = MathUtil.yawRotate(stats.KartCenter, yaw)
-		cframe = CFrame.new(position + offset) * CFrame.fromOrientation(0, yaw, 0)
 	end
-	local result = workspace:Blockcast(cframe, size, motionVec, rcParams)
+	local newHeight = math.max(size.Y - WallClassify.STEP_CLIMB_HEIGHT, 0.5)
+	local lift = size.Y - newHeight
+	local cframe = CFrame.new(position + rot:VectorToWorldSpace(localOffset) + upV * (lift * 0.5)) * rot
+	return cframe, Vector3.new(size.X, newHeight, size.Z)
+end
 
-	-- Reject hits that aren't walls (drivable normal OR too short). The
-	-- height check (part top must rise >=WALL_MIN_HEIGHT_ABOVE_GROUND above
-	-- the kart's ground level) means low curbs / speed bumps are driven
-	-- over, not bonked. groundY comes from the caller's surface query;
-	-- nil (unbound / unit-test callers) skips the height check. ALSO drop
-	-- Roblox "fake walls" — collision-hull facets on the drive surface whose
-	-- geometry doesn't actually reach step height here (isLocalWall), instance-
-	-- agnostic so multi-part / mesh / terrain roads all work.
-	if result and (
-		not WallClassify.isWall(result.Normal, result.Instance, groundY)
-		or not WallClassify.isLocalWall(result.Instance, result.Position, groundY, rcParams)
+-- Drivable: flat-enough normal, or explicitly tagged track geometry (steep
+-- tagged ramps / banked road hulls slide like ground instead of blocking).
+local function isWalkable(n: Vector3, inst: Instance?): boolean
+	if n.Y >= WallClassify.MAX_DRIVE_NORMAL_Y then
+		return true
+	end
+	if inst and (
+		CollectionService:HasTag(inst, WallClassify.ROAD_SURFACE_TAG)
+		or CollectionService:HasTag(inst, WallClassify.RAMP_TAG)
 	) then
-		result = nil
+		return true
+	end
+	return false
+end
+
+export type MoveResult = {
+	wallHit: boolean,
+	wallNormal: Vector3?, -- horizontal outward normal of the wall (feel hooks: steer/bounce)
+	wallInstance: BasePart?,
+	ceilingHit: boolean,
+}
+
+-- Sweep the wall volume along moveVec, sliding the leftover on each hit (max 3
+-- planes). `upNormal` tilts the volume to the ground plane (grounded callers
+-- pass the smoothed ground normal; airborne callers omit it -> upright). Kart
+-- probes are ignored (kart-vs-kart belongs to KartContact).
+function Wallcast.moveAndSlide(
+	position: Vector3,
+	yaw: number,
+	moveVec: Vector3,
+	stats: KartConfigs.Stats,
+	rcParams: RaycastParams,
+	upNormal: Vector3?
+): (Vector3, MoveResult)
+	local res: MoveResult = {
+		wallHit = false,
+		wallNormal = nil,
+		wallInstance = nil,
+		ceilingHit = false,
+	}
+	local pos = position
+	local remaining = moveVec
+	local firstWallNormal: Vector3? = nil
+	local viz = SimViz.enabled()
+
+	for _ = 1, MAX_SLIDE_ITERS do
+		local mag = remaining.Magnitude
+		if mag < 1e-4 then
+			break
+		end
+		local cframe, size = wallVolumeAt(pos, yaw, stats, upNormal)
+		local hit = workspace:Blockcast(cframe, size, remaining, rcParams)
+		if viz then
+			SimViz.box(cframe, size, SimViz.VOLUME)
+			SimViz.arrow(pos, remaining * 10, SimViz.MOTION)
+		end
+		if not hit then
+			pos += remaining
+			break
+		end
+		if CollectionService:HasTag(hit.Instance, WallClassify.KART_PROBE_TAG) then
+			pos += remaining
+			break
+		end
+
+		local n = hit.Normal
+		local dir = remaining / mag
+		local allowed = math.max(hit.Distance - SKIN, 0)
+		pos += dir * allowed
+		local leftover = dir * (mag - allowed)
+		if viz then
+			local color = if isWalkable(n, hit.Instance) then SimViz.WALKABLE
+				elseif n.Y <= WallClassify.MIN_WALL_NORMAL_Y then SimViz.CEILING
+				else SimViz.WALL
+			SimViz.arrow(hit.Position, n * 3, color,
+				string.format("%s nY=%.2f d=%.2f", hit.Instance.Name, n.Y, hit.Distance))
+		end
+
+		if isWalkable(n, hit.Instance) then
+			-- Ground/ramp: slide the leftover along the plane — this is what makes
+			-- a slope redirect motion uphill instead of reading as an obstacle.
+			remaining = leftover - n * leftover:Dot(n)
+		elseif n.Y <= WallClassify.MIN_WALL_NORMAL_Y then
+			res.ceilingHit = true
+			remaining = Vector3.new(leftover.X, math.min(leftover.Y, 0), leftover.Z)
+		else
+			res.wallHit = true
+			res.wallInstance = hit.Instance
+			local horiz = Vector3.new(n.X, 0, n.Z)
+			if firstWallNormal and firstWallNormal:Dot(n) < 0.99 then
+				-- Second distinct wall (inside corner): slide along the crease line
+				-- so the two planes can't ping-pong the leftover between them.
+				local crease = firstWallNormal:Cross(n)
+				if crease.Magnitude > 1e-4 then
+					crease = crease.Unit
+					remaining = crease * leftover:Dot(crease)
+				else
+					remaining = Vector3.zero
+				end
+				local c = firstWallNormal + n
+				local cHoriz = Vector3.new(c.X, 0, c.Z)
+				res.wallNormal = if cHoriz.Magnitude > 1e-3 then cHoriz.Unit else res.wallNormal
+			else
+				firstWallNormal = n
+				res.wallNormal = if horiz.Magnitude > 1e-3 then horiz.Unit else n
+				remaining = leftover - n * leftover:Dot(n)
+			end
+			if DebugFlags.read("WALLHIT_LOG") then
+				print(string.format("[WALLHIT] instance=%s n=(%.2f, %.2f, %.2f) dist=%.2f leftover=%.3f",
+					hit.Instance.Name, n.X, n.Y, n.Z, hit.Distance, remaining.Magnitude))
+			end
+		end
 	end
 
-	if result then
-		if DebugFlags.read("WALLHIT_LOG") then
-			local hitInst = result.Instance
-			print(string.format("[WALLHIT] instance=%s shape=%s planeNormal=(%.2f, %.2f, %.2f) approachDir=(%.2f, %.2f, %.2f) motionMag=%.2f",
-				hitInst and hitInst.Name or "<nil>",
-				tostring(hitInst and hitInst:IsA("Part") and hitInst.Shape or "n/a"),
-				result.Normal.X, result.Normal.Y, result.Normal.Z,
-				motionVec.Unit.X, motionVec.Unit.Y, motionVec.Unit.Z,
-				motionVec.Magnitude))
-		end
-		return { hit = true, distance = result.Distance, planeNormal = result.Normal, instance = result.Instance }
-	end
-	return { hit = false, distance = 0, planeNormal = Vector3.zero, instance = nil }
+	return pos, res
 end
 
 function Wallcast.overlap(

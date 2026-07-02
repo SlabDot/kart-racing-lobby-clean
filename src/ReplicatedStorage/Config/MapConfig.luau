@@ -9,6 +9,9 @@ local MapConfig = {}
 local Defaults = {
 	DisplayName = nil,
 	ImageId = "",
+	-- Client Lighting preset (Assets.Lightning.<name>) applied while this map is the active
+	-- match map; nil falls back to the generic "OnKart" look. See LightingController.
+	LightingPreset = nil,
 	MinLapTime = 20,
 	-- Laps to finish the race. Reaching it locks the racer's result; the race ends
 	-- early once everyone finishes (or FinishGraceTime after the first finisher).
@@ -19,16 +22,21 @@ local Defaults = {
 	FallRescueBelowMap = 30,
 }
 
+-- Each key must match a Folder under Assets.Maps, else voting could pick a map that can't load.
 local Maps = {
-	Default = {
-		DisplayName = "Default",
-		ImageId = "rbxassetid://78571360920360",
-		MinLapTime = 10,
-	},
-	-- Blue/Yellow/Ocean removed: no matching Folder exists under Assets.Maps, so voting
-	-- could pick a map that can't load. Re-add an entry only with its map folder.
 	Desert = {
 		DisplayName = "Desert",
+		ImageId = "",
+		MinLapTime = 10,
+	},
+	Studs = {
+		DisplayName = "Studs",
+		ImageId = "",
+		LightingPreset = "Studs",
+		MinLapTime = 10,
+	},
+	Underwater = {
+		DisplayName = "Underwater",
 		ImageId = "",
 		MinLapTime = 10,
 	},

@@ -32,6 +32,7 @@ UI.Huds = {
 	-- Idle-lobby chrome: present only when nothing else is going on.
 	LobbyHUD = "lobby",
 	LobbyInfoHud = "lobby",
+	CurrencyHUD = "lobby", -- the Volts pill; chrome, so it hides once a match/vote/spectate starts
 	ShopUI = "lobby",
 	KartUI = "lobby",
 	PlayMenu = "lobby", -- the PLAY dock + party strip

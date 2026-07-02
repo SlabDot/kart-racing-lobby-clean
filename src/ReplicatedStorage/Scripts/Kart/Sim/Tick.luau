@@ -73,7 +73,7 @@ function Tick.initialState(rootCFrame: CFrame, coins: number?): Types.KartState
 		brakesCut = false,
 		-- Sim-suspension state seeded at the spawn pose so the spring starts at rest.
 		-- Re-seeded on teleport/unstuck via OwnKartView.rebootstrapFromBody.
-		simSusp = false,
+		simSusp = true,
 		wallV2 = false,
 		chassisY = rootCFrame.Position.Y,
 		chassisYVel = 0,
@@ -100,8 +100,10 @@ function Tick.run(
 	state.input = input
 
 	-- Sim-suspension master flag, read ONCE per tick and stashed so the sampler and
-	-- the integrator's vertical branch see one consistent value. Default off.
-	local simSusp = workspace:GetAttribute("Kart_SimSusp") == true
+	-- the integrator's vertical branch see one consistent value. Default ON (the
+	-- hard-snap path teleports Y on every step/seam); set the attribute to false
+	-- to A/B the legacy snap.
+	local simSusp = workspace:GetAttribute("Kart_SimSusp") ~= false
 	state.simSusp = simSusp
 	-- v2 wall-collision response (momentum-preserving reflection, never-freeze).
 	state.wallV2 = workspace:GetAttribute("Kart_WallV2") == true

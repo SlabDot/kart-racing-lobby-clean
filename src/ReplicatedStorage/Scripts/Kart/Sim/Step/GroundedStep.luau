@@ -1,27 +1,22 @@
 --!strict
 -- Copyright (c) 2026 Catalinz9. All Rights Reserved. Part of the proprietary kart system -- unauthorized use prohibited. See LICENSE.
 --@title: GroundedStep
---[[@description: Integrator's grounded per-tick branch: throttle/brake, drift yaw, wall sweep + slide + steer + overlap push, wall-bounce + kart-contact, surface sit. ]]
+--[[@description: Integrator's grounded per-tick branch: throttle/brake, drift yaw, collide-and-slide motion + wall-steer + depenetration, wall-bounce + kart-contact, surface sit. ]]
 
 local S = require(script.Parent.KartStepShared)
 local forwardFromYaw = S.forwardFromYaw
 local MathUtil = S.MathUtil
 local Wallcast = S.Wallcast
 local WallProbe = S.WallProbe
-local WallClassify = S.WallClassify
 local Steering = S.Steering
 local CollectionService = S.CollectionService
 local DebugFlags = S.DebugFlags
-local MOTION_FALLBACK_MIN_MAG = S.MOTION_FALLBACK_MIN_MAG
-local KART_PROBE_TAG = S.KART_PROBE_TAG
 local RAMP_TAG = S.RAMP_TAG
 local SPIN_STEER_MULT = S.SPIN_STEER_MULT
 local ACCEL_LAUNCH_MULT = S.ACCEL_LAUNCH_MULT
 local ACCEL_TOP_MULT = S.ACCEL_TOP_MULT
-local logOverlapStuck = S.logOverlapStuck
 local pushDirFromContacts = S.pushDirFromContacts
 local depenetrationStep = S.depenetrationStep
-local shouldDropSweepHit = S.shouldDropSweepHit
 local WallBounce = require(script.Parent.WallBounce)
 local KartContact = require(script.Parent.KartContact)
 
@@ -199,177 +194,41 @@ function GroundedStep.run(state, input, surface, stats, dt, world, ctx): boolean
 	end
 
 	-- Motion direction is velDirAngle (= yaw outside drift, lags yaw during drift).
-	-- Sweep cframe stays at yaw because the BODY box is yaw-aligned regardless of
-	-- slip; only the sweep direction shifts.
+	-- The solver's cframe stays at yaw because the BODY box is yaw-aligned
+	-- regardless of slip; only the sweep direction shifts.
 	local forwardPre = forwardFromYaw(state.velDirAngle)
 	local motionVec = forwardPre * v * dt
-	-- Road level under the kart: the reference the wall height-gate measures obstacle
-	-- tops against. Use sampled ground, NOT state.position.Y (the center sits
-	-- RestingYOffset above the road, which would inflate the bar).
-	local groundRefY = surface.groundY
-	local groundInst = surface.instance
-	local sweep = Wallcast.sweep(state.position, state.yaw, motionVec, stats, rcParams, groundRefY, groundInst)
-	if sweep.hit and shouldDropSweepHit(sweep.instance, sweep.planeNormal, motionVec, groundRefY) then
-		sweep = { hit = false, distance = 0, planeNormal = Vector3.zero, instance = nil }
-	end
-	if sweep.hit and sweep.instance and CollectionService:HasTag(sweep.instance, KART_PROBE_TAG) then
-		sweep = { hit = false, distance = 0, planeNormal = Vector3.zero, instance = nil }
-	end
-	-- Step-over: if a ray at ground level + step height clears the obstacle, the
-	-- kart drives on top (curbs, seams, uneven ground) and the next surface query
-	-- snaps groundY up onto it. Origin anchored to the road (groundRefY), using the
-	-- same WALL_MIN_HEIGHT_ABOVE_GROUND bar so "drivable curb" and "wall" agree.
-	if sweep.hit then
-		local stepHeight = WallClassify.WALL_MIN_HEIGHT_ABOVE_GROUND
-		local stepRefY = (groundRefY or (state.position.Y - restingYOffset)) + stepHeight
-		local stepRayOrigin = Vector3.new(state.position.X, stepRefY, state.position.Z)
-		local stepRayDir = motionVec.Unit * (sweep.distance + 1.0)
-		local stepRay = workspace:Raycast(stepRayOrigin, stepRayDir, rcParams)
-		if not stepRay then
-			sweep = { hit = false, distance = 0, planeNormal = Vector3.zero, instance = nil }
-		end
-	end
 
-	-- Pre-motion wall probe. Runs every tick: it's the primary detector for walls
-	-- beside/behind the kart (hugging a corner, scraping a side wall) that the
-	-- forward sweep -- which only looks along the motion direction -- never sees.
-	local preContacts = WallProbe.probe(state.position, state.yaw, stats, rcParams, groundRefY, groundInst)
-	local preWallNormal, preWallCount = WallProbe.aggregateNormal(preContacts)
-	local inWallContact = preWallCount > 0
+	-- Collide-and-slide: sweep the body along the motion; leftover motion slides
+	-- along whatever it hits. Ramps redirect uphill (walkable normals), walls
+	-- strip the into-wall component, sub-climb geometry sits below the volume.
+	-- Vertical stays owned by the surface follow below (motionVec.Y == 0).
+	-- lastGroundNormal tilts the swept volume to the slope the kart rides
+	-- (smoothed under SimSusp), so on a ramp the box pitches WITH the kart
+	-- instead of digging its leading corner into the incline.
+	local solvedPos, moveRes = Wallcast.moveAndSlide(state.position, state.yaw, motionVec, stats, rcParams, state.lastGroundNormal)
+	local totalMove = solvedPos - state.position
+	local wallNormal = moveRes.wallNormal
 
-	-- Wall normal: prefer the exact sweep.planeNormal, else pre-overlap geometry.
-	-- Post-overlap fills in below as fallback.
-	local wallNormal: Vector3? = nil
-	if sweep.hit then
-		wallNormal = sweep.planeNormal
-	elseif preWallNormal then
-		wallNormal = preWallNormal
-	end
-
-	-- Project motion onto the wall plane: drop the into-wall component, keep the
-	-- tangent (mv unchanged when already along/away, nDot >= 0). WallSlideFriction
-	-- is an optional per-tick multiplier on the tangent.
-	local function slideAlongWall(mv: Vector3, n: Vector3): Vector3
-		local nDot = mv.X * n.X + mv.Z * n.Z
-		if nDot >= 0 then
-			return mv
-		end
-		local slideX = mv.X - n.X * nDot
-		local slideZ = mv.Z - n.Z * nDot
-		local fric = stats.WallSlideFriction or 1.0
-		return Vector3.new(slideX * fric, mv.Y, slideZ * fric)
-	end
-
-	local totalMove: Vector3
-	-- Diagnostic: which wall response branch fired (only written under WALL_LOG).
-	local wallBranch = ""
-	local wallRedirectedMotion = false  -- slide produced a direction different from motionVec
 	if wallNormal then
-		totalMove = slideAlongWall(motionVec, wallNormal)
-		-- Head-on collapse: when the slide retained less than WallSlideCollapseFraction
-		-- of the original magnitude the hit is nearly head-on, so drop motion to zero
-		-- (stop dead instead of vibrating perpendicular by tiny crumbs); wall-steer then
-		-- rotates yaw until motion can flow again. Under wallV2 don't collapse: slide
-		-- keeps the position tangent and WallBounce owns the velocity reflection (one
-		-- writer, no fight). Legacy keeps the dead-stop.
-		local collapseFrac = stats.WallSlideCollapseFraction or 0.25
-		if not state.wallV2 and totalMove.Magnitude < motionVec.Magnitude * collapseFrac then
-			totalMove = Vector3.zero
-			if DebugFlags.read("WALL_LOG") then
-				wallBranch = if sweep.hit then "freeze-sweep" elseif inWallContact then "freeze-overlap" else "freeze"
-			end
-		else
-			if DebugFlags.read("WALL_LOG") then
-				wallBranch = if sweep.hit then "slide-sweep" elseif inWallContact then "slide-overlap" else "slide"
-			end
-			wallRedirectedMotion = (totalMove - motionVec).Magnitude > 1e-3
-		end
 		state.wallHitFlag = true
-		state.wallSlideSource = if sweep.hit then "sweep-slide" else "preOv-slide"
-		if sweep.hit and sweep.instance then
-			state.wallContactPart = sweep.instance.Name
-			state.wallContactDist = sweep.distance
-		elseif preContacts[1] then
-			state.wallContactPart = preContacts[1].instance.Name
-			state.wallContactDist = preContacts[1].distance
+		state.wallSlideSource = "sweep-slide"
+		if moveRes.wallInstance then
+			state.wallContactPart = moveRes.wallInstance.Name
 		end
-		if wallNormal then state.wallContactNormal = wallNormal end
-		state.wallResponseAmount = (state.wallResponseAmount or 0)
-			+ (totalMove - motionVec).Magnitude
-	else
-		totalMove = motionVec
+		state.wallContactNormal = wallNormal
+		state.wallResponseAmount = (state.wallResponseAmount or 0) + (totalMove - motionVec).Magnitude
 	end
 
-	-- Post-motion wall probe: re-project totalMove against any wall the kart would
-	-- now touch. Skipped when no wall was found (wallNormal == nil) — the forward
-	-- sweep already cleared the destination volume. Catches a SECOND wall (corner)
-	-- once a first has redirected motion.
-	local postContacts: { WallProbe.Contact } = {}
-	local postOverlapWalls = 0
-	if wallNormal ~= nil and totalMove.Magnitude > 1e-4 then
-		local hypoPos = Vector3.new(
-			state.position.X + totalMove.X,
-			state.position.Y,
-			state.position.Z + totalMove.Z
-		)
-		postContacts = WallProbe.probe(hypoPos, state.yaw, stats, rcParams, groundRefY, groundInst)
-		local postWallNormal, postCount = WallProbe.aggregateNormal(postContacts)
-		postOverlapWalls = postCount
-		if postWallNormal then
-			local prevTotal = totalMove
-			totalMove = slideAlongWall(totalMove, postWallNormal)
-			if totalMove.Magnitude < prevTotal.Magnitude * 0.05 then
-				totalMove = Vector3.zero
-				if DebugFlags.read("WALL_LOG") then
-					wallBranch = if wallBranch == "" then "freeze-post" else wallBranch .. "->freeze"
-				end
-			else
-				if DebugFlags.read("WALL_LOG") then
-					wallBranch = if wallBranch == "" then "slide-post" else wallBranch .. "+slide-post"
-				end
-				-- Guard against identity slides (motion already tangent): marking
-				-- those redirected feeds atan2(motion) into the snap, which for v<0
-				-- yields velDir+180 — sign-flips the (velDir, v) encoding and wedges.
-				if (totalMove - prevTotal).Magnitude > 1e-3 then
-					wallRedirectedMotion = true
-				end
-			end
-			-- Combine pre/sweep and post wall normals: averaging gives the corner
-			-- bisector, so wall-steer rotates toward the bisector tangent (out of the
-			-- corner) instead of one wall's tangent (which may point into the other).
-			if wallNormal then
-				local cx = wallNormal.X + postWallNormal.X
-				local cz = wallNormal.Z + postWallNormal.Z
-				local cmag = math.sqrt(cx * cx + cz * cz)
-				if cmag > 1e-3 then
-					wallNormal = Vector3.new(cx / cmag, 0, cz / cmag)
-				else
-					-- Wedged between near-opposite walls: the bisector degenerates, so
-					-- prefer the fresh post-motion normal over the stale pre/sweep one.
-					wallNormal = postWallNormal
-				end
-			else
-				wallNormal = postWallNormal
-			end
-			state.wallHitFlag = true
-			state.wallSlideSource = "postOv-slide"
-			if postContacts[1] then
-				state.wallContactPart = postContacts[1].instance.Name
-				state.wallContactDist = postContacts[1].distance
-			end
-			state.wallContactNormal = postWallNormal
-		end
-	end
-
-	-- velDirAngle snap to the slide direction: preserves slide magnitude through the
-	-- end-of-tick velocity projection (else velocity drops to v*sin^2(angle) on
-	-- glancing hits). Gated on wallRedirectedMotion (avoid 180-flip on identity
-	-- slide), non-degenerate totalMove, and single wall — at corners (2+ walls) the
-	-- slide direction varies per tick, so keep velDirAngle on player intent.
-	local totalWallCount = preWallCount + postOverlapWalls
-	local singleWallContact = (sweep.hit and totalWallCount == 0) or (totalWallCount == 1)
-	if wallRedirectedMotion and totalMove.Magnitude > 1e-3 and singleWallContact then
-		state.velDirAngle = math.atan2(totalMove.Z, -totalMove.X)
+	-- velDirAngle snap to the slide direction: preserves slide magnitude through
+	-- the end-of-tick velocity projection (else velocity drops to v*sin^2(angle)
+	-- on glancing hits). Forward motion only — for v<0, atan2(move) is
+	-- velDir+180, which sign-flips the (velDir, v) encoding and wedges.
+	local horizMoveVec = Vector3.new(totalMove.X, 0, totalMove.Z)
+	if wallNormal and v > 0 and horizMoveVec.Magnitude > 1e-3
+		and (horizMoveVec - Vector3.new(motionVec.X, 0, motionVec.Z)).Magnitude > 1e-3
+	then
+		state.velDirAngle = math.atan2(horizMoveVec.Z, -horizMoveVec.X)
 	end
 
 	-- Wall-steer: exponential ease of yaw toward wall-parallel (WallSteerTau, dt-
@@ -418,89 +277,6 @@ function GroundedStep.run(state, input, surface, stats, dt, world, ctx): boolean
 	local newX = state.position.X + totalMove.X
 	local newZ = state.position.Z + totalMove.Z
 
-	local needsOverlapCheck = sweep.hit
-
-	if DebugFlags.read("SLOPE_LOG") and surface.groundNormal and surface.groundNormal.Y < 0.99 then
-		local sn = sweep.planeNormal
-		print(string.format(
-			"[SLOPE] gnY=%.3f sweepHit=%s sweepN=(%.2f,%.2f,%.2f) sweepDist=%.3f overlapTriggered=%s",
-			surface.groundNormal.Y,
-			tostring(sweep.hit),
-			if sweep.hit then sn.X else 0,
-			if sweep.hit then sn.Y else 0,
-			if sweep.hit then sn.Z else 0,
-			if sweep.hit then sweep.distance else -1,
-			tostring(needsOverlapCheck)
-		))
-	end
-
-	if DebugFlags.read("SLOPE_LOG") and surface.groundNormal and surface.groundNormal.Y < 0.99 and needsOverlapCheck then
-		local probeOffset = MathUtil.yawRotate(stats.KartCenter, state.yaw)
-		local probePos = Vector3.new(newX + probeOffset.X, state.position.Y + probeOffset.Y, newZ + probeOffset.Z)
-		local probeCF = CFrame.new(probePos) * CFrame.fromOrientation(0, state.yaw, 0)
-		local probeSz = Vector3.new(halfL * 2, halfH * 2, halfW * 2)
-		local parts = workspace:GetPartBoundsInBox(probeCF, probeSz, overlapParams)
-		if #parts > 0 then
-			local names = {}
-			for i, p in parts do
-				if i > 6 then break end
-				local topY = p.Position.Y + p.Size.Y / 2
-				local belowKart = topY < state.position.Y
-				local tag = if belowKart then ",GROUND" else ",WALL"
-				table.insert(names, string.format("%s(topY=%.2f%s)", p.Name, topY, tag))
-			end
-			print(string.format("[SLOPE] overlap parts=%d kartY=%.2f: %s", #parts, state.position.Y, table.concat(names, " | ")))
-		else
-			print(string.format("[SLOPE] overlap empty kartY=%.2f", state.position.Y))
-		end
-	end
-
-	local translationOverlapPushes = 0
-	if needsOverlapCheck then
-		local stuck = true
-		for _ = 1, stats.WallOverlapMaxIterations do
-			local probePos = Vector3.new(newX, state.position.Y, newZ)
-			local transContacts = WallProbe.probe(probePos, state.yaw, stats, rcParams, groundRefY, groundInst)
-			if #transContacts == 0 then
-				stuck = false
-				break
-			end
-			-- Push out along the actual contact normals (preferred over the sweep
-			-- normal so side/corner overlaps escape correctly), falling back to the
-			-- sweep normal then reverse-motion when they degenerate.
-			local pushDir = pushDirFromContacts(transContacts, (if sweep.hit then sweep.planeNormal else Vector3.zero))
-			if pushDir.Magnitude < 1e-3 then
-				if motionVec.Magnitude > MOTION_FALLBACK_MIN_MAG then
-					pushDir = -motionVec.Unit
-				else
-					break
-				end
-			end
-			-- Move out by the real penetration (capped) so a deep overlap pops free
-			-- in ~1 tick instead of crawling out 0.1/iter.
-			local step = depenetrationStep(transContacts, stats)
-			newX = newX + pushDir.X * step
-			newZ = newZ + pushDir.Z * step
-			-- wallHitFlag intentionally NOT set: push loops reposition out of overlap
-			-- but don't change velocity.
-			state.wallPushSource = "trans-overlap"
-			state.wallResponseAmount = (state.wallResponseAmount or 0) + step
-			state.wallContactPart = transContacts[1].instance.Name
-			state.wallContactDist = transContacts[1].distance
-			if DebugFlags.read("WALL_LOG") then
-				translationOverlapPushes += 1
-			end
-		end
-		if stuck then
-			local probeOffset = MathUtil.yawRotate(stats.KartCenter, state.yaw)
-			local probeCF = CFrame.new(newX + probeOffset.X, state.position.Y + probeOffset.Y, newZ + probeOffset.Z) * CFrame.fromOrientation(0, state.yaw, 0)
-			local probeSz = Vector3.new(halfL * 2, halfH * 2, halfW * 2)
-			local parts = workspace:GetPartBoundsInBox(probeCF, probeSz, overlapParams)
-			logOverlapStuck("translation grounded", state, surface, parts)
-			wallStuck = true
-		end
-	end
-
 	local yawRateBase = Steering.computeYawRate(state, input, stats)
 	local yawRate = yawRateBase
 	-- Drift+Nitro spinning boost is controllable: steers freely (not drift-locked)
@@ -539,10 +315,6 @@ function GroundedStep.run(state, input, surface, stats, dt, world, ctx): boolean
 			end
 		end
 	end
-	local yawBeforeRotate = 0
-	if DebugFlags.read("WALL_LOG") then
-		yawBeforeRotate = state.yaw
-	end
 	state.yaw = state.yaw - yawRate * dt
 
 	-- Drift slip cap: if yaw amplification pushed slip past the cap, drag
@@ -556,81 +328,52 @@ function GroundedStep.run(state, input, surface, stats, dt, world, ctx): boolean
 		end
 	end
 
-	local rotationOverlapPushes = 0
-	local rotationOverlapWalls = 0
-	local stuck = true
-	for _ = 1, stats.WallOverlapMaxIterations do
-		local probePos = Vector3.new(newX, state.position.Y, newZ)
-		local rotContacts = WallProbe.probe(probePos, state.yaw, stats, rcParams, groundRefY, groundInst)
-		if DebugFlags.read("WALL_LOG") then
-			rotationOverlapWalls = math.max(rotationOverlapWalls, #rotContacts)
+	-- Depenetration: sweeps can't see geometry they START inside (a rotation can
+	-- embed a corner; abilities can teleport into walls). While in wall contact,
+	-- push out along the slim probe's contact normals.
+	if state.wallHitFlag or prevWallHitFlag then
+		for _ = 1, 2 do
+			local contacts = WallProbe.probe(Vector3.new(newX, state.position.Y, newZ), state.yaw, stats, rcParams)
+			if #contacts == 0 then
+				break
+			end
+			local pushDir = pushDirFromContacts(contacts, wallNormal or Vector3.zero)
+			if pushDir.Magnitude < 1e-3 then
+				break
+			end
+			local step = depenetrationStep(contacts, stats)
+			newX += pushDir.X * step
+			newZ += pushDir.Z * step
+			state.wallPushSource = "depenetrate"
+			state.wallResponseAmount = (state.wallResponseAmount or 0) + step
 		end
-		if #rotContacts == 0 then
-			stuck = false
-			break
-		end
-		local rescueSign = if v >= 0 then 1 else -1
-		local fallbackDir = -forwardFromYaw(state.yaw) * rescueSign
-		local pushDir = pushDirFromContacts(rotContacts, fallbackDir)
-		local step = depenetrationStep(rotContacts, stats)
-		newX = newX + pushDir.X * step
-		newZ = newZ + pushDir.Z * step
-		state.wallPushSource = "rot-overlap"
-		state.wallResponseAmount = (state.wallResponseAmount or 0) + step
-		state.wallContactPart = rotContacts[1].instance.Name
-		state.wallContactDist = rotContacts[1].distance
-		if DebugFlags.read("WALL_LOG") then
-			rotationOverlapPushes += 1
-		end
-	end
-	if stuck then
-		local probeOffset = MathUtil.yawRotate(stats.KartCenter, state.yaw)
-		local probeCF = CFrame.new(newX + probeOffset.X, state.position.Y + probeOffset.Y, newZ + probeOffset.Z) * CFrame.fromOrientation(0, state.yaw, 0)
-		local probeSz = Vector3.new(halfL * 2, halfH * 2, halfW * 2)
-		local parts = workspace:GetPartBoundsInBox(probeCF, probeSz, overlapParams)
-		logOverlapStuck("rotation-clip", state, surface, parts)
-		wallStuck = true
 	end
 
 	if DebugFlags.read("WALL_LOG") and (state.wallHitFlag or prevWallHitFlag) then
-		local snormal = sweep.planeNormal
-		local mvMag = motionVec.Magnitude
-		local tmMag = math.sqrt(totalMove.X * totalMove.X + totalMove.Z * totalMove.Z)
-		local slipDeg = math.deg(MathUtil.shortestArcDelta(state.yaw, state.velDirAngle))
 		local wn = wallNormal or Vector3.zero
 		print(string.format(
-			"[WALL] tick=%d branch=%s prevFlag=%s preOv=%d sweepHit=%s sweepDist=%.3f n=(%.2f,%.2f,%.2f) postOv=%d wallN=(%.2f,%.2f) thr=%s brk=%s steer=%.2f v=%.2f motionMag=%.3f totalMoveMag=%.3f tOvPush=%d rOvPush=%d rOvWalls=%d yawBase=%.3f yawRate=%.3f override=%s yawDelta(deg)=%.3f yaw(deg)=%.2f velDir(deg)=%.2f slip(deg)=%.2f",
+			"[WALL] tick=%d prevFlag=%s wallHit=%s ceiling=%s wallN=(%.2f,%.2f) thr=%s steer=%.2f v=%.2f motionMag=%.3f totalMoveMag=%.3f yawBase=%.3f yawRate=%.3f override=%s yaw(deg)=%.2f velDir(deg)=%.2f",
 			input.tick,
-			wallBranch,
 			tostring(prevWallHitFlag),
-			preWallCount,
-			tostring(sweep.hit),
-			if sweep.hit then sweep.distance else -1,
-			snormal.X, snormal.Y, snormal.Z,
-			postOverlapWalls,
+			tostring(moveRes.wallHit),
+			tostring(moveRes.ceilingHit),
 			wn.X, wn.Z,
 			tostring(input.throttle),
-			tostring(input.brake),
 			input.steer,
 			state.velocity,
-			mvMag,
-			tmMag,
-			translationOverlapPushes,
-			rotationOverlapPushes,
-			rotationOverlapWalls,
+			motionVec.Magnitude,
+			math.sqrt(totalMove.X * totalMove.X + totalMove.Z * totalMove.Z),
 			yawRateBase,
 			yawRate,
 			tostring(wallOverrideFired),
-			math.deg(state.yaw - yawBeforeRotate),
 			math.deg(state.yaw),
-			math.deg(state.velDirAngle),
-			slipDeg
+			math.deg(state.velDirAngle)
 		))
 	end
 
 	-- Velocity = horizontal motion projected onto the live velDirAngle. The slide
-	-- snap above preserves slide magnitude; head-on collapse (totalMove := 0) drops
-	-- velocity to 0; a clean tick is identity (velDirAngle == forwardPre).
+	-- snap above preserves slide magnitude; a head-on hit leaves near-zero
+	-- displacement so velocity dies naturally; a clean tick is identity.
 	local horizMove = Vector3.new(totalMove.X, 0, totalMove.Z)
 	local forwardForVelocity = forwardFromYaw(state.velDirAngle)
 	state.velocity = horizMove:Dot(forwardForVelocity) / dt

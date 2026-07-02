@@ -2,21 +2,20 @@
 -- Copyright (c) 2026 Catalinz9. All Rights Reserved. Part of the proprietary kart system -- unauthorized use prohibited. See LICENSE.
 --@title: WallProbe
 --[[@description:
-	Ray-based wall detection: cast short rays around the kart's footprint and read
-	each one's real collision surface + normal (no AABB envelopes or per-part
-	classification). Rays are sampled at multiple points per face plus the four
-	corners, across two height bands (waist + lower body), so thin posts and short
-	walls aren't missed; the near-flat floor normal is rejected by isWallNormal.
-	Each ray's `penetration` = reach - hit distance, so depenetration pushes out by
-	the real depth. Directions are kart-local; rays share the integrator's
-	RaycastParams (kart + driver excluded). Contacts feed the slide/depenetration
-	pipeline directly.
+	Depenetration probe. The collide-and-slide sweep (Wallcast.moveAndSlide) keeps
+	the body out of geometry in normal motion, but shapecasts can't see parts they
+	START inside — rotation can embed a corner, abilities can teleport into walls.
+	This casts 8 short rays (4 faces + 4 corners) at chassis height and reports
+	real penetrations so the caller can push back out. Only steep, untagged
+	surfaces count; run it only while in wall contact.
 ]]
 
-local Types = require(script.Parent.Parent.Parent.Types)
+local CollectionService = game:GetService("CollectionService")
+
 local KartConfigs = require(script.Parent.Parent.Parent.Config.KartConfigs)
 local WallClassify = require(script.Parent.WallClassify)
 local MathUtil = require(script.Parent.Parent.Parent.Util.MathUtil)
+local SimViz = require(script.Parent.SimViz)
 
 export type Contact = {
 	position: Vector3,
@@ -31,182 +30,85 @@ export type Contact = {
 
 local WallProbe = {}
 
--- Margin past the kart envelope. Lets the probe find walls "just touching"
--- the kart (within this many studs of the body edge). Bigger -> reacts to
--- walls slightly farther away; smaller -> only reacts when truly contacting.
--- 1.0 (legacy) was too generous, especially on diagonal rays: a wall ~1 stud
--- past the body corner registered and the slide logic killed velocity. 0.3
--- keeps a small forward-detection margin without grabbing walls that aren't
--- actually touching the kart.
-local CONTACT_MARGIN = 0.3
-
--- Lateral sample rays cast across each of the kart's four faces. 3 = a ray at
--- each face's center and near each end, so a thin object pressed against any
--- part of a face is crossed by a nearby sample. Raise for finer coverage of
--- razor-thin geometry at more raycast cost; 1 collapses back to the old
--- one-ray-per-face behavior.
-local FACE_SAMPLES = 3
--- Samples span this fraction of the half-face out to each side (0.85 ≈ reaches
--- close to the corners, which the diagonal rays also cover).
-local FACE_SPAN = 0.85
--- Low probe band sits this fraction of the kart half-height below center, so
--- short walls (top below the waist plane) are still crossed by a ray. The
--- floor itself is rejected by the normal-angle test, so sitting low is safe.
-local LOW_BAND_DROP_FRAC = 0.7
+-- Margin past the kart envelope. Small: this probe exists to escape real
+-- penetration, not to detect nearby walls (the sweep does that).
+local CONTACT_MARGIN = 0.05
 
 local forwardFromYaw = MathUtil.forwardFromYaw
-
-type RaySpec = { offX: number, offZ: number, dir: Vector3, reach: number }
-
--- Build the per-face + per-corner ray specs in the kart's yaw frame. `off` is a
--- lateral origin offset from the kart center (along the face tangent); `reach`
--- is the distance from that origin to the kart edge along `dir`.
-local function buildSpecs(yaw: number, halfL: number, halfW: number): { RaySpec }
-	local fwd = forwardFromYaw(yaw)
-	local right = Vector3.new(fwd.Z, 0, -fwd.X)
-	local diag = math.sqrt(halfL * halfL + halfW * halfW)
-	local specs: { RaySpec } = {}
-
-	-- One face: outward normal `nrm`, reach to that face, sampled across the
-	-- perpendicular tangent `tan` (half-span `halfT`).
-	local function addFace(nrm: Vector3, reach: number, tan: Vector3, halfT: number)
-		for i = 1, FACE_SAMPLES do
-			local s = if FACE_SAMPLES <= 1 then 0 else (-1 + 2 * (i - 1) / (FACE_SAMPLES - 1)) * FACE_SPAN
-			local off = tan * (s * halfT)
-			table.insert(specs, { offX = off.X, offZ = off.Z, dir = nrm, reach = reach })
-		end
-	end
-
-	-- Front / back faces sampled across width; left / right across length.
-	addFace(fwd, halfL, right, halfW)
-	addFace(-fwd, halfL, right, halfW)
-	addFace(right, halfW, fwd, halfL)
-	addFace(-right, halfW, fwd, halfL)
-
-	-- Corner diagonals from the center catch posts sitting exactly at a corner.
-	local diagFR = (fwd + right).Unit
-	local diagFL = (fwd - right).Unit
-	local diagBR = (right - fwd).Unit
-	local diagBL = (-fwd - right).Unit
-	table.insert(specs, { offX = 0, offZ = 0, dir = diagFR, reach = diag })
-	table.insert(specs, { offX = 0, offZ = 0, dir = diagFL, reach = diag })
-	table.insert(specs, { offX = 0, offZ = 0, dir = diagBR, reach = diag })
-	table.insert(specs, { offX = 0, offZ = 0, dir = diagBL, reach = diag })
-
-	return specs
-end
 
 function WallProbe.probe(
 	kartPosition: Vector3,
 	yaw: number,
 	stats: KartConfigs.Stats,
-	rcParams: RaycastParams,
-	groundY: number?,
-	groundInstance: Instance?
+	rcParams: RaycastParams
 ): { Contact }
 	local halfL = stats.KartHalfLength
 	local halfW = stats.KartHalfWidth
-	local specs = buildSpecs(yaw, halfL, halfW)
-
-	-- Two horizontal bands: body center + lower body. The low band sits a
-	-- fraction of the half-height below center so short walls (top below the
-	-- waist plane) are still crossed by a ray. Use the CHASSIS half-height (Body
-	-- part) not the full-model OBB, so a tall antenna/flag/spoiler can't drop the
-	-- band onto curb height and start bonking curbs.
-	local halfHeightForBand = stats.ChassisHalfHeight or stats.KartHalfHeight
-	local lowDrop = math.max(0, halfHeightForBand * LOW_BAND_DROP_FRAC)
-	local centerY = kartPosition.Y
-	local bandYs = { centerY }
-	if lowDrop > 0.3 then
-		local lowBandY = centerY - lowDrop
-		-- Keep the low band ON the chassis, never below the road: a kart whose
-		-- bounding box is tall (flag / antenna inflating KartHalfHeight) could
-		-- otherwise drop it underground and probe the floor slab's underside.
-		-- groundY is nil while airborne — then the kart is above any floor and
-		-- the unclamped lower-body band is correct.
-		if groundY then
-			lowBandY = math.max(lowBandY, groundY + 0.5)
-		end
-		if lowBandY < centerY - 0.3 then
-			table.insert(bandYs, lowBandY)
-		end
-	end
+	-- Rays cast in the wall band (body bottom + STEP_CLIMB, kart-anchored) so
+	-- sub-climb geometry — curbs, ramp end-caps, the next platform's side face
+	-- at a crest — can never register as something to push out of.
+	local bodyBottomY = kartPosition.Y - (stats.ChassisHalfHeight or stats.KartHalfHeight)
+	local bandY = math.min(
+		bodyBottomY + WallClassify.STEP_CLIMB_HEIGHT + 0.25,
+		kartPosition.Y + stats.KartHalfHeight - 0.25
+	)
+	local origin = Vector3.new(kartPosition.X, bandY, kartPosition.Z)
+	local fwd = forwardFromYaw(yaw)
+	local right = Vector3.new(fwd.Z, 0, -fwd.X)
+	local diag = math.sqrt(halfL * halfL + halfW * halfW)
+	local specs: { { dir: Vector3, reach: number } } = {
+		{ dir = fwd, reach = halfL },
+		{ dir = -fwd, reach = halfL },
+		{ dir = right, reach = halfW },
+		{ dir = -right, reach = halfW },
+		{ dir = (fwd + right).Unit, reach = diag },
+		{ dir = (fwd - right).Unit, reach = diag },
+		{ dir = (right - fwd).Unit, reach = diag },
+		{ dir = (-fwd - right).Unit, reach = diag },
+	}
 
 	local contacts: { Contact } = {}
-	for _, bandY in bandYs do
-		for _, spec in specs do
-			local origin = Vector3.new(kartPosition.X + spec.offX, bandY, kartPosition.Z + spec.offZ)
-			local len = spec.reach + CONTACT_MARGIN
-			local result = workspace:Raycast(origin, spec.dir * len, rcParams)
-			if result and WallClassify.isWall(result.Normal, result.Instance, groundY)
-				and WallClassify.isLocalWall(result.Instance, result.Position, groundY, rcParams)
-			then
-				table.insert(contacts, {
-					position = result.Position,
-					normal = result.Normal,
-					distance = result.Distance,
-					instance = result.Instance,
-					direction = spec.dir,
-					penetration = math.max(0, spec.reach - result.Distance),
-				})
+	for _, spec in specs do
+		local result = workspace:Raycast(origin, spec.dir * (spec.reach + CONTACT_MARGIN), rcParams)
+		if result
+			and result.Normal.Y < WallClassify.MAX_DRIVE_NORMAL_Y
+			and result.Normal.Y > WallClassify.MIN_WALL_NORMAL_Y
+			and not CollectionService:HasTag(result.Instance, WallClassify.ROAD_SURFACE_TAG)
+			and not CollectionService:HasTag(result.Instance, WallClassify.RAMP_TAG)
+			and not CollectionService:HasTag(result.Instance, WallClassify.KART_PROBE_TAG)
+		then
+			table.insert(contacts, {
+				position = result.Position,
+				normal = result.Normal,
+				distance = result.Distance,
+				instance = result.Instance,
+				direction = spec.dir,
+				penetration = math.max(0, spec.reach - result.Distance),
+			})
+			if SimViz.enabled() then
+				SimViz.arrow(result.Position, result.Normal * 2, SimViz.DEPEN,
+					string.format("pen=%.2f %s", math.max(0, spec.reach - result.Distance), result.Instance.Name))
 			end
 		end
 	end
 	return contacts
 end
 
--- Two contact normals belong to the same wall if their horizontal directions
--- are within ~32° of each other. Used to collapse the many ray hits a single
--- flat wall now produces (multi-origin probing) back into a count of DISTINCT
--- walls, which is what the slide/corner logic actually wants.
-local SAME_WALL_DOT = 0.85
-
--- Number of distinct walls in a contact set, by clustering horizontal normals.
--- A flat wall (every ray hit shares one normal) -> 1; an inside corner (two
--- faces) -> 2. The integrator keys "single wall vs corner" decisions off this,
--- NOT off the raw hit count (which the dense probe inflates).
-function WallProbe.distinctWallCount(contacts: { Contact }): number
-	local reps: { Vector3 } = {}
-	for _, c in contacts do
-		local nx, nz = c.normal.X, c.normal.Z
-		local m = math.sqrt(nx * nx + nz * nz)
-		if m < 1e-4 then continue end
-		nx, nz = nx / m, nz / m
-		local matched = false
-		for _, r in reps do
-			if r.X * nx + r.Z * nz >= SAME_WALL_DOT then
-				matched = true
-				break
-			end
-		end
-		if not matched then
-			table.insert(reps, Vector3.new(nx, 0, nz))
-		end
-	end
-	return #reps
-end
-
 -- Sum and normalize contact normals to a single horizontal outward direction.
--- Returns nil if no contacts or the sum degenerates (e.g. wedged between two
--- opposed walls). The second return is the DISTINCT-WALL count (see
--- distinctWallCount) — clustered, not raw hits — so a single flat wall still
--- reads as one wall under the multi-origin probe and the single-wall slide
--- speed-preservation path keeps firing.
+-- Returns nil if no contacts or the sum degenerates (wedged between opposed
+-- walls). Second return = contact count.
 function WallProbe.aggregateNormal(contacts: { Contact }): (Vector3?, number)
 	local sumX, sumZ = 0, 0
 	for _, c in contacts do
 		sumX += c.normal.X
 		sumZ += c.normal.Z
 	end
-	local count = WallProbe.distinctWallCount(contacts)
 	local mag = math.sqrt(sumX * sumX + sumZ * sumZ)
-	if mag < 1e-3 then return nil, count end
-	return Vector3.new(sumX / mag, 0, sumZ / mag), count
+	if mag < 1e-3 then return nil, #contacts end
+	return Vector3.new(sumX / mag, 0, sumZ / mag), #contacts
 end
 
 -- Deepest penetration across a contact set (studs). 0 when only grazing.
--- Drives depth-aware depenetration: push out by the real overlap so the kart
--- pops free in one tick instead of crawling out by a fixed sub-stud step.
 function WallProbe.maxPenetration(contacts: { Contact }): number
 	local m = 0
 	for _, c in contacts do

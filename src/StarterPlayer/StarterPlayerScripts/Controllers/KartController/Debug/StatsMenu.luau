@@ -129,6 +129,13 @@ local ROWS: { RowSpec } = {
 		help = "3D wall arrows + classified contact spheres. [X]",
 		defaultOn = false,
 	},
+	{
+		kind = "toggle",
+		attr = "Kart_WallViz",
+		label = "Solver Viz (sweep box)",
+		help = "Collide-and-slide: swept wall volume, motion (x10), hit normals (green=walkable red=wall cyan=ceiling), orange=depenetration.",
+		defaultOn = false,
+	},
 
 	{ kind = "header", label = "KART LOGS" },
 	{
@@ -157,6 +164,13 @@ local ROWS: { RowSpec } = {
 		attr = "Kart_WALLHIT_LOG",
 		label = "Wall-Hit Log",
 		help = "Wallcast.sweep hit prints.",
+		defaultOn = false,
+	},
+	{
+		kind = "toggle",
+		attr = "Kart_AIR_LOG",
+		label = "Air Log",
+		help = "Airborne momentum trace: takeoff/landing/wall re-aims + loud [AIR-FLIP] warns on direction changes. THE one for mid-air direction switches.",
 		defaultOn = false,
 	},
 	{

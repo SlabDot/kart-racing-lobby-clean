@@ -265,6 +265,11 @@ function Lifecycle.new(ctx: Context)
 		return inst
 	end
 
+	-- Bot kart instances (not in the Player-keyed ctx.karts) so server cast
+	-- filters exclude them too — without this, bots raycast into each other's
+	-- probes and read them as walls.
+	local botInsts: { [KartInstanceLike]: true } = {}
+
 	-- Refresh unstuck raycast filters to skip own + other kart geometry.
 	local function rebuildServerCastFilters(inst: KartInstanceLike)
 		local ignore: { Instance } = { inst.kartModel }
@@ -272,6 +277,9 @@ function Lifecycle.new(ctx: Context)
 			table.insert(ignore, inst.player.Character)
 		end
 		for _, other in ctx.karts do
+			if other ~= inst then table.insert(ignore, other.kartModel) end
+		end
+		for other in botInsts do
 			if other ~= inst then table.insert(ignore, other.kartModel) end
 		end
 		local rcp = RaycastParams.new()
@@ -293,6 +301,9 @@ function Lifecycle.new(ctx: Context)
 
 	local function refreshAllServerCastFilters(except: KartInstanceLike?)
 		for _, other in ctx.karts do
+			if other ~= except then rebuildServerCastFilters(other) end
+		end
+		for other in botInsts do
 			if other ~= except then rebuildServerCastFilters(other) end
 		end
 	end
@@ -492,13 +503,16 @@ function Lifecycle.new(ctx: Context)
 		local botMatchId = inst.kartModel:GetAttribute("MatchId")
 		inst.kartModel.Parent = MatchScene.kartsFolder(if typeof(botMatchId) == "string" then botMatchId else "")
 			or ctx.kartsFolder
+		botInsts[inst] = true
 		rebuildServerCastFilters(inst)
+		refreshAllServerCastFilters(inst)
 		return inst
 	end
 	self.spawnBotKart = spawnBotKart
 
 	local function destroyBotKart(inst: KartInstanceLike)
 		if not inst then return end
+		botInsts[inst] = nil
 		if inst.octreeNode then
 			inst.octreeNode:Destroy()
 			inst.octreeNode = nil

@@ -25,9 +25,6 @@ M.Steering = Steering
 M.DebugFlags = DebugFlags
 M.forwardFromYaw = MathUtil.forwardFromYaw
 
-M.CEILING_FLOOR_NORMAL_Y = 0.7
-M.SEAM_NORMAL_Y_DELTA = 0.01
-M.MOTION_FALLBACK_MIN_MAG = 1e-3
 M.KART_PROBE_TAG = WallClassify.KART_PROBE_TAG
 M.RAMP_TAG = WallClassify.RAMP_TAG
 M.WALL_RIDE_TAG = "WallRide"
@@ -52,30 +49,6 @@ function M.wallRideLogEnabled(): boolean
 	return workspace:GetAttribute("Kart_WallRideLog") == true
 end
 
-function M.logOverlapStuck(
-	context: string,
-	state: Types.KartState,
-	surface: Types.SurfaceInfo,
-	parts: { BasePart }
-)
-	if not DebugFlags.read("OVERLAP_LOG") then return end
-	warn(string.format("[Integrator] %s: overlap loop exhausted, kart still in overlap", context))
-	local n = surface.groundNormal or Vector3.zero
-	local names = {}
-	for _, p in parts do
-		table.insert(names, p.Name)
-	end
-	print(string.format(
-		"[OVERLAP-STUCK] context=%s drift=%s pos=(%.2f,%.2f,%.2f) yaw=%.3f normal=(%.3f,%.3f,%.3f) parts(%d)=[%s]",
-		context, tostring(state.drift),
-		state.position.X, state.position.Y, state.position.Z,
-		state.yaw,
-		n.X, n.Y, n.Z,
-		#parts,
-		table.concat(names, ",")
-	))
-end
-
 -- Per-iteration push distance for overlap-escape: deepest penetration in the
 -- contact set (+ skin), clamped to [WallOverlapPushDistance, WALL_PUSH_MAX_PER_ITER].
 function M.depenetrationStep(contacts, stats): number
@@ -94,29 +67,6 @@ function M.pushDirFromContacts(contacts, fallbackDir: Vector3): Vector3
 	local mag = math.sqrt(sumX * sumX + sumZ * sumZ)
 	if mag < 1e-3 then return fallbackDir end
 	return Vector3.new(sumX / mag, 0, sumZ / mag)
-end
-
--- Decide whether to drop a sweep hit. For ramp-tagged hits, slope-top
--- contacts drop only when motion is aligned with the slope's horizontal
--- axis. For everything else, the shared drive-angle threshold decides.
-function M.shouldDropSweepHit(instance: BasePart?, planeNormal: Vector3, motionVec: Vector3, groundY: number?): boolean
-	if instance and CollectionService:HasTag(instance, M.RAMP_TAG) then
-		if WallClassify.isWallNormal(planeNormal) then
-			return false
-		end
-		local slopeHoriz = Vector3.new(planeNormal.X, 0, planeNormal.Z)
-		if slopeHoriz.Magnitude < 1e-3 then
-			return true
-		end
-		local motionHoriz = Vector3.new(motionVec.X, 0, motionVec.Z)
-		if motionHoriz.Magnitude < 1e-3 then
-			return true
-		end
-		local alignment = math.abs(motionHoriz.Unit:Dot(slopeHoriz.Unit))
-		return alignment > 0.5
-	end
-	-- Drop if NOT a wall (normal angle + height above the kart's ground level).
-	return not WallClassify.isWall(planeNormal, instance, groundY)
 end
 
 return M

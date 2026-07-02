@@ -12,9 +12,14 @@
 	  STATE_LOG    end-of-tick state dump in Integrator
 	  PHASE_LOG    ground/landing/state prints (OR'd with workspace.KartGroundDebug)
 	  SLOPE_ENTRY  slope-entry/exit transition prints
-	  WALLHIT_LOG  Wallcast.sweep hit prints
+	  WALLHIT_LOG  moveAndSlide wall-hit prints
+	  WallViz      3D solver viz: swept wall volume + hit normals + depenetration
+	               (SimViz; also drawn by the server bot sim)
 	  STOP_LOG     fires when velocity drops >0.5 studs/sec in one tick with reason
 	               + contact info. THE ONE FOR "kart stuck, velocity dropped".
+	  AIR_LOG      airborne momentum trace (takeoff / wall re-aim / landing) +
+	               [AIR-FLIP] warns when the heading jumps >25 deg in one tick.
+	               THE ONE FOR "kart switched direction mid-air / on landing".
 ]]
 
 local DebugFlags = {}

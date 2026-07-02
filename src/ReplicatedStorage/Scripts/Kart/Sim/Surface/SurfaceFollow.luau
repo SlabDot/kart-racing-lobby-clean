@@ -14,6 +14,7 @@ local Types = require(script.Parent.Parent.Parent.Types)
 local KartConfigs = require(script.Parent.Parent.Parent.Config.KartConfigs)
 local SurfaceMaterials = require(script.Parent.SurfaceMaterials)
 local MathUtil = require(script.Parent.Parent.Parent.Util.MathUtil)
+local WallClassify = require(script.Parent.Parent.Wall.WallClassify)
 
 local ROAD_SURFACE_TAG = "RoadSurface"
 
@@ -44,6 +45,55 @@ end
 
 local forwardFromYaw = MathUtil.forwardFromYaw
 
+-- A down-ray hit landing this far above the chassis center is suspect: normal
+-- driving keeps ground below center, only steep ramps put a wheel above it.
+local SUSPECT_HIT_ABOVE = 0.5
+
+-- One wheel down-cast with ceiling validation. The ray origin sits startY studs
+-- above the kart, so under an overpass/barrier the origin can end up ABOVE the
+-- overhead part and the ray hits its TOP — the kart then snaps up onto it. When
+-- a hit lands above the chassis, an up-cast from chassis height checks for solid
+-- geometry in between; if found, re-cast from just below it to sample the real
+-- floor. Steep ramps keep their hit (the up-cast starts inside the ramp, which
+-- raycasts don't report, so nothing registers in between).
+local function castGroundRay(
+	x: number,
+	z: number,
+	rootPosition: Vector3,
+	startY: number,
+	probeLen: number,
+	stepCeilY: number,
+	rcParams: RaycastParams
+): RaycastResult?
+	local rootY = rootPosition.Y
+	local hit = workspace:Raycast(Vector3.new(x, rootY + startY, z), Vector3.new(0, -probeLen, 0), rcParams)
+	if hit and hit.Position.Y > rootY + SUSPECT_HIT_ABOVE then
+		local upHit = workspace:Raycast(Vector3.new(x, rootY, z), Vector3.new(0, startY, 0), rcParams)
+		if upHit and upHit.Position.Y < hit.Position.Y then
+			local newOriginY = upHit.Position.Y - 0.05
+			local bottomY = rootY + startY - probeLen
+			hit = workspace:Raycast(Vector3.new(x, newOriginY, z), Vector3.new(0, bottomY - newOriginY, 0), rcParams)
+		end
+	end
+	-- Wall-top rejection: a hit above the max climbable step (stepCeilY = road +
+	-- STEP_CLIMB_HEIGHT) must be reachable without crossing a wall face. If a
+	-- horizontal ray from the chassis toward the wheel column hits a wall-angle
+	-- surface first, the "ground" is the TOP of a barrier the kart is nosing
+	-- into — treat the wheel as missing. Blending such hits pumps groundY and
+	-- tilts the fitted plane hard side-to-side (the flip/pogo-on-barriers bug).
+	-- Steep ramps survive: the surface between chassis and wheel is drivable.
+	if hit and hit.Position.Y > stepCeilY then
+		local dx, dz = x - rootPosition.X, z - rootPosition.Z
+		if dx * dx + dz * dz > 1e-6 then
+			local occl = workspace:Raycast(Vector3.new(rootPosition.X, rootY, rootPosition.Z), Vector3.new(dx, 0, dz), rcParams)
+			if occl and WallClassify.isWallNormal(occl.Normal) then
+				return nil
+			end
+		end
+	end
+	return hit
+end
+
 function SurfaceFollow.sample(
 	rootPosition: Vector3,
 	yaw: number,
@@ -57,8 +107,8 @@ function SurfaceFollow.sample(
 	-- rootPosition.Y — important for spectators, where renderPos extrapolates
 	-- forward in XZ but keeps the broadcasted Y. On an ascending ramp a low origin
 	-- would start all 4 rays below the actual ground, miss, and reset chassis tilt
-	-- to flat. 15 studs covers ~70° slopes at 5-stud extrapolation while staying
-	-- below low overpasses / bridges.
+	-- to flat. 15 studs covers ~70° slopes at 5-stud extrapolation; overhead parts
+	-- inside that band are handled by castGroundRay's ceiling validation.
 	local START_Y = 15
 	local startY = START_Y
 	local probeLen = START_Y + stats.GroundProbeExtra
@@ -66,7 +116,6 @@ function SurfaceFollow.sample(
 	local rightDir = Vector3.new(fwd.Z, 0, -fwd.X)
 	local halfL = stats.KartHalfLength * WHEEL_RATIO
 	local halfW = stats.KartHalfWidth * WHEEL_RATIO
-	local down = Vector3.new(0, -probeLen, 0)
 
 	-- Look-ahead: sample where the kart WILL be next tick so on continuous
 	-- climbs/descents the rendered Y matches its forward position.
@@ -75,9 +124,10 @@ function SurfaceFollow.sample(
 	local lookAhead = velocity * stats.FixedDt * LOOK_AHEAD_TICKS
 	local lookOffset = motionDir * lookAhead
 
+	local stepCeilY = rootPosition.Y - stats.RestingYOffset * (sizeScale or 1)
+		+ WallClassify.STEP_CLIMB_HEIGHT + 0.1
 	local function castAt(p: Vector3): RaycastResult?
-		local o = Vector3.new(p.X, rootPosition.Y + startY, p.Z)
-		return workspace:Raycast(o, down, rcParams)
+		return castGroundRay(p.X, p.Z, rootPosition, startY, probeLen, stepCeilY, rcParams)
 	end
 
 	local flH = castAt(rootPosition + lookOffset + fwd * halfL - rightDir * halfW)
@@ -87,12 +137,14 @@ function SurfaceFollow.sample(
 
 	-- Average available hits for body Y. Airborne = all 4 miss.
 	local sumY, count = 0, 0
+	local minY = math.huge
 	local lastHit: RaycastResult? = nil
 	for _, h in { flH, frH, blH, brH } :: { RaycastResult? } do
 		if h then
 			sumY += h.Position.Y
 			count += 1
 			lastHit = h
+			if h.Position.Y < minY then minY = h.Position.Y end
 		end
 	end
 	if count == 0 then return emptySurface() end
@@ -161,6 +213,7 @@ function SurfaceFollow.sample(
 	return {
 		onGround = touching,
 		groundY = groundY,
+		footprintLowY = minY,
 		groundNormal = groundNormal,
 		instance = instance,
 		speedMult = speedMult,
@@ -227,7 +280,6 @@ function SurfaceFollow.sampleSuspension(
 	local rightDir = Vector3.new(fwd.Z, 0, -fwd.X)
 	local halfL = stats.KartHalfLength * WHEEL_RATIO
 	local halfW = stats.KartHalfWidth * WHEEL_RATIO
-	local down = Vector3.new(0, -probeLen, 0)
 
 	-- FL, FR, BL, BR — indices match wheelY[1..4].
 	local offsets = {
@@ -237,15 +289,17 @@ function SurfaceFollow.sampleSuspension(
 		-fwd * halfL + rightDir * halfW,
 	}
 
+	local stepCeilY = rootPosition.Y - stats.RestingYOffset * (sizeScale or 1)
+		+ WallClassify.STEP_CLIMB_HEIGHT + 0.1
 	local function castAt(p: Vector3): RaycastResult?
-		local o = Vector3.new(p.X, rootPosition.Y + START_Y, p.Z)
-		return workspace:Raycast(o, down, rcParams)
+		return castGroundRay(p.X, p.Z, rootPosition, START_Y, probeLen, stepCeilY, rcParams)
 	end
 
 	local holdMax = stats.WheelHoldMaxTicks
 	local liveHits: { RaycastResult? } = { nil, nil, nil, nil }
 	local livePos: { Vector3? } = { nil, nil, nil, nil }
 	local sumY, count = 0, 0
+	local minY = math.huge
 	for i = 1, 4 do
 		local hit = castAt(rootPosition + offsets[i])
 		local usableY: number? = nil
@@ -264,6 +318,7 @@ function SurfaceFollow.sampleSuspension(
 		if usableY ~= nil then
 			sumY += usableY
 			count += 1
+			if usableY < minY then minY = usableY end
 		end
 	end
 
@@ -321,6 +376,7 @@ function SurfaceFollow.sampleSuspension(
 		onGround = touching,
 		groundY = footprintGroundY,
 		footprintGroundY = footprintGroundY,
+		footprintLowY = minY,
 		predictedGroundY = predictedGroundY,
 		partialHit = partialHit,
 		groundNormal = groundNormal,

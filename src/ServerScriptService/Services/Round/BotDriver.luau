@@ -41,6 +41,7 @@ local TARGET_SPEED = 42 -- studs/s cruise; throttle releases above it so bots ar
 local CAST_EVERY = 3.0 -- seconds floor between bot ability casts (real Cooldown wins if larger)
 local STARTUP_GRACE = 10 -- seconds at the start of a race before bots may cast (no instant-spam)
 local MAX_TICKS_PER_FRAME = 4 -- sim catch-up cap per Heartbeat, mirrors OwnKartView
+local BROADCAST_HZ = 20 -- bot pose stream rate; RemoteKartView interpolates between updates
 local STUCK_TICKS = 90 -- fixed steps (~1.5s) of no progress → skip a waypoint + nudge
 local FALL_BELOW = 90 -- studs under the lowest checkpoint → recover to current waypoint
 
@@ -56,6 +57,8 @@ type Bot = {
 	stuck: number,
 	lastDir: Vector3,
 	locked: boolean,
+	lastSend: number,
+	lastSteer: number,
 }
 
 local bots: { Bot } = {}
@@ -178,6 +181,8 @@ local function addBot(layer: string, cf: CFrame, locked: boolean)
 		stuck = 0,
 		lastDir = forwardFromYaw(yaw),
 		locked = locked,
+		lastSend = 0,
+		lastSteer = 0,
 	})
 end
 
@@ -218,10 +223,13 @@ local function recover(b: Bot)
 	b.stuck = 0
 end
 
--- One fixed sim step for one bot: real Tick.run, then write pose + stream it. A locked bot still runs
--- the sim but with neutral, braked input — so it ground-snaps and SITS on its pad exactly like a held
--- player (no driving, no drift), instead of hovering frozen at its spawn height.
-local function stepBot(b: Bot, remote: any)
+-- One fixed sim step for one bot: real Tick.run only — pose write + streaming
+-- happen once per Heartbeat in writeBot (a catch-up frame running 2-4 substeps
+-- would otherwise PivotTo/stream each one; only the last pose matters). A locked
+-- bot still runs the sim but with neutral, braked input — so it ground-snaps and
+-- SITS on its pad exactly like a held player (no driving, no drift), instead of
+-- hovering frozen at its spawn height.
+local function stepBot(b: Bot)
 	local inst = b.inst
 	if not (inst.kartModel.Parent and inst.rootPart.Parent) then
 		return
@@ -233,6 +241,7 @@ local function stepBot(b: Bot, remote: any)
 	end
 
 	local steer = if b.locked then 0 else aiSteer(b)
+	b.lastSteer = steer
 	b.tick += 1
 	local input = {
 		tick = b.tick,
@@ -265,6 +274,15 @@ local function stepBot(b: Bot, remote: any)
 	else
 		b.stuck = 0
 	end
+end
+
+-- Per-Heartbeat pose write + throttled stream, after all of this frame's substeps.
+local function writeBot(b: Bot, remote: any, now: number)
+	local inst = b.inst
+	if not (inst.kartModel.Parent and inst.rootPart.Parent) then
+		return
+	end
+	local state = inst.state
 
 	-- Authoritative pose write (yaw-only), same as Inbound does for a human driver.
 	local model = inst.kartModel
@@ -276,10 +294,11 @@ local function stepBot(b: Bot, remote: any)
 	model:SetAttribute("DriftTier", state.driftTier)
 
 	-- Stream pose so every client's RemoteKartView interpolates it (the exact shape the kart
-	-- owner's client sends in KartService/Net/Inbound).
-	if remote then
+	-- owner's client sends in KartService/Net/Inbound), throttled to BROADCAST_HZ.
+	if remote and now - b.lastSend >= 1 / BROADCAST_HZ then
+		b.lastSend = now
 		b.seq += 1
-		remote:FireAllClients(b.ownerId, state.position, state.yaw, state.velocity, steer, state.collidedThisTick, b.seq, os.clock())
+		remote:FireAllClients(b.ownerId, state.position, state.yaw, state.velocity, b.lastSteer, state.collidedThisTick, b.seq, now)
 	end
 end
 
@@ -351,13 +370,20 @@ local function ensureRunning()
 		end
 		local fixedDt = bots[1].inst.stats.FixedDt or (1 / 60)
 		accumulator = math.min(accumulator + dt, fixedDt * MAX_TICKS_PER_FRAME)
+		local stepped = false
 		while accumulator >= fixedDt do
 			accumulator -= fixedDt
+			stepped = true
 			for _, b in bots do
-				stepBot(b, remote)
+				stepBot(b)
 			end
 		end
 		local now = os.clock()
+		if stepped then
+			for _, b in bots do
+				writeBot(b, remote, now)
+			end
+		end
 		for _, b in bots do
 			if not b.locked and b.abilityId and now >= b.nextCast then
 				-- Respect the ability's real cooldown (CAST_EVERY is just a floor), so bots don't spam

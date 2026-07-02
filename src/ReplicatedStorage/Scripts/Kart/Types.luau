@@ -228,6 +228,10 @@ export type SurfaceInfo = {
 	footprintGroundY: number?,
 	predictedGroundY: number?,
 	partialHit: boolean?,
+	-- Lowest wheel hit: the true road level while wheels straddle a step/slope.
+	-- Wall classification anchors its band here (the groundY average pumps up and
+	-- down while straddling, which would flicker wall-vs-step).
+	footprintLowY: number?,
 	instance: Instance?,
 	speedMult: number,
 	accelMult: number,

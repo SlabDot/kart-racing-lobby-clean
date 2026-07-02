@@ -55,7 +55,9 @@ export type Net = {
 }
 
 local World: World = {
-	Gravity = 80,
+	-- Studs/s². Roblox default is 196.2; 80 read as moon-floaty. Raise toward
+	-- ~196 for heavier falls, lower for longer ramp jumps.
+	Gravity = 140,
 	-- Slope threshold for the air-branch ramp launch (upward verticalVel when
 	-- leaving a sloped surface): high enough that bumpy road doesn't launch.
 	MinRampAngle = math.rad(35),
