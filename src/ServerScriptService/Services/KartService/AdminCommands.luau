@@ -193,12 +193,22 @@ local function cmdListAbilities(deps: Deps, player: Player, _args: { string })
 	end
 end
 
--- Match isolation sim (see Services/Round/MatchDebug). Spawns fake matchmaking: N matches each
--- with M ability-casting bots; you join match 1. You should see/feel only YOUR match's bots.
--- /matchmaking <matches> <bots> [exclude]  — add "exclude" (or nojoin / watch / -x) to spawn
--- bot-only matches and stay OUT of them (spectate with V instead of racing).
+-- Match isolation sim (see Services/Round/MatchDebug). Two forms:
+--   /matchmaking <format>            — start ONE real match of that format, bots filling the teams:
+--                                      1v1 / 2v2 / 3v3 / 5v5 / 1v1v1 / ffa / ffa8 …
+--   /matchmaking <matches> <bots> [exclude]  — N concurrent bot matches for isolation testing;
+--                                      add "exclude" (or nojoin / watch / -x) to stay OUT and spectate.
 local function cmdMatchmaking(_deps: Deps, player: Player, args: { string })
 	local MatchDebug = require(ServerScriptService.Services.Round.MatchDebug)
+
+	-- Format form: /matchmaking 2v2 / ffa / 1v1v1 …
+	local sizes = args[1] and MatchDebug.parseFormat(args[1])
+	if sizes then
+		MatchDebug.matchmakeFormat(player, sizes)
+		print(string.format("%s /matchmaking %s", tag(player), MatchDebug.formatName(sizes)))
+		return
+	end
+
 	local matches = tonumber(args[1]) or 2
 	local bots = tonumber(args[2]) or 3
 	local exclude = false

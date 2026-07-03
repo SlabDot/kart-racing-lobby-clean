@@ -1,0 +1,380 @@
+--@title: ScoreboardController
+--[[@description: Hold Tab in a match (or while spectating one) for the authored scoreboard. Two
+	boards under StarterGui.Match: Scoreboard (two teams — your side vs the enemy) and ScoreboardSolo
+	(one centered column titled "SCOREBOARD", for solo / free-for-all). The controller picks which by
+	the match's team count. Each row: headshot, display name, @username, Place / Laps, and a Ping
+	signal meter — all read live off the kart attributes the server stamps (LapTracker), so they work
+	for racers and spectators alike. Owns Tab only while in a match/spectate; the normal player list
+	stays in the lobby. Client-only. ]]
+
+local Players = game:GetService("Players")
+local UserInputService = game:GetService("UserInputService")
+local StarterGui = game:GetService("StarterGui")
+local RunService = game:GetService("RunService")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+
+local MatchScene = require(ReplicatedStorage.Scripts.MatchScene)
+
+local ScoreboardController = {}
+
+local player = Players.LocalPlayer
+
+local ROWS_PER_TEAM = 5
+local REFRESH = 0.3
+
+type Entry = {
+	userId: number,
+	name: string,
+	user: string?,
+	teamId: string?,
+	place: number?,
+	lap: number,
+	lapGoal: number?,
+	ping: number?,
+}
+
+-- A bound scoreboard variant. enemyContent is nil on the solo board (it has no enemy column).
+type Board = {
+	gui: ScreenGui,
+	localContent: Frame,
+	localTitle: Instance,
+	enemyContent: Frame?,
+}
+
+local teamBoard: Board?
+local soloBoard: Board?
+local ready = false
+local isOpen = false
+
+local function headshot(userId: number): string
+	return `rbxthumb://type=AvatarHeadShot&id={userId}&w=150&h=150`
+end
+
+-- Set a Title+Shadow pair (shadow sits behind and must carry the same text). `mainName` is the
+-- foreground label — "Title" for stat/caption cells, "DisplayName" for the name block.
+local function setText(frame: Instance, mainName: string, text: string)
+	local main = frame:FindFirstChild(mainName)
+	if main and main:IsA("TextLabel") then
+		main.Text = text
+	end
+	local shadow = frame:FindFirstChild("Shadow")
+	if shadow and shadow:IsA("TextLabel") then
+		shadow.Text = text
+	end
+end
+
+local function findGui(pg: Instance, name: string, wait: boolean): ScreenGui?
+	local deadline = os.clock() + (if wait then 10 else 0)
+	repeat
+		for _, d in pg:GetDescendants() do
+			if d:IsA("ScreenGui") and d.Name == name then
+				return d :: ScreenGui
+			end
+		end
+		if not wait then
+			return nil
+		end
+		task.wait(0.1)
+	until os.clock() >= deadline
+	return nil
+end
+
+local function ensureHeadshot(row: Frame): ImageLabel
+	local inner = row.Base.PlayerHeadshot.Inner
+	local img = inner:FindFirstChild("Headshot") :: ImageLabel?
+	if not img then
+		img = Instance.new("ImageLabel")
+		img.Name = "Headshot"
+		img.BackgroundTransparency = 1
+		img.Size = UDim2.fromScale(1, 1)
+		img.ScaleType = Enum.ScaleType.Crop
+		img.ZIndex = 3
+		local corner = Instance.new("UICorner")
+		corner.CornerRadius = UDim.new(1, 0)
+		corner.Parent = img
+		img.Parent = inner
+	end
+	return img :: ImageLabel
+end
+
+-- The match the local player is in (racing) or, failing that, the one being spectated.
+local function activeMatchId(): string?
+	local mid = player:GetAttribute("MatchId")
+	if typeof(mid) == "string" and mid ~= "" then
+		return mid
+	end
+	local vid = player:GetAttribute("ViewMatchId")
+	if typeof(vid) == "string" and vid ~= "" then
+		return vid
+	end
+	return nil
+end
+
+-- Karts spawn on the grid only once Loading starts — i.e. after the map vote AND kart/ability
+-- selection. Gating on their existence keeps Tab dead during Voting/Selection (nothing to show yet)
+-- and works for spectators too, who never receive the per-match RoundPhase remote.
+local function gridReady(matchId: string): boolean
+	local kf = MatchScene.kartsFolder(matchId)
+	if not kf then
+		return false
+	end
+	for _, k in kf:GetChildren() do
+		if k:IsA("Model") then
+			return true
+		end
+	end
+	return false
+end
+
+-- Ping = a 3-bar signal meter (authored Ping.Icon.Low/Mid/High, ascending). Light Low→Mid→High by
+-- quality and tint the lit bars green/orange/red; unlit bars go dim. Thresholds are ms.
+local PING_GOOD = Color3.fromRGB(85, 220, 120)
+local PING_OK = Color3.fromRGB(240, 190, 70)
+local PING_BAD = Color3.fromRGB(235, 90, 90)
+local PING_OFF = Color3.fromRGB(58, 63, 78)
+local PING_BARS = { "Low", "Mid", "High" }
+
+local function pingLevel(ping: number?): (number, Color3)
+	if not ping then
+		return 0, PING_OFF
+	elseif ping <= 100 then
+		return 3, PING_GOOD
+	elseif ping <= 200 then
+		return 2, PING_OK
+	end
+	return 1, PING_BAD
+end
+
+local function setPing(cell: Instance, ping: number?)
+	local icon = cell:FindFirstChild("Icon")
+	if not icon then
+		return
+	end
+	local lit, color = pingLevel(ping)
+	for i, name in PING_BARS do
+		local bar = icon:FindFirstChild(name)
+		if bar and bar:IsA("Frame") then
+			bar.BackgroundColor3 = if i <= lit then color else PING_OFF
+		end
+	end
+end
+
+local function matchEntries(matchId: string): { Entry }
+	local out: { Entry } = {}
+	local kf = MatchScene.kartsFolder(matchId)
+	if not kf then
+		return out
+	end
+	for _, k in kf:GetChildren() do
+		if not k:IsA("Model") then
+			continue
+		end
+		local oid = k:GetAttribute("OwnerUserId")
+		local isBot = k:GetAttribute("SimBot") == true
+		local uid = if typeof(oid) == "number" then oid :: number else 0
+		local p = uid > 0 and Players:GetPlayerByUserId(uid)
+		local ping = tonumber(k:GetAttribute("Ping"))
+		if isBot then
+			ping = 100 -- bots have no real connection; show a normal-looking signal
+		elseif uid == player.UserId and not ping then
+			ping = math.floor(player:GetNetworkPing() * 1000 + 0.5) -- our own, before the first server stamp
+		end
+		table.insert(out, {
+			userId = uid,
+			name = if p then p.DisplayName elseif isBot then "Bot" else "Racer",
+			user = if p then p.Name else nil,
+			teamId = k:GetAttribute("TeamId"),
+			place = tonumber(k:GetAttribute("Place")),
+			lap = tonumber(k:GetAttribute("Lap")) or 0,
+			lapGoal = tonumber(k:GetAttribute("LapGoal")),
+			ping = ping,
+		})
+	end
+	return out
+end
+
+local function byPlace(a: Entry, b: Entry): boolean
+	local pa = a.place or math.huge
+	local pb = b.place or math.huge
+	if pa ~= pb then
+		return pa < pb
+	end
+	return a.name < b.name
+end
+
+-- Exactly two teams → your team left, the rest right. Anything else (free-for-all, solo) → one list.
+local function splitTeams(entries: { Entry }): ({ Entry }, { Entry }?)
+	local ids: { string } = {}
+	local seen: { [string]: boolean } = {}
+	for _, e in entries do
+		local t = e.teamId or "?"
+		if not seen[t] then
+			seen[t] = true
+			table.insert(ids, t)
+		end
+	end
+	if #ids ~= 2 then
+		return entries, nil
+	end
+	table.sort(ids)
+	local myKart = MatchScene.findByOwner(player.UserId)
+	local myTeam = myKart and myKart:GetAttribute("TeamId")
+	local leftId = if myTeam == ids[1] or myTeam == ids[2] then myTeam else ids[1]
+	local left, right = {}, {}
+	for _, e in entries do
+		table.insert((if e.teamId == leftId then left else right), e)
+	end
+	return left, right
+end
+
+local function fillRow(row: Frame, e: Entry)
+	row.Visible = true
+	local base = row.Base
+	ensureHeadshot(row).Image = if e.userId > 0 then headshot(e.userId) else ""
+	setText(base.Users.DisplayName, "DisplayName", e.name)
+	;(base.Users.User :: TextLabel).Text = if e.user then "@" .. e.user else ""
+	setText(base.Stats.Place, "Title", if e.place then "#" .. e.place else "—")
+	setText(base.Stats.Laps, "Title", if e.lapGoal then `{e.lap}/{e.lapGoal}` else tostring(e.lap))
+	setPing(base.Stats.Ping, e.ping)
+end
+
+local function fillTeam(content: Frame, list: { Entry })
+	table.sort(list, byPlace)
+	for i = 1, ROWS_PER_TEAM do
+		local row = content:FindFirstChild("LB" .. i) :: Frame?
+		if row then
+			if list[i] then
+				fillRow(row, list[i])
+			else
+				row.Visible = false
+			end
+		end
+	end
+end
+
+local function setBoardEnabled(board: Board?, on: boolean)
+	if board then
+		board.gui.Enabled = on
+	end
+end
+
+local function populate(matchId: string)
+	local left, right = splitTeams(matchEntries(matchId))
+	local teamed = right ~= nil
+	local board = if teamed then teamBoard else (soloBoard or teamBoard)
+	if not board then
+		return
+	end
+
+	setText(board.localTitle, "Title", if teamed then "YOUR TEAM" else "SCOREBOARD")
+	fillTeam(board.localContent, left)
+	if teamed and right and board.enemyContent then
+		fillTeam(board.enemyContent, right)
+	end
+
+	-- Show only the chosen board.
+	setBoardEnabled(teamBoard, board == teamBoard)
+	setBoardEnabled(soloBoard, board == soloBoard)
+end
+
+function ScoreboardController.show()
+	if isOpen or not ready then
+		return
+	end
+	local mid = activeMatchId()
+	if not mid or not gridReady(mid) then
+		return -- only after the grid spawns (past voting/selection); nothing to show before that
+	end
+	isOpen = true
+	populate(mid)
+end
+
+function ScoreboardController.hide()
+	if not isOpen then
+		return
+	end
+	isOpen = false
+	setBoardEnabled(teamBoard, false)
+	setBoardEnabled(soloBoard, false)
+end
+
+-- Own Tab only while in a match/spectate (disable the core player list so Tab reaches us); restore it
+-- — and close the board — back in the lobby.
+local function refreshContext()
+	local active = ready and activeMatchId() ~= nil
+	pcall(function()
+		StarterGui:SetCoreGuiEnabled(Enum.CoreGuiType.PlayerList, not active)
+	end)
+	if not active then
+		ScoreboardController.hide()
+	end
+end
+
+local function cacheBoard(g: ScreenGui): Board
+	local main = g:WaitForChild("Main")
+	return {
+		gui = g,
+		localContent = main:WaitForChild("ContentLocalTeam") :: Frame,
+		localTitle = main:WaitForChild("LocalTeamHeader"):WaitForChild("Title"),
+		enemyContent = main:FindFirstChild("ContentEnemyTeam") :: Frame?,
+	}
+end
+
+function ScoreboardController:Init() end
+
+-- Bind off the loader's Start barrier: the authored boards may be absent (e.g. a reserved match
+-- place), and findGui would otherwise stall the loader for its whole timeout waiting for them.
+function ScoreboardController:Start()
+	task.spawn(function()
+		local pg = player:WaitForChild("PlayerGui")
+		local teamGui = findGui(pg, "Scoreboard", true)
+		if not teamGui then
+			warn("[ScoreboardController] StarterGui.Match.Scoreboard not found; scoreboard disabled")
+			return
+		end
+		teamBoard = cacheBoard(teamGui)
+		teamGui.Enabled = false
+
+		local soloGui = findGui(pg, "ScoreboardSolo", false)
+		if soloGui then
+			soloBoard = cacheBoard(soloGui)
+			soloGui.Enabled = false
+		end
+		ready = true
+
+		player:GetAttributeChangedSignal("MatchId"):Connect(refreshContext)
+		player:GetAttributeChangedSignal("ViewMatchId"):Connect(refreshContext)
+		refreshContext()
+
+		UserInputService.InputBegan:Connect(function(input, gameProcessed)
+			if not gameProcessed and input.KeyCode == Enum.KeyCode.Tab then
+				ScoreboardController.show()
+			end
+		end)
+		UserInputService.InputEnded:Connect(function(input)
+			if input.KeyCode == Enum.KeyCode.Tab then
+				ScoreboardController.hide()
+			end
+		end)
+
+		local acc = 0
+		RunService.Heartbeat:Connect(function(dt)
+			if not isOpen then
+				return
+			end
+			acc += dt
+			if acc < REFRESH then
+				return
+			end
+			acc = 0
+			local mid = activeMatchId()
+			if mid then
+				populate(mid)
+			else
+				ScoreboardController.hide()
+			end
+		end)
+	end)
+end
+
+return ScoreboardController

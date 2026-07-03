@@ -23,6 +23,7 @@ local Kart = Shared:WaitForChild("Kart")
 local Tick = require(Kart:WaitForChild("Sim"):WaitForChild("Tick"))
 local KartConfigs = require(Kart:WaitForChild("Config"):WaitForChild("KartConfigs"))
 local KartShopConfig = require(ReplicatedStorage:WaitForChild("Config"):WaitForChild("KartShopConfig"))
+local KartSkinConfig = require(ReplicatedStorage:WaitForChild("Config"):WaitForChild("KartSkinConfig"))
 local KartValidator = require(Kart:WaitForChild("Util"):WaitForChild("KartValidator"))
 local Types = require(Kart:WaitForChild("Types"))
 local MatchScene = require(Shared:WaitForChild("MatchScene"))
@@ -81,12 +82,18 @@ function Lifecycle.new(ctx: Context)
 	end
 
 	-- Build a kart from a template. Caller owns parenting + ownership setup.
-	local function buildKartInstance(kartId: string, spawnCFrame: CFrame): KartInstanceLike?
+	-- `modelName` (optional) swaps only the DISPLAYED model — a cosmetic MODEL skin (e.g. Kart5's
+	-- premium skin is the Kart8 model). kartId still drives stats/anims/attributes; a missing skin
+	-- model falls back to the kart's own template.
+	local function buildKartInstance(kartId: string, spawnCFrame: CFrame, modelName: string?): KartInstanceLike?
 		if not ctx.templatesFolder then
 			warn("[Lifecycle] no KartTemplates — cannot spawn a kart")
 			return nil
 		end
-		local template = ctx.templatesFolder:FindFirstChild(kartId)
+		local template = ctx.templatesFolder:FindFirstChild(modelName or kartId)
+		if modelName and (not template or not template:IsA("Model")) then
+			template = ctx.templatesFolder:FindFirstChild(kartId) -- skin model missing → kart's own model
+		end
 		if not template or not template:IsA("Model") then
 			if kartId ~= DEFAULT_KART_ID then
 				warn(string.format("[Lifecycle] No template for kartId %q, falling back to %s", kartId, DEFAULT_KART_ID))
@@ -396,7 +403,16 @@ function Lifecycle.new(ctx: Context)
 			end
 		end
 
-		local inst = buildKartInstance(kartId, spawnCFrame)
+		-- Cosmetic MODEL skin: swap the displayed model to the player's equipped skin for this kart.
+		local modelName: string? = nil
+		do
+			local modelSkins = ctx.DataService:Get(player, "EquippedKartModelSkins")
+			local skinId = if typeof(modelSkins) == "table" then modelSkins[kartId] else nil
+			if typeof(skinId) == "string" and #skinId > 0 then
+				modelName = KartSkinConfig.modelFor(kartId, skinId)
+			end
+		end
+		local inst = buildKartInstance(kartId, spawnCFrame, modelName)
 		if not inst then
 			releaseSpawn(spawnPart)
 			return

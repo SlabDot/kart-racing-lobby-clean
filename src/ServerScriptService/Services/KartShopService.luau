@@ -6,9 +6,10 @@
 	kart). Kart equip itself stays on the existing KartEquipRequest (KartService).
 
 	Remotes:
-		KartBuyRequest       (C->S) kartId
-		KartSkinEquipRequest (C->S) kartId, skinId        ("Default" = original look)
-		KartShopResult       (S->C) action, ok, id, reason
+		KartBuyRequest            (C->S) kartId
+		KartSkinEquipRequest      (C->S) kartId, skinId   (paint recolour; "Default" = original)
+		KartModelSkinEquipRequest (C->S) kartId, skinId   (model swap; "Default" = the kart's own model)
+		KartShopResult            (S->C) action, ok, id, reason
 ]]
 
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
@@ -19,6 +20,7 @@ local Config = ReplicatedStorage.Config
 local Network = require(Shared.Network)
 local KartConfigs = require(Shared.Kart.Config.KartConfigs)
 local KartShopConfig = require(Config.KartShopConfig)
+local KartSkinConfig = require(Config.KartSkinConfig)
 local DataService = require(ServerScriptService.Services.DataService)
 
 local KartShopService = {}
@@ -115,9 +117,62 @@ local function equipSkin(player: Player, kartId: string, skinId: string)
 	reply(player, "equipSkin", true, if restore then "Default" else skinId)
 end
 
+-- MODEL skins (full model swap) — mirror the paint flow: owned globally, equipped per kart.
+function KartShopService.ownsModelSkin(player: Player, skinId: string): boolean
+	local owned = DataService:Get(player, "OwnedKartModelSkins")
+	if type(owned) == "table" then
+		for _, k in owned do
+			if k == skinId then
+				return true
+			end
+		end
+	end
+	return false
+end
+
+-- Grant a model skin into the global set. For crate drops / premium unlocks. True if newly granted.
+function KartShopService.GrantModelSkin(player: Player, skinId: string): boolean
+	if not KartSkinConfig.findSkin(skinId) then
+		return false
+	end
+	if KartShopService.ownsModelSkin(player, skinId) then
+		return false
+	end
+	DataService:Update(player, "OwnedKartModelSkins", function(list)
+		list = if type(list) == "table" then table.clone(list) else {}
+		table.insert(list, skinId)
+		return list
+	end)
+	return true
+end
+
+local function equipModelSkin(player: Player, kartId: string, skinId: string)
+	if not DataService:GetProfile(player) then
+		return reply(player, "equipModelSkin", false, skinId, "no-profile")
+	end
+	if not ownsKart(player, kartId) then
+		return reply(player, "equipModelSkin", false, skinId, "need-kart")
+	end
+	local restore = skinId == "Default" or skinId == ""
+	-- The skin must exist AND belong to this kart (its id is offered under kartId in the config).
+	if not restore and not KartSkinConfig.skinById(kartId, skinId) then
+		return reply(player, "equipModelSkin", false, skinId, "unknown")
+	end
+	if not restore and not KartShopService.ownsModelSkin(player, skinId) then
+		return reply(player, "equipModelSkin", false, skinId, "not-owned")
+	end
+	DataService:Update(player, "EquippedKartModelSkins", function(map)
+		map = if type(map) == "table" then table.clone(map) else {}
+		map[kartId] = if restore then nil else skinId
+		return map
+	end)
+	reply(player, "equipModelSkin", true, if restore then "Default" else skinId)
+end
+
 function KartShopService:Init()
 	Network.getRemoteEvent("KartBuyRequest")
 	Network.getRemoteEvent("KartSkinEquipRequest")
+	Network.getRemoteEvent("KartModelSkinEquipRequest")
 	Network.getRemoteEvent("KartShopResult")
 end
 
@@ -130,6 +185,11 @@ function KartShopService:Start()
 	Network.OnServerEvent("KartSkinEquipRequest"):Connect(function(player, kartId, skinId)
 		if type(kartId) == "string" and type(skinId) == "string" then
 			equipSkin(player, kartId, skinId)
+		end
+	end)
+	Network.OnServerEvent("KartModelSkinEquipRequest"):Connect(function(player, kartId, skinId)
+		if type(kartId) == "string" and type(skinId) == "string" then
+			equipModelSkin(player, kartId, skinId)
 		end
 	end)
 end

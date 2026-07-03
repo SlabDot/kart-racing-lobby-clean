@@ -26,7 +26,7 @@ local PRICES: { [string]: number } = {
 	Kart5 = 2600,
 	Kart6 = 4000,
 	Kart7 = 6500,
-	Kart8 = 10000,
+	-- Kart8 is not a standalone kart — it's Kart5's Legendary "Titan" model skin (see KartSkinConfig).
 }
 
 -- One shared palette offered on every kart (keeps the catalog DRY). "Default" is implicit.

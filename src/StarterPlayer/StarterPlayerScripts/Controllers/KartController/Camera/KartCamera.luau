@@ -137,6 +137,7 @@ local respawnConn: RBXScriptConnection? = nil
 local savedCameraType: Enum.CameraType? = nil
 local freeLook: CameraFreeLook.Handle? = nil
 local bound = false
+local revertToken = 0 -- guards stop()'s deferred camera-type revert against a switch handover
 
 -- All smoothed channels in one record so snaps reset them together.
 local Sm = {
@@ -162,6 +163,7 @@ local prevYaw = 0
 local prevAirborne = false
 local lastPos = Vector3.zero
 local primed = false
+local lastAnchor: Vector3? = nil -- last kart pivot we framed; persists across stop/start for switch handover
 
 local function liveSteer(): number
 	-- Raw keyboard intent (not the integrator's eased value) so the camera peeks
@@ -215,6 +217,7 @@ local function step(dt: number)
 	local pos, yaw = readPose()
 	local snap = (not primed) or ((pos - lastPos).Magnitude > TUNE.TELEPORT_THRESHOLD)
 	lastPos = pos
+	lastAnchor = pos
 
 	-- Speed fraction (against the surge ceiling, ^1.5 so the swing lives at the
 	-- high end) drives distance / height / FOV.
@@ -404,13 +407,26 @@ function KartCamera.start(model: Model, state: Types.KartState, stats: KartConfi
 	kartModel = model
 	stateRef = state
 	statsRef = stats
-	primed = false
-	lastPos = Vector3.zero
 	prevYaw = 0
+	revertToken += 1 -- cancel any pending stop() revert; this is a live handover
+
+	-- Smooth handover: a kart SWITCH remounts a kart right where we were just framing. Keep the
+	-- eased channels and let the next step ease into the new pose, rather than snapping the whole
+	-- rig up to the chase pose. A fresh spawn / real teleport (far pivot) still snaps.
+	local newPivot = model:GetPivot().Position
+	if lastAnchor ~= nil and (newPivot - (lastAnchor :: Vector3)).Magnitude <= TUNE.TELEPORT_THRESHOLD then
+		lastPos = newPivot
+		primed = true
+	else
+		lastPos = Vector3.zero
+		primed = false
+	end
 
 	local cam = Workspace.CurrentCamera
 	if cam then
-		savedCameraType = cam.CameraType
+		if savedCameraType == nil then -- don't clobber the real saved type across a handover (it's already Scriptable)
+			savedCameraType = cam.CameraType
+		end
 		cam.CameraType = Enum.CameraType.Scriptable
 	end
 
@@ -438,19 +454,36 @@ function KartCamera.stop()
 		respawnConn = nil
 	end
 
-	local cam = Workspace.CurrentCamera
-	if cam then
-		cam.CameraType = savedCameraType or Enum.CameraType.Custom
-		local lp = Players.LocalPlayer
-		local char = lp and lp.Character
-		cam.CameraSubject = char and char:FindFirstChildOfClass("Humanoid")
-	end
-
-	savedCameraType = nil
-	kartModel = nil
-	stateRef = nil
-	statsRef = nil
-	primed = false
+	-- Defer handing the camera back to Roblox's default. A kart SWITCH calls stop() then start()
+	-- within a frame or two; deferring lets the incoming start() cancel this (via revertToken) so the
+	-- camera never flashes to the character cam mid-switch — the renderstep is already unbound, so it
+	-- just holds its last pose, then eases. Only a real teardown (no start() follows) actually reverts.
+	revertToken += 1
+	local myToken = revertToken
+	local savedType = savedCameraType or Enum.CameraType.Custom
+	local leftCF = Workspace.CurrentCamera and Workspace.CurrentCamera.CFrame
+	task.delay(0.2, function()
+		if myToken ~= revertToken or bound then
+			return -- a start() handover superseded this stop
+		end
+		local cam = Workspace.CurrentCamera
+		-- If someone else moved the camera in the meantime (e.g. the garage's CameraKit takes over on
+		-- suspendOwn), don't yank it back to the default — they own it now.
+		if cam and leftCF and cam.CFrame ~= leftCF then
+			return
+		end
+		if cam then
+			cam.CameraType = savedType
+			local lp = Players.LocalPlayer
+			local char = lp and lp.Character
+			cam.CameraSubject = char and char:FindFirstChildOfClass("Humanoid")
+		end
+		savedCameraType = nil
+		kartModel = nil
+		stateRef = nil
+		statsRef = nil
+		primed = false
+	end)
 end
 
 return KartCamera

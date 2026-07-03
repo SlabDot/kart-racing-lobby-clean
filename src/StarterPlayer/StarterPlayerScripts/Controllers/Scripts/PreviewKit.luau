@@ -49,23 +49,65 @@ function PreviewKit.camDir(kart: Model): Vector3
 	return if d.Magnitude < 0.1 then Vector3.zAxis else d.Unit
 end
 
-local function tweenScalar(get, set, to, dur, hold, back)
+-- Kart-mutating transforms (scale/fade/tint) that hold then self-restore. They edit the kart in
+-- place (not a tagged spawn), so the tag-wipe in AbilityPreviews.play can't clear them — each
+-- registers a reset here so a NEW preview snaps the kart back to rest (scale 1 / opaque / original
+-- tint) instead of leaving e.g. Invisibility's fade lingering under GiantMode's scale.
+local activeXforms: { { kart: Model, reset: () -> () } } = {}
+
+local function registerXform(kart: Model, reset: () -> ())
+	table.insert(activeXforms, { kart = kart, reset = reset })
+end
+
+-- Cancel + snap `kart`'s running preview transforms back to rest. Scoped to one kart so cycling to
+-- another stand doesn't un-ghost the kart we just left.
+function PreviewKit.resetKart(kart: Model)
+	local keep = {}
+	for _, x in activeXforms do
+		if x.kart == kart then
+			pcall(x.reset)
+		else
+			table.insert(keep, x)
+		end
+	end
+	activeXforms = keep
+end
+
+local function tweenScalar(kart: Model, get, set, to, dur, hold, back)
 	local nv = Instance.new("NumberValue")
 	nv.Value = get()
 	local conn = nv.Changed:Connect(set)
+	local done = false
+	local function finish()
+		if done then
+			return
+		end
+		done = true
+		conn:Disconnect()
+		nv:Destroy()
+	end
+	-- A new preview cancels this transform mid-flight and writes the resting value directly.
+	registerXform(kart, function()
+		if not done and back ~= nil then
+			set(back)
+		end
+		finish()
+	end)
 	local up = TweenService:Create(nv, TweenInfo.new(dur, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), { Value = to })
 	up.Completed:Once(function()
+		if done then
+			return
+		end
 		if back == nil then
-			conn:Disconnect()
-			nv:Destroy()
+			finish()
 			return
 		end
 		task.delay(hold or 0, function()
+			if done then
+				return
+			end
 			local dn = TweenService:Create(nv, TweenInfo.new(dur, Enum.EasingStyle.Quad), { Value = back })
-			dn.Completed:Once(function()
-				conn:Disconnect()
-				nv:Destroy()
-			end)
+			dn.Completed:Once(finish)
 			dn:Play()
 		end)
 	end)
@@ -75,7 +117,7 @@ end
 -- TRANSFORMS ON THE KART (survive the spin) ---------------------------------
 
 function PreviewKit.scale(kart: Model, to: number, dur: number?, hold: number?)
-	tweenScalar(function()
+	tweenScalar(kart, function()
 		return kart:GetScale()
 	end, function(v)
 		kart:ScaleTo(v)
@@ -89,7 +131,7 @@ function PreviewKit.fade(kart: Model, to: number, dur: number?, hold: number?)
 			table.insert(parts, d)
 		end
 	end
-	tweenScalar(function()
+	tweenScalar(kart, function()
 		return 0
 	end, function(v)
 		for _, p in parts do
@@ -103,21 +145,34 @@ function PreviewKit.flash(kart: Model, color: Color3, dur: number?)
 end
 
 function PreviewKit.tint(kart: Model, color: Color3, material: Enum.Material?, dur: number?)
+	local restores: { () -> () } = {}
 	for _, d in kart:GetDescendants() do
 		if d:IsA("BasePart") and (d.Name == "Body" or d.Name:match("^Rim")) then
-			local oc, om = d.Color, d.Material
-			d.Color = color
+			local part, oc, om = d, d.Color, d.Material
+			part.Color = color
 			if material then
-				d.Material = material
+				part.Material = material
 			end
-			task.delay(dur or 1.1, function()
-				if d.Parent then
-					d.Color = oc
-					d.Material = om
+			local restored = false
+			local function restore()
+				if restored then
+					return
 				end
-			end)
+				restored = true
+				if part.Parent then
+					part.Color = oc
+					part.Material = om
+				end
+			end
+			table.insert(restores, restore)
+			task.delay(dur or 1.1, restore)
 		end
 	end
+	registerXform(kart, function()
+		for _, restore in restores do
+			restore()
+		end
+	end)
 end
 
 function PreviewKit.bubble(kart: Model, color: Color3, dur: number?)

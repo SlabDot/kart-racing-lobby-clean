@@ -1,24 +1,16 @@
 --@title: UIController
 --[[@description:
 	The one driver for the centralized UI (Scripts/UI): flattens the StarterGui Lobby/Training/
-	Match/Spectate/Shared folders to PlayerGui at runtime, and auto-hides the lobby chrome while
-	the local player is karting — in the training area (InTraining) or an instanced match (MatchId).
+	Match/Spectate/Shared folders to PlayerGui at runtime, and maps the local player's zone
+	(Scripts/PlayerState) to the lobby-chrome contexts so the chrome auto-hides while karting.
 	Anything else (spectate, cutscenes) just calls `UI.setContext("<name>", true/false)`.
 ]]
 
-local Players = game:GetService("Players")
-
-local UI = require(script.Parent.Parent:WaitForChild("Scripts"):WaitForChild("UI"))
+local Scripts = script.Parent.Parent:WaitForChild("Scripts")
+local UI = require(Scripts:WaitForChild("UI"))
+local PlayerState = require(Scripts:WaitForChild("PlayerState"))
 
 local UIController = {}
-
-local player = Players.LocalPlayer
-
-local function sync()
-	UI.setContext("training", player:GetAttribute("InTraining") == true)
-	local m = player:GetAttribute("MatchId")
-	UI.setContext("match", typeof(m) == "string" and m ~= "")
-end
 
 function UIController:Init()
 	-- UI.init() is called earlier from ClientInit (before the loader) so the flatten beats the
@@ -26,9 +18,10 @@ function UIController:Init()
 end
 
 function UIController:Start()
-	player:GetAttributeChangedSignal("InTraining"):Connect(sync)
-	player:GetAttributeChangedSignal("MatchId"):Connect(sync)
-	sync()
+	PlayerState.observe(function()
+		UI.setContext("training", PlayerState.isTraining())
+		UI.setContext("match", PlayerState.isMatch())
+	end)
 end
 
 return UIController

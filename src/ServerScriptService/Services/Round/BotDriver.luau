@@ -13,8 +13,9 @@
 
 	Two entry points:
 	  • spawnMatch(layer, count, base, checkpoints)         — bot-only isolation match; bots drive now.
-	  • spawnOnPads(layer, pads, from, n, lock, checkpoints) — fill a real Match's start grid; spawn
-	      `lock`ed (parked on the line) until release(layer) is called at GO.
+	  • spawnOnPads(layer, pads, from, n, lock, checkpoints, teamIds?) — fill a real Match's start grid;
+	      spawn `lock`ed (parked on the line) until release(layer) at GO. teamIds[i] sets bot i's TeamId
+	      (else "FFA"), so formatted matches (2v2 …) split into teams on the scoreboard.
 	Self-contained; MatchDebug / Match drive it.
 ]]
 
@@ -149,7 +150,7 @@ local function forwardFromYaw(yaw: number): Vector3
 	return Vector3.new(-math.cos(yaw), 0, math.sin(yaw))
 end
 
-local function addBot(layer: string, cf: CFrame, locked: boolean)
+local function addBot(layer: string, cf: CFrame, locked: boolean, teamId: string?)
 	if #castAbilities == 0 then
 		castAbilities = resolveCastAbilities()
 	end
@@ -159,7 +160,7 @@ local function addBot(layer: string, cf: CFrame, locked: boolean)
 	local inst = KartService:SpawnBotKart(kartId, cf, {
 		OwnerUserId = ownerId,
 		MatchId = layer,
-		TeamId = "FFA",
+		TeamId = teamId or "FFA",
 		SimBot = true,
 	})
 	if not inst then
@@ -427,7 +428,7 @@ end
 
 -- Fill a real Match's start grid: spawn up to `count` bots on pads[from], pads[from+1], … keeping
 -- each pad's orientation (down the track), `lock`ed on the line until release(layer). Returns count.
-function BotDriver.spawnOnPads(layer: string, pads: { BasePart }, fromIndex: number, count: number, lock: boolean, checkpoints: { Vector3 }?): number
+function BotDriver.spawnOnPads(layer: string, pads: { BasePart }, fromIndex: number, count: number, lock: boolean, checkpoints: { Vector3 }?, teamIds: { string }?): number
 	if #pads > 0 then
 		ensureWaypoints(layer, pads[1].Position, checkpoints)
 	end
@@ -461,7 +462,7 @@ function BotDriver.spawnOnPads(layer: string, pads: { BasePart }, fromIndex: num
 		else
 			cf = pad.CFrame + Vector3.new(0, pad.Size.Y / 2 + 3, 0)
 		end
-		addBot(layer, cf, lock)
+		addBot(layer, cf, lock, teamIds and teamIds[i + 1])
 		spawned += 1
 	end
 	ensureRunning()

@@ -37,6 +37,7 @@ UI.Huds = {
 	KartUI = "lobby",
 	PlayMenu = "lobby", -- the PLAY dock + party strip
 	MatchmakeSearch = "lobby", -- the "Searching for players" banner
+	PlayerListUI = "lobby", -- the in-server player avatar strip
 	-- The Exit-Training toggle survives the training context but hides everywhere else.
 	TrainingButton = { keep = { training = true } },
 	-- Legacy authored spectate HUD (the MatchOnly Race/SpectateController's): only while spectating,
@@ -58,8 +59,9 @@ local FOLDER_NAMES = { Lobby = true, Training = true, Match = true, Spectate = t
 -- (registered or not — kart HUD, mobile controls, banners, …) is hidden and restored on exit. Spectate
 -- shows only its bar for now; add the "top" standings etc. to the whitelist when they exist.
 local EXCLUSIVE = {
-	-- LoadingScreen stays allowed so the lobby→spectate handoff overlay can cover the stream-in.
-	spectate = { SpectateUI = true, SpectateHUD = true, LoadingScreen = true },
+	-- LoadingScreen stays allowed so the lobby→spectate handoff overlay can cover the stream-in;
+	-- Scoreboard is the hold-Tab match board, which we want available while spectating too.
+	spectate = { SpectateUI = true, SpectateHUD = true, LoadingScreen = true, Scoreboard = true, ScoreboardSolo = true },
 }
 
 local pg: Instance? = nil
@@ -196,10 +198,6 @@ end
 function UI.register(name: string, policy: any)
 	UI.Huds[name] = policy
 	applyHuds()
-end
-
-function UI.isLobby(): boolean
-	return not anyActive()
 end
 
 -- LAYOUT (flatten) ----------------------------------------------------------

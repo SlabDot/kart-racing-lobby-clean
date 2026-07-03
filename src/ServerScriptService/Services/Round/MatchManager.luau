@@ -121,7 +121,7 @@ function MatchManager:EnsureMapLoaded(): boolean
 	return ensureMap()
 end
 
-function MatchManager:Begin(party: { players: { Player }, teams: { { number } }?, bots: number? }): string?
+function MatchManager:Begin(party: { players: { Player }, teams: { { number } }?, bots: number?, botTeamIds: { string }? }): string?
 	if not party or type(party.players) ~= "table" or #party.players == 0 then
 		return nil
 	end
@@ -171,7 +171,7 @@ function MatchManager:Begin(party: { players: { Player }, teams: { { number } }?
 		end
 		freeSlot(slotIndex)
 		print(`[MatchManager] match {m.id} ended ({activeCount} active)`)
-	end, party.bots, slotOffset)
+	end, party.bots, slotOffset, party.botTeamIds)
 	active[id] = match
 	activeCount += 1
 	MatchLog.event(id, "begin — %d player(s), %d bot(s), slot %d, ballot {%s} (%d active)",

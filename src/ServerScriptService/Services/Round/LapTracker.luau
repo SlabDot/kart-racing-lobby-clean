@@ -9,6 +9,7 @@
 	send(remoteName, payload) — fan out to this match's recipients (members + spectators).
 ]]
 
+local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 
 local Config = ReplicatedStorage.Config
@@ -229,6 +230,15 @@ function LapTracker.new(mapName: string, gameLogic: Instance?, lapPart: BasePart
 			if kart then
 				local frac = if total > 1 then (rank - 1) / (total - 1) else 0
 				kart:SetAttribute("CatchupBonus", CATCHUP_MAX * frac)
+				-- Live scoreboard stats, stamped on the kart so they replicate to racers AND spectators
+				-- (the in-match Tab board reads these off the kart attributes).
+				kart:SetAttribute("Place", rank)
+				kart:SetAttribute("Lap", e.lap)
+				kart:SetAttribute("LapGoal", lapGoal())
+				local p = Players:GetPlayerByUserId(e.userId)
+				if p then
+					kart:SetAttribute("Ping", math.floor(p:GetNetworkPing() * 1000 + 0.5))
+				end
 			end
 		end
 		local order = {}

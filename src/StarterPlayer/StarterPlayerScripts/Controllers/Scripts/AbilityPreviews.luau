@@ -594,11 +594,14 @@ function AbilityPreviews.play(id: string, kart: Model?, ctx)
 	end
 	ctx = ctx or {}
 
-	-- Clean up the PREVIOUS preview before starting this one: wipe its spawned models/VFX/clones and
-	-- snap the kart motion + camera back to rest.
+	-- Clean up the PREVIOUS preview before starting this one: wipe its spawned models/VFX/clones,
+	-- snap kart-mutating transforms (scale/fade/tint) back to rest, and reset the kart motion +
+	-- camera. Without resetKart, a lingering fade/scale would carry into the next ability (e.g.
+	-- Invisibility staying half-faded under GiantMode).
 	for _, inst in CollectionService:GetTagged(k.TAG) do
 		inst:Destroy()
 	end
+	k.resetKart(kart)
 	k.animStop(ctx.setOffset)
 	k.camStop(ctx.cam)
 

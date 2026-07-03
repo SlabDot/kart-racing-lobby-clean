@@ -73,10 +73,15 @@ return {
 	EquippedAbilitySkins = {} :: { [string]: string },
 	OwnedAbilitySkins = {} :: { string },  -- entries formatted as "<AbilityId>:<SkinId>"
 
-	-- Cosmetic skin per kart, keyed by kart id. Missing = the kart's default colours.
-	-- Buyable in the Kart showcase; recolours the chassis on spawn (KartShopConfig.applySkin).
+	-- Cosmetic PAINT per kart, keyed by kart id. Missing = the kart's default colours.
+	-- Recolours the chassis on spawn (KartShopConfig.applySkin).
 	EquippedKartSkins = {} :: { [string]: string },
-	OwnedKartSkins = {} :: { string },  -- global skin ids unlocked from crates (legacy "<KartId>:<SkinId>" entries still honoured)
+	OwnedKartSkins = {} :: { string },  -- global paint ids unlocked from crates (legacy "<KartId>:<SkinId>" entries still honoured)
+
+	-- Cosmetic MODEL skin per kart (a full model swap, e.g. Kart5's premium skin is the Kart8 model).
+	-- Missing = the kart's own model. Config: RS.Config.KartSkinConfig. Cosmetic only (stats unchanged).
+	EquippedKartModelSkins = {} :: { [string]: string },
+	OwnedKartModelSkins = { "Kart5_Titan" } :: { string },  -- global model-skin ids unlocked/granted. TEMP: seeded with the demo skin so it's testable; gate behind a real unlock later.
 
 	-- Generic item inventory (see Config.ItemConfig): itemId -> quantity. Holds crates,
 	-- consumables, materials, cosmetics. Equipped cosmetics use the Equipped* fields above.

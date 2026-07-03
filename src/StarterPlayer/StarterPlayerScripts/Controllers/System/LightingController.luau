@@ -1,8 +1,8 @@
 --@title: LightingController
 --[[@description:
 	Swaps the local Lighting between captured presets in ReplicatedStorage.Assets.Lightning:
-	"OnKart" (training or an instanced match) vs "Lobby" (everything else), keyed off the
-	InTraining / MatchId player attributes — same pair UIController drives the chrome from.
+	"OnKart" (training or an instanced match) vs "Lobby" (everything else), keyed off
+	the local player's zone (Scripts/PlayerState) — the same source UIController drives the chrome from.
 	Lighting is changed client-side so each player sees their own preset in a shared lobby.
 
 	A preset folder holds a Settings ModuleScript ({ Captured, Scalars, Effects }) and, optionally,
@@ -12,7 +12,6 @@
 	Scalars are the Lighting service's own props. No Captured preset = boot-time Lighting (a no-op).
 ]]
 
-local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local Lighting = game:GetService("Lighting")
 local TweenService = game:GetService("TweenService")
@@ -21,6 +20,7 @@ local Shared = ReplicatedStorage:WaitForChild("Scripts")
 local Network = require(Shared:WaitForChild("Network"))
 local Enums = require(Shared:WaitForChild("Enums"))
 local MapConfig = require(ReplicatedStorage:WaitForChild("Config"):WaitForChild("MapConfig"))
+local PlayerState = require(script.Parent.Parent:WaitForChild("Scripts"):WaitForChild("PlayerState"))
 
 local TRANSITION_TIME = 0.6
 
@@ -32,8 +32,6 @@ local SCALAR_KEYS = {
 local BOOL_KEYS = { "GlobalShadows" } -- can't be tweened; applied instantly
 
 local LightingController = {}
-
-local player = Players.LocalPlayer
 
 local presets: Instance? = nil
 local parked: Folder = nil
@@ -147,10 +145,7 @@ local function applyPreset(name: string)
 end
 
 local function resolve(): string
-	local inTraining = player:GetAttribute("InTraining") == true
-	local matchId = player:GetAttribute("MatchId")
-	local inMatch = typeof(matchId) == "string" and matchId ~= ""
-	if not (inTraining or inMatch or matchActive) then
+	if PlayerState.isLobby() and not matchActive then
 		return "Lobby"
 	end
 	if currentMapName and presets then
@@ -209,8 +204,7 @@ function LightingController:Start()
 		warn("[LightingController] Assets.Lightning missing; lighting swap disabled")
 		return
 	end
-	player:GetAttributeChangedSignal("InTraining"):Connect(sync)
-	player:GetAttributeChangedSignal("MatchId"):Connect(sync)
+	PlayerState.Changed:Connect(sync)
 	-- RoundPhase WaitForChilds on the client; keep it off the loader thread so a late remote can't
 	-- stall startup. sync() below applies the lobby look immediately in the meantime.
 	task.spawn(function()

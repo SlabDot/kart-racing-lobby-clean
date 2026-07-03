@@ -41,7 +41,7 @@ local Match = {}
 -- id: unique layer string; players: the party; candidates: the map ballot; teams: { { userId } };
 -- onEnd(self): called when the match is fully torn down; botCount: AI racers to fill the grid;
 -- slotOffset: this match's arena-slot translation (where its own map instance is loaded).
-function Match.new(id: string, players: { Player }, candidates: { string }, teams: { { number } }, onEnd: (any) -> (), botCount: number?, slotOffset: Vector3?)
+function Match.new(id: string, players: { Player }, candidates: { string }, teams: { { number } }, onEnd: (any) -> (), botCount: number?, slotOffset: Vector3?, botTeamIds: { string }?)
 	local self = { id = id }
 	local fillBots = botCount or 0
 	self.players = players -- the party roster (read by MatchManager:GetActiveSnapshot for the board)
@@ -183,7 +183,7 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 		end
 		-- Fill the rest of the grid with AI racers, held on the line until the countdown's GO.
 		if fillBots > 0 then
-			BotDriver.spawnOnPads(id, pads, placed + 1, fillBots, true, checkpointPositions())
+			BotDriver.spawnOnPads(id, pads, placed + 1, fillBots, true, checkpointPositions(), botTeamIds)
 		end
 	end
 

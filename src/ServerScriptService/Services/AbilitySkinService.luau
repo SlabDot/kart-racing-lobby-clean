@@ -1,0 +1,106 @@
+--@title: AbilitySkinService
+--[[@description:
+	Server side of the ability cosmetic skins (the garage's ability SKINS sub-tab). Grant an ability
+	skin (owned GLOBALLY, dropped from crates / premium — not a coin buy) and equip an owned skin onto
+	an ability ("Default"/"" clears it). Writes EquippedAbilitySkins[abilityId]; the kart spawn stamps
+	Skin_<abilityId> from it so ability VFX render the equipped variant. Mirrors KartShopService.
+
+	Remotes:
+		AbilitySkinEquipRequest (C->S) abilityId, skinId   ("Default"/"" restores the default look)
+		AbilitySkinResult       (S->C) action, ok, id, reason
+]]
+
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local ServerScriptService = game:GetService("ServerScriptService")
+
+local Shared = ReplicatedStorage.Scripts
+local Config = ReplicatedStorage.Config
+local Network = require(Shared.Network)
+local AbilityConfigs = require(Shared.Abilities)
+local AbilitySkinConfig = require(Config.AbilitySkinConfig)
+local DataService = require(ServerScriptService.Services.DataService)
+
+local AbilitySkinService = {}
+
+local function reply(player: Player, action: string, ok: boolean, id: string, reason: string?)
+	Network:FireClient("AbilitySkinResult", player, action, ok, id, reason or "")
+end
+
+local function ownsAbility(player: Player, abilityId: string): boolean
+	local owned = DataService:Get(player, "OwnedAbilities")
+	if type(owned) == "table" then
+		return table.find(owned, abilityId) ~= nil
+	end
+	return false
+end
+
+-- Owned GLOBALLY. Entries are either the bare skin id or the legacy "<AbilityId>:<SkinId>" format.
+function AbilitySkinService.ownsAbilitySkin(player: Player, skinId: string): boolean
+	local owned = DataService:Get(player, "OwnedAbilitySkins")
+	if type(owned) == "table" then
+		for _, k in owned do
+			if k == skinId or (type(k) == "string" and k:match(":" .. skinId .. "$")) then
+				return true
+			end
+		end
+	end
+	return false
+end
+
+-- Grant a skin into the global OwnedAbilitySkins set. Called on a crate drop / premium unlock.
+-- Returns true if it was newly granted.
+function AbilitySkinService.GrantAbilitySkin(player: Player, skinId: string): boolean
+	if not AbilitySkinConfig.findSkin(skinId) then
+		return false
+	end
+	if AbilitySkinService.ownsAbilitySkin(player, skinId) then
+		return false
+	end
+	DataService:Update(player, "OwnedAbilitySkins", function(list)
+		list = if type(list) == "table" then table.clone(list) else {}
+		table.insert(list, skinId)
+		return list
+	end)
+	return true
+end
+
+function AbilitySkinService.equipAbilitySkin(player: Player, abilityId: string, skinId: string)
+	if not DataService:GetProfile(player) then
+		return reply(player, "equipAbilitySkin", false, skinId, "no-profile")
+	end
+	if not AbilityConfigs.get(abilityId) then
+		return reply(player, "equipAbilitySkin", false, skinId, "unknown-ability")
+	end
+	if not ownsAbility(player, abilityId) then
+		return reply(player, "equipAbilitySkin", false, skinId, "need-ability")
+	end
+	local restore = skinId == "Default" or skinId == ""
+	-- The skin must exist AND belong to this ability (its id is offered under abilityId in the config).
+	if not restore and not AbilitySkinConfig.skinById(abilityId, skinId) then
+		return reply(player, "equipAbilitySkin", false, skinId, "unknown")
+	end
+	if not restore and not AbilitySkinService.ownsAbilitySkin(player, skinId) then
+		return reply(player, "equipAbilitySkin", false, skinId, "not-owned")
+	end
+	DataService:Update(player, "EquippedAbilitySkins", function(map)
+		map = if type(map) == "table" then table.clone(map) else {}
+		map[abilityId] = if restore then nil else skinId
+		return map
+	end)
+	reply(player, "equipAbilitySkin", true, if restore then "Default" else skinId)
+end
+
+function AbilitySkinService:Init()
+	Network.getRemoteEvent("AbilitySkinEquipRequest")
+	Network.getRemoteEvent("AbilitySkinResult")
+end
+
+function AbilitySkinService:Start()
+	Network.OnServerEvent("AbilitySkinEquipRequest"):Connect(function(player, abilityId, skinId)
+		if type(abilityId) == "string" and type(skinId) == "string" then
+			AbilitySkinService.equipAbilitySkin(player, abilityId, skinId)
+		end
+	end)
+end
+
+return AbilitySkinService

@@ -1,9 +1,9 @@
 --@title: PlayerProfileController
 --[[@description: Hover/target another player in the lobby to outline them and show a "view
-	profile" prompt, then open a card with their name, level, wins, win rate and most-played kart +
-	abilities (served by ProfileService over "ProfileRequest"). Cross-platform targeting: mouse on
-	desktop (double-click), screen-centre on gamepad (Ⓨ), tap-to-select then tap-again on touch.
-	The card is a code-built ScreenGui (PlayerProfileUI) over a Lighting blur (Scripts.Blur). ]]
+	profile" prompt, then open a card with their name, wins, win rate and most-played abilities
+	(served by ProfileService over "ProfileRequest"). Cross-platform targeting: mouse on desktop
+	(double-click), screen-centre on gamepad (Ⓨ), tap-to-select then tap-again on touch. The card is
+	the authored StarterGui.Lobby.PlayerProfileUI ScreenGui, over a Lighting blur (Scripts.Blur). ]]
 
 local Players = game:GetService("Players")
 local RunService = game:GetService("RunService")
@@ -14,6 +14,7 @@ local Network = require(ReplicatedStorage.Scripts.Network)
 local KartConfigs = require(ReplicatedStorage.Scripts.Kart.Config.KartConfigs)
 local AbilityConfigs = require(ReplicatedStorage.Scripts.Abilities)
 local Blur = require(script.Parent.Parent:WaitForChild("Scripts"):WaitForChild("Blur"))
+local PlayerState = require(script.Parent.Parent:WaitForChild("Scripts"):WaitForChild("PlayerState"))
 
 local PlayerProfileController = {}
 
@@ -43,20 +44,30 @@ local promptLabel: TextLabel
 local lastTapTarget: Player? = nil
 local lastTapAt = 0
 
--- card refs
+-- card refs (authored StarterGui.Batch.Profile)
 local cardGui: ScreenGui
-local card: Frame
-local avatar: ImageLabel
+local cardFrame: Frame
+local avatarIcon: ImageLabel
 local nameLabel: TextLabel
+local nameShadow: TextLabel
 local userLabel: TextLabel
-local levelLabel: TextLabel
 local winsLabel: TextLabel
+local winsShadow: TextLabel
 local rateLabel: TextLabel
-local playedRow: Frame
-local playedTemplate: Frame
+local rateShadow: TextLabel
+local levelLabel: TextLabel
+local levelShadow: TextLabel
+local kartTile: Frame
+local abilityTiles: { Frame }
 
 local function isGamepadMode(): boolean
 	return UserInputService:GetLastInputType().Name:find("Gamepad") ~= nil
+end
+
+-- Profile viewing is a LOBBY-only feature: PlayerState is the single source of truth for the local
+-- player's zone (false here whenever they're in the training area or an instanced match).
+local function inLobby(): boolean
+	return PlayerState.isLobby()
 end
 
 local function playerFromInstance(inst: Instance?): Player?
@@ -219,71 +230,116 @@ end
 
 -- PROFILE CARD --------------------------------------------------------------
 
--- Drives the authored StarterGui.PlayerProfileUI (caches its labels, wires Close + click-off).
-local function findCard(gui: Instance): boolean
-	cardGui = gui:WaitForChild("PlayerProfileUI", 10) :: ScreenGui
+local function findCard(pg: Instance): boolean
+	cardGui = pg:WaitForChild("PlayerProfileUI", 10) :: ScreenGui
 	if not cardGui then
-		warn("[PlayerProfileController] StarterGui.PlayerProfileUI missing")
+		warn("[PlayerProfileController] StarterGui.Lobby.PlayerProfileUI missing")
 		return false
 	end
-	card = cardGui:WaitForChild("Card") :: Frame
-	avatar = card:WaitForChild("Avatar") :: ImageLabel
-	nameLabel = card:WaitForChild("DisplayName") :: TextLabel
-	userLabel = card:WaitForChild("Username") :: TextLabel
-	levelLabel = card:WaitForChild("Level"):WaitForChild("Number") :: TextLabel
-	winsLabel = card:WaitForChild("Wins") :: TextLabel
-	rateLabel = card:WaitForChild("WinRate") :: TextLabel
-	playedRow = card:WaitForChild("Played") :: Frame
-	playedTemplate = cardGui:WaitForChild("Tile") :: Frame
+	cardFrame = cardGui:WaitForChild("Profile") :: Frame
+	local base = cardFrame:WaitForChild("Base")
+	local stats = base:WaitForChild("UserAndStats") :: Frame
+	local top = stats:WaitForChild("Top") :: Frame
+	nameLabel = top.DisplayName.Title
+	nameShadow = top.DisplayName.Shadow
+	userLabel = stats.Username.Title
+	winsLabel = top.Wins.Wins.Title
+	winsShadow = top.Wins.Wins.Shadow
+	rateLabel = top.WinRate.Rate.Title
+	rateShadow = top.WinRate.Rate.Shadow
+	avatarIcon = base["Player Icon"].Icon
+	local levelIcon = base.Level.Tier.Icon.Level
+	levelLabel = levelIcon.Level
+	levelShadow = levelIcon.Shadow
+	local content = base:WaitForChild("MostPlayedKarts").Content :: Frame
+	kartTile = content.Kart
+	abilityTiles = { content.Ability1, content.Ability2, content.Ability3 }
 
-	local close = card:WaitForChild("Close") :: TextButton
-	close.Activated:Connect(PlayerProfileController.close)
-	local dim = cardGui:FindFirstChild("Dim")
-	if dim and dim:IsA("GuiButton") then
-		dim.Activated:Connect(PlayerProfileController.close)
-	end
+	-- The authored card has no close button: sink clicks on the card itself and add a full-screen
+	-- transparent backdrop behind it that closes when clicked off.
+	cardFrame.Active = true
+	local dim = Instance.new("TextButton")
+	dim.Name = "Dim"
+	dim.Size = UDim2.fromScale(1, 1)
+	dim.BackgroundTransparency = 1
+	dim.AutoButtonColor = false
+	dim.Text = ""
+	dim.ZIndex = 0
+	dim.Parent = cardGui
+	dim.Activated:Connect(PlayerProfileController.close)
 
 	cardGui.Enabled = false
 	return true
 end
 
-local function makeTile(icon: string, title: string)
-	local tile = playedTemplate:Clone()
+-- Shadow labels sit behind their Title and must carry the same text.
+local function setStat(title: TextLabel, shadow: TextLabel, text: string)
+	title.Text = text
+	shadow.Text = text
+end
+
+-- Karts/abilities only carry an emoji Icon (no image asset), so render it as text over the tile's
+-- placeholder ImageLabel. `nameLabel` is the tile's caption ("KartName" or "AbilityName").
+local function setTile(tile: Frame, nameLabel: string, icon: string, name: string)
+	local main = tile.Base.Main
+	local caption = main:FindFirstChild(nameLabel)
+	if caption and caption:IsA("TextLabel") then
+		caption.Text = name
+	end
+	local emoji = main:FindFirstChild("IconEmoji") :: TextLabel?
+	if not emoji then
+		local slot = main:FindFirstChild("Icon") :: ImageLabel?
+		emoji = Instance.new("TextLabel")
+		emoji.Name = "IconEmoji"
+		emoji.BackgroundTransparency = 1
+		emoji.TextScaled = true
+		emoji.Font = Enum.Font.GothamBold
+		emoji.ZIndex = 5
+		if slot then
+			emoji.Size = slot.Size
+			emoji.Position = slot.Position
+			emoji.AnchorPoint = slot.AnchorPoint
+			slot.ImageTransparency = 1 -- hide the authored placeholder image + its box
+			slot.BackgroundTransparency = 1
+		else
+			emoji.Size = UDim2.fromScale(0.7, 0.7)
+			emoji.Position = UDim2.fromScale(0.15, 0.1)
+		end
+		emoji.Parent = main
+	end
+	emoji.Text = icon
 	tile.Visible = true
-	local iconLabel = tile:FindFirstChild("Icon") :: TextLabel
-	local titleLabel = tile:FindFirstChild("Title") :: TextLabel
-	iconLabel.Text = icon
-	titleLabel.Text = title
-	tile.Parent = playedRow
 end
 
 local function fillCard(data: any)
-	avatar.Image = `rbxthumb://type=AvatarHeadShot&id={data.userId}&w=150&h=150`
-	nameLabel.Text = data.displayName
+	setStat(nameLabel, nameShadow, data.displayName)
 	userLabel.Text = "@" .. data.username
-	levelLabel.Text = tostring(data.level)
-	winsLabel.Text = `🏆 {data.wins} wins`
-	rateLabel.Text = `{data.winRate}% win rate`
+	setStat(winsLabel, winsShadow, `{data.wins} Wins`)
+	setStat(rateLabel, rateShadow, `{data.winRate}% Win Rate`)
+	setStat(levelLabel, levelShadow, tostring(data.level))
 
-	for _, c in playedRow:GetChildren() do
-		if c:IsA("Frame") and c ~= playedTemplate then
-			c:Destroy()
-		end
-	end
 	if data.topKart then
 		local desc = KartConfigs.descriptorOf(data.topKart)
-		makeTile(if desc then desc.Icon else "🏎️", if desc then desc.Name else data.topKart)
+		setTile(kartTile, "KartName", if desc then desc.Icon else "🏎️", if desc then desc.Name else data.topKart)
+	else
+		kartTile.Visible = false
 	end
-	for _, abilityId in data.topAbilities do
-		local ability = AbilityConfigs.get(abilityId)
-		makeTile(if ability then ability.Icon else "❓", if ability then ability.Name else abilityId)
+
+	for i, tile in abilityTiles do
+		local abilityId = data.topAbilities[i]
+		if abilityId then
+			local ability = AbilityConfigs.get(abilityId)
+			setTile(tile, "AbilityName", if ability then ability.Icon else "❓", if ability then ability.Name else abilityId)
+		else
+			tile.Visible = false
+		end
 	end
 end
 
 -- OPEN / CLOSE --------------------------------------------------------------
 
 function PlayerProfileController.open(other: Player)
-	if cardOpen or not other then
+	if cardOpen or not other or not inLobby() then
 		return
 	end
 	dprint("open profile for", other.Name)
@@ -291,7 +347,8 @@ function PlayerProfileController.open(other: Player)
 	clearTarget()
 	Blur.show()
 	cardGui.Enabled = true
-	nameLabel.Text = other.DisplayName
+	avatarIcon.Image = `rbxthumb://type=AvatarHeadShot&id={other.UserId}&w=150&h=150`
+	setStat(nameLabel, nameShadow, other.DisplayName)
 	userLabel.Text = "@" .. other.Name
 
 	task.spawn(function()
@@ -339,6 +396,16 @@ function PlayerProfileController:Start()
 
 	local acc = 0
 	RunService.RenderStepped:Connect(function(dt)
+		-- Lobby-only: drop any target and close the card the moment we enter training / a match.
+		if not inLobby() then
+			if cardOpen then
+				PlayerProfileController.close()
+			end
+			if target then
+				clearTarget()
+			end
+			return
+		end
 		if cardOpen then
 			return
 		end
@@ -359,7 +426,7 @@ function PlayerProfileController:Start()
 	end)
 
 	UserInputService.InputBegan:Connect(function(input, gameProcessed)
-		if cardOpen or gameProcessed then
+		if cardOpen or gameProcessed or not inLobby() then
 			return
 		end
 		if input.UserInputType == Enum.UserInputType.MouseButton1 then
@@ -384,7 +451,7 @@ function PlayerProfileController:Start()
 	end)
 
 	UserInputService.TouchTap:Connect(function(positions: { any }, gameProcessed: boolean)
-		if cardOpen or gameProcessed or #positions == 0 then
+		if cardOpen or gameProcessed or #positions == 0 or not inLobby() then
 			return
 		end
 		local pos = positions[1]
