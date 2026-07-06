@@ -61,8 +61,11 @@ local FULL_TURN = math.pi * 2
 local SUSP_ENABLED = true
 local SUSP_DISABLE_ATTR = "Kart_NoWheelSuspension"
 local SUSP_TAU = 0.08            -- per-wheel travel smoothing
-local SUSP_MAX_COMPRESS = 0.6    -- studs the wheel may rise toward the body
-local SUSP_MAX_DROOP = 0.6       -- studs the wheel may hang below rest
+-- Travel range. The chassis spring now low-passes its target (Kart_SuspGroundTau), so on a bump
+-- the body stays put and the WHEEL takes up the whole gap — it needs enough travel to reach the
+-- real ground, or it clamps and the tyre floats/clips. Compress (bump) > droop, like a real car.
+local SUSP_MAX_COMPRESS = 1.2    -- studs the wheel may rise toward the body
+local SUSP_MAX_DROOP = 1.0       -- studs the wheel may hang below rest
 local SUSP_PROBE_UP = 2.0        -- ray start above rest
 -- Hold travel when the target moves less than this: the ground ray jitters a few
 -- hundredths on tessellated/seamed parts, which the smoothing alone would chase into a
@@ -70,7 +73,7 @@ local SUSP_PROBE_UP = 2.0        -- ray start above rest
 local SUSP_DEADBAND = 0.05
 -- Hard cap on how fast a wheel may move (studs/sec), so one bad ray (a spike, a part
 -- popping in) can never snap the wheel -- it eases at most this fast.
-local SUSP_MAX_RATE = 8.0
+local SUSP_MAX_RATE = 14.0
 
 export type Handle = {
 	detach: () -> (),
@@ -180,6 +183,13 @@ function WheelAnimator.attach(
 		steerWheelAxis = if a == "Y" then Vector3.yAxis elseif a == "Z" then Vector3.zAxis else Vector3.xAxis
 	end
 
+	-- restInBody/radius are captured at THIS scale; a scale ability (Mini/Giant) shrinks
+	-- or grows the model live, so every suspension distance is divided/multiplied by how
+	-- far the current scale has drifted from attach. Without it a mini kart's suspension
+	-- used the full-size rest+radius, mis-planted the tyres and jacked the wheels up ~0.6
+	-- studs — the body looked sunk.
+	local attachScale = kartModel:GetScale()
+
 	local steerAngle = 0
 	local slideBias = 0
 	local prevSteerLogged = 0
@@ -250,6 +260,9 @@ function WheelAnimator.attach(
 		local rearYaw = -steerAngle * REAR_STEER_SHARE
 
 		local suspOn = SUSP_ENABLED and workspace:GetAttribute(SUSP_DISABLE_ATTR) ~= true
+		-- How far the model has scaled since attach (Mini/Giant). All suspension distances
+		-- below are in attach-scale studs, so scale them to match the live geometry.
+		local sScale = kartModel:GetScale() / attachScale
 
 		for _, w in wheels do
 			-- During a held rev the rear wheels burn out in place (fronts stay locked).
@@ -268,20 +281,24 @@ function WheelAnimator.attach(
 			-- airborne / over-a-gap / only-dynamic-stuff never yanks the wheel.
 			local targetTravel = if suspOn then w.travel else 0
 			if suspOn and w.part then
-				local worldRest = (bodyCF * w.restInBody).Position
-				local origin = Vector3.new(worldRest.X, worldRest.Y + SUSP_PROBE_UP, worldRest.Z)
-				local len = SUSP_PROBE_UP + SUSP_MAX_DROOP + w.radius + 2
+				-- rest offset + radius were captured at attach scale; bring them to live scale.
+				local restPos = (bodyCF * CFrame.new(w.restInBody.Position * sScale)).Position
+				local radius = w.radius * sScale
+				local maxDroop = SUSP_MAX_DROOP * sScale
+				local maxCompress = SUSP_MAX_COMPRESS * sScale
+				local origin = Vector3.new(restPos.X, restPos.Y + SUSP_PROBE_UP * sScale, restPos.Z)
+				local len = SUSP_PROBE_UP * sScale + maxDroop + radius + 2
 				local hit = workspace:Raycast(origin, Vector3.new(0, -len, 0), suspParams)
 				-- Plant ONLY on anchored (static map) geometry. This rejects the seated
 				-- driver's limbs, other karts and debris even if the filter misses them --
 				-- those move every frame and were the source of the wheel vibration.
 				if hit and hit.Instance.Anchored then
-					targetTravel = math.clamp((hit.Position.Y + w.radius) - worldRest.Y, -SUSP_MAX_DROOP, SUSP_MAX_COMPRESS)
+					targetTravel = math.clamp((hit.Position.Y + radius) - restPos.Y, -maxDroop, maxCompress)
 				end
 			end
-			if math.abs(targetTravel - w.travel) > SUSP_DEADBAND then
+			if math.abs(targetTravel - w.travel) > SUSP_DEADBAND * sScale then
 				local step = (targetTravel - w.travel) * MathUtil.expAlpha(dt, SUSP_TAU)
-				local maxStep = SUSP_MAX_RATE * dt
+				local maxStep = SUSP_MAX_RATE * sScale * dt
 				w.travel += math.clamp(step, -maxStep, maxStep)
 			end
 

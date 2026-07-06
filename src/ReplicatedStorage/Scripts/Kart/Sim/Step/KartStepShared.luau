@@ -30,7 +30,9 @@ M.RAMP_TAG = WallClassify.RAMP_TAG
 M.WALL_RIDE_TAG = "WallRide"
 M.WALL_RIDE_GRACE_TICKS = 8
 M.WALL_FOLLOW_ALPHA = 0.5
-M.STEER_RESPONSE_RATE = 9.0
+-- steerSmoothed ramps toward the raw key at this rate (units/s). Onset time to full
+-- lock ≈ 1/rate: 9 → ~110ms (mushy), 18 → ~55ms (crisp), 30 → ~33ms, 60 → ~1 tick (instant).
+M.STEER_RESPONSE_RATE = 18.0
 -- Depth-aware depenetration: overlap-push loops move out by the actual WallProbe
 -- penetration (+ skin), capped per iteration. A 1-stud overlap pops free in one
 -- tick; the cap keeps a deep tunnel from reading as a teleport.

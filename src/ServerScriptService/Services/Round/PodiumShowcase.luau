@@ -1,0 +1,207 @@
+--@title: PodiumShowcase
+--[[@description:
+	World victory showcase for the in-lobby Match. Poses the winning karts on AUTHORED markers
+	(GameLogic.Showcase.Spot1..SpotN — each part's position + facing is the pose) and hands the client
+	a FIXED camera (GameLogic.Showcase.Camera) so the shot never moves. FFA → the top finishers fill
+	the spots in order; team → the winning team's members. The client hangs the AUTHORED WinStats panel
+	over each kart from the full result rows in the payload. Nil-safe: no Showcase or no Spot markers →
+	nil, and Match skips straight to the results.
+]]
+
+local PodiumShowcase = {}
+
+local KART_REST = 2.7 -- pivot lift so the wheels rest on the marker's ground point; tune per map
+
+-- FFA = no team has more than one member (each racer their own team). Mirrors WinStatsController.
+local function isFFA(results: { any }): boolean
+	local sizes: { [any]: number } = {}
+	local maxSize = 0
+	for _, e in results do
+		local key = if e.teamId ~= nil then e.teamId else e.userId
+		sizes[key] = (sizes[key] or 0) + 1
+		maxSize = math.max(maxSize, sizes[key])
+	end
+	return maxSize <= 1
+end
+
+local function sortedByPosition(results: { any }): { any }
+	local out: { any } = {}
+	for _, e in results do
+		table.insert(out, e)
+	end
+	table.sort(out, function(a, b)
+		return (tonumber(a.position) or 99) < (tonumber(b.position) or 99)
+	end)
+	return out
+end
+
+local function kartsByOwner(folder: Folder?): { [number]: Model }
+	local out: { [number]: Model } = {}
+	if folder then
+		for _, k in folder:GetChildren() do
+			if k:IsA("Model") then
+				local owner = k:GetAttribute("OwnerUserId")
+				if typeof(owner) == "number" then
+					out[owner] = k
+				end
+			end
+		end
+	end
+	return out
+end
+
+-- Spot1..SpotN parts under the Showcase marker, in numeric order (gaps skipped).
+local function spotsOf(showcase: Instance): { BasePart }
+	local byIndex: { [number]: BasePart } = {}
+	local maxN = 0
+	for _, c in showcase:GetChildren() do
+		local n = tonumber(string.match(c.Name, "^Spot(%d+)$"))
+		if n and c:IsA("BasePart") then
+			byIndex[n] = c
+			maxN = math.max(maxN, n)
+		end
+	end
+	local out: { BasePart } = {}
+	for i = 1, maxN do
+		if byIndex[i] then
+			table.insert(out, byIndex[i])
+		end
+	end
+	return out
+end
+
+-- Rotate + drop a kart so its VISUAL front (kart forward = -Body.RightVector, the repo convention)
+-- faces `dir`, pivot at `pos`. Mirrors the win-screen viewport poser so the kart faces the camera
+-- instead of showing a flank.
+local function faceKart(model: Model, pos: Vector3, dir: Vector3)
+	local body = model:FindFirstChild("Body")
+	if not (body and body:IsA("BasePart")) then
+		body = model.PrimaryPart or model:FindFirstChildWhichIsA("BasePart")
+	end
+	if not body then
+		return
+	end
+	model.PrimaryPart = body
+	local right = (body :: BasePart).CFrame.RightVector
+	local fwd = Vector3.new(-right.X, 0, -right.Z)
+	fwd = if fwd.Magnitude > 1e-3 then fwd.Unit else Vector3.new(0, 0, 1)
+	local target = Vector3.new(dir.X, 0, dir.Z)
+	target = if target.Magnitude > 1e-3 then target.Unit else Vector3.new(0, 0, 1)
+	local ang = math.atan2(fwd:Cross(target).Y, math.clamp(fwd:Dot(target), -1, 1))
+	model:PivotTo(CFrame.new(pos) * CFrame.Angles(0, ang, 0) * model:GetPivot().Rotation)
+end
+
+export type Showcase = {
+	placements: { { entry: any, kart: Model?, pos: Vector3, dir: Vector3, rank: number } },
+	anchorCFrame: CFrame,
+	payload: any,
+}
+
+-- Build the showcase plan (does NOT move karts yet — Match freezes clients first). `duration` rides in
+-- the client payload. nil when the map has no Showcase/Spot markers or nobody finished.
+function PodiumShowcase.build(results: { any }, kartFolder: Folder?, gameLogic: Instance?, duration: number): Showcase?
+	local showcase = gameLogic and gameLogic:FindFirstChild("Showcase")
+	if not showcase then
+		return nil
+	end
+	local spots = spotsOf(showcase)
+	if #spots == 0 then
+		return nil
+	end
+	local sorted = sortedByPosition(results)
+	if #sorted == 0 then
+		return nil
+	end
+	local champion = sorted[1]
+	local ffa = isFFA(results)
+
+	local podium: { any } = {}
+	if ffa then
+		for i = 1, math.min(#spots, #sorted) do
+			podium[i] = sorted[i]
+		end
+	else
+		for _, e in sorted do
+			if e.teamId == champion.teamId and #podium < #spots then
+				table.insert(podium, e)
+			end
+		end
+	end
+
+	local kartOf = kartsByOwner(kartFolder)
+	local placements = {}
+	for i, e in podium do
+		local spot = spots[i]
+		table.insert(placements, {
+			entry = e,
+			kart = kartOf[tonumber(e.userId) or 0],
+			pos = spot.Position + Vector3.new(0, KART_REST, 0),
+			dir = spot.CFrame.LookVector,
+			rank = i,
+		})
+	end
+	if #placements == 0 then
+		return nil
+	end
+
+	-- Full result rows (with rank) so the client can fill the AUTHORED WinStats panel over each kart,
+	-- not a code-built card. The banner still reads winners[i].name.
+	local winners = {}
+	for _, pl in placements do
+		local row = table.clone(pl.entry)
+		row.rank = pl.rank
+		table.insert(winners, row)
+	end
+
+	-- Centroid of the posed karts — the camera looks HERE (from the marker), so the marker's rotation
+	-- is irrelevant and the shot always frames the karts.
+	local center = Vector3.zero
+	for _, pl in placements do
+		center += pl.pos
+	end
+	center /= #placements
+
+	local cameraPart = showcase:FindFirstChild("Camera")
+	local cameraCFrame = (cameraPart and cameraPart:IsA("BasePart")) and (cameraPart :: BasePart).CFrame or nil
+	local fov = cameraPart and cameraPart:GetAttribute("FOV")
+	local anchorCFrame = if showcase:IsA("BasePart") then (showcase :: BasePart).CFrame else CFrame.new(center)
+
+	return {
+		placements = placements,
+		anchorCFrame = anchorCFrame,
+		payload = {
+			anchorCFrame = anchorCFrame,
+			cameraCFrame = cameraCFrame,
+			cameraFOV = if type(fov) == "number" then fov else nil,
+			focusPosition = center,
+			winners = winners,
+			teamId = champion.teamId,
+			isTeam = not ffa,
+			duration = duration,
+		},
+	}
+end
+
+-- Plant the poses. Bodies are anchored/authoritative, so after the clients freeze their local kart
+-- views (KartController.freezeAll) these CFrames are what everyone sees. The world stat panels are
+-- the client's job (authored WinStats design over each kart).
+function PodiumShowcase.present(showcase: Showcase)
+	local cam = showcase.payload and showcase.payload.cameraCFrame
+	local camPos: Vector3? = if typeof(cam) == "CFrame" then (cam :: CFrame).Position else nil
+	for _, pl in showcase.placements do
+		if pl.kart and pl.kart.Parent then
+			-- Turn each kart to LOOK AT the camera (fallback: the Spot's own facing). faceKart flattens
+			-- to horizontal, so they stay upright.
+			local dir = if camPos then camPos - pl.pos else pl.dir
+			faceKart(pl.kart, pl.pos, dir)
+		end
+	end
+end
+
+-- Re-assert the poses (no new cards) — a late driver frame on a client that froze a beat slow can
+-- otherwise leave a kart out of formation.
+function PodiumShowcase.restage(showcase: Showcase)
+	PodiumShowcase.present(showcase)
+end
+
+return PodiumShowcase

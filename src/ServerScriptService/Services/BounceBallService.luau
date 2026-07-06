@@ -1,12 +1,13 @@
 --@title: BounceBallService
 --[[@description:
-	Server half of the kart "knock-around props" in the training area: the big bouncy
-	BallsToBounce and the KnockCone slalom. Karts are kinematic and don't physically push
-	these, so the kick is applied on the driver's own machine (BounceBallController) for zero
-	lag; this service does setup (unanchor + per-kind physics + the BounceBall passthrough
-	group so karts drive THROUGH props), hands a prop's network ownership to the nearest driver
-	(stamping a `KnockOwner` userId attr + a kind tag), and returns a prop home once it's been
-	knocked and left at rest. Props live in Workspace (not Rojo-synced); found here by name.
+	Server half of the big bouncy BallsToBounce in the training area. (Box/Barrel/Cone knock
+	props are a separate system -- InteractiblePropService.) Karts are kinematic and don't
+	physically push these, so the kick is applied on the driver's own machine
+	(BounceBallController) for zero lag; this service does setup (unanchor + physics + the
+	BounceBall passthrough group so karts drive THROUGH them), hands a ball's network ownership
+	to the nearest driver (stamping a `KnockOwner` userId attr + a kind tag), and returns a ball
+	home once it's been knocked and left at rest. Props live in Workspace (not Rojo-synced);
+	found here by name.
 ]]
 
 local Players = game:GetService("Players")
@@ -42,16 +43,6 @@ local KINDS: { Kind } = {
 		homeThreshold = 50,
 		checkTilt = false,
 		fallBelow = 80,
-	},
-	{
-		prefix = "KnockCone",
-		tag = "KnockCone",
-		-- Heavier + basically no bounce: a cone scatters/tumbles and settles, never pings.
-		physics = PhysicalProperties.new(0.8, 0.7, 0.05, 1, 1),
-		returnIdle = 10, -- pop back upright fast so the slalom stays set up
-		homeThreshold = 1.5, -- it should sit on its mark; any nudge counts as displaced
-		checkTilt = true,
-		fallBelow = 40,
 	},
 }
 

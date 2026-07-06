@@ -279,7 +279,7 @@ function BackpackController.Open()
 	end
 	paint()
 	screen.Enabled = true
-	UIAnim.popIn(container)
+	UIAnim.riseIn(container)
 	InteractionController.suppress()
 end
 
@@ -287,8 +287,13 @@ function BackpackController.Close()
 	if not screen or not screen.Enabled then
 		return
 	end
-	screen.Enabled = false
 	InteractionController.notifyClosed()
+	-- Sink the panel out, then disable the screen once it settles (a re-open cancels the hide).
+	UIAnim.sinkOut(container, nil, function()
+		if screen then
+			screen.Enabled = false
+		end
+	end)
 end
 
 function BackpackController:Init()

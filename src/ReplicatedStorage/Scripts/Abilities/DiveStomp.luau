@@ -103,27 +103,30 @@ return Runtime.compile({
 	Shape = "self",
 
 	Preview = function(kart, kit, ctx)
-		-- ANTICIPATION → ACTION: leap up, hang at the apex, then SLAM straight down.
-		kit.anim(0.85, function(a)
+		-- ANTICIPATION → ACTION: leap up, hang at the apex, then SLAM straight down (the descent
+		-- accelerates in). Impact effects fire at the ACTUAL touchdown, not mid-air.
+		local APEX = 17
+		local UP, HANG, DROP = 0.34, 0.14, 0.22
+		local IMPACT = UP + HANG + DROP
+		kit.anim(IMPACT + 0.03, function(_, el)
 			local y
-			if a < 0.4 then
-				y = math.sin((a / 0.4) * (math.pi / 2)) * 12
-			elseif a < 0.55 then
-				y = 12
+			if el < UP then
+				y = math.sin((el / UP) * (math.pi / 2)) * APEX
+			elseif el < UP + HANG then
+				y = APEX
 			else
-				y = 12 * (1 - ((a - 0.55) / 0.45))
+				local d = math.min((el - UP - HANG) / DROP, 1)
+				y = APEX * (1 - d * d)
 			end
-			return CFrame.new(0, y, 0)
+			return CFrame.new(0, math.max(y, 0), 0)
 		end)
 
-		-- REACTION: impact at touchdown — ground cracks, dust plume erupts, kart shudders.
-		task.delay(0.62, function()
-			kit.shake(3, 0.5)
+		-- REACTION: impact at touchdown — ground cracks, dust plume erupts, kart shudders. The CAMERA
+		-- jolt lives in CAMERA.DiveStomp, timed to this same IMPACT (0.70s).
+		task.delay(IMPACT, function()
+			kit.shake(4, 0.5)
 			kit.sound("Stomp", 0.8)
-			if not kit.authored("ground") then
-				kit.ring(Color3.fromRGB(150, 110, 70), 1, 16, 0.4)
-				kit.burst(Color3.fromRGB(150, 110, 70), 16, { spread = Vector2.new(50, 50), accel = Vector3.new(0, -40, 0) })
-			end
+			kit.authored("ground", nil, nil, 3) -- lift the crack/plume a bit off the floor
 		end)
 	end,
 

@@ -29,6 +29,7 @@
 			tabs: { string }?,               nil/empty hides the tab bar
 			onTab: (index) -> ()?,
 			onSelect: (id) -> ()?,           fired on tile click
+			onClose: () -> ()?,              shows the screen-level CloseButton (else hidden)
 			showRandom: boolean?,
 			onRandom: () -> ()?,
 		}
@@ -43,11 +44,11 @@
 
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
-local TweenService = game:GetService("TweenService")
 local player = Players.LocalPlayer
 
 local ScreenManager = require(script.Parent.Parent:WaitForChild("Scripts"):WaitForChild("ScreenManager"))
 local MatchBackdrop = require(script.Parent.Parent:WaitForChild("Scripts"):WaitForChild("MatchBackdrop"))
+local spr = require(script.Parent.Parent:WaitForChild("Scripts"):WaitForChild("spr"))
 
 local GridSelector = {}
 
@@ -58,7 +59,8 @@ local selectedId: string? = nil
 
 local function scaleTo(uiScale: UIScale?, target: number)
 	if not uiScale then return end
-	TweenService:Create(uiScale, TweenInfo.new(0.12, Enum.EasingStyle.Quad), { Scale = target }):Play()
+	-- Snappy spring: hover/select tiles pop and settle instead of easing on a fixed timer.
+	spr.target(uiScale, 0.82, 9, { Scale = target })
 end
 
 -- palette (matches the authored dark/gold theme)
@@ -85,14 +87,16 @@ local function screenIdFor(mode: string?): string
 	return mode == "kart" and "selection" or "vote"
 end
 
--- per-tab refs { holder = ImageButton, label = TextLabel, stroke = UIStroke?, frame = Frame }
-local tabs: { { holder: ImageButton, label: TextLabel, stroke: UIStroke?, frame: GuiObject } } = {}
+-- per-tab refs { holder = ImageButton, label = TextLabel, stroke = UIStroke?, frame = Frame, icon = ImageLabel? }
+local tabs: { { holder: ImageButton, label: TextLabel, stroke: UIStroke?, frame: GuiObject, icon: ImageLabel? } } = {}
 
 -- live state
 local tiles: { [string]: { tile: GuiObject, holder: ImageButton, stroke: UIStroke?, badge: TextLabel, scale: UIScale? } } = {}
 local onSelectCb: ((string) -> ())? = nil
 local onTabCb: ((number) -> ())? = nil
 local onRandomCb: (() -> ())? = nil
+local onCloseCb: (() -> ())? = nil
+local closeButton: ImageButton? = nil
 local bound = false
 
 -- ── small helpers ─────────────────────────────────────────────────────────────
@@ -109,12 +113,16 @@ local function strokeOf(holder: Instance): UIStroke?
 	return s and s:IsA("UIStroke") and s or holder:FindFirstChildOfClass("UIStroke")
 end
 
--- Selection = colour/opacity only. Thickness is authored on the OuterStroke in Studio
--- (Studio is the source of truth for the look), so we never touch it here.
+-- The authored "OuterStroke(Selected)" ships Enabled=false on the unselected tabs/tiles, so a
+-- colour swap alone shows nothing on them. Selection therefore TOGGLES Enabled (and golds it
+-- when on); thickness stays whatever Studio authored.
 local function paintStroke(s: UIStroke?, selected: boolean)
 	if not s then return end
-	s.Color = selected and GOLD or IDLE_STROKE
-	s.Transparency = selected and 0 or 0.6
+	s.Enabled = selected
+	if selected then
+		s.Color = GOLD
+		s.Transparency = 0
+	end
 end
 
 -- ── frame binding ─────────────────────────────────────────────────────────────
@@ -127,6 +135,16 @@ local function bindFrame(frame: Frame)
 	header = title and title:FindFirstChild("Completed") :: TextLabel?
 	timerLabel = frame:FindFirstChild("SelectorTimer") :: TextLabel?
 
+	-- Hide the decorative flags flanking the header.
+	if title then
+		for _, flagName in { "LeftFlag", "RightFlag" } do
+			local flag = title:FindFirstChild(flagName)
+			if flag and flag:IsA("GuiObject") then
+				flag.Visible = false
+			end
+		end
+	end
+
 	tabBar = frame:FindFirstChild("TopSmallBoxBar")
 	tabs = {}
 	if tabBar then
@@ -134,6 +152,9 @@ local function bindFrame(frame: Frame)
 			local item = tabBar:FindFirstChild("Item" .. i)
 			local holder = item and item:FindFirstChild("MainHolder")
 			if item and holder and holder:IsA("ImageButton") then
+				-- Authored SelectorUI buttons ship Active=false, so Activated never fires;
+				-- force it on or tab clicks are dead (matchmaking hid this by auto-advancing tabs).
+				holder.Active = true
 				if not holder:GetAttribute("Wired") then
 					holder:SetAttribute("Wired", true)
 					local idx = i
@@ -141,11 +162,27 @@ local function bindFrame(frame: Frame)
 						if onTabCb then onTabCb(idx) end
 					end)
 				end
+				-- Overlay image for the picked kart/ability icon (real asset, not the emoji text).
+				-- Sits above the authored button art; hidden until setTabContent gives it an image.
+				local iconImg = holder:FindFirstChild("TabIcon") :: ImageLabel?
+				if not iconImg then
+					iconImg = Instance.new("ImageLabel")
+					iconImg.Name = "TabIcon"
+					iconImg.BackgroundTransparency = 1
+					iconImg.AnchorPoint = Vector2.new(0.5, 0.5)
+					iconImg.Position = UDim2.fromScale(0.5, 0.5)
+					iconImg.Size = UDim2.fromScale(0.72, 0.72)
+					iconImg.ScaleType = Enum.ScaleType.Fit
+					iconImg.ZIndex = holder.ZIndex + 5
+					iconImg.Visible = false
+					iconImg.Parent = holder
+				end
 				table.insert(tabs, {
 					holder = holder,
 					label = holder:FindFirstChild("TabLabel") :: TextLabel,
 					stroke = strokeOf(holder),
 					frame = item,
+					icon = iconImg,
 				})
 			end
 		end
@@ -210,16 +247,27 @@ function GridSelector.bind(): boolean
 		return false
 	end
 
+	-- Screen-level close button (for mobile, where there's no keyboard toggle). Hidden unless a
+	-- caller passes onClose in open() — the match Selection screen is timer-driven, so it stays off.
+	closeButton = gui:FindFirstChild("CloseButton") :: ImageButton?
+	if closeButton then
+		closeButton.Active = true
+		closeButton.Visible = false
+		closeButton.Activated:Connect(function()
+			if onCloseCb then onCloseCb() end
+		end)
+	end
+
 	-- Register the two selector frames as ScreenManager screens; it owns showing/hiding
 	-- (and the dark-wipe transition) so handing off loading -> vote -> selection is smooth.
 	ScreenManager.register("vote", function(v)
 		if mapFrame then mapFrame.Visible = v end
 		updateEnabled()
-	end)
+	end, mapFrame)
 	ScreenManager.register("selection", function(v)
 		if kartFrame then kartFrame.Visible = v end
 		updateEnabled()
-	end)
+	end, kartFrame)
 
 	-- Tiles spawn from a SHARED prefab in ReplicatedStorage.Assets.Templates.
 	local assets = ReplicatedStorage:WaitForChild("Assets", 10)
@@ -390,10 +438,27 @@ function GridSelector.setActiveTab(index: number)
 	end
 end
 
--- Replace a tab's text (e.g. show the picked ability/kart icon in the upper bar).
-function GridSelector.setTabContent(index: number, text: string)
+-- Set what a tab shows in the upper bar. `content` is either a string (emoji / label text) or
+-- { image = "rbxassetid://…", text = "fallback" }: a real image wins, otherwise the text shows.
+function GridSelector.setTabContent(index: number, content: string | { image: string?, text: string? })
 	local t = tabs[index]
-	if t and t.label then t.label.Text = text or "" end
+	if not t then return end
+	local image: string? = nil
+	local text: string? = nil
+	if type(content) == "table" then
+		image, text = content.image, content.text
+	else
+		text = content
+	end
+	local hasImage = type(image) == "string" and image ~= ""
+	if t.icon then
+		t.icon.Image = if hasImage then image :: string else ""
+		t.icon.Visible = hasImage
+	end
+	if t.label then
+		-- Blank the text when a real image is shown so the emoji doesn't sit under it.
+		t.label.Text = if hasImage then "" else (text or "")
+	end
 end
 
 function GridSelector.setTimer(text: string)
@@ -414,6 +479,10 @@ function GridSelector.open(config)
 	onSelectCb = config.onSelect
 	onTabCb = config.onTab
 	onRandomCb = config.showRandom and config.onRandom or nil
+	onCloseCb = config.onClose
+	if closeButton then
+		closeButton.Visible = onCloseCb ~= nil
+	end
 
 	-- pick the authored frame for this layout (its size/columns/tabs are all in StarterGui)
 	selectFrame(config.mode)
@@ -436,7 +505,10 @@ function GridSelector.open(config)
 end
 
 function GridSelector.close()
-	onSelectCb, onTabCb, onRandomCb = nil, nil, nil
+	onSelectCb, onTabCb, onRandomCb, onCloseCb = nil, nil, nil, nil
+	if closeButton then
+		closeButton.Visible = false
+	end
 	-- Bow out after a beat — if a newer screen (selection after vote) took over meanwhile,
 	-- ScreenManager.requestHide is a no-op, so we don't cause an extra wipe to nothing.
 	local was = ScreenManager.getCurrent()

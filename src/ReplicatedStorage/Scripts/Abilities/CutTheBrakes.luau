@@ -101,6 +101,7 @@ return Runtime.compile({
 	Disabled = true, -- parked: not in active roster
 	Name = "Cut the Brakes",
 	Icon = "🛑",
+	Image = "rbxassetid://78131851374850",
 	Description = "Disables a nearby opponent's brakes for a few seconds.",
 	Cooldown = 12.0,
 	Shape = "nearest",

@@ -85,6 +85,8 @@ local function translate(root: Instance, offset: Vector3)
 	end
 end
 
+export type FlagNodes = { rig: Model, spawn: BasePart, center: BasePart }
+
 export type Handle = {
 	name: string,
 	offset: Vector3,
@@ -92,9 +94,35 @@ export type Handle = {
 	gameLogic: () -> Instance?,
 	getSpawnParts: () -> { BasePart },
 	getLapDetection: () -> BasePart?,
+	getFlagMarshal: () -> FlagNodes?,
 	getFallRescueY: () -> number?,
 	destroy: () -> (),
 }
+
+-- The flag marshal (GameLogic.FlagMarshal): Rig + Spawn + Center markers. Scrub the markers, make
+-- the rig passive, and PARK it out of sight — FlagMarshal walks it back in at the countdown, so it
+-- must not be standing on the line through voting/selection.
+local function prepFlagMarshal(gameLogic: Instance?): FlagNodes?
+	local folder = gameLogic and gameLogic:FindFirstChild("FlagMarshal")
+	if not folder then
+		return nil
+	end
+	local rig = folder:FindFirstChild("Rig")
+	local spawn = folder:FindFirstChild("Spawn")
+	local center = folder:FindFirstChild("Center")
+	if not (rig and rig:IsA("Model") and spawn and spawn:IsA("BasePart") and center and center:IsA("BasePart")) then
+		return nil
+	end
+	scrubMarker(spawn)
+	scrubMarker(center)
+	for _, d in rig:GetDescendants() do
+		if d:IsA("BasePart") then
+			d.CanCollide, d.CanQuery, d.CanTouch = false, false, false
+		end
+	end
+	rig:PivotTo(rig:GetPivot() + Vector3.new(0, -500, 0))
+	return { rig = rig, spawn = spawn, center = center }
+end
 
 -- Build a live map under `parent` (e.g. a per-match Folder). offset nil/zero = baked coords.
 -- Returns nil (and cleans up) if the map has no spawn pads or no lap line.
@@ -123,7 +151,15 @@ function MapInstance.new(template: Instance, parent: Instance, mapName: string, 
 		if cps then
 			scrubMarker(cps)
 		end
+		-- Showcase = victory markers (Spot1..N + Camera). Hide them in-game; PodiumShowcase still reads
+		-- their CFrames off the clone.
+		local sc = gameLogic:FindFirstChild("Showcase")
+		if sc then
+			scrubMarker(sc)
+		end
 	end
+
+	local flagNodes = prepFlagMarshal(gameLogic)
 
 	local self: Handle = {
 		name = mapName,
@@ -141,6 +177,9 @@ function MapInstance.new(template: Instance, parent: Instance, mapName: string, 
 		local gl = clone:FindFirstChild("GameLogic")
 		local p = gl and gl:FindFirstChild("LapDetection")
 		return (p and p:IsA("BasePart")) and p or nil
+	end
+	function self.getFlagMarshal()
+		return flagNodes
 	end
 	function self.getFallRescueY()
 		local gl = clone:FindFirstChild("GameLogic")

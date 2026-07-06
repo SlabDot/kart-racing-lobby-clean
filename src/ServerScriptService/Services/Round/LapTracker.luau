@@ -119,7 +119,11 @@ function LapTracker.new(mapName: string, gameLogic: Instance?, lapPart: BasePart
 		local need = #checkpoints
 		if need > 0 then
 			local unhit = state.misses + math.max(0, need - (state.nextCp - 1))
-			if unhit > MAX_CHECKPOINT_MISS then
+			-- Allowed miss scales with checkpoint density: a flat 2 is lenient on a 4-checkpoint
+			-- map but rejects a slightly-wide lap on a dense (~17) racing-line map. Sparse maps keep
+			-- the old floor; dense ones tolerate proportionally more near-line-but-outside-radius passes.
+			local allowedMiss = math.max(MAX_CHECKPOINT_MISS, math.floor(need * 0.3))
+			if unhit > allowedMiss then
 				if state.nextCp > 1 and now - state.lastRejectAt > 2 then
 					state.lastRejectAt = now
 					send("LapRejected", { userId = state.userId })

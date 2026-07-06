@@ -66,20 +66,28 @@ return Runtime.compile({
 	Id = "GiantMode",
 	Name = "Giant Mode",
 	Icon = "🦣",
+	Image = "rbxassetid://115180367627456",
 	Description = "Grow into a giant — bigger, a bit faster, and you bulldoze any kart you run into.",
 	Cooldown = 16.0,
 	Shape = "self",
 
 	Preview = function(kart, kit, ctx)
-		kit.lean(-7, 0, 0.18, 0)
-		task.delay(0.16, function()
-			kit.scale(GIANT_SCALE, 0.22, 1.5)
-			kit.sound("Grow", 0.8)
-			kit.vfx("PopUp", "center")
+		-- Mirrors OnActivated: pop + Grow as it swells to giant size, hold, then a SECOND pop + Shrink
+		-- as it snaps back to normal (the shrink beat the old preview skipped).
+		local GROW, HOLD = 0.3, 1.4
+		kit.sound("Grow", 0.85)
+		kit.vfx("PopUp", "center")
+		kit.scale(GIANT_SCALE, GROW, HOLD)
+		kit.shake(3, 0.35)
+		-- a small upward surge as it swells so it reads as "growing up", not just inflating in place
+		kit.anim(GROW + 0.1, function(_, el)
+			local a = math.min(el / (GROW + 0.1), 1)
+			return CFrame.new(0, math.sin(a * math.pi) * 2.5, 0)
 		end)
-		task.delay(0.24, function()
-			kit.shake(2.6, 0.4)
-			kit.flash(Color3.fromRGB(150, 220, 120), 0.25)
+		task.delay(GROW + HOLD, function()
+			kit.vfx("PopUp", "center")
+			kit.sound("Shrink", 0.6)
+			kit.shake(2, 0.3)
 		end)
 	end,
 

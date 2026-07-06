@@ -1,11 +1,10 @@
 --@title: BounceBallController
 --[[@description:
-	Client kick for the kart knock-around props (BallsToBounce + KnockCone slalom). The kart
-	sim runs locally and the server (BounceBallService) hands a nearby prop's network ownership
-	to this player (stamping `KnockOwner` + a kind tag). Each frame, for props this player owns
-	that the local kart is touching, we set the prop's velocity outward — applied on the owning
-	client, so it's instant and replicates up. Each kind has its own feel (balls fly + roll;
-	cones take a lighter knock and tumble, no bounce).
+	Client kick for the training knock-props: the bouncy BallsToBounce (BounceBallService) and
+	the Box/Barrel/Cone props (InteractiblePropService). The kart sim runs locally and the server
+	hands a nearby prop's network ownership to this player (stamping `KnockOwner` + a kind tag).
+	Each frame, for props this player owns that the local kart is touching, we set the prop's
+	velocity outward — applied on the owning client, so it's instant and replicates up.
 ]]
 
 local Players = game:GetService("Players")
@@ -35,7 +34,9 @@ type Profile = {
 
 local PROFILES: { Profile } = {
 	{ tag = "KnockBall", contactMargin = 4, transfer = 1.25, base = 38, maxSpeed = 200, up = 0.12, maxUp = 55, hitBoost = 25, maxSpin = 30 },
-	{ tag = "KnockCone", contactMargin = 2, transfer = 1.1, base = 30, maxSpeed = 150, up = 0.03, maxUp = 22, hitBoost = 8, maxSpin = 16 },
+	{ tag = "KnockBox", contactMargin = 3, transfer = 1.1, base = 30, maxSpeed = 170, up = 0.05, maxUp = 28, hitBoost = 15, maxSpin = 14 },
+	{ tag = "KnockBarrel", contactMargin = 3, transfer = 1.2, base = 32, maxSpeed = 185, up = 0.05, maxUp = 26, hitBoost = 16, maxSpin = 26 },
+	{ tag = "KnockCone", contactMargin = 3, transfer = 1.1, base = 28, maxSpeed = 150, up = 0.03, maxUp = 20, hitBoost = 14, maxSpin = 16 },
 }
 
 local lastKartPos: Vector3? = nil

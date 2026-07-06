@@ -2,9 +2,10 @@
 --[[@description:
 	The ABILITIES half of the Garage (toggled by KartShowcaseController's KARTS/ABILITIES tabs). A
 	preview-only codex: a detail panel describing the selected ability (icon, name, full
-	description, cooldown, shape) and a rail of the player's UNLOCKED abilities. Selecting one
-	previews its REAL effect on the kart on the focused stand. Abilities are NOT equipped here —
-	that happens in-match (the Selection phase); the lobby only lets you browse/preview what you own.
+	description, cooldown, shape) and a rail of the WHOLE roster — owned abilities preview their REAL
+	effect on the kart on the focused stand; locked ones show greyed with a 🔒 and a BUY button, and
+	never reveal their effect until bought. Abilities are NOT equipped here — that happens in-match
+	(the Selection phase); the lobby only lets you browse/preview/buy.
 
 	Driven by KartShowcaseController: show(getKart) / hide() / setMode(abilities) / onKartChanged().
 	getKart returns the focused kart (dependency-injected — no circular require).
@@ -20,9 +21,11 @@ local AbilityConfigs = require(Shared.Abilities)
 local Network = require(Shared.Network)
 local RarityConfig = require(Config.RarityConfig)
 local AbilitySkinConfig = require(Config.AbilitySkinConfig)
+local AbilityShopConfig = require(Config.AbilityShopConfig)
 local DataController = require(script.Parent.Parent.DataController)
 local UIAnim = require(script.Parent.Parent:WaitForChild("Scripts"):WaitForChild("UIAnim"))
 local AbilityPreviews = require(script.Parent.Parent:WaitForChild("Scripts"):WaitForChild("AbilityPreviews"))
+local IconBadge = require(script.Parent.Parent:WaitForChild("Scripts"):WaitForChild("IconBadge"))
 
 local AbilityLoadoutPanel = {}
 
@@ -36,6 +39,7 @@ local TEXT = Color3.fromRGB(236, 240, 250)
 local SUBTLE = Color3.fromRGB(150, 158, 180)
 local BLUE = Color3.fromRGB(90, 150, 250)
 local GREEN = Color3.fromRGB(95, 210, 120)
+local GOLD = Color3.fromRGB(245, 205, 90)
 local SHAPE_COLOR = {
 	self = Color3.fromRGB(100, 200, 130),
 	trap = Color3.fromRGB(230, 170, 70),
@@ -65,10 +69,16 @@ local dDesc: TextLabel
 local dCooldown: TextLabel
 local dShape: TextLabel
 local previewBtn: TextButton
+local buyBtn: TextButton
+local note: TextLabel
 local skinsStrip: ScrollingFrame -- bottom bar: ability skin picker (shown in SKINS mode, vs the grid)
 local modeAbility: TextButton -- left-edge ABILITY / SKINS rail
 local modeSkins: TextButton
 local railFrame: Frame -- the left rail itself (hidden on the KARTS tab)
+local detailPanel: Frame -- right info panel; slides off-screen during a cinematic preview
+local railBar: Frame -- bottom ability rail; slides off during a cinematic preview
+local cineFn: ((boolean) -> ())? = nil -- garage hides its own chrome (top bar / arrows) during a preview
+local cineToken = 0 -- cancels a pending "restore chrome" when a newer preview supersedes it
 
 -- DATA ----------------------------------------------------------------------
 
@@ -166,7 +176,38 @@ end
 -- PREVIEW -------------------------------------------------------------------
 -- Delegated to the AbilityPreviews framework (per-ability registry + PreviewKit primitives).
 
-local function previewAbility(id: string)
+local CINE_TWEEN = TweenInfo.new(0.35, Enum.EasingStyle.Quint, Enum.EasingDirection.Out)
+-- Home + off-screen poses for the three panel pieces cleared during a cinematic preview.
+local DETAIL_HOME, DETAIL_AWAY = UDim2.fromScale(0.985, 0.44), UDim2.fromScale(1.55, 0.44)
+local RAILBAR_HOME, RAILBAR_AWAY = UDim2.fromScale(0.39, 0.985), UDim2.fromScale(0.39, 1.35)
+local RAILFRAME_HOME, RAILFRAME_AWAY = UDim2.fromScale(0.03, 0.5), UDim2.fromScale(-0.35, 0.5)
+
+local function slideChrome(hidden: boolean)
+	if detailPanel then
+		TweenService:Create(detailPanel, CINE_TWEEN, { Position = if hidden then DETAIL_AWAY else DETAIL_HOME }):Play()
+	end
+	if railBar then
+		TweenService:Create(railBar, CINE_TWEEN, { Position = if hidden then RAILBAR_AWAY else RAILBAR_HOME }):Play()
+	end
+	if railFrame then
+		TweenService:Create(railFrame, CINE_TWEEN, { Position = if hidden then RAILFRAME_AWAY else RAILFRAME_HOME }):Play()
+	end
+	if cineFn then
+		cineFn(hidden) -- the garage fades its top bar / ‹ › arrows / dots
+	end
+end
+
+-- Snap the panel pieces + garage chrome back to rest immediately (on hide/close, or before a rebuild)
+-- and cancel any pending restore so a reopen never starts with a panel stuck off-screen.
+local function resetChrome()
+	cineToken += 1
+	if detailPanel then detailPanel.Position = DETAIL_HOME end
+	if railBar then railBar.Position = RAILBAR_HOME end
+	if railFrame then railFrame.Position = RAILFRAME_HOME end
+	if cineFn then cineFn(false) end
+end
+
+local function previewAbility(id: string, cinematic: boolean?)
 	local kart = getKart and getKart()
 	if not kart then
 		return
@@ -180,6 +221,18 @@ local function previewAbility(id: string)
 		cam = setCam, -- a preview can dolly/shake the camera + flex the lens
 		preview = desc and (desc :: any).Preview, -- co-located per-ability preview, if defined
 	})
+	-- Only the explicit PREVIEW button goes cinematic; card-tap auto-previews stay put so browsing
+	-- doesn't fling the panel around on every tap.
+	if cinematic then
+		cineToken += 1
+		local token = cineToken
+		slideChrome(true)
+		task.delay(AbilityPreviews.duration(id), function()
+			if token == cineToken then
+				slideChrome(false)
+			end
+		end)
+	end
 end
 
 -- CARDS ---------------------------------------------------------------------
@@ -197,8 +250,21 @@ end
 -- ACTIONS -------------------------------------------------------------------
 
 local function updateAction()
+	local id = selectedId
+	local owned = id ~= nil and ownedSet()[id] == true
+	local infoMode = subMode ~= "skins"
 	if previewBtn then
-		previewBtn.Visible = subMode ~= "skins" and selectedId ~= nil
+		previewBtn.Visible = infoMode and id ~= nil and owned
+	end
+	if buyBtn then
+		buyBtn.Visible = infoMode and id ~= nil and not owned
+		if id and not owned then
+			local price = AbilityShopConfig.Prices[id] or AbilityShopConfig.DefaultPrice
+			buyBtn.Text = `🔒 BUY · {price} ⚡`
+		end
+	end
+	if note then
+		note.Text = if owned then "Equip abilities in the match" else "Locked — buy to preview & equip"
 	end
 end
 
@@ -300,7 +366,7 @@ local function fillDetail(id: string)
 	if not desc then
 		return
 	end
-	dIcon.Text = desc.Icon or "❓"
+	IconBadge.apply(dIcon, desc.Image, desc.Icon or "❓")
 	dName.Text = desc.Name or id
 	dDesc.Text = desc.Description or "No description."
 	dCooldown.Text = `⏱ {math.floor(desc.Cooldown or 0)}s`
@@ -323,9 +389,8 @@ local function select(id: string, skipPreview: boolean?)
 	if subMode == "skins" then
 		renderSkins()
 	end
-	if not skipPreview then
-		previewAbility(id)
-	end
+	-- No auto-play: selecting a card only shows its info. Previewing is an explicit PREVIEW-button
+	-- action (which also goes cinematic + clears the HUD). `skipPreview` is now always effectively true.
 end
 
 -- GRID ----------------------------------------------------------------------
@@ -336,6 +401,7 @@ local function makeCard(order: number, id: string)
 	if not desc then
 		return
 	end
+	local owned = ownedSet()[id] == true
 	local cell = Instance.new("TextButton")
 	cell.AutoButtonColor = false
 	cell.Text = ""
@@ -345,7 +411,15 @@ local function makeCard(order: number, id: string)
 	stroke(cell, LINE, 1)
 	cell.Parent = grid
 	UIAnim.bindButton(cell)
-	label(cell, desc.Icon or "❓", UDim2.fromScale(1, 0.78), UDim2.fromScale(0, 0.11), Enum.Font.GothamBlack, TEXT)
+	local icon = label(cell, desc.Icon or "❓", UDim2.fromScale(1, 0.78), UDim2.fromScale(0, 0.11), Enum.Font.GothamBlack, TEXT)
+	IconBadge.apply(icon, desc.Image, desc.Icon or "❓")
+	if not owned then
+		icon.TextTransparency = 0.55 -- greyed so locked abilities read as unavailable
+		local iconImg = icon:FindFirstChild("IconImage") :: ImageLabel?
+		if iconImg then iconImg.ImageTransparency = 0.55 end
+		local lock = label(cell, "🔒", UDim2.fromScale(0.44, 0.44), UDim2.fromScale(0.52, 0.5), Enum.Font.GothamBold, Color3.fromRGB(222, 226, 240))
+		lock.ZIndex = 3
+	end
 	cards[id] = cell
 	styleCard(cell, id)
 	cell.Activated:Connect(function()
@@ -353,7 +427,7 @@ local function makeCard(order: number, id: string)
 	end)
 end
 
--- Only unlocked abilities appear; equipping is done in-match, not here.
+-- The whole roster appears (locked ones greyed + 🔒 via makeCard); equipping is done in-match, not here.
 local function renderGrid()
 	local pos = grid.CanvasPosition
 	for _, c in grid:GetChildren() do
@@ -362,7 +436,7 @@ local function renderGrid()
 		end
 	end
 	table.clear(cards)
-	for i, id in ownedRoster() do
+	for i, id in roster do
 		makeCard(i, id)
 	end
 	grid.CanvasPosition = pos
@@ -399,6 +473,7 @@ local function build()
 
 	-- ── RIGHT: detail panel ──────────────────────────────────────────────
 	local detail = Instance.new("Frame")
+	detailPanel = detail
 	detail.AnchorPoint = Vector2.new(1, 0.5)
 	detail.Size = UDim2.fromScale(0.27, 0.66)
 	detail.Position = UDim2.fromScale(0.985, 0.44)
@@ -494,21 +569,29 @@ local function build()
 	dDesc.TextSize = 15
 
 	-- Lobby is preview-only: a note that equipping happens in the match, then a full-width PREVIEW.
-	local note = label(detail, "Equip abilities in the match", UDim2.fromScale(1, 0.05), UDim2.fromScale(0, 0.74), Enum.Font.GothamMedium, SUBTLE)
+	-- A LOCKED ability swaps the note + shows BUY instead (updateAction toggles by ownership).
+	note = label(detail, "Equip abilities in the match", UDim2.fromScale(1, 0.05), UDim2.fromScale(0, 0.74), Enum.Font.GothamMedium, SUBTLE)
 	note.TextXAlignment = Enum.TextXAlignment.Center
 
 	previewBtn = button(detail, "▶ PREVIEW", UDim2.fromScale(1, 0.12), UDim2.fromScale(0, 0.88), BLUE, function()
 		if selectedId then
-			previewAbility(selectedId)
+			previewAbility(selectedId, true) -- explicit press → clear the HUD for a clean view
 		end
 	end)
 	previewBtn.TextColor3 = INK
 	previewBtn.Visible = false
 
+	buyBtn = button(detail, "🔒 BUY", UDim2.fromScale(1, 0.12), UDim2.fromScale(0, 0.88), GOLD, function()
+		if selectedId and ownedSet()[selectedId] ~= true then
+			Network:FireServer("AbilityBuyRequest", selectedId)
+		end
+	end)
+	buyBtn.Visible = false
+
 	-- (the ability SKINS picker + the ABILITY/SKINS mode rail are built after the bottom bar, below)
 
 	-- ── BOTTOM: selector rail  [ ‹  icon icon …  › ] ─────────────────────
-	local railBar = Instance.new("Frame")
+	railBar = Instance.new("Frame")
 	railBar.AnchorPoint = Vector2.new(0.5, 1)
 	railBar.Size = UDim2.fromScale(0.6, 0.14)
 	railBar.Position = UDim2.fromScale(0.39, 0.985)
@@ -648,25 +731,29 @@ end
 
 -- LIFECYCLE -----------------------------------------------------------------
 
-function AbilityLoadoutPanel.show(kartGetter: () -> Model?, offsetSetter: ((CFrame) -> ())?, holdFn: ((number, number?) -> ())?, camFn: ((CFrame?, number?) -> ())?)
+function AbilityLoadoutPanel.show(kartGetter: () -> Model?, offsetSetter: ((CFrame) -> ())?, holdFn: ((number, number?) -> ())?, camFn: ((CFrame?, number?) -> ())?, cinematicFn: ((boolean) -> ())?)
 	getKart = kartGetter
 	setOffset = offsetSetter
 	holdFacing = holdFn
 	setCam = camFn
+	cineFn = cinematicFn
 	shown = true
 	screen.Enabled = true
 	card.Visible = false
 	selectedId = nil
+	resetChrome()
 end
 
 function AbilityLoadoutPanel.hide()
 	shown = false
+	resetChrome() -- snap panels home so a reopen never starts mid-slide
 	card.Visible = false
 	screen.Enabled = false
 	getKart = nil
 	setOffset = nil
 	holdFacing = nil
 	setCam = nil
+	cineFn = nil
 end
 
 -- Toggled by the garage's KARTS/ABILITIES tabs.
@@ -678,11 +765,10 @@ function AbilityLoadoutPanel.setMode(abilities: boolean)
 	if abilities then
 		subMode = "detail" -- always open on the ability info, not the skins picker
 		refresh()
-		local owned = ownedRoster()
-		if selectedId and not table.find(owned, selectedId) then
+		if selectedId and not table.find(roster, selectedId) then
 			selectedId = nil
 		end
-		local pick = selectedId or owned[1]
+		local pick = selectedId or ownedRoster()[1] or roster[1]
 		if pick then
 			select(pick, true)
 		end
@@ -690,11 +776,9 @@ function AbilityLoadoutPanel.setMode(abilities: boolean)
 	end
 end
 
--- Re-fire the current preview when the garage cycles to a different kart.
+-- The garage cycled to a different kart. No auto-play — the user re-hits PREVIEW to see the ability
+-- on the new kart. (Kept as a hook in case the garage wants to react to a kart change later.)
 function AbilityLoadoutPanel.onKartChanged()
-	if shown and card.Visible and selectedId then
-		previewAbility(selectedId)
-	end
 end
 
 function AbilityLoadoutPanel:Init()

@@ -86,8 +86,11 @@ return {
 
 	AirYawRateMultiplier = 0.4,
 	-- Upward launch off a ramp as a fraction of the geometric (speed * tan(slope))
-	-- amount. Higher = more airtime off jumps.
-	RampLaunchVelocityScale = 0.7,
+	-- amount. Higher = more airtime off jumps. >1 pops harder than raw momentum, so
+	-- entry speed reads strongly in how high you go. Kept below 1 so a ramp reads as
+	-- carrying momentum over a lip rather than a launch pad -- horizontal speed is
+	-- preserved either way; this is only the vertical pop.
+	RampLaunchVelocityScale = 0.8,
 	Mass = 1.0,
 
 	-- Top-end surge: holding top speed digs in and pulls harder instead of sitting

@@ -96,7 +96,12 @@ function RemoteKartView.attach(kartModel: Model, kartId: string): Handle
 		end
 	end
 
-	local templateModel = ReplicatedStorage.KartTemplates:FindFirstChild(kartId) :: Model?
+	-- Ride height/hitbox must come from the DISPLAYED model: a cosmetic skin swaps the model
+	-- (e.g. Kart5 wearing the Kart8 body), whose wheel geometry differs from the base kartId's,
+	-- so resolving off KartTemplates[kartId] sinks the kart. The replicated model's Name is the
+	-- skin's template name; fall back to kartId when it isn't a skin.
+	local templateModel = (ReplicatedStorage.KartTemplates:FindFirstChild(kartModel.Name)
+		or ReplicatedStorage.KartTemplates:FindFirstChild(kartId)) :: Model?
 	local stats = KartConfigs.resolveForModel(kartId, templateModel or kartModel)
 	local state = Tick.initialState(rootPart.CFrame, 0)
 	local viewTrove = ModuleUtils.Trove.new()

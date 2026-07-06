@@ -15,6 +15,8 @@ export type Ability = {
 	Id: string,
 	Name: string,
 	Icon: string,
+	-- Optional Roblox image asset ("rbxassetid://…"); UI prefers it and falls back to the Icon emoji.
+	Image: string?,
 	Description: string,
 	Cooldown: number,
 	-- Driver-only state mutation on success.

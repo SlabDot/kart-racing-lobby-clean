@@ -1,12 +1,13 @@
 --!strict
 --@title: MatchesBoardController
 --[[@description:
-	Client click-handler for the world "Live Matches" board (Workspace."Spawn Area".Leaderboards.
-	Matches). World-space SurfaceGui GuiButtons don't fire .Activated here (clicks pass through with
+	Client click-handler for the world match-list surfaces: the "Live Matches" leaderboard board and
+	the two Spectate panels in the Spawn Area (all painted by LeaderboardService, same authored design).
+	World-space SurfaceGui GuiButtons don't fire .Activated here (clicks pass through with
 	gameProcessed=false, like every other world UI in this game), so instead of binding the button we
-	raycast the click onto the board part, find which row (each carries a `MatchId` attribute set by
+	raycast the click onto the surface part, find which row (each carries a `MatchId` attribute set by
 	LeaderboardService) sits under the hit, and call MatchSpectateController.WatchMatch on it. The whole
-	row is clickable (the Spectate button is just the affordance). No-ops on a place without the board. ]]
+	row is clickable (the Spectate button is just the affordance). No-ops on a place without surfaces. ]]
 
 local Players = game:GetService("Players")
 local UserInputService = game:GetService("UserInputService")
@@ -18,17 +19,33 @@ local MatchesBoardController = {}
 local player = Players.LocalPlayer
 local mouse = player:GetMouse()
 
-local function boardPart(): BasePart?
+-- The DisplaySurface parts carrying clickable match rows: the Leaderboards "Matches" board plus the
+-- two Spectate panels in the Spawn Area.
+local function displaySurfaces(): { BasePart }
+	local out: { BasePart } = {}
+	local function add(ds: Instance?)
+		if ds and ds:IsA("BasePart") and ds:FindFirstChildOfClass("SurfaceGui") then
+			-- Raycasts skip CanQuery=false parts (even an Include filter); force it on the client so the
+			-- click never depends on the saved place property.
+			ds.CanQuery = true
+			table.insert(out, ds)
+		end
+	end
+
 	local lb = workspace:FindFirstChild("Leaderboards", true)
 	local m = lb and lb:FindFirstChild("Matches")
-	local ds = m and m:FindFirstChild("DisplaySurface")
-	if ds and ds:IsA("BasePart") then
-		-- Raycasts skip CanQuery=false parts (even an Include filter); force it on the client so the
-		-- click never depends on the saved place property.
-		ds.CanQuery = true
-		return ds :: BasePart
+	add(m and m:FindFirstChild("DisplaySurface"))
+
+	local spawn = workspace:FindFirstChild("Spawn Area", true)
+	local spectate = spawn and spawn:FindFirstChild("Spectate")
+	if spectate then
+		for _, d in spectate:GetDescendants() do
+			if d.Name == "DisplaySurface" then
+				add(d)
+			end
+		end
 	end
-	return nil
+	return out
 end
 
 -- Which match row sits under a world hit on the board: map the hit into the part's local frame,
@@ -57,19 +74,20 @@ local function matchIdAtHit(part: BasePart, sg: SurfaceGui, hitPos: Vector3): st
 end
 
 local function tryClick(ray: Ray)
-	local part = boardPart()
-	if not part then
-		return
-	end
-	local sg = part:FindFirstChildOfClass("SurfaceGui")
-	if not sg then
+	local parts = displaySurfaces()
+	if #parts == 0 then
 		return
 	end
 	local params = RaycastParams.new()
 	params.FilterType = Enum.RaycastFilterType.Include
-	params.FilterDescendantsInstances = { part }
+	params.FilterDescendantsInstances = parts
 	local hit = workspace:Raycast(ray.Origin, ray.Direction.Unit * 1000, params)
 	if not hit then
+		return
+	end
+	local part = hit.Instance
+	local sg = part:FindFirstChildOfClass("SurfaceGui")
+	if not sg then
 		return
 	end
 	local id = matchIdAtHit(part, sg, hit.Position)

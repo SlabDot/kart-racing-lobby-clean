@@ -21,6 +21,7 @@ local Network = require(Shared.Network)
 local MapConfig = require(Config.MapConfig)
 local MapService = require(Services.Map.MapService)
 local KartService = require(Services.KartService.Main)
+local TrainingService = require(Services.TrainingService)
 local Match = require(script.Parent.Match)
 local MatchLog = require(script.Parent.MatchLog)
 
@@ -147,6 +148,16 @@ function MatchManager:Begin(party: { players: { Player }, teams: { { number } }?
 		return nil
 	end
 
+	-- Reset any player matchmaking straight out of the training area BEFORE the match spawns them:
+	-- clears InTraining + the training kart + the go-back watcher. Otherwise the training kart lingers,
+	-- InTraining skews the ability/lighting gates, and the go-back poll can despawn the race kart
+	-- mid-match. The queue pads exclude training players, but /matchmaking and direct begins don't.
+	for _, p in players do
+		if TrainingService.isTraining(p) then
+			TrainingService.leaveTraining(p)
+		end
+	end
+
 	local teams = party.teams
 	if type(teams) ~= "table" or #teams == 0 then
 		teams = {} -- FFA: one team per player
@@ -198,6 +209,13 @@ function MatchManager:Init()
 		{
 			"RoundPhase", "Countdown", "Scoreboard", "KartDriveEnable", "MatchInfo", "LapUpdated",
 			"RacePositions", "RacerFinished", "LapRejected",
+			-- Victory podium cinematic: the client WinnerShowcaseController + WinStatsController attach
+			-- OnClientEvent listeners at startup; pre-create it here (RoundService:Init, which normally
+			-- makes it, is disabled in the lobby) so their WaitForChild doesn't infinite-yield in Start.
+			"WinnerShowcase",
+			-- Client → server: fired when a player has locked their whole loadout, so Selection can end
+			-- early once everyone's ready instead of always burning the full SelectionTime.
+			"SelectionReady",
 			-- Per-match vote remotes (VoteSession): created here so clients attach their listeners at
 			-- startup, before the first match's OpenVote fires.
 			"OpenVote", "VoteUpdated", "VoteResolved", "CastVote",

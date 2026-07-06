@@ -40,6 +40,12 @@ local Maps = {
 		ImageId = "",
 		MinLapTime = 10,
 	},
+	-- Key must stay "NewMap" (matches the Assets.Maps.NewMap folder). Rename DisplayName freely.
+	NewMap = {
+		DisplayName = "Coral Reef",
+		ImageId = "",
+		MinLapTime = 10,
+	},
 }
 
 function MapConfig.Get(mapName: string)

@@ -12,6 +12,7 @@
 
 export type World = {
 	Gravity: number,
+	JumpGravityScale: number,
 	MinRampAngle: number,
 	RampRollbackMinAngle: number,
 	RampRollbackMultiplier: number,
@@ -43,11 +44,17 @@ export type World = {
 	SuspFreq: number,
 	SuspMaxPenetration: number,
 	SuspTeleportSnap: number,
+	SuspGroundTau: number,
 	NormalTau: number,
 	NormalDeadbandRad: number,
 	GroundStickBand: number,
 	RampSlopePersistTicks: number,
 	WheelHoldMaxTicks: number,
+	TwoWheelLeanRad: number,
+	ObstacleClearMinHeight: number,
+	WallVolumeLengthScale: number,
+	WallVolumeWidthScale: number,
+	WallFxMinImpactSpeed: number,
 }
 
 export type Net = {
@@ -56,11 +63,21 @@ export type Net = {
 
 local World: World = {
 	-- Studs/s². Roblox default is 196.2; 80 read as moon-floaty. Raise toward
-	-- ~196 for heavier falls, lower for longer ramp jumps.
-	Gravity = 140,
-	-- Slope threshold for the air-branch ramp launch (upward verticalVel when
-	-- leaving a sloped surface): high enough that bumpy road doesn't launch.
-	MinRampAngle = math.rad(35),
+	-- ~196 for heavier falls, lower for longer ramp jumps. At 140 the kart floated off
+	-- the lip of steep downhill ramps (momentum carried it past the crest before it
+	-- fell); 175 pulls it back onto the surface so it hugs the descent.
+	Gravity = 175,
+	-- Gravity multiplier for the WHOLE arc of a real ramp jump (state.jumpArc): < 1 = floaty up
+	-- AND down for satisfying air. Only a launch sets jumpArc; a downhill-crest float keeps full
+	-- Gravity so it snaps back and hugs the descent — resolves "airtime vs. descent hug".
+	-- Lower = more hang time; arc height ~ 1/this, so faster entry speeds also pull further ahead.
+	JumpGravityScale = 0.4,
+	-- Slope threshold for the air-branch ramp launch (upward verticalVel when leaving a
+	-- sloped surface) AND for counting a surface as a ramp. Low so ANY real incline
+	-- launches (tag-independent); the launch pop still scales with tan(slope)*speed, so
+	-- gentle inclines give gentle pops. The rampTickCount>=3 + uphill + verticalVel>=0
+	-- gates keep single-tick bumps and descents from launching.
+	MinRampAngle = math.rad(20),
 	-- Slope threshold above which gravity-along-slope adds velocity to a coasting
 	-- kart, so only noticeable downhills cause coast accel.
 	RampRollbackMinAngle = math.rad(12),
@@ -152,6 +169,14 @@ local World: World = {
 	-- Delta (studs) between rest height and chassisY past which the spring snaps
 	-- instantly instead of easing — preserves the teleport/unstuck/respawn escape.
 	SuspTeleportSnap = 6,
+	-- Correction time constant (s) for the chassis spring's complementary-filtered TARGET. The
+	-- target INTEGRATES the trend velocity (ramps/hills tracked with no lag) and only corrects
+	-- toward the raw footprintGroundY at this rate, so high-frequency ground-sample jitter — uneven
+	-- ground, the obstacle ride-up toggling, a collision/ramp-edge Y jump — is rejected and absorbed
+	-- by the (widened) visual wheel travel instead of bobbing the body + camera. Higher = stronger
+	-- bump rejection / smoother chassis (ramps stay lag-free at any value); too high softens real
+	-- step-climbs. Live-tunable via workspace attribute "Kart_SuspGroundTau". 0 = off (old raw feel).
+	SuspGroundTau = 0.14,
 	-- Time constant (s) for ground-normal smoothing: the 4-ray normal is noisy on
 	-- bumpy/tessellated ground; easing it here feeds clean tilt + ramp-rollback.
 	NormalTau = 0.12,
@@ -168,6 +193,26 @@ local World: World = {
 	-- hitting holds its height this long so a 4->3 hit-count transition doesn't step
 	-- the averaged groundY; past it, it's a true miss.
 	WheelHoldMaxTicks = 6,
+	-- With only two wheels supported (straddling a ledge / cresting a ridge) the
+	-- 4-ray plane is underdetermined, so the sampler synthesizes this much lean
+	-- toward the unsupported wheels instead of holding flat -- the chassis visibly
+	-- rolls/pitches into the drop. Moderate so it reads clearly without flipping.
+	TwoWheelLeanRad = math.rad(16),
+	-- Ride-up over small props: a grid sample poking this many studs above the wheel
+	-- plane counts as a climbable obstacle (crate/curb the kart mounts and sits on),
+	-- not ground noise. Below it is tessellation/seam jitter and ignored.
+	ObstacleClearMinHeight = 0.75,
+	-- The wall-sweep volume (the blue debug box) defaults to the kart's full bounding
+	-- box, which includes spoilers/wheels past the visible body and makes the kart
+	-- bump things it looks clear of. Scale its horizontal footprint toward the real
+	-- chassis. Width is trimmed more than length so the kart threads gaps / ramp
+	-- mouths without the swept box snagging a side rail before it noses up.
+	WallVolumeLengthScale = 0.95,
+	WallVolumeWidthScale = 0.85,
+	-- Wall impact FX/sound gate (studs/s of closing speed into the wall). Below it a
+	-- graze/scrape is silent; a real slam thuds. The collision RESPONSE (bounce) is
+	-- already speed-scaled in WallBounce -- this only gates the presentation.
+	WallFxMinImpactSpeed = 22,
 }
 
 local Net: Net = {

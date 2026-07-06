@@ -111,6 +111,27 @@ function CameraKit.pop(info: TweenInfo?): Tween?
 	return t
 end
 
+-- Instantly restore the most recently pushed state (CFrame + FOV + CameraType), no tween. Use when
+-- the return move would fly the camera across the map and you're hiding it behind a fade cover.
+function CameraKit.popSnap()
+	local saved = table.remove(stack)
+	local c = cam()
+	if not (saved and c) then
+		return
+	end
+	cancelActive()
+	c.CFrame = saved.cframe
+	c.FieldOfView = saved.fov
+	c.CameraType = saved.cameraType
+end
+
+-- Discard the most recently pushed state WITHOUT moving the camera. Use when another system is
+-- taking the camera over (e.g. the kart chase cam at race start), so pop() wouldn't tween back to
+-- a now-stale view (the lobby) and fight the hand-off. Leaves the camera exactly where it is.
+function CameraKit.drop()
+	table.remove(stack)
+end
+
 -- Convenience: a CFrame at `from` looking at `target`.
 function CameraKit.lookAt(from: Vector3, target: Vector3): CFrame
 	return CFrame.lookAt(from, target)

@@ -1,6 +1,5 @@
 {
   "properties": {
-    "RunContext": "Server",
-    "Sandboxed": false
+    "RunContext": "Server"
   }
 }

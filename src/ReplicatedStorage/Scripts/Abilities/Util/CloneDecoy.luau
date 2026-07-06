@@ -18,6 +18,9 @@ local KartConfigs = require(KartShared:WaitForChild("Config"):WaitForChild("Kart
 local MathUtil = require(KartShared:WaitForChild("Util"):WaitForChild("MathUtil"))
 
 local LIFETIME = 10
+-- How long the activator's kart can be missing (respawn swap, momentary stream-out) before the decoy
+-- gives up. Under this, it holds its last pose and re-attaches when the kart comes back.
+local MISSING_GRACE = 2.0
 
 local CloneDecoy = {}
 
@@ -54,6 +57,12 @@ local nextCloneBindId = 0
 -- instead of stacking decoys forever — the bug behind bots piling them up (they cast on a timer
 -- while the previous pair is still alive). Client-local: each viewer tracks its own clones.
 local activeByOwner: { [number]: { [() -> ()]: boolean } } = {}
+
+-- Per-owner cast generation. Each cast bumps it; every live decoy checks it each frame and tears
+-- itself down the instant a newer cast exists. This caps an owner at the LATEST pair even when a
+-- decoy is still mid-spawn during a rapid re-cast (registration in activeByOwner can lag a frame),
+-- so spamming always replaces the old pair instead of stacking extra clones.
+local genByOwner: { [number]: number } = {}
 
 -- Fire every ParticleEmitter under `root` once, honoring its authored @EmitCount
 -- (the particle-kit convention — the Spawn/Despawn rigs ship as Enabled=false burst
@@ -146,10 +155,20 @@ local function getRenderModules(): any
 			:WaitForChild("PlayerScripts", 5)
 			:WaitForChild("Controllers", 5)
 			:WaitForChild("KartController", 5)
+		-- Recursive find, NOT WaitForChild on a flat name: these live under KartController/Animation
+		-- (and Tick under Kart/Sim). The old direct-child WaitForChild(...,5) missed them and yielded a
+		-- full 5s every cast — the decoy sat frozen until it timed out, then the follow bind finally ran
+		-- (the "spawns, stays, then snaps into place" delay + the window that let re-casts stack karts).
+		local tilt = kc:FindFirstChild("ChassisTilt", true)
+		local wheels = kc:FindFirstChild("WheelAnimator", true)
+		local tick = KartShared:FindFirstChild("Tick", true)
+		if not (tilt and wheels and tick) then
+			error("clone render modules missing")
+		end
 		return {
-			Tilt = require(kc:WaitForChild("ChassisTilt", 5)),
-			Wheels = require(kc:WaitForChild("WheelAnimator", 5)),
-			Tick = require(KartShared:WaitForChild("Sim"):WaitForChild("Tick", 5)),
+			Tilt = require(tilt),
+			Wheels = require(wheels),
+			Tick = require(tick),
 		}
 	end)
 	if ok then renderModules = mods end
@@ -256,8 +275,9 @@ local function scrubExternalJointsAndSeats(clone: Model)
 	end
 end
 
--- Build ONE decoy on `side` (-1 = left, +1 = right). CloneCar spawns two (one each).
-local function spawnDecoy(ownerId: number, kartModel: Model?, side: number)
+-- Build ONE decoy on `side` (-1 = left, +1 = right). CloneCar spawns two (one each). `gen` is the
+-- owner's cast generation at spawn time — the decoy self-destructs once genByOwner[ownerId] moves past it.
+local function spawnDecoy(ownerId: number, kartModel: Model?, side: number, gen: number)
 		local activator = kartModel or Karts.findByOwner(ownerId)
 		if not activator then return end
 		local activatorBody = Karts.getBody(activator)
@@ -402,8 +422,10 @@ local function spawnDecoy(ownerId: number, kartModel: Model?, side: number)
 
 		clone.Parent = clonesFolder
 
-		-- Put a copy of the activator's driver in the seat so the decoy reads as a racer.
-		mountDriver(clone, ownerId)
+		-- Put a copy of the activator's driver in the seat so the decoy reads as a racer. Best-effort:
+		-- a driver/skin failure must never abort spawnDecoy before the follow bind + registration below,
+		-- or the decoy is left frozen AND unregistered (uncleanable by a re-cast — the stacking bug).
+		pcall(mountDriver, clone, ownerId)
 
 		-- Optional cosmetic skin: additive only (replacing parts breaks the kinematic
 		-- Body reference) — weld the skin model to the clone's body.
@@ -458,12 +480,20 @@ local function spawnDecoy(ownerId: number, kartModel: Model?, side: number)
 		local tiltHandle: any = nil
 		local wheelHandle: any = nil
 		if mods and stats then
-			kartState = mods.Tick.initialState(cloneBody.CFrame, yaw)
-			local synthInput = { tick = 0, steer = 0, throttle = false, brake = false, drift = false, slow = false }
-			wheelHandle = mods.Wheels.attach(clone, kartState, function()
-				return synthInput
-			end, stats)
-			tiltHandle = mods.Tilt.attach(clone, kartState)
+			-- Cosmetics are best-effort: if attach() throws for a given kart, it must NOT abort spawnDecoy
+			-- before the follow render-step below is bound (that left a frozen decoy that only a re-cast
+			-- cleared). On failure the decoy still follows + ground-snaps, just without tilt/wheel spin.
+			local ok, err = pcall(function()
+				kartState = mods.Tick.initialState(cloneBody.CFrame, yaw)
+				local synthInput = { tick = 0, steer = 0, throttle = false, brake = false, drift = false, slow = false }
+				wheelHandle = mods.Wheels.attach(clone, kartState, function()
+					return synthInput
+				end, stats)
+				tiltHandle = mods.Tilt.attach(clone, kartState)
+			end)
+			if not ok then
+				warn("[CloneDecoy] cosmetics attach failed (decoy still follows): " .. tostring(err))
+			end
 		end
 		local function stopCosmetics()
 			if tiltHandle then tiltHandle.detach() tiltHandle = nil end
@@ -509,15 +539,34 @@ local function spawnDecoy(ownerId: number, kartModel: Model?, side: number)
 			set[teardown] = true
 		end
 
+		local missingSince: number? = nil
 		RunService:BindToRenderStep(renderBindName, Enum.RenderPriority.Camera.Value - 2, function(dt)
 			if not alive then return end
-			if not activatorBody.Parent or not cloneBody.Parent then
-				-- Activator (or the decoy) is gone — e.g. the kart respawned, streamed out, or the match
-				-- ended. Fully tear the decoy down (destroy + unregister), NOT just stop it: leaving it
-				-- frozen-and-unregistered is what let decoys leak forever and stop following.
+			if not cloneBody.Parent then
 				teardown()
 				return
 			end
+			-- A newer cast (re-cast / spam) has superseded this pair: drop it so only the latest 2 live.
+			if genByOwner[ownerId] ~= gen then
+				teardown()
+				return
+			end
+
+			-- Re-resolve the activator's CURRENT kart body each frame rather than trusting the cast-time
+			-- reference. A respawn / kart-switch swaps in a NEW model (the captured body goes stale, so the
+			-- decoy would freeze or tear down — the "sometimes doesn't follow" bug), and StreamingEnabled
+			-- can drop a remote kart's body for a beat. Hold the last pose while it's briefly gone; only
+			-- give up once it stays gone past the grace window.
+			local liveKart = if kartModel and kartModel.Parent then kartModel else Karts.findByOwner(ownerId)
+			local activatorBody = Karts.getBody(liveKart)
+			if not activatorBody then
+				missingSince = missingSince or os.clock()
+				if os.clock() - (missingSince :: number) > MISSING_GRACE then
+					teardown()
+				end
+				return
+			end
+			missingSince = nil
 
 			-- Activator basis (flattened): forward = -RightVector, lateral = LookVector.
 			local actCF = activatorBody.CFrame
@@ -615,6 +664,11 @@ local function spawnDecoy(ownerId: number, kartModel: Model?, side: number)
 -- pair — a re-cast (or a bot's timed re-cast) tears down the owner's existing decoys first instead
 -- of stacking a new pair on top, so there are never more than 2 alive per owner.
 function CloneDecoy.onActivated(ownerId: number, _abilityId: string, kartModel: Model?)
+	-- Bump the generation FIRST so any decoy still mid-spawn from a previous cast sees it's superseded
+	-- and tears itself down next frame — the cap holds even when activeByOwner registration lags.
+	local gen = (genByOwner[ownerId] or 0) + 1
+	genByOwner[ownerId] = gen
+
 	local existing = activeByOwner[ownerId]
 	if existing then
 		local fns: { () -> () } = {}
@@ -625,8 +679,8 @@ function CloneDecoy.onActivated(ownerId: number, _abilityId: string, kartModel: 
 			fn()
 		end
 	end
-	spawnDecoy(ownerId, kartModel, -1)
-	spawnDecoy(ownerId, kartModel, 1)
+	spawnDecoy(ownerId, kartModel, -1, gen)
+	spawnDecoy(ownerId, kartModel, 1, gen)
 end
 
 return CloneDecoy

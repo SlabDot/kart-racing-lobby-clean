@@ -15,6 +15,7 @@ local KartConfigs = require(ReplicatedStorage.Scripts.Kart.Config.KartConfigs)
 local AbilityConfigs = require(ReplicatedStorage.Scripts.Abilities)
 local Blur = require(script.Parent.Parent:WaitForChild("Scripts"):WaitForChild("Blur"))
 local PlayerState = require(script.Parent.Parent:WaitForChild("Scripts"):WaitForChild("PlayerState"))
+local IconBadge = require(script.Parent.Parent:WaitForChild("Scripts"):WaitForChild("IconBadge"))
 
 local PlayerProfileController = {}
 
@@ -278,9 +279,9 @@ local function setStat(title: TextLabel, shadow: TextLabel, text: string)
 	shadow.Text = text
 end
 
--- Karts/abilities only carry an emoji Icon (no image asset), so render it as text over the tile's
--- placeholder ImageLabel. `nameLabel` is the tile's caption ("KartName" or "AbilityName").
-local function setTile(tile: Frame, nameLabel: string, icon: string, name: string)
+-- `image` is an optional Roblox asset shown over the tile; when absent the emoji `icon` renders as
+-- text. `nameLabel` is the tile's caption ("KartName" or "AbilityName").
+local function setTile(tile: Frame, nameLabel: string, image: string?, icon: string, name: string)
 	local main = tile.Base.Main
 	local caption = main:FindFirstChild(nameLabel)
 	if caption and caption:IsA("TextLabel") then
@@ -307,7 +308,7 @@ local function setTile(tile: Frame, nameLabel: string, icon: string, name: strin
 		end
 		emoji.Parent = main
 	end
-	emoji.Text = icon
+	IconBadge.apply(emoji, image, icon)
 	tile.Visible = true
 end
 
@@ -320,7 +321,7 @@ local function fillCard(data: any)
 
 	if data.topKart then
 		local desc = KartConfigs.descriptorOf(data.topKart)
-		setTile(kartTile, "KartName", if desc then desc.Icon else "🏎️", if desc then desc.Name else data.topKart)
+		setTile(kartTile, "KartName", nil, if desc then desc.Icon else "🏎️", if desc then desc.Name else data.topKart)
 	else
 		kartTile.Visible = false
 	end
@@ -329,7 +330,7 @@ local function fillCard(data: any)
 		local abilityId = data.topAbilities[i]
 		if abilityId then
 			local ability = AbilityConfigs.get(abilityId)
-			setTile(tile, "AbilityName", if ability then ability.Icon else "❓", if ability then ability.Name else abilityId)
+			setTile(tile, "AbilityName", if ability then ability.Image else nil, if ability then ability.Icon else "❓", if ability then ability.Name else abilityId)
 		else
 			tile.Visible = false
 		end

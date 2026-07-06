@@ -39,6 +39,11 @@ return {
 	KartPlays = {} :: { [string]: number },
 	AbilityPlays = {} :: { [string]: number },
 
+	-- Per-kart level + XP (see Config.Progression + Round.KartProgress), keyed by kart id. The kart you
+	-- raced with levels up from play; XP is progress INTO the current level. Missing kart = level 1, 0 XP.
+	KartLevels = {} :: { [string]: number },
+	KartXP = {} :: { [string]: number },
+
 	-- Progression (see Config.Progression): Level is 1-based, XP is progress
 	-- INTO the current level (not lifetime). XP comes from racing.
 	Level = 1,
@@ -57,10 +62,15 @@ return {
 		LastDay = "",
 	},
 
-	-- Kart1 is the free starter ("Default" is the spawn backup). Kart2..Kart8 are gated by
+	-- Kart5 is the only free starter ("Default" is the spawn backup). Every other kart is gated by
 	-- the Kart showcase shop (KartShopConfig.Prices) and added here on purchase.
-	EquippedKart = "Kart1",
-	OwnedKarts = { "Kart1", "Default" },
+	EquippedKart = "Kart5",
+	OwnedKarts = { "Kart5", "Default" },
+
+	-- One-time ownership resets: the old prototype granted every kart/ability free. On first load these
+	-- strip a legacy profile back to the starter set ONCE (then flip true), so purchases after persist.
+	KartOwnershipResetV1 = false,
+	AbilityOwnershipResetV1 = false,
 
 	-- 3-slot ability loadout (keys Q/E/R). EquippedAbility mirrors slot 1 for
 	-- single-ability readers and is kept in sync on every loadout change.

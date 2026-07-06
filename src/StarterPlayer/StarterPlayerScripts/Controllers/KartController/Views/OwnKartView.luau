@@ -121,9 +121,17 @@ function OwnKartView.attach(kartModel: Model, kartId: string): Handle
 		kartModel.PrimaryPart = rootPart
 	end
 
-	local templateModel = ReplicatedStorage.KartTemplates:FindFirstChild(kartId) :: Model?
+	-- Ride height/hitbox must come from the DISPLAYED model: a cosmetic skin swaps the model
+	-- (e.g. Kart5 wearing the Kart8 body), whose wheel geometry differs from the base kartId's,
+	-- so resolving off KartTemplates[kartId] sinks the kart. The replicated model's Name is the
+	-- skin's template name; fall back to kartId when it isn't a skin.
+	local templateModel = (ReplicatedStorage.KartTemplates:FindFirstChild(kartModel.Name)
+		or ReplicatedStorage.KartTemplates:FindFirstChild(kartId)) :: Model?
 	local stats = KartConfigs.resolveForModel(kartId, templateModel or kartModel)
+	print(string.format("[OwnKartView] RIDE-HEIGHT kartId=%s modelName=%s template=%s RestingYOffset=%.3f",
+		kartId, kartModel.Name, templateModel and templateModel.Name or "nil(live model)", stats.RestingYOffset))
 	local state = Tick.initialState(rootPart.CFrame, 0)
+	state.debugOwn = true -- gates sim debug logs to just this (own) kart, not bots/remotes
 
 	local snapshotBoostMagnitudeFallback = inferBoostMagnitudeFallback()
 	local viewTrove = ModuleUtils.Trove.new()
@@ -184,13 +192,16 @@ function OwnKartView.attach(kartModel: Model, kartId: string): Handle
 		-- Wall-ride state for cosmetics and spectator mirroring; normal is the wall face.
 		kartModel:SetAttribute("WallRide", state.wallRideActive)
 		kartModel:SetAttribute("WallRideNormal", state.wallRideNormal)
-		if state.wallHitFlag then
+		-- Only a wall hit with real closing speed thuds/sparks; a graze or scrape along
+		-- a wall sets wallHitFlag (for slide/steer) but stays under the FX threshold, so
+		-- barely nudging a wall is silent. Spectators mirror this via the gated pulse.
+		if state.wallHitFlag and (state.wallImpactSpeed or 0) >= stats.WallFxMinImpactSpeed then
 			wallHitPulse += 1
 			kartModel:SetAttribute("WallHitPulse", wallHitPulse)
 			-- Wall bonk fires collision FX too (its cooldown prevents stacking).
 			if collisionFxHandle then collisionFxHandle.trigger() end
 			if workspace:GetAttribute("Kart_CollisionLog") == true then
-				print("[CollisionFX] WALL HIT → trigger()")
+				print(string.format("[CollisionFX] WALL HIT → trigger() (impact=%.1f)", state.wallImpactSpeed or 0))
 			end
 		end
 		if state.collidedThisTick then
@@ -251,6 +262,7 @@ function OwnKartView.attach(kartModel: Model, kartId: string): Handle
 		state.justLeftGround = false
 		state.lastGroundNormal = Vector3.yAxis
 		state.bounceStunTicksRemaining = 0
+		state.wallBounceCooldown = 0
 		state.sustainTimer = 0
 		state.sustainBonus = 0
 		-- Re-seed the sim-suspension spring at the warped pose so it doesn't spring.
@@ -263,6 +275,7 @@ function OwnKartView.attach(kartModel: Model, kartId: string): Handle
 		state.rampSlopeTicks = 0
 		-- Reset ramp tracking so a teleport can't fake a launch or rollback.
 		state.rampTickCount = 0
+		state.jumpArc = false
 		state.lastGroundInstance = nil
 		state.wallRideActive = false
 		state.wallRideNormal = nil

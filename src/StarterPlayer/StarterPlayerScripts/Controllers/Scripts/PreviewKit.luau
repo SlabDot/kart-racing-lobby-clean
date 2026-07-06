@@ -32,6 +32,29 @@ end
 local PreviewKit = {}
 PreviewKit.TAG = PREVIEW_TAG
 
+-- All world-space preview VFX collect under Workspace.AbilityPreviewFX (per-move subfolders for
+-- authored effects) instead of scattering loose in the workspace root, so a preview's spawns are
+-- easy to find/inspect. The folder itself persists (untagged); its children are tagged + self-clean.
+local function fxParent(name: string?): Instance
+	local root = Workspace:FindFirstChild("AbilityPreviewFX")
+	if not root then
+		root = Instance.new("Folder")
+		root.Name = "AbilityPreviewFX"
+		root.Parent = Workspace
+	end
+	if name and #name > 0 then
+		local sub = root:FindFirstChild(name)
+		if not sub then
+			sub = Instance.new("Folder")
+			sub.Name = name
+			sub.Parent = root
+		end
+		return sub
+	end
+	return root
+end
+PreviewKit.fxParent = fxParent
+
 local function info(kart: Model): (Vector3, Vector3)
 	local cf, size = kart:GetBoundingBox()
 	return cf.Position, size
@@ -217,7 +240,7 @@ function PreviewKit.burst(kart: Model, color: Color3, count: number?, o)
 	host.CanQuery = false
 	host.CanTouch = false
 	host.CFrame = CFrame.new(o.at or pos)
-	host.Parent = workspace
+	host.Parent = fxParent()
 	local a = Instance.new("Attachment")
 	a.Parent = host
 	local pe = Instance.new("ParticleEmitter")
@@ -249,7 +272,7 @@ function PreviewKit.debris(kart: Model, color: Color3, count: number?)
 		p.CanQuery = false
 		p.CanTouch = false
 		p.CFrame = CFrame.new(pos)
-		p.Parent = workspace
+		p.Parent = fxParent()
 		local dir = Vector3.new(math.cos(i), 0.3 + math.random() * 0.5, math.sin(i)).Unit
 		local dest = pos + dir * (size.X * 3 + math.random() * 8)
 		TweenService:Create(p, TweenInfo.new(0.7, Enum.EasingStyle.Quad), {
@@ -275,7 +298,7 @@ function PreviewKit.orb(kart: Model, color: Color3, o)
 	orb.CanTouch = false
 	orb.Size = Vector3.one * 0.5
 	orb.CFrame = CFrame.new(at)
-	orb.Parent = workspace
+	orb.Parent = fxParent()
 	TweenService:Create(orb, TweenInfo.new(0.35, Enum.EasingStyle.Back), { Size = Vector3.one * (o.size or 5) }):Play()
 	PreviewKit.burst(kart, color, 30, { at = at, speedMin = 3, speedMax = 9, lifeMax = 0.8 })
 	local hold = o.hold or 0.85
@@ -311,7 +334,7 @@ function PreviewKit.balloons(kart: Model)
 		b.CanQuery = false
 		b.CanTouch = false
 		b.CFrame = CFrame.new(top + off)
-		b.Parent = workspace
+		b.Parent = fxParent()
 		TweenService:Create(b, TweenInfo.new(1.2, Enum.EasingStyle.Quad), { CFrame = CFrame.new(top + off + Vector3.new(0, 9, 0)), Transparency = 1, Size = Vector3.one }):Play()
 		perish(b, 1.4)
 	end
@@ -330,9 +353,13 @@ function PreviewKit.clone(kart: Model, o)
 			d.CanCollide = false
 			d.CanQuery = false
 			d.CanTouch = false
+		elseif d:IsA("Highlight") or d:IsA("SelectionBox") or d:IsA("BillboardGui") then
+			-- the garage's selected kart carries a green Highlight/selection outline + nametag; a bare
+			-- twin shouldn't wear them.
+			d:Destroy()
 		end
 	end
-	c.Parent = workspace
+	c.Parent = fxParent()
 	-- Solid same-colour twins placed BEHIND the kart (away from camera) + staggered to a side. Lock
 	-- the pose into the kart's LOCAL frame, then track its pivot each frame so they RIDE the kart.
 	local pose = kart:GetPivot() + (-toCam) * (size.Z * 0.85 + 2) + side * (o.dist or size.X * 0.9)
@@ -345,11 +372,47 @@ function PreviewKit.clone(kart: Model, o)
 			conn:Disconnect()
 		end
 	end)
-	local life = (o.hold or 0.9) + 0.6
-	task.delay(o.hold or 0.9, function()
+	-- Optional spawn burst at the twin's own position (CloneCar bursts at each decoy, not the caster).
+	if o.onSpawn then
+		task.defer(function()
+			if c.Parent then
+				o.onSpawn(c:GetPivot())
+			end
+		end)
+	end
+
+	local hold = o.hold or 0.9
+	local fade = 0.4
+	local life = hold + fade + 0.2
+	task.delay(hold, function()
+		if not c.Parent then
+			return
+		end
+		if o.onDespawn then
+			o.onDespawn(c:GetPivot())
+		end
+		-- spin: the in-game decoy spins in place (~720°/s) as it's "wiped out", then vanishes. Stop
+		-- riding the kart first so the direct spin writes aren't overwritten by the follow.
+		if o.spin then
+			if conn then
+				conn:Disconnect()
+				conn = nil
+			end
+			local base = c:GetPivot()
+			local t0 = os.clock()
+			local spin
+			spin = RunService.RenderStepped:Connect(function()
+				local el = os.clock() - t0
+				if not c.Parent or el >= fade then
+					spin:Disconnect()
+					return
+				end
+				c:PivotTo(base * CFrame.Angles(0, math.rad(900) * el, 0))
+			end)
+		end
 		for _, d in c:GetDescendants() do
 			if d:IsA("BasePart") then
-				TweenService:Create(d, TweenInfo.new(0.4), { Transparency = 1 }):Play()
+				TweenService:Create(d, TweenInfo.new(fade), { Transparency = 1 }):Play()
 			end
 		end
 	end)
@@ -379,7 +442,7 @@ function PreviewKit.projectile(kart: Model, color: Color3, o)
 	p.CanQuery = false
 	p.CanTouch = false
 	p.CFrame = CFrame.new(start, dest)
-	p.Parent = workspace
+	p.Parent = fxParent()
 	local a0 = Instance.new("Attachment")
 	a0.Position = Vector3.new(0, 0, 0.6)
 	a0.Parent = p
@@ -423,7 +486,7 @@ function PreviewKit.beam(kart: Model, color: Color3, o)
 	b.CanQuery = false
 	b.CanTouch = false
 	b.Transparency = 0.1
-	b.Parent = workspace
+	b.Parent = fxParent()
 	TweenService:Create(b, TweenInfo.new(o.dur or 0.4, Enum.EasingStyle.Quad), { Transparency = 1 }):Play()
 	perish(b, (o.dur or 0.4) + 0.2)
 end
@@ -445,7 +508,7 @@ function PreviewKit.prop(kart: Model, o)
 	p.CanTouch = false
 	p.CFrame = CFrame.new(Vector3.new(at.X, pos.Y - size.Y * 0.4 + sz.Y / 2, at.Z))
 	p.Transparency = 1
-	p.Parent = workspace
+	p.Parent = fxParent()
 	TweenService:Create(p, TweenInfo.new(0.18), { Transparency = 0 }):Play()
 	local life = o.life or 1.5
 	task.delay(life, function()
@@ -538,6 +601,92 @@ function PreviewKit.lean(setOffset, pitchDeg: number?, rollDeg: number?, dur: nu
 		end
 		return CFrame.Angles(px * t, 0, rz * t)
 	end)
+end
+
+-- N shrunken clones of the kart caught in orbit around a centre point, spiralling inward (angular
+-- speed rises as the radius collapses — a black hole's captured debris), then flung outward + faded
+-- when the horizon collapses. Self-cleans + tagged for the preview wipe. Used by the BlackHole preview.
+function PreviewKit.orbiters(kart: Model, o)
+	o = o or {}
+	local count = o.count or 3
+	local pos, size = info(kart)
+	local span = math.max(size.X, size.Z)
+	local center = o.center or (pos + Vector3.new(0, o.up or size.Y * 0.35, 0))
+	local scale = o.scale or 0.3
+	local rOuter = o.radius or span * 1.8
+	local rInner = o.inner or span * 0.7
+	local dur = o.dur or 4.0
+	local fling = o.fling or 0.5
+	local spins = o.spins or 3
+
+	local recs: { { model: Model, parts: { BasePart }, phase: number } } = {}
+	for i = 1, count do
+		local c = kart:Clone()
+		local parts: { BasePart } = {}
+		for _, d in c:GetDescendants() do
+			-- Strip anything the preview already stamped onto the kart (the singularity VFX parented at
+			-- "center", a highlight) so the clones are bare karts, not karts each wearing a black hole.
+			if d:IsA("Script") or d:IsA("LocalScript") or d:IsA("ModuleScript") or d:IsA("Humanoid") or d:IsA("Highlight") or CollectionService:HasTag(d, PREVIEW_TAG) then
+				d:Destroy()
+			elseif d:IsA("BasePart") then
+				d.Anchored = true
+				d.CanCollide = false
+				d.CanQuery = false
+				d.CanTouch = false
+				table.insert(parts, d)
+			end
+		end
+		if not c.PrimaryPart then
+			c.PrimaryPart = c:FindFirstChild("Body", true) or c:FindFirstChildWhichIsA("BasePart")
+		end
+		c:ScaleTo(scale)
+		c.Name = "MiniKart"
+		c.Parent = fxParent()
+		table.insert(recs, { model = c, parts = parts, phase = (i - 1) / count * math.pi * 2 })
+	end
+
+	local start = os.clock()
+	local total = dur + fling
+	local conn
+	conn = RunService.RenderStepped:Connect(function()
+		local el = os.clock() - start
+		local pull = math.clamp(el / dur, 0, 1)
+		local radius, fade
+		if el <= dur then
+			radius = rOuter + (rInner - rOuter) * pull
+			fade = 0
+		else
+			local f = math.min((el - dur) / fling, 1)
+			radius = rInner + f * span * 2.4 -- flung back out
+			fade = f
+		end
+		local ang = math.pi * 2 * spins * (pull + pull * pull) -- accelerate as it winds in
+		for _, rec in recs do
+			if rec.model.Parent then
+				local a = rec.phase + ang
+				local p = center + Vector3.new(
+					math.cos(a) * radius,
+					math.sin(a * 0.5) * (o.bob or 1.4) * (1 - pull),
+					math.sin(a) * radius)
+				local tangent = Vector3.new(-math.sin(a), 0, math.cos(a))
+				rec.model:PivotTo(CFrame.lookAt(p, p + tangent) * CFrame.Angles(math.rad(-16 - 30 * pull), 0, 0))
+				if fade > 0 then
+					for _, part in rec.parts do
+						part.LocalTransparencyModifier = fade
+					end
+				end
+			end
+		end
+		if el >= total then
+			conn:Disconnect()
+			for _, rec in recs do
+				rec.model:Destroy()
+			end
+		end
+	end)
+	for _, rec in recs do
+		perish(rec.model, total + 0.5)
+	end
 end
 
 function PreviewKit.highlight(kart: Model, color: Color3)

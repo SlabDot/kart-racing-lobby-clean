@@ -117,6 +117,25 @@ function Assets.spawnVFX(abilityId: string, name: string, parent: Instance, cfra
 		clone.WorldCFrame = cframe
 	end
 	clone.Parent = parent
+	-- Authored emitters ship DISABLED (they're toggled on when the ability fires). Enable continuous
+	-- ones for the lifetime + fire one-shot EmitCount bursts, or spawnVFX renders nothing (the same
+	-- issue the Garage preview hit). Debris removal below stops them at `lifetime`.
+	local function activate(d: Instance)
+		if d:IsA("ParticleEmitter") then
+			local n = d:GetAttribute("EmitCount")
+			if typeof(n) == "number" and n > 0 then
+				d:Emit(n)
+			else
+				d.Enabled = true
+			end
+		elseif d:IsA("Trail") or d:IsA("Beam") or d:IsA("Light") then
+			(d :: any).Enabled = true
+		end
+	end
+	activate(clone)
+	for _, d in clone:GetDescendants() do
+		activate(d)
+	end
 	local Debris = game:GetService("Debris")
 	Debris:AddItem(clone, lifetime)
 	return clone

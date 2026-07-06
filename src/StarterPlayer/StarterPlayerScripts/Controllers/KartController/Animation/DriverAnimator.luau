@@ -292,13 +292,39 @@ function DriverAnimator.attach(
 	-- via SEAT_FIX — i.e. it counters whatever the clip does to the torso/root and
 	-- holds it at one spot. The offset is read live from "Kart_DriverSeatFix" so it
 	-- can be dialed in-Studio without a re-sync.
+	-- Seat-weld scale correction. This kart seats the driver with a CUSTOM "KartSeatWeld"
+	-- (Seat -> HRP) under the kart's Seat, not a Roblox SeatPart. ScaleTo on the kart can't
+	-- rescale that weld (its HRP end lives in the character model), so a shrunk/grown driver
+	-- (Mini/Giant) keeps the full-size offset above the seat and floats up (or sinks). The
+	-- seating code always authors the same C0, so we capture it once per weld INSTANCE
+	-- (drift-free across shrink/restore cycles) and scale the offset by the live driver
+	-- scale -- turning the kart+driver into one uniform scale.
+	local KART_SEAT_WELD = "KartSeatWeld"
+	local kartSeat = kartModel:FindFirstChildOfClass("Seat")
+	local trackedSeatWeld: Weld? = nil
+	local seatWeldBaseC0: CFrame? = nil
 	trove:Add(RunService.RenderStepped:Connect(function()
 		if not alive or not enabled or not loaded then return end
+		local char = player.Character
+		local charScale = if char then char:GetScale() else 1
+
+		if not kartSeat then kartSeat = kartModel:FindFirstChildOfClass("Seat") end
+		local weld = kartSeat and kartSeat:FindFirstChild(KART_SEAT_WELD)
+		if weld and weld:IsA("Weld") then
+			if weld ~= trackedSeatWeld then
+				trackedSeatWeld = weld
+				seatWeldBaseC0 = weld.C0 -- authored offset, captured once (created at full scale)
+			end
+			local base = seatWeldBaseC0 :: CFrame
+			weld.C0 = CFrame.new(base.Position * charScale) * base.Rotation
+		end
+
 		local m = rootMotor
 		if m and m.Parent then
 			local fix = workspace:GetAttribute(SEAT_FIX_ATTR)
 			local v = if typeof(fix) == "Vector3" then fix else SEAT_FIX_DEFAULT
-			m.Transform = CFrame.new(v)
+			-- Scale the seat fix with the driver so the root offset stays proportional.
+			m.Transform = CFrame.new(v * charScale)
 		end
 	end))
 

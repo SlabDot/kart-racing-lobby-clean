@@ -80,6 +80,7 @@ function Kit.define(spec: any): any
 		Id = spec.Id,
 		Name = spec.Name,
 		Icon = spec.Icon,
+		Image = spec.Image,
 		Description = spec.Description,
 		Cooldown = spec.Cooldown,
 		Shape = shape,

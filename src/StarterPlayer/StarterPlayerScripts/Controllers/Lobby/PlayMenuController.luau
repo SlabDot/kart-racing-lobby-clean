@@ -104,7 +104,7 @@ local function joinQueue(channel: string)
 	local where = if channel == "global" then "Global" else "Lobby"
 	Network:FireServer("MatchmakeRequest", { action = "join", modeId = selectedModeId, channel = channel })
 	-- Close the picker, hand over to the top search banner.
-	if panel then UIAnim.popOut(panel) end
+	if panel then UIAnim.sinkOut(panel) end
 	startSearch(`{mode and mode.label or "?"}  ·  {where}`)
 end
 
@@ -115,7 +115,7 @@ end
 
 local function openPanel()
 	if panel then
-		UIAnim.popIn(panel)
+		UIAnim.riseIn(panel)
 	end
 end
 
@@ -126,7 +126,7 @@ end
 
 local function closePanel()
 	if panel then
-		UIAnim.popOut(panel)
+		UIAnim.sinkOut(panel)
 	end
 end
 

@@ -1,10 +1,10 @@
 --@title: LobbyUIController
---[[@description: Drives the authored lobby UI (PlayerGui."Import UI"): the always-on
-	daily-task strip, the bottom hotbar (Shop / Backpack / Karts / Tasks), the shop +
-	backpack panel (ShopFrame), and the kart picker (CarFrame). Reads the replicated
-	Quests/Streak/Coins/Inventory/Owned/Equipped profile via DataController and talks to
-	ShopService/InventoryService/KartService over the existing remotes. The layout lives in
-	Studio; this only fills + wires it. Replaces the old code-built Quests/Shop panels. ]]
+--[[@description: Drives the authored lobby UI: the always-on daily-task strip, the bottom
+	hotbar (Shop / Backpack / Karts / Tasks), and the shop panel (ShopFrame). Reads the
+	replicated Quests/Streak/Coins/Inventory profile via DataController and talks to
+	ShopService/InventoryService over the existing remotes. The garage (CarFrame) is owned by
+	KartShowcaseController; the Karts button just opens it. The layout lives in Studio; this
+	only fills + wires it. ]]
 
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
@@ -16,7 +16,6 @@ local QuestConfig = require(Config.QuestConfig)
 local ItemConfig = require(Config.ItemConfig)
 local ItemShopConfig = require(Config.ItemShopConfig)
 local KartShopConfig = require(Config.KartShopConfig)
-local KartConfigs = require(Shared.Kart.Config.KartConfigs)
 
 local DataController = require(script.Parent.Parent.DataController)
 local InteractionController = require(script.Parent.Parent.InteractionController)
@@ -32,16 +31,11 @@ local screen: ScreenGui
 local revealLayer: ScreenGui -- top-most layer so crate rewards float above the shop/backpack panels
 local tasksFrame: Frame
 local shopFrame: Frame
-local carFrame: Frame
 local hotbar: Frame
 
 -- Captured authored templates (cloned per entry; originals are removed from layout).
 local packTemplate: Frame
-local carTemplate: ImageButton
 local shopGrid: ScrollingFrame
-local carGrid: ScrollingFrame
-
-local selectedKart: string? = nil
 
 local RARITY_COLOR = {
 	Common = Color3.fromRGB(150, 160, 175),
@@ -261,108 +255,12 @@ local function revealSkin(skinId: string)
 	showReward("", `{skin.Name} Skin`, "KART SKIN", skin.Color, skin.Color)
 end
 
--- KARTS ---------------------------------------------------------------------
-
-local function paintKartInfo(desc)
-	local info = carFrame:FindFirstChild("InfoFrame")
-	if not info then
-		return
-	end
-	local header = info:FindFirstChild("Header")
-	if header then
-		setText(header:FindFirstChild("Title"), desc.Name)
-		setText(header:FindFirstChild("TitleShadow"), desc.Name)
-		setText(header:FindFirstChild("Rarity"), desc.Rarity)
-		setText(header:FindFirstChild("RarityShadow"), desc.Rarity)
-	end
-	local stats = {
-		{ "Speed", `{math.floor(desc.BaseTopSpeed)}` },
-		{ "Accel", `{math.floor(desc.BaseAccel)}` },
-		{ "Brake", `{math.floor(desc.BrakeAccel)}` },
-		{ "Mass", `{desc.Mass}` },
-	}
-	local infoHolder = info:FindFirstChild("InfoHolder")
-	if infoHolder then
-		for i, pair in stats do
-			local slot = infoHolder:FindFirstChild("Info" .. i)
-			local inner = slot and slot:FindFirstChild("InnerFrame")
-			if inner then
-				setText(inner:FindFirstChild("Rarity"), pair[1])
-				setText(inner:FindFirstChild("RarityShadow"), pair[1])
-				setText(inner:FindFirstChild("Info"), pair[2])
-				setText(inner:FindFirstChild("InfoShadow"), pair[2])
-			end
-		end
-	end
-end
-
-local function selectKart(desc, equip: boolean)
-	selectedKart = desc.Id
-	paintKartInfo(desc)
-	if equip then
-		Network:FireServer("KartEquipRequest", desc.Id)
-	end
-end
-
-local function paintKarts()
-	for _, c in carGrid:GetChildren() do
-		if c:IsA("GuiObject") then
-			c:Destroy()
-		end
-	end
-	local owned = DataController:Get("OwnedKarts")
-	local ownedSet: { [string]: boolean } = {}
-	if type(owned) == "table" then
-		for _, id in owned do
-			ownedSet[id] = true
-		end
-	end
-	local equipped = DataController:Get("EquippedKart")
-	local first
-
-	for _, desc in KartConfigs.allDescriptors() do
-		if desc.Id == "Default" or desc.Id == "Heavy" then
-			continue
-		end
-		local isOwned = ownedSet[desc.Id] == true
-		local tile = carTemplate:Clone()
-		tile.Name = "Car"
-		tile.Visible = true
-		setText(tile:FindFirstChild("Name"), desc.Name)
-		setText(tile:FindFirstChild("NameShadow"), desc.Name)
-		local tag = if not isOwned then "🔒 Locked" else desc.Rarity
-		setText(tile:FindFirstChild("Rarity"), tag)
-		setText(tile:FindFirstChild("RarityShadow"), tag)
-		local stroke = tile:FindFirstChildWhichIsA("UIStroke")
-		if stroke then
-			stroke.Color = if desc.Id == equipped
-				then Color3.fromRGB(120, 220, 140)
-				else (RARITY_COLOR[desc.Rarity] or RARITY_COLOR.Common)
-		end
-		tile.Parent = carGrid
-		UIAnim.bindButton(tile)
-		tile.Activated:Connect(function()
-			selectKart(desc, isOwned)
-		end)
-		if not first then
-			first = desc
-		end
-		if desc.Id == equipped then
-			first = desc
-		end
-	end
-	if first then
-		selectKart(first, false)
-	end
-end
-
 -- PANEL VISIBILITY ----------------------------------------------------------
 
 local function showShop(_mode: string)
 	BackpackController.Close()
 	KartShowcaseController.Close()
-	carFrame.Visible = false
-	UIAnim.popIn(shopFrame) -- sets Visible = true, then animates
+	UIAnim.riseIn(shopFrame) -- sets Visible = true, then rises + scales in
 	repaintShop()
 	InteractionController.suppress()
 end
@@ -371,22 +269,17 @@ end
 local function showBackpack()
 	KartShowcaseController.Close()
 	if shopFrame.Visible then
-		UIAnim.popOut(shopFrame)
-	end
-	if carFrame.Visible then
-		UIAnim.popOut(carFrame)
+		UIAnim.sinkOut(shopFrame)
 	end
 	BackpackController.Open()
 end
 
--- The Karts button now opens the code-built KartShowcaseController (podium + skins),
--- replacing the old CarFrame grid. The authored CarFrame stays hidden.
+-- The Karts button opens the garage (KartShowcaseController), which owns the CarFrame HUD.
 local function showKarts()
 	BackpackController.Close()
 	if shopFrame.Visible then
-		UIAnim.popOut(shopFrame)
+		UIAnim.sinkOut(shopFrame)
 	end
-	carFrame.Visible = false
 	KartShowcaseController.Open()
 	InteractionController.suppress()
 end
@@ -395,10 +288,7 @@ local function closePanels()
 	BackpackController.Close()
 	KartShowcaseController.Close()
 	if shopFrame.Visible then
-		UIAnim.popOut(shopFrame)
-	end
-	if carFrame.Visible then
-		UIAnim.popOut(carFrame)
+		UIAnim.sinkOut(shopFrame)
 	end
 	InteractionController.notifyClosed()
 end
@@ -445,19 +335,6 @@ local function wireCloseButtons()
 		UIAnim.bindButton(shopClose)
 		shopClose.Activated:Connect(closePanels)
 	end
-	local carClose = carFrame:FindFirstChild("CloseButton")
-	if carClose and carClose:IsA("GuiButton") then
-		UIAnim.bindButton(carClose)
-		carClose.Activated:Connect(closePanels)
-	end
-end
-
-local function paintCurrency()
-	local money = carFrame:FindFirstChild("CurrencyDisplay")
-	if money then
-		setText(money:FindFirstChild("Money"), tostring(coins()))
-		setText(money:FindFirstChild("Shadow"), tostring(coins()))
-	end
 end
 
 -- LIFECYCLE -----------------------------------------------------------------
@@ -487,9 +364,8 @@ function LobbyUIController:Init()
 	local gui = player:WaitForChild("PlayerGui")
 	tasksFrame = findFrame(gui, "LobbyHUD", "TasksFrame") :: Frame
 	shopFrame = findFrame(gui, "ShopUI", "ShopFrame") :: Frame
-	carFrame = findFrame(gui, "KartUI", "CarFrame") :: Frame
-	if not (tasksFrame and shopFrame and carFrame) then
-		warn("[LobbyUIController] lobby UI frames missing (TasksFrame/ShopFrame/CarFrame) — hotbar NOT wired")
+	if not (tasksFrame and shopFrame) then
+		warn("[LobbyUIController] lobby UI frames missing (TasksFrame/ShopFrame) — hotbar NOT wired")
 		return
 	end
 	screen = tasksFrame.Parent :: ScreenGui
@@ -505,7 +381,6 @@ function LobbyUIController:Init()
 	revealLayer.Parent = gui
 
 	shopFrame.Visible = false
-	carFrame.Visible = false
 	tasksFrame.Visible = true
 
 	-- Capture + convert the shop scroll into a clean grid we own.
@@ -525,15 +400,6 @@ function LobbyUIController:Init()
 	shopGrid.AutomaticCanvasSize = Enum.AutomaticSize.Y
 	shopGrid.CanvasSize = UDim2.new()
 
-	-- Capture the car template, leave the existing layout in place.
-	carGrid = carFrame.BottomFrame.CarSelect.InnerFrame.ScrollHolder.ScrollingFrame :: ScrollingFrame
-	carTemplate = carGrid:FindFirstChild("CarTemplate"):Clone() :: ImageButton
-	for _, c in carGrid:GetChildren() do
-		if c.Name == "CarTemplate" then
-			c:Destroy()
-		end
-	end
-
 	wireHotbar()
 	wireCloseButtons()
 
@@ -542,9 +408,8 @@ function LobbyUIController:Init()
 	InteractionController.registerPanel("quests", closePanels)
 
 	-- Paint the always-on strip now; other controllers' Init stalls delay the global
-	-- Start phase, and the task/currency display shouldn't wait on that barrier.
+	-- Start phase, and the task display shouldn't wait on that barrier.
 	paintTasks(false)
-	paintCurrency()
 end
 
 function LobbyUIController:Start()
@@ -552,7 +417,6 @@ function LobbyUIController:Start()
 		return
 	end
 	paintTasks(false)
-	paintCurrency()
 
 	Network.OnClientEvent("QuestCompleted"):Connect(function(data)
 		paintTasks(true)
@@ -574,23 +438,9 @@ function LobbyUIController:Start()
 
 	DataController:OnReady(function()
 		paintTasks(false)
-		paintCurrency()
 		DataController:OnChange("Quests", function() paintTasks(true) end)
-		DataController:OnChange("Coins", function()
-			paintCurrency()
-			repaintShop()
-		end)
+		DataController:OnChange("Coins", repaintShop)
 		DataController:OnChange("Inventory", repaintShop)
-		DataController:OnChange("OwnedKarts", function()
-			if carFrame.Visible then
-				paintKarts()
-			end
-		end)
-		DataController:OnChange("EquippedKart", function()
-			if carFrame.Visible then
-				paintKarts()
-			end
-		end)
 	end)
 end
 

@@ -11,6 +11,8 @@
 local Players = game:GetService("Players")
 local UserInputService = game:GetService("UserInputService")
 
+local UIAnim = require(script.Parent:WaitForChild("UIAnim"))
+
 export type MenuDef = {
 	key: Enum.KeyCode?,
 	group: string?,
@@ -64,11 +66,37 @@ local function ensureBuilt(id: string, entry: Entry)
 	end
 end
 
+-- First GuiObject under a built menu's ScreenGui — the panel we pop in/out (the ScreenGui itself
+-- can't scale). nil for menus that parent nothing yet, in which case we just toggle Enabled.
+local function rootChild(gui: ScreenGui): GuiObject?
+	for _, c in gui:GetChildren() do
+		if c:IsA("GuiObject") then
+			return c
+		end
+	end
+	return nil
+end
+
 local function render(id: string, entry: Entry, open: boolean)
 	if entry.def.build then
 		ensureBuilt(id, entry)
-		if entry.gui then
-			entry.gui.Enabled = open
+		local gui = entry.gui
+		if gui then
+			local child = rootChild(gui)
+			if open then
+				gui.Enabled = true
+				if child then
+					UIAnim.popIn(child)
+				end
+			elseif child then
+				UIAnim.popOut(child, function()
+					if not entry.open then -- a re-open mid-close keeps it up
+						gui.Enabled = false
+					end
+				end)
+			else
+				gui.Enabled = false
+			end
 		end
 	end
 	if entry.def.setOpen then

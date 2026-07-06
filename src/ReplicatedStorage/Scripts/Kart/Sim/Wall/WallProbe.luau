@@ -42,8 +42,10 @@ function WallProbe.probe(
 	stats: KartConfigs.Stats,
 	rcParams: RaycastParams
 ): { Contact }
-	local halfL = stats.KartHalfLength
-	local halfW = stats.KartHalfWidth
+	-- Match the (trimmed) sweep footprint so depenetration doesn't shove the kart back
+	-- out to the full bounding box after the narrower sweep let it approach.
+	local halfL = stats.KartHalfLength * stats.WallVolumeLengthScale
+	local halfW = stats.KartHalfWidth * stats.WallVolumeWidthScale
 	-- Rays cast in the wall band (body bottom + STEP_CLIMB, kart-anchored) so
 	-- sub-climb geometry — curbs, ramp end-caps, the next platform's side face
 	-- at a crest — can never register as something to push out of.

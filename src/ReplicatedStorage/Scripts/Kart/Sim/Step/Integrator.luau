@@ -73,6 +73,7 @@ function Integrator.step(
 	local rideNormalY = if surface.groundNormal then surface.groundNormal.Y else state.lastGroundNormal.Y
 	local restingYOffset = MathUtil.slopeRideOffset(stats.RestingYOffset * sizeScale, rideNormalY)
 	state.wallHitFlag = false
+	state.wallImpactSpeed = 0
 	state.wallSlideSource = nil
 	state.wallPushSource = nil
 	state.wallResponseAmount = 0
@@ -84,6 +85,9 @@ function Integrator.step(
 	state.collidedThisTick = false
 	if state.bounceStunTicksRemaining > 0 then
 		state.bounceStunTicksRemaining -= 1
+	end
+	if state.wallBounceCooldown and state.wallBounceCooldown > 0 then
+		state.wallBounceCooldown -= 1
 	end
 
 	-- Snapshot pre-step pose for the air branch's wallStuck rollback.

@@ -37,7 +37,7 @@ local nameCache: { [number]: { display: string, user: string } } = {}
 local cachedRows: { [string]: { { userId: number, value: number } } } = {}
 local statRefs: StatRefs? = nil
 local duelsHolder: Frame? = nil
-local matchesRefs: any = nil
+local matchesSurfaces: { MatchesRefs } = {}
 local currentTab = 1
 
 local function accentOf(board): Color3
@@ -376,18 +376,14 @@ end
 
 type MatchesRefs = { header: TextLabel?, count: TextLabel?, rows: Frame, rowTemplate: Frame, empty: GuiObject? }
 
--- The Matches board is an AUTHORED SurfaceGui (designed in Studio, visible in edit), mirroring the
--- stat board: a RowTemplate we clone per match + a Rows holder + an Empty state.
-local function findMatchesSurface(): MatchesRefs?
-	local lb = workspace:FindFirstChild("Leaderboards", true)
-	local model = lb and lb:FindFirstChild(Config.MatchesBoardModel)
-	local sg = model and model:FindFirstChild("MatchesDisplay", true)
-	local holder = sg and sg:FindFirstChild("Holder")
+-- Refs out of one authored matches Holder: a RowTemplate we clone per match + a Rows holder + an
+-- Empty state (Header/Count live deeper, resolved recursively). Shared by the Matches board and the
+-- Spectate panels, which use the same authored design.
+local function refsFromHolder(holder: Instance?): MatchesRefs?
 	local body = holder and holder:FindFirstChild("Body")
 	local rows = body and body:FindFirstChild("Rows")
 	local rowTemplate = body and body:FindFirstChild("RowTemplate")
-	if not (rows and rowTemplate) then
-		warn("[LeaderboardService] authored MatchesDisplay (Holder/Body/Rows/RowTemplate) missing on the Matches board")
+	if not (holder and rows and rowTemplate) then
 		return nil
 	end
 	return {
@@ -397,6 +393,35 @@ local function findMatchesSurface(): MatchesRefs?
 		rowTemplate = rowTemplate :: Frame,
 		empty = body:FindFirstChild("Empty") :: GuiObject?,
 	}
+end
+
+-- Every AUTHORED SurfaceGui (designed in Studio, visible in edit) that renders the live-match list:
+-- the Leaderboards "Matches" board plus the two Spectate panels in the Spawn Area. They share the
+-- design, so one snapshot paints all of them.
+local function findMatchesSurfaces(): { MatchesRefs }
+	local list: { MatchesRefs } = {}
+
+	local lb = workspace:FindFirstChild("Leaderboards", true)
+	local model = lb and lb:FindFirstChild(Config.MatchesBoardModel)
+	local boardSg = model and model:FindFirstChild("MatchesDisplay", true)
+	local boardRefs = boardSg and refsFromHolder(boardSg:FindFirstChild("Holder"))
+	if boardRefs then
+		table.insert(list, boardRefs)
+	end
+
+	local spawn = workspace:FindFirstChild("Spawn Area", true)
+	local spectate = spawn and spawn:FindFirstChild("Spectate")
+	if spectate then
+		for _, d in spectate:GetDescendants() do
+			if d:IsA("SurfaceGui") and d.Name == "Spectate Display" then
+				local r = refsFromHolder(d:FindFirstChild("Holder"))
+				if r then
+					table.insert(list, r)
+				end
+			end
+		end
+	end
+	return list
 end
 
 -- Pill / accent-bar tint per round phase (matches the authored sample colors). Substring-matched so
@@ -457,9 +482,25 @@ end
 -- nil (not "") so the first paint always runs — clearing the edit-time sample rows.
 local lastMatchesSig: string? = nil
 
+local function paintMatches(refs: MatchesRefs, snapshot: { { id: string, players: { string }, bots: number, phase: string? } })
+	for _, c in refs.rows:GetChildren() do
+		if c:IsA("Frame") then
+			c:Destroy()
+		end
+	end
+	if refs.empty then
+		refs.empty.Visible = #snapshot == 0
+	end
+	if refs.count then
+		refs.count.Text = string.format("%d LIVE", #snapshot)
+	end
+	for i, m in snapshot do
+		buildMatchRow(refs, m, i)
+	end
+end
+
 local function renderMatchesBoard(snapshot: { { id: string, players: { string }, bots: number, phase: string? } })
-	local refs = matchesRefs
-	if not refs then
+	if #matchesSurfaces == 0 then
 		return
 	end
 	-- Only repaint when the data actually changed, so the live Spectate buttons aren't destroyed and
@@ -474,19 +515,8 @@ local function renderMatchesBoard(snapshot: { { id: string, players: { string },
 	end
 	lastMatchesSig = sig
 
-	for _, c in refs.rows:GetChildren() do
-		if c:IsA("Frame") then
-			c:Destroy()
-		end
-	end
-	if refs.empty then
-		refs.empty.Visible = #snapshot == 0
-	end
-	if refs.count then
-		refs.count.Text = string.format("%d LIVE", #snapshot)
-	end
-	for i, m in snapshot do
-		buildMatchRow(refs, m, i)
+	for _, refs in matchesSurfaces do
+		paintMatches(refs, snapshot)
 	end
 end
 
@@ -555,11 +585,11 @@ function LeaderboardService:Init()
 	end
 	statRefs = findStatSurface()
 	duelsHolder = ensureSurface(Config.DuelsBoardModel)
-	matchesRefs = findMatchesSurface()
+	matchesSurfaces = findMatchesSurfaces()
 end
 
 function LeaderboardService:Start()
-	if not (statRefs or duelsHolder or matchesRefs) then
+	if not (statRefs or duelsHolder or #matchesSurfaces > 0) then
 		return -- no boards in this place (e.g. a match server)
 	end
 
@@ -611,8 +641,8 @@ function LeaderboardService:Start()
 		end
 	end)
 
-	-- Matches board: live instanced races (players + AI fill + phase), same fast cadence.
-	if matchesRefs then
+	-- Matches board + Spectate panels: live instanced races (players + AI fill + phase), same fast cadence.
+	if #matchesSurfaces > 0 then
 		task.spawn(function()
 			while true do
 				renderMatchesBoard(matchesSnapshot())

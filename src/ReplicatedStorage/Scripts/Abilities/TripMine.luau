@@ -18,6 +18,7 @@ return Runtime.compile({
 	Disabled = true, -- parked: not in active roster
 	Name = "Trip Mine",
 	Icon = "⚠️",
+	Image = "rbxassetid://70797645203269",
 	Description = "Drop a proximity mine. Explodes when an opponent drives over it.",
 	Cooldown = 6.0,
 	Shape = "trap",

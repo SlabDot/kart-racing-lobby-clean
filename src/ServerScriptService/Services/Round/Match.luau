@@ -25,14 +25,23 @@ local Rewards = require(Config.Rewards)
 local Progression = require(Config.Progression)
 local MapService = require(Services.Map.MapService)
 local GridCamera = require(script.Parent.GridCamera)
+local KartProgress = require(script.Parent.KartProgress)
 local KartService = require(Services.KartService.Main)
 local DataService = require(Services.DataService)
+local LobbySpawnService = require(Services.LobbySpawnService)
 local MatchLayer = require(Shared.MatchLayer)
 local MatchScene = require(Shared.MatchScene)
 local LapTracker = require(script.Parent.LapTracker)
 local BotDriver = require(script.Parent.BotDriver)
+local FlagMarshal = require(script.Parent.FlagMarshal)
+local PodiumShowcase = require(script.Parent.PodiumShowcase)
+local ShowcasePrep = require(script.Parent.ShowcasePrep)
 local MatchLog = require(script.Parent.MatchLog)
 local VoteSession = require(script.Parent.VoteSession)
+
+-- Grace between firing WinnerShowcase (clients release local kart control) and the server planting
+-- the podium poses, so the anchored Body CFrame is what the now-frozen clients see.
+local SHOWCASE_FREEZE_LEAD = 0.25
 
 local FALLBACK_KART = "Default"
 
@@ -181,7 +190,8 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 			end
 			placed += 1
 		end
-		-- Fill the rest of the grid with AI racers, held on the line until the countdown's GO.
+		-- Fill the rest of the grid with AI racers, held on the line until the countdown's GO. The
+		-- checkpoints only set the grid facing + fall plane — bots STEER by road-sensing, not by them.
 		if fillBots > 0 then
 			BotDriver.spawnOnPads(id, pads, placed + 1, fillBots, true, checkpointPositions(), botTeamIds)
 		end
@@ -213,27 +223,12 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 		end
 	end
 
+	-- Reset each racer in place (unseat, clear cloak fade / Mini-Giant scale, zero momentum) and
+	-- pivot to the lobby spawn -- shared with TrainingService. In-place, not a respawn, so the
+	-- race/ability HUD controllers survive. MatchId is already "" here via setLayer(false).
 	local function returnToLobby()
-		local spawn: BasePart? = nil
-		for _, name in { "LobbySpawnLocation", "SpawnLocation" } do
-			local found = workspace:FindFirstChild(name, true)
-			if found and found:IsA("BasePart") then
-				spawn = found
-				break
-			end
-		end
-		if not spawn then
-			return
-		end
 		for _, p in players do
-			local char = p.Character
-			if char then
-				local hum = char:FindFirstChildOfClass("Humanoid")
-				if hum then
-					hum.Sit = false
-				end
-				char:PivotTo(spawn.CFrame + Vector3.new(0, 4, 0))
-			end
+			LobbySpawnService.returnToLobby(p)
 		end
 	end
 
@@ -247,6 +242,10 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 			DataService:Increment(p, "Races", 1)
 			local won = winnerTeam ~= nil and teamOf[entry.userId] == winnerTeam
 			entry.won = won
+			-- Surfaced to the client win screen (WinStatsController): the team to group by and the
+			-- kart model to render in the viewport formation.
+			entry.teamId = teamOf[entry.userId]
+			entry.kartId = DataService:Get(p, "EquippedKart")
 			if won then
 				DataService:Increment(p, "Wins", 1)
 				DataService:Increment(p, "WinStreak", 1)
@@ -276,6 +275,18 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 				if gained > 0 then
 					DataService:Set(p, "Level", nl)
 					entry.newLevel = nl
+				end
+			end
+
+			local kartId = DataService:Get(p, "EquippedKart")
+			if type(kartId) == "string" and kartId ~= "" then
+				DataService:Increment(p, { "KartPlays", kartId }, 1)
+				local kl = KartProgress.accrue(DataService, p, kartId, won)
+				if kl then
+					entry.kartXp = kl.xpGain
+					entry.kartLevel = kl.level
+					entry.kartLevelsGained = kl.levelsGained
+					entry.kartVolts = kl.volts
 				end
 			end
 		end
@@ -360,13 +371,36 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 				#mapHandle.getSpawnParts(), tostring(gridCamera ~= nil), tostring(gridPos),
 				gridFocus and gridFocus:GetFullName() or "nil")
 
-			-- SELECTION: clients open the kart + ability loadout pick; equips persist live via the
-			-- existing KartEquipRequest/AbilityEquipRequest remotes, so spawnGrid just reads EquippedKart.
-			-- ReplicationFocus streams the far arena to the still-in-lobby clients for the camera.
+			-- SELECTION: clients open the ability loadout pick; equips persist live via the existing
+			-- AbilityEquipRequest remote, so spawnGrid just reads EquippedKart. ReplicationFocus streams
+			-- the far arena to the still-in-lobby clients for the camera. End early once every human
+			-- member has locked in (SelectionReady) so nobody sits on "waiting for players".
 			if RoundConfig.SelectionTime and RoundConfig.SelectionTime > 0 then
 				setStreamFocus(gridFocus)
 				phase(Enums.Phase.Selection, RoundConfig.SelectionTime, { mapName = winner, cameraCFrame = gridCamera, gridPos = gridPos })
-				task.wait(RoundConfig.SelectionTime)
+
+				local ready: { [number]: boolean } = {}
+				local readyConn = Network.OnServerEvent("SelectionReady"):Connect(function(p)
+					if teamOf[p.UserId] ~= nil then
+						ready[p.UserId] = true
+					end
+				end)
+				local deadline = os.clock() + RoundConfig.SelectionTime
+				while os.clock() < deadline do
+					local live = members()
+					local allReady = #live > 0
+					for _, p in live do
+						if not ready[p.UserId] then
+							allReady = false
+							break
+						end
+					end
+					if allReady then
+						break
+					end
+					task.wait(0.2)
+				end
+				readyConn:Disconnect()
 			end
 
 			phase(Enums.Phase.Loading, RoundConfig.LoadingTime, { mapName = winner, cameraCFrame = gridCamera, gridPos = gridPos })
@@ -375,12 +409,23 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 			setStreamFocus(nil)
 			task.wait(RoundConfig.LoadingTime)
 
+			-- Flag marshal walks out and raises the flag; the 3-2-1 only starts once it's UP (real
+			-- start-line feel). Still "Loading" on the client while he raises, so no numbers tick early.
+			-- nil when the map ships no FlagMarshal folder — then it's just the plain countdown.
+			local marshal = FlagMarshal.begin((mapHandle.getFlagMarshal and mapHandle.getFlagMarshal()) or nil)
+			if marshal then
+				marshal.awaitFlagUp(8)
+			end
+
 			phase(Enums.Phase.Countdown, RoundConfig.CountdownTime, { mapName = winner })
 			for i = RoundConfig.CountdownTime, 1, -1 do
 				send("Countdown", i)
 				task.wait(1)
 			end
-			send("Countdown", 0)
+			send("Countdown", 0) -- "GO!" on the beat right after "1"
+			if marshal then
+				marshal.go() -- flag drops on the same beat
+			end
 			lockMyKarts(false)
 			BotDriver.release(id) -- AI racers off the line at GO, same instant as players
 
@@ -417,9 +462,53 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 
 			local results = lap.results()
 			payout(results)
-			send("Scoreboard", results)
+			-- Bots aren't lap-tracked, so they never make the results — but the win screen should still
+			-- show the field. Append each racer bot after the human finishers (own unique team so an FFA
+			-- board stays FFA), with its kart for the viewport. No real time/laps to report.
+			local humanCount = #results
+			for i, bd in BotDriver.roster(id) do
+				table.insert(results, {
+					userId = bd.ownerId,
+					name = "CPU " .. i,
+					kartId = bd.kartId,
+					teamId = bd.ownerId,
+					position = humanCount + i,
+					lap = 0,
+					finished = false,
+					won = false,
+					coins = 0,
+				})
+			end
 			phase(Enums.Phase.PostRace, RoundConfig.PostRaceTime, { mapName = self.mapName })
-			task.wait(RoundConfig.PostRaceTime)
+
+			-- Victory podium cinematic: the winning karts (FFA → top 3; team → the winning team) snap
+			-- onto the map's authored Showcase.Spot markers; the client holds a fixed camera (Showcase.Camera)
+			-- with an authored WinStats panel over each kart + a winner banner, THEN the scoreboard card. No markers
+			-- (or nobody scored) skips straight to the card.
+			local showcase = PodiumShowcase.build(results, MatchScene.kartsFolder(id), mapHandle.gameLogic(), RoundConfig.ShowcaseTime)
+			local cinematicElapsed = 0
+			if showcase and RoundConfig.ShowcaseTime > 0 then
+				send("WinnerShowcase", showcase.payload)
+				task.wait(SHOWCASE_FREEZE_LEAD) -- let clients freeze before we plant the poses
+				for _, pl in showcase.placements do
+					if pl.kart then
+						ShowcasePrep.resetKart(pl.kart) -- clear lingering ability effects/scale/rigs
+					end
+				end
+				ShowcasePrep.sweepClones()
+				PodiumShowcase.present(showcase)
+				task.delay(0.5, function()
+					PodiumShowcase.restage(showcase)
+				end)
+				send("Scoreboard", results) -- results overlay ON TOP of the framed, frozen karts
+				task.wait(RoundConfig.ShowcaseTime)
+				cinematicElapsed = SHOWCASE_FREEZE_LEAD + RoundConfig.ShowcaseTime
+			end
+
+			if cinematicElapsed == 0 then -- no showcase ran → show the results card on its own
+					send("Scoreboard", results)
+				end
+			task.wait(math.max(0, RoundConfig.PostRaceTime - cinematicElapsed))
 		end)
 
 		if not ok then

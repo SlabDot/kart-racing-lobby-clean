@@ -17,6 +17,7 @@ return Runtime.compile({
 	Disabled = true, -- parked: not in active roster
 	Name = "Spike Strip",
 	Icon = "🔩",
+	Image = "rbxassetid://138628334275301",
 	Description = "Lay a strip of spikes across the road. Damages and slows opponents.",
 	Cooldown = 7.0,
 	Shape = "trap",

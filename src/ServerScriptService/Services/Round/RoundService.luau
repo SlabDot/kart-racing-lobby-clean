@@ -40,6 +40,7 @@ local VotingService = require(script.Parent.VotingService)
 local ShowcasePrep = require(script.Parent.ShowcasePrep)
 local LapService = require(script.Parent.LapService)
 local MatchService = require(script.Parent.MatchService)
+local KartProgress = require(script.Parent.KartProgress)
 local KartService = require(Services.KartService.Main)
 local DataService = require(Services.DataService)
 local AdminVehicleSwap = require(Services.AdminService.AdminVehicleSwap)
@@ -205,7 +206,9 @@ local function teleportToLobby(players: { Player })
 		warn(`[{script.Name}]: teleportToLobby skipped - lobbySpawn was not resolved at Init`)
 		return
 	end
-	local pivot = lobbySpawn.CFrame
+	-- +4Y lift matches the other lobby-return paths, and zeroing velocity stops momentum
+	-- retained from the kart carrying a single PivotTo through the floor/geometry.
+	local pivot = lobbySpawn.CFrame + Vector3.new(0, 4, 0)
 
 	for _, player in players do
 		local character = player.Character
@@ -219,6 +222,10 @@ local function teleportToLobby(players: { Player })
 		end
 
 		character:PivotTo(pivot)
+		local root = character:FindFirstChild("HumanoidRootPart")
+		if root and root:IsA("BasePart") then
+			root.AssemblyLinearVelocity = Vector3.zero
+		end
 	end
 end
 
@@ -372,6 +379,13 @@ local function scoreAndAward(results: { any }): number?
 		local kartId = DataService:Get(player, "EquippedKart")
 		if type(kartId) == "string" and kartId ~= "" then
 			DataService:Increment(player, { "KartPlays", kartId }, 1)
+			local kl = KartProgress.accrue(DataService, player, kartId, entry.won)
+			if kl then
+				entry.kartXp = kl.xpGain
+				entry.kartLevel = kl.level
+				entry.kartLevelsGained = kl.levelsGained
+				entry.kartVolts = kl.volts
+			end
 		end
 		local abilities = DataService:Get(player, "EquippedAbilities")
 		if type(abilities) == "table" then

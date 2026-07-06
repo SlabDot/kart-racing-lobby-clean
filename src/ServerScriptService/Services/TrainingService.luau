@@ -22,6 +22,7 @@ local Services = ServerScriptService.Services
 local Network = require(Shared.Network)
 local KartService = require(Services.KartService.Main)
 local DataService = require(Services.DataService)
+local LobbySpawnService = require(Services.LobbySpawnService)
 local TrainingDisplay = require(Services.Round.TrainingDisplay)
 
 local TP_PART_NAME = "TpTraining"
@@ -95,21 +96,9 @@ local function leaveTraining(player: Player)
 	trainingPlayers[player] = nil
 	player:SetAttribute("InTraining", nil)
 	KartService:DespawnFor(player)
-
-	local character = player.Character
-	if character and lobbySpawn then
-		local humanoid = character:FindFirstChildOfClass("Humanoid")
-		if humanoid then
-			humanoid.Sit = false
-		end
-		-- Defer the pivot: the kart unmount/weld teardown from DespawnFor settles a frame later,
-		-- and pivoting in the same frame gets stomped (the character stays in the training area).
-		task.delay(0.1, function()
-			if player.Character == character and character.Parent and lobbySpawn then
-				character:PivotTo(lobbySpawn.CFrame + Vector3.new(0, 4, 0))
-			end
-		end)
-	end
+	-- Reset the character in place (unseat, clear cloak fade / Mini-Giant scale, zero momentum)
+	-- and pivot to the lobby spawn. In-place, not a respawn, so the ability HUD/controllers stay.
+	LobbySpawnService.returnToLobby(player)
 	Network:FireClient("TrainingState", player, false)
 	refreshDisplay()
 end

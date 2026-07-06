@@ -5,7 +5,7 @@
 local Runtime = require(script.Parent.Util:WaitForChild("Runtime"))
 
 local Debris = game:GetService("Debris")
-local MatchScene = require(script.Parent.Parent:WaitForChild("MatchScene"))
+local RunService = game:GetService("RunService")
 local Karts = require(script.Parent.Util:WaitForChild("Karts"))
 local Assets = require(script.Parent.Util:WaitForChild("Assets"))
 local VFX = require(script.Parent.Util:WaitForChild("VFX"))
@@ -114,7 +114,9 @@ end
 
 local function playDetonationVFX(detonationPos: Vector3, skinId: string?)
 	local detonationCF = CFrame.new(detonationPos)
-	if not Assets.spawnVFX(ABILITY_ID, "Explosion", MatchScene.localVfxParent(), detonationCF, 1.5, skinId) then
+	-- Explosion is an Attachment (burst emitters) — burstVFX hosts it on a temp part + fires every
+	-- EmitCount. spawnVFX would parent the Attachment straight to a folder, where it can't emit.
+	if not Assets.burstVFX(ABILITY_ID, "Explosion", detonationCF, skinId) then
 		VFX.burstSphere(detonationPos, CONFIG.BoomColor, 1, CONFIG.ExplosionPeakStuds, 0.4)
 		VFX.burstRing(detonationPos, CONFIG.BoomCore, 2, CONFIG.ExplosionPeakStuds * 1.3, 0.55)
 		local debrisAtt = Instance.new("Attachment")
@@ -153,33 +155,32 @@ return Runtime.compile({
 	Shape = "trap",
 
 	Preview = function(kart, kit, ctx)
-		-- ANTICIPATION: drop the crate out the back; kart bobs from losing the load.
-		if not kit.dropModel("Models/DefaultTNT", "behind", CONFIG.FuseSeconds) then
-			kit.prop({ size = Vector3.new(4, 4, 4), color = Color3.fromRGB(170, 40, 30), material = Enum.Material.WoodPlanks, back = CONFIG.DropBehindStuds, life = CONFIG.FuseSeconds })
-		end
-		kit.hop(1.2, 0.2)
-		local boomAt = kit.anchor("behind").Position
+		-- Hide the kart so the bomb owns the shot; drop it dead CENTRE where the kart was, wobbling +
+		-- hopping faster as the fuse runs down (like animateCrate).
+		kit.fade(1, 0.25, CONFIG.FuseSeconds + 0.8)
+		local bomb = kit.dropModel("Models/DefaultTNT", "center", CONFIG.FuseSeconds)
 
-		-- A nervous wobble through the rest of the fuse, after the drop-hop settles
-		-- (one motion at a time — starting it now would cancel the hop mid-air).
-		task.delay(0.2, function()
-			kit.wobble(4, CONFIG.FuseSeconds - 0.2)
-		end)
-
-		-- ACTION → REACTION: BOOM behind, the blast rocks the kart forward.
-		task.delay(CONFIG.FuseSeconds, function()
-			if not kit.vfx("Explosion", "behind") then
-				kit.burst(CONFIG.BoomColor, 30, { size = 6, speedMin = 30, speedMax = 70, light = 1, lifeMax = 0.8, at = boomAt })
-				kit.ring(CONFIG.BoomCore, 2, CONFIG.ExplosionPeakStuds, 0.5)
-				kit.debris(Color3.fromRGB(60, 40, 30), 18)
-			end
-			kit.sound("Boom", 1.0)
-			-- One motion at a time: jolt first, then rock forward once it settles
-			-- (firing the lean now would cancel the shake).
-			kit.shake(2.6, 0.5)
-			task.delay(0.5, function()
-				kit.lean(6, 0, 0.12, 0.06)
+		if bomb then
+			local base = bomb:GetPivot()
+			local t0 = os.clock()
+			local conn: RBXScriptConnection
+			conn = RunService.RenderStepped:Connect(function()
+				local el = os.clock() - t0
+				if not bomb.Parent or el >= CONFIG.FuseSeconds then
+					conn:Disconnect()
+					return
+				end
+				local frac = el / CONFIG.FuseSeconds
+				local wob = math.sin(el * (10 + frac * 35)) * math.rad(3 + frac * 12)
+				local hop = math.abs(math.sin(el * (7 + frac * 22))) * frac * 0.7
+				bomb:PivotTo(base * CFrame.new(0, hop, 0) * CFrame.Angles(wob * 0.4, wob, wob * 0.6))
 			end)
+		end
+
+		-- BOOM at the bomb. The kart's hidden, so the camera jolt (CAMERA.TNTDrop) carries the hit.
+		task.delay(CONFIG.FuseSeconds, function()
+			kit.vfx("Explosion", "center")
+			kit.sound("Boom", 1.0)
 		end)
 	end,
 

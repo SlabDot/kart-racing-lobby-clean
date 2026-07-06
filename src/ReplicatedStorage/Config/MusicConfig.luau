@@ -14,7 +14,8 @@ return {
 
 	-- Master music level (SoundService "Music" SoundGroup). Per-track authored
 	-- volume is preserved; this scales everything at once (also the mute target).
-	Volume = 0.18,
+	-- Kept low so SFX (which have no master group) sit clearly on top of the music.
+	Volume = 0.10,
 
 	-- Volume used for raw rbxassetid entries that carry no authored Sound.
 	DefaultTrackVolume = 0.5,

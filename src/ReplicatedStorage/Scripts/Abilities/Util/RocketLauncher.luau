@@ -20,8 +20,9 @@
 	  * AbilityAssets/Rocket/Models/Rocket Launcher — source launcher (rig holds a copy).
 	  * VFX/Explosion, Sounds/Launch, Sounds/Boom — optional.
 
-	TODO(anim): play the fire/reload animation when a rocket launches once the rig has
-	an Animator. Marked PLAY_FIRE_ANIM below.
+	Animation: the gunner rig plays Spawn on mount, Shoot on each launch, then ShootEnd
+	after the last rocket — partway through which it bails off the kart, ragdolls, and
+	despawns. Clips are Animation instances (published ids) under the rig's Animations folder.
 ]]
 
 local Debris = game:GetService("Debris")
@@ -111,6 +112,23 @@ local CONFIG = {
 	-- Drop the rig down a bit if it sits too high on the seat (studs lowered).
 	RigDownStuds = 1.5,
 
+	-- Per-kart gunner rigs live under Assets/Rigs/<GunnersFolder> keyed by the kart's
+	-- KartId attribute, with <DefaultRigName> as the fallback. Each rig carries an
+	-- "Animations" folder holding Spawn/Shoot/ShootEnd Animation instances (published
+	-- ids); a blank/absent id just skips that beat. RigName is the legacy single rig.
+	GunnersFolder = "RocketGunners",
+	DefaultRigName = "Kart",
+	AnimSpawn = "Spawn",
+	AnimShoot = "Shoot",
+	AnimShootEnd = "ShootEnd",
+
+	-- After the last rocket the gunner plays ShootEnd, then bails off the kart partway
+	-- through, ragdolls, and despawns.
+	BailAtFrac = 0.65, -- fraction of ShootEnd elapsed before the gunner leaves the seat
+	BailUpStudsSec = 38, -- upward hop as it bails
+	BailOutStudsSec = 20, -- outward shove off the seat (behind the kart)
+	RagdollLingerSec = 2.5, -- ragdoll flops this long before despawn
+
 	-- Authored assets (see header). RigName lives under Shared/Rigs; the rest
 	-- under AbilityAssets/Rocket. Procedural fallbacks cover any that are absent.
 	RigName = "RocketRig", -- ReplicatedStorage/Shared/Rigs/RocketRig
@@ -152,16 +170,22 @@ local MISSILE_OPTS = {
 	exhaustColor = CONFIG.ExhaustColor,
 }
 
--- Clone the authored gunner rig from ReplicatedStorage/Assets/Rigs/<RigName>.
--- Returns nil if it isn't there yet (caller falls back to the procedural rig).
-local function loadRig(): Model?
+-- Clone the gunner rig for this kart: Assets/Rigs/<GunnersFolder>/<KartId>, then the
+-- <DefaultRigName> fallback, then the legacy Assets/Rigs/<RigName>. Returns nil if none
+-- are authored yet (caller falls back to the procedural rig).
+local function loadRig(kartId: string?): Model?
 	local assets = ReplicatedStorage:FindFirstChild("Assets")
 	local rigs = assets and assets:FindFirstChild("Rigs")
-	local rig = rigs and rigs:FindFirstChild(CONFIG.RigName)
-	if rig and rig:IsA("Model") and rig.Archivable then
-		return rig:Clone()
+	if not rigs then return nil end
+	local gunners = rigs:FindFirstChild(CONFIG.GunnersFolder)
+	local function pick(parent: Instance?, name: string?): Model?
+		local m = name and parent and parent:FindFirstChild(name)
+		return if m and m:IsA("Model") and m.Archivable then m :: Model else nil
 	end
-	return nil
+	local rig = pick(gunners, kartId)
+		or pick(gunners, CONFIG.DefaultRigName)
+		or pick(rigs, CONFIG.RigName)
+	return if rig then rig:Clone() else nil
 end
 
 -- World CFrame where the gunner rig sits: the Body's `NpcMountSit` attachment, then
@@ -793,9 +817,117 @@ local function fireClusterRocket(ownerId: number, launcherKart: Model, startCF: 
 	scope:CleanAfter(CONFIG.ClusterMaxFlightSeconds + 2)
 end
 
+-- ───────────────────────── gunner animation + bail ─────────────────────────
+
+local function rigAnimator(rig: Model): Animator?
+	local hum = rig:FindFirstChildOfClass("Humanoid")
+	if not hum then return nil end
+	return hum:FindFirstChildOfClass("Animator") or (Instance.new("Animator", hum) :: Animator)
+end
+
+-- Load a clip by name from the rig's Animations folder (or the rig itself). Skips
+-- unauthored clips (missing / blank AnimationId) so the feature no-ops gracefully.
+local function loadClip(animator: Animator, rig: Model, clipName: string): AnimationTrack?
+	local source = rig:FindFirstChild("Animations") or rig
+	local anim = source:FindFirstChild(clipName)
+	if not (anim and anim:IsA("Animation")) or (anim :: Animation).AnimationId == "" then
+		return nil
+	end
+	local ok, track = pcall(function()
+		return animator:LoadAnimation(anim :: Animation)
+	end)
+	return if ok then track else nil
+end
+
+type RigAnim = { spawn: () -> (), shoot: () -> (), shootEnd: () -> number }
+
+local function makeRigAnim(rig: Model): RigAnim
+	local animator = rigAnimator(rig)
+	local spawnT: AnimationTrack?, shootT: AnimationTrack?, endT: AnimationTrack?
+	if animator then
+		spawnT = loadClip(animator, rig, CONFIG.AnimSpawn)
+		shootT = loadClip(animator, rig, CONFIG.AnimShoot)
+		endT = loadClip(animator, rig, CONFIG.AnimShootEnd)
+	end
+	return {
+		spawn = function()
+			if spawnT then spawnT:Play(0.1) end
+		end,
+		shoot = function()
+			if shootT then
+				if shootT.IsPlaying then shootT:Stop(0) end
+				shootT:Play(0.05)
+			end
+		end,
+		shootEnd = function(): number
+			if not endT then return 0 end
+			endT:Play(0.1)
+			return endT.Length
+		end,
+	}
+end
+
+-- Break the rig off the kart: drop only the weld tying it to the body (Part0/Part1 that
+-- reaches outside the rig), keeping the launcher-to-gunner welds so the gun rides along.
+local function detachRig(rig: Model)
+	for _, w in rig:GetDescendants() do
+		if w:IsA("WeldConstraint") and w.Name == "_rocketRigWeld" then
+			local p0, p1 = w.Part0, w.Part1
+			if (p0 and not p0:IsDescendantOf(rig)) or (p1 and not p1:IsDescendantOf(rig)) then
+				w:Destroy()
+			end
+		end
+	end
+end
+
+-- Turn the rig floppy: swap every Motor6D for a BallSocketConstraint, let the limbs
+-- collide, and kick the assembly along `launchVel`. Cosmetic + client-local, so plain
+-- local physics — no network ownership to manage.
+local function ragdollRig(rig: Model, launchVel: Vector3)
+	local animator = rigAnimator(rig)
+	if animator then
+		for _, t in animator:GetPlayingAnimationTracks() do
+			t:Stop(0.1)
+		end
+	end
+	for _, m in rig:GetDescendants() do
+		if m:IsA("Motor6D") and m.Part0 and m.Part1 then
+			local a0 = Instance.new("Attachment")
+			a0.CFrame = m.C0
+			a0.Parent = m.Part0
+			local a1 = Instance.new("Attachment")
+			a1.CFrame = m.C1
+			a1.Parent = m.Part1
+			local socket = Instance.new("BallSocketConstraint")
+			socket.Attachment0 = a0
+			socket.Attachment1 = a1
+			socket.LimitsEnabled = true
+			socket.TwistLimitsEnabled = true
+			socket.UpperAngle = 40
+			socket.Parent = m.Part0
+			m.Enabled = false
+		end
+	end
+	-- Ball sockets split the rig into separate assemblies, so seed every part with the
+	-- bail velocity (a root-only impulse would leave the limbs behind).
+	local root: BasePart? = rig.PrimaryPart or (rig:FindFirstChild("HumanoidRootPart") :: BasePart?)
+	for _, p in rig:GetDescendants() do
+		if p:IsA("BasePart") then
+			p.Anchored = false
+			p.CanCollide = p ~= root -- root stays non-colliding so it can't snag the kart
+			p.CanQuery = false
+			p.CanTouch = false
+			p.AssemblyLinearVelocity = launchVel
+		end
+	end
+end
+
 local function armLauncher(ownerId: number, launcherKart: Model, rig: Model, body: BasePart, token: number, rapid: boolean)
 	local scope = Scope.new()
 	scope:Add(rig) -- despawn the rig when the session ends
+
+	local anim = makeRigAnim(rig)
+	anim.spawn()
 
 	-- Drift combo: each shot fires a cluster rocket (carrier + 3 subs) instead of a
 	-- single aimed one, still costing one shot on the same cadence.
@@ -817,6 +949,36 @@ local function armLauncher(ownerId: number, launcherKart: Model, rig: Model, bod
 		if ended then return end
 		ended = true
 		scope:Clean()
+	end
+
+	-- Ammo spent: play ShootEnd, then partway through, bail the gunner off the kart,
+	-- ragdoll it, and despawn after the linger. Guarded so it runs once.
+	local bailing = false
+	local function finishSpent()
+		if ended or bailing then return end
+		bailing = true
+		local endLen = anim.shootEnd()
+		local bailAt = if endLen > 0 then endLen * CONFIG.BailAtFrac else CONFIG.RigLingerSec
+		-- Only jointed rigs ragdoll; a welded-rigid fallback would just burst apart, so it
+		-- plays ShootEnd (if any) and despawns.
+		if not rig:FindFirstChildWhichIsA("Motor6D", true) then
+			task.delay((if endLen > 0 then endLen else 0) + CONFIG.RagdollLingerSec, endSession)
+			return
+		end
+		task.delay(bailAt, function()
+			if ended or not rig.Parent then return end
+			detachRig(rig)
+			local vel = Vector3.new(0, CONFIG.BailUpStudsSec, 0)
+			-- Kart forward is -Body.RightVector, so +RightVector shoves the gunner
+			-- out behind the kart.
+			local back = body.CFrame.RightVector
+			local flat = Vector3.new(back.X, 0, back.Z)
+			if flat.Magnitude > 1e-3 then
+				vel += flat.Unit * CONFIG.BailOutStudsSec
+			end
+			ragdollRig(rig, vel)
+			task.delay(CONFIG.RagdollLingerSec, endSession)
+		end)
 	end
 
 	scope:Connect(RunService.Heartbeat, function(dt: number)
@@ -863,8 +1025,7 @@ local function armLauncher(ownerId: number, launcherKart: Model, rig: Model, bod
 			loaded = nil
 		end
 
-		-- PLAY_FIRE_ANIM: trigger the rig's fire/reload animation here once
-		-- the authored Launcher rig ships with an Animator.
+		anim.shoot()
 
 		-- Backblast out the rear of the launcher as the rocket leaves the tube.
 		burstEmitters(launcherBlast)
@@ -880,8 +1041,9 @@ local function armLauncher(ownerId: number, launcherKart: Model, rig: Model, bod
 		end
 
 		if ammo <= 0 then
-			-- Out of rockets: let the last one clear the tube, then end.
-			task.delay(CONFIG.RigLingerSec, endSession)
+			-- Out of rockets: let the last one clear the tube, then play out ShootEnd,
+			-- bail off the kart, ragdoll, and despawn.
+			task.delay(CONFIG.RigLingerSec, finishSpent)
 		else
 			-- Reload: pop the next rocket in partway through the window so the
 			-- launcher reads as re-armed before the next shot.
@@ -898,12 +1060,13 @@ function RocketLauncher.onActivated(ownerId: number, _abilityId: string, kartMod
 		local kart, body = Karts.onActivatedSetup(ownerId, kartModel)
 		if not kart or not body then return end
 
-		-- Spawn the gunner at the Body's NpcMountSit seat: authored RocketRig if
+		-- Spawn the gunner at the Body's NpcMountSit seat: the kart's authored rig if
 		-- present, else a procedural stand-in. Mounted to the Body.
 		local mountCF = rigMountCFrame(kart, body)
 			* CFrame.Angles(0, math.rad(CONFIG.RigYawOffsetDeg), 0)
 		mountCF = mountCF - Vector3.new(0, CONFIG.RigDownStuds, 0) -- lower onto the seat
-		local authoredRig = loadRig()
+		local kartId = kart:GetAttribute("KartId")
+		local authoredRig = loadRig(if typeof(kartId) == "string" then kartId else nil)
 		local rig: Model = authoredRig or (Mockups.r6Gunner(mountCF))
 		-- Character rigs often ship without PrimaryPart; fall back to the
 		-- HumanoidRootPart so PivotTo orients (not just positions) the gunner.

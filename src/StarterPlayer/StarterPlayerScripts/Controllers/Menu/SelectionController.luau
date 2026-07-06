@@ -9,14 +9,14 @@
 	Now built on the shared GridSelector helper (a tabbed grid over the authored
 	SelectorUI design) instead of a bespoke 3D-preview garage. One Selection screen with
 	(1 + DEFAULT_SLOTS) tabs:
-		Tab 1  = KART  — the full kart roster (catalog, not owned data),
+		Tab 1  = KART  — read-only: the kart already equipped in the lobby. Its icon shows
+		         in the tab bar but the tab is not a picker (the kart is chosen in the lobby).
 		Tab 2+ = Q / E / R — one tab per ability slot, showing the ability roster; the
 		         picked ability is assigned to that slot.
 
-	Roster is the CATALOG (karts always show); equips still route through the existing
-	server-gated remotes (ownership is enforced server-side), so spawnKartsAtMap reads
-	the result at Loading; no pick = keep current loadout / Default backup):
-		ReplicatedStorage.Events.KartEquipRequest(kartId)
+	Only abilities are picked here; the kart stays whatever was equipped in the lobby, so
+	spawnKartsAtMap reads that at Loading. Ability equips route through the existing
+	server-gated remote (ownership enforced server-side):
 		ReplicatedStorage.Events.AbilityEquipRequest(abilityId, slotIndex)
 ]]
 
@@ -32,13 +32,14 @@ local AbilitySlotConfig = require(Shared:WaitForChild("Abilities"):WaitForChild(
 
 local GridSelector = require(script.Parent:WaitForChild("GridSelector"))
 local BootGate = require(script.Parent.Parent:WaitForChild("Scripts"):WaitForChild("BootGate"))
+local DataController = require(script.Parent.Parent:WaitForChild("DataController"))
 
 local SelectionController = {}
 
 local SLOT_COUNT = AbilitySlotConfig.DEFAULT_SLOTS -- 3 (Q/E/R)
 
--- karts hidden from the roster (Default/Heavy are backups, never picked directly)
-local HIDDEN_KARTS = { Default = true, Heavy = true }
+-- The first pickable tab (Q). Tab 1 is the read-only kart display.
+local FIRST_ABILITY_TAB = 2
 
 -- state
 local isOpen = false
@@ -59,22 +60,6 @@ local function fireEquip(remoteName: string, ...)
 end
 
 -- ── tab rendering ────────────────────────────────────────────────────────────
--- KART roster from the catalog (allDescriptors minus the backup karts).
-local function renderKarts()
-	local items = {}
-	for _, desc in KartConfigs.allDescriptors() do
-		if HIDDEN_KARTS[desc.Id] then continue end
-		table.insert(items, {
-			id = desc.Id,
-			name = desc.Name or desc.Id,
-			icon = desc.Icon,
-			badge = desc.Rarity and desc.Rarity:sub(1, 1) or nil,
-		})
-	end
-	GridSelector.setItems(items)
-	GridSelector.setSelected(selectedKart) -- nil until the player picks (empty first)
-end
-
 -- One ability slot's roster. Abilities already chosen in ANOTHER slot are hidden, so the
 -- loadout stays unique (the server enforces this too). selection = what's in this slot.
 local function renderSlot(slotIndex: number)
@@ -94,6 +79,7 @@ local function renderSlot(slotIndex: number)
 			id = id,
 			name = cfg.Name or id,
 			icon = cfg.Icon,
+			image = cfg.Image,
 		})
 	end
 	GridSelector.setItems(items)
@@ -103,11 +89,7 @@ local function renderSlot(slotIndex: number)
 end
 
 local function renderActiveTab()
-	if activeTab == 1 then
-		renderKarts()
-	else
-		renderSlot(activeTab - 1)
-	end
+	renderSlot(activeTab - 1)
 end
 
 -- Header text for the current step, so the loadout reads one-by-one (KART -> Q -> E -> R).
@@ -120,6 +102,10 @@ local function titleForTab(index: number): string
 end
 
 local function selectTab(index: number)
+	-- Tab 1 (KART) is a read-only display of the lobby-equipped kart, not a picker.
+	if index < FIRST_ABILITY_TAB then
+		return
+	end
 	activeTab = index
 	GridSelector.setActiveTab(index)
 	GridSelector.setTitle(titleForTab(index))
@@ -135,33 +121,28 @@ local function kartIcon(id: string?): string?
 	return nil
 end
 
--- Mirror the loadout into the upper tab bar: KART tab shows the chosen kart's icon, each
--- ability tab shows the icon of the ability picked for that slot (else the Q/E/R label).
+-- Mirror the loadout into the upper tab bar with the real asset icons: the KART tab shows the
+-- lobby kart's emoji (karts have no image), each ability tab shows the picked ability's Image
+-- (falling back to its emoji, then the Q/E/R label for an empty slot).
 local function refreshTabIcons()
-	GridSelector.setTabContent(1, kartIcon(selectedKart) or "KART")
+	GridSelector.setTabContent(1, { text = kartIcon(selectedKart) or "KART" })
 	for i = 1, SLOT_COUNT do
 		local label = AbilitySlotConfig.LABELS[i] or tostring(i)
 		local abilityId = slotAbilities[i]
 		local cfg = (type(abilityId) == "string" and abilityId ~= "") and AbilityConfigs.get(abilityId) or nil
-		GridSelector.setTabContent(i + 1, (cfg and cfg.Icon) or label)
+		GridSelector.setTabContent(i + 1, { image = cfg and cfg.Image, text = (cfg and cfg.Icon) or label })
 	end
 end
 
 -- ── tile pick dispatch ────────────────────────────────────────────────────────
 local function onPick(id: string)
-	if activeTab == 1 then
-		-- equip kart (server gates ownership)
-		fireEquip("KartEquipRequest", id)
-		selectedKart = id
-		GridSelector.setSelected(id)
-	else
-		local slotIndex = activeTab - 1
-		fireEquip("AbilityEquipRequest", id, slotIndex)
-		slotAbilities[slotIndex] = id -- optimistic; OnChange re-asserts
-		GridSelector.setSelected(id)
-	end
+	-- Kart is fixed to the lobby choice; only ability slots are pickable here.
+	local slotIndex = activeTab - 1
+	fireEquip("AbilityEquipRequest", id, slotIndex)
+	slotAbilities[slotIndex] = id -- optimistic; OnChange re-asserts
+	GridSelector.setSelected(id)
 	refreshTabIcons() -- reflect the pick in the upper tab bar
-	-- Sequential flow: after picking, step to the next tab (KART -> Q -> E -> R) so the
+	-- Sequential flow: after picking, step to the next ability tab (Q -> E -> R) so the
 	-- player fills the loadout in order. Stops on the last tab; a brief beat lets the pick
 	-- register first, and we only advance if they haven't switched tabs meanwhile.
 	local fromTab = activeTab
@@ -172,8 +153,9 @@ local function onPick(id: string)
 			end
 		end)
 	else
-		-- Last slot picked: the loadout is set. The round spawns the kart at the Loading
-		-- phase; until then we wait out the rest of the Selection timer for other players.
+		-- Last slot picked: the loadout is set. Tell the server we're ready so Selection can end as
+		-- soon as everyone's locked in (rather than burning the whole timer), then it's karts + countdown.
+		fireEquip("SelectionReady")
 		GridSelector.setTitle("LOADOUT SET \226\128\148 WAITING FOR PLAYERS\226\128\166")
 	end
 end
@@ -181,17 +163,17 @@ end
 -- ── open / close ──────────────────────────────────────────────────────────────
 local function open(duration: number?)
 	if not GridSelector.isBound() then return end
-	-- Idempotent: a re-sync or duplicate Selection broadcast must NOT reset us to tab 1
-	-- (that was the "loops back to the first" bug). Just refresh the timer and bail.
+	-- Idempotent: a re-sync or duplicate Selection broadcast must NOT reset us to the first
+	-- tab (that was the "loops back to the first" bug). Just refresh the timer and bail.
 	if isOpen then
 		if type(duration) == "number" then endsAt = os.clock() + duration end
 		return
 	end
 	isOpen = true
 	endsAt = if type(duration) == "number" then os.clock() + duration else nil
-	activeTab = 1
-	-- Start EMPTY — the player fills the loadout as they pick (no default pre-fill).
-	selectedKart = nil
+	activeTab = FIRST_ABILITY_TAB
+	-- Kart is fixed to the lobby pick (shown read-only on tab 1); abilities start empty.
+	selectedKart = DataController:Get("EquippedKart")
 	slotAbilities = {}
 
 	local labels = { "KART" }
@@ -201,7 +183,7 @@ local function open(duration: number?)
 
 	-- KART/ABILITY layout lives in StarterGui.SelectorUI.KartSelector (design it there).
 	GridSelector.open({
-		title = titleForTab(1),
+		title = titleForTab(FIRST_ABILITY_TAB),
 		tabs = labels,
 		mode = "kart",
 		onTab = selectTab,
@@ -209,7 +191,7 @@ local function open(duration: number?)
 	})
 
 	GridSelector.setTimer(if endsAt then tostring(math.ceil(duration or 0)) .. "s" else "")
-	selectTab(1)
+	selectTab(FIRST_ABILITY_TAB)
 	refreshTabIcons()
 end
 

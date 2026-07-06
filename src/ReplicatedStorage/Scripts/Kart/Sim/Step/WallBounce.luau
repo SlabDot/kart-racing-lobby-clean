@@ -23,6 +23,19 @@ local V2_REACH_SPEED = 60
 local V2_YAW_REBOUND_APPROACH = 12
 local V2_YAW_SNAP_HARD = 0.6
 
+-- Classic-path bounce gates.
+-- Minimum into-wall speed to consider a rebound at all (below = pure slide).
+local WALL_BOUNCE_MIN_APPROACH = 8
+-- Minimum incidence (approach / |v| = sin of the angle into the wall) to actually
+-- bounce. Below it the hit is glancing/angled -- holding W or W+A into a slanted wall
+-- -- and the caller's slide glides along it. Only a near head-on slam (>~58 deg into
+-- the face) rebounds, so an angled push no longer kicks+stuns into a repeated
+-- bounce-coast-bounce jiggle.
+local WALL_BOUNCE_MIN_SINE = 0.85
+-- Ticks after a rebound during which no new rebound fires (the kart slides instead),
+-- so even a sustained head-on push can't oscillate; ~0.13s at 60Hz.
+local WALL_BOUNCE_COOLDOWN_TICKS = 8
+
 -- Single momentum-preserving reflection — the sole post-hit velocity authority
 -- under Kart_WallV2 (slide owns the position tangent, this owns velocity; no fight).
 -- Reflects only the into-wall component: v' = v - (1 + R(approach)) * (v·n) * n.
@@ -88,14 +101,16 @@ function WallBounce.apply(
 	local preVx = preFwd.X * preTickVel
 	local preVz = preFwd.Z * preTickVel
 	local approach = -(preVx * wallNormal.X + preVz * wallNormal.Z)
-	-- Angle-aware bounce: kick = (1 + R) * boost * approach, naturally proportional
-	-- to angle of attack (approach = velocity·(-normal) = |v|·sin(angle to wall)).
-	-- Glancing scrape -> small kick (nudge off, tangent preserved); head-on slam ->
-	-- big kick (sharp reverse, energy-capped below). Threshold: shallow/moderate
-	-- scrapes use pure slide so you ride the wall without bouncing; only a real slam
-	-- past ~8 stud/sec into the wall rebounds.
-	local WALL_BOUNCE_MIN_APPROACH = 8
-	if approach > WALL_BOUNCE_MIN_APPROACH then
+	-- Angle-aware bounce: kick = (1 + R) * boost * approach, big on a head-on slam,
+	-- energy-capped below. A rebound requires BOTH enough into-wall speed AND a steep
+	-- enough incidence (WALL_BOUNCE_MIN_SINE) -- an angled/glancing push glides via the
+	-- caller's slide instead of kicking+stunning. A short cooldown after a rebound keeps
+	-- a sustained push from oscillating.
+	local intoRatio = if preTickVel > 1e-3 then approach / preTickVel else 0
+	local canBounce = approach > WALL_BOUNCE_MIN_APPROACH
+		and intoRatio >= WALL_BOUNCE_MIN_SINE
+		and (state.wallBounceCooldown or 0) <= 0
+	if canBounce then
 		local boost = stats.BounceMagnitudeBoost or 1
 		local kick = (1 + stats.Restitution) * boost * approach
 		local newVx = preVx + wallNormal.X * kick
@@ -115,6 +130,7 @@ function WallBounce.apply(
 			state.velDirAngle = math.atan2(newVz, -newVx)
 			state.bounceStunTicksRemaining = math.max(
 				state.bounceStunTicksRemaining, stats.BounceStunTicks)
+			state.wallBounceCooldown = WALL_BOUNCE_COOLDOWN_TICKS
 
 			-- Arcade yaw spin: side-swiping a wall twists the kart's facing (head-on
 			-- hits just rebound). Spin direction = sign of fwd × wallNormal.
@@ -144,9 +160,12 @@ function WallBounce.apply(
 			end
 		end
 	elseif workspace:GetAttribute("Kart_BounceLog") == true then
+		local why = if approach <= WALL_BOUNCE_MIN_APPROACH then "slow"
+			elseif intoRatio < WALL_BOUNCE_MIN_SINE then "angled"
+			else "cooldown"
 		print(string.format(
-			"[WallBounce] skip — approach=%5.1f below MIN=%d (glancing slide)",
-			approach, WALL_BOUNCE_MIN_APPROACH))
+			"[WallBounce] skip (%s) — approach=%5.1f sine=%.2f cd=%d (glancing slide)",
+			why, approach, intoRatio, state.wallBounceCooldown or 0))
 	end
 end
 

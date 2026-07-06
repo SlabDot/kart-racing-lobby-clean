@@ -24,6 +24,7 @@ local MenuManager = require(script.Parent.Parent.Parent:WaitForChild("Scripts"):
 local SlotConfig = require(ReplicatedStorage.Scripts.Abilities.Util.AbilitySlotConfig)
 local SlotState = require(script.Parent:WaitForChild("AbilitySlotState"))
 local HudScale = require(script.Parent.Parent.Parent:WaitForChild("Scripts"):WaitForChild("HudScale"))
+local IconBadge = require(script.Parent.Parent.Parent:WaitForChild("Scripts"):WaitForChild("IconBadge"))
 
 local AbilityHUD = {}
 
@@ -209,7 +210,7 @@ function AbilityHUD.attach(): Handle
 		if type(id) ~= "string" then id = nil end
 		slots[i].abilityId = id
 		local cfg = id and AbilityConfigs.get(id) or nil
-		slots[i].icon.Text = cfg and cfg.Icon or "·"
+		IconBadge.apply(slots[i].icon, cfg and cfg.Image, cfg and cfg.Icon or "·")
 		slots[i].name.Text = cfg and cfg.Name or "—"
 	end
 
@@ -300,7 +301,7 @@ function AbilityHUD.attach(): Handle
 					local s = slots[selectedSlot]
 					if s then
 						s.abilityId = id
-						s.icon.Text = cfg.Icon
+						IconBadge.apply(s.icon, cfg.Image, cfg.Icon)
 						s.name.Text = cfg.Name
 					end
 				else

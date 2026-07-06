@@ -143,6 +143,12 @@ function MatchHudController:Start()
 	if MatchmakingConfig.IsMatchPlace() then
 		return
 	end
+	-- Fallback only: if the authored RaceTopHud ships in THIS place, RaceHUDController + WinStats
+	-- drive the real HUD/results in-lobby, so this code-built stand-in would just double up. Check
+	-- StarterGui (always populated) rather than PlayerGui (populated late) so the guard is race-free.
+	if game:GetService("StarterGui"):FindFirstChild("RaceTopHud", true) then
+		return
+	end
 	buildUI()
 
 	-- Off the loader's Start barrier: OnClientEvent waits for the remotes (created by

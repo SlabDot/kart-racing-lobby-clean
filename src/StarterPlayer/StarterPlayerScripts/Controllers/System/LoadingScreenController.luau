@@ -29,6 +29,9 @@ local JOIN_FAILSAFE = 30
 -- Matchmaking handoff: max time the "joining match" screen holds before the match's own RoundPhase
 -- takes over, so a never-arriving phase (failed start / cancel) can't trap the player.
 local MATCHMAKING_FAILSAFE = 15
+-- How long to wait for the LoadingScreen GUI to replicate before giving up. Resolved OFF the Init
+-- thread (see Init) so a missing GUI can't stall the boot loader.
+local GUI_WAIT = 5
 
 local LoadingScreenController = {}
 
@@ -43,6 +46,10 @@ local barBG: Frame
 local barFill: Frame
 local sweep: Frame
 local enabled = false
+-- Start() may run before the background GUI resolver finishes; these coordinate the handoff so the
+-- join flow runs exactly once, whichever finishes first.
+local startRequested = false
+local flowStarted = false
 
 -- The join sequence owns the screen until it completes; phase events are ignored
 -- until then so a RoundPhase broadcast can't tear the loading screen down early.
@@ -231,33 +238,11 @@ function LoadingScreenController.hideSpectate()
 	ScreenManager.requestHide("loading")
 end
 
-function LoadingScreenController:Init()
-	local playerGui = player:WaitForChild("PlayerGui")
-	screenGui = playerGui:WaitForChild("LoadingScreen", 10) :: ScreenGui
-	if not screenGui then
-		warn("[LoadingScreenController] PlayerGui.LoadingScreen missing; loading screen disabled")
-		BootGate.release() -- disabled: don't trap the menus behind a screen that'll never show
-		return
-	end
-	backdrop = screenGui:WaitForChild("Backdrop", 5) :: Frame
-	titleLabel = backdrop and backdrop:WaitForChild("Title", 5) :: TextLabel
-	mapLabel = backdrop and backdrop:WaitForChild("MapName", 5) :: TextLabel
-	countLabel = backdrop and backdrop:WaitForChild("Countdown", 5) :: TextLabel
-	statusLabel = backdrop and backdrop:WaitForChild("Status", 5) :: TextLabel
-	barBG = backdrop and backdrop:WaitForChild("BarBG", 5) :: Frame
-	barFill = barBG and barBG:WaitForChild("BarFill", 5) :: Frame
-	sweep = barBG and barBG:WaitForChild("Sweep", 5) :: Frame
-	if not (titleLabel and mapLabel and countLabel and statusLabel and barFill and sweep) then
-		warn("[LoadingScreenController] LoadingScreen is missing expected children; disabled")
-		BootGate.release()
-		return
-	end
-	enabled = true
-	screenGui.Enabled = false
-end
-
-function LoadingScreenController:Start()
-	if not enabled then return end
+-- The join flow + round bindings. Runs once, only after the GUI has resolved (enabled) AND Start has
+-- been called — kicked off by whichever of those finishes last.
+local function beginFlow()
+	if flowStarted or not enabled or not startRequested then return end
+	flowStarted = true
 
 	-- Lobby counts feed the join screen's (x/N); connect before the wait so they land
 	-- in time. The first RoundPhaseSyncRequest makes the server replay MatchInfo now.
@@ -289,6 +274,45 @@ function LoadingScreenController:Start()
 			end
 		end
 	end)
+end
+
+function LoadingScreenController:Init()
+	-- Resolve the GUI OFF the Init thread. The module loader runs every controller's Init()
+	-- synchronously in one chain, so a blocking WaitForChild here (up to GUI_WAIT, and forever the
+	-- 10s+ it took when LoadingScreen is missing) freezes the boot of every later controller — that's
+	-- the "Init() is taking a while!" warning. Spawning keeps Init instant; beginFlow starts once the
+	-- GUI resolves. If it never shows, release BootGate so the menus aren't trapped behind it.
+	task.spawn(function()
+		local playerGui = player:WaitForChild("PlayerGui")
+		local gui = playerGui:WaitForChild("LoadingScreen", GUI_WAIT) :: ScreenGui?
+		if not gui then
+			warn("[LoadingScreenController] PlayerGui.LoadingScreen missing; loading screen disabled")
+			BootGate.release()
+			return
+		end
+		screenGui = gui
+		backdrop = screenGui:WaitForChild("Backdrop", 5) :: Frame
+		titleLabel = backdrop and backdrop:WaitForChild("Title", 5) :: TextLabel
+		mapLabel = backdrop and backdrop:WaitForChild("MapName", 5) :: TextLabel
+		countLabel = backdrop and backdrop:WaitForChild("Countdown", 5) :: TextLabel
+		statusLabel = backdrop and backdrop:WaitForChild("Status", 5) :: TextLabel
+		barBG = backdrop and backdrop:WaitForChild("BarBG", 5) :: Frame
+		barFill = barBG and barBG:WaitForChild("BarFill", 5) :: Frame
+		sweep = barBG and barBG:WaitForChild("Sweep", 5) :: Frame
+		if not (titleLabel and mapLabel and countLabel and statusLabel and barFill and sweep) then
+			warn("[LoadingScreenController] LoadingScreen is missing expected children; disabled")
+			BootGate.release()
+			return
+		end
+		enabled = true
+		screenGui.Enabled = false
+		beginFlow() -- runs if Start already fired; otherwise Start will
+	end)
+end
+
+function LoadingScreenController:Start()
+	startRequested = true
+	beginFlow() -- runs if the GUI already resolved; otherwise the Init resolver will
 end
 
 return LoadingScreenController

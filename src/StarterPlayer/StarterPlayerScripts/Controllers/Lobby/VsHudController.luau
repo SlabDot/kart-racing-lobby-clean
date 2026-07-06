@@ -10,7 +10,6 @@ local UserInputService = game:GetService("UserInputService")
 local GuiService = game:GetService("GuiService")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 
-local Network = require(ReplicatedStorage.Scripts.Network)
 local DataController = require(script.Parent.Parent.DataController)
 
 local VsHudController = {}
@@ -177,7 +176,15 @@ function VsHudController:Start()
 	if not vsFrame then
 		return
 	end
-	Network.OnClientEvent("QueueSnapshot"):Connect(onSnapshot)
+	-- QueueSnapshot is created lazily by LobbyQueueService, which only runs on the hub/lobby.
+	-- On a reserved match server it never appears, so a bare WaitForChild would yield forever and
+	-- stall the loader's Start phase — bound the wait and bail (this is a lobby-only feature).
+	local events = ReplicatedStorage:WaitForChild("Events", 10)
+	local remote = events and events:WaitForChild("QueueSnapshot", 10)
+	if not remote then
+		return
+	end
+	(remote :: RemoteEvent).OnClientEvent:Connect(onSnapshot)
 end
 
 return VsHudController

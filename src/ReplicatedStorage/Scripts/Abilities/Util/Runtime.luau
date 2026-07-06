@@ -335,7 +335,7 @@ function Runtime.compile(spec: any): any
 	local range = spec.Range or 40
 
 	local ability: any = {
-		Id = spec.Id, Name = spec.Name, Icon = spec.Icon,
+		Id = spec.Id, Name = spec.Name, Icon = spec.Icon, Image = spec.Image,
 		Description = spec.Description, Cooldown = spec.Cooldown, Shape = shape,
 	}
 	if spec.AdminOnly ~= nil then ability.AdminOnly = spec.AdminOnly end

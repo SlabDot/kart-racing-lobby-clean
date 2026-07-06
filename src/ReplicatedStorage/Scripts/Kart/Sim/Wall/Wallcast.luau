@@ -99,7 +99,9 @@ local function wallVolumeAt(position: Vector3, yaw: number, stats: KartConfigs.S
 	local newHeight = math.max(size.Y - WallClassify.STEP_CLIMB_HEIGHT, 0.5)
 	local lift = size.Y - newHeight
 	local cframe = CFrame.new(position + rot:VectorToWorldSpace(localOffset) + upV * (lift * 0.5)) * rot
-	return cframe, Vector3.new(size.X, newHeight, size.Z)
+	-- Trim the footprint toward the visible chassis (the full BB includes spoilers/
+	-- wheels that snag ramp rails and props the kart looks clear of).
+	return cframe, Vector3.new(size.X * stats.WallVolumeLengthScale, newHeight, size.Z * stats.WallVolumeWidthScale)
 end
 
 -- Drivable: flat-enough normal, or explicitly tagged track geometry (steep

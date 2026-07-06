@@ -22,6 +22,39 @@ function Karts.findByOwner(ownerId: number): Model?
 	return MatchScene.findByOwner(ownerId)
 end
 
+-- Approx Body-center → kart roof + a small margin, so the clamp keeps the roof under the ceiling.
+local LIFT_ROOF_CLEARANCE = 1.8
+
+-- Studs to lift a kart on an ability launch (Jump / Balloon), capped so its roof does NOT
+-- teleport THROUGH a low ceiling / overhang (the instant `state.position += up` bypasses the
+-- collision sweep). Own-kart only: driver-`apply` runs on the caster's client, where LocalPlayer's
+-- kart resolves; a clientless bot (LocalPlayer nil) or an unresolved kart just gets the full lift.
+-- If the clamped lift ends up below the airborne threshold, the launch simply fizzles under the
+-- ceiling instead of clipping through it.
+function Karts.ceilingClampedLift(origin: Vector3, maxLift: number): number
+	local lp = Players.LocalPlayer
+	if not lp then
+		return maxLift
+	end
+	local kart = Karts.findByOwner(lp.UserId)
+	if not kart then
+		return maxLift
+	end
+	local params = RaycastParams.new()
+	params.FilterType = Enum.RaycastFilterType.Exclude
+	params.IgnoreWater = true
+	local exclude: { Instance } = { kart }
+	if lp.Character then
+		table.insert(exclude, lp.Character)
+	end
+	params.FilterDescendantsInstances = exclude
+	local hit = workspace:Raycast(origin, Vector3.new(0, maxLift + LIFT_ROOF_CLEARANCE, 0), params)
+	if not hit then
+		return maxLift
+	end
+	return math.clamp((hit.Position.Y - origin.Y) - LIFT_ROOF_CLEARANCE, 0, maxLift)
+end
+
 function Karts.getBody(kartModel: Model?): BasePart?
 	if not kartModel then return nil end
 	local body = kartModel:FindFirstChild("Body")

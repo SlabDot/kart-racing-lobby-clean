@@ -118,6 +118,7 @@ return Runtime.compile({
 	Disabled = true, -- parked: out of the active roster
 	Name = "Freaky Friday",
 	Icon = "🔄",
+	Image = "rbxassetid://138865191017981",
 	Description = "Shuffle places with up to 3 nearby racers at once.",
 	Cooldown = 20.0,
 	Shape = "nearest",

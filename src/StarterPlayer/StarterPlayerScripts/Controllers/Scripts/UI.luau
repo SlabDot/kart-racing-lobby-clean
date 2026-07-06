@@ -34,7 +34,8 @@ UI.Huds = {
 	LobbyInfoHud = "lobby",
 	CurrencyHUD = "lobby", -- the Volts pill; chrome, so it hides once a match/vote/spectate starts
 	ShopUI = "lobby",
-	KartUI = "lobby",
+	-- KartUI is the garage (CarFrame) — fully owned by KartShowcaseController, which enables it on
+	-- Open and disables it on Close. It must NOT be chrome, or the showcase context would hide itself.
 	PlayMenu = "lobby", -- the PLAY dock + party strip
 	MatchmakeSearch = "lobby", -- the "Searching for players" banner
 	PlayerListUI = "lobby", -- the in-server player avatar strip
@@ -62,6 +63,9 @@ local EXCLUSIVE = {
 	-- LoadingScreen stays allowed so the lobby→spectate handoff overlay can cover the stream-in;
 	-- Scoreboard is the hold-Tab match board, which we want available while spectating too.
 	spectate = { SpectateUI = true, SpectateHUD = true, LoadingScreen = true, Scoreboard = true, ScoreboardSolo = true },
+	-- Training ability picker: a clean modal — hide all other UI (kart HUD, training chrome, mobile
+	-- controls) behind the selector + its backdrop until it's closed. MatchBackdrop is the scrim.
+	abilityPick = { SelectorUI = true, MatchBackdrop = true },
 }
 
 local pg: Instance? = nil
