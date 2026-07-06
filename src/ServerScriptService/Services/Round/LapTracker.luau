@@ -9,6 +9,7 @@
 	send(remoteName, payload) — fan out to this match's recipients (members + spectators).
 ]]
 
+local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 
 local Config = ReplicatedStorage.Config
@@ -118,7 +119,11 @@ function LapTracker.new(mapName: string, gameLogic: Instance?, lapPart: BasePart
 		local need = #checkpoints
 		if need > 0 then
 			local unhit = state.misses + math.max(0, need - (state.nextCp - 1))
-			if unhit > MAX_CHECKPOINT_MISS then
+			-- Allowed miss scales with checkpoint density: a flat 2 is lenient on a 4-checkpoint
+			-- map but rejects a slightly-wide lap on a dense (~17) racing-line map. Sparse maps keep
+			-- the old floor; dense ones tolerate proportionally more near-line-but-outside-radius passes.
+			local allowedMiss = math.max(MAX_CHECKPOINT_MISS, math.floor(need * 0.3))
+			if unhit > allowedMiss then
 				if state.nextCp > 1 and now - state.lastRejectAt > 2 then
 					state.lastRejectAt = now
 					send("LapRejected", { userId = state.userId })
@@ -229,6 +234,15 @@ function LapTracker.new(mapName: string, gameLogic: Instance?, lapPart: BasePart
 			if kart then
 				local frac = if total > 1 then (rank - 1) / (total - 1) else 0
 				kart:SetAttribute("CatchupBonus", CATCHUP_MAX * frac)
+				-- Live scoreboard stats, stamped on the kart so they replicate to racers AND spectators
+				-- (the in-match Tab board reads these off the kart attributes).
+				kart:SetAttribute("Place", rank)
+				kart:SetAttribute("Lap", e.lap)
+				kart:SetAttribute("LapGoal", lapGoal())
+				local p = Players:GetPlayerByUserId(e.userId)
+				if p then
+					kart:SetAttribute("Ping", math.floor(p:GetNetworkPing() * 1000 + 0.5))
+				end
 			end
 		end
 		local order = {}

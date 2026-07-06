@@ -109,18 +109,21 @@ return Runtime.compile({
 	Id = "Invisibility",
 	Name = "Invisibility",
 	Icon = "👻",
+	Image = "rbxassetid://127092592467910",
 	Description = "Cloak for 12s: opponents can't see OR target you. You stay faintly visible so you can still steer.",
 	Cooldown = 18.0,
 	Shape = "self",
 
 	Preview = function(kart, kit, ctx)
-		kit.wobble(5, 0.4)
-		task.delay(0.4, function()
-			kit.sound("Vanish", 0.6)
-			kit.vfx("PopDown", "center")
-			kit.fade(0.85, 0.4, 1.4)
-		end)
-		task.delay(0.4 + 0.4 + 1.4, function()
+		-- Mirrors OnActivated: a PopUp burst + Vanish sound as it cloaks (fades to a ghost), holds
+		-- cloaked, then a PopUp burst + Reappear sound as it fades back. The old preview fired a
+		-- non-existent "PopDown" VFX on the vanish — the in-game cloak uses PopUp for BOTH beats.
+		local FADE, HOLD = 0.4, 1.2
+		kit.wobble(4, 0.35)
+		kit.sound("Vanish", 0.6)
+		kit.vfx("PopUp", "center")
+		kit.fade(0.95, FADE, HOLD)
+		task.delay(FADE + HOLD, function()
 			kit.sound("Reappear", 0.7)
 			kit.vfx("PopUp", "center")
 			kit.hop(3, 0.3)

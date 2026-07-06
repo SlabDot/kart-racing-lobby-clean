@@ -24,7 +24,7 @@ local ReplicatedStorage = game:GetService("ReplicatedStorage")
 
 local Network = require(ReplicatedStorage.Scripts.Network)
 
-local MAX_PARTY = 3
+local MAX_PARTY = 5
 local INVITE_TTL = 60 -- seconds an invite stays acceptable
 
 local PartyService = {}

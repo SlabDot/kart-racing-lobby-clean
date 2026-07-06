@@ -1,10 +1,10 @@
 --@title: PartyController
 --[[@description:
-	Drives the party strip beside the PLAY button (PlayerGui.PlayMenu.Dock.PartyStrip): up to 3
-	avatar slots (slot 1 is always you) and a (+) invite button. (+) opens Roblox's native friend
-	invite carrying LaunchData "party=<leaderId>" so a friend who joins is auto-added to the party
-	(PartyService). Incoming in-server invites show an Accept/Decline prompt. Reads PartyState to
-	repaint the avatars. Missing GUI disables it.
+	Drives the party strip beside the PLAY button (PlayerGui.PlayMenu.Dock.PartyStrip): the
+	PlayerViewer circle is always you, then one avatar circle per other party member, then a single
+	(+) invite while the party has room. (+) opens Roblox's native friend invite carrying LaunchData
+	"party=<leaderId>" so a friend who joins is auto-added (PartyService). Incoming in-server invites
+	show an Accept/Decline prompt. Reads PartyState to repaint. Missing GUI disables it.
 ]]
 
 local Players = game:GetService("Players")
@@ -19,8 +19,13 @@ local PartyController = {}
 
 local player = Players.LocalPlayer
 
-local slots: { ImageLabel } = {}
-local inviteButton: GuiButton?
+local DEFAULT_MAX = 5 -- until the first PartyState lands (mirrors PartyService.MAX_PARTY)
+
+local youViewer: GuiObject? -- PlayerViewer frame; your headshot overlays it
+local addSlots: { ImageButton } = {}
+local slotEmpty: { [ImageButton]: boolean } = {}
+local currentMax = DEFAULT_MAX
+
 local prompt: Frame?
 local promptLabel: TextLabel?
 local acceptButton: GuiButton?
@@ -28,41 +33,88 @@ local declineButton: GuiButton?
 
 local leaderId = player.UserId -- whose party we're in (defaults to our own)
 local pendingFrom: number? = nil
-local thumbCache: { [number]: string } = {}
 
-local function thumbFor(slot: ImageLabel, userId: number)
-	local cached = thumbCache[userId]
-	if cached then
-		slot.Image = cached
-		return
+local function headshotUrl(userId: number): string
+	return `rbxthumb://type=AvatarHeadShot&id={userId}&w=150&h=150`
+end
+
+-- A circular headshot overlay on a host (its own UICorner, so it works over a CanvasGroup too).
+local function ensureHeadshot(host: GuiObject, sizeScale: number): ImageLabel
+	local img = host:FindFirstChild("Headshot") :: ImageLabel?
+	if not img then
+		img = Instance.new("ImageLabel")
+		img.Name = "Headshot"
+		img.BackgroundTransparency = 1
+		img.AnchorPoint = Vector2.new(0.5, 0.5)
+		img.Position = UDim2.fromScale(0.5, 0.5)
+		img.Size = UDim2.fromScale(sizeScale, sizeScale)
+		img.ScaleType = Enum.ScaleType.Crop
+		img.ZIndex = 20
+		local corner = Instance.new("UICorner")
+		corner.CornerRadius = UDim.new(1, 0)
+		corner.Parent = img
+		img.Parent = host
 	end
-	task.spawn(function()
-		local ok, content = pcall(function()
-			return Players:GetUserThumbnailAsync(userId, Enum.ThumbnailType.HeadShot, Enum.ThumbnailSize.Size100x100)
-		end)
-		if ok and content then
-			thumbCache[userId] = content
-			slot.Image = content
-		end
-	end)
+	return img
+end
+
+local function fillSlot(slot: ImageButton, userId: number)
+	local img = ensureHeadshot(slot, 1)
+	img.Image = headshotUrl(userId)
+	img.Visible = true
+	local icon = slot:FindFirstChild("AddIcon")
+	if icon and icon:IsA("GuiObject") then
+		icon.Visible = false
+	end
+	slotEmpty[slot] = false
+end
+
+-- The lone (+) invite slot: no headshot, the authored AddIcon shows through.
+local function inviteSlot(slot: ImageButton)
+	local img = slot:FindFirstChild("Headshot")
+	if img and img:IsA("GuiObject") then
+		img.Visible = false
+	end
+	local icon = slot:FindFirstChild("AddIcon")
+	if icon and icon:IsA("GuiObject") then
+		icon.Visible = true
+	end
+	slotEmpty[slot] = true
 end
 
 local function paint(members: { number })
-	-- Always show ourselves first.
-	local order: { number } = { player.UserId }
+	if youViewer then
+		ensureHeadshot(youViewer, 0.77).Image = headshotUrl(player.UserId)
+	end
+
+	local others: { number } = {}
 	for _, uid in members do
 		if uid ~= player.UserId then
-			table.insert(order, uid)
+			table.insert(others, uid)
 		end
 	end
-	for i, slot in slots do
-		local uid = order[i]
-		slot.Visible = true
-		if uid then
-			thumbFor(slot, uid)
-		else
-			slot.Image = ""
+
+	-- You + one avatar circle per other member + a single (+) while there's room — never more
+	-- than currentMax circles total (you count as one), so a full party is all avatars, no (+).
+	local memberCap = math.min(currentMax - 1, #addSlots) -- add slots left after your circle
+	local used = 0
+	for _, uid in others do
+		if used >= memberCap then
+			break
 		end
+		used += 1
+		local slot = addSlots[used]
+		slot.Visible = true
+		fillSlot(slot, uid)
+	end
+	if used < memberCap and 1 + #others < currentMax then
+		used += 1
+		local slot = addSlots[used]
+		slot.Visible = true
+		inviteSlot(slot)
+	end
+	for i = used + 1, #addSlots do
+		addSlots[i].Visible = false
 	end
 end
 
@@ -71,6 +123,9 @@ local function onPartyState(payload: any)
 		return
 	end
 	leaderId = if typeof(payload.leaderId) == "number" then payload.leaderId else player.UserId
+	if typeof(payload.max) == "number" then
+		currentMax = payload.max
+	end
 	local members: { number } = {}
 	if type(payload.members) == "table" then
 		for _, m in payload.members do
@@ -149,13 +204,15 @@ function PartyController:Init()
 		warn("[PartyController] PlayMenu.PartyStrip missing; party strip disabled")
 		return
 	end
-	for i = 1, 3 do
-		local s = strip:FindFirstChild("Slot" .. i)
-		if s and s:IsA("ImageLabel") then
-			table.insert(slots, s)
+
+	youViewer = strip:FindFirstChild("PlayerViewer") :: GuiObject?
+
+	for i = 1, 8 do
+		local s = strip:FindFirstChild("Add" .. i)
+		if s and s:IsA("ImageButton") then
+			table.insert(addSlots, s)
 		end
 	end
-	inviteButton = strip:FindFirstChild("InviteButton") :: GuiButton?
 
 	prompt = gui:FindFirstChild("InvitePrompt", true) :: Frame?
 	if prompt then
@@ -169,12 +226,16 @@ function PartyController:Init()
 end
 
 function PartyController:Start()
-	if #slots == 0 then
+	if #addSlots == 0 and not youViewer then
 		return
 	end
-	if inviteButton then
-		UIAnim.bindButton(inviteButton)
-		inviteButton.Activated:Connect(invite)
+	for _, slot in addSlots do
+		UIAnim.bindButton(slot)
+		slot.Activated:Connect(function()
+			if slotEmpty[slot] then
+				invite()
+			end
+		end)
 	end
 	if acceptButton then
 		UIAnim.bindButton(acceptButton)

@@ -41,21 +41,63 @@ return Runtime.compile({
 	Id = "BEWARE",
 	Name = "BEWARE",
 	Icon = "🚧",
+	Image = "rbxassetid://139109733795279",
 	Description = "Drops a tall brick wall right behind your kart to block whoever's chasing.",
 	Cooldown = CONFIG.Cooldown,
 	Shape = "self",
 
 	Preview = function(kart, kit, ctx)
-		-- wall + VFX go IN FRONT of the kart (at its true front); the 3/4 freeze keeps both in view
-		if not kit.dropModel("Models/BewareDefault", "kartfront", 2.0) then
-			kit.prop({ size = Vector3.new(18, 18, 1), color = CONFIG.WallColor, material = Enum.Material.Brick, back = -14, life = 2.0 })
-		end
-		kit.vfx("Beware", "front")
-		kit.sound("Spawn", 0.85)
-		-- One motion at a time (latest-wins): jolt from the slam, then settle into a lean-back.
-		kit.shake(1.6, 0.3)
-		task.delay(0.3, function()
-			kit.lean(6, 0, 0.15, 0.6)
+		-- The kart first spins to show its REAR (HOLD_FACING yaw 180); only AFTER it settles does the wall
+		-- SLAM UP from underground behind it (Back overshoot), like the in-game popup.
+		local TURN = 0.5 -- lets the kart finish rotating before the wall appears
+		local RISE = 0.4
+
+		task.delay(TURN, function()
+			-- Kart shows its REAR to the camera, so "behind the kart" (off its rear) is the camera-SIDE:
+			-- "kartfront" = toward the camera. The camera sits high + looks down over the wall to the kart.
+			local wall = kit.dropModel("Models/BewareDefault", "kartfront", 2.0, 10)
+			kit.sound("Spawn", 0.85)
+
+			if wall then
+				-- Same yaw the live cast applies: turn the broad face toward the camera so the wall reads as
+				-- a wall, not a thin edge-on slab.
+				wall:PivotTo(wall:GetPivot() * CFrame.Angles(0, math.rad(CONFIG.WallModelYawOffsetDeg), 0))
+				local h = wall:GetExtentsSize().Y
+				-- raise so the wall TOWERS above the kart (base near the ground) instead of centring on it.
+				local finalCF = wall:GetPivot() + Vector3.new(0, h * 0.35, 0)
+				wall:PivotTo(finalCF * CFrame.new(0, -h, 0)) -- start fully sunk underground
+				local cv = Instance.new("CFrameValue")
+				cv.Value = wall:GetPivot()
+				local conn: RBXScriptConnection
+				conn = cv.Changed:Connect(function(v)
+					if wall.Parent then
+						wall:PivotTo(v)
+					else
+						conn:Disconnect()
+					end
+				end)
+				local tw = TweenService:Create(cv, TweenInfo.new(RISE, Enum.EasingStyle.Back, Enum.EasingDirection.Out), {
+					Value = finalCF,
+				})
+				tw.Completed:Once(function()
+					conn:Disconnect()
+					cv:Destroy()
+				end)
+				tw:Play()
+			end
+
+			-- Impact as it lands: burst AT the wall + the kart jolts, then settles into a lean-back.
+			task.delay(RISE * 0.7, function()
+				if wall then
+					kit.vfxAt("Beware", wall:GetPivot())
+				else
+					kit.vfx("Beware", "front")
+				end
+				kit.shake(1.6, 0.3)
+			end)
+			task.delay(RISE + 0.1, function()
+				kit.lean(6, 0, 0.15, 0.5)
+			end)
 		end)
 	end,
 

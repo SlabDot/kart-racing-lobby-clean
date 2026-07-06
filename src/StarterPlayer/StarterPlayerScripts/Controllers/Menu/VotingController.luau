@@ -31,7 +31,7 @@ type Tile = {
 	badge: TextLabel,
 	stroke: UIStroke,
 	candidateId: string?,
-	voterRow: Frame?, -- holder laying out this map's voter avatars in a row
+	voterScatter: Frame?, -- holder that owns this map's scattered voter avatars
 	picTemplate: GuiObject?, -- the authored PlayerPic, cloned per voter
 }
 
@@ -53,11 +53,27 @@ local function setSelected(id: string?)
 	end
 end
 
-local MAX_AVATARS = 8
+local MAX_AVATARS = 10
 
--- Each tile carries an authored PlayerPic (Outer/Inner) — the voter-avatar style. We hide that one and
--- use it as a template, laying clones out in a centered horizontal row at its spot.
-local function setupVoterRow(frame: GuiObject): (Frame?, GuiObject?)
+-- Scatter box (tile-relative) the avatar CENTRES stay inside, so no clone spills off the card.
+local SCATTER_X_MIN, SCATTER_X_MAX = 0.16, 0.84
+local SCATTER_Y_MIN, SCATTER_Y_MAX = 0.22, 0.80
+local SCATTER_TILT = 14 -- deg, ± sticker tilt
+
+-- Deterministic spot for a voter: seed only off the userId so a player keeps the SAME spot across
+-- tally rebuilds — a voter joining or switching maps never reshuffles everyone already placed.
+local function scatterFor(uid: number): (number, number, number)
+	local rng = Random.new(uid * 97 + 13)
+	local fx, fy, ft = rng:NextNumber(), rng:NextNumber(), rng:NextNumber()
+	return SCATTER_X_MIN + fx * (SCATTER_X_MAX - SCATTER_X_MIN),
+		SCATTER_Y_MIN + fy * (SCATTER_Y_MAX - SCATTER_Y_MIN),
+		(ft - 0.5) * 2 * SCATTER_TILT
+end
+
+-- Each tile carries an authored PlayerPic (Outer/Inner) — the voter-avatar style. Hide that one and
+-- reuse it as a template, scattering clones across the map so a vote reads as players piling onto
+-- their pick. A transparent holder fills the tile and owns the scattered clones (easy clear/rebuild).
+local function setupVoterScatter(frame: GuiObject): (Frame?, GuiObject?)
 	local pic = frame:FindFirstChild("PlayerPic")
 	if not (pic and pic:IsA("GuiObject")) then
 		return nil, nil
@@ -65,34 +81,25 @@ local function setupVoterRow(frame: GuiObject): (Frame?, GuiObject?)
 	local template = pic:Clone()
 	pic.Visible = false
 	local holder = Instance.new("Frame")
-	holder.Name = "VoterRow"
+	holder.Name = "VoterScatter"
 	holder.BackgroundTransparency = 1
 	holder.AnchorPoint = Vector2.new(0.5, 0.5)
-	holder.Position = UDim2.new(0.5, 0, pic.Position.Y.Scale, pic.Position.Y.Offset)
-	holder.Size = UDim2.new(0.92, 0, pic.Size.Y.Scale, pic.Size.Y.Offset)
-	holder.ZIndex = pic.ZIndex + 1
+	holder.Position = UDim2.fromScale(0.5, 0.5)
+	holder.Size = UDim2.fromScale(1, 1)
+	holder.ZIndex = 30 -- above the map art/name, below the ClickCapture (50) so votes still register
 	holder.Parent = frame
-	local layout = Instance.new("UIListLayout")
-	layout.FillDirection = Enum.FillDirection.Horizontal
-	layout.HorizontalAlignment = Enum.HorizontalAlignment.Center
-	layout.VerticalAlignment = Enum.VerticalAlignment.Center
-	layout.Padding = UDim.new(0, 3)
-	layout.SortOrder = Enum.SortOrder.LayoutOrder
-	layout.Parent = holder
 	return holder, template
 end
 
--- Show one avatar per voter on this tile's map (rebuilt each tally update; cleared with {}).
+-- Show one avatar per voter, scattered across this tile's map (rebuilt each tally update; cleared with {}).
 local function setVoters(tile: Tile, userIds: { number })
-	local holder = tile.voterRow
+	local holder = tile.voterScatter
 	local template = tile.picTemplate
 	if not (holder and template) then
 		return
 	end
 	for _, c in holder:GetChildren() do
-		if not c:IsA("UIListLayout") then
-			c:Destroy()
-		end
+		c:Destroy()
 	end
 	for i, uid in userIds do
 		if i > MAX_AVATARS then
@@ -100,15 +107,12 @@ local function setVoters(tile: Tile, userIds: { number })
 		end
 		local pic = template:Clone()
 		pic.Visible = true
-		pic.Size = UDim2.fromScale(0, 1) -- square, sized to the row height (the authored PlayerPic height)
-		pic.Position = UDim2.new()
-		pic.AnchorPoint = Vector2.new(0, 0)
+		pic.AnchorPoint = Vector2.new(0.5, 0.5)
+		local xs, ys, tilt = scatterFor(uid)
+		pic.Position = UDim2.fromScale(xs, ys)
+		pic.Rotation = tilt
 		pic.LayoutOrder = i
-		if not pic:FindFirstChildWhichIsA("UIAspectRatioConstraint") then
-			local ar = Instance.new("UIAspectRatioConstraint")
-			ar.AspectRatio = 1
-			ar.Parent = pic
-		end
+		pic.ZIndex = holder.ZIndex + 1
 		local target = pic:FindFirstChild("Inner") or pic
 		local img = target:FindFirstChild("Avatar") :: ImageLabel?
 		if not img then
@@ -273,7 +277,7 @@ local function bind(): boolean
 		stroke.Color = ACCENT
 		stroke.Enabled = false
 		stroke.Parent = frame
-		local voterRow, picTemplate = setupVoterRow(frame :: GuiObject)
+		local voterScatter, picTemplate = setupVoterScatter(frame :: GuiObject)
 		local tile: Tile = {
 			frame = frame :: GuiObject,
 			image = frame:FindFirstChild("MapImage") :: ImageLabel?,
@@ -282,7 +286,7 @@ local function bind(): boolean
 			badge = makeBadge(frame),
 			stroke = stroke,
 			candidateId = nil,
-			voterRow = voterRow,
+			voterScatter = voterScatter,
 			picTemplate = picTemplate,
 		}
 		frame.Visible = false

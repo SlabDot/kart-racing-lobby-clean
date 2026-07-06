@@ -7,6 +7,7 @@ return Runtime.compile({
 	Id = "Magnetizer",
 	Name = "Magnetizer",
 	Icon = "🧲",
+	Image = "rbxassetid://89225950488535",
 	Description = "Equip the magnet: it pulses on whenever a kart comes near. Ally → mutual top-speed boost. Enemy → slowdown.",
 	Cooldown = MagnetRig.CONFIG.Cooldown,
 	Config = MagnetRig.CONFIG,
@@ -21,10 +22,5 @@ return Runtime.compile({
 		-- mounts on FrontMount with the in-game magnet orientation (pitch 90 / yaw 180 + 2-stud offset)
 		kit.mountModel("Models/Magnet", "FrontMount", 1.8, { pitch = 90, yaw = 180, fwd = 2 })
 		kit.vfx("Magnetic Ray", "center")
-		for i = 0, 2 do
-			task.delay(i * 0.4, function()
-				kit.ring(Color3.fromRGB(80, 140, 255), 22, 2, 0.6)
-			end)
-		end
 	end,
 })

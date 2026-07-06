@@ -54,7 +54,7 @@ return {
 	-- Ride height is auto-derived from model geometry; set RestingYOffsetOverride to force.
 
 	AirYawRateMultiplier = 0.35,
-	RampLaunchVelocityScale = 0.45,
+	RampLaunchVelocityScale = 0.75,
 	Mass = 1.5,
 
 	SustainBoostEnabled = true,

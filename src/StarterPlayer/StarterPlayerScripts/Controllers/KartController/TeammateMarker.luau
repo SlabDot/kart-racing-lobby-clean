@@ -17,6 +17,7 @@ local MatchScene = require(game:GetService("ReplicatedStorage")
 local TeammateMarker = {}
 
 local NEAR_HIDE_STUDS = 60
+local DUMMY_NEAR_STUDS = 100 -- practice dummies: nameplate appears within this range
 local STUDS_OFFSET_Y = 5
 local VISIBILITY_HZ = 20
 
@@ -29,6 +30,7 @@ type Entry = {
 	gui: BillboardGui,
 	label: TextLabel,
 	teamLabel: TextLabel,
+	isDummy: boolean,
 	teamConn: RBXScriptConnection,
 }
 
@@ -107,6 +109,7 @@ local function buildGui(kart: Model, body: BasePart): (BillboardGui, TextLabel, 
 end
 
 local function paintForTeam(entry: Entry, teamId: string?)
+	if entry.isDummy then return end -- dummies show a plain "DUMMY" label, no team chip
 	local color = Karts.teamColor(teamId)
 	local chev = entry.gui:FindFirstChild("Chevron")
 	if chev and chev:IsA("TextLabel") then chev.TextColor3 = color end
@@ -122,13 +125,41 @@ local function attach(kart: Model)
 	local body = Karts.getBody(kart)
 	if not body then return end
 
+	local isDummy = kart:GetAttribute("IsTrainingDummy") == true
 	local gui, label, teamLabel = buildGui(kart, body)
+	if isDummy then
+		-- Practice dummy: drop the team chip / player name / chevron for a single clean badge.
+		teamLabel.Visible = false
+		local chev = gui:FindFirstChild("Chevron")
+		if chev and chev:IsA("TextLabel") then chev.Visible = false end
+		label.Text = "🎯 DUMMY"
+		label.Position = UDim2.new(0.12, 0, 0.28, 0)
+		label.Size = UDim2.new(0.76, 0, 0.44, 0)
+		label.BackgroundColor3 = Color3.fromRGB(26, 26, 32)
+		label.BackgroundTransparency = 0.1
+		label.Font = Enum.Font.GothamBlack
+		label.TextColor3 = Color3.fromRGB(255, 208, 92)
+		label.TextStrokeTransparency = 0.35
+		local corner = Instance.new("UICorner")
+		corner.CornerRadius = UDim.new(0, 10)
+		corner.Parent = label
+		local stroke = Instance.new("UIStroke")
+		stroke.Color = Color3.fromRGB(255, 208, 92)
+		stroke.Thickness = 2
+		stroke.Transparency = 0.15
+		stroke.Parent = label
+		local pad = Instance.new("UIPadding")
+		pad.PaddingLeft = UDim.new(0, 10)
+		pad.PaddingRight = UDim.new(0, 10)
+		pad.Parent = label
+	end
 	local entry: Entry = {
 		kart = kart,
 		body = body,
 		gui = gui,
 		label = label,
 		teamLabel = teamLabel,
+		isDummy = isDummy,
 		teamConn = kart:GetAttributeChangedSignal("TeamId"):Connect(function()
 			local e = entries[kart]
 			if e then paintForTeam(e, Karts.getTeam(kart)) end
@@ -180,8 +211,13 @@ local function updateVisibility()
 		-- Hidden for a kart on a different match layer (this billboard lives under PlayerGui, so
 		-- LayerVisibilityController never touches it) or a cloaked teammate (AlwaysOnTop would
 		-- betray an invisible kart's position through walls).
-		e.gui.Enabled = MatchLayer.shares(MatchLayer.kartLayer(e.kart), viewLayer)
+		local show = MatchLayer.shares(MatchLayer.kartLayer(e.kart), viewLayer)
 			and not Karts.isCloaked(e.kart)
+		-- Dummies only label up close so the practice range isn't cluttered from afar.
+		if show and e.isDummy then
+			show = (e.body.Position - localPos).Magnitude <= DUMMY_NEAR_STUDS
+		end
+		e.gui.Enabled = show
 	end
 end
 

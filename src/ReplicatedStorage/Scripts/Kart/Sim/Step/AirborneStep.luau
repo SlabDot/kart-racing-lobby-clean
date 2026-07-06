@@ -6,6 +6,8 @@
 local S = require(script.Parent.KartStepShared)
 local forwardFromYaw = S.forwardFromYaw
 local Wallcast = S.Wallcast
+local WallProbe = S.WallProbe
+local pushDirFromContacts = S.pushDirFromContacts
 local Steering = S.Steering
 local CollectionService = S.CollectionService
 local DebugFlags = S.DebugFlags
@@ -15,6 +17,10 @@ local WALL_RIDE_GRACE_TICKS = S.WALL_RIDE_GRACE_TICKS
 local WALL_FOLLOW_ALPHA = S.WALL_FOLLOW_ALPHA
 local groundDebugEnabled = S.groundDebugEnabled
 local wallRideLogEnabled = S.wallRideLogEnabled
+
+-- Mirror GroundedStep's depenetration thresholds so air and ground evict identically.
+local WALL_EVICT_MIN_PEN = 0.02
+local WALL_EVICT_SKIN = 0.03
 
 local AirborneStep = {}
 
@@ -54,17 +60,22 @@ function AirborneStep.run(state, input, surface, stats, dt, world, ctx): boolean
 	local kartZPre = ctx.kartZPre
 	local vYPre = ctx.vYPre
 	local wallStuck = false
-	local airLog = DebugFlags.read("AIR_LOG")
+	local airLog = state.debugOwn == true and DebugFlags.read("AIR_LOG")
 	if state.justLeftGround then
 		local lastNormal = state.lastGroundNormal
 		local slopeAngle = math.acos(math.clamp(lastNormal.Y, -1, 1))
-		-- Ramp launch gates (all must hold, else kart leaves ground horizontally):
-		-- Ramp-tagged surface, slope >= MinRampAngle, >= RAMP_LAUNCH_MIN_TICKS on it, moving uphill.
+		-- Ramp launch: convert uphill speed into an upward pop scaling with slope + speed.
 		local RAMP_LAUNCH_MIN_TICKS = 3
-		local lastInst = state.lastGroundInstance
-		local wasOnRamp = lastInst ~= nil and CollectionService:HasTag(lastInst, RAMP_TAG)
-		if wasOnRamp
-			and slopeAngle >= stats.MinRampAngle
+		-- A Ramp-tagged surface is a deliberate jump, so it launches by its real slope even
+		-- below MinRampAngle; the angle gate only guards INcidental untagged slopes (rolling
+		-- race terrain) from popping the kart. rampTickCount + uphill + verticalVel>=0 still
+		-- keep bumps and descents from launching.
+		local onTaggedRamp = state.lastGroundInstance ~= nil
+			and CollectionService:HasTag(state.lastGroundInstance, RAMP_TAG)
+		local angleOk = slopeAngle >= stats.MinRampAngle or onTaggedRamp
+		local uphillSpeed = 0
+		local launched = false
+		if angleOk
 			and state.rampTickCount >= RAMP_LAUNCH_MIN_TICKS
 			and state.verticalVel >= 0
 		then
@@ -72,12 +83,39 @@ function AirborneStep.run(state, input, surface, stats, dt, world, ctx): boolean
 			if horizNormal.Magnitude > 1e-3 then
 				local uphillDir = -horizNormal.Unit
 				local fwd = forwardFromYaw(state.yaw)
-				local uphillSpeed = state.velocity * fwd:Dot(uphillDir)
+				uphillSpeed = state.velocity * fwd:Dot(uphillDir)
 				if uphillSpeed > 0 then
 					state.verticalVel = uphillSpeed * math.tan(slopeAngle) * stats.RampLaunchVelocityScale
+					launched = true
 				end
 			end
 		end
+		if airLog then
+			local why
+			if launched then
+				why = string.format("LAUNCH vY=%.1f (uphill=%.1f * tan(%.0f) * scale=%.2f)",
+					state.verticalVel, uphillSpeed, math.deg(slopeAngle), stats.RampLaunchVelocityScale)
+			elseif not angleOk then
+				why = string.format("NO: slope %.0f < min %.0f and not Ramp-tagged",
+					math.deg(slopeAngle), math.deg(stats.MinRampAngle))
+			elseif state.rampTickCount < RAMP_LAUNCH_MIN_TICKS then
+				why = string.format("NO: only %d ramp ticks (need %d)", state.rampTickCount, RAMP_LAUNCH_MIN_TICKS)
+			elseif state.verticalVel < 0 then
+				why = "NO: already descending (vY<0)"
+			elseif uphillSpeed <= 0 then
+				why = "NO: not moving uphill at exit"
+			else
+				why = "NO"
+			end
+			print(string.format(
+				"[AIR] RAMP tick=%d tagged=%s inst=%s slope=%.0f min=%.0f rampTicks=%d v=%.1f -> %s",
+				input.tick, tostring(onTaggedRamp),
+				state.lastGroundInstance and state.lastGroundInstance.Name or "nil",
+				math.deg(slopeAngle), math.deg(stats.MinRampAngle), state.rampTickCount, state.velocity, why))
+		end
+		-- A meaningful upward takeoff = a real jump: float its whole arc. A crest float leaves
+		-- ~flat/downward, so this stays false and full gravity snaps it back onto the descent.
+		state.jumpArc = state.verticalVel > 5
 		-- Seed air momentum along the MOTION direction (velDirAngle), not the
 		-- nose (yaw) — they differ while drifting/sliding off an edge, and
 		-- seeding from yaw snapped the flight path to wherever the nose pointed
@@ -87,9 +125,9 @@ function AirborneStep.run(state, input, surface, stats, dt, world, ctx): boolean
 		if airLog then
 			local slip = angleDeltaDeg(math.deg(state.yaw), math.deg(state.velDirAngle))
 			print(string.format(
-				"[AIR] TAKEOFF tick=%d v=%.1f vY=%.1f yaw=%.0f velDir=%.0f slip=%.0f%s",
-				input.tick, state.velocity, state.verticalVel,
-				math.deg(state.yaw), math.deg(state.velDirAngle), slip,
+				"[AIR] TAKEOFF tick=%d v=%.1f airHV=%.1f vY=%.1f slope=%.0f rampTicks=%d jumpArc=%s velDir=%.0f slip=%.0f%s",
+				input.tick, state.velocity, (state.airHorizontalVel or Vector3.zero).Magnitude, state.verticalVel, math.deg(slopeAngle), state.rampTickCount, tostring(state.jumpArc),
+				math.deg(state.velDirAngle), slip,
 				if math.abs(slip) > 20 then "  <-- big slip at takeoff" else ""))
 		end
 		state.lastGroundNormal = Vector3.yAxis
@@ -115,6 +153,10 @@ function AirborneStep.run(state, input, surface, stats, dt, world, ctx): boolean
 	-- already in effect on the tick we re-touch.
 	if state.wallRideActive then
 		gravMul = gravMul * stats.WallRideGravityScale
+	elseif state.jumpArc then
+		-- Real ramp jump: float the whole arc (up AND down) for hang time. A downhill-crest float
+		-- (jumpArc false) keeps full gravity so it snaps back and hugs the descent.
+		gravMul = gravMul * stats.JumpGravityScale
 	end
 	state.verticalVel = state.verticalVel - stats.Gravity * gravMul * dt
 
@@ -135,7 +177,7 @@ function AirborneStep.run(state, input, surface, stats, dt, world, ctx): boolean
 		-- Bend horizontal velocity toward yaw. Higher rate = snappier.
 		local horzSpeed = math.sqrt(airV0.X * airV0.X + airV0.Z * airV0.Z)
 		if horzSpeed > 0.1 then
-			local bendRate = 7.0 * airCtrl
+			local bendRate = 12.0 * airCtrl
 			local lerpT = math.clamp(bendRate * dt, 0, 1)
 			local desired = Vector3.new(fwd.X * horzSpeed, 0, fwd.Z * horzSpeed)
 			airV0 = airV0:Lerp(desired, lerpT)
@@ -158,6 +200,40 @@ function AirborneStep.run(state, input, surface, stats, dt, world, ctx): boolean
 	local rideSpeed = math.sqrt(airV.X * airV.X + airV.Z * airV.Z)
 
 	local motionVec = Vector3.new(airV.X * dt, state.verticalVel * dt, airV.Z * dt)
+
+	-- Pre-sweep eviction (air twin of GroundedStep's). The collide-and-slide
+	-- Blockcast IGNORES any wall the volume STARTS inside, so once an ability
+	-- (jump/balloon) lifts the kart beside a wall and its box overlaps, the sweep
+	-- reports "clear" and flies straight through -- self-reinforcing tunnel. Push
+	-- out of real HORIZONTAL penetration first (keep Y so the vertical arc is
+	-- untouched), every tick, so the sweep always starts clear. Probes at the
+	-- kart's airborne height, so a wall it has cleared overhead never false-evicts.
+	-- Skipped while wall-riding (the wall-follow owns position against that face).
+	if not state.wallRideActive then
+		local px, pz = state.position.X, state.position.Z
+		local evicted = false
+		for _ = 1, 4 do
+			local contacts = WallProbe.probe(Vector3.new(px, state.position.Y, pz), state.yaw, stats, rcParams)
+			local pen = WallProbe.maxPenetration(contacts)
+			if #contacts == 0 or pen <= WALL_EVICT_MIN_PEN then
+				break
+			end
+			local pushDir = pushDirFromContacts(contacts, Vector3.zero)
+			if pushDir.Magnitude < 1e-3 then
+				break
+			end
+			local step = math.min(pen + WALL_EVICT_SKIN, S.WALL_PUSH_MAX_PER_ITER)
+			px += pushDir.X * step
+			pz += pushDir.Z * step
+			evicted = true
+		end
+		if evicted then
+			state.position = Vector3.new(px, state.position.Y, pz)
+			state.wallHitFlag = true
+			state.wallSlideSource = "air-evict"
+		end
+	end
+
 	-- Collide-and-slide over the full 3D motion: walls strip lateral momentum,
 	-- ceilings stop a rise, drivable slopes glance along. While already riding a
 	-- wall, the wall-follow snap below owns position against the face; skip the

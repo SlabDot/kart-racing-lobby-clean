@@ -25,6 +25,7 @@ return Runtime.compile({
 	Disabled = true, -- parked: out of the active roster
 	Name = "Oil Spill",
 	Icon = "🛢️",
+	Image = "rbxassetid://101509946821737",
 	Description = "Spill slippery oil. Cars driving through lose traction.",
 	Cooldown = 7.0,
 	Shape = "trap",

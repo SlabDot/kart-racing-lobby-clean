@@ -1,0 +1,607 @@
+--!nonstrict
+--@title: GarageShowroom
+--[[@description:
+	The kart garage's 3D scene: resolving the podium ring, placing each kart on its stand (paint +
+	model skin + locked-silhouette shadow), the rise-reveal + turntable spin + drag-to-rotate, and the
+	per-frame render step. Owns the `pads` array and all scene/turntable state so KartShowcaseController
+	stays a thin orchestrator (and under Luau's 200-local cap). The controller feeds it the roster once
+	(setRoster) and the focused index each call; the camera itself lives in GarageCamera.
+
+	  GarageShowroom.init()                       -- resolve KartTemplates + make the live holder
+	  GarageShowroom.setRoster(roster)            -- the kart descriptor list (pads pair 1:1 with it)
+	  GarageShowroom.ensureResolved() -> boolean  -- lazily bind the podium ring once it's streamed in
+	  GarageShowroom.build() / clear()            -- populate / tear down the karts
+	  GarageShowroom.pad(i) / kart(i) / count()   -- focused-pad queries (controller owns `index`)
+	  GarageShowroom.placeKart(id, pad, skin, modelSkin) -> (Model?, number)
+	  GarageShowroom.step(focusIndex, dt)         -- per-frame reveal + turntable + idle drift
+	  GarageShowroom.beginDrag/updateDrag/endDrag -- drag-to-rotate the focused kart
+	  GarageShowroom.holdFacing / resetTurntable / setPreviewOffset / clearPreviewPose
+]]
+
+local Workspace = game:GetService("Workspace")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+
+local Config = ReplicatedStorage.Config
+local KartShopConfig = require(Config.KartShopConfig)
+local KartSkinConfig = require(Config.KartSkinConfig)
+local RarityConfig = require(Config.RarityConfig)
+
+local GarageCamera = require(script.Parent:WaitForChild("GarageCamera"))
+local Cfg = require(script.Parent:WaitForChild("KartShowcaseConfig"))
+local Data = require(script.Parent:WaitForChild("GarageData"))
+
+type Pad = {
+	model: Model,
+	rarity: string,
+	rainbow: boolean,
+	center: Vector3,
+	baseHalfHeight: number,
+	centerOffXZ: Vector3?,
+	faceYaw: number,
+	yawFix: number,
+	outward: Vector3,
+	back: number,
+	camCF: CFrame,
+	neon: { BasePart },
+	decals: { [Instance]: number },
+	kart: Model?,
+	upper: Model?,
+	upperOrigCF: CFrame?,
+	riseOffset: number,
+	riseYaw: number,
+	riseStart: number?,
+	riseDur: number?,
+}
+
+local GarageShowroom = {}
+
+local roster: { any } = {}
+local templatesFolder: Folder? = nil
+local pads: { Pad } = {}
+local lightGroups: { { z: number, neon: { BasePart } } } = {} -- wall/ambient lights, tinted by nearest pad
+local holder: Folder
+local resolved = false
+
+-- Turntable / reveal state.
+local spinAngle = 0
+local previewOffset = CFrame.identity -- an ability preview can hop/move the kart despite the spin
+local holdTimer = 0 -- counts down while a preview freezes the turntable facing the camera
+local holdTarget = 0 -- the camera-facing yaw to ease toward while held
+local dragging = false
+local dragLastX = 0
+local dragVel = 0
+local rainbowT = 0
+
+-- Ease-out with a small overshoot (the platform pops just past rest, then settles) — the "coming up" feel.
+local function easeOutBack(t: number): number
+	local c1 = 1.70158
+	local c3 = c1 + 1
+	local u = t - 1
+	return 1 + c3 * u * u * u + c1 * u * u
+end
+
+local function collectNeon(root: Instance): { BasePart }
+	local out = {}
+	for _, d in root:GetDescendants() do
+		if d:IsA("BasePart") and d.Material == Enum.Material.Neon then
+			table.insert(out, d)
+		end
+	end
+	return out
+end
+
+-- The "Kart Spawn" attachment the user placed to mark where the kart goes (usually under Upper Part,
+-- sometimes Lower Part — search all descendants).
+local function spawnAttachment(model: Model): Attachment?
+	for _, d in model:GetDescendants() do
+		if d:IsA("Attachment") and d.Name == "Kart Spawn" then
+			return d :: Attachment
+		end
+	end
+	return nil
+end
+
+local function upperOf(model: Model): Model?
+	local u = model:FindFirstChild("Upper Part")
+	return (u and u:IsA("Model")) and (u :: Model) or nil
+end
+
+-- Top face Y of a model's parts.
+local function topY(model: Model): number
+	local y = -math.huge
+	for _, d in model:GetDescendants() do
+		if d:IsA("BasePart") then
+			y = math.max(y, d.Position.Y + d.Size.Y / 2)
+		end
+	end
+	return y
+end
+
+-- Rest point the kart sits on: X/Z from the Kart Spawn attachment (where the user wants it), Y = the
+-- Upper Part's top so the kart sits ON the platform. nil if the podium lacks either.
+local function restCenter(model: Model): Vector3?
+	local att = spawnAttachment(model)
+	local upper = upperOf(model)
+	if not att or not upper then
+		return nil
+	end
+	local p = att.WorldPosition
+	return Vector3.new(p.X, topY(upper), p.Z)
+end
+
+local function resolvePads(): boolean
+	table.clear(pads)
+	table.clear(lightGroups)
+	local garage = Workspace:FindFirstChild("Garage", true)
+	local podiumFolder = garage and garage:FindFirstChild("Podium")
+	if not podiumFolder then
+		warn("[KartShowcase] Garage.Podium not found — needs the podium ring (Podium1..N + Podium Legendary)")
+		return false
+	end
+	-- Ring podiums (Podium1..Podium10) ordered by number; the legendary sits at the ring centre.
+	local ringModels: { Model } = {}
+	local centerModel: Model? = nil
+	for _, m in podiumFolder:GetChildren() do
+		if m:IsA("Model") then
+			if m.Name:match("[Ll]egendary") then
+				centerModel = m
+			elseif m.Name:match("%d") then
+				table.insert(ringModels, m)
+			end
+		end
+	end
+	table.sort(ringModels, function(a, b)
+		return (tonumber(a.Name:match("(%d+)")) or 0) < (tonumber(b.Name:match("(%d+)")) or 0)
+	end)
+	if #ringModels == 0 then
+		warn("[KartShowcase] Garage.Podium has no numbered ring podiums")
+		return false
+	end
+	-- Ring centre: the legendary piece if present, else the mean of the ring positions.
+	local ringCenter: Vector3
+	if centerModel and restCenter(centerModel) then
+		ringCenter = restCenter(centerModel) :: Vector3
+	else
+		local sum, n = Vector3.zero, 0
+		for _, m in ringModels do
+			local c = restCenter(m)
+			if c then
+				sum += c
+				n += 1
+			end
+		end
+		ringCenter = if n > 0 then sum / n else Vector3.zero
+	end
+
+	-- The single highest-rarity kart is the "legendary" and gets the centre podium; the rest fill
+	-- the ring in roster order. pads[i] pairs 1:1 with roster[i] (build reads them together).
+	local legendaryIdx: number? = nil
+	local bestRank = -math.huge
+	for i, desc in roster do
+		local r = RarityConfig.rank(desc.Rarity)
+		if r > bestRank then
+			bestRank = r
+			legendaryIdx = i
+		end
+	end
+
+	local function makePad(model: Model, center: Vector3, outward: Vector3, back: number)
+		-- We open in the BROWSE stage, so frame it pulled-back; setStage recomputes camCF when the
+		-- player picks a kart and moves into CUSTOMISE.
+		local camCF = GarageCamera.podiumCamera(center, outward, back + Cfg.OVERVIEW_ADD)
+		-- Kart faces inward (toward the ring centre / camera side) for a consistent 3/4 presentation.
+		-- placeKart pairs this with the template's `yawFix` so the BODY's true forward hits `inward`.
+		local inward = -outward
+		local faceYaw = math.atan2(inward.X, inward.Z)
+		local upper = upperOf(model)
+		return {
+			model = model,
+			rarity = "Common",
+			rainbow = false,
+			center = center,
+			baseHalfHeight = 0,
+			faceYaw = faceYaw,
+			yawFix = 0,
+			outward = outward,
+			back = back,
+			camCF = camCF,
+			neon = collectNeon(model),
+			decals = {},
+			kart = nil,
+			upper = upper,
+			upperOrigCF = upper and upper:GetPivot() or nil,
+			riseOffset = 0,
+			riseYaw = 0,
+		}
+	end
+
+	local nextRing = 1
+	for i, _ in roster do
+		if i == legendaryIdx and centerModel then
+			local center = restCenter(centerModel)
+			-- No radial "outward" for the centre piece: frame it from the +Z (entrance) side.
+			if center then
+				pads[i] = makePad(centerModel, center, Vector3.new(0, 0, -1), Cfg.CAM_BACK_CENTER)
+			end
+		else
+			local model = ringModels[nextRing]
+			nextRing += 1
+			if not model then
+				warn("[KartShowcase] more karts than ring podiums — some karts have no podium")
+				break
+			end
+			local center = restCenter(model)
+			if center then
+				local flat = Vector3.new(center.X - ringCenter.X, 0, center.Z - ringCenter.Z)
+				local outward = if flat.Magnitude > 0.01 then flat.Unit else Vector3.new(0, 0, 1)
+				pads[i] = makePad(model, center, outward, Cfg.CAM_BACK)
+			end
+		end
+	end
+	return #pads > 0
+end
+
+-- Lazily resolve once the room is actually streamed in (can't do it at Init — the room is far from
+-- spawn and StreamingEnabled means it isn't replicated to the client yet).
+function GarageShowroom.ensureResolved(): boolean
+	if resolved then
+		return true
+	end
+	if resolvePads() then
+		resolved = true
+	end
+	return resolved
+end
+
+-- A live garage BasePart to pin the player's ReplicationFocus to while the showcase is open. The
+-- garage is ~2000 studs from the character, so a one-shot RequestStreamAroundAsync streams back out
+-- and drops the podium out from under the karts; ReplicationFocus holds it loaded until Close.
+function GarageShowroom.garageAnchor(): BasePart?
+	local garage = Workspace:FindFirstChild("Garage", true)
+	local podiumFolder = garage and garage:FindFirstChild("Podium")
+	if not podiumFolder then
+		return nil
+	end
+	local center = podiumFolder:FindFirstChild("Podium Legendary") or podiumFolder:FindFirstChildWhichIsA("Model")
+	return center and center:FindFirstChildWhichIsA("BasePart", true) or nil
+end
+
+local function setDecalsHidden(pad: Pad, hidden: boolean)
+	for d, original in pad.decals do
+		(d :: any).Transparency = if hidden then 1 else original
+	end
+end
+
+-- Locked karts render as a flat dark silhouette (Cfg.SHADOW_TINT): the SHAPE reads, but no
+-- paint/decals/skin, so the kart stays a tease until it's bought. Applied AFTER applySkin.
+-- Outline on a locked kart so the silhouette's edges read against the room; black to keep the
+-- "blacked-out / not owned" look rather than colouring it in.
+local LOCKED_OUTLINE = Color3.fromRGB(0, 0, 0)
+local function applyShadow(model: Model)
+	for _, d in model:GetDescendants() do
+		if d:IsA("BasePart") then
+			d.Color = Cfg.SHADOW_TINT
+			d.Material = Enum.Material.SmoothPlastic
+			d.Reflectance = 0
+		elseif d:IsA("Decal") or d:IsA("Texture") then
+			(d :: any).Transparency = 1
+		elseif d:IsA("SurfaceAppearance") then
+			d:Destroy()
+		end
+	end
+end
+
+local function placeKart(kartId: string, pad: Pad, skinId: string?, modelSkinId: string?): (Model?, number)
+	if not templatesFolder then
+		return nil, 0
+	end
+	-- A MODEL skin swaps the displayed template (e.g. Kart5's premium skin = the Kart8 model); the
+	-- kart's own template is the fallback. Stats/gameplay stay the kart's — this is cosmetic only.
+	local modelName = KartSkinConfig.modelFor(kartId, modelSkinId)
+	local tmpl = templatesFolder:FindFirstChild(modelName) or templatesFolder:FindFirstChild(kartId)
+	if not (tmpl and tmpl:IsA("Model")) then
+		return nil, 0
+	end
+	local model = tmpl:Clone()
+	for _, d in model:GetDescendants() do
+		-- Strip any Highlight baked into the template so a locked kart gets exactly one (ours), not two.
+		if d:IsA("Script") or d:IsA("LocalScript") or d:IsA("Humanoid") or d:IsA("Highlight") then
+			d:Destroy()
+		elseif d:IsA("BasePart") then
+			d.Anchored = true
+			d.CanCollide = false
+			d.CanQuery = false
+			d.CanTouch = false
+		end
+	end
+	KartShopConfig.applySkin(model, skinId)
+	if Data.ownedKartSet()[kartId] ~= true then
+		applyShadow(model)
+		local hl = Instance.new("Highlight")
+		hl.DepthMode = Enum.HighlightDepthMode.Occluded
+		hl.FillColor = LOCKED_OUTLINE
+		hl.FillTransparency = 0
+		hl.OutlineColor = LOCKED_OUTLINE
+		hl.OutlineTransparency = 0
+		hl.Adornee = model
+		hl.Parent = model
+	end
+	-- Orient by the Body — the kart's TRUE forward is -Body.RightVector (local -X), the same reference
+	-- the game drives it by, so the showroom pose matches how you'll race it. Pivoting on the bounding
+	-- box (PrimaryPart = nil) instead let each template's arbitrary box rotation leak in, which faced
+	-- the karts every which way (only the ones whose box happened to align looked right).
+	local body = model:FindFirstChild("Body", true)
+	if body and body:IsA("BasePart") then
+		model.PrimaryPart = body :: BasePart
+	end
+	model.Parent = holder
+	-- PivotTo orients the model by its baked WorldPivot, which sits at an arbitrary yaw vs. the Body
+	-- (the true forward = -Body.RightVector, the same reference the game drives by). Measure that offset
+	-- once so the pose is driven by the BODY, not the pivot — otherwise a template whose pivot is turned
+	-- the other way (Kart5, Heavy) renders 180° reversed. `faceYaw - yawFix` aims the Body's forward at
+	-- `inward` for every template regardless of how its pivot was authored.
+	if body then
+		local fwd = -(model:GetPivot():ToObjectSpace(body.CFrame)).RightVector
+		pad.yawFix = math.atan2(fwd.X, fwd.Z)
+	else
+		pad.yawFix = 0
+	end
+	-- Level + face inward at the podium, then measure how far the pivot sits above the kart's underside
+	-- so we can ground it on the platform top (the render loop re-applies this as baseHalfHeight).
+	model:PivotTo(CFrame.new(pad.center) * CFrame.Angles(0, pad.faceYaw - pad.yawFix, 0))
+	local bcf, size = model:GetBoundingBox()
+	local liftToGround = model:GetPivot().Position.Y - (bcf.Position.Y - size.Y / 2)
+	local pos = Vector3.new(pad.center.X, pad.center.Y + liftToGround, pad.center.Z)
+	model:PivotTo(CFrame.new(pos) * CFrame.Angles(0, pad.faceYaw - pad.yawFix, 0))
+	-- The pivot isn't the kart's visual centre, so placing it on pad.center shoves the kart to one side.
+	-- Record the bbox centre in the PIVOT's frame (what the render loop rotates by); the render loop
+	-- offsets by it so the VISIBLE kart stays centred (and doesn't orbit) while the turntable spins.
+	local off = model:GetPivot():PointToObjectSpace(model:GetBoundingBox().Position)
+	pad.centerOffXZ = Vector3.new(off.X, 0, off.Z)
+	return model, liftToGround
+end
+GarageShowroom.placeKart = placeKart
+
+local function tintNeon(neon: { BasePart }, color: Color3)
+	for _, r in neon do
+		r.Color = color
+	end
+end
+
+local function nearestLights(z: number): { BasePart }?
+	local best: { BasePart }?, bestD = nil, math.huge
+	for _, g in lightGroups do
+		local d = math.abs(g.z - z)
+		if d < bestD then
+			bestD, best = d, g.neon
+		end
+	end
+	return if bestD < 40 then best else nil
+end
+
+-- Place every kart (rarity-ordered) onto a stand and colour that stand's LEDs by its rarity.
+function GarageShowroom.build()
+	for i, pad in pads do
+		if pad.kart then
+			pad.kart:Destroy()
+			pad.kart = nil
+		end
+		local desc = roster[i]
+		if not desc then
+			tintNeon(pad.neon, Color3.fromRGB(40, 44, 60)) -- empty stand: dim
+			pad.rainbow = false
+			continue
+		end
+		pad.rarity = desc.Rarity or "Common"
+		pad.rainbow = RarityConfig.isRainbow(pad.rarity)
+		pad.kart, pad.baseHalfHeight = placeKart(desc.Id, pad, Data.equippedSkinOf(desc.Id), Data.equippedModelSkinOf(desc.Id))
+		local color = RarityConfig.color(pad.rarity)
+		tintNeon(pad.neon, color)
+		local lights = nearestLights(pad.center.Z)
+		if lights then
+			tintNeon(lights, color)
+		end
+		setDecalsHidden(pad, true)
+	end
+end
+
+function GarageShowroom.clear()
+	for _, pad in pads do
+		if pad.kart then
+			pad.kart:Destroy()
+			pad.kart = nil
+		end
+		-- Snap the Upper Part back to rest in case we closed mid-reveal.
+		pad.riseStart = nil
+		pad.riseOffset = 0
+		pad.riseYaw = 0
+		if pad.upper and pad.upperOrigCF then
+			pad.upper:PivotTo(pad.upperOrigCF)
+		end
+		setDecalsHidden(pad, false)
+	end
+end
+
+-- Drop `pad` (its Upper Part + the kart riding it) to Cfg.RISE_DROP and start it easing back up over
+-- `dur` with the settling spin. step() animates it via riseStart/riseDur; used for the open cascade
+-- (staggered via `delay`) and re-fired fast on every kart switch.
+function GarageShowroom.triggerRise(pad: Pad, dur: number, delay: number?)
+	pad.riseDur = dur
+	pad.riseStart = os.clock() + (delay or 0)
+	pad.riseOffset = Cfg.RISE_DROP
+	pad.riseYaw = math.rad(Cfg.REVEAL_SPIN)
+	if pad.upper and pad.upperOrigCF then
+		pad.upper:PivotTo(CFrame.new(0, Cfg.RISE_DROP, 0) * pad.upperOrigCF * CFrame.Angles(0, math.rad(Cfg.REVEAL_SPIN), 0))
+	end
+end
+
+-- Kick off the open reveal: drop every podium + cascade them (+ their karts) up the ring, staggered.
+function GarageShowroom.triggerRiseAll(dur: number, stagger: number)
+	for i, p in pads do
+		GarageShowroom.triggerRise(p, dur, (i - 1) * stagger)
+	end
+end
+
+-- Keep the whole lineup visible so the background karts read too: owned ones in full colour, locked
+-- ones as their shadowed silhouette (Highlight on). Ownership does the distinguishing, not focus — the
+-- camera just frames the selected pad. Nothing is ghosted.
+function GarageShowroom.applyFocusVisibility()
+	for _, pad in pads do
+		if pad.kart then
+			for _, d in pad.kart:GetDescendants() do
+				if d:IsA("BasePart") or d:IsA("Decal") or d:IsA("Texture") then
+					(d :: any).LocalTransparencyModifier = 0
+				end
+			end
+			local hl = pad.kart:FindFirstChildOfClass("Highlight")
+			if hl then
+				hl.Enabled = true
+			end
+		end
+	end
+end
+
+-- Place a pad's kart ON its podium top, spun by `spin` and posed by `preview`. Grounding tracks the
+-- kart's scale (Giant grows below / Mini floats above) and its live rise offset; the XZ body offset is
+-- recomputed from the current spin so the kart turns in place instead of orbiting its off-centre pivot.
+local function positionKart(pad: Pad, spin: number, preview: CFrame)
+	local kart = pad.kart
+	if not kart then
+		return
+	end
+	local groundedY = pad.center.Y + pad.baseHalfHeight * kart:GetScale() + pad.riseOffset
+	local rot = CFrame.Angles(0, pad.faceYaw + spin + pad.riseYaw - pad.yawFix, 0)
+	local worldOff = rot:VectorToWorldSpace(pad.centerOffXZ or Vector3.zero)
+	local base = CFrame.new(pad.center.X - worldOff.X, groundedY, pad.center.Z - worldOff.Z)
+	kart:PivotTo(base * rot * preview)
+end
+
+-- Per-frame scene tick (RenderStepped): rise-reveal every pad, run the turntable on the focused kart,
+-- keep the rest tracking their own rise, cycle Mythic rainbows, and drive the camera's idle drift.
+function GarageShowroom.step(focusIndex: number, dt: number)
+	rainbowT += dt
+	local now = os.clock()
+	for _, p in pads do
+		if p.riseStart and p.upper and p.upperOrigCF then
+			local t = math.clamp((now - p.riseStart) / (p.riseDur or Cfg.RISE_TIME), 0, 1)
+			local e = easeOutBack(t)
+			p.riseOffset = Cfg.RISE_DROP * (1 - e)
+			p.riseYaw = math.rad(Cfg.REVEAL_SPIN) * (1 - e)
+			p.upper:PivotTo(CFrame.new(0, p.riseOffset, 0) * p.upperOrigCF * CFrame.Angles(0, p.riseYaw, 0))
+			if t >= 1 then
+				p.riseStart = nil
+				p.riseOffset = 0
+				p.riseYaw = 0
+				p.upper:PivotTo(p.upperOrigCF)
+			end
+		end
+	end
+	local pad = pads[focusIndex]
+	if pad and pad.kart then
+		if dragging then
+			-- spin is driven by the cursor; nothing to add here
+		elseif holdTimer > 0 then
+			holdTimer -= dt
+			spinAngle += (holdTarget - spinAngle) * math.min(dt * 8, 1) -- ease to face the camera, hold
+		else
+			spinAngle += dt * Cfg.SPIN_SPEED + dragVel -- carry any drag momentum
+			dragVel *= 0.9
+		end
+		positionKart(pad, spinAngle, previewOffset)
+	end
+	-- Every OTHER pad's kart still tracks its own rise to rest, facing forward (no spin/preview). Without
+	-- this a fast switch leaves the kart we just left frozen mid-rise (its disc keeps rising, the kart
+	-- doesn't) — visible now that the whole background lineup is shown.
+	for _, p in pads do
+		if p ~= pad and p.kart then
+			positionKart(p, 0, CFrame.identity)
+		end
+	end
+	-- Mythic stands cycle a rainbow; other pads stay on their flat rarity colour.
+	for _, p in pads do
+		if p.rainbow then
+			tintNeon(p.neon, RarityConfig.rainbowColor(rainbowT))
+		end
+	end
+	-- Gentle idle drift around the hero shot (GarageCamera no-ops until the dolly-in lands and while
+	-- the exit is in flight, so CameraKit's pop isn't fought).
+	if pad then
+		GarageCamera.drift(pad.camCF, dt)
+	end
+end
+
+-- Drag-to-rotate the focused kart (mouse/touch); the caller guards `open` + `gameProcessed`.
+function GarageShowroom.beginDrag(x: number)
+	dragging = true
+	dragLastX = x
+	dragVel = 0
+end
+
+function GarageShowroom.updateDrag(x: number)
+	if not dragging then
+		return
+	end
+	local d = x - dragLastX
+	dragLastX = x
+	local turn = -d * Cfg.DRAG_TURN_PER_PX
+	spinAngle += turn
+	dragVel = turn -- momentum carried after release
+	holdTimer = 0 -- the user has taken control; drop any face-hold
+end
+
+function GarageShowroom.endDrag()
+	dragging = false
+end
+
+-- Freeze the turntable for `dur` seconds, easing the kart toward `yawOffsetDeg` (0 = head-on) so a
+-- directional ability preview reads. Normalize the spin to [-pi, pi] first so it's a short turn.
+function GarageShowroom.holdFacing(dur: number, yawOffsetDeg: number?)
+	spinAngle = (spinAngle + math.pi) % (2 * math.pi) - math.pi
+	holdTarget = math.rad(yawOffsetDeg or 0)
+	holdTimer = dur
+end
+
+-- Reset the turntable to a clean, unposed spin (on focus change).
+function GarageShowroom.resetTurntable()
+	spinAngle = 0
+	dragVel = 0
+	previewOffset = CFrame.identity
+end
+
+function GarageShowroom.setPreviewOffset(cf: CFrame?)
+	previewOffset = cf or CFrame.identity
+end
+
+-- Clear any leftover ability-preview pose + face-hold (on close).
+function GarageShowroom.clearPreviewPose()
+	previewOffset = CFrame.identity
+	holdTimer = 0
+end
+
+function GarageShowroom.pad(i: number): Pad?
+	return pads[i]
+end
+
+function GarageShowroom.kart(i: number): Model?
+	local p = pads[i]
+	return p and p.kart
+end
+
+function GarageShowroom.count(): number
+	return #pads
+end
+
+function GarageShowroom.setRoster(r: { any })
+	roster = r
+end
+
+-- Bind the kart templates + a live holder for the placed karts (deferred to Start, like the old
+-- inline setup, so the module require itself doesn't block on WaitForChild).
+function GarageShowroom.init()
+	templatesFolder = ReplicatedStorage:WaitForChild("KartTemplates", 10) :: Folder?
+	holder = Instance.new("Folder")
+	holder.Name = "KartShowcaseLive"
+	holder.Parent = Workspace
+end
+
+return GarageShowroom

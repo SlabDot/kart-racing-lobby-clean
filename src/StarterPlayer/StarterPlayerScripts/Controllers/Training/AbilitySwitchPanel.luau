@@ -1,8 +1,15 @@
 --@title: AbilitySwitchPanel
---[[@description: Training-area ability switcher. Press T while in the training area to open a
-	loadout editor: pick a slot (Q/E/R), then an owned ability to equip into it (AbilityEquipRequest).
-	On its own key (T) because Q/E/R are the ability CAST binds and Q already opens the kart switcher.
-	Code-built UI; live-updates from DataController. ]]
+--[[@description: Training-area ability switcher. Press T while in the training area to open the
+	loadout editor: one tab per slot (Q/E/R…), pick an owned ability to equip into it
+	(AbilityEquipRequest). On its own key (T) because Q/E/R are the ability CAST binds and Q opens
+	the kart switcher.
+
+	Renders through the shared GridSelector (same tabbed-grid UI the matchmaking Selection phase
+	uses) instead of a bespoke panel, so training and matchmaking pick abilities in one look.
+	Differences from the match picker: opened by T (or the mobile close button to leave), gated on
+	being in the training area, picks auto-advance Q→E→R then close, and it runs as an exclusive
+	overlay (UI "abilityPick" context) that hides the rest of the UI until closed. Live-updates from
+	DataController. ]]
 
 local Players = game:GetService("Players")
 local UserInputService = game:GetService("UserInputService")
@@ -13,19 +20,27 @@ local Network = require(Shared.Network)
 local AbilityConfigs = require(Shared.Abilities)
 local AbilitySlotConfig = require(Shared.Abilities.Util.AbilitySlotConfig)
 
+local GridSelector = require(script.Parent.Parent:WaitForChild("Menu"):WaitForChild("GridSelector"))
 local DataController = require(script.Parent.Parent.DataController)
 local InteractionController = require(script.Parent.Parent.InteractionController)
+local UI = require(script.Parent.Parent:WaitForChild("Scripts"):WaitForChild("UI"))
 
 local AbilitySwitchPanel = {}
 
 local OPEN_KEY = Enum.KeyCode.T
 
+-- GridSelector has 4 authored tab holders; a player with more unlocked slots edits the
+-- first 4 here (matchmaking uses 3). Past that needs more authored tabs, not code.
+local MAX_TABS = 4
+
+-- Beat between an auto-advancing pick and the next tab, so the selection reads before it moves.
+local ADVANCE_DELAY = 0.18
+
 local player = Players.LocalPlayer
-local gui: ScreenGui
-local slotsRow: Frame
-local grid: ScrollingFrame
 local inTraining = false
+local isOpen = false
 local activeSlot = 1
+local close -- forward decl: onPick auto-advances into it, and open() wires the close button
 
 local function loadout(): { string }
 	local l = DataController:Get("EquippedAbilities")
@@ -37,206 +52,114 @@ local function owned(): { string }
 	return if type(o) == "table" then o else {}
 end
 
-local function refresh()
-	if not gui.Enabled then
-		return
-	end
+local function slotCount(): number
+	local width = math.clamp(#loadout(), AbilitySlotConfig.DEFAULT_SLOTS, AbilitySlotConfig.MAX_SLOTS)
+	return math.min(width, MAX_TABS)
+end
+
+-- One slot's roster: owned abilities, minus any equipped in ANOTHER slot (loadout stays
+-- unique — the server enforces this too), with the slot's current ability highlighted.
+local function renderSlot(slotIndex: number)
 	local equipped = loadout()
-	local width = math.clamp(#equipped, AbilitySlotConfig.DEFAULT_SLOTS, AbilitySlotConfig.MAX_SLOTS)
-	activeSlot = math.clamp(activeSlot, 1, width)
-
-	-- slot buttons (Q/E/R …)
-	for _, c in slotsRow:GetChildren() do
-		if c:IsA("GuiObject") then
-			c:Destroy()
-		end
-	end
-	for i = 1, width do
-		local id = equipped[i]
-		local cfg = id and AbilityConfigs.get(id)
-		local btn = Instance.new("TextButton")
-		btn.Size = UDim2.fromOffset(96, 84)
-		btn.BackgroundColor3 = if i == activeSlot then Color3.fromRGB(40, 48, 74) else Color3.fromRGB(22, 26, 40)
-		btn.Text = ""
-		btn.LayoutOrder = i
-		btn.Parent = slotsRow
-		Instance.new("UICorner").Parent = btn
-		local stroke = Instance.new("UIStroke")
-		stroke.Thickness = 2
-		stroke.Color = if i == activeSlot then Color3.fromRGB(120, 220, 140) else Color3.fromRGB(60, 64, 90)
-		stroke.Parent = btn
-		local key = Instance.new("TextLabel")
-		key.Size = UDim2.new(1, 0, 0, 18)
-		key.BackgroundTransparency = 1
-		key.Text = "[" .. (AbilitySlotConfig.LABELS[i] or tostring(i)) .. "]"
-		key.TextColor3 = Color3.fromRGB(180, 186, 210)
-		key.TextScaled = true
-		key.Font = Enum.Font.GothamBold
-		key.Parent = btn
-		local icon = Instance.new("TextLabel")
-		icon.Position = UDim2.fromScale(0, 0.22)
-		icon.Size = UDim2.new(1, 0, 0.5, 0)
-		icon.BackgroundTransparency = 1
-		icon.Text = if cfg then cfg.Icon else "—"
-		icon.TextScaled = true
-		icon.Font = Enum.Font.GothamBold
-		icon.Parent = btn
-		local nm = Instance.new("TextLabel")
-		nm.Position = UDim2.fromScale(0, 0.74)
-		nm.Size = UDim2.new(1, -6, 0.24, 0)
-		nm.BackgroundTransparency = 1
-		nm.Text = if cfg then cfg.Name else "Empty"
-		nm.TextColor3 = Color3.fromRGB(225, 225, 240)
-		nm.TextScaled = true
-		nm.Font = Enum.Font.GothamMedium
-		nm.Parent = btn
-		btn.Activated:Connect(function()
-			activeSlot = i
-			refresh()
-		end)
-	end
-
-	-- owned ability grid
-	for _, c in grid:GetChildren() do
-		if c:IsA("TextButton") then
-			c:Destroy()
-		end
-	end
-	local equippedSet: { [string]: boolean } = {}
-	for _, id in equipped do
-		equippedSet[id] = true
-	end
+	local items = {}
 	for _, id in owned() do
 		local cfg = AbilityConfigs.get(id)
 		if not cfg or AbilityConfigs.isDisabled(id) or AbilityConfigs.isAdminOnly(id) then
 			continue
 		end
-		local equippedHere = equipped[activeSlot] == id
-		local tile = Instance.new("TextButton")
-		tile.Size = UDim2.fromOffset(112, 116)
-		tile.BackgroundColor3 = if equippedHere then Color3.fromRGB(40, 48, 74) else Color3.fromRGB(24, 28, 42)
-		tile.Text = ""
-		tile.Parent = grid
-		Instance.new("UICorner").Parent = tile
-		local stroke = Instance.new("UIStroke")
-		stroke.Thickness = 2
-		stroke.Color = if equippedSet[id] then Color3.fromRGB(120, 180, 240) else Color3.fromRGB(60, 64, 90)
-		stroke.Parent = tile
-		local icon = Instance.new("TextLabel")
-		icon.Size = UDim2.new(1, 0, 0.52, 0)
-		icon.Position = UDim2.fromScale(0, 0.06)
-		icon.BackgroundTransparency = 1
-		icon.Text = cfg.Icon
-		icon.TextScaled = true
-		icon.Font = Enum.Font.GothamBold
-		icon.Parent = tile
-		local nm = Instance.new("TextLabel")
-		nm.Size = UDim2.new(1, -8, 0.3, 0)
-		nm.Position = UDim2.fromScale(0, 0.62)
-		nm.BackgroundTransparency = 1
-		nm.Text = cfg.Name
-		nm.TextColor3 = Color3.fromRGB(235, 235, 245)
-		nm.TextScaled = true
-		nm.Font = Enum.Font.GothamMedium
-		nm.Parent = tile
-		tile.Activated:Connect(function()
-			Network:FireServer("AbilityEquipRequest", id, activeSlot)
-		end)
+		local takenElsewhere = false
+		for j = 1, slotCount() do
+			if j ~= slotIndex and equipped[j] == id then
+				takenElsewhere = true
+				break
+			end
+		end
+		if takenElsewhere then continue end
+		table.insert(items, { id = id, name = cfg.Name or id, icon = cfg.Icon, image = cfg.Image })
 	end
+	GridSelector.setItems(items)
+
+	local here = equipped[slotIndex]
+	GridSelector.setSelected((type(here) == "string" and here ~= "") and here or nil)
+end
+
+-- Mirror each slot's equipped ability into its tab (real Image, falling back to the emoji,
+-- then the Q/E/R label for an empty slot).
+local function refreshTabIcons()
+	local equipped = loadout()
+	for i = 1, slotCount() do
+		local label = AbilitySlotConfig.LABELS[i] or tostring(i)
+		local id = equipped[i]
+		local cfg = (type(id) == "string" and id ~= "") and AbilityConfigs.get(id) or nil
+		GridSelector.setTabContent(i, { image = cfg and cfg.Image, text = (cfg and cfg.Icon) or label })
+	end
+end
+
+local function titleForSlot(index: number): string
+	return ("CHANGE ABILITY  %s"):format(AbilitySlotConfig.LABELS[index] or tostring(index))
+end
+
+local function selectTab(index: number)
+	if index < 1 or index > slotCount() then return end
+	activeSlot = index
+	GridSelector.setActiveTab(index)
+	GridSelector.setTitle(titleForSlot(index))
+	renderSlot(index)
+end
+
+local function onPick(id: string)
+	Network:FireServer("AbilityEquipRequest", id, activeSlot)
+	GridSelector.setSelected(id) -- optimistic; the DataController change re-asserts
+	refreshTabIcons()
+	-- Auto-advance Q→E→R, then close on the last slot — fill the loadout fast, one tap per slot.
+	-- Guard on the slot not having changed (a manual tab click mid-beat cancels the auto-step).
+	local from = activeSlot
+	task.delay(ADVANCE_DELAY, function()
+		if not isOpen or activeSlot ~= from then return end
+		if from < slotCount() then
+			selectTab(from + 1)
+		else
+			close()
+		end
+	end)
 end
 
 local function open()
-	if gui.Enabled then
-		return
+	if isOpen or not GridSelector.isBound() then return end
+	isOpen = true
+	activeSlot = 1
+
+	local labels = {}
+	for i = 1, slotCount() do
+		labels[i] = AbilitySlotConfig.LABELS[i] or tostring(i)
 	end
-	gui.Enabled = true
+
 	InteractionController.suppress()
-	refresh()
+	UI.setContext("abilityPick", true) -- exclusive overlay: hide the rest of the UI until closed
+	GridSelector.open({
+		title = titleForSlot(1),
+		tabs = labels,
+		mode = "kart", -- the KartSelector frame; same layout matchmaking's ability picker uses
+		onTab = selectTab,
+		onSelect = onPick,
+		onClose = function() close() end, -- mobile has no T key; the match picker omits this
+	})
+	GridSelector.setTimer("")
+	selectTab(1)
+	refreshTabIcons()
 end
 
-local function close()
-	if not gui.Enabled then
-		return
-	end
-	gui.Enabled = false
+function close()
+	if not isOpen then return end
+	isOpen = false
+	GridSelector.close()
+	UI.setContext("abilityPick", false)
 	InteractionController.notifyClosed()
 end
 
-local function buildGui()
-	gui = Instance.new("ScreenGui")
-	gui.Name = "AbilitySwitchPanel"
-	gui.ResetOnSpawn = false
-	gui.IgnoreGuiInset = true
-	gui.Enabled = false
-	gui.Parent = player:WaitForChild("PlayerGui")
-
-	local panel = Instance.new("Frame")
-	panel.AnchorPoint = Vector2.new(0.5, 0.5)
-	panel.Position = UDim2.fromScale(0.5, 0.5)
-	panel.Size = UDim2.fromOffset(540, 460)
-	panel.BackgroundColor3 = Color3.fromRGB(14, 16, 24)
-	panel.Parent = gui
-	Instance.new("UICorner").Parent = panel
-
-	local title = Instance.new("TextLabel")
-	title.Size = UDim2.new(1, -40, 0, 44)
-	title.Position = UDim2.fromOffset(20, 10)
-	title.BackgroundTransparency = 1
-	title.Text = "Change Ability"
-	title.TextColor3 = Color3.fromRGB(255, 255, 255)
-	title.TextScaled = true
-	title.Font = Enum.Font.GothamBold
-	title.TextXAlignment = Enum.TextXAlignment.Left
-	title.Parent = panel
-
-	local closeBtn = Instance.new("TextButton")
-	closeBtn.AnchorPoint = Vector2.new(1, 0)
-	closeBtn.Position = UDim2.new(1, -14, 0, 12)
-	closeBtn.Size = UDim2.fromOffset(34, 34)
-	closeBtn.BackgroundColor3 = Color3.fromRGB(225, 64, 64)
-	closeBtn.Text = "✕"
-	closeBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
-	closeBtn.TextScaled = true
-	closeBtn.Font = Enum.Font.GothamBold
-	closeBtn.Parent = panel
-	Instance.new("UICorner").Parent = closeBtn
-	closeBtn.Activated:Connect(close)
-
-	slotsRow = Instance.new("Frame")
-	slotsRow.Position = UDim2.fromOffset(0, 60)
-	slotsRow.Size = UDim2.new(1, 0, 0, 92)
-	slotsRow.BackgroundTransparency = 1
-	slotsRow.Parent = panel
-	local slotLayout = Instance.new("UIListLayout")
-	slotLayout.FillDirection = Enum.FillDirection.Horizontal
-	slotLayout.HorizontalAlignment = Enum.HorizontalAlignment.Center
-	slotLayout.VerticalAlignment = Enum.VerticalAlignment.Center
-	slotLayout.Padding = UDim.new(0, 12)
-	slotLayout.SortOrder = Enum.SortOrder.LayoutOrder
-	slotLayout.Parent = slotsRow
-
-	local scroller = Instance.new("ScrollingFrame")
-	scroller.Position = UDim2.fromOffset(0, 162)
-	scroller.Size = UDim2.new(1, 0, 1, -174)
-	scroller.BackgroundTransparency = 1
-	scroller.BorderSizePixel = 0
-	scroller.ScrollBarThickness = 6
-	scroller.AutomaticCanvasSize = Enum.AutomaticSize.Y
-	scroller.CanvasSize = UDim2.new()
-	scroller.Parent = panel
-	grid = scroller
-	local g = Instance.new("UIGridLayout")
-	g.CellSize = UDim2.fromOffset(112, 116)
-	g.CellPadding = UDim2.fromOffset(12, 12)
-	g.HorizontalAlignment = Enum.HorizontalAlignment.Center
-	g.Parent = scroller
-	local gpad = Instance.new("UIPadding")
-	gpad.PaddingTop = UDim.new(0, 12)
-	gpad.Parent = scroller
-end
-
 function AbilitySwitchPanel:Init()
-	buildGui()
+	-- Idempotent bind (SelectionController may also bind); no-op if already bound.
+	GridSelector.bind()
 end
 
 function AbilitySwitchPanel:Start()
@@ -247,13 +170,18 @@ function AbilitySwitchPanel:Start()
 		end
 	end)
 	DataController:OnReady(function()
-		DataController:OnChange("EquippedAbilities", refresh)
+		DataController:OnChange("EquippedAbilities", function()
+			if isOpen then
+				renderSlot(activeSlot)
+				refreshTabIcons()
+			end
+		end)
 	end)
 	UserInputService.InputBegan:Connect(function(input, gameProcessed)
 		if gameProcessed or input.KeyCode ~= OPEN_KEY then
 			return
 		end
-		if gui.Enabled then
+		if isOpen then
 			close()
 		elseif inTraining then
 			open()

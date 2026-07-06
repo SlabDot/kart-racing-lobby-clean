@@ -59,6 +59,7 @@ return Runtime.compile({
 	Disabled = true, -- parked: not in active roster
 	Name = "Smoke Screen",
 	Icon = "🌫️",
+	Image = "rbxassetid://123943232454966",
 	Description = "Leaves a thick gray cloud behind your kart that blinds opponents driving through it.",
 	Cooldown = 8.0,
 	Shape = "self",

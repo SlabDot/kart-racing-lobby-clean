@@ -1,9 +1,10 @@
 --@title: RaceHUDController
 --@author: wharkk
 --@date: 04/23/26
---[[@description: Mario-Kart style race HUD. Drives Laps / Timer / Countdown / PositionChip
-	and a right-side Standings list on PlayerGui.RaceHUD for the local player only.
-	Standings + PositionChip render only during Racing; HUD is enabled during Countdown/Racing. ]]
+--[[@description: Mario-Kart style race HUD. Drives Laps / Timer / Countdown (+ optional
+	PositionChip / Standings) on PlayerGui.RaceTopHud for the local player only. Standings live
+	on the hold-Tab scoreboard now, so RaceTopHud carries no list; HUD is enabled during
+	Countdown/Racing. ]]
 
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
@@ -12,10 +13,17 @@ local TweenService = game:GetService("TweenService")
 local Shared = ReplicatedStorage.Scripts
 local Config = ReplicatedStorage.Config
 
+local SoundService = game:GetService("SoundService")
+
 local Network = require(Shared.Network)
 local Enums = require(Shared.Enums)
+local SoundKit = require(Shared.SoundKit)
 local RoundConfig = require(Config.RoundConfig)
 local MapConfig = require(Config.MapConfig)
+
+-- SoundLibrary names. "Go" ships; the per-number beep is optional (silent until you add it).
+local GO_SOUND = "Go"
+local TICK_SOUND = "CountdownBeep"
 local SharedUI = script.Parent.Parent:WaitForChild("Scripts")
 local Notice = require(SharedUI:WaitForChild("Notice"))
 local HudScale = require(SharedUI:WaitForChild("HudScale"))
@@ -231,8 +239,10 @@ local function onCountdown(count: number)
 		countdownLabel.Text = tostring(count)
 		countdownLabel.TextColor3 = countdownBaseColor or countdownLabel.TextColor3
 		countdownLabel.Visible = true
+		SoundKit.play(TICK_SOUND, SoundService) -- no-op until a CountdownBeep sound is added
 	else
 		popGo()
+		SoundKit.play(GO_SOUND, SoundService)
 		task.delay(1, function()
 			if currentPhase ~= Enums.Phase.Countdown then
 				countdownLabel.Visible = false
@@ -297,16 +307,16 @@ end
 function RaceHUDController:Init()
 	-- Time-bounded lookups so a missing RaceHUD disables this controller, not stalls the loader.
 	local playerGui = player:WaitForChild("PlayerGui")
-	screenGui = playerGui:WaitForChild("RaceHUD", 10) :: ScreenGui
+	screenGui = playerGui:WaitForChild("RaceTopHud", 10) :: ScreenGui
 	if not screenGui then
-		warn("[RaceHUDController] PlayerGui.RaceHUD missing; race HUD disabled")
+		warn("[RaceHUDController] PlayerGui.RaceTopHud missing; race HUD disabled")
 		return
 	end
 	lapsLabel = screenGui:WaitForChild("Laps", 5) :: TextLabel
 	timerLabel = screenGui:WaitForChild("Timer", 5) :: TextLabel
 	countdownLabel = screenGui:WaitForChild("Countdown", 5) :: TextLabel
 	if not (lapsLabel and timerLabel and countdownLabel) then
-		warn("[RaceHUDController] RaceHUD is missing Laps / Timer / Countdown; race HUD disabled")
+		warn("[RaceHUDController] RaceTopHud is missing Laps / Timer / Countdown; race HUD disabled")
 		return
 	end
 	-- Redesigned: rank now lives in the top-center standings list, so the standalone

@@ -5,7 +5,7 @@
 	Victory cinematic at the start of PostRace, before the scoreboard card. Driven by the
 	server's WinnerShowcase remote (payload: hero-line anchor CFrame, winner rows, team info).
 	On the event: freezes local kart views (KartController.freezeAll) so the server's anchored
-	poses show; takes the camera Scriptable and orbits the front of the line; slides in a
+	poses show; takes the camera Scriptable and HOLDS it on the map's fixed Camera marker; slides in a
 	"{TEAM} TEAM WINS" / "{NAME} WINS" banner. After payload.duration restores camera/banner and
 	unfreezes. Self-contained GUI; a missing payload is ignored.
 ]]
@@ -20,12 +20,10 @@ local Network = require(Shared:WaitForChild("Network"))
 local KartController = require(script.Parent.Parent:WaitForChild("KartController"))
 
 local CAMERA_BIND = "WinnerShowcaseCam"
-local ORBIT_DIST = 24 -- studs in front of the hero line / podium
-local ORBIT_HEIGHT = 11 -- camera height above the line (raised to frame the podium tiers)
-local LOOK_HEIGHT = 4 -- aim a little above the ground (driver/kart height)
-local ORBIT_ARC = math.rad(42) -- half-arc of the slow side-to-side sweep
-local ORBIT_SPEED = 0.45 -- radians/sec of the sweep oscillation
-local FOV = 55
+local FOV = 50 -- default lens when the Camera marker carries no FOV attribute
+local LOOK_HEIGHT = 4.5 -- fallback aim height above the ground (driver/kart height)
+local FALLBACK_DIST = 28 -- fallback shot: studs in front of the anchor when there's no Camera marker
+local FALLBACK_HEIGHT = 12 -- fallback shot: camera height above the anchor
 
 local GOLD = Color3.fromRGB(34, 200, 255) -- cyan accent for the solo-win banner
 local WHITE = Color3.fromRGB(240, 240, 248)
@@ -111,28 +109,36 @@ local function animateBanner(title: TextLabel, subtitle: TextLabel, duration: nu
 	end)
 end
 
--- focus: the rank-1 (champion) slot position from the payload, so the orbit frames the
--- raised winner. Falls back to the anchor when absent (legacy spawn-grid hero line).
-local function startOrbit(anchor: CFrame, focus: Vector3?)
+-- Static shot: sit the camera on the authored Camera marker (payload.cameraCFrame) and HOLD it there
+-- every frame so nothing steals it. No orbit, no drift — one fixed angle the map author framed. If a
+-- map has no Camera marker, fall back to a fixed shot derived from the anchor.
+local function startShot(payload: any)
 	local cam = workspace.CurrentCamera
 	if not cam then return end
 	cam.CameraType = Enum.CameraType.Scriptable
-	cam.FieldOfView = FOV
+	cam.FieldOfView = if type(payload.cameraFOV) == "number" then payload.cameraFOV else FOV
 
-	local center = anchor.Position + Vector3.new(0, LOOK_HEIGHT, 0)
-	local forward = anchor.LookVector -- karts face this way; orbit their front
-	local lookAt = if focus then focus else anchor.Position + Vector3.new(0, LOOK_HEIGHT * 0.6, 0)
-	local startClock = os.clock()
+	local focus = if typeof(payload.focusPosition) == "Vector3" then payload.focusPosition else nil
+	local shot: CFrame
+	if typeof(payload.cameraCFrame) == "CFrame" then
+		-- Sit AT the marker's position and LOOK AT the karts (focus centroid) — matches the Studio
+		-- preview plugin. The marker's rotation is irrelevant, so the shot always frames the karts and
+		-- stays upright. Falls back to the marker's own facing if there's no focus.
+		local c: CFrame = payload.cameraCFrame
+		shot = if focus then CFrame.lookAt(c.Position, focus) else CFrame.lookAt(c.Position, c.Position + c.LookVector)
+	else
+		local anchor: CFrame = payload.anchorCFrame
+		local aim = focus or anchor.Position
+		local camPos = anchor.Position + anchor.LookVector * FALLBACK_DIST + Vector3.new(0, FALLBACK_HEIGHT, 0)
+		shot = CFrame.lookAt(camPos, aim + Vector3.new(0, LOOK_HEIGHT, 0))
+	end
 
 	cameraBound = true
 	RunService:BindToRenderStep(CAMERA_BIND, Enum.RenderPriority.Camera.Value + 1, function()
 		local cam2 = workspace.CurrentCamera
-		if not cam2 then return end
-		local t = os.clock() - startClock
-		local sweep = math.sin(t * ORBIT_SPEED) * ORBIT_ARC
-		local dir = (CFrame.fromAxisAngle(Vector3.yAxis, sweep) * forward)
-		local camPos = center + dir * ORBIT_DIST + Vector3.new(0, ORBIT_HEIGHT, 0)
-		cam2.CFrame = CFrame.lookAt(camPos, lookAt)
+		if cam2 then
+			cam2.CFrame = shot
+		end
 	end)
 end
 
@@ -196,8 +202,7 @@ local function onWinnerShowcase(payload: any)
 	title.TextColor3 = color
 	subtitle.Text = subText
 
-	local focus = if typeof(payload.focusPosition) == "Vector3" then payload.focusPosition else nil
-	startOrbit(payload.anchorCFrame, focus)
+	startShot(payload)
 	animateBanner(title, subtitle, duration)
 
 	task.delay(duration, function()

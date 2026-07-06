@@ -10,6 +10,7 @@
 
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local TweenService = game:GetService("TweenService")
+local SoundService = game:GetService("SoundService")
 local k = require(script.Parent:WaitForChild("PreviewKit"))
 local Assets = require(ReplicatedStorage.Scripts.Abilities.Util.Assets)
 local Mockups = require(ReplicatedStorage.Scripts.Abilities.Util.Mockups)
@@ -28,9 +29,9 @@ end
 
 local AbilityPreviews = {}
 
-local function anchorCF(kart: Model, name: string?): CFrame
+local function anchorCF(kart: Model, name: string?, yoff: number?): CFrame
 	local cf, size = kart:GetBoundingBox()
-	local pos = cf.Position
+	local pos = cf.Position + Vector3.new(0, yoff or 0, 0)
 	local toCam = k.camDir(kart) -- horizontal unit vector toward the camera
 	if name == "above" then
 		return CFrame.new(pos + Vector3.new(0, size.Y * 0.9, 0))
@@ -47,11 +48,18 @@ local function anchorCF(kart: Model, name: string?): CFrame
 end
 
 -- Place a cloned authored VFX at `cf` under `parentTo`, sustain its continuous emitters for `life` +
--- fire its one-shot EmitCount ones, then disable + Debris-clean. Returns true if it placed.
-local function emitClone(clone: Instance, cf: CFrame, parentTo: Instance, life: number, scale: number?): boolean
+-- fire its one-shot EmitCount ones, then disable + Debris-clean. World-space spawns (parentTo ==
+-- workspace) collect under Workspace.AbilityPreviewFX/<id>; auras parented to the kart stay on it so
+-- they ride the turntable. Returns true if it placed.
+local function emitClone(clone: Instance, cf: CFrame, parentTo: Instance, life: number, scale: number?, id: string?): boolean
+	local label = clone.Name
+	if parentTo == workspace then
+		parentTo = k.fxParent(id)
+	end
 	local holder: Instance? = nil
 	if clone:IsA("Attachment") then
 		local host = Instance.new("Part")
+		host.Name = label
 		host.Transparency = 1
 		host.Size = Vector3.one * 0.2
 		host.Anchored = true
@@ -74,7 +82,7 @@ local function emitClone(clone: Instance, cf: CFrame, parentTo: Instance, life: 
 		if clone.PrimaryPart then
 			clone:PivotTo(cf)
 		end
-		clone.Parent = workspace
+		clone.Parent = parentTo
 		holder = clone
 	else
 		clone:Destroy()
@@ -82,14 +90,25 @@ local function emitClone(clone: Instance, cf: CFrame, parentTo: Instance, life: 
 	end
 	local maxLife = 0
 	local emitters = {}
+	-- Trails/Beams/Lights that ship disabled (like the emitters below) are enabled for `life` too.
+	local renderables = {}
 	for _, d in holder:GetDescendants() do
 		if d:IsA("ParticleEmitter") then
 			table.insert(emitters, d)
 			local n = d:GetAttribute("EmitCount")
 			if typeof(n) == "number" and n > 0 then
-				d:Emit(n)
+				d:Emit(n) -- one-shot burst; leave Enabled as authored
+			else
+				-- Continuous emitters ship DISABLED (e.g. every BlackHole emitter); the in-game path
+				-- toggles them on via setRenderables, so mirror that here or the effect is invisible.
+				d.Enabled = true
 			end
 			maxLife = math.max(maxLife, d.Lifetime.Max)
+		elseif d:IsA("Trail") or d:IsA("Beam") or d:IsA("Light") then
+			if not (d :: any).Enabled then
+				(d :: any).Enabled = true
+				table.insert(renderables, d)
+			end
 		end
 	end
 	-- shrink a too-big authored VFX to fit the showroom (e.g. BlackHole's 42-stud RocksEffect)
@@ -117,6 +136,9 @@ local function emitClone(clone: Instance, cf: CFrame, parentTo: Instance, life: 
 		for _, d in emitters do
 			d.Enabled = false
 		end
+		for _, d in renderables do
+			(d :: any).Enabled = false
+		end
 	end)
 	perish(holder, life + maxLife + 0.4)
 	return true
@@ -128,7 +150,7 @@ end
 -- effects sit at the world anchor. Continuous emitters run for `life`, one-shot EmitCount emitters
 -- fire once, then everything disables + Debris-cleans after the last particle dies. Returns true if
 -- anything played.
-local function playVFX(id: string, kart: Model, anchorName: string?, life: number?, onlyName: string?, scale: number?): boolean
+local function playVFX(id: string, kart: Model, anchorName: string?, life: number?, onlyName: string?, scale: number?, yoff: number?): boolean
 	local folder = Assets.getFolder(id, "VFX")
 	if not folder then
 		return false
@@ -143,7 +165,7 @@ local function playVFX(id: string, kart: Model, anchorName: string?, life: numbe
 	elseif (anchorName == nil or anchorName == "center") and body then
 		cf, parentTo = (body :: BasePart).CFrame, kart
 	else
-		cf, parentTo = anchorCF(kart, anchorName), workspace
+		cf, parentTo = anchorCF(kart, anchorName, yoff), workspace
 	end
 
 	local children: { Instance } = {}
@@ -161,25 +183,57 @@ local function playVFX(id: string, kart: Model, anchorName: string?, life: numbe
 
 	local played = false
 	for _, child in children do
-		if emitClone(child:Clone(), cf, parentTo, life, scale) then
+		if emitClone(child:Clone(), cf, parentTo, life, scale, id) then
 			played = true
 		end
 	end
 	return played
 end
 
+-- Like playVFX but at an explicit WORLD cframe instead of a kart anchor — for a burst that must land
+-- at a specific moving sub-part (e.g. each balloon head the instant it pops). Collects under the
+-- preview FX folder + is tagged, like every other preview spawn.
+local function playVFXAt(id: string, worldCF: CFrame, onlyName: string, life: number?, scale: number?): boolean
+	local folder = Assets.getFolder(id, "VFX")
+	if not folder then
+		return false
+	end
+	local child = folder:FindFirstChild(onlyName)
+	if not child then
+		return false
+	end
+	return emitClone(child:Clone(), worldCF, workspace, life or 1.5, scale, id)
+end
+
 -- Mount a SPECIFIC authored VFX onto named kart attachments (e.g. nitro flames on PipeLeft +
 -- PipeRight, exactly like the in-game NitroFlames controller). Parented to the kart so it rides the
 -- spin; emits for `life`.
-local function mountVFX(id: string, kart: Model, vfxName: string, mounts, life: number?): boolean
+local function mountVFX(id: string, kart: Model, vfxName: string, mounts, life: number?, aimRear: boolean?): boolean
 	local list = if type(mounts) == "table" then mounts else { mounts }
+	local body = kart:FindFirstChild("Body", true)
 	local played = false
 	for _, mountName in list do
 		local att = kart:FindFirstChild(mountName, true)
 		if att and att:IsA("Attachment") then
+			local mountCF = att.WorldCFrame
+			-- The exhaust-pipe attachments face the kart's SIDE and the flame emitters fire out their
+			-- +Z (EmissionDirection = Back), so mounted raw the flames shoot sideways. Re-aim so +Z
+			-- points out the kart REAR (kart forward = -Body.RightVector, so rear = +RightVector),
+			-- keeping world-up so the upward sparks still rise.
+			if aimRear and body and body:IsA("BasePart") then
+				local pos = att.WorldPosition
+				mountCF = CFrame.lookAt(pos, pos - (body :: BasePart).CFrame.RightVector)
+			end
 			local clone = Assets.get(id, "VFX/" .. vfxName)
-			if clone and emitClone(clone, att.WorldCFrame, kart, life or 2.2) then
-				played = true
+			if clone then
+				-- The mount part is just an emitter container (e.g. DefaultNitro ships Transparency=0, a
+				-- visible box); hide it so only the flames/particles show.
+				if clone:IsA("BasePart") then
+					(clone :: BasePart).Transparency = 1
+				end
+				if emitClone(clone, mountCF, kart, life or 2.2, nil, id) then
+					played = true
+				end
 			end
 		end
 	end
@@ -193,6 +247,10 @@ local function scrubModel(m: Instance)
 			d.CanCollide = false
 			d.CanQuery = false
 			d.CanTouch = false
+		elseif d:IsA("Highlight") or d:IsA("SelectionBox") then
+			-- authored props (the bomb, balloons, …) ship with a selection Highlight; a dropped/mounted
+			-- VFX model shouldn't wear a green outline.
+			d:Destroy()
 		end
 	end
 	-- Many authored models ship without a PrimaryPart (Magnet, BewareDefault) — pick one so PivotTo
@@ -331,7 +389,7 @@ end
 
 -- Drop an authored model at a WORLD anchor (e.g. TNT crate / wall behind the kart). Returns the
 -- model so the preview can detonate/animate it. Cleaned after `life`.
-local function dropModel(id: string, kart: Model, assetPath: string, anchorName: string?, life: number?): Model?
+local function dropModel(id: string, kart: Model, assetPath: string, anchorName: string?, life: number?, dist: number?): Model?
 	local m = Assets.get(id, assetPath)
 	if not (m and m:IsA("Model")) then
 		if m then
@@ -340,15 +398,15 @@ local function dropModel(id: string, kart: Model, assetPath: string, anchorName:
 		return nil
 	end
 	scrubModel(m)
-	-- "kartfront"/"kartrear": placed toward / away from the CAMERA (= in front of / behind the kart as
-	-- the viewer sees it — robust, no dependence on the kart's stacked showroom orientation), broadside
-	-- to the camera so the full wall face reads. Other anchors stay plain camera-relative.
+	-- "kartfront"/"kartrear": placed `dist` studs toward / away from the CAMERA (= in front of / behind
+	-- the kart as the viewer sees it — robust, no dependence on the kart's stacked showroom orientation),
+	-- broadside to the camera so the full wall face reads. Other anchors stay plain camera-relative.
 	local cf
 	if anchorName == "kartrear" or anchorName == "kartfront" then
 		local center = kart:GetPivot().Position
 		local toCam = k.camDir(kart) -- horizontal unit vector toward the camera
 		local dir = if anchorName == "kartfront" then toCam else -toCam
-		local pos = center + dir * 9
+		local pos = center + dir * (dist or 9)
 		cf = CFrame.lookAt(pos, pos + dir) -- broad face toward the camera
 	else
 		cf = anchorCF(kart, anchorName or "behind")
@@ -365,22 +423,29 @@ local function dropModel(id: string, kart: Model, assetPath: string, anchorName:
 	return m
 end
 
-local function playSound(id: string, kart: Model, name: string?, vol: number?)
-	local body = kart:FindFirstChild("Body", true) or kart.PrimaryPart
-	if not body then
+local function playSound(id: string, _kart: Model, name: string?, vol: number?)
+	local soundName = name
+	if not soundName then
+		local sounds = Assets.getFolder(id, "Sounds")
+		local first = sounds and sounds:GetChildren()[1]
+		soundName = first and first.Name
+	end
+	if not soundName then
 		return
 	end
-	if name then
-		Assets.playSound(id, name, body, vol or 0.6)
+	local clone = Assets.get(id, "Sounds/" .. soundName)
+	if not clone or not clone:IsA("Sound") then
 		return
 	end
-	local sounds = Assets.getFolder(id, "Sounds")
-	if sounds then
-		for _, s in sounds:GetChildren() do
-			Assets.playSound(id, s.Name, body, vol or 0.6)
-			break
-		end
-	end
+	clone.Volume = vol or 0.85
+	clone.Looped = false -- a looped ambience (e.g. BlackHole's Hum) would drone on past the preview
+	-- Play 2D (parented to SoundService, NOT a spatial part) so the SFX is audible in the garage no
+	-- matter how far the showroom kart / the player's character sits from the camera-listener.
+	clone.Parent = SoundService
+	clone:Play()
+	-- Bound the sound to the preview's effect length AND tag it (perish), so it stops when the preview
+	-- ends and the next preview's tag-wipe kills it — instead of playing the full/looped clip out.
+	perish(clone, AbilityPreviews.duration(id) + 0.3)
 end
 
 -- The kit a co-located ability Preview(kart, kit, ctx) receives: every PreviewKit primitive bound to
@@ -423,15 +488,20 @@ local function buildKit(id: string, kart: Model, ctx)
 	kit.anchor = function(name)
 		return anchorCF(kart, name)
 	end
-	kit.authored = function(anchor, life, scale)
-		return playVFX(id, kart, anchor, life, nil, scale)
+	kit.authored = function(anchor, life, scale, yoff)
+		return playVFX(id, kart, anchor, life, nil, scale, yoff)
 	end
-	kit.vfx = function(vfxName, anchor, life, scale)
-		return playVFX(id, kart, anchor, life, vfxName, scale)
+	kit.vfx = function(vfxName, anchor, life, scale, yoff)
+		return playVFX(id, kart, anchor, life, vfxName, scale, yoff)
 	end
-	-- mount a specific VFX on named kart attachments (e.g. nitro on {"PipeLeft","PipeRight"})
-	kit.mount = function(vfxName, mounts, life)
-		return mountVFX(id, kart, vfxName, mounts, life)
+	-- play a specific authored VFX at a WORLD cframe (e.g. at a balloon head the moment it pops)
+	kit.vfxAt = function(vfxName, worldCF, life, scale)
+		return playVFXAt(id, worldCF, vfxName, life, scale)
+	end
+	-- mount a specific VFX on named kart attachments (e.g. nitro on {"PipeLeft","PipeRight"}). Pass
+	-- aimRear=true to fire the emitter out the kart's rear (exhaust) instead of the attachment's face.
+	kit.mount = function(vfxName, mounts, life, aimRear)
+		return mountVFX(id, kart, vfxName, mounts, life, aimRear)
 	end
 	-- mount an authored model on a kart attachment (orient = {yaw,pitch,roll,fwd} fixes its facing)
 	kit.mountModel = function(assetPath, mountName, life, orient)
@@ -446,8 +516,8 @@ local function buildKit(id: string, kart: Model, ctx)
 		return flyModel(id, kart, assetPath, opts)
 	end
 	-- drop an authored model at a WORLD anchor (e.g. a TNT crate / wall behind the kart)
-	kit.dropModel = function(assetPath, anchor, life)
-		return dropModel(id, kart, assetPath, anchor, life)
+	kit.dropModel = function(assetPath, anchor, life, dist)
+		return dropModel(id, kart, assetPath, anchor, life, dist)
 	end
 	-- freeze the turntable + face the kart at the camera for `dur` (yaw offsets to a 3/4 view)
 	kit.hold = function(dur, yaw)
@@ -515,18 +585,58 @@ end
 
 -- Per-ability cinematic camera. Runs alongside the Preview; timings mirror each effect's beats.
 local CAMERA: { [string]: (any) -> () } = {
+	Jump = function(cam)
+		-- Pull back + up + look up so BOTH hops (forward flip, then the sideways barrel-roll) frame;
+		-- hold across the pair, ease back at the end (smoothstep both ends, no snap).
+		local IN, HOLD, OUT = 0.3, 1.6, 0.35
+		cam.anim(IN + HOLD + OUT, function(_, el)
+			local t
+			if el < IN then
+				t = el / IN
+			elseif el < IN + HOLD then
+				t = 1
+			else
+				t = math.max(0, 1 - (el - IN - HOLD) / OUT)
+			end
+			t = t * t * (3 - 2 * t)
+			return CFrame.new(0, 2 * t, 11 * t) * CFrame.Angles(math.rad(7) * t, 0, 0), 0
+		end)
+	end,
 	NitroBoost = function(cam)
-		task.delay(0.18, function()
-			cam.kick(2.5, 14, 0.6)
-		end) -- dolly-zoom speed punch
+		-- SPEED read: on ignition dolly IN + widen the FOV (a dolly-zoom — the world rushes past), hold
+		-- with a fine vibration through the 3s turbo, then ease back as it fizzles.
+		local IN, HOLD, OUT = 0.22, 2.4, 0.55
+		cam.anim(IN + HOLD + OUT, function(_, el)
+			local t
+			if el < IN then
+				t = el / IN
+			elseif el < IN + HOLD then
+				t = 1
+			else
+				t = math.max(0, 1 - (el - IN - HOLD) / OUT)
+			end
+			local s = t * t * (3 - 2 * t)
+			local buzz = if el >= IN and el < IN + HOLD then (math.random() - 0.5) * 0.4 else 0
+			return CFrame.new(buzz, 0, -3 * s), 15 * s
+		end)
 	end,
 	GiantMode = function(cam)
-		task.delay(0.16, function()
-			cam.anim(2.0, function(_, el)
-				local t = math.min(el / 0.45, 1)
-				return CFrame.new(0, 1.5 * t, 7 * t) * CFrame.Angles(math.rad(7) * t, 0, 0), 0
-			end)
-		end) -- pull back + look up at the giant
+		-- Pull back + up + look up so the swollen giant frames; ease IN as it grows, hold while giant,
+		-- ease back OUT as it shrinks (the old hold-then-snap read as a jump cut).
+		local GROW, HOLD, SHRINK = 0.3, 1.4, 0.4
+		cam.anim(GROW + HOLD + SHRINK, function(_, el)
+			local t
+			if el < GROW then
+				t = el / GROW
+			elseif el < GROW + HOLD then
+				t = 1
+			else
+				t = math.max(0, 1 - (el - GROW - HOLD) / SHRINK)
+			end
+			t = t * t * (3 - 2 * t)
+			-- negative pitch = look DOWN onto the giant (positive looked up at the sky); high + a bit back.
+			return CFrame.new(0, 8 * t, 17 * t) * CFrame.Angles(math.rad(-11) * t, 0, 0), 0
+		end)
 	end,
 	MiniMode = function(cam)
 		task.delay(0.1, function()
@@ -534,17 +644,48 @@ local CAMERA: { [string]: (any) -> () } = {
 		end) -- zoom into the tiny kart
 	end,
 	BlackHole = function(cam)
-		cam.anim(4.0, function(a)
-			return CFrame.new(0, 0, -3 * a), 6 * a
-		end) -- slow creep in + lens warp
-		task.delay(4.0, function()
-			cam.shake(3, 0.6)
-		end) -- collapse jolt
+		-- Pull BACK + up + look up so the whole singularity and the orbiting mini karts are in frame
+		-- (not a creep-in that swallows the shot); hold through the suction, jolt at the collapse, then
+		-- ease back out — all in ONE shot (a separate cam.shake would cancel this via the camera token).
+		local pull, OUT = 4.0, 0.6
+		cam.anim(pull + OUT, function(_, el)
+			local t
+			if el < 0.8 then
+				t = el / 0.8
+			elseif el < pull then
+				t = 1
+			else
+				t = math.max(0, 1 - (el - pull) / OUT)
+			end
+			t = t * t * (3 - 2 * t) -- smoothstep both ends
+			-- collapse jolt: a quick decaying shudder right as the horizon collapses
+			local jolt = 0
+			if el >= pull and el < pull + 0.5 then
+				jolt = math.sin(el * 55) * 1.4 * (1 - (el - pull) / 0.5)
+			end
+			return CFrame.new(jolt, 3 * t, 13 * t) * CFrame.Angles(math.rad(8) * t + math.rad(jolt), 0, 0), 3 * t
+		end)
 	end,
 	DiveStomp = function(cam)
-		task.delay(0.62, function()
-			cam.shake(3, 0.5)
-		end) -- the SLAM
+		-- Pull BACK + up a touch and look up so the higher leap frames; hold through the dive, jolt HARD
+		-- at touchdown (0.70), then ease out. One shot — a separate cam.shake would cancel this.
+		local IMPACT, OUT = 0.70, 0.5
+		cam.anim(IMPACT + OUT, function(_, el)
+			local t
+			if el < 0.22 then
+				t = el / 0.22
+			elseif el < IMPACT then
+				t = 1
+			else
+				t = math.max(0, 1 - (el - IMPACT) / OUT)
+			end
+			t = t * t * (3 - 2 * t)
+			local jolt = 0
+			if el >= IMPACT and el < IMPACT + 0.45 then
+				jolt = (math.random() - 0.5) * 12 * (1 - (el - IMPACT) / 0.45)
+			end
+			return CFrame.new(jolt, 2 * t, 10 * t) * CFrame.Angles(math.rad(5) * t + math.rad(jolt), 0, 0), 0
+		end)
 	end,
 	Rocket = function(cam)
 		for i = 0, 2 do
@@ -562,12 +703,39 @@ local CAMERA: { [string]: (any) -> () } = {
 		cam.pull(5, 0.5, 1.6)
 	end, -- reveal the twins
 	BEWARE = function(cam)
-		cam.pull(3, 0.5, 1.8)
-	end, -- back off to take in kart + wall
+		-- The kart shows its REAR (HOLD_FACING yaw 180) and the wall slams up on the camera SIDE (off the
+		-- kart's rear). Sit the camera HIGH + back and look DOWN over the wall so we see the wall AND the
+		-- kart beyond it (a level shot would let the wall wipe the kart).
+		local IN, HOLD, OUT = 0.5, 1.7, 0.5
+		cam.anim(IN + HOLD + OUT, function(_, el)
+			local t
+			if el < IN then
+				t = el / IN
+			elseif el < IN + HOLD then
+				t = 1
+			else
+				t = math.max(0, 1 - (el - IN - HOLD) / OUT)
+			end
+			t = t * t * (3 - 2 * t)
+			return CFrame.new(0, 11 * t, 13 * t) * CFrame.Angles(math.rad(-13) * t, 0, 0), 0
+		end)
+	end,
 	BalloonBoost = function(cam)
-		task.delay(0.16, function()
-			cam.tilt(10, 0.6, 1.6)
-		end) -- look up as it floats
+		-- Frame the kart AND the balloons floating ~8 studs above it: rise + pull back + look up.
+		-- Ease IN, hold through the float, then ease back OUT (a plain hold+snap read as a jump cut).
+		local IN, HOLD, OUT = 0.55, 2.15, 0.6
+		cam.anim(IN + HOLD + OUT, function(_, el)
+			local t
+			if el < IN then
+				t = el / IN
+			elseif el < IN + HOLD then
+				t = 1
+			else
+				t = math.max(0, 1 - (el - IN - HOLD) / OUT)
+			end
+			t = t * t * (3 - 2 * t) -- smoothstep so both ends are soft
+			return CFrame.new(0, 2.5 * t, 9 * t) * CFrame.Angles(math.rad(9) * t, 0, 0), 0
+		end)
 	end,
 }
 
@@ -577,16 +745,36 @@ local CAMERA: { [string]: (any) -> () } = {
 -- value = hold seconds, OR { dur, yaw } to freeze at a 3/4 angle (yaw deg off head-on) so an effect
 -- behind the kart (BEWARE's wall) swings into view instead of hiding directly behind it.
 local HOLD_FACING: { [string]: any } = {
-	NitroBoost = 2.6,
+	Jump = 2.3, -- freeze the turntable so both hops (forward flip + sideways roll) read clean
+	NitroBoost = 3.3, -- full turbo (3s Turbo sound) + fizzle + camera ease-out
 	Rocket = 2.8,
-	CloneCar = { dur = 2.2, yaw = 32 }, -- slight angle so the twins behind the kart are visible
-	BEWARE = { dur = 2.6, yaw = 55 },
-	TNTDrop = 3.0,
+	CloneCar = { dur = 2.6, yaw = 32 }, -- slight angle so the twins are visible; covers the despawn spin
+	-- yaw 180 = show the kart's REAR to the camera, so we look BEHIND the kart at the wall towering
+	-- beyond it (a head-on kart hid its own wall).
+	BEWARE = { dur = 2.6, yaw = 180 },
+	TNTDrop = 3.0, -- kart is hidden + bomb is centred, so no angle needed; just the clean-view length
 	DiveStomp = 1.6,
 	BlackHole = 4.6,
 	GiantMode = 2.4,
 	MiniMode = 2.2,
+	-- Freeze the turntable (no auto-spin) + angle 30° so the balloons floating up behind the tail
+	-- stay in view. dur matches the camera move (0.55 + 2.15 + 0.6).
+	BalloonBoost = { dur = 3.3, yaw = 30 },
 }
+
+-- Roughly how long an ability's preview effect plays — the cinematic clean-view holds for this long
+-- before the HUD chrome slides back. HOLD_FACING already encodes the effect length for the timed
+-- (directional / dramatic) abilities; the rest use a short default.
+local DEFAULT_PREVIEW_DUR = 2.8
+function AbilityPreviews.duration(id: string): number
+	local h = HOLD_FACING[id]
+	if type(h) == "number" then
+		return h
+	elseif type(h) == "table" then
+		return h.dur or DEFAULT_PREVIEW_DUR
+	end
+	return DEFAULT_PREVIEW_DUR
+end
 
 function AbilityPreviews.play(id: string, kart: Model?, ctx)
 	if not kart then
@@ -594,11 +782,14 @@ function AbilityPreviews.play(id: string, kart: Model?, ctx)
 	end
 	ctx = ctx or {}
 
-	-- Clean up the PREVIOUS preview before starting this one: wipe its spawned models/VFX/clones and
-	-- snap the kart motion + camera back to rest.
+	-- Clean up the PREVIOUS preview before starting this one: wipe its spawned models/VFX/clones,
+	-- snap kart-mutating transforms (scale/fade/tint) back to rest, and reset the kart motion +
+	-- camera. Without resetKart, a lingering fade/scale would carry into the next ability (e.g.
+	-- Invisibility staying half-faded under GiantMode).
 	for _, inst in CollectionService:GetTagged(k.TAG) do
 		inst:Destroy()
 	end
+	k.resetKart(kart)
 	k.animStop(ctx.setOffset)
 	k.camStop(ctx.cam)
 

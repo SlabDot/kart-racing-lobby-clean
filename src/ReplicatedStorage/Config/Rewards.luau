@@ -18,4 +18,10 @@ return {
 
 	-- Volts dropped per level GAINED (a 2-level jump pays twice).
 	LevelUpVolts = 100,
+
+	-- Per-kart leveling: the kart you raced with earns XP each match (+bonus on a win) and drops
+	-- Volts per kart level gained. Reward is Volts-only for now (more reward types later).
+	KartXPPerMatch = 50,
+	KartXPWin = 50,
+	KartLevelUpVolts = 75,
 }

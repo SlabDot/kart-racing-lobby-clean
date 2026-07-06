@@ -26,6 +26,7 @@ local Scripts = script.Parent.Parent:WaitForChild("Scripts")
 local CameraKit = require(Scripts:WaitForChild("CameraKit"))
 local Blur = require(Scripts:WaitForChild("Blur"))
 local BootGate = require(Scripts:WaitForChild("BootGate"))
+local Notice = require(Scripts:WaitForChild("Notice"))
 
 local MatchViewController = {}
 
@@ -119,6 +120,21 @@ local function leave()
 	CameraKit.pop()
 end
 
+-- Race start: the karts are spawned on the grid and the kart chase camera is taking the view. Drop
+-- the selection blur and RELEASE the camera where it is (don't pop back to the lobby — that yanked
+-- the view home for a beat before the kart cam engaged). The kart camera owns the camera from here.
+local function handoff()
+	if not active then
+		return
+	end
+	active = false
+	mode = nil
+	anchor = nil
+	skyBase = nil
+	Blur.hide()
+	CameraKit.drop()
+end
+
 local function onFrame(dt: number)
 	if not active then
 		return
@@ -204,6 +220,13 @@ local function onRoundPhase(payload: any)
 					enter("spawn", pose)
 				end
 			end)
+		end
+	elseif phase == Enums.Phase.Loading or phase == Enums.Phase.Countdown or phase == Enums.Phase.Racing then
+		-- Loadout locked: hand the camera to the karts on the grid (no lobby snap-back) and let the
+		-- pre-race hold read as "waiting for players" until the countdown ticks over.
+		handoff()
+		if phase == Enums.Phase.Loading then
+			Notice.flash("Waiting for players\226\128\166", { duration = tonumber(payload.duration) or 3 })
 		end
 	else
 		leave()

@@ -16,9 +16,16 @@ local SPIN_STEER_MULT = S.SPIN_STEER_MULT
 local ACCEL_LAUNCH_MULT = S.ACCEL_LAUNCH_MULT
 local ACCEL_TOP_MULT = S.ACCEL_TOP_MULT
 local pushDirFromContacts = S.pushDirFromContacts
-local depenetrationStep = S.depenetrationStep
 local WallBounce = require(script.Parent.WallBounce)
 local KartContact = require(script.Parent.KartContact)
+
+-- Depenetration feel. Only correct penetration deeper than MIN_PEN (below is FP noise
+-- / just resting against a wall), and push JUST clear of the surface (+SKIN) rather
+-- than a fixed floor: a fixed min push overshoots a shallow contact and pops the kart
+-- off the wall every tick, which reads as stutter while you lean on it. MIN_PEN is
+-- kept small so a wall crept into at a corner is corrected before it can tunnel.
+local WALL_EVICT_MIN_PEN = 0.02
+local WALL_EVICT_SKIN = 0.03
 
 local GroundedStep = {}
 
@@ -196,8 +203,53 @@ function GroundedStep.run(state, input, surface, stats, dt, world, ctx): boolean
 	-- Motion direction is velDirAngle (= yaw outside drift, lags yaw during drift).
 	-- The solver's cframe stays at yaw because the BODY box is yaw-aligned
 	-- regardless of slip; only the sweep direction shifts.
+	-- Drive ALONG the ground plane, not flat-horizontal: a horizontal motion vector on a
+	-- ramp has an into-surface component the collide-and-slide absorbs every tick (a silent
+	-- walkable slide, wallHit=false), bleeding speed until the kart stalls and can't climb.
+	-- Tilting onto lastGroundNormal removes that component so the kart climbs at full speed;
+	-- final Y is still set by the ground-resting snap, so this only steers the sweep.
 	local forwardPre = forwardFromYaw(state.velDirAngle)
-	local motionVec = forwardPre * v * dt
+	local gnDrive = state.lastGroundNormal
+	local surfForward = forwardPre - gnDrive * forwardPre:Dot(gnDrive)
+	surfForward = if surfForward.Magnitude > 1e-4 then surfForward.Unit else forwardPre
+	local motionVec = surfForward * v * dt
+
+	-- Pre-sweep eviction. The collide-and-slide Blockcast IGNORES any wall the volume
+	-- STARTS inside, so once the kart has crept a hair into a wall (slow W-nudging, a
+	-- rotated corner) the sweep reports "clear" and drives straight through -- and since
+	-- it found no hit, wallHitFlag stays false and the post-move push never fires to
+	-- correct it. Self-reinforcing => a clean tunnel. Push out of any real penetration
+	-- HERE first, every tick, so the sweep always starts clear. Gated on actual
+	-- penetration (not a graze) so hugging/wall-steer along a wall is left untouched;
+	-- a no-op in open air (WallProbe hits nothing).
+	do
+		local px, pz = state.position.X, state.position.Z
+		local evicted = false
+		for _ = 1, 4 do
+			local contacts = WallProbe.probe(Vector3.new(px, state.position.Y, pz), state.yaw, stats, rcParams)
+			local pen = WallProbe.maxPenetration(contacts)
+			if #contacts == 0 or pen <= WALL_EVICT_MIN_PEN then
+				break
+			end
+			-- Sum of ALL contact normals: at an inside corner this is the diagonal out
+			-- of BOTH faces, so pushing along it clears the side wall too (no ping-pong).
+			local pushDir = pushDirFromContacts(contacts, Vector3.zero)
+			if pushDir.Magnitude < 1e-3 then
+				break
+			end
+			local step = math.min(pen + WALL_EVICT_SKIN, S.WALL_PUSH_MAX_PER_ITER)
+			px += pushDir.X * step
+			pz += pushDir.Z * step
+			evicted = true
+			state.wallPushSource = "pre-sweep"
+			state.wallResponseAmount = (state.wallResponseAmount or 0) + step
+		end
+		-- Don't raise wallHitFlag here: a quiet un-embed shouldn't trip wall-steer /
+		-- velocity re-projection (that jitters yaw); the sweep below flags a real hit.
+		if evicted then
+			state.position = Vector3.new(px, state.position.Y, pz)
+		end
+	end
 
 	-- Collide-and-slide: sweep the body along the motion; leftover motion slides
 	-- along whatever it hits. Ramps redirect uphill (walkable normals), walls
@@ -218,6 +270,13 @@ function GroundedStep.run(state, input, surface, stats, dt, world, ctx): boolean
 		end
 		state.wallContactNormal = wallNormal
 		state.wallResponseAmount = (state.wallResponseAmount or 0) + (totalMove - motionVec).Magnitude
+		-- Closing speed into the wall = pre-tick velocity projected onto the (outward)
+		-- wall normal. A head-on ram is large; a glancing scrape along the wall is ~0.
+		-- Presentational only -- the impact FX/sound threshold reads it so a graze
+		-- stays silent while a real slam thuds.
+		local preFwd = forwardFromYaw(prevVelDirAngle)
+		local approach = -(preFwd.X * wallNormal.X + preFwd.Z * wallNormal.Z) * preTickVel
+		state.wallImpactSpeed = math.max(0, approach)
 	end
 
 	-- velDirAngle snap to the slide direction: preserves slide magnitude through
@@ -254,7 +313,9 @@ function GroundedStep.run(state, input, surface, stats, dt, world, ctx): boolean
 		if tMag > 1e-3 then
 			local wallSteerAngle = math.atan2(tangentZ / tMag, -(tangentX / tMag))
 			local wallSteerDelta = MathUtil.shortestArcDelta(wallSteerAngle, state.yaw)
-			local wallSteerTau = stats.WallSteerTau or 0.35
+			-- Fast enough that an angled hit visibly deflects the NOSE along the wall
+			-- (like a real glancing collision) instead of scraping along nose-first.
+			local wallSteerTau = stats.WallSteerTau or 0.18
 
 			-- Scale wall-steer by input alignment. Since positive steer DECREASES
 			-- yaw (state.yaw -= yawRate*dt), a wallSteerDelta with sign opposite to
@@ -266,7 +327,10 @@ function GroundedStep.run(state, input, surface, stats, dt, world, ctx): boolean
 			elseif steer * wallSteerDelta < 0 then
 				scale = 1.5                      -- input matches: snappier
 			else
-				scale = 0.25                     -- input fights: very weak
+				-- Input fights (steering into the wall): the wall still channels you
+				-- along it -- you can't hold your angle into a real wall -- but weaker so
+				-- you keep some authority to peel off.
+				scale = 0.6
 			end
 			local alpha = MathUtil.expAlpha(dt, wallSteerTau) * scale
 			if alpha > 1 then alpha = 1 end       -- clamp so single tick doesn't overshoot
@@ -330,18 +394,23 @@ function GroundedStep.run(state, input, surface, stats, dt, world, ctx): boolean
 
 	-- Depenetration: sweeps can't see geometry they START inside (a rotation can
 	-- embed a corner; abilities can teleport into walls). While in wall contact,
-	-- push out along the slim probe's contact normals.
+	-- push out along the slim probe's contact normals. Enough passes to fully evict a
+	-- deep embed in one tick -- residual penetration would make NEXT tick's sweep start
+	-- inside the wall and slide straight through it (the repeated-ram clip-through).
 	if state.wallHitFlag or prevWallHitFlag then
-		for _ = 1, 2 do
+		for _ = 1, 4 do
 			local contacts = WallProbe.probe(Vector3.new(newX, state.position.Y, newZ), state.yaw, stats, rcParams)
-			if #contacts == 0 then
+			local pen = WallProbe.maxPenetration(contacts)
+			-- Only correct genuine penetration; resting against the wall (pen ~ 0) is
+			-- left alone so it doesn't get popped off every tick (stutter).
+			if #contacts == 0 or pen <= WALL_EVICT_MIN_PEN then
 				break
 			end
 			local pushDir = pushDirFromContacts(contacts, wallNormal or Vector3.zero)
 			if pushDir.Magnitude < 1e-3 then
 				break
 			end
-			local step = depenetrationStep(contacts, stats)
+			local step = math.min(pen + WALL_EVICT_SKIN, S.WALL_PUSH_MAX_PER_ITER)
 			newX += pushDir.X * step
 			newZ += pushDir.Z * step
 			state.wallPushSource = "depenetrate"
@@ -371,14 +440,34 @@ function GroundedStep.run(state, input, surface, stats, dt, world, ctx): boolean
 		))
 	end
 
-	-- Velocity = horizontal motion projected onto the live velDirAngle. The slide
-	-- snap above preserves slide magnitude; a head-on hit leaves near-zero
-	-- displacement so velocity dies naturally; a clean tick is identity.
-	local horizMove = Vector3.new(totalMove.X, 0, totalMove.Z)
+	-- Velocity = motion projected onto the live velDirAngle. The slide snap above
+	-- preserves slide magnitude; a head-on hit leaves near-zero displacement so velocity
+	-- dies naturally; a clean tick is identity. Project onto the GROUND-PLANE forward
+	-- (velDir tilted onto lastGroundNormal), not the flat horizontal, so climbing a ramp
+	-- measures along-slope speed — the uphill part isn't dropped, which otherwise bled the
+	-- scalar (felt like braking on ramps). Lateral drift is still projected out.
 	local forwardForVelocity = forwardFromYaw(state.velDirAngle)
-	state.velocity = horizMove:Dot(forwardForVelocity) / dt
+	local gn = state.lastGroundNormal
+	local rampForward = forwardForVelocity - gn * forwardForVelocity:Dot(gn)
+	rampForward = if rampForward.Magnitude > 1e-4 then rampForward.Unit else forwardForVelocity
+	state.velocity = totalMove:Dot(rampForward) / dt
 	state.verticalVel = 0
 	state.airHorizontalVel = nil
+
+	-- Own-kart ramp trace (shares the AIR_LOG flag): while on a ramp, show speed + slope +
+	-- Y so the climb speed and the seam Y-follow are visible. Fires EVERY tick over the
+	-- flat->ramp transition (rampTicks 1..8) to catch the "dips then readjusts" glitch,
+	-- else every 6th tick to keep the mid-climb readable.
+	if state.debugOwn == true and state.rampTickCount > 0 and DebugFlags.read("AIR_LOG")
+		and (state.rampTickCount <= 8 or input.tick % 6 == 0)
+	then
+		local slopeDeg = math.deg(math.acos(math.clamp((state.lastGroundNormal or Vector3.yAxis).Y, -1, 1)))
+		local restTarget = (surface.footprintGroundY or surface.groundY or 0) + stats.RestingYOffset
+		print(string.format("[AIR] ON-RAMP v=%.1f slope=%.0f rampTicks=%d posY=%.2f gndY=%.2f restTarget=%.2f dY=%.2f wallHit=%s",
+			state.velocity, slopeDeg, state.rampTickCount, state.position.Y,
+			surface.footprintGroundY or surface.groundY or 0, restTarget, state.position.Y - restTarget,
+			tostring(state.wallHitFlag)))
+	end
 
 	-- Wall bounce: reflective kick when pre-tick velocity had a real approach into
 	-- the wall (slide alone gives no rebound on head-on). Reflection
@@ -394,17 +483,54 @@ function GroundedStep.run(state, input, surface, stats, dt, world, ctx): boolean
 		-- spring (zeta=1: fastest settle, no overshoot/chatter) at fixed dt, so the
 		-- authoritative Body.CFrame.Y is already smooth and spectators inherit it. A
 		-- stud step is absorbed by the spring instead of teleporting Y.
-		local restY = (surface.footprintGroundY or (surface.groundY :: number)) + restingYOffset
-		if math.abs(restY - state.chassisY) > stats.SuspTeleportSnap then
+		local restYRaw = (surface.footprintGroundY or (surface.groundY :: number)) + restingYOffset
+		local justLanded = ctx.prevGrounded == false
+		-- Trend velocity of the ground target: the rate of the RAW sample, HEAVILY smoothed so a
+		-- steady ramp's climb rate survives but a one-tick bump/seam spike does not. Doubles as the
+		-- spring feed-forward below, so the spring tracks a MOVING equilibrium (steady climb = no lag,
+		-- was ~0.5-1 stud dip-on-climb). Clamped so a stale/seam spike can't kick it.
+		local rawRate = if (state.prevRestY and not justLanded) then (restYRaw - state.prevRestY) / dt else 0
+		rawRate = math.clamp(rawRate, -80, 80)
+		state.prevRestY = restYRaw
+		local ffAlpha = 1 - math.exp(-dt / 0.14)
+		state.restYVelSmooth = (state.restYVelSmooth or 0) + (rawRate - (state.restYVelSmooth or 0)) * ffAlpha
+		-- Complementary-filtered spring TARGET — the fix for "body + camera bob up/down on uneven
+		-- ground or a quick collision change". INTEGRATE the trend velocity (a ramp/hill is tracked
+		-- with NO lag, so the body never sinks into the climb) while only SLOWLY correcting toward the
+		-- raw sample, so a high-frequency bump / collision-edge Y jump is REJECTED instead of chased
+		-- into the chassis. The widened visual wheels (WheelAnimator) take up the rejected difference
+		-- = real suspension: wheels compress, body glides. SuspGroundTau is the correction time
+		-- constant (live: workspace "Kart_SuspGroundTau"); higher = stronger bump rejection, and
+		-- because the trend is integrated separately, ramps stay lag-free at any tau. 0 = old raw feel.
+		local groundTau = stats.SuspGroundTau
+		local tauOverride = workspace:GetAttribute("Kart_SuspGroundTau")
+		if typeof(tauOverride) == "number" then
+			groundTau = tauOverride
+		end
+		if justLanded or state.restYSmooth == nil or groundTau <= 0 then
+			state.restYSmooth = restYRaw
+		else
+			local correctAlpha = 1 - math.exp(-dt / groundTau)
+			local s = state.restYSmooth :: number
+			state.restYSmooth = s + (state.restYVelSmooth or 0) * dt + (restYRaw - s) * correctAlpha
+		end
+		local restY = state.restYSmooth :: number
+		-- Teleport check on the RAW rest so a respawn/unstuck snaps instantly (the smoothed
+		-- target would lag and mask the jump).
+		if math.abs(restYRaw - state.chassisY) > stats.SuspTeleportSnap then
 			-- Big delta = teleport/unstuck/respawn — snap, don't spring across it.
-			state.chassisY = restY
+			state.chassisY = restYRaw
 			state.chassisYVel = 0
+			state.restYVelSmooth = 0
+			state.restYSmooth = restYRaw
 		else
 			local omega = 2 * math.pi * stats.SuspFreq
 			local k = omega * omega
 			local c = 2 * omega -- zeta = 1 (critical)
-			-- Semi-implicit Euler (stable for stiff springs at fixed dt).
-			local a = -k * (state.chassisY - restY) - c * state.chassisYVel
+			-- Semi-implicit Euler (stable for stiff springs at fixed dt). Damp against the
+			-- chassis velocity MINUS the rest-height velocity so the tracked equilibrium is a
+			-- moving target, not a static one.
+			local a = -k * (state.chassisY - restY) - c * (state.chassisYVel - (state.restYVelSmooth or 0))
 			state.chassisYVel = state.chassisYVel + a * dt
 			state.chassisY = state.chassisY + state.chassisYVel * dt
 			-- Hard floor: never sink more than SuspMaxPenetration below rest.
@@ -413,11 +539,15 @@ function GroundedStep.run(state, input, surface, stats, dt, world, ctx): boolean
 				state.chassisY = floorY
 				if state.chassisYVel < 0 then state.chassisYVel = 0 end
 			end
-			-- Hard ceiling: on a fast descent the spring lags above the dropping rest
-			-- height; left unbounded the lag crosses SuspTeleportSnap and the branch
-			-- above teleports the body down in chunks. Cap the lag just under that
-			-- threshold so a steep descent tracks smoothly instead.
-			local ceilY = restY + (stats.SuspTeleportSnap - 1)
+			-- Hard ceiling on how far the chassis may lag ABOVE the dropping rest height
+			-- on a fast descent. Capped just under GroundContactEpsilon so the touch test
+			-- keeps reporting grounded -- otherwise the lag crosses the contact threshold,
+			-- the kart flips airborne mid-descent, arcs, and re-lands at the bottom (the
+			-- "bounces up going fast down a ramp" bug). Staying grounded also keeps the
+			-- body glued to the ramp instead of floating up then dropping. Well under
+			-- SuspTeleportSnap, so the teleport escape it originally guarded is untouched.
+			local ceilLag = math.min(stats.GroundContactEpsilon - 0.2, stats.SuspTeleportSnap - 1)
+			local ceilY = restY + ceilLag
 			if state.chassisY > ceilY then
 				state.chassisY = ceilY
 				if state.chassisYVel > 0 then state.chassisYVel = 0 end
@@ -452,10 +582,13 @@ function GroundedStep.run(state, input, surface, stats, dt, world, ctx): boolean
 		state.chassisYVel = 0
 	end
 	state.lastGroundInstance = surface.instance
-	-- Tick-count consecutive ticks on a Ramp-tagged surface so the air-branch
-	-- ramp-launch refuses single-tick blips and fires only on intentional ramps.
-	local onRamp = surface.instance ~= nil
-		and CollectionService:HasTag(surface.instance, RAMP_TAG)
+	state.jumpArc = false -- landed; next takeoff re-decides whether it's a floaty jump
+	-- Tick-count consecutive ticks on a ramp so the air-branch ramp-launch refuses single-tick
+	-- blips. A ramp is a Ramp-tagged surface OR any surface steep enough to be a real ramp
+	-- (>= MinRampAngle) — so UNtagged ramps launch by their slope too, not just tagged ones.
+	local slopeNow = math.acos(math.clamp((state.lastGroundNormal or Vector3.yAxis).Y, -1, 1))
+	local onRamp = (surface.instance ~= nil and CollectionService:HasTag(surface.instance, RAMP_TAG))
+		or slopeNow >= stats.MinRampAngle
 	if onRamp then
 		state.rampTickCount = state.rampTickCount + 1
 	else

@@ -87,82 +87,11 @@ local function placeAuthored(clone: Instance?, holePos: Vector3, parent: Instanc
 	return clone
 end
 
--- Spaghettification: can't non-uniformly scale a physics kart, so clone it (anchored,
--- no scripts), hide the real one locally, and stretch the clone's part spacing toward
--- the hole each frame. stretchT (0..1) = how far it pulls apart.
-local SPAGHETTI_MAX_STRETCH = 4.0
-local SPAGHETTI_START_T = 0.1
-
--- One spaghetti clone per kart on this client. Without this, overlapping black holes (e.g. bots
--- casting on a timer) each clone the same victim and hide the original — then the first to clean up
--- un-hides the real kart while another clone is still up, so you briefly see TWO karts.
-local activeSpaghetti: { [Model]: boolean } = {}
-
-local function makeSpaghetti(kart: Model, holePos: Vector3): ((number) -> (), () -> ())
-	activeSpaghetti[kart] = true
-	local clone = kart:Clone()
-	clone.Name = "_BlackHoleSpaghetti"
-	for _, d in clone:GetDescendants() do
-		if d:IsA("Script") or d:IsA("LocalScript") or d:IsA("ModuleScript") then
-			d:Destroy()
-		end
-	end
-	local clonePivot = clone:GetPivot()
-	local parts: { { p: BasePart, rel: CFrame } } = {}
-	for _, d in clone:GetDescendants() do
-		if d:IsA("BasePart") then
-			d.Anchored = true
-			d.CanCollide = false
-			d.CanQuery = false
-			d.CanTouch = false
-			d.Massless = true
-			table.insert(parts, { p = d, rel = clonePivot:Inverse() * d.CFrame })
-		end
-	end
-	clone.Parent = MatchScene.localVfxParent()
-
-	-- LocalTransparencyModifier never replicates, so this hides only on this client.
-	local hidden: { BasePart } = {}
-	for _, d in kart:GetDescendants() do
-		if d:IsA("BasePart") then
-			d.LocalTransparencyModifier = 1
-			table.insert(hidden, d)
-		end
-	end
-
-	local function update(stretchT: number)
-		if not kart.Parent then return end
-		local pivotCF = kart:GetPivot()
-		local pivotPos = pivotCF.Position
-		local toHole = holePos - pivotPos
-		local axis = if toHole.Magnitude > 1e-3 then toHole.Unit else Vector3.yAxis
-		local stretch = 1 + stretchT * SPAGHETTI_MAX_STRETCH
-		for _, rec in parts do
-			if rec.p.Parent then
-				local baseCF = pivotCF * rec.rel
-				local along = (baseCF.Position - pivotPos):Dot(axis)
-				rec.p.CFrame = baseCF + axis * (along * (stretch - 1))
-			end
-		end
-	end
-
-	local function cleanup()
-		activeSpaghetti[kart] = nil
-		clone:Destroy()
-		for _, d in hidden do
-			if d.Parent then
-				d.LocalTransparencyModifier = 0
-			end
-		end
-	end
-
-	return update, cleanup
-end
-
 return Runtime.compile({
 	Id = "BlackHole",
 	Name = "Black Hole",
 	Icon = "🕳️",
+	Image = "rbxassetid://121319091771472",
 	Description = "Drops a singularity behind you that sucks in racers, then flings them.",
 	Cooldown = 18.0,
 	Shape = "self",
@@ -300,7 +229,6 @@ return Runtime.compile({
 			scope:Add(function()
 				if localKart then localKart:SetAttribute("BlackHoleWarpFov", 0) end
 			end)
-			local spaghettiUpdate: ((number) -> ())? = nil
 			scope:Connect(RunService.RenderStepped, function()
 				local myBody = Karts.getBody(localKart)
 				if not myBody then return end
@@ -312,16 +240,6 @@ return Runtime.compile({
 				cc.Saturation = -0.7 * t
 				if localKart then
 					localKart:SetAttribute("BlackHoleWarpFov", t * CONFIG.DistortMaxFov)
-				end
-				-- Spaghettification: once genuinely caught, swap the kart for a clone that
-				-- elongates toward the hole. Built lazily so it costs nothing until pulled in.
-				if not spaghettiUpdate and localKart and t > SPAGHETTI_START_T and not activeSpaghetti[localKart] then
-					local up, clean = makeSpaghetti(localKart, holePos)
-					spaghettiUpdate = up
-					scope:Add(clean)
-				end
-				if spaghettiUpdate then
-					spaghettiUpdate(t)
 				end
 			end)
 		end
@@ -341,24 +259,26 @@ return Runtime.compile({
 		local pull = CONFIG.SuctionDuration
 		-- The singularity forms AT THE KART (centre), scaled down so the 42-stud RocksEffect fits the
 		-- showroom instead of swallowing the camera.
-		kit.sound("Hum", 0.7)
+		kit.sound("Hum", 1.0)
+		-- Hide the showroom kart for the whole pull so the singularity + the three orbiting mini karts
+		-- own the shot; it fades back in as the horizon collapses. (Fade BEFORE the VFX mounts so the
+		-- singularity's host part isn't caught by the fade.)
+		kit.fade(1, 0.2, pull)
 		-- Play just the BlackHole CORE (its emitters are authored 30-68 studs — full size swallows the
-		-- camera; 0.5 keeps it a big visible singularity right on the kart). RocksEffect debris skipped.
-		if not kit.vfx("BlackHole", "center", pull, 0.5) then
-			kit.orb(Color3.fromRGB(125, 45, 205), { up = 0, size = 4, collapse = true, hold = pull })
-		end
+		-- camera; 0.5 keeps it a big visible singularity). Sit it a bit ABOVE the kart centre so it reads
+		-- as the middle of the orbiting mini karts rather than low on the kart. RocksEffect debris skipped.
+		local cf, size = kart:GetBoundingBox()
+		local LIFT = size.Y * 0.9 -- how far above the kart centre the singularity + the orbit sit
+		kit.vfxAt("BlackHole", CFrame.new(cf.Position + Vector3.new(0, LIFT, 0)), pull, 0.5)
 
-		-- The kart is dragged into the throat: it leans in and is whirled, faster and faster — no
-		-- shrinking, just caught in the pull — then jolts back when the horizon collapses.
-		kit.anim(pull, function(a, el)
-			local lean = math.rad(15) * a
-			local whirl = el * el * 1.6
-			return CFrame.Angles(lean, whirl, math.rad(8) * math.sin(el * 7))
-		end)
+		-- Three mini karts caught in the singularity's orbit, spiralling in as it winds up, then flung
+		-- out when the horizon collapses — the showcase read of what the ability does to a pack. They
+		-- orbit at the SAME lift so the singularity sits in the middle of the pack.
+		kit.orbiters({ count = 3, scale = 0.3, dur = pull, up = LIFT })
 
+		-- Collapse: just the jolt. The authored VFX carries the visuals — no procedural purple
+		-- flash/ring on top of it.
 		task.delay(pull, function()
-			kit.flash(Color3.fromRGB(190, 130, 255), 0.3)
-			kit.ring(Color3.fromRGB(130, 60, 220), CONFIG.LaunchRadius, 2, 0.5)
 			kit.shake(2.6, CONFIG.CollapseDuration + 0.2)
 		end)
 	end,

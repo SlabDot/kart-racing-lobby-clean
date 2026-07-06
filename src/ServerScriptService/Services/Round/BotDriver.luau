@@ -13,8 +13,9 @@
 
 	Two entry points:
 	  • spawnMatch(layer, count, base, checkpoints)         — bot-only isolation match; bots drive now.
-	  • spawnOnPads(layer, pads, from, n, lock, checkpoints) — fill a real Match's start grid; spawn
-	      `lock`ed (parked on the line) until release(layer) is called at GO.
+	  • spawnOnPads(layer, pads, from, n, lock, checkpoints, teamIds?) — fill a real Match's start grid;
+	      spawn `lock`ed (parked on the line) until release(layer) at GO. teamIds[i] sets bot i's TeamId
+	      (else "FFA"), so formatted matches (2v2 …) split into teams on the scoreboard.
 	Self-contained; MatchDebug / Match drive it.
 ]]
 
@@ -36,19 +37,28 @@ local BotDriver = {}
 
 -- Tuning
 local STEER_GAIN = 2.2 -- proportional yaw-error → steer gain (saturates past ~0.45 rad off)
-local REACH = 22 -- studs from a checkpoint before advancing to the next
 local TARGET_SPEED = 42 -- studs/s cruise; throttle releases above it so bots aren't flat-out
 local CAST_EVERY = 3.0 -- seconds floor between bot ability casts (real Cooldown wins if larger)
 local STARTUP_GRACE = 10 -- seconds at the start of a race before bots may cast (no instant-spam)
 local MAX_TICKS_PER_FRAME = 4 -- sim catch-up cap per Heartbeat, mirrors OwnKartView
 local BROADCAST_HZ = 20 -- bot pose stream rate; RemoteKartView interpolates between updates
-local STUCK_TICKS = 90 -- fixed steps (~1.5s) of no progress → skip a waypoint + nudge
-local FALL_BELOW = 90 -- studs under the lowest checkpoint → recover to current waypoint
+local STUCK_TICKS = 60 -- fixed steps (~1s) nose-in-a-wall before we reverse to peel off (no teleport)
+local FALL_BELOW = 150 -- studs under the track before a genuinely-fallen bot is set back on its pad
+
+-- Road-follow sensing: bots drive AHEAD and steer to keep drivable ground under the nose, so they
+-- follow the track continuously (like a real driver) instead of hopping target-to-target.
+local SENSE_LOOKAHEAD = 30 -- studs ahead the feelers probe for road
+local SENSE_FAN_DEGS = { 0, -16, 16, -34, 34, -54, 54, -78, 78 } -- angles off forward; first with road wins
+local SENSE_DROP_TOL = 20 -- |groundY - kartY| within this = drivable; beyond = edge / wall / drop-off
+local SENSE_CAST_UP = 12 -- feeler starts just above road height (below arches/tubes, so overhangs don't read as walls)
+local SENSE_CAST_DOWN = 55
 
 type Bot = {
 	inst: any,
 	layer: string,
 	ownerId: number,
+	kartId: string,
+	teamId: string,
 	abilityId: string?,
 	wp: number,
 	tick: number,
@@ -59,6 +69,11 @@ type Bot = {
 	locked: boolean,
 	lastSend: number,
 	lastSteer: number,
+	sense: RaycastParams?, -- road-sensing feeler filter (excludes the bot's own kart)
+	spawnCF: CFrame?, -- start pose; a genuinely-fallen bot is set back here
+	home: CFrame?, -- set for permanently-parked training dummies; resetDummy snaps back to it
+	lastBcastPos: Vector3?, -- dummies only: last streamed pose, to stream just while moving
+	lastBcastYaw: number?,
 }
 
 local bots: { Bot } = {}
@@ -72,8 +87,8 @@ local castAbilities: { string } = {}
 local ownerCounter = 0
 local stopIfEmpty: () -> () -- forward decl: the Heartbeat (defined below) prunes + calls it
 
--- This match's ordered track waypoints: the passed-in checkpoints (the match's arena instance), the
--- legacy single CurrentMap if none were passed, else a circle around `base`.
+-- The layer's spawn-heading reference + fall plane. Bots STEER by road-sensing (aiSteer), not by
+-- following these — they only give the start grid a down-track facing and set the fall-recover plane.
 local function buildWaypoints(base: Vector3, checkpoints: { Vector3 }?): { Vector3 }
 	local pts: { Vector3 } = {}
 	if checkpoints then
@@ -149,30 +164,52 @@ local function forwardFromYaw(yaw: number): Vector3
 	return Vector3.new(-math.cos(yaw), 0, math.sin(yaw))
 end
 
-local function addBot(layer: string, cf: CFrame, locked: boolean)
+-- Rotate a flat (XZ) direction about Y by `a` radians.
+local function rotateY(v: Vector3, a: number): Vector3
+	local c, s = math.cos(a), math.sin(a)
+	return Vector3.new(v.X * c - v.Z * s, 0, v.X * s + v.Z * c)
+end
+
+-- True if there's drivable ground ~SENSE_LOOKAHEAD studs along `dir`: a downward feeler there hits
+-- something within SENSE_DROP_TOL of the kart's height (flat road / gentle ramp), not a cliff or gap.
+local function roadAhead(pos: Vector3, dir: Vector3, params: RaycastParams?): boolean
+	local probe = pos + dir * SENSE_LOOKAHEAD
+	local hit = workspace:Raycast(probe + Vector3.new(0, SENSE_CAST_UP, 0), Vector3.new(0, -SENSE_CAST_DOWN, 0), params)
+	return hit ~= nil and math.abs(hit.Position.Y - pos.Y) <= SENSE_DROP_TOL
+end
+
+local function addBot(layer: string, cf: CFrame, locked: boolean, teamId: string?, home: CFrame?, kartIdOverride: string?): Bot?
 	if #castAbilities == 0 then
 		castAbilities = resolveCastAbilities()
 	end
 	ownerCounter += 1
 	local ownerId = -(100000 + ownerCounter) -- stable negative id, never a real UserId
-	local kartId = "Kart" .. ((ownerCounter - 1) % 8 + 1)
+	local kartId = kartIdOverride or ("Kart" .. ((ownerCounter - 1) % 8 + 1))
 	local inst = KartService:SpawnBotKart(kartId, cf, {
 		OwnerUserId = ownerId,
 		MatchId = layer,
-		TeamId = "FFA",
+		TeamId = teamId or "FFA",
 		SimBot = true,
+		-- home is dummy-only; flag it pre-parent so the client nameplate can special-case it.
+		IsTrainingDummy = if home ~= nil then true else nil,
 	})
 	if not inst then
-		return
+		return nil
 	end
 	if locked then
 		inst.kartModel:SetAttribute("Parked", true) -- peers' contact resolver ignores it while held
 	end
+	local sense = RaycastParams.new()
+	sense.FilterType = Enum.RaycastFilterType.Exclude
+	sense.IgnoreWater = true
+	sense.FilterDescendantsInstances = { inst.kartModel }
 	local _, yaw = cf:ToOrientation()
-	table.insert(bots, {
+	local bot: Bot = {
 		inst = inst,
 		layer = layer,
 		ownerId = ownerId,
+		kartId = kartId,
+		teamId = teamId or "FFA",
 		abilityId = castAbilities[(#bots % math.max(#castAbilities, 1)) + 1],
 		wp = 1,
 		tick = 0,
@@ -183,52 +220,44 @@ local function addBot(layer: string, cf: CFrame, locked: boolean)
 		locked = locked,
 		lastSend = 0,
 		lastSteer = 0,
-	})
+		sense = sense,
+		spawnCF = cf,
+		home = home,
+	}
+	table.insert(bots, bot)
+	return bot
 end
 
--- Steer (-1..1) that turns the bot toward the current waypoint, advancing it on arrival.
+-- Steer (-1..1) that keeps the kart driving onto road AHEAD: probe a fan of directions off the
+-- current heading and turn toward the first (closest-to-straight) one that still has drivable ground.
+-- No waypoints, no targets — the kart just follows the track under its nose.
 local function aiSteer(b: Bot): number
-	local wps = waypointsByLayer[b.layer]
-	if not wps then
-		return 0
+	local st = b.inst.state
+	local pos = st.position
+	local fwd = forwardFromYaw(st.yaw)
+	local chosen: Vector3? = nil
+	for _, deg in SENSE_FAN_DEGS do
+		local dir = rotateY(fwd, math.rad(deg))
+		if roadAhead(pos, dir, b.sense) then
+			chosen = dir
+			break
+		end
 	end
-	local pos = b.inst.state.position
-	local target = wps[b.wp]
-	local flat = Vector3.new(target.X - pos.X, 0, target.Z - pos.Z)
-	if flat.Magnitude <= REACH then
-		b.wp = (b.wp % #wps) + 1
-		target = wps[b.wp]
-		flat = Vector3.new(target.X - pos.X, 0, target.Z - pos.Z)
+	if not chosen then
+		-- Boxed in (wall/edge every way we look): keep turning the way we last turned to swing out.
+		return if b.lastSteer >= 0 then 1 else -1
 	end
-	local dir = if flat.Magnitude > 0.1 then flat.Unit else b.lastDir
-	b.lastDir = dir
-	-- Sim forward = forwardFromYaw(yaw) = (-cos, 0, sin); the yaw that faces `dir` is atan2(dz, -dx).
-	local desiredYaw = math.atan2(dir.Z, -dir.X)
-	-- The integrator does yaw -= steer*rate*dt, so to turn toward desiredYaw steer = (yaw - desiredYaw).
-	local err = MathUtil.shortestArcDelta(b.inst.state.yaw, desiredYaw)
+	b.lastDir = chosen
+	-- Sim forward = forwardFromYaw(yaw) = (-cos, 0, sin); the yaw facing `dir` is atan2(dz, -dx).
+	local desiredYaw = math.atan2(chosen.Z, -chosen.X)
+	local err = MathUtil.shortestArcDelta(st.yaw, desiredYaw)
 	return math.clamp(err * STEER_GAIN, -1, 1)
 end
 
--- Drop the bot back onto its current waypoint (fell off the track / wedged).
-local function recover(b: Bot)
-	local wps = waypointsByLayer[b.layer]
-	if not wps then
-		return
-	end
-	local st = b.inst.state
-	st.position = wps[b.wp] + Vector3.new(0, 6, 0)
-	st.velocity = 0
-	st.verticalVel = 0
-	st.onGround = false
-	b.stuck = 0
-end
-
--- One fixed sim step for one bot: real Tick.run only — pose write + streaming
--- happen once per Heartbeat in writeBot (a catch-up frame running 2-4 substeps
--- would otherwise PivotTo/stream each one; only the last pose matters). A locked
--- bot still runs the sim but with neutral, braked input — so it ground-snaps and
--- SITS on its pad exactly like a held player (no driving, no drift), instead of
--- hovering frozen at its spawn height.
+-- One fixed sim step for one bot: real Tick.run only — pose write + streaming happen once per
+-- Heartbeat in writeBot. A locked bot runs the sim with neutral, braked input so it ground-snaps and
+-- SITS on its pad like a held player. A racing bot road-follows (aiSteer); if it noses into a wall and
+-- stalls it briefly REVERSES to peel off — never a teleport.
 local function stepBot(b: Bot)
 	local inst = b.inst
 	if not (inst.kartModel.Parent and inst.rootPart.Parent) then
@@ -236,20 +265,46 @@ local function stepBot(b: Bot)
 	end
 	local state = inst.state
 
-	if not b.locked and state.position.Y < (fallYByLayer[b.layer] or -math.huge) then
-		recover(b)
+	-- Genuine fall off the map (usually an ability fling) — set it back on its start pad. Rare: the
+	-- road-sensing keeps bots on the track, so this is a safety net, not per-tick recovery.
+	if not b.locked and b.spawnCF and state.position.Y < (fallYByLayer[b.layer] or -math.huge) then
+		local cf = b.spawnCF :: CFrame
+		local _, yaw = cf:ToOrientation()
+		state.position = cf.Position + Vector3.new(0, 4, 0)
+		state.yaw = yaw
+		state.velDirAngle = yaw
+		state.velocity = 0
+		state.verticalVel = 0
+		state.airHorizontalVel = nil
+		b.stuck = 0
 	end
 
 	local steer = if b.locked then 0 else aiSteer(b)
 	b.lastSteer = steer
 	b.tick += 1
+
+	-- Unwedge without teleporting: after ~STUCK_TICKS of crawling (nose in a wall), reverse for a
+	-- short burst while still steering, which peels the kart off; then try forward again.
+	local reversing = false
+	if not b.locked and math.abs(state.velocity) < 3 then
+		b.stuck += 1
+		if b.stuck >= STUCK_TICKS then
+			reversing = true
+			if b.stuck >= STUCK_TICKS + 24 then
+				b.stuck = 0
+			end
+		end
+	else
+		b.stuck = 0
+	end
+
 	local input = {
 		tick = b.tick,
 		steer = steer,
-		-- Held: fully neutral (no gas/brake/steer) like a locked player — friction + ground-snap hold
-		-- it on the pad. Racing: ease off above the cruise speed. (brake-at-standstill can mean reverse.)
-		throttle = not b.locked and math.abs(state.velocity) < TARGET_SPEED,
-		brake = false,
+		-- Held bots idle. Racing: throttle up to the cruise speed, unless reversing to unwedge
+		-- (brake at a standstill drives the kart backward).
+		throttle = not b.locked and not reversing and math.abs(state.velocity) < TARGET_SPEED,
+		brake = reversing,
 		drift = false,
 		slow = false,
 	}
@@ -260,20 +315,6 @@ local function stepBot(b: Bot)
 	-- Pump server-stamped ability effects (slow/knockback/brakesCut/stun/fling/…) into the bot's state,
 	-- post-tick like OwnKartView does for a player, so bots actually react to abilities used on them.
 	Effects.apply(state, inst.kartModel, inst.stats)
-
-	-- Stuck watchdog (racing only — a held bot is meant to sit still, never skip ahead).
-	if not b.locked and math.abs(state.velocity) < 3 then
-		b.stuck += 1
-		local wps = waypointsByLayer[b.layer]
-		if b.stuck >= STUCK_TICKS and wps then
-			b.wp = (b.wp % #wps) + 1
-			state.velocity = 12
-			state.velDirAngle = state.yaw
-			b.stuck = 0
-		end
-	else
-		b.stuck = 0
-	end
 end
 
 -- Per-Heartbeat pose write + throttled stream, after all of this frame's substeps.
@@ -294,11 +335,26 @@ local function writeBot(b: Bot, remote: any, now: number)
 	model:SetAttribute("DriftTier", state.driftTier)
 
 	-- Stream pose so every client's RemoteKartView interpolates it (the exact shape the kart
-	-- owner's client sends in KartService/Net/Inbound), throttled to BROADCAST_HZ.
-	if remote and now - b.lastSend >= 1 / BROADCAST_HZ then
-		b.lastSend = now
-		b.seq += 1
-		remote:FireAllClients(b.ownerId, state.position, state.yaw, state.velocity, b.lastSteer, state.collidedThisTick, b.seq, now)
+	-- owner's client sends in KartService/Net/Inbound). Match bots throttle to BROADCAST_HZ.
+	-- Parked DUMMIES instead stream every frame WHILE they move (so a knock reads smoothly, not
+	-- at a laggy 20Hz) and go silent once settled — no bandwidth, and nothing hits "no
+	-- OnClientEvent" while they sit; RemoteKartView just holds the last pose.
+	if remote then
+		if b.home ~= nil then
+			local moved = b.lastBcastPos == nil
+				or (state.position - b.lastBcastPos).Magnitude > 0.03
+				or math.abs(state.yaw - (b.lastBcastYaw or state.yaw)) > 0.004
+			if moved then
+				b.lastBcastPos = state.position
+				b.lastBcastYaw = state.yaw
+				b.seq += 1
+				remote:FireAllClients(b.ownerId, state.position, state.yaw, state.velocity, b.lastSteer, state.collidedThisTick, b.seq, now)
+			end
+		elseif now - b.lastSend >= 1 / BROADCAST_HZ then
+			b.lastSend = now
+			b.seq += 1
+			remote:FireAllClients(b.ownerId, state.position, state.yaw, state.velocity, b.lastSteer, state.collidedThisTick, b.seq, now)
+		end
 	end
 end
 
@@ -427,7 +483,7 @@ end
 
 -- Fill a real Match's start grid: spawn up to `count` bots on pads[from], pads[from+1], … keeping
 -- each pad's orientation (down the track), `lock`ed on the line until release(layer). Returns count.
-function BotDriver.spawnOnPads(layer: string, pads: { BasePart }, fromIndex: number, count: number, lock: boolean, checkpoints: { Vector3 }?): number
+function BotDriver.spawnOnPads(layer: string, pads: { BasePart }, fromIndex: number, count: number, lock: boolean, checkpoints: { Vector3 }?, teamIds: { string }?): number
 	if #pads > 0 then
 		ensureWaypoints(layer, pads[1].Position, checkpoints)
 	end
@@ -461,7 +517,7 @@ function BotDriver.spawnOnPads(layer: string, pads: { BasePart }, fromIndex: num
 		else
 			cf = pad.CFrame + Vector3.new(0, pad.Size.Y / 2 + 3, 0)
 		end
-		addBot(layer, cf, lock)
+		addBot(layer, cf, lock, teamIds and teamIds[i + 1])
 		spawned += 1
 	end
 	ensureRunning()
@@ -482,8 +538,96 @@ function BotDriver.release(layer: string)
 	end
 end
 
+-- Training test DUMMIES: permanently-locked bots that hold a HOME pose. A locked bot already runs
+-- the sim + Effects.apply every step, so it sits still yet reacts to abilities cast on it
+-- (knockback/fling/slow/…); it never drives, casts, or releases. TrainingDummyService places them
+-- (layer "" = the free-roam Lobby scene, so training players share their layer and can target them)
+-- and calls resetDummy once a dummy's been knocked around or abandoned. Returns the kart Models.
+function BotDriver.spawnDummies(specs: { { cf: CFrame, kartId: string? } }): { { model: Model, home: CFrame } }
+	ensureRunning()
+	local out: { { model: Model, home: CFrame } } = {}
+	for _, s in specs do
+		local bot = addBot("", s.cf, true, "FFA", s.cf, s.kartId)
+		if bot then
+			-- Locked (neutral input, no driving) but NOT parked: clear the contact-ignore flag so
+			-- players physically collide with the dummies instead of driving through them.
+			bot.inst.kartModel:SetAttribute("Parked", nil)
+			table.insert(out, { model = bot.inst.kartModel, home = s.cf })
+		end
+	end
+	return out
+end
+
+-- Wipe every stamped effect and snap a dummy back to its home pose at rest.
+function BotDriver.resetDummy(ownerId: number)
+	for _, b in bots do
+		if b.ownerId == ownerId and b.home then
+			local st = b.inst.state
+			local _, yaw = b.home:ToOrientation()
+			st.position = b.home.Position
+			st.yaw = yaw
+			st.velDirAngle = yaw
+			st.velocity = 0
+			st.verticalVel = 0
+			st.airHorizontalVel = nil
+			st.boostTimer = 0
+			st.boostMagnitude = 0
+			st.onGround = false
+			Effects.clear(b.inst.kartModel) -- every kind + its onClear (e.g. NoCollide group restore)
+			b.inst.kartModel:SetAttribute("ShieldActive", nil)
+			return
+		end
+	end
+end
+
+-- Shove a dummy along `dir` at `speed` studs/sec (a ram from a player kart). We drive the sim's
+-- OWN velocity + travel direction so the grounded integrator carries it (a direct position nudge
+-- gets re-settled by ground-snap/collide-slide); neutral-input drag then coasts it to a stop when
+-- the push ends. Only raises speed, so it won't fight a faster shove already in progress.
+function BotDriver.pushDummy(ownerId: number, dir: Vector3, speed: number)
+	for _, b in bots do
+		if b.ownerId == ownerId and b.home then
+			local flat = Vector3.new(dir.X, 0, dir.Z)
+			if flat.Magnitude > 1e-3 then
+				local u = flat.Unit
+				local st = b.inst.state
+				st.velDirAngle = math.atan2(u.Z, -u.X) -- sim forward = (-cos, 0, sin)
+				if (st.velocity or 0) < speed then
+					st.velocity = speed
+				end
+			end
+			return
+		end
+	end
+end
+
+function BotDriver.despawnDummy(ownerId: number)
+	local kept: { Bot } = {}
+	for _, b in bots do
+		if b.ownerId == ownerId then
+			KartService:DestroyBotKart(b.inst)
+		else
+			table.insert(kept, b)
+		end
+	end
+	bots = kept
+	stopIfEmpty()
+end
+
 function BotDriver.count(): number
 	return #bots
+end
+
+-- The racer bots on `layer` (training dummies, which carry a `home`, excluded), for the end-of-race
+-- scoreboard. Bots aren't lap-tracked, so callers rank them after the human finishers.
+function BotDriver.roster(layer: string): { { ownerId: number, kartId: string, teamId: string } }
+	local out = {}
+	for _, b in bots do
+		if b.layer == layer and not b.home then
+			table.insert(out, { ownerId = b.ownerId, kartId = b.kartId, teamId = b.teamId })
+		end
+	end
+	return out
 end
 
 function stopIfEmpty()

@@ -23,10 +23,11 @@ local DataService = require(script.Parent.Parent.DataService)
 local Config = require(script.Parent.Config)
 local KartConfigs = require(Shared.Kart.Config.KartConfigs)
 
--- Base karts every player owns for free (the post-vote selection phase lets them
--- pick any of these). Backfilled on profile load so pre-roster save files (which
--- only had "Default") can still select the new karts. "Default" is the spawn backup.
-local BASE_KARTS = { "Kart1", "Kart2", "Kart3", "Kart4", "Kart5", "Kart6", "Kart7", "Kart8", "Default" }
+-- Karts every player owns for free. Only Kart5 is free now; every other kart is bought
+-- in the Kart showcase shop. Backfilled on profile load so a save that never had Kart5
+-- still gets it. "Default" is the spawn backup. NOTE: this only ADDS — a profile that
+-- already owns extra karts (e.g. from the old all-free grant) keeps them until reset.
+local BASE_KARTS = { "Kart5", "Default" }
 
 local CollisionGroups = require(script.Parent.Physics.Groups)
 local DriverMount = require(script.Parent.Lifecycle.DriverMount)
@@ -315,6 +316,14 @@ function KartService:Start()
 		if not DataService:GetProfile(player) then return end
 		local owned = DataService:Get(player, "OwnedKarts")
 		if type(owned) ~= "table" then owned = {} end
+		-- One-time reset: the old build granted every kart free. Strip a legacy profile back to the base
+		-- set ONCE (marked by KartOwnershipResetV1) so only Kart5 is owned; purchases after this persist.
+		if DataService:Get(player, "KartOwnershipResetV1") ~= true then
+			DataService:Set(player, "OwnedKarts", table.clone(BASE_KARTS))
+			DataService:Set(player, "EquippedKart", "Kart5")
+			DataService:Set(player, "KartOwnershipResetV1", true)
+			return
+		end
 		local changed = false
 		for _, id in BASE_KARTS do
 			if not table.find(owned, id) then
@@ -327,7 +336,7 @@ function KartService:Start()
 		end
 		local equipped = DataService:Get(player, "EquippedKart")
 		if type(equipped) ~= "string" or not KartConfigs.exists(equipped) or not table.find(owned, equipped) then
-			DataService:Set(player, "EquippedKart", "Kart1")
+			DataService:Set(player, "EquippedKart", "Kart5")
 		end
 	end
 	DataService.ProfileLoaded:Connect(ensureBaseKarts)

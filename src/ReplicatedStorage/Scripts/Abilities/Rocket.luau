@@ -29,9 +29,7 @@ return Runtime.compile({
 			task.delay(i * 0.45, function()
 				kit.sound("Launch", 0.7)
 				kit.lean(-6, 0, 0.05, 0.05) -- recoil kick
-				if not kit.flyModel(C.AmmoModelPath, { dist = 55, dur = 0.5, boom = "RocketExplosion", yaw = C.AmmoYawOffsetDeg }) then
-					kit.projectile(C.MissileColor, { size = Vector3.new(1, 1, 2.8), boom = 8, dist = 55 })
-				end
+				kit.flyModel(C.AmmoModelPath, { dist = 55, dur = 0.5, boom = "RocketExplosion", yaw = C.AmmoYawOffsetDeg })
 				task.delay(0.5, function()
 					kit.sound("Boom", 0.9)
 				end)

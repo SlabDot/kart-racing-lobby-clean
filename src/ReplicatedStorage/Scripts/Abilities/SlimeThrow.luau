@@ -118,6 +118,7 @@ return Runtime.compile({
 	Disabled = true, -- parked: not in active roster
 	Name = "Slime Throw",
 	Icon = "🟢",
+	Image = "rbxassetid://107725268979851",
 	Description = "Launches sticky slime onto the nearest opponent's screen, obscuring their vision.",
 	Cooldown = 10.0,
 	Shape = "nearest",

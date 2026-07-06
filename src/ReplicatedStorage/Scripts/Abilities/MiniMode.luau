@@ -27,6 +27,7 @@ return Runtime.compile({
 	Id = "MiniMode",
 	Name = "Mini Mode",
 	Icon = "🤏",
+	Image = "rbxassetid://115180367627456",
 	Description = "Shrinks the kart, rider, and hitbox — harder to hit, easier to slip through gaps.",
 	Cooldown = 1.0,
 	Shape = "self",

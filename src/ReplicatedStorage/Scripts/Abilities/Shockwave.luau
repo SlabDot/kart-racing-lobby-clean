@@ -75,6 +75,7 @@ return Runtime.compile({
 	Disabled = true, -- parked: not in active roster
 	Name = "Shockwave",
 	Icon = "🟣",
+	Image = "rbxassetid://105331607437876",
 	Description = "Burst of purple energy that flings nearby karts off-course.",
 	Cooldown = 8.0,
 

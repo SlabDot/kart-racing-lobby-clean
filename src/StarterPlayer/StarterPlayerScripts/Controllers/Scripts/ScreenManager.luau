@@ -10,15 +10,23 @@
 	queued — so rapid phase changes can't overlap. A small screen state machine.
 ]]
 
-local TweenService = game:GetService("TweenService")
 local Players = game:GetService("Players")
 
-local REVEAL = 0.2 -- seconds to fade the cover back out (the visible part of the transition)
+local spr = require(script.Parent:WaitForChild("spr"))
+local UIAnim = require(script.Parent:WaitForChild("UIAnim"))
+
 local COVER = Color3.fromRGB(8, 9, 13) -- matches the dark selector/loading backdrops
+-- The cover fades out on a spring (damping ~1 = no overshoot, just a smooth accelerating reveal).
+local REVEAL_DAMPING = 1
+local REVEAL_FREQ = 6.5
+local REVEAL_TIMEOUT = 1 -- safety cap so a wedged spring can't strand a transition
 
 local ScreenManager = {}
 
+-- A screen registers a setVisible callback and, optionally, its root GuiObject so we can pop its
+-- content in as the cover clears (the crossfade + a little scale settle instead of a flat swap).
 local screens: { [string]: (visible: boolean) -> () } = {}
+local roots: { [string]: GuiObject } = {}
 local currentId: string? = nil
 local overlay: Frame? = nil
 local transitioning = false
@@ -46,8 +54,11 @@ local function ensureOverlay(): Frame?
 	return f
 end
 
-function ScreenManager.register(id: string, setVisible: (visible: boolean) -> ())
+function ScreenManager.register(id: string, setVisible: (visible: boolean) -> (), root: GuiObject?)
 	screens[id] = setVisible
+	if root then
+		roots[id] = root
+	end
 	setVisible(false) -- managed screens start hidden
 end
 
@@ -56,17 +67,31 @@ local function applyActive(id: string?)
 		setVisible(sid == id)
 	end
 	currentId = id
+	-- Pop the newly-active screen's content in as the cover clears, so it settles into place
+	-- instead of hard-cutting on.
+	local root = id and roots[id]
+	if root then
+		UIAnim.punch(root, 1.03)
+	end
 end
 
 local function runTransition(target: string?)
 	transitioning = true
 	local ov = ensureOverlay()
 	if ov then
+		spr.stop(ov, "BackgroundTransparency")
 		ov.BackgroundTransparency = 0 -- INSTANT cover: hides a spawning character/world immediately
 		applyActive(target) -- swap behind the opaque cover
 		task.wait() -- let the new screen render a frame before revealing
-		TweenService:Create(ov, TweenInfo.new(REVEAL, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), { BackgroundTransparency = 1 }):Play()
-		task.wait(REVEAL)
+		local revealed = false
+		spr.completed(ov, function()
+			revealed = true
+		end)
+		spr.target(ov, REVEAL_DAMPING, REVEAL_FREQ, { BackgroundTransparency = 1 })
+		local t0 = os.clock()
+		while not revealed and os.clock() - t0 < REVEAL_TIMEOUT do
+			task.wait()
+		end
 	else
 		applyActive(target) -- no overlay (no PlayerGui yet): plain swap
 	end

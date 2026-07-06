@@ -15,12 +15,19 @@ local KartConfigs = require(script.Parent.Parent.Parent.Config.KartConfigs)
 local SurfaceMaterials = require(script.Parent.SurfaceMaterials)
 local MathUtil = require(script.Parent.Parent.Parent.Util.MathUtil)
 local WallClassify = require(script.Parent.Parent.Wall.WallClassify)
+local SimViz = require(script.Parent.Parent.Wall.SimViz)
 
 local ROAD_SURFACE_TAG = "RoadSurface"
 
 -- Wheel raycast offset as a fraction of body half-extent (inset so a wheel
 -- hanging off an edge still hits something).
 local WHEEL_RATIO = 0.7
+
+-- Obstacle ride-up runs only on roughly-flat ground (normal.Y above this ≈ slope
+-- under ~32°). It's a flat-track feature (crates on the road); on a steep ramp the
+-- plane fit divides by a tiny normal.Y, amplifying surface noise into a phantom
+-- "obstacle" and popping the kart. Ramps are already a known slope -- skip it there.
+local OBSTACLE_MIN_GROUND_NY = 0.85
 
 local SurfaceFollow = {}
 
@@ -356,7 +363,77 @@ function SurfaceFollow.sampleSuspension(
 		if n.Y < 0 then n = -n end
 		groundNormal = if n.Magnitude > 1e-3 then n.Unit else nil
 	elseif liveCount == 2 then
-		partialHit = true -- unreliable plane; caller holds previous smoothNormal
+		-- Two wheels supported, two hanging off (straddling a ledge / cresting a
+		-- ridge). A plane through 2 points is underdetermined, so rather than hold
+		-- the previous normal -- which leaves the kart visually flat while half off
+		-- the edge -- synthesize a lean toward the unsupported pair: the horizontal
+		-- component of a ground normal points toward the LOW side, so aiming it at
+		-- the missing wheels rolls/pitches the chassis into the drop, matching what
+		-- the 4-wheel path renders for the same slope. Diagonal support (FL+BR /
+		-- FR+BL) sums to zero -> no lean direction, so hold the previous normal.
+		local dx, dz = 0, 0
+		for i = 1, 4 do
+			if not liveHits[i] then
+				dx += offsets[i].X
+				dz += offsets[i].Z
+			end
+		end
+		local dropMag = math.sqrt(dx * dx + dz * dz)
+		if dropMag > 1e-3 then
+			local lean = stats.TwoWheelLeanRad
+			local s = math.sin(lean) / dropMag
+			groundNormal = Vector3.new(dx * s, math.cos(lean), dz * s).Unit
+		else
+			partialHit = true -- diagonal support: hold previous smoothNormal
+		end
+	end
+
+	-- Sub-climb obstacle ride-up. The wall sweep deliberately ignores anything below
+	-- STEP_CLIMB_HEIGHT (curbs/seams), and the 4 corner rays can straddle a small prop
+	-- entirely, so a crate sitting between the wheels would be driven straight through.
+	-- Sample an inner grid; if a point pokes above the fitted wheel plane by more than
+	-- ground noise, lift the whole footprint so the chassis climbs onto it and rests on
+	-- top (driving off = the grid clears and the footprint springs back down). Clamped
+	-- to STEP_CLIMB_HEIGHT: anything taller is a wall the sweep already blocks, not
+	-- something to mount. Needs a real plane (>= 3 live corners); the synthesized
+	-- 2-wheel lean isn't a measured surface, so skip it there.
+	if groundNormal and liveCount >= 3 and groundNormal.Y > OBSTACLE_MIN_GROUND_NY then
+		local cx, cy, cz, cn = 0, 0, 0, 0
+		for i = 1, 4 do
+			if livePos[i] then
+				local p = livePos[i] :: Vector3
+				cx += p.X; cy += p.Y; cz += p.Z; cn += 1
+			end
+		end
+		cx /= cn; cy /= cn; cz /= cn
+		local N = groundNormal
+		local obstacleOffsets = {
+			Vector3.zero,
+			fwd * halfL,
+			-fwd * halfL,
+			-rightDir * halfW,
+			rightDir * halfW,
+		}
+		local vizOn = SimViz.enabled()
+		local maxExcess = 0
+		for _, off in obstacleOffsets do
+			local q = castAt(rootPosition + off)
+			if q then
+				local p = q.Position
+				local planeY = cy - (N.X * (p.X - cx) + N.Z * (p.Z - cz)) / N.Y
+				local excess = p.Y - planeY
+				if excess > maxExcess then maxExcess = excess end
+				if vizOn then
+					local hot = excess > stats.ObstacleClearMinHeight
+					SimViz.arrow(p, Vector3.new(0, math.max(excess, 0.3), 0),
+						if hot then SimViz.WALL else SimViz.WALKABLE,
+						string.format("obst +%.2f", excess))
+				end
+			end
+		end
+		if maxExcess > stats.ObstacleClearMinHeight then
+			footprintGroundY += math.min(maxExcess, WallClassify.STEP_CLIMB_HEIGHT)
+		end
 	end
 
 	-- Touch test against the CURRENT footprint (not look-ahead) so a crest/ledge

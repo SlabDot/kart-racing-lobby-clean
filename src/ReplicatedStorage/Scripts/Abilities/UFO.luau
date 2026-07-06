@@ -117,6 +117,7 @@ return {
 	Disabled = true, -- parked: out of the active roster (see Abilities/init.luau)
 	Name = "UFO",
 	Icon = "🛸",
+	Image = "rbxassetid://132361134055236",
 	Description = "Call down a saucer that beams up nearby enemies — they float helpless with no traction for a few seconds.",
 	Cooldown = CONFIG.Cooldown,
 	Config = CONFIG,

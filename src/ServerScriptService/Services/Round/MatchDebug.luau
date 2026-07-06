@@ -215,6 +215,72 @@ function MatchDebug.clearSim()
 	print("[MatchDebug] sim cleared")
 end
 
+-- FORMATTED MATCHMAKING (2v2 / 3v3 / 5v5 / ffa / 1v1v1 …) -------------------
+
+-- Parse a format token into a list of team sizes (nil = unrecognized):
+--   "1v1","2v2","3v3","5v5","1v1v1","2v2v2" → the v-separated sizes;
+--   "ffa" / "ffaN" → N one-player teams (default 6).
+function MatchDebug.parseFormat(token: string): { number }?
+	local s = string.lower(token)
+	local ffaN = string.match(s, "^ffa(%d*)$")
+	if ffaN then
+		local n = tonumber(ffaN) or 6
+		local sizes = {}
+		for _ = 1, math.max(2, n) do
+			table.insert(sizes, 1)
+		end
+		return sizes
+	end
+	local sizes = {}
+	for part in string.gmatch(s, "[^v]+") do
+		local n = tonumber(part)
+		if not n or n < 1 or n ~= math.floor(n) then
+			return nil
+		end
+		table.insert(sizes, n)
+	end
+	if #sizes < 2 then
+		return nil -- need at least two sides (1v1, 2v2, …)
+	end
+	return sizes
+end
+
+function MatchDebug.formatName(sizes: { number }): string
+	return table.concat(sizes, "v")
+end
+
+-- Start a REAL match in the given format: you take one slot on team 1; bots fill the rest and are
+-- assigned to teams so the scoreboard shows the right split (exactly 2 teams → team board; anything
+-- else → the solo/FFA board).
+function MatchDebug.matchmakeFormat(who: Player, sizes: { number }): string?
+	MatchDebug.clearSim()
+	local MatchManager = require(script.Parent.MatchManager)
+
+	local botTeamIds: { string } = {}
+	for t, sz in sizes do
+		local need = if t == 1 then sz - 1 else sz -- team 1 already has the human
+		for _ = 1, need do
+			table.insert(botTeamIds, "T" .. t)
+		end
+	end
+
+	local id = MatchManager:Begin({
+		players = { who },
+		teams = { { who.UserId } },
+		bots = #botTeamIds,
+		botTeamIds = botTeamIds,
+	})
+	if not id then
+		warn("[MatchDebug] could not start a formatted match (no map / at capacity / already in a match)")
+		return nil
+	end
+	print(string.format(
+		"[MatchDebug] %s in %s match %q — %d team(s), %d bot(s)",
+		who.Name, MatchDebug.formatName(sizes), id, #sizes, #botTeamIds
+	))
+	return id
+end
+
 -- REAL MATCHES (need real drivers) ------------------------------------------
 -- Karts are client-driven, so a moving racer must be a real connected player. Use Studio's Test tab
 -- → "Clients and Server" with 2-3 players, then startSplit() for the true multi-match test.

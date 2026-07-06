@@ -16,9 +16,11 @@
 ]]
 
 local MatchmakingConfig = {
-	-- This place IS the match place (reserved instances host matches). Set a different id only for a
-	-- separate round-system place; set 0 to force lobby-only / in-lobby matchmaking.
-	MatchPlaceId = game.PlaceId,
+	-- Lobby-only: this place never hosts the round loop, so a normal join always lands in the lobby
+	-- (RoundService is gated off IsMatchPlace) and a full party runs its match in-lobby via
+	-- MatchManager arenas instead of being teleported. Point at a real PlaceId to re-enable the
+	-- reserved-server flow (this place, or a separate round-system place).
+	MatchPlaceId = 0,
 }
 
 -- True only when THIS running place IS the configured match place (so its PlaceId matches).

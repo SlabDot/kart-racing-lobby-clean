@@ -39,9 +39,11 @@ end
 -- LIFT_STUDS: instant nudge so the next surface raycast reads airborne (else the grounded
 -- branch zeroes verticalVel and eats the launch). Must clear GroundContactEpsilon (1.5) with margin.
 local LIFT_STUDS = 4.0
-local VERTICAL_IMPULSE = 40
+-- Higher launch + weaker gravity + longer cap = "more up, floats longer". apex ~= impulse^2 /
+-- (2*175*GRAVITY_SCALE); FLOAT_DURATION caps the hang so raising it lets the taller arc play out.
+local VERTICAL_IMPULSE = 44
 local FLOAT_DURATION = 6.0
-local GRAVITY_SCALE = 0.22
+local GRAVITY_SCALE = 0.13
 -- CAMERA_RETURN_DELAY > BALLOON_FADE_TIME so balloons are gone before the camera moves.
 local BALLOON_FADE_TIME = 0.35
 local CAMERA_RETURN_DELAY = 0.6
@@ -118,76 +120,43 @@ local function pivotAligningTie(currentPivot: CFrame, tie: Attachment?, mountCF:
 end
 
 
--- Balloon liveliness: a pure-rotation pendulum about the tie (no vertical bob, which would
--- lift the tie off the mount). Idle rock + a velocity-reactive lean.
+-- Balloon liveliness: a tie pendulum (rock/sway/swivel) + a gentle vertical BOB so the bunch visibly
+-- floats up and down like real balloons, plus a velocity-reactive lean so it reacts to steering.
 local TWO_PI = math.pi * 2
-local IDLE_ROCK_RAD = math.rad(7) -- resting side-to-side rock (roll) amplitude
-local IDLE_BOB_RAD = math.rad(4) -- resting fore/aft sway (pitch) amplitude
-local IDLE_YAW_RAD = math.rad(5) -- gentle swivel so the bunch isn't stiff
+local IDLE_ROCK_RAD = math.rad(10) -- resting side-to-side rock (roll) amplitude
+local IDLE_BOB_RAD = math.rad(6) -- resting fore/aft sway (pitch) amplitude
+local IDLE_YAW_RAD = math.rad(7) -- gentle swivel so the bunch isn't stiff
 local IDLE_FREQ_A_HZ = 0.6 -- desynced frequencies so the float never visibly loops
 local IDLE_FREQ_B_HZ = 0.95
 local IDLE_FREQ_C_HZ = 0.5
 local IDLE_FREQ_D_HZ = 0.37
-local LEAN_RAD_PER_STUD = math.rad(0.28) -- reactive lean per stud/s of kart speed
-local LEAN_MAX_RAD = math.rad(22) -- cap so a fast launch doesn't fold it flat
-local LEAN_TAU = 0.16 -- lean smoothing; higher = lazier, more pendulum-y
+-- Vertical buoyancy bob (Y): the "up/down like balloons" read. Two desynced sines (a slow float + a
+-- quick jiggle) so it feels alive, never a rigid loop.
+local BOB_STUDS = 0.5
+local BOB_FREQ_HZ = 0.7
+local BOB2_STUDS = 0.12
+local BOB2_FREQ_HZ = 1.5
+local LEAN_RAD_PER_STUD = math.rad(0.42) -- reactive lean per stud/s of kart speed (steering swings it out)
+local LEAN_MAX_RAD = math.rad(30) -- cap so a fast launch doesn't fold it flat
+local LEAN_TAU = 0.13 -- lean smoothing; higher = lazier, more pendulum-y (snappier = more reactive)
+-- Vertical-velocity lag: on launch the balloons get left BELOW the kart (droop + tip back), then catch
+-- up and overshoot as it falls. This is what sells them as physical, buoyant props.
+local VERT_LAG_PER_STUD = 0.014 -- studs of droop/rise per stud/s of the kart's vertical speed
+local VERT_LAG_MAX = 2.0 -- cap so a big launch doesn't rip the bunch off the mount
+local VERT_PITCH_PER_STUD = math.rad(0.16) -- tip back while rising, forward while falling
+local VERT_PITCH_MAX = math.rad(20)
+local VERT_TAU = 0.13 -- springy catch-up smoothing
+-- Per-balloon jostle: each balloon swings about the shared tie on its OWN phase (so the bunch fans and
+-- crosses instead of moving as a block), and a soft push-apart makes crowded balloons shove each other.
+local BALLOON_SWING_RAD = math.rad(6) -- how far each balloon fans out from the bunch centre
+local BALLOON_SWING_FREQ = 0.5
+local SEP_RADIUS = 2.0 -- balloon heads closer than this push apart
+local SEP_PUSH = 0.25 -- studs of shove per stud of overlap (summed over neighbours)
+local SEP_MAX = 0.7 -- cap the shove so they don't fling apart
+local SEP_TAU = 0.28 -- springy settle after a shove (higher = lazier)
 
--- Welds every part into a rigid bunch around `root`, then joints it to `body` with a
--- Motor6D pivoting at `tieCF`; animating motor.Transform swings the bunch. Motor6D
--- composes against the live body CFrame each frame, so the bunch stays glued.
-local function jointAssemblyToBody(body: BasePart, root: BasePart, parts: { BasePart }, tieCF: CFrame): Motor6D
-	for _, p in parts do
-		p.Anchored = false
-		if p ~= root then
-			local w = Instance.new("WeldConstraint")
-			w.Part0 = root
-			w.Part1 = p
-			w.Parent = p
-		end
-	end
-	local motor = Instance.new("Motor6D")
-	motor.Name = "BalloonMotor"
-	motor.Part0 = body
-	motor.Part1 = root
-	motor.C0 = body.CFrame:Inverse() * tieCF
-	motor.C1 = root.CFrame:Inverse() * tieCF
-	motor.Parent = root
-	return motor
-end
-
--- Per-client RenderStepped sway until `deadline`. Derives velocity from body motion
--- (no KartState dependency) into a smoothed pendulum lean over the idle rock.
-local function animateAssembly(body: BasePart, motor: Motor6D, deadline: number)
-	local t = 0
-	local leanFB, leanLR = 0, 0 -- smoothed forward/back and left/right lean
-	local prevPos = body.Position
-	local conn: RBXScriptConnection
-	conn = RunService.RenderStepped:Connect(function(dt)
-		if (not body.Parent) or (not motor.Parent) or os.clock() >= deadline then
-			conn:Disconnect()
-			return
-		end
-		t += dt
-		local pos = body.Position
-		local worldVel = (pos - prevPos) / math.max(dt, 1e-3)
-		prevPos = pos
-		local localVel = body.CFrame:VectorToObjectSpace(worldVel)
-		-- Rotate about the tie: Z tilt = fore/back, X tilt = side-to-side. Body forward = -X,
-		-- so negate localVel.X so accelerating forward leans the bunch BACK, not over the kart.
-		local targetFB = math.clamp(-localVel.X * LEAN_RAD_PER_STUD, -LEAN_MAX_RAD, LEAN_MAX_RAD)
-		local targetLR = math.clamp(localVel.Z * LEAN_RAD_PER_STUD, -LEAN_MAX_RAD, LEAN_MAX_RAD)
-		local a = MathUtil.expAlpha(dt, LEAN_TAU)
-		leanFB += (targetFB - leanFB) * a
-		leanLR += (targetLR - leanLR) * a
-		-- Idle float: rock (roll) + fore/aft sway (pitch) + swivel (yaw), all desynced so it never loops.
-		local idleLR = (math.sin(t * IDLE_FREQ_A_HZ * TWO_PI) * 0.7
-			+ math.sin(t * IDLE_FREQ_B_HZ * TWO_PI + 1.3) * 0.3) * IDLE_ROCK_RAD
-		local idleFB = math.sin(t * IDLE_FREQ_C_HZ * TWO_PI + 0.6) * IDLE_BOB_RAD
-		local idleYaw = math.sin(t * IDLE_FREQ_D_HZ * TWO_PI) * IDLE_YAW_RAD
-		-- Tie frame: X = side axis (pitch), Z = forward axis (roll), Y = up (yaw).
-		motor.Transform = CFrame.Angles(leanFB + idleFB, idleYaw, leanLR + idleLR)
-	end)
-end
+-- The interactive rig (buildInteractiveRig / animateInteractive) is defined below the unit helpers
+-- (isTail / buildPopUnits) since it splits the bunch into per-balloon units.
 
 local function buildFloatTrail(body: BasePart): Instance
 	local att = Instance.new("Attachment")
@@ -480,10 +449,145 @@ local function mountSustainedVfx(name: string, body: BasePart, skinId: string?):
 	end
 end
 
+type Balloon = { head: BasePart, restLocal: CFrame, phase: number, sep: Vector3, cf: CFrame? }
+
+-- Anchor the tie hub (`root`, driven by the body sway) and split the rest into INDEPENDENTLY-driven
+-- balloons: weld each unit's parts to its head, anchor the head, record its rest pose vs the tie. A unit
+-- with no balloon head (loose strings) rides the hub. We drive by CFrame (not Motor6D.Transform, which
+-- needs an Animator the kart body lacks). Returns the hub constants + the balloon list.
+local function buildInteractiveRig(body: BasePart, root: BasePart, units: { { BasePart } }, tieCF: CFrame): (CFrame, CFrame, { Balloon })
+	root.Anchored = true
+	root.Name = "BalloonRoot"
+	local tieLocalToBody = body.CFrame:Inverse() * tieCF
+	local rootLocalToTie = tieCF:Inverse() * root.CFrame
+
+	local balloons: { Balloon } = {}
+	for i, unit in units do
+		local head: BasePart? = nil
+		for _, p in unit do
+			if p ~= root and not isTail(p) then
+				head = p
+				break
+			end
+		end
+		if head then
+			head.Anchored = true
+			for _, p in unit do
+				if p ~= root and p ~= head then
+					p.Anchored = false
+					local w = Instance.new("WeldConstraint")
+					w.Part0 = head
+					w.Part1 = p
+					w.Parent = p
+				end
+			end
+			table.insert(balloons, {
+				head = head,
+				restLocal = tieCF:Inverse() * head.CFrame,
+				phase = i * 1.7, -- desync each balloon so the bunch never moves as a block
+				sep = Vector3.zero,
+			})
+		else
+			for _, p in unit do
+				if p ~= root then
+					p.Anchored = false
+					local w = Instance.new("WeldConstraint")
+					w.Part0 = root
+					w.Part1 = p
+					w.Parent = p
+				end
+			end
+		end
+	end
+	return tieLocalToBody, rootLocalToTie, balloons
+end
+
+-- Per-client RenderStepped drive until `deadline`: the whole bunch sways from body motion (lean + bob +
+-- vertical lag), and each balloon additionally swings on its own phase and shoves crowded neighbours.
+local function animateInteractive(body: BasePart, root: BasePart, tieLocalToBody: CFrame, rootLocalToTie: CFrame, balloons: { Balloon }, deadline: number)
+	local t = 0
+	local leanFB, leanLR = 0, 0
+	local vertLag, vertPitch = 0, 0
+	local prevPos = body.Position
+	local conn: RBXScriptConnection
+	conn = RunService.RenderStepped:Connect(function(dt)
+		if (not body.Parent) or (not root.Parent) or os.clock() >= deadline then
+			conn:Disconnect()
+			return
+		end
+		t += dt
+		local pos = body.Position
+		local worldVel = (pos - prevPos) / math.max(dt, 1e-3)
+		prevPos = pos
+		local localVel = body.CFrame:VectorToObjectSpace(worldVel)
+		-- Body forward = -X, so negate localVel.X so accelerating forward leans the bunch BACK.
+		local targetFB = math.clamp(-localVel.X * LEAN_RAD_PER_STUD, -LEAN_MAX_RAD, LEAN_MAX_RAD)
+		local targetLR = math.clamp(localVel.Z * LEAN_RAD_PER_STUD, -LEAN_MAX_RAD, LEAN_MAX_RAD)
+		local a = MathUtil.expAlpha(dt, LEAN_TAU)
+		leanFB += (targetFB - leanFB) * a
+		leanLR += (targetLR - leanLR) * a
+		local vY = worldVel.Y
+		local av = MathUtil.expAlpha(dt, VERT_TAU)
+		vertLag += (math.clamp(-vY * VERT_LAG_PER_STUD, -VERT_LAG_MAX, VERT_LAG_MAX) - vertLag) * av
+		vertPitch += (math.clamp(vY * VERT_PITCH_PER_STUD, -VERT_PITCH_MAX, VERT_PITCH_MAX) - vertPitch) * av
+		local idleLR = (math.sin(t * IDLE_FREQ_A_HZ * TWO_PI) * 0.7
+			+ math.sin(t * IDLE_FREQ_B_HZ * TWO_PI + 1.3) * 0.3) * IDLE_ROCK_RAD
+		local idleFB = math.sin(t * IDLE_FREQ_C_HZ * TWO_PI + 0.6) * IDLE_BOB_RAD
+		local idleYaw = math.sin(t * IDLE_FREQ_D_HZ * TWO_PI) * IDLE_YAW_RAD
+		local bob = math.sin(t * BOB_FREQ_HZ * TWO_PI + 0.9) * BOB_STUDS
+			+ math.sin(t * BOB2_FREQ_HZ * TWO_PI) * BOB2_STUDS
+		local sway = CFrame.new(0, bob + vertLag, 0)
+			* CFrame.Angles(leanFB + idleFB + vertPitch, idleYaw, leanLR + idleLR)
+		local tieWorld = body.CFrame * tieLocalToBody * sway
+		root.CFrame = tieWorld * rootLocalToTie
+
+		-- Each balloon: swing about the tie on its own phase (provisional pose this frame).
+		for _, b in balloons do
+			if b.head.Parent then
+				local ph = b.phase
+				local sw = CFrame.Angles(
+					math.sin(t * BALLOON_SWING_FREQ * TWO_PI + ph) * BALLOON_SWING_RAD,
+					math.sin(t * BALLOON_SWING_FREQ * 0.7 * TWO_PI + ph * 1.3) * BALLOON_SWING_RAD * 0.5,
+					math.cos(t * BALLOON_SWING_FREQ * TWO_PI + ph * 0.8) * BALLOON_SWING_RAD)
+				b.cf = tieWorld * sw * b.restLocal
+			else
+				b.cf = nil
+			end
+		end
+		-- Soft separation: shove balloons whose heads crowd together (springy, capped).
+		local sa = MathUtil.expAlpha(dt, SEP_TAU)
+		for i, b in balloons do
+			if b.cf then
+				local push = Vector3.zero
+				for j, o in balloons do
+					if i ~= j and o.cf then
+						local d = (b.cf :: CFrame).Position - (o.cf :: CFrame).Position
+						local dist = d.Magnitude
+						if dist > 1e-3 and dist < SEP_RADIUS then
+							push += d.Unit * (SEP_RADIUS - dist) * SEP_PUSH
+						end
+					end
+				end
+				if push.Magnitude > SEP_MAX then
+					push = push.Unit * SEP_MAX
+				end
+				b.sep = b.sep:Lerp(push, sa)
+			end
+		end
+		-- Apply: swing pose + separation nudge. Welded strings follow their anchored head.
+		for _, b in balloons do
+			if b.cf then
+				b.head.CFrame = (b.cf :: CFrame) + b.sep
+			end
+		end
+	end)
+end
+
 function BalloonRig.apply(state: Types.KartState)
 		-- Lift first so the next surface raycast registers airborne (else the grounded
-		-- branch zeroes verticalVel before we leave the floor).
-		state.position = state.position + Vector3.new(0, LIFT_STUDS, 0)
+		-- branch zeroes verticalVel before we leave the floor). Clamp by headroom so the
+		-- roof can't teleport through a low ceiling/overhang (the +Y bypasses collision).
+		state.position = state.position + Vector3.new(0, Karts.ceilingClampedLift(state.position, LIFT_STUDS), 0)
 		state.onGround = false
 		state.justLeftGround = true
 		-- Launch along VELOCITY (velDirAngle lags yaw through a drift), not facing, so
@@ -605,18 +709,19 @@ function BalloonRig.onActivated(ownerId: number, _abilityId: string, kartModel: 
 			p.Transparency = math.max(p.Transparency, BALLOON_TRANSPARENCY)
 		end
 
-		-- Joint the bunch to the body and start the per-client sway.
+		-- Split the bunch into per-balloon units (shared by the sway rig AND the pop stagger).
+		local units = buildPopUnits(parts)
+
+		-- Anchor the tie hub + drive each balloon independently (own swing phase + push-apart).
 		if root and #parts > 0 then
-			local motor = jointAssemblyToBody(body, root, parts, tieCF)
-			animateAssembly(body, motor, deadline)
+			local tieLocalToBody, rootLocalToTie, balloons = buildInteractiveRig(body, root, units, tieCF)
+			animateInteractive(body, root, tieLocalToBody, rootLocalToTie, balloons, deadline)
 		end
 
 		local trail = buildFloatTrail(body)
 		table.insert(spawned, trail)
 
-		-- Balloons burst one at a time across the float, down to the last before the
-		-- drop. Each pop = confetti + a pop sound. Purely cosmetic.
-		local units = buildPopUnits(parts)
+		-- Balloons burst one at a time across the float, down to the last before the drop.
 		local popped: { boolean } = {}
 		local function popUnit(i: number)
 			if popped[i] then return end
@@ -641,8 +746,8 @@ function BalloonRig.onActivated(ownerId: number, _abilityId: string, kartModel: 
 				Assets.playSound("BalloonBoost", "Pop", body, 0.6, skinId)
 			end
 			-- Remove the whole balloon (head + string) so nothing — and no leftover
-			-- Highlight outline — lingers. Keep the rig root (it carries the Motor6D);
-			-- just hide it, it's freed with the bunch at endFloat.
+			-- Highlight outline — lingers. Keep the tie hub (root); just hide it,
+			-- it's freed with the bunch at endFloat.
 			for _, p in unit do
 				if p.Parent then
 					if p == root then

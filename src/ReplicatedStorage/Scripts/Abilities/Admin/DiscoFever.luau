@@ -25,6 +25,7 @@ return {
 	Id = "DiscoFever",
 	Name = "Dance Party",
 	Icon = "🪩",
+	Image = "rbxassetid://106664590386660",
 	Description = "Disco ball drops — every kart nearby is forced to boogie and can't drive straight.",
 	Cooldown = 12.0,
 	Shape = "aoe",

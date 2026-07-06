@@ -49,6 +49,10 @@ export type KartState = {
 	surfaceName: string?,
 	lastBoostSurface: Instance?,
 	wallHitFlag: boolean,
+	-- Ticks remaining in the post-rebound cooldown: while > 0 a wall contact slides
+	-- instead of rebounding, so a sustained/angled push can't oscillate. Counts down in
+	-- Integrator; set by WallBounce.
+	wallBounceCooldown: number?,
 	-- True while stopped on the ground holding slow (Space): arms the engine-rev /
 	-- burnout. Cosmetic only (ChassisTilt shimmy + rev sound).
 	revActive: boolean,
@@ -61,6 +65,9 @@ export type KartState = {
 	verticalVel: number,
 	airHorizontalVel: Vector3?,
 	justLeftGround: boolean,
+	-- True while airborne from a real ramp LAUNCH (took off moving upward), so gravity floats the
+	-- whole arc. A downhill-crest float (took off ~flat/down) leaves this false → full gravity hugs.
+	jumpArc: boolean,
 	lastGroundNormal: Vector3,
 	-- Consecutive grounded ticks on a ramp-tilted normal. Ramp launch requires this
 	-- >= a small N so a single-tick seam blip can't fake a launch.
@@ -134,6 +141,10 @@ export type KartState = {
 	wallSlideSource: string?,
 	wallPushSource: string?,
 	wallResponseAmount: number?,
+	-- Closing speed (studs/s) into the wall this tick: pre-tick velocity projected onto
+	-- the contacted wall normal, 0 with no hit / a glancing scrape. Drives the
+	-- speed-gated impact FX + sound (a graze stays silent). Presentational only.
+	wallImpactSpeed: number?,
 	-- A part classified as a wall this tick, so a flickering classifier can be traced.
 	wallContactPart: string?,
 	-- Direction of the wall normal the slide used (names which way the system thinks
@@ -165,6 +176,14 @@ export type KartState = {
 	-- respawn (else the spring springs across the warp).
 	chassisY: number,
 	chassisYVel: number,
+	-- SimSusp feed-forward: the rest height (footprintGroundY+offset) from last tick and a
+	-- smoothed estimate of its vertical velocity. The spring damps RELATIVE to this so a
+	-- steady ramp climb/descent tracks with ~no standing lag (no dip-on-climb / pop-on-crest).
+	prevRestY: number?,
+	restYVelSmooth: number?,
+	-- Low-passed spring TARGET: the chassis follows this, not the raw per-tick ground sample, so
+	-- high-frequency bumps/collision jumps are absorbed by the wheels instead of the body+camera.
+	restYSmooth: number?,
 	smoothNormal: Vector3,
 	-- Per-wheel last-good ground height + held-tick counts (count-stable sampling: a
 	-- wheel that briefly stops hitting holds its value so a 4->3 transition doesn't
@@ -179,6 +198,9 @@ export type KartState = {
 	-- Ticks of contact-loss tolerated before a ride detaches: reset on contact,
 	-- decremented otherwise. Covers the entry tick and brief seam separations.
 	wallRideGrace: number,
+	-- True only on the local player's OWN kart (set by OwnKartView). Sim debug prints
+	-- gate on this so logs show just the player's kart, not server bots / remote karts.
+	debugOwn: boolean?,
 }
 
 export type KartContactInfo = {
