@@ -60,6 +60,9 @@ local gui: ScreenGui? = nil
 local root: Instance? = nil
 local rowLabels: { [string]: TextLabel } = {}
 local groundShown = false
+-- Tracks last frame's visibility so the (normal-play) hidden path skips the
+-- per-tick Visible writes to every row instead of re-hiding already-hidden labels.
+local lastShown = false
 
 function DebugHUD.create()
 	if gui then return end
@@ -101,16 +104,26 @@ function DebugHUD.update(state: Types.KartState)
 	-- Gated on a debug flag so it's off during normal play; format only while visible.
 	local show = workspace:GetAttribute("Kart_Viz") == true
 		or workspace:GetAttribute("Kart_GroundY") == true
+	-- Normal play (hidden): nothing to do once the rows are already hidden — skip the
+	-- per-tick Visible writes entirely.
+	if not show then
+		if lastShown then
+			for _, row in ROWS do
+				local l = rowLabels[row.key]
+				if l then l.Visible = false end
+			end
+			showGroundRows(false)
+			lastShown = false
+		end
+		return
+	end
+	lastShown = true
 	for _, row in ROWS do
 		local l = rowLabels[row.key]
 		if l then
-			l.Visible = show
-			if show then l.Text = row.fmt(state) end
+			l.Visible = true
+			l.Text = row.fmt(state)
 		end
-	end
-	if not show then
-		showGroundRows(false)
-		return
 	end
 
 	local on = workspace:GetAttribute("Kart_GroundY") == true

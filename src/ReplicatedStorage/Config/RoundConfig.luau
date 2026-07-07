@@ -4,8 +4,13 @@
 --[[@description: Round/game-loop tunables read by RoundService. Not hot-applied; a running round keeps the values live at its start. ]]
 
 return {
-	-- Global default laps per race. A map overrides it with its own MapConfig.LapGoal;
-	-- otherwise every race runs this many laps. (One knob for "how many laps per game".)
+	-- Time-limited races: a race runs for RaceDuration seconds and whoever has completed the most laps
+	-- (and is furthest along the current lap) when the clock hits 0 wins. A map can override with its
+	-- own MapConfig.RaceDuration (longer tracks → more time). This replaces the old "first to N laps".
+	RaceDuration = 120,
+
+	-- Legacy: kept only so old lap-goal code paths (LapTracker.lapGoal / the reserved-server
+	-- RoundService) still resolve. Unused by the time-limited Match loop.
 	DefaultLapGoal = 3,
 
 	MinPlayers = 1,

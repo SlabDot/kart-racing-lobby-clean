@@ -21,6 +21,7 @@ local Services = ServerScriptService.Services
 local Network = require(Shared.Network)
 local Enums = require(Shared.Enums)
 local RoundConfig = require(Config.RoundConfig)
+local MapConfig = require(Config.MapConfig)
 local Rewards = require(Config.Rewards)
 local Progression = require(Config.Progression)
 local MapService = require(Services.Map.MapService)
@@ -33,6 +34,7 @@ local MatchLayer = require(Shared.MatchLayer)
 local MatchScene = require(Shared.MatchScene)
 local LapTracker = require(script.Parent.LapTracker)
 local BotDriver = require(script.Parent.BotDriver)
+local RoadPath = require(script.Parent.RoadPath)
 local FlagMarshal = require(script.Parent.FlagMarshal)
 local PodiumShowcase = require(script.Parent.PodiumShowcase)
 local ShowcasePrep = require(script.Parent.ShowcasePrep)
@@ -150,8 +152,8 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 
 		-- Face every kart DOWN THE TRACK, not however the spawn pad happens to be rotated — pad authoring
 		-- is inconsistent and kart forward is local -X (MathUtil.forwardFromYaw), so a raw pad.CFrame
-		-- leaves karts sideways. Shared resolver (Checkpoint1 → LapDetection → pad) keeps the grid parallel,
-		-- matches the grid camera, and survives maps with no checkpoints (UnderwaterMap).
+		-- leaves karts sideways. Shared resolver (RoadNodes tangent → Checkpoint1 → LapDetection → pad)
+		-- keeps the grid parallel, matches the grid camera, and survives maps with no checkpoints.
 		local headingYaw: number? = nil
 		do
 			local h = GridCamera.trackForward(pads, mapHandle.gameLogic())
@@ -193,7 +195,8 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 		-- Fill the rest of the grid with AI racers, held on the line until the countdown's GO. The
 		-- checkpoints only set the grid facing + fall plane — bots STEER by road-sensing, not by them.
 		if fillBots > 0 then
-			BotDriver.spawnOnPads(id, pads, placed + 1, fillBots, true, checkpointPositions(), botTeamIds)
+			BotDriver.spawnOnPads(id, pads, placed + 1, fillBots, true, checkpointPositions(), botTeamIds,
+				RoadPath.read(mapHandle.gameLogic()))
 		end
 	end
 
@@ -317,6 +320,7 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 			setStreamFocus(nil) -- release any Selection-time stream focus (e.g. an early-error teardown)
 			setLayer(false)
 			KartService:SetFallRescueYForLayer(id, nil) -- drop this layer's per-match rescue plane
+			KartService:SetRoadNodesForLayer(id, nil) -- drop this layer's scoped RoadNodes
 			task.wait(0.15) -- let the kart unmount settle, else the pivot below gets stomped
 			pcall(returnToLobby)
 			MatchScene.destroyScene(id) -- karts despawned + players cleared → drop the empty scene
@@ -362,6 +366,7 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 			end
 			MatchLog.trace(id, "arena loaded: %s @ slot %s", self.mapName or "?", tostring(slotOffset))
 			KartService:SetFallRescueYForLayer(id, mapHandle.getFallRescueY())
+			KartService:SetRoadNodesForLayer(id, mapHandle.gameLogic())
 
 			-- Camera pose + grid centre framing this arena's start grid, sent to members so the match
 			-- view swings onto the real spawn (the grid centre is also the client's stream anchor).
@@ -427,9 +432,19 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 				marshal.go() -- flag drops on the same beat
 			end
 			lockMyKarts(false)
+			-- Seed the start-line ability cooldown the instant the lights go (lazy require: AbilityService
+			-- pulls in Round.LapService, so a top-level require would risk a load cycle).
+			local AbilityService = require(Services.AbilityService)
+			for _, m in members() do
+				AbilityService.primeRaceStart(m)
+			end
 			BotDriver.release(id) -- AI racers off the line at GO, same instant as players
 
-			phase(Enums.Phase.Racing, RoundConfig.MaxRaceTime, { mapName = winner })
+			-- Time-limited race: run for a fixed duration (map override, else the global default), then rank
+			-- by laps + progress. The duration rides the phase payload so the HUD counts the same clock down.
+			local mapCfg = MapConfig.Get(winner)
+			local raceDuration = (mapCfg and mapCfg.RaceDuration) or RoundConfig.RaceDuration
+			phase(Enums.Phase.Racing, raceDuration, { mapName = winner })
 			lap = LapTracker.new(winner, mapHandle.gameLogic(), mapHandle.getLapDetection(), members(), send)
 			lap.start()
 
@@ -443,16 +458,9 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 				end))
 			end
 
-			local deadline = os.clock() + RoundConfig.MaxRaceTime
+			local deadline = os.clock() + raceDuration
 			while os.clock() < deadline do
 				task.wait(0.25)
-				if lap.isComplete() then
-					break
-				end
-				local firstAt = lap.firstFinishAt()
-				if firstAt and os.clock() - firstAt >= RoundConfig.FinishGraceTime then
-					break
-				end
 				if #members() == 0 then
 					break
 				end
@@ -496,6 +504,7 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 					end
 				end
 				ShowcasePrep.sweepClones()
+				ShowcasePrep.hideNonWinners(MatchScene.kartsFolder(id), showcase) -- only the winning karts stay in shot
 				PodiumShowcase.present(showcase)
 				task.delay(0.5, function()
 					PodiumShowcase.restage(showcase)

@@ -112,7 +112,7 @@ local ROWS: { RowSpec } = {
 		kind = "toggle",
 		attr = "Kart_HitboxViz",
 		label = "Hitbox Viz",
-		help = "Green OBB = the contact box the integrator uses (own + remote). [H]",
+		help = "Green OBB = the contact box the integrator uses (own kart only). [H]",
 		defaultOn = false,
 	},
 	{

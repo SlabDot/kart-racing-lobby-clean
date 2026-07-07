@@ -15,6 +15,7 @@ local KartConfigs = require(script.Parent.Parent.Config.KartConfigs)
 local SurfaceFollow = require(script.Parent.Surface.SurfaceFollow)
 local Integrator = require(script.Parent.Step.Integrator)
 local MathUtil = require(script.Parent.Parent.Util.MathUtil)
+local SimViz = require(script.Parent.Wall.SimViz)
 
 local Tick = {}
 
@@ -79,8 +80,13 @@ function Tick.initialState(rootCFrame: CFrame, coins: number?): Types.KartState
 		wallV2 = false,
 		chassisY = rootCFrame.Position.Y,
 		chassisYVel = 0,
+		chassisPitch = 0,
+		chassisPitchVel = 0,
+		chassisRoll = 0,
+		chassisRollVel = 0,
 		smoothNormal = Vector3.yAxis,
 		wheelY = { rootCFrame.Position.Y, rootCFrame.Position.Y, rootCFrame.Position.Y, rootCFrame.Position.Y },
+		wheelGroundSmooth = { rootCFrame.Position.Y, rootCFrame.Position.Y, rootCFrame.Position.Y, rootCFrame.Position.Y },
 		wheelHoldTicks = { 0, 0, 0, 0 },
 		rampSlopeTicks = 0,
 		wallRideActive = false,
@@ -107,6 +113,8 @@ function Tick.run(
 	-- to A/B the legacy snap.
 	local simSusp = workspace:GetAttribute("Kart_SimSusp") ~= false
 	state.simSusp = simSusp
+	-- Solver viz draws only for the local own kart; bots (server sim) stay silent.
+	SimViz.setActive(state.debugOwn == true)
 	-- v2 wall-collision response (momentum-preserving reflection, never-freeze).
 	state.wallV2 = workspace:GetAttribute("Kart_WallV2") == true
 
@@ -114,7 +122,7 @@ function Tick.run(
 	-- the right height; without it a scaled kart can't re-ground after going airborne.
 	local sizeScale = state.hitboxScale or 1
 	local surface = if simSusp
-		then SurfaceFollow.sampleSuspension(state.position, state.yaw, state.velocity, state.velDirAngle, stats, world.rcParams, state.wheelY, state.wheelHoldTicks, sizeScale)
+		then SurfaceFollow.sampleSuspension(state.position, state.yaw, state.velocity, state.velDirAngle, stats, world.rcParams, state.wheelY, state.wheelHoldTicks, sizeScale, state.lastGroundNormal)
 		else SurfaceFollow.sample(state.position, state.yaw, state.velocity, state.velDirAngle, stats, world.rcParams, sizeScale)
 
 	-- Boost panel rising-edge. Generic max-rule on boost magnitude / timer.
@@ -297,7 +305,6 @@ function Tick.run(
 			local mag = LAUNCH_BOOST_MAX * state.revCharge
 			if mag > state.boostMagnitude then state.boostMagnitude = mag end
 			if LAUNCH_BOOST_DURATION > state.boostTimer then state.boostTimer = LAUNCH_BOOST_DURATION end
-			print(string.format("[Launch] FIRED charge=%.2f kick=%.1f boostMag=%.1f", state.revCharge, kick, mag))
 		end
 		state.revCharge = 0
 	end

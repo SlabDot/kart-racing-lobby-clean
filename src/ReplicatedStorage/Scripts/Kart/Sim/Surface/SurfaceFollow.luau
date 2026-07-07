@@ -28,6 +28,14 @@ local WHEEL_RATIO = 0.7
 -- plane fit divides by a tiny normal.Y, amplifying surface noise into a phantom
 -- "obstacle" and popping the kart. Ramps are already a known slope -- skip it there.
 local OBSTACLE_MIN_GROUND_NY = 0.85
+-- An obstacle sample only counts if the surface it hit has a near-flat TOP (a crate/curb/step you
+-- mount and rest on). A tilted-but-walkable normal is the ramp itself continuing ahead -- drivable
+-- ground, not a prop -- so it's ignored (else the forward sample false-fires at a ramp base/entry,
+-- reddening the dots and popping the footprint up onto "nothing").
+local OBSTACLE_FLAT_TOP_NY = 0.98
+-- Static labels for the obstacle samples (Center/Front/Back/Left/Right) so the debug log can name a
+-- red dot without allocating a per-tick table of {name, offset} pairs.
+local OBSTACLE_NAMES = { "C", "F", "B", "L", "R" }
 
 local SurfaceFollow = {}
 
@@ -279,7 +287,8 @@ function SurfaceFollow.sampleSuspension(
 	rcParams: RaycastParams,
 	wheelY: { number }?,
 	wheelHoldTicks: { number }?,
-	sizeScale: number?
+	sizeScale: number?,
+	upNormal: Vector3?
 ): Types.SurfaceInfo
 	local START_Y = 15
 	local probeLen = START_Y + stats.GroundProbeExtra
@@ -305,10 +314,45 @@ function SurfaceFollow.sampleSuspension(
 	local holdMax = stats.WheelHoldMaxTicks
 	local liveHits: { RaycastResult? } = { nil, nil, nil, nil }
 	local livePos: { Vector3? } = { nil, nil, nil, nil }
+	-- Raw usable ground Y per wheel (live hit or held), nil on a true miss. Captured before
+	-- the droop-clamp below (which edits livePos) so the per-corner spring gets the real ground.
+	local wheelGroundY: { number? } = { nil, nil, nil, nil }
 	local sumY, count = 0, 0
 	local minY = math.huge
+	-- A wheel whose ground sits more than detectReach (= Sag + GroundStickBand, see below) below its
+	-- MOUNT is beyond reach, so it's read as a MISS -- exactly like a gap. This is the SINGLE edge
+	-- decision; every consumer (footprint height, ground normal, onGround, the emergent suspension in
+	-- GroundedStep, the Integrator stick-band) then sees ONE consistent set of on-surface wheels, so a
+	-- wheel over an edge can't drag the body down or tip it. Detection reaches one stick-band PAST the
+	-- spring's own maxTravel (= RestingYOffset + Sag): the extra band's wheels give ~0 spring force but
+	-- keep the kart grounded through a bounce instead of pogoing airborne (see detectReach note).
+	-- The mount is a corner of the TILTED body (upNormal = last tick's chassis normal), NOT the flat
+	-- center: on a ramp the downhill corner sits lower, so its wheel stays in reach at ANY slope and
+	-- the kart keeps tilting; over an edge the body is level so the hanging wheel still drops out.
+	-- upNormal is last tick's committed pose, so there's no per-tick feedback.
+	local maxDroop = stats.SuspSag
+	local droopOv = workspace:GetAttribute("Kart_SuspSag")
+	if typeof(droopOv) == "number" then
+		maxDroop = droopOv
+	end
+	-- DETECTION reach is the spring droop PLUS the stick band. The spring's force range is Sag, but if
+	-- detection also stopped at Sag then any bounce past Sag makes all four wheels miss at once ->
+	-- footprintGroundY goes nil -> the Integrator stick-band has nothing to measure -> the kart drops
+	-- airborne (vY=0) and the spring rebounds it right back = a pogo. Extending detection by the band
+	-- keeps the wheels registering through a bounce so it stays GROUNDED and the spring damps it out.
+	-- Wheels in the extra band give ~0 spring force (travel <= 0), so this only affects staying grounded.
+	local detectReach = maxDroop + stats.GroundStickBand
+	local restOff = stats.RestingYOffset * (sizeScale or 1)
+	local upN = if upNormal and upNormal.Y > 0.1 then upNormal else Vector3.yAxis
 	for i = 1, 4 do
-		local hit = castAt(rootPosition + offsets[i])
+		local off = offsets[i]
+		-- Mount corner height on the tilted body plane, then how low its wheel may reach.
+		local mountY = rootPosition.Y - (upN.X * off.X + upN.Z * off.Z) / upN.Y
+		local reachFloor = mountY - restOff - detectReach
+		local hit = castAt(rootPosition + off)
+		if hit and hit.Position.Y < reachFloor then
+			hit = nil -- ground is below this corner's suspension reach (a ledge) -> no contact
+		end
 		local usableY: number? = nil
 		if hit then
 			liveHits[i] = hit
@@ -322,6 +366,7 @@ function SurfaceFollow.sampleSuspension(
 				usableY = wheelY[i]  -- hold the last-good height
 			end
 		end
+		wheelGroundY[i] = usableY
 		if usableY ~= nil then
 			sumY += usableY
 			count += 1
@@ -329,17 +374,15 @@ function SurfaceFollow.sampleSuspension(
 		end
 	end
 
+	-- (Edge/ledge handling is the max-droop reach cutoff above: an out-of-reach wheel is already a
+	-- miss, so footprintGroundY here is the average of the on-surface wheels only. The old
+	-- plane-relative droop CLAMP was removed -- it edited the footprint but not wheelGroundY, which
+	-- re-split the two references; one mechanism keeps every consumer consistent.)
+
 	if count == 0 then
 		return emptySurface()
 	end
 	local footprintGroundY = sumY / count
-
-	-- Predicted ground at the clamped look-ahead (slope/pitch hint only, not the
-	-- contact test; clamped so a fast straight doesn't sample meters ahead).
-	local motionDir = forwardFromYaw(velDirAngle)
-	local lookAhead = math.min(velocity * stats.FixedDt, 6)
-	local predHit = castAt(rootPosition + motionDir * lookAhead)
-	local predictedGroundY: number? = if predHit then predHit.Position.Y else nil
 
 	-- Plane normal from corners CURRENTLY hitting only.
 	local liveCount = 0
@@ -416,18 +459,34 @@ function SurfaceFollow.sampleSuspension(
 		}
 		local vizOn = SimViz.enabled()
 		local maxExcess = 0
-		for _, off in obstacleOffsets do
+		for oi, off in obstacleOffsets do
 			local q = castAt(rootPosition + off)
 			if q then
 				local p = q.Position
 				local planeY = cy - (N.X * (p.X - cx) + N.Z * (p.Z - cz)) / N.Y
-				local excess = p.Y - planeY
+				local rawExcess = p.Y - planeY
+				-- Ignore a raised sample that sits on a walkable SLOPE: that's the ramp continuing, not a
+				-- prop to mount. Only a near-flat top (crate/curb/step) is a real obstacle to ride up onto.
+				local isRamp = q.Normal.Y < OBSTACLE_FLAT_TOP_NY
+				local excess = if isRamp then 0 else rawExcess
 				if excess > maxExcess then maxExcess = excess end
 				if vizOn then
 					local hot = excess > stats.ObstacleClearMinHeight
 					SimViz.arrow(p, Vector3.new(0, math.max(excess, 0.3), 0),
 						if hot then SimViz.WALL else SimViz.WALKABLE,
 						string.format("obst +%.2f", excess))
+					-- Explain why a dot is (or nearly is) RED: which sample pokes above the wheel plane,
+					-- by how much, the surface tilt (nY), and the verdict -- suppressed as ramp vs a real
+					-- prop lift. Only prints when the raw poke clears the same threshold that reddens it.
+					if rawExcess > stats.ObstacleClearMinHeight then
+						local verdict = if isRamp
+							then "RAMP-skip (green: walkable slope, not a prop)"
+							elseif hot then "PROP-lift (RED: near-flat raised top)"
+							else "below-thresh (green)"
+						print(string.format(
+							"[OBST] %s rawExcess=%.2f nY=%.2f hitY=%.2f planeY=%.2f -> %s",
+							OBSTACLE_NAMES[oi], rawExcess, q.Normal.Y, p.Y, planeY, verdict))
+					end
 				end
 			end
 		end
@@ -454,7 +513,7 @@ function SurfaceFollow.sampleSuspension(
 		groundY = footprintGroundY,
 		footprintGroundY = footprintGroundY,
 		footprintLowY = minY,
-		predictedGroundY = predictedGroundY,
+		wheelGroundY = wheelGroundY,
 		partialHit = partialHit,
 		groundNormal = groundNormal,
 		instance = instance,

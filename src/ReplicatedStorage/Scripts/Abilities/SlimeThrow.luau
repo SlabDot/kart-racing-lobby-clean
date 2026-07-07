@@ -120,7 +120,7 @@ return Runtime.compile({
 	Icon = "🟢",
 	Image = "rbxassetid://107725268979851",
 	Description = "Launches sticky slime onto the nearest opponent's screen, obscuring their vision.",
-	Cooldown = 10.0,
+	Cooldown = 12.0,
 	Shape = "nearest",
 	Range = CONFIG.Range,
 	requireTarget = true,

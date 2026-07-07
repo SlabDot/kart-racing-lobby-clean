@@ -19,7 +19,7 @@ return Runtime.compile({
 	Icon = "🔩",
 	Image = "rbxassetid://138628334275301",
 	Description = "Lay a strip of spikes across the road. Damages and slows opponents.",
-	Cooldown = 7.0,
+	Cooldown = 8.0,
 	Shape = "trap",
 
 	Preview = function(kart, kit, ctx)

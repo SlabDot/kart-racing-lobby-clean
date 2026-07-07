@@ -9,7 +9,7 @@ return Runtime.compile({
 	Icon = "👥",
 	Image = "rbxassetid://126008053235215",
 	Description = "Spawns a decoy kart that drives around you on its own.",
-	Cooldown = 14.0,
+	Cooldown = 16.0,
 
 	OnActivated = CloneDecoy.onActivated,
 

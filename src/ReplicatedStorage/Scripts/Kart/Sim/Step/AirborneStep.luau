@@ -62,7 +62,9 @@ function AirborneStep.run(state, input, surface, stats, dt, world, ctx): boolean
 	local wallStuck = false
 	local airLog = state.debugOwn == true and DebugFlags.read("AIR_LOG")
 	if state.justLeftGround then
-		local lastNormal = state.lastGroundNormal
+		-- Launch off the GEOMETRY normal (smoothNormal), not the springy body tilt, so the pop
+		-- magnitude/direction key off the real ramp slope the kart just left.
+		local lastNormal = state.smoothNormal
 		local slopeAngle = math.acos(math.clamp(lastNormal.Y, -1, 1))
 		-- Ramp launch: convert uphill speed into an upward pop scaling with slope + speed.
 		local RAMP_LAUNCH_MIN_TICKS = 3
@@ -122,7 +124,7 @@ function AirborneStep.run(state, input, surface, stats, dt, world, ctx): boolean
 		-- (felt like the kart switching direction the moment it left the ground).
 		local fwd = forwardFromYaw(state.velDirAngle)
 		state.airHorizontalVel = Vector3.new(fwd.X * state.velocity, 0, fwd.Z * state.velocity)
-		if airLog then
+		if airLog then -- gated behind Kart_AIR_LOG (was auto-on for own kart during ramp debugging)
 			local slip = angleDeltaDeg(math.deg(state.yaw), math.deg(state.velDirAngle))
 			print(string.format(
 				"[AIR] TAKEOFF tick=%d v=%.1f airHV=%.1f vY=%.1f slope=%.0f rampTicks=%d jumpArc=%s velDir=%.0f slip=%.0f%s",
@@ -131,6 +133,9 @@ function AirborneStep.run(state, input, surface, stats, dt, world, ctx): boolean
 				if math.abs(slip) > 20 then "  <-- big slip at takeoff" else ""))
 		end
 		state.lastGroundNormal = Vector3.yAxis
+		-- Reset the geometry collision normal too, so a long airtime can't leave a stale ramp
+		-- normal biasing the collision box on the next landing (live leads on landing anyway).
+		state.smoothNormal = Vector3.yAxis
 		state.rampTickCount = 0
 		-- Reset ramp-rollback persistence on takeoff so a stale high count can't
 		-- fire rollback on the first grounded tick after landing elsewhere.
@@ -334,20 +339,55 @@ function AirborneStep.run(state, input, surface, stats, dt, world, ctx): boolean
 					surface.surfaceName or "nil"
 				))
 			end
-			-- Seed the chassis spring at the touchdown height carrying descent velocity
-			-- so the first grounded tick eases up from where the wheels hit instead of
-			-- lurching off a stale chassisY. Unconditional: harmless when simSusp is off
-			-- (hard-snap resyncs anyway), keeps it correct if toggled on mid-air.
-			state.chassisY = newY
-			state.chassisYVel = state.verticalVel -- negative = downward impact
+			-- Seed the chassis spring at the touchdown height, but NEVER below rest: a fast fall overshoots
+			-- the ground, so newY lands the body buried -> next tick the spring sees a huge compression and
+			-- fires near max force (~+63 studs/s in ONE tick) -> it relaunches -> lands buried -> relaunches
+			-- = a self-sustaining bounce loop. Clamping to restingY makes a hard landing start AT rest
+			-- (no slam); a soft touchdown above rest still eases down naturally. Unconditional: harmless
+			-- when simSusp is off (hard-snap resyncs anyway), keeps it correct if toggled on mid-air.
+			state.chassisY = math.max(newY, restingY)
+			-- Absorb the impact so a jump lands soft: a push-only spring can't damp its own rebound, so
+			-- bleed the descent velocity here instead of springing it back up (= the hop). See SuspLandingKeep.
+			local landingKeep = stats.SuspLandingKeep
+			local keepOv = workspace:GetAttribute("Kart_SuspLandingKeep")
+			if typeof(keepOv) == "number" then
+				landingKeep = keepOv
+			end
+			state.chassisYVel = state.verticalVel * landingKeep -- negative = downward impact (bled)
 			newY = restingY
 			state.verticalVel = 0
+			-- Re-seed the suspension SMOOTHING state to the landing ground. It froze while airborne
+			-- (GroundedStep didn't run), so gsm still holds the pre-jump ground and restYVelSmooth/prevRestY
+			-- still hold the ramp CLIMB rate (~28). Resuming the spring with those makes it read a phantom
+			-- compression AND leaves the heave cap (= groundVel + margin) wide open -> it relaunches the body
+			-- = the decaying post-ramp bounce train. Reset (as teleport-snap already does) so the spring
+			-- restarts AT equilibrium with a tight cap and a landing settles instead of hopping.
+			local gsm = state.wheelGroundSmooth
+			if gsm then
+				local wgy = surface.wheelGroundY
+				for i = 1, 4 do
+					local raw = if wgy then wgy[i] else nil
+					gsm[i] = raw or surface.groundY or gsm[i]
+				end
+			end
+			state.restYVelSmooth = 0
+			state.prevRestY = nil
 			state.lastGroundNormal = surface.groundNormal or Vector3.yAxis
+			-- Seed the per-corner suspension tilt from the surface being landed on so the
+			-- body starts parallel to it instead of snapping from flat. Inverse of the
+			-- pitch/roll -> normal synthesis in GroundedStep.
+			local landN = state.lastGroundNormal
+			local fwdN = forwardFromYaw(state.yaw)
+			local rightN = Vector3.new(-fwdN.Z, 0, fwdN.X)
+			state.chassisPitch = if landN.Y > 1e-3 then -fwdN:Dot(landN) / landN.Y else 0
+			state.chassisRoll = if landN.Y > 1e-3 then -rightN:Dot(landN) / landN.Y else 0
+			state.chassisPitchVel = 0
+			state.chassisRollVel = 0
 			grounded = true
 			local landingForward = forwardFromYaw(state.yaw)
 			local airVAfter = state.airHorizontalVel or Vector3.zero
 			state.velocity = airVAfter.X * landingForward.X + airVAfter.Z * landingForward.Z
-			if airLog then
+			if airLog then -- gated behind Kart_AIR_LOG (was auto-on for own kart during ramp debugging)
 				local horz = math.sqrt(airVAfter.X * airVAfter.X + airVAfter.Z * airVAfter.Z)
 				local airH = if horz > 1e-3 then headingDeg(airVAfter.X, airVAfter.Z) else math.deg(state.yaw)
 				local misalign = angleDeltaDeg(airH, math.deg(state.yaw))

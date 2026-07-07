@@ -111,8 +111,8 @@ function InputGather.startListening()
 		elseif kc == Enum.KeyCode.One then fireCoin(-1)
 		elseif kc == Enum.KeyCode.Two then fireCoin(1)
 		elseif kc == Enum.KeyCode.H then
-			-- Toggle the welded _hitboxViz part on every visible kart. The green
-			-- ForceField box is the contact OBB the integrator uses for kart-vs-kart.
+			-- Toggle the welded _hitboxViz part on your own kart (OwnKartView reads the
+			-- flag; remotes/bots ignore it). Green ForceField box = the contact OBB.
 			local now = workspace:GetAttribute("Kart_HitboxViz") == true
 			local nextVal = not now
 			workspace:SetAttribute("Kart_HitboxViz", nextVal)

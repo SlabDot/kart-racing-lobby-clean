@@ -16,6 +16,11 @@ local KartDriverMount = {}
 local SEAT_OFFSET = Vector3.new(0, 1.5, 0)
 local SEAT_WELD_NAME = "KartSeatWeld"
 
+-- The rider's real (walking) locomotion, stashed on the Humanoid while mounted so unmount restores the
+-- authored lobby values (StarterPlayer.CharacterWalkSpeed = 35 here) instead of a hardcoded 16.
+local SAVED_WALKSPEED_ATTR = "KartMount_WalkSpeed"
+local SAVED_JUMPPOWER_ATTR = "KartMount_JumpPower"
+
 local function findHRP(character: Model): BasePart?
 	local hrp = character:FindFirstChild("HumanoidRootPart")
 	if hrp and hrp:IsA("BasePart") then return hrp end
@@ -60,8 +65,14 @@ function KartDriverMount.unmount(character: Model)
 	if hum then
 		hum.PlatformStand = false
 		hum.Sit = false
-		hum.WalkSpeed = 16
-		hum.JumpPower = 50
+		-- Restore the values stashed at mount; fall back to engine defaults only if we never mounted this
+		-- character (defensive unmount), so we don't clobber a custom lobby speed with 16.
+		local savedWalk = hum:GetAttribute(SAVED_WALKSPEED_ATTR)
+		local savedJump = hum:GetAttribute(SAVED_JUMPPOWER_ATTR)
+		hum.WalkSpeed = if typeof(savedWalk) == "number" then savedWalk else 16
+		hum.JumpPower = if typeof(savedJump) == "number" then savedJump else 50
+		hum:SetAttribute(SAVED_WALKSPEED_ATTR, nil)
+		hum:SetAttribute(SAVED_JUMPPOWER_ATTR, nil)
 	end
 end
 
@@ -71,7 +82,18 @@ function KartDriverMount.mount(seatPart: BasePart, character: Model): boolean
 	local hrp = findHRP(character)
 	if not hum or not hrp then return false end
 
+	-- Capture the real locomotion BEFORE the internal unmount zeroes/restores it. If already mounted, the
+	-- true values are in the saved attributes (current WalkSpeed/JumpPower are the zeroed ones); else read
+	-- them straight off the humanoid.
+	local savedWalk = hum:GetAttribute(SAVED_WALKSPEED_ATTR)
+	local savedJump = hum:GetAttribute(SAVED_JUMPPOWER_ATTR)
+	local origWalk = if typeof(savedWalk) == "number" then savedWalk else hum.WalkSpeed
+	local origJump = if typeof(savedJump) == "number" then savedJump else hum.JumpPower
+
 	KartDriverMount.unmount(character)
+
+	hum:SetAttribute(SAVED_WALKSPEED_ATTR, origWalk)
+	hum:SetAttribute(SAVED_JUMPPOWER_ATTR, origJump)
 
 	hum.PlatformStand = false
 	hum.JumpPower = 0

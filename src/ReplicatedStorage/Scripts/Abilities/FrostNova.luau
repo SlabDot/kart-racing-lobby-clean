@@ -9,7 +9,7 @@ return Kit.define({
 	Name = "Frost Nova",
 	Icon = "❄️",
 	Description = "Burst of frost — nearby karts skid, spin, and freeze for a beat.",
-	Cooldown = 9.0,
+	Cooldown = 10.0,
 	Target = { shape = "aoe", range = 24 },
 	Effects = {
 		{ kind = "slow", factor = 0.25, duration = 2.2 },

@@ -19,7 +19,7 @@ local MatchScene = require(script.Parent.Parent:WaitForChild("MatchScene"))
 local TARGET_ATTR = "UFOTargetIds"
 
 local CONFIG = {
-	Cooldown = 24,
+	Cooldown = 26,
 
 	MinStuds = 0,
 	MaxStuds = 90,

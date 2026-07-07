@@ -65,6 +65,12 @@ local DebugFlags = require(Kart:WaitForChild("Util"):WaitForChild("DebugFlags"))
 -- dropped ticks are skipped (the kart just doesn't move during the hitch).
 local MAX_SIM_TICKS_PER_HEARTBEAT = 4
 
+-- Ticks are produced on Heartbeat (frame end) but rendered on RenderStep (frame
+-- start), so the interp phase rides the [0,1] ceiling at 60Hz and the kart
+-- micro-freezes then jumps. Extrapolate the sub-tick remainder forward along the
+-- last tick's delta instead of clamping; capped so a hitch can't fling the kart.
+local MAX_RENDER_EXTRAP_TICKS = 1
+
 -- UnreliableRemoteEvent for high-frequency driver-to-server pose updates.
 local eventsFolder = ReplicatedStorage:WaitForChild("Events", 30)
 local kartPoseRemote: UnreliableRemoteEvent? = nil
@@ -268,9 +274,14 @@ function OwnKartView.attach(kartModel: Model, kartId: string): Handle
 		-- Re-seed the sim-suspension spring at the warped pose so it doesn't spring.
 		state.chassisY = cf.Position.Y
 		state.chassisYVel = 0
+		state.chassisPitch = 0
+		state.chassisPitchVel = 0
+		state.chassisRoll = 0
+		state.chassisRollVel = 0
 		state.smoothNormal = Vector3.yAxis
 		local y0 = cf.Position.Y
 		state.wheelY = { y0, y0, y0, y0 }
+		state.wheelGroundSmooth = { y0, y0, y0, y0 }
 		state.wheelHoldTicks = { 0, 0, 0, 0 }
 		state.rampSlopeTicks = 0
 		-- Reset ramp tracking so a teleport can't fake a launch or rollback.
@@ -449,7 +460,12 @@ function OwnKartView.attach(kartModel: Model, kartId: string): Handle
 	local wheelHandle = WheelAnimator.attach(kartModel, state, getInput, stats)
 	-- Player (R15 driver) sit/steer/brake animation, run locally; replicates to peers.
 	local driverAnimHandle = DriverAnimator.attach(kartModel, state, getInput, kartId)
-	local tiltHandle = ChassisTilt.attach(kartModel, state)
+	-- ChassisTilt is the single Body writer: the pose bind below only updates
+	-- renderBasePose (untilted target) and ChassisTilt writes base*tilt once/frame, so the
+	-- welded kart assembly moves once instead of twice (was PivotTo here + PivotTo there).
+	local renderBasePose = rootPart.CFrame
+	-- neverThrottle: the own kart is always full-rate (LOD throttle is for other karts only).
+	local tiltHandle = ChassisTilt.attach(kartModel, state, function() return renderBasePose end, true)
 	local fxHandle = KartFX.attach(kartModel, state, getInput)
 	-- Boost flames (drift release / panels / NitroBoost) fire off boost state.
 	local nitroHandle = NitroFlames.attach(kartModel, state, true)
@@ -561,14 +577,26 @@ function OwnKartView.attach(kartModel: Model, kartId: string): Handle
 		table.clear(tiltRods)
 	end
 	local lastDebugOn = false
+	local lastHitboxOn = false
 	viewTrove:Add(destroyTiltRods)
 	viewTrove:BindToRenderStep(poseBindName, Enum.RenderPriority.Camera.Value - 2, function(dt)
 		if not kartModel.Parent or not rootPart.Parent then return end
 		-- Interp phase: sim-accumulator sub-tick leftover + sub-frame time since it was
 		-- sampled. Even spacing means no per-tick velocity ripple and zero added latency.
-		local alpha = math.clamp((accumulator + (os.clock() - lastHeartbeatClock)) / stats.FixedDt, 0, 1)
-		local targetPos = prevPos:Lerp(state.position, alpha)
-		local renderYaw = prevYaw + MathUtil.shortestArcDelta(state.yaw, prevYaw) * alpha
+		local phase = (accumulator + (os.clock() - lastHeartbeatClock)) / stats.FixedDt
+		local yawDelta = MathUtil.shortestArcDelta(state.yaw, prevYaw)
+		local targetPos, renderYaw
+		if phase <= 1 then
+			targetPos = prevPos:Lerp(state.position, phase)
+			renderYaw = prevYaw + yawDelta * phase
+		else
+			-- Past the newest tick: extrapolate along the last tick's delta rather than
+			-- freeze at it. This is the local prediction, so the next tick lands on this
+			-- line -- smooth through the gap with no snap and no added latency.
+			local extra = math.min(phase - 1, MAX_RENDER_EXTRAP_TICKS)
+			targetPos = state.position + (state.position - prevPos) * extra
+			renderYaw = state.yaw + yawDelta * extra
+		end
 
 		local targetY = targetPos.Y
 		if state.simSusp then
@@ -587,7 +615,8 @@ function OwnKartView.attach(kartModel: Model, kartId: string): Handle
 			renderY, renderYVel = SuspensionPhysics.groundedStep(renderY, renderYVel, targetY, dt)
 		end
 		local renderPos = Vector3.new(targetPos.X, renderY, targetPos.Z)
-		kartModel:PivotTo(CFrame.new(renderPos) * CFrame.fromOrientation(0, renderYaw, 0))
+		-- Publish the untilted target; ChassisTilt (Camera-1, after this) is the sole writer.
+		renderBasePose = CFrame.new(renderPos) * CFrame.fromOrientation(0, renderYaw, 0)
 
 		-- Show/hide the welded debug rods on the P toggle (expose ChassisTilt's PivotOffset).
 		local debugOn = workspace:GetAttribute("Kart_GroundY") == true
@@ -600,11 +629,15 @@ function OwnKartView.attach(kartModel: Model, kartId: string): Handle
 			end
 		end
 
-		-- Hitbox viz: toggle _hitboxViz transparency on workspace.Kart_HitboxViz (H key). Local-only.
+		-- Hitbox viz: toggle _hitboxViz transparency on workspace.Kart_HitboxViz (H key).
+		-- Local-only debug -- only touch the model on the toggle edge, not every frame.
 		local hitboxOn = workspace:GetAttribute("Kart_HitboxViz") == true
-		local hitboxViz = kartModel:FindFirstChild("_hitboxViz") :: BasePart?
-		if hitboxViz then
-			hitboxViz.Transparency = if hitboxOn then 0.4 else 1
+		if hitboxOn ~= lastHitboxOn then
+			lastHitboxOn = hitboxOn
+			local hitboxViz = kartModel:FindFirstChild("_hitboxViz") :: BasePart?
+			if hitboxViz then
+				hitboxViz.Transparency = if hitboxOn then 0.4 else 1
+			end
 		end
 	end)
 

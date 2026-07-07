@@ -23,6 +23,7 @@ local MathUtil = require(Kart:WaitForChild("Util"):WaitForChild("MathUtil"))
 local KartConfigs = require(Kart:WaitForChild("Config"):WaitForChild("KartConfigs"))
 local ModuleUtils = require(Utilities:WaitForChild("ModuleUtils"))
 local MatchScene = require(Shared:WaitForChild("MatchScene"))
+local getLocalFocusPosition = require(script.Parent.Parent:WaitForChild("Views"):WaitForChild("RemoteKartView_FocusPosition"))
 
 local WheelAnimator = {}
 
@@ -74,6 +75,14 @@ local SUSP_DEADBAND = 0.05
 -- Hard cap on how fast a wheel may move (studs/sec), so one bad ray (a spike, a part
 -- popping in) can never snap the wheel -- it eases at most this fast.
 local SUSP_MAX_RATE = 14.0
+-- Suspension ground-raycast throttle (the hot cost: 4/kart/frame). SUSP_TAU already
+-- low-passes travel, so re-sampling the ground at 30Hz and easing every frame reads
+-- identical up close -- matching the 30Hz ground-tilt sampling in RemoteKartView.
+local SUSP_SAMPLE_INTERVAL = 1 / 30
+-- Beyond this distance from the local viewer the wheels ride rigid (no ground raycast):
+-- per-wheel suspension travel is imperceptible that far out. Re-checked a few times a sec.
+local SUSP_LOD_DIST = 220
+local SUSP_LOD_CHECK_INTERVAL = 0.2
 
 export type Handle = {
 	detach: () -> (),
@@ -81,6 +90,10 @@ export type Handle = {
 
 type Wheel = {
 	joint: Motor6D,
+	-- Cached joint.C0 (constant — this module only writes Transform, never C0). Reading it per wheel
+	-- per frame was pure property-access overhead. Only its ROTATION is used (VectorToObjectSpace), which
+	-- a model rescale never changes, so the cache survives Mini/Giant.
+	c0: CFrame,
 	front: boolean,
 	roll: number,
 	-- Suspension: wheel part, its radius, and its rest CFrame relative to Body (so
@@ -89,6 +102,9 @@ type Wheel = {
 	radius: number,
 	restInBody: CFrame,
 	travel: number,
+	-- Suspension target, refreshed only on a sample frame (SUSP_SAMPLE_INTERVAL) and eased
+	-- toward every frame, so travel stays smooth between the throttled ground raycasts.
+	targetTravel: number,
 }
 
 -- Joint name + matching wheel part name + is it a front (steering) wheel.
@@ -138,12 +154,14 @@ function WheelAnimator.attach(
 			local wheelRadius = if part then part.Size.X / 2 else radius
 			table.insert(wheels, {
 				joint = joint,
+				c0 = joint.C0,
 				front = def.front,
 				roll = 0,
 				part = part,
 				radius = wheelRadius,
 				restInBody = restInBody,
 				travel = 0,
+				targetTravel = 0,
 			})
 		else
 			warn(string.format("[WheelAnimator] %s missing under Body; that wheel stays still", def.name))
@@ -194,10 +212,26 @@ function WheelAnimator.attach(
 	local slideBias = 0
 	local prevSteerLogged = 0
 	local smoothRollSpeed = 0
+	-- Suspension throttle + LOD state, plus cached live-tuning attributes (refreshed at
+	-- SUSP_LOD_CHECK_INTERVAL, ~5Hz, so the per-frame path reads no workspace attributes).
+	local lastSuspSampleAt = 0
+	-- Which axle pair raycasts on this sample tick (0 = front, 1 = rear). Staggering halves the rays per
+	-- tick; each wheel still refreshes every other 30Hz tick (~15Hz), which SUSP_TAU smooths out.
+	local suspPhase = 0
+	local lastLodCheckAt = 0
+	local suspLodOn = true
+	local suspDisabled = false
+	local steerWheelRatio = STEER_WHEEL_RATIO
+	local steerWheelSign = STEER_WHEEL_SIGN
 	local alive = true
+	-- Liveness as a flag flipped by AncestryChanged, so the per-frame path reads no `.Parent`.
+	local parented = kartModel.Parent ~= nil
 	nextBindId += 1
 	local bindName = "KartWheelStep_" .. nextBindId
 	local trove = ModuleUtils.Trove.new()
+	trove:Connect(kartModel.AncestryChanged, function()
+		parented = kartModel.Parent ~= nil
+	end)
 
 	-- Keep the suspension ray's exclude list fresh as drivers spawn/despawn and karts
 	-- join/leave, so a newly-seated driver's limbs never start shaking the wheels.
@@ -214,7 +248,7 @@ function WheelAnimator.attach(
 	-- wheels are computed against the SAME final body pose they render with. On Heartbeat
 	-- they ran a frame out of phase with the body, which is what made them vibrate.
 	trove:BindToRenderStep(bindName, Enum.RenderPriority.Camera.Value, function(dt)
-		if not alive or not kartModel.Parent then return end
+		if not alive or not parented then return end
 		local input = getInput()
 		if not input then return end
 
@@ -259,12 +293,35 @@ function WheelAnimator.attach(
 		local frontYaw = -steerAngle
 		local rearYaw = -steerAngle * REAR_STEER_SHARE
 
-		local suspOn = SUSP_ENABLED and workspace:GetAttribute(SUSP_DISABLE_ATTR) ~= true
+		-- Throttled (~5Hz): distance LOD + refresh cached live-tuning attributes, so the
+		-- per-frame path below touches no workspace attributes.
+		local now = os.clock()
+		if now - lastLodCheckAt >= SUSP_LOD_CHECK_INTERVAL then
+			lastLodCheckAt = now
+			local focus = getLocalFocusPosition()
+			suspLodOn = focus ~= nil and (state.position - focus).Magnitude <= SUSP_LOD_DIST
+			suspDisabled = workspace:GetAttribute(SUSP_DISABLE_ATTR) == true
+			local r = workspace:GetAttribute(STEER_WHEEL_RATIO_ATTR)
+			steerWheelRatio = if typeof(r) == "number" then r else STEER_WHEEL_RATIO
+			local s = workspace:GetAttribute(STEER_WHEEL_SIGN_ATTR)
+			steerWheelSign = if typeof(s) == "number" then s else STEER_WHEEL_SIGN
+		end
+		local suspOn = SUSP_ENABLED and suspLodOn and not suspDisabled
+		-- Raycast the ground only on a sample frame (30Hz); travel eases toward the last
+		-- sampled target every frame below.
+		local doSuspSample = suspOn and (now - lastSuspSampleAt >= SUSP_SAMPLE_INTERVAL)
+		-- On a sample tick, only one axle pair raycasts (front i<=2 / rear i>=3); the other holds.
+		local sampleFront = doSuspSample and suspPhase == 0
+		local sampleRear = doSuspSample and suspPhase == 1
+		if doSuspSample then
+			lastSuspSampleAt = now
+			suspPhase = 1 - suspPhase
+		end
 		-- How far the model has scaled since attach (Mini/Giant). All suspension distances
 		-- below are in attach-scale studs, so scale them to match the live geometry.
 		local sScale = kartModel:GetScale() / attachScale
 
-		for _, w in wheels do
+		for i, w in wheels do
 			-- During a held rev the rear wheels burn out in place (fronts stay locked).
 			local rate = rollRate
 			if state.revActive and not w.front then
@@ -274,13 +331,13 @@ function WheelAnimator.attach(
 			w.roll = clampTurn(w.roll + rate * dt)
 			local yaw = if w.front then frontYaw else rearYaw
 
-			-- Suspension travel: where the wheel sits vs its rigid rest position. Raycast
-			-- straight down from just above the rest point; plant the tyre on the hit
-			-- (center = ground + radius). No hit (airborne) -> hang to full droop.
-			-- Default: hold current travel. Only a clean static-ground hit moves it, so
-			-- airborne / over-a-gap / only-dynamic-stuff never yanks the wheel.
-			local targetTravel = if suspOn then w.travel else 0
-			if suspOn and w.part then
+			-- Suspension travel: where the wheel sits vs its rigid rest position. On a sample
+			-- frame, raycast down from just above the rest point and plant the tyre on the hit
+			-- (center = ground + radius).
+			local sampleThis = if i <= 2 then sampleFront else sampleRear
+			if not suspOn then
+				w.targetTravel = 0  -- off / far: ease back to rigid rest
+			elseif sampleThis and w.part then
 				-- rest offset + radius were captured at attach scale; bring them to live scale.
 				local restPos = (bodyCF * CFrame.new(w.restInBody.Position * sScale)).Position
 				local radius = w.radius * sScale
@@ -291,33 +348,37 @@ function WheelAnimator.attach(
 				local hit = workspace:Raycast(origin, Vector3.new(0, -len, 0), suspParams)
 				-- Plant ONLY on anchored (static map) geometry. This rejects the seated
 				-- driver's limbs, other karts and debris even if the filter misses them --
-				-- those move every frame and were the source of the wheel vibration.
+				-- those move every frame and were the source of the wheel vibration. No hit
+				-- (airborne / over-a-gap / only-dynamic-stuff) holds the last target.
 				if hit and hit.Instance.Anchored then
-					targetTravel = math.clamp((hit.Position.Y + radius) - restPos.Y, -maxDroop, maxCompress)
+					w.targetTravel = math.clamp((hit.Position.Y + radius) - restPos.Y, -maxDroop, maxCompress)
 				end
 			end
+			local targetTravel = w.targetTravel
 			if math.abs(targetTravel - w.travel) > SUSP_DEADBAND * sScale then
 				local step = (targetTravel - w.travel) * MathUtil.expAlpha(dt, SUSP_TAU)
 				local maxStep = SUSP_MAX_RATE * sScale * dt
 				w.travel += math.clamp(step, -maxStep, maxStep)
 			end
 
-			-- Vertical-world offset expressed in the joint's C0 frame, so it survives the
-			-- body's tilt/yaw. Prepended to the existing steer + roll rotation.
-			local base = bodyCF * w.joint.C0
-			local localShift = base:VectorToObjectSpace(Vector3.new(0, w.travel, 0))
-			w.joint.Transform = CFrame.new(localShift) * CFrame.Angles(0, yaw, 0) * CFrame.Angles(0, 0, w.roll)
+			-- Vertical-world offset expressed in the joint's C0 frame, so it survives the body's
+			-- tilt/yaw. Prepended to the steer + roll rotation. Skip the base/VectorToObjectSpace matrix
+			-- work entirely when there's no travel (LOD-off / disabled / airborne) — the common far case.
+			local rot = CFrame.Angles(0, yaw, 0) * CFrame.Angles(0, 0, w.roll)
+			if math.abs(w.travel) > 1e-4 then
+				local base = bodyCF * w.c0
+				local localShift = base:VectorToObjectSpace(Vector3.new(0, w.travel, 0))
+				w.joint.Transform = CFrame.new(localShift) * rot
+			else
+				w.joint.Transform = rot
+			end
 		end
 
 		-- In-cockpit steering wheel: spin about its disc normal by the steer angle,
 		-- amplified so it reads like a real wheel. Mirrors the driver's hand turn (same
 		-- steerAngle the body/road wheels use). Ratio/sign are live-tunable via attrs.
-		if steerWheelJoint and steerWheelJoint.Parent then
-			local ratio = workspace:GetAttribute(STEER_WHEEL_RATIO_ATTR)
-			ratio = if typeof(ratio) == "number" then ratio else STEER_WHEEL_RATIO
-			local sign = workspace:GetAttribute(STEER_WHEEL_SIGN_ATTR)
-			sign = if typeof(sign) == "number" then sign else STEER_WHEEL_SIGN
-			local ang = math.clamp(steerAngle * ratio, -STEER_WHEEL_MAX, STEER_WHEEL_MAX) * sign
+		if steerWheelJoint then
+			local ang = math.clamp(steerAngle * steerWheelRatio, -STEER_WHEEL_MAX, STEER_WHEEL_MAX) * steerWheelSign
 			steerWheelJoint.Transform = CFrame.fromAxisAngle(steerWheelAxis, ang)
 		end
 	end)

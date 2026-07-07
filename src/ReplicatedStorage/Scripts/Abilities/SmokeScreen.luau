@@ -61,7 +61,7 @@ return Runtime.compile({
 	Icon = "🌫️",
 	Image = "rbxassetid://123943232454966",
 	Description = "Leaves a thick gray cloud behind your kart that blinds opponents driving through it.",
-	Cooldown = 8.0,
+	Cooldown = 9.0,
 	Shape = "self",
 
 	Preview = function(kart, kit, ctx)
@@ -128,7 +128,11 @@ return Runtime.compile({
 		local emitDeadline = os.clock() + EMIT_DURATION
 		local scope = Scope.new()
 		local blinded = false
-		scope:Connect(RunService.Heartbeat, function()
+		-- BLIND_SLOW_DURATION is ~1.5s, so re-stamping the slow a few times a second keeps it continuously
+		-- active without re-allocating the effect every frame. Seed at the interval so it stamps at once.
+		local SLOW_RESTAMP = 0.25
+		local slowAccum = SLOW_RESTAMP
+		scope:Connect(RunService.Heartbeat, function(dt)
 			if not cloud.Parent or not localBody.Parent or not localKart.Parent then
 				scope:Clean()
 				return
@@ -136,7 +140,11 @@ return Runtime.compile({
 			if os.clock() > emitDeadline then return end
 			if (localBody.Position - cloud.Position).Magnitude > CLOUD_RADIUS then return end
 
-			Effects.slow(localKart, BLIND_SLOW_FACTOR, BLIND_SLOW_DURATION)
+			slowAccum += dt
+			if slowAccum >= SLOW_RESTAMP then
+				slowAccum = 0
+				Effects.slow(localKart, BLIND_SLOW_FACTOR, BLIND_SLOW_DURATION)
+			end
 
 			if not blinded then
 				local pg = lp:FindFirstChildOfClass("PlayerGui")

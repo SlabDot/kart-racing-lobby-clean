@@ -365,15 +365,17 @@ function MagnetRig.onActivated(ownerId: number, _abilityId: string, _kartModel: 
 		end
 
 		-- Fallback endpoint with no live target: 2 studs ahead of the Beam1/Beam2
-		-- midpoint, else the saved spawn pose.
+		-- midpoint, else the saved spawn pose. Resolve the anchor INSTANCES once (the recursive
+		-- FindFirstChild ran every frame while disengaged); their live WorldCFrame is read per frame.
+		local beam1Inst = magnetHolder and magnetHolder:FindFirstChild("Beam1", true)
+		local beam2Inst = magnetHolder and magnetHolder:FindFirstChild("Beam2", true)
+		local function anchorCF(inst: Instance?): CFrame?
+			if inst and inst:IsA("Attachment") then return inst.WorldCFrame end
+			if inst and inst:IsA("BasePart") then return inst.CFrame end
+			return nil
+		end
 		local function fallbackEndCF(): CFrame?
-			local function anchorCF(name: string): CFrame?
-				local inst = magnetHolder and magnetHolder:FindFirstChild(name, true)
-				if inst and inst:IsA("Attachment") then return inst.WorldCFrame end
-				if inst and inst:IsA("BasePart") then return inst.CFrame end
-				return nil
-			end
-			local c1, c2 = anchorCF("Beam1"), anchorCF("Beam2")
+			local c1, c2 = anchorCF(beam1Inst), anchorCF(beam2Inst)
 			if c1 and c2 then
 				local mid = c1.Position:Lerp(c2.Position, 0.5)
 				return CFrame.new(mid + (-body.CFrame.RightVector) * 2)

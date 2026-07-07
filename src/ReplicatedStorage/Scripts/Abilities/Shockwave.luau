@@ -77,7 +77,7 @@ return Runtime.compile({
 	Icon = "🟣",
 	Image = "rbxassetid://105331607437876",
 	Description = "Burst of purple energy that flings nearby karts off-course.",
-	Cooldown = 8.0,
+	Cooldown = 9.0,
 
 	-- not requireTarget: self-cast in empty space still plays the boom
 	Shape = "aoe",

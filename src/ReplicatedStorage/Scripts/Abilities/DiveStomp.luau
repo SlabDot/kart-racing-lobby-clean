@@ -98,7 +98,7 @@ return Runtime.compile({
 	Name = "Dive Stomp",
 	Icon = "🦶",
 	Description = "Ground-pound — cast mid-air to dive-bomb down; the higher you fall, the heavier the stomp.",
-	Cooldown = 8.0,
+	Cooldown = 9.0,
 	-- AoE is handled in OnServerActivated (scaled by fall), so no fixed Range here.
 	Shape = "self",
 

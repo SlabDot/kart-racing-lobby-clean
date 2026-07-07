@@ -29,8 +29,18 @@ SimViz.DEPEN = Color3.fromRGB(255, 160, 40)
 
 local container: Folder? = nil
 
+-- Only the local player's own kart draws viz. The sim also runs server-side for
+-- bots (and their parts would replicate to everyone), so the WallViz flag alone
+-- isn't enough -- gate on whose kart is currently stepping. Set each tick by
+-- Tick.run from state.debugOwn; the sim steps one kart at a time, so this is safe.
+local activeIsOwn = false
+
+function SimViz.setActive(isOwn: boolean)
+	activeIsOwn = isOwn
+end
+
 function SimViz.enabled(): boolean
-	return DebugFlags.read("WallViz")
+	return activeIsOwn and DebugFlags.read("WallViz")
 end
 
 local function ensureContainer(): Folder

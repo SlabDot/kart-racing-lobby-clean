@@ -9,7 +9,7 @@ return Runtime.compile({
 	Name = "Frost Blast",
 	Icon = "❄️",
 	Description = "Freeze the nearest kart — it slows hard and is left frosted (set up a Shatter).",
-	Cooldown = 7.0,
+	Cooldown = 8.0,
 	Shape = "nearest",
 	Range = 40,
 	requireTarget = true,

@@ -42,6 +42,9 @@ local current: string? = nil
 -- True while a match is running (map vote onward); flips the whole flow to the OnKart look even
 -- though the player is still standing in the lobby without a MatchId yet.
 local matchActive = false
+-- True while spectating a match from the lobby: the camera is on the arena, so it wants the OnKart
+-- look too even though the local player has no match of their own. Driven by MatchSpectateController.
+local spectateActive = false
 -- The active match map (from RoundPhase payloads, Selection onward); lets a map opt into its own
 -- captured Lighting via MapConfig.LightingPreset. nil = no specific map -> the generic OnKart look.
 local currentMapName: string? = nil
@@ -145,7 +148,7 @@ local function applyPreset(name: string)
 end
 
 local function resolve(): string
-	if PlayerState.isLobby() and not matchActive then
+	if PlayerState.isLobby() and not matchActive and not spectateActive then
 		return "Lobby"
 	end
 	if currentMapName and presets then
@@ -160,6 +163,16 @@ end
 
 local function sync()
 	applyPreset(resolve())
+end
+
+-- Spectating a match from the lobby wants the OnKart (arena) look even though the local player has no
+-- MatchId. MatchSpectateController toggles this on begin/stop.
+function LightingController.setSpectating(active: boolean)
+	if spectateActive == active then
+		return
+	end
+	spectateActive = active
+	sync()
 end
 
 -- The match flow (Voting → … → PostRace) uses the OnKart look; Intermission drops back to the

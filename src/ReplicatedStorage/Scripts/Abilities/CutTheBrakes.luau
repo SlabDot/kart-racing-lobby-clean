@@ -103,7 +103,7 @@ return Runtime.compile({
 	Icon = "🛑",
 	Image = "rbxassetid://78131851374850",
 	Description = "Disables a nearby opponent's brakes for a few seconds.",
-	Cooldown = 12.0,
+	Cooldown = 16.0,
 	Shape = "nearest",
 	Range = RANGE,
 	requireTarget = true,

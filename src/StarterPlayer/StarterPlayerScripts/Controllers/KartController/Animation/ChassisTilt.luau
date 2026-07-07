@@ -28,20 +28,48 @@ local Kart = Shared:WaitForChild("Kart")
 local Types = require(Kart:WaitForChild("Types"))
 local MathUtil = require(Kart:WaitForChild("Util"):WaitForChild("MathUtil"))
 local ModuleUtils = require(Utilities:WaitForChild("ModuleUtils"))
+local getLocalFocusPosition = require(script.Parent.Parent:WaitForChild("Views"):WaitForChild("RemoteKartView_FocusPosition"))
 
 local ChassisTilt = {}
 
 local DEBUG_TILT_LOG = false
 
+-- LOD throttle. Distance from the local viewer -> pose-write interval (seconds; 0 = every
+-- frame). ChassisTilt is the single Body writer, so this rate governs BOTH position and tilt
+-- together. Nearer = higher rate; at range the screen-space motion is sub-pixel, so even
+-- 5-10Hz reads smooth WITHOUT interpolation (interpolating the skipped frames would mean a
+-- Body.CFrame write every frame -- exactly the welded-assembly move we're cutting). The own /
+-- spectated kart sits ~0 studs from the focus, so it always lands in the first, full-rate tier.
+-- Tuned for these small maps -- the full-rate band is ~50 studs, not hundreds.
+local CHASSIS_LOD_TIERS: { { dist: number, interval: number } } = {
+	{ dist = 50, interval = 0 },            -- <=50 studs: 60Hz (every frame)
+	{ dist = 120, interval = 1 / 30 },      -- 30Hz
+	{ dist = 250, interval = 1 / 10 },      -- 10Hz
+	{ dist = math.huge, interval = 1 / 5 }, -- 5Hz -- distant background karts
+}
+local CHASSIS_LOD_CHECK_INTERVAL = 0.25
+
+local function intervalForDistance(d: number): number
+	for _, tier in CHASSIS_LOD_TIERS do
+		if d <= tier.dist then
+			return tier.interval
+		end
+	end
+	return 1 / 5
+end
+
 local TILT_TAU = 0.1
--- Tighter smoothing when the ground normal is already clean (sim-suspension feeds
--- its smoothed normal into lastGroundNormal). Raw per-tick normal keeps TILT_TAU.
-local TILT_TAU_CLEAN = 0.06
+-- Sim-suspension already produces a smooth, spring-shaped tilt in lastGroundNormal, so this
+-- layer should follow it almost 1:1 -- extra smoothing here just re-lags the tilt (felt as "the
+-- kart doesn't tilt fast enough going up a ramp"). Tune ramp responsiveness via Kart_SuspFrequency,
+-- not this. Raw per-tick normal (simSusp off) still keeps the heavier TILT_TAU.
+local TILT_TAU_CLEAN = 0.025
 local MAX_TILT_RAD = math.rad(60)
 
--- How much the chassis leans to MATCH the ground slope. 1.0 = lean the full slope angle;
--- lower = subtler. Kept near full so slopes/ramps clearly tilt the kart.
-local SURFACE_TILT_SCALE = 0.9
+-- How much the chassis leans to MATCH the ground slope. MUST be 1.0: the sim rides the body at
+-- restFlat PERPENDICULAR to the ramp, which assumes the render is parallel to it. Anything < 1.0
+-- under-tilts the body so the downhill wheels dig into the ramp ("wheels don't sit on the surface").
+local SURFACE_TILT_SCALE = 1.0
 
 -- Chassis bank INTO a powerslide, scaling 0.55x (tier 0) to 1.0x (tier 3), clamped
 -- to MAX_TILT_RAD. Multiplied by driftDir; flip sign if it leans out of the slide.
@@ -109,7 +137,7 @@ export type Handle = {
 
 local alphaFn = MathUtil.expAlpha
 
-function ChassisTilt.attach(kartModel: Model, state: Types.KartState): Handle
+function ChassisTilt.attach(kartModel: Model, state: Types.KartState, getBasePose: (() -> CFrame)?, neverThrottle: boolean?): Handle
 	nextHandleId = nextHandleId + 1
 	local bindName = "KartChassisTiltStep_" .. nextHandleId
 
@@ -117,6 +145,32 @@ function ChassisTilt.attach(kartModel: Model, state: Types.KartState): Handle
 	if not body then
 		warn("[ChassisTilt] No Body in kartModel, tilt disabled")
 		return { detach = function() end }
+	end
+
+	-- Untilted world pose we tilt around. When a view owns the render pose it passes a
+	-- provider so ChassisTilt is the SINGLE Body.CFrame writer (the view skips its own
+	-- write, halving the per-kart assembly move); else read it back off the model.
+	local function baseWorldPose(): CFrame
+		return if getBasePose then getBasePose() else kartModel:GetPivot()
+	end
+
+	-- Single pose write for every tilt branch. PivotOffset exists only so GetPivot() returns
+	-- the untilted base (own-kart camera reads it); PivotOffset = rot:Inverse() stays valid as
+	-- long as rot is unchanged, so we only rewrite it when the tilt rotation actually moves --
+	-- on flat/steady driving that skips the per-frame PivotOffset write entirely. The CFrame
+	-- (the real kart motion + the welded assembly) is written every frame to base*rot.
+	local lastRot: CFrame? = nil
+	local function writePose(base: CFrame, rot: CFrame)
+		local lr = lastRot
+		if lr == nil
+			or (rot.Position - lr.Position).Magnitude > 1e-4
+			or rot.RightVector:Dot(lr.RightVector) < 0.999999
+			or rot.UpVector:Dot(lr.UpVector) < 0.999999
+		then
+			body.PivotOffset = rot:Inverse()
+			lastRot = rot
+		end
+		body.CFrame = base * rot
 	end
 
 	body.PivotOffset = CFrame.identity
@@ -148,10 +202,31 @@ function ChassisTilt.attach(kartModel: Model, state: Types.KartState): Handle
 	-- keep rolling against the right face after wallRideNormal clears.
 	local wallBlend = 0
 	local lastWallNormal = Vector3.yAxis
+	-- LOD throttle state (distance re-checked a few times a sec, not per frame). writeInterval
+	-- is the current tier's seconds-between-writes (0 = every frame). The own kart passes
+	-- neverThrottle so it stays full-rate regardless of how far the chase camera pulls back.
+	local lastLodCheck = 0
+	local lastWriteAt = 0
+	local writeInterval = 0
 
 	local function step(dt: number)
 		dt = math.max(0, dt)
 		if not bound or not kartModel.Parent or not body then return end
+
+		-- LOD throttle: distant karts run the whole step (tilt math + the Body write) at the
+		-- tier rate for their range. state.position stays fresh every frame (RemoteKartView's
+		-- render bind isn't throttled), so a fired frame still writes the CURRENT interpolated
+		-- pose, just less often. The own kart (neverThrottle) always runs full-rate.
+		local now = os.clock()
+		if not neverThrottle and now - lastLodCheck >= CHASSIS_LOD_CHECK_INTERVAL then
+			lastLodCheck = now
+			local focus = getLocalFocusPosition()
+			writeInterval = if focus then intervalForDistance((state.position - focus).Magnitude) else 0
+		end
+		if writeInterval > 0 then
+			if now - lastWriteAt < writeInterval then return end
+		end
+		lastWriteAt = now
 
 		-- Weight-shift signal (applied in the grounded branch). Updated every frame
 		-- so it stays continuous through the flip / wall-ride early-returns below.
@@ -188,9 +263,8 @@ function ChassisTilt.attach(kartModel: Model, state: Types.KartState): Handle
 				-- tilt at neutral so resuming after the flip doesn't snap.
 				currentTiltX = 0
 				currentTiltZ = 0
-				local currentPivot = kartModel:GetPivot()
-				body.PivotOffset = CFrame.Angles(roll, 0, flip):Inverse()
-				kartModel:PivotTo(currentPivot)
+				local currentPivot = baseWorldPose()
+				writePose(currentPivot, CFrame.Angles(roll, 0, flip))
 				return
 			end
 		else
@@ -216,9 +290,8 @@ function ChassisTilt.attach(kartModel: Model, state: Types.KartState): Handle
 				local spinYaw = dir * eased * TWO_PI * turns
 				currentTiltX = 0
 				currentTiltZ = 0
-				local currentPivot = kartModel:GetPivot()
-				body.PivotOffset = CFrame.Angles(0, spinYaw, 0):Inverse()
-				kartModel:PivotTo(currentPivot)
+				local currentPivot = baseWorldPose()
+				writePose(currentPivot, CFrame.Angles(0, spinYaw, 0))
 				return
 			end
 		else
@@ -244,13 +317,12 @@ function ChassisTilt.attach(kartModel: Model, state: Types.KartState): Handle
 					-- Minimal rotation world-up -> N, scaled by blend (0 = upright).
 					local angle = math.acos(math.clamp(up0:Dot(N), -1, 1)) * wallBlend
 					local Rworld = CFrame.fromAxisAngle(axis / axisMag, angle)
-					local currentPivot = kartModel:GetPivot()
+					local currentPivot = baseWorldPose()
 					local yawRot = currentPivot - currentPivot.Position
 					-- To land Body rotation = Rworld * yawRot, set offset to the inverse
 					-- of the yaw-local form of Rworld (PivotOffset math, see header).
 					local localR = yawRot:Inverse() * Rworld * yawRot
-					body.PivotOffset = localR:Inverse()
-					kartModel:PivotTo(currentPivot)
+					writePose(currentPivot, localR)
 					currentTiltX = 0
 					currentTiltZ = 0
 					return
@@ -337,9 +409,8 @@ function ChassisTilt.attach(kartModel: Model, state: Types.KartState): Handle
 			rot = CFrame.Angles(currentTiltX, 0, currentTiltZ - revBounce) * aboutFront
 		end
 
-		local currentPivot = kartModel:GetPivot()
-		body.PivotOffset = rot:Inverse()
-		kartModel:PivotTo(currentPivot)
+		local currentPivot = baseWorldPose()
+		writePose(currentPivot, rot)
 	end
 
 	trove:BindToRenderStep(bindName, Enum.RenderPriority.Camera.Value - 1, step)

@@ -111,6 +111,28 @@ function ShowcasePrep.revealPodium(gameLogic: Instance?)
 	end
 end
 
+-- Flag every kart that ISN'T on the podium so the client hides it (LayerVisibilityController reads
+-- ShowcaseHidden) — only the winning karts belong in the victory shot. The karts despawn at teardown, so
+-- the flag never needs clearing.
+function ShowcasePrep.hideNonWinners(kartFolder: Folder?, showcase: any)
+	if not kartFolder then
+		return
+	end
+	local keep: { [Instance]: boolean } = {}
+	if showcase and showcase.placements then
+		for _, pl in showcase.placements do
+			if pl.kart then
+				keep[pl.kart] = true
+			end
+		end
+	end
+	for _, kart in kartFolder:GetChildren() do
+		if kart:IsA("Model") and not keep[kart] then
+			kart:SetAttribute("ShowcaseHidden", true)
+		end
+	end
+end
+
 -- Remove decoy/clone karts so they don't clutter the showcase shot.
 function ShowcasePrep.sweepClones()
 	local clones = workspace:FindFirstChild("AbilityClones")

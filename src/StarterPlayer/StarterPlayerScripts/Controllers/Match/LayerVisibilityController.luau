@@ -18,6 +18,9 @@ local LayerVisibilityController = {}
 
 local player = Players.LocalPlayer
 local OWNER_ATTR = "OwnerUserId"
+-- Server flag (PodiumShowcase) marking a kart out of the victory shot: hidden regardless of layer, and
+-- overrides the "leave the local player's own kart alone" rule (a losing local player is hidden too).
+local SHOWCASE_HIDDEN_ATTR = "ShowcaseHidden"
 
 local kartConns: { [Instance]: { RBXScriptConnection } } = {}
 -- Remember the intended state of suppressed effects/sounds so re-showing restores it, instead of
@@ -37,11 +40,13 @@ local function isEnabledEffect(d: Instance): boolean
 end
 
 local function applyKart(kart: Instance)
-	-- Never touch the local player's own kart — its view is owned by KartController.
-	if kart:GetAttribute(OWNER_ATTR) == player.UserId then
+	local showcaseHidden = kart:GetAttribute(SHOWCASE_HIDDEN_ATTR) == true
+	-- Never touch the local player's own kart (KartController owns its view) — UNLESS the victory showcase
+	-- has flagged it hidden, in which case a losing local player's kart is dimmed out of the shot too.
+	if not showcaseHidden and kart:GetAttribute(OWNER_ATTR) == player.UserId then
 		return
 	end
-	local hidden = not MatchLayer.shares(MatchLayer.kartLayer(kart), MatchLayer.viewLayer(player))
+	local hidden = showcaseHidden or not MatchLayer.shares(MatchLayer.kartLayer(kart), MatchLayer.viewLayer(player))
 	local mod = if hidden then 1 else 0
 	for _, d in kart:GetDescendants() do
 		if d:IsA("BasePart") then
@@ -94,6 +99,9 @@ local function trackKart(kart: Instance)
 		applyKart(kart)
 	end))
 	table.insert(conns, kart:GetAttributeChangedSignal(MatchLayer.KART_ATTR):Connect(function()
+		applyKart(kart)
+	end))
+	table.insert(conns, kart:GetAttributeChangedSignal(SHOWCASE_HIDDEN_ATTR):Connect(function()
 		applyKart(kart)
 	end))
 	kartConns[kart] = conns

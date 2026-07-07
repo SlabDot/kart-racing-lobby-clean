@@ -26,8 +26,14 @@ local camOffset = CFrame.identity -- ability-preview camera-local offset
 local camFovDelta = 0
 local entryDone = false -- true once a move lands: hands control to the idle drift
 local driftT = 0
-local pushed = false -- whether the lobby camera is on CameraKit's stack (balanced across enter/exit)
+local pushed = false -- whether we currently hold a saved pre-garage snapshot (balanced across enter/exit)
 local active = false -- between enter() and exit(); a tween completing after exit() must not arm drift
+-- The garage saves/restores its OWN camera snapshot rather than CameraKit's shared stack — MatchView
+-- (spectate/vote) pushes/pops that same stack, and interleaving the two would pop the wrong state and
+-- leave the view stuck. Self-contained here, the garage can't corrupt or be corrupted by it.
+local savedCF: CFrame? = nil
+local savedType: Enum.CameraType? = nil
+local savedFov: number? = nil
 
 -- Hero shot for a podium: camera on the ring's INNER side, offset along the tangent for a 3/4 angle,
 -- aimed at the kart body (~3 studs above the platform top).
@@ -62,7 +68,10 @@ end
 function GarageCamera.enter(camCF: CFrame)
 	active = true
 	if not pushed then
-		CameraKit.push() -- remember the lobby camera + lens for exit()
+		local c = Workspace.CurrentCamera
+		if c then
+			savedCF, savedType, savedFov = c.CFrame, c.CameraType, c.FieldOfView
+		end
 		pushed = true
 	end
 	entryDone = false
@@ -82,10 +91,16 @@ end
 function GarageCamera.exit()
 	active = false
 	entryDone = false
-	-- Snap (not tween) back to the lobby camera: the ~2000-stud return would fly across the map, so
-	-- the caller hides this behind a fade and we restore instantly under black.
+	-- Restore the pre-garage camera instantly (the ~2000-stud tween would fly across the map, so the
+	-- caller hides this under a fade). Self-restore from our own snapshot — see enter().
 	if pushed then
-		CameraKit.popSnap()
+		local c = Workspace.CurrentCamera
+		if c and savedCF then
+			c.CFrame = savedCF
+			c.FieldOfView = savedFov or c.FieldOfView
+			c.CameraType = savedType or c.CameraType
+		end
+		savedCF, savedType, savedFov = nil, nil, nil
 		pushed = false
 	end
 end

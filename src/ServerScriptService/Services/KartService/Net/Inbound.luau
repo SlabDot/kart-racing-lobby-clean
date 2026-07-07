@@ -124,6 +124,11 @@ function Network.attach(ctx: Context)
 		-- Start-line lock: drop the pose stream while frozen so a hacked client
 		-- can't roll off the line before GO.
 		if inst.lockedByRound then return end
+		-- Respawn guard: a fall/water respawn just placed this kart, but the driver may still be streaming
+		-- its pre-respawn falling pose. For a shallow pit (inside the 1000-stud sanity gate below) that
+		-- stale pose slips through and overwrites the fresh one, so the watchdog re-fires and the kart
+		-- bounces in and out of the void until the client rebootstraps. Drop the stream until it expires.
+		if inst.respawnGuardUntil and os.clock() < inst.respawnGuardUntil then return end
 		local body = inst.rootPart
 		if not body or not body.Parent then return end
 		-- Sanity gate: reject teleport-magnitude jumps (>1000 studs) from the last

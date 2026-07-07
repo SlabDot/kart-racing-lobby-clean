@@ -156,7 +156,7 @@ local CONFIG = {
 	LauncherShoulderOffset = CFrame.new(0, 1.1, -1.5) * CFrame.Angles(0, 0, 0), -- X = shoulder (0 = centered), Z = fore/aft (−Z = ahead)
 	LauncherYawOffsetDeg = 90, -- spin the launcher if its barrel axis is off (try 90 / -90 / 180)
 
-	Cooldown = 14.0,
+	Cooldown = 16.0,
 }
 
 local RocketLauncher = {}
@@ -533,6 +533,10 @@ local function fireMissile(ownerId: number, launcherKart: Model, startCF: CFrame
 	local speedCap = math.max(CONFIG.MissileMaxSpeedStudsSec, speed)
 	local prevTargetDist = math.huge -- for closest-approach (graze) detonation
 	local done = false
+	-- The proximity fuse scans ALL opponents (a fresh list alloc); at missile speed 20 Hz is plenty to
+	-- catch a pass-by, vs a full scan every frame per missile across a volley.
+	local proxAccum = 0
+	local PROX_FUSE_INTERVAL = 1 / 20
 
 	-- Nose points along travel (CFrame.lookAt = model -Z forward). If the authored
 	-- Ammo nose isn't -Z, spin it with AmmoYawOffsetDeg. Authored model only; the
@@ -596,11 +600,15 @@ local function fireMissile(ownerId: number, launcherKart: Model, startCF: CFrame
 		travelled += step
 		place(CFrame.lookAt(pos, pos + dir))
 
-		-- Proximity fuse: explode near any opponent, not just the locked one.
-		for _, opp in Karts.opponents(ownerId) do
-			if (opp.body.Position - pos).Magnitude <= CONFIG.ProximityFuseStuds then
-				finish(pos)
-				return
+		-- Proximity fuse: explode near any opponent, not just the locked one. Throttled — see proxAccum.
+		proxAccum += dt
+		if proxAccum >= PROX_FUSE_INTERVAL then
+			proxAccum = 0
+			for _, opp in Karts.opponents(ownerId) do
+				if (opp.body.Position - pos).Magnitude <= CONFIG.ProximityFuseStuds then
+					finish(pos)
+					return
+				end
 			end
 		end
 
@@ -711,12 +719,9 @@ local function spawnRocketVisual(cf: CFrame): RocketViz
 	return { root = p, place = function(c) if p.Parent then p.CFrame = c end end }
 end
 
-local function groundBelow(pos: Vector3, dist: number): Vector3?
-	local rcp = RaycastParams.new()
-	rcp.FilterType = Enum.RaycastFilterType.Exclude
-	rcp.IgnoreWater = true
-	local sceneRoot = workspace:FindFirstChild(MatchScene.MATCHES_ROOT)
-	rcp.FilterDescendantsInstances = if sceneRoot then { sceneRoot } else {}
+-- Caller supplies a reused RaycastParams (built once per flight) — this runs every frame while the
+-- carrier descends, so allocating params + a FindFirstChild here each call was pure waste.
+local function groundBelow(pos: Vector3, dist: number, rcp: RaycastParams): Vector3?
 	local hit = workspace:Raycast(pos, Vector3.new(0, -dist, 0), rcp)
 	return if hit then hit.Position else nil
 end
@@ -726,6 +731,15 @@ end
 -- players. Self-contained Scope; the subs are separate fireMissile()s that outlive it.
 local function fireClusterRocket(ownerId: number, launcherKart: Model, startCF: CFrame, targetKart: Model?)
 	local scope = Scope.new()
+
+	-- Reused ground-probe params for the whole descent (see groundBelow).
+	local groundRcp = RaycastParams.new()
+	groundRcp.FilterType = Enum.RaycastFilterType.Exclude
+	groundRcp.IgnoreWater = true
+	do
+		local sceneRoot = workspace:FindFirstChild(MatchScene.MATCHES_ROOT)
+		groundRcp.FilterDescendantsInstances = if sceneRoot then { sceneRoot } else {}
+	end
 
 	local carrier = spawnRocketVisual(startCF)
 	scope:Add(carrier.root)
@@ -808,7 +822,7 @@ local function fireClusterRocket(ownerId: number, launcherKart: Model, startCF: 
 
 		-- Burst on the ground (only while descending, so it doesn't pop at launch).
 		if vel.Y < 0 then
-			local g = groundBelow(pos, CONFIG.ClusterGroundProbeStuds)
+			local g = groundBelow(pos, CONFIG.ClusterGroundProbeStuds, groundRcp)
 			if g then burst(g) return end
 		end
 		if elapsed >= CONFIG.ClusterMaxFlightSeconds then burst(pos) end

@@ -11,7 +11,7 @@ return Runtime.compile({
 	Name = "Shatterwave",
 	Icon = "🌀",
 	Description = "Shockwave that knocks karts back — SHATTERS any frosted kart, flinging it skyward.",
-	Cooldown = 9.0,
+	Cooldown = 10.0,
 	Shape = "aoe",
 	Range = 22,
 	Steps = {

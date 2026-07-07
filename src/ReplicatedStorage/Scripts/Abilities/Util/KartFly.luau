@@ -92,9 +92,12 @@ function KartFly.register()
 			state.boostTimer = 0
 			state.boostMagnitude = 0
 			-- Keep the chassis-render spring pinned at the flown Y so the render
-			-- suspension (OwnKartView) doesn't lag/snap while airborne-by-fiat.
+			-- suspension (OwnKartView) doesn't lag/snap while airborne-by-fiat. Pin the
+			-- tilt rates too so pitch/roll hold level while flown.
 			state.chassisY = state.position.Y
 			state.chassisYVel = 0
+			state.chassisPitchVel = 0
+			state.chassisRollVel = 0
 		end,
 	})
 end

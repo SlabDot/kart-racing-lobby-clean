@@ -174,7 +174,11 @@ function RemoteKartView.attach(kartModel: Model, kartId: string): Handle
 
 	-- Chassis tilt permanent too: LOD-detaching it sets PivotOffset to identity and
 	-- flattens the kart at the threshold. Cheap (one bind), so always-on is free.
-	local tiltHandle = ChassisTilt.attach(kartModel, state)
+	-- Since it always runs and always overwrites Body.CFrame, ChassisTilt is the SINGLE
+	-- writer: the render bind below only updates renderBasePose (the untilted target) and
+	-- ChassisTilt writes base*tilt once, instead of both writing the welded assembly.
+	local renderBasePose = rootPart.CFrame
+	local tiltHandle = ChassisTilt.attach(kartModel, state, function() return renderBasePose end)
 	viewTrove:Add(function() tiltHandle.detach() end)
 
 	-- Each broadcast lands as a Snapshot; the render bind lerps the two straddling
@@ -194,19 +198,13 @@ function RemoteKartView.attach(kartModel: Model, kartId: string): Handle
 	local _, initialYawValue = initialCFrame:ToOrientation()
 	local renderPos = initialCFrame.Position
 	local renderYaw = initialYawValue
-	-- suspY is the rendered (cushioned) Y; renderPos.Y stays the raw target. Upvalues
-	-- so the anti-jitter watcher can re-assert the same cushioned pose.
+	-- suspY is the rendered (cushioned) Y; renderPos.Y stays the raw target.
 	local suspY = initialCFrame.Position.Y
 	local suspYVel = 0
-	-- Position our render PivotTo last wrote, so the CFrame watcher can tell our
-	-- write from a server replication write.
-	local lastSelfWritePos: Vector3 = initialCFrame.Position
 	-- Most-recent velocity (for wheel spin in WheelAnimator).
 	local latestVel = 0
 	-- Throttle timer for the 4-wheel ground tilt raycast (GROUND_SAMPLE_INTERVAL).
 	local lastGroundSampleAt = 0
-	-- Tracks the hitbox-viz debug flag so we only FindFirstChild on change.
-	local lastHitboxOn = false
 
 	if broadcastRemote and typeof(ownerUserId) == "number" then
 		viewTrove:Connect(broadcastRemote.OnClientEvent, function(broadcastOwnerId, pos, yawValue, vel, steer, collided, seq, sendT)
@@ -445,7 +443,8 @@ function RemoteKartView.attach(kartModel: Model, kartId: string): Handle
 			local targetY = renderPos.Y
 			-- With sim-suspension the driver's chassisY is already baked into the interpolated
 			-- Y, so a second suspension here only adds lag -- use it directly. Legacy: cushion.
-			local simSusp = workspace:GetAttribute("Kart_SimSusp") == true
+			-- Default MUST match Tick.luau (~= false), or grounded remotes get double-filtered.
+			local simSusp = workspace:GetAttribute("Kart_SimSusp") ~= false
 			if simSusp or not state.onGround then
 				-- simSusp: already smooth. Airborne: snapshot interp already smooths.
 				suspY = targetY
@@ -456,40 +455,20 @@ function RemoteKartView.attach(kartModel: Model, kartId: string): Handle
 		end
 		local cushionedPos = Vector3.new(renderPos.X, suspY, renderPos.Z)
 
-		-- Yaw-only PivotTo; ChassisTilt (Camera-1) applies the visual tilt after this.
-		kartModel:PivotTo(CFrame.new(cushionedPos) * CFrame.fromOrientation(0, renderYaw, 0))
+		-- Publish the untilted target pose for ChassisTilt (the single writer, Camera-1
+		-- after this) -- no Body.CFrame write here, so the welded assembly moves once/frame.
+		renderBasePose = CFrame.new(cushionedPos) * CFrame.fromOrientation(0, renderYaw, 0)
 
-		-- Cache what we wrote so the CFrame watcher can tell our PivotTo from a server
-		-- replication write (compare positions, tolerant of float wobble).
-		lastSelfWritePos = cushionedPos
-
-		-- Hitbox viz (H key, debug), local-only. Only touch the part when the flag is on
-		-- or just turned off, so the common off case skips a per-frame FindFirstChild.
-		local hitboxOn = workspace:GetAttribute("Kart_HitboxViz") == true
-		if hitboxOn or hitboxOn ~= lastHitboxOn then
-			local hitboxViz = kartModel:FindFirstChild("_hitboxViz") :: BasePart?
-			if hitboxViz then
-				hitboxViz.Transparency = if hitboxOn then 0.4 else 1
-			end
-		end
-		lastHitboxOn = hitboxOn
+		-- Hitbox viz (H key) is own-kart-only; remote/bot karts never show it.
 
 		pullCosmeticState(os.clock(), renderPos, renderYaw)
 	end)
 
-	-- Anti-jitter: the server also writes Body.CFrame each update and Roblox can
-	-- replicate it between our render frames. This re-asserts our pose the instant a
-	-- non-self write lands, so a render hitch can't surface the server value.
-	-- Epsilon must exceed PivotTo's float roundtrip (~0.01) to avoid a feedback loop.
-	local POS_EPSILON = 0.5
-	viewTrove:Connect(rootPart:GetPropertyChangedSignal("CFrame"), function()
-		if (rootPart.Position - lastSelfWritePos).Magnitude < POS_EPSILON then return end
-		-- External write: restore the cushioned pose from the same upvalues the render
-		-- bind used so the suspension Y holds.
-		local cushionedPos = Vector3.new(renderPos.X, suspY, renderPos.Z)
-		kartModel:PivotTo(CFrame.new(cushionedPos) * CFrame.fromOrientation(0, renderYaw, 0))
-		lastSelfWritePos = cushionedPos
-	end)
+	-- (Removed) The anti-jitter watcher used to re-assert our pose over the server's ~20Hz
+	-- replicated Body write (Inbound.luau PivotTos the kart). Now that ChassisTilt is the single
+	-- writer and rewrites the full pose every frame, a server write is overwritten within a frame,
+	-- so the extra per-kart CFrame write isn't worth it. Re-add (git) if server-pose flashing
+	-- reappears -- or better, stop the server PivotTo from replicating (see Inbound.luau).
 
 	-- Driver-character pin (spectator-only). The driver is welded to the server-owned Body
 	-- so it renders at the current server pose and floats off our delayed kart. Re-apply
@@ -497,9 +476,16 @@ function RemoteKartView.attach(kartModel: Model, kartId: string): Handle
 	-- (after ChassisTilt's Camera-1 re-pivot) so it uses the tilted seat CFrame; no-op when
 	-- unmounted. OwnKartView renders in real time and never needs this.
 	if seatPart then
+		-- Cache the seat weld (created/destroyed as the driver mounts/unmounts) so the
+		-- per-frame pin doesn't FindFirstChild it every frame while seated (the common case).
+		local seatWeld: Weld? = nil
 		viewTrove:BindToRenderStep(driverPinBindName, Enum.RenderPriority.Camera.Value, function()
 			if not kartModel.Parent then return end
-			local weld = seatPart:FindFirstChild(SEAT_WELD_NAME)
+			local weld = seatWeld
+			if not weld or weld.Parent ~= seatPart then
+				weld = seatPart:FindFirstChild(SEAT_WELD_NAME) :: Weld?
+				seatWeld = weld
+			end
 			if not weld or not weld:IsA("Weld") or weld.Part0 ~= seatPart then return end
 			local hrp = weld.Part1
 			if hrp and hrp.Parent then

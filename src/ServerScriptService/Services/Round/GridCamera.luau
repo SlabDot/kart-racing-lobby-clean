@@ -5,13 +5,15 @@
 	instance) AND the kart spawn heading so the camera and the karts always agree. Pure geometry — pass
 	the Spawn<n> pads and the map's GameLogic folder.
 
-	Forward priority: Checkpoint1 (the first checkpoint you drive to) → LapDetection (the start/finish
-	line, which sits directly ahead of the grid on every authored map) → the raw pad facing. The
-	LapDetection fallback keeps maps with NO checkpoints (e.g. UnderwaterMap) from spawning karts /
-	aiming the camera sideways off the badly-authored pad rotation.
+	Forward priority: the RoadNodes tangent at the grid (the racing line's actual down-track direction)
+	→ Checkpoint1 → LapDetection → the raw pad facing. The node tangent is what keeps the grid true:
+	a chord to Checkpoint1 or LapDetection skews wherever that marker sits past the first bend (each is
+	straight-ahead on some maps, sideways on others), so the markers are only a fallback for node-less maps.
 ]]
 
 local GridCamera = {}
+
+local RoadPath = require(script.Parent.RoadPath)
 
 -- The camera sits DOWN-TRACK of the grid (forward side) and looks back at it, so the karts face the
 -- camera (their real front, local -X, points down-track) instead of showing their rear ends. Front > 0
@@ -41,13 +43,21 @@ local function towardPart(centre: Vector3, part: Instance?): Vector3?
 	return nil
 end
 
--- The down-track forward off the grid: Checkpoint1 → LapDetection → raw first-pad facing. nil only
--- when there are no pads. `gameLogic` is the map's GameLogic folder (Checkpoints / LapDetection live under it).
+-- The down-track forward off the grid: RoadNodes tangent → Checkpoint1 → LapDetection → raw first-pad
+-- facing. nil only when there are no pads. `gameLogic` is the map's GameLogic folder (RoadNodes /
+-- Checkpoints / LapDetection live under it).
 function GridCamera.trackForward(spawnParts: { BasePart }, gameLogic: Instance?): Vector3?
 	if #spawnParts == 0 then
 		return nil
 	end
 	local centre = centreOf(spawnParts)
+	local path = RoadPath.read(gameLogic)
+	if path then
+		local tangent = RoadPath.headingAt(path, centre)
+		if tangent then
+			return tangent
+		end
+	end
 	local cps = gameLogic and gameLogic:FindFirstChild("Checkpoints")
 	local cp1 = cps and cps:FindFirstChild("Checkpoint1")
 	local lap = gameLogic and gameLogic:FindFirstChild("LapDetection")

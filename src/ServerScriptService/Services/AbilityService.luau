@@ -146,6 +146,13 @@ function AbilityService.tryActivate(player: Player, abilityId: string, act: any?
 	if not LapService:IsRacing() and player:GetAttribute("InTraining") ~= true and not inMatch then
 		return false, "not-racing", 0
 	end
+	-- Locked on the start-line grid (pre-GO countdown): the kart can't move, so it can't cast either.
+	-- Parked clears at GO (KartService:SetLockedForRound(false)); training / free-roam karts are never
+	-- parked, so this only gates the countdown window.
+	local ownKart = Karts.findByOwner(player.UserId)
+	if ownKart and ownKart:GetAttribute("Parked") == true then
+		return false, "parked", 0
+	end
 	if not DataService:GetProfile(player) then
 		return false, "no-profile", 0
 	end
@@ -245,6 +252,35 @@ export type ForceCtx = { forcedVictimId: number?, act: any? }
 -- Admin cooldown%: per-player multiplier on every ability cooldown (0 = instant). Cleared on leave.
 function AbilityService.setCooldownScale(player: Player, scale: number)
 	cooldownScale[player] = if scale == 1 then nil else math.clamp(scale, 0, 5)
+end
+
+-- Put every equipped ability on cooldown the instant the race starts (GO), so nobody dumps their
+-- strongest ability on the pack before the first corner. The timer runs from GO ("cooldown -> first
+-- use"), and since the OP abilities carry the longest Cooldown they stay locked out proportionally
+-- longer. Pushed to the driver (AbilityCooldownSet) so the HUD ring shows the opening wait. Match
+-- calls this per member at GO; bots get the equivalent grace in BotDriver.release.
+function AbilityService.primeRaceStart(player: Player)
+	local loadout = DataService:Get(player, "EquippedAbilities")
+	if type(loadout) ~= "table" then
+		return
+	end
+	local now = os.clock()
+	local scale = getCooldownScale(player)
+	local sync = ensureRemote("AbilityCooldownSet")
+	local primed: { [string]: boolean } = {}
+	for _, id in loadout do
+		if type(id) == "string" and not primed[id] then
+			primed[id] = true
+			local cfg = AbilityConfigs.get(id)
+			if cfg and not cfg.Disabled then
+				local dur = cfg.Cooldown * scale
+				if dur > 0 then
+					setCooldown(player, id, now + dur)
+					sync:FireClient(player, id, dur)
+				end
+			end
+		end
+	end
 end
 
 -- A clientless owner (a server-driven bot) has no AbilityClient to run cfg.Apply, so BotDriver
@@ -410,6 +446,7 @@ function AbilityService:Start()
 	local requestRemote = ensureRemote("AbilityActivateRequest")
 	local resultRemote = ensureRemote("AbilityActivateResult")
 	ensureRemote("AbilityActivated")
+	ensureRemote("AbilityCooldownSet") -- server-pushed start-line cooldown (primeRaceStart); exists before HUDs bind
 	local devEquip = ensureRemote("AbilityDevSetEquipped")
 
 	requestRemote.OnServerEvent:Connect(function(player, abilityId, rawAct)

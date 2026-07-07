@@ -32,6 +32,12 @@ local LANE_OFFSET = 7           -- studs to the side so it doesn't clip the play
 local POS_SMOOTH = 9            -- position ease responsiveness (higher = snappier)
 local YAW_SMOOTH = 9            -- heading ease responsiveness
 
+-- The decoy's ground/slope probe is a full 4-wheel SurfaceFollow raycast; running it every frame for
+-- both decoys was the bulk of this ability's cost. Sample at this rate and hold between samples — the
+-- per-frame pos:Lerp smooths the stepped Y, and ChassisTilt springs the stepped normal, so 15 Hz is
+-- visually identical to 60 while doing a quarter of the raycasts.
+local GROUND_SAMPLE_INTERVAL = 1 / 15
+
 -- SurfaceFollow.sample uses its own yaw convention for the 4 wheel probes; convert
 -- the decoy's yaw so the wheel box is oriented correctly on slopes.
 local function cloneYawToSurfaceYaw(fwd: Vector3): number
@@ -540,6 +546,11 @@ local function spawnDecoy(ownerId: number, kartModel: Model?, side: number, gen:
 		end
 
 		local missingSince: number? = nil
+		-- Throttled ground probe (see GROUND_SAMPLE_INTERVAL). Seed from the spawn snap so the first frames
+		-- rest correctly before the first resample.
+		local groundAccum = GROUND_SAMPLE_INTERVAL
+		local cachedGroundY: number? = spawnGroundY
+		local cachedGroundNormal: Vector3? = nil
 		RunService:BindToRenderStep(renderBindName, Enum.RenderPriority.Camera.Value - 2, function(dt)
 			if not alive then return end
 			if not cloneBody.Parent then
@@ -585,8 +596,14 @@ local function spawnDecoy(ownerId: number, kartModel: Model?, side: number, gen:
 			yaw += shortestArcDelta(targetYaw, yaw) * clamp01(YAW_SMOOTH * dt)
 
 			-- Ground check at the decoy's own XZ + heading: rest Y (rides slopes) + slope
-			-- normal for ChassisTilt. Fall back to the player's Y if nothing's under it.
-			local groundTargetY, groundNormal = sampleGround(target, yaw)
+			-- normal for ChassisTilt. Throttled — hold the last probe between samples. Fall back to the
+			-- player's Y if nothing's under it.
+			groundAccum += dt
+			if groundAccum >= GROUND_SAMPLE_INTERVAL then
+				groundAccum = 0
+				cachedGroundY, cachedGroundNormal = sampleGround(target, yaw)
+			end
+			local groundTargetY, groundNormal = cachedGroundY, cachedGroundNormal
 			target = Vector3.new(target.X, groundTargetY or activatorBody.Position.Y, target.Z)
 
 			-- Ease toward the target so it glides into place.

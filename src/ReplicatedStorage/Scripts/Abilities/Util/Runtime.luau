@@ -260,16 +260,16 @@ Runtime.registerPrim("projectile", "client", function(ctx)
 	scope:Connect(RunService.Heartbeat, function(dt)
 		if detonated or not proj.Parent then return end
 		flown += dt
-		if homing then
-			local nearest = nearestTo(proj.Position, 120)
-			if nearest then
-				local want = flatten(nearest.body.Position - proj.Position)
-				dir = flatten(dir:Lerp(want, math.clamp(turn * dt, 0, 1)))
-			end
+		-- ONE opponent scan per frame drives both homing and the hit test (was two full
+		-- opponentsInRadius scans). Homing searches wide; non-homing only needs the hit radius.
+		local nearest = nearestTo(proj.Position, if homing then 120 else hitRadius)
+		if homing and nearest then
+			local want = flatten(nearest.body.Position - proj.Position)
+			dir = flatten(dir:Lerp(want, math.clamp(turn * dt, 0, 1)))
 		end
 		local newPos = proj.Position + dir * (speed * dt)
 		proj.CFrame = CFrame.lookAt(newPos, newPos + dir)
-		if nearestTo(newPos, hitRadius) then
+		if nearest and (nearest.body.Position - newPos).Magnitude <= hitRadius then
 			detonate(newPos)
 		elseif flown >= maxFlight then
 			detonate(newPos)

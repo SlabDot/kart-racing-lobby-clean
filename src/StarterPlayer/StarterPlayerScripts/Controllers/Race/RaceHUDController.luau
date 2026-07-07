@@ -19,7 +19,6 @@ local Network = require(Shared.Network)
 local Enums = require(Shared.Enums)
 local SoundKit = require(Shared.SoundKit)
 local RoundConfig = require(Config.RoundConfig)
-local MapConfig = require(Config.MapConfig)
 
 -- SoundLibrary names. "Go" ships; the per-number beep is optional (silent until you add it).
 local GO_SOUND = "Go"
@@ -64,7 +63,10 @@ local countdownBaseColor: Color3? = nil
 local currentPhase: string? = nil
 local racingStartedAt: number? = nil
 local lastCountdownSecond = -1
+-- Time-limited race: there is no lap goal (lapGoal stays nil → "LAP X"), and the race length comes
+-- from the server on the Racing phase (per-map), defaulting to the global RaceDuration.
 local lapGoal: number? = nil
+local raceDuration = RoundConfig.RaceDuration
 
 -- Position/standings state, fed by LapService's RacePositions + RacerFinished broadcasts.
 local graceEndsAt: number? = nil
@@ -193,14 +195,13 @@ local function onRoundPhase(payload: any)
 	currentPhase = payload.phase
 
 	if currentPhase == Enums.Phase.Countdown then
-		local mapName = if type(payload.data) == "table" then payload.data.mapName else nil
-		local mapCfg = if type(mapName) == "string" then MapConfig.Get(mapName) else nil
-		lapGoal = mapCfg and mapCfg.LapGoal or nil
+		lapGoal = nil -- no lap goal in a time race; the duration arrives with the Racing phase
 		lapsLabel.Text = lapText(1)
-		lastCountdownSecond = RoundConfig.MaxRaceTime
-		renderCountdown(RoundConfig.MaxRaceTime)
+		lastCountdownSecond = raceDuration
+		renderCountdown(raceDuration)
 		screenGui.Enabled = true
 	elseif currentPhase == Enums.Phase.Racing then
+		raceDuration = tonumber(payload.duration) or RoundConfig.RaceDuration
 		racingStartedAt = os.clock()
 		-- Fresh race: clear any stale standing/grace from the previous round.
 		graceEndsAt = nil
@@ -257,9 +258,6 @@ end
 local function onLapUpdated(payload: any)
 	if payload.userId ~= player.UserId then
 		return
-	end
-	if type(payload.lapGoal) == "number" then
-		lapGoal = payload.lapGoal
 	end
 	local lap = tonumber(payload.lap) or 0
 	lapsLabel.Text = lapText(lap + 1)
@@ -359,7 +357,7 @@ function RaceHUDController:Start()
 		while true do
 			task.wait(1 / 15)
 			if currentPhase == Enums.Phase.Racing and racingStartedAt then
-				local remaining = math.max(0, RoundConfig.MaxRaceTime - (os.clock() - racingStartedAt))
+				local remaining = math.max(0, raceDuration - (os.clock() - racingStartedAt))
 				local seconds = math.ceil(remaining)
 				if seconds ~= lastCountdownSecond then
 					lastCountdownSecond = seconds

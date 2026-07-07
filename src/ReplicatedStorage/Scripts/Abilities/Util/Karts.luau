@@ -56,9 +56,9 @@ function Karts.ceilingClampedLift(origin: Vector3, maxLift: number): number
 end
 
 function Karts.getBody(kartModel: Model?): BasePart?
-	if not kartModel then return nil end
-	local body = kartModel:FindFirstChild("Body")
-	return if body and body:IsA("BasePart") then body :: BasePart else nil
+	-- Central cached lookup (MatchScene indexes Body per scene kart); untracked models
+	-- fall through to a direct FindFirstChild inside bodyOf.
+	return MatchScene.bodyOf(kartModel)
 end
 
 -- Resolve (kart, body) for OnActivated. Prefers dispatcher-supplied kartModel, falls

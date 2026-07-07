@@ -70,7 +70,7 @@ function Integrator.step(
 	-- Slope-compensated so the tilted chassis (ChassisTilt) rides on the surface
 	-- instead of sinking its wheels into an up-ramp. Same normal the surface query
 	-- used for its contact test, so placement and onGround agree.
-	local rideNormalY = if surface.groundNormal then surface.groundNormal.Y else state.lastGroundNormal.Y
+	local rideNormalY = if surface.groundNormal then surface.groundNormal.Y else state.smoothNormal.Y
 	local restingYOffset = MathUtil.slopeRideOffset(stats.RestingYOffset * sizeScale, rideNormalY)
 	state.wallHitFlag = false
 	state.wallImpactSpeed = 0

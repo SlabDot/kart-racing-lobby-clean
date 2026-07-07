@@ -120,7 +120,7 @@ return Runtime.compile({
 	Icon = "🔄",
 	Image = "rbxassetid://138865191017981",
 	Description = "Shuffle places with up to 3 nearby racers at once.",
-	Cooldown = 20.0,
+	Cooldown = 26.0,
 	Shape = "nearest",
 	Range = RANGE,
 	requireTarget = true,

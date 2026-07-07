@@ -9,7 +9,7 @@ return Runtime.compile({
 	Icon = "🎈",
 	Image = "rbxassetid://93172920526541",
 	Description = "Lifts the kart high for a short float.",
-	Cooldown = 10.0,
+	Cooldown = 11.0,
 
 	Preview = function(kart, kit, ctx)
 		-- Mirrors BalloonRig.onActivated: rise up, then each balloon pops AT ITS HEAD (burst + smoke +

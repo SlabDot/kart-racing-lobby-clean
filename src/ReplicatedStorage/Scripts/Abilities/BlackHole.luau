@@ -93,7 +93,7 @@ return Runtime.compile({
 	Icon = "🕳️",
 	Image = "rbxassetid://121319091771472",
 	Description = "Drops a singularity behind you that sucks in racers, then flings them.",
-	Cooldown = 18.0,
+	Cooldown = 24.0,
 	Shape = "self",
 
 	Steps = {},
@@ -174,14 +174,20 @@ return Runtime.compile({
 			end
 		end
 		local growElapsed = 0
+		local growSampleAccum = 0
+		local GROW_UPDATE = 1 / 15 -- scaleSeq rebuilds a NumberSequence per emitter; 15 Hz is a smooth ramp
 		local growConn: RBXScriptConnection
 		growConn = RunService.Heartbeat:Connect(function(dt)
 			growElapsed += dt
 			local a = math.clamp(growElapsed / CONFIG.GrowTime, 0, 1)
-			local f = CONFIG.GrowStartScale + (1 - CONFIG.GrowStartScale) * a
-			for _, rec in growEmitters do
-				if rec.e.Parent then
-					rec.e.Size = scaleSeq(rec.base, f)
+			growSampleAccum += dt
+			if growSampleAccum >= GROW_UPDATE or a >= 1 then
+				growSampleAccum = 0
+				local f = CONFIG.GrowStartScale + (1 - CONFIG.GrowStartScale) * a
+				for _, rec in growEmitters do
+					if rec.e.Parent then
+						rec.e.Size = scaleSeq(rec.base, f)
+					end
 				end
 			end
 			if a >= 1 then
@@ -229,11 +235,16 @@ return Runtime.compile({
 			scope:Add(function()
 				if localKart then localKart:SetAttribute("BlackHoleWarpFov", 0) end
 			end)
+			local lastT = -1
 			scope:Connect(RunService.RenderStepped, function()
 				local myBody = Karts.getBody(localKart)
 				if not myBody then return end
 				local d = (myBody.Position - holePos).Magnitude
 				local t = 1 - math.clamp(d / CONFIG.DistortRadius, 0, 1)
+				-- Skip the property + attribute writes when the distortion hasn't meaningfully moved (far
+				-- from the hole, or stationary), so we're not re-stamping identical values every frame.
+				if math.abs(t - lastT) < 0.002 then return end
+				lastT = t
 				blur.Size = t * CONFIG.DistortMaxBlur
 				cc.Brightness = -0.25 * t
 				cc.Contrast = 0.35 * t

@@ -20,6 +20,8 @@ local UI = require(script.Parent.Parent:WaitForChild("Scripts"):WaitForChild("UI
 local KartController = require(script.Parent.Parent:WaitForChild("KartController"))
 local LoadingScreen = require(script.Parent.Parent:WaitForChild("System"):WaitForChild("LoadingScreenController"))
 local PlayMenu = require(script.Parent.Parent:WaitForChild("Lobby"):WaitForChild("PlayMenuController"))
+local PlayerState = require(script.Parent.Parent:WaitForChild("Scripts"):WaitForChild("PlayerState"))
+local LightingController = require(script.Parent.Parent:WaitForChild("System"):WaitForChild("LightingController"))
 
 local MatchSpectateController = {}
 
@@ -113,6 +115,8 @@ local function follow(entry: Target)
 		currentMatchId = layerAttr -- the match we're watching; ◀/▶ + fallback stay inside it
 	end
 	currentTargetId = entry.userId
+	local gen = spectateGen -- so this task can't re-bind the camera after stop()/a re-entry bumps it
+	print(`[Spectate] follow start user={entry.userId} gen={gen}`)
 	setName(entry.name, entry.user)
 	-- Refocus server replication on this racer (ViewMatchId + ReplicationFocus) so the area around them
 	-- streams in. The whole match is already pinned, so this is just a focus move (no stream churn).
@@ -123,7 +127,8 @@ local function follow(entry: Target)
 	task.spawn(function()
 		local camera = workspace.CurrentCamera
 		for _ = 1, 80 do
-			if currentTargetId ~= entry.userId or not spectating then
+			if currentTargetId ~= entry.userId or not spectating or spectateGen ~= gen then
+				print(`[Spectate] follow-loop bail user={entry.userId} gen={gen} spectating={spectating} curTarget={currentTargetId} curGen={spectateGen}`)
 				return
 			end
 			local k = findKartByOwner(entry.userId)
@@ -131,6 +136,7 @@ local function follow(entry: Target)
 			if b and b:IsA("BasePart") and camera then
 				camera.CameraType = Enum.CameraType.Custom
 				camera.CameraSubject = b
+				print(`[Spectate] camera→Body user={entry.userId} gen={gen}`)
 				LoadingScreen.hideSpectate() -- racer is on screen now; drop the handoff overlay
 				return
 			end
@@ -144,8 +150,11 @@ local function stop()
 		return
 	end
 	spectating = false
+	spectateGen += 1 -- invalidate any in-flight follow/beginSpectate task so it can't re-pin the camera
+	print(`[Spectate] stop → gen now {spectateGen}`)
 	currentTargetId = nil
 	currentMatchId = nil
+	LightingController.setSpectating(false) -- back to the lobby look
 	LoadingScreen.hideSpectate() -- in case we bailed before a racer ever showed
 	UI.setContext("spectate", false) -- bar hides, lobby chrome returns
 	Network:FireServer("Spectate", "stop")
@@ -155,10 +164,19 @@ local function stop()
 
 	local camera = workspace.CurrentCamera
 	if camera then
-		camera.CameraSubject = nil
-		camera.CameraType = savedCamType or Enum.CameraType.Scriptable
-		if camera.CameraType == Enum.CameraType.Scriptable and savedCamCFrame then
-			camera.CFrame = savedCamCFrame
+		-- Put the camera back on our character directly (the reliable lobby state) rather than trusting a
+		-- nil-subject Custom auto-pick; without this the view can stay welded to the racer's kart Body.
+		local humanoid = player.Character and player.Character:FindFirstChildOfClass("Humanoid")
+		print(`[Spectate] stop camera restore humanoid={humanoid ~= nil} camPos={camera.CFrame.Position}`)
+		if humanoid then
+			camera.CameraType = Enum.CameraType.Custom
+			camera.CameraSubject = humanoid
+		else
+			camera.CameraSubject = nil
+			camera.CameraType = savedCamType or Enum.CameraType.Scriptable
+			if camera.CameraType == Enum.CameraType.Scriptable and savedCamCFrame then
+				camera.CFrame = savedCamCFrame
+			end
 		end
 	end
 	KartController.resumeOwn() -- rebind our own kart; its KartCamera retakes the camera if we have one
@@ -227,9 +245,11 @@ local function beginSpectate(matchId: string?, action: string?)
 	end
 	spectating = true
 	currentMatchId = matchId
+	LightingController.setSpectating(true) -- arena look while watching (we're in the lobby zone)
 	UI.setContext("spectate", true) -- show the spectate bar, hide lobby chrome
 	spectateGen += 1
 	local gen = spectateGen
+	print(`[Spectate] begin matchId={matchId} action={action} gen={gen}`)
 	LoadingScreen.showSpectate() -- cover the stream-in until the camera lands on a racer
 	-- Pin the match server-side (streams its karts in for us alone), then follow the first racer.
 	local serverAction = action or (if matchId then "watchMatch" else "watchAny")
@@ -388,6 +408,37 @@ function MatchSpectateController:Start()
 		end
 		return Enum.ContextActionResult.Pass
 	end, false, Enum.KeyCode.V)
+
+	-- SAFETY NET: whenever we return to the LOBBY, guarantee the camera is back on our character and not
+	-- left welded to a racer's kart Body. The in-race SpectateController restores the camera on a clean
+	-- RoundPhase handoff, but it's MatchOnly (unloaded in the lobby) — if a match ends without that
+	-- handoff (e.g. a debug/reserved-server return), the camera can stay stuck on the kart. This
+	-- lobby-resident guard catches every zone → Lobby transition. (The garage keeps its own camera and
+	-- never changes PlayerState, so this never fights it.) Retry briefly: the character may still be
+	-- streaming/respawning at the transition instant.
+	PlayerState.observe(function(zone)
+		if zone ~= PlayerState.Zone.Lobby then
+			return
+		end
+		if spectating then
+			stop()
+		end
+		task.spawn(function()
+			for _ = 1, 30 do
+				local camera = workspace.CurrentCamera
+				local char = player.Character
+				local humanoid = char and char:FindFirstChildOfClass("Humanoid")
+				if camera and humanoid then
+					if camera.CameraSubject ~= humanoid then
+						camera.CameraType = Enum.CameraType.Custom
+						camera.CameraSubject = humanoid
+					end
+					return
+				end
+				task.wait(0.1)
+			end
+		end)
+	end)
 
 	-- Backstop (~3Hz): drop spectate if the watched kart vanishes (match ended) or we gain our own.
 	local acc = 0

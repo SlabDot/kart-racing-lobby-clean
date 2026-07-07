@@ -10,6 +10,7 @@ to peers. Server owns: spawn/despawn lifecycle, the authoritative coin
 counter (debug-only), and unstuck (raycast a safe spot, pivot the body).
 ]]
 
+local CollectionService = game:GetService("CollectionService")
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local RunService = game:GetService("RunService")
@@ -34,7 +35,6 @@ local DriverMount = require(script.Parent.Lifecycle.DriverMount)
 local Lifecycle = require(script.Parent.Lifecycle.Spawn)
 local Unstuck = require(script.Parent.Lifecycle.Unstuck)
 local Network = require(script.Parent.Net.Inbound)
-local Wallcast = require(Shared.Kart.Sim.Wall.Wallcast)
 
 local G = CollisionGroups.Groups
 
@@ -49,7 +49,23 @@ local counters = { nextCollisionId = 1 }
 -- destroy (keyed by Player, not inst) so a death/fall mid-race can put the player
 -- back on the track instead of at a lobby pad. Cleared on PlayerRemoving.
 local lastRoadCFrame: { [Player]: CFrame } = {}
-local ROAD_SAMPLE_INTERVAL = 0.4
+-- Per-match-layer RoadNodes folder (the map instance's GameLogic.RoadNodes), keyed by MatchId. Concurrent
+-- instanced matches each load their own map at a different arena slot, so a kart's respawn must resolve
+-- to ITS match's nodes — a global tag scan could snap a fallen kart onto another match's track. Match
+-- sets/clears this per layer; the lobby/legacy single-map path registers nothing and uses the tag scan.
+local roadNodesByLayer: { [string]: Instance } = {}
+-- How often the last-grounded pose (respawn anchor) is captured. Kept tight: at race speed a slow
+-- cadence lags tens of studs behind where the kart actually left the road, so a respawn snaps to a node
+-- well before the takeoff point. Just a grounded-check + CFrame write per kart, so it's cheap to poll.
+local ROAD_SAMPLE_INTERVAL = 0.15
+-- After a respawn, ignore the driver's pose stream and skip fall/water re-detection for this long, so
+-- the placement sticks while the client rebootstraps (Inbound reads inst.respawnGuardUntil). Long enough
+-- to cover a round-trip; short enough that real re-falls recover quickly.
+local RESPAWN_GUARD_SECONDS = 0.5
+
+-- Players mid water-plunge (see the water-hazard loop in Start). Blocks re-trigger and the fall
+-- watchdog while the drown sequence owns the recovery.
+local drowning: { [Player]: boolean } = {}
 local collisionOctree = ModuleUtils.Octree.new()
 local kartsFolder: Folder
 local templatesFolder: Folder?
@@ -181,28 +197,22 @@ function KartService:SetLockedForRound(model: Model, locked: boolean)
 	end
 end
 
--- Recover a kart to the player's last on-road pose (keeps same kart + driver):
--- seed state there, let Unstuck find a clean slab, snap down. Returns false if
--- there's no road sample yet (caller falls back to a normal respawn).
-local function respawnOnRoad(player: Player): boolean
+-- Place the kart at a known-good pose (a road node or a last-grounded sample) and let the sim settle.
+-- Deliberately NO upward safe-spot search (the old findSafePosition): raycasting from ~80 studs above
+-- the target hits an overpass/tunnel ceiling and strands the kart on top of it. Both target kinds are
+-- already on the road, so we drop the kart a hair above the target at ride height and the integrator
+-- ground-snaps it within a tick.
+local function respawnAt(player: Player, target: CFrame): boolean
 	local inst = karts[player]
 	if not inst then return false end
-	local target = lastRoadCFrame[player]
-	if not target then return false end
 
-	inst.state.position = target.Position
 	local _, yaw = target:ToOrientation()
 	inst.state.yaw = yaw
 	lifecycle.rebuildServerCastFilters(inst)
 
-	local pos, normal, groundInst = Unstuck.findSafePosition(inst, Wallcast)
-	if pos then
-		Unstuck.resetKartAt(inst, pos, normal, groundInst)
-	else
-		-- No clean slab under the last sample; place just above it and let the
-		-- integrator settle.
-		Unstuck.resetKartAt(inst, target.Position + Vector3.new(0, 3, 0), nil, nil)
-	end
+	local lift = (inst.stats and inst.stats.RestingYOffset or 2) + 2
+	Unstuck.resetKartAt(inst, target.Position + Vector3.new(0, lift, 0), nil, nil)
+	inst.respawnGuardUntil = os.clock() + RESPAWN_GUARD_SECONDS
 
 	-- Same post-reset sync as manual unstuck: push the new pose via Snap* so
 	-- spectators retarget, and bump UnstuckTick so the driver's OwnKartView
@@ -215,8 +225,73 @@ local function respawnOnRoad(player: Player): boolean
 	return true
 end
 
+local function respawnOnRoad(player: Player): boolean
+	local target = lastRoadCFrame[player]
+	if not target then return false end
+	return respawnAt(player, target)
+end
+
 function KartService:RespawnOnRoad(player: Player): boolean
 	return respawnOnRoad(player)
+end
+
+-- A road node's kart-facing CFrame. Kart forward is local -X, so the node's LookVector (the baked
+-- down-track tangent) maps to yaw via atan2(z, -x) — the same convention the start grid uses.
+local ROAD_NODE_TAG = "RoadNode"
+local function nodeCFrame(node: BasePart): CFrame
+	local look = node.CFrame.LookVector
+	return CFrame.new(node.Position) * CFrame.fromOrientation(0, math.atan2(look.Z, -look.X), 0)
+end
+
+-- Nearest RoadNode to `pos` among `candidates`, as a kart-facing CFrame. Distance is horizontal (XZ)
+-- so a kart that fell into a void / water still resolves to the closest point on the track above it.
+-- nil when there are no node parts.
+local function nearestNodeIn(candidates: { Instance }, pos: Vector3): CFrame?
+	local best: BasePart? = nil
+	local bestDistSq = math.huge
+	for _, node in candidates do
+		if node:IsA("BasePart") then
+			local dx = node.Position.X - pos.X
+			local dz = node.Position.Z - pos.Z
+			local distSq = dx * dx + dz * dz
+			if distSq < bestDistSq then
+				bestDistSq = distSq
+				best = node
+			end
+		end
+	end
+	return if best then nodeCFrame(best) else nil
+end
+
+-- Nearest track node for a kart, SCOPED to its own match instance. A kart on an instanced match layer
+-- (non-empty MatchId) resolves only against that layer's registered RoadNodes — never the global tagged
+-- set, which spans every concurrent arena and could snap a fallen kart onto another match's track. If
+-- that layer has no nodes registered (map without a racing line), the caller falls back to last-grounded.
+-- The lobby/legacy single-map path has no layer registered, so it scans the global tagged set.
+local function nearestTrackNode(player: Player, pos: Vector3): CFrame?
+	local inst = karts[player]
+	local layer = inst and inst.kartModel and inst.kartModel:GetAttribute("MatchId")
+	if typeof(layer) == "string" and layer ~= "" then
+		local folder = roadNodesByLayer[layer]
+		return if folder then nearestNodeIn(folder:GetChildren(), pos) else nil
+	end
+	return nearestNodeIn(CollectionService:GetTagged(ROAD_NODE_TAG), pos)
+end
+
+-- Recover a kart to the track: nearest road node (track centre, facing down-track), else the last
+-- grounded pose, else a fresh spawn.
+--
+-- Anchor the node search to where the kart was LAST GROUNDED (lastRoadCFrame), NOT where it ended up
+-- (`fallbackPos`). Otherwise a player can ramp-fling forward, fall, and respawn at a node further along
+-- the lap — skipping track. The grounded sample is the last place they were legitimately on the road
+-- before takeoff; `fallbackPos` is only used until the first grounded sample exists.
+local function respawnNearestTrack(player: Player, fallbackPos: Vector3)
+	local grounded = lastRoadCFrame[player]
+	local searchPos = if grounded then grounded.Position else fallbackPos
+	local node = nearestTrackNode(player, searchPos)
+	if node and respawnAt(player, node) then return end
+	if respawnOnRoad(player) then return end
+	lifecycle.respawnKart(player)
 end
 
 -- Last grounded pose for a player (persists across kart destroy), or nil.
@@ -240,6 +315,18 @@ local fallRescueYByLayer: { [string]: number } = {}
 function KartService:SetFallRescueYForLayer(layer: string, y: number?)
 	if typeof(layer) == "string" and layer ~= "" then
 		fallRescueYByLayer[layer] = y
+	end
+end
+
+-- Register/clear this match layer's RoadNodes so a fallen kart on it respawns against its own arena's
+-- track (see roadNodesByLayer). Match passes the map instance's GameLogic; pass nil GameLogic on teardown.
+function KartService:SetRoadNodesForLayer(layer: string, gameLogic: Instance?)
+	if typeof(layer) ~= "string" or layer == "" then return end
+	local nodes = gameLogic and gameLogic:FindFirstChild("RoadNodes")
+	if nodes then
+		roadNodesByLayer[layer] = nodes
+	else
+		roadNodesByLayer[layer] = nil
 	end
 end
 
@@ -359,6 +446,7 @@ function KartService:Start()
 
 	Players.PlayerRemoving:Connect(function(player)
 		lastRoadCFrame[player] = nil
+		drowning[player] = nil
 	end)
 
 	-- Road-pose sampler: records each kart's grounded pose so the fall watchdog
@@ -368,6 +456,9 @@ function KartService:Start()
 		while true do
 			task.wait(ROAD_SAMPLE_INTERVAL)
 			for player, inst in karts do
+				-- Don't sample while drowning: a kart sinking in water grounds on the seabed under
+				-- the (non-colliding) surface, and recording that pose would respawn them underwater.
+				if drowning[player] then continue end
 				local st = inst.state
 				if st and st.onGround and st.position then
 					lastRoadCFrame[player] = CFrame.new(st.position) * CFrame.fromOrientation(0, st.yaw or 0, 0)
@@ -395,6 +486,8 @@ function KartService:Start()
 			-- Collect first: recovery mutates `karts`, which would corrupt a live walk.
 			local fallen: { Player } = {}
 			for player, inst in karts do
+				if drowning[player] then continue end
+				if inst.respawnGuardUntil and os.clock() < inst.respawnGuardUntil then continue end
 				local pos = inst.state and inst.state.position
 				if pos then
 					-- Map-relative plane (set during races) catches the fall far earlier — per the kart's
@@ -414,17 +507,63 @@ function KartService:Start()
 				local character = player.Character
 				local hum: Humanoid? = if character then character:FindFirstChildOfClass("Humanoid") else nil
 				if character and hum and hum.Health > 0 then
-					-- Alive: drop back on the track at the last on-road pose; if no road
-					-- sample yet, fall back to a full respawn.
-					if not respawnOnRoad(player) then
-						lifecycle.respawnKart(player)
-					end
+					-- Alive: drop back on the track at the nearest road node (else last on-road
+					-- pose, else a full respawn).
+					local inst = karts[player]
+					local pos = inst and inst.state and inst.state.position
+					respawnNearestTrack(player, pos or Vector3.zero)
 				else
 					-- Character already void-destroyed: drop the orphaned kart, then reload.
 					lifecycle.destroyKart(player)
 					if player.Parent == Players then
 						player:LoadCharacter()
 					end
+				end
+			end
+		end
+	end)
+
+	-- Water hazard. A kart that overlaps a part tagged WATER_TAG plunges through it (Water is
+	-- non-collidable with the kart group, so the sim never reads the surface as ground) and is
+	-- dropped back on the track after DROWN_FALL_SECONDS. Setting Drowning freezes the driver's
+	-- camera for the fall (KartCamera reads it); the respawn clears it. Cheap when no map has
+	-- water: GetTagged is empty and the loop bails before touching any kart.
+	local WATER_TAG = "Water"
+	local WATER_CHECK_INTERVAL = 0.1
+	local DROWN_FALL_SECONDS = 0.5
+
+	local function beginDrown(player: Player)
+		if drowning[player] then return end
+		local inst = karts[player]
+		if not inst or not inst.kartModel then return end
+		drowning[player] = true
+		inst.kartModel:SetAttribute("Drowning", true)
+		local dropPos = inst.state and inst.state.position or inst.kartModel:GetPivot().Position
+		task.delay(DROWN_FALL_SECONDS, function()
+			drowning[player] = nil
+			local live = karts[player]
+			if not live then return end
+			if live.kartModel then live.kartModel:SetAttribute("Drowning", nil) end
+			respawnNearestTrack(player, dropPos)
+		end)
+	end
+
+	task.spawn(function()
+		-- Include-filtered to the tagged water parts, refreshed each pass; group filtering stays off
+		-- so the overlap still sees water despite it being non-collidable with the kart group.
+		local waterOverlap = OverlapParams.new()
+		waterOverlap.FilterType = Enum.RaycastFilterType.Include
+		while true do
+			task.wait(WATER_CHECK_INTERVAL)
+			local waterParts = CollectionService:GetTagged(WATER_TAG)
+			if #waterParts == 0 then continue end
+			waterOverlap.FilterDescendantsInstances = waterParts
+			for player, inst in karts do
+				if drowning[player] then continue end
+				if inst.respawnGuardUntil and os.clock() < inst.respawnGuardUntil then continue end
+				local probe = inst.overlapProbe
+				if probe and probe.Parent and #workspace:GetPartsInPart(probe, waterOverlap) > 0 then
+					beginDrown(player)
 				end
 			end
 		end

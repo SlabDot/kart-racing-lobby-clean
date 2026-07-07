@@ -117,13 +117,81 @@ function MatchScene.eachKart(): { Model }
 	return out
 end
 
-function MatchScene.findByOwner(userId: number): Model?
+-- ===== Central kart index =====
+-- findByOwner / bodyOf were O(scenes x karts) linear scans (a GetAttribute per kart) on every
+-- call, and they're hit constantly (abilities + per-frame controllers). Maintain an index off
+-- observeKarts so both are O(1) lookups. Lazily started on first query; one observer per runtime
+-- (server / each client). OwnerUserId is unique across Karts folders -- decoys clear it and live
+-- in Props -- so ownerIndex is 1:1.
+local ownerIndex: { [number]: Model } = {}
+local uidByKart: { [Model]: number } = {}
+local bodyByKart: { [Model]: BasePart } = {}
+local tracked: { [Model]: true } = {}
+local attrConns: { [Model]: RBXScriptConnection } = {}
+local indexStarted = false
+
+local function reindexOwner(kart: Model)
+	local prev = uidByKart[kart]
+	local raw = kart:GetAttribute("OwnerUserId")
+	local cur = if typeof(raw) == "number" then raw else nil
+	if prev == cur then return end
+	if prev ~= nil and ownerIndex[prev] == kart then ownerIndex[prev] = nil end
+	uidByKart[kart] = cur
+	if cur ~= nil then ownerIndex[cur] = kart end
+end
+
+local function indexKart(kart: Model)
+	if tracked[kart] then return end
+	tracked[kart] = true
+	-- OwnerUserId can replicate after the Model (client) or change mid-match, so track it live.
+	attrConns[kart] = kart:GetAttributeChangedSignal("OwnerUserId"):Connect(function()
+		reindexOwner(kart)
+	end)
+	reindexOwner(kart)
+end
+
+local function unindexKart(kart: Model)
+	tracked[kart] = nil
+	bodyByKart[kart] = nil
+	local c = attrConns[kart]
+	if c then c:Disconnect(); attrConns[kart] = nil end
+	local uid = uidByKart[kart]
+	uidByKart[kart] = nil
+	if uid ~= nil and ownerIndex[uid] == kart then ownerIndex[uid] = nil end
+end
+
+local function ensureIndex()
+	if indexStarted then return end
+	indexStarted = true
+	-- Future adds/removes come through the observer (existing karts are task.spawned by it)...
+	MatchScene.observeKarts(indexKart, unindexKart)
+	-- ...but seed current karts synchronously too (indexKart is idempotent), so a query on the
+	-- same frame the index starts already sees them instead of waiting a deferred frame.
 	for _, kf in MatchScene.allKartFolders() do
 		for _, m in kf:GetChildren() do
-			if m:IsA("Model") and m:GetAttribute("OwnerUserId") == userId then
-				return m
-			end
+			if m:IsA("Model") then indexKart(m) end
 		end
+	end
+end
+
+function MatchScene.findByOwner(userId: number): Model?
+	ensureIndex()
+	local m = ownerIndex[userId]
+	if m and m.Parent then return m end
+	return nil
+end
+
+-- Cached "Body" BasePart of a kart (replaces the per-call FindFirstChild in Karts.getBody).
+-- Only tracked (scene) karts are cached; an untracked model falls through to a direct lookup.
+function MatchScene.bodyOf(kart: Model?): BasePart?
+	if not kart then return nil end
+	local b = bodyByKart[kart]
+	if b and b.Parent then return b end
+	ensureIndex()
+	local found = kart:FindFirstChild("Body")
+	if found and found:IsA("BasePart") then
+		if tracked[kart] then bodyByKart[kart] = found :: BasePart end
+		return found :: BasePart
 	end
 	return nil
 end
@@ -197,9 +265,18 @@ function MatchScene.observeKarts(onAdded: (Model) -> (), onRemoved: (Model) -> (
 		watched[root] = group
 		table.insert(group, root.ChildAdded:Connect(watchScene))
 		table.insert(group, root.ChildRemoved:Connect(function(scene)
-			-- Scene gone (destroyScene): drop its + its Karts folder's groups so they don't accumulate.
+			-- Scene gone (destroyScene). Roblox fires the scene's removal HERE before its karts'
+			-- own ChildRemoved, and we're about to disconnect that folder's listener -- so those
+			-- per-kart events would never reach onRemoved and every consumer (owner index, contact
+			-- octree, ...) would leak the destroyed karts. Fire onRemoved for each kart still in the
+			-- folder now, THEN drop its + the scene's groups so they don't accumulate.
 			local kf = scene:FindFirstChild("Karts")
 			if kf then
+				for _, m in kf:GetChildren() do
+					if m:IsA("Model") then
+						onRemoved(m)
+					end
+				end
 				unwatch(kf)
 			end
 			unwatch(scene)

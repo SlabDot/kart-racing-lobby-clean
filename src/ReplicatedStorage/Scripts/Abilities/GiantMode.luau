@@ -42,9 +42,16 @@ local function startPushWatcher(giantOwnerId: number)
 	local scope = Scope.new()
 	local t = 0
 	local nextPush = 0
+	-- Proximity/overlap check rate. Was 4 kart lookups EVERY frame while out of range; 15 Hz still
+	-- catches an overlap promptly for a push-on-contact.
+	local CHECK_INTERVAL = 1 / 15
+	local checkAccum = CHECK_INTERVAL
 	scope:Connect(RunService.Heartbeat, function(dt: number)
 		t += dt
 		if t < nextPush then return end
+		checkAccum += dt
+		if checkAccum < CHECK_INTERVAL then return end
+		checkAccum = 0
 		local giant = Karts.findByOwner(giantOwnerId)
 		local giantBody = Karts.getBody(giant)
 		local myKart = Karts.findByOwner(lp.UserId)
@@ -68,7 +75,7 @@ return Runtime.compile({
 	Icon = "🦣",
 	Image = "rbxassetid://115180367627456",
 	Description = "Grow into a giant — bigger, a bit faster, and you bulldoze any kart you run into.",
-	Cooldown = 16.0,
+	Cooldown = 20.0,
 	Shape = "self",
 
 	Preview = function(kart, kit, ctx)

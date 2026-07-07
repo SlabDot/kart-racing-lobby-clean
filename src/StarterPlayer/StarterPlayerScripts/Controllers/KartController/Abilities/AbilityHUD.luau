@@ -417,6 +417,15 @@ function AbilityHUD.attach(): Handle
 
 	bindRemote("AbilityActivated", onActivated)
 
+	local function startSlotCooldown(abilityId: string, dur: number)
+		for i = 1, MAX_SLOTS do
+			if slots[i].abilityId == abilityId then
+				slots[i].cdTotal = dur
+				slots[i].cdEndsAt = os.clock() + dur
+			end
+		end
+	end
+
 	-- Start the visual cooldown on slot(s) holding the just-confirmed ability.
 	-- Keyboard (AbilityClient) and click paths both land here via the broadcast.
 	bindRemote("AbilityActivateResult", function(success, abilityId, _reason, cdRemain)
@@ -425,11 +434,15 @@ function AbilityHUD.attach(): Handle
 		if not cfg then return end
 		-- Prefer the server's actual remaining (honours admin cooldown%); fall back to cfg.
 		local dur = if type(cdRemain) == "number" and cdRemain > 0 then cdRemain else math.max(0.05, cfg.Cooldown)
-		for i = 1, MAX_SLOTS do
-			if slots[i].abilityId == abilityId then
-				slots[i].cdTotal = dur
-				slots[i].cdEndsAt = os.clock() + dur
-			end
+		startSlotCooldown(abilityId, dur)
+	end)
+
+	-- Race start (GO) seeds every equipped slot's cooldown so the ring shows the opening lockout.
+	bindRemote("AbilityCooldownSet", function(abilityId, dur)
+		if type(abilityId) ~= "string" or #abilityId == 0 then return end
+		local d = tonumber(dur)
+		if d and d > 0 then
+			startSlotCooldown(abilityId, d)
 		end
 	end)
 

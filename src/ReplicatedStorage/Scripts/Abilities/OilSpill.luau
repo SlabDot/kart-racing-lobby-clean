@@ -27,7 +27,7 @@ return Runtime.compile({
 	Icon = "🛢️",
 	Image = "rbxassetid://101509946821737",
 	Description = "Spill slippery oil. Cars driving through lose traction.",
-	Cooldown = 7.0,
+	Cooldown = 8.0,
 	Shape = "trap",
 
 	Preview = function(kart, kit, ctx)

@@ -42,6 +42,17 @@ export type World = {
 	WallRideEntryLift: number,
 	-- ── Sim-side suspension (Kart_SimSusp) ──
 	SuspFreq: number,
+	-- MKW-style emergent suspension: per-wheel perpendicular springs -> heave + pitch/roll wrench.
+	SuspFrequency: number,
+	SuspDampRatio: number,
+	SuspSag: number,
+	SuspStabilize: number,
+	SuspAngVelDamp: number,
+	SuspAngVelClamp: number,
+	SuspMaxForceMult: number,
+	SuspLandingKeep: number,
+	SuspMaxPitchRad: number,
+	SuspMaxRollRad: number,
 	SuspMaxPenetration: number,
 	SuspTeleportSnap: number,
 	SuspGroundTau: number,
@@ -163,6 +174,53 @@ local World: World = {
 	-- Chassis spring natural frequency (Hz); k=(2*pi*f)^2, c=2*sqrt(k) (zeta=1,
 	-- critically damped: fastest settle, no overshoot/chatter). Lower = floatier.
 	SuspFreq = 6,
+	-- MKW-style emergent suspension (Kinoko: KartSuspensionPhysics + KartDynamics). Each wheel is a
+	-- spring measured PERPENDICULAR to the chassis (along its down-axis); the force is applied as a
+	-- wrench -- vertical part -> heave, arm x force -> pitch/roll torque. Tilt is EMERGENT (four
+	-- wheels pushing unequally), not a fitted-plane spring. Perpendicular measurement makes slope
+	-- compensation, edge/gap handling, and tilt all fall out of one mechanism (no slopeRideOffset,
+	-- reach cutoff, or separate tilt spring). Live via Kart_SuspFrequency / Kart_SuspDampRatio /
+	-- Kart_SuspSag / Kart_SuspStabilize (read identically server+client for parity).
+	-- Natural frequency (Hz) of heave AND tilt (same spring drives both): k=(2*pi*f)^2. NOTE loadG =
+	-- k*Sag, so this also sets the force scale: raising Sag for reach inflates loadG (slams/hops)
+	-- unless freq drops to compensate. freq 4 + Sag 2 gives loadG ~1264 (sane) with 2.0 droop; freq 6
+	-- + Sag 2 gave loadG 2842 and a flat-ground limit cycle. Lower = softer + less slam; keep <= ~6.
+	SuspFrequency = 4.0,
+	-- Damping ratio (1 = critical: fastest settle, no ring). Over-critical so a fall-catch absorbs
+	-- instead of rebounding up and re-lifting the wheels (that rebound was the "hops until it settles").
+	SuspDampRatio = 1.3,
+	-- Suspension travel / DROOP (studs): how far a wheel may extend below rest before it loses contact
+	-- and hangs (loadG = k*Sag, maxTravel = RestingYOffset + Sag; ride height, heave Hz and damping
+	-- ratio are all INDEPENDENT of this, so it only sets reach + the absolute force scale). Too small
+	-- and a steep ramp's downhill wheels can't reach the surface -> they shed -> support drops below 2
+	-- -> the body levels and its low end digs into the ramp ("butts"). Big enough to bridge a ramp
+	-- base/crest. Bigger = reaches farther over edges/transitions; smaller = sheds shallow bumps as level.
+	SuspSag = 2.0,
+	-- Weak upright bias (accel gain on pitch/roll toward 0), MKW's stabilization. 0 = pure emergent
+	-- (fully ramp-parallel). Raise only if the tilt drifts/wobbles; the wheel damper already settles.
+	SuspStabilize = 0.0,
+	-- Extra per-tick decay on pitch/roll angular velocity (1 = none; wheel damper is the primary).
+	SuspAngVelDamp = 1.0,
+	-- Cap (gradient/s) on pitch/roll rate so a kerb/edge can't flip the body violently (MKW clamps).
+	-- Kept fairly high so the tilt can build fast enough to match a ramp taken at speed; the nSup<2
+	-- inert gate (not this clamp) is what tames the off-edge flip now.
+	SuspAngVelClamp = 10.0,
+	-- MKW maxNormalAcceleration: cap each wheel's suspension force at this many times the static load
+	-- (loadG). Without it a wheel that suddenly finds ground far below (a step/ledge under a nosed-up
+	-- body) computes huge travel and DETONATES the body upward -> launches it airborne at a standstill.
+	-- ~3x leaves normal 1-2 wheel operation (~1.5x) untouched but kills the slam. Live: Kart_SuspMaxForceMult.
+	SuspMaxForceMult = 3.0,
+	-- Fraction of the descent velocity the spring KEEPS on touchdown (the rest is absorbed by the
+	-- "shock" so a jump lands soft instead of springing back = a hop). A push-only spring can't damp
+	-- its own rebound, so we bleed the impact here. 0 = "if I fall, I fall" -- no rebound, the body just
+	-- settles where it lands (no bounce). >0 gives some spring-back. Live: Kart_SuspLandingKeep.
+	SuspLandingKeep = 0.0,
+	-- Hard clamps on physical tilt (safety rails; the equilibrium normally stays well under).
+	-- Pitch is generous so steep RAMPS tilt fully (a ramp is stable at its own slope, never
+	-- runs to the clamp). Roll is moderate: two wheels off ONE SIDE has no opposing spring so
+	-- the roll runs to this limit -- it caps the "lean into the drop" so the kart doesn't flop.
+	SuspMaxPitchRad = math.rad(75),
+	SuspMaxRollRad = math.rad(24),
 	-- Max studs the chassis may dip below its rest height before a hard clamp, so a
 	-- fast drop into rising ground can't sink the body through the road for a frame.
 	SuspMaxPenetration = 0.5,
@@ -174,9 +232,10 @@ local World: World = {
 	-- toward the raw footprintGroundY at this rate, so high-frequency ground-sample jitter — uneven
 	-- ground, the obstacle ride-up toggling, a collision/ramp-edge Y jump — is rejected and absorbed
 	-- by the (widened) visual wheel travel instead of bobbing the body + camera. Higher = stronger
-	-- bump rejection / smoother chassis (ramps stay lag-free at any value); too high softens real
-	-- step-climbs. Live-tunable via workspace attribute "Kart_SuspGroundTau". 0 = off (old raw feel).
-	SuspGroundTau = 0.14,
+	-- bump rejection (smoother ride + camera). The climb lag it used to cause (n=0 flicker) is now
+	-- cancelled in GroundedStep by `gi += groundVel*groundTau`, so this is free to be generous again --
+	-- 0.04 was starving the ride of seam smoothing (jittery tilt+height). Live "Kart_SuspGroundTau"; 0=off.
+	SuspGroundTau = 0.10,
 	-- Time constant (s) for ground-normal smoothing: the 4-ray normal is noisy on
 	-- bumpy/tessellated ground; easing it here feeds clean tilt + ramp-rollback.
 	NormalTau = 0.12,

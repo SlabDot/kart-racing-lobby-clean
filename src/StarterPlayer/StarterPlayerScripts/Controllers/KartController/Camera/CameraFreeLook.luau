@@ -60,9 +60,12 @@ function CameraFreeLook.attach(): Handle
 	local inputChangedConn: RBXScriptConnection? = nil
 	local focusReleasedConn: RBXScriptConnection? = nil
 
+	-- Release ONLY our own lock, and always back to a movable mode. savedMouseBehavior is sanitized on
+	-- capture to never be a Lock* state, so a prior leak can't be re-applied here (which would otherwise
+	-- permanently stick the cursor).
 	local function restoreMouseBehavior()
-		if savedMouseBehavior and UserInputService.MouseBehavior == Enum.MouseBehavior.LockCurrentPosition then
-			UserInputService.MouseBehavior = savedMouseBehavior
+		if UserInputService.MouseBehavior == Enum.MouseBehavior.LockCurrentPosition then
+			UserInputService.MouseBehavior = savedMouseBehavior or Enum.MouseBehavior.Default
 		end
 		savedMouseBehavior = nil
 	end
@@ -76,7 +79,13 @@ function CameraFreeLook.attach(): Handle
 		if held then
 			targetYaw = currentYaw
 			targetPitch = currentPitch
-			savedMouseBehavior = UserInputService.MouseBehavior
+			-- Never stash a locked mode as the restore target: if a previous free-look leaked, the mouse is
+			-- already LockCurrentPosition here, and saving that would make every future restore re-lock it.
+			local current = UserInputService.MouseBehavior
+			savedMouseBehavior = if current == Enum.MouseBehavior.LockCurrentPosition
+					or current == Enum.MouseBehavior.LockCenter
+				then Enum.MouseBehavior.Default
+				else current
 			UserInputService.MouseBehavior = Enum.MouseBehavior.LockCurrentPosition
 		else
 			targetYaw = DEFAULT_YAW
@@ -167,6 +176,11 @@ function CameraFreeLook.attach(): Handle
 		end
 
 		restoreMouseBehavior()
+		-- Hard guarantee: free-look is tearing down (kart despawn / transition to match/training/lobby), so
+		-- the cursor must never be left in our lock mode — otherwise a mid-drag transition freezes the mouse.
+		if UserInputService.MouseBehavior == Enum.MouseBehavior.LockCurrentPosition then
+			UserInputService.MouseBehavior = Enum.MouseBehavior.Default
+		end
 
 		isRightMouseHeld = false
 		currentYaw = DEFAULT_YAW

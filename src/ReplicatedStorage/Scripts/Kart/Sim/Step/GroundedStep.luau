@@ -27,6 +27,32 @@ local KartContact = require(script.Parent.KartContact)
 local WALL_EVICT_MIN_PEN = 0.02
 local WALL_EVICT_SKIN = 0.03
 
+-- Wheel-mount inset for the suspension legs. MUST match SurfaceFollow's WHEEL_RATIO so the
+-- spring lever arms line up with the wheels surface.wheelGroundY was sampled at (else the
+-- synthesized tilt wouldn't match the real ramp slope).
+local SUSP_WHEEL_RATIO = 0.7
+
+-- Ease rate (seconds) for state.smoothNormal, the GEOMETRY collision normal that the wall sweep
+-- and ramp-rollback steer off. Decoupled from the cosmetic body tilt so a laggy/overshooting
+-- visual spring can't move the collision volume. The lag also rejects single-tick seam spikes
+-- and holds the box ramp-tilted across a crest seam. Tune via Kart_SuspNormalTau.
+local NORMAL_SMOOTH_TAU = 0.08
+
+-- The spring may never fling the body UP faster than the ground is rising + this margin. On flat
+-- ground (groundVel~0) that caps upward heave near zero, so a landing/curb/wall-base slam can't
+-- launch the kart airborne (the "lands, goes up, lands, goes up, then loses it" bounce). On a climb
+-- the cap is the ground's rise rate, so ramp tracking is unaffected; ramp LAUNCHES use the separate
+-- ramp-launch velocity, not this. Downward motion (settling) is never capped. Kept UNDER the
+-- takeoff/stick-band threshold (5) so the mirrored verticalVel can't trip jumpArc on flat ground.
+local HEAVE_UP_MARGIN = 3
+
+-- Live suspension tuning override (per-authority: own kart reads the client's attr, bots read
+-- the server's). Absent -> the frozen stat. Same pattern as Kart_SuspGroundTau.
+local function readSuspNum(attr: string, default: number): number
+	local v = workspace:GetAttribute(attr)
+	return if typeof(v) == "number" then v else default
+end
+
 local GroundedStep = {}
 
 -- Mutates `state` in place; returns wallStuck (an overlap loop exhausted its
@@ -58,6 +84,21 @@ function GroundedStep.run(state, input, surface, stats, dt, world, ctx): boolean
 		state.wallRideActive = false
 		state.wallRideNormal = nil
 		state.wallRideGrace = 0
+	end
+
+	-- Geometry-driven collision normal, eased from the LIVE footprint normal (the wheel raycasts)
+	-- and decoupled from the cosmetic body tilt (lastGroundNormal = the pitch/roll spring). The
+	-- wall sweep and ramp-rollback below steer off THIS, so the springy visual tilt -- laggy or
+	-- overshooting while climbing -- never moves the collision volume. Hold on a partial/absent
+	-- sample so a spike can't swing it; the ease lag is also the crest-seam ramp-tilt hold.
+	do
+		local liveNormal = if surface.groundNormal and not surface.partialHit then surface.groundNormal else nil
+		if liveNormal then
+			local tau = readSuspNum("Kart_SuspNormalTau", NORMAL_SMOOTH_TAU)
+			local a = if tau > 0 then 1 - math.exp(-dt / tau) else 1
+			local blended = state.smoothNormal + (liveNormal - state.smoothNormal) * a
+			state.smoothNormal = if blended.Magnitude > 1e-4 then blended.Unit else liveNormal
+		end
 	end
 	if DebugFlags.read("SLOPE_ENTRY") then
 		local prevGNY = state.lastGroundNormal.Y
@@ -181,8 +222,9 @@ function GroundedStep.run(state, input, surface, stats, dt, world, ctx): boolean
 		-- Ramp rollback: gravity along the slope (g*sin(theta)) projected onto
 		-- velDirAngle (the 1D axis velocity lives on). The angle threshold gates
 		-- micro-geometry false-positives so a stopped kart doesn't seismograph.
-		-- Under sim-suspension, read the smoothed normal (a single seam-spike can't
-		-- inject velocity) and require the slope to persist RampSlopePersistTicks.
+		-- Under sim-suspension, read the geometry collision normal (smoothNormal, eased from
+		-- the raycasts -- a single seam-spike can't inject velocity, and it's the REAL slope
+		-- not the springy body tilt) and require the slope to persist RampSlopePersistTicks.
 		local gn = if state.simSusp then state.smoothNormal else surface.groundNormal
 		local persistOk = (not state.simSusp) or (state.rampSlopeTicks >= stats.RampSlopePersistTicks)
 		if gn and persistOk then
@@ -206,10 +248,21 @@ function GroundedStep.run(state, input, surface, stats, dt, world, ctx): boolean
 	-- Drive ALONG the ground plane, not flat-horizontal: a horizontal motion vector on a
 	-- ramp has an into-surface component the collide-and-slide absorbs every tick (a silent
 	-- walkable slide, wallHit=false), bleeding speed until the kart stalls and can't climb.
-	-- Tilting onto lastGroundNormal removes that component so the kart climbs at full speed;
+	-- Tilting onto the ground normal removes that component so the kart climbs at full speed;
 	-- final Y is still set by the ground-resting snap, so this only steers the sweep.
+	-- Tilt the box to the STEEPER (lower Y) of the live footprint normal and the eased GEOMETRY
+	-- normal (smoothNormal) -- NOT the cosmetic body tilt, so the collision volume never follows
+	-- the springy visual tilt. At a ramp BASE the live normal leads (steeper), so the box hugs the
+	-- incline the instant the front wheels touch it instead of punching its flat leading face
+	-- into the rise. At a CREST (ramp -> separate flat part) the live normal flattens early;
+	-- keeping the lagging smoothed (still ramp-steep) normal holds the box ramp-tilted so its
+	-- step-lifted bottom rides OVER the seam between the two parts instead of dropping onto it
+	-- and reading it as a wall. Live is skipped when the sample is partial/absent (jitter guard).
+	local smoothN = state.smoothNormal
+	local liveN = if surface.groundNormal and not surface.partialHit then surface.groundNormal else nil
+	local driveNormal = if liveN and liveN.Y < smoothN.Y then liveN else smoothN
 	local forwardPre = forwardFromYaw(state.velDirAngle)
-	local gnDrive = state.lastGroundNormal
+	local gnDrive = driveNormal
 	local surfForward = forwardPre - gnDrive * forwardPre:Dot(gnDrive)
 	surfForward = if surfForward.Magnitude > 1e-4 then surfForward.Unit else forwardPre
 	local motionVec = surfForward * v * dt
@@ -255,10 +308,10 @@ function GroundedStep.run(state, input, surface, stats, dt, world, ctx): boolean
 	-- along whatever it hits. Ramps redirect uphill (walkable normals), walls
 	-- strip the into-wall component, sub-climb geometry sits below the volume.
 	-- Vertical stays owned by the surface follow below (motionVec.Y == 0).
-	-- lastGroundNormal tilts the swept volume to the slope the kart rides
-	-- (smoothed under SimSusp), so on a ramp the box pitches WITH the kart
-	-- instead of digging its leading corner into the incline.
-	local solvedPos, moveRes = Wallcast.moveAndSlide(state.position, state.yaw, motionVec, stats, rcParams, state.lastGroundNormal)
+	-- driveNormal tilts the swept volume to the slope the kart rides (the LIVE
+	-- footprint normal, so at a ramp seam the box pitches WITH the kart the instant
+	-- the front wheels touch it, instead of digging its leading face into the incline).
+	local solvedPos, moveRes = Wallcast.moveAndSlide(state.position, state.yaw, motionVec, stats, rcParams, driveNormal)
 	local totalMove = solvedPos - state.position
 	local wallNormal = moveRes.wallNormal
 
@@ -447,7 +500,7 @@ function GroundedStep.run(state, input, surface, stats, dt, world, ctx): boolean
 	-- measures along-slope speed — the uphill part isn't dropped, which otherwise bled the
 	-- scalar (felt like braking on ramps). Lateral drift is still projected out.
 	local forwardForVelocity = forwardFromYaw(state.velDirAngle)
-	local gn = state.lastGroundNormal
+	local gn = driveNormal
 	local rampForward = forwardForVelocity - gn * forwardForVelocity:Dot(gn)
 	rampForward = if rampForward.Magnitude > 1e-4 then rampForward.Unit else forwardForVelocity
 	state.velocity = totalMove:Dot(rampForward) / dt
@@ -479,96 +532,257 @@ function GroundedStep.run(state, input, surface, stats, dt, world, ctx): boolean
 	newX, newZ = KartContact.resolve(state, newX, newZ, prevVelDirAngle, preTickVel, prevYaw, halfL, halfW, stats, world, surface, overlapParams)
 
 	if state.simSusp then
-		-- chassisY follows the wheel-supported rest height via a critically-damped
-		-- spring (zeta=1: fastest settle, no overshoot/chatter) at fixed dt, so the
-		-- authoritative Body.CFrame.Y is already smooth and spectators inherit it. A
-		-- stud step is absorbed by the spring instead of teleporting Y.
-		local restYRaw = (surface.footprintGroundY or (surface.groundY :: number)) + restingYOffset
+		-- === MKW-style emergent suspension (perpendicular wheel springs -> heave + pitch/roll wrench) ===
+		-- Kinoko (KartSuspensionPhysics + KartDynamics): each wheel is a spring measured ALONG the
+		-- body's down-axis (perpendicular to the chassis). Its force is applied as a wrench -- the
+		-- vertical part lifts the body (heave), arm x force becomes pitch/roll torque. Tilt is
+		-- EMERGENT (four wheels pushing unequally), not a plane-fit spring. Measuring perpendicular is
+		-- why slope-comp, edge/gap handling and tilt all fall out of ONE mechanism: no slopeRideOffset,
+		-- no separate tilt target. A wheel with no ground (or beyond maxTravel) just hangs. Yaw torque
+		-- is omitted (yaw is gameplay-owned) -- same as MKW's torque.y = 0.
+		local wheelGY = surface.wheelGroundY
+
+		-- Wheel lever arms + mass-normalized inertia. Unscaled half-extents (NOT ctx.halfL/halfW) so the
+		-- levers line up with SurfaceFollow's raycast offsets -- it samples wheels at the unscaled spread.
+		local fwdW = forwardFromYaw(state.yaw)
+		local rightW = Vector3.new(-fwdW.Z, 0, fwdW.X)
+		local rightDir = Vector3.new(fwdW.Z, 0, -fwdW.X) -- SurfaceFollow's wheel-inset axis
+		local hlw = stats.KartHalfLength * SUSP_WHEEL_RATIO
+		local hww = stats.KartHalfWidth * SUSP_WHEEL_RATIO
+		local offs = {
+			fwdW * hlw - rightDir * hww, -- FL
+			fwdW * hlw + rightDir * hww, -- FR
+			-fwdW * hlw - rightDir * hww, -- BL
+			-fwdW * hlw + rightDir * hww, -- BR
+		}
+		local Lx, Wz = { 0, 0, 0, 0 }, { 0, 0, 0, 0 }
+		local Ipitch, Iroll = 0, 0
+		for i = 1, 4 do
+			Lx[i] = offs[i]:Dot(fwdW)
+			Wz[i] = offs[i]:Dot(rightW)
+			Ipitch += Lx[i] * Lx[i]
+			Iroll += Wz[i] * Wz[i]
+		end
+
+		-- Per-wheel ground low-pass (Kart_SuspGroundTau) so seam jitter goes into wheel travel and the
+		-- body glides. SurfaceFollow already nil'd any wheel past its reach (Sag), so g is the on-
+		-- surface wheels only -- edge handling lives in one place, consistent with footprintGroundY.
+		local groundTau = readSuspNum("Kart_SuspGroundTau", stats.SuspGroundTau)
+		local gAlpha = if groundTau > 0 then 1 - math.exp(-dt / groundTau) else 1
+		local gsm = state.wheelGroundSmooth
+		local g: { number? } = { nil, nil, nil, nil }
+		for i = 1, 4 do
+			local raw = if wheelGY then wheelGY[i] else nil
+			if raw ~= nil then
+				local prev = gsm[i]
+				local sm = if prev then prev + (raw - prev) * gAlpha else raw
+				gsm[i] = sm
+				g[i] = sm
+			end
+		end
+
+		-- Spring constants (mass-normalized: forces ARE accelerations). One frequency drives BOTH heave
+		-- and tilt (same spring). maxTravel = rest + Sag; a wheel droops Sag below rest before it hangs,
+		-- and loadG = k*Sag is the weight the four springs hold at that rest compression.
+		local freq = readSuspNum("Kart_SuspFrequency", stats.SuspFrequency)
+		local zeta = readSuspNum("Kart_SuspDampRatio", stats.SuspDampRatio)
+		local sag = readSuspNum("Kart_SuspSag", stats.SuspSag) * (sizeScale or 1)
+		local stiff = (2 * math.pi * freq) ^ 2
+		local damp = 2 * zeta * math.sqrt(stiff)
+		local restFlat = stats.RestingYOffset * (sizeScale or 1) -- PERPENDICULAR rest (measure handles slope; no /cos)
+		local maxTravel = restFlat + sag
+		local loadG = stiff * sag
+		-- MKW maxNormalAcceleration: hard cap per wheel so a wheel that suddenly finds ground far
+		-- below (a step under a nosed-up body) can't detonate the body upward. See Kart_SuspMaxForceMult.
+		local maxForce = loadG * readSuspNum("Kart_SuspMaxForceMult", stats.SuspMaxForceMult)
+		-- cos(tilt): vertical component of the body up-axis, for the perpendicular projection + rest.
+		local bodyUpY = 1 / math.sqrt(1 + state.chassisPitch * state.chassisPitch + state.chassisRoll * state.chassisRoll)
+
+		-- Rest reference (footprint = on-surface wheels; matches onGround/stick) for the teleport-snap
+		-- detector and the floor/ceiling safety rails only -- the springs themselves use per-wheel g.
+		local refGroundY = surface.footprintGroundY or (surface.groundY :: number)
+		local restYRaw = refGroundY + restFlat
+
+		-- Damper ground reference (feed-forward) so a steady ramp climb has no standing sag: the wheel
+		-- damper measures mount velocity RELATIVE to the rising ground, not vs the world.
 		local justLanded = ctx.prevGrounded == false
-		-- Trend velocity of the ground target: the rate of the RAW sample, HEAVILY smoothed so a
-		-- steady ramp's climb rate survives but a one-tick bump/seam spike does not. Doubles as the
-		-- spring feed-forward below, so the spring tracks a MOVING equilibrium (steady climb = no lag,
-		-- was ~0.5-1 stud dip-on-climb). Clamped so a stale/seam spike can't kick it.
 		local rawRate = if (state.prevRestY and not justLanded) then (restYRaw - state.prevRestY) / dt else 0
 		rawRate = math.clamp(rawRate, -80, 80)
 		state.prevRestY = restYRaw
-		local ffAlpha = 1 - math.exp(-dt / 0.14)
+		-- Short tau: this rate drives the POSITION feed-forward (chassisY += groundVel*dt), so it must
+		-- react to a ramp within a couple ticks or the body sinks to the floor rail at speed before it
+		-- catches up (footprint rises ~28 studs/s on a fast climb). Was 0.14 = ~2.5-stud entry sink.
+		local ffAlpha = 1 - math.exp(-dt / 0.05)
 		state.restYVelSmooth = (state.restYVelSmooth or 0) + (rawRate - (state.restYVelSmooth or 0)) * ffAlpha
-		-- Complementary-filtered spring TARGET — the fix for "body + camera bob up/down on uneven
-		-- ground or a quick collision change". INTEGRATE the trend velocity (a ramp/hill is tracked
-		-- with NO lag, so the body never sinks into the climb) while only SLOWLY correcting toward the
-		-- raw sample, so a high-frequency bump / collision-edge Y jump is REJECTED instead of chased
-		-- into the chassis. The widened visual wheels (WheelAnimator) take up the rejected difference
-		-- = real suspension: wheels compress, body glides. SuspGroundTau is the correction time
-		-- constant (live: workspace "Kart_SuspGroundTau"); higher = stronger bump rejection, and
-		-- because the trend is integrated separately, ramps stay lag-free at any tau. 0 = old raw feel.
-		local groundTau = stats.SuspGroundTau
-		local tauOverride = workspace:GetAttribute("Kart_SuspGroundTau")
-		if typeof(tauOverride) == "number" then
-			groundTau = tauOverride
-		end
-		if justLanded or state.restYSmooth == nil or groundTau <= 0 then
-			state.restYSmooth = restYRaw
-		else
-			local correctAlpha = 1 - math.exp(-dt / groundTau)
-			local s = state.restYSmooth :: number
-			state.restYSmooth = s + (state.restYVelSmooth or 0) * dt + (restYRaw - s) * correctAlpha
-		end
-		local restY = state.restYSmooth :: number
-		-- Teleport check on the RAW rest so a respawn/unstuck snaps instantly (the smoothed
-		-- target would lag and mask the jump).
+		local groundVel = state.restYVelSmooth or 0
+
 		if math.abs(restYRaw - state.chassisY) > stats.SuspTeleportSnap then
-			-- Big delta = teleport/unstuck/respawn — snap, don't spring across it.
+			-- Teleport/unstuck/respawn: snap heave + reset tilt instead of springing across the warp.
 			state.chassisY = restYRaw
 			state.chassisYVel = 0
 			state.restYVelSmooth = 0
-			state.restYSmooth = restYRaw
+			state.chassisPitch = 0
+			state.chassisPitchVel = 0
+			state.chassisRoll = 0
+			state.chassisRollVel = 0
+			-- Snap the geometry collision normal to the destination surface so it doesn't ease
+			-- across the warp (a stale normal would mis-tilt the box for a few ticks after).
+			state.smoothNormal = if surface.groundNormal and not surface.partialHit then surface.groundNormal else Vector3.yAxis
+			for i = 1, 4 do if g[i] then gsm[i] = g[i] :: number end end
 		else
-			local omega = 2 * math.pi * stats.SuspFreq
-			local k = omega * omega
-			local c = 2 * omega -- zeta = 1 (critical)
-			-- Semi-implicit Euler (stable for stiff springs at fixed dt). Damp against the
-			-- chassis velocity MINUS the rest-height velocity so the tracked equilibrium is a
-			-- moving target, not a static one.
-			local a = -k * (state.chassisY - restY) - c * (state.chassisYVel - (state.restYVelSmooth or 0))
-			state.chassisYVel = state.chassisYVel + a * dt
-			state.chassisY = state.chassisY + state.chassisYVel * dt
-			-- Hard floor: never sink more than SuspMaxPenetration below rest.
-			local floorY = restY - stats.SuspMaxPenetration
-			if state.chassisY < floorY then
-				state.chassisY = floorY
-				if state.chassisYVel < 0 then state.chassisYVel = 0 end
+			-- Constants (freq/damp/sag/loadG/maxTravel/bodyUpY) and the feed-forward groundVel were
+			-- computed above; here we build the per-wheel wrench and integrate heave + tilt.
+			local sumFy, pitchTorque, rollTorque = 0, 0, 0
+			local nSup = 0
+			local maxTravelSeen, maxFmagSeen = 0, 0 -- diagnostics only
+			for i = 1, 4 do
+				local gi = g[i]
+				if gi ~= nil then
+					-- Undo the ground low-pass's ramp lag: a low-pass trails a steady climb by
+					-- groundVel*groundTau (~1.9 studs on a fast climb), leaving the spring measuring against
+					-- a ground ~2 studs low -> travel goes negative, wheels phantom-extend (n=0 flicker) and
+					-- the body sinks/floats. Adding it back makes the spring see the TRUE ground, lag-free,
+					-- while the smoothing still rejects single-tick seam spikes (those aren't a steady rate).
+					gi += groundVel * groundTau
+					-- Perpendicular compression: how far the mount sits above the ground ALONG bodyDown.
+					-- On a ramp the body tilts parallel, so this stays ~restFlat for every wheel -> the
+					-- vertical ride height becomes restFlat/cos(slope) with no explicit slope term.
+					local mountY = state.chassisY + state.chassisPitch * Lx[i] + state.chassisRoll * Wz[i]
+					local yDown = bodyUpY * (mountY - gi)
+					local travel = maxTravel - yDown -- + = compressed; <= 0 -> wheel hangs, no force
+					if travel > maxTravelSeen then maxTravelSeen = travel end
+					if travel > 0 then
+						local mountVelY = state.chassisYVel + state.chassisPitchVel * Lx[i]
+							+ state.chassisRollVel * Wz[i] - groundVel
+						local fMag = math.max(0, stiff * travel - damp * bodyUpY * mountVelY) -- push-only
+						fMag = math.min(fMag, maxForce) -- MKW clamp: no detonation off a far/step contact
+						if fMag > maxFmagSeen then maxFmagSeen = fMag end
+						if fMag > 0 then
+							sumFy += fMag * bodyUpY -- vertical component -> heave
+							pitchTorque += fMag * Lx[i] -- front wheel up -> nose up
+							rollTorque += fMag * Wz[i]
+							nSup += 1
+						end
+					end
+				end
 			end
-			-- Hard ceiling on how far the chassis may lag ABOVE the dropping rest height
-			-- on a fast descent. Capped just under GroundContactEpsilon so the touch test
-			-- keeps reporting grounded -- otherwise the lag crosses the contact threshold,
-			-- the kart flips airborne mid-descent, arcs, and re-lands at the bottom (the
-			-- "bounces up going fast down a ramp" bug). Staying grounded also keeps the
-			-- body glued to the ramp instead of floating up then dropping. Well under
-			-- SuspTeleportSnap, so the teleport escape it originally guarded is untouched.
-			local ceilLag = math.min(stats.GroundContactEpsilon - 0.2, stats.SuspTeleportSnap - 1)
-			local ceilY = restY + ceilLag
-			if state.chassisY > ceilY then
-				state.chassisY = ceilY
-				if state.chassisYVel > 0 then state.chassisYVel = 0 end
+
+			-- The emergent wrench needs >= 2 wheels to define a stable attitude. With fewer, a single
+			-- grazing wheel has NO opposing wheel: the tilt torque noses the body over (tumble) and the
+			-- -loadG heave keeps sinking chassisY -- the "runs away off a ramp edge" case in the logs. So
+			-- gate the whole wrench (heave + tilt + rails) on support: full model at nSup>=2, else the
+			-- suspension goes inert and eases the tilt back to level, letting the airborne step own the fall.
+			local stabilize = readSuspNum("Kart_SuspStabilize", stats.SuspStabilize)
+			local angDamp = readSuspNum("Kart_SuspAngVelDamp", stats.SuspAngVelDamp)
+			local angClamp = readSuspNum("Kart_SuspAngVelClamp", stats.SuspAngVelClamp)
+			local restVertical = refGroundY + restFlat / bodyUpY
+			local floorClamped, ceilClamped = false, false
+			if nSup >= 2 then
+				-- HEAVE: mean vertical lift over the nominal 4 wheels vs body weight. The weight term is
+				-- scaled by bodyUpY (=cos tilt) because the perpendicular springs only carry the
+				-- perpendicular component of gravity -- WITHOUT it each wheel over-compresses by sag/cos^2
+				-- on a slope and the body sinks sag*(1-cos)/cos^2 into the ramp (grew visible when Sag rose).
+				-- With it the equilibrium holds yDown=restFlat, so the vertical ride is restFlat/cos on any
+				-- slope, independent of Sag. Fewer supported wheels each compress more to hold the sum.
+				state.chassisYVel += (sumFy / 4 - loadG * bodyUpY) * dt
+				-- Cap UPWARD heave at the ground's rise rate + margin so the spring can't fling the kart
+				-- airborne on flat/near-flat ground (a landing, curb, or wall-base slam). Ramp climbs rise
+				-- WITH groundVel so they're unaffected; downward settling is never capped. See HEAVE_UP_MARGIN.
+				local heaveUpCap = math.max(0, groundVel) + HEAVE_UP_MARGIN
+				if state.chassisYVel > heaveUpCap then
+					state.chassisYVel = heaveUpCap
+				end
+				state.chassisY += state.chassisYVel * dt
+				-- (No position feed-forward here: the spring already tracks the ramp lag-free now that g is
+				-- lag-compensated and the damper measures velocity vs groundVel. Adding one on top double-fed
+				-- and floated the body ~2 studs high on a climb -> wheels barely touched -> jitter.)
+
+				-- TILT: emergent torque / inertia + MKW taming (weak upright stabilize, angVel decay + clamp).
+				local pitchAcc = if Ipitch > 1e-6 then pitchTorque / Ipitch else 0
+				local rollAcc = if Iroll > 1e-6 then rollTorque / Iroll else 0
+				state.chassisPitchVel = (state.chassisPitchVel + pitchAcc * dt) * angDamp - stabilize * state.chassisPitch * dt
+				state.chassisRollVel = (state.chassisRollVel + rollAcc * dt) * angDamp - stabilize * state.chassisRoll * dt
+				state.chassisPitchVel = math.clamp(state.chassisPitchVel, -angClamp, angClamp)
+				state.chassisRollVel = math.clamp(state.chassisRollVel, -angClamp, angClamp)
+				state.chassisPitch += state.chassisPitchVel * dt
+				state.chassisRoll += state.chassisRollVel * dt
+				-- Tilt clamps (gradients = tan of the max angle); zero the rate at the limit.
+				local maxPitch = math.tan(stats.SuspMaxPitchRad)
+				local maxRoll = math.tan(stats.SuspMaxRollRad)
+				if math.abs(state.chassisPitch) > maxPitch then
+					state.chassisPitch = math.clamp(state.chassisPitch, -maxPitch, maxPitch)
+					state.chassisPitchVel = 0
+				end
+				if math.abs(state.chassisRoll) > maxRoll then
+					state.chassisRoll = math.clamp(state.chassisRoll, -maxRoll, maxRoll)
+					state.chassisRollVel = 0
+				end
+
+				-- Heave floor/ceiling rails around the slope-aware rest (loose +/- Sag+penetration) so they
+				-- only catch a pathological fling/tunnel, never fight the spring.
+				local floorY = restVertical - sag - stats.SuspMaxPenetration
+				local ceilY = restVertical + sag + stats.SuspMaxPenetration
+				if state.chassisY < floorY then
+					state.chassisY = floorY
+					if state.chassisYVel < 0 then state.chassisYVel = 0 end
+					floorClamped = true
+				end
+				if state.chassisY > ceilY then
+					state.chassisY = ceilY
+					if state.chassisYVel > 0 then state.chassisYVel = 0 end
+					ceilClamped = true
+				end
+			else
+				-- < 2 wheels = no real support: attitude undetermined and nothing holds the body up.
+				-- FREEZING it here made it HOP (a wheel would catch and the spring shoved the still-high
+				-- body back up), so instead let it FALL under gravity -- it settles down and the spring
+				-- absorbs the drop when >=2 wheels catch again (verticalVel is mirrored so the airborne
+				-- step continues the same fall if onGround flips). Sync to the actual position first so
+				-- re-grounding never pops; ease pitch/roll to level so a graze can't tumble it.
+				state.chassisY = state.position.Y
+				state.chassisYVel -= stats.Gravity * dt
+				state.chassisY += state.chassisYVel * dt
+				state.verticalVel = state.chassisYVel
+				local ease = 1 - math.exp(-dt / 0.2)
+				state.chassisPitchVel *= 0.5
+				state.chassisRollVel *= 0.5
+				state.chassisPitch -= state.chassisPitch * ease
+				state.chassisRoll -= state.chassisRoll * ease
+			end
+
+			-- Ramp-jitter diagnostic (OWN kart). Auto-on while on a ramp (rampTicks>0) or when the vertical
+			-- velocity spikes, so "kart jumps/jitters going up" self-captures with NO attribute needed; set
+			-- Kart_SUSP_LOG=true to force it every tick anywhere. What to read for the infighting:
+			--   * nSup flicker (4->2->4)  = wheels shedding at the Sag reach (raise Kart_SuspSag)
+			--   * maxF huge / chYVel spike = spring slam on ramp entry (missing force clamp)
+			--   * ceilC/floorC = true      = a safety rail is fighting the spring
+			--   * chYVel oscillating sign  = under-damped ring (raise Kart_SuspDampRatio)
+			-- Pair with Kart_AIR_LOG=true: repeated [AIR] TAKEOFF/LAND on the ramp = grounded<->air hop.
+			local forceLog = workspace:GetAttribute("Kart_SUSP_LOG") == true
+			if forceLog and state.debugOwn == true
+				and (state.rampTickCount <= 12 or input.tick % 3 == 0)
+			then
+				local function f(v: number?): string
+					return if v ~= nil then string.format("%6.2f", v) else "  --  "
+				end
+				print(string.format(
+					"[SUSP] t=%d rampT=%d n=%d chY=%.2f chYVel=%+.2f pitch=%+.3f roll=%+.3f | maxTrav=%.2f maxF=%.0f loadG=%.0f | floorC=%s ceilC=%s | footY=%.2f restV=%.2f | raw[%s %s %s %s]",
+					input.tick, state.rampTickCount, nSup, state.chassisY, state.chassisYVel,
+					state.chassisPitch, state.chassisRoll, maxTravelSeen, maxFmagSeen, loadG,
+					tostring(floorClamped), tostring(ceilClamped), refGroundY, restVertical,
+					f(wheelGY and wheelGY[1]), f(wheelGY and wheelGY[2]), f(wheelGY and wheelGY[3]), f(wheelGY and wheelGY[4])))
 			end
 		end
 		state.position = Vector3.new(newX, state.chassisY, newZ)
-		-- Deterministic ground-normal smoothing (skip on a partial/absent plane: hold
-		-- the previous smoothNormal rather than snapping to a noisy one).
-		local rawN = surface.groundNormal
-		if rawN and not surface.partialHit then
-			local cosA = math.clamp(state.smoothNormal:Dot(rawN), -1, 1)
-			if math.acos(cosA) > stats.NormalDeadbandRad then
-				local alpha = 1 - math.exp(-dt / stats.NormalTau)
-				local lerped = state.smoothNormal:Lerp(rawN, alpha)
-				-- Guard the degenerate lerp (near-opposite normals -> ~0 length -> .Unit
-				-- is NaN and poisons tilt/rollback). Cheap insurance.
-				state.smoothNormal = if lerped.Magnitude > 1e-6 then lerped.Unit else rawN
-			end
-		end
-		state.lastGroundNormal = state.smoothNormal
-		-- Advance the ramp-rollback persistence counter off the SMOOTHED slope.
+		-- Synthesize the COSMETIC ground normal from the body plane's gradient (pitch, roll). This
+		-- IS the plane the body rests parallel to, so on a ramp it equals the real ramp normal
+		-- (round-trips ChassisTilt's asin decode); over a gap it barely tilts. This drives the
+		-- VISUAL tilt only -- collision/rollback use the geometry smoothNormal instead.
+		local fwdN = forwardFromYaw(state.yaw)
+		local rightN = Vector3.new(-fwdN.Z, 0, fwdN.X)
+		local synthN = Vector3.yAxis - fwdN * state.chassisPitch - rightN * state.chassisRoll
+		state.lastGroundNormal = if synthN.Magnitude > 1e-4 then synthN.Unit else Vector3.yAxis
+		-- Ramp-rollback persistence off the geometry normal (matches what the rollback reads).
 		local slopeA = math.acos(math.clamp(state.smoothNormal.Y, -1, 1))
 		state.rampSlopeTicks = if slopeA > stats.RampRollbackMinAngle then state.rampSlopeTicks + 1 else 0
 	else
@@ -576,17 +790,27 @@ function GroundedStep.run(state, input, surface, stats, dt, world, ctx): boolean
 		local groundY = surface.groundY :: number
 		state.position = Vector3.new(newX, groundY + restingYOffset, newZ)
 		state.lastGroundNormal = surface.groundNormal or Vector3.yAxis
-		-- Keep spring state synced so toggling Kart_SimSusp on mid-drive starts the
-		-- spring at the current pose (no jump).
+		-- Keep spring state synced so toggling Kart_SimSusp on mid-drive starts the 3-DOF
+		-- spring at the current pose + tilt (no jump). Decompose the ground normal into the
+		-- pitch/roll gradients (inverse of the synthesis above).
 		state.chassisY = state.position.Y
 		state.chassisYVel = 0
+		local n = state.lastGroundNormal
+		local fwdN = forwardFromYaw(state.yaw)
+		local rightN = Vector3.new(-fwdN.Z, 0, fwdN.X)
+		state.chassisPitch = if n.Y > 1e-3 then -fwdN:Dot(n) / n.Y else 0
+		state.chassisRoll = if n.Y > 1e-3 then -rightN:Dot(n) / n.Y else 0
+		state.chassisPitchVel = 0
+		state.chassisRollVel = 0
 	end
 	state.lastGroundInstance = surface.instance
 	state.jumpArc = false -- landed; next takeoff re-decides whether it's a floaty jump
 	-- Tick-count consecutive ticks on a ramp so the air-branch ramp-launch refuses single-tick
 	-- blips. A ramp is a Ramp-tagged surface OR any surface steep enough to be a real ramp
 	-- (>= MinRampAngle) — so UNtagged ramps launch by their slope too, not just tagged ones.
-	local slopeNow = math.acos(math.clamp((state.lastGroundNormal or Vector3.yAxis).Y, -1, 1))
+	-- Read the geometry normal (smoothNormal), not the springy body tilt: the launch decision
+	-- keys off the actual ramp slope so a lagging visual tilt can't mis-time it.
+	local slopeNow = math.acos(math.clamp((state.smoothNormal or Vector3.yAxis).Y, -1, 1))
 	local onRamp = (surface.instance ~= nil and CollectionService:HasTag(surface.instance, RAMP_TAG))
 		or slopeNow >= stats.MinRampAngle
 	if onRamp then

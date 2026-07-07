@@ -176,6 +176,18 @@ export type KartState = {
 	-- respawn (else the spring springs across the warp).
 	chassisY: number,
 	chassisYVel: number,
+	-- Per-corner suspension tilt (radians) + rates: pitch about the lateral axis (nose
+	-- up/down), roll about the forward axis. Integrated by the 3-DOF spring in
+	-- GroundedStep from the four independent wheel legs and encoded into lastGroundNormal
+	-- (the sole tilt input). Reseed to 0 on teleport/unstuck alongside chassisY.
+	chassisPitch: number,
+	chassisPitchVel: number,
+	chassisRoll: number,
+	chassisRollVel: number,
+	-- Per-wheel low-passed ground height (FL/FR/BL/BR) feeding the spring legs, so seam
+	-- jitter goes into wheel travel and the body glides. nil-per-slot = that wheel has no
+	-- ground this tick (leg exerts no force). Smoothed at Kart_SuspGroundTau.
+	wheelGroundSmooth: { number },
 	-- SimSusp feed-forward: the rest height (footprintGroundY+offset) from last tick and a
 	-- smoothed estimate of its vertical velocity. The spring damps RELATIVE to this so a
 	-- steady ramp climb/descent tracks with ~no standing lag (no dip-on-climb / pop-on-crest).
@@ -254,6 +266,10 @@ export type SurfaceInfo = {
 	-- Wall classification anchors its band here (the groundY average pumps up and
 	-- down while straddling, which would flicker wall-vs-step).
 	footprintLowY: number?,
+	-- Raw per-wheel usable ground Y (FL/FR/BL/BR): the live hit or held value, nil per
+	-- slot when that wheel has no ground. Feeds the per-corner suspension spring, which
+	-- does its own droop limiting (so it needs the UNclamped per-wheel ground).
+	wheelGroundY: { number? }?,
 	instance: Instance?,
 	speedMult: number,
 	accelMult: number,

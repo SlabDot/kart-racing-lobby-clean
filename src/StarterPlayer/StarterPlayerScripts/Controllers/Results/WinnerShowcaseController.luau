@@ -17,6 +17,7 @@ local TweenService = game:GetService("TweenService")
 
 local Shared = ReplicatedStorage:WaitForChild("Scripts")
 local Network = require(Shared:WaitForChild("Network"))
+local Enums = require(Shared:WaitForChild("Enums"))
 local KartController = require(script.Parent.Parent:WaitForChild("KartController"))
 
 local CAMERA_BIND = "WinnerShowcaseCam"
@@ -153,6 +154,13 @@ local function stopOrbit()
 	if cam then
 		cam.CameraType = Enum.CameraType.Custom
 		cam.FieldOfView = 70
+		-- Hand the camera back to OUR character explicitly. Without this it stays on whatever subject the
+		-- race left (the kart Body), which despawns on match-end -> camera stranded off the player.
+		local char = player.Character
+		local hum = char and char:FindFirstChildOfClass("Humanoid")
+		if hum then
+			cam.CameraSubject = hum
+		end
 	end
 end
 
@@ -216,6 +224,13 @@ function WinnerShowcaseController:Init() end
 
 function WinnerShowcaseController:Start()
 	Network.OnClientEvent("WinnerShowcase"):Connect(onWinnerShowcase)
+	-- Release on the actual match-end, not just our own `duration` timer: once the match leaves PostRace
+	-- (-> Intermission/lobby) the camera bind + freeze must drop or the view stays stranded on the podium.
+	Network.OnClientEvent("RoundPhase"):Connect(function(payload)
+		if type(payload) == "table" and payload.phase ~= Enums.Phase.PostRace then
+			teardown()
+		end
+	end)
 end
 
 return WinnerShowcaseController

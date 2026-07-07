@@ -111,7 +111,7 @@ return Runtime.compile({
 	Icon = "👻",
 	Image = "rbxassetid://127092592467910",
 	Description = "Cloak for 12s: opponents can't see OR target you. You stay faintly visible so you can still steer.",
-	Cooldown = 18.0,
+	Cooldown = 22.0,
 	Shape = "self",
 
 	Preview = function(kart, kit, ctx)

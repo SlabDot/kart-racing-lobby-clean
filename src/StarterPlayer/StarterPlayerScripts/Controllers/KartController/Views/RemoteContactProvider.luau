@@ -67,6 +67,9 @@ function RemoteContactProvider.new(opts: Options): Provider
 	local octree = ModuleUtils.Octree.new()
 	local nodes: { [BasePart]: any } = {}
 	local modelByProbe: { [BasePart]: Model } = {}
+	-- Body cached at register time so the per-tick loops don't FindFirstChild("Body") on
+	-- every kart twice a tick; invalidated in unregister (skin swap -> re-register).
+	local bodyByProbe: { [BasePart]: BasePart } = {}
 	local probeByModel: { [Model]: BasePart } = {}
 	local modelTroves: { [Model]: any } = {}
 
@@ -125,6 +128,7 @@ function RemoteContactProvider.new(opts: Options): Provider
 			if node then node:Destroy() end
 			nodes[probe] = nil
 			modelByProbe[probe] = nil
+			bodyByProbe[probe] = nil
 			probeByModel[model] = nil
 		end
 		local modelTrove = modelTroves[model]
@@ -146,6 +150,7 @@ function RemoteContactProvider.new(opts: Options): Provider
 			if not body or not probe or not model.Parent or probeByModel[model] then return end
 			probeByModel[model] = probe
 			modelByProbe[probe] = model
+			bodyByProbe[probe] = body
 			nodes[probe] = octree:CreateNode(remoteQueryPosition(model, body), probe)
 			modelTrove:Connect(model:GetAttributeChangedSignal("SnapPosition"), function()
 				local node = nodes[probe]
@@ -180,8 +185,8 @@ function RemoteContactProvider.new(opts: Options): Provider
 		-- AttributeChanged listener hasn't fired yet (frame-ordering race).
 		for probe, node in nodes do
 			local model = modelByProbe[probe]
-			local body = if model then model:FindFirstChild("Body") :: BasePart? else nil
-			if not model or not model.Parent or not body or not probe.Parent then
+			local body = bodyByProbe[probe]
+			if not model or not model.Parent or not body or not body.Parent or not probe.Parent then
 				if model then unregister(model) end
 				continue
 			end
@@ -200,8 +205,8 @@ function RemoteContactProvider.new(opts: Options): Provider
 		local ownNoColActive = typeof(ownNoCollideUntil) == "number" and nowClock <= ownNoCollideUntil
 		for _, probe in candidates do
 			local model = modelByProbe[probe]
-			local body = if model then model:FindFirstChild("Body") :: BasePart? else nil
-			if not model or not model.Parent or not body or not probe.Parent then continue end
+			local body = bodyByProbe[probe]
+			if not model or not model.Parent or not body or not body.Parent or not probe.Parent then continue end
 			-- Match instancing: only ever contact a kart on the EXACT same layer as our own kart, so
 			-- overlapping matches (and the lobby) sharing one physical map never bump across instances.
 			-- Strict equality, NOT shares(): a lobby kart ("") can SEE a racing match kart but must not

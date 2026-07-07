@@ -12,9 +12,10 @@
 local WallClassify = {}
 
 -- Surfaces steeper than this are walls; flatter ones are drivable slope/ramp.
--- (The old 85 made near-vertical beveled barrier faces read as "drivable" and
--- karts climbed straight over them.)
-WallClassify.MAX_DRIVE_ANGLE_DEG = 60
+-- 75 lets steep jump ramps drive cleanly; still well under vertical, so upright
+-- barrier faces (~90) stay walls. (The old 85 let near-vertical beveled barrier
+-- faces read as "drivable" and karts climbed straight over them.)
+WallClassify.MAX_DRIVE_ANGLE_DEG = 75
 WallClassify.MAX_DRIVE_NORMAL_Y = math.cos(math.rad(WallClassify.MAX_DRIVE_ANGLE_DEG))
 WallClassify.MIN_WALL_NORMAL_Y = -0.3
 

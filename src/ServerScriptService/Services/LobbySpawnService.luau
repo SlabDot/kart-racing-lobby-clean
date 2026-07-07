@@ -25,11 +25,44 @@ local function findLobbySpawn(): BasePart?
 	return nil
 end
 
+-- Small lift off the spawn marker so the pivot clears the pad's surface. The marker is authored just
+-- above the lobby floor, so a modest offset is all that's needed (a larger one can overshoot onto a
+-- low ceiling).
+local LOBBY_LIFT = 1
+
+-- Where to pivot a character to land on the lobby spawn: the marker's CFrame lifted by LOBBY_LIFT.
+-- nil when there's no spawn at all.
+local function lobbyLandingCFrame(): CFrame?
+	local spawn = lobbySpawn or findLobbySpawn()
+	if not spawn then
+		return nil
+	end
+	return spawn.CFrame + Vector3.new(0, LOBBY_LIFT, 0)
+end
+
+-- No-respawn invariant: the client UI caches its ScreenGuis assuming the character loads once and never
+-- reloads, so a death that fired Roblox's auto-respawn (CharacterAutoLoads is on) would silently break
+-- every HUD. Keep the lobby avatar unkillable so a stray kill part / fall can never respawn it. (Kart
+-- gameplay/effects run on the kart, not this avatar, so it has no reason to take damage.)
+local function keepAlive(character: Model)
+	local humanoid = character:FindFirstChildOfClass("Humanoid")
+	if not humanoid then
+		return
+	end
+	humanoid.BreakJointsOnDeath = false
+	humanoid.HealthChanged:Connect(function(health)
+		if health < humanoid.MaxHealth then
+			humanoid.Health = humanoid.MaxHealth
+		end
+	end)
+end
+
 local function bind(player: Player)
 	if lobbySpawn and lobbySpawn:IsA("SpawnLocation") then
 		player.RespawnLocation = lobbySpawn
 	end
 	player.CharacterAdded:Connect(function(character)
+		keepAlive(character)
 		if not lobbySpawn then
 			return
 		end
@@ -47,11 +80,15 @@ local function bind(player: Player)
 				return
 			end
 			local root = character:FindFirstChild("HumanoidRootPart") or character:WaitForChild("HumanoidRootPart", 5)
-			if root and character.Parent then
-				character:PivotTo((lobbySpawn :: BasePart).CFrame + Vector3.new(0, 4, 0))
+			local landing = lobbyLandingCFrame()
+			if root and character.Parent and landing then
+				character:PivotTo(landing)
 			end
 		end)
 	end)
+	if player.Character then
+		keepAlive(player.Character)
+	end
 end
 
 -- Ability attributes stamped on the CHARACTER (not the kart, which is destroyed on despawn):
@@ -61,13 +98,12 @@ local SCALE_ORIG_ATTR = "Kart_OrigScale"
 local SCALE_TOKEN_ATTR = "Kart_ScaleToken"
 local INVIS_ORIG_ATTR = "Invisibility_Orig"
 
--- In-place reset back to the lobby, shared by every training/match -> lobby path. Deliberately
--- does NOT reload the character: the client kart controllers/HUDs attach once and persist
--- (driven by kart spawn/despawn, not respawn), so a LoadCharacter here breaks the ability HUD
--- and risks a driver-mount race on quick re-entry. Instead we undo the character-attached
--- carryover in place -- unseat, restore Mini/Giant scale + cloak transparency, zero momentum --
--- then pivot onto the lobby spawn. Callers should have despawned the player's kart first (its
--- own Effect_* attrs die with the destroyed Model).
+-- In-place reset back to the lobby, shared by every training/match -> lobby path. Deliberately does NOT
+-- reload the character: it loads once on join and never respawns in normal play, so the client UI
+-- controllers cache their ScreenGuis by instance -- a LoadCharacter would re-copy those GUIs out from
+-- under them and break every one. Instead we undo the character-attached carryover in place: unseat,
+-- stop leftover ability/emote animations, restore Mini/Giant scale + cloak transparency, zero momentum,
+-- then pivot onto the lobby spawn. Callers should have despawned the player's kart first.
 function LobbySpawnService.returnToLobby(player: Player)
 	if not player.Parent then
 		return
@@ -88,6 +124,13 @@ function LobbySpawnService.returnToLobby(player: Player)
 	local humanoid = character:FindFirstChildOfClass("Humanoid")
 	if humanoid then
 		humanoid.Sit = false
+		-- Stop any ability/emote track still playing on the rider so it doesn't loop in the lobby.
+		local animator = humanoid:FindFirstChildOfClass("Animator")
+		if animator then
+			for _, track in animator:GetPlayingAnimationTracks() do
+				track:Stop(0)
+			end
+		end
 	end
 
 	-- Restore a stuck Mini/Giant scale (the ability's own restore may have been superseded).
@@ -122,14 +165,14 @@ function LobbySpawnService.returnToLobby(player: Player)
 		if player.Character ~= character or not character.Parent then
 			return
 		end
-		local spawn = lobbySpawn or findLobbySpawn()
-		if not spawn then
+		local landing = lobbyLandingCFrame()
+		if not landing then
 			return
 		end
 		if root and root.Parent then
 			root.AssemblyLinearVelocity = Vector3.zero
 		end
-		character:PivotTo(spawn.CFrame + Vector3.new(0, 4, 0))
+		character:PivotTo(landing)
 	end)
 end
 

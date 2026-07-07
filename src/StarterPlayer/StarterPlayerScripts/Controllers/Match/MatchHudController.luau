@@ -29,8 +29,11 @@ local bar: Frame
 local lapLabel: TextLabel
 local posLabel: TextLabel
 local results: Frame
+local timer: TextLabel
 
-local lapGoal = 3
+-- Time-limited race: countdown clock, no lap goal. Duration arrives on the Racing phase.
+local racingStartedAt: number? = nil
+local raceDuration = 120
 
 local function corner(p: Instance, r: number)
 	local c = Instance.new("UICorner")
@@ -78,6 +81,9 @@ local function buildUI()
 	posLabel = label(bar, UDim2.fromScale(0.45, 0.8), UDim2.fromScale(0.53, 0.1), Enum.Font.GothamBlack, GOLD)
 	posLabel.TextXAlignment = Enum.TextXAlignment.Right
 
+	timer = label(screen, UDim2.fromScale(0.16, 0.05), UDim2.fromScale(0.42, 0.115), Enum.Font.GothamBold, Color3.fromRGB(34, 200, 255))
+	timer.Visible = false
+
 	results = Instance.new("Frame")
 	results.AnchorPoint = Vector2.new(0.5, 0.5)
 	results.Position = UDim2.fromScale(0.5, 0.5)
@@ -91,8 +97,9 @@ end
 
 local function setBar(visible: boolean)
 	bar.Visible = visible
+	timer.Visible = visible
 	if visible then
-		lapLabel.Text = `Lap 1/{lapGoal}`
+		lapLabel.Text = "Lap 1"
 		posLabel.Text = ""
 	end
 end
@@ -161,6 +168,8 @@ function MatchHudController:Start()
 		end
 		local phase = data.phase
 		if phase == "Racing" then
+			raceDuration = tonumber(data.duration) or raceDuration
+			racingStartedAt = os.clock()
 			setBar(true)
 		elseif phase == "Loading" then
 			setBar(false)
@@ -185,8 +194,7 @@ function MatchHudController:Start()
 
 	Network.OnClientEvent("LapUpdated"):Connect(function(data)
 		if type(data) == "table" and data.userId == player.UserId then
-			lapGoal = tonumber(data.lapGoal) or lapGoal
-			lapLabel.Text = `Lap {math.min(data.lap, lapGoal)}/{lapGoal}`
+			lapLabel.Text = `Lap {(tonumber(data.lap) or 0) + 1}`
 		end
 	end)
 
@@ -208,6 +216,17 @@ function MatchHudController:Start()
 		end
 	end)
 
+	end)
+
+	-- Race clock: count the (server-sent) race duration down while racing.
+	task.spawn(function()
+		while true do
+			task.wait(0.25)
+			if timer.Visible and racingStartedAt then
+				local remaining = math.max(0, raceDuration - (os.clock() - racingStartedAt))
+				timer.Text = string.format("%d:%02d", math.floor(remaining / 60), math.floor(remaining % 60))
+			end
+		end
 	end)
 end
 

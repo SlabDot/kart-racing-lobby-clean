@@ -24,7 +24,7 @@ local CONFIG = {
 	VfxPath = "VFX/Beware",
 	WallColor = Color3.fromRGB(170, 75, 50),
 	TrimColor = Color3.fromRGB(110, 50, 35),
-	Cooldown = 10.0,
+	Cooldown = 14.0,
 }
 local function mountBewareVfx(primary: BasePart)
 	local vfx = Assets.get("BEWARE", CONFIG.VfxPath)

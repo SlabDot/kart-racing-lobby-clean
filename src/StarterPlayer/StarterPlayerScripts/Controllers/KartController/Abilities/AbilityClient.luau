@@ -149,6 +149,20 @@ function AbilityClient.attach(state: Types.KartState): Handle
 		warn("[AbilityClient] AbilityActivateResult remote not found — no Apply will run")
 	end
 
+	local cdSync = getRemote("AbilityCooldownSet")
+	if cdSync then
+		-- Server seeds the local gate at race start (GO) so a mashed key is dropped here instead of
+		-- flooding the server with casts it'll reject as "parked"/"cooldown". No Apply — this is a gate,
+		-- not a cast.
+		table.insert(conns, cdSync.OnClientEvent:Connect(function(abilityId, dur)
+			if type(abilityId) ~= "string" then return end
+			local d = tonumber(dur)
+			if d and d > 0 then
+				cdEndsAt[abilityId] = os.clock() + d
+			end
+		end))
+	end
+
 	-- Admin-abuse path: server force-applies an ability to THIS kart via
 	-- AbilityForceApply(abilityId). Driver-only half (the real impulse / hitbox
 	-- shrink); server already did OnServerActivated + the OnActivated multicast.

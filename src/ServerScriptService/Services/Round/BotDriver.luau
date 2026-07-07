@@ -3,19 +3,20 @@
 	Race bots driven by the REAL kart system. A bot is a real kart instance (KartService:SpawnBotKart
 	→ the same rig players get: clone/weld/collision/probe + Tick state/world/stats), with NO Player.
 	The server runs the authoritative kart sim `Tick.run` for each bot every fixed step with synthetic
-	AI input (steer toward the next checkpoint, cruise throttle), writes the resulting pose to Body, and
-	streams KartPoseBroadcast so every client renders it via the normal RemoteKartView — i.e. bots
-	accelerate, corner, follow terrain and bounce off walls like a human driver, and cast a self
-	ability now and then. Bots live on a match layer (MatchId) in that match's scene.
+	AI input: they pure-pursuit the map's RoadNodes racing line (RoadPath plugin) when it has one, else
+	fall back to road-sensing (feel for drivable ground ahead); cruise throttle either way. The pose is
+	written to Body and streamed via KartPoseBroadcast so every client renders it through the normal
+	RemoteKartView — bots accelerate, corner, follow terrain and bounce off walls like a human driver,
+	and cast a self ability now and then. Bots live on a match layer (MatchId) in that match's scene.
 
-	Each match runs on its own arena instance, so its checkpoints are passed in (waypoints are kept
-	per layer); the loaded single CurrentMap / a circle is only a fallback when none are given.
+	Each match runs on its own arena instance, so its checkpoints + road path are passed in (kept per
+	layer); the loaded single CurrentMap / a circle is only a fallback when none are given.
 
 	Two entry points:
-	  • spawnMatch(layer, count, base, checkpoints)         — bot-only isolation match; bots drive now.
-	  • spawnOnPads(layer, pads, from, n, lock, checkpoints, teamIds?) — fill a real Match's start grid;
-	      spawn `lock`ed (parked on the line) until release(layer) at GO. teamIds[i] sets bot i's TeamId
-	      (else "FFA"), so formatted matches (2v2 …) split into teams on the scoreboard.
+	  • spawnMatch(layer, count, base, checkpoints, roadPath?)  — bot-only isolation match; bots drive now.
+	  • spawnOnPads(layer, pads, from, n, lock, checkpoints, teamIds?, roadPath?) — fill a real Match's
+	      start grid; spawn `lock`ed (parked on the line) until release(layer) at GO. teamIds[i] sets bot
+	      i's TeamId (else "FFA"), so formatted matches (2v2 …) split into teams on the scoreboard.
 	Self-contained; MatchDebug / Match drive it.
 ]]
 
@@ -32,6 +33,7 @@ local AbilityConfigs = require(ReplicatedStorage.Scripts.Abilities)
 
 local KartService = require(ServerScriptService.Services.KartService.Main)
 local MapService = require(ServerScriptService.Services.Map.MapService)
+local RoadPath = require(script.Parent.RoadPath)
 
 local BotDriver = {}
 
@@ -44,6 +46,11 @@ local MAX_TICKS_PER_FRAME = 4 -- sim catch-up cap per Heartbeat, mirrors OwnKart
 local BROADCAST_HZ = 20 -- bot pose stream rate; RemoteKartView interpolates between updates
 local STUCK_TICKS = 60 -- fixed steps (~1s) nose-in-a-wall before we reverse to peel off (no teleport)
 local FALL_BELOW = 150 -- studs under the track before a genuinely-fallen bot is set back on its pad
+
+-- Racing line: when the map has a RoadNodes chain (RoadPath plugin), bots pure-pursuit it — steer at
+-- a point this many studs ahead along the chain. Falls back to road-sensing (below) on maps with no path.
+local NODE_LOOKAHEAD_STUDS = 14
+local NODE_ADVANCE_WINDOW = 10 -- forward nodes scanned each step to keep the "current node" tracking
 
 -- Road-follow sensing: bots drive AHEAD and steer to keep drivable ground under the nose, so they
 -- follow the track continuously (like a real driver) instead of hopping target-to-target.
@@ -61,6 +68,7 @@ type Bot = {
 	teamId: string,
 	abilityId: string?,
 	wp: number,
+	nodeIdx: number, -- current position on the RoadNodes chain (0 = no path, sensing instead)
 	tick: number,
 	seq: number,
 	nextCast: number,
@@ -82,6 +90,7 @@ local abilityServiceRef: any = nil -- set in ensureRunning; used to relay bot ca
 local accumulator = 0
 -- Per-match arena: each layer runs on its own map instance, so waypoints/fall plane are keyed by layer.
 local waypointsByLayer: { [string]: { Vector3 } } = {}
+local nodePathByLayer: { [string]: RoadPath.Path } = {}
 local fallYByLayer: { [string]: number } = {}
 local castAbilities: { string } = {}
 local ownerCounter = 0
@@ -127,7 +136,10 @@ local function buildWaypoints(base: Vector3, checkpoints: { Vector3 }?): { Vecto
 	return pts
 end
 
-local function ensureWaypoints(layer: string, basePos: Vector3, checkpoints: { Vector3 }?)
+local function ensureWaypoints(layer: string, basePos: Vector3, checkpoints: { Vector3 }?, roadPath: RoadPath.Path?)
+	if roadPath and not nodePathByLayer[layer] then
+		nodePathByLayer[layer] = roadPath
+	end
 	if waypointsByLayer[layer] then
 		return
 	end
@@ -204,6 +216,7 @@ local function addBot(layer: string, cf: CFrame, locked: boolean, teamId: string
 	sense.IgnoreWater = true
 	sense.FilterDescendantsInstances = { inst.kartModel }
 	local _, yaw = cf:ToOrientation()
+	local layerPath = nodePathByLayer[layer]
 	local bot: Bot = {
 		inst = inst,
 		layer = layer,
@@ -212,6 +225,7 @@ local function addBot(layer: string, cf: CFrame, locked: boolean, teamId: string
 		teamId = teamId or "FFA",
 		abilityId = castAbilities[(#bots % math.max(#castAbilities, 1)) + 1],
 		wp = 1,
+		nodeIdx = if layerPath then RoadPath.nearestIndex(layerPath, cf.Position) else 0,
 		tick = 0,
 		seq = 0,
 		nextCast = os.clock() + STARTUP_GRACE + (#bots % 3),
@@ -254,6 +268,30 @@ local function aiSteer(b: Bot): number
 	return math.clamp(err * STEER_GAIN, -1, 1)
 end
 
+-- Pure-pursuit along the map's RoadNodes racing line: track the current node, then steer toward a
+-- point NODE_LOOKAHEAD_STUDS further along the chain. Because the nodes sit on the road centre this
+-- keeps bots on the racing line (smoother + more predictable than blind sensing). nil → no path here,
+-- so stepBot falls back to aiSteer.
+local function aiSteerNodes(b: Bot): number?
+	local path = nodePathByLayer[b.layer]
+	if not path then
+		return nil
+	end
+	local st = b.inst.state
+	local pos = st.position
+	b.nodeIdx = RoadPath.track(path, pos, b.nodeIdx, NODE_ADVANCE_WINDOW)
+	local target = RoadPath.lookahead(path, b.nodeIdx, NODE_LOOKAHEAD_STUDS)
+	local dir = Vector3.new(target.X - pos.X, 0, target.Z - pos.Z)
+	if dir.Magnitude < 1e-3 then
+		return nil
+	end
+	dir = dir.Unit
+	b.lastDir = dir
+	local desiredYaw = math.atan2(dir.Z, -dir.X)
+	local err = MathUtil.shortestArcDelta(st.yaw, desiredYaw)
+	return math.clamp(err * STEER_GAIN, -1, 1)
+end
+
 -- One fixed sim step for one bot: real Tick.run only — pose write + streaming happen once per
 -- Heartbeat in writeBot. A locked bot runs the sim with neutral, braked input so it ground-snaps and
 -- SITS on its pad like a held player. A racing bot road-follows (aiSteer); if it noses into a wall and
@@ -279,7 +317,7 @@ local function stepBot(b: Bot)
 		b.stuck = 0
 	end
 
-	local steer = if b.locked then 0 else aiSteer(b)
+	local steer = if b.locked then 0 else (aiSteerNodes(b) or aiSteer(b))
 	b.lastSteer = steer
 	b.tick += 1
 
@@ -458,8 +496,8 @@ end
 
 -- Bot-only isolation match: bots lined up across the start (around `base`) facing checkpoint 1 and
 -- driving the track immediately.
-function BotDriver.spawnMatch(layer: string, count: number, base: CFrame, checkpoints: { Vector3 }?)
-	ensureWaypoints(layer, base.Position, checkpoints)
+function BotDriver.spawnMatch(layer: string, count: number, base: CFrame, checkpoints: { Vector3 }?, roadPath: RoadPath.Path?)
+	ensureWaypoints(layer, base.Position, checkpoints, roadPath)
 	local first = waypointsByLayer[layer][1]
 	local basePos = base.Position
 	local flat = Vector3.new(first.X - basePos.X, 0, first.Z - basePos.Z)
@@ -483,26 +521,33 @@ end
 
 -- Fill a real Match's start grid: spawn up to `count` bots on pads[from], pads[from+1], … keeping
 -- each pad's orientation (down the track), `lock`ed on the line until release(layer). Returns count.
-function BotDriver.spawnOnPads(layer: string, pads: { BasePart }, fromIndex: number, count: number, lock: boolean, checkpoints: { Vector3 }?, teamIds: { string }?): number
+function BotDriver.spawnOnPads(layer: string, pads: { BasePart }, fromIndex: number, count: number, lock: boolean, checkpoints: { Vector3 }?, teamIds: { string }?, roadPath: RoadPath.Path?): number
 	if #pads > 0 then
-		ensureWaypoints(layer, pads[1].Position, checkpoints)
+		ensureWaypoints(layer, pads[1].Position, checkpoints, roadPath)
 	end
-	-- Face bots down the track (toward waypoint 1), not the raw pad rotation — kart forward is
-	-- local -X, so pad.CFrame alone leaves them sideways. One shared heading keeps the grid
-	-- parallel; matches Match.spawnGrid. Falls back to the raw pad pose with no waypoints.
+	-- Face bots down the track, not the raw pad rotation — kart forward is local -X, so pad.CFrame
+	-- alone leaves them sideways. The road-node tangent at the grid is the true down-track direction;
+	-- a chord to waypoint 1 skews when that marker sits past the first bend. Waypoint 1 is the fallback
+	-- for node-less maps. One shared heading keeps the grid parallel; matches GridCamera.trackForward.
 	local headingYaw: number? = nil
-	local layerWps = waypointsByLayer[layer]
-	local wp = layerWps and layerWps[1]
-	if wp and #pads > 0 then
+	if #pads > 0 then
 		local sum = Vector3.zero
 		for _, p in pads do
 			sum += p.Position
 		end
-		local d = wp - sum / #pads
-		local flat = Vector3.new(d.X, 0, d.Z)
-		if flat.Magnitude > 1e-3 then
-			local h = flat.Unit
-			headingYaw = math.atan2(h.Z, -h.X)
+		local centre = sum / #pads
+		local tangent = roadPath and RoadPath.headingAt(roadPath, centre)
+		if not tangent then
+			local wp = (waypointsByLayer[layer] or {})[1]
+			if wp then
+				local flat = Vector3.new(wp.X - centre.X, 0, wp.Z - centre.Z)
+				if flat.Magnitude > 1e-3 then
+					tangent = flat.Unit
+				end
+			end
+		end
+		if tangent then
+			headingYaw = math.atan2(tangent.Z, -tangent.X)
 		end
 	end
 	local spawned = 0
@@ -652,6 +697,7 @@ function BotDriver.clearLayer(layer: string)
 	end
 	bots = kept
 	waypointsByLayer[layer] = nil
+	nodePathByLayer[layer] = nil
 	fallYByLayer[layer] = nil
 	stopIfEmpty()
 end
@@ -666,6 +712,7 @@ function BotDriver.clearAll()
 	end
 	bots = {}
 	table.clear(waypointsByLayer)
+	table.clear(nodePathByLayer)
 	table.clear(fallYByLayer)
 	accumulator = 0
 end

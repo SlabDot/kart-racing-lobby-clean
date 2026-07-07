@@ -27,7 +27,7 @@ return Runtime.compile({
 	Icon = "🚀",
 	Image = "rbxassetid://117480413760370",
 	Description = "A long surge of acceleration + top speed, flames building red to blue.",
-	Cooldown = 14.0,
+	Cooldown = 16.0,
 	Shape = "self",
 
 	Preview = function(kart, kit, ctx)

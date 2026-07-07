@@ -14,8 +14,12 @@ local ReplicatedStorage = game:GetService("ReplicatedStorage")
 
 local Config = ReplicatedStorage.Config
 local MapConfig = require(Config.MapConfig)
-local RoundConfig = require(Config.RoundConfig)
 local MatchScene = require(ReplicatedStorage.Scripts.MatchScene)
+local RoadPath = require(script.Parent.RoadPath)
+
+-- Forward-node search window each poll (~10 nodes ≈ 40 studs at 4-stud spacing): wide enough to keep
+-- up with a fast kart between polls, tight enough to not jump across a hairpin.
+local NODE_WINDOW = 12
 
 local LapTracker = {}
 
@@ -26,6 +30,26 @@ local FINISH_HALF_WIDTH = 45
 local PROGRESS_INTERVAL = 1 / 12
 local POSITION_INTERVAL = 0.4
 local CATCHUP_MAX = 25
+
+-- Shortest signed step between two loop coordinates (both in [1, n+1)), so crossing the node-N -> node-1
+-- seam reads as a small +1 forward step, not a big -n jump. Used to accumulate unwrapped travel.
+local function loopDelta(cur: number, prev: number, n: number): number
+	local d = cur - prev
+	if d > n / 2 then
+		d -= n
+	elseif d < -n / 2 then
+		d += n
+	end
+	return d
+end
+
+-- Live lap/checkpoint tracing to the server console (F9 -> Server while playtesting). On by default while
+-- we tune lap detection; silence at runtime with  workspace:SetAttribute("LapDebug", false)  (no resync).
+local function lapLog(fmt: string, ...)
+	if workspace:GetAttribute("LapDebug") ~= false then
+		print("[LapTracker] " .. string.format(fmt, ...))
+	end
+end
 
 type RacerState = {
 	userId: number,
@@ -38,6 +62,14 @@ type RacerState = {
 	misses: number,
 	prevFwd: number?,
 	lastRejectAt: number,
+	nodeIdx: number, -- position on the RoadNodes chain (0 = map has no path; fall back to checkpoints)
+	progress: number?, -- distance travelled along the racing line (node units); the ranking scalar (nil w/o nodes)
+	-- Node-loop lap counting (maps with a RoadNodes path): u = unwrapped loop coordinate accumulated via
+	-- loopDelta; spawnU = u at the grid. lap = floor((u - spawnU) / nodeCount). prevS = last wrapped coord.
+	u: number?,
+	spawnU: number?,
+	prevS: number?,
+	dbgSection: number?, -- last logged quarter-of-lap (0..3), so section changes print once
 }
 
 local function kartByOwner(ownerId: number): Model?
@@ -52,19 +84,11 @@ function LapTracker.new(mapName: string, gameLogic: Instance?, lapPart: BasePart
 	local mapConfig = MapConfig.Get(mapName)
 	local racers: { [Player]: RacerState } = {}
 	local checkpoints: { Vector3 } = {}
+	local nodePath: RoadPath.Path? = nil
 	local finishPos: Vector3?, finishFwd: Vector3?, finishRight: Vector3? = nil, nil, nil
 	local raceStartedAt = 0
-	local finishedCount = 0
 	local firstFinishAt: number? = nil
 	local running = false
-
-	local function lapGoal(): number
-		local g = mapConfig and mapConfig.LapGoal
-		if typeof(g) == "number" and g > 0 then
-			return g
-		end
-		return RoundConfig.DefaultLapGoal or 3
-	end
 
 	local function signedFwd(pos: Vector3): number
 		if not (finishPos and finishFwd) then
@@ -94,19 +118,6 @@ function LapTracker.new(mapName: string, gameLogic: Instance?, lapPart: BasePart
 		return out
 	end
 
-	local function markFinished(state: RacerState, now: number)
-		finishedCount += 1
-		state.finishedAt = now
-		state.finishPosition = finishedCount
-		firstFinishAt = firstFinishAt or now
-		send("RacerFinished", {
-			userId = state.userId,
-			name = state.name,
-			finishPosition = state.finishPosition,
-			raceTime = now - raceStartedAt,
-		})
-	end
-
 	local function tryCountLap(state: RacerState, now: number)
 		if now - state.lastLapAt < (mapConfig and mapConfig.MinLapTime or 0) then
 			return
@@ -124,6 +135,8 @@ function LapTracker.new(mapName: string, gameLogic: Instance?, lapPart: BasePart
 			-- the old floor; dense ones tolerate proportionally more near-line-but-outside-radius passes.
 			local allowedMiss = math.max(MAX_CHECKPOINT_MISS, math.floor(need * 0.3))
 			if unhit > allowedMiss then
+				lapLog("%s finish-line cross REJECTED: only %d/%d checkpoints hit (unhit %d > allowed %d)",
+					state.name, state.nextCp - 1, need, unhit, allowedMiss)
 				if state.nextCp > 1 and now - state.lastRejectAt > 2 then
 					state.lastRejectAt = now
 					send("LapRejected", { userId = state.userId })
@@ -131,14 +144,13 @@ function LapTracker.new(mapName: string, gameLogic: Instance?, lapPart: BasePart
 				return
 			end
 		end
+		-- Time-limited race: laps just accumulate (they drive the ranking + XP); no lap-goal "finish".
 		state.lap += 1
 		state.lastLapAt = now
 		state.nextCp = 1
 		state.misses = 0
-		send("LapUpdated", { userId = state.userId, lap = state.lap, lapGoal = lapGoal() })
-		if state.lap >= lapGoal() then
-			markFinished(state, now)
-		end
+		lapLog("%s ✓ COMPLETED lap %d (fallback finish line)", state.name, state.lap)
+		send("LapUpdated", { userId = state.userId, lap = state.lap })
 	end
 
 	local function advance(pos: { [number]: Vector3 })
@@ -152,6 +164,9 @@ function LapTracker.new(mapName: string, gameLogic: Instance?, lapPart: BasePart
 			if not p then
 				continue
 			end
+			-- Real-checkpoint proximity: feeds the fallback lap validation AND (any mode) logs each pass so a
+			-- playtester can watch progress live. Node counting doesn't rely on it, but keeping it fed makes the
+			-- checkpoint log + distToTarget HUD work everywhere.
 			if n > 0 and state.nextCp <= n then
 				local reached: number? = nil
 				for i = state.nextCp, n do
@@ -162,10 +177,42 @@ function LapTracker.new(mapName: string, gameLogic: Instance?, lapPart: BasePart
 					end
 				end
 				if reached then
+					for i = state.nextCp, reached do
+						lapLog("%s passed checkpoint %d/%d (on lap %d)", state.name, i, n, state.lap + 1)
+					end
 					state.misses += reached - state.nextCp
 					state.nextCp = reached + 1
 				end
 			end
+			-- Primary: node-loop lap counting. Track the racer along the RoadNodes racing line, accumulate
+			-- unwrapped travel (u), and derive the lap from full loops completed since the grid. A lap needs a
+			-- whole forward loop of node travel, so there's no shortcut to farm and no finish plane / lateral
+			-- gate to mis-tune; progress (u - spawnU) doubles as the ranking scalar.
+			if nodePath and state.u and state.spawnU and state.prevS then
+				local nodes = #nodePath.positions
+				state.nodeIdx = RoadPath.track(nodePath, p, state.nodeIdx, NODE_WINDOW)
+				local curS = RoadPath.progress(nodePath, p, state.nodeIdx)
+				state.u += loopDelta(curS, state.prevS, nodes)
+				state.prevS = curS
+				local dist = state.u - state.spawnU
+				state.progress = dist
+				local section = math.floor((dist % nodes) / nodes * 4) -- 0..3 quarter of the current lap
+				if section ~= state.dbgSection then
+					lapLog("%s at %d%% of lap %d (node %d/%d, dist %.0f)", state.name, section * 25, state.lap + 1, state.nodeIdx, nodes, dist)
+					state.dbgSection = section
+				end
+				local lap = math.max(0, math.floor(dist / nodes))
+				if lap > state.lap then
+					state.lap = lap
+					state.lastLapAt = now
+					state.nextCp = 1 -- re-arm the checkpoint log for the new lap
+					state.misses = 0
+					lapLog("%s ✓ COMPLETED lap %d (dist %.0f / %d nodes)", state.name, lap, dist, nodes)
+					send("LapUpdated", { userId = state.userId, lap = lap })
+				end
+				continue
+			end
+			-- Fallback for maps with no usable RoadNodes: finish-line plane crossing (checkpoints scanned above).
 			if finishPos and finishFwd and finishRight then
 				local fwd = signedFwd(p)
 				if state.prevFwd ~= nil and state.prevFwd < 0 and fwd >= 0 then
@@ -196,14 +243,16 @@ function LapTracker.new(mapName: string, gameLogic: Instance?, lapPart: BasePart
 	local function broadcastPositions(pos: { [number]: Vector3 })
 		local list = {}
 		for _, state in racers do
+			local p = pos[state.userId]
 			table.insert(list, {
 				userId = state.userId,
 				name = state.name,
 				lap = state.lap,
 				nextCp = state.nextCp,
-				toTarget = distToTarget(state, pos[state.userId]),
-				finished = state.finishedAt ~= nil,
-				finishPosition = state.finishPosition,
+				toTarget = distToTarget(state, p),
+				-- Racing-line rank scalar (lap*nodeCount + progress-along-lap), set in advance(). Finer than
+				-- the sparse-checkpoint order and works on checkpoint-less maps; nil → legacy sort below.
+				progress = state.progress,
 				lastLapAt = state.lastLapAt,
 			})
 		end
@@ -211,11 +260,12 @@ function LapTracker.new(mapName: string, gameLogic: Instance?, lapPart: BasePart
 			return
 		end
 		table.sort(list, function(a, b)
-			if a.finished ~= b.finished then
-				return a.finished
-			end
-			if a.finished and b.finished then
-				return (a.finishPosition or 0) < (b.finishPosition or 0)
+			-- Racing-line progress wins when the map has road nodes (it already folds in the lap count).
+			if a.progress and b.progress then
+				if math.abs(a.progress - b.progress) > 1e-4 then
+					return a.progress > b.progress
+				end
+				return a.lastLapAt < b.lastLapAt
 			end
 			if a.lap ~= b.lap then
 				return a.lap > b.lap
@@ -238,7 +288,6 @@ function LapTracker.new(mapName: string, gameLogic: Instance?, lapPart: BasePart
 				-- (the in-match Tab board reads these off the kart attributes).
 				kart:SetAttribute("Place", rank)
 				kart:SetAttribute("Lap", e.lap)
-				kart:SetAttribute("LapGoal", lapGoal())
 				local p = Players:GetPlayerByUserId(e.userId)
 				if p then
 					kart:SetAttribute("Ping", math.floor(p:GetNetworkPing() * 1000 + 0.5))
@@ -252,8 +301,6 @@ function LapTracker.new(mapName: string, gameLogic: Instance?, lapPart: BasePart
 				name = e.name,
 				lap = e.lap,
 				nextCp = e.nextCp,
-				finished = e.finished,
-				finishPosition = e.finishPosition,
 			})
 		end
 		send("RacePositions", { total = #order, order = order })
@@ -261,7 +308,6 @@ function LapTracker.new(mapName: string, gameLogic: Instance?, lapPart: BasePart
 
 	function self.start()
 		raceStartedAt = os.clock()
-		finishedCount = 0
 		firstFinishAt = nil
 		racers = {}
 
@@ -284,13 +330,24 @@ function LapTracker.new(mapName: string, gameLogic: Instance?, lapPart: BasePart
 			end
 		end
 
+		nodePath = RoadPath.read(gameLogic)
+
 		finishPos = lapPart and lapPart.Position or nil
 		finishFwd, finishRight = nil, nil
-		if finishPos and #checkpoints > 0 then
-			local flat = Vector3.new((checkpoints[1] - finishPos).X, 0, (checkpoints[1] - finishPos).Z)
-			if flat.Magnitude > 1e-3 then
-				finishFwd = flat.Unit
-				finishRight = Vector3.new(finishFwd.Z, 0, -finishFwd.X)
+		if finishPos then
+			-- Finish-line forward = the racing-line tangent AT the line, not a chord to checkpoint 1: where
+			-- CP1 sits past the first bend that chord is rotated tens of degrees, which skews the crossing
+			-- test + lateral gate so laps never register. Falls back to the CP1 chord on node-less maps.
+			local fwd = if nodePath then RoadPath.headingAt(nodePath, finishPos) else nil
+			if not fwd and #checkpoints > 0 then
+				local flat = Vector3.new((checkpoints[1] - finishPos).X, 0, (checkpoints[1] - finishPos).Z)
+				if flat.Magnitude > 1e-3 then
+					fwd = flat.Unit
+				end
+			end
+			if fwd then
+				finishFwd = fwd
+				finishRight = Vector3.new(fwd.Z, 0, -fwd.X)
 			end
 		end
 
@@ -298,6 +355,11 @@ function LapTracker.new(mapName: string, gameLogic: Instance?, lapPart: BasePart
 			local kart = kartByOwner(player.UserId)
 			local body = kart and kart:FindFirstChild("Body")
 			local startPos = (body and body:IsA("BasePart")) and body.Position or finishPos
+			-- Grid coordinate on the racing line: laps are counted as full loops travelled from here, so the
+			-- start-line pass (grid sits just behind the line) is lap 0 and the first completed loop is lap 1 —
+			-- consistent regardless of where the LapDetection part sits relative to the grid.
+			local startIdx = if nodePath and startPos then RoadPath.nearestIndex(nodePath, startPos) else 0
+			local spawnU = if nodePath and startPos then RoadPath.progress(nodePath, startPos, startIdx) else nil
 			racers[player] = {
 				userId = player.UserId,
 				name = player.Name,
@@ -307,8 +369,16 @@ function LapTracker.new(mapName: string, gameLogic: Instance?, lapPart: BasePart
 				misses = 0,
 				prevFwd = if startPos then signedFwd(startPos) else nil,
 				lastRejectAt = 0,
+				nodeIdx = startIdx,
+				u = spawnU,
+				spawnU = spawnU,
+				prevS = spawnU,
 			}
 		end
+
+		lapLog("start '%s': mode=%s nodes=%d checkpoints=%d racers=%d", mapName,
+			if nodePath then "node-loop" else "finish-plane(fallback)",
+			if nodePath then #nodePath.positions else 0, #checkpoints, #players)
 
 		running = true
 		task.spawn(function()
@@ -355,17 +425,18 @@ function LapTracker.new(mapName: string, gameLogic: Instance?, lapPart: BasePart
 				name = state.name,
 				lap = state.lap,
 				lastLapAt = state.lastLapAt,
-				finished = state.finishedAt ~= nil,
-				finishPosition = state.finishPosition,
-				raceTime = if state.finishedAt then state.finishedAt - raceStartedAt else nil,
+				progress = state.progress,
+				finished = false, -- time race: nobody "finishes" a lap goal; kept for payout compatibility
 			})
 		end
+		-- Final standings at the buzzer: most laps + furthest along the current lap (node progress) wins.
+		-- Falls back to lap count then earliest-reached when the map has no road nodes.
 		table.sort(list, function(a, b)
-			if a.finished ~= b.finished then
-				return a.finished
-			end
-			if a.finished and b.finished then
-				return (a.finishPosition or 0) < (b.finishPosition or 0)
+			if a.progress and b.progress then
+				if math.abs(a.progress - b.progress) > 1e-4 then
+					return a.progress > b.progress
+				end
+				return a.lastLapAt < b.lastLapAt
 			end
 			if a.lap ~= b.lap then
 				return a.lap > b.lap

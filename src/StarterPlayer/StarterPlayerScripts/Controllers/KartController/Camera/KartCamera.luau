@@ -133,6 +133,9 @@ local BIND_NAME = "KartCameraStep"
 local kartModel: Model? = nil
 local stateRef: Types.KartState? = nil
 local statsRef: KartConfigs.Stats? = nil
+-- The free-look orbit focus is a fixed attachment on the kart, so resolve it once at start() instead of
+-- three recursive FindFirstChild scans of the model every render step. nil -> fall back to PrimaryPart.
+local focusAttachment: Attachment? = nil
 local respawnConn: RBXScriptConnection? = nil
 local savedCameraType: Enum.CameraType? = nil
 local freeLook: CameraFreeLook.Handle? = nil
@@ -177,10 +180,8 @@ local function orbitFocus(fallback: Vector3): Vector3
 	local m = kartModel
 	if not m or not m.Parent then return fallback end
 
-	local focus = m:FindFirstChild("CameraFocus", true)
-		or m:FindFirstChild("CameraFocusAttachment", true)
-		or m:FindFirstChild("FocusAttachment", true)
-	if focus and focus:IsA("Attachment") then
+	local focus = focusAttachment
+	if focus and focus.Parent then
 		return focus.WorldPosition
 	end
 
@@ -213,6 +214,11 @@ local function step(dt: number)
 	if not s or not m or not m.Parent or not stats then return end
 	local cam = Workspace.CurrentCamera
 	if not cam then return end
+
+	-- Water plunge: hold the camera where it is while the kart drops into a water hazard, so the
+	-- view doesn't chase the fall. The server clears Drowning on the road respawn; the big pose
+	-- jump then snaps the camera cleanly (TELEPORT_THRESHOLD) without an ease through the void.
+	if m:GetAttribute("Drowning") == true then return end
 
 	local pos, yaw = readPose()
 	local snap = (not primed) or ((pos - lastPos).Magnitude > TUNE.TELEPORT_THRESHOLD)
@@ -407,6 +413,10 @@ function KartCamera.start(model: Model, state: Types.KartState, stats: KartConfi
 	kartModel = model
 	stateRef = state
 	statsRef = stats
+	local focus = model:FindFirstChild("CameraFocus", true)
+		or model:FindFirstChild("CameraFocusAttachment", true)
+		or model:FindFirstChild("FocusAttachment", true)
+	focusAttachment = if focus and focus:IsA("Attachment") then focus else nil
 	prevYaw = 0
 	revertToken += 1 -- cancel any pending stop() revert; this is a live handover
 
@@ -482,6 +492,7 @@ function KartCamera.stop()
 		kartModel = nil
 		stateRef = nil
 		statsRef = nil
+		focusAttachment = nil
 		primed = false
 	end)
 end

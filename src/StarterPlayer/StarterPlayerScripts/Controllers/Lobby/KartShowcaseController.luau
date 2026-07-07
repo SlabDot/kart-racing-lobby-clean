@@ -746,6 +746,21 @@ local function styleRailButtons()
 	sr(railKart, mode == "abilities")
 end
 
+-- CUSTOMISE only makes sense on an OWNED kart (you can't customise a locked one), so it shows in the
+-- browse stage AND only when the focused kart is unlocked; BACK shows in customise. Re-run on every
+-- refresh so cycling to a locked/owned kart (or buying one) updates it live.
+local function updateStageButtons()
+	local browse = card.stage ~= "customise"
+	local desc = currentKart()
+	local owned = desc ~= nil and Data.ownedKartSet()[desc.Id] == true
+	if card.customiseBtn then
+		card.customiseBtn.Visible = browse and owned
+	end
+	if card.backBtn then
+		card.backBtn.Visible = not browse
+	end
+end
+
 function refresh()
 	if mode == "abilities" then
 		refreshAbility()
@@ -761,6 +776,7 @@ function refresh()
 		end
 	end
 	styleRailButtons()
+	updateStageButtons()
 	styleTiles()
 	scrollToSelected()
 end
@@ -826,9 +842,10 @@ local function buildKartTiles()
 				return i == index
 			end,
 			activate = function()
-				-- Browsing: first tap focuses a kart; tapping the already-focused one selects it and
-				-- moves into the customise stage (skins/paint/abilities). The CUSTOMISE button does the same.
-				if i == index and card.stage ~= "customise" then
+				-- Browsing: first tap focuses a kart; tapping the already-focused one moves into the
+				-- customise stage — but only if it's UNLOCKED (you can't customise a locked kart), matching
+				-- the CUSTOMISE button. A locked kart just re-focuses.
+				if i == index and card.stage ~= "customise" and Data.ownedKartSet()[desc.Id] == true then
 					KartShowcaseController._setStage("customise")
 				else
 					show(i, true)
@@ -1116,12 +1133,7 @@ local function applyStageUI()
 	if tabs and tabs:IsA("GuiObject") then
 		tabs.Visible = false -- the KARTS/ABILITIES tabs are retired; abilities is a rail item now
 	end
-	if card.customiseBtn then
-		card.customiseBtn.Visible = browse
-	end
-	if card.backBtn then
-		card.backBtn.Visible = not browse
-	end
+	updateStageButtons() -- CUSTOMISE only on owned karts; BACK in customise
 end
 
 -- Rail pick in customise: PAINT/SKINS are karts-mode sub-modes; ABILITIES swaps the ability browser in.
@@ -1273,33 +1285,41 @@ local function buildHUD()
 		end)
 	end
 
-	-- STAGE BUTTONS (built in code — the authored UI predates the two stages). CUSTOMISE (browse →
-	-- customise) sits centre-top where the retired tabs were; BACK (customise → browse) sits top-left.
-	local function stageButton(nm: string, txt: string, pos: UDim2, anchor: Vector2, size: UDim2, bg: Color3, fg: Color3): TextButton
+	-- STAGE BUTTONS: split the InfoPanel's bottom CTA row into two halves — EQUIP/BUY on the left, and
+	-- the stage button on the right: CUSTOMISE (browse → customise) or BACK (customise → browse, back
+	-- to the karts). Built in code; the authored UI predates the two stages.
+	local function ctaSlot(b: GuiObject, xScale: number)
+		b.AnchorPoint = Vector2.new(0.5, 1)
+		b.Position = UDim2.fromScale(xScale, 0.97)
+		b.Size = UDim2.fromScale(0.44, 0.085)
+	end
+	ctaSlot(actionBtn, 0.27) -- EQUIP → left half
+	if buyBtn then
+		ctaSlot(buyBtn, 0.27) -- BUY shares the left slot (mutually exclusive with EQUIP)
+	end
+	local function stageButton(nm: string, txt: string, bg: Color3, fg: Color3): TextButton
 		local b = Instance.new("TextButton")
 		b.Name = nm
-		b.AnchorPoint = anchor
-		b.Position = pos
-		b.Size = size
 		b.BackgroundColor3 = bg
 		b.Text = txt
 		b.Font = Enum.Font.GothamBlack
 		b.TextScaled = true
 		b.TextColor3 = fg
 		b.AutoButtonColor = false
-		b.ZIndex = 20
+		b.ZIndex = 5
 		corner(b, 10)
 		stroke(b, LINE, 1.5, 0.2)
 		pad(b, 8)
-		b.Parent = carFrame
+		ctaSlot(b, 0.73) -- right half, beside EQUIP/BUY
+		b.Parent = info
 		UIAnim.bindButton(b)
 		return b
 	end
-	card.customiseBtn = stageButton("CustomiseBtn", "🎨 CUSTOMISE", UDim2.fromScale(0.5, 0.06), Vector2.new(0.5, 0.5), UDim2.fromScale(0.16, 0.05), GOLD, INK)
+	card.customiseBtn = stageButton("CustomiseBtn", "🎨 CUSTOMISE", GOLD, INK)
 	card.customiseBtn.Activated:Connect(function()
 		setStage("customise")
 	end)
-	card.backBtn = stageButton("BackBtn", "← BACK", UDim2.fromScale(0.03, 0.06), Vector2.new(0, 0.5), UDim2.fromScale(0.1, 0.05), INK2, TEXT)
+	card.backBtn = stageButton("BackBtn", "← BACK", INK2, TEXT)
 	card.backBtn.Activated:Connect(function()
 		setStage("browse")
 	end)

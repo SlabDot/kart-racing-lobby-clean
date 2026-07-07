@@ -24,6 +24,11 @@ KartCollisionGroups.Groups = table.freeze({
 	-- Knock-around props (balls, cones): driven by an impulse, never by the kart contact
 	-- system, so they sit outside every kart-side group (see setup + setKartPassthrough).
 	BounceBall = "BounceBall",
+	-- Water hazard volumes: CanQuery stays true (a separate detector overlaps them), but they
+	-- must be invisible to the kart sim so a kart plunges through the surface instead of driving
+	-- on it. The sim's wall/ground casts run on the Kart group ("Probes"); making Water
+	-- non-collidable with it means those casts skip water (raycasts honour the group).
+	Water = "Water",
 })
 
 local G = KartCollisionGroups.Groups
@@ -48,6 +53,7 @@ function KartCollisionGroups.setup()
 	ensureGroup(G.Ramps)
 	ensureGroup(G.MagnetActive)
 	ensureGroup(G.BounceBall)
+	ensureGroup(G.Water)
 
 	setPair(G.KartVisual, G.KartVisual, false)
 	setPair(G.KartVisual, G.PlayerCharacter, false)
@@ -84,6 +90,15 @@ function KartCollisionGroups.setup()
 	setPair(G.BounceBall, G.PlayerCharacter, false)
 	setPair(G.BounceBall, G.MagnetActive, false)
 	setPair(G.BounceBall, G.PickupTrigger, false)
+
+	-- The kart sim casts on G.Kart ("Probes"); non-collidable here means the wall sweep, ground
+	-- ray and overlap probe all skip water, so a kart falls through it. Leaves (Water, "Default")
+	-- collidable so a plain overlap detector still sees the water.
+	setPair(G.Water, G.Kart, false)
+	setPair(G.Water, G.KartVisual, false)
+	setPair(G.Water, G.MagnetActive, false)
+	setPair(G.Water, G.PlayerCharacter, false)
+	setPair(G.Water, G.PickupTrigger, false)
 end
 
 -- Drop a part into the BounceBall group so the kart contact system drives straight through it
@@ -149,6 +164,25 @@ export type ClassifyOptions = {
 
 -- Classify static MAP parts into a collision group. Skips dynamic scene parts (karts/VFX) + spawns.
 function KartCollisionGroups.classifyTrackPart(part: BasePart, opts: ClassifyOptions)
+	-- Before the scene-root skip: water is map content that also lives under a match scene when a
+	-- map is instanced, and it must be classified there too (unclassified parts stay in Default,
+	-- which collides with the kart group). Queryable but never solid.
+	if CollectionService:HasTag(part, "Water") then
+		part.CollisionGroup = G.Water
+		part.CanCollide = false
+		part.CanQuery = true
+		return
+	end
+	-- Road nodes (RoadPath plugin's mini-checkpoints) are logic-only: the respawn + progress systems
+	-- read their CFrame off the tag, so they're never solid, queried, or visible in play. Scrub here
+	-- so the authored (visible) marker doesn't become a collidable Track part on the road.
+	if CollectionService:HasTag(part, "RoadNode") then
+		part.CanCollide = false
+		part.CanQuery = false
+		part.CanTouch = false
+		part.Transparency = 1
+		return
+	end
 	if opts.sceneRoot and part:IsDescendantOf(opts.sceneRoot) then return end
 	if opts.spawnsFolder and part:IsDescendantOf(opts.spawnsFolder) then return end
 	if part.Name == "_overlapProbe" then return end
