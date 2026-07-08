@@ -12,12 +12,12 @@ option TypesOutput = "../src/ReplicatedStorage/Net/BlinkTypes.luau"
 option Casing = Pascal
 
 -- Driver -> server, per simulation tick (unreliable: newest pose wins, drops are fine).
+-- Steer is NOT sent: spectators derive it from yaw rate, and the server only ever relayed it.
 struct KartInput {
 	Position: vector,
 	Yaw: f32,
 	VelDirAngle: f32,
 	Velocity: f32,
-	Steer: f32,
 	Drift: boolean,
 	OnGround: boolean,
 	BoostActive: boolean,
@@ -28,13 +28,16 @@ struct KartInput {
 	SendTime: f64,
 }
 
--- Server -> spectators at 60Hz. Owner is the kart's UserId (f64: UserIds exceed u32).
+-- Server -> spectators. Owner is the kart's UserId (f64: UserIds exceed u32). Velocity and Steer are
+-- NOT sent (spectators derive wheel spin from Δposition, wheel turn from yaw rate). Position is sent as
+-- i16 offsets from the kart's PoseOrigin (spawn) at MathUtil.POSE_POS_SCALE units/stud — 6 B vs 12,
+-- decoded via MathUtil.decodePoseOffset. Broadcast-only, so it never touches server authority.
 struct KartPose {
 	Owner: f64,
-	Position: vector,
+	PosX: i16,
+	PosY: i16,
+	PosZ: i16,
 	Yaw: f32,
-	Velocity: f32,
-	Steer: f32,
 	Collided: boolean,
 	Seq: u32,
 	SendTime: f64,

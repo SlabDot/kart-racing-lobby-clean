@@ -36,16 +36,15 @@ local DEBUG_TILT_LOG = false
 
 -- LOD throttle. Distance from the local viewer -> pose-write interval (seconds; 0 = every
 -- frame). ChassisTilt is the single Body writer, so this rate governs BOTH position and tilt
--- together. Nearer = higher rate; at range the screen-space motion is sub-pixel, so even
--- 5-10Hz reads smooth WITHOUT interpolation (interpolating the skipped frames would mean a
--- Body.CFrame write every frame -- exactly the welded-assembly move we're cutting). The own /
--- spectated kart sits ~0 studs from the focus, so it always lands in the first, full-rate tier.
--- Tuned for these small maps -- the full-rate band is ~50 studs, not hundreds.
+-- together -- throttling it below the display rate makes a moving kart visibly step/glitch,
+-- because RemoteKartView interpolates state.position every frame but the body only moves on a
+-- fired frame. So the full-rate band has to cover every kart you actually race against; only
+-- true background karts get throttled, purely to cut the per-frame welded-assembly write with
+-- large grids. The own / spectated kart (neverThrottle) is always full-rate.
 local CHASSIS_LOD_TIERS: { { dist: number, interval: number } } = {
-	{ dist = 50, interval = 0 },            -- <=50 studs: 60Hz (every frame)
-	{ dist = 120, interval = 1 / 30 },      -- 30Hz
-	{ dist = 250, interval = 1 / 10 },      -- 10Hz
-	{ dist = math.huge, interval = 1 / 5 }, -- 5Hz -- distant background karts
+	{ dist = 250, interval = 0 },            -- <=250 studs: every frame
+	{ dist = 450, interval = 1 / 30 },       -- 30Hz
+	{ dist = math.huge, interval = 1 / 15 }, -- 15Hz -- distant background karts
 }
 local CHASSIS_LOD_CHECK_INTERVAL = 0.25
 

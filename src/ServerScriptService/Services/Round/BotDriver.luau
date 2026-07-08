@@ -33,6 +33,8 @@ local AbilityConfigs = require(ReplicatedStorage.Scripts.Abilities)
 
 local KartService = require(ServerScriptService.Services.KartService.Main)
 local MapService = require(ServerScriptService.Services.Map.MapService)
+local PoseRelevance = require(ServerScriptService.Services.KartService.Net.PoseRelevance)
+local Net = require(ReplicatedStorage:WaitForChild("Net"))
 local RoadPath = require(script.Parent.RoadPath)
 
 local BotDriver = {}
@@ -204,10 +206,14 @@ local function addBot(layer: string, cf: CFrame, locked: boolean, teamId: string
 		SimBot = true,
 		-- home is dummy-only; flag it pre-parent so the client nameplate can special-case it.
 		IsTrainingDummy = if home ~= nil then true else nil,
+		-- Anchor for broadcast position quantization (spawn point); set pre-parent so it replicates
+		-- with the kart. Server encodes offsets from inst.poseOrigin, spectator decodes with this.
+		PoseOrigin = cf.Position,
 	})
 	if not inst then
 		return nil
 	end
+	inst.poseOrigin = cf.Position
 	if locked then
 		inst.kartModel:SetAttribute("Parked", true) -- peers' contact resolver ignores it while held
 	end
@@ -355,8 +361,21 @@ local function stepBot(b: Bot)
 	Effects.apply(state, inst.kartModel, inst.stats)
 end
 
+-- Broadcast a bot pose only to clients that can render it: same-layer racers/spectators (FireList),
+-- or everyone when free-roam (matchId "", FireAll). Uses the shared PoseRelevance registry so
+-- membership is cached, not re-read off every player per packet; FireList serializes the Blink buffer
+-- once then fans out.
+local function fireRelevant(matchId: string, pose: any)
+	local recipients = PoseRelevance.recipients(matchId)
+	if recipients == nil then
+		Net.KartPoseBroadcast.FireAll(pose)
+	else
+		Net.KartPoseBroadcast.FireList(recipients, pose)
+	end
+end
+
 -- Per-Heartbeat pose write + throttled stream, after all of this frame's substeps.
-local function writeBot(b: Bot, remote: any, now: number)
+local function writeBot(b: Bot, now: number)
 	local inst = b.inst
 	if not (inst.kartModel.Parent and inst.rootPart.Parent) then
 		return
@@ -369,37 +388,42 @@ local function writeBot(b: Bot, remote: any, now: number)
 	model:SetAttribute("Drifting", state.drift)
 	model:SetAttribute("OnGround", state.onGround)
 	model:SetAttribute("BoostActive", state.boostTimer > 0)
-	model:SetAttribute("Speed", state.velocity)
+	model:SetAttribute("Speed", math.round(state.velocity)) -- rounded: see Inbound (no-op if unchanged)
 	model:SetAttribute("DriftTier", state.driftTier)
 
-	-- Stream pose so every client's RemoteKartView interpolates it (the exact shape the kart
-	-- owner's client sends in KartService/Net/Inbound). Match bots throttle to BROADCAST_HZ.
-	-- Parked DUMMIES instead stream every frame WHILE they move (so a knock reads smoothly, not
-	-- at a laggy 20Hz) and go silent once settled — no bandwidth, and nothing hits "no
-	-- OnClientEvent" while they sit; RemoteKartView just holds the last pose.
-	if remote then
-		if b.home ~= nil then
-			local moved = b.lastBcastPos == nil
-				or (state.position - b.lastBcastPos).Magnitude > 0.03
-				or math.abs(state.yaw - (b.lastBcastYaw or state.yaw)) > 0.004
-			if moved then
-				b.lastBcastPos = state.position
-				b.lastBcastYaw = state.yaw
-				b.seq += 1
-				remote:FireAllClients(b.ownerId, state.position, state.yaw, state.velocity, b.lastSteer, state.collidedThisTick, b.seq, now)
-			end
-		elseif now - b.lastSend >= 1 / BROADCAST_HZ then
-			b.lastSend = now
-			b.seq += 1
-			remote:FireAllClients(b.ownerId, state.position, state.yaw, state.velocity, b.lastSteer, state.collidedThisTick, b.seq, now)
+	-- Stream pose so every client's RemoteKartView interpolates it (same Blink KartPose the human
+	-- driver's client produces via KartService/Net/Inbound). Match bots throttle to BROADCAST_HZ.
+	-- Parked DUMMIES instead stream every frame WHILE they move (so a knock reads smoothly, not at a
+	-- laggy 20Hz) and go silent once settled — no bandwidth while they sit. b.layer is the bot's
+	-- MatchId (passed to SpawnBotKart), so no attribute read on the hot path.
+	local shouldSend = false
+	if b.home ~= nil then
+		local moved = b.lastBcastPos == nil
+			or (state.position - b.lastBcastPos).Magnitude > 0.03
+			or math.abs(state.yaw - (b.lastBcastYaw or state.yaw)) > 0.004
+		if moved then
+			b.lastBcastPos = state.position
+			b.lastBcastYaw = state.yaw
+			shouldSend = true
 		end
+	elseif now - b.lastSend >= 1 / BROADCAST_HZ then
+		b.lastSend = now
+		shouldSend = true
 	end
-end
-
-local function poseRemote(): any
-	local events = ReplicatedStorage:FindFirstChild("Events")
-	local r = events and events:FindFirstChild("KartPoseBroadcast")
-	return if r and r:IsA("UnreliableRemoteEvent") then r else nil
+	if shouldSend then
+		b.seq += 1
+		local px, py, pz = MathUtil.encodePoseOffset(state.position, inst.poseOrigin)
+		fireRelevant(b.layer or "", {
+			Owner = b.ownerId,
+			PosX = px,
+			PosY = py,
+			PosZ = pz,
+			Yaw = state.yaw,
+			Collided = state.collidedThisTick,
+			Seq = b.seq,
+			SendTime = now,
+		})
+	end
 end
 
 -- Server-side stand-in for the client's AbilityClient: run an ability's driver-half (cfg.Apply) on a
@@ -435,7 +459,6 @@ local function ensureRunning()
 	local AbilityService = require(ServerScriptService.Services.AbilityService)
 	AbilityService.setBotApplyHook(BotDriver.applyAbility) -- so bots run the driver-half of their casts
 	abilityServiceRef = AbilityService -- for relaying bot cast anims (broadcastBotAnim)
-	local remote = poseRemote()
 	accumulator = 0
 	conn = RunService.Heartbeat:Connect(function(dt)
 		-- Drop bots whose kart was destroyed externally (scene wiped / despawned without clearLayer)
@@ -475,7 +498,7 @@ local function ensureRunning()
 		local now = os.clock()
 		if stepped then
 			for _, b in bots do
-				writeBot(b, remote, now)
+				writeBot(b, now)
 			end
 		end
 		for _, b in bots do

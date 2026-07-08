@@ -162,11 +162,11 @@ local Queue: any = {
 local SerdesEvent = "?"
 local SerdesThread: thread?
 Queue.Unreliable[0] = table.create(256)
-export type KartInput = { Position: Vector3, Yaw: number, VelDirAngle: number, Velocity: number, Steer: number, Drift: boolean, OnGround: boolean, BoostActive: boolean, Collided: boolean, Ramming: boolean, DriftTier: number, Seq: number, SendTime: number }
-export type KartPose = { Owner: number, Position: Vector3, Yaw: number, Velocity: number, Steer: number, Collided: boolean, Seq: number, SendTime: number }
-function SerdesFunctions.ReadEVENT_KartPoseUpdate(): ({ Position: Vector3, Yaw: number, VelDirAngle: number, Velocity: number, Steer: number, Drift: boolean, OnGround: boolean, BoostActive: boolean, Collided: boolean, Ramming: boolean, DriftTier: number, Seq: number, SendTime: number })
-	-- Read BLOCK: 46 bytes
-	local BLOCK_START = Read(46)
+export type KartInput = { Position: Vector3, Yaw: number, VelDirAngle: number, Velocity: number, Drift: boolean, OnGround: boolean, BoostActive: boolean, Collided: boolean, Ramming: boolean, DriftTier: number, Seq: number, SendTime: number }
+export type KartPose = { Owner: number, PosX: number, PosY: number, PosZ: number, Yaw: number, Collided: boolean, Seq: number, SendTime: number }
+function SerdesFunctions.ReadEVENT_KartPoseUpdate(): ({ Position: Vector3, Yaw: number, VelDirAngle: number, Velocity: number, Drift: boolean, OnGround: boolean, BoostActive: boolean, Collided: boolean, Ramming: boolean, DriftTier: number, Seq: number, SendTime: number })
+	-- Read BLOCK: 42 bytes
+	local BLOCK_START = Read(42)
 	local Value = {} :: any
 	local X = buffer.readf32(RecieveBuffer, BLOCK_START + 0)
 	local Y = buffer.readf32(RecieveBuffer, BLOCK_START + 4)
@@ -175,35 +175,31 @@ function SerdesFunctions.ReadEVENT_KartPoseUpdate(): ({ Position: Vector3, Yaw: 
 	Value.Yaw = buffer.readf32(RecieveBuffer, BLOCK_START + 12)
 	Value.VelDirAngle = buffer.readf32(RecieveBuffer, BLOCK_START + 16)
 	Value.Velocity = buffer.readf32(RecieveBuffer, BLOCK_START + 20)
-	Value.Steer = buffer.readf32(RecieveBuffer, BLOCK_START + 24)
-	Value.Drift = (buffer.readu8(RecieveBuffer, BLOCK_START + 28) == 1)
-	Value.OnGround = (buffer.readu8(RecieveBuffer, BLOCK_START + 29) == 1)
-	Value.BoostActive = (buffer.readu8(RecieveBuffer, BLOCK_START + 30) == 1)
-	Value.Collided = (buffer.readu8(RecieveBuffer, BLOCK_START + 31) == 1)
-	Value.Ramming = (buffer.readu8(RecieveBuffer, BLOCK_START + 32) == 1)
-	Value.DriftTier = buffer.readu8(RecieveBuffer, BLOCK_START + 33)
+	Value.Drift = (buffer.readu8(RecieveBuffer, BLOCK_START + 24) == 1)
+	Value.OnGround = (buffer.readu8(RecieveBuffer, BLOCK_START + 25) == 1)
+	Value.BoostActive = (buffer.readu8(RecieveBuffer, BLOCK_START + 26) == 1)
+	Value.Collided = (buffer.readu8(RecieveBuffer, BLOCK_START + 27) == 1)
+	Value.Ramming = (buffer.readu8(RecieveBuffer, BLOCK_START + 28) == 1)
+	Value.DriftTier = buffer.readu8(RecieveBuffer, BLOCK_START + 29)
 	if Value.DriftTier < 0 then error(`Expected "Value.DriftTier" to be larger than 0, got {Value.DriftTier} instead.`) end
 	if Value.DriftTier > 3 then error(`Expected "Value.DriftTier" to be smaller than 3, got {Value.DriftTier} instead.`) end
-	Value.Seq = buffer.readu32(RecieveBuffer, BLOCK_START + 34)
-	Value.SendTime = buffer.readf64(RecieveBuffer, BLOCK_START + 38)
+	Value.Seq = buffer.readu32(RecieveBuffer, BLOCK_START + 30)
+	Value.SendTime = buffer.readf64(RecieveBuffer, BLOCK_START + 34)
 	return Value
 end
 
-function SerdesFunctions.WriteEVENT_KartPoseBroadcast(Value: { Owner: number, Position: Vector3, Yaw: number, Velocity: number, Steer: number, Collided: boolean, Seq: number, SendTime: number }): ()
-	-- Allocate BLOCK: 46 bytes
-	local BLOCK_START = Allocate(46)
+function SerdesFunctions.WriteEVENT_KartPoseBroadcast(Value: { Owner: number, PosX: number, PosY: number, PosZ: number, Yaw: number, Collided: boolean, Seq: number, SendTime: number }): ()
+	-- Allocate BLOCK: 32 bytes
+	local BLOCK_START = Allocate(32)
 	buffer.writeu8(SendBuffer, BLOCK_START + 0, 1)
 	buffer.writef64(SendBuffer, BLOCK_START + 1, Value.Owner)
-	local Vector = Value.Position
-	buffer.writef32(SendBuffer, BLOCK_START + 9, Vector.X)
-	buffer.writef32(SendBuffer, BLOCK_START + 13, Vector.Y)
-	buffer.writef32(SendBuffer, BLOCK_START + 17, Vector.Z)
-	buffer.writef32(SendBuffer, BLOCK_START + 21, Value.Yaw)
-	buffer.writef32(SendBuffer, BLOCK_START + 25, Value.Velocity)
-	buffer.writef32(SendBuffer, BLOCK_START + 29, Value.Steer)
-	buffer.writeu8(SendBuffer, BLOCK_START + 33, Value.Collided and 1 or 0)
-	buffer.writeu32(SendBuffer, BLOCK_START + 34, Value.Seq)
-	buffer.writef64(SendBuffer, BLOCK_START + 38, Value.SendTime)
+	buffer.writei16(SendBuffer, BLOCK_START + 9, Value.PosX)
+	buffer.writei16(SendBuffer, BLOCK_START + 11, Value.PosY)
+	buffer.writei16(SendBuffer, BLOCK_START + 13, Value.PosZ)
+	buffer.writef32(SendBuffer, BLOCK_START + 15, Value.Yaw)
+	buffer.writeu8(SendBuffer, BLOCK_START + 19, Value.Collided and 1 or 0)
+	buffer.writeu32(SendBuffer, BLOCK_START + 20, Value.Seq)
+	buffer.writef64(SendBuffer, BLOCK_START + 24, Value.SendTime)
 end
 
 if not RunService:IsRunning() then
@@ -298,7 +294,7 @@ Unreliable.OnServerEvent:Connect(function(Player: Player, Buffer: buffer, Instan
 		local BLOCK_START = Read(1)
 		local Index = buffer.readu8(RecieveBuffer, BLOCK_START + 0)
 		if Index == 0 then
-			local Value: { Position: Vector3, Yaw: number, VelDirAngle: number, Velocity: number, Steer: number, Drift: boolean, OnGround: boolean, BoostActive: boolean, Collided: boolean, Ramming: boolean, DriftTier: number, Seq: number, SendTime: number } = SerdesFunctions.ReadEVENT_KartPoseUpdate()
+			local Value: { Position: Vector3, Yaw: number, VelDirAngle: number, Velocity: number, Drift: boolean, OnGround: boolean, BoostActive: boolean, Collided: boolean, Ramming: boolean, DriftTier: number, Seq: number, SendTime: number } = SerdesFunctions.ReadEVENT_KartPoseUpdate()
 			if Events.Unreliable[0] ~= nil then
 				SerdesEvent = "KartPoseUpdate"
 				Events.Unreliable[0](Player, Value)
@@ -312,7 +308,7 @@ local Returns = table.freeze({
 	StepReplication = StepReplication,
 
 	KartPoseUpdate = {
-		On = function(Listener: (Player: Player, Value: { Position: Vector3, Yaw: number, VelDirAngle: number, Velocity: number, Steer: number, Drift: boolean, OnGround: boolean, BoostActive: boolean, Collided: boolean, Ramming: boolean, DriftTier: number, Seq: number, SendTime: number }) -> ()): () -> ()
+		On = function(Listener: (Player: Player, Value: { Position: Vector3, Yaw: number, VelDirAngle: number, Velocity: number, Drift: boolean, OnGround: boolean, BoostActive: boolean, Collided: boolean, Ramming: boolean, DriftTier: number, Seq: number, SendTime: number }) -> ()): () -> ()
 			Events.Unreliable[0] = Listener
 			return function (): ()
 				if Events.Unreliable[0] == Listener then
@@ -322,21 +318,21 @@ local Returns = table.freeze({
 		end
 	},
 	KartPoseBroadcast = {
-		Fire = function(Player: Player, Value: { Owner: number, Position: Vector3, Yaw: number, Velocity: number, Steer: number, Collided: boolean, Seq: number, SendTime: number }): ()
+		Fire = function(Player: Player, Value: { Owner: number, PosX: number, PosY: number, PosZ: number, Yaw: number, Collided: boolean, Seq: number, SendTime: number }): ()
 			Load()
 			SerdesFunctions.WriteEVENT_KartPoseBroadcast(Value)
 			local Buffer = buffer.create(SendCursor)
 			buffer.copy(Buffer, 0, SendBuffer, 0, SendCursor)
 			Unreliable:FireClient(Player, Buffer, SendInstances)
 		end,
-		FireAll = function(Value: { Owner: number, Position: Vector3, Yaw: number, Velocity: number, Steer: number, Collided: boolean, Seq: number, SendTime: number }): ()
+		FireAll = function(Value: { Owner: number, PosX: number, PosY: number, PosZ: number, Yaw: number, Collided: boolean, Seq: number, SendTime: number }): ()
 			Load()
 			SerdesFunctions.WriteEVENT_KartPoseBroadcast(Value)
 			local Buffer = buffer.create(SendCursor)
 			buffer.copy(Buffer, 0, SendBuffer, 0, SendCursor)
 			Unreliable:FireAllClients(Buffer, SendInstances)
 		end,
-		FireList = function(List: {Player}, Value: { Owner: number, Position: Vector3, Yaw: number, Velocity: number, Steer: number, Collided: boolean, Seq: number, SendTime: number }): ()
+		FireList = function(List: {Player}, Value: { Owner: number, PosX: number, PosY: number, PosZ: number, Yaw: number, Collided: boolean, Seq: number, SendTime: number }): ()
 			Load()
 			SerdesFunctions.WriteEVENT_KartPoseBroadcast(Value)
 			local Buffer = buffer.create(SendCursor)
@@ -345,7 +341,7 @@ local Returns = table.freeze({
 				Unreliable:FireClient(Player, Buffer, SendInstances)
 			end
 		end,
-		FireExcept = function(Except: Player, Value: { Owner: number, Position: Vector3, Yaw: number, Velocity: number, Steer: number, Collided: boolean, Seq: number, SendTime: number }): ()
+		FireExcept = function(Except: Player, Value: { Owner: number, PosX: number, PosY: number, PosZ: number, Yaw: number, Collided: boolean, Seq: number, SendTime: number }): ()
 			Load()
 			SerdesFunctions.WriteEVENT_KartPoseBroadcast(Value)
 			local Buffer = buffer.create(SendCursor)

@@ -453,7 +453,16 @@ function Lifecycle.new(ctx: Context)
 			local matchId = player:GetAttribute("MatchId")
 			resolvedMatchId = if typeof(matchId) == "string" then matchId else ""
 			inst.kartModel:SetAttribute("MatchId", resolvedMatchId)
+			-- Cache on the inst so the pose broadcast (Net/Inbound) never re-reads the attribute on
+			-- the hot path. MatchId is set once here and never mutated in place, so it can't go stale
+			-- (a match change respawns the kart -> a fresh inst).
+			inst.matchId = resolvedMatchId
 		end
+		-- PoseOrigin: the anchor the broadcast quantizes position against (spawn point, inside the
+		-- map). Server encodes offsets from inst.poseOrigin; the spectator decodes with this same
+		-- replicated value. Set before parenting so it arrives atomically with the kart.
+		inst.poseOrigin = inst.state.position
+		inst.kartModel:SetAttribute("PoseOrigin", inst.state.position)
 		inst.kartModel.Parent = MatchScene.kartsFolder(resolvedMatchId) or ctx.kartsFolder
 		inst.spawnPart = spawnPart
 

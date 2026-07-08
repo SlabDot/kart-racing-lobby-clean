@@ -214,13 +214,8 @@ function KartController:Init()
 			InputGather.driveEnabled = enabled ~= false
 		end)
 
-		-- Permanent no-op sink so the server's pose stream (bots/peers) never hits "no OnClientEvent"
-		-- — the per-kart RemoteKartView listeners attach a beat later, and when we're alone there are
-		-- none at all; this closes the startup window that spammed the output.
-		local pose = events:WaitForChild("KartPoseBroadcast", 30)
-		if pose and pose:IsA("UnreliableRemoteEvent") then
-			pose.OnClientEvent:Connect(function() end)
-		end
+		-- (KartPoseBroadcast is now Blink; RemoteKartView's dispatcher owns the single listener, and
+		-- Blink drops packets with no handler on its own — no vanilla no-op sink needed.)
 	end)
 end
 

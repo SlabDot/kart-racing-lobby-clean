@@ -117,6 +117,10 @@ function Tick.run(
 	SimViz.setActive(state.debugOwn == true)
 	-- v2 wall-collision response (momentum-preserving reflection, never-freeze).
 	state.wallV2 = workspace:GetAttribute("Kart_WallV2") == true
+	-- Mid-drift direction flip. true (default) = a locked drift flips to the opposite
+	-- key so you can S-curve without re-committing; false = Mario-Kart style, a drift
+	-- can't change direction mid-slide — release drift and re-drift to go the other way.
+	local driftFlip = workspace:GetAttribute("Kart_DriftFlip") ~= false
 
 	-- Hitbox scale (GiantMode/MiniMode) so the ground-contact test rests the kart at
 	-- the right height; without it a scaled kart can't re-ground after going airborne.
@@ -168,8 +172,9 @@ function Tick.run(
 	end
 
 	-- Live re-lock while drift is held: an unlocked drift (driftDir == 0) commits on
-	-- the first non-zero steer, and a locked drift flips on the opposite key so the
-	-- kart can S-curve without re-hopping (driftCharge preserved across the flip).
+	-- the first non-zero steer. A locked drift flips on the opposite key (S-curve without
+	-- re-committing) only when driftFlip is on; with it off the direction is fixed for
+	-- the whole slide. Late-lock always runs; only the flip is toggle-gated.
 	-- Gated on drift still held (past the rising edge) and no stun.
 	if input.drift
 		and state.prevDriftInput
@@ -177,7 +182,9 @@ function Tick.run(
 		and state.bounceStunTicksRemaining == 0
 	then
 		local steerSign = if input.steer > 0 then 1 else -1
-		if state.driftDir == 0 or state.driftDir ~= steerSign then
+		if state.driftDir == 0 then
+			state.driftDir = steerSign
+		elseif driftFlip and state.driftDir ~= steerSign then
 			state.driftDir = steerSign
 		end
 	end

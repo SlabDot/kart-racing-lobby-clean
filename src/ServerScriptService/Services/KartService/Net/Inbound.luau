@@ -14,7 +14,10 @@ local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local Shared = ReplicatedStorage:WaitForChild("Scripts")
 local Kart = Shared:WaitForChild("Kart")
 local Wallcast = require(Kart:WaitForChild("Sim"):WaitForChild("Wall"):WaitForChild("Wallcast"))
+local MathUtil = require(Kart:WaitForChild("Util"):WaitForChild("MathUtil"))
 local RateLimit = require(Shared:WaitForChild("RateLimit"))
+local PoseRelevance = require(script.Parent:WaitForChild("PoseRelevance"))
+local Net = require(ReplicatedStorage:WaitForChild("Net"))
 
 -- All kart/ability networking is on vanilla RemoteEvents under
 -- ReplicatedStorage.Events (Zap codegen was too fragile for the hot paths).
@@ -35,8 +38,8 @@ local function ensureRemote(name: string, className: string): any
 	return fresh
 end
 
-local kartPoseRemote = ensureRemote("KartPoseUpdate", "UnreliableRemoteEvent") :: UnreliableRemoteEvent
-local kartPoseBroadcast = ensureRemote("KartPoseBroadcast", "UnreliableRemoteEvent") :: UnreliableRemoteEvent
+-- KartPoseUpdate / KartPoseBroadcast are now buffer-packed via Blink (Net), not vanilla remotes --
+-- see require above. Everything else stays on the simple Events remotes.
 local kartCoinDeltaRemote = ensureRemote("KartCoinDelta", "RemoteEvent") :: RemoteEvent
 local kartUnstuckRequestRemote = ensureRemote("KartUnstuckRequest", "RemoteEvent") :: RemoteEvent
 local kartUnstuckResultRemote = ensureRemote("KartUnstuckResult", "RemoteEvent") :: RemoteEvent
@@ -83,6 +86,7 @@ local function syncStateFromBody(inst: any)
 end
 
 function Network.attach(ctx: Context)
+	PoseRelevance.start()
 	local coinLimits: { [Player]: any } = {}
 	local unstuckLimits: { [Player]: any } = {}
 	local equipLimits: { [Player]: any } = {}
@@ -107,18 +111,17 @@ function Network.attach(ctx: Context)
 		end)
 	end
 
-	-- KartPoseUpdate: high-frequency unreliable pose stream from each driver. We
-	-- write the supplied position/yaw to Body.CFrame so the anchored write
-	-- replicates to peers, and mirror cosmetic attrs (Drifting/OnGround/BoostActive).
-	kartPoseRemote.OnServerEvent:Connect(function(player, position, yaw, velDirAngle, velocity, drift, onGround, boostActive, steer, collided, seq, sendT, driftTier, ramming)
-		if typeof(position) ~= "Vector3" then return end
-		if typeof(yaw) ~= "number" or yaw ~= yaw then return end
-		if typeof(velDirAngle) ~= "number" or velDirAngle ~= velDirAngle then return end
-		if typeof(velocity) ~= "number" or velocity ~= velocity then return end
-		local steerNum = if typeof(steer) == "number" and steer == steer then math.clamp(steer, -1, 1) else 0
-		local collidedBool = collided == true
-		local seqNum = if typeof(seq) == "number" and seq == seq then seq else 0
-		local sendTime = if typeof(sendT) == "number" and sendT == sendT then sendT else 0
+	-- KartPoseUpdate: high-frequency unreliable pose stream from each driver (Blink buffer-packed).
+	-- We write the pose to Body.CFrame so server-side reads (raycasts/proximity/Studio) see it, mirror
+	-- cosmetic attrs, then rebroadcast (culled) to spectators via KartPoseBroadcast.
+	Net.KartPoseUpdate.On(function(player, data)
+		local position = data.Position
+		local yaw = data.Yaw
+		-- Blink guarantees the field TYPES; still guard NaN (a crafted buffer can carry NaN floats,
+		-- and the sanity gate below can't catch it -- NaN comparisons are false).
+		if position ~= position or yaw ~= yaw then return end
+		local velocity = data.Velocity
+		local collidedBool = data.Collided
 		local inst = ctx.karts[player]
 		if not inst then return end
 		-- Start-line lock: drop the pose stream while frozen so a hacked client
@@ -131,14 +134,12 @@ function Network.attach(ctx: Context)
 		if inst.respawnGuardUntil and os.clock() < inst.respawnGuardUntil then return end
 		local body = inst.rootPart
 		if not body or not body.Parent then return end
-		-- Sanity gate: reject teleport-magnitude jumps (>1000 studs) from the last
-		-- cached pose.
+		-- Sanity gate: reject teleport-magnitude jumps (>1000 studs) from the last cached pose.
 		local lastPos = inst.state.position or body.Position
 		if (position - lastPos).Magnitude > 1000 then return end
-		-- Write body.CFrame on the server so server-side reads (raycasts, proximity,
-		-- Studio server-view) see the real pose. Spectators rely on the 60Hz
-		-- KartPoseBroadcast below, not this slower anchored replication.
-		-- Kart_ServerWriteBody = false disables this.
+		-- Write body.CFrame on the server so server-side reads (raycasts, proximity, Studio
+		-- server-view) see the real pose. Spectators rely on the KartPoseBroadcast below, not this
+		-- slower anchored replication. Kart_ServerWriteBody = false disables this.
 		if workspace:GetAttribute("Kart_ServerWriteBody") ~= false then
 			-- Y-only yaw via fromOrientation, matching Unstuck/Spawn so the pose composes
 			-- to the same world transform.
@@ -146,41 +147,50 @@ function Network.attach(ctx: Context)
 		end
 		inst.state.position = position
 		inst.state.yaw = yaw
-		inst.state.velDirAngle = velDirAngle
+		inst.state.velDirAngle = data.VelDirAngle
 		inst.state.velocity = velocity
-		inst.state.drift = drift == true
-		inst.state.onGround = onGround == true
+		inst.state.drift = data.Drift
+		inst.state.onGround = data.OnGround
 		-- Effect-sync attributes (server-set -> replicate).
-		inst.kartModel:SetAttribute("Drifting", drift == true)
-		inst.kartModel:SetAttribute("OnGround", onGround == true)
-		inst.kartModel:SetAttribute("BoostActive", boostActive == true)
-		-- Live forward speed (studs/sec). Magnetizer scales its pull by the source
-		-- kart's speed so the pulled kart catches up.
-		inst.kartModel:SetAttribute("Speed", velocity)
-		-- Drift tier (0..3) mini-turbo charge; clamped against bad clients.
+		inst.kartModel:SetAttribute("Drifting", data.Drift)
+		inst.kartModel:SetAttribute("OnGround", data.OnGround)
+		inst.kartModel:SetAttribute("BoostActive", data.BoostActive)
+		-- Live forward speed (studs/sec). Magnetizer scales its pull by the source kart's speed.
+		-- Rounded: SetAttribute to an unchanged value is a no-op, so integer speed collapses most of
+		-- the per-tick attribute replication; consumers (pull/arrow/lap) tolerate int precision.
+		inst.kartModel:SetAttribute("Speed", math.round(velocity))
+		-- Drift tier (0..3) mini-turbo charge (Blink already range-checks u8(0..3)).
 		-- Spectators read it to switch the spark-color VFX subfolder.
-		local tierNum = if typeof(driftTier) == "number" and driftTier == driftTier
-			then math.clamp(math.floor(driftTier + 0.5), 0, 3) else 0
-		inst.state.driftTier = tierNum
-		inst.kartModel:SetAttribute("DriftTier", tierNum)
-		-- Battering ram (Drift+Nitro): replicated so spectators apply a hard
-		-- knockback to themselves on contact.
-		inst.kartModel:SetAttribute("Ramming", ramming == true)
+		inst.state.driftTier = data.DriftTier
+		inst.kartModel:SetAttribute("DriftTier", data.DriftTier)
+		-- Battering ram (Drift+Nitro): replicated so spectators apply a hard knockback on contact.
+		inst.kartModel:SetAttribute("Ramming", data.Ramming)
 
-		-- Broadcast at 60Hz to every other client, bypassing the slower anchored-part
-		-- replication so spectators get smooth motion. Sender excluded (runs its own
-		-- integrator). OwnerUserId is the routing key; velocity/steer drive wheel
-		-- spin and turning visuals.
-		local ownerId = player.UserId
-		for _, other in Players:GetPlayers() do
-			if other ~= player then
-				kartPoseBroadcast:FireClient(other, ownerId, position, yaw, velocity, steerNum, collidedBool, seqNum, sendTime)
-			end
+		-- Rebroadcast to the OTHER clients (spectators run interpolation off this, not the anchored
+		-- replication). Owner is the routing key. Relevance cull: a kart on an instanced match layer
+		-- is only rendered by same-layer clients, so stream it to that layer's recipients (racers +
+		-- ViewMatchId spectators); free-roam (MatchId "") fans out to all but the sender. FireList
+		-- serializes the buffer once then fans out.
+		local px, py, pz = MathUtil.encodePoseOffset(position, inst.poseOrigin)
+		local pose = {
+			Owner = player.UserId,
+			PosX = px,
+			PosY = py,
+			PosZ = pz,
+			Yaw = yaw,
+			Collided = collidedBool,
+			Seq = data.Seq,
+			SendTime = data.SendTime,
+		}
+		local recipients = PoseRelevance.recipients(inst.matchId or "")
+	
+    	if recipients == nil then
+			Net.KartPoseBroadcast.FireExcept(player, pose)
+		else
+			Net.KartPoseBroadcast.FireList(recipients, pose)
 		end
 		if collidedBool and workspace:GetAttribute("Kart_CollisionLog") == true then
-			print(string.format(
-				"[CollisionFX/Server] broadcast collided=true for ownerId=%d to %d player(s)",
-				ownerId, #Players:GetPlayers() - 1))
+			print(string.format("[CollisionFX/Server] broadcast collided=true for ownerId=%d", player.UserId))
 		end
 	end)
 

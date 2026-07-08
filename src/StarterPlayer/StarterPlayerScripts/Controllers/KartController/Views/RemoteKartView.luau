@@ -54,6 +54,8 @@ local FX_DIST = 120
 local TILT_DIST = 350
 local LOD_CHECK_INTERVAL = 0.25
 
+local Net = require(ReplicatedStorage:WaitForChild("Net"))
+
 local nextHandleId = 0
 
 export type Handle = {
@@ -61,6 +63,22 @@ export type Handle = {
 	detach: () -> (),
 	failed: boolean?,
 }
+
+-- Blink's KartPoseBroadcast.On is a SINGLE listener, so one module-level dispatcher fans each packet
+-- out to the right kart's handler by Owner (each attach registers itself; one kart per owner). Karts
+-- with no live view (e.g. before attach, or a stream for a kart we don't render) are silently dropped.
+local poseHandlers: { [number]: (pose: any) -> () } = {}
+local dispatcherConnected = false
+local function ensureDispatcher()
+	if dispatcherConnected then return end
+	dispatcherConnected = true
+	Net.KartPoseBroadcast.On(function(pose)
+		local handler = poseHandlers[pose.Owner]
+		if handler then
+			handler(pose)
+		end
+	end)
+end
 
 local RemoteKartView = {}
 
@@ -83,18 +101,17 @@ function RemoteKartView.attach(kartModel: Model, kartId: string): Handle
 	-- Name of the DriverMount seat weld (parented to the seat, Part1 = driver HRP).
 	local SEAT_WELD_NAME = "KartSeatWeld"
 
-	-- KartPoseBroadcast: this owner's 60Hz pose updates. We overwrite Body.CFrame
-	-- locally (anchored, so no replication), bypassing Roblox's ~20-30Hz anchored
-	-- throttle that made remote karts look laggy.
+	-- KartPoseBroadcast (Blink): this owner's pose updates, routed here by the module dispatcher
+	-- (keyed on Owner). We overwrite Body.CFrame locally (anchored, so no replication), bypassing
+	-- Roblox's ~20-30Hz anchored throttle that made remote karts look laggy. broadcastFolder (Events)
+	-- is still used below for the vanilla KartAnimRelay.
 	local ownerUserId = kartModel:GetAttribute("OwnerUserId")
+	-- Anchor the broadcast quantizes position against (kart's spawn). Set server-side pre-parent, so
+	-- it's replicated by the time Body is. Fallback to the current pose (≈ spawn at attach) only if a
+	-- stale kart lacks it — a wrong origin just offsets this one remote kart, never gameplay.
+	local poseOriginAttr = kartModel:GetAttribute("PoseOrigin")
+	local poseOrigin: Vector3 = if typeof(poseOriginAttr) == "Vector3" then poseOriginAttr else rootPart.CFrame.Position
 	local broadcastFolder = ReplicatedStorage:WaitForChild("Events", 30)
-	local broadcastRemote: UnreliableRemoteEvent? = nil
-	if broadcastFolder then
-		local found = broadcastFolder:WaitForChild("KartPoseBroadcast", 30)
-		if found and found:IsA("UnreliableRemoteEvent") then
-			broadcastRemote = found
-		end
-	end
 
 	-- Ride height/hitbox must come from the DISPLAYED model: a cosmetic skin swaps the model
 	-- (e.g. Kart5 wearing the Kart8 body), whose wheel geometry differs from the base kartId's,
@@ -188,7 +205,6 @@ function RemoteKartView.attach(kartModel: Model, kartId: string): Handle
 		seq: number,      -- sender's monotonic counter
 		pos: Vector3,
 		yaw: number,
-		vel: number,
 	}
 	local snapshots: { Snapshot } = {}
 	local lastSeq: number = -math.huge
@@ -206,15 +222,16 @@ function RemoteKartView.attach(kartModel: Model, kartId: string): Handle
 	-- Throttle timer for the 4-wheel ground tilt raycast (GROUND_SAMPLE_INTERVAL).
 	local lastGroundSampleAt = 0
 
-	if broadcastRemote and typeof(ownerUserId) == "number" then
-		viewTrove:Connect(broadcastRemote.OnClientEvent, function(broadcastOwnerId, pos, yawValue, vel, steer, collided, seq, sendT)
-			if broadcastOwnerId ~= ownerUserId then return end
-			if typeof(pos) ~= "Vector3" or typeof(yawValue) ~= "number" then return end
-			local seqN = if typeof(seq) == "number" then seq else 0
+	if typeof(ownerUserId) == "number" then
+		ensureDispatcher()
+		-- Blink guarantees field types, and the dispatcher already matched Owner, so no per-field
+		-- validation here — just the ordering/interp bookkeeping the old listener did.
+		local function onPose(pose)
+			local seqN = pose.Seq
 			-- Drop out-of-order packets; an older one arriving late would set the kart back.
 			if seqN <= lastSeq then return end
 			lastSeq = seqN
-			local sendTimeN = if typeof(sendT) == "number" then sendT else os.clock()
+			local sendTimeN = pose.SendTime
 			-- Sender-to-local clock offset: locked on first packet, then drift-corrected so
 			-- we tolerate clock skew without compounding.
 			local localNow = os.clock()
@@ -225,25 +242,30 @@ function RemoteKartView.attach(kartModel: Model, kartId: string): Handle
 				timeOffset = timeOffset * 0.99 + (localNow - sendTimeN) * 0.01
 			end
 
-			latestVel = if typeof(vel) == "number" then vel else 0
-			state.velocity = latestVel
-			synthInput.steer = if typeof(steer) == "number" then math.clamp(steer, -1, 1) else 0
+			-- Velocity (wheel spin) is derived from Δposition and steer (wheel turn) from yaw rate in
+			-- the render bind / pullCosmeticState -- neither is sent anymore. Position is i16 offsets
+			-- from poseOrigin; decode back to world here.
+			local pos = MathUtil.decodePoseOffset(pose.PosX, pose.PosY, pose.PosZ, poseOrigin)
 
 			-- Insert by t (usually an append; a stale packet could land mid-buffer).
-			local snap: Snapshot = { t = sendTimeN, seq = seqN, pos = pos, yaw = yawValue, vel = latestVel }
+			local snap: Snapshot = { t = sendTimeN, seq = seqN, pos = pos, yaw = pose.Yaw }
 			table.insert(snapshots, snap)
 			-- Cap buffer size — drop oldest.
 			while #snapshots > SNAPSHOT_BUFFER_MAX do
 				table.remove(snapshots, 1)
 			end
 
-			if collided == true then
+			if pose.Collided then
 				if workspace:GetAttribute("Kart_CollisionLog") == true then
-					print(string.format(
-						"[CollisionFX/Spectator] received collided=true for owner=%d",
-						broadcastOwnerId))
+					print(string.format("[CollisionFX/Spectator] received collided=true for owner=%d", ownerUserId))
 				end
 				collisionFxHandle.trigger()
+			end
+		end
+		poseHandlers[ownerUserId] = onPose
+		viewTrove:Add(function()
+			if poseHandlers[ownerUserId] == onPose then
+				poseHandlers[ownerUserId] = nil
 			end
 		end)
 	end
@@ -269,26 +291,10 @@ function RemoteKartView.attach(kartModel: Model, kartId: string): Handle
 		state.position = posForCosmetics
 		state.yaw = yawForCosmetics
 
-		-- Velocity for WheelAnimator. Prefer the broadcast value; SnapVelocity is the
-		-- legacy fallback but doesn't replicate (client-set attr).
-		if latestVel ~= 0 then
-			state.velocity = latestVel
-			state.velDirAngle = yawForCosmetics
-		else
-			local snapVel = kartModel:GetAttribute("SnapVelocity")
-			if typeof(snapVel) == "Vector3" then
-				local speed = snapVel.Magnitude
-				local cosY = math.cos(yawForCosmetics)
-				local sinY = math.sin(yawForCosmetics)
-				local fwd = Vector3.new(-cosY, 0, sinY)
-				local dot = fwd.X * snapVel.X + fwd.Z * snapVel.Z
-				state.velocity = if dot >= 0 then speed else -speed
-				state.velDirAngle = if speed > 0.1 then math.atan2(snapVel.Z, -snapVel.X) else yawForCosmetics
-			else
-				state.velocity = 0
-				state.velDirAngle = yawForCosmetics
-			end
-		end
+		-- Velocity (wheel spin) is derived from Δposition in the render bind. velDirAngle isn't sent,
+		-- so approximate it as facing -- spectator drift-slip visuals are cosmetic and minor.
+		state.velocity = latestVel
+		state.velDirAngle = yawForCosmetics
 
 		-- Effect-sync attributes from the driver so spectators see the same FX.
 		state.drift = kartModel:GetAttribute("Drifting") == true
@@ -301,15 +307,10 @@ function RemoteKartView.attach(kartModel: Model, kartId: string): Handle
 		local wallNormalAttr = kartModel:GetAttribute("WallRideNormal")
 		state.wallRideNormal = if typeof(wallNormalAttr) == "Vector3" then wallNormalAttr else nil
 
-		-- Steer comes from the broadcast; fall back to a yaw-rate estimate if the
-		-- buffer is empty.
-		local newestT = if #snapshots > 0 then snapshots[#snapshots].t else nil
-		if newestT == nil or (timeOffset and now - (newestT + timeOffset) > 0.5) then
-			local dt = math.max(now - lastYawAt, 1 / 240)
-			local yawDelta = MathUtil.shortestArcDelta(yawForCosmetics, lastYaw)
-			local yawRate = yawDelta / dt
-			synthInput.steer = math.clamp(yawRate / 2.0, -1, 1)
-		end
+		-- Steer (wheel turn) isn't sent -- estimate it from yaw rate (a turning kart has turned wheels).
+		local dt = math.max(now - lastYawAt, 1 / 240)
+		local yawDelta = MathUtil.shortestArcDelta(yawForCosmetics, lastYaw)
+		synthInput.steer = math.clamp((yawDelta / dt) / 2.0, -1, 1)
 		lastYaw = yawForCosmetics
 		lastYawAt = now
 	end
@@ -373,6 +374,14 @@ function RemoteKartView.attach(kartModel: Model, kartId: string): Handle
 				newRenderPos = s1.pos:Lerp(s2.pos, alpha)
 				newRenderYaw = s1.yaw + MathUtil.shortestArcDelta(s2.yaw, s1.yaw) * alpha
 				sampleSnap = s1
+				-- Derive wheel-spin speed from the segment (velocity is no longer sent): signed by
+				-- whether the motion aligns with facing. Matches what the wheels should show.
+				if span > 1e-4 then
+					local seg = s2.pos - s1.pos
+					local facing = MathUtil.forwardFromYaw(newRenderYaw)
+					local fwdDot = seg.X * facing.X + seg.Z * facing.Z
+					latestVel = if fwdDot >= 0 then seg.Magnitude / span else -(seg.Magnitude / span)
+				end
 			elseif s1 then
 				-- Past the newest snapshot (network gap). COAST from it along the last segment's
 				-- velocity/yaw-rate, capped at MAX_EXTRAPOLATION, instead of freezing+snapping.
@@ -383,6 +392,10 @@ function RemoteKartView.attach(kartModel: Model, kartId: string): Handle
 					local segDt = newest.t - prev.t
 					newRenderPos = newest.pos + (newest.pos - prev.pos) / segDt * extrapT
 					newRenderYaw = newest.yaw + MathUtil.shortestArcDelta(newest.yaw, prev.yaw) / segDt * extrapT
+					local seg = newest.pos - prev.pos
+					local facing = MathUtil.forwardFromYaw(newest.yaw)
+					local fwdDot = seg.X * facing.X + seg.Z * facing.Z
+					latestVel = if fwdDot >= 0 then seg.Magnitude / segDt else -(seg.Magnitude / segDt)
 				else
 					newRenderPos = newest.pos
 					newRenderYaw = newest.yaw

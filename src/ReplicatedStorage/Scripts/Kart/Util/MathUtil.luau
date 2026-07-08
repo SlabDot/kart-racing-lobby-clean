@@ -9,6 +9,26 @@ local MathUtil = {}
 
 local TWO_PI = math.pi * 2
 
+-- Broadcast pose position is sent as i16 offsets from a per-kart origin (its spawn), at
+-- POSE_POS_SCALE units/stud. Range = ±(32767/SCALE) studs from origin; SCALE 4 -> ±8192 studs at a
+-- 0.25-stud grid (imperceptible once the two endpoints are interpolated). The encoder CLAMPS, so a
+-- kart beyond range degrades to the boundary instead of wrapping. Server encodes, spectator decodes
+-- with the SAME origin (the kart's replicated PoseOrigin attribute) — keep the two in lockstep.
+local POSE_POS_SCALE = 4
+
+function MathUtil.encodePoseOffset(worldPos: Vector3, origin: Vector3): (number, number, number)
+	local s = POSE_POS_SCALE
+	return
+		math.clamp(math.round((worldPos.X - origin.X) * s), -32768, 32767),
+		math.clamp(math.round((worldPos.Y - origin.Y) * s), -32768, 32767),
+		math.clamp(math.round((worldPos.Z - origin.Z) * s), -32768, 32767)
+end
+
+function MathUtil.decodePoseOffset(dx: number, dy: number, dz: number, origin: Vector3): Vector3
+	local inv = 1 / POSE_POS_SCALE
+	return Vector3.new(origin.X + dx * inv, origin.Y + dy * inv, origin.Z + dz * inv)
+end
+
 function MathUtil.shortestArcDelta(target: number, current: number): number
 	return ((target - current + math.pi) % TWO_PI) - math.pi
 end

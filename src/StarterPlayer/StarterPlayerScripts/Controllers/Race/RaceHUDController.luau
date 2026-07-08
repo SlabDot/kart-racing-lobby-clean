@@ -1,10 +1,10 @@
 --@title: RaceHUDController
 --@author: wharkk
 --@date: 04/23/26
---[[@description: Mario-Kart style race HUD. Drives Laps / Timer / Countdown (+ optional
-	PositionChip / Standings) on PlayerGui.RaceTopHud for the local player only. Standings live
-	on the hold-Tab scoreboard now, so RaceTopHud carries no list; HUD is enabled during
-	Countdown/Racing. ]]
+--[[@description: Mario-Kart style race HUD. Drives Laps / Timer (+ optional PositionChip /
+	Standings) on PlayerGui.RaceTopHud for the local player only. The 3-2-1-GO overlay is its own
+	StarterGui.Countdown ScreenGui, driven off the same server Countdown event. Standings live on the
+	hold-Tab scoreboard now, so RaceTopHud carries no list; HUD is enabled during Countdown/Racing. ]]
 
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
@@ -13,23 +13,16 @@ local TweenService = game:GetService("TweenService")
 local Shared = ReplicatedStorage.Scripts
 local Config = ReplicatedStorage.Config
 
-local SoundService = game:GetService("SoundService")
-
 local Network = require(Shared.Network)
 local Enums = require(Shared.Enums)
-local SoundKit = require(Shared.SoundKit)
 local RoundConfig = require(Config.RoundConfig)
 
--- SoundLibrary names. "Go" ships; the per-number beep is optional (silent until you add it).
-local GO_SOUND = "Go"
-local TICK_SOUND = "CountdownBeep"
 local SharedUI = script.Parent.Parent:WaitForChild("Scripts")
 local Notice = require(SharedUI:WaitForChild("Notice"))
 local HudScale = require(SharedUI:WaitForChild("HudScale"))
 
 local WARNING_COLOR = Color3.fromRGB(255, 70, 70)
 local NORMAL_COLOR = Color3.fromRGB(34, 200, 255) -- cyan accent for the live timer
-local GO_COLOR = Color3.fromRGB(110, 230, 140)
 
 -- Standings render tuning. Flat look: non-you rows have NO box (transparent); only the
 -- local player's row gets a subtle cyan fill.
@@ -45,7 +38,6 @@ local player = Players.LocalPlayer
 local screenGui: ScreenGui
 local lapsLabel: TextLabel
 local timerLabel: TextLabel
-local countdownLabel: TextLabel
 -- Optional: top-left "3rd / 8" standing. Authored at StarterGui.RaceHUD.PositionChip;
 -- absent on older HUDs, so it is non-required and guarded everywhere it is touched.
 local positionChip: TextLabel?
@@ -55,10 +47,6 @@ local standingsFrame: Frame?
 local rowTemplate: Frame?
 -- True only when every required GUI label resolved; guards Start against a missing RaceHUD.
 local enabled = false
-
--- Remember the Countdown label's authored geometry so the GO! pop can restore it.
-local countdownBaseSize: UDim2? = nil
-local countdownBaseColor: Color3? = nil
 
 local currentPhase: string? = nil
 local racingStartedAt: number? = nil
@@ -211,7 +199,6 @@ local function onRoundPhase(payload: any)
 		screenGui.Enabled = true
 	else
 		screenGui.Enabled = false
-		countdownLabel.Visible = false
 		racingStartedAt = nil
 		lastCountdownSecond = -1
 		myPosition = nil
@@ -220,39 +207,6 @@ local function onRoundPhase(payload: any)
 	end
 	renderPositionChip()
 	renderStandings()
-end
-
--- Punchy "GO!": scale + colour pop, then settle back to authored geometry.
-local function popGo()
-	local label = countdownLabel
-	local baseSize = countdownBaseSize or label.Size
-	local baseColor = countdownBaseColor or label.TextColor3
-	label.Text = "GO!"
-	label.TextColor3 = GO_COLOR
-	label.Visible = true
-	-- Burst up from a smaller size, then ease back.
-	label.Size = UDim2.new(baseSize.X.Scale * 0.6, baseSize.X.Offset * 0.6, baseSize.Y.Scale * 0.6, baseSize.Y.Offset * 0.6)
-	TweenService:Create(label, TweenInfo.new(0.28, Enum.EasingStyle.Back, Enum.EasingDirection.Out), { Size = baseSize }):Play()
-end
-
-local function onCountdown(count: number)
-	if count > 0 then
-		countdownLabel.Text = tostring(count)
-		countdownLabel.TextColor3 = countdownBaseColor or countdownLabel.TextColor3
-		countdownLabel.Visible = true
-		SoundKit.play(TICK_SOUND, SoundService) -- no-op until a CountdownBeep sound is added
-	else
-		popGo()
-		SoundKit.play(GO_SOUND, SoundService)
-		task.delay(1, function()
-			if currentPhase ~= Enums.Phase.Countdown then
-				countdownLabel.Visible = false
-			end
-			-- Restore authored geometry/colour for the next round's 3/2/1.
-			if countdownBaseSize then countdownLabel.Size = countdownBaseSize end
-			if countdownBaseColor then countdownLabel.TextColor3 = countdownBaseColor end
-		end)
-	end
 end
 
 local function onLapUpdated(payload: any)
@@ -312,9 +266,8 @@ function RaceHUDController:Init()
 	end
 	lapsLabel = screenGui:WaitForChild("Laps", 5) :: TextLabel
 	timerLabel = screenGui:WaitForChild("Timer", 5) :: TextLabel
-	countdownLabel = screenGui:WaitForChild("Countdown", 5) :: TextLabel
-	if not (lapsLabel and timerLabel and countdownLabel) then
-		warn("[RaceHUDController] RaceTopHud is missing Laps / Timer / Countdown; race HUD disabled")
+	if not (lapsLabel and timerLabel) then
+		warn("[RaceHUDController] RaceTopHud is missing Laps / Timer; race HUD disabled")
 		return
 	end
 	-- Redesigned: rank now lives in the top-center standings list, so the standalone
@@ -325,12 +278,7 @@ function RaceHUDController:Init()
 	rowTemplate = standingsFrame and standingsFrame:FindFirstChild("RowTemplate") :: Frame?
 	enabled = true
 
-	-- Snapshot the Countdown label's authored geometry/colour for the GO! pop restore.
-	countdownBaseSize = countdownLabel.Size
-	countdownBaseColor = countdownLabel.TextColor3
-
 	screenGui.Enabled = false
-	countdownLabel.Visible = false
 	if positionChip then
 		positionChip.Visible = false
 	end
@@ -347,7 +295,6 @@ end
 function RaceHUDController:Start()
 	if not enabled then return end
 	Network.OnClientEvent("RoundPhase"):Connect(onRoundPhase)
-	Network.OnClientEvent("Countdown"):Connect(onCountdown)
 	Network.OnClientEvent("LapUpdated"):Connect(onLapUpdated)
 	Network.OnClientEvent("LapRejected"):Connect(onLapRejected)
 	Network.OnClientEvent("RacerFinished"):Connect(onRacerFinished)
