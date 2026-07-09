@@ -33,6 +33,7 @@ local AbilityConfigs = require(ReplicatedStorage.Scripts.Abilities)
 
 local KartService = require(ServerScriptService.Services.KartService.Main)
 local MapService = require(ServerScriptService.Services.Map.MapService)
+local PoseBatcher = require(ServerScriptService.Services.KartService.Net.PoseBatcher)
 local RoadPath = require(script.Parent.RoadPath)
 
 local BotDriver = {}
@@ -204,10 +205,14 @@ local function addBot(layer: string, cf: CFrame, locked: boolean, teamId: string
 		SimBot = true,
 		-- home is dummy-only; flag it pre-parent so the client nameplate can special-case it.
 		IsTrainingDummy = if home ~= nil then true else nil,
+		-- Anchor for broadcast position quantization (spawn point); set pre-parent so it replicates
+		-- with the kart. Server encodes offsets from inst.poseOrigin, spectator decodes with this.
+		PoseOrigin = cf.Position,
 	})
 	if not inst then
 		return nil
 	end
+	inst.poseOrigin = cf.Position
 	if locked then
 		inst.kartModel:SetAttribute("Parked", true) -- peers' contact resolver ignores it while held
 	end
@@ -356,50 +361,71 @@ local function stepBot(b: Bot)
 end
 
 -- Per-Heartbeat pose write + throttled stream, after all of this frame's substeps.
-local function writeBot(b: Bot, remote: any, now: number)
+local function writeBot(b: Bot, now: number)
 	local inst = b.inst
 	if not (inst.kartModel.Parent and inst.rootPart.Parent) then
 		return
 	end
 	local state = inst.state
 
-	-- Authoritative pose write (yaw-only), same as Inbound does for a human driver.
+	-- Physical Body NOT written per-tick (see Inbound): it auto-replicated to every client for nothing.
+	-- Server readers use inst.state via KartRegistry / the Karts.getPos provider. DEFAULT-OFF rollback
+	-- gate: set workspace Kart_ServerWriteBody=true to restore the old anchored write.
 	local model = inst.kartModel
-	model:PivotTo(CFrame.new(state.position) * CFrame.fromOrientation(0, state.yaw, 0))
-	model:SetAttribute("Drifting", state.drift)
-	model:SetAttribute("OnGround", state.onGround)
-	model:SetAttribute("BoostActive", state.boostTimer > 0)
-	model:SetAttribute("Speed", state.velocity)
-	model:SetAttribute("DriftTier", state.driftTier)
-
-	-- Stream pose so every client's RemoteKartView interpolates it (the exact shape the kart
-	-- owner's client sends in KartService/Net/Inbound). Match bots throttle to BROADCAST_HZ.
-	-- Parked DUMMIES instead stream every frame WHILE they move (so a knock reads smoothly, not
-	-- at a laggy 20Hz) and go silent once settled — no bandwidth, and nothing hits "no
-	-- OnClientEvent" while they sit; RemoteKartView just holds the last pose.
-	if remote then
-		if b.home ~= nil then
-			local moved = b.lastBcastPos == nil
-				or (state.position - b.lastBcastPos).Magnitude > 0.03
-				or math.abs(state.yaw - (b.lastBcastYaw or state.yaw)) > 0.004
-			if moved then
-				b.lastBcastPos = state.position
-				b.lastBcastYaw = state.yaw
-				b.seq += 1
-				remote:FireAllClients(b.ownerId, state.position, state.yaw, state.velocity, b.lastSteer, state.collidedThisTick, b.seq, now)
-			end
-		elseif now - b.lastSend >= 1 / BROADCAST_HZ then
-			b.lastSend = now
-			b.seq += 1
-			remote:FireAllClients(b.ownerId, state.position, state.yaw, state.velocity, b.lastSteer, state.collidedThisTick, b.seq, now)
-		end
+	if workspace:GetAttribute("Kart_ServerWriteBody") == true then
+		inst.rootPart.CFrame = CFrame.new(state.position) * CFrame.fromOrientation(0, state.yaw, 0)
 	end
-end
+	-- Effect-sync attributes. DEBUG GATE: Kart_ReplicateAttrs=false skips them (measure attr share).
+	if workspace:GetAttribute("Kart_ReplicateAttrs") ~= false then
+		model:SetAttribute("Drifting", state.drift)
+		model:SetAttribute("OnGround", state.onGround)
+		model:SetAttribute("BoostActive", state.boostTimer > 0)
+		-- DriftTier rides the pose broadcast below (see Inbound), not a global reliable attribute.
+	end
+	-- Speed no longer replicated (see Inbound) -- it was the recv hog. DEFAULT-OFF rollback gate.
+	if workspace:GetAttribute("Kart_ReplicateSpeed") == true then
+		model:SetAttribute("Speed", math.round(state.velocity)) -- rounded: no-op if unchanged
+	end
 
-local function poseRemote(): any
-	local events = ReplicatedStorage:FindFirstChild("Events")
-	local r = events and events:FindFirstChild("KartPoseBroadcast")
-	return if r and r:IsA("UnreliableRemoteEvent") then r else nil
+	-- Stream pose so every client's RemoteKartView interpolates it (same Blink KartPose the human
+	-- driver's client produces via KartService/Net/Inbound). Match bots throttle to BROADCAST_HZ.
+	-- Parked DUMMIES instead stream every frame WHILE they move (so a knock reads smoothly, not at a
+	-- laggy 20Hz) and go silent once settled — no bandwidth while they sit. b.layer is the bot's
+	-- MatchId (passed to SpawnBotKart), so no attribute read on the hot path.
+	local shouldSend = false
+	if b.home ~= nil then
+		local moved = b.lastBcastPos == nil
+			or (state.position - b.lastBcastPos).Magnitude > 0.03
+			or math.abs(state.yaw - (b.lastBcastYaw or state.yaw)) > 0.004
+		if moved then
+			b.lastBcastPos = state.position
+			b.lastBcastYaw = state.yaw
+			shouldSend = true
+		end
+	elseif now - b.lastSend >= 1 / BROADCAST_HZ then
+		b.lastSend = now
+		shouldSend = true
+	end
+	-- SUB-GATE to pinpoint the pose hog: Kart_PoseDummies = parked training dummies (enqueue every
+	-- moved frame; the PoseBatcher flush caps the wire rate) vs Kart_PoseBots = match bots.
+	local subGate = if b.home ~= nil then "Kart_PoseDummies" else "Kart_PoseBots"
+	if shouldSend
+		and workspace:GetAttribute("Kart_PoseBroadcast") ~= false
+		and workspace:GetAttribute(subGate) ~= false then
+		local px, py, pz = MathUtil.encodePoseOffset(state.position, inst.poseOrigin)
+		-- Enqueue; PoseBatcher flushes one packed batch per layer at the rebroadcast rate. That flush
+		-- rate also caps this dummy every-moved-frame stream for free (latest-wins per slot).
+		PoseBatcher.enqueue(b.layer or "", {
+			slot = inst.poseSlot,
+			px = px,
+			py = py,
+			pz = pz,
+			yaw = state.yaw,
+			collided = state.collidedThisTick,
+			driftTier = state.driftTier,
+			recvT = workspace:GetServerTimeNow(),
+		})
+	end
 end
 
 -- Server-side stand-in for the client's AbilityClient: run an ability's driver-half (cfg.Apply) on a
@@ -435,7 +461,6 @@ local function ensureRunning()
 	local AbilityService = require(ServerScriptService.Services.AbilityService)
 	AbilityService.setBotApplyHook(BotDriver.applyAbility) -- so bots run the driver-half of their casts
 	abilityServiceRef = AbilityService -- for relaying bot cast anims (broadcastBotAnim)
-	local remote = poseRemote()
 	accumulator = 0
 	conn = RunService.Heartbeat:Connect(function(dt)
 		-- Drop bots whose kart was destroyed externally (scene wiped / despawned without clearLayer)
@@ -475,7 +500,7 @@ local function ensureRunning()
 		local now = os.clock()
 		if stepped then
 			for _, b in bots do
-				writeBot(b, remote, now)
+				writeBot(b, now)
 			end
 		end
 		for _, b in bots do

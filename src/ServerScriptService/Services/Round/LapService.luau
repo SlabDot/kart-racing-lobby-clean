@@ -36,6 +36,7 @@ local Config = ReplicatedStorage.Config
 
 local Network = require(Shared.Network)
 local MatchScene = require(Shared.MatchScene)
+local KartRegistry = require(ServerScriptService.Services.KartService.Registry)
 local MapConfig = require(Config.MapConfig)
 local RoundConfig = require(Config.RoundConfig)
 
@@ -117,14 +118,17 @@ local function kartPositions(): { [number]: Vector3 }
 	for _, kart in MatchScene.eachKart() do
 		local ownerId = kart:GetAttribute("OwnerUserId")
 		if typeof(ownerId) ~= "number" then continue end
-		local snap = kart:GetAttribute("SnapPosition")
-		if typeof(snap) == "Vector3" then
-			out[ownerId] = snap
-		else
+		-- Authoritative live position (registry). Fallback to the Body only for scene karts that
+		-- aren't registered racers (e.g. static showcase karts), where the Body is still current.
+		local pos = KartRegistry.positionByModel(kart)
+		if not pos then
 			local body = kart:FindFirstChild("Body")
 			if body and body:IsA("BasePart") then
-				out[ownerId] = body.Position
+				pos = body.Position
 			end
+		end
+		if pos then
+			out[ownerId] = pos
 		end
 	end
 	return out
@@ -173,7 +177,7 @@ local function tryCountLap(player: Player, state: RacerState, now: number)
 		return
 	end
 	local kart = kartByOwner(state.userId)
-	local speed = kart and kart:GetAttribute("Speed")
+	local speed = kart and KartRegistry.velocityByModel(kart)
 	if typeof(speed) == "number" and speed < MIN_CROSS_VELOCITY then
 		return
 	end

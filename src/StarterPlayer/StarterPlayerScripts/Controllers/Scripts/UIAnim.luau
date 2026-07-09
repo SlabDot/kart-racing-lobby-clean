@@ -12,6 +12,13 @@ local spr = require(script.Parent:WaitForChild("spr"))
 
 local UIAnim = {}
 
+-- Settings "Reduced Motion": when on, every helper jumps straight to its end state (still runs
+-- onDone / hides), so no springs animate.
+local reduced = false
+function UIAnim.setReduced(on: boolean)
+	reduced = on == true
+end
+
 local HOVER_SCALE = 1.06
 local PRESS_SCALE = 0.92
 local POP_SCALE = 0.85
@@ -36,6 +43,11 @@ local function ensureScale(gui: GuiObject): UIScale
 end
 
 local function springScale(uiScale: UIScale, target: number, preset: { number })
+	if reduced then
+		spr.stop(uiScale, "Scale")
+		uiScale.Scale = target
+		return
+	end
 	spr.target(uiScale, preset[1], preset[2], { Scale = target })
 end
 
@@ -102,6 +114,12 @@ end
 function UIAnim.popOut(gui: GuiObject, onDone: (() -> ())?)
 	local scale = ensureScale(gui)
 	local gen = bumpGen(gui)
+	if reduced then
+		scale.Scale = POP_SCALE
+		gui.Visible = false
+		if onDone then onDone() end
+		return
+	end
 	springScale(scale, POP_SCALE, SETTLE)
 	spr.completed(scale, function()
 		-- Stale if a popIn (or another popOut) superseded this one; leave the newer state alone.
@@ -127,6 +145,13 @@ function UIAnim.enter(group: CanvasGroup, dir: string?, offset: number?)
 	local rest = group:GetAttribute("_uiAnimHome")
 	local home = if typeof(rest) == "UDim2" then rest :: UDim2 else group.Position
 	group:SetAttribute("_uiAnimHome", home)
+	if reduced then
+		spr.stop(group)
+		group.Position = home
+		group.GroupTransparency = 0
+		group.Visible = true
+		return
+	end
 	spr.stop(group)
 	group.Position = home + UDim2.fromOffset(math.round(d.X * px), math.round(d.Y * px))
 	group.GroupTransparency = 1
@@ -141,6 +166,12 @@ function UIAnim.exit(group: CanvasGroup, dir: string?, offset: number?, onDone: 
 	local rest = group:GetAttribute("_uiAnimHome")
 	local home = if typeof(rest) == "UDim2" then rest :: UDim2 else group.Position
 	local away = home + UDim2.fromOffset(math.round(d.X * px), math.round(d.Y * px))
+	if reduced then
+		group.Visible = false
+		group.Position = home
+		if onDone then onDone() end
+		return
+	end
 	spr.target(group, SETTLE[1], SETTLE[2], { Position = away })
 	spr.target(group, SOFT[1], SOFT[2], { GroupTransparency = 1 })
 	spr.completed(group, function()
@@ -155,6 +186,11 @@ end
 -- a re-open), so an interrupted fade-out can't run its hide.
 function UIAnim.fade(group: CanvasGroup, alpha: number, snappy: boolean?, onDone: (() -> ())?)
 	local target = math.clamp(alpha, 0, 1)
+	if reduced then
+		group.GroupTransparency = target
+		if onDone then onDone() end
+		return
+	end
 	spr.target(group, SOFT[1], if snappy then 8 else SOFT[2], { GroupTransparency = target })
 	if onDone then
 		spr.completed(group, function()
@@ -190,6 +226,14 @@ function UIAnim.riseIn(frame: GuiObject, drop: number?)
 	bumpGen(frame)
 	local home = homeOf(frame)
 	local scale = ensureScale(frame)
+	if reduced then
+		spr.stop(scale, "Scale")
+		spr.stop(frame, "Position")
+		scale.Scale = 1
+		frame.Position = home
+		frame.Visible = true
+		return
+	end
 	spr.stop(scale, "Scale")
 	spr.stop(frame, "Position")
 	scale.Scale = 0.9
@@ -204,6 +248,13 @@ function UIAnim.sinkOut(frame: GuiObject, drop: number?, onDone: (() -> ())?)
 	local home = homeOf(frame)
 	local gen = bumpGen(frame)
 	local scale = ensureScale(frame)
+	if reduced then
+		scale.Scale = 1
+		frame.Visible = false
+		frame.Position = home
+		if onDone then onDone() end
+		return
+	end
 	springScale(scale, 0.92, SETTLE)
 	spr.target(frame, SETTLE[1], SETTLE[2], { Position = home + UDim2.fromOffset(0, drop or 22) })
 	spr.completed(frame, function()
@@ -218,6 +269,11 @@ end
 
 function UIAnim.fillBar(fill: GuiObject, alpha: number)
 	alpha = math.clamp(alpha, 0, 1)
+	if reduced then
+		fill.Size = UDim2.new(alpha, 0, 1, 0)
+		fill.Position = UDim2.new(alpha / 2, 0, 0.5, 0)
+		return
+	end
 	spr.target(fill, FILL[1], FILL[2], {
 		Size = UDim2.new(alpha, 0, 1, 0),
 		Position = UDim2.new(alpha / 2, 0, 0.5, 0),

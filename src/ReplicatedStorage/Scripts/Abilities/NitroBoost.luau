@@ -110,7 +110,7 @@ return Runtime.compile({
 		local isSelf = Karts.isLocalActivator(ownerId)
 		local skin = Karts.getSkin(kart, "NitroBoost")
 
-		Assets.spawnVFX("NitroBoost", "Burst", workspace, body.CFrame, 1.0, skin)
+		Assets.spawnVFX("NitroBoost", "Burst", workspace, Karts.getCFrame(kart) or body.CFrame, 1.0, skin)
 		local turboSound = Assets.playSound("NitroBoost", "Turbo", body, if isSelf then 0.9 else 0.6, skin)
 
 		local fizzleDelay = if kart:GetAttribute("Drifting") == true

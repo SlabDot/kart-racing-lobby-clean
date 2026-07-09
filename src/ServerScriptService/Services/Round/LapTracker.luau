@@ -16,6 +16,7 @@ local Config = ReplicatedStorage.Config
 local MapConfig = require(Config.MapConfig)
 local MatchScene = require(ReplicatedStorage.Scripts.MatchScene)
 local RoadPath = require(script.Parent.RoadPath)
+local KartRegistry = require(game:GetService("ServerScriptService").Services.KartService.Registry)
 
 -- Forward-node search window each poll (~10 nodes ≈ 40 studs at 4-stud spacing): wide enough to keep
 -- up with a fast kart between polls, tight enough to not jump across a hairpin.
@@ -102,17 +103,18 @@ function LapTracker.new(mapName: string, gameLogic: Instance?, lapPart: BasePart
 	local function positions(): { [number]: Vector3 }
 		local out: { [number]: Vector3 } = {}
 		for _, state in racers do
-			local kart = kartByOwner(state.userId)
-			if kart then
-				local snap = kart:GetAttribute("SnapPosition")
-				if typeof(snap) == "Vector3" then
-					out[state.userId] = snap
-				else
-					local body = kart:FindFirstChild("Body")
-					if body and body:IsA("BasePart") then
-						out[state.userId] = body.Position
-					end
+			-- Authoritative live position from the registry (keyed by userId); Body fallback only if
+			-- somehow unregistered (Body is frozen server-side now, so this is a last resort).
+			local pos = KartRegistry.positionByUserId(state.userId)
+			if not pos then
+				local kart = kartByOwner(state.userId)
+				local body = kart and kart:FindFirstChild("Body")
+				if body and body:IsA("BasePart") then
+					pos = body.Position
 				end
+			end
+			if pos then
+				out[state.userId] = pos
 			end
 		end
 		return out
@@ -123,7 +125,7 @@ function LapTracker.new(mapName: string, gameLogic: Instance?, lapPart: BasePart
 			return
 		end
 		local kart = kartByOwner(state.userId)
-		local speed = kart and kart:GetAttribute("Speed")
+		local speed = kart and KartRegistry.velocityByModel(kart)
 		if typeof(speed) == "number" and speed < MIN_CROSS_VELOCITY then
 			return
 		end

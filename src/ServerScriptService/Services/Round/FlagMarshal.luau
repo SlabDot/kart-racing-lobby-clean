@@ -3,22 +3,21 @@
 	The start-line flag marshal. Given a map's GameLogic.FlagMarshal nodes (Rig + Spawn + Center
 	markers, cloned per arena with the map), he walks out from Spawn to Center, raises the flag, and
 	holds it up — the race countdown gates on that (3-2-1 only runs once the flag is UP), then GO drops
-	it. Each state animates TWO rigs in lockstep: the GUY (his Humanoid.Animator) and the FLAG cloth
-	(flaggg.AnimationController.Animator). Server-driven so both replicate to every member. Driven by
-	Match around the Loading→Countdown boundary; nil-safe (no FlagMarshal folder → plain countdown).
+	it. The flag is part of his character rig, so each state is a single clip on his Humanoid.Animator.
+	Server-driven so it replicates to every member. Driven by Match around the Loading→Countdown
+	boundary; nil-safe (no FlagMarshal folder → plain countdown).
 ]]
 
 local FlagMarshal = {}
 
--- Each state drives TWO rigs in sync: the GUY (his Humanoid.Animator) and the FLAG cloth
--- (flaggg.AnimationController.Animator). guy = NormalFlagIdle/FlagUp/FlagStayUpIdle/StartFlag_Wip/
--- FlagDudeWalking; flag = aFlagIdle/FlagGoUp/FlagHoldUp/FlagGo/FlagWalk.
+-- One clip per state on the guy's Humanoid.Animator:
+-- NormalFlagIdle / FlagDudeWalking / StartFlag_Wip / FlagStayUpIdle / FlagUp.
 local CLIPS = {
-	Idle = { guy = 76287630911811, flag = 119409335516213 },
-	Walk = { guy = 102532501847011, flag = 120681455837492 },
-	Raise = { guy = 88113722059009, flag = 89176171449631 },
-	Held = { guy = 82557130661930, flag = 119594321094441 },
-	Wave = { guy = 140437559812652, flag = 133646105335261 },
+	Idle = 76287630911811,
+	Walk = 102532501847011,
+	Raise = 88113722059009,
+	Held = 82557130661930,
+	Wave = 140437559812652,
 }
 
 -- Layered so each stage cleanly overrides the last as it crossfades in (Idle < Walk < Raise < Held
@@ -40,7 +39,6 @@ local WAVE_TO_LEAVE = 0.8 -- fallback wave duration when the clip length can't b
 local PARK_DOWN = Vector3.new(0, -500, 0) -- where a parked (hidden) rig sits
 
 type Nodes = { rig: Model, spawn: BasePart, center: BasePart }
-type Pair = { guy: AnimationTrack?, flag: AnimationTrack? }
 
 -- The guy's Humanoid.Animator.
 local function guyAnimator(rig: Model): Animator?
@@ -49,17 +47,6 @@ local function guyAnimator(rig: Model): Animator?
 		return nil
 	end
 	return hum:FindFirstChildOfClass("Animator") or Instance.new("Animator", hum)
-end
-
--- The flag cloth's own Animator (flaggg.AnimationController.Animator) — a separate rig with no
--- Humanoid, so it's found via its AnimationController.
-local function flagAnimator(rig: Model): Animator?
-	for _, ac in rig:GetDescendants() do
-		if ac:IsA("AnimationController") then
-			return ac:FindFirstChildOfClass("Animator") or Instance.new("Animator", ac)
-		end
-	end
-	return nil
 end
 
 local function loadTrack(anim: Animator?, id: number): AnimationTrack?
@@ -71,22 +58,19 @@ local function loadTrack(anim: Animator?, id: number): AnimationTrack?
 	return anim:LoadAnimation(a)
 end
 
--- One paired track per state: the guy clip on his animator, the flag clip on the flag's, both stamped
--- with the state's layered priority so crossfades resolve cleanly.
-local function loadTracks(guyAnim: Animator?, flagAnim: Animator?): { [string]: Pair }
+-- One track per state on the guy's animator, stamped with the state's layered priority so crossfades
+-- resolve cleanly.
+local function loadTracks(guyAnim: Animator?): { [string]: AnimationTrack }
 	local out = {}
-	for name, ids in CLIPS do
-		local pair = { guy = loadTrack(guyAnim, ids.guy), flag = loadTrack(flagAnim, ids.flag) }
-		local prio = PRIORITY[name]
-		if prio then
-			if pair.guy then
-				pair.guy.Priority = prio
+	for name, id in CLIPS do
+		local tr = loadTrack(guyAnim, id)
+		if tr then
+			local prio = PRIORITY[name]
+			if prio then
+				tr.Priority = prio
 			end
-			if pair.flag then
-				pair.flag.Priority = prio
-			end
+			out[name] = tr
 		end
-		out[name] = pair
 	end
 	return out
 end
@@ -175,9 +159,8 @@ function FlagMarshal.begin(nodes: Nodes?): Handle?
 	if not guyAnim then
 		return nil
 	end
-	local flagAnim = flagAnimator(rig) -- optional: no flag cloth animator just skips those clips
 
-	local tracks = loadTracks(guyAnim, flagAnim)
+	local tracks = loadTracks(guyAnim)
 	-- Marker points are FOOT/ground positions; centerFace is where he looks once he's on the line
 	-- (the Center marker's own facing).
 	local spawnPos, centerPos = spawnPart.Position, centerPart.Position
@@ -193,60 +176,39 @@ function FlagMarshal.begin(nodes: Nodes?): Handle?
 		return pose(feet, lookAt, footLift(rig))
 	end
 
-	local function eachTrack(pair: Pair?, fn: (AnimationTrack) -> ())
-		if not pair then
-			return
-		end
-		if pair.guy then
-			fn(pair.guy)
-		end
-		if pair.flag then
-			fn(pair.flag)
-		end
-	end
-
 	local function stopAll(except: string?, fade: number?)
-		for name, pair in tracks do
-			if name ~= except then
-				eachTrack(pair, function(tr)
-					if tr.IsPlaying then
-						tr:Stop(fade or BLEND)
-					end
-				end)
+		for name, tr in tracks do
+			if name ~= except and tr.IsPlaying then
+				tr:Stop(fade or BLEND)
 			end
 		end
 	end
 
-	-- Play a state on BOTH rigs (guy + flag) in lockstep; returns the Pair so callers can time off it.
-	local function play(name: string, looped: boolean, fade: number?): Pair?
-		local pair = tracks[name]
-		eachTrack(pair, function(tr)
+	local function play(name: string, looped: boolean, fade: number?): AnimationTrack?
+		local tr = tracks[name]
+		if tr then
 			tr.Looped = looped
 			if not tr.IsPlaying then
 				tr:Play(fade or BLEND)
 			end
-		end)
-		return pair
+		end
+		return tr
 	end
 
-	-- Wait for a state's assets to actually stream in (Length reads 0 until then), so the raise can be
+	-- Wait for a state's asset to actually stream in (Length reads 0 until then), so the raise can be
 	-- timed off its REAL length instead of being cut short by a not-yet-loaded clip.
-	local function preload(pair: Pair?, cap: number?)
+	local function preload(tr: AnimationTrack?, cap: number?)
+		if not tr then
+			return
+		end
 		local deadline = os.clock() + (cap or RAISE_MAX)
-		eachTrack(pair, function(tr)
-			while tr.Length <= 0 and not dead and os.clock() < deadline do
-				task.wait(0.05)
-			end
-		end)
+		while tr.Length <= 0 and not dead and os.clock() < deadline do
+			task.wait(0.05)
+		end
 	end
 
-	-- Longest real clip length across the pair (0 if none loaded).
-	local function pairLength(pair: Pair?): number
-		local len = 0
-		eachTrack(pair, function(tr)
-			len = math.max(len, tr.Length)
-		end)
-		return len
+	local function clipLength(tr: AnimationTrack?): number
+		return if tr then tr.Length else 0
 	end
 
 	makePassive(rig)
@@ -278,7 +240,7 @@ function FlagMarshal.begin(nodes: Nodes?): Handle?
 		local raise = play("Raise", false)
 		if raise then
 			preload(raise, RAISE_MAX)
-			local len = pairLength(raise)
+			local len = clipLength(raise)
 			task.wait(math.max(BLEND, (len > 0 and len or 1) - BLEND))
 		end
 		if dead then
@@ -304,7 +266,7 @@ function FlagMarshal.begin(nodes: Nodes?): Handle?
 		stopAll("Wave")
 		local wave = play("Wave", false)
 		task.spawn(function()
-			local waveLen = pairLength(wave)
+			local waveLen = clipLength(wave)
 			task.wait(math.max(WAVE_TO_LEAVE, waveLen > 0 and waveLen or WAVE_TO_LEAVE))
 			if dead then
 				return

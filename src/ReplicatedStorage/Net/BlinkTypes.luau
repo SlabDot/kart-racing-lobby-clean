@@ -148,8 +148,9 @@ local Queue: any = {
     Unreliable = table.create(256)
 }
 
-export type KartInput = { Position: Vector3, Yaw: number, VelDirAngle: number, Velocity: number, Steer: number, Drift: boolean, OnGround: boolean, BoostActive: boolean, Collided: boolean, Ramming: boolean, DriftTier: number, Seq: number, SendTime: number }
-export type KartPose = { Owner: number, Position: Vector3, Yaw: number, Velocity: number, Steer: number, Collided: boolean, Seq: number, SendTime: number }
+export type KartInput = { Position: Vector3, Yaw: number, VelDirAngle: number, Velocity: number, Drift: boolean, OnGround: boolean, BoostActive: boolean, Collided: boolean, Ramming: boolean, DriftTier: number, Seq: number, SendTime: number }
+export type PoseLite = { Slot: number, PosX: number, PosY: number, PosZ: number, Yaw: number, Flags: number, DTime: number }
+export type KartPoseBatch = { Base: number, Poses: { { Slot: number, PosX: number, PosY: number, PosZ: number, Yaw: number, Flags: number, DTime: number } } }
 
 
 

@@ -153,7 +153,8 @@ local function checkGoBack()
 	end
 	for player in trainingPlayers do
 		local kart = KartService:GetKartModel(player)
-		if kart and insideBox(goBackPart, kart:GetPivot().Position) then
+		local pos = if kart then KartService:LivePositionByModel(kart) else nil
+		if pos and insideBox(goBackPart, pos) then
 			leaveTraining(player)
 		end
 	end

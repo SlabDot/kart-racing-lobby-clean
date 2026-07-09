@@ -18,6 +18,7 @@ local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local Shared = ReplicatedStorage:WaitForChild("Scripts")
 local Network = require(Shared:WaitForChild("Network"))
 local Enums = require(Shared:WaitForChild("Enums"))
+local HudScale = require(script.Parent.Parent.Parent:WaitForChild("Scripts"):WaitForChild("HudScale"))
 
 local KartHUD = {}
 
@@ -37,6 +38,9 @@ function KartHUD.attach(state: any, _stats: any): Handle
 	local unitLabel = frame and frame:FindFirstChild("Unit") :: TextLabel?
 	if unitLabel then
 		unitLabel.Text = UNIT_TEXT
+	end
+	if frame then
+		HudScale.attach(frame, { group = "hud" }) -- speedometer scales with the gameplay HUD group
 	end
 
 	local bound = true

@@ -22,17 +22,19 @@ local CONFIG = {
 }
 
 -- Distance from the kart straight down to the ground (≈0 when grounded), + that point.
-local function fallHeight(body: BasePart): (number, Vector3)
+local function fallHeight(kart: Model): (number, Vector3)
+	local origin = Karts.getPos(kart)
+	if not origin then return 0, Vector3.zero end
 	local rcp = RaycastParams.new()
 	rcp.FilterType = Enum.RaycastFilterType.Exclude
 	rcp.IgnoreWater = true
 	local sceneRoot = workspace:FindFirstChild(MatchScene.MATCHES_ROOT)
 	rcp.FilterDescendantsInstances = if sceneRoot then { sceneRoot } else {}
-	local hit = workspace:Raycast(body.Position, Vector3.new(0, -CONFIG.GroundProbeStuds, 0), rcp)
+	local hit = workspace:Raycast(origin, Vector3.new(0, -CONFIG.GroundProbeStuds, 0), rcp)
 	if hit then
-		return math.max(0, body.Position.Y - hit.Position.Y), hit.Position
+		return math.max(0, origin.Y - hit.Position.Y), hit.Position
 	end
-	return 0, body.Position
+	return 0, origin
 end
 
 -- 1 (light stomp) → MaxPower (heavy) by fall height.
@@ -155,19 +157,19 @@ return Runtime.compile({
 	-- actually launch.
 	OnServerActivated = function(ownerId: number)
 		local kart = Karts.findByOwner(ownerId)
-		local body = Karts.getBody(kart)
-		if not body then return end
+		local casterCF = Karts.getCFrame(kart)
+		if not kart or not casterCF then return end
 
-		local fallH, groundPos = fallHeight(body)
+		local fallH, groundPos = fallHeight(kart)
 		local power = powerFor(fallH)
 		local range = CONFIG.BaseRangeStuds * power
 
 		for _, opp in Karts.opponents(ownerId) do
 			if not opp.body.Parent then continue end
-			local flat = opp.body.Position - groundPos
+			local flat = (Karts.getPos(opp.kart) or opp.body.Position) - groundPos
 			flat = Vector3.new(flat.X, 0, flat.Z)
 			if flat.Magnitude <= range then
-				local dir = if flat.Magnitude > 1e-3 then flat.Unit else body.CFrame.RightVector
+				local dir = if flat.Magnitude > 1e-3 then flat.Unit else casterCF.RightVector
 				Effects.fling(opp.kart, dir, CONFIG.BaseFlingOut * power, CONFIG.BaseFlingUp * power)
 				Effects.stun(opp.kart, CONFIG.BaseStunSeconds * power)
 			end
@@ -178,9 +180,9 @@ return Runtime.compile({
 	OnActivated = function(ownerId: number, _abilityId: string, kartModel: Model?)
 		local kart = kartModel or Karts.findByOwner(ownerId)
 		local body = Karts.getBody(kart)
-		if not body then return end
+		if not kart or not body then return end
 
-		local _, groundPos = fallHeight(body)
+		local _, groundPos = fallHeight(kart)
 		local impactCF = CFrame.new(groundPos + Vector3.new(0, 0.2, 0))
 
 		-- Rocks (DiveStomp's own copy, else BlackHole's), laid flat on the ground.

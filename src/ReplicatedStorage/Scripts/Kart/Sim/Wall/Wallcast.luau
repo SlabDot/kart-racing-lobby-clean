@@ -96,27 +96,12 @@ local function wallVolumeAt(position: Vector3, yaw: number, stats: KartConfigs.S
 		localOffset = stats.KartCenter
 		size = Vector3.new(stats.KartHalfLength * 2, stats.KartHalfHeight * 2, stats.KartHalfWidth * 2)
 	end
-	local newHeight = math.max(size.Y - WallClassify.STEP_CLIMB_HEIGHT, 0.5)
+	local newHeight = math.max(size.Y - WallClassify.stepClimbHeight(), 0.5)
 	local lift = size.Y - newHeight
 	local cframe = CFrame.new(position + rot:VectorToWorldSpace(localOffset) + upV * (lift * 0.5)) * rot
 	-- Trim the footprint toward the visible chassis (the full BB includes spoilers/
 	-- wheels that snag ramp rails and props the kart looks clear of).
 	return cframe, Vector3.new(size.X * stats.WallVolumeLengthScale, newHeight, size.Z * stats.WallVolumeWidthScale)
-end
-
--- Drivable: flat-enough normal, or explicitly tagged track geometry (steep
--- tagged ramps / banked road hulls slide like ground instead of blocking).
-local function isWalkable(n: Vector3, inst: Instance?): boolean
-	if n.Y >= WallClassify.MAX_DRIVE_NORMAL_Y then
-		return true
-	end
-	if inst and (
-		CollectionService:HasTag(inst, WallClassify.ROAD_SURFACE_TAG)
-		or CollectionService:HasTag(inst, WallClassify.RAMP_TAG)
-	) then
-		return true
-	end
-	return false
 end
 
 export type MoveResult = {
@@ -170,23 +155,24 @@ function Wallcast.moveAndSlide(
 		end
 
 		local n = hit.Normal
+		local cls = WallClassify.classify(n, hit.Instance)
 		local dir = remaining / mag
 		local allowed = math.max(hit.Distance - SKIN, 0)
 		pos += dir * allowed
 		local leftover = dir * (mag - allowed)
 		if viz then
-			local color = if isWalkable(n, hit.Instance) then SimViz.WALKABLE
-				elseif n.Y <= WallClassify.MIN_WALL_NORMAL_Y then SimViz.CEILING
+			local color = if cls == "drive" then SimViz.WALKABLE
+				elseif cls == "ceiling" then SimViz.CEILING
 				else SimViz.WALL
 			SimViz.arrow(hit.Position, n * 3, color,
 				string.format("%s nY=%.2f d=%.2f", hit.Instance.Name, n.Y, hit.Distance))
 		end
 
-		if isWalkable(n, hit.Instance) then
+		if cls == "drive" then
 			-- Ground/ramp: slide the leftover along the plane — this is what makes
 			-- a slope redirect motion uphill instead of reading as an obstacle.
 			remaining = leftover - n * leftover:Dot(n)
-		elseif n.Y <= WallClassify.MIN_WALL_NORMAL_Y then
+		elseif cls == "ceiling" then
 			res.ceilingHit = true
 			remaining = Vector3.new(leftover.X, math.min(leftover.Y, 0), leftover.Z)
 		else

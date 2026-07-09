@@ -72,7 +72,7 @@ return {
 
 	OnActivated = function(ownerId: number, _abilityId: string, _kartModel: Model?, ctx: Karts.ForceCtx?)
 		for _, v in Karts.resolveOffensive(ownerId, ctx, "nearest", CONFIG.Range) do
-			dropAnvilAt(v.body.Position + Vector3.new(0, 1.5, 0))
+			dropAnvilAt(v.pos + Vector3.new(0, 1.5, 0))
 		end
 	end,
 }

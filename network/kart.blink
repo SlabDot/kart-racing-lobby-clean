@@ -12,12 +12,12 @@ option TypesOutput = "../src/ReplicatedStorage/Net/BlinkTypes.luau"
 option Casing = Pascal
 
 -- Driver -> server, per simulation tick (unreliable: newest pose wins, drops are fine).
+-- Steer is NOT sent: spectators derive it from yaw rate, and the server only ever relayed it.
 struct KartInput {
 	Position: vector,
 	Yaw: f32,
 	VelDirAngle: f32,
 	Velocity: f32,
-	Steer: f32,
 	Drift: boolean,
 	OnGround: boolean,
 	BoostActive: boolean,
@@ -28,16 +28,34 @@ struct KartInput {
 	SendTime: f64,
 }
 
--- Server -> spectators at 60Hz. Owner is the kart's UserId (f64: UserIds exceed u32).
-struct KartPose {
-	Owner: f64,
-	Position: vector,
-	Yaw: f32,
-	Velocity: f32,
-	Steer: f32,
-	Collided: boolean,
-	Seq: u32,
-	SendTime: f64,
+-- One kart's pose inside a batch. Velocity/Steer are NOT sent (spectators derive wheel spin from
+-- Δposition, wheel turn from yaw rate). Packed to 12 B:
+--   Slot  = per-kart id (u16, kart.collisionId % 65536) instead of the f64 UserId. PoseSlot attribute
+--           maps it back on the client; unique among live karts.
+--   Pos   = i16 offsets from the kart's PoseOrigin (spawn) at MathUtil.POSE_POS_SCALE units/stud,
+--           decoded via MathUtil.decodePoseOffset.
+--   Yaw   = u16 (heading quantized to 2pi/65535 ~= 0.005deg) instead of f32.
+--   Flags = bit0 Collided, bits1-2 DriftTier(0..3). Both ride the culled unreliable stream rather than
+--           global reliable SetAttributes (they churn / are spectator-only). The rarely-flipping bools
+--           (Boost/Ramming/Drift/OnGround) stay as attributes -- dedup'd on change.
+--   DTime = ms this pose predates the batch Base (0..255). Seq is dropped: the client orders by the
+--           reconstructed send time (Base - DTime), one server clock for every kart.
+struct PoseLite {
+	Slot: u16,
+	PosX: i16,
+	PosY: i16,
+	PosZ: i16,
+	Yaw: u16,
+	Flags: u8,
+	DTime: u8,
+}
+
+-- Server -> spectators, ONE per match layer per flush (PoseBatcher). Base = ms since a server-start
+-- epoch, shared by every pose in the batch (per-pose send time = Base - DTime). Bulk: one event id +
+-- one Base for the whole grid instead of per kart. Broadcast-only; never touches server authority.
+struct KartPoseBatch {
+	Base: u32,
+	Poses: PoseLite[],
 }
 
 event KartPoseUpdate {
@@ -51,5 +69,5 @@ event KartPoseBroadcast {
 	From: Server,
 	Type: Unreliable,
 	Call: SingleSync,
-	Data: KartPose,
+	Data: KartPoseBatch,
 }

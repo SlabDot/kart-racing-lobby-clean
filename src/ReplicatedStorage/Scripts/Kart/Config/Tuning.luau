@@ -50,6 +50,7 @@ export type World = {
 	SuspAngVelDamp: number,
 	SuspAngVelClamp: number,
 	SuspMaxForceMult: number,
+	SuspCatchUpGain: number,
 	SuspLandingKeep: number,
 	SuspMaxPitchRad: number,
 	SuspMaxRollRad: number,
@@ -78,11 +79,11 @@ local World: World = {
 	-- the lip of steep downhill ramps (momentum carried it past the crest before it
 	-- fell); 175 pulls it back onto the surface so it hugs the descent.
 	Gravity = 175,
-	-- Gravity multiplier for the WHOLE arc of a real ramp jump (state.jumpArc): < 1 = floaty up
-	-- AND down for satisfying air. Only a launch sets jumpArc; a downhill-crest float keeps full
-	-- Gravity so it snaps back and hugs the descent — resolves "airtime vs. descent hug".
-	-- Lower = more hang time; arc height ~ 1/this, so faster entry speeds also pull further ahead.
-	JumpGravityScale = 0.4,
+	-- Gravity multiplier for the WHOLE arc of a real ramp jump (state.jumpArc). 1.0 = a real,
+	-- PUNCHY Mario-Kart arc (up fast, down fast); < 1 adds hang time (0.4 = floaty moon-jump).
+	-- Only a launch sets jumpArc; a downhill-crest float keeps full Gravity so it snaps back and
+	-- hugs the descent. Live-tunable via Kart_JumpGravityScale. Arc height ~ 1/this.
+	JumpGravityScale = 1.0,
 	-- Slope threshold for the air-branch ramp launch (upward verticalVel when leaving a
 	-- sloped surface) AND for counting a surface as a ramp. Low so ANY real incline
 	-- launches (tag-independent); the launch pop still scales with tan(slope)*speed, so
@@ -210,6 +211,12 @@ local World: World = {
 	-- body) computes huge travel and DETONATES the body upward -> launches it airborne at a standstill.
 	-- ~3x leaves normal 1-2 wheel operation (~1.5x) untouched but kills the slam. Live: Kart_SuspMaxForceMult.
 	SuspMaxForceMult = 3.0,
+	-- Ramp-ENTRY catch-up: how fast the body may climb toward its rest target (studs/s per stud of
+	-- sink) BEYOND the normal +HEAVE_UP_MARGIN cap, gated to when the ground is genuinely rising
+	-- (groundVel>5, i.e. a ramp climb, not a flat landing -- so the anti-fling cap stays intact off
+	-- ramps). Kills the ~2-stud "wheels dig into the ramp" dip at speed without a position feed-forward
+	-- (which floated the body). 0 = old behavior. Live: Kart_SuspCatchUpGain.
+	SuspCatchUpGain = 10.0,
 	-- Fraction of the descent velocity the spring KEEPS on touchdown (the rest is absorbed by the
 	-- "shock" so a jump lands soft instead of springing back = a hop). A push-only spring can't damp
 	-- its own rebound, so we bleed the impact here. 0 = "if I fall, I fall" -- no rebound, the body just

@@ -40,23 +40,25 @@ return {
 	end,
 
 	OnServerActivated = function(ownerId: number, ctx: Karts.ForceCtx?)
-		local body = Karts.getBody(Karts.findByOwner(ownerId))
+		local casterPos = Karts.getPos(Karts.findByOwner(ownerId))
 		for _, v in Karts.resolveOffensive(ownerId, ctx, "nearest", CONFIG.Range) do
-			local dir = if body then flatDir(body.Position, v.body.Position) else Vector3.new(0, 0, 1)
+			local dir = if casterPos then flatDir(casterPos, v.pos) else Vector3.new(0, 0, 1)
 			Effects.fling(v.kart, dir, CONFIG.OutSpeed, CONFIG.UpSpeed)
 			Effects.tumble(v.kart, CONFIG.SpinRate, CONFIG.SpinSeconds)
 		end
 	end,
 
 	OnActivated = function(ownerId: number, _abilityId: string, kartModel: Model?, ctx: Karts.ForceCtx?)
-		local kart, body = Karts.onActivatedSetup(ownerId, kartModel)
-		if not kart or not body then return end
+		local kart = Karts.onActivatedSetup(ownerId, kartModel)
+		if not kart then return end
+		local cf = Karts.getCFrame(kart)
+		if not cf then return end
 
 		-- Kart forward is -RightVector, NOT LookVector.
 		local victims = Karts.resolveOffensive(ownerId, ctx, "nearest", CONFIG.Range)
-		local aimPos = if victims[1] then victims[1].body.Position else (body.Position - body.CFrame.RightVector * 12)
-		local dir = flatDir(body.Position, aimPos)
-		local startPos = body.Position + dir * 3 + Vector3.new(0, 1, 0)
+		local aimPos = if victims[1] then victims[1].pos else (cf.Position - cf.RightVector * 12)
+		local dir = flatDir(cf.Position, aimPos)
+		local startPos = cf.Position + dir * 3 + Vector3.new(0, 1, 0)
 		local reach = math.min(CONFIG.Range, (Vector3.new(aimPos.X, startPos.Y, aimPos.Z) - startPos).Magnitude)
 
 		local glove = Instance.new("Part")

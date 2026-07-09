@@ -15,7 +15,12 @@ local Workspace = game:GetService("Workspace")
 
 local HudScale = {}
 
-export type Opts = { refW: number?, refH: number?, min: number?, max: number? }
+export type Opts = { refW: number?, refH: number?, min: number?, max: number?, group: string? }
+
+-- Per-group multipliers from Settings: "hud" = gameplay control HUD (abilities/speed/top),
+-- "menu" = everything else. Applied on top of each attached viewport fit. Default group is "menu".
+local groupScale: { [string]: number } = { menu = 1, hud = 1 }
+local updaters: { [() -> ()]: boolean } = {}
 
 -- Attach (or reuse) a UIScale on `target` and keep it sized to the viewport.
 function HudScale.attach(target: GuiObject, opts: Opts?): UIScale
@@ -24,6 +29,7 @@ function HudScale.attach(target: GuiObject, opts: Opts?): UIScale
 	local refH = o.refH or 800
 	local minS = o.min or 0.65
 	local maxS = o.max or 1.0
+	local group = o.group or "menu"
 
 	local scale = target:FindFirstChildOfClass("UIScale") or Instance.new("UIScale")
 	scale.Parent = target
@@ -33,7 +39,7 @@ function HudScale.attach(target: GuiObject, opts: Opts?): UIScale
 		if not cam then return end
 		local vp = cam.ViewportSize
 		if vp.X < 1 or vp.Y < 1 then return end -- viewport not ready yet
-		scale.Scale = math.clamp(math.min(vp.X / refW, vp.Y / refH), minS, maxS)
+		scale.Scale = math.clamp(math.min(vp.X / refW, vp.Y / refH), minS, maxS) * (groupScale[group] or 1)
 	end
 
 	local vpConn: RBXScriptConnection? = nil
@@ -48,7 +54,20 @@ function HudScale.attach(target: GuiObject, opts: Opts?): UIScale
 	bindCamera()
 	Workspace:GetPropertyChangedSignal("CurrentCamera"):Connect(bindCamera)
 
+	updaters[update] = true
+	target.Destroying:Connect(function()
+		updaters[update] = nil
+	end)
+
 	return scale
+end
+
+-- Set a group's user multiplier ("hud" / "menu") and re-fit every attached UIScale.
+function HudScale.setGroupScale(group: string, mult: number)
+	groupScale[group] = math.clamp(mult, 0.5, 2)
+	for update in updaters do
+		update()
+	end
 end
 
 return HudScale

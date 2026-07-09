@@ -14,7 +14,11 @@ local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local Shared = ReplicatedStorage:WaitForChild("Scripts")
 local Kart = Shared:WaitForChild("Kart")
 local Wallcast = require(Kart:WaitForChild("Sim"):WaitForChild("Wall"):WaitForChild("Wallcast"))
+local MathUtil = require(Kart:WaitForChild("Util"):WaitForChild("MathUtil"))
 local RateLimit = require(Shared:WaitForChild("RateLimit"))
+local PoseRelevance = require(script.Parent:WaitForChild("PoseRelevance"))
+local PoseBatcher = require(script.Parent:WaitForChild("PoseBatcher"))
+local Net = require(ReplicatedStorage:WaitForChild("Net"))
 
 -- All kart/ability networking is on vanilla RemoteEvents under
 -- ReplicatedStorage.Events (Zap codegen was too fragile for the hot paths).
@@ -35,8 +39,8 @@ local function ensureRemote(name: string, className: string): any
 	return fresh
 end
 
-local kartPoseRemote = ensureRemote("KartPoseUpdate", "UnreliableRemoteEvent") :: UnreliableRemoteEvent
-local kartPoseBroadcast = ensureRemote("KartPoseBroadcast", "UnreliableRemoteEvent") :: UnreliableRemoteEvent
+-- KartPoseUpdate / KartPoseBroadcast are now buffer-packed via Blink (Net), not vanilla remotes --
+-- see require above. Everything else stays on the simple Events remotes.
 local kartCoinDeltaRemote = ensureRemote("KartCoinDelta", "RemoteEvent") :: RemoteEvent
 local kartUnstuckRequestRemote = ensureRemote("KartUnstuckRequest", "RemoteEvent") :: RemoteEvent
 local kartUnstuckResultRemote = ensureRemote("KartUnstuckResult", "RemoteEvent") :: RemoteEvent
@@ -74,15 +78,8 @@ function Network.setDriveEnabled(player: Player, enabled: boolean)
 	kartDriveEnableRemote:FireClient(player, enabled)
 end
 
-local function syncStateFromBody(inst: any)
-	if not inst.rootPart or not inst.rootPart.Parent then return end
-	local cf = inst.rootPart.CFrame
-	inst.state.position = cf.Position
-	local _, yaw, _ = cf:ToOrientation()
-	inst.state.yaw = yaw
-end
-
 function Network.attach(ctx: Context)
+	PoseRelevance.start()
 	local coinLimits: { [Player]: any } = {}
 	local unstuckLimits: { [Player]: any } = {}
 	local equipLimits: { [Player]: any } = {}
@@ -107,18 +104,17 @@ function Network.attach(ctx: Context)
 		end)
 	end
 
-	-- KartPoseUpdate: high-frequency unreliable pose stream from each driver. We
-	-- write the supplied position/yaw to Body.CFrame so the anchored write
-	-- replicates to peers, and mirror cosmetic attrs (Drifting/OnGround/BoostActive).
-	kartPoseRemote.OnServerEvent:Connect(function(player, position, yaw, velDirAngle, velocity, drift, onGround, boostActive, steer, collided, seq, sendT, driftTier, ramming)
-		if typeof(position) ~= "Vector3" then return end
-		if typeof(yaw) ~= "number" or yaw ~= yaw then return end
-		if typeof(velDirAngle) ~= "number" or velDirAngle ~= velDirAngle then return end
-		if typeof(velocity) ~= "number" or velocity ~= velocity then return end
-		local steerNum = if typeof(steer) == "number" and steer == steer then math.clamp(steer, -1, 1) else 0
-		local collidedBool = collided == true
-		local seqNum = if typeof(seq) == "number" and seq == seq then seq else 0
-		local sendTime = if typeof(sendT) == "number" and sendT == sendT then sendT else 0
+	-- KartPoseUpdate: high-frequency unreliable pose stream from each driver (Blink buffer-packed).
+	-- We write the pose to Body.CFrame so server-side reads (raycasts/proximity/Studio) see it, mirror
+	-- cosmetic attrs, then rebroadcast (culled) to spectators via KartPoseBroadcast.
+	Net.KartPoseUpdate.On(function(player, data)
+		local position = data.Position
+		local yaw = data.Yaw
+		-- Blink guarantees the field TYPES; still guard NaN (a crafted buffer can carry NaN floats,
+		-- and the sanity gate below can't catch it -- NaN comparisons are false).
+		if position ~= position or yaw ~= yaw then return end
+		local velocity = data.Velocity
+		local collidedBool = data.Collided
 		local inst = ctx.karts[player]
 		if not inst then return end
 		-- Start-line lock: drop the pose stream while frozen so a hacked client
@@ -131,56 +127,66 @@ function Network.attach(ctx: Context)
 		if inst.respawnGuardUntil and os.clock() < inst.respawnGuardUntil then return end
 		local body = inst.rootPart
 		if not body or not body.Parent then return end
-		-- Sanity gate: reject teleport-magnitude jumps (>1000 studs) from the last
-		-- cached pose.
+		-- Sanity gate: reject teleport-magnitude jumps (>1000 studs) from the last cached pose.
 		local lastPos = inst.state.position or body.Position
 		if (position - lastPos).Magnitude > 1000 then return end
-		-- Write body.CFrame on the server so server-side reads (raycasts, proximity,
-		-- Studio server-view) see the real pose. Spectators rely on the 60Hz
-		-- KartPoseBroadcast below, not this slower anchored replication.
-		-- Kart_ServerWriteBody = false disables this.
-		if workspace:GetAttribute("Kart_ServerWriteBody") ~= false then
-			-- Y-only yaw via fromOrientation, matching Unstuck/Spawn so the pose composes
-			-- to the same world transform.
-			inst.kartModel:PivotTo(CFrame.new(position) * CFrame.fromOrientation(0, yaw, 0))
+		-- The physical Body is NO LONGER written per-tick: it's anchored, so writing it auto-replicated
+		-- its CFrame to every client -- pure waste, since clients render from the pose stream. All
+		-- server-side readers now use inst.state via KartRegistry (per-tick loops) / the Karts.getPos
+		-- provider (ability targeting). Left behind a DEFAULT-OFF gate purely as a rollback: set
+		-- workspace Kart_ServerWriteBody=true to restore the old anchored write if a missed consumer
+		-- surfaces. (If written: Body.CFrame ONLY, never model:PivotTo -- see Spawn header.)
+		if workspace:GetAttribute("Kart_ServerWriteBody") == true then
+			body.CFrame = CFrame.new(position) * CFrame.fromOrientation(0, yaw, 0)
 		end
 		inst.state.position = position
 		inst.state.yaw = yaw
-		inst.state.velDirAngle = velDirAngle
+		inst.state.velDirAngle = data.VelDirAngle
 		inst.state.velocity = velocity
-		inst.state.drift = drift == true
-		inst.state.onGround = onGround == true
-		-- Effect-sync attributes (server-set -> replicate).
-		inst.kartModel:SetAttribute("Drifting", drift == true)
-		inst.kartModel:SetAttribute("OnGround", onGround == true)
-		inst.kartModel:SetAttribute("BoostActive", boostActive == true)
-		-- Live forward speed (studs/sec). Magnetizer scales its pull by the source
-		-- kart's speed so the pulled kart catches up.
-		inst.kartModel:SetAttribute("Speed", velocity)
-		-- Drift tier (0..3) mini-turbo charge; clamped against bad clients.
-		-- Spectators read it to switch the spark-color VFX subfolder.
-		local tierNum = if typeof(driftTier) == "number" and driftTier == driftTier
-			then math.clamp(math.floor(driftTier + 0.5), 0, 3) else 0
-		inst.state.driftTier = tierNum
-		inst.kartModel:SetAttribute("DriftTier", tierNum)
-		-- Battering ram (Drift+Nitro): replicated so spectators apply a hard
-		-- knockback to themselves on contact.
-		inst.kartModel:SetAttribute("Ramming", ramming == true)
+		inst.state.drift = data.Drift
+		inst.state.onGround = data.OnGround
+		inst.state.driftTier = data.DriftTier
+		-- Effect-sync BOOLS (server-set -> replicate globally on change). DEBUG GATE:
+		-- Kart_ReplicateAttrs=false skips them. These rarely flip, so cheap.
+		if workspace:GetAttribute("Kart_ReplicateAttrs") ~= false then
+			inst.kartModel:SetAttribute("Drifting", data.Drift)
+			inst.kartModel:SetAttribute("OnGround", data.OnGround)
+			inst.kartModel:SetAttribute("BoostActive", data.BoostActive)
+			-- Battering ram (Drift+Nitro): spectators apply a hard knockback on contact.
+			inst.kartModel:SetAttribute("Ramming", data.Ramming)
+			-- NOTE: DriftTier is NOT a SetAttribute anymore -- it rides the culled pose broadcast below.
+		end
+		-- Speed is NO LONGER replicated: it churned nearly every tick under accel, GLOBALLY + RELIABLY
+		-- (not match-culled) -- it was the dominant recv. Server readers use inst.state.velocity via
+		-- KartRegistry; ability code uses Karts.getSpeed; clients publish it as a LOCAL attr from the
+		-- derived velocity (Own/RemoteKartView). DEFAULT-OFF rollback gate: Kart_ReplicateSpeed=true
+		-- restores the global write.
+		if workspace:GetAttribute("Kart_ReplicateSpeed") == true then
+			inst.kartModel:SetAttribute("Speed", math.round(velocity))
+		end
 
-		-- Broadcast at 60Hz to every other client, bypassing the slower anchored-part
-		-- replication so spectators get smooth motion. Sender excluded (runs its own
-		-- integrator). OwnerUserId is the routing key; velocity/steer drive wheel
-		-- spin and turning visuals.
-		local ownerId = player.UserId
-		for _, other in Players:GetPlayers() do
-			if other ~= player then
-				kartPoseBroadcast:FireClient(other, ownerId, position, yaw, velocity, steerNum, collidedBool, seqNum, sendTime)
-			end
+		-- Enqueue this pose; PoseBatcher flushes ONE packed KartPoseBatch per match layer at the
+		-- rebroadcast rate (decoupled from this 20Hz upload). Culling happens at flush (by matchId);
+		-- self-exclusion is moot -- the shared batch's own slot is dropped client-side. Gates:
+		-- Kart_PoseBroadcast (master) + Kart_PoseFreeRoam / Kart_PoseMatch (per-slice pinpoint).
+		local matchId = inst.matchId or ""
+		local sliceGate = if matchId == "" then "Kart_PoseFreeRoam" else "Kart_PoseMatch"
+		if workspace:GetAttribute("Kart_PoseBroadcast") ~= false
+			and workspace:GetAttribute(sliceGate) ~= false then
+			local px, py, pz = MathUtil.encodePoseOffset(position, inst.poseOrigin)
+			PoseBatcher.enqueue(matchId, {
+				slot = inst.poseSlot,
+				px = px,
+				py = py,
+				pz = pz,
+				yaw = yaw,
+				collided = collidedBool,
+				driftTier = data.DriftTier,
+				recvT = workspace:GetServerTimeNow(),
+			})
 		end
 		if collidedBool and workspace:GetAttribute("Kart_CollisionLog") == true then
-			print(string.format(
-				"[CollisionFX/Server] broadcast collided=true for ownerId=%d to %d player(s)",
-				ownerId, #Players:GetPlayers() - 1))
+			print(string.format("[CollisionFX/Server] broadcast collided=true for ownerId=%d", player.UserId))
 		end
 	end)
 
@@ -227,10 +233,10 @@ function Network.attach(ctx: Context)
 			end
 		end
 
-		-- Server writes Body.CFrame + Snap* attributes; the driver's OwnKartView
-		-- rebootstraps from the live Body when UnstuckTick changes.
+		-- inst.state is already the authoritative live pose (the driver's stream keeps it current),
+		-- so findSafePosition works off it directly -- no need to read back the (no-longer-written)
+		-- Body. The driver's OwnKartView rebootstraps from the Snap* attrs when UnstuckTick changes.
 		ctx.rebuildServerCastFilters(inst)
-		syncStateFromBody(inst)
 
 		local position, groundNormal, groundInstance, failureReason = ctx.Unstuck.findSafePosition(inst, Wallcast)
 		if not position then

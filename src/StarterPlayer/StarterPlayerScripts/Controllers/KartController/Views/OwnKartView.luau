@@ -71,18 +71,15 @@ local MAX_SIM_TICKS_PER_HEARTBEAT = 4
 -- last tick's delta instead of clamping; capped so a hitch can't fling the kart.
 local MAX_RENDER_EXTRAP_TICKS = 1
 
--- UnreliableRemoteEvent for high-frequency driver-to-server pose updates.
-local eventsFolder = ReplicatedStorage:WaitForChild("Events", 30)
-local kartPoseRemote: UnreliableRemoteEvent? = nil
-if eventsFolder then
-	local found = eventsFolder:WaitForChild("KartPoseUpdate", 30)
-	if found and found:IsA("UnreliableRemoteEvent") then
-		kartPoseRemote = found
-	end
-end
-if not kartPoseRemote then
-	warn("[OwnKartView] KartPoseUpdate remote missing — peers will see frozen karts")
-end
+-- Pose broadcast send rate (Hz). The sim ticks at 60Hz but spectators interpolate
+-- between snapshots under a 100ms RENDER_DELAY buffer, so the wire rate is decoupled
+-- from both sim and render: 20Hz still feeds the interpolator ~2 snapshots deep across the
+-- RENDER_DELAY (0.10s) window. Every driver's stream fans out to (N-1) clients, so this directly
+-- cuts everyone's recv. This is the floor -- below ~20Hz the buffer starves and remotes extrapolate.
+local POSE_SEND_HZ = 20
+
+-- High-frequency driver-to-server pose updates, buffer-packed via Blink (Net).
+local Net = require(ReplicatedStorage:WaitForChild("Net"))
 
 local function inferBoostMagnitudeFallback(): number
 	local maxPower = 0
@@ -162,16 +159,18 @@ function OwnKartView.attach(kartModel: Model, kartId: string): Handle
 	end)
 
 	local accumulator = 0
-	-- Render interp phase comes from the sim accumulator (fix-your-timestep), not
-	-- wall-clock-since-last-tick: tick spacing is frame-jittered, so dividing it by
-	-- FixedDt rippled the interp phase. lastHeartbeatClock stamps when the post-loop
-	-- accumulator was sampled so the render bind adds elapsed sub-frame time (zero latency).
 	local lastHeartbeatClock = os.clock()
 	local latestInput: Types.Input? = nil
 	local clientTick = 0
 	-- Monotonic outbound pose sequence; spectators discard out-of-order broadcasts
 	-- (KartPoseBroadcast is Unreliable).
 	local outSeq = 0
+	-- Pose send throttle (POSE_SEND_HZ). The sim runs at 60Hz but we only fire a subset
+	-- of ticks to the server. collidedPending OR-latches the collision flag across the
+	-- skipped ticks so a hit landing on a non-send tick still rides the next packet
+	-- (spectators trigger CollisionFX off it) instead of being dropped.
+	local lastPoseSendAt = 0
+	local collidedPending = false
 
 	-- Wall-hit / collision pulse counters: spectators trigger one-frame VFX on the
 	-- value CHANGE, so we never have to flip a bool back.
@@ -191,8 +190,10 @@ function OwnKartView.attach(kartModel: Model, kartId: string): Handle
 		kartModel:SetAttribute("SnapVelocity", velVec)
 		-- Server clock so a spectator computes a correct time-since-snapshot.
 		kartModel:SetAttribute("SnapTimestamp", workspace:GetServerTimeNow())
+		-- Speed as a LOCAL attribute (non-replicating): the server no longer replicates it (recv hog),
+		-- so the own client publishes it for its own consumers (checkpoint arrow, Karts.getSpeed).
+		kartModel:SetAttribute("Speed", math.round(state.velocity))
 		kartModel:SetAttribute("Drifting", state.drift)
-		kartModel:SetAttribute("DriftTier", state.driftTier)
 		kartModel:SetAttribute("OnGround", state.onGround)
 		kartModel:SetAttribute("BoostActive", state.boostTimer > 0)
 		-- Wall-ride state for cosmetics and spectator mirroring; normal is the wall face.
@@ -219,28 +220,35 @@ function OwnKartView.attach(kartModel: Model, kartId: string): Handle
 				print("[CollisionFX] KART HIT → trigger()")
 			end
 		end
-		-- Stream pose to the server. Tilt is per-client cosmetic (ChassisTilt's
-		-- PivotOffset), computed locally on each spectator, not sent over the wire.
-		local steerInput = if latestInput then latestInput.steer else 0
-		outSeq = outSeq + 1
-		local sendT = os.clock()
-		if kartPoseRemote then
-			kartPoseRemote:FireServer(
-				state.position,
-				state.yaw,
-				state.velDirAngle,
-				state.velocity,
-				state.drift,
-				state.onGround,
-				state.boostTimer > 0,
-				steerInput,
-				state.collidedThisTick == true,
-				outSeq,
-				sendT,
-				state.driftTier,
-				state.ramUntil ~= nil and workspace:GetServerTimeNow() < (state.ramUntil :: number)
-			)
+		-- Latch a collision landing on any tick so the throttle below can't drop it.
+		if state.collidedThisTick == true then
+			collidedPending = true
 		end
+
+		-- Stream pose to the server, throttled to POSE_SEND_HZ (spectators interpolate the
+		-- gaps). Tilt is per-client cosmetic (ChassisTilt's PivotOffset), computed locally on
+		-- each spectator, not sent over the wire. A pending collision forces the flag through.
+		local now = os.clock()
+		if now - lastPoseSendAt < (1 / POSE_SEND_HZ) then return end
+		lastPoseSendAt = now
+
+		outSeq = outSeq + 1
+		Net.KartPoseUpdate.Fire({
+			Position = state.position,
+			Yaw = state.yaw,
+			VelDirAngle = state.velDirAngle,
+			Velocity = state.velocity,
+			Drift = state.drift,
+			OnGround = state.onGround,
+			BoostActive = state.boostTimer > 0,
+			Collided = collidedPending,
+			Ramming = state.ramUntil ~= nil and workspace:GetServerTimeNow() < (state.ramUntil :: number),
+			-- DriftTier is u8(0..3) in the Blink schema — clamp so a transient out-of-range never asserts.
+			DriftTier = math.clamp(math.floor((state.driftTier or 0) + 0.5), 0, 3),
+			Seq = outSeq,
+			SendTime = now,
+		})
+		collidedPending = false
 	end
 
 	-- Re-seed predicted state from the live Body on a server teleport (unstuck/
@@ -524,8 +532,6 @@ function OwnKartView.attach(kartModel: Model, kartId: string): Handle
 			if not kartModel.Parent or not rootPart.Parent then break end
 			fixedStep()
 		end
-		-- Stamp when this (post-loop) accumulator was sampled, so the render bind can add
-		-- the elapsed sub-frame time to it for a zero-latency interpolation phase.
 		lastHeartbeatClock = os.clock()
 	end)
 
@@ -617,6 +623,17 @@ function OwnKartView.attach(kartModel: Model, kartId: string): Handle
 		local renderPos = Vector3.new(targetPos.X, renderY, targetPos.Z)
 		-- Publish the untilted target; ChassisTilt (Camera-1, after this) is the sole writer.
 		renderBasePose = CFrame.new(renderPos) * CFrame.fromOrientation(0, renderYaw, 0)
+
+		-- Smooth world velocity from sim state (LOCAL attr, non-replicating) for cosmetic rigs that
+		-- otherwise re-differentiate render position -- differentiating the interpolated pose beats
+		-- against the 60Hz sim ticks and jitters (visible as balloon-lean wobble when turning airborne).
+		if not state.onGround then
+			local ahv = state.airHorizontalVel or Vector3.zero
+			rootPart:SetAttribute("KartVel", Vector3.new(ahv.X, state.verticalVel, ahv.Z))
+		else
+			local fwd = MathUtil.forwardFromYaw(renderYaw)
+			rootPart:SetAttribute("KartVel", Vector3.new(fwd.X * state.velocity, renderYVel, fwd.Z * state.velocity))
+		end
 
 		-- Show/hide the welded debug rods on the P toggle (expose ChassisTilt's PivotOffset).
 		local debugOn = workspace:GetAttribute("Kart_GroundY") == true

@@ -1,0 +1,109 @@
+--!strict
+-- Copyright (c) 2026 Catalinz9. All Rights Reserved. Part of the proprietary kart system -- unauthorized use prohibited. See LICENSE.
+--@title: PoseBatcher
+--[[@description:
+	Aggregates every kart's latest pose per match layer and flushes ONE packed KartPoseBatch per
+	layer at REBROADCAST_HZ, instead of firing a separate event per kart per tick. Wins:
+	  - bulk: one event id + one shared Base timestamp for the whole grid, not per kart
+	  - rate: rebroadcast is decoupled from the 20Hz upload the server needs for anti-cheat/laps,
+	    and it caps the every-frame training-dummy stream to the flush rate for free
+	  - latest-wins: multiple uploads between flushes collapse to the newest pose per kart
+	Callers (Inbound for humans, BotDriver for bots) just enqueue; culling + gating stay at the
+	call site (they decide WHICH poses enter). Kart_PoseHz overrides the flush rate live.
+]]
+
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local RunService = game:GetService("RunService")
+
+local Net = require(ReplicatedStorage:WaitForChild("Net"))
+local MathUtil = require(ReplicatedStorage:WaitForChild("Scripts"):WaitForChild("Kart"):WaitForChild("Util"):WaitForChild("MathUtil"))
+local PoseRelevance = require(script.Parent:WaitForChild("PoseRelevance"))
+
+-- MUST be >= the client/bot upload rate (20Hz). Flushing BELOW it downsamples 20->N, which aliases
+-- into irregular 50/100ms snapshot gaps -- invisible on the ground but, across a ballistic (airborne)
+-- arc, linear interpolation cuts the 100ms chord and the kart visibly snaps to the arc each gap. At
+-- >= upload rate every upload is delivered once with uniform spacing. The bandwidth win is the PACKING
+-- (23B->12B) + bulk header, not the downsampling. Still caps the every-frame dummy stream (30 < 60).
+local DEFAULT_HZ = 30
+local U32_MAX = 4294967295
+
+export type Entry = {
+	slot: number,
+	px: number,
+	py: number,
+	pz: number,
+	yaw: number,
+	collided: boolean,
+	driftTier: number,
+	recvT: number, -- workspace:GetServerTimeNow() at enqueue
+}
+
+local PoseBatcher = {}
+
+-- matchId ("" = free-roam) -> slot -> latest entry. Latest-wins overwrite; drained each flush.
+local pending: { [string]: { [number]: Entry } } = {}
+
+function PoseBatcher.enqueue(matchId: string, entry: Entry)
+	local layer = pending[matchId]
+	if not layer then
+		layer = {}
+		pending[matchId] = layer
+	end
+	layer[entry.slot] = entry
+end
+
+local function flush()
+	if next(pending) == nil then return end
+	local nowServer = workspace:GetServerTimeNow()
+	local base = math.clamp(math.round((nowServer - PoseRelevance.EPOCH) * 1000), 0, U32_MAX)
+
+	for matchId, slots in pending do
+		local poses = {}
+		for _, e in slots do
+			-- ms this pose predates the batch (bounded by the flush interval, so u8 is ample).
+			local dtime = math.clamp(math.round((nowServer - e.recvT) * 1000), 0, 255)
+			poses[#poses + 1] = {
+				Slot = e.slot,
+				PosX = e.px,
+				PosY = e.py,
+				PosZ = e.pz,
+				Yaw = MathUtil.encodeYaw(e.yaw),
+				Flags = (if e.collided then 1 else 0) + e.driftTier * 2,
+				DTime = dtime,
+			}
+		end
+		pending[matchId] = nil
+
+		if #poses > 0 then
+			local batch = { Base = base, Poses = poses }
+			-- nil = free-roam -> everyone renders it (own slot dropped client-side); a match layer ->
+			-- only that layer's clients. Sender is in the match list but drops its own slot on arrival,
+			-- so a shared batch needs no per-recipient filtering.
+			local recipients = PoseRelevance.recipients(matchId)
+			if recipients == nil then
+				Net.KartPoseBroadcast.FireAll(batch)
+			elseif #recipients > 0 then
+				Net.KartPoseBroadcast.FireList(recipients, batch)
+			end
+		end
+	end
+end
+
+local started = false
+function PoseBatcher.start()
+	if started then return end
+	started = true
+	local acc = 0
+	RunService.Heartbeat:Connect(function(dt)
+		local hz = workspace:GetAttribute("Kart_PoseHz")
+		local interval = 1 / (if typeof(hz) == "number" and hz > 0 then hz else DEFAULT_HZ)
+		acc += dt
+		if acc < interval then return end
+		-- Carry the remainder (phase-preserving cadence, not reset-to-0 which drifts by up to a frame),
+		-- but never bank more than one interval so a frame-time spike can't cause a flush burst.
+		acc = if acc - interval < interval then acc - interval else 0
+		flush()
+	end)
+end
+
+return PoseBatcher

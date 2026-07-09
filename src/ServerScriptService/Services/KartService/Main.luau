@@ -18,6 +18,7 @@ local RunService = game:GetService("RunService")
 local Shared = ReplicatedStorage.Scripts
 local ModuleUtils = require(Shared.Utilities.ModuleUtils)
 local MatchScene = require(Shared.MatchScene)
+local Karts = require(Shared.Abilities.Util.Karts)
 
 local DataService = require(script.Parent.Parent.DataService)
 
@@ -35,6 +36,8 @@ local DriverMount = require(script.Parent.Lifecycle.DriverMount)
 local Lifecycle = require(script.Parent.Lifecycle.Spawn)
 local Unstuck = require(script.Parent.Lifecycle.Unstuck)
 local Network = require(script.Parent.Net.Inbound)
+local KartRegistry = require(script.Parent.Registry)
+local PoseBatcher = require(script.Parent.Net.PoseBatcher)
 
 local G = CollisionGroups.Groups
 
@@ -149,6 +152,20 @@ end
 function KartService:GetKartModel(player: Player): Model?
 	local inst = karts[player]
 	return inst and inst.kartModel or nil
+end
+
+-- Live authoritative world position of a kart (human or bot), from the sim state -- the single
+-- source of truth now that the server no longer moves the physical Body. See KartRegistry.
+function KartService:LivePositionByModel(model: Instance): Vector3?
+	return KartRegistry.positionByModel(model)
+end
+
+function KartService:LivePositionByUserId(userId: number): Vector3?
+	return KartRegistry.positionByUserId(userId)
+end
+
+function KartService:LiveStateByModel(model: Instance): any?
+	return KartRegistry.stateByModel(model)
 end
 
 -- Despawn the player's kart, if any.
@@ -379,6 +396,20 @@ function KartService:Init()
 end
 
 function KartService:Start()
+	-- Feed shared ability targeting (Karts.getPos/getCFrame) from the authoritative sim state, since
+	-- the server no longer moves the physical Body. Yaw-only CFrame matches how the Body was written.
+	-- Client-side the provider stays nil (Karts falls back to the live rendered Body).
+	Karts.setPositionProvider(function(model: Model): (Vector3?, CFrame?, number?)
+		local inst = KartRegistry.instByModel(model)
+		if not inst or not inst.state then return nil, nil, nil end
+		local s = inst.state
+		return s.position, CFrame.new(s.position) * CFrame.fromOrientation(0, s.yaw, 0), s.velocity
+	end)
+
+	-- One packed KartPoseBatch per match layer at the rebroadcast rate (Kart_PoseHz, default 30 -- must
+	-- stay >= the 20Hz upload rate or airborne arcs alias/snap). Inbound + BotDriver enqueue into it.
+	PoseBatcher.start()
+
 	Network.attach({
 		karts = karts,
 		COIN_RATE = Config.COIN_RATE,
@@ -561,8 +592,11 @@ function KartService:Start()
 			for player, inst in karts do
 				if drowning[player] then continue end
 				if inst.respawnGuardUntil and os.clock() < inst.respawnGuardUntil then continue end
+				-- Overlap a virtual box at the live sim position (the welded probe rides the Body,
+				-- which the server no longer moves). Probe size = the water-hitbox volume.
+				local pos = inst.state and inst.state.position
 				local probe = inst.overlapProbe
-				if probe and probe.Parent and #workspace:GetPartsInPart(probe, waterOverlap) > 0 then
+				if pos and probe and #workspace:GetPartBoundsInBox(CFrame.new(pos), probe.Size, waterOverlap) > 0 then
 					beginDrown(player)
 				end
 			end

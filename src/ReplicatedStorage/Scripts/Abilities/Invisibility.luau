@@ -144,7 +144,7 @@ return Runtime.compile({
 		local skinId = Karts.getSkin(kart, ABILITY_ID)
 
 		if body then
-			Assets.burstVFX(ABILITY_ID, "PopUp", body.CFrame, skinId)
+			Assets.burstVFX(ABILITY_ID, "PopUp", Karts.getCFrame(kart) or body.CFrame, skinId)
 			Assets.playSound(ABILITY_ID, "Vanish", body, 0.6, skinId)
 		end
 
@@ -184,7 +184,7 @@ return Runtime.compile({
 
 		task.delay(cloakRemaining(kart), function()
 			addedConn:Disconnect()
-			local reappearPos: Vector3? = if body and body.Parent then body.Position else nil
+			local reappearPos: Vector3? = if body and body.Parent then Karts.getPos(kart) else nil
 
 			if kart.Parent and tokenStillCurrent(kart, kartToken) then
 				restoreEmitters(emitterStore)

@@ -131,8 +131,8 @@ return Runtime.compile({
 
 		local skinId = Karts.getSkin(kart, "Shield")
 
-		if not Assets.spawnVFX("Shield", "Pulse", MatchScene.localVfxParent(), body.CFrame, 0.8, skinId) then
-			VFX.burstSphere(body.Position, SHIELD_COLOR, 2, 11, 0.5)
+		if not Assets.spawnVFX("Shield", "Pulse", MatchScene.localVfxParent(), Karts.getCFrame(kart) or body.CFrame, 0.8, skinId) then
+			VFX.burstSphere(Karts.getPos(kart) or body.Position, SHIELD_COLOR, 2, 11, 0.5)
 		end
 		Assets.playSound("Shield", "Raise", body, 0.7, skinId)
 

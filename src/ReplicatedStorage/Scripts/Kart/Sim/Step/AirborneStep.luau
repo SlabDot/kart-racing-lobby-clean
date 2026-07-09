@@ -11,7 +11,6 @@ local pushDirFromContacts = S.pushDirFromContacts
 local Steering = S.Steering
 local CollectionService = S.CollectionService
 local DebugFlags = S.DebugFlags
-local RAMP_TAG = S.RAMP_TAG
 local WALL_RIDE_TAG = S.WALL_RIDE_TAG
 local WALL_RIDE_GRACE_TICKS = S.WALL_RIDE_GRACE_TICKS
 local WALL_FOLLOW_ALPHA = S.WALL_FOLLOW_ALPHA
@@ -62,75 +61,27 @@ function AirborneStep.run(state, input, surface, stats, dt, world, ctx): boolean
 	local wallStuck = false
 	local airLog = state.debugOwn == true and DebugFlags.read("AIR_LOG")
 	if state.justLeftGround then
-		-- Launch off the GEOMETRY normal (smoothNormal), not the springy body tilt, so the pop
-		-- magnitude/direction key off the real ramp slope the kart just left.
-		local lastNormal = state.smoothNormal
-		local slopeAngle = math.acos(math.clamp(lastNormal.Y, -1, 1))
-		-- Ramp launch: convert uphill speed into an upward pop scaling with slope + speed.
-		local RAMP_LAUNCH_MIN_TICKS = 3
-		-- A Ramp-tagged surface is a deliberate jump, so it launches by its real slope even
-		-- below MinRampAngle; the angle gate only guards INcidental untagged slopes (rolling
-		-- race terrain) from popping the kart. rampTickCount + uphill + verticalVel>=0 still
-		-- keep bumps and descents from launching.
-		local onTaggedRamp = state.lastGroundInstance ~= nil
-			and CollectionService:HasTag(state.lastGroundInstance, RAMP_TAG)
-		local angleOk = slopeAngle >= stats.MinRampAngle or onTaggedRamp
-		local uphillSpeed = 0
-		local launched = false
-		if angleOk
-			and state.rampTickCount >= RAMP_LAUNCH_MIN_TICKS
-			and state.verticalVel >= 0
-		then
-			local horizNormal = Vector3.new(lastNormal.X, 0, lastNormal.Z)
-			if horizNormal.Magnitude > 1e-3 then
-				local uphillDir = -horizNormal.Unit
-				local fwd = forwardFromYaw(state.yaw)
-				uphillSpeed = state.velocity * fwd:Dot(uphillDir)
-				if uphillSpeed > 0 then
-					state.verticalVel = uphillSpeed * math.tan(slopeAngle) * stats.RampLaunchVelocityScale
-					launched = true
-				end
-			end
+		-- Trajectory takeoff. The Integrator's ballistic test already put us here because the kart's own
+		-- climb rate (groundVel3D.Y) cleared the surface, and seeded verticalVel with it. Split the last
+		-- grounded 3D velocity into horizontal + vertical so the arc is real ballistics, no injected pop:
+		-- horizontal keeps the along-ground component, vertical is the climb rate (scaled by
+		-- RampLaunchVelocityScale, 1.0 = pure physics). max() never overrides a bigger ability launch.
+		local launchVel = state.groundVel3D
+			or forwardFromYaw(state.velDirAngle) * state.velocity -- fallback (flat, no vertical)
+		state.airHorizontalVel = Vector3.new(launchVel.X, 0, launchVel.Z)
+		local launchVY = math.max(0, launchVel.Y) * stats.RampLaunchVelocityScale
+		if launchVY > 0 then
+			state.verticalVel = math.max(state.verticalVel or 0, launchVY)
 		end
+		-- A meaningful upward takeoff floats its whole arc (hang time); a flat/rolling crest keeps
+		-- full gravity so it snaps back onto the descent.
+		state.jumpArc = (state.verticalVel or 0) > 5
 		if airLog then
-			local why
-			if launched then
-				why = string.format("LAUNCH vY=%.1f (uphill=%.1f * tan(%.0f) * scale=%.2f)",
-					state.verticalVel, uphillSpeed, math.deg(slopeAngle), stats.RampLaunchVelocityScale)
-			elseif not angleOk then
-				why = string.format("NO: slope %.0f < min %.0f and not Ramp-tagged",
-					math.deg(slopeAngle), math.deg(stats.MinRampAngle))
-			elseif state.rampTickCount < RAMP_LAUNCH_MIN_TICKS then
-				why = string.format("NO: only %d ramp ticks (need %d)", state.rampTickCount, RAMP_LAUNCH_MIN_TICKS)
-			elseif state.verticalVel < 0 then
-				why = "NO: already descending (vY<0)"
-			elseif uphillSpeed <= 0 then
-				why = "NO: not moving uphill at exit"
-			else
-				why = "NO"
-			end
-			print(string.format(
-				"[AIR] RAMP tick=%d tagged=%s inst=%s slope=%.0f min=%.0f rampTicks=%d v=%.1f -> %s",
-				input.tick, tostring(onTaggedRamp),
-				state.lastGroundInstance and state.lastGroundInstance.Name or "nil",
-				math.deg(slopeAngle), math.deg(stats.MinRampAngle), state.rampTickCount, state.velocity, why))
-		end
-		-- A meaningful upward takeoff = a real jump: float its whole arc. A crest float leaves
-		-- ~flat/downward, so this stays false and full gravity snaps it back onto the descent.
-		state.jumpArc = state.verticalVel > 5
-		-- Seed air momentum along the MOTION direction (velDirAngle), not the
-		-- nose (yaw) — they differ while drifting/sliding off an edge, and
-		-- seeding from yaw snapped the flight path to wherever the nose pointed
-		-- (felt like the kart switching direction the moment it left the ground).
-		local fwd = forwardFromYaw(state.velDirAngle)
-		state.airHorizontalVel = Vector3.new(fwd.X * state.velocity, 0, fwd.Z * state.velocity)
-		if airLog then -- gated behind Kart_AIR_LOG (was auto-on for own kart during ramp debugging)
 			local slip = angleDeltaDeg(math.deg(state.yaw), math.deg(state.velDirAngle))
 			print(string.format(
-				"[AIR] TAKEOFF tick=%d v=%.1f airHV=%.1f vY=%.1f slope=%.0f rampTicks=%d jumpArc=%s velDir=%.0f slip=%.0f%s",
-				input.tick, state.velocity, (state.airHorizontalVel or Vector3.zero).Magnitude, state.verticalVel, math.deg(slopeAngle), state.rampTickCount, tostring(state.jumpArc),
-				math.deg(state.velDirAngle), slip,
-				if math.abs(slip) > 20 then "  <-- big slip at takeoff" else ""))
+				"[AIR] TAKEOFF tick=%d v=%.1f airHV=%.1f vY=%.1f launchVY=%.1f jumpArc=%s velDir=%.0f slip=%.0f",
+				input.tick, state.velocity, (state.airHorizontalVel or Vector3.zero).Magnitude,
+				state.verticalVel, launchVY, tostring(state.jumpArc), math.deg(state.velDirAngle), slip))
 		end
 		state.lastGroundNormal = Vector3.yAxis
 		-- Reset the geometry collision normal too, so a long airtime can't leave a stale ramp
@@ -147,9 +98,17 @@ function AirborneStep.run(state, input, surface, stats, dt, world, ctx): boolean
 	-- isn't mushy mid-air (without it the kart turns at AirYawRateMultiplier ~0.4).
 	local airCtrlForYaw = state.airControl or 0
 	local yawMul = stats.AirYawRateMultiplier + (1 - stats.AirYawRateMultiplier) * airCtrlForYaw
-	-- ignoreReverse: no reverse-steer inversion in the air, so steering stays intuitive
-	-- even if this air launch (balloon/jump) was taken while reversing (velocity < 0).
-	local yawRate = Steering.computeYawRate(state, input, stats, true) * yawMul
+	-- Steer speed feeds yawRateMagAt, which gates turn rate by speed. Airborne state.velocity is FROZEN
+	-- at takeoff, so a balloon launched slow/standing froze at ~0 and was UNSTEERABLE regardless of A/D.
+	-- Under ability air control, floor the steer speed to YawRateRampSpeed so you always keep (tight,
+	-- low-speed) turn authority; a plain ramp jump (airControl 0) still uses real momentum. No
+	-- reverse-steer inversion in the air (ignoreReverse), so A/D stays intuitive even if launched reversing.
+	local airHV = state.airHorizontalVel or Vector3.zero
+	local steerSpeed = math.max(math.abs(state.velocity), math.sqrt(airHV.X * airHV.X + airHV.Z * airHV.Z))
+	if airCtrlForYaw > 0 then
+		steerSpeed = math.max(steerSpeed, stats.YawRateRampSpeed)
+	end
+	local yawRate = state.steerSmoothed * Steering.yawRateMagAt(steerSpeed, stats) * yawMul
 	state.yaw = state.yaw - yawRate * dt
 
 	local gravMul = state.gravityScale or 1
@@ -159,9 +118,10 @@ function AirborneStep.run(state, input, surface, stats, dt, world, ctx): boolean
 	if state.wallRideActive then
 		gravMul = gravMul * stats.WallRideGravityScale
 	elseif state.jumpArc then
-		-- Real ramp jump: float the whole arc (up AND down) for hang time. A downhill-crest float
-		-- (jumpArc false) keeps full gravity so it snaps back and hugs the descent.
-		gravMul = gravMul * stats.JumpGravityScale
+		-- Ramp jump arc: < 1 floats it (arcade hang time), 1 = real gravity (a natural kart arc). Live
+		-- Kart_JumpGravityScale so the air feel can be dialed toward "real" without a resync.
+		local jgs = workspace:GetAttribute("Kart_JumpGravityScale")
+		gravMul = gravMul * (if typeof(jgs) == "number" then jgs else stats.JumpGravityScale)
 	end
 	state.verticalVel = state.verticalVel - stats.Gravity * gravMul * dt
 
@@ -384,20 +344,22 @@ function AirborneStep.run(state, input, surface, stats, dt, world, ctx): boolean
 			state.chassisPitchVel = 0
 			state.chassisRollVel = 0
 			grounded = true
-			local landingForward = forwardFromYaw(state.yaw)
+			-- Momentum-preserving landing (Mario Kart). Keep the FULL horizontal speed and land the kart
+			-- travelling the way it was actually flying -- never project onto the steered yaw, which bled
+			-- speed (cos of the air-rotation) or even reversed you. velDir then eases to yaw (grip), so
+			-- steering mid-air just aims where you carve out of the landing, at no speed cost.
 			local airVAfter = state.airHorizontalVel or Vector3.zero
-			state.velocity = airVAfter.X * landingForward.X + airVAfter.Z * landingForward.Z
-			if airLog then -- gated behind Kart_AIR_LOG (was auto-on for own kart during ramp debugging)
-				local horz = math.sqrt(airVAfter.X * airVAfter.X + airVAfter.Z * airVAfter.Z)
+			local horz = math.sqrt(airVAfter.X * airVAfter.X + airVAfter.Z * airVAfter.Z)
+			state.velocity = horz
+			if horz > 1e-3 then
+				state.velDirAngle = math.atan2(airVAfter.Z, -airVAfter.X)
+			end
+			if airLog then
 				local airH = if horz > 1e-3 then headingDeg(airVAfter.X, airVAfter.Z) else math.deg(state.yaw)
 				local misalign = angleDeltaDeg(airH, math.deg(state.yaw))
-				local lost = horz - math.abs(state.velocity)
-				local tag = if state.velocity < -0.5 then "  <-- LANDED IN REVERSE (airV opposes yaw)"
-					elseif lost > horz * 0.4 and horz > 5 then "  <-- landing ate most momentum (yaw projection)"
-					else ""
 				print(string.format(
-					"[AIR] LAND tick=%d airV=%.1f@%.0f yaw=%.0f misalign=%.0f -> v=%.1f%s",
-					input.tick, horz, airH, math.deg(state.yaw), misalign, state.velocity, tag))
+					"[AIR] LAND tick=%d airV=%.1f@%.0f yaw=%.0f misalign=%.0f -> v=%.1f",
+					input.tick, horz, airH, math.deg(state.yaw), misalign, state.velocity))
 			end
 			state.airHorizontalVel = nil
 		end

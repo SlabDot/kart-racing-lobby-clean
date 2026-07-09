@@ -68,7 +68,7 @@ return {
 		light.Color = CONFIG.BallColors[1]
 		light.Parent = ball
 
-		VFX.burstRing(body.Position, CONFIG.BallColors[1], 1, CONFIG.Radius, 0.5)
+		VFX.burstRing(Karts.getPos(kart) or body.Position, CONFIG.BallColors[1], 1, CONFIG.Radius, 0.5)
 
 		task.spawn(function()
 			local i = 0

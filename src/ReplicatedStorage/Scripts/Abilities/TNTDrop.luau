@@ -80,9 +80,9 @@ end
 local function blastKart(kart: Model, detonationPos: Vector3)
 	local body = Karts.getBody(kart)
 	if not body then return end
-	local away = body.Position - detonationPos
+	local away = (Karts.getPos(kart) or body.Position) - detonationPos
 	local flat = Vector3.new(away.X, 0, away.Z)
-	if flat.Magnitude < 1e-3 then flat = -body.CFrame.RightVector end
+	if flat.Magnitude < 1e-3 then flat = -(Karts.getCFrame(kart) or body.CFrame).RightVector end
 	Effects.fling(kart, flat, CONFIG.BlastFlingOutStudsSec, CONFIG.BlastFlingUpStudsSec)
 	Effects.tumble(kart, CONFIG.TumbleSpinRate, CONFIG.TumbleSeconds)
 end

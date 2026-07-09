@@ -92,7 +92,7 @@ return Runtime.compile({
 		local kart, body = Karts.onActivatedSetup(ownerId, kartModel)
 		if not kart or not body then return end
 
-		local origin = body.Position
+		local origin = Karts.getPos(kart) or body.Position
 		local skinId = Karts.getSkin(kart, "Shockwave")
 
 		Assets.spawnVFX("Shockwave", "Burst", MatchScene.localVfxParent(), CFrame.new(origin), 0.8, skinId)

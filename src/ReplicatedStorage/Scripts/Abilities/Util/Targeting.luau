@@ -65,7 +65,10 @@ local function resolveForward(activator: Model, body: BasePart, abilityId: strin
 			if f then return f end
 		end
 	end
-	return flattenUnit(-body.CFrame.RightVector)
+	-- Facing from the authoritative transform (server: sim yaw; client: live Body), not the raw part
+	-- -- the server no longer moves the physical Body. `body` is kept for the caller's nil guard.
+	local cf = Karts.getCFrame(activator) or body.CFrame
+	return flattenUnit(-cf.RightVector)
 end
 
 -- atan2(rightDot, frontDot) → [-180°, 180°]. 0 = ahead, +right, -left, ±180 = behind.
@@ -112,10 +115,13 @@ function Targeting.classify(
 	local actBody = Karts.getBody(activator)
 	local tgtBody = Karts.getBody(target)
 	if not (actBody and tgtBody) then return nil end
+	local actPos = Karts.getPos(activator)
+	local tgtPos = Karts.getPos(target)
+	if not (actPos and tgtPos) then return nil end
 	local fwd = resolveForward(activator, actBody, abilityId, forwardOverride)
 	if not fwd then return nil end
 
-	local rel = tgtBody.Position - actBody.Position
+	local rel = tgtPos - actPos
 	local relFlat = Vector3.new(rel.X, 0, rel.Z)
 	local distance = relFlat.Magnitude
 	-- Co-located: treat as front so callers don't get nil.
@@ -134,7 +140,7 @@ function Targeting.classify(
 		direction = quadrantFromAngle(angleDeg),
 		angleDeg = angleDeg,
 		distance = distance,
-		hasLineOfSight = Targeting.lineOfSight(actBody.Position, tgtBody.Position),
+		hasLineOfSight = Targeting.lineOfSight(actPos, tgtPos),
 		ally = Karts.areAllies(activator, target),
 	}
 end
@@ -143,6 +149,8 @@ end
 function Targeting.findAll(activator: Model, opts: FindOpts): { Target }
 	local actBody = Karts.getBody(activator)
 	if not actBody then return {} end
+	local actPos = Karts.getPos(activator)
+	if not actPos then return {} end
 	local fwd = resolveForward(activator, actBody, opts.abilityId, opts.forwardOverride)
 	if not fwd then return {} end
 	local ownerId = activator:GetAttribute("OwnerUserId")
@@ -161,7 +169,7 @@ function Targeting.findAll(activator: Model, opts: FindOpts): { Target }
 
 	local results: { Target } = {}
 	for _, opp in Karts.opponents(ownerId :: number) do
-		local rel = opp.body.Position - actBody.Position
+		local rel = opp.pos - actPos
 		local relFlat = Vector3.new(rel.X, 0, rel.Z)
 		local distance = relFlat.Magnitude
 		if distance < minStuds or distance > maxStuds then continue end
@@ -185,7 +193,7 @@ function Targeting.findAll(activator: Model, opts: FindOpts): { Target }
 		-- LoS is the most expensive check, do it last.
 		local hasLoS = true
 		if requireLoS then
-			hasLoS = Targeting.lineOfSight(actBody.Position, opp.body.Position)
+			hasLoS = Targeting.lineOfSight(actPos, opp.pos)
 			if not hasLoS then continue end
 		end
 
@@ -303,9 +311,11 @@ function Targeting.findInSphere(opts: SphereOpts): { SphereHit }
 		if not Karts.sameLayer(m, anchorKart) then continue end
 		local body = Karts.getBody(m)
 		if not body then continue end
+		local pos = Karts.getPos(m)
+		if not pos then continue end
 		if Karts.isCloaked(m) then continue end
 
-		local rel = body.Position - origin
+		local rel = pos - origin
 		local distance = Vector3.new(rel.X, 0, rel.Z).Magnitude
 		if distance > radius then continue end
 
@@ -316,7 +326,7 @@ function Targeting.findInSphere(opts: SphereOpts): { SphereHit }
 			if allyFilter == "enemy" and ally then continue end
 		end
 
-		if requireLoS and not Targeting.lineOfSight(losFrom, body.Position) then
+		if requireLoS and not Targeting.lineOfSight(losFrom, pos) then
 			continue
 		end
 
@@ -339,14 +349,14 @@ function Targeting.findSphereAroundActivator(
 	radius: number,
 	extra: SphereOpts?
 ): { SphereHit }
-	local body = Karts.getBody(activator)
-	if not body then return {} end
+	local pos = Karts.getPos(activator)
+	if not pos then return {} end
 	local ownerId = activator:GetAttribute("OwnerUserId")
 	local opts: SphereOpts = {
-		origin = body.Position,
+		origin = pos,
 		radius = radius,
 		excludeOwnerId = if typeof(ownerId) == "number" then ownerId :: number else nil,
-		losFromPos = body.Position,
+		losFromPos = pos,
 		allyKart = activator,
 	}
 	if extra then
@@ -404,9 +414,11 @@ function Targeting.findInConeFrom(opts: ConeFromOpts): { SphereHit }
 		if not Karts.sameLayer(m, anchorKart) then continue end
 		local body = Karts.getBody(m)
 		if not body then continue end
+		local pos = Karts.getPos(m)
+		if not pos then continue end
 		if Karts.isCloaked(m) then continue end
 
-		local rel = body.Position - origin
+		local rel = pos - origin
 		local relFlat = Vector3.new(rel.X, 0, rel.Z)
 		local distance = relFlat.Magnitude
 		if distance < minStuds or distance > maxStuds then continue end
@@ -424,7 +436,7 @@ function Targeting.findInConeFrom(opts: ConeFromOpts): { SphereHit }
 			if allyFilter == "enemy" and ally then continue end
 		end
 
-		if requireLoS and not Targeting.lineOfSight(losFrom, body.Position) then
+		if requireLoS and not Targeting.lineOfSight(losFrom, pos) then
 			continue
 		end
 

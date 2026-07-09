@@ -176,7 +176,7 @@ function MobileHud.attach()
 	-- Scale the whole control cluster to the viewport (kept tappable on phones).
 	local controls = gui:FindFirstChild("Controls")
 	if controls and controls:IsA("GuiObject") then
-		HudScale.attach(controls, { min = 0.7, max = 1.1 })
+		HudScale.attach(controls, { min = 0.7, max = 1.1, group = "hud" })
 	end
 	wireControls(gui)
 

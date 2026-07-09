@@ -51,7 +51,7 @@ local function resolveVictims(ownerId: number, ctxIn: any, shape: string, range:
 		local kart = Karts.findByOwner(ownerId)
 		local body = Karts.getBody(kart)
 		if kart and body then
-			return { { kart = kart, body = body, ownerId = ownerId } }
+			return { { kart = kart, body = body, pos = Karts.getPos(kart) or body.Position, ownerId = ownerId } }
 		end
 		return {}
 	end

@@ -83,9 +83,9 @@ return {
 	end,
 
 	OnServerActivated = function(ownerId: number, ctx: Karts.ForceCtx?)
-		local body = Karts.getBody(Karts.findByOwner(ownerId))
+		local casterPos = Karts.getPos(Karts.findByOwner(ownerId))
 		for _, v in Karts.resolveOffensive(ownerId, ctx, "nearest", CONFIG.Range) do
-			local dir = if body then flatDir(body.Position, v.body.Position) else Vector3.new(0, 0, 1)
+			local dir = if casterPos then flatDir(casterPos, v.pos) else Vector3.new(0, 0, 1)
 			Effects.fling(v.kart, dir, CONFIG.OutSpeed, CONFIG.UpSpeed)
 			Effects.tumble(v.kart, CONFIG.SpinRate, CONFIG.SpinSeconds)
 		end
@@ -93,7 +93,7 @@ return {
 
 	OnActivated = function(ownerId: number, _abilityId: string, _kartModel: Model?, ctx: Karts.ForceCtx?)
 		for _, v in Karts.resolveOffensive(ownerId, ctx, "nearest", CONFIG.Range) do
-			drawAbduction(v.body.Position)
+			drawAbduction(v.pos)
 		end
 	end,
 }

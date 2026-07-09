@@ -19,6 +19,7 @@ local DebugFlags = require(script.Parent.Parent.Parent.Util.DebugFlags)
 local KartStepShared = require(script.Parent.KartStepShared)
 local GroundedStep = require(script.Parent.GroundedStep)
 local AirborneStep = require(script.Parent.AirborneStep)
+local WallClassify = require(script.Parent.Parent.Wall.WallClassify)
 
 local Integrator = {}
 
@@ -30,6 +31,13 @@ local WALL_RIDE_TAG = KartStepShared.WALL_RIDE_TAG
 local WALL_RIDE_GRACE_TICKS = KartStepShared.WALL_RIDE_GRACE_TICKS
 local groundDebugEnabled = KartStepShared.groundDebugEnabled
 local wallRideLogEnabled = KartStepShared.wallRideLogEnabled
+
+-- Ballistic detach gate (simSusp trajectory model): only leave the surface when the kart's own
+-- upward climb rate would carry the body clear of the ground next tick. MIN_VY keeps slow roll-overs
+-- and gentle crests (low ramp / low speed) ATTACHED -- the suspension smooths them instead of firing
+-- a sub-stud micro-hop that chatters against the ground. SKIN is the clearance slack.
+local BALLISTIC_MIN_VY = 6.0
+local BALLISTIC_SKIN = 0.3
 
 function Integrator.step(
 	state: Types.KartState,
@@ -97,25 +105,66 @@ function Integrator.step(
 	local preTickVel = state.velocity
 	local wallStuck = false
 	local prevGrounded = state.onGround
-	local grounded = surface.onGround
-	-- Ground-sticking: if grounded last tick and the surface query still finds
-	-- ground close enough, force grounded this tick too. Prevents micro-airborne
-	-- transitions over road bumps that would fire the air-branch ramp launch on
-	-- landing (= hop). Real jumps (positive verticalVel) bypass this.
+	local grounded
 	if state.simSusp then
-		-- Spring-band stick: stay grounded while the chassis sits within
-		-- GroundStickBand above the wheel rest height, unless a real launch
-		-- (verticalVel > 0) is underway. footprintGroundY is count-stable so this
-		-- can't false-trip on a crest.
-		local footY = surface.footprintGroundY or surface.groundY
-		if not grounded and prevGrounded and footY ~= nil then
-			local delta = state.chassisY - (footY + restingYOffset)
-			local notLaunched = (state.verticalVel or 0) < 5.0
-			if delta <= stats.GroundStickBand and notLaunched then
+		-- PHYSICAL attach/detach (Mario-Kart trajectory). groundVel3D.Y is the kart's REAL vertical
+		-- velocity while grounded (climb rate = v*sin(slope) on a ramp, 0 on flat). To decide takeoff we
+		-- LOOK AHEAD one motion step and ask "will the ground still be under my climbing path there?":
+		-- probe the ground at the XZ the kart is moving toward and compare its rest height to where the
+		-- kart's climb carries it next tick. On a steady ramp the ground ahead rises exactly as fast as
+		-- the climb (both = v*sin(slope)*dt), so they stay level -> NO detach mid-climb, no flicker. Only
+		-- when the ramp flattens/ends does the ahead-ground fall below the arc -> detach and inherit the
+		-- climb velocity for a real gravity arc. No held momentum, no launch formula, frame-consistent.
+		if prevGrounded then
+			local climbVY = (state.groundVel3D and state.groundVel3D.Y) or 0
+			local detach = false
+			if surface.footprintGroundY == nil then
+				detach = true -- no ground under the wheels this tick: drove off an edge/gap
+			elseif climbVY > BALLISTIC_MIN_VY then
+				local gv = state.groundVel3D or Vector3.zero
+				local horiz = Vector3.new(gv.X, 0, gv.Z)
+				local hmag = horiz.Magnitude
+				local dir = if hmag > 1e-3 then horiz / hmag else forwardFromYaw(state.velDirAngle)
+				local lookDist = math.max(hmag * dt, 2.5)
+				local lookX = state.position.X + dir.X * lookDist
+				local lookZ = state.position.Z + dir.Z * lookDist
+				local origin = Vector3.new(lookX, state.position.Y + 4, lookZ)
+				local ahead = workspace:Raycast(origin, Vector3.new(0, -(8 + restingYOffset), 0), rcParams)
+				local predictedY = state.position.Y + climbVY * dt
+				if ahead == nil then
+					detach = true -- nothing under the path ahead: launching off the lip
+				elseif not WallClassify.isWall(ahead.Normal, ahead.Instance) then
+					local nY = math.max(ahead.Normal.Y, 0.3)
+					local aheadRestY = ahead.Position.Y + restingYOffset / nY
+					detach = predictedY > aheadRestY + BALLISTIC_SKIN
+				end
+				-- else: a wall is ahead -> the collision sweep handles it; stay grounded.
+			end
+			if detach then
+				grounded = false
+				if climbVY > 0 then state.verticalVel = climbVY end -- carry real momentum into the arc
+				if state.debugOwn == true and DebugFlags.read("AIR_LOG") then
+					print(string.format("[AIR] DETACH tick=%d climbVY=%.1f posY=%.2f v=%.1f",
+						input.tick, climbVY, state.position.Y, state.velocity))
+				end
+			else
 				grounded = true
+			end
+		else
+			grounded = surface.onGround
+			-- Anti-recapture: a touch test is true for ~1.5 studs off the surface, so a weak launch (kart
+			-- barely above the ramp, still rising) would re-ground MID-ARC the moment gravity bled its
+			-- climb rate down -- then the crest detaches it again = the low-ramp up-down-up zitter. Commit
+			-- to the arc: stay airborne while the kart is rising AT ALL. Once it crests the apex
+			-- (verticalVel <= 0) the descent re-grounds normally (mirrors AirborneStep's landing gate), so
+			-- a real hop still lands exactly once and a big launch is unaffected.
+			if grounded and (state.verticalVel or 0) > 0 then
+				grounded = false
 			end
 		end
 	else
+		grounded = surface.onGround
+		-- Legacy hard-snap stick (Kart_SimSusp=false fallback).
 		local STICK_GROUND_THRESHOLD = 3.0
 		if not grounded and prevGrounded and surface.groundY ~= nil then
 			local kartGroundDelta = state.position.Y - (surface.groundY + restingYOffset)

@@ -27,6 +27,7 @@ local KartSkinConfig = require(ReplicatedStorage:WaitForChild("Config"):WaitForC
 local KartValidator = require(Kart:WaitForChild("Util"):WaitForChild("KartValidator"))
 local Types = require(Kart:WaitForChild("Types"))
 local MatchScene = require(Shared:WaitForChild("MatchScene"))
+local KartRegistry = require(script.Parent.Parent:WaitForChild("Registry"))
 
 local DEFAULT_KART_ID = "Default"
 local PROFILE_WAIT_TIMEOUT = 10
@@ -269,6 +270,11 @@ function Lifecycle.new(ctx: Context)
 		}
 		ctx.counters.nextCollisionId += 1
 		inst.octreeNode = ctx.collisionOctree:CreateNode(contactQueryPosition(state.position), overlapProbe)
+		-- Pose-broadcast routing id: the kart's unique collisionId as u16 (see kart.blink KartPose.Slot).
+		-- The spectator maps this back to the kart via the replicated PoseSlot attribute. Set here (in
+		-- buildKartInstance, before either caller parents) so it arrives atomically with the kart.
+		inst.poseSlot = inst.collisionId % 65536
+		inst.kartModel:SetAttribute("PoseSlot", inst.poseSlot)
 		return inst
 	end
 
@@ -319,6 +325,7 @@ function Lifecycle.new(ctx: Context)
 		local inst = ctx.karts[player]
 		if not inst then return end
 		ctx.karts[player] = nil
+		KartRegistry.unregister(inst)
 		-- Restore the humanoid mount zeroed so the player can walk once the kart is
 		-- gone. No-op if the character is gone (death/leave).
 		local character = player.Character
@@ -419,6 +426,7 @@ function Lifecycle.new(ctx: Context)
 		end
 
 		inst.player = player
+		inst.ownerUserId = player.UserId
 		inst.kartModel:SetAttribute("OwnerUserId", player.UserId)
 		-- Ability VFX read Skin_<abilityId> off the kart Model to pick a skin.
 		do
@@ -453,11 +461,21 @@ function Lifecycle.new(ctx: Context)
 			local matchId = player:GetAttribute("MatchId")
 			resolvedMatchId = if typeof(matchId) == "string" then matchId else ""
 			inst.kartModel:SetAttribute("MatchId", resolvedMatchId)
+			-- Cache on the inst so the pose broadcast (Net/Inbound) never re-reads the attribute on
+			-- the hot path. MatchId is set once here and never mutated in place, so it can't go stale
+			-- (a match change respawns the kart -> a fresh inst).
+			inst.matchId = resolvedMatchId
 		end
+		-- PoseOrigin: the anchor the broadcast quantizes position against (spawn point, inside the
+		-- map). Server encodes offsets from inst.poseOrigin; the spectator decodes with this same
+		-- replicated value. Set before parenting so it arrives atomically with the kart.
+		inst.poseOrigin = inst.state.position
+		inst.kartModel:SetAttribute("PoseOrigin", inst.state.position)
 		inst.kartModel.Parent = MatchScene.kartsFolder(resolvedMatchId) or ctx.kartsFolder
 		inst.spawnPart = spawnPart
 
 		ctx.karts[player] = inst
+		KartRegistry.register(inst)
 		rebuildServerCastFilters(inst)
 		refreshAllServerCastFilters(inst)
 
@@ -515,11 +533,15 @@ function Lifecycle.new(ctx: Context)
 			for k, v in attrs do
 				inst.kartModel:SetAttribute(k, v)
 			end
+			if typeof(attrs.OwnerUserId) == "number" then
+				inst.ownerUserId = attrs.OwnerUserId
+			end
 		end
 		local botMatchId = inst.kartModel:GetAttribute("MatchId")
 		inst.kartModel.Parent = MatchScene.kartsFolder(if typeof(botMatchId) == "string" then botMatchId else "")
 			or ctx.kartsFolder
 		botInsts[inst] = true
+		KartRegistry.register(inst)
 		rebuildServerCastFilters(inst)
 		refreshAllServerCastFilters(inst)
 		return inst
@@ -529,6 +551,7 @@ function Lifecycle.new(ctx: Context)
 	local function destroyBotKart(inst: KartInstanceLike)
 		if not inst then return end
 		botInsts[inst] = nil
+		KartRegistry.unregister(inst)
 		if inst.octreeNode then
 			inst.octreeNode:Destroy()
 			inst.octreeNode = nil

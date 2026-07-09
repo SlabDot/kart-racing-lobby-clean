@@ -195,7 +195,7 @@ local function rigMountCFrame(kart: Model, body: BasePart): CFrame
 	if seat and seat:IsA("Attachment") then
 		return seat.WorldCFrame
 	end
-	return Karts.mountCFrame(kart, "Rocket", "front") or body.CFrame * CFrame.new(0, 1.5, -3)
+	return Karts.mountCFrame(kart, "Rocket", "front") or (Karts.getCFrame(kart) or body.CFrame) * CFrame.new(0, 1.5, -3)
 end
 
 
@@ -312,7 +312,7 @@ local function muzzleCFrame(rig: Model?, body: BasePart): CFrame
 			return rig.PrimaryPart.CFrame
 		end
 	end
-	return body.CFrame * CFrame.new(0, 1.5, -3)
+	return (Karts.getCFrame(Karts.modelFromDescendant(body)) or body.CFrame) * CFrame.new(0, 1.5, -3)
 end
 
 -- Detonation reaction for a caught kart. Runs on the victim's own client only
@@ -324,10 +324,10 @@ local function blastKart(kart: Model, detonationPos: Vector3)
 	-- away from the blast. Momentum-preserving — no fling/tumble.
 	Effects.slow(kart, CONFIG.HitSlowFactor, CONFIG.HitSlowSeconds)
 	if CONFIG.HitShoveOutStudsSec > 0 or CONFIG.HitHopUpStudsSec > 0 then
-		local away = body.Position - detonationPos
+		local away = (Karts.getPos(kart) or body.Position) - detonationPos
 		local flat = Vector3.new(away.X, 0, away.Z)
 		if flat.Magnitude < 1e-3 then
-			flat = -body.CFrame.RightVector
+			flat = -(Karts.getCFrame(kart) or body.CFrame).RightVector
 		end
 		Effects.fling(kart, flat, CONFIG.HitShoveOutStudsSec, CONFIG.HitHopUpStudsSec)
 	end
@@ -390,7 +390,7 @@ local function noTargetDir(launcherKart: Model): Vector3
 	local body = Karts.getBody(launcherKart)
 	if not body then return Vector3.new(1, 0, 0) end
 	-- Kart fore/aft is the X axis: front = -X, behind = +RightVector.
-	local back = body.CFrame.RightVector
+	local back = (Karts.getCFrame(launcherKart) or body.CFrame).RightVector
 	local flat = Vector3.new(back.X, 0, back.Z)
 	if flat.Magnitude < 1e-3 then flat = back end
 	flat = flat.Unit
@@ -500,9 +500,9 @@ local function fireMissile(ownerId: number, launcherKart: Model, startCF: CFrame
 	-- the capped homing). No target -> a clean kart-relative direction (noTargetDir).
 	local dir = noTargetDir(launcherKart)
 	do
-		local tb = Karts.getBody(initialTarget)
+		local tb = Karts.getPos(initialTarget)
 		if tb then
-			local toTarget = tb.Position - pos
+			local toTarget = tb - pos
 			if toTarget.Magnitude > 1e-3 then dir = toTarget.Unit end
 		end
 	end
@@ -522,11 +522,8 @@ local function fireMissile(ownerId: number, launcherKart: Model, startCF: CFrame
 	-- Launch at >= the firing kart's speed so the rocket never lags it. "Speed" is the
 	-- server-published signed scalar kart speed; abs() for reverse. Applied along `dir`,
 	-- correct firing forward or backward.
-	local kartSpeed = 0
-	do
-		local sp = launcherKart:GetAttribute("Speed")
-		if typeof(sp) == "number" then kartSpeed = math.abs(sp) * CONFIG.InheritKartSpeedFactor end
-	end
+	-- getSpeed: sim state on the server, local Speed attr on the client (Speed is no longer replicated).
+	local kartSpeed = math.abs(Karts.getSpeed(launcherKart)) * CONFIG.InheritKartSpeedFactor
 	local speed = math.max(CONFIG.MissileStartSpeedStudsSec, kartSpeed)
 	-- Never let the cap pull the rocket BELOW its launch speed (a kart already
 	-- faster than MissileMaxSpeed still keeps its pace, just doesn't accelerate).
@@ -566,9 +563,9 @@ local function fireMissile(ownerId: number, launcherKart: Model, startCF: CFrame
 
 		-- Steer toward the biased aim point (capped turn rate so it arcs, leaving
 		-- room to dodge).
-		local targetBody = Karts.getBody(lockedKart)
-		if targetBody then
-			local want = (targetBody.Position + aimBias - pos)
+		local targetPos = Karts.getPos(lockedKart)
+		if targetPos then
+			local want = (targetPos + aimBias - pos)
 			if want.Magnitude > 1e-3 then
 				want = want.Unit
 				local maxTurn = math.rad(CONFIG.MissileTurnRateDeg) * dt
@@ -598,7 +595,7 @@ local function fireMissile(ownerId: number, launcherKart: Model, startCF: CFrame
 
 		-- Proximity fuse: explode near any opponent, not just the locked one.
 		for _, opp in Karts.opponents(ownerId) do
-			if (opp.body.Position - pos).Magnitude <= CONFIG.ProximityFuseStuds then
+			if (opp.pos - pos).Magnitude <= CONFIG.ProximityFuseStuds then
 				finish(pos)
 				return
 			end
@@ -606,8 +603,8 @@ local function fireMissile(ownerId: number, launcherKart: Model, startCF: CFrame
 
 		-- Graze fuse: near its target, detonate at closest approach (when distance
 		-- starts growing). Pops a near miss without orbiting a dodging kart forever.
-		if targetBody then
-			local d = (targetBody.Position - pos).Magnitude
+		if targetPos then
+			local d = (targetPos - pos).Magnitude
 			if d <= CONFIG.ArmingDistanceStuds and d > prevTargetDist then
 				finish(pos)
 				return
@@ -741,9 +738,9 @@ local function fireClusterRocket(ownerId: number, launcherKart: Model, startCF: 
 	-- direction (not the sideways muzzle attachment).
 	local launchDir = noTargetDir(launcherKart)
 	do
-		local tb = Karts.getBody(targetKart)
+		local tb = Karts.getPos(targetKart)
 		if tb then
-			local flat = Vector3.new(tb.Position.X - pos.X, 0, tb.Position.Z - pos.Z)
+			local flat = Vector3.new(tb.X - pos.X, 0, tb.Z - pos.Z)
 			if flat.Magnitude > 1e-3 then launchDir = flat.Unit end
 		end
 	end
@@ -762,7 +759,7 @@ local function fireClusterRocket(ownerId: number, launcherKart: Model, startCF: 
 		-- there aren't enough). Real homing rockets from the burst.
 		local opps = Karts.opponents(ownerId)
 		table.sort(opps, function(a, b)
-			return (a.body.Position - atPos).Magnitude < (b.body.Position - atPos).Magnitude
+			return (a.pos - atPos).Magnitude < (b.pos - atPos).Magnitude
 		end)
 		local launchCF = CFrame.new(atPos + Vector3.new(0, 1, 0))
 		for i = 1, CONFIG.ClusterSubCount do
@@ -780,16 +777,16 @@ local function fireClusterRocket(ownerId: number, launcherKart: Model, startCF: 
 
 		-- Cruiser homing: with a target, bend horizontal velocity toward it (gravity
 		-- owns Y, so it dives on) and burst on contact. No target = a ballistic lob.
-		local tb = Karts.getBody(lockedTarget)
+		local tb = Karts.getPos(lockedTarget)
 		if Karts.isAlive(lockedTarget) and tb then
-			local flat = Vector3.new(tb.Position.X - pos.X, 0, tb.Position.Z - pos.Z)
+			local flat = Vector3.new(tb.X - pos.X, 0, tb.Z - pos.Z)
 			if flat.Magnitude > 1e-3 then
 				local desired = flat.Unit * CONFIG.ClusterLaunchSpeedStudsSec
 				local curH = Vector3.new(vel.X, 0, vel.Z)
 				local newH = curH:Lerp(desired, math.clamp(CONFIG.ClusterHomeRate * dt, 0, 1))
 				vel = Vector3.new(newH.X, vel.Y, newH.Z)
 			end
-			if (tb.Position - pos).Magnitude <= CONFIG.ClusterHitRadiusStuds then
+			if (tb - pos).Magnitude <= CONFIG.ClusterHitRadiusStuds then
 				burst(pos)
 				return
 			end
@@ -965,7 +962,7 @@ local function armLauncher(ownerId: number, launcherKart: Model, rig: Model, bod
 			local vel = Vector3.new(0, CONFIG.BailUpStudsSec, 0)
 			-- Kart forward is -Body.RightVector, so +RightVector shoves the gunner
 			-- out behind the kart.
-			local back = body.CFrame.RightVector
+			local back = (Karts.getCFrame(launcherKart) or body.CFrame).RightVector
 			local flat = Vector3.new(back.X, 0, back.Z)
 			if flat.Magnitude > 1e-3 then
 				vel += flat.Unit * CONFIG.BailOutStudsSec

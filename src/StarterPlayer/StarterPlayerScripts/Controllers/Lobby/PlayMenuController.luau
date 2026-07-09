@@ -199,10 +199,12 @@ function PlayMenuController:Init()
 		warn("[PlayMenuController] PlayerGui.PlayMenu missing; Play menu disabled")
 		return
 	end
+	-- OpenButton is optional: the lobby PLAY button now lives on RematchBarController's Play frame,
+	-- which calls PlayMenuController.Open(). Only the Panel is required.
 	openButton = gui:FindFirstChild("OpenButton", true) :: GuiButton?
 	panel = gui:FindFirstChild("Panel", true) :: Frame?
-	if not (openButton and panel) then
-		warn("[PlayMenuController] PlayMenu is missing OpenButton / Panel; Play menu disabled")
+	if not panel then
+		warn("[PlayMenuController] PlayMenu is missing Panel; Play menu disabled")
 		return
 	end
 
@@ -239,12 +241,14 @@ function PlayMenuController:Init()
 end
 
 function PlayMenuController:Start()
-	if not (openButton and panel) then
+	if not panel then
 		return
 	end
 
-	UIAnim.bindButton(openButton)
-	openButton.Activated:Connect(openPanel)
+	if openButton then
+		UIAnim.bindButton(openButton)
+		openButton.Activated:Connect(openPanel)
+	end
 
 	if globalButton then
 		UIAnim.bindButton(globalButton)

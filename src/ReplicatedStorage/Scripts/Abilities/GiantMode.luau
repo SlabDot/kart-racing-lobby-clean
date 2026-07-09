@@ -58,7 +58,7 @@ local function startPushWatcher(giantOwnerId: number)
 		local myBody = Karts.getBody(myKart)
 		if not (giantBody and myKart and myBody) then return end
 
-		local away = myBody.Position - giantBody.Position
+		local away = (Karts.getPos(myKart) or myBody.Position) - (Karts.getPos(giant) or giantBody.Position)
 		local flat = Vector3.new(away.X, 0, away.Z)
 		if flat.Magnitude <= CONFIG.PushRadiusStuds * GIANT_SCALE then
 			nextPush = t + CONFIG.PushIntervalSec
@@ -131,7 +131,7 @@ return Runtime.compile({
 		local charToken: number? = if character then Scale.nextToken(character, TOKEN_ATTR) else nil
 
 		if body then
-			Assets.burstVFX("GiantMode", "PopUp", body.CFrame, skin)
+			Assets.burstVFX("GiantMode", "PopUp", Karts.getCFrame(kart) or body.CFrame, skin)
 			Assets.playSound("GiantMode", "Grow", body, 0.8, skin)
 		end
 
@@ -162,7 +162,7 @@ return Runtime.compile({
 			task.delay(TRANSITION_OUT, function()
 				local now = Karts.getBody(kart)
 				if not now then return end
-				Assets.burstVFX("GiantMode", "PopUp", now.CFrame, skin)
+				Assets.burstVFX("GiantMode", "PopUp", Karts.getCFrame(kart) or now.CFrame, skin)
 				Assets.playSound("GiantMode", "Shrink", now, 0.6, skin)
 			end)
 		end)

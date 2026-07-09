@@ -104,10 +104,12 @@ return Runtime.compile({
 	Steps = {},
 
 	OnActivated = function(ownerId: number, _abilityId: string, kartModel: Model?)
-		local kart, body = Karts.onActivatedSetup(ownerId, kartModel)
-		if not kart or not body then return end
+		local kart = Karts.onActivatedSetup(ownerId, kartModel)
+		if not kart then return end
 
-		local behind = body.CFrame.RightVector
+		local cf = Karts.getCFrame(kart)
+		if not cf then return end
+		local behind = cf.RightVector
 		local behindFlat = Vector3.new(behind.X, 0, behind.Z)
 		if behindFlat.Magnitude < 0.01 then behindFlat = Vector3.new(0, 0, -1) end
 		behindFlat = behindFlat.Unit
@@ -178,7 +180,7 @@ return Runtime.compile({
 
 		-- Rise distance = wall height, so it starts fully underground and sinks fully on retract.
 		local riseDist = primary.Size.Y
-		local centerPos = body.Position + behindFlat * CONFIG.SpawnBehind + Vector3.new(0, CONFIG.WallRise, 0)
+		local centerPos = cf.Position + behindFlat * CONFIG.SpawnBehind + Vector3.new(0, CONFIG.WallRise, 0)
 		local finalCFrame = CFrame.lookAt(centerPos, centerPos + behindFlat)
 		local startCFrame = finalCFrame - Vector3.new(0, riseDist, 0)
 
