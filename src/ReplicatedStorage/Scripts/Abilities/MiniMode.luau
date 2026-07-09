@@ -74,7 +74,7 @@ return Runtime.compile({
 		local charToken: number? = if character then Scale.nextToken(character, TOKEN_ATTR) else nil
 
 		if body then
-			Assets.burstVFX("MiniMode", "PopUp", body.CFrame, skin)
+			Assets.burstVFX("MiniMode", "PopUp", Karts.getCFrame(kart) or body.CFrame, skin)
 			Assets.playSound("MiniMode", "Shrink", body, 0.7, skin)
 		end
 
@@ -103,7 +103,7 @@ return Runtime.compile({
 			task.delay(TRANSITION_OUT, function()
 				local now = Karts.getBody(kart)
 				if not now then return end
-				Assets.burstVFX("MiniMode", "PopUp", now.CFrame, skin)
+				Assets.burstVFX("MiniMode", "PopUp", Karts.getCFrame(kart) or now.CFrame, skin)
 				Assets.playSound("MiniMode", "Grow", now, 0.7, skin)
 			end)
 		end)

@@ -63,6 +63,13 @@ local TILT_TAU = 0.1
 -- kart doesn't tilt fast enough going up a ramp"). Tune ramp responsiveness via Kart_SuspFrequency,
 -- not this. Raw per-tick normal (simSusp off) still keeps the heavier TILT_TAU.
 local TILT_TAU_CLEAN = 0.025
+-- Grounded<->airborne is a real tilt discontinuity (surface lean -> level -> new surface lean), so the
+-- fast clean tau SNAPS it. Ease the transitions instead: on takeoff let the nose settle to level over the
+-- arc; after touchdown ease into the landing surface for a short window. Steady grounded driving still
+-- uses the responsive clean tau, so ramp tilt tracks 1:1 (no re-lag going up a ramp).
+local TILT_AIR_TAU = 0.18
+local TILT_LAND_TAU = 0.12
+local TILT_LAND_SETTLE = 0.22
 local MAX_TILT_RAD = math.rad(60)
 
 -- How much the chassis leans to MATCH the ground slope. MUST be 1.0: the sim rides the body at
@@ -111,6 +118,10 @@ local BALLOON_ROCK_FREQ_A = 0.55
 local BALLOON_ROCK_FREQ_B = 0.8
 local BALLOON_BANK_PER_YAWRATE = 0.45
 local BALLOON_BANK_MAX_RAD = math.rad(18)
+-- yawRate differentiates state.yaw, which only advances on 60Hz sim ticks (in bursts). Read per render
+-- frame it beats 0<->2x, so the bank below (roll) vibrated the kart left/right when turning on a balloon.
+-- Low-pass to the true mean rate; the bank is cosmetic so this onset lag is imperceptible.
+local BALLOON_BANK_TAU = 0.08
 local BALLOON_VPITCH_PER_SPEED = math.rad(0.4)
 local BALLOON_VPITCH_MAX_RAD = math.rad(14)
 
@@ -184,7 +195,10 @@ function ChassisTilt.attach(kartModel: Model, state: Types.KartState, getBasePos
 
 	local currentTiltX = 0
 	local currentTiltZ = 0
+	local prevOnGround = state.onGround
+	local landClock = -math.huge
 	local prevYaw = state.yaw
+	local smoothYawRate = 0
 	local smVelLag = state.velocity
 	local smAccelPitch = 0
 	local revBlend = 0
@@ -346,6 +360,9 @@ function ChassisTilt.attach(kartModel: Model, state: Types.KartState, getBasePos
 		end
 		prevYaw = state.yaw
 		local yawRate = if dt > 1e-4 then dYaw / dt else 0
+		-- Smooth the per-frame differentiated yaw rate (it beats on bursty 60Hz sim ticks) before it
+		-- drives the balloon bank, else the roll vibrates left/right while turning. See BALLOON_BANK_TAU.
+		smoothYawRate = smoothYawRate + (yawRate - smoothYawRate) * alphaFn(dt, BALLOON_BANK_TAU)
 
 		local targetTiltX: number
 		local targetTiltZ: number
@@ -356,7 +373,7 @@ function ChassisTilt.attach(kartModel: Model, state: Types.KartState, getBasePos
 			local now = os.clock()
 			local rockPitch = math.sin(now * BALLOON_ROCK_FREQ_A * TWO_PI) * BALLOON_ROCK_PITCH_RAD
 			local rockRoll = math.sin(now * BALLOON_ROCK_FREQ_B * TWO_PI + 1.0) * BALLOON_ROCK_ROLL_RAD
-			local bank = math.clamp(yawRate * BALLOON_BANK_PER_YAWRATE, -BALLOON_BANK_MAX_RAD, BALLOON_BANK_MAX_RAD)
+			local bank = math.clamp(smoothYawRate * BALLOON_BANK_PER_YAWRATE, -BALLOON_BANK_MAX_RAD, BALLOON_BANK_MAX_RAD)
 			local vVel = state.verticalVel or 0
 			local vPitch = math.clamp(-vVel * BALLOON_VPITCH_PER_SPEED, -BALLOON_VPITCH_MAX_RAD, BALLOON_VPITCH_MAX_RAD)
 			targetTiltZ = BALLOON_TILT_RAD + rockPitch + vPitch
@@ -378,7 +395,24 @@ function ChassisTilt.attach(kartModel: Model, state: Types.KartState, getBasePos
 			targetTiltZ = 0
 		end
 
-		local a = alphaFn(dt, if state.simSusp then TILT_TAU_CLEAN else TILT_TAU)
+		-- Snap-free grounded<->air: slow tau on the transition (settle to level over the arc on takeoff,
+		-- ease into the surface just after landing), fast clean tau for steady grounded driving.
+		if prevOnGround and not state.onGround then
+			-- took off; landClock stays stale so airborne uses TILT_AIR_TAU
+		elseif not prevOnGround and state.onGround then
+			landClock = now
+		end
+		prevOnGround = state.onGround
+		local tiltTau
+		if not state.onGround then
+			tiltTau = TILT_AIR_TAU
+		elseif now - landClock < TILT_LAND_SETTLE then
+			tiltTau = TILT_LAND_TAU
+		else
+			tiltTau = if state.simSusp then TILT_TAU_CLEAN else TILT_TAU
+		end
+
+		local a = alphaFn(dt, tiltTau)
 		currentTiltX = currentTiltX + (targetTiltX - currentTiltX) * a
 		currentTiltZ = currentTiltZ + (targetTiltZ - currentTiltZ) * a
 

@@ -161,12 +161,13 @@ return {
 		local actBody = Karts.getBody(activator)
 		if not actBody then return end
 
-		local targetBodies: { BasePart } = {}
+		type Target = { kart: Model, body: BasePart }
+		local targets: { Target } = {}
 		for _, kart in readTargetKarts(activator) do
 			local b = Karts.getBody(kart)
-			if b then table.insert(targetBodies, b) end
+			if b then table.insert(targets, { kart = kart, body = b }) end
 		end
-		if #targetBodies == 0 then return end
+		if #targets == 0 then return end
 
 		local scope = Scope.new()
 		local saucer, _hull = buildSaucer()
@@ -175,7 +176,7 @@ return {
 
 		local beams: { BasePart } = {}
 		local rings: { BasePart } = {}
-		for i = 1, #targetBodies do
+		for i = 1, #targets do
 			local beam = newPart("Beam" .. i, Vector3.new(CONFIG.BeamWidth, CONFIG.BeamWidth, 1), CONFIG.BeamColor, CONFIG.BeamTransparency)
 			beam.Parent = MatchScene.localVfxParent()
 			scope:Add(beam)
@@ -189,7 +190,7 @@ return {
 		end
 
 		-- Spawn high over the activator, then fly to the targets.
-		local ufoPos = actBody.Position + Vector3.new(0, CONFIG.SpawnHeight, 0)
+		local ufoPos = (Karts.getPos(activator) or actBody.Position) + Vector3.new(0, CONFIG.SpawnHeight, 0)
 		local spin = 0
 
 		Assets.playSound("UFO", "Hum", saucer.PrimaryPart, 0.6)
@@ -203,9 +204,10 @@ return {
 			-- Hover over the centroid of the still-present targets.
 			local sum = Vector3.zero
 			local live = 0
-			for _, b in targetBodies do
-				if b.Parent then
-					sum += b.Position
+			for _, t in targets do
+				local p = if t.body.Parent then Karts.getPos(t.kart) else nil
+				if p then
+					sum += p
 					live += 1
 				end
 			end
@@ -216,11 +218,11 @@ return {
 			spin += CONFIG.SpinRad * dt
 			poseSaucer(saucer, ufoPos, spin)
 
-			for i, b in targetBodies do
+			for i, t in targets do
 				local beam, ring = beams[i], rings[i]
 				if not (beam and ring) then continue end
-				if b.Parent then
-					local c = b.Position
+				local c = if t.body.Parent then Karts.getPos(t.kart) else nil
+				if c then
 					local len = math.max(0.2, (ufoPos - c).Magnitude)
 					beam.Size = Vector3.new(CONFIG.BeamWidth, CONFIG.BeamWidth, len)
 					beam.CFrame = CFrame.lookAt((ufoPos + c) * 0.5, c)

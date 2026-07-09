@@ -32,8 +32,10 @@ local CONFIG = {
 
 -- Throat offset behind + above the body. Karts drive along body-local -X, so the REAR
 -- is +RightVector (LookVector is the SIDE).
-local function holePosition(body: BasePart): Vector3
-	return body.Position + body.CFrame.RightVector * CONFIG.HoleBehindStuds + Vector3.new(0, CONFIG.HoleLiftStuds, 0)
+local function holePosition(kart: Model?): Vector3?
+	local cf = Karts.getCFrame(kart)
+	if not cf then return nil end
+	return cf.Position + cf.RightVector * CONFIG.HoleBehindStuds + Vector3.new(0, CONFIG.HoleLiftStuds, 0)
 end
 
 -- Toggle every emitter/light in a rig (they ship disabled). Highlights left untouched.
@@ -100,9 +102,8 @@ return Runtime.compile({
 
 	OnServerActivated = function(ownerId: number)
 		local activator = Karts.findByOwner(ownerId)
-		local body = Karts.getBody(activator)
-		if not body then return end
-		local holePos = holePosition(body)
+		local holePos = holePosition(activator)
+		if not holePos then return end
 
 		for _, opp in Karts.opponents(ownerId) do
 			Effects.singularity(opp.kart, holePos, CONFIG.SuctionDuration)
@@ -112,7 +113,7 @@ return Runtime.compile({
 			for _, opp in Karts.opponents(ownerId) do
 				if not opp.body.Parent then continue end
 				Effects.clear(opp.kart, "Vortex")
-				local away = opp.body.Position - holePos
+				local away = (Karts.getPos(opp.kart) or opp.body.Position) - holePos
 				local flat = Vector3.new(away.X, 0, away.Z)
 				if flat.Magnitude > CONFIG.LaunchRadius then continue end
 				local dir = if flat.Magnitude > 1e-3 then flat.Unit else Vector3.new(1, 0, 0)
@@ -123,12 +124,11 @@ return Runtime.compile({
 
 	OnActivated = function(ownerId: number, _abilityId: string, kartModel: Model?)
 		local activator = kartModel or Karts.findByOwner(ownerId)
-		local body = Karts.getBody(activator)
-		if not body then return end
+		local holePos = holePosition(activator)
+		if not holePos then return end
 
 		local skinId = Karts.getSkin(activator, ABILITY_ID)
 		local scope = Scope.new()
-		local holePos = holePosition(body)
 
 		local spawned: { Instance } = {}
 
@@ -239,7 +239,7 @@ return Runtime.compile({
 			scope:Connect(RunService.RenderStepped, function()
 				local myBody = Karts.getBody(localKart)
 				if not myBody then return end
-				local d = (myBody.Position - holePos).Magnitude
+				local d = ((Karts.getPos(localKart) or myBody.Position) - holePos).Magnitude
 				local t = 1 - math.clamp(d / CONFIG.DistortRadius, 0, 1)
 				-- Skip the property + attribute writes when the distortion hasn't meaningfully moved (far
 				-- from the hole, or stationary), so we're not re-stamping identical values every frame.

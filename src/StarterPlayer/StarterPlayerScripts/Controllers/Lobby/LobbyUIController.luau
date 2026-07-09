@@ -274,14 +274,12 @@ local function showBackpack()
 	BackpackController.Open()
 end
 
--- The Karts button opens the garage (KartShowcaseController), which owns the CarFrame HUD.
 local function showKarts()
 	BackpackController.Close()
 	if shopFrame.Visible then
 		UIAnim.sinkOut(shopFrame)
 	end
-	KartShowcaseController.Open()
-	InteractionController.suppress()
+	KartShowcaseController.OpenTo("karts")
 end
 
 local function closePanels()
@@ -291,12 +289,6 @@ local function closePanels()
 		UIAnim.sinkOut(shopFrame)
 	end
 	InteractionController.notifyClosed()
-end
-
--- The task strip is always on; the Tasks button just closes any open panel and re-pops it.
-local function focusTasks()
-	closePanels()
-	UIAnim.popIn(tasksFrame.TaskHolder)
 end
 
 -- HOTBAR --------------------------------------------------------------------
@@ -315,7 +307,9 @@ local function wireHotbar()
 		Shop = function() showShop("shop") end,
 		Backpack = showBackpack,
 		Karts = showKarts,
-		Tasks = focusTasks,
+		-- The detailed QUESTS panel (TasksPanelController, authored Tasks ScreenGui) owns this
+		-- button's open now; here we only close any other open panel when it's pressed.
+		Tasks = closePanels,
 	}
 	for name, fn in map do
 		local btn = hotbarButton(name)

@@ -33,8 +33,7 @@ local AbilityConfigs = require(ReplicatedStorage.Scripts.Abilities)
 
 local KartService = require(ServerScriptService.Services.KartService.Main)
 local MapService = require(ServerScriptService.Services.Map.MapService)
-local PoseRelevance = require(ServerScriptService.Services.KartService.Net.PoseRelevance)
-local Net = require(ReplicatedStorage:WaitForChild("Net"))
+local PoseBatcher = require(ServerScriptService.Services.KartService.Net.PoseBatcher)
 local RoadPath = require(script.Parent.RoadPath)
 
 local BotDriver = {}
@@ -361,19 +360,6 @@ local function stepBot(b: Bot)
 	Effects.apply(state, inst.kartModel, inst.stats)
 end
 
--- Broadcast a bot pose only to clients that can render it: same-layer racers/spectators (FireList),
--- or everyone when free-roam (matchId "", FireAll). Uses the shared PoseRelevance registry so
--- membership is cached, not re-read off every player per packet; FireList serializes the Blink buffer
--- once then fans out.
-local function fireRelevant(matchId: string, pose: any)
-	local recipients = PoseRelevance.recipients(matchId)
-	if recipients == nil then
-		Net.KartPoseBroadcast.FireAll(pose)
-	else
-		Net.KartPoseBroadcast.FireList(recipients, pose)
-	end
-end
-
 -- Per-Heartbeat pose write + throttled stream, after all of this frame's substeps.
 local function writeBot(b: Bot, now: number)
 	local inst = b.inst
@@ -382,14 +368,24 @@ local function writeBot(b: Bot, now: number)
 	end
 	local state = inst.state
 
-	-- Authoritative pose write (yaw-only), same as Inbound does for a human driver.
+	-- Physical Body NOT written per-tick (see Inbound): it auto-replicated to every client for nothing.
+	-- Server readers use inst.state via KartRegistry / the Karts.getPos provider. DEFAULT-OFF rollback
+	-- gate: set workspace Kart_ServerWriteBody=true to restore the old anchored write.
 	local model = inst.kartModel
-	model:PivotTo(CFrame.new(state.position) * CFrame.fromOrientation(0, state.yaw, 0))
-	model:SetAttribute("Drifting", state.drift)
-	model:SetAttribute("OnGround", state.onGround)
-	model:SetAttribute("BoostActive", state.boostTimer > 0)
-	model:SetAttribute("Speed", math.round(state.velocity)) -- rounded: see Inbound (no-op if unchanged)
-	model:SetAttribute("DriftTier", state.driftTier)
+	if workspace:GetAttribute("Kart_ServerWriteBody") == true then
+		inst.rootPart.CFrame = CFrame.new(state.position) * CFrame.fromOrientation(0, state.yaw, 0)
+	end
+	-- Effect-sync attributes. DEBUG GATE: Kart_ReplicateAttrs=false skips them (measure attr share).
+	if workspace:GetAttribute("Kart_ReplicateAttrs") ~= false then
+		model:SetAttribute("Drifting", state.drift)
+		model:SetAttribute("OnGround", state.onGround)
+		model:SetAttribute("BoostActive", state.boostTimer > 0)
+		-- DriftTier rides the pose broadcast below (see Inbound), not a global reliable attribute.
+	end
+	-- Speed no longer replicated (see Inbound) -- it was the recv hog. DEFAULT-OFF rollback gate.
+	if workspace:GetAttribute("Kart_ReplicateSpeed") == true then
+		model:SetAttribute("Speed", math.round(state.velocity)) -- rounded: no-op if unchanged
+	end
 
 	-- Stream pose so every client's RemoteKartView interpolates it (same Blink KartPose the human
 	-- driver's client produces via KartService/Net/Inbound). Match bots throttle to BROADCAST_HZ.
@@ -410,18 +406,24 @@ local function writeBot(b: Bot, now: number)
 		b.lastSend = now
 		shouldSend = true
 	end
-	if shouldSend then
-		b.seq += 1
+	-- SUB-GATE to pinpoint the pose hog: Kart_PoseDummies = parked training dummies (enqueue every
+	-- moved frame; the PoseBatcher flush caps the wire rate) vs Kart_PoseBots = match bots.
+	local subGate = if b.home ~= nil then "Kart_PoseDummies" else "Kart_PoseBots"
+	if shouldSend
+		and workspace:GetAttribute("Kart_PoseBroadcast") ~= false
+		and workspace:GetAttribute(subGate) ~= false then
 		local px, py, pz = MathUtil.encodePoseOffset(state.position, inst.poseOrigin)
-		fireRelevant(b.layer or "", {
-			Owner = b.ownerId,
-			PosX = px,
-			PosY = py,
-			PosZ = pz,
-			Yaw = state.yaw,
-			Collided = state.collidedThisTick,
-			Seq = b.seq,
-			SendTime = now,
+		-- Enqueue; PoseBatcher flushes one packed batch per layer at the rebroadcast rate. That flush
+		-- rate also caps this dummy every-moved-frame stream for free (latest-wins per slot).
+		PoseBatcher.enqueue(b.layer or "", {
+			slot = inst.poseSlot,
+			px = px,
+			py = py,
+			pz = pz,
+			yaw = state.yaw,
+			collided = state.collidedThisTick,
+			driftTier = state.driftTier,
+			recvT = workspace:GetServerTimeNow(),
 		})
 	end
 end

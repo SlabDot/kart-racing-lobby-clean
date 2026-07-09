@@ -104,10 +104,11 @@ local function magnetMountCFrame(kart: Model, body: BasePart): CFrame
 		baseCF = mcf * rot
 		fwd, up, right = mcf.RightVector, mcf.UpVector, mcf.ZVector
 	else
-		baseCF = body.CFrame
+		local cf = Karts.getCFrame(kart) or body.CFrame
+		baseCF = cf
 			* CFrame.new(CONFIG.MagnetSideStuds, CONFIG.MagnetHeightStuds, -CONFIG.MagnetForwardStuds)
 			* rot
-		fwd, up, right = -body.CFrame.RightVector, body.CFrame.UpVector, body.CFrame.LookVector
+		fwd, up, right = -cf.RightVector, cf.UpVector, cf.LookVector
 	end
 	return baseCF
 		+ fwd * CONFIG.MountOffsetForwardStuds

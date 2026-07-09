@@ -197,7 +197,7 @@ return Runtime.compile({
 		if not kart or not body then return end
 
 		local skinId = Karts.getSkin(kart, "Jump")
-		local groundPos = body.Position - Vector3.new(0, 1.5, 0)
+		local groundPos = (Karts.getPos(kart) or body.Position) - Vector3.new(0, 1.5, 0)
 
 		-- Authored VFX only — quick airboost at the launch (same effect as the balloon's, one fast burst).
 		Assets.spawnVFX("Jump", "Air Up Effect", workspace, CFrame.new(groundPos), 1.0, skinId)

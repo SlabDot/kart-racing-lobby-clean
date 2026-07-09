@@ -20,9 +20,9 @@ return {
 	Config = CONFIG,
 
 	CanActivate = function(ownerId: number): (boolean, string?)
-		local body = Karts.getBody(Karts.findByOwner(ownerId))
-		if not body then return false, "no-kart" end
-		if #Karts.opponentsInRadius(body.Position, ownerId, CONFIG.Radius) == 0 then
+		local pos = Karts.getPos(Karts.findByOwner(ownerId))
+		if not pos then return false, "no-kart" end
+		if #Karts.opponentsInRadius(pos, ownerId, CONFIG.Radius) == 0 then
 			return false, "no-target"
 		end
 		return true
@@ -31,9 +31,9 @@ return {
 	-- Force-cast: victim is the engine; everyone near them pulls behind them, not the admin.
 	OnServerActivated = function(ownerId: number, ctx: Karts.ForceCtx?)
 		local engineId = if ctx and ctx.forcedVictimId then ctx.forcedVictimId else ownerId
-		local body = Karts.getBody(Karts.findByOwner(engineId))
-		if not body then return end
-		for _, opp in Karts.opponentsInRadius(body.Position, engineId, CONFIG.Radius) do
+		local pos = Karts.getPos(Karts.findByOwner(engineId))
+		if not pos then return end
+		for _, opp in Karts.opponentsInRadius(pos, engineId, CONFIG.Radius) do
 			Effects.pull(opp.kart, engineId, "park-behind", CONFIG.Duration)
 		end
 	end,

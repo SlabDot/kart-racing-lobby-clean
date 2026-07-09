@@ -78,12 +78,14 @@ return Runtime.compile({
 
 	-- slow is victim-self-stamped each tick inside the radius (NOT a server status)
 	OnActivated = function(ownerId: number, _abilityId: string, kartModel: Model?)
-		local kart, body = Karts.onActivatedSetup(ownerId, kartModel)
-		if not kart or not body then return end
+		local kart = Karts.onActivatedSetup(ownerId, kartModel)
+		if not kart then return end
+		local kartCF = Karts.getCFrame(kart)
+		if not kartCF then return end
 
 		local centerCFrame = Karts.mountCFrame(kart, "SmokeScreen", "back", CFrame.new(0, 0.5, 10))
-			or body.CFrame * CFrame.new(0, 0.5, 10)
-		local rightVec = body.CFrame.RightVector
+			or kartCF * CFrame.new(0, 0.5, 10)
+		local rightVec = kartCF.RightVector
 
 		local cloud = Instance.new("Part")
 		cloud.Name = "SmokeScreenCloud"
@@ -138,7 +140,7 @@ return Runtime.compile({
 				return
 			end
 			if os.clock() > emitDeadline then return end
-			if (localBody.Position - cloud.Position).Magnitude > CLOUD_RADIUS then return end
+			if ((Karts.getPos(localKart) or localBody.Position) - cloud.Position).Magnitude > CLOUD_RADIUS then return end
 
 			slowAccum += dt
 			if slowAccum >= SLOW_RESTAMP then

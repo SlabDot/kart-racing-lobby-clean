@@ -9,9 +9,7 @@ local MathUtil = S.MathUtil
 local Wallcast = S.Wallcast
 local WallProbe = S.WallProbe
 local Steering = S.Steering
-local CollectionService = S.CollectionService
 local DebugFlags = S.DebugFlags
-local RAMP_TAG = S.RAMP_TAG
 local SPIN_STEER_MULT = S.SPIN_STEER_MULT
 local ACCEL_LAUNCH_MULT = S.ACCEL_LAUNCH_MULT
 local ACCEL_TOP_MULT = S.ACCEL_TOP_MULT
@@ -504,6 +502,10 @@ function GroundedStep.run(state, input, surface, stats, dt, world, ctx): boolean
 	local rampForward = forwardForVelocity - gn * forwardForVelocity:Dot(gn)
 	rampForward = if rampForward.Magnitude > 1e-4 then rampForward.Unit else forwardForVelocity
 	state.velocity = totalMove:Dot(rampForward) / dt
+	-- True 3D along-surface velocity for a physical ramp launch: velocity along the ramp-tilted
+	-- motion dir, whose Y is the real climb rate. Captured every grounded tick so the takeoff uses
+	-- the last SOLID on-ramp value (a tick before the ambiguous crest), not the transition normal.
+	state.groundVel3D = rampForward * state.velocity
 	state.verticalVel = 0
 	state.airHorizontalVel = nil
 
@@ -635,6 +637,8 @@ function GroundedStep.run(state, input, surface, stats, dt, world, ctx): boolean
 			local sumFy, pitchTorque, rollTorque = 0, 0, 0
 			local nSup = 0
 			local maxTravelSeen, maxFmagSeen = 0, 0 -- diagnostics only
+			local dbgTravel: { number } = { 0, 0, 0, 0 } -- [WHEEL] log capture
+			local dbgForce: { number } = { 0, 0, 0, 0 }
 			for i = 1, 4 do
 				local gi = g[i]
 				if gi ~= nil then
@@ -650,12 +654,14 @@ function GroundedStep.run(state, input, surface, stats, dt, world, ctx): boolean
 					local mountY = state.chassisY + state.chassisPitch * Lx[i] + state.chassisRoll * Wz[i]
 					local yDown = bodyUpY * (mountY - gi)
 					local travel = maxTravel - yDown -- + = compressed; <= 0 -> wheel hangs, no force
+					dbgTravel[i] = travel
 					if travel > maxTravelSeen then maxTravelSeen = travel end
 					if travel > 0 then
 						local mountVelY = state.chassisYVel + state.chassisPitchVel * Lx[i]
 							+ state.chassisRollVel * Wz[i] - groundVel
 						local fMag = math.max(0, stiff * travel - damp * bodyUpY * mountVelY) -- push-only
 						fMag = math.min(fMag, maxForce) -- MKW clamp: no detonation off a far/step contact
+						dbgForce[i] = fMag
 						if fMag > maxFmagSeen then maxFmagSeen = fMag end
 						if fMag > 0 then
 							sumFy += fMag * bodyUpY -- vertical component -> heave
@@ -672,7 +678,19 @@ function GroundedStep.run(state, input, surface, stats, dt, world, ctx): boolean
 			-- -loadG heave keeps sinking chassisY -- the "runs away off a ramp edge" case in the logs. So
 			-- gate the whole wrench (heave + tilt + rails) on support: full model at nSup>=2, else the
 			-- suspension goes inert and eases the tilt back to level, letting the airborne step own the fall.
+			-- Debounce partial support: only treat a hanging wheel as a real edge after it PERSISTS, so brief
+			-- ramp-entry / descent wheel-lifts (a few ticks of nSup<4) don't toggle the cap = the corner jitter.
+			if nSup < 4 then state.partialTicks = (state.partialTicks or 0) + 1 else state.partialTicks = 0 end
+			local partialActive = (state.partialTicks or 0) >= readSuspNum("Kart_SuspPartialHoldTicks", 6)
 			local stabilize = readSuspNum("Kart_SuspStabilize", stats.SuspStabilize)
+			-- Rigid-kart leveling: while a corner hangs (nSup < 4) the tilt toward the gap is a soft-spring
+			-- artifact -- a real kart on 3 wheels sits ~level on the supported plane. Left alone the body
+			-- rolls so far into the drop it PIVOTS on the edge and lifts the opposite wheels off. Pull the
+			-- attitude hard toward level while unsupported so a dropped wheel is a slight dip, the far wheels
+			-- stay planted, and it only tips once it truly falls (nSup < 2). Full 4-wheel support is untouched.
+			if partialActive then
+				stabilize = stabilize * readSuspNum("Kart_SuspPartialLevelGain", 6.0)
+			end
 			local angDamp = readSuspNum("Kart_SuspAngVelDamp", stats.SuspAngVelDamp)
 			local angClamp = readSuspNum("Kart_SuspAngVelClamp", stats.SuspAngVelClamp)
 			local restVertical = refGroundY + restFlat / bodyUpY
@@ -688,7 +706,18 @@ function GroundedStep.run(state, input, surface, stats, dt, world, ctx): boolean
 				-- Cap UPWARD heave at the ground's rise rate + margin so the spring can't fling the kart
 				-- airborne on flat/near-flat ground (a landing, curb, or wall-base slam). Ramp climbs rise
 				-- WITH groundVel so they're unaffected; downward settling is never capped. See HEAVE_UP_MARGIN.
-				local heaveUpCap = math.max(0, groundVel) + HEAVE_UP_MARGIN
+				-- CATCH-UP: on a fast ramp ENTRY the footprint outruns the body, which sits sunk ~2 studs below
+				-- rest; a fixed +3 cap claws that back at only 3 studs/s (~0.6s of wheels-in-the-ramp -- the
+				-- entry "sink"). While the ground is genuinely RISING (groundVel > 5 = a climb, not a flat-ground
+				-- landing) relax the cap by the sink gap so the already-near-max spring can pull the body up to
+				-- rest fast. Rising toward rest can't fling (you're below it) and the term vanishes as the gap
+				-- closes -> no overshoot; the groundVel gate leaves the flat-ground/landing anti-fling cap intact.
+				local catchUp = 0
+				if groundVel > 5 then
+					catchUp = math.max(0, restVertical - state.chassisY)
+						* readSuspNum("Kart_SuspCatchUpGain", stats.SuspCatchUpGain)
+				end
+				local heaveUpCap = math.max(0, groundVel) + HEAVE_UP_MARGIN + catchUp
 				if state.chassisYVel > heaveUpCap then
 					state.chassisYVel = heaveUpCap
 				end
@@ -698,8 +727,14 @@ function GroundedStep.run(state, input, surface, stats, dt, world, ctx): boolean
 				-- and floated the body ~2 studs high on a climb -> wheels barely touched -> jitter.)
 
 				-- TILT: emergent torque / inertia + MKW taming (weak upright stabilize, angVel decay + clamp).
-				local pitchAcc = if Ipitch > 1e-6 then pitchTorque / Ipitch else 0
-				local rollAcc = if Iroll > 1e-6 then rollTorque / Iroll else 0
+				-- Rigid-kart partial support: the moment a corner loses ground (edge/drop) the remaining
+				-- wheels' torque is unbalanced and would SNAP the body toward the gap in one tick -- unlike a
+				-- stiff kart, which stays level on 3 wheels and only tips once it truly falls off. Scale the
+				-- tilt torque down while any wheel hangs (nSup < 4) so the attitude eases into the drop instead
+				-- of snapping; full 4-wheel support (ramp climbs, cross-slopes) is authority 1.0, untouched.
+				local tiltAuthority = if not partialActive then 1 else readSuspNum("Kart_SuspPartialTiltScale", 0.3)
+				local pitchAcc = (if Ipitch > 1e-6 then pitchTorque / Ipitch else 0) * tiltAuthority
+				local rollAcc = (if Iroll > 1e-6 then rollTorque / Iroll else 0) * tiltAuthority
 				state.chassisPitchVel = (state.chassisPitchVel + pitchAcc * dt) * angDamp - stabilize * state.chassisPitch * dt
 				state.chassisRollVel = (state.chassisRollVel + rollAcc * dt) * angDamp - stabilize * state.chassisRoll * dt
 				state.chassisPitchVel = math.clamp(state.chassisPitchVel, -angClamp, angClamp)
@@ -709,6 +744,16 @@ function GroundedStep.run(state, input, surface, stats, dt, world, ctx): boolean
 				-- Tilt clamps (gradients = tan of the max angle); zero the rate at the limit.
 				local maxPitch = math.tan(stats.SuspMaxPitchRad)
 				local maxRoll = math.tan(stats.SuspMaxRollRad)
+				-- Partial-support tilt cap: with a wheel hanging (nSup < 4) the remaining springs are wildly
+				-- asymmetric (evidence: F=2527/0/551/1975 -> rollTorque pins the body at the 24deg clamp,
+				-- tilted diagonally into the missing corner). A real 3-wheel kart on flat ground stays ~level,
+				-- so hard-bound the tilt to a small angle while unsupported -- a slight dip, not a full roll into
+				-- the gap. Ramps/cross-slopes are nSup=4 and keep the full clamp.
+				if partialActive then
+					local pm = math.tan(readSuspNum("Kart_SuspPartialMaxTiltRad", math.rad(5)))
+					maxPitch = math.min(maxPitch, pm)
+					maxRoll = math.min(maxRoll, pm)
+				end
 				if math.abs(state.chassisPitch) > maxPitch then
 					state.chassisPitch = math.clamp(state.chassisPitch, -maxPitch, maxPitch)
 					state.chassisPitchVel = 0
@@ -758,6 +803,23 @@ function GroundedStep.run(state, input, surface, stats, dt, world, ctx): boolean
 			--   * ceilC/floorC = true      = a safety rail is fighting the spring
 			--   * chYVel oscillating sign  = under-damped ring (raise Kart_SuspDampRatio)
 			-- Pair with Kart_AIR_LOG=true: repeated [AIR] TAKEOFF/LAND on the ramp = grounded<->air hop.
+			-- [WHEEL] per-corner contact trace: enable with workspace attr Kart_WHEEL_LOG=true. Shows each
+			-- wheel FL/FR/BL/BR as L(ive raycast) / H(eld stale height, still counts as support for up to
+			-- WheelHoldMaxTicks) / -(miss), its ground Y, spring travel, force, then nSup + torques + the
+			-- resulting body pitch/roll. Reveals WHY a kart over an edge tilts (held wheels keeping nSup=4).
+			if state.debugOwn == true and workspace:GetAttribute("Kart_WHEEL_LOG") == true then
+				local wl = surface.wheelLive
+				local wgy = surface.wheelGroundY
+				local names = { "FL", "FR", "BL", "BR" }
+				local parts = { "", "", "", "" }
+				for i = 1, 4 do
+					local status = if wl and wl[i] then "L" elseif wgy and wgy[i] ~= nil then "H" else "-"
+					local gyStr = if wgy and wgy[i] ~= nil then string.format("%.2f", wgy[i]) else "nil"
+					parts[i] = string.format("%s:%s gY=%s trav=%+.2f F=%.0f", names[i], status, gyStr, dbgTravel[i], dbgForce[i])
+				end
+				print(string.format("[WHEEL] t=%d nSup=%d | %s | pitchT=%+.0f rollT=%+.0f -> pitch=%+.3f roll=%+.3f chY=%.2f chYVel=%+.2f",
+					input.tick, nSup, table.concat(parts, "  "), pitchTorque, rollTorque, state.chassisPitch, state.chassisRoll, state.chassisY, state.chassisYVel))
+			end
 			local forceLog = workspace:GetAttribute("Kart_SUSP_LOG") == true
 			if forceLog and state.debugOwn == true
 				and (state.rampTickCount <= 12 or input.tick % 3 == 0)
@@ -806,13 +868,11 @@ function GroundedStep.run(state, input, surface, stats, dt, world, ctx): boolean
 	state.lastGroundInstance = surface.instance
 	state.jumpArc = false -- landed; next takeoff re-decides whether it's a floaty jump
 	-- Tick-count consecutive ticks on a ramp so the air-branch ramp-launch refuses single-tick
-	-- blips. A ramp is a Ramp-tagged surface OR any surface steep enough to be a real ramp
-	-- (>= MinRampAngle) — so UNtagged ramps launch by their slope too, not just tagged ones.
-	-- Read the geometry normal (smoothNormal), not the springy body tilt: the launch decision
-	-- keys off the actual ramp slope so a lagging visual tilt can't mis-time it.
+	-- blips. A ramp is any surface steep enough to be one (slope >= MinRampAngle) — purely
+	-- geometric, no tags. Read the geometry normal (smoothNormal), not the springy body tilt,
+	-- so a lagging visual tilt can't mis-time the launch.
 	local slopeNow = math.acos(math.clamp((state.smoothNormal or Vector3.yAxis).Y, -1, 1))
-	local onRamp = (surface.instance ~= nil and CollectionService:HasTag(surface.instance, RAMP_TAG))
-		or slopeNow >= stats.MinRampAngle
+	local onRamp = slopeNow >= stats.MinRampAngle
 	if onRamp then
 		state.rampTickCount = state.rampTickCount + 1
 	else

@@ -13,6 +13,12 @@ local Players = game:GetService("Players")
 
 local PoseRelevance = {}
 
+-- Epoch for the pose SendTime quantization. Broadcast SendTime is a u32 of MILLISECONDS since this
+-- (captured at server start), keeping it in u32 range (~49 days). Both senders (Inbound, BotDriver)
+-- encode against this ONE value so a kart's stream is self-consistent; the spectator's per-kart
+-- timeOffset absorbs the constant epoch, so clients never need it. Module loads at server start.
+PoseRelevance.EPOCH = workspace:GetServerTimeNow()
+
 local membersByMatch: { [string]: { [Player]: boolean } } = {}
 -- Array mirror of membersByMatch, rebuilt only on membership change so the hot path (Blink FireList,
 -- which wants a {Player}) never allocates or scans a set per packet.

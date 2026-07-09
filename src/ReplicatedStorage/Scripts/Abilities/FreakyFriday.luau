@@ -33,6 +33,7 @@ local function gatherParticipants(ownerId: number, ctx: any): { Participant }
 		return out
 	end
 	table.insert(out, { kart = activator, body = actBody })
+	local actPos = Karts.getPos(activator) or actBody.Position
 
 	if ctx and ctx.forcedVictimId then
 		local v = Karts.findByOwner(ctx.forcedVictimId)
@@ -46,7 +47,7 @@ local function gatherParticipants(ownerId: number, ctx: any): { Participant }
 	local opps: { { kart: Model, body: BasePart, d: number } } = {}
 	for _, o in Karts.opponents(ownerId) do
 		if o.body then
-			local d = (o.body.Position - actBody.Position).Magnitude
+			local d = ((Karts.getPos(o.kart) or o.pos) - actPos).Magnitude
 			if d <= RANGE then
 				table.insert(opps, { kart = o.kart, body = o.body, d = d })
 			end
@@ -139,7 +140,7 @@ return Runtime.compile({
 				if not p.body.Parent then
 					return
 				end
-				pos[i] = p.body.Position
+				pos[i] = Karts.getPos(p.kart) or p.body.Position
 			end
 			local n = #parts
 			for i, p in parts do
@@ -164,7 +165,7 @@ return Runtime.compile({
 				table.insert(arrows, att)
 			end
 			playDisappear(p.body)
-			dustAt(p.body.Position)
+			dustAt(Karts.getPos(p.kart) or p.body.Position)
 		end
 
 		scope:Connect(RunService.Heartbeat, function()
@@ -188,7 +189,7 @@ return Runtime.compile({
 		task.delay(WINDUP + SWAP_TIME, function()
 			for _, p in parts do
 				if p.body.Parent then
-					dustAt(p.body.Position)
+					dustAt(Karts.getPos(p.kart) or p.body.Position)
 					Assets.playSound("FreakyFriday", "Car Summon", p.body, 0.8)
 				end
 			end

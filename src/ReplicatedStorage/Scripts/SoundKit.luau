@@ -10,6 +10,7 @@
 ]]
 
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local SoundService = game:GetService("SoundService")
 local Debris = game:GetService("Debris")
 
 local SoundKit = {}
@@ -21,12 +22,24 @@ local function libraryFolder(): Instance?
 	return sounds and sounds:FindFirstChild(LIBRARY_NAME) or nil
 end
 
+-- Route through the "SFX" SoundGroup when it exists (SettingsController creates it), so the
+-- SFX toggle can fade library sounds. Absent group = ungrouped, same as before.
+local function sfxGroup(): SoundGroup?
+	local g = SoundService:FindFirstChild("SFX")
+	return (g and g:IsA("SoundGroup")) and g or nil
+end
+
 -- A CLONE of SoundLibrary/<name> (caller owns + parents it), or nil if missing / not a Sound.
 function SoundKit.get(name: string): Sound?
 	local f = libraryFolder()
 	local s = f and f:FindFirstChild(name)
 	if s and s:IsA("Sound") then
-		return s:Clone()
+		local clone = s:Clone()
+		local grp = sfxGroup()
+		if grp then
+			clone.SoundGroup = grp
+		end
+		return clone
 	end
 	return nil
 end

@@ -56,7 +56,7 @@ return {
 		local origin = Karts.resolveOrigin(ownerId, ctx)
 		if not origin then return end
 		for _, opp in Karts.resolveOffensive(ownerId, ctx, "aoe", CONFIG.Radius) do
-			local flat = Vector3.new(opp.body.Position.X - origin.X, 0, opp.body.Position.Z - origin.Z)
+			local flat = Vector3.new(opp.pos.X - origin.X, 0, opp.pos.Z - origin.Z)
 			local dir = if flat.Magnitude > 1e-3 then flat.Unit else Vector3.new(1, 0, 0)
 			Effects.fling(opp.kart, dir, CONFIG.OutSpeed, CONFIG.UpSpeed)
 			Effects.tumble(opp.kart, CONFIG.SpinRate, CONFIG.SpinSeconds)

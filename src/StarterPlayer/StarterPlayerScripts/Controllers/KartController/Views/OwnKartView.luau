@@ -73,10 +73,10 @@ local MAX_RENDER_EXTRAP_TICKS = 1
 
 -- Pose broadcast send rate (Hz). The sim ticks at 60Hz but spectators interpolate
 -- between snapshots under a 100ms RENDER_DELAY buffer, so the wire rate is decoupled
--- from both sim and render: 30Hz feeds the interpolator ~3 snapshots deep (smooth) at
--- half the packets. Every driver's stream fans out to (N-1) clients, so this directly
--- halves everyone's recv. Keep >= ~20Hz or the buffer starves and remotes extrapolate.
-local POSE_SEND_HZ = 30
+-- from both sim and render: 20Hz still feeds the interpolator ~2 snapshots deep across the
+-- RENDER_DELAY (0.10s) window. Every driver's stream fans out to (N-1) clients, so this directly
+-- cuts everyone's recv. This is the floor -- below ~20Hz the buffer starves and remotes extrapolate.
+local POSE_SEND_HZ = 20
 
 -- High-frequency driver-to-server pose updates, buffer-packed via Blink (Net).
 local Net = require(ReplicatedStorage:WaitForChild("Net"))
@@ -159,10 +159,6 @@ function OwnKartView.attach(kartModel: Model, kartId: string): Handle
 	end)
 
 	local accumulator = 0
-	-- Render interp phase comes from the sim accumulator (fix-your-timestep), not
-	-- wall-clock-since-last-tick: tick spacing is frame-jittered, so dividing it by
-	-- FixedDt rippled the interp phase. lastHeartbeatClock stamps when the post-loop
-	-- accumulator was sampled so the render bind adds elapsed sub-frame time (zero latency).
 	local lastHeartbeatClock = os.clock()
 	local latestInput: Types.Input? = nil
 	local clientTick = 0
@@ -194,8 +190,10 @@ function OwnKartView.attach(kartModel: Model, kartId: string): Handle
 		kartModel:SetAttribute("SnapVelocity", velVec)
 		-- Server clock so a spectator computes a correct time-since-snapshot.
 		kartModel:SetAttribute("SnapTimestamp", workspace:GetServerTimeNow())
+		-- Speed as a LOCAL attribute (non-replicating): the server no longer replicates it (recv hog),
+		-- so the own client publishes it for its own consumers (checkpoint arrow, Karts.getSpeed).
+		kartModel:SetAttribute("Speed", math.round(state.velocity))
 		kartModel:SetAttribute("Drifting", state.drift)
-		kartModel:SetAttribute("DriftTier", state.driftTier)
 		kartModel:SetAttribute("OnGround", state.onGround)
 		kartModel:SetAttribute("BoostActive", state.boostTimer > 0)
 		-- Wall-ride state for cosmetics and spectator mirroring; normal is the wall face.
@@ -534,8 +532,6 @@ function OwnKartView.attach(kartModel: Model, kartId: string): Handle
 			if not kartModel.Parent or not rootPart.Parent then break end
 			fixedStep()
 		end
-		-- Stamp when this (post-loop) accumulator was sampled, so the render bind can add
-		-- the elapsed sub-frame time to it for a zero-latency interpolation phase.
 		lastHeartbeatClock = os.clock()
 	end)
 
@@ -627,6 +623,17 @@ function OwnKartView.attach(kartModel: Model, kartId: string): Handle
 		local renderPos = Vector3.new(targetPos.X, renderY, targetPos.Z)
 		-- Publish the untilted target; ChassisTilt (Camera-1, after this) is the sole writer.
 		renderBasePose = CFrame.new(renderPos) * CFrame.fromOrientation(0, renderYaw, 0)
+
+		-- Smooth world velocity from sim state (LOCAL attr, non-replicating) for cosmetic rigs that
+		-- otherwise re-differentiate render position -- differentiating the interpolated pose beats
+		-- against the 60Hz sim ticks and jitters (visible as balloon-lean wobble when turning airborne).
+		if not state.onGround then
+			local ahv = state.airHorizontalVel or Vector3.zero
+			rootPart:SetAttribute("KartVel", Vector3.new(ahv.X, state.verticalVel, ahv.Z))
+		else
+			local fwd = MathUtil.forwardFromYaw(renderYaw)
+			rootPart:SetAttribute("KartVel", Vector3.new(fwd.X * state.velocity, renderYVel, fwd.Z * state.velocity))
+		end
 
 		-- Show/hide the welded debug rods on the P toggle (expose ChassisTilt's PivotOffset).
 		local debugOn = workspace:GetAttribute("Kart_GroundY") == true

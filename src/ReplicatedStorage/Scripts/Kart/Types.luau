@@ -64,6 +64,11 @@ export type KartState = {
 	collidedThisTick: boolean,
 	verticalVel: number,
 	airHorizontalVel: Vector3?,
+	-- The kart's true 3D along-surface velocity, recomputed each grounded tick (= velocity * the
+	-- ramp-tilted motion dir). Its Y is the REAL vertical velocity (climb rate on a ramp, 0 on flat) --
+	-- the ground attach/detach test predicts with it and the airborne arc inherits it, so leaving a ramp
+	-- is emergent physics, not a launch heuristic. Its horizontal part seeds air momentum. Nil at start.
+	groundVel3D: Vector3?,
 	justLeftGround: boolean,
 	-- True while airborne from a real ramp LAUNCH (took off moving upward), so gravity floats the
 	-- whole arc. A downhill-crest float (took off ~flat/down) leaves this false → full gravity hugs.
@@ -184,6 +189,10 @@ export type KartState = {
 	chassisPitchVel: number,
 	chassisRoll: number,
 	chassisRollVel: number,
+	-- Consecutive ticks with a hanging wheel (nSup < 4), for debouncing the partial-support tilt
+	-- cap: a real edge holds for many ticks, a ramp-entry/descent transition is brief, so the cap
+	-- only engages once this passes a hold threshold (avoids the corner-entry jitter).
+	partialTicks: number?,
 	-- Per-wheel low-passed ground height (FL/FR/BL/BR) feeding the spring legs, so seam
 	-- jitter goes into wheel travel and the body glides. nil-per-slot = that wheel has no
 	-- ground this tick (leg exerts no force). Smoothed at Kart_SuspGroundTau.
@@ -270,6 +279,10 @@ export type SurfaceInfo = {
 	-- slot when that wheel has no ground. Feeds the per-corner suspension spring, which
 	-- does its own droop limiting (so it needs the UNclamped per-wheel ground).
 	wheelGroundY: { number? }?,
+	-- Per-wheel LIVE contact this tick (FL/FR/BL/BR): true = a real raycast hit, false = held
+	-- (last-good height reused for up to WheelHoldMaxTicks) or a true miss. Lets consumers tell a
+	-- wheel that's actually on the surface from one coasting on a stale height over an edge.
+	wheelLive: { boolean }?,
 	instance: Instance?,
 	speedMult: number,
 	accelMult: number,

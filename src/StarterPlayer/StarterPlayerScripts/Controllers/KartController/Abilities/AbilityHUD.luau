@@ -114,8 +114,8 @@ function AbilityHUD.attach(): Handle
 	refreshVisible()
 
 	-- Shrink the card row + dev panel on small / mobile viewports (designed at ~1280×800).
-	HudScale.attach(row, { min = 0.65, max = 1.0 })
-	HudScale.attach(panel, { min = 0.6, max = 1.0 })
+	HudScale.attach(row, { min = 0.65, max = 1.0, group = "hud" })
+	HudScale.attach(panel, { min = 0.6, max = 1.0, group = "hud" })
 
 	-- Device-aware placement: authored as a mid-right column (PC); on touch the
 	-- bottom-right is taken by Gas/Brake/Drift, so lift the column above that cluster.

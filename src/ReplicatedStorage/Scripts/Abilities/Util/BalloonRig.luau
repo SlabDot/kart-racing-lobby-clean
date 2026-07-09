@@ -502,22 +502,33 @@ local function buildInteractiveRig(body: BasePart, root: BasePart, units: { { Ba
 	return tieLocalToBody, rootLocalToTie, balloons
 end
 
--- Per-client RenderStepped drive until `deadline`: the whole bunch sways from body motion (lean + bob +
+-- Unique per-rig bind name (BindToRenderStep keys by string, so two concurrent floats mustn't collide).
+local nextRigId = 0
+
+-- Per-client render drive until `deadline`: the whole bunch sways from body motion (lean + bob +
 -- vertical lag), and each balloon additionally swings on its own phase and shoves crowded neighbours.
+-- Bound AFTER the kart body writer (ChassisTilt, Camera-1) rather than on RenderStepped -- RenderStepped
+-- fires before all BindToRenderStep, so it'd read last frame's body.CFrame and the bunch would lag the
+-- kart by a frame (invisible driving straight, but it swims off the mount when steering airborne).
 local function animateInteractive(body: BasePart, root: BasePart, tieLocalToBody: CFrame, rootLocalToTie: CFrame, balloons: { Balloon }, deadline: number)
 	local t = 0
 	local leanFB, leanLR = 0, 0
 	local vertLag, vertPitch = 0, 0
 	local prevPos = body.Position
-	local conn: RBXScriptConnection
-	conn = RunService.RenderStepped:Connect(function(dt)
+	nextRigId += 1
+	local bindName = "BalloonSway_" .. nextRigId
+	RunService:BindToRenderStep(bindName, Enum.RenderPriority.Camera.Value + 5, function(dt)
 		if (not body.Parent) or (not root.Parent) or os.clock() >= deadline then
-			conn:Disconnect()
+			RunService:UnbindFromRenderStep(bindName)
 			return
 		end
 		t += dt
 		local pos = body.Position
-		local worldVel = (pos - prevPos) / math.max(dt, 1e-3)
+		-- Prefer the kart's real sim velocity (own kart stamps KartVel each frame) -- differentiating
+		-- the interpolated render position beats against the 60Hz sim ticks and jitters the lean.
+		-- Fallback (remote karts, no stamp): differentiate.
+		local velAttr = body:GetAttribute("KartVel")
+		local worldVel = if typeof(velAttr) == "Vector3" then velAttr else (pos - prevPos) / math.max(dt, 1e-3)
 		prevPos = pos
 		local localVel = body.CFrame:VectorToObjectSpace(worldVel)
 		-- Body forward = -X, so negate localVel.X so accelerating forward leans the bunch BACK.

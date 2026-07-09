@@ -28,11 +28,12 @@ local function flatten(v: Vector3): Vector3
 	return if f.Magnitude > 1e-3 then f.Unit else Vector3.new(0, 0, 1)
 end
 
-local function dirFor(entry: any, victimBody: BasePart, c: any): Vector3
+local function dirFor(entry: any, victimKart: Model, c: any): Vector3
 	if typeof(entry.dir) == "Vector3" then return flatten(entry.dir) end
-	local from = if entry.dirFrom == "caster" and c.casterBody then c.casterBody.Position else c.origin
-	if not from then return Vector3.new(0, 0, 1) end
-	return flatten(victimBody.Position - from)
+	local from = if entry.dirFrom == "caster" and c.casterPos then c.casterPos else c.origin
+	local vpos = Karts.getPos(victimKart)
+	if not from or not vpos then return Vector3.new(0, 0, 1) end
+	return flatten(vpos - from)
 end
 
 local EFFECT: { [string]: (Model, BasePart, any, any) -> () } = {}
@@ -42,8 +43,8 @@ EFFECT.tumble = function(k, _b, e, _c) Effects.tumble(k, e.radPerSec or math.rad
 EFFECT.brakesCut = function(k, _b, e, _c) Effects.brakesCut(k, e.duration or 1.5) end
 EFFECT.boost = function(k, _b, e, _c) Effects.boost(k, e.magnitude or 30, e.duration or 5) end
 EFFECT.speedFloor = function(k, _b, e, _c) Effects.speedFloor(k, e.floor or 60, e.duration or 2) end
-EFFECT.fling = function(k, b, e, c) Effects.fling(k, dirFor(e, b, c), e.out or 60, e.up or 80) end
-EFFECT.knockback = function(k, b, e, c) Effects.knockback(k, dirFor(e, b, c), e.speed or 80) end
+EFFECT.fling = function(k, _b, e, c) Effects.fling(k, dirFor(e, k, c), e.out or 60, e.up or 80) end
+EFFECT.knockback = function(k, _b, e, c) Effects.knockback(k, dirFor(e, k, c), e.speed or 80) end
 EFFECT.levitate = function(k, _b, e, _c) Effects.levitate(k, e.lift or 20, e.duration or 1.5) end
 EFFECT.pull = function(k, _b, e, c) Effects.pull(k, c.ownerId, e.mode or "park-behind", e.duration or 3) end
 EFFECT.vortex = function(k, _b, e, c) if c.origin then Effects.singularity(k, c.origin, e.duration or 3) end end
@@ -75,7 +76,7 @@ local function resolveVictims(ownerId: number, ctx: any, shape: string, range: n
 	if shape == "self" or shape == "trap" then
 		local kart = Karts.findByOwner(ownerId)
 		local body = Karts.getBody(kart)
-		if kart and body then return { { kart = kart, body = body, ownerId = ownerId } } end
+		if kart and body then return { { kart = kart, body = body, pos = Karts.getPos(kart) or body.Position, ownerId = ownerId } } end
 		return {}
 	end
 	return Karts.resolveOffensive(ownerId, ctx, shape, range)
@@ -171,7 +172,7 @@ Runtime.registerPrim("trap", "client", function(ctx)
 		onHit = function(victimKart, _hitPos)
 			local vbody = Karts.getBody(victimKart)
 			if not vbody then return end
-			local victim = { kart = victimKart, body = vbody, ownerId = victimKart:GetAttribute("OwnerUserId") }
+			local victim = { kart = victimKart, body = vbody, pos = Karts.getPos(victimKart) or vbody.Position, ownerId = victimKart:GetAttribute("OwnerUserId") }
 			local c2 = { ownerId = ctx.ownerId, origin = marker.Position, casterBody = casterBody }
 			for _, e in (step.onHit or {}) do applyEffect(victim, e, c2) end
 		end,
@@ -247,7 +248,7 @@ Runtime.registerPrim("projectile", "client", function(ctx)
 			Traps.applyLocalAoE(ctx.ownerId, pos, step.blastRadius or 14, function(victimKart)
 				local vbody = Karts.getBody(victimKart)
 				if not vbody then return end
-				local victim = { kart = victimKart, body = vbody, ownerId = victimKart:GetAttribute("OwnerUserId") }
+				local victim = { kart = victimKart, body = vbody, pos = Karts.getPos(victimKart) or vbody.Position, ownerId = victimKart:GetAttribute("OwnerUserId") }
 				local c2 = { ownerId = ctx.ownerId, origin = pos, casterBody = casterBody }
 				for _, e in (step.onHit or {}) do applyEffect(victim, e, c2) end
 			end)
@@ -353,6 +354,7 @@ function Runtime.compile(spec: any): any
 			ownerId = ownerId, abilityId = spec.Id, act = act,
 			forced = ctxIn and ctxIn.forcedVictimId,
 			casterKart = casterKart, casterBody = casterBody,
+			casterPos = Karts.getPos(casterKart),
 			origin = Karts.resolveOrigin(ownerId, ctxIn),
 			victims = resolveVictims(ownerId, ctxIn, shape, range),
 			scope = if surface == "client" then Scope.new() else nil,

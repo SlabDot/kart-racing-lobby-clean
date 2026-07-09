@@ -4,15 +4,17 @@
 	Client click-handler for the world match-list surfaces: the "Live Matches" leaderboard board and
 	the two Spectate panels in the Spawn Area (all painted by LeaderboardService, same authored design).
 	World-space SurfaceGui GuiButtons don't fire .Activated here (clicks pass through with
-	gameProcessed=false, like every other world UI in this game), so instead of binding the button we
-	raycast the click onto the surface part, find which row (each carries a `MatchId` attribute set by
-	LeaderboardService) sits under the hit, and call MatchSpectateController.WatchMatch on it. The whole
-	row is clickable (the Spectate button is just the affordance). No-ops on a place without surfaces. ]]
+	gameProcessed=false, like every other world UI in this game), so we raycast the click onto the
+	surface part. A click anywhere on a matches/spectate surface opens the on-screen MatchSpecate list
+	(MatchListController) to browse + pick a match. If that screen is unavailable we fall back to the
+	legacy behaviour: find the row under the hit (each carries a `MatchId` attribute set by
+	LeaderboardService) and spectate it directly. No-ops on a place without surfaces. ]]
 
 local Players = game:GetService("Players")
 local UserInputService = game:GetService("UserInputService")
 
 local MatchSpectate = require(script.Parent:WaitForChild("MatchSpectateController"))
+local MatchList = require(script.Parent:WaitForChild("MatchListController"))
 
 local MatchesBoardController = {}
 
@@ -88,6 +90,9 @@ local function tryClick(ray: Ray)
 	local part = hit.Instance
 	local sg = part:FindFirstChildOfClass("SurfaceGui")
 	if not sg then
+		return
+	end
+	if MatchList.Open() then
 		return
 	end
 	local id = matchIdAtHit(part, sg, hit.Position)

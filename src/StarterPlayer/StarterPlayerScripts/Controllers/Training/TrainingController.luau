@@ -1,7 +1,8 @@
 --@title: TrainingController
---[[@description: Client-side training HUD. While the server reports the player is in
-	the training area (TrainingState), shows a Leave button + hint; pressing L or the
-	button fires TrainingLeave to exit. Built in code — no authored ScreenGui. ]]
+--[[@description: Client-side training HUD. While the server reports the player is in the
+	training area (TrainingState), shows the key-hint bar ([M] Kart / [T] Ability / [L]
+	Leave); pressing L fires TrainingLeave and M/Switch-Kart context is set. The on-screen
+	exit button is the lobby toggle (TrainingButtonController), not this bar. ]]
 
 local Players = game:GetService("Players")
 local UserInputService = game:GetService("UserInputService")
@@ -31,49 +32,17 @@ local function buildGui(): ScreenGui
 	screen.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
 	screen.Enabled = false
 
-	local container = Instance.new("Frame")
-	container.Name = "LeaveBar"
-	container.AnchorPoint = Vector2.new(0.5, 1)
-	container.Position = UDim2.new(0.5, 0, 1, -28)
-	container.Size = UDim2.fromOffset(280, 64)
-	container.BackgroundTransparency = 1
-	container.Parent = screen
-
-	local button = Instance.new("TextButton")
-	button.Name = "LeaveButton"
-	button.AnchorPoint = Vector2.new(0.5, 0)
-	button.Position = UDim2.new(0.5, 0, 0, 0)
-	button.Size = UDim2.fromOffset(220, 40)
-	button.BackgroundColor3 = Color3.fromRGB(225, 64, 64)
-	button.AutoButtonColor = true
-	button.Text = "Leave Training"
-	button.TextColor3 = Color3.fromRGB(255, 255, 255)
-	button.TextScaled = true
-	button.Font = Enum.Font.GothamBold
-	button.Parent = container
-	local corner = Instance.new("UICorner")
-	corner.CornerRadius = UDim.new(0, 8)
-	corner.Parent = button
-	local pad = Instance.new("UIPadding")
-	pad.PaddingTop = UDim.new(0, 8)
-	pad.PaddingBottom = UDim.new(0, 8)
-	pad.Parent = button
-
 	local hint = Instance.new("TextLabel")
 	hint.Name = "Hint"
 	hint.AnchorPoint = Vector2.new(0.5, 1)
-	hint.Position = UDim2.new(0.5, 0, 1, 0)
+	hint.Position = UDim2.new(0.5, 0, 1, -28)
 	hint.Size = UDim2.fromOffset(260, 18)
 	hint.BackgroundTransparency = 1
 	hint.Text = "[M] Kart   [T] Ability   [L] Leave"
 	hint.TextColor3 = Color3.fromRGB(220, 220, 220)
 	hint.TextScaled = true
 	hint.Font = Enum.Font.Gotham
-	hint.Parent = container
-
-	button.Activated:Connect(function()
-		Network:FireServer("TrainingLeave")
-	end)
+	hint.Parent = screen
 
 	return screen
 end

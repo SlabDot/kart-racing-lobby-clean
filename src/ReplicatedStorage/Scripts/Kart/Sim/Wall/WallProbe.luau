@@ -51,7 +51,7 @@ function WallProbe.probe(
 	-- at a crest — can never register as something to push out of.
 	local bodyBottomY = kartPosition.Y - (stats.ChassisHalfHeight or stats.KartHalfHeight)
 	local bandY = math.min(
-		bodyBottomY + WallClassify.STEP_CLIMB_HEIGHT + 0.25,
+		bodyBottomY + WallClassify.stepClimbHeight() + 0.25,
 		kartPosition.Y + stats.KartHalfHeight - 0.25
 	)
 	local origin = Vector3.new(kartPosition.X, bandY, kartPosition.Z)
@@ -73,10 +73,7 @@ function WallProbe.probe(
 	for _, spec in specs do
 		local result = workspace:Raycast(origin, spec.dir * (spec.reach + CONTACT_MARGIN), rcParams)
 		if result
-			and result.Normal.Y < WallClassify.MAX_DRIVE_NORMAL_Y
-			and result.Normal.Y > WallClassify.MIN_WALL_NORMAL_Y
-			and not CollectionService:HasTag(result.Instance, WallClassify.ROAD_SURFACE_TAG)
-			and not CollectionService:HasTag(result.Instance, WallClassify.RAMP_TAG)
+			and WallClassify.isWall(result.Normal, result.Instance)
 			and not CollectionService:HasTag(result.Instance, WallClassify.KART_PROBE_TAG)
 		then
 			table.insert(contacts, {

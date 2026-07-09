@@ -33,6 +33,21 @@ local KartCamera = {}
 local LOG_CAMERA = false
 local alpha = MathUtil.expAlpha
 
+-- Player FOV preference from Settings (Setting_Fov attribute, degrees offset; 0 = default).
+-- Cached and refreshed on change so the render loop doesn't read an attribute every frame.
+local userFovOffset = 0
+do
+	local lp = Players.LocalPlayer
+	if lp then
+		local function readFov()
+			local v = lp:GetAttribute("Setting_Fov")
+			userFovOffset = if typeof(v) == "number" then math.clamp(v, -20, 20) else 0
+		end
+		readFov()
+		lp:GetAttributeChangedSignal("Setting_Fov"):Connect(readFov)
+	end
+end
+
 -- Feel constants. Low seat, tight yaw lock, drift swings the camera to the
 -- outside, steering peeks into the corner, speed + boost open the lens.
 local TUNE = table.freeze({
@@ -393,6 +408,7 @@ local function step(dt: number)
 	local warpFov = if kartModel then kartModel:GetAttribute("BlackHoleWarpFov") else nil
 	cam.FieldOfView = Sm.fov + Sm.boostFov + Sm.accelPunch * TUNE.ACCEL_FOV_BONUS
 		+ (if typeof(warpFov) == "number" then warpFov else 0)
+		+ userFovOffset
 end
 
 -- On respawn Roblox reverts the camera; re-assert Scriptable, rebuild free-look,

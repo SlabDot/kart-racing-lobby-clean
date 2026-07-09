@@ -85,12 +85,11 @@ return {
 	-- set RestingYOffsetOverride here only to force a value.
 
 	AirYawRateMultiplier = 0.4,
-	-- Upward launch off a ramp as a fraction of the geometric (speed * tan(slope))
-	-- amount. Higher = more airtime off jumps. >1 pops harder than raw momentum, so
-	-- entry speed reads strongly in how high you go. Kept below 1 so a ramp reads as
-	-- carrying momentum over a lip rather than a launch pad -- horizontal speed is
-	-- preserved either way; this is only the vertical pop.
-	RampLaunchVelocityScale = 0.8,
+	-- Juice multiplier on the PHYSICAL upward launch (= the real climb-rate = speed*sin(slope),
+	-- preserved as the kart leaves the ramp). 1.0 = pure physics (natural arc, speed conserved);
+	-- < 1 trims the pop, > 1 exaggerates it. Air time itself is the gravity float (JumpGravityScale),
+	-- not this. The old value was tuned against a fake speed*tan(slope) pop that also injected energy.
+	RampLaunchVelocityScale = 1.0,
 	Mass = 1.0,
 
 	-- Top-end surge: holding top speed digs in and pulls harder instead of sitting

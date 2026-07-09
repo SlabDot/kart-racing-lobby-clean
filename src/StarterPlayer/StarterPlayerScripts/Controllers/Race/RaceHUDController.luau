@@ -285,7 +285,7 @@ function RaceHUDController:Init()
 	if standingsFrame then
 		standingsFrame.Visible = false
 		-- Scale the standings list for small / mobile screens.
-		HudScale.attach(standingsFrame :: GuiObject)
+		HudScale.attach(standingsFrame :: GuiObject, { group = "hud" })
 	end
 	if rowTemplate then
 		rowTemplate.Visible = false

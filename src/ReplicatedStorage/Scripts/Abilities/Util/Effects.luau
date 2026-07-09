@@ -161,16 +161,17 @@ register({
 		end
 
 		local srcKart = Karts.findByOwner(srcId)
-		local srcBody = Karts.getBody(srcKart)
-		if not (srcKart and srcBody) then
+		local srcPos = Karts.getPos(srcKart)
+		local srcCF = Karts.getCFrame(srcKart)
+		if not (srcKart and srcPos and srcCF) then
 			Effects.clear(kartModel, "Pull")
 			return
 		end
 
 		-- Tether break: source got too far away.
 		local srcRelFlat = Vector3.new(
-			srcBody.Position.X - state.position.X, 0,
-			srcBody.Position.Z - state.position.Z
+			srcPos.X - state.position.X, 0,
+			srcPos.Z - state.position.Z
 		)
 		if srcRelFlat.Magnitude > PULL_TETHER_BREAK_STUDS then
 			Effects.clear(kartModel, "Pull")
@@ -179,17 +180,17 @@ register({
 
 		-- Destination relative to source's visual forward (-X). Sign is mode-driven:
 		-- park-behind subtracts, park-front adds.
-		local srcFwd = -srcBody.CFrame.RightVector
+		local srcFwd = -srcCF.RightVector
 		local destPos: Vector3
 		if mode == "park-behind" then
-			destPos = srcBody.Position - srcFwd * PULL_BEHIND_PARK_STUDS
+			destPos = srcPos - srcFwd * PULL_BEHIND_PARK_STUDS
 		else
-			destPos = srcBody.Position + srcFwd * PULL_FRONT_PARK_STUDS
+			destPos = srcPos + srcFwd * PULL_FRONT_PARK_STUDS
 		end
 
-		-- Pull speed scales with the source kart's current forward Speed.
-		local sourceSpeed = srcKart:GetAttribute("Speed")
-		local srcSpeedAbs = if typeof(sourceSpeed) == "number" then math.abs(sourceSpeed) else 0
+		-- Pull speed scales with the source kart's current forward Speed (getSpeed: sim state on the
+		-- server, the local Speed attr on the client -- Speed is no longer replicated).
+		local srcSpeedAbs = math.abs(Karts.getSpeed(srcKart))
 		local pullSpeed = math.max(PULL_FLOOR_STUDS_SEC, srcSpeedAbs * PULL_FACTOR)
 		local toDest = destPos - state.position
 		local flat = Vector3.new(toDest.X, 0, toDest.Z)

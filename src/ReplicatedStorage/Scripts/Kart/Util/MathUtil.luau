@@ -29,6 +29,17 @@ function MathUtil.decodePoseOffset(dx: number, dy: number, dz: number, origin: V
 	return Vector3.new(origin.X + dx * inv, origin.Y + dy * inv, origin.Z + dz * inv)
 end
 
+-- Yaw (heading, radians) as a u16: quantize [0, 2pi) to [0, 65535]. Precision 2pi/65535 ~= 0.0001 rad
+-- (~0.005deg) -- far finer than the pose stream needs. Luau `%` returns a non-negative result for a
+-- positive divisor, so negative yaw normalizes correctly.
+function MathUtil.encodeYaw(yaw: number): number
+	return math.round((yaw % TWO_PI) / TWO_PI * 65535)
+end
+
+function MathUtil.decodeYaw(u: number): number
+	return u / 65535 * TWO_PI
+end
+
 function MathUtil.shortestArcDelta(target: number, current: number): number
 	return ((target - current + math.pi) % TWO_PI) - math.pi
 end

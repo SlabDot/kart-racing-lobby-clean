@@ -18,6 +18,7 @@ local ReplicatedStorage = game:GetService("ReplicatedStorage")
 
 local BotDriver = require(ServerScriptService.Services.Round.BotDriver)
 local MatchScene = require(ReplicatedStorage.Scripts.MatchScene)
+local KartRegistry = require(ServerScriptService.Services.KartService.Registry)
 
 local TrainingDummyService = {}
 
@@ -162,13 +163,26 @@ local function stepPush()
 	for _, k in MatchScene.eachKart() do
 		local oid = k:GetAttribute("OwnerUserId")
 		if typeof(oid) == "number" and oid > 0 and k.Parent then
-			local body = k:FindFirstChild("Body") :: BasePart?
-			if body then
-				local spd = k:GetAttribute("Speed")
+			-- Live pose from the registry (the physical Body is no longer moved server-side). yaw-only
+			-- CFrame reproduces how the Body was written, so forward = -RightVector still holds.
+			local st = KartRegistry.stateByModel(k)
+			local pos: Vector3?, forward: Vector3?
+			if st then
+				pos = st.position
+				forward = -(CFrame.fromOrientation(0, st.yaw, 0).RightVector)
+			else
+				local body = k:FindFirstChild("Body") :: BasePart?
+				if body then
+					pos = body.Position
+					forward = -body.CFrame.RightVector
+				end
+			end
+			if pos and forward then
+				local spd = if st then st.velocity else k:GetAttribute("Speed")
 				local ext = k:GetExtentsSize()
 				table.insert(players, {
-					pos = body.Position,
-					forward = -body.CFrame.RightVector, -- kart forward = -Body.RightVector
+					pos = pos,
+					forward = forward, -- kart forward = -Body.RightVector
 					speed = if typeof(spd) == "number" then math.abs(spd) else 0,
 					reach = math.max(ext.X, ext.Z) / 2,
 				})

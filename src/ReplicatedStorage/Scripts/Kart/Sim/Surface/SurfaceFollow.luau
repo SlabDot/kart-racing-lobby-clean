@@ -8,16 +8,12 @@
 	a single hit's normal (UpVector for RoadSurface-tagged parts).
 ]]
 
-local CollectionService = game:GetService("CollectionService")
-
 local Types = require(script.Parent.Parent.Parent.Types)
 local KartConfigs = require(script.Parent.Parent.Parent.Config.KartConfigs)
 local SurfaceMaterials = require(script.Parent.SurfaceMaterials)
 local MathUtil = require(script.Parent.Parent.Parent.Util.MathUtil)
 local WallClassify = require(script.Parent.Parent.Wall.WallClassify)
 local SimViz = require(script.Parent.Parent.Wall.SimViz)
-
-local ROAD_SURFACE_TAG = "RoadSurface"
 
 -- Wheel raycast offset as a fraction of body half-extent (inset so a wheel
 -- hanging off an edge still hits something).
@@ -64,6 +60,11 @@ local forwardFromYaw = MathUtil.forwardFromYaw
 -- driving keeps ground below center, only steep ramps put a wheel above it.
 local SUSPECT_HIT_ABOVE = 0.5
 
+-- Occlusion ray height for the LOW ramp-side case: cast this far above the chassis's
+-- GROUND level (not its center) so a short side wall sitting entirely below center is
+-- still intersected. Low enough to catch ~1-stud sides, above ground-seam noise.
+local OCCLUSION_LOW_RAY_HEIGHT = 1.0
+
 -- One wheel down-cast with ceiling validation. The ray origin sits startY studs
 -- above the kart, so under an overpass/barrier the origin can end up ABOVE the
 -- overhead part and the ray hits its TOP — the kart then snaps up onto it. When
@@ -90,19 +91,35 @@ local function castGroundRay(
 			hit = workspace:Raycast(Vector3.new(x, newOriginY, z), Vector3.new(0, bottomY - newOriginY, 0), rcParams)
 		end
 	end
-	-- Wall-top rejection: a hit above the max climbable step (stepCeilY = road +
-	-- STEP_CLIMB_HEIGHT) must be reachable without crossing a wall face. If a
-	-- horizontal ray from the chassis toward the wheel column hits a wall-angle
-	-- surface first, the "ground" is the TOP of a barrier the kart is nosing
-	-- into — treat the wheel as missing. Blending such hits pumps groundY and
-	-- tilts the fitted plane hard side-to-side (the flip/pogo-on-barriers bug).
-	-- Steep ramps survive: the surface between chassis and wheel is drivable.
-	if hit and hit.Position.Y > stepCeilY then
-		local dx, dz = x - rootPosition.X, z - rootPosition.Z
-		if dx * dx + dz * dz > 1e-6 then
-			local occl = workspace:Raycast(Vector3.new(rootPosition.X, rootY, rootPosition.Z), Vector3.new(dx, 0, dz), rcParams)
-			if occl and WallClassify.isWallNormal(occl.Normal) then
-				return nil
+	-- Wall-top rejection: a wheel that found ground above the chassis must be reachable
+	-- without crossing a wall face. A horizontal ray from the chassis toward the wheel
+	-- column that hits a wall-angle surface first means the "ground" is the TOP of
+	-- something the kart is nosing into, not a floor to snap onto. Two cases:
+	--   * TALL (hit > stepCeilY): a barrier/overpass TOP -- reject any wall (probe at
+	--     chassis center to catch elevated faces). Blending such hits pumps groundY and
+	--     tilts the plane hard side-to-side (the flip/pogo-on-barriers bug).
+	--   * LOW (hit only just above chassis): mounting a RAMP from its SIDE, where the
+	--     side wall is under STEP_CLIMB_HEIGHT so the wall sweep never saw it. Reject
+	--     only a ramp's own wall face (side/back) -- probe near the chassis GROUND so a
+	--     short side wall isn't skimmed over. A NON-ramp low curb is left climbable (the
+	--     climb band's whole job), and a ramp's FRONT is a slope (not a wall normal) so
+	--     head-on entry always survives.
+	if hit then
+		local aboveStep = hit.Position.Y > stepCeilY
+		local suspectLow = (not aboveStep) and hit.Position.Y > rootY + SUSPECT_HIT_ABOVE
+		if aboveStep or suspectLow then
+			local dx, dz = x - rootPosition.X, z - rootPosition.Z
+			if dx * dx + dz * dz > 1e-6 then
+				local occlY = if aboveStep
+					then rootY
+					else (stepCeilY - WallClassify.stepClimbHeight() - 0.1) + OCCLUSION_LOW_RAY_HEIGHT
+				local occl = workspace:Raycast(Vector3.new(rootPosition.X, occlY, rootPosition.Z), Vector3.new(dx, 0, dz), rcParams)
+				-- Reachability: reject the snap if a WALL face lies between chassis and wheel.
+				-- Tag-free -- a ramp FRONT is a slope (classify "drive") so head-on entry passes;
+				-- a ramp SIDE / a barrier is a wall so a sideways or over-the-top mount is refused.
+				if occl and WallClassify.isWall(occl.Normal, occl.Instance) then
+					return nil
+				end
 			end
 		end
 	end
@@ -140,7 +157,7 @@ function SurfaceFollow.sample(
 	local lookOffset = motionDir * lookAhead
 
 	local stepCeilY = rootPosition.Y - stats.RestingYOffset * (sizeScale or 1)
-		+ WallClassify.STEP_CLIMB_HEIGHT + 0.1
+		+ WallClassify.stepClimbHeight() + 0.1
 	local function castAt(p: Vector3): RaycastResult?
 		return castGroundRay(p.X, p.Z, rootPosition, startY, probeLen, stepCeilY, rcParams)
 	end
@@ -175,16 +192,8 @@ function SurfaceFollow.sample(
 		if n.Y < 0 then n = -n end
 		groundNormal = if n.Magnitude > 1e-3 then n.Unit else Vector3.yAxis
 	elseif lastHit then
-		-- Partial sample: one hit's normal, optionally smoothed by tag.
-		local part = lastHit.Instance
-		local up = part and part.CFrame.UpVector
-		if part and CollectionService:HasTag(part, ROAD_SURFACE_TAG)
-			and up and up.Y > 0.1
-		then
-			groundNormal = up
-		else
-			groundNormal = lastHit.Normal
-		end
+		-- Partial sample: use the single hit's normal.
+		groundNormal = lastHit.Normal
 	else
 		groundNormal = Vector3.yAxis
 	end
@@ -306,7 +315,7 @@ function SurfaceFollow.sampleSuspension(
 	}
 
 	local stepCeilY = rootPosition.Y - stats.RestingYOffset * (sizeScale or 1)
-		+ WallClassify.STEP_CLIMB_HEIGHT + 0.1
+		+ WallClassify.stepClimbHeight() + 0.1
 	local function castAt(p: Vector3): RaycastResult?
 		return castGroundRay(p.X, p.Z, rootPosition, START_Y, probeLen, stepCeilY, rcParams)
 	end
@@ -491,7 +500,7 @@ function SurfaceFollow.sampleSuspension(
 			end
 		end
 		if maxExcess > stats.ObstacleClearMinHeight then
-			footprintGroundY += math.min(maxExcess, WallClassify.STEP_CLIMB_HEIGHT)
+			footprintGroundY += math.min(maxExcess, WallClassify.stepClimbHeight())
 		end
 	end
 
@@ -514,6 +523,7 @@ function SurfaceFollow.sampleSuspension(
 		footprintGroundY = footprintGroundY,
 		footprintLowY = minY,
 		wheelGroundY = wheelGroundY,
+		wheelLive = { liveHits[1] ~= nil, liveHits[2] ~= nil, liveHits[3] ~= nil, liveHits[4] ~= nil },
 		partialHit = partialHit,
 		groundNormal = groundNormal,
 		instance = instance,

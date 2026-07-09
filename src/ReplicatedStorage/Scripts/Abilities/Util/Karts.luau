@@ -15,8 +15,23 @@ local Karts = {}
 export type KartRef = {
 	kart: Model,
 	body: BasePart,
+	-- Authoritative world position (server: sim state; client: live rendered Body). Prefer this
+	-- over `body.Position` -- the server no longer moves the physical Body, so its CFrame is stale
+	-- server-side. See Karts.getPos / setPositionProvider.
+	pos: Vector3,
 	ownerId: number,
 }
+
+-- The server stops moving the physical kart Body (it auto-replicated to every client and was pure
+-- waste -- clients render from the pose stream). But server-side ability targeting/AoE/LoS read kart
+-- position, so KartService injects a provider here that returns the authoritative sim pose. This
+-- module is shared: on the client (or before injection) provider is nil and we read the live Body,
+-- which the render layer keeps current.
+local positionProvider: ((Model) -> (Vector3?, CFrame?, number?))? = nil
+
+function Karts.setPositionProvider(fn: ((Model) -> (Vector3?, CFrame?, number?))?)
+	positionProvider = fn
+end
 
 function Karts.findByOwner(ownerId: number): Model?
 	return MatchScene.findByOwner(ownerId)
@@ -59,6 +74,43 @@ function Karts.getBody(kartModel: Model?): BasePart?
 	-- Central cached lookup (MatchScene indexes Body per scene kart); untracked models
 	-- fall through to a direct FindFirstChild inside bodyOf.
 	return MatchScene.bodyOf(kartModel)
+end
+
+-- Authoritative world position of a kart. Server: injected provider reads the sim state; client / no
+-- provider: the live rendered Body. Returns nil only if the kart is gone.
+function Karts.getPos(kart: Model?): Vector3?
+	if not kart then return nil end
+	if positionProvider then
+		local p = positionProvider(kart)
+		if p then return p end
+	end
+	local body = MatchScene.bodyOf(kart)
+	return if body then body.Position else nil
+end
+
+-- As getPos but the full transform (yaw-only server-side, matching how the Body was written). Used
+-- for facing (RightVector/LookVector) and mount offsets.
+function Karts.getCFrame(kart: Model?): CFrame?
+	if not kart then return nil end
+	if positionProvider then
+		local _, c = positionProvider(kart)
+		if c then return c end
+	end
+	local body = MatchScene.bodyOf(kart)
+	return if body then body.CFrame else nil
+end
+
+-- Forward speed (studs/sec, signed). Server: from sim state via the provider. Client / no provider:
+-- the kart's Speed attribute -- set LOCALLY (non-replicating) by Own/RemoteKartView, since the server
+-- no longer replicates Speed (it churned globally+reliably every tick, the recv hog). 0 if unknown.
+function Karts.getSpeed(kart: Model?): number
+	if not kart then return 0 end
+	if positionProvider then
+		local _, _, v = positionProvider(kart)
+		if v ~= nil then return v end
+	end
+	local attr = kart:GetAttribute("Speed")
+	return if typeof(attr) == "number" then attr else 0
 end
 
 -- Resolve (kart, body) for OnActivated. Prefers dispatcher-supplied kartModel, falls
@@ -157,12 +209,12 @@ function Karts.mountCFrame(
 ): CFrame?
 	local mount = Karts.getMount(kart, abilityId, direction)
 	if mount then return mount.WorldCFrame end
-	local body = Karts.getBody(kart)
-	if not body then return nil end
+	local cf = Karts.getCFrame(kart)
+	if not cf then return nil end
 	local default = if direction == "back"
 		then CFrame.new(0, 0.5, 4)
 		else CFrame.new(0, 1.5, -4)
-	return body.CFrame * (fallbackLocal or default)
+	return cf * (fallbackLocal or default)
 end
 
 -- Player whose UserId matches the kart's OwnerUserId. Nil if they've left.
@@ -196,9 +248,9 @@ end
 
 -- Flat (XZ) distance between two karts' Body parts. math.huge if either is missing.
 function Karts.distance(a: Model?, b: Model?): number
-	local ba, bb = Karts.getBody(a), Karts.getBody(b)
-	if not ba or not bb then return math.huge end
-	local delta = bb.Position - ba.Position
+	local pa, pb = Karts.getPos(a), Karts.getPos(b)
+	if not pa or not pb then return math.huge end
+	local delta = pb - pa
 	return Vector3.new(delta.X, 0, delta.Z).Magnitude
 end
 
@@ -266,7 +318,7 @@ function Karts.opponents(excludeOwnerId: number, includeCloaked: boolean?): { Ka
 		if typeof(oid) == "number" and oid ~= excludeOwnerId then
 			local body = Karts.getBody(m)
 			if body and (includeCloaked or not Karts.isCloaked(m)) and Karts.sameLayer(m, selfKart) then
-				table.insert(out, { kart = m, body = body, ownerId = oid :: number })
+				table.insert(out, { kart = m, body = body, pos = Karts.getPos(m) or body.Position, ownerId = oid :: number })
 			end
 		end
 	end
@@ -275,12 +327,12 @@ end
 
 -- Nearest opponent kart within maxRange of fromKart's Body, nil if none.
 function Karts.findNearestOpponent(fromKart: Model, excludeOwnerId: number, maxRange: number): (KartRef?, number)
-	local fromBody = Karts.getBody(fromKart)
-	if not fromBody then return nil, math.huge end
+	local fromPos = Karts.getPos(fromKart)
+	if not fromPos then return nil, math.huge end
 	local best: KartRef? = nil
 	local bestDist = math.huge
 	for _, opp in Karts.opponents(excludeOwnerId) do
-		local d = (opp.body.Position - fromBody.Position).Magnitude
+		local d = (opp.pos - fromPos).Magnitude
 		if d <= maxRange and d < bestDist then
 			best = opp
 			bestDist = d
@@ -294,7 +346,7 @@ end
 function Karts.opponentsInRadius(origin: Vector3, excludeOwnerId: number, radius: number): { KartRef }
 	local out: { KartRef } = {}
 	for _, opp in Karts.opponents(excludeOwnerId) do
-		if (opp.body.Position - origin).Magnitude <= radius then
+		if (opp.pos - origin).Magnitude <= radius then
 			table.insert(out, opp)
 		end
 	end
@@ -311,17 +363,18 @@ function Karts.resolveOffensive(ownerId: number, ctx: ForceCtx?, mode: string, r
 	if ctx and ctx.forcedVictimId then
 		local vkart = Karts.findByOwner(ctx.forcedVictimId)
 		local vbody = Karts.getBody(vkart)
-		if not (vkart and vbody) then return {} end
+		local vpos = Karts.getPos(vkart)
+		if not (vkart and vbody and vpos) then return {} end
 		if mode == "aoe" then
-			return Karts.opponentsInRadius(vbody.Position, ownerId, range)
+			return Karts.opponentsInRadius(vpos, ownerId, range)
 		end
-		return { { kart = vkart :: Model, body = vbody :: BasePart, ownerId = ctx.forcedVictimId } }
+		return { { kart = vkart :: Model, body = vbody :: BasePart, pos = vpos :: Vector3, ownerId = ctx.forcedVictimId } }
 	end
 	local kart = Karts.findByOwner(ownerId)
-	local body = Karts.getBody(kart)
-	if not (kart and body) then return {} end
+	local pos = Karts.getPos(kart)
+	if not (kart and pos) then return {} end
 	if mode == "aoe" then
-		return Karts.opponentsInRadius(body.Position, ownerId, range)
+		return Karts.opponentsInRadius(pos, ownerId, range)
 	end
 	local ref = Karts.findNearestOpponent(kart, ownerId, range)
 	return if ref then { ref } else {}
@@ -331,8 +384,7 @@ end
 -- Pairs with resolveOffensive so visual and gameplay agree. nil if that kart's absent.
 function Karts.resolveOrigin(ownerId: number, ctx: ForceCtx?): Vector3?
 	local who = if ctx and ctx.forcedVictimId then ctx.forcedVictimId else ownerId
-	local body = Karts.getBody(Karts.findByOwner(who))
-	return if body then body.Position else nil
+	return Karts.getPos(Karts.findByOwner(who))
 end
 
 return Karts

@@ -64,18 +64,22 @@ export type Handle = {
 	failed: boolean?,
 }
 
--- Blink's KartPoseBroadcast.On is a SINGLE listener, so one module-level dispatcher fans each packet
--- out to the right kart's handler by Owner (each attach registers itself; one kart per owner). Karts
--- with no live view (e.g. before attach, or a stream for a kart we don't render) are silently dropped.
-local poseHandlers: { [number]: (pose: any) -> () } = {}
+-- KartPoseBroadcast is now ONE batch per match layer per flush (PoseBatcher): a shared Base timestamp
+-- and an array of packed per-kart poses. This single module-level dispatcher unpacks the array and fans
+-- each pose to the right kart's handler by Slot (the PoseSlot attribute; each attach registers itself),
+-- passing the batch Base. Our own slot has no handler (own kart uses OwnKartView), so it's dropped.
+local poseHandlers: { [number]: (pl: any, base: number) -> () } = {}
 local dispatcherConnected = false
 local function ensureDispatcher()
 	if dispatcherConnected then return end
 	dispatcherConnected = true
-	Net.KartPoseBroadcast.On(function(pose)
-		local handler = poseHandlers[pose.Owner]
-		if handler then
-			handler(pose)
+	Net.KartPoseBroadcast.On(function(batch)
+		local base = batch.Base
+		for _, pl in batch.Poses do
+			local handler = poseHandlers[pl.Slot]
+			if handler then
+				handler(pl, base)
+			end
 		end
 	end)
 end
@@ -106,6 +110,10 @@ function RemoteKartView.attach(kartModel: Model, kartId: string): Handle
 	-- Roblox's ~20-30Hz anchored throttle that made remote karts look laggy. broadcastFolder (Events)
 	-- is still used below for the vanilla KartAnimRelay.
 	local ownerUserId = kartModel:GetAttribute("OwnerUserId")
+	-- Pose-broadcast routing key (see kart.blink KartPose.Slot): the server sends this compact id
+	-- instead of the UserId; we register our handler under it. Set server-side pre-parent, so present.
+	local poseSlotAttr = kartModel:GetAttribute("PoseSlot")
+	local poseSlot: number? = if typeof(poseSlotAttr) == "number" then poseSlotAttr else nil
 	-- Anchor the broadcast quantizes position against (kart's spawn). Set server-side pre-parent, so
 	-- it's replicated by the time Body is. Fallback to the current pose (≈ spawn at attach) only if a
 	-- stale kart lacks it — a wrong origin just offsets this one remote kart, never gameplay.
@@ -201,13 +209,12 @@ function RemoteKartView.attach(kartModel: Model, kartId: string): Handle
 	-- Each broadcast lands as a Snapshot; the render bind lerps the two straddling
 	-- (now - RENDER_DELAY). Ordered by sender timestamp, not local arrival order.
 	type Snapshot = {
-		t: number,        -- sender's os.clock() at send time
-		seq: number,      -- sender's monotonic counter
+		t: number,        -- send time on the server clock (batch Base - pose DTime), seconds
 		pos: Vector3,
 		yaw: number,
 	}
 	local snapshots: { Snapshot } = {}
-	local lastSeq: number = -math.huge
+	local lastSendTime: number = -math.huge
 	local timeOffset: number? = nil  -- (local_now − sender_t) on first packet — used to map sender clock to local clock
 
 	local initialCFrame = rootPart.CFrame
@@ -219,21 +226,24 @@ function RemoteKartView.attach(kartModel: Model, kartId: string): Handle
 	local suspYVel = 0
 	-- Most-recent velocity (for wheel spin in WheelAnimator).
 	local latestVel = 0
+	-- Mini-turbo charge tier (0..3): rides the pose stream now, not an attribute. Latest-wins.
+	local latestTier = 0
 	-- Throttle timer for the 4-wheel ground tilt raycast (GROUND_SAMPLE_INTERVAL).
 	local lastGroundSampleAt = 0
 
-	if typeof(ownerUserId) == "number" then
+	if typeof(ownerUserId) == "number" and poseSlot ~= nil then
 		ensureDispatcher()
-		-- Blink guarantees field types, and the dispatcher already matched Owner, so no per-field
+		-- Blink guarantees field types, and the dispatcher already matched Slot, so no per-field
 		-- validation here — just the ordering/interp bookkeeping the old listener did.
-		local function onPose(pose)
-			local seqN = pose.Seq
-			-- Drop out-of-order packets; an older one arriving late would set the kart back.
-			if seqN <= lastSeq then return end
-			lastSeq = seqN
-			local sendTimeN = pose.SendTime
-			-- Sender-to-local clock offset: locked on first packet, then drift-corrected so
-			-- we tolerate clock skew without compounding.
+		local function onPose(pl, base)
+			-- Per-pose send time on the server clock: batch Base minus this pose's age (DTime ms). Seq
+			-- was dropped -- one server clock for every kart makes send time strictly increasing per
+			-- kart, so it orders/dedups directly. Drop anything not newer (late/reordered batch).
+			local sendTimeN = (base - pl.DTime) / 1000
+			if sendTimeN <= lastSendTime then return end
+			lastSendTime = sendTimeN
+			-- Server-to-local clock offset: locked on first packet, then drift-corrected so we tolerate
+			-- clock skew without compounding. The absolute epoch cancels here (it's a local↔server bridge).
 			local localNow = os.clock()
 			if timeOffset == nil then
 				timeOffset = localNow - sendTimeN
@@ -243,29 +253,33 @@ function RemoteKartView.attach(kartModel: Model, kartId: string): Handle
 			end
 
 			-- Velocity (wheel spin) is derived from Δposition and steer (wheel turn) from yaw rate in
-			-- the render bind / pullCosmeticState -- neither is sent anymore. Position is i16 offsets
-			-- from poseOrigin; decode back to world here.
-			local pos = MathUtil.decodePoseOffset(pose.PosX, pose.PosY, pose.PosZ, poseOrigin)
+			-- the render bind / pullCosmeticState -- neither is sent. Position is i16 offsets from
+			-- poseOrigin; yaw is u16; Flags packs Collided (bit0) + DriftTier (bits1-2).
+			local pos = MathUtil.decodePoseOffset(pl.PosX, pl.PosY, pl.PosZ, poseOrigin)
+			local yaw = MathUtil.decodeYaw(pl.Yaw)
+			local flags = pl.Flags
+			local collided = (flags % 2) == 1
+			latestTier = math.floor(flags / 2) % 4
 
 			-- Insert by t (usually an append; a stale packet could land mid-buffer).
-			local snap: Snapshot = { t = sendTimeN, seq = seqN, pos = pos, yaw = pose.Yaw }
+			local snap: Snapshot = { t = sendTimeN, pos = pos, yaw = yaw }
 			table.insert(snapshots, snap)
 			-- Cap buffer size — drop oldest.
 			while #snapshots > SNAPSHOT_BUFFER_MAX do
 				table.remove(snapshots, 1)
 			end
 
-			if pose.Collided then
+			if collided then
 				if workspace:GetAttribute("Kart_CollisionLog") == true then
 					print(string.format("[CollisionFX/Spectator] received collided=true for owner=%d", ownerUserId))
 				end
 				collisionFxHandle.trigger()
 			end
 		end
-		poseHandlers[ownerUserId] = onPose
+		poseHandlers[poseSlot] = onPose
 		viewTrove:Add(function()
-			if poseHandlers[ownerUserId] == onPose then
-				poseHandlers[ownerUserId] = nil
+			if poseHandlers[poseSlot] == onPose then
+				poseHandlers[poseSlot] = nil
 			end
 		end)
 	end
@@ -295,13 +309,16 @@ function RemoteKartView.attach(kartModel: Model, kartId: string): Handle
 		-- so approximate it as facing -- spectator drift-slip visuals are cosmetic and minor.
 		state.velocity = latestVel
 		state.velDirAngle = yawForCosmetics
+		-- Publish speed as a LOCAL attribute (non-replicating) so consumers that read kart Speed on this
+		-- client -- magnetizer, checkpoint arrow, Karts.getSpeed -- keep working now that the server no
+		-- longer replicates Speed. Derived from Δposition; rounded (dedups the local set).
+		kartModel:SetAttribute("Speed", math.round(latestVel))
 
 		-- Effect-sync attributes from the driver so spectators see the same FX.
 		state.drift = kartModel:GetAttribute("Drifting") == true
 		state.onGround = kartModel:GetAttribute("OnGround") ~= false
 		state.boostTimer = if kartModel:GetAttribute("BoostActive") == true then 1 else 0
-		local tierAttr = kartModel:GetAttribute("DriftTier")
-		state.driftTier = if typeof(tierAttr) == "number" then tierAttr else 0
+		state.driftTier = latestTier
 		-- Wall-ride: mirror the driver's roll-onto-wall (ChassisTilt reads these).
 		state.wallRideActive = kartModel:GetAttribute("WallRide") == true
 		local wallNormalAttr = kartModel:GetAttribute("WallRideNormal")
