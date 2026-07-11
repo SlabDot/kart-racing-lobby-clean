@@ -87,13 +87,13 @@ function Traps.loadProp(
 		if clone.PrimaryPart then
 			clone:PivotTo(placeCFrame)
 		end
-		clone.Parent = MatchScene.localVfxParent()
+		clone.Parent = MatchScene.localPropsParent()
 		local trigger = (clone.PrimaryPart or clone:FindFirstChildWhichIsA("BasePart")) :: BasePart
 		result = { container = clone, trigger = trigger, fromAsset = true }
 	else
 		if clone then clone:Destroy() end
 		local container, trigger = buildProcedural(placeCFrame)
-		container.Parent = MatchScene.localVfxParent()
+		container.Parent = MatchScene.localPropsParent()
 		result = { container = container, trigger = trigger, fromAsset = false }
 	end
 	Traps.scrubCollidable(result.container)

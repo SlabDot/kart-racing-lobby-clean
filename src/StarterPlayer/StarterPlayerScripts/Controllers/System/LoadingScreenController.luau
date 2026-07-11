@@ -19,8 +19,9 @@ local Config = ReplicatedStorage.Config
 local Network = require(Shared.Network)
 local Enums = require(Shared.Enums)
 local MapConfig = require(Config.MapConfig)
-local BootGate = require(script.Parent.Parent:WaitForChild("Scripts"):WaitForChild("BootGate"))
-local ScreenManager = require(script.Parent.Parent:WaitForChild("Scripts"):WaitForChild("ScreenManager"))
+local BootGate = require(script.Parent.Parent:WaitForChild("Shared"):WaitForChild("BootGate"))
+local BootState = require(script.Parent.Parent:WaitForChild("Shared"):WaitForChild("BootState"))
+local ScreenManager = require(script.Parent.Parent:WaitForChild("Shared"):WaitForChild("ScreenManager"))
 
 -- Minimum the join screen stays up even on an instant load, so it doesn't flash.
 local JOIN_MIN_SHOW = 1.5
@@ -253,6 +254,7 @@ local function beginFlow()
 	-- bind round-phase handling. Re-request so the server replays the current phase now.
 	task.spawn(function()
 		runJoinSequence()
+		BootState.markReady() -- boot reached gameplay; disarm the boot watchdog
 		BootGate.release()
 		-- Register only now (after the intro) so the join sequence keeps direct control of the
 		-- screen; from here ScreenManager owns its visibility + the crossfades to the selector.
@@ -287,6 +289,7 @@ function LoadingScreenController:Init()
 		local gui = playerGui:WaitForChild("LoadingScreen", GUI_WAIT) :: ScreenGui?
 		if not gui then
 			warn("[LoadingScreenController] PlayerGui.LoadingScreen missing; loading screen disabled")
+			BootState.markReady() -- no screen to show, but the game is playable; disarm the watchdog
 			BootGate.release()
 			return
 		end
@@ -301,6 +304,7 @@ function LoadingScreenController:Init()
 		sweep = barBG and barBG:WaitForChild("Sweep", 5) :: Frame
 		if not (titleLabel and mapLabel and countLabel and statusLabel and barFill and sweep) then
 			warn("[LoadingScreenController] LoadingScreen is missing expected children; disabled")
+			BootState.markReady() -- degraded but playable; disarm the watchdog
 			BootGate.release()
 			return
 		end

@@ -17,7 +17,8 @@ local Shared = ReplicatedStorage:WaitForChild("Scripts")
 local Kart = Shared:WaitForChild("Kart")
 local Types = require(Kart:WaitForChild("Types"))
 local MathUtil = require(Kart:WaitForChild("Util"):WaitForChild("MathUtil"))
-local HudScale = require(script.Parent.Parent.Parent:WaitForChild("Scripts"):WaitForChild("HudScale"))
+local Import = require(script:FindFirstAncestor("Controllers").Shared.Import)
+local HudScale = Import("HudScale")
 
 local DebugHUD = {}
 

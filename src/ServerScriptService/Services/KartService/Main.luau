@@ -476,6 +476,10 @@ function KartService:Start()
 	end
 
 	Players.PlayerRemoving:Connect(function(player)
+		-- Despawn the leaver's kart NOW instead of letting it (and its Effect_* attributes / welded
+		-- ability props) sit in the scene until match teardown. Idempotent — teardown's DespawnAll
+		-- just finds nothing left.
+		KartService:DespawnFor(player)
 		lastRoadCFrame[player] = nil
 		drowning[player] = nil
 	end)

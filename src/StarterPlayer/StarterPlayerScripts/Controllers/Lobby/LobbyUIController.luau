@@ -17,11 +17,12 @@ local ItemConfig = require(Config.ItemConfig)
 local ItemShopConfig = require(Config.ItemShopConfig)
 local KartShopConfig = require(Config.KartShopConfig)
 
-local DataController = require(script.Parent.Parent.DataController)
-local InteractionController = require(script.Parent.Parent.InteractionController)
-local KartShowcaseController = require(script.Parent.KartShowcaseController)
-local BackpackController = require(script.Parent.BackpackController)
-local UIAnim = require(script.Parent.Parent:WaitForChild("Scripts"):WaitForChild("UIAnim"))
+local Controllers = script:FindFirstAncestor("Controllers")
+local DataController = require(Controllers.DataController)
+local InteractionController = require(Controllers.InteractionController)
+local KartShowcaseController = require(script.Parent:WaitForChild("Garage"):WaitForChild("KartShowcaseController"))
+local BackpackController = require(script.Parent:WaitForChild("Panels"):WaitForChild("BackpackController"))
+local UIAnim = require(Controllers:WaitForChild("Shared"):WaitForChild("UIAnim"))
 
 local LobbyUIController = {}
 

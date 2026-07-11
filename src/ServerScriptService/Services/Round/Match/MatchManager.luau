@@ -1,0 +1,231 @@
+--@title: MatchManager
+--[[@description:
+	Drives the in-lobby (instanced) matches. All matches share ONE physical map (loaded once,
+	never unloaded while matches run); each match is a layer on it (see MatchLayer / Match). The
+	lobby queue calls MatchManager:Begin(party) when a station fills — no teleport, the race runs
+	right here. Caps concurrency. Not the legacy auto-loop RoundService (which stays disabled in
+	the lobby); this is on-demand, party-formed matches.
+
+	party = { players: { Player }, teams: { { userId } }?, bots: number? }   -- teams nil ⇒ FFA; bots fill the grid
+]]
+
+local Players = game:GetService("Players")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local ServerScriptService = game:GetService("ServerScriptService")
+
+local Shared = ReplicatedStorage.Scripts
+local Config = ReplicatedStorage.Config
+local Services = ServerScriptService.Services
+
+local Network = require(Shared.Network)
+local MapConfig = require(Config.MapConfig)
+local MapService = require(Services.Map.MapService)
+local KartService = require(Services.KartService.Main)
+local TrainingService = require(Services.TrainingService)
+local Import = require(script:FindFirstAncestor("Services").Import)
+local Match = Import("Match")
+local MatchLog = Import("MatchLog")
+
+local MAX_CONCURRENT = 6
+
+local MatchManager = {}
+
+local sharedMap: string? = nil -- only the MatchDebug SIM path (EnsureMapLoaded); real matches use arenas
+local active: { [string]: any } = {}
+local activeCount = 0
+local counter = 0
+
+-- Arena slots: each live match loads its own map instance translated far from the lobby (and from
+-- every other match) into empty space, so concurrent matches on different maps never overlap.
+local ARENA_ORIGIN = Vector3.new(0, 0, 100000)
+local SLOT_SPACING = 20000
+local VOTE_CANDIDATES = 4 -- ballot size (matches the authored 2x2 vote grid)
+local usedSlots: { [number]: boolean } = {}
+
+local function allocSlot(): (number, Vector3)
+	local i = 0
+	while usedSlots[i] do
+		i += 1
+	end
+	usedSlots[i] = true
+	return i, ARENA_ORIGIN + Vector3.new(i * SLOT_SPACING, 0, 0)
+end
+
+local function freeSlot(i: number)
+	usedSlots[i] = nil
+end
+
+-- A shuffled ballot of up to VOTE_CANDIDATES loadable maps for one match's vote.
+local function pickCandidates(): { string }
+	local loadable: { string } = {}
+	for _, name in MapConfig.GetAll() do
+		if MapService:Exists(name) then
+			table.insert(loadable, name)
+		end
+	end
+	for i = #loadable, 2, -1 do
+		local j = math.random(1, i)
+		loadable[i], loadable[j] = loadable[j], loadable[i]
+	end
+	local out: { string } = {}
+	for i = 1, math.min(#loadable, VOTE_CANDIDATES) do
+		out[i] = loadable[i]
+	end
+	return out
+end
+
+-- Load THE shared map once (the first loadable map in MapConfig). All matches layer on it.
+local function ensureMap(): boolean
+	if sharedMap then
+		return true
+	end
+	for _, name in MapConfig.GetAll() do
+		if MapService:Exists(name) then
+			local model = MapService:Load(name)
+			if model then
+				sharedMap = name
+				KartService:SetFallRescueY(MapService:GetFallRescueY())
+				print(`[MatchManager] shared map loaded: {name}`)
+				return true
+			end
+		end
+	end
+	warn("[MatchManager] no loadable map (MapConfig entry with a matching Assets.Maps folder)")
+	return false
+end
+
+function MatchManager:ActiveCount(): number
+	return activeCount
+end
+
+-- Live snapshot of every running match (for the world "Matches" board / debug). One entry per match:
+-- its id, the shared map, current phase, the connected players' display names, and AI-racer count.
+function MatchManager:GetActiveSnapshot(): { { id: string, mapName: string?, phase: string?, players: { string }, botCount: number } }
+	local out = {}
+	for id, match in active do
+		local names: { string } = {}
+		for _, p in match.players do
+			if p.Parent == Players then
+				table.insert(names, p.DisplayName)
+			end
+		end
+		table.insert(out, { id = id, mapName = match.mapName, phase = match.phase, players = names, botCount = match.bots or 0 })
+	end
+	table.sort(out, function(a, b)
+		return a.id < b.id
+	end)
+	return out
+end
+
+-- Load the shared race map if it isn't already (so callers — e.g. MatchDebug — can place karts on
+-- the real track instead of the lobby). Returns true once a map is live.
+function MatchManager:EnsureMapLoaded(): boolean
+	return ensureMap()
+end
+
+function MatchManager:Begin(party: { players: { Player }, teams: { { number } }?, bots: number?, botTeamIds: { string }? }): string?
+	if not party or type(party.players) ~= "table" or #party.players == 0 then
+		return nil
+	end
+	if activeCount >= MAX_CONCURRENT then
+		warn("[MatchManager] at capacity — match request dropped")
+		return nil
+	end
+
+	-- Never put a player who's already in a match into a second one: their kart would inherit the new
+	-- layer while the old match still lists them, and the old match's teardown would despawn it out
+	-- from under this one. Drop any already-in-match member (the queue path can't hit this, but the
+	-- debug entrypoints can).
+	local players: { Player } = {}
+	for _, p in party.players do
+		local mid = p:GetAttribute("MatchId")
+		if typeof(mid) == "string" and mid ~= "" then
+			warn(string.format("[MatchManager] %s already in match %q — not starting a duplicate", p.Name, mid))
+		else
+			table.insert(players, p)
+		end
+	end
+	if #players == 0 then
+		return nil
+	end
+
+	-- Reset any player matchmaking straight out of the training area BEFORE the match spawns them:
+	-- clears InTraining + the training kart + the go-back watcher. Otherwise the training kart lingers,
+	-- InTraining skews the ability/lighting gates, and the go-back poll can despawn the race kart
+	-- mid-match. The queue pads exclude training players, but /matchmaking and direct begins don't.
+	for _, p in players do
+		if TrainingService.isTraining(p) then
+			TrainingService.leaveTraining(p)
+		end
+	end
+
+	local teams = party.teams
+	if type(teams) ~= "table" or #teams == 0 then
+		teams = {} -- FFA: one team per player
+		for _, p in players do
+			table.insert(teams, { p.UserId })
+		end
+	end
+
+	local candidates = pickCandidates()
+	if #candidates == 0 then
+		warn("[MatchManager] no loadable maps — match request dropped")
+		return nil
+	end
+	local slotIndex, slotOffset = allocSlot()
+
+	counter += 1
+	local id = "M" .. counter
+	local match = Match.new(id, players, candidates, teams, function(m)
+		if active[m.id] then
+			active[m.id] = nil
+			activeCount -= 1
+		end
+		freeSlot(slotIndex)
+		print(`[MatchManager] match {m.id} ended ({activeCount} active)`)
+	end, party.bots, slotOffset, party.botTeamIds)
+	active[id] = match
+	activeCount += 1
+	MatchLog.event(id, "begin — %d player(s), %d bot(s), slot %d, ballot {%s} (%d active)",
+		#players, party.bots or 0, slotIndex, table.concat(candidates, ", "), activeCount)
+
+	task.spawn(function()
+		local ok, err = pcall(match.run)
+		if not ok then
+			warn(`[MatchManager] match {id} error: {err}`)
+			if active[id] then
+				active[id] = nil
+				activeCount -= 1
+			end
+			freeSlot(slotIndex)
+		end
+	end)
+	return id
+end
+
+function MatchManager:Init()
+	-- Ensure the race/lap remotes exist even though the legacy RoundService/LapService are
+	-- disabled in the lobby place (they'd otherwise be created lazily on first fire).
+	for _, name in
+		{
+			"RoundPhase", "Countdown", "Scoreboard", "KartDriveEnable", "MatchInfo", "LapUpdated",
+			"RacePositions", "RacerFinished", "LapRejected",
+			-- Victory podium cinematic: the client WinnerShowcaseController + WinStatsController attach
+			-- OnClientEvent listeners at startup; pre-create it here (RoundService:Init, which normally
+			-- makes it, is disabled in the lobby) so their WaitForChild doesn't infinite-yield in Start.
+			"WinnerShowcase",
+			-- Client → server: fired when a player has locked their whole loadout, so Selection can end
+			-- early once everyone's ready instead of always burning the full SelectionTime.
+			"SelectionReady",
+			-- Per-match vote remotes (VoteSession): created here so clients attach their listeners at
+			-- startup, before the first match's OpenVote fires.
+			"OpenVote", "VoteUpdated", "VoteResolved", "CastVote",
+		}
+	do
+		Network.getRemoteEvent(name)
+	end
+end
+
+function MatchManager:Start() end
+
+return MatchManager

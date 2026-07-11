@@ -14,8 +14,9 @@ local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local UserInputService = game:GetService("UserInputService")
 
-local AbilityConfigs = require(ReplicatedStorage.Scripts.Abilities)
-local SharedUI = script.Parent.Parent.Parent:WaitForChild("Scripts")
+local Import = require(script:FindFirstAncestor("Controllers").Shared.Import)
+local AbilityConfigs = Import("Scripts/Abilities")
+local SharedUI = script.Parent.Parent.Parent:WaitForChild("Shared")
 local MenuManager = require(SharedUI:WaitForChild("MenuManager"))
 local HudScale = require(SharedUI:WaitForChild("HudScale"))
 

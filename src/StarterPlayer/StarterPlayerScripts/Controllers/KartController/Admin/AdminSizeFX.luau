@@ -5,8 +5,9 @@
 
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 
-local Scale = require(ReplicatedStorage.Scripts.Abilities.Util.Scale)
-local Karts = require(ReplicatedStorage.Scripts.Abilities.Util.Karts)
+local Import = require(script:FindFirstAncestor("Controllers").Shared.Import)
+local Scale = Import("Scripts/Abilities/Util/Scale")
+local Karts = Import("Scripts/Abilities/Util/Karts")
 
 local TRANSITION = 0.3
 local AdminSizeFX = {}

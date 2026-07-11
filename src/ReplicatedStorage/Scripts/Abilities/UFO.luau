@@ -114,7 +114,6 @@ end
 
 return {
 	Id = "UFO",
-	Disabled = true, -- parked: out of the active roster (see Abilities/init.luau)
 	Name = "UFO",
 	Icon = "🛸",
 	Image = "rbxassetid://132361134055236",

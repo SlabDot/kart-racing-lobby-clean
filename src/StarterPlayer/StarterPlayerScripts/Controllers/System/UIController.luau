@@ -6,7 +6,7 @@
 	Anything else (spectate, cutscenes) just calls `UI.setContext("<name>", true/false)`.
 ]]
 
-local Scripts = script.Parent.Parent:WaitForChild("Scripts")
+local Scripts = script.Parent.Parent:WaitForChild("Shared")
 local UI = require(Scripts:WaitForChild("UI"))
 local PlayerState = require(Scripts:WaitForChild("PlayerState"))
 

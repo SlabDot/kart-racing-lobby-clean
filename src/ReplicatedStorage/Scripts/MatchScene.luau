@@ -52,6 +52,30 @@ local function ensureFolder(parent: Instance, name: string): Folder
 	return made
 end
 
+-- Last-resort parent when no scene subfolder is available (should be near-unreachable once the
+-- Lobby scene exists). A single NAMED folder instead of the raw workspace root: keeps stray
+-- instances grouped + greppable, and gives sweepLoose() one place to clear. Everything parented
+-- here still self-expires via its own Debris/Scope; this just stops anything stranding loose at
+-- the root where destroyScene can never reach it.
+local LOOSE_NAME = "_LooseFX"
+local looseCache: Folder? = nil
+local function looseParent(): Folder
+	if looseCache and looseCache.Parent then
+		return looseCache
+	end
+	looseCache = ensureFolder(workspace, LOOSE_NAME)
+	return looseCache
+end
+
+-- Clear any stranded loose-fallback instances. Cheap backstop for teardown paths that don't
+-- destroy a scene (legacy RoundService rounds live in the never-destroyed Lobby scene).
+function MatchScene.sweepLoose()
+	local f = workspace:FindFirstChild(LOOSE_NAME)
+	if f then
+		f:ClearAllChildren()
+	end
+end
+
 -- The scene folder for a matchId. Server: create-or-get (with its subfolders). Client: find (nil
 -- until it replicates).
 function MatchScene.scene(matchId: string?): Folder?
@@ -329,12 +353,25 @@ end
 -- scene's VFX (ensured at boot) so effects are always grouped.
 function MatchScene.localVfxParent(): Instance
 	if IS_SERVER then
-		return MatchScene.subFolder(nil, "VFX") or workspace
+		return MatchScene.subFolder(nil, "VFX") or looseParent()
 	end
 	local lp = Players.LocalPlayer
 	local view = lp and lp:GetAttribute("ViewMatchId")
 	local f = MatchScene.subFolder(if typeof(view) == "string" then view else nil, "VFX")
-	return f or MatchScene.subFolder("", "VFX") or workspace
+	return f or MatchScene.subFolder("", "VFX") or looseParent()
+end
+
+-- Client counterpart of localVfxParent for LONGER-LIVED gameplay props (traps, dropped items,
+-- decoys, barriers) — the viewer scene's Props folder, so they group with the scene and are swept
+-- by destroyScene rather than lingering in transient VFX.
+function MatchScene.localPropsParent(): Instance
+	if IS_SERVER then
+		return MatchScene.subFolder(nil, "Props") or looseParent()
+	end
+	local lp = Players.LocalPlayer
+	local view = lp and lp:GetAttribute("ViewMatchId")
+	local f = MatchScene.subFolder(if typeof(view) == "string" then view else nil, "Props")
+	return f or MatchScene.subFolder("", "Props") or looseParent()
 end
 
 -- The VFX folder of the scene a kart OWNER's effects belong to (resolved from the kart's MatchId).
@@ -343,7 +380,7 @@ function MatchScene.vfxFolderForOwner(ownerUserId: number): Instance
 	local kart = MatchScene.findByOwner(ownerUserId)
 	local matchId = kart and kart:GetAttribute("MatchId")
 	local f = MatchScene.subFolder(if typeof(matchId) == "string" then matchId else nil, "VFX")
-	return f or MatchScene.subFolder("", "VFX") or workspace
+	return f or MatchScene.subFolder("", "VFX") or looseParent()
 end
 
 -- The Props folder for an owner's scene (for longer-lived gameplay props: traps, dropped items).
@@ -351,7 +388,7 @@ function MatchScene.propsFolderForOwner(ownerUserId: number): Instance
 	local kart = MatchScene.findByOwner(ownerUserId)
 	local matchId = kart and kart:GetAttribute("MatchId")
 	local f = MatchScene.subFolder(if typeof(matchId) == "string" then matchId else nil, "Props")
-	return f or MatchScene.subFolder("", "Props") or workspace
+	return f or MatchScene.subFolder("", "Props") or looseParent()
 end
 
 return MatchScene

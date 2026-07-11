@@ -13,9 +13,10 @@ local Players = game:GetService("Players")
 local UserInputService = game:GetService("UserInputService")
 local Workspace = game:GetService("Workspace")
 
-local InputGather = require(script.Parent.Parent:WaitForChild("Input"):WaitForChild("InputGather"))
-local HudScale = require(script.Parent.Parent.Parent:WaitForChild("Scripts"):WaitForChild("HudScale"))
-local MatchScene = require(game:GetService("ReplicatedStorage"):WaitForChild("Scripts"):WaitForChild("MatchScene"))
+local Import = require(script:FindFirstAncestor("Controllers").Shared.Import)
+local InputGather = Import("InputGather")
+local HudScale = Import("HudScale")
+local MatchScene = Import("Scripts/MatchScene")
 
 -- Press/release tint applied to the authored buttons (the rest of each button's look
 -- lives in StarterGui.MobileHud).

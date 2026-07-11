@@ -14,7 +14,7 @@ local ReplicatedStorage = game:GetService("ReplicatedStorage")
 
 local MatchScene = require(ReplicatedStorage.Scripts.MatchScene)
 
-local SharedUI = script.Parent.Parent:WaitForChild("Scripts")
+local SharedUI = script.Parent.Parent:WaitForChild("Shared")
 local UI = require(SharedUI:WaitForChild("UI"))
 local UIAnim = require(SharedUI:WaitForChild("UIAnim"))
 local HudScale = require(SharedUI:WaitForChild("HudScale"))

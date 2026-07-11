@@ -11,6 +11,7 @@ local Assets = require(script.Parent.Util:WaitForChild("Assets"))
 local VFX = require(script.Parent.Util:WaitForChild("VFX"))
 local Traps = require(script.Parent.Util:WaitForChild("Traps"))
 local Effects = require(script.Parent.Util:WaitForChild("Effects"))
+local MatchScene = require(script.Parent.Parent:WaitForChild("MatchScene"))
 
 local ABILITY_ID = "TNTDrop"
 local CONFIG = {
@@ -114,14 +115,26 @@ end
 
 local function playDetonationVFX(detonationPos: Vector3, skinId: string?)
 	local detonationCF = CFrame.new(detonationPos)
+	-- Positional anchor in the viewer's match scene: hosts the boom sound (2D if parented to a folder)
+	-- and the fallback smoke Attachment (can't emit off a folder), and keeps both off the workspace root.
+	local anchor = Instance.new("Part")
+	anchor.Transparency = 1
+	anchor.Size = Vector3.one
+	anchor.Anchored = true
+	anchor.CanCollide = false
+	anchor.CanQuery = false
+	anchor.CanTouch = false
+	anchor.CFrame = detonationCF
+	anchor.Parent = MatchScene.localVfxParent()
+	Debris:AddItem(anchor, 3)
+
 	-- Explosion is an Attachment (burst emitters) — burstVFX hosts it on a temp part + fires every
 	-- EmitCount. spawnVFX would parent the Attachment straight to a folder, where it can't emit.
 	if not Assets.burstVFX(ABILITY_ID, "Explosion", detonationCF, skinId) then
 		VFX.burstSphere(detonationPos, CONFIG.BoomColor, 1, CONFIG.ExplosionPeakStuds, 0.4)
 		VFX.burstRing(detonationPos, CONFIG.BoomCore, 2, CONFIG.ExplosionPeakStuds * 1.3, 0.55)
 		local debrisAtt = Instance.new("Attachment")
-		debrisAtt.WorldCFrame = detonationCF
-		debrisAtt.Parent = workspace.Terrain
+		debrisAtt.Parent = anchor
 		local pe = Instance.new("ParticleEmitter")
 		pe.Texture = "rbxasset://textures/particles/smoke_main.dds"
 		pe.Color = ColorSequence.new({
@@ -143,7 +156,7 @@ local function playDetonationVFX(detonationPos: Vector3, skinId: string?)
 		pe:Emit(40)
 		Debris:AddItem(debrisAtt, 2)
 	end
-	Assets.playSoundWithFallback(ABILITY_ID, "Boom", workspace, 1.0, CONFIG.FallbackBoomId, 1.0, skinId)
+	Assets.playSoundWithFallback(ABILITY_ID, "Boom", anchor, 1.0, CONFIG.FallbackBoomId, 1.0, skinId)
 end
 
 return Runtime.compile({

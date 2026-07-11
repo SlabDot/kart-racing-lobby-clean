@@ -16,7 +16,8 @@ local CollectionService = game:GetService("CollectionService")
 local ServerScriptService = game:GetService("ServerScriptService")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 
-local BotDriver = require(ServerScriptService.Services.Round.BotDriver)
+local Import = require(script:FindFirstAncestor("Services").Import)
+local BotDriver = Import("BotDriver")
 local MatchScene = require(ReplicatedStorage.Scripts.MatchScene)
 local KartRegistry = require(ServerScriptService.Services.KartService.Registry)
 

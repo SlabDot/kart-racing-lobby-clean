@@ -46,7 +46,19 @@ end
 -- flatten them up to PlayerGui BEFORE the loader runs so every controller's
 -- playerGui:WaitForChild("RaceHUD"/"MobileHud"/…) finds its ScreenGui (and ResetOnSpawn re-copies
 -- are caught by the watcher UI.init connects). MUST be before ModuleLoader.Start.
-local UI = require(script.Parent.Controllers:WaitForChild("Scripts"):WaitForChild("UI"))
+local UI = require(script.Parent.Controllers:WaitForChild("Shared"):WaitForChild("UI"))
 UI.init()
+
+-- Never-stuck boot: start a top-level watchdog BEFORE the loader. It runs on its own timer thread,
+-- so even if the loader's main thread freezes (server-wait, a controller Init yielding forever), it
+-- still fires and shows a self-contained Rejoin card naming the stalled phase — instead of a frozen
+-- screen. BootFailure/BootState depend on nothing the loader provides. LoadingScreenController calls
+-- BootState.markReady() on join to disarm it.
+local Shared = script.Parent.Controllers:WaitForChild("Shared")
+local BootState = require(Shared:WaitForChild("BootState"))
+local BootFailure = require(Shared:WaitForChild("BootFailure"))
+BootState.onFail(BootFailure.show)
+ModuleLoader.OnProgress(BootState.set)
+BootState.startWatchdog()
 
 ModuleLoader.Start(script.Parent.Controllers)

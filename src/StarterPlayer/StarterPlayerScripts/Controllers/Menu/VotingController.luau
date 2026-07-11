@@ -13,9 +13,9 @@ local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local Shared = ReplicatedStorage.Scripts
 local Network = require(Shared.Network)
 
-local UI = require(script.Parent.Parent:WaitForChild("Scripts"):WaitForChild("UI"))
-local BootGate = require(script.Parent.Parent:WaitForChild("Scripts"):WaitForChild("BootGate"))
-local MatchBackdrop = require(script.Parent.Parent:WaitForChild("Scripts"):WaitForChild("MatchBackdrop"))
+local UI = require(script.Parent.Parent:WaitForChild("Shared"):WaitForChild("UI"))
+local BootGate = require(script.Parent.Parent:WaitForChild("Shared"):WaitForChild("BootGate"))
+local MatchBackdrop = require(script.Parent.Parent:WaitForChild("Shared"):WaitForChild("MatchBackdrop"))
 
 local VotingController = {}
 

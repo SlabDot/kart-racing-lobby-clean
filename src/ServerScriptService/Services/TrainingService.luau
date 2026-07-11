@@ -23,7 +23,8 @@ local Network = require(Shared.Network)
 local KartService = require(Services.KartService.Main)
 local DataService = require(Services.DataService)
 local LobbySpawnService = require(Services.LobbySpawnService)
-local TrainingDisplay = require(Services.Round.TrainingDisplay)
+local Import = require(script:FindFirstAncestor("Services").Import)
+local TrainingDisplay = Import("TrainingDisplay")
 
 local TP_PART_NAME = "TpTraining"
 local GOBACK_PART_NAME = "KartToGoBack"

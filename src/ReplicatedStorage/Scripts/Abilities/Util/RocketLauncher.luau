@@ -360,8 +360,19 @@ local function detonate(ownerId: number, pos: Vector3)
 		VFX.burstSphere(pos, CONFIG.BoomColor, 1, CONFIG.ExplosionPeakStuds, 0.4)
 		VFX.burstRing(pos, CONFIG.BoomCore, 2, CONFIG.ExplosionPeakStuds * 1.3, 0.55)
 	end
-	if not Assets.playSound("Rocket", "Boom", workspace, 1.0) then
-		VFX.playSound(workspace.Terrain, "rbxassetid://138081500", 1.0)
+	-- Positional host in the viewer's scene so the boom is 3D (not a 2D workspace-root sound).
+	local boomAnchor = Instance.new("Part")
+	boomAnchor.Transparency = 1
+	boomAnchor.Size = Vector3.one
+	boomAnchor.Anchored = true
+	boomAnchor.CanCollide = false
+	boomAnchor.CanQuery = false
+	boomAnchor.CanTouch = false
+	boomAnchor.CFrame = CFrame.new(pos)
+	boomAnchor.Parent = MatchScene.localVfxParent()
+	Debris:AddItem(boomAnchor, 5)
+	if not Assets.playSound("Rocket", "Boom", boomAnchor, 1.0) then
+		VFX.playSound(boomAnchor, "rbxassetid://138081500", 1.0)
 	end
 	-- Victim-authoritative blast — only the hit kart's client reacts.
 	Traps.applyLocalAoE(ownerId, pos, CONFIG.ExplosionRadiusStuds, function(kart)

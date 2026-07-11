@@ -1,0 +1,1663 @@
+--@title: KartShowcaseController
+--[[@description:
+	In-world kart showroom. Pressing Karts flies the camera into Workspace.Garage.Podium — a ring of
+	podiums (Podium1..N) with the single top-rarity "legendary" kart on the centre piece
+	(Podium Legendary). One kart sits per podium in rarity order; the camera orbits from the ring
+	centre and looks OUTWARD at the focused podium, and the ‹ › arrows spin it podium-to-podium. Any
+	neon on a podium is tinted to its kart's rarity — Mythic cycles a rainbow. Only the focused kart
+	is shown (neighbours ghosted) so the hero podium reads cleanly, and the kart can be drag-rotated
+	with the cursor / finger. The 3D scene shows through the transparent centre of the authored HUD:
+	StarterGui.Lobby.KartUI.CarFrame (kart name + rarity + stats, a Buy/Equip CTA, KART/PAINT/SKINS
+	sub-modes, a kart chooser rail, and a KARTS/ABILITIES tab). buildHUD BINDS those authored nodes;
+	it no longer builds the overlay in code. Everything is client-side (each player sees their own).
+
+	Reads the replicated profile via DataController; talks to KartShopService and KartService
+	(KartEquipRequest). Opened by LobbyUIController's Karts button; closed by its own ✕. This
+	controller fully owns KartUI's visibility (it is intentionally NOT in UI.Huds chrome).
+]]
+
+local Players = game:GetService("Players")
+local RunService = game:GetService("RunService")
+local TweenService = game:GetService("TweenService")
+local UserInputService = game:GetService("UserInputService")
+local Workspace = game:GetService("Workspace")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+
+local Shared = ReplicatedStorage.Scripts
+local Config = ReplicatedStorage.Config
+local Network = require(Shared.Network)
+local KartConfigs = require(Shared.Kart.Config.KartConfigs)
+local KartShopConfig = require(Config.KartShopConfig)
+local KartSkinConfig = require(Config.KartSkinConfig)
+local RarityConfig = require(Config.RarityConfig)
+local Progression = require(Config.Progression)
+local Rewards = require(Config.Rewards)
+local Controllers = script:FindFirstAncestor("Controllers")
+local DataController = require(Controllers.DataController)
+local InteractionController = require(Controllers.InteractionController)
+local UIAnim = require(Controllers:WaitForChild("Shared"):WaitForChild("UIAnim"))
+local UI = require(Controllers:WaitForChild("Shared"):WaitForChild("UI"))
+local ScreenFade = require(Controllers:WaitForChild("Shared"):WaitForChild("ScreenFade"))
+local AbilityConfigs = require(Shared.Abilities)
+local AbilityShopConfig = require(Config.AbilityShopConfig)
+local AbilityPreviews = require(Controllers:WaitForChild("Shared"):WaitForChild("AbilityPreviews"))
+local IconBadge = require(Controllers:WaitForChild("Shared"):WaitForChild("IconBadge"))
+
+local KartShowcaseController = {}
+
+local player = Players.LocalPlayer
+
+-- PALETTE -------------------------------------------------------------------
+local INK = Color3.fromRGB(14, 16, 24) -- glass base
+local INK2 = Color3.fromRGB(26, 30, 44)
+local LINE = Color3.fromRGB(70, 80, 112)
+local TEXT = Color3.fromRGB(236, 240, 250)
+local SUBTLE = Color3.fromRGB(150, 158, 180)
+local GOLD = Color3.fromRGB(245, 205, 90)
+local GREEN = Color3.fromRGB(100, 215, 140)
+local BLUE = Color3.fromRGB(90, 150, 250)
+local CYAN = Color3.fromRGB(120, 220, 235)
+local RED = Color3.fromRGB(225, 95, 95)
+-- Tuning constants + shape maps live in KartShowcaseConfig, and the scripted camera (hero shot,
+-- dolly-in, idle drift) lives in GarageCamera — both split out to keep this file focused and under
+-- Luau's 200-local cap. Referenced as Cfg.FOO / GarageCamera.foo throughout.
+local Cfg = require(script.Parent:WaitForChild("KartShowcaseConfig"))
+local GarageCamera = require(script.Parent:WaitForChild("GarageCamera"))
+local Data = require(script.Parent:WaitForChild("GarageData"))
+local GarageShowroom = require(script.Parent:WaitForChild("GarageShowroom"))
+
+type Pad = {
+	model: Model,
+	rarity: string,
+	rainbow: boolean,
+	center: Vector3, -- world point the kart sits on (Kart Spawn X/Z, Upper Part top Y) at rest
+	baseHalfHeight: number, -- S=1 half-height of the placed kart (re-ground on scale)
+	centerOffXZ: Vector3?, -- pivot→bbox-centre offset in the pivot's frame; keeps the VISIBLE kart centred as it spins
+	faceYaw: number, -- base yaw so the kart faces this pad's camera (spin is added on top)
+	yawFix: number, -- per-template correction: the Body's forward yaw within the model's baked pivot frame
+
+	outward: Vector3, -- flat unit dir from ring centre to this pad (drives the hero-shot framing per stage)
+	back: number, -- base camera distance for this pad; the stage adds OVERVIEW_ADD / CUSTOMISE_ADD
+	camCF: CFrame, -- hero shot framing this pad (recomputed for the active stage)
+	neon: { BasePart }, -- LED parts tinted to the kart's rarity
+	decals: { [Instance]: number }, -- platform car-image decals hidden while open
+	kart: Model?,
+	upper: Model?, -- the podium's "Upper Part" (the disc that rises on the reveal)
+	upperOrigCF: CFrame?, -- Upper Part's resting pivot (restored after the reveal)
+	riseOffset: number, -- current reveal Y offset (Cfg.RISE_DROP..0), applied to kart + Upper Part
+	riseYaw: number, -- current reveal yaw, eased to 0
+	riseStart: number?, -- os.clock() this pad's rise began (nil = at rest); staggered on open, refired on switch
+	riseDur: number?, -- seconds for this pad's current rise (open cascade uses Cfg.RISE_TIME, a switch is faster)
+}
+
+local roster: { any } = {}
+local abilityRoster: { string } = {} -- player-facing ability ids (the ABILITIES tab browses these)
+local abilityIndex = 1
+local previewToken = 0 -- cancels a stale "restore chrome after preview" when a newer preview supersedes it
+local statMax = { Speed = 1, Accel = 1, Brake = 1 }
+
+local index = 1
+local mode = "karts" -- "karts" | "abilities"
+local setMode -- forward decl: buildHUD/Open call it; it's defined above refresh/rebuildChooser
+local refresh -- forward decl: setMode() calls it before its definition
+local rebuildChooser -- forward decl: setMode() calls it before its definition
+local selectedSkin = "Default" -- focused kart's previewed PAINT
+local selectedModelSkin = "Default" -- focused kart's previewed MODEL skin
+local subMode = "karts" -- lower pane on the KARTS tab: "karts" (stats) | "paint" (colours) | "skins" (model swaps)
+local open = false
+
+-- The 3D scene (podium ring, kart placement, turntable, rise-reveal) + its state live in
+-- GarageShowroom; this controller owns `index` and feeds it in. focusedPad/focusedKart are thin
+-- queries over the focused pad so the rest of the file reads unchanged.
+local function focusedPad(): Pad?
+	return GarageShowroom.pad(index)
+end
+local function focusedKart(): Model?
+	return GarageShowroom.kart(index)
+end
+
+-- Hero-shot CFrame for a pad at the active stage's distance: browse pulls back, customise moves in.
+-- (card.stage holds the stage; bundled in `card` to stay under Luau's 200-local cap.)
+local function padCamCF(pad: Pad, closeUp: boolean): CFrame
+	local back = pad.back + (if closeUp then Cfg.CUSTOMISE_ADD else Cfg.OVERVIEW_ADD)
+	return GarageCamera.podiumCamera(pad.center, pad.outward, back)
+end
+
+-- UI refs (bound to the authored StarterGui.Lobby.KartUI.CarFrame in buildHUD)
+local screen: ScreenGui -- the authored KartUI ScreenGui
+local group: CanvasGroup -- wraps CarFrame so open/close + cinematic dim the whole HUD at once
+local carFrame: Frame
+local kartParts: { GuiObject } = {} -- KARTS-tab-only regions, hidden while the ABILITIES codex shows
+local tabKarts: TextButton
+local tabAbilities: TextButton
+local nameLabel: TextLabel
+local nameShadow: TextLabel?
+local rarityText: TextLabel
+local rarityShadow: TextLabel?
+local cardGlow: UIStroke?
+local statBars: { [string]: Frame } = {} -- stat key -> the row's InnerFrame (holds Label + Value)
+local actionBtn: TextButton -- EQUIP CTA (owned karts)
+local buyBtn: TextButton? -- BUY CTA (locked karts / abilities)
+local priceLabel: TextLabel? -- price / OWNED / EQUIPPED readout
+local descLabel: TextLabel? -- ability description (abilities tab only)
+local iconLabel: ImageLabel? -- ability icon (abilities tab only)
+local chooserTemplate: Instance? -- the authored CarTemplate, cloned per kart/ability tile
+-- Kart level card + Overview/Statistics popups (KARTS tab). Bundled into ONE table to stay under
+-- Luau's 200-local module limit; fields are created-if-missing in buildLevelUI. `bits` = card nodes.
+local card: { [string]: any } = { bits = {} }
+local coinsLabel: TextLabel
+local coinsShadow: TextLabel?
+local kartScroll: ScrollingFrame -- KartList's inner scroll: the SHARED chooser (karts/abilities/paint/skins)
+local kartListPanel: Frame?
+local skinStripPanel: Frame?
+local railKart: TextButton
+local railPaint: TextButton
+local railSkins: TextButton
+local kartTiles: { [number]: { btn: any, stroke: UIStroke?, rarity: Color3 } } = {} -- bottom chooser rail
+
+-- DATA HELPERS --------------------------------------------------------------
+
+local function currentAbility(): string?
+	return abilityRoster[abilityIndex]
+end
+
+-- Paint the level badge + XP bar + next-reward line for the focused kart (KARTS tab).
+local function updateLevelCard(kartId: string)
+	local lvl = Data.kartLevelOf(kartId)
+	local xp = Data.kartXpOf(kartId)
+	local need = Progression.xpToNext(lvl)
+	if card.levelBadge then
+		card.levelBadge.Text = "LV " .. lvl
+	end
+	if card.xpFill then
+		card.xpFill.Size = UDim2.new(math.clamp(if need > 0 then xp / need else 0, 0, 1), 0, 1, 0)
+	end
+	if card.xpText then
+		card.xpText.Text = `{xp} / {need}`
+	end
+	if card.rewardLine then
+		card.rewardLine.Text = `Next: LV {lvl + 1} · +{Rewards.KartLevelUpVolts or 0} Volts`
+	end
+end
+
+local function wrap(i: number): number
+	-- Only the first #roster pads hold a kart; cycling stays within those.
+	local n = math.max(math.min(GarageShowroom.count(), #roster), 1)
+	return ((i - 1) % n) + 1
+end
+
+local function currentKart()
+	return roster[index]
+end
+
+-- First unlocked kart in ring order, so the garage opens on a kart the player can actually drive
+-- instead of a locked silhouette they'd have to scroll past. Falls back to pad 1 if none are owned.
+local function firstOwnedIndex(): number
+	local owned = Data.ownedKartSet()
+	for i, desc in roster do
+		if owned[desc.Id] == true then
+			return i
+		end
+	end
+	return 1
+end
+
+-- The ability section is gated behind owning the focused kart: a locked kart has no ABILITIES tab
+-- until it's bought.
+-- SHOWROOM ------------------------------------------------------------------
+
+local function replaceFocusedSkin(skinId: string)
+	local pad = focusedPad()
+	if not pad then
+		return
+	end
+	if pad.kart then
+		pad.kart:Destroy()
+	end
+	pad.kart, pad.baseHalfHeight = GarageShowroom.placeKart(currentKart().Id, pad, skinId, Data.equippedModelSkinOf(currentKart().Id))
+end
+
+-- Re-place the focused kart on a different MODEL skin (preview or equip); keeps the current paint.
+local function replaceFocusedModelSkin(modelSkinId: string)
+	local pad = focusedPad()
+	if not pad then
+		return
+	end
+	if pad.kart then
+		pad.kart:Destroy()
+	end
+	pad.kart, pad.baseHalfHeight = GarageShowroom.placeKart(currentKart().Id, pad, selectedSkin, modelSkinId)
+end
+
+-- Camera moves are owned by GarageCamera; these thin wrappers just feed it the focused pad's hero
+-- shot. enterRoom = dolly-in on open, moveCameraToFocus = glide on arrow/selection change, exitRoom
+-- = snap back to the lobby (hidden under Close's fade).
+local function enterRoom()
+	local pad = focusedPad()
+	if pad then
+		GarageCamera.enter(pad.camCF)
+	end
+end
+
+local function moveCameraToFocus()
+	local pad = focusedPad()
+	if pad then
+		GarageCamera.moveTo(pad.camCF)
+	end
+end
+
+local function exitRoom()
+	GarageCamera.exit()
+end
+
+-- UI BUILD HELPERS ----------------------------------------------------------
+
+local function corner(inst: Instance, r: number)
+	local c = Instance.new("UICorner")
+	c.CornerRadius = UDim.new(0, r)
+	c.Parent = inst
+	return c
+end
+
+local function stroke(inst: Instance, color: Color3, thickness: number, transparency: number?): UIStroke
+	local s = Instance.new("UIStroke")
+	s.Color = color
+	s.Thickness = thickness
+	s.Transparency = transparency or 0
+	s.Parent = inst
+	return s
+end
+
+local function gradient(inst: Instance, a: Color3, b: Color3, rot: number): UIGradient
+	local g = Instance.new("UIGradient")
+	g.Color = ColorSequence.new(a, b)
+	g.Rotation = rot
+	g.Parent = inst
+	return g
+end
+
+local function pad(inst: Instance, p: number)
+	local u = Instance.new("UIPadding")
+	u.PaddingLeft = UDim.new(0, p)
+	u.PaddingRight = UDim.new(0, p)
+	u.PaddingTop = UDim.new(0, p)
+	u.PaddingBottom = UDim.new(0, p)
+	u.Parent = inst
+end
+
+local function label(parent: Instance, text: string, size: UDim2, pos: UDim2, font: Enum.Font, color: Color3): TextLabel
+	local l = Instance.new("TextLabel")
+	l.Size = size
+	l.Position = pos
+	l.BackgroundTransparency = 1
+	l.Text = text
+	l.TextColor3 = color
+	l.TextScaled = true
+	l.Font = font
+	l.Parent = parent
+	return l
+end
+
+-- A frosted glass panel.
+local function glass(parent: Instance, size: UDim2, pos: UDim2, anchor: Vector2): Frame
+	local f = Instance.new("Frame")
+	f.Size = size
+	f.Position = pos
+	f.AnchorPoint = anchor
+	f.BackgroundColor3 = INK
+	f.BackgroundTransparency = 0.12
+	corner(f, 16)
+	gradient(f, Color3.fromRGB(40, 46, 66), INK, 90)
+	stroke(f, LINE, 1.5, 0.2)
+	f.Parent = parent
+	return f
+end
+
+-- A circular glass icon button with hover/press feel.
+local function iconButton(parent: Instance, glyph: string, size: UDim2, pos: UDim2, anchor: Vector2, onClick: () -> ()): TextButton
+	local b = Instance.new("TextButton")
+	b.Size = size
+	b.Position = pos
+	b.AnchorPoint = anchor
+	b.BackgroundColor3 = INK
+	b.BackgroundTransparency = 0.12
+	b.Text = glyph
+	b.TextScaled = true
+	b.Font = Enum.Font.GothamBlack
+	b.TextColor3 = TEXT
+	b.AutoButtonColor = false
+	corner(b, 200)
+	stroke(b, LINE, 1.5, 0.2)
+	pad(b, 8)
+	b.Parent = parent
+	UIAnim.bindButton(b)
+	b.Activated:Connect(onClick)
+	return b
+end
+
+-- INTERACTION ---------------------------------------------------------------
+
+-- Focus a pad: glide the camera to it, reveal only its kart, reset the turntable, refresh HUD. `rise`
+-- re-plays the down→up pop for the newly-focused kart (every switch); the open cascade drives its own.
+local function show(i: number, rise: boolean?)
+	if GarageShowroom.count() == 0 then
+		return
+	end
+	index = wrap(i)
+	local pad = focusedPad()
+	if pad then
+		selectedSkin = Data.equippedSkinOf(currentKart().Id)
+		selectedModelSkin = Data.equippedModelSkinOf(currentKart().Id)
+		pad.camCF = padCamCF(pad, card.stage == "customise") -- frame at the active stage's distance
+	end
+	GarageShowroom.resetTurntable()
+	GarageShowroom.applyFocusVisibility()
+	moveCameraToFocus()
+	if rise and pad then
+		GarageShowroom.triggerRise(pad, Cfg.SWITCH_RISE_TIME)
+	end
+	KartShowcaseController._refresh()
+end
+
+-- Style the ABILITIES tab per ownership of the focused kart: a padlock + dimmed text when it's locked.
+local function styleAbilitiesTabLock()
+	if not tabAbilities then
+		return
+	end
+	-- Abilities are a self-contained browser now (buy/preview), not gated on kart ownership.
+	tabAbilities.Text = "ABILITIES"
+	tabAbilities.TextTransparency = 0
+end
+
+function setMode(m: string)
+	mode = m
+	subMode = "karts" -- a tab switch always lands on STATS; the PAINT/SKINS sub-modes are opt-in per open
+	KartShowcaseController.setCinematic(false) -- a tab switch cancels any in-progress preview clean-view
+	local abilities = m == "abilities"
+	if not abilities then
+		GarageShowroom.setPreviewOffset(nil) -- clear any leftover ability-preview pose so the kart sits flat
+	end
+	-- The kart-only sub-mode rail hides on ABILITIES; the InfoPanel + bottom chooser are SHARED and swap content.
+	for _, part in kartParts do
+		part.Visible = not abilities
+	end
+	local statHolder = carFrame and carFrame:FindFirstChild("StatHolder", true)
+	if statHolder and statHolder:IsA("GuiObject") then
+		statHolder.Visible = false -- replaced by the level card + Overview popup
+	end
+	for _, bit in card.bits do
+		bit.Visible = not abilities -- level badge / xp bar / reward line / Overview + Statistics buttons
+	end
+	if abilities then
+		if card.overviewPopup then
+			card.overviewPopup.Visible = false
+		end
+		if card.statsPopup then
+			card.statsPopup.Visible = false
+		end
+	end
+	if descLabel then descLabel.Visible = abilities end
+	if iconLabel then iconLabel.Visible = abilities end
+	rebuildChooser()
+	if tabKarts and tabAbilities then
+		tabKarts.BackgroundColor3 = if abilities then INK2 else BLUE
+		tabKarts.TextColor3 = if abilities then SUBTLE else INK
+		tabAbilities.BackgroundColor3 = if abilities then BLUE else INK2
+		tabAbilities.TextColor3 = if abilities then INK else SUBTLE
+	end
+	refresh()
+end
+
+-- Preview the ability's real effect on the focused kart (reuses the AbilityPreviews engine that
+-- AbilityLoadoutPanel used). `cinematic` clears the HUD chrome for the duration.
+local function previewAbilityLocal(id: string, cinematic: boolean?)
+	local kart = focusedKart()
+	if not kart then
+		return
+	end
+	local desc = AbilityConfigs.get(id)
+	AbilityPreviews.play(id, kart, {
+		color = (desc and Cfg.SHAPE_COLOR[desc.Shape or "self"]) or BLUE,
+		shape = desc and desc.Shape,
+		setOffset = function(cf: CFrame?)
+			GarageShowroom.setPreviewOffset(cf)
+		end,
+		hold = GarageShowroom.holdFacing,
+		cam = GarageCamera.setPreview,
+		preview = desc and (desc :: any).Preview,
+	})
+	if cinematic then
+		KartShowcaseController.setCinematic(true)
+		previewToken += 1
+		local token = previewToken
+		task.delay(AbilityPreviews.duration(id), function()
+			if previewToken == token then
+				KartShowcaseController.setCinematic(false)
+			end
+		end)
+	end
+end
+
+local function onAction()
+	if mode == "abilities" then
+		local id = currentAbility()
+		if not id then
+			return
+		end
+		if Data.ownedAbilitySet()[id] then
+			previewAbilityLocal(id, true) -- owned → preview the effect
+		else
+			local price = AbilityShopConfig.Prices[id] or AbilityShopConfig.DefaultPrice
+			if Data.coins() >= price then
+				Network:FireServer("AbilityBuyRequest", id)
+			end
+		end
+		return
+	end
+	-- On the PAINT/SKINS sub-tabs, a focused locked skin owns the BUY button: spend currency to unlock
+	-- it (global unlock), mirroring the kart/ability buy. Equipping stays a separate tap on the tile.
+	if subMode == "paint" and selectedSkin ~= "Default" and not Data.ownsSkin(selectedSkin) then
+		local s = KartShopConfig.skinById(selectedSkin)
+		if s and Data.coins() >= s.Price then
+			Network:FireServer("KartSkinBuyRequest", selectedSkin)
+		end
+		return
+	elseif subMode == "skins" and selectedModelSkin ~= "Default" and not Data.ownsModelSkin(selectedModelSkin) then
+		local d = currentKart()
+		local s = d and KartSkinConfig.skinById(d.Id, selectedModelSkin)
+		if s and Data.coins() >= s.Price then
+			Network:FireServer("KartModelSkinBuyRequest", d.Id, selectedModelSkin)
+		end
+		return
+	end
+	local desc = currentKart()
+	if not desc then
+		return
+	end
+	local kartId = desc.Id
+	local owned = Data.ownedKartSet()[kartId] == true
+	if not owned then
+		if Data.coins() >= (KartShopConfig.priceOf(kartId) or math.huge) then
+			Network:FireServer("KartBuyRequest", kartId)
+		end
+	elseif DataController:Get("EquippedKart") ~= kartId then
+		Network:FireServer("KartEquipRequest", kartId)
+	end
+end
+
+-- SKIN / PAINT SELECT --------------------------------------------------------
+-- Paint (colour) and model-skin (full model) both preview on the podium and equip if owned. The
+-- cells are cloned from the shared CarTemplate in buildPaintTiles/buildSkinTiles (same strip as karts).
+local function selectPaint(kartId: string, skinId: string, ownedKart: boolean, owned: boolean)
+	if owned and ownedKart then
+		-- Owned: equip, and re-tapping the equipped paint takes it back OFF (Default). One per kart.
+		local target = if skinId ~= "Default" and Data.equippedSkinOf(kartId) == skinId then "Default" else skinId
+		selectedSkin = target
+		replaceFocusedSkin(target)
+		GarageShowroom.applyFocusVisibility()
+		Network:FireServer("KartSkinEquipRequest", kartId, target)
+	else
+		-- Locked (or kart not owned): just preview + focus it so the right panel offers BUY.
+		selectedSkin = skinId
+		replaceFocusedSkin(skinId)
+		GarageShowroom.applyFocusVisibility()
+	end
+	KartShowcaseController._refresh()
+end
+
+local function selectModelSkin(kartId: string, skinId: string, ownedKart: boolean, owned: boolean)
+	if owned and ownedKart then
+		-- Owned: equip, and re-tapping the equipped skin dequips it back to the kart's own model.
+		local target = if skinId ~= "Default" and Data.equippedModelSkinOf(kartId) == skinId then "Default" else skinId
+		selectedModelSkin = target
+		replaceFocusedModelSkin(target)
+		GarageShowroom.applyFocusVisibility()
+		Network:FireServer("KartModelSkinEquipRequest", kartId, target)
+	else
+		-- Locked: preview the model swap + focus it so the right panel offers BUY.
+		selectedModelSkin = skinId
+		replaceFocusedModelSkin(skinId)
+		GarageShowroom.applyFocusVisibility()
+	end
+	KartShowcaseController._refresh()
+end
+
+-- REFRESH -------------------------------------------------------------------
+
+local function setDual(labelInst: TextLabel?, shadowInst: TextLabel?, text: string)
+	if labelInst then labelInst.Text = text end
+	if shadowInst then shadowInst.Text = text end
+end
+
+local function setStat(name: string, value: number)
+	local row = statBars[name]
+	if not row then
+		return
+	end
+	setDual(row:FindFirstChild("Value") :: TextLabel?, row:FindFirstChild("ValueShadow") :: TextLabel?, tostring(math.floor(value)))
+end
+
+local function refreshKart()
+	local desc = currentKart()
+	if not desc then
+		return
+	end
+	local kartId = desc.Id
+	local owned = Data.ownedKartSet()[kartId] == true
+	local equipped = DataController:Get("EquippedKart") == kartId
+	local rarity = RarityConfig.color(desc.Rarity)
+
+	setDual(nameLabel, nameShadow, desc.Name)
+	setDual(coinsLabel, coinsShadow, tostring(Data.coins()))
+	if cardGlow then
+		cardGlow.Color = rarity
+	end
+
+	if owned then
+		setDual(rarityText, rarityShadow, string.upper(desc.Rarity))
+		rarityText.TextColor3 = rarity
+	else
+		setDual(rarityText, rarityShadow, "🔒 LOCKED")
+		rarityText.TextColor3 = Color3.fromRGB(230, 180, 180)
+	end
+
+	setStat("Speed", desc.BaseTopSpeed)
+	setStat("Accel", desc.BaseAccel)
+	setStat("Brake", desc.BrakeAccel)
+	setStat("Mass", desc.Mass or 0)
+
+	-- Locked karts show BUY + price; owned karts show EQUIP. One slot, toggled by ownership.
+	if not owned then
+		local price = KartShopConfig.priceOf(kartId) or 0
+		local can = Data.coins() >= price
+		if priceLabel then priceLabel.Text = `⚡ {price}` end
+		actionBtn.Visible = false
+		if buyBtn then
+			buyBtn.Visible = true
+			buyBtn.Text = "BUY"
+			buyBtn.BackgroundColor3 = if can then GOLD else Color3.fromRGB(70, 64, 46)
+			buyBtn.TextColor3 = if can then INK else SUBTLE
+		end
+	else
+		if buyBtn then buyBtn.Visible = false end
+		actionBtn.Visible = true
+		if equipped then
+			if priceLabel then priceLabel.Text = "EQUIPPED ✓" end
+			actionBtn.Text = "EQUIPPED ✓"
+			actionBtn.BackgroundColor3 = GREEN
+			actionBtn.TextColor3 = INK
+		else
+			if priceLabel then priceLabel.Text = "OWNED" end
+			actionBtn.Text = "EQUIP"
+			actionBtn.BackgroundColor3 = BLUE
+			actionBtn.TextColor3 = INK
+		end
+	end
+
+	updateLevelCard(kartId) -- level badge / XP bar / next-reward line
+
+	-- The customise-rail highlight (PAINT / SKINS / ABILITIES) + the bottom strip's tile highlight and
+	-- auto-scroll are applied by the shared styleRailButtons()/styleTiles()/scrollToSelected() in the
+	-- refresh dispatcher, so they run for both the karts and abilities views.
+	styleAbilitiesTabLock()
+end
+
+-- ABILITIES tab: fill the SHARED InfoPanel + chooser with the focused ability instead of a kart.
+local function refreshAbility()
+	local id = currentAbility()
+	if not id then
+		return
+	end
+	local desc = AbilityConfigs.get(id)
+	if not desc then
+		return
+	end
+	local owned = Data.ownedAbilitySet()[id] == true
+	local shape = desc.Shape or "self"
+	local shapeColor = Cfg.SHAPE_COLOR[shape] or SUBTLE
+
+	setDual(nameLabel, nameShadow, desc.Name)
+	setDual(rarityText, rarityShadow, `{Cfg.SHAPE_LABEL[shape] or string.upper(shape)} · {math.floor(desc.Cooldown or 0)}s`)
+	rarityText.TextColor3 = shapeColor
+	if cardGlow then cardGlow.Color = shapeColor end
+	setDual(coinsLabel, coinsShadow, tostring(Data.coins()))
+	if iconLabel then IconBadge.apply(iconLabel, desc.Image, desc.Icon or "❓") end
+	if descLabel then descLabel.Text = desc.Description or "" end
+
+	if not owned then
+		local price = AbilityShopConfig.Prices[id] or AbilityShopConfig.DefaultPrice
+		local can = Data.coins() >= price
+		if priceLabel then priceLabel.Text = `⚡ {price}` end
+		actionBtn.Visible = false
+		if buyBtn then
+			buyBtn.Visible = true
+			buyBtn.Text = "BUY"
+			buyBtn.BackgroundColor3 = if can then GOLD else Color3.fromRGB(70, 64, 46)
+			buyBtn.TextColor3 = if can then INK else SUBTLE
+		end
+	else
+		if buyBtn then buyBtn.Visible = false end
+		actionBtn.Visible = true
+		if priceLabel then priceLabel.Text = "OWNED" end
+		actionBtn.Text = "▶ PREVIEW"
+		actionBtn.BackgroundColor3 = BLUE
+		actionBtn.TextColor3 = INK
+	end
+end
+
+-- A locked skin is focused (tapped in the paint/skins strip): swap the right panel to a BUY view for
+-- it — name + rarity/price + a currency BUY button — exactly like a locked kart or ability.
+local function refreshSkinBuy(name: string, subtitle: string, accent: Color3, price: number)
+	setDual(nameLabel, nameShadow, name)
+	setDual(coinsLabel, coinsShadow, tostring(Data.coins()))
+	setDual(rarityText, rarityShadow, subtitle)
+	rarityText.TextColor3 = accent
+	if cardGlow then cardGlow.Color = accent end
+	local can = Data.coins() >= price
+	if priceLabel then priceLabel.Text = `⚡ {price}` end
+	actionBtn.Visible = false
+	if buyBtn then
+		buyBtn.Visible = true
+		buyBtn.Text = "BUY"
+		buyBtn.BackgroundColor3 = if can then GOLD else Color3.fromRGB(70, 64, 46)
+		buyBtn.TextColor3 = if can then INK else SUBTLE
+	end
+end
+
+-- The focused paint is a locked one worth a BUY panel? (owned paints / Default stay on the kart view.)
+local function lockedPaintFocus(): { name: string, color: Color3, price: number }?
+	if subMode ~= "paint" or selectedSkin == "Default" or Data.ownsSkin(selectedSkin) then
+		return nil
+	end
+	local s = KartShopConfig.skinById(selectedSkin)
+	return s and { name = s.Name, color = s.Color, price = s.Price }
+end
+
+local function lockedModelSkinFocus(): { name: string, rarity: string, price: number }?
+	if subMode ~= "skins" or selectedModelSkin == "Default" or Data.ownsModelSkin(selectedModelSkin) then
+		return nil
+	end
+	local desc = currentKart()
+	local s = desc and KartSkinConfig.skinById(desc.Id, selectedModelSkin)
+	return s and { name = s.Name, rarity = s.Rarity, price = s.Price }
+end
+
+-- The one bottom tile currently selected (kart index / ability index / chosen paint / chosen skin).
+local function selectedTileIndex(): number?
+	for i, t in kartTiles do
+		if t.isSelected and t.isSelected() then
+			return i
+		end
+	end
+	return nil
+end
+
+-- Highlight the selected bottom tile. Paint tiles keep their own colour (keepBg); the rest tint.
+local function styleTiles()
+	for _, t in kartTiles do
+		local sel = t.isSelected and t.isSelected()
+		if t.stroke then
+			t.stroke.Color = if sel then TEXT else t.rarity
+			t.stroke.Thickness = if sel then 3 else 1.5
+		end
+		if not t.keepBg then
+			t.btn.BackgroundColor3 = if sel then t.rarity:Lerp(INK, 0.35) else INK2
+		end
+	end
+end
+
+-- Slide the chooser so the selected tile is centred (arrows/selection shouldn't leave it off-screen).
+local function scrollToSelected()
+	if not kartScroll then
+		return
+	end
+	local i = selectedTileIndex()
+	local entry = i and kartTiles[i]
+	local tile = entry and entry.btn
+	if not (tile and tile:IsA("GuiObject")) then
+		return
+	end
+	task.defer(function()
+		if not kartScroll then
+			return
+		end
+		local window = kartScroll.AbsoluteWindowSize.X
+		local canvas = kartScroll.AbsoluteCanvasSize.X
+		if window <= 0 or canvas <= window then
+			return -- everything fits; nothing to scroll
+		end
+		local left = (tile.AbsolutePosition.X - kartScroll.AbsolutePosition.X) + kartScroll.CanvasPosition.X
+		local target = math.clamp(left + tile.AbsoluteSize.X / 2 - window / 2, 0, canvas - window)
+		TweenService:Create(kartScroll, Cfg.UI_TWEEN, { CanvasPosition = Vector2.new(target, 0) }):Play()
+	end)
+end
+
+-- Customise-rail highlight (Stage 2): PAINT / SKINS / ABILITIES. railKart is repurposed to the
+-- Abilities button, so it lights up in abilities mode rather than on a "stats" sub-mode.
+local function styleRailButtons()
+	local function sr(b: TextButton?, active: boolean)
+		if not b then
+			return
+		end
+		b.BackgroundColor3 = if active then BLUE else INK2
+		b.TextColor3 = if active then INK else SUBTLE
+	end
+	sr(railPaint, mode == "karts" and subMode == "paint")
+	sr(railSkins, mode == "karts" and subMode == "skins")
+	sr(railKart, mode == "abilities")
+end
+
+-- CUSTOMISE only makes sense on an OWNED kart (you can't customise a locked one), so it shows in the
+-- browse stage AND only when the focused kart is unlocked; BACK shows in customise. Re-run on every
+-- refresh so cycling to a locked/owned kart (or buying one) updates it live.
+local function updateStageButtons()
+	local browse = card.stage ~= "customise"
+	local desc = currentKart()
+	local owned = desc ~= nil and Data.ownedKartSet()[desc.Id] == true
+	if card.customiseBtn then
+		card.customiseBtn.Visible = browse and owned
+	end
+	if card.backBtn then
+		card.backBtn.Visible = not browse
+	end
+end
+
+function refresh()
+	if mode == "abilities" then
+		refreshAbility()
+	else
+		local paint = lockedPaintFocus()
+		local model = lockedModelSkinFocus()
+		if paint then
+			refreshSkinBuy(paint.name, "🔒 PAINT", paint.color, paint.price)
+		elseif model then
+			refreshSkinBuy(model.name, "🔒 " .. string.upper(model.rarity), RarityConfig.color(model.rarity), model.price)
+		else
+			refreshKart()
+		end
+	end
+	styleRailButtons()
+	updateStageButtons()
+	styleTiles()
+	scrollToSelected()
+end
+KartShowcaseController._refresh = refresh
+
+-- CHOOSER (bottom rail) — rebuilt for the active tab: kart tiles vs ability tiles, sharing kartTiles.
+local function clearChooser()
+	if not kartScroll then
+		return
+	end
+	for _, c in kartScroll:GetChildren() do
+		if c:IsA("GuiObject") then
+			c:Destroy()
+		end
+	end
+	table.clear(kartTiles)
+end
+
+local function showAbility(i: number)
+	if #abilityRoster == 0 then
+		return
+	end
+	abilityIndex = ((i - 1) % #abilityRoster) + 1
+	refresh()
+end
+
+-- One chooser tile = a CarTemplate clone with title/subtitle/icon + a select closure. Every tab
+-- (karts / abilities / paint / skins) builds through this so styling, arrows and scroll stay uniform.
+local function makeTile(order: number, title: string, sub: string, opts: { image: string?, emoji: string?, tint: Color3?, keepBg: boolean?, clearImage: boolean?, accent: Color3, locked: boolean, selected: () -> boolean, activate: () -> () })
+	local tile = chooserTemplate:Clone()
+	tile.Name = "Tile" .. order
+	tile.Visible = true
+	tile.LayoutOrder = order
+	setDual(tile:FindFirstChild("Name") :: TextLabel?, tile:FindFirstChild("NameShadow") :: TextLabel?, title)
+	setDual(tile:FindFirstChild("Rarity") :: TextLabel?, tile:FindFirstChild("RarityShadow") :: TextLabel?, sub)
+	if opts.image or opts.emoji then
+		IconBadge.apply(tile, opts.image, opts.emoji or "")
+	end
+	if opts.clearImage and (tile:IsA("ImageButton") or tile:IsA("ImageLabel")) then
+		tile.Image = "" -- paint swatch: show the pure colour, not the template thumbnail
+	end
+	if opts.tint then
+		tile.BackgroundColor3 = opts.tint
+	end
+	local st = tile:FindFirstChildWhichIsA("UIStroke")
+	tile.Parent = kartScroll
+	if tile:IsA("GuiButton") then
+		UIAnim.bindButton(tile)
+		;(tile :: GuiButton).Activated:Connect(opts.activate)
+	end
+	kartTiles[order] = { btn = tile, stroke = st, rarity = opts.accent, keepBg = opts.keepBg, locked = opts.locked, isSelected = opts.selected, activate = opts.activate }
+end
+
+local function buildKartTiles()
+	if not (kartScroll and chooserTemplate) then
+		return
+	end
+	for i, desc in roster do
+		makeTile(i, desc.Name, desc.Rarity, {
+			accent = RarityConfig.color(desc.Rarity),
+			locked = false,
+			selected = function()
+				return i == index
+			end,
+			activate = function()
+				-- Browsing: first tap focuses a kart; tapping the already-focused one moves into the
+				-- customise stage — but only if it's UNLOCKED (you can't customise a locked kart), matching
+				-- the CUSTOMISE button. A locked kart just re-focuses.
+				if i == index and card.stage ~= "customise" and Data.ownedKartSet()[desc.Id] == true then
+					KartShowcaseController._setStage("customise")
+				else
+					show(i, true)
+				end
+			end,
+		})
+	end
+end
+
+local function buildAbilityTiles()
+	if not (kartScroll and chooserTemplate) then
+		return
+	end
+	local owned = Data.ownedAbilitySet()
+	local n = 0
+	for _, id in abilityRoster do
+		local desc = AbilityConfigs.get(id)
+		if not desc then
+			continue
+		end
+		n += 1
+		local order, aid = n, id
+		local shape = desc.Shape or "self"
+		makeTile(order, desc.Name, if owned[id] then (Cfg.SHAPE_LABEL[shape] or "") else "🔒", {
+			image = desc.Image,
+			emoji = desc.Icon or "❓",
+			accent = Cfg.SHAPE_COLOR[shape] or BLUE,
+			locked = false,
+			selected = function()
+				return abilityRoster[abilityIndex] == aid
+			end,
+			activate = function()
+				showAbility(order)
+			end,
+		})
+	end
+end
+
+local function buildPaintTiles()
+	if not (kartScroll and chooserTemplate) then
+		return
+	end
+	local desc = currentKart()
+	if not desc then
+		return
+	end
+	local kartId = desc.Id
+	local ownedKart = Data.ownedKartSet()[kartId] == true
+	local paints = { { id = "Default", name = "Default", color = Color3.fromRGB(150, 152, 162) } }
+	for _, skin in KartShopConfig.Skins do
+		table.insert(paints, { id = skin.Id, name = skin.Name, color = skin.Color })
+	end
+	for i, p in paints do
+		local owned = p.id == "Default" or Data.ownsSkin(p.id)
+		local equipped = Data.equippedSkinOf(kartId) == p.id
+		makeTile(i, p.name, if not owned then "🔒" elseif equipped then "✓ ON" else "PAINT", {
+			tint = p.color,
+			keepBg = true,
+			clearImage = true,
+			accent = p.color,
+			locked = false, -- selectable: the arrows/panel can reach a locked paint to buy it
+			selected = function()
+				return p.id == selectedSkin
+			end,
+			activate = function()
+				selectPaint(kartId, p.id, ownedKart, owned)
+			end,
+		})
+	end
+end
+
+local function buildSkinTiles()
+	if not (kartScroll and chooserTemplate) then
+		return
+	end
+	local desc = currentKart()
+	if not desc then
+		return
+	end
+	local kartId = desc.Id
+	local ownedKart = Data.ownedKartSet()[kartId] == true
+	-- "Default" model = the kart's own model = NO skin; surfaced as a "None" tile (always the default).
+	local models = { { id = "Default", name = "None", rarity = "Common" } }
+	for _, s in KartSkinConfig.skinsFor(kartId) do
+		table.insert(models, { id = s.Id, name = s.Name, rarity = s.Rarity })
+	end
+	for i, m in models do
+		local isNone = m.id == "Default"
+		local owned = isNone or Data.ownsModelSkin(m.id)
+		local equipped = Data.equippedModelSkinOf(kartId) == m.id
+		local accent = if isNone then Color3.fromRGB(150, 152, 162) else RarityConfig.color(m.rarity)
+		local sub
+		if not owned then
+			sub = "🔒"
+		elseif isNone then
+			sub = if equipped then "✓ NONE" else "NONE"
+		elseif equipped then
+			sub = "✓ " .. string.upper(m.rarity)
+		else
+			sub = string.upper(m.rarity)
+		end
+		makeTile(i, m.name, sub, {
+			emoji = if isNone then "⊘" else nil,
+			accent = accent,
+			locked = false, -- selectable: the arrows/panel can reach a locked skin to buy it
+			selected = function()
+				return m.id == selectedModelSkin
+			end,
+			activate = function()
+				selectModelSkin(kartId, m.id, ownedKart, owned)
+			end,
+		})
+	end
+end
+
+function rebuildChooser()
+	clearChooser()
+	if mode == "abilities" then
+		buildAbilityTiles()
+	elseif subMode == "paint" then
+		buildPaintTiles()
+	elseif subMode == "skins" then
+		buildSkinTiles()
+	else
+		buildKartTiles()
+	end
+	styleTiles()
+end
+
+-- Prev/Next step to the neighbouring SELECTABLE tile (skips locked paints/skins) and activates it.
+local function cycle(dir: number)
+	local n = #kartTiles
+	if n == 0 then
+		return
+	end
+	local cur = selectedTileIndex() or 1
+	for step = 1, n do
+		local i = ((cur - 1 + dir * step) % n) + 1
+		local t = kartTiles[i]
+		if t and not t.locked and t.activate then
+			t.activate()
+			return
+		end
+	end
+end
+
+-- LEVEL CARD + POPUPS -------------------------------------------------------
+-- BINDS the level card + Overview/Statistics popups AUTHORED in StarterGui.Lobby.KartUI.CarFrame —
+-- layout lives in Studio, this only wires values + button handlers. Every lookup is nil-guarded so
+-- the garage still runs if a node isn't authored yet. Nested to keep the module under 200 locals.
+--   InfoPanel: LevelBadge, XPBar(Fill, XPText), RewardLine, OverviewButton, StatisticsButton
+--   CarFrame:  OverviewPopup / StatisticsPopup, each = Title, CloseButton, List(RowTemplate(Label,Value))
+local function buildLevelUI(info: Instance, host: Instance)
+	-- Refill a popup's List with {label, value} rows cloned from its authored hidden RowTemplate.
+	local function populateRows(list: Instance?, rowTmpl: Instance?, rows: { { string } })
+		if not (list and rowTmpl) then
+			return
+		end
+		for _, c in list:GetChildren() do
+			if c:IsA("GuiObject") and c.Name == "Row" then
+				c:Destroy()
+			end
+		end
+		for i, r in rows do
+			local row = rowTmpl:Clone()
+			row.Name = "Row"
+			row.Visible = true
+			;(row :: any).LayoutOrder = i
+			local lab = row:FindFirstChild("Label") :: TextLabel?
+			local val = row:FindFirstChild("Value") :: TextLabel?
+			if lab then
+				lab.Text = r[1]
+			end
+			if val then
+				val.Text = r[2]
+			end
+			row.Parent = list
+		end
+	end
+
+	local function openOverview()
+		local desc = currentKart()
+		if not (desc and card.overviewPopup) then
+			return
+		end
+		populateRows(card.overviewList, card.overviewRowTmpl, {
+			{ "Top Speed", tostring(math.floor(desc.BaseTopSpeed or 0)) },
+			{ "Acceleration", tostring(math.floor(desc.BaseAccel or 0)) },
+			{ "Braking", tostring(math.floor(desc.BrakeAccel or 0)) },
+			{ "Mass", tostring(math.floor(desc.Mass or 0)) },
+			{ "Rarity", tostring(desc.Rarity) },
+		})
+		if card.statsPopup then
+			card.statsPopup.Visible = false
+		end
+		card.overviewPopup.Visible = true
+	end
+
+	local function openStats()
+		local desc = currentKart()
+		if not (desc and card.statsPopup) then
+			return
+		end
+		local kartId = desc.Id
+		local lvl = Data.kartLevelOf(kartId)
+		local xp = Data.kartXpOf(kartId)
+		local need = Progression.xpToNext(lvl)
+		populateRows(card.statsList, card.statsRowTmpl, {
+			{ "Level", "LV " .. lvl },
+			{ "XP", `{xp} / {need}` },
+			{ "Matches Played", tostring(Data.kartPlaysOf(kartId)) },
+			{ "Owned", if Data.ownedKartSet()[kartId] then "Yes" else "No" },
+			{ "Equipped", if DataController:Get("EquippedKart") == kartId then "Yes" else "No" },
+		})
+		if card.overviewPopup then
+			card.overviewPopup.Visible = false
+		end
+		card.statsPopup.Visible = true
+	end
+
+	-- Bind one authored popup (Title/CloseButton/List/RowTemplate). Returns (popup, list, rowTemplate).
+	local function bindPopup(name: string): (Instance?, Instance?, Instance?)
+		local popup = host:FindFirstChild(name)
+		if not popup then
+			return nil, nil, nil
+		end
+		;(popup :: any).Visible = false
+		local close = popup:FindFirstChild("CloseButton")
+		if close and close:IsA("GuiButton") then
+			close.Active = true
+			UIAnim.bindButton(close)
+			close.Activated:Connect(function()
+				(popup :: any).Visible = false
+			end)
+		end
+		local list = popup:FindFirstChild("List")
+		local rowTmpl = list and list:FindFirstChild("RowTemplate")
+		return popup, list, rowTmpl
+	end
+
+	local function bindButton(btn: Instance?, fn: () -> ())
+		if btn and btn:IsA("GuiButton") then
+			btn.Active = true
+			UIAnim.bindButton(btn)
+			btn.Activated:Connect(fn)
+		end
+	end
+
+	-- CARD (authored under InfoPanel).
+	card.levelBadge = info:FindFirstChild("LevelBadge")
+	local xpBar = info:FindFirstChild("XPBar")
+	card.xpFill = xpBar and xpBar:FindFirstChild("Fill")
+	card.xpText = xpBar and xpBar:FindFirstChild("XPText")
+	card.rewardLine = info:FindFirstChild("RewardLine")
+	local overviewBtn = info:FindFirstChild("OverviewButton")
+	local statsBtn = info:FindFirstChild("StatisticsButton")
+	bindButton(overviewBtn, openOverview)
+	bindButton(statsBtn, openStats)
+
+	local bits: { GuiObject } = {}
+	for _, n in { card.levelBadge, xpBar, card.rewardLine, overviewBtn, statsBtn } do
+		if n then
+			table.insert(bits, n)
+		end
+	end
+	card.bits = bits
+
+	-- POPUPS (authored under CarFrame).
+	card.overviewPopup, card.overviewList, card.overviewRowTmpl = bindPopup("OverviewPopup")
+	card.statsPopup, card.statsList, card.statsRowTmpl = bindPopup("StatisticsPopup")
+end
+
+-- STAGE (Stage 1 browse ⇄ Stage 2 customise) --------------------------------
+-- (card.stage holds the stage — bundled in `card` to stay under Luau's 200-local cap.)
+
+-- Show/hide the customise chrome for the active stage. Browse = kart pick only (rail + CUSTOMISE
+-- button, no paint/skin/ability controls); customise = the PAINT/SKINS/ABILITIES rail + a BACK button.
+local function applyStageUI()
+	local browse = card.stage ~= "customise"
+	local side = carFrame:FindFirstChild("SideButtons")
+	if side and side:IsA("GuiObject") then
+		side.Visible = not browse
+	end
+	local tabs = carFrame:FindFirstChild("Tabs")
+	if tabs and tabs:IsA("GuiObject") then
+		tabs.Visible = false -- the KARTS/ABILITIES tabs are retired; abilities is a rail item now
+	end
+	updateStageButtons() -- CUSTOMISE only on owned karts; BACK in customise
+end
+
+-- Rail pick in customise: PAINT/SKINS are karts-mode sub-modes; ABILITIES swaps the ability browser in.
+local function enterSub(sub: string)
+	if sub == "abilities" then
+		setMode("abilities")
+		return
+	end
+	if mode ~= "karts" then
+		setMode("karts") -- back to the kart view (resets subMode), then pick the requested sub-mode
+	end
+	if subMode ~= sub then
+		subMode = sub
+		rebuildChooser()
+		refresh()
+	end
+end
+
+-- Switch stage: reframe the focused kart at the new distance (glide) and swap the chrome. Entering
+-- customise lands on PAINT; returning to browse resets to the kart pick.
+local function setStage(name: string)
+	if card.stage == name then
+		return
+	end
+	card.stage = name
+	applyStageUI()
+	local pad = focusedPad()
+	if pad then
+		pad.camCF = padCamCF(pad, name == "customise")
+		moveCameraToFocus()
+	end
+	if name == "customise" then
+		enterSub("paint")
+	else
+		setMode("karts")
+	end
+end
+KartShowcaseController._setStage = setStage -- buildKartTiles (defined earlier) reaches it via the table
+
+-- Bind the module UI refs to the authored StarterGui.Lobby.KartUI.CarFrame (the garage HUD). The
+-- 3D podium scene shows through CarFrame's transparent centre; this only wires the chrome.
+local function buildHUD()
+	local kartUi = UI.wait("KartUI", 12) :: ScreenGui?
+	local cf = kartUi and kartUi:FindFirstChild("CarFrame", true)
+	if not (kartUi and cf and cf:IsA("Frame")) then
+		warn("[KartShowcase] KartUI.CarFrame not found — garage HUD disabled")
+		return
+	end
+	screen = kartUi
+	screen.DisplayOrder = 8
+	screen.Enabled = false
+	carFrame = cf :: Frame
+
+	-- Wrap the authored frame in a CanvasGroup so open/close fades and the ability-preview clean-view
+	-- (setCinematic) can dim the whole HUD at once — mirrors the old code-built overlay's group.
+	group = Instance.new("CanvasGroup")
+	group.Name = "ShowcaseGroup"
+	group.Size = UDim2.fromScale(1, 1)
+	group.BackgroundTransparency = 1
+	group.GroupTransparency = 1
+	group.Parent = screen
+	carFrame.Parent = group
+	carFrame.Visible = true
+
+	-- INFO PANEL (right): name, rarity, stats, Buy/Equip CTA.
+	local info = carFrame:WaitForChild("InfoPanel")
+	local headerFrame = info:WaitForChild("Header")
+	nameLabel = headerFrame:WaitForChild("Title") :: TextLabel
+	nameShadow = headerFrame:FindFirstChild("TitleShadow") :: TextLabel?
+	rarityText = headerFrame:WaitForChild("Rarity") :: TextLabel
+	rarityShadow = headerFrame:FindFirstChild("RarityShadow") :: TextLabel?
+	cardGlow = (info:FindFirstChild("OuterStroke") or info:FindFirstChildOfClass("UIStroke")) :: UIStroke?
+
+	-- Legacy stat rows: superseded by the level card and hidden below. Optional — a missing StatHolder
+	-- must not hang Init (unbounded WaitForChild here left actionBtn unbound and crashed refreshKart).
+	local statHolder = info:FindFirstChild("StatHolder")
+	if statHolder then
+		local STAT_LABELS = { { "Speed", "TOP SPEED" }, { "Accel", "ACCEL" }, { "Brake", "BRAKING" }, { "Mass", "MASS" } }
+		for i, pair in STAT_LABELS do
+			local slot = statHolder:FindFirstChild("Stat" .. i)
+			local inner = slot and slot:FindFirstChild("InnerFrame")
+			if inner then
+				setDual(inner:FindFirstChild("Label") :: TextLabel?, inner:FindFirstChild("LabelShadow") :: TextLabel?, pair[2])
+				statBars[pair[1]] = inner :: Frame
+			end
+		end
+	end
+
+	actionBtn = info:WaitForChild("EquipButton") :: TextButton
+	actionBtn.Active = true
+	UIAnim.bindButton(actionBtn)
+	actionBtn.Activated:Connect(onAction)
+
+	buyBtn = info:FindFirstChild("BuyButton") :: TextButton?
+	priceLabel = info:FindFirstChild("PriceLabel") :: TextLabel?
+	if buyBtn then
+		buyBtn.Active = true
+		UIAnim.bindButton(buyBtn)
+		buyBtn.Activated:Connect(onAction) -- onAction buys when locked, equips when owned
+	end
+
+	if statHolder then
+		statHolder.Visible = false -- raw stat rows are replaced by the level card; metrics live in the Overview popup
+	end
+	buildLevelUI(info, carFrame) -- level card (in InfoPanel) + Overview/Statistics popups (in carFrame)
+
+	-- COINS + CLOSE (top).
+	local currency = carFrame:WaitForChild("CurrencyDisplay")
+	coinsLabel = currency:WaitForChild("Money") :: TextLabel
+	coinsShadow = currency:FindFirstChild("Shadow") :: TextLabel?
+	local closeBtn = carFrame:WaitForChild("CloseButton") :: GuiButton
+	closeBtn.Active = true
+	UIAnim.bindButton(closeBtn)
+	closeBtn.Activated:Connect(function()
+		KartShowcaseController.Close()
+	end)
+
+	-- TABS (KARTS / ABILITIES).
+	local tabs = carFrame:WaitForChild("Tabs")
+	tabKarts = tabs:WaitForChild("KartsTab") :: TextButton
+	tabAbilities = tabs:WaitForChild("AbilitiesTab") :: TextButton
+	tabKarts.Active = true
+	tabAbilities.Active = true
+	UIAnim.bindButton(tabKarts)
+	UIAnim.bindButton(tabAbilities)
+	tabKarts.Activated:Connect(function()
+		setMode("karts")
+	end)
+	tabAbilities.Activated:Connect(function()
+		setMode("abilities")
+	end)
+
+	-- CUSTOMISE RAIL (Stage 2): PAINT / SKINS / ABILITIES. StatsButton is repurposed as the Abilities
+	-- button (kart stats live in the browse stage). The whole rail is hidden in browse by applyStageUI.
+	local side = carFrame:WaitForChild("SideButtons")
+	railKart = side:WaitForChild("StatsButton") :: TextButton -- repurposed → ABILITIES
+	railPaint = side:WaitForChild("PaintButton") :: TextButton
+	railSkins = side:WaitForChild("SkinButton") :: TextButton
+	railKart.Text = "ABILITIES"
+	local abilLbl = railKart:FindFirstChildWhichIsA("TextLabel", true)
+	if abilLbl then
+		abilLbl.Text = "ABILITIES"
+	end
+	for b, sub in { [railPaint] = "paint", [railSkins] = "skins", [railKart] = "abilities" } do
+		b.Active = true
+		UIAnim.bindButton(b)
+		b.Activated:Connect(function()
+			enterSub(sub)
+		end)
+	end
+
+	-- STAGE BUTTONS: split the InfoPanel's bottom CTA row into two halves — EQUIP/BUY on the left, and
+	-- the stage button on the right: CUSTOMISE (browse → customise) or BACK (customise → browse, back
+	-- to the karts). Built in code; the authored UI predates the two stages.
+	local function ctaSlot(b: GuiObject, xScale: number)
+		b.AnchorPoint = Vector2.new(0.5, 1)
+		b.Position = UDim2.fromScale(xScale, 0.97)
+		b.Size = UDim2.fromScale(0.44, 0.085)
+	end
+	ctaSlot(actionBtn, 0.27) -- EQUIP → left half
+	if buyBtn then
+		ctaSlot(buyBtn, 0.27) -- BUY shares the left slot (mutually exclusive with EQUIP)
+	end
+	local function stageButton(nm: string, txt: string, bg: Color3, fg: Color3): TextButton
+		local b = Instance.new("TextButton")
+		b.Name = nm
+		b.BackgroundColor3 = bg
+		b.Text = txt
+		b.Font = Enum.Font.GothamBlack
+		b.TextScaled = true
+		b.TextColor3 = fg
+		b.AutoButtonColor = false
+		b.ZIndex = 5
+		corner(b, 10)
+		stroke(b, LINE, 1.5, 0.2)
+		pad(b, 8)
+		ctaSlot(b, 0.73) -- right half, beside EQUIP/BUY
+		b.Parent = info
+		UIAnim.bindButton(b)
+		return b
+	end
+	card.customiseBtn = stageButton("CustomiseBtn", "🎨 CUSTOMISE", GOLD, INK)
+	card.customiseBtn.Activated:Connect(function()
+		setStage("customise")
+	end)
+	card.backBtn = stageButton("BackBtn", "← BACK", INK2, TEXT)
+	card.backBtn.Activated:Connect(function()
+		setStage("browse")
+	end)
+
+	-- BOTTOM BAR: one shared chooser strip (KartList) for karts/abilities/paint/skins + ‹ › arrows.
+	-- The legacy separate SkinStrip is retired — everything renders in KartList now.
+	local bottom = carFrame:WaitForChild("BottomBar")
+	kartListPanel = bottom:WaitForChild("KartList") :: Frame
+	skinStripPanel = bottom:FindFirstChild("SkinStrip") :: Frame?
+	kartScroll = (kartListPanel :: any).InnerFrame.ScrollHolder.ScrollingFrame :: ScrollingFrame
+	kartListPanel.Visible = true
+	if skinStripPanel then
+		skinStripPanel.Visible = false
+	end
+	local prevBtn = bottom:WaitForChild("PrevButton") :: GuiButton
+	local nextBtn = bottom:WaitForChild("NextButton") :: GuiButton
+	prevBtn.Active = true
+	nextBtn.Active = true
+	UIAnim.bindButton(prevBtn)
+	UIAnim.bindButton(nextBtn)
+	prevBtn.Activated:Connect(function()
+		cycle(-1)
+	end)
+	nextBtn.Activated:Connect(function()
+		cycle(1)
+	end)
+
+	-- Capture the authored CarTemplate to clone per tile; the chooser rebuilds per tab (karts/abilities).
+	local carTemplate = kartScroll:FindFirstChild("CarTemplate")
+	if carTemplate then
+		chooserTemplate = carTemplate:Clone()
+		carTemplate:Destroy()
+	end
+	rebuildChooser()
+
+	-- The InfoPanel + bottom chooser are SHARED across modes; the rail's visibility is owned by the
+	-- STAGE (applyStageUI), not the mode, so kartParts no longer force-hides it.
+	kartParts = {}
+	descLabel = info:FindFirstChild("Description") :: TextLabel?
+	iconLabel = info:FindFirstChild("Icon") :: ImageLabel?
+end
+
+-- OPEN/CLOSE ANIMATION ------------------------------------------------------
+
+local function animateIn()
+	group.GroupTransparency = 1
+	UIAnim.fade(group, 0)
+	UIAnim.riseIn(carFrame, 36) -- HUD panels rise + assemble as the camera dollies into the podium
+end
+
+-- Clean-view for an ability preview: fade the whole HUD chrome (top bar, ‹ › arrows, dots) so only
+-- the 3D effect reads. The ability panel slides its own pieces away + calls this; both restore when
+-- the preview ends. Camera framing is left to the per-ability preview (CAMERA[id] / its ctx.cam).
+local function setCinematic(on: boolean)
+	if group then
+		UIAnim.fade(group, if on then 1 else 0)
+	end
+end
+KartShowcaseController.setCinematic = setCinematic
+
+-- LIFECYCLE -----------------------------------------------------------------
+
+-- Deep-link target (card.pendingTarget) captured by OpenTo before Open runs, so Open's (async,
+-- under-fade) setup can land on the right kart/ability instead of the default kart tab. Consumed
+-- once, then cleared. (Bundled in `card` to stay under Luau's 200-local module cap.)
+function KartShowcaseController.Open()
+	if open then
+		return
+	end
+	open = true
+	local target = card.pendingTarget
+	card.pendingTarget = nil
+	-- The garage is ~2000 studs from spawn, so the camera jump into it (and any stream-in hitch)
+	-- would be jarring if seen. Do all of it UNDER a fade cover: fade to black, cut, then reveal
+	-- the dolly-in. Runs on its own thread so button handlers / OpenTo don't block on the fade.
+	task.spawn(function()
+		local tk = ScreenFade.fadeOut()
+		-- Force the garage to stream in before we read its podiums; hidden under black.
+		pcall(function()
+			player:RequestStreamAroundAsync(Cfg.ROOM_FOCUS, 6)
+		end)
+		if not open then -- closed during the fade-out
+			ScreenFade.fadeIn(0.25, tk)
+			return
+		end
+		if not GarageShowroom.ensureResolved() then
+			open = false
+			ScreenFade.fadeIn(0.25, tk)
+			warn("[KartShowcase] Open: Garage didn't stream in (podiums unresolved)")
+			return
+		end
+		-- Keep the garage streamed in while open (character is far away; a one-shot request streams
+		-- back out from under the karts). Released to nil in Close so streaming follows the character.
+		local anchor = GarageShowroom.garageAnchor()
+		if anchor then
+			player.ReplicationFocus = anchor
+		end
+		-- Open focused on the deep-link kart if given, else the first unlocked kart.
+		index = firstOwnedIndex()
+		if target and target.tab ~= "abilities" and target.id then
+			for i, desc in roster do
+				if desc.Id == target.id then
+					index = i
+					break
+				end
+			end
+		end
+		GarageShowroom.build() -- place every kart on its podium + colour any LEDs by rarity
+		GarageShowroom.applyFocusVisibility() -- reveal only the focused kart
+		UI.setContext("showcase", true)
+		-- Kick off the rise reveal: drop every Upper Part and cascade them (+ their karts) up the ring.
+		GarageShowroom.triggerRiseAll(Cfg.RISE_TIME, Cfg.RISE_STAGGER)
+		card.stage = "browse" -- every open starts in the browse (kart-pick) stage
+		enterRoom() -- snapTo the entry pose (under black) then dolly to the hero shot as we fade in
+		screen.Enabled = true
+		animateIn()
+		abilityIndex = 1
+		if target and target.tab == "abilities" then
+			-- Deep-link to an ability → jump straight into the customise stage on the ABILITIES rail.
+			card.stage = "customise"
+			applyStageUI()
+			local pad = focusedPad()
+			if pad then
+				pad.camCF = padCamCF(pad, true)
+				moveCameraToFocus()
+			end
+			setMode("abilities")
+			if target.id then
+				for i, id in abilityRoster do
+					if id == target.id then
+						showAbility(i)
+						break
+					end
+				end
+			end
+		else
+			applyStageUI() -- browse chrome: CUSTOMISE button, rail + tabs hidden
+			setMode("karts")
+			show(index)
+		end
+		ScreenFade.fadeIn(0.36, tk) -- reveal the dolly-in + HUD rise
+	end)
+end
+
+-- Deep-link open (used by the world shop pads): open the garage and land on a specific tab +
+-- focused item. tab = "abilities" | "karts" (default); targetId = an ability id or kart id.
+function KartShowcaseController.OpenTo(tab: string?, targetId: string?)
+	if open then
+		-- Already open: navigate in place, no re-fade.
+		if tab == "abilities" then
+			setStage("customise") -- abilities live on the customise-stage rail
+			setMode("abilities")
+			if targetId then
+				for i, id in abilityRoster do
+					if id == targetId then
+						showAbility(i)
+						break
+					end
+				end
+			end
+		else
+			setStage("browse")
+			if targetId then
+				for i, desc in roster do
+					if desc.Id == targetId then
+						show(i, true)
+						break
+					end
+				end
+			end
+		end
+		return
+	end
+	card.pendingTarget = { tab = tab, id = targetId }
+	KartShowcaseController.Open()
+end
+
+function KartShowcaseController.Close()
+	if not open then
+		return
+	end
+	open = false
+	-- Fade to black, then tear everything down UNDER black — the camera fly-back to the lobby, the
+	-- lens/kart-pose reset, and the lobby chrome coming back all happen unseen, and we reveal on the
+	-- clean lobby.
+	task.spawn(function()
+		local tk = ScreenFade.fadeOut()
+		if open then
+			return -- re-opened during the fade-out; Open owns the overlay + teardown now
+		end
+		player.ReplicationFocus = nil -- release the garage; streaming follows the character again
+		GarageShowroom.clearPreviewPose()
+		GarageCamera.setPreview(nil, nil) -- reset the lens so a reopen starts on the clean hero shot
+		if card.overviewPopup then
+			card.overviewPopup.Visible = false
+		end
+		if card.statsPopup then
+			card.statsPopup.Visible = false
+		end
+		UI.setContext("showcase", false) -- lobby chrome returns under black
+		InteractionController.notifyClosed()
+		exitRoom() -- snap the camera back to the lobby (hidden under black)
+		screen.Enabled = false
+		GarageShowroom.clear()
+		ScreenFade.fadeIn(nil, tk)
+	end)
+end
+
+function KartShowcaseController.IsOpen(): boolean
+	return open
+end
+
+function KartShowcaseController:Init()
+	for _, desc in KartConfigs.allDescriptors() do
+		-- Skip karts that only exist as a skin's swap model (Kart8 = Kart5's Titan skin), not their own kart.
+		if desc.Id:match("^Kart%d+$") and not KartSkinConfig.isSkinModel(desc.Id) then
+			table.insert(roster, desc)
+			statMax.Speed = math.max(statMax.Speed, desc.BaseTopSpeed)
+			statMax.Accel = math.max(statMax.Accel, desc.BaseAccel)
+			statMax.Brake = math.max(statMax.Brake, desc.BrakeAccel)
+		end
+	end
+	-- Order by rarity ascending (Common -> Mythic), then by Id, so the aisle reads low-to-high.
+	table.sort(roster, function(a, b)
+		local ra, rb = RarityConfig.rank(a.Rarity), RarityConfig.rank(b.Rarity)
+		if ra ~= rb then
+			return ra < rb
+		end
+		return a.Id < b.Id
+	end)
+	for _, id in AbilityConfigs.playerIds() do
+		table.insert(abilityRoster, id)
+	end
+	GarageShowroom.setRoster(roster) -- pads pair 1:1 with roster; the scene reads it to place karts
+	GarageShowroom.init() -- bind KartTemplates + make the live holder
+
+	-- resolvePads() is deferred to Open() via GarageShowroom.ensureResolved(): the room is far from spawn and
+	-- StreamingEnabled means it isn't replicated to the client at Init time.
+	buildHUD()
+end
+
+function KartShowcaseController:Start()
+	RunService.RenderStepped:Connect(function(dt)
+		if open then
+			GarageShowroom.step(index, dt) -- reveal + turntable + idle drift for the focused pad
+		end
+	end)
+
+	-- Drag-to-rotate: click/touch the 3D view and drag to spin the focused kart. `gameProcessed`
+	-- is true when the input landed on the HUD, so buttons/arrows aren't hijacked.
+	UserInputService.InputBegan:Connect(function(input, gameProcessed)
+		if not open or gameProcessed then
+			return
+		end
+		if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+			GarageShowroom.beginDrag(input.Position.X)
+		end
+	end)
+	UserInputService.InputChanged:Connect(function(input)
+		if not open then
+			return
+		end
+		if input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch then
+			GarageShowroom.updateDrag(input.Position.X)
+		end
+	end)
+	UserInputService.InputEnded:Connect(function(input)
+		if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+			GarageShowroom.endDrag()
+		end
+	end)
+
+	local function refreshIfOpen()
+		if open then
+			refresh()
+		end
+	end
+	DataController:OnReady(function()
+		DataController:OnChange("Coins", refreshIfOpen)
+		DataController:OnChange("KartLevels", refreshIfOpen)
+		DataController:OnChange("KartXP", refreshIfOpen)
+		DataController:OnChange("OwnedAbilities", function()
+			if open and mode == "abilities" then
+				rebuildChooser()
+				refresh()
+			end
+		end)
+		-- Buying the focused kart flips it from locked silhouette to its real look, so re-place it
+		-- (placeKart re-checks ownership) rather than only refreshing the panel text.
+		DataController:OnChange("OwnedKarts", function()
+			if not open then
+				return
+			end
+			local pad = focusedPad()
+			if pad then
+				if pad.kart then
+					pad.kart:Destroy()
+				end
+				pad.kart, pad.baseHalfHeight = GarageShowroom.placeKart(currentKart().Id, pad, selectedSkin, selectedModelSkin)
+				GarageShowroom.applyFocusVisibility()
+			end
+			refresh()
+		end)
+		DataController:OnChange("EquippedKart", refreshIfOpen)
+		-- Ownership/equip badges are baked into the paint/skin tiles, so rebuild the strip when the
+		-- matching sub-mode is showing (a crate grant or an equip elsewhere should update the ✓/🔒).
+		DataController:OnChange("OwnedKartSkins", function()
+			if open then
+				if subMode == "paint" then rebuildChooser() end
+				refresh()
+			end
+		end)
+		DataController:OnChange("OwnedKartModelSkins", function()
+			if open then
+				if subMode == "skins" then rebuildChooser() end
+				refresh()
+			end
+		end)
+		DataController:OnChange("EquippedKartSkins", function()
+			if open then
+				selectedSkin = Data.equippedSkinOf(currentKart().Id)
+				replaceFocusedSkin(selectedSkin)
+				GarageShowroom.applyFocusVisibility()
+				if subMode == "paint" then rebuildChooser() end
+				refresh()
+			end
+		end)
+		DataController:OnChange("EquippedKartModelSkins", function()
+			if open then
+				selectedModelSkin = Data.equippedModelSkinOf(currentKart().Id)
+				replaceFocusedModelSkin(selectedModelSkin)
+				GarageShowroom.applyFocusVisibility()
+				if subMode == "skins" then rebuildChooser() end
+				refresh()
+			end
+		end)
+	end)
+end
+
+return KartShowcaseController

@@ -6,7 +6,8 @@
 local Players = game:GetService("Players")
 local Workspace = game:GetService("Workspace")
 
-local MenuManager = require(script.Parent.Parent.Parent:WaitForChild("Scripts"):WaitForChild("MenuManager"))
+local Import = require(script:FindFirstAncestor("Controllers").Shared.Import)
+local MenuManager = Import("MenuManager")
 
 local StatsMenu = {}
 

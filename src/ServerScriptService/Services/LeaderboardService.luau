@@ -17,6 +17,7 @@ local UserService = game:GetService("UserService")
 local Config = require(ReplicatedStorage.Config.LeaderboardConfig)
 local MatchScene = require(ReplicatedStorage.Scripts.MatchScene)
 local DataService = require(ServerScriptService.Services.DataService)
+local Import = require(script:FindFirstAncestor("Services").Import)
 
 local LeaderboardService = {}
 
@@ -327,7 +328,7 @@ end
 local function matchesSnapshot(): { { id: string, players: { string }, bots: number, phase: string? } }
 	local phaseById: { [string]: string? } = {}
 	local ok, mm = pcall(function()
-		return require(ServerScriptService.Services.Round.MatchManager)
+		return Import("MatchManager")
 	end)
 	if ok and mm and mm.GetActiveSnapshot then
 		local ok2, snap = pcall(function()
@@ -565,7 +566,7 @@ end
 
 local function duelsSnapshot(): { [string]: any }
 	local ok, queue = pcall(function()
-		return require(ServerScriptService.Services.Round.LobbyQueueService)
+		return Import("LobbyQueueService")
 	end)
 	if ok and queue and queue.GetSnapshot then
 		local ok2, snap = pcall(queue.GetSnapshot)

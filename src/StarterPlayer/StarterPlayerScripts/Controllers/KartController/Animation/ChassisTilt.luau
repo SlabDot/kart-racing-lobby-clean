@@ -28,7 +28,8 @@ local Kart = Shared:WaitForChild("Kart")
 local Types = require(Kart:WaitForChild("Types"))
 local MathUtil = require(Kart:WaitForChild("Util"):WaitForChild("MathUtil"))
 local ModuleUtils = require(Utilities:WaitForChild("ModuleUtils"))
-local getLocalFocusPosition = require(script.Parent.Parent:WaitForChild("Views"):WaitForChild("RemoteKartView_FocusPosition"))
+local Import = require(script:FindFirstAncestor("Controllers").Shared.Import)
+local getLocalFocusPosition = Import("RemoteKartView_FocusPosition")
 
 local ChassisTilt = {}
 

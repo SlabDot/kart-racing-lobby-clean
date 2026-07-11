@@ -6,13 +6,12 @@
 local Players = game:GetService("Players")
 local RunService = game:GetService("RunService")
 local Workspace = game:GetService("Workspace")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
 
-local Karts = require(game:GetService("ReplicatedStorage")
-	:WaitForChild("Scripts"):WaitForChild("Abilities"):WaitForChild("Util"):WaitForChild("Karts"))
-local MatchLayer = require(game:GetService("ReplicatedStorage")
-	:WaitForChild("Scripts"):WaitForChild("MatchLayer"))
-local MatchScene = require(game:GetService("ReplicatedStorage")
-	:WaitForChild("Scripts"):WaitForChild("MatchScene"))
+local Scripts = ReplicatedStorage:WaitForChild("Scripts")
+local Karts = require(Scripts:WaitForChild("Abilities"):WaitForChild("Util"):WaitForChild("Karts"))
+local MatchLayer = require(Scripts:WaitForChild("MatchLayer"))
+local MatchScene = require(Scripts:WaitForChild("MatchScene"))
 
 local TeammateMarker = {}
 

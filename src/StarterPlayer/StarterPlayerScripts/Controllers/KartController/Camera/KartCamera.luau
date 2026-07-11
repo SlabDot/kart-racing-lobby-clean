@@ -26,7 +26,8 @@ local KartConfigs = require(Kart:WaitForChild("Config"):WaitForChild("KartConfig
 local Types = require(Kart:WaitForChild("Types"))
 local MathUtil = require(Kart:WaitForChild("Util"):WaitForChild("MathUtil"))
 local CameraFreeLook = require(script.Parent:WaitForChild("CameraFreeLook"))
-local InputGather = require(script.Parent.Parent:WaitForChild("Input"):WaitForChild("InputGather"))
+local Import = require(script:FindFirstAncestor("Controllers").Shared.Import)
+local InputGather = Import("InputGather")
 
 local KartCamera = {}
 

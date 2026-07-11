@@ -107,6 +107,29 @@ local PRINT_IDENTIFIER = if isClient then "[C]" else "[S]"
 local LOADED_IDENTIFIER = if isClient then "Client" else "Server"
 local ACTOR_PARENT = if isClient then Players.LocalPlayer.PlayerScripts else game:GetService("ServerScriptService")
 local TAG = script:GetAttribute("LoaderTag")
+
+-- Never-stuck boot guards. A hung require/Init/Start used to freeze the whole chain forever
+-- (xpcall catches errors, not infinite yields). These bound each wait so a single bad module or a
+-- silent server is abandoned + logged instead of hanging every downstream module.
+local MODULE_TIMEOUT = script:GetAttribute("ModuleTimeout") or 20
+local SERVER_WAIT_TIMEOUT = script:GetAttribute("ServerWaitTimeout") or 30
+
+-- Optional client-side boot progress sink (see BootState). Fired per module/phase so a watchdog can
+-- name what stalled. No-op on the server / when unset.
+local progressReporter: ((phase: string, moduleName: string) -> ())? = nil
+local function report(phase: string, moduleName: string)
+	if progressReporter then
+		task.spawn(progressReporter, phase, moduleName)
+	end
+end
+
+-- Every module failure (load/init/start error or timeout) is collected here and printed as one clear
+-- summary at the end of the boot, so a failure can't get lost in the log and you know WHAT broke and WHY.
+local bootFailures: { { phase: string, name: string, err: string } } = {}
+local function recordFailure(phase: string, name: string, err: string)
+	table.insert(bootFailures, { phase = phase, name = name, err = err })
+end
+
 local RELOCATED_MODULES do
 	if RunService:IsServer() then
 		RELOCATED_MODULES = Instance.new("Folder")
@@ -308,6 +331,7 @@ local function newWarn(...)
 end
 
 local function loadModule(module: ModuleScript)
+	report("Load", module.Name)
 	-- attempts to relocate the module, if eligible
 	local function attemptRelocate(module: ModuleScript)
 		if RunService:IsClient() then
@@ -398,30 +422,42 @@ local function loadModule(module: ModuleScript)
 	local startTime = tick()
 	local endTime
 	local executionSuccess, errMsg = false, ""
+	local settled = false
+	local function resumeMain()
+		if settled then
+			return
+		end
+		settled = true
+		if coroutine.status(mainThread) == "suspended" then
+			task.spawn(mainThread)
+		end
+	end
 	local thread: thread = task.spawn(function()
 		debug.setmemorycategory(`Module::{module.Name}`)
 		local success, result = xpcall(function()
 			return require(module)
 		end, debug.traceback)
 		debug.resetmemorycategory()
-		if success then
-			tracker.Load[module] = result
-			if result.Init then
-				tracker.Init[module] = false
-			end
-			if result.Start then
-				tracker.Start[module] = false
-			end
-			executionSuccess = true
+		-- If a timeout already abandoned this module, leave it abandoned: mainThread has moved on and
+		-- registering the module now would load it but never Init/Start it.
+		if not settled then
+			if success then
+				tracker.Load[module] = result
+				if result.Init then
+					tracker.Init[module] = false
+				end
+				if result.Start then
+					tracker.Start[module] = false
+				end
+				executionSuccess = true
 
-			-- relocate after loading to maintain relative paths within modules
-			attemptRelocate(module)
-		else
-			errMsg = result
-		end
-		endTime = tick()
-		if coroutine.status(mainThread) == "suspended" then
-			task.spawn(mainThread)
+				-- relocate after loading to maintain relative paths within modules
+				attemptRelocate(module)
+			else
+				errMsg = result
+			end
+			endTime = tick()
+			resumeMain()
 		end
 	end)
 	if not endTime then
@@ -449,15 +485,34 @@ local function loadModule(module: ModuleScript)
 				task.wait(5)
 			end
 		end)
+		-- Client only: bound a hung require so a module yielding at top-level (e.g. an unguarded
+		-- WaitForChild) can't freeze the entire load pass. Server keeps its original unbounded
+		-- semantics — its RelocateToServerScriptService flow depends on requires completing in place.
+		local timeoutThread: thread? = nil
+		if isClient then
+			timeoutThread = task.delay(MODULE_TIMEOUT, function()
+				if not settled then
+					endTime = tick()
+					executionSuccess = false
+					errMsg = `require() exceeded {MODULE_TIMEOUT}s — abandoned so boot can continue (its thread is left running)`
+					newWarn(`>> Loading Module '{module.Name}' TIMED OUT after {MODULE_TIMEOUT}s — skipping so boot continues`)
+					resumeMain()
+				end
+			end)
+		end
 		coroutine.yield()
 		if coroutine.status(loopThread) ~= "dead" then
 			task.cancel(loopThread)
+		end
+		if timeoutThread and coroutine.status(timeoutThread) ~= "dead" then
+			task.cancel(timeoutThread)
 		end
 	end
 
 	if SETTINGS.VERBOSE_LOADING and executionSuccess then
 		newPrint(`>> Loaded module {module.Name}`, ("(took %.3f seconds)"):format(endTime - startTime))
 	elseif not executionSuccess then
+		recordFailure("Load", module.Name, errMsg)
 		newWarn(
 			`>> Failed to load module {module.Name}`,
 			("(took %.3f seconds)\n%s"):format(endTime - startTime, errMsg)
@@ -466,6 +521,7 @@ local function loadModule(module: ModuleScript)
 end
 
 local function initializeModule(loadedModule, module: ModuleScript)
+	report("Init", module.Name)
 	if trackerForActors.Load[module] then
 		local actorScript: BaseScript = trackerForActors.Load[module]:FindFirstChildWhichIsA("BaseScript") :: any
 		trackerForActors.Load[module]:SendMessage("InitModule")
@@ -499,21 +555,33 @@ local function initializeModule(loadedModule, module: ModuleScript)
 	local startTime = tick()
 	local endTime
 	local executionSuccess, errMsg = false, ""
+	local settled = false
+	local function resumeMain()
+		if settled then
+			return
+		end
+		settled = true
+		if coroutine.status(mainThread) == "suspended" then
+			task.spawn(mainThread)
+		end
+	end
 	local thread: thread = task.spawn(function()
 		local success, err = xpcall(function()
 			loadedModule:Init()
 		end, function(err)
 			return `{err}\n{debug.traceback()}`
 		end)
-		executionSuccess = success
-		if success then
-			tracker.Init[module] = true
-		else
-			errMsg = err
-		end
-		endTime = tick()
-		if coroutine.status(mainThread) == "suspended" then
-			task.spawn(mainThread)
+		-- If a timeout already settled this module, don't touch shared state: mainThread has moved
+		-- on to a later module and resuming it again would corrupt that module's wait.
+		if not settled then
+			endTime = tick()
+			executionSuccess = success
+			if success then
+				tracker.Init[module] = true
+			else
+				errMsg = err
+			end
+			resumeMain()
 		end
 	end)
 	if not endTime then
@@ -529,20 +597,40 @@ local function initializeModule(loadedModule, module: ModuleScript)
 				task.wait(5)
 			end
 		end)
+		-- Client only: bound a hung Init so it can't freeze every later controller's boot. The server
+		-- keeps its original unbounded semantics (its own services are trusted; clients escape a hung
+		-- server via the bounded server-wait below).
+		local timeoutThread: thread? = nil
+		if isClient then
+			timeoutThread = task.delay(MODULE_TIMEOUT, function()
+				if not settled then
+					endTime = tick()
+					executionSuccess = false
+					errMsg = `:Init() exceeded {MODULE_TIMEOUT}s — abandoned so boot can continue (its thread is left running)`
+					newWarn(`>> :Init() for Module '{module.Name}' TIMED OUT after {MODULE_TIMEOUT}s — skipping so boot continues`)
+					resumeMain()
+				end
+			end)
+		end
 		coroutine.yield()
 		if coroutine.status(loopThread) ~= "dead" then
 			task.cancel(loopThread)
+		end
+		if timeoutThread and coroutine.status(timeoutThread) ~= "dead" then
+			task.cancel(timeoutThread)
 		end
 	end
 
 	if SETTINGS.VERBOSE_LOADING and executionSuccess then
 		newPrint(`>> Initialized module {module.Name}`, ("(took %.3f seconds)"):format(endTime - startTime))
 	elseif not executionSuccess then
+		recordFailure("Init", module.Name, errMsg)
 		newWarn(`>> Failed to init module {module.Name}`, ("(took %.3f seconds)\n%s"):format(endTime - startTime, errMsg))
 	end
 end
 
 local function startModule(loadedModule, module: ModuleScript)
+	report("Start", module.Name)
 	if trackerForActors.Load[module] then
 		local actorScript: BaseScript = trackerForActors.Load[module]:FindFirstChildWhichIsA("BaseScript") :: any
 		trackerForActors.Load[module]:SendMessage("StartModule")
@@ -576,21 +664,31 @@ local function startModule(loadedModule, module: ModuleScript)
 	local startTime = tick()
 	local endTime
 	local executionSuccess, errMsg = false, ""
+	local settled = false
+	local function resumeMain()
+		if settled then
+			return
+		end
+		settled = true
+		if coroutine.status(mainThread) == "suspended" then
+			task.spawn(mainThread)
+		end
+	end
 	local thread: thread = task.spawn(function()
 		local success, err = xpcall(function()
 			loadedModule:Start()
 		end, function(err)
 			return `{err}\n{debug.traceback()}`
 		end)
-		executionSuccess = success
-		if success then
-			tracker.Start[module] = true
-		else
-			errMsg = err
-		end
-		endTime = tick()
-		if coroutine.status(mainThread) == "suspended" then
-			task.spawn(mainThread)
+		if not settled then
+			endTime = tick()
+			executionSuccess = success
+			if success then
+				tracker.Start[module] = true
+			else
+				errMsg = err
+			end
+			resumeMain()
 		end
 	end)
 	if not endTime then
@@ -606,15 +704,32 @@ local function startModule(loadedModule, module: ModuleScript)
 				task.wait(5)
 			end
 		end)
+		-- Client only (see :Init above): the server keeps its original unbounded Start semantics.
+		local timeoutThread: thread? = nil
+		if isClient then
+			timeoutThread = task.delay(MODULE_TIMEOUT, function()
+				if not settled then
+					endTime = tick()
+					executionSuccess = false
+					errMsg = `:Start() exceeded {MODULE_TIMEOUT}s — abandoned so boot can continue (its thread is left running)`
+					newWarn(`>> :Start() for Module '{module.Name}' TIMED OUT after {MODULE_TIMEOUT}s — skipping so boot continues`)
+					resumeMain()
+				end
+			end)
+		end
 		coroutine.yield()
 		if coroutine.status(loopThread) ~= "dead" then
 			task.cancel(loopThread)
+		end
+		if timeoutThread and coroutine.status(timeoutThread) ~= "dead" then
+			task.cancel(timeoutThread)
 		end
 	end
 
 	if SETTINGS.VERBOSE_LOADING and executionSuccess then
 		newPrint(`>> Started module {module.Name}`, ("(took %.3f seconds)"):format(endTime - startTime))
 	elseif not executionSuccess then
+		recordFailure("Start", module.Name, errMsg)
 		newWarn(`>> Failed to start module {module.Name}`, ("(took %.3f seconds)\n%s"):format(endTime - startTime, errMsg))
 	end
 end
@@ -680,7 +795,33 @@ local function start(...: Instance)
 	started = true
 	local containers = {...}
 	if isClient and SETTINGS.WAIT_FOR_SERVER and not workspace:GetAttribute("ServerLoaded") then
-		workspace:GetAttributeChangedSignal("ServerLoaded"):Wait()
+		report("WaitServer", "")
+		-- Bounded wait: a hung server module used to freeze EVERY client's boot forever here (bare
+		-- :Wait() with no timeout). Now, if the server never signals within SERVER_WAIT_TIMEOUT, we
+		-- proceed in a degraded boot rather than hang — the boot watchdog surfaces the failure UI.
+		local mainT = coroutine.running()
+		local settled = false
+		local function resume()
+			if settled then
+				return
+			end
+			settled = true
+			if coroutine.status(mainT) == "suspended" then
+				task.spawn(mainT)
+			end
+		end
+		local conn = workspace:GetAttributeChangedSignal("ServerLoaded"):Connect(resume)
+		task.delay(SERVER_WAIT_TIMEOUT, function()
+			if not settled then
+				newWarn(`Server not ready after {SERVER_WAIT_TIMEOUT}s — proceeding with a degraded boot`)
+			end
+			resume()
+		end)
+		-- Re-check after connecting so a set that raced the connect can't leave us waiting.
+		if not workspace:GetAttribute("ServerLoaded") then
+			coroutine.yield()
+		end
+		conn:Disconnect()
 	end
 
 	if SETTINGS.VERBOSE_LOADING then
@@ -730,6 +871,14 @@ local function start(...: Instance)
 				continue
 			end
 			startModule(tracker.Load[module], module)
+		end
+	end
+
+	if #bootFailures > 0 then
+		newWarn(`=== BOOT: {#bootFailures} MODULE(S) FAILED — reasons below ===`)
+		for _, f in bootFailures do
+			local firstLine = string.split(f.err, "\n")[1]
+			newWarn(`>> {f.name} FAILED during {f.phase}: {firstLine}`)
 		end
 	end
 
@@ -796,10 +945,16 @@ if not isClient then
 	end)
 end
 
+-- Register a per-module/phase boot progress sink (client). Set it BEFORE calling Start. See BootState.
+local function onProgress(cb: (phase: string, moduleName: string) -> ())
+	progressReporter = cb
+end
+
 return {
 	Start = start,
 	StartCustom = startCustom,
 	ChangeSettings = changeSettings,
+	OnProgress = onProgress,
 	IsServerLoaded = isServerLoaded,
 	IsClientLoaded = isClientLoaded,
 	WaitForLoadedClient = waitForLoadedClient,

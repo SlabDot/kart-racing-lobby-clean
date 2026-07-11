@@ -17,7 +17,7 @@ local Network = require(Shared.Network)
 local Enums = require(Shared.Enums)
 local RoundConfig = require(Config.RoundConfig)
 
-local SharedUI = script.Parent.Parent:WaitForChild("Scripts")
+local SharedUI = script.Parent.Parent:WaitForChild("Shared")
 local Notice = require(SharedUI:WaitForChild("Notice"))
 local HudScale = require(SharedUI:WaitForChild("HudScale"))
 

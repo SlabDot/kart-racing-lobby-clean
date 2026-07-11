@@ -20,7 +20,7 @@ local Shared = ReplicatedStorage.Scripts
 local Network = require(Shared.Network)
 local Enums = require(Shared.Enums)
 local MatchScene = require(Shared.MatchScene)
-local Notice = require(script.Parent.Parent:WaitForChild("Scripts"):WaitForChild("Notice"))
+local Notice = require(script.Parent.Parent:WaitForChild("Shared"):WaitForChild("Notice"))
 
 local MIN_CHECKPOINTS = 3
 local SAMPLE_INTERVAL = 0.15
