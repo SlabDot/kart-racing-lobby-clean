@@ -23,7 +23,8 @@ local MathUtil = require(Kart:WaitForChild("Util"):WaitForChild("MathUtil"))
 local KartConfigs = require(Kart:WaitForChild("Config"):WaitForChild("KartConfigs"))
 local ModuleUtils = require(Utilities:WaitForChild("ModuleUtils"))
 local MatchScene = require(Shared:WaitForChild("MatchScene"))
-local getLocalFocusPosition = require(script.Parent.Parent:WaitForChild("Views"):WaitForChild("RemoteKartView_FocusPosition"))
+local Import = require(script:FindFirstAncestor("Controllers").Shared.Import)
+local getLocalFocusPosition = Import("RemoteKartView_FocusPosition")
 
 local WheelAnimator = {}
 

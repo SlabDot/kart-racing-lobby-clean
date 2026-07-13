@@ -23,7 +23,7 @@ local AbilitySlotConfig = require(Shared.Abilities.Util.AbilitySlotConfig)
 local GridSelector = require(script.Parent.Parent:WaitForChild("Menu"):WaitForChild("GridSelector"))
 local DataController = require(script.Parent.Parent.DataController)
 local InteractionController = require(script.Parent.Parent.InteractionController)
-local UI = require(script.Parent.Parent:WaitForChild("Scripts"):WaitForChild("UI"))
+local UI = require(script.Parent.Parent:WaitForChild("Shared"):WaitForChild("UI"))
 
 local AbilitySwitchPanel = {}
 

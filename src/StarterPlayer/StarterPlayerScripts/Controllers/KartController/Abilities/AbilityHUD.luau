@@ -17,14 +17,15 @@ local TweenService = game:GetService("TweenService")
 local UserInputService = game:GetService("UserInputService")
 local Workspace = game:GetService("Workspace")
 
-local AbilityConfigs = require(ReplicatedStorage.Scripts.Abilities)
-local MatchScene = require(ReplicatedStorage.Scripts.MatchScene)
-local DataController = require(script.Parent.Parent.Parent.DataController)
-local MenuManager = require(script.Parent.Parent.Parent:WaitForChild("Scripts"):WaitForChild("MenuManager"))
-local SlotConfig = require(ReplicatedStorage.Scripts.Abilities.Util.AbilitySlotConfig)
+local Import = require(script:FindFirstAncestor("Controllers").Shared.Import)
+local AbilityConfigs = Import("Scripts/Abilities")
+local MatchScene = Import("Scripts/MatchScene")
+local DataController = Import("DataController")
+local MenuManager = Import("MenuManager")
+local SlotConfig = Import("Scripts/Abilities/Util/AbilitySlotConfig")
 local SlotState = require(script.Parent:WaitForChild("AbilitySlotState"))
-local HudScale = require(script.Parent.Parent.Parent:WaitForChild("Scripts"):WaitForChild("HudScale"))
-local IconBadge = require(script.Parent.Parent.Parent:WaitForChild("Scripts"):WaitForChild("IconBadge"))
+local HudScale = Import("HudScale")
+local IconBadge = Import("IconBadge")
 
 local AbilityHUD = {}
 

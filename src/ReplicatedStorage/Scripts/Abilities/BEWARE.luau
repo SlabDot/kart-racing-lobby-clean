@@ -185,7 +185,7 @@ return Runtime.compile({
 		local startCFrame = finalCFrame - Vector3.new(0, riseDist, 0)
 
 		primary.CFrame = startCFrame * spin
-		root.Parent = MatchScene.localVfxParent()
+		root.Parent = MatchScene.localPropsParent()
 
 		mountBewareVfx(primary)
 		Assets.playSound("BEWARE", "Spawn", primary, 0.85)

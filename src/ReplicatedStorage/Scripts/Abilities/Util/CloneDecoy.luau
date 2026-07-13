@@ -299,17 +299,10 @@ local function spawnDecoy(ownerId: number, kartModel: Model?, side: number, gen:
 		-- pulled into KartController / the kart-vs-kart contact resolver.
 		local matchId = activator:GetAttribute("MatchId")
 		local layerId = if typeof(matchId) == "string" then matchId else ""
-		local sceneVfx: Instance = MatchScene.subFolder(layerId, "VFX") or workspace
-		local clonesFolder: Instance? = MatchScene.subFolder(layerId, "Props")
-		if not clonesFolder then
-			clonesFolder = workspace:FindFirstChild("AbilityClones")
-			if not clonesFolder then
-				local made = Instance.new("Folder")
-				made.Name = "AbilityClones"
-				made.Parent = workspace
-				clonesFolder = made
-			end
-		end
+		local sceneVfx: Instance = MatchScene.subFolder(layerId, "VFX") or MatchScene.localVfxParent()
+		-- Props of the decoy's own scene; localPropsParent() falls back to the viewer scene → Lobby
+		-- Props → a named loose folder, never a persistent workspace-root folder destroyScene can't reach.
+		local clonesFolder: Instance = MatchScene.subFolder(layerId, "Props") or MatchScene.localPropsParent()
 
 		local clone = activator:Clone()
 		clone.Name = activator.Name .. "_Clone"

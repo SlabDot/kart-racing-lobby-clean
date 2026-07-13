@@ -9,7 +9,8 @@
 
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 
-local Notice = require(script.Parent.Parent.Parent:WaitForChild("Scripts"):WaitForChild("Notice"))
+local Import = require(script:FindFirstAncestor("Controllers").Shared.Import)
+local Notice = Import("Notice")
 
 local AnnounceBanner = {}
 

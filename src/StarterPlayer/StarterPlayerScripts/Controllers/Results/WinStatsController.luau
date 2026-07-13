@@ -25,7 +25,7 @@ local Shared = ReplicatedStorage.Scripts
 local Network = require(Shared.Network)
 local Enums = require(Shared.Enums)
 
-local SharedUI = script.Parent.Parent:WaitForChild("Scripts")
+local SharedUI = script.Parent.Parent:WaitForChild("Shared")
 local UI = require(SharedUI:WaitForChild("UI"))
 
 local WinStatsController = {}

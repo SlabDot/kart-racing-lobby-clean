@@ -20,7 +20,8 @@ local ServerScriptService = game:GetService("ServerScriptService")
 local KartConfigs = require(ReplicatedStorage.Scripts.Kart.Config.KartConfigs)
 local AbilityConfigs = require(ReplicatedStorage.Scripts.Abilities)
 -- Shared admin gate (same allowlist the abuse panel uses).
-local AdminAuth = require(ServerScriptService.Services.AdminService.AdminAuth)
+local Import = require(script:FindFirstAncestor("Services").Import)
+local AdminAuth = Import("AdminAuth")
 
 local AdminCommands = {}
 
@@ -199,7 +200,7 @@ end
 --   /matchmaking <matches> <bots> [exclude]  — N concurrent bot matches for isolation testing;
 --                                      add "exclude" (or nojoin / watch / -x) to stay OUT and spectate.
 local function cmdMatchmaking(_deps: Deps, player: Player, args: { string })
-	local MatchDebug = require(ServerScriptService.Services.Round.MatchDebug)
+	local MatchDebug = Import("MatchDebug")
 
 	-- Format form: /matchmaking 2v2 / ffa / 1v1v1 …
 	local sizes = args[1] and MatchDebug.parseFormat(args[1])
@@ -227,26 +228,26 @@ local function cmdMatchmaking(_deps: Deps, player: Player, args: { string })
 end
 
 local function cmdMatchClear(_deps: Deps, player: Player, _args: { string })
-	require(ServerScriptService.Services.Round.MatchDebug).clearSim()
+	Import("MatchDebug").clearSim()
 	print(string.format("%s /matchclear", tag(player)))
 end
 
 local function cmdMatchCheck(_deps: Deps, _player: Player, _args: { string })
-	require(ServerScriptService.Services.Round.MatchDebug).checkIsolation()
+	Import("MatchDebug").checkIsolation()
 end
 
 local function cmdMatchSplit(_deps: Deps, _player: Player, _args: { string })
-	require(ServerScriptService.Services.Round.MatchDebug).startSplit()
+	Import("MatchDebug").startSplit()
 end
 
 -- /matchstatus — print every live match's phase / map / players / bots.
 local function cmdMatchStatus(_deps: Deps, _player: Player, _args: { string })
-	require(ServerScriptService.Services.Round.MatchDebug).status()
+	Import("MatchDebug").status()
 end
 
 -- /matchverbose [on|off] — toggle the gated MatchLog.trace stream (arena slots, vote detail, …).
 local function cmdMatchVerbose(_deps: Deps, player: Player, args: { string })
-	local MatchLog = require(ServerScriptService.Services.Round.MatchLog)
+	local MatchLog = Import("MatchLog")
 	local arg = (args[1] or ""):lower()
 	local on = arg ~= "off" and arg ~= "0" and arg ~= "false"
 	MatchLog.setVerbose(on)

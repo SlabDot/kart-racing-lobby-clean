@@ -8,6 +8,7 @@ local MathUtil = require(script.Parent.Parent.Kart:WaitForChild("Util"):WaitForC
 local KartAnim = require(script.Parent.Parent.Kart:WaitForChild("KartAnim"))
 local Karts = require(script.Parent.Util:WaitForChild("Karts"))
 local Assets = require(script.Parent.Util:WaitForChild("Assets"))
+local MatchScene = require(script.Parent.Parent:WaitForChild("MatchScene"))
 
 local CONFIG = {
 	JumpImpulse = 110,
@@ -200,8 +201,9 @@ return Runtime.compile({
 		local groundPos = (Karts.getPos(kart) or body.Position) - Vector3.new(0, 1.5, 0)
 
 		-- Authored VFX only — quick airboost at the launch (same effect as the balloon's, one fast burst).
-		Assets.spawnVFX("Jump", "Air Up Effect", workspace, CFrame.new(groundPos), 1.0, skinId)
-		Assets.spawnVFX("Jump", "Wind Effects", workspace, CFrame.new(groundPos), 1.0, skinId)
+		local vfxParent = MatchScene.localVfxParent()
+	Assets.spawnVFX("Jump", "Air Up Effect", vfxParent, CFrame.new(groundPos), 1.0, skinId)
+		Assets.spawnVFX("Jump", "Wind Effects", vfxParent, CFrame.new(groundPos), 1.0, skinId)
 		Assets.playSound("Jump", "Boing", body, 0.8, skinId)
 	end,
 })

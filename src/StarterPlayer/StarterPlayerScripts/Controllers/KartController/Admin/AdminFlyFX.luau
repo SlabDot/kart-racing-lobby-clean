@@ -6,7 +6,8 @@
 
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 
-local KartFly = require(ReplicatedStorage.Scripts.Abilities.Util.KartFly)
+local Import = require(script:FindFirstAncestor("Controllers").Shared.Import)
+local KartFly = Import("Scripts/Abilities/Util/KartFly")
 
 local AdminFlyFX = {}
 local started = false

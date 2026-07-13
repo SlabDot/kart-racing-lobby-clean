@@ -18,7 +18,8 @@ local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local Shared = ReplicatedStorage:WaitForChild("Scripts")
 local Network = require(Shared:WaitForChild("Network"))
 local Enums = require(Shared:WaitForChild("Enums"))
-local HudScale = require(script.Parent.Parent.Parent:WaitForChild("Scripts"):WaitForChild("HudScale"))
+local Import = require(script:FindFirstAncestor("Controllers").Shared.Import)
+local HudScale = Import("HudScale")
 
 local KartHUD = {}
 

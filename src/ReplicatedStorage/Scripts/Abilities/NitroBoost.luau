@@ -9,6 +9,7 @@ local Karts = require(script.Parent.Util:WaitForChild("Karts"))
 local Assets = require(script.Parent.Util:WaitForChild("Assets"))
 local Scale = require(script.Parent.Util:WaitForChild("Scale"))
 local Effects = require(script.Parent.Util:WaitForChild("Effects"))
+local MatchScene = require(script.Parent.Parent:WaitForChild("MatchScene"))
 
 local BOOST_MAGNITUDE = 52
 local BOOST_DURATION = 3.0 -- matches the Turbo sound length so flames + boost + sound end together
@@ -110,7 +111,7 @@ return Runtime.compile({
 		local isSelf = Karts.isLocalActivator(ownerId)
 		local skin = Karts.getSkin(kart, "NitroBoost")
 
-		Assets.spawnVFX("NitroBoost", "Burst", workspace, Karts.getCFrame(kart) or body.CFrame, 1.0, skin)
+		Assets.spawnVFX("NitroBoost", "Burst", MatchScene.localVfxParent(), Karts.getCFrame(kart) or body.CFrame, 1.0, skin)
 		local turboSound = Assets.playSound("NitroBoost", "Turbo", body, if isSelf then 0.9 else 0.6, skin)
 
 		local fizzleDelay = if kart:GetAttribute("Drifting") == true

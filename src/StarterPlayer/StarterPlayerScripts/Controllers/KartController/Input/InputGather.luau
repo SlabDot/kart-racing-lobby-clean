@@ -13,7 +13,8 @@ local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local StarterGui = game:GetService("StarterGui")
 local UserInputService = game:GetService("UserInputService")
 
-local Types = require(ReplicatedStorage:WaitForChild("Scripts"):WaitForChild("Kart"):WaitForChild("Types"))
+local Import = require(script:FindFirstAncestor("Controllers").Shared.Import)
+local Types = Import("Scripts/Kart/Types")
 local RuntimeToggles = require(script.Parent:WaitForChild("RuntimeToggles"))
 
 local InputGather = {}
@@ -149,7 +150,7 @@ function InputGather.startListening()
 			-- Also open/close the Stats panel so X is a single debug-on key. Lazy
 			-- require (cached) so InputGather doesn't hard-depend on MenuManager.
 			pcall(function()
-				local MenuManager = require(script.Parent.Parent.Parent:WaitForChild("Scripts"):WaitForChild("MenuManager"))
+				local MenuManager = Import("MenuManager")
 				if nextOn then
 					MenuManager.open("Stats")
 				else

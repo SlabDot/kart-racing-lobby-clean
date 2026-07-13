@@ -15,8 +15,9 @@
 
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 
-local SlotConfig = require(ReplicatedStorage.Scripts.Abilities.Util.AbilitySlotConfig)
-local DataController = require(script.Parent.Parent.Parent.DataController)
+local Import = require(script:FindFirstAncestor("Controllers").Shared.Import)
+local SlotConfig = Import("Scripts/Abilities/Util/AbilitySlotConfig")
+local DataController = Import("DataController")
 
 local AbilitySlotState = {}
 

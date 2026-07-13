@@ -17,8 +17,8 @@ local Shared = ReplicatedStorage.Scripts
 local Network = require(Shared.Network)
 local Enums = require(Shared.Enums)
 local MatchScene = require(Shared.MatchScene)
-local HudScale = require(script.Parent.Parent:WaitForChild("Scripts"):WaitForChild("HudScale"))
-local UI = require(script.Parent.Parent:WaitForChild("Scripts"):WaitForChild("UI"))
+local HudScale = require(script.Parent.Parent:WaitForChild("Shared"):WaitForChild("HudScale"))
+local UI = require(script.Parent.Parent:WaitForChild("Shared"):WaitForChild("UI"))
 
 local SpectateController = {}
 

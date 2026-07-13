@@ -21,7 +21,8 @@ local WallClassify = require(Kart:WaitForChild("Sim"):WaitForChild("Wall"):WaitF
 local WallProbe = require(Kart:WaitForChild("Sim"):WaitForChild("Wall"):WaitForChild("WallProbe"))
 
 local DebugViz = require(script.Parent:WaitForChild("DebugViz"))
-local HudScale = require(script.Parent.Parent.Parent:WaitForChild("Scripts"):WaitForChild("HudScale"))
+local Import = require(script:FindFirstAncestor("Controllers").Shared.Import)
+local HudScale = Import("HudScale")
 
 local KART_PROBE_TAG = "KartProbe"
 

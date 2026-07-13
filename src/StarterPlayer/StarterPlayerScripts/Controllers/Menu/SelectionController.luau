@@ -31,7 +31,7 @@ local AbilityConfigs = require(Shared:WaitForChild("Abilities"))
 local AbilitySlotConfig = require(Shared:WaitForChild("Abilities"):WaitForChild("Util"):WaitForChild("AbilitySlotConfig"))
 
 local GridSelector = require(script.Parent:WaitForChild("GridSelector"))
-local BootGate = require(script.Parent.Parent:WaitForChild("Scripts"):WaitForChild("BootGate"))
+local BootGate = require(script.Parent.Parent:WaitForChild("Shared"):WaitForChild("BootGate"))
 local DataController = require(script.Parent.Parent:WaitForChild("DataController"))
 
 local SelectionController = {}

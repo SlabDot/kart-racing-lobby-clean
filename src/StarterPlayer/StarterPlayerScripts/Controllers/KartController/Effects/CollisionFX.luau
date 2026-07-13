@@ -6,7 +6,8 @@
 	effects match. Emitters created non-emitting; trigger() calls Emit(N). ]]
 
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
-local SoundKit = require(ReplicatedStorage:WaitForChild("Scripts"):WaitForChild("SoundKit"))
+local Import = require(script:FindFirstAncestor("Controllers").Shared.Import)
+local SoundKit = Import("Scripts/SoundKit")
 local VfxGate = require(script.Parent:WaitForChild("VfxGate"))
 
 local CollisionFX = {}

@@ -10,10 +10,11 @@
 local UserInputService = game:GetService("UserInputService")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 
-local AbilityConfigs = require(ReplicatedStorage.Scripts.Abilities)
-local Types = require(ReplicatedStorage.Scripts.Kart:WaitForChild("Types"))
-local DataController = require(script.Parent.Parent.Parent.DataController)
-local SlotConfig = require(ReplicatedStorage.Scripts.Abilities.Util.AbilitySlotConfig)
+local Import = require(script:FindFirstAncestor("Controllers").Shared.Import)
+local AbilityConfigs = Import("Scripts/Abilities")
+local Types = Import("Scripts/Kart/Types")
+local DataController = Import("DataController")
+local SlotConfig = Import("Scripts/Abilities/Util/AbilitySlotConfig")
 local SlotState = require(script.Parent:WaitForChild("AbilitySlotState"))
 
 -- 3-slot loadout keys. ABILITY_KEYS[i] fires EquippedAbilities[i].

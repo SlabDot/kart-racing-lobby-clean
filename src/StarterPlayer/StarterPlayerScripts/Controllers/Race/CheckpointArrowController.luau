@@ -16,7 +16,7 @@ local Shared = ReplicatedStorage:WaitForChild("Scripts")
 local Network = require(Shared:WaitForChild("Network"))
 local Enums = require(Shared:WaitForChild("Enums"))
 local MatchScene = require(Shared:WaitForChild("MatchScene"))
-local HudScale = require(script.Parent.Parent:WaitForChild("Scripts"):WaitForChild("HudScale"))
+local HudScale = require(script.Parent.Parent:WaitForChild("Shared"):WaitForChild("HudScale"))
 
 local CheckpointArrowController = {}
 

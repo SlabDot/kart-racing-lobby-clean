@@ -22,7 +22,7 @@ local Shared = ReplicatedStorage:WaitForChild("Scripts")
 local Network = require(Shared:WaitForChild("Network"))
 local Enums = require(Shared:WaitForChild("Enums"))
 
-local Scripts = script.Parent.Parent:WaitForChild("Scripts")
+local Scripts = script.Parent.Parent:WaitForChild("Shared")
 local CameraKit = require(Scripts:WaitForChild("CameraKit"))
 local Blur = require(Scripts:WaitForChild("Blur"))
 local BootGate = require(Scripts:WaitForChild("BootGate"))

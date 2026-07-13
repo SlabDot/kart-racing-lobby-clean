@@ -25,7 +25,7 @@ local Network = require(Shared.Network)
 local Enums = require(Shared.Enums)
 local SoundKit = require(Shared.SoundKit)
 local MatchScene = require(Shared.MatchScene)
-local SharedUI = script.Parent.Parent:WaitForChild("Scripts")
+local SharedUI = script.Parent.Parent:WaitForChild("Shared")
 local HudScale = require(SharedUI:WaitForChild("HudScale"))
 local Notice = require(SharedUI:WaitForChild("Notice"))
 

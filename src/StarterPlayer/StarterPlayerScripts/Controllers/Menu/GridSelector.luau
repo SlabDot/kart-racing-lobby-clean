@@ -46,9 +46,9 @@ local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local player = Players.LocalPlayer
 
-local ScreenManager = require(script.Parent.Parent:WaitForChild("Scripts"):WaitForChild("ScreenManager"))
-local MatchBackdrop = require(script.Parent.Parent:WaitForChild("Scripts"):WaitForChild("MatchBackdrop"))
-local spr = require(script.Parent.Parent:WaitForChild("Scripts"):WaitForChild("spr"))
+local ScreenManager = require(script.Parent.Parent:WaitForChild("Shared"):WaitForChild("ScreenManager"))
+local MatchBackdrop = require(script.Parent.Parent:WaitForChild("Shared"):WaitForChild("MatchBackdrop"))
+local spr = require(script.Parent.Parent:WaitForChild("Shared"):WaitForChild("spr"))
 
 local GridSelector = {}
 

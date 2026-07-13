@@ -14,7 +14,8 @@
 
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
-local MatchLayer = require(ReplicatedStorage:WaitForChild("Scripts"):WaitForChild("MatchLayer"))
+local Import = require(script:FindFirstAncestor("Controllers").Shared.Import)
+local MatchLayer = Import("Scripts/MatchLayer")
 
 local VfxGate = {}
 
