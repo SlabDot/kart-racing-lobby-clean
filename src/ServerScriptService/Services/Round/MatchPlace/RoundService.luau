@@ -33,18 +33,18 @@ local RoundConfig = require(Config.RoundConfig)
 local Rewards = require(Config.Rewards)
 local Progression = require(Config.Progression)
 
-local MapService = require(Services.Map.MapService)
 local Import = require(script:FindFirstAncestor("Services").Import)
+local MapService = Import("MapService")
 local GridCamera = Import("GridCamera")
-local QuestService = require(Services.QuestService)
+local QuestService = Import("QuestService")
 local VotingService = Import("VotingService")
 local ShowcasePrep = Import("ShowcasePrep")
 local LapService = Import("LapService")
 local MatchService = Import("MatchService")
 local KartProgress = Import("KartProgress")
 local KartService = require(Services.KartService.Main)
-local DataService = require(Services.DataService)
-local AdminVehicleSwap = require(Services.AdminService.AdminVehicleSwap)
+local DataService = Import("DataService")
+local AdminVehicleSwap = Import("AdminVehicleSwap")
 
 local FALLBACK_KART = "Default"
 local MAP_UNLOAD_LEAD_TIME = 1

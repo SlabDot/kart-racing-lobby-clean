@@ -32,9 +32,9 @@ local Effects = require(ReplicatedStorage.Scripts.Abilities.Util.Effects)
 local AbilityConfigs = require(ReplicatedStorage.Scripts.Abilities)
 
 local KartService = require(ServerScriptService.Services.KartService.Main)
-local MapService = require(ServerScriptService.Services.Map.MapService)
-local PoseBatcher = require(ServerScriptService.Services.KartService.Net.PoseBatcher)
 local Import = require(script:FindFirstAncestor("Services").Import)
+local MapService = Import("MapService")
+local PoseBatcher = require(ServerScriptService.Services.KartService.Net.PoseBatcher)
 local RoadPath = Import("RoadPath")
 
 local BotDriver = {}
@@ -459,7 +459,7 @@ local function ensureRunning()
 	if conn then
 		return
 	end
-	local AbilityService = require(ServerScriptService.Services.AbilityService)
+	local AbilityService = Import("AbilityService")
 	AbilityService.setBotApplyHook(BotDriver.applyAbility) -- so bots run the driver-half of their casts
 	abilityServiceRef = AbilityService -- for relaying bot cast anims (broadcastBotAnim)
 	accumulator = 0

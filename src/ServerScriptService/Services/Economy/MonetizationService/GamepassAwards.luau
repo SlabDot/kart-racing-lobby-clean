@@ -12,7 +12,8 @@
 
 local ServerScriptService = game:GetService("ServerScriptService")
 
-local DataService = require(ServerScriptService.Services.DataService)
+local Import = require(script:FindFirstAncestor("Services").Import)
+local DataService = Import("DataService")
 
 return {
 	["VIP"] = function(player: Player)

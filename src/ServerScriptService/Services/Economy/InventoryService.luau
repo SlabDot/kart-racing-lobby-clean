@@ -21,8 +21,9 @@ local ItemConfig = require(Config.ItemConfig)
 local CrateConfig = require(Config.CrateConfig)
 
 local ServerScriptService = game:GetService("ServerScriptService")
-local DataService = require(ServerScriptService.Services.DataService)
-local KartShopService = require(ServerScriptService.Services.KartShopService)
+local Import = require(script:FindFirstAncestor("Services").Import)
+local DataService = Import("DataService")
+local KartShopService = Import("KartShopService")
 
 local InventoryService = {}
 

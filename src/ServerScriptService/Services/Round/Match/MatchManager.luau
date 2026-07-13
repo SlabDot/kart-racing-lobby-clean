@@ -19,10 +19,10 @@ local Services = ServerScriptService.Services
 
 local Network = require(Shared.Network)
 local MapConfig = require(Config.MapConfig)
-local MapService = require(Services.Map.MapService)
-local KartService = require(Services.KartService.Main)
-local TrainingService = require(Services.TrainingService)
 local Import = require(script:FindFirstAncestor("Services").Import)
+local MapService = Import("MapService")
+local KartService = require(Services.KartService.Main)
+local TrainingService = Import("TrainingService")
 local Match = Import("Match")
 local MatchLog = Import("MatchLog")
 

@@ -24,13 +24,13 @@ local RoundConfig = require(Config.RoundConfig)
 local MapConfig = require(Config.MapConfig)
 local Rewards = require(Config.Rewards)
 local Progression = require(Config.Progression)
-local MapService = require(Services.Map.MapService)
 local Import = require(script:FindFirstAncestor("Services").Import)
+local MapService = Import("MapService")
 local GridCamera = Import("GridCamera")
 local KartProgress = Import("KartProgress")
 local KartService = require(Services.KartService.Main)
-local DataService = require(Services.DataService)
-local LobbySpawnService = require(Services.LobbySpawnService)
+local DataService = Import("DataService")
+local LobbySpawnService = Import("LobbySpawnService")
 local MatchLayer = require(Shared.MatchLayer)
 local MatchScene = require(Shared.MatchScene)
 local LapTracker = Import("LapTracker")
@@ -435,7 +435,7 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 			lockMyKarts(false)
 			-- Seed the start-line ability cooldown the instant the lights go (lazy require: AbilityService
 			-- pulls in Round.LapService, so a top-level require would risk a load cycle).
-			local AbilityService = require(Services.AbilityService)
+			local AbilityService = Import("AbilityService")
 			for _, m in members() do
 				AbilityService.primeRaceStart(m)
 			end

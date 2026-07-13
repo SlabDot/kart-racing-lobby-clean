@@ -19,7 +19,8 @@ local Network = require(Shared.Network)
 local ItemConfig = require(Config.ItemConfig)
 local ItemShopConfig = require(Config.ItemShopConfig)
 
-local DataService = require(ServerScriptService.Services.DataService)
+local Import = require(script:FindFirstAncestor("Services").Import)
+local DataService = Import("DataService")
 local InventoryService = require(script.Parent.InventoryService)
 
 local ShopService = {}

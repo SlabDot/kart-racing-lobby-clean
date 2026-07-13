@@ -28,7 +28,7 @@ local function kartModels(): { Model }
 end
 
 local function mapSpawnParts(): { BasePart }
-	local MapService = require(ServerScriptService.Services.Map.MapService)
+	local MapService = Import("MapService")
 	local ok, pads = pcall(function()
 		return MapService:GetSpawnParts()
 	end)

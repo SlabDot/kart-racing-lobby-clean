@@ -2,6 +2,7 @@
   "properties": {
     "Attributes": {
       "LoaderPriority": 999
-    }
+    },
+    "Tags": ["LOAD_MODULE"]
   }
 }

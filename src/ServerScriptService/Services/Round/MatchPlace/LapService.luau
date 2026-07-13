@@ -40,7 +40,8 @@ local KartRegistry = require(ServerScriptService.Services.KartService.Registry)
 local MapConfig = require(Config.MapConfig)
 local RoundConfig = require(Config.RoundConfig)
 
-local MapService = require(ServerScriptService.Services.Map.MapService)
+local Import = require(script:FindFirstAncestor("Services").Import)
+local MapService = Import("MapService")
 
 local MIN_CROSS_VELOCITY = 5
 local CHECKPOINT_RADIUS = 60 -- generous: a fast / boosted pass still lands inside the gate

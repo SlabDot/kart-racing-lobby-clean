@@ -27,7 +27,8 @@ local Config = ReplicatedStorage.Config
 local Network = require(Shared.Network)
 local RoundConfig = require(Config.RoundConfig)
 local MatchmakingConfig = require(Config.MatchmakingConfig)
-local DataService = require(ServerScriptService.Services.DataService)
+local Import = require(script:FindFirstAncestor("Services").Import)
+local DataService = Import("DataService")
 
 local MODE_ATTRIBUTE = "RoundMode"
 

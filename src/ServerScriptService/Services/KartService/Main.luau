@@ -20,7 +20,8 @@ local ModuleUtils = require(Shared.Utilities.ModuleUtils)
 local MatchScene = require(Shared.MatchScene)
 local Karts = require(Shared.Abilities.Util.Karts)
 
-local DataService = require(script.Parent.Parent.DataService)
+local Import = require(script:FindFirstAncestor("Services").Import)
+local DataService = Import("DataService")
 
 local Config = require(script.Parent.Config)
 local KartConfigs = require(Shared.Kart.Config.KartConfigs)

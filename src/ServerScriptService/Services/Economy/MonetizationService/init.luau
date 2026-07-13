@@ -27,6 +27,7 @@ local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 
 local Shared = ReplicatedStorage.Scripts
+local Import = require(script:FindFirstAncestor("Services").Import)
 
 local Gamepasses = require(script.Gamepasses)
 local Products = require(script.Products)
@@ -45,7 +46,7 @@ MonetizationService.OnProductPurchased = Signal.New()
 local DataService: any = nil
 
 function MonetizationService:Init()
-	DataService = require(script.Parent.DataService)
+	DataService = Import("DataService")
 
 	Gamepasses.Init(DataService, require(script.GamepassList), require(script.GamepassAwards))
 	Products.Init(DataService, require(script.ProductHandlers))

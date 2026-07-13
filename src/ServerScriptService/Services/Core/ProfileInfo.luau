@@ -6,7 +6,8 @@
 local Players = game:GetService("Players")
 local ServerScriptService = game:GetService("ServerScriptService")
 
-local DataService = require(ServerScriptService.Services.DataService)
+local Import = require(script:FindFirstAncestor("Services").Import)
+local DataService = Import("DataService")
 
 local ProfileInfo = {}
 

@@ -22,7 +22,8 @@ type ReceiptInfo = {
 	ProductPurchaseChannel: Enum.ProductPurchaseChannel,
 }
 
-local DataService = require(ServerScriptService.Services.DataService)
+local Import = require(script:FindFirstAncestor("Services").Import)
+local DataService = Import("DataService")
 local ShopConfig = require(ReplicatedStorage.Config.ShopConfig)
 
 local handlers: { [string]: (player: Player, receipt: ReceiptInfo) -> () } = {

@@ -20,8 +20,8 @@ local ServerScriptService = game:GetService("ServerScriptService")
 local KartConfigs = require(ReplicatedStorage.Scripts.Kart.Config.KartConfigs)
 local AbilityConfigs = require(ReplicatedStorage.Scripts.Abilities)
 -- Shared admin gate (same allowlist the abuse panel uses).
-local AdminAuth = require(ServerScriptService.Services.AdminService.AdminAuth)
 local Import = require(script:FindFirstAncestor("Services").Import)
+local AdminAuth = Import("AdminAuth")
 
 local AdminCommands = {}
 

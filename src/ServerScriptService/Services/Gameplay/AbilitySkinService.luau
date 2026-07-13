@@ -18,7 +18,8 @@ local Config = ReplicatedStorage.Config
 local Network = require(Shared.Network)
 local AbilityConfigs = require(Shared.Abilities)
 local AbilitySkinConfig = require(Config.AbilitySkinConfig)
-local DataService = require(ServerScriptService.Services.DataService)
+local Import = require(script:FindFirstAncestor("Services").Import)
+local DataService = Import("DataService")
 
 local AbilitySkinService = {}
 

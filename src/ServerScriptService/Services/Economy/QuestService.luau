@@ -19,7 +19,8 @@ local Config = ReplicatedStorage.Config
 local Network = require(Shared.Network)
 local QuestConfig = require(Config.QuestConfig)
 
-local DataService = require(ServerScriptService.Services.DataService)
+local Import = require(script:FindFirstAncestor("Services").Import)
+local DataService = Import("DataService")
 
 local QuestService = {}
 

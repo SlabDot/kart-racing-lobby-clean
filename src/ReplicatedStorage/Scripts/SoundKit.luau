@@ -30,9 +30,11 @@ local function sfxGroup(): SoundGroup?
 end
 
 -- A CLONE of SoundLibrary/<name> (caller owns + parents it), or nil if missing / not a Sound.
+-- Recursive so callers stay flat (`get("Open UI")`) while the library is organised into
+-- category subfolders (UI/, Summon/, ...).
 function SoundKit.get(name: string): Sound?
 	local f = libraryFolder()
-	local s = f and f:FindFirstChild(name)
+	local s = f and f:FindFirstChild(name, true)
 	if s and s:IsA("Sound") then
 		local clone = s:Clone()
 		local grp = sfxGroup()
@@ -47,7 +49,7 @@ end
 -- True if the library has a Sound named `name`.
 function SoundKit.has(name: string): boolean
 	local f = libraryFolder()
-	local s = f and f:FindFirstChild(name)
+	local s = f and f:FindFirstChild(name, true)
 	return s ~= nil and s:IsA("Sound")
 end
 

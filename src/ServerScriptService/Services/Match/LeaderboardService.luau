@@ -16,8 +16,8 @@ local UserService = game:GetService("UserService")
 
 local Config = require(ReplicatedStorage.Config.LeaderboardConfig)
 local MatchScene = require(ReplicatedStorage.Scripts.MatchScene)
-local DataService = require(ServerScriptService.Services.DataService)
 local Import = require(script:FindFirstAncestor("Services").Import)
+local DataService = Import("DataService")
 
 local LeaderboardService = {}
 
