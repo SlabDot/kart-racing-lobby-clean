@@ -68,7 +68,7 @@ local function activate(part: BasePart)
 	end)
 	local action = tostring(part:GetAttribute("Action") or "shop")
 	if action == "garage" then
-		InteractionController.suppress()
+		-- OpenTo routes through MenuManager itself (closes the other panels, suppresses prompts).
 		KartShowcaseController.OpenTo(part:GetAttribute("Tab"), part:GetAttribute("Target"))
 	else
 		InteractionController.open(action)

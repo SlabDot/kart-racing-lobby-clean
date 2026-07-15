@@ -70,7 +70,7 @@ end
 
 function CheckpointArrowController:Init()
 	local pg = player:WaitForChild("PlayerGui")
-	gui = pg:WaitForChild("CheckpointArrow", 10) :: ScreenGui?
+	gui = pg:WaitForChild("MatchUI", 10) and pg:FindFirstChild("CheckpointArrow", true) :: Frame?
 	if not gui then
 		warn("[CheckpointArrow] StarterGui.CheckpointArrow missing; arrow disabled")
 		return
@@ -80,7 +80,7 @@ function CheckpointArrowController:Init()
 	if root and root:IsA("GuiObject") then
 		HudScale.attach(root, { min = 0.7, max = 1.0 })
 	end
-	gui.Enabled = false
+	gui.Visible = false
 end
 
 function CheckpointArrowController:Start()
@@ -96,7 +96,7 @@ function CheckpointArrowController:Start()
 			loadTargets()
 			nextCp = 1
 		end
-		if gui then gui.Enabled = racing end
+		if gui then gui.Visible = racing end
 	end)
 
 	Network.OnClientEvent("RacePositions"):Connect(function(payload)

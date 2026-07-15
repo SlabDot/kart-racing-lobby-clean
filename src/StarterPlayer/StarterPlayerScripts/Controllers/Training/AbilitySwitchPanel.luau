@@ -24,6 +24,7 @@ local GridSelector = require(script.Parent.Parent:WaitForChild("Menu"):WaitForCh
 local DataController = require(script.Parent.Parent.DataController)
 local InteractionController = require(script.Parent.Parent.InteractionController)
 local UI = require(script.Parent.Parent:WaitForChild("Shared"):WaitForChild("UI"))
+local Keybinds = require(script.Parent.Parent:WaitForChild("Shared"):WaitForChild("Keybinds"))
 
 local AbilitySwitchPanel = {}
 
@@ -88,7 +89,7 @@ end
 local function refreshTabIcons()
 	local equipped = loadout()
 	for i = 1, slotCount() do
-		local label = AbilitySlotConfig.LABELS[i] or tostring(i)
+		local label = Keybinds.slotLabel(i)
 		local id = equipped[i]
 		local cfg = (type(id) == "string" and id ~= "") and AbilityConfigs.get(id) or nil
 		GridSelector.setTabContent(i, { image = cfg and cfg.Image, text = (cfg and cfg.Icon) or label })
@@ -96,7 +97,7 @@ local function refreshTabIcons()
 end
 
 local function titleForSlot(index: number): string
-	return ("CHANGE ABILITY  %s"):format(AbilitySlotConfig.LABELS[index] or tostring(index))
+	return ("CHANGE ABILITY  %s"):format(Keybinds.slotLabel(index))
 end
 
 local function selectTab(index: number)
@@ -131,7 +132,7 @@ local function open()
 
 	local labels = {}
 	for i = 1, slotCount() do
-		labels[i] = AbilitySlotConfig.LABELS[i] or tostring(i)
+		labels[i] = Keybinds.slotLabel(i)
 	end
 
 	InteractionController.suppress()

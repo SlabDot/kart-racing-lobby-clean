@@ -50,6 +50,7 @@ local MOVE_ACTIONS = {
 	{ id = "scramble", icon = "🌀", label = "TP Spam", color = RED },
 	{ id = "bomb", icon = "💣", label = "Giant Bomb", color = RED },
 	{ id = "rocketRain", icon = "☄️", label = "Rocket Rain", color = RED },
+	{ id = "mothership", icon = "🛸", label = "Mothership", color = VIOLET },
 }
 local STATE_ACTIONS = {
 	{ id = "speed", icon = "⚡", label = "Speed Hack", color = AMBER },
@@ -83,7 +84,7 @@ function AdminPanel.attach(): Handle
 	local clones: { Instance } = {} -- cloned rows/cards/buttons, torn down on detach
 
 	-- Authored GUI (StarterGui.AdminPanel). Missing structure → disable gracefully.
-	local gui = playerGui:WaitForChild("AdminPanel", 10) :: ScreenGui?
+	local gui = playerGui:WaitForChild("DebugUI", 10) and playerGui:FindFirstChild("AdminPanel", true) :: Frame?
 	local toggleBtn = gui and gui:FindFirstChild("ToggleBtn") :: TextButton?
 	local window = gui and gui:FindFirstChild("Window") :: Frame?
 	local header = window and window:FindFirstChild("Header") :: Frame?
@@ -102,8 +103,8 @@ function AdminPanel.attach(): Handle
 	if not (gui and toggleBtn and window and header and subLbl and intCtrl and closeBtn
 		and body and targetCol and targetScroll and targetRowTemplate and everyoneRow
 		and rightCol and tabBar and content and status) then
-		warn("[AdminPanel] StarterGui.AdminPanel missing expected structure; panel disabled")
-		if gui then gui.Enabled = false end
+		warn("[AdminPanel] DebugUI.AdminPanel missing expected structure; panel disabled")
+		if gui then gui.Visible = false end
 		return { detach = function() end }
 	end
 
@@ -528,7 +529,7 @@ function AdminPanel.attach(): Handle
 
 	local function applyAdminState()
 		local isAdmin = player:GetAttribute("IsAdmin") == true
-		gui.Enabled = isAdmin
+		gui.Visible = isAdmin
 		if isAdmin then
 			MenuManager.register("AdminPanel", { key = TOGGLE_KEY, group = "panel", setOpen = setOpen })
 		else

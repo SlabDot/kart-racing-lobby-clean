@@ -9,6 +9,7 @@
 local Scripts = script.Parent.Parent:WaitForChild("Shared")
 local UI = require(Scripts:WaitForChild("UI"))
 local PlayerState = require(Scripts:WaitForChild("PlayerState"))
+local MenuManager = require(Scripts:WaitForChild("MenuManager"))
 
 local UIController = {}
 
@@ -19,6 +20,13 @@ end
 
 function UIController:Start()
 	PlayerState.observe(function()
+		local karting = PlayerState.isTraining() or PlayerState.isMatch()
+		-- Going karting hides the lobby ScreenGui, which does NOT tell MenuManager its panel closed —
+		-- it would stay flagged open (suppressing prompts) and still be there on the way back. Close
+		-- the group first so the hide lands on an already-shut panel.
+		if karting then
+			MenuManager.closeGroup("panel")
+		end
 		UI.setContext("training", PlayerState.isTraining())
 		UI.setContext("match", PlayerState.isMatch())
 	end)

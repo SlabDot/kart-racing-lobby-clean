@@ -3,12 +3,12 @@
 --[[@description:
 	Drives the authored StarterGui.Tasks QUESTS panel: a detailed pop-up over the always-on
 	LobbyHUD task strip. Fills Quest1..N (name / progress-bar fill / reward) from the replicated
-	Quests profile + QuestConfig, opens on the LobbyHUD Tasks hotbar button, closes on
-	ExitButton.Main. Quests auto-claim server-side (QuestService), so there is no claim action —
-	the QuestsList "Button" is hidden. A missing authored node disables the panel gracefully.
+	Quests profile + QuestConfig. Registered with MenuManager as "Quests" in the "panel" group, so it
+	opens/closes through there (hotbar button, Escape, or any sibling panel opening). Quests auto-claim
+	server-side (QuestService), so there is no claim action — the QuestsList "Button" is hidden. A
+	missing authored node disables the panel gracefully.
 ]]
 
-local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 
 local Config = ReplicatedStorage.Config
@@ -16,17 +16,15 @@ local QuestConfig = require(Config.QuestConfig)
 
 local Controllers = script:FindFirstAncestor("Controllers")
 local SharedUI = Controllers:WaitForChild("Shared")
-local UI = require(SharedUI:WaitForChild("UI"))
 local UIAnim = require(SharedUI:WaitForChild("UIAnim"))
 local HudScale = require(SharedUI:WaitForChild("HudScale"))
+local MenuManager = require(SharedUI:WaitForChild("MenuManager"))
+local UI = require(SharedUI:WaitForChild("UI"))
 local DataController = require(Controllers:WaitForChild("DataController"))
 
 local TasksPanelController = {}
 
-local player = Players.LocalPlayer
-
-local screen: ScreenGui?
-local main: Frame?
+local main: Frame? -- LobbyUI.QuestsPanel
 local questList: Instance?
 local questTemplate: Frame? -- Quest1, cloned for overflow slots
 local open = false
@@ -56,24 +54,6 @@ local function fillNode(quest: Instance): GuiObject?
 	end
 	local fill = bar:FindFirstChild("Fill") or bar:FindFirstChild("Inner")
 	return if fill and fill:IsA("GuiObject") then fill :: GuiObject else nil
-end
-
--- StarterGui.Tasks maps to a top-level PlayerGui ScreenGui, but "Tasks" also names the hotbar
--- button entry — resolve by class so UI.wait's recursive name match can't grab the button.
-local function waitForScreen(name: string, timeout: number): ScreenGui?
-	local pg = player:WaitForChild("PlayerGui")
-	local deadline = os.clock() + timeout
-	while true do
-		for _, d in pg:GetDescendants() do
-			if d:IsA("ScreenGui") and d.Name == name then
-				return d
-			end
-		end
-		if os.clock() >= deadline then
-			return nil
-		end
-		pg.DescendantAdded:Wait()
-	end
 end
 
 local function questRow(index: number): Frame?
@@ -137,13 +117,13 @@ local function paint(animate: boolean?)
 	end
 end
 
+-- riseIn/sinkOut own Visible, so sharing the LobbyUI ScreenGui leaves nothing else to toggle.
 local function show()
-	if not (screen and main) then
+	if not main then
 		return
 	end
 	open = true
 	paint(false)
-	screen.Enabled = true
 	UIAnim.riseIn(main)
 	paint(true)
 end
@@ -151,46 +131,24 @@ end
 local function hide()
 	open = false
 	if main then
-		UIAnim.sinkOut(main, nil, function()
-			if not open and screen then
-				screen.Enabled = false
-			end
-		end)
-	elseif screen then
-		screen.Enabled = false
+		UIAnim.sinkOut(main)
 	end
-end
-
--- The LobbyHUD hotbar entry wraps the ImageButton in a MainHolder (see LobbyUIController).
-local function hotbarButton(): ImageButton?
-	local bar = UI.wait("BottomHotbar", 10)
-	local entry = bar and bar:FindFirstChild("Tasks")
-	local holder = entry and entry:FindFirstChild("MainHolder")
-	return if holder and holder:IsA("ImageButton") then holder :: ImageButton else nil
 end
 
 function TasksPanelController:Init()
-	local found = waitForScreen("Tasks", 10)
-	if not found then
-		warn("[TasksPanel] StarterGui.Tasks missing; quests panel disabled")
+	local found = UI.wait("QuestsPanel", 10)
+	if not (found and found:IsA("Frame")) then
+		warn("[TasksPanel] LobbyUI.QuestsPanel missing; quests panel disabled")
 		return
 	end
-	screen = found
-	found.ResetOnSpawn = false
-	found.Enabled = false
-
-	main = pathTo(found, "Main")
-	if not main then
-		warn("[TasksPanel] Tasks.Main missing; quests panel disabled")
-		screen = nil
-		return
-	end
+	main = found :: Frame
+	main.Visible = false
 	HudScale.attach(main)
 
 	questList = pathTo(main, "Bg", "Main", "QuestsList")
 	if not questList then
 		warn("[TasksPanel] QuestsList missing; quests panel disabled")
-		screen = nil
+		main = nil
 		return
 	end
 	local q1 = questList:FindFirstChild("Quest1")
@@ -201,34 +159,34 @@ function TasksPanelController:Init()
 	if claimBtn and claimBtn:IsA("GuiObject") then
 		claimBtn.Visible = false
 	end
+
+	-- "panel" group: opening any other panel closes this one (and Escape closes it).
+	MenuManager.register("Quests", {
+		group = "panel",
+		modal = true,
+		setOpen = function(on)
+			if on then
+				show()
+			else
+				hide()
+			end
+		end,
+	})
 end
 
 function TasksPanelController:Start()
-	if not screen then
+	if not main then
 		return
 	end
 
 	local exit = pathTo(main, "Header", "ExitButton", "Main") :: GuiButton?
 	if exit then
 		UIAnim.bindButton(exit)
-		exit.Activated:Connect(hide)
-	else
-		warn("[TasksPanel] ExitButton.Main missing; panel cannot be closed")
-	end
-
-	local openBtn = hotbarButton()
-	if openBtn then
-		openBtn.Active = true -- authored buttons ship Active=false
-		UIAnim.bindButton(openBtn)
-		openBtn.Activated:Connect(function()
-			if open then
-				hide()
-			else
-				show()
-			end
+		exit.Activated:Connect(function()
+			MenuManager.close("Quests")
 		end)
 	else
-		warn("[TasksPanel] LobbyHUD Tasks hotbar button missing; panel has no open trigger")
+		warn("[TasksPanel] ExitButton.Main missing; panel cannot be closed")
 	end
 
 	DataController:OnReady(function()

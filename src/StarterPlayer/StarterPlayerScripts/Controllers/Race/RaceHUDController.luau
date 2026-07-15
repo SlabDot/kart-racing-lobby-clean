@@ -187,7 +187,7 @@ local function onRoundPhase(payload: any)
 		lapsLabel.Text = lapText(1)
 		lastCountdownSecond = raceDuration
 		renderCountdown(raceDuration)
-		screenGui.Enabled = true
+		screenGui.Visible = true
 	elseif currentPhase == Enums.Phase.Racing then
 		raceDuration = tonumber(payload.duration) or RoundConfig.RaceDuration
 		racingStartedAt = os.clock()
@@ -196,9 +196,9 @@ local function onRoundPhase(payload: any)
 		myPosition = nil
 		totalRacers = 0
 		lastOrder = {}
-		screenGui.Enabled = true
+		screenGui.Visible = true
 	else
-		screenGui.Enabled = false
+		screenGui.Visible = false
 		racingStartedAt = nil
 		lastCountdownSecond = -1
 		myPosition = nil
@@ -259,7 +259,7 @@ end
 function RaceHUDController:Init()
 	-- Time-bounded lookups so a missing RaceHUD disables this controller, not stalls the loader.
 	local playerGui = player:WaitForChild("PlayerGui")
-	screenGui = playerGui:WaitForChild("RaceTopHud", 10) :: ScreenGui
+	screenGui = playerGui:WaitForChild("MatchUI", 10) and playerGui:FindFirstChild("RaceTopHud", true) :: Frame
 	if not screenGui then
 		warn("[RaceHUDController] PlayerGui.RaceTopHud missing; race HUD disabled")
 		return
@@ -278,7 +278,7 @@ function RaceHUDController:Init()
 	rowTemplate = standingsFrame and standingsFrame:FindFirstChild("RowTemplate") :: Frame?
 	enabled = true
 
-	screenGui.Enabled = false
+	screenGui.Visible = false
 	if positionChip then
 		positionChip.Visible = false
 	end

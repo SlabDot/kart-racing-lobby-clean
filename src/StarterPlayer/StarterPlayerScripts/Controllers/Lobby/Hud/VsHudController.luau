@@ -12,6 +12,7 @@ local ReplicatedStorage = game:GetService("ReplicatedStorage")
 
 local Controllers = script:FindFirstAncestor("Controllers")
 local DataController = require(Controllers.DataController)
+local UI = require(Controllers:WaitForChild("Shared"):WaitForChild("UI"))
 
 local VsHudController = {}
 
@@ -153,10 +154,11 @@ local function onSnapshot(snap: any)
 end
 
 function VsHudController:Init()
-	local gui = player:WaitForChild("PlayerGui")
+	player:WaitForChild("PlayerGui")
 	-- Bounded waits: the bare WaitForChild here used to infinite-yield (stalling the whole
-	-- loader for minutes) whenever the LobbyHUD hadn't replicated yet at Init time.
-	local hud = gui:WaitForChild("LobbyHUD", 5)
+	-- loader for minutes) whenever the LobbyHUD hadn't replicated yet at Init time. LobbyHUD is a
+	-- Frame inside the LobbyUI ScreenGui now, so resolve it by name at any depth.
+	local hud = UI.wait("LobbyHUD", 5)
 	local vs = hud and hud:WaitForChild("VsFrame", 5)
 	local r = vs and vs:WaitForChild("Row", 5)
 	local st = vs and vs:WaitForChild("SlotTemplate", 5)

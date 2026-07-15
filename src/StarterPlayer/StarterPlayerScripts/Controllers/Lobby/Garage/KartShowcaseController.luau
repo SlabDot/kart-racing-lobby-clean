@@ -34,7 +34,7 @@ local Progression = require(Config.Progression)
 local Rewards = require(Config.Rewards)
 local Controllers = script:FindFirstAncestor("Controllers")
 local DataController = require(Controllers.DataController)
-local InteractionController = require(Controllers.InteractionController)
+local MenuManager = require(Controllers:WaitForChild("Shared"):WaitForChild("MenuManager"))
 local UIAnim = require(Controllers:WaitForChild("Shared"):WaitForChild("UIAnim"))
 local UI = require(Controllers:WaitForChild("Shared"):WaitForChild("UI"))
 local ScreenFade = require(Controllers:WaitForChild("Shared"):WaitForChild("ScreenFade"))
@@ -1249,7 +1249,7 @@ local function buildHUD()
 	closeBtn.Active = true
 	UIAnim.bindButton(closeBtn)
 	closeBtn.Activated:Connect(function()
-		KartShowcaseController.Close()
+		MenuManager.close("Garage")
 	end)
 
 	-- TABS (KARTS / ABILITIES).
@@ -1378,6 +1378,9 @@ local function setCinematic(on: boolean)
 	if group then
 		UIAnim.fade(group, if on then 1 else 0)
 	end
+	-- Locked-kart outlines draw through the preview VFX (occluded Highlight), so kill them for the
+	-- clean-view and restore them when we return to browsing.
+	GarageShowroom.setHighlightsEnabled(not on)
 end
 KartShowcaseController.setCinematic = setCinematic
 
@@ -1410,6 +1413,9 @@ function KartShowcaseController.Open()
 			open = false
 			ScreenFade.fadeIn(0.25, tk)
 			warn("[KartShowcase] Open: Garage didn't stream in (podiums unresolved)")
+			-- Tell the registry we never opened, or it keeps us flagged open: prompts would stay
+			-- suppressed and the hotbar button would try to close a garage that isn't there.
+			MenuManager.close("Garage")
 			return
 		end
 		-- Keep the garage streamed in while open (character is far away; a one-shot request streams
@@ -1495,11 +1501,16 @@ function KartShowcaseController.OpenTo(tab: string?, targetId: string?)
 		return
 	end
 	card.pendingTarget = { tab = tab, id = targetId }
-	KartShowcaseController.Open()
+	MenuManager.open("Garage") -- closes the other panels first; its setOpen calls Open()
 end
 
-function KartShowcaseController.Close()
+-- onDone fires once the teardown + reveal has finished (the Panels registry waits on it before it
+-- opens the next panel, so nothing rises under our fade).
+function KartShowcaseController.Close(onDone: (() -> ())?)
 	if not open then
+		if onDone then
+			onDone()
+		end
 		return
 	end
 	open = false
@@ -1509,6 +1520,9 @@ function KartShowcaseController.Close()
 	task.spawn(function()
 		local tk = ScreenFade.fadeOut()
 		if open then
+			if onDone then
+				onDone()
+			end
 			return -- re-opened during the fade-out; Open owns the overlay + teardown now
 		end
 		player.ReplicationFocus = nil -- release the garage; streaming follows the character again
@@ -1521,11 +1535,13 @@ function KartShowcaseController.Close()
 			card.statsPopup.Visible = false
 		end
 		UI.setContext("showcase", false) -- lobby chrome returns under black
-		InteractionController.notifyClosed()
 		exitRoom() -- snap the camera back to the lobby (hidden under black)
 		screen.Enabled = false
 		GarageShowroom.clear()
 		ScreenFade.fadeIn(nil, tk)
+		if onDone then
+			onDone()
+		end
 	end)
 end
 
@@ -1534,6 +1550,20 @@ function KartShowcaseController.IsOpen(): boolean
 end
 
 function KartShowcaseController:Init()
+	-- async: Close tears down under a fade, so a panel opening after us waits for onDone rather than
+	-- rising into the black.
+	MenuManager.register("Garage", {
+		group = "panel",
+		async = true,
+		setOpen = function(on, onDone)
+			if on then
+				KartShowcaseController.Open()
+			else
+				KartShowcaseController.Close(onDone)
+			end
+		end,
+	})
+
 	for _, desc in KartConfigs.allDescriptors() do
 		-- Skip karts that only exist as a skin's swap model (Kart8 = Kart5's Titan skin), not their own kart.
 		if desc.Id:match("^Kart%d+$") and not KartSkinConfig.isSkinModel(desc.Id) then

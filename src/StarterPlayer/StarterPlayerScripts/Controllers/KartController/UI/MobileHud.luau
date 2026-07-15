@@ -26,7 +26,7 @@ local IDLE = Color3.fromRGB(20, 23, 30)
 local IDLE_ALPHA = 0.35
 
 local state = {
-	gui = nil :: ScreenGui?,
+	gui = nil :: Frame?, -- SharedUI.MobileHud
 	conns = {} :: { RBXScriptConnection },
 	enabled = false, -- master switch (auto / forced)
 	driving = false, -- local kart present
@@ -128,7 +128,7 @@ end
 local function refresh()
 	local forced = Workspace:GetAttribute("MobileHudForce") == true
 	local show = state.enabled and (state.driving or forced)
-	if state.gui then state.gui.Enabled = show end
+	if state.gui then state.gui.Visible = show end
 	InputGather.touch.active = show
 	if not show then clearTouch() end
 end
@@ -167,13 +167,13 @@ function MobileHud.attach()
 	if not lp then return end
 	local playerGui = lp:WaitForChild("PlayerGui")
 
-	local gui = playerGui:WaitForChild("MobileHud", 10) :: ScreenGui?
+	local gui = playerGui:WaitForChild("SharedUI", 10) and playerGui:FindFirstChild("MobileHud", true) :: Frame?
 	if not gui then
-		warn("[MobileHud] StarterGui.MobileHud not found; touch HUD disabled")
+		warn("[MobileHud] SharedUI.MobileHud not found; touch HUD disabled")
 		return
 	end
 	state.gui = gui
-	gui.Enabled = false
+	gui.Visible = false
 	-- Scale the whole control cluster to the viewport (kept tappable on phones).
 	local controls = gui:FindFirstChild("Controls")
 	if controls and controls:IsA("GuiObject") then
@@ -206,7 +206,7 @@ function MobileHud.detach()
 	for _, c in state.conns do c:Disconnect() end
 	state.conns = {}
 	-- The GUI is authored (StarterGui), not ours to destroy — just hide it.
-	if state.gui then state.gui.Enabled = false end
+	if state.gui then state.gui.Visible = false end
 	state.gui = nil
 	clearTouch()
 	InputGather.touch.active = false

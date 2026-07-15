@@ -49,6 +49,7 @@ local SlotConfig = require(ReplicatedStorage.Scripts.Abilities.Util.AbilitySlotC
 local KartService = require(ServerScriptService.Services.KartService.Main)
 local DataService = Import("DataService")
 local AdminRocketRain = require(script.Parent.AdminRocketRain)
+local AdminMothership = require(script.Parent.AdminMothership)
 local AdminVehicleSwap = require(script.Parent.AdminVehicleSwap)
 local Sabotage = require(script.Parent.AdminVehicleSabotage)
 
@@ -543,6 +544,12 @@ local function dispatch(player: Player, payload: any): (string, boolean?)
 			return "🚀 rocket rain → no target", false
 		end
 		return string.format("🚀 rocket rain → %d", n), true
+	elseif action == "mothership" then
+		-- Giant UFO drops from the sky over the map and beams up EVERYONE. Fallback centre = the
+		-- admin's own kart so it still arrives in view when nobody else is spawned.
+		local adminBody = adminKart and Karts.getBody(adminKart)
+		AdminMothership.summon(adminBody and adminBody.Position or nil)
+		return "🛸 mothership inbound — everyone's going up"
 	elseif action == "shuffle" then
 		doShuffle()
 		return "🎲 shuffled everyone"

@@ -23,6 +23,7 @@ local MatchScene = Import("Scripts/MatchScene")
 local DataController = Import("DataController")
 local MenuManager = Import("MenuManager")
 local SlotConfig = Import("Scripts/Abilities/Util/AbilitySlotConfig")
+local Keybinds = Import("Keybinds")
 local SlotState = require(script.Parent:WaitForChild("AbilitySlotState"))
 local HudScale = Import("HudScale")
 local IconBadge = Import("IconBadge")
@@ -83,7 +84,7 @@ function AbilityHUD.attach(): Handle
 	end
 
 	-- Authored GUI (StarterGui.AbilityHUD). Missing → disable the HUD gracefully.
-	local gui = playerGui:WaitForChild("AbilityHUD", 10) :: ScreenGui?
+	local gui = playerGui:WaitForChild("MatchUI", 10) and playerGui:FindFirstChild("AbilityHUD", true) :: Frame?
 	local row = gui and gui:FindFirstChild("AbilityRow") :: Frame?
 	local slotTemplate = row and row:FindFirstChild("SlotTemplate") :: Frame?
 	local panel = gui and gui:FindFirstChild("DevPanel") :: Frame?
@@ -98,7 +99,7 @@ function AbilityHUD.attach(): Handle
 		return MatchScene.findByOwner(player.UserId) ~= nil
 	end
 	local function refreshVisible()
-		gui.Enabled = localHasKart()
+		gui.Visible = localHasKart()
 	end
 
 	-- Watch the Karts folder so the HUD appears/disappears with the local kart. The
@@ -157,7 +158,7 @@ function AbilityHUD.attach(): Handle
 		card.Visible = true
 
 		local keyBadge = card:FindFirstChild("Key") :: TextLabel
-		keyBadge.Text = SlotConfig.LABELS[slot] or tostring(slot)
+		keyBadge.Text = Keybinds.slotLabel(slot)
 		local iconLabel = card:FindFirstChild("Icon") :: TextLabel
 		local nameLabel = card:FindFirstChild("AbilityName") :: TextLabel
 		local cdOverlay = card:FindFirstChild("Cooldown") :: Frame
@@ -271,7 +272,7 @@ function AbilityHUD.attach(): Handle
 		btn.Name = "SelectSlot" .. i
 		btn.Visible = true
 		btn.Position = UDim2.new(0, 6 + ((i - 1) % 3) * 72, 0, 32 + math.floor((i - 1) / 3) * 28)
-		btn.Text = string.format("Slot %d (%s)", i, SlotConfig.LABELS[i] or tostring(i))
+		btn.Text = string.format("Slot %d (%s)", i, Keybinds.slotLabel(i))
 		btn.Parent = panel
 		table.insert(clones, btn)
 		slotBtns[i] = btn

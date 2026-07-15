@@ -12,14 +12,31 @@ local Players = game:GetService("Players")
 local UserInputService = game:GetService("UserInputService")
 
 local UIAnim = require(script.Parent:WaitForChild("UIAnim"))
+local Blur = require(script.Parent:WaitForChild("Blur"))
+local UI = require(script.Parent:WaitForChild("UI"))
+
+-- MODAL PRESENTATION -- the shared "this panel is the whole screen now" treatment: blur the world
+-- behind it and drop the lobby chrome (UI.Huds' "lobby" policy hides on any active context, and
+-- LobbyUI itself keeps = {modal} so the container survives while its chrome children don't).
+-- Owned here rather than per-controller: it has to be raised by the FIRST modal to open and dropped
+-- by the LAST to close, which no single menu can know on its own.
+local MODAL_CONTEXT = "modal"
+local MODAL_BLUR = 24
 
 export type MenuDef = {
 	key: Enum.KeyCode?,
 	group: string?,
 	label: string?, -- display name on the mobile launcher (defaults to a prettified id)
 	displayOrder: number?,
+	-- Blur the world + hide lobby chrome while open. Opt-in: the garage is a grouped panel too, but
+	-- it IS a 3D showcase, so blurring the thing you came to look at would be backwards.
+	modal: boolean?,
+	-- Tears down asynchronously (the garage fades to black, rebuilds the lobby camera under it, then
+	-- reveals). setOpen(false, onDone) MUST call onDone when that finishes: a grouped peer opening
+	-- after this one waits on it, or it would rise underneath the fade.
+	async: boolean?,
 	-- Provide exactly one of setOpen / build:
-	setOpen: ((open: boolean) -> ())?, -- menu owns its own UI
+	setOpen: ((open: boolean, onDone: (() -> ())?) -> ())?, -- menu owns its own UI
 	build: ((gui: ScreenGui) -> ())?, -- manager owns a ScreenGui, lazy-built on first open
 }
 
@@ -35,6 +52,7 @@ local MenuManager = {}
 local entries: { [string]: Entry } = {}
 local byKey: { [Enum.KeyCode]: string } = {}
 local openStack: { string } = {} -- most-recent-open last (Escape closes the top)
+local pendingCloses = 0 -- async teardowns still in flight (see MenuDef.async)
 
 local function playerGui(): PlayerGui?
 	local lp = Players.LocalPlayer
@@ -100,11 +118,87 @@ local function render(id: string, entry: Entry, open: boolean)
 		end
 	end
 	if entry.def.setOpen then
-		local ok, err = pcall(entry.def.setOpen, open)
+		local onDone: (() -> ())? = nil
+		if entry.def.async and not open then
+			pendingCloses += 1
+			local fired = false
+			onDone = function()
+				if fired then
+					return
+				end
+				fired = true
+				pendingCloses = math.max(0, pendingCloses - 1)
+			end
+		end
+		local ok, err = pcall(entry.def.setOpen, open, onDone)
 		if not ok then
 			warn(string.format("[MenuManager] setOpen for %q errored: %s", id, tostring(err)))
+			if onDone then
+				onDone() -- an errored close must not strand every menu behind it
+			end
 		end
 	end
+end
+
+-- Block until async teardowns report back, so a menu can't open under a peer's fade. Bounded: one
+-- menu that never calls onDone must not wedge the rest.
+local AWAIT_TIMEOUT = 3
+local function awaitPending()
+	if pendingCloses <= 0 then
+		return
+	end
+	local deadline = os.clock() + AWAIT_TIMEOUT
+	while pendingCloses > 0 and os.clock() < deadline do
+		task.wait()
+	end
+	if pendingCloses > 0 then
+		warn("[MenuManager] async close didn't report back; continuing")
+		pendingCloses = 0
+	end
+end
+
+-- Reconcile the modal treatment against "is any modal menu open". Driven off one bool instead of
+-- paired show/hide calls per menu, so Blur's refcount can't drift out of balance.
+-- DEFERRED, and that's the whole point: opening a grouped modal closes its peer FIRST, so a direct
+-- call would see zero modals open for an instant and tear the blur down + flash the lobby chrome
+-- back in, only to raise both again a line later. Coalescing to one evaluation per frame means a
+-- panel-to-panel swap never leaves the modal state at all.
+local modalActive = false
+local reconcileQueued = false
+
+local function reconcileModal()
+	if reconcileQueued then
+		return
+	end
+	reconcileQueued = true
+	task.defer(function()
+		reconcileQueued = false
+		local want = false
+		for _, entry in entries do
+			if entry.open and entry.def.modal then
+				want = true
+				break
+			end
+		end
+		if want == modalActive then
+			return
+		end
+		modalActive = want
+		if want then
+			Blur.show(MODAL_BLUR)
+			UI.setContext(MODAL_CONTEXT, true) -- chrome leaves as the panel zooms in
+			return
+		end
+		Blur.hide() -- start clearing under the panel; the world sharpens as it goes
+		-- The chrome comes back with no animation of its own (UI drives Visible), so snapping it on
+		-- NOW would pop the whole lobby in behind a panel that is still shrinking on top of it. Let
+		-- the exit land first: panel away, THEN lobby back.
+		task.delay(UIAnim.EXIT_TIME, function()
+			if not modalActive then
+				UI.setContext(MODAL_CONTEXT, false)
+			end
+		end)
+	end)
 end
 
 local function setOpen(id: string, open: boolean)
@@ -117,16 +211,22 @@ local function setOpen(id: string, open: boolean)
 		return
 	end
 
-	-- Exclusivity: opening a grouped menu closes its peers first.
+	-- Exclusivity: opening a grouped menu closes its peers first, and waits out any that tear down
+	-- asynchronously (yields — callers are event handlers, which already run on their own thread).
 	if open and entry.def.group then
 		for otherId, other in entries do
 			if otherId ~= id and other.open and other.def.group == entry.def.group then
 				setOpen(otherId, false)
 			end
 		end
+		awaitPending()
+		if entry.open == open then
+			return -- something raced us to it while we waited
+		end
 	end
 
 	entry.open = open
+	reconcileModal()
 	render(id, entry, open)
 
 	local idx = table.find(openStack, id)
@@ -187,6 +287,17 @@ end
 function MenuManager.isOpen(id: string): boolean
 	local entry = entries[id]
 	return entry ~= nil and entry.open
+end
+
+-- "is anything in this group up?" — lets other systems derive state (InteractionController hides its
+-- prompts off this) instead of every menu remembering to tell them on open AND on close.
+function MenuManager.groupOpen(group: string): boolean
+	for _, entry in entries do
+		if entry.open and entry.def.group == group then
+			return true
+		end
+	end
+	return false
 end
 function MenuManager.closeAll()
 	for id in entries do

@@ -4,9 +4,10 @@
 --@copyright: (c) 2026 Catalinz9. All Rights Reserved. Unauthorized use prohibited. See LICENSE in repo root.
 --@date: 06/03/26
 --[[@description:
-	Reads UserInputService into the kart Input struct: WASD/arrows steer/throttle/brake,
-	Shift drift, Space slow, V unstuck, 1/2 coin. startListening() wires UIS once;
-	snapshot() returns current input. steer stays raw -1/0/+1 (sim locks driftDir on rising edge).
+	Reads UserInputService into the kart Input struct. Which input drives which action is
+	Keybinds/KeybindConfig's job (rebindable in Settings > Controls); this polls actions and merges
+	the touch source. startListening() wires UIS once; snapshot() returns current input. steer stays
+	raw -1/0/+1 (sim locks driftDir on rising edge).
 ]]
 
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
@@ -16,16 +17,9 @@ local UserInputService = game:GetService("UserInputService")
 local Import = require(script:FindFirstAncestor("Controllers").Shared.Import)
 local Types = Import("Scripts/Kart/Types")
 local RuntimeToggles = require(script.Parent:WaitForChild("RuntimeToggles"))
+local Keybinds = Import("Keybinds")
 
 local InputGather = {}
-
-local steerLeft = false
-local steerRight = false
-local throttle = false
-local brake = false
-local drift = false
-
-local UNSTUCK_KEY = Enum.KeyCode.V
 
 -- Touch source merged into snapshot() on top of the keyboard; MobileHud writes
 -- these. Ignored unless `active`. Plain public state (no require back) to avoid a cycle.
@@ -47,23 +41,6 @@ InputGather.unstuckCallback = nil :: (() -> ())?
 -- falling edge launches a held-W player (kick + boost in Tick.luau) sized by rev time.
 InputGather.driveEnabled = true
 
-local function isSteerLeft(kc: Enum.KeyCode): boolean
-	return kc == Enum.KeyCode.A or kc == Enum.KeyCode.Left
-end
-local function isSteerRight(kc: Enum.KeyCode): boolean
-	return kc == Enum.KeyCode.D or kc == Enum.KeyCode.Right
-end
-local function isThrottle(kc: Enum.KeyCode): boolean
-	return kc == Enum.KeyCode.W or kc == Enum.KeyCode.Up
-end
-local function isBrake(kc: Enum.KeyCode): boolean
-	return kc == Enum.KeyCode.S or kc == Enum.KeyCode.Down
-end
-local function isDrift(kc: Enum.KeyCode): boolean
-	-- Drift/handbrake on Shift; Space is the soft "slow" modifier (polled in snapshot).
-	return kc == Enum.KeyCode.LeftShift or kc == Enum.KeyCode.RightShift
-end
-
 local function fireCoin(delta: number)
 	local cb = InputGather.coinDeltaCallback
 	if cb then cb(delta) end
@@ -80,11 +57,10 @@ function InputGather.requestUnstuck()
 end
 
 -- Look-behind is a visual driver-side peek read by KartCamera, NOT part of the
--- simmed Input struct, so it polls here rather than living on snapshot(). Bound to Ctrl.
+-- simmed Input struct, so it polls here rather than living on snapshot().
 InputGather.touch.lookBehind = false
 function InputGather.isLookBehindHeld(): boolean
-	return UserInputService:IsKeyDown(Enum.KeyCode.LeftControl)
-		or UserInputService:IsKeyDown(Enum.KeyCode.RightControl)
+	return Keybinds.isDown("lookBehind")
 		or (InputGather.touch.active and InputGather.touch.lookBehind == true)
 end
 
@@ -103,12 +79,8 @@ function InputGather.startListening()
 				tostring(kc), tostring(gpe)))
 		end
 		if gpe then return end
-		if isSteerLeft(kc) then steerLeft = true
-		elseif isSteerRight(kc) then steerRight = true
-		elseif isThrottle(kc) then throttle = true
-		elseif isBrake(kc) then brake = true
-		elseif isDrift(kc) then drift = true
-		elseif kc == UNSTUCK_KEY then fireUnstuck()
+		-- The held drive actions are polled in snapshot(), so only the edge-triggered ones bind here.
+		if Keybinds.matches("unstuck", input) then fireUnstuck()
 		elseif kc == Enum.KeyCode.One then fireCoin(-1)
 		elseif kc == Enum.KeyCode.Two then fireCoin(1)
 		elseif kc == Enum.KeyCode.H then
@@ -181,23 +153,13 @@ function InputGather.startListening()
 		end
 	end)
 
-	UserInputService.InputEnded:Connect(function(input, _)
-		local kc = input.KeyCode
-		if isSteerLeft(kc) then steerLeft = false
-		elseif isSteerRight(kc) then steerRight = false
-		elseif isThrottle(kc) then throttle = false
-		elseif isBrake(kc) then brake = false
-		elseif isDrift(kc) then drift = false
-		end
-	end)
 end
 
 function InputGather.snapshot(): Types.Input
 	-- Start-line freeze (see driveEnabled): handbrake forced on, steer zeroed, but
 	-- throttle read live so W winds the rocket-start rev; drift/brake suppressed.
 	if not InputGather.driveEnabled then
-		local throttleHeld = UserInputService:IsKeyDown(Enum.KeyCode.W)
-			or UserInputService:IsKeyDown(Enum.KeyCode.Up)
+		local throttleHeld = Keybinds.isDown("throttle")
 			or (InputGather.touch.active and InputGather.touch.throttle)
 		return {
 			tick = 0,
@@ -208,25 +170,17 @@ function InputGather.snapshot(): Types.Input
 			slow = true,
 		}
 	end
-	-- Re-poll held keys via IsKeyDown each snapshot: with several keys down, cheap
-	-- keyboards / focus-loss can drop an InputEnded and leave a key stuck true forever.
-	-- Polling forces module state to match what the OS currently reports.
-	steerLeft = UserInputService:IsKeyDown(Enum.KeyCode.A)
-		or UserInputService:IsKeyDown(Enum.KeyCode.Left)
-	steerRight = UserInputService:IsKeyDown(Enum.KeyCode.D)
-		or UserInputService:IsKeyDown(Enum.KeyCode.Right)
-	throttle = UserInputService:IsKeyDown(Enum.KeyCode.W)
-		or UserInputService:IsKeyDown(Enum.KeyCode.Up)
-	brake = UserInputService:IsKeyDown(Enum.KeyCode.S)
-		or UserInputService:IsKeyDown(Enum.KeyCode.Down)
-	-- Space = brake, priority over throttle (see Integrator); held with W at a
-	-- standstill is a burnout. Field is `slow` for back-compat.
-	local slow = UserInputService:IsKeyDown(Enum.KeyCode.Space)
-	-- drift (Shift) is ALSO polled, not event-only: with shift-lock, Shift arrives
-	-- gameProcessed=true and the InputBegan handler bails before drift=true. IsKeyDown
-	-- reports the raw key regardless, so polling makes drift work for shift-lock users.
-	drift = UserInputService:IsKeyDown(Enum.KeyCode.LeftShift)
-		or UserInputService:IsKeyDown(Enum.KeyCode.RightShift)
+	-- Every action is POLLED, never event-latched: cheap keyboards / focus-loss can drop an
+	-- InputEnded and strand a key true forever, and with shift-lock the Shift press arrives
+	-- gameProcessed=true, so an event-driven drift would never fire for those players.
+	local steerLeft = Keybinds.isDown("steerLeft")
+	local steerRight = Keybinds.isDown("steerRight")
+	local throttle = Keybinds.isDown("throttle")
+	local brake = Keybinds.isDown("brake")
+	local drift = Keybinds.isDown("drift")
+	-- `slow` is the brake pedal, priority over throttle (see Integrator); held with throttle at a
+	-- standstill is a burnout. Field name kept for back-compat with the Input struct.
+	local slow = Keybinds.isDown("slow")
 
 	local steer = 0
 	if steerLeft then steer = steer - 1 end

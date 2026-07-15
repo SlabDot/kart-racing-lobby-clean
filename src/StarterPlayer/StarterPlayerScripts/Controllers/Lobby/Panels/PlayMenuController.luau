@@ -16,6 +16,7 @@ local Network = require(Shared.Network)
 local MatchModes = require(Config.MatchModes)
 local Controllers = script:FindFirstAncestor("Controllers")
 local UIAnim = require(Controllers:WaitForChild("Shared"):WaitForChild("UIAnim"))
+local UI = require(Controllers:WaitForChild("Shared"):WaitForChild("UI"))
 local HudScale = require(Controllers:WaitForChild("Shared"):WaitForChild("HudScale"))
 local LoadingScreen = require(Controllers:WaitForChild("System"):WaitForChild("LoadingScreenController"))
 
@@ -29,7 +30,7 @@ local globalButton: GuiButton?
 local lobbyButton: GuiButton?
 local closeButton: GuiButton?
 
--- Top "Searching for players." banner (its own ScreenGui: StarterGui.MatchmakeSearch).
+-- The authored "Searching for players..." banner (LobbyUI.SearchingForPlayer).
 local bannerRoot: Frame?
 local bannerTitle: TextLabel?
 local bannerMode: TextLabel?
@@ -68,6 +69,19 @@ local function formatTime(t: number): string
 	return string.format("%d:%02d", math.floor(s / 60), s % 60)
 end
 
+-- The authored banner draws every string twice: the label plus a <Name>Shadow sibling behind it.
+-- Setting only the label leaves the shadow reading stale text through it.
+local function setBanner(label: TextLabel?, text: string)
+	if not label then
+		return
+	end
+	label.Text = text
+	local shadow = label.Parent and label.Parent:FindFirstChild(label.Name .. "Shadow")
+	if shadow and shadow:IsA("TextLabel") then
+		shadow.Text = text
+	end
+end
+
 local function hideBanner()
 	searchActive = false
 	if bannerRoot then
@@ -79,17 +93,15 @@ end
 local function startSearch(modeLabel: string)
 	searchStart = os.clock()
 	searchActive = true
-	if bannerTitle then bannerTitle.Text = "Searching for players." end
-	if bannerMode then bannerMode.Text = modeLabel end
-	if bannerTimer then bannerTimer.Text = "0:00" end
+	setBanner(bannerTitle, "Searching for players...")
+	setBanner(bannerMode, modeLabel)
+	setBanner(bannerTimer, "0:00")
 	if bannerRoot then bannerRoot.Visible = true end
 	if not timerRunning then
 		timerRunning = true
 		task.spawn(function()
 			while searchActive do
-				if bannerTimer then
-					bannerTimer.Text = formatTime(os.clock() - searchStart)
-				end
+				setBanner(bannerTimer, formatTime(os.clock() - searchStart))
 				task.wait(0.25)
 			end
 			timerRunning = false
@@ -142,13 +154,11 @@ local function onStatus(payload: any)
 		if not searchActive then
 			startSearch(`{m and m.label or "?"}  ·  {where}`)
 		end
-		if bannerMode then
-			bannerMode.Text = string.format("%s  ·  %s  ·  %s/%s",
-				m and m.label or "?", where, tostring(payload.count or "?"), tostring(payload.needed or "?"))
-		end
+		setBanner(bannerMode, string.format("%s  ·  %s  ·  %s/%s",
+			m and m.label or "?", where, tostring(payload.count or "?"), tostring(payload.needed or "?")))
 	elseif payload.state == "starting" then
 		searchActive = false
-		if bannerTitle then bannerTitle.Text = "Match found! Starting…" end
+		setBanner(bannerTitle, "Match found! Starting…")
 		-- Full loading screen over the handoff into the match (the match's own Loading phase takes over).
 		local m = if type(payload.modeId) == "string" then MatchModes.byId(payload.modeId) else nil
 		LoadingScreen.showMatchmaking(m and m.label or nil)
@@ -157,7 +167,7 @@ local function onStatus(payload: any)
 		hideBanner()
 	elseif payload.state == "error" then
 		searchActive = false
-		if bannerTitle then bannerTitle.Text = "Couldn't queue — try again." end
+		setBanner(bannerTitle, "Couldn't queue — try again.")
 		task.delay(1.5, hideBanner)
 	end
 end
@@ -195,9 +205,10 @@ local function buildModeButtons(holder: Instance, template: GuiButton?)
 end
 
 function PlayMenuController:Init()
-	local gui = player:WaitForChild("PlayerGui"):WaitForChild("PlayMenu", 10) :: ScreenGui?
+	player:WaitForChild("PlayerGui")
+	local gui = UI.wait("PlayMenu", 10) -- a Frame inside the LobbyUI ScreenGui now
 	if not gui then
-		warn("[PlayMenuController] PlayerGui.PlayMenu missing; Play menu disabled")
+		warn("[PlayMenuController] LobbyUI.PlayMenu missing; Play menu disabled")
 		return
 	end
 	-- OpenButton is optional: the lobby PLAY button now lives on RematchBarController's Play frame,
@@ -225,16 +236,16 @@ function PlayMenuController:Init()
 		selectMode(MatchModes.List[1].id)
 	end
 
-	-- Top search banner lives in its own ScreenGui so it's easy to import/restyle.
-	local searchGui = player:WaitForChild("PlayerGui"):FindFirstChild("MatchmakeSearch")
-	local sroot = searchGui and searchGui:FindFirstChild("Root")
+	local sroot = UI.wait("SearchingForPlayer", 10)
 	if sroot and sroot:IsA("Frame") then
-		bannerRoot = sroot
+		bannerRoot = sroot :: Frame
 		bannerTitle = sroot:FindFirstChild("Title", true) :: TextLabel?
 		bannerMode = sroot:FindFirstChild("Mode", true) :: TextLabel?
 		bannerTimer = sroot:FindFirstChild("Timer", true) :: TextLabel?
 		bannerCancel = sroot:FindFirstChild("CancelButton", true) :: GuiButton?
 		sroot.Visible = false
+	else
+		warn("[PlayMenuController] LobbyUI.SearchingForPlayer missing; search banner disabled")
 	end
 
 	panel.Visible = false

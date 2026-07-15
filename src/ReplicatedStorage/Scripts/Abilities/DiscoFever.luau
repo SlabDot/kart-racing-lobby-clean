@@ -3,19 +3,36 @@
 
 local Debris = game:GetService("Debris")
 local RunService = game:GetService("RunService")
+local CollectionService = game:GetService("CollectionService")
+local TweenService = game:GetService("TweenService")
 
 local MatchScene = require(script.Parent.Parent:WaitForChild("MatchScene"))
 local Karts = require(script.Parent.Util:WaitForChild("Karts"))
 local Assets = require(script.Parent.Util:WaitForChild("Assets"))
 local Effects = require(script.Parent.Util:WaitForChild("Effects"))
+local Scope = require(script.Parent.Util:WaitForChild("Scope"))
 
 local ABILITY_ID = "DiscoFever"
 
 local CONFIG = {
-	Radius = 34,
-	Duration = 4,
-	SlowFactor = 0.55,
-	WobbleRate = math.rad(160),
+	Radius = 28,
+	Duration = 9, -- party length: ball, music, dance-notes, and the sway all run this long
+	-- Nobody in the party gets slowed to a crawl — they get a speed CEILING, as a fraction of their own
+	-- kart's top speed. It applies to the CASTER too: you throw the party, you dance at it.
+	SpeedCapFactor = 0.6,
+	-- The kart WEAVES; it does not spin. A constant yaw rate (what Effects.tumble does, and what this
+	-- used to stamp at 160°/s) is a donut held for the whole party — undriveable. Oscillating the yaw
+	-- fights your steering instead: integrating the sine bounds the heading to ~SwayRate/SwayFreq off
+	-- where you pointed it (~19° here) instead of letting it run away. Raise SwayRate for a wider
+	-- weave; raise SwayFreq for a twitchier, NARROWER one (the two divide).
+	SwayRate = math.rad(85),
+	SwayFreq = 4.5,
+
+	-- DRIFT-CAST: hold Shift as you cast and the ball is launched off the kart to hang where you threw
+	-- it — the party detaches into a fixed zone instead of following you around. Same "drift = special
+	-- variant" idiom as NitroBoost's drift-nitro (see zoneOrigin for how the branch is synced).
+	ZoneBallHeight = 26,
+	ZoneRiseTime = 0.7,
 	BallHeight = 15,
 	BallScale = 0.5,
 	VfxScale = 0.5,
@@ -24,6 +41,33 @@ local CONFIG = {
 
 local BALL_PATH = "Models/Sphere"
 local NOTES_PATH = "VFX/ToPlayers"
+
+-- Re-scan cadence for who's in the party. Per-frame is pointless for a 34-stud radius — a kart at top
+-- speed crosses ~2 studs in this window, so the notes still land the moment you pull alongside.
+local SCAN_INTERVAL = 0.15
+
+-- Was this a drift-cast, and if so where does the party pin? Read from `act` — the cast-time snapshot
+-- the server sanitizes and hands to every client verbatim, which is exactly what it's for ("context-
+-- variant/combo abilities pick the same branch everywhere"). The replicated `Drifting` attribute would
+-- race: it can flip false between the cast and a remote client reading it, leaving that client showing
+-- a following ball while the server pinned a zone. Nil = a normal party, which follows the caster.
+local function zoneOrigin(ctx: Karts.ForceCtx?, epicentreId: number): Vector3?
+	if not (ctx and (ctx :: any).act and (ctx :: any).act.drift == true) then return nil end
+	return Karts.getPos(Karts.findByOwner(epicentreId))
+end
+
+-- Everyone dancing right now: opponents in range PLUS the caster, who is subject to their own party.
+-- Karts.opponents always excludes its argument, so the caster has to be appended by hand.
+local function partyKarts(origin: Vector3, ownerId: number, radius: number): { Karts.KartRef }
+	local out = Karts.opponentsInRadius(origin, ownerId, radius)
+	local selfKart = Karts.findByOwner(ownerId)
+	local selfBody = Karts.getBody(selfKart)
+	local selfPos = Karts.getPos(selfKart)
+	if selfKart and selfBody and selfPos and (selfPos - origin).Magnitude <= radius then
+		table.insert(out, { kart = selfKart, body = selfBody, pos = selfPos, ownerId = ownerId })
+	end
+	return out
+end
 
 local function scaleParticleSizes(root: Instance, factor: number)
 	for _, d in root:GetDescendants() do
@@ -37,9 +81,9 @@ local function scaleParticleSizes(root: Instance, factor: number)
 	end
 end
 
-local function dropBallAbove(body: BasePart, skinId: string?)
+local function newBall(skinId: string?): BasePart?
 	local sphere = Assets.get(ABILITY_ID, BALL_PATH, skinId)
-	if not (sphere and sphere:IsA("BasePart")) then return end
+	if not (sphere and sphere:IsA("BasePart")) then return nil end
 	sphere.Size *= CONFIG.BallScale
 	scaleParticleSizes(sphere, CONFIG.VfxScale)
 	sphere.CanCollide = false
@@ -48,25 +92,83 @@ local function dropBallAbove(body: BasePart, skinId: string?)
 	sphere.Massless = true
 	sphere.Anchored = true
 	sphere.Parent = MatchScene.localVfxParent()
+	return sphere
+end
+
+-- Drift-cast: the ball is thrown clear of the kart and left hanging over `origin`, marking a zone that
+-- no longer follows anyone. Rises out of the kart, then just spins in place.
+local function launchBallAt(origin: Vector3, skinId: string?, life: number?): BasePart?
+	local sphere = newBall(skinId)
+	if not sphere then return nil end
+	local fromY, toY = origin.Y + CONFIG.BallHeight, origin.Y + CONFIG.ZoneBallHeight
+	task.spawn(function()
+		local spin = 0
+		local t0 = os.clock()
+		while sphere.Parent do
+			local dt = RunService.Heartbeat:Wait()
+			spin += CONFIG.SpinRate * dt
+			local a = math.clamp((os.clock() - t0) / CONFIG.ZoneRiseTime, 0, 1)
+			a = a * a * (3 - 2 * a)
+			sphere.CFrame = CFrame.new(origin.X, fromY + (toY - fromY) * a, origin.Z) * CFrame.Angles(0, spin, 0)
+		end
+	end)
+	Debris:AddItem(sphere, life or CONFIG.Duration)
+	return sphere
+end
+
+-- `lockY` holds the ball at its starting altitude and tracks only the kart's horizontal position — used
+-- in the garage preview, where the showroom kart bounces/sways in place (kit.bounce/kit.wobble) and a
+-- body-relative ball would bob with it. In a match the kart travels, so the ball rides body.CFrame.
+local function dropBallAbove(body: BasePart, skinId: string?, life: number?, lockY: boolean?): BasePart?
+	local sphere = newBall(skinId)
+	if not sphere then return nil end
 
 	-- Anchored + posed each frame (not welded) so the ball can spin in place while following the kart.
 	task.spawn(function()
 		local spin = 0
+		local baseY = body.Position.Y + CONFIG.BallHeight
 		while sphere.Parent and body.Parent do
 			local dt = RunService.Heartbeat:Wait()
 			spin += CONFIG.SpinRate * dt
-			sphere.CFrame = body.CFrame * CFrame.new(0, CONFIG.BallHeight, 0) * CFrame.Angles(0, spin, 0)
+			if lockY then
+				sphere.CFrame = CFrame.new(body.Position.X, baseY, body.Position.Z) * CFrame.Angles(0, spin, 0)
+			else
+				sphere.CFrame = body.CFrame * CFrame.new(0, CONFIG.BallHeight, 0) * CFrame.Angles(0, spin, 0)
+			end
 		end
 	end)
-	Debris:AddItem(sphere, CONFIG.Duration)
+	Debris:AddItem(sphere, life or CONFIG.Duration)
+	return sphere
 end
 
-local function danceOn(victimBody: BasePart, skinId: string?)
+local function danceOn(victimBody: BasePart, skinId: string?, life: number?): Attachment?
 	local notes = Assets.get(ABILITY_ID, NOTES_PATH, skinId)
-	if not (notes and notes:IsA("Attachment")) then return end
+	if not (notes and notes:IsA("Attachment")) then return nil end
 	notes.CFrame = CFrame.new(0, 2.5, 0)
 	notes.Parent = victimBody
-	Debris:AddItem(notes, CONFIG.Duration)
+	Debris:AddItem(notes, life or CONFIG.Duration)
+	return notes
+end
+
+local MUSIC_NAME = "DiscoMusic"
+
+-- Play the disco track (spatial, from the party epicentre) for the whole party, then fade it out as the
+-- effect ends. We manage the Sound directly instead of Assets.playSound: that helper auto-cleans at
+-- max(TimeLength + 0.25, 5), and TimeLength reads 0 until the asset finishes loading, so the FIRST cast
+-- of a session would cut the music off at the 5s floor. Looped so it fills any Duration regardless of
+-- the clip's own length.
+local function playMusic(body: BasePart, skinId: string?, life: number?): Sound?
+	local sound = Assets.get(ABILITY_ID, "Sounds/" .. MUSIC_NAME, skinId)
+	if not (sound and sound:IsA("Sound")) then return nil end
+	sound.Looped = true
+	sound.Parent = body
+	sound:Play()
+	task.delay(life or CONFIG.Duration, function()
+		if not sound.Parent then return end
+		TweenService:Create(sound, TweenInfo.new(0.5), { Volume = 0 }):Play()
+		Debris:AddItem(sound, 0.6)
+	end)
+	return sound
 end
 
 return {
@@ -75,14 +177,72 @@ return {
 	Icon = "🪩",
 	Image = "rbxassetid://106664590386660",
 	Description = "Disco ball drops — every kart nearby is forced to boogie and can't drive straight.",
-	Cooldown = 12.0,
+	Cooldown = 32.0,
 	Shape = "aoe",
 	Config = CONFIG,
 
+	-- Garage preview: drop the real disco ball spinning overhead + put the dance-notes VFX ON the
+	-- showroom kart itself (in a match those land on nearby ENEMIES — here the kart is the stand-in
+	-- victim), then make it boogie. Ball/notes are tagged so the next preview wipes them instantly.
+	Preview = function(kart: Model, kit: any, _ctx: any)
+		local body = Karts.getBody(kart)
+		if not body then return end
+		local skinId = Karts.getSkin(kart, ABILITY_ID)
+		local PREVIEW_LIFE = 6 -- keep in step with AbilityPreviews.PREVIEW_DUR.DiscoFever
+		local BEAT = 1.6
+
+		-- Tagged AbilityPreviewFX (PreviewKit.TAG) so the next preview's tag-wipe clears them instantly.
+		local ball = dropBallAbove(body, skinId, PREVIEW_LIFE, true)
+		if ball then
+			CollectionService:AddTag(ball, "AbilityPreviewFX")
+		end
+		local notes = danceOn(body, skinId, PREVIEW_LIFE)
+		if notes then
+			CollectionService:AddTag(notes, "AbilityPreviewFX")
+		end
+
+		kit.sound(MUSIC_NAME, 0.8) -- the authored disco track (the preview kit stops it when the clip ends)
+
+		-- Bounce + hip-sway per bar (each motion cancels the last, so the sequence never leaves a stuck
+		-- pose). The tagged ball/notes double as the liveness signal: once the next preview's tag-wipe
+		-- destroys them, a queued beat must NOT fire or it would fight that ability's choreography.
+		local live: Instance? = ball or notes
+		local function dead(): boolean
+			return live ~= nil and live.Parent == nil
+		end
+		local function boogie()
+			if dead() then return end
+			kit.bounce(2.5, 2, 0.85)
+			task.delay(0.9, function()
+				if dead() then return end
+				kit.wobble(15, 0.85)
+			end)
+		end
+		boogie()
+		for t = BEAT, PREVIEW_LIFE - 1, BEAT do
+			task.delay(t, boogie)
+		end
+	end,
+
 	OnServerActivated = function(ownerId: number, ctx: Karts.ForceCtx?)
-		for _, opp in Karts.resolveOffensive(ownerId, ctx, "aoe", CONFIG.Radius) do
-			Effects.slow(opp.kart, CONFIG.SlowFactor, CONFIG.Duration)
-			Effects.tumble(opp.kart, CONFIG.WobbleRate, CONFIG.Duration)
+		-- Everyone, not just who's in range right now: the aura is radius-gated per tick on each
+		-- victim's own client, so this stamp is "eligible to dance", not "dancing".
+		local epicentreId = if ctx and ctx.forcedVictimId then ctx.forcedVictimId else ownerId
+		local opts = {
+			radius = CONFIG.Radius,
+			rate = CONFIG.SwayRate,
+			freq = CONFIG.SwayFreq,
+			capFactor = CONFIG.SpeedCapFactor,
+			duration = CONFIG.Duration,
+			pos = zoneOrigin(ctx, epicentreId),
+		}
+		for _, opp in Karts.opponents(ownerId) do
+			Effects.disco(opp.kart, epicentreId, opts)
+		end
+		-- The caster dances at their own party — otherwise dropping the ball is a free speed edge.
+		local selfKart = Karts.findByOwner(ownerId)
+		if selfKart then
+			Effects.disco(selfKart, epicentreId, opts)
 		end
 	end,
 
@@ -93,12 +253,52 @@ return {
 		if not (kart and body) then return end
 		local skinId = Karts.getSkin(kart, ABILITY_ID)
 
-		dropBallAbove(body, skinId)
+		-- Drift-cast: throw the ball clear and leave the party pinned where it was cast. Music rides the
+		-- BALL so a detached zone keeps thumping from the zone, not from the caster driving off.
+		local zone = zoneOrigin(ctx, epicentreId)
+		local ball = if zone then launchBallAt(zone, skinId) else dropBallAbove(body, skinId)
+		playMusic(if zone and ball then ball else body, skinId)
 
-		for _, opp in Karts.resolveOffensive(ownerId, ctx, "aoe", CONFIG.Radius) do
-			if opp.body then
-				danceOn(opp.body, skinId)
+		-- The notes track the AURA, not the cast: karts driving into the party pick them up, karts
+		-- driving out drop them — mirroring the radius gate the Disco effect kind runs for the wobble.
+		-- Every client runs this over every dancer, so the notes are visible to all, not just the victim.
+		local scope = Scope.new()
+		local dancing: { [Model]: Attachment } = {}
+		local endsAt = os.clock() + CONFIG.Duration
+		local nextScan = 0
+
+		scope:Add(function()
+			for kart_, notes in dancing do
+				if notes.Parent then notes:Destroy() end
+				dancing[kart_] = nil
 			end
-		end
+		end)
+
+		scope:Connect(RunService.Heartbeat, function()
+			if os.clock() < nextScan then return end
+			nextScan = os.clock() + SCAN_INTERVAL
+
+			local origin = zone or Karts.getPos(Karts.findByOwner(epicentreId))
+			if not origin then return end
+
+			local inRange: { [Model]: boolean } = {}
+			for _, opp in partyKarts(origin, ownerId, CONFIG.Radius) do
+				inRange[opp.kart] = true
+				if not dancing[opp.kart] then
+					-- Life is the party's REMAINING time, not Duration: a late joiner's notes must still
+					-- perish with the party, not outlive it by however long it took them to arrive.
+					local notes = danceOn(opp.body, skinId, math.max(0.1, endsAt - os.clock()))
+					if notes then dancing[opp.kart] = notes end
+				end
+			end
+
+			for kart_, notes in dancing do
+				if not inRange[kart_] or not notes.Parent then
+					if notes.Parent then notes:Destroy() end
+					dancing[kart_] = nil
+				end
+			end
+		end)
+		scope:CleanAfter(CONFIG.Duration)
 	end,
 }

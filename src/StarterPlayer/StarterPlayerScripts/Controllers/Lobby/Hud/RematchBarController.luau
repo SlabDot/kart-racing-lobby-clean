@@ -30,7 +30,7 @@ local RematchBarController = {}
 
 local player = Players.LocalPlayer
 
-local postScreen: ScreenGui?
+local postScreen: Frame? -- MatchUI.PostMatchBar
 local playFrame: Frame?
 local rematchFrame: Frame?
 local unavailableFrame: Frame?
@@ -57,7 +57,7 @@ local function setText(label: TextLabel?, text: string)
 end
 
 local function showLobby()
-	if postScreen then postScreen.Enabled = false end
+	if postScreen then postScreen.Visible = false end
 	if playFrame then playFrame.Visible = true end
 end
 
@@ -98,7 +98,7 @@ local function onScoreboard(results: any)
 	if unavailableFrame then unavailableFrame.Visible = not canRematch end
 
 	if playFrame then playFrame.Visible = false end
-	postScreen.Enabled = true
+	postScreen.Visible = true
 end
 
 local function onRoundPhase(payload: any)
@@ -151,7 +151,7 @@ end
 
 -- The Play frame replaces the lobby HUD's old play button; hide it so the old one never lingers.
 local function hideOldPlayButton()
-	local playMenu = player:WaitForChild("PlayerGui"):FindFirstChild("PlayMenu")
+	local playMenu = UI.get("PlayMenu")
 	local oldOpen = playMenu and playMenu:FindFirstChild("OpenButton", true)
 	if oldOpen and oldOpen:IsA("GuiObject") then
 		oldOpen.Visible = false
@@ -164,7 +164,8 @@ local function attachMobileScaling()
 	if playFrame then
 		HudScale.attach(playFrame)
 	end
-	local dock = pathTo(player.PlayerGui, "PlayMenu", "Dock") :: GuiObject?
+	local playMenu = UI.get("PlayMenu")
+	local dock = playMenu and playMenu:FindFirstChild("Dock") :: GuiObject?
 	if dock then
 		HudScale.attach(dock)
 	end
@@ -173,17 +174,16 @@ end
 function RematchBarController:Init()
 	hideOldPlayButton()
 
-	local playMenu = player:WaitForChild("PlayerGui"):WaitForChild("PlayMenu", 10)
+	player:WaitForChild("PlayerGui")
+	local playMenu = UI.wait("PlayMenu", 10) -- a Frame inside the LobbyUI ScreenGui now
 	playFrame = (playMenu and playMenu:FindFirstChild("Play")) :: Frame?
 	if not playFrame then
 		warn("[RematchBar] PlayMenu.Play missing")
 	end
 
-	postScreen = UI.wait("PostMatchBar", 10) :: ScreenGui?
+	postScreen = UI.wait("PostMatchBar", 10) :: Frame?
 	if postScreen then
-		postScreen.ResetOnSpawn = false
-		postScreen.DisplayOrder = math.max(postScreen.DisplayOrder, 65) -- above WinStats (60)
-		postScreen.Enabled = false
+		postScreen.Visible = false -- sits above WinStats via ZIndex inside MatchUI now
 		rematchFrame = postScreen:FindFirstChild("RematchAndLeave") :: Frame?
 		unavailableFrame = postScreen:FindFirstChild("UnavailableAndLeave") :: Frame?
 		statsFrame = postScreen:FindFirstChild("Stats") :: Frame?

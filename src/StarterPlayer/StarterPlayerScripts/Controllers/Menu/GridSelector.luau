@@ -210,7 +210,7 @@ local function updateEnabled()
 		return
 	end
 	local on = (mapFrame ~= nil and mapFrame.Visible) or (kartFrame ~= nil and kartFrame.Visible)
-	gui.Enabled = on
+	gui.Visible = on
 	if on ~= backdropShown then
 		backdropShown = on
 		if on then
@@ -225,20 +225,17 @@ end
 function GridSelector.bind(): boolean
 	if bound then return true end
 	local pg = player:WaitForChild("PlayerGui")
-	gui = pg:WaitForChild("SelectorUI", 10) :: ScreenGui
+	gui = pg:WaitForChild("ModalUI", 10) and pg:FindFirstChild("SelectorUI", true) :: Frame
 	if not gui then
-		warn("[GridSelector] PlayerGui.SelectorUI missing; selector UIs disabled")
+		warn("[GridSelector] ModalUI.SelectorUI missing; selector UIs disabled")
 		return false
 	end
-	gui.Enabled = false -- start hidden at runtime even if left visible in Studio for editing
+	gui.Visible = false -- start hidden at runtime even if left visible in Studio for editing
 	-- Drop SelectorUI's own Backdrop in favor of the shared MatchBackdrop (toggled in updateEnabled), so
 	-- the vote and selection screens read on ONE background. SelectorUI stays above MatchBackdrop's order.
 	local ownBackdrop = gui:FindFirstChild("Backdrop")
 	if ownBackdrop and ownBackdrop:IsA("GuiObject") then
 		ownBackdrop.Visible = false
-	end
-	if gui.DisplayOrder <= MatchBackdrop.DISPLAY_ORDER then
-		gui.DisplayOrder = MatchBackdrop.DISPLAY_ORDER + 1
 	end
 	mapFrame = gui:WaitForChild("MapSelector", 5) :: Frame?
 	kartFrame = gui:FindFirstChild("KartSelector") :: Frame?

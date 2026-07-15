@@ -1,11 +1,20 @@
 -- Ground-pound: fling + stun AoE below the caster; mid-air casts dive-bomb. Scales with fall height.
+-- A grounded cast first POPS the kart up then slams it back down (the windup); the AoE + impact VFX
+-- are delayed to fire at touchdown, not at the button press.
 local Runtime = require(script.Parent.Util:WaitForChild("Runtime"))
 local Karts = require(script.Parent.Util:WaitForChild("Karts"))
 local MatchScene = require(script.Parent.Parent:WaitForChild("MatchScene"))
 local Assets = require(script.Parent.Util:WaitForChild("Assets"))
 local Effects = require(script.Parent.Util:WaitForChild("Effects"))
+local MathUtil = require(script.Parent.Parent.Kart:WaitForChild("Util"):WaitForChild("MathUtil"))
 
 local Debris = game:GetService("Debris")
+
+-- Mirror Kart Tuning.Gravity (studs/sec^2) so the leap air-time we schedule the impact around matches
+-- what the integrator actually flies. jumpArc's JumpGravityScale does NOT apply here: an ability launch
+-- sets onGround=false, so the Integrator skips the takeoff block that sets jumpArc — only our own
+-- gravityScale multiplies gravity, making the arc exactly predictable.
+local KART_GRAVITY = 175
 
 local CONFIG = {
 	DiveSpeed = -160, -- airborne plunge velocity (driver-predicted)
@@ -19,7 +28,17 @@ local CONFIG = {
 	BaseStunSeconds = 0.5,
 
 	RocksEmitSeconds = 0.4,
+
+	-- Grounded leap: pop straight up at GroundLeapUp studs/sec under GroundLeapGravityScale x gravity, so
+	-- it rises ~17 studs and slams back down. Symmetric arc → impact speed == GroundLeapUp (a hard slam).
+	GroundLeapUp = 110,
+	GroundLeapGravityScale = 2.0,
+	-- Flat ground has no fall height to scale from, so a grounded stomp lands at this fixed power.
+	GroundStompPower = 1.7,
 }
+
+-- Time (s) for the grounded leap to rise and return to ground: 2 * v / (g * scale).
+local LEAP_AIRTIME = (2 * CONFIG.GroundLeapUp) / (KART_GRAVITY * CONFIG.GroundLeapGravityScale)
 
 -- Distance from the kart straight down to the ground (≈0 when grounded), + that point.
 local function fallHeight(kart: Model): (number, Vector3)
@@ -95,6 +114,64 @@ local function spawnVfx(clone: Instance?, cf: CFrame, flat: boolean)
 	Debris:AddItem(toClean, 2.5)
 end
 
+-- Server-authoritative stomp: fling + stun every opponent near the spot below the caster. Fling (not
+-- knockback) so grounded karts actually launch. `forcedPower` overrides fall-height scaling (a grounded
+-- leap has no fall height to read at touchdown, so it lands at a fixed power).
+local function performStomp(ownerId: number, forcedPower: number?)
+	local kart = Karts.findByOwner(ownerId)
+	local casterCF = Karts.getCFrame(kart)
+	if not kart or not casterCF then return end
+
+	local fallH, groundPos = fallHeight(kart)
+	local power = forcedPower or powerFor(fallH)
+	local range = CONFIG.BaseRangeStuds * power
+
+	for _, opp in Karts.opponents(ownerId) do
+		if not opp.body.Parent then continue end
+		local flat = (Karts.getPos(opp.kart) or opp.body.Position) - groundPos
+		flat = Vector3.new(flat.X, 0, flat.Z)
+		if flat.Magnitude <= range then
+			local dir = if flat.Magnitude > 1e-3 then flat.Unit else casterCF.RightVector
+			Effects.fling(opp.kart, dir, CONFIG.BaseFlingOut * power, CONFIG.BaseFlingUp * power)
+			Effects.stun(opp.kart, CONFIG.BaseStunSeconds * power)
+		end
+	end
+end
+
+-- The RocksEffect + dust plume + Stomp sound at the impact point below the caster (its CURRENT spot, so
+-- a leap lands its burst where the kart touches down).
+local function playImpactFx(ownerId: number, kartModel: Model?)
+	local kart = kartModel or Karts.findByOwner(ownerId)
+	local body = Karts.getBody(kart)
+	if not kart or not body then return end
+
+	local _, groundPos = fallHeight(kart)
+	local impactCF = CFrame.new(groundPos + Vector3.new(0, 0.2, 0))
+
+	spawnVfx(
+		Assets.get("DiveStomp", "VFX/RocksEffect") or Assets.get("BlackHole", "VFX/RocksEffect"),
+		impactCF,
+		true
+	)
+
+	local vfxFolder = Assets.getFolder("DiveStomp", "VFX")
+	if vfxFolder then
+		for _, child in vfxFolder:GetChildren() do
+			if child.Name ~= "RocksEffect" then
+				spawnVfx(child:Clone(), impactCF, false)
+			end
+		end
+	end
+
+	Assets.playSound("DiveStomp", "Stomp", body)
+end
+
+-- act.airborne is stamped by the client from the caster's kart state at cast time (same field the
+-- airborne Variant matches on). A grounded cast leaps first; an airborne cast dive-bombs immediately.
+local function castWasAirborne(ctxIn: any): boolean
+	return ctxIn ~= nil and ctxIn.act ~= nil and ctxIn.act.airborne == true
+end
+
 return Runtime.compile({
 	Id = "DiveStomp",
 	Name = "Dive Stomp",
@@ -132,7 +209,34 @@ return Runtime.compile({
 		end)
 	end,
 
-	-- Casting mid-air plunges the caster straight down (driver-predicted).
+	-- GROUNDED cast: pop the kart straight up, then let a heavy gravityScale slam it back down (the
+	-- windup). The Integrator skips its takeoff block for an ability launch (onGround already false), so
+	-- this airHorizontalVel/verticalVel survives — the same path Jump uses. Momentum is preserved along
+	-- the current heading so you keep your racing line through the stomp.
+	Steps = {
+		{
+			prim = "apply",
+			on = "driver",
+			fn = function(state, _act)
+				-- Small lift to register airborne, clamped so the roof can't teleport through a ceiling.
+				state.position = state.position + Vector3.new(0, Karts.ceilingClampedLift(state.position, 4), 0)
+				state.onGround = false
+				state.justLeftGround = true
+				-- Clear any stale ramp-arc flag so ONLY our gravityScale governs the fall (keeps LEAP_AIRTIME
+				-- exact regardless of the live JumpGravityScale tuning).
+				state.jumpArc = false
+				state.verticalVel = CONFIG.GroundLeapUp
+				-- Seed horizontal from current momentum (the takeoff block that normally does this is
+				-- skipped), so the kart carries its speed through the arc instead of landing dead.
+				state.airHorizontalVel = MathUtil.forwardFromYaw(state.velDirAngle) * math.max(state.velocity, 0)
+				state.gravityScale = CONFIG.GroundLeapGravityScale
+				state.gravityScaleUntil = os.clock() + LEAP_AIRTIME + 1.0
+				state.cameraFollowAirUntil = os.clock() + LEAP_AIRTIME + 0.5
+			end,
+		},
+	},
+
+	-- AIRBORNE cast plunges the caster straight down (driver-predicted) — a true dive-bomb.
 	Variants = {
 		{
 			match = function(act)
@@ -152,58 +256,26 @@ return Runtime.compile({
 		},
 	},
 
-	-- Server-authoritative stomp: fling + stun every opponent near the spot below the
-	-- caster, scaled by how far they fell. Fling (not knockback) so grounded karts
-	-- actually launch.
-	OnServerActivated = function(ownerId: number)
-		local kart = Karts.findByOwner(ownerId)
-		local casterCF = Karts.getCFrame(kart)
-		if not kart or not casterCF then return end
-
-		local fallH, groundPos = fallHeight(kart)
-		local power = powerFor(fallH)
-		local range = CONFIG.BaseRangeStuds * power
-
-		for _, opp in Karts.opponents(ownerId) do
-			if not opp.body.Parent then continue end
-			local flat = (Karts.getPos(opp.kart) or opp.body.Position) - groundPos
-			flat = Vector3.new(flat.X, 0, flat.Z)
-			if flat.Magnitude <= range then
-				local dir = if flat.Magnitude > 1e-3 then flat.Unit else casterCF.RightVector
-				Effects.fling(opp.kart, dir, CONFIG.BaseFlingOut * power, CONFIG.BaseFlingUp * power)
-				Effects.stun(opp.kart, CONFIG.BaseStunSeconds * power)
-			end
+	-- Server AoE. Grounded: delay to touchdown so the fling lands when the kart hits (and re-reads
+	-- opponents at that moment, since they may have moved). Airborne: hit immediately as it dives.
+	OnServerActivated = function(ownerId: number, ctxIn: any)
+		if castWasAirborne(ctxIn) then
+			performStomp(ownerId, nil)
+		else
+			task.delay(LEAP_AIRTIME, function()
+				performStomp(ownerId, CONFIG.GroundStompPower)
+			end)
 		end
 	end,
 
-	-- Cosmetics (every client): RocksEffect burst + Stomp sound at the impact point.
-	OnActivated = function(ownerId: number, _abilityId: string, kartModel: Model?)
-		local kart = kartModel or Karts.findByOwner(ownerId)
-		local body = Karts.getBody(kart)
-		if not kart or not body then return end
-
-		local _, groundPos = fallHeight(kart)
-		local impactCF = CFrame.new(groundPos + Vector3.new(0, 0.2, 0))
-
-		-- Rocks (DiveStomp's own copy, else BlackHole's), laid flat on the ground.
-		spawnVfx(
-			Assets.get("DiveStomp", "VFX/RocksEffect") or Assets.get("BlackHole", "VFX/RocksEffect"),
-			impactCF,
-			true
-		)
-
-		-- Every other authored DiveStomp VFX node (the dust plume, …) — upright at the
-		-- impact so plumes rise rather than lying flat.
-		local vfxFolder = Assets.getFolder("DiveStomp", "VFX")
-		if vfxFolder then
-			for _, child in vfxFolder:GetChildren() do
-				if child.Name ~= "RocksEffect" then
-					spawnVfx(child:Clone(), impactCF, false)
-				end
-			end
+	-- Cosmetics (every client): impact burst + Stomp sound, timed to the touchdown for a grounded leap.
+	OnActivated = function(ownerId: number, _abilityId: string, kartModel: Model?, ctxIn: any)
+		if castWasAirborne(ctxIn) then
+			playImpactFx(ownerId, kartModel)
+		else
+			task.delay(LEAP_AIRTIME, function()
+				playImpactFx(ownerId, kartModel)
+			end)
 		end
-
-		-- Stomp impact sound (authored: Land copy at volume 5, playback 0.5 — played as-is).
-		Assets.playSound("DiveStomp", "Stomp", body)
 	end,
 })

@@ -39,7 +39,8 @@ local function onClick()
 end
 
 function TrainingButtonController:Init()
-	local gui = player:WaitForChild("PlayerGui"):WaitForChild("TrainingButton", 10) :: ScreenGui?
+	local pg = player:WaitForChild("PlayerGui")
+	local gui = pg:WaitForChild("SharedUI", 10) and pg:FindFirstChild("TrainingButton", true) :: Frame?
 	local b = gui and gui:FindFirstChild("Action", true)
 	if not (gui and b and b:IsA("TextButton")) then
 		warn("[TrainingButtonController] TrainingButton.Action missing; toggle disabled")

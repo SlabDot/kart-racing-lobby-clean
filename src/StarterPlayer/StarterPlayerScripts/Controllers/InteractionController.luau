@@ -8,6 +8,8 @@ local RunService = game:GetService("RunService")
 local UserInputService = game:GetService("UserInputService")
 local CollectionService = game:GetService("CollectionService")
 
+local MenuManager = require(script.Parent:WaitForChild("Shared"):WaitForChild("MenuManager"))
+
 local TAG = "LobbyInteract"
 local DEFAULT_RANGE = 14
 local KEY = Enum.KeyCode.Q
@@ -28,7 +30,14 @@ local panels: { [string]: () -> () } = {}
 type Context = { prompt: string, action: string }
 local contexts: { [string]: Context } = {}
 
-local suppressed = false -- a panel is open; hide prompts + ignore Q
+-- Panels that route through MenuManager (every lobby panel + the kart menus, all group "panel")
+-- suppress prompts just by being open — no open/close bookkeeping to get out of sync. `suppressed`
+-- is only for the training panels, which own their own visibility.
+local suppressed = false
+local function isSuppressed(): boolean
+	return suppressed or MenuManager.groupOpen("panel")
+end
+
 local activeAction: string? = nil
 
 local billboard: BillboardGui
@@ -149,7 +158,7 @@ local function firstContext(): Context?
 end
 
 local function refresh()
-	if suppressed then
+	if isSuppressed() then
 		billboard.Enabled = false
 		hintGui.Enabled = false
 		activeAction = nil
@@ -223,7 +232,7 @@ end
 
 function InteractionController:Start()
 	UserInputService.InputBegan:Connect(function(input, gameProcessed)
-		if gameProcessed or suppressed or not activeAction then
+		if gameProcessed or isSuppressed() or not activeAction then
 			return
 		end
 		if input.KeyCode == keyFor(activeAction) then

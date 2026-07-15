@@ -58,6 +58,11 @@ local GarageShowroom = {}
 local roster: { any } = {}
 local templatesFolder: Folder? = nil
 local pads: { Pad } = {}
+
+-- Locked-kart silhouette outlines. The Highlight is an occluded overlay, so it draws THROUGH ability
+-- preview VFX and reads as an ugly coloured smear over the effect. We keep it on only while browsing
+-- karts and switch it off for the duration of a preview (see setHighlightsEnabled).
+local highlightsOn = true
 local lightGroups: { { z: number, neon: { BasePart } } } = {} -- wall/ambient lights, tinted by nearest pad
 local holder: Folder
 local resolved = false
@@ -381,6 +386,7 @@ end
 
 -- Place every kart (rarity-ordered) onto a stand and colour that stand's LEDs by its rarity.
 function GarageShowroom.build()
+	highlightsOn = true -- a fresh build = back to browsing; never inherit a preview's "off" state
 	for i, pad in pads do
 		if pad.kart then
 			pad.kart:Destroy()
@@ -455,7 +461,21 @@ function GarageShowroom.applyFocusVisibility()
 			end
 			local hl = pad.kart:FindFirstChildOfClass("Highlight")
 			if hl then
-				hl.Enabled = true
+				hl.Enabled = highlightsOn
+			end
+		end
+	end
+end
+
+-- Toggle every locked-kart silhouette. Off while an ability preview plays (the outline is occluded, so
+-- it bleeds through the effect VFX); back on when we return to browsing karts.
+function GarageShowroom.setHighlightsEnabled(on: boolean)
+	highlightsOn = on
+	for _, pad in pads do
+		if pad.kart then
+			local hl = pad.kart:FindFirstChildOfClass("Highlight")
+			if hl then
+				hl.Enabled = on
 			end
 		end
 	end

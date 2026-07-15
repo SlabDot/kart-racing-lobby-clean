@@ -25,7 +25,8 @@
         "CameraMaxZoomDistance": 128,
         "CharacterBreakJointsOnDeath": false,
         "CharacterUseJumpPower": false,
-        "CharacterWalkSpeed": 35
+        "CharacterWalkSpeed": 35,
+        "EnableMouseLockOption": false
       },
       "StarterCharacterScripts": {
         "$path": "src/StarterPlayer/StarterCharacterScripts"

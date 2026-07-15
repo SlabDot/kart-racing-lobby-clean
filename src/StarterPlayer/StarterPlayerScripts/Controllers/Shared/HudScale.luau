@@ -31,6 +31,10 @@ function HudScale.attach(target: GuiObject, opts: Opts?): UIScale
 	local maxS = o.max or 1.0
 	local group = o.group or "menu"
 
+	-- Roblox honours only ONE UIScale per GuiObject, so this is the same instance UIAnim animates on
+	-- a panel. The two compose instead of fighting: we own the BASE (viewport fit x user multiplier)
+	-- and publish it as _hudBase; UIAnim owns _uiAnimMult and both write Scale = base * mult. Writing
+	-- Scale straight from here would snap a panel mid-zoom back to full size.
 	local scale = target:FindFirstChildOfClass("UIScale") or Instance.new("UIScale")
 	scale.Parent = target
 
@@ -39,7 +43,10 @@ function HudScale.attach(target: GuiObject, opts: Opts?): UIScale
 		if not cam then return end
 		local vp = cam.ViewportSize
 		if vp.X < 1 or vp.Y < 1 then return end -- viewport not ready yet
-		scale.Scale = math.clamp(math.min(vp.X / refW, vp.Y / refH), minS, maxS) * (groupScale[group] or 1)
+		local base = math.clamp(math.min(vp.X / refW, vp.Y / refH), minS, maxS) * (groupScale[group] or 1)
+		scale:SetAttribute("_hudBase", base)
+		local mult = scale:GetAttribute("_uiAnimMult")
+		scale.Scale = base * (if type(mult) == "number" then mult else 1)
 	end
 
 	local vpConn: RBXScriptConnection? = nil

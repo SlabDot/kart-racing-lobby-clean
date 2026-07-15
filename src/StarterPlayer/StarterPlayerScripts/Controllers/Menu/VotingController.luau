@@ -252,12 +252,8 @@ local function bind(): boolean
 		return false
 	end
 
-	-- The shared MatchBackdrop (one ScreenGui, IgnoreGuiInset, matches the selector/loading fill) is what
-	-- the vote reads on — shown in onOpenVote. It sits just below the screens, so raise this grid's
-	-- ScreenGui above it (and above lobby UI) so the tiles render over the backdrop, not under it.
-	if screen:IsA("ScreenGui") then
-		screen.DisplayOrder = MatchBackdrop.DISPLAY_ORDER + 2
-	end
+	-- The tiles read on the shared MatchBackdrop (shown in onOpenVote). Clearing that scrim is the
+	-- ModalUI container's job now: it sits at DisplayOrder 41, above MatchBackdrop's 39.
 	titleLabel = (main:FindFirstChild("Header") and main.Header:FindFirstChild("Title")) :: TextLabel?
 
 	-- Fixed display order across the 2×2 grid.

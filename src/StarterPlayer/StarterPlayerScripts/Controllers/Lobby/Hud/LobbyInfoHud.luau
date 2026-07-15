@@ -10,6 +10,7 @@ local GuiService = game:GetService("GuiService")
 
 local Controllers = script:FindFirstAncestor("Controllers")
 local DataController = require(Controllers.DataController)
+local UI = require(Controllers:WaitForChild("Shared"):WaitForChild("UI"))
 
 local LobbyInfoHud = {}
 
@@ -34,10 +35,10 @@ local function paintLevel()
 end
 
 function LobbyInfoHud:Init()
-	local gui = player:WaitForChild("PlayerGui")
-	local screen = gui:WaitForChild("LobbyInfoHud", 10)
+	player:WaitForChild("PlayerGui")
+	local screen = UI.wait("LobbyInfoHud", 10) -- a Frame inside the LobbyUI ScreenGui
 	if not screen then
-		warn("[LobbyInfoHud] StarterGui.LobbyInfoHud missing")
+		warn("[LobbyInfoHud] LobbyUI.LobbyInfoHud missing")
 		return
 	end
 	levelLabel = screen:FindFirstChild("LevelLabel", true) :: TextLabel

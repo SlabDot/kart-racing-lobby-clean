@@ -15,6 +15,7 @@ local SocialService = game:GetService("SocialService")
 local Network = require(ReplicatedStorage.Scripts.Network)
 local Controllers = script:FindFirstAncestor("Controllers")
 local UIAnim = require(Controllers:WaitForChild("Shared"):WaitForChild("UIAnim"))
+local UI = require(Controllers:WaitForChild("Shared"):WaitForChild("UI"))
 
 local PartyController = {}
 
@@ -199,7 +200,8 @@ local function invite()
 end
 
 function PartyController:Init()
-	local gui = player:WaitForChild("PlayerGui"):WaitForChild("PlayMenu", 10) :: ScreenGui?
+	player:WaitForChild("PlayerGui")
+	local gui = UI.wait("PlayMenu", 10) -- a Frame inside the LobbyUI ScreenGui now
 	local strip = gui and gui:FindFirstChild("PartyStrip", true)
 	if not (gui and strip) then
 		warn("[PartyController] PlayMenu.PartyStrip missing; party strip disabled")
