@@ -137,9 +137,18 @@ local function stopFade(root: GuiObject)
 	end
 end
 
-local function restoreFade(root: GuiObject)
+-- Put the tree back to its authored transparency and forget where it was. Called once a panel is
+-- HIDDEN, and it earns its keep three ways:
+--   * a stray show() that bypasses riseIn still shows a visible panel rather than an invisible one;
+--   * fadeBase is weak-keyed, so if an entry is ever collected between opens the re-capture reads
+--     AUTHORED values instead of faded ones (mid-fade the list holds them strongly, so they can't
+--     vanish while it matters);
+--   * fadeAlpha is cleared to nil, NOT 0 -- runFade reads nil as "fade in from invisible", where 0
+--     would compute from == to and skip the entrance entirely.
+local function resetFade(root: GuiObject)
 	stopFade(root)
 	applyFade(root, fadeList(root), 0)
+	fadeAlpha[root] = nil
 end
 
 -- Drive alpha to `to` over `duration`, starting wherever the tree already is so an interrupted fade
@@ -231,10 +240,26 @@ local function bumpGen(gui: GuiObject): number
 	return g
 end
 
+-- The imported designs ship interactive widgets as <Widget>{ Title, Effects/Outer, Main } where
+-- `Main` is ONLY the hit target and its own art (a `Stroke` child) -- the label and the glow are its
+-- SIBLINGS. Scaling `Main` therefore grows the outline and leaves the "X"/"PLAY" at its original
+-- size, which is what a broken-looking hover actually is. When the click target is that `Main`
+-- child, the thing to animate is the whole widget. Every such parent in the tree is a small button
+-- frame, so this can't run away and scale a panel.
+local function motionTarget(button: GuiButton): GuiObject
+	local parent = button.Parent
+	if button.Name == "Main" and parent and parent:IsA("GuiObject") then
+		return parent
+	end
+	return button
+end
+
 -- opts.target: animate a DIFFERENT node than the one taking the input — for authored buttons whose
 -- click target is a transparent overlay sitting on top of the art (the hotbar entries: `Button`
--- covers `Icon`, so the Button gets the hover and the Icon gets the motion).
-function UIAnim.bindButton(button: GuiButton, opts: { hover: number?, press: number?, target: GuiObject? }?): () -> ()
+-- covers `Icon`, so the Button gets the hover and the Icon gets the motion). Overrides motionTarget.
+-- opts.lift: on hover, also slide the target UP by this many px (springs back on leave) — a subtle
+-- rise on top of the scale, e.g. inventory slots lifting when pointed at.
+function UIAnim.bindButton(button: GuiButton, opts: { hover: number?, press: number?, target: GuiObject?, lift: number? }?): () -> ()
 	opts = opts or {}
 	-- Authored buttons sometimes ship with Active=false, which silently blocks Activated (the press
 	-- feedback still fires via InputBegan, so it looks responsive but does nothing). Anything we bind
@@ -242,16 +267,34 @@ function UIAnim.bindButton(button: GuiButton, opts: { hover: number?, press: num
 	button.Active = true
 	local hover = opts.hover or HOVER_SCALE
 	local press = opts.press or PRESS_SCALE
-	local scale = ensureScale(opts.target or button)
+	local motion = opts.target or motionTarget(button)
+	local scale = ensureScale(motion)
 	local held = false
+
+	-- Captured at bind time (not homeOf, which riseIn/sinkOut also drive) so a lifted slot always
+	-- springs back to exactly where it was authored.
+	local lift = opts.lift
+	local liftHome = if lift then motion.Position else nil
+	local function springLift(up: boolean)
+		if not (lift and liftHome) then return end
+		local target = if up then (liftHome :: UDim2) - UDim2.fromOffset(0, lift) else liftHome :: UDim2
+		if reduced then
+			spr.stop(motion, "Position")
+			motion.Position = target
+		else
+			spr.target(motion, SNAP[1], SNAP[2], { Position = target })
+		end
+	end
 
 	local conns: { RBXScriptConnection } = {}
 	table.insert(conns, button.MouseEnter:Connect(function()
 		if not held then springScale(scale, hover, SNAP) end
+		springLift(true)
 	end))
 	table.insert(conns, button.MouseLeave:Connect(function()
 		held = false
 		springScale(scale, 1, SNAP)
+		springLift(false)
 	end))
 	table.insert(conns, button.InputBegan:Connect(function(input)
 		if input.UserInputType == Enum.UserInputType.MouseButton1
@@ -274,6 +317,7 @@ function UIAnim.bindButton(button: GuiButton, opts: { hover: number?, press: num
 		for _, c in conns do c:Disconnect() end
 		table.clear(conns)
 		spr.stop(scale, "Scale")
+		if lift then spr.stop(motion, "Position") end
 	end
 end
 
@@ -404,7 +448,7 @@ function UIAnim.riseIn(frame: GuiObject, drop: number?)
 		setScaleNow(scale, 1)
 		frame.Position = home
 		frame.Visible = true
-		restoreFade(frame)
+		resetFade(frame)
 		return
 	end
 	spr.stop(frame, "Position")
@@ -431,10 +475,8 @@ function UIAnim.sinkOut(frame: GuiObject, drop: number?, onDone: (() -> ())?)
 		spr.stop(frame, "Position") -- cut mid-flight, so stop the spring before restoring home
 		frame.Visible = false
 		frame.Position = home
-		-- Scale goes back to resting, transparency deliberately does NOT: the tree stays faded out
-		-- while hidden so the next riseIn has somewhere to fade in FROM. Restoring alpha to 0 here
-		-- would make the next open compute from = to = 0 and never fade at all.
 		setScaleNow(scale, 1)
+		resetFade(frame) -- safe now that it's hidden; see resetFade for why it isn't left faded
 		if onDone then onDone() end
 	end
 	if reduced then

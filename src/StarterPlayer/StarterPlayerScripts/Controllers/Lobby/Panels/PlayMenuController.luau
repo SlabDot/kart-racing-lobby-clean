@@ -1,10 +1,10 @@
 --@title: PlayMenuController
 --[[@description:
-	Drives the Play menu (PlayerGui.PlayMenu): a "PLAY" button opens a panel where the player
-	picks a mode (1v1/2v2/3v3/4v4/FFA, built from MatchModes) and a channel — Global (cross-server
-	matchmaking) or Lobby (play right here). Both fire MatchmakeRequest to MatchmakingService and
-	show live queue status from MatchmakeStatus. Layout is authored at StarterGui.PlayMenu; the
-	mode buttons are cloned from PlayMenu.Panel.ModeHolder.ModeTemplate. Missing GUI disables it.
+	Drives the Play menu, now merged into the lobby HUD (StarterGui.LobbyUI.LobbyHUD): a "PLAY"
+	button opens a panel where the player picks a mode (1v1/2v2/3v3/4v4/FFA, built from MatchModes)
+	and a channel — Global (cross-server matchmaking) or Lobby (play right here). Both fire
+	MatchmakeRequest to MatchmakingService and show live queue status from MatchmakeStatus. The mode
+	buttons are cloned from LobbyHUD.Panel.ModeHolder.ModeTemplate. Missing GUI disables it.
 ]]
 
 local Players = game:GetService("Players")
@@ -206,9 +206,9 @@ end
 
 function PlayMenuController:Init()
 	player:WaitForChild("PlayerGui")
-	local gui = UI.wait("PlayMenu", 10) -- a Frame inside the LobbyUI ScreenGui now
+	local gui = UI.wait("LobbyHUD", 10) -- the PlayMenu frames are merged into LobbyHUD now
 	if not gui then
-		warn("[PlayMenuController] LobbyUI.PlayMenu missing; Play menu disabled")
+		warn("[PlayMenuController] LobbyUI.LobbyHUD missing; Play menu disabled")
 		return
 	end
 	-- OpenButton is optional: the lobby PLAY button now lives on RematchBarController's Play frame,
@@ -216,7 +216,7 @@ function PlayMenuController:Init()
 	openButton = gui:FindFirstChild("OpenButton", true) :: GuiButton?
 	panel = gui:FindFirstChild("Panel", true) :: Frame?
 	if not panel then
-		warn("[PlayMenuController] PlayMenu is missing Panel; Play menu disabled")
+		warn("[PlayMenuController] LobbyHUD is missing Panel; Play menu disabled")
 		return
 	end
 

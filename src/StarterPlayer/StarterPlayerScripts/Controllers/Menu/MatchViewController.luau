@@ -30,6 +30,13 @@ local Notice = require(Scripts:WaitForChild("Notice"))
 
 local MatchViewController = {}
 
+local player = Players.LocalPlayer
+-- Tells the kart chase camera (KartCamera) to stand down while this view owns the camera, so a kart
+-- spawned early (now on the grid from Selection) doesn't fight the cinematic. Cleared at GO/handoff.
+local function setHold(on: boolean)
+	player:SetAttribute("MatchCameraHold", on or nil)
+end
+
 -- Flip to false to silence the trace once the map-view flow is confirmed.
 local DEBUG = true
 local function dbg(...)
@@ -99,6 +106,7 @@ local function enter(nextMode: string, nextAnchor: CFrame?)
 		active = true
 		startedAt = os.clock()
 	end
+	setHold(true)
 	mode = nextMode
 	anchor = nextAnchor
 	dbg("enter mode:", nextMode, "anchor:", nextAnchor ~= nil)
@@ -116,6 +124,7 @@ local function leave()
 	mode = nil
 	anchor = nil
 	skyBase = nil
+	setHold(false)
 	Blur.hide()
 	CameraKit.pop()
 end
@@ -131,6 +140,7 @@ local function handoff()
 	mode = nil
 	anchor = nil
 	skyBase = nil
+	setHold(false)
 	Blur.hide()
 	CameraKit.drop()
 end
@@ -222,8 +232,10 @@ local function onRoundPhase(payload: any)
 			end)
 		end
 	elseif phase == Enums.Phase.Loading or phase == Enums.Phase.Countdown or phase == Enums.Phase.Racing then
-		-- Loadout locked: hand the camera to the karts on the grid (no lobby snap-back) and let the
-		-- pre-race hold read as "waiting for players" until the countdown ticks over.
+		-- Selection's done: hand the view to the kart chase camera (handoff releases MatchCameraHold AND
+		-- drops the blur, no lobby snap-back). The kart's parked on the grid through Loading/Countdown, so
+		-- the chase cam just frames it there until it drives at GO. During Selection the hold kept the
+		-- chase cam off so it didn't fight the blurred grid cinematic.
 		handoff()
 		if phase == Enums.Phase.Loading then
 			Notice.flash("Waiting for players\226\128\166", { duration = tonumber(payload.duration) or 3 })

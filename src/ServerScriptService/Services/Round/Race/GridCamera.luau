@@ -20,9 +20,9 @@ local RoadPath = Import("RoadPath")
 -- camera (their real front, local -X, points down-track) instead of showing their rear ends. Front > 0
 -- = studs ahead of the grid; UP = height; LOOK_PAST = how far behind the grid the aim sits (tilts the
 -- shot slightly down onto the karts).
-local FRONT = 30
-local UP = 12
-local LOOK_PAST = 6
+local FRONT = 42
+local UP = 22
+local LOOK_PAST = 9
 
 local function centreOf(spawnParts: { BasePart }): Vector3
 	local sum = Vector3.zero

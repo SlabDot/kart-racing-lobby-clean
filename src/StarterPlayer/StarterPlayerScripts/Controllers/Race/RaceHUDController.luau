@@ -257,6 +257,11 @@ local function onRacePositions(payload: any)
 end
 
 function RaceHUDController:Init()
+	-- The unified in-game HUD (its RaceInfoHud section, driven by the InGameHud controller) replaces this
+	-- legacy lap/timer HUD wherever it's authored. Stand down silently there (StarterGui = race-free).
+	if game:GetService("StarterGui"):FindFirstChild("RaceInfoHud", true) then
+		return
+	end
 	-- Time-bounded lookups so a missing RaceHUD disables this controller, not stalls the loader.
 	local playerGui = player:WaitForChild("PlayerGui")
 	screenGui = playerGui:WaitForChild("MatchUI", 10) and playerGui:FindFirstChild("RaceTopHud", true) :: Frame

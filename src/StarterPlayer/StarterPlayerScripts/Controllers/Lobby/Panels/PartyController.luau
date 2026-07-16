@@ -1,6 +1,6 @@
 --@title: PartyController
 --[[@description:
-	Drives the party strip beside the PLAY button (PlayerGui.PlayMenu.Dock.PartyStrip): the
+	Drives the party strip beside the PLAY button (LobbyHUD.Dock.PartyStrip): the
 	PlayerViewer circle is always you, then one avatar circle per other party member, then a single
 	(+) invite while the party has room. (+) opens Roblox's native friend invite carrying LaunchData
 	"party=<leaderId>" so a friend who joins is auto-added (PartyService). Incoming in-server invites
@@ -23,7 +23,7 @@ local player = Players.LocalPlayer
 
 local DEFAULT_MAX = 5 -- until the first PartyState lands (mirrors PartyService.MAX_PARTY)
 
-local youViewer: GuiObject? -- PlayerViewer frame; your headshot overlays it
+local youViewer: GuiObject? -- PlayerViewer frame; your headshot fills its MainCircle
 local addSlots: { ImageButton } = {}
 local slotEmpty: { [ImageButton]: boolean } = {}
 local currentMax = DEFAULT_MAX
@@ -40,9 +40,21 @@ local function headshotUrl(userId: number): string
 	return `rbxthumb://type=AvatarHeadShot&id={userId}&w=150&h=150`
 end
 
--- A circular headshot overlay on a host (its own UICorner, so it works over a CanvasGroup too).
+-- The player's headshot lives INSIDE the styled MainCircle (a CanvasGroup that clips + rounds it)
+-- when the host has one, else directly on the host with its own round corner (the (+) member slots).
 local function ensureHeadshot(host: GuiObject, sizeScale: number): ImageLabel
-	local img = host:FindFirstChild("Headshot") :: ImageLabel?
+	local circle = host:FindFirstChild("MainCircle")
+	local target = if circle and circle:IsA("GuiObject") then circle else host
+	-- The authored MainCircle is a CanvasGroup with a black-multiply UIGradient meant for an empty
+	-- disc; on a CanvasGroup that gradient tints the whole group, so it would crush the avatar to
+	-- black. The avatar is the content now, so drop the decorative overlay.
+	if target ~= host then
+		local grad = target:FindFirstChildWhichIsA("UIGradient")
+		if grad then
+			grad.Enabled = false
+		end
+	end
+	local img = target:FindFirstChild("Headshot") :: ImageLabel?
 	if not img then
 		img = Instance.new("ImageLabel")
 		img.Name = "Headshot"
@@ -51,11 +63,14 @@ local function ensureHeadshot(host: GuiObject, sizeScale: number): ImageLabel
 		img.Position = UDim2.fromScale(0.5, 0.5)
 		img.Size = UDim2.fromScale(sizeScale, sizeScale)
 		img.ScaleType = Enum.ScaleType.Crop
-		img.ZIndex = 20
-		local corner = Instance.new("UICorner")
-		corner.CornerRadius = UDim.new(1, 0)
-		corner.Parent = img
-		img.Parent = host
+		img.ZIndex = 5
+		-- The MainCircle CanvasGroup already masks children round; only round ourselves when we don't have it.
+		if target == host then
+			local corner = Instance.new("UICorner")
+			corner.CornerRadius = UDim.new(1, 0)
+			corner.Parent = img
+		end
+		img.Parent = target
 	end
 	return img
 end
@@ -86,7 +101,8 @@ end
 
 local function paint(members: { number })
 	if youViewer then
-		ensureHeadshot(youViewer, 0.77).Image = headshotUrl(player.UserId)
+		-- Fill the circle like the member slots (fillSlot uses 1) so your headshot matches theirs.
+		ensureHeadshot(youViewer, 1).Image = headshotUrl(player.UserId)
 	end
 
 	local others: { number } = {}
@@ -201,10 +217,10 @@ end
 
 function PartyController:Init()
 	player:WaitForChild("PlayerGui")
-	local gui = UI.wait("PlayMenu", 10) -- a Frame inside the LobbyUI ScreenGui now
+	local gui = UI.wait("LobbyHUD", 10) -- the party dock is merged into LobbyHUD now
 	local strip = gui and gui:FindFirstChild("PartyStrip", true)
 	if not (gui and strip) then
-		warn("[PartyController] PlayMenu.PartyStrip missing; party strip disabled")
+		warn("[PartyController] LobbyHUD.PartyStrip missing; party strip disabled")
 		return
 	end
 

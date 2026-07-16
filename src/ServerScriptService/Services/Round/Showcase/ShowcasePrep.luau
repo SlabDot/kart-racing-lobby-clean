@@ -90,6 +90,19 @@ function ShowcasePrep.resetKart(kart: Model)
 	end
 end
 
+-- Reset EVERY kart in the folder — the podium winners AND the losers that get hidden — so no lingering
+-- ability effect, rig or scale rides into the victory shot (resetKart alone only touched the winners).
+function ShowcasePrep.resetAllKarts(kartFolder: Folder?)
+	if not kartFolder then
+		return
+	end
+	for _, kart in kartFolder:GetChildren() do
+		if kart:IsA("Model") then
+			ShowcasePrep.resetKart(kart)
+		end
+	end
+end
+
 -- Reveal the per-map podium geometry. The podium lives under GameLogic.Showcase but
 -- is authored hidden (Transparency 1, non-collide) so it doesn't sit on the start grid
 -- during the race; here we make each part visible by restoring its authored

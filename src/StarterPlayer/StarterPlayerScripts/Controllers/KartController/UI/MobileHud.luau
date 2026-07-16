@@ -10,6 +10,7 @@
 ]]
 
 local Players = game:GetService("Players")
+local StarterGui = game:GetService("StarterGui")
 local UserInputService = game:GetService("UserInputService")
 local Workspace = game:GetService("Workspace")
 
@@ -163,6 +164,10 @@ end
 
 function MobileHud.attach()
 	if state.gui then return end -- already attached
+	-- Where the unified in-game HUD is authored (its RaceInfoHud section), its TouchControls own
+	-- InputGather.touch; wiring this old pad too would double-write the touch struct. Stand down
+	-- (StarterGui is populated = race-free).
+	if StarterGui:FindFirstChild("RaceInfoHud", true) then return end
 	local lp = Players.LocalPlayer
 	if not lp then return end
 	local playerGui = lp:WaitForChild("PlayerGui")

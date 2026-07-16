@@ -201,6 +201,68 @@ local function reconcileModal()
 	end)
 end
 
+-- MOVEMENT LOCK -- a menu is a "stop and look" state, so freeze the character (and hide the mobile
+-- move thumbstick) while ANY menu is open. Driven off the same open-set as the modal treatment via a
+-- single bool, so a second panel can't double-disable and closing the LAST one always re-enables.
+-- Uses the default PlayerModule Controls: one call covers keyboard/gamepad/touch AND removes the
+-- touch-controls GUI, so there's nothing device-specific to special-case.
+local controlsCache: any = nil
+local function getControls(): any
+	if controlsCache then
+		return controlsCache
+	end
+	local lp = Players.LocalPlayer
+	local ps = lp and lp:FindFirstChild("PlayerScripts")
+	local pm = ps and ps:FindFirstChild("PlayerModule")
+	if not pm then
+		return nil -- not injected yet; retried on the next open
+	end
+	local ok, moduleTable = pcall(require, pm)
+	if not ok then
+		return nil
+	end
+	local ok2, controls = pcall(function()
+		return moduleTable:GetControls()
+	end)
+	if not ok2 then
+		return nil
+	end
+	controlsCache = controls
+	return controls
+end
+
+local movementFrozen = false
+local function setMovementFrozen(on: boolean)
+	if on == movementFrozen then
+		return
+	end
+	local controls = getControls()
+	if not controls then
+		return -- leave `movementFrozen` false so the next open retries once Controls exist
+	end
+	movementFrozen = on
+	if on then
+		controls:Disable()
+	else
+		controls:Enable()
+	end
+end
+
+-- Deferred + coalesced for the same reason the modal reconcile is: a grouped panel swap closes its
+-- peer (open-set momentarily empty) before opening the next, and a direct call would re-enable then
+-- disable — flashing the thumbstick back for a frame. One evaluation per frame off the final open-set.
+local movementReconcileQueued = false
+local function reconcileMovement()
+	if movementReconcileQueued then
+		return
+	end
+	movementReconcileQueued = true
+	task.defer(function()
+		movementReconcileQueued = false
+		setMovementFrozen(#openStack > 0)
+	end)
+end
+
 local function setOpen(id: string, open: boolean)
 	local entry = entries[id]
 	if not entry then
@@ -227,6 +289,7 @@ local function setOpen(id: string, open: boolean)
 
 	entry.open = open
 	reconcileModal()
+	reconcileMovement()
 	render(id, entry, open)
 
 	local idx = table.find(openStack, id)

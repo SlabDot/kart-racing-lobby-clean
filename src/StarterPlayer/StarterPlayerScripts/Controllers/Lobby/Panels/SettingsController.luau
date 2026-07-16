@@ -7,7 +7,7 @@
 	switches category. Prefs persist as LocalPlayer attributes (Setting_*, no server API) and drive
 	real effects: audio (MusicController + SFX/Music SoundGroups), video (Lighting shadows/post-fx,
 	FPS counter), interface (HudScale user multiplier, UIAnim reduced motion). Opened by a
-	code-created gear button (no gear is authored in the HUD); closed by Header.ExitButton.
+	gear icon on the Roblox topbar (TopbarPlus); closed by Header.ExitButton.
 ]]
 
 local Players = game:GetService("Players")
@@ -27,6 +27,7 @@ local UI = require(SharedUI:WaitForChild("UI"))
 local UIAnim = require(SharedUI:WaitForChild("UIAnim"))
 local HudScale = require(SharedUI:WaitForChild("HudScale"))
 local MenuManager = require(SharedUI:WaitForChild("MenuManager"))
+local Icon = require(ReplicatedStorage.Scripts.Utilities.ClientModuleUtils._Icon) -- TopbarPlus v3
 local Keybinds = require(SharedUI:WaitForChild("Keybinds"))
 local Import = require(SharedUI:WaitForChild("Import"))
 local SlotState = Import("AbilitySlotState")
@@ -351,7 +352,10 @@ local function wireToggle(frame: Instance, row: any)
 	-- Hit targets: one over the whole row, plus one inside each on/off frame — the authored
 	-- Toggle has its own Active element that otherwise eats clicks over the switch itself, and
 	-- the two frames swap Visible, so each needs its own live target.
-	local function addHit(parent: GuiObject)
+	-- `animate` scales the host on hover, since the hit itself is transparent and scaling it shows
+	-- nothing. The row-wide hit deliberately opts OUT: it overlaps the switch's own hit, so both
+	-- would fire on the same hover and compound into a double-scale on the switch.
+	local function addHit(parent: GuiObject, animate: boolean?)
 		local hit = Instance.new("TextButton")
 		hit.Name = "Hit"
 		hit.Size = UDim2.fromScale(1, 1)
@@ -359,7 +363,7 @@ local function wireToggle(frame: Instance, row: any)
 		hit.Text = ""
 		hit.ZIndex = parent.ZIndex + 20
 		hit.Parent = parent
-		UIAnim.bindButton(hit)
+		UIAnim.bindButton(hit, if animate then { target = parent } else nil)
 		hit.Activated:Connect(flip)
 	end
 	if frame:IsA("GuiObject") then
@@ -368,7 +372,7 @@ local function wireToggle(frame: Instance, row: any)
 	for _, n in { "Toggle", "DisabledToggle" } do
 		local w = frame:FindFirstChild(n)
 		if w and w:IsA("GuiObject") then
-			addHit(w)
+			addHit(w, true) -- the switch is the thing you're pointing at, so it's the thing that reacts
 		end
 	end
 end
@@ -405,7 +409,7 @@ local function wireKeybind(frame: Instance, row: any)
 		hit.Text = ""
 		hit.ZIndex = cell.ZIndex + 20
 		hit.Parent = cell
-		UIAnim.bindButton(hit)
+		UIAnim.bindButton(hit, { target = cell }) -- the hit is transparent; scaling it shows nothing
 		hit.Activated:Connect(function()
 			stopCapture()
 			if box then
@@ -642,7 +646,7 @@ local function buildTabs()
 		hit.Text = ""
 		hit.ZIndex = 30
 		hit.Parent = btn
-		UIAnim.bindButton(hit)
+		UIAnim.bindButton(hit, { target = btn }) -- the hit is transparent; the tab is what should react
 		local idx = i
 		hit.Activated:Connect(function()
 			renderTab(idx)
@@ -658,37 +662,15 @@ local function buildTabs()
 	end
 end
 
-local function makeGearButton()
-	local gui = Instance.new("ScreenGui")
-	gui.Name = "SettingsButton"
-	gui.ResetOnSpawn = false
-	gui.DisplayOrder = 12
-	local btn = Instance.new("ImageButton")
-	btn.Name = "Gear"
-	btn.AnchorPoint = Vector2.new(1, 0)
-	btn.Position = UDim2.new(1, -14, 0, 92) -- top-right, below the currency pill
-	btn.Size = UDim2.fromOffset(58, 58)
-	btn.BackgroundColor3 = Color3.fromRGB(28, 32, 44)
-	btn.Image = ""
-	Instance.new("UICorner").Parent = btn
-	local stroke = Instance.new("UIStroke")
-	stroke.Color = Color3.fromRGB(255, 255, 255)
-	stroke.Transparency = 0.7
-	stroke.Thickness = 2
-	stroke.Parent = btn
-	local icon = Instance.new("ImageLabel")
-	icon.Name = "Icon"
-	icon.AnchorPoint = Vector2.new(0.5, 0.5)
-	icon.Position = UDim2.fromScale(0.5, 0.5)
-	icon.Size = UDim2.fromScale(0.66, 0.66)
-	icon.BackgroundTransparency = 1
-	icon.Image = GEAR_ICON
-	icon.Parent = btn
-	btn.Parent = gui
-	gui.Parent = player:WaitForChild("PlayerGui")
-	UIAnim.bindButton(btn)
-	btn.Activated:Connect(SettingsController.Toggle)
-	HudScale.attach(btn)
+-- Settings is a TopbarPlus icon in the real Roblox topbar (was a lone hand-placed gear ScreenGui).
+-- oneClick = a momentary button (auto-deselects), so each press just toggles the panel.
+local function registerGearButton()
+	local icon = Icon.new()
+	icon:setImage(GEAR_ICON)
+	icon:setCaption("Settings")
+	icon:align("Right")
+	icon:oneClick(true)
+	icon.selected:Connect(SettingsController.Toggle)
 end
 
 -- ── open / close ──────────────────────────────────────────────────────────
@@ -799,7 +781,7 @@ function SettingsController:Init()
 	end
 
 	buildTabs()
-	makeGearButton()
+	registerGearButton()
 end
 
 function SettingsController:Start()

@@ -17,6 +17,7 @@ local InputGather = require(script:WaitForChild("Input"):WaitForChild("InputGath
 local DebugHUD = require(script:WaitForChild("Debug"):WaitForChild("DebugHUD"))
 local Import = require(script:FindFirstAncestor("Controllers").Shared.Import)
 local AbilityHUD = Import("AbilityHUD")
+local AbilityFX = Import("AbilityFX")
 local StatsMenu = Import("StatsMenu")
 local MenuManager = Import("MenuManager")
 local AdminPanel = Import("AdminPanel")
@@ -197,7 +198,8 @@ function KartController:Init()
 	if UiConfig.Debug then
 		DebugHUD.create() -- single debug overlay, off by default (UiConfig.Debug)
 	end
-	AbilityHUD.attach()
+	AbilityFX.start() -- spectator ability VFX; independent of any authored ability HUD frame
+	AbilityHUD.attach() -- authored cards + dev panel where that frame ships (no-op under the InGameHUD)
 	StatsMenu.attach()
 	AdminPanel.attach()
 	AdminSizeFX.start()

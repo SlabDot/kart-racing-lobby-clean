@@ -42,11 +42,16 @@ UI.Huds = {
 	-- Not "manual" either: that only ever forces OFF (nil once the context clears) and nothing sets
 	-- Enabled = true on it any more, so the lobby would stay dark after the first match.
 	LobbyUI = { keep = { modal = true } },
-	-- KartUI is the garage (CarFrame) — fully owned by KartShowcaseController, which enables it on
+	-- KartsGarage is the garage (2D design) — fully owned by KartShowcaseController, which enables it on
 	-- Open and disables it on Close. It must NOT be chrome, or the showcase context would hide itself.
-	PlayMenu = "lobby", -- the PLAY dock + party strip
+	-- The PLAY button + party dock + matchmaking popup used to live in their own PlayMenu ScreenGui;
+	-- they're now merged into LobbyHUD (chrome above), so there's no separate entry to manage.
 	PlayerListUI = "lobby", -- the in-server player avatar strip
-	-- The Exit-Training toggle survives the training context but hides everywhere else.
+	-- Settings is a TopbarPlus icon in the real Roblox topbar now (not managed here).
+	-- Daily tasks + the Go-to/Exit-Training button both sit in the left column: visible in the idle lobby
+	-- AND during training, blanked in a real match / spectate. TrainingButtonController owns which variant
+	-- (full Action / phone ActionCompact) shows + its label; this policy owns the container's presence.
+	TasksFrame = { keep = { training = true } },
 	TrainingButton = { keep = { training = true } },
 	-- Legacy authored spectate HUD (the MatchOnly Race/SpectateController's): only while spectating,
 	-- so it can't sit orphaned in the lobby where its controller never loads.
@@ -69,7 +74,7 @@ UI.Huds = {
 -- context hides those Frames individually rather than blanking the whole container (Scoreboard has to
 -- survive `spectate` while the rest of the match HUD hides).
 -- StarterGui is six ScreenGuis now, by z-band: LobbyUI(12) MatchUI(30) SharedUI(35) ModalUI(41)
--- DebugUI(100), plus KartUI (the garage — it stays standalone because it's visible DURING its own
+-- DebugUI(100), plus KartsGarage (the garage — it stays standalone because it's visible DURING its own
 -- `showcase` context, while everything "lobby" hides).
 -- These MUST be listed or an exclusive context blanks the whole container: `spectate` whitelists
 -- Scoreboard/SpectateUI, which are Frames inside MatchUI.
@@ -93,6 +98,10 @@ local EXCLUSIVE = {
 	-- Training ability picker: a clean modal — hide all other UI (kart HUD, training chrome, mobile
 	-- controls) behind the selector + its backdrop until it's closed. MatchBackdrop is the scrim.
 	abilityPick = { SelectorUI = true, MatchBackdrop = true },
+	-- Race over (PostRace): blank the whole screen down to the end screen — the victory banner cinematic,
+	-- the WinStats card, and the PostMatchBar (rematch + leave). Everything else (kart HUD, mobile
+	-- controls, chrome) hides until the player rematches or leaves. Set by RematchBarController.
+	results = { WinnerShowcase = true, WinStats = true, PostMatchBar = true },
 }
 
 local pg: Instance? = nil
@@ -268,6 +277,13 @@ end
 -- Register (or replace) a HUD's policy at runtime, then apply it immediately.
 function UI.register(name: string, policy: any)
 	UI.Huds[name] = policy
+	applyHuds()
+end
+
+-- Re-assert every managed HUD's policy against the current contexts. `setContext` already does this
+-- when a context flips, but call this to correct drift with no context change — e.g. a lobby HUD left
+-- disabled in Studio should snap back on the next zone event rather than staying dark at runtime.
+function UI.apply()
 	applyHuds()
 end
 

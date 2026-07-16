@@ -11,6 +11,7 @@
 
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local StarterGui = game:GetService("StarterGui")
 
 local Network = require(ReplicatedStorage.Scripts.Network)
 local MatchmakingConfig = require(ReplicatedStorage.Config.MatchmakingConfig)
@@ -150,10 +151,12 @@ function MatchHudController:Start()
 	if MatchmakingConfig.IsMatchPlace() then
 		return
 	end
-	-- Fallback only: if the authored RaceTopHud ships in THIS place, RaceHUDController + WinStats
-	-- drive the real HUD/results in-lobby, so this code-built stand-in would just double up. Check
-	-- StarterGui (always populated) rather than PlayerGui (populated late) so the guard is race-free.
-	if game:GetService("StarterGui"):FindFirstChild("RaceTopHud", true) then
+	-- Fallback only: if an authored race HUD ships in THIS place — the legacy RaceTopHud (driven by
+	-- RaceHUDController) or the unified RaceInfoHud (driven by the InGameHud controller) — the real
+	-- HUD + RaceResultsController's countdown/results run in-lobby, so this code-built stand-in would
+	-- just double up. Check StarterGui (always populated) rather than PlayerGui (populated late) so the
+	-- guard is race-free.
+	if StarterGui:FindFirstChild("RaceTopHud", true) or StarterGui:FindFirstChild("RaceInfoHud", true) then
 		return
 	end
 	buildUI()

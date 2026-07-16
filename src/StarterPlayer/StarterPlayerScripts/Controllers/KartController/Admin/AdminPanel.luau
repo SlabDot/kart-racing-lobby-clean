@@ -257,6 +257,9 @@ function AdminPanel.attach(): Handle
 			local function fill(gridName: string, actions: { any })
 				local grid = scroll:FindFirstChild(gridName) :: Frame?
 				if not grid then return end
+				-- Authored grids are a fixed one-row height; let them grow so added cards wrap into
+				-- visible extra rows (else the last cards overflow behind the next section).
+				grid.AutomaticSize = Enum.AutomaticSize.Y
 				for _, a in actions do
 					makeActionCard(grid, cardTemplate, a.icon, a.label, a.color, function()
 						send({ action = a.id })

@@ -18,6 +18,7 @@ local TweenService = game:GetService("TweenService")
 local Shared = ReplicatedStorage:WaitForChild("Scripts")
 local Network = require(Shared:WaitForChild("Network"))
 local Enums = require(Shared:WaitForChild("Enums"))
+local MatchScene = require(Shared:WaitForChild("MatchScene"))
 local KartController = require(script.Parent.Parent:WaitForChild("KartController"))
 
 local CAMERA_BIND = "WinnerShowcaseCam"
@@ -200,6 +201,15 @@ local function onWinnerShowcase(payload: any)
 	teardown()
 
 	KartController.freezeAll()
+
+	-- Clear lingering world ability VFX + dropped props from the viewer's scene so the victory shot is
+	-- clean. Celebration bursts attach to the winner karts (VictoryVfx), not these folders, so they're
+	-- untouched; kart-attached ability effects are already wiped server-side (ShowcasePrep.resetAllKarts).
+	for _, folder in { MatchScene.localVfxParent(), MatchScene.localPropsParent() } do
+		for _, child in folder:GetChildren() do
+			child:Destroy()
+		end
+	end
 
 	local duration = if type(payload.duration) == "number" then payload.duration else 6
 	local titleText, subText, color = bannerText(payload)

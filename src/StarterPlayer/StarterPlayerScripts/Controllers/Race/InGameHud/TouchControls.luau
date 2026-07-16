@@ -1,0 +1,204 @@
+--@title: InGameHud.TouchControls
+--[[@description:
+	The touch driving controls of the InGameHUD: the bottom-right Gas / Brake / Drift buttons and the
+	bottom-left Left / Right steer arrows. Each authored control is inert art, so we overlay a transparent
+	button and feed InputGather.touch (OR'd over the keyboard in the sim, exactly like the retired
+	MobileHud did). Shown only on a touch layout AND while holding a kart; MobileHudForce forces it for
+	PC testing. Fire/unstuck are not here (abilities have their own tap targets; unstuck stays on V/key).
+]]
+
+local Players = game:GetService("Players")
+local UserInputService = game:GetService("UserInputService")
+
+local Import = require(script:FindFirstAncestor("Controllers").Shared.Import)
+local InputGather = Import("InputGather")
+local PressFx = require(script.Parent:WaitForChild("PressFx"))
+local Joystick = require(script.Parent:WaitForChild("Joystick"))
+
+local TouchControls = {}
+
+local player = Players.LocalPlayer
+
+-- Steer input style. Joystick is the default on touch; the ‹ › arrows are the alternative. A future
+-- Settings toggle just writes player:SetAttribute("SteerMode", "joystick"/"arrows") and this reacts.
+local function steerMode(): string
+	local m = player:GetAttribute("SteerMode")
+	return if m == "arrows" then "arrows" else "joystick"
+end
+
+local held = { left = false, right = false }
+
+local buttonsFrame: GuiObject?
+local arrowsFrame: GuiObject?
+
+-- Roblox's built-in walk controls (mobile thumbstick + jump button) come from the PlayerModule and
+-- overlay our kart HUD while driving. We disable them whenever the touch HUD is up and re-enable in the
+-- lobby; a fresh character re-enables them, so setDefault re-asserts from CharacterAdded.
+local controlsCache: any = nil
+local defaultDisabled = false
+
+local function getControls(): any
+	if controlsCache then
+		return controlsCache
+	end
+	local ps = player:FindFirstChild("PlayerScripts")
+	local pm = ps and ps:FindFirstChild("PlayerModule")
+	if not pm then
+		return nil
+	end
+	local ok, module = pcall(require, pm)
+	if not ok then
+		return nil
+	end
+	local ok2, controls = pcall(function()
+		return module:GetControls()
+	end)
+	controlsCache = ok2 and controls or nil
+	return controlsCache
+end
+
+local function setDefaultMovement(on: boolean)
+	defaultDisabled = not on
+	local controls = getControls()
+	if not controls then
+		return
+	end
+	pcall(function()
+		if on then
+			controls:Enable()
+		else
+			controls:Disable()
+		end
+	end)
+end
+
+local function clearTouch()
+	held.left = false
+	held.right = false
+	local t = InputGather.touch
+	t.steer = 0
+	t.throttle = false
+	t.brake = false
+	t.drift = false
+	t.slow = false
+end
+
+local function recomputeSteer()
+	local s = 0
+	if held.left then s -= 1 end
+	if held.right then s += 1 end
+	InputGather.touch.steer = s
+end
+
+-- Transparent, full-size input target over an authored (inert) control frame. The visible press
+-- feedback is PressFx on the authored frame itself (scale depress + shine outline), so this only sinks
+-- the touch.
+local function overlay(frame: Frame): TextButton
+	local btn = Instance.new("TextButton")
+	btn.Name = "TouchHit"
+	btn.Size = UDim2.fromScale(1, 1)
+	btn.BackgroundTransparency = 1
+	btn.Text = ""
+	btn.Active = true
+	btn.ZIndex = 80
+	btn.Parent = frame
+	return btn
+end
+
+-- Press/release that survives a finger sliding off the button: latch the specific InputObject on
+-- InputBegan and release on its global InputEnded (mirrors the retired MobileHud). PressFx animates the
+-- authored frame while held.
+local function bindHold(frame: Frame, onDown: () -> (), onUp: () -> ())
+	local btn = overlay(frame)
+	local fx = PressFx.attach(frame)
+	local active: InputObject? = nil
+	btn.InputBegan:Connect(function(io)
+		if active then return end
+		if io.UserInputType ~= Enum.UserInputType.Touch
+			and io.UserInputType ~= Enum.UserInputType.MouseButton1 then
+			return
+		end
+		active = io
+		fx.down()
+		onDown()
+	end)
+	UserInputService.InputEnded:Connect(function(io)
+		if active and io == active then
+			active = nil
+			fx.up()
+			onUp()
+		end
+	end)
+end
+
+function TouchControls.mount(ctx: any)
+	buttonsFrame = ctx.find("MobileControls") :: GuiObject?
+	arrowsFrame = ctx.find("MobileSteer") :: GuiObject?
+
+	local function ctrl(parent: Instance?, name: string): Frame?
+		local f = parent and parent:FindFirstChild(name)
+		return if f and f:IsA("Frame") then f else nil
+	end
+
+	local gas = ctrl(buttonsFrame, "Gas")
+	local brake = ctrl(buttonsFrame, "Brake")
+	local drift = ctrl(buttonsFrame, "Drift")
+	local left = ctrl(arrowsFrame, "Left")
+	local right = ctrl(arrowsFrame, "Right")
+
+	if gas then
+		bindHold(gas, function() InputGather.touch.throttle = true end,
+			function() InputGather.touch.throttle = false end)
+	end
+	if brake then
+		bindHold(brake, function() InputGather.touch.brake = true end,
+			function() InputGather.touch.brake = false end)
+	end
+	if drift then
+		bindHold(drift, function() InputGather.touch.drift = true end,
+			function() InputGather.touch.drift = false end)
+	end
+	if left then
+		bindHold(left, function() held.left = true; recomputeSteer() end,
+			function() held.left = false; recomputeSteer() end)
+	end
+	if right then
+		bindHold(right, function() held.right = true; recomputeSteer() end,
+			function() held.right = false; recomputeSteer() end)
+	end
+
+	Joystick.mount(ctx)
+
+	local function refresh()
+		local show = ctx.isTouch() and ctx.hasKart()
+		local joystick = show and steerMode() == "joystick"
+		-- Gas/brake/drift are shown in both steer modes; only the steering control swaps.
+		if buttonsFrame then buttonsFrame.Visible = show end
+		if arrowsFrame then arrowsFrame.Visible = show and not joystick end
+		Joystick.setActive(joystick)
+		InputGather.touch.active = show
+		-- Kill the built-in walk controls while our pad is up so the thumbstick/jump don't overlap it.
+		setDefaultMovement(not show)
+		if not show then
+			clearTouch()
+		end
+	end
+
+	ctx.onKart(refresh)
+	ctx.onDevice(refresh)
+	player:GetAttributeChangedSignal("SteerMode"):Connect(refresh)
+	-- A respawn re-enables the default controls; re-assert if we'd disabled them.
+	player.CharacterAdded:Connect(function()
+		if defaultDisabled then
+			task.defer(function()
+				local controls = getControls()
+				if controls then
+					pcall(function() controls:Disable() end)
+				end
+			end)
+		end
+	end)
+	refresh()
+end
+
+return TouchControls

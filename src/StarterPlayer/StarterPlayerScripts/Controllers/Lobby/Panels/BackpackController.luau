@@ -15,6 +15,7 @@ local ItemConfig = require(Config.ItemConfig)
 
 local Controllers = script:FindFirstAncestor("Controllers")
 local DataController = require(Controllers.DataController)
+local ItemDetailController = require(script.Parent.ItemDetailController)
 local SharedUI = Controllers:WaitForChild("Shared")
 local UIAnim = require(SharedUI:WaitForChild("UIAnim"))
 local HudScale = require(SharedUI:WaitForChild("HudScale"))
@@ -43,16 +44,6 @@ local function pathTo(root: Instance?, ...): any
 	return node
 end
 
-local function actFor(itemId: string, item)
-	if item.kind == "crate" then
-		Network:FireServer("CrateOpenRequest", itemId)
-	elseif item.kind == "consumable" then
-		Network:FireServer("ItemUseRequest", itemId)
-	else
-		Network:FireServer("ShopSellRequest", itemId)
-	end
-end
-
 -- The authored slot ships two states differing only in stroke brightness: Selected reads as a lit
 -- slot (a held item), Unselected as a dim empty one.
 local function stateFrame(slot: Frame, filled: boolean): Frame
@@ -64,10 +55,11 @@ local function stateFrame(slot: Frame, filled: boolean): Frame
 end
 
 local function fillSlot(face: Frame, itemId: string, item, qty: number)
+	-- The authored Selected/Unselected states already carry the ring (Selected opaque, Unselected
+	-- dimmed); just tint it for rarity and leave its authored ScaledSize thickness alone.
 	local stroke = face:FindFirstChildWhichIsA("UIStroke")
 	if stroke then
 		stroke.Color = ItemConfig.rarityColor(item.rarity)
-		stroke.Thickness = 2 -- authored at 0.015px, which renders as nothing; the rarity ring has to read
 	end
 
 	-- Items carry emoji icons, not asset ids, so the authored ImageLabel becomes the emoji's frame.
@@ -101,9 +93,9 @@ local function fillSlot(face: Frame, itemId: string, item, qty: number)
 
 	local btn = face:FindFirstChild("Button") :: ImageButton
 	btn.ZIndex = 5
-	UIAnim.bindButton(btn, { target = face })
+	UIAnim.bindButton(btn, { target = face, lift = 8 })
 	btn.Activated:Connect(function()
-		actFor(itemId, item)
+		ItemDetailController.Open(itemId)
 	end)
 end
 

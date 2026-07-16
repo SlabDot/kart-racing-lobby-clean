@@ -270,8 +270,10 @@ local function registerShopMenu()
 		modal = true,
 		setOpen = function(on)
 			if on then
-				UIAnim.riseIn(shopFrame) -- sets Visible = true, then rises + scales in
+				-- Rebuild BEFORE riseIn, not after: riseIn snapshots the tree to fade it in, so tiles
+				-- created afterwards miss the fade and snap in at full opacity over a fading panel.
 				repaintShop()
+				UIAnim.riseIn(shopFrame) -- sets Visible = true, then fades + rises + zooms in
 			else
 				UIAnim.sinkOut(shopFrame)
 			end
@@ -333,15 +335,16 @@ function LobbyUIController:Init()
 	player:WaitForChild("PlayerGui")
 	-- Everything lobby now lives in the LobbyUI ScreenGui as Frames; UI.wait resolves by name at any
 	-- depth, so these don't care how they're nested.
-	tasksFrame = UI.wait("TasksFrame", 10) :: Frame -- LobbyUI.LobbyHUD.TasksFrame
+	tasksFrame = UI.wait("TasksFrame", 10) :: Frame -- SharedUI.TasksFrame (moved for training visibility)
 	shopFrame = UI.wait("ShopPanel", 10) :: Frame
 	if not (tasksFrame and shopFrame) then
 		warn("[LobbyUIController] lobby UI frames missing (TasksFrame/ShopPanel) — hotbar NOT wired")
 		return
 	end
-	screen = tasksFrame.Parent :: Instance -- LobbyUI.LobbyHUD
-	-- BottomHotbar sits beside TasksFrame under the HUD frame (no longer inside TasksFrame).
-	hotbar = (screen:FindFirstChild("BottomHotbar") or tasksFrame:FindFirstChild("BottomHotbar")) :: Frame
+	-- BottomHotbar sits under LobbyHUD; resolve it by name (TasksFrame moved to SharedUI to stay visible
+	-- during training, so it's no longer a reliable anchor for LobbyHUD-siblings).
+	hotbar = UI.wait("BottomHotbar", 10) :: Frame
+	screen = (hotbar and hotbar.Parent) or tasksFrame.Parent :: Instance -- LobbyUI.LobbyHUD
 
 	-- Dedicated top layer so the crate-open reveal sits above every panel (incl. the backpack).
 	revealLayer = Instance.new("ScreenGui")

@@ -29,6 +29,9 @@ function UIController:Start()
 		end
 		UI.setContext("training", PlayerState.isTraining())
 		UI.setContext("match", PlayerState.isMatch())
+		-- Re-assert all HUD policies on every zone event, so lobby chrome that was left disabled (e.g.
+		-- toggled off in Studio while testing) snaps back on whenever we're in the lobby.
+		UI.apply()
 	end)
 end
 
