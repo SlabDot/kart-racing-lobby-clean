@@ -183,8 +183,11 @@ function MatchHudController:Start()
 		end
 	end)
 
+	-- The authored image overlay (SharedUI.Countdown, driven by CountdownController) owns the 3/2/1/GO
+	-- visuals whenever it ships; this code-built text is only a last-resort fallback without it.
+	local hasOverlay = StarterGui:FindFirstChild("Countdown", true) ~= nil
 	Network.OnClientEvent("Countdown"):Connect(function(n)
-		if type(n) ~= "number" then
+		if type(n) ~= "number" or hasOverlay then
 			return
 		end
 		if n > 0 then

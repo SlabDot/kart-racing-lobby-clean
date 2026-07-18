@@ -281,7 +281,7 @@ function InGameHud:Init()
 		device.fire()
 	end)
 
-	applyVisibility()
+	refreshAll()
 end
 
 function InGameHud:Start()

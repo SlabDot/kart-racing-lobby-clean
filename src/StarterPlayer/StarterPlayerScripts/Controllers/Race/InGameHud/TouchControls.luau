@@ -170,7 +170,9 @@ function TouchControls.mount(ctx: any)
 	Joystick.mount(ctx)
 
 	local function refresh()
-		local show = ctx.isTouch() and ctx.hasKart()
+		-- isHudActive = holds a kart AND is actually driving (training or a live race) — so the pad drops
+		-- at PostRace even though the kart lingers for the podium (matches the ability bar + end screen).
+		local show = ctx.isTouch() and ctx.isHudActive()
 		local joystick = show and steerMode() == "joystick"
 		-- Gas/brake/drift are shown in both steer modes; only the steering control swaps.
 		if buttonsFrame then buttonsFrame.Visible = show end
@@ -184,8 +186,9 @@ function TouchControls.mount(ctx: any)
 		end
 	end
 
-	ctx.onKart(refresh)
-	ctx.onDevice(refresh)
+	-- onHud fires on every input to isHudActive (kart presence, device, zone, race phase), so this one
+	-- subscription covers what onKart + onDevice used to, plus the training/PostRace transitions.
+	ctx.onHud(refresh)
 	player:GetAttributeChangedSignal("SteerMode"):Connect(refresh)
 	-- A respawn re-enables the default controls; re-assert if we'd disabled them.
 	player.CharacterAdded:Connect(function()

@@ -15,6 +15,8 @@ local MatchScene = require(script.Parent.Parent.Parent:WaitForChild("MatchScene"
 local Karts = require(script.Parent:WaitForChild("Karts"))
 local Effects = require(script.Parent:WaitForChild("Effects"))
 local VfxKit = require(script.Parent:WaitForChild("VfxKit"))
+local VFX = require(script.Parent:WaitForChild("VFX"))
+local Assets = require(script.Parent:WaitForChild("Assets"))
 local Scope = require(script.Parent:WaitForChild("Scope"))
 local Traps = require(script.Parent:WaitForChild("Traps"))
 local Status = require(script.Parent:WaitForChild("StatusTracker"))
@@ -223,6 +225,19 @@ Runtime.registerPrim("projectile", "client", function(ctx)
 	proj.CFrame = CFrame.lookAt(startPos, startPos + dir)
 	proj.Parent = MatchScene.vfxFolderForOwner(ctx.ownerId)
 
+	-- Optional authored rig riding the projectile: its launch burst fires once at spawn and
+	-- its trail rides the flight. Cloned from AbilityAssets/<id>/VFX/<projVfx>; the plain
+	-- ball stays visible as the core. Absent projVfx = unchanged (plain ball only).
+	local projRig: BasePart? = nil
+	if step.projVfx then
+		local tpl = Assets.get(ctx.abilityId, "VFX/" .. step.projVfx)
+		if tpl and tpl:IsA("BasePart") then
+			projRig = VFX.spawnRig(tpl :: BasePart, proj.CFrame, proj)
+			VFX.emitBurst(projRig)
+			VFX.setTrails(projRig, true)
+		end
+	end
+
 	local scope = ctx.scope or Scope.new()
 	local speed = step.speed or 90
 	local homing = step.homing == true
@@ -253,8 +268,20 @@ Runtime.registerPrim("projectile", "client", function(ctx)
 				for _, e in (step.onHit or {}) do applyEffect(victim, e, c2) end
 			end)
 		end
-		VfxKit.draw({ origin = pos, casterBody = casterBody },
-			{ kind = "burst", at = "origin", color = step.color, to = step.blastRadius or 14, time = 0.4 }, {})
+		-- Impact: authored rig if given, else the default neon burst.
+		local hitTpl = step.hitVfx and Assets.get(ctx.abilityId, "VFX/" .. step.hitVfx)
+		if hitTpl and hitTpl:IsA("BasePart") then
+			VFX.playRig(hitTpl :: BasePart, CFrame.new(pos), MatchScene.vfxFolderForOwner(ctx.ownerId))
+		else
+			VfxKit.draw({ origin = pos, casterBody = casterBody },
+				{ kind = "burst", at = "origin", color = step.color, to = step.blastRadius or 14, time = 0.4 }, {})
+		end
+		-- Detach the riding rig so its trail fades out instead of vanishing with the ball.
+		if projRig then
+			VFX.setTrails(projRig, false)
+			projRig.Parent = MatchScene.vfxFolderForOwner(ctx.ownerId)
+			Debris:AddItem(projRig, 2)
+		end
 		if proj.Parent then proj:Destroy() end
 	end
 
@@ -270,6 +297,7 @@ Runtime.registerPrim("projectile", "client", function(ctx)
 		end
 		local newPos = proj.Position + dir * (speed * dt)
 		proj.CFrame = CFrame.lookAt(newPos, newPos + dir)
+		if projRig and projRig.Parent then projRig.CFrame = proj.CFrame end
 		if nearest and (nearest.body.Position - newPos).Magnitude <= hitRadius then
 			detonate(newPos)
 		elseif flown >= maxFlight then
@@ -291,8 +319,18 @@ function runSteps(steps: { any }, baseCtx: any, surface: string)
 		if stepSurface ~= surface then continue end
 		if type(step.when) == "function" and not step.when(baseCtx.act) then continue end
 		local ctx = setmetatable({ step = step }, { __index = baseCtx })
-		local ok, err = pcall(spec.run, ctx)
-		if not ok then warn(string.format("[Runtime] primitive %q errored: %s", tostring(step.prim), tostring(err))) end
+		local function runOne()
+			local ok, err = pcall(spec.run, ctx)
+			if not ok then warn(string.format("[Runtime] primitive %q errored: %s", tostring(step.prim), tostring(err))) end
+		end
+		-- Optional wind-up: a step.delay defers this step on its own surface (server or
+		-- client), so a cast can telegraph — e.g. throw the ball when the arm reaches release.
+		local d = tonumber(step.delay)
+		if d and d > 0 then
+			task.delay(d, runOne)
+		else
+			runOne()
+		end
 	end
 end
 

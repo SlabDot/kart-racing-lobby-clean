@@ -94,6 +94,9 @@ local accumulator = 0
 local waypointsByLayer: { [string]: { Vector3 } } = {}
 local nodePathByLayer: { [string]: RoadPath.Path } = {}
 local fallYByLayer: { [string]: number } = {}
+-- Per-layer "the race is live" gate for bot ability casts: true from release() (GO) until the race ends
+-- (stopCasting). Bots keep driving/posing for the podium, but stop casting the instant the race is over.
+local castLiveByLayer: { [string]: boolean } = {}
 local castAbilities: { string } = {}
 local ownerCounter = 0
 local stopIfEmpty: () -> () -- forward decl: the Heartbeat (defined below) prunes + calls it
@@ -505,7 +508,7 @@ local function ensureRunning()
 			end
 		end
 		for _, b in bots do
-			if not b.locked and b.abilityId and now >= b.nextCast then
+			if not b.locked and castLiveByLayer[b.layer] and b.abilityId and now >= b.nextCast then
 				-- Respect the ability's real cooldown (CAST_EVERY is just a floor), so bots don't spam
 				-- abilities with effectively no cooldown.
 				local cfg = AbilityConfigs.get(b.abilityId)
@@ -532,6 +535,7 @@ function BotDriver.spawnMatch(layer: string, count: number, base: CFrame, checkp
 	local perp = Vector3.new(-heading.Z, 0, heading.X)
 
 	ensureRunning() -- start the loop first so bots drive the moment each one appears
+	castLiveByLayer[layer] = true -- isolation match: these bots race + cast immediately (no GO gate)
 	-- Spread spawns across frames: a full grid spawned in one synchronous loop hitches when the match
 	-- starts ("goes to the bots"). Each SpawnBotKart clones a rig, so a few per frame keeps it smooth.
 	task.spawn(function()
@@ -600,6 +604,7 @@ function BotDriver.release(layer: string)
 	-- The race truly starts at GO (release), not when the locked grid was built. Push the first
 	-- cast STARTUP_GRACE seconds past now so bots aren't flinging abilities the instant the lights go.
 	local castFloor = os.clock() + STARTUP_GRACE
+	castLiveByLayer[layer] = true
 	for _, b in bots do
 		if b.layer == layer then
 			b.locked = false
@@ -607,6 +612,12 @@ function BotDriver.release(layer: string)
 			b.nextCast = math.max(b.nextCast, castFloor)
 		end
 	end
+end
+
+-- Race over: bots stop casting abilities at once (they keep driving/posing so the podium can pose the
+-- winners) — call this when the race ends, before the PostRace showcase.
+function BotDriver.stopCasting(layer: string)
+	castLiveByLayer[layer] = nil
 end
 
 -- Training test DUMMIES: permanently-locked bots that hold a HOME pose. A locked bot already runs
@@ -725,6 +736,7 @@ function BotDriver.clearLayer(layer: string)
 	waypointsByLayer[layer] = nil
 	nodePathByLayer[layer] = nil
 	fallYByLayer[layer] = nil
+	castLiveByLayer[layer] = nil
 	stopIfEmpty()
 end
 
@@ -740,6 +752,7 @@ function BotDriver.clearAll()
 	table.clear(waypointsByLayer)
 	table.clear(nodePathByLayer)
 	table.clear(fallYByLayer)
+	table.clear(castLiveByLayer)
 	accumulator = 0
 end
 

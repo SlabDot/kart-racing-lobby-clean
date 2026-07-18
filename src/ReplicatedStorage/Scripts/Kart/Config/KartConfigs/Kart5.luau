@@ -15,4 +15,12 @@ cfg.Name = "Kart 5"
 cfg.Description = "Kart 5."
 cfg.Icon = "🚀"
 cfg.Rarity = "Epic"
+
+-- Voice: exotic Lamborghini. Falls back to the shared engine until authored.
+cfg.Sounds = {
+	EngineIdle = "Kart5 EngineIdle", -- exotic V10/V12 idle
+	EngineDrive = "Kart5 EngineDrive", -- high-RPM Lamborghini scream
+	EngineReverse = "Kart5 EngineReverse", -- quiet reverse gear + exotic engine
+	BoostPop = "Kart5 BoostPop", -- sharp exhaust crackle + aggressive backfire
+}
 return cfg

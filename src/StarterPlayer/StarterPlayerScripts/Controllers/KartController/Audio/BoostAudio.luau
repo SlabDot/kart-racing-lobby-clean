@@ -31,15 +31,19 @@ local KICK_V2_SUFFIX = " v2" -- layered on top: "Turbo 1 v2" etc. (fuller NOS fw
 local LOOP_MAX_VOLUME = 0.45
 local KICK_VOLUME = 0.55 -- primary (v1) kick
 local KICK_V2_VOLUME = 0.4 -- layered v2 kick, quieter so the stacked pair doesn't clip
+local POP_VOLUME = 0.5 -- per-kart exhaust crackle / backfire on boost (stats.Sounds.BoostPop)
 local VOLUME_TAU = 0.06
 
 local alpha = MathUtil.expAlpha
 
-function BoostAudio.attach(kartModel: Model, state: any, _stats: any): Handle
+function BoostAudio.attach(kartModel: Model, state: any, stats: any): Handle
 	local body = kartModel:FindFirstChild("Body") :: BasePart?
 	if not body then
 		return { detach = function() end }
 	end
+
+	local sounds = if typeof(stats) == "table" and typeof(stats.Sounds) == "table" then stats.Sounds else nil
+	local boostPopName = sounds and sounds.BoostPop
 
 	-- Sustained loop (optional — silent if absent).
 	local loop = SoundKit.get(LOOP_NAME)
@@ -77,6 +81,11 @@ function BoostAudio.attach(kartModel: Model, state: any, _stats: any): Handle
 		-- here; the NitroBoost ability plays its own Ignite + the loop below covers
 		-- the sustain.)
 		if boosting and not prevBoosting then
+			-- Per-kart exhaust pop fires on ANY boost (drift-nitro, panels, NitroBoost) —
+			-- the engine's signature crackle/backfire, layered over the turbo kick below.
+			if boostPopName then
+				SoundKit.play(boostPopName, body, POP_VOLUME)
+			end
 			if lastTier > 0 then
 				local tier = math.clamp(lastTier, 1, 3)
 				-- Layer v1 + v2 of this tier's kick for a fuller fwoosh+backfire. Each is

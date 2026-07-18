@@ -27,6 +27,8 @@ local Utilities = Shared:WaitForChild("Utilities")
 local Kart = Shared:WaitForChild("Kart")
 local Types = require(Kart:WaitForChild("Types"))
 local ModuleUtils = require(Utilities:WaitForChild("ModuleUtils"))
+local DriverActionRegistry = require(Shared:WaitForChild("DriverActionRegistry"))
+local DriverActionConfig = require(ReplicatedStorage:WaitForChild("Config"):WaitForChild("DriverActionConfig"))
 
 local DriverAnimator = {}
 
@@ -54,6 +56,11 @@ local MOVING_FULL_SPEED = 26
 local BRAKE_MIN_SPEED = 4
 
 local FADE = 0.18 -- default crossfade for layer swaps
+
+-- Ability arm-overlay tracks (SlimeThrow, …) sit ABOVE the base ladder (Idle/Movement/Action)
+-- so the throw wins on the arm joints it keys while the lower body keeps steering.
+local OVERLAY_PRIORITY = Enum.AnimationPriority.Action4
+local OVERLAY_FADE = 0.12
 
 export type Handle = { detach: () -> () }
 
@@ -139,6 +146,8 @@ function DriverAnimator.attach(
 		return noop
 	end
 
+	local gripStyle = DriverActionConfig.gripStyleFor(kartId)
+
 	local function clip(name: string): Animation?
 		local a = pack:FindFirstChild(name)
 		return (a and a:IsA("Animation")) and a or nil
@@ -154,6 +163,8 @@ function DriverAnimator.attach(
 	-- Tracks are rebuilt whenever the driver's Animator (re)appears (respawn).
 	local idle: AnimationTrack?, moving: AnimationTrack? = nil, nil
 	local steerL: Triplet?, steerR: Triplet?, brake: Triplet? = nil, nil, nil
+	-- Ability arm overlays keyed by action name (e.g. "SlimeThrow"), reloaded per Animator.
+	local overlays: { [string]: AnimationTrack } = {}
 	local loaded = false
 	-- The Root Motor6D (HumanoidRootPart -> LowerTorso). These animations carry
 	-- root motion, which would slide the welded driver around the seat; we pin this
@@ -185,6 +196,22 @@ function DriverAnimator.attach(
 		-- Base layer always playing; blended by speed each frame.
 		if idle then idle:Play(0); idle:AdjustWeight(1, 0) end
 		if moving then moving:Play(0); moving:AdjustWeight(0.001, 0) end
+
+		-- Ability arm overlays for this kart's grip style. Loaded from raw ids (not the
+		-- pack) at OVERLAY_PRIORITY so they ride over the steering pose; not played until
+		-- triggered via playAction.
+		overlays = {}
+		for action in DriverActionConfig.Actions do
+			local id = DriverActionConfig.animIdFor(kartId, action)
+			if id then
+				local anim = Instance.new("Animation")
+				anim.AnimationId = id
+				local t = animator:LoadAnimation(anim)
+				t.Priority = OVERLAY_PRIORITY
+				t.Looped = false
+				overlays[action] = t
+			end
+		end
 		loaded = true
 	end
 
@@ -196,6 +223,8 @@ function DriverAnimator.attach(
 		if steerL then steerL.exit() end
 		if steerR then steerR.exit() end
 		if brake then brake.exit() end
+		for _, t in overlays do t:Stop(0) end
+		overlays = {}
 		idle, moving, steerL, steerR, brake = nil, nil, nil, nil, nil
 		rootMotor = nil
 	end
@@ -245,6 +274,19 @@ function DriverAnimator.attach(
 			unload()
 		end
 	end))
+
+	-- Ability arm overlay trigger (caster-only; called via DriverActionRegistry). Replays
+	-- from the top so a re-cast restarts the throw. Silent no-op if this action has no clip
+	-- for the kart's grip style, or the driver anims are off / not loaded.
+	local function playAction(action: string)
+		if not alive or not enabled or not loaded then return end
+		local t = overlays[action]
+		if t then
+			t:Stop(0)
+			t:Play(OVERLAY_FADE)
+		end
+	end
+	DriverActionRegistry.bind(playAction)
 
 	-- Per-frame state machine.
 	trove:Connect(RunService.Heartbeat, function()
@@ -332,6 +374,7 @@ function DriverAnimator.attach(
 		detach = function()
 			if not alive then return end
 			alive = false
+			DriverActionRegistry.unbind(playAction)
 			unload()
 			trove:Clean()
 		end,

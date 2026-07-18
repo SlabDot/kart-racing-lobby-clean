@@ -10,6 +10,15 @@ return {
 	Icon = "🏎️",
 	Rarity = "Common",
 
+	-- Baseline engine voice. Names resolve from SoundLibrary/Karts/Default; each ships
+	-- pointing at the shared engine default, so an unauthored kart never goes silent.
+	Sounds = {
+		EngineIdle = "Default EngineIdle",
+		EngineDrive = "Default EngineDrive",
+		EngineReverse = "Default EngineReverse",
+		BoostPop = "Default BoostPop",
+	},
+
 	BaseTopSpeed = 138,
 	-- NOTE: BaseAccel is the MID reference for the throttle curve (Integrator
 	-- ACCEL_LAUNCH_MULT/ACCEL_TOP_MULT): effective accel is ~1.6x off the line and

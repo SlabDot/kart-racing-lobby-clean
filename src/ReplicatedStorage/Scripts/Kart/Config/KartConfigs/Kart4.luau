@@ -15,4 +15,12 @@ cfg.Name = "Kart 4"
 cfg.Description = "Kart 4."
 cfg.Icon = "🏁"
 cfg.Rarity = "Rare"
+
+-- Voice: big V8 truck. Falls back to the shared engine until authored.
+cfg.Sounds = {
+	EngineIdle = "Kart4 EngineIdle", -- deep V8 truck idle
+	EngineDrive = "Kart4 EngineDrive", -- powerful V8 truck accel
+	EngineReverse = "Kart4 EngineReverse", -- truck reverse beeper + V8 idle
+	BoostPop = "Kart4 BoostPop", -- loud exhaust pop + supercharger/turbo whoosh
+}
 return cfg

@@ -513,6 +513,7 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 				end
 			end
 			racing = false
+			BotDriver.stopCasting(id) -- race over: bots stop firing abilities (they still pose for the podium)
 			lap.stop()
 
 			local results = lap.results()

@@ -74,6 +74,67 @@ function VFX.playSound(parent: Instance, soundId: string, volume: number)
 	Debris:AddItem(s, 5)
 end
 
+-- ── Authored VFX rigs ────────────────────────────────────────────────────────
+-- A "rig" is a BasePart whose ParticleEmitters/Trails/Beams ship Enabled=false with
+-- EmitCount/EmitDelay/EmitDuration attributes (the standard VFX-pack convention). It has
+-- to be TRIGGERED, not just cloned. spawnRig clones + places one; emitBurst fires the
+-- one-shot particles; setTrails toggles the ribbons; playRig does the lot + auto-cleans.
+
+-- Clone a rig template, make it inert, place it, parent it. Does NOT play — caller triggers.
+function VFX.spawnRig(template: BasePart, cframe: CFrame, parent: Instance?): BasePart
+	local rig = template:Clone()
+	rig.Anchored = true
+	rig.CanCollide = false
+	rig.CanQuery = false
+	rig.CanTouch = false
+	rig.CFrame = cframe
+	rig.Parent = parent or MatchScene.localVfxParent()
+	return rig
+end
+
+-- Fire every ParticleEmitter once, honoring its EmitDelay/EmitDuration/EmitCount attrs.
+-- Returns the longest time (delay + duration + particle lifetime) so the caller can time
+-- cleanup.
+function VFX.emitBurst(rig: Instance): number
+	local maxLife = 0
+	for _, d in rig:GetDescendants() do
+		if d:IsA("ParticleEmitter") then
+			local delay = tonumber(d:GetAttribute("EmitDelay")) or 0
+			local dur = tonumber(d:GetAttribute("EmitDuration")) or 0
+			local count = tonumber(d:GetAttribute("EmitCount")) or 15
+			maxLife = math.max(maxLife, delay + dur + d.Lifetime.Max)
+			task.delay(delay, function()
+				if not d.Parent then return end
+				if dur > 0 then
+					d.Enabled = true
+					task.delay(dur, function() if d.Parent then d.Enabled = false end end)
+				end
+				pcall(function() d:Emit(count) end)
+			end)
+		end
+	end
+	return maxLife
+end
+
+-- Toggle every Trail / Beam in the rig (the ribbons that ride a moving projectile).
+function VFX.setTrails(rig: Instance, enabled: boolean)
+	for _, d in rig:GetDescendants() do
+		if d:IsA("Trail") or d:IsA("Beam") then
+			d.Enabled = enabled
+		end
+	end
+end
+
+-- Stationary one-shot: spawn a rig at cframe, fire it (particles + a trail pulse), auto-clean.
+function VFX.playRig(template: BasePart, cframe: CFrame, parent: Instance?): BasePart
+	local rig = VFX.spawnRig(template, cframe, parent)
+	local life = VFX.emitBurst(rig)
+	VFX.setTrails(rig, true)
+	task.delay(0.35, function() VFX.setTrails(rig, false) end)
+	Debris:AddItem(rig, math.max(life, 0.5) + 0.75)
+	return rig
+end
+
 -- Use on non-activator karts only (calling on the local kart fights the integrator).
 function VFX.knockbackTween(body: BasePart, direction: Vector3, out: number, up: number, outDuration: number, returnDuration: number)
 	local origCF = body.CFrame

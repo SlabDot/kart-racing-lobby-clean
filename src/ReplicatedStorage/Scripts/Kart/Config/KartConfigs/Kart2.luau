@@ -15,4 +15,14 @@ cfg.Name = "Kart 2"
 cfg.Description = "Kart 2."
 cfg.Icon = "⛳"
 cfg.Rarity = "Common"
+
+-- Voice: anti-gravity hovercraft — electric/sci-fi, no combustion. AmbientLoop is the
+-- always-on levitation hum. Falls back to the shared engine until authored.
+cfg.Sounds = {
+	EngineIdle = "Kart2 HoverIdle", -- soft anti-gravity hum
+	EngineDrive = "Kart2 HoverDrive", -- rising electric turbine + energy whine
+	EngineReverse = "Kart2 HoverReverse", -- descending electric hum + reverse beeps
+	AmbientLoop = "Kart2 HoverLoop", -- continuous magnetic levitation hum
+	BoostPop = "Kart2 BoostPop", -- energy burst + plasma discharge + sci-fi whoosh
+}
 return cfg
