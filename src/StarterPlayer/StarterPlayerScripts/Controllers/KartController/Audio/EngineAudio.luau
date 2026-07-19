@@ -83,6 +83,9 @@ local REVERSE_MAX_PITCH = 1.3
 local SKID_MAX_VOLUME = 0.5
 local MIN_SKID_SPEED_FRAC = 0.1 -- need some motion for the skid to sound
 
+-- ── Ambient bed (per-kart continuous loop: hover hum / siren) ────────────────
+local AMBIENT_VOLUME = 0.25 -- fixed; always on while the kart is driven
+
 -- ── Smoothing ───────────────────────────────────────────────────────────────
 local VOLUME_TAU = 0.08 -- volume smoothing time-constant (s)
 local PITCH_TAU = 0.05 -- pitch smoothing — also softens the gear-shift snap into a quick blip
@@ -107,8 +110,11 @@ local HOP_MIN_UP_VEL = 18 -- only a real upward launch hops, not rolling off a l
 
 local alpha = MathUtil.expAlpha
 
-local function makeLoop(name: string, body: BasePart): Sound?
-	local s = SoundKit.get(name)
+-- Resolve the per-kart sound name first, the shared default second, so a kart with no
+-- override — or one whose per-kart sound isn't authored yet — falls back to the current
+-- engine instead of going silent.
+local function makeLoop(perKart: string?, default: string?, body: BasePart): Sound?
+	local s = (if perKart then SoundKit.get(perKart) else nil) or (if default then SoundKit.get(default) else nil)
 	if not s then
 		return nil
 	end
@@ -136,13 +142,20 @@ function EngineAudio.attach(kartModel: Model, state: any, stats: any): Handle
 		return { detach = function() end }
 	end
 
-	local idle = makeLoop(IDLE_NAME, body)
-	local drive = makeLoop(DRIVE_NAME, body)
-	local redline = makeLoop(REDLINE_NAME, body)
-	local air = makeLoop(AIR_NAME, body)
-	local reverse = makeLoop(REVERSE_NAME, body)
-	local skid = makeLoop(SKID_NAME, body)
-	if not (idle or drive or redline or air or reverse or skid) then
+	local sounds = if typeof(stats.Sounds) == "table" then stats.Sounds else nil
+	local idle = makeLoop(sounds and sounds.EngineIdle, IDLE_NAME, body)
+	local drive = makeLoop(sounds and sounds.EngineDrive, DRIVE_NAME, body)
+	local redline = makeLoop(nil, REDLINE_NAME, body)
+	local air = makeLoop(nil, AIR_NAME, body)
+	local reverse = makeLoop(sounds and sounds.EngineReverse, REVERSE_NAME, body)
+	local skid = makeLoop(nil, SKID_NAME, body)
+	-- Always-on ambient bed (hover hum / siren). No shared default, so silent unless the
+	-- kart names one; fixed volume, no RPM modulation.
+	local ambient = makeLoop(sounds and sounds.AmbientLoop, nil, body)
+	if ambient then
+		ambient.Volume = AMBIENT_VOLUME
+	end
+	if not (idle or drive or redline or air or reverse or skid or ambient) then
 		-- Nothing authored in the library yet — nothing to drive.
 		return { detach = function() end }
 	end
@@ -314,6 +327,7 @@ function EngineAudio.attach(kartModel: Model, state: any, stats: any): Handle
 		if air then air:Destroy() end
 		if reverse then reverse:Destroy() end
 		if skid then skid:Destroy() end
+		if ambient then ambient:Destroy() end
 	end
 
 	return { detach = detach }

@@ -15,4 +15,13 @@ cfg.Name = "Kart 1"
 cfg.Description = "Kart 1."
 cfg.Icon = "🏎️"
 cfg.Rarity = "Common"
+
+-- Voice: off-road ATV / dirt bike. Names resolve from the SoundLibrary; each falls
+-- back to the shared engine (see AbilityAssetManager/SoundManifest) until authored.
+cfg.Sounds = {
+	EngineIdle = "Kart1 EngineIdle", -- low-RPM 2-cylinder / ATV idle
+	EngineDrive = "Kart1 EngineDrive", -- aggressive off-road, dirt-bike influence
+	EngineReverse = "Kart1 EngineReverse", -- reverse beep + rough idle
+	BoostPop = "Kart1 BoostPop", -- short exhaust backfire + turbo whoosh
+}
 return cfg

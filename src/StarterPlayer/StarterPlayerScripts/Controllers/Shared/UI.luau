@@ -33,13 +33,26 @@ UI.Huds = {
 	LobbyHUD = "lobby",
 	LobbyInfoHud = "lobby",
 	CurrencyHUD = "lobby", -- the Volts pill; chrome, so it hides once a match/vote/spectate starts
-	ShopUI = "lobby",
-	-- KartUI is the garage (CarFrame) — fully owned by KartShowcaseController, which enables it on
+	-- Container: the lobby panels (ShopPanel / BackpackPanel / QuestsPanel / SettingsPanel) plus the
+	-- lobby chrome all live in this one ScreenGui as Frames — each drives its own Visible, so the
+	-- ScreenGui only has to follow the context. It must NOT be plain "lobby": MenuManager raises the
+	-- `modal` context when a panel opens, which is exactly what hides the chrome above — and that
+	-- would take the container, and the open panel with it, down too. `keep` survives modal and
+	-- nothing else, so a match/vote/spectate still blanks the whole thing.
+	-- Not "manual" either: that only ever forces OFF (nil once the context clears) and nothing sets
+	-- Enabled = true on it any more, so the lobby would stay dark after the first match.
+	LobbyUI = { keep = { modal = true } },
+	-- KartsGarage is the garage (2D design) — fully owned by KartShowcaseController, which enables it on
 	-- Open and disables it on Close. It must NOT be chrome, or the showcase context would hide itself.
-	PlayMenu = "lobby", -- the PLAY dock + party strip
-	MatchmakeSearch = "lobby", -- the "Searching for players" banner
+	-- The PLAY button + party dock + matchmaking popup used to live in their own PlayMenu ScreenGui;
+	-- they're now merged into LobbyHUD (chrome above), so there's no separate entry to manage.
 	PlayerListUI = "lobby", -- the in-server player avatar strip
-	-- The Exit-Training toggle survives the training context but hides everywhere else.
+	-- Settings is a TopbarPlus icon in the real Roblox topbar now (not managed here).
+	-- Both sit in the left column. The Go-to/Exit-Training button stays up in the lobby AND during
+	-- training; the daily-task strip is lobby-only, so it clears out once training starts.
+	-- TrainingButtonController owns which button variant (full Action / phone ActionCompact) shows + its
+	-- label; this policy owns the container's presence.
+	TasksFrame = "lobby",
 	TrainingButton = { keep = { training = true } },
 	-- Legacy authored spectate HUD (the MatchOnly Race/SpectateController's): only while spectating,
 	-- so it can't sit orphaned in the lobby where its controller never loads.
@@ -54,6 +67,26 @@ UI.Huds = {
 	PlayerProfileUI = "manual",
 }
 
+-- CONTAINERS — a merged ScreenGui whose top-level Frames are the real HUDs/panels. StarterGui used to
+-- carry one ScreenGui per HUD (30+ of them); now related ones share a container and each is a Frame
+-- named exactly as its old ScreenGui was, so UI.get/wait and the UI.Huds keys above are unchanged —
+-- they just resolve to a Frame, and we drive Visible instead of Enabled.
+-- Listing a ScreenGui here means "the units to reason about are my children, not me": an exclusive
+-- context hides those Frames individually rather than blanking the whole container (Scoreboard has to
+-- survive `spectate` while the rest of the match HUD hides).
+-- StarterGui is six ScreenGuis now, by z-band: LobbyUI(12) MatchUI(30) SharedUI(35) ModalUI(41)
+-- DebugUI(100), plus KartsGarage (the garage — it stays standalone because it's visible DURING its own
+-- `showcase` context, while everything "lobby" hides).
+-- These MUST be listed or an exclusive context blanks the whole container: `spectate` whitelists
+-- Scoreboard/SpectateUI, which are Frames inside MatchUI.
+UI.Containers = {
+	LobbyUI = true,
+	MatchUI = true,
+	SharedUI = true,
+	ModalUI = true,
+	DebugUI = true,
+}
+
 local FOLDER_NAMES = { Lobby = true, Training = true, Match = true, Spectate = true, Shared = true }
 
 -- An EXCLUSIVE context blanks the screen down to a whitelist: while it's active EVERY other ScreenGui
@@ -66,11 +99,15 @@ local EXCLUSIVE = {
 	-- Training ability picker: a clean modal — hide all other UI (kart HUD, training chrome, mobile
 	-- controls) behind the selector + its backdrop until it's closed. MatchBackdrop is the scrim.
 	abilityPick = { SelectorUI = true, MatchBackdrop = true },
+	-- Race over (PostRace): blank the whole screen down to the end screen — the victory banner cinematic,
+	-- the WinStats card, and the PostMatchBar (rematch + leave). Everything else (kart HUD, mobile
+	-- controls, chrome) hides until the player rematches or leaves. Set by RematchBarController.
+	results = { WinnerShowcase = true, WinStats = true, PostMatchBar = true },
 }
 
 local pg: Instance? = nil
 local activeContexts: { [string]: boolean } = {}
-local exclusiveHidden: { [ScreenGui]: boolean } = {} -- ScreenGuis we force-hid for an exclusive context
+local exclusiveHidden: { [Instance]: boolean } = {} -- nodes (ScreenGui or Frame) we force-hid for an exclusive context
 local initialized = false
 
 local function gui(): Instance?
@@ -104,6 +141,24 @@ function UI.wait(name: string, timeout: number?): Instance?
 end
 
 -- VISIBILITY ----------------------------------------------------------------
+
+-- A managed node is a whole ScreenGui or a Frame inside a container; the two spell "show" differently.
+local function setShown(node: Instance, on: boolean)
+	if node:IsA("ScreenGui") then
+		(node :: ScreenGui).Enabled = on
+	elseif node:IsA("GuiObject") then
+		(node :: GuiObject).Visible = on
+	end
+end
+
+local function isShown(node: Instance): boolean
+	if node:IsA("ScreenGui") then
+		return (node :: ScreenGui).Enabled
+	elseif node:IsA("GuiObject") then
+		return (node :: GuiObject).Visible
+	end
+	return false
+end
 
 local function anyActive(): boolean
 	return next(activeContexts) ~= nil
@@ -147,8 +202,29 @@ local function exclusiveWhitelist(): { [string]: boolean }?
 	return nil
 end
 
--- While an exclusive context is active, hide every ScreenGui not on its whitelist (remembering the
--- ones we hid); once it clears, re-enable exactly those. Runs after the per-HUD policy pass.
+-- The units an exclusive context reasons about: a container contributes its top-level Frames (each is
+-- a real HUD), every other ScreenGui contributes itself. Blanking a whole container would take the
+-- whitelisted Frames inside it down too.
+local function exclusiveNodes(g: Instance): { Instance }
+	local out: { Instance } = {}
+	for _, s in g:GetDescendants() do
+		if s:IsA("ScreenGui") then
+			if UI.Containers[s.Name] then
+				for _, child in s:GetChildren() do
+					if child:IsA("GuiObject") then
+						table.insert(out, child)
+					end
+				end
+			else
+				table.insert(out, s)
+			end
+		end
+	end
+	return out
+end
+
+-- While an exclusive context is active, hide every node not on its whitelist (remembering the ones we
+-- hid); once it clears, restore exactly those. Runs after the per-HUD policy pass.
 local function applyExclusive()
 	local g = gui()
 	if not g then
@@ -156,18 +232,18 @@ local function applyExclusive()
 	end
 	local wl = exclusiveWhitelist()
 	if wl then
-		for _, s in g:GetDescendants() do
-			if s:IsA("ScreenGui") and not wl[s.Name] and s.Enabled then
-				exclusiveHidden[s] = true
-				s.Enabled = false
+		for _, node in exclusiveNodes(g) do
+			if not wl[node.Name] and isShown(node) then
+				exclusiveHidden[node] = true
+				setShown(node, false)
 			end
 		end
 	else
-		for s in exclusiveHidden do
-			if s.Parent then
-				s.Enabled = true
+		for node in exclusiveHidden do
+			if node.Parent then
+				setShown(node, true)
 			end
-			exclusiveHidden[s] = nil
+			exclusiveHidden[node] = nil
 		end
 	end
 end
@@ -178,11 +254,12 @@ local function applyHuds()
 		return
 	end
 	for name, policy in UI.Huds do
+		-- Resolves a ScreenGui or, once merged, the same-named Frame inside a container.
 		local s = g:FindFirstChild(name, true)
-		if s and s:IsA("ScreenGui") then
-			local enabled = visibleUnder(policy)
-			if enabled ~= nil then
-				s.Enabled = enabled
+		if s and (s:IsA("ScreenGui") or s:IsA("GuiObject")) then
+			local shown = visibleUnder(policy)
+			if shown ~= nil then
+				setShown(s, shown)
 			end
 		end
 	end
@@ -204,6 +281,13 @@ function UI.register(name: string, policy: any)
 	applyHuds()
 end
 
+-- Re-assert every managed HUD's policy against the current contexts. `setContext` already does this
+-- when a context flips, but call this to correct drift with no context change — e.g. a lobby HUD left
+-- disabled in Studio should snap back on the next zone event rather than staying dark at runtime.
+function UI.apply()
+	applyHuds()
+end
+
 -- LAYOUT (flatten) ----------------------------------------------------------
 
 local function hoist(child: Instance)
@@ -213,9 +297,9 @@ local function hoist(child: Instance)
 		-- A managed screen that (re)appears — e.g. ResetOnSpawn re-copies it into its folder — must
 		-- take its POLICY visibility, not whatever Enabled it was authored with, or it can leak.
 		if UI.Huds[child.Name] ~= nil then
-			local enabled = visibleUnder(UI.Huds[child.Name])
-			if enabled ~= nil then
-				(child :: ScreenGui).Enabled = enabled
+			local shown = visibleUnder(UI.Huds[child.Name])
+			if shown ~= nil then
+				setShown(child, shown)
 			end
 		end
 	end

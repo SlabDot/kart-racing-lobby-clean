@@ -14,12 +14,10 @@ local Import = require(script:FindFirstAncestor("Controllers").Shared.Import)
 local AbilityConfigs = Import("Scripts/Abilities")
 local Types = Import("Scripts/Kart/Types")
 local DataController = Import("DataController")
-local SlotConfig = Import("Scripts/Abilities/Util/AbilitySlotConfig")
+local Keybinds = Import("Keybinds")
+local KeybindConfig = Import("Config/KeybindConfig")
 local SlotState = require(script.Parent:WaitForChild("AbilitySlotState"))
 
--- 3-slot loadout keys. ABILITY_KEYS[i] fires EquippedAbilities[i].
--- Full bind list (Q/E/R/F/C/V/...); only the first SlotState.get() are live.
-local ABILITY_KEYS = SlotConfig.KEYS
 -- Held while activating for an ability's "charged" variant. LeftShift is drift.
 local ABILITY_MODIFIER_KEY = Enum.KeyCode.LeftAlt
 
@@ -106,10 +104,8 @@ function AbilityClient.attach(state: Types.KartState): Handle
 
 	table.insert(conns, UserInputService.InputBegan:Connect(function(input, gameProcessed)
 		if gameProcessed then return end
-		local active = SlotState.get()
-		for slot, key in ABILITY_KEYS do
-			if slot > active then break end
-			if input.KeyCode == key then
+		for slot = 1, SlotState.get() do
+			if Keybinds.matches(KeybindConfig.abilityAction(slot), input) then
 				requestActivate(slot)
 				break
 			end

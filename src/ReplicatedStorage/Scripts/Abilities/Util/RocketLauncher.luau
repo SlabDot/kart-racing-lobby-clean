@@ -117,14 +117,18 @@ local CONFIG = {
 	-- "Animations" folder holding Spawn/Shoot/ShootEnd Animation instances (published
 	-- ids); a blank/absent id just skips that beat. RigName is the legacy single rig.
 	GunnersFolder = "RocketGunners",
-	DefaultRigName = "Kart",
+	DefaultRigName = "Kart5", -- karts without their own gunner rig use Kart5's (fully animated)
 	AnimSpawn = "Spawn",
 	AnimShoot = "Shoot",
 	AnimShootEnd = "ShootEnd",
+	-- The Spawn clip ends with a looping IDLE baked into its tail (not a separate clip): after
+	-- the mount-up, loop just this final stretch as the between-shots idle.
+	SpawnIdleTailSec = 1.0,
 
 	-- After the last rocket the gunner plays ShootEnd, then bails off the kart partway
 	-- through, ragdolls, and despawns.
-	BailAtFrac = 0.65, -- fraction of ShootEnd elapsed before the gunner leaves the seat
+	BailAtFrac = 1.0, -- fraction of ShootEnd elapsed before the gunner leaves the seat + ragdolls
+	-- (1.0 = let ShootEnd play out fully, THEN go ragdoll — not mid-animation)
 	BailUpStudsSec = 38, -- upward hop as it bails
 	BailOutStudsSec = 20, -- outward shove off the seat (behind the kart)
 	RagdollLingerSec = 2.5, -- ragdoll flops this long before despawn
@@ -137,6 +141,11 @@ local CONFIG = {
 	AmmoYawOffsetDeg = -90, -- spin the Ammo model if its nose isn't its -Z (90/-90 = sideways fix, 180 = backwards)
 	LoadedAmmoExtraYawDeg = -90, -- EXTRA yaw for the rocket sitting loaded in the muzzle (on top of AmmoYawOffsetDeg)
 	LauncherModelPath = "Models/Rocket Launcher", -- (reference; the rig holds it)
+	-- Unified gunner (R15 body with its Rocket Launcher + Ammo welded in) at AbilityAssets/
+	-- Rocket/Models/KartRPG. Spawned in preference to the per-kart RocketGunners rigs; because
+	-- it carries its own launcher (RocketAmmoSpawn muzzle) + loaded Ammo, the shoulder bolt-on
+	-- and the duplicate loaded-rocket are both skipped.
+	GunnerModelPath = "Models/KartRPG",
 	AmmoSpawnAttach = "RocketAmmoSpawn", -- muzzle: attachment in the rig/launcher
 	LaunchVfxAttach = "RocketLaunchVfx", -- launch flame: attachment in the Ammo model
 	-- Launcher backblast: on fire, the launcher's own RocketLaunchVfx (rear blast,
@@ -174,6 +183,15 @@ local MISSILE_OPTS = {
 -- <DefaultRigName> fallback, then the legacy Assets/Rigs/<RigName>. Returns nil if none
 -- are authored yet (caller falls back to the procedural rig).
 local function loadRig(kartId: string?): Model?
+	-- Preferred: the unified KartRPG gunner (carries its own launcher + loaded ammo). Used for
+	-- every kart; Assets.get already returns a clone.
+	local unified = Assets.get("Rocket", CONFIG.GunnerModelPath)
+	if unified and unified:IsA("Model") then
+		return unified :: Model
+	end
+	if unified then unified:Destroy() end
+
+	-- Legacy fallback: per-kart RocketGunners rigs, then the default, then Rigs/RocketRig.
 	local assets = ReplicatedStorage:FindFirstChild("Assets")
 	local rigs = assets and assets:FindFirstChild("Rigs")
 	if not rigs then return nil end
@@ -651,6 +669,12 @@ local SESSION_ATTR = "Rocket_Session"
 -- Spawn a visible rocket loaded in the muzzle so the gun reads as "armed" between
 -- shots. Welded to the muzzle part; firing destroys it and reloads. Returns the instance.
 local function makeLoadedRocket(rig: Model, body: BasePart): Instance?
+	-- KartRPG carries its own loaded rocket inside its launcher (Rocket Launcher/Ammo) — use
+	-- that instead of welding a duplicate into the muzzle.
+	local builtinLauncher = rig:FindFirstChild("Rocket Launcher")
+	if builtinLauncher and builtinLauncher:FindFirstChild("Ammo") then
+		return nil
+	end
 	local att = rig:FindFirstChild(CONFIG.AmmoSpawnAttach, true)
 	local placeCF: CFrame
 	local weldPart: BasePart?
@@ -863,6 +887,31 @@ end
 
 type RigAnim = { spawn: () -> (), shoot: () -> (), shootEnd: () -> number }
 
+-- Play the mount-up once, then loop ONLY the clip's final `tailSec` forever as the idle
+-- (the idle is baked into the Spawn tail, not a separate clip). Looping the whole clip would
+-- re-play the mount; freezing one frame would kill the idle motion — so we manually wrap the
+-- playhead back to the tail start each cycle, resetting a hair before the end so the
+-- non-looped track never auto-stops (which would drop the pose). Length streams in async,
+-- so poll for it. The loop exits when the track is stopped (shootEnd → bail → ragdoll).
+local function playThenLoopTail(track: AnimationTrack, fade: number, tailSec: number)
+	track.Looped = false
+	track:Play(fade)
+	task.spawn(function()
+		while track.IsPlaying and track.Length <= 0 do
+			task.wait()
+		end
+		local len = track.Length
+		if len <= 0 then return end
+		local loopStart = math.max(0, len - tailSec)
+		while track.IsPlaying do
+			if track.TimePosition >= len - 0.08 then
+				track.TimePosition = loopStart
+			end
+			task.wait()
+		end
+	end)
+end
+
 local function makeRigAnim(rig: Model): RigAnim
 	local animator = rigAnimator(rig)
 	local spawnT: AnimationTrack?, shootT: AnimationTrack?, endT: AnimationTrack?
@@ -870,10 +919,15 @@ local function makeRigAnim(rig: Model): RigAnim
 		spawnT = loadClip(animator, rig, CONFIG.AnimSpawn)
 		shootT = loadClip(animator, rig, CONFIG.AnimShoot)
 		endT = loadClip(animator, rig, CONFIG.AnimShootEnd)
+		-- Spawn holds the aim pose UNDER the shots (lower priority); Shoot/ShootEnd play over
+		-- it and are one-shots that reveal the held aim pose again when they finish.
+		if spawnT then spawnT.Priority = Enum.AnimationPriority.Idle end
+		if shootT then shootT.Priority = Enum.AnimationPriority.Action; shootT.Looped = false end
+		if endT then endT.Priority = Enum.AnimationPriority.Action; endT.Looped = false end
 	end
 	return {
 		spawn = function()
-			if spawnT then spawnT:Play(0.1) end
+			if spawnT then playThenLoopTail(spawnT, 0.1, CONFIG.SpawnIdleTailSec) end
 		end,
 		shoot = function()
 			if shootT then

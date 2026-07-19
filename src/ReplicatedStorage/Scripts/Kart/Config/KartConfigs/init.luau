@@ -14,12 +14,26 @@
 
 local Tuning = require(script.Parent:WaitForChild("Tuning"))
 
+-- Per-kart engine SFX. Values are SoundLibrary names (see AbilityAssetManager/
+-- SoundManifest); each is optional and falls back to the shared engine default when
+-- unset OR when its sound isn't authored yet, so a kart never goes silent.
+export type KartSounds = {
+	EngineIdle: string?, -- low-RPM bed (default "Car Idle")
+	EngineDrive: string?, -- high-RPM tone (default "Drive Forward")
+	EngineReverse: string?, -- reverse gear (default "Reverse Engine")
+	BoostPop: string?, -- exhaust crackle / backfire one-shot on boost (no shared default)
+	-- Continuous loop played the whole time the kart is driven, at a fixed low volume
+	-- (Kart2 hover hum, Kart3 optional siren). No shared default — silent when unset.
+	AmbientLoop: string?,
+}
+
 export type PerKart = {
 	Id: string,
 	Name: string,
 	Description: string,
 	Icon: string,
 	Rarity: string?, -- display tier for shop/selector UI (defaults to "Common" if omitted)
+	Sounds: KartSounds?, -- per-kart engine voice; nil = the shared default engine
 
 	BaseTopSpeed: number,
 	BaseAccel: number,

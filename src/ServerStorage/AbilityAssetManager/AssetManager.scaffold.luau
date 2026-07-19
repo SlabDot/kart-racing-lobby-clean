@@ -31,6 +31,17 @@ local function ensureFolder(parent: Instance, name: string): Folder
 	return f
 end
 
+-- Walk / create a "A/B/C" folder chain under `root`; nil path returns `root` itself.
+local function ensureNestedFolder(root: Instance, path: string?): Instance
+	local parent: Instance = root
+	if path then
+		for seg in string.gmatch(path, "[^/]+") do
+			parent = ensureFolder(parent, seg)
+		end
+	end
+	return parent
+end
+
 -- ── public: stub one leaf ────────────────────────────────────────────────────
 
 -- Build an editable stub for `leafName` in category `category`.
@@ -157,13 +168,25 @@ function Scaffold.fillFromManifest(): { Instance }
 	end
 
 	-- Loose library under ReplicatedStorage.Sounds.SoundLibrary (froot is now the
-	-- top-level Assets folder, so froot.Parent is ReplicatedStorage).
+	-- top-level Assets folder, so froot.Parent is ReplicatedStorage). Entries may name a
+	-- `folder` ("Engine", "Karts/Kart1", …); a Sound already sitting flat (or in the wrong
+	-- folder) is MOVED into place rather than duplicated, so SoundKit's recursive
+	-- by-name lookup stays unambiguous.
 	local rs = froot.Parent
 	if rs and #SoundManifest.LIBRARY > 0 then
 		local sounds = ensureFolder(rs, "Sounds")
 		local lib = ensureFolder(sounds, "SoundLibrary")
 		for _, entry in SoundManifest.LIBRARY do
-			ensureSound(lib, entry.name, entry)
+			local target = ensureNestedFolder(lib, entry.folder)
+			local existing = lib:FindFirstChild(entry.name, true)
+			if existing and existing:IsA("Sound") then
+				if existing.Parent ~= target then existing.Parent = target end
+				Scaffold.applySound(existing, entry)
+				table.insert(touched, existing)
+			else
+				if existing then existing:Destroy() end -- a non-Sound squatting the name
+				ensureSound(target, entry.name, entry)
+			end
 		end
 	end
 

@@ -135,13 +135,13 @@ local function rebuild()
 end
 
 local function scheduleRefresh()
-	if refreshQueued or not (screen and screen.Enabled) then
+	if refreshQueued or not (screen and screen.Visible) then
 		return
 	end
 	refreshQueued = true
 	task.defer(function()
 		refreshQueued = false
-		if screen and screen.Enabled then
+		if screen and screen.Visible then
 			rebuild()
 		end
 	end)
@@ -172,24 +172,24 @@ function MatchListController.Open(): boolean
 		return false
 	end
 	rebuild()
-	screen.Enabled = true
+	screen.Visible = true
 	return true
 end
 
 function MatchListController.Close()
 	if screen then
-		screen.Enabled = false
+		screen.Visible = false
 	end
 end
 
 function MatchListController:Init()
-	local found = UI.wait("MatchSpecate", 10) :: ScreenGui?
+	local found = UI.wait("MatchSpecate", 10) :: Frame?
 	if not found then
-		warn("[MatchListController] StarterGui.MatchSpecate missing; match list disabled")
+		warn("[MatchListController] MatchUI.MatchSpecate missing; match list disabled")
 		return
 	end
 	screen = found
-	found.Enabled = false
+	found.Visible = false
 
 	content = pathTo(found, "Content")
 	if not content then

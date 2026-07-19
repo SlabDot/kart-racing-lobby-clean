@@ -203,6 +203,11 @@ function RemoteContactProvider.new(opts: Options): Provider
 		local nowClock = workspace:GetServerTimeNow()
 		local ownNoCollideUntil = kartModel:GetAttribute("Effect_NoCollide_Until")
 		local ownNoColActive = typeof(ownNoCollideUntil) == "number" and nowClock <= ownNoCollideUntil
+		-- A levitated kart (UFO tractor beam) floats well above the road, but kart-vs-kart contact is
+		-- resolved flat in XZ — so without this it still bumps grounded karts driving underneath it. Mark
+		-- either side's contact "not grounded" while lifted; KartContact's grounded gate then skips it.
+		local ownLevUntil = kartModel:GetAttribute("Effect_Levitate_Until")
+		local ownLevitating = typeof(ownLevUntil) == "number" and nowClock <= ownLevUntil
 		for _, probe in candidates do
 			local model = modelByProbe[probe]
 			local body = bodyByProbe[probe]
@@ -243,6 +248,8 @@ function RemoteContactProvider.new(opts: Options): Provider
 			local rHalfLength = rBBSize.X * 0.5
 			local rHalfWidth = rBBSize.Z * 0.5
 			local rCenterLocal = body.CFrame:ToObjectSpace(rBBCFrame).Position
+			local rLevUntil = model:GetAttribute("Effect_Levitate_Until")
+			local rLevitating = typeof(rLevUntil) == "number" and nowClock <= rLevUntil
 			local snapVelAttr = model:GetAttribute("SnapVelocity")
 			local rVelocity = if typeof(snapVelAttr) == "Vector3" then snapVelAttr else Vector3.zero
 			local snapPosAttr = model:GetAttribute("SnapPosition")
@@ -257,7 +264,7 @@ function RemoteContactProvider.new(opts: Options): Provider
 				yaw = rYaw,
 				velocity = rVelocity,
 				mass = KartConfigs.massOf(rKartId),
-				grounded = true,
+				grounded = not (ownLevitating or rLevitating),
 				halfLength = rHalfLength,
 				halfWidth = rHalfWidth,
 				centerLocal = rCenterLocal,

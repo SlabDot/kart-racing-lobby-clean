@@ -233,9 +233,9 @@ end
 -- PROFILE CARD --------------------------------------------------------------
 
 local function findCard(pg: Instance): boolean
-	cardGui = pg:WaitForChild("PlayerProfileUI", 10) :: ScreenGui
+	cardGui = pg:WaitForChild("SharedUI", 10) and pg:FindFirstChild("PlayerProfileUI", true) :: Frame
 	if not cardGui then
-		warn("[PlayerProfileController] StarterGui.Lobby.PlayerProfileUI missing")
+		warn("[PlayerProfileController] SharedUI.PlayerProfileUI missing")
 		return false
 	end
 	cardFrame = cardGui:WaitForChild("Profile") :: Frame
@@ -270,7 +270,7 @@ local function findCard(pg: Instance): boolean
 	dim.Parent = cardGui
 	dim.Activated:Connect(PlayerProfileController.close)
 
-	cardGui.Enabled = false
+	cardGui.Visible = false
 	return true
 end
 
@@ -348,7 +348,7 @@ function PlayerProfileController.open(other: Player)
 	cardOpen = true
 	clearTarget()
 	Blur.show()
-	cardGui.Enabled = true
+	cardGui.Visible = true
 	avatarIcon.Image = `rbxthumb://type=AvatarHeadShot&id={other.UserId}&w=150&h=150`
 	setStat(nameLabel, nameShadow, other.DisplayName)
 	userLabel.Text = "@" .. other.Name
@@ -367,7 +367,7 @@ function PlayerProfileController.close()
 		return
 	end
 	cardOpen = false
-	cardGui.Enabled = false
+	cardGui.Visible = false
 	Blur.hide()
 end
 

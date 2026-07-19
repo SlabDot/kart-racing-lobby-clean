@@ -12,53 +12,36 @@ local Shared = ReplicatedStorage.Scripts
 local Network = require(Shared.Network)
 
 local InteractionController = require(script.Parent.Parent.InteractionController)
+local UI = require(script.Parent.Parent:WaitForChild("Shared"):WaitForChild("UI"))
 
 local TrainingController = {}
 
 local player = Players.LocalPlayer
 local inTraining = false
-local gui: ScreenGui? = nil
+local gui: GuiObject? = nil -- SharedUI.TrainingHud frame
 
 local LEAVE_KEY = Enum.KeyCode.L
 
 -- Lobby chrome (hotbar/tasks/etc.) is hidden centrally by the UI module, keyed off the
 -- InTraining attribute — see Controllers/UIController + Scripts/UI.
 
-local function buildGui(): ScreenGui
-	local screen = Instance.new("ScreenGui")
-	screen.Name = "TrainingHud"
-	screen.ResetOnSpawn = false
-	screen.IgnoreGuiInset = true
-	screen.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
-	screen.Enabled = false
-
-	local hint = Instance.new("TextLabel")
-	hint.Name = "Hint"
-	hint.AnchorPoint = Vector2.new(0.5, 1)
-	hint.Position = UDim2.new(0.5, 0, 1, -28)
-	hint.Size = UDim2.fromOffset(260, 18)
-	hint.BackgroundTransparency = 1
-	hint.Text = "[M] Kart   [T] Ability   [L] Leave"
-	hint.TextColor3 = Color3.fromRGB(220, 220, 220)
-	hint.TextScaled = true
-	hint.Font = Enum.Font.Gotham
-	hint.Parent = screen
-
-	return screen
-end
-
 local function setInTraining(state: boolean)
 	inTraining = state
 	if gui then
-		gui.Enabled = state
+		gui.Visible = state
 	end
 	-- While training, M switches kart (handled by KartSwitchPanel + InteractionController).
 	InteractionController.setContext("trainKart", if state then "Switch Kart" else nil, "kart-switch")
 end
 
 function TrainingController:Init()
-	gui = buildGui()
-	gui.Parent = player:WaitForChild("PlayerGui")
+	-- Authored as a frame inside the SharedUI container (SharedUI.TrainingHud > Hint); resolved by name at
+	-- any depth, and toggled via Visible per TrainingState.
+	player:WaitForChild("PlayerGui")
+	gui = UI.wait("TrainingHud", 10) :: GuiObject?
+	if not gui then
+		warn("[TrainingController] TrainingHud missing in SharedUI — training hint disabled")
+	end
 end
 
 function TrainingController:Start()

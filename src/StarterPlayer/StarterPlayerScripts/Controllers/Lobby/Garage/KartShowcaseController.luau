@@ -6,14 +6,15 @@
 	centre and looks OUTWARD at the focused podium, and the ‹ › arrows spin it podium-to-podium. Any
 	neon on a podium is tinted to its kart's rarity — Mythic cycles a rainbow. Only the focused kart
 	is shown (neighbours ghosted) so the hero podium reads cleanly, and the kart can be drag-rotated
-	with the cursor / finger. The 3D scene shows through the transparent centre of the authored HUD:
-	StarterGui.Lobby.KartUI.CarFrame (kart name + rarity + stats, a Buy/Equip CTA, KART/PAINT/SKINS
-	sub-modes, a kart chooser rail, and a KARTS/ABILITIES tab). buildHUD BINDS those authored nodes;
-	it no longer builds the overlay in code. Everything is client-side (each player sees their own).
+	with the cursor / finger. The 3D scene shows through the empty centre of the authored 2D design
+	StarterGui.KartsGarage (Title header + a Holder kart picker + a Right panel: name/description, a
+	level card, and stat rows). buildHUD reparents those three art frames under one CarFrame, BINDS the
+	name/desc/level/stat/picker nodes, and code-builds the chrome the art lacks (currency, close, side
+	rail, arrows, Buy/Equip CTA). Everything is client-side (each player sees their own).
 
 	Reads the replicated profile via DataController; talks to KartShopService and KartService
 	(KartEquipRequest). Opened by LobbyUIController's Karts button; closed by its own ✕. This
-	controller fully owns KartUI's visibility (it is intentionally NOT in UI.Huds chrome).
+	controller fully owns KartsGarage's visibility (it is intentionally NOT in UI.Huds chrome).
 ]]
 
 local Players = game:GetService("Players")
@@ -34,7 +35,7 @@ local Progression = require(Config.Progression)
 local Rewards = require(Config.Rewards)
 local Controllers = script:FindFirstAncestor("Controllers")
 local DataController = require(Controllers.DataController)
-local InteractionController = require(Controllers.InteractionController)
+local MenuManager = require(Controllers:WaitForChild("Shared"):WaitForChild("MenuManager"))
 local UIAnim = require(Controllers:WaitForChild("Shared"):WaitForChild("UIAnim"))
 local UI = require(Controllers:WaitForChild("Shared"):WaitForChild("UI"))
 local ScreenFade = require(Controllers:WaitForChild("Shared"):WaitForChild("ScreenFade"))
@@ -123,8 +124,8 @@ local function padCamCF(pad: Pad, closeUp: boolean): CFrame
 	return GarageCamera.podiumCamera(pad.center, pad.outward, back)
 end
 
--- UI refs (bound to the authored StarterGui.Lobby.KartUI.CarFrame in buildHUD)
-local screen: ScreenGui -- the authored KartUI ScreenGui
+-- UI refs (bound to the authored StarterGui.KartsGarage in buildHUD)
+local screen: ScreenGui -- the authored KartsGarage ScreenGui
 local group: CanvasGroup -- wraps CarFrame so open/close + cinematic dim the whole HUD at once
 local carFrame: Frame
 local kartParts: { GuiObject } = {} -- KARTS-tab-only regions, hidden while the ABILITIES codex shows
@@ -135,13 +136,15 @@ local nameShadow: TextLabel?
 local rarityText: TextLabel
 local rarityShadow: TextLabel?
 local cardGlow: UIStroke?
-local statBars: { [string]: Frame } = {} -- stat key -> the row's InnerFrame (holds Label + Value)
+local statBars: { [string]: { value: TextLabel?, shadow: TextLabel? } } = {} -- stat key -> its row's value labels
 local actionBtn: TextButton -- EQUIP CTA (owned karts)
 local buyBtn: TextButton? -- BUY CTA (locked karts / abilities)
 local priceLabel: TextLabel? -- price / OWNED / EQUIPPED readout
-local descLabel: TextLabel? -- ability description (abilities tab only)
+local descLabel: TextLabel? -- kart / ability description (Right.Top)
+local descShadow: TextLabel?
 local iconLabel: ImageLabel? -- ability icon (abilities tab only)
-local chooserTemplate: Instance? -- the authored CarTemplate, cloned per kart/ability tile
+local chooserTemplate: Instance? -- authored KartUnLocked tile, cloned per owned-kart / ability / paint / skin tile
+local chooserTemplateLocked: Instance? -- authored KartLocked tile (has LockedIcon), cloned per locked kart
 -- Kart level card + Overview/Statistics popups (KARTS tab). Bundled into ONE table to stay under
 -- Luau's 200-local module limit; fields are created-if-missing in buildLevelUI. `bits` = card nodes.
 local card: { [string]: any } = { bits = {} }
@@ -153,7 +156,7 @@ local skinStripPanel: Frame?
 local railKart: TextButton
 local railPaint: TextButton
 local railSkins: TextButton
-local kartTiles: { [number]: { btn: any, stroke: UIStroke?, rarity: Color3 } } = {} -- bottom chooser rail
+local kartTiles: { [number]: any } = {} -- bottom chooser rail (per-tile: btn, selectEffect, hoverBlur, isSelected, …)
 
 -- DATA HELPERS --------------------------------------------------------------
 
@@ -396,8 +399,9 @@ function setMode(m: string)
 			card.statsPopup.Visible = false
 		end
 	end
-	if descLabel then descLabel.Visible = abilities end
-	if iconLabel then iconLabel.Visible = abilities end
+	-- Right.Top (name/desc/icon) is shared by both modes; keep it visible and let refresh fill it.
+	if descLabel then descLabel.Visible = true end
+	if iconLabel then iconLabel.Visible = true end
 	rebuildChooser()
 	if tabKarts and tabAbilities then
 		tabKarts.BackgroundColor3 = if abilities then INK2 else BLUE
@@ -529,12 +533,25 @@ local function setDual(labelInst: TextLabel?, shadowInst: TextLabel?, text: stri
 	if shadowInst then shadowInst.Text = text end
 end
 
+-- Authored art nests a visible label beside a "Shadow" twin; grab the visible one to bind values to.
+local function firstLabelExcept(parent: Instance?, exceptName: string): TextLabel?
+	if not parent then
+		return nil
+	end
+	for _, c in parent:GetChildren() do
+		if c:IsA("TextLabel") and c.Name ~= exceptName then
+			return c :: TextLabel
+		end
+	end
+	return nil
+end
+
 local function setStat(name: string, value: number)
 	local row = statBars[name]
 	if not row then
 		return
 	end
-	setDual(row:FindFirstChild("Value") :: TextLabel?, row:FindFirstChild("ValueShadow") :: TextLabel?, tostring(math.floor(value)))
+	setDual(row.value, row.shadow, tostring(math.floor(value)))
 end
 
 local function refreshKart()
@@ -549,6 +566,10 @@ local function refreshKart()
 
 	setDual(nameLabel, nameShadow, desc.Name)
 	setDual(coinsLabel, coinsShadow, tostring(Data.coins()))
+	setDual(descLabel, descShadow, desc.Description or "")
+	if iconLabel then
+		IconBadge.apply(iconLabel, desc.Image or desc.Icon, "🏎️")
+	end
 	if cardGlow then
 		cardGlow.Color = rarity
 	end
@@ -622,7 +643,7 @@ local function refreshAbility()
 	if cardGlow then cardGlow.Color = shapeColor end
 	setDual(coinsLabel, coinsShadow, tostring(Data.coins()))
 	if iconLabel then IconBadge.apply(iconLabel, desc.Image, desc.Icon or "❓") end
-	if descLabel then descLabel.Text = desc.Description or "" end
+	setDual(descLabel, descShadow, desc.Description or "")
 
 	if not owned then
 		local price = AbilityShopConfig.Prices[id] or AbilityShopConfig.DefaultPrice
@@ -692,16 +713,16 @@ local function selectedTileIndex(): number?
 	return nil
 end
 
--- Highlight the selected bottom tile. Paint tiles keep their own colour (keepBg); the rest tint.
+-- Highlight the selected tile with the authored SelectEffect glow; blur the rest with HoverOnBlur so
+-- the focused kart reads cleanly (hovering a tile clears its blur — wired in makeTile).
 local function styleTiles()
 	for _, t in kartTiles do
-		local sel = t.isSelected and t.isSelected()
-		if t.stroke then
-			t.stroke.Color = if sel then TEXT else t.rarity
-			t.stroke.Thickness = if sel then 3 else 1.5
+		local sel = t.isSelected and t.isSelected() == true
+		if t.selectEffect then
+			t.selectEffect.Visible = sel
 		end
-		if not t.keepBg then
-			t.btn.BackgroundColor3 = if sel then t.rarity:Lerp(INK, 0.35) else INK2
+		if t.hoverBlur then
+			t.hoverBlur.Visible = not sel
 		end
 	end
 end
@@ -806,37 +827,71 @@ end
 
 -- One chooser tile = a CarTemplate clone with title/subtitle/icon + a select closure. Every tab
 -- (karts / abilities / paint / skins) builds through this so styling, arrows and scroll stay uniform.
-local function makeTile(order: number, title: string, sub: string, opts: { image: string?, emoji: string?, tint: Color3?, keepBg: boolean?, clearImage: boolean?, accent: Color3, locked: boolean, selected: () -> boolean, activate: () -> () })
-	local tile = chooserTemplate:Clone()
+local function makeTile(order: number, title: string, sub: string, opts: { image: string?, emoji: string?, tint: Color3?, keepBg: boolean?, clearImage: boolean?, template: Instance?, accent: Color3, locked: boolean, selected: () -> boolean, activate: () -> () })
+	local tmpl = (opts.template or chooserTemplate) :: any
+	local tile = tmpl:Clone() :: any
 	tile.Name = "Tile" .. order
 	tile.Visible = true
 	tile.LayoutOrder = order
-	setDual(tile:FindFirstChild("Name") :: TextLabel?, tile:FindFirstChild("NameShadow") :: TextLabel?, title)
-	setDual(tile:FindFirstChild("Rarity") :: TextLabel?, tile:FindFirstChild("RarityShadow") :: TextLabel?, sub)
-	if opts.image or opts.emoji then
-		IconBadge.apply(tile, opts.image, opts.emoji or "")
+	-- Authored tile: name in NameTag.KartName, thumbnail = KartIcon, glow = Effect.SelectEffect,
+	-- blur overlay = HoverOnBlur (LockedIcon is baked into the KartLocked template).
+	local nameTag = tile:FindFirstChild("NameTag")
+	local kartName = nameTag and nameTag:FindFirstChild("KartName")
+	if kartName then
+		setDual(kartName:FindFirstChild("Title") :: TextLabel?, kartName:FindFirstChild("Shadow") :: TextLabel?, title)
 	end
-	if opts.clearImage and (tile:IsA("ImageButton") or tile:IsA("ImageLabel")) then
-		tile.Image = "" -- paint swatch: show the pure colour, not the template thumbnail
+	local icon = tile:FindFirstChild("KartIcon")
+	if icon then
+		if opts.clearImage and icon:IsA("ImageLabel") then
+			icon.Image = "" -- paint swatch: pure colour, not a thumbnail
+		end
+		if opts.image or opts.emoji then
+			IconBadge.apply(icon, opts.image, opts.emoji or "")
+		end
+		if opts.tint then
+			icon.BackgroundColor3 = opts.tint
+			icon.BackgroundTransparency = 0
+		end
 	end
-	if opts.tint then
-		tile.BackgroundColor3 = opts.tint
+	local effect = nameTag and nameTag:FindFirstChild("Effect")
+	local selectEffect = effect and effect:FindFirstChild("SelectEffect")
+	if selectEffect then
+		selectEffect.Visible = false
 	end
-	local st = tile:FindFirstChildWhichIsA("UIStroke")
+	local hoverBlur = nameTag and nameTag:FindFirstChild("HoverOnBlur")
+	-- Transparent hit button over the authored Frame tile: clicks + hover-clears-blur + press feel.
+	local hit = Instance.new("TextButton")
+	hit.Name = "Hit"
+	hit.BackgroundTransparency = 1
+	hit.Text = ""
+	hit.Size = UDim2.fromScale(1, 1)
+	hit.ZIndex = 30
+	hit.Active = true
+	hit.Parent = tile
+	UIAnim.bindButton(hit, { target = tile })
+	hit.Activated:Connect(opts.activate)
+	if hoverBlur then
+		hit.MouseEnter:Connect(function()
+			hoverBlur.Visible = false
+		end)
+		hit.MouseLeave:Connect(function()
+			hoverBlur.Visible = not (opts.selected and opts.selected() == true)
+		end)
+	end
 	tile.Parent = kartScroll
-	if tile:IsA("GuiButton") then
-		UIAnim.bindButton(tile)
-		;(tile :: GuiButton).Activated:Connect(opts.activate)
-	end
-	kartTiles[order] = { btn = tile, stroke = st, rarity = opts.accent, keepBg = opts.keepBg, locked = opts.locked, isSelected = opts.selected, activate = opts.activate }
+	kartTiles[order] = { btn = tile, selectEffect = selectEffect, hoverBlur = hoverBlur, rarity = opts.accent, keepBg = opts.keepBg, locked = opts.locked, isSelected = opts.selected, activate = opts.activate }
 end
 
 local function buildKartTiles()
 	if not (kartScroll and chooserTemplate) then
 		return
 	end
+	local ownedKarts = Data.ownedKartSet()
 	for i, desc in roster do
+		local owned = ownedKarts[desc.Id] == true
 		makeTile(i, desc.Name, desc.Rarity, {
+			image = desc.Image or desc.Icon,
+			template = if owned then chooserTemplate else chooserTemplateLocked,
 			accent = RarityConfig.color(desc.Rarity),
 			locked = false,
 			selected = function()
@@ -993,12 +1048,10 @@ local function cycle(dir: number)
 	end
 end
 
--- LEVEL CARD + POPUPS -------------------------------------------------------
--- BINDS the level card + Overview/Statistics popups AUTHORED in StarterGui.Lobby.KartUI.CarFrame —
--- layout lives in Studio, this only wires values + button handlers. Every lookup is nil-guarded so
--- the garage still runs if a node isn't authored yet. Nested to keep the module under 200 locals.
---   InfoPanel: LevelBadge, XPBar(Fill, XPText), RewardLine, OverviewButton, StatisticsButton
---   CarFrame:  OverviewPopup / StatisticsPopup, each = Title, CloseButton, List(RowTemplate(Label,Value))
+-- LEVEL CARD + POPUPS (DEPRECATED) ------------------------------------------
+-- Legacy binder for the old KartUI.CarFrame level card + Overview/Statistics popups. The KartsGarage
+-- design binds the level nodes directly in buildHUD and has no popups, so this is no longer called —
+-- kept only for reference until the KartUI fallback is deleted.
 local function buildLevelUI(info: Instance, host: Instance)
 	-- Refill a popup's List with {label, value} rows cloned from its authored hidden RowTemplate.
 	local function populateRows(list: Instance?, rowTmpl: Instance?, rows: { { string } })
@@ -1174,22 +1227,37 @@ local function setStage(name: string)
 end
 KartShowcaseController._setStage = setStage -- buildKartTiles (defined earlier) reaches it via the table
 
--- Bind the module UI refs to the authored StarterGui.Lobby.KartUI.CarFrame (the garage HUD). The
--- 3D podium scene shows through CarFrame's transparent centre; this only wires the chrome.
+-- Bind the module UI refs to the authored StarterGui.KartsGarage (the 2D garage design). Its three art
+-- frames (Title / Holder / Right) are reparented under one CarFrame so the whole HUD fades + rises as a
+-- unit and the 3D podium reads through the empty centre. The art carries name/desc/level/stats/picker;
+-- the functional chrome the design lacks (currency, close, tabs, side rail, arrows, Buy/Equip CTA) is
+-- code-built here and parented in — same in-code pattern as the stage buttons.
 local function buildHUD()
-	local kartUi = UI.wait("KartUI", 12) :: ScreenGui?
-	local cf = kartUi and kartUi:FindFirstChild("CarFrame", true)
-	if not (kartUi and cf and cf:IsA("Frame")) then
-		warn("[KartShowcase] KartUI.CarFrame not found — garage HUD disabled")
+	local kg = UI.wait("KartsGarage", 12) :: ScreenGui?
+	if not (kg and kg:IsA("ScreenGui")) then
+		warn("[KartShowcase] KartsGarage not found — garage HUD disabled")
 		return
 	end
-	screen = kartUi
+	screen = kg
 	screen.DisplayOrder = 8
 	screen.Enabled = false
-	carFrame = cf :: Frame
 
-	-- Wrap the authored frame in a CanvasGroup so open/close fades and the ability-preview clean-view
-	-- (setCinematic) can dim the whole HUD at once — mirrors the old code-built overlay's group.
+	local holder = kg:WaitForChild("Holder") :: Frame
+	local rightPanel = kg:WaitForChild("Right") :: Frame
+
+	carFrame = Instance.new("Frame")
+	carFrame.Name = "CarFrame"
+	carFrame.Size = UDim2.fromScale(1, 1)
+	carFrame.BackgroundTransparency = 1
+	-- Move every authored frame (art + any authored chrome buttons) under one CarFrame so the whole HUD
+	-- fades/rises as a unit and the 3D podium reads through the empty centre.
+	for _, ch in kg:GetChildren() do
+		if ch:IsA("GuiObject") then
+			ch.Parent = carFrame
+		end
+	end
+
+	-- CanvasGroup wrapper: open/close fade + the ability-preview clean-view (setCinematic) dim it at once.
 	group = Instance.new("CanvasGroup")
 	group.Name = "ShowcaseGroup"
 	group.Size = UDim2.fromScale(1, 1)
@@ -1199,168 +1267,143 @@ local function buildHUD()
 	carFrame.Parent = group
 	carFrame.Visible = true
 
-	-- INFO PANEL (right): name, rarity, stats, Buy/Equip CTA.
-	local info = carFrame:WaitForChild("InfoPanel")
-	local headerFrame = info:WaitForChild("Header")
-	nameLabel = headerFrame:WaitForChild("Title") :: TextLabel
-	nameShadow = headerFrame:FindFirstChild("TitleShadow") :: TextLabel?
-	rarityText = headerFrame:WaitForChild("Rarity") :: TextLabel
-	rarityShadow = headerFrame:FindFirstChild("RarityShadow") :: TextLabel?
-	cardGlow = (info:FindFirstChild("OuterStroke") or info:FindFirstChildOfClass("UIStroke")) :: UIStroke?
+	-- RIGHT PANEL — name / description / rarity / icon (authored art).
+	local rightTop = rightPanel:WaitForChild("Top")
+	local nameTitle = rightTop.Text.Title
+	nameLabel = firstLabelExcept(nameTitle, "Shadow") :: TextLabel
+	nameShadow = nameTitle:FindFirstChild("Shadow") :: TextLabel?
+	local descHost = rightTop.Text.Desc.Desc
+	descLabel = firstLabelExcept(descHost, "Shadow")
+	descShadow = descHost:FindFirstChild("Shadow") :: TextLabel?
+	-- Rarity label + kart/ability icon are authored (Rarity under the name, Icon inside Box); bound, not built.
+	rarityText = rightTop:FindFirstChild("Rarity", true) :: TextLabel
+	rarityShadow = rightTop:FindFirstChild("RarityShadow", true) :: TextLabel?
+	local box = rightTop:FindFirstChild("Box")
+	iconLabel = box and box:FindFirstChild("Icon") :: ImageLabel?
+	cardGlow = (box and box:FindFirstChildOfClass("UIStroke")) :: UIStroke?
 
-	-- Legacy stat rows: superseded by the level card and hidden below. Optional — a missing StatHolder
-	-- must not hang Init (unbounded WaitForChild here left actionBtn unbound and crashed refreshKart).
-	local statHolder = info:FindFirstChild("StatHolder")
-	if statHolder then
-		local STAT_LABELS = { { "Speed", "TOP SPEED" }, { "Accel", "ACCEL" }, { "Brake", "BRAKING" }, { "Mass", "MASS" } }
-		for i, pair in STAT_LABELS do
-			local slot = statHolder:FindFirstChild("Stat" .. i)
-			local inner = slot and slot:FindFirstChild("InnerFrame")
-			if inner then
-				setDual(inner:FindFirstChild("Label") :: TextLabel?, inner:FindFirstChild("LabelShadow") :: TextLabel?, pair[2])
-				statBars[pair[1]] = inner :: Frame
+	-- LEVEL CARD (authored Right.Middle): level number, XP fill, next-reward line. LevelUp + stat
+	-- NextButtons get bound as juice-only taps (no backend) per the design.
+	local middle = rightPanel:WaitForChild("Middle")
+	local mContent = middle:WaitForChild("Content")
+	card.levelBadge = firstLabelExcept(mContent.Top.Bar.Level.Title, "Shadow")
+	card.xpFill = mContent.Top.Bar.Fill:FindFirstChild("Fill")
+	card.rewardLine = firstLabelExcept(mContent.Bottom.Title, "Shadow")
+	card.xpText = mContent.Top.Bar:FindFirstChild("XPText") -- optional authored label; nil-guarded in updateLevelCard
+	local levelUpBtn = mContent.Top.LevelUp:FindFirstChild("LevelUpButton")
+	if levelUpBtn and levelUpBtn:IsA("GuiButton") then
+		levelUpBtn.Active = true
+		UIAnim.bindButton(levelUpBtn)
+	end
+	card.bits = { middle } -- hidden in the ABILITIES mode by setMode
+
+	-- STAT ROWS (authored Right.Bottom): first three rows → Speed / Accel / Brake.
+	local bottom = rightPanel:WaitForChild("Bottom")
+	local bContent = bottom:WaitForChild("Content")
+	local STAT_ROWS = { { "Speed", "TOP SPEED" }, { "Accel", "ACCELERATION" }, { "Brake", "BRAKING" } }
+	for i, pair in STAT_ROWS do
+		local rowFrame = bContent:FindFirstChild(tostring(i))
+		if rowFrame then
+			local statName = rowFrame:FindFirstChild("Title")
+			statName = statName and statName:FindFirstChild("Statistics")
+			if statName then
+				setDual(firstLabelExcept(statName, "Shadow"), statName:FindFirstChild("Shadow") :: TextLabel?, pair[2])
+			end
+			local vMain = rowFrame:FindFirstChild("Desc")
+			vMain = vMain and vMain:FindFirstChild("Main")
+			if vMain then
+				statBars[pair[1]] = { value = firstLabelExcept(vMain, "Shadow"), shadow = vMain:FindFirstChild("Shadow") :: TextLabel? }
+			end
+			local nb = rowFrame:FindFirstChild("NextButton")
+			if nb and nb:IsA("GuiButton") then
+				nb.Active = true
+				UIAnim.bindButton(nb)
 			end
 		end
 	end
+	kartParts = { bottom } -- KARTS-only; hidden while the ABILITIES codex shows
 
-	actionBtn = info:WaitForChild("EquipButton") :: TextButton
-	actionBtn.Active = true
-	UIAnim.bindButton(actionBtn)
-	actionBtn.Activated:Connect(onAction)
-
-	buyBtn = info:FindFirstChild("BuyButton") :: TextButton?
-	priceLabel = info:FindFirstChild("PriceLabel") :: TextLabel?
-	if buyBtn then
-		buyBtn.Active = true
-		UIAnim.bindButton(buyBtn)
-		buyBtn.Activated:Connect(onAction) -- onAction buys when locked, equips when owned
+	-- KART PICKER (authored Holder.Content scroll): the two authored tiles are the templates —
+	-- KartUnLocked for owned karts / paint / skins / abilities, KartLocked (has LockedIcon) for locked.
+	kartScroll = holder:WaitForChild("Content") :: ScrollingFrame
+	kartListPanel = holder
+	-- Make the strip actually scroll: a horizontal list needs Active + clipping, and the mouse wheel is
+	-- routed to it explicitly in Start (a vertical wheel doesn't drive an X-only ScrollingFrame by default).
+	kartScroll.Active = true
+	kartScroll.ScrollingEnabled = true
+	kartScroll.ClipsDescendants = true
+	kartScroll.ScrollingDirection = Enum.ScrollingDirection.X
+	kartScroll.AutomaticCanvasSize = Enum.AutomaticSize.X
+	local unlocked = kartScroll:FindFirstChild("KartUnLocked")
+	local locked = kartScroll:FindFirstChild("KartLocked")
+	if unlocked then
+		chooserTemplate = unlocked:Clone()
+	end
+	if locked then
+		chooserTemplateLocked = locked:Clone()
+	end
+	for _, c in kartScroll:GetChildren() do
+		if c:IsA("GuiObject") and (c.Name == "KartUnLocked" or c.Name == "KartLocked") then
+			c:Destroy()
+		end
 	end
 
-	if statHolder then
-		statHolder.Visible = false -- raw stat rows are replaced by the level card; metrics live in the Overview popup
+	-- AUTHORED CHROME — layout lives in Studio; this only binds it. Every lookup is nil-guarded so a
+	-- not-yet-authored control never crashes the garage. Expected authored nodes under KartsGarage:
+	--   CurrencyDisplay.Money · CloseButton · PrevButton · NextButton
+	--   CTA{ EquipButton, BuyButton, PriceLabel, CustomiseBtn, BackBtn }
+	--   SideButtons{ PaintButton, SkinButton, StatsButton }   (StatsButton = ABILITIES; hidden in browse)
+	local function bindBtn(b: Instance?, fn: () -> ())
+		if b and b:IsA("GuiButton") then
+			b.Active = true
+			UIAnim.bindButton(b)
+			b.Activated:Connect(fn)
+		end
 	end
-	buildLevelUI(info, carFrame) -- level card (in InfoPanel) + Overview/Statistics popups (in carFrame)
 
-	-- COINS + CLOSE (top).
-	local currency = carFrame:WaitForChild("CurrencyDisplay")
-	coinsLabel = currency:WaitForChild("Money") :: TextLabel
-	coinsShadow = currency:FindFirstChild("Shadow") :: TextLabel?
-	local closeBtn = carFrame:WaitForChild("CloseButton") :: GuiButton
-	closeBtn.Active = true
-	UIAnim.bindButton(closeBtn)
-	closeBtn.Activated:Connect(function()
-		KartShowcaseController.Close()
+	local currency = carFrame:FindFirstChild("CurrencyDisplay", true)
+	coinsLabel = (currency and currency:FindFirstChild("Money", true)) :: TextLabel
+	coinsShadow = currency and currency:FindFirstChild("Shadow", true) :: TextLabel?
+	bindBtn(carFrame:FindFirstChild("CloseButton", true), function()
+		MenuManager.close("Garage")
 	end)
-
-	-- TABS (KARTS / ABILITIES).
-	local tabs = carFrame:WaitForChild("Tabs")
-	tabKarts = tabs:WaitForChild("KartsTab") :: TextButton
-	tabAbilities = tabs:WaitForChild("AbilitiesTab") :: TextButton
-	tabKarts.Active = true
-	tabAbilities.Active = true
-	UIAnim.bindButton(tabKarts)
-	UIAnim.bindButton(tabAbilities)
-	tabKarts.Activated:Connect(function()
-		setMode("karts")
-	end)
-	tabAbilities.Activated:Connect(function()
-		setMode("abilities")
-	end)
-
-	-- CUSTOMISE RAIL (Stage 2): PAINT / SKINS / ABILITIES. StatsButton is repurposed as the Abilities
-	-- button (kart stats live in the browse stage). The whole rail is hidden in browse by applyStageUI.
-	local side = carFrame:WaitForChild("SideButtons")
-	railKart = side:WaitForChild("StatsButton") :: TextButton -- repurposed → ABILITIES
-	railPaint = side:WaitForChild("PaintButton") :: TextButton
-	railSkins = side:WaitForChild("SkinButton") :: TextButton
-	railKart.Text = "ABILITIES"
-	local abilLbl = railKart:FindFirstChildWhichIsA("TextLabel", true)
-	if abilLbl then
-		abilLbl.Text = "ABILITIES"
-	end
-	for b, sub in { [railPaint] = "paint", [railSkins] = "skins", [railKart] = "abilities" } do
-		b.Active = true
-		UIAnim.bindButton(b)
-		b.Activated:Connect(function()
-			enterSub(sub)
-		end)
-	end
-
-	-- STAGE BUTTONS: split the InfoPanel's bottom CTA row into two halves — EQUIP/BUY on the left, and
-	-- the stage button on the right: CUSTOMISE (browse → customise) or BACK (customise → browse, back
-	-- to the karts). Built in code; the authored UI predates the two stages.
-	local function ctaSlot(b: GuiObject, xScale: number)
-		b.AnchorPoint = Vector2.new(0.5, 1)
-		b.Position = UDim2.fromScale(xScale, 0.97)
-		b.Size = UDim2.fromScale(0.44, 0.085)
-	end
-	ctaSlot(actionBtn, 0.27) -- EQUIP → left half
-	if buyBtn then
-		ctaSlot(buyBtn, 0.27) -- BUY shares the left slot (mutually exclusive with EQUIP)
-	end
-	local function stageButton(nm: string, txt: string, bg: Color3, fg: Color3): TextButton
-		local b = Instance.new("TextButton")
-		b.Name = nm
-		b.BackgroundColor3 = bg
-		b.Text = txt
-		b.Font = Enum.Font.GothamBlack
-		b.TextScaled = true
-		b.TextColor3 = fg
-		b.AutoButtonColor = false
-		b.ZIndex = 5
-		corner(b, 10)
-		stroke(b, LINE, 1.5, 0.2)
-		pad(b, 8)
-		ctaSlot(b, 0.73) -- right half, beside EQUIP/BUY
-		b.Parent = info
-		UIAnim.bindButton(b)
-		return b
-	end
-	card.customiseBtn = stageButton("CustomiseBtn", "🎨 CUSTOMISE", GOLD, INK)
-	card.customiseBtn.Activated:Connect(function()
-		setStage("customise")
-	end)
-	card.backBtn = stageButton("BackBtn", "← BACK", INK2, TEXT)
-	card.backBtn.Activated:Connect(function()
-		setStage("browse")
-	end)
-
-	-- BOTTOM BAR: one shared chooser strip (KartList) for karts/abilities/paint/skins + ‹ › arrows.
-	-- The legacy separate SkinStrip is retired — everything renders in KartList now.
-	local bottom = carFrame:WaitForChild("BottomBar")
-	kartListPanel = bottom:WaitForChild("KartList") :: Frame
-	skinStripPanel = bottom:FindFirstChild("SkinStrip") :: Frame?
-	kartScroll = (kartListPanel :: any).InnerFrame.ScrollHolder.ScrollingFrame :: ScrollingFrame
-	kartListPanel.Visible = true
-	if skinStripPanel then
-		skinStripPanel.Visible = false
-	end
-	local prevBtn = bottom:WaitForChild("PrevButton") :: GuiButton
-	local nextBtn = bottom:WaitForChild("NextButton") :: GuiButton
-	prevBtn.Active = true
-	nextBtn.Active = true
-	UIAnim.bindButton(prevBtn)
-	UIAnim.bindButton(nextBtn)
-	prevBtn.Activated:Connect(function()
+	bindBtn(carFrame:FindFirstChild("PrevButton", true), function()
 		cycle(-1)
 	end)
-	nextBtn.Activated:Connect(function()
+	bindBtn(carFrame:FindFirstChild("NextButton", true), function()
 		cycle(1)
 	end)
 
-	-- Capture the authored CarTemplate to clone per tile; the chooser rebuilds per tab (karts/abilities).
-	local carTemplate = kartScroll:FindFirstChild("CarTemplate")
-	if carTemplate then
-		chooserTemplate = carTemplate:Clone()
-		carTemplate:Destroy()
+	local cta = carFrame:FindFirstChild("CTA", true)
+	if cta then
+		actionBtn = cta:FindFirstChild("EquipButton", true) :: TextButton
+		buyBtn = cta:FindFirstChild("BuyButton", true) :: TextButton?
+		priceLabel = cta:FindFirstChild("PriceLabel", true) :: TextLabel?
+		bindBtn(actionBtn, onAction)
+		bindBtn(buyBtn, onAction) -- onAction buys when locked, equips when owned
+		card.customiseBtn = cta:FindFirstChild("CustomiseBtn", true)
+		card.backBtn = cta:FindFirstChild("BackBtn", true)
+		bindBtn(card.customiseBtn, function()
+			setStage("customise")
+		end)
+		bindBtn(card.backBtn, function()
+			setStage("browse")
+		end)
 	end
-	rebuildChooser()
 
-	-- The InfoPanel + bottom chooser are SHARED across modes; the rail's visibility is owned by the
-	-- STAGE (applyStageUI), not the mode, so kartParts no longer force-hides it.
-	kartParts = {}
-	descLabel = info:FindFirstChild("Description") :: TextLabel?
-	iconLabel = info:FindFirstChild("Icon") :: ImageLabel?
+	local side = carFrame:FindFirstChild("SideButtons", true)
+	if side then
+		railPaint = side:FindFirstChild("PaintButton", true) :: TextButton
+		railSkins = side:FindFirstChild("SkinButton", true) :: TextButton
+		railKart = side:FindFirstChild("StatsButton", true) :: TextButton
+		for b, sub in { [railPaint] = "paint", [railSkins] = "skins", [railKart] = "abilities" } do
+			bindBtn(b, function()
+				enterSub(sub)
+			end)
+		end
+	end
+
+	rebuildChooser()
 end
 
 -- OPEN/CLOSE ANIMATION ------------------------------------------------------
@@ -1378,6 +1421,9 @@ local function setCinematic(on: boolean)
 	if group then
 		UIAnim.fade(group, if on then 1 else 0)
 	end
+	-- Locked-kart outlines draw through the preview VFX (occluded Highlight), so kill them for the
+	-- clean-view and restore them when we return to browsing.
+	GarageShowroom.setHighlightsEnabled(not on)
 end
 KartShowcaseController.setCinematic = setCinematic
 
@@ -1410,6 +1456,9 @@ function KartShowcaseController.Open()
 			open = false
 			ScreenFade.fadeIn(0.25, tk)
 			warn("[KartShowcase] Open: Garage didn't stream in (podiums unresolved)")
+			-- Tell the registry we never opened, or it keeps us flagged open: prompts would stay
+			-- suppressed and the hotbar button would try to close a garage that isn't there.
+			MenuManager.close("Garage")
 			return
 		end
 		-- Keep the garage streamed in while open (character is far away; a one-shot request streams
@@ -1495,11 +1544,16 @@ function KartShowcaseController.OpenTo(tab: string?, targetId: string?)
 		return
 	end
 	card.pendingTarget = { tab = tab, id = targetId }
-	KartShowcaseController.Open()
+	MenuManager.open("Garage") -- closes the other panels first; its setOpen calls Open()
 end
 
-function KartShowcaseController.Close()
+-- onDone fires once the teardown + reveal has finished (the Panels registry waits on it before it
+-- opens the next panel, so nothing rises under our fade).
+function KartShowcaseController.Close(onDone: (() -> ())?)
 	if not open then
+		if onDone then
+			onDone()
+		end
 		return
 	end
 	open = false
@@ -1509,6 +1563,9 @@ function KartShowcaseController.Close()
 	task.spawn(function()
 		local tk = ScreenFade.fadeOut()
 		if open then
+			if onDone then
+				onDone()
+			end
 			return -- re-opened during the fade-out; Open owns the overlay + teardown now
 		end
 		player.ReplicationFocus = nil -- release the garage; streaming follows the character again
@@ -1521,11 +1578,13 @@ function KartShowcaseController.Close()
 			card.statsPopup.Visible = false
 		end
 		UI.setContext("showcase", false) -- lobby chrome returns under black
-		InteractionController.notifyClosed()
 		exitRoom() -- snap the camera back to the lobby (hidden under black)
 		screen.Enabled = false
 		GarageShowroom.clear()
 		ScreenFade.fadeIn(nil, tk)
+		if onDone then
+			onDone()
+		end
 	end)
 end
 
@@ -1534,6 +1593,20 @@ function KartShowcaseController.IsOpen(): boolean
 end
 
 function KartShowcaseController:Init()
+	-- async: Close tears down under a fade, so a panel opening after us waits for onDone rather than
+	-- rising into the black.
+	MenuManager.register("Garage", {
+		group = "panel",
+		async = true,
+		setOpen = function(on, onDone)
+			if on then
+				KartShowcaseController.Open()
+			else
+				KartShowcaseController.Close(onDone)
+			end
+		end,
+	})
+
 	for _, desc in KartConfigs.allDescriptors() do
 		-- Skip karts that only exist as a skin's swap model (Kart8 = Kart5's Titan skin), not their own kart.
 		if desc.Id:match("^Kart%d+$") and not KartSkinConfig.isSkinModel(desc.Id) then
@@ -1585,6 +1658,11 @@ function KartShowcaseController:Start()
 		end
 		if input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch then
 			GarageShowroom.updateDrag(input.Position.X)
+		elseif input.UserInputType == Enum.UserInputType.MouseWheel and kartScroll then
+			-- Route the vertical wheel to the horizontal kart strip (it won't drive an X-only frame itself).
+			local maxX = math.max(0, kartScroll.AbsoluteCanvasSize.X - kartScroll.AbsoluteSize.X)
+			local x = math.clamp(kartScroll.CanvasPosition.X - input.Position.Z * 90, 0, maxX)
+			kartScroll.CanvasPosition = Vector2.new(x, 0)
 		end
 	end)
 	UserInputService.InputEnded:Connect(function(input)

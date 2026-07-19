@@ -16,6 +16,7 @@ local CollectionService = game:GetService("CollectionService")
 local ServerScriptService = game:GetService("ServerScriptService")
 
 local KartCollisionGroups = require(ServerScriptService.Services.KartService.Physics.Groups)
+local KartRegistry = require(ServerScriptService.Services.KartService.Registry)
 local MatchScene = require(game:GetService("ReplicatedStorage").Scripts.MatchScene)
 
 local BounceBallService = {}
@@ -88,12 +89,12 @@ end
 local function kartPosByPlayer(): { [Player]: Vector3 }
 	local out: { [Player]: Vector3 } = {}
 	for _, model in MatchScene.eachKart() do
-		do
-			local uid = model:GetAttribute("OwnerUserId")
-			local p = if typeof(uid) == "number" then Players:GetPlayerByUserId(uid) else nil
-			if p then
-				out[p] = model:GetPivot().Position
-			end
+		local uid = model:GetAttribute("OwnerUserId")
+		local p = if typeof(uid) == "number" then Players:GetPlayerByUserId(uid) else nil
+		if p then
+			-- The physical Body is server-anchored (KartRegistry is the live source of truth);
+			-- GetPivot() would be the stale spawn point, so proximity would never trip.
+			out[p] = KartRegistry.positionByUserId(uid) or model:GetPivot().Position
 		end
 	end
 	return out

@@ -19,6 +19,7 @@ local ServerScriptService = game:GetService("ServerScriptService")
 
 local KartConfigs = require(ReplicatedStorage.Scripts.Kart.Config.KartConfigs)
 local AbilityConfigs = require(ReplicatedStorage.Scripts.Abilities)
+local ItemConfig = require(ReplicatedStorage.Config.ItemConfig)
 -- Shared admin gate (same allowlist the abuse panel uses).
 local Import = require(script:FindFirstAncestor("Services").Import)
 local AdminAuth = Import("AdminAuth")
@@ -254,7 +255,76 @@ local function cmdMatchVerbose(_deps: Deps, player: Player, args: { string })
 	print(string.format("%s /matchverbose: %s", tag(player), if on then "ON" else "off"))
 end
 
+-- Resolve an optional trailing "who" arg (case-insensitive name prefix) to a player, defaulting to
+-- the caller.
+local function resolveTarget(caller: Player, who: string?): Player?
+	if not who then
+		return caller
+	end
+	local needle = string.lower(who)
+	for _, p in Players:GetPlayers() do
+		if string.sub(string.lower(p.Name), 1, #needle) == needle then
+			return p
+		end
+	end
+	return nil
+end
+
+-- /additem <itemId> [qty] [player] — grant inventory items (goes through the same AddItem the
+-- crate/shop paths use, so maxStack + replication behave identically).
+local function cmdAddItem(_deps: Deps, player: Player, args: { string })
+	local itemId = args[1]
+	if not itemId then
+		warn(string.format("%s /additem requires <itemId> (see /listitems)", tag(player)))
+		return
+	end
+	if not ItemConfig.get(itemId) then
+		warn(string.format("%s /additem unknown itemId %q (see /listitems)", tag(player), itemId))
+		return
+	end
+	local qty = math.max(1, math.floor(tonumber(args[2]) or 1))
+	local target = resolveTarget(player, args[3])
+	if not target then
+		warn(string.format("%s /additem no player matching %q", tag(player), tostring(args[3])))
+		return
+	end
+	local Inventory = Import("InventoryService")
+	Inventory:AddItem(target, itemId, qty)
+	print(string.format("%s granted %d× %q to %s (now ×%d)",
+		tag(player), qty, itemId, target.Name, Inventory:GetCount(target, itemId)))
+end
+
+local function cmdRemoveItem(_deps: Deps, player: Player, args: { string })
+	local itemId = args[1]
+	if not itemId then
+		warn(string.format("%s /removeitem requires <itemId>", tag(player)))
+		return
+	end
+	local qty = math.max(1, math.floor(tonumber(args[2]) or 1))
+	local target = resolveTarget(player, args[3])
+	if not target then
+		warn(string.format("%s /removeitem no player matching %q", tag(player), tostring(args[3])))
+		return
+	end
+	local Inventory = Import("InventoryService")
+	local ok = Inventory:RemoveItem(target, itemId, qty)
+	print(string.format("%s /removeitem %q ×%d from %s: %s",
+		tag(player), itemId, qty, target.Name, if ok then "ok" else "not enough owned"))
+end
+
+local function cmdListItems(_deps: Deps, player: Player, _args: { string })
+	print(string.format("%s catalog items:", tag(player)))
+	for id, item in ItemConfig.Items do
+		print(string.format("  %-16s %s  %s [%s]", id, item.icon, item.name, item.kind))
+	end
+end
+
 local handlers: { [string]: (deps: Deps, player: Player, args: { string }) -> () } = {
+	additem = cmdAddItem,
+	giveitem = cmdAddItem,
+	removeitem = cmdRemoveItem,
+	listitems = cmdListItems,
+	items = cmdListItems,
 	matchmaking = cmdMatchmaking,
 	simmatch = cmdMatchmaking,
 	matchclear = cmdMatchClear,

@@ -13,9 +13,10 @@
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local RunService = game:GetService("RunService")
-local TweenService = game:GetService("TweenService")
 local UserInputService = game:GetService("UserInputService")
 local Workspace = game:GetService("Workspace")
+-- NOTE: the spectator ability VFX (AbilityActivated → OnActivated) now lives in the sibling AbilityFX
+-- module so it survives without this authored HUD; this file only drives the loadout cards + dev panel.
 
 local Import = require(script:FindFirstAncestor("Controllers").Shared.Import)
 local AbilityConfigs = Import("Scripts/Abilities")
@@ -23,6 +24,7 @@ local MatchScene = Import("Scripts/MatchScene")
 local DataController = Import("DataController")
 local MenuManager = Import("MenuManager")
 local SlotConfig = Import("Scripts/Abilities/Util/AbilitySlotConfig")
+local Keybinds = Import("Keybinds")
 local SlotState = require(script.Parent:WaitForChild("AbilitySlotState"))
 local HudScale = Import("HudScale")
 local IconBadge = Import("IconBadge")
@@ -83,12 +85,14 @@ function AbilityHUD.attach(): Handle
 	end
 
 	-- Authored GUI (StarterGui.AbilityHUD). Missing → disable the HUD gracefully.
-	local gui = playerGui:WaitForChild("AbilityHUD", 10) :: ScreenGui?
+	local gui = playerGui:WaitForChild("MatchUI", 10) and playerGui:FindFirstChild("AbilityHUD", true) :: Frame?
 	local row = gui and gui:FindFirstChild("AbilityRow") :: Frame?
 	local slotTemplate = row and row:FindFirstChild("SlotTemplate") :: Frame?
 	local panel = gui and gui:FindFirstChild("DevPanel") :: Frame?
 	if not (gui and row and slotTemplate and panel) then
-		warn("[AbilityHUD] StarterGui.AbilityHUD missing expected structure; HUD disabled")
+		-- No authored card frame here (e.g. this place ships the unified InGameHUD instead, whose
+		-- AbilityBar is the loadout). Not an error: the VFX lives in AbilityFX and the cast path in
+		-- AbilityClient, so there's simply nothing for this card driver to do.
 		return { detach = function() end }
 	end
 
@@ -98,7 +102,7 @@ function AbilityHUD.attach(): Handle
 		return MatchScene.findByOwner(player.UserId) ~= nil
 	end
 	local function refreshVisible()
-		gui.Enabled = localHasKart()
+		gui.Visible = localHasKart()
 	end
 
 	-- Watch the Karts folder so the HUD appears/disappears with the local kart. The
@@ -157,7 +161,7 @@ function AbilityHUD.attach(): Handle
 		card.Visible = true
 
 		local keyBadge = card:FindFirstChild("Key") :: TextLabel
-		keyBadge.Text = SlotConfig.LABELS[slot] or tostring(slot)
+		keyBadge.Text = Keybinds.slotLabel(slot)
 		local iconLabel = card:FindFirstChild("Icon") :: TextLabel
 		local nameLabel = card:FindFirstChild("AbilityName") :: TextLabel
 		local cdOverlay = card:FindFirstChild("Cooldown") :: Frame
@@ -271,7 +275,7 @@ function AbilityHUD.attach(): Handle
 		btn.Name = "SelectSlot" .. i
 		btn.Visible = true
 		btn.Position = UDim2.new(0, 6 + ((i - 1) % 3) * 72, 0, 32 + math.floor((i - 1) / 3) * 28)
-		btn.Text = string.format("Slot %d (%s)", i, SlotConfig.LABELS[i] or tostring(i))
+		btn.Text = string.format("Slot %d (%s)", i, Keybinds.slotLabel(i))
 		btn.Parent = panel
 		table.insert(clones, btn)
 		slotBtns[i] = btn
@@ -338,85 +342,6 @@ function AbilityHUD.attach(): Handle
 		applyActive()
 		renderAll()
 	end) } :: any)
-
-	-- Spectator FX: every client (incl. the activator) sees the ability's world VFX
-	-- on the activator's kart, keyed off the broadcast abilityId.
-	local ABILITY_TINT: { [string]: Color3 } = {
-		NitroBoost = Color3.fromRGB(255, 130, 40),
-		Jump = Color3.fromRGB(120, 220, 255),
-		Shield = Color3.fromRGB(100, 200, 255),
-		Shockwave = Color3.fromRGB(180, 80, 255),
-		BlackHole = Color3.fromRGB(60, 30, 90),
-		Invisibility = Color3.fromRGB(200, 200, 220),
-		BalloonBoost = Color3.fromRGB(255, 200, 100),
-		MiniMode = Color3.fromRGB(200, 255, 180),
-		TNTDrop = Color3.fromRGB(255, 80, 40),
-		TripMine = Color3.fromRGB(255, 230, 60),
-		OilSpill = Color3.fromRGB(30, 30, 30),
-		SpikeStrip = Color3.fromRGB(180, 180, 200),
-		SmokeScreen = Color3.fromRGB(200, 200, 200),
-		Magnetizer = Color3.fromRGB(120, 220, 255),
-		BEWARE = Color3.fromRGB(255, 200, 30),
-		CutTheBrakes = Color3.fromRGB(255, 60, 60),
-		SlimeThrow = Color3.fromRGB(100, 255, 100),
-		CloneCar = Color3.fromRGB(160, 160, 255),
-		FreakyFriday = Color3.fromRGB(255, 100, 200),
-		Rocket = Color3.fromRGB(255, 140, 30),
-		GiantMode = Color3.fromRGB(255, 170, 60),
-	}
-
-	local function findKartByOwner(ownerId: number): Model?
-		return MatchScene.findByOwner(ownerId)
-	end
-
-	local function playActivationFX(ownerId: number, abilityId: string, forcedVictimId: number?, act: any?)
-		local kart = findKartByOwner(ownerId)
-		local cfg = AbilityConfigs.get(abilityId)
-		if cfg and cfg.OnActivated then
-			local ctx = if forcedVictimId or act then { forcedVictimId = forcedVictimId, act = act } else nil
-			local ok, err = pcall(cfg.OnActivated, ownerId, abilityId, kart, ctx)
-			if not ok then
-				warn(string.format("[AbilityHUD] OnActivated for %s errored: %s", abilityId, tostring(err)))
-			end
-			return
-		end
-		if not kart then return end
-		local body = kart:FindFirstChild("Body") :: BasePart?
-		if not body then return end
-		local color = ABILITY_TINT[abilityId] or Color3.fromRGB(255, 255, 255)
-		local burst = Instance.new("Part")
-		burst.Name = "_AbilityBurst"
-		burst.Shape = Enum.PartType.Ball
-		burst.Material = Enum.Material.Neon
-		burst.Color = color
-		burst.Size = Vector3.new(2, 2, 2)
-		burst.Anchored = true
-		burst.CanCollide = false
-		burst.CanQuery = false
-		burst.CanTouch = false
-		burst.CFrame = body.CFrame
-		burst.Transparency = 0.2
-		burst.Parent = Workspace
-		local expand = TweenService:Create(burst, TweenInfo.new(
-			0.5, Enum.EasingStyle.Quad, Enum.EasingDirection.Out
-		), {
-			Size = Vector3.new(14, 14, 14),
-			Transparency = 1,
-		})
-		expand:Play()
-		task.delay(0.55, function()
-			if burst and burst.Parent then burst:Destroy() end
-		end)
-	end
-
-	local function onActivated(ownerId, abilityId, forcedVictimId, act)
-		if type(ownerId) ~= "number" or type(abilityId) ~= "string" then return end
-		playActivationFX(ownerId, abilityId,
-			if type(forcedVictimId) == "number" then forcedVictimId else nil,
-			if type(act) == "table" then act else nil)
-	end
-
-	bindRemote("AbilityActivated", onActivated)
 
 	local function startSlotCooldown(abilityId: string, dur: number)
 		for i = 1, MAX_SLOTS do

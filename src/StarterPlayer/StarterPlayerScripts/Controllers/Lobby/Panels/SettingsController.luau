@@ -7,7 +7,7 @@
 	switches category. Prefs persist as LocalPlayer attributes (Setting_*, no server API) and drive
 	real effects: audio (MusicController + SFX/Music SoundGroups), video (Lighting shadows/post-fx,
 	FPS counter), interface (HudScale user multiplier, UIAnim reduced motion). Opened by a
-	code-created gear button (no gear is authored in the HUD); closed by Header.ExitButton.
+	gear icon on the Roblox topbar (TopbarPlus); closed by Header.ExitButton.
 ]]
 
 local Players = game:GetService("Players")
@@ -19,12 +19,18 @@ local RunService = game:GetService("RunService")
 
 local Config = ReplicatedStorage.Config
 local MusicConfig = require(Config.MusicConfig)
+local KeybindConfig = require(Config.KeybindConfig)
 
 local Controllers = script:FindFirstAncestor("Controllers")
 local SharedUI = Controllers:WaitForChild("Shared")
 local UI = require(SharedUI:WaitForChild("UI"))
 local UIAnim = require(SharedUI:WaitForChild("UIAnim"))
 local HudScale = require(SharedUI:WaitForChild("HudScale"))
+local MenuManager = require(SharedUI:WaitForChild("MenuManager"))
+local Icon = require(ReplicatedStorage.Scripts.Utilities.ClientModuleUtils._Icon) -- TopbarPlus v3
+local Keybinds = require(SharedUI:WaitForChild("Keybinds"))
+local Import = require(SharedUI:WaitForChild("Import"))
+local SlotState = Import("AbilitySlotState")
 local MusicController = require(Controllers:WaitForChild("Audio"):WaitForChild("MusicController"))
 
 local SettingsController = {}
@@ -37,7 +43,27 @@ local OFF_COLOR = Color3.fromRGB(90, 96, 110)
 local GEAR_ICON = "rbxassetid://78867782275280"
 local HUD_SCALE_MIN, HUD_SCALE_MAX = 0.7, 1.3 -- slider 0..1 maps here (0.5 -> 1.0)
 
--- kind: "header" | "toggle" (bool pref) | "slider" (0..1 pref). Effects live in applyAll().
+-- Derived from KeybindConfig, so adding an action there adds a Controls row (and adding a device
+-- adds a column) with no change here. The header carries the device icons above the key cells.
+-- Built per render rather than baked into TABS: the ability block has to match the LIVE slot count,
+-- which the admin ">3 abilities" command widens mid-session.
+local function controlRows(): { any }
+	local rows: { any } = {}
+	local function group(title: string, want: string, limit: number?)
+		table.insert(rows, { kind = "header", title = title, devices = true })
+		for _, action in KeybindConfig.Actions do
+			if action.group == want and (not limit or (action.slot or 0) <= limit) then
+				table.insert(rows, { kind = "keybind", action = action.id, title = action.title })
+			end
+		end
+	end
+	group("Movement", "movement")
+	group("Abilities", "ability", SlotState.get())
+	return rows
+end
+
+-- kind: "header" | "toggle" (bool pref) | "slider" (0..1 pref) | "keybind" (per-device binds).
+-- Effects live in applyAll(); keybinds are read straight from Keybinds by InputGather.
 local TABS = {
 	{ name = "Audio", rows = {
 		{ kind = "header", title = "Audio" },
@@ -61,10 +87,10 @@ local TABS = {
 		{ kind = "slider", pref = "HudScaleMenu", default = 0.5, title = "Menu Scale", desc = "Menus & panels" },
 		{ kind = "toggle", pref = "ReducedMotion", default = false, title = "Reduced Motion", desc = "Turn off UI animations" },
 	} },
+	{ name = "Controls", rowsFn = controlRows },
 }
 
-local screen: ScreenGui?
-local root: Frame?
+local root: Frame? -- LobbyUI.SettingsPanel
 local content: ScrollingFrame?
 local tabStrip: Instance?
 local templates: { [string]: Frame } = {}
@@ -86,18 +112,22 @@ local function pathTo(node: Instance?, ...): any
 	return node
 end
 
--- Set both the Title + Shadow labels of an authored "Title"/"Desc" text group.
-local function setGroup(rowFrame: Instance, groupName: string, text: string)
-	local grp = rowFrame:FindFirstChild(groupName)
-	if not grp then
+-- The design draws every string twice: a Title label and a Shadow behind it.
+local function setPair(host: Instance?, text: string)
+	if not host then
 		return
 	end
 	for _, n in { "Title", "Shadow" } do
-		local l = grp:FindFirstChild(n)
+		local l = host:FindFirstChild(n)
 		if l and l:IsA("TextLabel") then
 			l.Text = text
 		end
 	end
+end
+
+-- Set both labels of an authored "Title"/"Desc" text group.
+local function setGroup(rowFrame: Instance, groupName: string, text: string)
+	setPair(rowFrame:FindFirstChild(groupName), text)
 end
 
 local function attrKey(pref: string): string
@@ -246,11 +276,60 @@ local function paintSlider(frame: Instance, frac: number)
 	dragger.Position = UDim2.new(math.clamp(frac, 0, 1), 0, y.Y.Scale, y.Y.Offset)
 end
 
+-- The header's Category holds one icon per device column; only the Controls tab wants it.
+local function paintHeaderDevices(frame: Instance, on: boolean)
+	local cat = frame:FindFirstChild("Category")
+	if not (cat and cat:IsA("GuiObject")) then
+		return
+	end
+	cat.Visible = on
+	if not on then
+		return
+	end
+	for i = 1, 4 do
+		local icon = cat:FindFirstChild("Icon" .. i)
+		if icon and icon:IsA("GuiObject") then
+			local device = KeybindConfig.Devices[i]
+			icon.Visible = device ~= nil
+			if device then
+				setPair(icon, device.icon)
+			end
+		end
+	end
+end
+
+-- Column i is KeybindConfig.Devices[i]; a fixed device (touch) shows its state dimmed and isn't
+-- clickable, since MobileHud owns those controls rather than a bind.
+local function paintKeybind(frame: Instance, row: any)
+	local cfg = frame:FindFirstChild("Configure")
+	if not cfg then
+		return
+	end
+	for i = 1, 4 do
+		local cell = cfg:FindFirstChild("Key" .. i)
+		if not (cell and cell:IsA("GuiObject")) then
+			continue
+		end
+		local device = KeybindConfig.Devices[i]
+		cell.Visible = device ~= nil
+		if not device then
+			continue
+		end
+		local box = cell:FindFirstChild("KeyHolder")
+		if box and box:IsA("TextBox") then
+			box.Text = Keybinds.label(row.action, device.id)
+			box.TextTransparency = if KeybindConfig.FixedDevices[device.id] then 0.55 else 0
+		end
+	end
+end
+
 local function repaintRow(entry: any)
 	if entry.row.kind == "toggle" then
 		paintToggle(entry.frame, getBool(entry.row.pref, entry.row.default))
 	elseif entry.row.kind == "slider" then
 		paintSlider(entry.frame, getNumber(entry.row.pref, entry.row.default))
+	elseif entry.row.kind == "keybind" then
+		paintKeybind(entry.frame, entry.row)
 	elseif entry.row.kind == "dropdown" then
 		local box = entry.frame:FindFirstChild("DropdownBox")
 		if box and box:IsA("TextButton") then
@@ -273,7 +352,10 @@ local function wireToggle(frame: Instance, row: any)
 	-- Hit targets: one over the whole row, plus one inside each on/off frame — the authored
 	-- Toggle has its own Active element that otherwise eats clicks over the switch itself, and
 	-- the two frames swap Visible, so each needs its own live target.
-	local function addHit(parent: GuiObject)
+	-- `animate` scales the host on hover, since the hit itself is transparent and scaling it shows
+	-- nothing. The row-wide hit deliberately opts OUT: it overlaps the switch's own hit, so both
+	-- would fire on the same hover and compound into a double-scale on the switch.
+	local function addHit(parent: GuiObject, animate: boolean?)
 		local hit = Instance.new("TextButton")
 		hit.Name = "Hit"
 		hit.Size = UDim2.fromScale(1, 1)
@@ -281,7 +363,7 @@ local function wireToggle(frame: Instance, row: any)
 		hit.Text = ""
 		hit.ZIndex = parent.ZIndex + 20
 		hit.Parent = parent
-		UIAnim.bindButton(hit)
+		UIAnim.bindButton(hit, if animate then { target = parent } else nil)
 		hit.Activated:Connect(flip)
 	end
 	if frame:IsA("GuiObject") then
@@ -290,8 +372,57 @@ local function wireToggle(frame: Instance, row: any)
 	for _, n in { "Toggle", "DisabledToggle" } do
 		local w = frame:FindFirstChild(n)
 		if w and w:IsA("GuiObject") then
-			addHit(w)
+			addHit(w, true) -- the switch is the thing you're pointing at, so it's the thing that reacts
 		end
+	end
+end
+
+-- Only one cell can be listening at a time; clicking another (or closing the panel) cancels it.
+local cancelCapture: (() -> ())? = nil
+local function stopCapture()
+	if cancelCapture then
+		local fn = cancelCapture
+		cancelCapture = nil
+		fn()
+	end
+end
+
+local function wireKeybind(frame: Instance, row: any)
+	local cfg = frame:FindFirstChild("Configure")
+	if not cfg then
+		return
+	end
+	for i, device in KeybindConfig.Devices do
+		if KeybindConfig.FixedDevices[device.id] then
+			continue
+		end
+		local cell = cfg:FindFirstChild("Key" .. i)
+		if not (cell and cell:IsA("GuiObject")) then
+			continue
+		end
+		local box = cell:FindFirstChild("KeyHolder") :: TextBox?
+		-- The authored cell is a Frame around a non-editable TextBox, so it needs a real hit target.
+		local hit = Instance.new("TextButton")
+		hit.Name = "Hit"
+		hit.Size = UDim2.fromScale(1, 1)
+		hit.BackgroundTransparency = 1
+		hit.Text = ""
+		hit.ZIndex = cell.ZIndex + 20
+		hit.Parent = cell
+		UIAnim.bindButton(hit, { target = cell }) -- the hit is transparent; scaling it shows nothing
+		hit.Activated:Connect(function()
+			stopCapture()
+			if box then
+				box.Text = "…"
+			end
+			cancelCapture = Keybinds.capture(device.id, function(item)
+				cancelCapture = nil
+				if item then
+					Keybinds.set(row.action, device.id, { item })
+				end
+				paintKeybind(frame, row) -- also restores the label when Escape cancels
+			end)
+		end)
 	end
 end
 
@@ -446,6 +577,7 @@ local function renderTab(index: number)
 	end
 	activeTab = index
 	closePopup()
+	stopCapture()
 	for i, btn in tabButtons do
 		local line = pathTo(btn, "Line", "Main")
 		if line and line:IsA("GuiObject") then
@@ -462,7 +594,8 @@ local function renderTab(index: number)
 	end
 	table.clear(liveRows)
 
-	for order, row in TABS[index].rows do
+	local tab = TABS[index]
+	for order, row in (if tab.rowsFn then tab.rowsFn() else tab.rows) do
 		local tmpl = templates[row.kind]
 		if not tmpl then
 			continue
@@ -475,10 +608,14 @@ local function renderTab(index: number)
 		if row.desc then
 			setGroup(frame, "Desc", row.desc)
 		end
-		if row.kind == "toggle" then
+		if row.kind == "header" then
+			paintHeaderDevices(frame, row.devices == true)
+		elseif row.kind == "toggle" then
 			wireToggle(frame, row)
 		elseif row.kind == "slider" then
 			wireSlider(frame, row)
+		elseif row.kind == "keybind" then
+			wireKeybind(frame, row)
 		elseif row.kind == "dropdown" then
 			wireDropdown(frame, row)
 		end
@@ -509,7 +646,7 @@ local function buildTabs()
 		hit.Text = ""
 		hit.ZIndex = 30
 		hit.Parent = btn
-		UIAnim.bindButton(hit)
+		UIAnim.bindButton(hit, { target = btn }) -- the hit is transparent; the tab is what should react
 		local idx = i
 		hit.Activated:Connect(function()
 			renderTab(idx)
@@ -525,69 +662,41 @@ local function buildTabs()
 	end
 end
 
-local function makeGearButton()
-	local gui = Instance.new("ScreenGui")
-	gui.Name = "SettingsButton"
-	gui.ResetOnSpawn = false
-	gui.DisplayOrder = 12
-	local btn = Instance.new("ImageButton")
-	btn.Name = "Gear"
-	btn.AnchorPoint = Vector2.new(1, 0)
-	btn.Position = UDim2.new(1, -14, 0, 92) -- top-right, below the currency pill
-	btn.Size = UDim2.fromOffset(58, 58)
-	btn.BackgroundColor3 = Color3.fromRGB(28, 32, 44)
-	btn.Image = ""
-	Instance.new("UICorner").Parent = btn
-	local stroke = Instance.new("UIStroke")
-	stroke.Color = Color3.fromRGB(255, 255, 255)
-	stroke.Transparency = 0.7
-	stroke.Thickness = 2
-	stroke.Parent = btn
-	local icon = Instance.new("ImageLabel")
-	icon.Name = "Icon"
-	icon.AnchorPoint = Vector2.new(0.5, 0.5)
-	icon.Position = UDim2.fromScale(0.5, 0.5)
-	icon.Size = UDim2.fromScale(0.66, 0.66)
-	icon.BackgroundTransparency = 1
-	icon.Image = GEAR_ICON
-	icon.Parent = btn
-	btn.Parent = gui
-	gui.Parent = player:WaitForChild("PlayerGui")
-	UIAnim.bindButton(btn)
-	btn.Activated:Connect(SettingsController.Toggle)
-	HudScale.attach(btn)
+-- Settings is a TopbarPlus icon in the real Roblox topbar (was a lone hand-placed gear ScreenGui).
+-- oneClick = a momentary button (auto-deselects), so each press just toggles the panel.
+local function registerGearButton()
+	local icon = Icon.new()
+	icon:setImage(GEAR_ICON)
+	icon:setCaption("Settings")
+	icon:align("Right")
+	icon:oneClick(true)
+	icon.selected:Connect(SettingsController.Toggle)
 end
 
 -- ── open / close ──────────────────────────────────────────────────────────
+-- Driven through MenuManager ("Settings" in the "panel" group); riseIn/sinkOut own root.Visible, so
+-- sharing the LobbyUI ScreenGui leaves nothing else to toggle.
 function SettingsController.Open()
-	if not (screen and root) then
+	if not root then
 		return
 	end
 	for _, e in liveRows do
 		repaintRow(e)
 	end
-	screen.Enabled = true
 	UIAnim.riseIn(root)
 end
 
 function SettingsController.Close()
-	if not (screen and root) then
+	if not root then
 		return
 	end
 	closePopup()
-	UIAnim.sinkOut(root, nil, function()
-		if screen then
-			screen.Enabled = false
-		end
-	end)
+	stopCapture() -- a cell left listening would eat the player's next keypress in the lobby
+	UIAnim.sinkOut(root)
 end
 
 function SettingsController.Toggle()
-	if screen and screen.Enabled then
-		SettingsController.Close()
-	else
-		SettingsController.Open()
-	end
+	MenuManager.toggle("Settings")
 end
 
 local function ensureGroup(name: string): SoundGroup
@@ -603,30 +712,42 @@ end
 
 function SettingsController:Init()
 	sfxGroup = ensureGroup("SFX") -- SoundKit routes library SFX here
+	SlotState.start() -- idempotent; the Controls tab needs the live slot count in the lobby too
 
-	local found = UI.wait("Settings", 10) :: ScreenGui?
-	if not found then
-		warn("[Settings] StarterGui.Settings missing; settings menu disabled")
+	local found = UI.wait("SettingsPanel", 10) :: Frame?
+	if not (found and found:IsA("Frame")) then
+		warn("[Settings] LobbyUI.SettingsPanel missing; settings menu disabled")
 		applyAll() -- still apply persisted prefs (audio/video/interface) on join
 		return
 	end
-	screen = found
-	found.ResetOnSpawn = false
-	found.DisplayOrder = math.max(found.DisplayOrder, 80)
-	found.Enabled = false
+	root = found
+	root.Visible = false
 
-	root = pathTo(found, "Main") :: Frame?
 	content = pathTo(root, "Content") :: ScrollingFrame?
 	tabStrip = pathTo(root, "SelectionTab", "Main", "Content")
-	if not (root and content) then
-		warn("[Settings] Main/Content missing; settings menu disabled")
-		screen = nil
+	if not content then
+		warn("[Settings] Content missing; settings menu disabled")
+		root = nil
 		return
 	end
+
+	-- "panel" group: it's a lobby panel like the rest, so opening any other closes it (it used to sit
+	-- at DisplayOrder 80 and overlap them).
+	MenuManager.register("Settings", {
+		group = "panel",
+		modal = true,
+		setOpen = function(on)
+			if on then
+				SettingsController.Open()
+			else
+				SettingsController.Close()
+			end
+		end,
+	})
 	HudScale.attach(root)
 
 	-- Capture the authored row templates, then clear the placeholder rows.
-	local map = { header = "SettingName", toggle = "Setting2", slider = "Setting4" }
+	local map = { header = "SettingName", toggle = "Setting2", slider = "Setting4", keybind = "SettingKeybind" }
 	for kind, srcName in map do
 		local src = content:FindFirstChild(srcName)
 		if src and src:IsA("Frame") then
@@ -660,18 +781,30 @@ function SettingsController:Init()
 	end
 
 	buildTabs()
-	makeGearButton()
+	registerGearButton()
 end
 
 function SettingsController:Start()
-	if not screen then
+	if not root then
 		return
 	end
 	local exit = pathTo(root, "Header", "ExitButton", "Main") :: GuiButton?
 	if exit then
 		UIAnim.bindButton(exit)
-		exit.Activated:Connect(SettingsController.Close)
+		-- via MenuManager, so its open-state bookkeeping stays in sync
+		exit.Activated:Connect(function()
+			MenuManager.close("Settings")
+		end)
 	end
+	-- A rebind from any cell repaints the rest, so a key stolen from another action updates there too.
+	Keybinds.onChanged(function()
+		for _, e in liveRows do
+			if e.row.kind == "keybind" then
+				repaintRow(e)
+			end
+		end
+	end)
+
 	renderTab(1)
 	applyAll() -- reflect persisted prefs before the panel is opened
 end

@@ -8,6 +8,7 @@ local Debris = game:GetService("Debris")
 local TweenService = game:GetService("TweenService")
 local Karts = require(script.Parent.Util:WaitForChild("Karts"))
 local Assets = require(script.Parent.Util:WaitForChild("Assets"))
+local DriverActionRegistry = require(script.Parent.Parent:WaitForChild("DriverActionRegistry"))
 
 local CONFIG = {
 	Range = 80,
@@ -15,9 +16,15 @@ local CONFIG = {
 	SlimeSlowFactor = 0.55,
 	SlimeGreen = Color3.fromRGB(80, 220, 80),
 	SlimeDark = Color3.fromRGB(40, 160, 40),
+	SlimeImage = "rbxassetid://107725268979851", -- shared: ability icon + the screen splat
+	-- Fallback ids (= the SoundManifest ABILITY.SlimeThrow entries) so the ability is audible
+	-- even where AbilityAssets/SlimeThrow/Sounds hasn't been materialized by "Fill Sounds".
+	ThrowSoundId = "rbxassetid://121676585859035", -- "Slime Throw"
+	SplatSoundId = "rbxassetid://93024904400542", -- "Slime Splat Impact"
 }
 local SLIME_GREEN = CONFIG.SlimeGreen
 local SLIME_DARK = CONFIG.SlimeDark
+local SLIME_IMAGE = CONFIG.SlimeImage
 local TOKEN_ATTR = "SlimeThrow_Token"
 
 local function nextToken(model: Model): number
@@ -68,11 +75,17 @@ local function attachDrip(targetKart: Model, body: BasePart, duration: number)
 	end)
 end
 
+-- Victim POV: the slime splats onto the "lens" (big impact blob pops in), a green wash
+-- covers the screen, and gobs of slime ooze down and off the bottom — all fading out over
+-- the slow duration so vision clears as the slow wears off. Local victim only.
 local function drawVictimOverlay(targetUserId: number)
 	local lp = Players.LocalPlayer
 	if not lp or lp.UserId ~= targetUserId then return end
 	local pg = lp:FindFirstChildOfClass("PlayerGui")
 	if not pg then return end
+
+	local dur = CONFIG.OverlayDuration
+	local rng = Random.new()
 
 	local gui = Instance.new("ScreenGui")
 	gui.Name = "SlimeThrowOverlay"
@@ -81,44 +94,70 @@ local function drawVictimOverlay(targetUserId: number)
 	gui.DisplayOrder = 50
 	gui.Parent = pg
 
-	local frame = Instance.new("Frame")
-	frame.Size = UDim2.new(1, 0, 1, 0)
-	frame.BackgroundColor3 = Color3.fromRGB(100, 220, 80)
-	frame.BackgroundTransparency = 0.35
-	frame.BorderSizePixel = 0
-	frame.Parent = gui
-
-	local rng = Random.new()
-	for _ = 1, 3 do
-		local blob = Instance.new("Frame")
-		local sz = rng:NextInteger(200, 360)
-		blob.Size = UDim2.fromOffset(sz, sz)
-		blob.AnchorPoint = Vector2.new(0.5, 0.5)
-		blob.Position = UDim2.fromScale(rng:NextNumber(0.2, 0.8), rng:NextNumber(0.2, 0.8))
-		blob.BackgroundColor3 = Color3.fromRGB(60, 180, 60)
-		blob.BackgroundTransparency = 0.2
-		blob.BorderSizePixel = 0
-		blob.Parent = frame
-		local corner = Instance.new("UICorner")
-		corner.CornerRadius = UDim.new(1, 0)
-		corner.Parent = blob
-		TweenService:Create(blob, TweenInfo.new(CONFIG.OverlayDuration, Enum.EasingStyle.Sine, Enum.EasingDirection.Out), {
-			BackgroundTransparency = 1,
-		}):Play()
-	end
-
-	TweenService:Create(frame, TweenInfo.new(CONFIG.OverlayDuration, Enum.EasingStyle.Sine, Enum.EasingDirection.Out), {
+	-- Green wash across the whole screen, fading as the slow wears off.
+	local wash = Instance.new("Frame")
+	wash.Size = UDim2.fromScale(1, 1)
+	wash.BackgroundColor3 = SLIME_GREEN
+	wash.BackgroundTransparency = 0.22
+	wash.BorderSizePixel = 0
+	wash.ZIndex = 1
+	wash.Parent = gui
+	TweenService:Create(wash, TweenInfo.new(dur, Enum.EasingStyle.Sine, Enum.EasingDirection.Out), {
 		BackgroundTransparency = 1,
 	}):Play()
-	Debris:AddItem(gui, CONFIG.OverlayDuration + 0.1)
+
+	local function slimeGob(size: number, x: number, y: number, zIndex: number): ImageLabel
+		local img = Instance.new("ImageLabel")
+		img.BackgroundTransparency = 1
+		img.Image = SLIME_IMAGE
+		img.ImageColor3 = SLIME_GREEN:Lerp(SLIME_DARK, rng:NextNumber(0, 0.65))
+		img.ScaleType = Enum.ScaleType.Stretch -- vertical stretch reads as a drip
+		img.AnchorPoint = Vector2.new(0.5, 0.5)
+		img.Size = UDim2.fromScale(size, size)
+		img.Position = UDim2.fromScale(x, y)
+		img.Rotation = rng:NextInteger(-25, 25)
+		img.ZIndex = zIndex
+		img.Parent = gui
+		return img
+	end
+
+	-- Impact splat: pops onto the lens, then oozes down the screen and fades.
+	local splat = slimeGob(0, 0.5, 0.44, 3)
+	TweenService:Create(splat, TweenInfo.new(0.16, Enum.EasingStyle.Back, Enum.EasingDirection.Out), {
+		Size = UDim2.fromScale(rng:NextNumber(0.85, 1.0), rng:NextNumber(0.85, 1.0)),
+	}):Play()
+	task.delay(0.16, function()
+		if not splat.Parent then return end
+		TweenService:Create(splat, TweenInfo.new(dur - 0.16, Enum.EasingStyle.Sine, Enum.EasingDirection.In), {
+			Position = UDim2.fromScale(0.5, 1.25),
+			ImageTransparency = 1,
+		}):Play()
+	end)
+
+	-- Gobs that slide down the screen (staggered, elongating into drips) and fade off-bottom.
+	for _ = 1, 6 do
+		local sz = rng:NextNumber(0.2, 0.42)
+		local x = rng:NextNumber(0.08, 0.92)
+		local gob = slimeGob(sz, x, rng:NextNumber(-0.1, 0.3), 2)
+		local fall = rng:NextNumber(dur * 0.6, dur)
+		task.delay(rng:NextNumber(0, 0.35), function()
+			if not gob.Parent then return end
+			TweenService:Create(gob, TweenInfo.new(fall, Enum.EasingStyle.Sine, Enum.EasingDirection.Out), {
+				Position = UDim2.fromScale(x + rng:NextNumber(-0.05, 0.05), 1.2),
+				Size = UDim2.fromScale(sz * 0.7, sz * 1.5),
+				ImageTransparency = 1,
+			}):Play()
+		end)
+	end
+
+	Debris:AddItem(gui, dur + 0.4)
 end
 
 return Runtime.compile({
 	Id = "SlimeThrow",
-	Disabled = true, -- parked: not in active roster
 	Name = "Slime Throw",
 	Icon = "🟢",
-	Image = "rbxassetid://107725268979851",
+	Image = CONFIG.SlimeImage,
 	Description = "Launches sticky slime onto the nearest opponent's screen, obscuring their vision.",
 	Cooldown = 12.0,
 	Shape = "nearest",
@@ -129,21 +168,37 @@ return Runtime.compile({
 		{ prim = "effect", on = "server", kind = "slow",
 			factor = CONFIG.SlimeSlowFactor, duration = CONFIG.OverlayDuration },
 
-		-- onHit slow is victim-side belt-and-braces; the server step above is source of truth
+		-- onHit slow is victim-side belt-and-braces; the server step above is source of truth.
+		-- projVfx "Slime Start" rides the ball (launch burst + trail); hitVfx "Slime Squirt"
+		-- is the authored impact splat at the landing point — both from AbilityAssets/SlimeThrow/VFX.
 		{ prim = "projectile", on = "client",
 			ball = true, size = Vector3.new(1.8, 1.8, 1.8), color = SLIME_GREEN,
 			speed = 90, homing = false, hitRadius = 4, blastRadius = 6, maxFlightSec = 1.0,
+			projVfx = "Slime Start", hitVfx = "Slime Squirt",
 			onHit = { { kind = "slow", factor = CONFIG.SlimeSlowFactor, duration = CONFIG.OverlayDuration } },
 		},
-		{ prim = "vfx", on = "client", kind = "burst", at = "victim", color = SLIME_GREEN, to = 5, time = 0.4 },
-		{ prim = "vfx", on = "client", kind = "ring", at = "victim", color = SLIME_DARK, from = 0.5, to = 7, time = 0.5 },
-		{ prim = "vfx", on = "client", kind = "particles", at = "victim", color = SLIME_GREEN, count = 18 },
 	},
 
 	-- resolve victim same way the projectile does (forced victim, else nearest) so drip rides the right kart
 	OnActivated = function(ownerId: number, _abilityId: string, kartModel: Model?, ctx: any)
+		-- Caster-only (OnActivated multicasts to every client): play the arm-throw overlay on
+		-- our own driver. It rides over the steering pose and replicates to peers via the
+		-- network-owned character. Per-kart grip-style clip picked in DriverActionConfig.
+		local lp = Players.LocalPlayer
+		if lp and ownerId == lp.UserId then
+			DriverActionRegistry.play("SlimeThrow")
+		end
+
 		local activator = kartModel or Karts.findByOwner(ownerId)
 		if not activator then return end
+
+		-- Throw whoosh from the caster. Positional + unguarded: every client plays its own
+		-- local copy at the caster's kart, so all nearby players hear the throw once.
+		local casterBody = Karts.getBody(activator)
+		if casterBody then
+			Assets.playSoundWithFallback("SlimeThrow", "Throw", casterBody, 0.7, CONFIG.ThrowSoundId, 0.7)
+		end
+
 		local targetKart: Model? = nil
 		if ctx and ctx.forcedVictimId then
 			targetKart = Karts.findByOwner(ctx.forcedVictimId)
@@ -155,6 +210,7 @@ return Runtime.compile({
 		if not targetKart or not targetBody then return end
 
 		attachDrip(targetKart, targetBody, CONFIG.OverlayDuration)
+		Assets.playSoundWithFallback("SlimeThrow", "Splat", targetBody, 0.85, CONFIG.SplatSoundId, 0.85)
 		local targetUserId = targetKart:GetAttribute("OwnerUserId")
 		if typeof(targetUserId) == "number" then
 			drawVictimOverlay(targetUserId)

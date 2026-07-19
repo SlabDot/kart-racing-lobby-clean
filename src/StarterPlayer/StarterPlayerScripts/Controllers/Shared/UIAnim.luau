@@ -6,6 +6,7 @@
 --	but everything now springs and overshoots instead of easing on a timer. New enter/exit/slide
 --	helpers drive menu open/close. Require on demand.
 
+local RunService = game:GetService("RunService")
 local TweenService = game:GetService("TweenService")
 
 local spr = require(script.Parent:WaitForChild("spr"))
@@ -22,6 +23,168 @@ end
 local HOVER_SCALE = 1.06
 local PRESS_SCALE = 0.92
 local POP_SCALE = 0.85
+
+-- Modal zoom (riseIn/sinkOut): the panel swells up from ZOOM_IN and shrinks away to ZOOM_OUT. Both
+-- are MULTIPLIERS of the frame's resting scale, not absolute Scale values -- see springScale.
+local ZOOM_IN = 0.85
+local ZOOM_OUT = 0.8
+
+-- EXIT TIMING -- why the hide runs off a clock instead of spr.completed.
+-- spr only calls a spring "completed" once it is within 1/3840 of its target (SLEEP_OFFSET_SQ_LIMIT)
+-- AND has near-zero velocity. From a 22px drop at SETTLE that takes ~0.4s, but the motion is over to
+-- the eye in ~0.15s -- so hiding on that callback left the panel parked, motionless and fully
+-- opaque, for a quarter second and then blinked it out in one frame. That reads as "no close
+-- animation" no matter how nice the spring is. Cut the hide while it is still visibly moving.
+local EXIT = { 0.9, 5 } -- close motion: nearly critically damped, so it leaves without bouncing back
+local EXIT_TIME = 0.15
+local ENTER_TIME = 0.18
+UIAnim.EXIT_TIME = EXIT_TIME -- so callers can sequence behind a close instead of guessing at it
+
+-- TREE FADE ------------------------------------------------------------------
+-- Why this walks the tree instead of using a CanvasGroup, which is the obvious tool and the wrong
+-- one here. Two disqualifiers, both verified rather than assumed:
+--   1. UIStroke renders OUTSIDE a CanvasGroup's contents by design (Roblox staff, not a bug), so
+--      GroupTransparency doesn't touch it. These panels are built out of stroked frames -- Settings
+--      alone has 72 -- so a group fade dissolves the fills and leaves a skeleton of solid outlines.
+--   2. A CanvasGroup rasterises its subtree to ONE texture capped at 1024x1024. A panel bigger than
+--      that renders downscaled-then-stretched: blurry, and worst on the low-end devices we care about.
+-- Driving the real properties is ~330 writes/frame on the biggest panel for 0.15s. That is nothing,
+-- and unlike the group fade it is correct.
+
+-- Authored transparency per (instance, property), captured the first time we touch it -- BEFORE any
+-- fade has written to it, so we always lerp from the authored value rather than a faded one.
+-- Weak keys: rows get destroyed and rebuilt (the shop grid, settings tabs) and must not leak.
+local fadeBase: any = setmetatable({}, { __mode = "k" })
+local fadeAlpha: any = setmetatable({}, { __mode = "k" }) -- root -> its current 0..1, for interrupts
+local fadeConns: { [Instance]: RBXScriptConnection } = {}
+
+-- The transparency knobs that actually exist per class. UIGradient is deliberately absent: its
+-- Transparency is a NumberSequence that multiplies into the parent's fill, so fading the parent
+-- already takes the gradient with it. CanvasGroup falls through to BackgroundTransparency on
+-- purpose -- we fade its children individually, so also driving GroupTransparency would fade that
+-- subtree twice as fast as the rest of the panel.
+local function fadeProps(inst: Instance): { string }?
+	if inst:IsA("UIStroke") or inst.ClassName == "UIShadow" then
+		return { "Transparency" }
+	elseif inst:IsA("TextLabel") or inst:IsA("TextButton") or inst:IsA("TextBox") then
+		return { "BackgroundTransparency", "TextTransparency", "TextStrokeTransparency" }
+	elseif inst:IsA("ImageLabel") or inst:IsA("ImageButton") or inst:IsA("ViewportFrame") then
+		return { "BackgroundTransparency", "ImageTransparency" }
+	elseif inst:IsA("GuiObject") then
+		return { "BackgroundTransparency" }
+	end
+	return nil
+end
+
+local function baseOfProp(inst: Instance, prop: string): number?
+	local m = fadeBase[inst]
+	if not m then
+		m = {}
+		fadeBase[inst] = m
+	end
+	local v = m[prop]
+	if v == nil then
+		local ok, cur = pcall(function()
+			return (inst :: any)[prop]
+		end)
+		if not ok or type(cur) ~= "number" then
+			return nil
+		end
+		v = cur
+		m[prop] = v
+	end
+	return v
+end
+
+type FadeEntry = { inst: Instance, prop: string, base: number }
+
+-- Rebuilt per transition rather than cached: panels add and destroy children between opens (shop
+-- grid, settings rows, backpack slots), and a stale list would leave the new ones un-faded.
+local function fadeList(root: GuiObject): { FadeEntry }
+	local list: { FadeEntry } = {}
+	local function add(inst: Instance)
+		local props = fadeProps(inst)
+		if not props then
+			return
+		end
+		for _, p in props do
+			local b = baseOfProp(inst, p)
+			if b then
+				table.insert(list, { inst = inst, prop = p, base = b })
+			end
+		end
+	end
+	add(root)
+	for _, d in root:GetDescendants() do
+		add(d)
+	end
+	return list
+end
+
+-- alpha 0 = exactly as authored, 1 = fully invisible.
+local function applyFade(root: GuiObject, list: { FadeEntry }, alpha: number)
+	for _, e in list do
+		(e.inst :: any)[e.prop] = e.base + (1 - e.base) * alpha
+	end
+	fadeAlpha[root] = alpha
+end
+
+local function stopFade(root: GuiObject)
+	local c = fadeConns[root]
+	if c then
+		c:Disconnect()
+		fadeConns[root] = nil
+	end
+end
+
+-- Put the tree back to its authored transparency and forget where it was. Called once a panel is
+-- HIDDEN, and it earns its keep three ways:
+--   * a stray show() that bypasses riseIn still shows a visible panel rather than an invisible one;
+--   * fadeBase is weak-keyed, so if an entry is ever collected between opens the re-capture reads
+--     AUTHORED values instead of faded ones (mid-fade the list holds them strongly, so they can't
+--     vanish while it matters);
+--   * fadeAlpha is cleared to nil, NOT 0 -- runFade reads nil as "fade in from invisible", where 0
+--     would compute from == to and skip the entrance entirely.
+local function resetFade(root: GuiObject)
+	stopFade(root)
+	applyFade(root, fadeList(root), 0)
+	fadeAlpha[root] = nil
+end
+
+-- Drive alpha to `to` over `duration`, starting wherever the tree already is so an interrupted fade
+-- picks up instead of snapping. Generation-stamped like the springs: a re-open mid-close abandons
+-- the old fade rather than finishing it over the new state.
+local function runFade(root: GuiObject, to: number, duration: number, gen: number, onDone: (() -> ())?)
+	stopFade(root)
+	local list = fadeList(root)
+	local from = fadeAlpha[root]
+	if type(from) ~= "number" then
+		from = 1 - to -- never faded before: come from the opposite end
+	end
+	if reduced or duration <= 0 then
+		applyFade(root, list, to)
+		if onDone then
+			onDone()
+		end
+		return
+	end
+	applyFade(root, list, from)
+	local t0 = os.clock()
+	fadeConns[root] = RunService.RenderStepped:Connect(function()
+		if root:GetAttribute("_uiAnimGen") ~= gen then
+			stopFade(root) -- superseded; the newer animation owns the tree now
+			return
+		end
+		local a = math.clamp((os.clock() - t0) / duration, 0, 1)
+		applyFade(root, list, from + (to - from) * a)
+		if a >= 1 then
+			stopFade(root)
+			if onDone then
+				onDone()
+			end
+		end
+	end)
+end
 
 -- Spring presets: {dampingRatio, frequencyHz}. Lower damping = more overshoot; higher freq = snappier.
 local SNAP = { 0.82, 9 } -- button hover/press: quick, barely overshoots
@@ -42,13 +205,31 @@ local function ensureScale(gui: GuiObject): UIScale
 	return s
 end
 
-local function springScale(uiScale: UIScale, target: number, preset: { number })
+-- Every scale here is a MULTIPLIER of the frame's resting size, never an absolute Scale. HudScale
+-- owns that resting size (viewport fit x the player's Menu Scale) and publishes it as _hudBase on
+-- the same UIScale -- Roblox honours only one per GuiObject, so we'd otherwise be overwriting it and
+-- a panel would snap to 1.0 the moment it opened, ignoring the fit on small screens entirely.
+local function baseOf(uiScale: UIScale): number
+	local b = uiScale:GetAttribute("_hudBase")
+	return if type(b) == "number" then b else 1
+end
+
+local function springScale(uiScale: UIScale, mult: number, preset: { number })
+	uiScale:SetAttribute("_uiAnimMult", mult) -- so a resize mid-zoom recomposes instead of snapping
+	local target = baseOf(uiScale) * mult
 	if reduced then
 		spr.stop(uiScale, "Scale")
 		uiScale.Scale = target
 		return
 	end
 	spr.target(uiScale, preset[1], preset[2], { Scale = target })
+end
+
+-- Jump the scale with no spring (the start of a zoom, or a reduced-motion end state).
+local function setScaleNow(uiScale: UIScale, mult: number)
+	uiScale:SetAttribute("_uiAnimMult", mult)
+	spr.stop(uiScale, "Scale")
+	uiScale.Scale = baseOf(uiScale) * mult
 end
 
 -- popIn/popOut can race (a panel re-opened mid-close). Each call bumps a generation stamp; a
@@ -59,7 +240,26 @@ local function bumpGen(gui: GuiObject): number
 	return g
 end
 
-function UIAnim.bindButton(button: GuiButton, opts: { hover: number?, press: number? }?): () -> ()
+-- The imported designs ship interactive widgets as <Widget>{ Title, Effects/Outer, Main } where
+-- `Main` is ONLY the hit target and its own art (a `Stroke` child) -- the label and the glow are its
+-- SIBLINGS. Scaling `Main` therefore grows the outline and leaves the "X"/"PLAY" at its original
+-- size, which is what a broken-looking hover actually is. When the click target is that `Main`
+-- child, the thing to animate is the whole widget. Every such parent in the tree is a small button
+-- frame, so this can't run away and scale a panel.
+local function motionTarget(button: GuiButton): GuiObject
+	local parent = button.Parent
+	if button.Name == "Main" and parent and parent:IsA("GuiObject") then
+		return parent
+	end
+	return button
+end
+
+-- opts.target: animate a DIFFERENT node than the one taking the input — for authored buttons whose
+-- click target is a transparent overlay sitting on top of the art (the hotbar entries: `Button`
+-- covers `Icon`, so the Button gets the hover and the Icon gets the motion). Overrides motionTarget.
+-- opts.lift: on hover, also slide the target UP by this many px (springs back on leave) — a subtle
+-- rise on top of the scale, e.g. inventory slots lifting when pointed at.
+function UIAnim.bindButton(button: GuiButton, opts: { hover: number?, press: number?, target: GuiObject?, lift: number? }?): () -> ()
 	opts = opts or {}
 	-- Authored buttons sometimes ship with Active=false, which silently blocks Activated (the press
 	-- feedback still fires via InputBegan, so it looks responsive but does nothing). Anything we bind
@@ -67,16 +267,34 @@ function UIAnim.bindButton(button: GuiButton, opts: { hover: number?, press: num
 	button.Active = true
 	local hover = opts.hover or HOVER_SCALE
 	local press = opts.press or PRESS_SCALE
-	local scale = ensureScale(button)
+	local motion = opts.target or motionTarget(button)
+	local scale = ensureScale(motion)
 	local held = false
+
+	-- Captured at bind time (not homeOf, which riseIn/sinkOut also drive) so a lifted slot always
+	-- springs back to exactly where it was authored.
+	local lift = opts.lift
+	local liftHome = if lift then motion.Position else nil
+	local function springLift(up: boolean)
+		if not (lift and liftHome) then return end
+		local target = if up then (liftHome :: UDim2) - UDim2.fromOffset(0, lift) else liftHome :: UDim2
+		if reduced then
+			spr.stop(motion, "Position")
+			motion.Position = target
+		else
+			spr.target(motion, SNAP[1], SNAP[2], { Position = target })
+		end
+	end
 
 	local conns: { RBXScriptConnection } = {}
 	table.insert(conns, button.MouseEnter:Connect(function()
 		if not held then springScale(scale, hover, SNAP) end
+		springLift(true)
 	end))
 	table.insert(conns, button.MouseLeave:Connect(function()
 		held = false
 		springScale(scale, 1, SNAP)
+		springLift(false)
 	end))
 	table.insert(conns, button.InputBegan:Connect(function(input)
 		if input.UserInputType == Enum.UserInputType.MouseButton1
@@ -99,14 +317,14 @@ function UIAnim.bindButton(button: GuiButton, opts: { hover: number?, press: num
 		for _, c in conns do c:Disconnect() end
 		table.clear(conns)
 		spr.stop(scale, "Scale")
+		if lift then spr.stop(motion, "Position") end
 	end
 end
 
 function UIAnim.popIn(gui: GuiObject)
 	bumpGen(gui)
 	local scale = ensureScale(gui)
-	spr.stop(scale, "Scale")
-	scale.Scale = POP_SCALE
+	setScaleNow(scale, POP_SCALE)
 	gui.Visible = true
 	springScale(scale, 1, POP)
 end
@@ -114,21 +332,21 @@ end
 function UIAnim.popOut(gui: GuiObject, onDone: (() -> ())?)
 	local scale = ensureScale(gui)
 	local gen = bumpGen(gui)
-	if reduced then
-		scale.Scale = POP_SCALE
-		gui.Visible = false
-		if onDone then onDone() end
-		return
-	end
-	springScale(scale, POP_SCALE, SETTLE)
-	spr.completed(scale, function()
+	local function finish()
 		-- Stale if a popIn (or another popOut) superseded this one; leave the newer state alone.
 		if gui:GetAttribute("_uiAnimGen") ~= gen then
 			return
 		end
 		gui.Visible = false
+		setScaleNow(scale, 1)
 		if onDone then onDone() end
-	end)
+	end
+	if reduced then
+		finish()
+		return
+	end
+	springScale(scale, POP_SCALE, EXIT)
+	task.delay(EXIT_TIME, finish)
 end
 
 -- Slide + fade a CanvasGroup in from `dir` ("up"/"down"/"left"/"right", default "up"). offset in px.
@@ -204,8 +422,7 @@ end
 -- A quick scale "punch": kick to `to` then spring back to 1 (juice on open / confirm).
 function UIAnim.punch(gui: GuiObject, to: number?)
 	local scale = ensureScale(gui)
-	spr.stop(scale, "Scale")
-	scale.Scale = to or 1.08
+	setScaleNow(scale, to or 1.08)
 	springScale(scale, 1, POP)
 end
 
@@ -220,51 +437,55 @@ local function homeOf(frame: GuiObject): UDim2
 	return frame.Position
 end
 
--- Rich modal entrance for a CENTER-anchored frame: rises up from `drop` px below + scales in with
--- a spring overshoot. Reads as "the panel assembles and settles" instead of a flat appear.
+-- Rich modal entrance for a CENTER-anchored frame: fades up while it rises from `drop` px below and
+-- zooms in on a spring overshoot. Reads as "the panel assembles and settles" instead of a flat appear.
 function UIAnim.riseIn(frame: GuiObject, drop: number?)
-	bumpGen(frame)
+	local gen = bumpGen(frame)
 	local home = homeOf(frame)
 	local scale = ensureScale(frame)
 	if reduced then
-		spr.stop(scale, "Scale")
 		spr.stop(frame, "Position")
-		scale.Scale = 1
+		setScaleNow(scale, 1)
 		frame.Position = home
 		frame.Visible = true
+		resetFade(frame)
 		return
 	end
-	spr.stop(scale, "Scale")
 	spr.stop(frame, "Position")
-	scale.Scale = 0.9
+	setScaleNow(scale, ZOOM_IN)
 	frame.Position = home + UDim2.fromOffset(0, drop or 26)
 	frame.Visible = true
 	springScale(scale, 1, POP)
 	spr.target(frame, POP[1], POP[2], { Position = home })
+	runFade(frame, 0, ENTER_TIME, gen)
 end
 
--- Retract a riseIn'd frame: sink + shrink, then hide (unless a re-open superseded it).
+-- Retract a riseIn'd frame: fade out while it sinks + shrinks, then hide. The hide is driven by the
+-- FADE finishing, not the springs settling, so it happens on the frame the panel is already fully
+-- invisible -- there is no pop to see. (spr only reports "completed" once a spring is within 1/3840
+-- of target, ~0.4s here, a quarter second of which is motionless: the old hang-then-blink close.)
 function UIAnim.sinkOut(frame: GuiObject, drop: number?, onDone: (() -> ())?)
 	local home = homeOf(frame)
 	local gen = bumpGen(frame)
 	local scale = ensureScale(frame)
-	if reduced then
-		scale.Scale = 1
+	local function finish()
+		if frame:GetAttribute("_uiAnimGen") ~= gen then
+			return -- a newer riseIn took over; leave its state alone
+		end
+		spr.stop(frame, "Position") -- cut mid-flight, so stop the spring before restoring home
 		frame.Visible = false
 		frame.Position = home
+		setScaleNow(scale, 1)
+		resetFade(frame) -- safe now that it's hidden; see resetFade for why it isn't left faded
 		if onDone then onDone() end
+	end
+	if reduced then
+		finish()
 		return
 	end
-	springScale(scale, 0.92, SETTLE)
-	spr.target(frame, SETTLE[1], SETTLE[2], { Position = home + UDim2.fromOffset(0, drop or 22) })
-	spr.completed(frame, function()
-		if frame:GetAttribute("_uiAnimGen") ~= gen then
-			return -- a newer riseIn took over; leave it
-		end
-		frame.Visible = false
-		frame.Position = home
-		if onDone then onDone() end
-	end)
+	springScale(scale, ZOOM_OUT, EXIT)
+	spr.target(frame, EXIT[1], EXIT[2], { Position = home + UDim2.fromOffset(0, drop or 28) })
+	runFade(frame, 1, EXIT_TIME, gen, finish)
 end
 
 function UIAnim.fillBar(fill: GuiObject, alpha: number)

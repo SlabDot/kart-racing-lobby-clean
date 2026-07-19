@@ -15,4 +15,12 @@ cfg.Name = "Kart 6"
 cfg.Description = "Kart 6."
 cfg.Icon = "🛻"
 cfg.Rarity = "Common"
+
+-- Voice: high-strung Formula race car. Falls back to the shared engine until authored.
+cfg.Sounds = {
+	EngineIdle = "Kart6 EngineIdle", -- high-strung Formula idle
+	EngineDrive = "Kart6 EngineDrive", -- very high-RPM Formula race engine
+	EngineReverse = "Kart6 EngineReverse", -- Formula engine in reverse
+	BoostPop = "Kart6 BoostPop", -- rapid ignition cut + race exhaust pop
+}
 return cfg

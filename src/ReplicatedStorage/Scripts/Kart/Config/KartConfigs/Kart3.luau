@@ -15,4 +15,13 @@ cfg.Name = "Kart 3"
 cfg.Description = "Kart 3."
 cfg.Icon = "🌀"
 cfg.Rarity = "Rare"
+
+-- Voice: heavy diesel van. Falls back to the shared engine until authored.
+cfg.Sounds = {
+	EngineIdle = "Kart3 EngineIdle", -- heavy diesel van idle
+	EngineDrive = "Kart3 EngineDrive", -- diesel accel + transmission shifts
+	EngineReverse = "Kart3 EngineReverse", -- reverse beeper + diesel
+	-- AmbientLoop = "Kart3 SirenLoop", -- optional siren; uncomment once authored
+	BoostPop = "Kart3 BoostPop", -- compressed-air burst + subtle turbo spool
+}
 return cfg

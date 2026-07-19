@@ -1,11 +1,11 @@
 --@title: BackpackController
---[[@description: Code-built backpack panel: a floating header strip (🎒 + blurb) over a grid of
-	dark item slots — filled slots show the item icon + ×count and act on click (open crate / use
-	consumable / sell), the rest render as empty slots. Replaces the old shop-grid backpack view.
-	Opened by the lobby hotbar's Backpack button; reads the replicated Inventory via DataController and
-	talks to ShopService/InventoryService over the existing remotes. ]]
+--[[@description: Drives the authored StarterGui.LobbyUI.BackpackPanel: a grid of item slots filled
+	from the replicated Inventory — filled slots show the item icon + ×count and act on click (open
+	crate / use consumable / sell), the rest render as empty. The header search box filters by item
+	name. Registered with MenuManager as "Backpack" in the "panel" group (hotbar button, Escape, or a
+	sibling panel opening all drive it). Reads via DataController and talks to ShopService/
+	InventoryService over the existing remotes. Layout lives in Studio; this fills + wires it. ]]
 
-local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 
 local Shared = ReplicatedStorage.Scripts
@@ -15,125 +15,104 @@ local ItemConfig = require(Config.ItemConfig)
 
 local Controllers = script:FindFirstAncestor("Controllers")
 local DataController = require(Controllers.DataController)
-local InteractionController = require(Controllers.InteractionController)
-local UIAnim = require(Controllers:WaitForChild("Shared"):WaitForChild("UIAnim"))
-local UI = require(Controllers:WaitForChild("Shared"):WaitForChild("UI"))
+local ItemDetailController = require(script.Parent.ItemDetailController)
+local SharedUI = Controllers:WaitForChild("Shared")
+local UIAnim = require(SharedUI:WaitForChild("UIAnim"))
+local HudScale = require(SharedUI:WaitForChild("HudScale"))
+local UI = require(SharedUI:WaitForChild("UI"))
+local MenuManager = require(SharedUI:WaitForChild("MenuManager"))
 
 local BackpackController = {}
 
-local player = Players.LocalPlayer
+local MIN_SLOTS = 28 -- the authored grid is 7 wide; 4 full rows
 
-local SLOT = 150
-local PAD = 16
-local COLS = 6
-local MIN_SLOTS = 12
+local panel: Frame? -- LobbyUI.BackpackPanel; the shared ScreenGui stays Enabled, this drives Visible
+local holder: Frame?
+local grid: ScrollingFrame?
+local slotTemplate: Frame?
+local searchBox: TextBox?
+local filter = ""
 
-local PANEL_BG = Color3.fromRGB(8, 10, 16)
-local SLOT_BG = Color3.fromRGB(14, 17, 27)
-
-local screen: ScreenGui
-local container: Frame
-local grid: ScrollingFrame
-
-local function clearGrid()
-	for _, c in grid:GetChildren() do
-		if c:IsA("GuiObject") then
-			c:Destroy()
+local function pathTo(root: Instance?, ...): any
+	local node: any = root
+	for _, name in { ... } do
+		if not node then
+			return nil
 		end
+		node = node:FindFirstChild(name)
 	end
+	return node
 end
 
-local function actFor(itemId: string, item)
-	if item.kind == "crate" then
-		Network:FireServer("CrateOpenRequest", itemId)
-	elseif item.kind == "consumable" then
-		Network:FireServer("ItemUseRequest", itemId)
-	else
-		Network:FireServer("ShopSellRequest", itemId)
-	end
+-- The authored slot ships two states differing only in stroke brightness: Selected reads as a lit
+-- slot (a held item), Unselected as a dim empty one.
+local function stateFrame(slot: Frame, filled: boolean): Frame
+	local on = slot:FindFirstChild(if filled then "Selected" else "Unselected") :: Frame
+	local off = slot:FindFirstChild(if filled then "Unselected" else "Selected") :: Frame
+	on.Visible = true
+	off.Visible = false
+	return on
 end
 
-local function makeSlot(): Frame
-	local slot = Instance.new("Frame")
-	slot.Name = "Slot"
-	slot.BackgroundColor3 = SLOT_BG
-	slot.BackgroundTransparency = 0.25
-	slot.BorderSizePixel = 0
-	local corner = Instance.new("UICorner")
-	corner.CornerRadius = UDim.new(0, 16)
-	corner.Parent = slot
-	local stroke = Instance.new("UIStroke")
-	stroke.Color = Color3.fromRGB(255, 255, 255)
-	stroke.Transparency = 0.9
-	stroke.Thickness = 1
-	stroke.Parent = slot
-	return slot
-end
-
-local function fillSlot(slot: Frame, itemId: string, item, qty: number)
-	local stroke = slot:FindFirstChildWhichIsA("UIStroke")
+local function fillSlot(face: Frame, itemId: string, item, qty: number)
+	-- The authored Selected/Unselected states already carry the ring (Selected opaque, Unselected
+	-- dimmed); just tint it for rarity and leave its authored ScaledSize thickness alone.
+	local stroke = face:FindFirstChildWhichIsA("UIStroke")
 	if stroke then
 		stroke.Color = ItemConfig.rarityColor(item.rarity)
-		stroke.Transparency = 0.25
-		stroke.Thickness = 2
 	end
 
-	local icon = Instance.new("TextLabel")
-	icon.Name = "Icon"
-	icon.AnchorPoint = Vector2.new(0.5, 0.5)
-	icon.Position = UDim2.fromScale(0.5, 0.44)
-	icon.Size = UDim2.fromScale(0.66, 0.66)
-	icon.BackgroundTransparency = 1
-	icon.Text = item.icon
-	icon.TextScaled = true
-	icon.Font = Enum.Font.GothamBold
-	icon.Parent = slot
+	-- Items carry emoji icons, not asset ids, so the authored ImageLabel becomes the emoji's frame.
+	local glyph = Instance.new("TextLabel")
+	glyph.Name = "Glyph"
+	glyph.Size = UDim2.fromScale(1, 1)
+	glyph.BackgroundTransparency = 1
+	glyph.Text = item.icon
+	glyph.TextScaled = true
+	glyph.Font = Enum.Font.GothamBold
+	glyph.Parent = face:FindFirstChild("ItemIcon")
 
 	local count = Instance.new("TextLabel")
 	count.Name = "Count"
 	count.AnchorPoint = Vector2.new(0.5, 1)
 	count.Position = UDim2.fromScale(0.5, 0.97)
-	count.Size = UDim2.fromScale(0.7, 0.26)
+	count.Size = UDim2.fromScale(0.7, 0.24)
 	count.BackgroundTransparency = 1
 	count.Text = "×" .. qty
 	count.TextColor3 = Color3.fromRGB(255, 255, 255)
 	count.TextScaled = true
 	count.Font = Enum.Font.GothamBold
-	count.Parent = slot
+	count.ZIndex = 4
+	count.Visible = qty > 1
+	count.Parent = face
 	local cstroke = Instance.new("UIStroke")
 	cstroke.Color = Color3.fromRGB(0, 0, 0)
 	cstroke.Thickness = 2
 	cstroke.Transparency = 0.35
 	cstroke.Parent = count
 
-	local hit = Instance.new("TextButton")
-	hit.Name = "Hit"
-	hit.Size = UDim2.fromScale(1, 1)
-	hit.BackgroundTransparency = 1
-	hit.Text = ""
-	hit.ZIndex = 5
-	hit.Parent = slot
-	UIAnim.bindButton(hit)
-	hit.Activated:Connect(function()
-		actFor(itemId, item)
+	local btn = face:FindFirstChild("Button") :: ImageButton
+	btn.ZIndex = 5
+	UIAnim.bindButton(btn, { target = face, lift = 8 })
+	btn.Activated:Connect(function()
+		ItemDetailController.Open(itemId)
 	end)
 end
 
-local function paint()
-	clearGrid()
+local function entries(): { { id: string, item: any, qty: number } }
 	local inv = DataController:Get("Inventory")
 	if type(inv) ~= "table" then
 		inv = {}
 	end
-
-	local entries: { { id: string, item: any, qty: number } } = {}
+	local list = {}
 	for itemId, qty in inv do
 		local item = ItemConfig.get(itemId)
-		if item and qty > 0 then
-			table.insert(entries, { id = itemId, item = item, qty = qty })
+		local matches = filter == "" or string.find(string.lower(item and item.name or ""), filter, 1, true) ~= nil
+		if item and qty > 0 and matches then
+			table.insert(list, { id = itemId, item = item, qty = qty })
 		end
 	end
-	table.sort(entries, function(a, b)
+	table.sort(list, function(a, b)
 		local ra = (ItemConfig.Rarities[a.item.rarity] or {}).order or 0
 		local rb = (ItemConfig.Rarities[b.item.rarity] or {}).order or 0
 		if ra ~= rb then
@@ -141,168 +120,138 @@ local function paint()
 		end
 		return a.item.name < b.item.name
 	end)
+	return list
+end
 
-	local total = math.max(MIN_SLOTS, math.ceil(#entries / COLS) * COLS)
-	for i = 1, total do
-		local slot = makeSlot()
-		local e = entries[i]
+local function paint()
+	if not (grid and slotTemplate) then
+		return
+	end
+	for _, c in grid:GetChildren() do
+		if c:IsA("GuiObject") then
+			c:Destroy()
+		end
+	end
+
+	local list = entries()
+	for i = 1, math.max(MIN_SLOTS, #list) do
+		local slot = (slotTemplate :: Frame):Clone()
+		slot.Name = "Slot"
+		slot.LayoutOrder = i
+		slot.Visible = true
+		local e = list[i]
+		local face = stateFrame(slot, e ~= nil)
+		local icon = face:FindFirstChild("ItemIcon") :: ImageLabel
+		icon.Image = ""
 		if e then
-			fillSlot(slot, e.id, e.item, e.qty)
+			fillSlot(face, e.id, e.item, e.qty)
 		end
 		slot.Parent = grid
 	end
 end
 
-local function buildGui()
-	screen = Instance.new("ScreenGui")
-	screen.Name = "BackpackUI"
-	screen.ResetOnSpawn = false
-	screen.IgnoreGuiInset = true
-	screen.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
-	screen.DisplayOrder = 3
-	screen.Enabled = false
-	screen.Parent = player:WaitForChild("PlayerGui")
-
-	-- Click-outside-to-close backdrop.
-	local backdrop = Instance.new("TextButton")
-	backdrop.Name = "Backdrop"
-	backdrop.Size = UDim2.fromScale(1, 1)
-	backdrop.BackgroundTransparency = 1
-	backdrop.Text = ""
-	backdrop.Parent = screen
-	backdrop.Activated:Connect(function()
-		BackpackController.Close()
-	end)
-
-	local width = COLS * SLOT + (COLS - 1) * PAD
-	container = Instance.new("Frame")
-	container.Name = "Container"
-	container.AnchorPoint = Vector2.new(0.5, 0.5)
-	container.Position = UDim2.fromScale(0.5, 0.46)
-	container.Size = UDim2.fromOffset(width, 470)
-	container.BackgroundTransparency = 1
-	container.Parent = screen
-
-	local header = Instance.new("Frame")
-	header.Name = "Header"
-	header.Position = UDim2.fromOffset(0, 0)
-	header.Size = UDim2.new(1, -120, 0, 110)
-	header.BackgroundColor3 = PANEL_BG
-	header.BackgroundTransparency = 0.2
-	header.Parent = container
-	local hc = Instance.new("UICorner")
-	hc.CornerRadius = UDim.new(0, 18)
-	hc.Parent = header
-
-	local emoji = Instance.new("TextLabel")
-	emoji.Size = UDim2.fromOffset(64, 64)
-	emoji.Position = UDim2.fromOffset(22, 22)
-	emoji.BackgroundTransparency = 1
-	emoji.Text = "🎒"
-	emoji.TextScaled = true
-	emoji.Font = Enum.Font.GothamBold
-	emoji.Parent = header
-
-	local title = Instance.new("TextLabel")
-	title.Position = UDim2.fromOffset(96, 16)
-	title.Size = UDim2.new(1, -110, 0, 46)
-	title.BackgroundTransparency = 1
-	title.Text = "Backpack"
-	title.TextColor3 = Color3.fromRGB(255, 255, 255)
-	title.TextXAlignment = Enum.TextXAlignment.Left
-	title.TextScaled = true
-	title.Font = Enum.Font.GothamBold
-	title.Parent = header
-
-	local sub = Instance.new("TextLabel")
-	sub.Position = UDim2.fromOffset(96, 62)
-	sub.Size = UDim2.new(1, -110, 0, 34)
-	sub.BackgroundTransparency = 1
-	sub.Text = "All your extra loot lives here — open crates and cash in cosmetics for Volts."
-	sub.TextColor3 = Color3.fromRGB(170, 178, 198)
-	sub.TextXAlignment = Enum.TextXAlignment.Left
-	sub.TextYAlignment = Enum.TextYAlignment.Top
-	sub.TextWrapped = true
-	sub.TextScaled = true
-	sub.Font = Enum.Font.GothamMedium
-	sub.Parent = header
-
-	local close = Instance.new("TextButton")
-	close.Name = "Close"
-	close.AnchorPoint = Vector2.new(1, 0)
-	close.Position = UDim2.new(1, 0, 0, 14)
-	close.Size = UDim2.fromOffset(96, 64)
-	close.BackgroundColor3 = Color3.fromRGB(225, 64, 64)
-	close.Text = "✕"
-	close.TextColor3 = Color3.fromRGB(255, 255, 255)
-	close.TextScaled = true
-	close.Font = Enum.Font.GothamBold
-	close.Parent = container
-	local cc = Instance.new("UICorner")
-	cc.CornerRadius = UDim.new(0, 14)
-	cc.Parent = close
-	local cpad = Instance.new("UIPadding")
-	cpad.PaddingTop = UDim.new(0, 16)
-	cpad.PaddingBottom = UDim.new(0, 16)
-	cpad.Parent = close
-	UIAnim.bindButton(close)
-	close.Activated:Connect(function()
-		BackpackController.Close()
-	end)
-
-	grid = Instance.new("ScrollingFrame")
-	grid.Name = "Grid"
-	grid.Position = UDim2.fromOffset(0, 134)
-	grid.Size = UDim2.new(1, 0, 1, -134)
-	grid.BackgroundTransparency = 1
-	grid.BorderSizePixel = 0
-	grid.ScrollBarThickness = 6
-	grid.ScrollBarImageTransparency = 0.4
-	grid.AutomaticCanvasSize = Enum.AutomaticSize.Y
-	grid.CanvasSize = UDim2.new()
-	grid.Parent = container
-	local layout = Instance.new("UIGridLayout")
-	layout.CellSize = UDim2.fromOffset(SLOT, SLOT)
-	layout.CellPadding = UDim2.fromOffset(PAD, PAD)
-	layout.HorizontalAlignment = Enum.HorizontalAlignment.Left
-	layout.Parent = grid
-end
-
 -- PUBLIC
 
 function BackpackController.IsOpen(): boolean
-	return screen ~= nil and screen.Enabled
+	return panel ~= nil and panel.Visible
 end
 
 function BackpackController.Open()
-	if not screen then
+	if not (panel and holder) then
 		return
 	end
 	paint()
-	screen.Enabled = true
-	UIAnim.riseIn(container)
-	InteractionController.suppress()
+	panel.Visible = true
+	UIAnim.riseIn(holder)
 end
 
 function BackpackController.Close()
-	if not screen or not screen.Enabled then
+	if not panel or not panel.Visible then
 		return
 	end
-	InteractionController.notifyClosed()
-	-- Sink the panel out, then disable the screen once it settles (a re-open cancels the hide).
-	UIAnim.sinkOut(container, nil, function()
-		if screen then
-			screen.Enabled = false
+	if searchBox then
+		searchBox.Text = ""
+	end
+	-- sinkOut hides `holder`; drop the panel with it so its backdrop stops eating clicks.
+	UIAnim.sinkOut(holder, nil, function()
+		if panel then
+			panel.Visible = false
 		end
 	end)
 end
 
+-- Our own close buttons route through MenuManager, not Close() directly, or its open-state
+-- bookkeeping (and the prompt suppression derived from it) would think we're still up.
+local function closeSelf()
+	MenuManager.close("Backpack")
+end
+
 function BackpackController:Init()
-	buildGui()
-	UI.register("BackpackUI", "manual") -- force-hidden when a karting context starts
+	local found = UI.wait("BackpackPanel", 10)
+	if not (found and found:IsA("Frame")) then
+		warn("[Backpack] LobbyUI.BackpackPanel missing; backpack panel disabled")
+		return
+	end
+	panel = found :: Frame
+	panel.Visible = false
+
+	holder = pathTo(panel, "Holder")
+	grid = pathTo(holder, "ScrollHolder", "ScrollingFrame")
+	local template = pathTo(grid, "ItemTemplate")
+	if not (holder and grid and template) then
+		warn("[Backpack] BackpackPanel layout incomplete (Holder/ScrollingFrame/ItemTemplate); panel disabled")
+		panel = nil
+		return
+	end
+	slotTemplate = (template :: Frame):Clone()
+	template:Destroy()
+	HudScale.attach(holder :: Frame)
+
+	-- "panel" group: opening any other panel closes this one (and Escape closes it).
+	MenuManager.register("Backpack", {
+		group = "panel",
+		modal = true,
+		setOpen = function(on)
+			if on then
+				BackpackController.Open()
+			else
+				BackpackController.Close()
+			end
+		end,
+	})
 end
 
 function BackpackController:Start()
+	if not panel then
+		return
+	end
+
+	local close = pathTo(holder, "Header", "Close") :: GuiButton?
+	if close then
+		UIAnim.bindButton(close)
+		close.Activated:Connect(closeSelf)
+	else
+		warn("[Backpack] Header.Close missing; panel can only be closed from outside")
+	end
+
+	local backdrop = pathTo(panel, "Backdrop") :: GuiButton?
+	if backdrop then
+		backdrop.Activated:Connect(closeSelf)
+	end
+
+	searchBox = pathTo(holder, "SearchBar", "TextBox")
+	if searchBox then
+		local box = searchBox :: TextBox
+		box.Text = ""
+		box.PlaceholderText = "Search..."
+		box:GetPropertyChangedSignal("Text"):Connect(function()
+			filter = string.lower(box.Text)
+			if BackpackController.IsOpen() then
+				paint()
+			end
+		end)
+	end
+
 	Network.OnClientEvent("InventoryResult"):Connect(function()
 		if BackpackController.IsOpen() then
 			paint()

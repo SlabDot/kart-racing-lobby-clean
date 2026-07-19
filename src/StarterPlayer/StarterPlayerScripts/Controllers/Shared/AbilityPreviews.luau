@@ -720,6 +720,41 @@ local CAMERA: { [string]: (any) -> () } = {
 			return CFrame.new(0, 11 * t, 13 * t) * CFrame.Angles(math.rad(-13) * t, 0, 0), 0
 		end)
 	end,
+	UFO = function(cam)
+		-- The authored saucer is 25 studs wide and parks ~21 up with the kart lifting into the beam:
+		-- rise, pull back and look UP to frame saucer + beam + kart.
+		local IN, HOLD, OUT = 0.5, 3.3, 0.6
+		cam.anim(IN + HOLD + OUT, function(_, el)
+			local t
+			if el < IN then
+				t = el / IN
+			elseif el < IN + HOLD then
+				t = 1
+			else
+				t = math.max(0, 1 - (el - IN - HOLD) / OUT)
+			end
+			t = t * t * (3 - 2 * t)
+			return CFrame.new(0, 5 * t, 26 * t) * CFrame.Angles(math.rad(12) * t, 0, 0), 0
+		end)
+	end,
+	DiscoFever = function(cam)
+		-- Sink the camera + look UP at the disco ball hovering over the kart (BallHeight ~15), so the
+		-- ball and the boogieing kart both frame. Ease in, hold through the dance, ease back out.
+		local IN, HOLD, OUT = 0.5, 4.7, 0.6
+		cam.anim(IN + HOLD + OUT, function(_, el)
+			local t
+			if el < IN then
+				t = el / IN
+			elseif el < IN + HOLD then
+				t = 1
+			else
+				t = math.max(0, 1 - (el - IN - HOLD) / OUT)
+			end
+			t = t * t * (3 - 2 * t)
+			-- camera-local: -Y sinks the camera, +Z pulls back, +X pitch looks up at the ball.
+			return CFrame.new(0, -2.5 * t, 6 * t) * CFrame.Angles(math.rad(17) * t, 0, 0), 0
+		end)
+	end,
 	BalloonBoost = function(cam)
 		-- Frame the kart AND the balloons floating ~8 studs above it: rise + pull back + look up.
 		-- Ease IN, hold through the float, then ease back OUT (a plain hold+snap read as a jump cut).
@@ -757,14 +792,23 @@ local HOLD_FACING: { [string]: any } = {
 	BlackHole = 4.6,
 	GiantMode = 2.4,
 	MiniMode = 2.2,
+	-- Head-on so the beam reads as a straight column from the saucer down onto the kart, and the
+	-- lift isn't swung out of frame by the turntable. Covers the camera move (0.5 + 3.3 + 0.6).
+	UFO = 4.5,
 	-- Freeze the turntable (no auto-spin) + angle 30° so the balloons floating up behind the tail
 	-- stay in view. dur matches the camera move (0.55 + 2.15 + 0.6).
 	BalloonBoost = { dur = 3.3, yaw = 30 },
 }
 
+-- Clip length for abilities that KEEP SPINNING (no HOLD_FACING) but whose effect outruns the short
+-- default — the clean-view has to cover the whole thing.
+local PREVIEW_DUR: { [string]: number } = {
+	DiscoFever = 6, -- the ball drop + a few bars of the boogie
+}
+
 -- Roughly how long an ability's preview effect plays — the cinematic clean-view holds for this long
 -- before the HUD chrome slides back. HOLD_FACING already encodes the effect length for the timed
--- (directional / dramatic) abilities; the rest use a short default.
+-- (directional / dramatic) abilities; the rest use PREVIEW_DUR, else a short default.
 local DEFAULT_PREVIEW_DUR = 2.8
 function AbilityPreviews.duration(id: string): number
 	local h = HOLD_FACING[id]
@@ -773,7 +817,7 @@ function AbilityPreviews.duration(id: string): number
 	elseif type(h) == "table" then
 		return h.dur or DEFAULT_PREVIEW_DUR
 	end
-	return DEFAULT_PREVIEW_DUR
+	return PREVIEW_DUR[id] or DEFAULT_PREVIEW_DUR
 end
 
 function AbilityPreviews.play(id: string, kart: Model?, ctx)

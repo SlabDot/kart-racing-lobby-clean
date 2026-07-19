@@ -184,8 +184,9 @@ end
 -- Matches DriverMount.SEAT_OFFSET (HRP rides 1.5 studs above the seat, seat-local).
 local DRIVER_SEAT_OFFSET = Vector3.new(0, 1.5, 0)
 
--- Clone the activator's character and weld it into the decoy's seat so the decoy has a
--- driver. Stripped of its Humanoid + scripts to freeze the captured sit pose.
+-- Clone the activator's character and weld it into the decoy's seat so the decoy has a driver. Scripts +
+-- Animator are stripped and the captured sit pose baked into C0 to freeze it; the Humanoid is KEPT (and
+-- frozen) so the driver's clothing still renders.
 local function mountDriver(clone: Model, ownerId: number)
 	local plr = Players:GetPlayerByUserId(ownerId)
 	local char = plr and plr.Character
@@ -221,18 +222,34 @@ local function mountDriver(clone: Model, ownerId: number)
 				d.CollisionGroup = "KartGhost"
 			end)
 		elseif d:IsA("Humanoid") then
-			-- Drop the Humanoid: freezes the sit pose and removes the duplicate nametag.
+			-- KEEP the Humanoid — classic Shirt/Pants only composite onto the body while one is present, so
+			-- destroying it left the decoy driver naked. Freeze it into an inert mannequin instead: no state
+			-- machine or balancing forces (it's rigidly welded to the seat), and no overhead nametag. The
+			-- Animator is dropped below so nothing animates the captured sit pose back to the bind pose.
+			local hum = d :: Humanoid
+			hum.DisplayDistanceType = Enum.HumanoidDisplayDistanceType.None
+			hum.EvaluateStateMachine = false
+			hum.PlatformStand = true
+			hum.AutoRotate = false
+		elseif d:IsA("Animator") then
+			-- No Animator = the re-applied Motor6D sit pose sticks (nothing overwrites Transform each frame).
 			d:Destroy()
 		elseif d:IsA("LuaSourceContainer") then
 			d:Destroy()
 		end
 	end
 
-	-- Re-apply the captured sit pose now the Humanoid/Animator are gone.
+	-- Re-apply the captured sit pose. BAKE it into the static C0 (not Transform): Motor6D world pose is
+	-- Part0 * C0 * Transform * C1^-1, so folding the captured Transform into C0 and zeroing Transform is
+	-- visually identical — but survives even if Roblox auto-recreates an Animator under the kept Humanoid
+	-- (an Animator only ever resets Transform, never C0), so the driver can't snap back to the bind pose.
 	for _, m in driver:GetDescendants() do
 		if m:IsA("Motor6D") and m.Parent then
 			local t = poseByKey[m.Parent.Name .. "|" .. m.Name]
-			if t then m.Transform = t end
+			if t then
+				m.C0 = m.C0 * t
+				m.Transform = CFrame.identity
+			end
 		end
 	end
 
@@ -321,14 +338,20 @@ local function spawnDecoy(ownerId: number, kartModel: Model?, side: number, gen:
 		-- PivotTo / GetPivot key off PrimaryPart; ensure it's the Body.
 		clone.PrimaryPart = cloneBody
 
-		-- A cloaked activator's clone would inherit the fade + cloak attrs and spawn
-		-- invisible; a decoy must be fully visible, so strip all cloak state.
+		-- A cloaked activator's decoy should read as cloaked too: match the activator's per-viewer
+		-- fade (faint for the caster, invisible for opponents) so a ghost driver never sits on a solid
+		-- kart. When NOT cloaked, restore any inherited fade so the decoy is fully visible. Either way
+		-- the cloak *attrs* never ride on a decoy — targeting + the fade tracker key off the real kart.
+		local cloaked = Karts.isCloaked(activator)
+		local cloakTarget = if cloaked then activatorBody.Transparency else 0
 		clone:SetAttribute("Effect_Cloak_Until", nil)
 		clone:SetAttribute("Invisibility_Token", nil)
 		for _, d in clone:GetDescendants() do
 			local origT = d:GetAttribute("Invisibility_Orig")
 			if typeof(origT) == "number" then
-				(d :: any).Transparency = origT
+				if not cloaked then
+					(d :: any).Transparency = origT
+				end
 				d:SetAttribute("Invisibility_Orig", nil)
 			end
 		end
@@ -458,6 +481,17 @@ local function spawnDecoy(ownerId: number, kartModel: Model?, side: number, gen:
 				skin.Parent = clone
 			else
 				skin.Parent = clone
+			end
+		end
+
+		-- The mounted driver (cloned from the faded character) and any welded skin come in AFTER the
+		-- inherited-fade pass above, so fade them to the caster's cloak level here to keep the whole
+		-- decoy uniformly cloaked. No-op when not cloaked (cloakTarget = 0, math.max preserves).
+		if cloaked then
+			for _, d in clone:GetDescendants() do
+				if d:IsA("BasePart") or d:IsA("Decal") or d:IsA("Texture") then
+					(d :: any).Transparency = math.max((d :: any).Transparency, cloakTarget)
+				end
 			end
 		end
 

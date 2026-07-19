@@ -369,7 +369,7 @@ end
 
 local function hide()
 	if screen then
-		screen.Enabled = false
+		screen.Visible = false
 	end
 	clearViewport()
 	clearPanels()
@@ -407,7 +407,7 @@ local function onScoreboard(results: any)
 		setTitle(mine.won == true)
 		fillPanel(bottomFrame, mine)
 	end
-	screen.Enabled = true
+	screen.Visible = true
 end
 
 local function onRoundPhase(payload: any)
@@ -422,15 +422,13 @@ end
 
 function WinStatsController:Init()
 	templates = ReplicatedStorage:WaitForChild("KartTemplates", 10)
-	local found = UI.wait("WinStats", 10) :: ScreenGui?
+	local found = UI.wait("WinStats", 10) :: Frame?
 	if not found then
-		warn("[WinStats] StarterGui.Match.WinStats missing; win screen disabled")
+		warn("[WinStats] MatchUI.WinStats missing; win screen disabled")
 		return
 	end
 	screen = found
-	found.ResetOnSpawn = false
-	found.DisplayOrder = math.max(found.DisplayOrder, 60)
-	found.Enabled = false
+	found.Visible = false -- layering is MatchUI.WinStats' ZIndex now, not a DisplayOrder
 
 	-- Render.Title / Render.Viewport are OPTIONAL now: the world podium cinematic replaced the in-UI
 	-- kart viewport, and the WinnerShowcase banner replaced the title. Only the Bottom stat panel is

@@ -9,6 +9,8 @@
 
 	Mesh axis convention: axle is the wheel's local Z, steer axis is local Y -- front
 	joints take a yaw then roll, rear joints take only roll.
+
+	Karts with thruster pods instead of wheels are handed to ThrusterAnimator.
 ]]
 
 local RunService = game:GetService("RunService")
@@ -25,6 +27,7 @@ local ModuleUtils = require(Utilities:WaitForChild("ModuleUtils"))
 local MatchScene = require(Shared:WaitForChild("MatchScene"))
 local Import = require(script:FindFirstAncestor("Controllers").Shared.Import)
 local getLocalFocusPosition = Import("RemoteKartView_FocusPosition")
+local ThrusterAnimator = require(script.Parent.ThrusterAnimator)
 
 local WheelAnimator = {}
 
@@ -133,6 +136,13 @@ function WheelAnimator.attach(
 	if not body then
 		warn("[WheelAnimator] Body did not replicate in time; wheel motion off")
 		return noop
+	end
+
+	-- Hover karts carry Motor6D_Thruster* joints and no wheels at all. Dispatch on the
+	-- MODEL's joints rather than the kartId so a cosmetic skin swapping a wheeled body onto
+	-- a thruster kart (or the reverse) animates as whatever is actually on screen.
+	if ThrusterAnimator.hasThrusters(body) then
+		return ThrusterAnimator.attach(kartModel, state, getInput, stats)
 	end
 
 	-- Radius drives the roll rate; fall back to 1 stud if the reference wheel is missing.

@@ -22,11 +22,30 @@ local CollectionService = game:GetService("CollectionService")
 local ServerScriptService = game:GetService("ServerScriptService")
 
 local KartCollisionGroups = require(ServerScriptService.Services.KartService.Physics.Groups)
+local KartRegistry = require(ServerScriptService.Services.KartService.Registry)
 local MatchScene = require(game:GetService("ReplicatedStorage").Scripts.MatchScene)
+local Effects = require(game:GetService("ReplicatedStorage").Scripts.Abilities.Util.Effects)
 
 local InteractiblePropService = {}
 
 local OWNER_ATTR = "KnockOwner"
+
+-- Explosive-barrel detonation (the ExplosiveBarrel kind only). A kart in contact AT SPEED (or
+-- lingering) starts a fuse; it keeps rolling from the client kick, then blows: AoE fling/tumble/stun
+-- + a DetonatedAt stamp the client (ExplosiveBarrelController) plays the boom off, then it respawns.
+local BLAST_RADIUS = 34
+local FLING_OUT = 48
+local FLING_UP = 58
+local TUMBLE_RATE = math.rad(540)
+local TUMBLE_SECONDS = 1.5
+local STUN_SECONDS = 0.6
+local SPEED_THRESHOLD = 55
+local DWELL_SECONDS = 1.0
+local CONTACT_PAD = 3
+local VERT_PAD = 6
+local FUSE_SECONDS = 0.8
+local BOOM_RESPAWN = 8
+local DETONATE_INTERVAL = 0.1
 
 type Kind = {
 	tag: string, -- Studio discovery tag
@@ -36,6 +55,7 @@ type Kind = {
 	homeThreshold: number, -- studs from home (XZ) past which it counts as displaced
 	checkTilt: boolean, -- also return it if knocked over
 	fallBelow: number, -- studs below home Y ⇒ fell out of the world
+	explosive: boolean?, -- detonates on a hard hit instead of just rolling
 }
 
 local KINDS: { Kind } = {
@@ -57,9 +77,26 @@ local KINDS: { Kind } = {
 		physics = PhysicalProperties.new(0.8, 0.7, 0.05, 1, 1), -- light, no bounce, tumbles
 		returnIdle = 8, homeThreshold = 6, checkTilt = true, fallBelow = 40,
 	},
+	{
+		-- Same as PropBarrel (shares KnockBarrel so the client kick rolls it identically) but it blows up.
+		tag = "ExplosiveBarrel",
+		knockTag = "KnockBarrel",
+		physics = PhysicalProperties.new(0.6, 0.3, 0.25, 1, 1),
+		returnIdle = 10, homeThreshold = 25, checkTilt = false, fallBelow = 60,
+		explosive = true,
+	},
 }
 
-type Prop = { part: BasePart, model: Model?, home: CFrame, kind: Kind }
+type Prop = {
+	part: BasePart,
+	model: Model?,
+	home: CFrame,
+	kind: Kind,
+	tagInst: Instance, -- the tagged Model/part the client watches DetonatedAt on
+	dwell: { [number]: number }, -- per-kart userId → seconds of contact (explosive only)
+	fusing: boolean?, -- lit, rolling toward the blast
+	exploding: boolean?, -- blown, hidden, waiting to respawn
+}
 
 local props: { Prop } = {}
 local byPart: { [BasePart]: Prop } = {}
@@ -170,6 +207,8 @@ local function register(inst: Instance, kind: Kind)
 		model = model,
 		home = if model then model:GetPivot() else part.CFrame,
 		kind = kind,
+		tagInst = inst,
+		dwell = {},
 	}
 	byPart[part] = prop
 	table.insert(props, prop)
@@ -183,7 +222,8 @@ local function kartPosByPlayer(): { [Player]: Vector3 }
 		local uid = model:GetAttribute("OwnerUserId")
 		local p = if typeof(uid) == "number" then Players:GetPlayerByUserId(uid) else nil
 		if p then
-			out[p] = model:GetPivot().Position
+			-- Live position: the physical Body is server-anchored, so GetPivot() is the stale spawn.
+			out[p] = KartRegistry.positionByUserId(uid) or model:GetPivot().Position
 		end
 	end
 	return out
@@ -202,7 +242,7 @@ end
 local function updateOwnership()
 	local kartPos = kartPosByPlayer()
 	for _, prop in props do
-		if not prop.part.Parent then
+		if not prop.part.Parent or prop.exploding then
 			continue
 		end
 		local pos = prop.part.Position
@@ -255,7 +295,7 @@ end
 
 local function checkReturn(prop: Prop)
 	local part = prop.part
-	if not part.Parent then
+	if not part.Parent or prop.fusing or prop.exploding then
 		return
 	end
 	local kind = prop.kind
@@ -283,6 +323,124 @@ local function checkReturn(prop: Prop)
 	end
 end
 
+type KartInfo = { model: Model, uid: number, pos: Vector3, speed: number, reach: number }
+
+local function kartsInfo(): { KartInfo }
+	local out: { KartInfo } = {}
+	for _, model in MatchScene.eachKart() do
+		local uid = model:GetAttribute("OwnerUserId")
+		if typeof(uid) ~= "number" then
+			continue
+		end
+		local pos = KartRegistry.positionByUserId(uid) or model:GetPivot().Position
+		local speed = math.abs(KartRegistry.velocityByModel(model) or 0)
+		local extents = model:GetExtentsSize()
+		table.insert(out, {
+			model = model,
+			uid = uid,
+			pos = pos,
+			speed = speed,
+			reach = math.max(extents.X, extents.Z) / 2,
+		})
+	end
+	return out
+end
+
+local function eachPart(prop: Prop, fn: (BasePart) -> ())
+	if prop.model then
+		for _, d in prop.model:GetDescendants() do
+			if d:IsA("BasePart") then
+				fn(d)
+			end
+		end
+	else
+		fn(prop.part)
+	end
+end
+
+local function detonate(prop: Prop)
+	if not prop.part.Parent then
+		return
+	end
+	prop.fusing = false
+	prop.exploding = true
+	setOwner(prop, nil)
+	local origin = prop.part.Position
+
+	for _, k in kartsInfo() do
+		if (k.pos - origin).Magnitude > BLAST_RADIUS then
+			continue
+		end
+		local away = Vector3.new(k.pos.X - origin.X, 0, k.pos.Z - origin.Z)
+		if away.Magnitude < 1e-3 then
+			away = Vector3.xAxis
+		end
+		Effects.fling(k.model, away, FLING_OUT, FLING_UP)
+		Effects.tumble(k.model, TUMBLE_RATE, TUMBLE_SECONDS)
+		Effects.stun(k.model, STUN_SECONDS)
+	end
+
+	-- Fresh synced-clock timestamp = the client boom trigger (ExplosiveBarrelController).
+	prop.tagInst:SetAttribute("DetonatedAt", workspace:GetServerTimeNow())
+
+	prop.part.AssemblyLinearVelocity = Vector3.zero
+	prop.part.AssemblyAngularVelocity = Vector3.zero
+	prop.part.Anchored = true
+	local saved: { { any } } = {}
+	eachPart(prop, function(p)
+		table.insert(saved, { p, p.Transparency, p.CanCollide, p.CanTouch, p.CanQuery })
+		p.Transparency = 1
+		p.CanCollide = false
+		p.CanTouch = false
+		p.CanQuery = false
+	end)
+
+	task.delay(BOOM_RESPAWN, function()
+		if not prop.part.Parent then
+			return
+		end
+		for _, s in saved do
+			local p = s[1] :: BasePart
+			if p.Parent then
+				p.Transparency = s[2]
+				p.CanCollide = s[3]
+				p.CanTouch = s[4]
+				p.CanQuery = s[5]
+			end
+		end
+		prop.part.Anchored = false
+		resetProp(prop) -- back home, ownership cleared, ready to knock again
+		prop.exploding = false
+	end)
+end
+
+-- Explosive-only: light the fuse on a hard hit; the client kick keeps it rolling until the blast.
+local function checkDetonate(prop: Prop, karts: { KartInfo }, dt: number)
+	local origin = prop.part.Position
+	local radius = math.max(prop.part.Size.X, prop.part.Size.Z) / 2
+	for _, k in karts do
+		local flat = (Vector3.new(k.pos.X, origin.Y, k.pos.Z) - origin).Magnitude
+		local vert = math.abs(k.pos.Y - origin.Y)
+		if flat <= radius + k.reach + CONTACT_PAD and vert <= radius + VERT_PAD then
+			local hit = k.speed >= SPEED_THRESHOLD
+			if not hit then
+				prop.dwell[k.uid] = (prop.dwell[k.uid] or 0) + dt
+				hit = prop.dwell[k.uid] >= DWELL_SECONDS
+			end
+			if hit then
+				prop.fusing = true
+				table.clear(prop.dwell)
+				task.delay(FUSE_SECONDS, function()
+					detonate(prop)
+				end)
+				return
+			end
+		else
+			prop.dwell[k.uid] = nil
+		end
+	end
+end
+
 function InteractiblePropService:Init()
 	for _, kind in KINDS do
 		for _, inst in CollectionService:GetTagged(kind.tag) do
@@ -300,12 +458,12 @@ function InteractiblePropService:Start()
 	end
 
 	if #props == 0 then
-		warn("[InteractibleProp] no tagged props found — tag Models/parts with PropBox / PropBarrel / PropCone")
+		warn("[InteractibleProp] no tagged props found — tag Models/parts with PropBox / PropBarrel / PropCone / ExplosiveBarrel")
 	else
 		print(`[InteractibleProp] {#props} prop(s) live`)
 	end
 
-	local sinceOwner, sinceCheck = 0, 0
+	local sinceOwner, sinceCheck, sinceBoom = 0, 0, 0
 	RunService.Heartbeat:Connect(function(dt)
 		sinceOwner += dt
 		if sinceOwner >= OWNERSHIP_INTERVAL then
@@ -317,6 +475,18 @@ function InteractiblePropService:Start()
 			sinceCheck = 0
 			for _, prop in props do
 				checkReturn(prop)
+			end
+		end
+		sinceBoom += dt
+		if sinceBoom >= DETONATE_INTERVAL then
+			local elapsed = sinceBoom
+			sinceBoom = 0
+			local karts: { KartInfo }? = nil
+			for _, prop in props do
+				if prop.kind.explosive and not prop.fusing and not prop.exploding and prop.part.Parent then
+					karts = karts or kartsInfo()
+					checkDetonate(prop, karts, elapsed)
+				end
 			end
 		end
 	end)

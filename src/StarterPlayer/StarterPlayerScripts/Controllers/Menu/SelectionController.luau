@@ -33,6 +33,7 @@ local AbilitySlotConfig = require(Shared:WaitForChild("Abilities"):WaitForChild(
 local GridSelector = require(script.Parent:WaitForChild("GridSelector"))
 local BootGate = require(script.Parent.Parent:WaitForChild("Shared"):WaitForChild("BootGate"))
 local DataController = require(script.Parent.Parent:WaitForChild("DataController"))
+local Keybinds = require(script.Parent.Parent:WaitForChild("Shared"):WaitForChild("Keybinds"))
 
 local SelectionController = {}
 
@@ -97,7 +98,7 @@ local function titleForTab(index: number): string
 	if index == 1 then
 		return "CHOOSE YOUR KART"
 	end
-	local label = AbilitySlotConfig.LABELS[index - 1] or tostring(index - 1)
+	local label = Keybinds.slotLabel(index - 1)
 	return ("CHOOSE ABILITY  %s"):format(label)
 end
 
@@ -127,7 +128,7 @@ end
 local function refreshTabIcons()
 	GridSelector.setTabContent(1, { text = kartIcon(selectedKart) or "KART" })
 	for i = 1, SLOT_COUNT do
-		local label = AbilitySlotConfig.LABELS[i] or tostring(i)
+		local label = Keybinds.slotLabel(i)
 		local abilityId = slotAbilities[i]
 		local cfg = (type(abilityId) == "string" and abilityId ~= "") and AbilityConfigs.get(abilityId) or nil
 		GridSelector.setTabContent(i + 1, { image = cfg and cfg.Image, text = (cfg and cfg.Icon) or label })
@@ -178,7 +179,7 @@ local function open(duration: number?)
 
 	local labels = { "KART" }
 	for i = 1, SLOT_COUNT do
-		labels[i + 1] = AbilitySlotConfig.LABELS[i] or tostring(i)
+		labels[i + 1] = Keybinds.slotLabel(i)
 	end
 
 	-- KART/ABILITY layout lives in StarterGui.SelectorUI.KartSelector (design it there).

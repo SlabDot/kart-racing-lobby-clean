@@ -2,8 +2,8 @@
 --@title: RematchBarController
 --[[@description:
 	Swaps the lobby PLAY button and the post-race bar by context:
-	  * PlayMenu.Play -- the lobby PLAY button (replaces the old PlayMenu.Dock.OpenButton), lives in
-	                     the PlayMenu ScreenGui next to the party Dock; opens the matchmaking panel via
+	  * LobbyHUD.Play -- the lobby PLAY button (replaces the old PlayMenu.Dock.OpenButton), now merged
+	                     into LobbyHUD next to the party Dock; opens the matchmaking panel via
 	                     PlayMenuController.Open. Shown in the lobby.
 	  * PostMatchBar  -- shown after a race (on Scoreboard), over WinStats: RematchAndLeave (or
 	                     UnavailableAndLeave when there is no mode to re-queue) + Stats (headshot,
@@ -22,7 +22,6 @@ local Controllers = script:FindFirstAncestor("Controllers")
 local SharedUI = Controllers:WaitForChild("Shared")
 local UI = require(SharedUI:WaitForChild("UI"))
 local UIAnim = require(SharedUI:WaitForChild("UIAnim"))
-local HudScale = require(SharedUI:WaitForChild("HudScale"))
 local PlayMenuController = require(Controllers:WaitForChild("Lobby"):WaitForChild("Panels"):WaitForChild("PlayMenuController"))
 local DataController = require(Controllers:WaitForChild("DataController"))
 
@@ -30,7 +29,7 @@ local RematchBarController = {}
 
 local player = Players.LocalPlayer
 
-local postScreen: ScreenGui?
+local postScreen: Frame? -- MatchUI.PostMatchBar
 local playFrame: Frame?
 local rematchFrame: Frame?
 local unavailableFrame: Frame?
@@ -57,7 +56,9 @@ local function setText(label: TextLabel?, text: string)
 end
 
 local function showLobby()
-	if postScreen then postScreen.Enabled = false end
+	-- Leaving the end screen: drop the exclusive `results` blanking so the lobby/kart UI comes back.
+	UI.setContext("results", false)
+	if postScreen then postScreen.Visible = false end
 	if playFrame then playFrame.Visible = true end
 end
 
@@ -98,7 +99,7 @@ local function onScoreboard(results: any)
 	if unavailableFrame then unavailableFrame.Visible = not canRematch end
 
 	if playFrame then playFrame.Visible = false end
-	postScreen.Enabled = true
+	postScreen.Visible = true
 end
 
 local function onRoundPhase(payload: any)
@@ -106,7 +107,10 @@ local function onRoundPhase(payload: any)
 		return
 	end
 	local phase = payload.phase
-	if phase == Enums.Phase.Intermission or phase == Enums.Phase.Voting or phase == Enums.Phase.Racing then
+	if phase == Enums.Phase.PostRace then
+		-- Race over: blank everything down to the end screen (win banner + WinStats + rematch/leave).
+		UI.setContext("results", true)
+	elseif phase == Enums.Phase.Intermission or phase == Enums.Phase.Voting or phase == Enums.Phase.Racing then
 		showLobby()
 	end
 end
@@ -151,39 +155,26 @@ end
 
 -- The Play frame replaces the lobby HUD's old play button; hide it so the old one never lingers.
 local function hideOldPlayButton()
-	local playMenu = player:WaitForChild("PlayerGui"):FindFirstChild("PlayMenu")
+	local playMenu = UI.get("LobbyHUD")
 	local oldOpen = playMenu and playMenu:FindFirstChild("OpenButton", true)
 	if oldOpen and oldOpen:IsA("GuiObject") then
 		oldOpen.Visible = false
 	end
 end
 
--- The Play button and the party circles beside it are offset-authored at a shared pixel height;
--- HudScale on both (same defaults) shrinks them together so they stay matched + tappable on mobile.
-local function attachMobileScaling()
-	if playFrame then
-		HudScale.attach(playFrame)
-	end
-	local dock = pathTo(player.PlayerGui, "PlayMenu", "Dock") :: GuiObject?
-	if dock then
-		HudScale.attach(dock)
-	end
-end
-
 function RematchBarController:Init()
 	hideOldPlayButton()
 
-	local playMenu = player:WaitForChild("PlayerGui"):WaitForChild("PlayMenu", 10)
+	player:WaitForChild("PlayerGui")
+	local playMenu = UI.wait("LobbyHUD", 10) -- the PlayMenu frames are merged into LobbyHUD now
 	playFrame = (playMenu and playMenu:FindFirstChild("Play")) :: Frame?
 	if not playFrame then
-		warn("[RematchBar] PlayMenu.Play missing")
+		warn("[RematchBar] LobbyHUD.Play missing")
 	end
 
-	postScreen = UI.wait("PostMatchBar", 10) :: ScreenGui?
+	postScreen = UI.wait("PostMatchBar", 10) :: Frame?
 	if postScreen then
-		postScreen.ResetOnSpawn = false
-		postScreen.DisplayOrder = math.max(postScreen.DisplayOrder, 65) -- above WinStats (60)
-		postScreen.Enabled = false
+		postScreen.Visible = false -- sits above WinStats via ZIndex inside MatchUI now
 		rematchFrame = postScreen:FindFirstChild("RematchAndLeave") :: Frame?
 		unavailableFrame = postScreen:FindFirstChild("UnavailableAndLeave") :: Frame?
 		statsFrame = postScreen:FindFirstChild("Stats") :: Frame?
@@ -191,7 +182,8 @@ function RematchBarController:Init()
 		warn("[RematchBar] StarterGui.PostMatchBar missing")
 	end
 
-	attachMobileScaling()
+	-- No HudScale on the Play button / party dock: both size themselves via UIAspectRatioConstraints,
+	-- so a UIScale on top would double-scale them (shrinking them badly on phones). See docs/responsive-ui.md.
 	showLobby()
 end
 

@@ -30,7 +30,7 @@ local UNIT_TEXT = "km/h" -- 1 stud ≈ 1 metre, so studs/s reads cleanly as km/h
 function KartHUD.attach(state: any, _stats: any): Handle
 	local lp = Players.LocalPlayer
 	local pg = lp and lp:FindFirstChildOfClass("PlayerGui")
-	local gui = pg and pg:FindFirstChild("KartHUD") :: ScreenGui?
+	local gui = pg and pg:FindFirstChild("KartHUD", true) :: Frame?
 	local frame = gui and gui:FindFirstChild("Frame") :: Frame?
 	local speedLabel = frame and frame:FindFirstChild("Speed") :: TextLabel?
 	if not (gui and speedLabel) then
@@ -47,10 +47,10 @@ function KartHUD.attach(state: any, _stats: any): Handle
 	local bound = true
 	-- Hidden until the race actually starts; the RoundPhase listener flips it on at
 	-- Racing and back off for every other phase.
-	gui.Enabled = false
+	gui.Visible = false
 	local function applyPhase(phase: any)
 		if bound and gui.Parent then
-			gui.Enabled = (phase == Enums.Phase.Racing)
+			gui.Visible = (phase == Enums.Phase.Racing)
 		end
 	end
 	local phaseConn = Network.OnClientEvent("RoundPhase"):Connect(function(payload)
@@ -76,7 +76,7 @@ function KartHUD.attach(state: any, _stats: any): Handle
 		conn:Disconnect()
 		phaseConn:Disconnect()
 		if gui.Parent then
-			gui.Enabled = false
+			gui.Visible = false
 		end
 	end
 

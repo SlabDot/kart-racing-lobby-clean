@@ -50,6 +50,7 @@ local ChassisTilt = Import("ChassisTilt")
 local KartFX = Import("KartFX")
 local NitroFlames = Import("NitroFlames")
 local DriftSparks = Import("DriftSparks")
+local WheelTrails = Import("WheelTrails")
 local RevFX = Import("RevFX")
 local EngineAudio = Import("EngineAudio")
 local BoostAudio = Import("BoostAudio")
@@ -478,6 +479,7 @@ function OwnKartView.attach(kartModel: Model, kartId: string): Handle
 	local nitroHandle = NitroFlames.attach(kartModel, state, true)
 	-- Mario-style tier-colored drift sparks.
 	local driftSparksHandle = DriftSparks.attach(kartModel, state)
+	local wheelTrailsHandle = WheelTrails.attach(kartModel, state, kartId)
 	-- Stationary engine-rev audio (state.revActive / Space while stopped).
 	local revFxHandle = RevFX.attach(kartModel, state)
 	-- Moving engine loops (drive / reverse) + drift skid, driven by signed speed.
@@ -495,6 +497,7 @@ function OwnKartView.attach(kartModel: Model, kartId: string): Handle
 	viewTrove:Add(function() fxHandle.detach() end)
 	viewTrove:Add(function() nitroHandle.detach() end)
 	viewTrove:Add(function() driftSparksHandle.detach() end)
+	viewTrove:Add(function() wheelTrailsHandle.detach() end)
 	viewTrove:Add(function() revFxHandle.detach() end)
 	viewTrove:Add(function() engineAudioHandle.detach() end)
 	viewTrove:Add(function() boostAudioHandle.detach() end)

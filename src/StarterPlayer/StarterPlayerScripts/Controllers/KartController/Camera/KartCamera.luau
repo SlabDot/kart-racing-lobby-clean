@@ -184,6 +184,38 @@ local lastPos = Vector3.zero
 local primed = false
 local lastAnchor: Vector3? = nil -- last kart pivot we framed; persists across stop/start for switch handover
 
+-- Cinematic intro: when the match view hands us the camera (Selection done), swoop from the grid pose it
+-- left us at to the resting chase pose over INTRO_DUR instead of cutting. The kart is parked through this,
+-- so the chase target is static and the ease reads as a smooth "settle in behind the kart" before the
+-- flag/3-2-1. Tunable — bump for a slower, grander sweep.
+local INTRO_DUR = 1.5
+local introPending = false
+local introFrom: CFrame? = nil
+local introFromFov = 70
+local introUntil = 0
+
+-- While the pre-race match view (MatchViewController) owns the camera — the kart is spawned on the grid
+-- but parked during Selection — the chase cam yields so the two don't fight. The flag clears when the
+-- match view hands off (Selection done), which kicks off the intro swoop below.
+local matchHold = false
+do
+	local lp = Players.LocalPlayer
+	if lp then
+		local function readHold()
+			local was = matchHold
+			matchHold = lp:GetAttribute("MatchCameraHold") == true
+			if was and not matchHold then
+				-- Snap the chase channels to their resting target (primed=false) so the swoop target pose
+				-- is stable, then ease the OUTPUT CFrame from the grid pose across to it (see step's tail).
+				primed = false
+				introPending = true
+			end
+		end
+		readHold()
+		lp:GetAttributeChangedSignal("MatchCameraHold"):Connect(readHold)
+	end
+end
+
 local function liveSteer(): number
 	-- Raw keyboard intent (not the integrator's eased value) so the camera peeks
 	-- the instant A/D is pressed.
@@ -224,6 +256,7 @@ end
 
 local function step(dt: number)
 	dt = math.max(0, dt)
+	if matchHold then return end -- the pre-race match view owns the camera; don't fight it
 	local s = stateRef
 	local m = kartModel
 	local stats = statsRef
@@ -403,13 +436,32 @@ local function step(dt: number)
 	if viewDir.Magnitude > 1e-3 and math.abs(viewDir.Unit:Dot(up)) > 0.99 then
 		up = Vector3.yAxis
 	end
-	cam.CFrame = CFrame.lookAt(camPos, finalLookAt, up) * CFrame.fromAxisAngle(Vector3.zAxis, Sm.roll)
+	local targetCF = CFrame.lookAt(camPos, finalLookAt, up) * CFrame.fromAxisAngle(Vector3.zAxis, Sm.roll)
 	-- Additive FOV warp fed by BlackHole (spaghettification): widens the view as the
 	-- kart is pulled into a hole. 0 / absent when no hole is acting on this kart.
 	local warpFov = if kartModel then kartModel:GetAttribute("BlackHoleWarpFov") else nil
-	cam.FieldOfView = Sm.fov + Sm.boostFov + Sm.accelPunch * TUNE.ACCEL_FOV_BONUS
+	local targetFov = Sm.fov + Sm.boostFov + Sm.accelPunch * TUNE.ACCEL_FOV_BONUS
 		+ (if typeof(warpFov) == "number" then warpFov else 0)
 		+ userFovOffset
+
+	-- Cinematic intro swoop: on the first frame after the match view hands off, grab the pose it left the
+	-- camera at, then ease the whole CFrame + FOV to the (static, parked-kart) chase target over INTRO_DUR.
+	if introPending then
+		introFrom = cam.CFrame
+		introFromFov = cam.FieldOfView
+		introUntil = now + INTRO_DUR
+		introPending = false
+	end
+	if introFrom and now < introUntil then
+		local a = 1 - (introUntil - now) / INTRO_DUR
+		a = a * a * (3 - 2 * a) -- smoothstep ease-in-out
+		cam.CFrame = (introFrom :: CFrame):Lerp(targetCF, a)
+		cam.FieldOfView = introFromFov + (targetFov - introFromFov) * a
+	else
+		introFrom = nil
+		cam.CFrame = targetCF
+		cam.FieldOfView = targetFov
+	end
 end
 
 -- On respawn Roblox reverts the camera; re-assert Scriptable, rebuild free-look,

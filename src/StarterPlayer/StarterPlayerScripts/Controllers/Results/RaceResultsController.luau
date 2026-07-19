@@ -353,12 +353,6 @@ local function onRoundPhase(payload: any)
 	end
 end
 
-local function onCountdown(count: any)
-	if count == 0 then
-		SoundKit.play("Go", SoundService, 0.8)
-	end
-end
-
 local function onLapUpdated(payload: any)
 	if type(payload) == "table" and payload.userId == player.UserId and (payload.lap or 0) > 0 then
 		SoundKit.play("Lap", SoundService, 0.6)
@@ -373,7 +367,7 @@ function RaceResultsController:Start()
 	Network.OnClientEvent("RacerFinished"):Connect(onRacerFinished)
 	Network.OnClientEvent("Scoreboard"):Connect(onScoreboard)
 	Network.OnClientEvent("RoundPhase"):Connect(onRoundPhase)
-	Network.OnClientEvent("Countdown"):Connect(onCountdown)
+	-- The "Go" SFX + the 3/2/1/GO visuals are owned by CountdownController (SharedUI.Countdown overlay).
 	Network.OnClientEvent("LapUpdated"):Connect(onLapUpdated)
 end
 

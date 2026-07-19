@@ -63,12 +63,13 @@ local function setText(frame: Instance, mainName: string, text: string)
 	end
 end
 
-local function findGui(pg: Instance, name: string, wait: boolean): ScreenGui?
+-- The boards are Frames inside the MatchUI container now, not ScreenGuis of their own.
+local function findGui(pg: Instance, name: string, wait: boolean): GuiObject?
 	local deadline = os.clock() + (if wait then 10 else 0)
 	repeat
 		for _, d in pg:GetDescendants() do
-			if d:IsA("ScreenGui") and d.Name == name then
-				return d :: ScreenGui
+			if d:IsA("GuiObject") and d.Name == name then
+				return d :: GuiObject
 			end
 		end
 		if not wait then
@@ -254,7 +255,7 @@ end
 
 local function setBoardEnabled(board: Board?, on: boolean)
 	if board then
-		board.gui.Enabled = on
+		board.gui.Visible = on
 	end
 end
 
@@ -329,16 +330,16 @@ function ScoreboardController:Start()
 		local pg = player:WaitForChild("PlayerGui")
 		local teamGui = findGui(pg, "Scoreboard", true)
 		if not teamGui then
-			warn("[ScoreboardController] StarterGui.Match.Scoreboard not found; scoreboard disabled")
+			warn("[ScoreboardController] MatchUI.Scoreboard not found; scoreboard disabled")
 			return
 		end
 		teamBoard = cacheBoard(teamGui)
-		teamGui.Enabled = false
+		teamGui.Visible = false
 
 		local soloGui = findGui(pg, "ScoreboardSolo", false)
 		if soloGui then
 			soloBoard = cacheBoard(soloGui)
-			soloGui.Enabled = false
+			soloGui.Visible = false
 		end
 		ready = true
 

@@ -14,10 +14,21 @@
 	best-guess name match — verify them. Entries under TODO have NO authored sound
 	yet; the report will keep showing them EMPTY until an id is added here.
 
-	Each entry: { id = "rbxassetid://…", volume? = number, looped? = boolean }.
+	Each entry: { id = "rbxassetid://…", volume? = number, looped? = boolean, folder? = string }.
 	`volume`/`looped` are authoring defaults — runtime playSound() still passes its
-	own volume, so these only matter for previewing and for looped ambiences.
+	own volume, so these only matter for previewing and for looped ambiences. `folder`
+	("Engine", "Karts/Kart1", …) nests the Sound under SoundLibrary/<folder>; Fill Sounds
+	MOVES an existing flat Sound into place (SoundKit looks up by name recursively, so the
+	subfolders are purely organisational).
 ]]
+
+-- Shared engine ids reused as the DEFAULT id for each kart's per-role sound, so a kart
+-- whose distinct voice hasn't been authored yet still plays. Swap the id on the per-kart
+-- entry below (not here) to give one kart its own sound.
+local KART_IDLE_DEFAULT = "rbxassetid://102934372423077" -- "Car Idle"
+local KART_DRIVE_DEFAULT = "rbxassetid://130230011783464" -- "Drive Forward"
+local KART_REVERSE_DEFAULT = "rbxassetid://130318476827216" -- "Reverse Engine"
+local KART_POP_DEFAULT = "rbxassetid://93235786973883" -- "Turbo 1" (turbo/exhaust pop)
 
 return {
 	-- ── ability sounds (resolve via Assets.playSound) ────────────────────────
@@ -84,8 +95,8 @@ return {
 			Slip = { id = "rbxassetid://88787479437491", volume = 0.5 }, -- "Oil Spill"
 		},
 		SlimeThrow = {
-			Throw = { id = "rbxassetid://100570545394344", volume = 0.5 }, -- "Slime Throw"
-			Splat = { id = "rbxassetid://88060461292473", volume = 0.5 }, -- "Slime Splat Impact"
+			Throw = { id = "rbxassetid://121676585859035", volume = 0.5 }, -- "Slime Throw"
+			Splat = { id = "rbxassetid://93024904400542", volume = 0.5 }, -- "Slime Splat Impact"
 		},
 		SmokeScreen = {
 			Hiss = { id = "rbxassetid://80036470263489", volume = 0.5, looped = true }, -- "Smoke Bomb Loop" -- assumed
@@ -102,53 +113,105 @@ return {
 	},
 
 	-- ── loose library: kart / race / UI sounds (no ability home) ─────────────
-	-- Materialized flat under ReplicatedStorage.Scripts.SoundLibrary/<name> so they
-	-- exist in ReplicatedStorage for whatever wires the engine / race systems.
+	-- Materialized under ReplicatedStorage.Sounds.SoundLibrary/<folder>/<name>. SoundKit
+	-- resolves by name RECURSIVELY, so the folders are organisational only.
 	LIBRARY = {
-		-- engine / movement
-		{ name = "Car Idle", id = "rbxassetid://102934372423077", looped = true },
-		{ name = "Drive Forward", id = "rbxassetid://130230011783464" },
-		-- Redline: the top-end engine layer EngineAudio crossfades in above Drive
-		-- (higher/whinier). Engine Air Loop: the free-rev whine while airborne.
-		{ name = "Redline", id = "rbxassetid://85626495468779", looped = true },
-		{ name = "Engine Air Loop", id = "rbxassetid://103316529820643", looped = true },
-		{ name = "Reverse Engine", id = "rbxassetid://130318476827216" },
-		-- Turbo kicks: BoostAudio plays "Turbo N" AND "Turbo N v2" layered together.
-		{ name = "Turbo 1", id = "rbxassetid://93235786973883" },
-		{ name = "Turbo 1 v2", id = "rbxassetid://106793382382005" },
-		{ name = "Turbo 2", id = "rbxassetid://129612274235248" },
-		{ name = "Turbo 2 v2", id = "rbxassetid://82356661571852" },
-		{ name = "Turbo 3", id = "rbxassetid://94450491094118" },
-		{ name = "Turbo 3 v2", id = "rbxassetid://125568715057201" },
-		{ name = "Boost Loop", id = "rbxassetid://111970044180088", looped = true },
-		-- tyres / surface
-		{ name = "Drift Skid", id = "rbxassetid://127640952499743" },
-		{ name = "Tire Screech", id = "rbxassetid://115262469683867" },
-		{ name = "Car Skid Loop", id = "rbxassetid://135323237338265", looped = true },
-		{ name = "Scuff", id = "rbxassetid://110649961173603" },
-		{ name = "Car Scrape", id = "rbxassetid://111539387147437" },
-		-- impacts / air
-		{ name = "Hop", id = "rbxassetid://88206236385149" },
-		{ name = "Land", id = "rbxassetid://135143275967334" },
-		{ name = "Wall Slam", id = "rbxassetid://131520300229125" },
-		{ name = "Car Bump", id = "rbxassetid://137582423207576" },
-		{ name = "Car Slam", id = "rbxassetid://86557030712478" },
-		-- race / UI
-		{ name = "Coin", id = "rbxassetid://140732599496427" },
-		{ name = "Go", id = "rbxassetid://74213246213795" },
-		{ name = "Lap", id = "rbxassetid://134027314657850" },
-		{ name = "Finish", id = "rbxassetid://115665036785232" },
-		-- unmatched extras (kept so the ids aren't lost; rehome when wired)
-		{ name = "TNT Fuse", id = "rbxassetid://103607738665997" },
-		{ name = "Tripmine Explosion", id = "rbxassetid://86768467751517" },
-		{ name = "Volta", id = "rbxassetid://96911548069188" },
-		-- parked turbo-kick candidates (the dump's "Maybe Turbo" pair) — ids saved;
-		-- swap one into a "Turbo N"/"Turbo N v2" slot above once you've picked it.
-		{ name = "Turbo Alt A", id = "rbxassetid://82685932934779" }, -- "Maybe Turbo idk"
-		{ name = "Turbo Alt B", id = "rbxassetid://71636860075833" }, -- "Maybe Turbo idkas well"
-		-- looped alternative to "Reverse Engine" (the dump's "Reverse Loop"); rehome
-		-- onto Reverse Engine's id if it sounds better in the kart.
-		{ name = "Reverse Loop", id = "rbxassetid://123675018458924", looped = true },
+		-- ── Engine (shared defaults; per-kart voices fall back to these ids) ─────
+		{ name = "Car Idle", id = "rbxassetid://102934372423077", looped = true, folder = "Engine" },
+		{ name = "Drive Forward", id = "rbxassetid://130230011783464", folder = "Engine" },
+		-- Redline: top-end layer EngineAudio crossfades in above Drive (higher/whinier).
+		-- Engine Air Loop: the free-rev whine while airborne.
+		{ name = "Redline", id = "rbxassetid://85626495468779", looped = true, folder = "Engine" },
+		{ name = "Engine Air Loop", id = "rbxassetid://103316529820643", looped = true, folder = "Engine" },
+		{ name = "Reverse Engine", id = "rbxassetid://130318476827216", folder = "Engine" },
+		-- looped alt to "Reverse Engine"; rehome onto its id if it sounds better.
+		{ name = "Reverse Loop", id = "rbxassetid://123675018458924", looped = true, folder = "Engine" },
+
+		-- ── Boost / turbo (BoostAudio plays "Turbo N" AND "Turbo N v2" layered) ──
+		{ name = "Turbo 1", id = "rbxassetid://93235786973883", folder = "Boost" },
+		{ name = "Turbo 1 v2", id = "rbxassetid://106793382382005", folder = "Boost" },
+		{ name = "Turbo 2", id = "rbxassetid://129612274235248", folder = "Boost" },
+		{ name = "Turbo 2 v2", id = "rbxassetid://82356661571852", folder = "Boost" },
+		{ name = "Turbo 3", id = "rbxassetid://94450491094118", folder = "Boost" },
+		{ name = "Turbo 3 v2", id = "rbxassetid://125568715057201", folder = "Boost" },
+		{ name = "Boost Loop", id = "rbxassetid://111970044180088", looped = true, folder = "Boost" },
+		-- parked turbo-kick candidates (the dump's "Maybe Turbo" pair) — ids saved.
+		{ name = "Turbo Alt A", id = "rbxassetid://82685932934779", folder = "Boost" }, -- "Maybe Turbo idk"
+		{ name = "Turbo Alt B", id = "rbxassetid://71636860075833", folder = "Boost" }, -- "Maybe Turbo idkas well"
+
+		-- ── Tyres / surface ─────────────────────────────────────────────────────
+		{ name = "Drift Skid", id = "rbxassetid://127640952499743", folder = "Tyres" },
+		{ name = "Tire Screech", id = "rbxassetid://115262469683867", folder = "Tyres" },
+		{ name = "Car Skid Loop", id = "rbxassetid://135323237338265", looped = true, folder = "Tyres" },
+		{ name = "Scuff", id = "rbxassetid://110649961173603", folder = "Tyres" },
+		{ name = "Car Scrape", id = "rbxassetid://111539387147437", folder = "Tyres" },
+
+		-- ── Impacts / air ───────────────────────────────────────────────────────
+		{ name = "Hop", id = "rbxassetid://88206236385149", folder = "Impacts" },
+		{ name = "Land", id = "rbxassetid://135143275967334", folder = "Impacts" },
+		{ name = "Wall Slam", id = "rbxassetid://131520300229125", folder = "Impacts" },
+		{ name = "Car Bump", id = "rbxassetid://137582423207576", folder = "Impacts" },
+		{ name = "Car Slam", id = "rbxassetid://86557030712478", folder = "Impacts" },
+
+		-- ── Race / UI ───────────────────────────────────────────────────────────
+		{ name = "Coin", id = "rbxassetid://140732599496427", folder = "Race" },
+		{ name = "Go", id = "rbxassetid://74213246213795", folder = "Race" },
+		{ name = "Lap", id = "rbxassetid://134027314657850", folder = "Race" },
+		{ name = "Finish", id = "rbxassetid://115665036785232", folder = "Race" },
+
+		-- ── Misc (kept so the ids aren't lost; rehome when wired) ────────────────
+		{ name = "TNT Fuse", id = "rbxassetid://103607738665997", folder = "Misc" },
+		{ name = "Tripmine Explosion", id = "rbxassetid://86768467751517", folder = "Misc" },
+		{ name = "Volta", id = "rbxassetid://96911548069188", folder = "Misc" },
+
+		-- ── PER-KART ENGINE VOICES (KartConfigs/KartN.Sounds) ────────────────────
+		-- EngineAudio/BoostAudio look these per-kart names up first, falling back to the
+		-- shared Engine ids above. They ship pointing at those defaults (via KART_*_DEFAULT)
+		-- so every kart is audible now; give one kart its own voice by swapping just its id
+		-- here. Names MUST match KartConfigs/KartN.luau exactly.
+		{ name = "Default EngineIdle", id = KART_IDLE_DEFAULT, looped = true, folder = "Karts/Default" },
+		{ name = "Default EngineDrive", id = KART_DRIVE_DEFAULT, folder = "Karts/Default" },
+		{ name = "Default EngineReverse", id = KART_REVERSE_DEFAULT, folder = "Karts/Default" },
+		{ name = "Default BoostPop", id = KART_POP_DEFAULT, folder = "Karts/Default" },
+
+		-- Kart1 — ATV / off-road
+		{ name = "Kart1 EngineIdle", id = KART_IDLE_DEFAULT, looped = true, folder = "Karts/Kart1" },
+		{ name = "Kart1 EngineDrive", id = KART_DRIVE_DEFAULT, folder = "Karts/Kart1" },
+		{ name = "Kart1 EngineReverse", id = KART_REVERSE_DEFAULT, folder = "Karts/Kart1" },
+		{ name = "Kart1 BoostPop", id = KART_POP_DEFAULT, folder = "Karts/Kart1" },
+
+		-- Kart2 — hover / sci-fi. HoverLoop (continuous levitation hum) has no sensible
+		-- shared default; add a real hover-hum id to enable it.
+		{ name = "Kart2 HoverIdle", id = KART_IDLE_DEFAULT, looped = true, folder = "Karts/Kart2" },
+		{ name = "Kart2 HoverDrive", id = KART_DRIVE_DEFAULT, folder = "Karts/Kart2" },
+		{ name = "Kart2 HoverReverse", id = KART_REVERSE_DEFAULT, folder = "Karts/Kart2" },
+		{ name = "Kart2 BoostPop", id = KART_POP_DEFAULT, folder = "Karts/Kart2" },
+		-- { name = "Kart2 HoverLoop", id = "rbxassetid://REPLACE", looped = true, folder = "Karts/Kart2" },
+
+		-- Kart3 — diesel van. SirenLoop optional (uncomment KartConfig + this entry).
+		{ name = "Kart3 EngineIdle", id = KART_IDLE_DEFAULT, looped = true, folder = "Karts/Kart3" },
+		{ name = "Kart3 EngineDrive", id = KART_DRIVE_DEFAULT, folder = "Karts/Kart3" },
+		{ name = "Kart3 EngineReverse", id = KART_REVERSE_DEFAULT, folder = "Karts/Kart3" },
+		{ name = "Kart3 BoostPop", id = KART_POP_DEFAULT, folder = "Karts/Kart3" },
+		-- { name = "Kart3 SirenLoop", id = "rbxassetid://REPLACE", looped = true, folder = "Karts/Kart3" },
+
+		-- Kart4 — V8 truck
+		{ name = "Kart4 EngineIdle", id = KART_IDLE_DEFAULT, looped = true, folder = "Karts/Kart4" },
+		{ name = "Kart4 EngineDrive", id = KART_DRIVE_DEFAULT, folder = "Karts/Kart4" },
+		{ name = "Kart4 EngineReverse", id = KART_REVERSE_DEFAULT, folder = "Karts/Kart4" },
+		{ name = "Kart4 BoostPop", id = KART_POP_DEFAULT, folder = "Karts/Kart4" },
+
+		-- Kart5 — Lamborghini exotic
+		{ name = "Kart5 EngineIdle", id = KART_IDLE_DEFAULT, looped = true, folder = "Karts/Kart5" },
+		{ name = "Kart5 EngineDrive", id = KART_DRIVE_DEFAULT, folder = "Karts/Kart5" },
+		{ name = "Kart5 EngineReverse", id = KART_REVERSE_DEFAULT, folder = "Karts/Kart5" },
+		{ name = "Kart5 BoostPop", id = KART_POP_DEFAULT, folder = "Karts/Kart5" },
+
+		-- Kart6 — Formula race
+		{ name = "Kart6 EngineIdle", id = KART_IDLE_DEFAULT, looped = true, folder = "Karts/Kart6" },
+		{ name = "Kart6 EngineDrive", id = KART_DRIVE_DEFAULT, folder = "Karts/Kart6" },
+		{ name = "Kart6 EngineReverse", id = KART_REVERSE_DEFAULT, folder = "Karts/Kart6" },
+		{ name = "Kart6 BoostPop", id = KART_POP_DEFAULT, folder = "Karts/Kart6" },
 	},
 
 	-- ── TODO: abilities the code asks for but the dump had no clear sound for ──

@@ -72,6 +72,9 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 
 	-- Each racer's start-pad floor, for the on-death respawn (so a fall/death isn't a DNF).
 	local spawnFloors: { [number]: CFrame } = {}
+	local spawnTeamTag: { [number]: string } = {}
+	local lastSpawnKart: { [number]: string } = {} -- last kartId spawned per player, so a mid-Selection swap re-spawns
+	local gridSpawned = false
 
 	local function members(): { Player }
 		local out = {}
@@ -148,8 +151,31 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 		return pts
 	end
 
+	-- Spawn (or re-spawn) one player's kart at their grid pad, locked for the round. Parked -> peers'
+	-- contact resolver ignores it, so the crowded grid never shoves during Selection/Loading/Countdown;
+	-- lockMyKarts(false) at GO restores collision. Records the kartId so a live Selection swap re-spawns.
+	local function spawnKartFor(p: Player, floor: CFrame, teamTag: string): Model?
+		local kartId = DataService:Get(p, "EquippedKart") or FALLBACK_KART
+		local model = KartService:SpawnFor(p, kartId, floor)
+		if model then
+			model:SetAttribute("TeamId", teamTag)
+			KartService:SetLockedForRound(model, true)
+		end
+		lastSpawnKart[p.UserId] = kartId
+		return model
+	end
+
 	local function spawnGrid()
 		local pads = mapHandle.getSpawnParts()
+
+		-- Hide the green start-pad markers — with karts now sitting on the grid through Selection they'd
+		-- otherwise show under every kart. They're spawn anchors only (excluded from Track collision), so
+		-- invisibility is purely cosmetic; the arena instance is destroyed at teardown, no restore needed.
+		for _, pad in pads do
+			if pad:IsA("BasePart") then
+				pad.Transparency = 1
+			end
+		end
 
 		-- Face every kart DOWN THE TRACK, not however the spawn pad happens to be rotated — pad authoring
 		-- is inconsistent and kart forward is local -X (MathUtil.forwardFromYaw), so a raw pad.CFrame
@@ -184,13 +210,10 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 				break -- more players than pads: extras sit out
 			end
 			local floor = floorCFrameFor(pad)
+			local teamTag = "T" .. tostring(teamOf[p.UserId] or i)
 			spawnFloors[p.UserId] = floor
-			local kartId = DataService:Get(p, "EquippedKart") or FALLBACK_KART
-			local model = KartService:SpawnFor(p, kartId, floor)
-			if model then
-				model:SetAttribute("TeamId", "T" .. tostring(teamOf[p.UserId] or i))
-				KartService:SetLockedForRound(model, true)
-			end
+			spawnTeamTag[p.UserId] = teamTag
+			spawnKartFor(p, floor, teamTag)
 			placed += 1
 		end
 		-- Fill the rest of the grid with AI racers, held on the line until the countdown's GO. The
@@ -198,6 +221,21 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 		if fillBots > 0 then
 			BotDriver.spawnOnPads(id, pads, placed + 1, fillBots, true, checkpointPositions(), botTeamIds,
 				RoadPath.read(mapHandle.gameLogic()))
+		end
+		gridSpawned = true
+	end
+
+	-- During Selection the grid is already populated; if a player swaps kart in the picker, re-spawn
+	-- their kart (still locked) so the grid always shows their real choice before the race starts.
+	local function resyncSelectionKarts()
+		for _, p in members() do
+			local floor = spawnFloors[p.UserId]
+			if floor then
+				local want = DataService:Get(p, "EquippedKart") or FALLBACK_KART
+				if want ~= lastSpawnKart[p.UserId] then
+					spawnKartFor(p, floor, spawnTeamTag[p.UserId] or ("T" .. tostring(teamOf[p.UserId] or 1)))
+				end
+			end
 		end
 	end
 
@@ -384,6 +422,10 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 			if RoundConfig.SelectionTime and RoundConfig.SelectionTime > 0 then
 				setStreamFocus(gridFocus)
 				phase(Enums.Phase.Selection, RoundConfig.SelectionTime, { mapName = winner, cameraCFrame = gridCamera, gridPos = gridPos })
+				-- Populate the grid NOW so players watch their karts (locked, collision-off) while they pick.
+				spawnGrid()
+				-- Drivers are on the grid, so let streaming follow the character (not the far grid anchor).
+				setStreamFocus(nil)
 
 				local ready: { [number]: boolean } = {}
 				local readyConn = Network.OnServerEvent("SelectionReady"):Connect(function(p)
@@ -393,6 +435,7 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 				end)
 				local deadline = os.clock() + RoundConfig.SelectionTime
 				while os.clock() < deadline do
+					resyncSelectionKarts() -- reflect live kart swaps on the grid
 					local live = members()
 					local allReady = #live > 0
 					for _, p in live do
@@ -407,12 +450,15 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 					task.wait(0.2)
 				end
 				readyConn:Disconnect()
+				resyncSelectionKarts() -- catch a last-instant swap before the grid locks in
 			end
 
 			phase(Enums.Phase.Loading, RoundConfig.LoadingTime, { mapName = winner, cameraCFrame = gridCamera, gridPos = gridPos })
-			spawnGrid()
-			-- Karts (and their drivers) are on the grid now, so let streaming follow the character again.
-			setStreamFocus(nil)
+			-- Spawn here only on the dev fast-path (SelectionTime <= 0); otherwise the grid is already up.
+			if not gridSpawned then
+				spawnGrid()
+				setStreamFocus(nil)
+			end
 			task.wait(RoundConfig.LoadingTime)
 
 			-- Flag marshal walks out and raises the flag; the 3-2-1 only starts once it's UP (real
@@ -467,6 +513,7 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 				end
 			end
 			racing = false
+			BotDriver.stopCasting(id) -- race over: bots stop firing abilities (they still pose for the podium)
 			lap.stop()
 
 			local results = lap.results()
@@ -490,6 +537,12 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 			end
 			phase(Enums.Phase.PostRace, RoundConfig.PostRaceTime, { mapName = self.mapName })
 
+			-- Win screen cleanup: wipe EVERY kart's lingering ability effects / rigs / scale (not just the
+			-- podium winners) and sweep decoy clones, so nothing dirty carries into the victory shot. The
+			-- clients drop their local world VFX + props off the same WinnerShowcase signal.
+			ShowcasePrep.resetAllKarts(MatchScene.kartsFolder(id))
+			ShowcasePrep.sweepClones()
+
 			-- Victory podium cinematic: the winning karts (FFA → top 3; team → the winning team) snap
 			-- onto the map's authored Showcase.Spot markers; the client holds a fixed camera (Showcase.Camera)
 			-- with an authored WinStats panel over each kart + a winner banner, THEN the scoreboard card. No markers
@@ -499,12 +552,6 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 			if showcase and RoundConfig.ShowcaseTime > 0 then
 				send("WinnerShowcase", showcase.payload)
 				task.wait(SHOWCASE_FREEZE_LEAD) -- let clients freeze before we plant the poses
-				for _, pl in showcase.placements do
-					if pl.kart then
-						ShowcasePrep.resetKart(pl.kart) -- clear lingering ability effects/scale/rigs
-					end
-				end
-				ShowcasePrep.sweepClones()
 				ShowcasePrep.hideNonWinners(MatchScene.kartsFolder(id), showcase) -- only the winning karts stay in shot
 				PodiumShowcase.present(showcase)
 				task.delay(0.5, function()

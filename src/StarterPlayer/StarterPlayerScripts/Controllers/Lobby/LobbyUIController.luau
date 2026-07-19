@@ -2,9 +2,12 @@
 --[[@description: Drives the authored lobby UI: the always-on daily-task strip, the bottom
 	hotbar (Shop / Backpack / Karts / Tasks), and the shop panel (ShopFrame). Reads the
 	replicated Quests/Streak/Coins/Inventory profile via DataController and talks to
-	ShopService/InventoryService over the existing remotes. The garage (CarFrame) is owned by
-	KartShowcaseController; the Karts button just opens it. The layout lives in Studio; this
-	only fills + wires it. ]]
+	ShopService/InventoryService over the existing remotes. The layout lives in Studio; this
+	only fills + wires it.
+
+	Panels are MenuManager menus in the "panel" group — the hotbar just toggles them by id and the
+	registry closes the siblings. Backpack/Quests/Garage self-register in their own controllers; the
+	shop has no controller of its own, so its adapter lives here. ]]
 
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
@@ -20,15 +23,15 @@ local KartShopConfig = require(Config.KartShopConfig)
 local Controllers = script:FindFirstAncestor("Controllers")
 local DataController = require(Controllers.DataController)
 local InteractionController = require(Controllers.InteractionController)
-local KartShowcaseController = require(script.Parent:WaitForChild("Garage"):WaitForChild("KartShowcaseController"))
-local BackpackController = require(script.Parent:WaitForChild("Panels"):WaitForChild("BackpackController"))
 local UIAnim = require(Controllers:WaitForChild("Shared"):WaitForChild("UIAnim"))
+local MenuManager = require(Controllers:WaitForChild("Shared"):WaitForChild("MenuManager"))
+local UI = require(Controllers:WaitForChild("Shared"):WaitForChild("UI"))
 
 local LobbyUIController = {}
 
 local player = Players.LocalPlayer
 
-local screen: ScreenGui
+local screen: Instance -- LobbyUI.LobbyHUD (a Frame since the ScreenGui merge)
 local revealLayer: ScreenGui -- top-most layer so crate rewards float above the shop/backpack panels
 local tasksFrame: Frame
 local shopFrame: Frame
@@ -258,65 +261,57 @@ end
 
 -- PANEL VISIBILITY ----------------------------------------------------------
 
-local function showShop(_mode: string)
-	BackpackController.Close()
-	KartShowcaseController.Close()
-	UIAnim.riseIn(shopFrame) -- sets Visible = true, then rises + scales in
-	repaintShop()
-	InteractionController.suppress()
-end
-
--- Backpack is its own code-built panel (BackpackController) now; close the authored panels first.
-local function showBackpack()
-	KartShowcaseController.Close()
-	if shopFrame.Visible then
-		UIAnim.sinkOut(shopFrame)
-	end
-	BackpackController.Open()
-end
-
-local function showKarts()
-	BackpackController.Close()
-	if shopFrame.Visible then
-		UIAnim.sinkOut(shopFrame)
-	end
-	KartShowcaseController.OpenTo("karts")
-end
-
-local function closePanels()
-	BackpackController.Close()
-	KartShowcaseController.Close()
-	if shopFrame.Visible then
-		UIAnim.sinkOut(shopFrame)
-	end
-	InteractionController.notifyClosed()
+-- Every panel is a MenuManager menu in the "panel" group, so opening one closes the rest and no call
+-- site has to know its siblings exist. The others self-register (they own their UI); the shop is the
+-- only one with no controller of its own, so its adapter lives here.
+local function registerShopMenu()
+	MenuManager.register("Shop", {
+		group = "panel",
+		modal = true,
+		setOpen = function(on)
+			if on then
+				-- Rebuild BEFORE riseIn, not after: riseIn snapshots the tree to fade it in, so tiles
+				-- created afterwards miss the fade and snap in at full opacity over a fading panel.
+				repaintShop()
+				UIAnim.riseIn(shopFrame) -- sets Visible = true, then fades + rises + zooms in
+			else
+				UIAnim.sinkOut(shopFrame)
+			end
+		end,
+	})
 end
 
 -- HOTBAR --------------------------------------------------------------------
 
-local function hotbarButton(name: string): ImageButton?
+-- An authored hotbar entry is <Entry>{ Button (ImageButton — a transparent overlay, the click
+-- target), Icon (ImageLabel), Glow, Title }. The Button sits ABOVE the Icon, so it takes the input
+-- while the Icon takes the motion.
+local function hotbarEntry(name: string): (ImageButton?, ImageLabel?)
 	if not hotbar then
-		return nil
+		return nil, nil
 	end
 	local entry = hotbar:FindFirstChild(name)
-	local holder = entry and entry:FindFirstChild("MainHolder")
-	return holder and holder:IsA("ImageButton") and holder or nil
+	if not entry then
+		return nil, nil
+	end
+	local btn = entry:FindFirstChild("Button")
+	local icon = entry:FindFirstChild("Icon")
+	return (if btn and btn:IsA("ImageButton") then btn else nil), (if icon and icon:IsA("ImageLabel") then icon else nil)
 end
 
 local function wireHotbar()
 	local map = {
-		Shop = function() showShop("shop") end,
-		Backpack = showBackpack,
-		Karts = showKarts,
-		-- The detailed QUESTS panel (TasksPanelController, authored Tasks ScreenGui) owns this
-		-- button's open now; here we only close any other open panel when it's pressed.
-		Tasks = closePanels,
+		Shop = function() MenuManager.toggle("Shop") end,
+		Backpack = function() MenuManager.toggle("Backpack") end,
+		Garage = function() MenuManager.toggle("Garage") end,
+		Quests = function() MenuManager.toggle("Quests") end,
 	}
 	for name, fn in map do
-		local btn = hotbarButton(name)
+		local btn, icon = hotbarEntry(name)
 		if btn then
-			btn.Active = true -- authored as Active=false, which silently blocks Activated
-			UIAnim.bindButton(btn)
+			-- bindButton already springs hover -> press -> pop-back-on-release on the icon; a punch on
+			-- Activated would fight that spring and settle it at rest while still hovered.
+			UIAnim.bindButton(btn, { target = icon or btn, hover = 1.14, press = 0.9 })
 			btn.Activated:Connect(fn)
 		else
 			warn("[LobbyUIController] hotbar button missing: " .. name)
@@ -328,44 +323,28 @@ local function wireCloseButtons()
 	local shopClose = shopFrame.ShopHolder.Header:FindFirstChild("Close")
 	if shopClose and shopClose:IsA("GuiButton") then
 		UIAnim.bindButton(shopClose)
-		shopClose.Activated:Connect(closePanels)
+		shopClose.Activated:Connect(function()
+			MenuManager.close("Shop")
+		end)
 	end
 end
 
 -- LIFECYCLE -----------------------------------------------------------------
 
--- Each lobby frame now lives in its own ScreenGui (LobbyHUD / ShopUI / KartUI); find it by frame
--- name across PlayerGui so this works whatever ScreenGui owns it (and tolerates the old single
--- "Import UI" if the split hasn't synced yet).
--- Find a frame by the SPECIFIC ScreenGui that owns it (recursive find, so it works whether the
--- ScreenGui sits directly under PlayerGui or inside a StarterGui folder, flattened or not). Going
--- via the named ScreenGui avoids grabbing a same-named frame from a different ScreenGui (e.g. the
--- legacy Import1.ShopFrame vs ShopUI.ShopFrame, whose structures differ).
-local function findFrame(gui: Instance, screenName: string, frameName: string): Frame?
-	for _ = 1, 50 do
-		local sgui = gui:FindFirstChild(screenName, true)
-		if sgui and sgui:IsA("ScreenGui") then
-			local f = sgui:FindFirstChild(frameName)
-			if f and f:IsA("Frame") then
-				return f :: Frame
-			end
-		end
-		task.wait(0.1)
-	end
-	return nil
-end
-
 function LobbyUIController:Init()
-	local gui = player:WaitForChild("PlayerGui")
-	tasksFrame = findFrame(gui, "LobbyHUD", "TasksFrame") :: Frame
-	shopFrame = findFrame(gui, "ShopUI", "ShopFrame") :: Frame
+	player:WaitForChild("PlayerGui")
+	-- Everything lobby now lives in the LobbyUI ScreenGui as Frames; UI.wait resolves by name at any
+	-- depth, so these don't care how they're nested.
+	tasksFrame = UI.wait("TasksFrame", 10) :: Frame -- SharedUI.TasksFrame (moved for training visibility)
+	shopFrame = UI.wait("ShopPanel", 10) :: Frame
 	if not (tasksFrame and shopFrame) then
-		warn("[LobbyUIController] lobby UI frames missing (TasksFrame/ShopFrame) — hotbar NOT wired")
+		warn("[LobbyUIController] lobby UI frames missing (TasksFrame/ShopPanel) — hotbar NOT wired")
 		return
 	end
-	screen = tasksFrame.Parent :: ScreenGui
-	-- BottomHotbar sits beside TasksFrame under the HUD ScreenGui (no longer inside TasksFrame).
-	hotbar = (screen:FindFirstChild("BottomHotbar") or tasksFrame:FindFirstChild("BottomHotbar")) :: Frame
+	-- BottomHotbar sits under LobbyHUD; resolve it by name (TasksFrame moved to SharedUI to stay visible
+	-- during training, so it's no longer a reliable anchor for LobbyHUD-siblings).
+	hotbar = UI.wait("BottomHotbar", 10) :: Frame
+	screen = (hotbar and hotbar.Parent) or tasksFrame.Parent :: Instance -- LobbyUI.LobbyHUD
 
 	-- Dedicated top layer so the crate-open reveal sits above every panel (incl. the backpack).
 	revealLayer = Instance.new("ScreenGui")
@@ -395,12 +374,13 @@ function LobbyUIController:Init()
 	shopGrid.AutomaticCanvasSize = Enum.AutomaticSize.Y
 	shopGrid.CanvasSize = UDim2.new()
 
+	registerShopMenu()
 	wireHotbar()
 	wireCloseButtons()
 
-	InteractionController.registerPanel("shop", function() showShop("shop") end)
-	InteractionController.registerPanel("inventory", showBackpack)
-	InteractionController.registerPanel("quests", closePanels)
+	InteractionController.registerPanel("shop", function() MenuManager.open("Shop") end)
+	InteractionController.registerPanel("inventory", function() MenuManager.open("Backpack") end)
+	InteractionController.registerPanel("quests", function() MenuManager.open("Quests") end)
 
 	-- Paint the always-on strip now; other controllers' Init stalls delay the global
 	-- Start phase, and the task display shouldn't wait on that barrier.

@@ -29,7 +29,9 @@ return Runtime.compile({
 	Icon = "🤏",
 	Image = "rbxassetid://115180367627456",
 	Description = "Shrinks the kart, rider, and hitbox — harder to hit, easier to slip through gaps.",
-	Cooldown = 1.0,
+	-- Must outlast the shrink (CONFIG.Duration) so you can't recast while still mini and refresh it
+	-- forever; the extra buffer is the real post-effect cooldown. Mirrors GiantMode (dur 6 / cd 20).
+	Cooldown = CONFIG.Duration + 6,
 	Shape = "self",
 
 	Preview = function(kart, kit, ctx)

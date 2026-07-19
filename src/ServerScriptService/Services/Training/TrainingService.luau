@@ -148,6 +148,19 @@ local function insideBox(part: BasePart, point: Vector3): boolean
 	return math.abs(rel.X) <= half.X and math.abs(rel.Y) <= half.Y and math.abs(rel.Z) <= half.Z
 end
 
+-- The exit gate is authored as solid geometry. The kart's wall sweep is a CanQuery Blockcast,
+-- so it slides off the gate rather than driving into it and checkGoBack never sees a kart inside.
+local function makePassable(part: BasePart)
+	part.CanCollide = false
+	part.CanQuery = false
+	for _, d in part:GetDescendants() do
+		if d:IsA("BasePart") then
+			d.CanCollide = false
+			d.CanQuery = false
+		end
+	end
+end
+
 local function checkGoBack()
 	if not goBackPart then
 		return
@@ -191,6 +204,7 @@ function TrainingService:Start()
 
 	goBackPart = workspace:FindFirstChild(GOBACK_PART_NAME, true) :: BasePart?
 	if goBackPart and goBackPart:IsA("BasePart") then
+		makePassable(goBackPart)
 		local acc = 0
 		RunService.Heartbeat:Connect(function(dt)
 			acc += dt

@@ -59,6 +59,11 @@ local LEVITATE_RISE_ALPHA = 0.18
 local LEVITATE_VEL_DAMP = 0.9
 local LEVITATE_AIRVEL_DAMP = 0.85
 local LEVITATE_SPIN_RAD = math.rad(50)
+-- On release we ease the victim back DOWN to its take-off altitude instead of free-falling: a hard drop
+-- from the hover height under full gravity punches it through the floor before the collision solver can
+-- catch it (the "clips into the ground" on the way down). Settled once within this margin of BaseY.
+local LEVITATE_FALL_ALPHA = 0.22
+local LEVITATE_SETTLE_STUDS = 0.4
 
 -- Resolve KartService.Physics.Groups on the SERVER only (CollisionGroup is a
 -- replicated Part property, so the server-side swap is visible to clients). Lazy +
@@ -276,10 +281,29 @@ register({
 		local lift = kartModel:GetAttribute("Effect_Levitate_Lift")
 		if typeof(until_) ~= "number" or typeof(lift) ~= "number" then return end
 		if now() > until_ then
-			-- Release: drop the baseline and let gravity pull it back down.
+			-- Release: ease the victim back DOWN to its take-off altitude, THEN hand it back to the
+			-- ground. Free-falling from the hover height (the old behaviour) drove it through the floor
+			-- before the collision solver caught it. BaseY is the recorded lift-off Y (ground + ride
+			-- height), so settling there lands it clean.
+			local baseY = kartModel:GetAttribute("Effect_Levitate_BaseY")
+			if typeof(baseY) == "number" and (state.position.Y - baseY) > LEVITATE_SETTLE_STUDS then
+				local newY = state.position.Y + (baseY - state.position.Y) * LEVITATE_FALL_ALPHA
+				state.position = Vector3.new(state.position.X, newY, state.position.Z)
+				state.verticalVel = 0
+				state.onGround = false
+				state.justLeftGround = false
+				state.cameraFollowAirUntil = os.clock() + 0.3
+				return
+			end
+			-- Settled at the take-off altitude: hand back to the ground with NO downward velocity and
+			-- flagged grounded, so the integrator rests it on the suspension instead of dropping it the
+			-- ride-height gap under gravity (which punched it through the floor and rebounded — the
+			-- "goes into the ground then back up"). onGround is re-derived from the raycast next tick, so
+			-- a kart released mid-air still falls normally.
 			Effects.clear(kartModel, "Levitate")
-			state.onGround = false
-			state.justLeftGround = true
+			state.verticalVel = 0
+			state.onGround = true
+			state.justLeftGround = false
 			return
 		end
 
@@ -498,6 +522,70 @@ register({
 		-- Camera goes goofy-spectacle instead of chasing the spin (os.clock() is the
 		-- client-local clock KartCamera reads; refreshed each tick so it lingers ~0.3s).
 		state.cameraSpectacleUntil = os.clock() + 0.3
+	end,
+})
+
+-- DISCO (DiscoFever party aura). Tracks the party's kart (SrcId, live — like Pull) instead of a fixed
+-- point, so the aura travels with it. Stamped on everyone, caster included; the radius gate here (not
+-- the stamp) decides who's dancing, so a kart driving INTO the party joins in and one driving out
+-- stops. Inside, you're wobbled (yaw-only, never freezes travel) and capped to a fraction of your top
+-- speed. A CAP, not Effects.slow — slow multiplies velocity every tick and would compound a coasting
+-- kart to a dead standstill; a cap just holds a ceiling, and it also outranks Boost, so you can't
+-- nitro your way out of the party.
+register({
+	name = "Disco",
+	order = 69, -- straight after Tumble: same yaw-spin family, still ahead of Stun's brake
+	attrs = {
+		"Effect_Disco_SrcId", "Effect_Disco_Until", "Effect_Disco_Rate", "Effect_Disco_Freq",
+		"Effect_Disco_Radius", "Effect_Disco_CapFactor", "Effect_Disco_Pos",
+	},
+	apply = function(state: any, kartModel: Model, stats: any)
+		local srcId = kartModel:GetAttribute("Effect_Disco_SrcId")
+		local until_ = kartModel:GetAttribute("Effect_Disco_Until")
+		local rate = kartModel:GetAttribute("Effect_Disco_Rate")
+		local freq = kartModel:GetAttribute("Effect_Disco_Freq")
+		local radius = kartModel:GetAttribute("Effect_Disco_Radius")
+		if typeof(srcId) ~= "number" or typeof(until_) ~= "number" or typeof(rate) ~= "number"
+			or typeof(freq) ~= "number" or typeof(radius) ~= "number" then
+			return
+		end
+		if now() > until_ then
+			Effects.clear(kartModel, "Disco")
+			return
+		end
+
+		-- Pos = a DETACHED party (drift-cast): the zone is pinned to the world and the caster can
+		-- drive out of their own party. No Pos = the aura rides the source kart.
+		local centre: Vector3?
+		local pinned = kartModel:GetAttribute("Effect_Disco_Pos")
+		if typeof(pinned) == "Vector3" then
+			centre = pinned
+		else
+			centre = Karts.getPos(Karts.findByOwner(srcId))
+		end
+		if not centre then return end
+
+		local flat = Vector3.new(centre.X - state.position.X, 0, centre.Z - state.position.Z)
+		if flat.Magnitude > radius then return end -- out of earshot: drive free
+
+		local capFactor = kartModel:GetAttribute("Effect_Disco_CapFactor")
+		if typeof(capFactor) == "number" and typeof(stats.BaseTopSpeed) == "number" then
+			-- A FRACTION of this kart's own top speed, so a Heavy (92) and a Default (138) are
+			-- throttled by the same proportion rather than one barely noticing a flat number.
+			local cap = stats.BaseTopSpeed * capFactor
+			if state.velocity > cap then
+				state.velocity = cap
+			end
+		end
+
+		-- SWAY, not spin. Tumble's `yaw += rate*dt` accumulates, so the kart just donuts; here the sign
+		-- flips with the sine, so yaw oscillates AROUND the driver's heading and they keep control.
+		-- Phase is per-victim (off their own id) so a whole pack doesn't weave in lockstep like a
+		-- chorus line. The synced clock keeps a victim's own sway consistent across a rejoin.
+		local vid = kartModel:GetAttribute("OwnerUserId")
+		local phase = if typeof(vid) == "number" then (vid % 628) / 100 else 0
+		state.yaw = state.yaw + math.sin(now() * freq + phase) * rate * stats.FixedDt
+		state.cameraSpectacleUntil = os.clock() + 0.3 -- goofy-cam, same as Tumble
 	end,
 })
 
@@ -784,6 +872,29 @@ function Effects.tumble(kart: Model, radPerSec: number, durationSec: number)
 	if isImmune(kart) then return end
 	kart:SetAttribute("Effect_Tumble_Rate", radPerSec)
 	kart:SetAttribute("Effect_Tumble_Until", now() + durationSec)
+end
+
+export type DiscoOpts = {
+	radius: number,
+	rate: number, -- peak sway, rad/sec
+	freq: number, -- sway oscillation, rad/sec (heading wanders ~rate/freq radians)
+	capFactor: number, -- speed ceiling as a fraction of the victim's own BaseTopSpeed
+	duration: number,
+	pos: Vector3?, -- set = a detached, world-pinned zone; nil = the aura follows sourceUserId's kart
+}
+
+-- DiscoFever party aura, centred on `sourceUserId`'s kart and travelling with it. Stamp everyone
+-- regardless of distance: the Disco kind's per-tick radius gate decides who's actually dancing, so
+-- karts that drive into the party mid-window are caught too.
+function Effects.disco(kart: Model, sourceUserId: number, opts: DiscoOpts)
+	if isImmune(kart) then return end
+	kart:SetAttribute("Effect_Disco_SrcId", sourceUserId)
+	kart:SetAttribute("Effect_Disco_Rate", opts.rate)
+	kart:SetAttribute("Effect_Disco_Freq", opts.freq)
+	kart:SetAttribute("Effect_Disco_Radius", opts.radius)
+	kart:SetAttribute("Effect_Disco_CapFactor", opts.capFactor)
+	kart:SetAttribute("Effect_Disco_Pos", opts.pos) -- nil clears any previous party's pin
+	kart:SetAttribute("Effect_Disco_Until", now() + opts.duration)
 end
 
 -- One-shot hard place-swap: move the kart's authoritative position to `pos`

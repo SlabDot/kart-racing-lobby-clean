@@ -1,12 +1,15 @@
 --@title: InteractionController
---[[@description: Lobby "press Q" proximity prompts. Shows a [Q] badge near interactables —
-	parts tagged "LobbyInteract" (attrs Prompt/Action/Range) or code-driven context prompts
-	(setContext) — and opens the panel a controller registered via registerPanel(action, fn). ]]
+--[[@description: Lobby "press Q" proximity prompts. Shows a floating [Q] badge over parts tagged
+	"LobbyInteract" (attrs Prompt/Action/Range) and opens the panel a controller registered via
+	registerPanel(action, fn). Code-driven contexts (setContext, e.g. training kart switch on M) arm
+	the key silently — no on-screen hint. ]]
 
 local Players = game:GetService("Players")
 local RunService = game:GetService("RunService")
 local UserInputService = game:GetService("UserInputService")
 local CollectionService = game:GetService("CollectionService")
+
+local MenuManager = require(script.Parent:WaitForChild("Shared"):WaitForChild("MenuManager"))
 
 local TAG = "LobbyInteract"
 local DEFAULT_RANGE = 14
@@ -28,15 +31,19 @@ local panels: { [string]: () -> () } = {}
 type Context = { prompt: string, action: string }
 local contexts: { [string]: Context } = {}
 
-local suppressed = false -- a panel is open; hide prompts + ignore Q
+-- Panels that route through MenuManager (every lobby panel + the kart menus, all group "panel")
+-- suppress prompts just by being open — no open/close bookkeeping to get out of sync. `suppressed`
+-- is only for the training panels, which own their own visibility.
+local suppressed = false
+local function isSuppressed(): boolean
+	return suppressed or MenuManager.groupOpen("panel")
+end
+
 local activeAction: string? = nil
 
 local billboard: BillboardGui
-local hintGui: ScreenGui
 local worldLabel: TextLabel
-local hintLabel: TextLabel
 local worldKeycap: TextLabel
-local hintKeycap: TextLabel
 
 -- "[Q]  <text>" keycap + label, reused for both the world billboard and the hint.
 -- Returns (label, keycap) so the caller can retitle the keycap per active action.
@@ -97,20 +104,6 @@ local function buildGuis()
 	billboard.Enabled = false
 	billboard.Parent = player:WaitForChild("PlayerGui")
 	worldLabel, worldKeycap = makeBadge(billboard)
-
-	hintGui = Instance.new("ScreenGui")
-	hintGui.Name = "InteractHint"
-	hintGui.ResetOnSpawn = false
-	hintGui.IgnoreGuiInset = true
-	hintGui.Enabled = false
-	hintGui.Parent = player:WaitForChild("PlayerGui")
-	local frame = Instance.new("Frame")
-	frame.AnchorPoint = Vector2.new(0.5, 1)
-	frame.Position = UDim2.new(0.5, 0, 1, -120)
-	frame.Size = UDim2.fromOffset(260, 46)
-	frame.BackgroundTransparency = 1
-	frame.Parent = hintGui
-	hintLabel, hintKeycap = makeBadge(frame)
 end
 
 -- nearest tagged part within its range, or nil
@@ -149,9 +142,8 @@ local function firstContext(): Context?
 end
 
 local function refresh()
-	if suppressed then
+	if isSuppressed() then
 		billboard.Enabled = false
-		hintGui.Enabled = false
 		activeAction = nil
 		return
 	end
@@ -161,21 +153,13 @@ local function refresh()
 		worldKeycap.Text = keyFor(action).Name
 		billboard.Adornee = part
 		billboard.Enabled = true
-		hintGui.Enabled = false
 		activeAction = action
 		return
 	end
 	billboard.Enabled = false
+	-- Code-driven contexts (e.g. training kart switch on M) still arm the key; no on-screen hint is shown.
 	local ctx = firstContext()
-	if ctx then
-		hintLabel.Text = ctx.prompt
-		hintKeycap.Text = keyFor(ctx.action).Name
-		hintGui.Enabled = true
-		activeAction = ctx.action
-	else
-		hintGui.Enabled = false
-		activeAction = nil
-	end
+	activeAction = if ctx then ctx.action else nil
 end
 
 -- PUBLIC
@@ -202,7 +186,6 @@ end
 function InteractionController.suppress()
 	suppressed = true
 	billboard.Enabled = false
-	hintGui.Enabled = false
 end
 
 function InteractionController.open(action: string)
@@ -213,7 +196,6 @@ function InteractionController.open(action: string)
 	end
 	suppressed = true
 	billboard.Enabled = false
-	hintGui.Enabled = false
 	openFn()
 end
 
@@ -223,7 +205,7 @@ end
 
 function InteractionController:Start()
 	UserInputService.InputBegan:Connect(function(input, gameProcessed)
-		if gameProcessed or suppressed or not activeAction then
+		if gameProcessed or isSuppressed() or not activeAction then
 			return
 		end
 		if input.KeyCode == keyFor(activeAction) then
