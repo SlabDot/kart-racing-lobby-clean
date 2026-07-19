@@ -48,10 +48,11 @@ UI.Huds = {
 	-- they're now merged into LobbyHUD (chrome above), so there's no separate entry to manage.
 	PlayerListUI = "lobby", -- the in-server player avatar strip
 	-- Settings is a TopbarPlus icon in the real Roblox topbar now (not managed here).
-	-- Daily tasks + the Go-to/Exit-Training button both sit in the left column: visible in the idle lobby
-	-- AND during training, blanked in a real match / spectate. TrainingButtonController owns which variant
-	-- (full Action / phone ActionCompact) shows + its label; this policy owns the container's presence.
-	TasksFrame = { keep = { training = true } },
+	-- Both sit in the left column. The Go-to/Exit-Training button stays up in the lobby AND during
+	-- training; the daily-task strip is lobby-only, so it clears out once training starts.
+	-- TrainingButtonController owns which button variant (full Action / phone ActionCompact) shows + its
+	-- label; this policy owns the container's presence.
+	TasksFrame = "lobby",
 	TrainingButton = { keep = { training = true } },
 	-- Legacy authored spectate HUD (the MatchOnly Race/SpectateController's): only while spectating,
 	-- so it can't sit orphaned in the lobby where its controller never loads.

@@ -14,13 +14,6 @@ local CONFIG = {
 	Range = 80,
 	OverlayDuration = 3,
 	SlimeSlowFactor = 0.55,
-	-- The throw arm anim is a ~3s clip; the hand reaches the release point ~2.83s in. Fire the
-	-- ball / whoosh / launch burst at WindupTime so the slime leaves the hand on cue, and land
-	-- the hit (slow + splat + screen) ImpactDelay later as the ball arrives.
-	WindupTime = 2.83,
-	ImpactDelay = 0.35,
-	ThrowHand = "RightHand", -- R15 hand the slime is held in during the wind-up
-	HeldBallOffset = Vector3.new(0, -0.4, 0), -- ball position relative to the hand (palm-ish)
 	SlimeGreen = Color3.fromRGB(80, 220, 80),
 	SlimeDark = Color3.fromRGB(40, 160, 40),
 	SlimeImage = "rbxassetid://107725268979851", -- shared: ability icon + the screen splat
@@ -85,36 +78,6 @@ end
 -- Victim POV: the slime splats onto the "lens" (big impact blob pops in), a green wash
 -- covers the screen, and gobs of slime ooze down and off the bottom — all fading out over
 -- the slow duration so vision clears as the slow wears off. Local victim only.
--- The slime ball held in the thrower's hand during the wind-up. Welded to the caster's
--- R15 hand so it rides the arm animation, then destroyed at release when the projectile
--- launches. Built on every client (all players see the caster hold it); nil if the caster
--- has no character/hand. Returns the ball so the caller can destroy it on release.
-local function spawnHeldBall(ownerId: number): BasePart?
-	local player = Players:GetPlayerByUserId(ownerId)
-	local char = player and player.Character
-	local hand = char and char:FindFirstChild(CONFIG.ThrowHand)
-	if not (char and hand and hand:IsA("BasePart")) then return nil end
-
-	local ball = Instance.new("Part")
-	ball.Name = "SlimeHeldBall"
-	ball.Shape = Enum.PartType.Ball
-	ball.Size = Vector3.new(1.5, 1.5, 1.5)
-	ball.Color = SLIME_GREEN
-	ball.Material = Enum.Material.Neon
-	ball.CanCollide = false
-	ball.CanQuery = false
-	ball.CanTouch = false
-	ball.Massless = true
-	ball.CFrame = hand.CFrame * CFrame.new(CONFIG.HeldBallOffset)
-	local weld = Instance.new("WeldConstraint")
-	weld.Part0 = hand
-	weld.Part1 = ball
-	weld.Parent = ball
-	ball.Parent = char
-	Debris:AddItem(ball, CONFIG.WindupTime + 1) -- safety net if the release cleanup is missed
-	return ball
-end
-
 local function drawVictimOverlay(targetUserId: number)
 	local lp = Players.LocalPlayer
 	if not lp or lp.UserId ~= targetUserId then return end
@@ -202,14 +165,13 @@ return Runtime.compile({
 	requireTarget = true,
 
 	Steps = {
-		-- Slow lands as the ball arrives (after the wind-up + a beat of flight), not on cast.
-		{ prim = "effect", on = "server", kind = "slow", delay = CONFIG.WindupTime + CONFIG.ImpactDelay,
+		{ prim = "effect", on = "server", kind = "slow",
 			factor = CONFIG.SlimeSlowFactor, duration = CONFIG.OverlayDuration },
 
-		-- Ball leaves the hand at the release point (WindupTime). onHit slow is victim-side
-		-- belt-and-braces; the server step above is source of truth. projVfx "Slime Start" rides
-		-- the ball (launch burst + trail); hitVfx "Slime Squirt" is the impact splat at landing.
-		{ prim = "projectile", on = "client", delay = CONFIG.WindupTime,
+		-- onHit slow is victim-side belt-and-braces; the server step above is source of truth.
+		-- projVfx "Slime Start" rides the ball (launch burst + trail); hitVfx "Slime Squirt"
+		-- is the authored impact splat at the landing point — both from AbilityAssets/SlimeThrow/VFX.
+		{ prim = "projectile", on = "client",
 			ball = true, size = Vector3.new(1.8, 1.8, 1.8), color = SLIME_GREEN,
 			speed = 90, homing = false, hitRadius = 4, blastRadius = 6, maxFlightSec = 1.0,
 			projVfx = "Slime Start", hitVfx = "Slime Squirt",
@@ -230,21 +192,12 @@ return Runtime.compile({
 		local activator = kartModel or Karts.findByOwner(ownerId)
 		if not activator then return end
 
-		-- Slime held in the hand through the wind-up, then released (destroyed) when the ball
-		-- actually launches at WindupTime.
-		local heldBall = spawnHeldBall(ownerId)
-		task.delay(CONFIG.WindupTime, function()
-			if heldBall then heldBall:Destroy() end
-		end)
-
-		-- Throw whoosh from the caster at the release point (positional + unguarded: every
-		-- client plays its own local copy, so all nearby players hear the throw once).
+		-- Throw whoosh from the caster. Positional + unguarded: every client plays its own
+		-- local copy at the caster's kart, so all nearby players hear the throw once.
 		local casterBody = Karts.getBody(activator)
-		task.delay(CONFIG.WindupTime, function()
-			if casterBody and casterBody.Parent then
-				Assets.playSoundWithFallback("SlimeThrow", "Throw", casterBody, 0.7, CONFIG.ThrowSoundId, 0.7)
-			end
-		end)
+		if casterBody then
+			Assets.playSoundWithFallback("SlimeThrow", "Throw", casterBody, 0.7, CONFIG.ThrowSoundId, 0.7)
+		end
 
 		local targetKart: Model? = nil
 		if ctx and ctx.forcedVictimId then
@@ -255,19 +208,13 @@ return Runtime.compile({
 		end
 		local targetBody = Karts.getBody(targetKart)
 		if not targetKart or not targetBody then return end
-		local tKart: Model, tBody: BasePart = targetKart, targetBody
 
-		-- Victim feedback lands with the ball (wind-up + flight): drip on the kart, splat SFX,
-		-- and the green screen splat.
-		task.delay(CONFIG.WindupTime + CONFIG.ImpactDelay, function()
-			if not (tKart.Parent and tBody.Parent) then return end
-			attachDrip(tKart, tBody, CONFIG.OverlayDuration)
-			Assets.playSoundWithFallback("SlimeThrow", "Splat", tBody, 0.85, CONFIG.SplatSoundId, 0.85)
-			local targetUserId = tKart:GetAttribute("OwnerUserId")
-			if typeof(targetUserId) == "number" then
-				drawVictimOverlay(targetUserId)
-			end
-		end)
+		attachDrip(targetKart, targetBody, CONFIG.OverlayDuration)
+		Assets.playSoundWithFallback("SlimeThrow", "Splat", targetBody, 0.85, CONFIG.SplatSoundId, 0.85)
+		local targetUserId = targetKart:GetAttribute("OwnerUserId")
+		if typeof(targetUserId) == "number" then
+			drawVictimOverlay(targetUserId)
+		end
 	end,
 
 	Preview = function(kart, kit, ctx)

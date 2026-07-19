@@ -30,6 +30,7 @@ local ChassisTilt = Import("ChassisTilt")
 local KartFX = Import("KartFX")
 local NitroFlames = Import("NitroFlames")
 local DriftSparks = Import("DriftSparks")
+local WheelTrails = Import("WheelTrails")
 local CollisionFX = Import("CollisionFX")
 local getLocalFocusPosition = require(script.Parent:WaitForChild("RemoteKartView_FocusPosition"))
 
@@ -161,6 +162,8 @@ function RemoteKartView.attach(kartModel: Model, kartId: string): Handle
 		trove:Add(function() nitroHandle.detach() end)
 		local driftSparksHandle = DriftSparks.attach(kartModel, state)
 		trove:Add(function() driftSparksHandle.detach() end)
+		local wheelTrailsHandle = WheelTrails.attach(kartModel, state, kartId)
+		trove:Add(function() wheelTrailsHandle.detach() end)
 	end
 
 	-- near / mid / far, set by updateCosmeticLOD, read by the render bind to gate

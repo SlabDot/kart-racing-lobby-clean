@@ -301,8 +301,8 @@ local function decorateTile(tile: GuiObject, item)
 		content.Name = "Content"
 		content.BackgroundTransparency = 1
 		content.AnchorPoint = Vector2.new(0.5, 0.5)
-		content.Position = UDim2.fromScale(0.5, 0.5)
-		content.Size = UDim2.fromScale(0.72, 0.72)
+		content.Position = UDim2.fromScale(0.5, 0.38)
+		content.Size = UDim2.fromScale(0.68, 0.68)
 		content.ScaleType = Enum.ScaleType.Fit
 		content.ZIndex = 5
 		content.Parent = holder
@@ -315,8 +315,8 @@ local function decorateTile(tile: GuiObject, item)
 		emoji.Name = "Emoji"
 		emoji.BackgroundTransparency = 1
 		emoji.AnchorPoint = Vector2.new(0.5, 0.5)
-		emoji.Position = UDim2.fromScale(0.5, 0.46)
-		emoji.Size = UDim2.fromScale(0.7, 0.55)
+		emoji.Position = UDim2.fromScale(0.5, 0.37)
+		emoji.Size = UDim2.fromScale(0.66, 0.5)
 		emoji.Font = Enum.Font.GothamBold
 		emoji.TextScaled = true
 		emoji.TextColor3 = TEXT
@@ -333,8 +333,8 @@ local function decorateTile(tile: GuiObject, item)
 		badge.Name = "Badge"
 		badge.BackgroundTransparency = 1
 		badge.AnchorPoint = Vector2.new(1, 0)
-		badge.Position = UDim2.fromScale(0.98, 0.02)
-		badge.Size = UDim2.fromScale(0.55, 0.22)
+		badge.Position = UDim2.fromScale(0.95, 0.05)
+		badge.Size = UDim2.fromScale(0.5, 0.2)
 		badge.Font = Enum.Font.GothamBlack
 		badge.TextScaled = true
 		badge.TextXAlignment = Enum.TextXAlignment.Right
