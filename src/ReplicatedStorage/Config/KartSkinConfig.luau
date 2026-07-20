@@ -1,27 +1,70 @@
 --@title: KartSkinConfig
 --[[@description:
 	Per-kart model-swap SKINS for the garage. A skin swaps the kart's DISPLAYED model for a different
-	KartTemplates model (e.g. Kart5's premium skin is the Kart8 model) while keeping the kart's own
-	stats/gameplay — purely cosmetic. Distinct from KartShopConfig "paint" (a colour recolour that
-	stacks on top). "Default" (no equipped skin) = the kart's own template. Skins are owned globally
-	and equipped per kart. Used by KartShowcaseController (preview + UI), KartShopService (validation),
-	and KartService spawn (shows the skin model while racing).
+	KartTemplates model while keeping the kart's own stats/gameplay — purely cosmetic. Distinct from
+	KartShopConfig "paint" (a colour recolour that stacks on top). "Default" (no equipped skin) = the
+	kart's own template. Skins are owned globally and equipped per kart. Used by KartShowcaseController
+	(preview + UI), KartShopService (validation), and KartService spawn (shows the skin model while racing).
+
+	Adding a skin: author the model, name it exactly `<kartId>_<SkinId suffix>`, drop it in KartTemplates
+	alongside the base karts, and add one row here. Nothing else is keyed off the model.
 ]]
 
 local KartSkinConfig = {}
 
+-- Where a skin comes from. Drives the "Obtained from" line in the garage/crate UI.
+-- Garage = buyable for Price; Crate = drop-only (Price is ignored, never listed for sale).
+export type Source = "Garage" | "Crate"
+
 export type KartSkin = {
 	Id: string,
 	Name: string,
+	Description: string?, -- flavour line for the garage card; falls back to the base kart's
+	Icon: string?, -- "rbxassetid://..." for the garage tile; nil = the tile template's own art
 	Rarity: string, -- RarityConfig tier (drives the badge colour)
-	Price: number, -- Volts; 0 = free
+	Price: number, -- Volts; 0 = not purchasable (Crate skins)
 	Model: string, -- KartTemplates child to display instead of the kart's own model
+	Source: Source,
 }
 
 -- [kartId] = skins offered on that kart. Ids must be globally unique (ownership is global).
+-- Convention: Id == Model == "<kartId>_<Name with no spaces>". Keeping the three equal means a skin
+-- is one row here plus one correctly-named model — no cross-referencing table to keep in sync.
 local SKINS: { [string]: { KartSkin } } = {
+	Kart1 = {
+		{
+			Id = "Kart1_HoverKart",
+			Name = "HoverKart",
+			Description = "Flies instead of using traditional wheels.",
+			Icon = "rbxassetid://123498383701141", -- "Render3 (4)"
+			Rarity = "Mythic",
+			Price = 0,
+			Model = "Kart1_HoverKart",
+			Source = "Crate",
+		},
+	},
+	Kart3 = {
+		{ Id = "Kart3_Ambulance", Name = "Ambulance", Rarity = "Epic", Price = 0, Icon = "rbxassetid://100045199093458", Model = "Kart3_Ambulance", Source = "Crate" },
+	},
+	Kart4 = {
+		{ Id = "Kart4_ApexGT", Name = "Apex GT", Icon = "rbxassetid://139731196183829", Rarity = "Epic", Price = 0, Model = "Kart4_ApexGT", Source = "Crate" },
+	},
 	Kart5 = {
-		{ Id = "Kart5_Titan", Name = "Titan", Rarity = "Legendary", Price = 5000, Model = "Kart8" },
+		{
+			Id = "Kart5_HotShot",
+			Name = "Hotshot",
+			Icon = "rbxassetid://90619323539658",
+			Rarity = "Legendary",
+			Price = 0,
+			Model = "Kart5_HotShot",
+			Source = "Crate",
+		},
+	},
+	Kart6 = {
+		{ Id = "Kart6_Hypercar", Name = "Hypercar", Icon = "rbxassetid://80583268496028", Rarity = "Legendary", Price = 0, Model = "Kart6_Hypercar", Source = "Crate" },
+	},
+	Kart7 = {
+		{ Id = "Kart7_RoadHog", Name = "Road Hog", Rarity = "Rare", Icon = "rbxassetid://94382950981049" , Price = 0, Model = "Kart7_RoadHog", Source = "Crate" },
 	},
 }
 
@@ -40,8 +83,8 @@ function KartSkinConfig.skinById(kartId: string, skinId: string): KartSkin?
 	return nil
 end
 
--- True if `modelName` is a kart used as a skin's swap model (e.g. Kart8 = Kart5's Titan skin), so it
--- must NOT show up as its own kart in the showcase — it's cosmetic-only, reachable only via the skin.
+-- True if `modelName` is a kart used as a skin's swap model, so it must NOT show up as its own kart
+-- in the showcase — it's cosmetic-only, reachable only via the skin.
 function KartSkinConfig.isSkinModel(modelName: string): boolean
 	for _, list in SKINS do
 		for _, s in list do
@@ -63,6 +106,33 @@ function KartSkinConfig.findSkin(skinId: string): (KartSkin?, string?)
 		end
 	end
 	return nil, nil
+end
+
+-- Only Garage skins are purchasable; a Crate skin's Price is not a valid buy price.
+function KartSkinConfig.isPurchasable(skin: KartSkin): boolean
+	return skin.Source == "Garage" and skin.Price > 0
+end
+
+-- Resolve a template model by name inside KartTemplates. Accepts either a flat folder or one level
+-- of grouping subfolders (Base/ + Skins/), so the roster can be organised without touching callers.
+-- Only one level deep — a template nested any further won't be found.
+function KartSkinConfig.findTemplate(folder: Instance?, modelName: string): Model?
+	if not folder then
+		return nil
+	end
+	local direct = folder:FindFirstChild(modelName)
+	if direct and direct:IsA("Model") then
+		return direct
+	end
+	for _, sub in folder:GetChildren() do
+		if sub:IsA("Folder") then
+			local hit = sub:FindFirstChild(modelName)
+			if hit and hit:IsA("Model") then
+				return hit
+			end
+		end
+	end
+	return nil
 end
 
 -- The KartTemplates model name to DISPLAY for (kartId, skinId). Default / unknown → the kart itself.

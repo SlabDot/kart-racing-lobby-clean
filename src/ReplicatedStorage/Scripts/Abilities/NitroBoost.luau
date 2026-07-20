@@ -22,6 +22,69 @@ local SPIN_TURNS_BY_TIER: { [number]: number } = { [0] = 5, [1] = 6, [2] = 8, [3
 
 local TOKEN_ATTR = "NitroBoost_Token"
 
+-- FLAME COLOUR SCHEMES. The authored pack is a single flat colour across all 23 emitters, so a skin
+-- is just a colour — `to` adds a ramp across each particle's life for the sweeping ones. Recolouring
+-- one shared pack beats storing a near-identical copy per skin: retuning is an RGB edit here, it
+-- diffs in review, and there are no baked duplicates to regenerate.
+--
+-- An AUTHORED pack still wins: NitroFlames looks for VFX/<SkinId> first and only falls back to
+-- tinting DefaultNitro, so a hand-made pack (NitroBoost_Blue) is untouched by any of this.
+-- Each entry is a RAMP spread across the particle's life: core -> mid -> tip, the way real flame
+-- grades from its hottest point out to the smoke. Two stops or three, whatever the look needs.
+--
+-- STAGED, NOT OFFERED: only NitroBoost_Blue is currently listed in AbilitySkinConfig, so none of
+-- these can be equipped today — the ramps are kept ready so re-listing a skin is a one-line config
+-- change. A player who equipped one before it was pulled still renders it (the stamp lives in saved
+-- data and isn't re-validated); that's deliberate, and it means they get it back cleanly.
+local FLAME_PALETTE: { [string]: { Color3 } } = {
+	-- hot core                          mid                                 tip
+	NitroBoost_Toxic = {
+		Color3.fromRGB(214, 255, 92), Color3.fromRGB(78, 224, 46), Color3.fromRGB(12, 110, 58),
+	},
+	-- No yellow at all, and it chars to near-black: a pale-into-orange ramp just reads as the stock
+	-- flame, since DefaultNitro is already (249,83,27).
+	NitroBoost_Inferno = {
+		Color3.fromRGB(255, 36, 28), Color3.fromRGB(158, 0, 22), Color3.fromRGB(34, 0, 6),
+	},
+	NitroBoost_Frost = {
+		Color3.fromRGB(236, 253, 255), Color3.fromRGB(122, 221, 255), Color3.fromRGB(36, 108, 222),
+	},
+	NitroBoost_Plasma = {
+		Color3.fromRGB(255, 186, 252), Color3.fromRGB(226, 0, 240), Color3.fromRGB(88, 0, 176),
+	},
+	NitroBoost_Gold = {
+		Color3.fromRGB(255, 246, 194), Color3.fromRGB(255, 182, 0), Color3.fromRGB(176, 88, 0),
+	},
+	NitroBoost_Void = {
+		Color3.fromRGB(166, 64, 255), Color3.fromRGB(72, 0, 142), Color3.fromRGB(16, 0, 32),
+	},
+	NitroBoost_Aurora = {
+		Color3.fromRGB(64, 255, 142), Color3.fromRGB(0, 220, 255), Color3.fromRGB(222, 62, 255),
+	},
+	-- The full band, not a 3-stop approximation: every particle runs the whole rainbow across its
+	-- life, so the trail reads as bands of colour rather than one shifting wash. Stops short of
+	-- wrapping back to red on purpose — a full 360 turn would end where it started and read as static.
+	NitroBoost_Spectrum = {
+		Color3.fromRGB(255, 0, 0), -- red
+		Color3.fromRGB(255, 132, 0), -- orange
+		Color3.fromRGB(255, 238, 0), -- yellow
+		Color3.fromRGB(38, 255, 0), -- green
+		Color3.fromRGB(0, 229, 255), -- cyan
+		Color3.fromRGB(0, 76, 255), -- blue
+		Color3.fromRGB(160, 0, 255), -- violet
+		Color3.fromRGB(255, 0, 187), -- magenta
+	},
+}
+
+-- Which VFX part to mount and how to tint it, for an equipped skin. Shared by the in-game
+-- NitroFlames controller and the garage Preview so the two can never drift apart.
+local function resolveFlames(skinId: string?): (string, { Color3 }?)
+	if skinId and #skinId > 0 and Assets.has("NitroBoost", "VFX/" .. skinId) then
+		return skinId, nil -- authored pack: use it as-is
+	end
+	return "DefaultNitro", if skinId then FLAME_PALETTE[skinId] else nil
+end
+
 return Runtime.compile({
 	Id = "NitroBoost",
 	Name = "Nitro Boost",
@@ -29,6 +92,9 @@ return Runtime.compile({
 	Image = "rbxassetid://117480413760370",
 	Description = "A long surge of acceleration + top speed, flames building red to blue.",
 	Cooldown = 16.0,
+	-- Exposed so the in-game NitroFlames controller reads the same schemes the Preview does.
+	-- `Config` is the one field Runtime.compile carries through to the compiled ability.
+	Config = { FlamePalette = FLAME_PALETTE },
 	Shape = "self",
 
 	Preview = function(kart, kit, ctx)
@@ -40,9 +106,14 @@ return Runtime.compile({
 
 		-- ACTION: nitro flames light off BOTH exhaust pipes (like NitroFlames in-game); the kart lunges
 		-- forward and holds a vibrating high-speed pose for the whole turbo.
+		-- Same resolution the in-game NitroFlames uses: authored pack if the skin has one, else the
+		-- shared pack tinted by the skin's palette. Hardcoding "DefaultNitro" here meant the garage
+		-- always previewed orange no matter what was equipped.
+		local vfxName, tint = resolveFlames(Karts.getSkin(kart, "NitroBoost"))
+
 		task.delay(0.18, function()
 			local d = DUR - 0.18
-			kit.mount("DefaultNitro", { "PipeLeft", "PipeRight" }, d, true) -- aimRear: fire out the exhaust
+			kit.mount(vfxName, { "PipeLeft", "PipeRight" }, d, true, tint) -- aimRear: fire out the exhaust
 			kit.anim(d, function(_, el)
 				-- ease the forward lunge IN, hold the leaned + vibrating pose through the turbo, ease OUT.
 				local up

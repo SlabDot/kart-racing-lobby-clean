@@ -1,11 +1,17 @@
 --@title: AbilitySkinConfig
 --[[@description:
-	Per-ability cosmetic SKINS for the garage. A skin swaps the ability's DISPLAYED VFX for an
-	alternate look (assets at RS.Shared.Assets.AbilityAssets.<AbilityId>.Skins.<skinId>) while
-	keeping the ability's gameplay identical — purely cosmetic. "Default" (no equipped skin) = the
-	ability's own VFX. Skins are owned GLOBALLY and equipped per ability. Mirrors KartSkinConfig.
-	Used by AbilityLoadoutPanel (preview + UI), AbilitySkinService (validation), and KartService
-	spawn (stamps Skin_<abilityId> so ability VFX pick the equipped variant).
+	Per-ability SKINS for the garage. A skin swaps the ability's DISPLAYED VFX for an alternate look
+	(assets at RS.Assets.AbilityAssets.<AbilityId>.Skins.<skinId>). "Default" (no equipped skin) =
+	the ability's own VFX. Skins are owned GLOBALLY and equipped per ability. Mirrors KartSkinConfig.
+	Used by the garage ABILITY SKINS rail (KartShowcaseController + GarageAbilitySkins),
+	AbilitySkinService (validation), and KartService spawn (stamps Skin_<abilityId> so ability VFX
+	pick the equipped variant).
+
+	MOSTLY cosmetic — but not guaranteed. A skin MAY also change how its ability plays: BlackHole's
+	Tornado throws racers straight up rather than dragging them into a point. Behavioural variants
+	live in the ability module's own SKIN_PLAY table (server-read, never in art attributes), so they
+	are reviewable and can't be edited from the art side. Assume a skin is cosmetic unless its
+	ability declares otherwise; check SKIN_PLAY before balancing anything.
 ]]
 
 local AbilitySkinConfig = {}
@@ -15,18 +21,55 @@ export type AbilitySkin = {
 	Name: string,
 	Rarity: string, -- RarityConfig tier (drives the badge colour)
 	Price: number, -- Volts; 0 = free. Owned via grant (crate/premium), not a coin buy.
+	-- Asset paths ("Sounds/Hum", "VFX/Burst") this skin must author ITSELF. A skin silently
+	-- inherits anything it doesn't override, which is usually right -- but wrong when the new
+	-- look implies a different sound. Listing it here makes the gap show up in the Asset
+	-- Manager's report instead of shipping the base ability's audio under a new skin.
+	Needs: { string }?,
 }
 
 -- [abilityId] = skins offered on that ability. Ids must be globally unique (ownership is global).
 -- Placeholder catalogue: the Skins asset folders (RS.Shared.Assets.AbilityAssets.<id>.Skins.<skinId>)
 -- ship in the place file and are still sparse — art lands later; these entries wire the economy/UI now.
 local SKINS: { [string]: { AbilitySkin } } = {
+	-- NitroBoost resolves its flames as a SIBLING part VFX/<SkinId> (see NitroFlames.resolveVfxName),
+	-- not through the Skins/<SkinId>/ overlay the other abilities use — so these ids must match the
+	-- authored part names exactly. Blue Flame is the one with a hand-made pack.
+	--
+	-- Only Blue is offered for now. The other eight (Toxic / Inferno / Frost / Plasma / Gold Rush /
+	-- Void / Aurora / Spectrum) are colour-only variants and their ramps are still staged in
+	-- NitroBoost.luau's FLAME_PALETTE — re-listing one here is all it takes to bring it back.
 	NitroBoost = {
-		{ Id = "NitroBoost_Plasma", Name = "Plasma", Rarity = "Epic", Price = 1500 },
-		{ Id = "NitroBoost_Aurora", Name = "Aurora", Rarity = "Legendary", Price = 3000 },
+		{ Id = "NitroBoost_Blue", Name = "Blue Flame", Rarity = "Rare", Price = 1000 },
 	},
 	Magnetizer = {
 		{ Id = "Magnetizer_Voidpull", Name = "Voidpull", Rarity = "Rare", Price = 1000 },
+	},
+	-- One rigid wing instead of a poppable bunch: it mounts ON the kart (MountBack/Lift/Pitch on the
+	-- model) and fades at the end rather than bursting (NoPop). A balloon-inflate Liftoff under a
+	-- glider is wrong, hence the Needs.
+	BalloonBoost = {
+		{ Id = "BalloonBoost_Paraglider", Name = "Paraglider", Rarity = "Epic", Price = 1500,
+		  Needs = { "Sounds/Liftoff" } },
+	},
+	UFO = {
+		{ Id = "UFO_Mothership", Name = "Mothership", Rarity = "Mythic", Price = 5000 },
+	},
+	-- A genuine behavioural variant (Jump.luau SKIN_PLAY), not a recolour: it re-shapes the whole arc
+	-- and swaps the somersault for a yaw pirouette, so it needs its own launch audio — a spring
+	-- "Boing" under a helicopter is the giveaway.
+	Jump = {
+		{ Id = "Jump_Chopper", Name = "Chopper", Rarity = "Epic", Price = 1800,
+		  Needs = { "Sounds/Boing", "VFX/Wind Effects" } }, -- rotor spin-up + downwash, not a spring
+	},
+	-- Singularity is the ability's ORIGINAL look, demoted to a skin when the new default
+	-- landed. Tornado swaps the singularity for a funnel and drops the lensing warp
+	-- (Skins/BlackHole_Tornado/VFX has Lensing = false); the pull itself is unchanged.
+	BlackHole = {
+		-- Tornado needs its own bed: inheriting the base singularity Hum puts a black-hole
+		-- drone under a funnel cloud. Singularity IS the original look, so it inherits.
+		{ Id = "BlackHole_Tornado", Name = "Tornado", Rarity = "Epic", Price = 1500, Needs = { "Sounds/Hum" } },
+		{ Id = "BlackHole_Singularity", Name = "Singularity", Rarity = "Legendary", Price = 3000 },
 	},
 }
 

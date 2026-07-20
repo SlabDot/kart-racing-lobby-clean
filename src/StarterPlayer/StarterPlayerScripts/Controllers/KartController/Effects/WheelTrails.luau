@@ -37,18 +37,16 @@ local function anchorFolder(container: Instance): Instance?
 	return nil
 end
 
--- Displayed model name first: a cosmetic skin swaps the body, and the trail should match
--- what's on screen rather than the owner's base kartId.
-local function assetFor(kartModel: Model, kartId: string): Attachment?
+-- Keyed on the base kartId, never the displayed model name: a cosmetic skin swaps the body but
+-- keeps the kart's identity, so Kart5 trails like Kart5 whether or not it's wearing Kart5_HotShot.
+local function assetFor(kartId: string): Attachment?
 	local assets = ReplicatedStorage:FindFirstChild("Assets")
 	local folder = assets and assets:FindFirstChild("WheelTrails")
 	if not folder then
 		warn("[WheelTrails] Assets.WheelTrails missing; wheel trails off")
 		return nil
 	end
-	local entry = folder:FindFirstChild(kartModel.Name)
-		or folder:FindFirstChild(kartId)
-		or folder:FindFirstChild("Default")
+	local entry = folder:FindFirstChild(kartId) or folder:FindFirstChild("Default")
 	return if entry and entry:IsA("Attachment") then entry else nil
 end
 
@@ -61,7 +59,7 @@ function WheelTrails.attach(kartModel: Model, state: Types.KartState, kartId: st
 		return noop
 	end
 
-	local asset = assetFor(kartModel, kartId)
+	local asset = assetFor(kartId)
 	if not asset then
 		return noop
 	end

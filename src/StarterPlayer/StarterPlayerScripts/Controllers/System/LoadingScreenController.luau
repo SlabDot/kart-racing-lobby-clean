@@ -9,6 +9,7 @@
 	          (Loading phase, bar over remaining duration). Hidden otherwise.
 ]]
 
+local ContentProvider = game:GetService("ContentProvider")
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local TweenService = game:GetService("TweenService")
@@ -314,9 +315,31 @@ function LoadingScreenController:Init()
 	end)
 end
 
+-- Map backgrounds are assigned the instant the vote screen opens (VotingController), so a cold
+-- cache shows empty tiles that pop in mid-vote. PreloadAsync yields per asset and one dead/private
+-- id stalls the whole batch, so this never runs on a lifecycle thread.
+local function preloadMapImages()
+	local urls = {}
+	for _, mapName in MapConfig.GetAll() do
+		local cfg = MapConfig.Get(mapName)
+		local id = cfg and cfg.ImageId
+		if type(id) == "string" and id ~= "" then
+			table.insert(urls, id)
+		end
+	end
+	if #urls == 0 then
+		return
+	end
+	local ok, err = pcall(ContentProvider.PreloadAsync, ContentProvider, urls)
+	if not ok then
+		warn(string.format("[LoadingScreen] map image preload failed: %s", tostring(err)))
+	end
+end
+
 function LoadingScreenController:Start()
 	startRequested = true
 	beginFlow() -- runs if the GUI already resolved; otherwise the Init resolver will
+	task.spawn(preloadMapImages)
 end
 
 return LoadingScreenController

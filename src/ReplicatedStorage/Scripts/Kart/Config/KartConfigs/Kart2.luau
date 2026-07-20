@@ -11,10 +11,10 @@ local base = require(script.Parent.Default)
 
 local cfg = table.clone(base)
 cfg.Id = "Kart2"
-cfg.Name = "Kart 2"
-cfg.Description = "Kart 2."
-cfg.Icon = "⛳"
-cfg.Rarity = "Common"
+cfg.Name = "ATV"
+cfg.Description = "Knobbly tyres and no manners. Shrugs off rough ground."
+cfg.Icon = "🏍️"
+cfg.Rarity = "Epic"
 
 -- Voice: anti-gravity hovercraft — electric/sci-fi, no combustion. AmbientLoop is the
 -- always-on levitation hum. Falls back to the shared engine until authored.

@@ -9,7 +9,8 @@
 	the AdminAuth gate; output is server-console print/warn only.
 
 	Commands: /equipkart, /respawnkart, /grantkart, /listkarts (/karts),
-	/equipability, /grantability, /listabilities (/abilities).
+	/equipability, /grantability, /listabilities (/abilities),
+	/grantabilityskin, /mothership.
 ]]
 
 local Players = game:GetService("Players")
@@ -20,6 +21,7 @@ local ServerScriptService = game:GetService("ServerScriptService")
 local KartConfigs = require(ReplicatedStorage.Scripts.Kart.Config.KartConfigs)
 local AbilityConfigs = require(ReplicatedStorage.Scripts.Abilities)
 local ItemConfig = require(ReplicatedStorage.Config.ItemConfig)
+local AbilitySkinConfig = require(ReplicatedStorage.Config.AbilitySkinConfig)
 -- Shared admin gate (same allowlist the abuse panel uses).
 local Import = require(script:FindFirstAncestor("Services").Import)
 local AdminAuth = Import("AdminAuth")
@@ -319,7 +321,39 @@ local function cmdListItems(_deps: Deps, player: Player, _args: { string })
 	end
 end
 
+-- /grantabilityskin <skinId> [player] — the only acquisition path for ability skins today; the garage
+-- skins tab equips owned skins but deliberately refuses to sell locked ones (crate/premium ship later).
+local function cmdGrantAbilitySkin(_deps: Deps, player: Player, args: { string })
+	local skinId = args[1]
+	if not skinId then
+		warn(string.format("%s /grantabilityskin requires <skinId> (e.g. UFO_Mothership)", tag(player)))
+		return
+	end
+	local skin, abilityId = AbilitySkinConfig.findSkin(skinId)
+	if not (skin and abilityId) then
+		warn(string.format("%s /grantabilityskin unknown skinId %q", tag(player), skinId))
+		return
+	end
+	local target = resolveTarget(player, args[2])
+	if not target then
+		warn(string.format("%s /grantabilityskin no player matching %q", tag(player), tostring(args[2])))
+		return
+	end
+	local granted = Import("AbilitySkinService").GrantAbilitySkin(target, skinId)
+	print(string.format("%s %s %q (%s skin for %s) to %s",
+		tag(player),
+		if granted then "granted" else "already owned",
+		skinId, skin.Rarity, abilityId, target.Name))
+end
+
+local function cmdMothership(_deps: Deps, player: Player, _args: { string })
+	Import("AdminMothership").summon()
+	print(string.format("%s /mothership summoned", tag(player)))
+end
+
 local handlers: { [string]: (deps: Deps, player: Player, args: { string }) -> () } = {
+	grantabilityskin = cmdGrantAbilitySkin,
+	mothership = cmdMothership,
 	additem = cmdAddItem,
 	giveitem = cmdAddItem,
 	removeitem = cmdRemoveItem,

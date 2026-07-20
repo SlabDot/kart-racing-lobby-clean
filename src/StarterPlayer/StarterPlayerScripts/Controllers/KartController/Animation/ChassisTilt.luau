@@ -130,6 +130,8 @@ local BALLOON_VPITCH_MAX_RAD = math.rad(14)
 -- trick and land upright. Axis is chosen by Jump (jumpFlipPitchDir = somersault,
 -- jumpFlipRollDir = barrel roll; exactly one non-zero). Time-driven for a clean
 -- rotation; FLIP_DURATION must stay < hop airtime so it finishes before touchdown.
+-- Defaults only: a Jump skin re-styles the trick per-jump via state.jumpFlipTime / jumpFlipTurns, and
+-- owns keeping its spin inside its own (retuned) airtime.
 local FLIP_DURATION = 0.85
 local FLIP_COUNT = 1
 local FLIP_DIR = 1 -- fallback somersault direction if Jump didn't set an axis
@@ -262,7 +264,7 @@ function ChassisTilt.attach(kartModel: Model, state: Types.KartState, getBasePos
 				trickActive = true
 				trickStart = os.clock()
 			end
-			local progress = math.clamp((os.clock() - trickStart) / FLIP_DURATION, 0, 1)
+			local progress = math.clamp((os.clock() - trickStart) / (state.jumpFlipTime or FLIP_DURATION), 0, 1)
 			if progress < 1 then
 				local eased = progress * progress * (3 - 2 * progress)
 				local pitchDir = state.jumpFlipPitchDir or FLIP_DIR
@@ -270,7 +272,7 @@ function ChassisTilt.attach(kartModel: Model, state: Types.KartState, getBasePos
 				if (state.jumpFlipPitchDir or 0) == 0 and (state.jumpFlipRollDir or 0) == 0 then
 					pitchDir = FLIP_DIR
 				end
-				local turn = eased * (TWO_PI * FLIP_COUNT)
+				local turn = eased * (TWO_PI * (state.jumpFlipTurns or FLIP_COUNT))
 				local flip = pitchDir * turn
 				local roll = rollDir * turn
 				-- Both end on a multiple of 2pi so it lands upright; park the smoothed

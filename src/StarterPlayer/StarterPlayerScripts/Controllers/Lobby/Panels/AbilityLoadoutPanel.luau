@@ -228,7 +228,9 @@ local function previewAbility(id: string, cinematic: boolean?)
 		cineToken += 1
 		local token = cineToken
 		slideChrome(true)
-		task.delay(AbilityPreviews.duration(id), function()
+		-- With the skin: a skin can change the clip length, and holding the BASE length slides the
+		-- chrome back mid-flight (the showcase already resolves it this way).
+		task.delay(AbilityPreviews.duration(id, AbilityPreviews.skinOf(kart, id)), function()
 			if token == cineToken then
 				slideChrome(false)
 			end

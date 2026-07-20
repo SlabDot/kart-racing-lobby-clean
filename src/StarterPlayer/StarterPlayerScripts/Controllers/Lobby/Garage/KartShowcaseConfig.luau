@@ -31,7 +31,21 @@ Config.CAM_BACK_CENTER = 32
 -- Two garage STAGES reframe the same pad: the BROWSE stage pulls further out so the whole kart +
 -- podium read; the CUSTOMISE stage (after you pick a kart) moves in to focus on it.
 Config.OVERVIEW_ADD = 8 -- studs further back while browsing
-Config.CUSTOMISE_ADD = -8 -- studs closer while customising
+Config.CUSTOMISE_ADD = -3 -- studs closer while customising (-8 put the lens in the kart's face)
+
+-- The distances above are per-PODIUM, but the roster spans ~12-22 studs of footprint, so a fixed
+-- distance jams the lens into a big kart and strands a small one. The hero shot scales by the
+-- DISPLAYED kart's footprint (measured off the placed model, so a model skin's different size is
+-- picked up for free). REFERENCE is the footprint the numbers above were tuned against; the clamp
+-- stops a tiny kart pushing the camera inside the podium or a huge one flying to the back wall.
+-- STRENGTH damps the effect toward 1.0 (no change): 0 = fixed distance like before, 1 = fully
+-- proportional to footprint. Full proportionality over-corrects — the roster's 1.85x size spread
+-- becomes a 1.85x distance spread and the small karts read as if the camera lunged at them. Half
+-- keeps the ordering while staying subtle.
+Config.CAM_FIT_REFERENCE = 17
+Config.CAM_FIT_STRENGTH = 0.5
+Config.CAM_FIT_MIN = 0.78
+Config.CAM_FIT_MAX = 1.45
 
 -- Reveal: on open each podium's Upper Part (+ its kart) starts RISE_DROP studs down and rises to
 -- rest over RISE_TIME with a small overshoot + settling spin, staggered around the ring for a cascade.

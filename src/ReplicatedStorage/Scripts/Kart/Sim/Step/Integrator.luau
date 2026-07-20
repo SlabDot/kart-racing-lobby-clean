@@ -325,15 +325,51 @@ function Integrator.step(
 	-- and air-camera all stop on touchdown. Those fields are only set while airborne,
 	-- so clearing on the airborne->grounded edge is safe.
 	if grounded and not prevGrounded then
-		-- Jump trick is cosmetic, no landing boost: just end the flip window so
-		-- ChassisTilt settles upright on touchdown.
-		state.jumpTrickUntil = nil
-		state.gravityScale = nil
-		state.gravityScaleUntil = nil
-		state.airControl = nil
-		state.airControlUntil = nil
-		state.balloonTiltUntil = nil
-		state.cameraFollowAirUntil = nil
+		state.jumpTrickUntil = nil -- a bouncing skin must not spin through the whole chain
+		-- `simSusp` gate: the re-bounce depends on the anti-recapture gate above (rising = airborne) to
+		-- lift off next tick, and that gate only exists on the suspension path. On the legacy fallback
+		-- the kart re-grounds immediately and burns the whole chain in three ticks of flicker.
+		if
+			state.simSusp
+			and (state.jumpBouncesLeft or 0) > 0
+			and (state.jumpBounceImpulse or 0) > BALLISTIC_MIN_VY
+		then
+			-- Pogo: touchdown RE-LAUNCHES instead of ending the hop, each bounce weaker than the last.
+			-- GroundedStep just nil'd airHorizontalVel (grounded, velocity lives as the scalar pair), so
+			-- the air branch would re-launch with ZERO horizontal momentum and then re-derive a heading
+			-- from noise — which is how a bounce ended up going BACKWARDS. Rebuild the vector from the
+			-- scalar pair GroundedStep just finalised, so the bounce keeps travelling the way the kart
+			-- actually is. Signed: a genuinely reversing kart keeps reversing.
+			--
+			-- The impulse guard matters: bouncing below the ballistic threshold leaves the kart with no
+			-- lift, so it re-grounds next tick and burns another bounce — the whole chain in 3 ticks of
+			-- onGround flicker and no visible hop.
+			state.jumpBouncesLeft = (state.jumpBouncesLeft :: number) - 1
+			-- groundVel3D is the ramp-TILTED vector GroundedStep just stored, and the same source a
+			-- normal takeoff seeds from — so the two launch paths can't drift apart. A flat
+			-- re-derivation over-injects horizontal speed by 1/cos(slope) on a ramp.
+			local gv = state.groundVel3D or (forwardFromYaw(state.velDirAngle) * state.velocity)
+			state.airHorizontalVel = Vector3.new(gv.X, 0, gv.Z)
+			state.verticalVel = math.max(state.verticalVel or 0, state.jumpBounceImpulse :: number)
+			state.jumpBounceImpulse = (state.jumpBounceImpulse :: number) * (state.jumpBounceDecay or 0.6)
+			state.onGround = false
+			-- NOT justLeftGround: line 177 recomputes it to false next tick anyway (prevGrounded is now
+			-- false), and if it did survive, AirborneStep's takeoff block would overwrite the seed above
+			-- from groundVel3D and reset the ramp/normal tracking mid-chain.
+		else
+			-- Jump trick is cosmetic, no landing boost; the flip window was already ended above so
+			-- ChassisTilt settles upright on touchdown.
+			state.gravityScale = nil
+			state.gravityScaleUntil = nil
+			state.airControl = nil
+			state.airControlUntil = nil
+			state.balloonTiltUntil = nil
+			state.cameraFollowAirUntil = nil
+			state.fallGravityScale = nil
+			state.jumpBouncesLeft = nil
+			state.jumpBounceImpulse = nil
+			state.jumpBounceDecay = nil
+		end
 	end
 	state.surfaceName = surface.surfaceName
 

@@ -1,5 +1,7 @@
 --!strict
 --@title: Abilities.BalloonBoost
+local TweenService = game:GetService("TweenService")
+
 local Runtime = require(script.Parent.Util:WaitForChild("Runtime"))
 local BalloonRig = require(script.Parent.Util:WaitForChild("BalloonRig"))
 
@@ -14,25 +16,36 @@ return Runtime.compile({
 	Preview = function(kart, kit, ctx)
 		-- Mirrors BalloonRig.onActivated: rise up, then each balloon pops AT ITS HEAD (burst + smoke +
 		-- Pop, and the balloon vanishes) one at a time, THEN the kart drops, THEN the finale full-pop.
-		local RISE, HOLD, DROP, PEAK = 0.4, 1.8, 0.5, 8
+		-- HOLD is the glide itself, so it carries most of the runtime. In a race the float lasts 6s;
+		-- 1.8 here was over before it read as flight. Bumping it means the CAMERA + HOLD_FACING
+		-- entries for BalloonBoost have to grow with it, or the HUD slides back mid-glide.
+		local RISE, HOLD, DROP, PEAK = 0.4, 3.4, 0.5, 8
 		local total = RISE + HOLD + DROP
 
-		-- LAUNCH: lean back, liftoff whoosh, speed-lines + wind, balloons onto the tail.
-		kit.lean(4, 0, 0.16, 0)
-		kit.sound("Liftoff", 0.7)
-		kit.vfx("Air Up Effect", "above")
+		-- LAUNCH: liftoff whoosh, speed-lines + wind, balloons onto the tail. NOTE: no kit.lean here —
+		-- PreviewKit.anim keeps ONE token, so the float curve below would cancel it instantly. The
+		-- tilt is folded into that curve instead.
+		-- Mount FIRST: whether the prop carries its own effects decides if the ability's generic ones
+		-- play at all. A prop with `OwnVfx` (the Paraglider, whose kite has its own wind trails and
+		-- streaks baked in) skips Air Up / Wind Effects — layering the balloon speed-lines on top of
+		-- them just muddies the shot.
 		local bunch = kit.mountModel("Models/Balloon", "BackMount", total + 0.5)
+		local ownVfx = bunch ~= nil and bunch:GetAttribute("OwnVfx") == true
 
-		-- WIND: streaks sustained through the whole float — Wind Effects fires as one-shot bursts, so
-		-- re-emit it until every balloon has popped (RISE + HOLD), then let it stop.
-		task.spawn(function()
-			local el = 0
-			while el <= RISE + HOLD do
-				kit.vfx("Wind Effects", "center")
-				task.wait(0.3)
-				el += 0.3
-			end
-		end)
+		kit.sound("Liftoff", 0.7)
+		if not ownVfx then
+			kit.vfx("Air Up Effect", "above")
+			-- WIND: streaks sustained through the whole float — Wind Effects fires as one-shot bursts,
+			-- so re-emit it until every balloon has popped (RISE + HOLD), then let it stop.
+			task.spawn(function()
+				local el = 0
+				while el <= RISE + HOLD do
+					kit.vfx("Wind Effects", "center")
+					task.wait(0.3)
+					el += 0.3
+				end
+			end)
+		end
 
 		-- Collect the individual balloon sub-models (each a Model with a Head); drop the outline.
 		local balloons: { Model } = {}
@@ -49,17 +62,35 @@ return Runtime.compile({
 			end
 		end
 
-		-- FLOAT: rise, hold up while the balloons pop, then drop back down — one curve.
+		-- FLOAT: rise, hold up while the balloons pop, then drop back down — ONE curve carrying the
+		-- tilt too (see above: a second anim would cancel this one). The kart hangs off a rear mount,
+		-- so it swings like a pendulum and banks INTO each swing instead of hovering dead level.
+		-- Everything scales by `air` so it starts and lands neutral with no snap.
+		-- SINK: fraction of the apex given back during the hold. The old curve rose linearly, held a
+		-- DEAD-LEVEL altitude, then dropped linearly — which reads as hovering, not flying. Now it
+		-- punches up and decelerates into the apex, sinks continuously across the hold (a canopy
+		-- trades height for time; balloons sink as they pop), then lets go.
+		local SINK = 0.3
 		kit.anim(total, function(_, el)
-			local y
+			local y, climb
 			if el < RISE then
-				y = PEAK * (el / RISE)
+				local t = el / RISE
+				y, climb = PEAK * (1 - (1 - t) * (1 - t)), 1 -- ease-out: fast off the line, float into the apex
 			elseif el < RISE + HOLD then
-				y = PEAK
+				local t = (el - RISE) / HOLD
+				y, climb = PEAK * (1 - SINK * t * t), -0.35 -- gentle accelerating sink
 			else
-				y = PEAK * (1 - (el - RISE - HOLD) / DROP)
+				local t = (el - RISE - HOLD) / DROP
+				y, climb = PEAK * (1 - SINK) * (1 - t * t), -1
 			end
-			return CFrame.new(0, y, 0) * CFrame.Angles(0, 0, math.sin(el * 4) * math.rad(5))
+			local air = y / PEAK
+			-- Lazy S-turn rather than a wobble: two slow desynced sines so it never visibly loops.
+			local swing = math.sin(el * 1.1) * 0.75 + math.sin(el * 0.7 + 0.9) * 0.25
+			-- Nose UP while climbing, DOWN while sinking, on top of the hang-back lean. Bank hard INTO
+			-- each turn — that roll is what sells it as flying rather than being carried.
+			local pitch = math.rad(15) * air + math.rad(10) * climb * air + math.sin(el * 1.4) * math.rad(3) * air
+			return CFrame.new(0, y, 0)
+				* CFrame.Angles(pitch, swing * math.rad(12) * air, swing * math.rad(24) * air)
 		end)
 
 		-- POPS: each balloon bursts AT its head then vanishes — staggered across the hold (mirrors popUnit).
@@ -76,10 +107,20 @@ return Runtime.compile({
 		end
 
 		-- LANDING: after the drop, the finale full-pop AT THE KART (in-game body.CFrame) + settle.
+		-- A one-piece prop (the Paraglider wing) declares NoPop and fades instead — same gate the
+		-- in-game rig uses, or the preview bursts a wing that never bursts in a race.
 		task.delay(total, function()
-			kit.vfx("FullPopEffect", "center")
-			kit.sound("Pop", 0.9)
-			kit.lean(-4, 0, 0.12, 0.06)
+			if bunch and bunch:GetAttribute("NoPop") == true then
+				for _, d in bunch:GetDescendants() do
+					if d:IsA("BasePart") then
+						TweenService:Create(d, TweenInfo.new(0.45), { Transparency = 1 }):Play()
+					end
+				end
+			else
+				kit.vfx("FullPopEffect", "center")
+				kit.sound("Pop", 0.9)
+			end
+			kit.lean(-10, 0, 0.14, 0.08) -- nose-down rebound as it sets back down
 		end)
 	end,
 

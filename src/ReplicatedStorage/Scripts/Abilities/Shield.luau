@@ -10,8 +10,11 @@ local MatchScene = require(script.Parent.Parent:WaitForChild("MatchScene"))
 local Karts = require(script.Parent.Util:WaitForChild("Karts"))
 local Assets = require(script.Parent.Util:WaitForChild("Assets"))
 local VFX = require(script.Parent.Util:WaitForChild("VFX"))
+local ShieldBubble = require(script.Parent.Util:WaitForChild("ShieldBubble"))
 
 local DURATION = 5
+-- Garage preview runs its own short beat -- the full 5s in-race duration reads as a stall.
+local PREVIEW_DURATION = 2.2
 local SHIELD_COLOR = Color3.fromRGB(100, 200, 255)
 local CRACK_COLOR = Color3.fromRGB(180, 230, 255)
 local FULL_SIZE = Vector3.new(10, 10, 10)
@@ -90,7 +93,6 @@ end
 
 return Runtime.compile({
 	Id = "Shield",
-	Disabled = true, -- parked: not in active roster
 	Name = "Shield",
 	Icon = "🛡️",
 	Image = "rbxassetid://73134935830891",
@@ -99,16 +101,20 @@ return Runtime.compile({
 	Shape = "self",
 
 	Preview = function(kart, kit, ctx)
-		kit.bubble(SHIELD_COLOR, 1.6)
-		if not kit.vfx("Pulse", "center") then
+		-- Drive the real shell so the garage shows the same tile sweep + scale-in/out as a
+		-- live cast. NOT kit.vfx: that spawns authored VFX statically, and playVFX falls back
+		-- to EVERY child of the folder on a name miss (which spawned the whole bubble at
+		-- authored size). kit.perish hands it to the shared preview cleanup.
+		local shell = ShieldBubble.preview(kart, PREVIEW_DURATION)
+		if shell then
+			kit.perish(shell, PREVIEW_DURATION + 0.6)
+		else
+			kit.bubble(SHIELD_COLOR, 1.6)
 			kit.ring(SHIELD_COLOR, 1, 11, 0.5)
 		end
 		kit.sound("Raise", 0.7)
-		task.delay(1.6, function()
-			if not kit.vfx("CrackBurst", "center") then
-				kit.burst(CRACK_COLOR, 24, { size = 1.2, speedMin = 12, speedMax = 22, light = 1, lifeMax = 0.7 })
-				kit.ring(SHIELD_COLOR, 1, 10, 0.45)
-			end
+		task.delay(PREVIEW_DURATION - 0.3, function()
+			kit.burst(CRACK_COLOR, 20, { size = 1.1, speedMin = 12, speedMax = 20, light = 1, lifeMax = 0.6 })
 			kit.sound("Break", 0.6)
 		end)
 	end,
@@ -131,62 +137,55 @@ return Runtime.compile({
 
 		local skinId = Karts.getSkin(kart, "Shield")
 
-		if not Assets.spawnVFX("Shield", "Pulse", MatchScene.localVfxParent(), Karts.getCFrame(kart) or body.CFrame, 0.8, skinId) then
-			VFX.burstSphere(Karts.getPos(kart) or body.Position, SHIELD_COLOR, 2, 11, 0.5)
-		end
-		Assets.playSound("Shield", "Raise", body, 0.7, skinId)
-
 		local prior = body:FindFirstChild("ShieldBubble")
 		if prior then prior:Destroy() end
 
-		local bubble: BasePart? = nil
-		local clone = Assets.get("Shield", "VFX/Bubble", skinId)
-		if clone and clone:IsA("BasePart") then
-			clone.Name = "ShieldBubble"
-			clone.Anchored = false
-			clone.CanCollide = false
-			clone.CanQuery = false
-			clone.CanTouch = false
-			clone.Massless = true
-			clone.CFrame = body.CFrame
-			local weld = Instance.new("WeldConstraint")
-			weld.Part0 = body
-			weld.Part1 = clone
-			weld.Parent = clone
-			clone.Parent = body
-			bubble = clone
-		else
-			if clone then clone:Destroy() end
-			bubble = buildProceduralBubble(body)
-		end
+		Assets.playSound("Shield", "Raise", body, 0.7, skinId)
 
-		if bubble then
-			local b = bubble
-			b.Size = Vector3.new(1, 1, 1)
-			TweenService:Create(
-				b,
-				TweenInfo.new(0.2, Enum.EasingStyle.Back, Enum.EasingDirection.Out),
-				{ Size = FULL_SIZE }
-			):Play()
-		end
-
-		task.delay(DURATION, function()
-			if bubble and bubble.Parent then
-				local crackPos = bubble.Position
-				local shrink = TweenService:Create(
-					bubble,
-					TweenInfo.new(0.18, Enum.EasingStyle.Quad, Enum.EasingDirection.In),
-					{ Size = Vector3.new(0.1, 0.1, 0.1), Transparency = 1 }
-				)
-				shrink:Play()
-				Debris:AddItem(bubble, 0.25)
-
-				if not Assets.spawnVFX("Shield", "CrackBurst", MatchScene.localVfxParent(), CFrame.new(crackPos), 1.0, skinId) then
-					emitCrackBurst(crackPos)
-				end
+		-- The authored hexagon shell sizes itself to the kart and fires its own raise /
+		-- break bursts off the emitters baked into the model, so it needs no separate
+		-- Pulse or CrackBurst asset. The procedural ball below is the fallback.
+		if ShieldBubble.spawn(ownerId, kart, body, skinId, DURATION) then
+			task.delay(DURATION, function()
 				if body.Parent then
 					Assets.playSound("Shield", "Break", body, 0.6, skinId)
 				end
+			end)
+			return
+		end
+
+		if not Assets.spawnVFX("Shield", "Pulse", MatchScene.localVfxParent(), Karts.getCFrame(kart) or body.CFrame, 0.8, skinId) then
+			VFX.burstSphere(Karts.getPos(kart) or body.Position, SHIELD_COLOR, 2, 11, 0.5)
+		end
+
+		local function breakFX()
+			local pos = if body.Parent then body.Position else Karts.getPos(kart)
+			if not pos then return end
+			if not Assets.spawnVFX("Shield", "CrackBurst", MatchScene.localVfxParent(), CFrame.new(pos), 1.0, skinId) then
+				emitCrackBurst(pos)
+			end
+			if body.Parent then
+				Assets.playSound("Shield", "Break", body, 0.6, skinId)
+			end
+		end
+
+		local bubble = buildProceduralBubble(body)
+		bubble.Size = Vector3.new(1, 1, 1)
+		TweenService:Create(
+			bubble,
+			TweenInfo.new(0.2, Enum.EasingStyle.Back, Enum.EasingDirection.Out),
+			{ Size = FULL_SIZE }
+		):Play()
+
+		task.delay(DURATION, function()
+			if bubble.Parent then
+				TweenService:Create(
+					bubble,
+					TweenInfo.new(0.18, Enum.EasingStyle.Quad, Enum.EasingDirection.In),
+					{ Size = Vector3.new(0.1, 0.1, 0.1), Transparency = 1 }
+				):Play()
+				Debris:AddItem(bubble, 0.25)
+				breakFX()
 			end
 		end)
 	end,

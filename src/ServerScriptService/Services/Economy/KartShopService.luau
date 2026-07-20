@@ -60,6 +60,60 @@ local function grantStarterKarts(player: Player)
 	end
 end
 
+-- Testing crutch (mirrors AbilityService's AbilityDevMode): while KartDevMode is on, top up every
+-- ownership set with the whole catalog so each kart, paint and model skin is equippable without
+-- buying or waiting on a crate drop. Only adds ids, never strips purchases; flip off
+-- workspace.KartDevMode to stop granting.
+local function grantAllForTesting(player: Player)
+	if workspace:GetAttribute("KartDevMode") ~= true then
+		return
+	end
+	if not DataService:GetProfile(player) then
+		return
+	end
+
+	local function topUp(field: string, ids: { string })
+		local owned = DataService:Get(player, field)
+		local list = if type(owned) == "table" then table.clone(owned) else {}
+		local added = false
+		for _, id in ids do
+			if not table.find(list, id) then
+				table.insert(list, id)
+				added = true
+			end
+		end
+		if added then
+			DataService:Set(player, field, list)
+		end
+	end
+
+	-- Only karts that actually have a model: Default/Heavy are stat presets with no template, and
+	-- equipping one spawns nothing. Where the place ships no KartTemplates at all (lobby-only), we
+	-- can't tell, so grant everything rather than nothing.
+	local templates = ReplicatedStorage:FindFirstChild("KartTemplates")
+	local kartIds: { string } = {}
+	for _, id in KartConfigs.allKartIds() do
+		if not templates or KartSkinConfig.findTemplate(templates, id) then
+			table.insert(kartIds, id)
+		end
+	end
+	topUp("OwnedKarts", kartIds)
+
+	local paints: { string } = {}
+	for _, skin in KartShopConfig.Skins do
+		table.insert(paints, skin.Id)
+	end
+	topUp("OwnedKartSkins", paints)
+
+	local modelSkins: { string } = {}
+	for _, list in KartSkinConfig.Skins do
+		for _, skin in list do
+			table.insert(modelSkins, skin.Id)
+		end
+	end
+	topUp("OwnedKartModelSkins", modelSkins)
+end
+
 local function ownsKart(player: Player, kartId: string): boolean
 	local owned = DataService:Get(player, "OwnedKarts")
 	if type(owned) == "table" then
@@ -264,13 +318,22 @@ function KartShopService:Init()
 	Network.getRemoteEvent("KartSkinEquipRequest")
 	Network.getRemoteEvent("KartModelSkinEquipRequest")
 	Network.getRemoteEvent("KartShopResult")
+	-- Defaults ON while the roster is still being built, so a fresh profile can try every kart and
+	-- skin immediately. Set workspace.KartDevMode = false to restore real ownership gating.
+	if workspace:GetAttribute("KartDevMode") == nil then
+		workspace:SetAttribute("KartDevMode", true)
+	end
 end
 
 function KartShopService:Start()
-	DataService.ProfileLoaded:Connect(grantStarterKarts)
+	DataService.ProfileLoaded:Connect(function(player)
+		grantStarterKarts(player)
+		grantAllForTesting(player)
+	end)
 	-- Catch-up: profiles that finished loading before this service started.
 	for _, player in game:GetService("Players"):GetPlayers() do
 		grantStarterKarts(player)
+		grantAllForTesting(player)
 	end
 
 	Network.OnServerEvent("KartBuyRequest"):Connect(function(player, kartId)

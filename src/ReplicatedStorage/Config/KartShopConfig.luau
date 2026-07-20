@@ -19,14 +19,15 @@ export type Skin = {
 }
 
 -- Buy price per kart. Karts not listed here are free (owned from the start).
+-- Kart5 "Octane" is deliberately absent — it's the starter kart granted on first join.
 local PRICES: { [string]: number } = {
+	Kart1 = 250,
 	Kart2 = 400,
 	Kart3 = 900,
 	Kart4 = 1600,
-	Kart5 = 2600,
 	Kart6 = 4000,
 	Kart7 = 6500,
-	-- Kart8 is not a standalone kart — it's Kart5's Legendary "Titan" model skin (see KartSkinConfig).
+	-- There is no Kart8 kart — that model is Kart5's Legendary "Hypekat" skin (see KartSkinConfig).
 }
 
 -- One shared palette offered on every kart (keeps the catalog DRY). "Default" is implicit.

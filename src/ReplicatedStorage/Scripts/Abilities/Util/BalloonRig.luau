@@ -73,7 +73,9 @@ local PROP_PITCH_DEG = 22
 local PROP_YAW_DEG = 0
 local PROP_ROLL_DEG = 0
 
-local function balloonMountCFrame(kart: Model, body: BasePart): CFrame
+-- `o` lets a prop override the balloon-tuned placement (see propPlacement): a paraglider is one wide
+-- wing that has to sit ON the kart, not a bunch trailing off the tail.
+local function balloonMountCFrame(kart: Model, body: BasePart, o): CFrame
 	local mount = Karts.getMount(kart, "BalloonBoost", "back")
 	local basePos = if mount
 		then mount.WorldCFrame.Position
@@ -84,16 +86,51 @@ local function balloonMountCFrame(kart: Model, body: BasePart): CFrame
 	if flat.Magnitude < 1e-3 then
 		flat = -body.CFrame.LookVector
 	end
-	local base = CFrame.lookAt(basePos, basePos + flat.Unit)
+	local dir = flat.Unit
+	local lift, back = o.lift, o.back
+	-- MountRoof: land the prop on the kart's ROOF, measured per kart. BackMount sits at wildly
+	-- different heights across the roster (Kart2 +1.5, Kart6 -0.9 relative to kart centre), so one
+	-- constant lift can't sit correctly on all of them. `back` likewise cancels BackMount's own
+	-- fore/aft so a wide prop centres on the kart instead of hanging off the tail. o.lift/o.back
+	-- then read as nudges ON TOP of that rather than absolutes.
+	if o.roof then
+		local kcf, ksize = kart:GetBoundingBox()
+		lift += (kcf.Position.Y + ksize.Y * 0.5) - basePos.Y
+		back += (basePos - kcf.Position):Dot(dir)
+	end
+	local base = CFrame.lookAt(basePos, basePos + dir)
 	-- Rotate about the base origin, then nudge in world space so lift/back behave the same regardless of orientation.
 	local rotated = base * CFrame.Angles(
-		math.rad(PROP_PITCH_DEG),
+		math.rad(o.pitch),
 		math.rad(PROP_YAW_DEG),
 		math.rad(PROP_ROLL_DEG)
 	)
 	return rotated
-		+ Vector3.new(0, PROP_LIFT_STUDS, 0)
-		+ body.CFrame.RightVector * PROP_BACK_STUDS
+		+ Vector3.new(0, lift, 0)
+		-- +RightVector is the REAR, so a negative `back` slides the prop FORWARD onto the kart.
+		+ body.CFrame.RightVector * back
+end
+
+-- Placement read off the prop model itself, so a skin's geometry carries its own mounting instead of
+-- this module learning skin ids (same principle as the VFX `Sustain`/`PlayAt` flags). Missing = the
+-- balloon-bunch defaults.
+local function propPlacement(clone: Instance?)
+	local function num(name: string, fallback: number): number
+		local v = clone and clone:GetAttribute(name)
+		return if typeof(v) == "number" then v else fallback
+	end
+	return {
+		back = num("MountBack", PROP_BACK_STUDS),
+		lift = num("MountLift", PROP_LIFT_STUDS),
+		pitch = num("MountPitch", PROP_PITCH_DEG),
+		-- Sit on the kart's roof (measured per kart) instead of at BackMount's own height.
+		roof = clone ~= nil and clone:GetAttribute("MountRoof") == true,
+		-- The prop carries its own effects (the Paraglider kite's wind trails), so the ability's
+		-- generic Air Up / Wind streaks are skipped rather than layered on top of them.
+		ownVfx = clone ~= nil and clone:GetAttribute("OwnVfx") == true,
+		-- A one-piece wing can't burst: it stays whole for the float and fades at the end.
+		noPop = clone ~= nil and clone:GetAttribute("NoPop") == true,
+	}
 end
 
 -- Connection point: a BalloonTie Attachment lined up with the BackMount (not the model's
@@ -510,7 +547,9 @@ local nextRigId = 0
 -- Bound AFTER the kart body writer (ChassisTilt, Camera-1) rather than on RenderStepped -- RenderStepped
 -- fires before all BindToRenderStep, so it'd read last frame's body.CFrame and the bunch would lag the
 -- kart by a frame (invisible driving straight, but it swims off the mount when steering airborne).
-local function animateInteractive(body: BasePart, root: BasePart, tieLocalToBody: CFrame, rootLocalToTie: CFrame, balloons: { Balloon }, deadline: number)
+-- `rigid` = the prop is bolted to the kart at its tie rather than hanging on strings: the tie stops
+-- translating and only rotates, so the attach points stay glued to the bodywork.
+local function animateInteractive(body: BasePart, root: BasePart, tieLocalToBody: CFrame, rootLocalToTie: CFrame, balloons: { Balloon }, deadline: number, rigid: boolean?)
 	local t = 0
 	local leanFB, leanLR = 0, 0
 	local vertLag, vertPitch = 0, 0
@@ -547,7 +586,11 @@ local function animateInteractive(body: BasePart, root: BasePart, tieLocalToBody
 		local idleYaw = math.sin(t * IDLE_FREQ_D_HZ * TWO_PI) * IDLE_YAW_RAD
 		local bob = math.sin(t * BOB_FREQ_HZ * TWO_PI + 0.9) * BOB_STUDS
 			+ math.sin(t * BOB2_FREQ_HZ * TWO_PI) * BOB2_STUDS
-		local sway = CFrame.new(0, bob + vertLag, 0)
+		-- A rigid prop is BOLTED to the kart at its tie (the paraglider's AttatchmentHood pads), so
+		-- the tie point itself must not travel — it only PIVOTS, and the canopy sways about it.
+		-- Balloons hang on strings, so their tie does bob and lag (up to ~2.6 studs), which on a
+		-- bolted wing lifts the attach pads clean off the kart.
+		local sway = (if rigid then CFrame.identity else CFrame.new(0, bob + vertLag, 0))
 			* CFrame.Angles(leanFB + idleFB + vertPitch, idleYaw, leanLR + idleLR)
 		local tieWorld = body.CFrame * tieLocalToBody * sway
 		root.CFrame = tieWorld * rootLocalToTie
@@ -647,22 +690,32 @@ function BalloonRig.onActivated(ownerId: number, _abilityId: string, kartModel: 
 		-- Cosmetic skin overlay; nil = default look.
 		local skinId = Karts.getSkin(kart, "BalloonBoost")
 
+		-- Balloon prop: asset if present, else procedural. Resolved FIRST so the prop's own attributes
+		-- can steer both where it hangs and whether the ability's generic VFX play at all. Accept
+		-- "Balloon" or "Balloons" as the name.
+		local clone = Assets.get("BalloonBoost", "Models/Balloon", skinId)
+			or Assets.get("BalloonBoost", "Models/Balloons", skinId)
+		local place = propPlacement(clone)
+
 		-- Launch flash: authored "Air Up Effect" (speed lines) if present, else the
-		-- legacy LaunchBurst asset, else procedural rings at the ground.
-		if not spawnAuthoredBurst(VFX_AIR_UP, body.CFrame, skinId) then
-			local groundPos = body.Position - Vector3.new(0, 1.5, 0)
-			if not Assets.spawnVFX("BalloonBoost", "LaunchBurst", MatchScene.localVfxParent(), CFrame.new(groundPos), 1.2, skinId) then
-				VFX.burstRing(groundPos, LAUNCH_COLOR, 1, 12, 0.55)
-				VFX.burstSphere(groundPos, LAUNCH_COLOR, 1, 6, 0.4)
+		-- legacy LaunchBurst asset, else procedural rings at the ground. Skipped for a prop that
+		-- brings its own effects — the kite's trails read as the wind, and stacking the balloon
+		-- speed-lines over them just muddies it.
+		if not place.ownVfx then
+			if not spawnAuthoredBurst(VFX_AIR_UP, body.CFrame, skinId) then
+				local groundPos = body.Position - Vector3.new(0, 1.5, 0)
+				if not Assets.spawnVFX("BalloonBoost", "LaunchBurst", MatchScene.localVfxParent(), CFrame.new(groundPos), 1.2, skinId) then
+					VFX.burstRing(groundPos, LAUNCH_COLOR, 1, 12, 0.55)
+					VFX.burstSphere(groundPos, LAUNCH_COLOR, 1, 6, 0.4)
+				end
 			end
 		end
 		Assets.playSound("BalloonBoost", "Liftoff", body, 0.7, skinId)
 
-		-- Wind streaks for the whole float (authored; nil if absent).
-		local stopWind = mountSustainedVfx(VFX_WIND, body, skinId)
+		-- Wind streaks for the whole float (authored; nil if absent, or if the prop has its own).
+		local stopWind = if place.ownVfx then nil else mountSustainedVfx(VFX_WIND, body, skinId)
 
-		-- Balloon prop: asset if present, else procedural, mounted at the rear.
-		local mountCF = balloonMountCFrame(kart, body)
+		local mountCF = balloonMountCFrame(kart, body, place)
 		local deadline = os.clock() + FLOAT_DURATION
 		local spawned: { Instance } = {}
 
@@ -672,9 +725,6 @@ function BalloonRig.onActivated(ownerId: number, _abilityId: string, kartModel: 
 		local parts: { BasePart } = {}
 		local tieCF = mountCF
 
-		-- Accept "Balloon" or "Balloons" as the asset name.
-		local clone = Assets.get("BalloonBoost", "Models/Balloon", skinId)
-			or Assets.get("BalloonBoost", "Models/Balloons", skinId)
 		if clone then
 			scrubCollidable(clone)
 			if clone:IsA("Model") then
@@ -720,13 +770,17 @@ function BalloonRig.onActivated(ownerId: number, _abilityId: string, kartModel: 
 			p.Transparency = math.max(p.Transparency, BALLOON_TRANSPARENCY)
 		end
 
-		-- Split the bunch into per-balloon units (shared by the sway rig AND the pop stagger).
-		local units = buildPopUnits(parts)
+		-- Split the bunch into per-balloon units (shared by the sway rig AND the pop stagger). A
+		-- one-piece prop takes NO units: buildPopUnits would read its 30-odd meshes as separate
+		-- balloons and burst the wing apart panel by panel. With none, everything stays welded to the
+		-- root and rides the body sway as a single rigid wing, and the pop loops below no-op.
+		local units = if place.noPop then {} else buildPopUnits(parts)
 
 		-- Anchor the tie hub + drive each balloon independently (own swing phase + push-apart).
 		if root and #parts > 0 then
 			local tieLocalToBody, rootLocalToTie, balloons = buildInteractiveRig(body, root, units, tieCF)
-			animateInteractive(body, root, tieLocalToBody, rootLocalToTie, balloons, deadline)
+			-- A one-piece prop is bolted on, not strung: pass rigid so its tie stays put.
+			animateInteractive(body, root, tieLocalToBody, rootLocalToTie, balloons, deadline, place.noPop)
 		end
 
 		local trail = buildFloatTrail(body)
@@ -794,8 +848,16 @@ function BalloonRig.onActivated(ownerId: number, _abilityId: string, kartModel: 
 			for i = 1, unitCount do
 				popUnit(i)
 			end
-			-- Finale burst + stop the wind streaks.
-			spawnAuthoredBurst(VFX_FULL_POP, body.CFrame, skinId)
+			-- A wing doesn't burst: fade it out instead of the balloon finale.
+			if place.noPop then
+				for _, p in parts do
+					if p.Parent then
+						TweenService:Create(p, TweenInfo.new(0.45), { Transparency = 1 }):Play()
+					end
+				end
+			else
+				spawnAuthoredBurst(VFX_FULL_POP, body.CFrame, skinId)
+			end
 			if stopWind then stopWind() end
 			for _, inst in spawned do
 				if inst.Parent then

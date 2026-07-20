@@ -53,6 +53,17 @@ local VORTEX_ORBIT_CENTER = 110
 local VORTEX_SPIN_EDGE = math.rad(70)
 local VORTEX_SPIN_CENTER = math.rad(320)
 
+-- Twister (BlackHole's Tornado skin) tuning. NOT a Vortex: a vortex COLLAPSES you to
+-- its throat (130 studs/sec of radial pull), which is right for a singularity and wrong
+-- for a funnel. This one HOLDS you out on the funnel wall and carries you UP it — the
+-- radius eases toward a target instead of shrinking to nothing, so the motion reads as
+-- orbiting-and-climbing rather than being swallowed.
+local TWISTER_ORBIT_SPEED = 96 -- tangential studs/sec: the whirl itself, the dominant motion
+local TWISTER_RADIAL_ALPHA = 0.05 -- how gently the radius eases to the wall (vs Vortex's hard suck)
+local TWISTER_WALL_TIGHTEN = 0.45 -- funnel narrows to this fraction of its radius by the top
+local TWISTER_RISE_ALPHA = 0.09 -- climb easing; lower than Levitate so the ascent is a haul, not a pop
+local TWISTER_SPIN_RAD = math.rad(300) -- chassis yaw while it whirls
+
 -- Levitate (UFO tractor beam) tuning. The victim eases up to BaseY + lift, hangs
 -- there with no traction (damps bleed off momentum), and slowly spins.
 local LEVITATE_RISE_ALPHA = 0.18
@@ -266,6 +277,90 @@ register({
 		state.yaw = state.yaw + spin
 		-- Goofy spectacle camera instead of chasing the whirl (see Tumble).
 		state.cameraSpectacleUntil = os.clock() + 0.3
+	end,
+})
+
+-- TWISTER (BlackHole's Tornado skin). Orbits the victim around the funnel axis at a HELD
+-- radius while carrying it up — the spiral a vortex can't give, because a vortex's whole
+-- job is collapsing to a point. Writes X/Z, Y and yaw itself, so it needs nothing stacked
+-- on top. Order 16: right after Vortex, same positional-homing band.
+register({
+	name = "Twister",
+	order = 16,
+	attrs = {
+		"Effect_Twister_Pos",
+		"Effect_Twister_Until",
+		"Effect_Twister_Lift",
+		"Effect_Twister_Radius",
+		"Effect_Twister_Start",
+		"Effect_Twister_BaseY",
+	},
+	apply = function(state: any, kartModel: Model, stats: any)
+		local pos = kartModel:GetAttribute("Effect_Twister_Pos")
+		local until_ = kartModel:GetAttribute("Effect_Twister_Until")
+		local lift = kartModel:GetAttribute("Effect_Twister_Lift")
+		local radius = kartModel:GetAttribute("Effect_Twister_Radius")
+		local startedAt = kartModel:GetAttribute("Effect_Twister_Start")
+		if typeof(pos) ~= "Vector3" or typeof(until_) ~= "number" then return end
+		if typeof(lift) ~= "number" or typeof(radius) ~= "number" or typeof(startedAt) ~= "number" then return end
+
+		local baseY = kartModel:GetAttribute("Effect_Twister_BaseY")
+
+		if now() > until_ then
+			-- Set down the same way Levitate does: ease back to the take-off altitude, THEN hand
+			-- back to the ground. Free-falling from the top of the funnel punches through the floor.
+			if typeof(baseY) == "number" and (state.position.Y - baseY) > LEVITATE_SETTLE_STUDS then
+				local newY = state.position.Y + (baseY - state.position.Y) * LEVITATE_FALL_ALPHA
+				state.position = Vector3.new(state.position.X, newY, state.position.Z)
+				state.verticalVel = 0
+				state.onGround = false
+				state.justLeftGround = false
+				state.cameraFollowAirUntil = os.clock() + 0.3
+				return
+			end
+			Effects.clear(kartModel, "Twister")
+			state.verticalVel = 0
+			state.onGround = true
+			state.justLeftGround = false
+			return
+		end
+
+		if typeof(baseY) ~= "number" then
+			baseY = state.position.Y
+			kartModel:SetAttribute("Effect_Twister_BaseY", baseY)
+		end
+
+		local dt = stats.FixedDt
+		local total = math.max(until_ - startedAt, 1e-3)
+		local climb = math.clamp((now() - startedAt) / total, 0, 1)
+
+		local to = Vector3.new(pos.X - state.position.X, 0, pos.Z - state.position.Z)
+		local d = to.Magnitude
+		local inward = if d > 1e-3 then to / d else Vector3.xAxis
+		local tangent = Vector3.new(-inward.Z, 0, inward.X)
+
+		-- HOLD the wall rather than collapse: ease the current radius toward the funnel's, which
+		-- narrows as the victim climbs. A kart inside the wall gets pushed back OUT, which is what
+		-- keeps it orbiting instead of parking on the axis.
+		local targetR = radius * (1 - TWISTER_WALL_TIGHTEN * climb)
+		state.position += inward * ((d - targetR) * TWISTER_RADIAL_ALPHA)
+
+		-- The whirl. Constant speed, so it stays fast even as the radius tightens.
+		state.position += tangent * (TWISTER_ORBIT_SPEED * dt)
+
+		-- Carried up the funnel.
+		local targetY = baseY + lift * climb
+		state.position = Vector3.new(
+			state.position.X,
+			state.position.Y + (targetY - state.position.Y) * TWISTER_RISE_ALPHA,
+			state.position.Z
+		)
+
+		state.yaw += TWISTER_SPIN_RAD * dt
+		state.verticalVel = 0
+		state.onGround = false
+		state.justLeftGround = false
+		state.cameraFollowAirUntil = os.clock() + 0.3
 	end,
 })
 
@@ -845,6 +940,18 @@ end
 -- and hold it there, traction gone, for `durationSec`. Hostile, so immune karts
 -- shrug it off. BaseY is cleared so the victim's first apply tick re-records the
 -- lift-off altitude; the Levitate kind on the victim's client does the rest.
+-- Orbit `kart` around `centerPos` at `radiusStuds` while carrying it `liftStuds` up over the window.
+-- Unlike singularity() this does NOT collapse the victim to the centre — see the Twister kind.
+function Effects.twister(kart: Model, centerPos: Vector3, radiusStuds: number, liftStuds: number, durationSec: number)
+	if isImmune(kart) then return end
+	kart:SetAttribute("Effect_Twister_BaseY", nil)
+	kart:SetAttribute("Effect_Twister_Pos", centerPos)
+	kart:SetAttribute("Effect_Twister_Radius", radiusStuds)
+	kart:SetAttribute("Effect_Twister_Lift", liftStuds)
+	kart:SetAttribute("Effect_Twister_Start", now())
+	kart:SetAttribute("Effect_Twister_Until", now() + durationSec)
+end
+
 function Effects.levitate(kart: Model, liftStuds: number, durationSec: number)
 	if isImmune(kart) then return end
 	kart:SetAttribute("Effect_Levitate_BaseY", nil)

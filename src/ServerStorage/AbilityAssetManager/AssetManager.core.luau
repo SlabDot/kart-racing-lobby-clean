@@ -19,6 +19,8 @@
 	is counted, not guessed. See Util/Assets.luau for the path scheme.
 ]]
 
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+
 local AssetPaths = require(script.Parent:FindFirstChild("AssetPaths"))
 
 local Core = {}
@@ -45,7 +47,7 @@ local SUPPLEMENT: { [string]: { string } } = {
 	SpikeStrip = { "Models/DefaultSpike", "Sounds/TirePop" },
 	TNTDrop = { "Models/DefaultTNT" },
 	TripMine = { "VFX/Explosion", "Sounds/Alarm", "Models/Mine" },
-	UFO = { "Models/Saucer" },
+	UFO = { "Models/UFO", "Sounds/Hovering" },
 }
 
 local function trim(s: string): string
@@ -122,15 +124,24 @@ export type AbilityReport = {
 	items: { Item },   -- one per asset the code asks for
 	extras: { string },-- present under the folder but never referenced
 }
+export type SkinReport = {
+	abilityId: string,
+	skinId: string,
+	name: string,
+	hasFolder: boolean,
+	needs: { Item },        -- the skin's declared Needs + their status
+	overrides: { string },  -- what it actually authors (informational)
+}
 export type Report = {
 	abilities: { AbilityReport },
+	skins: { SkinReport },
 	dynamicCalls: number,
-	summary: { abilities: number, ok: number, missing: number, empty: number },
+	summary: { abilities: number, ok: number, missing: number, empty: number, skinGaps: number },
 }
 
--- Status of one needed asset path under AbilityAssets/<id>.
+-- Status of one needed asset path under a start folder (an ability folder, or a skin's).
 local function statusOf(idFolder: Instance?, hasFolder: boolean, path: string): (string, string)
-	if not hasFolder then return "MISSING", "ability folder absent" end
+	if not hasFolder then return "MISSING", "asset folder absent" end
 	local leaf = AssetPaths.resolveLeaf(idFolder, path)
 	if not leaf then return "MISSING", "" end
 	if leaf:IsA("Sound") then
@@ -209,8 +220,9 @@ function Core.scan(): Report
 
 	local report: Report = {
 		abilities = {},
+		skins = {},
 		dynamicCalls = counters.dynamic,
-		summary = { abilities = 0, ok = 0, missing = 0, empty = 0 },
+		summary = { abilities = 0, ok = 0, missing = 0, empty = 0, skinGaps = 0 },
 	}
 
 	for _, id in ids do
@@ -246,6 +258,58 @@ function Core.scan(): Report
 	end
 
 	report.summary.abilities = #report.abilities
+
+	-- ── ability skins ────────────────────────────────────────────────────────
+	-- A skin silently inherits anything it doesn't author, so "no override" is usually
+	-- CORRECT and can't be flagged on its own. Only a skin's declared `Needs` counts as
+	-- a gap; `overrides` is listed purely so you can see what it actually carries.
+	local okSkinCfg, SkinConfig = pcall(function()
+		return require(ReplicatedStorage.Config.AbilitySkinConfig)
+	end)
+	if okSkinCfg and type(SkinConfig) == "table" and type(SkinConfig.Skins) == "table" then
+		local abilityIds: { string } = {}
+		for abilityId in SkinConfig.Skins do table.insert(abilityIds, abilityId) end
+		table.sort(abilityIds)
+
+		for _, abilityId in abilityIds do
+			for _, skin in SkinConfig.Skins[abilityId] do
+				local skinFolder = AssetPaths.skinFolder(abilityId, skin.Id)
+				local hasFolder = skinFolder ~= nil
+
+				local needs: { Item } = {}
+				for _, path in (skin.Needs or {}) do
+					local status, detail = statusOf(skinFolder, hasFolder, path)
+					table.insert(needs, { path = path, status = status, detail = detail, source = "skin" })
+					if status ~= "OK" then
+						report.summary.skinGaps += 1
+					end
+				end
+
+				local overrides: { string } = {}
+				if skinFolder then
+					for _, cat in CATEGORIES do
+						local catFolder = skinFolder:FindFirstChild(cat)
+						if catFolder then
+							for _, child in catFolder:GetChildren() do
+								table.insert(overrides, cat .. "/" .. child.Name)
+							end
+						end
+					end
+					table.sort(overrides)
+				end
+
+				table.insert(report.skins, {
+					abilityId = abilityId,
+					skinId = skin.Id,
+					name = skin.Name,
+					hasFolder = hasFolder,
+					needs = needs,
+					overrides = overrides,
+				})
+			end
+		end
+	end
+
 	return report
 end
 
@@ -282,9 +346,9 @@ function Core.formatReport(report: Report): string
 	add("ABILITY ASSET REPORT")
 	add("=====================")
 	add(string.format(
-		"%d abilities | ok %d | missing %d | empty-sound %d | dynamic-calls %d",
+		"%d abilities | ok %d | missing %d | empty-sound %d | skin-gaps %d | dynamic-calls %d",
 		report.summary.abilities, report.summary.ok, report.summary.missing,
-		report.summary.empty, report.dynamicCalls))
+		report.summary.empty, report.summary.skinGaps, report.dynamicCalls))
 	add("Legend: [ok] present  [MISS] not authored  [empty] Sound with no id")
 	add("")
 
@@ -303,6 +367,28 @@ function Core.formatReport(report: Report): string
 			add(string.format("  [extra] %s  (present, not referenced in code)", extra))
 		end
 		add("")
+	end
+
+	if #report.skins > 0 then
+		add("ABILITY SKINS")
+		add("=============")
+		add("A skin INHERITS anything it doesn't author, so a missing override is usually fine.")
+		add("Only paths a skin declares in AbilitySkinConfig `Needs` are reported as gaps.")
+		add("")
+		for _, sk in report.skins do
+			local flag = if sk.hasFolder then "" else "   <-- NO SKIN FOLDER"
+			add(string.format("%s / %s (%s)%s", sk.abilityId, sk.skinId, sk.name, flag))
+			for _, item in sk.needs do
+				local detail = if item.detail ~= "" then "  (" .. item.detail .. ")" else ""
+				add(string.format("  %s %s%s  ~needs own", MARK[item.status] or "[?]    ", item.path, detail))
+			end
+			if #sk.overrides == 0 then
+				add("  (inherits everything from the base ability)")
+			else
+				add("  overrides: " .. table.concat(sk.overrides, ", "))
+			end
+			add("")
+		end
 	end
 
 	if report.dynamicCalls > 0 then

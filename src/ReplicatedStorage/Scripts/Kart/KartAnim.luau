@@ -16,9 +16,13 @@ local KartAnim = {}
 export type Anim = {
 	name: string,
 	duration: number, -- seconds the deadline window stays live
-	turns: number?,   -- DriftSpin: whole yaw turns
+	turns: number?,   -- DriftSpin / JumpFlip: whole rotations
 	dir: number?,     -- DriftSpin: yaw sign; JumpFlip: axis sign (+/-1)
 	axis: string?,    -- JumpFlip: "pitch" (somersault) | "roll" (barrel)
+	-- JumpFlip only: seconds the ROTATION takes, which is not the window. The window has to outlast
+	-- the spin (it gates "still tricking"), so a Jump skin that flips slower needs both widened.
+	-- DriftSpin has no equivalent: its rotation always fills its window.
+	time: number?,
 }
 
 -- Whitelisted animation names. Also gates the server relay (unknown -> dropped).
@@ -45,6 +49,9 @@ function KartAnim.applyToState(state: any, anim: Anim)
 		-- Exactly one axis non-zero so the flip is a clean single-axis spin.
 		state.jumpFlipPitchDir = if anim.axis == "pitch" then anim.dir else 0
 		state.jumpFlipRollDir = if anim.axis == "roll" then anim.dir else 0
+		-- nil = ChassisTilt's stock single flip; a Jump skin sets these to re-style the trick.
+		state.jumpFlipTurns = anim.turns
+		state.jumpFlipTime = anim.time
 	elseif anim.name == "BalloonTilt" then
 		state.balloonTiltUntil = deadline
 	end
@@ -73,6 +80,12 @@ function KartAnim.sanitize(anim: any): Anim?
 	elseif name == "JumpFlip" then
 		out.axis = if anim.axis == "roll" then "roll" else "pitch"
 		out.dir = if type(anim.dir) == "number" and anim.dir < 0 then -1 else 1
+		if type(anim.turns) == "number" and anim.turns == anim.turns then
+			out.turns = math.clamp(math.floor(anim.turns + 0.5), 1, MAX_TURNS)
+		end
+		if type(anim.time) == "number" and anim.time == anim.time then
+			out.time = math.clamp(anim.time, 0.15, MAX_DURATION)
+		end
 	end
 	return out
 end

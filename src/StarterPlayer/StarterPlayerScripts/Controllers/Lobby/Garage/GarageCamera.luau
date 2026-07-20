@@ -11,6 +11,7 @@
 	  GarageCamera.moveTo(camCF)     -- glide to a (garage-local) hero shot; arms drift on arrival
 	  GarageCamera.exit()            -- snap back to the remembered lobby camera
 	  GarageCamera.setPreview(offset, fovDelta) -- ability-preview lens offset (camera-local)
+	  GarageCamera.setFit(scale)     -- kart-size multiplier; scales the preview offset's translation
 	  GarageCamera.drift(camCF, dt)  -- per-frame idle sway around camCF (no-op until a move lands)
 ]]
 
@@ -25,6 +26,13 @@ local GarageCamera = {}
 
 local camOffset = CFrame.identity -- ability-preview camera-local offset
 local camFovDelta = 0
+local camAim: Vector3? = nil -- world point a preview wants tracked (overrides the offset's aim)
+local aimBlend = 0 -- 0→1 ease onto camAim, so engaging the tracker doesn't snap the view
+local lastAim: Vector3? = nil -- held past release so the blend can decay instead of cutting
+-- Kart-size framing multiplier (see KartShowcaseController.padFit). Also scales the preview lens
+-- offsets: those are authored in absolute studs, so a 5-stud push-in lands very differently on a
+-- 12-stud kart than a 22-stud one.
+local fitScale = 1
 local entryDone = false -- true once a move lands: hands control to the idle drift
 local driftT = 0
 local pushed = false -- whether we currently hold a saved pre-garage snapshot (balanced across enter/exit)
@@ -49,6 +57,25 @@ end
 function GarageCamera.setPreview(offset: CFrame?, fovDelta: number?)
 	camOffset = offset or CFrame.identity
 	camFovDelta = fovDelta or 0
+end
+
+-- World point the preview wants kept in frame (a UFO flying out of the garage, say). The lens offset
+-- still places the EYE; this only re-aims it, so a shot keeps its dolly/height and gains tracking.
+-- nil = the offset's own rotation is used, as before.
+-- `hard` wipes the tracker outright instead of easing off it. Releasing mid-preview should decay
+-- (the ship is still visibly leaving), but a NEW preview starting must not inherit up to 0.6s of
+-- residual lookAt aimed at the last one's tracked point — that pulls the incoming clip's first
+-- second off its framing.
+function GarageCamera.setPreviewAim(pos: Vector3?, hard: boolean?)
+	camAim = pos
+	if pos == nil and hard then
+		lastAim, aimBlend = nil, 0
+	end
+end
+
+-- Fed by every re-frame (padCamCF) so the preview lens tracks the focused kart's size.
+function GarageCamera.setFit(scale: number?)
+	fitScale = if typeof(scale) == "number" and scale > 0 then scale else 1
 end
 
 -- Arm the idle drift only if the move actually ARRIVED: a rapid re-cycle cancels the tween, and a
@@ -92,6 +119,7 @@ end
 function GarageCamera.exit()
 	active = false
 	entryDone = false
+	camAim, lastAim, aimBlend = nil, nil, 0 -- leaving mid-preview must not leave the lens tracking a dead point
 	-- Restore the pre-garage camera instantly (the ~2000-stud tween would fly across the map, so the
 	-- caller hides this under a fade). Self-restore from our own snapshot — see enter().
 	if pushed then
@@ -115,10 +143,31 @@ function GarageCamera.drift(camCF: CFrame, dt: number)
 	if not c then
 		return
 	end
-	c.CFrame = camCF
+	-- Scale only the offset's TRANSLATION by the kart fit; rotation (tilts) is size-independent.
+	local offset = if fitScale == 1
+		then camOffset
+		else CFrame.new(camOffset.Position * fitScale) * camOffset.Rotation
+	local shot = camCF
 		* CFrame.new(math.sin(driftT * 0.5) * Cfg.DRIFT_POS, math.sin(driftT * 0.37) * Cfg.DRIFT_POS * 0.6, 0)
 		* CFrame.Angles(math.sin(driftT * 0.37) * Cfg.DRIFT_ROT, math.sin(driftT * 0.5) * Cfg.DRIFT_ROT, 0)
-		* camOffset
+		* offset
+	-- Eased BOTH ways: the tracked point is usually well off the shot's existing aim, so cutting to it
+	-- (or dropping it the instant the preview releases) reads as a jolt. On release the last point is
+	-- held and the blend decays, letting the view drift back to the shot's own framing.
+	if camAim then
+		lastAim = camAim
+		aimBlend = math.min(1, aimBlend + dt * 3.5)
+	elseif lastAim then
+		aimBlend -= dt * 1.6
+		if aimBlend <= 0 then
+			aimBlend, lastAim = 0, nil
+		end
+	end
+	local aim = lastAim
+	if aim and aimBlend > 0 and (aim - shot.Position).Magnitude > 1 then
+		shot = shot:Lerp(CFrame.lookAt(shot.Position, aim), aimBlend)
+	end
+	c.CFrame = shot
 	c.FieldOfView = Cfg.CINEMATIC_FOV + camFovDelta
 end
 

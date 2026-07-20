@@ -19,8 +19,15 @@ return Runtime.compile({
 	Preview = function(kart, kit, ctx)
 		kit.sound("Chime", 0.8)
 		kit.shake(0.7, 1.4)
-		-- mounts on FrontMount with the in-game magnet orientation (pitch 90 / yaw 180 + 2-stud offset)
-		kit.mountModel("Models/Magnet", "FrontMount", 1.8, { pitch = 90, yaw = 180, fwd = 2 })
-		kit.vfx("Magnetic Ray", "center")
+		-- Mounts on FrontMount with the in-game magnet orientation. The inline pitch/yaw/fwd is only a
+		-- FALLBACK now — a skin whose art is authored on other axes overrides it with MountPitch /
+		-- MountYaw / MountRoll / MountOffsetForward on the model, so preview and race stay in step.
+		local prop = kit.mountModel("Models/Magnet", "FrontMount", 1.8, { pitch = 90, yaw = 180, fwd = 2 })
+		-- The default magnet's ray reads on the caster, so it stays. A skin whose ray belongs on the
+		-- kart being DRAGGED instead sets NoCasterRay on its model and opts out — art-side, so this
+		-- file needs no skin ids.
+		if not (prop and prop:GetAttribute("NoCasterRay") == true) then
+			kit.vfx("Magnetic Ray", "center")
+		end
 	end,
 })

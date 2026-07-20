@@ -303,14 +303,17 @@ local function placeKart(kartId: string, pad: Pad, skinId: string?, modelSkinId:
 	-- A MODEL skin swaps the displayed template (e.g. Kart5's premium skin = the Kart8 model); the
 	-- kart's own template is the fallback. Stats/gameplay stay the kart's — this is cosmetic only.
 	local modelName = KartSkinConfig.modelFor(kartId, modelSkinId)
-	local tmpl = templatesFolder:FindFirstChild(modelName) or templatesFolder:FindFirstChild(kartId)
-	if not (tmpl and tmpl:IsA("Model")) then
+	local tmpl = KartSkinConfig.findTemplate(templatesFolder, modelName)
+		or KartSkinConfig.findTemplate(templatesFolder, kartId)
+	if not tmpl then
 		return nil, 0
 	end
+	local owned = Data.ownedKartSet()[kartId] == true
 	local model = tmpl:Clone()
 	for _, d in model:GetDescendants() do
-		-- Strip any Highlight baked into the template so a locked kart gets exactly one (ours), not two.
-		if d:IsA("Script") or d:IsA("LocalScript") or d:IsA("Humanoid") or d:IsA("Highlight") then
+		-- The baked Highlight is the kart's own contour look, so an unlocked kart keeps it. Only a
+		-- LOCKED kart is stripped, so the grey locked overlay added below is the model's only one.
+		if d:IsA("Script") or d:IsA("LocalScript") or d:IsA("Humanoid") or (d:IsA("Highlight") and not owned) then
 			d:Destroy()
 		elseif d:IsA("BasePart") then
 			d.Anchored = true
@@ -320,7 +323,7 @@ local function placeKart(kartId: string, pad: Pad, skinId: string?, modelSkinId:
 		end
 	end
 	KartShopConfig.applySkin(model, skinId)
-	if Data.ownedKartSet()[kartId] ~= true then
+	if not owned then
 		applyShadow(model)
 		local hl = Instance.new("Highlight")
 		hl.DepthMode = Enum.HighlightDepthMode.Occluded

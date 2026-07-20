@@ -12,6 +12,9 @@ local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local TweenService = game:GetService("TweenService")
 local SoundService = game:GetService("SoundService")
 local k = require(script.Parent:WaitForChild("PreviewKit"))
+-- Ability descriptors, for a co-located PreviewInfo (see specOf). Acyclic: abilities never require
+-- this module.
+local AbilityConfigs = require(ReplicatedStorage.Scripts.Abilities)
 local Assets = require(ReplicatedStorage.Scripts.Abilities.Util.Assets)
 local Mockups = require(ReplicatedStorage.Scripts.Abilities.Util.Mockups)
 
@@ -71,11 +74,22 @@ local function emitClone(clone: Instance, cf: CFrame, parentTo: Instance, life: 
 		host.Parent = parentTo
 		holder = host
 	elseif clone:IsA("BasePart") then
+		-- Move the WHOLE rig, not just the root. An anchored child part does not follow its parent's
+		-- CFrame, so a multi-part effect (e.g. a rig wrapped in a correcting parent to fix its
+		-- orientation) would leave its inner parts sitting at their authored world position while the
+		-- root teleports to the kart. Shift every descendant by the same delta to keep it rigid.
+		local before = clone.CFrame
 		clone.Anchored = true
 		clone.CanCollide = false
 		clone.CanQuery = false
 		clone.CanTouch = false
 		clone.CFrame = cf
+		local delta = cf * before:Inverse()
+		for _, d in clone:GetDescendants() do
+			if d:IsA("BasePart") then
+				d.CFrame = delta * d.CFrame
+			end
+		end
 		clone.Parent = parentTo
 		holder = clone
 	elseif clone:IsA("Model") then
@@ -92,16 +106,56 @@ local function emitClone(clone: Instance, cf: CFrame, parentTo: Instance, life: 
 	local emitters = {}
 	-- Trails/Beams/Lights that ship disabled (like the emitters below) are enabled for `life` too.
 	local renderables = {}
+
+	-- Choreography, declared on the ART rather than by the ability module knowing part names (same
+	-- principle as BlackHole's `Lensing` flag):
+	--   Sustain = true   on the effect root — emitters RUN for `life` instead of firing EmitCount once.
+	--                    A burst pack authored as EmitCount would otherwise be over in a fraction of a
+	--                    second while the shot runs for seconds.
+	--   PlayAt  = <sec>  on any group (Attachment/Model/Part) — that group starts that many seconds in,
+	--                    so an effect can stage itself (ground, then aura, then each funnel in turn).
+	-- Both resolve by walking UP from the emitter to the effect root, so wrapping a rig in a correcting
+	-- parent (to fix its orientation) can't silently strip its choreography — and a single group can
+	-- opt in on its own.
+	local function attrUp(d: Instance, name: string): any
+		local cur: Instance? = d
+		while cur and cur ~= holder.Parent do
+			local v = cur:GetAttribute(name)
+			if v ~= nil then
+				return v
+			end
+			cur = cur.Parent
+		end
+		return nil
+	end
+	local function playAtOf(d: Instance): number
+		local v = attrUp(d, "PlayAt")
+		return if typeof(v) == "number" then math.max(0, v) else 0
+	end
+	local function startEmitter(d: ParticleEmitter)
+		local n = d:GetAttribute("EmitCount")
+		if attrUp(d, "Sustain") ~= true and typeof(n) == "number" and n > 0 then
+			d:Emit(n) -- one-shot burst; leave Enabled as authored
+		else
+			-- Continuous emitters ship DISABLED (e.g. every BlackHole emitter); the in-game path
+			-- toggles them on via setRenderables, so mirror that here or the effect is invisible.
+			d.Enabled = true
+		end
+	end
+
 	for _, d in holder:GetDescendants() do
 		if d:IsA("ParticleEmitter") then
 			table.insert(emitters, d)
-			local n = d:GetAttribute("EmitCount")
-			if typeof(n) == "number" and n > 0 then
-				d:Emit(n) -- one-shot burst; leave Enabled as authored
+			local at = playAtOf(d)
+			if at > 0 then
+				local e = d
+				task.delay(at, function()
+					if e.Parent then
+						startEmitter(e)
+					end
+				end)
 			else
-				-- Continuous emitters ship DISABLED (e.g. every BlackHole emitter); the in-game path
-				-- toggles them on via setRenderables, so mirror that here or the effect is invisible.
-				d.Enabled = true
+				startEmitter(d)
 			end
 			maxLife = math.max(maxLife, d.Lifetime.Max)
 		elseif d:IsA("Trail") or d:IsA("Beam") or d:IsA("Light") then
@@ -125,11 +179,28 @@ local function emitClone(clone: Instance, cf: CFrame, parentTo: Instance, life: 
 				d.Size *= scale
 			end
 		end
-		if holder:IsA("BasePart") then
+		-- A multi-part Model has to go through ScaleTo: resizing each part in place would
+		-- shrink the pieces but leave them at their original offsets (a hollow shell of
+		-- flakes). ScaleTo moves them too, and covers the emitters.
+		if holder:IsA("Model") then
+			holder:ScaleTo(holder:GetScale() * scale)
+		elseif holder:IsA("BasePart") then
+			-- Same trap for a part-rooted rig (e.g. a tornado wrapped in a correcting parent): scale
+			-- each descendant's OFFSET from the root as well as its size, or the pieces shrink in place
+			-- and the rig comes apart. Rotation is preserved; only the offset is scaled.
+			local rootCF = holder.CFrame
 			shrink(holder)
-		end
-		for _, d in holder:GetDescendants() do
-			shrink(d)
+			for _, d in holder:GetDescendants() do
+				if d:IsA("BasePart") then
+					local rel = rootCF:Inverse() * d.CFrame
+					d.CFrame = rootCF * (CFrame.new(rel.Position * scale) * (rel - rel.Position))
+				end
+				shrink(d)
+			end
+		else
+			for _, d in holder:GetDescendants() do
+				shrink(d)
+			end
 		end
 	end
 	task.delay(life, function()
@@ -150,8 +221,21 @@ end
 -- effects sit at the world anchor. Continuous emitters run for `life`, one-shot EmitCount emitters
 -- fire once, then everything disables + Debris-cleans after the last particle dies. Returns true if
 -- anything played.
+-- The equipped skin for `id` on this kart, or nil. Every asset lookup below routes through it so a
+-- preview plays the SKIN's art (Assets.* overlays Skins/<skinId>/ and falls back to the base folder).
+-- Without this the kit resolved base art only, and every skinned ability previewed as its default.
+-- Read off the kart's Skin_<AbilityId> attribute — the same one the in-match VFX use, stamped by
+-- KartService spawn, or by the garage when previewing an unequipped skin.
+local function skinOf(kart: Model?, id: string): string?
+	if not kart then
+		return nil
+	end
+	local v = kart:GetAttribute("Skin_" .. id)
+	return if type(v) == "string" and #v > 0 then v else nil
+end
+
 local function playVFX(id: string, kart: Model, anchorName: string?, life: number?, onlyName: string?, scale: number?, yoff: number?): boolean
-	local folder = Assets.getFolder(id, "VFX")
+	local folder = Assets.getFolder(id, "VFX", skinOf(kart, id))
 	if not folder then
 		return false
 	end
@@ -193,22 +277,32 @@ end
 -- Like playVFX but at an explicit WORLD cframe instead of a kart anchor — for a burst that must land
 -- at a specific moving sub-part (e.g. each balloon head the instant it pops). Collects under the
 -- preview FX folder + is tagged, like every other preview spawn.
-local function playVFXAt(id: string, worldCF: CFrame, onlyName: string, life: number?, scale: number?): boolean
-	local folder = Assets.getFolder(id, "VFX")
+-- Takes skinId explicitly: unlike its siblings this one has no kart to read it from.
+local function playVFXAt(id: string, worldCF: CFrame, onlyName: string, life: number?, scale: number?, skinId: string?): boolean
+	local folder = Assets.getFolder(id, "VFX", skinId)
 	if not folder then
 		return false
 	end
+	-- Fall back to the folder's whole contents when the named child isn't there, exactly as playVFX
+	-- does. A SKIN names its art for itself (BlackHole's Tornado ships "Tornado", not "BlackHole"), so
+	-- matching the base ability's child name is not something a skin can be required to do.
 	local child = folder:FindFirstChild(onlyName)
-	if not child then
-		return false
+	if child then
+		return emitClone(child:Clone(), worldCF, workspace, life or 1.5, scale, id)
 	end
-	return emitClone(child:Clone(), worldCF, workspace, life or 1.5, scale, id)
+	local played = false
+	for _, c in folder:GetChildren() do
+		if emitClone(c:Clone(), worldCF, workspace, life or 1.5, scale, id) then
+			played = true
+		end
+	end
+	return played
 end
 
 -- Mount a SPECIFIC authored VFX onto named kart attachments (e.g. nitro flames on PipeLeft +
 -- PipeRight, exactly like the in-game NitroFlames controller). Parented to the kart so it rides the
 -- spin; emits for `life`.
-local function mountVFX(id: string, kart: Model, vfxName: string, mounts, life: number?, aimRear: boolean?): boolean
+local function mountVFX(id: string, kart: Model, vfxName: string, mounts, life: number?, aimRear: boolean?, tint): boolean
 	local list = if type(mounts) == "table" then mounts else { mounts }
 	local body = kart:FindFirstChild("Body", true)
 	local played = false
@@ -224,7 +318,11 @@ local function mountVFX(id: string, kart: Model, vfxName: string, mounts, life: 
 				local pos = att.WorldPosition
 				mountCF = CFrame.lookAt(pos, pos - (body :: BasePart).CFrame.RightVector)
 			end
-			local clone = Assets.get(id, "VFX/" .. vfxName)
+			local clone = Assets.get(id, "VFX/" .. vfxName, skinOf(kart, id))
+			-- A skin may be a COLOUR over the shared pack rather than its own art (NitroBoost).
+			if clone and tint then
+				Assets.recolourVFX(clone, tint)
+			end
 			if clone then
 				-- The mount part is just an emitter container (e.g. DefaultNitro ships Transparency=0, a
 				-- visible box); hide it so only the flames/particles show.
@@ -265,7 +363,7 @@ end
 -- `orient` = { yaw, pitch, roll, fwd } degrees + a forward offset along the mount axis (mirrors the
 -- in-game rigs, whose authored models have non-standard forward axes — e.g. the magnet pitch 90/yaw 180).
 local function mountModel(id: string, kart: Model, assetPath: string, mountName: string?, life: number?, orient): Model?
-	local m = Assets.get(id, assetPath)
+	local m = Assets.get(id, assetPath, skinOf(kart, id))
 	if not (m and m:IsA("Model")) then
 		if m then
 			m:Destroy()
@@ -277,16 +375,58 @@ local function mountModel(id: string, kart: Model, assetPath: string, mountName:
 	local cf = (att and att:IsA("Attachment") and att.WorldCFrame)
 		or (body and (body :: BasePart).CFrame * CFrame.new(0, 1.6, 0))
 		or kart:GetPivot()
-	if orient then
-		local rotated = cf * CFrame.Angles(math.rad(orient.pitch or 0), math.rad(orient.yaw or 0), math.rad(orient.roll or 0))
-		if orient.fwd then
-			rotated = rotated + cf.RightVector * orient.fwd
+	-- A prop that hangs from a tie ATTACHMENT (the paraglider's BalloonTie) mounts the way BalloonRig
+	-- does in a race: yaw to the kart's forward, apply the prop's pitch, then align the TIE to the
+	-- mount instead of the model's pivot. Must be an Attachment — same test as
+	-- BalloonRig.findTieAttachment — because the balloon bunch's "Tie" is a MESH, and its pivot is
+	-- already that knot, so the bunch keeps its plain pivot-first placement untouched.
+	local tie = m:FindFirstChild("BalloonTie", true)
+		or m:FindFirstChild("TieDown", true)
+		or m:FindFirstChild("Tie", true)
+	if tie and not tie:IsA("Attachment") then
+		tie = nil
+	end
+	-- Tie-hung and plain-mounted are EXCLUSIVE: both apply a pitch, so running the two would rotate
+	-- the prop twice.
+	if not tie then
+		-- The MODEL's own attributes beat the caller's hardcoded `orient`. Previews pass the default
+		-- asset's correction inline (the magnet's pitch 90 / yaw 180), which is wrong for a skin whose
+		-- art is authored on other axes — and without this every Preview would need a skin special-case
+		-- to stay in step with the in-game rig.
+		local function num(name: string, fallback: number?): number
+			local v = m:GetAttribute(name)
+			if typeof(v) == "number" then return v end
+			return fallback or 0
 		end
-		cf = rotated
+		local pitch = num("MountPitch", orient and orient.pitch)
+		local yaw = num("MountYaw", orient and orient.yaw)
+		local roll = num("MountRoll", orient and orient.roll)
+		local fwd = num("MountOffsetForward", orient and orient.fwd)
+		cf = cf * CFrame.Angles(math.rad(pitch), math.rad(yaw), math.rad(roll)) + cf.RightVector * fwd
+	end
+	if tie then
+		local fwdV = if body then -(body :: BasePart).CFrame.RightVector else cf.LookVector
+		local dir = Vector3.new(fwdV.X, 0, fwdV.Z)
+		dir = if dir.Magnitude > 1e-3 then dir.Unit else Vector3.zAxis
+		local lift = tonumber(m:GetAttribute("MountLift")) or 0
+		local back = tonumber(m:GetAttribute("MountBack")) or 0
+		-- Default pitch mirrors BalloonRig's PROP_PITCH_DEG so an un-attributed prop hangs exactly
+		-- where the balloons do.
+		local pitch = tonumber(m:GetAttribute("MountPitch")) or 22
+		if m:GetAttribute("MountRoof") == true then
+			local kcf, ksize = kart:GetBoundingBox()
+			lift += (kcf.Position.Y + ksize.Y * 0.5) - cf.Position.Y
+			back += (cf.Position - kcf.Position):Dot(dir)
+		end
+		cf = CFrame.lookAt(cf.Position, cf.Position + dir)
+			* CFrame.Angles(math.rad(pitch), 0, 0)
+			+ Vector3.new(0, lift, 0)
+			- dir * back
 	end
 	scrubModel(m)
 	if m.PrimaryPart then
-		m:PivotTo(cf)
+		-- Back-solve the pivot so the TIE lands on `cf` (nil tie = pivot-first, as before).
+		m:PivotTo(if tie then cf * (m:GetPivot():Inverse() * tie.WorldCFrame):Inverse() else cf)
 	else
 		m:MoveTo(cf.Position)
 	end
@@ -301,7 +441,7 @@ end
 -- its exhaust, then burst its explosion VFX at the end. Returns false if the model isn't authored.
 local function flyModel(id: string, kart: Model, assetPath: string, opts): boolean
 	opts = opts or {}
-	local m = Assets.get(id, assetPath)
+	local m = Assets.get(id, assetPath, skinOf(kart, id))
 	if not (m and m:IsA("Model") and m.PrimaryPart) then
 		if m then
 			m:Destroy()
@@ -341,7 +481,7 @@ local function flyModel(id: string, kart: Model, assetPath: string, opts): boole
 		if m.Parent then
 			m:Destroy()
 		end
-		Assets.burstVFX(id, opts.boom or "RocketExplosion", CFrame.new(dest))
+		Assets.burstVFX(id, opts.boom or "RocketExplosion", CFrame.new(dest), skinOf(kart, id))
 	end)
 	tw:Play()
 	perish(m, dur + 0.5)
@@ -369,7 +509,7 @@ local function spawnGunner(id: string, kart: Model, opts): Model?
 		end
 	end
 	if opts.launcher then
-		local L = Assets.get(id, opts.launcher)
+		local L = Assets.get(id, opts.launcher, skinOf(kart, id))
 		if L and L:IsA("Model") then
 			scrubModel(L)
 			local base = (torso and torso.CFrame) or mcf
@@ -390,7 +530,7 @@ end
 -- Drop an authored model at a WORLD anchor (e.g. TNT crate / wall behind the kart). Returns the
 -- model so the preview can detonate/animate it. Cleaned after `life`.
 local function dropModel(id: string, kart: Model, assetPath: string, anchorName: string?, life: number?, dist: number?): Model?
-	local m = Assets.get(id, assetPath)
+	local m = Assets.get(id, assetPath, skinOf(kart, id))
 	if not (m and m:IsA("Model")) then
 		if m then
 			m:Destroy()
@@ -426,14 +566,14 @@ end
 local function playSound(id: string, _kart: Model, name: string?, vol: number?)
 	local soundName = name
 	if not soundName then
-		local sounds = Assets.getFolder(id, "Sounds")
+		local sounds = Assets.getFolder(id, "Sounds", skinOf(_kart, id))
 		local first = sounds and sounds:GetChildren()[1]
 		soundName = first and first.Name
 	end
 	if not soundName then
 		return
 	end
-	local clone = Assets.get(id, "Sounds/" .. soundName)
+	local clone = Assets.get(id, "Sounds/" .. soundName, skinOf(_kart, id))
 	if not clone or not clone:IsA("Sound") then
 		return
 	end
@@ -445,7 +585,7 @@ local function playSound(id: string, _kart: Model, name: string?, vol: number?)
 	clone:Play()
 	-- Bound the sound to the preview's effect length AND tag it (perish), so it stops when the preview
 	-- ends and the next preview's tag-wipe kills it — instead of playing the full/looped clip out.
-	perish(clone, AbilityPreviews.duration(id) + 0.3)
+	perish(clone, AbilityPreviews.duration(id, skinOf(_kart, id)) + 0.3)
 end
 
 -- The kit a co-located ability Preview(kart, kit, ctx) receives: every PreviewKit primitive bound to
@@ -485,6 +625,11 @@ local function buildKit(id: string, kart: Model, ctx)
 	kit.camDir = function()
 		return k.camDir(kart)
 	end
+	-- For an ability that spawns/animates its own prop: hands it to the shared preview
+	-- cleanup so a tab switch mid-effect wipes it like everything else.
+	kit.perish = function(inst, after)
+		perish(inst, after)
+	end
 	kit.anchor = function(name)
 		return anchorCF(kart, name)
 	end
@@ -496,12 +641,12 @@ local function buildKit(id: string, kart: Model, ctx)
 	end
 	-- play a specific authored VFX at a WORLD cframe (e.g. at a balloon head the moment it pops)
 	kit.vfxAt = function(vfxName, worldCF, life, scale)
-		return playVFXAt(id, worldCF, vfxName, life, scale)
+		return playVFXAt(id, worldCF, vfxName, life, scale, skinOf(kart, id))
 	end
 	-- mount a specific VFX on named kart attachments (e.g. nitro on {"PipeLeft","PipeRight"}). Pass
 	-- aimRear=true to fire the emitter out the kart's rear (exhaust) instead of the attachment's face.
-	kit.mount = function(vfxName, mounts, life, aimRear)
-		return mountVFX(id, kart, vfxName, mounts, life, aimRear)
+	kit.mount = function(vfxName, mounts, life, aimRear, tint)
+		return mountVFX(id, kart, vfxName, mounts, life, aimRear, tint)
 	end
 	-- mount an authored model on a kart attachment (orient = {yaw,pitch,roll,fwd} fixes its facing)
 	kit.mountModel = function(assetPath, mountName, life, orient)
@@ -527,6 +672,13 @@ local function buildKit(id: string, kart: Model, ctx)
 	end
 	kit.sound = function(soundName, vol)
 		playSound(id, kart, soundName, vol)
+	end
+	-- Keep a WORLD point framed (pass nil to release). For an effect that leaves the kart behind — the
+	-- Mothership skin flying out of the showroom — a camera-local shot can't know where it went.
+	kit.aim = function(pos: Vector3?, hard: boolean?)
+		if ctx.aim then
+			ctx.aim(pos, hard)
+		end
 	end
 	return kit
 end
@@ -583,24 +735,36 @@ local function buildCam(ctx)
 	return cam
 end
 
+-- Ease-in / hold / ease-out pull-back, the shape most shots here use by hand. Shared by the Jump
+-- skin shots, which differ only in framing and length (their arcs range from a 6-stud skip to a
+-- 30-stud launch, so one framing cannot hold them all).
+local function rampShot(cam, dur: number, up: number, back: number, tiltDeg: number)
+	local IN, OUT = 0.3, 0.35
+	cam.anim(dur, function(_, el)
+		local t
+		if el < IN then
+			t = el / IN
+		elseif el < dur - OUT then
+			t = 1
+		else
+			t = math.max(0, (dur - el) / OUT)
+		end
+		t = t * t * (3 - 2 * t)
+		return CFrame.new(0, up * t, back * t) * CFrame.Angles(math.rad(tiltDeg) * t, 0, 0), 0
+	end)
+end
+
 -- Per-ability cinematic camera. Runs alongside the Preview; timings mirror each effect's beats.
-local CAMERA: { [string]: (any) -> () } = {
-	Jump = function(cam)
-		-- Pull back + up + look up so BOTH hops (forward flip, then the sideways barrel-roll) frame;
-		-- hold across the pair, ease back at the end (smoothstep both ends, no snap).
-		local IN, HOLD, OUT = 0.3, 1.6, 0.35
-		cam.anim(IN + HOLD + OUT, function(_, el)
-			local t
-			if el < IN then
-				t = el / IN
-			elseif el < IN + HOLD then
-				t = 1
-			else
-				t = math.max(0, 1 - (el - IN - HOLD) / OUT)
-			end
-			t = t * t * (3 - 2 * t)
-			return CFrame.new(0, 2 * t, 11 * t) * CFrame.Angles(math.rad(7) * t, 0, 0), 0
-		end)
+local CAMERA: { [string]: (any, any?) -> () } = {
+	-- One shot for every Jump style. Length and framing both come from the ability's PreviewInfo, so
+	-- a new Jump skin needs no entry here at all — it was six near-identical entries whose numbers
+	-- had to be re-derived by hand every time a hop moved.
+	Jump = function(cam, spec)
+		local f = spec and spec.frame
+		if not f then
+			return -- no spec: the ability didn't declare one, so there's nothing to frame against
+		end
+		rampShot(cam, spec.dur, f.up, f.back, f.tilt)
 	end,
 	NitroBoost = function(cam)
 		-- SPEED read: on ignition dolly IN + widen the FOV (a dolly-zoom — the world rushes past), hold
@@ -643,6 +807,42 @@ local CAMERA: { [string]: (any) -> () } = {
 			cam.push(5, 0.4, 1.5)
 		end) -- zoom into the tiny kart
 	end,
+	SlimeThrow = function(cam)
+		-- Pull back + up BEFORE the throw (the ability waits PREVIEW_WINDUP for this) so the gob's
+		-- whole arc toward the lens is on screen rather than starting out of frame. Holds through the
+		-- splat, then eases back as the lens clears.
+		local IN, HOLD, OUT = 0.3, 1.5, 0.5
+		cam.anim(IN + HOLD + OUT, function(_, el)
+			local t
+			if el < IN then
+				t = el / IN
+			elseif el < IN + HOLD then
+				t = 1
+			else
+				t = math.max(0, 1 - (el - IN - HOLD) / OUT)
+			end
+			t = t * t * (3 - 2 * t)
+			return CFrame.new(0, 2.5 * t, 13 * t), 0
+		end)
+	end,
+	Shield = function(cam)
+		-- The bubble encloses the whole kart, so the default hero shot sits inside it. Rise
+		-- and pull back, looking DOWN over the shell so the hexagons read as a dome rather
+		-- than a wall; hold through the shield, ease out as it breaks.
+		local IN, HOLD, OUT = 0.28, 1.5, 0.45
+		cam.anim(IN + HOLD + OUT, function(_, el)
+			local t
+			if el < IN then
+				t = el / IN
+			elseif el < IN + HOLD then
+				t = 1
+			else
+				t = math.max(0, 1 - (el - IN - HOLD) / OUT)
+			end
+			t = t * t * (3 - 2 * t)
+			return CFrame.new(0, 7 * t, 15 * t) * CFrame.Angles(math.rad(-10) * t, 0, 0), 0
+		end)
+	end,
 	BlackHole = function(cam)
 		-- Pull BACK + up + look up so the whole singularity and the orbiting mini karts are in frame
 		-- (not a creep-in that swallows the shot); hold through the suction, jolt at the collapse, then
@@ -663,7 +863,7 @@ local CAMERA: { [string]: (any) -> () } = {
 			if el >= pull and el < pull + 0.5 then
 				jolt = math.sin(el * 55) * 1.4 * (1 - (el - pull) / 0.5)
 			end
-			return CFrame.new(jolt, 3 * t, 13 * t) * CFrame.Angles(math.rad(8) * t + math.rad(jolt), 0, 0), 3 * t
+			return CFrame.new(jolt, 5 * t, 26 * t) * CFrame.Angles(math.rad(8) * t + math.rad(jolt), 0, 0), 5 * t
 		end)
 	end,
 	DiveStomp = function(cam)
@@ -737,6 +937,45 @@ local CAMERA: { [string]: (any) -> () } = {
 			return CFrame.new(0, 5 * t, 26 * t) * CFrame.Angles(math.rad(12) * t, 0, 0), 0
 		end)
 	end,
+	-- Mothership, two beats: low and close on the abduction, then the hull leaves and the shot follows
+	-- it. Only the EYE is animated here — the aim comes from UFO's Preview handing the hull's live
+	-- position to GarageCamera.setPreviewAim, so this shot's own rotation is overridden once it departs.
+	-- That's why there's no pan term: a hand-timed one swung at empty sky.
+	["UFO/UFO_Mothership"] = function(cam)
+		local IN, DEPART, DUR, OUT = 0.5, 3.8, 6.0, 0.9
+		local function smooth(x: number): number
+			return x * x * (3 - 2 * x)
+		end
+		cam.anim(DUR, function(_, el)
+			local t = smooth(if el > DUR - OUT then math.max(0, (DUR - el) / OUT) else math.clamp(el / IN, 0, 1))
+			-- Drop back and up a touch as it goes, so the tracked hull isn't right on the lens.
+			local chase = smooth(math.clamp((el - DEPART) / 0.9, 0, 1)) * t
+			return CFrame.new(0, 4 * t + 3 * chase, 31 * t + 12 * chase)
+				* CFrame.Angles(math.rad(7) * t, 0, 0), -6 * chase
+		end)
+	end,
+	-- Tornado skin: same framing as the singularity, held through the longer beat. The stock shot
+	-- eases out at 4.6s, which is exactly when the kart is still being set back down — so the move
+	-- pulled away mid-descent. Jolt still lands on the release at 4.0s, not at the end of the hold.
+	["BlackHole/BlackHole_Tornado"] = function(cam)
+		local release, hold, OUT = 4.0, 5.1, 0.6
+		cam.anim(hold + OUT, function(_, el)
+			local t
+			if el < 0.8 then
+				t = el / 0.8
+			elseif el < hold then
+				t = 1
+			else
+				t = math.max(0, 1 - (el - hold) / OUT)
+			end
+			t = t * t * (3 - 2 * t)
+			local jolt = 0
+			if el >= release and el < release + 0.5 then
+				jolt = math.sin(el * 55) * 1.4 * (1 - (el - release) / 0.5)
+			end
+			return CFrame.new(jolt, 5 * t, 26 * t) * CFrame.Angles(math.rad(8) * t + math.rad(jolt), 0, 0), 5 * t
+		end)
+	end,
 	DiscoFever = function(cam)
 		-- Sink the camera + look UP at the disco ball hovering over the kart (BallHeight ~15), so the
 		-- ball and the boogieing kart both frame. Ease in, hold through the dance, ease back out.
@@ -758,7 +997,8 @@ local CAMERA: { [string]: (any) -> () } = {
 	BalloonBoost = function(cam)
 		-- Frame the kart AND the balloons floating ~8 studs above it: rise + pull back + look up.
 		-- Ease IN, hold through the float, then ease back OUT (a plain hold+snap read as a jump cut).
-		local IN, HOLD, OUT = 0.55, 2.15, 0.6
+		-- HOLD tracks BalloonBoost.Preview's glide (0.4 + 3.4 + 0.5 = 4.3 total).
+		local IN, HOLD, OUT = 0.55, 3.15, 0.6
 		cam.anim(IN + HOLD + OUT, function(_, el)
 			local t
 			if el < IN then
@@ -774,13 +1014,60 @@ local CAMERA: { [string]: (any) -> () } = {
 	end,
 }
 
+-- PER-SKIN VARIANTS ---------------------------------------------------------
+-- An equipped skin can change an effect's size or timing enough that the ability's own choreography
+-- no longer fits it — UFO's Mothership hull is ~4x the stock saucer's width and parks ~4x higher, so
+-- the ability's framing catches only its underside.
+--
+-- Every per-ability table below (CAMERA, HOLD_FACING, PREVIEW_DUR) therefore accepts an optional
+-- override keyed "<AbilityId>/<SkinId>", falling back to the plain ability entry. A skin only
+-- declares what it actually changes: a skin needing a wider shot but the same timing adds one CAMERA
+-- entry and inherits the rest.
+local function variant(tbl, id: string, skinId: string?)
+	if skinId then
+		local override = tbl[id .. "/" .. skinId]
+		if override ~= nil then
+			return override
+		end
+	end
+	return tbl[id]
+end
+
+-- An ability may instead DECLARE its own preview spec — `PreviewInfo(skinId) -> { dur, hold, yaw,
+-- frame, beats }` co-located with its Preview — so the clip length and framing are derived from the
+-- choreography that will actually play. That replaces the pattern below it, where the same numbers
+-- were hand-copied into HOLD_FACING/CAMERA and silently went stale when the ability was retuned.
+--
+-- nil = the ability hasn't adopted this, and every lookup falls through to the tables exactly as
+-- before, so adoption is per-ability. pcall'd because a broken ability must degrade to the tables
+-- rather than take the whole garage down with it.
+local function specOf(id: string, skinId: string?)
+	local desc = AbilityConfigs.get(id)
+	local fn = desc and (desc :: any).PreviewInfo
+	if type(fn) ~= "function" then
+		return nil
+	end
+	local ok, spec = pcall(fn, skinId)
+	return if ok and type(spec) == "table" then spec else nil
+end
+
+-- The ability's own declaration wins; otherwise the "<Id>/<SkinId>" entry, otherwise the plain one.
+local function specField(field: string, tbl, id: string, skinId: string?)
+	local s = specOf(id, skinId)
+	if s and s[field] ~= nil then
+		return s[field]
+	end
+	return variant(tbl, id, skinId)
+end
+
 -- Abilities whose effect is DIRECTIONAL or a dramatic reveal read far better head-on, so the
 -- turntable freezes + faces the kart at the camera for these (seconds = effect length). The rest
 -- (radial auras, floaty/vertical motion) keep spinning.
 -- value = hold seconds, OR { dur, yaw } to freeze at a 3/4 angle (yaw deg off head-on) so an effect
 -- behind the kart (BEWARE's wall) swings into view instead of hiding directly behind it.
 local HOLD_FACING: { [string]: any } = {
-	Jump = 2.3, -- freeze the turntable so both hops (forward flip + sideways roll) read clean
+	-- Jump has no entry: it declares its own length + framing via PreviewInfo, derived from the hops
+	-- that actually play. Don't add one back — it would be a second copy that goes stale silently.
 	NitroBoost = 3.3, -- full turbo (3s Turbo sound) + fizzle + camera ease-out
 	Rocket = 2.8,
 	CloneCar = { dur = 2.6, yaw = 32 }, -- slight angle so the twins are visible; covers the despawn spin
@@ -792,12 +1079,21 @@ local HOLD_FACING: { [string]: any } = {
 	BlackHole = 4.6,
 	GiantMode = 2.4,
 	MiniMode = 2.2,
+	-- The Tornado skin's showcase runs past the collapse: the kart is set back down over a 1.4s
+	-- settle, and the base 4.6 cut the HUD back in mid-descent.
+	["BlackHole/BlackHole_Tornado"] = 5.7,
 	-- Head-on so the beam reads as a straight column from the saucer down onto the kart, and the
 	-- lift isn't swung out of frame by the turntable. Covers the camera move (0.5 + 3.3 + 0.6).
 	UFO = 4.5,
+	-- Mothership leaves banked-and-blasting sideways after the set-down (UFO's PREVIEW_LIFE - FALL +
+	-- FlyOffTime), so the HUD has to stay out through the fly-off.
+	["UFO/UFO_Mothership"] = 6.0,
 	-- Freeze the turntable (no auto-spin) + angle 30° so the balloons floating up behind the tail
 	-- stay in view. dur matches the camera move (0.55 + 2.15 + 0.6).
-	BalloonBoost = { dur = 3.3, yaw = 30 },
+	BalloonBoost = { dur = 4.3, yaw = 30 },
+	-- A throw has to hold still to read: spinning swung the launch point away from the camera
+	-- mid-flight. 3/4 angle so it's not a flat head-on. Covers throw (0.55) + splat (1.4).
+	SlimeThrow = { dur = 2.4, yaw = 25 },
 }
 
 -- Clip length for abilities that KEEP SPINNING (no HOLD_FACING) but whose effect outruns the short
@@ -807,17 +1103,28 @@ local PREVIEW_DUR: { [string]: number } = {
 }
 
 -- Roughly how long an ability's preview effect plays — the cinematic clean-view holds for this long
--- before the HUD chrome slides back. HOLD_FACING already encodes the effect length for the timed
--- (directional / dramatic) abilities; the rest use PREVIEW_DUR, else a short default.
+-- before the HUD chrome slides back. An ability that declares PreviewInfo answers for itself;
+-- otherwise HOLD_FACING encodes the length for the timed (directional / dramatic) abilities, and the
+-- rest use PREVIEW_DUR, else a short default.
 local DEFAULT_PREVIEW_DUR = 2.8
-function AbilityPreviews.duration(id: string): number
-	local h = HOLD_FACING[id]
+function AbilityPreviews.duration(id: string, skinId: string?): number
+	local spec = specOf(id, skinId)
+	if spec and type(spec.dur) == "number" then
+		return spec.dur
+	end
+	local h = variant(HOLD_FACING, id, skinId)
 	if type(h) == "number" then
 		return h
 	elseif type(h) == "table" then
 		return h.dur or DEFAULT_PREVIEW_DUR
 	end
-	return PREVIEW_DUR[id] or DEFAULT_PREVIEW_DUR
+	return variant(PREVIEW_DUR, id, skinId) or DEFAULT_PREVIEW_DUR
+end
+
+-- The equipped skin for `id` on this kart, or nil. Exposed so callers that need the preview's length
+-- (the garage's clean-view hold) resolve the same variant this module will actually play.
+function AbilityPreviews.skinOf(kart: Model?, id: string): string?
+	return skinOf(kart, id)
 end
 
 function AbilityPreviews.play(id: string, kart: Model?, ctx)
@@ -836,23 +1143,38 @@ function AbilityPreviews.play(id: string, kart: Model?, ctx)
 	k.resetKart(kart)
 	k.animStop(ctx.setOffset)
 	k.camStop(ctx.cam)
+	if ctx.aim then
+		ctx.aim(nil, true) -- hard: a previous preview's tracked point must not bleed into this one
+	end
 
 	local color = ctx.color or Color3.fromRGB(120, 170, 255)
 	k.highlight(kart, color)
 
+	local skinId = skinOf(kart, id)
+
 	-- Stop the turntable + face the camera for directional/dramatic abilities.
-	local h = HOLD_FACING[id]
-	if ctx.hold and h then
-		if type(h) == "table" then
-			ctx.hold(h.dur, h.yaw)
+	local spec = specOf(id, skinId)
+	if ctx.hold then
+		if spec and spec.hold then
+			ctx.hold(spec.dur, spec.yaw)
 		else
-			ctx.hold(h)
+			local h = variant(HOLD_FACING, id, skinId)
+			if h then
+				if type(h) == "table" then
+					ctx.hold(h.dur, h.yaw)
+				else
+					ctx.hold(h)
+				end
+			end
 		end
 	end
 
-	-- Cinematic camera shot for this ability (runs alongside the Preview).
-	if ctx.cam and CAMERA[id] then
-		pcall(CAMERA[id], buildCam(ctx))
+	-- Cinematic camera shot for this ability (runs alongside the Preview). The shot receives the
+	-- ability's spec so it can frame and time itself off the real choreography instead of a copy;
+	-- shots that haven't adopted simply ignore the second argument.
+	local shot = variant(CAMERA, id, skinId)
+	if ctx.cam and shot then
+		pcall(shot, buildCam(ctx), spec)
 	end
 
 	-- Every ability owns its effect in a co-located Preview(kart, kit, ctx).

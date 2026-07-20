@@ -1,0 +1,125 @@
+--!nonstrict
+--@title: GarageAbilitySkins
+--[[@description:
+	ABILITY SKINS sub-mode of the garage rail: builds the cosmetic-skin tiles for the focused ability
+	and equips the picked one. Owned globally, equipped per ability; "Default" clears back to the
+	ability's own VFX. Mirrors the kart PAINT/SKINS sub-modes, but lives here rather than in
+	KartShowcaseController to keep that file off Luau's 200-local-per-function cap.
+]]
+
+local Controllers = script:FindFirstAncestor("Controllers")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+
+local Network = require(ReplicatedStorage.Scripts.Network)
+local AbilitySkinConfig = require(ReplicatedStorage.Config.AbilitySkinConfig)
+local RarityConfig = require(ReplicatedStorage.Config.RarityConfig)
+local Data = require(Controllers.Lobby.Garage.GarageData)
+
+local NONE_COLOR = Color3.fromRGB(150, 152, 162)
+
+local GarageAbilitySkins = {}
+
+-- The tile the picker is parked on. Unlike paint/model skins there is nothing to re-pose on the
+-- podium, so this is only the selection highlight; seeing the look is an explicit PREVIEW press.
+GarageAbilitySkins.selected = "Default"
+
+function GarageAbilitySkins.syncTo(abilityId: string?)
+	GarageAbilitySkins.selected = if abilityId then Data.equippedAbilitySkinOf(abilityId) else "Default"
+end
+
+type Tile = {
+	id: string,
+	name: string,
+	rarity: string,
+	owned: boolean,
+	equipped: boolean,
+}
+
+local function tilesFor(abilityId: string): { Tile }
+	local equipped = Data.equippedAbilitySkinOf(abilityId)
+	local tiles: { Tile } = {
+		{ id = "Default", name = "None", rarity = "Common", owned = true, equipped = equipped == "Default" },
+	}
+	for _, s in AbilitySkinConfig.skinsFor(abilityId) do
+		table.insert(tiles, {
+			id = s.Id,
+			name = s.Name,
+			rarity = s.Rarity,
+			owned = Data.ownsAbilitySkin(s.Id),
+			equipped = equipped == s.Id,
+		})
+	end
+	return tiles
+end
+
+-- What the CTA pair should show for the current selection: the EQUIP button state and whether the
+-- selection is even ownable. Tapping a tile only ever SELECTS — equipping and previewing are the
+-- two explicit buttons, so you can line a skin up and look at it before committing.
+function GarageAbilitySkins.stateFor(abilityId: string?): { owned: boolean, equipped: boolean, isNone: boolean, name: string, rarity: string }
+	local skinId = GarageAbilitySkins.selected
+	local isNone = skinId == "Default"
+	if not abilityId then
+		return { owned = true, equipped = true, isNone = true, name = "None", rarity = "Common" }
+	end
+	local skin = if isNone then nil else AbilitySkinConfig.skinById(abilityId, skinId)
+	return {
+		owned = isNone or Data.ownsAbilitySkin(skinId),
+		equipped = Data.equippedAbilitySkinOf(abilityId) == skinId,
+		isNone = isNone,
+		name = if skin then skin.Name else "None",
+		rarity = if skin then skin.Rarity else "Common",
+	}
+end
+
+-- Equip the selected skin ("Default" clears back to the ability's own VFX). No-op when the skin
+-- isn't owned or is already on — the button is styled to match, this is just the guard.
+function GarageAbilitySkins.equip(abilityId: string?): boolean
+	if not abilityId then
+		return false
+	end
+	local state = GarageAbilitySkins.stateFor(abilityId)
+	if not state.owned or state.equipped then
+		return false
+	end
+	Network:FireServer("AbilitySkinEquipRequest", abilityId, GarageAbilitySkins.selected)
+	return true
+end
+
+-- `makeTile` is the controller's shared chooser-tile builder (same strip as karts/paint/skins).
+function GarageAbilitySkins.build(
+	abilityId: string?,
+	makeTile: (number, string, string, { [string]: any }) -> (),
+	onSelect: () -> ()
+)
+	if not abilityId then
+		return
+	end
+	for i, t in tilesFor(abilityId) do
+		local isNone = t.id == "Default"
+		local sub
+		if not t.owned then
+			sub = "🔒"
+		elseif isNone then
+			sub = if t.equipped then "✓ NONE" else "NONE"
+		elseif t.equipped then
+			sub = "✓ " .. string.upper(t.rarity)
+		else
+			sub = string.upper(t.rarity)
+		end
+		local tile = t
+		makeTile(i, t.name, sub, {
+			emoji = if isNone then "⊘" else "✨",
+			accent = if isNone then NONE_COLOR else RarityConfig.color(t.rarity),
+			locked = false,
+			selected = function()
+				return tile.id == GarageAbilitySkins.selected
+			end,
+			activate = function()
+				GarageAbilitySkins.selected = tile.id
+				onSelect()
+			end,
+		})
+	end
+end
+
+return GarageAbilitySkins

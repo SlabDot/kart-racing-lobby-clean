@@ -426,12 +426,34 @@ function PreviewKit.clone(kart: Model, o)
 end
 
 -- a part that flies out (toward camera by default) and bursts at the end
-function PreviewKit.projectile(kart: Model, color: Color3, o)
+-- Fraction of the way to the camera a camera-aimed shot is allowed to travel, so the impact always
+-- reads in FRONT of the lens.
+local CAM_LEAD = 0.6
+
+-- Returns (dest, dur) so the caller can land its own impact VFX exactly where the shot stopped.
+function PreviewKit.projectile(kart: Model, color: Color3, o): (Vector3, number)
 	o = o or {}
 	local pos, size = info(kart)
 	local start = pos + Vector3.new(0, o.up or 1, 0)
+	-- No o.dir = aimed at the camera. An authored `dist` longer than the camera's own distance then
+	-- flies the shot PAST the viewer and detonates behind their head — which is what happens now that
+	-- the garage camera sits ~22-28 studs out. Cap it, and scale `dur` by the same ratio so the throw
+	-- keeps its speed instead of turning sluggish over the shorter path.
 	local dir = o.dir or PreviewKit.camDir(kart)
-	local dest = start + dir * (o.dist or (size.X * 3))
+	local dist = o.dist or (size.X * 3)
+	local dur = o.dur or 0.4
+	if not o.dir and dist > 0 then
+		local cam = workspace.CurrentCamera
+		if cam then
+			local toCam = cam.CFrame.Position - start
+			local capped = math.min(dist, Vector3.new(toCam.X, 0, toCam.Z).Magnitude * CAM_LEAD)
+			if capped < dist then
+				dur = math.max(dur * (capped / dist), 0.18)
+				dist = capped
+			end
+		end
+	end
+	local dest = start + dir * dist
 	local p = Instance.new("Part")
 	p.Shape = o.shape or Enum.PartType.Ball
 	p.Size = o.size or (Vector3.one * 2)
@@ -456,15 +478,19 @@ function PreviewKit.projectile(kart: Model, color: Color3, o)
 	tr.Lifetime = 0.3
 	tr.Transparency = NumberSequence.new(0, 1)
 	tr.Parent = p
-	local dur = o.dur or 0.4
 	TweenService:Create(p, TweenInfo.new(dur, Enum.EasingStyle.Linear), { CFrame = CFrame.new(dest, dest + dir) }):Play()
+	local boom = o.boom or 7
 	task.delay(dur, function()
 		if p.Parent then
-			VFX.burstSphere(dest, color, 1, o.boom or 7, 0.4)
+			-- boom = 0 lets a caller that lands its own authored impact rig skip this stand-in.
+			if boom > 0 then
+				VFX.burstSphere(dest, color, 1, boom, 0.4)
+			end
 			p:Destroy()
 		end
 	end)
 	perish(p, dur + 0.6)
+	return dest, dur
 end
 
 -- a neon beam from the kart toward the camera (or o.dir), fading out

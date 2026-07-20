@@ -5,7 +5,7 @@
 	into a map-sized mothership): a warning shadow spreads on the ground, the ship descends from the
 	sky, lands a shockwave + flash, then holds — beaming up EVERYONE with a pulsing multi-layer
 	tractor beam, rising abduction particles and a spotlight, while every kart is lifted AND spun like
-	a helicopter — before it zooms back into the sky.
+	a helicopter — before it banks over, winds up and blasts off sideways across the sky.
 
 	Server-authoritative + server-spawned VFX only: the saucer, beam, particles and lights are
 	Anchored parts parented to workspace and moved each Heartbeat, so they replicate to all clients
@@ -32,8 +32,14 @@ local CONFIG = {
 	EntryTime = 3.4, -- eased drop-in
 	HoverHeight = 330, -- looms this high over the map
 	HoldSeconds = 6.5, -- hovers + beams everyone up
-	ExitTime = 1.7, -- zooms back into the sky (fast, accelerating)
+	ExitTime = 2.2, -- banks over, then blasts off sideways into the distance
 	WarnTime = 1.0, -- ground shadow telegraph before/at the descent
+
+	ExitChargeFrac = 0.28, -- fraction of ExitTime spent tilting/winding up before the blast
+	ExitDistance = 9000, -- studs of horizontal travel across the blast
+	ExitRise = 2200, -- studs of climb across the blast (shallow — it's a fly-by, not a launch)
+	ExitTilt = math.rad(52), -- leading-edge-up tilt into the direction of travel
+	ExitSpinRad = math.rad(200), -- hull spins up as it charges
 
 	Lift = 85, -- studs every kart is hauled up while the beam holds
 	TumbleRate = math.rad(260), -- helicopter spin on every abducted kart
@@ -224,8 +230,8 @@ local function buildProcedural(): (Model, boolean)
 	return model, false -- not upright: the mockup hull is a side-cylinder, needs the 90° roll
 end
 
-local function poseSaucer(model: Model, pos: Vector3, spin: number, upright: boolean)
-	local base = CFrame.new(pos) * CFrame.Angles(0, spin, 0)
+local function poseSaucer(model: Model, pos: Vector3, spin: number, upright: boolean, tilt: CFrame?)
+	local base = CFrame.new(pos) * (tilt or CFrame.identity) * CFrame.Angles(0, spin, 0)
 	model:PivotTo(if upright then base else base * CFrame.Angles(0, 0, math.rad(90)))
 	local dome = model:FindFirstChild("Dome")
 	if dome and dome:IsA("BasePart") then
@@ -394,6 +400,17 @@ function AdminMothership.summon(fallbackCentre: Vector3?)
 	-- Warning telegraph: a shadow ring spreading wider on the ground while it descends.
 	groundRing(centre, Color3.fromRGB(40, 60, 50), radius * 0.4, radius * 1.15, CONFIG.WarnTime, 0.6)
 
+	-- Departure heading: away from the pack (or an arbitrary bearing when nobody's spawned), so the
+	-- fly-off crosses the players' view instead of vanishing behind them.
+	local heading: number
+	do
+		local away = packCentroid()
+		local d = if away then Vector3.new(centre.X - away.X, 0, centre.Z - away.Z) else Vector3.zero
+		heading = if d.Magnitude > 1 then math.atan2(d.X, d.Z) else math.rad(35)
+	end
+	local exitDir = Vector3.new(math.sin(heading), 0, math.cos(heading))
+	local tiltAxis = Vector3.new(exitDir.Z, 0, -exitDir.X) -- horizontal, perpendicular to travel
+
 	local totalTime = CONFIG.EntryTime + CONFIG.HoldSeconds + CONFIG.ExitTime
 	local t0 = os.clock()
 	local arrived = false
@@ -409,9 +426,12 @@ function AdminMothership.summon(fallbackCentre: Vector3?)
 		abductEveryone()
 	end
 
+	local booming = false
+
 	conn = RunService.Heartbeat:Connect(function()
 		local el = os.clock() - t0
 		local spin = el * CONFIG.SpinRad
+		local tilt: CFrame? = nil
 		local pos: Vector3
 		local beamOn = false
 		local coreVis = 1
@@ -428,25 +448,40 @@ function AdminMothership.summon(fallbackCentre: Vector3?)
 			beamOuter.Transparency = 0.55 - 0.12 * pulse
 			coreVis = 0.28 - 0.16 * pulse
 		elseif el < totalTime then
-			-- Accelerating zoom-out (ease-in): the ship shoots back up into the sky.
+			-- Departure: tilt the leading edge up while winding the spin, then blast off along `exitDir`
+			-- on a shallow climb — a ship banking away, not a rocket launch.
 			local a = (el - CONFIG.EntryTime - CONFIG.HoldSeconds) / CONFIG.ExitTime
-			pos = landed:Lerp(start, a * a)
-			beamOn = true
-			beamOuter.Transparency = 0.55 + 0.45 * a
-			coreVis = 0.3 + 0.7 * a
-			glow.Brightness = 6 * (1 - a)
-			spot.Brightness = 5 * (1 - a)
-			if streamPe.Enabled then
+			local charge = math.clamp(a / CONFIG.ExitChargeFrac, 0, 1)
+			local blast = math.max(0, (a - CONFIG.ExitChargeFrac) / (1 - CONFIG.ExitChargeFrac))
+			blast = blast * blast * blast -- hangs a beat, then rips away
+
+			tilt = CFrame.fromAxisAngle(tiltAxis, CONFIG.ExitTilt * charge)
+			spin += CONFIG.ExitSpinRad * charge * (el - CONFIG.EntryTime - CONFIG.HoldSeconds)
+			pos = landed
+				+ exitDir * (CONFIG.ExitDistance * blast)
+				+ Vector3.new(0, CONFIG.ExitRise * blast - 18 * charge * (1 - blast), 0)
+
+			if charge >= 1 and not booming then
+				booming = true
+				flash(pos, CONFIG.CoreColor, radius * 1.4, 0.45)
+				groundRing(centre, CONFIG.BeamColor, radius * 0.5, radius * 3.2, 0.7, 0.8)
+			end
+
+			local fade = math.min(1, charge * 0.4 + blast * 3)
+			beamOn = blast < 0.02
+			beamOuter.Transparency = 0.55 + 0.45 * fade
+			coreVis = 0.3 + 0.7 * fade
+			glow.Brightness = 6 * (1 - fade)
+			spot.Brightness = 5 * (1 - fade)
+			if streamPe.Enabled and charge >= 1 then
 				streamPe.Enabled = false
 			end
 			if hum then
-				hum.Volume = CONFIG.HumVolume * (1 - a)
+				hum.PlaybackSpeed = 1 + 1.6 * charge -- the "vrrmm" wind-up
+				hum.Volume = CONFIG.HumVolume * (1 - blast)
 			end
 		else
 			conn:Disconnect()
-			if arrived then
-				flash(landed, CONFIG.CoreColor, radius * 1.2, 0.5) -- departure pop
-			end
 			saucer:Destroy()
 			beamOuter:Destroy()
 			beamCore:Destroy()
@@ -456,7 +491,7 @@ function AdminMothership.summon(fallbackCentre: Vector3?)
 			return
 		end
 
-		poseSaucer(saucer, pos, spin, upright)
+		poseSaucer(saucer, pos, spin, upright, tilt)
 		lightHost.CFrame = CFrame.new(centre.X, pos.Y - radius * 0.3, centre.Z) -- identity → cone points down
 
 		if beamOn then

@@ -14,6 +14,7 @@ local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local Shared = ReplicatedStorage:WaitForChild("Scripts")
 local AbilUtil = Shared:WaitForChild("Abilities"):WaitForChild("Util")
 local Assets = require(AbilUtil:WaitForChild("Assets"))
+local AbilityConfigs = require(game:GetService("ReplicatedStorage").Scripts.Abilities)
 local Karts = require(AbilUtil:WaitForChild("Karts"))
 local Types = require(Shared:WaitForChild("Kart"):WaitForChild("Types"))
 local VfxGate = require(script.Parent:WaitForChild("VfxGate"))
@@ -26,13 +27,16 @@ export type Handle = { detach: () -> () }
 local MOUNTS = { "PipeLeft", "PipeRight" }
 local SPECTATOR_RATE = 0.6 -- lighter emission on other players' karts
 
--- Which VFX part to use: the player's NitroBoost skin if it names a real VFX part
--- (e.g. "BlueNitro"), else the default orange one.
-local function resolveVfxName(skin: string?): string
+-- Which VFX part to mount, and how to tint it. An AUTHORED pack (VFX/<SkinId>) wins outright;
+-- otherwise the skin is a COLOUR over the shared DefaultNitro pack, taken from the palette the
+-- ability owns. Same resolution the garage Preview runs, so the two can't drift apart.
+local function resolveFlames(skin: string?): (string, { Color3 }?)
 	if skin and #skin > 0 and Assets.has("NitroBoost", "VFX/" .. skin) then
-		return skin
+		return skin, nil
 	end
-	return "DefaultNitro"
+	local palette = AbilityConfigs.get("NitroBoost")
+	palette = palette and palette.Config and palette.Config.FlamePalette
+	return "DefaultNitro", if skin and palette then palette[skin] else nil
 end
 
 local function scrub(part: BasePart)
@@ -50,11 +54,15 @@ local function mountNitro(
 	mountName: string,
 	vfxName: string,
 	isSelf: boolean,
-	roots: { Instance }
+	roots: { Instance },
+	tint: { Color3 }?
 )
 	local clone = Assets.get("NitroBoost", "VFX/" .. vfxName)
 	if not clone then
 		return
+	end
+	if tint then
+		Assets.recolourVFX(clone, tint)
 	end
 	clone.Name = "_NitroFX"
 
@@ -111,7 +119,7 @@ local function mountNitro(
 end
 
 function NitroFlames.attach(kartModel: Model, state: Types.KartState, isSelf: boolean): Handle
-	local vfxName = resolveVfxName(Karts.getSkin(kartModel, "NitroBoost"))
+	local vfxName, tint = resolveFlames(Karts.getSkin(kartModel, "NitroBoost"))
 	local active = false
 	local roots: { Instance } = {}
 
@@ -125,7 +133,7 @@ function NitroFlames.attach(kartModel: Model, state: Types.KartState, isSelf: bo
 		end
 		roots = {}
 		for _, name in MOUNTS do
-			mountNitro(kartModel, body, name, vfxName, isSelf, roots)
+			mountNitro(kartModel, body, name, vfxName, isSelf, roots, tint)
 		end
 		if #roots == 0 then
 			return

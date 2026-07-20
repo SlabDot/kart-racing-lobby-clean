@@ -16,6 +16,11 @@ function GarageData.coins(): number
 	return tonumber(DataController:Get("Coins")) or 0
 end
 
+function GarageData.equippedKart(): string?
+	local id = DataController:Get("EquippedKart")
+	return if type(id) == "string" and #id > 0 then id else nil
+end
+
 function GarageData.ownedKartSet(): { [string]: boolean }
 	local set = {}
 	local owned = DataController:Get("OwnedKarts")
@@ -56,6 +61,28 @@ function GarageData.equippedSkinOf(kartId: string): string
 	local map = DataController:Get("EquippedKartSkins")
 	if type(map) == "table" and type(map[kartId]) == "string" then
 		return map[kartId]
+	end
+	return "Default"
+end
+
+-- ABILITY skins (cosmetic VFX swap) — owned globally, equipped per ability. Same legacy
+-- "<AbilityId>:<SkinId>" tolerance as the kart helpers.
+function GarageData.ownsAbilitySkin(skinId: string): boolean
+	local owned = DataController:Get("OwnedAbilitySkins")
+	if type(owned) == "table" then
+		for _, k in owned do
+			if k == skinId or (type(k) == "string" and k:match(":" .. skinId .. "$")) then
+				return true
+			end
+		end
+	end
+	return false
+end
+
+function GarageData.equippedAbilitySkinOf(abilityId: string): string
+	local map = DataController:Get("EquippedAbilitySkins")
+	if type(map) == "table" and type(map[abilityId]) == "string" then
+		return map[abilityId]
 	end
 	return "Default"
 end

@@ -11,8 +11,8 @@ local base = require(script.Parent.Default)
 
 local cfg = table.clone(base)
 cfg.Id = "Kart7"
-cfg.Name = "Kart 7"
-cfg.Description = "Kart 7."
-cfg.Icon = "👻"
+cfg.Name = "Truck"
+cfg.Description = "Heavy, stubborn, and very hard to move off a racing line."
+cfg.Icon = "🚚"
 cfg.Rarity = "Epic"
 return cfg

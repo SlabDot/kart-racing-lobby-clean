@@ -91,17 +91,17 @@ function Lifecycle.new(ctx: Context)
 			warn("[Lifecycle] no KartTemplates — cannot spawn a kart")
 			return nil
 		end
-		local template = ctx.templatesFolder:FindFirstChild(modelName or kartId)
-		if modelName and (not template or not template:IsA("Model")) then
-			template = ctx.templatesFolder:FindFirstChild(kartId) -- skin model missing → kart's own model
+		local template = KartSkinConfig.findTemplate(ctx.templatesFolder, modelName or kartId)
+		if modelName and not template then
+			template = KartSkinConfig.findTemplate(ctx.templatesFolder, kartId) -- skin model missing → kart's own model
 		end
-		if not template or not template:IsA("Model") then
+		if not template then
 			if kartId ~= DEFAULT_KART_ID then
 				warn(string.format("[Lifecycle] No template for kartId %q, falling back to %s", kartId, DEFAULT_KART_ID))
 				kartId = DEFAULT_KART_ID
-				template = ctx.templatesFolder:FindFirstChild(DEFAULT_KART_ID)
+				template = KartSkinConfig.findTemplate(ctx.templatesFolder, DEFAULT_KART_ID)
 			end
-			if not template or not template:IsA("Model") then
+			if not template then
 				warn(string.format("[Lifecycle] No %s template, cannot build kart", DEFAULT_KART_ID))
 				return nil
 			end
@@ -395,8 +395,8 @@ function Lifecycle.new(ctx: Context)
 		local spawnPart: BasePart? = nil
 		local spawnCFrame: CFrame
 		if floorCFrameOverride then
-			local template = ctx.templatesFolder:FindFirstChild(kartId)
-			local halfHeight = if template and template:IsA("Model") then template:GetExtentsSize().Y / 2 else 0
+			local template = KartSkinConfig.findTemplate(ctx.templatesFolder, kartId)
+			local halfHeight = if template then template:GetExtentsSize().Y / 2 else 0
 			spawnCFrame = floorCFrameOverride + Vector3.new(0, halfHeight, 0)
 		else
 			spawnPart = claimSpawn()

@@ -11,10 +11,10 @@ local base = require(script.Parent.Default)
 
 local cfg = table.clone(base)
 cfg.Id = "Kart1"
-cfg.Name = "Kart 1"
-cfg.Description = "Kart 1."
-cfg.Icon = "🏎️"
-cfg.Rarity = "Common"
+cfg.Name = "Toy Car"
+cfg.Description = "Pocket-sized and nippy. Small enough to slip through a pile-up."
+cfg.Icon = "🚗"
+cfg.Rarity = "Rare"
 
 -- Voice: off-road ATV / dirt bike. Names resolve from the SoundLibrary; each falls
 -- back to the shared engine (see AbilityAssetManager/SoundManifest) until authored.

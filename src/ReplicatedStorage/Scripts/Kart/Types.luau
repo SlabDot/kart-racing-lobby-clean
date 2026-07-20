@@ -124,6 +124,17 @@ export type KartState = {
 	-- clean single-axis spin. Pitch = somersault (+ front / - back), Roll = barrel.
 	jumpFlipPitchDir: number?,
 	jumpFlipRollDir: number?,
+	-- Per-jump trick shape, set by a Jump SKIN_PLAY variant. nil = ChassisTilt's stock
+	-- single flip at its own duration.
+	jumpFlipTurns: number?,
+	jumpFlipTime: number?,
+	-- Extra gravity applied only while DESCENDING (Jump's Anvil): floats up, slams down.
+	fallGravityScale: number?,
+	-- Auto re-launch on touchdown (Jump's Pogo). Integrator consumes one bounce per landing,
+	-- re-launching at jumpBounceImpulse and scaling it by jumpBounceDecay for the next.
+	jumpBouncesLeft: number?,
+	jumpBounceImpulse: number?,
+	jumpBounceDecay: number?,
 	-- Drift+Nitro spin (NitroBoost fired mid-drift): cosmetic yaw pirouette while the
 	-- boost rockets you forward, scaled by drift tier. ChassisTilt spins through
 	-- driftSpinTurns; the camera stays on clean yaw. Own-kart visual.
@@ -132,7 +143,7 @@ export type KartState = {
 	driftSpinDir: number?,
 	-- One-shot cosmetic animation staged by an ability's Apply (KartAnim.stage) for
 	-- AbilityClient to relay to spectators. Driver-only scratch; cleared once relayed.
-	pendingAnim: { name: string, duration: number, turns: number?, dir: number?, axis: string? }?,
+	pendingAnim: { name: string, duration: number, turns: number?, dir: number?, axis: string?, time: number? }?,
 	-- Battering-ram window (Drift+Nitro): while os.clock() is below this the kart
 	-- shrugs off all kart-vs-kart contact and plows through. The other kart is still
 	-- bumped by this kart's boost speed on its own client. nil = off.

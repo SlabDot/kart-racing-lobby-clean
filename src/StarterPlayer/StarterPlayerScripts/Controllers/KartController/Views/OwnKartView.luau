@@ -19,6 +19,7 @@ local Kart = Shared:WaitForChild("Kart")
 local Tick = require(Kart:WaitForChild("Sim"):WaitForChild("Tick"))
 local Wallcast = require(Kart:WaitForChild("Sim"):WaitForChild("Wall"):WaitForChild("Wallcast"))
 local KartConfigs = require(Kart:WaitForChild("Config"):WaitForChild("KartConfigs"))
+local KartSkinConfig = require(ReplicatedStorage:WaitForChild("Config"):WaitForChild("KartSkinConfig"))
 local Types = require(Kart:WaitForChild("Types"))
 local MathUtil = require(Kart:WaitForChild("Util"):WaitForChild("MathUtil"))
 local SuspensionPhysics = require(Kart:WaitForChild("Sim"):WaitForChild("SuspensionPhysics"))
@@ -128,8 +129,8 @@ function OwnKartView.attach(kartModel: Model, kartId: string): Handle
 	-- (e.g. Kart5 wearing the Kart8 body), whose wheel geometry differs from the base kartId's,
 	-- so resolving off KartTemplates[kartId] sinks the kart. The replicated model's Name is the
 	-- skin's template name; fall back to kartId when it isn't a skin.
-	local templateModel = (ReplicatedStorage.KartTemplates:FindFirstChild(kartModel.Name)
-		or ReplicatedStorage.KartTemplates:FindFirstChild(kartId)) :: Model?
+	local templateModel = KartSkinConfig.findTemplate(ReplicatedStorage.KartTemplates, kartModel.Name)
+		or KartSkinConfig.findTemplate(ReplicatedStorage.KartTemplates, kartId)
 	local stats = KartConfigs.resolveForModel(kartId, templateModel or kartModel)
 	print(string.format("[OwnKartView] RIDE-HEIGHT kartId=%s modelName=%s template=%s RestingYOffset=%.3f",
 		kartId, kartModel.Name, templateModel and templateModel.Name or "nil(live model)", stats.RestingYOffset))
@@ -263,6 +264,10 @@ function OwnKartView.attach(kartModel: Model, kartId: string): Handle
 		state.velocity = 0
 		state.verticalVel = 0
 		state.airHorizontalVel = nil
+		-- A Jump skin's pending re-bounces must not survive the warp and fire on an unrelated landing.
+		state.jumpBouncesLeft = nil
+		state.jumpBounceImpulse = nil
+		state.fallGravityScale = nil
 		state.onGround = false
 		state.drift = false
 		state.driftDir = 0

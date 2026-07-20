@@ -44,6 +44,7 @@ local CONFIG = {
 	EntryHeight = 130, -- how far above the hover spot the saucer starts its eased drop-in
 	EntryTime = 0.55, -- descent duration
 	ExitTime = 0.9, -- ascent + fade-out duration
+	FlyOffTime = 2.2, -- `ExitFlyOff` looks instead: bank + wind-up, then blast off sideways
 	-- No enemy in range at cast: the saucer loiters over the caster this long, grabbing the first enemy
 	-- to wander into range; if none does, it climbs back up and vanishes.
 	HoverWaitDuration = 2.5,
@@ -65,8 +66,9 @@ local CONFIG = {
 
 	-- DRIFT-cast (cast while drifting, like Nitro's drift-nitro): instead of a saucer per kart, ONE
 	-- mothership looms high over the pack and beams up EVERYONE in a far wider radius — higher, longer.
+	SpecialScale = 1.7, -- drift-cast hull: ~85 studs across, the big one
+
 	Special = {
-		Scale = 1.7, -- ~85 studs across: the big one
 		Radius = 150,
 		MaxTargets = 8,
 		Lift = 26,
@@ -80,6 +82,83 @@ local CONFIG = {
 
 local AUTHORED_SAUCER = "Models/UFO"
 local HOVER_SOUND = "Hovering"
+
+-- Cosmetic layer. A skin may override PALETTE, PROPORTIONS and its hull MODEL — never lift, duration,
+-- radius or target count, which stay on CONFIG so the server's Effects.levitate calls can't diverge
+-- from what the client draws. Hulls all live flat in AbilityAssets/UFO/Models and a skin names the one
+-- it wants; the colours below only dress the procedural mockup if that model is missing.
+type Look = {
+	Model: string, -- asset path of the hull; a skin may ship its own instead of overriding Models/UFO
+	HullColor: Color3,
+	DomeColor: Color3,
+	BeamColor: Color3,
+	BeamWidth: number,
+	BeamTransparency: number,
+	SaucerDiameter: number,
+	HoverAbove: number,
+	MatchScale: number,
+	PreviewScale: number,
+	SpecialScale: number,
+	SpecialHoverHeight: number, -- drift-cast hover; that path uses a fixed height, not the beam reach
+	HoverScale: number, -- lifts above the authored beam reach; >1 leaves the beam short of the target
+	SpinRad: number, -- yaw rate, rad/s
+	ExitFlyOff: boolean, -- leave banked-and-blasting sideways instead of rising straight up and fading
+}
+
+local DEFAULT_LOOK: Look = {
+	Model = AUTHORED_SAUCER,
+	HullColor = CONFIG.HullColor,
+	DomeColor = CONFIG.DomeColor,
+	BeamColor = CONFIG.BeamColor,
+	BeamWidth = CONFIG.BeamWidth,
+	BeamTransparency = CONFIG.BeamTransparency,
+	SaucerDiameter = CONFIG.SaucerDiameter,
+	HoverAbove = CONFIG.HoverAbove,
+	MatchScale = CONFIG.MatchScale,
+	PreviewScale = CONFIG.PreviewScale,
+	SpecialScale = CONFIG.SpecialScale,
+	SpecialHoverHeight = CONFIG.Special.HoverHeight,
+	HoverScale = 1,
+	SpinRad = CONFIG.SpinRad,
+	ExitFlyOff = false,
+}
+
+local SKIN_LOOKS: { [string]: { [string]: any } } = {
+	-- Ships its own authored hull (75.4 studs across vs the stock saucer's 50, with its own tractor
+	-- beams reaching ~74 studs down), so the scales below are re-derived against that width rather
+	-- than inherited. The colours only dress the procedural mockup if the model ever goes missing.
+	UFO_Mothership = {
+		Model = "Models/Mothership",
+		HullColor = Color3.fromRGB(58, 52, 86),
+		DomeColor = Color3.fromRGB(226, 150, 255),
+		BeamColor = Color3.fromRGB(196, 120, 255),
+		BeamWidth = 5.2,
+		BeamTransparency = 0.42,
+		SaucerDiameter = 20,
+		HoverAbove = 30,
+		MatchScale = 2.0, -- ~151 studs wide, hovering ~190 (stock saucer: 30 wide, 37 up)
+		PreviewScale = 1.24, -- ~94 studs in the garage, hovering ~82 (stock: 25 wide, 21 up)
+		SpecialScale = 5.2, -- ~392 studs for the drift-cast: the stock mothership is 85
+		SpecialHoverHeight = 260, -- drift hover is a fixed height, so it raises on its own
+		-- Rides above the authored beams' reach. The 2x scale already doubled hover on its own; this
+		-- is the extra lift on top, and its cost is the beams stopping ~25 studs short of the kart.
+		-- Past ~1.2 that gap starts reading as broken rather than as a light column.
+		HoverScale = 1.15,
+		SpinRad = math.rad(38), -- a hull this size reads wrong spinning at the stock 120°/s
+		-- A hull this size rising straight up read as an elevator. It leaves like a ship instead.
+		ExitFlyOff = true,
+	},
+}
+
+local function lookFor(skinId: string?): Look
+	local override = if skinId then SKIN_LOOKS[skinId] else nil
+	if not override then return DEFAULT_LOOK end
+	local merged: any = table.clone(DEFAULT_LOOK)
+	for k, v in override do
+		merged[k] = v
+	end
+	return merged
+end
 
 -- Hovering plays FROM the abducted kart (parented to its body, so it's spatial and follows the lift).
 -- Managed here rather than via Assets.playSound: that helper holds the Sound for the CLIP's length
@@ -137,22 +216,22 @@ local function newPart(name: string, size: Vector3, color: Color3, transparency:
 	return p
 end
 
-local function buildSaucer(): (Model, BasePart)
+local function buildSaucer(lk: Look): (Model, BasePart)
 	local model = Instance.new("Model")
 	model.Name = "UFO_Mockup"
 
-	local d = CONFIG.SaucerDiameter
-	local hull = newPart("Hull", Vector3.new(1.4, d, d), CONFIG.HullColor, 0.1)
+	local d = lk.SaucerDiameter
+	local hull = newPart("Hull", Vector3.new(1.4, d, d), lk.HullColor, 0.1)
 	hull.Shape = Enum.PartType.Cylinder
 	hull.Parent = model
 	model.PrimaryPart = hull
 
-	local dome = newPart("Dome", Vector3.new(d * 0.5, d * 0.5, d * 0.5), CONFIG.DomeColor, 0.35)
+	local dome = newPart("Dome", Vector3.new(d * 0.5, d * 0.5, d * 0.5), lk.DomeColor, 0.35)
 	dome.Shape = Enum.PartType.Ball
 	dome.Parent = model
 
 	local light = Instance.new("PointLight")
-	light.Color = CONFIG.BeamColor
+	light.Color = lk.BeamColor
 	light.Range = 30
 	light.Brightness = 3
 	light.Parent = hull
@@ -162,8 +241,8 @@ end
 
 -- The authored saucer: real mesh hull, its own tractor Beams, and its own particle emitters (all
 -- ship Enabled). Nil when the asset is missing so callers fall back to the mockup above.
-local function loadAuthoredSaucer(scale: number, skinId: string?): Model?
-	local model = Assets.get("UFO", AUTHORED_SAUCER, skinId)
+local function loadAuthoredSaucer(scale: number, skinId: string?, lk: Look?): Model?
+	local model = Assets.get("UFO", (lk or DEFAULT_LOOK).Model, skinId)
 	if not (model and model:IsA("Model") and (model :: Model).PrimaryPart) then
 		if model then model:Destroy() end
 		return nil
@@ -200,12 +279,12 @@ end
 
 -- `upright` for the authored mesh saucer; the mockup's hull is a Cylinder built on its side, so it
 -- needs the 90° roll.
-local function poseSaucer(model: Model, pos: Vector3, spin: number, upright: boolean?)
-	local base = CFrame.new(pos) * CFrame.Angles(0, spin, 0)
+local function poseSaucer(model: Model, pos: Vector3, spin: number, upright: boolean?, lk: Look, tilt: CFrame?)
+	local base = CFrame.new(pos) * (tilt or CFrame.identity) * CFrame.Angles(0, spin, 0)
 	model:PivotTo(if upright then base else base * CFrame.Angles(0, 0, math.rad(90)))
 	local dome = model:FindFirstChild("Dome") :: BasePart?
 	if dome then
-		dome.CFrame = base * CFrame.new(0, CONFIG.SaucerDiameter * 0.18, 0)
+		dome.CFrame = base * CFrame.new(0, lk.SaucerDiameter * 0.18, 0)
 	end
 end
 
@@ -213,6 +292,48 @@ local function easeOutBack(t: number): number
 	local c1, c3 = 1.70158, 2.70158
 	local u = t - 1
 	return 1 + c3 * u * u * u + c1 * u * u
+end
+
+-- `ExitFlyOff` departure, driven by normalised exit progress `a`. The first `ChargeFrac` tilts the
+-- leading edge up into `dir` and winds the spin while the hull squats; after that it rips away along
+-- `dir` on a shallow climb. Travel is sized off the hull so the garage preview and the map-sized
+-- drift-cast both leave frame at the same apparent speed.
+local FLY_OFF = {
+	ChargeFrac = 0.3,
+	DistanceScale = 9, -- hull diameters travelled horizontally
+	RiseScale = 2.2, -- hull diameters climbed (shallow: a fly-by, not a launch)
+	SquatScale = 0.06, -- hull diameters it dips while winding up
+	Tilt = math.rad(52),
+	SpinRad = math.rad(200), -- extra yaw rate at full charge
+}
+
+-- `reach` scales the travel down for enclosed spaces (the garage showroom has walls; the map doesn't).
+local function flyOffPose(landed: Vector3, dir: Vector3, diameter: number, a: number, reach: number?): (Vector3, CFrame, number)
+	local r = reach or 1
+	local charge = math.clamp(a / FLY_OFF.ChargeFrac, 0, 1)
+	local blast = math.max(0, (a - FLY_OFF.ChargeFrac) / (1 - FLY_OFF.ChargeFrac))
+	blast = blast * blast * blast -- hangs a beat at full tilt, then rips away
+	local squat = diameter * FLY_OFF.SquatScale * charge * (1 - blast)
+	local pos = landed
+		+ dir * (diameter * FLY_OFF.DistanceScale * r * blast)
+		+ Vector3.new(0, diameter * FLY_OFF.RiseScale * r * blast - squat, 0)
+	local axis = Vector3.new(dir.Z, 0, -dir.X) -- horizontal, perpendicular to travel
+	return pos, CFrame.fromAxisAngle(axis, FLY_OFF.Tilt * charge), FLY_OFF.SpinRad * charge
+end
+
+local function hullDiameter(model: Model): number
+	local size = model:GetExtentsSize()
+	return math.max(size.X, size.Z)
+end
+
+-- The authored hulls' own tractor Beams point straight down; they read as broken hanging off a banked
+-- ship, so the departure cuts them (particles/lights stay — they sell the burn).
+local function setSaucerBeams(model: Instance, enabled: boolean)
+	for _, d in model:GetDescendants() do
+		if d:IsA("Beam") then
+			d.Enabled = enabled
+		end
+	end
 end
 
 -- Fade the whole saucer out (LocalTransparencyModifier leaves the authored transparencies intact so a
@@ -245,21 +366,22 @@ local function runSaucer(
 		scope:Clean()
 	end)
 
-	local authored = loadAuthoredSaucer(CONFIG.MatchScale, skinId)
-	local saucer: Model = authored or (buildSaucer())
+	local lk = lookFor(skinId)
+	local authored = loadAuthoredSaucer(lk.MatchScale, skinId, lk)
+	local saucer: Model = authored or (buildSaucer(lk))
 	saucer.Parent = MatchScene.localVfxParent()
 	scope:Add(saucer)
 
-	local hover = if authored then beamReach(saucer) else CONFIG.HoverAbove
+	local hover = if authored then beamReach(saucer) * lk.HoverScale else lk.HoverAbove * lk.HoverScale
 
 	-- The mockup has no beams of its own — give it the procedural beam + ring the original used.
 	local beam: BasePart? = nil
 	local ring: BasePart? = nil
 	if not authored then
-		beam = newPart("Beam", Vector3.new(CONFIG.BeamWidth, CONFIG.BeamWidth, 1), CONFIG.BeamColor, CONFIG.BeamTransparency)
+		beam = newPart("Beam", Vector3.new(lk.BeamWidth, lk.BeamWidth, 1), lk.BeamColor, lk.BeamTransparency)
 		beam.Parent = MatchScene.localVfxParent()
 		scope:Add(beam)
-		ring = newPart("Ring", Vector3.new(0.4, CONFIG.BeamWidth * 2.4, CONFIG.BeamWidth * 2.4), CONFIG.BeamColor, 0.3)
+		ring = newPart("Ring", Vector3.new(0.4, lk.BeamWidth * 2.4, lk.BeamWidth * 2.4), lk.BeamColor, 0.3)
 		ring.Shape = Enum.PartType.Cylinder
 		ring.Parent = MatchScene.localVfxParent()
 		scope:Add(ring)
@@ -272,10 +394,19 @@ local function runSaucer(
 	local engagedAt: number? = nil
 	local exitStart: number? = nil
 
+	local flyOff = lk.ExitFlyOff == true
+	local exitDur = if flyOff then CONFIG.FlyOffTime else CONFIG.ExitTime
+	local diameter = hullDiameter(saucer)
+	-- Captured on the first exit frame: the fly-off needs a FIXED departure point, and until then the
+	-- hull is still tracking a moving victim.
+	local exitFrom: Vector3? = nil
+	local exitDir = Vector3.new(0, 0, 1)
+	local beamsCut = false
+
 	-- Arrival flash once the drop-in lands.
 	task.delay(CONFIG.EntryTime, function()
 		if scope.dead then return end
-		VFX.burstSphere(pos, CONFIG.BeamColor, 2, 10, 0.5)
+		VFX.burstSphere(pos, lk.BeamColor, 2, 10, 0.5)
 	end)
 
 	scope:Connect(RunService.Heartbeat, function(dt: number)
@@ -285,7 +416,7 @@ local function runSaucer(
 		end
 		local now = os.clock()
 		local el = now - t0
-		spin += CONFIG.SpinRad * dt
+		spin += lk.SpinRad * dt
 
 		local center = centerGetter()
 		if center and not engagedAt then
@@ -299,17 +430,36 @@ local function runSaucer(
 			end
 		end
 
+		local tilt: CFrame? = nil
 		local searching = center == nil
 		local aim = center or loiterGetter()
 		local hoverH = hover + (if searching then CONFIG.LoiterHoverBonus else 0)
 		local landed = aim + Vector3.new(0, hoverH, 0)
 
 		if exitStart then
-			local a = math.clamp((now - (exitStart :: number)) / CONFIG.ExitTime, 0, 1)
-			pos = pos:Lerp(landed + Vector3.new(0, CONFIG.EntryHeight, 0), 0.12)
-			setSaucerFade(saucer, a)
-			if beam then beam.Transparency = CONFIG.BeamTransparency + (1 - CONFIG.BeamTransparency) * a end
-			if ring then ring.Transparency = 0.3 + 0.7 * a end
+			local a = math.clamp((now - (exitStart :: number)) / exitDur, 0, 1)
+			local beamFade = a
+			if flyOff then
+				if not exitFrom then
+					exitFrom = pos
+					local flat = Vector3.new(pos.X, 0, pos.Z)
+					exitDir = if flat.Magnitude > 1 then flat.Unit else Vector3.new(0, 0, 1)
+				end
+				local sr
+				pos, tilt, sr = flyOffPose(exitFrom :: Vector3, exitDir, diameter, a)
+				spin += sr * dt
+				if not beamsCut and a >= FLY_OFF.ChargeFrac then
+					beamsCut = true
+					setSaucerBeams(saucer, false)
+				end
+				beamFade = math.clamp(a / FLY_OFF.ChargeFrac, 0, 1) -- beams retract over the wind-up
+				setSaucerFade(saucer, math.max(0, (a - 0.8) / 0.2))
+			else
+				pos = pos:Lerp(landed + Vector3.new(0, CONFIG.EntryHeight, 0), 0.12)
+				setSaucerFade(saucer, a)
+			end
+			if beam then beam.Transparency = lk.BeamTransparency + (1 - lk.BeamTransparency) * beamFade end
+			if ring then ring.Transparency = 0.3 + 0.7 * beamFade end
 			if a >= 1 then
 				scope:Clean()
 				return
@@ -321,16 +471,16 @@ local function runSaucer(
 			pos = pos:Lerp(landed, CONFIG.MoveAlpha)
 		end
 
-		poseSaucer(saucer, pos, spin, authored ~= nil)
+		poseSaucer(saucer, pos, spin, authored ~= nil, lk, tilt)
 
 		if beam and ring then
 			if center then
 				local len = math.max(0.2, (pos - center).Magnitude)
-				beam.Size = Vector3.new(CONFIG.BeamWidth, CONFIG.BeamWidth, len)
+				beam.Size = Vector3.new(lk.BeamWidth, lk.BeamWidth, len)
 				beam.CFrame = CFrame.lookAt((pos + center) * 0.5, center)
 				ring.CFrame = CFrame.new(center) * CFrame.Angles(0, 0, math.rad(90))
 				if not exitStart then
-					beam.Transparency = CONFIG.BeamTransparency
+					beam.Transparency = lk.BeamTransparency
 					ring.Transparency = 0.3
 				end
 			else
@@ -356,20 +506,21 @@ local function runMothership(
 		scope:Clean()
 	end)
 	local sp = CONFIG.Special
+	local lk = lookFor(skinId)
 
-	local authored = loadAuthoredSaucer(sp.Scale, skinId)
-	local saucer: Model = authored or (buildSaucer())
+	local authored = loadAuthoredSaucer(lk.SpecialScale, skinId, lk)
+	local saucer: Model = authored or (buildSaucer(lk))
 	saucer.Parent = MatchScene.localVfxParent()
 	scope:Add(saucer)
 
 	local beams: { BasePart } = {}
 	local rings: { BasePart } = {}
 	for i = 1, #targetKarts do
-		local beam = newPart("MBeam" .. i, Vector3.new(CONFIG.BeamWidth, CONFIG.BeamWidth, 1), CONFIG.BeamColor, CONFIG.BeamTransparency)
+		local beam = newPart("MBeam" .. i, Vector3.new(lk.BeamWidth, lk.BeamWidth, 1), lk.BeamColor, lk.BeamTransparency)
 		beam.Parent = MatchScene.localVfxParent()
 		scope:Add(beam)
 		beams[i] = beam
-		local ring = newPart("MRing" .. i, Vector3.new(0.4, CONFIG.BeamWidth * 2.4, CONFIG.BeamWidth * 2.4), CONFIG.BeamColor, 0.3)
+		local ring = newPart("MRing" .. i, Vector3.new(0.4, lk.BeamWidth * 2.4, lk.BeamWidth * 2.4), lk.BeamColor, 0.3)
 		ring.Shape = Enum.PartType.Cylinder
 		ring.Parent = MatchScene.localVfxParent()
 		scope:Add(ring)
@@ -377,15 +528,24 @@ local function runMothership(
 	end
 
 	-- World-locked hover point: constant for the whole cast, so the ship holds its spot in the world.
-	local landed = anchor + Vector3.new(0, sp.HoverHeight, 0)
+	local landed = anchor + Vector3.new(0, lk.SpecialHoverHeight, 0)
 	local pos = landed + Vector3.new(0, sp.EntryHeight, 0)
 	local spin = 0
 	local t0 = os.clock()
 	local exitStart: number? = nil
 
+	-- Departure heading, derived from the anchor so every client sends it the same way: radially out
+	-- from the world origin, which on a map built around the origin points away from the track.
+	local flyOff = lk.ExitFlyOff == true
+	local exitDur = if flyOff then CONFIG.FlyOffTime else CONFIG.ExitTime
+	local flat = Vector3.new(anchor.X, 0, anchor.Z)
+	local exitDir = if flat.Magnitude > 1 then flat.Unit else Vector3.new(0, 0, 1)
+	local diameter = hullDiameter(saucer)
+	local beamsCut = false
+
 	task.delay(sp.EntryTime, function()
 		if not scope.dead then
-			VFX.burstSphere(landed, CONFIG.BeamColor, 3, 16, 0.7)
+			VFX.burstSphere(landed, lk.BeamColor, 3, 16, 0.7)
 		end
 	end)
 
@@ -396,18 +556,34 @@ local function runMothership(
 		end
 		local now = os.clock()
 		local el = now - t0
-		spin += CONFIG.SpinRad * 0.7 * dt -- the big hull turns slower
+		spin += lk.SpinRad * 0.7 * dt -- the big hull turns slower
 
 		if not exitStart and el >= sp.EntryTime + sp.LevitateDuration then
 			exitStart = now
 		end
 
-		local fade = 0
+		local fade = 0 -- the tractor beams' fade; the hull's is separate under ExitFlyOff
+		local tilt: CFrame? = nil
 		if exitStart then
-			fade = math.clamp((now - (exitStart :: number)) / CONFIG.ExitTime, 0, 1)
-			pos = pos:Lerp(landed + Vector3.new(0, sp.EntryHeight, 0), 0.1)
-			setSaucerFade(saucer, fade)
-			if fade >= 1 then
+			local a = math.clamp((now - (exitStart :: number)) / exitDur, 0, 1)
+			if flyOff then
+				local sr
+				pos, tilt, sr = flyOffPose(landed, exitDir, diameter, a)
+				spin += sr * dt
+				if not beamsCut and a >= FLY_OFF.ChargeFrac then
+					beamsCut = true
+					setSaucerBeams(saucer, false)
+				end
+				fade = math.clamp(a / FLY_OFF.ChargeFrac, 0, 1) -- beams retract over the wind-up
+				-- The hull stays solid through the blast and only dissolves once it's far out; fading it
+				-- from the start would hide the departure it exists to show.
+				setSaucerFade(saucer, math.max(0, (a - 0.8) / 0.2))
+			else
+				fade = a
+				pos = pos:Lerp(landed + Vector3.new(0, sp.EntryHeight, 0), 0.1)
+				setSaucerFade(saucer, fade)
+			end
+			if a >= 1 then
 				scope:Clean()
 				return
 			end
@@ -417,7 +593,7 @@ local function runMothership(
 		else
 			pos = landed -- world-locked hold: the hull stays put, it does NOT drift toward the player
 		end
-		poseSaucer(saucer, pos, spin, authored ~= nil)
+		poseSaucer(saucer, pos, spin, authored ~= nil, lk, tilt)
 
 		for i, kart in targetKarts do
 			local beam, ring = beams[i], rings[i]
@@ -425,9 +601,9 @@ local function runMothership(
 			local tp = if kart.Parent and Karts.getBody(kart) then Karts.getPos(kart) else nil
 			if tp then
 				local len = math.max(0.2, (pos - tp).Magnitude)
-				beam.Size = Vector3.new(CONFIG.BeamWidth, CONFIG.BeamWidth, len)
+				beam.Size = Vector3.new(lk.BeamWidth, lk.BeamWidth, len)
 				beam.CFrame = CFrame.lookAt((pos + tp) * 0.5, tp)
-				beam.Transparency = CONFIG.BeamTransparency + (1 - CONFIG.BeamTransparency) * fade
+				beam.Transparency = lk.BeamTransparency + (1 - lk.BeamTransparency) * fade
 				ring.CFrame = CFrame.new(tp) * CFrame.Angles(0, 0, math.rad(90))
 				ring.Transparency = 0.3 + 0.7 * fade
 			else
@@ -537,6 +713,7 @@ return {
 		local actBody = Karts.getBody(activator)
 		if not actBody then return end
 		local skinId = Karts.getSkin(activator, "UFO")
+		local exitTime = if lookFor(skinId).ExitFlyOff then CONFIG.FlyOffTime else CONFIG.ExitTime
 
 		local scope = Scope.new()
 		local function casterPos(): Vector3
@@ -589,7 +766,7 @@ return {
 				anchor = casterPos() + fwd * sp.FrontOffset
 			end
 			runMothership(scope, skinId, anchor, targetKarts)
-			scope:CleanAfter(sp.EntryTime + sp.LevitateDuration + CONFIG.ExitTime + CONFIG.VisualLinger + 0.5)
+			scope:CleanAfter(sp.EntryTime + sp.LevitateDuration + exitTime + CONFIG.VisualLinger + 0.5)
 			return
 		end
 
@@ -613,7 +790,7 @@ return {
 					return castPos
 				end, CONFIG.LevitateDuration, 0)
 			end
-			scope:CleanAfter(CONFIG.EntryTime + CONFIG.LevitateDuration + CONFIG.ExitTime + CONFIG.VisualLinger + 0.5)
+			scope:CleanAfter(CONFIG.EntryTime + CONFIG.LevitateDuration + exitTime + CONFIG.VisualLinger + 0.5)
 		else
 			-- Nobody near: one saucer drops in over the caster and loiters, locking onto the first enemy
 			-- to enter range; if none does, it climbs back out and vanishes.
@@ -640,7 +817,7 @@ return {
 				return nil
 			end
 			runSaucer(scope, skinId, scan, casterPos, CONFIG.LevitateDuration, CONFIG.HoverWaitDuration)
-			scope:CleanAfter(CONFIG.EntryTime + CONFIG.HoverWaitDuration + CONFIG.LevitateDuration + CONFIG.ExitTime + CONFIG.VisualLinger + 0.5)
+			scope:CleanAfter(CONFIG.EntryTime + CONFIG.HoverWaitDuration + CONFIG.LevitateDuration + exitTime + CONFIG.VisualLinger + 0.5)
 		end
 	end,
 
@@ -656,26 +833,27 @@ return {
 
 		local scope = Scope.new()
 		local skinId = Karts.getSkin(kart, "UFO")
-		local authored = loadAuthoredSaucer(CONFIG.PreviewScale, skinId)
-		local saucer: Model = authored or buildSaucer()
+		local lk = lookFor(skinId)
+		local authored = loadAuthoredSaucer(lk.PreviewScale, skinId, lk)
+		local saucer: Model = authored or buildSaucer(lk)
 
 		-- Hover off the authored beams' reach; the mockup has no beams of its own, so it keeps the
 		-- procedural beam + ring.
 		local hover, beam, ring
 		if authored then
-			hover = beamReach(saucer) * CONFIG.PreviewHoverScale
+			hover = beamReach(saucer) * CONFIG.PreviewHoverScale * lk.HoverScale
 		else
-			hover = CONFIG.HoverAbove
-			beam = newPart("Beam", Vector3.new(CONFIG.BeamWidth, CONFIG.BeamWidth, 1), CONFIG.BeamColor, CONFIG.BeamTransparency)
+			hover = lk.HoverAbove
+			beam = newPart("Beam", Vector3.new(lk.BeamWidth, lk.BeamWidth, 1), lk.BeamColor, lk.BeamTransparency)
 			beam.Parent = MatchScene.localVfxParent()
-			ring = newPart("Ring", Vector3.new(0.4, CONFIG.BeamWidth * 2.4, CONFIG.BeamWidth * 2.4), CONFIG.BeamColor, 0.3)
+			ring = newPart("Ring", Vector3.new(0.4, lk.BeamWidth * 2.4, lk.BeamWidth * 2.4), lk.BeamColor, 0.3)
 			ring.Shape = Enum.PartType.Cylinder
 			ring.Parent = MatchScene.localVfxParent()
 			scope:Add(beam)
 			scope:Add(ring)
 			CollectionService:AddTag(beam, "AbilityPreviewFX")
 			CollectionService:AddTag(ring, "AbilityPreviewFX")
-			VFX.burstSphere(body.Position + Vector3.new(0, hover, 0), CONFIG.BeamColor, 2, 10, 0.5)
+			VFX.burstSphere(body.Position + Vector3.new(0, hover, 0), lk.BeamColor, 2, 10, 0.5)
 		end
 		saucer.Parent = MatchScene.localVfxParent()
 		scope:Add(saucer)
@@ -685,7 +863,19 @@ return {
 		local ufoPos = body.Position + Vector3.new(0, hover, 0)
 		local spin = 0
 		local t0 = os.clock()
-		local hoverSound = playHover(body, PREVIEW_LIFE, CONFIG.HoverVolume, skinId)
+
+		-- ExitFlyOff skins don't just vanish at the end of the clip: as the kart is set back down the
+		-- hull banks and blasts out ACROSS the frame. Lateral, not along the kart's forward axis — the
+		-- preview is framed head-on (HOLD_FACING), so forward would fly it straight at the camera.
+		local flyOff = lk.ExitFlyOff == true
+		local departAt = PREVIEW_LIFE - FALL
+		local diameter = hullDiameter(saucer)
+		local look = body.CFrame.LookVector
+		local exitDir = Vector3.new(look.X, 0, look.Z)
+		exitDir = if exitDir.Magnitude > 1e-3 then exitDir.Unit else Vector3.new(1, 0, 0)
+		local beamsCut = false
+		local clipLife = if flyOff then departAt + CONFIG.FlyOffTime else PREVIEW_LIFE
+		local hoverSound = playHover(body, clipLife, CONFIG.HoverVolume, skinId)
 		if hoverSound then
 			-- Still parented to the kart (so it rides the lift), but full-volume well past wherever the
 			-- garage camera sits — the preview must always be audible, however far out the showroom is.
@@ -697,15 +887,42 @@ return {
 				scope:Clean() -- the next preview's tag-wipe took our parts
 				return
 			end
-			spin += CONFIG.SpinRad * dt
-			-- Eased drop-in from PreviewEntryHeight above the park spot, settling with a slight overshoot.
-			local a = easeOutBack(math.clamp((os.clock() - t0) / CONFIG.EntryTime, 0, 1))
-			local posNow = ufoPos + Vector3.new(0, CONFIG.PreviewEntryHeight * (1 - a), 0)
-			poseSaucer(saucer, posNow, spin, authored ~= nil)
+			spin += lk.SpinRad * dt
+			local el = os.clock() - t0
+			local posNow: Vector3
+			local tilt: CFrame? = nil
+			if flyOff and el > departAt then
+				local e = math.clamp((el - departAt) / CONFIG.FlyOffTime, 0, 1)
+				local sr
+				-- Short travel: the garage showroom has walls, and the camera pans after it — at full
+				-- reach it clears the frame before the pan has started.
+				posNow, tilt, sr = flyOffPose(ufoPos, exitDir, diameter, e, 0.32)
+				spin += sr * dt
+				if not beamsCut and e >= FLY_OFF.ChargeFrac then
+					beamsCut = true
+					setSaucerBeams(saucer, false)
+				end
+				setSaucerFade(saucer, math.max(0, (e - 0.8) / 0.2))
+				-- Hand the hull's real position to the camera: the garage shot is camera-LOCAL and has no
+				-- way to know where the ship went, so a hand-timed pan just swings at empty sky. Released
+				-- before the end, not on the last frame — the camera needs room to ease off the track
+				-- while the hull is still fading, or the return reads as a cut.
+				kit.aim(if e < 0.7 then posNow else nil)
+			else
+				-- Eased drop-in from PreviewEntryHeight above the park spot, settling with a slight overshoot.
+				local a = easeOutBack(math.clamp(el / CONFIG.EntryTime, 0, 1))
+				posNow = ufoPos + Vector3.new(0, CONFIG.PreviewEntryHeight * (1 - a), 0)
+			end
+			poseSaucer(saucer, posNow, spin, authored ~= nil, lk, tilt)
 			if not (beam and ring) then return end
+			if tilt then
+				beam.Transparency = 1
+				ring.Transparency = 1
+				return
+			end
 			local c = body.Position
 			local len = math.max(0.2, (posNow - c).Magnitude)
-			beam.Size = Vector3.new(CONFIG.BeamWidth, CONFIG.BeamWidth, len)
+			beam.Size = Vector3.new(lk.BeamWidth, lk.BeamWidth, len)
 			beam.CFrame = CFrame.lookAt((posNow + c) * 0.5, c)
 			ring.CFrame = CFrame.new(c) * CFrame.Angles(0, 0, math.rad(90))
 		end)
@@ -726,6 +943,9 @@ return {
 				* CFrame.Angles(0, math.rad(45) * el * t, math.rad(7) * math.sin(el * 3) * t)
 		end)
 
-		scope:CleanAfter(PREVIEW_LIFE)
+		scope:Add(function()
+			kit.aim(nil)
+		end)
+		scope:CleanAfter(clipLife)
 	end,
 }

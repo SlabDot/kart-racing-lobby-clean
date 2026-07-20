@@ -82,6 +82,10 @@ function KartUnstuck.resetKartAt(inst: KartLike, position: Vector3, groundNormal
 	state.verticalVel = 0
 	state.airHorizontalVel = nil
 	state.justLeftGround = false
+	-- A Jump skin's pending re-bounces must not survive a warp and fire on an unrelated landing.
+	state.jumpBouncesLeft = nil
+	state.jumpBounceImpulse = nil
+	state.fallGravityScale = nil
 	state.lastGroundNormal = groundNormal or Vector3.yAxis
 	state.bounceStunTicksRemaining = 0
 	state.sustainTimer = 0

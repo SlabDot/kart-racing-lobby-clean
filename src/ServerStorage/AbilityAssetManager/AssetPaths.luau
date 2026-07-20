@@ -48,6 +48,11 @@ function AssetPaths.idFolder(id: string): Instance?
 	return root:FindFirstChild(id)
 end
 
+-- AbilityAssets/<id>/Skins/<skinId>, or nil if any hop is absent.
+function AssetPaths.skinFolder(id: string, skinId: string): Instance?
+	return resolvePathArray(AssetPaths.idFolder(id), { "Skins", skinId })
+end
+
 -- Walk a "Cat/Name" or "Cat/Sub/Name" path (split on "/") from `start`, nil-safe.
 function AssetPaths.resolveLeaf(start: Instance?, path: string): Instance?
 	local cur = start

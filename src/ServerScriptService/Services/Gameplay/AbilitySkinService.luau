@@ -65,6 +65,32 @@ function AbilitySkinService.GrantAbilitySkin(player: Player, skinId: string): bo
 	return true
 end
 
+-- Testing crutch (mirrors AbilityService's own top-up, same AbilityDevMode flag): without this
+-- OwnedAbilitySkins never fills, so EVERY ability skin sits locked in the garage — the skins tab
+-- refuses to sell them and nothing else grants them. Only adds ids, never strips purchases.
+local function grantAllForTesting(player: Player)
+	if workspace:GetAttribute("AbilityDevMode") ~= true then
+		return
+	end
+	if not DataService:GetProfile(player) then
+		return
+	end
+	local owned = DataService:Get(player, "OwnedAbilitySkins")
+	local list = if type(owned) == "table" then table.clone(owned) else {}
+	local added = false
+	for _, skins in AbilitySkinConfig.Skins do
+		for _, skin in skins do
+			if not AbilitySkinService.ownsAbilitySkin(player, skin.Id) and not table.find(list, skin.Id) then
+				table.insert(list, skin.Id)
+				added = true
+			end
+		end
+	end
+	if added then
+		DataService:Set(player, "OwnedAbilitySkins", list)
+	end
+end
+
 function AbilitySkinService.equipAbilitySkin(player: Player, abilityId: string, skinId: string)
 	if not DataService:GetProfile(player) then
 		return reply(player, "equipAbilitySkin", false, skinId, "no-profile")
@@ -97,6 +123,12 @@ function AbilitySkinService:Init()
 end
 
 function AbilitySkinService:Start()
+	DataService.ProfileLoaded:Connect(grantAllForTesting)
+	-- Catch-up: profiles that finished loading before this service started.
+	for _, player in game:GetService("Players"):GetPlayers() do
+		grantAllForTesting(player)
+	end
+
 	Network.OnServerEvent("AbilitySkinEquipRequest"):Connect(function(player, abilityId, skinId)
 		if type(abilityId) == "string" and type(skinId) == "string" then
 			AbilitySkinService.equipAbilitySkin(player, abilityId, skinId)

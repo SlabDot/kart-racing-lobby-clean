@@ -112,6 +112,11 @@ function AirborneStep.run(state, input, surface, stats, dt, world, ctx): boolean
 	state.yaw = state.yaw - yawRate * dt
 
 	local gravMul = state.gravityScale or 1
+	-- Descent-only extra weight (Jump's Anvil skin): floats up, then drops like a brick. Gated on
+	-- verticalVel so the rise keeps whatever gravity it launched with.
+	if state.fallGravityScale and (state.verticalVel or 0) <= 0 then
+		gravMul = gravMul * state.fallGravityScale
+	end
 	-- Wall-ride cuts gravity so a cling glides instead of plummeting. Sticky:
 	-- applied BEFORE this tick's sweep re-confirms the wall, so the glide is
 	-- already in effect on the tick we re-touch.

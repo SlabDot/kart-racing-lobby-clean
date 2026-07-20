@@ -26,6 +26,11 @@ local SLIME_GREEN = CONFIG.SlimeGreen
 local SLIME_DARK = CONFIG.SlimeDark
 local SLIME_IMAGE = CONFIG.SlimeImage
 local TOKEN_ATTR = "SlimeThrow_Token"
+-- Garage preview beats. WINDUP lets the camera finish pulling back before the throw; SPLAT_DUR is
+-- the lens-splat length, kept under the preview's HOLD_FACING (2.4s) so the HUD isn't handed back
+-- while slime is still on screen.
+local PREVIEW_WINDUP = 0.3
+local PREVIEW_SPLAT_DUR = 1.5
 
 local function nextToken(model: Model): number
 	local cur = model:GetAttribute(TOKEN_ATTR)
@@ -77,14 +82,14 @@ end
 
 -- Victim POV: the slime splats onto the "lens" (big impact blob pops in), a green wash
 -- covers the screen, and gobs of slime ooze down and off the bottom — all fading out over
--- the slow duration so vision clears as the slow wears off. Local victim only.
-local function drawVictimOverlay(targetUserId: number)
+-- `dur` so vision clears as the slow wears off. `dur` is a parameter (not CONFIG) so the garage
+-- preview can run a shorter version than the in-race slow without duplicating the visual.
+local function drawSlimeOverlay(dur: number)
 	local lp = Players.LocalPlayer
-	if not lp or lp.UserId ~= targetUserId then return end
+	if not lp then return end
 	local pg = lp:FindFirstChildOfClass("PlayerGui")
 	if not pg then return end
 
-	local dur = CONFIG.OverlayDuration
 	local rng = Random.new()
 
 	local gui = Instance.new("ScreenGui")
@@ -153,6 +158,13 @@ local function drawVictimOverlay(targetUserId: number)
 	Debris:AddItem(gui, dur + 0.4)
 end
 
+-- Only the racer who actually got hit sees it.
+local function drawVictimOverlay(targetUserId: number)
+	local lp = Players.LocalPlayer
+	if not lp or lp.UserId ~= targetUserId then return end
+	drawSlimeOverlay(CONFIG.OverlayDuration)
+end
+
 return Runtime.compile({
 	Id = "SlimeThrow",
 	Name = "Slime Throw",
@@ -217,13 +229,35 @@ return Runtime.compile({
 		end
 	end,
 
+	-- Mirror the real cast: the authored Slime Start rig at the throw, a gob arcing at the viewer,
+	-- then the Slime Squirt impact rig where it lands, with both sounds. The old preview used a bare
+	-- neon ball + generic burst/ring (none of the authored VFX, no audio) and finished by tinting the
+	-- KART green — which read as the thrower sliming itself rather than its target.
 	Preview = function(kart, kit, ctx)
-		kit.projectile(SLIME_GREEN, { size = Vector3.new(1.8, 1.8, 1.8), boom = 6, dist = 38, dur = 0.55 })
-		task.delay(0.55, function()
-			kit.tint(SLIME_GREEN, Enum.Material.SmoothPlastic, 2.5)
-			kit.flash(SLIME_GREEN, 0.5)
-			kit.burst(SLIME_GREEN, 16, { up = 3 })
-			kit.ring(SLIME_DARK, 0.5, 7, 0.5)
+		-- Wait out the camera's pull-back (CAMERA.SlimeThrow) before throwing: PreviewKit clamps a
+		-- camera-aimed shot against the lens position AT LAUNCH, so throwing first would size the
+		-- arc to the old, closer camera and the gob would land short.
+		task.delay(PREVIEW_WINDUP, function()
+			kit.sound("Throw", 0.7)
+			kit.vfx("Slime Start", "front", 0.7)
+			-- dist is deliberately long: the clamp lands it in FRONT of the lens at any camera
+			-- distance, so it reads as "thrown at you" instead of sailing past.
+			local dest, flight = kit.projectile(SLIME_GREEN, {
+				size = Vector3.new(1.8, 1.8, 1.8),
+				dist = 38,
+				dur = 0.55,
+				boom = 0, -- the authored Squirt below IS the impact
+			})
+			task.delay(flight, function()
+				if not kit.vfxAt("Slime Squirt", CFrame.new(dest), 1.4) then
+					kit.burst(SLIME_GREEN, 16, { up = 3 })
+					kit.ring(SLIME_DARK, 0.5, 7, 0.5)
+				end
+				kit.sound("Splat", 0.85)
+				-- The payoff: the same lens splat a real victim gets. Shorter than the in-race 3s
+				-- so it clears before the preview ends and hands the garage HUD back.
+				drawSlimeOverlay(PREVIEW_SPLAT_DUR)
+			end)
 		end)
 	end,
 })

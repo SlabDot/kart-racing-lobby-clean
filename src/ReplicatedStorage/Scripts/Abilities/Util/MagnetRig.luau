@@ -95,8 +95,35 @@ MagnetRig.CONFIG = CONFIG
 
 -- World CFrame to weld the magnet onto the kart. FrontMount wins, body-local is fallback.
 -- Mount axes: forward +X, up +Y, right +Z.
-local function magnetMountCFrame(kart: Model, body: BasePart): CFrame
-	local rot = CFrame.Angles(CONFIG.MagnetPitchRadians, CONFIG.MagnetYawRadians, CONFIG.MagnetRollRadians)
+-- Placement read off the magnet model itself, so a skin whose art is authored on different axes
+-- carries its own correction rather than this module learning skin ids (same idea as BalloonRig's
+-- propPlacement). Missing = CONFIG, which is tuned for the DEFAULT magnet mesh — that one needs
+-- pitch 90 / yaw 180 and sits 4 studs out front as a held prop. Art that reads as a FIELD around the
+-- kart wants none of that: no correction, centred on the body.
+local function magnetPlacement(clone: Instance?)
+	local function num(name: string, fallback: number): number
+		local v = clone and clone:GetAttribute(name)
+		return if typeof(v) == "number" then v else fallback
+	end
+	return {
+		pitch = math.rad(num("MountPitch", math.deg(CONFIG.MagnetPitchRadians))),
+		yaw = math.rad(num("MountYaw", math.deg(CONFIG.MagnetYawRadians))),
+		roll = math.rad(num("MountRoll", math.deg(CONFIG.MagnetRollRadians))),
+		-- Fallback-branch placement (kart has no mount attachment).
+		forward = num("MountForward", CONFIG.MagnetForwardStuds),
+		height = num("MountHeight", CONFIG.MagnetHeightStuds),
+		side = num("MountSide", CONFIG.MagnetSideStuds),
+		-- Mount-branch placement, along the ATTACHMENT's own axes. Every kart ships a FrontMount, so
+		-- this is the branch that actually runs -- the trio above almost never does. Both are exposed
+		-- or a skin can only steer the path it never takes.
+		offForward = num("MountOffsetForward", CONFIG.MountOffsetForwardStuds),
+		offUp = num("MountOffsetUp", CONFIG.MountOffsetUpStuds),
+		offRight = num("MountOffsetRight", CONFIG.MountOffsetRightStuds),
+	}
+end
+
+local function magnetMountCFrame(kart: Model, body: BasePart, o): CFrame
+	local rot = CFrame.Angles(o.pitch, o.yaw, o.roll)
 	local mount = Karts.getMount(kart, "Magnetizer")
 	local baseCF, fwd, up, right
 	if mount then
@@ -105,15 +132,13 @@ local function magnetMountCFrame(kart: Model, body: BasePart): CFrame
 		fwd, up, right = mcf.RightVector, mcf.UpVector, mcf.ZVector
 	else
 		local cf = Karts.getCFrame(kart) or body.CFrame
-		baseCF = cf
-			* CFrame.new(CONFIG.MagnetSideStuds, CONFIG.MagnetHeightStuds, -CONFIG.MagnetForwardStuds)
-			* rot
+		baseCF = cf * CFrame.new(o.side, o.height, -o.forward) * rot
 		fwd, up, right = -cf.RightVector, cf.UpVector, cf.LookVector
 	end
 	return baseCF
-		+ fwd * CONFIG.MountOffsetForwardStuds
-		+ up * CONFIG.MountOffsetUpStuds
-		+ right * CONFIG.MountOffsetRightStuds
+		+ fwd * o.offForward
+		+ up * o.offUp
+		+ right * o.offRight
 end
 
 function MagnetRig.canActivate(ownerId: number): (boolean, string?)
@@ -234,11 +259,13 @@ function MagnetRig.onActivated(ownerId: number, _abilityId: string, _kartModel: 
 		local endBeamInst: Instance? = nil
 
 		local assetMagnet = Assets.get("Magnetizer", "Models/Magnet", skin)
+		-- Resolved from the asset so a skin can override the default prop's axis correction + offset.
+		local place = magnetPlacement(assetMagnet)
 		if assetMagnet then
 			endBeamInst = assetMagnet:FindFirstChild("EndBeam", true)
 			if assetMagnet:IsA("BasePart") then
 				nonCollidable(assetMagnet)
-				assetMagnet.CFrame = magnetMountCFrame(activator, body)
+				assetMagnet.CFrame = magnetMountCFrame(activator, body, place)
 				weldTo(body, assetMagnet)
 				assetMagnet.Parent = activator
 				tagAsProbe(assetMagnet)
@@ -253,7 +280,7 @@ function MagnetRig.onActivated(ownerId: number, _abilityId: string, _kartModel: 
 					if prim then assetMagnet.PrimaryPart = prim end
 				end
 				if prim then
-					assetMagnet:PivotTo(magnetMountCFrame(activator, body))
+					assetMagnet:PivotTo(magnetMountCFrame(activator, body, place))
 					for _, d in assetMagnet:GetDescendants() do
 						if d:IsA("BasePart") then
 							nonCollidable(d)
@@ -286,7 +313,7 @@ function MagnetRig.onActivated(ownerId: number, _abilityId: string, _kartModel: 
 			magnet.Material = Enum.Material.Neon
 			magnet.Color = CONFIG.MagnetColor
 			nonCollidable(magnet)
-			magnet.CFrame = magnetMountCFrame(activator, body)
+			magnet.CFrame = magnetMountCFrame(activator, body, place)
 			weldTo(body, magnet)
 			magnet.Parent = activator
 			tagAsProbe(magnet)

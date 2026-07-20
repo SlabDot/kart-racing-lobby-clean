@@ -26,24 +26,23 @@ local Defaults = {
 local Maps = {
 	Desert = {
 		DisplayName = "Desert",
-		ImageId = "",
+		ImageId = "rbxassetid://80869904062340",
 		MinLapTime = 10,
 	},
 	Studs = {
 		DisplayName = "Studs",
-		ImageId = "",
+		ImageId = "rbxassetid://109026811435712",
 		LightingPreset = "Studs",
 		MinLapTime = 10,
 	},
 	Underwater = {
 		DisplayName = "Underwater",
-		ImageId = "",
+		ImageId = "rbxassetid://99591044433061",
 		MinLapTime = 10,
 	},
-	-- Key must stay "NewMap" (matches the Assets.Maps.NewMap folder). Rename DisplayName freely.
-	NewMap = {
-		DisplayName = "Coral Reef",
-		ImageId = "",
+	Forest = {
+		DisplayName = "Forest",
+		ImageId = "rbxassetid://125160481019541",
 		MinLapTime = 10,
 	},
 }

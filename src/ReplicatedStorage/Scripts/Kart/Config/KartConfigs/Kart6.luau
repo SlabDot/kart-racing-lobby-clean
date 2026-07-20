@@ -11,10 +11,10 @@ local base = require(script.Parent.Default)
 
 local cfg = table.clone(base)
 cfg.Id = "Kart6"
-cfg.Name = "Kart 6"
-cfg.Description = "Kart 6."
-cfg.Icon = "🛻"
-cfg.Rarity = "Common"
+cfg.Name = "Super Car"
+cfg.Description = "Obscene top end. Punishes anyone who lifts mid-corner."
+cfg.Icon = "🚘"
+cfg.Rarity = "Legendary"
 
 -- Voice: high-strung Formula race car. Falls back to the shared engine until authored.
 cfg.Sounds = {

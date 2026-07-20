@@ -66,6 +66,7 @@ local Cfg = require(script.Parent:WaitForChild("KartShowcaseConfig"))
 local GarageCamera = require(script.Parent:WaitForChild("GarageCamera"))
 local Data = require(script.Parent:WaitForChild("GarageData"))
 local GarageShowroom = require(script.Parent:WaitForChild("GarageShowroom"))
+local AbilitySkins = require(script.Parent:WaitForChild("GarageAbilitySkins"))
 
 type Pad = {
 	model: Model,
@@ -119,8 +120,31 @@ end
 
 -- Hero-shot CFrame for a pad at the active stage's distance: browse pulls back, customise moves in.
 -- (card.stage holds the stage; bundled in `card` to stay under Luau's 200-local cap.)
+-- Distance multiplier from the footprint of the kart ACTUALLY on the pad — measured off the placed
+-- model, so a model skin that's a different size re-frames without knowing skin ids. Length dominates
+-- a 3/4 shot, so this is the XZ diagonal, not the full 3D one. 1.0 (no change) until a kart is placed.
+local function padFit(pad: Pad): number
+	local kart = pad.kart
+	if not kart or not kart.Parent then
+		return 1
+	end
+	local _, size = kart:GetBoundingBox()
+	local footprint = Vector3.new(size.X, 0, size.Z).Magnitude
+	if footprint < 1e-3 then
+		return 1
+	end
+	-- Damp toward 1.0 so the framing tracks size without matching it stud-for-stud.
+	local raw = footprint / Cfg.CAM_FIT_REFERENCE
+	return math.clamp(1 + (raw - 1) * Cfg.CAM_FIT_STRENGTH, Cfg.CAM_FIT_MIN, Cfg.CAM_FIT_MAX)
+end
+
 local function padCamCF(pad: Pad, closeUp: boolean): CFrame
-	local back = pad.back + (if closeUp then Cfg.CUSTOMISE_ADD else Cfg.OVERVIEW_ADD)
+	local fit = padFit(pad)
+	-- Hand the same fit to the camera so ability-preview lens moves scale too (cam.push/pull/kick
+	-- are authored in absolute studs). Done here because EVERY re-frame path goes through padCamCF,
+	-- so the two can't drift apart.
+	GarageCamera.setFit(fit)
+	local back = (pad.back + (if closeUp then Cfg.CUSTOMISE_ADD else Cfg.OVERVIEW_ADD)) * fit
 	return GarageCamera.podiumCamera(pad.center, pad.outward, back)
 end
 
@@ -156,6 +180,7 @@ local skinStripPanel: Frame?
 local railKart: TextButton
 local railPaint: TextButton
 local railSkins: TextButton
+local railAbilitySkins: TextButton? -- cloned from the authored SkinButton; the design ships no 4th rail slot
 local kartTiles: { [number]: any } = {} -- bottom chooser rail (per-tile: btn, selectEffect, hoverBlur, isSelected, …)
 
 -- DATA HELPERS --------------------------------------------------------------
@@ -205,6 +230,22 @@ local function firstOwnedIndex(): number
 	return 1
 end
 
+-- What the garage focuses on open: the kart you're actually driving, so it matches the lobby and
+-- the loadout you'd race with. Falls back to the first owned kart when the equipped one isn't in
+-- the roster (a skin-only model, or data drift).
+local function defaultIndex(): number
+	local equipped = Data.equippedKart()
+	if equipped then
+		local owned = Data.ownedKartSet()
+		for i, desc in roster do
+			if desc.Id == equipped and owned[desc.Id] == true then
+				return i
+			end
+		end
+	end
+	return firstOwnedIndex()
+end
+
 -- The ability section is gated behind owning the focused kart: a locked kart has no ABILITIES tab
 -- until it's bought.
 -- SHOWROOM ------------------------------------------------------------------
@@ -221,6 +262,9 @@ local function replaceFocusedSkin(skinId: string)
 end
 
 -- Re-place the focused kart on a different MODEL skin (preview or equip); keeps the current paint.
+-- A model skin swaps the whole body, so the footprint changes and the hero shot has to re-frame —
+-- glide there rather than cut, since the player is mid-browse. (Paint skins don't resize, so
+-- replaceFocusedSkin above needs none of this.)
 local function replaceFocusedModelSkin(modelSkinId: string)
 	local pad = focusedPad()
 	if not pad then
@@ -230,6 +274,8 @@ local function replaceFocusedModelSkin(modelSkinId: string)
 		pad.kart:Destroy()
 	end
 	pad.kart, pad.baseHalfHeight = GarageShowroom.placeKart(currentKart().Id, pad, selectedSkin, modelSkinId)
+	pad.camCF = padCamCF(pad, card.stage == "customise")
+	GarageCamera.moveTo(pad.camCF)
 end
 
 -- Camera moves are owned by GarageCamera; these thin wrappers just feed it the focused pad's hero
@@ -428,13 +474,16 @@ local function previewAbilityLocal(id: string, cinematic: boolean?)
 		end,
 		hold = GarageShowroom.holdFacing,
 		cam = GarageCamera.setPreview,
+		aim = GarageCamera.setPreviewAim,
 		preview = desc and (desc :: any).Preview,
 	})
 	if cinematic then
 		KartShowcaseController.setCinematic(true)
 		previewToken += 1
 		local token = previewToken
-		task.delay(AbilityPreviews.duration(id), function()
+		-- Same skin the preview will resolve its shot from, so the clean-view holds for the variant's
+		-- length rather than the base ability's.
+		task.delay(AbilityPreviews.duration(id, AbilityPreviews.skinOf(kart, id)), function()
 			if previewToken == token then
 				KartShowcaseController.setCinematic(false)
 			end
@@ -442,7 +491,28 @@ local function previewAbilityLocal(id: string, cinematic: boolean?)
 	end
 end
 
+-- Preview the focused ability wearing the SELECTED skin rather than the equipped one, so a skin can
+-- be looked at before committing. Ability VFX read the skin off the kart's Skin_<abilityId> attribute
+-- (KartService spawn stamps it from saved data); the podium kart is display-only, so stamping the
+-- selection here is safe and needs no restore — every refresh re-stamps.
+local function previewAbilitySkin()
+	local id = currentAbility()
+	if not id then
+		return
+	end
+	local kart = focusedKart()
+	if kart then
+		local sel = AbilitySkins.selected
+		kart:SetAttribute("Skin_" .. id, if sel == "Default" then nil else sel)
+	end
+	previewAbilityLocal(id, true)
+end
+
 local function onAction()
+	if mode == "abilities" and subMode == "abilitySkins" then
+		AbilitySkins.equip(currentAbility()) -- equip only; PREVIEW is its own button
+		return
+	end
 	if mode == "abilities" then
 		local id = currentAbility()
 		if not id then
@@ -533,6 +603,22 @@ local function setDual(labelInst: TextLabel?, shadowInst: TextLabel?, text: stri
 	if shadowInst then shadowInst.Text = text end
 end
 
+-- Tile art for a base kart. `desc.Icon` is an EMOJI glyph ("🚗"), never an asset — passing it as the
+-- image made IconBadge set label.Image = "🚗", so the slot rendered blank. So: the kart's own Image
+-- if it has one, else borrow an icon off one of its skins (most karts have a rendered skin but no art
+-- of their own), else nil so the slot keeps the template's authored art.
+local function kartTileImage(desc): string?
+	if type(desc.Image) == "string" and #desc.Image > 0 then
+		return desc.Image
+	end
+	for _, s in KartSkinConfig.skinsFor(desc.Id) do
+		if type(s.Icon) == "string" and #s.Icon > 0 then
+			return s.Icon
+		end
+	end
+	return nil
+end
+
 -- Authored art nests a visible label beside a "Shadow" twin; grab the visible one to bind values to.
 local function firstLabelExcept(parent: Instance?, exceptName: string): TextLabel?
 	if not parent then
@@ -568,7 +654,9 @@ local function refreshKart()
 	setDual(coinsLabel, coinsShadow, tostring(Data.coins()))
 	setDual(descLabel, descShadow, desc.Description or "")
 	if iconLabel then
-		IconBadge.apply(iconLabel, desc.Image or desc.Icon, "🏎️")
+		-- Same split as the tiles: desc.Icon is an emoji, not an asset, so it must not go in the
+		-- image slot. Falls back to a skin's icon when the kart has no art of its own.
+		IconBadge.apply(iconLabel, kartTileImage(desc), desc.Icon or "🏎️")
 	end
 	if cardGlow then
 		cardGlow.Color = rarity
@@ -663,6 +751,70 @@ local function refreshAbility()
 		actionBtn.Text = "▶ PREVIEW"
 		actionBtn.BackgroundColor3 = BLUE
 		actionBtn.TextColor3 = INK
+	end
+end
+
+-- The authored CTA has TWO slots, each holding a mutually-exclusive pair at equal ZIndex: EQUIP/BUY
+-- share the left one, CUSTOMISE/BACK the right. Ability skins are the only mode needing two actions
+-- at once, and BACK owns the right slot in customise — so EQUIP and PREVIEW split the left slot in
+-- half here, and every other mode restores the authored full-slot geometry via resetCtaSlots.
+local ctaSlot: { [string]: any } = {}
+local function resetCtaSlots()
+	if not ctaSlot.size then
+		return
+	end
+	if actionBtn then
+		actionBtn.Size, actionBtn.Position = ctaSlot.size, ctaSlot.equipPos
+	end
+	if buyBtn then
+		buyBtn.Size, buyBtn.Position = ctaSlot.size, ctaSlot.buyPos
+	end
+end
+
+-- ABILITY SKINS CTA: refreshAbility fills the info panel, then this claims both halves of the left
+-- slot — EQUIP on the outer half, PREVIEW on the inner.
+local function refreshAbilitySkinCTA()
+	local id = currentAbility()
+	local st = AbilitySkins.stateFor(id)
+	setDual(rarityText, rarityShadow, if st.isNone then "NO SKIN" else `{string.upper(st.rarity)} SKIN · {st.name}`)
+	local accent = if st.isNone then SUBTLE else RarityConfig.color(st.rarity)
+	rarityText.TextColor3 = accent
+	if cardGlow then cardGlow.Color = accent end
+	if priceLabel then
+		priceLabel.Text = if not st.owned then "🔒 LOCKED" elseif st.equipped then "EQUIPPED" else "OWNED"
+	end
+
+	-- Split the left slot so both fit side by side instead of stacking on top of each other.
+	local half = if ctaSlot.size then ctaSlot.size.X.Scale * 0.48 else 0.23
+	local gap = if ctaSlot.size then ctaSlot.size.X.Scale * 0.04 else 0.02
+
+	actionBtn.Visible = true
+	actionBtn.Size = UDim2.new(half, 0, ctaSlot.size and ctaSlot.size.Y.Scale or 0.62, 0)
+	actionBtn.Position = ctaSlot.equipPos or actionBtn.Position
+	if not st.owned then
+		actionBtn.Text = "🔒 LOCKED"
+		actionBtn.BackgroundColor3 = Color3.fromRGB(58, 60, 72)
+		actionBtn.TextColor3 = SUBTLE
+	elseif st.equipped then
+		actionBtn.Text = "EQUIPPED ✓"
+		actionBtn.BackgroundColor3 = GREEN
+		actionBtn.TextColor3 = INK
+	else
+		actionBtn.Text = "EQUIP"
+		actionBtn.BackgroundColor3 = BLUE
+		actionBtn.TextColor3 = INK
+	end
+
+	if buyBtn then
+		buyBtn.Visible = true
+		buyBtn.Size = actionBtn.Size
+		buyBtn.Position = UDim2.new(
+			(ctaSlot.equipPos and ctaSlot.equipPos.X.Scale or 0) + half + gap, 0,
+			(ctaSlot.equipPos and ctaSlot.equipPos.Y.Scale or 1), 0
+		)
+		buyBtn.Text = "▶ PREVIEW"
+		buyBtn.BackgroundColor3 = INK2
+		buyBtn.TextColor3 = TEXT
 	end
 end
 
@@ -765,7 +917,8 @@ local function styleRailButtons()
 	end
 	sr(railPaint, mode == "karts" and subMode == "paint")
 	sr(railSkins, mode == "karts" and subMode == "skins")
-	sr(railKart, mode == "abilities")
+	sr(railKart, mode == "abilities" and subMode ~= "abilitySkins")
+	sr(railAbilitySkins, mode == "abilities" and subMode == "abilitySkins")
 end
 
 -- CUSTOMISE only makes sense on an OWNED kart (you can't customise a locked one), so it shows in the
@@ -784,8 +937,12 @@ local function updateStageButtons()
 end
 
 function refresh()
+	resetCtaSlots() -- ability skins halve the left CTA slot; every other mode wants it whole again
 	if mode == "abilities" then
 		refreshAbility()
+		if subMode == "abilitySkins" then
+			refreshAbilitySkinCTA()
+		end
 	else
 		local paint = lockedPaintFocus()
 		local model = lockedModelSkinFocus()
@@ -833,14 +990,15 @@ local function makeTile(order: number, title: string, sub: string, opts: { image
 	tile.Name = "Tile" .. order
 	tile.Visible = true
 	tile.LayoutOrder = order
-	-- Authored tile: name in NameTag.KartName, thumbnail = KartIcon, glow = Effect.SelectEffect,
-	-- blur overlay = HoverOnBlur (LockedIcon is baked into the KartLocked template).
+	-- Authored tile: name in NameTag.KartName, thumbnail = Icon, glow = Effect.SelectEffect,
+	-- blur overlay = HoverOnBlur (LockedIcon is baked into the KartLocked template). The
+	-- template is shared by kart / ability / paint / skin tiles, hence `Icon`, not `KartIcon`.
 	local nameTag = tile:FindFirstChild("NameTag")
 	local kartName = nameTag and nameTag:FindFirstChild("KartName")
 	if kartName then
 		setDual(kartName:FindFirstChild("Title") :: TextLabel?, kartName:FindFirstChild("Shadow") :: TextLabel?, title)
 	end
-	local icon = tile:FindFirstChild("KartIcon")
+	local icon = tile:FindFirstChild("Icon")
 	if icon then
 		if opts.clearImage and icon:IsA("ImageLabel") then
 			icon.Image = "" -- paint swatch: pure colour, not a thumbnail
@@ -890,7 +1048,7 @@ local function buildKartTiles()
 	for i, desc in roster do
 		local owned = ownedKarts[desc.Id] == true
 		makeTile(i, desc.Name, desc.Rarity, {
-			image = desc.Image or desc.Icon,
+			image = kartTileImage(desc),
 			template = if owned then chooserTemplate else chooserTemplateLocked,
 			accent = RarityConfig.color(desc.Rarity),
 			locked = false,
@@ -986,7 +1144,7 @@ local function buildSkinTiles()
 	-- "Default" model = the kart's own model = NO skin; surfaced as a "None" tile (always the default).
 	local models = { { id = "Default", name = "None", rarity = "Common" } }
 	for _, s in KartSkinConfig.skinsFor(kartId) do
-		table.insert(models, { id = s.Id, name = s.Name, rarity = s.Rarity })
+		table.insert(models, { id = s.Id, name = s.Name, rarity = s.Rarity, icon = s.Icon })
 	end
 	for i, m in models do
 		local isNone = m.id == "Default"
@@ -1004,6 +1162,7 @@ local function buildSkinTiles()
 			sub = string.upper(m.rarity)
 		end
 		makeTile(i, m.name, sub, {
+			image = m.icon,
 			emoji = if isNone then "⊘" else nil,
 			accent = accent,
 			locked = false, -- selectable: the arrows/panel can reach a locked skin to buy it
@@ -1020,7 +1179,14 @@ end
 function rebuildChooser()
 	clearChooser()
 	if mode == "abilities" then
-		buildAbilityTiles()
+		if subMode == "abilitySkins" then
+			AbilitySkins.build(currentAbility(), makeTile, function()
+				styleTiles() -- selection-only: EQUIP/PREVIEW are the explicit buttons
+				refresh()
+			end)
+		else
+			buildAbilityTiles()
+		end
 	elseif subMode == "paint" then
 		buildPaintTiles()
 	elseif subMode == "skins" then
@@ -1196,6 +1362,18 @@ local function enterSub(sub: string)
 		setMode("abilities")
 		return
 	end
+	-- Ability skins ride the ABILITIES browser, so switch mode first (setMode resets subMode) and
+	-- only then park on the skins sub-mode.
+	if sub == "abilitySkins" then
+		if mode ~= "abilities" then
+			setMode("abilities")
+		end
+		subMode = "abilitySkins"
+		AbilitySkins.syncTo(currentAbility())
+		rebuildChooser()
+		refresh()
+		return
+	end
 	if mode ~= "karts" then
 		setMode("karts") -- back to the kart view (resets subMode), then pick the requested sub-mode
 	end
@@ -1333,7 +1511,18 @@ local function buildHUD()
 	kartScroll.ScrollingEnabled = true
 	kartScroll.ClipsDescendants = true
 	kartScroll.ScrollingDirection = Enum.ScrollingDirection.X
-	kartScroll.AutomaticCanvasSize = Enum.AutomaticSize.X
+	-- NOT AutomaticCanvasSize: it only accumulates OFFSET from children, and the authored tiles are
+	-- pure Scale ({0.189,0} wide), so the canvas never grew past the window and the strip wouldn't
+	-- scroll. The layout's AbsoluteContentSize measures the laid-out content in real pixels either way.
+	kartScroll.AutomaticCanvasSize = Enum.AutomaticSize.None
+	local stripLayout = kartScroll:FindFirstChildOfClass("UIListLayout")
+	if stripLayout then
+		local function syncCanvas()
+			kartScroll.CanvasSize = UDim2.fromOffset(stripLayout.AbsoluteContentSize.X, 0)
+		end
+		stripLayout:GetPropertyChangedSignal("AbsoluteContentSize"):Connect(syncCanvas)
+		syncCanvas()
+	end
 	local unlocked = kartScroll:FindFirstChild("KartUnLocked")
 	local locked = kartScroll:FindFirstChild("KartLocked")
 	if unlocked then
@@ -1379,8 +1568,21 @@ local function buildHUD()
 		actionBtn = cta:FindFirstChild("EquipButton", true) :: TextButton
 		buyBtn = cta:FindFirstChild("BuyButton", true) :: TextButton?
 		priceLabel = cta:FindFirstChild("PriceLabel", true) :: TextLabel?
+		-- Authored slot geometry, captured before any mode reshapes it (see resetCtaSlots).
+		if actionBtn then
+			ctaSlot.size = actionBtn.Size
+			ctaSlot.equipPos = actionBtn.Position
+			ctaSlot.buyPos = if buyBtn then buyBtn.Position else actionBtn.Position
+		end
 		bindBtn(actionBtn, onAction)
-		bindBtn(buyBtn, onAction) -- onAction buys when locked, equips when owned
+		-- Secondary slot: BUY everywhere else, PREVIEW on the ability-skins sub-mode (no buy path yet).
+		bindBtn(buyBtn, function()
+			if mode == "abilities" and subMode == "abilitySkins" then
+				previewAbilitySkin()
+			else
+				onAction() -- buys when locked, equips when owned
+			end
+		end)
 		card.customiseBtn = cta:FindFirstChild("CustomiseBtn", true)
 		card.backBtn = cta:FindFirstChild("BackBtn", true)
 		bindBtn(card.customiseBtn, function()
@@ -1396,7 +1598,31 @@ local function buildHUD()
 		railPaint = side:FindFirstChild("PaintButton", true) :: TextButton
 		railSkins = side:FindFirstChild("SkinButton", true) :: TextButton
 		railKart = side:FindFirstChild("StatsButton", true) :: TextButton
-		for b, sub in { [railPaint] = "paint", [railSkins] = "skins", [railKart] = "abilities" } do
+
+		-- The design ships three rail slots; ability skins need a fourth. Clone the authored SKINS
+		-- button so it inherits the art, then drive order explicitly — the authored layout sorts by
+		-- NAME, which would file any new name into an arbitrary slot.
+		railAbilitySkins = side:FindFirstChild("AbilitySkinButton", true) :: TextButton?
+		if not railAbilitySkins and railSkins then
+			local clone = railSkins:Clone()
+			clone.Name = "AbilitySkinButton"
+			clone.Text = "AB. SKINS"
+			clone.Parent = side
+			railAbilitySkins = clone
+		end
+		local layout = side:FindFirstChildOfClass("UIListLayout")
+		if layout then
+			layout.SortOrder = Enum.SortOrder.LayoutOrder
+		end
+		-- Four buttons at the authored 0.3 height overflow the rail; even them out.
+		for order, b in { railPaint, railSkins, railKart, railAbilitySkins } do
+			if b then
+				b.LayoutOrder = order
+				b.Size = UDim2.new(1, 0, 0.235, 0)
+			end
+		end
+
+		for b, sub in { [railPaint] = "paint", [railSkins] = "skins", [railKart] = "abilities", [railAbilitySkins] = "abilitySkins" } do
 			bindBtn(b, function()
 				enterSub(sub)
 			end)
@@ -1483,6 +1709,16 @@ function KartShowcaseController.Open()
 		-- Kick off the rise reveal: drop every Upper Part and cascade them (+ their karts) up the ring.
 		GarageShowroom.triggerRiseAll(Cfg.RISE_TIME, Cfg.RISE_STAGGER)
 		card.stage = "browse" -- every open starts in the browse (kart-pick) stage
+		-- The pads' camCF was computed in makePad, BEFORE build() placed any karts, so it carries no
+		-- size fit. Re-frame the focused pad now or the dolly-in lands at the unscaled distance and
+		-- only self-corrects on the first kart switch. (do-block: the local's register is freed, this
+		-- function is near Luau's 200-local cap.)
+		do
+			local pad = focusedPad()
+			if pad then
+				pad.camCF = padCamCF(pad, false)
+			end
+		end
 		enterRoom() -- snapTo the entry pose (under black) then dolly to the hero shot as we fade in
 		screen.Enabled = true
 		animateIn()
@@ -1508,6 +1744,16 @@ function KartShowcaseController.Open()
 		else
 			applyStageUI() -- browse chrome: CUSTOMISE button, rail + tabs hidden
 			setMode("karts")
+			index = defaultIndex()
+			if target and target.id then
+				-- Deep-link to a specific kart (world shop pads) wins over the equipped default.
+				for i, desc in roster do
+					if desc.Id == target.id then
+						index = i
+						break
+					end
+				end
+			end
 			show(index)
 		end
 		ScreenFade.fadeIn(0.36, tk) -- reveal the dolly-in + HUD rise
@@ -1735,6 +1981,18 @@ function KartShowcaseController:Start()
 				refresh()
 			end
 		end)
+		local function refreshAbilitySkins()
+			if not open then
+				return
+			end
+			if subMode == "abilitySkins" then
+				AbilitySkins.syncTo(currentAbility())
+				rebuildChooser()
+			end
+			refresh()
+		end
+		DataController:OnChange("OwnedAbilitySkins", refreshAbilitySkins)
+		DataController:OnChange("EquippedAbilitySkins", refreshAbilitySkins)
 	end)
 end
 

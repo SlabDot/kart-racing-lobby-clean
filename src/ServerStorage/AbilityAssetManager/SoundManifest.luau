@@ -82,15 +82,30 @@ return {
 		},
 		NitroBoost = {
 			-- Ability kick; the kart's sustained boost loop (BoostAudio) layers on top.
-			Ignite = { id = "rbxassetid://96911548069188", volume = 0.9 }, -- "Volta" (electric surge) -- assumed
-			-- Fizzle: no clear sound in the dump yet; the ability no-ops without it.
+			Turbo = { id = "rbxassetid://72099079273730", volume = 0.9 },
+			["Turbo Fizz"] = { id = "rbxassetid://106793382382005", volume = 0.5, looped = true },
+		},
+		BEWARE = {
+			Spawn = { id = "rbxassetid://132909565415882", volume = 0.85 }, -- shares CloneCar/Spawn's id (placeholder)
+		},
+		FreakyFriday = {
+			-- The ability also tries the misspelling "Car Dissapear" as a fallback; author the
+			-- correct spelling only.
+			["Car Disappear"] = { id = "rbxassetid://127395989701510", volume = 0.8 },
+			["Car Summon"] = { id = "rbxassetid://132909565415882", volume = 0.8 }, -- placeholder, shared
+		},
+		UFO = {
+			Hovering = { id = "rbxassetid://113043912841839", volume = 1.0, looped = true },
+		},
+		DiveStomp = {
+			Stomp = { id = "rbxassetid://135143275967334", volume = 0.8 }, -- shares LIBRARY "Land"
+		},
+		DiscoFever = {
+			DiscoMusic = { id = "rbxassetid://104840385428051", volume = 0.8 },
 		},
 
 		-- These have no direct Assets.playSound call yet, but the scanner SUPPLEMENT
 		-- expects them, so filling them clears the report and they're ready to wire.
-		BEWARE = {
-			Jumpscare = { id = "rbxassetid://109968907278392", volume = 0.8 },
-		},
 		OilSpill = {
 			Slip = { id = "rbxassetid://88787479437491", volume = 0.5 }, -- "Oil Spill"
 		},
@@ -214,9 +229,13 @@ return {
 		{ name = "Kart6 BoostPop", id = KART_POP_DEFAULT, folder = "Karts/Kart6" },
 	},
 
-	-- ── TODO: abilities the code asks for but the dump had no clear sound for ──
-	-- Add an ABILITY entry above once you pick an id:
-	--   UFO          / Hum          (no match left; needs a sci-fi hum)
-	--   NitroBoost   / Fizzle       (the burnout-end sputter; Ignite is wired to "Volta")
-	--   FreakyFriday / Chime        (no match in this dump)
+	-- ── TODO: asked for by code but with no authored id yet ────────────────────
+	-- Add an ABILITY / SKIN entry above once you pick an id:
+	--   FlashFreeze            / Crack        (Sound exists in the place but SoundId is EMPTY)
+	--   BlackHole_Tornado skin / Sounds/Hum   (looping wind roar; see docs/ability-sounds.md)
+	--
+	-- PLACEHOLDER REUSE — distinct ids would help these read apart:
+	--   132909565415882 is shared by CloneCar/Spawn, BEWARE/Spawn, FreakyFriday/Car Summon
+	--   127395989701510 is shared by CloneCar/Despawn, FreakyFriday/Car Disappear
+	--   135143275967334 is shared by DiveStomp/Stomp and LIBRARY "Land"
 }

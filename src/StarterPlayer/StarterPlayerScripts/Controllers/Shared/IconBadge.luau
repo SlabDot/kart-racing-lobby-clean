@@ -3,9 +3,11 @@
 --@title: IconBadge
 --[[@description:
 	Paints an ability/menu icon onto a slot: prefers a Roblox image asset, falls back to the
-	emoji glyph. `apply(label, image, emoji)` overlays a reused "IconImage" ImageLabel inside the
-	given TextLabel when an image is present and blanks the text; otherwise it hides the overlay
-	and writes the emoji. Plain helper (no Init/Start).
+	emoji glyph. `apply(label, image, emoji)` handles two kinds of slot:
+	  ImageLabel -- IS the icon, so its Image is set directly (one instance, no overlay).
+	  TextLabel  -- can only render a glyph, so an image needs a reused "IconImage" ImageLabel
+	                overlaid inside it; without one it just writes the emoji.
+	Plain helper (no Init/Start).
 ]]
 
 local IconBadge = {}
@@ -26,9 +28,19 @@ local function overlay(label: GuiObject): ImageLabel
 	return img
 end
 
--- `label` is the TextLabel/TextButton that shows the emoji glyph today.
+-- `label` is the icon slot: an ImageLabel (painted directly) or a TextLabel/TextButton
+-- showing an emoji glyph (which needs the overlay to display an image).
 function IconBadge.apply(label: GuiObject?, image: string?, emoji: string?)
 	if not label then return end
+	-- An ImageLabel slot IS the icon. Nesting an IconImage inside it stacks a second icon
+	-- on top of the authored one. Left alone when no image is given, so a slot keeps its
+	-- authored art (callers blank it explicitly when they want it empty).
+	if label:IsA("ImageLabel") then
+		if image and image ~= "" then
+			(label :: ImageLabel).Image = image
+		end
+		return
+	end
 	if image and image ~= "" then
 		local img = overlay(label)
 		img.Image = image

@@ -383,6 +383,10 @@ function Runtime.compile(spec: any): any
 	if spec.Config ~= nil then ability.Config = spec.Config end
 	-- Preserve a co-located Garage PREVIEW fn (kart, kit, ctx) -> (); client-only, run by AbilityPreviews.
 	if spec.Preview ~= nil then ability.Preview = spec.Preview end
+	-- Optional companion: PreviewInfo(skinId) -> { dur, hold, yaw, frame, beats }, letting an ability
+	-- DERIVE its clip length + framing from its own choreography instead of AbilityPreviews holding a
+	-- hand-synced second copy. Absent = that ability keeps using the central tables.
+	if spec.PreviewInfo ~= nil then ability.PreviewInfo = spec.PreviewInfo end
 
 	local function buildCtx(ownerId: number, ctxIn: any, surface: string, kartModel: Model?): any
 		local act = (ctxIn and ctxIn.act) or {}

@@ -21,6 +21,7 @@ return {
 		MiniMode = 400,
 		DiveStomp = 450,
 		Magnetizer = 500,
+		Shield = 500,
 		TNTDrop = 500,
 		CloneCar = 550,
 		Invisibility = 600,

@@ -91,7 +91,7 @@ return {
 	-- Cosmetic MODEL skin per kart (a full model swap, e.g. Kart5's premium skin is the Kart8 model).
 	-- Missing = the kart's own model. Config: RS.Config.KartSkinConfig. Cosmetic only (stats unchanged).
 	EquippedKartModelSkins = {} :: { [string]: string },
-	OwnedKartModelSkins = { "Kart5_Titan" } :: { string },  -- global model-skin ids unlocked/granted. TEMP: seeded with the demo skin so it's testable; gate behind a real unlock later.
+	OwnedKartModelSkins = { "Kart5_HotShot" } :: { string },  -- global model-skin ids unlocked/granted. TEMP: seeded with the demo skin so it's testable; gate behind a real unlock later.
 
 	-- Generic item inventory (see Config.ItemConfig): itemId -> quantity. Holds crates,
 	-- consumables, materials, cosmetics. Equipped cosmetics use the Equipped* fields above.

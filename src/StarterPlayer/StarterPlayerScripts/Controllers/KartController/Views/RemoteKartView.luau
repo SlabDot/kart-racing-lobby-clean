@@ -17,6 +17,7 @@ local Utilities = Shared:WaitForChild("Utilities")
 local Kart = Shared:WaitForChild("Kart")
 local Tick = require(Kart:WaitForChild("Sim"):WaitForChild("Tick"))
 local KartConfigs = require(Kart:WaitForChild("Config"):WaitForChild("KartConfigs"))
+local KartSkinConfig = require(ReplicatedStorage:WaitForChild("Config"):WaitForChild("KartSkinConfig"))
 local Types = require(Kart:WaitForChild("Types"))
 local SurfaceFollow = require(Kart:WaitForChild("Sim"):WaitForChild("Surface"):WaitForChild("SurfaceFollow"))
 local ModuleUtils = require(Utilities:WaitForChild("ModuleUtils"))
@@ -127,8 +128,8 @@ function RemoteKartView.attach(kartModel: Model, kartId: string): Handle
 	-- (e.g. Kart5 wearing the Kart8 body), whose wheel geometry differs from the base kartId's,
 	-- so resolving off KartTemplates[kartId] sinks the kart. The replicated model's Name is the
 	-- skin's template name; fall back to kartId when it isn't a skin.
-	local templateModel = (ReplicatedStorage.KartTemplates:FindFirstChild(kartModel.Name)
-		or ReplicatedStorage.KartTemplates:FindFirstChild(kartId)) :: Model?
+	local templateModel = KartSkinConfig.findTemplate(ReplicatedStorage.KartTemplates, kartModel.Name)
+		or KartSkinConfig.findTemplate(ReplicatedStorage.KartTemplates, kartId)
 	local stats = KartConfigs.resolveForModel(kartId, templateModel or kartModel)
 	local state = Tick.initialState(rootPart.CFrame, 0)
 	local viewTrove = ModuleUtils.Trove.new()

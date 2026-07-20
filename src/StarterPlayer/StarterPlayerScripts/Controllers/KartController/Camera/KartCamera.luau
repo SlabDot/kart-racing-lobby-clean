@@ -74,6 +74,21 @@ local TUNE = table.freeze({
 	LOOK_AHEAD = 12,
 	LOOK_DOWN_OFFSET = 0.5,
 
+	-- Every distance above is authored against a reference kart, and the roster spans ~2x in
+	-- length (Kart2 10.3 studs, Kart7_RoadHog 19.9). A skin is not its base kart's size either
+	-- — Kart1_HoverKart is 52% wider than Kart1 — so framing keys off the spawned model's
+	-- measured Extents, not the kartId. Reference is the roster median, so a median kart
+	-- reproduces the numbers above exactly and existing tuning is preserved.
+	REF_HALF_LENGTH = 7.3,
+	REF_HALF_HEIGHT = 3.6,
+	REF_SILHOUETTE = 5.66, -- sqrt(refHalfWidth^2 + refHalfHeight^2), refHalfWidth = 4.39
+	-- Deliberately < 1: at 1 every kart is framed identically on screen, which is "correct"
+	-- but flattens the size fantasy — a 20-stud truck stops feeling like one. At 0 the rig is
+	-- fixed and big karts swallow the frame. This is the taste dial.
+	SIZE_COMPENSATION = 0.7,
+	SIZE_MUL_MIN = 0.75,
+	SIZE_MUL_MAX = 1.35,
+
 	-- FOV: the main "feels fast" lever. Opens with speed up to the surge ceiling,
 	-- with a separate additive boost spike on top.
 	IDLE_FOV = 70,
@@ -177,6 +192,10 @@ local Sm = {
 	speedLag = 0, -- trailing average of speed; gap vs current = the gain
 	up = Vector3.yAxis,
 }
+
+-- Framing scale for the mounted kart, from its measured silhouette. 1 = the reference kart.
+-- Resolved once per mount in start() — the extents can't change without a respawn.
+local sizeMul = 1
 
 local prevYaw = 0
 local prevAirborne = false
@@ -317,6 +336,15 @@ local function step(dt: number)
 		+ (if giant then TUNE.GIANT_FOV_BONUS else 0)
 	local boostFovTarget = if boosting then TUNE.BOOST_FOV_PEAK else 0
 
+	-- Reframe for this kart's real size. Split deliberately: clear the physical extent 1:1
+	-- (a long kart's rear bumper genuinely is closer to the lens, and its nose genuinely does
+	-- eat the road ahead), then scale only the breathing room beyond it by sizeMul. Scaling
+	-- the total instead would push small karts absurdly close and let the extent term
+	-- double-count against the silhouette it already correlates with.
+	local lookAhead = stats.KartHalfLength + (TUNE.LOOK_AHEAD - TUNE.REF_HALF_LENGTH) * sizeMul
+	distTarget = stats.KartHalfLength + (distTarget - TUNE.REF_HALF_LENGTH) * sizeMul
+	heightTarget = stats.KartHalfHeight + (heightTarget - TUNE.REF_HALF_HEIGHT) * sizeMul
+
 	local steerIn = liveSteer()
 
 	-- Lateral: swing to the outside of a drift (toward the slide), else a small
@@ -405,10 +433,10 @@ local function step(dt: number)
 		+ Vector3.yAxis * (Sm.height - Sm.landDip)
 		+ right * Sm.lateral
 	local lookAt = anchor
-		+ fwd * TUNE.LOOK_AHEAD
+		+ fwd * lookAhead
 		+ right * (Sm.steer * TUNE.STEER_LOOK_AHEAD_BIAS * speedNorm)
 		- Vector3.yAxis * (TUNE.LOOK_DOWN_OFFSET + speedNorm * TUNE.SPEED_LOOK_DOWN)
-		+ Vector3.yAxis * (Sm.pitch * TUNE.LOOK_AHEAD)
+		+ Vector3.yAxis * (Sm.pitch * lookAhead)
 
 	local focus = orbitFocus(anchor)
 	local blend = 0
@@ -486,6 +514,9 @@ function KartCamera.start(model: Model, state: Types.KartState, stats: KartConfi
 		or model:FindFirstChild("CameraFocusAttachment", true)
 		or model:FindFirstChild("FocusAttachment", true)
 	focusAttachment = if focus and focus:IsA("Attachment") then focus else nil
+	local silhouette = math.sqrt(stats.KartHalfWidth ^ 2 + stats.KartHalfHeight ^ 2)
+	sizeMul = math.clamp((silhouette / TUNE.REF_SILHOUETTE) ^ TUNE.SIZE_COMPENSATION,
+		TUNE.SIZE_MUL_MIN, TUNE.SIZE_MUL_MAX)
 	prevYaw = 0
 	revertToken += 1 -- cancel any pending stop() revert; this is a live handover
 
