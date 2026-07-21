@@ -100,6 +100,15 @@ return Runtime.compile({
 	Cooldown = 15.0,
 	Shape = "self",
 
+	-- Selecting the ability wears the shell at rest, faint and inert (no sweep, no shimmer) so it
+	-- reads as "you have a shield" without hiding the kart behind it. Skin-aware via the same
+	-- Assets lookup the cast uses.
+	ShowPiece = {
+		build = function(kart: Model): Instance?
+			return ShieldBubble.showpiece(kart, Karts.getSkin(kart, "Shield"))
+		end,
+	},
+
 	Preview = function(kart, kit, ctx)
 		-- Drive the real shell so the garage shows the same tile sweep + scale-in/out as a
 		-- live cast. NOT kit.vfx: that spawns authored VFX statically, and playVFX falls back

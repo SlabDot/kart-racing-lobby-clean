@@ -3,17 +3,15 @@
 --@author: Catalinz9
 --@copyright: (c) 2026 Catalinz9. All Rights Reserved. Unauthorized use prohibited. See LICENSE in repo root.
 --[[@description:
-	Wipes lingering ability state per winning kart before the podium showcase:
-	clears Effect_* attributes, restores GiantMode/MiniMode scale, destroys ability
-	rigs (balloons, rocket gunner), reveals the podium, and sweeps decoy clones.
+	Wipes lingering ability state per winning kart before the podium showcase: delegates the ability
+	state + Giant/Mini scale + cloak reset to PlayerReset, then destroys ability rigs (balloons,
+	rocket gunner), reveals the podium, and sweeps decoy clones.
 ]]
 
 local Players = game:GetService("Players")
-local ReplicatedStorage = game:GetService("ReplicatedStorage")
 
-local Util = ReplicatedStorage:WaitForChild("Scripts"):WaitForChild("Abilities"):WaitForChild("Util")
-local Effects = require(Util:WaitForChild("Effects"))
-local Scale = require(Util:WaitForChild("Scale"))
+local Import = require(script:FindFirstAncestor("Services").Import)
+local PlayerReset = Import("PlayerReset")
 
 local ShowcasePrep = {}
 
@@ -41,40 +39,18 @@ local function isRigArtifact(name: string): boolean
 	return false
 end
 
--- Restore a model (kart or character) to its true original scale, superseding any
--- in-flight GiantMode/MiniMode tween. No-op if the model was never scaled.
-local function resetScale(m: Model)
-	local orig = m:GetAttribute(Scale.ORIG_ATTR)
-	if typeof(orig) ~= "number" then
-		return
-	end
-	-- Bump the shared token so any running Scale.tween restore bails on its next frame.
-	Scale.nextToken(m, Scale.TOKEN_ATTR)
-	if m.PrimaryPart then
-		pcall(function()
-			m:ScaleTo(orig)
-		end)
-	end
-	m:SetAttribute(Scale.ORIG_ATTR, nil)
-end
-
 -- Wipe all ability state + visuals on one winning kart so it shows clean on the podium.
 function ShowcasePrep.resetKart(kart: Model)
 	if not kart or not kart.Parent then
 		return
 	end
 
-	Effects.clear(kart) -- nil kind = every registered Effect_* kind
-	Effects.clearImmunity(kart)
-
-	resetScale(kart)
-
 	local ownerId = kart:GetAttribute("OwnerUserId")
-	if typeof(ownerId) == "number" then
-		local player = Players:GetPlayerByUserId(ownerId)
-		if player and player.Character then
-			resetScale(player.Character)
-		end
+	local player = if typeof(ownerId) == "number" then Players:GetPlayerByUserId(ownerId) else nil
+	if player then
+		PlayerReset.apply(player, kart)
+	else
+		PlayerReset.applyToKart(kart) -- bot: no character, but its scale/cloak still needs clearing
 	end
 
 	-- Best-effort destroy of lingering ability rigs. Collect first (don't mutate

@@ -19,6 +19,8 @@ local Enums = require(Shared.Enums)
 local MatchScene = require(Shared.MatchScene)
 local HudScale = require(script.Parent.Parent:WaitForChild("Shared"):WaitForChild("HudScale"))
 local UI = require(script.Parent.Parent:WaitForChild("Shared"):WaitForChild("UI"))
+local CameraKit = require(script.Parent.Parent:WaitForChild("Shared"):WaitForChild("CameraKit"))
+local Transitions = require(script.Parent.Parent:WaitForChild("Shared"):WaitForChild("Transitions"))
 
 local SpectateController = {}
 
@@ -35,10 +37,7 @@ local autoMode = true
 local currentTargetId: number? = nil
 -- Last full ranked standings from LapService (index 1 = leader), used to order the cycle.
 local order: { any } = {}
--- Camera state captured the moment we start spectating, restored when we stop. The game is
--- GUI-only (CharacterAutoLoads = false) so there is usually no Humanoid to fall back to.
-local savedCamType: Enum.CameraType? = nil
-local savedCamCFrame: CFrame? = nil
+local CAM_OWNER = "RaceSpectate"
 
 local ACTION_PREV = "SpectatePrev"
 local ACTION_NEXT = "SpectateNext"
@@ -103,8 +102,7 @@ local function applyTarget(entry: { userId: number, name: string })
 	if not camera then return end
 
 	if not spectating then
-		savedCamType = camera.CameraType
-		savedCamCFrame = camera.CFrame
+		CameraKit.claim(CAM_OWNER, CameraKit.Scope.Match)
 	end
 	if camera.CameraSubject ~= body then
 		camera.CameraType = Enum.CameraType.Custom
@@ -112,33 +110,22 @@ local function applyTarget(entry: { userId: number, name: string })
 	end
 	currentTargetId = entry.userId
 	spectating = true
-	UI.setContext("spectate", true)
+	UI.setContext("spectate", true, "RaceSpectate")
 	updateChip(entry.name)
 end
 
 local function restoreCamera()
+	if not spectating then return end
 	spectating = false
-	UI.setContext("spectate", false)
+	UI.setContext("spectate", false, "RaceSpectate")
 	currentTargetId = nil
 	autoMode = true
 	setBarVisible(false)
 	if chip then chip.Visible = false end
 
-	local camera = workspace.CurrentCamera
-	if not camera then return end
-	local character = player.Character
-	local humanoid = character and character:FindFirstChildOfClass("Humanoid")
-	if humanoid then
-		camera.CameraType = Enum.CameraType.Custom
-		camera.CameraSubject = humanoid
-		return
-	end
-	-- No character (GUI-only game): hand the camera back to whatever owned it before, so it
-	-- doesn't stay welded to the kart we were watching.
-	camera.CameraSubject = nil
-	camera.CameraType = savedCamType or Enum.CameraType.Scriptable
-	if camera.CameraType == Enum.CameraType.Scriptable and savedCamCFrame then
-		camera.CFrame = savedCamCFrame
+	CameraKit.unclaim(CAM_OWNER)
+	if not CameraKit.isOwned() then
+		CameraKit.release() -- waits out a mid-respawn character rather than stranding the view
 	end
 end
 
@@ -295,6 +282,13 @@ local function buildGui()
 	buildBar(root :: GuiObject)
 end
 
+local function stopSpectate()
+	racing = false
+	order = {}
+	unbindInput()
+	restoreCamera()
+end
+
 local function onRoundPhase(payload: any)
 	if type(payload) ~= "table" then return end
 	if payload.phase == Enums.Phase.Racing then
@@ -305,12 +299,7 @@ local function onRoundPhase(payload: any)
 		bindInput()
 		refresh()
 	else
-		racing = false
-		order = {}
-		unbindInput()
-		if spectating then
-			restoreCamera()
-		end
+		stopSpectate()
 	end
 end
 
@@ -328,6 +317,17 @@ end
 function SpectateController:Start()
 	Network.OnClientEvent("RoundPhase"):Connect(onRoundPhase)
 	Network.OnClientEvent("RacePositions"):Connect(onRacePositions)
+
+	-- RoundPhase is the only thing that ever ended spectate, so anything that takes us out of the
+	-- match without a closing phase (server drop, forced return to lobby) stranded the camera claim
+	-- and the "spectate" UI context. The remote stays; this is the guaranteed backstop.
+	Transitions.register("RaceSpectate", {
+		zones = { Transitions.Zone.Match, Transitions.Zone.Spectate },
+		exit = stopSpectate,
+		audit = function()
+			return if spectating then "camera still attached to a racer" else nil
+		end,
+	})
 
 	-- Backstop the event stream: catches the local player gaining a kart, a watched racer
 	-- despawning, and the very first frames before RacePositions starts ticking.

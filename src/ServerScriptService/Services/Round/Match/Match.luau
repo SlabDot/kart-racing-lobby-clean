@@ -48,6 +48,13 @@ local SHOWCASE_FREEZE_LEAD = 0.25
 
 local FALLBACK_KART = "Default"
 
+-- Per-player budget for streaming the arena in before we mount them onto the grid.
+local PREFETCH_TIMEOUT = 6
+-- How long the arena keeps its replication focus AFTER the grid spawns. Dropping it the same frame
+-- the character is welded 100k studs away left the client's streaming centre chasing a position it
+-- hadn't received yet, so the driver could arrive before the ground did.
+local STREAM_HOLD_AFTER_SPAWN = 5
+
 local Match = {}
 
 -- id: unique layer string; players: the party; candidates: the map ballot; teams: { { userId } };
@@ -68,6 +75,19 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 		for _, uid in team do
 			teamOf[uid] = ti
 		end
+	end
+
+	-- MatchManager expands FFA into one team per player, so an all-singleton roster IS FFA. Tagging
+	-- those karts "T1"/"T2" would have clients read every racer as their own team (allies, colour).
+	local isFFA = true
+	for _, team in teams do
+		if #team > 1 then
+			isFFA = false
+			break
+		end
+	end
+	local function teamTagFor(userId: number): string
+		return if isFFA then "FFA" else "T" .. tostring(teamOf[userId] or 0)
 	end
 
 	-- Each racer's start-pad floor, for the on-death respawn (so a fall/death isn't a DNF).
@@ -119,12 +139,38 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 
 	-- StreamingEnabled streams around each player's character; during Selection the character is still
 	-- in the lobby, so this match's arena (parked at a far slot offset) never reaches the client and the
-	-- selection camera would frame empty space. Point ReplicationFocus at a grid pad to stream the arena
-	-- in; nil restores the character-centred default once karts spawn.
+	-- selection camera would frame empty space.
+	--
+	-- ADDS a focus rather than assigning ReplicationFocus. That property is a single slot, so pointing
+	-- it at the arena moved the streaming centre 100k studs off a character who was still standing in
+	-- the lobby -- streaming the ground out from under them mid-vote. Adding keeps both loaded, and
+	-- leaves the property itself nil so MatchStreaming's kart focus (which only seeds when it is nil)
+	-- still takes effect once the grid spawns.
+	local streamFocus: BasePart? = nil
 	local function setStreamFocus(part: BasePart?)
 		for _, p in members() do
-			p.ReplicationFocus = part
+			if streamFocus then
+				pcall(function()
+					p:RemoveReplicationFocus(streamFocus :: BasePart)
+				end)
+			end
+			if part then
+				pcall(function()
+					p:AddReplicationFocus(part)
+				end)
+			end
 		end
+		streamFocus = part
+	end
+
+	-- Hand streaming back to the character, but not on the frame it teleports. Guarded on `part` still
+	-- being the live focus so a later setStreamFocus isn't clobbered by an in-flight release.
+	local function releaseStreamFocusSoon(part: BasePart?)
+		task.delay(STREAM_HOLD_AFTER_SPAWN, function()
+			if streamFocus == part then
+				setStreamFocus(nil)
+			end
+		end)
 	end
 
 	-- This match's arena checkpoint positions (for the bots' waypoints), ordered Checkpoint1..N.
@@ -203,23 +249,67 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 		table.sort(ordered, function(a, b)
 			return (teamOf[a.UserId] or 99) < (teamOf[b.UserId] or 99)
 		end)
-		local placed = 0
+
+		-- Assign pads first, mount second, so every player can be prefetched in one parallel batch
+		-- between the two. Mounting snaps the character ~100k studs in a single frame, and a client that
+		-- hasn't streamed the arena yet lands on no floor and falls — the void spawn. returnToLobby
+		-- already prefetches on the way OUT for exactly this reason; the inbound jump had no equivalent.
+		local assigned: { { player: Player, floor: CFrame, teamTag: string } } = {}
 		for i, p in ordered do
 			local pad = pads[i]
 			if not pad then
-				break -- more players than pads: extras sit out
+				MatchLog.event(id, "NO PAD for %s (%d players, %d pads) — sitting out, no kart",
+					p.Name, #ordered, #pads)
+				continue
 			end
 			local floor = floorCFrameFor(pad)
-			local teamTag = "T" .. tostring(teamOf[p.UserId] or i)
+			local teamTag = teamTagFor(p.UserId)
 			spawnFloors[p.UserId] = floor
 			spawnTeamTag[p.UserId] = teamTag
-			spawnKartFor(p, floor, teamTag)
-			placed += 1
+			table.insert(assigned, { player = p, floor = floor, teamTag = teamTag })
 		end
+
+		local pending = #assigned
+		for _, a in assigned do
+			task.spawn(function()
+				local t0 = os.clock()
+				local ok, err = pcall(function()
+					a.player:RequestStreamAroundAsync(a.floor.Position, PREFETCH_TIMEOUT)
+				end)
+				if not ok then
+					MatchLog.event(id, "prefetch FAILED for %s: %s", a.player.Name, tostring(err))
+				else
+					MatchLog.trace(id, "prefetch %s took %dms", a.player.Name, math.floor((os.clock() - t0) * 1000))
+				end
+				pending -= 1
+			end)
+		end
+		local deadline = os.clock() + PREFETCH_TIMEOUT
+		while pending > 0 and os.clock() < deadline do
+			task.wait(0.05)
+		end
+		if pending > 0 then
+			MatchLog.event(id, "prefetch timed out — %d player(s) still unstreamed; spawning anyway", pending)
+		end
+
+		local placed = 0
+		for _, a in assigned do
+			local model = spawnKartFor(a.player, a.floor, a.teamTag)
+			if model then
+				placed += 1
+			else
+				MatchLog.event(id, "SPAWN FAILED for %s at %s — no kart, player not moved onto the grid",
+					a.player.Name, tostring(a.floor.Position))
+			end
+		end
+		MatchLog.event(id, "grid spawned: %d/%d placed @ %s", placed, #ordered, tostring(pads[1] and pads[1].Position))
 		-- Fill the rest of the grid with AI racers, held on the line until the countdown's GO. The
 		-- checkpoints only set the grid facing + fall plane — bots STEER by road-sensing, not by them.
+		-- Bots start after every pad a PLAYER claimed, not after the ones that spawned successfully: a
+		-- failed kart still owns its pad (spawnFloors holds it for the mid-race respawn), so counting
+		-- successes here would drop a bot on top of a player who is about to be recovered onto it.
 		if fillBots > 0 then
-			BotDriver.spawnOnPads(id, pads, placed + 1, fillBots, true, checkpointPositions(), botTeamIds,
+			BotDriver.spawnOnPads(id, pads, #assigned + 1, fillBots, true, checkpointPositions(), botTeamIds,
 				RoadPath.read(mapHandle.gameLogic()))
 		end
 		gridSpawned = true
@@ -233,7 +323,7 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 			if floor then
 				local want = DataService:Get(p, "EquippedKart") or FALLBACK_KART
 				if want ~= lastSpawnKart[p.UserId] then
-					spawnKartFor(p, floor, spawnTeamTag[p.UserId] or ("T" .. tostring(teamOf[p.UserId] or 1)))
+					spawnKartFor(p, floor, spawnTeamTag[p.UserId] or teamTagFor(p.UserId))
 				end
 			end
 		end
@@ -255,7 +345,7 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 		end
 		local model = KartService:SpawnFor(player, nil, target)
 		if model then
-			model:SetAttribute("TeamId", "T" .. tostring(teamOf[player.UserId] or 0))
+			model:SetAttribute("TeamId", teamTagFor(player.UserId))
 		end
 	end
 
@@ -425,7 +515,7 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 				-- Populate the grid NOW so players watch their karts (locked, collision-off) while they pick.
 				spawnGrid()
 				-- Drivers are on the grid, so let streaming follow the character (not the far grid anchor).
-				setStreamFocus(nil)
+				releaseStreamFocusSoon(gridFocus)
 
 				local ready: { [number]: boolean } = {}
 				local readyConn = Network.OnServerEvent("SelectionReady"):Connect(function(p)
@@ -456,8 +546,11 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 			phase(Enums.Phase.Loading, RoundConfig.LoadingTime, { mapName = winner, cameraCFrame = gridCamera, gridPos = gridPos })
 			-- Spawn here only on the dev fast-path (SelectionTime <= 0); otherwise the grid is already up.
 			if not gridSpawned then
+				-- The fast path skipped Selection, so the arena has never been pinned and the client has
+				-- had no chance to receive it before the mount. Pin it across the spawn, then hand back.
+				setStreamFocus(gridFocus)
 				spawnGrid()
-				setStreamFocus(nil)
+				releaseStreamFocusSoon(gridFocus)
 			end
 			task.wait(RoundConfig.LoadingTime)
 

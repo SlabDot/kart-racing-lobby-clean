@@ -2,9 +2,8 @@
 --@title: GarageData
 --[[@description:
 	Pure read helpers over the player's saved data for the kart garage (KartShowcaseController):
-	currency, kart/ability/skin ownership, equipped skins, and per-kart progression. No UI, no scene
-	state — every function takes an explicit id and reads DataController. Split out to keep the
-	controller under Luau's 200-local-per-function cap. Required as `Data`, read as Data.foo(...).
+	currency, kart/ability/skin ownership, equipped skins, and per-kart progression. Split out to
+	keep the controller under Luau's 200-local-per-function cap.
 ]]
 
 local Controllers = script:FindFirstAncestor("Controllers")
@@ -87,7 +86,7 @@ function GarageData.equippedAbilitySkinOf(abilityId: string): string
 	return "Default"
 end
 
--- MODEL skins (full model swap) — owned globally, equipped per kart. Mirrors the paint helpers above.
+-- MODEL skins (full model swap) — owned globally, equipped per kart.
 function GarageData.ownsModelSkin(skinId: string): boolean
 	local owned = DataController:Get("OwnedKartModelSkins")
 	if type(owned) == "table" then

@@ -501,6 +501,107 @@ function UIAnim.fillBar(fill: GuiObject, alpha: number)
 	})
 end
 
+function UIAnim.springTo(inst: Instance, props: { [string]: any }, preset: { number }?)
+	if reduced then
+		for k, v in props do
+			(inst :: any)[k] = v
+		end
+		return
+	end
+	local p = preset or SETTLE
+	spr.target(inst, p[1], p[2], props)
+end
+
+-- TOGGLE SWITCHES ------------------------------------------------------------
+-- Designs author a switch as TWO frames -- an on state and an off state -- that differ only in where
+-- the knob sits and what colour the pill is. Swapping their Visible hard-cuts between them, which
+-- reads as "nothing animated". Instead: capture both endpoints once with switchStates, keep ONE live
+-- frame, and let setSwitch spring the knob across. Works for any authored pair, so new toggles get
+-- the motion for free.
+
+export type SwitchStates = {
+	knobOn: UDim2?,
+	knobOff: UDim2?,
+	pillOn: Color3?,
+	pillOff: Color3?,
+}
+
+local SWITCH = { 0.85, 7 } -- knob travel: quick, barely overshoots (a switch shouldn't wobble)
+
+-- `knob` is the sliding nub, `pill` the track behind it; both default to the names this game's
+-- designs use. Either state may be nil -- setSwitch computes a sane endpoint for whatever is missing.
+function UIAnim.switchStates(
+	onSwitch: Instance?,
+	offSwitch: Instance?,
+	knobName: string?,
+	pillName: string?
+): SwitchStates
+	local kn = knobName or "Inner"
+	local pn = pillName or "Main"
+	local states: SwitchStates = {}
+	for _, pair in { { onSwitch, true }, { offSwitch, false } } do
+		local switch = pair[1] :: Instance?
+		if not switch then
+			continue
+		end
+		local knob = switch:FindFirstChild(kn)
+		local pill = switch:FindFirstChild(pn)
+		if knob and knob:IsA("GuiObject") then
+			if pair[2] then
+				states.knobOn = knob.Position
+			else
+				states.knobOff = knob.Position
+			end
+		end
+		if pill and pill:IsA("GuiObject") then
+			if pair[2] then
+				states.pillOn = pill.BackgroundColor3
+			else
+				states.pillOff = pill.BackgroundColor3
+			end
+		end
+	end
+	return states
+end
+
+-- `immediate` snaps instead of springing -- use it for the first paint, when the knob still sits
+-- wherever the template authored it and springing would slide every off-switch across on open.
+function UIAnim.setSwitch(
+	switch: Instance,
+	on: boolean,
+	states: SwitchStates,
+	immediate: boolean?,
+	knobName: string?,
+	pillName: string?
+)
+	local knob = switch:FindFirstChild(knobName or "Inner")
+	local pill = switch:FindFirstChild(pillName or "Main")
+	if not (knob and knob:IsA("GuiObject")) then
+		return
+	end
+
+	local pos = if on then states.knobOn else states.knobOff
+	if not pos then
+		-- Only one state was authored: park the knob at its own width from the matching edge.
+		local half = knob.Size.X.Scale / 2
+		local y = knob.Position.Y
+		pos = UDim2.new(if on then 1 - half else half, 0, y.Scale, y.Offset)
+	end
+	local color = if on then states.pillOn else states.pillOff
+
+	if immediate or reduced then
+		knob.Position = pos
+		if pill and pill:IsA("GuiObject") and color then
+			pill.BackgroundColor3 = color
+		end
+		return
+	end
+	spr.target(knob, SWITCH[1], SWITCH[2], { Position = pos })
+	if pill and pill:IsA("GuiObject") and color then
+		spr.target(pill, SWITCH[1], SWITCH[2], { BackgroundColor3 = color })
+	end
+end
+
 function UIAnim.flash(gui: GuiObject, color: Color3?)
 	local stroke = gui:FindFirstChild("UIAnimFlash") :: UIStroke?
 	local owned = false

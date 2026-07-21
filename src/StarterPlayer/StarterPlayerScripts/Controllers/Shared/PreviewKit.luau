@@ -32,6 +32,48 @@ end
 local PreviewKit = {}
 PreviewKit.TAG = PREVIEW_TAG
 
+-- PREVIEW SESSIONS ----------------------------------------------------------------------------
+-- Anything a preview schedules past the current frame belongs to a session. Starting the next preview
+-- (or closing the garage) ends the session, which drops its per-frame loops and effect delays instead
+-- of letting them animate, burst or re-frame the camera on top of their successor.
+--
+-- Cleanup delays (perish) are deliberately NOT session-bound: destroying a leftover is always correct,
+-- and skipping it would leak the instance for good.
+PreviewKit._session = 0
+local sessionConns: { RBXScriptConnection } = {}
+
+function PreviewKit.session(): number
+	return PreviewKit._session
+end
+
+-- Hand a per-frame loop to the current session. Returns the connection so callers can still end it
+-- early on their own terms.
+function PreviewKit.track(conn: RBXScriptConnection): RBXScriptConnection
+	table.insert(sessionConns, conn)
+	return conn
+end
+
+-- task.delay that goes inert if a newer preview started while it was waiting.
+function PreviewKit.after(t: number, fn: () -> ())
+	local s = PreviewKit._session
+	task.delay(t, function()
+		if PreviewKit._session == s then
+			fn()
+		end
+	end)
+end
+
+-- Callers own the instance wipe (the tag sweep) separately; this only stops the writers.
+function PreviewKit.endSession()
+	PreviewKit._session += 1
+	for _, c in sessionConns do
+		if c.Connected then
+			c:Disconnect()
+		end
+	end
+	table.clear(sessionConns)
+end
+
 -- All world-space preview VFX collect under Workspace.AbilityPreviewFX (per-move subfolders for
 -- authored effects) instead of scattering loose in the workspace root, so a preview's spawns are
 -- easy to find/inspect. The folder itself persists (untagged); its children are tagged + self-clean.
@@ -72,6 +114,14 @@ function PreviewKit.camDir(kart: Model): Vector3
 	return if d.Magnitude < 0.1 then Vector3.zAxis else d.Unit
 end
 
+-- The garage driver rig is parented ALONGSIDE the kart (see GarageDriver), so a kart-only descendant
+-- walk misses it and previews that hide, shrink or duplicate the kart leave the avatar behind.
+local function driverOf(kart: Model): Model?
+	local holder = kart.Parent
+	local d = holder and holder:FindFirstChild("_GarageDriver")
+	return if d and d:IsA("Model") then d :: Model else nil
+end
+
 -- Kart-mutating transforms (scale/fade/tint) that hold then self-restore. They edit the kart in
 -- place (not a tagged spawn), so the tag-wipe in AbilityPreviews.play can't clear them — each
 -- registers a reset here so a NEW preview snaps the kart back to rest (scale 1 / opaque / original
@@ -89,11 +139,25 @@ function PreviewKit.resetKart(kart: Model)
 	for _, x in activeXforms do
 		if x.kart == kart then
 			pcall(x.reset)
-		else
+		elseif x.kart.Parent then
 			table.insert(keep, x)
 		end
+		-- A transform whose kart is gone (skin swap, garage close) can never be reset by anyone; drop it
+		-- rather than let the list grow for the session's lifetime.
 	end
 	activeXforms = keep
+
+	-- The driver rig is scaled/faded alongside the kart, so it needs the same snap back to rest — and
+	-- unconditionally: an interrupted GiantMode leaves it scaled with no registered reset of its own.
+	local driver = driverOf(kart)
+	if driver then
+		driver:ScaleTo(1)
+		for _, d in driver:GetDescendants() do
+			if d:IsA("BasePart") then
+				d.LocalTransparencyModifier = 0
+			end
+		end
+	end
 end
 
 local function tweenScalar(kart: Model, get, set, to, dur, hold, back)
@@ -140,19 +204,30 @@ end
 -- TRANSFORMS ON THE KART (survive the spin) ---------------------------------
 
 function PreviewKit.scale(kart: Model, to: number, dur: number?, hold: number?)
+	local driver = driverOf(kart)
 	tweenScalar(kart, function()
 		return kart:GetScale()
 	end, function(v)
 		kart:ScaleTo(v)
+		if driver and driver.Parent then
+			driver:ScaleTo(v)
+		end
 	end, to, dur or 0.4, hold or 0.6, 1)
 end
 
 function PreviewKit.fade(kart: Model, to: number, dur: number?, hold: number?)
 	local parts = {}
-	for _, d in kart:GetDescendants() do
-		if d:IsA("BasePart") then
-			table.insert(parts, d)
+	local function collect(m: Model)
+		for _, d in m:GetDescendants() do
+			if d:IsA("BasePart") then
+				table.insert(parts, d)
+			end
 		end
+	end
+	collect(kart)
+	local driver = driverOf(kart)
+	if driver then
+		collect(driver)
 	end
 	tweenScalar(kart, function()
 		return 0
@@ -347,6 +422,17 @@ function PreviewKit.clone(kart: Model, o)
 	local toCam = PreviewKit.camDir(kart)
 	local side = Vector3.new(-toCam.Z, 0, toCam.X) -- horizontal, perpendicular to view
 	local c = kart:Clone()
+	local pivot = kart:GetPivot()
+	local driver = driverOf(kart)
+	if driver then
+		local dc = driver:Clone()
+		local hum = dc:FindFirstChildOfClass("Humanoid")
+		if hum then
+			hum:Destroy() -- the twin is a frozen prop; nothing should re-pose or state-machine it
+		end
+		dc.Parent = c -- under the clone so the PivotTo follow below carries the driver with it
+	end
+	c.WorldPivot = pivot -- the driver child would otherwise shift a bounding-box pivot off the kart
 	for _, d in c:GetDescendants() do
 		if d:IsA("BasePart") then
 			d.Anchored = true
@@ -365,13 +451,13 @@ function PreviewKit.clone(kart: Model, o)
 	local pose = kart:GetPivot() + (-toCam) * (size.Z * 0.85 + 2) + side * (o.dist or size.X * 0.9)
 	local rel = kart:GetPivot():ToObjectSpace(pose)
 	local conn
-	conn = RunService.RenderStepped:Connect(function()
+	conn = PreviewKit.track(RunService.RenderStepped:Connect(function()
 		if c.Parent and kart.Parent then
 			c:PivotTo(kart:GetPivot() * rel)
 		elseif conn then
 			conn:Disconnect()
 		end
-	end)
+	end))
 	-- Optional spawn burst at the twin's own position (CloneCar bursts at each decoy, not the caster).
 	if o.onSpawn then
 		task.defer(function()
@@ -384,7 +470,7 @@ function PreviewKit.clone(kart: Model, o)
 	local hold = o.hold or 0.9
 	local fade = 0.4
 	local life = hold + fade + 0.2
-	task.delay(hold, function()
+	PreviewKit.after(hold, function()
 		if not c.Parent then
 			return
 		end
@@ -561,7 +647,7 @@ function PreviewKit.anim(setOffset, dur: number, fn: (number, number) -> CFrame)
 	local token = PreviewKit._animToken
 	local el = 0
 	local conn
-	conn = RunService.RenderStepped:Connect(function(dt)
+	conn = PreviewKit.track(RunService.RenderStepped:Connect(function(dt)
 		if PreviewKit._animToken ~= token then
 			conn:Disconnect()
 			return
@@ -576,7 +662,7 @@ function PreviewKit.anim(setOffset, dur: number, fn: (number, number) -> CFrame)
 			end
 			conn:Disconnect()
 		end
-	end)
+	end))
 end
 
 -- single up-and-down hop
@@ -674,7 +760,7 @@ function PreviewKit.orbiters(kart: Model, o)
 	local start = os.clock()
 	local total = dur + fling
 	local conn
-	conn = RunService.RenderStepped:Connect(function()
+	conn = PreviewKit.track(RunService.RenderStepped:Connect(function()
 		local el = os.clock() - start
 		local pull = math.clamp(el / dur, 0, 1)
 		local radius, fade
@@ -709,7 +795,7 @@ function PreviewKit.orbiters(kart: Model, o)
 				rec.model:Destroy()
 			end
 		end
-	end)
+	end))
 	for _, rec in recs do
 		perish(rec.model, total + 0.5)
 	end
@@ -739,7 +825,7 @@ function PreviewKit.camAnim(setCam, dur: number, fn: (number, number) -> (CFrame
 	local token = PreviewKit._camToken
 	local el = 0
 	local conn
-	conn = RunService.RenderStepped:Connect(function(dt)
+	conn = PreviewKit.track(RunService.RenderStepped:Connect(function(dt)
 		if PreviewKit._camToken ~= token then
 			conn:Disconnect()
 			return
@@ -754,7 +840,7 @@ function PreviewKit.camAnim(setCam, dur: number, fn: (number, number) -> (CFrame
 			end
 			conn:Disconnect()
 		end
-	end)
+	end))
 end
 
 -- cancel any running camera shot + snap back to the hero framing (call on each new preview)

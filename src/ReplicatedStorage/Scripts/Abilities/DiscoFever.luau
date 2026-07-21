@@ -34,6 +34,10 @@ local CONFIG = {
 	ZoneBallHeight = 26,
 	ZoneRiseTime = 0.7,
 	BallHeight = 15,
+	-- The garage showpiece hangs far lower than the race ball. The podium lens frames a single kart
+	-- from ~28 studs at a 44° FOV — barely 11 studs of half-frame — so a 15-stud hang puts the ball
+	-- off the top of the screen with nothing to tell you it's there.
+	ShowpieceBallHeight = 8,
 	BallScale = 0.5,
 	VfxScale = 0.5,
 	SpinRate = math.rad(140),
@@ -119,25 +123,38 @@ end
 -- `lockY` holds the ball at its starting altitude and tracks only the kart's horizontal position — used
 -- in the garage preview, where the showroom kart bounces/sways in place (kit.bounce/kit.wobble) and a
 -- body-relative ball would bob with it. In a match the kart travels, so the ball rides body.CFrame.
-local function dropBallAbove(body: BasePart, skinId: string?, life: number?, lockY: boolean?): BasePart?
+-- `life` nil = the ball is NOT auto-cleaned and the caller owns it (the garage showpiece, which
+-- lives until the selection changes). `height` overrides the race hang so the showpiece can sit low
+-- enough for the podium lens, which frames far tighter than a race camera.
+local function dropBallAbove(
+	body: BasePart,
+	skinId: string?,
+	life: number?,
+	lockY: boolean?,
+	height: number?
+): BasePart?
 	local sphere = newBall(skinId)
 	if not sphere then return nil end
+	local hang = height or CONFIG.BallHeight
 
 	-- Anchored + posed each frame (not welded) so the ball can spin in place while following the kart.
+	-- The loop ends on its own once the sphere is destroyed, which is how the showpiece stops.
 	task.spawn(function()
 		local spin = 0
-		local baseY = body.Position.Y + CONFIG.BallHeight
+		local baseY = body.Position.Y + hang
 		while sphere.Parent and body.Parent do
 			local dt = RunService.Heartbeat:Wait()
 			spin += CONFIG.SpinRate * dt
 			if lockY then
 				sphere.CFrame = CFrame.new(body.Position.X, baseY, body.Position.Z) * CFrame.Angles(0, spin, 0)
 			else
-				sphere.CFrame = body.CFrame * CFrame.new(0, CONFIG.BallHeight, 0) * CFrame.Angles(0, spin, 0)
+				sphere.CFrame = body.CFrame * CFrame.new(0, hang, 0) * CFrame.Angles(0, spin, 0)
 			end
 		end
 	end)
-	Debris:AddItem(sphere, life or CONFIG.Duration)
+	if life then
+		Debris:AddItem(sphere, life)
+	end
 	return sphere
 end
 
@@ -180,6 +197,21 @@ return {
 	Cooldown = 32.0,
 	Shape = "aoe",
 	Config = CONFIG,
+
+	-- Selecting the ability in the garage hangs the real disco ball overhead, already spinning, before
+	-- anything is played. It hovers and turns, which a static mount can't express, so this one builds
+	-- itself: lockY keeps it centred above the kart instead of orbiting with the turntable, and no
+	-- life is passed — AbilityPreviews.clearShowpiece owns it, and the spin loop ends by itself once
+	-- the ball is destroyed. Skin-aware through the same getSkin the race path uses.
+	ShowPiece = {
+		build = function(kart: Model): Instance?
+			local body = Karts.getBody(kart)
+			if not body then
+				return nil
+			end
+			return dropBallAbove(body, Karts.getSkin(kart, ABILITY_ID), nil, true, CONFIG.ShowpieceBallHeight)
+		end,
+	},
 
 	-- Garage preview: drop the real disco ball spinning overhead + put the dance-notes VFX ON the
 	-- showroom kart itself (in a match those land on nearby ENEMIES — here the kart is the stand-in
@@ -256,7 +288,8 @@ return {
 		-- Drift-cast: throw the ball clear and leave the party pinned where it was cast. Music rides the
 		-- BALL so a detached zone keeps thumping from the zone, not from the caster driving off.
 		local zone = zoneOrigin(ctx, epicentreId)
-		local ball = if zone then launchBallAt(zone, skinId) else dropBallAbove(body, skinId)
+		-- Life passed explicitly: a nil life now means "caller owns it", which is the garage showpiece.
+		local ball = if zone then launchBallAt(zone, skinId) else dropBallAbove(body, skinId, CONFIG.Duration)
 		playMusic(if zone and ball then ball else body, skinId)
 
 		-- The notes track the AURA, not the cast: karts driving into the party pick them up, karts

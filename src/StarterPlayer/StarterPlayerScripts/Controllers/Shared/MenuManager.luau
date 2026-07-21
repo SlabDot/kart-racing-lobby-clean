@@ -186,7 +186,7 @@ local function reconcileModal()
 		modalActive = want
 		if want then
 			Blur.show(MODAL_BLUR)
-			UI.setContext(MODAL_CONTEXT, true) -- chrome leaves as the panel zooms in
+			UI.setContext(MODAL_CONTEXT, true, "MenuManager") -- chrome leaves as the panel zooms in
 			return
 		end
 		Blur.hide() -- start clearing under the panel; the world sharpens as it goes
@@ -195,7 +195,7 @@ local function reconcileModal()
 		-- the exit land first: panel away, THEN lobby back.
 		task.delay(UIAnim.EXIT_TIME, function()
 			if not modalActive then
-				UI.setContext(MODAL_CONTEXT, false)
+				UI.setContext(MODAL_CONTEXT, false, "MenuManager")
 			end
 		end)
 	end)

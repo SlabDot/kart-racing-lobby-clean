@@ -25,6 +25,12 @@ export type KartSkin = {
 	Price: number, -- Volts; 0 = not purchasable (Crate skins)
 	Model: string, -- KartTemplates child to display instead of the kart's own model
 	Source: Source,
+	-- Engine voice for this skin, overriding the base kart's while it's equipped. Keys are
+	-- KartConfigs.Sounds roles (EngineIdle / EngineDrive / EngineReverse / BoostPop / AmbientLoop);
+	-- values are SoundLibrary names, by convention "<SkinId> <Role>". Anything omitted falls through
+	-- to the kart's own sound, and a skin with no Sounds at all just sounds like its kart.
+	-- Swapped in by KartConfigs.resolveForModel — see SoundManifest's PER-SKIN section.
+	Sounds: { [string]: string }?,
 }
 
 -- [kartId] = skins offered on that kart. Ids must be globally unique (ownership is global).
@@ -41,6 +47,13 @@ local SKINS: { [string]: { KartSkin } } = {
 			Price = 0,
 			Model = "Kart1_HoverKart",
 			Source = "Crate",
+			-- Electric hover voice + a levitation hum the base ATV has no equivalent for.
+			Sounds = {
+				EngineIdle = "Kart1_HoverKart EngineIdle",
+				EngineDrive = "Kart1_HoverKart EngineDrive",
+				EngineReverse = "Kart1_HoverKart EngineReverse",
+				AmbientLoop = "Kart1_HoverKart AmbientLoop",
+			},
 		},
 	},
 	Kart3 = {
@@ -58,13 +71,33 @@ local SKINS: { [string]: { KartSkin } } = {
 			Price = 0,
 			Model = "Kart5_HotShot",
 			Source = "Crate",
+			Sounds = {
+				EngineIdle = "Kart5_HotShot EngineIdle",
+				EngineDrive = "Kart5_HotShot EngineDrive",
+				EngineReverse = "Kart5_HotShot EngineReverse",
+				BoostPop = "Kart5_HotShot BoostPop",
+			},
 		},
 	},
 	Kart6 = {
 		{ Id = "Kart6_Hypercar", Name = "Hypercar", Icon = "rbxassetid://80583268496028", Rarity = "Legendary", Price = 0, Model = "Kart6_Hypercar", Source = "Crate" },
 	},
 	Kart7 = {
-		{ Id = "Kart7_RoadHog", Name = "Road Hog", Rarity = "Rare", Icon = "rbxassetid://94382950981049" , Price = 0, Model = "Kart7_RoadHog", Source = "Crate" },
+		{
+			Id = "Kart7_RoadHog",
+			Name = "Road Hog",
+			Icon = "rbxassetid://94382950981049",
+			Rarity = "Rare",
+			Price = 0,
+			Model = "Kart7_RoadHog",
+			Source = "Crate",
+			Sounds = {
+				EngineIdle = "Kart7_RoadHog EngineIdle",
+				EngineDrive = "Kart7_RoadHog EngineDrive",
+				EngineReverse = "Kart7_RoadHog EngineReverse",
+				BoostPop = "Kart7_RoadHog BoostPop",
+			},
+		},
 	},
 }
 

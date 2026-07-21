@@ -166,7 +166,7 @@ local function mapTeleporters(station)
 		return
 	end
 	local slots: { { pos: Vector3, effects: { Instance } } } = {}
-	local teleCount, fxCount = 0, 0
+	local teleCount = 0
 	for _, slotModel in pads:GetChildren() do
 		local tele = slotModel:FindFirstChild("Teleporter")
 		if not tele then
@@ -177,7 +177,6 @@ local function mapTeleporters(station)
 		for _, d in tele:GetDescendants() do
 			if isEffect(d) then
 				(d :: any).Enabled = false
-				fxCount += 1
 				table.insert(effects, d)
 			end
 		end
@@ -199,8 +198,11 @@ local function mapTeleporters(station)
 		end
 		table.insert(slots, { pos = pos, effects = effects })
 	end
-	print(string.format("[QueueDisplay] %s: %d teleporters, %d effect(s) disabled", station.name, teleCount, fxCount))
-
+	-- Silent when it works; a station whose slots have no Teleporter child gets no pad VFX at all, and
+	-- that used to look identical to a healthy build in the log.
+	if teleCount == 0 then
+		warn(string.format("[QueueDisplay] station %q has no Teleporter under any pad slot — no queue pad VFX", station.name))
+	end
 	local map: { [number]: { Instance } } = {}
 	local used: { [number]: boolean } = {}
 	for _, pad in station.pads do
@@ -225,7 +227,6 @@ end
 
 -- Build the screens + teleporter map for every station (call once, server-side).
 function QueueDisplay.build(stations: { any })
-	print(string.format("[QueueDisplay] building %d station(s)", #stations))
 	for _, station in stations do
 		local ok, err = pcall(function()
 			byStation[station.name] = {}
@@ -236,7 +237,10 @@ function QueueDisplay.build(stations: { any })
 					built += 1
 				end
 			end
-			print(string.format("[QueueDisplay] %s: %d pad(s), %d screen(s) built", station.name, #station.pads, built))
+			if built < #station.pads then
+				warn(string.format("[QueueDisplay] station %q: only %d of %d pad(s) have a panel — those pads show no queue screen",
+					station.name, built, #station.pads))
+			end
 			mapTeleporters(station)
 		end)
 		if not ok then

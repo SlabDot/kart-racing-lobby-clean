@@ -362,6 +362,43 @@ end
 -- kart attachment (or the Body), parented to the kart so it rides the spin. Cleaned after `life`.
 -- `orient` = { yaw, pitch, roll, fwd } degrees + a forward offset along the mount axis (mirrors the
 -- in-game rigs, whose authored models have non-standard forward axes — e.g. the magnet pitch 90/yaw 180).
+-- Nudge a prop already parented to the kart so it READS in the garage. Mounts are tuned for a race,
+-- where the camera sits behind the kart and a rear/low tie is in full view; the podium is a 3/4 from
+-- the front, where the same prop sinks into the bodywork. `lift` and `ahead` are fractions of the
+-- kart's OWN bounding box, so one pair of numbers lands the same on a 12-stud kart and a 22-stud one.
+--
+-- One-time, not per-frame: the prop is parented to the kart and the showroom moves the kart with
+-- Model:PivotTo, which carries every descendant rigidly, so the offset survives the whole clip.
+-- `clear` first raises the prop until its UNDERSIDE meets the kart's roofline, giving a known
+-- baseline (lift 0 = resting exactly on the roof) before the fractions apply. Without it the offsets
+-- are purely additive on top of whatever the race mount already did — and the balloon tie applies
+-- its own MountLift/MountBack/MountRoof — so identical numbers landed differently on every prop.
+--
+-- ONLY for a prop that SITS on something. "Underside" is the bounding-box bottom, which for a
+-- HANGING prop is the end of its strings, not its visible mass — seating that on the roofline lifts
+-- the balloons a whole string-length into the sky. A tie-hung prop (balloons, paraglider) is already
+-- at the right height from its mount; so is one bolted to the nose (the magnet). Both want `clear`
+-- off and a small nudge instead.
+local function garagePose(kart: Model, prop: Model, lift: number?, ahead: number?, clear: boolean?)
+	if not (prop and prop.Parent) then
+		return
+	end
+	local kcf, ksize = kart:GetBoundingBox()
+	local fwd = -kcf.RightVector -- kart forward is -X in this game, not LookVector
+	fwd = Vector3.new(fwd.X, 0, fwd.Z)
+	fwd = if fwd.Magnitude > 1e-3 then fwd.Unit else Vector3.zAxis
+	local rise = 0
+	if clear then
+		local pcf, psize = prop:GetBoundingBox()
+		rise = math.max(0, (kcf.Position.Y + ksize.Y * 0.5) - (pcf.Position.Y - psize.Y * 0.5))
+	end
+	prop:PivotTo(
+		prop:GetPivot()
+			+ Vector3.new(0, rise + ksize.Y * (lift or 0), 0)
+			+ fwd * (ksize.X * (ahead or 0))
+	)
+end
+
 local function mountModel(id: string, kart: Model, assetPath: string, mountName: string?, life: number?, orient): Model?
 	local m = Assets.get(id, assetPath, skinOf(kart, id))
 	if not (m and m:IsA("Model")) then
@@ -475,13 +512,19 @@ local function flyModel(id: string, kart: Model, assetPath: string, opts): boole
 		end
 	end)
 	local tw = TweenService:Create(cv, TweenInfo.new(dur, Enum.EasingStyle.Linear), { Value = CFrame.lookAt(dest, dest + dir) * spin })
+	-- `cv` is parentless and untagged, so the preview wipe can't reach it and the tween runs to
+	-- completion regardless. Gate the payload instead, or a superseded rocket detonates mid-flight
+	-- through the next ability's clip.
+	local session = k.session()
 	tw.Completed:Once(function()
 		conn:Disconnect()
 		cv:Destroy()
 		if m.Parent then
 			m:Destroy()
 		end
-		Assets.burstVFX(id, opts.boom or "RocketExplosion", CFrame.new(dest), skinOf(kart, id))
+		if k.session() == session then
+			Assets.burstVFX(id, opts.boom or "RocketExplosion", CFrame.new(dest), skinOf(kart, id))
+		end
 	end)
 	tw:Play()
 	perish(m, dur + 0.5)
@@ -523,7 +566,10 @@ local function spawnGunner(id: string, kart: Model, opts): Model?
 		end
 	end
 	rig.Parent = kart
-	perish(rig, opts.life or 2.5)
+	-- nil life = the CALLER owns it (the garage showpiece, which lives until the selection changes).
+	if opts.life then
+		perish(rig, opts.life)
+	end
 	return rig
 end
 
@@ -594,14 +640,23 @@ end
 --   kit.authored(anchor?, life?) -> bool  -- play ALL the ability's real VFX (sustained) at anchor
 --   kit.vfx(name, anchor?, life?) -> bool -- like authored but prefers one named child (falls back to all)
 --   kit.sound(name?, vol?)                -- play an authored sound (or the first one)
+-- PreviewKit's session plumbing takes no kart, so it must not be swept into the kart-bound copy below
+-- (kit.after(2, fn) would arrive as PreviewKit.after(kart, 2, fn)). kit.after is re-exposed by hand.
+local NOT_KART_BOUND = { session = true, track = true, after = true, endSession = true }
+
 local function buildKit(id: string, kart: Model, ctx)
 	local kit = {}
 	for name, fn in pairs(k) do
-		if type(fn) == "function" then
+		if type(fn) == "function" and not NOT_KART_BOUND[name] then
 			kit[name] = function(...)
 				return fn(kart, ...)
 			end
 		end
+	end
+	-- Preferred over a raw task.delay for choreography: the callback is dropped outright if a newer
+	-- preview started while it waited, rather than running against a kart that has moved on.
+	kit.after = function(t, fn)
+		k.after(t, fn)
 	end
 	-- choreography (kart motion) — bound to the garage's spin offset
 	kit.hop = function(h, d)
@@ -652,6 +707,11 @@ local function buildKit(id: string, kart: Model, ctx)
 	kit.mountModel = function(assetPath, mountName, life, orient)
 		return mountModel(id, kart, assetPath, mountName, life, orient)
 	end
+	-- lift/carry a mounted prop clear of the bodywork for the podium's 3/4 shot (fractions of the
+	-- kart's bounding box) — the race mount is framed from behind and hides it here
+	kit.garagePose = function(prop, lift, ahead, clear)
+		garagePose(kart, prop, lift, ahead, clear)
+	end
 	-- spawn the R6 gunner + bolt the launcher on its shoulder (Rocket)
 	kit.gunner = function(opts)
 		return spawnGunner(id, kart, opts)
@@ -678,6 +738,26 @@ local function buildKit(id: string, kart: Model, ctx)
 	kit.aim = function(pos: Vector3?, hard: boolean?)
 		if ctx.aim then
 			ctx.aim(pos, hard)
+		end
+	end
+
+	-- Bind the whole kit to the session that built it. Abilities choreograph with plain task.delay
+	-- chains (GiantMode's shrink lands 1.7s in), and those closures keep running after a new preview
+	-- starts — gating here makes them inert at the boundary instead of asking 28 modules to hold a
+	-- cancellation token.
+	--
+	-- Exempt: `perish` (destroying a leftover is always correct) and the pure queries, which callers
+	-- index into — returning nil from those turns a dead closure into an error instead of a no-op.
+	local UNGATED = { perish = true, anchor = true, camDir = true }
+	local session = k.session()
+	for name, fn in pairs(kit) do
+		if type(fn) == "function" and not UNGATED[name] then
+			kit[name] = function(...)
+				if k.session() ~= session then
+					return
+				end
+				return fn(...)
+			end
 		end
 	end
 	return kit
@@ -731,6 +811,19 @@ local function buildCam(ctx)
 	end
 	cam.anim = function(dur, fn)
 		k.camAnim(setCam, dur, fn)
+	end
+
+	-- Same session gate as the kit, and it matters more here: camAnim is latest-wins by wall clock, so
+	-- a delayed shake from the outgoing preview would otherwise steal the incoming one's framing and
+	-- then snap the lens to identity underneath it.
+	local session = k.session()
+	for name, fn in pairs(cam) do
+		cam[name] = function(...)
+			if k.session() ~= session then
+				return
+			end
+			return fn(...)
+		end
 	end
 	return cam
 end
@@ -1127,25 +1220,113 @@ function AbilityPreviews.skinOf(kart: Model?, id: string): string?
 	return skinOf(kart, id)
 end
 
-function AbilityPreviews.play(id: string, kart: Model?, ctx)
-	if not kart then
-		return
-	end
-	ctx = ctx or {}
+-- SHOWPIECE — the ability's gear worn on the podium kart at REST, so browsing the roster shows what
+-- you get before anything is played. An ability opts in by exporting a `ShowPiece` table:
+--
+--   ShowPiece = { asset = "Models/Balloon", mount = "BackMount", lift = 0.20, ahead = 0.10 },
+--
+-- `asset` resolves through the normal skin chain, so an equipped skin swaps the displayed prop with
+-- no extra wiring. `lift`/`ahead`/`clear` are the garagePose fractions.
+--
+-- A piece that has to MOVE (hover, spin, pulse) or that needs the kit's spawners can instead supply
+-- `build = function(kart, kit) -> Instance?` and construct its own. The kit is the same one a
+-- Preview gets, minus the kart/camera channels (a resting piece must not animate either), so
+-- kit.gunner / kit.mount / kit.mountModel all work — pass no `life` and the caller keeps ownership. Whatever it returns is tagged and
+-- destroyed by clearShowpiece, so it must not schedule its own cleanup; a per-frame loop should end
+-- itself on `inst.Parent == nil`. Abilities declaring neither are unaffected.
+--
+-- Its own tag, NOT the preview's: a preview's tag-wipe would take the showpiece with it, and the
+-- controller wants the two on separate lifetimes (the piece is cleared while a clip plays and put
+-- back afterwards, so the effect isn't doubled by a static copy of its own prop).
+local SHOWPIECE_TAG = "AbilityShowpiece"
 
-	-- Clean up the PREVIOUS preview before starting this one: wipe its spawned models/VFX/clones,
-	-- snap kart-mutating transforms (scale/fade/tint) back to rest, and reset the kart motion +
-	-- camera. Without resetKart, a lingering fade/scale would carry into the next ability (e.g.
-	-- Invisibility staying half-faded under GiantMode).
+function AbilityPreviews.clearShowpiece()
+	for _, inst in CollectionService:GetTagged(SHOWPIECE_TAG) do
+		inst:Destroy()
+	end
+end
+
+-- Place `id`'s resting prop on `kart`. Returns true if this ability actually has one.
+function AbilityPreviews.showpiece(id: string, kart: Model?): boolean
+	AbilityPreviews.clearShowpiece()
+	if not kart then
+		return false
+	end
+	local desc = AbilityConfigs.get(id)
+	local piece = desc and (desc :: any).ShowPiece
+	if type(piece) ~= "table" then
+		return false
+	end
+
+	local prop: Instance? = nil
+	if type(piece.build) == "function" then
+		-- The ability builds its own, for a piece a static mount can't express — DiscoFever's ball
+		-- hovers clear of the kart and spins. It must return an Instance and must NOT schedule its
+		-- own destruction: clearShowpiece owns the lifetime.
+		local ok, built = pcall(piece.build, kart, buildKit(id, kart, {}))
+		prop = if ok and typeof(built) == "Instance" then built else nil
+	elseif type(piece.asset) == "string" then
+		local ok, m = pcall(mountModel, id, kart, piece.asset, piece.mount, nil, piece.orient)
+		if ok and m then
+			garagePose(kart, m, piece.lift, piece.ahead, piece.clear)
+			prop = m
+		end
+	end
+	if not prop then
+		return false
+	end
+	CollectionService:AddTag(prop, SHOWPIECE_TAG)
+	return true
+end
+
+-- Re-tapping the SAME ability inside this window is ignored: PREVIEW has no debounce of its own and
+-- hammering it would restart the clip every frame, so the effect never gets far enough to be seen.
+-- Switching to a DIFFERENT ability always cuts over immediately — that's a deliberate change of mind.
+local RETRIGGER_GAP = 0.35
+local lastId: string? = nil
+local lastAt = 0
+
+-- Tear the running preview all the way back to rest. `play` calls it before starting the next one;
+-- the garage calls it on close so nothing survives into the lobby.
+--
+-- Order matters: end the session FIRST so nothing is still writing to the kart or the lens while we
+-- wipe, then destroy the spawns, then snap the kart-mutating transforms (scale/fade/tint) back —
+-- without that last step a lingering fade would carry into the next ability (Invisibility staying
+-- half-faded under GiantMode).
+function AbilityPreviews.stop(kart: Model?, ctx)
+	ctx = ctx or {}
+	lastId = nil
+	k.endSession()
 	for _, inst in CollectionService:GetTagged(k.TAG) do
 		inst:Destroy()
 	end
-	k.resetKart(kart)
+	-- The resting prop comes off for the duration: the clip mounts its own copy, and two would
+	-- overlap. The garage puts it back when the clip ends.
+	AbilityPreviews.clearShowpiece()
+	if kart then
+		k.resetKart(kart)
+	end
 	k.animStop(ctx.setOffset)
 	k.camStop(ctx.cam)
 	if ctx.aim then
 		ctx.aim(nil, true) -- hard: a previous preview's tracked point must not bleed into this one
 	end
+end
+
+-- Returns false if this call was debounced away, so a caller doesn't run the cinematic chrome/restore
+-- pass for a preview that never started.
+function AbilityPreviews.play(id: string, kart: Model?, ctx): boolean
+	if not kart then
+		return false
+	end
+	ctx = ctx or {}
+
+	local now = os.clock()
+	if id == lastId and now - lastAt < RETRIGGER_GAP then
+		return false
+	end
+	AbilityPreviews.stop(kart, ctx)
+	lastId, lastAt = id, now
 
 	local color = ctx.color or Color3.fromRGB(120, 170, 255)
 	k.highlight(kart, color)
@@ -1183,7 +1364,7 @@ function AbilityPreviews.play(id: string, kart: Model?, ctx)
 		if not ok then
 			warn(`[AbilityPreviews] '{id}' Preview errored: {err}`)
 		end
-		return
+		return true
 	end
 
 	-- Safety net if an ability ever ships without a Preview: just play its real VFX + sound.
@@ -1191,6 +1372,7 @@ function AbilityPreviews.play(id: string, kart: Model?, ctx)
 		k.burst(kart, color, 45)
 	end
 	playSound(id, kart)
+	return true
 end
 
 return AbilityPreviews

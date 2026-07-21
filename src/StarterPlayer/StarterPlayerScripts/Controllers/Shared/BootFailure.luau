@@ -10,6 +10,29 @@ local BootFailure = {}
 
 local shown = false
 
+-- Roblox can reject a teleport on the CLIENT (flooded, place restricted, reserved-server code expired)
+-- AFTER the server's TeleportAsync already returned successfully. Nothing in the game listened for
+-- that, so a failed match launch pulled the party off the queue pads and left them standing in the
+-- lobby with no console line and no UI — the "teleporting doesn't work and nothing says why" case.
+-- Armed from ClientInit.
+function BootFailure.watchTeleports()
+	TeleportService.TeleportInitFailed:Connect(function(_player, result, message, placeId)
+		warn(string.format("[Teleport] FAILED result=%s placeId=%s: %s",
+			tostring(result), tostring(placeId), tostring(message)))
+		-- Required lazily: Notice binds an authored ScreenGui, and this module must stay require-time
+		-- dependency-free so it can still render when boot itself stalled. At event time that's moot.
+		local ok, Notice = pcall(function()
+			return require(script.Parent:WaitForChild("Notice", 5))
+		end)
+		if ok and Notice then
+			Notice.flash("Couldn't join the match — you're still in the lobby", {
+				color = Color3.fromRGB(255, 90, 80),
+				duration = 5,
+			})
+		end
+	end)
+end
+
 function BootFailure.show(phase: string?, detail: string?)
 	if shown then
 		return
@@ -69,11 +92,12 @@ function BootFailure.show(phase: string?, detail: string?)
 
 	button.Activated:Connect(function()
 		button.Text = "Rejoining…"
-		local ok = pcall(function()
+		local ok, err = pcall(function()
 			TeleportService:Teleport(game.PlaceId, player)
 		end)
 		if not ok then
-			button.Text = "Rejoin"
+			warn("[BootFailure] Rejoin teleport failed: " .. tostring(err))
+			button.Text = "Rejoin — failed, tap again"
 		end
 	end)
 

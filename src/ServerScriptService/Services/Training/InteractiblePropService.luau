@@ -459,8 +459,6 @@ function InteractiblePropService:Start()
 
 	if #props == 0 then
 		warn("[InteractibleProp] no tagged props found — tag Models/parts with PropBox / PropBarrel / PropCone / ExplosiveBarrel")
-	else
-		print(`[InteractibleProp] {#props} prop(s) live`)
 	end
 
 	local sinceOwner, sinceCheck, sinceBoom = 0, 0, 0

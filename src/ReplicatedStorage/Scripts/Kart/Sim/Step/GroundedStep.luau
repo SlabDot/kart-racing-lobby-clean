@@ -233,7 +233,16 @@ function GroundedStep.run(state, input, surface, stats, dt, world, ctx): boolean
 					local downSlope = horizN.Unit
 					local motionDir = forwardFromYaw(state.velDirAngle)
 					local along = downSlope.X * motionDir.X + downSlope.Z * motionDir.Z
-					local accel = stats.Gravity * math.sin(slopeAngle) * stats.RampRollbackMultiplier
+					-- Multiplier 1.0 is a FRICTIONLESS slope: pull = g*sin(theta) with nothing opposing
+					-- it. At g=175 that is 109 studs/s^2 on a 39deg ramp against ~26 of engine accel,
+					-- so anything past ~8.5deg is unclimbable and the kart just slides back down. Real
+					-- tyres hold far more than that. Live Kart_RampRollbackMult so it can be dialed
+					-- without a resync; 0 = no rollback, 1 = the old frictionless pull.
+					local rbMult = workspace:GetAttribute("Kart_RampRollbackMult")
+					if typeof(rbMult) ~= "number" then
+						rbMult = stats.RampRollbackMultiplier
+					end
+					local accel = stats.Gravity * math.sin(slopeAngle) * rbMult
 					v = v + accel * along * dt
 				end
 			end
@@ -277,7 +286,7 @@ function GroundedStep.run(state, input, surface, stats, dt, world, ctx): boolean
 		local px, pz = state.position.X, state.position.Z
 		local evicted = false
 		for _ = 1, 4 do
-			local contacts = WallProbe.probe(Vector3.new(px, state.position.Y, pz), state.yaw, stats, rcParams)
+			local contacts = WallProbe.probeAll(Vector3.new(px, state.position.Y, pz), state.yaw, stats, rcParams, overlapParams)
 			local pen = WallProbe.maxPenetration(contacts)
 			if #contacts == 0 or pen <= WALL_EVICT_MIN_PEN then
 				break
@@ -450,7 +459,7 @@ function GroundedStep.run(state, input, surface, stats, dt, world, ctx): boolean
 	-- inside the wall and slide straight through it (the repeated-ram clip-through).
 	if state.wallHitFlag or prevWallHitFlag then
 		for _ = 1, 4 do
-			local contacts = WallProbe.probe(Vector3.new(newX, state.position.Y, newZ), state.yaw, stats, rcParams)
+			local contacts = WallProbe.probeAll(Vector3.new(newX, state.position.Y, newZ), state.yaw, stats, rcParams, overlapParams)
 			local pen = WallProbe.maxPenetration(contacts)
 			-- Only correct genuine penetration; resting against the wall (pen ~ 0) is
 			-- left alone so it doesn't get popped off every tick (stutter).
@@ -682,6 +691,22 @@ function GroundedStep.run(state, input, surface, stats, dt, world, ctx): boolean
 			-- ramp-entry / descent wheel-lifts (a few ticks of nSup<4) don't toggle the cap = the corner jitter.
 			if nSup < 4 then state.partialTicks = (state.partialTicks or 0) + 1 else state.partialTicks = 0 end
 			local partialActive = (state.partialTicks or 0) >= readSuspNum("Kart_SuspPartialHoldTicks", 6)
+			-- Fires on ANY change of support state, not just partialActive edges -- a kart frozen on one
+			-- wheel never toggles partialActive and never reaches the 2-wheel synth, so the earlier
+			-- probes were blind to exactly the case that needed watching.
+			if state.debugOwn == true and workspace:GetAttribute("Kart_TiltLog") == true then
+				local src = surface.normalSource or "?"
+				local sig = string.format("%d|%d|%s|%s", nSup, surface.liveCount or -1, src, tostring(partialActive))
+				if sig ~= state.dbgTiltSig then
+					state.dbgTiltSig = sig
+					local gn = surface.groundNormal
+					print(string.format(
+						"[TILT] live=%d nSup=%d src=%-6s partial=%-5s onGround=%-5s pitch=%.1f roll=%.1f groundN=%s",
+						surface.liveCount or -1, nSup, src, tostring(partialActive), tostring(surface.onGround),
+						math.deg(math.atan(state.chassisPitch or 0)), math.deg(math.atan(state.chassisRoll or 0)),
+						if gn then string.format("%.3f", gn.Y) else "NIL"))
+				end
+			end
 			local stabilize = readSuspNum("Kart_SuspStabilize", stats.SuspStabilize)
 			-- Rigid-kart leveling: while a corner hangs (nSup < 4) the tilt toward the gap is a soft-spring
 			-- artifact -- a real kart on 3 wheels sits ~level on the supported plane. Left alone the body
@@ -693,6 +718,25 @@ function GroundedStep.run(state, input, surface, stats, dt, world, ctx): boolean
 			end
 			local angDamp = readSuspNum("Kart_SuspAngVelDamp", stats.SuspAngVelDamp)
 			local angClamp = readSuspNum("Kart_SuspAngVelClamp", stats.SuspAngVelClamp)
+			-- Ground attitude as pitch/roll gradients (0 on the flat) -- the attitude the body SHOULD
+			-- rest at. Used as the settle target and the clamp anchor below.
+			local groundPitch, groundRoll = 0, 0
+			do
+				local gn = surface.groundNormal
+				if gn and gn.Y > 1e-3 then
+					local f = forwardFromYaw(state.yaw)
+					local r = Vector3.new(-f.Z, 0, f.X)
+					groundPitch = -f:Dot(gn) / gn.Y
+					groundRoll = -r:Dot(gn) / gn.Y
+				end
+			end
+			-- Partial-support SETTLE. While a corner hangs, nothing else rotates the body: attitude comes
+			-- only from the wheel wrench, authority is cut to 0.3, and the documented "pull toward level"
+			-- at SuspStabilize * SuspPartialLevelGain is 0 * 6 = 0 -- dead since it was written. A kart that
+			-- lands on two wheels therefore keeps whatever attitude it landed with (logged: 15+ ticks frozen
+			-- at 7.1deg with FL/FR missing). Pull it toward the MEASURED ground, not world zero, which would
+			-- fight every legitimate slope.
+			local settle = if partialActive then readSuspNum("Kart_SuspPartialSettle", 8.0) else 0
 			local restVertical = refGroundY + restFlat / bodyUpY
 			local floorClamped, ceilClamped = false, false
 			if nSup >= 2 then
@@ -735,8 +779,12 @@ function GroundedStep.run(state, input, surface, stats, dt, world, ctx): boolean
 				local tiltAuthority = if not partialActive then 1 else readSuspNum("Kart_SuspPartialTiltScale", 0.3)
 				local pitchAcc = (if Ipitch > 1e-6 then pitchTorque / Ipitch else 0) * tiltAuthority
 				local rollAcc = (if Iroll > 1e-6 then rollTorque / Iroll else 0) * tiltAuthority
-				state.chassisPitchVel = (state.chassisPitchVel + pitchAcc * dt) * angDamp - stabilize * state.chassisPitch * dt
-				state.chassisRollVel = (state.chassisRollVel + rollAcc * dt) * angDamp - stabilize * state.chassisRoll * dt
+				state.chassisPitchVel = (state.chassisPitchVel + pitchAcc * dt) * angDamp
+					- stabilize * state.chassisPitch * dt
+					- settle * (state.chassisPitch - groundPitch) * dt
+				state.chassisRollVel = (state.chassisRollVel + rollAcc * dt) * angDamp
+					- stabilize * state.chassisRoll * dt
+					- settle * (state.chassisRoll - groundRoll) * dt
 				state.chassisPitchVel = math.clamp(state.chassisPitchVel, -angClamp, angClamp)
 				state.chassisRollVel = math.clamp(state.chassisRollVel, -angClamp, angClamp)
 				state.chassisPitch += state.chassisPitchVel * dt
@@ -751,6 +799,15 @@ function GroundedStep.run(state, input, surface, stats, dt, world, ctx): boolean
 				-- the gap. Ramps/cross-slopes are nSup=4 and keep the full clamp.
 				if partialActive then
 					local pm = math.tan(readSuspNum("Kart_SuspPartialMaxTiltRad", math.rad(5)))
+					-- Bound the tilt around the SURFACE, not world zero. "A real 3-wheel kart stays
+					-- level" means level WITH ITS GROUND; anchored at zero the cap also fights a steep
+					-- slope, where 20-40deg IS the correct attitude. On a ~39deg hill the wheels sit
+					-- past SuspSag, nSup drops to 2, and this clamp then flattens a correctly-pitched
+					-- body to 5deg -- the kart rides the hill looking level. Flat ground is unchanged
+					-- (ground gradient 0 -> the old +/-pm bound).
+					if workspace:GetAttribute("Kart_PartialTiltRelative") ~= false then
+						pm += math.max(math.abs(groundPitch), math.abs(groundRoll))
+					end
 					maxPitch = math.min(maxPitch, pm)
 					maxRoll = math.min(maxRoll, pm)
 				end
@@ -764,8 +821,13 @@ function GroundedStep.run(state, input, surface, stats, dt, world, ctx): boolean
 				end
 
 				-- Heave floor/ceiling rails around the slope-aware rest (loose +/- Sag+penetration) so they
-				-- only catch a pathological fling/tunnel, never fight the spring.
-				local floorY = restVertical - sag - stats.SuspMaxPenetration
+				-- only catch a pathological fling/tunnel, never fight the spring. The DESCENT half is
+				-- additionally capped at the kart's own body clearance: Sag+penetration is 2.5 studs but
+				-- no kart has more than ~1.5 studs under its chassis (Kart4: 0.24), so the unclamped rail
+				-- let the solver drive short bodies straight through the road.
+				local clearance = (stats.BodyClearance or math.huge) * (sizeScale or 1)
+				local maxSink = math.min(sag + stats.SuspMaxPenetration, clearance)
+				local floorY = restVertical - maxSink
 				local ceilY = restVertical + sag + stats.SuspMaxPenetration
 				if state.chassisY < floorY then
 					state.chassisY = floorY

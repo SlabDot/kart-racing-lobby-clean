@@ -6,6 +6,7 @@ local Runtime = require(script.Parent.Util:WaitForChild("Runtime"))
 local TweenService = game:GetService("TweenService")
 local Karts = require(script.Parent.Util:WaitForChild("Karts"))
 local Assets = require(script.Parent.Util:WaitForChild("Assets"))
+local BodyRestore = require(script.Parent.Util:WaitForChild("BodyRestore"))
 
 local ABILITY_ID = "Invisibility"
 
@@ -23,26 +24,19 @@ local OPPONENT_TARGET = CONFIG.OpponentTarget
 local HIDE_TIME = CONFIG.HideTime
 local REVEAL_TIME = CONFIG.RevealTime
 
-local ORIG_ATTR = "Invisibility_Orig"
-local TOKEN_ATTR = "Invisibility_Token"
+local ORIG_ATTR = BodyRestore.TRANSPARENCY_ORIG_ATTR
+local TOKEN_ATTR = BodyRestore.TRANSPARENCY_TOKEN_ATTR
 local CLOAK_ATTR = "Effect_Cloak_Until"
 
 local FADE_OUT = TweenInfo.new(HIDE_TIME, Enum.EasingStyle.Quad, Enum.EasingDirection.Out)
 local FADE_IN = TweenInfo.new(REVEAL_TIME, Enum.EasingStyle.Quad, Enum.EasingDirection.Out)
 
-local function isFadeable(inst: Instance): boolean
-	return inst:IsA("BasePart") or inst:IsA("Decal") or inst:IsA("Texture")
-end
-
-local function isEmitter(inst: Instance): boolean
-	return inst:IsA("ParticleEmitter") or inst:IsA("Beam") or inst:IsA("Trail") or inst:IsA("Light")
-end
+local isFadeable = BodyRestore.isFadeable
+local isEmitter = BodyRestore.isEmitter
 
 local function fadeInst(inst: Instance, target: number, tween: TweenInfo)
 	if not isFadeable(inst) then return end
-	if inst:GetAttribute(ORIG_ATTR) == nil then
-		inst:SetAttribute(ORIG_ATTR, (inst :: any).Transparency)
-	end
+	BodyRestore.rememberTransparency(inst)
 	local goal = math.max((inst :: any).Transparency, target)
 	TweenService:Create(inst, tween, { Transparency = goal }):Play()
 end
@@ -64,24 +58,24 @@ end
 local function restoreModel(model: Model, tween: TweenInfo)
 	for _, d in model:GetDescendants() do
 		restoreInst(d, tween)
-	end
-end
-
-local function setEmitters(model: Model, enabled: boolean, store: { [Instance]: boolean })
-	for _, d in model:GetDescendants() do
 		if isEmitter(d) then
-			if store[d] == nil then
-				store[d] = (d :: any).Enabled
+			local wasEnabled = d:GetAttribute(BodyRestore.ENABLED_ORIG_ATTR)
+			if typeof(wasEnabled) == "boolean" then
+				(d :: any).Enabled = wasEnabled
+				d:SetAttribute(BodyRestore.ENABLED_ORIG_ATTR, nil)
 			end
-			(d :: any).Enabled = enabled
 		end
 	end
 end
 
-local function restoreEmitters(store: { [Instance]: boolean })
-	for inst, wasEnabled in store do
-		if inst.Parent then
-			(inst :: any).Enabled = wasEnabled
+-- Originals go on the emitters themselves rather than into a closure table: a closure dies with the
+-- restore task, and a cloak whose restore was skipped (kart despawned, token superseded) then left
+-- the emitters off with no way for anything else to put them back.
+local function setEmitters(model: Model, enabled: boolean)
+	for _, d in model:GetDescendants() do
+		if isEmitter(d) then
+			BodyRestore.rememberEnabled(d);
+			(d :: any).Enabled = enabled
 		end
 	end
 end
@@ -157,15 +151,13 @@ return Runtime.compile({
 		end
 		local charToken: number? = if character then nextToken(character) else nil
 
-		local emitterStore: { [Instance]: boolean } = {}
-
 		-- For opponents, kill the emitters so a leftover trail can't reveal the kart.
 		if not isSelf then
 			task.delay(HIDE_TIME, function()
 				if not tokenStillCurrent(kart, kartToken) then return end
-				setEmitters(kart, false, emitterStore)
+				setEmitters(kart, false)
 				if character then
-					setEmitters(character, false, emitterStore)
+					setEmitters(character, false)
 				end
 			end)
 		end
@@ -175,9 +167,7 @@ return Runtime.compile({
 			if isFadeable(d) then
 				fadeInst(d, target, FADE_OUT)
 			elseif (not isSelf) and isEmitter(d) then
-				if emitterStore[d] == nil then
-					emitterStore[d] = (d :: any).Enabled
-				end
+				BodyRestore.rememberEnabled(d);
 				(d :: any).Enabled = false
 			end
 		end)
@@ -187,7 +177,6 @@ return Runtime.compile({
 			local reappearPos: Vector3? = if body and body.Parent then Karts.getPos(kart) else nil
 
 			if kart.Parent and tokenStillCurrent(kart, kartToken) then
-				restoreEmitters(emitterStore)
 				restoreModel(kart, FADE_IN)
 			end
 			if character and character.Parent and charToken and tokenStillCurrent(character, charToken) then

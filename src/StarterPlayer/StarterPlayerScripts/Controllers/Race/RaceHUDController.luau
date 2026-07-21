@@ -20,6 +20,7 @@ local RoundConfig = require(Config.RoundConfig)
 local SharedUI = script.Parent.Parent:WaitForChild("Shared")
 local Notice = require(SharedUI:WaitForChild("Notice"))
 local HudScale = require(SharedUI:WaitForChild("HudScale"))
+local LapDisplay = require(SharedUI:WaitForChild("LapDisplay"))
 
 local WARNING_COLOR = Color3.fromRGB(255, 70, 70)
 local NORMAL_COLOR = Color3.fromRGB(34, 200, 255) -- cyan accent for the live timer
@@ -91,8 +92,7 @@ local function rowLapText(entry: any): string
 	if entry.finished then
 		return "FIN"
 	end
-	local lap = tonumber(entry.lap) or 0
-	return `L{lap}`
+	return LapDisplay.chip(entry.lap)
 end
 
 -- Rebuild the right-side standings list from `lastOrder`. Shows up to MAX_ROWS rows;
@@ -156,16 +156,6 @@ local function renderStandings()
 	end
 end
 
-local function lapText(currentLap: number): string
-	if lapGoal and currentLap > lapGoal then
-		return "FINISHED"
-	end
-	if lapGoal then
-		return `LAP {currentLap}/{lapGoal}`
-	end
-	return `LAP {currentLap}`
-end
-
 local function formatCountdown(seconds: number): string
 	return string.format("%02d:%02d", math.floor(seconds / 60), seconds % 60)
 end
@@ -184,7 +174,7 @@ local function onRoundPhase(payload: any)
 
 	if currentPhase == Enums.Phase.Countdown then
 		lapGoal = nil -- no lap goal in a time race; the duration arrives with the Racing phase
-		lapsLabel.Text = lapText(1)
+		lapsLabel.Text = LapDisplay.counter(0, lapGoal)
 		lastCountdownSecond = raceDuration
 		renderCountdown(raceDuration)
 		screenGui.Visible = true
@@ -213,8 +203,8 @@ local function onLapUpdated(payload: any)
 	if payload.userId ~= player.UserId then
 		return
 	end
-	local lap = tonumber(payload.lap) or 0
-	lapsLabel.Text = lapText(lap + 1)
+	local lap = LapDisplay.count(payload.lap)
+	lapsLabel.Text = LapDisplay.counter(lap, lapGoal)
 	-- Flash the new lap, but stay quiet on the final lap (RaceResults handles the finish).
 	if not (lapGoal and lap >= lapGoal) then
 		Notice.flash(`LAP {lap}!`, { duration = 1.2 })

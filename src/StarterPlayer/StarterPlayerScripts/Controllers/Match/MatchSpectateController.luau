@@ -21,20 +21,20 @@ local UI = Import("UI")
 local KartController = Import("KartController")
 local LoadingScreen = Import("LoadingScreenController")
 local PlayMenu = Import("PlayMenuController")
-local PlayerState = Import("PlayerState")
+local Transitions = Import("Transitions")
 local LightingController = Import("LightingController")
+local CameraKit = Import("CameraKit")
 
 local MatchSpectateController = {}
 
 local player = Players.LocalPlayer
 local OWNER_ATTR = "OwnerUserId"
+local CAM_OWNER = "MatchSpectate"
 
 local spectating = false
 local currentTargetId: number? = nil
 local currentMatchId: string? = nil
 local spectateGen = 0 -- bumped on each (re)entry so a stale "wait for karts" task can't hijack
-local savedCamType: Enum.CameraType? = nil
-local savedCamCFrame: CFrame? = nil
 
 -- Authored SpectateUI label refs (bound once in Init). The display name is drawn twice — a Shadow
 -- label behind the DisplayName label — so both must be set together or the shadow shows stale text.
@@ -151,21 +151,21 @@ local function stop()
 	currentMatchId = nil
 	LightingController.setSpectating(false) -- back to the lobby look
 	LoadingScreen.hideSpectate() -- in case we bailed before a racer ever showed
-	UI.setContext("spectate", false) -- bar hides, lobby chrome returns
+	UI.setContext("spectate", false, "MatchSpectate") -- bar hides, lobby chrome returns
 	Network:FireServer("Spectate", "stop")
 	ContextActionService:UnbindAction(ACTION_PREV)
 	ContextActionService:UnbindAction(ACTION_NEXT)
 	ContextActionService:UnbindAction(ACTION_LEAVE)
 
-	local camera = workspace.CurrentCamera
-	if camera then
-		camera.CameraSubject = nil
-		camera.CameraType = savedCamType or Enum.CameraType.Scriptable
-		if camera.CameraType == Enum.CameraType.Scriptable and savedCamCFrame then
-			camera.CFrame = savedCamCFrame
-		end
-	end
-	KartController.resumeOwn() -- rebind our own kart; its KartCamera retakes the camera if we have one
+	CameraKit.unclaim(CAM_OWNER)
+	-- Hand the camera back NOW, before rebinding the kart: resumeOwn yields (it waits on the kart's
+	-- Body streaming in), and the view must not sit frozen on the racer we just left for however long
+	-- that takes. Unconditional — if we do own a kart its KartCamera simply re-takes the view on its
+	-- next step. Deliberately not restoring a saved CameraType either: the saved type is Scriptable
+	-- whenever a kart camera was live when spectate began, and putting that back with nothing driving
+	-- the camera is exactly what froze the view.
+	CameraKit.release()
+	task.spawn(KartController.resumeOwn) -- its KartCamera claims and takes over once the kart binds
 end
 
 local function cycle(delta: number)
@@ -221,18 +221,16 @@ local function beginSpectate(matchId: string?, action: string?)
 	end
 	local prevMatchId = currentMatchId -- for "switch": wait until the server moves us off this one
 	if not spectating then
-		local camera = workspace.CurrentCamera
-		if camera then
-			savedCamType = camera.CameraType
-			savedCamCFrame = camera.CFrame
-		end
+		-- Claim BEFORE suspending: suspendOwn stops the KartCamera, whose deferred hand-back checks
+		-- whether anyone owns the camera. Claiming first makes it see us and leave the view alone.
+		CameraKit.claim(CAM_OWNER)
 		KartController.suspendOwn() -- release our own kart's KartCamera so it doesn't fight the spectate cam
 		bindCycle()
 	end
 	spectating = true
 	currentMatchId = matchId
 	LightingController.setSpectating(true) -- arena look while watching (we're in the lobby zone)
-	UI.setContext("spectate", true) -- show the spectate bar, hide lobby chrome
+	UI.setContext("spectate", true, "MatchSpectate") -- show the spectate bar, hide lobby chrome
 	spectateGen += 1
 	local gen = spectateGen
 	LoadingScreen.showSpectate() -- cover the stream-in until the camera lands on a racer
@@ -394,38 +392,33 @@ function MatchSpectateController:Start()
 		return Enum.ContextActionResult.Pass
 	end, false, Enum.KeyCode.V)
 
-	-- SAFETY NET: whenever we return to the LOBBY, guarantee the camera is back on our character and not
-	-- left welded to a racer's kart Body. The in-race SpectateController restores the camera on a clean
-	-- RoundPhase handoff, but it's MatchOnly (unloaded in the lobby) — if a match ends without that
-	-- handoff (e.g. a debug/reserved-server return), the camera can stay stuck on the kart. This
-	-- lobby-resident guard catches every zone → Lobby transition. (The garage keeps its own camera and
-	-- never changes PlayerState, so this never fights it.) Retry briefly: the character may still be
-	-- streaming/respawning at the transition instant.
-	PlayerState.observe(function(zone)
-		if zone ~= PlayerState.Zone.Lobby then
-			return
-		end
-		if spectating then
-			stop()
-		end
-		task.spawn(function()
-			for _ = 1, 30 do
-				local camera = workspace.CurrentCamera
-				local char = player.Character
-				local humanoid = char and char:FindFirstChildOfClass("Humanoid")
-				if camera and humanoid then
-					if camera.CameraSubject ~= humanoid then
-						camera.CameraType = Enum.CameraType.Custom
-						camera.CameraSubject = humanoid
-					end
-					return
-				end
-				task.wait(0.1)
-			end
-		end)
-	end)
+	-- Spectate is now a zone of its own (ViewMatchId with no MatchId), so leaving it — because the
+	-- match ended, because we got pulled into our own race, because we walked into training — runs
+	-- stop() exactly once, through one path. This replaces the old "zone == Lobby" hook, which
+	-- couldn't see a spectate->match handoff at all and left it to a 3Hz poll.
+	Transitions.register("Spectate", {
+		zones = { Transitions.Zone.Spectate },
+		exit = stop,
+		audit = function()
+			return if spectating then "still welded to a spectate target" else nil
+		end,
+	})
 
-	-- Backstop (~3Hz): drop spectate if the watched kart vanishes (match ended) or we gain our own.
+	-- Separate owner: a match-scoped camera claim outlives its controller when a match ends without a
+	-- clean handoff, and a leaked claim both pins the camera and silences CameraKit's watchdog. Retire
+	-- the whole scope on the way out of any match-side zone.
+	Transitions.register("MatchCameraScope", {
+		zones = { Transitions.Zone.Match, Transitions.Zone.Spectate },
+		exit = function()
+			CameraKit.retireScope(CameraKit.Scope.Match)
+			if not CameraKit.isOwned() then
+				CameraKit.release()
+			end
+		end,
+	})
+
+	-- Backstop (~3Hz) for the one case no zone change covers: the kart we're watching vanishes while
+	-- we're still legitimately spectating the same match.
 	local acc = 0
 	RunService.Heartbeat:Connect(function(dt)
 		if not spectating then
@@ -436,10 +429,6 @@ function MatchSpectateController:Start()
 			return
 		end
 		acc = 0
-		if inMatch() then
-			stop() -- we just entered a match of our own; hand the view back to our kart
-			return
-		end
 		if currentTargetId and not findKartByOwner(currentTargetId) then
 			cycle(1)
 		end

@@ -1,18 +1,9 @@
 --!nonstrict
 --@title: GarageCamera
 --[[@description:
-	The kart garage's scripted camera: the per-podium hero shot, the dolly-in on open, the glide
-	between podiums, the idle drift, and the ability-preview lens offset. Split out of
-	KartShowcaseController so the camera is one self-contained concern. Singleton state (one garage,
-	one local player); the controller feeds it the focused pad's hero CFrame and drives drift each frame.
-
-	  GarageCamera.podiumCamera(center, outward, back) -> CFrame  -- frame a podium
-	  GarageCamera.enter(camCF)      -- remember the lobby cam, hard-cut to the entry pose, dolly in
-	  GarageCamera.moveTo(camCF)     -- glide to a (garage-local) hero shot; arms drift on arrival
-	  GarageCamera.exit()            -- snap back to the remembered lobby camera
-	  GarageCamera.setPreview(offset, fovDelta) -- ability-preview lens offset (camera-local)
-	  GarageCamera.setFit(scale)     -- kart-size multiplier; scales the preview offset's translation
-	  GarageCamera.drift(camCF, dt)  -- per-frame idle sway around camCF (no-op until a move lands)
+	The kart garage's scripted camera: per-podium hero shot, dolly-in on open, glide between podiums,
+	idle drift, and the ability-preview lens offset. Singleton state (one garage, one local player);
+	the controller feeds it the focused pad's hero CFrame and drives drift each frame.
 ]]
 
 local Workspace = game:GetService("Workspace")
@@ -24,14 +15,15 @@ local Cfg = require(script.Parent:WaitForChild("KartShowcaseConfig"))
 
 local GarageCamera = {}
 
+local CAM_OWNER = "Garage"
+
 local camOffset = CFrame.identity -- ability-preview camera-local offset
 local camFovDelta = 0
 local camAim: Vector3? = nil -- world point a preview wants tracked (overrides the offset's aim)
 local aimBlend = 0 -- 0→1 ease onto camAim, so engaging the tracker doesn't snap the view
 local lastAim: Vector3? = nil -- held past release so the blend can decay instead of cutting
--- Kart-size framing multiplier (see KartShowcaseController.padFit). Also scales the preview lens
--- offsets: those are authored in absolute studs, so a 5-stud push-in lands very differently on a
--- 12-stud kart than a 22-stud one.
+-- Also scales the preview lens offsets: those are authored in absolute studs, so a 5-stud push-in
+-- lands very differently on a 12-stud kart than a 22-stud one.
 local fitScale = 1
 local entryDone = false -- true once a move lands: hands control to the idle drift
 local driftT = 0
@@ -59,9 +51,8 @@ function GarageCamera.setPreview(offset: CFrame?, fovDelta: number?)
 	camFovDelta = fovDelta or 0
 end
 
--- World point the preview wants kept in frame (a UFO flying out of the garage, say). The lens offset
--- still places the EYE; this only re-aims it, so a shot keeps its dolly/height and gains tracking.
--- nil = the offset's own rotation is used, as before.
+-- The lens offset still places the EYE; this only re-aims it, so a shot keeps its dolly/height and
+-- gains tracking. nil = the offset's own rotation is used.
 -- `hard` wipes the tracker outright instead of easing off it. Releasing mid-preview should decay
 -- (the ship is still visibly leaving), but a NEW preview starting must not inherit up to 0.6s of
 -- residual lookAt aimed at the last one's tracked point — that pulls the incoming clip's first
@@ -95,6 +86,7 @@ end
 
 function GarageCamera.enter(camCF: CFrame)
 	active = true
+	CameraKit.claim(CAM_OWNER)
 	if not pushed then
 		local c = Workspace.CurrentCamera
 		if c then
@@ -104,8 +96,7 @@ function GarageCamera.enter(camCF: CFrame)
 	end
 	entryDone = false
 	driftT = 0
-	-- Hard-cut to a pulled-back entry pose (no cross-map blur), then dolly into the hero shot with the
-	-- cinematic lens. The idle drift takes over once this lands.
+	-- Hard-cut to the pulled-back entry pose so the dolly-in doesn't smear across the map.
 	CameraKit.snapTo(camCF * Cfg.DOLLY_BACK)
 	armOnArrive(CameraKit.moveTo(camCF, Cfg.CAM_TWEEN, Cfg.CINEMATIC_FOV), false)
 end
@@ -122,20 +113,29 @@ function GarageCamera.exit()
 	camAim, lastAim, aimBlend = nil, nil, 0 -- leaving mid-preview must not leave the lens tracking a dead point
 	-- Restore the pre-garage camera instantly (the ~2000-stud tween would fly across the map, so the
 	-- caller hides this under a fade). Self-restore from our own snapshot — see enter().
+	local restoredType = nil
 	if pushed then
 		local c = Workspace.CurrentCamera
 		if c and savedCF then
 			c.CFrame = savedCF
 			c.FieldOfView = savedFov or c.FieldOfView
 			c.CameraType = savedType or c.CameraType
+			restoredType = c.CameraType
 		end
 		savedCF, savedType, savedFov = nil, nil, nil
 		pushed = false
 	end
+	CameraKit.unclaim(CAM_OWNER)
+	-- The snapshot is only worth restoring if something still drives what it points at. Opening the
+	-- garage from a kart saves Scriptable; if the kart went away while we were in here (or we never
+	-- got as far as taking the snapshot on a rapid toggle), restoring it strands the view.
+	if restoredType ~= Enum.CameraType.Custom and not CameraKit.isOwned() then
+		CameraKit.release()
+	end
 end
 
 function GarageCamera.drift(camCF: CFrame, dt: number)
-	if not entryDone then
+	if not entryDone or not CameraKit.isTop(CAM_OWNER) then
 		return
 	end
 	driftT += dt

@@ -3,7 +3,6 @@
 --[[@description:
 	Tuning constants + shape maps for the kart garage (KartShowcaseController). Split out so the
 	controller stays under Luau's 200-local-per-function cap and the numbers live in one place.
-	Pure data — no state, no logic. The controller requires this as `Cfg` and reads Cfg.FOO.
 ]]
 
 local Config = {}
@@ -21,9 +20,8 @@ Config.CAM_TWEEN = TweenInfo.new(0.75, Enum.EasingStyle.Quint, Enum.EasingDirect
 Config.UI_TWEEN = TweenInfo.new(0.32, Enum.EasingStyle.Quint, Enum.EasingDirection.Out)
 Config.SPIN_SPEED = 0.5
 
--- Per-podium hero shot: the camera sits on the ring's INNER side (toward the centre), offset
--- sideways for a 3/4 angle, and looks across at the kart. Smaller BACK = closer; SIDE swings the
--- angle; the centre (legendary) piece pulls back a touch further.
+-- Per-podium hero shot: camera on the ring's INNER side, offset sideways for a 3/4 angle. Smaller
+-- BACK = closer; SIDE swings the angle; the centre (legendary) piece pulls back a touch further.
 Config.CAM_BACK = 25
 Config.CAM_SIDE = 11
 Config.CAM_UP = 6
@@ -31,17 +29,19 @@ Config.CAM_BACK_CENTER = 32
 -- Two garage STAGES reframe the same pad: the BROWSE stage pulls further out so the whole kart +
 -- podium read; the CUSTOMISE stage (after you pick a kart) moves in to focus on it.
 Config.OVERVIEW_ADD = 8 -- studs further back while browsing
-Config.CUSTOMISE_ADD = -3 -- studs closer while customising (-8 put the lens in the kart's face)
+-- The abilities/skins rails live on the CUSTOMISE stage, and they show more than the kart: an
+-- ability's worn prop sits above or ahead of it (see AbilityPreviews' showpiece) and a preview hop
+-- can carry it 20+ studs up. At -3 the lens was tight enough on the bodywork that all of that fell
+-- outside the frame. Still comfortably nearer than OVERVIEW_ADD, so the two stages stay distinct —
+-- keep it that way, or picking a kart stops reading as "move in on it".
+Config.CUSTOMISE_ADD = 3
 
--- The distances above are per-PODIUM, but the roster spans ~12-22 studs of footprint, so a fixed
--- distance jams the lens into a big kart and strands a small one. The hero shot scales by the
--- DISPLAYED kart's footprint (measured off the placed model, so a model skin's different size is
--- picked up for free). REFERENCE is the footprint the numbers above were tuned against; the clamp
--- stops a tiny kart pushing the camera inside the podium or a huge one flying to the back wall.
--- STRENGTH damps the effect toward 1.0 (no change): 0 = fixed distance like before, 1 = fully
--- proportional to footprint. Full proportionality over-corrects — the roster's 1.85x size spread
--- becomes a 1.85x distance spread and the small karts read as if the camera lunged at them. Half
--- keeps the ordering while staying subtle.
+-- The roster spans ~12-22 studs of footprint, so a fixed distance jams the lens into a big kart and
+-- strands a small one; the hero shot scales by the DISPLAYED kart's footprint. REFERENCE is the
+-- footprint the numbers above were tuned against; the clamp stops a tiny kart pushing the camera
+-- inside the podium or a huge one flying to the back wall. STRENGTH damps toward 1.0 (no change) —
+-- full proportionality turns the 1.85x size spread into a 1.85x distance spread and the small karts
+-- read as if the camera lunged at them.
 Config.CAM_FIT_REFERENCE = 17
 Config.CAM_FIT_STRENGTH = 0.5
 Config.CAM_FIT_MIN = 0.78
@@ -59,7 +59,6 @@ Config.REVEAL_SPIN = 40 -- degrees the platform+kart spin as they settle
 Config.DRAG_TURN_PER_PX = math.rad(0.6)
 -- Garage podium-ring centre — used to stream the garage in (far from spawn) and as the orbit centre.
 Config.ROOM_FOCUS = Vector3.new(731.5, 200, 2401)
--- Cinematic feel: a tighter lens than the default 70, a dolly-in from behind, and a gentle idle drift.
 Config.CINEMATIC_FOV = 44 -- tight-ish lens; neighbours are hidden so the focused kart dominates
 Config.DOLLY_BACK = CFrame.new(0, 2.5, 13) -- entry pose offset (camera space): up + behind the hero
 Config.DRIFT_POS = 0.7 -- studs of idle sway

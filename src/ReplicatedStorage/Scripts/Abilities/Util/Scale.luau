@@ -42,19 +42,25 @@ function Scale.tokenStillCurrent(model: Model, attr: string, token: number): boo
 	return model:GetAttribute(attr) == token
 end
 
--- Lerp Model:ScaleTo from `from` to `to` over `duration`. Yields. Bails if the model
--- loses its PrimaryPart (despawn / respawn) mid-tween.
+-- Lerp Model:ScaleTo from `from` to `to` over `duration`. Yields. Bails if the model loses its
+-- PrimaryPart (despawn / respawn) mid-tween, or if the shared token moves — a reset (or a newer
+-- cast) landing mid-transform must not be overwritten by the final ScaleTo of the tween it
+-- superseded, which is how a player ended up permanently giant with a poisoned "original" scale.
 function Scale.tween(model: Model, from: number, to: number, duration: number)
 	if not model.PrimaryPart then return end
+	local token = model:GetAttribute(Scale.TOKEN_ATTR)
+	local function superseded(): boolean
+		return model:GetAttribute(Scale.TOKEN_ATTR) ~= token
+	end
 	local startT = os.clock()
 	while true do
-		if not model.Parent or not model.PrimaryPart then return end
+		if not model.Parent or not model.PrimaryPart or superseded() then return end
 		local t = (os.clock() - startT) / duration
 		if t >= 1 then break end
 		model:ScaleTo(from + (to - from) * t)
 		RunService.Heartbeat:Wait()
 	end
-	if model.Parent and model.PrimaryPart then
+	if model.Parent and model.PrimaryPart and not superseded() then
 		model:ScaleTo(to)
 	end
 end

@@ -5,6 +5,7 @@
 local Runtime = require(script.Parent.Util:WaitForChild("Runtime"))
 
 local TweenService = game:GetService("TweenService")
+local RunService = game:GetService("RunService")
 local Debris = game:GetService("Debris")
 local Karts = require(script.Parent.Util:WaitForChild("Karts"))
 local Assets = require(script.Parent.Util:WaitForChild("Assets"))
@@ -26,8 +27,62 @@ local CONFIG = {
 	TrimColor = Color3.fromRGB(110, 50, 35),
 	Cooldown = 14.0,
 }
-local function mountBewareVfx(primary: BasePart)
-	local vfx = Assets.get("BEWARE", CONFIG.VfxPath)
+
+-- Parts under the wall model whose name starts with this rock independently of the slab (the default
+-- look's two "WATCH OUT!" caution banners). A skin that authors none just gets a rigid wall.
+local TAPE_PREFIX = "Tape"
+local TAPE_ROCK_DEG = 4
+local TAPE_PUSH = 0.28  -- studs off the wall face, so the banners read as hanging rather than painted on
+local TAPE_RATE = 2.4
+local TAPE_WHIP = 2     -- extra amplitude at the slam; the slab is only ~3 studs thick, so keep it modest
+local TAPE_SETTLE = 0.9 -- that whip decays over this long
+
+type Tape = { part: BasePart, offset: CFrame, phase: number }
+
+-- Must run while the model is still in its authored pose. The cast moves `primary` on its own (the
+-- anchored banners don't follow), so capturing after that would bake in the displacement.
+local function captureTapes(root: Instance, anchor: BasePart): { Tape }
+	local tapes: { Tape } = {}
+	for _, d in root:GetDescendants() do
+		if d:IsA("BasePart") and d ~= anchor and d.Name:sub(1, #TAPE_PREFIX) == TAPE_PREFIX then
+			table.insert(tapes, {
+				part = d,
+				offset = anchor.CFrame:ToObjectSpace(d.CFrame),
+				phase = #tapes * 1.7,
+			})
+		end
+	end
+	return tapes
+end
+
+-- Drive the banners from the slab's CFrame each frame rather than welding them: the live cast tweens
+-- `primary` while the garage preview pivots the whole model, and reading the anchor covers both. Ends
+-- itself when the wall despawns.
+local function animateTapes(root: Instance, anchor: BasePart, tapes: { Tape })
+	if #tapes == 0 then return end
+
+	local t0 = os.clock()
+	local conn: RBXScriptConnection
+	conn = RunService.Heartbeat:Connect(function()
+		if not (root.Parent and anchor.Parent) then
+			conn:Disconnect()
+			return
+		end
+		local t = os.clock() - t0
+		local whip = 1 + math.max(0, 1 - t / TAPE_SETTLE) * TAPE_WHIP
+		for _, tape in tapes do
+			local s = math.sin(t * TAPE_RATE + tape.phase)
+			-- Rocking about the slab's X (its thin axis) swings the banner within the wall face, which is
+			-- how a strung tape actually moves; the push rides its normal so it lifts off as it rocks.
+			local wobble = CFrame.Angles(s * math.rad(TAPE_ROCK_DEG) * whip, 0, 0)
+				* CFrame.new(s * TAPE_PUSH * whip, 0, 0)
+			tape.part.CFrame = anchor.CFrame * wobble * tape.offset
+		end
+	end)
+end
+
+local function mountBewareVfx(primary: BasePart, skinId: string?)
+	local vfx = Assets.get("BEWARE", CONFIG.VfxPath, skinId)
 	if not vfx then return end
 	vfx.Parent = primary
 	local function enable(d: Instance)
@@ -84,6 +139,12 @@ return Runtime.compile({
 					cv:Destroy()
 				end)
 				tw:Play()
+
+				-- Whole-model pivots above preserve relative pose, so capturing here is still authored-pose.
+				local anchor = wall.PrimaryPart
+				if anchor then
+					animateTapes(wall, anchor, captureTapes(wall, anchor))
+				end
 			end
 
 			-- Impact as it lands: burst AT the wall + the kart jolts, then settles into a lean-back.
@@ -118,8 +179,11 @@ return Runtime.compile({
 		local root: Instance
 		local primary: BasePart
 		local spin = CFrame.identity
+		local tapes: { Tape } = {}
 
-		local authored = Assets.get("BEWARE", CONFIG.WallModelPath)
+		local skinId = Karts.getSkin(kart, "BEWARE")
+
+		local authored = Assets.get("BEWARE", CONFIG.WallModelPath, skinId)
 		if authored and authored:IsA("Model") then
 			local prim = authored.PrimaryPart or authored:FindFirstChildWhichIsA("BasePart")
 			if prim then
@@ -129,12 +193,16 @@ return Runtime.compile({
 						d.CanQuery = false
 						d.CanTouch = false
 						if d ~= prim then
-							d.Anchored = false
 							d.CanCollide = false
-							local w = Instance.new("WeldConstraint")
-							w.Part0 = prim
-							w.Part1 = d
-							w.Parent = d
+							-- Banners stay anchored: animateTapes drives their CFrame, and a weld would
+							-- pin them rigid to the slab.
+							if d.Name:sub(1, #TAPE_PREFIX) ~= TAPE_PREFIX then
+								d.Anchored = false
+								local w = Instance.new("WeldConstraint")
+								w.Part0 = prim
+								w.Part1 = d
+								w.Parent = d
+							end
 						end
 					end
 				end
@@ -142,6 +210,7 @@ return Runtime.compile({
 				prim.CanCollide = true
 				prim.CanQuery = true
 				prim.CollisionGroup = CONFIG.WallCollisionGroup
+				tapes = captureTapes(authored, prim)
 				root, primary = authored, prim
 				spin = CFrame.Angles(0, math.rad(CONFIG.WallModelYawOffsetDeg), 0)
 			else
@@ -187,8 +256,9 @@ return Runtime.compile({
 		primary.CFrame = startCFrame * spin
 		root.Parent = MatchScene.localPropsParent()
 
-		mountBewareVfx(primary)
-		Assets.playSound("BEWARE", "Spawn", primary, 0.85)
+		mountBewareVfx(primary, skinId)
+		Assets.playSound("BEWARE", "Spawn", primary, 0.85, skinId)
+		animateTapes(root, primary, tapes)
 
 		TweenService:Create(primary, TweenInfo.new(CONFIG.PopupTime, Enum.EasingStyle.Back, Enum.EasingDirection.Out), {
 			CFrame = finalCFrame * spin,

@@ -1,0 +1,42 @@
+--!strict
+--@title: Zones
+--[[@description:
+	Zone vocabulary shared by ZoneService (server, the only writer) and PlayerState (client). A
+	player is in exactly one zone; precedence lives in ZoneService.compute. See
+	docs/zones-and-transitions.md.
+]]
+
+local Zones = {}
+
+Zones.ATTR = "Zone"
+
+Zones.Zone = table.freeze({
+	Lobby = "Lobby",
+	Queue = "Queue", -- standing on a matchmaking pad, still physically in the lobby
+	Garage = "Garage",
+	Training = "Training",
+	Match = "Match",
+	Spectate = "Spectate",
+})
+
+-- Attributes the server sets to express a zone the player asked for rather than one the round
+-- system put them in. Kept separate from Zone itself so ZoneService stays the only writer of Zone.
+Zones.GARAGE_ATTR = "InGarage"
+Zones.QUEUE_ATTR = "InQueue"
+Zones.TRAINING_ATTR = "InTraining"
+
+-- Zones in which the player is driving a kart of their own. Used to gate kart-owning teardown.
+function Zones.isKarting(zone: string): boolean
+	return zone == Zones.Zone.Training or zone == Zones.Zone.Match
+end
+
+-- Zones that leave the player standing in the lobby world, whatever the UI is showing.
+function Zones.isLobbySide(zone: string): boolean
+	return zone == Zones.Zone.Lobby or zone == Zones.Zone.Queue or zone == Zones.Zone.Garage
+end
+
+function Zones.isValid(zone: any): boolean
+	return typeof(zone) == "string" and Zones.Zone[zone] ~= nil
+end
+
+return Zones

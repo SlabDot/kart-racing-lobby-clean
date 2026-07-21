@@ -36,6 +36,10 @@ function IconBadge.apply(label: GuiObject?, image: string?, emoji: string?)
 	-- on top of the authored one. Left alone when no image is given, so a slot keeps its
 	-- authored art (callers blank it explicitly when they want it empty).
 	if label:IsA("ImageLabel") then
+		-- Forced visible for the same reason bindButton forces Active: the authored art ships slots
+		-- toggled off, and a tile cloned from one of those renders permanently blank with nothing in
+		-- the log. Passing a slot here means it IS an icon, so it shows.
+		label.Visible = true
 		if image and image ~= "" then
 			(label :: ImageLabel).Image = image
 		end

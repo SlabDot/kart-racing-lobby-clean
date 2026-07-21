@@ -21,10 +21,12 @@ local Shared = ReplicatedStorage.Scripts
 local Config = ReplicatedStorage.Config
 local QueueLayout = require(Shared.QueueLayout)
 local Network = require(Shared.Network)
+local Zones = require(Shared.Zones)
 local Import = require(script:FindFirstAncestor("Services").Import)
 local MatchService = Import("MatchService")
 local QueueDisplay = Import("QueueDisplay")
 local MatchManager = Import("MatchManager")
+local ZoneService = Import("ZoneService")
 local MatchmakingConfig = require(Config.MatchmakingConfig)
 
 local POLL_INTERVAL = 0.25
@@ -35,11 +37,38 @@ local COUNTDOWN_SECONDS = 5
 local LobbyQueueService = {}
 
 local stations: { QueueLayout.Station } = {}
+local warnedInLobbyFallback = false
 -- Per-station runtime: each pad holds a TEAM (a list of userIds, up to station.teamSize), plus a
 -- countdown deadline. One pad = one team.
 type Runtime = { occupants: { [number]: { number } }, deadline: number?, launching: boolean }
 local runtime: { [string]: Runtime } = {}
 local lastBroadcast: string? = nil
+
+-- Mirrors the live InQueue attribute so the 4Hz poll only writes on a flip. Tracks the ATTRIBUTE
+-- rather than what we last asked for: ZoneService both revokes the flag on its own (entering a match
+-- or spectate) and drops a `true` while the player outranks the queue zone, either of which would
+-- strand a memo of our intent permanently out of sync.
+local queueFlag: { [Player]: boolean } = {}
+local queueFlagConns: { [Player]: RBXScriptConnection } = {}
+
+local function trackQueueFlag(player: Player)
+	if queueFlagConns[player] then
+		return
+	end
+	queueFlag[player] = player:GetAttribute(Zones.QUEUE_ATTR) == true
+	queueFlagConns[player] = player:GetAttributeChangedSignal(Zones.QUEUE_ATTR):Connect(function()
+		queueFlag[player] = player:GetAttribute(Zones.QUEUE_ATTR) == true
+	end)
+end
+
+local function untrackQueueFlag(player: Player)
+	local conn = queueFlagConns[player]
+	if conn then
+		conn:Disconnect()
+	end
+	queueFlagConns[player] = nil
+	queueFlag[player] = nil
+end
 
 local function rt(name: string): Runtime
 	local r = runtime[name]
@@ -57,9 +86,13 @@ local function padUnderPlayer(player: Player): (QueueLayout.Station?, number?, n
 	if not hrp then
 		return nil, nil, math.huge
 	end
-	if player:GetAttribute("InTraining") == true then
+	if player:GetAttribute(Zones.TRAINING_ATTR) == true then
 		return nil, nil, math.huge
 	end
+	-- Deliberately NOT excluding players with the garage open. InGarage is client-asserted, so letting
+	-- it release a pad would hand the client a lever to hold a matchmaking slot indefinitely. Being
+	-- matched out of the showroom is handled where it belongs: ZoneService revokes the garage flag on
+	-- entering a match, and the client's Garage transition owner tears the room down on that.
 	-- In an active match (instancing): not available to matchmake.
 	local matchId = player:GetAttribute("MatchId")
 	if typeof(matchId) == "string" and matchId ~= "" then
@@ -93,6 +126,11 @@ local function recomputeOccupancy()
 	local meta: { [string]: { station: string, pad: number, teamSize: number } } = {}
 	for _, player in Players:GetPlayers() do
 		local station, padIndex, dist = padUnderPlayer(player)
+		local queued = station ~= nil
+		if queueFlag[player] ~= queued then
+			ZoneService.setFlag(player, Zones.QUEUE_ATTR, queued)
+			queueFlag[player] = player:GetAttribute(Zones.QUEUE_ATTR) == true
+		end
 		if station and padIndex then
 			local key = station.name .. "#" .. padIndex
 			if not byPad[key] then
@@ -185,6 +223,14 @@ local function launch(station: QueueLayout.Station)
 	-- A LIVE server with MatchPlaceId set reserves + teleports below instead.
 	local targetPlace = MatchmakingConfig.MatchPlaceId
 	if targetPlace == nil or targetPlace == 0 or RunService:IsStudio() then
+		-- Announced ONCE per server, not per launch: with MatchPlaceId unset this branch is every
+		-- match, and "why did nobody teleport?" has no other answer in the log. MatchmakingService
+		-- already warns for the same condition on its own path.
+		if not warnedInLobbyFallback then
+			warnedInLobbyFallback = true
+			warn(string.format("[LobbyQueueService] running matches IN-LOBBY (no teleport): %s. Set MatchmakingConfig.MatchPlaceId to teleport to a reserved server.",
+				if RunService:IsStudio() then "Studio can't reserve servers" else "MatchmakingConfig.MatchPlaceId is 0/unset"))
+		end
 		MatchManager:Begin({ players = players, teams = data.teams })
 		task.delay(2, function()
 			r.launching = false
@@ -198,7 +244,8 @@ local function launch(station: QueueLayout.Station)
 			return TeleportService:ReserveServer(targetPlace)
 		end)
 		if not ok or type(code) ~= "string" then
-			warn("[LobbyQueueService] ReserveServer failed: " .. tostring(code))
+			warn(string.format("[LobbyQueueService] ReserveServer(%d) failed for station %q (%d player(s)) — party stays in the lobby and the countdown restarts: %s",
+				targetPlace, station.name, #players, tostring(code)))
 			r.launching = false
 			r.deadline = nil
 			return
@@ -210,7 +257,8 @@ local function launch(station: QueueLayout.Station)
 			TeleportService:TeleportAsync(targetPlace, players, opts)
 		end)
 		if not tpOk then
-			warn("[LobbyQueueService] Teleport failed: " .. tostring(err))
+			warn(string.format("[LobbyQueueService] TeleportAsync(%d) failed for station %q (%d player(s)) — party stays in the lobby and the countdown restarts: %s",
+				targetPlace, station.name, #players, tostring(err)))
 			r.launching = false
 			r.deadline = nil
 		end
@@ -288,13 +336,15 @@ function LobbyQueueService:Start()
 		warn("[LobbyQueueService] no queue stations found under \"QUEUE 1\".Queues")
 		return
 	end
-	for _, s in stations do
-		print(string.format("[LobbyQueueService] station %q mode=%s pads=%d teamSize=%d (cap=%d)",
-			s.name, s.mode, #s.pads, s.teamSize, #s.pads * s.teamSize))
-	end
 
 	-- Build the server-authoritative screens + teleporters once; replicates to all clients.
 	QueueDisplay.build(stations)
+
+	for _, p in Players:GetPlayers() do
+		trackQueueFlag(p)
+	end
+	Players.PlayerAdded:Connect(trackQueueFlag)
+	Players.PlayerRemoving:Connect(untrackQueueFlag)
 
 	local acc = 0
 	RunService.Heartbeat:Connect(function(dt)

@@ -3,8 +3,7 @@
 --[[@description:
 	ABILITY SKINS sub-mode of the garage rail: builds the cosmetic-skin tiles for the focused ability
 	and equips the picked one. Owned globally, equipped per ability; "Default" clears back to the
-	ability's own VFX. Mirrors the kart PAINT/SKINS sub-modes, but lives here rather than in
-	KartShowcaseController to keep that file off Luau's 200-local-per-function cap.
+	ability's own VFX. Split out to keep KartShowcaseController off Luau's 200-local cap.
 ]]
 
 local Controllers = script:FindFirstAncestor("Controllers")
@@ -12,6 +11,7 @@ local ReplicatedStorage = game:GetService("ReplicatedStorage")
 
 local Network = require(ReplicatedStorage.Scripts.Network)
 local AbilitySkinConfig = require(ReplicatedStorage.Config.AbilitySkinConfig)
+local AbilityConfigs = require(ReplicatedStorage.Scripts.Abilities)
 local RarityConfig = require(ReplicatedStorage.Config.RarityConfig)
 local Data = require(Controllers.Lobby.Garage.GarageData)
 
@@ -27,18 +27,56 @@ function GarageAbilitySkins.syncTo(abilityId: string?)
 	GarageAbilitySkins.selected = if abilityId then Data.equippedAbilitySkinOf(abilityId) else "Default"
 end
 
+-- The skin the browser is SHOWING for an ability: the rail's selection while the skins sub-mode is
+-- open (so the panel tracks what you are about to equip), the equipped one everywhere else. nil = the
+-- ability's own default look.
+function GarageAbilitySkins.shownSkinOf(abilityId: string?, useSelection: boolean?): string?
+	if not abilityId then
+		return nil
+	end
+	local id = if useSelection then GarageAbilitySkins.selected else Data.equippedAbilitySkinOf(abilityId)
+	if id == nil or id == "" or id == "Default" then
+		return nil
+	end
+	return id
+end
+
+-- Name + art for the ABILITIES browser (info panel and tiles): an equipped skin renames and re-arts
+-- the ability, so the roster shows what you actually race with rather than the stock look.
+function GarageAbilitySkins.displayFor(abilityId: string, useSelection: boolean?): { name: string, image: string?, emoji: string }
+	local ability = AbilityConfigs.get(abilityId)
+	local look = {
+		name = if ability then ability.Name else abilityId,
+		image = ability and ability.Image,
+		emoji = (ability and ability.Icon) or "❓",
+	}
+	local skinId = GarageAbilitySkins.shownSkinOf(abilityId, useSelection)
+	local skin = if skinId then AbilitySkinConfig.skinById(abilityId, skinId) else nil
+	if skin then
+		look.name = skin.Name
+		look.image = skin.Icon or look.image
+	end
+	return look
+end
+
 type Tile = {
 	id: string,
 	name: string,
 	rarity: string,
 	owned: boolean,
 	equipped: boolean,
+	icon: string?,
+	emoji: string?,
 }
 
 local function tilesFor(abilityId: string): { Tile }
 	local equipped = Data.equippedAbilitySkinOf(abilityId)
+	local ability = AbilityConfigs.get(abilityId)
+	local baseImage = ability and ability.Image
+	local baseEmoji = ability and ability.Icon
 	local tiles: { Tile } = {
-		{ id = "Default", name = "None", rarity = "Common", owned = true, equipped = equipped == "Default" },
+		{ id = "Default", name = if ability then ability.Name else "Default", rarity = "Common",
+		  owned = true, equipped = equipped == "Default", icon = baseImage, emoji = baseEmoji },
 	}
 	for _, s in AbilitySkinConfig.skinsFor(abilityId) do
 		table.insert(tiles, {
@@ -47,14 +85,15 @@ local function tilesFor(abilityId: string): { Tile }
 			rarity = s.Rarity,
 			owned = Data.ownsAbilitySkin(s.Id),
 			equipped = equipped == s.Id,
+			icon = s.Icon or baseImage,
+			emoji = baseEmoji,
 		})
 	end
 	return tiles
 end
 
--- What the CTA pair should show for the current selection: the EQUIP button state and whether the
--- selection is even ownable. Tapping a tile only ever SELECTS — equipping and previewing are the
--- two explicit buttons, so you can line a skin up and look at it before committing.
+-- Tapping a tile only ever SELECTS — equipping and previewing are the two explicit buttons, so you
+-- can line a skin up and look at it before committing.
 function GarageAbilitySkins.stateFor(abilityId: string?): { owned: boolean, equipped: boolean, isNone: boolean, name: string, rarity: string }
 	local skinId = GarageAbilitySkins.selected
 	local isNone = skinId == "Default"
@@ -71,8 +110,7 @@ function GarageAbilitySkins.stateFor(abilityId: string?): { owned: boolean, equi
 	}
 end
 
--- Equip the selected skin ("Default" clears back to the ability's own VFX). No-op when the skin
--- isn't owned or is already on — the button is styled to match, this is just the guard.
+-- No-op when the skin isn't owned or is already on — the button is styled to match, this is the guard.
 function GarageAbilitySkins.equip(abilityId: string?): boolean
 	if not abilityId then
 		return false
@@ -100,7 +138,7 @@ function GarageAbilitySkins.build(
 		if not t.owned then
 			sub = "🔒"
 		elseif isNone then
-			sub = if t.equipped then "✓ NONE" else "NONE"
+			sub = if t.equipped then "✓ DEFAULT" else "DEFAULT"
 		elseif t.equipped then
 			sub = "✓ " .. string.upper(t.rarity)
 		else
@@ -108,7 +146,8 @@ function GarageAbilitySkins.build(
 		end
 		local tile = t
 		makeTile(i, t.name, sub, {
-			emoji = if isNone then "⊘" else "✨",
+			image = t.icon,
+			emoji = t.emoji or (if isNone then "⊘" else "✨"),
 			accent = if isNone then NONE_COLOR else RarityConfig.color(t.rarity),
 			locked = false,
 			selected = function()

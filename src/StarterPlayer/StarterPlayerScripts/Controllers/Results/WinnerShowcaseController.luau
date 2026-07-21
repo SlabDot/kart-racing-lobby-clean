@@ -20,8 +20,12 @@ local Network = require(Shared:WaitForChild("Network"))
 local Enums = require(Shared:WaitForChild("Enums"))
 local MatchScene = require(Shared:WaitForChild("MatchScene"))
 local KartController = require(script.Parent.Parent:WaitForChild("KartController"))
+local SharedControllers = script.Parent.Parent:WaitForChild("Shared")
+local CameraKit = require(SharedControllers:WaitForChild("CameraKit"))
+local Transitions = require(SharedControllers:WaitForChild("Transitions"))
 
 local CAMERA_BIND = "WinnerShowcaseCam"
+local CAM_OWNER = "WinnerShowcase"
 local FOV = 50 -- default lens when the Camera marker carries no FOV attribute
 local LOOK_HEIGHT = 4.5 -- fallback aim height above the ground (driver/kart height)
 local FALLBACK_DIST = 28 -- fallback shot: studs in front of the anchor when there's no Camera marker
@@ -47,6 +51,7 @@ local player = Players.LocalPlayer
 local generation = 0
 local cameraBound = false
 local gui: ScreenGui? = nil
+local showing = false
 
 local function buildGui(): (ScreenGui, TextLabel, TextLabel)
 	local screen = Instance.new("ScreenGui")
@@ -117,6 +122,7 @@ end
 local function startShot(payload: any)
 	local cam = workspace.CurrentCamera
 	if not cam then return end
+	CameraKit.claim(CAM_OWNER, CameraKit.Scope.Match)
 	cam.CameraType = Enum.CameraType.Scriptable
 	cam.FieldOfView = if type(payload.cameraFOV) == "number" then payload.cameraFOV else FOV
 
@@ -137,6 +143,11 @@ local function startShot(payload: any)
 
 	cameraBound = true
 	RunService:BindToRenderStep(CAMERA_BIND, Enum.RenderPriority.Camera.Value + 1, function()
+		-- Park if our claim was retired out from under us (the return to the lobby can land before this
+		-- sequence's own teardown timer), or we'd fight the default camera until teardown.
+		if not CameraKit.isTop(CAM_OWNER) then
+			return
+		end
 		local cam2 = workspace.CurrentCamera
 		if cam2 then
 			cam2.CFrame = shot
@@ -153,15 +164,13 @@ local function stopOrbit()
 	end
 	local cam = workspace.CurrentCamera
 	if cam then
-		cam.CameraType = Enum.CameraType.Custom
 		cam.FieldOfView = 70
-		-- Hand the camera back to OUR character explicitly. Without this it stays on whatever subject the
-		-- race left (the kart Body), which despawns on match-end -> camera stranded off the player.
-		local char = player.Character
-		local hum = char and char:FindFirstChildOfClass("Humanoid")
-		if hum then
-			cam.CameraSubject = hum
-		end
+	end
+	CameraKit.unclaim(CAM_OWNER)
+	-- Hand the camera back to OUR character explicitly. Without this it stays on whatever subject the
+	-- race left (the kart Body), which despawns on match-end -> camera stranded off the player.
+	if not CameraKit.isOwned() then
+		CameraKit.release()
 	end
 end
 
@@ -183,6 +192,7 @@ local function bannerText(payload: any): (string, string, Color3)
 end
 
 local function teardown()
+	showing = false
 	stopOrbit()
 	KartController.unfreeze()
 	if gui then
@@ -200,6 +210,7 @@ local function onWinnerShowcase(payload: any)
 	local myGen = generation
 	teardown()
 
+	showing = true
 	KartController.freezeAll()
 
 	-- Clear lingering world ability VFX + dropped props from the viewer's scene so the victory shot is
@@ -241,6 +252,23 @@ function WinnerShowcaseController:Start()
 			teardown()
 		end
 	end)
+
+	-- Backstop for the two remotes above: if the phase packet never lands, the render-step bind and
+	-- frozen kart views would outlive the match -- MatchCameraScope only retires the camera claim.
+	Transitions.register("WinnerShowcase", {
+		zones = { Transitions.Zone.Match, Transitions.Zone.Spectate },
+		exit = function()
+			if showing then
+				teardown()
+			end
+		end,
+		audit = function()
+			if showing or cameraBound or gui then
+				return "victory cinematic still running (camera bind / frozen karts / banner)"
+			end
+			return nil
+		end,
+	})
 end
 
 return WinnerShowcaseController

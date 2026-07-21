@@ -87,6 +87,11 @@ function RateLimit:CheckRate(source) : boolean --> is_to_be_processed [bool] -- 
 		-- Preventing from remembering players that already left:
 		if typeof(source) == "Instance" and source:IsA("Player")
 			and PlayerReference[source] == nil then
+			-- A player still in the game but missing from PlayerReference is rejected here on EVERY
+			-- gated remote, permanently — a total input blackhole that used to produce no output at all.
+			if source.Parent ~= nil then
+				warn(string.format("[RateLimit] %s is not in PlayerReference — every rate-limited remote from them is being dropped", source.Name))
+			end
 			return false
 		end
 		sources[source] = os_clock + self.rate_period

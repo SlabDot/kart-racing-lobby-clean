@@ -68,7 +68,11 @@ local TILT_TAU_CLEAN = 0.025
 -- fast clean tau SNAPS it. Ease the transitions instead: on takeoff let the nose settle to level over the
 -- arc; after touchdown ease into the landing surface for a short window. Steady grounded driving still
 -- uses the responsive clean tau, so ramp tilt tracks 1:1 (no re-lag going up a ramp).
-local TILT_AIR_TAU = 0.18
+-- Was 0.18 back when the airborne target was a constant zero and this tau only had to pace one
+-- settle-to-level. It now chases a target that converges on the landing surface during the last
+-- ~12 studs of the drop, and 0.18 smeared that into arriving flat again -- the whole point of the
+-- anticipation. Matched to TILT_LAND_TAU so the approach and the touchdown ease at one rate.
+local TILT_AIR_TAU = 0.12
 local TILT_LAND_TAU = 0.12
 local TILT_LAND_SETTLE = 0.22
 local MAX_TILT_RAD = math.rad(60)
@@ -394,8 +398,14 @@ function ChassisTilt.attach(kartModel: Model, state: Types.KartState, getBasePos
 			targetTiltZ = targetTiltZ + smAccelPitch
 			targetTiltZ = math.clamp(targetTiltZ, -MAX_TILT_RAD, MAX_TILT_RAD)
 		else
-			targetTiltX = 0
-			targetTiltZ = 0
+			-- Airborne. The sim eases lastGroundNormal from level toward the surface below as the kart
+			-- drops onto it (AirborneStep landing anticipation), so the body squares up to a ramp before
+			-- touchdown rather than arriving flat and snapping afterwards. With nothing underneath, that
+			-- normal stays yAxis and a free-fall arc reads level exactly as it did before.
+			targetTiltZ = math.asin(math.clamp(forwardWorld:Dot(normal), -1, 1)) * SURFACE_TILT_SCALE
+			targetTiltX = -math.asin(math.clamp(rightWorld:Dot(normal), -1, 1)) * SURFACE_TILT_SCALE
+			targetTiltX = math.clamp(targetTiltX, -MAX_TILT_RAD, MAX_TILT_RAD)
+			targetTiltZ = math.clamp(targetTiltZ, -MAX_TILT_RAD, MAX_TILT_RAD)
 		end
 
 		-- Snap-free grounded<->air: slow tau on the transition (settle to level over the arc on takeoff,

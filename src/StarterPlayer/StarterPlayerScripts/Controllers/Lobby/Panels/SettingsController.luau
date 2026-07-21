@@ -38,8 +38,6 @@ local SettingsController = {}
 local player = Players.LocalPlayer
 
 local ATTR_PREFIX = "Setting_"
-local ON_COLOR = Color3.fromRGB(120, 210, 140)
-local OFF_COLOR = Color3.fromRGB(90, 96, 110)
 local GEAR_ICON = "rbxassetid://78867782275280"
 local HUD_SCALE_MIN, HUD_SCALE_MAX = 0.7, 1.3 -- slider 0..1 maps here (0.5 -> 1.0)
 
@@ -90,11 +88,12 @@ local TABS = {
 	{ name = "Controls", rowsFn = controlRows },
 }
 
-local root: Frame? -- LobbyUI.SettingsPanel
+local root: Frame? -- SharedUI.SettingsPanel (context-agnostic: the topbar gear works in every zone)
 local content: ScrollingFrame?
 local tabStrip: Instance?
 local templates: { [string]: Frame } = {}
 local tabButtons: { Frame } = {}
+local tabPainted = false -- the first paint snaps; only real tab switches animate
 local liveRows: { { row: any, frame: Frame } } = {}
 local activeTab = 1
 
@@ -232,24 +231,14 @@ local function applyAll()
 end
 
 -- ── widget visuals ──────────────────────────────────────────────────────────
-local function paintToggle(frame: Instance, on: boolean)
-	-- Authored on/off states: show "Toggle" when on, "DisabledToggle" when off.
-	local onNode = frame:FindFirstChild("Toggle")
-	local offNode = frame:FindFirstChild("DisabledToggle")
-	if onNode and onNode:IsA("GuiObject") and offNode and offNode:IsA("GuiObject") then
-		onNode.Visible = on
-		offNode.Visible = not on
-		return
+-- Knob endpoints, read off the authored on/off pair in Init.
+local switchStates: UIAnim.SwitchStates = {}
+
+local function paintToggle(frame: Instance, on: boolean, immediate: boolean?)
+	local switch = frame:FindFirstChild("Toggle")
+	if switch then
+		UIAnim.setSwitch(switch, on, switchStates, immediate)
 	end
-	-- Fallback (single pill): slide Inner + tint.
-	local main = pathTo(frame, "Toggle", "Main")
-	local inner = main and main:FindFirstChild("Inner")
-	if not (main and inner and inner:IsA("GuiObject")) then
-		return
-	end
-	main.BackgroundColor3 = if on then ON_COLOR else OFF_COLOR
-	inner.AnchorPoint = Vector2.new(if on then 1 else 0, 0.5)
-	inner.Position = UDim2.new(if on then 1 else 0, if on then -2 else 2, 0.5, 0)
 end
 
 -- The authored dragger may sit at Slider.Dragger or Slider.Main.Dragger; find it either way
@@ -267,17 +256,42 @@ local function sliderParts(frame: Instance): (GuiObject?, GuiObject?)
 	return dragger, track :: GuiObject
 end
 
-local function paintSlider(frame: Instance, frac: number)
+-- `immediate` is what a drag passes: a spring chasing the cursor reads as lag, not polish. Everything
+-- else (build, Mute All repaints) springs the dragger across.
+local function paintSlider(frame: Instance, frac: number, immediate: boolean?)
 	local dragger = sliderParts(frame)
 	if not dragger then
 		return
 	end
 	local y = dragger.Position
-	dragger.Position = UDim2.new(math.clamp(frac, 0, 1), 0, y.Y.Scale, y.Y.Offset)
+	local pos = UDim2.new(math.clamp(frac, 0, 1), 0, y.Y.Scale, y.Y.Offset)
+	if immediate then
+		dragger.Position = pos
+	else
+		UIAnim.springTo(dragger, { Position = pos })
+	end
 end
 
 -- The header's Category holds one icon per device column; only the Controls tab wants it.
-local function paintHeaderDevices(frame: Instance, on: boolean)
+-- A header that carries the device columns is authored with its own TitleInputs label, positioned to
+-- clear the icon row; a plain header (Audio, Gameplay) keeps the default Title. Exactly one shows.
+local function paintHeaderTitle(frame: Instance, on: boolean, title: string)
+	local inputs = frame:FindFirstChild("TitleInputs")
+	if inputs and inputs:IsA("GuiObject") then
+		inputs.Visible = on
+		if on then
+			setPair(inputs, title)
+		end
+	end
+	local plain = frame:FindFirstChild("Title")
+	if plain and plain:IsA("GuiObject") then
+		-- Only stand the default title down when there is a TitleInputs to stand in for it.
+		plain.Visible = not (on and inputs ~= nil)
+	end
+end
+
+local function paintHeaderDevices(frame: Instance, on: boolean, title: string)
+	paintHeaderTitle(frame, on, title)
 	local cat = frame:FindFirstChild("Category")
 	if not (cat and cat:IsA("GuiObject")) then
 		return
@@ -323,11 +337,43 @@ local function paintKeybind(frame: Instance, row: any)
 	end
 end
 
-local function repaintRow(entry: any)
+-- Content runs on AutomaticCanvasSize.Y, but the authored rows and the list padding are pure Scale.
+-- The canvas measurement mis-reads those (12 Controls rows measured 1288px of content but produced a
+-- 1200px canvas), so the last row sat ~88px past the end of the scroll and could not be reached.
+-- Pinning both to window-derived offsets makes the measured canvas match the laid-out content exactly.
+local listPadScale: number? = nil
+local function pinRowMetrics()
+	local c = content
+	if not c then
+		return
+	end
+	local h = c.AbsoluteSize.Y
+	if h <= 0 then
+		return
+	end
+	local lay = c:FindFirstChildOfClass("UIListLayout")
+	if lay then
+		if listPadScale == nil then
+			listPadScale = lay.Padding.Scale
+		end
+		if (listPadScale :: number) > 0 then
+			lay.Padding = UDim.new(0, math.round((listPadScale :: number) * h))
+		end
+	end
+	for _, e in liveRows do
+		local base = (e :: any).hScale
+		if base and base > 0 then
+			local s = e.frame.Size
+			e.frame.Size = UDim2.new(s.X.Scale, s.X.Offset, 0, math.round(base * h))
+		end
+	end
+end
+
+local function repaintRow(entry: any, immediate: boolean?)
 	if entry.row.kind == "toggle" then
-		paintToggle(entry.frame, getBool(entry.row.pref, entry.row.default))
+		paintToggle(entry.frame, getBool(entry.row.pref, entry.row.default), immediate)
 	elseif entry.row.kind == "slider" then
-		paintSlider(entry.frame, getNumber(entry.row.pref, entry.row.default))
+		paintSlider(entry.frame, getNumber(entry.row.pref, entry.row.default), immediate)
 	elseif entry.row.kind == "keybind" then
 		paintKeybind(entry.frame, entry.row)
 	elseif entry.row.kind == "dropdown" then
@@ -349,31 +395,30 @@ local function wireToggle(frame: Instance, row: any)
 		end
 		applyAll()
 	end
-	-- Hit targets: one over the whole row, plus one inside each on/off frame — the authored
-	-- Toggle has its own Active element that otherwise eats clicks over the switch itself, and
-	-- the two frames swap Visible, so each needs its own live target.
+	-- Hit targets: one over the whole row, plus one inside the switch — the authored Toggle has its
+	-- own Active element that otherwise eats clicks over the switch itself.
 	-- `animate` scales the host on hover, since the hit itself is transparent and scaling it shows
 	-- nothing. The row-wide hit deliberately opts OUT: it overlaps the switch's own hit, so both
 	-- would fire on the same hover and compound into a double-scale on the switch.
-	local function addHit(parent: GuiObject, animate: boolean?)
+	-- `lift` keeps these two from tying: the row hit and the switch hit are both +20 over parents that
+	-- are BOTH ZIndex 1, so which one takes a click over the switch was down to creation order.
+	local function addHit(parent: GuiObject, lift: number, animate: boolean?)
 		local hit = Instance.new("TextButton")
 		hit.Name = "Hit"
 		hit.Size = UDim2.fromScale(1, 1)
 		hit.BackgroundTransparency = 1
 		hit.Text = ""
-		hit.ZIndex = parent.ZIndex + 20
+		hit.ZIndex = parent.ZIndex + lift
 		hit.Parent = parent
 		UIAnim.bindButton(hit, if animate then { target = parent } else nil)
 		hit.Activated:Connect(flip)
 	end
 	if frame:IsA("GuiObject") then
-		addHit(frame)
+		addHit(frame, 20)
 	end
-	for _, n in { "Toggle", "DisabledToggle" } do
-		local w = frame:FindFirstChild(n)
-		if w and w:IsA("GuiObject") then
-			addHit(w, true) -- the switch is the thing you're pointing at, so it's the thing that reacts
-		end
+	local switch = frame:FindFirstChild("Toggle")
+	if switch and switch:IsA("GuiObject") then
+		addHit(switch, 40, true) -- the switch is the thing you're pointing at, so it's the thing that reacts
 	end
 end
 
@@ -421,6 +466,9 @@ local function wireKeybind(frame: Instance, row: any)
 					Keybinds.set(row.action, device.id, { item })
 				end
 				paintKeybind(frame, row) -- also restores the label when Escape cancels
+				if item then
+					UIAnim.flash(cell) -- the label just swaps text; flash so the rebind reads as landed
+				end
 			end)
 		end)
 	end
@@ -448,7 +496,7 @@ local function wireSlider(frame: Instance, row: any)
 		end
 		local frac = math.clamp((x - track.AbsolutePosition.X) / w, 0, 1)
 		player:SetAttribute(attrKey(row.pref), frac)
-		paintSlider(frame, frac)
+		paintSlider(frame, frac, true)
 		applyAll()
 	end
 	local conns: { RBXScriptConnection } = {}
@@ -541,11 +589,9 @@ local function openList(row: any, box: TextButton)
 end
 
 local function wireDropdown(frame: Instance, row: any)
-	for _, n in { "Toggle", "DisabledToggle" } do
-		local w = frame:FindFirstChild(n)
-		if w then
-			w:Destroy()
-		end
+	local switch = frame:FindFirstChild("Toggle") -- the row template is the toggle's; drop its switch
+	if switch then
+		switch:Destroy()
 	end
 	local box = Instance.new("TextButton")
 	box.Name = "DropdownBox"
@@ -578,16 +624,40 @@ local function renderTab(index: number)
 	activeTab = index
 	closePopup()
 	stopCapture()
+	-- The underline fades rather than blinking on/off, so it stays put and dissolves between tabs.
+	-- Driving transparency (not Visible) keeps it a single springable number. Every layer under Line
+	-- fades, not just Main: the authored tab also carries a Blur glow, which the old Visible toggle
+	-- left switched on permanently.
+	local first = #tabButtons > 0 and not tabPainted
 	for i, btn in tabButtons do
-		local line = pathTo(btn, "Line", "Main")
-		if line and line:IsA("GuiObject") then
-			line.Visible = i == index
+		local on = i == index
+		local line = btn:FindFirstChild("Line")
+		for _, layer in (if line then line:GetChildren() else {}) do
+			if not layer:IsA("GuiObject") then
+				continue
+			end
+			layer.Visible = true
+			local prop = if layer:IsA("ImageLabel") then "ImageTransparency" else "BackgroundTransparency"
+			-- Matches how the strip is authored: the line dims to 0.5 rather than vanishing (the old
+			-- Visible toggle hid it outright), and the glow belongs to the active tab alone.
+			local off = if layer.Name == "Blur" then 1 else 0.5
+			local want = if on then 0 else off
+			if first then
+				(layer :: any)[prop] = want
+			else
+				UIAnim.springTo(layer, { [prop] = want })
+			end
 		end
 		local title = btn:FindFirstChild("Title")
 		if title and title:IsA("TextLabel") then
-			title.TextTransparency = if i == index then 0 else 0.45
+			if first then
+				title.TextTransparency = if on then 0 else 0.45
+			else
+				UIAnim.springTo(title, { TextTransparency = if on then 0 else 0.45 })
+			end
 		end
 	end
+	tabPainted = true
 
 	for _, e in liveRows do
 		e.frame:Destroy()
@@ -609,7 +679,7 @@ local function renderTab(index: number)
 			setGroup(frame, "Desc", row.desc)
 		end
 		if row.kind == "header" then
-			paintHeaderDevices(frame, row.devices == true)
+			paintHeaderDevices(frame, row.devices == true, row.title or "")
 		elseif row.kind == "toggle" then
 			wireToggle(frame, row)
 		elseif row.kind == "slider" then
@@ -620,10 +690,14 @@ local function renderTab(index: number)
 			wireDropdown(frame, row)
 		end
 		frame.Parent = content
-		local entry = { row = row, frame = frame }
+		-- Captured from the template before pinRowMetrics converts it to an offset, so a viewport
+		-- resize can recompute the height instead of compounding off the already-pinned value.
+		local entry = { row = row, frame = frame, hScale = frame.Size.Y.Scale }
 		table.insert(liveRows, entry)
-		repaintRow(entry)
+		repaintRow(entry, true)
 	end
+	pinRowMetrics()
+	content.CanvasPosition = Vector2.zero -- a tab switch should start at the top, not mid-scroll
 end
 
 local function buildTabs()
@@ -675,7 +749,7 @@ end
 
 -- ── open / close ──────────────────────────────────────────────────────────
 -- Driven through MenuManager ("Settings" in the "panel" group); riseIn/sinkOut own root.Visible, so
--- sharing the LobbyUI ScreenGui leaves nothing else to toggle.
+-- sharing the SharedUI ScreenGui leaves nothing else to toggle.
 function SettingsController.Open()
 	if not root then
 		return
@@ -716,7 +790,7 @@ function SettingsController:Init()
 
 	local found = UI.wait("SettingsPanel", 10) :: Frame?
 	if not (found and found:IsA("Frame")) then
-		warn("[Settings] LobbyUI.SettingsPanel missing; settings menu disabled")
+		warn("[Settings] SharedUI.SettingsPanel missing; settings menu disabled")
 		applyAll() -- still apply persisted prefs (audio/video/interface) on join
 		return
 	end
@@ -730,6 +804,8 @@ function SettingsController:Init()
 		root = nil
 		return
 	end
+	-- Row heights are derived from the viewport, so a resize (or a phone rotating) has to redo them.
+	content:GetPropertyChangedSignal("AbsoluteSize"):Connect(pinRowMetrics)
 
 	-- "panel" group: it's a lobby panel like the rest, so opening any other closes it (it used to sit
 	-- at DisplayOrder 80 and overlap them).
@@ -754,23 +830,21 @@ function SettingsController:Init()
 			templates[kind] = src:Clone()
 		end
 	end
-	-- Toggle rows swap an on ("Toggle") and off ("DisabledToggle") frame; the design
-	-- authors those on separate example rows, so borrow the off-state into the template
-	-- if it isn't already there (aligned onto the on-state's geometry).
-	if templates.toggle and not templates.toggle:FindFirstChild("DisabledToggle") then
+	-- The on ("Toggle") and off ("DisabledToggle") states are authored as separate frames, usually on
+	-- different example rows. Read both endpoints, then keep ONE live switch per row to travel between.
+	if templates.toggle then
+		local offSwitch
 		for _, c in content:GetChildren() do
-			local off = c:FindFirstChild("DisabledToggle")
-			if off and off:IsA("GuiObject") then
-				local clone = off:Clone()
-				local onNode = templates.toggle:FindFirstChild("Toggle")
-				if onNode and onNode:IsA("GuiObject") then
-					clone.AnchorPoint = onNode.AnchorPoint
-					clone.Position = onNode.Position
-					clone.Size = onNode.Size
-				end
-				clone.Parent = templates.toggle
+			local w = c:FindFirstChild("DisabledToggle")
+			if w and w:IsA("GuiObject") then
+				offSwitch = w
 				break
 			end
+		end
+		switchStates = UIAnim.switchStates(templates.toggle:FindFirstChild("Toggle"), offSwitch)
+		local stray = templates.toggle:FindFirstChild("DisabledToggle")
+		if stray then
+			stray:Destroy()
 		end
 	end
 	templates.dropdown = templates.toggle -- dropdown reuses the toggle row chrome
@@ -778,6 +852,16 @@ function SettingsController:Init()
 		if c:IsA("GuiObject") then
 			c:Destroy()
 		end
+	end
+
+	-- A bottom gutter so the last row on a long tab (Controls) clears the panel edge. This has to be
+	-- UIPadding in OFFSET, never a computed CanvasSize: a ScrollingFrame's Scale-sized children
+	-- resolve against the CANVAS, so writing CanvasSize from the content size feeds back and the rows
+	-- grow without bound. AutomaticCanvasSize already accounts for padding.
+	if not content:FindFirstChildOfClass("UIPadding") then
+		local pad = Instance.new("UIPadding")
+		pad.PaddingBottom = UDim.new(0, 28)
+		pad.Parent = content
 	end
 
 	buildTabs()

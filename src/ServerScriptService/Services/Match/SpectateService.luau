@@ -72,7 +72,10 @@ local function nextWatchableLayer(current: string?): string?
 	return layers[(idx % #layers) + 1]
 end
 
-local function watch(player: Player, layer: string)
+-- `target` is the racer the camera is on, when known. Cycling within a match re-sets VIEW_ATTR to the
+-- value it already holds (no change signal), so the target is what actually moves ReplicationFocus.
+local function watch(player: Player, layer: string, target: number?)
+	player:SetAttribute(MatchLayer.VIEW_KART_ATTR, target or 0)
 	player:SetAttribute(MatchLayer.VIEW_ATTR, layer) -- MatchStreaming reacts: pins the match + focuses us
 end
 
@@ -102,9 +105,10 @@ local function onRequest(player: Player, action: any, arg: any)
 		end
 		local kart = MatchScene.findByOwner(arg)
 		if kart then
-			watch(player, MatchLayer.kartLayer(kart))
+			watch(player, MatchLayer.kartLayer(kart), arg)
 		end
 	elseif action == "stop" then
+		player:SetAttribute(MatchLayer.VIEW_KART_ATTR, 0)
 		player:SetAttribute(MatchLayer.VIEW_ATTR, player:GetAttribute(MatchLayer.KART_ATTR))
 	end
 end

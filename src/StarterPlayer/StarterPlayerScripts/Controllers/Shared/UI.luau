@@ -33,9 +33,11 @@ UI.Huds = {
 	LobbyHUD = "lobby",
 	LobbyInfoHud = "lobby",
 	CurrencyHUD = "lobby", -- the Volts pill; chrome, so it hides once a match/vote/spectate starts
-	-- Container: the lobby panels (ShopPanel / BackpackPanel / QuestsPanel / SettingsPanel) plus the
-	-- lobby chrome all live in this one ScreenGui as Frames — each drives its own Visible, so the
-	-- ScreenGui only has to follow the context. It must NOT be plain "lobby": MenuManager raises the
+	-- Container: the lobby panels (ShopPanel / BackpackPanel / QuestsPanel) plus the lobby chrome all
+	-- live in this one ScreenGui as Frames — each drives its own Visible, so the ScreenGui only has to
+	-- follow the context. SettingsPanel deliberately sits in SharedUI instead: it is reachable from the
+	-- topbar in EVERY zone, and anything parented here is dark the moment a non-lobby context is up.
+	-- It must NOT be plain "lobby": MenuManager raises the
 	-- `modal` context when a panel opens, which is exactly what hides the chrome above — and that
 	-- would take the container, and the open panel with it, down too. `keep` survives modal and
 	-- nothing else, so a match/vote/spectate still blanks the whole thing.
@@ -113,6 +115,22 @@ local initialized = false
 local function gui(): Instance?
 	pg = pg or player:FindFirstChild("PlayerGui")
 	return pg
+end
+
+-- Resolved UI.Huds nodes. Zone flips are frequent enough now that a full recursive PlayerGui walk per
+-- registry entry per apply() is the hot cost. An entry is only trusted while it is still UNDER
+-- PlayerGui -- a Frame whose container was destroyed keeps a non-nil Parent, so `.Parent` is not a
+-- sufficient liveness test; `hoist` drops the whole cache so a re-copied screen wins over the old one.
+local hudCache: { [string]: Instance? } = {}
+
+local function resolveHud(g: Instance, name: string): Instance?
+	local cached = hudCache[name]
+	if cached and cached:IsDescendantOf(g) then
+		return cached
+	end
+	local found = g:FindFirstChild(name, true)
+	hudCache[name] = found
+	return found
 end
 
 -- LOOKUP --------------------------------------------------------------------
@@ -255,7 +273,7 @@ local function applyHuds()
 	end
 	for name, policy in UI.Huds do
 		-- Resolves a ScreenGui or, once merged, the same-named Frame inside a container.
-		local s = g:FindFirstChild(name, true)
+		local s = resolveHud(g, name)
 		if s and (s:IsA("ScreenGui") or s:IsA("GuiObject")) then
 			local shown = visibleUnder(policy)
 			if shown ~= nil then
@@ -266,11 +284,34 @@ local function applyHuds()
 	applyExclusive()
 end
 
+-- Who is asserting each context. A context stays active until EVERY owner releases it: `spectate` is
+-- raised by both the match spectate controller and the legacy race one, and as a plain boolean
+-- whichever cleared first switched it off under the other.
+local contextOwners: { [string]: { [string]: true } } = {}
+
+local function contextActive(context: string): boolean
+	local owners = contextOwners[context]
+	return owners ~= nil and next(owners) ~= nil
+end
+
 -- Mark a context active/inactive (training / match / spectate / showcase / …) and re-apply.
-function UI.setContext(context: string, active: boolean)
-	local was = activeContexts[context] == true
-	activeContexts[context] = active or nil
-	if was ~= active then
+-- `owner` is required: it makes a stuck context attributable to whoever never released it.
+function UI.setContext(context: string, active: boolean, owner: string)
+	if type(owner) ~= "string" then
+		error(`UI.setContext("{context}") needs an owner string — see docs/zones-and-transitions.md`, 2)
+	end
+	local was = contextActive(context)
+
+	local owners = contextOwners[context]
+	if not owners then
+		owners = {}
+		contextOwners[context] = owners
+	end
+	owners[owner] = if active then true else nil
+
+	local now = contextActive(context)
+	activeContexts[context] = now or nil -- derived mirror; the HUD policies read this
+	if was ~= now then
 		applyHuds()
 	end
 end
@@ -293,6 +334,7 @@ end
 local function hoist(child: Instance)
 	local g = gui()
 	if g and child:IsA("ScreenGui") then
+		table.clear(hudCache)
 		child.Parent = g
 		-- A managed screen that (re)appears — e.g. ResetOnSpawn re-copies it into its folder — must
 		-- take its POLICY visibility, not whatever Enabled it was authored with, or it can leak.

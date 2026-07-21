@@ -21,6 +21,7 @@ export type AbilitySkin = {
 	Name: string,
 	Rarity: string, -- RarityConfig tier (drives the badge colour)
 	Price: number, -- Volts; 0 = free. Owned via grant (crate/premium), not a coin buy.
+	Icon: string?, -- "rbxassetid://..." for the garage tile; nil = the parent ability's Image.
 	-- Asset paths ("Sounds/Hum", "VFX/Burst") this skin must author ITSELF. A skin silently
 	-- inherits anything it doesn't override, which is usually right -- but wrong when the new
 	-- look implies a different sound. Listing it here makes the gap show up in the Asset
@@ -43,17 +44,23 @@ local SKINS: { [string]: { AbilitySkin } } = {
 		{ Id = "NitroBoost_Blue", Name = "Blue Flame", Rarity = "Rare", Price = 1000 },
 	},
 	Magnetizer = {
-		{ Id = "Magnetizer_Voidpull", Name = "Voidpull", Rarity = "Rare", Price = 1000 },
+		{ Id = "Magnetizer_Voidpull", Name = "Voidpull", Rarity = "Rare", Price = 1000,
+		  Icon = "rbxassetid://102216711907935" },
 	},
 	-- One rigid wing instead of a poppable bunch: it mounts ON the kart (MountBack/Lift/Pitch on the
 	-- model) and fades at the end rather than bursting (NoPop). A balloon-inflate Liftoff under a
 	-- glider is wrong, hence the Needs.
 	BalloonBoost = {
 		{ Id = "BalloonBoost_Paraglider", Name = "Paraglider", Rarity = "Epic", Price = 1500,
-		  Needs = { "Sounds/Liftoff" } },
+		  Icon = "rbxassetid://76116550311533", Needs = { "Sounds/Liftoff" } },
+	},
+	TNTDrop = {
+		{ Id = "TNTDrop_TimeBomb", Name = "Time Bomb", Rarity = "Rare", Price = 1000,
+		  Icon = "rbxassetid://108675078373557" },
 	},
 	UFO = {
-		{ Id = "UFO_Mothership", Name = "Mothership", Rarity = "Mythic", Price = 5000 },
+		{ Id = "UFO_Mothership", Name = "Mothership", Rarity = "Mythic", Price = 5000,
+		  Icon = "rbxassetid://83573647324659" },
 	},
 	-- A genuine behavioural variant (Jump.luau SKIN_PLAY), not a recolour: it re-shapes the whole arc
 	-- and swaps the somersault for a yaw pirouette, so it needs its own launch audio — a spring
@@ -61,6 +68,12 @@ local SKINS: { [string]: { AbilitySkin } } = {
 	Jump = {
 		{ Id = "Jump_Chopper", Name = "Chopper", Rarity = "Epic", Price = 1800,
 		  Needs = { "Sounds/Boing", "VFX/Wind Effects" } }, -- rotor spin-up + downwash, not a spring
+	},
+	-- Industrial IS the ability's original look (a black slab with an energy beam across it), demoted
+	-- when the brick-and-caution-tape wall became the default. Inherits everything else, and has no
+	-- Tape* parts, so it raises as one rigid slab.
+	BEWARE = {
+		{ Id = "BEWARE_Industrial", Name = "Industrial", Rarity = "Rare", Price = 1000 },
 	},
 	-- Singularity is the ability's ORIGINAL look, demoted to a skin when the new default
 	-- landed. Tornado swaps the singularity for a funnel and drops the lensing warp

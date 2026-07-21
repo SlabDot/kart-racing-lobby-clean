@@ -9,6 +9,12 @@
 ]]
 
 local Players = game:GetService("Players")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+
+local Shared = ReplicatedStorage:WaitForChild("Scripts")
+local Zones = require(Shared:WaitForChild("Zones"))
+local MatchLayer = require(Shared:WaitForChild("MatchLayer"))
+local PlayerReset = require(script.Parent:WaitForChild("PlayerReset"))
 
 local LobbySpawnService = {}
 
@@ -68,10 +74,10 @@ local function bind(player: Player)
 		end
 		-- TrainingService owns placement for players in the training area; Match owns it for
 		-- players in an instanced match (so an on-death respawn lands back on the track, not here).
-		if player:GetAttribute("InTraining") then
+		if player:GetAttribute(Zones.TRAINING_ATTR) then
 			return
 		end
-		local matchId = player:GetAttribute("MatchId")
+		local matchId = player:GetAttribute(MatchLayer.KART_ATTR)
 		if typeof(matchId) == "string" and matchId ~= "" then
 			return
 		end
@@ -92,29 +98,23 @@ local function bind(player: Player)
 end
 
 -- Ability attributes stamped on the CHARACTER (not the kart, which is destroyed on despawn):
--- Scale util's persisted originals and Invisibility's per-part original transparency. Cleared
--- here so a player who leaves mid-Mini/Giant or mid-cloak doesn't carry it into the lobby.
-local SCALE_ORIG_ATTR = "Kart_OrigScale"
-local SCALE_TOKEN_ATTR = "Kart_ScaleToken"
-local INVIS_ORIG_ATTR = "Invisibility_Orig"
-
 -- In-place reset back to the lobby, shared by every training/match -> lobby path. Deliberately does NOT
 -- reload the character: it loads once on join and never respawns in normal play, so the client UI
 -- controllers cache their ScreenGuis by instance -- a LoadCharacter would re-copy those GUIs out from
 -- under them and break every one. Instead we undo the character-attached carryover in place: unseat,
--- stop leftover ability/emote animations, restore Mini/Giant scale + cloak transparency, zero momentum,
--- then pivot onto the lobby spawn. Callers should have despawned the player's kart first.
+-- stop leftover ability/emote animations, clear ability state via PlayerReset, zero momentum, then
+-- pivot onto the lobby spawn. Callers should have despawned the player's kart first.
 function LobbySpawnService.returnToLobby(player: Player)
 	if not player.Parent then
 		return
 	end
-	player:SetAttribute("InTraining", nil)
-	if player:GetAttribute("MatchId") ~= nil then
-		player:SetAttribute("MatchId", "")
-	end
-	if player:GetAttribute("ViewMatchId") ~= nil then
-		player:SetAttribute("ViewMatchId", "")
-	end
+	-- Written unconditionally and always to "" (never nil): ZoneService and MatchLayer both read these
+	-- as strings, and a mix of nil and "" made "am I in a match" answer differently by call site.
+	player:SetAttribute(Zones.TRAINING_ATTR, nil)
+	player:SetAttribute(Zones.GARAGE_ATTR, nil)
+	player:SetAttribute(Zones.QUEUE_ATTR, nil)
+	player:SetAttribute(MatchLayer.KART_ATTR, "")
+	player:SetAttribute(MatchLayer.VIEW_ATTR, "")
 
 	local character = player.Character
 	if not character then
@@ -133,26 +133,7 @@ function LobbySpawnService.returnToLobby(player: Player)
 		end
 	end
 
-	-- Restore a stuck Mini/Giant scale (the ability's own restore may have been superseded).
-	local origScale = character:GetAttribute(SCALE_ORIG_ATTR)
-	if typeof(origScale) == "number" then
-		pcall(function()
-			character:ScaleTo(origScale)
-		end)
-		character:SetAttribute(SCALE_ORIG_ATTR, nil)
-		character:SetAttribute(SCALE_TOKEN_ATTR, nil)
-	end
-
-	-- Restore any cloak fade left on the rider.
-	for _, d in character:GetDescendants() do
-		local orig = d:GetAttribute(INVIS_ORIG_ATTR)
-		if typeof(orig) == "number" then
-			if d:IsA("BasePart") or d:IsA("Decal") then
-				(d :: any).Transparency = orig
-			end
-			d:SetAttribute(INVIS_ORIG_ATTR, nil)
-		end
-	end
+	PlayerReset.apply(player)
 
 	local root = character:FindFirstChild("HumanoidRootPart")
 	if root and root:IsA("BasePart") then
@@ -168,6 +149,16 @@ function LobbySpawnService.returnToLobby(player: Player)
 		local landing = lobbyLandingCFrame()
 		if not landing then
 			return
+		end
+		-- Roblox's documented teleport pattern: prefetch the destination, then pivot. A match return is
+		-- a ~100k-stud jump out of an arena that is streaming out behind us, so without this the client
+		-- can arrive before the lobby floor does and fall. Best-effort by contract, not a guarantee --
+		-- Workspace.StreamingIntegrityMode is what actually holds the character while it lands.
+		pcall(function()
+			player:RequestStreamAroundAsync(landing.Position, 3)
+		end)
+		if player.Character ~= character or not character.Parent then
+			return -- the yield above can outlive the character
 		end
 		if root and root.Parent then
 			root.AssemblyLinearVelocity = Vector3.zero

@@ -68,11 +68,51 @@ local function unpinAll(player: Player)
 	player.ReplicationFocus = nil
 end
 
--- Pin every kart on the player's perceived match layer + focus replication there. No-op while the
--- layer is unchanged; lobby ("") is skipped (distance streaming covers co-located lobby karts).
+local function bodyOnLayer(kart: Model?, layer: string): BasePart?
+	if not kart or MatchLayer.kartLayer(kart) ~= layer then
+		return nil
+	end
+	local b = kart:FindFirstChild("Body")
+	return if b and b:IsA("BasePart") then b :: BasePart else nil
+end
+
+-- Where the track should stream in for this player: their own kart, else the racer they're actually
+-- watching, else any pinned kart as a seed. The watched racer matters because a spectator cycling
+-- targets never changes layer -- focusing the layer's first kart leaves the camera looking at
+-- unstreamed ground once the two drift apart.
+local function refocus(player: Player)
+	local layer = pinnedLayer[player]
+	if not layer or layer == "" then
+		return
+	end
+	local focus = bodyOnLayer(MatchScene.findByOwner(player.UserId), layer)
+	if not focus then
+		local watched = player:GetAttribute(MatchLayer.VIEW_KART_ATTR)
+		if typeof(watched) == "number" and watched ~= 0 then
+			focus = bodyOnLayer(MatchScene.findByOwner(watched), layer)
+		end
+	end
+	local pinned = pinnedKarts[player]
+	if not focus and pinned then
+		for kart in pinned do
+			focus = bodyOnLayer(kart, layer)
+			if focus then
+				break
+			end
+		end
+	end
+	if focus then
+		player.ReplicationFocus = focus
+	end
+end
+
+-- Pin every kart on the player's perceived match layer + focus replication there. Pinning is a no-op
+-- while the layer is unchanged, but the focus is re-evaluated every call (the spectate target moves
+-- within a layer); lobby ("") is skipped (distance streaming covers co-located lobby karts).
 local function reconcile(player: Player)
 	local layer = perceivedLayer(player)
 	if pinnedLayer[player] == layer then
+		refocus(player)
 		return
 	end
 	unpinAll(player)
@@ -84,28 +124,12 @@ local function reconcile(player: Player)
 	if not folder then
 		return
 	end
-	-- Focus on our own kart if we have one here (it sits where we are), else the first kart we pin
-	-- (a spectator has no kart on the watched layer).
-	local own = MatchScene.findByOwner(player.UserId)
-	local focus: BasePart? = nil
-	if own and MatchLayer.kartLayer(own) == layer then
-		local b = own:FindFirstChild("Body")
-		if b and b:IsA("BasePart") then
-			focus = b :: BasePart
-		end
-	end
 	for _, k in folder:GetChildren() do
 		if k:IsA("Model") then
 			pinKart(player, k)
-			if not focus then
-				local b = k:FindFirstChild("Body")
-				if b and b:IsA("BasePart") then
-					focus = b :: BasePart
-				end
-			end
 		end
 	end
-	player.ReplicationFocus = focus
+	refocus(player)
 end
 
 -- A kart streamed in / spawned: pin it to everyone already on its layer (covers bots spawned mid-race
@@ -121,14 +145,9 @@ local function onKartAdded(kart: Model)
 	for _, p in Players:GetPlayers() do
 		if pinnedLayer[p] == layer then
 			pinKart(p, kart)
-			-- Seed a focus if reconcile ran before any kart on this layer existed (e.g. a racer whose
-			-- own kart spawns after their MatchId is set), so the track streams around them.
-			if p.ReplicationFocus == nil then
-				local b = kart:FindFirstChild("Body")
-				if b and b:IsA("BasePart") then
-					p.ReplicationFocus = b :: BasePart
-				end
-			end
+			-- Covers a reconcile that ran before any kart on this layer existed (a racer whose own kart
+			-- spawns after their MatchId is set) and a spectate target that only just streamed in.
+			refocus(p)
 		end
 	end
 end
@@ -146,6 +165,9 @@ local function bindPlayer(player: Player)
 	end)
 	player:GetAttributeChangedSignal(MatchLayer.VIEW_ATTR):Connect(function()
 		reconcile(player)
+	end)
+	player:GetAttributeChangedSignal(MatchLayer.VIEW_KART_ATTR):Connect(function()
+		refocus(player)
 	end)
 end
 

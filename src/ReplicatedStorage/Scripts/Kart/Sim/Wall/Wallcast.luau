@@ -82,7 +82,11 @@ end
 -- STEP_CLIMB_HEIGHT along that normal. Anything below climb height — curbs,
 -- seams, ramp end-caps, the next platform's side face at a crest — is
 -- SurfaceFollow's job (it lifts the kart), so the sweep must not see it.
-local function wallVolumeAt(position: Vector3, yaw: number, stats: KartConfigs.Stats, up: Vector3?): (CFrame, Vector3)
+-- `fullHeight` keeps the volume's real bottom. The climb-height lift exists because
+-- SurfaceFollow rides the kart OVER sub-climb geometry -- which only happens while grounded.
+-- Airborne there is nothing lifting the kart, so the lift just blinds the sweep to anything
+-- thinner than the band (thin ramps get jumped straight through).
+local function wallVolumeAt(position: Vector3, yaw: number, stats: KartConfigs.Stats, up: Vector3?, fullHeight: boolean?): (CFrame, Vector3)
 	local upV = if up and up.Y >= 0.5 then up else Vector3.yAxis
 	local rot = tiltFromUp(upV) * CFrame.fromOrientation(0, yaw, 0)
 	local probe = CURRENT_PROBE
@@ -96,13 +100,18 @@ local function wallVolumeAt(position: Vector3, yaw: number, stats: KartConfigs.S
 		localOffset = stats.KartCenter
 		size = Vector3.new(stats.KartHalfLength * 2, stats.KartHalfHeight * 2, stats.KartHalfWidth * 2)
 	end
-	local newHeight = math.max(size.Y - WallClassify.stepClimbHeight(), 0.5)
+	local climb = if fullHeight then 0 else WallClassify.stepClimbHeight()
+	local newHeight = math.max(size.Y - climb, 0.5)
 	local lift = size.Y - newHeight
 	local cframe = CFrame.new(position + rot:VectorToWorldSpace(localOffset) + upV * (lift * 0.5)) * rot
 	-- Trim the footprint toward the visible chassis (the full BB includes spoilers/
 	-- wheels that snag ramp rails and props the kart looks clear of).
 	return cframe, Vector3.new(size.X * stats.WallVolumeLengthScale, newHeight, size.Z * stats.WallVolumeWidthScale)
 end
+
+-- The swept wall volume, for callers that must agree with what the sweep collides against
+-- (depenetration: pushing out of anything the sweep does NOT see re-fights the climb band).
+Wallcast.wallVolume = wallVolumeAt
 
 export type MoveResult = {
 	wallHit: boolean,
@@ -121,7 +130,8 @@ function Wallcast.moveAndSlide(
 	moveVec: Vector3,
 	stats: KartConfigs.Stats,
 	rcParams: RaycastParams,
-	upNormal: Vector3?
+	upNormal: Vector3?,
+	fullHeight: boolean?
 ): (Vector3, MoveResult)
 	local res: MoveResult = {
 		wallHit = false,
@@ -139,7 +149,7 @@ function Wallcast.moveAndSlide(
 		if mag < 1e-4 then
 			break
 		end
-		local cframe, size = wallVolumeAt(pos, yaw, stats, upNormal)
+		local cframe, size = wallVolumeAt(pos, yaw, stats, upNormal, fullHeight)
 		local hit = workspace:Blockcast(cframe, size, remaining, rcParams)
 		if viz then
 			SimViz.box(cframe, size, SimViz.VOLUME)

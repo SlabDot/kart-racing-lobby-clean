@@ -1,0 +1,134 @@
+--!nonstrict
+--@title: GarageState
+--[[@description:
+	The kart garage's mutable state in one owner: rosters, the focused kart / ability indices, the
+	active mode + sub-mode, the previewed skins, and the HUD node refs bound by GarageHud. Every other
+	Garage module requires this and reads/writes it live rather than holding its own copy.
+]]
+
+local Data = require(script.Parent:WaitForChild("GarageData"))
+local GarageShowroom = require(script.Parent:WaitForChild("GarageShowroom"))
+
+export type Pad = {
+	model: Model,
+	rarity: string,
+	rainbow: boolean,
+	center: Vector3, -- world point the kart sits on (Kart Spawn X/Z, Upper Part top Y) at rest
+	baseHalfHeight: number, -- S=1 half-height of the placed kart (re-ground on scale)
+	centerOffXZ: Vector3?, -- pivot→bbox-centre offset in the pivot's frame; keeps the VISIBLE kart centred as it spins
+	faceYaw: number, -- base yaw so the kart faces this pad's camera (spin is added on top)
+	yawFix: number, -- per-template correction: the Body's forward yaw within the model's baked pivot frame
+
+	outward: Vector3, -- flat unit dir from ring centre to this pad (drives the hero-shot framing per stage)
+	back: number, -- base camera distance for this pad; the stage adds OVERVIEW_ADD / CUSTOMISE_ADD
+	camCF: CFrame, -- hero shot framing this pad (recomputed for the active stage)
+	neon: { BasePart }, -- LED parts tinted to the kart's rarity
+	decals: { [Instance]: number }, -- platform car-image decals hidden while open
+	kart: Model?,
+	upper: Model?, -- the podium's "Upper Part" (the disc that rises on the reveal)
+	upperOrigCF: CFrame?, -- Upper Part's resting pivot (restored after the reveal)
+	riseOffset: number, -- current reveal Y offset (Cfg.RISE_DROP..0), applied to kart + Upper Part
+	riseYaw: number, -- current reveal yaw, eased to 0
+	riseStart: number?, -- os.clock() this pad's rise began (nil = at rest); staggered on open, refired on switch
+	riseDur: number?, -- seconds for this pad's current rise (open cascade uses Cfg.RISE_TIME, a switch is faster)
+}
+
+local GarageState = {}
+
+GarageState.roster = {} :: { any }
+GarageState.abilityRoster = {} :: { string } -- player-facing ability ids (the ABILITIES tab browses these)
+GarageState.abilityIndex = 1
+GarageState.previewToken = 0 -- cancels a stale "restore chrome after preview" when a newer preview supersedes it
+GarageState.statMax = { Speed = 1, Accel = 1, Brake = 1 }
+
+GarageState.index = 1
+GarageState.mode = "karts" -- "karts" | "abilities"
+GarageState.selectedSkin = "Default" -- focused kart's previewed PAINT
+GarageState.selectedModelSkin = "Default" -- focused kart's previewed MODEL skin
+GarageState.subMode = "karts" -- lower pane on the KARTS tab: "karts" (stats) | "paint" (colours) | "skins" (model swaps)
+
+-- card bundles the stage, the level-card nodes, the deep-link target and the `held` flag; ctaSlot the
+-- authored CTA geometry. Both are tables so the modules below stay well under Luau's 200-local cap.
+GarageState.card = { bits = {} } :: { [string]: any }
+GarageState.ctaSlot = {} :: { [string]: any }
+GarageState.kartTiles = {} :: { [number]: any } -- bottom chooser rail (per-tile: btn, selectEffect, hoverBlur, isSelected, …)
+GarageState.statBars = {} :: { [string]: { value: TextLabel?, shadow: TextLabel? } } -- stat key -> its row's value labels
+GarageState.kartParts = {} :: { GuiObject } -- KARTS-tab-only regions, hidden while the ABILITIES codex shows
+
+-- Bound to the authored StarterGui.KartsGarage by GarageHud.build; nil until then.
+GarageState.screen = nil :: ScreenGui?
+GarageState.group = nil :: CanvasGroup? -- wraps CarFrame so open/close + cinematic dim the whole HUD at once
+GarageState.carFrame = nil :: Frame?
+-- Authored KartsGarage.ModeTabs: the KARTS / ABILITIES switch, and the only entry to the ability
+-- browser. Ability SKINS is not up here — it's the railSkins slot under the ability's own card.
+GarageState.tabsFrame = nil :: Frame?
+GarageState.tabKarts = nil :: ImageButton?
+GarageState.tabAbilities = nil :: ImageButton?
+GarageState.nameLabel = nil :: TextLabel?
+GarageState.nameShadow = nil :: TextLabel?
+GarageState.rarityText = nil :: TextLabel?
+GarageState.rarityShadow = nil :: TextLabel?
+GarageState.cardGlow = nil :: UIStroke?
+GarageState.actionBtn = nil :: TextButton? -- EQUIP CTA (owned karts)
+GarageState.buyBtn = nil :: TextButton? -- BUY CTA (locked karts / abilities)
+GarageState.priceLabel = nil :: TextLabel? -- price / OWNED / EQUIPPED readout
+GarageState.descLabel = nil :: TextLabel? -- kart / ability description (RightHolder.InfoHolder)
+GarageState.descShadow = nil :: TextLabel?
+GarageState.iconLabel = nil :: ImageLabel? -- ability icon (abilities tab only)
+GarageState.chooserTemplate = nil :: Instance? -- authored SlotHolder, cloned per owned-kart / ability / paint / skin tile
+GarageState.chooserTemplateLocked = nil :: Instance? -- same slot with LockedIcon shown, cloned per locked kart
+GarageState.coinsLabel = nil :: TextLabel?
+GarageState.coinsShadow = nil :: TextLabel?
+GarageState.kartScroll = nil :: ScrollingFrame? -- KartList's inner scroll: the SHARED chooser (karts/abilities/paint/skins)
+GarageState.kartListPanel = nil :: Frame?
+GarageState.skinStripPanel = nil :: Frame?
+-- RightHolder.ButtonsHolder{ SkinsButton, WarpsButton } plus the repurposed
+-- StatsButtonHolder.ForwardButton (railKart = the ABILITIES entry).
+-- railSkins doubles as the ability-skin entry while the ability browser is up.
+GarageState.railKart = nil :: ImageButton?
+GarageState.railPaint = nil :: ImageButton?
+GarageState.railSkins = nil :: ImageButton?
+
+function GarageState.currentAbility(): string?
+	return GarageState.abilityRoster[GarageState.abilityIndex]
+end
+
+function GarageState.currentKart()
+	return GarageState.roster[GarageState.index]
+end
+
+function GarageState.wrap(i: number): number
+	-- Only the first #roster pads hold a kart; cycling stays within those.
+	local n = math.max(math.min(GarageShowroom.count(), #GarageState.roster), 1)
+	return ((i - 1) % n) + 1
+end
+
+-- First unlocked kart in ring order, so the garage opens on a kart the player can actually drive
+-- instead of a locked silhouette they'd have to scroll past. Falls back to pad 1 if none are owned.
+function GarageState.firstOwnedIndex(): number
+	local owned = Data.ownedKartSet()
+	for i, desc in GarageState.roster do
+		if owned[desc.Id] == true then
+			return i
+		end
+	end
+	return 1
+end
+
+-- What the garage focuses on open: the kart you're actually driving, so it matches the lobby and
+-- the loadout you'd race with. Falls back to the first owned kart when the equipped one isn't in
+-- the roster (a skin-only model, or data drift).
+function GarageState.defaultIndex(): number
+	local equipped = Data.equippedKart()
+	if equipped then
+		local owned = Data.ownedKartSet()
+		for i, desc in GarageState.roster do
+			if desc.Id == equipped and owned[desc.Id] == true then
+				return i
+			end
+		end
+	end
+	return GarageState.firstOwnedIndex()
+end
+
+return GarageState

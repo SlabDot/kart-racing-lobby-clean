@@ -16,10 +16,13 @@ local Network = require(Shared.Network)
 local UI = require(script.Parent.Parent:WaitForChild("Shared"):WaitForChild("UI"))
 local BootGate = require(script.Parent.Parent:WaitForChild("Shared"):WaitForChild("BootGate"))
 local MatchBackdrop = require(script.Parent.Parent:WaitForChild("Shared"):WaitForChild("MatchBackdrop"))
+local Transitions = require(script.Parent.Parent:WaitForChild("Shared"):WaitForChild("Transitions"))
 
 local VotingController = {}
 
 local player = Players.LocalPlayer
+
+local OWNER = "Voting"
 
 local ACCENT = Color3.fromRGB(120, 200, 255)
 
@@ -174,7 +177,7 @@ local function onOpenVote(payload: any)
 	voteEndsAt = os.clock() + (payload.duration or 0)
 	isOpen = true
 	MatchBackdrop.show()
-	UI.setContext("vote", true)
+	UI.setContext("vote", true, OWNER)
 end
 
 -- payload per map is either a voter list { userId, ... } (VoteSession — drives avatars) or a bare count
@@ -199,13 +202,22 @@ local function onVoteUpdated(payload: any)
 	end
 end
 
-local function onVoteResolved(winner: string)
-	setSelected(winner) -- flash the winner before the screen hides
+-- Guarded on isOpen so the zone backstop and a resolve can't both release: MatchBackdrop is
+-- refcounted, and a second hide() would steal the selection screen's scrim.
+local function releaseVote()
+	if not isOpen then
+		return
+	end
 	isOpen = false
 	voteEndsAt = nil
 	MatchBackdrop.hide()
-	UI.setContext("vote", false)
+	UI.setContext("vote", false, OWNER)
 	candidateIds = {}
+end
+
+local function onVoteResolved(winner: string)
+	setSelected(winner) -- flash the winner before the screen hides
+	releaseVote()
 end
 
 -- The authored map tiles are display Frames, not buttons — lay a transparent TextButton over each.
@@ -310,6 +322,17 @@ function VotingController:Start()
 	if not enabled then
 		return
 	end
+
+	-- VoteResolved is the normal release; this backstops a match torn down mid-vote, which never
+	-- sends one and would otherwise leave the grid and its scrim pinned over the lobby.
+	Transitions.register(OWNER, {
+		zones = { Transitions.Zone.Match, Transitions.Zone.Spectate },
+		exit = releaseVote,
+		audit = function()
+			return if isOpen then "vote grid + backdrop still up outside a match" else nil
+		end,
+	})
+
 	-- These remotes only exist once a match opens a vote (no global VotingService in the lobby), so
 	-- their no-timeout WaitForChild must run off the loader thread or it stalls module startup.
 	task.spawn(function()

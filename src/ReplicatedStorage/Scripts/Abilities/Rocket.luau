@@ -7,11 +7,28 @@ return Runtime.compile({
 	Id = "Rocket",
 	Name = "Rocket Launcher",
 	Icon = "🚀",
+	Image = "rbxassetid://133879001858101",
 	Description = "Mount a rocket launcher loaded with 3 homing rockets. It auto-fires at the nearest racer in range — ahead or behind — and YEETs them sky-high. Runs dry after 3 shots.",
 	Cooldown = RocketLauncher.CONFIG.Cooldown,
 	Config = RocketLauncher.CONFIG,
 
 	OnActivated = RocketLauncher.onActivated,
+
+	-- Selecting the ability sits the gunner on the kart holding the launcher, before anything fires.
+	-- Same rig, mount and offsets the cast uses, so what you browse is what you get. No `life`: the
+	-- garage owns it and clears it on the next selection.
+	ShowPiece = {
+		build = function(_kart: Model, kit: any): Instance?
+			local C = RocketLauncher.CONFIG
+			return kit.gunner({
+				mount = C.NpcMountAttach,
+				yaw = C.RigYawOffsetDeg,
+				down = C.RigDownStuds,
+				launcher = C.LauncherModelPath,
+				launcherYaw = C.LauncherYawOffsetDeg,
+			})
+		end,
+	},
 
 	Preview = function(kart, kit, ctx)
 		local C = RocketLauncher.CONFIG

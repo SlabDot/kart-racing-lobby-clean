@@ -458,7 +458,28 @@ function MagnetRig.onActivated(ownerId: number, _abilityId: string, _kartModel: 
 			scope:Add(fx)
 			collectAll(fx, engagedFx)
 		end
-		loadBodyVFX("Magnetic Ray")
+		-- Same asset, but riding the kart being DRAGGED instead of the caster. Nothing is parented
+		-- here: bindToTarget reparents every particleClones entry onto the engaged kart, and re-does
+		-- it whenever the target changes — so the effect follows whoever is currently caught.
+		local function loadTargetVFX(name: string)
+			local fx = Assets.get("Magnetizer", "VFX/" .. name, skin) or Assets.get("Magnetizer", name, skin)
+			if not fx then return end
+			if fx:IsA("BasePart") then
+				nonCollidable(fx)
+				tagAsProbe(fx)
+			end
+			table.insert(particleClones, fx)
+			scope:Add(fx)
+			collectAll(fx, engagedFx)
+		end
+
+		-- A prop declares where its ray belongs. The default magnet's reads on the caster; a skin
+		-- whose pull effect should appear on the VICTIM sets NoCasterRay on its model.
+		if assetMagnet and assetMagnet:GetAttribute("NoCasterRay") == true then
+			loadTargetVFX("Magnetic Ray")
+		else
+			loadBodyVFX("Magnetic Ray")
+		end
 		loadBodyVFX("Sparkle")
 
 		local lastEngaged: boolean? = nil

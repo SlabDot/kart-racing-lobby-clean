@@ -1,48 +1,44 @@
 --@title: PlayerState
 --[[@description:
-	Single source of truth for the LOCAL player's game zone — Lobby / Training / Match — derived from
-	the server-authoritative player attributes (InTraining, MatchId). Lifecycle-free; require on
-	demand. Any client feature gates on it instead of re-reading attributes:
+	Single source of truth for the LOCAL player's zone, read straight off the server-authoritative
+	`Zone` attribute that ZoneService owns (vocabulary in Scripts/Zones). Lifecycle-free; require on
+	demand. Any client feature gates on it instead of re-reading InTraining/MatchId itself:
 
 	  PlayerState.get()            -- current zone (PlayerState.Zone.*)
-	  PlayerState.isLobby()        -- + isTraining() / isMatch()
+	  PlayerState.isLobby()        -- LOBBY-SIDE: Lobby, Queue or Garage
 	  PlayerState.Changed          -- signal, fires (newZone, oldZone) on a transition
 	  PlayerState.observe(fn)      -- fn(zone) now + on every change; returns a disconnect fn
 
-	UIController drives the lobby-chrome contexts off this; PlayerProfileController gates its
-	lobby-only view-profile on it. Add zones here (not in each feature) if the game grows more.
+	isLobby() is deliberately the loose test: Queue and Garage are places the player stands in the
+	lobby world, and every caller that predates them means "not karting" by it.
+
+	Prefer Transitions.register over a raw Changed connection for anything that ACQUIRES a resource
+	in a zone -- it pairs enter with exit for you and reports what leaked.
 ]]
 
 local Players = game:GetService("Players")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+
+local Zones = require(ReplicatedStorage:WaitForChild("Scripts"):WaitForChild("Zones"))
 
 local PlayerState = {}
 
-PlayerState.Zone = table.freeze({
-	Lobby = "Lobby",
-	Training = "Training",
-	Match = "Match",
-})
+PlayerState.Zone = Zones.Zone
 
 local player = Players.LocalPlayer
 
 local changed = Instance.new("BindableEvent")
 PlayerState.Changed = changed.Event
 
-local current: string = PlayerState.Zone.Lobby
-
-local function compute(): string
-	if player:GetAttribute("InTraining") == true then
-		return PlayerState.Zone.Training
-	end
-	local matchId = player:GetAttribute("MatchId")
-	if typeof(matchId) == "string" and matchId ~= "" then
-		return PlayerState.Zone.Match
-	end
-	return PlayerState.Zone.Lobby
+local function read(): string
+	local zone = player:GetAttribute(Zones.ATTR)
+	return if Zones.isValid(zone) then zone else Zones.Zone.Lobby
 end
 
+local current: string = read()
+
 local function refresh()
-	local zone = compute()
+	local zone = read()
 	if zone ~= current then
 		local previous = current
 		current = zone
@@ -55,15 +51,19 @@ function PlayerState.get(): string
 end
 
 function PlayerState.isLobby(): boolean
-	return current == PlayerState.Zone.Lobby
+	return Zones.isLobbySide(current)
 end
 
 function PlayerState.isTraining(): boolean
-	return current == PlayerState.Zone.Training
+	return current == Zones.Zone.Training
 end
 
 function PlayerState.isMatch(): boolean
-	return current == PlayerState.Zone.Match
+	return current == Zones.Zone.Match
+end
+
+function PlayerState.isGarage(): boolean
+	return current == Zones.Zone.Garage
 end
 
 -- Fire `fn` with the current zone immediately, then on every change. Returns a disconnect fn.
@@ -75,8 +75,7 @@ function PlayerState.observe(fn: (zone: string) -> ()): () -> ()
 	end
 end
 
-player:GetAttributeChangedSignal("InTraining"):Connect(refresh)
-player:GetAttributeChangedSignal("MatchId"):Connect(refresh)
-current = compute()
+player:GetAttributeChangedSignal(Zones.ATTR):Connect(refresh)
+current = read()
 
 return PlayerState

@@ -14,7 +14,6 @@
 ]]
 
 local Players = game:GetService("Players")
-local RunService = game:GetService("RunService")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local ServerScriptService = game:GetService("ServerScriptService")
 
@@ -411,8 +410,6 @@ function AdminCommands.attach(deps: Deps)
 	for _, p in Players:GetPlayers() do
 		bind(p)
 	end
-	print(string.format("[AdminCommands] attached (studio=%s)",
-		tostring(RunService:IsStudio())))
 end
 
 return AdminCommands

@@ -387,6 +387,9 @@ function Runtime.compile(spec: any): any
 	-- DERIVE its clip length + framing from its own choreography instead of AbilityPreviews holding a
 	-- hand-synced second copy. Absent = that ability keeps using the central tables.
 	if spec.PreviewInfo ~= nil then ability.PreviewInfo = spec.PreviewInfo end
+	-- Optional: { asset, mount, lift, ahead } for the prop this ability WEARS on the podium kart at
+	-- rest, so the garage shows the gear before anything is played. See AbilityPreviews.showpiece.
+	if spec.ShowPiece ~= nil then ability.ShowPiece = spec.ShowPiece end
 
 	local function buildCtx(ownerId: number, ctxIn: any, surface: string, kartModel: Model?): any
 		local act = (ctxIn and ctxIn.act) or {}

@@ -12,7 +12,22 @@
 	Speeds in studs/second, times in seconds, angles in radians.
 ]]
 
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+
 local Tuning = require(script.Parent:WaitForChild("Tuning"))
+local KartSkinConfig = require(ReplicatedStorage:WaitForChild("Config"):WaitForChild("KartSkinConfig"))
+
+-- Model name -> that skin's engine voice. A skinned kart is a CLONE of the skin's template, so the
+-- spawned model's Name is the skin's Model name — that's the lookup key, no extra attribute needed.
+-- Built once at load. (KartSkinConfig requires nothing, so this can't cycle back into here.)
+local SKIN_SOUNDS_BY_MODEL: { [string]: { [string]: string } } = {}
+for _, list in KartSkinConfig.Skins do
+	for _, s in list do
+		if s.Sounds then
+			SKIN_SOUNDS_BY_MODEL[s.Model] = s.Sounds
+		end
+	end
+end
 
 -- Per-kart engine SFX. Values are SoundLibrary names (see AbilityAssetManager/
 -- SoundManifest); each is optional and falls back to the shared engine default when
@@ -118,6 +133,11 @@ export type Extents = {
 	-- a tall antenna / flag / spoiler inflates). Used to place the wall probe's
 	-- low band on the actual chassis instead of dropping it to curb height.
 	ChassisHalfHeight: number,
+	-- Gap between the Body's underside and the ground at rest, i.e. how far the chassis
+	-- may sink before it visibly clips. Varies 0.2-1.5 across the fleet (Kart4 is the
+	-- tightest), so the suspension's descent rails read this instead of assuming every
+	-- kart has room for the full Sag.
+	BodyClearance: number,
 }
 
 export type Stats = PerKart & Tuning.World & Tuning.Net & Extents
@@ -243,6 +263,21 @@ function KartConfigs.resolveForModel(kartId: string, model: Model): Stats
 	local modelBottomY = bbCFrame.Position.Y - bbSize.Y / 2
 	local autoRestingYOffset = primary.CFrame.Position.Y - modelBottomY
 	out.RestingYOffset = perKart.RestingYOffsetOverride or autoRestingYOffset
+	out.BodyClearance = math.max(0, (primary.CFrame.Position.Y - primary.Size.Y / 2) - modelBottomY)
+
+	-- A model SKIN may carry its own engine voice. The spawned model is a clone of the skin's
+	-- template, so its Name IS the skin's Model name — no extra attribute needed. Merged per-ROLE so
+	-- a skin can replace just the idle and keep the kart's other sounds. Done here rather than in
+	-- EngineAudio so BoostAudio (BoostPop) picks it up from the same place.
+	local skinSounds = SKIN_SOUNDS_BY_MODEL[model.Name]
+	if skinSounds then
+		local merged: { [string]: any } = {}
+		if typeof(out.Sounds) == "table" then
+			for k, v in out.Sounds :: any do merged[k] = v end
+		end
+		for role, soundName in skinSounds do merged[role] = soundName end
+		out.Sounds = merged
+	end
 	return table.freeze(out) :: any
 end
 

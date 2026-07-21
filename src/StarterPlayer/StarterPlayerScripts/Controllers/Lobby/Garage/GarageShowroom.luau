@@ -1,21 +1,9 @@
 --!nonstrict
 --@title: GarageShowroom
 --[[@description:
-	The kart garage's 3D scene: resolving the podium ring, placing each kart on its stand (paint +
-	model skin + locked-silhouette shadow), the rise-reveal + turntable spin + drag-to-rotate, and the
-	per-frame render step. Owns the `pads` array and all scene/turntable state so KartShowcaseController
-	stays a thin orchestrator (and under Luau's 200-local cap). The controller feeds it the roster once
-	(setRoster) and the focused index each call; the camera itself lives in GarageCamera.
-
-	  GarageShowroom.init()                       -- resolve KartTemplates + make the live holder
-	  GarageShowroom.setRoster(roster)            -- the kart descriptor list (pads pair 1:1 with it)
-	  GarageShowroom.ensureResolved() -> boolean  -- lazily bind the podium ring once it's streamed in
-	  GarageShowroom.build() / clear()            -- populate / tear down the karts
-	  GarageShowroom.pad(i) / kart(i) / count()   -- focused-pad queries (controller owns `index`)
-	  GarageShowroom.placeKart(id, pad, skin, modelSkin) -> (Model?, number)
-	  GarageShowroom.step(focusIndex, dt)         -- per-frame reveal + turntable + idle drift
-	  GarageShowroom.beginDrag/updateDrag/endDrag -- drag-to-rotate the focused kart
-	  GarageShowroom.holdFacing / resetTurntable / setPreviewOffset / clearPreviewPose
+	The kart garage's 3D scene: podium ring, kart placement, rise-reveal, turntable and render step.
+	Owns the `pads` array and all scene/turntable state so KartShowcaseController stays a thin
+	orchestrator (and under Luau's 200-local cap); the camera lives in GarageCamera.
 ]]
 
 local Workspace = game:GetService("Workspace")
@@ -27,6 +15,7 @@ local KartSkinConfig = require(Config.KartSkinConfig)
 local RarityConfig = require(Config.RarityConfig)
 
 local GarageCamera = require(script.Parent:WaitForChild("GarageCamera"))
+local GarageDriver = require(script.Parent:WaitForChild("GarageDriver"))
 local Cfg = require(script.Parent:WaitForChild("KartShowcaseConfig"))
 local Data = require(script.Parent:WaitForChild("GarageData"))
 
@@ -66,8 +55,8 @@ local highlightsOn = true
 local lightGroups: { { z: number, neon: { BasePart } } } = {} -- wall/ambient lights, tinted by nearest pad
 local holder: Folder
 local resolved = false
+local denseCount = 0 -- pads[1..denseCount] are all present; S.index must stay inside this run
 
--- Turntable / reveal state.
 local spinAngle = 0
 local previewOffset = CFrame.identity -- an ability preview can hop/move the kart despite the spin
 local holdTimer = 0 -- counts down while a preview freezes the turntable facing the camera
@@ -76,6 +65,10 @@ local dragging = false
 local dragLastX = 0
 local dragVel = 0
 local rainbowT = 0
+-- Last kart the garage driver was seated in. Tracked as (index, model) rather than index alone
+-- because a SKIN swap replaces pad.kart in place, leaving the focus index untouched.
+local driverFocus = -1
+local driverKart: Model? = nil
 
 -- Ease-out with a small overshoot (the platform pops just past rest, then settles) — the "coming up" feel.
 local function easeOutBack(t: number): number
@@ -111,7 +104,6 @@ local function upperOf(model: Model): Model?
 	return (u and u:IsA("Model")) and (u :: Model) or nil
 end
 
--- Top face Y of a model's parts.
 local function topY(model: Model): number
 	local y = -math.huge
 	for _, d in model:GetDescendants() do
@@ -130,11 +122,27 @@ local function restCenter(model: Model): Vector3?
 	if not att or not upper then
 		return nil
 	end
+	-- An Upper Part whose parts haven't replicated yet tops out at -inf, which bakes an unusable
+	-- camera CFrame into the pad. Treat it as "not here yet" rather than resolving garbage.
+	local top = topY(upper)
+	if top == -math.huge then
+		return nil
+	end
 	local p = att.WorldPosition
-	return Vector3.new(p.X, topY(upper), p.Z)
+	return Vector3.new(p.X, top, p.Z)
 end
 
 local function resolvePads(): boolean
+	-- A re-resolve (the ring was still streaming last time) drops every pad, so the karts a previous
+	-- visit placed would be orphaned in the holder and build() would clone a second set on top.
+	if next(pads) then
+		GarageShowroom.detachDriver()
+		for _, pad in pads do
+			if pad.kart then
+				pad.kart:Destroy()
+			end
+		end
+	end
 	table.clear(pads)
 	table.clear(lightGroups)
 	local garage = Workspace:FindFirstChild("Garage", true)
@@ -243,24 +251,102 @@ local function resolvePads(): boolean
 			end
 		end
 	end
-	return #pads > 0
+	-- pads pair 1:1 with roster and S.index addresses them, so only the CONTIGUOUS run from 1 is
+	-- usable — a hole means that kart's index has no podium and every camera call for it no-ops.
+	denseCount = 0
+	for i = 1, #roster do
+		if not pads[i] then
+			break
+		end
+		denseCount = i
+	end
+	return denseCount > 0
+end
+
+-- Whether the ring resolved far enough to open on. Distinct from a COMPLETE resolve: a short ring is
+-- still worth showing, an empty one isn't.
+function GarageShowroom.isUsable(): boolean
+	return denseCount > 0
 end
 
 -- Lazily resolve once the room is actually streamed in (can't do it at Init — the room is far from
--- spawn and StreamingEnabled means it isn't replicated to the client yet).
+-- spawn and StreamingEnabled means it isn't replicated to the client yet). Latches only on a FULL
+-- ring: podiums stream in one by one, so an early partial resolve must stay retryable.
 function GarageShowroom.ensureResolved(): boolean
+	-- Leaving the zone drops the replication focus and the room streams back out, so on the next visit
+	-- the pads point at dead instances while streaming hands us fresh ones. Re-resolve onto those.
+	if resolved and not (pads[1] and pads[1].model.Parent) then
+		resolved = false
+	end
 	if resolved then
 		return true
 	end
-	if resolvePads() then
-		resolved = true
-	end
+	resolvePads()
+	resolved = denseCount >= #roster and #roster > 0
 	return resolved
 end
 
--- A live garage BasePart to pin the player's ReplicationFocus to while the showcase is open. The
--- garage is ~2000 studs from the character, so a one-shot RequestStreamAroundAsync streams back out
--- and drops the podium out from under the karts; ReplicationFocus holds it loaded until Close.
+-- Block until the whole ring replicates, or `timeout` elapses. The server holds the room streamed in
+-- (GarageStreaming, keyed off the Garage zone) but the round trip means it is not here yet when the
+-- fade starts.
+--
+-- Latching on the FIRST successful resolve was the "garage opens but the camera never moves" bug:
+-- the podiums stream in piecemeal, so a ring that was 3/10 replicated latched a sparse `pads` for the
+-- rest of the session, and any focused index without a pad made every camera call a silent no-op —
+-- HUD up, view still in the lobby. Never reproduced in Studio, where nothing streams.
+--
+-- On timeout we open on whatever arrived rather than refusing: a short ring beats no garage, and this
+-- resolve stays unlatched so the next open can still complete it.
+function GarageShowroom.awaitResolved(timeout: number): boolean
+	local t0 = os.clock()
+	local deadline = t0 + timeout
+	while not GarageShowroom.ensureResolved() do
+		if os.clock() >= deadline then
+			warn(`[KartShowcase] ring incomplete after {timeout}s — {denseCount}/{#roster} podiums\n{GarageShowroom.diagnose()}`)
+			return denseCount > 0
+		end
+		task.wait(0.1)
+	end
+	local ms = math.floor((os.clock() - t0) * 1000)
+	if ms > 100 then -- instant when the podiums are Persistent; anything else means they streamed late
+		print(`[KartShowcase] ring resolved in {ms}ms ({denseCount} podiums)`)
+	end
+	return true
+end
+
+-- Why the ring didn't resolve, per podium. Worth the verbosity: a podium that streamed in WITHOUT its
+-- "Kart Spawn" attachment is indistinguishable at runtime from one that never arrived, and both just
+-- read as "no podium" — so a plain count never tells you which of the two you're looking at.
+function GarageShowroom.diagnose(): string
+	local garage = Workspace:FindFirstChild("Garage", true)
+	local podiumFolder = garage and garage:FindFirstChild("Podium")
+	if not podiumFolder then
+		return `  Workspace.Garage={if garage then "found" else "MISSING"}, .Podium=MISSING`
+	end
+	local lines = { `  roster={#roster} usablePads={denseCount} podiumChildren={#podiumFolder:GetChildren()}` }
+	for _, m in podiumFolder:GetChildren() do
+		if m:IsA("Model") then
+			local upper = upperOf(m)
+			local n = 0
+			if upper then
+				for _, d in upper:GetDescendants() do
+					if d:IsA("BasePart") then
+						n += 1
+					end
+				end
+			end
+			local why = if not spawnAttachment(m)
+				then "NO 'Kart Spawn' attachment"
+				elseif not upper then "NO 'Upper Part'"
+				elseif n == 0 then "'Upper Part' has no parts yet (still streaming)"
+				else "ok"
+			lines[#lines + 1] = `  {m.Name}: mode={m.ModelStreamingMode.Name} — {why}`
+		end
+	end
+	return table.concat(lines, "\n")
+end
+
+-- Resolved server-side too (GarageStreaming) — keep the two in step if the podium is ever renamed.
 function GarageShowroom.garageAnchor(): BasePart?
 	local garage = Workspace:FindFirstChild("Garage", true)
 	local podiumFolder = garage and garage:FindFirstChild("Podium")
@@ -343,11 +429,9 @@ local function placeKart(kartId: string, pad: Pad, skinId: string?, modelSkinId:
 		model.PrimaryPart = body :: BasePart
 	end
 	model.Parent = holder
-	-- PivotTo orients the model by its baked WorldPivot, which sits at an arbitrary yaw vs. the Body
-	-- (the true forward = -Body.RightVector, the same reference the game drives by). Measure that offset
-	-- once so the pose is driven by the BODY, not the pivot — otherwise a template whose pivot is turned
-	-- the other way (Kart5, Heavy) renders 180° reversed. `faceYaw - yawFix` aims the Body's forward at
-	-- `inward` for every template regardless of how its pivot was authored.
+	-- PivotTo orients the model by its baked WorldPivot, which sits at an arbitrary yaw vs. the Body.
+	-- Measure that offset once so the pose is driven by the BODY, not the pivot — otherwise a template
+	-- whose pivot is turned the other way (Kart5, Heavy) renders 180° reversed.
 	if body then
 		local fwd = -(model:GetPivot():ToObjectSpace(body.CFrame)).RightVector
 		pad.yawFix = math.atan2(fwd.X, fwd.Z)
@@ -387,9 +471,16 @@ local function nearestLights(z: number): { BasePart }?
 	return if bestD < 40 then best else nil
 end
 
--- Place every kart (rarity-ordered) onto a stand and colour that stand's LEDs by its rarity.
+-- Park the driver before a caller destroys a pad kart out from under it; step() re-seats it once the
+-- replacement is placed.
+function GarageShowroom.detachDriver()
+	GarageDriver.detach()
+	driverFocus, driverKart = -1, nil
+end
+
 function GarageShowroom.build()
 	highlightsOn = true -- a fresh build = back to browsing; never inherit a preview's "off" state
+	GarageShowroom.detachDriver()
 	for i, pad in pads do
 		if pad.kart then
 			pad.kart:Destroy()
@@ -415,6 +506,8 @@ function GarageShowroom.build()
 end
 
 function GarageShowroom.clear()
+	GarageDriver.clear()
+	driverFocus, driverKart = -1, nil
 	for _, pad in pads do
 		if pad.kart then
 			pad.kart:Destroy()
@@ -444,7 +537,6 @@ function GarageShowroom.triggerRise(pad: Pad, dur: number, delay: number?)
 	end
 end
 
--- Kick off the open reveal: drop every podium + cascade them (+ their karts) up the ring, staggered.
 function GarageShowroom.triggerRiseAll(dur: number, stagger: number)
 	for i, p in pads do
 		GarageShowroom.triggerRise(p, dur, (i - 1) * stagger)
@@ -499,8 +591,7 @@ local function positionKart(pad: Pad, spin: number, preview: CFrame)
 	kart:PivotTo(base * rot * preview)
 end
 
--- Per-frame scene tick (RenderStepped): rise-reveal every pad, run the turntable on the focused kart,
--- keep the rest tracking their own rise, cycle Mythic rainbows, and drive the camera's idle drift.
+-- Per-frame scene tick; the caller drives this from RenderStepped.
 function GarageShowroom.step(focusIndex: number, dt: number)
 	rainbowT += dt
 	local now = os.clock()
@@ -540,7 +631,6 @@ function GarageShowroom.step(focusIndex: number, dt: number)
 			positionKart(p, 0, CFrame.identity)
 		end
 	end
-	-- Mythic stands cycle a rainbow; other pads stay on their flat rarity colour.
 	for _, p in pads do
 		if p.rainbow then
 			tintNeon(p.neon, RarityConfig.rainbowColor(rainbowT))
@@ -551,6 +641,18 @@ function GarageShowroom.step(focusIndex: number, dt: number)
 	if pad then
 		GarageCamera.drift(pad.camCF, dt)
 	end
+
+	-- Re-seat the driver when the focus moves or the focused model is swapped for a skin. Only the
+	-- focused kart gets one — there's a single rig, and it's the only kart the camera is on.
+	local focusKart = if pad then pad.kart else nil
+	if focusIndex ~= driverFocus or focusKart ~= driverKart then
+		driverFocus, driverKart = focusIndex, focusKart
+		local entry = roster[focusIndex]
+		if focusKart and entry then
+			GarageDriver.show(focusKart, entry.Id)
+		end
+	end
+	GarageDriver.step() -- after positionKart, so the driver sits on this frame's pose, not last frame's
 end
 
 -- Drag-to-rotate the focused kart (mouse/touch); the caller guards `open` + `gameProcessed`.
@@ -584,7 +686,6 @@ function GarageShowroom.holdFacing(dur: number, yawOffsetDeg: number?)
 	holdTimer = dur
 end
 
--- Reset the turntable to a clean, unposed spin (on focus change).
 function GarageShowroom.resetTurntable()
 	spinAngle = 0
 	dragVel = 0
@@ -595,7 +696,7 @@ function GarageShowroom.setPreviewOffset(cf: CFrame?)
 	previewOffset = cf or CFrame.identity
 end
 
--- Clear any leftover ability-preview pose + face-hold (on close).
+-- Called on close, to clear a leftover ability-preview pose + face-hold.
 function GarageShowroom.clearPreviewPose()
 	previewOffset = CFrame.identity
 	holdTimer = 0
@@ -605,13 +706,18 @@ function GarageShowroom.pad(i: number): Pad?
 	return pads[i]
 end
 
+function GarageShowroom.firstPadIndex(): number?
+	return if denseCount > 0 then 1 else nil
+end
+
 function GarageShowroom.kart(i: number): Model?
 	local p = pads[i]
 	return p and p.kart
 end
 
+-- The usable run, not #pads: a short ring leaves holes, and `#` on a sparse array is undefined.
 function GarageShowroom.count(): number
-	return #pads
+	return denseCount
 end
 
 function GarageShowroom.setRoster(r: { any })

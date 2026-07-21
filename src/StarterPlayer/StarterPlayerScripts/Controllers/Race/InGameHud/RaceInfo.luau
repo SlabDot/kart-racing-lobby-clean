@@ -15,6 +15,7 @@ local Enums = require(ReplicatedStorage.Scripts.Enums)
 local RoundConfig = require(ReplicatedStorage.Config.RoundConfig)
 local MatchScene = Import("Scripts/MatchScene")
 local UIAnim = Import("UIAnim")
+local LapDisplay = Import("LapDisplay")
 
 local RaceInfo = {}
 
@@ -119,7 +120,7 @@ local function fillRow(row: Frame, entry: any, rank: number)
 
 	setNode(displayName, tostring(entry.name or "?"))
 	setNode(username, usernameFor(tonumber(entry.userId) or -1, ""))
-	setNode(row:FindFirstChild("LapsDone"), string.format("%d Laps", tonumber(entry.lap) or 0))
+	setNode(row:FindFirstChild("LapsDone"), string.format("%d Laps", LapDisplay.count(entry.lap)))
 	setNode(row:FindFirstChild("Place"), if entry.finished then "FIN" else ordinal(rank))
 
 	-- Highlight the local player's row by gilding its display name.
@@ -166,7 +167,7 @@ local function onRoundPhase(payload: any)
 	if type(payload) ~= "table" then return end
 	phase = payload.phase
 	if phase == Enums.Phase.Countdown then
-		setPair(lapMain, lapShadow, "Lap 1")
+		setPair(lapMain, lapShadow, LapDisplay.counter(0))
 		racingStartedAt = nil
 		setPair(timerMain, timerShadow, fmtClock(raceDuration))
 	elseif phase == Enums.Phase.Racing then
@@ -184,7 +185,7 @@ end
 
 local function onLapUpdated(payload: any)
 	if type(payload) ~= "table" or payload.userId ~= player.UserId then return end
-	setPair(lapMain, lapShadow, string.format("Lap %d", (tonumber(payload.lap) or 0) + 1))
+	setPair(lapMain, lapShadow, LapDisplay.counter(payload.lap))
 end
 
 local function onRacePositions(payload: any)

@@ -15,6 +15,8 @@ local StarterGui = game:GetService("StarterGui")
 
 local Network = require(ReplicatedStorage.Scripts.Network)
 local MatchmakingConfig = require(ReplicatedStorage.Config.MatchmakingConfig)
+local Import = require(script:FindFirstAncestor("Controllers").Shared.Import)
+local LapDisplay = Import("LapDisplay")
 
 local MatchHudController = {}
 
@@ -100,7 +102,7 @@ local function setBar(visible: boolean)
 	bar.Visible = visible
 	timer.Visible = visible
 	if visible then
-		lapLabel.Text = "Lap 1"
+		lapLabel.Text = LapDisplay.counter(0)
 		posLabel.Text = ""
 	end
 end
@@ -200,7 +202,7 @@ function MatchHudController:Start()
 
 	Network.OnClientEvent("LapUpdated"):Connect(function(data)
 		if type(data) == "table" and data.userId == player.UserId then
-			lapLabel.Text = `Lap {(tonumber(data.lap) or 0) + 1}`
+			lapLabel.Text = LapDisplay.counter(data.lap)
 		end
 	end)
 

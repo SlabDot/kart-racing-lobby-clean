@@ -37,6 +37,13 @@ end
 -- as a direction flip.
 local FLIP_WARN_DEG = 25
 
+-- Landing anticipation: wheel-height above the surface at which the body starts squaring up to it,
+-- how hard the blend is smoothed, and the flattest normal still treated as a landing surface (above
+-- a wall face, so nosing past a barrier can't roll the kart).
+local AIR_ANTICIPATE_DIST = 12
+local AIR_ANTICIPATE_TAU = 0.1
+local AIR_ANTICIPATE_MIN_NY = 0.2
+
 -- Mutates `state` in place; returns wallStuck (an overlap loop exhausted its
 -- budget) for the caller's anti-tunneling rollback. `ctx` = top-of-step locals.
 function AirborneStep.run(state, input, surface, stats, dt, world, ctx): boolean
@@ -92,6 +99,30 @@ function AirborneStep.run(state, input, surface, stats, dt, world, ctx): boolean
 		-- fire rollback on the first grounded tick after landing elsewhere.
 		state.rampSlopeTicks = 0
 		state.lastGroundInstance = nil
+	end
+
+	-- Ease the body toward the surface it is about to land on, so it touches down PARALLEL to a ramp
+	-- instead of dead level. Two reasons this is sim-side and not just a render flourish: the pose is
+	-- what SurfaceFollow measures wheel reach against (upNormal), so arriving flat makes a steep ramp's
+	-- downhill corners read as out-of-reach ledges and hands the landing a fabricated normal; and the
+	-- spring seed on touchdown reads lastGroundNormal directly. Blend is proximity-based -- level far
+	-- out, full surface normal at the ground -- so a high arc still reads as ballistic rather than
+	-- magnetised to the terrain. smoothNormal is deliberately NOT touched: collision keeps its own
+	-- geometry normal and must not be biased by ground the kart has not reached yet.
+	if workspace:GetAttribute("Kart_LandingAnticipation") ~= false then
+		local wheelY = state.position.Y - restingYOffset
+		local hit = workspace:Raycast(
+			state.position,
+			Vector3.new(0, -(restingYOffset + AIR_ANTICIPATE_DIST), 0),
+			rcParams
+		)
+		local target = Vector3.yAxis
+		if hit and hit.Normal.Y > AIR_ANTICIPATE_MIN_NY then
+			local t = 1 - math.clamp((wheelY - hit.Position.Y) / AIR_ANTICIPATE_DIST, 0, 1)
+			target = Vector3.yAxis:Lerp(hit.Normal, t)
+		end
+		local blended = state.lastGroundNormal:Lerp(target, 1 - math.exp(-dt / AIR_ANTICIPATE_TAU))
+		state.lastGroundNormal = if blended.Magnitude > 1e-4 then blended.Unit else Vector3.yAxis
 	end
 
 	-- airControl raises the yaw multiplier toward 1.0 (ground feel) so steering
@@ -165,6 +196,21 @@ function AirborneStep.run(state, input, surface, stats, dt, world, ctx): boolean
 		state.airHorizontalVel = airV0
 	end
 
+	-- Headroom. A shapecast cannot see geometry it STARTS inside, so a kart whose roof is already
+	-- grazing an overhead surface (sitting under a ramp) sweeps clean up through it -- and nothing
+	-- recovers it, because both depenetration probes only push out of WALLS and an overhead ramp
+	-- classifies as a ceiling. Ray from the chassis CENTRE, which stays below the surface even when
+	-- the roof is embedded in it, and give up only the climb there is actually room for.
+	if state.verticalVel > 0 and workspace:GetAttribute("Kart_Headroom") ~= false then
+		local halfH = stats.KartHalfHeight * (sizeScale or 1)
+		local reach = halfH + state.verticalVel * dt
+		local up = workspace:Raycast(state.position, Vector3.new(0, reach, 0), rcParams)
+		if up and not CollectionService:HasTag(up.Instance, S.KART_PROBE_TAG) then
+			local room = up.Position.Y - state.position.Y - halfH
+			state.verticalVel = math.min(state.verticalVel, math.max(0, room) / dt)
+		end
+	end
+
 	local airV = state.airHorizontalVel or Vector3.zero
 	-- Along-wall ride speed: re-aims momentum after the slide and gates detach.
 	local rideSpeed = math.sqrt(airV.X * airV.X + airV.Z * airV.Z)
@@ -183,7 +229,7 @@ function AirborneStep.run(state, input, surface, stats, dt, world, ctx): boolean
 		local px, pz = state.position.X, state.position.Z
 		local evicted = false
 		for _ = 1, 4 do
-			local contacts = WallProbe.probe(Vector3.new(px, state.position.Y, pz), state.yaw, stats, rcParams)
+			local contacts = WallProbe.probeAll(Vector3.new(px, state.position.Y, pz), state.yaw, stats, rcParams, overlapParams)
 			local pen = WallProbe.maxPenetration(contacts)
 			if #contacts == 0 or pen <= WALL_EVICT_MIN_PEN then
 				break
@@ -216,7 +262,11 @@ function AirborneStep.run(state, input, surface, stats, dt, world, ctx): boolean
 		newY = state.position.Y + motionVec.Y
 		newZ = state.position.Z + motionVec.Z
 	else
-		local solvedPos, res = Wallcast.moveAndSlide(state.position, state.yaw, motionVec, stats, rcParams)
+		-- Kart_AirFullVolume: drop the climb-height lift while airborne, so the sweep can see
+		-- surfaces thinner than the band (thin ramps get jumped through otherwise). OFF by
+		-- default -- it made landings catch on curbs and ledges the kart used to ride over.
+		local fullHeight = workspace:GetAttribute("Kart_AirFullVolume") == true
+		local solvedPos, res = Wallcast.moveAndSlide(state.position, state.yaw, motionVec, stats, rcParams, nil, fullHeight)
 		moveRes = res
 		newX, newY, newZ = solvedPos.X, solvedPos.Y, solvedPos.Z
 	end
@@ -337,6 +387,13 @@ function AirborneStep.run(state, input, surface, stats, dt, world, ctx): boolean
 			end
 			state.restYVelSmooth = 0
 			state.prevRestY = nil
+			-- Partial-support debounce is a count of CONSECUTIVE grounded ticks with a hanging wheel.
+			-- GroundedStep only clears it on a full 4-wheel tick, and it never runs while airborne, so
+			-- it survives the whole jump holding its takeoff value -- and a launch off a ramp lip ends
+			-- with it well past the threshold. Left stale, partialActive is true on the first grounded
+			-- tick and clamps the pitch seeded below to SuspPartialMaxTiltRad, so a kart landing on a
+			-- slope sits flat instead of parallel to it. A fresh landing is a fresh measurement.
+			state.partialTicks = 0
 			state.lastGroundNormal = surface.groundNormal or Vector3.yAxis
 			-- Seed the per-corner suspension tilt from the surface being landed on so the
 			-- body starts parallel to it instead of snapping from flat. Inverse of the

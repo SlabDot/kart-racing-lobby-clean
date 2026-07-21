@@ -12,13 +12,17 @@ local Scripts = ReplicatedStorage:WaitForChild("Scripts")
 local Karts = require(Scripts:WaitForChild("Abilities"):WaitForChild("Util"):WaitForChild("Karts"))
 local MatchLayer = require(Scripts:WaitForChild("MatchLayer"))
 local MatchScene = require(Scripts:WaitForChild("MatchScene"))
+local Import = require(script:FindFirstAncestor("Controllers").Shared.Import)
+local Zones = Import("Scripts/Zones")
+local PlayerState = Import("PlayerState")
 
 local TeammateMarker = {}
 
-local NEAR_HIDE_STUDS = 60
 local DUMMY_NEAR_STUDS = 100 -- practice dummies: nameplate appears within this range
 local STUDS_OFFSET_Y = 5
 local VISIBILITY_HZ = 20
+local FOLDER_NAME = "TeammateMarkers"
+local SHOWCASE_HIDDEN_ATTR = "ShowcaseHidden"
 
 local localPlayer = Players.LocalPlayer
 assert(localPlayer, "TeammateMarker must run on a client")
@@ -34,9 +38,27 @@ type Entry = {
 }
 
 local entries: { [Model]: Entry } = {}
+local showcaseConns: { [Model]: RBXScriptConnection } = {}
+local folder: Folder? = nil
 local heartbeatConn: RBXScriptConnection? = nil
 local kartObserveStop: (() -> ())? = nil
 local teamObserveStop: (() -> ())? = nil
+
+local function markerFolder(): Instance?
+	if folder and folder.Parent then return folder end
+	local pg = localPlayer:FindFirstChildOfClass("PlayerGui")
+	if not pg then return nil end
+	local existing = pg:FindFirstChild(FOLDER_NAME)
+	if existing then
+		folder = existing :: Folder
+	else
+		local f = Instance.new("Folder")
+		f.Name = FOLDER_NAME
+		f.Parent = pg
+		folder = f
+	end
+	return folder
+end
 
 local function ownerNameFor(kart: Model): string
 	local owner = kart:GetAttribute("OwnerUserId")
@@ -101,9 +123,7 @@ local function buildGui(kart: Model, body: BasePart): (BillboardGui, TextLabel, 
 	chevron.TextStrokeColor3 = Color3.new(0, 0, 0)
 	chevron.Parent = gui
 
-	local lp = Players.LocalPlayer
-	local pg = lp and lp:FindFirstChildOfClass("PlayerGui")
-	gui.Parent = pg or body
+	gui.Parent = markerFolder() or body
 	return gui, label, teamChip
 end
 
@@ -113,7 +133,7 @@ local function paintForTeam(entry: Entry, teamId: string?)
 	local chev = entry.gui:FindFirstChild("Chevron")
 	if chev and chev:IsA("TextLabel") then chev.TextColor3 = color end
 	entry.teamLabel.BackgroundColor3 = color
-	entry.teamLabel.Text = if teamId and #teamId > 0 then teamId:upper() else "FFA"
+	entry.teamLabel.Text = Karts.teamLabel(teamId)
 	entry.teamLabel.TextColor3 = Color3.fromRGB(20, 20, 20)
 end
 
@@ -121,6 +141,9 @@ local function attach(kart: Model)
 	if entries[kart] then return end
 	-- Skip only the local player's own kart; everyone else gets a label.
 	if kart:GetAttribute("OwnerUserId") == localPlayer.UserId then return end
+	-- Karts cut from the victory shot keep existing; ShowcasePrep hides the model, but this
+	-- billboard lives under PlayerGui so nothing else would take it down.
+	if kart:GetAttribute(SHOWCASE_HIDDEN_ATTR) == true then return end
 	local body = Karts.getBody(kart)
 	if not body then return end
 
@@ -201,10 +224,17 @@ local function updateVisibility()
 	local localBody = Karts.getBody(localKart)
 	local localPos = localBody and localBody.Position or cam.CFrame.Position
 
+	local zone = PlayerState.get()
+	local zoneAllows = Zones.isKarting(zone) or zone == Zones.Zone.Spectate
+
 	local viewLayer = MatchLayer.viewLayer(lp)
 	for _, e in entries do
 		if not e.body.Parent then
 			TeammateMarker.detach(e.kart)
+			continue
+		end
+		if not zoneAllows then
+			e.gui.Enabled = false
 			continue
 		end
 		-- Hidden for a kart on a different match layer (this billboard lives under PlayerGui, so
@@ -220,11 +250,29 @@ local function updateVisibility()
 	end
 end
 
+local function onKart(kart: Model)
+	showcaseConns[kart] = kart:GetAttributeChangedSignal(SHOWCASE_HIDDEN_ATTR):Connect(function()
+		if kart:GetAttribute(SHOWCASE_HIDDEN_ATTR) == true then
+			TeammateMarker.detach(kart)
+		else
+			attach(kart)
+		end
+	end)
+	attach(kart)
+end
+
+local function onKartGone(kart: Model)
+	local c = showcaseConns[kart]
+	if c then
+		c:Disconnect()
+		showcaseConns[kart] = nil
+	end
+	TeammateMarker.detach(kart)
+end
+
 function TeammateMarker.start()
 	-- Karts live in per-match scenes (MatchScene); track them all (present + future matches).
-	kartObserveStop = MatchScene.observeKarts(attach, function(c)
-		TeammateMarker.detach(c)
-	end)
+	kartObserveStop = MatchScene.observeKarts(onKart, onKartGone)
 
 	watchLocalTeamChanges()
 
@@ -243,7 +291,12 @@ function TeammateMarker.stop()
 	if heartbeatConn then heartbeatConn:Disconnect(); heartbeatConn = nil end
 	if kartObserveStop then kartObserveStop(); kartObserveStop = nil end
 	if teamObserveStop then teamObserveStop(); teamObserveStop = nil end
+	for k, c in showcaseConns do
+		c:Disconnect()
+		showcaseConns[k] = nil
+	end
 	for k, _ in entries do TeammateMarker.detach(k) end
+	if folder then folder:Destroy(); folder = nil end
 end
 
 return TeammateMarker

@@ -362,4 +362,31 @@ function ShieldBubble.preview(kart: Model, duration: number, skinId: string?): M
 	return model
 end
 
+-- Garage SHOWPIECE: the shell worn at rest while the ability is merely selected. Deliberately inert
+-- next to preview() — no sweep-in, no shimmer, no emitters, no timed collapse — because this one
+-- sits there for as long as you browse, and anything that animates would pull the eye off whatever
+-- you actually came to look at. Fainter than BASE_TRANSPARENCY for the same reason: it has to read
+-- as "you have a shield" without hiding the kart or its paint behind a wall of hexagons.
+-- The caller owns the lifetime; nothing here schedules its own cleanup.
+local SHOWPIECE_TRANSPARENCY = 0.88
+
+function ShieldBubble.showpiece(kart: Model, skinId: string?): Model?
+	local stale = kart:FindFirstChild("Bubble")
+	if stale then
+		stale:Destroy() -- a leftover shell would inflate the bounding box the next fit measures
+	end
+	local model, shell, hexes = resolve(skinId)
+	if not model or not shell then
+		return nil
+	end
+	local bbCF = kart:GetBoundingBox()
+	model:ScaleTo(ShieldBubble.fitScale(kart, innerRadius(shell.Position, hexes)))
+	model:PivotTo(bbCF)
+	for _, p in hexes do
+		p.Transparency = SHOWPIECE_TRANSPARENCY
+	end
+	model.Parent = kart
+	return model
+end
+
 return ShieldBubble

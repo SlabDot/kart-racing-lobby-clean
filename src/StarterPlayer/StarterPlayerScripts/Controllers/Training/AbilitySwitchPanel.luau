@@ -25,6 +25,7 @@ local DataController = require(script.Parent.Parent.DataController)
 local InteractionController = require(script.Parent.Parent.InteractionController)
 local UI = require(script.Parent.Parent:WaitForChild("Shared"):WaitForChild("UI"))
 local Keybinds = require(script.Parent.Parent:WaitForChild("Shared"):WaitForChild("Keybinds"))
+local Transitions = require(script.Parent.Parent:WaitForChild("Shared"):WaitForChild("Transitions"))
 
 local AbilitySwitchPanel = {}
 
@@ -136,7 +137,7 @@ local function open()
 	end
 
 	InteractionController.suppress()
-	UI.setContext("abilityPick", true) -- exclusive overlay: hide the rest of the UI until closed
+	UI.setContext("abilityPick", true, "AbilitySwitchPanel") -- exclusive overlay: hide the rest of the UI until closed
 	GridSelector.open({
 		title = titleForSlot(1),
 		tabs = labels,
@@ -154,7 +155,7 @@ function close()
 	if not isOpen then return end
 	isOpen = false
 	GridSelector.close()
-	UI.setContext("abilityPick", false)
+	UI.setContext("abilityPick", false, "AbilitySwitchPanel")
 	InteractionController.notifyClosed()
 end
 
@@ -178,6 +179,20 @@ function AbilitySwitchPanel:Start()
 			end
 		end)
 	end)
+	-- Backstop for the TrainingState remote above: the panel holds the EXCLUSIVE "abilityPick"
+	-- context, so a training exit that never delivers the remote (pulled straight into a match)
+	-- would suppress every other UI for the rest of the session.
+	Transitions.register("AbilitySwitchPanel", {
+		zones = { Transitions.Zone.Training },
+		exit = function()
+			inTraining = false
+			close()
+		end,
+		audit = function()
+			return if isOpen then "ability picker still open outside training" else nil
+		end,
+	})
+
 	UserInputService.InputBegan:Connect(function(input, gameProcessed)
 		if gameProcessed or input.KeyCode ~= OPEN_KEY then
 			return

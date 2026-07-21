@@ -29,6 +29,10 @@ local OBSTACLE_MIN_GROUND_NY = 0.85
 -- ground, not a prop -- so it's ignored (else the forward sample false-fires at a ramp base/entry,
 -- reddening the dots and popping the footprint up onto "nothing").
 local OBSTACLE_FLAT_TOP_NY = 0.98
+-- Reach-reference bootstrap: the 4 rays are treated as ONE continuous surface only if the plane
+-- fitted through them is drivable and every hit's own normal sits within ~20 deg of that fit.
+local SURFACE_CONSENSUS_DOT = math.cos(math.rad(20))
+local SURFACE_CONSENSUS_MIN_NY = 0.2
 -- Static labels for the obstacle samples (Center/Front/Back/Left/Right) so the debug log can name a
 -- red dot without allocating a per-tick table of {name, offset} pairs.
 local OBSTACLE_NAMES = { "C", "F", "B", "L", "R" }
@@ -353,12 +357,50 @@ function SurfaceFollow.sampleSuspension(
 	local detectReach = maxDroop + stats.GroundStickBand
 	local restOff = stats.RestingYOffset * (sizeScale or 1)
 	local upN = if upNormal and upNormal.Y > 0.1 then upNormal else Vector3.yAxis
+
+	local rawHits: { RaycastResult? } = { nil, nil, nil, nil }
+	local rawCount = 0
+	for i = 1, 4 do
+		local h = castAt(rootPosition + offsets[i])
+		rawHits[i] = h
+		if h then rawCount += 1 end
+	end
+
+	-- Bootstrap the reach reference off the SURFACE when all four rays agree they are on one
+	-- continuous plane. The mount heights below are measured against upN = last tick's chassis pose,
+	-- which takeoff hard-resets to yAxis (AirborneStep) -- so a kart landing on a steep ramp measures
+	-- corner reach against a FLAT body, its downhill corners read as out-of-reach ledges, and the
+	-- 2-live path hands back a fabricated fixed lean instead of the ramp. The body then can't tilt,
+	-- upN stays flat next tick, and it rides the whole slope near-level. Ramp and ledge separate
+	-- cleanly here: on one continuous surface each hit's OWN normal matches the plane fitted through
+	-- the four hits; over an edge the hanging wheel found unrelated floor whose normal disagrees.
+	-- Only adopted when MORE tilted than the current pose, so this can never flatten a live reference.
+	if rawCount == 4 and workspace:GetAttribute("Kart_SurfaceReachBootstrap") ~= false then
+		local p1 = (rawHits[1] :: RaycastResult).Position
+		local p2 = (rawHits[2] :: RaycastResult).Position
+		local p3 = (rawHits[3] :: RaycastResult).Position
+		local p4 = (rawHits[4] :: RaycastResult).Position
+		local n = (p1 - p4):Cross(p2 - p3)
+		if n.Y < 0 then n = -n end
+		if n.Magnitude > 1e-3 then
+			n = n.Unit
+			local agree = n.Y > SURFACE_CONSENSUS_MIN_NY and n.Y < upN.Y
+			for i = 1, 4 do
+				if (rawHits[i] :: RaycastResult).Normal:Dot(n) < SURFACE_CONSENSUS_DOT then
+					agree = false
+					break
+				end
+			end
+			if agree then upN = n end
+		end
+	end
+
 	for i = 1, 4 do
 		local off = offsets[i]
 		-- Mount corner height on the tilted body plane, then how low its wheel may reach.
 		local mountY = rootPosition.Y - (upN.X * off.X + upN.Z * off.Z) / upN.Y
 		local reachFloor = mountY - restOff - detectReach
-		local hit = castAt(rootPosition + off)
+		local hit = rawHits[i]
 		if hit and hit.Position.Y < reachFloor then
 			hit = nil -- ground is below this corner's suspension reach (a ledge) -> no contact
 		end
@@ -398,6 +440,11 @@ function SurfaceFollow.sampleSuspension(
 	for i = 1, 4 do
 		if liveHits[i] then liveCount += 1 end
 	end
+	-- Where the normal came from. Consumers that must not act on a fabricated value (collision
+	-- volume tilt, ramp detection) can tell it from a measured plane fit; "none" means we have
+	-- NO attitude information at all, which the caller must not read as "flat".
+	--   plane4 | plane3 = measured    synth2 = fabricated    hold = keep previous    none = unknown
+	local normalSource: string = "none"
 	local groundNormal: Vector3? = nil
 	local partialHit = false
 	if liveCount >= 4 then
@@ -406,6 +453,7 @@ function SurfaceFollow.sampleSuspension(
 		local n = d2:Cross(d1)
 		if n.Y < 0 then n = -n end
 		groundNormal = if n.Magnitude > 1e-3 then n.Unit else nil
+		normalSource = if groundNormal then "plane4" else "none"
 	elseif liveCount == 3 then
 		local pts: { Vector3 } = {}
 		for i = 1, 4 do
@@ -414,6 +462,7 @@ function SurfaceFollow.sampleSuspension(
 		local n = (pts[2] - pts[1]):Cross(pts[3] - pts[1])
 		if n.Y < 0 then n = -n end
 		groundNormal = if n.Magnitude > 1e-3 then n.Unit else nil
+		normalSource = if groundNormal then "plane3" else "none"
 	elseif liveCount == 2 then
 		-- Two wheels supported, two hanging off (straddling a ledge / cresting a
 		-- ridge). A plane through 2 points is underdetermined, so rather than hold
@@ -435,9 +484,24 @@ function SurfaceFollow.sampleSuspension(
 			local lean = stats.TwoWheelLeanRad
 			local s = math.sin(lean) / dropMag
 			groundNormal = Vector3.new(dx * s, math.cos(lean), dz * s).Unit
+			normalSource = "synth2"
+			if workspace:GetAttribute("Kart_TiltLog") == true then
+				print(string.format(
+					"[TILT] 2-wheel synth: bodyLean=%.1f -> forced lean=%.1f deg (drop toward %.2f,%.2f) missing=%s%s%s%s",
+					math.deg(math.acos(math.clamp(upN.Y, -1, 1))), math.deg(lean), dx, dz,
+					if liveHits[1] then "" else "FL ", if liveHits[2] then "" else "FR ",
+					if liveHits[3] then "" else "BL ", if liveHits[4] then "" else "BR "))
+			end
 		else
 			partialHit = true -- diagonal support: hold previous smoothNormal
+			normalSource = "hold"
 		end
+	end
+	-- 0 or 1 live wheels: no plane, no lean direction, NO attitude information. Say so, rather than
+	-- returning nil with partialHit false -- which downstream reads as "measured, and flat"
+	-- (restNormalY falls back to 1). This is the frozen-on-one-wheel case.
+	if liveCount < 2 then
+		partialHit = true
 	end
 
 	-- Sub-climb obstacle ride-up. The wall sweep deliberately ignores anything below
@@ -507,7 +571,15 @@ function SurfaceFollow.sampleSuspension(
 	-- Touch test against the CURRENT footprint (not look-ahead) so a crest/ledge
 	-- stays grounded until the wheels actually leave it. Resting height scales with
 	-- the kart's hitbox (GiantMode/MiniMode) so a scaled kart can still re-ground.
-	local restNormalY = if groundNormal then groundNormal.Y else 1
+	-- No measured normal -> fall back to the BODY's current attitude, not to flat. Ride height is
+	-- restingYOffset/cos(tilt), so assuming flat on a slope puts restingY too low, `touching` reads
+	-- false, and the kart is declared airborne while it is sitting on the hill -- it then slides
+	-- down until enough wheels register again. upN is last tick's committed pose, which on a slope
+	-- is far closer to the truth than 1.0.
+	local restNormalY = if groundNormal
+		then groundNormal.Y
+		elseif workspace:GetAttribute("Kart_RestNormalFallback") ~= false then upN.Y
+		else 1
 	local restingY = footprintGroundY + MathUtil.slopeRideOffset(stats.RestingYOffset * (sizeScale or 1), restNormalY)
 	local touching = (rootPosition.Y - restingY) <= stats.GroundContactEpsilon
 
@@ -524,6 +596,8 @@ function SurfaceFollow.sampleSuspension(
 		footprintLowY = minY,
 		wheelGroundY = wheelGroundY,
 		wheelLive = { liveHits[1] ~= nil, liveHits[2] ~= nil, liveHits[3] ~= nil, liveHits[4] ~= nil },
+		liveCount = liveCount,
+		normalSource = normalSource,
 		partialHit = partialHit,
 		groundNormal = groundNormal,
 		instance = instance,

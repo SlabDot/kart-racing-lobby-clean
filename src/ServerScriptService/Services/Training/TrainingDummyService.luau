@@ -231,7 +231,6 @@ function TrainingDummyService:Start()
 	end
 	if #markers > 0 then
 		registerMarkers(markers)
-		print(`[TrainingDummy] {#dummies} dummy kart(s) live`)
 	end
 
 	-- Late/runtime tagging: tag a marker while the game runs and its dummy spawns.

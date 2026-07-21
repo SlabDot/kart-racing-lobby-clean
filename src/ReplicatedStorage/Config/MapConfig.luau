@@ -43,6 +43,7 @@ local Maps = {
 	Forest = {
 		DisplayName = "Forest",
 		ImageId = "rbxassetid://125160481019541",
+		LightingPreset = "Forest",
 		MinLapTime = 10,
 	},
 }

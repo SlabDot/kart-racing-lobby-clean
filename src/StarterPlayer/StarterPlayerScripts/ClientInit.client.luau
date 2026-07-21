@@ -26,6 +26,23 @@ local RunService = game:GetService("RunService")
 local ModuleLoader = require(ReplicatedStorage.ModuleLoader)
 local MatchmakingConfig = require(ReplicatedStorage.Config.MatchmakingConfig)
 
+-- Blink connects its OnClientEvent at REQUIRE time, and nothing required it until the loader reached
+-- KartController -> RemoteKartView, seconds into boot. The server broadcasts kart poses at 30Hz from
+-- its own boot, so every packet sent before that landed on a client with no listener and the engine
+-- logged "BLINK_UNRELIABLE_REMOTE ... did you forget to implement OnClientEvent?". Requiring it here
+-- closes the window; the module is cached, so RemoteKartView still gets the same table.
+--
+-- Off the boot thread with a bounded wait: BlinkClient bare-WaitForChilds its two remotes, and the
+-- loader must never block on conditional content.
+task.spawn(function()
+	local net = ReplicatedStorage:WaitForChild("Net", 30)
+	if not net then
+		warn("[ClientInit] ReplicatedStorage.Net missing — kart pose replication is dead this session")
+		return
+	end
+	require(net)
+end)
+
 -- The race controllers only matter in the configured match place. In the lobby place
 -- (MatchmakingConfig not pointed here) they're useless — skip loading any module attributed
 -- MatchOnly. Mirrors MatchService:ShouldRunRaceLoop, decided client-side from the replicated
@@ -58,6 +75,7 @@ local Shared = script.Parent.Controllers:WaitForChild("Shared")
 local BootState = require(Shared:WaitForChild("BootState"))
 local BootFailure = require(Shared:WaitForChild("BootFailure"))
 BootState.onFail(BootFailure.show)
+BootFailure.watchTeleports() -- a rejected teleport is otherwise completely silent on both ends
 ModuleLoader.OnProgress(BootState.set)
 BootState.startWatchdog()
 

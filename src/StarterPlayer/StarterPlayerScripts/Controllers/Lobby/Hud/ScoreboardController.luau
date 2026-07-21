@@ -14,6 +14,9 @@ local RunService = game:GetService("RunService")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 
 local MatchScene = require(ReplicatedStorage.Scripts.MatchScene)
+local MatchLayer = require(ReplicatedStorage.Scripts.MatchLayer)
+local Import = require(script:FindFirstAncestor("Controllers").Shared.Import)
+local LapDisplay = Import("LapDisplay")
 
 local ScoreboardController = {}
 
@@ -100,12 +103,12 @@ end
 
 -- The match the local player is in (racing) or, failing that, the one being spectated.
 local function activeMatchId(): string?
-	local mid = player:GetAttribute("MatchId")
+	local mid = player:GetAttribute(MatchLayer.KART_ATTR)
 	if typeof(mid) == "string" and mid ~= "" then
 		return mid
 	end
-	local vid = player:GetAttribute("ViewMatchId")
-	if typeof(vid) == "string" and vid ~= "" then
+	local vid = MatchLayer.viewLayer(player)
+	if vid ~= "" then
 		return vid
 	end
 	return nil
@@ -186,7 +189,7 @@ local function matchEntries(matchId: string): { Entry }
 			user = if p then p.Name else nil,
 			teamId = k:GetAttribute("TeamId"),
 			place = tonumber(k:GetAttribute("Place")),
-			lap = tonumber(k:GetAttribute("Lap")) or 0,
+			lap = LapDisplay.count(k:GetAttribute("Lap")),
 			lapGoal = tonumber(k:GetAttribute("LapGoal")),
 			ping = ping,
 		})
@@ -343,8 +346,8 @@ function ScoreboardController:Start()
 		end
 		ready = true
 
-		player:GetAttributeChangedSignal("MatchId"):Connect(refreshContext)
-		player:GetAttributeChangedSignal("ViewMatchId"):Connect(refreshContext)
+		player:GetAttributeChangedSignal(MatchLayer.KART_ATTR):Connect(refreshContext)
+		player:GetAttributeChangedSignal(MatchLayer.VIEW_ATTR):Connect(refreshContext)
 		refreshContext()
 
 		UserInputService.InputBegan:Connect(function(input, gameProcessed)

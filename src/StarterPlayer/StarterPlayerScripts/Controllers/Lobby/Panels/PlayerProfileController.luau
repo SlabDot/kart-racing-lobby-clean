@@ -17,6 +17,7 @@ local Controllers = script:FindFirstAncestor("Controllers")
 local Blur = require(Controllers:WaitForChild("Shared"):WaitForChild("Blur"))
 local PlayerState = require(Controllers:WaitForChild("Shared"):WaitForChild("PlayerState"))
 local IconBadge = require(Controllers:WaitForChild("Shared"):WaitForChild("IconBadge"))
+local MenuManager = require(Controllers:WaitForChild("Shared"):WaitForChild("MenuManager"))
 
 local PlayerProfileController = {}
 
@@ -27,7 +28,8 @@ local MAX_DISTANCE = 90
 local DOUBLE_TAP_WINDOW = 0.4
 local ACCENT = Color3.fromRGB(120, 90, 255)
 
-local DEBUG = true
+-- Flip to true to trace hover/click targeting. Per-frame while hovering — keep it off by default.
+local DEBUG = false
 local function dprint(...)
 	if DEBUG then
 		print("[PlayerProfile]", ...)
@@ -398,8 +400,9 @@ function PlayerProfileController:Start()
 
 	local acc = 0
 	RunService.RenderStepped:Connect(function(dt)
-		-- Lobby-only: drop any target and close the card the moment we enter training / a match.
-		if not inLobby() then
+		-- Lobby-only, and never through an open panel: the ray doesn't care that a menu is covering the
+		-- world, so hovering "past" Settings/Shop lit players up behind it. Drop the target either way.
+		if not inLobby() or MenuManager.groupOpen("panel") then
 			if cardOpen then
 				PlayerProfileController.close()
 			end
@@ -427,8 +430,10 @@ function PlayerProfileController:Start()
 		setTarget(if other and withinRange(other) then other else nil)
 	end)
 
+	-- `gameProcessed` only covers presses that land ON a GuiButton, so a click through open menu's
+	-- empty space still reached the world. Gate every input path on the panel group, not just hover.
 	UserInputService.InputBegan:Connect(function(input, gameProcessed)
-		if cardOpen or gameProcessed or not inLobby() then
+		if cardOpen or gameProcessed or not inLobby() or MenuManager.groupOpen("panel") then
 			return
 		end
 		if input.UserInputType == Enum.UserInputType.MouseButton1 then
@@ -452,8 +457,10 @@ function PlayerProfileController:Start()
 		end
 	end)
 
+	-- Touch casts straight from the tap position rather than reading `target`, so clearing the hover
+	-- target does nothing for it — it needs the panel check of its own.
 	UserInputService.TouchTap:Connect(function(positions: { any }, gameProcessed: boolean)
-		if cardOpen or gameProcessed or #positions == 0 or not inLobby() then
+		if cardOpen or gameProcessed or #positions == 0 or not inLobby() or MenuManager.groupOpen("panel") then
 			return
 		end
 		local pos = positions[1]

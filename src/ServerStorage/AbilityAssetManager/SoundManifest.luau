@@ -227,6 +227,33 @@ return {
 		{ name = "Kart6 EngineDrive", id = KART_DRIVE_DEFAULT, folder = "Karts/Kart6" },
 		{ name = "Kart6 EngineReverse", id = KART_REVERSE_DEFAULT, folder = "Karts/Kart6" },
 		{ name = "Kart6 BoostPop", id = KART_POP_DEFAULT, folder = "Karts/Kart6" },
+
+		-- ── PER-SKIN ENGINE VOICES (KartSkinConfig.<skin>.Sounds) ───────────────
+		-- A model skin can sound different from the kart it sits on. KartConfigs.resolveForModel
+		-- swaps these in when the equipped skin's model is the one spawned, so the base kart keeps
+		-- its own voice when the skin is off.
+		--
+		-- CONVENTION, same as everywhere else: the entry name is "<SkinId> <Role>", where SkinId is
+		-- the exact KartSkinConfig id and Role is a KartConfigs.Sounds key (EngineIdle / EngineDrive /
+		-- EngineReverse / BoostPop / AmbientLoop). Folder mirrors it: Karts/<SkinId>.
+		{ name = "Kart5_HotShot EngineIdle", id = "rbxassetid://88580396746987", looped = true, folder = "Karts/Kart5_HotShot" },
+		{ name = "Kart5_HotShot EngineDrive", id = "rbxassetid://123072753473189", folder = "Karts/Kart5_HotShot" },
+		{ name = "Kart5_HotShot EngineReverse", id = "rbxassetid://102197420956678", folder = "Karts/Kart5_HotShot" },
+		{ name = "Kart5_HotShot BoostPop", id = "rbxassetid://85353450239159", folder = "Karts/Kart5_HotShot" },
+		-- v1 of the same boost, parked so the id isn't lost. Nothing reads this name; swap the id on
+		-- the BoostPop line above to switch takes.
+		{ name = "Kart5_HotShot BoostPop Alt", id = "rbxassetid://100668817048258", folder = "Karts/Kart5_HotShot" },
+
+		{ name = "Kart1_HoverKart EngineIdle", id = "rbxassetid://71819023020598", looped = true, folder = "Karts/Kart1_HoverKart" },
+		{ name = "Kart1_HoverKart EngineDrive", id = "rbxassetid://75015818754017", folder = "Karts/Kart1_HoverKart" },
+		{ name = "Kart1_HoverKart EngineReverse", id = "rbxassetid://125357183753556", folder = "Karts/Kart1_HoverKart" },
+		-- The levitation hum. Only the hover skin has one, which is why it lives here and not on a kart.
+		{ name = "Kart1_HoverKart AmbientLoop", id = "rbxassetid://136103454358529", looped = true, folder = "Karts/Kart1_HoverKart" },
+
+		{ name = "Kart7_RoadHog EngineIdle", id = "rbxassetid://139550656465813", looped = true, folder = "Karts/Kart7_RoadHog" },
+		{ name = "Kart7_RoadHog EngineDrive", id = "rbxassetid://116430311238780", folder = "Karts/Kart7_RoadHog" },
+		{ name = "Kart7_RoadHog EngineReverse", id = "rbxassetid://134504478825980", folder = "Karts/Kart7_RoadHog" },
+		{ name = "Kart7_RoadHog BoostPop", id = "rbxassetid://83866799220853", folder = "Karts/Kart7_RoadHog" },
 	},
 
 	-- ── TODO: asked for by code but with no authored id yet ────────────────────

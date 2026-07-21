@@ -190,8 +190,8 @@ function MatchDebug.clearSim()
 	local spawn = lobbySpawn()
 	for _, p in Players:GetPlayers() do
 		if isSimLayer(p:GetAttribute("MatchId")) or isSimLayer(p:GetAttribute("ViewMatchId")) then
-			p:SetAttribute("MatchId", nil)
-			p:SetAttribute("ViewMatchId", nil)
+			p:SetAttribute("MatchId", "")
+			p:SetAttribute("ViewMatchId", "")
 			KartService:DespawnFor(p)
 			local char = p.Character
 			if char and spawn then

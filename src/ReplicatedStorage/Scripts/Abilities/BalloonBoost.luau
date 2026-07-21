@@ -5,6 +5,18 @@ local TweenService = game:GetService("TweenService")
 local Runtime = require(script.Parent.Util:WaitForChild("Runtime"))
 local BalloonRig = require(script.Parent.Util:WaitForChild("BalloonRig"))
 
+-- Garage placement for the balloon bunch / paraglider wing, as fractions of the kart's bounding box.
+-- Shared with the preview clip so the prop doesn't jump between resting and played.
+--
+-- All zero: the bunch hangs exactly on BackMount. `ahead` is a fraction of kart LENGTH, so a
+-- nonzero value shoved it 3.7 studs off the mount on a 24-stud kart and 1.8 on a 12-stud one.
+--
+-- NO `clear` here, deliberately. That option raises a prop until its BOUNDING-BOX BOTTOM meets the
+-- kart's roofline, which is right for something that sits on the roof and badly wrong for something
+-- that HANGS: this bunch's box bottom is the end of the strings, so seating that on the roof lifted
+-- the balloons themselves a whole string-length into the sky.
+local PIECE_LIFT, PIECE_AHEAD, PIECE_CLEAR = 0, 0, false
+
 return Runtime.compile({
 	Id = "BalloonBoost",
 	Name = "Balloon Boost",
@@ -12,6 +24,17 @@ return Runtime.compile({
 	Image = "rbxassetid://93172920526541",
 	Description = "Lifts the kart high for a short float.",
 	Cooldown = 11.0,
+
+	-- Worn on the podium kart at rest, so the roster shows the balloons (or the Paraglider's wing —
+	-- `asset` resolves through the skin chain, so the equipped skin swaps it for free) before you
+	-- play anything.
+	ShowPiece = {
+		asset = "Models/Balloon",
+		mount = "BackMount",
+		lift = PIECE_LIFT,
+		ahead = PIECE_AHEAD,
+		clear = PIECE_CLEAR,
+	},
 
 	Preview = function(kart, kit, ctx)
 		-- Mirrors BalloonRig.onActivated: rise up, then each balloon pops AT ITS HEAD (burst + smoke +
@@ -31,6 +54,10 @@ return Runtime.compile({
 		-- them just muddies the shot.
 		local bunch = kit.mountModel("Models/Balloon", "BackMount", total + 0.5)
 		local ownVfx = bunch ~= nil and bunch:GetAttribute("OwnVfx") == true
+
+		if bunch then
+			kit.garagePose(bunch, PIECE_LIFT, PIECE_AHEAD, PIECE_CLEAR)
+		end
 
 		kit.sound("Liftoff", 0.7)
 		if not ownVfx then

@@ -1,0 +1,273 @@
+--!nonstrict
+--@title: GarageHud
+--[[@description:
+	Binds the garage's HUD refs on GarageState to the authored StarterGui.KartsGarage design, code-builds
+	the chrome the art lacks (currency, close, side rail, arrows, Buy/Equip CTA), and owns the open /
+	close fade plus the ability-preview clean-view.
+]]
+
+local Controllers = script:FindFirstAncestor("Controllers")
+local MenuManager = require(Controllers:WaitForChild("Shared"):WaitForChild("MenuManager"))
+local UIAnim = require(Controllers:WaitForChild("Shared"):WaitForChild("UIAnim"))
+local UI = require(Controllers:WaitForChild("Shared"):WaitForChild("UI"))
+local GarageShowroom = require(script.Parent:WaitForChild("GarageShowroom"))
+local S = require(script.Parent:WaitForChild("GarageState"))
+
+local GarageHud = {}
+
+function GarageHud.setDual(labelInst: TextLabel?, shadowInst: TextLabel?, text: string)
+	if labelInst then labelInst.Text = text end
+	if shadowInst then shadowInst.Text = text end
+end
+
+-- The imported art inverts the old nesting: the shadow is the PARENT label and the lit copy is its
+-- child, so both must be written to keep the drop-shadow in register. Returns (visible, shadow).
+function GarageHud.dual(shadow: Instance?, textName: string): (TextLabel?, TextLabel?)
+	if not (shadow and shadow:IsA("TextLabel")) then
+		return nil, nil
+	end
+	return shadow:FindFirstChild(textName) :: TextLabel?, shadow :: TextLabel
+end
+
+-- Authored art nests a visible label beside a "Shadow" twin; grab the visible one to bind values to.
+function GarageHud.firstLabelExcept(parent: Instance?, exceptName: string): TextLabel?
+	if not parent then
+		return nil
+	end
+	for _, c in parent:GetChildren() do
+		if c:IsA("TextLabel") and c.Name ~= exceptName then
+			return c :: TextLabel
+		end
+	end
+	return nil
+end
+
+-- Bind the HUD refs to the authored StarterGui.KartsGarage (the 2D garage design). Its three art
+-- frames (TitleHolder / BottomHolder / RightHolder) are reparented under one CarFrame so the whole HUD
+-- fades + rises as a unit and the 3D podium reads through the empty centre. The art carries
+-- name/desc/level/picker; the chrome it lacks (currency, close, arrows, Buy/Equip CTA) is code-built
+-- here and parented in — same in-code pattern as the stage buttons.
+function GarageHud.build()
+	-- Lazy: GarageNav requires GarageRefresh, which requires this module. Only the button bindings
+	-- below need them, and by then every module is loaded.
+	local Nav = require(script.Parent:WaitForChild("GarageNav"))
+	local Actions = require(script.Parent:WaitForChild("GarageActions"))
+
+	local kg = UI.wait("KartsGarage", 12) :: ScreenGui?
+	if not (kg and kg:IsA("ScreenGui")) then
+		warn("[KartShowcase] KartsGarage not found — garage HUD disabled")
+		return
+	end
+	S.screen = kg
+	S.screen.DisplayOrder = 8
+	S.screen.Enabled = false
+
+	local bottomHolder = kg:WaitForChild("BottomHolder") :: Frame
+	local rightPanel = kg:WaitForChild("RightHolder") :: Frame
+
+	local carFrame = Instance.new("Frame")
+	S.carFrame = carFrame
+	carFrame.Name = "CarFrame"
+	carFrame.Size = UDim2.fromScale(1, 1)
+	carFrame.BackgroundTransparency = 1
+	-- Move every authored frame (art + any authored chrome buttons) under one CarFrame so the whole HUD
+	-- fades/rises as a unit and the 3D podium reads through the empty centre.
+	for _, ch in kg:GetChildren() do
+		if ch:IsA("GuiObject") then
+			ch.Parent = carFrame
+		end
+	end
+
+	-- CanvasGroup wrapper: open/close fade + the ability-preview clean-view (setCinematic) dim it at once.
+	local group = Instance.new("CanvasGroup")
+	S.group = group
+	group.Name = "ShowcaseGroup"
+	group.Size = UDim2.fromScale(1, 1)
+	group.BackgroundTransparency = 1
+	group.GroupTransparency = 1
+	group.Parent = S.screen
+	carFrame.Parent = group
+	carFrame.Visible = true
+
+	local info = rightPanel:WaitForChild("InfoHolder")
+	S.nameLabel, S.nameShadow = GarageHud.dual(info:FindFirstChild("Name[Shadow]"), "Name[Text]")
+	S.descLabel, S.descShadow = GarageHud.dual(info:FindFirstChild("Desc[Shadow]"), "Desc[Text]")
+	S.rarityText, S.rarityShadow = GarageHud.dual(info:FindFirstChild("Rarity[Shadow]"), "Rarity[Text]")
+	-- CheckButton is the only square in the imported InfoHolder, so it doubles as the ability icon slot.
+	S.iconLabel = info:FindFirstChild("CheckButton") :: any
+	S.cardGlow = (S.iconLabel and S.iconLabel:FindFirstChildOfClass("UIStroke")) :: UIStroke?
+
+	local levelHolder = rightPanel:WaitForChild("LevelProgressHolder")
+	local barHolder = levelHolder:WaitForChild("BarHolder")
+	S.card.levelBadge, S.card.levelShadow = GarageHud.dual(barHolder:FindFirstChild("Name[Shadow]"), "Name[Text]")
+	S.card.xpFill = barHolder:FindFirstChild("Filler")
+	S.card.rewardLine = levelHolder:FindFirstChild("NextReward")
+	S.card.bits = { levelHolder } -- hidden in the ABILITIES mode by setMode
+
+	-- Stat rows are dropped: the imported design ships no rows, and setStat no-ops on an empty statBars.
+	S.kartParts = {}
+
+	-- KART PICKER (imported BottomHolder rail): one authored SlotHolder is the template for every tab;
+	-- locked vs owned is the same slot with its LockedIcon toggled, not two separate tiles.
+	local kartScroll = bottomHolder:WaitForChild("ContentHolder"):WaitForChild("ScrollingFrame") :: ScrollingFrame
+	S.kartScroll = kartScroll
+	S.kartListPanel = bottomHolder
+	-- Make the strip actually scroll: a horizontal list needs Active + clipping, and the mouse wheel is
+	-- routed to it explicitly in Start (a vertical wheel doesn't drive an X-only ScrollingFrame by default).
+	kartScroll.Active = true
+	kartScroll.ScrollingEnabled = true
+	kartScroll.ClipsDescendants = true
+	kartScroll.ScrollingDirection = Enum.ScrollingDirection.X
+	-- Leave AutomaticCanvasSize alone (the art ships AutomaticSize.X). Driving CanvasSize by hand makes
+	-- the strip's Scale children resolve against the CANVAS instead of the window, so writing the
+	-- measured content width back widened the tiles, which grew the content, which grew the canvas —
+	-- unbounded once content passed the window (~6 tiles). Left automatic, the engine keeps the tiles
+	-- window-relative and the canvas is stable at any count.
+	local slot = kartScroll:FindFirstChild("SlotHolder")
+
+	if slot then
+		local function templateWithLock(showLock: boolean): Instance
+			local copy = slot:Clone()
+			local lockIcon = copy:FindFirstChild("LockedIcon", true)
+			if lockIcon then
+				(lockIcon :: GuiObject).Visible = showLock
+			end
+			return copy
+		end
+		S.chooserTemplate = templateWithLock(false)
+		S.chooserTemplateLocked = templateWithLock(true)
+	end
+	-- PaddingBefore/PaddingAfter are authored spacers and stay; only the sample slots are cleared.
+	for _, c in kartScroll:GetChildren() do
+		if c:IsA("GuiObject") and c.Name == "SlotHolder" then
+			c:Destroy()
+		end
+	end
+	if not S.chooserTemplate then
+		warn("[KartShowcase] no SlotHolder template in the rail — the chooser will be empty")
+	end
+
+	-- Tiles are the garage's core and depend only on scroll + template + roster, so they are built
+	-- BEFORE the chrome below. The chrome is all optional and nil-guarded; binding it first meant one
+	-- bad lookup in it aborted build() and silently left the rail with zero tiles.
+	Nav.rebuildChooser()
+
+	-- AUTHORED CHROME — layout lives in Studio; this only binds it. Every lookup is nil-guarded so a
+	-- not-yet-authored control never crashes the garage. Expected authored nodes under KartsGarage:
+	--   CurrencyDisplay.Money · CloseButton · PrevButton · NextButton
+	--   CTA{ EquipButton, BuyButton, PriceLabel, CustomiseBtn, BackBtn }
+	local function bindBtn(b: Instance?, fn: () -> ())
+		if b and b:IsA("GuiButton") then
+			b.Active = true
+			UIAnim.bindButton(b)
+			b.Activated:Connect(fn)
+		end
+	end
+
+	local currency = carFrame:FindFirstChild("CurrencyDisplay", true)
+	S.coinsLabel = (currency and currency:FindFirstChild("Money", true)) :: TextLabel
+	S.coinsShadow = currency and currency:FindFirstChild("Shadow", true) :: TextLabel?
+	bindBtn(carFrame:FindFirstChild("CloseButton", true), function()
+		MenuManager.close("Garage")
+	end)
+	bindBtn(carFrame:FindFirstChild("PrevButton", true), function()
+		Nav.cycle(-1)
+	end)
+	bindBtn(carFrame:FindFirstChild("NextButton", true), function()
+		Nav.cycle(1)
+	end)
+
+	local cta = carFrame:FindFirstChild("CTA", true)
+	if cta then
+		S.actionBtn = cta:FindFirstChild("EquipButton", true) :: TextButton
+		S.buyBtn = cta:FindFirstChild("BuyButton", true) :: TextButton?
+		S.priceLabel = cta:FindFirstChild("PriceLabel", true) :: TextLabel?
+		-- Authored slot geometry, captured before any mode reshapes it (see resetCtaSlots).
+		if S.actionBtn then
+			S.ctaSlot.size = S.actionBtn.Size
+			S.ctaSlot.equipPos = S.actionBtn.Position
+			S.ctaSlot.buyPos = if S.buyBtn then S.buyBtn.Position else S.actionBtn.Position
+		end
+		bindBtn(S.actionBtn, Actions.onAction)
+		-- Secondary slot: BUY everywhere else, PREVIEW on the ability-skins sub-mode (no buy path yet).
+		bindBtn(S.buyBtn, function()
+			if S.mode == "abilities" and S.subMode == "abilitySkins" then
+				Actions.previewAbilitySkin()
+			else
+				Actions.onAction() -- buys when locked, equips when owned
+			end
+		end)
+		S.card.customiseBtn = cta:FindFirstChild("CustomiseBtn", true)
+		S.card.backBtn = cta:FindFirstChild("BackBtn", true)
+		bindBtn(S.card.customiseBtn, function()
+			Nav.setStage("customise")
+		end)
+		bindBtn(S.card.backBtn, function()
+			Nav.setStage("browse")
+		end)
+	end
+
+	-- SUB-MODE RAIL — the imported ButtonsHolder holds SKINS + PAINT, and the Statistics row's forward
+	-- arrow is the ABILITIES entry (its stat readouts were dropped with the old Right.Bottom).
+	-- abilitySkins has no rail slot by design; it is reached from inside the abilities browser.
+	local buttons = rightPanel:FindFirstChild("ButtonsHolder")
+	if buttons then
+		S.railSkins = buttons:FindFirstChild("SkinsButton") :: any
+		S.railPaint = buttons:FindFirstChild("WarpsButton") :: any -- authored "Warps" slot, relabelled PAINT
+	end
+	local statsRow = rightPanel:FindFirstChild("StatsButtonHolder")
+	S.railKart = (statsRow and statsRow:FindFirstChild("ForwardButton")) :: any
+
+	-- Keyed by the button, these entries crash the whole Init on a nil key -- and any slot the authored
+	-- panel happens not to ship is nil. Pairs, not keys.
+	for _, entry in { { S.railPaint, "paint" }, { S.railKart, "abilities" } } do
+		local b, sub = entry[1], entry[2]
+		if b then
+			bindBtn(b, function()
+				Nav.enterSub(sub)
+			end)
+		end
+	end
+	-- SKINS is context-sensitive: kart skins while browsing karts, ability skins once the ABILITIES
+	-- browser is up. Ability skins get no slot of their own because PAINT is meaningless there.
+	bindBtn(S.railSkins, function()
+		Nav.enterSub(if S.mode == "abilities" then "abilitySkins" else "skins")
+	end)
+
+	-- MODE TABS — the authored ModeTabs bar (KartsTab / AbilitiesTab), the top-level mode switch and the
+	-- entry to the ability browser, which previously hung off the Statistics row's forward arrow two
+	-- levels inside CUSTOMISE. Skins are deliberately NOT up here: they belong to the focused ability,
+	-- so they stay on the SKINS rail slot under its info card where the scope is obvious.
+	local tabs = carFrame:FindFirstChild("ModeTabs", true)
+	S.tabsFrame = tabs :: any
+	if tabs then
+		S.tabKarts = tabs:FindFirstChild("KartsTab") :: any
+		S.tabAbilities = tabs:FindFirstChild("AbilitiesTab") :: any
+	end
+	bindBtn(S.tabKarts, function()
+		Nav.setMode("karts")
+	end)
+	bindBtn(S.tabAbilities, function()
+		Nav.setMode("abilities")
+	end)
+end
+
+function GarageHud.animateIn()
+	S.group.GroupTransparency = 1
+	UIAnim.fade(S.group, 0)
+	UIAnim.riseIn(S.carFrame, 36) -- HUD panels rise + assemble as the camera dollies into the podium
+end
+
+-- Clean-view for an ability preview: fade the whole HUD chrome (top bar, ‹ › arrows, dots) so only
+-- the 3D effect reads. The ability panel slides its own pieces away + calls this; both restore when
+-- the preview ends. Camera framing is left to the per-ability preview (CAMERA[id] / its ctx.cam).
+function GarageHud.setCinematic(on: boolean)
+	if S.group then
+		UIAnim.fade(S.group, if on then 1 else 0)
+	end
+	-- Locked-kart outlines draw through the preview VFX (occluded Highlight), so kill them for the
+	-- clean-view and restore them when we return to browsing.
+	GarageShowroom.setHighlightsEnabled(not on)
+end
+
+return GarageHud

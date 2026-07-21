@@ -20,11 +20,13 @@ local Shared = ReplicatedStorage.Scripts
 local Services = ServerScriptService.Services
 
 local Network = require(Shared.Network)
+local Zones = require(Shared.Zones)
 local KartService = require(Services.KartService.Main)
 local Import = require(script:FindFirstAncestor("Services").Import)
 local DataService = Import("DataService")
 local LobbySpawnService = Import("LobbySpawnService")
 local TrainingDisplay = Import("TrainingDisplay")
+local ZoneService = Import("ZoneService")
 
 local TP_PART_NAME = "TpTraining"
 local GOBACK_PART_NAME = "KartToGoBack"
@@ -34,22 +36,31 @@ local LOBBY_SPAWN_NAMES = { "LobbySpawnLocation", "SpawnLocation" }
 
 local TrainingService = {}
 
-local trainingPlayers: { [Player]: boolean } = {}
 local lastEnterAttempt: { [Player]: number } = {}
 local trainingSpawn: BasePart? = nil
 local lobbySpawn: BasePart? = nil
 local goBackPart: BasePart? = nil
 
+-- The InTraining attribute is the authority. `roster` is a cache of it, rebuilt only on a Training
+-- zone transition (see Start) -- the previous parallel table was written by hand and returnToLobby,
+-- which clears the attribute without going through leaveTraining, left it stale: the go-back poll
+-- then kept despawning karts of players who had long since moved on to a match.
+local roster: { [Player]: true } = {}
+
 local function isTraining(player: Player): boolean
-	return trainingPlayers[player] == true
+	return player:GetAttribute(Zones.TRAINING_ATTR) == true
 end
 TrainingService.isTraining = isTraining
 
 -- Push the current training roster to the TpTraining board (shared PlayerCard prefab).
 local function refreshDisplay()
+	table.clear(roster)
 	local ids: { number } = {}
-	for p in trainingPlayers do
-		table.insert(ids, p.UserId)
+	for _, p in Players:GetPlayers() do
+		if isTraining(p) then
+			roster[p] = true
+			table.insert(ids, p.UserId)
+		end
 	end
 	TrainingDisplay.apply(ids)
 end
@@ -59,7 +70,8 @@ local function spawnFloorCFrame(): CFrame?
 	if not trainingSpawn then
 		return nil
 	end
-	return CFrame.new(trainingSpawn.Position - Vector3.new(0, trainingSpawn.Size.Y / 2, 0))
+	local floor = trainingSpawn.Position - Vector3.new(0, trainingSpawn.Size.Y / 2, 0)
+	return CFrame.new(floor) * CFrame.Angles(0, math.pi, 0)
 end
 
 local function enterTraining(player: Player)
@@ -76,13 +88,11 @@ local function enterTraining(player: Player)
 		warn(`[TrainingService] {SPAWN_PART_NAME} missing; cannot enter training`)
 		return
 	end
-	trainingPlayers[player] = true
-	player:SetAttribute("InTraining", true)
+	player:SetAttribute(Zones.TRAINING_ATTR, true)
 	-- kartName nil: SpawnFor resolves the player's EquippedKart internally.
 	local model = KartService:SpawnFor(player, nil, floor)
 	if not model then
-		trainingPlayers[player] = nil
-		player:SetAttribute("InTraining", nil)
+		player:SetAttribute(Zones.TRAINING_ATTR, nil)
 		return
 	end
 	KartService.SetDriveEnabled(player, true)
@@ -94,8 +104,7 @@ local function leaveTraining(player: Player)
 	if not isTraining(player) then
 		return
 	end
-	trainingPlayers[player] = nil
-	player:SetAttribute("InTraining", nil)
+	player:SetAttribute(Zones.TRAINING_ATTR, nil)
 	KartService:DespawnFor(player)
 	-- Reset the character in place (unseat, clear cloak fade / Mini-Giant scale, zero momentum)
 	-- and pivot to the lobby spawn. In-place, not a respawn, so the ability HUD/controllers stay.
@@ -165,7 +174,7 @@ local function checkGoBack()
 	if not goBackPart then
 		return
 	end
-	for player in trainingPlayers do
+	for player in roster do
 		local kart = KartService:GetKartModel(player)
 		local pos = if kart then KartService:LivePositionByModel(kart) else nil
 		if pos and insideBox(goBackPart, pos) then
@@ -242,9 +251,16 @@ function TrainingService:Start()
 	end)
 
 	Players.PlayerRemoving:Connect(function(player)
-		trainingPlayers[player] = nil
 		lastEnterAttempt[player] = nil
 		refreshDisplay()
+	end)
+
+	-- Rebuilds the roster cache as well as the board, so it also covers the paths that clear
+	-- InTraining without calling leaveTraining (returnToLobby, a match pulling a player out).
+	ZoneService.Changed:Connect(function(_player, zone, previous)
+		if zone == Zones.Zone.Training or previous == Zones.Zone.Training then
+			refreshDisplay()
+		end
 	end)
 end
 

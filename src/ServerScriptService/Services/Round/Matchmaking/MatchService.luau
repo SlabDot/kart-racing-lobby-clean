@@ -58,9 +58,18 @@ local function ingestTeleportData(player: Player)
 	local ok, joinData = pcall(function()
 		return player:GetJoinData()
 	end)
-	if not ok or typeof(joinData) ~= "table" then return end
+	if not ok or typeof(joinData) ~= "table" then
+		warn(string.format("[MatchService] GetJoinData failed for %s — falling back to RoundConfig team sizes: %s",
+			player.Name, tostring(joinData)))
+		return
+	end
 	local td = joinData.TeleportData
-	if typeof(td) ~= "table" then return end
+	-- Silent here meant the lobby's pre-formed teams were dropped and the match rebuilt them from
+	-- RoundConfig — players teleport as a party and arrive on the wrong teams with nothing logged.
+	if typeof(td) ~= "table" then
+		warn(string.format("[MatchService] %s arrived with no TeleportData — team sizes fall back to RoundConfig", player.Name))
+		return
+	end
 
 	if typeof(td.teamSize) == "number" then
 		teleportTeamSize = math.max(0, math.floor(td.teamSize))

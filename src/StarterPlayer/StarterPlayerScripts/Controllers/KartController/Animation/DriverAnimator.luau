@@ -73,6 +73,7 @@ type Triplet = {
 	enter: () -> (),
 	exit: () -> (),
 	active: () -> boolean,
+	dispose: () -> (),
 }
 
 local function makeTriplet(intro: AnimationTrack, loop: AnimationTrack, stop: AnimationTrack, priority: Enum.AnimationPriority): Triplet
@@ -119,7 +120,15 @@ local function makeTriplet(intro: AnimationTrack, loop: AnimationTrack, stop: An
 		stop:Play(FADE)
 	end
 
-	return { enter = enter, exit = exit, active = function() return isActive end }
+	-- Teardown counterpart to exit(): drops the pending intro->loop chain without playing the outro,
+	-- for when the tracks are about to be destroyed rather than handed back to the base layer.
+	local function dispose()
+		isActive = false
+		gen += 1
+		clearConn()
+	end
+
+	return { enter = enter, exit = exit, active = function() return isActive end, dispose = dispose }
 end
 
 local function resolvePackFolder(kartModel: Model, kartId: string): Folder?
@@ -168,6 +177,14 @@ function DriverAnimator.attach(
 	-- Ability arm overlays keyed by action name (e.g. "SlimeThrow"), reloaded per Animator.
 	local overlays: { [string]: AnimationTrack } = {}
 	local loaded = false
+	-- One load's tracks + the Animation objects built for the overlays. The driver's Animator outlives
+	-- the kart (LobbySpawnService keeps the lobby character alive and never reloads it), so a merely
+	-- stopped track stays a live child of it -- they stacked up one full set per kart attach for the
+	-- session. Deliberately NOT a Trove: it cleans with Destroy alone, and a track destroyed while
+	-- playing leaves its pose applied to the joints AND drops out of GetPlayingAnimationTracks, so
+	-- nothing downstream can undo it. Stop first, then destroy.
+	local ownedTracks: { AnimationTrack } = {}
+	local ownedAnims: { Animation } = {}
 	-- The Root Motor6D (HumanoidRootPart -> LowerTorso). These animations carry
 	-- root motion, which would slide the welded driver around the seat; we pin this
 	-- joint to its rest pose every frame so only the limbs/torso animate.
@@ -180,7 +197,9 @@ function DriverAnimator.attach(
 				warn("[DriverAnimator] pack '" .. pack.Name .. "' missing clip '" .. name .. "'")
 				return nil
 			end
-			return animator:LoadAnimation(anim)
+			local t = animator:LoadAnimation(anim)
+			table.insert(ownedTracks, t)
+			return t
 		end
 
 		idle = track("Idle")
@@ -212,6 +231,8 @@ function DriverAnimator.attach(
 				t.Priority = OVERLAY_PRIORITY
 				t.Looped = false
 				overlays[action] = t
+				table.insert(ownedTracks, t)
+				table.insert(ownedAnims, anim)
 			end
 		end
 		loaded = true
@@ -219,15 +240,26 @@ function DriverAnimator.attach(
 
 	local function unload()
 		loaded = false
-		-- Stopping the character's tracks is enough; they GC with the Animator on respawn.
-		if idle then idle:Stop(0) end
-		if moving then moving:Stop(0) end
-		if steerL then steerL.exit() end
-		if steerR then steerR.exit() end
-		if brake then brake.exit() end
-		for _, t in overlays do t:Stop(0) end
+		if steerL then steerL.dispose() end
+		if steerR then steerR.dispose() end
+		if brake then brake.dispose() end
+		for _, t in ownedTracks do
+			t:Stop(0) -- must precede Destroy, or the pose sticks on the joints with no way to clear it
+			t:Destroy()
+		end
+		for _, a in ownedAnims do
+			a:Destroy()
+		end
+		table.clear(ownedTracks)
+		table.clear(ownedAnims)
 		overlays = {}
 		idle, moving, steerL, steerR, brake = nil, nil, nil, nil, nil
+
+		-- Hand the Root joint back at rest. The per-frame block below pins it to the seat offset, and
+		-- the character survives the kart, so leaving it pinned bends the lobby avatar.
+		if rootMotor and rootMotor.Parent then
+			rootMotor.Transform = CFrame.identity
+		end
 		rootMotor = nil
 	end
 

@@ -35,6 +35,7 @@ local Progression = require(Config.Progression)
 
 local Import = require(script:FindFirstAncestor("Services").Import)
 local MapService = Import("MapService")
+local PlayerReset = Import("PlayerReset")
 local GridCamera = Import("GridCamera")
 local QuestService = Import("QuestService")
 local VotingService = Import("VotingService")
@@ -67,6 +68,15 @@ local participantSpawnFloor: { [Player]: CFrame } = {}
 
 local function teamTag(teamId: number): string
 	return "T" .. teamId
+end
+
+-- AssignTeams hands every player their own team index in FFA (scoring needs distinct ids), but that
+-- must not reach the kart as a tag: clients read TeamId for allies/colour and would paint each racer
+-- as their own team.
+local function teamAttrFor(player: Player): string
+	if currentTeamSize <= 1 then return "FFA" end
+	local id = currentTeamOf[player]
+	return if id then teamTag(id) else "FFA"
 end
 
 local function broadcastPhase(phase: string, duration: number?, data: any?)
@@ -217,6 +227,8 @@ local function teleportToLobby(players: { Player })
 			continue
 		end
 
+		PlayerReset.apply(player)
+
 		local humanoid = character:FindFirstChildOfClass("Humanoid")
 		if humanoid then
 			humanoid.Sit = false
@@ -296,7 +308,7 @@ local function spawnKartsAtMap(players: { Player }): { Player }
 		local choice = DataService:Get(player, "EquippedKart") or FALLBACK_KART
 		local model = KartService:SpawnFor(player, choice, floorCFrame)
 		if model then
-			model:SetAttribute("TeamId", teamTag(teamOf[player] or index))
+			model:SetAttribute("TeamId", teamAttrFor(player))
 			table.insert(spawned, player)
 		end
 	end
@@ -453,8 +465,8 @@ local function respawnRacerAfterDeath(player: Player, character: Model)
 	if not target then return end
 
 	local model = KartService:SpawnFor(player, nil, target)
-	if model and currentTeamOf[player] then
-		model:SetAttribute("TeamId", teamTag(currentTeamOf[player]))
+	if model then
+		model:SetAttribute("TeamId", teamAttrFor(player))
 	end
 end
 

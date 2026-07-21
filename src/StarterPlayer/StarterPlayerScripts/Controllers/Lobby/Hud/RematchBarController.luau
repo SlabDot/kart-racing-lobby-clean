@@ -22,6 +22,7 @@ local Controllers = script:FindFirstAncestor("Controllers")
 local SharedUI = Controllers:WaitForChild("Shared")
 local UI = require(SharedUI:WaitForChild("UI"))
 local UIAnim = require(SharedUI:WaitForChild("UIAnim"))
+local Transitions = require(SharedUI:WaitForChild("Transitions"))
 local PlayMenuController = require(Controllers:WaitForChild("Lobby"):WaitForChild("Panels"):WaitForChild("PlayMenuController"))
 local DataController = require(Controllers:WaitForChild("DataController"))
 
@@ -37,6 +38,7 @@ local statsFrame: Frame?
 
 local lastModeId: string? = nil
 local lastChannel: string? = nil
+local holdingResults = false
 
 local function pathTo(root: Instance?, ...): any
 	local node: any = root
@@ -57,7 +59,8 @@ end
 
 local function showLobby()
 	-- Leaving the end screen: drop the exclusive `results` blanking so the lobby/kart UI comes back.
-	UI.setContext("results", false)
+	UI.setContext("results", false, "RematchBar")
+	holdingResults = false
 	if postScreen then postScreen.Visible = false end
 	if playFrame then playFrame.Visible = true end
 end
@@ -109,7 +112,8 @@ local function onRoundPhase(payload: any)
 	local phase = payload.phase
 	if phase == Enums.Phase.PostRace then
 		-- Race over: blank everything down to the end screen (win banner + WinStats + rematch/leave).
-		UI.setContext("results", true)
+		UI.setContext("results", true, "RematchBar")
+		holdingResults = true
 	elseif phase == Enums.Phase.Intermission or phase == Enums.Phase.Voting or phase == Enums.Phase.Racing then
 		showLobby()
 	end
@@ -200,6 +204,18 @@ function RematchBarController:Start()
 	bindVariant(unavailableFrame, function()
 		PlayMenuController.Open() -- no last mode to re-queue; let the player pick one
 	end)
+
+	-- Backstop for the exclusive `results` context, which blanks the lobby chrome. Match.teardown does
+	-- still deliver the Intermission phase that drops it (send() walks the captured party list, not
+	-- MatchId, so it lands after setLayer(false)) -- but only to players it still holds. Anyone who
+	-- left the party, or any teardown that throws before phase(), would stay blanked for the session.
+	Transitions.register("RematchBar", {
+		zones = { Transitions.Zone.Match, Transitions.Zone.Spectate },
+		exit = showLobby,
+		audit = function()
+			return if holdingResults then "`results` context still raised outside a match" else nil
+		end,
+	})
 
 	Network.OnClientEvent("MatchmakeStatus"):Connect(onStatus)
 	Network.OnClientEvent("Scoreboard"):Connect(onScoreboard)

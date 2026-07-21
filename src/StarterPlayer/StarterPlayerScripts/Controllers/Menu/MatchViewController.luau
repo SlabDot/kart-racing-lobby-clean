@@ -27,18 +27,22 @@ local CameraKit = require(Scripts:WaitForChild("CameraKit"))
 local Blur = require(Scripts:WaitForChild("Blur"))
 local BootGate = require(Scripts:WaitForChild("BootGate"))
 local Notice = require(Scripts:WaitForChild("Notice"))
+local Transitions = require(Scripts:WaitForChild("Transitions"))
 
 local MatchViewController = {}
+
+local CAM_OWNER = "MatchView"
+local HOLD_ATTR = "MatchCameraHold"
 
 local player = Players.LocalPlayer
 -- Tells the kart chase camera (KartCamera) to stand down while this view owns the camera, so a kart
 -- spawned early (now on the grid from Selection) doesn't fight the cinematic. Cleared at GO/handoff.
 local function setHold(on: boolean)
-	player:SetAttribute("MatchCameraHold", on or nil)
+	player:SetAttribute(HOLD_ATTR, on or nil)
 end
 
--- Flip to false to silence the trace once the map-view flow is confirmed.
-local DEBUG = true
+-- Flip to true to trace the map-view flow (phase transitions, camera handoff).
+local DEBUG = false
 local function dbg(...)
 	if DEBUG then
 		print("[MatchView]", ...)
@@ -101,6 +105,9 @@ end
 
 local function enter(nextMode: string, nextAnchor: CFrame?)
 	if not active then
+		-- Global, not Match: this controller is lobby-resident and always unclaims itself, so it must
+		-- not be retirable — a Lobby transition landing mid-vote would park its camera for good.
+		CameraKit.claim(CAM_OWNER)
 		CameraKit.push()
 		Blur.show(BLUR_SIZE)
 		active = true
@@ -127,6 +134,7 @@ local function leave()
 	setHold(false)
 	Blur.hide()
 	CameraKit.pop()
+	CameraKit.unclaim(CAM_OWNER)
 end
 
 -- Race start: the karts are spawned on the grid and the kart chase camera is taking the view. Drop
@@ -143,11 +151,15 @@ local function handoff()
 	setHold(false)
 	Blur.hide()
 	CameraKit.drop()
+	-- The kart camera takes over from here, but on a slow client the kart can be seconds from binding
+	-- (identity replication + a Body that's still streaming). Hold the watchdog off long enough to
+	-- cover that; if the kart never arrives it still recovers us to the character camera.
+	CameraKit.unclaim(CAM_OWNER, 8)
 end
 
 local function onFrame(dt: number)
-	if not active then
-		return
+	if not active or not CameraKit.isTop(CAM_OWNER) then
+		return -- parked, or our claim was retired on a return to the lobby while still active
 	end
 	local c = camera()
 	if not c then
@@ -248,6 +260,19 @@ end
 function MatchViewController:Start()
 	dbg("started")
 	RunService.RenderStepped:Connect(onFrame)
+
+	-- Audit only, no exit: the camera claim is deliberately Global and the handoff releases it with an
+	-- 8s grace for a kart still streaming in. A zone-driven teardown would pop the camera home out from
+	-- under either of those, which is the yank handoff() exists to avoid.
+	Transitions.register("MatchView", {
+		zones = { Transitions.Zone.Match, Transitions.Zone.Spectate },
+		audit = function()
+			if active then
+				return "still driving the camera (claim + blur held) outside a match"
+			end
+			return if player:GetAttribute(HOLD_ATTR) then "MatchCameraHold still set" else nil
+		end,
+	})
 
 	-- OpenVote/phase remotes only exist once a match is running, so bind off the loader thread.
 	task.spawn(function()

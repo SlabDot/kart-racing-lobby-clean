@@ -11,8 +11,10 @@
 
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local RunService = game:GetService("RunService")
+local Players = game:GetService("Players")
 
 local Shared = ReplicatedStorage:WaitForChild("Scripts")
+local Zones = require(Shared:WaitForChild("Zones"))
 local Utilities = Shared:WaitForChild("Utilities")
 local Kart = Shared:WaitForChild("Kart")
 local Tick = require(Kart:WaitForChild("Sim"):WaitForChild("Tick"))
@@ -39,6 +41,14 @@ local getLocalFocusPosition = require(script.Parent:WaitForChild("RemoteKartView
 -- interpolate INTO -- absorbs jitter / packet loss / reordering at the cost of fixed
 -- latency, and never extrapolates forward.
 local RENDER_DELAY = 0.10
+-- Spectators have no local input to feel latency against, so buffer depth is nearly free. 0.10 is
+-- only ~2 packets at the 20Hz upload rate, so ONE dropped unreliable packet starves the buffer and
+-- drops the kart onto the MAX_EXTRAPOLATION coast -- which reads as the stutter/snap you see when
+-- watching. 0.25 rides out four in a row.
+local SPECTATE_RENDER_DELAY = 0.25
+-- Seconds of delay retargeted per second. Snapping the delay would jump render time and lurch every
+-- kart at once; slewing warps playback ~35% off real speed for a beat instead, which reads as nothing.
+local RENDER_DELAY_SLEW = 0.35
 local SNAPSHOT_BUFFER_MAX = 32       -- ~0.5s of 60Hz packets
 -- A position jump past this is a teleport (respawn/unstuck): hard-snap, don't lerp.
 local TELEPORT_THRESHOLD = 60
@@ -84,6 +94,23 @@ local function ensureDispatcher()
 				handler(pl, base)
 			end
 		end
+	end)
+end
+
+-- Shared by every remote kart so they all render on ONE clock -- a per-kart delay would desync the
+-- grid against itself mid-slew. Driven at RenderPriority.First so it settles before any kart's sync
+-- bind (Camera-2) reads it this frame.
+local activeRenderDelay = RENDER_DELAY
+local delayDriverBound = false
+local function ensureRenderDelayDriver()
+	if delayDriverBound then return end
+	delayDriverBound = true
+	RunService:BindToRenderStep("KartRenderDelay", Enum.RenderPriority.First.Value, function(dt)
+		local lp = Players.LocalPlayer
+		local spectating = lp ~= nil and lp:GetAttribute(Zones.ATTR) == Zones.Zone.Spectate
+		local target = if spectating then SPECTATE_RENDER_DELAY else RENDER_DELAY
+		local step = RENDER_DELAY_SLEW * dt
+		activeRenderDelay = math.clamp(target, activeRenderDelay - step, activeRenderDelay + step)
 	end)
 end
 
@@ -238,6 +265,7 @@ function RemoteKartView.attach(kartModel: Model, kartId: string): Handle
 
 	if typeof(ownerUserId) == "number" and poseSlot ~= nil then
 		ensureDispatcher()
+		ensureRenderDelayDriver()
 		-- Blink guarantees field types, and the dispatcher already matched Slot, so no per-field
 		-- validation here — just the ordering/interp bookkeeping the old listener did.
 		local function onPose(pl, base)
@@ -365,10 +393,11 @@ function RemoteKartView.attach(kartModel: Model, kartId: string): Handle
 		if not kartModel.Parent then return end
 
 		local now = os.clock()
-		-- Render-time on the sender's clock: display the kart as of RENDER_DELAY ago.
+		-- Render-time on the sender's clock: display the kart as of activeRenderDelay ago (deeper
+		-- while spectating; see SPECTATE_RENDER_DELAY).
 		local renderT_sender: number? = nil
 		if timeOffset then
-			renderT_sender = (now - timeOffset) - RENDER_DELAY
+			renderT_sender = (now - timeOffset) - activeRenderDelay
 		end
 
 		local sampleSnap: Snapshot? = nil      -- snapshot whose pose we'll use for tilt / wheel anim
@@ -440,8 +469,10 @@ function RemoteKartView.attach(kartModel: Model, kartId: string): Handle
 				renderYaw = newRenderYaw
 			end
 
-			-- Drop snapshots older than ~2x RENDER_DELAY so the buffer stays bounded.
-			local horizon = renderT_sender - RENDER_DELAY * 2
+			-- Drop snapshots older than ~2x the active delay so the buffer stays bounded. Tracks
+			-- activeRenderDelay, or a slew toward the deeper spectate buffer would prune the history
+			-- it is about to need.
+			local horizon = renderT_sender - activeRenderDelay * 2
 			while #snapshots > 1 and snapshots[1].t < horizon do
 				table.remove(snapshots, 1)
 			end

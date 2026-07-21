@@ -211,7 +211,6 @@ function BounceBallService:Start()
 	for _, prop in props do
 		makeKnockable(prop)
 	end
-	print(`[BounceBallService] {#props} knock-prop(s) live`)
 
 	local sinceOwner, sinceCheck = 0, 0
 	RunService.Heartbeat:Connect(function(dt)

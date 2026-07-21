@@ -28,6 +28,7 @@ local MatchScene = require(Shared:WaitForChild("MatchScene"))
 local Import = require(script:FindFirstAncestor("Controllers").Shared.Import)
 local getLocalFocusPosition = Import("RemoteKartView_FocusPosition")
 local ThrusterAnimator = require(script.Parent.ThrusterAnimator)
+local SteeringMesh = require(script.Parent.SteeringMesh)
 
 local WheelAnimator = {}
 
@@ -47,6 +48,20 @@ local STEER_WHEEL_MAX = math.rad(150)
 local STEER_WHEEL_SIGN = -1
 local STEER_WHEEL_RATIO_ATTR = "Kart_SteerWheelRatio"
 local STEER_WHEEL_SIGN_ATTR = "Kart_SteerWheelSign"
+-- Handlebars (ATV/bike) are not a disc: they pivot about the steering column rather than a
+-- disc normal, and turn well under the front wheels rather than multiplying them. Driven as a
+-- wheel they barrel-roll about their own length. SteeringMesh decides which one a model is.
+-- Live-tunable like the wheel ratio above: "Kart_HandlebarRatio" / "Kart_HandlebarMaxDeg".
+--
+-- The ceiling here is the DRIVER's arms, not taste: the ATV's hand attachments sit 5.23 studs
+-- apart, so yawing the bar swings the outer grip away from its shoulder. Past ~12 deg it needs
+-- more than an R15 arm's ~2.8 stud reach and DriverGripIK's solver snaps. Ratio is set so full
+-- steer lands just under that instead of clamping into it (a clamp reads as a dead spot at full
+-- lock). Raising either value without moving the grips inboard brings the hand popping back.
+local HANDLEBAR_RATIO = 0.33
+local HANDLEBAR_MAX_DEG = 11
+local HANDLEBAR_RATIO_ATTR = "Kart_HandlebarRatio"
+local HANDLEBAR_MAX_ATTR = "Kart_HandlebarMaxDeg"
 local REAR_STEER_SHARE = 0.3
 local STEER_SMOOTH_TAU = 0.05
 -- Wheel-spin speed smoothing: rides out a single interp-stalled frame (no body delta
@@ -68,9 +83,11 @@ local SUSP_DISABLE_ATTR = "Kart_NoWheelSuspension"
 local SUSP_TAU = 0.08            -- per-wheel travel smoothing
 -- Travel range. The chassis spring now low-passes its target (Kart_SuspGroundTau), so on a bump
 -- the body stays put and the WHEEL takes up the whole gap — it needs enough travel to reach the
--- real ground, or it clamps and the tyre floats/clips. Compress (bump) > droop, like a real car.
+-- real ground, or it clamps and the tyre floats/clips. Droop > compress here, opposite to a real
+-- car: the sim rails the chassis against sinking (BodyClearance), so reaching a dropped-away
+-- surface has to come from the wheel hanging down rather than the body following it into the road.
 local SUSP_MAX_COMPRESS = 1.2    -- studs the wheel may rise toward the body
-local SUSP_MAX_DROOP = 1.0       -- studs the wheel may hang below rest
+local SUSP_MAX_DROOP = 2.0       -- studs the wheel may hang below rest
 local SUSP_PROBE_UP = 2.0        -- ray start above rest
 -- Hold travel when the target moves less than this: the ground ray jitters a few
 -- hundredths on tessellated/seamed parts, which the smoothing alone would chase into a
@@ -205,12 +222,10 @@ function WheelAnimator.attach(
 
 	-- Optional in-cockpit steering wheel joint (Body -> SteeringWheel). Some karts
 	-- (e.g. Kart8) have no cockpit wheel; it just stays nil and is skipped.
-	local steerWheelJoint = body:FindFirstChild("Motor6D_SteeringWheel") :: Motor6D?
-	local steerWheelAxis = Vector3.xAxis
-	if steerWheelJoint then
-		local a = steerWheelJoint:GetAttribute("SpinAxis")
-		steerWheelAxis = if a == "Y" then Vector3.yAxis elseif a == "Z" then Vector3.zAxis else Vector3.xAxis
-	end
+	local steering = SteeringMesh.resolve(body)
+	local steerWheelJoint = if steering then steering.joint else nil
+	local steerWheelAxis = if steering then steering.axis else Vector3.xAxis
+	local steerIsBar = steering ~= nil and steering.isBar
 
 	-- restInBody/radius are captured at THIS scale; a scale ability (Mini/Giant) shrinks
 	-- or grows the model live, so every suspension distance is divided/multiplied by how
@@ -234,6 +249,8 @@ function WheelAnimator.attach(
 	local suspDisabled = false
 	local steerWheelRatio = STEER_WHEEL_RATIO
 	local steerWheelSign = STEER_WHEEL_SIGN
+	local handlebarRatio = HANDLEBAR_RATIO
+	local handlebarMax = math.rad(HANDLEBAR_MAX_DEG)
 	local alive = true
 	-- Liveness as a flag flipped by AncestryChanged, so the per-frame path reads no `.Parent`.
 	local parented = kartModel.Parent ~= nil
@@ -316,6 +333,10 @@ function WheelAnimator.attach(
 			steerWheelRatio = if typeof(r) == "number" then r else STEER_WHEEL_RATIO
 			local s = workspace:GetAttribute(STEER_WHEEL_SIGN_ATTR)
 			steerWheelSign = if typeof(s) == "number" then s else STEER_WHEEL_SIGN
+			local hr = workspace:GetAttribute(HANDLEBAR_RATIO_ATTR)
+			handlebarRatio = if typeof(hr) == "number" then hr else HANDLEBAR_RATIO
+			local hm = workspace:GetAttribute(HANDLEBAR_MAX_ATTR)
+			handlebarMax = math.rad(if typeof(hm) == "number" then hm else HANDLEBAR_MAX_DEG)
 		end
 		local suspOn = SUSP_ENABLED and suspLodOn and not suspDisabled
 		-- Raycast the ground only on a sample frame (30Hz); travel eases toward the last
@@ -385,11 +406,13 @@ function WheelAnimator.attach(
 			end
 		end
 
-		-- In-cockpit steering wheel: spin about its disc normal by the steer angle,
-		-- amplified so it reads like a real wheel. Mirrors the driver's hand turn (same
-		-- steerAngle the body/road wheels use). Ratio/sign are live-tunable via attrs.
+		-- In-cockpit steering: a wheel spins about its disc normal, amplified so it reads like
+		-- a real wheel (ratio/sign live-tunable via attrs); handlebars turn 1:1 with the front
+		-- wheels. Both off the same steerAngle the body/road wheels use.
 		if steerWheelJoint then
-			local ang = math.clamp(steerAngle * steerWheelRatio, -STEER_WHEEL_MAX, STEER_WHEEL_MAX) * steerWheelSign
+			local ratio = if steerIsBar then handlebarRatio else steerWheelRatio
+			local maxAngle = if steerIsBar then handlebarMax else STEER_WHEEL_MAX
+			local ang = math.clamp(steerAngle * ratio, -maxAngle, maxAngle) * steerWheelSign
 			steerWheelJoint.Transform = CFrame.fromAxisAngle(steerWheelAxis, ang)
 		end
 	end)

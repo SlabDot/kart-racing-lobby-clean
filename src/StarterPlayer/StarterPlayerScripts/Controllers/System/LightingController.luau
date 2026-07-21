@@ -39,6 +39,7 @@ local baselineScalars: { [string]: any } = {}
 local baselineEffects: { Instance } = {}
 local applied: { Instance } = {}
 local current: string? = nil
+local scalarTween: Tween? = nil
 -- True while a match is running (map vote onward); flips the whole flow to the OnKart look even
 -- though the player is still standing in the lobby without a MatchId yet.
 local matchActive = false
@@ -87,7 +88,14 @@ local function applyScalars(source: { [string]: any })
 		end
 	end
 	if next(goal) then
-		TweenService:Create(Lighting, TweenInfo.new(TRANSITION_TIME), goal):Play()
+		-- Cancel the in-flight tween first. Two transitions inside TRANSITION_TIME (lobby -> garage ->
+		-- lobby is easily that fast) otherwise leave two tweens writing the same properties, which
+		-- reads as a flicker and can settle on the older target.
+		if scalarTween then
+			scalarTween:Cancel()
+		end
+		scalarTween = TweenService:Create(Lighting, TweenInfo.new(TRANSITION_TIME), goal)
+		scalarTween:Play()
 	end
 end
 
@@ -111,8 +119,11 @@ local function applyPreset(name: string)
 	if current == name or not presets then
 		return
 	end
+
 	current = name
 
+	-- A missing preset is expected (not every zone's look has been captured yet) and falls through to
+	-- restoreBaseline below, which is the right result: the neutral lobby look, not the last zone's.
 	local folder = presets:FindFirstChild(name)
 	local settings = folder and settingsOf(folder)
 	local instances = if folder then effectChildren(folder) else {}
@@ -183,10 +194,11 @@ local function onRoundPhase(payload: any)
 		return
 	end
 	matchActive = payload.phase ~= nil and payload.phase ~= Enums.Phase.Intermission
+	local mapName = if type(payload.data) == "table" then payload.data.mapName else nil
 	if not matchActive then
 		currentMapName = nil
-	elseif type(payload.mapName) == "string" and payload.mapName ~= "" then
-		currentMapName = payload.mapName
+	elseif type(mapName) == "string" and mapName ~= "" then
+		currentMapName = mapName
 	end
 	sync()
 end

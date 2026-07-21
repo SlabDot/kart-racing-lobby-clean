@@ -3,6 +3,18 @@
 local Runtime = require(script.Parent.Util:WaitForChild("Runtime"))
 local MagnetRig = require(script.Parent.Util:WaitForChild("MagnetRig"))
 
+-- The resting showpiece uses the SAME mount and orient the preview and the race rig do, and adds NO
+-- offset of its own — the magnet belongs bolted to the nose, which already faces the podium camera,
+-- so the honest showcase pose is exactly where it sits in a race. (Contrast BalloonBoost, whose tie
+-- hangs low and rearward and genuinely has to be lifted to read here.) If it ever needs a nudge,
+-- lift/ahead are fractions of the kart's bounding box and `clear` seats it on the roofline first.
+--
+-- The orient is only a FALLBACK: a skin whose art is authored on other axes overrides it with
+-- MountPitch / MountYaw / MountRoll / MountOffsetForward on its own model (see mountModel), which is
+-- how Voidpull can ship a differently-built magnet without this file learning any skin ids.
+local MAGNET_MOUNT = "FrontMount"
+local MAGNET_ORIENT = { pitch = 90, yaw = 180, fwd = 2 }
+
 return Runtime.compile({
 	Id = "Magnetizer",
 	Name = "Magnetizer",
@@ -15,6 +27,10 @@ return Runtime.compile({
 	CanActivate = MagnetRig.canActivate,
 	OnServerActivated = MagnetRig.onServerActivated,
 	OnActivated = MagnetRig.onActivated,
+
+	-- Worn on the podium kart at rest, so the roster shows the magnet before you play anything.
+	-- `asset` resolves through the skin chain, so Voidpull swaps it for free once its art lands.
+	ShowPiece = { asset = "Models/Magnet", mount = MAGNET_MOUNT, orient = MAGNET_ORIENT },
 
 	Preview = function(kart, kit, ctx)
 		kit.sound("Chime", 0.8)

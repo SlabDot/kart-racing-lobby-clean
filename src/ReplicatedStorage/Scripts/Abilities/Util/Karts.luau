@@ -190,14 +190,40 @@ function Karts.areAllies(a: Model?, b: Model?): boolean
 	return ta == tb
 end
 
--- "FFA" and unknown teams use gray.
-local TEAM_COLORS: { [string]: Color3 } = {
-	Red = Color3.fromRGB(235, 70, 70),
-	Blue = Color3.fromRGB(80, 150, 240),
+-- Team ids reach the client as "Red"/"Blue" or as "T<n>" (RoundService.teamTag); "FFA" and
+-- anything unrecognised use gray.
+local NEUTRAL_COLOR = Color3.fromRGB(180, 180, 180)
+local TEAM_PALETTE: { Color3 } = {
+	Color3.fromRGB(235, 70, 70),
+	Color3.fromRGB(80, 150, 240),
+	Color3.fromRGB(90, 210, 120),
+	Color3.fromRGB(245, 180, 60),
+	Color3.fromRGB(180, 120, 240),
+	Color3.fromRGB(80, 220, 220),
 }
+local TEAM_COLORS: { [string]: Color3 } = {
+	Red = TEAM_PALETTE[1],
+	Blue = TEAM_PALETTE[2],
+}
+
+local function teamIndex(teamId: string): number?
+	local n = teamId:match("^T(%d+)$")
+	return if n then tonumber(n) else nil
+end
+
 function Karts.teamColor(teamId: string?): Color3
-	if not teamId then return Color3.fromRGB(180, 180, 180) end
-	return TEAM_COLORS[teamId] or Color3.fromRGB(180, 180, 180)
+	if not teamId then return NEUTRAL_COLOR end
+	local named = TEAM_COLORS[teamId]
+	if named then return named end
+	local idx = teamIndex(teamId)
+	if not idx then return NEUTRAL_COLOR end
+	return TEAM_PALETTE[idx % #TEAM_PALETTE + 1]
+end
+
+function Karts.teamLabel(teamId: string?): string
+	if not teamId then return FFA end
+	local idx = teamIndex(teamId)
+	return if idx then "TEAM " .. tostring(idx + 1) else teamId:upper()
 end
 
 -- World CFrame to spawn a prop at: the mount Attachment if present, else body-local.

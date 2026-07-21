@@ -84,7 +84,8 @@ local function ensureGroups(): any
 	if Groups then return Groups end
 	if not RunService:IsServer() then return nil end
 	local ServerScriptService = game:GetService("ServerScriptService")
-	local kartSvc = ServerScriptService:FindFirstChild("KartService")
+	-- Recursive: KartService sits under Services, not at the service root.
+	local kartSvc = ServerScriptService:FindFirstChild("KartService", true)
 	if not kartSvc then return nil end
 	local physics = kartSvc:FindFirstChild("Physics")
 	if not physics then return nil end

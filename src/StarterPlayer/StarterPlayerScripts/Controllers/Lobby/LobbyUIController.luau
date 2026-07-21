@@ -399,8 +399,18 @@ function LobbyUIController:Start()
 			flashCompletedTask(data.id)
 		end
 	end)
-	Network.OnClientEvent("ShopResult"):Connect(repaintShop)
-	Network.OnClientEvent("InventoryResult"):Connect(function(action, ok, _reason, extra)
+	-- The server sends WHY a purchase was refused (not-enough / owned / not-for-sale); repainting alone
+	-- made a refusal look identical to a success minus the balance change.
+	Network.OnClientEvent("ShopResult"):Connect(function(action, ok, itemId, reason)
+		if ok == false then
+			warn(string.format("[LobbyUI] shop %s refused for %s: %s", tostring(action), tostring(itemId), tostring(reason)))
+		end
+		repaintShop()
+	end)
+	Network.OnClientEvent("InventoryResult"):Connect(function(action, ok, reason, extra)
+		if ok == false then
+			warn(string.format("[LobbyUI] inventory %s failed: %s", tostring(action), tostring(reason)))
+		end
 		if ok and action == "open" and type(extra) == "table" then
 			if extra.skin then
 				revealSkin(extra.skin)

@@ -259,12 +259,22 @@ function RemoteContactProvider.new(opts: Options): Provider
 			else
 				curr = body.Position
 			end
+			-- Contact resolves flat in XZ (dx/dz below discard Y), so a kart hovering overhead shares the
+			-- footprint of one driving underneath. Gate on real box overlap in Y: anything lifted clear —
+			-- balloon, jump, dive, fling, fly — stops bumping, while karts level with each other (side by
+			-- side off a ramp) still do. yawRotate leaves Y alone, so the centre offsets are used raw.
+			local vScale = stats.KartHitboxScale or 1.0
+			local vGap = math.abs((curr.Y + rCenterLocal.Y) - (ownState.position.Y + stats.KartCenter.Y))
+			local vOverlap = vGap <= (stats.KartHalfHeight + rBBSize.Y * 0.5) * vScale
+
 			preTickInfoByProbe[probe] = {
 				position = curr,
 				yaw = rYaw,
 				velocity = rVelocity,
 				mass = KartConfigs.massOf(rKartId),
-				grounded = not (ownLevitating or rLevitating),
+				-- Levitate stays in the gate: its release eases back to BaseY, and dropping below the
+				-- height threshold mid-ease shouldn't re-enable bumping before the effect ends.
+				grounded = vOverlap and not (ownLevitating or rLevitating),
 				halfLength = rHalfLength,
 				halfWidth = rHalfWidth,
 				centerLocal = rCenterLocal,

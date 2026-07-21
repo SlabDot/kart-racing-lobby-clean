@@ -18,6 +18,7 @@ local Import = require(script:FindFirstAncestor("Controllers").Shared.Import)
 local Types = Import("Scripts/Kart/Types")
 local RuntimeToggles = require(script.Parent:WaitForChild("RuntimeToggles"))
 local Keybinds = Import("Keybinds")
+local DebugFlags = Import("Scripts/Kart/Util/DebugFlags")
 
 local InputGather = {}
 
@@ -65,15 +66,15 @@ function InputGather.isLookBehindHeld(): boolean
 end
 
 function InputGather.startListening()
-	print("[KartDebug] InputGather.startListening() -- key listener attached")
 	UserInputService.InputBegan:Connect(function(input, gpe)
 		local kc = input.KeyCode
-		-- Log debug-toggle keys BEFORE the gpe early-return so we can see when
-		-- Roblox silently drops them (chat focused, another UI swallowed it).
-		if kc == Enum.KeyCode.P
-			or kc == Enum.KeyCode.F7
-			or kc == Enum.KeyCode.X
-			or kc == Enum.KeyCode.F2
+		-- Debug-toggle keys are traced BEFORE the gpe early-return, so `workspace.Kart_INPUT_LOG`
+		-- shows when Roblox silently drops one (chat focused, another UI swallowed it).
+		if DebugFlags.read("INPUT_LOG")
+			and (kc == Enum.KeyCode.P
+				or kc == Enum.KeyCode.F7
+				or kc == Enum.KeyCode.X
+				or kc == Enum.KeyCode.F2)
 		then
 			print(string.format("[KartDebug] InputBegan kc=%s gpe=%s",
 				tostring(kc), tostring(gpe)))

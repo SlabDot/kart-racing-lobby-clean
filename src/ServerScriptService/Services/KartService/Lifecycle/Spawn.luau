@@ -28,6 +28,7 @@ local KartValidator = require(Kart:WaitForChild("Util"):WaitForChild("KartValida
 local Types = require(Kart:WaitForChild("Types"))
 local MatchScene = require(Shared:WaitForChild("MatchScene"))
 local KartRegistry = require(script.Parent.Parent:WaitForChild("Registry"))
+local PlayerReset = require(script:FindFirstAncestor("Services").Import)("PlayerReset")
 
 local DEFAULT_KART_ID = "Default"
 local PROFILE_WAIT_TIMEOUT = 10
@@ -77,9 +78,13 @@ function Lifecycle.new(ctx: Context)
 	end
 
 	local function releaseSpawn(spawnPart: BasePart?)
-		if spawnPart and spawnPart.Parent then
-			spawnPart:SetAttribute("Busy", false)
-		end
+		local part = spawnPart
+		if not part then return end
+		-- Deliberately not gated on spawnPart.Parent: a map unloading between claim and release left the
+		-- pad stuck Busy, and map instances are re-parented rather than rebuilt, so it came back unusable.
+		pcall(function()
+			part:SetAttribute("Busy", false)
+		end)
 	end
 
 	-- Build a kart from a template. Caller owns parenting + ownership setup.
@@ -312,18 +317,40 @@ function Lifecycle.new(ctx: Context)
 	end
 	self.rebuildServerCastFilters = rebuildServerCastFilters
 
-	local function refreshAllServerCastFilters(except: KartInstanceLike?)
-		for _, other in ctx.karts do
-			if other ~= except then rebuildServerCastFilters(other) end
-		end
-		for other in botInsts do
-			if other ~= except then rebuildServerCastFilters(other) end
-		end
+	-- Coalesced to end-of-cycle: a 12-kart grid would otherwise rebuild every kart's params once per
+	-- spawn. Safe to defer because every spawn/despawn path here resumes off a wait or a signal, so the
+	-- flush lands before Heartbeat -- where BotDriver's sim is the only reader of these on the server
+	-- (player karts rebuild their own eagerly at unstuck/respawn time).
+	local refreshQueued = false
+	local function refreshAllServerCastFilters()
+		if refreshQueued then return end
+		refreshQueued = true
+		task.defer(function()
+			refreshQueued = false
+			for _, other in ctx.karts do
+				rebuildServerCastFilters(other)
+			end
+			for other in botInsts do
+				rebuildServerCastFilters(other)
+			end
+		end)
 	end
 
 	local function destroyKart(player: Player)
 		local inst = ctx.karts[player]
-		if not inst then return end
+		if not inst then
+			-- No kart to destroy, but the reset still has work: Giant/Mini scale and cloak fade live on
+			-- the RIDER, and the character outlives every kart. DespawnFor used to reset unconditionally
+			-- before this moved in here, and match teardown despawns players who may already be kartless.
+			PlayerReset.apply(player, nil)
+			return
+		end
+		-- Clear ability state while the kart still exists: nothing else runs the Effects onClear
+		-- hooks, and the rider's Giant/Mini scale + cloak fade outlive the model entirely (the
+		-- character is never respawned in normal play). Every spawn path funnels through here and
+		-- spawnKart, so this is the one place that covers lobby returns, training, grid spawns,
+		-- mid-race respawns and live kart swaps alike.
+		PlayerReset.apply(player, inst.kartModel)
 		ctx.karts[player] = nil
 		KartRegistry.unregister(inst)
 		-- Restore the humanoid mount zeroed so the player can walk once the kart is
@@ -340,7 +367,7 @@ function Lifecycle.new(ctx: Context)
 		if inst.kartModel and inst.kartModel.Parent then
 			inst.kartModel:Destroy()
 		end
-		refreshAllServerCastFilters(nil)
+		refreshAllServerCastFilters()
 	end
 	self.destroyKart = destroyKart
 
@@ -384,7 +411,10 @@ function Lifecycle.new(ctx: Context)
 			return
 		end
 		local character = player.Character
-		if not character then return end
+		if not character then
+			warn(string.format("[Lifecycle] %s has no character at spawn — no kart, stays where they are", player.Name))
+			return
+		end
 		local hrp = character:FindFirstChild("HumanoidRootPart") :: BasePart?
 		if not hrp then
 			warn(string.format("[Lifecycle] %s has no HumanoidRootPart at spawn", player.Name))
@@ -403,12 +433,20 @@ function Lifecycle.new(ctx: Context)
 			if spawnPart then
 				spawnCFrame = spawnPart.CFrame
 			elseif not ctx.spawnsFolder then
+				-- World origin. Harmless in a place whose lobby sits near 0,0,0 — but a mid-match respawn
+				-- with no floor override lands here, ~100k studs from the arena, which reads to the player
+				-- as falling into the void. Loud, because nothing downstream can tell this from a real spawn.
+				warn(string.format("[Lifecycle] %s spawning at WORLD ORIGIN (no spawns folder, no floor override) — if this is mid-match, that is the void", player.Name))
 				spawnCFrame = CFrame.new(0, 5, 0)
 			else
 				warn(string.format("[Lifecycle] No free spawn for %s", player.Name))
 				return
 			end
 		end
+
+		-- Past every bail-out, so a failed spawn doesn't reset a kart the player still has. A fresh
+		-- kart starts clean; the rider's carried-over scale/cloak is what this actually clears.
+		PlayerReset.apply(player, nil)
 
 		-- Cosmetic MODEL skin: swap the displayed model to the player's equipped skin for this kart.
 		local modelName: string? = nil
@@ -477,7 +515,7 @@ function Lifecycle.new(ctx: Context)
 		ctx.karts[player] = inst
 		KartRegistry.register(inst)
 		rebuildServerCastFilters(inst)
-		refreshAllServerCastFilters(inst)
+		refreshAllServerCastFilters()
 
 		if inst.seatPart and inst.player.Character then
 			ctx.DriverMount.mount(inst.seatPart, inst.player.Character)
@@ -543,7 +581,7 @@ function Lifecycle.new(ctx: Context)
 		botInsts[inst] = true
 		KartRegistry.register(inst)
 		rebuildServerCastFilters(inst)
-		refreshAllServerCastFilters(inst)
+		refreshAllServerCastFilters()
 		return inst
 	end
 	self.spawnBotKart = spawnBotKart

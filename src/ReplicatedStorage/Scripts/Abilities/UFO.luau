@@ -63,6 +63,11 @@ local CONFIG = {
 	-- Fraction of the authored beams' reach to hover at. Under 1 the beams overshoot THROUGH the kart
 	-- (they're fixed-length) — that still reads as a light column, and it keeps the saucer in frame.
 	PreviewHoverScale = 0.7,
+	-- Garage SHOWPIECE: hovers this far over the kart's roof and turns at this share of the look's
+	-- own SpinRad. The cast's 120 deg/s is a saucer arriving; a ship merely parked overhead while you
+	-- browse wants to look patient, not frantic.
+	ShowpieceHover = 4.5,
+	ShowpieceSpinFrac = 0.3,
 
 	-- DRIFT-cast (cast while drifting, like Nitro's drift-nitro): instead of a saucer per kart, ONE
 	-- mothership looms high over the pack and beams up EVERYONE in a far wider radius — higher, longer.
@@ -103,6 +108,11 @@ type Look = {
 	HoverScale: number, -- lifts above the authored beam reach; >1 leaves the beam short of the target
 	SpinRad: number, -- yaw rate, rad/s
 	ExitFlyOff: boolean, -- leave banked-and-blasting sideways instead of rising straight up and fading
+	-- Garage SHOWPIECE width, as a multiple of the kart's own footprint. Sized off the kart rather
+	-- than off PreviewScale because the hulls differ wildly (stock 50 studs, Mothership 75) and the
+	-- podium lens frames one kart — scaling the authored widths straight through put the Mothership
+	-- wider than the whole frame. A bigger multiple is how a bigger ship still reads as bigger.
+	ShowpieceWidth: number,
 }
 
 local DEFAULT_LOOK: Look = {
@@ -121,6 +131,7 @@ local DEFAULT_LOOK: Look = {
 	HoverScale = 1,
 	SpinRad = CONFIG.SpinRad,
 	ExitFlyOff = false,
+	ShowpieceWidth = 1.1,
 }
 
 local SKIN_LOOKS: { [string]: { [string]: any } } = {
@@ -147,6 +158,7 @@ local SKIN_LOOKS: { [string]: { [string]: any } } = {
 		SpinRad = math.rad(38), -- a hull this size reads wrong spinning at the stock 120°/s
 		-- A hull this size rising straight up read as an elevator. It leaves like a ship instead.
 		ExitFlyOff = true,
+		ShowpieceWidth = 1.7, -- still clearly the big one, without eating the frame
 	},
 }
 
@@ -286,6 +298,41 @@ local function poseSaucer(model: Model, pos: Vector3, spin: number, upright: boo
 	if dome then
 		dome.CFrame = base * CFrame.new(0, lk.SaucerDiameter * 0.18, 0)
 	end
+end
+
+-- Garage SHOWPIECE: the saucer parked over the kart while the ability is merely selected. Sized to
+-- the kart (see Look.ShowpieceWidth) rather than to the authored hull, hovering just clear of the
+-- roof, turning slowly. Skin-aware: Mothership brings its own hull and its own width multiple.
+-- Posed each frame from the kart's own bounding box, so it tracks the turntable without orbiting it.
+-- The caller owns the lifetime; the loop ends by itself once the model is destroyed.
+local function showpieceSaucer(kart: Model): Model?
+	local skinId = Karts.getSkin(kart, "UFO")
+	local lk = lookFor(skinId)
+	local authored = loadAuthoredSaucer(1, skinId, lk)
+	local saucer: Model = authored or (buildSaucer(lk))
+
+	local _, ksize = kart:GetBoundingBox()
+	local kartWidth = math.max(ksize.X, ksize.Z)
+	local ext = saucer:GetExtentsSize()
+	local hullWidth = math.max(ext.X, ext.Z)
+	if hullWidth > 1e-3 then
+		saucer:ScaleTo(saucer:GetScale() * ((kartWidth * lk.ShowpieceWidth) / hullWidth))
+	end
+	saucer.Parent = MatchScene.localVfxParent()
+
+	local spinRate = lk.SpinRad * CONFIG.ShowpieceSpinFrac
+	task.spawn(function()
+		local spin = 0
+		while saucer.Parent and kart.Parent do
+			local dt = RunService.Heartbeat:Wait()
+			spin += spinRate * dt
+			local kcf, size = kart:GetBoundingBox()
+			local top = kcf.Position.Y + size.Y * 0.5
+			local hover = top + CONFIG.ShowpieceHover + saucer:GetExtentsSize().Y * 0.5
+			poseSaucer(saucer, Vector3.new(kcf.Position.X, hover, kcf.Position.Z), spin, authored ~= nil, lk)
+		end
+	end)
+	return saucer
 end
 
 local function easeOutBack(t: number): number
@@ -622,6 +669,14 @@ return {
 	Description = "Call down a saucer that beams up nearby enemies — they float helpless with no traction for a few seconds. Cast while drifting for a MOTHERSHIP that abducts the whole pack.",
 	Cooldown = CONFIG.Cooldown,
 	Config = CONFIG,
+
+	-- Selecting the ability parks the saucer overhead, slowly turning, before anything is played.
+	-- Mothership swaps the hull AND its width multiple, so the skin reads at a glance.
+	ShowPiece = {
+		build = function(kart: Model): Instance?
+			return showpieceSaucer(kart)
+		end,
+	},
 
 	-- Castable even with nobody near: the lock may come back empty, and a target-less cast summons a
 	-- single loitering saucer (see OnActivated). We still stamp whatever IS in range so each of them

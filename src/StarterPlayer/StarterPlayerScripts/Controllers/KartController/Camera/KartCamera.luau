@@ -28,9 +28,11 @@ local MathUtil = require(Kart:WaitForChild("Util"):WaitForChild("MathUtil"))
 local CameraFreeLook = require(script.Parent:WaitForChild("CameraFreeLook"))
 local Import = require(script:FindFirstAncestor("Controllers").Shared.Import)
 local InputGather = Import("InputGather")
+local CameraKit = Import("CameraKit")
 
 local KartCamera = {}
 
+local CAM_OWNER = "KartCamera"
 local LOG_CAMERA = false
 local alpha = MathUtil.expAlpha
 
@@ -52,10 +54,10 @@ end
 -- Feel constants. Low seat, tight yaw lock, drift swings the camera to the
 -- outside, steering peeks into the corner, speed + boost open the lens.
 local TUNE = table.freeze({
-	-- Trail distance: idle -> top (top is slightly closer so the kart fills more
-	-- frame at speed), plus additive bonuses for boost / ability-float / spectacle / giant.
-	IDLE_DIST = 12,
-	TOP_DIST = 13,
+	-- Trail distance: idle -> top (the rig drops back at speed so the kart sits deeper in
+	-- an already-widened lens), plus additive bonuses for boost / ability-float / spectacle / giant.
+	IDLE_DIST = 12.5,
+	TOP_DIST = 14,
 	BOOST_DIST_BONUS = 3,
 	FOLLOW_AIR_DIST_BONUS = 8,
 	FOLLOW_AIR_HEIGHT_BONUS = 4,
@@ -65,11 +67,15 @@ local TUNE = table.freeze({
 	GIANT_HEIGHT_BONUS = 13,
 	GIANT_FOV_BONUS = 6,
 
-	-- Height drops a little at speed while SPEED_LOOK_DOWN angles the view down the
-	-- road, keeping near-field ground motion in frame.
-	IDLE_HEIGHT = 7.5,
-	TOP_HEIGHT = 6.5,
-	SPEED_LOOK_DOWN = 3.0,
+	-- Ground rush is the strongest speed cue and scales with 1/height, so the rig drops
+	-- hard at speed while SPEED_LOOK_DOWN angles the view down the road, keeping
+	-- near-field ground motion in frame.
+	IDLE_HEIGHT = 6.75,
+	TOP_HEIGHT = 5.0,
+	SPEED_LOOK_DOWN = 4.5,
+	-- Floor over the measured roof line: the speed drop is unscaled, so an unusually tall or
+	-- squat model could otherwise sink the lens into its own bodywork.
+	MIN_HEIGHT_OVER_KART = 1.2,
 
 	LOOK_AHEAD = 12,
 	LOOK_DOWN_OFFSET = 0.5,
@@ -91,14 +97,27 @@ local TUNE = table.freeze({
 
 	-- FOV: the main "feels fast" lever. Opens with speed up to the surge ceiling,
 	-- with a separate additive boost spike on top.
-	IDLE_FOV = 70,
-	TOP_FOV = 92,
-	BOOST_FOV_PEAK = 14,
-	SPEED_FEEL_CEILING = 1.2, -- framing normalizes to this * BaseTopSpeed
+	-- Contrast is what sells it, not absolute width: a narrower resting lens makes the same
+	-- top-end read faster. MAX_FOV caps the whole stack (speed + boost + punch + warp + the
+	-- player's own offset), which can otherwise compose past Roblox's silent 120 ceiling and
+	-- lose the top of the range unpredictably.
+	IDLE_FOV = 66,
+	TOP_FOV = 104,
+	MAX_FOV = 118,
+	BOOST_FOV_PEAK = 18,
+	SPEED_FEEL_CEILING = 1.2, -- relative term normalizes to this * BaseTopSpeed
+
+	-- A purely relative norm frames a 92-top-speed kart exactly like a 138 one, so raw
+	-- velocity never reads on screen. Blend in an absolute term against a fixed roster
+	-- reference: slow karts stay honestly slower, fast ones keep pushing past their own
+	-- ceiling. The exponent lifts the mid-range that cruising actually lives in.
+	ABS_SPEED_REF = 150,
+	ABS_SPEED_WEIGHT = 0.45,
+	SPEED_NORM_EXP = 1.25,
 
 	-- Elastic throttle-pull: while gaining speed the lens opens and the camera eases
 	-- back, settling at cruise. Driven by (speed - laggedSpeed), so no per-frame spikes.
-	ACCEL_FOV_BONUS = 11,
+	ACCEL_FOV_BONUS = 14,
 	ACCEL_DIST_BONUS = 4.0,
 	ACCEL_REF = 9, -- speed-vs-lag gap (studs/s) that maps to a full punch
 	ACCEL_LAG_TAU = 0.3,
@@ -133,7 +152,7 @@ local TUNE = table.freeze({
 	STEER_TAU = 0.16,
 	DIST_TAU = 0.18,
 	HEIGHT_TAU = 0.16,
-	FOV_TAU = 0.18,
+	FOV_TAU = 0.14,
 	BOOST_FOV_ATTACK_TAU = 0.06,
 	BOOST_FOV_DECAY_TAU = 0.30,
 	AIR_Y_TAU = 0.50,
@@ -168,7 +187,6 @@ local statsRef: KartConfigs.Stats? = nil
 -- three recursive FindFirstChild scans of the model every render step. nil -> fall back to PrimaryPart.
 local focusAttachment: Attachment? = nil
 local respawnConn: RBXScriptConnection? = nil
-local savedCameraType: Enum.CameraType? = nil
 local freeLook: CameraFreeLook.Handle? = nil
 local bound = false
 local revertToken = 0 -- guards stop()'s deferred camera-type revert against a switch handover
@@ -276,6 +294,10 @@ end
 local function step(dt: number)
 	dt = math.max(0, dt)
 	if matchHold then return end -- the pre-race match view owns the camera; don't fight it
+	-- Park while something else holds the camera (garage, spectate). We render at Camera priority, so
+	-- without this we'd overwrite their CFrame every frame and their view would never appear. Staying
+	-- bound (rather than being torn down) means we simply resume when their claim lifts.
+	if not CameraKit.isTop(CAM_OWNER) then return end
 	local s = stateRef
 	local m = kartModel
 	local stats = statsRef
@@ -293,10 +315,13 @@ local function step(dt: number)
 	lastPos = pos
 	lastAnchor = pos
 
-	-- Speed fraction (against the surge ceiling, ^1.5 so the swing lives at the
-	-- high end) drives distance / height / FOV.
+	-- Speed fraction driving distance / height / FOV: the kart's own surge ceiling blended
+	-- with an absolute roster reference, so raw velocity reads on screen too.
 	local speed = math.abs(s.velocity)
-	local speedNorm = math.clamp(speed / (stats.BaseTopSpeed * TUNE.SPEED_FEEL_CEILING), 0, 1) ^ 1.5
+	local relNorm = math.clamp(speed / (stats.BaseTopSpeed * TUNE.SPEED_FEEL_CEILING), 0, 1)
+	local absNorm = math.clamp(speed / TUNE.ABS_SPEED_REF, 0, 1)
+	local speedNorm = (relNorm * (1 - TUNE.ABS_SPEED_WEIGHT) + absNorm * TUNE.ABS_SPEED_WEIGHT)
+		^ TUNE.SPEED_NORM_EXP
 
 	-- Elastic acceleration punch: gap between speed and its lagged average.
 	Sm.speedLag += (speed - Sm.speedLag) * alpha(dt, TUNE.ACCEL_LAG_TAU)
@@ -322,12 +347,12 @@ local function step(dt: number)
 	upTarget = if upTarget.Magnitude > 1e-3 then upTarget.Unit else Vector3.yAxis
 
 	-- Distance / height / FOV targets with their additive situational bonuses.
-	local distTarget = TUNE.IDLE_DIST + (TUNE.TOP_DIST - TUNE.IDLE_DIST) * speedNorm
+	local distTarget = TUNE.IDLE_DIST
 		+ (if boosting then TUNE.BOOST_DIST_BONUS else 0)
 		+ (if followAir then TUNE.FOLLOW_AIR_DIST_BONUS else 0)
 		+ (if spectacle then TUNE.SPECTACLE_DIST_BONUS else 0)
 		+ (if giant then TUNE.GIANT_DIST_BONUS else 0)
-	local heightTarget = TUNE.IDLE_HEIGHT + (TUNE.TOP_HEIGHT - TUNE.IDLE_HEIGHT) * speedNorm
+	local heightTarget = TUNE.IDLE_HEIGHT
 		+ (if followAir then TUNE.FOLLOW_AIR_HEIGHT_BONUS else 0)
 		+ (if spectacle then TUNE.SPECTACLE_HEIGHT_BONUS else 0)
 		+ (if giant then TUNE.GIANT_HEIGHT_BONUS else 0)
@@ -344,6 +369,16 @@ local function step(dt: number)
 	local lookAhead = stats.KartHalfLength + (TUNE.LOOK_AHEAD - TUNE.REF_HALF_LENGTH) * sizeMul
 	distTarget = stats.KartHalfLength + (distTarget - TUNE.REF_HALF_LENGTH) * sizeMul
 	heightTarget = stats.KartHalfHeight + (heightTarget - TUNE.REF_HALF_HEIGHT) * sizeMul
+
+	-- The speed swing lands after the size reframe and is deliberately unscaled. sizeMul's job
+	-- is framing the kart; letting it stretch the swing too made the speed read itself a
+	-- function of model size — a truck drifted 35% further back at top speed than a go-kart.
+	-- Same studs of drop and drift-back for every kart, so speed feels like speed.
+	distTarget += (TUNE.TOP_DIST - TUNE.IDLE_DIST) * speedNorm
+	heightTarget = math.max(
+		heightTarget + (TUNE.TOP_HEIGHT - TUNE.IDLE_HEIGHT) * speedNorm,
+		stats.KartHalfHeight + TUNE.MIN_HEIGHT_OVER_KART
+	)
 
 	local steerIn = liveSteer()
 
@@ -468,9 +503,12 @@ local function step(dt: number)
 	-- Additive FOV warp fed by BlackHole (spaghettification): widens the view as the
 	-- kart is pulled into a hole. 0 / absent when no hole is acting on this kart.
 	local warpFov = if kartModel then kartModel:GetAttribute("BlackHoleWarpFov") else nil
-	local targetFov = Sm.fov + Sm.boostFov + Sm.accelPunch * TUNE.ACCEL_FOV_BONUS
-		+ (if typeof(warpFov) == "number" then warpFov else 0)
-		+ userFovOffset
+	local targetFov = math.clamp(
+		Sm.fov + Sm.boostFov + Sm.accelPunch * TUNE.ACCEL_FOV_BONUS
+			+ (if typeof(warpFov) == "number" then warpFov else 0)
+			+ userFovOffset,
+		1, TUNE.MAX_FOV
+	)
 
 	-- Cinematic intro swoop: on the first frame after the match view hands off, grab the pose it left the
 	-- camera at, then ease the whole CFrame + FOV to the (static, parked-kart) chase target over INTRO_DUR.
@@ -534,9 +572,6 @@ function KartCamera.start(model: Model, state: Types.KartState, stats: KartConfi
 
 	local cam = Workspace.CurrentCamera
 	if cam then
-		if savedCameraType == nil then -- don't clobber the real saved type across a handover (it's already Scriptable)
-			savedCameraType = cam.CameraType
-		end
 		cam.CameraType = Enum.CameraType.Scriptable
 	end
 
@@ -548,12 +583,14 @@ function KartCamera.start(model: Model, state: Types.KartState, stats: KartConfi
 
 	RunService:BindToRenderStep(BIND_NAME, Enum.RenderPriority.Camera.Value, step)
 	bound = true
+	CameraKit.claim(CAM_OWNER, CameraKit.Scope.Global, CameraKit.Priority.Background)
 end
 
 function KartCamera.stop()
 	if bound then
 		RunService:UnbindFromRenderStep(BIND_NAME)
 		bound = false
+		CameraKit.unclaim(CAM_OWNER) -- a kart SWITCH re-claims inside the grace window
 	end
 	if freeLook then
 		freeLook.detach()
@@ -570,25 +607,16 @@ function KartCamera.stop()
 	-- just holds its last pose, then eases. Only a real teardown (no start() follows) actually reverts.
 	revertToken += 1
 	local myToken = revertToken
-	local savedType = savedCameraType or Enum.CameraType.Custom
-	local leftCF = Workspace.CurrentCamera and Workspace.CurrentCamera.CFrame
 	task.delay(0.2, function()
 		if myToken ~= revertToken or bound then
 			return -- a start() handover superseded this stop
 		end
-		local cam = Workspace.CurrentCamera
-		-- If someone else moved the camera in the meantime (e.g. the garage's CameraKit takes over on
-		-- suspendOwn), don't yank it back to the default — they own it now.
-		if cam and leftCF and cam.CFrame ~= leftCF then
-			return
+		-- If another system claimed the camera in the meantime (garage, spectate), it owns it now —
+		-- don't yank it back. This used to compare CFrames as a proxy for "someone else took it",
+		-- which missed any owner that hadn't moved the camera yet and left it stranded.
+		if not CameraKit.isOwned() then
+			CameraKit.release()
 		end
-		if cam then
-			cam.CameraType = savedType
-			local lp = Players.LocalPlayer
-			local char = lp and lp.Character
-			cam.CameraSubject = char and char:FindFirstChildOfClass("Humanoid")
-		end
-		savedCameraType = nil
 		kartModel = nil
 		stateRef = nil
 		statsRef = nil

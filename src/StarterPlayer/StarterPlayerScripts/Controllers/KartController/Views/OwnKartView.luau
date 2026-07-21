@@ -43,6 +43,7 @@ local InputGather = Import("InputGather")
 local DebugHUD = Import("DebugHUD")
 local WheelAnimator = Import("WheelAnimator")
 local DriverAnimator = Import("DriverAnimator")
+local DriverGripIK = Import("DriverGripIK")
 local AbilityClient = Import("AbilityClient")
 local Karts = Import("Scripts/Abilities/Util/Karts")
 local Effects = Import("Scripts/Abilities/Util/Effects")
@@ -103,9 +104,6 @@ export type Handle = {
 
 local OwnKartView = {}
 
--- Build marker: proves which version of this file Studio actually loaded.
-print("[OwnKartView] BUILD: collision-fx-fix-v2 loaded")
-
 function OwnKartView.attach(kartModel: Model, kartId: string): Handle
 	nextHandleId = nextHandleId + 1
 	local poseBindName = "KartOwnRender_" .. nextHandleId
@@ -132,8 +130,10 @@ function OwnKartView.attach(kartModel: Model, kartId: string): Handle
 	local templateModel = KartSkinConfig.findTemplate(ReplicatedStorage.KartTemplates, kartModel.Name)
 		or KartSkinConfig.findTemplate(ReplicatedStorage.KartTemplates, kartId)
 	local stats = KartConfigs.resolveForModel(kartId, templateModel or kartModel)
-	print(string.format("[OwnKartView] RIDE-HEIGHT kartId=%s modelName=%s template=%s RestingYOffset=%.3f",
-		kartId, kartModel.Name, templateModel and templateModel.Name or "nil(live model)", stats.RestingYOffset))
+	if DebugFlags.read("RIDE_LOG") then
+		print(string.format("[OwnKartView] RIDE-HEIGHT kartId=%s modelName=%s template=%s RestingYOffset=%.3f",
+			kartId, kartModel.Name, templateModel and templateModel.Name or "nil(live model)", stats.RestingYOffset))
+	end
 	local state = Tick.initialState(rootPart.CFrame, 0)
 	state.debugOwn = true -- gates sim debug logs to just this (own) kart, not bots/remotes
 
@@ -473,6 +473,8 @@ function OwnKartView.attach(kartModel: Model, kartId: string): Handle
 	local wheelHandle = WheelAnimator.attach(kartModel, state, getInput, stats)
 	-- Player (R15 driver) sit/steer/brake animation, run locally; replicates to peers.
 	local driverAnimHandle = DriverAnimator.attach(kartModel, state, getInput, kartId)
+	-- Hands onto the bars, after the animator so the IK overrides the canned arm pose.
+	local gripIkHandle = DriverGripIK.attach(kartModel)
 	-- ChassisTilt is the single Body writer: the pose bind below only updates
 	-- renderBasePose (untilted target) and ChassisTilt writes base*tilt once/frame, so the
 	-- welded kart assembly moves once instead of twice (was PivotTo here + PivotTo there).
@@ -498,6 +500,7 @@ function OwnKartView.attach(kartModel: Model, kartId: string): Handle
 	KartCamera.start(kartModel, state, stats)
 	viewTrove:Add(function() wheelHandle.detach() end)
 	viewTrove:Add(function() driverAnimHandle.detach() end)
+	viewTrove:Add(function() gripIkHandle.detach() end)
 	viewTrove:Add(function() tiltHandle.detach() end)
 	viewTrove:Add(function() fxHandle.detach() end)
 	viewTrove:Add(function() nitroHandle.detach() end)
@@ -583,7 +586,6 @@ function OwnKartView.attach(kartModel: Model, kartId: string): Handle
 		w.C0 = CFrame.new(sideOffset)
 		w.Parent = p
 		table.insert(tiltRods, p)
-		print("[KartDebug] Tilt rod created — horizontal bar along kart forward, tips with chassis pitch.")
 	end
 	local function destroyTiltRods()
 		for _, p in tiltRods do p:Destroy() end

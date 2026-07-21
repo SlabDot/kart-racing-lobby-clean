@@ -18,6 +18,9 @@ local MatchLayer = {}
 
 MatchLayer.KART_ATTR = "MatchId"
 MatchLayer.VIEW_ATTR = "ViewMatchId"
+-- UserId of the racer a spectator's camera is on (0 = none). Cycling targets stays inside one
+-- layer, so VIEW_ATTR alone can't tell MatchStreaming where to point ReplicationFocus.
+MatchLayer.VIEW_KART_ATTR = "ViewKartOwner"
 
 local function attr(inst: Instance, name: string): string
 	local v = inst:GetAttribute(name)
