@@ -259,7 +259,14 @@ end
 -- covers `Icon`, so the Button gets the hover and the Icon gets the motion). Overrides motionTarget.
 -- opts.lift: on hover, also slide the target UP by this many px (springs back on leave) — a subtle
 -- rise on top of the scale, e.g. inventory slots lifting when pointed at.
-function UIAnim.bindButton(button: GuiButton, opts: { hover: number?, press: number?, target: GuiObject?, lift: number? }?): () -> ()
+-- opts.wobble: tilt the target by this many degrees while pressed, springing back through zero on
+-- release — a physical "poke" bounce on top of the scale.
+-- opts.lights: authored glow/sheen nodes that sit a touch dim at rest and flare to their authored
+-- transparency while pointed at / pressed (so mobile taps and mouse hover both light the card up).
+-- opts.card: a background node (e.g. the button's card) that scales up on hover and depresses on
+-- press alongside the target — the whole button reacts, not only the icon.
+-- opts.spin: a decorative background node that rotates slowly while hovered, then unwinds home.
+function UIAnim.bindButton(button: GuiButton, opts: { hover: number?, press: number?, target: GuiObject?, lift: number?, wobble: number?, lights: { GuiObject }?, card: GuiObject?, spin: GuiObject? }?): () -> ()
 	opts = opts or {}
 	-- Authored buttons sometimes ship with Active=false, which silently blocks Activated (the press
 	-- feedback still fires via InputBegan, so it looks responsive but does nothing). Anything we bind
@@ -270,6 +277,7 @@ function UIAnim.bindButton(button: GuiButton, opts: { hover: number?, press: num
 	local motion = opts.target or motionTarget(button)
 	local scale = ensureScale(motion)
 	local held = false
+	local hovered = false -- pointer is over the button (mouse only; touch has no true hover)
 
 	-- Captured at bind time (not homeOf, which riseIn/sinkOut also drive) so a lifted slot always
 	-- springs back to exactly where it was authored.
@@ -286,21 +294,102 @@ function UIAnim.bindButton(button: GuiButton, opts: { hover: number?, press: num
 		end
 	end
 
+	-- Tilt captured at bind time so a bounce always resolves back to the authored angle, not 0.
+	local wobble = opts.wobble
+	local rotHome = if wobble then motion.Rotation else nil
+	local function springRot(deg: number)
+		if not (wobble and rotHome) then return end
+		if reduced then
+			spr.stop(motion, "Rotation")
+			motion.Rotation = deg
+		else
+			spr.target(motion, POP[1], POP[2], { Rotation = deg })
+		end
+	end
+
+	-- Lights flare an authored glow/sheen. The designer's transparency is the BRIGHT peak; at rest we
+	-- park each a little dimmer (+LIGHT_DIM) so hover/press has somewhere to travel — a node shipped
+	-- fully opaque can't get any brighter, so without this the reveal is a silent no-op. Dimmed on bind.
+	type Light = { inst: GuiObject, prop: string, bright: number, dim: number }
+	local lights: { Light } = {}
+	for _, node in opts.lights or {} do
+		local prop = if node:IsA("ImageLabel") or node:IsA("ImageButton") then "ImageTransparency" else "BackgroundTransparency"
+		local bright = (node :: any)[prop] :: number
+		local dim = math.min(1, bright + 0.45)
+		table.insert(lights, { inst = node, prop = prop, bright = bright, dim = dim })
+		;(node :: any)[prop] = dim
+	end
+	local function springLights(on: boolean)
+		for _, l in lights do
+			local target = if on then l.bright else l.dim
+			if reduced then
+				spr.stop(l.inst, l.prop)
+				;(l.inst :: any)[l.prop] = target
+			else
+				spr.target(l.inst, SOFT[1], 8, { [l.prop] = target })
+			end
+		end
+	end
+
+	-- Card: the button's background reacts on its own UIScale — swells on hover, depresses on press.
+	local card = opts.card
+	local cardScale = if card then ensureScale(card) else nil
+	local function springCard(mult: number)
+		if cardScale then springScale(cardScale, mult, SNAP) end
+	end
+
+	-- Spin: an ambient slow rotation of a decorative background node while hovered (PC only — touch
+	-- has no hover). On leave it unwinds to home along the shortest path rather than reeling back
+	-- through every accumulated turn.
+	local spin = opts.spin
+	local spinHome = if spin then spin.Rotation else nil
+	local spinConn: RBXScriptConnection? = nil
+	local function startSpin()
+		if not spin or spinConn or reduced then return end
+		spinConn = RunService.RenderStepped:Connect(function(dt)
+			spin.Rotation += 36 * dt
+		end)
+	end
+	local function stopSpin()
+		if spinConn then
+			spinConn:Disconnect()
+			spinConn = nil
+		end
+		if spin and spinHome then
+			local wound = (spin.Rotation - spinHome) % 360
+			if wound > 180 then wound -= 360 end
+			spin.Rotation = spinHome + wound
+			spr.target(spin, SETTLE[1], SETTLE[2], { Rotation = spinHome })
+		end
+	end
+
 	local conns: { RBXScriptConnection } = {}
 	table.insert(conns, button.MouseEnter:Connect(function()
+		hovered = true
 		if not held then springScale(scale, hover, SNAP) end
 		springLift(true)
+		springLights(true)
+		springCard(1.05)
+		startSpin()
 	end))
 	table.insert(conns, button.MouseLeave:Connect(function()
+		hovered = false
 		held = false
 		springScale(scale, 1, SNAP)
 		springLift(false)
+		springRot(rotHome or 0)
+		springLights(false)
+		springCard(1)
+		stopSpin()
 	end))
 	table.insert(conns, button.InputBegan:Connect(function(input)
 		if input.UserInputType == Enum.UserInputType.MouseButton1
 			or input.UserInputType == Enum.UserInputType.Touch then
 			held = true
 			springScale(scale, press, SNAP)
+			springRot((rotHome or 0) + (wobble or 0))
+			springLights(true) -- touch has no MouseEnter, so light up on the press itself
+			springCard(0.95)
 		end
 	end))
 	table.insert(conns, button.InputEnded:Connect(function(input)
@@ -308,7 +397,10 @@ function UIAnim.bindButton(button: GuiButton, opts: { hover: number?, press: num
 			or input.UserInputType == Enum.UserInputType.Touch then
 			if held then
 				held = false
-				springScale(scale, hover, POP) -- release with a little pop
+				springScale(scale, if hovered then hover else 1, POP) -- release with a little pop
+				springRot(rotHome or 0) -- untilt through zero → bounce
+				springCard(if hovered then 1.05 else 1)
+				if not hovered then springLights(false) end -- mouse stays lit; a lifted finger dims
 			end
 		end
 	end))
@@ -316,8 +408,13 @@ function UIAnim.bindButton(button: GuiButton, opts: { hover: number?, press: num
 	return function()
 		for _, c in conns do c:Disconnect() end
 		table.clear(conns)
+		if spinConn then spinConn:Disconnect() end
 		spr.stop(scale, "Scale")
 		if lift then spr.stop(motion, "Position") end
+		if wobble then spr.stop(motion, "Rotation") end
+		if cardScale then spr.stop(cardScale, "Scale") end
+		if spin then spr.stop(spin, "Rotation") end
+		for _, l in lights do spr.stop(l.inst, l.prop) end
 	end
 end
 
@@ -416,6 +513,28 @@ function UIAnim.fade(group: CanvasGroup, alpha: number, snappy: boolean?, onDone
 				onDone()
 			end
 		end)
+	end
+end
+
+-- Stagger a list of sibling nodes into view: each starts shrunk and springs to rest a beat after the
+-- one before. For list rows under a UIListLayout (quest rows, inventory slots) whose Position the
+-- layout owns — the panel's own entrance fades them in; this adds a per-row pop on top. Every node is
+-- shrunk up front (same frame the call runs) so nothing snaps small mid-open before its turn. Honors
+-- reduced motion by dropping straight to rest with no stagger.
+function UIAnim.staggerIn(nodes: { GuiObject }, gap: number?)
+	local g = gap or 0.05
+	for i, node in nodes do
+		local scale = ensureScale(node)
+		if reduced then
+			setScaleNow(scale, 1)
+		else
+			setScaleNow(scale, POP_SCALE)
+			task.delay(g * (i - 1), function()
+				if node.Parent then
+					springScale(scale, 1, POP)
+				end
+			end)
+		end
 	end
 end
 

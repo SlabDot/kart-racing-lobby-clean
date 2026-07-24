@@ -129,16 +129,22 @@ function PodiumShowcase.build(results: { any }, kartFolder: Folder?, gameLogic: 
 	end
 
 	local kartOf = kartsByOwner(kartFolder)
+	-- Only kart-bearing entries take a spot. A winner who disconnected mid-race (payout skips them) or
+	-- whose grid spawn failed still reaches `podium`, and present() would skip it -- leaving an empty
+	-- riser in the middle of the formation while hideNonWinners has dimmed everyone else.
 	local placements = {}
-	for i, e in podium do
-		local spot = spots[i]
-		table.insert(placements, {
-			entry = e,
-			kart = kartOf[tonumber(e.userId) or 0],
-			pos = spot.Position + Vector3.new(0, KART_REST, 0),
-			dir = spot.CFrame.LookVector,
-			rank = i,
-		})
+	for _, e in podium do
+		local kart = kartOf[tonumber(e.userId) or 0]
+		if kart then
+			local spot = spots[#placements + 1]
+			table.insert(placements, {
+				entry = e,
+				kart = kart,
+				pos = spot.Position + Vector3.new(0, KART_REST, 0),
+				dir = spot.CFrame.LookVector,
+				rank = #placements + 1,
+			})
+		end
 	end
 	if #placements == 0 then
 		return nil

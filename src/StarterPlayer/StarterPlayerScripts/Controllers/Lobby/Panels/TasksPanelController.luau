@@ -80,19 +80,21 @@ local function paint(animate: boolean?)
 		return
 	end
 	local quests = DataController:Get("Quests")
+	local set = if type(quests) == "table" and type(quests.Set) == "table" then quests.Set else {}
 	local progress = if type(quests) == "table" and type(quests.Progress) == "table" then quests.Progress else {}
 	local claimed = if type(quests) == "table" and type(quests.Claimed) == "table" then quests.Claimed else {}
 
-	for i, quest in QuestConfig.Daily do
+	for i, id in set do
+		local quest = QuestConfig.get(id)
 		local row = questRow(i)
-		if not row then
+		if not (quest and row) then
 			continue
 		end
 		row.Visible = true
 		setText(pathTo(row, "Title", "Title"), quest.title)
 
-		local have = math.min(quest.target, tonumber(progress[quest.id]) or 0)
-		local pct = if claimed[quest.id] then 1 elseif quest.target > 0 then have / quest.target else 0
+		local have = math.min(quest.target, tonumber(progress[id]) or 0)
+		local pct = if claimed[id] then 1 elseif quest.target > 0 then have / quest.target else 0
 		local fill = fillNode(row)
 		if fill then
 			if animate then
@@ -103,18 +105,34 @@ local function paint(animate: boolean?)
 			end
 		end
 
-		setText(pathTo(row, "Reward", "Title"), if claimed[quest.id] then "✓" else tostring(quest.volts))
+		setText(pathTo(row, "Reward", "Title"), if claimed[id] then "✓" else tostring(quest.volts))
 	end
 
-	-- Hide any authored slot past the current quest count.
+	-- Hide any authored slot past today's quest count.
 	for _, child in questList:GetChildren() do
 		if child:IsA("Frame") and child.Name:match("^Quest(%d+)$") then
 			local n = tonumber(child.Name:match("%d+"))
-			if n and n > #QuestConfig.Daily then
+			if n and n > #set then
 				child.Visible = false
 			end
 		end
 	end
+end
+
+-- The visible quest rows, top-to-bottom (LayoutOrder is what the UIListLayout stacks by).
+local function visibleRows(): { GuiObject }
+	local rows: { GuiObject } = {}
+	if questList then
+		for _, child in questList:GetChildren() do
+			if child:IsA("Frame") and child.Visible and child.Name:match("^Quest%d+$") then
+				table.insert(rows, child)
+			end
+		end
+		table.sort(rows, function(a, b)
+			return a.LayoutOrder < b.LayoutOrder
+		end)
+	end
+	return rows
 end
 
 -- riseIn/sinkOut own Visible, so sharing the LobbyUI ScreenGui leaves nothing else to toggle.
@@ -125,6 +143,7 @@ local function show()
 	open = true
 	paint(false)
 	UIAnim.riseIn(main)
+	UIAnim.staggerIn(visibleRows()) -- rows pop in sequence over the panel's fade+zoom
 	paint(true)
 end
 
@@ -181,7 +200,13 @@ function TasksPanelController:Start()
 
 	local exit = pathTo(main, "Header", "ExitButton", "Main") :: GuiButton?
 	if exit then
-		UIAnim.bindButton(exit)
+		-- bindButton targets the whole ExitButton widget (Main is the hit overlay); tilt + light its
+		-- Effects glow so the close button matches the hotbar's feel.
+		local fx = pathTo(main, "Header", "ExitButton", "Effects")
+		UIAnim.bindButton(exit, {
+			wobble = 6,
+			lights = if fx and fx:IsA("GuiObject") then { fx } else nil,
+		})
 		exit.Activated:Connect(function()
 			MenuManager.close("Quests")
 		end)

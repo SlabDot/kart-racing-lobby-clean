@@ -48,14 +48,12 @@ UI.Huds = {
 	-- Open and disables it on Close. It must NOT be chrome, or the showcase context would hide itself.
 	-- The PLAY button + party dock + matchmaking popup used to live in their own PlayMenu ScreenGui;
 	-- they're now merged into LobbyHUD (chrome above), so there's no separate entry to manage.
-	PlayerListUI = "lobby", -- the in-server player avatar strip
 	-- Settings is a TopbarPlus icon in the real Roblox topbar now (not managed here).
-	-- Both sit in the left column. The Go-to/Exit-Training button stays up in the lobby AND during
-	-- training; the daily-task strip is lobby-only, so it clears out once training starts.
-	-- TrainingButtonController owns which button variant (full Action / phone ActionCompact) shows + its
-	-- label; this policy owns the container's presence.
+	-- The daily-task strip is lobby-only, so it clears out once training starts. The training button is
+	-- now an EXIT only — you enter by walking into the TpTraining doorway, so it has no lobby job left.
+	-- TrainingButtonController owns which variant (full Action / phone ActionCompact) shows.
 	TasksFrame = "lobby",
-	TrainingButton = { keep = { training = true } },
+	TrainingButton = { show = { training = true } },
 	-- Legacy authored spectate HUD (the MatchOnly Race/SpectateController's): only while spectating,
 	-- so it can't sit orphaned in the lobby where its controller never loads.
 	SpectateHUD = { show = { spectate = true } },
@@ -105,6 +103,10 @@ local EXCLUSIVE = {
 	-- the WinStats card, and the PostMatchBar (rematch + leave). Everything else (kart HUD, mobile
 	-- controls, chrome) hides until the player rematches or leaves. Set by RematchBarController.
 	results = { WinnerShowcase = true, WinStats = true, PostMatchBar = true },
+	-- The garage is reachable from training (M), where the player keeps their kart — so unlike the
+	-- lobby, the driving HUD (ability bar, touch controls, training hint) is live and would sit on top
+	-- of the showroom. Blank to the garage itself; ScreenFade covers the open/close either way.
+	showcase = { KartsGarage = true, ScreenFade = true },
 }
 
 local pg: Instance? = nil
@@ -209,12 +211,16 @@ local function visibleUnder(policy: any): boolean?
 	return nil
 end
 
--- The whitelist of the active exclusive context, or nil if none is active.
+-- Highest priority first. Two exclusives CAN be raised at once -- a spectator whose match ends holds
+-- `spectate` while RematchBar raises `results` -- and their whitelists are disjoint, so hash order over
+-- activeContexts would pick either one at random. The end screen outranks the spectate bar.
+local EXCLUSIVE_PRIORITY = { "results", "abilityPick", "spectate", "showcase" }
+
+-- The whitelist of the highest-priority active exclusive context, or nil if none is active.
 local function exclusiveWhitelist(): { [string]: boolean }?
-	for ctx in activeContexts do
-		local wl = EXCLUSIVE[ctx]
-		if wl then
-			return wl
+	for _, ctx in EXCLUSIVE_PRIORITY do
+		if activeContexts[ctx] then
+			return EXCLUSIVE[ctx]
 		end
 	end
 	return nil
@@ -294,6 +300,12 @@ local function contextActive(context: string): boolean
 	return owners ~= nil and next(owners) ~= nil
 end
 
+-- For HUDs that drive their own Visible outside this registry (the in-game HUD sections) and so have
+-- to know when to stand down. Registry-managed HUDs should use a policy instead.
+function UI.contextActive(context: string): boolean
+	return contextActive(context)
+end
+
 -- Mark a context active/inactive (training / match / spectate / showcase / …) and re-apply.
 -- `owner` is required: it makes a stuck context attributable to whoever never released it.
 function UI.setContext(context: string, active: boolean, owner: string)
@@ -356,6 +368,22 @@ local function watchFolder(node: Instance)
 	end
 end
 
+-- Container ScreenGuis carry their HUDs as child Frames and must stay Enabled: each child drives its
+-- own Visible, and exclusive contexts hide those children individually rather than blanking the
+-- container. A container left disabled in Studio — as SharedUI was — blanks every HUD inside it (tasks,
+-- ability bar, settings, mobile controls) with nothing at runtime to correct it. LobbyUI is exempt: it
+-- is ALSO a policy-managed HUD, so applyHuds owns its Enabled.
+local function enableContainers(g: Instance)
+	for name in UI.Containers do
+		if UI.Huds[name] == nil then
+			local s = g:FindFirstChild(name)
+			if s and s:IsA("ScreenGui") then
+				(s :: ScreenGui).Enabled = true
+			end
+		end
+	end
+end
+
 -- Called ONCE from ClientInit, BEFORE ModuleLoader.Start — so the watcher is connected and the
 -- existing ScreenGuis are hoisted before any controller's Init does playerGui:WaitForChild.
 -- Idempotent (a stray second call is a no-op).
@@ -370,6 +398,7 @@ function UI.init()
 		watchFolder(node)
 	end
 	g.ChildAdded:Connect(watchFolder)
+	enableContainers(g)
 	applyHuds()
 end
 

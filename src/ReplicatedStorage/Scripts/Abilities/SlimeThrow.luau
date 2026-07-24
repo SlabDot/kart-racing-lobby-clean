@@ -5,13 +5,20 @@ local Runtime = require(script.Parent.Util:WaitForChild("Runtime"))
 
 local Players = game:GetService("Players")
 local Debris = game:GetService("Debris")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local TweenService = game:GetService("TweenService")
 local Karts = require(script.Parent.Util:WaitForChild("Karts"))
 local Assets = require(script.Parent.Util:WaitForChild("Assets"))
-local DriverActionRegistry = require(script.Parent.Parent:WaitForChild("DriverActionRegistry"))
+local HandProp = require(script.Parent.Util:WaitForChild("HandProp"))
+local DriverActionConfig = require(ReplicatedStorage:WaitForChild("Config"):WaitForChild("DriverActionConfig"))
 
+local ACTION = "OverhandThrow"
 local CONFIG = {
 	Range = 80,
+	-- Slime sits in the driver's hand while the arm overlay winds up, then releases.
+	WindupSeconds = 3.0,
+	LaunchDelay = 0, -- derived below: windup + the clip's post-release swing lag
+	ProjectileSpeed = 90,
 	OverlayDuration = 3,
 	SlimeSlowFactor = 0.55,
 	SlimeGreen = Color3.fromRGB(80, 220, 80),
@@ -26,11 +33,51 @@ local SLIME_GREEN = CONFIG.SlimeGreen
 local SLIME_DARK = CONFIG.SlimeDark
 local SLIME_IMAGE = CONFIG.SlimeImage
 local TOKEN_ATTR = "SlimeThrow_Token"
--- Garage preview beats. WINDUP lets the camera finish pulling back before the throw; SPLAT_DUR is
--- the lens-splat length, kept under the preview's HOLD_FACING (2.4s) so the HUD isn't handed back
--- while slime is still on screen.
-local PREVIEW_WINDUP = 0.3
+
+-- Everything this ability draws is procedural (held gob, drip, projectile, lens splat), so a colour
+-- skin is a palette rather than a duplicated art pack -- same trade as NitroBoost's FLAME_PALETTE.
+-- `Main`/`Dark` are the gob's lit face and its shadow; the pair also doubles as the ramp used to
+-- recolour the authored Slime Start / Slime Squirt rigs.
+local BASE_LOOK = { Main = SLIME_GREEN, Dark = SLIME_DARK, Image = SLIME_IMAGE }
+local SKIN_LOOK: { [string]: typeof(BASE_LOOK) } = {
+	-- Image is still the slime blob, and ImageColor3 MULTIPLIES: a green texture under a red tint
+	-- comes out muddy, so the lens gobs stay off-palette until the tomato art lands here.
+	SlimeThrow_Tomato = {
+		Main = Color3.fromRGB(226, 46, 38),
+		Dark = Color3.fromRGB(122, 14, 18),
+		Image = SLIME_IMAGE,
+	},
+}
+
+local function lookFor(skinId: string?): typeof(BASE_LOOK)
+	return (skinId and SKIN_LOOK[skinId]) or BASE_LOOK
+end
+
+-- Ramp for recolouring the SHARED rigs, or nil when the skin has none to apply -- either it's the
+-- base look, or it ships its own authored pack under Skins/<id>/VFX, which must be left alone.
+local function rigTint(skinId: string?): { Color3 }?
+	if not (skinId and SKIN_LOOK[skinId]) then return nil end
+	if Assets.has("SlimeThrow", "Skins/" .. skinId .. "/VFX") then return nil end
+	local look = SKIN_LOOK[skinId]
+	return { look.Main, look.Dark }
+end
+-- Windup + the clip's post-release swing lag: the ball leaves the hand here, so every launch-side
+-- beat (projectile step, throw sound, splat schedule, preview) syncs to it. Exposed on CONFIG for
+-- the garage camera choreography (AbilityPreviews).
+local LAUNCH_DELAY = CONFIG.WindupSeconds + DriverActionConfig.releaseFor(ACTION)
+CONFIG.LaunchDelay = LAUNCH_DELAY
+local PREVIEW_THROW_DUR = 0.55
 local PREVIEW_SPLAT_DUR = 1.5
+
+local function heldSlimeBall(look: typeof(BASE_LOOK)?): BasePart
+	local ball = Instance.new("Part")
+	ball.Name = "HeldSlime"
+	ball.Shape = Enum.PartType.Ball
+	ball.Size = Vector3.new(1.6, 1.6, 1.6)
+	ball.Color = (look or BASE_LOOK).Main
+	ball.Material = Enum.Material.Neon
+	return ball
+end
 
 local function nextToken(model: Model): number
 	local cur = model:GetAttribute(TOKEN_ATTR)
@@ -43,7 +90,7 @@ local function tokenStillCurrent(model: Model, token: number): boolean
 	return model:GetAttribute(TOKEN_ATTR) == token
 end
 
-local function attachDrip(targetKart: Model, body: BasePart, duration: number)
+local function attachDrip(targetKart: Model, body: BasePart, duration: number, look: typeof(BASE_LOOK))
 	local myToken = nextToken(targetKart)
 	local att = Instance.new("Attachment")
 	att.Name = "SlimeDripAtt"
@@ -53,8 +100,8 @@ local function attachDrip(targetKart: Model, body: BasePart, duration: number)
 	local pe = Instance.new("ParticleEmitter")
 	pe.Texture = "rbxasset://textures/particles/sparkles_main.dds"
 	pe.Color = ColorSequence.new({
-		ColorSequenceKeypoint.new(0, SLIME_GREEN),
-		ColorSequenceKeypoint.new(1, SLIME_DARK),
+		ColorSequenceKeypoint.new(0, look.Main),
+		ColorSequenceKeypoint.new(1, look.Dark),
 	})
 	pe.Transparency = NumberSequence.new({
 		NumberSequenceKeypoint.new(0, 0.1),
@@ -84,7 +131,7 @@ end
 -- covers the screen, and gobs of slime ooze down and off the bottom — all fading out over
 -- `dur` so vision clears as the slow wears off. `dur` is a parameter (not CONFIG) so the garage
 -- preview can run a shorter version than the in-race slow without duplicating the visual.
-local function drawSlimeOverlay(dur: number)
+local function drawSlimeOverlay(dur: number, look: typeof(BASE_LOOK))
 	local lp = Players.LocalPlayer
 	if not lp then return end
 	local pg = lp:FindFirstChildOfClass("PlayerGui")
@@ -102,7 +149,7 @@ local function drawSlimeOverlay(dur: number)
 	-- Green wash across the whole screen, fading as the slow wears off.
 	local wash = Instance.new("Frame")
 	wash.Size = UDim2.fromScale(1, 1)
-	wash.BackgroundColor3 = SLIME_GREEN
+	wash.BackgroundColor3 = look.Main
 	wash.BackgroundTransparency = 0.22
 	wash.BorderSizePixel = 0
 	wash.ZIndex = 1
@@ -114,8 +161,8 @@ local function drawSlimeOverlay(dur: number)
 	local function slimeGob(size: number, x: number, y: number, zIndex: number): ImageLabel
 		local img = Instance.new("ImageLabel")
 		img.BackgroundTransparency = 1
-		img.Image = SLIME_IMAGE
-		img.ImageColor3 = SLIME_GREEN:Lerp(SLIME_DARK, rng:NextNumber(0, 0.65))
+		img.Image = look.Image
+		img.ImageColor3 = look.Main:Lerp(look.Dark, rng:NextNumber(0, 0.65))
 		img.ScaleType = Enum.ScaleType.Stretch -- vertical stretch reads as a drip
 		img.AnchorPoint = Vector2.new(0.5, 0.5)
 		img.Size = UDim2.fromScale(size, size)
@@ -159,10 +206,10 @@ local function drawSlimeOverlay(dur: number)
 end
 
 -- Only the racer who actually got hit sees it.
-local function drawVictimOverlay(targetUserId: number)
+local function drawVictimOverlay(targetUserId: number, look: typeof(BASE_LOOK))
 	local lp = Players.LocalPlayer
 	if not lp or lp.UserId ~= targetUserId then return end
-	drawSlimeOverlay(CONFIG.OverlayDuration)
+	drawSlimeOverlay(CONFIG.OverlayDuration, look)
 end
 
 return Runtime.compile({
@@ -175,88 +222,108 @@ return Runtime.compile({
 	Shape = "nearest",
 	Range = CONFIG.Range,
 	requireTarget = true,
+	Config = CONFIG,
+
+	-- A throw has to hold still to read (spinning swings the launch point away mid-flight);
+	-- 3/4 angle so it's not flat head-on. Length derived from the beats that actually play.
+	PreviewInfo = function()
+		return { hold = true, dur = LAUNCH_DELAY + PREVIEW_THROW_DUR + PREVIEW_SPLAT_DUR, yaw = 25 }
+	end,
 
 	Steps = {
-		{ prim = "effect", on = "server", kind = "slow",
+		-- Launch + rough half-flight so the server slow lands with the splat, not the cast.
+		{ prim = "effect", on = "server", kind = "slow", delay = LAUNCH_DELAY + 0.5,
 			factor = CONFIG.SlimeSlowFactor, duration = CONFIG.OverlayDuration },
 
 		-- onHit slow is victim-side belt-and-braces; the server step above is source of truth.
 		-- projVfx "Slime Start" rides the ball (launch burst + trail); hitVfx "Slime Squirt"
 		-- is the authored impact splat at the landing point — both from AbilityAssets/SlimeThrow/VFX.
-		{ prim = "projectile", on = "client",
+		{ prim = "projectile", on = "client", delay = LAUNCH_DELAY,
 			ball = true, size = Vector3.new(1.8, 1.8, 1.8), color = SLIME_GREEN,
-			speed = 90, homing = false, hitRadius = 4, blastRadius = 6, maxFlightSec = 1.0,
+			speed = CONFIG.ProjectileSpeed, homing = false, hitRadius = 4, blastRadius = 6, maxFlightSec = 1.0,
 			projVfx = "Slime Start", hitVfx = "Slime Squirt",
+			skin = function(skinId: string?)
+				return { color = lookFor(skinId).Main, tint = rigTint(skinId) }
+			end,
 			onHit = { { kind = "slow", factor = CONFIG.SlimeSlowFactor, duration = CONFIG.OverlayDuration } },
 		},
 	},
 
 	-- resolve victim same way the projectile does (forced victim, else nearest) so drip rides the right kart
 	OnActivated = function(ownerId: number, _abilityId: string, kartModel: Model?, ctx: any)
-		-- Caster-only (OnActivated multicasts to every client): play the arm-throw overlay on
-		-- our own driver. It rides over the steering pose and replicates to peers via the
-		-- network-owned character. Per-kart grip-style clip picked in DriverActionConfig.
-		local lp = Players.LocalPlayer
-		if lp and ownerId == lp.UserId then
-			DriverActionRegistry.play("SlimeThrow")
-		end
-
 		local activator = kartModel or Karts.findByOwner(ownerId)
 		if not activator then return end
 
-		-- Throw whoosh from the caster. Positional + unguarded: every client plays its own
-		-- local copy at the caster's kart, so all nearby players hear the throw once.
-		local casterBody = Karts.getBody(activator)
-		if casterBody then
-			Assets.playSoundWithFallback("SlimeThrow", "Throw", casterBody, 0.7, CONFIG.ThrowSoundId, 0.7)
-		end
+		local look = lookFor(Karts.getSkin(activator, "SlimeThrow"))
+		HandProp.windup(ownerId, ACTION, heldSlimeBall(look), CONFIG.WindupSeconds)
 
-		local targetKart: Model? = nil
-		if ctx and ctx.forcedVictimId then
-			targetKart = Karts.findByOwner(ctx.forcedVictimId)
-		else
-			local nearest = Karts.findNearestOpponent(activator, ownerId, CONFIG.Range)
-			targetKart = if nearest then nearest.kart else nil
-		end
-		local targetBody = Karts.getBody(targetKart)
-		if not targetKart or not targetBody then return end
+		-- The projectile step launches at the same LAUNCH_DELAY (step.delay).
+		task.delay(LAUNCH_DELAY, function()
+			if not activator.Parent then return end
 
-		attachDrip(targetKart, targetBody, CONFIG.OverlayDuration)
-		Assets.playSoundWithFallback("SlimeThrow", "Splat", targetBody, 0.85, CONFIG.SplatSoundId, 0.85)
-		local targetUserId = targetKart:GetAttribute("OwnerUserId")
-		if typeof(targetUserId) == "number" then
-			drawVictimOverlay(targetUserId)
-		end
+			-- Throw whoosh from the caster. Positional + unguarded: every client plays its own
+			-- local copy at the caster's kart, so all nearby players hear the throw once.
+			local casterBody = Karts.getBody(activator)
+			if casterBody then
+				Assets.playSoundWithFallback("SlimeThrow", "Throw", casterBody, 0.7, CONFIG.ThrowSoundId, 0.7)
+			end
+
+			local targetKart: Model? = nil
+			if ctx and ctx.forcedVictimId then
+				targetKart = Karts.findByOwner(ctx.forcedVictimId)
+			else
+				local nearest = Karts.findNearestOpponent(activator, ownerId, CONFIG.Range)
+				targetKart = if nearest then nearest.kart else nil
+			end
+			local targetBody = Karts.getBody(targetKart)
+			if not targetKart or not targetBody then return end
+
+			-- Land the drip/splat/overlay when the ball does (capped by the step's maxFlightSec).
+			local flight = if casterBody
+				then math.min((targetBody.Position - casterBody.Position).Magnitude / CONFIG.ProjectileSpeed, 1.0)
+				else 0.5
+			task.delay(flight, function()
+				if not (targetKart.Parent and targetBody.Parent) then return end
+				attachDrip(targetKart, targetBody, CONFIG.OverlayDuration, look)
+				Assets.playSoundWithFallback("SlimeThrow", "Splat", targetBody, 0.85, CONFIG.SplatSoundId, 0.85)
+				local targetUserId = targetKart:GetAttribute("OwnerUserId")
+				if typeof(targetUserId) == "number" then
+					drawVictimOverlay(targetUserId, look)
+				end
+			end)
+		end)
 	end,
 
-	-- Mirror the real cast: the authored Slime Start rig at the throw, a gob arcing at the viewer,
-	-- then the Slime Squirt impact rig where it lands, with both sounds. The old preview used a bare
-	-- neon ball + generic burst/ring (none of the authored VFX, no audio) and finished by tinting the
-	-- KART green — which read as the thrower sliming itself rather than its target.
+	-- Mirror the real cast: the driver cocks back with the gob in hand through the windup, then the
+	-- authored Slime Start rig at the throw, a gob arcing at the viewer, then the Slime Squirt
+	-- impact rig where it lands, with both sounds. The windup doubles as the camera's pull-back
+	-- window (CAMERA.SlimeThrow): PreviewKit clamps a camera-aimed shot against the lens position
+	-- AT LAUNCH, so throwing early would size the arc to the old, closer camera and land short.
 	Preview = function(kart, kit, ctx)
-		-- Wait out the camera's pull-back (CAMERA.SlimeThrow) before throwing: PreviewKit clamps a
-		-- camera-aimed shot against the lens position AT LAUNCH, so throwing first would size the
-		-- arc to the old, closer camera and the gob would land short.
-		task.delay(PREVIEW_WINDUP, function()
+		local skinId = Karts.getSkin(kart, "SlimeThrow")
+		local look, tint = lookFor(skinId), rigTint(skinId)
+		kit.driverAction(ACTION, CONFIG.WindupSeconds)
+		kit.handProp(heldSlimeBall(look), LAUNCH_DELAY)
+		kit.after(LAUNCH_DELAY, function()
 			kit.sound("Throw", 0.7)
-			kit.vfx("Slime Start", "front", 0.7)
+			kit.vfx("Slime Start", "front", 0.7, nil, nil, tint)
 			-- dist is deliberately long: the clamp lands it in FRONT of the lens at any camera
 			-- distance, so it reads as "thrown at you" instead of sailing past.
-			local dest, flight = kit.projectile(SLIME_GREEN, {
+			local dest, flight = kit.projectile(look.Main, {
 				size = Vector3.new(1.8, 1.8, 1.8),
 				dist = 38,
-				dur = 0.55,
+				dur = PREVIEW_THROW_DUR,
 				boom = 0, -- the authored Squirt below IS the impact
 			})
 			task.delay(flight, function()
-				if not kit.vfxAt("Slime Squirt", CFrame.new(dest), 1.4) then
-					kit.burst(SLIME_GREEN, 16, { up = 3 })
-					kit.ring(SLIME_DARK, 0.5, 7, 0.5)
+				if not kit.vfxAt("Slime Squirt", CFrame.new(dest), 1.4, nil, tint) then
+					kit.burst(look.Main, 16, { up = 3 })
+					kit.ring(look.Dark, 0.5, 7, 0.5)
 				end
 				kit.sound("Splat", 0.85)
 				-- The payoff: the same lens splat a real victim gets. Shorter than the in-race 3s
 				-- so it clears before the preview ends and hands the garage HUD back.
-				drawSlimeOverlay(PREVIEW_SPLAT_DUR)
+				drawSlimeOverlay(PREVIEW_SPLAT_DUR, look)
 			end)
 		end)
 	end,

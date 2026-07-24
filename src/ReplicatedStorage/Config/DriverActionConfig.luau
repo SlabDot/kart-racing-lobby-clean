@@ -24,15 +24,35 @@ DriverActionConfig.GripStyleByKart = {
 	Kart4 = "Truck", -- V8 truck
 } :: { [string]: GripStyle }
 
--- action name -> { gripStyle -> AnimationId }. The arm clip should key ONLY the upper body /
--- arms so the base steering pose shows through on the lower body.
+-- action (MOTION) name -> { gripStyle -> AnimationId }. Named for the motion, not an ability, so
+-- several abilities can share a clip. The arm clip should key ONLY the upper body / arms so the
+-- base steering pose shows through on the lower body.
 DriverActionConfig.Actions = {
-	SlimeThrow = {
+	-- One-arm overhand lob of a held prop (SlimeThrow, TNTDrop).
+	OverhandThrow = {
 		ATV = "rbxassetid://120896284610852",
 		SteeringWheel = "rbxassetid://123309063736848",
 		Truck = "rbxassetid://95027755697622",
 	},
 } :: { [string]: { [string]: string } }
+
+export type HoldWindow = { from: number, to: number, release: number }
+
+-- Idle-hold window (s into the clip): the "prop in hand, arm up" segment. play() loops inside
+-- [from, to]; release() jumps to `to` so the throw swings immediately. `release` = how long that
+-- swing runs past `to` before the hand visibly lets go — the held prop launches then.
+DriverActionConfig.HoldWindow = {
+	OverhandThrow = { from = 1.24, to = 2.2, release = 0.2 },
+} :: { [string]: HoldWindow }
+
+function DriverActionConfig.holdWindowFor(action: string): HoldWindow?
+	return DriverActionConfig.HoldWindow[action]
+end
+
+function DriverActionConfig.releaseFor(action: string): number
+	local w = DriverActionConfig.HoldWindow[action]
+	return if w then w.release else 0
+end
 
 function DriverActionConfig.gripStyleFor(kartId: string): GripStyle
 	return DriverActionConfig.GripStyleByKart[kartId] or DriverActionConfig.DefaultGripStyle

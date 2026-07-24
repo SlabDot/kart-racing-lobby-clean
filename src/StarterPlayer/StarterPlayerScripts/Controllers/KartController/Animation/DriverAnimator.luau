@@ -28,6 +28,7 @@ local Kart = Shared:WaitForChild("Kart")
 local Types = require(Kart:WaitForChild("Types"))
 local ModuleUtils = require(Utilities:WaitForChild("ModuleUtils"))
 local DriverActionRegistry = require(Shared:WaitForChild("DriverActionRegistry"))
+local DriverActionTrack = require(Shared:WaitForChild("DriverActionTrack"))
 local DriverActionConfig = require(ReplicatedStorage:WaitForChild("Config"):WaitForChild("DriverActionConfig"))
 
 local DriverAnimator = {}
@@ -311,16 +312,25 @@ function DriverAnimator.attach(
 
 	-- Ability arm overlay trigger (caster-only; called via DriverActionRegistry). Replays
 	-- from the top so a re-cast restarts the throw. Silent no-op if this action has no clip
-	-- for the kart's grip style, or the driver anims are off / not loaded.
-	local function playAction(action: string)
+	-- for the kart's grip style, or the driver anims are off / not loaded. DriverActionTrack
+	-- owns the HoldWindow loop-until-release semantics.
+	local actionCtrl: DriverActionTrack.Control? = nil
+	local function onAction(action: string, phase: DriverActionRegistry.Phase)
 		if not alive or not enabled or not loaded then return end
 		local t = overlays[action]
-		if t then
-			t:Stop(0)
-			t:Play(OVERLAY_FADE)
+		if not t then return end
+		if phase == "release" then
+			if actionCtrl then
+				actionCtrl.release()
+			end
+			return
 		end
+		if actionCtrl then
+			actionCtrl.stop(0)
+		end
+		actionCtrl = DriverActionTrack.start(t, action, OVERLAY_FADE)
 	end
-	DriverActionRegistry.bind(playAction)
+	DriverActionRegistry.bind(onAction)
 
 	-- Per-frame state machine.
 	trove:Connect(RunService.Heartbeat, function()
@@ -408,7 +418,10 @@ function DriverAnimator.attach(
 		detach = function()
 			if not alive then return end
 			alive = false
-			DriverActionRegistry.unbind(playAction)
+			DriverActionRegistry.unbind(onAction)
+			if actionCtrl then
+				actionCtrl.stop(0)
+			end
 			unload()
 			trove:Clean()
 		end,

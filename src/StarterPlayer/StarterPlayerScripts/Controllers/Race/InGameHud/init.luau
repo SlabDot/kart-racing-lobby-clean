@@ -193,6 +193,11 @@ function InGameHud:Init()
 	-- + leaderboard are stricter still (real race only) — see MATCH_ONLY_SECTIONS in applyVisibility.
 	local raceActive = false
 	local function hudActive(): boolean
+		-- The garage opens over training with the kart still held, and these sections write their own
+		-- Visible — so without this a kart respawn (switching kart in there) re-raises them over it.
+		if UI.contextActive("showcase") then
+			return false
+		end
 		return hasKart() and (PlayerState.isTraining() or raceActive)
 	end
 

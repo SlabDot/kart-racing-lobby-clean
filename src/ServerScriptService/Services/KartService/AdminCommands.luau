@@ -10,7 +10,7 @@
 
 	Commands: /equipkart, /respawnkart, /grantkart, /listkarts (/karts),
 	/equipability, /grantability, /listabilities (/abilities),
-	/grantabilityskin, /mothership.
+	/grantabilityskin, /mothership, /task (/tasks) — daily-quest dev manager.
 ]]
 
 local Players = game:GetService("Players")
@@ -350,9 +350,100 @@ local function cmdMothership(_deps: Deps, player: Player, _args: { string })
 	print(string.format("%s /mothership summoned", tag(player)))
 end
 
+-- /task — dev manager for daily quests (see QuestService.Dev*). Subcommands:
+--   /task [list] [player]                — print the target's rolled set + progress + streak
+--   /task complete <id> [player]         — force-complete a quest in today's set (pays + toasts)
+--   /task progress <id> <amount> [player]— set a quest's raw progress (auto-claims at target)
+--   /task reset [player]                 — clear progress, keep the same set (retest)
+--   /task roll [player]                  — swap in a fresh random set
+--   /task addrace [laps] [win] [player]  — feed one fake race result through the REAL pipeline
+--   /task streak <count> [player]        — force the streak count (multiplier)
+local function cmdTask(_deps: Deps, player: Player, args: { string })
+	local QuestService = Import("QuestService")
+	local sub = string.lower(args[1] or "list")
+
+	local function forTarget(who: string?, run: (Player) -> ())
+		local target = resolveTarget(player, who)
+		if not target then
+			warn(string.format("%s /task: no player matching %q", tag(player), tostring(who)))
+			return
+		end
+		run(target)
+	end
+
+	if sub == "list" or sub == "status" then
+		forTarget(args[2], function(target)
+			print(QuestService.Status(target))
+		end)
+	elseif sub == "complete" or sub == "done" then
+		local id = args[2]
+		if not id then
+			warn(string.format("%s /task complete <id> [player]", tag(player)))
+			return
+		end
+		forTarget(args[3], function(target)
+			if QuestService.DevComplete(target, id) then
+				print(string.format("%s completed %q for %s", tag(player), id, target.Name))
+				print(QuestService.Status(target))
+			else
+				warn(string.format("%s /task complete: %q not in %s's set (see /task) or already done", tag(player), id, target.Name))
+			end
+		end)
+	elseif sub == "progress" or sub == "set" then
+		local id = args[2]
+		local amount = tonumber(args[3])
+		if not id or not amount then
+			warn(string.format("%s /task progress <id> <amount> [player]", tag(player)))
+			return
+		end
+		forTarget(args[4], function(target)
+			if QuestService.DevSetProgress(target, id, amount) then
+				print(QuestService.Status(target))
+			else
+				warn(string.format("%s /task progress: %q not in %s's set (see /task)", tag(player), id, target.Name))
+			end
+		end)
+	elseif sub == "reset" then
+		forTarget(args[2], function(target)
+			QuestService.DevReset(target, false)
+			print(string.format("%s reset tasks for %s", tag(player), target.Name))
+			print(QuestService.Status(target))
+		end)
+	elseif sub == "roll" or sub == "reroll" then
+		forTarget(args[2], function(target)
+			QuestService.DevReset(target, true)
+			print(string.format("%s rolled a fresh set for %s", tag(player), target.Name))
+			print(QuestService.Status(target))
+		end)
+	elseif sub == "addrace" then
+		local laps = math.max(0, math.floor(tonumber(args[2]) or 3))
+		local winArg = string.lower(args[3] or "")
+		local won = winArg == "win" or winArg == "won" or winArg == "1" or winArg == "true"
+		forTarget(args[4], function(target)
+			QuestService.AddRaceResult(target, { lap = laps, won = won })
+			print(string.format("%s fed a race to %s: +1 race, +%d laps%s", tag(player), target.Name, laps, if won then ", +1 win" else ""))
+			print(QuestService.Status(target))
+		end)
+	elseif sub == "streak" then
+		local n = tonumber(args[2])
+		if not n then
+			warn(string.format("%s /task streak <count> [player]", tag(player)))
+			return
+		end
+		forTarget(args[3], function(target)
+			QuestService.DevSetStreak(target, n)
+			print(string.format("%s set %s's streak to %d", tag(player), target.Name, math.floor(n)))
+		end)
+	else
+		warn(string.format("%s /task: unknown %q — list|complete|progress|reset|roll|addrace|streak", tag(player), sub))
+	end
+end
+
 local handlers: { [string]: (deps: Deps, player: Player, args: { string }) -> () } = {
 	grantabilityskin = cmdGrantAbilitySkin,
 	mothership = cmdMothership,
+	task = cmdTask,
+	tasks = cmdTask,
 	additem = cmdAddItem,
 	giveitem = cmdAddItem,
 	removeitem = cmdRemoveItem,

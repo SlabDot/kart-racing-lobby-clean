@@ -200,15 +200,19 @@ function KartService:DespawnAll()
 	end
 end
 
--- Freeze/unfreeze a kart on the start line: locked=true drops the driver's
--- pose stream and zeroes client input; locked=false releases at GO. The replicated
--- "Parked" attr also makes peers' contact resolver ignore it, so a crowded grid
--- doesn't shove neighbours around during the countdown.
+-- Freeze/unfreeze a kart on the start line: locked=true pins the driver's pose to the grid slot
+-- and zeroes client input; locked=false releases at GO. The replicated "Parked" attr also makes
+-- peers' contact resolver ignore it, so a crowded grid doesn't shove neighbours around during the
+-- countdown. lockAnchor is the slot Net/Inbound pins to: the kart is spawned at the pad's face and
+-- the client integrator is what settles it to ride height, so the gate has to pass vertical motion.
 function KartService:SetLockedForRound(model: Model, locked: boolean)
 	model:SetAttribute("Parked", locked or nil)
 	for player, inst in karts do
 		if inst.kartModel == model then
 			inst.lockedByRound = locked
+			inst.lockAnchor = if locked
+				then (inst.state.position or (inst.rootPart and inst.rootPart.Position))
+				else nil
 			Network.setDriveEnabled(player, not locked)
 			return
 		end

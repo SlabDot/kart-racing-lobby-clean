@@ -36,6 +36,17 @@ local function scrubCollidable(inst: Instance)
 	end
 end
 
+-- Weld (JointInstance), NOT WeldConstraint: Model:ScaleTo rescales a Weld's C0 but not a
+-- WeldConstraint's captured offset, so MiniMode/GiantMode would snap the prop back to the
+-- full-size offset while its parts shrink.
+local function weldJoint(parent: BasePart, child: BasePart)
+	local w = Instance.new("Weld")
+	w.Part0 = parent
+	w.Part1 = child
+	w.C0 = parent.CFrame:Inverse() * child.CFrame
+	w.Parent = child
+end
+
 -- LIFT_STUDS: instant nudge so the next surface raycast reads airborne (else the grounded
 -- branch zeroes verticalVel and eats the launch). Must clear GroundContactEpsilon (1.5) with margin.
 local LIFT_STUDS = 4.0
@@ -467,10 +478,7 @@ local function mountSustainedVfx(name: string, body: BasePart, skinId: string?):
 		scrubCollidable(clone)
 		clone.Anchored = false
 		clone.CFrame = body.CFrame
-		local w = Instance.new("WeldConstraint")
-		w.Part0 = body
-		w.Part1 = clone
-		w.Parent = clone
+		weldJoint(body, clone)
 	end
 	clone.Parent = body
 	local function setEnabled(on: boolean)
@@ -512,10 +520,7 @@ local function buildInteractiveRig(body: BasePart, root: BasePart, units: { { Ba
 			for _, p in unit do
 				if p ~= root and p ~= head then
 					p.Anchored = false
-					local w = Instance.new("WeldConstraint")
-					w.Part0 = head
-					w.Part1 = p
-					w.Parent = p
+					weldJoint(head, p)
 				end
 			end
 			table.insert(balloons, {
@@ -528,10 +533,7 @@ local function buildInteractiveRig(body: BasePart, root: BasePart, units: { { Ba
 			for _, p in unit do
 				if p ~= root then
 					p.Anchored = false
-					local w = Instance.new("WeldConstraint")
-					w.Part0 = root
-					w.Part1 = p
-					w.Parent = p
+					weldJoint(root, p)
 				end
 			end
 		end
@@ -549,11 +551,18 @@ local nextRigId = 0
 -- kart by a frame (invisible driving straight, but it swims off the mount when steering airborne).
 -- `rigid` = the prop is bolted to the kart at its tie rather than hanging on strings: the tie stops
 -- translating and only rotates, so the attach points stay glued to the bodywork.
-local function animateInteractive(body: BasePart, root: BasePart, tieLocalToBody: CFrame, rootLocalToTie: CFrame, balloons: { Balloon }, deadline: number, rigid: boolean?)
+local function animateInteractive(kart: Model, body: BasePart, root: BasePart, tieLocalToBody: CFrame, rootLocalToTie: CFrame, balloons: { Balloon }, deadline: number, rigid: boolean?)
 	local t = 0
 	local leanFB, leanLR = 0, 0
 	local vertLag, vertPitch = 0, 0
 	local prevPos = body.Position
+	-- The cached local offsets were recorded at THIS scale; MiniMode/GiantMode ScaleTo the kart
+	-- mid-float, so every frame re-scales their translation by the live ratio (else the shrunk
+	-- bunch keeps hovering at the full-size offset).
+	local buildScale = kart:GetScale()
+	local function scaledCF(cf: CFrame, s: number): CFrame
+		return cf.Rotation + cf.Position * s
+	end
 	nextRigId += 1
 	local bindName = "BalloonSway_" .. nextRigId
 	RunService:BindToRenderStep(bindName, Enum.RenderPriority.Camera.Value + 5, function(dt)
@@ -590,10 +599,11 @@ local function animateInteractive(body: BasePart, root: BasePart, tieLocalToBody
 		-- the tie point itself must not travel — it only PIVOTS, and the canopy sways about it.
 		-- Balloons hang on strings, so their tie does bob and lag (up to ~2.6 studs), which on a
 		-- bolted wing lifts the attach pads clean off the kart.
-		local sway = (if rigid then CFrame.identity else CFrame.new(0, bob + vertLag, 0))
+		local ms = kart:GetScale() / buildScale
+		local sway = (if rigid then CFrame.identity else CFrame.new(0, (bob + vertLag) * ms, 0))
 			* CFrame.Angles(leanFB + idleFB + vertPitch, idleYaw, leanLR + idleLR)
-		local tieWorld = body.CFrame * tieLocalToBody * sway
-		root.CFrame = tieWorld * rootLocalToTie
+		local tieWorld = body.CFrame * scaledCF(tieLocalToBody, ms) * sway
+		root.CFrame = tieWorld * scaledCF(rootLocalToTie, ms)
 
 		-- Each balloon: swing about the tie on its own phase (provisional pose this frame).
 		for _, b in balloons do
@@ -603,7 +613,7 @@ local function animateInteractive(body: BasePart, root: BasePart, tieLocalToBody
 					math.sin(t * BALLOON_SWING_FREQ * TWO_PI + ph) * BALLOON_SWING_RAD,
 					math.sin(t * BALLOON_SWING_FREQ * 0.7 * TWO_PI + ph * 1.3) * BALLOON_SWING_RAD * 0.5,
 					math.cos(t * BALLOON_SWING_FREQ * TWO_PI + ph * 0.8) * BALLOON_SWING_RAD)
-				b.cf = tieWorld * sw * b.restLocal
+				b.cf = tieWorld * sw * scaledCF(b.restLocal, ms)
 			else
 				b.cf = nil
 			end
@@ -617,13 +627,13 @@ local function animateInteractive(body: BasePart, root: BasePart, tieLocalToBody
 					if i ~= j and o.cf then
 						local d = (b.cf :: CFrame).Position - (o.cf :: CFrame).Position
 						local dist = d.Magnitude
-						if dist > 1e-3 and dist < SEP_RADIUS then
-							push += d.Unit * (SEP_RADIUS - dist) * SEP_PUSH
+						if dist > 1e-3 and dist < SEP_RADIUS * ms then
+							push += d.Unit * (SEP_RADIUS * ms - dist) * SEP_PUSH
 						end
 					end
 				end
-				if push.Magnitude > SEP_MAX then
-					push = push.Unit * SEP_MAX
+				if push.Magnitude > SEP_MAX * ms then
+					push = push.Unit * SEP_MAX * ms
 				end
 				b.sep = b.sep:Lerp(push, sa)
 			end
@@ -780,7 +790,7 @@ function BalloonRig.onActivated(ownerId: number, _abilityId: string, kartModel: 
 		if root and #parts > 0 then
 			local tieLocalToBody, rootLocalToTie, balloons = buildInteractiveRig(body, root, units, tieCF)
 			-- A one-piece prop is bolted on, not strung: pass rigid so its tie stays put.
-			animateInteractive(body, root, tieLocalToBody, rootLocalToTie, balloons, deadline, place.noPop)
+			animateInteractive(kart, body, root, tieLocalToBody, rootLocalToTie, balloons, deadline, place.noPop)
 		end
 
 		local trail = buildFloatTrail(body)

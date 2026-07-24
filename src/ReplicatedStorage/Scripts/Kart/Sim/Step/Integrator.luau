@@ -97,6 +97,9 @@ function Integrator.step(
 	if state.wallBounceCooldown and state.wallBounceCooldown > 0 then
 		state.wallBounceCooldown -= 1
 	end
+	if state.wallTouchGraceTicks and state.wallTouchGraceTicks > 0 then
+		state.wallTouchGraceTicks -= 1
+	end
 
 	-- Snapshot pre-step pose for the air branch's wallStuck rollback.
 	local prevPosition = state.position

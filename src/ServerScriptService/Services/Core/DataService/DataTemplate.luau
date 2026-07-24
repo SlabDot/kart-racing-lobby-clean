@@ -50,9 +50,11 @@ return {
 	XP = 0,
 
 	-- Daily quests (see Config.QuestConfig). Day is the UTC date the set was
-	-- rolled for; Progress/Claimed are keyed by quest id and reset with Day.
+	-- rolled for; Set is the rolled subset of quest ids for that day; Progress/Claimed are keyed by
+	-- quest id and reset with Day. (A legacy profile with no Set is migrated on next rollDaily.)
 	Quests = {
 		Day = "",
+		Set = {} :: { string },
 		Progress = {} :: { [string]: number },
 		Claimed = {} :: { [string]: boolean },
 	},

@@ -52,6 +52,17 @@ local VORTEX_ORBIT_CENTER = 110
 -- Kart yaw tumble (radians/sec) -- the disorienting spin of the chassis.
 local VORTEX_SPIN_EDGE = math.rad(70)
 local VORTEX_SPIN_CENTER = math.rad(320)
+-- Mass beats suction: a GiantMode kart resists the funnel. Scaled off state.hitboxScale rather
+-- than a GiantMode-specific flag, so MiniMode (scale < 1) is correspondingly easier to swallow
+-- and any future size effect inherits the behaviour for free. Clamped so an extreme scale can't
+-- make a kart immovable or fling a tiny one across the map.
+local SIZE_PULL_RESIST_MIN = 0.35
+local SIZE_PULL_RESIST_MAX = 1.6
+local function sizePullResist(state: any): number
+	local scale = state.hitboxScale
+	if typeof(scale) ~= "number" or scale <= 0 then return 1 end
+	return math.clamp(1 / scale, SIZE_PULL_RESIST_MIN, SIZE_PULL_RESIST_MAX)
+end
 
 -- Twister (BlackHole's Tornado skin) tuning. NOT a Vortex: a vortex COLLAPSES you to
 -- its throat (130 studs/sec of radial pull), which is right for a singularity and wrong
@@ -67,14 +78,47 @@ local TWISTER_SPIN_RAD = math.rad(300) -- chassis yaw while it whirls
 -- Levitate (UFO tractor beam) tuning. The victim eases up to BaseY + lift, hangs
 -- there with no traction (damps bleed off momentum), and slowly spins.
 local LEVITATE_RISE_ALPHA = 0.18
-local LEVITATE_VEL_DAMP = 0.9
-local LEVITATE_AIRVEL_DAMP = 0.85
-local LEVITATE_SPIN_RAD = math.rad(50)
+-- Beamed victims keep DRIVING, just badly. The old values (0.9 / 0.85) bled momentum to nothing
+-- in well under a second, so the ability was a guaranteed multi-second stop with no counterplay --
+-- the single most oppressive thing in the kit. Now momentum only trickles away and speed is capped
+-- to a fraction of the victim's own top speed, so being abducted costs you position, not the race.
+local LEVITATE_VEL_DAMP = 0.985
+local LEVITATE_AIRVEL_DAMP = 0.97
+local LEVITATE_DRIVE_CAP = 0.45 -- fraction of the victim's BaseTopSpeed allowed while beamed
+-- Slow enough to read as "abducted" without making the kart impossible to aim -- at the old 50°/s
+-- the spin overwrote yaw faster than a driver could steer, which is what made it feel helpless.
+local LEVITATE_SPIN_RAD = math.rad(12)
 -- On release we ease the victim back DOWN to its take-off altitude instead of free-falling: a hard drop
 -- from the hover height under full gravity punches it through the floor before the collision solver can
 -- catch it (the "clips into the ground" on the way down). Settled once within this margin of BaseY.
 local LEVITATE_FALL_ALPHA = 0.22
 local LEVITATE_SETTLE_STUDS = 0.4
+
+-- BaseY is the TAKE-OFF altitude, but the victim keeps driving while held, so the ground under
+-- it can end up higher (ramp, hill, banked track) — easing to the stale Y drives it under the
+-- local floor, then the suspension pops it back out ("goes underground then up"). Probe the
+-- ground actually beneath the kart and never target below its rest height there.
+local SETTLE_PROBE_UP = 2
+local SETTLE_PROBE_DIST = 400
+local settleProbeParams = RaycastParams.new()
+settleProbeParams.FilterType = Enum.RaycastFilterType.Exclude
+settleProbeParams.IgnoreWater = true
+local function currentRestY(state: any, kartModel: Model, stats: any): number?
+	settleProbeParams.FilterDescendantsInstances = { kartModel }
+	local origin = state.position + Vector3.new(0, SETTLE_PROBE_UP, 0)
+	local hit = workspace:Raycast(origin, Vector3.new(0, -SETTLE_PROBE_DIST, 0), settleProbeParams)
+	if not hit then return nil end
+	local offset = if typeof(stats.RestingYOffset) == "number" then stats.RestingYOffset else 1.5
+	local scale = if typeof(state.hitboxScale) == "number" then state.hitboxScale else 1
+	return hit.Position.Y + offset * scale
+end
+-- Ground-clamped settle target: the recorded altitude, raised to the local rest height if the
+-- terrain below is now higher. A LOWER floor keeps baseY — the kart settles at its take-off
+-- altitude and the next tick's ground raycast turns that into a normal fall.
+local function settleTargetY(state: any, kartModel: Model, stats: any, baseY: number): number
+	local restY = currentRestY(state, kartModel, stats)
+	return if restY then math.max(baseY, restY) else baseY
+end
 
 -- Resolve KartService.Physics.Groups on the SERVER only (CollisionGroup is a
 -- replicated Part property, so the server-side swap is visible to clients). Lazy +
@@ -262,19 +306,22 @@ register({
 		-- so the position eases AROUND the center instead of straight at it.
 		local tangent = Vector3.new(-inward.Z, 0, inward.X)
 
+		-- A big kart digs in: every component of the funnel is scaled by its size resistance.
+		local resist = sizePullResist(state)
+
 		-- Radial suck inward -- only outside the throat, clamped so it can't
 		-- overshoot the center in one tick.
 		if d > VORTEX_INNER then
-			local radial = (VORTEX_EDGE_SPEED + (VORTEX_CENTER_SPEED - VORTEX_EDGE_SPEED) * closeness) * dt
+			local radial = (VORTEX_EDGE_SPEED + (VORTEX_CENTER_SPEED - VORTEX_EDGE_SPEED) * closeness) * dt * resist
 			radial = math.min(radial, d - VORTEX_INNER)
 			state.position = state.position + inward * radial
 		end
 		-- Tangential orbit -- always (even at the throat, so it keeps whirling
 		-- tightly until the collapse flings it).
-		local orbit = (VORTEX_ORBIT_EDGE + (VORTEX_ORBIT_CENTER - VORTEX_ORBIT_EDGE) * closeness) * dt
+		local orbit = (VORTEX_ORBIT_EDGE + (VORTEX_ORBIT_CENTER - VORTEX_ORBIT_EDGE) * closeness) * dt * resist
 		state.position = state.position + tangent * orbit
 		-- Chassis tumble -- spin the kart's heading so it whirls in the funnel.
-		local spin = (VORTEX_SPIN_EDGE + (VORTEX_SPIN_CENTER - VORTEX_SPIN_EDGE) * closeness) * dt
+		local spin = (VORTEX_SPIN_EDGE + (VORTEX_SPIN_CENTER - VORTEX_SPIN_EDGE) * closeness) * dt * resist
 		state.yaw = state.yaw + spin
 		-- Goofy spectacle camera instead of chasing the whirl (see Tumble).
 		state.cameraSpectacleUntil = os.clock() + 0.3
@@ -310,6 +357,9 @@ register({
 		if now() > until_ then
 			-- Set down the same way Levitate does: ease back to the take-off altitude, THEN hand
 			-- back to the ground. Free-falling from the top of the funnel punches through the floor.
+			if typeof(baseY) == "number" then
+				baseY = settleTargetY(state, kartModel, stats, baseY)
+			end
 			if typeof(baseY) == "number" and (state.position.Y - baseY) > LEVITATE_SETTLE_STUDS then
 				local newY = state.position.Y + (baseY - state.position.Y) * LEVITATE_FALL_ALPHA
 				state.position = Vector3.new(state.position.X, newY, state.position.Z)
@@ -349,8 +399,9 @@ register({
 		-- The whirl. Constant speed, so it stays fast even as the radius tightens.
 		state.position += tangent * (TWISTER_ORBIT_SPEED * dt)
 
-		-- Carried up the funnel.
-		local targetY = baseY + lift * climb
+		-- Carried up the funnel. Ground-clamped: the orbit drags the victim across terrain, so the
+		-- climb must ride the ground under it, not the take-off altitude.
+		local targetY = settleTargetY(state, kartModel, stats, baseY) + lift * climb
 		state.position = Vector3.new(
 			state.position.X,
 			state.position.Y + (targetY - state.position.Y) * TWISTER_RISE_ALPHA,
@@ -382,6 +433,9 @@ register({
 			-- before the collision solver caught it. BaseY is the recorded lift-off Y (ground + ride
 			-- height), so settling there lands it clean.
 			local baseY = kartModel:GetAttribute("Effect_Levitate_BaseY")
+			if typeof(baseY) == "number" then
+				baseY = settleTargetY(state, kartModel, stats, baseY)
+			end
 			if typeof(baseY) == "number" and (state.position.Y - baseY) > LEVITATE_SETTLE_STUDS then
 				local newY = state.position.Y + (baseY - state.position.Y) * LEVITATE_FALL_ALPHA
 				state.position = Vector3.new(state.position.X, newY, state.position.Z)
@@ -410,21 +464,30 @@ register({
 			kartModel:SetAttribute("Effect_Levitate_BaseY", baseY)
 		end
 
-		-- Ease up to the hover height; cancel the fall and stay airborne.
-		local targetY = baseY + lift
+		-- Ease up to the hover height; cancel the fall and stay airborne. Ground-clamped so a
+		-- victim driving uphill while beamed is carried OVER the rise, not dragged into it.
+		local targetY = settleTargetY(state, kartModel, stats, baseY) + lift
 		local newY = state.position.Y + (targetY - state.position.Y) * LEVITATE_RISE_ALPHA
 		state.position = Vector3.new(state.position.X, newY, state.position.Z)
 		state.verticalVel = 0
 		state.onGround = false
 		state.justLeftGround = false
 
-		-- No traction while suspended: bleed off forward + air momentum.
+		-- Poor traction, not zero: momentum trickles off and speed is capped to a fraction of this
+		-- kart's OWN top speed (same proportional rule as Disco, so a Heavy isn't punished harder
+		-- than a Default). The victim keeps throttle and steering the whole time.
 		if typeof(state.velocity) == "number" then
 			state.velocity = state.velocity * LEVITATE_VEL_DAMP
+			if typeof(stats.BaseTopSpeed) == "number" then
+				local cap = stats.BaseTopSpeed * LEVITATE_DRIVE_CAP
+				if state.velocity > cap then
+					state.velocity = cap
+				end
+			end
 		end
 		state.airHorizontalVel = (state.airHorizontalVel or Vector3.zero) * LEVITATE_AIRVEL_DAMP
 
-		-- Lazy abduction spin + a follow-cam so the helpless float reads clearly.
+		-- Lazy abduction drift + a follow-cam so the float reads clearly.
 		state.yaw = state.yaw + LEVITATE_SPIN_RAD * stats.FixedDt
 		state.cameraFollowAirUntil = os.clock() + 0.3
 	end,

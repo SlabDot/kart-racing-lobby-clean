@@ -115,8 +115,10 @@ function Tick.run(
 	state.simSusp = simSusp
 	-- Solver viz draws only for the local own kart; bots (server sim) stay silent.
 	SimViz.setActive(state.debugOwn == true)
-	-- v2 wall-collision response (momentum-preserving reflection, never-freeze).
-	state.wallV2 = workspace:GetAttribute("Kart_WallV2") == true
+	-- v2 KART-vs-kart ram response (WallBounce no longer reads this — walls have one
+	-- unified path). Default ON like Kart_SimSusp so a lost place attribute can't
+	-- silently change contact feel.
+	state.wallV2 = workspace:GetAttribute("Kart_WallV2") ~= false
 	-- Mid-drift direction flip. true (default) = a locked drift flips to the opposite
 	-- key so you can S-curve without re-committing; false = Mario-Kart style, a drift
 	-- can't change direction mid-slide — release drift and re-drift to go the other way.
@@ -262,17 +264,14 @@ function Tick.run(
 	end
 
 	state.prevDriftInput = input.drift
-	-- Skip the velDirAngle->yaw ease while bounce-stunned or moving backward of yaw
-	-- post-bounce (cos(yaw - velDirAngle) < 0). Else the impulse-set direction
-	-- collapses to yaw before the player can decelerate it, reducing the bounce to a
-	-- brief deflection instead of a real reverse.
+	-- velDirAngle->yaw ease: motion follows facing. Paused only during bounce stun so a
+	-- wall rebound reads as a knockback for that beat, then steering owns the motion again.
+	-- (The old extra cos(yaw-velDir)<0 skip kept the mirrored post-bounce direction pinned
+	-- until the glide fully decayed — steer turned the nose but the kart kept sliding away.)
 	if not state.drift and state.bounceStunTicksRemaining == 0 then
-		local skipEase = state.velocity > 1e-3 and math.cos(state.yaw - state.velDirAngle) < 0
-		if not skipEase then
-			local arc = MathUtil.shortestArcDelta(state.yaw, state.velDirAngle)
-			local alpha = 1 - math.exp(-stats.FixedDt / stats.DriftReleaseTau)
-			state.velDirAngle = state.velDirAngle + arc * alpha
-		end
+		local arc = MathUtil.shortestArcDelta(state.yaw, state.velDirAngle)
+		local alpha = 1 - math.exp(-stats.FixedDt / stats.DriftReleaseTau)
+		state.velDirAngle = state.velDirAngle + arc * alpha
 	end
 
 	Integrator.step(state, input, surface, stats, dt, world)

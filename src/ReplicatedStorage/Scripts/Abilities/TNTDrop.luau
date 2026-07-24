@@ -5,18 +5,27 @@
 local Runtime = require(script.Parent.Util:WaitForChild("Runtime"))
 
 local Debris = game:GetService("Debris")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local RunService = game:GetService("RunService")
 local Karts = require(script.Parent.Util:WaitForChild("Karts"))
 local Assets = require(script.Parent.Util:WaitForChild("Assets"))
 local VFX = require(script.Parent.Util:WaitForChild("VFX"))
 local Traps = require(script.Parent.Util:WaitForChild("Traps"))
 local Effects = require(script.Parent.Util:WaitForChild("Effects"))
+local HandProp = require(script.Parent.Util:WaitForChild("HandProp"))
+local DriverActionConfig = require(ReplicatedStorage:WaitForChild("Config"):WaitForChild("DriverActionConfig"))
 local MatchScene = require(script.Parent.Parent:WaitForChild("MatchScene"))
 
 local ABILITY_ID = "TNTDrop"
+local ACTION = "OverhandThrow"
 local CONFIG = {
 	DropBehindStuds = 8,
 	DropLiftStuds = 1,
+	-- Crate sits in the driver's hand while the arm overlay winds up, then lobs behind.
+	HoldSeconds = 3.0,
+	LaunchDelay = 0, -- derived below: hold + the clip's post-release swing lag
+	TossSeconds = 0.35,
+	TossArcStuds = 4,
 	FuseSeconds = 2.0,
 	ExplosionRadiusStuds = 32,
 	ExplosionPeakStuds = 34,
@@ -28,6 +37,10 @@ local CONFIG = {
 	TumbleSeconds = 1.5,
 	FallbackBoomId = "rbxassetid://138081500",
 }
+-- Hold + the clip's post-release swing lag: the crate leaves the hand here. Exposed on CONFIG for
+-- the garage camera choreography (AbilityPreviews).
+local LAUNCH_DELAY = CONFIG.HoldSeconds + DriverActionConfig.releaseFor(ACTION)
+CONFIG.LaunchDelay = LAUNCH_DELAY
 
 local function buildProceduralCrate(placeCFrame: CFrame): (Model, BasePart)
 	local container = Instance.new("Model")
@@ -77,6 +90,47 @@ local function buildProceduralCrate(placeCFrame: CFrame): (Model, BasePart)
 	return container, crate
 end
 
+-- The REAL crate model (scaled to hand size) so the held prop matches what gets thrown; bare
+-- cube only where the asset is missing. Fuse label/audio stripped — it's not armed yet.
+local function heldCrate(skinId: string?): PVInstance
+	local m = Assets.get(ABILITY_ID, "Models/DefaultTNT", skinId)
+	if m and m:IsA("Model") then
+		pcall(function()
+			m:ScaleTo(0.4)
+		end)
+		for _, d in m:GetDescendants() do
+			if d:IsA("BillboardGui") or d:IsA("Sound") then
+				d:Destroy()
+			end
+		end
+		return m
+	end
+	if m then m:Destroy() end
+	local crate = Instance.new("Part")
+	crate.Name = "HeldTNT"
+	crate.Size = Vector3.new(1.6, 1.6, 1.6)
+	crate.Material = Enum.Material.WoodPlanks
+	crate.Color = Color3.fromRGB(170, 40, 30)
+	return crate
+end
+
+-- Parabolic hop from the thrower's hand to the drop point; the fuse wobble starts on landing.
+local function tossArc(container: Model, fromCF: CFrame, toCF: CFrame, seconds: number, onLand: () -> ())
+	container:PivotTo(fromCF)
+	task.spawn(function()
+		local t = 0
+		while container.Parent and t < seconds do
+			t += task.wait()
+			local a = math.clamp(t / seconds, 0, 1)
+			container:PivotTo(fromCF:Lerp(toCF, a) + Vector3.new(0, math.sin(a * math.pi) * CONFIG.TossArcStuds, 0))
+		end
+		if container.Parent then
+			container:PivotTo(toCF)
+			onLand()
+		end
+	end)
+end
+
 -- victim-authoritative
 local function blastKart(kart: Model, detonationPos: Vector3)
 	local body = Karts.getBody(kart)
@@ -88,6 +142,15 @@ local function blastKart(kart: Model, detonationPos: Vector3)
 	Effects.tumble(kart, CONFIG.TumbleSpinRate, CONFIG.TumbleSeconds)
 end
 
+-- Fuse jitter: wobble + hop that speed up as the fuse runs down. Shared by the live crate and the
+-- garage preview so the two can't drift apart.
+local function crateWobbleCF(t: number, fuseSeconds: number): CFrame
+	local frac = math.clamp(t / fuseSeconds, 0, 1)
+	local wob = math.sin(t * (10 + frac * 35)) * math.rad(3 + frac * 12)
+	local hop = math.abs(math.sin(t * (7 + frac * 22))) * frac * 0.7
+	return CFrame.new(0, hop, 0) * CFrame.Angles(wob * 0.4, wob, wob * 0.6)
+end
+
 local function animateCrate(container: Model, body: BasePart, label: TextLabel?, fuseSeconds: number, allowSwell: boolean)
 	task.spawn(function()
 		local baseCF = body.CFrame
@@ -96,10 +159,8 @@ local function animateCrate(container: Model, body: BasePart, label: TextLabel?,
 		while container.Parent and body.Parent and t < fuseSeconds do
 			local dt = task.wait()
 			t += dt
+			container:PivotTo(baseCF * crateWobbleCF(t, fuseSeconds))
 			local frac = math.clamp(t / fuseSeconds, 0, 1)
-			local wob = math.sin(t * (10 + frac * 35)) * math.rad(3 + frac * 12)
-			local hop = math.abs(math.sin(t * (7 + frac * 22))) * frac * 0.7
-			container:PivotTo(baseCF * CFrame.new(0, hop, 0) * CFrame.Angles(wob * 0.4, wob, wob * 0.6))
 			if allowSwell and frac > 0.75 then
 				body.Size = baseSize * (1 + (frac - 0.75) / 0.25 * 0.5)
 			end
@@ -168,33 +229,52 @@ return Runtime.compile({
 	Cooldown = 6.0,
 	Shape = "trap",
 
+	Config = CONFIG,
+
+	-- Held still through windup + toss + fuse + boom; slight angle so the throw reads.
+	PreviewInfo = function()
+		return { hold = true, dur = LAUNCH_DELAY + CONFIG.TossSeconds + CONFIG.FuseSeconds + 0.75, yaw = 25 }
+	end,
+
 	Preview = function(kart, kit, ctx)
-		-- Hide the kart so the bomb owns the shot; drop it dead CENTRE where the kart was, wobbling +
-		-- hopping faster as the fuse runs down (like animateCrate).
-		kit.fade(1, 0.25, CONFIG.FuseSeconds + 0.8)
-		local bomb = kit.dropModel("Models/DefaultTNT", "center", CONFIG.FuseSeconds)
+		-- Mirror the real cast: crate in hand through the windup, lobbed out toward the camera
+		-- (tossArc), fuse wobble (crateWobbleCF), then BOOM with the camera jolt (CAMERA.TNTDrop).
+		kit.driverAction(ACTION, CONFIG.HoldSeconds)
+		kit.handProp(heldCrate(), LAUNCH_DELAY)
 
-		if bomb then
-			local base = bomb:GetPivot()
-			local t0 = os.clock()
-			local conn: RBXScriptConnection
-			conn = RunService.RenderStepped:Connect(function()
-				local el = os.clock() - t0
-				if not bomb.Parent or el >= CONFIG.FuseSeconds then
-					conn:Disconnect()
-					return
+		kit.after(LAUNCH_DELAY, function()
+			local life = CONFIG.TossSeconds + CONFIG.FuseSeconds + 0.2
+			local bomb = kit.dropModel("Models/DefaultTNT", "kartfront", life, 10)
+			if bomb then
+				-- Throw FROM the hand that held the mini crate (right on the garage rig); dropModel
+				-- parks it at the landing spot, so tossArc's immediate re-pivot avoids a one-frame flash.
+				local land = bomb:GetPivot()
+				local rig = kit.driver()
+				local grip = if rig then HandProp.gripCFrame(rig, "Right") else nil
+				local start = if grip
+					then CFrame.new(grip.Position) * land.Rotation
+					else kart:GetPivot() * CFrame.new(0, 2.5, 0)
+				tossArc(bomb, start, land, CONFIG.TossSeconds, function()
+					local t0 = os.clock()
+					local conn: RBXScriptConnection
+					conn = RunService.RenderStepped:Connect(function()
+						local f = os.clock() - t0
+						if not bomb.Parent or f >= CONFIG.FuseSeconds then
+							conn:Disconnect()
+							return
+						end
+						bomb:PivotTo(land * crateWobbleCF(f, CONFIG.FuseSeconds))
+					end)
+				end)
+			end
+
+			kit.after(CONFIG.TossSeconds + CONFIG.FuseSeconds, function()
+				local at = if bomb and bomb.Parent then bomb:GetPivot() else kart:GetPivot()
+				if not kit.vfxAt("Explosion", at) then
+					kit.burst(CONFIG.BoomColor, 30, { at = at.Position, size = 3, speedMin = 18, speedMax = 30 })
 				end
-				local frac = el / CONFIG.FuseSeconds
-				local wob = math.sin(el * (10 + frac * 35)) * math.rad(3 + frac * 12)
-				local hop = math.abs(math.sin(el * (7 + frac * 22))) * frac * 0.7
-				bomb:PivotTo(base * CFrame.new(0, hop, 0) * CFrame.Angles(wob * 0.4, wob, wob * 0.6))
+				kit.sound("Boom", 1.0)
 			end)
-		end
-
-		-- BOOM at the bomb. The kart's hidden, so the camera jolt (CAMERA.TNTDrop) carries the hit.
-		task.delay(CONFIG.FuseSeconds, function()
-			kit.vfx("Explosion", "center")
-			kit.sound("Boom", 1.0)
 		end)
 	end,
 
@@ -203,17 +283,34 @@ return Runtime.compile({
 		if not kart or not body then return end
 
 		local skinId = Karts.getSkin(kart, ABILITY_ID)
-		local placeCFrame = Traps.placementBehind(body, CONFIG.DropBehindStuds, -CONFIG.DropLiftStuds, kart, ABILITY_ID)
-		local prop = Traps.loadProp(ABILITY_ID, "Models/DefaultTNT", placeCFrame, buildProceduralCrate)
+		HandProp.windup(ownerId, ACTION, heldCrate(skinId), CONFIG.HoldSeconds)
 
-		local lbl = prop.container:FindFirstChild("FuseLabel", true)
-		local label: TextLabel? = if lbl and lbl:IsA("TextLabel") then lbl else nil
-		animateCrate(prop.container, prop.trigger, label, CONFIG.FuseSeconds, not prop.fromAsset)
+		task.delay(LAUNCH_DELAY, function()
+			if not kart.Parent then return end
+			local liveBody = Karts.getBody(kart)
+			if not liveBody then return end
 
-		Traps.fuse(prop.container, prop.trigger, CONFIG.FuseSeconds, function(detonationPos)
-			playDetonationVFX(detonationPos, skinId)
-			Traps.applyLocalAoE(ownerId, detonationPos, CONFIG.ExplosionRadiusStuds, function(victimKart)
-				blastKart(victimKart, detonationPos)
+			-- Placement computed at release, not cast, so the crate lands behind where the kart IS.
+			local placeCFrame = Traps.placementBehind(liveBody, CONFIG.DropBehindStuds, -CONFIG.DropLiftStuds, kart, ABILITY_ID)
+			local prop = Traps.loadProp(ABILITY_ID, "Models/DefaultTNT", placeCFrame, buildProceduralCrate)
+
+			-- Left = the hand that held it (HandProp's in-race default).
+			local rider = Karts.getRiderCharacter(ownerId)
+			local grip = if rider then HandProp.gripCFrame(rider, "Left") else nil
+			local fromCF = if grip
+				then CFrame.new(grip.Position) * placeCFrame.Rotation
+				else liveBody.CFrame * CFrame.new(0, 2, 0)
+			tossArc(prop.container, fromCF, placeCFrame, CONFIG.TossSeconds, function()
+				local lbl = prop.container:FindFirstChild("FuseLabel", true)
+				local label: TextLabel? = if lbl and lbl:IsA("TextLabel") then lbl else nil
+				animateCrate(prop.container, prop.trigger, label, CONFIG.FuseSeconds, not prop.fromAsset)
+			end)
+
+			Traps.fuse(prop.container, prop.trigger, CONFIG.TossSeconds + CONFIG.FuseSeconds, function(detonationPos)
+				playDetonationVFX(detonationPos, skinId)
+				Traps.applyLocalAoE(ownerId, detonationPos, CONFIG.ExplosionRadiusStuds, function(victimKart)
+					blastKart(victimKart, detonationPos)
+				end)
 			end)
 		end)
 	end,

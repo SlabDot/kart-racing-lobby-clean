@@ -337,6 +337,10 @@ function GroundedStep.run(state, input, surface, stats, dt, world, ctx): boolean
 		local preFwd = forwardFromYaw(prevVelDirAngle)
 		local approach = -(preFwd.X * wallNormal.X + preFwd.Z * wallNormal.Z) * preTickVel
 		state.wallImpactSpeed = math.max(0, approach)
+		-- ~0.3s of steer authority after contact (see the pinned-steer override below):
+		-- the contact flag itself only exists on ticks the sweep touches, which needs a
+		-- motion attempt — a kart sitting nose-in with no throttle would never get it.
+		state.wallTouchGraceTicks = 18
 	end
 
 	-- velDirAngle snap to the slide direction: preserves slide magnitude through
@@ -350,53 +354,9 @@ function GroundedStep.run(state, input, surface, stats, dt, world, ctx): boolean
 		state.velDirAngle = math.atan2(horizMoveVec.Z, -horizMoveVec.X)
 	end
 
-	-- Wall-steer: exponential ease of yaw toward wall-parallel (WallSteerTau, dt-
-	-- independent). Always fires in wall contact while moving — even under active
-	-- steer — so on a curved wall the kart follows the tangent instead of staying
-	-- nose-into-it. Scaled by input alignment so the player can still leave:
-	--   * no input           → full wall lock (eases to parallel)
-	--   * input matches wall  → strong, snappy follow through curves
-	--   * input fights wall   → very weak
-	if wallNormal and motionVec.Magnitude > 1e-3 then
-		local fwdYaw = forwardFromYaw(state.yaw)
-		local nDotFwd = fwdYaw.X * wallNormal.X + fwdYaw.Z * wallNormal.Z
-		local tangentX = fwdYaw.X - wallNormal.X * nDotFwd
-		local tangentZ = fwdYaw.Z - wallNormal.Z * nDotFwd
-		local tMag = math.sqrt(tangentX * tangentX + tangentZ * tangentZ)
-		-- Exact head-on: tangent projection collapses to zero. Pick one of the wall's
-		-- two valid tangents (left-hand perpendicular) so the kart still rotates out.
-		if tMag < 1e-3 then
-			tangentX = wallNormal.Z
-			tangentZ = -wallNormal.X
-			tMag = math.sqrt(tangentX * tangentX + tangentZ * tangentZ)
-		end
-		if tMag > 1e-3 then
-			local wallSteerAngle = math.atan2(tangentZ / tMag, -(tangentX / tMag))
-			local wallSteerDelta = MathUtil.shortestArcDelta(wallSteerAngle, state.yaw)
-			-- Fast enough that an angled hit visibly deflects the NOSE along the wall
-			-- (like a real glancing collision) instead of scraping along nose-first.
-			local wallSteerTau = stats.WallSteerTau or 0.18
-
-			-- Scale wall-steer by input alignment. Since positive steer DECREASES
-			-- yaw (state.yaw -= yawRate*dt), a wallSteerDelta with sign opposite to
-			-- input.steer means the two agree in world direction.
-			local steer = input.steer
-			local scale: number
-			if math.abs(steer) < 0.1 then
-				scale = 1.0                      -- no input: full lock
-			elseif steer * wallSteerDelta < 0 then
-				scale = 1.5                      -- input matches: snappier
-			else
-				-- Input fights (steering into the wall): the wall still channels you
-				-- along it -- you can't hold your angle into a real wall -- but weaker so
-				-- you keep some authority to peel off.
-				scale = 0.6
-			end
-			local alpha = MathUtil.expAlpha(dt, wallSteerTau) * scale
-			if alpha > 1 then alpha = 1 end       -- clamp so single tick doesn't overshoot
-			state.yaw = state.yaw + wallSteerDelta * alpha
-		end
-	end
+	-- No auto wall-steer: walls redirect MOTION (the slide + WallBounce), never yaw.
+	-- Facing stays the player's through every contact; the wall-pinned override below
+	-- only amplifies the player's OWN steer so a pinned kart can still turn away.
 
 	local newX = state.position.X + totalMove.X
 	local newZ = state.position.Z + totalMove.Z
@@ -427,10 +387,12 @@ function GroundedStep.run(state, input, surface, stats, dt, world, ctx): boolean
 	end
 	-- Wall-pinned steer override. Head-on contact collapses velocity to ~0, which
 	-- would zero Steering.yawRateMagAt's speed gate and leave no yaw authority, so
-	-- force LowSpeedYawRate while in wall contact + actively steering. Skipped in
+	-- force LowSpeedYawRate while in (or shortly after — wallTouchGraceTicks) wall
+	-- contact + actively steering, letting the player pivot to reposition. Skipped in
 	-- drift so DriftYawMultiplier stays the source of truth.
 	local wallOverrideFired = false
-	if state.wallHitFlag and not state.drift and math.abs(input.steer) > 0.05 then
+	local wallPinned = state.wallHitFlag or (state.wallTouchGraceTicks or 0) > 0
+	if wallPinned and not state.drift and math.abs(input.steer) > 0.05 then
 		local pinnedRate = input.steer * stats.LowSpeedYawRate
 		if math.abs(pinnedRate) > math.abs(yawRate) then
 			yawRate = pinnedRate

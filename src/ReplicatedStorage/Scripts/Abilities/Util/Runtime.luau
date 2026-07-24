@@ -212,11 +212,20 @@ Runtime.registerPrim("projectile", "client", function(ctx)
 		or (startPos - casterBody.CFrame.RightVector * 30)
 	local dir = flatten(aim - startPos)
 
+	-- A colour skin (no art of its own) recolours the shot: step.skin(skinId) -> { color, tint },
+	-- where `color` paints the ball + fallback burst and `tint` is a ramp applied to the authored
+	-- proj/hit rigs. The rigs themselves still resolve through the skin overlay first, so a skin
+	-- WITH art gets its own pack and simply returns no tint.
+	local skinId = Karts.getSkin(ctx.casterKart, ctx.abilityId)
+	local skin = if type(step.skin) == "function" then step.skin(skinId) else nil
+	local color = (skin and skin.color) or step.color or Color3.fromRGB(255, 160, 40)
+	local tint = skin and skin.tint
+
 	local proj = Instance.new("Part")
 	proj.Name = "KitProjectile"
 	proj.Shape = if step.ball then Enum.PartType.Ball else Enum.PartType.Block
 	proj.Size = step.size or Vector3.new(2, 2, 3)
-	proj.Color = step.color or Color3.fromRGB(255, 160, 40)
+	proj.Color = color
 	proj.Material = Enum.Material.Neon
 	proj.Anchored = true
 	proj.CanCollide = false
@@ -230,7 +239,8 @@ Runtime.registerPrim("projectile", "client", function(ctx)
 	-- ball stays visible as the core. Absent projVfx = unchanged (plain ball only).
 	local projRig: BasePart? = nil
 	if step.projVfx then
-		local tpl = Assets.get(ctx.abilityId, "VFX/" .. step.projVfx)
+		local tpl = Assets.get(ctx.abilityId, "VFX/" .. step.projVfx, skinId)
+		if tpl and tint then Assets.recolourVFX(tpl, tint) end
 		if tpl and tpl:IsA("BasePart") then
 			projRig = VFX.spawnRig(tpl :: BasePart, proj.CFrame, proj)
 			VFX.emitBurst(projRig)
@@ -269,12 +279,13 @@ Runtime.registerPrim("projectile", "client", function(ctx)
 			end)
 		end
 		-- Impact: authored rig if given, else the default neon burst.
-		local hitTpl = step.hitVfx and Assets.get(ctx.abilityId, "VFX/" .. step.hitVfx)
+		local hitTpl = step.hitVfx and Assets.get(ctx.abilityId, "VFX/" .. step.hitVfx, skinId)
+		if hitTpl and tint then Assets.recolourVFX(hitTpl, tint) end
 		if hitTpl and hitTpl:IsA("BasePart") then
 			VFX.playRig(hitTpl :: BasePart, CFrame.new(pos), MatchScene.vfxFolderForOwner(ctx.ownerId))
 		else
 			VfxKit.draw({ origin = pos, casterBody = casterBody },
-				{ kind = "burst", at = "origin", color = step.color, to = step.blastRadius or 14, time = 0.4 }, {})
+				{ kind = "burst", at = "origin", color = color, to = step.blastRadius or 14, time = 0.4 }, {})
 		end
 		-- Detach the riding rig so its trail fades out instead of vanishing with the ball.
 		if projRig then

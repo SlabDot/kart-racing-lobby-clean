@@ -22,17 +22,18 @@ export type World = {
 	DefaultOffRoadAccelMult: number,
 	WallOverlapPushDistance: number,
 	WallOverlapMaxIterations: number,
-	Restitution: number,
 	ImpulseMagnitudeCap: number,
 	MaxSeparationPush: number,
-	BounceStunTicks: number,
 	KartBounceStunTicks: number,
 	KartBumpMinClosing: number,
 	KartRestitution: number,
 	KartBounceYawSpinFactor: number,
 	KartHitboxScale: number,
-	BounceMagnitudeBoost: number,
-	BounceYawSpinFactor: number,
+	WallBounceMinSine: number,
+	WallBounceMinApproach: number,
+	WallBounceKeepSpeed: number,
+	WallBounceStunTicks: number,
+	WallScrapePerSec: number,
 	WallSlideCollapseFraction: number,
 	WallRideEnabled: boolean,
 	WallRideMinEntrySpeed: number,
@@ -105,14 +106,19 @@ local World: World = {
 	-- snap while still clearing sub-stud penetration in 2-3 ticks.
 	WallOverlapPushDistance = 0.1,
 	WallOverlapMaxIterations = 5,
-	-- WALL bounce feel (kart-vs-kart has its own knobs below). Energy-losing
-	-- reflection so the kart follows the road with walls nudging it back on course:
-	-- kick = (1 + Restitution) * BounceMagnitudeBoost * approach, capped at the
-	-- pre-tick speed so a wall can't add energy.
-	Restitution = 0.5,
+	-- WALL response (kart-vs-kart has its own knobs below). One model, two readable
+	-- regimes (WallBounce.luau): shallower than WallBounceMinSine SCRAPES — speed
+	-- bleeds at WallScrapePerSec x incidence, no rebound; steeper hits above
+	-- WallBounceMinApproach REBOUND along the reflection at WallBounceKeepSpeed of
+	-- entry speed with a WallBounceStunTicks throttle pause. Facing is never turned
+	-- by the wall — yaw stays the player's through every hit.
+	WallBounceMinSine = 0.5, -- sin of incidence; 0.5 = 30 deg into the face, below = scrape
+	WallBounceMinApproach = 6, -- studs/s into the wall; slower presses just stop/scrape
+	WallBounceKeepSpeed = 0.35, -- a rebound returns this fraction of entry speed
+	WallBounceStunTicks = 16, -- ~0.27s throttle/drift pause so a crash reads as a crash
+	WallScrapePerSec = 2.4, -- full-press scrape bleeds ~90% of speed per second
 	ImpulseMagnitudeCap = 3000,
 	MaxSeparationPush = 2.5,
-	BounceStunTicks = 5,
 	-- Kart-vs-kart contact: a momentum-conserving impulse applied straight to the
 	-- velocity vector, changing only the normal component and preserving the
 	-- tangential, so rubbing keeps your speed and only real rams redirect you.
@@ -124,19 +130,14 @@ local World: World = {
 	-- (rebound impulse). Below it is a RUB: gentle separation with full speed + drift
 	-- kept, so you can lean side-by-side. Higher = more contact is harmless rubbing.
 	KartBumpMinClosing = 14,
-	-- Kart-vs-kart restitution, separate from the wall Restitution so softening car
-	-- contact never makes wall hits mushy. How much closing speed bounces back: 0 =
+	-- Kart-vs-kart restitution (walls have their own WallBounce* knobs above, so
+	-- softening car contact never changes wall feel). How much closing speed bounces back: 0 =
 	-- inelastic (rear-ends punt cleanly, no pop), 1 = springy. The main "how hard do
 	-- bumps feel" lever.
 	KartRestitution = 0.25,
-	-- Mild yaw twist when clipped on the side (kart-only; wall spin is
-	-- BounceYawSpinFactor), scaled by the impulse. Small -- a heading nudge.
+	-- Mild yaw twist when clipped on the side (kart-only; walls never turn yaw),
+	-- scaled by the impulse. Small -- a heading nudge.
 	KartBounceYawSpinFactor = 0.005,
-	-- Slightly under-elastic with R=0.5: bounce reads clearly but the integrator's
-	-- speed-cap prevents pinball.
-	BounceMagnitudeBoost = 0.9,
-	-- Subtle but readable yaw spin on side hits (≈14° on a 30 stud/sec side hit).
-	BounceYawSpinFactor = 0.008,
 	-- Head-on collapse: when a wall slide retains less than this fraction of the
 	-- pre-slide motion, drop the leftover so the kart doesn't crumb perpendicular to
 	-- the wall. Lower = keeps sliding on more head-on hits (only a near-perpendicular

@@ -234,7 +234,9 @@ local function skinOf(kart: Model?, id: string): string?
 	return if type(v) == "string" and #v > 0 then v else nil
 end
 
-local function playVFX(id: string, kart: Model, anchorName: string?, life: number?, onlyName: string?, scale: number?, yoff: number?): boolean
+-- `tint` recolours each clone before it plays, for a skin that is a COLOUR over the shared pack
+-- rather than its own art (SlimeThrow's Tomato) -- the same ramp its in-race path applies.
+local function playVFX(id: string, kart: Model, anchorName: string?, life: number?, onlyName: string?, scale: number?, yoff: number?, tint: { Color3 }?): boolean
 	local folder = Assets.getFolder(id, "VFX", skinOf(kart, id))
 	if not folder then
 		return false
@@ -267,7 +269,11 @@ local function playVFX(id: string, kart: Model, anchorName: string?, life: numbe
 
 	local played = false
 	for _, child in children do
-		if emitClone(child:Clone(), cf, parentTo, life, scale, id) then
+		local clone = child:Clone()
+		if tint then
+			Assets.recolourVFX(clone, tint)
+		end
+		if emitClone(clone, cf, parentTo, life, scale, id) then
 			played = true
 		end
 	end
@@ -278,21 +284,27 @@ end
 -- at a specific moving sub-part (e.g. each balloon head the instant it pops). Collects under the
 -- preview FX folder + is tagged, like every other preview spawn.
 -- Takes skinId explicitly: unlike its siblings this one has no kart to read it from.
-local function playVFXAt(id: string, worldCF: CFrame, onlyName: string, life: number?, scale: number?, skinId: string?): boolean
+local function playVFXAt(id: string, worldCF: CFrame, onlyName: string, life: number?, scale: number?, skinId: string?, tint: { Color3 }?): boolean
 	local folder = Assets.getFolder(id, "VFX", skinId)
 	if not folder then
 		return false
+	end
+	local function play(inst: Instance): boolean
+		if tint then
+			Assets.recolourVFX(inst, tint)
+		end
+		return emitClone(inst, worldCF, workspace, life or 1.5, scale, id)
 	end
 	-- Fall back to the folder's whole contents when the named child isn't there, exactly as playVFX
 	-- does. A SKIN names its art for itself (BlackHole's Tornado ships "Tornado", not "BlackHole"), so
 	-- matching the base ability's child name is not something a skin can be required to do.
 	local child = folder:FindFirstChild(onlyName)
 	if child then
-		return emitClone(child:Clone(), worldCF, workspace, life or 1.5, scale, id)
+		return play(child:Clone())
 	end
 	local played = false
 	for _, c in folder:GetChildren() do
-		if emitClone(c:Clone(), worldCF, workspace, life or 1.5, scale, id) then
+		if play(c:Clone()) then
 			played = true
 		end
 	end
@@ -486,6 +498,9 @@ local function flyModel(id: string, kart: Model, assetPath: string, opts): boole
 		return false
 	end
 	scrubModel(m)
+	if opts.scale and opts.scale ~= 1 then
+		m:ScaleTo(m:GetScale() * opts.scale)
+	end
 	for _, d in m:GetDescendants() do
 		if d:IsA("ParticleEmitter") then
 			d.Enabled = true
@@ -496,7 +511,8 @@ local function flyModel(id: string, kart: Model, assetPath: string, opts): boole
 		end
 	end
 	local body = kart:FindFirstChild("Body", true)
-	local start = ((body and (body :: BasePart).Position) or kart:GetPivot().Position) + Vector3.new(0, 1.4, 0)
+	-- Launch from an explicit muzzle if given (the animated gunner's barrel), else the body top.
+	local start = (opts.from :: Vector3?) or (((body and (body :: BasePart).Position) or kart:GetPivot().Position) + Vector3.new(0, 1.4, 0))
 	local dir = k.camDir(kart)
 	local dest = start + dir * (opts.dist or 50)
 	local dur = opts.dur or 0.5
@@ -531,9 +547,10 @@ local function flyModel(id: string, kart: Model, assetPath: string, opts): boole
 	return true
 end
 
--- Spawn the procedural R6 rocket gunner (Mockups.r6Gunner — what the real ability uses since the
--- authored RocketRig is empty) on `opts.mount` (NpcMountSit), oriented like the in-game rig, with the
--- launcher bolted to its shoulder. Parented to the kart so it rides the spin. Cleaned after life.
+-- Spawn the procedural R6 rocket gunner (Mockups.r6Gunner) on `opts.mount` (NpcMountSit), oriented
+-- like the in-game rig, with the launcher bolted to its shoulder. Parented to the kart so it rides
+-- the spin. Cleaned after life. FALLBACK only now — Rocket's Preview mounts the animated KartRPG rig
+-- via RocketLauncher.buildPreviewGunner and drops to this if that rig isn't authored.
 local function spawnGunner(id: string, kart: Model, opts): Model?
 	opts = opts or {}
 	local att = kart:FindFirstChild(opts.mount or "NpcMountSit", true)
@@ -691,12 +708,12 @@ local function buildKit(id: string, kart: Model, ctx)
 	kit.authored = function(anchor, life, scale, yoff)
 		return playVFX(id, kart, anchor, life, nil, scale, yoff)
 	end
-	kit.vfx = function(vfxName, anchor, life, scale, yoff)
-		return playVFX(id, kart, anchor, life, vfxName, scale, yoff)
+	kit.vfx = function(vfxName, anchor, life, scale, yoff, tint)
+		return playVFX(id, kart, anchor, life, vfxName, scale, yoff, tint)
 	end
 	-- play a specific authored VFX at a WORLD cframe (e.g. at a balloon head the moment it pops)
-	kit.vfxAt = function(vfxName, worldCF, life, scale)
-		return playVFXAt(id, worldCF, vfxName, life, scale, skinOf(kart, id))
+	kit.vfxAt = function(vfxName, worldCF, life, scale, tint)
+		return playVFXAt(id, worldCF, vfxName, life, scale, skinOf(kart, id), tint)
 	end
 	-- mount a specific VFX on named kart attachments (e.g. nitro on {"PipeLeft","PipeRight"}). Pass
 	-- aimRear=true to fire the emitter out the kart's rear (exhaust) instead of the attachment's face.
@@ -901,10 +918,12 @@ local CAMERA: { [string]: (any, any?) -> () } = {
 		end) -- zoom into the tiny kart
 	end,
 	SlimeThrow = function(cam)
-		-- Pull back + up BEFORE the throw (the ability waits PREVIEW_WINDUP for this) so the gob's
-		-- whole arc toward the lens is on screen rather than starting out of frame. Holds through the
-		-- splat, then eases back as the lens clears.
-		local IN, HOLD, OUT = 0.3, 1.5, 0.5
+		-- Pull back + up DURING the in-hand windup (the ball launches at Config.LaunchDelay) so
+		-- the gob's whole arc toward the lens is on screen rather than starting out of frame.
+		-- Holds through the throw + lens splat (~2.05s tail), then eases back as the lens clears.
+		local cfg = (AbilityConfigs.get("SlimeThrow") or {}).Config
+		local launch = (cfg and cfg.LaunchDelay) or 3.2
+		local IN, HOLD, OUT = 1.0, launch + 2.05 - 1.0, 0.5
 		cam.anim(IN + HOLD + OUT, function(_, el)
 			local t
 			if el < IN then
@@ -988,9 +1007,11 @@ local CAMERA: { [string]: (any, any?) -> () } = {
 		end -- each blast
 	end,
 	TNTDrop = function(cam)
-		task.delay(2.0, function()
+		local cfg = (AbilityConfigs.get("TNTDrop") or {}).Config
+		local boom = if cfg then cfg.LaunchDelay + cfg.TossSeconds + cfg.FuseSeconds else 5.55
+		task.delay(boom, function()
 			cam.shake(3, 0.6)
-		end) -- the boom (FuseSeconds)
+		end)
 	end,
 	CloneCar = function(cam)
 		cam.pull(5, 0.5, 1.6)
@@ -1162,12 +1183,17 @@ local HOLD_FACING: { [string]: any } = {
 	-- Jump has no entry: it declares its own length + framing via PreviewInfo, derived from the hops
 	-- that actually play. Don't add one back — it would be a second copy that goes stale silently.
 	NitroBoost = 3.3, -- full turbo (3s Turbo sound) + fizzle + camera ease-out
-	Rocket = 2.8,
+	-- yaw 180 = show the kart's REAR: the gunner faces + fires backward, so the launcher, the rockets
+	-- (thrown at the viewer) and the ragdoll bail all read off the back. dur covers the 3-shot cadence
+	-- + ShootEnd + the ragdoll flop, and MUST exceed Rocket.luau's rig CLIP or the resting-gunner
+	-- restore (fired at this mark) overlaps the still-perishing preview rig -> two gunners on screen.
+	Rocket = { dur = 4.7, yaw = 180 },
 	CloneCar = { dur = 2.6, yaw = 32 }, -- slight angle so the twins are visible; covers the despawn spin
 	-- yaw 180 = show the kart's REAR to the camera, so we look BEHIND the kart at the wall towering
 	-- beyond it (a head-on kart hid its own wall).
 	BEWARE = { dur = 2.6, yaw = 180 },
-	TNTDrop = 3.0, -- kart is hidden + bomb is centred, so no angle needed; just the clean-view length
+	-- TNTDrop/SlimeThrow have no entries: they declare their own length + framing via PreviewInfo,
+	-- derived from the windup/toss/fuse beats that actually play.
 	DiveStomp = 1.6,
 	BlackHole = 4.6,
 	GiantMode = 2.4,
@@ -1184,9 +1210,6 @@ local HOLD_FACING: { [string]: any } = {
 	-- Freeze the turntable (no auto-spin) + angle 30° so the balloons floating up behind the tail
 	-- stay in view. dur matches the camera move (0.55 + 2.15 + 0.6).
 	BalloonBoost = { dur = 4.3, yaw = 30 },
-	-- A throw has to hold still to read: spinning swung the launch point away from the camera
-	-- mid-flight. 3/4 angle so it's not a flat head-on. Covers throw (0.55) + splat (1.4).
-	SlimeThrow = { dur = 2.4, yaw = 25 },
 }
 
 -- Clip length for abilities that KEEP SPINNING (no HOLD_FACING) but whose effect outruns the short

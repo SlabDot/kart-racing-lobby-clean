@@ -41,7 +41,8 @@ local SKINS: { [string]: { AbilitySkin } } = {
 	-- Void / Aurora / Spectrum) are colour-only variants and their ramps are still staged in
 	-- NitroBoost.luau's FLAME_PALETTE — re-listing one here is all it takes to bring it back.
 	NitroBoost = {
-		{ Id = "NitroBoost_Blue", Name = "Blue Flame", Rarity = "Rare", Price = 1000 },
+		{ Id = "NitroBoost_Blue", Name = "Blue Flame", Rarity = "Rare", Price = 1000,
+		  Icon = "rbxassetid://119197132214387" },
 	},
 	Magnetizer = {
 		{ Id = "Magnetizer_Voidpull", Name = "Voidpull", Rarity = "Rare", Price = 1000,
@@ -53,6 +54,13 @@ local SKINS: { [string]: { AbilitySkin } } = {
 	BalloonBoost = {
 		{ Id = "BalloonBoost_Paraglider", Name = "Paraglider", Rarity = "Epic", Price = 1500,
 		  Icon = "rbxassetid://76116550311533", Needs = { "Sounds/Liftoff" } },
+	},
+	-- A COLOUR skin: SlimeThrow draws itself procedurally (held gob, drip, ball, lens splat) and its
+	-- SKIN_LOOK palette also recolours the shared Slime rigs, so this needs no Skins/ art at all.
+	-- The splat sound is the one thing a recolour can't fake -- a tomato bursts, it doesn't squelch.
+	SlimeThrow = {
+		{ Id = "SlimeThrow_Tomato", Name = "Tomato Throw", Rarity = "Epic", Price = 1500,
+		  Icon = "rbxassetid://116502359519082", Needs = { "Sounds/Splat" } },
 	},
 	TNTDrop = {
 		{ Id = "TNTDrop_TimeBomb", Name = "Time Bomb", Rarity = "Rare", Price = 1000,
@@ -81,8 +89,10 @@ local SKINS: { [string]: { AbilitySkin } } = {
 	BlackHole = {
 		-- Tornado needs its own bed: inheriting the base singularity Hum puts a black-hole
 		-- drone under a funnel cloud. Singularity IS the original look, so it inherits.
-		{ Id = "BlackHole_Tornado", Name = "Tornado", Rarity = "Epic", Price = 1500, Needs = { "Sounds/Hum" } },
-		{ Id = "BlackHole_Singularity", Name = "Singularity", Rarity = "Legendary", Price = 3000 },
+		{ Id = "BlackHole_Tornado", Name = "Tornado", Rarity = "Epic", Price = 1500,
+		  Icon = "rbxassetid://94089048631294", Needs = { "Sounds/Hum" } },
+		{ Id = "BlackHole_Singularity", Name = "Singularity", Rarity = "Legendary", Price = 3000,
+		  Icon = "rbxassetid://113920066076578" },
 	},
 }
 

@@ -35,6 +35,12 @@ function Zones.isLobbySide(zone: string): boolean
 	return zone == Zones.Zone.Lobby or zone == Zones.Zone.Queue or zone == Zones.Zone.Garage
 end
 
+-- The garage outlives its own zone: it is also reachable from training (M), where the player keeps
+-- their kart and Training outranks Garage, so the InGarage flag has to survive the recompute.
+function Zones.allowsGarage(zone: string): boolean
+	return Zones.isLobbySide(zone) or zone == Zones.Zone.Training
+end
+
 function Zones.isValid(zone: any): boolean
 	return typeof(zone) == "string" and Zones.Zone[zone] ~= nil
 end

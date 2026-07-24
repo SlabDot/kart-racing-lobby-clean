@@ -9,8 +9,6 @@
 local Players = game:GetService("Players")
 local Workspace = game:GetService("Workspace")
 
-local Import = require(script:FindFirstAncestor("Services").Import)
-local ZoneService = Import("ZoneService")
 local Zones = require(game:GetService("ReplicatedStorage").Scripts.Zones)
 
 local GarageStreaming = {}
@@ -108,15 +106,25 @@ local function auditPodiums()
 	print(`[GarageStreaming] {persistent}/{total} podiums Persistent`)
 end
 
+-- Keyed off the InGarage flag rather than the Garage zone: opening the garage from training keeps the
+-- player in the Training zone (it outranks Garage), and the showroom is ~1800 studs away, so a
+-- zone-driven pin would never fire there and the room would stream in only as far as its Persistent
+-- podiums. AddReplicationFocus is additive, so the player's own surroundings stay loaded either way.
 function GarageStreaming:Start()
 	auditPodiums()
-	ZoneService.Changed:Connect(function(player: Player, zone: string)
-		if zone == Zones.Zone.Garage then
-			acquire(player)
-		else
-			release(player)
-		end
-	end)
+	local function watch(player: Player)
+		player:GetAttributeChangedSignal(Zones.GARAGE_ATTR):Connect(function()
+			if player:GetAttribute(Zones.GARAGE_ATTR) == true then
+				acquire(player)
+			else
+				release(player)
+			end
+		end)
+	end
+	Players.PlayerAdded:Connect(watch)
+	for _, p in Players:GetPlayers() do
+		watch(p)
+	end
 	Players.PlayerRemoving:Connect(function(player)
 		held[player] = nil
 	end)

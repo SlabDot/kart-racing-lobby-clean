@@ -19,7 +19,12 @@ local CountdownController = {}
 
 local GO_SOUND = "Go"
 local COUNTDOWN_SOUND = "Countdown" -- the "3-2-1" voice clip; numbers are paced across it
-local CLIP_LENGTH = 2.875 -- length of the Countdown clip; GO lands on its end
+local CLIP_LENGTH = 2.875 -- length of the Countdown clip; the numbers span it
+-- The horn used to fire the instant the voice clip ended, so it landed under the voice's own tail and
+-- got lost. Hold a beat after "1", THEN punch GO in on its own — and loud, so it clears the voice +
+-- the engines revving on the line. GO lands ~CLIP_LENGTH + GO_HOLD, still just before the server's GO.
+local GO_HOLD = 0.35 -- anticipation beat between the last number and GO
+local GO_VOLUME = 1 -- over the 0.5 authored default; the horn is the payoff, it should cut through
 local GO_INDEX = RoundConfig.CountdownTime + 1 -- the "GO" image sits right after the numbers
 
 local root: GuiObject? -- SharedUI.Countdown; holds the "3"/"2"/"1"/"GO" images named 1..GO_INDEX
@@ -79,14 +84,19 @@ local function fadeOutGo(go: ImageLabel)
 end
 
 local function playSequence()
-	local step = CLIP_LENGTH / RoundConfig.CountdownTime
+	-- The whole sequence still lands GO at ~CLIP_LENGTH (just before the server's GO at
+	-- CountdownTime seconds), so the horn never fires after the karts are already released. The
+	-- hold is carved OUT of the number pacing rather than added on top: numbers run a touch quicker,
+	-- then "1" sits alone for GO_HOLD before the horn.
+	local step = (CLIP_LENGTH - GO_HOLD) / RoundConfig.CountdownTime
 	SoundKit.play(COUNTDOWN_SOUND, SoundService)
 	for n = 1, RoundConfig.CountdownTime do
 		showLetter(n)
 		task.wait(step)
 	end
+	task.wait(GO_HOLD) -- hold on the last number so GO reads as its own moment, after the voice
 	local go = showLetter(GO_INDEX)
-	SoundKit.play(GO_SOUND, SoundService)
+	SoundKit.play(GO_SOUND, SoundService, GO_VOLUME)
 	if go then
 		fadeOutGo(go)
 	end

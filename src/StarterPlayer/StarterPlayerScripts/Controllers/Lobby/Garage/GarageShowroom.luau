@@ -396,6 +396,10 @@ local function placeKart(kartId: string, pad: Pad, skinId: string?, modelSkinId:
 	end
 	local owned = Data.ownedKartSet()[kartId] == true
 	local model = tmpl:Clone()
+	-- Templates ship without it; ability previews read the kart's identity off this (e.g. Rocket's
+	-- gunner picks its per-kart animation set via KartId). Model skins keep the KART's id, not the
+	-- swapped model's, so a skin still animates as its own kart.
+	model:SetAttribute("KartId", kartId)
 	for _, d in model:GetDescendants() do
 		-- The baked Highlight is the kart's own contour look, so an unlocked kart keeps it. Only a
 		-- LOCKED kart is stripped, so the grey locked overlay added below is the model's only one.

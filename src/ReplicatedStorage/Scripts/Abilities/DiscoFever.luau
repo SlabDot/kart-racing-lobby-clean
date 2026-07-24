@@ -15,7 +15,7 @@ local Scope = require(script.Parent.Util:WaitForChild("Scope"))
 local ABILITY_ID = "DiscoFever"
 
 local CONFIG = {
-	Radius = 28,
+	Radius = 40,
 	Duration = 9, -- party length: ball, music, dance-notes, and the sway all run this long
 	-- Nobody in the party gets slowed to a crawl — they get a speed CEILING, as a fraction of their own
 	-- kart's top speed. It applies to the CASTER too: you throw the party, you dance at it.

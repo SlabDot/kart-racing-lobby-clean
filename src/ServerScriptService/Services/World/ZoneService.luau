@@ -71,8 +71,10 @@ local function flush(player: Player)
 	-- decide the outcome when nothing higher is set, and this branch runs only when something higher
 	-- is), but it does re-enter refresh -- so `pending` stays set until after these writes, or every
 	-- match start costs a second, pointless flush.
-	if not Zones.isLobbySide(zone) then
+	if not Zones.allowsGarage(zone) then
 		player:SetAttribute(Zones.GARAGE_ATTR, nil)
+	end
+	if not Zones.isLobbySide(zone) then
 		player:SetAttribute(Zones.QUEUE_ATTR, nil)
 	end
 	pending[player] = nil
@@ -109,7 +111,9 @@ end
 -- Set an opt-in flag (garage / queue). Ignored when the player is somewhere that outranks it, so a
 -- late-arriving "garage opened" can't pull a racing player out of their match zone.
 function ZoneService.setFlag(player: Player, attr: string, on: boolean)
-	if on and not Zones.isLobbySide(ZoneService.get(player)) then
+	local zone = ZoneService.get(player)
+	local allowed = if attr == Zones.GARAGE_ATTR then Zones.allowsGarage(zone) else Zones.isLobbySide(zone)
+	if on and not allowed then
 		return
 	end
 	player:SetAttribute(attr, if on then true else nil)

@@ -49,8 +49,14 @@ local kartEquipRequestRemote = ensureRemote("KartEquipRequest", "RemoteEvent") :
 local kartEquipResultRemote = ensureRemote("KartEquipResult", "RemoteEvent") :: RemoteEvent
 -- Round start-line gate (per-driver): enabled=false freezes the kart on the
 -- line during Loading/Countdown, enabled=true releases at GO. Driver zeroes
--- input while disabled; server also drops its pose updates (lockedByRound).
+-- input while disabled; server pins its pose updates to the slot (lockedByRound).
 local kartDriveEnableRemote = ensureRemote("KartDriveEnable", "RemoteEvent") :: RemoteEvent
+
+-- How far a locked kart may travel vertically from its grid slot. Down covers a pad authored above
+-- the road; up covers the ground-snap lifting a kart spawned with its origin on the pad's face.
+-- Horizontal is pinned outright, so these are the only slack a parked kart has.
+local LOCK_SETTLE_DOWN = 40
+local LOCK_SETTLE_UP = 8
 
 local Network = {}
 
@@ -117,9 +123,22 @@ function Network.attach(ctx: Context)
 		local collidedBool = data.Collided
 		local inst = ctx.karts[player]
 		if not inst then return end
-		-- Start-line lock: drop the pose stream while frozen so a hacked client
-		-- can't roll off the line before GO.
-		if inst.lockedByRound then return end
+		-- Start-line lock. Dropping the stream outright (what this used to do) also threw away the
+		-- kart's SETTLE: it spawns at the pad's face and the client integrator is what ground-snaps it
+		-- to ride height, so with no pose accepted it hung at the spawn pose for every other client
+		-- through Loading + Countdown -- karts visibly floating, not falling. Pin instead of drop:
+		-- horizontal and yaw are forced to the grid slot (so a hacked client still cannot roll off the
+		-- line before GO -- it can't move an inch laterally), and only bounded vertical travel passes.
+		if inst.lockedByRound then
+			local anchor = inst.lockAnchor
+			if not anchor then return end
+			position = Vector3.new(
+				anchor.X,
+				math.clamp(position.Y, anchor.Y - LOCK_SETTLE_DOWN, anchor.Y + LOCK_SETTLE_UP),
+				anchor.Z
+			)
+			yaw = inst.state.yaw or yaw
+		end
 		-- Respawn guard: a fall/water respawn just placed this kart, but the driver may still be streaming
 		-- its pre-respawn falling pose. For a shallow pit (inside the 1000-stud sanity gate below) that
 		-- stale pose slips through and overwrites the fresh one, so the watchdog re-fires and the kart

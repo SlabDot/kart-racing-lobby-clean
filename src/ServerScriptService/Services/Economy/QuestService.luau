@@ -1,17 +1,17 @@
 --!strict
 --@title: QuestService
 --[[@description:
-	Daily quests + play streak. On profile load: rolls a fresh daily set when the
-	UTC date moved on, and advances the streak (yesterday -> +1, gap -> reset to
-	1). RoundService feeds race results into AddRaceResult; quest rewards
-	auto-claim the moment a target is hit, scaled by the streak multiplier
-	(QuestConfig.StreakBonusPerDay per consecutive day, capped), and announce via
-	the QuestCompleted remote for the client toast. All quest state lives in the
-	profile (Quests / Streak), so the panel UI reads it straight off the replica.
+	Daily quests + play streak. On profile load: rolls a fresh daily SET (a random
+	QuestConfig.DailyCount subset of QuestConfig.Pool, stat-diverse when it can) when the UTC date
+	moved on, and advances the streak (yesterday -> +1, gap -> reset to 1). RoundService feeds race
+	results into AddRaceResult; quest rewards auto-claim the moment a target is hit, scaled by the
+	streak multiplier (QuestConfig.StreakBonusPerDay per consecutive day, capped), and announce via
+	the QuestCompleted remote for the client toast. All quest state lives in the profile
+	(Quests { Day, Set, Progress, Claimed } / Streak), so the panel/sidebar UIs read it straight off
+	the replica. Dev* methods back the /task admin commands (complete/progress/reset/roll/streak).
 ]]
 
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
-local ServerScriptService = game:GetService("ServerScriptService")
 
 local Shared = ReplicatedStorage.Scripts
 local Config = ReplicatedStorage.Config
@@ -38,14 +38,65 @@ function QuestService.streakMultiplier(count: number): number
 	return 1 + math.min(bonus, QuestConfig.StreakBonusCap or math.huge)
 end
 
--- Fresh-day bookkeeping: new quest set + streak advance. Idempotent per day.
+-- Roll a day's set: a random DailyCount subset of the Pool, preferring DISTINCT stats first (so a
+-- typical set is one race / one laps / one wins rather than three lap quests), then filling from the
+-- leftovers if the pool has fewer stats than slots.
+local function rollSet(): { string }
+	local pool = QuestConfig.Pool
+	local count = math.min(QuestConfig.DailyCount or 3, #pool)
+
+	local order: { number } = {}
+	for i = 1, #pool do
+		order[i] = i
+	end
+	for i = #order, 2, -1 do
+		local j = math.random(i)
+		order[i], order[j] = order[j], order[i]
+	end
+
+	local ids: { string } = {}
+	local usedStats: { [string]: boolean } = {}
+	for _, idx in order do
+		if #ids >= count then
+			break
+		end
+		local q = pool[idx]
+		if not usedStats[q.stat] then
+			usedStats[q.stat] = true
+			table.insert(ids, q.id)
+		end
+	end
+	for _, idx in order do
+		if #ids >= count then
+			break
+		end
+		local id = pool[idx].id
+		if not table.find(ids, id) then
+			table.insert(ids, id)
+		end
+	end
+	return ids
+end
+
+local function streakCountOf(player: Player): number
+	local streak = DataService:Get(player, "Streak")
+	return if type(streak) == "table" then math.max(1, tonumber(streak.Count) or 1) else 1
+end
+
+-- Fresh-day bookkeeping: new quest set + streak advance. Idempotent per day. Also migrates a legacy
+-- Quests table that has no Set (old shape) by rolling one.
 local function rollDaily(player: Player)
 	local today = todayUTC()
 
 	local quests = DataService:Get(player, "Quests")
-	if type(quests) ~= "table" or quests.Day ~= today then
+	local needsRoll = type(quests) ~= "table"
+		or quests.Day ~= today
+		or type(quests.Set) ~= "table"
+		or #quests.Set == 0
+	if needsRoll then
 		DataService:Set(player, "Quests", {
 			Day = today,
+			Set = rollSet(),
 			Progress = {},
 			Claimed = {},
 		})
@@ -60,10 +111,24 @@ local function rollDaily(player: Player)
 	end
 end
 
+-- Pay a completed quest's (streak-scaled) reward and announce it. The ONE place a claim pays out, so
+-- the race feed and the dev commands reward identically.
+local function payAndAnnounce(player: Player, quest: QuestConfig.Quest, streakCount: number): number
+	local mult = QuestService.streakMultiplier(streakCount)
+	local reward = math.floor(quest.volts * mult + 0.5)
+	DataService:Increment(player, "Coins", reward)
+	Network:FireClient("QuestCompleted", player, {
+		id = quest.id,
+		title = quest.title,
+		reward = reward,
+		streak = streakCount,
+	})
+	return reward
+end
+
 -- Credit a set of stat gains (e.g. { races = 1, laps = 3 }) to today's dailies, auto-claiming
--- + paying (streak-scaled) any that hit target, then persisting. The ONE place quest progress
--- is written, so every entry point (races, dev tools, future lobby tasks) shares the same
--- claim/save logic.
+-- + paying any that hit target, then persisting. The ONE place stat gains are applied, so every
+-- entry point (races, dev tools) shares the same claim/save logic.
 local function applyGains(player: Player, gains: { [string]: number })
 	if not DataService:GetProfile(player) then
 		return
@@ -71,43 +136,35 @@ local function applyGains(player: Player, gains: { [string]: number })
 	rollDaily(player) -- may straddle a UTC midnight; re-check before crediting
 
 	local quests = DataService:Get(player, "Quests")
-	if type(quests) ~= "table" then
+	if type(quests) ~= "table" or type(quests.Set) ~= "table" then
 		return
 	end
 	local progress = table.clone(quests.Progress or {})
 	local claimed = table.clone(quests.Claimed or {})
 	local changed = false
+	local streakCount = streakCountOf(player)
 
-	local streak = DataService:Get(player, "Streak")
-	local streakCount = if type(streak) == "table" then tonumber(streak.Count) or 1 else 1
-	local mult = QuestService.streakMultiplier(streakCount)
-
-	for _, quest in QuestConfig.Daily do
-		if claimed[quest.id] then
+	for _, id in quests.Set do
+		local quest = QuestConfig.get(id)
+		if not quest or claimed[id] then
 			continue
 		end
 		local gain = gains[quest.stat] or 0
 		if gain <= 0 then
 			continue
 		end
-		progress[quest.id] = math.min(quest.target, (progress[quest.id] or 0) + gain)
+		progress[id] = math.min(quest.target, (progress[id] or 0) + gain)
 		changed = true
-		if progress[quest.id] >= quest.target then
-			claimed[quest.id] = true
-			local reward = math.floor(quest.volts * mult + 0.5)
-			DataService:Increment(player, "Coins", reward)
-			Network:FireClient("QuestCompleted", player, {
-				id = quest.id,
-				title = quest.title,
-				reward = reward,
-				streak = streakCount,
-			})
+		if progress[id] >= quest.target then
+			claimed[id] = true
+			payAndAnnounce(player, quest, streakCount)
 		end
 	end
 
 	if changed then
 		DataService:Set(player, "Quests", {
 			Day = quests.Day,
+			Set = quests.Set,
 			Progress = progress,
 			Claimed = claimed,
 		})
@@ -127,6 +184,112 @@ function QuestService.AddRaceResult(player: Player, entry: any)
 		laps = math.max(0, tonumber(entry.lap) or 0),
 		wins = if entry.won then 1 else 0,
 	})
+end
+
+-- DEV / ADMIN ----------------------------------------------------------------
+-- These back the /task commands (AdminCommands). All go through the same profile shape + claim path
+-- as the race feed, so testing them exercises the real system rather than a shortcut.
+
+-- A readable snapshot of the player's current dailies + streak for the console.
+function QuestService.Status(player: Player): string
+	if not DataService:GetProfile(player) then
+		return string.format("%s: no profile loaded", player.Name)
+	end
+	rollDaily(player)
+	local quests = DataService:Get(player, "Quests")
+	local streak = DataService:Get(player, "Streak")
+	local streakCount = if type(streak) == "table" then tonumber(streak.Count) or 0 else 0
+	local progress = if type(quests) == "table" then quests.Progress or {} else {}
+	local claimed = if type(quests) == "table" then quests.Claimed or {} else {}
+
+	local lines = { string.format(
+		"%s tasks (day %s, streak x%.2f):",
+		player.Name,
+		if type(quests) == "table" then tostring(quests.Day) else "?",
+		QuestService.streakMultiplier(math.max(1, streakCount))
+	) }
+	if type(quests) == "table" and type(quests.Set) == "table" then
+		for _, id in quests.Set do
+			local quest = QuestConfig.get(id)
+			if quest then
+				table.insert(lines, string.format(
+					"  %s %-8s %s — %d/%d%s (+%d⚡)",
+					quest.icon, id, quest.title,
+					math.min(quest.target, tonumber(progress[id]) or 0), quest.target,
+					if claimed[id] then " ✓DONE" else "", quest.volts
+				))
+			end
+		end
+	end
+	return table.concat(lines, "\n")
+end
+
+-- Force one of today's quests to complete (progress -> target, pay + announce). Returns false if the
+-- id isn't in today's set or is already claimed.
+function QuestService.DevComplete(player: Player, id: string): boolean
+	if not DataService:GetProfile(player) then
+		return false
+	end
+	rollDaily(player)
+	local quests = DataService:Get(player, "Quests")
+	local quest = QuestConfig.get(id)
+	if not (quest and type(quests) == "table" and type(quests.Set) == "table" and table.find(quests.Set, id)) then
+		return false
+	end
+	local claimed = table.clone(quests.Claimed or {})
+	if claimed[id] then
+		return false
+	end
+	local progress = table.clone(quests.Progress or {})
+	progress[id] = quest.target
+	claimed[id] = true
+	payAndAnnounce(player, quest, streakCountOf(player))
+	DataService:Set(player, "Quests", { Day = quests.Day, Set = quests.Set, Progress = progress, Claimed = claimed })
+	return true
+end
+
+-- Set one of today's quests to a raw progress value; if it reaches target it claims + pays like the
+-- real feed. Returns false if the id isn't in today's set.
+function QuestService.DevSetProgress(player: Player, id: string, amount: number): boolean
+	if not DataService:GetProfile(player) then
+		return false
+	end
+	rollDaily(player)
+	local quests = DataService:Get(player, "Quests")
+	local quest = QuestConfig.get(id)
+	if not (quest and type(quests) == "table" and type(quests.Set) == "table" and table.find(quests.Set, id)) then
+		return false
+	end
+	local progress = table.clone(quests.Progress or {})
+	local claimed = table.clone(quests.Claimed or {})
+	progress[id] = math.clamp(math.floor(amount), 0, quest.target)
+	if progress[id] >= quest.target and not claimed[id] then
+		claimed[id] = true
+		payAndAnnounce(player, quest, streakCountOf(player))
+	end
+	DataService:Set(player, "Quests", { Day = quests.Day, Set = quests.Set, Progress = progress, Claimed = claimed })
+	return true
+end
+
+-- Clear today's progress/claims, KEEPING the current set (retest the same quests). `reroll` swaps in
+-- a fresh random set instead.
+function QuestService.DevReset(player: Player, reroll: boolean?)
+	if not DataService:GetProfile(player) then
+		return
+	end
+	local quests = DataService:Get(player, "Quests")
+	local set = if not reroll and type(quests) == "table" and type(quests.Set) == "table" and #quests.Set > 0
+		then quests.Set
+		else rollSet()
+	DataService:Set(player, "Quests", { Day = todayUTC(), Set = set, Progress = {}, Claimed = {} })
+end
+
+-- Force the streak count (dev), stamped as played today so the multiplier takes effect immediately.
+function QuestService.DevSetStreak(player: Player, count: number)
+	if not DataService:GetProfile(player) then
+		return
+	end
+	DataService:Set(player, "Streak", { Count = math.max(0, math.floor(count)), LastDay = todayUTC() })
 end
 
 function QuestService:Init()

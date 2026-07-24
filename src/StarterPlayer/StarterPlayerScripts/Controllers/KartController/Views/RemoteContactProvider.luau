@@ -70,6 +70,12 @@ function RemoteContactProvider.new(opts: Options): Provider
 	-- Body cached at register time so the per-tick loops don't FindFirstChild("Body") on
 	-- every kart twice a tick; invalidated in unregister (skin swap -> re-register).
 	local bodyByProbe: { [BasePart]: BasePart } = {}
+	-- Contact dims measured ONCE at register, when the model is bare chassis. The old per-tick
+	-- GetBoundingBox followed ability props parented into the model (balloon bunch, magnet prop,
+	-- a ragdolling rocket gunner), ballooning the contact hitbox mid-race — the random "invisible
+	-- wall" near a kart that had just cast something. Giant/Mini still track via GetScale.
+	type ContactDims = { halfL: number, halfW: number, sizeY: number, centerLocal: Vector3, scale: number }
+	local dimsByProbe: { [BasePart]: ContactDims } = {}
 	local probeByModel: { [Model]: BasePart } = {}
 	local modelTroves: { [Model]: any } = {}
 
@@ -129,6 +135,7 @@ function RemoteContactProvider.new(opts: Options): Provider
 			nodes[probe] = nil
 			modelByProbe[probe] = nil
 			bodyByProbe[probe] = nil
+			dimsByProbe[probe] = nil
 			probeByModel[model] = nil
 		end
 		local modelTrove = modelTroves[model]
@@ -151,6 +158,14 @@ function RemoteContactProvider.new(opts: Options): Provider
 			probeByModel[model] = probe
 			modelByProbe[probe] = model
 			bodyByProbe[probe] = body
+			local bbCF, bbSize = model:GetBoundingBox()
+			dimsByProbe[probe] = {
+				halfL = bbSize.X * 0.5,
+				halfW = bbSize.Z * 0.5,
+				sizeY = bbSize.Y,
+				centerLocal = body.CFrame:ToObjectSpace(bbCF).Position,
+				scale = model:GetScale(),
+			}
 			nodes[probe] = octree:CreateNode(remoteQueryPosition(model, body), probe)
 			modelTrove:Connect(model:GetAttributeChangedSignal("SnapPosition"), function()
 				local node = nodes[probe]
@@ -244,10 +259,14 @@ function RemoteContactProvider.new(opts: Options): Provider
 				local _, bodyYaw = body.CFrame:ToOrientation()
 				rYaw = bodyYaw
 			end
-			local rBBCFrame, rBBSize = model:GetBoundingBox()
-			local rHalfLength = rBBSize.X * 0.5
-			local rHalfWidth = rBBSize.Z * 0.5
-			local rCenterLocal = body.CFrame:ToObjectSpace(rBBCFrame).Position
+			local dims = dimsByProbe[probe]
+			if not dims then continue end
+			-- Live scale ratio keeps Giant/Mini contact sizing without re-measuring the model.
+			local sr = model:GetScale() / dims.scale
+			local rHalfLength = dims.halfL * sr
+			local rHalfWidth = dims.halfW * sr
+			local rSizeY = dims.sizeY * sr
+			local rCenterLocal = dims.centerLocal * sr
 			local rLevUntil = model:GetAttribute("Effect_Levitate_Until")
 			local rLevitating = typeof(rLevUntil) == "number" and nowClock <= rLevUntil
 			local snapVelAttr = model:GetAttribute("SnapVelocity")
@@ -265,7 +284,7 @@ function RemoteContactProvider.new(opts: Options): Provider
 			-- side off a ramp) still do. yawRotate leaves Y alone, so the centre offsets are used raw.
 			local vScale = stats.KartHitboxScale or 1.0
 			local vGap = math.abs((curr.Y + rCenterLocal.Y) - (ownState.position.Y + stats.KartCenter.Y))
-			local vOverlap = vGap <= (stats.KartHalfHeight + rBBSize.Y * 0.5) * vScale
+			local vOverlap = vGap <= (stats.KartHalfHeight + rSizeY * 0.5) * vScale
 
 			preTickInfoByProbe[probe] = {
 				position = curr,
@@ -307,9 +326,9 @@ function RemoteContactProvider.new(opts: Options): Provider
 			-- hitbox ballooned past expected (compare rHalfLength/rHalfWidth).
 			if trigger and workspace:GetAttribute("Kart_ContactLog") == true then
 				print(string.format(
-					"[Contact] %s  bbSize=(%.2f x %.2f)  rOwn=%.2f rRemote=%.2f  dist=%.2f  threshold=%.2f  ownV=%.1f",
+					"[Contact] %s  dims=(%.2f x %.2f)  rOwn=%.2f rRemote=%.2f  dist=%.2f  threshold=%.2f  ownV=%.1f",
 					model.Name,
-					rBBSize.X, rBBSize.Z,
+					rHalfLength * 2, rHalfWidth * 2,
 					rOwn, rRemote, dist, rOwn + rRemote + bm,
 					ownState.velocity))
 			end

@@ -12,7 +12,8 @@
 
 local DriverActionRegistry = {}
 
-type Handler = (action: string) -> ()
+export type Phase = "play" | "release"
+type Handler = (action: string, phase: Phase) -> ()
 local current: Handler? = nil
 
 function DriverActionRegistry.bind(handler: Handler)
@@ -26,11 +27,20 @@ function DriverActionRegistry.unbind(handler: Handler)
 end
 
 -- Play a named driver action on the local kart, if a driver is bound. No-op otherwise
--- (no kart, driver anims off, or action unknown for this kart's grip style).
+-- (no kart, driver anims off, or action unknown for this kart's grip style). An action with a
+-- DriverActionConfig.HoldWindow loops its idle-hold segment until release().
 function DriverActionRegistry.play(action: string)
 	local h = current
 	if h then
-		h(action)
+		h(action, "play")
+	end
+end
+
+-- Resume a held action's swing (call when the ability's windup ends / the projectile launches).
+function DriverActionRegistry.release(action: string)
+	local h = current
+	if h then
+		h(action, "release")
 	end
 end
 

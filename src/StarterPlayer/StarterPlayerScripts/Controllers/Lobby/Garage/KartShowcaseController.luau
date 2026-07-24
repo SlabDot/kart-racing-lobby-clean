@@ -328,8 +328,11 @@ function KartShowcaseController:Start()
 	-- The garage is opened by the player but can be ended by the server (a match starting, the queue
 	-- launching). Nothing else revokes it, so without this the showroom stayed built and the camera
 	-- claim held while the race ran underneath it.
+	-- Training is in the zone list because the garage is reachable from it (the M prompt) and Training
+	-- outranks Garage in ZoneService.compute — so a garage opened there never leaves the Training zone,
+	-- and a Garage-only registration would call exit on it the moment it opened.
 	Transitions.register("Garage", {
-		zones = { Transitions.Zone.Garage },
+		zones = { Transitions.Zone.Garage, Transitions.Zone.Training },
 		exit = function()
 			if open then
 				KartShowcaseController.Close() -- server revoked it (a match started); close properly

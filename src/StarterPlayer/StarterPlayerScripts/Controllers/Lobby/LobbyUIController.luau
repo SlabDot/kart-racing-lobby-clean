@@ -70,17 +70,19 @@ end
 
 local function paintTasks(animate: boolean?)
 	local quests = DataController:Get("Quests")
+	local set = if type(quests) == "table" and type(quests.Set) == "table" then quests.Set else {}
 	local progress = if type(quests) == "table" and type(quests.Progress) == "table" then quests.Progress else {}
 	local claimed = if type(quests) == "table" and type(quests.Claimed) == "table" then quests.Claimed else {}
 
 	local holder = tasksFrame.TaskHolder.TaskHolder
-	for i, quest in QuestConfig.Daily do
+	for i, id in set do
+		local quest = QuestConfig.get(id)
 		local row = holder:FindFirstChild("Task" .. i)
-		if not row then
+		if not (quest and row) then
 			continue
 		end
-		local have = math.min(quest.target, tonumber(progress[quest.id]) or 0)
-		local pct = if quest.target > 0 then have / quest.target else 0
+		local have = math.min(quest.target, tonumber(progress[id]) or 0)
+		local pct = if claimed[id] then 1 elseif quest.target > 0 then have / quest.target else 0
 
 		local header = row:FindFirstChild("Header")
 		if header then
@@ -101,7 +103,7 @@ local function paintTasks(animate: boolean?)
 			end
 		end
 
-		local done = claimed[quest.id] == true
+		local done = claimed[id] == true
 		local label = row:FindFirstChild("Completed")
 		if label and label:IsA("TextLabel") then
 			label.Text = if done then "✓" else `{have}/{quest.target}`
@@ -109,11 +111,14 @@ local function paintTasks(animate: boolean?)
 	end
 end
 
--- Pulse the row whose quest just completed (QuestCompleted carries the quest id).
+-- Pulse the row whose quest just completed (QuestCompleted carries the quest id). The row index is
+-- the id's slot in TODAY's rolled set, not a fixed catalogue position.
 local function flashCompletedTask(id: string)
+	local quests = DataController:Get("Quests")
+	local set = if type(quests) == "table" and type(quests.Set) == "table" then quests.Set else {}
 	local holder = tasksFrame.TaskHolder.TaskHolder
-	for i, quest in QuestConfig.Daily do
-		if quest.id == id then
+	for i, questId in set do
+		if questId == id then
 			local row = holder:FindFirstChild("Task" .. i)
 			if row and row:IsA("GuiObject") then
 				UIAnim.flash(row)
@@ -284,19 +289,45 @@ end
 -- HOTBAR --------------------------------------------------------------------
 
 -- An authored hotbar entry is <Entry>{ Button (ImageButton — a transparent overlay, the click
--- target), Icon (ImageLabel), Glow, Title }. The Button sits ABOVE the Icon, so it takes the input
--- while the Icon takes the motion.
-local function hotbarEntry(name: string): (ImageButton?, ImageLabel?)
+-- target), Icon (ImageLabel), Glow, MainHolder (the card, with a WhiteShine sheen), BackDesign
+-- (emblem behind), Title }. The Button sits ABOVE the Icon, so it takes the input while the Icon —
+-- and the card behind it — take the motion. Missing decorative nodes are fine; each effect is opt-in.
+type HotbarNodes = {
+	button: ImageButton,
+	icon: ImageLabel?,
+	lights: { GuiObject },
+	card: GuiObject?,
+	back: GuiObject?,
+}
+local function hotbarEntry(name: string): HotbarNodes?
 	if not hotbar then
-		return nil, nil
+		return nil
 	end
 	local entry = hotbar:FindFirstChild(name)
 	if not entry then
-		return nil, nil
+		return nil
 	end
 	local btn = entry:FindFirstChild("Button")
+	if not (btn and btn:IsA("ImageButton")) then
+		return nil
+	end
+	local function guiChild(parent: Instance?, childName: string): GuiObject?
+		local c = parent and parent:FindFirstChild(childName)
+		return if c and c:IsA("GuiObject") then c else nil
+	end
+	local card = guiChild(entry, "MainHolder")
+	local lights: { GuiObject } = {}
+	for _, node in { guiChild(entry, "Glow"), guiChild(card, "WhiteShine") } do
+		if node then table.insert(lights, node) end
+	end
 	local icon = entry:FindFirstChild("Icon")
-	return (if btn and btn:IsA("ImageButton") then btn else nil), (if icon and icon:IsA("ImageLabel") then icon else nil)
+	return {
+		button = btn,
+		icon = if icon and icon:IsA("ImageLabel") then icon else nil,
+		lights = lights,
+		card = card,
+		back = guiChild(entry, "BackDesign"),
+	}
 end
 
 local function wireHotbar()
@@ -307,12 +338,23 @@ local function wireHotbar()
 		Quests = function() MenuManager.toggle("Quests") end,
 	}
 	for name, fn in map do
-		local btn, icon = hotbarEntry(name)
-		if btn then
-			-- bindButton already springs hover -> press -> pop-back-on-release on the icon; a punch on
-			-- Activated would fight that spring and settle it at rest while still hovered.
-			UIAnim.bindButton(btn, { target = icon or btn, hover = 1.14, press = 0.9 })
-			btn.Activated:Connect(fn)
+		local e = hotbarEntry(name)
+		if e then
+			-- bindButton owns the whole feel: hover swells the icon + lifts it + swells the card +
+			-- lights the glow/sheen + slowly spins the emblem; press dips + tilts + depresses the card;
+			-- release pops back through zero for a bounce. A punch on Activated would fight that spring
+			-- and settle it at rest while still hovered, so the click juice lives here.
+			UIAnim.bindButton(e.button, {
+				target = e.icon or e.button,
+				hover = 1.14,
+				press = 0.9,
+				lift = 5,
+				wobble = 7,
+				lights = e.lights,
+				card = e.card,
+				spin = e.back,
+			})
+			e.button.Activated:Connect(fn)
 		else
 			warn("[LobbyUIController] hotbar button missing: " .. name)
 		end

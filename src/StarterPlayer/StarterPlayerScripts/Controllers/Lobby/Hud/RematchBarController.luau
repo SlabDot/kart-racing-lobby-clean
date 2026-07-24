@@ -17,6 +17,7 @@ local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local Shared = ReplicatedStorage.Scripts
 local Network = require(Shared.Network)
 local Enums = require(Shared.Enums)
+local MatchLayer = require(Shared.MatchLayer)
 
 local Controllers = script:FindFirstAncestor("Controllers")
 local SharedUI = Controllers:WaitForChild("Shared")
@@ -90,8 +91,21 @@ local function fillStats()
 	end
 end
 
+local function isSpectating(): boolean
+	local function attr(name: string): string
+		local v = player:GetAttribute(name)
+		return if typeof(v) == "string" then v else ""
+	end
+	return attr(MatchLayer.VIEW_ATTR) ~= "" and attr(MatchLayer.KART_ATTR) == ""
+end
+
 local function onScoreboard(results: any)
 	if type(results) ~= "table" or not postScreen then
+		return
+	end
+	-- Spectators get the end screen but not the bar: there is nothing to rematch, and Match.teardown
+	-- drops them to the lobby (clearing ViewMatchId) rather than waiting on a Leave press.
+	if isSpectating() then
 		return
 	end
 	fillStats()

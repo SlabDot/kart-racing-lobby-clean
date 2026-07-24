@@ -53,6 +53,11 @@ export type KartState = {
 	-- instead of rebounding, so a sustained/angled push can't oscillate. Counts down in
 	-- Integrator; set by WallBounce.
 	wallBounceCooldown: number?,
+	-- Ticks since the last wall contact during which the player's steer keeps low-speed
+	-- yaw authority (the wall zeroes velocity, and yaw rate scales with velocity — without
+	-- this a kart pinned nose-in can't rotate to reposition). Set by GroundedStep on
+	-- contact, counts down in Integrator.
+	wallTouchGraceTicks: number?,
 	-- True while stopped on the ground holding slow (Space): arms the engine-rev /
 	-- burnout. Cosmetic only (ChassisTilt shimmy + rev sound).
 	revActive: boolean,

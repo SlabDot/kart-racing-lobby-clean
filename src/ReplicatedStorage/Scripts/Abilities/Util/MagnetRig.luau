@@ -242,10 +242,14 @@ function MagnetRig.onActivated(ownerId: number, _abilityId: string, _kartModel: 
 			p.Massless = true
 		end
 
+		-- Weld (JointInstance), NOT WeldConstraint: Model:ScaleTo rescales a Weld's C0 but not a
+		-- WeldConstraint's captured offset, so MiniMode/GiantMode would snap the prop back to the
+		-- full-size offset while its parts shrink.
 		local function weldTo(parent: BasePart, child: BasePart)
-			local w = Instance.new("WeldConstraint")
+			local w = Instance.new("Weld")
 			w.Part0 = parent
 			w.Part1 = child
+			w.C0 = parent.CFrame:Inverse() * child.CFrame
 			w.Parent = child
 		end
 
@@ -507,10 +511,10 @@ function MagnetRig.onActivated(ownerId: number, _abilityId: string, _kartModel: 
 			for _, fx in particleClones do
 				if fx:IsA("BasePart") then
 					for _, w in fx:GetChildren() do
-						if w:IsA("WeldConstraint") and w.Name == "MagFxWeld" then w:Destroy() end
+						if (w:IsA("WeldConstraint") or w:IsA("Weld")) and w.Name == "MagFxWeld" then w:Destroy() end
 					end
 					fx.CFrame = b.CFrame
-					local w = Instance.new("WeldConstraint")
+					local w = Instance.new("Weld")
 					w.Name = "MagFxWeld"
 					w.Part0 = b
 					w.Part1 = fx

@@ -27,6 +27,9 @@ local Shared = ReplicatedStorage:WaitForChild("Scripts")
 local Network = require(Shared:WaitForChild("Network"))
 local Enums = require(Shared:WaitForChild("Enums"))
 local KartConfigs = require(Shared:WaitForChild("Kart"):WaitForChild("Config"):WaitForChild("KartConfigs"))
+local Config = ReplicatedStorage:WaitForChild("Config")
+local KartSkinConfig = require(Config:WaitForChild("KartSkinConfig"))
+local AbilitySkinConfig = require(Config:WaitForChild("AbilitySkinConfig"))
 local AbilityConfigs = require(Shared:WaitForChild("Abilities"))
 local AbilitySlotConfig = require(Shared:WaitForChild("Abilities"):WaitForChild("Util"):WaitForChild("AbilitySlotConfig"))
 
@@ -60,6 +63,25 @@ local function fireEquip(remoteName: string, ...)
 	end
 end
 
+-- ── icon resolution ───────────────────────────────────────────────────────────
+-- An equipped ability skin's Icon is the art the player actually plays with, so it wins over the
+-- base ability's Image (AbilitySkinConfig: a nil Icon means "inherit the parent ability's").
+local function abilityImage(abilityId: string?): string?
+	if type(abilityId) ~= "string" or abilityId == "" then
+		return nil
+	end
+	local equipped = DataController:Get("EquippedAbilitySkins")
+	local skinId = if type(equipped) == "table" then equipped[abilityId] else nil
+	if type(skinId) == "string" and skinId ~= "" then
+		local skin = AbilitySkinConfig.skinById(abilityId, skinId)
+		if skin and type(skin.Icon) == "string" and skin.Icon ~= "" then
+			return skin.Icon
+		end
+	end
+	local cfg = AbilityConfigs.get(abilityId)
+	return cfg and cfg.Image
+end
+
 -- ── tab rendering ────────────────────────────────────────────────────────────
 -- One ability slot's roster. Abilities already chosen in ANOTHER slot are hidden, so the
 -- loadout stays unique (the server enforces this too). selection = what's in this slot.
@@ -80,7 +102,7 @@ local function renderSlot(slotIndex: number)
 			id = id,
 			name = cfg.Name or id,
 			icon = cfg.Icon,
-			image = cfg.Image,
+			image = abilityImage(id),
 		})
 	end
 	GridSelector.setItems(items)
@@ -122,16 +144,35 @@ local function kartIcon(id: string?): string?
 	return nil
 end
 
+-- What the KART tab shows. The equipped model skin's tile art wins: only skins carry a real
+-- rbxassetid Icon, so without this a skinned kart fell back to the base kart's emoji — and those
+-- collide (Default/Kart4 are both 🏎️), which is why every kart looked like the stock one.
+local function kartTabContent(id: string?): { image: string?, text: string? }
+	if type(id) ~= "string" or id == "" then
+		return { text = "KART" }
+	end
+	local equipped = DataController:Get("EquippedKartModelSkins")
+	local skinId = if type(equipped) == "table" then equipped[id] else nil
+	local skin = (type(skinId) == "string" and skinId ~= "" and skinId ~= "Default")
+		and KartSkinConfig.skinById(id, skinId)
+		or nil
+	local icon = skin and skin.Icon
+	if type(icon) == "string" and icon ~= "" then
+		return { image = icon, text = skin.Name }
+	end
+	return { text = kartIcon(id) or "KART" }
+end
+
 -- Mirror the loadout into the upper tab bar with the real asset icons: the KART tab shows the
--- lobby kart's emoji (karts have no image), each ability tab shows the picked ability's Image
--- (falling back to its emoji, then the Q/E/R label for an empty slot).
+-- lobby kart (skin art if it has any, else its emoji), each ability tab shows the picked ability's
+-- Image (falling back to its emoji, then the Q/E/R label for an empty slot).
 local function refreshTabIcons()
-	GridSelector.setTabContent(1, { text = kartIcon(selectedKart) or "KART" })
+	GridSelector.setTabContent(1, kartTabContent(selectedKart))
 	for i = 1, SLOT_COUNT do
 		local label = Keybinds.slotLabel(i)
 		local abilityId = slotAbilities[i]
 		local cfg = (type(abilityId) == "string" and abilityId ~= "") and AbilityConfigs.get(abilityId) or nil
-		GridSelector.setTabContent(i + 1, { image = cfg and cfg.Image, text = (cfg and cfg.Icon) or label })
+		GridSelector.setTabContent(i + 1, { image = abilityImage(abilityId), text = (cfg and cfg.Icon) or label })
 	end
 end
 

@@ -106,22 +106,63 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 		return out
 	end
 
+	local function layerAttr(p: Player, name: string): string
+		local v = p:GetAttribute(name)
+		return if typeof(v) == "string" then v else ""
+	end
+
+	-- Lobby spectators pinned to this match. Racers carry ViewMatchId too, so a watcher is the one with
+	-- no MatchId of its own -- same test ZoneService uses to derive Zone.Spectate.
+	local function watchers(): { Player }
+		local out = {}
+		for _, p in Players:GetPlayers() do
+			if layerAttr(p, MatchLayer.VIEW_ATTR) == id and layerAttr(p, MatchLayer.KART_ATTR) == "" then
+				table.insert(out, p)
+			end
+		end
+		return out
+	end
+
 	local function send(remoteName: string, payload: any)
 		for _, p in members() do
 			Network:FireClient(remoteName, p, payload)
 		end
 	end
 
-	local function phase(name: string, duration: number?, data: any?)
+	-- send() plus this match's spectators. Only the end-of-race presentation uses it: mid-match phases
+	-- drive participant-only UI (vote, kart/ability picker) that a watcher must never be handed.
+	local function sendViewers(remoteName: string, payload: any)
+		send(remoteName, payload)
+		for _, p in watchers() do
+			Network:FireClient(remoteName, p, payload)
+		end
+	end
+
+	local function phase(name: string, duration: number?, data: any?, includeWatchers: boolean?)
 		self.phase = name
 		MatchLog.event(id, "phase: %s%s", name, if duration then (" (" .. tostring(duration) .. "s)") else "")
-		send("RoundPhase", { phase = name, duration = duration, data = data })
+		local payload = { phase = name, duration = duration, data = data }
+		if includeWatchers then
+			sendViewers("RoundPhase", payload)
+		else
+			send("RoundPhase", payload)
+		end
 	end
 
 	local function setLayer(active: boolean)
 		for _, p in players do
 			p:SetAttribute(MatchLayer.VIEW_ATTR, if active then id else "")
 			p:SetAttribute(MatchLayer.KART_ATTR, if active then id else "") -- read by kart spawn
+		end
+	end
+
+	-- Spectators leave with the match they were watching. Without this their ViewMatchId outlives the
+	-- scene we are about to destroy, and the only thing that ever ends their spectate is the client's
+	-- 3Hz "my target vanished" poll -- which strands them in Zone.Spectate if it doesn't land.
+	local function clearWatchers()
+		for _, p in watchers() do
+			p:SetAttribute(MatchLayer.VIEW_KART_ATTR, 0)
+			p:SetAttribute(MatchLayer.VIEW_ATTR, "")
 		end
 	end
 
@@ -448,6 +489,7 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 			BotDriver.clearLayer(id) -- remove this match's AI racers before the scene is dropped
 			setStreamFocus(nil) -- release any Selection-time stream focus (e.g. an early-error teardown)
 			setLayer(false)
+			clearWatchers()
 			KartService:SetFallRescueYForLayer(id, nil) -- drop this layer's per-match rescue plane
 			KartService:SetRoadNodesForLayer(id, nil) -- drop this layer's scoped RoadNodes
 			task.wait(0.15) -- let the kart unmount settle, else the pivot below gets stomped
@@ -628,7 +670,7 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 					coins = 0,
 				})
 			end
-			phase(Enums.Phase.PostRace, RoundConfig.PostRaceTime, { mapName = self.mapName })
+			phase(Enums.Phase.PostRace, RoundConfig.PostRaceTime, { mapName = self.mapName }, true)
 
 			-- Win screen cleanup: wipe EVERY kart's lingering ability effects / rigs / scale (not just the
 			-- podium winners) and sweep decoy clones, so nothing dirty carries into the victory shot. The
@@ -643,20 +685,20 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 			local showcase = PodiumShowcase.build(results, MatchScene.kartsFolder(id), mapHandle.gameLogic(), RoundConfig.ShowcaseTime)
 			local cinematicElapsed = 0
 			if showcase and RoundConfig.ShowcaseTime > 0 then
-				send("WinnerShowcase", showcase.payload)
+				sendViewers("WinnerShowcase", showcase.payload)
 				task.wait(SHOWCASE_FREEZE_LEAD) -- let clients freeze before we plant the poses
 				ShowcasePrep.hideNonWinners(MatchScene.kartsFolder(id), showcase) -- only the winning karts stay in shot
 				PodiumShowcase.present(showcase)
 				task.delay(0.5, function()
 					PodiumShowcase.restage(showcase)
 				end)
-				send("Scoreboard", results) -- results overlay ON TOP of the framed, frozen karts
+				sendViewers("Scoreboard", results) -- results overlay ON TOP of the framed, frozen karts
 				task.wait(RoundConfig.ShowcaseTime)
 				cinematicElapsed = SHOWCASE_FREEZE_LEAD + RoundConfig.ShowcaseTime
 			end
 
 			if cinematicElapsed == 0 then -- no showcase ran → show the results card on its own
-					send("Scoreboard", results)
+					sendViewers("Scoreboard", results)
 				end
 			task.wait(math.max(0, RoundConfig.PostRaceTime - cinematicElapsed))
 		end)

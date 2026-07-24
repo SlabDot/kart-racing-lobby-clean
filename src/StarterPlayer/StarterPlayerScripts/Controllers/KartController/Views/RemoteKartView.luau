@@ -56,6 +56,11 @@ local TELEPORT_THRESHOLD = 60
 -- snapshot before holding, so a stall can't fling the kart past where it is. This is
 -- what stops remote karts freezing then snapping forward.
 local MAX_EXTRAPOLATION = 0.2
+-- A sender can stop streaming entirely (a settled dummy goes silent once still), so the coasted
+-- overshoot must not become the parked pose — after the coast cap the view eases back onto the
+-- newest snapshot over this window. Without it a downward last segment (UFO release settle)
+-- parked the kart a few studs underground until the next packet.
+local EXTRAP_RECOVER = 0.3
 -- Spectator ground-tilt raycast re-sample interval; ~30Hz (ChassisTilt smooths the
 -- normal) halves raycasts per visible kart.
 local GROUND_SAMPLE_INTERVAL = 1 / 30
@@ -438,11 +443,22 @@ function RemoteKartView.attach(kartModel: Model, kartId: string): Handle
 				-- velocity/yaw-rate, capped at MAX_EXTRAPOLATION, instead of freezing+snapping.
 				local newest = s1
 				local prev = snapshots[#snapshots - 1]
-				local extrapT = math.min(renderT_sender - newest.t, MAX_EXTRAPOLATION)
+				local gapT = renderT_sender - newest.t
+				local extrapT = math.min(gapT, MAX_EXTRAPOLATION)
 				if prev and newest.t > prev.t then
 					local segDt = newest.t - prev.t
-					newRenderPos = newest.pos + (newest.pos - prev.pos) / segDt * extrapT
-					newRenderYaw = newest.yaw + MathUtil.shortestArcDelta(newest.yaw, prev.yaw) / segDt * extrapT
+					local coastPos = newest.pos + (newest.pos - prev.pos) / segDt * extrapT
+					local coastYaw = newest.yaw + MathUtil.shortestArcDelta(newest.yaw, prev.yaw) / segDt * extrapT
+					local recover = math.clamp((gapT - MAX_EXTRAPOLATION) / EXTRAP_RECOVER, 0, 1)
+					newRenderPos = coastPos:Lerp(newest.pos, recover)
+					newRenderYaw = coastYaw + MathUtil.shortestArcDelta(newest.yaw, coastYaw) * recover
+					-- Never coast DOWNWARD past the last known pose: sparse far-LOD streams starve the
+					-- buffer between packets, and extrapolating a descending segment (UFO release settle)
+					-- puts the kart under the floor until the next packet corrects it. Descent is the only
+					-- direction that reads as broken; a brief Y-hold mid-fall is invisible by comparison.
+					if newRenderPos.Y < newest.pos.Y then
+						newRenderPos = Vector3.new(newRenderPos.X, newest.pos.Y, newRenderPos.Z)
+					end
 					local seg = newest.pos - prev.pos
 					local facing = MathUtil.forwardFromYaw(newest.yaw)
 					local fwdDot = seg.X * facing.X + seg.Z * facing.Z

@@ -431,6 +431,19 @@ function MatchSpectateController:Start()
 		acc = 0
 		if currentTargetId and not findKartByOwner(currentTargetId) then
 			cycle(1)
+			return
+		end
+		-- Re-take the view if something else left it Scriptable and walked away. The podium showcase does
+		-- exactly that: its stopOrbit only calls CameraKit.release() when nobody owns the camera, and we
+		-- still hold our spectate claim -- so the shot would sit frozen for the rest of PostRace.
+		if currentTargetId and CameraKit.isTop(CAM_OWNER) then
+			local camera = workspace.CurrentCamera
+			local kart = findKartByOwner(currentTargetId)
+			local body = kart and kart:FindFirstChild("Body")
+			if camera and body and body:IsA("BasePart") and camera.CameraType ~= Enum.CameraType.Custom then
+				camera.CameraType = Enum.CameraType.Custom
+				camera.CameraSubject = body
+			end
 		end
 	end)
 end

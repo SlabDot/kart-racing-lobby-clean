@@ -28,6 +28,7 @@
 local Debris = game:GetService("Debris")
 local RunService = game:GetService("RunService")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local Players = game:GetService("Players")
 
 local Karts = require(script.Parent:WaitForChild("Karts"))
 local MatchScene = require(script.Parent.Parent.Parent:WaitForChild("MatchScene"))
@@ -52,20 +53,22 @@ local CONFIG = {
 	FireRangeStuds = 190, -- fire at any enemy within this range (any direction)
 	MaxArmedSeconds = 20, -- safety: despawn the rig if it never spends its ammo
 	AutoFireWhenSolo = true, -- if there are NO opponents at all (solo testing), fire anyway out the barrel
-	-- DRIFT COMBO ("Cluster Rocket"): firing while drifting launches one carrier rocket
-	-- (one shot) with 3 sub-rockets spiralling around it. The carrier arcs up, comes
-	-- down, and bursts on the ground; the 3 subs streak off to the nearest players.
-	ClusterLaunchSpeedStudsSec = 60, -- carrier forward speed
-	ClusterUpSpeedStudsSec = 55, -- carrier initial upward kick (the arc)
-	ClusterGravityStudsSec2 = 80, -- pulls the carrier back down to the ground
-	ClusterMaxFlightSeconds = 4, -- burst in place if it never finds ground
-	ClusterGroundProbeStuds = 4, -- burst when this close to ground (while descending)
-	ClusterHomeRate = 3, -- how hard the cruiser bends toward a target (0 = none, ballistic)
-	ClusterHitRadiusStuds = 7, -- burst when this close to its target
-	ClusterSubCount = 3, -- sub-rockets deployed on the burst
-	ClusterOrbitRadiusStuds = 1.6, -- how wide the subs spiral around the carrier (tight)
-	ClusterOrbitRateDeg = 720, -- how fast they spin around it (deg/sec)
 	RigLingerSec = 0.6, -- keep the rig a beat after the last shot clears the tube
+
+	-- SALVO: casting while DRIFTING or AIRBORNE dumps the whole magazine at once instead of
+	-- trickling it out on ReloadSec. Each round is fanned by SalvoFanDeg and given extra aim
+	-- scatter, so three rockets converge from three angles rather than flying as one clump.
+	SalvoFanDeg = 26, -- half-angle the rounds fan across at launch
+	SalvoSpreadMul = 1.5, -- extra AimSpreadStuds multiplier so they don't all lead identically
+	SalvoStaggerSec = 0.06, -- tiny gap between rounds; purely so the launch reads as three shots
+
+	-- "!!" warning billboard over an inbound rocket. Rockets are simulated client-locally on
+	-- every client, so this is spawned ONLY on the targeted player's own client -- no filtering
+	-- or per-player replication needed, and nobody else's screen is cluttered.
+	WarnText = "!!",
+	WarnColor = Color3.fromRGB(255, 60, 60),
+	WarnHeightStuds = 4.5, -- how high above the rocket the marker floats
+	WarnSizePx = Vector2.new(70, 44),
 
 	-- Missile flight. Homes imperfectly so a sharp dodge can shake it: capped TurnRate,
 	-- a fixed random aim bias (AimSpread) leading off-centre, and detonation at closest
@@ -75,27 +78,36 @@ local CONFIG = {
 	-- aim direction, so forward and backward fire the same.
 	MissileStartSpeedStudsSec = 18, -- launch speed floor (slow out of the tube)
 	InheritKartSpeedFactor = 0.35, -- how much of the kart's speed it inherits (0 = none, 1 = full)
-	MissileMaxSpeedStudsSec = 95, -- top speed it ramps up to
-	MissileAccelStudsSec2 = 14, -- ramp rate (studs/sec²); higher = winds up sooner
+	MissileMaxSpeedStudsSec = 130, -- top speed it ramps up to
+	MissileAccelStudsSec2 = 30, -- ramp rate (studs/sec²); higher = winds up sooner
 	MissileTurnRateDeg = 135, -- capped homing (deg/sec); lower = easier to dodge
 	AimSpreadStuds = 14, -- max lateral aim error — how far off-centre it leads
+
+	-- Weave: the missile snakes left/right around its flight line instead of tracking straight.
+	-- Applied as an offset off the clean path (never integrated into it) so the weave can't
+	-- compound into a spiral or fight the homing. Amplitude eases in over WeaveRampSeconds so
+	-- the rocket leaves the tube straight and starts snaking once it's clear.
+	WeaveAmplitudeStuds = 4.0, -- how far it swings either side of the flight line
+	WeaveRateHz = 3.2, -- swings per second
+	WeaveRampSeconds = 0.25, -- ease-in before the weave reaches full amplitude
 	ArmingDistanceStuds = 13, -- within this of the target, detonate at closest approach
 	MissileSpawnUpStuds = 0, -- spawn right at the muzzle (where the loaded rocket sits)
 	MaxFlightSeconds = 18, -- detonate in place if it never reaches anyone
 	MaxRangeStuds = 700, -- detonate if it flies this far without a hit
 
 	-- Proximity fuse + blast. A hit is a momentum nick: a brief speed cap plus a small
-	-- shove, not TNTDrop's sky-high fling.
+	-- shove, not TNTDrop's sky-high fling. Tuned DOWN when the drift/air salvo landed —
+	-- three simultaneous hits at the old per-hit values stacked into a near-stop.
 	ProximityFuseStuds = 6, -- detonate when this close to a kart
-	ExplosionRadiusStuds = 15,
+	ExplosionRadiusStuds = 12,
 	ExplosionPeakStuds = 17,
-	HitSlowFactor = 0.7, -- cap forward speed to 70% on hit (1 = no slow)
-	HitSlowSeconds = 1.2, -- ...for this long
+	HitSlowFactor = 0.85, -- cap forward speed to 85% on hit (1 = no slow)
+	HitSlowSeconds = 0.7, -- ...for this long
 	-- Impact shove. Effects.knockback does nothing to a grounded kart (GroundedStep
 	-- zeroes airHorizontalVel each tick), so use a small fling: a tiny hop makes the
 	-- kart briefly airborne so the outward shove lands. Set both to 0 for none.
-	HitShoveOutStudsSec = 26, -- outward shove
-	HitHopUpStudsSec = 13, -- little hop so the shove registers on the ground
+	HitShoveOutStudsSec = 15, -- outward shove
+	HitHopUpStudsSec = 7, -- little hop so the shove registers on the ground
 
 	BoomColor = Color3.fromRGB(255, 140, 30),
 	BoomCore = Color3.fromRGB(255, 90, 30),
@@ -107,10 +119,12 @@ local CONFIG = {
 	-- Authored in Studio; its WorldCFrame is the rig spawn pose.
 	NpcMountAttach = "NpcMountSit",
 	-- Spin the gunner if it faces wrong on the seat (it faces NpcMountSit's LookVector).
-	-- 90/-90 for sideways, 180 for backwards.
-	RigYawOffsetDeg = -90,
-	-- Drop the rig down a bit if it sits too high on the seat (studs lowered).
-	RigDownStuds = 1.5,
+	-- 90/-90 for sideways, 180 for backwards. 90 = face the kart's REAR (the gunner fires backward).
+	RigYawOffsetDeg = 90,
+	-- Drop the rig down a bit if it sits too high on the seat (studs lowered). 0 = sit exactly ON
+	-- NpcMountSit — the KartRPG rig is authored to seat there directly; the old drop was for the
+	-- procedural R6 stand-in.
+	RigDownStuds = 0,
 
 	-- Per-kart gunner rigs live under Assets/Rigs/<GunnersFolder> keyed by the kart's
 	-- KartId attribute, with <DefaultRigName> as the fallback. Each rig carries an
@@ -137,7 +151,8 @@ local CONFIG = {
 	-- under AbilityAssets/Rocket. Procedural fallbacks cover any that are absent.
 	RigName = "RocketRig", -- ReplicatedStorage/Shared/Rigs/RocketRig
 	AmmoModelPath = "Models/Ammo", -- the projectile model
-	AmmoScale = 1.0, -- rocket size multiplier (1 = authored size; raise slightly to enlarge)
+	AmmoScale = 1.0, -- rocket size multiplier (1 = authored size); matches the KartRPG rig's loaded round
+	PreviewAmmoScale = 0.55, -- garage preview rockets fly AT the lens, so shrink them for the tight framing
 	AmmoYawOffsetDeg = -90, -- spin the Ammo model if its nose isn't its -Z (90/-90 = sideways fix, 180 = backwards)
 	LoadedAmmoExtraYawDeg = -90, -- EXTRA yaw for the rocket sitting loaded in the muzzle (on top of AmmoYawOffsetDeg)
 	LauncherModelPath = "Models/Rocket Launcher", -- (reference; the rig holds it)
@@ -179,14 +194,46 @@ local MISSILE_OPTS = {
 	exhaustColor = CONFIG.ExhaustColor,
 }
 
+-- The unified KartRPG body carries ONE animation set (Kart5's). The per-kart Spawn/Shoot/ShootEnd
+-- clips are authored on Assets/Rigs/<GunnersFolder>/<KartId> (bodies with no launcher). Same R15
+-- skeleton, so we copy the RIGHT set onto the KartRPG rig -> the integrated-launcher rig animates per
+-- kart.
+--
+-- Which kart WEARS which authored set is a remap, not identity: the clips suit different karts than
+-- the rig they were authored on. `[target] = source rig`; anything unlisted uses DEFAULT (so Karts
+-- 2/3/4/6, which have no rig of their own, still get a real set).
+local GUNNER_ANIM_SOURCE: { [string]: string } = {
+	Kart1 = "Kart7",
+	Kart5 = "Kart1",
+	Kart7 = "Kart5",
+}
+local DEFAULT_GUNNER_ANIM_SOURCE = "Kart1"
+
+local function applyKartAnimIds(rig: Model, kartId: string?)
+	local sourceName = (kartId and GUNNER_ANIM_SOURCE[kartId]) or DEFAULT_GUNNER_ANIM_SOURCE
+	local assets = ReplicatedStorage:FindFirstChild("Assets")
+	local gunners = assets and assets:FindFirstChild("Rigs") and (assets :: any).Rigs:FindFirstChild(CONFIG.GunnersFolder)
+	local srcAnims = gunners and gunners:FindFirstChild(sourceName) and (gunners :: any)[sourceName]:FindFirstChild("Animations")
+	local dstAnims = rig:FindFirstChild("Animations")
+	if not srcAnims or not dstAnims then return end
+	for _, name in { CONFIG.AnimSpawn, CONFIG.AnimShoot, CONFIG.AnimShootEnd } do
+		local s = srcAnims:FindFirstChild(name)
+		local d = dstAnims:FindFirstChild(name)
+		if s and s:IsA("Animation") and (s :: Animation).AnimationId ~= "" and d and d:IsA("Animation") then
+			(d :: Animation).AnimationId = (s :: Animation).AnimationId
+		end
+	end
+end
+
 -- Clone the gunner rig for this kart: Assets/Rigs/<GunnersFolder>/<KartId>, then the
 -- <DefaultRigName> fallback, then the legacy Assets/Rigs/<RigName>. Returns nil if none
 -- are authored yet (caller falls back to the procedural rig).
 local function loadRig(kartId: string?): Model?
 	-- Preferred: the unified KartRPG gunner (carries its own launcher + loaded ammo). Used for
-	-- every kart; Assets.get already returns a clone.
+	-- every kart; Assets.get already returns a clone. Its clips are then swapped to the kart's own.
 	local unified = Assets.get("Rocket", CONFIG.GunnerModelPath)
 	if unified and unified:IsA("Model") then
+		applyKartAnimIds(unified :: Model, kartId)
 		return unified :: Model
 	end
 	if unified then unified:Destroy() end
@@ -426,6 +473,40 @@ local function noTargetDir(launcherKart: Model): Vector3
 	return CFrame.Angles(0, math.rad(CONFIG.NoTargetYawOffsetDeg), 0):VectorToWorldSpace(flat)
 end
 
+-- Is this kart the local viewer's own? Rockets run client-locally on every client, so this is
+-- all the filtering the "!!" warning needs: only the targeted player's client builds one.
+local function isLocalKart(kart: Model?): boolean
+	if not kart then return false end
+	local lp = Players.LocalPlayer
+	if not lp then return false end
+	return kart:GetAttribute("OwnerUserId") == lp.UserId
+end
+
+-- Floating "!!" over an inbound rocket, parented to the projectile so it rides along (the
+-- missile is CFrame-driven, same as TNTDrop's fuse label). Pulses so it reads as urgent.
+local function attachWarning(proj: BasePart): TextLabel
+	local gui = Instance.new("BillboardGui")
+	gui.Name = "RocketWarning"
+	gui.Size = UDim2.fromOffset(CONFIG.WarnSizePx.X, CONFIG.WarnSizePx.Y)
+	gui.StudsOffset = Vector3.new(0, CONFIG.WarnHeightStuds, 0)
+	gui.AlwaysOnTop = true
+	gui.LightInfluence = 0
+	gui.Parent = proj
+
+	local label = Instance.new("TextLabel")
+	label.Name = "WarnLabel"
+	label.Size = UDim2.fromScale(1, 1)
+	label.BackgroundTransparency = 1
+	label.Font = Enum.Font.GothamBlack
+	label.Text = CONFIG.WarnText
+	label.TextColor3 = CONFIG.WarnColor
+	label.TextScaled = true
+	label.TextStrokeTransparency = 0.2
+	label.TextStrokeColor3 = Color3.new(0, 0, 0)
+	label.Parent = gui
+	return label
+end
+
 -- Fire one homing missile from `startCF` at `initialTarget`. Homes and detonates on
 -- proximity (or timeout / max range); re-acquires the nearest opponent if the target
 -- dies mid-flight. Self-contained: its own Scope cleans the Heartbeat.
@@ -523,6 +604,10 @@ local function fireMissile(ownerId: number, launcherKart: Model, startCF: CFrame
 
 	-- Home onto the enemy that triggered the shot; re-acquire if it vanishes.
 	local lockedKart: Model? = initialTarget
+	-- Warn the racer being shot at, and only them. Re-checked on re-acquire below, so a missile
+	-- that switches onto you mid-flight still announces itself.
+	local warned = isLocalKart(lockedKart)
+	if warned then attachWarning(proj) end
 
 	local pos = startCF.Position + Vector3.new(0, CONFIG.MissileSpawnUpStuds, 0)
 	-- Launch straight at the target, not along the muzzle's facing (else it U-turns via
@@ -592,6 +677,10 @@ local function fireMissile(ownerId: number, launcherKart: Model, startCF: CFrame
 		if not Karts.isAlive(lockedKart) then
 			local nearest = Karts.findNearestOpponent(launcherKart, ownerId, CONFIG.LockRangeStuds)
 			lockedKart = if nearest then nearest.kart else nil
+			if not warned and isLocalKart(lockedKart) then
+				warned = true
+				attachWarning(proj)
+			end
 		end
 
 		-- Steer toward the biased aim point (capped turn rate so it arcs, leaving
@@ -624,15 +713,28 @@ local function fireMissile(ownerId: number, launcherKart: Model, startCF: CFrame
 		local step = speed * dt
 		pos += dir * step
 		travelled += step
-		place(CFrame.lookAt(pos, pos + dir))
+
+		-- Snake left/right AROUND the flight line. `pos` stays the clean homing path and the
+		-- weave is a pure offset off it -- integrating the swing into pos instead would compound
+		-- into a widening spiral and fight the steering. Everything downstream (render + both
+		-- fuses) uses wovenPos, so the weave really can make a rocket miss rather than being
+		-- a lie the hit detection ignores.
+		local wovenPos = pos
+		local right = dir:Cross(Vector3.yAxis)
+		if CONFIG.WeaveAmplitudeStuds > 0 and right.Magnitude > 1e-3 then
+			local ramp = math.clamp(elapsed / math.max(CONFIG.WeaveRampSeconds, 1e-3), 0, 1)
+			local phase = elapsed * CONFIG.WeaveRateHz * 2 * math.pi
+			wovenPos = pos + right.Unit * (math.sin(phase) * CONFIG.WeaveAmplitudeStuds * ramp)
+		end
+		place(CFrame.lookAt(wovenPos, wovenPos + dir))
 
 		-- Proximity fuse: explode near any opponent, not just the locked one. Throttled — see proxAccum.
 		proxAccum += dt
 		if proxAccum >= PROX_FUSE_INTERVAL then
 			proxAccum = 0
 			for _, opp in Karts.opponents(ownerId) do
-				if (opp.pos - pos).Magnitude <= CONFIG.ProximityFuseStuds then
-					finish(pos)
+				if (opp.pos - wovenPos).Magnitude <= CONFIG.ProximityFuseStuds then
+					finish(wovenPos)
 					return
 				end
 			end
@@ -641,9 +743,9 @@ local function fireMissile(ownerId: number, launcherKart: Model, startCF: CFrame
 		-- Graze fuse: near its target, detonate at closest approach (when distance
 		-- starts growing). Pops a near miss without orbiting a dodging kart forever.
 		if targetPos then
-			local d = (targetPos - pos).Magnitude
+			local d = (targetPos - wovenPos).Magnitude
 			if d <= CONFIG.ArmingDistanceStuds and d > prevTargetDist then
-				finish(pos)
+				finish(wovenPos)
 				return
 			end
 			prevTargetDist = d
@@ -652,7 +754,7 @@ local function fireMissile(ownerId: number, launcherKart: Model, startCF: CFrame
 		end
 
 		if elapsed >= CONFIG.MaxFlightSeconds or travelled >= CONFIG.MaxRangeStuds then
-			finish(pos)
+			finish(wovenPos)
 		end
 	end)
 
@@ -722,145 +824,6 @@ local function makeLoadedRocket(rig: Model, body: BasePart): Instance?
 	end
 	inst.Parent = rig
 	return inst
-end
-
--- A free-flying cosmetic rocket, CFrame-driven each frame. Returns its root (to
--- destroy) and a `place(cf)` mover, so the cluster carrier + orbiters reuse it.
-type RocketViz = { root: Instance, place: (cf: CFrame) -> () }
-local function spawnRocketVisual(cf: CFrame): RocketViz
-	local spin = CFrame.Angles(0, math.rad(CONFIG.AmmoYawOffsetDeg), 0)
-	local ammo = Assets.get("Rocket", CONFIG.AmmoModelPath)
-	if ammo and ammo:IsA("Model") and ammo.PrimaryPart then
-		if CONFIG.AmmoScale ~= 1 then ammo:ScaleTo(CONFIG.AmmoScale) end
-		for _, d in ammo:GetDescendants() do
-			if d:IsA("BasePart") then
-				d.Anchored = true
-				d.CanCollide = false
-				d.CanQuery = false
-				d.CanTouch = false
-			end
-		end
-		ammo:PivotTo(cf * spin)
-		ammo.Parent = MatchScene.localVfxParent()
-		return { root = ammo, place = function(c) if ammo.Parent then ammo:PivotTo(c * spin) end end }
-	end
-	if ammo then ammo:Destroy() end
-	local p = Mockups.dartMissile(MISSILE_OPTS)
-	p.CFrame = cf
-	p.Parent = MatchScene.localVfxParent()
-	return { root = p, place = function(c) if p.Parent then p.CFrame = c end end }
-end
-
--- Caller supplies a reused RaycastParams (built once per flight) — this runs every frame while the
--- carrier descends, so allocating params + a FindFirstChild here each call was pure waste.
-local function groundBelow(pos: Vector3, dist: number, rcp: RaycastParams): Vector3?
-	local hit = workspace:Raycast(pos, Vector3.new(0, -dist, 0), rcp)
-	return if hit then hit.Position else nil
-end
-
--- DRIFT COMBO: launch a carrier rocket with 3 subs spiralling around it. The carrier
--- arcs (gravity) and bursts on the ground, releasing the subs to home onto the nearest
--- players. Self-contained Scope; the subs are separate fireMissile()s that outlive it.
-local function fireClusterRocket(ownerId: number, launcherKart: Model, startCF: CFrame, targetKart: Model?)
-	local scope = Scope.new()
-
-	-- Reused ground-probe params for the whole descent (see groundBelow).
-	local groundRcp = RaycastParams.new()
-	groundRcp.FilterType = Enum.RaycastFilterType.Exclude
-	groundRcp.IgnoreWater = true
-	do
-		local sceneRoot = workspace:FindFirstChild(MatchScene.MATCHES_ROOT)
-		groundRcp.FilterDescendantsInstances = if sceneRoot then { sceneRoot } else {}
-	end
-
-	local carrier = spawnRocketVisual(startCF)
-	scope:Add(carrier.root)
-	local orbiters: { RocketViz } = {}
-	for i = 1, CONFIG.ClusterSubCount do
-		local o = spawnRocketVisual(startCF)
-		scope:Add(o.root)
-		orbiters[i] = o
-	end
-
-	local pos = startCF.Position
-	-- Launch toward the target if there is one, else a clean kart-relative
-	-- direction (not the sideways muzzle attachment).
-	local launchDir = noTargetDir(launcherKart)
-	do
-		local tb = Karts.getPos(targetKart)
-		if tb then
-			local flat = Vector3.new(tb.X - pos.X, 0, tb.Z - pos.Z)
-			if flat.Magnitude > 1e-3 then launchDir = flat.Unit end
-		end
-	end
-	local vel = launchDir * CONFIG.ClusterLaunchSpeedStudsSec
-		+ Vector3.new(0, CONFIG.ClusterUpSpeedStudsSec, 0)
-	local lockedTarget: Model? = targetKart -- the cruiser homes onto this if set
-	local elapsed = 0
-	local done = false
-
-	local function burst(atPos: Vector3)
-		if done then return end
-		done = true
-		detonate(ownerId, atPos) -- ground blast VFX + small AoE
-
-		-- Release the subs to the nearest players (one each; reuse the nearest if
-		-- there aren't enough). Real homing rockets from the burst.
-		local opps = Karts.opponents(ownerId)
-		table.sort(opps, function(a, b)
-			return (a.pos - atPos).Magnitude < (b.pos - atPos).Magnitude
-		end)
-		local launchCF = CFrame.new(atPos + Vector3.new(0, 1, 0))
-		for i = 1, CONFIG.ClusterSubCount do
-			local pick = opps[i] or opps[1]
-			fireMissile(ownerId, launcherKart, launchCF, if pick then pick.kart else nil)
-		end
-		scope:Clean() -- remove carrier + orbiter visuals
-	end
-
-	scope:Connect(RunService.Heartbeat, function(dt: number)
-		if done then return end
-		dt = math.min(dt, 1 / 30)
-		elapsed += dt
-		vel += Vector3.new(0, -CONFIG.ClusterGravityStudsSec2 * dt, 0)
-
-		-- Cruiser homing: with a target, bend horizontal velocity toward it (gravity
-		-- owns Y, so it dives on) and burst on contact. No target = a ballistic lob.
-		local tb = Karts.getPos(lockedTarget)
-		if Karts.isAlive(lockedTarget) and tb then
-			local flat = Vector3.new(tb.X - pos.X, 0, tb.Z - pos.Z)
-			if flat.Magnitude > 1e-3 then
-				local desired = flat.Unit * CONFIG.ClusterLaunchSpeedStudsSec
-				local curH = Vector3.new(vel.X, 0, vel.Z)
-				local newH = curH:Lerp(desired, math.clamp(CONFIG.ClusterHomeRate * dt, 0, 1))
-				vel = Vector3.new(newH.X, vel.Y, newH.Z)
-			end
-			if (tb - pos).Magnitude <= CONFIG.ClusterHitRadiusStuds then
-				burst(pos)
-				return
-			end
-		end
-
-		pos += vel * dt
-		carrier.place(CFrame.lookAt(pos, pos + vel))
-
-		-- Spiral the subs around the carrier (a spinning flat horizontal ring).
-		local baseAng = math.rad(elapsed * CONFIG.ClusterOrbitRateDeg)
-		for i, o in orbiters do
-			local a = baseAng + (i - 1) * (2 * math.pi / CONFIG.ClusterSubCount)
-			local off = Vector3.new(math.cos(a), 0, math.sin(a)) * CONFIG.ClusterOrbitRadiusStuds
-			o.place(CFrame.lookAt(pos + off, pos + off + vel))
-		end
-
-		-- Burst on the ground (only while descending, so it doesn't pop at launch).
-		if vel.Y < 0 then
-			local g = groundBelow(pos, CONFIG.ClusterGroundProbeStuds, groundRcp)
-			if g then burst(g) return end
-		end
-		if elapsed >= CONFIG.ClusterMaxFlightSeconds then burst(pos) end
-	end)
-
-	scope:CleanAfter(CONFIG.ClusterMaxFlightSeconds + 2)
 end
 
 -- ───────────────────────── gunner animation + bail ─────────────────────────
@@ -998,15 +961,13 @@ local function ragdollRig(rig: Model, launchVel: Vector3)
 	end
 end
 
-local function armLauncher(ownerId: number, launcherKart: Model, rig: Model, body: BasePart, token: number, rapid: boolean)
+local function armLauncher(ownerId: number, launcherKart: Model, rig: Model, body: BasePart, token: number, salvo: boolean)
 	local scope = Scope.new()
 	scope:Add(rig) -- despawn the rig when the session ends
 
 	local anim = makeRigAnim(rig)
 	anim.spawn()
 
-	-- Drift combo: each shot fires a cluster rocket (carrier + 3 subs) instead of a
-	-- single aimed one, still costing one shot on the same cadence.
 	local ammo = CONFIG.ShotCount
 	local sinceShot = CONFIG.ReloadSec -- allow the first shot immediately
 	local armedFor = 0
@@ -1057,6 +1018,44 @@ local function armLauncher(ownerId: number, launcherKart: Model, rig: Model, bod
 		end)
 	end
 
+	-- Drift / airborne cast: dump the whole magazine at once instead of trickling it out on
+	-- ReloadSec. Rounds fan across SalvoFanDeg and carry extra aim scatter, so they converge
+	-- from three angles rather than flying as one clump; capped homing curves them back in.
+	if salvo then
+		local target = Targeting.find(launcherKart, {
+			maxStuds = CONFIG.FireRangeStuds,
+			allyFilter = "enemy",
+		})
+		local targetKart: Model? = target and target.kart or nil
+
+		local baseDir = noTargetDir(launcherKart)
+		local targetPos = Karts.getPos(targetKart)
+		if targetPos then
+			local toTarget = targetPos - muzzleCFrame(rig, body).Position
+			if toTarget.Magnitude > 1e-3 then baseDir = toTarget.Unit end
+		end
+
+		local half = math.rad(CONFIG.SalvoFanDeg)
+		for i = 1, CONFIG.ShotCount do
+			-- -1 .. +1 across the fan (0 = dead centre when there's only one round).
+			local frac = if CONFIG.ShotCount > 1 then ((i - 1) / (CONFIG.ShotCount - 1)) * 2 - 1 else 0
+			task.delay((i - 1) * CONFIG.SalvoStaggerSec, function()
+				if ended or not rig.Parent then return end
+				if loaded then
+					loaded:Destroy()
+					loaded = nil
+				end
+				anim.shoot()
+				burstEmitters(launcherBlast)
+				burstEmitters(launcherWind)
+				local fanDir = CFrame.Angles(0, half * frac, 0):VectorToWorldSpace(baseDir)
+				fireMissile(ownerId, launcherKart, muzzleCFrame(rig, body), targetKart, CONFIG.SalvoSpreadMul, fanDir)
+			end)
+		end
+		task.delay(CONFIG.ShotCount * CONFIG.SalvoStaggerSec + CONFIG.RigLingerSec, finishSpent)
+		return
+	end
+
 	scope:Connect(RunService.Heartbeat, function(dt: number)
 		if ended then return end
 		-- A newer activation superseded this rig — fold up so we don't stack
@@ -1085,9 +1084,9 @@ local function armLauncher(ownerId: number, launcherKart: Model, rig: Model, bod
 		})
 		local targetKart: Model? = target and target.kart or nil
 		if not targetKart then
-			-- No target in range. Drift-combo (rapid) and solo testing fire anyway
-			-- out the barrel; otherwise hold fire until an enemy comes into range.
-			if not (rapid or (CONFIG.AutoFireWhenSolo and #Karts.opponents(ownerId) == 0)) then
+			-- No target in range. Solo testing fires anyway out the barrel; otherwise hold
+			-- fire until an enemy comes into range.
+			if not (CONFIG.AutoFireWhenSolo and #Karts.opponents(ownerId) == 0) then
 				return
 			end
 		end
@@ -1107,14 +1106,7 @@ local function armLauncher(ownerId: number, launcherKart: Model, rig: Model, bod
 		burstEmitters(launcherBlast)
 		burstEmitters(launcherWind)
 
-		local muzzleCF = muzzleCFrame(rig, body)
-		if rapid then
-			-- Drift combo: a cluster rocket (carrier + 3 spiralling subs). It
-			-- homes onto the target if there is one, otherwise lobs to the ground.
-			fireClusterRocket(ownerId, launcherKart, muzzleCF, targetKart)
-		else
-			fireMissile(ownerId, launcherKart, muzzleCF, targetKart)
-		end
+		fireMissile(ownerId, launcherKart, muzzleCFrame(rig, body), targetKart)
 
 		if ammo <= 0 then
 			-- Out of rockets: let the last one clear the tube, then play out ShootEnd,
@@ -1130,6 +1122,57 @@ local function armLauncher(ownerId: number, launcherKart: Model, rig: Model, bod
 			end)
 		end
 	end)
+end
+
+-- Garage preview: spawn the SAME animated gunner the cast uses (KartRPG), mounted on the seat and
+-- welded to the Body so it rides the turntable. Returns the rig, its Spawn/Shoot/ShootEnd controller,
+-- a live muzzle resolver so the preview launches from the real barrel, and `bail()` which detaches +
+-- ragdolls the gunner off the kart exactly like the cast does after the last shot -- no procedural
+-- stand-in, no second copy of the mount/aim/bail math. The caller owns cleanup (hands the rig to the
+-- garage's tag-wipe). nil if the kart has no Body or no rig.
+function RocketLauncher.buildPreviewGunner(kart: Model): { rig: Model, anim: RigAnim, muzzle: () -> CFrame, bail: () -> () }?
+	local body = Karts.getBody(kart)
+	if not body then return nil end
+	local mountCF = rigMountCFrame(kart, body)
+		* CFrame.Angles(0, math.rad(CONFIG.RigYawOffsetDeg), 0)
+	mountCF = mountCF - Vector3.new(0, CONFIG.RigDownStuds, 0)
+	local kartId = kart:GetAttribute("KartId")
+	local rig = loadRig(if typeof(kartId) == "string" then kartId else nil)
+	if not rig then return nil end
+	local hrp = rig:FindFirstChild("HumanoidRootPart")
+	if not rig.PrimaryPart and hrp and hrp:IsA("BasePart") then
+		rig.PrimaryPart = hrp
+	end
+	if rig.PrimaryPart then
+		rig:PivotTo(mountCF)
+	else
+		rig:MoveTo(mountCF.Position)
+	end
+	rig.Parent = kart
+	mountRig(rig, body)
+	if not rig:FindFirstChild(CONFIG.AmmoSpawnAttach, true) then
+		attachLauncherToShoulder(rig)
+	end
+	return {
+		rig = rig,
+		anim = makeRigAnim(rig),
+		muzzle = function(): CFrame
+			return muzzleCFrame(rig, body)
+		end,
+		-- Detach from the kart + ragdoll off the back, same velocity the cast bails with. No-op on a
+		-- rigid (jointless) fallback rig, which would just burst apart.
+		bail = function()
+			if not rig.Parent or not rig:FindFirstChildWhichIsA("Motor6D", true) then return end
+			detachRig(rig)
+			local vel = Vector3.new(0, CONFIG.BailUpStudsSec, 0)
+			local back = (Karts.getCFrame(kart) or body.CFrame).RightVector -- +RightVector = behind the kart
+			local flat = Vector3.new(back.X, 0, back.Z)
+			if flat.Magnitude > 1e-3 then
+				vel += flat.Unit * CONFIG.BailOutStudsSec
+			end
+			ragdollRig(rig, vel)
+		end,
+	}
 end
 
 function RocketLauncher.onActivated(ownerId: number, _abilityId: string, kartModel: Model?)
@@ -1169,12 +1212,14 @@ function RocketLauncher.onActivated(ownerId: number, _abilityId: string, kartMod
 		local token = (kart:GetAttribute(SESSION_ATTR) :: number? or 0) + 1
 		kart:SetAttribute(SESSION_ATTR, token)
 
-		-- Drift combo: if the kart was drifting on fire, the launcher goes chaos-mode.
-		-- "Drifting" is server-replicated, so every client agrees.
-		local rapid = kart:GetAttribute("Drifting") == true
+		-- Salvo combo: drifting OR airborne on cast dumps all 3 rockets at once. Both flags are
+		-- replicated attributes rather than the client-authored `act` snapshot, so every client
+		-- independently reaches the same verdict and renders the same burst.
+		local salvo = kart:GetAttribute("Drifting") == true
+			or kart:GetAttribute("OnGround") == false
 
 		-- Stay armed until the 3 rockets are spent (rig despawns then).
-		armLauncher(ownerId, kart, rig, body, token, rapid)
+		armLauncher(ownerId, kart, rig, body, token, salvo)
 	end
 
 return RocketLauncher

@@ -16,6 +16,7 @@ local AbilityShopConfig = require(Config.AbilityShopConfig)
 local KartShopConfig = require(Config.KartShopConfig)
 local KartSkinConfig = require(Config.KartSkinConfig)
 local DataController = require(Controllers.DataController)
+local PlayerState = require(Controllers:WaitForChild("Shared"):WaitForChild("PlayerState"))
 local AbilityPreviews = require(Controllers:WaitForChild("Shared"):WaitForChild("AbilityPreviews"))
 local Cfg = require(script.Parent:WaitForChild("KartShowcaseConfig"))
 local Data = require(script.Parent:WaitForChild("GarageData"))
@@ -98,6 +99,14 @@ function GarageActions.previewAbilitySkin()
 	GarageActions.previewAbilityLocal(id, true)
 end
 
+-- Both remotes validate ownership and persist EquippedKart; they differ in where the live kart comes
+-- back. KartEquipRequest respawns on the lobby pads, which would throw a training player out of the
+-- area they opened the garage from, so training equips go through TrainingSwitchKart instead — it
+-- respawns on the training floor, ready for when the garage closes.
+local function equipRemote(): string
+	return if PlayerState.isTraining() then "TrainingSwitchKart" else "KartEquipRequest"
+end
+
 function GarageActions.onAction()
 	if S.mode == "abilities" and S.subMode == "abilitySkins" then
 		AbilitySkins.equip(S.currentAbility()) -- equip only; PREVIEW is its own button
@@ -145,7 +154,7 @@ function GarageActions.onAction()
 			Network:FireServer("KartBuyRequest", kartId)
 		end
 	elseif DataController:Get("EquippedKart") ~= kartId then
-		Network:FireServer("KartEquipRequest", kartId)
+		Network:FireServer(equipRemote(), kartId)
 	end
 end
 

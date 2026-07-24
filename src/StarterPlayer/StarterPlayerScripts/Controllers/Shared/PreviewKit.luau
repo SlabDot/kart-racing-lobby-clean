@@ -14,6 +14,9 @@ local RunService = game:GetService("RunService")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 
 local VFX = require(ReplicatedStorage.Scripts.Abilities.Util.VFX)
+local HandProp = require(ReplicatedStorage.Scripts.Abilities.Util.HandProp)
+local DriverActionConfig = require(ReplicatedStorage.Config.DriverActionConfig)
+local DriverActionTrack = require(ReplicatedStorage.Scripts.DriverActionTrack)
 
 local CollectionService = game:GetService("CollectionService")
 
@@ -121,6 +124,55 @@ local function driverOf(kart: Model): Model?
 	local d = holder and holder:FindFirstChild("_GarageDriver")
 	return if d and d:IsA("Model") then d :: Model else nil
 end
+PreviewKit.driver = driverOf
+
+-- Park a prop in the garage driver's throwing hand for `dur` (SlimeThrow/TNTDrop windups).
+-- RIGHT hand here: the clip reads on the opposite arm on the garage rig vs the in-race driver
+-- (which holds LEFT — see HandProp.hold).
+function PreviewKit.handProp(kart: Model, prop: PVInstance, dur: number, offset: CFrame?): boolean
+	local d = driverOf(kart)
+	if not d then
+		prop:Destroy()
+		return false
+	end
+	CollectionService:AddTag(prop, PREVIEW_TAG)
+	HandProp.hold(d, prop, dur, offset, "Right")
+	return true
+end
+
+-- Play a DriverActionConfig arm overlay on the garage driver rig. Showroom clones keep their
+-- template name (= kartId), so the grip-style lookup matches the real kart; unknown names fall
+-- back to the default grip clip. DriverActionTrack owns the HoldWindow loop; `releaseAfter`
+-- (seconds from play) triggers the throw, mirroring the in-race play()/release() split.
+-- resetKart stops a still-running/held clip.
+local driverCtrl: DriverActionTrack.Control? = nil
+
+function PreviewKit.driverAction(kart: Model, action: string, releaseAfter: number?)
+	local d = driverOf(kart)
+	local hum = d and d:FindFirstChildOfClass("Humanoid")
+	local animator = hum and hum:FindFirstChildOfClass("Animator")
+	local id = DriverActionConfig.animIdFor(kart.Name, action)
+	if not (animator and id) then
+		return
+	end
+	if driverCtrl then
+		driverCtrl.stop(0)
+	end
+	local track = DriverActionTrack.load(animator, id)
+	if not track then
+		return
+	end
+	track.Priority = Enum.AnimationPriority.Action4
+	local ctrl = DriverActionTrack.start(track, action, 0.1)
+	driverCtrl = ctrl
+	if releaseAfter then
+		task.delay(releaseAfter, function()
+			if driverCtrl == ctrl then
+				ctrl.release()
+			end
+		end)
+	end
+end
 
 -- Kart-mutating transforms (scale/fade/tint) that hold then self-restore. They edit the kart in
 -- place (not a tagged spawn), so the tag-wipe in AbilityPreviews.play can't clear them — each
@@ -146,6 +198,12 @@ function PreviewKit.resetKart(kart: Model)
 		-- rather than let the list grow for the session's lifetime.
 	end
 	activeXforms = keep
+
+	-- A still-running (or hold-looping) arm overlay from the last preview must not survive into this one.
+	if driverCtrl then
+		driverCtrl.stop(0.1)
+		driverCtrl = nil
+	end
 
 	-- The driver rig is scaled/faded alongside the kart, so it needs the same snap back to rest — and
 	-- unconditionally: an interrupted GiantMode leaves it scaled with no registered reset of its own.
