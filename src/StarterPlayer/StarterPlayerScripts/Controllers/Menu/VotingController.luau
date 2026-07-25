@@ -12,11 +12,14 @@ local ReplicatedStorage = game:GetService("ReplicatedStorage")
 
 local Shared = ReplicatedStorage.Scripts
 local Network = require(Shared.Network)
+local Enums = require(Shared.Enums)
 
 local UI = require(script.Parent.Parent:WaitForChild("Shared"):WaitForChild("UI"))
 local BootGate = require(script.Parent.Parent:WaitForChild("Shared"):WaitForChild("BootGate"))
 local MatchBackdrop = require(script.Parent.Parent:WaitForChild("Shared"):WaitForChild("MatchBackdrop"))
 local Transitions = require(script.Parent.Parent:WaitForChild("Shared"):WaitForChild("Transitions"))
+local UIAnim = require(script.Parent.Parent:WaitForChild("Shared"):WaitForChild("UIAnim"))
+local UiSound = require(script.Parent.Parent:WaitForChild("Shared"):WaitForChild("UiSound"))
 
 local VotingController = {}
 
@@ -34,25 +37,110 @@ type Tile = {
 	badge: TextLabel,
 	stroke: UIStroke,
 	candidateId: string?,
+	displayName: string?, -- the map's own name, kept so the count can be appended to it
+	hovered: boolean?,
 	voterScatter: Frame?, -- holder that owns this map's scattered voter avatars
+	shownVoters: { [number]: boolean }?, -- uids already on the tile, so only ARRIVALS animate
 	picTemplate: GuiObject?, -- the authored PlayerPic, cloned per voter
 }
 
+local mainFrame: GuiObject? = nil -- MapVoting.Main; animated out at the end of the winner hold
+-- Header.Container holds the headline TWICE (Title over Shadow), the usual dual-label convention.
+-- The old lookup asked Header for a direct "Title" child, which does not exist -- so titleLabel was
+-- always nil and the countdown loop's `and titleLabel` guard silently skipped: the timer has never
+-- been on screen. titleHolder is the frame both labels sit in, so a punch moves them together.
+local titleHolder: GuiObject? = nil
 local titleLabel: TextLabel? = nil
+local titleShadow: TextLabel? = nil
+local lastShownSecond: number? = nil
 local tiles: { Tile } = {}
 
 -- True only when the authored MapVoting screen bound; guards Start.
 local enabled = false
 
+local handoff -- forward decl: onVoteResolved's fallback fires it before it is defined below
 local candidateIds: { string } = {}
 local currentVote: string? = nil
 local voteEndsAt: number? = nil
 local isOpen = false
 
+-- HANDOFF STATE. Declared up here with the rest of the module state, not down beside onVoteResolved:
+-- onOpenVote touches resolvedToken and runs EARLIER in the file, so a local declared below it is a nil
+-- global at that point and `nil + 1` throws.
+-- The winner is held until Selection is ready, with a floor so a fast map load can't flash it past
+-- unread, and a fallback so a match dying between the phases can't strand the grid on screen.
+local HANDOFF_FALLBACK = 8
+local MIN_WINNER_HOLD = 1.8
+local resolvedAt: number? = nil
+local resolvedToken = 0
+
+local VOTE_STROKE = Color3.fromRGB(255, 214, 110)
+local CLOCK_CALM = Color3.fromRGB(255, 255, 255)
+local CLOCK_URGENT = Color3.fromRGB(255, 92, 92)
+local URGENT_AT = 5 -- seconds left when the headline reddens and starts ticking
+
+-- The authored headline is "CHOOSE MAP!" and it is kept -- the countdown is appended rather than
+-- replacing the design's copy. Shadow gets the same string so the two never disagree.
+local function setHeadline(seconds: number?)
+	local text = if seconds then string.format("CHOOSE MAP!  %ds", seconds) else "CHOOSE MAP!"
+	if titleLabel then titleLabel.Text = text end
+	if titleShadow then titleShadow.Text = text end
+	local urgent = seconds ~= nil and seconds <= URGENT_AT
+	if titleLabel then
+		titleLabel.TextColor3 = if urgent then CLOCK_URGENT else CLOCK_CALM
+	end
+	-- Tick on the DISPLAYED second, not elapsed time: the loop below polls 4x a second and would
+	-- otherwise punch continuously instead of once a beat.
+	if urgent and seconds ~= lastShownSecond and titleHolder then
+		UIAnim.punch(titleHolder, 1.16)
+	end
+	lastShownSecond = seconds
+end
+
+-- Hover LIGHTS the map instead of scaling it. The tiles are big picture cards sitting side by side;
+-- growing one reads as the layout wobbling, and the art already ships at full brightness so there was
+-- nowhere to brighten TO. Resting them dimmed gives hover somewhere to go, and doubles as the
+-- selection tell: your pick is the lit one.
+local MAP_DIM = Color3.fromRGB(150, 150, 158)
+local MAP_LIT = Color3.fromRGB(255, 255, 255)
+
+-- The map's name IS the tally now: "Studs (2)". The separate "2 votes" badge is gone -- it was a
+-- second place to read the same number, on a card that already has a name on it.
+local function setTileTitle(t: Tile, suffix: string?)
+	local text = (t.displayName or "") .. (suffix or "")
+	if t.title then t.title.Text = text end
+	if t.shadow then t.shadow.Text = text end
+end
+
+local function paintTileLight(t: Tile, immediate: boolean?)
+	if not t.image then
+		return
+	end
+	local lit = t.hovered == true or (currentVote ~= nil and t.candidateId == currentVote)
+	local target = if lit then MAP_LIT else MAP_DIM
+	if immediate then
+		t.image.ImageColor3 = target
+	else
+		UIAnim.springTo(t.image, { ImageColor3 = target }, { 1, 12 })
+	end
+end
+
 local function setSelected(id: string?)
+	local changed = currentVote ~= id
 	currentVote = id
 	for _, t in tiles do
-		t.stroke.Enabled = id ~= nil and t.candidateId == id
+		local on = id ~= nil and t.candidateId == id
+		local was = t.stroke.Enabled
+		t.stroke.Enabled = on
+		if on then
+			t.stroke.Color = VOTE_STROKE
+		end
+		-- Mark the frame it BECOMES your pick. Guarded on the change: onVoteUpdated repaints constantly
+		-- as other players vote, and an unguarded flash would re-fire on your pick every tally.
+		if on and not was and changed then
+			UIAnim.flash(t.frame, VOTE_STROKE) -- a rim flash, not a scale: the card must not move
+		end
+		paintTileLight(t)
 	end
 end
 
@@ -104,6 +192,10 @@ local function setVoters(tile: Tile, userIds: { number })
 	for _, c in holder:GetChildren() do
 		c:Destroy()
 	end
+	-- The whole scatter is rebuilt on every tally, so "new" has to be remembered rather than inferred
+	-- from what exists. Without this each update would re-pop every avatar on the tile at once.
+	local seen = tile.shownVoters or {}
+	local fresh: { [number]: boolean } = {}
 	for i, uid in userIds do
 		if i > MAX_AVATARS then
 			break
@@ -131,7 +223,12 @@ local function setVoters(tile: Tile, userIds: { number })
 		end
 		img.Image = "rbxthumb://type=AvatarHeadShot&id=" .. tostring(uid) .. "&w=150&h=150"
 		pic.Parent = holder
+		fresh[uid] = true
+		if not seen[uid] then
+			UIAnim.punch(pic, 1.9) -- a voter landing on a map: the moment this screen exists for
+		end
 	end
+	tile.shownVoters = fresh
 end
 
 local function onOpenVote(payload: any)
@@ -150,15 +247,15 @@ local function onOpenVote(payload: any)
 			if t.image then
 				t.image.Image = cand.imageId or ""
 			end
-			if t.title then
-				t.title.Text = cand.displayName
-			end
-			if t.shadow then
-				t.shadow.Text = cand.displayName
-			end
+			t.displayName = cand.displayName
+			setTileTitle(t)
 			t.badge.Text = ""
-			t.badge.Visible = false
+			t.badge.Visible = false -- superseded by the count in the title
 			t.stroke.Enabled = false
+			t.shownVoters = nil -- a fresh ballot: every voter is an arrival again
+			UIAnim.fadeTree(t.frame, 0, 0) -- undo the losers' dim from the previous resolve
+			t.hovered = false
+			paintTileLight(t, true)
 			setVoters(t, {}) -- clear any avatars from a previous vote
 			table.insert(candidateIds, cand.name)
 		else
@@ -170,14 +267,31 @@ local function onOpenVote(payload: any)
 		warn(string.format("[VotingController] %d candidates but only %d tiles — extras not shown", #payload.candidates, #tiles))
 	end
 
-	if titleLabel then
-		titleLabel.Text = "VOTE: NEXT MAP"
+	lastShownSecond = nil
+	-- Invalidate any handoff still serving out the previous winner's hold, so it can't tear down the
+	-- ballot we are opening right now.
+	resolvedToken += 1
+	resolvedAt = nil
+	setHeadline(math.ceil(payload.duration or 0))
+	if mainFrame then
+		UIAnim.riseIn(mainFrame, 28) -- sinkOut hid it on the last resolve
 	end
 	currentVote = nil
 	voteEndsAt = os.clock() + (payload.duration or 0)
 	isOpen = true
 	MatchBackdrop.show()
 	UI.setContext("vote", true, OWNER)
+
+	-- Deal the ballot in. Safe to SCALE these: the tiles sit inside Row1/Row2 with no layout, so a
+	-- growing tile cannot shove its neighbour (unlike every list in this project).
+	local shown: { GuiObject } = {}
+	for _, t in tiles do
+		if t.frame.Visible then
+			table.insert(shown, t.frame)
+		end
+	end
+	UIAnim.staggerIn(shown, 0.06)
+	UiSound.play(UiSound.OPEN, 0.5)
 end
 
 -- payload per map is either a voter list { userId, ... } (VoteSession — drives avatars) or a bare count
@@ -195,8 +309,14 @@ local function onVoteUpdated(payload: any)
 			elseif typeof(v) == "number" then
 				count = v
 			end
-			t.badge.Text = if count == 1 then "1 vote" else tostring(count) .. " votes"
-			t.badge.Visible = true
+			local suffix = if count > 0 then string.format(" (%d)", count) else nil
+			local before = t.title and t.title.Text
+			setTileTitle(t, suffix)
+			-- Punch the NAME when its number moves. The title sits inside MapName, which is absolutely
+			-- placed on the card, so scaling it cannot disturb the tile or its neighbours.
+			if t.title and before ~= t.title.Text and count > 0 then
+				UIAnim.punch(t.title.Parent :: GuiObject, 1.18)
+			end
 			setVoters(t, list)
 		end
 	end
@@ -215,9 +335,83 @@ local function releaseVote()
 	candidateIds = {}
 end
 
+-- The winner is held until the NEXT screen is ready, not for a fixed beat. The server does a
+-- variable-length map load between VoteResolved and the Selection phase, so a fixed hold either got
+-- guillotined by ScreenManager's cover (fast load) or tore the vote screen down and left the player
+-- staring at an empty backdrop until Selection arrived (slow load). Holding the winner IS the loading
+-- state -- it fills exactly the gap it used to fall into.
+
 local function onVoteResolved(winner: string)
-	setSelected(winner) -- flash the winner before the screen hides
-	releaseVote()
+	setSelected(winner)
+	-- The old code called releaseVote() on the very next line, so the "flash the winner" it claimed to
+	-- do was torn down in the same frame and no player ever saw which map won. Hold it, celebrate it,
+	-- and only then release. Re-checked on the delay: a new vote (or a zone exit) may have opened
+	-- meanwhile, and that newer screen must not be closed by this one.
+	for _, t in tiles do
+		if t.candidateId == winner then
+			-- Rim flash + staying lit while the losers dim, deliberately no scale: the cards never
+			-- resize, not on hover and not here.
+			UIAnim.flash(t.frame, VOTE_STROKE)
+			setTileTitle(t, "  WINNER!")
+			if t.title then
+				UIAnim.punch(t.title.Parent :: GuiObject, 1.35)
+			end
+			paintTileLight(t)
+		elseif t.frame.Visible then
+			UIAnim.fadeTree(t.frame, 0.55, 0.25) -- losers recede so the winner reads
+		end
+	end
+	if titleLabel then titleLabel.Text = "MAP LOCKED IN!" end
+	if titleShadow then titleShadow.Text = "MAP LOCKED IN!" end
+	if titleLabel then titleLabel.TextColor3 = CLOCK_CALM end
+	if titleHolder then UIAnim.punch(titleHolder, 1.22) end
+	lastShownSecond = nil
+	UiSound.play(UiSound.REWARD, 0.6)
+	-- No teardown here: handoff() runs when Selection actually opens (see onRoundPhase).
+	resolvedAt = os.clock()
+	resolvedToken += 1
+	local token = resolvedToken
+	task.delay(HANDOFF_FALLBACK, function()
+		if isOpen and resolvedToken == token then
+			warn("[VotingController] Selection never arrived; releasing the vote grid on the fallback")
+			handoff()
+		end
+	end)
+end
+
+-- Hand the screen over. Deferred by a frame on purpose: MatchBackdrop is REFCOUNTED and the incoming
+-- selection screen takes its own ref when it shows, so releasing ours first would drop the count to
+-- zero and flicker the scrim off between the two screens. Letting the incoming screen register first
+-- keeps the backdrop continuous across the whole handoff.
+function handoff()
+	if not isOpen then
+		return
+	end
+	resolvedToken += 1 -- cancels the fallback
+	local token = resolvedToken
+	-- Serve out the remainder of the minimum hold before leaving. Selection has already opened behind
+	-- us at this point, so this costs the player nothing except the beat needed to read the result.
+	local left = if resolvedAt then MIN_WINNER_HOLD - (os.clock() - resolvedAt) else 0
+	if left > 0 then
+		task.wait(left)
+		-- This yields, so a whole new ballot can have opened underneath us. Without the token check a
+		-- stale handoff would sink out the FRESH vote screen the moment it appeared.
+		if not isOpen or resolvedToken ~= token then
+			return
+		end
+	end
+	task.defer(function()
+		if resolvedToken ~= token then
+			return
+		end
+		if mainFrame then
+			-- ScreenManager drops an opaque cover the instant Selection shows, so this sink happens
+			-- underneath it -- the swap is masked rather than seen as a second cut.
+			UIAnim.sinkOut(mainFrame, 34, releaseVote)
+		else
+			releaseVote()
+		end
+	end)
 end
 
 -- The authored map tiles are display Frames, not buttons — lay a transparent TextButton over each.
@@ -266,7 +460,11 @@ local function bind(): boolean
 
 	-- The tiles read on the shared MatchBackdrop (shown in onOpenVote). Clearing that scrim is the
 	-- ModalUI container's job now: it sits at DisplayOrder 41, above MatchBackdrop's 39.
-	titleLabel = (main:FindFirstChild("Header") and main.Header:FindFirstChild("Title")) :: TextLabel?
+	mainFrame = main :: GuiObject
+	local header = main:FindFirstChild("Header")
+	titleHolder = (header and header:FindFirstChild("Container")) :: GuiObject?
+	titleLabel = (titleHolder and titleHolder:FindFirstChild("Title")) :: TextLabel?
+	titleShadow = (titleHolder and titleHolder:FindFirstChild("Shadow")) :: TextLabel?
 
 	-- Fixed display order across the 2×2 grid.
 	local order = {
@@ -299,11 +497,24 @@ local function bind(): boolean
 		}
 		frame.Visible = false
 		overlayButton(frame, function()
-			if isOpen and tile.candidateId then
+			if isOpen and tile.candidateId and tile.candidateId ~= currentVote then
 				Network:FireServer("CastVote", tile.candidateId)
-				setSelected(tile.candidateId)
+				UiSound.play(UiSound.TICK, 0.35, 1.3)
+				setSelected(tile.candidateId) -- optimistic; VoteUpdated re-asserts from the server
 			end
 		end)
+		-- Light on hover; deliberately NOT UIAnim.bindButton, which scales.
+		local hit = frame:FindFirstChild("ClickCapture") :: GuiButton?
+		if hit then
+			hit.MouseEnter:Connect(function()
+				tile.hovered = true
+				paintTileLight(tile)
+			end)
+			hit.MouseLeave:Connect(function()
+				tile.hovered = false
+				paintTileLight(tile)
+			end)
+		end
 		table.insert(tiles, tile)
 	end
 	return #tiles > 0
@@ -322,6 +533,13 @@ function VotingController:Start()
 	if not enabled then
 		return
 	end
+
+	-- Selection opening is what closes the vote now, so the winner stays up for the whole map load.
+	Network.OnClientEvent("RoundPhase"):Connect(function(payload)
+		if type(payload) == "table" and payload.phase ~= Enums.Phase.Voting and isOpen then
+			handoff()
+		end
+	end)
 
 	-- VoteResolved is the normal release; this backstops a match torn down mid-vote, which never
 	-- sends one and would otherwise leave the grid and its scrim pinned over the lobby.
@@ -352,9 +570,8 @@ function VotingController:Start()
 	task.spawn(function()
 		while true do
 			task.wait(0.25)
-			if isOpen and voteEndsAt and titleLabel then
-				local remaining = math.max(0, math.floor(voteEndsAt - os.clock() + 0.5))
-				titleLabel.Text = string.format("VOTE: NEXT MAP — %ds", remaining)
+			if isOpen and voteEndsAt then
+				setHeadline(math.max(0, math.floor(voteEndsAt - os.clock() + 0.5)))
 			end
 		end
 	end)

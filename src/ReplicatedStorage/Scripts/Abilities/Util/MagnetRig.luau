@@ -122,7 +122,23 @@ local function magnetPlacement(clone: Instance?)
 	}
 end
 
-local function magnetMountCFrame(kart: Model, body: BasePart, o): CFrame
+-- A skin whose art is sized and posed against the real karts can skip the attribute-steered path
+-- entirely: an attachment named `SkinMount_<SkinId>` on the kart Body IS the prop's pivot, and its
+-- `MountScale` attribute the prop's size. Nothing is applied on top -- no axis correction, no
+-- offsets -- because the pose was authored per kart. Voidpull needs this: it's a 35-stud field, not
+-- a bolt-on prop, so it wants a different size and centre on every kart. Absent = the CONFIG path,
+-- which the default magnet keeps. Deliberately NOT the generic `AbilityMount_Magnetizer`, which
+-- would capture the base magnet too and re-aim `Targeting.resolveForward`.
+local function skinMountFor(kart: Model, skinId: string?): Attachment?
+	if not skinId or skinId == "" then return nil end
+	local found = kart:FindFirstChild("SkinMount_" .. skinId, true)
+	return if found and found:IsA("Attachment") then found :: Attachment else nil
+end
+
+local function magnetMountCFrame(kart: Model, body: BasePart, o, skinMount: Attachment?): CFrame
+	if skinMount then
+		return skinMount.WorldCFrame
+	end
 	local rot = CFrame.Angles(o.pitch, o.yaw, o.roll)
 	local mount = Karts.getMount(kart, "Magnetizer")
 	local baseCF, fwd, up, right
@@ -265,11 +281,12 @@ function MagnetRig.onActivated(ownerId: number, _abilityId: string, _kartModel: 
 		local assetMagnet = Assets.get("Magnetizer", "Models/Magnet", skin)
 		-- Resolved from the asset so a skin can override the default prop's axis correction + offset.
 		local place = magnetPlacement(assetMagnet)
+		local skinMount = skinMountFor(activator, skin)
 		if assetMagnet then
 			endBeamInst = assetMagnet:FindFirstChild("EndBeam", true)
 			if assetMagnet:IsA("BasePart") then
 				nonCollidable(assetMagnet)
-				assetMagnet.CFrame = magnetMountCFrame(activator, body, place)
+				assetMagnet.CFrame = magnetMountCFrame(activator, body, place, skinMount)
 				weldTo(body, assetMagnet)
 				assetMagnet.Parent = activator
 				tagAsProbe(assetMagnet)
@@ -284,7 +301,13 @@ function MagnetRig.onActivated(ownerId: number, _abilityId: string, _kartModel: 
 					if prim then assetMagnet.PrimaryPart = prim end
 				end
 				if prim then
-					assetMagnet:PivotTo(magnetMountCFrame(activator, body, place))
+					-- Scale BEFORE the pivot: ScaleTo scales about the pivot, and the welds below
+					-- capture their C0 from the final part CFrames.
+					local mountScale = skinMount and skinMount:GetAttribute("MountScale")
+					if typeof(mountScale) == "number" and mountScale > 0 then
+						assetMagnet:ScaleTo(mountScale)
+					end
+					assetMagnet:PivotTo(magnetMountCFrame(activator, body, place, skinMount))
 					for _, d in assetMagnet:GetDescendants() do
 						if d:IsA("BasePart") then
 							nonCollidable(d)

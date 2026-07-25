@@ -12,6 +12,7 @@ local UserInputService = game:GetService("UserInputService")
 
 local Import = require(script:FindFirstAncestor("Controllers").Shared.Import)
 local InputGather = Import("InputGather")
+local UIAnim = Import("UIAnim")
 local PressFx = require(script.Parent:WaitForChild("PressFx"))
 local Joystick = require(script.Parent:WaitForChild("Joystick"))
 
@@ -108,9 +109,18 @@ end
 -- Press/release that survives a finger sliding off the button: latch the specific InputObject on
 -- InputBegan and release on its global InputEnded (mirrors the retired MobileHud). PressFx animates the
 -- authored frame while held.
+-- Held colour per control, so a glance at the pad says what the kart is doing: go, stop, drift.
+local HOLD_TINT = {
+	Gas = Color3.fromRGB(120, 235, 150),
+	Brake = Color3.fromRGB(255, 120, 120),
+	Drift = Color3.fromRGB(255, 205, 95),
+	Left = Color3.fromRGB(150, 205, 255),
+	Right = Color3.fromRGB(150, 205, 255),
+}
+
 local function bindHold(frame: Frame, onDown: () -> (), onUp: () -> ())
 	local btn = overlay(frame)
-	local fx = PressFx.attach(frame)
+	local fx = PressFx.attach(frame, { holdTint = HOLD_TINT[frame.Name] })
 	local active: InputObject? = nil
 	btn.InputBegan:Connect(function(io)
 		if active then return end
@@ -169,14 +179,31 @@ function TouchControls.mount(ctx: any)
 
 	Joystick.mount(ctx)
 
+	-- The pad slides up from the bottom edge it sits on rather than blinking into existence. Driven off
+	-- the CHANGE: refresh() re-runs on every kart / device / zone / phase poke, so an unguarded entrance
+	-- would replay constantly. Motion only, no fade — these frames carry PressFx's own shine transparency
+	-- and a tree fade over them would fight it (and leave a rim stuck lit).
+	local shown: { [GuiObject]: boolean } = {}
+	local function setPad(f: GuiObject?, visible: boolean)
+		if not f or shown[f] == visible then
+			return
+		end
+		local first = shown[f] == nil
+		shown[f] = visible
+		f.Visible = visible
+		if visible and not first then
+			UIAnim.slideIn(f, Vector2.new(0, math.max(f.AbsoluteSize.Y, 80) + 40), { skipFade = true })
+		end
+	end
+
 	local function refresh()
 		-- isHudActive = holds a kart AND is actually driving (training or a live race) — so the pad drops
 		-- at PostRace even though the kart lingers for the podium (matches the ability bar + end screen).
 		local show = ctx.isTouch() and ctx.isHudActive()
 		local joystick = show and steerMode() == "joystick"
 		-- Gas/brake/drift are shown in both steer modes; only the steering control swaps.
-		if buttonsFrame then buttonsFrame.Visible = show end
-		if arrowsFrame then arrowsFrame.Visible = show and not joystick end
+		setPad(buttonsFrame, show)
+		setPad(arrowsFrame, show and not joystick)
 		Joystick.setActive(joystick)
 		InputGather.touch.active = show
 		-- Kill the built-in walk controls while our pad is up so the thumbstick/jump don't overlap it.

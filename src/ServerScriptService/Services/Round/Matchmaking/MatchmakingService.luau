@@ -33,6 +33,7 @@ local Import = require(script:FindFirstAncestor("Services").Import)
 local MatchService = Import("MatchService")
 local MatchManager = Import("MatchManager")
 local PartyService = Import("PartyService")
+local Analytics = Import("Analytics")
 
 local MatchmakingService = {}
 
@@ -155,6 +156,10 @@ local function startLobby(party: { number }, teams: { { number } }, mode: MatchM
 		end
 		return
 	end
+	for _, p in playersFrom(party) do
+		Analytics.funnel(p, "Match", "TeleportIssued", { teamSize = mode.teamSize })
+		Analytics.funnel(p, "Match", "MatchArrived", { teamSize = mode.teamSize })
+	end
 	notifyStarting(party, mode, "lobby")
 end
 
@@ -168,11 +173,20 @@ local function startGlobal(party: { number }, teams: { { number } }, mode: Match
 		return
 	end
 
+	-- String keys: TeleportData is JSON-serialised across the teleport. Read back by
+	-- MatchService.ingestTeleportData so the funnel spans both places.
+	local funnelSessions: { [string]: string } = {}
+	for _, p in playersFrom(party) do
+		funnelSessions[tostring(p.UserId)] = Analytics.sessionId(p, "Match") or Analytics.beginSession(p, "Match")
+		Analytics.funnel(p, "Match", "TeleportIssued", { teamSize = mode.teamSize })
+	end
+
 	local data = {
 		mode = mode.id,
 		teamSize = mode.teamSize,
 		expectedUserIds = party,
 		teams = teams,
+		funnelSessions = funnelSessions,
 	}
 	notifyStarting(party, mode, "global")
 	task.spawn(function()

@@ -236,11 +236,29 @@ return Runtime.compile({
 		return { hold = true, dur = LAUNCH_DELAY + CONFIG.TossSeconds + CONFIG.FuseSeconds + 0.75, yaw = 25 }
 	end,
 
+	-- Resting piece: the driver raises the bomb and PARKS there, so selecting the ability shows what
+	-- you get without playing the whole throw. Every other ability wears its gear (balloons, magnet,
+	-- gunner) — a bomb has nowhere to sit on the kart, so the hand is the mount.
+	--
+	-- driverActionHold parks the overlay in its hold window instead of releasing it, which is the same
+	-- "arm up" segment the real cast loops through during the windup. The prop takes no duration: the
+	-- piece's lifetime belongs to AbilityPreviews.clearShowpiece, and the watcher below stops the clip
+	-- when that destroys it.
+	ShowPiece = {
+		build = function(kart: Model, kit: any): Instance?
+			return HandProp.showpiece(kit, heldCrate(Karts.getSkin(kart, ABILITY_ID)), ACTION)
+		end,
+	},
+
 	Preview = function(kart, kit, ctx)
 		-- Mirror the real cast: crate in hand through the windup, lobbed out toward the camera
 		-- (tossArc), fuse wobble (crateWobbleCF), then BOOM with the camera jolt (CAMERA.TNTDrop).
+		-- The HELD prop is the only asset here the kit can't resolve for us (kit.dropModel/vfxAt/sound
+		-- read the kart's Skin_ attribute themselves), so it takes the skin explicitly -- without it
+		-- previewing a skin showed its art everywhere EXCEPT the bomb in the driver's hand.
+		local skinId = Karts.getSkin(kart, ABILITY_ID)
 		kit.driverAction(ACTION, CONFIG.HoldSeconds)
-		kit.handProp(heldCrate(), LAUNCH_DELAY)
+		kit.handProp(heldCrate(skinId), LAUNCH_DELAY)
 
 		kit.after(LAUNCH_DELAY, function()
 			local life = CONFIG.TossSeconds + CONFIG.FuseSeconds + 0.2

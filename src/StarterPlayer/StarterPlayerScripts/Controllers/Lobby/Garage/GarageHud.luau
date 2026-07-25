@@ -6,11 +6,14 @@
 	close fade plus the ability-preview clean-view.
 ]]
 
+local Workspace = game:GetService("Workspace")
+
 local Controllers = script:FindFirstAncestor("Controllers")
 local MenuManager = require(Controllers:WaitForChild("Shared"):WaitForChild("MenuManager"))
 local UIAnim = require(Controllers:WaitForChild("Shared"):WaitForChild("UIAnim"))
 local UI = require(Controllers:WaitForChild("Shared"):WaitForChild("UI"))
 local GarageShowroom = require(script.Parent:WaitForChild("GarageShowroom"))
+local GarageAudio = require(script.Parent:WaitForChild("GarageAudio"))
 local S = require(script.Parent:WaitForChild("GarageState"))
 
 local GarageHud = {}
@@ -90,6 +93,8 @@ function GarageHud.build()
 	carFrame.Visible = true
 
 	local info = rightPanel:WaitForChild("InfoHolder")
+	S.infoHolder = info :: any -- GarageRefresh replays an entrance over it whenever the focus changes
+	S.infoBg = info:FindFirstChild("BG") :: any -- tinted to the focused item's rarity accent
 	S.nameLabel, S.nameShadow = GarageHud.dual(info:FindFirstChild("Name[Shadow]"), "Name[Text]")
 	S.descLabel, S.descShadow = GarageHud.dual(info:FindFirstChild("Desc[Shadow]"), "Desc[Text]")
 	S.rarityText, S.rarityShadow = GarageHud.dual(info:FindFirstChild("Rarity[Shadow]"), "Rarity[Text]")
@@ -167,9 +172,25 @@ function GarageHud.build()
 	local currency = carFrame:FindFirstChild("CurrencyDisplay", true)
 	S.coinsLabel = (currency and currency:FindFirstChild("Money", true)) :: TextLabel
 	S.coinsShadow = currency and currency:FindFirstChild("Shadow", true) :: TextLabel?
-	bindBtn(carFrame:FindFirstChild("CloseButton", true), function()
-		MenuManager.close("Garage")
-	end)
+	-- CloseButton is now the authored X widget (same art as the settings panel's ExitButton): a FRAME
+	-- whose `Main` is the actual ImageButton, so binding the frame would silently do nothing. Tilt it
+	-- and light its Effects glow, matching how the tasks panel binds the identical widget.
+	local closeWidget = carFrame:FindFirstChild("CloseButton", true)
+	local closeHit = closeWidget and (closeWidget:FindFirstChild("Main") or closeWidget)
+	if closeHit and closeHit:IsA("GuiButton") then
+		closeHit.Active = true
+		local fx = closeWidget:FindFirstChild("Effects")
+		UIAnim.bindButton(closeHit, {
+			target = if closeWidget:IsA("GuiObject") then closeWidget else nil,
+			wobble = 6,
+			lights = if fx and fx:IsA("GuiObject") then { fx } else nil,
+		})
+		closeHit.Activated:Connect(function()
+			MenuManager.close("Garage")
+		end)
+	else
+		warn("[KartShowcase] CloseButton has no bindable button; the garage cannot be closed by the X")
+	end
 	bindBtn(carFrame:FindFirstChild("PrevButton", true), function()
 		Nav.cycle(-1)
 	end)
@@ -252,10 +273,74 @@ function GarageHud.build()
 	end)
 end
 
+-- Which screen edge a panel hugs, derived from its own geometry rather than a name list — so a panel
+-- that gets moved in Studio (or added) flies in from the right side automatically, with no code change.
+local function edgeOffset(panel: GuiObject, viewport: Vector2): Vector2
+	local cx = panel.Position.X.Scale + (0.5 - panel.AnchorPoint.X) * panel.Size.X.Scale
+	local cy = panel.Position.Y.Scale + (0.5 - panel.AnchorPoint.Y) * panel.Size.Y.Scale
+	local best, bestDist = "top", math.huge
+	for _, e in { { "left", cx }, { "right", 1 - cx }, { "top", cy }, { "bottom", 1 - cy } } do
+		if (e[2] :: number) < bestDist then
+			best, bestDist = e[1] :: string, e[2] :: number
+		end
+	end
+	-- Travel far enough to start off-screen. AbsoluteSize is 0 until the GUI has been laid out for a
+	-- frame, so fall back to a slice of the viewport rather than animating from nowhere.
+	local size = panel.AbsoluteSize
+	local w = if size.X > 1 then size.X else viewport.X * 0.35
+	local h = if size.Y > 1 then size.Y else viewport.Y * 0.35
+	local PAD = 60
+	if best == "left" then
+		return Vector2.new(-(w + PAD), 0)
+	elseif best == "right" then
+		return Vector2.new(w + PAD, 0)
+	elseif best == "top" then
+		return Vector2.new(0, -(h + PAD))
+	end
+	return Vector2.new(0, h + PAD)
+end
+
+-- Opening order: the frame of the screen first (title, tabs, wallet), then the content it wraps.
+local INTRO_ORDER = { TitleHolder = 1, ModeTabs = 2, CurrencyDisplay = 3, CloseButton = 4, RightHolder = 5, CTA = 6, BottomHolder = 7 }
+-- Open() calls animateIn BEFORE its ScreenFade.fadeIn(0.36) — everything up to here happens under a
+-- black cover so the camera cut isn't seen. So the panels have to WAIT for that cover to lift, or they
+-- fly in behind it and are simply on-screen by the time the player can see anything. This is the whole
+-- reason the entrance looked instant; it wasn't fast, it was hidden.
+local INTRO_LEAD_IN = 0.34
+local INTRO_STAGGER = 0.12
+-- Deliberately slacker + slower than POP: a long glide with a soft settle, so the assembly is legible
+-- rather than a snap. Frequency is what governs the travel time here, not the damping.
+local INTRO_SPRING = { 0.68, 2.4 }
+
 function GarageHud.animateIn()
+	GarageAudio.open()
+	-- Lazy: GarageRefresh requires GarageHud (for setDual), so a top-level require here would cycle.
+	-- Runs before Open's first show/setMode, so that first paint is treated as a first paint.
+	require(script.Parent:WaitForChild("GarageRefresh")).resetSwapMemory()
 	S.group.GroupTransparency = 1
 	UIAnim.fade(S.group, 0)
-	UIAnim.riseIn(S.carFrame, 36) -- HUD panels rise + assemble as the camera dollies into the podium
+	-- Each panel flies in from its own edge instead of the whole HUD rising as one slab. Motion only
+	-- (skipFade): the CanvasGroup above already fades the lot, and these subtrees animate their own
+	-- transparencies (the rail's tile glows, the info panel's content cascade) — a second fade writing
+	-- over those from here is what leaves a glow parked at the wrong value.
+	local camera = Workspace.CurrentCamera
+	local viewport = if camera then camera.ViewportSize else Vector2.new(1280, 720)
+	local panels: { GuiObject } = {}
+	for _, child in S.carFrame:GetChildren() do
+		if child:IsA("GuiObject") then
+			table.insert(panels, child)
+		end
+	end
+	table.sort(panels, function(a, b)
+		return (INTRO_ORDER[a.Name] or 50) < (INTRO_ORDER[b.Name] or 50)
+	end)
+	for i, panel in panels do
+		UIAnim.slideIn(panel, edgeOffset(panel, viewport), {
+			delay = INTRO_LEAD_IN + INTRO_STAGGER * (i - 1),
+			skipFade = true,
+			preset = INTRO_SPRING,
+		})
+	end
 end
 
 -- Clean-view for an ability preview: fade the whole HUD chrome (top bar, ‹ › arrows, dots) so only

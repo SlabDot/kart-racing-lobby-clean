@@ -19,11 +19,13 @@ local Config = ReplicatedStorage.Config
 local Network = require(Shared.Network)
 local ItemConfig = require(Config.ItemConfig)
 local CrateConfig = require(Config.CrateConfig)
+local AnalyticsConfig = require(Config.AnalyticsConfig)
 
 local ServerScriptService = game:GetService("ServerScriptService")
 local Import = require(script:FindFirstAncestor("Services").Import)
 local DataService = Import("DataService")
 local KartShopService = Import("KartShopService")
+local Analytics = Import("Analytics")
 
 local InventoryService = {}
 
@@ -50,6 +52,9 @@ function InventoryService:AddItem(player: Player, itemId: string, qty: number?)
 		copy[itemId] = math.min(item.maxStack, (copy[itemId] or 0) + n)
 		return copy
 	end)
+	if CrateConfig.dropsFor(itemId) then
+		Analytics.funnel(player, "Crate", "CrateObtained", { crateId = itemId })
+	end
 end
 
 function InventoryService:RemoveItem(player: Player, itemId: string, qty: number?): boolean
@@ -77,6 +82,7 @@ function InventoryService:UseItem(player: Player, itemId: string): boolean
 	end
 	if item.value > 0 then
 		DataService:Increment(player, "Coins", item.value)
+		Analytics.earnedVolts(player, item.value, AnalyticsConfig.Transaction.ItemSold, itemId)
 	end
 	return true
 end
@@ -92,6 +98,7 @@ function InventoryService:OpenCrate(player: Player, crateId: string): (boolean, 
 	if not self:RemoveItem(player, crateId, 1) then
 		return false, "none-owned"
 	end
+	Analytics.funnel(player, "Crate", "OpenPressed", { crateId = crateId })
 	local total = 0
 	for _, d in drops do
 		total += d.weight
@@ -107,10 +114,12 @@ function InventoryService:OpenCrate(player: Player, crateId: string): (boolean, 
 	end
 	if chosen.skin then
 		KartShopService.GrantSkin(player, chosen.skin)
+		Analytics.funnel(player, "Crate", "RewardShown", { crateId = crateId, rarity = "skin" })
 		return true, nil, { skin = chosen.skin }
 	end
 	local qty = math.random(chosen.min or 1, chosen.max or 1)
 	self:AddItem(player, chosen.itemId, qty)
+	Analytics.funnel(player, "Crate", "RewardShown", { crateId = crateId, rarity = chosen.itemId })
 	return true, nil, { itemId = chosen.itemId, qty = qty }
 end
 

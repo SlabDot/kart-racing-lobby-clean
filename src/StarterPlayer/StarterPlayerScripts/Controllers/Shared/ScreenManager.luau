@@ -75,12 +75,35 @@ local function applyActive(id: string?)
 	end
 end
 
-local function runTransition(target: string?)
+-- SOFT cover: eased in instead of snapped. The instant cover exists to hide a spawning character or
+-- world (loading -> race) where a single frame of the real scene would be worse than a hard cut. Two
+-- match-flow SCREENS handing over (vote -> selection) have no such problem: both float over the same
+-- MatchBackdrop, so slamming to full black between them is a flash with nothing behind it to justify
+-- the cost -- bright celebration, black, bright picker.
+local SOFT_COVER_IN = 0.12
+
+local function runTransition(target: string?, soft: boolean?)
 	transitioning = true
 	local ov = ensureOverlay()
+	-- A soft HIDE (target = nil) reveals a world that is already on screen behind the scrim, so there
+	-- is nothing for a cover to mask -- dipping to black and back is a blink with no purpose, and it
+	-- was the flash at the end of ability selection. Cover only when there is something to hide.
+	if soft and target == nil then
+		applyActive(nil)
+		ov = nil
+	end
 	if ov then
 		spr.stop(ov, "BackgroundTransparency")
-		ov.BackgroundTransparency = 0 -- INSTANT cover: hides a spawning character/world immediately
+		if soft then
+			-- Ease to opaque, then swap underneath it. Waited out rather than sprung so the swap is
+			-- guaranteed to happen while the cover is actually covering.
+			local t0 = os.clock()
+			while os.clock() - t0 < SOFT_COVER_IN do
+				ov.BackgroundTransparency = 1 - (os.clock() - t0) / SOFT_COVER_IN
+				task.wait()
+			end
+		end
+		ov.BackgroundTransparency = 0
 		applyActive(target) -- swap behind the opaque cover
 		task.wait() -- let the new screen render a frame before revealing
 		local revealed = false
@@ -106,7 +129,9 @@ local function runTransition(target: string?)
 end
 
 -- Make `id` the single active screen (nil = none). Crossfades from whatever's current.
-function ScreenManager.show(id: string?)
+-- `soft` eases the cover in rather than snapping to black; use it when handing between two screens
+-- that already share a background, and leave it off when a world/character is being hidden.
+function ScreenManager.show(id: string?, soft: boolean?)
 	if transitioning then
 		queued, hasQueued = id, true
 		return
@@ -114,18 +139,18 @@ function ScreenManager.show(id: string?)
 	if id == currentId then
 		return
 	end
-	task.spawn(runTransition, id)
+	task.spawn(runTransition, id, soft)
 end
 
-function ScreenManager.hide()
-	ScreenManager.show(nil)
+function ScreenManager.hide(soft: boolean?)
+	ScreenManager.show(nil, soft)
 end
 
 -- Bow out only if `id` is the active (or queued) screen — so a screen clearing itself can't
 -- clobber a newer screen that already took over.
-function ScreenManager.requestHide(id: string)
+function ScreenManager.requestHide(id: string, soft: boolean?)
 	if currentId == id or (hasQueued and queued == id) then
-		ScreenManager.show(nil)
+		ScreenManager.show(nil, soft)
 	end
 end
 

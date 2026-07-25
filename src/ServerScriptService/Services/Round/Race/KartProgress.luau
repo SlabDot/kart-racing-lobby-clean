@@ -11,6 +11,8 @@ local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local Config = ReplicatedStorage:WaitForChild("Config")
 local Progression = require(Config:WaitForChild("Progression"))
 local Rewards = require(Config:WaitForChild("Rewards"))
+local AnalyticsConfig = require(Config:WaitForChild("AnalyticsConfig"))
+local Analytics = require(script:FindFirstAncestor("Services").Import)("Analytics")
 
 local KartProgress = {}
 
@@ -50,6 +52,7 @@ function KartProgress.accrue(DataService: any, player: Player, kartId: string, w
 		volts = (Rewards.KartLevelUpVolts or 0) * gained
 		if volts > 0 then
 			DataService:Increment(player, "Coins", volts)
+			Analytics.earnedVolts(player, volts, AnalyticsConfig.Transaction.LevelUp, kartId)
 		end
 	end
 

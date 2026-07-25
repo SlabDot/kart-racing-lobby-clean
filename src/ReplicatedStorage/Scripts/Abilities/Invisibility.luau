@@ -13,6 +13,15 @@ local ABILITY_ID = "Invisibility"
 local CONFIG = {
 	Duration = 12.0,
 	SelfTarget = 0.62, -- stay faintly visible so you can still steer
+	-- Garage resting idle only: how far the podium kart ghosts on each tease. FULLY gone, not a
+	-- part-way ghost — a kart is many nested parts, so any middling transparency lets you see the
+	-- chassis, seat and wheel innards through the shell, and the stacked translucent layers read as
+	-- mud. Vanishing completely has no inside to show.
+	IdleFade = 1.0,
+	-- ...and the muddy pass-through is crossed quickly, with most of the beat spent fully cloaked.
+	IdleIn = 0.2,
+	IdleHold = 0.55,
+	IdleOut = 0.26,
 	OpponentTarget = 1.0,
 	HideTime = 0.35,
 	RevealTime = 0.4,
@@ -107,6 +116,63 @@ return Runtime.compile({
 	Description = "Cloak for 12s: opponents can't see OR target you. You stay faintly visible so you can still steer.",
 	Cooldown = 22.0,
 	Shape = "self",
+
+	-- Resting piece: the kart cloaks out and back on a loop. Same tease envelope as Mini/Giant, but
+	-- the channel is transparency instead of scale — this ability ships no prop model and its only
+	-- VFX is a one-shot pop, so the kart is the piece. It vanishes FULLY rather than half-ghosting;
+	-- see IdleFade for why a part-way fade looked bad.
+	--
+	-- LocalTransparencyModifier, NOT Transparency: it is a client-side render override, so it never
+	-- touches the authored value and the restore is just setting it back to 0. Writing Transparency
+	-- directly would fight BodyRestore, which stores originals in an attribute for the real cast.
+	ShowPiece = {
+		build = function(kart: Model, kit: any): Instance?
+			local marker = Instance.new("Folder")
+			marker.Name = "InvisibilityIdle"
+			marker.Parent = kart
+
+			-- Collected once: the podium kart's parts don't change while a resting piece is up, and
+			-- re-walking the model every frame for a fade would be the expensive way to do this.
+			local parts: { BasePart } = {}
+			local function collect(m: Instance?)
+				if not m then return end
+				for _, d in m:GetDescendants() do
+					if d:IsA("BasePart") then
+						table.insert(parts, d)
+					end
+				end
+			end
+			collect(kart)
+			collect(kit.driver()) -- the rider ghosts with the kart, as it does in a real cloak
+			if #parts == 0 then
+				marker:Destroy()
+				return nil
+			end
+
+			marker.Destroying:Connect(function()
+				for _, p in parts do
+					if p.Parent then
+						p.LocalTransparencyModifier = 0
+					end
+				end
+			end)
+
+			local applied = -1
+			kit.idle(marker, function(t: number): CFrame
+				local ltm = kit.tease(t, nil, CONFIG.IdleIn, CONFIG.IdleHold, CONFIG.IdleOut) * CONFIG.IdleFade
+				if math.abs(ltm - applied) > 0.004 then
+					applied = ltm
+					for _, p in parts do
+						if p.Parent then
+							p.LocalTransparencyModifier = ltm
+						end
+					end
+				end
+				return CFrame.identity -- a cloak shimmers, it doesn't move
+			end)
+			return marker
+		end,
+	},
 
 	Preview = function(kart, kit, ctx)
 		-- Mirrors OnActivated: a PopUp burst + Vanish sound as it cloaks (fades to a ghost), holds

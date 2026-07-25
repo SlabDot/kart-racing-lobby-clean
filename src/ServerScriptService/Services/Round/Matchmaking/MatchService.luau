@@ -29,6 +29,7 @@ local RoundConfig = require(Config.RoundConfig)
 local MatchmakingConfig = require(Config.MatchmakingConfig)
 local Import = require(script:FindFirstAncestor("Services").Import)
 local DataService = Import("DataService")
+local Analytics = Import("Analytics")
 
 local MODE_ATTRIBUTE = "RoundMode"
 
@@ -74,6 +75,14 @@ local function ingestTeleportData(player: Player)
 	if typeof(td.teamSize) == "number" then
 		teleportTeamSize = math.max(0, math.floor(td.teamSize))
 	end
+
+	-- Re-adopt the Match funnel session the lobby opened for this player, so the steps logged here
+	-- join the pad/queue steps logged in the other place instead of starting a second funnel run.
+	local carried = if typeof(td.funnelSessions) == "table" then td.funnelSessions[tostring(player.UserId)] else nil
+	if typeof(carried) == "string" then
+		Analytics.beginSession(player, "Match", carried)
+	end
+	Analytics.funnel(player, "Match", "MatchArrived", { teamSize = teleportTeamSize })
 	-- Player count the lobby is sending: explicit `expectedPlayers`, else the length of
 	-- the `expectedUserIds` roster (the field the match-lifecycle docs already document).
 	if typeof(td.expectedPlayers) == "number" then

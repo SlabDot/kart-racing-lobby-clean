@@ -20,6 +20,7 @@ local AbilityConfigs = require(Shared.Abilities)
 local AbilitySkinConfig = require(Config.AbilitySkinConfig)
 local Import = require(script:FindFirstAncestor("Services").Import)
 local DataService = Import("DataService")
+local AdminAuth = Import("AdminAuth")
 
 local AbilitySkinService = {}
 
@@ -77,9 +78,13 @@ local function grantAllForTesting(player: Player)
 	end
 	local owned = DataService:Get(player, "OwnedAbilitySkins")
 	local list = if type(owned) == "table" then table.clone(owned) else {}
+	local isAdmin = AdminAuth.isAdmin(player)
 	local added = false
 	for _, skins in AbilitySkinConfig.Skins do
 		for _, skin in skins do
+			if skin.AdminOnly and not isAdmin then
+				continue -- admin-exclusive: never auto-granted to normal players
+			end
 			if not AbilitySkinService.ownsAbilitySkin(player, skin.Id) and not table.find(list, skin.Id) then
 				table.insert(list, skin.Id)
 				added = true
@@ -103,8 +108,12 @@ function AbilitySkinService.equipAbilitySkin(player: Player, abilityId: string, 
 	end
 	local restore = skinId == "Default" or skinId == ""
 	-- The skin must exist AND belong to this ability (its id is offered under abilityId in the config).
-	if not restore and not AbilitySkinConfig.skinById(abilityId, skinId) then
+	local skin = if restore then nil else AbilitySkinConfig.skinById(abilityId, skinId)
+	if not restore and not skin then
 		return reply(player, "equipAbilitySkin", false, skinId, "unknown")
+	end
+	if skin and skin.AdminOnly and not AdminAuth.isAdmin(player) then
+		return reply(player, "equipAbilitySkin", false, skinId, "admin-only")
 	end
 	if not restore and not AbilitySkinService.ownsAbilitySkin(player, skinId) then
 		return reply(player, "equipAbilitySkin", false, skinId, "not-owned")

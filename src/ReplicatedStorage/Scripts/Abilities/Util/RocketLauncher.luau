@@ -139,10 +139,11 @@ local CONFIG = {
 	-- the mount-up, loop just this final stretch as the between-shots idle.
 	SpawnIdleTailSec = 1.0,
 
-	-- After the last rocket the gunner plays ShootEnd, then bails off the kart partway
-	-- through, ragdolls, and despawns.
-	BailAtFrac = 1.0, -- fraction of ShootEnd elapsed before the gunner leaves the seat + ragdolls
-	-- (1.0 = let ShootEnd play out fully, THEN go ragdoll — not mid-animation)
+	-- After the last rocket the gunner plays ShootEnd, then bails off the kart, ragdolls, and despawns.
+	-- ABSOLUTE seconds into ShootEnd before the ragdoll takes over (clamped to the clip length). A
+	-- fraction made a long get-out clip play out and FREEZE on its last frame before ragdolling; a
+	-- fixed ~1s cuts to the fling while the clip is still moving, on short and long clips alike.
+	BailAfterSec = 1.0,
 	BailUpStudsSec = 38, -- upward hop as it bails
 	BailOutStudsSec = 20, -- outward shove off the seat (behind the kart)
 	RagdollLingerSec = 2.5, -- ragdoll flops this long before despawn
@@ -298,13 +299,17 @@ local function mountRig(container: Model, body: BasePart)
 		hum.EvaluateStateMachine = false
 	end
 
+	-- Both joint systems count: KartRPG uses Motor6D, but modern avatar rigs (the Wingman friend, from
+	-- CreateHumanoidModelFromDescription) use AnimationConstraint since AvatarJointUpgrade. Miss the
+	-- latter and we'd weld every limb rigid -> the animation can't move anything.
 	local hasJoints = container:FindFirstChildWhichIsA("Motor6D", true) ~= nil
+		or container:FindFirstChildWhichIsA("AnimationConstraint", true) ~= nil
 	local root = container.PrimaryPart
 		or (container:FindFirstChild("HumanoidRootPart") :: BasePart?)
 		or container:FindFirstChildWhichIsA("BasePart")
 
 	if hasJoints and root then
-		weldTo(body, root) -- the rig's Motor6Ds carry the rest
+		weldTo(body, root) -- the rig's own joints carry the rest
 	else
 		for _, d in container:GetDescendants() do
 			if d:IsA("BasePart") then
@@ -768,62 +773,51 @@ end
 -- blast is victim-authoritative, so clients agree.
 local SESSION_ATTR = "Rocket_Session"
 
--- Spawn a visible rocket loaded in the muzzle so the gun reads as "armed" between
--- shots. Welded to the muzzle part; firing destroys it and reloads. Returns the instance.
-local function makeLoadedRocket(rig: Model, body: BasePart): Instance?
-	-- KartRPG carries its own loaded rocket inside its launcher (Rocket Launcher/Ammo) — use
-	-- that instead of welding a duplicate into the muzzle.
-	local builtinLauncher = rig:FindFirstChild("Rocket Launcher")
-	if builtinLauncher and builtinLauncher:FindFirstChild("Ammo") then
-		return nil
-	end
+-- Placement CFrame for the loaded rocket: sat AT the muzzle, but pointing the way the gun AIMS (the
+-- gunner's forward, flattened horizontal) — NOT out the rest-pose muzzle, whose barrel hangs straight
+-- down, which made the round read as falling out the bottom. The Ammo model's nose is its -X end, so
+-- RightVector (+X) is set to the OPPOSITE of the aim direction.
+local function loadedRocketCFrame(rig: Model, body: BasePart): CFrame
 	local att = rig:FindFirstChild(CONFIG.AmmoSpawnAttach, true)
-	local placeCF: CFrame
-	local weldPart: BasePart?
-	if att and att:IsA("Attachment") and att.Parent and att.Parent:IsA("BasePart") then
-		placeCF = att.WorldCFrame
-		weldPart = att.Parent :: BasePart
-	else
-		placeCF = muzzleCFrame(rig, body)
-		weldPart = rig.PrimaryPart
-	end
-	if not weldPart then return nil end
+	local muzzlePos = if att and att:IsA("Attachment")
+		then (att :: Attachment).WorldCFrame.Position
+		else muzzleCFrame(rig, body).Position
+	local root = rig.PrimaryPart or rig:FindFirstChild("HumanoidRootPart")
+	local fwd = if root and root:IsA("BasePart") then (root :: BasePart).CFrame.LookVector else Vector3.new(0, 0, -1)
+	local flat = Vector3.new(fwd.X, 0, fwd.Z)
+	local dir = if flat.Magnitude > 1e-3 then flat.Unit else Vector3.new(0, 0, -1)
+	-- nose is the model's -X end, so RightVector = dir aims the nose along -dir (out AHEAD of the gun;
+	-- +dir pointed it back at the gunner, which read as facing behind).
+	return CFrame.fromMatrix(muzzlePos, dir, Vector3.new(0, 1, 0))
+end
 
-	-- Orient like the flying rocket: position at RocketAmmoSpawn, nose along barrel
-	-- forward via lookAt, then ammoSpin for the authored model.
-	local fwd = placeCF.LookVector
-	local lookCF = if fwd.Magnitude > 1e-3
-		then CFrame.lookAt(placeCF.Position, placeCF.Position + fwd)
-		else placeCF
-	-- Flying-rocket yaw plus a loaded-only extra, so the loaded rocket can sit
-	-- differently in the muzzle without touching the flyer.
-	local spin = CFrame.Angles(0, math.rad(CONFIG.AmmoYawOffsetDeg + CONFIG.LoadedAmmoExtraYawDeg), 0)
-	local inst: Instance
-	local ammoModel = Assets.get("Rocket", CONFIG.AmmoModelPath)
-	if ammoModel and ammoModel:IsA("Model") and ammoModel.PrimaryPart then
-		if CONFIG.AmmoScale ~= 1 then ammoModel:ScaleTo(CONFIG.AmmoScale) end
-		ammoModel:PivotTo(lookCF * spin)
-		inst = ammoModel
-	else
-		if ammoModel then ammoModel:Destroy() end
-		local p = Mockups.dartMissile(MISSILE_OPTS)
-		p.CFrame = lookCF * spin
-		inst = p
+-- Spawn a rocket loaded in the muzzle so the gun reads "armed" both at rest (garage/idle) and between
+-- shots. The KartRPG rig SHIPS a loaded Ammo model, but its parts aren't welded to the gun, so the
+-- moment mountRig unanchors the rig it drops off in the live physics sim. We bin that loose copy and
+-- spawn our own ANCHORED round; whoever owns the rig (arm loop for the cast, a Heartbeat in
+-- buildPreviewGunner for the preview) re-pins it to the muzzle + aim every frame via pinLoadedRocket,
+-- so it can't fall AND holds "ahead" regardless of how the launcher animates. Welding instead locked
+-- it to the launcher and the Spawn/idle clip swung it up.
+local function makeLoadedRocket(rig: Model, _body: BasePart): Instance?
+	-- Loaded rocket DISABLED per request — the gun stays empty. We still bin the rig's loose built-in
+	-- Ammo so it doesn't drop off in the physics sim and roll around. Returning nil makes every
+	-- caller's consume/reload/pin a no-op.
+	local builtinLauncher = rig:FindFirstChild("Rocket Launcher")
+	local builtinAmmo = builtinLauncher and builtinLauncher:FindFirstChild("Ammo")
+	if builtinAmmo then
+		builtinAmmo:Destroy()
 	end
+	return nil
+end
 
-	-- Scrub + weld every part to the launcher so it sits still in the muzzle.
-	local function bind(part: BasePart)
-		part.CanCollide = false
-		part.CanQuery = false
-		part.CanTouch = false
-		weldTo(weldPart :: BasePart, part)
+-- Glue an anchored loaded rocket to the current muzzle + aim (called each frame by the rig's owner).
+local function pinLoadedRocket(loaded: Instance, rig: Model, body: BasePart)
+	local cf = loadedRocketCFrame(rig, body)
+	if loaded:IsA("Model") then
+		if loaded.PrimaryPart then loaded:PivotTo(cf) end
+	elseif loaded:IsA("BasePart") then
+		(loaded :: BasePart).CFrame = cf
 	end
-	if inst:IsA("BasePart") then bind(inst) end
-	for _, d in inst:GetDescendants() do
-		if d:IsA("BasePart") then bind(d) end
-	end
-	inst.Parent = rig
-	return inst
 end
 
 -- ───────────────────────── gunner animation + bail ─────────────────────────
@@ -900,6 +894,12 @@ local function makeRigAnim(rig: Model): RigAnim
 		end,
 		shootEnd = function(): number
 			if not endT then return 0 end
+			-- Play it CLEAN: a lingering last Shoot is the same Action priority, so the two would blend
+			-- and the get-out reads as mush; the Spawn idle underneath drags on it too. Stop both, then
+			-- start ShootEnd from frame 0.
+			if shootT and shootT.IsPlaying then shootT:Stop(0) end
+			if spawnT and spawnT.IsPlaying then spawnT:Stop(0.1) end
+			endT.TimePosition = 0
 			endT:Play(0.1)
 			return endT.Length
 		end,
@@ -995,7 +995,7 @@ local function armLauncher(ownerId: number, launcherKart: Model, rig: Model, bod
 		if ended or bailing then return end
 		bailing = true
 		local endLen = anim.shootEnd()
-		local bailAt = if endLen > 0 then endLen * CONFIG.BailAtFrac else CONFIG.RigLingerSec
+		local bailAt = if endLen > 0 then math.min(CONFIG.BailAfterSec, endLen) else CONFIG.RigLingerSec
 		-- Only jointed rigs ragdoll; a welded-rigid fallback would just burst apart, so it
 		-- plays ShootEnd (if any) and despawns.
 		if not rig:FindFirstChildWhichIsA("Motor6D", true) then
@@ -1066,6 +1066,11 @@ local function armLauncher(ownerId: number, launcherKart: Model, rig: Model, bod
 			endSession()
 			return
 		end
+		-- Keep the loaded rocket pinned to the muzzle + aim so it can't fall or swing with the animation.
+		if loaded then
+			pinLoadedRocket(loaded, rig, body)
+		end
+
 		if ammo <= 0 then return end -- spent; waiting on the linger timer to end
 		armedFor += dt
 		if armedFor >= CONFIG.MaxArmedSeconds then
@@ -1124,20 +1129,150 @@ local function armLauncher(ownerId: number, launcherKart: Model, rig: Model, bod
 	end)
 end
 
+-- "Wingman" skin: the gunner IS one of the caster's own friends. The KartRPG rig has fixed placeholder
+-- body meshes, so ApplyDescription can't reskin it (it only dresses/accessorises). The reliable route is
+-- Players:CreateHumanoidModelFromDescription -> use that REAL avatar as the gunner body, with the
+-- launcher + Animations transplanted onto it (buildFriendGunner). Building is async + cached per caster,
+-- so the FIRST spawn falls back to the default gunner and every spawn after shows the friend.
+local WINGMAN_SKIN = "Rocket_Wingman"
+local friendGunnerCache: { [number]: Model } = {} -- casterUserId -> ready gunner template (Parent = nil)
+local friendGunnerBuilding: { [number]: boolean } = {}
+
+-- Lowest friend UserId on the caster's first friends page, so every client picks the SAME buddy;
+-- else the caster themselves (no friends).
+local function resolveFriendId(casterUserId: number): number
+	local best: number? = nil
+	local ok, pages = pcall(function()
+		return Players:GetFriendsAsync(casterUserId)
+	end)
+	if ok and pages then
+		local okPage, page = pcall(function()
+			return pages:GetCurrentPage()
+		end)
+		if okPage and page then
+			for _, f in page do
+				if type(f.Id) == "number" and (not best or f.Id < best) then
+					best = f.Id
+				end
+			end
+		end
+	end
+	return best or casterUserId
+end
+
+-- A gunner whose BODY is the friend's real avatar (forced R15 so the clips play), holding the launcher.
+-- The launcher + its LeftHand weld offset + the Animations folder are transplanted from the KartRPG
+-- template. Named "KartRPG" so all downstream mount/anim/muzzle code treats it identically.
+local function buildFriendGunner(desc: HumanoidDescription): Model?
+	local okA, avatar = pcall(function()
+		return Players:CreateHumanoidModelFromDescription(desc, Enum.HumanoidRigType.R15)
+	end)
+	if not okA or not (avatar and avatar:IsA("Model")) then
+		return nil
+	end
+	avatar.Name = "KartRPG"
+	local hrp = avatar:FindFirstChild("HumanoidRootPart")
+	if hrp and hrp:IsA("BasePart") then
+		avatar.PrimaryPart = hrp
+	end
+	local hum = avatar:FindFirstChildOfClass("Humanoid")
+	if hum then
+		hum.DisplayDistanceType = Enum.HumanoidDisplayDistanceType.None -- no name/health bar over the gunner
+	end
+
+	local template = Assets.get("Rocket", CONFIG.GunnerModelPath)
+	if template and template:IsA("Model") then
+		local launcher = template:FindFirstChild("Rocket Launcher")
+		local lh = avatar:FindFirstChild("LeftHand")
+		if launcher and lh and lh:IsA("BasePart") then
+			-- reuse the template's launcher->LeftHand weld offset so it sits in the friend's hand
+			local c0, c1 = CFrame.identity, CFrame.identity
+			for _, d in template:GetDescendants() do
+				if d:IsA("Weld") and d.Name == "Handle" then
+					c0, c1 = d.C0, d.C1
+					break
+				end
+			end
+			launcher.Parent = avatar
+			local handle = launcher:FindFirstChild("Handle")
+			if handle and handle:IsA("BasePart") then
+				local w = Instance.new("Weld")
+				w.Name = "Handle"
+				w.Part0 = lh :: BasePart
+				w.Part1 = handle :: BasePart
+				w.C0 = c0
+				w.C1 = c1
+				w.Parent = handle
+			end
+		end
+		local anims = template:FindFirstChild("Animations")
+		if anims then
+			anims:Clone().Parent = avatar
+		end
+		template:Destroy()
+	end
+	return avatar
+end
+
+-- Kick off the async build of `casterUserId`'s friend gunner, once; cache the template (Parent = nil).
+local function ensureFriendGunner(casterUserId: number)
+	if casterUserId <= 0 or friendGunnerCache[casterUserId] or friendGunnerBuilding[casterUserId] then
+		return
+	end
+	friendGunnerBuilding[casterUserId] = true
+	task.spawn(function()
+		local friendId = resolveFriendId(casterUserId)
+		local okDesc, desc = pcall(function()
+			return Players:GetHumanoidDescriptionFromUserId(friendId)
+		end)
+		if okDesc and desc then
+			local gunner = buildFriendGunner(desc)
+			if gunner then
+				friendGunnerCache[casterUserId] = gunner
+			end
+		end
+		friendGunnerBuilding[casterUserId] = nil
+	end)
+end
+
+Players.PlayerRemoving:Connect(function(plr)
+	local cached = friendGunnerCache[plr.UserId]
+	if cached then
+		cached:Destroy()
+		friendGunnerCache[plr.UserId] = nil
+	end
+end)
+
+-- The gunner rig to spawn: the friend avatar for the Wingman skin once its async build is cached, else
+-- the normal KartRPG / per-kart rig. Threads the per-kart animation remap onto whichever it returns.
+local function resolveGunner(kartId: string?, casterUserId: number?, skinId: string?): Model?
+	if skinId == WINGMAN_SKIN and casterUserId and casterUserId > 0 then
+		local cached = friendGunnerCache[casterUserId]
+		if cached then
+			local clone = cached:Clone()
+			applyKartAnimIds(clone, kartId)
+			return clone
+		end
+		ensureFriendGunner(casterUserId) -- ready for the next spawn
+	end
+	return loadRig(kartId)
+end
+
 -- Garage preview: spawn the SAME animated gunner the cast uses (KartRPG), mounted on the seat and
 -- welded to the Body so it rides the turntable. Returns the rig, its Spawn/Shoot/ShootEnd controller,
 -- a live muzzle resolver so the preview launches from the real barrel, and `bail()` which detaches +
 -- ragdolls the gunner off the kart exactly like the cast does after the last shot -- no procedural
 -- stand-in, no second copy of the mount/aim/bail math. The caller owns cleanup (hands the rig to the
 -- garage's tag-wipe). nil if the kart has no Body or no rig.
-function RocketLauncher.buildPreviewGunner(kart: Model): { rig: Model, anim: RigAnim, muzzle: () -> CFrame, bail: () -> () }?
+function RocketLauncher.buildPreviewGunner(kart: Model): { rig: Model, anim: RigAnim, muzzle: () -> CFrame, bail: () -> (), consumeLoaded: () -> (), reloadLoaded: () -> () }?
 	local body = Karts.getBody(kart)
 	if not body then return nil end
 	local mountCF = rigMountCFrame(kart, body)
 		* CFrame.Angles(0, math.rad(CONFIG.RigYawOffsetDeg), 0)
 	mountCF = mountCF - Vector3.new(0, CONFIG.RigDownStuds, 0)
 	local kartId = kart:GetAttribute("KartId")
-	local rig = loadRig(if typeof(kartId) == "string" then kartId else nil)
+	local lp = Players.LocalPlayer
+	local rig = resolveGunner(if typeof(kartId) == "string" then kartId else nil, lp and lp.UserId, Karts.getSkin(kart, "Rocket"))
 	if not rig then return nil end
 	local hrp = rig:FindFirstChild("HumanoidRootPart")
 	if not rig.PrimaryPart and hrp and hrp:IsA("BasePart") then
@@ -1153,19 +1288,28 @@ function RocketLauncher.buildPreviewGunner(kart: Model): { rig: Model, anim: Rig
 	if not rig:FindFirstChild(CONFIG.AmmoSpawnAttach, true) then
 		attachLauncherToShoulder(rig)
 	end
+	-- Strip the rig's loose built-in Ammo so it doesn't drop off; no loaded rocket is shown.
+	makeLoadedRocket(rig, body)
 	return {
 		rig = rig,
 		anim = makeRigAnim(rig),
 		muzzle = function(): CFrame
 			return muzzleCFrame(rig, body)
 		end,
+		-- Loaded rocket is disabled; kept as no-ops so the preview's shot loop needn't branch.
+		consumeLoaded = function() end,
+		reloadLoaded = function() end,
 		-- Detach from the kart + ragdoll off the back, same velocity the cast bails with. No-op on a
 		-- rigid (jointless) fallback rig, which would just burst apart.
 		bail = function()
 			if not rig.Parent or not rig:FindFirstChildWhichIsA("Motor6D", true) then return end
-			detachRig(rig)
-			local vel = Vector3.new(0, CONFIG.BailUpStudsSec, 0)
+			detachRig(rig) -- drop the weld tying the rig to the kart body
+			-- The preview rig is parented UNDER the kart so it rides the turntable while mounted; once
+			-- ragdolling, the garage's per-frame PivotTo on the kart would drag the loose limbs and spin
+			-- them with the kart. Reparent to the workspace so physics — not the turntable — owns it.
 			local back = (Karts.getCFrame(kart) or body.CFrame).RightVector -- +RightVector = behind the kart
+			rig.Parent = workspace
+			local vel = Vector3.new(0, CONFIG.BailUpStudsSec, 0)
 			local flat = Vector3.new(back.X, 0, back.Z)
 			if flat.Magnitude > 1e-3 then
 				vel += flat.Unit * CONFIG.BailOutStudsSec
@@ -1185,7 +1329,7 @@ function RocketLauncher.onActivated(ownerId: number, _abilityId: string, kartMod
 			* CFrame.Angles(0, math.rad(CONFIG.RigYawOffsetDeg), 0)
 		mountCF = mountCF - Vector3.new(0, CONFIG.RigDownStuds, 0) -- lower onto the seat
 		local kartId = kart:GetAttribute("KartId")
-		local authoredRig = loadRig(if typeof(kartId) == "string" then kartId else nil)
+		local authoredRig = resolveGunner(if typeof(kartId) == "string" then kartId else nil, ownerId, Karts.getSkin(kart, "Rocket"))
 		local rig: Model = authoredRig or (Mockups.r6Gunner(mountCF))
 		-- Character rigs often ship without PrimaryPart; fall back to the
 		-- HumanoidRootPart so PivotTo orients (not just positions) the gunner.

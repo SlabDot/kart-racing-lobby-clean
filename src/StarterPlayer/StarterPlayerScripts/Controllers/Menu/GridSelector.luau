@@ -49,18 +49,35 @@ local player = Players.LocalPlayer
 local ScreenManager = require(script.Parent.Parent:WaitForChild("Shared"):WaitForChild("ScreenManager"))
 local MatchBackdrop = require(script.Parent.Parent:WaitForChild("Shared"):WaitForChild("MatchBackdrop"))
 local spr = require(script.Parent.Parent:WaitForChild("Shared"):WaitForChild("spr"))
+local UIAnim = require(script.Parent.Parent:WaitForChild("Shared"):WaitForChild("UIAnim"))
 
 local GridSelector = {}
 
--- hover / selected lift (a UIScale per tile, so the grid layout is untouched)
+-- hover / selected lift (a UIScale per tile, so the grid layout is untouched — UIGridLayout positions
+-- by its own CellSize, which a child's UIScale cannot disturb)
 local HOVER_SCALE = 1.06
 local SELECT_SCALE = 1.1
+local ENTER_SCALE = 0.72 -- what a tile springs UP from as the grid deals in
+local ENTER_GAP = 0.028 -- per-tile stagger
 local selectedId: string? = nil
 
 local function scaleTo(uiScale: UIScale?, target: number)
 	if not uiScale then return end
 	-- Snappy spring: hover/select tiles pop and settle instead of easing on a fixed timer.
 	spr.target(uiScale, 0.82, 9, { Scale = target })
+end
+
+-- Kick past `rest` and spring back to it. UIAnim.punch always returns to 1, which is wrong for a tile
+-- whose resting scale is SELECT_SCALE — it would quietly drop the selected tile's lift.
+local function kickTo(uiScale: UIScale?, peak: number, rest: number)
+	if not uiScale then return end
+	spr.stop(uiScale, "Scale")
+	uiScale.Scale = peak
+	spr.target(uiScale, 0.55, 6, { Scale = rest })
+end
+
+local function restScaleFor(id: string?): number
+	return if id ~= nil and selectedId == id then SELECT_SCALE else 1
 end
 
 -- palette (matches the authored dark/gold theme)
@@ -92,6 +109,13 @@ local tabs: { { holder: ImageButton, label: TextLabel, stroke: UIStroke?, frame:
 
 -- live state
 local tiles: { [string]: { tile: GuiObject, holder: ImageButton, stroke: UIStroke?, badge: TextLabel, scale: UIScale? } } = {}
+-- Build order, so the entrance can deal the grid in left-to-right (`tiles` is keyed by id and has none).
+local tileOrder: { { tile: GuiObject, scale: UIScale?, id: string? } } = {}
+-- True while the deal-in is still landing. setItems is followed immediately by setSelected, whose
+-- scaleTo would snap every tile to full size before its turn and wipe the stagger out; while entering,
+-- setSelected therefore paints strokes only and lets each tile's own delayed spring pick the target up.
+local entering = false
+local enterGen = 0
 local onSelectCb: ((string) -> ())? = nil
 local onTabCb: ((number) -> ())? = nil
 local onRandomCb: (() -> ())? = nil
@@ -365,12 +389,37 @@ local function wireTile(tile: GuiObject, holder: ImageButton, id: string?): UISc
 	return sc
 end
 
+-- Deal the grid in: every tile starts shrunk and springs to its resting scale a beat after the one
+-- before. Each tile reads selectedId at FIRE time, not now, so a setSelected landing mid-deal still
+-- lands the right tile lifted.
+local function dealIn()
+	enterGen += 1
+	local gen = enterGen
+	entering = #tileOrder > 0
+	for i, e in tileOrder do
+		if e.scale then
+			spr.stop(e.scale, "Scale")
+			e.scale.Scale = ENTER_SCALE
+		end
+		task.delay(ENTER_GAP * (i - 1), function()
+			if enterGen ~= gen or not e.tile.Parent then
+				return -- a newer grid replaced this one mid-deal
+			end
+			scaleTo(e.scale, restScaleFor(e.id))
+			if i == #tileOrder then
+				entering = false
+			end
+		end)
+	end
+end
+
 function GridSelector.setItems(items)
 	if not (grid and tilePrototype) then return end
 	for _, c in grid:GetChildren() do
 		if c:IsA("GuiObject") then c:Destroy() end
 	end
 	tiles = {}
+	table.clear(tileOrder)
 	selectedId = nil
 
 	local order = 0
@@ -384,7 +433,8 @@ function GridSelector.setItems(items)
 		local titleLabel = r:FindFirstChild("Title") :: TextLabel
 		if titleLabel then titleLabel.Text = "RANDOM" end
 		if holder then
-			wireTile(r, holder, nil)
+			local rScale = wireTile(r, holder, nil)
+			table.insert(tileOrder, { tile = r, scale = rScale, id = nil })
 			holder.Activated:Connect(function()
 				if onRandomCb then onRandomCb() end
 			end)
@@ -410,28 +460,53 @@ function GridSelector.setItems(items)
 		end
 		tile.Parent = grid
 		tiles[id] = { tile = tile, holder = holder, stroke = stroke, badge = badge, scale = scale }
+		table.insert(tileOrder, { tile = tile, scale = scale, id = id })
 	end
+	dealIn()
 end
 
 -- Selection = gold OuterStroke + a persistent lift (the selected tile stays scaled up).
 function GridSelector.setSelected(id: string?)
+	local previous = selectedId
 	selectedId = id
 	for tid, e in tiles do
-		paintStroke(e.stroke, tid == id)
-		scaleTo(e.scale, tid == id and SELECT_SCALE or 1)
+		local isSel = tid == id
+		paintStroke(e.stroke, isSel)
+		if entering then
+			continue -- the deal-in owns the scale until it lands; it reads selectedId at fire time
+		end
+		if isSel and tid ~= previous then
+			kickTo(e.scale, SELECT_SCALE * 1.16, SELECT_SCALE) -- the pick pops, then settles lifted
+		else
+			scaleTo(e.scale, isSel and SELECT_SCALE or 1)
+		end
 	end
 end
 
 function GridSelector.setBadge(id: string, text: string)
 	local e = tiles[id]
-	if e and e.badge then e.badge.Text = text end
+	if not (e and e.badge) then return end
+	local changed = e.badge.Text ~= text
+	e.badge.Text = text
+	-- A vote landing is the moment the screen exists for; pop the number so it can't be missed.
+	if changed and text ~= "" then
+		UIAnim.punch(e.badge, 1.35)
+	end
 end
 
 function GridSelector.setActiveTab(index: number)
 	for i, t in tabs do
 		local active = (i == index)
+		local was = t.holder:GetAttribute("GridActive") == true
 		paintStroke(t.stroke, active)
 		t.label.TextColor3 = active and GOLD or TEXT
+		-- Pop only on the CHANGE: setActiveTab is re-asserted on every render, and an unguarded punch
+		-- would restart on the live tab continuously. MainHolder sits inside the layout child, so
+		-- scaling it can't shove the neighbouring tabs.
+		if active ~= was then
+			t.holder:SetAttribute("GridActive", active)
+			if active then UIAnim.punch(t.holder, 1.12) end
+		end
 	end
 end
 
@@ -458,13 +533,37 @@ function GridSelector.setTabContent(index: number, content: string | { image: st
 	end
 end
 
-function GridSelector.setTimer(text: string)
-	if timerLabel then timerLabel.Text = text or "" end
+-- `urgent` reddens the clock and ticks it with a punch. Driven off the DISPLAYED text changing, not
+-- elapsed time: callers poll this several times a second and re-send the same string, so punching on
+-- every call would be a permanent vibration rather than a heartbeat.
+local TIMER_CALM = Color3.fromRGB(245, 247, 255)
+local TIMER_URGENT = Color3.fromRGB(255, 92, 92)
+
+function GridSelector.setTimer(text: string, urgent: boolean?)
+	if not timerLabel then
+		return
+	end
+	local next_ = text or ""
+	local changed = timerLabel.Text ~= next_
+	timerLabel.Text = next_
+	timerLabel.TextColor3 = if urgent then TIMER_URGENT else TIMER_CALM
+	if urgent and changed and next_ ~= "" then
+		UIAnim.punch(timerLabel, 1.3)
+	end
 end
 
 -- Update the header after open() (e.g. to track the active tab step-by-step).
+-- Punches on a real CHANGE, so stepping Q -> E -> R and the final "loadout set" both land as a beat
+-- instead of a silent text swap. Re-asserting the same title is a no-op.
 function GridSelector.setTitle(text: string)
-	if header then header.Text = text or "" end
+	if not header then
+		return
+	end
+	local next_ = text or ""
+	if header.Text ~= next_ then
+		header.Text = next_
+		UIAnim.punch(header, 1.1)
+	end
 end
 
 -- ── open / close ───────────────────────────────────────────────────────────────
@@ -498,7 +597,9 @@ function GridSelector.open(config)
 	end
 
 	GridSelector.setTimer("")
-	ScreenManager.show(screenIdFor(config.mode))
+	-- soft: the map vote is already on screen over the same MatchBackdrop, so this hands over with an
+	-- eased dip instead of a full-black snap between two lit screens.
+	ScreenManager.show(screenIdFor(config.mode), true)
 end
 
 function GridSelector.close()
@@ -510,9 +611,16 @@ function GridSelector.close()
 	-- ScreenManager.requestHide is a no-op, so we don't cause an extra wipe to nothing.
 	local was = ScreenManager.getCurrent()
 	if was == "vote" or was == "selection" then
+		-- Sink the picker away first so it LEAVES rather than being cut off by the hide, then hide
+		-- soft (no cover) -- the grid and karts behind are already on screen, so the old black dip was
+		-- a flash over a reveal that needed no masking.
+		local leaving = if was == "selection" then kartFrame else mapFrame
+		if leaving and leaving.Visible then
+			UIAnim.sinkOut(leaving, 26)
+		end
 		task.delay(0.05, function()
 			if ScreenManager.getCurrent() == was then
-				ScreenManager.requestHide(was)
+				ScreenManager.requestHide(was, true)
 			end
 		end)
 	end

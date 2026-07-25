@@ -24,6 +24,23 @@ local HOVER_SCALE = 1.06
 local PRESS_SCALE = 0.92
 local POP_SCALE = 0.85
 
+-- Roblox does not guarantee MouseLeave when a hovered button is hidden or covered (a panel opening
+-- over the lobby hotbar), so any hover-driven loop must also check this or it runs forever off-screen.
+local function isHoverable(gui: GuiObject): boolean
+	local node: Instance? = gui
+	while node do
+		if node:IsA("GuiObject") then
+			if not (node :: GuiObject).Visible then return false end
+		elseif node:IsA("ScreenGui") then
+			return (node :: ScreenGui).Enabled
+		elseif node:IsA("LayerCollector") then
+			return (node :: any).Enabled ~= false
+		end
+		node = node.Parent
+	end
+	return false
+end
+
 -- Modal zoom (riseIn/sinkOut): the panel swells up from ZOOM_IN and shrinks away to ZOOM_OUT. Both
 -- are MULTIPLIERS of the frame's resting scale, not absolute Scale values -- see springScale.
 local ZOOM_IN = 0.85
@@ -240,6 +257,13 @@ local function bumpGen(gui: GuiObject): number
 	return g
 end
 
+-- Fade an authored subtree to `alpha` (0 = exactly as authored, 1 = fully invisible) without needing a
+-- CanvasGroup — for art built as a wrapper frame plus child images/strokes, where driving one node's
+-- transparency leaves the rest of it solid. Interrupt-safe: a re-fade abandons the one in flight.
+function UIAnim.fadeTree(root: GuiObject, alpha: number, duration: number?, onDone: (() -> ())?)
+	runFade(root, math.clamp(alpha, 0, 1), duration or ENTER_TIME, bumpGen(root), onDone)
+end
+
 -- The imported designs ship interactive widgets as <Widget>{ Title, Effects/Outer, Main } where
 -- `Main` is ONLY the hit target and its own art (a `Stroke` child) -- the label and the glow are its
 -- SIBLINGS. Scaling `Main` therefore grows the outline and leaves the "X"/"PLAY" at its original
@@ -344,13 +368,21 @@ function UIAnim.bindButton(button: GuiButton, opts: { hover: number?, press: num
 	local spin = opts.spin
 	local spinHome = if spin then spin.Rotation else nil
 	local spinConn: RBXScriptConnection? = nil
+	local stopSpin: () -> ()
 	local function startSpin()
 		if not spin or spinConn or reduced then return end
 		spinConn = RunService.RenderStepped:Connect(function(dt)
+			-- Self-terminate if the button was hidden/covered while hovered — MouseLeave won't fire
+			-- there, so without this the emblem keeps spinning behind whatever panel opened over it.
+			if not isHoverable(button) then
+				hovered = false
+				stopSpin()
+				return
+			end
 			spin.Rotation += 36 * dt
 		end)
 	end
-	local function stopSpin()
+	function stopSpin()
 		if spinConn then
 			spinConn:Disconnect()
 			spinConn = nil
@@ -538,11 +570,53 @@ function UIAnim.staggerIn(nodes: { GuiObject }, gap: number?)
 	end
 end
 
--- A quick scale "punch": kick to `to` then spring back to 1 (juice on open / confirm).
+-- A quick scale "punch": kick to `to` then spring back to 1 (juice on open / confirm). `to` below 1
+-- squashes instead of swelling — a "rejected" poke.
 function UIAnim.punch(gui: GuiObject, to: number?)
 	local scale = ensureScale(gui)
 	setScaleNow(scale, to or 1.08)
 	springScale(scale, 1, POP)
+end
+
+-- Spring a node's UIScale to a MULTIPLIER of its resting size, for callers that want to hold a scale
+-- rather than kick and return (punch). Same _hudBase composition as every other scale helper, so it is
+-- safe on HudScale-managed nodes. NOTE: `pulse` drives the same UIScale every frame — stop the pulse
+-- before springing, or the spring is overwritten on the next frame.
+function UIAnim.scaleTo(gui: GuiObject, mult: number, preset: { number }?)
+	springScale(ensureScale(gui), mult, preset or SNAP)
+end
+
+-- Ambient breathing for a node that wants to read as LIVE rather than merely present (a ready ability's
+-- glow, the race clock in its final seconds). Driven directly rather than through spr: this is a
+-- continuous oscillation, not a move toward a target, and springing at it would fight itself.
+-- Pauses (rather than tears down) while off-screen — a HUD section hidden mid-pulse fires no leave event.
+-- `floor` is the LOW end of the breath (default 1). Raise it to breathe around a resting scale bigger
+-- than normal — a selected item that must read as picked even at the bottom of its cycle.
+function UIAnim.pulse(gui: GuiObject, mult: number?, period: number?, floor: number?): () -> ()
+	if reduced then
+		return function() end
+	end
+	local scale = ensureScale(gui)
+	local peak = mult or 1.06
+	local period_ = period or 1.1
+	local lo = floor or 1
+	local t0 = os.clock()
+	local conn: RBXScriptConnection?
+	conn = RunService.RenderStepped:Connect(function()
+		if not isHoverable(gui) then
+			return
+		end
+		local a = (math.sin((os.clock() - t0) * math.pi * 2 / period_) + 1) / 2
+		scale.Scale = baseOf(scale) * (lo + (peak - lo) * a)
+	end)
+	return function()
+		if conn then
+			conn:Disconnect()
+			conn = nil
+		end
+		spr.stop(scale, "Scale")
+		scale.Scale = baseOf(scale)
+	end
 end
 
 -- The authored resting Position, captured once (before we ever offset it) so drift animations
@@ -554,6 +628,59 @@ local function homeOf(frame: GuiObject): UDim2
 	end
 	frame:SetAttribute("_uiAnimHome", frame.Position)
 	return frame.Position
+end
+
+-- Slide + fade ONE node in from `offset` px, optionally after `delay` seconds. Built for staggering a
+-- content swap element by element (name, then rarity, then blurb) instead of moving the whole block as
+-- a unit — that per-element cascade is what makes a swap read as designed rather than as a repaint.
+-- Position-driven, so the node must be absolutely positioned: a UIListLayout owns its children's
+-- Position and would fight this every frame. Generation-stamped, so cycling fast abandons the pending
+-- reveals instead of letting them land out of order on top of newer content.
+-- `skipFade` moves the node WITHOUT touching transparency. Use it whenever the node's subtree runs
+-- animation of its own (a rail whose tiles fade their own glow, a panel that cascades its contents):
+-- the tree fade and those would be two RenderStepped writers on one transparency, and the loser is
+-- left parked at whatever the fade wrote. Pair it with a CanvasGroup fade to still get an opacity reveal.
+-- opts.delay: hold off this long before flying in (stagger a group by passing an increasing delay).
+-- opts.preset: {dampingRatio, frequencyHz} for the travel — lower frequency = a longer, floatier glide.
+function UIAnim.slideIn(node: GuiObject, offset: Vector2, opts: { delay: number?, skipFade: boolean?, preset: { number }? }?)
+	opts = opts or {}
+	local delay = opts.delay
+	local skipFade = opts.skipFade
+	local preset = opts.preset or POP
+	local home = homeOf(node)
+	local gen = bumpGen(node)
+	if reduced then
+		spr.stop(node, "Position")
+		node.Position = home
+		if not skipFade then
+			runFade(node, 0, 0, gen)
+		end
+		return
+	end
+	local function start()
+		if node:GetAttribute("_uiAnimGen") ~= gen or not node.Parent then
+			return -- superseded by a newer swap, or the panel was torn down while we waited
+		end
+		spr.stop(node, "Position")
+		node.Position = home + UDim2.fromOffset(math.round(offset.X), math.round(offset.Y))
+		spr.target(node, preset[1], preset[2], { Position = home })
+		if not skipFade then
+			runFade(node, 0, ENTER_TIME, gen)
+		end
+	end
+	if delay and delay > 0 then
+		if not skipFade then
+			runFade(node, 1, 0, gen) -- hide NOW, so it doesn't sit lit while waiting its turn
+		else
+			-- No fade to hide behind, so park it off-screen for the wait instead of letting it sit at
+			-- home and then jump out to fly back in.
+			spr.stop(node, "Position")
+			node.Position = home + UDim2.fromOffset(math.round(offset.X), math.round(offset.Y))
+		end
+		task.delay(delay, start)
+	else
+		start()
+	end
 end
 
 -- Rich modal entrance for a CENTER-anchored frame: fades up while it rises from `drop` px below and

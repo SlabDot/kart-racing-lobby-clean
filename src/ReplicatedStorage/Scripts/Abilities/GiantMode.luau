@@ -15,6 +15,8 @@ local Scope = require(script.Parent.Util:WaitForChild("Scope"))
 
 local CONFIG = {
 	GiantScale = 1.8,
+	-- Garage resting idle only, not the cast: a hint that the kart swells, not the full 1.8.
+	IdleScale = 1.22,
 	Duration = 6,
 	TransitionIn = 0.3,
 	TransitionOut = 0.35,
@@ -77,6 +79,45 @@ return Runtime.compile({
 	Description = "Grow into a giant — bigger, a bit faster, and you bulldoze any kart you run into.",
 	Cooldown = 20.0,
 	Shape = "self",
+
+	-- Resting piece: the mirror of MiniMode's — the kart swells a little, rumbles while big, settles
+	-- back, rests, repeats. GiantMode ships no prop model and its only VFX are one-shot pops, so the
+	-- kart is the piece. `IdleScale` is a tease well short of the real GiantScale: 1.8 on the podium
+	-- would crowd the neighbouring pads.
+	--
+	-- Slower and heavier than Mini's jitter on purpose — a giant should feel like it has weight.
+	ShowPiece = {
+		build = function(kart: Model, kit: any): Instance?
+			local marker = Instance.new("Folder")
+			marker.Name = "GiantModeIdle"
+			marker.Parent = kart
+
+			local original = kart:GetScale()
+			local applied = original
+			marker.Destroying:Connect(function()
+				if kart.Parent then
+					kart:ScaleTo(original)
+				end
+			end)
+
+			kit.idle(marker, function(t: number): CFrame
+				local tease = kit.tease(t)
+				local want = original * (1 + (CONFIG.IdleScale - 1) * tease)
+				-- ScaleTo re-lays-out every part, and the cycle rests at full size most of its period.
+				if math.abs(want - applied) > 1e-3 then
+					applied = want
+					kart:ScaleTo(want)
+				end
+				return CFrame.new(0, math.abs(math.sin(t * 2.6)) * 0.12 * tease, 0)
+					* CFrame.Angles(
+						math.sin(t * 3.4) * math.rad(1.1) * tease,
+						0,
+						math.sin(t * 2.9) * math.rad(1.8) * tease
+					)
+			end)
+			return marker
+		end,
+	},
 
 	Preview = function(kart, kit, ctx)
 		-- Mirrors OnActivated: pop + Grow as it swells to giant size, hold, then a SECOND pop + Shrink

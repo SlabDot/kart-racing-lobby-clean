@@ -36,7 +36,8 @@ type Pad = {
 	kart: Model?,
 	upper: Model?,
 	upperOrigCF: CFrame?,
-	riseOffset: number,
+	riseOffset: number, -- Upper Part's reveal Y offset
+	kartOffset: number, -- the kart's own: lags riseOffset so the disc reads as lifting it
 	riseYaw: number,
 	riseStart: number?,
 	riseDur: number?,
@@ -59,6 +60,10 @@ local denseCount = 0 -- pads[1..denseCount] are all present; S.index must stay i
 
 local spinAngle = 0
 local previewOffset = CFrame.identity -- an ability preview can hop/move the kart despite the spin
+-- A RESTING showpiece's idle motion (MiniMode's jiggle, Jump's hover). Its own channel rather than
+-- sharing previewOffset: the two have different lifetimes (a piece idles while you browse, a preview
+-- runs once), and PreviewKit.anim is latest-wins on a shared token, so one would cancel the other.
+local idleOffset = CFrame.identity
 local holdTimer = 0 -- counts down while a preview freezes the turntable facing the camera
 local holdTarget = 0 -- the camera-facing yaw to ease toward while held
 local dragging = false
@@ -76,6 +81,22 @@ local function easeOutBack(t: number): number
 	local c3 = c1 + 1
 	local u = t - 1
 	return 1 + c3 * u * u * u + c1 * u * u
+end
+
+-- A damped landing: overshoots rest once, dips back, settles. easeOutBack has exactly ONE overshoot
+-- and then stops dead, which at podium scale reads as the disc being placed by hand; a decaying
+-- oscillation reads as something with weight arriving and settling.
+local function easeSettle(t: number): number
+	if t >= 1 then
+		return 1
+	end
+	return 1 - math.exp(-6 * t) * math.cos(7.5 * t)
+end
+
+-- Plain decel, no overshoot — for the spin, which must not wind backwards at the end.
+local function easeOutCubic(t: number): number
+	local u = 1 - t
+	return 1 - u * u * u
 end
 
 local function collectNeon(root: Instance): { BasePart }
@@ -224,6 +245,7 @@ local function resolvePads(): boolean
 			upper = upper,
 			upperOrigCF = upper and upper:GetPivot() or nil,
 			riseOffset = 0,
+			kartOffset = 0,
 			riseYaw = 0,
 		}
 	end
@@ -520,6 +542,7 @@ function GarageShowroom.clear()
 		-- Snap the Upper Part back to rest in case we closed mid-reveal.
 		pad.riseStart = nil
 		pad.riseOffset = 0
+		pad.kartOffset = 0
 		pad.riseYaw = 0
 		if pad.upper and pad.upperOrigCF then
 			pad.upper:PivotTo(pad.upperOrigCF)
@@ -535,9 +558,11 @@ function GarageShowroom.triggerRise(pad: Pad, dur: number, delay: number?)
 	pad.riseDur = dur
 	pad.riseStart = os.clock() + (delay or 0)
 	pad.riseOffset = Cfg.RISE_DROP
+	pad.kartOffset = Cfg.RISE_DROP
 	pad.riseYaw = math.rad(Cfg.REVEAL_SPIN)
 	if pad.upper and pad.upperOrigCF then
-		pad.upper:PivotTo(CFrame.new(0, Cfg.RISE_DROP, 0) * pad.upperOrigCF * CFrame.Angles(0, math.rad(Cfg.REVEAL_SPIN), 0))
+		pad.upper:PivotTo(CFrame.new(0, Cfg.RISE_DROP, 0) * pad.upperOrigCF
+			* CFrame.Angles(0, math.rad(Cfg.REVEAL_SPIN) * Cfg.RISE_DISC_SPIN_SHARE, 0))
 	end
 end
 
@@ -588,7 +613,7 @@ local function positionKart(pad: Pad, spin: number, preview: CFrame)
 	if not kart then
 		return
 	end
-	local groundedY = pad.center.Y + pad.baseHalfHeight * kart:GetScale() + pad.riseOffset
+	local groundedY = pad.center.Y + pad.baseHalfHeight * kart:GetScale() + pad.kartOffset
 	local rot = CFrame.Angles(0, pad.faceYaw + spin + pad.riseYaw - pad.yawFix, 0)
 	local worldOff = rot:VectorToWorldSpace(pad.centerOffXZ or Vector3.zero)
 	local base = CFrame.new(pad.center.X - worldOff.X, groundedY, pad.center.Z - worldOff.Z)
@@ -600,15 +625,31 @@ function GarageShowroom.step(focusIndex: number, dt: number)
 	rainbowT += dt
 	local now = os.clock()
 	for _, p in pads do
+		-- THREE channels on their own curves, deliberately out of step. Driving the disc, the kart and
+		-- the spin off one shared ease moved them as a single welded object, which is what made the
+		-- reveal feel mechanical: the platform lifts first, the kart follows a beat later as though the
+		-- disc were carrying it, and the spin keeps decelerating after both have landed (follow-through).
 		if p.riseStart and p.upper and p.upperOrigCF then
-			local t = math.clamp((now - p.riseStart) / (p.riseDur or Cfg.RISE_TIME), 0, 1)
-			local e = easeOutBack(t)
-			p.riseOffset = Cfg.RISE_DROP * (1 - e)
-			p.riseYaw = math.rad(Cfg.REVEAL_SPIN) * (1 - e)
-			p.upper:PivotTo(CFrame.new(0, p.riseOffset, 0) * p.upperOrigCF * CFrame.Angles(0, p.riseYaw, 0))
-			if t >= 1 then
+			local elapsed = now - p.riseStart
+			local dur = p.riseDur or Cfg.RISE_TIME
+			local tDisc = math.clamp(elapsed / dur, 0, 1)
+			local tKart = math.clamp((elapsed - Cfg.RISE_KART_LAG) / dur, 0, 1)
+			local tSpin = math.clamp(elapsed / (dur * Cfg.RISE_SPIN_STRETCH), 0, 1)
+			p.riseOffset = Cfg.RISE_DROP * (1 - easeSettle(tDisc))
+			-- The kart rests ON the disc, so its lagged offset is clamped to never fall BELOW the disc's
+			-- — unclamped it trails ~5 studs during the fast part of the lift and is drawn buried inside
+			-- the platform. Clamped, the kart rides the disc up, carries a little past it at the top, and
+			-- drops back onto it: the lag turns into a landing instead of a clipping bug.
+			p.kartOffset = math.max(Cfg.RISE_DROP * (1 - easeSettle(tKart)), p.riseOffset)
+			p.riseYaw = math.rad(Cfg.REVEAL_SPIN) * (1 - easeOutCubic(tSpin))
+			-- The platform turns only a fraction of the kart's spin, so the kart out-turns the furniture
+			-- it is standing on instead of the pair rotating as one welded piece.
+			p.upper:PivotTo(CFrame.new(0, p.riseOffset, 0) * p.upperOrigCF
+				* CFrame.Angles(0, p.riseYaw * Cfg.RISE_DISC_SPIN_SHARE, 0))
+			if tSpin >= 1 and tKart >= 1 then
 				p.riseStart = nil
 				p.riseOffset = 0
+				p.kartOffset = 0
 				p.riseYaw = 0
 				p.upper:PivotTo(p.upperOrigCF)
 			end
@@ -625,7 +666,7 @@ function GarageShowroom.step(focusIndex: number, dt: number)
 			spinAngle += dt * Cfg.SPIN_SPEED + dragVel -- carry any drag momentum
 			dragVel *= 0.9
 		end
-		positionKart(pad, spinAngle, previewOffset)
+		positionKart(pad, spinAngle, previewOffset * idleOffset)
 	end
 	-- Every OTHER pad's kart still tracks its own rise to rest, facing forward (no spin/preview). Without
 	-- this a fast switch leaves the kart we just left frozen mid-rise (its disc keeps rising, the kart
@@ -694,15 +735,23 @@ function GarageShowroom.resetTurntable()
 	spinAngle = 0
 	dragVel = 0
 	previewOffset = CFrame.identity
+	idleOffset = CFrame.identity
 end
 
 function GarageShowroom.setPreviewOffset(cf: CFrame?)
 	previewOffset = cf or CFrame.identity
 end
 
+-- The resting-showpiece channel (see idleOffset). Driven per frame by AbilityPreviews' kit.idle,
+-- which releases it the moment the piece is destroyed.
+function GarageShowroom.setIdleOffset(cf: CFrame?)
+	idleOffset = cf or CFrame.identity
+end
+
 -- Called on close, to clear a leftover ability-preview pose + face-hold.
 function GarageShowroom.clearPreviewPose()
 	previewOffset = CFrame.identity
+	idleOffset = CFrame.identity
 	holdTimer = 0
 end
 

@@ -21,6 +21,7 @@ local AbilityPreviews = require(Controllers:WaitForChild("Shared"):WaitForChild(
 local Cfg = require(script.Parent:WaitForChild("KartShowcaseConfig"))
 local Data = require(script.Parent:WaitForChild("GarageData"))
 local AbilitySkins = require(script.Parent:WaitForChild("GarageAbilitySkins"))
+local GarageAudio = require(script.Parent:WaitForChild("GarageAudio"))
 local GarageCamera = require(script.Parent:WaitForChild("GarageCamera"))
 local GarageShowroom = require(script.Parent:WaitForChild("GarageShowroom"))
 local GarageFocus = require(script.Parent:WaitForChild("GarageFocus"))
@@ -28,6 +29,7 @@ local GarageHud = require(script.Parent:WaitForChild("GarageHud"))
 local GarageRefresh = require(script.Parent:WaitForChild("GarageRefresh"))
 local S = require(script.Parent:WaitForChild("GarageState"))
 local W = require(script.Parent:WaitForChild("GarageWidgets"))
+local Telemetry = require(Controllers:WaitForChild("Shared"):WaitForChild("Telemetry"))
 
 local GarageActions = {}
 
@@ -78,7 +80,8 @@ function GarageActions.previewAbilityLocal(id: string, cinematic: boolean?)
 		task.delay(AbilityPreviews.duration(id, AbilityPreviews.skinOf(kart, id)), function()
 			if S.previewToken == token then
 				GarageHud.setCinematic(false)
-				AbilityPreviews.showpiece(id, GarageFocus.kart()) -- put the resting gear back on
+				-- put the resting gear back on, idle channel included
+				AbilityPreviews.showpiece(id, GarageFocus.kart(), { setIdle = GarageShowroom.setIdleOffset })
 			end
 		end)
 	end
@@ -123,6 +126,7 @@ function GarageActions.onAction()
 			local price = AbilityShopConfig.Prices[id] or AbilityShopConfig.DefaultPrice
 			if Data.coins() >= price then
 				Network:FireServer("AbilityBuyRequest", id)
+				GarageAudio.bought()
 			end
 		end
 		return
@@ -133,6 +137,7 @@ function GarageActions.onAction()
 		local s = KartShopConfig.skinById(S.selectedSkin)
 		if s and Data.coins() >= s.Price then
 			Network:FireServer("KartSkinBuyRequest", S.selectedSkin)
+			GarageAudio.bought()
 		end
 		return
 	elseif S.subMode == "skins" and S.selectedModelSkin ~= "Default" and not Data.ownsModelSkin(S.selectedModelSkin) then
@@ -140,6 +145,7 @@ function GarageActions.onAction()
 		local s = d and KartSkinConfig.skinById(d.Id, S.selectedModelSkin)
 		if s and Data.coins() >= s.Price then
 			Network:FireServer("KartModelSkinBuyRequest", d.Id, S.selectedModelSkin)
+			GarageAudio.bought()
 		end
 		return
 	end
@@ -152,15 +158,18 @@ function GarageActions.onAction()
 	if not owned then
 		if Data.coins() >= (KartShopConfig.priceOf(kartId) or math.huge) then
 			Network:FireServer("KartBuyRequest", kartId)
+			GarageAudio.bought()
 		end
 	elseif DataController:Get("EquippedKart") ~= kartId then
 		Network:FireServer(equipRemote(), kartId)
+		GarageAudio.equipped(desc.Rarity)
 	end
 end
 
 -- Paint (colour) and model-skin (full model) both preview on the podium and equip if owned. The
 -- cells are cloned from the shared CarTemplate in buildPaintTiles/buildSkinTiles (same strip as karts).
 function GarageActions.selectPaint(kartId: string, skinId: string, ownedKart: boolean, owned: boolean)
+	Telemetry.step("Garage", "SkinPreviewed", { kartId = kartId, skinId = skinId })
 	if owned and ownedKart then
 		-- Owned: equip, and re-tapping the equipped paint takes it back OFF (Default). One per kart.
 		local target = if skinId ~= "Default" and Data.equippedSkinOf(kartId) == skinId then "Default" else skinId
@@ -178,6 +187,7 @@ function GarageActions.selectPaint(kartId: string, skinId: string, ownedKart: bo
 end
 
 function GarageActions.selectModelSkin(kartId: string, skinId: string, ownedKart: boolean, owned: boolean)
+	Telemetry.step("Garage", "SkinPreviewed", { kartId = kartId, skinId = skinId })
 	if owned and ownedKart then
 		-- Owned: equip, and re-tapping the equipped skin dequips it back to the kart's own model.
 		local target = if skinId ~= "Default" and Data.equippedModelSkinOf(kartId) == skinId then "Default" else skinId

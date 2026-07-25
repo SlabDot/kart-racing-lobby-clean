@@ -35,6 +35,7 @@ local Gifts = require(script.Gifts)
 local Signal = require(Shared.Signal)
 local Network = require(Shared.Network)
 local RateLimit = require(Shared.RateLimit)
+local AnalyticsConfig = require(ReplicatedStorage.Config.AnalyticsConfig)
 
 local PURCHASE_RATE = 2
 local GIFT_RATE = 1
@@ -44,9 +45,11 @@ MonetizationService.OnGamepassPurchased = Signal.New()
 MonetizationService.OnProductPurchased = Signal.New()
 
 local DataService: any = nil
+local Analytics: any = nil
 
 function MonetizationService:Init()
 	DataService = Import("DataService")
+	Analytics = Import("Analytics")
 
 	Gamepasses.Init(DataService, require(script.GamepassList), require(script.GamepassAwards))
 	Products.Init(DataService, require(script.ProductHandlers))
@@ -74,6 +77,11 @@ function MonetizationService:Start()
 		if not requestGamepassLimit:CheckRate(player) then return end
 		if type(gamepassName) ~= "string" then return end
 		Network:FireClient("ProductPurchaseStatus", player, "Begin")
+		Analytics.funnel(player, "Purchase", "PromptShown", {
+			currency = AnalyticsConfig.CURRENCY_HARD,
+			itemKind = "gamepass",
+			itemId = gamepassName,
+		})
 		local ok, reason = Gamepasses.PromptPurchase(player, gamepassName)
 		if not ok then
 			Network:FireClient("ShopPaymentFinished", player, false)
@@ -87,6 +95,11 @@ function MonetizationService:Start()
 		if not requestProductLimit:CheckRate(player) then return end
 		if type(productName) ~= "string" then return end
 		Network:FireClient("ProductPurchaseStatus", player, "Begin")
+		Analytics.funnel(player, "Purchase", "PromptShown", {
+			currency = AnalyticsConfig.CURRENCY_HARD,
+			itemKind = "product",
+			itemId = productName,
+		})
 		local ok, reason = Products.Prompt(player, productName)
 		if not ok then
 			Network:FireClient("ShopPaymentFinished", player, false)
@@ -149,7 +162,11 @@ function MonetizationService:Start()
 		local awarded, name = Gamepasses.OnPurchaseFinished(player, passId, wasPurchased)
 		Network:FireClient("ShopPaymentFinished", player, wasPurchased)
 		Network:FireClient("ProductPurchaseStatus", player, if wasPurchased then "Success" else "End")
+		if wasPurchased then
+			Analytics.funnel(player, "Purchase", "PaymentFinished")
+		end
 		if awarded and name then
+			Analytics.funnel(player, "Purchase", "ItemGranted")
 			MonetizationService.OnGamepassPurchased:Fire(player, name)
 		end
 	end)
@@ -158,6 +175,9 @@ function MonetizationService:Start()
 		local player = Players:GetPlayerByUserId(userId)
 		if not player then return end
 		Gifts.OnProductPurchaseFinished(player, productId, isPurchased)
+		if isPurchased then
+			Analytics.funnel(player, "Purchase", "PaymentFinished")
+		end
 		Network:FireClient("ShopPaymentFinished", player, isPurchased)
 		Network:FireClient("ProductPurchaseStatus", player, if isPurchased then "Success" else "End")
 	end)
@@ -169,6 +189,16 @@ function MonetizationService:Start()
 			if name then
 				local player = Players:GetPlayerByUserId(receiptInfo.PlayerId)
 				if player then
+					Analytics.funnel(player, "Purchase", "ItemGranted")
+					Analytics.economy(
+						player,
+						AnalyticsConfig.Flow.Sink,
+						AnalyticsConfig.CURRENCY_HARD,
+						receiptInfo.CurrencySpent or 0,
+						0,
+						AnalyticsConfig.Transaction.ProductPurchase,
+						name
+					)
 					MonetizationService.OnProductPurchased:Fire(player, name, receiptInfo)
 				end
 			end

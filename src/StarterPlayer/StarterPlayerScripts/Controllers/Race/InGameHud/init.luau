@@ -22,6 +22,7 @@ local Import = require(script:FindFirstAncestor("Controllers").Shared.Import)
 local MatchScene = Import("Scripts/MatchScene")
 local HudScale = Import("HudScale")
 local Keybinds = Import("Keybinds")
+local UIAnim = Import("UIAnim")
 local UI = Import("UI")
 local PlayerState = Import("PlayerState")
 local Network = require(ReplicatedStorage.Scripts.Network)
@@ -153,6 +154,64 @@ local function bindConsoleHints(find: (string) -> Instance?)
 		end
 	end
 	refresh()
+
+	-- Light a row while its key is ACTUALLY held. The legend was a static list you had to read and match
+	-- up yourself; reacting to the real bind teaches it instead, and doubles as a check that the hint
+	-- being shown is the key that fires. Read off Keybinds, so a rebind follows automatically.
+	local function chipFor(rowName: string): GuiObject?
+		local row = frame:FindFirstChild(rowName)
+		local base = row and (row:FindFirstChild("Base") or row)
+		local chip = base and base:FindFirstChild("Keybind")
+		return if chip and chip:IsA("GuiObject") then chip else nil
+	end
+
+	-- Which bind table an input belongs to. Drift and Brake are HELD, not tapped, so the chip stays lit
+	-- for the duration rather than blinking once and going dark while the action is still happening.
+	local function deviceOfInput(input: InputObject): string?
+		if input.UserInputType == Enum.UserInputType.Keyboard then
+			return "keyboard"
+		elseif string.sub(input.UserInputType.Name, 1, 7) == "Gamepad" then
+			return "gamepad" -- the legend already shows pad glyphs here; it should react to them too
+		end
+		return nil
+	end
+
+	local function rowForInput(input: InputObject): string?
+		local device = deviceOfInput(input)
+		if not device then
+			return nil
+		end
+		for _, r in KEYBIND_ROWS do
+			for _, key in Keybinds.get(r.action, device) do
+				if key == input.KeyCode then
+					return r.row
+				end
+			end
+		end
+		return nil
+	end
+
+	local HELD_TINT = Color3.fromRGB(255, 225, 130)
+	UserInputService.InputBegan:Connect(function(input, processed)
+		if processed then
+			return
+		end
+		local rowName = rowForInput(input)
+		local chip = rowName and chipFor(rowName)
+		if chip then
+			UIAnim.scaleTo(chip, 1.16)
+			UIAnim.flash(chip, HELD_TINT)
+		end
+	end)
+	-- Not gated on `processed`: a press that began un-processed must always be released, or a chip
+	-- stays lit for the rest of the race.
+	UserInputService.InputEnded:Connect(function(input)
+		local rowName = rowForInput(input)
+		local chip = rowName and chipFor(rowName)
+		if chip then
+			UIAnim.scaleTo(chip, 1)
+		end
+	end)
 	Keybinds.onChanged(refresh)
 	-- Swap the whole legend keyboard<->gamepad the moment the player picks up / plugs in a controller.
 	UserInputService.LastInputTypeChanged:Connect(refresh)
@@ -174,6 +233,22 @@ function InGameHud:Init()
 		return
 	end
 	enabled = true
+
+	-- The sentinel above only proves MATCHUI arrived. The rest of the HUD is split across a SECOND
+	-- container (SharedUI: the ability bar, the touch pad, the keybind legend) which replicates
+	-- independently — so a plain FindFirstChild here loses a race we never had to run, and the section
+	-- that lost it disabled itself for the whole session ("AbilityBar missing; ability row disabled").
+	-- One shared deadline, not a timeout each: a missing section must not cost 10s per name.
+	local SECTIONS_DEADLINE = 10
+	local function awaitSections(names: { string })
+		local deadline = os.clock() + SECTIONS_DEADLINE
+		for _, name in names do
+			if not playerGui:FindFirstChild(name, true) then
+				UI.wait(name, math.max(0, deadline - os.clock()))
+			end
+		end
+	end
+	awaitSections({ "AbilityBar", "MiniLeaderboard", "MobileControls", "MobileSteer", "MobileJoystick", "KeybindHints" })
 
 	local function find(name: string): Instance?
 		return playerGui:FindFirstChild(name, true)
@@ -232,15 +307,49 @@ function InGameHud:Init()
 	end
 	local keybindFrame = find("KeybindHints") :: GuiObject?
 
+	-- Sections fly in from the screen edge they're anchored to and retract the same way, so the HUD
+	-- assembles around the player at the green light instead of blinking into existence.
+	local SECTION_DROP = { RaceInfoHud = -34, MiniLeaderboard = 30, KeybindHints = 30, AbilityBar = 90 }
+	-- The ability bar SLIDES UP from the bottom edge like the touch pad, but with skipFade: riseIn also
+	-- walks the subtree writing transparency, and the cards drive their own (the cooldown veil, the
+	-- ready glow) — a fade there captures a mid-cooldown value as the card's "authored" one and
+	-- restores it on close. Motion without opacity is exactly what these need.
+	local SLIDE_ONLY_SECTIONS = { AbilityBar = true }
+	-- applyVisibility re-runs on every device / kart / zone / phase poke, so drive the motion off the
+	-- CHANGE: replaying the entrance on each poke would leave the HUD twitching. The first call has no
+	-- previous state and snaps, so booting into a match doesn't play a retract nobody asked for.
+	local shown: { [GuiObject]: boolean } = {}
+	local function setSection(f: GuiObject, visible: boolean)
+		if shown[f] == visible then
+			return
+		end
+		local first = shown[f] == nil
+		shown[f] = visible
+		if first then
+			f.Visible = visible
+		elseif SLIDE_ONLY_SECTIONS[f.Name] then
+			f.Visible = visible
+			if visible then
+				-- Travel off its OWN height rather than a fixed number, so it starts fully below the
+				-- screen edge on a phone and a tablet alike (same rule TouchControls uses for the pad).
+				UIAnim.slideIn(f, Vector2.new(0, math.max(f.AbsoluteSize.Y, 80) + 40), { skipFade = true })
+			end
+		elseif visible then
+			UIAnim.riseIn(f, SECTION_DROP[f.Name] or 28)
+		else
+			UIAnim.sinkOut(f, SECTION_DROP[f.Name] or 28)
+		end
+	end
+
 	local function applyVisibility()
 		local driving = hudActive()
 		local raceOnly = hasKart() and raceActive and not PlayerState.isTraining()
 		for _, f in displayFrames do
 			-- Lap/timer + leaderboard: real race only. Everything else (ability bar): the driving HUD.
-			f.Visible = if MATCH_ONLY_SECTIONS[f.Name] then raceOnly else driving
+			setSection(f, if MATCH_ONLY_SECTIONS[f.Name] then raceOnly else driving)
 		end
 		if keybindFrame then
-			keybindFrame.Visible = driving and not isTouchLayout()
+			setSection(keybindFrame, driving and not isTouchLayout())
 		end
 	end
 	-- One re-evaluation point: repaint the display frames AND poke TouchControls (via `hud`) whenever any

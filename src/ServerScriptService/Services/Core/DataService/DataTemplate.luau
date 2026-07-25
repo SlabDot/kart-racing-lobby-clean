@@ -58,6 +58,13 @@ return {
 		Progress = {} :: { [string]: number },
 		Claimed = {} :: { [string]: boolean },
 	},
+	-- Highest onboarding funnel step already reported (see Config.AnalyticsConfig). Roblox discards a
+	-- repeated one-time step anyway; this stops a returning player's every join from spending rate
+	-- limit re-sending the whole funnel.
+	Onboarding = {
+		Step = 0,
+	},
+
 	-- Consecutive-UTC-days-played streak; multiplies quest rewards.
 	Streak = {
 		Count = 0,

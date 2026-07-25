@@ -28,6 +28,9 @@ local CONFIG = {
 	DistortMaxFov = 35, -- extra degrees of FOV at the centre
 	GrowStartScale = 0.05, -- particle sizes start at this fraction of full
 	GrowTime = 1.5,
+	-- Garage resting idle only: multiplies the art's PreviewScale. If the browsing garage ever feels
+	-- heavy, this is the first dial to turn down — or drop the ShowPiece entirely.
+	IdleScale = 0.45,
 }
 
 -- Throat offset behind + above the body. Karts drive along body-local -X, so the REAR
@@ -164,6 +167,24 @@ return Runtime.compile({
 	Description = "Drops a singularity behind you that sucks in racers, then flings them.",
 	Cooldown = 24.0,
 	Shape = "self",
+
+	-- Resting piece: a small singularity idling where the real one opens. Reads the SAME art flags the
+	-- Preview does (`Grounded` plants a tornado on the floor, `PreviewScale` is the art's own showroom
+	-- size), so a skin that already tunes itself for the garage needs nothing extra here — and the
+	-- Tornado skin, whose VFX child is named "Tornado" rather than "BlackHole", resolves through
+	-- anchorPiece's first-child fallback.
+	--
+	-- IdleScale on top of PreviewScale because a resting piece has to be quieter than a played one:
+	-- this art is 79 emitters and it sits on screen the whole time you browse, not for one 4s clip.
+	ShowPiece = {
+		build = function(kart: Model, kit: any): Instance?
+			local vfxFolder = Assets.getFolder(ABILITY_ID, "VFX", Karts.getSkin(kart, ABILITY_ID))
+			local grounded = vfxFolder ~= nil and vfxFolder:GetAttribute("Grounded") == true
+			local authored = vfxFolder and vfxFolder:GetAttribute("PreviewScale")
+			local base = if typeof(authored) == "number" then authored else 0.5
+			return kit.anchorPiece("BlackHole", if grounded then "ground" else "above", base * CONFIG.IdleScale)
+		end,
+	},
 
 	Steps = {},
 

@@ -85,23 +85,73 @@ local function scaleParticleSizes(root: Instance, factor: number)
 	end
 end
 
-local function newBall(skinId: string?): BasePart?
+-- The ball is a single part for most skins, but a skin can ship a multi-part Model instead (the Sun's
+-- flare + core). These three keep the hang/spin loops from caring which it is.
+local function ballParts(ball: Instance): { BasePart }
+	if ball:IsA("BasePart") then return { ball } end
+	local out: { BasePart } = {}
+	for _, d in ball:GetDescendants() do
+		if d:IsA("BasePart") then table.insert(out, d) end
+	end
+	return out
+end
+
+local function poseBall(ball: Instance, cf: CFrame)
+	if ball:IsA("Model") then
+		ball:PivotTo(cf)
+	else
+		(ball :: BasePart).CFrame = cf
+	end
+end
+
+-- A flat sprite ball (the Sun) can't yaw like the disco ball -- it would turn edge-on twice a turn.
+-- `FaceCamera` on the model keeps its face to the viewer and spends the spin as roll in its own plane,
+-- so the rays sweep instead. The model's PrimaryPart must front the sprite: local X is its face normal.
+local function spunCFrame(ball: Instance, base: CFrame, spin: number): CFrame
+	if not (ball:IsA("Model") and ball:GetAttribute("FaceCamera")) then
+		return base * CFrame.Angles(0, spin, 0)
+	end
+	local cam = workspace.CurrentCamera
+	local pos = base.Position
+	local toCam = if cam then cam.CFrame.Position - pos else Vector3.zAxis
+	toCam = if toCam.Magnitude < 1e-3 then Vector3.zAxis else toCam.Unit
+	local up = if math.abs(toCam.Y) > 0.99 then Vector3.xAxis else Vector3.yAxis
+	local side = toCam:Cross(up).Unit
+	return CFrame.fromMatrix(pos, toCam, side:Cross(toCam).Unit) * CFrame.Angles(spin, 0, 0)
+end
+
+-- A Sound needs a part to be spatial; parented to a Model it plays flat everywhere.
+local function ballHost(ball: Instance): BasePart?
+	if ball:IsA("Model") and ball.PrimaryPart then return ball.PrimaryPart end
+	return ballParts(ball)[1]
+end
+
+local function newBall(skinId: string?): Instance?
 	local sphere = Assets.get(ABILITY_ID, BALL_PATH, skinId)
-	if not (sphere and sphere:IsA("BasePart")) then return nil end
-	sphere.Size *= CONFIG.BallScale
+	if not sphere then return nil end
+	if sphere:IsA("Model") then
+		sphere:ScaleTo(sphere:GetScale() * CONFIG.BallScale)
+	elseif sphere:IsA("BasePart") then
+		sphere.Size *= CONFIG.BallScale
+	else
+		sphere:Destroy()
+		return nil
+	end
 	scaleParticleSizes(sphere, CONFIG.VfxScale)
-	sphere.CanCollide = false
-	sphere.CanQuery = false
-	sphere.CanTouch = false
-	sphere.Massless = true
-	sphere.Anchored = true
+	for _, p in ballParts(sphere) do
+		p.CanCollide = false
+		p.CanQuery = false
+		p.CanTouch = false
+		p.Massless = true
+		p.Anchored = true
+	end
 	sphere.Parent = MatchScene.localVfxParent()
 	return sphere
 end
 
 -- Drift-cast: the ball is thrown clear of the kart and left hanging over `origin`, marking a zone that
 -- no longer follows anyone. Rises out of the kart, then just spins in place.
-local function launchBallAt(origin: Vector3, skinId: string?, life: number?): BasePart?
+local function launchBallAt(origin: Vector3, skinId: string?, life: number?): Instance?
 	local sphere = newBall(skinId)
 	if not sphere then return nil end
 	local fromY, toY = origin.Y + CONFIG.BallHeight, origin.Y + CONFIG.ZoneBallHeight
@@ -113,7 +163,7 @@ local function launchBallAt(origin: Vector3, skinId: string?, life: number?): Ba
 			spin += CONFIG.SpinRate * dt
 			local a = math.clamp((os.clock() - t0) / CONFIG.ZoneRiseTime, 0, 1)
 			a = a * a * (3 - 2 * a)
-			sphere.CFrame = CFrame.new(origin.X, fromY + (toY - fromY) * a, origin.Z) * CFrame.Angles(0, spin, 0)
+			poseBall(sphere, spunCFrame(sphere, CFrame.new(origin.X, fromY + (toY - fromY) * a, origin.Z), spin))
 		end
 	end)
 	Debris:AddItem(sphere, life or CONFIG.Duration)
@@ -132,7 +182,7 @@ local function dropBallAbove(
 	life: number?,
 	lockY: boolean?,
 	height: number?
-): BasePart?
+): Instance?
 	local sphere = newBall(skinId)
 	if not sphere then return nil end
 	local hang = height or CONFIG.BallHeight
@@ -146,9 +196,9 @@ local function dropBallAbove(
 			local dt = RunService.Heartbeat:Wait()
 			spin += CONFIG.SpinRate * dt
 			if lockY then
-				sphere.CFrame = CFrame.new(body.Position.X, baseY, body.Position.Z) * CFrame.Angles(0, spin, 0)
+				poseBall(sphere, spunCFrame(sphere, CFrame.new(body.Position.X, baseY, body.Position.Z), spin))
 			else
-				sphere.CFrame = body.CFrame * CFrame.new(0, hang, 0) * CFrame.Angles(0, spin, 0)
+				poseBall(sphere, spunCFrame(sphere, body.CFrame * CFrame.new(0, hang, 0), spin))
 			end
 		end
 	end)
@@ -290,7 +340,7 @@ return {
 		local zone = zoneOrigin(ctx, epicentreId)
 		-- Life passed explicitly: a nil life now means "caller owns it", which is the garage showpiece.
 		local ball = if zone then launchBallAt(zone, skinId) else dropBallAbove(body, skinId, CONFIG.Duration)
-		playMusic(if zone and ball then ball else body, skinId)
+		playMusic(if zone and ball then ballHost(ball) or body else body, skinId)
 
 		-- The notes track the AURA, not the cast: karts driving into the party pick them up, karts
 		-- driving out drop them — mirroring the radius gate the Disco effect kind runs for the wobble.

@@ -33,6 +33,7 @@ local DataController = require(Controllers.DataController)
 local MenuManager = require(Controllers:WaitForChild("Shared"):WaitForChild("MenuManager"))
 local UI = require(Controllers:WaitForChild("Shared"):WaitForChild("UI"))
 local ScreenFade = require(Controllers:WaitForChild("Shared"):WaitForChild("ScreenFade"))
+local GarageAudio = require(script.Parent:WaitForChild("GarageAudio"))
 local AbilityConfigs = require(Shared.Abilities)
 local Cfg = require(script.Parent:WaitForChild("KartShowcaseConfig"))
 local Data = require(script.Parent:WaitForChild("GarageData"))
@@ -213,6 +214,7 @@ function KartShowcaseController.Close(onDone: (() -> ())?)
 	-- lens/kart-pose reset, and the lobby chrome coming back all happen unseen, and we reveal on the
 	-- clean lobby.
 	task.spawn(function()
+		GarageAudio.close()
 		local tk = ScreenFade.fadeOut()
 		if open then
 			if onDone then

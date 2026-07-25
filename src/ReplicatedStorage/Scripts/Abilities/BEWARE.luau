@@ -26,6 +26,17 @@ local CONFIG = {
 	WallColor = Color3.fromRGB(170, 75, 50),
 	TrimColor = Color3.fromRGB(110, 50, 35),
 	Cooldown = 14.0,
+	-- Garage resting idle only: the slab is 18 studs, which would tower over the podium and crowd the
+	-- neighbouring pads at full size.
+	IdleScale = 0.4,
+	-- Fraction of the kart's LENGTH to sit off its rear, measured centre-to-centre. Around 0.5 puts the
+	-- wall on the rear bumper; much past 0.8 and it reads as a separate object across the podium
+	-- rather than something the kart just dropped.
+	IdleBehind = 0.65,
+	-- EXTRA yaw for the resting piece, on top of WallModelYawOffsetDeg. Separate from it on purpose:
+	-- that one is what the live cast and the Preview both use to block across the track, and is
+	-- correct there — only the podium placement reads a quarter-turn out.
+	IdleYawExtraDeg = 90,
 }
 
 -- Parts under the wall model whose name starts with this rock independently of the slab (the default
@@ -100,6 +111,61 @@ return Runtime.compile({
 	Description = "Drops a tall brick wall right behind your kart to block whoever's chasing.",
 	Cooldown = CONFIG.Cooldown,
 	Shape = "self",
+
+	-- Resting piece: the wall already standing off the kart's rear, banners rocking. Unlike most of the
+	-- roster this ability HAS a real prop, so the piece is simply that prop parked where the cast puts
+	-- it — no stand-in needed.
+	--
+	-- Static, not the slam: the rise is the cast's payoff and should stay exclusive to PREVIEW. The
+	-- tapes still animate, which is all the life a resting piece needs — and animateTapes ends itself
+	-- when the wall despawns, so clearShowpiece destroying it is the whole teardown.
+	ShowPiece = {
+		build = function(kart: Model, _kit: any): Instance?
+			local wall = Assets.get("BEWARE", CONFIG.WallModelPath, Karts.getSkin(kart, "BEWARE"))
+			if not (wall and wall:IsA("Model")) then
+				if wall then
+					wall:Destroy()
+				end
+				return nil -- no authored art; the procedural slab is a gameplay fallback, not a display piece
+			end
+			for _, d in wall:GetDescendants() do
+				if d:IsA("BasePart") then
+					d.Anchored = true
+					d.CanCollide = false
+					d.CanQuery = false
+					d.CanTouch = false
+				elseif d:IsA("Sound") or d:IsA("Highlight") or d:IsA("SelectionBox") then
+					d:Destroy()
+				end
+			end
+			-- Many authored props ship without one, and captureTapes/PivotTo both need it.
+			if not wall.PrimaryPart then
+				wall.PrimaryPart = wall:FindFirstChildWhichIsA("BasePart")
+			end
+			if not wall.PrimaryPart then
+				wall:Destroy()
+				return nil
+			end
+			wall:ScaleTo(wall:GetScale() * CONFIG.IdleScale)
+
+			-- Kart forward is -RightVector, so its REAR is +RightVector. The yaw is the same one the cast
+			-- applies, turning the broad face across the track instead of leaving it edge-on.
+			local cf, size = kart:GetBoundingBox()
+			local rot = (cf - cf.Position)
+				* CFrame.Angles(0, math.rad(CONFIG.WallModelYawOffsetDeg + CONFIG.IdleYawExtraDeg), 0)
+			local pos = kart:GetPivot().Position + cf.RightVector * (size.X * CONFIG.IdleBehind)
+			wall:PivotTo(CFrame.new(pos) * rot)
+			-- Same lift the Preview uses: puts the base near the floor so it TOWERS rather than centring
+			-- on the kart.
+			wall:PivotTo(wall:GetPivot() + Vector3.new(0, wall:GetExtentsSize().Y * 0.35, 0))
+
+			wall.Parent = kart -- ride the turntable, and let clearShowpiece own it
+
+			-- Capture AFTER the pivots: they move the model rigidly, so this is still the authored pose.
+			animateTapes(wall, wall.PrimaryPart, captureTapes(wall, wall.PrimaryPart))
+			return wall
+		end,
+	},
 
 	Preview = function(kart, kit, ctx)
 		-- The kart first spins to show its REAR (HOLD_FACING yaw 180); only AFTER it settles does the wall

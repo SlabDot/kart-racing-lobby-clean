@@ -10,6 +10,8 @@ local Assets = require(script.Parent.Util:WaitForChild("Assets"))
 
 local CONFIG = {
 	ShrinkScale = 0.55,
+	-- Garage resting idle only, not the cast: a hint that the kart shrinks, not the full effect.
+	IdleScale = 0.86,
 	Duration = 12,
 	TransitionIn = 0.35,
 	TransitionOut = 0.35,
@@ -23,6 +25,7 @@ local TRANSITION_OUT = CONFIG.TransitionOut
 local ORIG_ATTR = Scale.ORIG_ATTR
 local TOKEN_ATTR = Scale.TOKEN_ATTR
 
+
 return Runtime.compile({
 	Id = "MiniMode",
 	Name = "Mini Mode",
@@ -33,6 +36,49 @@ return Runtime.compile({
 	-- forever; the extra buffer is the real post-effect cooldown. Mirrors GiantMode (dur 6 / cd 20).
 	Cooldown = CONFIG.Duration + 6,
 	Shape = "self",
+
+	-- Resting piece: the kart itself sits a little smaller and jiggles on the spot — the ability
+	-- previewing itself at idle. MiniMode ships no prop model and its only VFX are one-shot pop
+	-- bursts, so there is nothing to rest on the podium; the kart IS the piece.
+	--
+	-- It TEASES: shrinks down, wobbles while small, pops back, rests, repeats (kit.tease). The wobble
+	-- rides the tease amplitude, so at full size the kart is still and only comes alive as it shrinks.
+	-- `IdleScale` is the tease depth, well short of the full ShrinkScale the real cast applies.
+	-- The marker Folder carries the piece's lifetime: clearShowpiece destroys it, which both ends the
+	-- idle loop and restores the scale.
+	ShowPiece = {
+		build = function(kart: Model, kit: any): Instance?
+			local marker = Instance.new("Folder")
+			marker.Name = "MiniModeIdle"
+			marker.Parent = kart
+
+			local original = kart:GetScale()
+			local applied = original
+			marker.Destroying:Connect(function()
+				if kart.Parent then
+					kart:ScaleTo(original)
+				end
+			end)
+
+			kit.idle(marker, function(t: number): CFrame
+				local tease = kit.tease(t)
+				local want = original * (1 - (1 - CONFIG.IdleScale) * tease)
+				-- Only touch the model when the scale actually moves: ScaleTo re-lays-out every part of
+				-- the kart, and the cycle spends most of its period parked at full size.
+				if math.abs(want - applied) > 1e-3 then
+					applied = want
+					kart:ScaleTo(want)
+				end
+				return CFrame.new(0, math.abs(math.sin(t * 9.0)) * 0.10 * tease, 0)
+					* CFrame.Angles(
+						math.sin(t * 11.0) * math.rad(1.6) * tease,
+						0,
+						math.sin(t * 8.5) * math.rad(2.6) * tease
+					)
+			end)
+			return marker
+		end,
+	},
 
 	Preview = function(kart, kit, ctx)
 		kit.hop(2, 0.16)

@@ -97,6 +97,19 @@ return Runtime.compile({
 	Config = { FlamePalette = FLAME_PALETTE },
 	Shape = "self",
 
+	-- Resting piece: idle flames burning at both exhausts. NitroBoost ships no prop model — its whole
+	-- identity, and every one of its skins, is the flame COLOUR — so the flames themselves are the
+	-- piece, and browsing the roster answers "what do mine look like?" without pressing PREVIEW.
+	-- Resolved through the same resolveFlames the in-game NitroFlames and the Preview use, so an
+	-- authored pack (NitroBoost_Blue) and a palette tint both land here for free.
+	-- Scaled well down: at full size this is a 3-second turbo, and a resting kart should idle, not launch.
+	ShowPiece = {
+		build = function(kart: Model, kit: any): Instance?
+			local vfxName, tint = resolveFlames(Karts.getSkin(kart, "NitroBoost"))
+			return kit.mountPiece(vfxName, { "PipeLeft", "PipeRight" }, true, tint, 0.45)
+		end,
+	},
+
 	Preview = function(kart, kit, ctx)
 		local DUR = BOOST_DURATION -- full turbo lasts the length of the Turbo sound (3s)
 

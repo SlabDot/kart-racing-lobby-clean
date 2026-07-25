@@ -146,25 +146,37 @@ end
 -- (seconds from play) triggers the throw, mirroring the in-race play()/release() split.
 -- resetKart stops a still-running/held clip.
 local driverCtrl: DriverActionTrack.Control? = nil
+-- The parked-in-hold-window overlay a showpiece owns, if any (see driverActionHold).
+local driverHeld: any = nil
 
-function PreviewKit.driverAction(kart: Model, action: string, releaseAfter: number?)
+-- Load the action's clip onto the garage rig, retiring whatever overlay was running. Returns nil if
+-- this kart/action has no authored clip for the rig's grip style.
+local function loadDriverTrack(kart: Model, action: string): AnimationTrack?
 	local d = driverOf(kart)
 	local hum = d and d:FindFirstChildOfClass("Humanoid")
 	local animator = hum and hum:FindFirstChildOfClass("Animator")
 	local id = DriverActionConfig.animIdFor(kart.Name, action)
 	if not (animator and id) then
-		return
+		return nil
 	end
 	if driverCtrl then
 		driverCtrl.stop(0)
 	end
-	local track = DriverActionTrack.load(animator, id)
+	local track = DriverActionTrack.load(animator :: Animator, id)
+	if track then
+		track.Priority = Enum.AnimationPriority.Action4
+	end
+	return track
+end
+
+function PreviewKit.driverAction(kart: Model, action: string, releaseAfter: number?)
+	local track = loadDriverTrack(kart, action)
 	if not track then
 		return
 	end
-	track.Priority = Enum.AnimationPriority.Action4
 	local ctrl = DriverActionTrack.start(track, action, 0.1)
 	driverCtrl = ctrl
+	driverHeld = nil
 	if releaseAfter then
 		task.delay(releaseAfter, function()
 			if driverCtrl == ctrl then
@@ -172,6 +184,45 @@ function PreviewKit.driverAction(kart: Model, action: string, releaseAfter: numb
 			end
 		end)
 	end
+end
+
+-- Showpiece variant: FREEZE the overlay on one frame of its idle window, so the driver keeps the
+-- prop up for as long as the piece is on the podium. Frozen rather than looped (DriverActionTrack
+-- .park vs .start): a resting piece is on screen indefinitely, so even a tight loop's rewind would
+-- tick forever. Idempotent for the same action — a refresh rebuilds the showpiece, and a plain
+-- restart would re-play the raise every time the panel repaints.
+-- Returns a token for driverActionStop; nil if this kart/action has no authored clip.
+function PreviewKit.driverActionHold(kart: Model, action: string): any?
+	-- Keep the RUNNING clip when the action is unchanged (a repaint, or stepping between two abilities
+	-- that share an overlay, must not re-play the raise) — but always mint a FRESH token. Handing back
+	-- the same table let the outgoing showpiece's watcher, which fires a frame after the incoming one
+	-- builds, match on it and stop the clip its replacement had just claimed.
+	if driverHeld and driverHeld.action == action and driverCtrl then
+		driverHeld = { action = action, ctrl = driverCtrl }
+		return driverHeld
+	end
+	local track = loadDriverTrack(kart, action)
+	if not track then
+		return nil
+	end
+	local ctrl = DriverActionTrack.park(track, action, 0.1)
+	driverCtrl = ctrl
+	driverHeld = { action = action, ctrl = ctrl }
+	return driverHeld
+end
+
+-- Stop a held overlay, but only if it is still the current one: clearShowpiece destroys the outgoing
+-- piece BEFORE the incoming one builds, so the outgoing watcher fires a frame late and would
+-- otherwise cancel the clip its replacement just started.
+function PreviewKit.driverActionStop(token: any?)
+	if not token or driverHeld ~= token then
+		return
+	end
+	if driverCtrl == token.ctrl then
+		token.ctrl.stop(0.12)
+		driverCtrl = nil
+	end
+	driverHeld = nil
 end
 
 -- Kart-mutating transforms (scale/fade/tint) that hold then self-restore. They edit the kart in
@@ -199,11 +250,14 @@ function PreviewKit.resetKart(kart: Model)
 	end
 	activeXforms = keep
 
-	-- A still-running (or hold-looping) arm overlay from the last preview must not survive into this one.
+	-- A still-running (or parked) arm overlay from the last preview must not survive into this one.
+	-- driverHeld goes with it: leaving it set desyncs the pair, and the next showpiece then sees a
+	-- stale token and re-plays the raise instead of holding.
 	if driverCtrl then
 		driverCtrl.stop(0.1)
 		driverCtrl = nil
 	end
+	driverHeld = nil
 
 	-- The driver rig is scaled/faded alongside the kart, so it needs the same snap back to rest — and
 	-- unconditionally: an interrupted GiantMode leaves it scaled with no registered reset of its own.
@@ -257,6 +311,31 @@ local function tweenScalar(kart: Model, get, set, to, dur, hold, back)
 		end)
 	end)
 	up:Play()
+end
+
+-- The showpiece idle envelope, shared by every self-transform ability (Mini shrinks, Giant grows,
+-- Invisibility fades): ease in, hold, ease back, then REST for the remainder of the period.
+-- Returns 0 (at rest) .. 1 (fully teased) for a time in seconds.
+--
+-- The long tail at 0 is the whole point. A continuous throb reads as a broken kart; a periodic tease
+-- reads as the ability showing you what it does, and it leaves the piece still most of the time so it
+-- doesn't fight whatever the player is actually reading.
+function PreviewKit.tease(t: number, period: number?, inSec: number?, holdSec: number?, outSec: number?): number
+	local P = period or 3.2
+	local IN, HOLD, OUT = inSec or 0.42, holdSec or 0.3, outSec or 0.45
+	local function smooth(x: number): number
+		x = math.clamp(x, 0, 1)
+		return x * x * (3 - 2 * x)
+	end
+	local p = t % P
+	if p < IN then
+		return smooth(p / IN)
+	elseif p < IN + HOLD then
+		return 1
+	elseif p < IN + HOLD + OUT then
+		return smooth(1 - (p - IN - HOLD) / OUT)
+	end
+	return 0
 end
 
 -- TRANSFORMS ON THE KART (survive the spin) ---------------------------------

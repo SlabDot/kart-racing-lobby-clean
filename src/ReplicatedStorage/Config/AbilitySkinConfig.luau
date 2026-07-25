@@ -14,6 +14,8 @@
 	ability declares otherwise; check SKIN_PLAY before balancing anything.
 ]]
 
+local AbilityShopConfig = require(script.Parent.AbilityShopConfig)
+
 local AbilitySkinConfig = {}
 
 export type AbilitySkin = {
@@ -27,6 +29,10 @@ export type AbilitySkin = {
 	-- look implies a different sound. Listing it here makes the gap show up in the Asset
 	-- Manager's report instead of shipping the base ability's audio under a new skin.
 	Needs: { string }?,
+	-- Admin-exclusive: never auto-granted to normal players (AbilitySkinService skips it in the
+	-- dev top-up) and the server refuses to equip it for non-admins. Grant to an admin via
+	-- /grantabilityskin. Hidden from the garage rail for non-admins.
+	AdminOnly: boolean?,
 }
 
 -- [abilityId] = skins offered on that ability. Ids must be globally unique (ownership is global).
@@ -62,9 +68,34 @@ local SKINS: { [string]: { AbilitySkin } } = {
 		{ Id = "SlimeThrow_Tomato", Name = "Tomato Throw", Rarity = "Epic", Price = 1500,
 		  Icon = "rbxassetid://116502359519082", Needs = { "Sounds/Splat" } },
 	},
+	-- Shield's shell is one authored model shared by every skin; each skin ships its own
+	-- Skins/<id>/VFX/Bubble in the place (built via the Studio MCP). ShieldBubble drives them via
+	-- SpinSpeed/Pulse/Wobble/Float attributes + the Crystal sub-model emerge.
+	-- Crimson = admin-only showpiece (red telescoping crystal spikes). Aegis = 3 upright shields
+	-- orbiting the kart on a level ring, each floating on its own phase.
+	Shield = {
+		{ Id = "Shield_Crimson", Name = "Crimson Shield", Rarity = "Mythic", Price = 0, AdminOnly = true },
+		{ Id = "Shield_Aegis", Name = "Aegis", Rarity = "Epic", Price = 1500 },
+	},
 	TNTDrop = {
 		{ Id = "TNTDrop_TimeBomb", Name = "Time Bomb", Rarity = "Rare", Price = 1000,
 		  Icon = "rbxassetid://108675078373557" },
+	},
+	-- Cosmetic art swap: DiscoFever already threads skinId through every asset call (ball, notes,
+	-- music via Karts.getSkin), so the skin is one config row plus a Skins/DiscoFever_Sun/ folder
+	-- that reuses the base leaf names (Models/Sphere, VFX/ToPlayers, Sounds/DiscoMusic). Models/Sphere
+	-- is the sun: a flat sprite + neon core, so it ships as a Model with `FaceCamera` rather than the
+	-- base ball's single part. Notes + music art land in the place later.
+	DiscoFever = {
+		{ Id = "DiscoFever_Sun", Name = "The Sun", Rarity = "Legendary", Price = 3000 },
+	},
+	-- Behavioural (not art): the gunner is re-skinned at spawn to one of the CASTER's own friends'
+	-- avatars (Rocket.luau reads the id; RocketLauncher.applyFriendGunner does the ApplyDescription),
+	-- so a real buddy rides shotgun. No Skins/ folder — the look comes from the friend's Humanoid
+	-- Description, not authored assets.
+	Rocket = {
+		{ Id = "Rocket_Wingman", Name = "Wingman", Rarity = "Legendary", Price = 2500,
+		  Icon = "rbxassetid://74195416420438" },
 	},
 	UFO = {
 		{ Id = "UFO_Mothership", Name = "Mothership", Rarity = "Mythic", Price = 5000,
@@ -109,6 +140,16 @@ function AbilitySkinConfig.skinById(abilityId: string, skinId: string): AbilityS
 		end
 	end
 	return nil
+end
+
+-- The tier an ability PRESENTS as: an equipped skin outranks the ability's own price-derived tier, so
+-- a UFO wearing the Mythic Mothership reads Mythic rather than dropping back to the ability's Rare.
+-- `skinId` nil/""/"Default" = no skin.
+function AbilitySkinConfig.rarityOf(abilityId: string, skinId: string?): string
+	local skin = if skinId and skinId ~= "" and skinId ~= "Default"
+		then AbilitySkinConfig.skinById(abilityId, skinId)
+		else nil
+	return if skin then skin.Rarity else AbilityShopConfig.rarityOf(abilityId)
 end
 
 -- Find a skin by its (globally unique) id across every ability. Returns the skin + its ability id.

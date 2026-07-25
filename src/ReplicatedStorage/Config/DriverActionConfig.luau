@@ -36,13 +36,18 @@ DriverActionConfig.Actions = {
 	},
 } :: { [string]: { [string]: string } }
 
-export type HoldWindow = { from: number, to: number, release: number }
+export type HoldWindow = { from: number, to: number, throwAt: number, release: number }
 
--- Idle-hold window (s into the clip): the "prop in hand, arm up" segment. play() loops inside
--- [from, to]; release() jumps to `to` so the throw swings immediately. `release` = how long that
--- swing runs past `to` before the hand visibly lets go — the held prop launches then.
+-- Idle-hold window (s into the clip): the "prop in hand, arm up" segment.
+--   from/to  — the LOOP. Keep it TIGHT. The rewind at `to` is a hard cut with no blend, so the
+--              wider the window the bigger the pose jump, and the arm visibly twitches once per
+--              cycle. A near-static sub-segment reads as a held pose.
+--   throwAt  — where release() jumps to: the frame the throw swing actually starts. Separate from
+--              `to` because they are different things — the loop wants to be short and the swing
+--              starts late, and folding them into one field launched the prop mid-raise.
+--   release  — how long the swing runs past `throwAt` before the hand lets go; the prop launches then.
 DriverActionConfig.HoldWindow = {
-	OverhandThrow = { from = 1.24, to = 2.2, release = 0.2 },
+	OverhandThrow = { from = 1.45, to = 1.75, throwAt = 2.2, release = 0.2 },
 } :: { [string]: HoldWindow }
 
 function DriverActionConfig.holdWindowFor(action: string): HoldWindow?

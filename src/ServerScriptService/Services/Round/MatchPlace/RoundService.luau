@@ -46,6 +46,14 @@ local KartProgress = Import("KartProgress")
 local KartService = require(Services.KartService.Main)
 local DataService = Import("DataService")
 local AdminVehicleSwap = Import("AdminVehicleSwap")
+local Analytics = Import("Analytics")
+local AnalyticsConfig = require(Config.AnalyticsConfig)
+
+local FUNNEL_STEP_BY_PHASE = {
+	[Enums.Phase.Selection] = "GridSelection",
+	[Enums.Phase.Racing] = "RaceStart",
+	[Enums.Phase.PostRace] = "ResultsSeen",
+}
 
 local FALLBACK_KART = "Default"
 local MAP_UNLOAD_LEAD_TIME = 1
@@ -84,6 +92,13 @@ local function broadcastPhase(phase: string, duration: number?, data: any?)
 	currentPhaseDuration = duration
 	currentPhaseData = data
 	currentPhaseSetAt = os.clock()
+	local funnelStep = FUNNEL_STEP_BY_PHASE[phase]
+	if funnelStep then
+		local mapName = if typeof(data) == "table" then data.mapName else nil
+		for _, p in Players:GetPlayers() do
+			Analytics.funnel(p, "Match", funnelStep, { mapName = mapName })
+		end
+	end
 	Network:FireAllClients("RoundPhase", {
 		phase = phase,
 		duration = duration,
@@ -381,6 +396,10 @@ local function scoreAndAward(results: { any }): number?
 
 		if not player then continue end
 		DataService:Increment(player, "Races", 1)
+		Analytics.funnel(player, "Match", "RaceFinish")
+		if entry.finished then
+			Analytics.onboarding(player, "FirstRaceFinish")
+		end
 		if entry.won then
 			DataService:Increment(player, "Wins", 1)
 			DataService:Increment(player, "WinStreak", 1)
@@ -434,6 +453,7 @@ local function scoreAndAward(results: { any }): number?
 				if levelVolts > 0 then
 					entry.levelVolts = levelVolts
 					DataService:Increment(player, "Coins", levelVolts)
+					Analytics.earnedVolts(player, levelVolts, AnalyticsConfig.Transaction.LevelUp)
 				end
 			end
 		end
@@ -448,6 +468,7 @@ local function scoreAndAward(results: { any }): number?
 		end
 		entry.coins = amount
 		DataService:Increment(player, "Coins", amount)
+		Analytics.earnedVolts(player, amount, AnalyticsConfig.Transaction.RacePayout)
 	end
 
 	return winningTeamId

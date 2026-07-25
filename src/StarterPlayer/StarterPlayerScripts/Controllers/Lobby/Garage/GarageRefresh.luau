@@ -7,7 +7,6 @@
 ]]
 
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
-local TweenService = game:GetService("TweenService")
 
 local Shared = ReplicatedStorage.Scripts
 local Config = ReplicatedStorage.Config
@@ -21,15 +20,19 @@ local Progression = require(Config.Progression)
 local Rewards = require(Config.Rewards)
 local DataController = require(Controllers.DataController)
 local IconBadge = require(Controllers:WaitForChild("Shared"):WaitForChild("IconBadge"))
+local UIAnim = require(Controllers:WaitForChild("Shared"):WaitForChild("UIAnim"))
 local AbilityPreviews = require(Controllers:WaitForChild("Shared"):WaitForChild("AbilityPreviews"))
 local Cfg = require(script.Parent:WaitForChild("KartShowcaseConfig"))
 local Data = require(script.Parent:WaitForChild("GarageData"))
 local AbilitySkins = require(script.Parent:WaitForChild("GarageAbilitySkins"))
+local GarageAudio = require(script.Parent:WaitForChild("GarageAudio"))
 local GarageFocus = require(script.Parent:WaitForChild("GarageFocus"))
 local GarageHud = require(script.Parent:WaitForChild("GarageHud"))
+local GarageShowroom = require(script.Parent:WaitForChild("GarageShowroom"))
 local S = require(script.Parent:WaitForChild("GarageState"))
 local W = require(script.Parent:WaitForChild("GarageWidgets"))
 
+local Sel = Cfg.TileIcon
 local INK, INK2, TEXT, SUBTLE = W.INK, W.INK2, W.TEXT, W.SUBTLE
 local GOLD, GREEN, BLUE = W.GOLD, W.GREEN, W.BLUE
 local setDual = GarageHud.setDual
@@ -52,6 +55,18 @@ function GarageRefresh.kartTileImage(desc): string?
 	return nil
 end
 
+-- One place to apply an item's accent, so the icon rim and the panel behind it can never disagree.
+-- The panel BG is an authored image with no gradient, so it is TINTED (ImageColor3 multiplies) rather
+-- than recoloured -- lerped from white so the art keeps its shading and only picks up the hue.
+local function setAccent(color: Color3)
+	if S.cardGlow then
+		S.cardGlow.Color = color
+	end
+	if S.infoBg then
+		S.infoBg.ImageColor3 = Color3.new(1, 1, 1):Lerp(color, 0.3)
+	end
+end
+
 local function setStat(name: string, value: number)
 	local row = S.statBars[name]
 	if not row then
@@ -66,7 +81,9 @@ local function updateLevelCard(kartId: string)
 	local need = Progression.xpToNext(lvl)
 	setDual(S.card.levelBadge, S.card.levelShadow, "LV " .. lvl)
 	if S.card.xpFill then
-		S.card.xpFill.Size = UDim2.new(math.clamp(if need > 0 then xp / need else 0, 0, 1), 0, 1, 0)
+		-- Size only, NOT UIAnim.fillBar: the authored Filler is left-anchored (0, 0.5) and fillBar also
+		-- rewrites Position for a centre-anchored bar, which would walk this one off its track.
+		UIAnim.springTo(S.card.xpFill, { Size = UDim2.new(math.clamp(if need > 0 then xp / need else 0, 0, 1), 0, 1, 0) })
 	end
 	if S.card.rewardLine then
 		S.card.rewardLine.Text = `Next: LV {lvl + 1} · +{Rewards.KartLevelUpVolts or 0} Volts`
@@ -92,7 +109,7 @@ local function refreshKart()
 		IconBadge.apply(S.iconLabel, GarageRefresh.kartTileImage(desc), desc.Icon or "🏎️")
 	end
 	if S.cardGlow then
-		S.cardGlow.Color = rarity
+		setAccent(rarity)
 	end
 
 	if owned then
@@ -166,22 +183,26 @@ local function refreshAbility()
 	-- Wear the selected ability's gear, so the roster shows what you get before anything is played.
 	-- No-op for an ability that doesn't declare a ShowPiece, and it clears the previous one either
 	-- way — so stepping through the roster can't leave props stacked up.
-	AbilityPreviews.showpiece(id, kart)
+	AbilityPreviews.showpiece(id, kart, { setIdle = GarageShowroom.setIdleOffset })
 	local owned = Data.ownedAbilitySet()[id] == true
 	local shape = desc.Shape or "self"
-	local shapeColor = Cfg.SHAPE_COLOR[shape] or SUBTLE
 
 	local look = AbilitySkins.displayFor(id, showingSelection)
 	setDual(S.nameLabel, S.nameShadow, look.name)
-	setDual(S.rarityText, S.rarityShadow, `{Cfg.SHAPE_LABEL[shape] or string.upper(shape)} · {math.floor(desc.Cooldown or 0)}s`)
-	S.rarityText.TextColor3 = shapeColor
-	if S.cardGlow then S.cardGlow.Color = shapeColor end
+	-- Tier leads the line and drives the colour (matching the card in the rail); the targeting shape
+	-- and cooldown follow, so nothing that used to be here was lost.
+	local abilityRarity = AbilitySkins.rarityFor(id, showingSelection)
+	local rarityColor = RarityConfig.color(abilityRarity)
+	setDual(S.rarityText, S.rarityShadow,
+		`{string.upper(abilityRarity)} · {Cfg.SHAPE_LABEL[shape] or string.upper(shape)} · {math.floor(desc.Cooldown or 0)}s`)
+	S.rarityText.TextColor3 = rarityColor
+	setAccent(rarityColor)
 	setDual(S.coinsLabel, S.coinsShadow, tostring(Data.coins()))
 	if S.iconLabel then IconBadge.apply(S.iconLabel, look.image, look.emoji) end
 	setDual(S.descLabel, S.descShadow, desc.Description or "")
 
 	if not owned then
-		local price = AbilityShopConfig.Prices[id] or AbilityShopConfig.DefaultPrice
+		local price = AbilityShopConfig.priceOf(id)
 		local can = Data.coins() >= price
 		if S.priceLabel then S.priceLabel.Text = `⚡ {price}` end
 		S.actionBtn.Visible = false
@@ -222,10 +243,11 @@ end
 local function refreshAbilitySkinCTA()
 	local id = S.currentAbility()
 	local st = AbilitySkins.stateFor(id)
-	setDual(S.rarityText, S.rarityShadow, if st.isNone then "NO SKIN" else `{string.upper(st.rarity)} SKIN · {st.name}`)
-	local accent = if st.isNone then SUBTLE else RarityConfig.color(st.rarity)
+	setDual(S.rarityText, S.rarityShadow,
+		if st.isNone then `{string.upper(st.rarity)} · NO SKIN` else `{string.upper(st.rarity)} SKIN · {st.name}`)
+	local accent = RarityConfig.color(st.rarity)
 	S.rarityText.TextColor3 = accent
-	if S.cardGlow then S.cardGlow.Color = accent end
+	setAccent(accent)
 	if S.priceLabel then
 		S.priceLabel.Text = if not st.owned then "🔒 LOCKED" elseif st.equipped then "EQUIPPED" else "OWNED"
 	end
@@ -271,7 +293,7 @@ local function refreshSkinBuy(name: string, subtitle: string, accent: Color3, pr
 	setDual(S.coinsLabel, S.coinsShadow, tostring(Data.coins()))
 	setDual(S.rarityText, S.rarityShadow, subtitle)
 	S.rarityText.TextColor3 = accent
-	if S.cardGlow then S.cardGlow.Color = accent end
+	setAccent(accent)
 	local can = Data.coins() >= price
 	if S.priceLabel then S.priceLabel.Text = `⚡ {price}` end
 	S.actionBtn.Visible = false
@@ -312,15 +334,36 @@ function GarageRefresh.selectedTileIndex(): number?
 end
 
 -- Highlight the selected tile with the authored OuterGlow; screen the rest with Halftone so the
--- focused kart reads cleanly (hovering a tile clears its overlay — wired in makeTile).
+-- focused kart reads cleanly (hovering a tile clears its overlay — wired in makeTile). refresh() calls
+-- this on EVERY interaction, so the motion is edge-driven off t.animSel: without that, cycling would
+-- restart the same fade on all ~20 tiles every frame of input and nothing would ever settle.
 function GarageRefresh.styleTiles()
 	for _, t in S.kartTiles do
 		local sel = t.isSelected and t.isSelected() == true
-		if t.selectEffect then
-			t.selectEffect.Visible = sel
-		end
-		if t.hoverBlur then
-			t.hoverBlur.Visible = not sel
+		if t.animSel ~= sel then
+			local first = t.animSel == nil
+			t.animSel = sel
+			if t.selectEffect then
+				UIAnim.fadeTree(t.selectEffect, if sel then 0 else 1, if first then 0 else nil)
+			end
+			if t.hoverBlur then
+				UIAnim.fadeTree(t.hoverBlur, if sel then 1 else 0, if first then 0 else nil)
+			end
+			-- The picked tile pops and its ICON kicks (the icon is the tile's art — the plate is a
+			-- footnote), then the icon settles into a breathe so the rail always shows WHICH kart you
+			-- are on without reading the panel.
+			if sel and not first then
+				UIAnim.punch(t.slot or t.btn, 1.1)
+			end
+			-- The icon settles at a STATIC scale and stays there — no breathing loop. Selection reads
+			-- from the size difference against its dimmed neighbours plus the halo sweep (driven by
+			-- GarageTiles off animSel), so nothing pulses under the art you are trying to look at.
+			if t.icon and not t.iconHover then -- a pointer on it owns the scale; don't yank it
+				UIAnim.scaleTo(t.icon, if sel then Sel.REST else Sel.DIM)
+			end
+			if sel and not first and t.icon then
+				UIAnim.punch(t.icon, Sel.PUNCH)
+			end
 		end
 	end
 end
@@ -348,8 +391,48 @@ local function scrollToSelected()
 		end
 		local left = (tile.AbsolutePosition.X - kartScroll.AbsolutePosition.X) + kartScroll.CanvasPosition.X
 		local target = math.clamp(left + tile.AbsoluteSize.X / 2 - window / 2, 0, canvas - window)
-		TweenService:Create(kartScroll, Cfg.UI_TWEEN, { CanvasPosition = Vector2.new(target, 0) }):Play()
+		-- Sprung rather than tweened so holding an arrow re-targets mid-glide instead of restarting a
+		-- fixed 0.32s tween on every step (which is what made fast cycling feel like it was stuttering).
+		UIAnim.springTo(kartScroll, { CanvasPosition = Vector2.new(target, 0) })
 	end)
+end
+
+-- Active state for an authored tab / rail button. The art ships a real UIStroke toggled by .Enabled,
+-- which is a hard on/off; instead keep it Enabled and spring its Transparency, and pop the button on
+-- the frame it becomes active. Edge-driven off an attribute because refresh() re-asserts every
+-- button's state on every interaction — springing unconditionally would re-punch the live tab forever.
+local STROKE_SPRING = { 1, 9 }
+
+local function setActiveStroke(b: GuiObject?, active: boolean)
+	if not b then
+		return
+	end
+	local stroke = b:FindFirstChild("OuterStroke")
+	if not (stroke and stroke:IsA("UIStroke")) then
+		return
+	end
+	if b:GetAttribute("_garageActive") == active then
+		return
+	end
+	local first = b:GetAttribute("_garageActive") == nil
+	b:SetAttribute("_garageActive", active)
+	stroke.Enabled = true
+	if first then
+		stroke.Transparency = if active then 0 else 1
+		return
+	end
+	UIAnim.springTo(stroke, { Transparency = if active then 0 else 1 }, STROKE_SPRING)
+	-- Pop the button's CONTENT (its label / icon), not the button: the tabs and the customise rail both
+	-- sit under UIListLayouts, where scaling the button itself grows its footprint and nudges its
+	-- neighbours sideways. These buttons ship no wrapper frame, so the label is the only safe node.
+	if active then
+		for _, c in b:GetChildren() do
+			if c:IsA("GuiObject") then
+				UIAnim.punch(c, 1.09)
+				break
+			end
+		end
+	end
 end
 
 -- Customise-rail highlight (Stage 2): PAINT / SKINS / ABILITIES. railKart is the Statistics row's
@@ -357,15 +440,9 @@ end
 local function styleRailButtons()
 	-- Do NOT write colours here. These are authored ImageButtons whose look comes from their gradient,
 	-- strokes and text styling; overwriting TextColor3 / stroke Colour with the old palette wrecked
-	-- them at runtime. Active state toggles the art's own OuterStroke and nothing else.
+	-- them at runtime. Active state drives the art's own OuterStroke and nothing else.
 	local function sr(b: ImageButton?, active: boolean)
-		if not b then
-			return
-		end
-		local stroke = b:FindFirstChild("OuterStroke")
-		if stroke and stroke:IsA("UIStroke") then
-			stroke.Enabled = active
-		end
+		setActiveStroke(b, active)
 	end
 	local abilities = S.mode == "abilities"
 	-- SKINS is the ability-skin entry, and the top tabs can reach the browser straight from the browse
@@ -389,16 +466,10 @@ end
 -- is a sub-mode of that browser, not a third place to be.
 local function styleTabs()
 	local abilities = S.mode == "abilities"
-	-- Same contract as styleRailButtons: these are authored buttons, so toggle the art's own OuterStroke
+	-- Same contract as styleRailButtons: these are authored buttons, so drive the art's own OuterStroke
 	-- and write NOTHING else. Overwriting colours here wrecks their gradient/stroke styling.
 	local function st(b: ImageButton?, active: boolean)
-		if not b then
-			return
-		end
-		local stroke = b:FindFirstChild("OuterStroke")
-		if stroke and stroke:IsA("UIStroke") then
-			stroke.Enabled = active
-		end
+		setActiveStroke(b, active)
 	end
 	st(S.tabKarts, not abilities)
 	st(S.tabAbilities, abilities)
@@ -421,7 +492,108 @@ function GarageRefresh.updateStageButtons()
 	end
 end
 
+-- INFO PANEL SWAP -----------------------------------------------------------
+-- Stepping kart→kart or ability→ability rewrote every label in place, so the panel changed identity
+-- with no motion at all — the one moment the garage most needed to feel like a swap. The paint below
+-- still happens synchronously (so no state can desync); this replays an entrance over the FRESH
+-- content right after, which reads as the new item arriving.
+local lastFocusKey: string? = nil
+local lastFocusOrdinal = 0
+
+-- Called as the garage opens. Both of these persist across visits, so without a reset the first
+-- refresh of a NEW visit compares against whatever was focused when we last closed and reports a
+-- swap: a content cascade fired on top of the panels still flying in, and a UI cue landed on top of
+-- the open sound. Clearing the key makes that first paint read as a first paint.
+function GarageRefresh.resetSwapMemory()
+	lastFocusKey = nil
+	lastFocusOrdinal = 0
+end
+
+local function focusKey(): string
+	if S.mode == "abilities" then
+		local id = S.currentAbility() or "?"
+		-- The skins strip swaps the panel's subject without changing the ability, so it keys in too.
+		return if S.subMode == "abilitySkins" then `askin:{id}:{AbilitySkins.shownSkinOf(id, true)}` else `ability:{id}`
+	end
+	local desc = S.currentKart()
+	local kart = if desc then desc.Id else "?"
+	if S.subMode == "paint" then
+		return `paint:{kart}:{S.selectedSkin}`
+	elseif S.subMode == "skins" then
+		return `skin:{kart}:{S.selectedModelSkin}`
+	end
+	return `kart:{kart}`
+end
+
+-- The panel's content, in the order it should cascade in. InfoHolder has no layout, so these are
+-- absolutely positioned and safe to slide; BG is deliberately absent — it is the panel's backdrop and
+-- should hold still while its contents change, or the whole card looks like it is sliding off.
+local SWAP_ORDER = { "Name[Shadow]", "Rarity[Shadow]", "Desc[Shadow]" }
+
+-- `dir` is the travel direction (+1 next / -1 previous), so content flies in from the side you came
+-- from. `strong` is the karts <-> abilities tab change: a bigger, slower cascade, because that swaps
+-- the whole subject of the panel rather than stepping within one list.
+-- `silent` is set for a KART swap: the podium is already thudding for that one (GarageNav.show),
+-- and layering a UI blip on top of it just muddies the landing.
+local function playFocusSwap(dir: number, strong: boolean, silent: boolean)
+	local info = S.infoHolder
+	if not silent then
+		if strong then GarageAudio.tab() else GarageAudio.tick() end
+	end
+	local push = if strong then 54 else 30
+	local gap = if strong then 0.05 else 0.035
+	if info then
+		-- Scale-only re-seat, NOT riseIn: riseIn fades the whole subtree, and the cascade below fades
+		-- these same children from its own loop — two RenderStepped writers on one transparency, with
+		-- the panel fade winning often enough to wash the stagger out entirely. The card holds still and
+		-- solid; the contents carry the swap.
+		UIAnim.punch(info, if strong then 0.95 else 0.98)
+		for i, name in SWAP_ORDER do
+			local node = info:FindFirstChild(name)
+			if node and node:IsA("GuiObject") then
+				UIAnim.slideIn(node, Vector2.new(-dir * push, 0), { delay = gap * (i - 1) })
+			end
+		end
+	end
+	-- The icon carries the identity, so it spins in rather than just appearing.
+	if S.iconLabel then
+		S.iconLabel.Rotation = if strong then -40 else -22
+		UIAnim.springTo(S.iconLabel, { Rotation = 0 }, { 0.45, 4 })
+		UIAnim.punch(S.iconLabel, if strong then 1.4 else 1.25)
+	end
+	-- Rim-flash the CARD in the new item's accent colour. Deliberately not the icon: the icon already
+	-- carries an authored UIStroke (cardGlow) and Roblox honours only the first UIStroke on an object,
+	-- so flash's own stroke would be silently ignored there.
+	if info and S.cardGlow then
+		UIAnim.flash(info, S.cardGlow.Color)
+	end
+	if S.card.levelBadge then
+		UIAnim.punch(S.card.levelBadge, 1.12)
+	end
+end
+
+-- Where the focus sits in whichever list is showing — the sign of its change is the direction the new
+-- content should fly in from. Falls back to the selected tile so paint/skin strips get a direction too.
+local function focusOrdinal(): number
+	if S.mode == "abilities" and S.subMode ~= "abilitySkins" then
+		return S.abilityIndex or 0
+	elseif S.mode ~= "abilities" and S.subMode ~= "paint" and S.subMode ~= "skins" then
+		return S.index or 0
+	end
+	return GarageRefresh.selectedTileIndex() or 0
+end
+
 function GarageRefresh.refresh()
+	local key = focusKey()
+	local ord = focusOrdinal()
+	local swapped = lastFocusKey ~= nil and lastFocusKey ~= key
+	-- A mode/sub-mode change (the bit before the first colon) is the "tab switch" case; stepping within
+	-- one list keeps the same prefix and gets the lighter cascade.
+	local strong = swapped and string.match(lastFocusKey or "", "^[^:]+") ~= string.match(key, "^[^:]+")
+	local isKart = string.match(key, "^[^:]+") == "kart"
+	local dir = if ord == lastFocusOrdinal then 1 else (if ord > lastFocusOrdinal then 1 else -1)
+	lastFocusKey = key
+	lastFocusOrdinal = ord
 	resetCtaSlots() -- ability skins halve the left CTA slot; every other mode wants it whole again
 	if S.mode == "abilities" then
 		refreshAbility()
@@ -444,6 +616,9 @@ function GarageRefresh.refresh()
 	GarageRefresh.updateStageButtons()
 	GarageRefresh.styleTiles()
 	scrollToSelected()
+	if swapped then
+		playFocusSwap(dir, strong, isKart)
+	end
 end
 
 return GarageRefresh

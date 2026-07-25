@@ -27,6 +27,7 @@ local MatchService = Import("MatchService")
 local QueueDisplay = Import("QueueDisplay")
 local MatchManager = Import("MatchManager")
 local ZoneService = Import("ZoneService")
+local Analytics = Import("Analytics")
 local MatchmakingConfig = require(Config.MatchmakingConfig)
 
 local POLL_INTERVAL = 0.25
@@ -176,6 +177,19 @@ local function isFull(station: QueueLayout.Station): boolean
 	return true
 end
 
+local function stationPlayers(station: QueueLayout.Station): { Player }
+	local players: { Player } = {}
+	for _, team in rt(station.name).occupants do
+		for _, uid in team do
+			local p = Players:GetPlayerByUserId(uid)
+			if p then
+				table.insert(players, p)
+			end
+		end
+	end
+	return players
+end
+
 local function buildTeleportData(station: QueueLayout.Station)
 	local r = rt(station.name)
 	-- One pad = one team, in pad order.
@@ -191,11 +205,21 @@ local function buildTeleportData(station: QueueLayout.Station)
 		end
 	end
 
+	-- Per-user, not one id for the party: the Match funnel starts on the pad in THIS place and
+	-- finishes on the match server, and a shared id would merge every party member's run into one.
+	-- String keys: TeleportData is JSON-serialised across the teleport, which would turn a numeric
+	-- key into a string anyway.
+	local funnelSessions: { [string]: string } = {}
+	for _, p in stationPlayers(station) do
+		funnelSessions[tostring(p.UserId)] = Analytics.sessionId(p, "Match") or Analytics.beginSession(p, "Match")
+	end
+
 	return {
 		mode = station.mode,
 		teamSize = station.teamSize,
 		expectedUserIds = expected,
 		teams = teams,
+		funnelSessions = funnelSessions,
 	}
 end
 
@@ -206,16 +230,11 @@ local function launch(station: QueueLayout.Station)
 	end
 	r.launching = true
 
-	local players: { Player } = {}
-	for _, team in r.occupants do
-		for _, uid in team do
-			local p = Players:GetPlayerByUserId(uid)
-			if p then
-				table.insert(players, p)
-			end
-		end
-	end
+	local players: { Player } = stationPlayers(station)
 	local data = buildTeleportData(station)
+	for _, p in players do
+		Analytics.funnel(p, "Match", "TeleportIssued", { teamSize = station.teamSize })
+	end
 
 	-- Run the match IN-LOBBY (MatchManager arenas, no teleport) when there's no match place configured
 	-- OR in Studio (which can't reserve a server). The short delay lets the party mount their karts +
@@ -230,6 +249,10 @@ local function launch(station: QueueLayout.Station)
 			warnedInLobbyFallback = true
 			warn(string.format("[LobbyQueueService] running matches IN-LOBBY (no teleport): %s. Set MatchmakingConfig.MatchPlaceId to teleport to a reserved server.",
 				if RunService:IsStudio() then "Studio can't reserve servers" else "MatchmakingConfig.MatchPlaceId is 0/unset"))
+		end
+		-- No teleport on this path, so nothing else will report the arrival.
+		for _, p in players do
+			Analytics.funnel(p, "Match", "MatchArrived", { teamSize = station.teamSize })
 		end
 		MatchManager:Begin({ players = players, teams = data.teams })
 		task.delay(2, function()
@@ -302,6 +325,9 @@ local function tick()
 		if full and not r.launching then
 			if not r.deadline then
 				r.deadline = os.clock() + COUNTDOWN_SECONDS
+				for _, p in stationPlayers(station) do
+					Analytics.funnel(p, "Match", "QueueFull", { teamSize = station.teamSize })
+				end
 			elseif os.clock() >= r.deadline then
 				launch(station)
 			end

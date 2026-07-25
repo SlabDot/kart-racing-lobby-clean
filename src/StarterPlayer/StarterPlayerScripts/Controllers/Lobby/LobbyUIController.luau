@@ -26,6 +26,7 @@ local InteractionController = require(Controllers.InteractionController)
 local UIAnim = require(Controllers:WaitForChild("Shared"):WaitForChild("UIAnim"))
 local MenuManager = require(Controllers:WaitForChild("Shared"):WaitForChild("MenuManager"))
 local UI = require(Controllers:WaitForChild("Shared"):WaitForChild("UI"))
+local Telemetry = require(Controllers:WaitForChild("Shared"):WaitForChild("Telemetry"))
 
 local LobbyUIController = {}
 
@@ -173,6 +174,7 @@ local function paintShop()
 		if item then
 			local affordable = coins() >= listing.cost
 			makePack(item.name, `{listing.cost} ⚡`, item.rarity, function()
+				Telemetry.step("Purchase", "ItemViewed", { itemId = listing.itemId })
 				if affordable then
 					Network:FireServer("ShopBuyRequest", listing.itemId)
 				end
@@ -275,6 +277,7 @@ local function registerShopMenu()
 		modal = true,
 		setOpen = function(on)
 			if on then
+				Telemetry.step("Purchase", "ShopOpened")
 				-- Rebuild BEFORE riseIn, not after: riseIn snapshots the tree to fade it in, so tiles
 				-- created afterwards miss the fade and snap in at full opacity over a fading panel.
 				repaintShop()

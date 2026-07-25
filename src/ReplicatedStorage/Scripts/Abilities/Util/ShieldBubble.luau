@@ -33,8 +33,150 @@ local GROW_FROM = 0.5
 local REVEAL_TIME = 0.3
 local FADE_TIME = 0.28
 
+-- Shaped skins whose crystals telescope out after the membrane forms (see driveEmerge).
+local EMERGE_TIME = 0.4
+local EMERGE_STAGGER = 0.35
+
 local SHIMMER_INTERVAL = 0.16
 local SHIMMER_COUNT = 5
+
+-- COLOUR SKINS -------------------------------------------------------------------------------------
+-- The shell is one authored model shared by every skin, so a colour skin recolours the per-cast
+-- CLONE in place rather than shipping a duplicate model -- the SlimeThrow_Tomato route. lookFor()
+-- stands the tint DOWN the moment a skin authors its own Skins/<id>/VFX/Bubble, because that art is
+-- meant to win outright (the same way rigTint switches off once real art exists).
+export type BubbleLook = {
+	Tile: Color3, -- hexagon colour
+	Material: Enum.Material?, -- tile material; Neon reads as hotter, denser energy
+	Particle: Color3?, -- emitter / beam / spark colour (defaults to Tile)
+	Rest: number?, -- resting hexagon transparency (defaults to BASE_TRANSPARENCY)
+}
+
+local LOOKS: { [string]: BubbleLook } = {
+	Shield_Crimson = {
+		Tile = Color3.fromRGB(255, 58, 48),
+		Material = Enum.Material.Neon,
+		Rest = 0.55, -- a hotter dome sits a touch more solid than the cool glass default
+	},
+}
+
+local function lookFor(skinId: string?): BubbleLook?
+	if not skinId then
+		return nil
+	end
+	local look = LOOKS[skinId]
+	if not look then
+		return nil
+	end
+	if Assets.has("Shield", "Skins/" .. skinId .. "/VFX/Bubble") then
+		return nil -- the skin authored its own shell; let that art speak for itself
+	end
+	return look
+end
+
+local function applyLook(model: Model, hexes: { BasePart }, look: BubbleLook?)
+	if not look then
+		return
+	end
+	for _, p in hexes do
+		p.Color = look.Tile
+		if look.Material then
+			p.Material = look.Material
+		end
+	end
+	Assets.recolourVFX(model, { look.Particle or look.Tile })
+end
+
+local function restTransparency(look: BubbleLook?): number
+	return if look and look.Rest then look.Rest else BASE_TRANSPARENCY
+end
+
+-- IDLE ANIMATION ----------------------------------------------------------------------------------
+-- A shaped skin can carry number attributes to bring its shell alive: SpinSpeed (deg/sec turntable),
+-- PulseAmp/PulseSpeed (a breathing scale), WobbleAmp/WobbleSpeed (a soft nod), BobAmp/BobSpeed (a
+-- vertical hover), FloatAmp/FloatSpeed (per-`Orbiter` drift along the shell's up axis). All optional;
+-- a shell with none behaves exactly as the welded default. A welded shell can't move, so any of these
+-- makes the shell skip the weld and ride a per-frame pivot for its whole life.
+type Anim = { spin: number?, pAmp: number, pSpd: number, wAmp: number, wSpd: number, bAmp: number, bSpd: number, fAmp: number, fSpd: number }
+
+local function readAnim(model: Instance): Anim
+	local function num(name: string): number?
+		local v = model:GetAttribute(name)
+		return if typeof(v) == "number" then v else nil
+	end
+	local spin = num("SpinSpeed")
+	return {
+		spin = if spin and spin ~= 0 then math.rad(spin) else nil,
+		pAmp = num("PulseAmp") or 0,
+		pSpd = num("PulseSpeed") or 0,
+		wAmp = num("WobbleAmp") or 0,
+		wSpd = num("WobbleSpeed") or 0,
+		bAmp = num("BobAmp") or 0,
+		bSpd = num("BobSpeed") or 0,
+		fAmp = num("FloatAmp") or 0,
+		fSpd = num("FloatSpeed") or 0,
+	}
+end
+
+local function animated(a: Anim): boolean
+	return a.spin ~= nil or a.pAmp > 0 or a.wAmp > 0 or a.bAmp > 0 or a.fAmp > 0
+end
+
+-- Extra rotation for elapsed time `el`: turntable spin + a two-axis wobble that never repeats cleanly.
+local function animRot(a: Anim, el: number): CFrame
+	local cf = CFrame.identity
+	if a.spin then
+		cf = cf * CFrame.Angles(0, a.spin * el, 0)
+	end
+	if a.wAmp > 0 then
+		cf = cf * CFrame.Angles(math.sin(el * a.wSpd) * a.wAmp, 0, math.cos(el * a.wSpd * 0.7) * a.wAmp * 0.6)
+	end
+	return cf
+end
+
+-- An animated shell tracks the kart's POSITION only. Inheriting its rotation made the ring flick and
+-- jiggle every time the kart turned or hit a ramp; held level it reads as its own object orbiting the
+-- kart. A still shell keeps the kart's full CFrame -- it welds and rides the bodywork.
+local function ringBase(cf: CFrame, isAnim: boolean): CFrame
+	return if isAnim then CFrame.new(cf.Position) else cf
+end
+
+-- World-vertical hover offset (studs) for elapsed `el`, scaled to the fitted shell.
+local function animBob(a: Anim, el: number, scale: number): number
+	return if a.bAmp > 0 then math.sin(el * a.bSpd) * a.bAmp * scale else 0
+end
+
+-- Rest pose of each `Orbiter` sub-model in the UNSCALED shell's own space -- capture before any
+-- ScaleTo or the offsets come back pre-scaled. Empty for most skins.
+type Orbiter = { model: Model, rest: CFrame }
+
+local function orbitersOf(model: Model): { Orbiter }
+	local out: { Orbiter } = {}
+	local toLocal = model:GetPivot():Inverse()
+	for _, d in model:GetDescendants() do
+		if d:IsA("Model") and d.Name == "Orbiter" then
+			local m = d :: Model
+			table.insert(out, { model = m, rest = toLocal * m:GetPivot() })
+		end
+	end
+	return out
+end
+
+-- Each orbiter keeps its authored angle to the kart and only drifts along the shell's up axis: a
+-- panel held in formation reads as a shield, the same panel rotating on its own axis reads as debris.
+-- Positioned absolutely off `base` every frame so repeated ScaleTo can't accumulate drift into it.
+local function floatOrbiters(model: Model, orbiters: { Orbiter }, a: Anim, el: number, base: CFrame)
+	if a.fAmp <= 0 then
+		return
+	end
+	-- GetScale, not the caller's fit factor: the rest poses were captured unscaled, so they have to
+	-- ride whatever ScaleTo has actually been applied this frame.
+	local scale = model:GetScale()
+	for i, o in orbiters do
+		local rise = math.sin(el * a.fSpd + i * 2.1) * a.fAmp
+		o.model:PivotTo(base * CFrame.new((o.rest.Position + Vector3.yAxis * rise) * scale) * o.rest.Rotation)
+	end
+end
 
 -- Fire every emitter once, honouring its authored @EmitCount. The model carries its own
 -- raise/break VFX, so Shield needs no separate burst asset.
@@ -214,10 +356,24 @@ function ShieldBubble.spawn(ownerId: number, kart: Model, body: BasePart, skinId
 	local prevEnd = activeByOwner[ownerId]
 	if prevEnd then prevEnd() end
 
+	-- endShell only fades the previous shell out (Debris destroys it a beat later), so on a spammed
+	-- re-cast it is still parented under the kart when fitScale runs -- and each cast would then size
+	-- itself off the last one's inflated bounding box, growing without bound. Clear any leftover shell
+	-- outright first, the same guard preview()/showpiece() use.
+	for _, d in kart:GetDescendants() do
+		if d:IsA("Model") and d.Name == "Bubble" then
+			d:Destroy()
+		end
+	end
+
 	-- Centre on the kart's visual middle, not the body part's origin.
 	local scale = ShieldBubble.fitScale(kart, innerRadius(shell.Position, hexes))
 	local localCentre = body.CFrame:Inverse() * (kart:GetBoundingBox()).Position
 	local ordered = sweepOrder(hexes, shell.Position, -body.CFrame.RightVector)
+
+	local look = lookFor(skinId)
+	applyLook(model, hexes, look)
+	local restT = restTransparency(look)
 
 	for _, p in hexes do
 		p.Transparency = 1
@@ -231,6 +387,11 @@ function ShieldBubble.spawn(ownerId: number, kart: Model, body: BasePart, skinId
 	local bindName = "ShieldBubbleGrow_" .. nextRigId
 	local startT = os.clock()
 	local grown = false
+
+	-- An animated skin (spin / pulse / wobble) can't be welded rigid, so it keeps the follow-bind
+	-- alive for its whole life and rides a per-frame pivot instead of welding. Opt-in per skin.
+	local anim = readAnim(model)
+	local isAnim = animated(anim)
 
 	local function weldToBody()
 		if grown then return end
@@ -250,25 +411,70 @@ function ShieldBubble.spawn(ownerId: number, kart: Model, body: BasePart, skinId
 		w.Parent = shell
 	end
 
+	-- Crystals telescope out of the membrane once it has formed: each is its own sub-model pivoted at
+	-- its base, so scaling it from ~0 grows it OUTWARD from the shell instead of from its middle.
+	local emergers: { Model } = {}
+	for _, d in model:GetDescendants() do
+		if d:IsA("Model") and d.Name == "Crystal" then
+			local c = d :: Model
+			table.insert(emergers, c)
+			c:ScaleTo(0.02)
+		end
+	end
+	local orbiters = orbitersOf(model)
+	local grownClock = 0
+
+	local function driveEmerge(el2: number)
+		local n = math.max(#emergers, 1)
+		for i, c in emergers do
+			local delay = (i - 1) / n * EMERGE_STAGGER
+			local raw = math.clamp((el2 - delay) / EMERGE_TIME, 0, 1)
+			local e = TweenService:GetValue(raw, Enum.EasingStyle.Back, Enum.EasingDirection.Out)
+			local breathe = if raw >= 1 and anim.pAmp > 0 then 1 + math.sin(el2 * anim.pSpd + i) * anim.pAmp else 1
+			c:ScaleTo(math.max(0.02, e * breathe))
+		end
+	end
+
 	RunService:BindToRenderStep(bindName, Enum.RenderPriority.Camera.Value + 5, function()
 		if not model.Parent or not body.Parent then
 			RunService:UnbindFromRenderStep(bindName)
 			return
 		end
-		local t = (os.clock() - startT) / GROW_TIME
+		local el = os.clock() - startT
+		local rot = if isAnim then animRot(anim, el) else CFrame.identity
+		local t = el / GROW_TIME
 		if t >= 1 then
-			weldToBody()
+			if isAnim then
+				if not grown then
+					grown = true
+					grownClock = os.clock()
+					model:ScaleTo(scale)
+				end
+				driveEmerge(os.clock() - grownClock)
+				local base = ringBase(body.CFrame * CFrame.new(localCentre), true)
+				local pivot = (base + Vector3.new(0, animBob(anim, el, scale), 0)) * rot
+				model:PivotTo(pivot)
+				floatOrbiters(model, orbiters, anim, el, pivot)
+			else
+				weldToBody()
+			end
 			return
 		end
-		-- Back-ease overshoot so it snaps out rather than inflating linearly.
+		-- Membrane grow: back-ease overshoot so it snaps out rather than inflating linearly. Crystals
+		-- stay retracted (driveEmerge starts only once the membrane is up) so they read as bursting out.
 		local e = TweenService:GetValue(t, Enum.EasingStyle.Back, Enum.EasingDirection.Out)
 		model:ScaleTo(scale * (GROW_FROM + (1 - GROW_FROM) * e))
-		model:PivotTo(body.CFrame * CFrame.new(localCentre))
+		local pivot = ringBase(body.CFrame * CFrame.new(localCentre), isAnim) * rot
+		model:PivotTo(pivot)
+		floatOrbiters(model, orbiters, anim, el, pivot)
+		for _, c in emergers do
+			c:ScaleTo(0.02)
+		end
 	end)
 
 	setEffectsEnabled(model, true)
 	burstEmitters(model)
-	sweepTo(ordered, REVEAL_TIME, BASE_TRANSPARENCY)
+	sweepTo(ordered, REVEAL_TIME, restT)
 
 	local ended = false
 	local function endShell()
@@ -284,6 +490,15 @@ function ShieldBubble.spawn(ownerId: number, kart: Model, body: BasePart, skinId
 		burstEmitters(model)
 		setEffectsEnabled(model, false)
 		sweepTo(ordered, FADE_TIME, 1, true)
+		-- sweepTo only fades the reveal tiles; a shaped skin's shards hang off them and would pop out
+		-- when Debris strikes. Fade every part so the whole shell dissolves together.
+		if isAnim then
+			for _, d in model:GetDescendants() do
+				if d:IsA("BasePart") then
+					TweenService:Create(d, TweenInfo.new(FADE_TIME), { Transparency = 1 }):Play()
+				end
+			end
+		end
 		Debris:AddItem(model, FADE_TIME + maxEmitterLifetime(model) + 0.2)
 	end
 
@@ -313,6 +528,10 @@ function ShieldBubble.preview(kart: Model, duration: number, skinId: string?): M
 	local scale = ShieldBubble.fitScale(kart, innerRadius(shell.Position, hexes))
 	local ordered = sweepOrder(hexes, shell.Position, -bbCF.RightVector)
 
+	local look = lookFor(skinId)
+	applyLook(model, hexes, look)
+
+	local orbiters = orbitersOf(model)
 	for _, p in hexes do
 		p.Transparency = 1
 	end
@@ -322,11 +541,32 @@ function ShieldBubble.preview(kart: Model, duration: number, skinId: string?): M
 
 	setEffectsEnabled(model, true)
 	burstEmitters(model)
-	sweepTo(ordered, REVEAL_TIME, BASE_TRANSPARENCY)
+	sweepTo(ordered, REVEAL_TIME, restTransparency(look))
 
 	local ended = false
 	local fadeAt = math.max(GROW_TIME, duration - FADE_TIME)
 	local startT = os.clock()
+
+	local anim = readAnim(model)
+	local isAnim = animated(anim)
+	local emergers: { Model } = {}
+	for _, d in model:GetDescendants() do
+		if d:IsA("Model") and d.Name == "Crystal" then
+			local c = d :: Model
+			table.insert(emergers, c)
+			c:ScaleTo(0.02)
+		end
+	end
+	local function driveEmerge(el2: number)
+		local n = math.max(#emergers, 1)
+		for i, c in emergers do
+			local delay = (i - 1) / n * EMERGE_STAGGER
+			local raw = math.clamp((el2 - delay) / EMERGE_TIME, 0, 1)
+			local e = TweenService:GetValue(raw, Enum.EasingStyle.Back, Enum.EasingDirection.Out)
+			local breathe = if raw >= 1 and anim.pAmp > 0 then 1 + math.sin(el2 * anim.pSpd + i) * anim.pAmp else 1
+			c:ScaleTo(math.max(0.02, e * breathe))
+		end
+	end
 
 	task.spawn(function()
 		while model.Parent do
@@ -337,16 +577,29 @@ function ShieldBubble.preview(kart: Model, duration: number, skinId: string?): M
 			if el < GROW_TIME then
 				local e = TweenService:GetValue(el / GROW_TIME, Enum.EasingStyle.Back, Enum.EasingDirection.Out)
 				model:ScaleTo(scale * (GROW_FROM + (1 - GROW_FROM) * e))
+				for _, c in emergers do
+					c:ScaleTo(0.02)
+				end
 			elseif el >= fadeAt then
 				-- Implode as the tiles peel off, so it reads as collapsing rather than blinking out.
 				local f = (el - fadeAt) / math.max(duration - fadeAt, 1e-3)
 				model:ScaleTo(scale * (1 - 0.25 * f))
+				for _, c in emergers do
+					c:ScaleTo(math.max(0.02, 1 - f))
+				end
 				if not ended then
 					ended = true
 					burstEmitters(model)
 					setEffectsEnabled(model, false)
 					sweepTo(ordered, FADE_TIME, 1, true)
 				end
+			else
+				driveEmerge(el - GROW_TIME)
+			end
+			if isAnim then
+				local pivot = (ringBase(bbCF, true) + Vector3.new(0, animBob(anim, el, scale), 0)) * animRot(anim, el)
+				model:PivotTo(pivot)
+				floatOrbiters(model, orbiters, anim, el, pivot)
 			end
 			RunService.Heartbeat:Wait()
 		end
@@ -380,12 +633,46 @@ function ShieldBubble.showpiece(kart: Model, skinId: string?): Model?
 		return nil
 	end
 	local bbCF = kart:GetBoundingBox()
+	local orbiters = orbitersOf(model)
 	model:ScaleTo(ShieldBubble.fitScale(kart, innerRadius(shell.Position, hexes)))
 	model:PivotTo(bbCF)
+	applyLook(model, hexes, lookFor(skinId))
 	for _, p in hexes do
 		p.Transparency = SHOWPIECE_TRANSPARENCY
 	end
 	model.Parent = kart
+
+	-- Inert by default (see above), but an animated skin turntables + breathes even at rest -- a shaped
+	-- shell reads as jewellery you want to see turning while you browse. Crystals sit fully out (no
+	-- emerge beat here -- this one is a static display). Ends itself when the caller clears the model.
+	local anim = readAnim(model)
+	if animated(anim) then
+		local scale = ShieldBubble.fitScale(kart, innerRadius(shell.Position, hexes))
+		local emergers: { Model } = {}
+		for _, d in model:GetDescendants() do
+			if d:IsA("Model") and d.Name == "Crystal" then
+				table.insert(emergers, d :: Model)
+			end
+		end
+		local startT = os.clock()
+		local conn: RBXScriptConnection
+		conn = RunService.RenderStepped:Connect(function()
+			if not model.Parent then
+				conn:Disconnect()
+				return
+			end
+			local el = os.clock() - startT
+			if anim.pAmp > 0 then
+				for i, c in emergers do
+					c:ScaleTo(1 + math.sin(el * anim.pSpd + i) * anim.pAmp)
+				end
+			end
+			local pivot = (ringBase(bbCF, true) + Vector3.new(0, animBob(anim, el, scale), 0)) * animRot(anim, el)
+			model:PivotTo(pivot)
+			floatOrbiters(model, orbiters, anim, el, pivot)
+		end)
+	end
+
 	return model
 end
 

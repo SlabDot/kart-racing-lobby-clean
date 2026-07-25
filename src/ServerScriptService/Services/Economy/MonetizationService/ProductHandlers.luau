@@ -24,15 +24,22 @@ type ReceiptInfo = {
 
 local Import = require(script:FindFirstAncestor("Services").Import)
 local DataService = Import("DataService")
+local Analytics = Import("Analytics")
 local ShopConfig = require(ReplicatedStorage.Config.ShopConfig)
+local AnalyticsConfig = require(ReplicatedStorage.Config.AnalyticsConfig)
+
+local function grantCoins(player: Player, amount: number, sku: string)
+	DataService:Increment(player, "Coins", amount)
+	Analytics.earnedVolts(player, amount, AnalyticsConfig.Transaction.ProductPurchase, sku)
+end
 
 local handlers: { [string]: (player: Player, receipt: ReceiptInfo) -> () } = {
 	["100 Coins"] = function(player: Player, receipt: ReceiptInfo)
-		DataService:Increment(player, "Coins", 100)
+		grantCoins(player, 100, "100 Coins")
 	end,
 
 	["Gift: 100 Coins"] = function(player: Player, receipt: ReceiptInfo)
-		DataService:Increment(player, "Coins", 100)
+		grantCoins(player, 100, "100 Coins")
 	end,
 }
 
@@ -42,7 +49,7 @@ local handlers: { [string]: (player: Player, receipt: ReceiptInfo) -> () } = {
 for _, pack in ShopConfig.VoltPacks do
 	local amount = pack.amount
 	local function award(player: Player, _receipt: ReceiptInfo)
-		DataService:Increment(player, "Coins", amount)
+		grantCoins(player, amount, pack.product)
 	end
 	handlers[pack.product] = award
 	handlers["Gift: " .. pack.product] = award

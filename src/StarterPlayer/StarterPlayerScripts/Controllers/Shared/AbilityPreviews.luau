@@ -19,6 +19,7 @@ local Assets = require(ReplicatedStorage.Scripts.Abilities.Util.Assets)
 local Mockups = require(ReplicatedStorage.Scripts.Abilities.Util.Mockups)
 
 local CollectionService = game:GetService("CollectionService")
+local RunService = game:GetService("RunService")
 
 -- Tag every spawned model/VFX (shared tag with PreviewKit) so the next preview wipes it instantly.
 local function perish(inst: Instance, after: number)
@@ -54,7 +55,9 @@ end
 -- fire its one-shot EmitCount ones, then disable + Debris-clean. World-space spawns (parentTo ==
 -- workspace) collect under Workspace.AbilityPreviewFX/<id>; auras parented to the kart stay on it so
 -- they ride the turntable. Returns true if it placed.
-local function emitClone(clone: Instance, cf: CFrame, parentTo: Instance, life: number, scale: number?, id: string?): boolean
+-- Returns the placed holder (nil if the clone wasn't placeable), so a caller that owns the lifetime
+-- can hand it back to clearShowpiece. Callers that only care whether it played still just test truth.
+local function emitClone(clone: Instance, cf: CFrame, parentTo: Instance, life: number?, scale: number?, id: string?): Instance?
 	local label = clone.Name
 	if parentTo == workspace then
 		parentTo = k.fxParent(id)
@@ -203,16 +206,21 @@ local function emitClone(clone: Instance, cf: CFrame, parentTo: Instance, life: 
 			end
 		end
 	end
-	task.delay(life, function()
-		for _, d in emitters do
-			d.Enabled = false
-		end
-		for _, d in renderables do
-			(d :: any).Enabled = false
-		end
-	end)
-	perish(holder, life + maxLife + 0.4)
-	return true
+	-- A nil `life` means the CALLER owns the lifetime — a showpiece, cleared by its own tag rather than
+	-- by a timer. Leave the emitters running and schedule nothing, or the resting piece would quietly
+	-- switch itself off while still on the podium.
+	if life then
+		task.delay(life, function()
+			for _, d in emitters do
+				d.Enabled = false
+			end
+			for _, d in renderables do
+				(d :: any).Enabled = false
+			end
+		end)
+		perish(holder, life + maxLife + 0.4)
+	end
+	return holder
 end
 
 -- Play this ability's authored AbilityAssets VFX PROPERLY (the reason previews read like the real
@@ -293,7 +301,7 @@ local function playVFXAt(id: string, worldCF: CFrame, onlyName: string, life: nu
 		if tint then
 			Assets.recolourVFX(inst, tint)
 		end
-		return emitClone(inst, worldCF, workspace, life or 1.5, scale, id)
+		return emitClone(inst, worldCF, workspace, life or 1.5, scale, id) ~= nil
 	end
 	-- Fall back to the folder's whole contents when the named child isn't there, exactly as playVFX
 	-- does. A SKIN names its art for itself (BlackHole's Tornado ships "Tornado", not "BlackHole"), so
@@ -314,40 +322,189 @@ end
 -- Mount a SPECIFIC authored VFX onto named kart attachments (e.g. nitro flames on PipeLeft +
 -- PipeRight, exactly like the in-game NitroFlames controller). Parented to the kart so it rides the
 -- spin; emits for `life`.
-local function mountVFX(id: string, kart: Model, vfxName: string, mounts, life: number?, aimRear: boolean?, tint): boolean
-	local list = if type(mounts) == "table" then mounts else { mounts }
-	local body = kart:FindFirstChild("Body", true)
-	local played = false
-	for _, mountName in list do
-		local att = kart:FindFirstChild(mountName, true)
-		if att and att:IsA("Attachment") then
-			local mountCF = att.WorldCFrame
-			-- The exhaust-pipe attachments face the kart's SIDE and the flame emitters fire out their
-			-- +Z (EmissionDirection = Back), so mounted raw the flames shoot sideways. Re-aim so +Z
-			-- points out the kart REAR (kart forward = -Body.RightVector, so rear = +RightVector),
-			-- keeping world-up so the upward sparks still rise.
-			if aimRear and body and body:IsA("BasePart") then
-				local pos = att.WorldPosition
-				mountCF = CFrame.lookAt(pos, pos - (body :: BasePart).CFrame.RightVector)
+-- Trim a cloned pack down to what a RESTING piece should actually run. Two rules, in order:
+--
+--  1. `Idle = true` on any group inside the effect means the artist has NAMED the idle: only emitters
+--     under such a group survive, everything else is dropped. Set it on the core of a big effect
+--     (BlackHole's Center) to rest as a hint of itself rather than the whole cast. Same
+--     art-declares-its-own-choreography idea as Sustain / PlayAt / Grounded / PreviewScale.
+--
+--  2. With no flag, keep the CONTINUOUS emitters and let the one-shot EmitCount ones fire once as the
+--     piece appears. Bursts are impact and shockwave art — they belong to a cast, not an idle.
+--
+-- Sustain is therefore forced only when a pack is ENTIRELY one-shot (NitroBoost, Jump), which would
+-- otherwise be dead a fraction of a second after appearing. A pack with continuous emitters of its
+-- own is left alone, so it idles on those instead of firehosing every burst forever.
+local function trimForIdle(clone: Instance)
+	local function isBurst(d: ParticleEmitter): boolean
+		local n = d:GetAttribute("EmitCount")
+		return typeof(n) == "number" and n > 0
+	end
+	local function underIdleGroup(d: Instance): boolean
+		local cur: Instance? = d
+		while cur do
+			if cur:GetAttribute("Idle") == true then
+				return true
 			end
-			local clone = Assets.get(id, "VFX/" .. vfxName, skinOf(kart, id))
-			-- A skin may be a COLOUR over the shared pack rather than its own art (NitroBoost).
-			if clone and tint then
-				Assets.recolourVFX(clone, tint)
+			if cur == clone then
+				return false
 			end
-			if clone then
-				-- The mount part is just an emitter container (e.g. DefaultNitro ships Transparency=0, a
-				-- visible box); hide it so only the flames/particles show.
-				if clone:IsA("BasePart") then
-					(clone :: BasePart).Transparency = 1
-				end
-				if emitClone(clone, mountCF, kart, life or 2.2, nil, id) then
-					played = true
-				end
+			cur = cur.Parent
+		end
+		return false
+	end
+
+	local flagged = clone:GetAttribute("Idle") == true
+	if not flagged then
+		for _, d in clone:GetDescendants() do
+			if d:GetAttribute("Idle") == true then
+				flagged = true
+				break
 			end
 		end
 	end
+
+	-- Rule 1: an `Idle` flag anywhere means the artist has named the idle — everything outside it goes.
+	local keep: { ParticleEmitter } = {}
+	for _, d in clone:GetDescendants() do
+		if d.Parent and d:IsA("ParticleEmitter") then
+			if flagged and not underIdleGroup(d) then
+				d:Destroy()
+			else
+				table.insert(keep, d)
+			end
+		end
+	end
+
+	-- Rule 2: cap the survivors, continuous first. `IdleMax` lets a big pack say how much of itself is
+	-- an idle — BlackHole is 79 emitters of cast-time spectacle and wants to rest as a hint of that.
+	local max = clone:GetAttribute("IdleMax")
+	if typeof(max) == "number" and #keep > max then
+		table.sort(keep, function(a, b)
+			return (not isBurst(a)) and isBurst(b) -- continuous ahead of one-shot
+		end)
+		for i = math.floor(max) + 1, #keep do
+			keep[i]:Destroy()
+		end
+		for i = #keep, math.floor(max) + 1, -1 do
+			table.remove(keep, i)
+		end
+	end
+
+	-- Sustain only when NOTHING left runs on its own: an all-burst pack (NitroBoost, Jump, Tornado)
+	-- would otherwise be dead a fraction of a second after appearing. A pack with continuous emitters
+	-- idles on those instead, and its bursts fire once as the piece arrives — which is what they are for.
+	local hasContinuous = false
+	for _, d in keep do
+		if not isBurst(d) then
+			hasContinuous = true
+			break
+		end
+	end
+	if not hasContinuous then
+		clone:SetAttribute("Sustain", true)
+	end
+end
+
+-- One mount resolved: its world CFrame plus a prepared clone of the VFX, or nil if the kart has no
+-- such attachment / the art is missing. Shared by mountVFX and mountPiece, which differ only in how
+-- long the result lives and what it hangs off.
+local function prepareMount(id: string, kart: Model, vfxName: string, mountName: string, aimRear: boolean?, tint): (Instance?, CFrame?)
+	local att = kart:FindFirstChild(mountName, true)
+	if not (att and att:IsA("Attachment")) then
+		return nil, nil
+	end
+	local body = kart:FindFirstChild("Body", true)
+	local mountCF = (att :: Attachment).WorldCFrame
+	-- The exhaust-pipe attachments face the kart's SIDE and the flame emitters fire out their
+	-- +Z (EmissionDirection = Back), so mounted raw the flames shoot sideways. Re-aim so +Z
+	-- points out the kart REAR (kart forward = -Body.RightVector, so rear = +RightVector),
+	-- keeping world-up so the upward sparks still rise.
+	if aimRear and body and body:IsA("BasePart") then
+		local pos = (att :: Attachment).WorldPosition
+		mountCF = CFrame.lookAt(pos, pos - (body :: BasePart).CFrame.RightVector)
+	end
+	local clone = Assets.get(id, "VFX/" .. vfxName, skinOf(kart, id))
+	if not clone then
+		return nil, nil
+	end
+	-- A skin may be a COLOUR over the shared pack rather than its own art (NitroBoost).
+	if tint then
+		Assets.recolourVFX(clone, tint)
+	end
+	-- The mount part is just an emitter container (e.g. DefaultNitro ships Transparency=0, a
+	-- visible box); hide it so only the flames/particles show.
+	if clone:IsA("BasePart") then
+		(clone :: BasePart).Transparency = 1
+	end
+	return clone, mountCF
+end
+
+local function mountVFX(id: string, kart: Model, vfxName: string, mounts, life: number?, aimRear: boolean?, tint): boolean
+	local list = if type(mounts) == "table" then mounts else { mounts }
+	local played = false
+	for _, mountName in list do
+		local clone, mountCF = prepareMount(id, kart, vfxName, mountName, aimRear, tint)
+		if clone and mountCF and emitClone(clone, mountCF, kart, life or 2.2, nil, id) then
+			played = true
+		end
+	end
 	return played
+end
+
+-- SHOWPIECE variant of mountVFX: the same mounts, but emitting indefinitely and gathered under one
+-- returned Folder so AbilityPreviews.clearShowpiece owns the lifetime. `scale` shrinks the emitters,
+-- which is what turns a full-power effect into a resting idle (NitroBoost's turbo -> a pilot flame).
+local function mountPiece(id: string, kart: Model, vfxName: string, mounts, aimRear: boolean?, tint, scale: number?): Instance?
+	local list = if type(mounts) == "table" then mounts else { mounts }
+	local holder = Instance.new("Folder")
+	holder.Name = id .. "Showpiece"
+	holder.Parent = kart -- under the kart, so the mounts ride the turntable like every other piece
+	local any = false
+	for _, mountName in list do
+		local clone, mountCF = prepareMount(id, kart, vfxName, mountName, aimRear, tint)
+		if clone then
+			trimForIdle(clone)
+		end
+		if clone and mountCF and emitClone(clone, mountCF, holder, nil, scale, id) then
+			any = true
+		end
+	end
+	if not any then
+		holder:Destroy()
+		return nil
+	end
+	return holder
+end
+
+-- Showpiece VFX at a kart-relative ANCHOR (anchorCF's above/rear/behind/front/ground/center) rather
+-- than a named mount attachment. Parented under the kart so it rides the turntable — playVFX's
+-- directional spawns go to the world FX folder on a PREVIEW lifetime, which a resting piece can't use.
+local function anchorPiece(id: string, kart: Model, vfxName: string, anchorName: string?, scale: number?, tint): Instance?
+	local folder = Assets.getFolder(id, "VFX", skinOf(kart, id))
+	if not folder then
+		return nil
+	end
+	-- Fall back to the folder's first child when the named one is absent, exactly as playVFXAt does:
+	-- a SKIN names its art for itself (BlackHole's Tornado ships "Tornado", not "BlackHole"), so
+	-- matching the base ability's child name is not something a skin can be required to do.
+	local child = folder:FindFirstChild(vfxName) or folder:GetChildren()[1]
+	if not child then
+		return nil
+	end
+	local holder = Instance.new("Folder")
+	holder.Name = id .. "Showpiece"
+	holder.Parent = kart
+	local clone = child:Clone()
+	if tint then
+		Assets.recolourVFX(clone, tint)
+	end
+	trimForIdle(clone)
+	if emitClone(clone, anchorCF(kart, anchorName), holder, nil, scale, id) then
+		return holder
+	end
+	holder:Destroy()
+	return nil
 end
 
 local function scrubModel(m: Instance)
@@ -419,9 +576,19 @@ local function mountModel(id: string, kart: Model, assetPath: string, mountName:
 		end
 		return nil
 	end
+	-- A skin whose art was posed per kart in Studio carries its own mount: `SkinMount_<SkinId>` IS the
+	-- pivot and its `MountScale` the size, with no orient or offset applied on top. Same lookup the
+	-- race rig uses (MagnetRig.skinMountFor), so the podium shows what you'll actually drive rather
+	-- than the base prop on the base mount.
+	local skinId = skinOf(kart, id)
+	local skinMount = skinId and kart:FindFirstChild("SkinMount_" .. skinId, true)
+	if skinMount and not skinMount:IsA("Attachment") then
+		skinMount = nil
+	end
 	local att = mountName and kart:FindFirstChild(mountName, true)
 	local body = kart:FindFirstChild("Body", true)
-	local cf = (att and att:IsA("Attachment") and att.WorldCFrame)
+	local cf = (skinMount and (skinMount :: Attachment).WorldCFrame)
+		or (att and att:IsA("Attachment") and att.WorldCFrame)
 		or (body and (body :: BasePart).CFrame * CFrame.new(0, 1.6, 0))
 		or kart:GetPivot()
 	-- A prop that hangs from a tie ATTACHMENT (the paraglider's BalloonTie) mounts the way BalloonRig
@@ -432,12 +599,12 @@ local function mountModel(id: string, kart: Model, assetPath: string, mountName:
 	local tie = m:FindFirstChild("BalloonTie", true)
 		or m:FindFirstChild("TieDown", true)
 		or m:FindFirstChild("Tie", true)
-	if tie and not tie:IsA("Attachment") then
-		tie = nil
+	if (tie and not tie:IsA("Attachment")) or skinMount then
+		tie = nil -- a skin mount is already the finished pose; hanging it off a tie would re-rotate it
 	end
 	-- Tie-hung and plain-mounted are EXCLUSIVE: both apply a pitch, so running the two would rotate
 	-- the prop twice.
-	if not tie then
+	if not tie and not skinMount then
 		-- The MODEL's own attributes beat the caller's hardcoded `orient`. Previews pass the default
 		-- asset's correction inline (the magnet's pitch 90 / yaw 180), which is wrong for a skin whose
 		-- art is authored on other axes — and without this every Preview would need a skin special-case
@@ -473,6 +640,10 @@ local function mountModel(id: string, kart: Model, assetPath: string, mountName:
 			- dir * back
 	end
 	scrubModel(m)
+	local mountScale = skinMount and (skinMount :: Attachment):GetAttribute("MountScale")
+	if typeof(mountScale) == "number" and mountScale > 0 then
+		m:ScaleTo(mountScale) -- before the pivot: ScaleTo scales about it
+	end
 	if m.PrimaryPart then
 		-- Back-solve the pivot so the TIE lands on `cf` (nil tie = pivot-first, as before).
 		m:PivotTo(if tie then cf * (m:GetPivot():Inverse() * tie.WorldCFrame):Inverse() else cf)
@@ -659,7 +830,10 @@ end
 --   kit.sound(name?, vol?)                -- play an authored sound (or the first one)
 -- PreviewKit's session plumbing takes no kart, so it must not be swept into the kart-bound copy below
 -- (kit.after(2, fn) would arrive as PreviewKit.after(kart, 2, fn)). kit.after is re-exposed by hand.
-local NOT_KART_BOUND = { session = true, track = true, after = true, endSession = true }
+local NOT_KART_BOUND = {
+	session = true, track = true, after = true, endSession = true,
+	driverActionStop = true, idle = true, tease = true,
+}
 
 local function buildKit(id: string, kart: Model, ctx)
 	local kit = {}
@@ -674,6 +848,36 @@ local function buildKit(id: string, kart: Model, ctx)
 	-- preview started while it waited, rather than running against a kart that has moved on.
 	kit.after = function(t, fn)
 		k.after(t, fn)
+	end
+	-- Takes a token rather than the kart, so it can't ride the kart-binding sweep above.
+	kit.driverActionStop = function(token)
+		k.driverActionStop(token)
+	end
+	-- A resting SHOWPIECE's idle motion: `fn(elapsed) -> CFrame` drives the kart every frame on the
+	-- showroom's idle channel, which is separate from the preview's so the two never cancel each
+	-- other. Bound to `inst` — the piece build() returns — so clearShowpiece destroying it both ends
+	-- the loop and snaps the kart back, with nothing for the ability to remember to tear down.
+	-- No-op outside the garage (nothing supplies the channel), which is what keeps it inert in a race.
+	-- Pure envelope shared by the self-transform idles; takes a time, not the kart.
+	kit.tease = function(t, period, inSec, holdSec, outSec)
+		return k.tease(t, period, inSec, holdSec, outSec)
+	end
+	kit.idle = function(inst: Instance, fn: (number) -> CFrame)
+		local setIdle = ctx.setIdle
+		if not (setIdle and inst) then
+			return
+		end
+		local t0 = os.clock()
+		local conn: RBXScriptConnection
+		conn = RunService.RenderStepped:Connect(function()
+			if not inst.Parent then
+				conn:Disconnect()
+				setIdle(nil)
+				return
+			end
+			local ok, cf = pcall(fn, os.clock() - t0)
+			setIdle(if ok and typeof(cf) == "CFrame" then cf else nil)
+		end)
 	end
 	-- choreography (kart motion) — bound to the garage's spin offset
 	kit.hop = function(h, d)
@@ -720,6 +924,15 @@ local function buildKit(id: string, kart: Model, ctx)
 	kit.mount = function(vfxName, mounts, life, aimRear, tint)
 		return mountVFX(id, kart, vfxName, mounts, life, aimRear, tint)
 	end
+	-- Showpiece form of kit.mount: emits indefinitely, returns the holder for ShowPiece.build to hand
+	-- back. `scale` shrinks it to a resting idle.
+	kit.mountPiece = function(vfxName, mounts, aimRear, tint, scale)
+		return mountPiece(id, kart, vfxName, mounts, aimRear, tint, scale)
+	end
+	-- Same, but at a kart-relative anchor instead of a named mount attachment.
+	kit.anchorPiece = function(vfxName, anchorName, scale, tint)
+		return anchorPiece(id, kart, vfxName, anchorName, scale, tint)
+	end
 	-- mount an authored model on a kart attachment (orient = {yaw,pitch,roll,fwd} fixes its facing)
 	kit.mountModel = function(assetPath, mountName, life, orient)
 		return mountModel(id, kart, assetPath, mountName, life, orient)
@@ -765,7 +978,9 @@ local function buildKit(id: string, kart: Model, ctx)
 	--
 	-- Exempt: `perish` (destroying a leftover is always correct) and the pure queries, which callers
 	-- index into — returning nil from those turns a dead closure into an error instead of a no-op.
-	local UNGATED = { perish = true, anchor = true, camDir = true }
+	-- driverActionStop joins them: like perish, releasing something is always correct, and a showpiece's
+	-- watcher fires long after the session that built it (that's the point of a resting piece).
+	local UNGATED = { perish = true, anchor = true, camDir = true, driverActionStop = true }
 	local session = k.session()
 	for name, fn in pairs(kit) do
 		if type(fn) == "function" and not UNGATED[name] then
@@ -1006,11 +1221,36 @@ local CAMERA: { [string]: (any, any?) -> () } = {
 			end)
 		end -- each blast
 	end,
-	TNTDrop = function(cam)
+	TNTDrop = function(cam, spec)
+		-- Two beats in ONE shot. Beat 1 creeps in on the bomb while the driver holds it up (the clip's
+		-- hold window opens ~1.24s in) with a touch of telephoto — that beat is the whole reason to
+		-- open this preview when you're checking a SKIN, and the old entry framed none of it. Beat 2
+		-- falls back and looks down as the bomb is lobbed behind the kart, giving the fuse and the
+		-- blast room. The boom jolt rides along at the end rather than being its own cam.shake, which
+		-- would cancel this via the camera token (same trap as BlackHole/DiveStomp).
 		local cfg = (AbilityConfigs.get("TNTDrop") or {}).Config
-		local boom = if cfg then cfg.LaunchDelay + cfg.TossSeconds + cfg.FuseSeconds else 5.55
-		task.delay(boom, function()
-			cam.shake(3, 0.6)
+		local launch = (cfg and cfg.LaunchDelay) or 3.2
+		local boom = launch + ((cfg and cfg.TossSeconds) or 0.35) + ((cfg and cfg.FuseSeconds) or 2.0)
+		local dur = (spec and spec.dur) or (boom + 0.75)
+		local OUT = 0.5
+		local function smooth(x: number): number
+			x = math.clamp(x, 0, 1)
+			return x * x * (3 - 2 * x)
+		end
+		cam.anim(dur, function(_, el)
+			-- Hand-off starts on the release swing (0.35s before the bomb actually leaves the hand), so
+			-- the camera is already travelling when it does instead of lurching after it.
+			local handoff = smooth((el - launch + 0.35) / 0.5)
+			local close = smooth(el / 0.55) * (1 - handoff)
+			local wide = handoff * smooth(if el > dur - OUT then (dur - el) / OUT else 1)
+			local jolt = if el >= boom and el < boom + 0.6
+				then math.sin(el * 60) * 2.2 * (1 - (el - boom) / 0.6)
+				else 0
+			-- camera-local: -Z pushes in, +Z pulls back; +X pitch looks UP (at the raised bomb),
+			-- -X looks DOWN (at the crate once it's on the ground).
+			return CFrame.new(jolt, 0.8 * close + 6 * wide, -4.5 * close + 14 * wide)
+				* CFrame.Angles(math.rad(6) * close - math.rad(9) * wide + math.rad(jolt), 0, 0),
+				-6 * close
 		end)
 	end,
 	CloneCar = function(cam)
@@ -1107,6 +1347,11 @@ local CAMERA: { [string]: (any, any?) -> () } = {
 			-- camera-local: -Y sinks the camera, +Z pulls back, +X pitch looks up at the ball.
 			return CFrame.new(0, -2.5 * t, 6 * t) * CFrame.Angles(math.rad(17) * t, 0, 0), 0
 		end)
+	end,
+	Magnetizer = function(cam)
+		-- Ease in on the magnet bolted to the nose and hold through the pulses, then out — a slow
+		-- creep rather than a static frame so the field reads as alive.
+		cam.push(3, 0.5, 2.2)
 	end,
 	BalloonBoost = function(cam)
 		-- Frame the kart AND the balloons floating ~8 studs above it: rise + pull back + look up.
@@ -1216,6 +1461,7 @@ local HOLD_FACING: { [string]: any } = {
 -- default — the clean-view has to cover the whole thing.
 local PREVIEW_DUR: { [string]: number } = {
 	DiscoFever = 6, -- the ball drop + a few bars of the boogie
+	Magnetizer = 3.6, -- the magnet stays welded + pulses the whole clip (keep == Magnetizer.Preview LIFE)
 }
 
 -- Roughly how long an ability's preview effect plays — the cinematic clean-view holds for this long
@@ -1270,7 +1516,9 @@ function AbilityPreviews.clearShowpiece()
 end
 
 -- Place `id`'s resting prop on `kart`. Returns true if this ability actually has one.
-function AbilityPreviews.showpiece(id: string, kart: Model?): boolean
+-- `ctx` carries only the channels a RESTING piece may drive — today just `setIdle`. Deliberately not
+-- the preview's setOffset/cam/aim: a resting piece frames nothing and owns no lens.
+function AbilityPreviews.showpiece(id: string, kart: Model?, ctx: any?): boolean
 	AbilityPreviews.clearShowpiece()
 	if not kart then
 		return false
@@ -1286,7 +1534,12 @@ function AbilityPreviews.showpiece(id: string, kart: Model?): boolean
 		-- The ability builds its own, for a piece a static mount can't express — DiscoFever's ball
 		-- hovers clear of the kart and spins. It must return an Instance and must NOT schedule its
 		-- own destruction: clearShowpiece owns the lifetime.
-		local ok, built = pcall(piece.build, kart, buildKit(id, kart, {}))
+		local ok, built = pcall(piece.build, kart, buildKit(id, kart, ctx or {}))
+		-- Loudly: a build that throws used to be indistinguishable from an ability with no piece at
+		-- all, so a broken showpiece just silently stopped appearing.
+		if not ok then
+			warn(`[AbilityPreviews] '{id}' ShowPiece.build errored: {built}`)
+		end
 		prop = if ok and typeof(built) == "Instance" then built else nil
 	elseif type(piece.asset) == "string" then
 		local ok, m = pcall(mountModel, id, kart, piece.asset, piece.mount, nil, piece.orient)

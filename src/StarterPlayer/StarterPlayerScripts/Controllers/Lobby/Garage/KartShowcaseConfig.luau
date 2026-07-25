@@ -16,6 +16,30 @@ Config.SHAPE_COLOR = {
 }
 Config.SHAPE_LABEL = { self = "SELF", trap = "TRAP", aoe = "AREA", nearest = "TARGET" }
 
+-- Bottom-rail tile art + emphasis.
+--
+-- SIZE/POS are in the units the authored art uses: fractions of the tile's PLATE (Slot/BG), which is
+-- only 0.2644 of the tile's height — hence the >1 Y values. Set from code rather than left in the
+-- place file so the size is version-controlled and tunable without a Studio edit.
+-- Measured at 1080p: tile 346x247px, plate 65px tall, and the icon uses ScaleType.Fit, so the art
+-- renders at min(frameW, frameH) — frameH is the binding constraint and WIDTH changes do nothing.
+-- The ceiling is the layout, not this number: the name plate's text occupies 0.679..0.813 of the tile,
+-- so art much taller than this starts covering the kart's name. To go meaningfully bigger the RAIL
+-- itself (BottomHolder, 0.24 of screen height) has to grow — everything then scales with it.
+Config.TileIcon = {
+	SIZE = UDim2.new(1.0, 0, 2.7231, 0), -- ~0.72 of tile height
+	POS = UDim2.new(0.5, 0, -0.8188, 0), -- centre at 0.385 of tile height -> spans 0.025..0.745
+
+	-- Selection emphasis, as multipliers of the size above. No breathing loop: the selected tile holds
+	-- a STATIC scale and the motion lives in its halo sweep instead (see GarageTiles), so nothing on
+	-- screen throbs while you read it.
+	REST = 1.00,
+	DIM = 0.88, -- unselected tiles sit back, so the pick reads by contrast
+	PUNCH = 1.15,
+	HOVER_SEL = 1.15,
+	HOVER = 1.08,
+}
+
 Config.CAM_TWEEN = TweenInfo.new(0.75, Enum.EasingStyle.Quint, Enum.EasingDirection.Out)
 Config.UI_TWEEN = TweenInfo.new(0.32, Enum.EasingStyle.Quint, Enum.EasingDirection.Out)
 Config.SPIN_SPEED = 0.5
@@ -50,10 +74,16 @@ Config.CAM_FIT_MAX = 1.45
 -- Reveal: on open each podium's Upper Part (+ its kart) starts RISE_DROP studs down and rises to
 -- rest over RISE_TIME with a small overshoot + settling spin, staggered around the ring for a cascade.
 Config.RISE_DROP = -12
-Config.RISE_TIME = 0.55
-Config.SWITCH_RISE_TIME = 1.5 -- pop when switching karts (the open cascade keeps RISE_TIME)
+Config.RISE_TIME = 0.6
+-- Switching karts re-fires the reveal, so this plays on EVERY press of the arrows: at 1.5s it was
+-- longer than the gap between presses and the garage felt like it was wading. Keep it short.
+Config.SWITCH_RISE_TIME = 0.7
 Config.RISE_STAGGER = 0.05 -- per-podium delay (ring order) for the cascade; 0 = all together
-Config.REVEAL_SPIN = 40 -- degrees the platform+kart spin as they settle
+Config.REVEAL_SPIN = 55 -- degrees the kart spins as it settles (the disc turns a fraction of this)
+-- The reveal's three channels are deliberately not in step; see GarageShowroom.step.
+Config.RISE_KART_LAG = 0.05 -- seconds the kart trails the disc, so the disc reads as lifting it
+Config.RISE_SPIN_STRETCH = 1.6 -- spin runs this much longer than the lift: follow-through after landing
+Config.RISE_DISC_SPIN_SHARE = 0.45 -- fraction of the kart's spin the platform turns
 
 -- Drag-to-rotate: studs of cursor travel -> one full turn.
 Config.DRAG_TURN_PER_PX = math.rad(0.6)

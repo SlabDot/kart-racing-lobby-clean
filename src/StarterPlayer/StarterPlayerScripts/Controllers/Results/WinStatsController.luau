@@ -27,6 +27,8 @@ local Enums = require(Shared.Enums)
 
 local SharedUI = script.Parent.Parent:WaitForChild("Shared")
 local UI = require(SharedUI:WaitForChild("UI"))
+local UIAnim = require(script.Parent.Parent:WaitForChild("Shared"):WaitForChild("UIAnim"))
+local UiSound = require(script.Parent.Parent:WaitForChild("Shared"):WaitForChild("UiSound"))
 
 local WinStatsController = {}
 
@@ -245,6 +247,92 @@ local function fillPanel(panelRoot: Frame?, entry: any)
 	setStat(4, "VOLTS", `+{tonumber(entry.coins) or 0}`)
 end
 
+-- REVEAL ---------------------------------------------------------------------
+-- The screen used to appear whole, in one frame, in silence. It is the payoff for a whole race, so
+-- it is dealt out instead: panels arrive worst-place first so the run builds to the winner, each
+-- panel's stat rows fade in behind it, and the VOLTS reward counts up rather than being printed.
+local PANEL_GAP = 0.16 -- between panels
+local ROW_GAP = 0.07 -- between a panel's stat rows
+local VOLTS_COUNT_TIME = 0.7
+local revealToken = 0
+
+-- Stat rows sit under a UIListLayout, so they FADE in -- scaling or moving one would reflow the row
+-- above it. The panels themselves are absolutely placed in WinStats, so those are free to travel.
+local function revealPanel(panel: Frame, delay: number, token: number)
+	UIAnim.fadeTree(panel, 1, 0)
+	task.delay(delay, function()
+		if token ~= revealToken or not panel.Parent then
+			return
+		end
+		UIAnim.fadeTree(panel, 0, 0.16)
+		UIAnim.slideIn(panel, Vector2.new(0, 46), { skipFade = true })
+		UiSound.play(UiSound.TICK, 0.3, 1.15)
+		local content = panel:FindFirstChild("Stats")
+		content = content and content:FindFirstChild("Main")
+		content = content and content:FindFirstChild("Content")
+		if not content then
+			return
+		end
+		local i = 0
+		for _, row in content:GetChildren() do
+			if row:IsA("Frame") then
+				i += 1
+				local r, at = row, ROW_GAP * (i - 1)
+				UIAnim.fadeTree(r, 1, 0)
+				task.delay(at, function()
+					if token == revealToken and r.Parent then
+						UIAnim.fadeTree(r, 0, 0.14)
+					end
+				end)
+			end
+		end
+	end)
+end
+
+-- Count the reward up. It is the one number on this screen the player actually earned, and printing
+-- it instantly wastes it. Written straight (not sprung): the label is text, not a numeric property.
+local function countVolts(panel: Frame, total: number, delay: number, token: number)
+	local content = panel:FindFirstChild("Stats")
+	content = content and content:FindFirstChild("Main")
+	content = content and content:FindFirstChild("Content")
+	if not (content and total > 0) then
+		return
+	end
+	local row
+	for _, c in content:GetChildren() do
+		if c:IsA("Frame") and c.LayoutOrder == 4 then
+			row = c
+		end
+	end
+	if not row then
+		return
+	end
+	local main = pathTo(row, "Assists", "Title")
+	local shadow = pathTo(row, "Assists", "Shadow")
+	task.delay(delay, function()
+		if token ~= revealToken or not row.Parent then
+			return
+		end
+		local t0 = os.clock()
+		while os.clock() - t0 < VOLTS_COUNT_TIME do
+			if token ~= revealToken then
+				return
+			end
+			local a = (os.clock() - t0) / VOLTS_COUNT_TIME
+			local shown = math.floor(total * a * a * (3 - 2 * a)) -- smoothstep, so it eases to the total
+			setText(main, `+{shown}`)
+			setText(shadow, `+{shown}`)
+			task.wait()
+		end
+		setText(main, `+{total}`)
+		setText(shadow, `+{total}`)
+		if row.Parent then
+			UIAnim.punch(row, 1.18)
+			UiSound.play(UiSound.REWARD, 0.5)
+		end
+	end)
+end
+
 local function clearPanels()
 	for _, p in extraPanels do
 		if p and p.Parent then
@@ -283,11 +371,19 @@ local function layoutPanels(n: number, ranked: { any })
 		table.insert(extraPanels, clone)
 		table.insert(frames, clone)
 	end
+	local token = revealToken
 	for k = 1, n do
 		local f = frames[k]
 		f.Visible = true
 		f.Position = UDim2.new(xs[k] or 0.5, 0, bottomHome.Y.Scale, bottomHome.Y.Offset)
-		fillPanel(f, ranked[ranks[k] or k])
+		local rank = ranks[k] or k
+		local entry = ranked[rank]
+		fillPanel(f, entry)
+		-- Ordered by RANK, not by slot: last place lands first and the winner last, so the reveal
+		-- builds instead of arriving left-to-right regardless of who won.
+		local at = PANEL_GAP * (n - rank)
+		revealPanel(f, at, token)
+		countVolts(f, tonumber(entry and entry.coins) or 0, at + 0.24, token)
 	end
 end
 
@@ -368,6 +464,7 @@ local function suppressOldPanel()
 end
 
 local function hide()
+	revealToken += 1 -- retire any in-flight reveal so it can't animate a screen that is gone
 	if screen then
 		screen.Visible = false
 	end
@@ -385,6 +482,9 @@ local function onScoreboard(results: any)
 	clearViewport()
 	clearPanels()
 
+	-- Any reveal still running from a previous scoreboard is retired here; without this a re-sent
+	-- Scoreboard would leave two count-ups fighting over the same VOLTS label.
+	revealToken += 1
 	local mine = findMine(results)
 	if isFFA(results) then
 		local ranked = sortedByPosition(results)
@@ -406,8 +506,13 @@ local function onScoreboard(results: any)
 		buildViewport(members)
 		setTitle(mine.won == true)
 		fillPanel(bottomFrame, mine)
+		if bottomFrame then
+			revealPanel(bottomFrame, 0, revealToken)
+			countVolts(bottomFrame, tonumber(mine.coins) or 0, 0.24, revealToken)
+		end
 	end
 	screen.Visible = true
+	UiSound.play(UiSound.OPEN, 0.45)
 end
 
 local function onRoundPhase(payload: any)

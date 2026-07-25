@@ -40,12 +40,27 @@ local function findShine(frame: GuiObject): UIStroke?
 	return nil
 end
 
+-- The button's face: the authored art these controls put the fill on (Gas/Base/Main/Main). Tinting it
+-- is what gives a HELD button a sustained state — scale and shine both read as "pressed just now",
+-- which is wrong for a control like drift that you hold down for seconds at a time.
+local function findFace(frame: GuiObject): ImageLabel?
+	for _, d in frame:GetDescendants() do
+		if d:IsA("ImageLabel") and d.Name == "Main" then
+			return d
+		end
+	end
+	return nil
+end
+
 -- opts.pressScale: depressed scale (default 0.92). Buttons with no named shine layer animate scale only.
-function PressFx.attach(frame: GuiObject, opts: { pressScale: number? }?): { down: () -> (), up: () -> () }
+-- opts.holdTint: colour the button's face takes WHILE HELD, restoring its authored tint on release.
+function PressFx.attach(frame: GuiObject, opts: { pressScale: number?, holdTint: Color3? }?): { down: () -> (), up: () -> () }
 	opts = opts or {}
 	local pressScale = opts.pressScale or 0.92
 	local scale = ensureScale(frame)
 	local shine = findShine(frame)
+	local face = if opts.holdTint then findFace(frame) else nil
+	local faceRest = if face then face.ImageColor3 else nil
 	-- The authored rims are ScaledSize: Thickness is a FRACTION of the button, not pixels (~0.04 = a
 	-- hairline). So the lit state flips the stroke to FixedSize, sets a real pixel thickness, and the
 	-- release restores the exact authored mode + value. Thickness is snapped (not sprung): a px value left
@@ -55,6 +70,9 @@ function PressFx.attach(frame: GuiObject, opts: { pressScale: number? }?): { dow
 
 	local function down()
 		spr.target(scale, SNAP[1], SNAP[2], { Scale = pressScale })
+		if face and opts.holdTint then
+			spr.target(face, 1, 12, { ImageColor3 = opts.holdTint })
+		end
 		if shine then
 			-- Real pixels now (FixedSize): a thin rim that scales with the rendered button, phone→tablet.
 			local px = math.clamp(frame.AbsoluteSize.Y * 0.03, 1.5, 3)
@@ -65,6 +83,9 @@ function PressFx.attach(frame: GuiObject, opts: { pressScale: number? }?): { dow
 
 	local function up()
 		spr.target(scale, SNAP[1], SNAP[2], { Scale = 1 })
+		if face and faceRest then
+			spr.target(face, 1, 12, { ImageColor3 = faceRest })
+		end
 		if shine then
 			shine.StrokeSizingMode = restMode
 			shine.Thickness = restThick

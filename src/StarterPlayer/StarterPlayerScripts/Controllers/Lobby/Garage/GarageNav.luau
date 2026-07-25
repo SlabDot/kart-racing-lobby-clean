@@ -6,16 +6,20 @@
 	ABILITIES sub-modes).
 ]]
 
+local Controllers = script:FindFirstAncestor("Controllers")
+local UIAnim = require(Controllers:WaitForChild("Shared"):WaitForChild("UIAnim"))
 local Cfg = require(script.Parent:WaitForChild("KartShowcaseConfig"))
 local Data = require(script.Parent:WaitForChild("GarageData"))
 local AbilitySkins = require(script.Parent:WaitForChild("GarageAbilitySkins"))
 local GarageActions = require(script.Parent:WaitForChild("GarageActions"))
+local GarageAudio = require(script.Parent:WaitForChild("GarageAudio"))
 local GarageFocus = require(script.Parent:WaitForChild("GarageFocus"))
 local GarageHud = require(script.Parent:WaitForChild("GarageHud"))
 local GarageRefresh = require(script.Parent:WaitForChild("GarageRefresh"))
 local GarageShowroom = require(script.Parent:WaitForChild("GarageShowroom"))
 local GarageTiles = require(script.Parent:WaitForChild("GarageTiles"))
 local S = require(script.Parent:WaitForChild("GarageState"))
+local Telemetry = require(Controllers:WaitForChild("Shared"):WaitForChild("Telemetry"))
 
 local GarageNav = {}
 
@@ -28,6 +32,7 @@ function GarageNav.show(i: number, rise: boolean?)
 	S.index = S.wrap(i)
 	local pad = GarageFocus.pad()
 	if pad then
+		Telemetry.step("Garage", "KartSelected", { kartId = S.currentKart().Id })
 		S.selectedSkin = Data.equippedSkinOf(S.currentKart().Id)
 		S.selectedModelSkin = Data.equippedModelSkinOf(S.currentKart().Id)
 		pad.camCF = GarageFocus.padCamCF(pad, S.card.stage == "customise") -- frame at the active stage's distance
@@ -37,6 +42,7 @@ function GarageNav.show(i: number, rise: boolean?)
 	GarageFocus.moveCamera()
 	if rise and pad then
 		GarageShowroom.triggerRise(pad, Cfg.SWITCH_RISE_TIME)
+		GarageAudio.kartReveal(S.currentKart() and S.currentKart().Rarity)
 	end
 	GarageRefresh.refresh()
 end
@@ -75,6 +81,8 @@ local function clearChooser()
 	if not S.kartScroll then
 		return
 	end
+	-- No per-tile animation handles to stop here any more: the tile sweeps run off ONE shared loop in
+	-- GarageTiles that reads this very table, so table.clear below retires them by itself.
 	for _, c in S.kartScroll:GetChildren() do
 		if c:IsA("GuiObject") then
 			c:Destroy()
@@ -116,6 +124,18 @@ function GarageNav.rebuildChooser()
 		GarageTiles.buildKartTiles()
 	end
 	GarageRefresh.styleTiles()
+	-- Deal the new rail in left-to-right. Scaled on each tile's inner Slot, never the layout child, or
+	-- the stagger would shove the row around as it played.
+	local slots: { GuiObject } = {}
+	for i = 1, #S.kartTiles do
+		local t = S.kartTiles[i]
+		if t and t.slot then
+			table.insert(slots, t.slot)
+		end
+	end
+	if #slots > 0 then
+		UIAnim.staggerIn(slots, 0.03)
+	end
 end
 
 -- Prev/Next step to the neighbouring SELECTABLE tile (skips locked paints/skins) and activates it.

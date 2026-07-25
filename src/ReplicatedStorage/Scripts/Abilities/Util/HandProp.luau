@@ -45,7 +45,11 @@ end
 -- auto-releases after `duration`. `whichHand` defaults to LEFT — the in-race throw overlay uses the
 -- free (left) arm while the right stays on the wheel; the garage rig's clip reads on the other arm,
 -- so previews pass "Right".
-function HandProp.hold(character: Model, prop: PVInstance, duration: number, offset: CFrame?, whichHand: Hand?): () -> ()
+--
+-- A nil `duration` holds until the prop is destroyed, for a garage showpiece whose lifetime is owned
+-- by AbilityPreviews.clearShowpiece rather than a timer. The follow loop already releases on a
+-- destroyed prop, so this only skips arming the timer.
+function HandProp.hold(character: Model, prop: PVInstance, duration: number?, offset: CFrame?, whichHand: Hand?): () -> ()
 	local grip, hand = gripGetter(character, whichHand or "Left", offset)
 	if not (grip and hand) then
 		prop:Destroy()
@@ -87,8 +91,42 @@ function HandProp.hold(character: Model, prop: PVInstance, duration: number, off
 		end
 		prop:PivotTo(grip())
 	end)
-	task.delay(duration, release)
+	if duration then
+		task.delay(duration, release)
+	end
 	return release
+end
+
+-- The garage counterpart to `windup`, shared by every hold-then-throw ability's ShowPiece: park
+-- `prop` in the podium rig's hand with the arm overlay held at its "prop up" pose, so selecting the
+-- ability shows what you get without playing the throw. Returns the prop, which is what
+-- ShowPiece.build must hand back — AbilityPreviews.clearShowpiece then owns its lifetime, and the
+-- watcher stops the overlay when that destroys it. Nil if the rig has no grip to hold it.
+--
+-- `kit` is the preview kit (driver / driverActionHold / driverActionStop); passed in rather than
+-- required because PreviewKit is a client controller and abilities must not reach into those.
+function HandProp.showpiece(kit: any, prop: PVInstance, action: string): PVInstance?
+	local rig = kit.driver()
+	if not rig then
+		prop:Destroy()
+		return nil
+	end
+	HandProp.hold(rig, prop, nil, nil, "Right")
+	if not prop.Parent then
+		return nil -- no grip on this rig; hold() already cleaned the prop up
+	end
+	local token = kit.driverActionHold(action)
+	if token then
+		local conn: RBXScriptConnection
+		conn = RunService.RenderStepped:Connect(function()
+			if prop.Parent then
+				return
+			end
+			conn:Disconnect()
+			kit.driverActionStop(token)
+		end)
+	end
+	return prop
 end
 
 -- The full in-race windup, shared by every hold-then-throw ability: caster-guarded arm overlay

@@ -29,14 +29,16 @@ local Enums = require(Shared:WaitForChild("Enums"))
 local KartConfigs = require(Shared:WaitForChild("Kart"):WaitForChild("Config"):WaitForChild("KartConfigs"))
 local Config = ReplicatedStorage:WaitForChild("Config")
 local KartSkinConfig = require(Config:WaitForChild("KartSkinConfig"))
-local AbilitySkinConfig = require(Config:WaitForChild("AbilitySkinConfig"))
 local AbilityConfigs = require(Shared:WaitForChild("Abilities"))
 local AbilitySlotConfig = require(Shared:WaitForChild("Abilities"):WaitForChild("Util"):WaitForChild("AbilitySlotConfig"))
 
 local GridSelector = require(script.Parent:WaitForChild("GridSelector"))
+local UI = require(script.Parent.Parent:WaitForChild("Shared"):WaitForChild("UI"))
+local UiSound = require(script.Parent.Parent:WaitForChild("Shared"):WaitForChild("UiSound"))
 local BootGate = require(script.Parent.Parent:WaitForChild("Shared"):WaitForChild("BootGate"))
 local DataController = require(script.Parent.Parent:WaitForChild("DataController"))
 local Keybinds = require(script.Parent.Parent:WaitForChild("Shared"):WaitForChild("Keybinds"))
+local AbilityIcon = require(script.Parent.Parent:WaitForChild("Shared"):WaitForChild("AbilityIcon"))
 
 local SelectionController = {}
 
@@ -49,6 +51,10 @@ local FIRST_ABILITY_TAB = 2
 local isOpen = false
 local endsAt: number? = nil
 local activeTab = 1 -- 1 = KART, 2..(1+SLOT_COUNT) = ability slots
+local URGENT_AT = 5 -- seconds left when the clock turns red and starts ticking
+local LOCKIN_HOLD = 1.4 -- beat between the last pick and telling the server we're ready
+local VOTE_HANDOFF_WAIT = 3 -- ceiling on waiting for the map vote to clear before we draw over it
+local lockedIn = false -- the whole loadout is set; stops the lock-in celebration repeating
 local selectedKart: string? = nil
 local slotAbilities: { string } = {} -- local mirror of EquippedAbilities, length SLOT_COUNT
 
@@ -63,24 +69,7 @@ local function fireEquip(remoteName: string, ...)
 	end
 end
 
--- ── icon resolution ───────────────────────────────────────────────────────────
--- An equipped ability skin's Icon is the art the player actually plays with, so it wins over the
--- base ability's Image (AbilitySkinConfig: a nil Icon means "inherit the parent ability's").
-local function abilityImage(abilityId: string?): string?
-	if type(abilityId) ~= "string" or abilityId == "" then
-		return nil
-	end
-	local equipped = DataController:Get("EquippedAbilitySkins")
-	local skinId = if type(equipped) == "table" then equipped[abilityId] else nil
-	if type(skinId) == "string" and skinId ~= "" then
-		local skin = AbilitySkinConfig.skinById(abilityId, skinId)
-		if skin and type(skin.Icon) == "string" and skin.Icon ~= "" then
-			return skin.Icon
-		end
-	end
-	local cfg = AbilityConfigs.get(abilityId)
-	return cfg and cfg.Image
-end
+local abilityImage = AbilityIcon.image
 
 -- ── tab rendering ────────────────────────────────────────────────────────────
 -- One ability slot's roster. Abilities already chosen in ANOTHER slot are hidden, so the
@@ -187,6 +176,7 @@ local function onPick(id: string)
 	-- Sequential flow: after picking, step to the next ability tab (Q -> E -> R) so the
 	-- player fills the loadout in order. Stops on the last tab; a brief beat lets the pick
 	-- register first, and we only advance if they haven't switched tabs meanwhile.
+	UiSound.play(UiSound.TICK, 0.32, 1.35)
 	local fromTab = activeTab
 	if fromTab < (1 + SLOT_COUNT) then
 		task.delay(0.18, function()
@@ -197,27 +187,32 @@ local function onPick(id: string)
 	else
 		-- Last slot picked: the loadout is set. Tell the server we're ready so Selection can end as
 		-- soon as everyone's locked in (rather than burning the whole timer), then it's karts + countdown.
-		fireEquip("SelectionReady")
-		GridSelector.setTitle("LOADOUT SET \226\128\148 WAITING FOR PLAYERS\226\128\166")
+		-- NOT fired immediately. The server ends Selection the moment every member has locked in, so in
+		-- a small match that is the same frame -- "LOADOUT SET" appeared and the screen was gone before
+		-- it could be read. Holding the ready signal is the only thing that buys the player a beat to
+		-- see their own loadout confirmed; it costs the match at most LOCKIN_HOLD before the grid.
+		-- Committing the last slot is the one real milestone here; guarded so re-picking a slot
+		-- afterwards does not re-fire the fanfare.
+		if not lockedIn then
+			lockedIn = true
+			UiSound.play(UiSound.REWARD, 0.55)
+			task.delay(LOCKIN_HOLD, function()
+				if isOpen then
+					fireEquip("SelectionReady")
+				end
+			end)
+		end
+		GridSelector.setTitle("LOADOUT SET!") -- SHORT on purpose: the header is TextScaled with a
+		-- 44px cap, so the old 38-char "LOADOUT SET - WAITING FOR PLAYERS..." rendered at less than
+		-- half the size of every other title on this screen and could not be read.
 	end
 end
 
 -- ── open / close ──────────────────────────────────────────────────────────────
-local function open(duration: number?)
-	if not GridSelector.isBound() then return end
-	-- Idempotent: a re-sync or duplicate Selection broadcast must NOT reset us to the first
-	-- tab (that was the "loops back to the first" bug). Just refresh the timer and bail.
-	if isOpen then
-		if type(duration) == "number" then endsAt = os.clock() + duration end
-		return
-	end
-	isOpen = true
-	endsAt = if type(duration) == "number" then os.clock() + duration else nil
-	activeTab = FIRST_ABILITY_TAB
-	-- Kart is fixed to the lobby pick (shown read-only on tab 1); abilities start empty.
-	selectedKart = DataController:Get("EquippedKart")
-	slotAbilities = {}
-
+-- The VISUAL half of opening, split out so it can be held back behind the map vote's winner screen.
+-- State (isOpen / endsAt / the loadout) is set in open() the moment the phase arrives, so the
+-- countdown stays honest no matter how long this waits.
+local function present()
 	local labels = { "KART" }
 	for i = 1, SLOT_COUNT do
 		labels[i + 1] = Keybinds.slotLabel(i)
@@ -232,13 +227,52 @@ local function open(duration: number?)
 		onSelect = onPick,
 	})
 
-	GridSelector.setTimer(if endsAt then tostring(math.ceil(duration or 0)) .. "s" else "")
+	-- Read the remaining time off endsAt rather than the original duration: any wait above has
+	-- already eaten into it, and showing the full duration here would start the clock on a lie.
+	GridSelector.setTimer(if endsAt then math.max(0, math.ceil(endsAt - os.clock())) .. "s" else "")
 	selectTab(FIRST_ABILITY_TAB)
 	refreshTabIcons()
+	UiSound.play(UiSound.OPEN, 0.5)
+end
+
+local function open(duration: number?)
+	if not GridSelector.isBound() then return end
+	-- Idempotent: a re-sync or duplicate Selection broadcast must NOT reset us to the first
+	-- tab (that was the "loops back to the first" bug). Just refresh the timer and bail.
+	if isOpen then
+		if type(duration) == "number" then endsAt = os.clock() + duration end
+		return
+	end
+	isOpen = true
+	lockedIn = false
+	endsAt = if type(duration) == "number" then os.clock() + duration else nil
+	activeTab = FIRST_ABILITY_TAB
+	-- Kart is fixed to the lobby pick (shown read-only on tab 1); abilities start empty.
+	selectedKart = DataController:Get("EquippedKart")
+	slotAbilities = {}
+
+	-- The map vote holds its winner on screen for a beat after resolving, so opening now would draw
+	-- the picker straight over the map grid -- both screens live at once, which is exactly what you
+	-- see as "the map behind". Wait for the vote to release its context first. Bounded, so a stuck
+	-- vote context can never swallow the selection screen entirely.
+	if UI.contextActive("vote") then
+		task.spawn(function()
+			local deadline = os.clock() + VOTE_HANDOFF_WAIT
+			while UI.contextActive("vote") and os.clock() < deadline do
+				task.wait(0.05)
+			end
+			if isOpen then
+				present()
+			end
+		end)
+		return
+	end
+	present()
 end
 
 local function close()
 	isOpen = false
+	lockedIn = false
 	endsAt = nil
 	selectedKart = nil
 	slotAbilities = {}
@@ -284,7 +318,8 @@ function SelectionController:Start()
 		while true do
 			task.wait(0.25)
 			if isOpen and endsAt then
-				GridSelector.setTimer(math.max(0, math.floor(endsAt - os.clock() + 0.5)) .. "s")
+				local left = math.max(0, math.floor(endsAt - os.clock() + 0.5))
+				GridSelector.setTimer(left .. "s", left <= URGENT_AT)
 			end
 		end
 	end)

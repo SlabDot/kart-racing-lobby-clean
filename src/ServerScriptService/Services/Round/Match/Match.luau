@@ -41,6 +41,14 @@ local PodiumShowcase = Import("PodiumShowcase")
 local ShowcasePrep = Import("ShowcasePrep")
 local MatchLog = Import("MatchLog")
 local VoteSession = Import("VoteSession")
+local Analytics = Import("Analytics")
+local AnalyticsConfig = require(Config.AnalyticsConfig)
+
+local FUNNEL_STEP_BY_PHASE = {
+	[Enums.Phase.Selection] = "GridSelection",
+	[Enums.Phase.Racing] = "RaceStart",
+	[Enums.Phase.PostRace] = "ResultsSeen",
+}
 
 -- Grace between firing WinnerShowcase (clients release local kart control) and the server planting
 -- the podium poses, so the anchored Body CFrame is what the now-frozen clients see.
@@ -141,6 +149,12 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 	local function phase(name: string, duration: number?, data: any?, includeWatchers: boolean?)
 		self.phase = name
 		MatchLog.event(id, "phase: %s%s", name, if duration then (" (" .. tostring(duration) .. "s)") else "")
+		local funnelStep = FUNNEL_STEP_BY_PHASE[name]
+		if funnelStep then
+			for _, p in members() do
+				Analytics.funnel(p, "Match", funnelStep, { mapName = self.mapName })
+			end
+		end
 		local payload = { phase = name, duration = duration, data = data }
 		if includeWatchers then
 			sendViewers("RoundPhase", payload)
@@ -431,6 +445,13 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 			end
 			entry.coins = coins
 			DataService:Increment(p, "Coins", coins)
+			Analytics.earnedVolts(p, coins, AnalyticsConfig.Transaction.RacePayout, self.mapName)
+
+			Analytics.funnel(p, "Match", "RaceFinish", { mapName = self.mapName })
+			if entry.finished then
+				Analytics.onboarding(p, "FirstRaceFinish")
+			end
+			Analytics.custom(p, "RaceFinished", 1, { self.mapName, entry.kartId, tostring(won) })
 
 			local xp = entry.lap * (Rewards.XPPerLap or 0)
 			if entry.finished then

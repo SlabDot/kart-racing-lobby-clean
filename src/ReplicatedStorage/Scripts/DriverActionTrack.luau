@@ -63,8 +63,56 @@ function DriverActionTrack.start(track: AnimationTrack, action: string, fadeSec:
 				return
 			end
 			done = true
-			if win and track.IsPlaying and track.TimePosition < win.to then
-				track.TimePosition = win.to
+			-- throwAt, not `to`: `to` only ends the idle loop, which sits well before the swing.
+			local throwAt = if win then (win.throwAt or win.to) else nil
+			if throwAt and track.IsPlaying and track.TimePosition < throwAt then
+				track.TimePosition = throwAt
+			end
+		end,
+		stop = function(fade: number?)
+			done = true
+			track:Stop(fade or 0)
+		end,
+	}
+end
+
+-- Garage showpiece variant: hold ONE frame of the idle window instead of looping it. A resting piece
+-- is on screen indefinitely, so even the tight loop's rewind would tick forever; a frozen playhead
+-- cannot twitch at all. Parks mid-window, where the pose is most settled.
+function DriverActionTrack.park(track: AnimationTrack, action: string, fadeSec: number?): Control
+	local win = DriverActionConfig.holdWindowFor(action)
+	local at = if win then (win.from + win.to) * 0.5 else 0
+	local done = false
+
+	track:Stop(0)
+	track.Looped = false
+	track:Play(fadeSec or 0.1)
+
+	-- TimePosition and Length both read 0 until the clip streams in, so a single seek can be
+	-- swallowed and leave the driver parked on the clip's first frame instead of the hold pose.
+	-- Re-assert until the track reports a length.
+	task.spawn(function()
+		local deadline = os.clock() + 3
+		while not done and os.clock() < deadline do
+			track.TimePosition = at
+			track:AdjustSpeed(0)
+			if track.Length > 0 then
+				return
+			end
+			task.wait()
+		end
+	end)
+
+	return {
+		release = function()
+			if done then
+				return
+			end
+			done = true
+			track:AdjustSpeed(1) -- unfreeze, or the swing never plays
+			local throwAt = if win then (win.throwAt or win.to) else nil
+			if throwAt and track.IsPlaying and track.TimePosition < throwAt then
+				track.TimePosition = throwAt
 			end
 		end,
 		stop = function(fade: number?)

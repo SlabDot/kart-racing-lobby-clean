@@ -114,7 +114,7 @@ return Runtime.compile({
 		-- live cast. NOT kit.vfx: that spawns authored VFX statically, and playVFX falls back
 		-- to EVERY child of the folder on a name miss (which spawned the whole bubble at
 		-- authored size). kit.perish hands it to the shared preview cleanup.
-		local shell = ShieldBubble.preview(kart, PREVIEW_DURATION)
+		local shell = ShieldBubble.preview(kart, PREVIEW_DURATION, Karts.getSkin(kart, "Shield"))
 		if shell then
 			kit.perish(shell, PREVIEW_DURATION + 0.6)
 		else

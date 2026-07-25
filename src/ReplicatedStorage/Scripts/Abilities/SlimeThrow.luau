@@ -24,6 +24,7 @@ local CONFIG = {
 	SlimeGreen = Color3.fromRGB(80, 220, 80),
 	SlimeDark = Color3.fromRGB(40, 160, 40),
 	SlimeImage = "rbxassetid://107725268979851", -- shared: ability icon + the screen splat
+	TomatoImage = "rbxassetid://116502359519082", -- Tomato skin's own splat art (matches its garage Icon)
 	-- Fallback ids (= the SoundManifest ABILITY.SlimeThrow entries) so the ability is audible
 	-- even where AbilityAssets/SlimeThrow/Sounds hasn't been materialized by "Fill Sounds".
 	ThrowSoundId = "rbxassetid://121676585859035", -- "Slime Throw"
@@ -38,14 +39,15 @@ local TOKEN_ATTR = "SlimeThrow_Token"
 -- skin is a palette rather than a duplicated art pack -- same trade as NitroBoost's FLAME_PALETTE.
 -- `Main`/`Dark` are the gob's lit face and its shadow; the pair also doubles as the ramp used to
 -- recolour the authored Slime Start / Slime Squirt rigs.
-local BASE_LOOK = { Main = SLIME_GREEN, Dark = SLIME_DARK, Image = SLIME_IMAGE }
+-- `Art = true` means the Image already carries its own colour (a real tomato, not a recolourable
+-- blob), so the gobs must NOT be hue-multiplied by the Main/Dark ramp -- that only darkens the art.
+local BASE_LOOK = { Main = SLIME_GREEN, Dark = SLIME_DARK, Image = SLIME_IMAGE, Art = false }
 local SKIN_LOOK: { [string]: typeof(BASE_LOOK) } = {
-	-- Image is still the slime blob, and ImageColor3 MULTIPLIES: a green texture under a red tint
-	-- comes out muddy, so the lens gobs stay off-palette until the tomato art lands here.
 	SlimeThrow_Tomato = {
 		Main = Color3.fromRGB(226, 46, 38),
 		Dark = Color3.fromRGB(122, 14, 18),
-		Image = SLIME_IMAGE,
+		Image = CONFIG.TomatoImage,
+		Art = true,
 	},
 }
 
@@ -162,7 +164,9 @@ local function drawSlimeOverlay(dur: number, look: typeof(BASE_LOOK))
 		local img = Instance.new("ImageLabel")
 		img.BackgroundTransparency = 1
 		img.Image = look.Image
-		img.ImageColor3 = look.Main:Lerp(look.Dark, rng:NextNumber(0, 0.65))
+		img.ImageColor3 = if look.Art
+			then Color3.new(1, 1, 1):Lerp(Color3.new(0.7, 0.7, 0.7), rng:NextNumber(0, 0.4)) -- brightness-only shade; keep the art's own hue
+			else look.Main:Lerp(look.Dark, rng:NextNumber(0, 0.65))
 		img.ScaleType = Enum.ScaleType.Stretch -- vertical stretch reads as a drip
 		img.AnchorPoint = Vector2.new(0.5, 0.5)
 		img.Size = UDim2.fromScale(size, size)
@@ -229,6 +233,17 @@ return Runtime.compile({
 	PreviewInfo = function()
 		return { hold = true, dur = LAUNCH_DELAY + PREVIEW_THROW_DUR + PREVIEW_SPLAT_DUR, yaw = 25 }
 	end,
+
+	-- Resting piece: the driver cocks back with the gob in hand and PARKS there, so selecting the
+	-- ability shows what you get without playing the throw. A gob has nowhere to sit on the kart, so
+	-- the hand is the mount (same as TNTDrop). The ball is drawn from the skin's palette, so Tomato
+	-- rests red and the base rests green with no extra wiring.
+	ShowPiece = {
+		build = function(kart: Model, kit: any): Instance?
+			local look = lookFor(Karts.getSkin(kart, "SlimeThrow"))
+			return HandProp.showpiece(kit, heldSlimeBall(look), ACTION)
+		end,
+	},
 
 	Steps = {
 		-- Launch + rough half-flight so the server slow lands with the splat, not the cast.

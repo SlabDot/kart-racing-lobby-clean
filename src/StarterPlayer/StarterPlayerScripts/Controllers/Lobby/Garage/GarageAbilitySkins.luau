@@ -15,8 +15,6 @@ local AbilityConfigs = require(ReplicatedStorage.Scripts.Abilities)
 local RarityConfig = require(ReplicatedStorage.Config.RarityConfig)
 local Data = require(Controllers.Lobby.Garage.GarageData)
 
-local NONE_COLOR = Color3.fromRGB(150, 152, 162)
-
 local GarageAbilitySkins = {}
 
 -- The tile the picker is parked on. Unlike paint/model skins there is nothing to re-pose on the
@@ -59,6 +57,12 @@ function GarageAbilitySkins.displayFor(abilityId: string, useSelection: boolean?
 	return look
 end
 
+-- Tier for the ABILITIES browser, following the same shown-skin rule as displayFor: the look you race
+-- with sets the colour, so an ability and its equipped skin can't disagree between the two rails.
+function GarageAbilitySkins.rarityFor(abilityId: string, useSelection: boolean?): string
+	return AbilitySkinConfig.rarityOf(abilityId, GarageAbilitySkins.shownSkinOf(abilityId, useSelection))
+end
+
 type Tile = {
 	id: string,
 	name: string,
@@ -75,10 +79,17 @@ local function tilesFor(abilityId: string): { Tile }
 	local baseImage = ability and ability.Image
 	local baseEmoji = ability and ability.Icon
 	local tiles: { Tile } = {
-		{ id = "Default", name = if ability then ability.Name else "Default", rarity = "Common",
-		  owned = true, equipped = equipped == "Default", icon = baseImage, emoji = baseEmoji },
+		-- No skin = the ability's own look, so the tile wears the ability's own tier rather than a
+		-- flat Common that made a Rare UFO's default read below its skins.
+		{ id = "Default", name = if ability then ability.Name else "Default",
+		  rarity = AbilitySkinConfig.rarityOf(abilityId), owned = true,
+		  equipped = equipped == "Default", icon = baseImage, emoji = baseEmoji },
 	}
+	local isAdmin = game:GetService("Players").LocalPlayer:GetAttribute("IsAdmin") == true
 	for _, s in AbilitySkinConfig.skinsFor(abilityId) do
+		if s.AdminOnly and not isAdmin then
+			continue -- admin-exclusive skins never show on a normal player's rail
+		end
 		table.insert(tiles, {
 			id = s.Id,
 			name = s.Name,
@@ -106,7 +117,7 @@ function GarageAbilitySkins.stateFor(abilityId: string?): { owned: boolean, equi
 		equipped = Data.equippedAbilitySkinOf(abilityId) == skinId,
 		isNone = isNone,
 		name = if skin then skin.Name else "None",
-		rarity = if skin then skin.Rarity else "Common",
+		rarity = if skin then skin.Rarity else AbilitySkinConfig.rarityOf(abilityId),
 	}
 end
 
@@ -148,7 +159,8 @@ function GarageAbilitySkins.build(
 		makeTile(i, t.name, sub, {
 			image = t.icon,
 			emoji = t.emoji or (if isNone then "⊘" else "✨"),
-			accent = if isNone then NONE_COLOR else RarityConfig.color(t.rarity),
+			accent = RarityConfig.color(t.rarity),
+			rarity = t.rarity,
 			locked = false,
 			selected = function()
 				return tile.id == GarageAbilitySkins.selected

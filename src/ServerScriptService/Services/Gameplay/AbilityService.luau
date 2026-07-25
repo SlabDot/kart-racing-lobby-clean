@@ -27,6 +27,8 @@ local AdminAuth = Import("AdminAuth")
 local LapService = Import("LapService")
 local AbilityConfigs = require(ReplicatedStorage.Scripts.Abilities)
 local AbilityShopConfig = require(ReplicatedStorage.Config.AbilityShopConfig)
+local AnalyticsConfig = require(ReplicatedStorage.Config.AnalyticsConfig)
+local Analytics = Import("Analytics")
 local AbilitySlotConfig = require(ReplicatedStorage.Scripts.Abilities.Util.AbilitySlotConfig)
 local KartAnim = require(ReplicatedStorage.Scripts.Kart.KartAnim)
 local MatchLayer = require(ReplicatedStorage.Scripts.MatchLayer)
@@ -529,10 +531,18 @@ function AbilityService:Start()
 		if volts < price then
 			return shopReply(player, "buy", false, abilityId, "not-enough-volts")
 		end
+		Analytics.funnel(player, "Purchase", "PromptShown", {
+			currency = AnalyticsConfig.CURRENCY_SOFT,
+			itemKind = "ability",
+			itemId = abilityId,
+		})
 		DataService:Increment(player, "Coins", -price)
+		Analytics.spentVolts(player, price, AnalyticsConfig.Transaction.AbilityPurchase, abilityId)
 		local copy = table.clone(owned)
 		table.insert(copy, abilityId)
 		DataService:Set(player, "OwnedAbilities", copy)
+		Analytics.funnel(player, "Purchase", "PaymentFinished")
+		Analytics.funnel(player, "Purchase", "ItemGranted")
 		shopReply(player, "buy", true, abilityId)
 	end)
 

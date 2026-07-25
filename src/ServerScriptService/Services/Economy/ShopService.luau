@@ -18,9 +18,11 @@ local Config = ReplicatedStorage.Config
 local Network = require(Shared.Network)
 local ItemConfig = require(Config.ItemConfig)
 local ItemShopConfig = require(Config.ItemShopConfig)
+local AnalyticsConfig = require(Config.AnalyticsConfig)
 
 local Import = require(script:FindFirstAncestor("Services").Import)
 local DataService = Import("DataService")
+local Analytics = Import("Analytics")
 local InventoryService = require(script.Parent.InventoryService)
 
 local ShopService = {}
@@ -41,8 +43,16 @@ local function buy(player: Player, itemId: string)
 	if volts < cost then
 		return reply(player, "buy", false, itemId, "not-enough-volts")
 	end
+	Analytics.funnel(player, "Purchase", "PromptShown", {
+		currency = AnalyticsConfig.CURRENCY_SOFT,
+		itemKind = "item",
+		itemId = itemId,
+	})
 	DataService:Increment(player, "Coins", -cost)
+	Analytics.spentVolts(player, cost, AnalyticsConfig.Transaction.ShopPurchase, itemId)
 	InventoryService:AddItem(player, itemId, 1)
+	Analytics.funnel(player, "Purchase", "PaymentFinished")
+	Analytics.funnel(player, "Purchase", "ItemGranted")
 	reply(player, "buy", true, itemId)
 end
 
@@ -59,6 +69,7 @@ local function sell(player: Player, itemId: string)
 	end
 	local payout = math.floor(item.value * ItemShopConfig.SellRate)
 	DataService:Increment(player, "Coins", payout)
+	Analytics.earnedVolts(player, payout, AnalyticsConfig.Transaction.ItemSold, itemId)
 	reply(player, "sell", true, itemId)
 end
 

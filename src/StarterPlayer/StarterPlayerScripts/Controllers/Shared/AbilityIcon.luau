@@ -1,0 +1,54 @@
+--!strict
+--@title: AbilityIcon
+--[[@description:
+	Resolves the icon AND rarity tier a player actually sees for an ability. An equipped ability skin's
+	Icon is the art they play with, so it wins over the base ability's Image (AbilitySkinConfig: a nil
+	Icon means "inherit the parent ability's"), and its rarity likewise outranks the ability's own.
+	Single source of truth for the loadout picker, garage codex, and the in-race HUD so a skinned
+	ability (e.g. SlimeThrow's Tomato) reads the same everywhere.
+	Plain helper (no Init/Start).
+]]
+
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+
+local Config = ReplicatedStorage:WaitForChild("Config")
+local AbilitySkinConfig = require(Config:WaitForChild("AbilitySkinConfig"))
+local AbilityConfigs = require(ReplicatedStorage:WaitForChild("Scripts"):WaitForChild("Abilities"))
+
+local Controllers = script:FindFirstAncestor("Controllers")
+local DataController = require(Controllers.DataController)
+
+local AbilityIcon = {}
+
+local function equippedSkinId(abilityId: string): string?
+	local equipped: any = DataController:Get("EquippedAbilitySkins")
+	local skinId = if type(equipped) == "table" then equipped[abilityId] else nil
+	return if type(skinId) == "string" and skinId ~= "" then skinId else nil
+end
+
+-- The image asset for `abilityId` given the player's equipped skin; nil for emoji-only abilities.
+function AbilityIcon.image(abilityId: string?): string?
+	if type(abilityId) ~= "string" or abilityId == "" then
+		return nil
+	end
+	local skinId = equippedSkinId(abilityId)
+	if skinId then
+		local skin = AbilitySkinConfig.skinById(abilityId, skinId)
+		if skin and type(skin.Icon) == "string" and skin.Icon ~= "" then
+			return skin.Icon
+		end
+	end
+	local cfg = AbilityConfigs.get(abilityId)
+	return cfg and cfg.Image
+end
+
+-- The tier `abilityId` presents as with the player's equipped skin on it — same rule as the art, so the
+-- HUD card and the garage rail can't disagree about a skinned ability's colour.
+function AbilityIcon.rarity(abilityId: string?): string?
+	if type(abilityId) ~= "string" or abilityId == "" then
+		return nil
+	end
+	return AbilitySkinConfig.rarityOf(abilityId, equippedSkinId(abilityId))
+end
+
+return AbilityIcon

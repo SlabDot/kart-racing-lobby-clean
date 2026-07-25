@@ -12,13 +12,18 @@
 
 local ServerScriptService = game:GetService("ServerScriptService")
 
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+
 local Import = require(script:FindFirstAncestor("Services").Import)
 local DataService = Import("DataService")
+local Analytics = Import("Analytics")
+local AnalyticsConfig = require(ReplicatedStorage.Config.AnalyticsConfig)
 
 return {
 	["VIP"] = function(player: Player)
 		print(`{player.Name} is now VIP!`)
-		
+
 		DataService:Increment(player, "Coins", 250)
+		Analytics.earnedVolts(player, 250, AnalyticsConfig.Transaction.GamepassAward, "VIP")
 	end,
 } :: { [string]: (player: Player) -> () }

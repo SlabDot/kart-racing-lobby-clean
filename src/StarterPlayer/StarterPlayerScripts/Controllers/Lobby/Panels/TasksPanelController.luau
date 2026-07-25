@@ -17,6 +17,7 @@ local QuestConfig = require(Config.QuestConfig)
 local Controllers = script:FindFirstAncestor("Controllers")
 local SharedUI = Controllers:WaitForChild("Shared")
 local UIAnim = require(SharedUI:WaitForChild("UIAnim"))
+local UiSound = require(SharedUI:WaitForChild("UiSound"))
 local HudScale = require(SharedUI:WaitForChild("HudScale"))
 local MenuManager = require(SharedUI:WaitForChild("MenuManager"))
 local UI = require(SharedUI:WaitForChild("UI"))
@@ -75,6 +76,10 @@ local function questRow(index: number): Frame?
 	return nil
 end
 
+-- Quests auto-claim server-side, so "claimed" arrives as a data change rather than a button press.
+-- Remembering what was already claimed is the only way to tell a genuine completion from a repaint.
+local claimedSeen: { [string]: boolean } = {}
+
 local function paint(animate: boolean?)
 	if not questList then
 		return
@@ -106,6 +111,22 @@ local function paint(animate: boolean?)
 		end
 
 		setText(pathTo(row, "Reward", "Title"), if claimed[id] then "✓" else tostring(quest.volts))
+
+		-- Celebrate the flip, not the state: only when a quest becomes claimed while we are watching.
+		-- The Reward chip is absolutely positioned INSIDE the row, so punching it cannot reflow the list
+		-- the way punching the row itself would.
+		local isClaimed = claimed[id] == true
+		if isClaimed and not claimedSeen[id] then
+			if animate then
+				local reward = row:FindFirstChild("Reward")
+				if reward and reward:IsA("GuiObject") then
+					UIAnim.punch(reward, 1.45)
+					UIAnim.flash(reward, Color3.fromRGB(255, 214, 110))
+				end
+				UiSound.play(UiSound.REWARD, 0.55)
+			end
+		end
+		claimedSeen[id] = isClaimed
 	end
 
 	-- Hide any authored slot past today's quest count.
@@ -141,15 +162,45 @@ local function show()
 		return
 	end
 	open = true
-	paint(false)
-	UIAnim.riseIn(main)
-	UIAnim.staggerIn(visibleRows()) -- rows pop in sequence over the panel's fade+zoom
-	paint(true)
+	paint(false) -- text + final state, no motion
+	local rows = visibleRows()
+	-- Zero the bars BEFORE the animated pass. paint(false) already put them at their target, so the
+	-- paint(true) that followed sprang each bar to where it already was and nothing ever moved --
+	-- the progress fill has never actually animated on open.
+	for _, row in rows do
+		local fill = fillNode(row)
+		if fill then
+			fill.Size = UDim2.new(0, 0, 1, 0)
+			fill.Position = UDim2.new(0, 0, 0.5, 0)
+		end
+	end
+	-- Rows FADE in, staggered. Not UIAnim.staggerIn: that scales each row, and these are UIListLayout
+	-- children — every row scaling up shoved the ones below it, so the list squirmed while it opened.
+	for i, row in rows do
+		UIAnim.fadeTree(row, 1, 0)
+		task.delay(0.045 * (i - 1), function()
+			if row.Parent then
+				UIAnim.fadeTree(row, 0, 0.15)
+			end
+		end)
+	end
+	-- Panel MOVES but does not fade: riseIn also fades its whole subtree, which is these same rows —
+	-- two RenderStepped writers on one transparency, and the panel fade wins often enough to wash the
+	-- stagger out. Slide + scale here, opacity owned by the rows above.
+	main.Visible = true
+	UIAnim.slideIn(main, Vector2.new(0, 26), { skipFade = true })
+	UIAnim.punch(main, 0.95)
+	UiSound.play(UiSound.OPEN, 0.5)
+	paint(true) -- now the bars have somewhere to travel from
 end
 
 local function hide()
+	if not open then
+		return -- MenuManager can re-assert a close; don't fire the cue twice
+	end
 	open = false
 	if main then
+		UiSound.play(UiSound.CLOSE, 0.5)
 		UIAnim.sinkOut(main)
 	end
 end

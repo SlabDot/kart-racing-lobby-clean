@@ -7,6 +7,7 @@
 ]]
 
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local RunService = game:GetService("RunService")
 
 local Controllers = script:FindFirstAncestor("Controllers")
 local Shared = ReplicatedStorage.Scripts
@@ -54,9 +55,63 @@ function GarageTiles.init(c: Ctx)
 	ctx = c
 end
 
+-- Rotating gradients: the SELECTED tile's halo sweeps continuously (this is the "you are here" tell —
+-- it replaced a scale pulse on the icon, which throbbed under the thing you were trying to look at),
+-- and a Mythic card's body sweeps its spectrum whether picked or not, so the top tier is unmistakable.
+-- Two different nodes on purpose, so a selected Mythic tile reads as both rather than double-spinning one.
+--
+-- ONE shared loop reading the live tile table, rather than a connection per tile: the rail is torn down
+-- and rebuilt on every tab switch, and `ctx.tiles` is the same table the rebuild clears — so destroyed
+-- tiles drop out of this by themselves and there is nothing to remember to disconnect.
+local HALO_SPIN, BODY_SPIN = 45, 26 -- degrees/sec
+local sweepStarted = false
+local function ensureGradientSweep()
+	if sweepStarted then
+		return
+	end
+	sweepStarted = true
+	RunService.RenderStepped:Connect(function(dt)
+		local scroll = ctx.scroll()
+		if not scroll then
+			return
+		end
+		local screen = scroll:FindFirstAncestorWhichIsA("ScreenGui")
+		if screen and not screen.Enabled then
+			return -- garage closed: the tiles still exist, so skip rather than spin them unseen
+		end
+		for _, tile in ctx.tiles do
+			if tile.bodyGradient and tile.bodyGradient.Parent then
+				tile.bodyGradient.Rotation = (tile.bodyGradient.Rotation + BODY_SPIN * dt) % 360
+			end
+			if tile.animSel and tile.haloGradient and tile.haloGradient.Parent then
+				tile.haloGradient.Rotation = (tile.haloGradient.Rotation + HALO_SPIN * dt) % 360
+			end
+		end
+	end)
+end
+
+-- Re-hue the authored tile art to the item's accent. The template is a single hard-coded orange, so
+-- without this every kart, ability and skin card looks identical whatever its tier. `rarity` is only
+-- consulted for the Mythic gradient sweep; the palette itself is built from `accent`, which every strip
+-- already supplies (rarity colour for karts/skins, shape colour for abilities, the paint's own colour).
+local function paintRarity(tile: Instance, accent: Color3, rarity: string?)
+	local rainbow = RarityConfig.isRainbow(rarity)
+	local function setGradient(node: Instance?, seq: ColorSequence)
+		local gradient = node and node:FindFirstChildOfClass("UIGradient")
+		if gradient then
+			gradient.Color = seq
+		end
+	end
+	local bg = tile:FindFirstChild("BG", true)
+	setGradient(bg, RarityConfig.cardGradient(accent))
+	setGradient(bg and bg:FindFirstChild("InnerStroke"), RarityConfig.rimGradient(accent))
+	setGradient(tile:FindFirstChild("OuterGlow", true), RarityConfig.glowGradient(accent))
+	return rainbow
+end
+
 -- Every tab (karts / abilities / paint / skins) builds through this so styling, arrows and scroll
 -- stay uniform.
-function GarageTiles.makeTile(order: number, title: string, sub: string, opts: { image: string?, emoji: string?, tint: Color3?, keepBg: boolean?, clearImage: boolean?, template: Instance?, accent: Color3, locked: boolean, selected: () -> boolean, activate: () -> () })
+function GarageTiles.makeTile(order: number, title: string, sub: string, opts: { image: string?, emoji: string?, tint: Color3?, keepBg: boolean?, clearImage: boolean?, template: Instance?, accent: Color3, rarity: string?, locked: boolean, selected: () -> boolean, activate: () -> () })
 	local tmpl = (opts.template or ctx.template()) :: any
 	local tile = tmpl:Clone() :: any
 	tile.Name = "Tile" .. order
@@ -71,6 +126,9 @@ function GarageTiles.makeTile(order: number, title: string, sub: string, opts: {
 	end
 	local icon = tile:FindFirstChild("Icon", true)
 	if icon then
+		-- Sized here rather than in the place file so the value is version-controlled; see Cfg.TileIcon.
+		icon.Size = Cfg.TileIcon.SIZE
+		icon.Position = Cfg.TileIcon.POS
 		if opts.clearImage and icon:IsA("ImageLabel") then
 			icon.Image = "" -- paint swatch: pure colour, not a thumbnail
 		end
@@ -82,9 +140,16 @@ function GarageTiles.makeTile(order: number, title: string, sub: string, opts: {
 			icon.BackgroundTransparency = 0
 		end
 	end
+	local rainbow = paintRarity(tile, opts.accent, opts.rarity)
+	-- The tile is the layout child; `Slot` is its single inner node. All motion goes on Slot — scaling
+	-- the layout child would grow its footprint and shove every tile after it along the rail.
+	local slot = (tile:FindFirstChild("Slot") or tile) :: GuiObject
 	local selectEffect = tile:FindFirstChild("OuterGlow", true)
 	if selectEffect then
-		selectEffect.Visible = false
+		-- Kept Visible and faded out instead of hidden, so selecting can fade it back in. Duration 0 is
+		-- an instant apply that still captures the authored transparency as the "lit" end of the fade.
+		selectEffect.Visible = true
+		UIAnim.fadeTree(selectEffect, 1, 0)
 	end
 	-- The imported slot has no hover-blur layer; Halftone is the closest overlay the art ships.
 	local hoverBlur = tile:FindFirstChild("Halftone", true)
@@ -97,18 +162,60 @@ function GarageTiles.makeTile(order: number, title: string, sub: string, opts: {
 	hit.ZIndex = 30
 	hit.Active = true
 	hit.Parent = tile
-	UIAnim.bindButton(hit, { target = tile })
+	UIAnim.bindButton(hit, { target = slot, lift = 4 })
 	hit.Activated:Connect(opts.activate)
-	if hoverBlur then
-		hit.MouseEnter:Connect(function()
-			hoverBlur.Visible = false
-		end)
-		hit.MouseLeave:Connect(function()
-			hoverBlur.Visible = not (opts.selected and opts.selected() == true)
-		end)
+
+	-- ICON MOTION. The authored tile is a small bottom name-plate (`Slot`) with the art (`Icon`) towering
+	-- above it, so animating the plate barely touches what the player is actually pointing at. The icon
+	-- therefore gets its own reaction, and it owns its scale outright — nothing else animates it, so
+	-- hover can spring it freely and simply return it to whichever rest its selection state calls for.
+	local function setIconHover(on: boolean)
+		if not icon then
+			return
+		end
+		local selected = opts.selected ~= nil and opts.selected() == true
+		local entry = ctx.tiles[order]
+		if entry then
+			entry.iconHover = on
+		end
+		-- Hover has to out-scale whichever RESTING state this tile is in, and an unselected tile rests
+		-- smaller — so a single hover number would read as a shrink on the selected one.
+		local Sel = Cfg.TileIcon
+		local target = if on
+			then (if selected then Sel.HOVER_SEL else Sel.HOVER)
+			else (if selected then Sel.REST else Sel.DIM)
+		UIAnim.scaleTo(icon, target)
+		UIAnim.springTo(icon, { Rotation = if on then 4 else 0 })
 	end
+
+	hit.MouseEnter:Connect(function()
+		setIconHover(true)
+		if hoverBlur then
+			-- The screen dims every UNSELECTED tile; pointing at one clears it. Faded rather than
+			-- toggled so running the rail doesn't strobe.
+			UIAnim.fadeTree(hoverBlur, 1)
+		end
+	end)
+	hit.MouseLeave:Connect(function()
+		setIconHover(false)
+		if hoverBlur then
+			UIAnim.fadeTree(hoverBlur, if opts.selected and opts.selected() == true then 1 else 0)
+		end
+	end)
+	-- Touch has no hover, so the tap itself is the icon's only chance to react.
+	hit.InputBegan:Connect(function(io)
+		if io.UserInputType == Enum.UserInputType.Touch and icon then
+			UIAnim.punch(icon, 1.2)
+		end
+	end)
 	tile.Parent = ctx.scroll()
-	ctx.tiles[order] = { btn = tile, selectEffect = selectEffect, hoverBlur = hoverBlur, rarity = opts.accent, keepBg = opts.keepBg, locked = opts.locked, isSelected = opts.selected, activate = opts.activate }
+	local bg = tile:FindFirstChild("BG", true)
+	local haloGradient = selectEffect and selectEffect:FindFirstChildOfClass("UIGradient")
+	local bodyGradient = if rainbow and bg then bg:FindFirstChildOfClass("UIGradient") else nil
+	if haloGradient or bodyGradient then
+		ensureGradientSweep()
+	end
+	ctx.tiles[order] = { btn = tile, slot = slot, icon = icon, selectEffect = selectEffect, hoverBlur = hoverBlur, rarity = opts.accent, haloGradient = haloGradient, bodyGradient = bodyGradient, keepBg = opts.keepBg, locked = opts.locked, isSelected = opts.selected, activate = opts.activate }
 end
 
 function GarageTiles.buildKartTiles()
@@ -122,6 +229,7 @@ function GarageTiles.buildKartTiles()
 			image = ctx.kartTileImage(desc),
 			template = if owned then ctx.template() else ctx.templateLocked(),
 			accent = RarityConfig.color(desc.Rarity),
+			rarity = desc.Rarity,
 			locked = false,
 			selected = function()
 				return i == ctx.index()
@@ -154,10 +262,15 @@ function GarageTiles.buildAbilityTiles()
 		local order, aid = n, id
 		local shape = desc.Shape or "self"
 		local look = AbilitySkins.displayFor(id)
+		-- Coloured by RARITY so an ability card reads the same way a kart card does; an equipped skin's
+		-- tier wins, so the tile matches the skin rail you just came out of. The subtitle still carries
+		-- the targeting shape -- that's gameplay info the colour was never really conveying.
+		local abilityRarity = AbilitySkins.rarityFor(id)
 		GarageTiles.makeTile(order, look.name, if owned[id] then (Cfg.SHAPE_LABEL[shape] or "") else "🔒", {
 			image = look.image,
 			emoji = look.emoji,
-			accent = Cfg.SHAPE_COLOR[shape] or W.BLUE,
+			accent = RarityConfig.color(abilityRarity),
+			rarity = abilityRarity,
 			locked = false,
 			selected = function()
 				return ctx.abilityRoster[ctx.abilityIndex()] == aid
@@ -236,6 +349,7 @@ function GarageTiles.buildSkinTiles()
 			image = m.icon,
 			emoji = if isNone then "⊘" else nil,
 			accent = accent,
+			rarity = if isNone then nil else m.rarity,
 			locked = false, -- selectable: the arrows/panel can reach a locked skin to buy it
 			selected = function()
 				return m.id == ctx.selectedModelSkin()

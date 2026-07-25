@@ -56,6 +56,17 @@ local SKINS: { [string]: { KartSkin } } = {
 			},
 		},
 	},
+	Kart2 = {
+		{
+			Id = "Kart2_Voltquad",
+			Name = "Voltquad",
+			Description = "Storm-charged quad. Blue arcs off every wheel.",
+			Rarity = "Epic",
+			Price = 0,
+			Model = "Kart2_Voltquad",
+			Source = "Crate",
+		},
+	},
 	Kart3 = {
 		{ Id = "Kart3_Ambulance", Name = "Ambulance", Rarity = "Epic", Price = 0, Icon = "rbxassetid://100045199093458", Model = "Kart3_Ambulance", Source = "Crate" },
 	},

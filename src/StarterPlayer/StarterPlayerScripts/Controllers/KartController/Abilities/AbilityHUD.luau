@@ -28,6 +28,7 @@ local Keybinds = Import("Keybinds")
 local SlotState = require(script.Parent:WaitForChild("AbilitySlotState"))
 local HudScale = Import("HudScale")
 local IconBadge = Import("IconBadge")
+local AbilityIcon = Import("AbilityIcon")
 
 local AbilityHUD = {}
 
@@ -215,7 +216,7 @@ function AbilityHUD.attach(): Handle
 		if type(id) ~= "string" then id = nil end
 		slots[i].abilityId = id
 		local cfg = id and AbilityConfigs.get(id) or nil
-		IconBadge.apply(slots[i].icon, cfg and cfg.Image, cfg and cfg.Icon or "·")
+		IconBadge.apply(slots[i].icon, AbilityIcon.image(id), cfg and cfg.Icon or "·")
 		slots[i].name.Text = cfg and cfg.Name or "—"
 	end
 

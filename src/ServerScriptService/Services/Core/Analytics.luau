@@ -1,0 +1,349 @@
+--!strict
+--@title: Analytics
+--[[@description:
+	Funnel / economy / custom telemetry. Sink-agnostic: call sites name a funnel and a step, this
+	module decides where it goes (today: Roblox AnalyticsService). Steps and their numbers live in
+	Config/AnalyticsConfig. See docs/analytics.md.
+
+	API:
+		Analytics.beginSession(player, funnel, id?): string  -- id given = adopt one from TeleportData
+		Analytics.funnel(player, funnel, stepName, fields?)
+		Analytics.onboarding(player, stepName, fields?)      -- self-gating, one-time per profile
+		Analytics.economy(player, flow, currency, amount, endingBalance, transaction, sku?, fields?)
+		Analytics.custom(player, eventName, value?, fields?)
+
+	Remotes:
+		Telemetry (C->S) funnel, stepName, fields  -- UI-only steps, allowlisted by AnalyticsConfig
+]]
+
+local AnalyticsService = game:GetService("AnalyticsService")
+local HttpService = game:GetService("HttpService")
+local Players = game:GetService("Players")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local RunService = game:GetService("RunService")
+
+local Shared = ReplicatedStorage.Scripts
+local Config = ReplicatedStorage.Config
+
+local Network = require(Shared.Network)
+local RateLimit = require(Shared.RateLimit)
+local Zones = require(Shared.Zones)
+local AnalyticsConfig = require(Config.AnalyticsConfig)
+local Import = require(script:FindFirstAncestor("Services").Import)
+
+-- Roblox only charts breakdowns on these keys, and only the first three exist. Read off the enum
+-- rather than hardcoded so a rename upstream doesn't silently drop every custom field.
+local FIELD_KEYS: { string } = {}
+do
+	local items = Enum.AnalyticsCustomFieldKeys:GetEnumItems()
+	table.sort(items, function(a, b)
+		return a.Value < b.Value
+	end)
+	for _, item in items do
+		table.insert(FIELD_KEYS, item.Name)
+	end
+end
+
+-- Events are rejected outside a published server, so sending is pointless in Studio. Printing keeps
+-- the step order verifiable during development, which is the only place it CAN be verified.
+local LIVE = not RunService:IsStudio()
+
+local Analytics = {}
+
+local DataService: any = nil
+local ZoneService: any = nil
+
+local sessions: { [Player]: { [string]: string } } = {}
+local seen: { [Player]: { [string]: true } } = {}
+
+local function funnelOf(name: string): AnalyticsConfig.Funnel
+	local funnel = AnalyticsConfig.Funnels[name]
+	if not funnel then
+		error(`[Analytics] no funnel named "{name}" in AnalyticsConfig`)
+	end
+	return funnel
+end
+
+local function stepOf(funnelName: string, stepName: string): number
+	local step = AnalyticsConfig.stepNumber(funnelName, stepName)
+	if not step then
+		error(`[Analytics] funnel "{funnelName}" has no step named "{stepName}"`)
+	end
+	return step
+end
+
+-- Ordered values onto the CustomField0N keys Roblox charts on. Values are stringified and
+-- length-capped: the 8000-unique-combination budget is experience-wide, so an unbounded value
+-- (a score, a userId, a timestamp) burns it in a day.
+local function packList(values: { any }, label: string): { [string]: string }?
+	local packed: { [string]: string } = {}
+	local any = false
+	for index, value in values do
+		local key = FIELD_KEYS[index]
+		if key == nil or value == nil then
+			continue
+		end
+		local text = tostring(value)
+		if #text > AnalyticsConfig.MaxFieldLength then
+			warn(`[Analytics] dropped custom field {index} on {label}: value too long to be a dimension`)
+			continue
+		end
+		packed[key] = text
+		any = true
+	end
+	return if any then packed else nil
+end
+
+-- Funnel fields are named at the call site and ordered by AnalyticsConfig.Fields, so a funnel's
+-- breakdown axes stay stable no matter which call site supplied them.
+local function pack(funnelName: string, fields: { [string]: any }?): { [string]: string }?
+	if not fields then
+		return nil
+	end
+	local order = AnalyticsConfig.Fields[funnelName]
+	if not order then
+		return nil
+	end
+	local values = {}
+	for index, fieldName in order do
+		values[index] = fields[fieldName]
+	end
+	return packList(values, funnelName)
+end
+
+local function markSeen(player: Player, key: string): boolean
+	local set = seen[player]
+	if not set then
+		set = {}
+		seen[player] = set
+	end
+	if set[key] then
+		return false
+	end
+	set[key] = true
+	return true
+end
+
+function Analytics.beginSession(player: Player, funnelName: string, id: string?): string
+	funnelOf(funnelName)
+	local sessionId = id or HttpService:GenerateGUID(false)
+	local perPlayer = sessions[player]
+	if not perPlayer then
+		perPlayer = {}
+		sessions[player] = perPlayer
+	end
+	perPlayer[funnelName] = sessionId
+	return sessionId
+end
+
+function Analytics.sessionId(player: Player, funnelName: string): string?
+	local perPlayer = sessions[player]
+	return if perPlayer then perPlayer[funnelName] else nil
+end
+
+-- A recurring funnel step. Step 1 opens a session implicitly; a later step with no session is
+-- dropped, because without one Roblox would fold it into whatever session came before.
+function Analytics.funnel(player: Player, funnelName: string, stepName: string, fields: { [string]: any }?)
+	local funnel = funnelOf(funnelName)
+	if funnel.kind == "onboarding" then
+		error(`[Analytics] "{funnelName}" is a one-time funnel -- use Analytics.onboarding`)
+	end
+	local step = stepOf(funnelName, stepName)
+
+	local sessionId = Analytics.sessionId(player, funnelName)
+	if step == 1 then
+		sessionId = Analytics.beginSession(player, funnelName)
+	elseif not sessionId then
+		return
+	end
+
+	-- Roblox discards a repeated step but still charges it against the rate limit.
+	if not markSeen(player, `{funnelName}|{sessionId}|{step}`) then
+		return
+	end
+
+	local packed = pack(funnelName, fields)
+	if not LIVE then
+		print(`[Analytics] {funnelName} {step}/{#funnel.steps} {stepName} ({player.Name})`)
+		return
+	end
+	pcall(function()
+		AnalyticsService:LogFunnelStepEvent(player, funnelName, sessionId :: string, step, stepName, packed)
+	end)
+end
+
+-- One-time funnel. Gated on the profile's high-water mark so a returning player's every join does
+-- not re-send six steps Roblox is only going to discard.
+function Analytics.onboarding(player: Player, stepName: string, fields: { [string]: any }?)
+	local step = stepOf("Onboarding", stepName)
+	-- No profile yet means no high-water mark to write, so the step would re-send on every future
+	-- join. Dropping it costs nothing: Roblox auto-completes earlier steps when a later one lands.
+	if not DataService or not DataService:GetProfile(player) then
+		return
+	end
+	local reached = tonumber(DataService:Get(player, { "Onboarding", "Step" })) or 0
+	if reached >= step then
+		return
+	end
+	DataService:Set(player, { "Onboarding", "Step" }, step)
+
+	local packed = pack("Onboarding", fields)
+	if not LIVE then
+		print(`[Analytics] Onboarding {step} {stepName} ({player.Name})`)
+		return
+	end
+	pcall(function()
+		AnalyticsService:LogOnboardingFunnelStepEvent(player, step, stepName, packed)
+	end)
+end
+
+function Analytics.economy(
+	player: Player,
+	flow: string,
+	currency: string,
+	amount: number,
+	endingBalance: number,
+	transaction: string,
+	sku: string?,
+	fields: { any }?
+)
+	if amount == 0 then
+		return
+	end
+	local flowType = if flow == AnalyticsConfig.Flow.Sink
+		then Enum.AnalyticsEconomyFlowType.Sink
+		else Enum.AnalyticsEconomyFlowType.Source
+
+	if not LIVE then
+		print(`[Analytics] economy {flow} {math.abs(amount)} {currency} {transaction} ({player.Name})`)
+		return
+	end
+	local packed = if fields then packList(fields, transaction) else nil
+	pcall(function()
+		AnalyticsService:LogEconomyEvent(
+			player,
+			flowType,
+			currency,
+			math.abs(amount),
+			math.max(0, endingBalance),
+			transaction,
+			sku or transaction,
+			packed
+		)
+	end)
+end
+
+function Analytics.custom(player: Player, eventName: string, value: number?, fields: { any }?)
+	if not LIVE then
+		print(`[Analytics] custom {eventName}={value or 1} ({player.Name})`)
+		return
+	end
+	local packed = if fields then packList(fields, eventName) else nil
+	pcall(function()
+		AnalyticsService:LogCustomEvent(player, eventName, value or 1, packed)
+	end)
+end
+
+-- Convenience for the Volts sinks: they all read the balance, deduct, then want to log the new one.
+function Analytics.spentVolts(player: Player, amount: number, transaction: string, sku: string?, fields: { any }?)
+	local balance = if DataService then tonumber(DataService:Get(player, "Coins")) or 0 else 0
+	Analytics.economy(player, AnalyticsConfig.Flow.Sink, AnalyticsConfig.CURRENCY_SOFT, amount, balance, transaction, sku, fields)
+end
+
+function Analytics.earnedVolts(player: Player, amount: number, transaction: string, sku: string?, fields: { any }?)
+	local balance = if DataService then tonumber(DataService:Get(player, "Coins")) or 0 else 0
+	Analytics.economy(player, AnalyticsConfig.Flow.Source, AnalyticsConfig.CURRENCY_SOFT, amount, balance, transaction, sku, fields)
+end
+
+local function onClientStep(player: Player, funnelName: any, stepName: any, fields: any)
+	if typeof(funnelName) ~= "string" or typeof(stepName) ~= "string" then
+		return
+	end
+	local allowed = AnalyticsConfig.ClientSteps[funnelName]
+	if not allowed or not allowed[stepName] then
+		return
+	end
+
+	local clean: { [string]: any }? = nil
+	if typeof(fields) == "table" then
+		clean = {}
+		for key, value in fields do
+			if typeof(key) == "string" and (typeof(value) == "string" or typeof(value) == "number") then
+				(clean :: any)[key] = value
+			end
+		end
+	end
+	Analytics.funnel(player, funnelName, stepName, clean)
+end
+
+local function deviceOf(player: Player): string
+	local device = player:GetAttribute("DeviceType")
+	return if typeof(device) == "string" then device else "unknown"
+end
+
+-- The steps that fall straight out of state this service can already see, hooked here rather than
+-- sprinkled through the services that own that state -- none of them would otherwise mention
+-- analytics at all.
+local function bindLifecycle(player: Player)
+	player.CharacterAdded:Connect(function()
+		Analytics.onboarding(player, "LobbySpawn")
+	end)
+	if player.Character then
+		Analytics.onboarding(player, "LobbySpawn")
+	end
+
+	-- The showroom, not the zone: the garage is also reachable from training, where Training
+	-- outranks Garage and the zone never changes (docs/zones-and-transitions.md).
+	player:GetAttributeChangedSignal(Zones.GARAGE_ATTR):Connect(function()
+		if player:GetAttribute(Zones.GARAGE_ATTR) == true then
+			Analytics.funnel(player, "Garage", "GarageOpened")
+			-- The garage IS a shop: without this its kart / skin / ability buys land on step 3 of a
+			-- Purchase funnel that never opened, and get dropped for having no session.
+			Analytics.funnel(player, "Purchase", "ShopOpened")
+		end
+	end)
+end
+
+function Analytics:Init()
+	DataService = Import("DataService")
+	ZoneService = Import("ZoneService")
+	Network.getRemoteEvent("Telemetry")
+end
+
+function Analytics:Start()
+	local clientLimit = RateLimit.New(AnalyticsConfig.ClientReportRate)
+	Network.OnServerEvent("Telemetry"):Connect(function(player, funnelName, stepName, fields)
+		if not clientLimit:CheckRate(player) then
+			return
+		end
+		onClientStep(player, funnelName, stepName, fields)
+	end)
+
+	for _, p in Players:GetPlayers() do
+		bindLifecycle(p)
+	end
+	Players.PlayerAdded:Connect(bindLifecycle)
+
+	-- Both here: "Joined" is only reportable once there is a profile to record it on, and that is
+	-- exactly what ProfileLoaded means.
+	DataService.ProfileLoaded:Connect(function(player: Player)
+		Analytics.onboarding(player, "Joined", { device = deviceOf(player) })
+		Analytics.onboarding(player, "ProfileLoaded")
+	end)
+
+	ZoneService.Changed:Connect(function(player: Player, zone: string)
+		if zone == Zones.Zone.Queue then
+			Analytics.onboarding(player, "FirstQueuePad")
+			Analytics.funnel(player, "Match", "QueuePad", { device = deviceOf(player) })
+		elseif zone == Zones.Zone.Match then
+			Analytics.onboarding(player, "FirstMatchJoin")
+		end
+	end)
+
+	Players.PlayerRemoving:Connect(function(player)
+		sessions[player] = nil
+		seen[player] = nil
+	end)
+end
+
+return Analytics

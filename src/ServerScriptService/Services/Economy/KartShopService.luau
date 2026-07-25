@@ -23,8 +23,24 @@ local Network = require(Shared.Network)
 local KartConfigs = require(Shared.Kart.Config.KartConfigs)
 local KartShopConfig = require(Config.KartShopConfig)
 local KartSkinConfig = require(Config.KartSkinConfig)
+local AnalyticsConfig = require(Config.AnalyticsConfig)
 local Import = require(script:FindFirstAncestor("Services").Import)
 local DataService = Import("DataService")
+local Analytics = Import("Analytics")
+
+-- Both funnels move together on a garage purchase: Purchase measures the money, Garage measures
+-- the customisation flow that led to it.
+local function logPurchase(player: Player, kind: string, id: string, price: number, transaction: string)
+	Analytics.funnel(player, "Purchase", "PromptShown", {
+		currency = AnalyticsConfig.CURRENCY_SOFT,
+		itemKind = kind,
+		itemId = id,
+	})
+	Analytics.funnel(player, "Garage", "PurchasePrompted", { skinId = id, currency = AnalyticsConfig.CURRENCY_SOFT })
+	Analytics.spentVolts(player, price, transaction, id)
+	Analytics.funnel(player, "Purchase", "PaymentFinished")
+	Analytics.funnel(player, "Purchase", "ItemGranted")
+end
 
 local KartShopService = {}
 
@@ -175,6 +191,7 @@ local function buyKart(player: Player, kartId: string)
 		return reply(player, "buyKart", false, kartId, "not-enough")
 	end
 	DataService:Increment(player, "Coins", -price)
+	logPurchase(player, "kart", kartId, price, AnalyticsConfig.Transaction.KartPurchase)
 	DataService:Update(player, "OwnedKarts", function(list)
 		list = if type(list) == "table" then table.clone(list) else {}
 		table.insert(list, kartId)
@@ -202,6 +219,7 @@ local function buySkin(player: Player, skinId: string)
 		return reply(player, "buySkin", false, skinId, "not-enough")
 	end
 	DataService:Increment(player, "Coins", -price)
+	logPurchase(player, "skin", skinId, price, AnalyticsConfig.Transaction.SkinPurchase)
 	DataService:Update(player, "OwnedKartSkins", function(list)
 		list = if type(list) == "table" then table.clone(list) else {}
 		table.insert(list, skinId)
@@ -226,6 +244,7 @@ local function equipSkin(player: Player, kartId: string, skinId: string)
 		map[kartId] = if restore then nil else skinId
 		return map
 	end)
+	Analytics.funnel(player, "Garage", "Equipped", { kartId = kartId, skinId = skinId })
 	reply(player, "equipSkin", true, if restore then "Default" else skinId)
 end
 
@@ -280,6 +299,7 @@ local function buyModelSkin(player: Player, kartId: string, skinId: string)
 		return reply(player, "buyModelSkin", false, skinId, "not-enough")
 	end
 	DataService:Increment(player, "Coins", -price)
+	logPurchase(player, "modelSkin", skinId, price, AnalyticsConfig.Transaction.SkinPurchase)
 	DataService:Update(player, "OwnedKartModelSkins", function(list)
 		list = if type(list) == "table" then table.clone(list) else {}
 		table.insert(list, skinId)
@@ -308,6 +328,7 @@ local function equipModelSkin(player: Player, kartId: string, skinId: string)
 		map[kartId] = if restore then nil else skinId
 		return map
 	end)
+	Analytics.funnel(player, "Garage", "Equipped", { kartId = kartId, skinId = skinId })
 	reply(player, "equipModelSkin", true, if restore then "Default" else skinId)
 end
 

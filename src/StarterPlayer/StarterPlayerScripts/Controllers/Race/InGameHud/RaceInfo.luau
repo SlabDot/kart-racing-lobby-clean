@@ -23,6 +23,7 @@ local GOLD = Color3.fromRGB(240, 200, 80)
 local WHITE = Color3.fromRGB(255, 255, 255)
 local DIM = Color3.fromRGB(150, 156, 168)
 local WARNING = Color3.fromRGB(255, 80, 80)
+local CLOCK_CALM = Color3.fromRGB(34, 200, 255)
 
 local player = Players.LocalPlayer
 
@@ -40,6 +41,11 @@ local racingStartedAt: number? = nil
 local raceDuration = RoundConfig.RaceDuration
 local lastOrder: { any } = {}
 local mode = "global" -- "global" | "team"
+
+local lapBlock: GuiObject? = nil
+local timerBlock: GuiObject? = nil
+local lastShownSecond: number? = nil
+local lastRankOf: { [number]: number } = {} -- userId -> rank at the previous broadcast
 
 local function ordinal(n: number): string
 	local two = n % 100
@@ -75,10 +81,23 @@ local function renderClock()
 		local remaining = math.max(0, raceDuration - (os.clock() - racingStartedAt))
 		local seconds = math.ceil(remaining)
 		setPair(timerMain, timerShadow, fmtClock(seconds))
+		local warnAt = RoundConfig.WarningEffectStartingTime
+		local urgent = seconds <= warnAt
 		if timerMain then
-			timerMain.TextColor3 = if seconds <= RoundConfig.WarningEffectStartingTime and seconds % 2 == 0
-				then WARNING else Color3.fromRGB(34, 200, 255)
+			-- Ramps toward the warning colour as the window closes, instead of flipping between two
+			-- colours on even seconds -- that read as a glitch rather than as time running out.
+			local heat = if urgent then 1 - math.clamp(seconds / math.max(warnAt, 1), 0, 1) else 0
+			timerMain.TextColor3 = CLOCK_CALM:Lerp(WARNING, heat)
 		end
+		-- A heartbeat on each whole second of the warning window: renderClock runs at 10Hz, so gate the
+		-- punch on the DISPLAYED second changing rather than on elapsed time.
+		if urgent and seconds ~= lastShownSecond and timerBlock then
+			-- The beat gets harder as the clock runs down: barely there at the top of the window,
+			-- unmissable on the last few seconds.
+			local heat = 1 - math.clamp(seconds / math.max(warnAt, 1), 0, 1)
+			UIAnim.punch(timerBlock, 1.10 + heat * 0.22)
+		end
+		lastShownSecond = seconds
 	end
 end
 
@@ -132,6 +151,25 @@ local function fillRow(row: Frame, entry: any, rank: number)
 	end
 end
 
+-- Overtakes are called out on the LOCAL player's row only — every row reacting turns a shuffling
+-- field into noise. It's a stroke flash rather than a scale punch because the rows sit under the
+-- authored list layout, where scaling one row shifts every row under it.
+local GAIN = Color3.fromRGB(120, 255, 160)
+local LOSS = Color3.fromRGB(255, 120, 120)
+
+local function reactToRank(row: Frame, entry: any, rank: number)
+	local userId = tonumber(entry.userId)
+	if not userId then
+		return
+	end
+	local prev = lastRankOf[userId]
+	lastRankOf[userId] = rank
+	if prev == nil or prev == rank or userId ~= player.UserId then
+		return
+	end
+	UIAnim.flash(row, if rank < prev then GAIN else LOSS)
+end
+
 local function renderLeaderboard()
 	local order = filteredOrder()
 	for i, row in rows do
@@ -139,6 +177,7 @@ local function renderLeaderboard()
 		if entry then
 			row.Visible = true
 			fillRow(row, entry, i)
+			reactToRank(row, entry, i)
 		else
 			row.Visible = false
 		end
@@ -166,6 +205,10 @@ end
 local function onRoundPhase(payload: any)
 	if type(payload) ~= "table" then return end
 	phase = payload.phase
+	-- Any phase edge clears the reaction memory, so a fresh race can't flash an "overtake" off ranks
+	-- carried over from the last one.
+	lastRankOf = {}
+	lastShownSecond = nil
 	if phase == Enums.Phase.Countdown then
 		setPair(lapMain, lapShadow, LapDisplay.counter(0))
 		racingStartedAt = nil
@@ -185,7 +228,20 @@ end
 
 local function onLapUpdated(payload: any)
 	if type(payload) ~= "table" or payload.userId ~= player.UserId then return end
-	setPair(lapMain, lapShadow, LapDisplay.counter(payload.lap))
+	local text = LapDisplay.counter(payload.lap)
+	local changed = lapMain ~= nil and lapMain.Text ~= text
+	setPair(lapMain, lapShadow, text)
+	if changed and lapBlock then
+		-- Completing a lap is the single biggest beat in a race and it used to be a text swap. Punch
+		-- the block, flash its rim, and ramp the number through gold and back so the change is
+		-- unmissable even in peripheral vision.
+		UIAnim.punch(lapBlock, 1.3)
+		UIAnim.flash(lapBlock, GOLD)
+		if lapMain then
+			lapMain.TextColor3 = GOLD
+			UIAnim.springTo(lapMain, { TextColor3 = WHITE }, { 1, 3.2 })
+		end
+	end
 end
 
 local function onRacePositions(payload: any)
@@ -199,12 +255,14 @@ function RaceInfo.mount(context: any)
 
 	local tierLap = ctx.find("RaceInfoHud")
 	if tierLap then
-		local lapBlock = tierLap:FindFirstChild("Lap")
-		local timerBlock = tierLap:FindFirstChild("Timer")
-		lapMain = lapBlock and lapBlock:FindFirstChild("Lap") :: TextLabel?
-		lapShadow = lapBlock and lapBlock:FindFirstChild("Shadow") :: TextLabel?
-		timerMain = timerBlock and timerBlock:FindFirstChild("Timer") :: TextLabel?
-		timerShadow = timerBlock and timerBlock:FindFirstChild("Shadow") :: TextLabel?
+		local lap = tierLap:FindFirstChild("Lap")
+		local timer = tierLap:FindFirstChild("Timer")
+		lapBlock = if lap and lap:IsA("GuiObject") then lap else nil
+		timerBlock = if timer and timer:IsA("GuiObject") then timer else nil
+		lapMain = lap and lap:FindFirstChild("Lap") :: TextLabel?
+		lapShadow = lap and lap:FindFirstChild("Shadow") :: TextLabel?
+		timerMain = timer and timer:FindFirstChild("Timer") :: TextLabel?
+		timerShadow = timer and timer:FindFirstChild("Shadow") :: TextLabel?
 	end
 
 	local mini = ctx.find("MiniLeaderboard")

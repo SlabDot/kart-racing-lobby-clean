@@ -27,7 +27,8 @@ export type Pad = {
 	kart: Model?,
 	upper: Model?, -- the podium's "Upper Part" (the disc that rises on the reveal)
 	upperOrigCF: CFrame?, -- Upper Part's resting pivot (restored after the reveal)
-	riseOffset: number, -- current reveal Y offset (Cfg.RISE_DROP..0), applied to kart + Upper Part
+	riseOffset: number, -- current reveal Y offset (Cfg.RISE_DROP..0) for the Upper Part
+	kartOffset: number, -- the kart's own reveal Y offset: lags riseOffset so the disc lifts it
 	riseYaw: number, -- current reveal yaw, eased to 0
 	riseStart: number?, -- os.clock() this pad's rise began (nil = at rest); staggered on open, refired on switch
 	riseDur: number?, -- seconds for this pad's current rise (open cascade uses Cfg.RISE_TIME, a switch is faster)
@@ -64,6 +65,8 @@ GarageState.carFrame = nil :: Frame?
 GarageState.tabsFrame = nil :: Frame?
 GarageState.tabKarts = nil :: ImageButton?
 GarageState.tabAbilities = nil :: ImageButton?
+GarageState.infoHolder = nil :: GuiObject? -- RightHolder.InfoHolder; re-entered on every focus swap
+GarageState.infoBg = nil :: ImageLabel? -- InfoHolder.BG; tinted to the focused item's accent
 GarageState.nameLabel = nil :: TextLabel?
 GarageState.nameShadow = nil :: TextLabel?
 GarageState.rarityText = nil :: TextLabel?

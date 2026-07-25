@@ -64,7 +64,10 @@ return Runtime.compile({
 
 		for i = 0, C.ShotCount - 1 do
 			task.delay(i * SHOT_GAP, function()
-				if g then g.anim.shoot() end
+				if g then
+					g.consumeLoaded() -- the round leaves the tube as it fires
+					g.anim.shoot()
+				end
 				kit.sound("Launch", 0.7)
 				kit.lean(-6, 0, 0.05, 0.05) -- recoil kick
 				kit.flyModel(C.AmmoModelPath, {
@@ -78,15 +81,23 @@ return Runtime.compile({
 				task.delay(0.5, function()
 					kit.sound("Boom", 0.9)
 				end)
+				-- Reload the next round mid-window, unless that was the last shot.
+				if g and i < C.ShotCount - 1 then
+					task.delay(SHOT_GAP * 0.5, function()
+						g.reloadLoaded()
+					end)
+				end
 			end)
 		end
 
 		if g then
 			task.delay(C.ShotCount * SHOT_GAP, function()
-				-- ShootEnd = the gunner's get-out clip; when it finishes, ragdoll it off the back
-				-- exactly like the cast (detach + fling), so the preview shows the whole exit.
+				-- ShootEnd = the gunner's get-out clip; ~BailAfterSec into it, ragdoll off the back exactly
+				-- like the cast (detach + fling) so the preview shows the whole exit while the clip is
+				-- still moving (never frozen on its last frame). Clamp to the clip if it's shorter.
 				local endLen = g.anim.shootEnd()
-				task.delay(endLen * C.BailAtFrac, function()
+				local bailAt = if endLen > 0 then math.min(C.BailAfterSec, endLen) else C.BailAfterSec
+				task.delay(bailAt, function()
 					g.bail()
 				end)
 			end)

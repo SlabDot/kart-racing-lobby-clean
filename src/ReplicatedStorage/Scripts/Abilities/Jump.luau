@@ -239,6 +239,27 @@ return Runtime.compile({
 		}
 	end,
 
+	-- Resting piece: the launch draft idling under the kart. Jump ships no prop model — the thing it
+	-- gives you is lift, so the piece is the air itself, held small so it reads as coiled rather than
+	-- mid-jump. Resolved through the skin chain, so Jump_Chopper picks up rotor downwash the moment
+	-- its own VFX/Wind Effects lands (see its Needs in AbilitySkinConfig); until then it shares this.
+	ShowPiece = {
+		build = function(_kart: Model, kit: any): Instance?
+			local piece = kit.anchorPiece("Air Up Effect", "ground", 0.5)
+			if not piece then
+				return nil
+			end
+			-- The kart breathing against the draft — a float, not a hop. Slow and small on purpose: a
+			-- resting piece plays under whatever else the player is reading, so it has to stay quiet.
+			-- The Chopper skin will want this faster and shakier once its rotor art exists.
+			kit.idle(piece, function(t: number): CFrame
+				return CFrame.new(0, math.sin(t * 1.8) * 0.30, 0)
+					* CFrame.Angles(math.sin(t * 1.3) * math.rad(0.9), 0, math.sin(t * 1.6) * math.rad(0.7))
+			end)
+			return piece
+		end,
+	},
+
 	Preview = function(kart, kit, _ctx)
 		-- One static pop shows nothing, so every style plays a sequence: the stock pair is the
 		-- ability's own two styles (forward flip / steering barrel-roll), a skin plays ITS arc — see

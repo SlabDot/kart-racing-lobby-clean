@@ -27,6 +27,7 @@ local DataController = require(Controllers.DataController)
 local UIAnim = require(Controllers:WaitForChild("Shared"):WaitForChild("UIAnim"))
 local AbilityPreviews = require(Controllers:WaitForChild("Shared"):WaitForChild("AbilityPreviews"))
 local IconBadge = require(Controllers:WaitForChild("Shared"):WaitForChild("IconBadge"))
+local AbilityIcon = require(Controllers:WaitForChild("Shared"):WaitForChild("AbilityIcon"))
 
 local AbilityLoadoutPanel = {}
 
@@ -369,7 +370,7 @@ local function fillDetail(id: string)
 	if not desc then
 		return
 	end
-	IconBadge.apply(dIcon, desc.Image, desc.Icon or "❓")
+	IconBadge.apply(dIcon, AbilityIcon.image(id), desc.Icon or "❓")
 	dName.Text = desc.Name or id
 	dDesc.Text = desc.Description or "No description."
 	dCooldown.Text = `⏱ {math.floor(desc.Cooldown or 0)}s`
@@ -415,7 +416,7 @@ local function makeCard(order: number, id: string)
 	cell.Parent = grid
 	UIAnim.bindButton(cell)
 	local icon = label(cell, desc.Icon or "❓", UDim2.fromScale(1, 0.78), UDim2.fromScale(0, 0.11), Enum.Font.GothamBlack, TEXT)
-	IconBadge.apply(icon, desc.Image, desc.Icon or "❓")
+	IconBadge.apply(icon, AbilityIcon.image(id), desc.Icon or "❓")
 	if not owned then
 		icon.TextTransparency = 0.55 -- greyed so locked abilities read as unavailable
 		local iconImg = icon:FindFirstChild("IconImage") :: ImageLabel?

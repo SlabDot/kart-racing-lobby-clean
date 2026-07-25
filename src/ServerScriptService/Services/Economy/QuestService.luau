@@ -18,9 +18,11 @@ local Config = ReplicatedStorage.Config
 
 local Network = require(Shared.Network)
 local QuestConfig = require(Config.QuestConfig)
+local AnalyticsConfig = require(Config.AnalyticsConfig)
 
 local Import = require(script:FindFirstAncestor("Services").Import)
 local DataService = Import("DataService")
+local Analytics = Import("Analytics")
 
 local QuestService = {}
 
@@ -117,6 +119,7 @@ local function payAndAnnounce(player: Player, quest: QuestConfig.Quest, streakCo
 	local mult = QuestService.streakMultiplier(streakCount)
 	local reward = math.floor(quest.volts * mult + 0.5)
 	DataService:Increment(player, "Coins", reward)
+	Analytics.earnedVolts(player, reward, AnalyticsConfig.Transaction.QuestReward, quest.id)
 	Network:FireClient("QuestCompleted", player, {
 		id = quest.id,
 		title = quest.title,

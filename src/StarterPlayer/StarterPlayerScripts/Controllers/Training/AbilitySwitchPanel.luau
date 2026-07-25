@@ -26,6 +26,7 @@ local InteractionController = require(script.Parent.Parent.InteractionController
 local UI = require(script.Parent.Parent:WaitForChild("Shared"):WaitForChild("UI"))
 local Keybinds = require(script.Parent.Parent:WaitForChild("Shared"):WaitForChild("Keybinds"))
 local Transitions = require(script.Parent.Parent:WaitForChild("Shared"):WaitForChild("Transitions"))
+local AbilityIcon = require(script.Parent.Parent:WaitForChild("Shared"):WaitForChild("AbilityIcon"))
 
 local AbilitySwitchPanel = {}
 
@@ -77,7 +78,7 @@ local function renderSlot(slotIndex: number)
 			end
 		end
 		if takenElsewhere then continue end
-		table.insert(items, { id = id, name = cfg.Name or id, icon = cfg.Icon, image = cfg.Image })
+		table.insert(items, { id = id, name = cfg.Name or id, icon = cfg.Icon, image = AbilityIcon.image(id) })
 	end
 	GridSelector.setItems(items)
 
@@ -93,7 +94,7 @@ local function refreshTabIcons()
 		local label = Keybinds.slotLabel(i)
 		local id = equipped[i]
 		local cfg = (type(id) == "string" and id ~= "") and AbilityConfigs.get(id) or nil
-		GridSelector.setTabContent(i, { image = cfg and cfg.Image, text = (cfg and cfg.Icon) or label })
+		GridSelector.setTabContent(i, { image = cfg and AbilityIcon.image(id), text = (cfg and cfg.Icon) or label })
 	end
 end
 
