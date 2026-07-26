@@ -52,8 +52,35 @@ AbilityShopConfig.RarityBands = {
 -- lot of the roster is unpriced they will all share one colour. Price them, or override them here.
 AbilityShopConfig.RarityOverrides = {} :: { [string]: string }
 
+-- The lobby AbilityShop stands (Workspace.Lobby.AbilityShop): what the panels cycle through and how
+-- often. The server owns the rotation and writes the choice onto each panel as an attribute, so every
+-- client shows the same ability at the same time and a purchase can be checked against it.
+AbilityShopConfig.Display = table.freeze({
+	RotateSeconds = 20,
+	-- Robux is what the panels advertise, but no dev products exist for abilities yet, so a price is
+	-- either authored here or converted from the Volts price. Replace with real product prices before
+	-- these can actually be sold.
+	RobuxPrices = table.freeze({
+		TNTDrop = 99,
+		Magnetizer = 149,
+		BlackHole = 299,
+	}) :: { [string]: number },
+	VoltsPerRobux = 5,
+})
+
 function AbilityShopConfig.priceOf(id: string): number
 	return AbilityShopConfig.Prices[id] or AbilityShopConfig.DefaultPrice
+end
+
+-- Advertised Robux price: the authored figure, else the Volts price converted and rounded to a
+-- price-tag-looking number.
+function AbilityShopConfig.robuxOf(id: string): number
+	local authored = AbilityShopConfig.Display.RobuxPrices[id]
+	if authored then
+		return authored
+	end
+	local converted = AbilityShopConfig.priceOf(id) / AbilityShopConfig.Display.VoltsPerRobux
+	return math.max(5, math.floor(converted / 5 + 0.5) * 5 - 1)
 end
 
 function AbilityShopConfig.rarityOf(id: string): string

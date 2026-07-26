@@ -14,6 +14,9 @@ cfg.Id = "Kart1"
 cfg.Name = "Toy Car"
 cfg.Description = "Pocket-sized and nippy. Small enough to slip through a pile-up."
 cfg.Icon = "🚗"
+-- Rendered tile art. `Icon` stays as the emoji fallback for anywhere the image can't load; the UI
+-- prefers this (GarageRefresh.kartTileImage), which is what stops a kart borrowing a SKIN's icon.
+cfg.Image = "rbxassetid://103934466971197"
 cfg.Rarity = "Rare"
 
 -- Voice: off-road ATV / dirt bike. Names resolve from the SoundLibrary; each falls

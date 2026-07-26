@@ -74,14 +74,16 @@ export type LoadedProp = {
 }
 
 -- Asset-or-procedural prop loader; scrubs collision. Returns container, trigger part,
--- and whether the asset was used.
+-- and whether the asset was used. Pass `skinId` or the DROPPED prop stays the base art while the
+-- held prop and the garage preview (both of which resolve it themselves) show the skin's.
 function Traps.loadProp(
 	abilityId: string,
 	modelPath: string,
 	placeCFrame: CFrame,
-	buildProcedural: (placeCFrame: CFrame) -> (Model, BasePart)
+	buildProcedural: (placeCFrame: CFrame) -> (Model, BasePart),
+	skinId: string?
 ): LoadedProp
-	local clone = Assets.get(abilityId, modelPath)
+	local clone = Assets.get(abilityId, modelPath, skinId)
 	local result: LoadedProp
 	if clone and clone:IsA("Model") then
 		if clone.PrimaryPart then

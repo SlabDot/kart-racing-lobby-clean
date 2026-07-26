@@ -14,8 +14,14 @@ local MagnetRig = require(script.Parent.Util:WaitForChild("MagnetRig"))
 -- MountOffsetForward on its own model (see mountModel). A skin posed PER KART in Studio overrides
 -- the mount outright with a `SkinMount_<SkinId>` attachment carrying its pivot + MountScale —
 -- Voidpull needs that: it's a field, sized 0.60-0.90 differently on every kart.
+--
+-- `fwd` is 0 here but 2 in a race (MagnetRig CONFIG.MountOffsetForwardStuds). That gap is deliberate:
+-- FrontMount was re-placed per kart against the magnet's FINAL on-nose position, so the mount is
+-- already where the prop belongs and the garage wants nothing on top. The race keeps its 2 studs
+-- because the flying magnet reads better slightly proud of the bodywork; on a still podium the same
+-- push just floats it off the nose.
 local MAGNET_MOUNT = "FrontMount"
-local MAGNET_ORIENT = { pitch = 90, yaw = 180, fwd = 2 }
+local MAGNET_ORIENT = { pitch = 90, yaw = 180, fwd = 0 }
 
 return Runtime.compile({
 	Id = "Magnetizer",
@@ -37,12 +43,13 @@ return Runtime.compile({
 	Preview = function(kart, kit, ctx)
 		local LIFE = 3.6 -- keep in step with AbilityPreviews.PREVIEW_DUR.Magnetizer
 		kit.sound("Chime", 0.8)
-		-- Mounts on FrontMount with the in-game magnet orientation. The inline pitch/yaw/fwd is only a
-		-- FALLBACK now — a skin whose art is authored on other axes overrides it with MountPitch /
-		-- MountYaw / MountRoll / MountOffsetForward on the model, so preview and race stay in step.
+		-- Sits ON FrontMount, which is already the magnet's finished on-nose pose — see MAGNET_ORIENT
+		-- for why the garage adds no forward push where the race adds 2. The inline pitch/yaw is only a
+		-- FALLBACK: a skin authored on other axes overrides it with MountPitch / MountYaw / MountRoll /
+		-- MountOffsetForward on the model, and one posed per kart overrides the mount itself.
 		-- Lives the whole clip: a 1.8s life left the magnet popping away before the clean-view ended
 		-- (Voidpull reads as a field the kart WEARS, not a one-shot flash).
-		local prop = kit.mountModel("Models/Magnet", "FrontMount", LIFE, { pitch = 90, yaw = 180, fwd = 2 })
+		local prop = kit.mountModel("Models/Magnet", "FrontMount", LIFE, MAGNET_ORIENT)
 		-- The default magnet's ray reads on the caster, so it stays. A skin whose ray belongs on the
 		-- kart being DRAGGED instead sets NoCasterRay on its model and opts out — art-side, so this
 		-- file needs no skin ids.

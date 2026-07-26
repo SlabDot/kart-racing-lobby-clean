@@ -28,6 +28,7 @@ local Import = require(script:FindFirstAncestor("Services").Import)
 local MapService = Import("MapService")
 local GridCamera = Import("GridCamera")
 local KartProgress = Import("KartProgress")
+local QuestService = Import("QuestService")
 local KartService = require(Services.KartService.Main)
 local DataService = Import("DataService")
 local LobbySpawnService = Import("LobbySpawnService")
@@ -427,6 +428,7 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 				continue
 			end
 			DataService:Increment(p, "Races", 1)
+			DataService:Increment(p, "Laps", entry.lap or 0)
 			local won = winnerTeam ~= nil and teamOf[entry.userId] == winnerTeam
 			entry.won = won
 			-- Surfaced to the client win screen (WinStatsController): the team to group by and the
@@ -439,13 +441,23 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 			else
 				DataService:Set(p, "WinStreak", 0)
 			end
-			local coins = if won then (Rewards.WinnerCoins or 100) else (Rewards.LoserCoins or 25)
-			if entry.finished then
-				coins += Rewards.FinishBonus or 0
-			end
+			-- Read off the profile, not MonetizationService:HasGamepass -- that falls back to a
+			-- UserOwnsGamePassAsync web call, and this runs per player inside the payout loop.
+			local vip = DataService:Get(p, { "OwnedGamepasses", "VIP", "owned" }) == true
+			local mult = if vip then (Rewards.VipPayoutMultiplier or 1) else 1
+			local tier = if vip then "vip" else "std"
+			local base = math.floor((if won then (Rewards.WinnerCoins or 100) else (Rewards.LoserCoins or 25)) * mult)
+			local bonus = math.floor((if entry.finished then (Rewards.FinishBonus or 0) else 0) * mult)
+			local coins = base + bonus
 			entry.coins = coins
 			DataService:Increment(p, "Coins", coins)
-			Analytics.earnedVolts(p, coins, AnalyticsConfig.Transaction.RacePayout, self.mapName)
+			-- Two events, one increment: the dashboard can separate placement pay from the
+			-- finish bonus. Map rides as a custom field, not the sku -- RoundService's copy of
+			-- this payout has to log the same sku or the source splits across two buckets.
+			Analytics.earnedVolts(p, base, AnalyticsConfig.Transaction.RacePayout, nil, { self.mapName, tier })
+			if bonus > 0 then
+				Analytics.earnedVolts(p, bonus, AnalyticsConfig.Transaction.FinishBonus, nil, { self.mapName, tier })
+			end
 
 			Analytics.funnel(p, "Match", "RaceFinish", { mapName = self.mapName })
 			if entry.finished then
@@ -469,8 +481,22 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 				if gained > 0 then
 					DataService:Set(p, "Level", nl)
 					entry.newLevel = nl
+					Analytics.levelUp(p, AnalyticsConfig.LevelScope.Account, nl)
+					-- Parity with RoundService: an in-lobby arena race used to level you up and pay
+					-- nothing for it, so the same level was worth 100 Volts or 0 depending on which
+					-- server you happened to race on.
+					local levelVolts = (Rewards.LevelUpVolts or 0) * gained
+					if levelVolts > 0 then
+						entry.levelVolts = levelVolts
+						DataService:Increment(p, "Coins", levelVolts)
+						Analytics.earnedVolts(p, levelVolts, AnalyticsConfig.Transaction.LevelUp)
+					end
 				end
 			end
+
+			-- Same result row RoundService feeds the dailies with. Without this, a daily is only
+			-- completable on a reserved match server -- in-lobby arena races counted for nothing.
+			QuestService.AddRaceResult(p, entry)
 
 			local kartId = DataService:Get(p, "EquippedKart")
 			if type(kartId) == "string" and kartId ~= "" then

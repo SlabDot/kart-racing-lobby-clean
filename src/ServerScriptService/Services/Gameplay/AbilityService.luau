@@ -29,6 +29,7 @@ local AbilityConfigs = require(ReplicatedStorage.Scripts.Abilities)
 local AbilityShopConfig = require(ReplicatedStorage.Config.AbilityShopConfig)
 local AnalyticsConfig = require(ReplicatedStorage.Config.AnalyticsConfig)
 local Analytics = Import("Analytics")
+local RateLimit = require(ReplicatedStorage.Scripts.RateLimit)
 local AbilitySlotConfig = require(ReplicatedStorage.Scripts.Abilities.Util.AbilitySlotConfig)
 local KartAnim = require(ReplicatedStorage.Scripts.Kart.KartAnim)
 local MatchLayer = require(ReplicatedStorage.Scripts.MatchLayer)
@@ -476,6 +477,10 @@ function AbilityService:Start()
 	end
 	devEquip.OnServerEvent:Connect(function(player, abilityId, slot)
 		if workspace:GetAttribute("AbilityDevMode") ~= true then return end
+		-- The flag alone gated a remote that GRANTS abilities, and it defaults to true: any client
+		-- could fire this and take the whole 400-900 Volt shop for free. isAdmin passes in Studio,
+		-- so local testing is unaffected. (KartService's debug coin remote uses the same idea.)
+		if not AdminAuth.isAdmin(player) then return end
 		if type(abilityId) ~= "string" or AbilityConfigs.isDisabled(abilityId) then return end
 		-- Don't let the dev-equip menu grant/equip an admin-only ability to a
 		-- non-admin (the K menu hides them, but re-check here — never trust the client).
@@ -513,8 +518,12 @@ function AbilityService:Start()
 		shopResult:FireClient(player, action, ok, abilityId, reason or "")
 	end
 
+	-- Per second: buying moves Volts, equipping is loadout fiddling.
+	local buyLimit = RateLimit.New(3)
+	local equipLimit = RateLimit.New(8)
+
 	ensureRemote("AbilityBuyRequest").OnServerEvent:Connect(function(player, abilityId)
-		if type(abilityId) ~= "string" then return end
+		if type(abilityId) ~= "string" or not buyLimit:CheckRate(player) then return end
 		if AbilityConfigs.isDisabled(abilityId) or AbilityConfigs.isAdminOnly(abilityId) then
 			return shopReply(player, "buy", false, abilityId, "unavailable")
 		end
@@ -543,11 +552,12 @@ function AbilityService:Start()
 		DataService:Set(player, "OwnedAbilities", copy)
 		Analytics.funnel(player, "Purchase", "PaymentFinished")
 		Analytics.funnel(player, "Purchase", "ItemGranted")
+		Analytics.reward(player, AnalyticsConfig.RewardKind.Ability, abilityId, AnalyticsConfig.RewardSource.Purchase)
 		shopReply(player, "buy", true, abilityId)
 	end)
 
 	ensureRemote("AbilityEquipRequest").OnServerEvent:Connect(function(player, abilityId, slot)
-		if type(abilityId) ~= "string" then return end
+		if type(abilityId) ~= "string" or not equipLimit:CheckRate(player) then return end
 		if AbilityConfigs.isDisabled(abilityId) or AbilityConfigs.isAdminOnly(abilityId) then
 			return shopReply(player, "equip", false, abilityId, "unavailable")
 		end

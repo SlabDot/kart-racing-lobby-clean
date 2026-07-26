@@ -2,32 +2,67 @@
 --@title: GarageDriver
 --[[@description:
 	Sits the local player's avatar in the focused showroom kart, playing that kart's Idle clip.
-	Mirrors DriverAnimator's pack resolution (`DriverAnims` attribute, else kart id, else default),
-	so a skin with its own pack gets its own sit pose. ONE rig is built and reused across switches.
+	Mirrors DriverAnimator's pack resolution (`DriverAnims` attribute, else kart id, else default)
+	AND its seating chain (DriverMount's mount offset + the root-motion lock), so the podium shows the
+	pose you actually race in. ONE rig is built and reused across switches.
 ]]
 
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local Workspace = game:GetService("Workspace")
 
+local DriverSeat = require(ReplicatedStorage.Scripts.Kart.Util.DriverSeat)
+
 local GarageDriver = {}
 
 local DEFAULT_PACK = "Kart4" -- same fallback DriverAnimator uses
 
--- Where the body sits relative to the Seat part, in seat-local space (+Y up, +Z back). The Idle clip
--- supplies the POSE; this only puts the body in the chair. Tunable LIVE in Studio via the workspace
--- attribute "Garage_DriverSeatFix" (a Vector3) — mirrors DriverAnimator's Kart_DriverSeatFix so both
--- ends of the driver are dialed the same way.
-local SEAT_FIX_ATTR = "Garage_DriverSeatFix"
-local SEAT_FIX_DEFAULT = Vector3.new(0, 1.6, 0)
+-- The podium must reproduce the RACE sit pose exactly, so it runs the same two-step chain rather than
+-- a lookalike of its own (it used to seat at a single Garage_DriverSeatFix of (0,1.6,0), which is
+-- neither of these numbers — the podium showed a pose nobody ever drove in):
+--   1. HRP onto the seat at DriverMount's KartSeatWeld C0.
+--   2. Root joint (HRP->LowerTorso) pinned to Kart_DriverSeatFix, which both kills the clip's baked
+--      root motion and seats the body. Without this the garage let the root motion play, so the
+--      driver drifted around the chair.
+-- Both are read live from the same workspace attributes DriverMount/DriverAnimator use, so dialing
+-- one dials the podium too.
+local MOUNT_OFFSET_ATTR = "Kart_DriverMountOffset"
+local MOUNT_OFFSET_DEFAULT = Vector3.new(0, 1.5, 0) -- DriverMount.SEAT_OFFSET
+local SEAT_FIX_ATTR = "Kart_DriverSeatFix"
+local SEAT_FIX_DEFAULT = Vector3.new(0, 0.6, 0.6) -- DriverAnimator.SEAT_FIX_DEFAULT
+
+local function vec(attr: string, fallback: Vector3): Vector3
+	local v = Workspace:GetAttribute(attr)
+	return if typeof(v) == "Vector3" then v else fallback
+end
+
+local function mountOffset(): Vector3
+	return vec(MOUNT_OFFSET_ATTR, MOUNT_OFFSET_DEFAULT)
+end
 
 local function seatFix(): Vector3
-	local v = Workspace:GetAttribute(SEAT_FIX_ATTR)
-	return if typeof(v) == "Vector3" then v else SEAT_FIX_DEFAULT
+	return vec(SEAT_FIX_ATTR, SEAT_FIX_DEFAULT)
+end
+
+-- The Root motor carries the seat fix; grabbing it once per rig keeps step() cheap.
+local function rootMotor(model: Model): Motor6D?
+	local hrp = model:FindFirstChild("HumanoidRootPart")
+	if not hrp then
+		return nil
+	end
+	for _, d in model:GetDescendants() do
+		if d:IsA("Motor6D") and d.Part0 == hrp then
+			return d
+		end
+	end
+	return nil
 end
 
 local rig: Model? = nil
-local seatRef: BasePart? = nil
+-- The SeatAnchor / Seat part itself, not a cached CFrame: the podium kart spins, so the pose has to
+-- be re-read every frame.
+local seatRef: Instance? = nil
+local root: Motor6D? = nil
 local track: AnimationTrack? = nil
 local building = false
 local detached = false
@@ -47,15 +82,11 @@ local function packFor(kart: Model, kartId: string): Folder?
 	return (root:FindFirstChild(wanted) or root:FindFirstChild(DEFAULT_PACK)) :: Folder?
 end
 
--- Seat point. Deliberately the Seat PART, not the SeatAnchor attachment: several templates have a
--- stray SeatAnchor (Kart1's sits ~800 studs off its own kart), whereas the Seat is placed sanely on
--- every kart.
-local function seatPart(kart: Model): BasePart?
-	local seat = kart:FindFirstChildWhichIsA("Seat", true)
-	if seat then
-		return seat
-	end
-	return kart:FindFirstChild("Body", true) :: BasePart?
+-- Sit pose: the kart's SeatAnchor, else its Seat part — the same resolution DriverMount uses, so the
+-- podium and the race agree. DriverSeat rejects an anchor that isn't on the kart (Kart1 shipped one
+-- ~800 studs away), which is why this can trust it now.
+local function seatMarker(kart: Model): Instance?
+	return DriverSeat.marker(kart) or kart:FindFirstChild("Body", true)
 end
 
 local function stopTrack()
@@ -126,8 +157,9 @@ end
 local function seat(kart: Model, kartId: string)
 	local model = rig
 	local hrp = model and model:FindFirstChild("HumanoidRootPart") :: BasePart?
-	local sp = seatPart(kart)
-	if not (model and hrp and sp) then
+	local sp = seatMarker(kart)
+	local pose = DriverSeat.poseOf(sp)
+	if not (model and hrp and sp and pose) then
 		return
 	end
 	-- Parent ALONGSIDE the kart, not inside it: a skin swap does pad.kart:Destroy(), which would take
@@ -141,7 +173,7 @@ local function seat(kart: Model, kartId: string)
 
 	-- Face the same way as the seat; the Idle clip carries the rest of the pose.
 	seatRef = sp
-	hrp.CFrame = sp.CFrame * CFrame.new(seatFix() * model:GetScale())
+	hrp.CFrame = pose * CFrame.new(mountOffset() * model:GetScale())
 	playIdle(kart, kartId)
 end
 
@@ -165,10 +197,20 @@ function GarageDriver.step()
 	if not (model and sp and sp.Parent) then
 		return
 	end
+	local pose = DriverSeat.poseOf(sp)
+	local scale = model:GetScale()
 	local hrp = model:FindFirstChild("HumanoidRootPart") :: BasePart?
-	if hrp then
+	if hrp and pose then
 		-- Scale the offset too: ability previews (GiantMode/MiniMode) scale kart and driver together.
-		hrp.CFrame = sp.CFrame * CFrame.new(seatFix() * model:GetScale())
+		hrp.CFrame = pose * CFrame.new(mountOffset() * scale)
+	end
+	-- Same root-motion lock the race runs. Written every frame AFTER the animator's own write, which
+	-- is what makes it win — see DriverAnimator's RenderStepped for the ordering rationale.
+	if not root or root.Parent ~= model then
+		root = rootMotor(model)
+	end
+	if root then
+		root.Transform = CFrame.new(seatFix() * scale)
 	end
 end
 

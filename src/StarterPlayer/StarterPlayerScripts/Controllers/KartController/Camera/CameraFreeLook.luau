@@ -4,10 +4,13 @@
 --@copyright: (c) 2026 Catalinz9. All Rights Reserved. Unauthorized use prohibited. See LICENSE in repo root.
 --@date: 06/03/26
 --[[@description:
-	Right-mouse-drag free-look orbit for KartCamera. Pure transform module:
-	step(dt) advances state, applyOffset() returns the orbited position; it
-	never touches the Camera object. WindowFocusReleased is treated as a
-	synthetic mouse-up so the camera doesn't latch on when alt-tabbing mid-drag.
+	Free-look orbit for KartCamera: right-mouse-drag on desktop, one-finger drag on touch. Pure
+	transform module: step(dt) advances state, applyOffset() returns the orbited position; it
+	never touches the Camera object. WindowFocusReleased is treated as a synthetic mouse-up so the
+	camera doesn't latch on when alt-tabbing mid-drag.
+
+	Touch drags are ignored when gameProcessedEvent is set, which is how a finger on MobileHud's
+	steer/gas/drift buttons drives instead of orbiting -- those buttons sink their own touches.
 ]]
 
 local UserInputService = game:GetService("UserInputService")
@@ -21,6 +24,9 @@ local CameraFreeLook = {}
 
 local TUNE = table.freeze({
 	SENSITIVITY = 0.003,
+	-- Higher than the mouse: a thumb swipe covers far fewer pixels than a mouse drag, and looking
+	-- behind has to be reachable in one swipe rather than three.
+	TOUCH_SENSITIVITY = 0.005,
 	RESPONSE_TAU = 0.08,
 	RETURN_TAU = 0.28,
 	BLEND_TAU = 0.12,
@@ -46,7 +52,11 @@ local function normalizeAngle(angle: number): number
 end
 
 function CameraFreeLook.attach(): Handle
-	local isRightMouseHeld = false
+	local isLookHeld = false
+	-- The specific finger that started the orbit. Latched so a second finger (holding gas, tapping an
+	-- ability) neither hijacks the drag nor ends it on ITS lift.
+	local touchInput: InputObject? = nil
+	local mouseCaptured = false
 	local currentYaw = DEFAULT_YAW
 	local currentPitch = DEFAULT_PITCH
 	local targetYaw = DEFAULT_YAW
@@ -64,21 +74,28 @@ function CameraFreeLook.attach(): Handle
 	-- capture to never be a Lock* state, so a prior leak can't be re-applied here (which would otherwise
 	-- permanently stick the cursor).
 	local function restoreMouseBehavior()
+		if not mouseCaptured then return end
+		mouseCaptured = false
 		if UserInputService.MouseBehavior == Enum.MouseBehavior.LockCurrentPosition then
 			UserInputService.MouseBehavior = savedMouseBehavior or Enum.MouseBehavior.Default
 		end
 		savedMouseBehavior = nil
 	end
 
-	local function setRightMouseHeld(held: boolean)
-		if isRightMouseHeld == held then return end
+	-- captureMouse only for the mouse path: a touch drag must not lock a cursor it never took.
+	local function setLookHeld(held: boolean, captureMouse: boolean)
+		if isLookHeld == held then return end
 
-		isRightMouseHeld = held
+		isLookHeld = held
 		returningToDefault = not held
 
 		if held then
 			targetYaw = currentYaw
 			targetPitch = currentPitch
+			if not captureMouse then
+				return
+			end
+			mouseCaptured = true
 			-- Never stash a locked mode as the restore target: if a previous free-look leaked, the mouse is
 			-- already LockCurrentPosition here, and saving that would make every future restore re-lock it.
 			local current = UserInputService.MouseBehavior
@@ -94,33 +111,48 @@ function CameraFreeLook.attach(): Handle
 		end
 	end
 
+	local function orbit(delta: Vector3, sensitivity: number)
+		targetYaw = normalizeAngle(targetYaw - delta.X * sensitivity)
+		targetPitch = math.clamp(targetPitch + delta.Y * sensitivity, TUNE.MIN_PITCH, TUNE.MAX_PITCH)
+	end
+
 	inputBeganConn = UserInputService.InputBegan:Connect(function(input, gameProcessedEvent)
-		if gameProcessedEvent or input.UserInputType ~= Enum.UserInputType.MouseButton2 then return end
-		setRightMouseHeld(true)
+		if gameProcessedEvent then return end
+		if input.UserInputType == Enum.UserInputType.MouseButton2 then
+			setLookHeld(true, true)
+		elseif input.UserInputType == Enum.UserInputType.Touch and touchInput == nil then
+			touchInput = input
+			setLookHeld(true, false)
+		end
 	end)
 
 	inputEndedConn = UserInputService.InputEnded:Connect(function(input, _gameProcessedEvent)
 		if input.UserInputType == Enum.UserInputType.MouseButton2 then
-			setRightMouseHeld(false)
+			setLookHeld(false, false)
+		elseif touchInput ~= nil and input == touchInput then
+			touchInput = nil
+			setLookHeld(false, false)
 		end
 	end)
 
 	inputChangedConn = UserInputService.InputChanged:Connect(function(input, _gameProcessedEvent)
-		if not isRightMouseHeld or input.UserInputType ~= Enum.UserInputType.MouseMovement then return end
-
-		local delta = input.Delta
-		targetYaw = normalizeAngle(targetYaw - delta.X * TUNE.SENSITIVITY)
-		targetPitch = math.clamp(targetPitch + delta.Y * TUNE.SENSITIVITY, TUNE.MIN_PITCH, TUNE.MAX_PITCH)
+		if not isLookHeld then return end
+		if input.UserInputType == Enum.UserInputType.MouseMovement then
+			orbit(input.Delta, TUNE.SENSITIVITY)
+		elseif touchInput ~= nil and input == touchInput then
+			orbit(input.Delta, TUNE.TOUCH_SENSITIVITY)
+		end
 	end)
 
 	focusReleasedConn = UserInputService.WindowFocusReleased:Connect(function()
-		setRightMouseHeld(false)
+		touchInput = nil
+		setLookHeld(false, false)
 	end)
 
 	local handle = {} :: Handle
 
 	function handle.step(dt: number)
-		local tau = if isRightMouseHeld then TUNE.RESPONSE_TAU else TUNE.RETURN_TAU
+		local tau = if isLookHeld then TUNE.RESPONSE_TAU else TUNE.RETURN_TAU
 		local a = alpha(dt, tau)
 
 		currentYaw = normalizeAngle(currentYaw + MathUtil.shortestArcDelta(targetYaw, currentYaw) * a)
@@ -137,7 +169,7 @@ function CameraFreeLook.attach(): Handle
 			returningToDefault = false
 		end
 
-		local blendTarget = if isRightMouseHeld or returningToDefault then 1 else 0
+		local blendTarget = if isLookHeld or returningToDefault then 1 else 0
 		freeLookBlend += (blendTarget - freeLookBlend) * alpha(dt, TUNE.BLEND_TAU)
 		if freeLookBlend < 0.001 then freeLookBlend = 0 end
 	end
@@ -156,7 +188,8 @@ function CameraFreeLook.attach(): Handle
 	end
 
 	function handle.detach()
-		setRightMouseHeld(false)
+		touchInput = nil
+		setLookHeld(false, false)
 
 		if inputBeganConn then
 			inputBeganConn:Disconnect()
@@ -182,7 +215,7 @@ function CameraFreeLook.attach(): Handle
 			UserInputService.MouseBehavior = Enum.MouseBehavior.Default
 		end
 
-		isRightMouseHeld = false
+		isLookHeld = false
 		currentYaw = DEFAULT_YAW
 		currentPitch = DEFAULT_PITCH
 		targetYaw = DEFAULT_YAW

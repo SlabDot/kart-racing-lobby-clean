@@ -1129,19 +1129,27 @@ local function armLauncher(ownerId: number, launcherKart: Model, rig: Model, bod
 	end)
 end
 
--- "Wingman" skin: the gunner IS one of the caster's own friends. The KartRPG rig has fixed placeholder
--- body meshes, so ApplyDescription can't reskin it (it only dresses/accessorises). The reliable route is
--- Players:CreateHumanoidModelFromDescription -> use that REAL avatar as the gunner body, with the
--- launcher + Animations transplanted onto it (buildFriendGunner). Building is async + cached per caster,
--- so the FIRST spawn falls back to the default gunner and every spawn after shows the friend.
+-- "Wingman" skin: the gunner IS one of the caster's own friends, and a DIFFERENT one on every cast —
+-- the roster is cycled by activation count, so a race rotates through the buddy list. The KartRPG rig
+-- has fixed placeholder body meshes, so ApplyDescription can't reskin it (it only dresses/accessorises).
+-- The reliable route is Players:CreateHumanoidModelFromDescription -> use that REAL avatar as the gunner
+-- body, with the launcher + Animations transplanted onto it (buildFriendGunner). The roster is fetched +
+-- built async per caster, so spawns before a slot is ready fall back to the default gunner.
 local WINGMAN_SKIN = "Rocket_Wingman"
-local friendGunnerCache: { [number]: Model } = {} -- casterUserId -> ready gunner template (Parent = nil)
-local friendGunnerBuilding: { [number]: boolean } = {}
+local WINGMAN_ROSTER_MAX = 4 -- friends cycled through; each is a built avatar held in memory per caster
 
--- Lowest friend UserId on the caster's first friends page, so every client picks the SAME buddy;
--- else the caster themselves (no friends).
-local function resolveFriendId(casterUserId: number): number
-	local best: number? = nil
+type WingmanRoster = {
+	ids: { number }?, -- nil until the friends fetch lands
+	gunners: { [number]: Model }, -- friendUserId -> ready gunner template (Parent = nil)
+}
+local wingmanRosters: { [number]: WingmanRoster } = {}
+
+-- Up to WINGMAN_ROSTER_MAX of the caster's friends, sampled evenly across their first friends page so
+-- the roster isn't just their oldest accounts. Sorted first: every client must derive the SAME roster in
+-- the SAME order or the per-cast rotation would show a different buddy on each screen. Falls back to the
+-- caster themselves (no friends).
+local function resolveFriendIds(casterUserId: number): { number }
+	local ids: { number } = {}
 	local ok, pages = pcall(function()
 		return Players:GetFriendsAsync(casterUserId)
 	end)
@@ -1151,13 +1159,25 @@ local function resolveFriendId(casterUserId: number): number
 		end)
 		if okPage and page then
 			for _, f in page do
-				if type(f.Id) == "number" and (not best or f.Id < best) then
-					best = f.Id
+				if type(f.Id) == "number" then
+					table.insert(ids, f.Id)
 				end
 			end
 		end
 	end
-	return best or casterUserId
+	if #ids == 0 then
+		return { casterUserId }
+	end
+	table.sort(ids)
+	if #ids <= WINGMAN_ROSTER_MAX then
+		return ids
+	end
+	local picked: { number } = {}
+	local step = #ids / WINGMAN_ROSTER_MAX
+	for i = 0, WINGMAN_ROSTER_MAX - 1 do
+		table.insert(picked, ids[math.floor(i * step) + 1])
+	end
+	return picked
 end
 
 -- A gunner whose BODY is the friend's real avatar (forced R15 so the clips play), holding the launcher.
@@ -1214,49 +1234,95 @@ local function buildFriendGunner(desc: HumanoidDescription): Model?
 	return avatar
 end
 
--- Kick off the async build of `casterUserId`'s friend gunner, once; cache the template (Parent = nil).
-local function ensureFriendGunner(casterUserId: number)
-	if casterUserId <= 0 or friendGunnerCache[casterUserId] or friendGunnerBuilding[casterUserId] then
+-- Fetch `casterUserId`'s roster once, then build its avatars one at a time: each
+-- CreateHumanoidModelFromDescription yields and is heavy, so serialising them keeps a cast from hitching.
+local function ensureWingmanRoster(casterUserId: number)
+	if wingmanRosters[casterUserId] then
 		return
 	end
-	friendGunnerBuilding[casterUserId] = true
+	local state: WingmanRoster = { gunners = {} }
+	wingmanRosters[casterUserId] = state
 	task.spawn(function()
-		local friendId = resolveFriendId(casterUserId)
-		local okDesc, desc = pcall(function()
-			return Players:GetHumanoidDescriptionFromUserId(friendId)
-		end)
-		if okDesc and desc then
-			local gunner = buildFriendGunner(desc)
+		local ids = resolveFriendIds(casterUserId)
+		state.ids = ids
+		for _, friendId in ids do
+			if wingmanRosters[casterUserId] ~= state then
+				return -- caster left mid-build
+			end
+			local okDesc, desc = pcall(function()
+				return Players:GetHumanoidDescriptionFromUserId(friendId)
+			end)
+			local gunner = if okDesc and desc then buildFriendGunner(desc) else nil
 			if gunner then
-				friendGunnerCache[casterUserId] = gunner
+				if wingmanRosters[casterUserId] == state then
+					state.gunners[friendId] = gunner
+				else
+					gunner:Destroy()
+				end
 			end
 		end
-		friendGunnerBuilding[casterUserId] = nil
 	end)
 end
 
 Players.PlayerRemoving:Connect(function(plr)
-	local cached = friendGunnerCache[plr.UserId]
-	if cached then
-		cached:Destroy()
-		friendGunnerCache[plr.UserId] = nil
+	local state = wingmanRosters[plr.UserId]
+	if state then
+		wingmanRosters[plr.UserId] = nil
+		for _, gunner in state.gunners do
+			gunner:Destroy()
+		end
 	end
 end)
 
--- The gunner rig to spawn: the friend avatar for the Wingman skin once its async build is cached, else
--- the normal KartRPG / per-kart rig. Threads the per-kart animation remap onto whichever it returns.
-local function resolveGunner(kartId: string?, casterUserId: number?, skinId: string?): Model?
-	if skinId == WINGMAN_SKIN and casterUserId and casterUserId > 0 then
-		local cached = friendGunnerCache[casterUserId]
-		if cached then
-			local clone = cached:Clone()
-			applyKartAnimIds(clone, kartId)
-			return clone
+-- The friend riding shotgun at `castIndex` (a 0-based counter that rises once per cast). Rotation is by
+-- count alone, so once the roster is built every client on a cast lands on the same buddy.
+--
+-- While the roster is still building, the slot's own avatar may not exist yet — take the nearest LATER
+-- one that does rather than returning nil, or the warm-up shows the generic gunner even though a real
+-- friend is already loaded. Clients can briefly disagree on WHICH buddy during that window; a wrong
+-- friend beats no friend, and it converges the moment the builds land.
+local function wingmanGunner(casterUserId: number, castIndex: number): Model?
+	ensureWingmanRoster(casterUserId)
+	local state = wingmanRosters[casterUserId]
+	local ids = state and state.ids
+	if not state or not ids or #ids == 0 then
+		return nil
+	end
+	for step = 0, #ids - 1 do
+		local template = state.gunners[ids[(castIndex + step) % #ids + 1]]
+		if template then
+			return template:Clone()
 		end
-		ensureFriendGunner(casterUserId) -- ready for the next spawn
+	end
+	return nil
+end
+
+-- Start `userId`'s roster loading before anything needs it. The fetch + avatar builds take seconds, and
+-- the first thing that asks for a gunner gets the generic one if they haven't landed — so the garage
+-- kicks this on open rather than on the first PREVIEW press. Idempotent.
+function RocketLauncher.prewarmWingman(userId: number?)
+	if userId and userId > 0 then
+		ensureWingmanRoster(userId)
+	end
+end
+
+-- The gunner rig to spawn: this cast's friend avatar for the Wingman skin once its async build is ready,
+-- else the normal KartRPG / per-kart rig. Threads the per-kart animation remap onto whichever it returns.
+local function resolveGunner(kartId: string?, casterUserId: number?, skinId: string?, castIndex: number?): Model?
+	if skinId == WINGMAN_SKIN and casterUserId and casterUserId > 0 then
+		local friend = wingmanGunner(casterUserId, castIndex or 0)
+		if friend then
+			applyKartAnimIds(friend, kartId)
+			return friend
+		end
 	end
 	return loadRig(kartId)
 end
+
+-- Garage previews are local-only, so they just walk the Wingman roster on their own counter — every
+-- showpiece mount and every replay brings out the next friend. Starts at slot 1, which is also the
+-- first one built, so the earliest possible preview still gets a real friend.
+local previewGunnerCount = 0
 
 -- Garage preview: spawn the SAME animated gunner the cast uses (KartRPG), mounted on the seat and
 -- welded to the Body so it rides the turntable. Returns the rig, its Spawn/Shoot/ShootEnd controller,
@@ -1272,7 +1338,8 @@ function RocketLauncher.buildPreviewGunner(kart: Model): { rig: Model, anim: Rig
 	mountCF = mountCF - Vector3.new(0, CONFIG.RigDownStuds, 0)
 	local kartId = kart:GetAttribute("KartId")
 	local lp = Players.LocalPlayer
-	local rig = resolveGunner(if typeof(kartId) == "string" then kartId else nil, lp and lp.UserId, Karts.getSkin(kart, "Rocket"))
+	local rig = resolveGunner(if typeof(kartId) == "string" then kartId else nil, lp and lp.UserId, Karts.getSkin(kart, "Rocket"), previewGunnerCount)
+	previewGunnerCount += 1
 	if not rig then return nil end
 	local hrp = rig:FindFirstChild("HumanoidRootPart")
 	if not rig.PrimaryPart and hrp and hrp:IsA("BasePart") then
@@ -1329,7 +1396,13 @@ function RocketLauncher.onActivated(ownerId: number, _abilityId: string, kartMod
 			* CFrame.Angles(0, math.rad(CONFIG.RigYawOffsetDeg), 0)
 		mountCF = mountCF - Vector3.new(0, CONFIG.RigDownStuds, 0) -- lower onto the seat
 		local kartId = kart:GetAttribute("KartId")
-		local authoredRig = resolveGunner(if typeof(kartId) == "string" then kartId else nil, ownerId, Karts.getSkin(kart, "Rocket"))
+		-- Bump the session token so any rig still armed from a previous activation folds up instead of
+		-- stacking a second launcher. Doubles as the Wingman rotation index: every client counts this
+		-- kart's activations itself, so they all land on the same friend without replicating a pick.
+		local casts = (kart:GetAttribute(SESSION_ATTR) :: number? or 0) -- 0-based Wingman rotation index
+		local token = casts + 1
+		kart:SetAttribute(SESSION_ATTR, token)
+		local authoredRig = resolveGunner(if typeof(kartId) == "string" then kartId else nil, ownerId, Karts.getSkin(kart, "Rocket"), casts)
 		local rig: Model = authoredRig or (Mockups.r6Gunner(mountCF))
 		-- Character rigs often ship without PrimaryPart; fall back to the
 		-- HumanoidRootPart so PivotTo orients (not just positions) the gunner.
@@ -1350,11 +1423,6 @@ function RocketLauncher.onActivated(ownerId: number, _abilityId: string, kartMod
 		if authoredRig and not authoredRig:FindFirstChild(CONFIG.AmmoSpawnAttach, true) then
 			attachLauncherToShoulder(authoredRig)
 		end
-
-		-- Bump the session token so any rig still armed from a previous activation
-		-- folds up instead of stacking a second launcher.
-		local token = (kart:GetAttribute(SESSION_ATTR) :: number? or 0) + 1
-		kart:SetAttribute(SESSION_ATTR, token)
 
 		-- Salvo combo: drifting OR airborne on cast dumps all 3 rockets at once. Both flags are
 		-- replicated attributes rather than the client-authored `act` snapshot, so every client

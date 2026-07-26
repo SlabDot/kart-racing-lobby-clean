@@ -89,10 +89,9 @@ local SKINS: { [string]: { AbilitySkin } } = {
 	DiscoFever = {
 		{ Id = "DiscoFever_Sun", Name = "The Sun", Rarity = "Legendary", Price = 3000 },
 	},
-	-- Behavioural (not art): the gunner is re-skinned at spawn to one of the CASTER's own friends'
-	-- avatars (Rocket.luau reads the id; RocketLauncher.applyFriendGunner does the ApplyDescription),
-	-- so a real buddy rides shotgun. No Skins/ folder — the look comes from the friend's Humanoid
-	-- Description, not authored assets.
+	-- Behavioural (not art): the gunner IS one of the CASTER's own friends' avatars, cycling to a
+	-- different buddy on each cast (RocketLauncher's Wingman roster). No Skins/ folder — the look comes
+	-- from the friends' Humanoid Descriptions, not authored assets.
 	Rocket = {
 		{ Id = "Rocket_Wingman", Name = "Wingman", Rarity = "Legendary", Price = 2500,
 		  Icon = "rbxassetid://74195416420438" },

@@ -113,10 +113,14 @@ AnalyticsConfig.Transaction = table.freeze({
 	RacePayout = "RacePayout",
 	FinishBonus = "FinishBonus",
 	LevelUp = "LevelUp",
+	KartLevelUp = "KartLevelUp",
 	QuestReward = "QuestReward",
 	GamepassAward = "GamepassAward",
 	ProductPurchase = "ProductPurchase",
+	GamepassPurchase = "GamepassPurchase",
 	ItemSold = "ItemSold",
+	ItemUsed = "ItemUsed",
+	DuplicateRefund = "DuplicateRefund",
 	ShopPurchase = "ShopPurchase",
 	KartPurchase = "KartPurchase",
 	SkinPurchase = "SkinPurchase",
@@ -125,6 +129,30 @@ AnalyticsConfig.Transaction = table.freeze({
 
 AnalyticsConfig.CURRENCY_SOFT = "Volts"
 AnalyticsConfig.CURRENCY_HARD = "Robux"
+
+-- Grants that move no currency (a crate drop, an admin grant, the item half of a purchase). They
+-- can't be economy events -- LogEconomyEvent only speaks currency -- so they ride one custom event
+-- with these two closed sets as its dimensions.
+AnalyticsConfig.RewardKind = table.freeze({
+	Kart = "kart",
+	KartSkin = "kartSkin",
+	KartModelSkin = "kartModelSkin",
+	Ability = "ability",
+	AbilitySkin = "abilitySkin",
+	Item = "item",
+})
+
+AnalyticsConfig.RewardSource = table.freeze({
+	Purchase = "purchase",
+	Crate = "crate",
+	Quest = "quest",
+	Admin = "admin",
+})
+
+AnalyticsConfig.LevelScope = table.freeze({
+	Account = "account",
+	Kart = "kart",
+})
 
 -- Client -> server funnel-step reports per second. A shop tab flick is a couple of steps; anything
 -- past this is a client with a loop in it.

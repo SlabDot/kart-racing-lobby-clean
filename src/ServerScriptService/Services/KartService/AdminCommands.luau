@@ -21,6 +21,7 @@ local KartConfigs = require(ReplicatedStorage.Scripts.Kart.Config.KartConfigs)
 local AbilityConfigs = require(ReplicatedStorage.Scripts.Abilities)
 local ItemConfig = require(ReplicatedStorage.Config.ItemConfig)
 local AbilitySkinConfig = require(ReplicatedStorage.Config.AbilitySkinConfig)
+local AnalyticsConfig = require(ReplicatedStorage.Config.AnalyticsConfig)
 -- Shared admin gate (same allowlist the abuse panel uses).
 local Import = require(script:FindFirstAncestor("Services").Import)
 local AdminAuth = Import("AdminAuth")
@@ -103,6 +104,7 @@ local function cmdGrantKart(deps: Deps, player: Player, args: { string })
 	end
 	table.insert(newList, kartId)
 	deps.DataService:Set(player, "OwnedKarts", newList)
+	Import("Analytics").reward(player, AnalyticsConfig.RewardKind.Kart, kartId, AnalyticsConfig.RewardSource.Admin)
 	print(string.format("%s granted kart %q (OwnedKarts now: %s)",
 		tag(player), kartId, table.concat(newList, ", ")))
 end
@@ -175,6 +177,7 @@ local function cmdGrantAbility(deps: Deps, player: Player, args: { string })
 	end
 	table.insert(newList, abilityId)
 	deps.DataService:Set(player, "OwnedAbilities", newList)
+	Import("Analytics").reward(player, AnalyticsConfig.RewardKind.Ability, abilityId, AnalyticsConfig.RewardSource.Admin)
 	print(string.format("%s granted ability %q (OwnedAbilities now: %s)",
 		tag(player), abilityId, table.concat(newList, ", ")))
 end
@@ -290,7 +293,7 @@ local function cmdAddItem(_deps: Deps, player: Player, args: { string })
 		return
 	end
 	local Inventory = Import("InventoryService")
-	Inventory:AddItem(target, itemId, qty)
+	Inventory:AddItem(target, itemId, qty, AnalyticsConfig.RewardSource.Admin)
 	print(string.format("%s granted %d× %q to %s (now ×%d)",
 		tag(player), qty, itemId, target.Name, Inventory:GetCount(target, itemId)))
 end
@@ -338,7 +341,7 @@ local function cmdGrantAbilitySkin(_deps: Deps, player: Player, args: { string }
 		warn(string.format("%s /grantabilityskin no player matching %q", tag(player), tostring(args[2])))
 		return
 	end
-	local granted = Import("AbilitySkinService").GrantAbilitySkin(target, skinId)
+	local granted = Import("AbilitySkinService").GrantAbilitySkin(target, skinId, AnalyticsConfig.RewardSource.Admin)
 	print(string.format("%s %s %q (%s skin for %s) to %s",
 		tag(player),
 		if granted then "granted" else "already owned",

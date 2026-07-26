@@ -14,5 +14,6 @@ cfg.Id = "Kart7"
 cfg.Name = "Truck"
 cfg.Description = "Heavy, stubborn, and very hard to move off a racing line."
 cfg.Icon = "🚚"
+cfg.Image = "rbxassetid://91519884357856"
 cfg.Rarity = "Epic"
 return cfg

@@ -16,7 +16,10 @@
 local ownedGamepasses: { [string]: { owned: boolean, awarded: boolean } } = { 
 	["VIP"] = { owned = false, awarded = false },
 }
-local purchaseIdCache: { number } = { }
+-- purchaseId -> unix time it was granted. A MAP, not a list: a list has to be capped, and a capped
+-- list drops old ids that Roblox can still re-deliver. Legacy array profiles are converted on read
+-- (MonetizationService/Products).
+local purchaseIdCache: { [string]: number } = { }
 local giftHistory: { { GifterUserId: number, RecipientUserId: number, ItemType: string, ItemId: string | number, ItemName: string, Timestamp: number, PurchaseId: number? } } = { }
 
 return {

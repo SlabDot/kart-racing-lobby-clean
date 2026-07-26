@@ -21,6 +21,7 @@
 local RunService = game:GetService("RunService")
 local UserInputService = game:GetService("UserInputService")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local Players = game:GetService("Players")
 
 local Shared = ReplicatedStorage.Scripts
 local Config = ReplicatedStorage.Config
@@ -35,6 +36,7 @@ local UI = require(Controllers:WaitForChild("Shared"):WaitForChild("UI"))
 local ScreenFade = require(Controllers:WaitForChild("Shared"):WaitForChild("ScreenFade"))
 local GarageAudio = require(script.Parent:WaitForChild("GarageAudio"))
 local AbilityConfigs = require(Shared.Abilities)
+local RocketLauncher = require(Shared.Abilities.Util.RocketLauncher)
 local Cfg = require(script.Parent:WaitForChild("KartShowcaseConfig"))
 local Data = require(script.Parent:WaitForChild("GarageData"))
 local GarageShowroom = require(script.Parent:WaitForChild("GarageShowroom"))
@@ -53,6 +55,17 @@ local open = false
 
 KartShowcaseController.setCinematic = GarageHud.setCinematic
 
+-- Skin art that has to be fetched from the web can't be built on the frame it's first shown, so start
+-- it at OPEN — by the time the abilities rail is reached it's ready. Today that's just Wingman, whose
+-- gunners are the player's friends' real avatars (seconds of web calls + rig builds).
+local function prewarmAbilityArt()
+	if Data.equippedAbilitySkinOf("Rocket") ~= "Rocket_Wingman" then
+		return
+	end
+	local lp = Players.LocalPlayer
+	RocketLauncher.prewarmWingman(lp and lp.UserId)
+end
+
 -- Deep-link target (S.card.pendingTarget) captured by OpenTo before Open runs, so Open's (async,
 -- under-fade) setup can land on the right kart/ability instead of the default kart tab. Consumed
 -- once, then cleared.
@@ -61,6 +74,7 @@ function KartShowcaseController.Open()
 		return
 	end
 	open = true
+	prewarmAbilityArt()
 	local target = S.card.pendingTarget
 	S.card.pendingTarget = nil
 	-- The garage is ~2000 studs from spawn, so the camera jump into it (and any stream-in hitch)

@@ -384,7 +384,7 @@ end
 -- who raced enough LoserCoins, plus FinishBonus for hitting the lap goal), and
 -- persist Wins/Races. Stamps entry.coins so the client win screen can show the
 -- payout. Returns the winning team id. Mutates `results`.
-local function scoreAndAward(results: { any }): number?
+local function scoreAndAward(results: { any }, mapName: string?): number?
 	local scores, winningTeamId = computeTeamScores(results)
 
 	for _, entry in results do
@@ -396,6 +396,7 @@ local function scoreAndAward(results: { any }): number?
 
 		if not player then continue end
 		DataService:Increment(player, "Races", 1)
+		DataService:Increment(player, "Laps", entry.lap or 0)
 		Analytics.funnel(player, "Match", "RaceFinish")
 		if entry.finished then
 			Analytics.onboarding(player, "FirstRaceFinish")
@@ -447,6 +448,7 @@ local function scoreAndAward(results: { any }): number?
 			if gained > 0 then
 				DataService:Set(player, "Level", newLevel)
 				entry.newLevel = newLevel
+				Analytics.levelUp(player, AnalyticsConfig.LevelScope.Account, newLevel)
 				-- Level-up Volts drop, per level gained (separate from the race payout
 				-- below so it pays even on a 0-lap MinLapsForPayout miss).
 				local levelVolts = (Rewards.LevelUpVolts or 0) * gained
@@ -462,13 +464,21 @@ local function scoreAndAward(results: { any }): number?
 			entry.coins = 0
 			continue
 		end
-		local amount = if entry.won then Rewards.WinnerCoins else Rewards.LoserCoins
-		if entry.finished then
-			amount += Rewards.FinishBonus or 0
+		-- Off the profile rather than MonetizationService:HasGamepass, which can fall back to a web
+		-- call; this runs per player at the end of every race.
+		local vip = DataService:Get(player, { "OwnedGamepasses", "VIP", "owned" }) == true
+		local mult = if vip then (Rewards.VipPayoutMultiplier or 1) else 1
+		local tier = if vip then "vip" else "std"
+		local base = math.floor((if entry.won then Rewards.WinnerCoins else Rewards.LoserCoins) * mult)
+		local bonus = math.floor((if entry.finished then (Rewards.FinishBonus or 0) else 0) * mult)
+		entry.coins = base + bonus
+		DataService:Increment(player, "Coins", entry.coins)
+		-- Must match Match.payout's economy events exactly (same transactions, same sku, map as a
+		-- custom field) -- the two places feed one dashboard.
+		Analytics.earnedVolts(player, base, AnalyticsConfig.Transaction.RacePayout, nil, { mapName, tier })
+		if bonus > 0 then
+			Analytics.earnedVolts(player, bonus, AnalyticsConfig.Transaction.FinishBonus, nil, { mapName, tier })
 		end
-		entry.coins = amount
-		DataService:Increment(player, "Coins", amount)
-		Analytics.earnedVolts(player, amount, AnalyticsConfig.Transaction.RacePayout)
 	end
 
 	return winningTeamId
@@ -825,7 +835,7 @@ local function runRound()
 	Network:FireAllClients("Countdown", 0)
 
 	local results = runRacingPhase(participants, winner)
-	local winningTeamId = scoreAndAward(results)
+	local winningTeamId = scoreAndAward(results, winner)
 	-- Daily quest progress rides the same result rows (races/laps/wins).
 	for _, entry in results do
 		local p = Players:GetPlayerByUserId(entry.userId)

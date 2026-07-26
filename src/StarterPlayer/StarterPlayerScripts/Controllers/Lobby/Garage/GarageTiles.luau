@@ -325,8 +325,13 @@ function GarageTiles.buildSkinTiles()
 	end
 	local kartId = desc.Id
 	local ownedKart = Data.ownedKartSet()[kartId] == true
-	-- "Default" model = the kart's own model = NO skin; surfaced as a "None" tile.
-	local models = { { id = "Default", name = "None", rarity = "Common" } }
+	-- "Default" model = the kart's own model = NO skin; surfaced as a "None" tile wearing the KART's
+	-- own art (like the ability rail's default tile). Deliberately desc.Image and not
+	-- ctx.kartTileImage: that one PREFERS the equipped skin's icon (and falls back to any skin's icon
+	-- when the kart has no art of its own), so the tile meaning "no skin" would wear a skin. No art =
+	-- the ⊘ glyph below.
+	local baseArt = if type(desc.Image) == "string" and #desc.Image > 0 then desc.Image else nil
+	local models = { { id = "Default", name = "None", rarity = "Common", icon = baseArt } }
 	for _, s in KartSkinConfig.skinsFor(kartId) do
 		table.insert(models, { id = s.Id, name = s.Name, rarity = s.Rarity, icon = s.Icon })
 	end

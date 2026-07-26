@@ -19,6 +19,7 @@ local CONFIG = {
 	WindupSeconds = 3.0,
 	LaunchDelay = 0, -- derived below: windup + the clip's post-release swing lag
 	ProjectileSpeed = 90,
+	HeldGobStuds = 1.6, -- what sits in the hand: gob diameter, and the size authored art is fitted to
 	OverlayDuration = 3,
 	SlimeSlowFactor = 0.55,
 	SlimeGreen = Color3.fromRGB(80, 220, 80),
@@ -71,12 +72,32 @@ CONFIG.LaunchDelay = LAUNCH_DELAY
 local PREVIEW_THROW_DUR = 0.55
 local PREVIEW_SPLAT_DUR = 1.5
 
-local function heldSlimeBall(look: typeof(BASE_LOOK)?): BasePart
+-- What the driver holds through the windup: the skin's authored art where it has any (the Tomato's
+-- real tomato), else the procedural gob drawn from the palette.
+--
+-- Fitted to HeldGobStuds by measured extents rather than a fixed ScaleTo: ScaleTo is absolute against
+-- a model's AUTHORED size, and this art ships at Scale 0.005, so scaling by a constant would inflate
+-- it to fill the screen instead of shrinking it.
+local function heldSlime(skinId: string?): PVInstance
+	local m = Assets.get("SlimeThrow", "Models/Held", skinId)
+	if m and m:IsA("Model") then
+		pcall(function()
+			local ext = m:GetExtentsSize()
+			local longest = math.max(ext.X, ext.Y, ext.Z)
+			if longest > 0 then
+				m:ScaleTo(m:GetScale() * (CONFIG.HeldGobStuds / longest))
+			end
+		end)
+		return m
+	end
+	if m then
+		m:Destroy()
+	end
 	local ball = Instance.new("Part")
 	ball.Name = "HeldSlime"
 	ball.Shape = Enum.PartType.Ball
-	ball.Size = Vector3.new(1.6, 1.6, 1.6)
-	ball.Color = (look or BASE_LOOK).Main
+	ball.Size = Vector3.one * CONFIG.HeldGobStuds
+	ball.Color = lookFor(skinId).Main
 	ball.Material = Enum.Material.Neon
 	return ball
 end
@@ -240,8 +261,7 @@ return Runtime.compile({
 	-- rests red and the base rests green with no extra wiring.
 	ShowPiece = {
 		build = function(kart: Model, kit: any): Instance?
-			local look = lookFor(Karts.getSkin(kart, "SlimeThrow"))
-			return HandProp.showpiece(kit, heldSlimeBall(look), ACTION)
+			return HandProp.showpiece(kit, heldSlime(Karts.getSkin(kart, "SlimeThrow")), ACTION)
 		end,
 	},
 
@@ -269,8 +289,9 @@ return Runtime.compile({
 		local activator = kartModel or Karts.findByOwner(ownerId)
 		if not activator then return end
 
-		local look = lookFor(Karts.getSkin(activator, "SlimeThrow"))
-		HandProp.windup(ownerId, ACTION, heldSlimeBall(look), CONFIG.WindupSeconds)
+		local skinId = Karts.getSkin(activator, "SlimeThrow")
+		local look = lookFor(skinId)
+		HandProp.windup(ownerId, ACTION, heldSlime(skinId), CONFIG.WindupSeconds)
 
 		-- The projectile step launches at the same LAUNCH_DELAY (step.delay).
 		task.delay(LAUNCH_DELAY, function()
@@ -318,7 +339,7 @@ return Runtime.compile({
 		local skinId = Karts.getSkin(kart, "SlimeThrow")
 		local look, tint = lookFor(skinId), rigTint(skinId)
 		kit.driverAction(ACTION, CONFIG.WindupSeconds)
-		kit.handProp(heldSlimeBall(look), LAUNCH_DELAY)
+		kit.handProp(heldSlime(skinId), LAUNCH_DELAY)
 		kit.after(LAUNCH_DELAY, function()
 			kit.sound("Throw", 0.7)
 			kit.vfx("Slime Start", "front", 0.7, nil, nil, tint)

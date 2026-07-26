@@ -39,11 +39,20 @@ local setDual = GarageHud.setDual
 
 local GarageRefresh = {}
 
--- Tile art for a base kart. `desc.Icon` is an EMOJI glyph ("🚗"), never an asset — passing it as the
--- image made IconBadge set label.Image = "🚗", so the slot rendered blank. So: the kart's own Image
--- if it has one, else borrow an icon off one of its skins (most karts have a rendered skin but no art
--- of their own), else nil so the slot keeps the template's authored art.
+-- Tile art for a kart. `desc.Icon` is an EMOJI glyph ("🚗"), never an asset — passing it as the
+-- image made IconBadge set label.Image = "🚗", so the slot rendered blank. Order: the equipped model
+-- skin's icon, then the kart's own Image, else borrow an icon off one of its skins (most karts have a
+-- rendered skin but no art of their own), else nil so the slot keeps the template's authored art.
 function GarageRefresh.kartTileImage(desc): string?
+	-- An equipped skin re-arts the kart, the same way GarageAbilitySkins.displayFor re-arts an
+	-- ability: the roster shows what you actually race with, not the stock look.
+	local equippedSkin = Data.equippedModelSkinOf(desc.Id)
+	if equippedSkin ~= "" and equippedSkin ~= "Default" then
+		local skin = KartSkinConfig.skinById(desc.Id, equippedSkin)
+		if skin and type(skin.Icon) == "string" and #skin.Icon > 0 then
+			return skin.Icon
+		end
+	end
 	if type(desc.Image) == "string" and #desc.Image > 0 then
 		return desc.Image
 	end

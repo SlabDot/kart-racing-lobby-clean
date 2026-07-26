@@ -14,6 +14,7 @@ cfg.Id = "Kart5"
 cfg.Name = "Octane"
 cfg.Description = "Your first ride. Honest grip, no surprises."
 cfg.Icon = "🚙"
+cfg.Image = "rbxassetid://119398753148470"
 cfg.Rarity = "Rare"
 
 -- Voice: exotic Lamborghini. Falls back to the shared engine until authored.

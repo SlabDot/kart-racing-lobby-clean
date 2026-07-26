@@ -13,6 +13,11 @@ export type Drop = { itemId: string?, skin: string?, weight: number, min: number
 
 local CrateConfig = {}
 
+-- Fraction of a skin's shop price paid back when a crate rolls a skin the player already owns.
+-- Without it the roll is simply lost: the crate is consumed, the grant no-ops, and the reveal still
+-- plays. Deliberately well under 1 so a duplicate stays a disappointment, not a farm.
+CrateConfig.DuplicateRefund = 0.25
+
 CrateConfig.Crates = {
 	crate_basic = {
 		{ itemId = "volt_cache", weight = 50, min = 1, max = 2 },

@@ -44,6 +44,22 @@ local MonetizationService = {}
 MonetizationService.OnGamepassPurchased = Signal.New()
 MonetizationService.OnProductPurchased = Signal.New()
 
+-- A gamepass receipt carries no price, so the Robux sink has to be priced from the catalog.
+-- Cached per pass id: the price only changes when we change it, and the first purchase of a
+-- session should not pay for a web call every time.
+local gamepassPrice: { [number]: number } = {}
+
+local function priceOfGamepass(passId: number): number
+	local cached = gamepassPrice[passId]
+	if cached then
+		return cached
+	end
+	local ok, info = pcall(MarketplaceService.GetProductInfo, MarketplaceService, passId, Enum.InfoType.GamePass)
+	local price = if ok and type(info) == "table" then tonumber(info.PriceInRobux) or 0 else 0
+	gamepassPrice[passId] = price
+	return price
+end
+
 local DataService: any = nil
 local Analytics: any = nil
 
@@ -153,6 +169,26 @@ function MonetizationService:Start()
 	end)
 
 	MarketplaceService.PromptGamePassPurchaseFinished:Connect(function(player, passId, wasPurchased)
+		-- Before the gift branch: on a gift the purchaser still spent the Robux, and the sink
+		-- belongs to whoever paid, not whoever got the pass.
+		-- Spawned: a cold price lookup is a web call, and nothing about the purchase flow below
+		-- should wait on telemetry.
+		if wasPurchased then
+			task.spawn(function()
+				local price = priceOfGamepass(passId)
+				DataService:Increment(player, "RobuxSpent", price)
+				Analytics.economy(
+					player,
+					AnalyticsConfig.Flow.Sink,
+					AnalyticsConfig.CURRENCY_HARD,
+					price,
+					0,
+					AnalyticsConfig.Transaction.GamepassPurchase,
+					Gamepasses.GetNameById(passId) or "Unknown"
+				)
+			end)
+		end
+
 		if Gifts.OnGamepassPurchaseFinished(player, passId, wasPurchased) then
 			Network:FireClient("ShopPaymentFinished", player, wasPurchased)
 			Network:FireClient("ProductPurchaseStatus", player, if wasPurchased then "Success" else "End")
@@ -190,6 +226,7 @@ function MonetizationService:Start()
 				local player = Players:GetPlayerByUserId(receiptInfo.PlayerId)
 				if player then
 					Analytics.funnel(player, "Purchase", "ItemGranted")
+					DataService:Increment(player, "RobuxSpent", receiptInfo.CurrencySpent or 0)
 					Analytics.economy(
 						player,
 						AnalyticsConfig.Flow.Sink,

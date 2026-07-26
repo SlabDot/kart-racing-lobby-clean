@@ -124,18 +124,20 @@ local function selectTab(index: number)
 	renderActiveTab()
 end
 
--- Look up a kart's icon (emoji) from the catalog.
-local function kartIcon(id: string?): string?
-	if type(id) ~= "string" then return nil end
+-- A kart's tile art and its emoji fallback, from the catalog.
+local function kartArt(id: string?): (string?, string?)
+	if type(id) ~= "string" then return nil, nil end
 	for _, desc in KartConfigs.allDescriptors() do
-		if desc.Id == id then return desc.Icon end
+		if desc.Id == id then
+			return (if type(desc.Image) == "string" and desc.Image ~= "" then desc.Image else nil), desc.Icon
+		end
 	end
-	return nil
+	return nil, nil
 end
 
--- What the KART tab shows. The equipped model skin's tile art wins: only skins carry a real
--- rbxassetid Icon, so without this a skinned kart fell back to the base kart's emoji — and those
--- collide (Default/Kart4 are both 🏎️), which is why every kart looked like the stock one.
+-- What the KART tab shows: the equipped model skin's art, else the kart's own rendered art, else its
+-- emoji. The skin wins because it is what's actually on track. The emoji is a last resort — they
+-- collide (Default/Kart4 are both 🏎️), which is why every kart used to look like the stock one.
 local function kartTabContent(id: string?): { image: string?, text: string? }
 	if type(id) ~= "string" or id == "" then
 		return { text = "KART" }
@@ -149,7 +151,11 @@ local function kartTabContent(id: string?): { image: string?, text: string? }
 	if type(icon) == "string" and icon ~= "" then
 		return { image = icon, text = skin.Name }
 	end
-	return { text = kartIcon(id) or "KART" }
+	local image, emoji = kartArt(id)
+	if image then
+		return { image = image }
+	end
+	return { text = emoji or "KART" }
 end
 
 -- Mirror the loadout into the upper tab bar with the real asset icons: the KART tab shows the

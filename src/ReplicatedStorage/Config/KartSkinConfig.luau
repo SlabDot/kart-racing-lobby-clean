@@ -42,7 +42,7 @@ local SKINS: { [string]: { KartSkin } } = {
 			Id = "Kart1_HoverKart",
 			Name = "HoverKart",
 			Description = "Flies instead of using traditional wheels.",
-			Icon = "rbxassetid://123498383701141", -- "Render3 (4)"
+			Icon = "rbxassetid://138498861700121",
 			Rarity = "Mythic",
 			Price = 0,
 			Model = "Kart1_HoverKart",
@@ -61,6 +61,7 @@ local SKINS: { [string]: { KartSkin } } = {
 			Id = "Kart2_Voltquad",
 			Name = "Voltquad",
 			Description = "Storm-charged quad. Blue arcs off every wheel.",
+			Icon = "rbxassetid://108263167417149",
 			Rarity = "Epic",
 			Price = 0,
 			Model = "Kart2_Voltquad",
@@ -68,16 +69,16 @@ local SKINS: { [string]: { KartSkin } } = {
 		},
 	},
 	Kart3 = {
-		{ Id = "Kart3_Ambulance", Name = "Ambulance", Rarity = "Epic", Price = 0, Icon = "rbxassetid://100045199093458", Model = "Kart3_Ambulance", Source = "Crate" },
+		{ Id = "Kart3_Ambulance", Name = "Ambulance", Rarity = "Epic", Price = 0, Icon = "rbxassetid://105240385939093", Model = "Kart3_Ambulance", Source = "Crate" },
 	},
 	Kart4 = {
-		{ Id = "Kart4_ApexGT", Name = "Apex GT", Icon = "rbxassetid://139731196183829", Rarity = "Epic", Price = 0, Model = "Kart4_ApexGT", Source = "Crate" },
+		{ Id = "Kart4_ApexGT", Name = "Apex GT", Icon = "rbxassetid://131776729759161", Rarity = "Epic", Price = 0, Model = "Kart4_ApexGT", Source = "Crate" },
 	},
 	Kart5 = {
 		{
 			Id = "Kart5_HotShot",
 			Name = "Hotshot",
-			Icon = "rbxassetid://90619323539658",
+			Icon = "rbxassetid://108330694027097",
 			Rarity = "Legendary",
 			Price = 0,
 			Model = "Kart5_HotShot",
@@ -91,13 +92,13 @@ local SKINS: { [string]: { KartSkin } } = {
 		},
 	},
 	Kart6 = {
-		{ Id = "Kart6_Hypercar", Name = "Hypercar", Icon = "rbxassetid://80583268496028", Rarity = "Legendary", Price = 0, Model = "Kart6_Hypercar", Source = "Crate" },
+		{ Id = "Kart6_Hypercar", Name = "Hypercar", Icon = "rbxassetid://78176430613994", Rarity = "Legendary", Price = 0, Model = "Kart6_Hypercar", Source = "Crate" },
 	},
 	Kart7 = {
 		{
 			Id = "Kart7_RoadHog",
 			Name = "Road Hog",
-			Icon = "rbxassetid://94382950981049",
+			Icon = "rbxassetid://83114000488906",
 			Rarity = "Rare",
 			Price = 0,
 			Model = "Kart7_RoadHog",

@@ -14,6 +14,7 @@ cfg.Id = "Kart3"
 cfg.Name = "Golf Kart"
 cfg.Description = "Built for the back nine, stolen for the back straight."
 cfg.Icon = "⛳"
+cfg.Image = "rbxassetid://91524551660199"
 cfg.Rarity = "Epic"
 
 -- Voice: heavy diesel van. Falls back to the shared engine until authored.

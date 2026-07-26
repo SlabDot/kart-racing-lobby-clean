@@ -127,8 +127,6 @@ end
 PreviewKit.driver = driverOf
 
 -- Park a prop in the garage driver's throwing hand for `dur` (SlimeThrow/TNTDrop windups).
--- RIGHT hand here: the clip reads on the opposite arm on the garage rig vs the in-race driver
--- (which holds LEFT — see HandProp.hold).
 function PreviewKit.handProp(kart: Model, prop: PVInstance, dur: number, offset: CFrame?): boolean
 	local d = driverOf(kart)
 	if not d then
@@ -136,7 +134,7 @@ function PreviewKit.handProp(kart: Model, prop: PVInstance, dur: number, offset:
 		return false
 	end
 	CollectionService:AddTag(prop, PREVIEW_TAG)
-	HandProp.hold(d, prop, dur, offset, "Right")
+	HandProp.hold(d, prop, dur, offset, HandProp.THROW_HAND)
 	return true
 end
 

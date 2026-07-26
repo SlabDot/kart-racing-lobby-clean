@@ -14,6 +14,12 @@ export type Hand = "Left" | "Right"
 
 local HandProp = {}
 
+-- Which hand the throw clips actually swing, in race and garage alike. The arm belongs to the CLIP
+-- (OverhandThrow), not to the context: holding in-race with the "free" left arm left every driver
+-- throwing with one arm while the bomb/tomato sat in the other. Previews always looked right because
+-- they passed Right by hand.
+HandProp.THROW_HAND = "Right" :: Hand
+
 -- Grip resolver, computed once: the Grip attachment (the avatar's held-item point at the END of
 -- the arm) when present, else the part's finger end — never the part centre.
 local function gripGetter(character: Model, side: Hand, offset: CFrame?): ((() -> CFrame)?, BasePart?)
@@ -36,21 +42,20 @@ end
 
 -- One-shot world grip pose (toss origins etc.).
 function HandProp.gripCFrame(character: Model, side: Hand?): CFrame?
-	local get = gripGetter(character, side or "Left", nil)
+	local get = gripGetter(character, side or HandProp.THROW_HAND, nil)
 	return if get then get() else nil
 end
 
 -- Anchored per-frame follow instead of a weld: works on replicated racer characters and the
 -- anchored garage rig alike, with no physics ownership involved. Returns a release fn (idempotent);
--- auto-releases after `duration`. `whichHand` defaults to LEFT — the in-race throw overlay uses the
--- free (left) arm while the right stays on the wheel; the garage rig's clip reads on the other arm,
--- so previews pass "Right".
+-- auto-releases after `duration`. `whichHand` defaults to THROW_HAND, which every caller should be
+-- using — a context that picks its own hand is how the prop and the swing ended up on opposite arms.
 --
 -- A nil `duration` holds until the prop is destroyed, for a garage showpiece whose lifetime is owned
 -- by AbilityPreviews.clearShowpiece rather than a timer. The follow loop already releases on a
 -- destroyed prop, so this only skips arming the timer.
 function HandProp.hold(character: Model, prop: PVInstance, duration: number?, offset: CFrame?, whichHand: Hand?): () -> ()
-	local grip, hand = gripGetter(character, whichHand or "Left", offset)
+	local grip, hand = gripGetter(character, whichHand or HandProp.THROW_HAND, offset)
 	if not (grip and hand) then
 		prop:Destroy()
 		return function() end
@@ -111,7 +116,7 @@ function HandProp.showpiece(kit: any, prop: PVInstance, action: string): PVInsta
 		prop:Destroy()
 		return nil
 	end
-	HandProp.hold(rig, prop, nil, nil, "Right")
+	HandProp.hold(rig, prop, nil, nil, HandProp.THROW_HAND)
 	if not prop.Parent then
 		return nil -- no grip on this rig; hold() already cleaned the prop up
 	end

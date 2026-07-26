@@ -18,9 +18,11 @@ local Config = ReplicatedStorage.Config
 local Network = require(Shared.Network)
 local AbilityConfigs = require(Shared.Abilities)
 local AbilitySkinConfig = require(Config.AbilitySkinConfig)
+local AnalyticsConfig = require(Config.AnalyticsConfig)
 local Import = require(script:FindFirstAncestor("Services").Import)
 local DataService = Import("DataService")
 local AdminAuth = Import("AdminAuth")
+local Analytics = Import("Analytics")
 
 local AbilitySkinService = {}
 
@@ -50,8 +52,8 @@ function AbilitySkinService.ownsAbilitySkin(player: Player, skinId: string): boo
 end
 
 -- Grant a skin into the global OwnedAbilitySkins set. Called on a crate drop / premium unlock.
--- Returns true if it was newly granted.
-function AbilitySkinService.GrantAbilitySkin(player: Player, skinId: string): boolean
+-- `source` is an AnalyticsConfig.RewardSource. Returns true if it was newly granted.
+function AbilitySkinService.GrantAbilitySkin(player: Player, skinId: string, source: string?): boolean
 	if not AbilitySkinConfig.findSkin(skinId) then
 		return false
 	end
@@ -63,6 +65,7 @@ function AbilitySkinService.GrantAbilitySkin(player: Player, skinId: string): bo
 		table.insert(list, skinId)
 		return list
 	end)
+	Analytics.reward(player, AnalyticsConfig.RewardKind.AbilitySkin, skinId, source or AnalyticsConfig.RewardSource.Crate)
 	return true
 end
 

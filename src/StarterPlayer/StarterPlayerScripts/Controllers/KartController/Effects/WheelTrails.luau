@@ -3,8 +3,8 @@
 --@title: WheelTrails
 --[[@description:
 	Per-kart rear-wheel trails, cloned at spawn from Assets.WheelTrails (edit them there in
-	Studio) so the kart templates ship without them. On whenever the kart is grounded and
-	moving. Cosmetic, no replication.
+	Studio) so the kart templates ship without them. A model skin may author its own entry and
+	falls back to its kart's. On whenever the kart is grounded and moving. Cosmetic, no replication.
 ]]
 
 local RunService = game:GetService("RunService")
@@ -37,17 +37,37 @@ local function anchorFolder(container: Instance): Instance?
 	return nil
 end
 
--- Keyed on the base kartId, never the displayed model name: a cosmetic skin swaps the body but
--- keeps the kart's identity, so Kart5 trails like Kart5 whether or not it's wearing Kart5_HotShot.
-local function assetFor(kartId: string): Attachment?
+-- The spawned model keeps its template's name, so `modelName` is the equipped skin's id
+-- ("Kart1_HoverKart") or just the kartId when none is on.
+--
+-- A skin RESTYLES its kart's trail rather than replacing it: its entry holds a `TrailColor`
+-- ColorSequence and no Trail children, so the ribbons themselves — textures, widths, lifetimes, how
+-- many layers — still come from the kart. Retexture Kart1's trail in Studio and HoverKart follows
+-- it. Returns (trail source, colour override).
+--
+-- A skin that needs genuinely different ribbons can author Trail children instead; those win
+-- outright and it stops tracking the kart. Neither = the kart's own trail, unchanged.
+local function assetFor(kartId: string, modelName: string?): (Attachment?, ColorSequence?)
 	local assets = ReplicatedStorage:FindFirstChild("Assets")
 	local folder = assets and assets:FindFirstChild("WheelTrails")
 	if not folder then
 		warn("[WheelTrails] Assets.WheelTrails missing; wheel trails off")
-		return nil
+		return nil, nil
 	end
-	local entry = folder:FindFirstChild(kartId) or folder:FindFirstChild("Default")
-	return if entry and entry:IsA("Attachment") then entry else nil
+	local function entry(name: string?): Attachment?
+		local e = name and folder:FindFirstChild(name)
+		return if e and e:IsA("Attachment") then e :: Attachment else nil
+	end
+	local base = entry(kartId) or entry("Default")
+	local skin = if modelName ~= kartId then entry(modelName) else nil
+	if not skin then
+		return base, nil
+	end
+	if skin:FindFirstChildWhichIsA("Trail") then
+		return skin, nil
+	end
+	local tint = skin:GetAttribute("TrailColor")
+	return base, if typeof(tint) == "ColorSequence" then tint :: ColorSequence else nil
 end
 
 function WheelTrails.attach(kartModel: Model, state: Types.KartState, kartId: string): Handle
@@ -59,7 +79,7 @@ function WheelTrails.attach(kartModel: Model, state: Types.KartState, kartId: st
 		return noop
 	end
 
-	local asset = assetFor(kartId)
+	local asset, tint = assetFor(kartId, kartModel.Name)
 	if not asset then
 		return noop
 	end
@@ -96,6 +116,9 @@ function WheelTrails.attach(kartModel: Model, state: Types.KartState, kartId: st
 		for _, c in asset:GetChildren() do
 			if c:IsA("Trail") then
 				local t = c:Clone()
+				if tint then
+					t.Color = tint
+				end
 				t.Attachment0 = a0
 				t.Attachment1 = a1
 				t.Enabled = false

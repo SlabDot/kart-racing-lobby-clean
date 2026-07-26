@@ -250,20 +250,34 @@ local function showReward(iconText: string, name: string, tier: string, tierColo
 	end)
 end
 
-local function reveal(itemId: string, qty: number)
+-- A roll the server couldn't grant (duplicate skin, full stack) pays Volts instead. Say so on the
+-- reveal card -- a reward card that names something the player didn't receive is the whole reason
+-- the refund exists.
+local function refundSuffix(refund: number?): string
+	return if refund and refund > 0 then ` — +{refund} Volts` else ""
+end
+
+local function reveal(itemId: string, qty: number, refund: number?)
 	local item = ItemConfig.get(itemId)
 	if not item then
 		return
 	end
-	showReward(item.icon, `{item.name}{if qty > 1 then ` x{qty}` else ""}`, item.rarity, ItemConfig.rarityColor(item.rarity))
+	local count = if qty > 1 then ` x{qty}` else ""
+	local label = if qty > 0
+		then `{item.name}{count}{refundSuffix(refund)}`
+		else `{item.name} (Duplicate){refundSuffix(refund)}`
+	showReward(item.icon, label, item.rarity, ItemConfig.rarityColor(item.rarity))
 end
 
-local function revealSkin(skinId: string)
+local function revealSkin(skinId: string, duplicate: boolean?, refund: number?)
 	local skin = KartShopConfig.skinById(skinId)
 	if not skin then
 		return
 	end
-	showReward("", `{skin.Name} Skin`, "KART SKIN", skin.Color, skin.Color)
+	local label = if duplicate
+		then `{skin.Name} Skin (Duplicate){refundSuffix(refund)}`
+		else `{skin.Name} Skin`
+	showReward("", label, "KART SKIN", skin.Color, skin.Color)
 end
 
 -- PANEL VISIBILITY ----------------------------------------------------------
@@ -458,9 +472,9 @@ function LobbyUIController:Start()
 		end
 		if ok and action == "open" and type(extra) == "table" then
 			if extra.skin then
-				revealSkin(extra.skin)
+				revealSkin(extra.skin, extra.duplicate, extra.refund)
 			elseif extra.itemId then
-				reveal(extra.itemId, extra.qty or 1)
+				reveal(extra.itemId, extra.qty or 1, extra.refund)
 			end
 		end
 		repaintShop()
