@@ -311,7 +311,9 @@ function RemoteKartView.attach(kartModel: Model, kartId: string): Handle
 				if workspace:GetAttribute("Kart_CollisionLog") == true then
 					print(string.format("[CollisionFX/Spectator] received collided=true for owner=%d", ownerUserId))
 				end
-				collisionFxHandle.trigger()
+				-- The pose stream carries only a collided BIT (no room for impact speed), so
+				-- scale loudness by this kart's rendered speed — a stand-still nudge stays quiet.
+				collisionFxHandle.trigger(latestVel)
 			end
 		end
 		poseHandlers[poseSlot] = onPose

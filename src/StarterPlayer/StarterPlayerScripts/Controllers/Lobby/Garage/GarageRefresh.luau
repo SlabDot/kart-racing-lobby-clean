@@ -76,6 +76,87 @@ local function setAccent(color: Color3)
 	end
 end
 
+-- Guarded because the label is authored, and an InfoHolder re-import that renames or drops it used to
+-- take the whole garage down mid-open rather than just losing a colour.
+local function setRarityColor(color: Color3)
+	if S.rarityText then
+		S.rarityText.TextColor3 = color
+	end
+end
+
+-- TWO-STATE AUTHORED ART -----------------------------------------------------
+-- A widget that has two looks ships BOTH as same-shaped gradients named for the state they belong to
+-- (Customize/Back, InStock/NoStock, Equip/Equipped), so switching is a matter of enabling the half
+-- that applies and disabling the other. Nothing here writes a colour — both looks stay entirely in the
+-- design. Descendant-walked rather than path-addressed because the pair is spread across the fill, the
+-- stroke and the title, and a widget can grow a fourth host without this needing to know. The two
+-- names are passed in per call: the negative state is `OutStock` on the stock readout but `NoStock` on
+-- the BUY widget, so each is switched with the names its own art actually uses.
+local function applyVariant(root: Instance, wanted: string, other: string)
+	for _, d in root:GetDescendants() do
+		if d:IsA("UIGradient") then
+			if d.Name == wanted then
+				d.Enabled = true
+			elseif d.Name == other then
+				d.Enabled = false
+			end
+		end
+	end
+end
+
+-- The authored CTA cluster (Buttons.Buttons): BUY + BUY-ROBUX while an item is locked, EQUIP once it
+-- is yours, PREVIEW where looking at it IS the action (an owned ability isn't equipped from here --
+-- that's the loadout's job -- so previewing is all the garage can offer).
+--
+-- Every caller passes its OWN answer for owned/equipped: a kart, an ability, a paint and an ability
+-- skin each read a different table, and re-deriving that here would be a second copy of four rules to
+-- drift from. The stock readout rides along, because "In stock!" is a shelf answer and the shelf has
+-- nothing to say about something you already own.
+local function setCta(opts: {
+	owned: boolean,
+	equipped: boolean?,
+	preview: boolean?,
+	equip: boolean?,
+	labelOn: string?, -- what the button reads once it IS on; skins say Unwear, karts say Equipped
+	labelOff: string?,
+	-- Which authored gradient each state wears. Defaults put the green on ON, because for a kart green
+	-- means "this is the one you're driving". Skins invert it: there, green means "this button does
+	-- something" -- Wear is the offer and Unwear is the undo, so the grey belongs on the worn one.
+	artOn: string?,
+	artOff: string?,
+	ownedChip: boolean?, -- false on the skin strips, where "owned" is true of everything on screen
+})
+	local forSale = not opts.owned
+	local function show(widget: GuiObject?, on: boolean)
+		if widget then
+			widget.Visible = on
+		end
+	end
+	show(S.buyWidget, forSale)
+	show(S.buyRobuxWidget, forSale)
+	show(S.equipWidget, opts.owned and opts.equip ~= false)
+	show(S.previewWidget, opts.owned and opts.preview == true)
+	-- The grey OWNED chip rides alongside whichever action is up, so an owned item is never a lone
+	-- button with no statement of why the buy pair vanished. Skins are the exception: Wear / Unwear is
+	-- about what you are WEARING, and every skin that reaches that strip is already owned, so the chip
+	-- would state the obvious on every tile.
+	show(S.ownedWidget, opts.owned and opts.ownedChip ~= false)
+	show(S.stockLabel, forSale)
+	if opts.owned and S.equipWidget then
+		local on = opts.equipped == true
+		local title = S.equipWidget:FindFirstChild("Title")
+		if title and title:IsA("TextLabel") then
+			title.Text = if on then (opts.labelOn or "Equipped") else (opts.labelOff or "Equip")
+		end
+		-- Same two-state art convention as Customize/Back and InStock/NoStock: both looks ship as
+		-- gradients named for the state, and only the matching half is enabled. No colour is written
+		-- here, so both looks stay entirely editable in the design.
+		local artOn = opts.artOn or "Equipped"
+		local artOff = opts.artOff or "Equip"
+		applyVariant(S.equipWidget, if on then artOn else artOff, if on then artOff else artOn)
+	end
+end
+
 local function setStat(name: string, value: number)
 	local row = S.statBars[name]
 	if not row then
@@ -108,6 +189,29 @@ local function refreshKart()
 	local owned = Data.ownedKartSet()[kartId] == true
 	local equipped = DataController:Get("EquippedKart") == kartId
 	local rarity = RarityConfig.color(desc.Rarity)
+	-- On the PAINT / SKINS strips the CTA is about the focused SKIN, not the kart underneath it: a
+	-- locked one routes to refreshSkinBuy instead, so anything reaching here is owned and the only
+	-- question left is whether it is the one currently worn. "Default" is the kart's own look — always
+	-- owned, and equipped whenever no skin is on.
+	if S.subMode == "paint" then
+		setCta({
+			owned = true,
+			equipped = Data.equippedSkinOf(kartId) == S.selectedSkin,
+			labelOff = "Wear", labelOn = "Unwear",
+			artOff = "Equipped", artOn = "Equip", -- green on WEAR, grey on UNWEAR
+			ownedChip = false,
+		})
+	elseif S.subMode == "skins" then
+		setCta({
+			owned = true,
+			equipped = Data.equippedModelSkinOf(kartId) == S.selectedModelSkin,
+			labelOff = "Wear", labelOn = "Unwear",
+			artOff = "Equipped", artOn = "Equip",
+			ownedChip = false,
+		})
+	else
+		setCta({ owned = owned, equipped = equipped })
+	end
 
 	setDual(S.nameLabel, S.nameShadow, desc.Name)
 	setDual(S.coinsLabel, S.coinsShadow, tostring(Data.coins()))
@@ -123,10 +227,10 @@ local function refreshKart()
 
 	if owned then
 		setDual(S.rarityText, S.rarityShadow, string.upper(desc.Rarity))
-		S.rarityText.TextColor3 = rarity
+		setRarityColor(rarity)
 	else
 		setDual(S.rarityText, S.rarityShadow, "🔒 LOCKED")
-		S.rarityText.TextColor3 = Color3.fromRGB(230, 180, 180)
+		setRarityColor(Color3.fromRGB(230, 180, 180))
 	end
 
 	setStat("Speed", desc.BaseTopSpeed)
@@ -194,6 +298,9 @@ local function refreshAbility()
 	-- way — so stepping through the roster can't leave props stacked up.
 	AbilityPreviews.showpiece(id, kart, { setIdle = GarageShowroom.setIdleOffset })
 	local owned = Data.ownedAbilitySet()[id] == true
+	-- An owned ability is not equipped from the garage (the loadout panel owns slots), so PREVIEW is
+	-- the action here and EQUIP would be a button with nowhere to go.
+	setCta({ owned = owned, preview = true, equip = false })
 	local shape = desc.Shape or "self"
 
 	local look = AbilitySkins.displayFor(id, showingSelection)
@@ -204,7 +311,7 @@ local function refreshAbility()
 	local rarityColor = RarityConfig.color(abilityRarity)
 	setDual(S.rarityText, S.rarityShadow,
 		`{string.upper(abilityRarity)} · {Cfg.SHAPE_LABEL[shape] or string.upper(shape)} · {math.floor(desc.Cooldown or 0)}s`)
-	S.rarityText.TextColor3 = rarityColor
+	setRarityColor(rarityColor)
 	setAccent(rarityColor)
 	setDual(S.coinsLabel, S.coinsShadow, tostring(Data.coins()))
 	if S.iconLabel then IconBadge.apply(S.iconLabel, look.image, look.emoji) end
@@ -252,10 +359,12 @@ end
 local function refreshAbilitySkinCTA()
 	local id = S.currentAbility()
 	local st = AbilitySkins.stateFor(id)
+	-- Ability skins get both: EQUIP puts the skin on, PREVIEW plays it. "None" counts as owned.
+	setCta({ owned = st.owned == true, equipped = st.equipped == true, preview = true })
 	setDual(S.rarityText, S.rarityShadow,
 		if st.isNone then `{string.upper(st.rarity)} · NO SKIN` else `{string.upper(st.rarity)} SKIN · {st.name}`)
 	local accent = RarityConfig.color(st.rarity)
-	S.rarityText.TextColor3 = accent
+	setRarityColor(accent)
 	setAccent(accent)
 	if S.priceLabel then
 		S.priceLabel.Text = if not st.owned then "🔒 LOCKED" elseif st.equipped then "EQUIPPED" else "OWNED"
@@ -297,11 +406,14 @@ end
 
 -- A locked skin is focused (tapped in the paint/skins strip): swap the right panel to a BUY view for
 -- it — name + rarity/price + a currency BUY button — exactly like a locked kart or ability.
+-- This view only exists for a LOCKED skin (an owned one is never focused into it), so the buy pair is
+-- unconditionally on.
 local function refreshSkinBuy(name: string, subtitle: string, accent: Color3, price: number)
+	setCta({ owned = false })
 	setDual(S.nameLabel, S.nameShadow, name)
 	setDual(S.coinsLabel, S.coinsShadow, tostring(Data.coins()))
 	setDual(S.rarityText, S.rarityShadow, subtitle)
-	S.rarityText.TextColor3 = accent
+	setRarityColor(accent)
 	setAccent(accent)
 	local can = Data.coins() >= price
 	if S.priceLabel then S.priceLabel.Text = `⚡ {price}` end
@@ -382,6 +494,12 @@ local function scrollToSelected()
 	if not S.kartScroll then
 		return
 	end
+	-- Returning to a list you had already scrolled restores that offset instead (GarageNav). Checked,
+	-- not consumed: this runs at the end of every refresh() and a navigation fires several, so a
+	-- one-shot claim would be spent on the first and the next would snatch the rail to the selection.
+	if S.railRestoring then
+		return
+	end
 	local i = GarageRefresh.selectedTileIndex()
 	local entry = i and S.kartTiles[i]
 	local tile = entry and entry.btn
@@ -454,17 +572,17 @@ local function styleRailButtons()
 		setActiveStroke(b, active)
 	end
 	local abilities = S.mode == "abilities"
-	-- SKINS is the ability-skin entry, and the top tabs can reach the browser straight from the browse
-	-- stage — so its holder has to come up in abilities mode even though the customise rail is
-	-- otherwise stage-gated. This function owns that holder's visibility (applyStageUI owns the rest).
-	local holder = S.railSkins and S.railSkins.Parent
-	if holder and holder:IsA("GuiObject") then
-		holder.Visible = abilities or S.card.stage == "customise"
+	local customising = S.card.stage == "customise"
+	-- SKINS and PAINTS are what CUSTOMIZE opens onto, so they exist only inside that stage: browse shows
+	-- the toggle alone. Per BUTTON, never per holder — all three share one authored row, and hiding the
+	-- row would take the way back out with it.
+	if S.railSkins then
+		S.railSkins.Visible = customising
 	end
-	-- PAINT is kart-only; in the ability browser its slot would do nothing, so it stands down and
-	-- SKINS takes over as the ability-skin entry.
+	-- Paints are kart finishes and mean nothing on an ability, so the ability side customises with skins
+	-- alone.
 	if S.railPaint then
-		S.railPaint.Visible = not abilities
+		S.railPaint.Visible = customising and not abilities
 	end
 	sr(S.railPaint, not abilities and S.subMode == "paint")
 	sr(S.railSkins, if abilities then S.subMode == "abilitySkins" else S.subMode == "skins")
@@ -484,6 +602,36 @@ local function styleTabs()
 	st(S.tabAbilities, abilities)
 end
 
+-- The authored Buttons.Customize is ONE button doing two jobs: CUSTOMIZE in the browse stage, BACK
+-- once you are inside it.
+local function paintCustomiseToggle()
+	local btn = S.card.customiseToggle
+	if not btn then
+		return
+	end
+	local back = S.card.stage == "customise"
+	applyVariant(btn, if back then "Back" else "Customize", if back then "Customize" else "Back")
+	local title = btn:FindFirstChild("Title")
+	if title and title:IsA("TextLabel") then
+		title.Text = if back then "Back" else "Customize"
+	end
+end
+
+-- The stock pair: the InfoHolder readout says it in words, the BUY widget goes grey when the answer
+-- is no. Both are driven from one boolean so the button can never contradict the label next to it.
+-- Only the VOLTS widget is touched: Robux buys are never stock-gated, so BuyRobux keeps its own art.
+function GarageRefresh.paintStock(inStock: boolean)
+	local label = S.stockLabel
+	if label then
+		applyVariant(label, if inStock then "InStock" else "OutStock", if inStock then "OutStock" else "InStock")
+		label.Text = if inStock then "In stock!" else "No stock!"
+	end
+	local buy = S.buyWidget
+	if buy then
+		applyVariant(buy, if inStock then "InStock" else "NoStock", if inStock then "NoStock" else "InStock")
+	end
+end
+
 -- CUSTOMISE only makes sense on an OWNED kart (you can't customise a locked one), so it shows in the
 -- browse stage AND only when the focused kart is unlocked; BACK shows in customise. Re-run on every
 -- refresh so cycling to a locked/owned kart (or buying one) updates it live.
@@ -491,13 +639,23 @@ function GarageRefresh.updateStageButtons()
 	local browse = S.card.stage ~= "customise"
 	local desc = S.currentKart()
 	local owned = desc ~= nil and Data.ownedKartSet()[desc.Id] == true
+	-- Both tabs customise: a kart into its paints + skins, an ability into its skins. Only the KART side
+	-- carries the ownership condition — you can't repaint one you don't own, where ability skins are
+	-- owned globally and browsing them costs nothing. BACK carries no condition at all: whatever got you
+	-- into customise, you must be able to leave.
+	local abilities = S.mode == "abilities"
+	local toggle = S.card.customiseToggle
+	if toggle then
+		toggle.Visible = (not browse) or abilities or owned
+		paintCustomiseToggle()
+	end
+	-- The CTA's separate pair predates that toggle and does the same two jobs; it only shows while the
+	-- toggle is absent, so both can't be on screen at once.
 	if S.card.customiseBtn then
-		-- CUSTOMISE targets the focused KART, so it stands down in the ability browser (which the top
-		-- tabs can now reach straight from the browse stage).
-		S.card.customiseBtn.Visible = browse and owned and S.mode ~= "abilities"
+		S.card.customiseBtn.Visible = not toggle and browse and owned and S.mode ~= "abilities"
 	end
 	if S.card.backBtn then
-		S.card.backBtn.Visible = not browse
+		S.card.backBtn.Visible = not toggle and not browse
 	end
 end
 
@@ -549,14 +707,17 @@ local function playFocusSwap(dir: number, strong: boolean, silent: boolean)
 	if not silent then
 		if strong then GarageAudio.tab() else GarageAudio.tick() end
 	end
-	local push = if strong then 54 else 30
-	local gap = if strong then 0.05 else 0.035
+	-- Deliberately small. Stepping the strip re-runs this on EVERY tile click, so travel that reads as
+	-- characterful once a minute reads as the panel thrashing when you are picking through a roster.
+	-- A tab switch (strong) still gets more than a step within one list.
+	local push = if strong then 26 else 14
+	local gap = if strong then 0.035 else 0.02
 	if info then
 		-- Scale-only re-seat, NOT riseIn: riseIn fades the whole subtree, and the cascade below fades
 		-- these same children from its own loop — two RenderStepped writers on one transparency, with
 		-- the panel fade winning often enough to wash the stagger out entirely. The card holds still and
 		-- solid; the contents carry the swap.
-		UIAnim.punch(info, if strong then 0.95 else 0.98)
+		UIAnim.punch(info, if strong then 0.985 else 0.995)
 		for i, name in SWAP_ORDER do
 			local node = info:FindFirstChild(name)
 			if node and node:IsA("GuiObject") then
@@ -570,14 +731,11 @@ local function playFocusSwap(dir: number, strong: boolean, silent: boolean)
 		UIAnim.springTo(S.iconLabel, { Rotation = 0 }, { 0.45, 4 })
 		UIAnim.punch(S.iconLabel, if strong then 1.4 else 1.25)
 	end
-	-- Rim-flash the CARD in the new item's accent colour. Deliberately not the icon: the icon already
-	-- carries an authored UIStroke (cardGlow) and Roblox honours only the first UIStroke on an object,
-	-- so flash's own stroke would be silently ignored there.
-	if info and S.cardGlow then
-		UIAnim.flash(info, S.cardGlow.Color)
-	end
+	-- No rim-flash on the card: UIAnim.flash hangs a bright UIStroke on the panel, and the authored
+	-- InfoHolder reads better without an outline appearing every time the focus moves. The swap already
+	-- announces itself through the content cascade above.
 	if S.card.levelBadge then
-		UIAnim.punch(S.card.levelBadge, 1.12)
+		UIAnim.punch(S.card.levelBadge, 1.05)
 	end
 end
 
@@ -620,6 +778,10 @@ function GarageRefresh.refresh()
 			refreshKart()
 		end
 	end
+	-- Nothing in the game can run out yet: the lobby stand is a top-3 showcase, not an inventory, and
+	-- karts have no stock data at all. So everything reads as in stock, and this call is the single
+	-- place the real rule lands once it exists — the two widgets are already wired to it.
+	GarageRefresh.paintStock(true)
 	styleTabs()
 	styleRailButtons()
 	GarageRefresh.updateStageButtons()

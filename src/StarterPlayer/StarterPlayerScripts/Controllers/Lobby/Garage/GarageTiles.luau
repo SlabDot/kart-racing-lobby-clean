@@ -117,18 +117,26 @@ function GarageTiles.makeTile(order: number, title: string, sub: string, opts: {
 	tile.Name = "Tile" .. order
 	tile.Visible = true
 	tile.LayoutOrder = order
-	-- Authored (Studio) tile layout: Slot.BG{ Icon, Name[Shadow].Name[Text], LockedIcon } + Slot.OuterGlow.
-	-- Lookups are recursive because the art nests everything under BG; the template is shared by
+	-- Authored tile layout: SlotHolder{ Title, Icon, LockedIcon, Background.BG{ … }, Background.OuterGlow }.
+	-- Lookups are recursive because the art nests part of it under Background; the template is shared by
 	-- kart / ability / paint / skin tiles, hence `Icon`, not `KartIcon`.
+	-- The name is a flat `Title` label on the current design and a Name[Shadow]/Name[Text] pair on the
+	-- imported one, so take whichever this build ships.
 	local nameShadow = tile:FindFirstChild("Name[Shadow]", true)
 	if nameShadow then
 		ctx.setDual(nameShadow:FindFirstChild("Name[Text]") :: TextLabel?, nameShadow :: TextLabel?, title)
+	else
+		local titleLabel = tile:FindFirstChild("Title", true)
+		if titleLabel and titleLabel:IsA("TextLabel") then
+			titleLabel.Text = title
+		end
 	end
 	local icon = tile:FindFirstChild("Icon", true)
 	if icon then
-		-- Sized here rather than in the place file so the value is version-controlled; see Cfg.TileIcon.
-		icon.Size = Cfg.TileIcon.SIZE
-		icon.Position = Cfg.TileIcon.POS
+		-- Geometry is the design's: the art places and sizes Icon itself. It used to be overridden from
+		-- Cfg.TileIcon, whose numbers were scales of the SMALL bottom plate the icon hung inside; the
+		-- icon is a direct child of the whole tile now, so the same multipliers resolved against a box
+		-- ~3.8x taller and blew it up to 2.7x the rail height, parked mostly above the clip.
 		if opts.clearImage and icon:IsA("ImageLabel") then
 			icon.Image = "" -- paint swatch: pure colour, not a thumbnail
 		end
@@ -185,7 +193,8 @@ function GarageTiles.makeTile(order: number, title: string, sub: string, opts: {
 			then (if selected then Sel.HOVER_SEL else Sel.HOVER)
 			else (if selected then Sel.REST else Sel.DIM)
 		UIAnim.scaleTo(icon, target)
-		UIAnim.springTo(icon, { Rotation = if on then 4 else 0 })
+		-- No tilt: the icon fills its tile now (the art sizes it, where this used to shrink it), so a
+		-- rotation throws its corners up over the Skins/Customize/Paints row sitting above the rail.
 	end
 
 	hit.MouseEnter:Connect(function()

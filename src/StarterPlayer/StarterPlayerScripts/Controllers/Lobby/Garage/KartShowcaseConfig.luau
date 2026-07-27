@@ -26,18 +26,20 @@ Config.SHAPE_LABEL = { self = "SELF", trap = "TRAP", aoe = "AREA", nearest = "TA
 -- The ceiling is the layout, not this number: the name plate's text occupies 0.679..0.813 of the tile,
 -- so art much taller than this starts covering the kart's name. To go meaningfully bigger the RAIL
 -- itself (BottomHolder, 0.24 of screen height) has to grow — everything then scales with it.
+-- Icon SIZE/POS used to live here as scales of the bottom plate the icon hung inside. The art places
+-- the icon itself now, and re-deriving those numbers would only re-break the moment the tile is
+-- re-authored — so the geometry is the design's and only the motion below is ours.
 Config.TileIcon = {
-	SIZE = UDim2.new(1.0, 0, 2.7231, 0), -- ~0.72 of tile height
-	POS = UDim2.new(0.5, 0, -0.8188, 0), -- centre at 0.385 of tile height -> spans 0.025..0.745
-
-	-- Selection emphasis, as multipliers of the size above. No breathing loop: the selected tile holds
+	-- Selection emphasis, as multipliers of the authored size. No breathing loop: the selected tile holds
 	-- a STATIC scale and the motion lives in its halo sweep instead (see GarageTiles), so nothing on
 	-- screen throbs while you read it.
+	-- Kept small on purpose: the icon fills its tile (the art sizes it now), so growth here reaches
+	-- straight up into the Skins/Customize/Paints row above the rail rather than into empty space.
 	REST = 1.00,
-	DIM = 0.88, -- unselected tiles sit back, so the pick reads by contrast
-	PUNCH = 1.15,
-	HOVER_SEL = 1.15,
-	HOVER = 1.08,
+	DIM = 0.92, -- unselected tiles sit back, so the pick reads by contrast
+	PUNCH = 1.08,
+	HOVER_SEL = 1.05,
+	HOVER = 1.03,
 }
 
 Config.CAM_TWEEN = TweenInfo.new(0.75, Enum.EasingStyle.Quint, Enum.EasingDirection.Out)

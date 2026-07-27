@@ -159,7 +159,7 @@ function GroundedStep.run(state, input, surface, stats, dt, world, ctx): boolean
 	-- Throttle curve: punchy at low speed, easing toward the cap.
 	local speedFrac = if topSpeed > 1e-3 then math.clamp(math.abs(v) / topSpeed, 0, 1) else 0
 	local accelCurve = ACCEL_LAUNCH_MULT + (ACCEL_TOP_MULT - ACCEL_LAUNCH_MULT) * speedFrac
-	local accel = stats.BaseAccel * accelMult * accelCurve
+	local accel = stats.BaseAccel * accelMult * accelCurve * (1 + state.catchupAccel)
 
 	-- CutTheBrakes: while brakesCut is set, brake input is dead -- the kart only
 	-- coasts down via rolling friction, never hard-brakes or reverses. Throttle

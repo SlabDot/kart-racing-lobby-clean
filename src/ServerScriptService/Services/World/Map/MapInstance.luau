@@ -32,6 +32,43 @@ local function scrubMarker(inst: Instance)
 	end
 end
 
+local function scrubCollision(inst: Instance)
+	for _, p in inst:GetDescendants() do
+		if p:IsA("BasePart") then
+			p.CanCollide, p.CanQuery, p.CanTouch = false, false, false
+		end
+	end
+	if inst:IsA("BasePart") then
+		inst.CanCollide, inst.CanQuery, inst.CanTouch = false, false, false
+	end
+end
+
+-- Hidden entirely: nothing reads their look in play.
+local HIDDEN_MARKERS = { "KillPlane", "Checkpoints", "Showcase", "RoadNodes" }
+-- Collision-only: an anchored CanCollide pad lands in the Track group (see classifyTrackPart) and
+-- becomes a wall on the grid / finish line, but their authored look can be real track art, so it
+-- stays. Lap + progress detection is position-based, never .Touched.
+local PASSIVE_MARKERS = { "SpawnLocations", "LapDetection" }
+
+-- Every map load path must run this: geometry the kart sim should drive straight through.
+function MapInstance.prepGameLogic(gameLogic: Instance?)
+	if not gameLogic then
+		return
+	end
+	for _, name in HIDDEN_MARKERS do
+		local f = gameLogic:FindFirstChild(name)
+		if f then
+			scrubMarker(f)
+		end
+	end
+	for _, name in PASSIVE_MARKERS do
+		local f = gameLogic:FindFirstChild(name)
+		if f then
+			scrubCollision(f)
+		end
+	end
+end
+
 -- Spawn<n> parts in numeric order.
 local function spawnPartsOf(gameLogic: Instance?): { BasePart }
 	local folder = gameLogic and gameLogic:FindFirstChild("SpawnLocations")
@@ -142,22 +179,8 @@ function MapInstance.new(template: Instance, parent: Instance, mapName: string, 
 		return nil
 	end
 
-	if gameLogic then
-		local kill = gameLogic:FindFirstChild("KillPlane")
-		if kill then
-			scrubMarker(kill)
-		end
-		local cps = gameLogic:FindFirstChild("Checkpoints")
-		if cps then
-			scrubMarker(cps)
-		end
-		-- Showcase = victory markers (Spot1..N + Camera). Hide them in-game; PodiumShowcase still reads
-		-- their CFrames off the clone.
-		local sc = gameLogic:FindFirstChild("Showcase")
-		if sc then
-			scrubMarker(sc)
-		end
-	end
+	-- Showcase (victory markers) is hidden here too; PodiumShowcase still reads their CFrames.
+	MapInstance.prepGameLogic(gameLogic)
 
 	local flagNodes = prepFlagMarshal(gameLogic)
 

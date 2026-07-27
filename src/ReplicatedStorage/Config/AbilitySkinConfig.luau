@@ -15,6 +15,7 @@
 ]]
 
 local AbilityShopConfig = require(script.Parent.AbilityShopConfig)
+local PriceConfig = require(script.Parent.PriceConfig)
 
 local AbilitySkinConfig = {}
 
@@ -125,6 +126,12 @@ local SKINS: { [string]: { AbilitySkin } } = {
 		  Icon = "rbxassetid://113920066076578" },
 	},
 }
+
+-- Prices live in PriceConfig (one file for every purchasable) and are stamped on here, so the Price
+-- written in each entry above is a placeholder the stamp overwrites.
+for _, list in SKINS do
+	PriceConfig.stampPrices("AbilitySkins", list)
+end
 
 AbilitySkinConfig.Skins = SKINS
 

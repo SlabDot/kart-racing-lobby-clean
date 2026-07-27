@@ -36,6 +36,7 @@ local Import = require(script:FindFirstAncestor("Services").Import)
 local MapService = Import("MapService")
 local PoseBatcher = require(ServerScriptService.Services.KartService.Net.PoseBatcher)
 local RoadPath = Import("RoadPath")
+local RoundConfig = require(ReplicatedStorage.Config.RoundConfig)
 
 local BotDriver = {}
 
@@ -605,10 +606,16 @@ function BotDriver.release(layer: string)
 	-- cast STARTUP_GRACE seconds past now so bots aren't flinging abilities the instant the lights go.
 	local castFloor = os.clock() + STARTUP_GRACE
 	castLiveByLayer[layer] = true
+	-- Bots sim server-side and never read the mirrored attribute, so stamp the start-line no-bump
+	-- grace straight onto their state (same deadline the drivers get from SetLockedForRound).
+	local noBump = if RoundConfig.StartNoBumpTime > 0
+		then workspace:GetServerTimeNow() + RoundConfig.StartNoBumpTime
+		else nil
 	for _, b in bots do
 		if b.layer == layer then
 			b.locked = false
 			b.inst.kartModel:SetAttribute("Parked", nil)
+			b.inst.state.noBumpUntil = noBump
 			b.nextCast = math.max(b.nextCast, castFloor)
 		end
 	end

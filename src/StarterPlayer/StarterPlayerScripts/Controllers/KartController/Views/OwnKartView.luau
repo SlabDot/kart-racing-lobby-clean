@@ -207,7 +207,7 @@ function OwnKartView.attach(kartModel: Model, kartId: string): Handle
 			wallHitPulse += 1
 			kartModel:SetAttribute("WallHitPulse", wallHitPulse)
 			-- Wall bonk fires collision FX too (its cooldown prevents stacking).
-			if collisionFxHandle then collisionFxHandle.trigger() end
+			if collisionFxHandle then collisionFxHandle.trigger(state.wallImpactSpeed) end
 			if workspace:GetAttribute("Kart_CollisionLog") == true then
 				print(string.format("[CollisionFX] WALL HIT → trigger() (impact=%.1f)", state.wallImpactSpeed or 0))
 			end
@@ -216,7 +216,7 @@ function OwnKartView.attach(kartModel: Model, kartId: string): Handle
 			collidedPulse += 1
 			kartModel:SetAttribute("CollidedPulse", collidedPulse)
 			-- Kart-vs-kart collision burst.
-			if collisionFxHandle then collisionFxHandle.trigger() end
+			if collisionFxHandle then collisionFxHandle.trigger(state.collisionImpactSpeed) end
 			if workspace:GetAttribute("Kart_CollisionLog") == true then
 				print("[CollisionFX] KART HIT → trigger()")
 			end
@@ -316,13 +316,26 @@ function OwnKartView.attach(kartModel: Model, kartId: string): Handle
 	local coinsAttr = kartModel:GetAttribute("Coins")
 	if typeof(coinsAttr) == "number" then state.coins = coinsAttr end
 
-	-- Server sets CatchupBonus (rubber-band top-speed bonus) by race position; mirror it.
-	viewTrove:Connect(kartModel:GetAttributeChangedSignal("CatchupBonus"), function()
-		local n = kartModel:GetAttribute("CatchupBonus")
-		state.catchupBonus = if typeof(n) == "number" then n else 0
+	-- Server sets the rubber-band assist (CatchupBonus = top speed, CatchupAccel = acceleration) from
+	-- the gap to the leader; mirror both into the sim.
+	local function mirrorNumberAttr(name: string, apply: (number) -> ())
+		viewTrove:Connect(kartModel:GetAttributeChangedSignal(name), function()
+			local n = kartModel:GetAttribute(name)
+			apply(if typeof(n) == "number" then n else 0)
+		end)
+		local seed = kartModel:GetAttribute(name)
+		apply(if typeof(seed) == "number" then seed else 0)
+	end
+	mirrorNumberAttr("CatchupBonus", function(n)
+		state.catchupBonus = n
 	end)
-	local catchupAttr = kartModel:GetAttribute("CatchupBonus")
-	state.catchupBonus = if typeof(catchupAttr) == "number" then catchupAttr else 0
+	mirrorNumberAttr("CatchupAccel", function(n)
+		state.catchupAccel = n
+	end)
+	-- Start-line no-bump grace, stamped on the server clock at GO (KartService:SetLockedForRound).
+	mirrorNumberAttr("NoBumpUntil", function(n)
+		state.noBumpUntil = if n > 0 then n else nil
+	end)
 
 	-- Seed boost magnitude so KartFX has a value on the first boost frame.
 	if snapshotBoostMagnitudeFallback > 0 then

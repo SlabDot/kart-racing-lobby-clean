@@ -91,6 +91,7 @@ function Integrator.step(
 	state.pendingImpulse = Vector3.zero
 	state.pendingSeparation = Vector3.zero
 	state.collidedThisTick = false
+	state.collisionImpactSpeed = 0
 	if state.bounceStunTicksRemaining > 0 then
 		state.bounceStunTicksRemaining -= 1
 	end

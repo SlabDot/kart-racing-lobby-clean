@@ -21,6 +21,8 @@ local KartConfigs = require(ReplicatedStorage.Scripts.Kart.Config.KartConfigs)
 local AbilityConfigs = require(ReplicatedStorage.Scripts.Abilities)
 local ItemConfig = require(ReplicatedStorage.Config.ItemConfig)
 local AbilitySkinConfig = require(ReplicatedStorage.Config.AbilitySkinConfig)
+local AbilityShopConfig = require(ReplicatedStorage.Config.AbilityShopConfig)
+local KartShopConfig = require(ReplicatedStorage.Config.KartShopConfig)
 local AnalyticsConfig = require(ReplicatedStorage.Config.AnalyticsConfig)
 -- Shared admin gate (same allowlist the abuse panel uses).
 local Import = require(script:FindFirstAncestor("Services").Import)
@@ -442,7 +444,64 @@ local function cmdTask(_deps: Deps, player: Player, args: { string })
 	end
 end
 
+-- /lock [half|all] — strip ownership back so the LOCKED states can actually be looked at. Starters
+-- (free karts, 0-price abilities) are always kept: they are owned from the first join, so locking them
+-- would show a state no real player is ever in. The dev top-ups are switched off at the same time or
+-- this lasts exactly until the next rejoin, when they grant everything straight back.
+local function cmdLock(deps: Deps, player: Player, args: { string })
+	if not deps.DataService:GetProfile(player) then
+		warn(string.format("%s /lock no profile loaded", tag(player)))
+		return
+	end
+	local all = (args[1] or "half") == "all"
+	workspace:SetAttribute("KartDevMode", false)
+	workspace:SetAttribute("AbilityDevMode", false)
+
+	-- keep(id) marks the starters that survive regardless; everything else survives on parity alone,
+	-- so "half" leaves an interleaved mix of owned and locked rather than one owned block.
+	local function trim(key: string, keep: ((string) -> boolean)?): { string }
+		local owned = deps.DataService:Get(player, key)
+		local kept: { string } = {}
+		local n = 0
+		if type(owned) == "table" then
+			for _, id in owned do
+				if keep and keep(id) then
+					table.insert(kept, id)
+				else
+					n += 1
+					if not all and n % 2 == 0 then
+						table.insert(kept, id)
+					end
+				end
+			end
+		end
+		deps.DataService:Set(player, key, kept)
+		return kept
+	end
+
+	local karts = trim("OwnedKarts", function(id)
+		return KartShopConfig.isFreeKart(id)
+	end)
+	trim("OwnedAbilities", function(id)
+		return AbilityShopConfig.priceOf(id) == 0
+	end)
+	trim("OwnedKartSkins")
+	trim("OwnedKartModelSkins")
+	trim("OwnedAbilitySkins")
+
+	-- An equipped item that just became unowned would leave the player driving something they do not
+	-- have, so the equip falls back to the first kart still on the list.
+	local equipped = deps.DataService:Get(player, "EquippedKart")
+	if type(equipped) == "string" and not table.find(karts, equipped) and karts[1] then
+		deps.DataService:Set(player, "EquippedKart", karts[1])
+		print(string.format("%s /lock equipped kart was stripped; fell back to %q", tag(player), karts[1]))
+	end
+	print(string.format("%s /lock %s — karts kept: %s (KartDevMode + AbilityDevMode now false)",
+		tag(player), if all then "all" else "half", table.concat(karts, ", ")))
+end
+
 local handlers: { [string]: (deps: Deps, player: Player, args: { string }) -> () } = {
+	lock = cmdLock,
 	grantabilityskin = cmdGrantAbilitySkin,
 	mothership = cmdMothership,
 	task = cmdTask,

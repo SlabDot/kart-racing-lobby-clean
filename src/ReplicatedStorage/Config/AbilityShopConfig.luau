@@ -13,29 +13,14 @@
 	Use RarityOverrides for anything whose tier shouldn't follow its price.
 ]]
 
+local PriceConfig = require(script.Parent.PriceConfig)
+
 local AbilityShopConfig = {}
 
-AbilityShopConfig.DefaultPrice = 500
-
-AbilityShopConfig.Prices = {
-	-- Starters (owned from the first join).
-	Jump = 0,
-	BalloonBoost = 0,
-	GiantMode = 0,
-
-	-- Roster.
-	NitroBoost = 400,
-	MiniMode = 400,
-	DiveStomp = 450,
-	Magnetizer = 500,
-	Shield = 500,
-	TNTDrop = 500,
-	CloneCar = 550,
-	Invisibility = 600,
-	BEWARE = 700,
-	Rocket = 800,
-	BlackHole = 900,
-} :: { [string]: number }
+-- The numbers live in PriceConfig (one file for every purchasable's price); these are the same
+-- tables, not copies, so nothing here can drift from what the server charges.
+AbilityShopConfig.DefaultPrice = PriceConfig.DefaultVolts.Abilities
+AbilityShopConfig.Prices = PriceConfig.Volts.Abilities
 
 -- Inclusive upper bounds, ascending. Tier names must exist in RarityConfig.Tiers.
 AbilityShopConfig.RarityBands = {
@@ -52,35 +37,8 @@ AbilityShopConfig.RarityBands = {
 -- lot of the roster is unpriced they will all share one colour. Price them, or override them here.
 AbilityShopConfig.RarityOverrides = {} :: { [string]: string }
 
--- The lobby AbilityShop stands (Workspace.Lobby.AbilityShop): what the panels cycle through and how
--- often. The server owns the rotation and writes the choice onto each panel as an attribute, so every
--- client shows the same ability at the same time and a purchase can be checked against it.
-AbilityShopConfig.Display = table.freeze({
-	RotateSeconds = 20,
-	-- Robux is what the panels advertise, but no dev products exist for abilities yet, so a price is
-	-- either authored here or converted from the Volts price. Replace with real product prices before
-	-- these can actually be sold.
-	RobuxPrices = table.freeze({
-		TNTDrop = 99,
-		Magnetizer = 149,
-		BlackHole = 299,
-	}) :: { [string]: number },
-	VoltsPerRobux = 5,
-})
-
 function AbilityShopConfig.priceOf(id: string): number
 	return AbilityShopConfig.Prices[id] or AbilityShopConfig.DefaultPrice
-end
-
--- Advertised Robux price: the authored figure, else the Volts price converted and rounded to a
--- price-tag-looking number.
-function AbilityShopConfig.robuxOf(id: string): number
-	local authored = AbilityShopConfig.Display.RobuxPrices[id]
-	if authored then
-		return authored
-	end
-	local converted = AbilityShopConfig.priceOf(id) / AbilityShopConfig.Display.VoltsPerRobux
-	return math.max(5, math.floor(converted / 5 + 0.5) * 5 - 1)
 end
 
 function AbilityShopConfig.rarityOf(id: string): string

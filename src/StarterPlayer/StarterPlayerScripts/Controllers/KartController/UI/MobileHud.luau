@@ -18,6 +18,7 @@ local Import = require(script:FindFirstAncestor("Controllers").Shared.Import)
 local InputGather = Import("InputGather")
 local HudScale = Import("HudScale")
 local MatchScene = Import("Scripts/MatchScene")
+local PlayerState = Import("PlayerState")
 
 -- Press/release tint applied to the authored buttons (the rest of each button's look
 -- lives in StarterGui.MobileHud).
@@ -188,13 +189,16 @@ function MobileHud.attach()
 
 	-- Track whether we're driving (mirrors AbilityHUD's kart-folder watch).
 	local function updateDriving()
-		state.driving = getLocalKart() ~= nil
+		-- Zone as well as kart presence: a kart model that outlives the match on this client left the
+		-- touch pad up over the lobby, with InputGather.touch.active still true behind it.
+		state.driving = getLocalKart() ~= nil and PlayerState.isKarting()
 		refresh()
 	end
 
 	-- Watch karts across all match scenes (no yield) so driving-state tracks the
 	-- local kart appearing/disappearing.
 	table.insert(state.conns, { Disconnect = MatchScene.observeKarts(updateDriving, updateDriving) } :: any)
+	table.insert(state.conns, PlayerState.Changed:Connect(updateDriving))
 	updateDriving()
 
 	-- Live toggle from the workspace attribute (Studio-friendly).

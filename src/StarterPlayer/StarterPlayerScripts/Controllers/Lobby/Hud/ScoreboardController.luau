@@ -17,6 +17,7 @@ local MatchScene = require(ReplicatedStorage.Scripts.MatchScene)
 local MatchLayer = require(ReplicatedStorage.Scripts.MatchLayer)
 local Import = require(script:FindFirstAncestor("Controllers").Shared.Import)
 local LapDisplay = Import("LapDisplay")
+local PlayerState = Import("PlayerState")
 
 local ScoreboardController = {}
 
@@ -305,7 +306,10 @@ end
 -- Own Tab only while in a match/spectate (disable the core player list so Tab reaches us); restore it
 -- — and close the board — back in the lobby.
 local function refreshContext()
-	local active = ready and activeMatchId() ~= nil
+	-- Zone as well as the layer attribute: this owns the CORE player list, so a MatchId that outlives
+	-- the match (a teardown that missed one attribute) leaves the real list switched off in the lobby
+	-- with a match board bound to Tab over it. Lobby-side always wins.
+	local active = ready and activeMatchId() ~= nil and not PlayerState.isLobby()
 	pcall(function()
 		StarterGui:SetCoreGuiEnabled(Enum.CoreGuiType.PlayerList, not active)
 	end)
@@ -348,6 +352,7 @@ function ScoreboardController:Start()
 
 		player:GetAttributeChangedSignal(MatchLayer.KART_ATTR):Connect(refreshContext)
 		player:GetAttributeChangedSignal(MatchLayer.VIEW_ATTR):Connect(refreshContext)
+		PlayerState.Changed:Connect(refreshContext)
 		refreshContext()
 
 		UserInputService.InputBegan:Connect(function(input, gameProcessed)

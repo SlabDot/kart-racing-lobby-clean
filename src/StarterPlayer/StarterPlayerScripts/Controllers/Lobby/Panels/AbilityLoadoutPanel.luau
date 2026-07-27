@@ -371,7 +371,7 @@ local function fillDetail(id: string)
 		return
 	end
 	IconBadge.apply(dIcon, AbilityIcon.image(id), desc.Icon or "❓")
-	dName.Text = desc.Name or id
+	dName.Text = AbilityIcon.name(id) or desc.Name or id
 	dDesc.Text = desc.Description or "No description."
 	dCooldown.Text = `⏱ {math.floor(desc.Cooldown or 0)}s`
 	local shape = desc.Shape or "self"

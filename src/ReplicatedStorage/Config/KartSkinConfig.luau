@@ -10,6 +10,8 @@
 	alongside the base karts, and add one row here. Nothing else is keyed off the model.
 ]]
 
+local PriceConfig = require(script.Parent.PriceConfig)
+
 local KartSkinConfig = {}
 
 -- Where a skin comes from. Drives the "Obtained from" line in the garage/crate UI.
@@ -112,6 +114,12 @@ local SKINS: { [string]: { KartSkin } } = {
 		},
 	},
 }
+
+-- Prices live in PriceConfig (one file for every purchasable) and are stamped on here, so the Price
+-- written in each entry above is a placeholder the stamp overwrites.
+for _, list in SKINS do
+	PriceConfig.stampPrices("ModelSkins", list)
+end
 
 KartSkinConfig.Skins = SKINS
 

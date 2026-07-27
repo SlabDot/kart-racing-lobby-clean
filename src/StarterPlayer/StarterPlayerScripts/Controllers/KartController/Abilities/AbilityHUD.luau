@@ -27,6 +27,7 @@ local SlotConfig = Import("Scripts/Abilities/Util/AbilitySlotConfig")
 local Keybinds = Import("Keybinds")
 local SlotState = require(script.Parent:WaitForChild("AbilitySlotState"))
 local HudScale = Import("HudScale")
+local PlayerState = Import("PlayerState")
 local IconBadge = Import("IconBadge")
 local AbilityIcon = Import("AbilityIcon")
 
@@ -102,8 +103,10 @@ function AbilityHUD.attach(): Handle
 	local function localHasKart(): boolean
 		return MatchScene.findByOwner(player.UserId) ~= nil
 	end
+	-- ...AND on being in a zone where you drive it. Kart presence alone left these cards over the
+	-- lobby whenever the model outlived the match on this client, since nothing else here hides them.
 	local function refreshVisible()
-		gui.Visible = localHasKart()
+		gui.Visible = localHasKart() and PlayerState.isKarting()
 	end
 
 	-- Watch the Karts folder so the HUD appears/disappears with the local kart. The
@@ -117,6 +120,7 @@ function AbilityHUD.attach(): Handle
 		end
 	end
 	table.insert(conns, { Disconnect = MatchScene.observeKarts(watchKart, refreshVisible) } :: any)
+	table.insert(conns, PlayerState.Changed:Connect(refreshVisible))
 	refreshVisible()
 
 	-- Shrink the card row + dev panel on small / mobile viewports (designed at ~1280×800).
@@ -217,7 +221,7 @@ function AbilityHUD.attach(): Handle
 		slots[i].abilityId = id
 		local cfg = id and AbilityConfigs.get(id) or nil
 		IconBadge.apply(slots[i].icon, AbilityIcon.image(id), cfg and cfg.Icon or "·")
-		slots[i].name.Text = cfg and cfg.Name or "—"
+		slots[i].name.Text = AbilityIcon.name(id) or "—"
 	end
 
 	local function renderAll()
@@ -239,7 +243,9 @@ function AbilityHUD.attach(): Handle
 			pcall(function()
 				replica:OnChange(function(_action: any, path: any)
 					local key = if type(path) == "table" then path[1] else nil
-					if key == "EquippedAbilities" or key == "EquippedAbility" then
+					-- EquippedAbilitySkins too: a skin swap changes the icon/name of an ability that is
+					-- already equipped, so the slot has to repaint even though the loadout didn't move.
+					if key == "EquippedAbilities" or key == "EquippedAbility" or key == "EquippedAbilitySkins" then
 						renderAll()
 					end
 				end)
@@ -250,6 +256,9 @@ function AbilityHUD.attach(): Handle
 			end)
 			pcall(function()
 				DataController:OnChange("EquippedAbility", renderAll)
+			end)
+			pcall(function()
+				DataController:OnChange("EquippedAbilitySkins", renderAll)
 			end)
 		end
 	end)
@@ -307,8 +316,8 @@ function AbilityHUD.attach(): Handle
 					local s = slots[selectedSlot]
 					if s then
 						s.abilityId = id
-						IconBadge.apply(s.icon, cfg.Image, cfg.Icon)
-						s.name.Text = cfg.Name
+						IconBadge.apply(s.icon, AbilityIcon.image(id), cfg.Icon)
+						s.name.Text = AbilityIcon.name(id) or cfg.Name
 					end
 				else
 					print("[AbilityHUD] dev equip remote not available")

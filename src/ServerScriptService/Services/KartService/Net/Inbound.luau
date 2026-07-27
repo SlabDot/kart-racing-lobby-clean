@@ -144,6 +144,20 @@ function Network.attach(ctx: Context)
 		-- stale pose slips through and overwrites the fresh one, so the watchdog re-fires and the kart
 		-- bounces in and out of the void until the client rebootstraps. Drop the stream until it expires.
 		if inst.respawnGuardUntil and os.clock() < inst.respawnGuardUntil then return end
+		-- ...and the timed guard is only a floor: a driver slower than it to rebootstrap sends its
+		-- falling pose again the moment the guard lifts, which puts the kart straight back in the void
+		-- and re-fires the watchdog — the respawn loop. Keep refusing poses that are themselves below
+		-- the fall plane until the driver sends one that isn't (proof it applied the snap), bounded by
+		-- respawnHoldUntil so a driver that never acknowledges still gets its stream back.
+		if inst.respawnVoidY then
+			if os.clock() >= (inst.respawnHoldUntil or 0) then
+				inst.respawnVoidY = nil
+			elseif position.Y < inst.respawnVoidY then
+				return
+			else
+				inst.respawnVoidY = nil
+			end
+		end
 		local body = inst.rootPart
 		if not body or not body.Parent then return end
 		-- Sanity gate: reject teleport-magnitude jumps (>1000 studs) from the last cached pose.

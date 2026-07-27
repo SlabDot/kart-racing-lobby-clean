@@ -8,6 +8,8 @@
 	(the Coins currency).
 ]]
 
+local PriceConfig = require(script.Parent.PriceConfig)
+
 local KartShopConfig = {}
 
 export type Skin = {
@@ -18,27 +20,21 @@ export type Skin = {
 	Material: Enum.Material?,
 }
 
--- Buy price per kart. Karts not listed here are free (owned from the start).
--- Kart5 "Octane" is deliberately absent — it's the starter kart granted on first join.
-local PRICES: { [string]: number } = {
-	Kart1 = 250,
-	Kart2 = 400,
-	Kart3 = 900,
-	Kart4 = 1600,
-	Kart6 = 4000,
-	Kart7 = 6500,
-	-- There is no Kart8 kart — that model is Kart5's Legendary "Hypekat" skin (see KartSkinConfig).
-}
+-- Buy price per kart. Karts not listed are free (owned from the start) -- the numbers live in
+-- PriceConfig, and this is that same table rather than a copy of it.
+local PRICES: { [string]: number } = PriceConfig.Volts.Karts
 
 -- One shared palette offered on every kart (keeps the catalog DRY). "Default" is implicit.
+-- Price is stamped from PriceConfig below, so it is absent here on purpose.
 local SKINS: { Skin } = {
-	{ Id = "Crimson", Name = "Crimson", Price = 300, Color = Color3.fromRGB(200, 45, 55) },
-	{ Id = "Ocean", Name = "Ocean", Price = 300, Color = Color3.fromRGB(40, 130, 215) },
-	{ Id = "Slime", Name = "Slime", Price = 500, Color = Color3.fromRGB(120, 210, 70) },
-	{ Id = "Bubblegum", Name = "Bubblegum", Price = 800, Color = Color3.fromRGB(245, 120, 200) },
-	{ Id = "Midnight", Name = "Midnight", Price = 1200, Color = Color3.fromRGB(35, 40, 75), Material = Enum.Material.Metal },
-	{ Id = "Gold", Name = "Gold", Price = 2500, Color = Color3.fromRGB(232, 190, 60), Material = Enum.Material.Metal },
+	{ Id = "Crimson", Name = "Crimson", Price = 0, Color = Color3.fromRGB(200, 45, 55) },
+	{ Id = "Ocean", Name = "Ocean", Price = 0, Color = Color3.fromRGB(40, 130, 215) },
+	{ Id = "Slime", Name = "Slime", Price = 0, Color = Color3.fromRGB(120, 210, 70) },
+	{ Id = "Bubblegum", Name = "Bubblegum", Price = 0, Color = Color3.fromRGB(245, 120, 200) },
+	{ Id = "Midnight", Name = "Midnight", Price = 0, Color = Color3.fromRGB(35, 40, 75), Material = Enum.Material.Metal },
+	{ Id = "Gold", Name = "Gold", Price = 0, Color = Color3.fromRGB(232, 190, 60), Material = Enum.Material.Metal },
 }
+PriceConfig.stampPrices("Paints", SKINS)
 
 -- Exposed for the showcase UI to iterate.
 KartShopConfig.Skins = SKINS

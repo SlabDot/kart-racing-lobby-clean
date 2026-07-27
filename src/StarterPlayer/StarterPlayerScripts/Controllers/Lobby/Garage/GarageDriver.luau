@@ -89,8 +89,16 @@ local function seatMarker(kart: Model): Instance?
 	return DriverSeat.marker(kart) or kart:FindFirstChild("Body", true)
 end
 
+-- Where the idle loop had got to when it was last torn down. Module-level on purpose: detach() stops
+-- the track long BEFORE the new kart exists, so a playhead read at play time would always be nil and
+-- the driver would snap back to frame 0 on every model-skin swap.
+local lastIdleTime = 0
+
 local function stopTrack()
 	if track then
+		if track.IsPlaying and track.Length > 0 then
+			lastIdleTime = track.TimePosition
+		end
 		track:Stop(0)
 		track = nil
 	end
@@ -126,7 +134,10 @@ local function makeInert(model: Model)
 end
 
 local function playIdle(kart: Model, kartId: string)
+	-- stopTrack banks the playhead first (including the one detach() stopped a moment ago), so a
+	-- model-skin swap reloads the idle and picks it up where it left off rather than restarting.
 	stopTrack()
+	local resumeAt = lastIdleTime
 	local model = rig
 	if not model then
 		return
@@ -151,6 +162,18 @@ local function playIdle(kart: Model, kartId: string)
 	t.Priority = Enum.AnimationPriority.Idle
 	t.Looped = true
 	t:Play(0.1)
+	if resumeAt > 0 then
+		-- Only lands once the clip's length is known; TimePosition on a track that hasn't loaded yet is
+		-- discarded, which is why this waits for Length rather than writing it straight after Play.
+		task.spawn(function()
+			if t.Length <= 0 then
+				t:GetPropertyChangedSignal("Length"):Wait()
+			end
+			if track == t and t.Length > 0 then
+				t.TimePosition = resumeAt % t.Length
+			end
+		end)
+	end
 	track = t
 end
 

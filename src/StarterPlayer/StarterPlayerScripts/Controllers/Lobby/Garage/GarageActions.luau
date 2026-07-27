@@ -154,6 +154,25 @@ function GarageActions.onAction()
 		return
 	end
 	local kartId = desc.Id
+	-- On the PAINT / SKINS strips the CTA belongs to the focused SKIN, and it TOGGLES: the button reads
+	-- Wear or Unwear, so a press has to do whichever it says. Taking one off is equipping "Default",
+	-- the kart's own look. Locked skins never reach here (they BUY, handled above), and Default itself
+	-- cannot be unworn — there is nothing underneath it.
+	local function toggleSkin(remote: string, current: string, selected: string)
+		if current == selected and selected == "Default" then
+			return
+		end
+		local target = if current == selected then "Default" else selected
+		Network:FireServer(remote, kartId, target)
+		GarageAudio.equipped(desc.Rarity)
+	end
+	if S.subMode == "paint" then
+		toggleSkin("KartSkinEquipRequest", Data.equippedSkinOf(kartId), S.selectedSkin)
+		return
+	elseif S.subMode == "skins" then
+		toggleSkin("KartModelSkinEquipRequest", Data.equippedModelSkinOf(kartId), S.selectedModelSkin)
+		return
+	end
 	local owned = Data.ownedKartSet()[kartId] == true
 	if not owned then
 		if Data.coins() >= (KartShopConfig.priceOf(kartId) or math.huge) then
@@ -166,41 +185,25 @@ function GarageActions.onAction()
 	end
 end
 
--- Paint (colour) and model-skin (full model) both preview on the podium and equip if owned. The
--- cells are cloned from the shared CarTemplate in buildPaintTiles/buildSkinTiles (same strip as karts).
+-- Paint (colour) and model-skin (full model) both PREVIEW on the podium. Tapping a tile no longer
+-- equips: the CTA owns that, so the strip is safe to browse and the button's Equip / Equipped label
+-- can't be contradicted by the tap that selected the tile. Taking a skin back off is picking the
+-- "None" tile and pressing Equip, rather than a second tap that silently meant something else.
+-- `ownedKart` / `owned` are still taken so the tiles' call sites stay unchanged; focusing a locked
+-- skin is what swings the right panel over to its BUY view.
 function GarageActions.selectPaint(kartId: string, skinId: string, ownedKart: boolean, owned: boolean)
 	Telemetry.step("Garage", "SkinPreviewed", { kartId = kartId, skinId = skinId })
-	if owned and ownedKart then
-		-- Owned: equip, and re-tapping the equipped paint takes it back OFF (Default). One per kart.
-		local target = if skinId ~= "Default" and Data.equippedSkinOf(kartId) == skinId then "Default" else skinId
-		S.selectedSkin = target
-		GarageFocus.replaceSkin(target)
-		GarageShowroom.applyFocusVisibility()
-		Network:FireServer("KartSkinEquipRequest", kartId, target)
-	else
-		-- Locked (or kart not owned): just preview + focus it so the right panel offers BUY.
-		S.selectedSkin = skinId
-		GarageFocus.replaceSkin(skinId)
-		GarageShowroom.applyFocusVisibility()
-	end
+	S.selectedSkin = skinId
+	GarageFocus.replaceSkin(skinId)
+	GarageShowroom.applyFocusVisibility()
 	GarageRefresh.refresh()
 end
 
 function GarageActions.selectModelSkin(kartId: string, skinId: string, ownedKart: boolean, owned: boolean)
 	Telemetry.step("Garage", "SkinPreviewed", { kartId = kartId, skinId = skinId })
-	if owned and ownedKart then
-		-- Owned: equip, and re-tapping the equipped skin dequips it back to the kart's own model.
-		local target = if skinId ~= "Default" and Data.equippedModelSkinOf(kartId) == skinId then "Default" else skinId
-		S.selectedModelSkin = target
-		GarageFocus.replaceModelSkin(target)
-		GarageShowroom.applyFocusVisibility()
-		Network:FireServer("KartModelSkinEquipRequest", kartId, target)
-	else
-		-- Locked: preview the model swap + focus it so the right panel offers BUY.
-		S.selectedModelSkin = skinId
-		GarageFocus.replaceModelSkin(skinId)
-		GarageShowroom.applyFocusVisibility()
-	end
+	S.selectedModelSkin = skinId
+	GarageFocus.replaceModelSkin(skinId)
+	GarageShowroom.applyFocusVisibility()
 	GarageRefresh.refresh()
 end
 

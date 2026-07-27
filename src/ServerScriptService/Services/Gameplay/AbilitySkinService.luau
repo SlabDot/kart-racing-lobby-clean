@@ -23,6 +23,7 @@ local Import = require(script:FindFirstAncestor("Services").Import)
 local DataService = Import("DataService")
 local AdminAuth = Import("AdminAuth")
 local Analytics = Import("Analytics")
+local KartRegistry = require(game:GetService("ServerScriptService").Services.KartService.Registry)
 
 local AbilitySkinService = {}
 
@@ -126,6 +127,12 @@ function AbilitySkinService.equipAbilitySkin(player: Player, abilityId: string, 
 		map[abilityId] = if restore then nil else skinId
 		return map
 	end)
+	-- Spawn stamps Skin_<abilityId> once, so a kart that's ALREADY out (training / free roam) would keep
+	-- casting the old look until it respawned. Re-stamp the live one.
+	local inst = KartRegistry.instByUserId(player.UserId)
+	if inst and inst.kartModel then
+		inst.kartModel:SetAttribute("Skin_" .. abilityId, if restore then nil else skinId)
+	end
 	reply(player, "equipAbilitySkin", true, if restore then "Default" else skinId)
 end
 

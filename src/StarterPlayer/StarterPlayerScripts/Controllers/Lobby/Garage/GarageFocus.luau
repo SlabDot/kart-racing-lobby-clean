@@ -7,7 +7,10 @@
 	independent of the HUD's notion of "focused".
 ]]
 
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+
 local AbilityPreviews = require(script:FindFirstAncestor("Controllers"):WaitForChild("Shared"):WaitForChild("AbilityPreviews"))
+local KartShopConfig = require(ReplicatedStorage.Config.KartShopConfig)
 local Cfg = require(script.Parent:WaitForChild("KartShowcaseConfig"))
 local GarageCamera = require(script.Parent:WaitForChild("GarageCamera"))
 local GarageShowroom = require(script.Parent:WaitForChild("GarageShowroom"))
@@ -55,16 +58,16 @@ function GarageFocus.padCamCF(pad: Pad, closeUp: boolean): CFrame
 	return GarageCamera.podiumCamera(pad.center, pad.outward, back)
 end
 
+-- A PAINT is a recolour of the model already standing there, so it is applied in place. It used to
+-- destroy and re-place the kart, which detached the driver and re-seated them — and re-seating reloads
+-- the idle clip, so every step along the paint strip snapped the animation back to frame 0. That
+-- restart is what read as the character glitching.
 function GarageFocus.replaceSkin(skinId: string)
 	local pad = GarageFocus.pad()
-	if not pad then
+	if not (pad and pad.kart) then
 		return
 	end
-	if pad.kart then
-		GarageShowroom.detachDriver()
-		pad.kart:Destroy()
-	end
-	pad.kart, pad.baseHalfHeight = GarageShowroom.placeKart(S.currentKart().Id, pad, skinId, Data.equippedModelSkinOf(S.currentKart().Id))
+	KartShopConfig.applySkin(pad.kart, skinId)
 end
 
 -- A model skin swaps the whole body, so the footprint changes and the hero shot has to re-frame —

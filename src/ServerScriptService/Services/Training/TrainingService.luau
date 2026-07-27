@@ -65,13 +65,53 @@ local function refreshDisplay()
 	TrainingDisplay.apply(ids)
 end
 
--- Floor CFrame (bottom face of the marker); SpawnFor lifts the kart onto it.
+-- The marker is rotated in the place file, so Size.Y is one of its LOCAL axes, not its world height —
+-- taking it as the drop distance put the floor ~8 studs under the ground.
+local function worldHalfHeight(part: BasePart): number
+	local cf, s = part.CFrame, part.Size
+	return (math.abs(cf.RightVector.Y) * s.X + math.abs(cf.UpVector.Y) * s.Y + math.abs(cf.LookVector.Y) * s.Z) / 2
+end
+
+-- Everyone used to spawn on the exact same CFrame, so entrants past the first landed inside the pile
+-- and the contact solver shoved someone into the KartToGoBack gate ~45 studs away — which reads as
+-- "training is full at 5". Slots fan out to +X and behind (the gate is at -X, the drift track is open).
+local SLOT_SPACING_X = 14
+local SLOT_SPACING_Z = 16
+local SLOTS_PER_ROW = 6
+local SLOT_CLEAR = 11 -- studs from an existing kart before a slot counts as taken
+local SLOT_COUNT = 36
+
+local function slotOffset(index: number): Vector3
+	local col = index % SLOTS_PER_ROW
+	local row = index // SLOTS_PER_ROW
+	return Vector3.new(col * SLOT_SPACING_X, 0, -row * SLOT_SPACING_Z)
+end
+
+local function slotTaken(point: Vector3): boolean
+	for p in roster do
+		local kart = KartService:GetKartModel(p)
+		local pos = if kart then KartService:LivePositionByModel(kart) else nil
+		if pos and (Vector3.new(pos.X, 0, pos.Z) - Vector3.new(point.X, 0, point.Z)).Magnitude < SLOT_CLEAR then
+			return true
+		end
+	end
+	return false
+end
+
+-- Floor CFrame of the first free slot; SpawnFor lifts the kart onto it.
 local function spawnFloorCFrame(): CFrame?
 	if not trainingSpawn then
 		return nil
 	end
-	local floor = trainingSpawn.Position - Vector3.new(0, trainingSpawn.Size.Y / 2, 0)
-	return CFrame.new(floor) * CFrame.Angles(0, math.pi, 0)
+	local base = CFrame.new(trainingSpawn.Position - Vector3.new(0, worldHalfHeight(trainingSpawn), 0))
+		* CFrame.Angles(0, math.pi, 0)
+	for i = 0, SLOT_COUNT - 1 do
+		local at = base + slotOffset(i) -- world-space: base carries a 180° spin that would mirror a local offset
+		if not slotTaken(at.Position) then
+			return at
+		end
+	end
+	return base
 end
 
 local function enterTraining(player: Player)

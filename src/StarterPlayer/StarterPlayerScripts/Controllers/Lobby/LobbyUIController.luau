@@ -69,16 +69,43 @@ end
 
 -- DAILY TASKS ---------------------------------------------------------------
 
+-- The rows in layout order. Taken positionally rather than by name because the authored rows are
+-- three copies of one template and all still carry the template's name — FindFirstChild("Task2")
+-- resolves to nothing, and "Task1" hands back the same first row every time. Ties on LayoutOrder fall
+-- back to child order, which is the same tie-break the UIListLayout above them uses (and table.sort
+-- is not stable, so the comparator has to say it rather than leave it to chance).
+local function taskRows(): { GuiObject }
+	local holder = tasksFrame and tasksFrame:FindFirstChild("TaskHolder")
+	if not holder then
+		return {}
+	end
+	local rows: { GuiObject } = {}
+	local seq: { [GuiObject]: number } = {}
+	for _, child in holder:GetChildren() do
+		if child:IsA("GuiObject") then
+			table.insert(rows, child)
+			seq[child] = #rows
+		end
+	end
+	table.sort(rows, function(a, b)
+		if a.LayoutOrder ~= b.LayoutOrder then
+			return a.LayoutOrder < b.LayoutOrder
+		end
+		return seq[a] < seq[b]
+	end)
+	return rows
+end
+
 local function paintTasks(animate: boolean?)
 	local quests = DataController:Get("Quests")
 	local set = if type(quests) == "table" and type(quests.Set) == "table" then quests.Set else {}
 	local progress = if type(quests) == "table" and type(quests.Progress) == "table" then quests.Progress else {}
 	local claimed = if type(quests) == "table" and type(quests.Claimed) == "table" then quests.Claimed else {}
 
-	local holder = tasksFrame.TaskHolder.TaskHolder
+	local rows = taskRows()
 	for i, id in set do
 		local quest = QuestConfig.get(id)
-		local row = holder:FindFirstChild("Task" .. i)
+		local row = rows[i]
 		if not (quest and row) then
 			continue
 		end
@@ -117,11 +144,11 @@ end
 local function flashCompletedTask(id: string)
 	local quests = DataController:Get("Quests")
 	local set = if type(quests) == "table" and type(quests.Set) == "table" then quests.Set else {}
-	local holder = tasksFrame.TaskHolder.TaskHolder
+	local rows = taskRows()
 	for i, questId in set do
 		if questId == id then
-			local row = holder:FindFirstChild("Task" .. i)
-			if row and row:IsA("GuiObject") then
+			local row = rows[i]
+			if row then
 				UIAnim.flash(row)
 			end
 			return

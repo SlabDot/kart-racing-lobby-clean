@@ -19,6 +19,7 @@
 ]]
 
 local RunService = game:GetService("RunService")
+local StarterGui = game:GetService("StarterGui")
 local UserInputService = game:GetService("UserInputService")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local Players = game:GetService("Players")
@@ -32,6 +33,7 @@ local RarityConfig = require(Config.RarityConfig)
 local Controllers = script:FindFirstAncestor("Controllers")
 local DataController = require(Controllers.DataController)
 local MenuManager = require(Controllers:WaitForChild("Shared"):WaitForChild("MenuManager"))
+local PlayerState = require(Controllers:WaitForChild("Shared"):WaitForChild("PlayerState"))
 local UI = require(Controllers:WaitForChild("Shared"):WaitForChild("UI"))
 local ScreenFade = require(Controllers:WaitForChild("Shared"):WaitForChild("ScreenFade"))
 local GarageAudio = require(script.Parent:WaitForChild("GarageAudio"))
@@ -58,6 +60,17 @@ KartShowcaseController.setCinematic = GarageHud.setCinematic
 -- Skin art that has to be fetched from the web can't be built on the frame it's first shown, so start
 -- it at OPEN — by the time the abilities rail is reached it's ready. Today that's just Wingman, whose
 -- gunners are the player's friends' real avatars (seconds of web calls + rig builds).
+-- ScoreboardController owns the core player list inside a match/spectate (Tab is its board there), so
+-- never hand it back on a garage that closed straight into one.
+local function setPlayerList(on: boolean)
+	if on and (PlayerState.isMatch() or PlayerState.get() == PlayerState.Zone.Spectate) then
+		return
+	end
+	pcall(function()
+		StarterGui:SetCoreGuiEnabled(Enum.CoreGuiType.PlayerList, on)
+	end)
+end
+
 local function prewarmAbilityArt()
 	if Data.equippedAbilitySkinOf("Rocket") ~= "Rocket_Wingman" then
 		return
@@ -122,6 +135,7 @@ function KartShowcaseController.Open()
 			GarageShowroom.build() -- place every kart on its podium + colour any LEDs by rarity
 			GarageShowroom.applyFocusVisibility() -- reveal only the focused kart
 			UI.setContext("showcase", true, "Garage")
+				setPlayerList(false) -- the core list overlaps the garage ✕, so it must go while we're in here
 			-- Kick off the rise reveal: drop every Upper Part and cascade them (+ their karts) up the ring.
 			GarageShowroom.triggerRiseAll(Cfg.RISE_TIME, Cfg.RISE_STAGGER)
 			S.card.stage = "browse" -- every open starts in the browse (kart-pick) stage
@@ -274,6 +288,7 @@ function KartShowcaseController.releaseGarage()
 		S.card.statsPopup.Visible = false
 	end
 	UI.setContext("showcase", false, "Garage") -- lobby chrome returns under black
+	setPlayerList(true)
 	GarageFocus.exitRoom() -- snap the camera back to the lobby (hidden under black)
 	if S.screen then
 		S.screen.Enabled = false
@@ -446,12 +461,15 @@ function KartShowcaseController:Start()
 				GarageRefresh.refresh()
 			end
 		end)
+		-- Equipping does NOT rebuild the strip. Which tiles exist is decided by ownership, and the only
+		-- per-tile equip marker was a `sub` string makeTile never renders (the authored slot has no
+		-- subtitle) — so a rebuild here re-dealt every tile, replayed the stagger and bounced the scroll
+		-- to show nothing that had changed. refresh() restyles, which is all an equip actually moves.
 		DataController:OnChange("EquippedKartSkins", function()
 			if open then
 				S.selectedSkin = Data.equippedSkinOf(S.currentKart().Id)
 				GarageFocus.replaceSkin(S.selectedSkin)
 				GarageShowroom.applyFocusVisibility()
-				if S.subMode == "paint" then GarageNav.rebuildChooser() end
 				GarageRefresh.refresh()
 			end
 		end)
@@ -460,7 +478,6 @@ function KartShowcaseController:Start()
 				S.selectedModelSkin = Data.equippedModelSkinOf(S.currentKart().Id)
 				GarageFocus.replaceModelSkin(S.selectedModelSkin)
 				GarageShowroom.applyFocusVisibility()
-				if S.subMode == "skins" then GarageNav.rebuildChooser() end
 				GarageRefresh.refresh()
 			end
 		end)

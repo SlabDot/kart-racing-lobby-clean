@@ -17,6 +17,7 @@ local MapConfig = require(Config.MapConfig)
 local MatchScene = require(ReplicatedStorage.Scripts.MatchScene)
 local Import = require(script:FindFirstAncestor("Services").Import)
 local RoadPath = Import("RoadPath")
+local Catchup = Import("Catchup")
 local KartRegistry = require(game:GetService("ServerScriptService").Services.KartService.Registry)
 
 -- Forward-node search window each poll (~10 nodes ≈ 40 studs at 4-stud spacing): wide enough to keep
@@ -31,7 +32,6 @@ local MAX_CHECKPOINT_MISS = 2
 local FINISH_HALF_WIDTH = 45
 local PROGRESS_INTERVAL = 1 / 12
 local POSITION_INTERVAL = 0.4
-local CATCHUP_MAX = 25
 
 -- Shortest signed step between two loop coordinates (both in [1, n+1)), so crossing the node-N -> node-1
 -- seam reads as a small +1 forward step, not a big -n jump. Used to accumulate unwrapped travel.
@@ -281,12 +281,19 @@ function LapTracker.new(mapName: string, gameLogic: Instance?, lapPart: BasePart
 			end
 			return a.lastLapAt < b.lastLapAt
 		end)
-		local total = #list
+		-- Rubber-band assist, scaled by the gap to the leader (node progress / nodes = laps done).
+		local nodes = if nodePath then #nodePath.positions else 0
+		local standings = {}
+		for _, e in list do
+			table.insert(standings, {
+				userId = e.userId,
+				lapsDone = if e.progress and nodes > 0 then e.progress / nodes else nil,
+			})
+		end
+		Catchup.apply(standings, kartByOwner)
 		for rank, e in list do
 			local kart = kartByOwner(e.userId)
 			if kart then
-				local frac = if total > 1 then (rank - 1) / (total - 1) else 0
-				kart:SetAttribute("CatchupBonus", CATCHUP_MAX * frac)
 				-- Live scoreboard stats, stamped on the kart so they replicate to racers AND spectators
 				-- (the in-match Tab board reads these off the kart attributes).
 				kart:SetAttribute("Place", rank)

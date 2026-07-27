@@ -444,8 +444,15 @@ function Lifecycle.new(ctx: Context)
 			end
 		end
 
-		-- Past every bail-out, so a failed spawn doesn't reset a kart the player still has. A fresh
-		-- kart starts clean; the rider's carried-over scale/cloak is what this actually clears.
+		-- A player can only ever own one kart: overwriting ctx.karts[player] below without this ORPHANS
+		-- the old model — an anchored Body and a live _overlapProbe left in the scene forever, which
+		-- reads in-game as an invisible wall where the player respawned. Past every bail-out, so a
+		-- failed spawn doesn't destroy the kart they still have.
+		if ctx.karts[player] then
+			destroyKart(player)
+		end
+
+		-- A fresh kart starts clean; the rider's carried-over scale/cloak is what this actually clears.
 		PlayerReset.apply(player, nil)
 
 		-- Cosmetic MODEL skin: swap the displayed model to the player's equipped skin for this kart.
