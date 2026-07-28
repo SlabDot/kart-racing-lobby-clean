@@ -6,9 +6,9 @@
 	using the SAME pose math the runtime uses (PodiumShowcase), turns them to face the camera, and
 	snaps the Studio camera onto the Camera marker — so the framing you see here is what players get.
 
-	NOTE: the results stats are a full-screen 2D overlay (authored WinStats) drawn on TOP of these
-	karts in-game. A ScreenGui overlay can't render in the Studio edit viewport, so it isn't shown
-	here — this previews the karts + camera framing; check the overlay itself in a playtest.
+	NOTE: the results stats are a 2D overlay (the authored StarterGui.WinPanel) drawn on TOP of these
+	karts in-game — banner along the top, stat cards + buttons along the bottom, middle left clear for
+	this framing. A ScreenGui overlay can't render in the Studio edit viewport, so it isn't shown here.
 
 	Buttons
 	  • Preview Showcase — spawn karts on the Spots facing the camera, move the camera to the marker.

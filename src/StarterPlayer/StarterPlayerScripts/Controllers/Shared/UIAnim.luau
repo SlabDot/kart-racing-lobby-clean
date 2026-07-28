@@ -6,9 +6,14 @@
 --	but everything now springs and overshoots instead of easing on a timer. New enter/exit/slide
 --	helpers drive menu open/close. Require on demand.
 
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local RunService = game:GetService("RunService")
 local TweenService = game:GetService("TweenService")
 
+-- Button motion (hover / press / lift / wobble / lights) goes through Tweener:TweenBounce; the panel
+-- and menu helpers below still call spr directly. Same library either way — Shared/spr re-exports
+-- Tweener's copy — so the two can't fight over a property.
+local Tweener = require(ReplicatedStorage:WaitForChild("Scripts"):WaitForChild("Tweener"))
 local spr = require(script.Parent:WaitForChild("spr"))
 
 local UIAnim = {}
@@ -204,7 +209,12 @@ local function runFade(root: GuiObject, to: number, duration: number, gen: numbe
 end
 
 -- Spring presets: {dampingRatio, frequencyHz}. Lower damping = more overshoot; higher freq = snappier.
-local SNAP = { 0.82, 9 } -- button hover/press: quick, barely overshoots
+-- Button hover/press. Damped enough to stay quick (settles in ~0.3s, so running a cursor down the
+-- hotbar doesn't leave a row of wobbling buttons) but loose enough that the overshoot reads as a
+-- bounce rather than an ease. This pair is what makes a button feel clicky — tune it here, not per
+-- call site. Tweener:TweenBounce's own defaults ({0.375, 4}) are much floatier: right for a
+-- countdown letter landing, too slow under a cursor.
+local SNAP = { 0.55, 8 }
 local POP = { 0.5, 4.4 } -- pop-in: lively overshoot then settle
 local SETTLE = { 0.75, 6 } -- pop-out / retract: fast, no fussy bounce
 local SOFT = { 1, 5 } -- fades: critically damped, no overshoot
@@ -235,17 +245,17 @@ local function springScale(uiScale: UIScale, mult: number, preset: { number })
 	uiScale:SetAttribute("_uiAnimMult", mult) -- so a resize mid-zoom recomposes instead of snapping
 	local target = baseOf(uiScale) * mult
 	if reduced then
-		spr.stop(uiScale, "Scale")
+		Tweener:Stop(uiScale, "Scale")
 		uiScale.Scale = target
 		return
 	end
-	spr.target(uiScale, preset[1], preset[2], { Scale = target })
+	Tweener:TweenBounce(uiScale, { Scale = target }, preset[1], preset[2])
 end
 
 -- Jump the scale with no spring (the start of a zoom, or a reduced-motion end state).
 local function setScaleNow(uiScale: UIScale, mult: number)
 	uiScale:SetAttribute("_uiAnimMult", mult)
-	spr.stop(uiScale, "Scale")
+	Tweener:Stop(uiScale, "Scale")
 	uiScale.Scale = baseOf(uiScale) * mult
 end
 
@@ -311,10 +321,10 @@ function UIAnim.bindButton(button: GuiButton, opts: { hover: number?, press: num
 		if not (lift and liftHome) then return end
 		local target = if up then (liftHome :: UDim2) - UDim2.fromOffset(0, lift) else liftHome :: UDim2
 		if reduced then
-			spr.stop(motion, "Position")
+			Tweener:Stop(motion, "Position")
 			motion.Position = target
 		else
-			spr.target(motion, SNAP[1], SNAP[2], { Position = target })
+			Tweener:TweenBounce(motion, { Position = target }, SNAP[1], SNAP[2])
 		end
 	end
 
@@ -324,10 +334,10 @@ function UIAnim.bindButton(button: GuiButton, opts: { hover: number?, press: num
 	local function springRot(deg: number)
 		if not (wobble and rotHome) then return end
 		if reduced then
-			spr.stop(motion, "Rotation")
+			Tweener:Stop(motion, "Rotation")
 			motion.Rotation = deg
 		else
-			spr.target(motion, POP[1], POP[2], { Rotation = deg })
+			Tweener:TweenBounce(motion, { Rotation = deg }, POP[1], POP[2])
 		end
 	end
 
@@ -347,10 +357,10 @@ function UIAnim.bindButton(button: GuiButton, opts: { hover: number?, press: num
 		for _, l in lights do
 			local target = if on then l.bright else l.dim
 			if reduced then
-				spr.stop(l.inst, l.prop)
+				Tweener:Stop(l.inst, l.prop)
 				;(l.inst :: any)[l.prop] = target
 			else
-				spr.target(l.inst, SOFT[1], 8, { [l.prop] = target })
+				Tweener:TweenBounce(l.inst, { [l.prop] = target }, SOFT[1], 8)
 			end
 		end
 	end
@@ -391,7 +401,7 @@ function UIAnim.bindButton(button: GuiButton, opts: { hover: number?, press: num
 			local wound = (spin.Rotation - spinHome) % 360
 			if wound > 180 then wound -= 360 end
 			spin.Rotation = spinHome + wound
-			spr.target(spin, SETTLE[1], SETTLE[2], { Rotation = spinHome })
+			Tweener:TweenBounce(spin, { Rotation = spinHome }, SETTLE[1], SETTLE[2])
 		end
 	end
 
@@ -441,12 +451,12 @@ function UIAnim.bindButton(button: GuiButton, opts: { hover: number?, press: num
 		for _, c in conns do c:Disconnect() end
 		table.clear(conns)
 		if spinConn then spinConn:Disconnect() end
-		spr.stop(scale, "Scale")
-		if lift then spr.stop(motion, "Position") end
-		if wobble then spr.stop(motion, "Rotation") end
-		if cardScale then spr.stop(cardScale, "Scale") end
-		if spin then spr.stop(spin, "Rotation") end
-		for _, l in lights do spr.stop(l.inst, l.prop) end
+		Tweener:Stop(scale, "Scale")
+		if lift then Tweener:Stop(motion, "Position") end
+		if wobble then Tweener:Stop(motion, "Rotation") end
+		if cardScale then Tweener:Stop(cardScale, "Scale") end
+		if spin then Tweener:Stop(spin, "Rotation") end
+		for _, l in lights do Tweener:Stop(l.inst, l.prop) end
 	end
 end
 

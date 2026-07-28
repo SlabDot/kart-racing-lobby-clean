@@ -86,6 +86,9 @@ GarageState.priceLabel = nil :: TextLabel? -- price / OWNED / EQUIPPED readout
 GarageState.stockLabel = nil :: TextLabel? -- InfoHolder.Stock: "In stock!" / "No stock!"
 GarageState.buyWidget = nil :: GuiObject? -- Buttons.Buttons.Buy: greys out when the answer is no
 GarageState.buyRobuxWidget = nil :: GuiObject? -- Buttons.Buttons.BuyRobux; both hide once the item is owned
+-- What BuyRobux would buy, written by the same refresh that decides whether to show it — so nil here
+-- and a hidden widget are always the same answer.
+GarageState.robuxTarget = nil :: { kind: string, id: string }?
 GarageState.equipWidget = nil :: GuiObject? -- Buttons.Buttons.Equip; replaces the buy pair once owned
 GarageState.previewWidget = nil :: GuiObject? -- Buttons.Buttons.Preview; the owned-ability action
 GarageState.ownedWidget = nil :: GuiObject? -- Buttons.Buttons.Owned; a status chip beside the action, never bound

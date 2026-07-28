@@ -528,7 +528,7 @@ local function build(gui: ScreenGui)
 	end
 end
 
--- Register as a managed menu; MenuManager owns the O hotkey, Escape, and exclusivity.
+-- Register as a managed menu; MenuManager owns the O hotkey, the X close key, and exclusivity.
 function StatsMenu.attach()
 	if not Players.LocalPlayer then
 		return

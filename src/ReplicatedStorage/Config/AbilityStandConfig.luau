@@ -99,8 +99,8 @@ AbilityStandConfig.Podium = {
 -- ─────────────────────────────────────────────────────────────────────────────
 
 -- The numbers live in PriceConfig, shared with every other purchasable; these are the same tables so
--- the shelf and the garage quote one price. Still display-only until a developer product exists per
--- ability (PriceConfig.Products) -- a price with no product has nothing to prompt.
+-- the shelf and the garage quote one price. The stand only takes a press once a developer product
+-- for the ability exists (CatalogKinds.productName); until then the price is display-only.
 AbilityStandConfig.Price = {
 	Robux = PriceConfig.Robux.Abilities,
 	VoltsPerRobux = PriceConfig.Conversion.VoltsPerRobux,

@@ -66,8 +66,35 @@ local function resyncSkinPreview()
 	GarageShowroom.applyFocusVisibility()
 end
 
+-- An ability demos ON a kart, and a locked one is a black silhouette you do not own — so the ABILITIES
+-- tab drops focus onto the kart you actually drive rather than previewing effects on a kart that is
+-- still for sale. No-op when the focused kart is already owned, so browsing karts you own is untouched.
+local function focusOwnedKartForPreview()
+	local desc = S.currentKart()
+	if desc and Data.ownedKartSet()[desc.Id] == true then
+		return
+	end
+	local equipped = Data.equippedKart()
+	local owned = Data.ownedKartSet()
+	local target: number? = nil
+	for i, entry in S.roster do
+		if entry.Id == equipped then
+			target = i
+			break
+		elseif target == nil and owned[entry.Id] == true then
+			target = i -- first owned kart, in case the equipped one is not in the roster
+		end
+	end
+	if target and target ~= S.index then
+		GarageNav.show(target)
+	end
+end
+
 function GarageNav.setMode(m: string)
 	resyncSkinPreview()
+	if m == "abilities" then
+		focusOwnedKartForPreview()
+	end
 	S.mode = m
 	S.subMode = "karts" -- a tab switch always lands on STATS; the PAINT/SKINS sub-modes are opt-in per open
 	-- A tab switch cancels any in-progress preview, clean-view and worn gear included; refresh() at the
@@ -78,9 +105,9 @@ function GarageNav.setMode(m: string)
 	for _, part in S.kartParts do
 		part.Visible = not abilities
 	end
-	for _, bit in S.card.bits do
-		bit.Visible = not abilities -- level badge / xp bar / reward line / Overview + Statistics buttons
-	end
+	-- card.bits (the level card) is NOT set here: refresh() owns it, because the answer depends on the
+	-- sub-mode too and a tab switch is only half of that. Two writers is how it ended up showing over
+	-- the paint strip.
 	if abilities then
 		if S.card.overviewPopup then
 			S.card.overviewPopup.Visible = false
@@ -171,8 +198,7 @@ local function clearChooser()
 	if not S.kartScroll then
 		return
 	end
-	-- No per-tile animation handles to stop here any more: the tile sweeps run off ONE shared loop in
-	-- GarageTiles that reads this very table, so table.clear below retires them by itself.
+	-- No per-tile animation handles to stop here: tiles carry no running loops of their own.
 	for _, c in S.kartScroll:GetChildren() do
 		if c:IsA("GuiObject") then
 			c:Destroy()

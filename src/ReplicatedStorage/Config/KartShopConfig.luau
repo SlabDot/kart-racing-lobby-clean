@@ -18,6 +18,7 @@ export type Skin = {
 	Price: number,
 	Color: Color3,
 	Material: Enum.Material?,
+	Description: string?, -- flavour line for the garage card; falls back to the kart's own
 }
 
 -- Buy price per kart. Karts not listed are free (owned from the start) -- the numbers live in
@@ -27,12 +28,18 @@ local PRICES: { [string]: number } = PriceConfig.Volts.Karts
 -- One shared palette offered on every kart (keeps the catalog DRY). "Default" is implicit.
 -- Price is stamped from PriceConfig below, so it is absent here on purpose.
 local SKINS: { Skin } = {
-	{ Id = "Crimson", Name = "Crimson", Price = 0, Color = Color3.fromRGB(200, 45, 55) },
-	{ Id = "Ocean", Name = "Ocean", Price = 0, Color = Color3.fromRGB(40, 130, 215) },
-	{ Id = "Slime", Name = "Slime", Price = 0, Color = Color3.fromRGB(120, 210, 70) },
-	{ Id = "Bubblegum", Name = "Bubblegum", Price = 0, Color = Color3.fromRGB(245, 120, 200) },
-	{ Id = "Midnight", Name = "Midnight", Price = 0, Color = Color3.fromRGB(35, 40, 75), Material = Enum.Material.Metal },
-	{ Id = "Gold", Name = "Gold", Price = 0, Color = Color3.fromRGB(232, 190, 60), Material = Enum.Material.Metal },
+	{ Id = "Crimson", Name = "Crimson", Price = 0, Color = Color3.fromRGB(200, 45, 55),
+		Description = "Race red. The colour everyone assumes is fastest." },
+	{ Id = "Ocean", Name = "Ocean", Price = 0, Color = Color3.fromRGB(40, 130, 215),
+		Description = "Deep blue with a glossy sheen, like it just came out of the rain." },
+	{ Id = "Slime", Name = "Slime", Price = 0, Color = Color3.fromRGB(120, 210, 70),
+		Description = "Toxic green. Looks like it should be dripping." },
+	{ Id = "Bubblegum", Name = "Bubblegum", Price = 0, Color = Color3.fromRGB(245, 120, 200),
+		Description = "Loud pink, zero subtlety. That's the point." },
+	{ Id = "Midnight", Name = "Midnight", Price = 0, Color = Color3.fromRGB(35, 40, 75), Material = Enum.Material.Metal,
+		Description = "Brushed metal in almost black. Reads as expensive." },
+	{ Id = "Gold", Name = "Gold", Price = 0, Color = Color3.fromRGB(232, 190, 60), Material = Enum.Material.Metal,
+		Description = "Polished gold. Subtlety was never the plan." },
 }
 PriceConfig.stampPrices("Paints", SKINS)
 

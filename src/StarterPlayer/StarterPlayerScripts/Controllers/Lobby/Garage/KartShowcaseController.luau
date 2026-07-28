@@ -30,8 +30,10 @@ local Network = require(Shared.Network)
 local KartConfigs = require(Shared.Kart.Config.KartConfigs)
 local KartSkinConfig = require(Config.KartSkinConfig)
 local RarityConfig = require(Config.RarityConfig)
+local AbilityShopConfig = require(Config.AbilityShopConfig)
 local Controllers = script:FindFirstAncestor("Controllers")
 local DataController = require(Controllers.DataController)
+local Monetization = require(Controllers:WaitForChild("Monetization"):WaitForChild("MonetizationController"))
 local MenuManager = require(Controllers:WaitForChild("Shared"):WaitForChild("MenuManager"))
 local PlayerState = require(Controllers:WaitForChild("Shared"):WaitForChild("PlayerState"))
 local UI = require(Controllers:WaitForChild("Shared"):WaitForChild("UI"))
@@ -49,6 +51,7 @@ local GarageFocus = require(script.Parent:WaitForChild("GarageFocus"))
 local GarageHud = require(script.Parent:WaitForChild("GarageHud"))
 local GarageRefresh = require(script.Parent:WaitForChild("GarageRefresh"))
 local GarageNav = require(script.Parent:WaitForChild("GarageNav"))
+local GarageTiles = require(script.Parent:WaitForChild("GarageTiles"))
 local GarageActions = require(script.Parent:WaitForChild("GarageActions"))
 
 local KartShowcaseController = {}
@@ -336,6 +339,17 @@ function KartShowcaseController:Init()
 	for _, id in AbilityConfigs.playerIds() do
 		table.insert(S.abilityRoster, id)
 	end
+	-- Same low-to-high aisle as the karts; playerIds() is catalogue order, which read as random tiers.
+	-- Sorted on the ability's OWN tier, not the equipped skin's: this roster is built once, so keying it
+	-- off a skin would freeze the rail in whatever was equipped at boot and reshuffle it on the next join.
+	table.sort(S.abilityRoster, function(a, b)
+		local ra, rb = RarityConfig.rank(AbilityShopConfig.rarityOf(a)), RarityConfig.rank(AbilityShopConfig.rarityOf(b))
+		if ra ~= rb then
+			return ra < rb
+		end
+		local ca, cb = AbilityConfigs.get(a), AbilityConfigs.get(b)
+		return (if ca then ca.Name else a) < (if cb then cb.Name else b)
+	end)
 	GarageShowroom.setRoster(S.roster) -- pads pair 1:1 with roster; the scene reads it to place karts
 	GarageShowroom.init() -- bind KartTemplates + make the live holder
 
@@ -352,6 +366,14 @@ function KartShowcaseController:Start()
 	Network.OnClientEvent("KartShopResult"):Connect(function(action, ok, id, reason)
 		if ok == false then
 			warn(string.format("[KartShowcase] %s refused for %s: %s", tostring(action), tostring(id), tostring(reason)))
+		end
+	end)
+
+	-- Which items have a Robux price is a round trip, and it can land after the garage is already up.
+	-- Repaint when it does, or the BUY-ROBUX button stays hidden until the next time focus moves.
+	Monetization.onStorefront(function()
+		if open then
+			GarageRefresh.refresh()
 		end
 	end)
 
@@ -423,41 +445,102 @@ function KartShowcaseController:Start()
 		DataController:OnChange("Coins", refreshIfOpen)
 		DataController:OnChange("KartLevels", refreshIfOpen)
 		DataController:OnChange("KartXP", refreshIfOpen)
+		-- Repainted, not rebuilt: buying an ability only retires its padlock, and the roster it sits in is
+		-- unchanged, so the strip keeps its tiles and its scroll position.
 		DataController:OnChange("OwnedAbilities", function()
 			if open and S.mode == "abilities" then
-				GarageNav.rebuildChooser()
+				GarageTiles.repaintLocks()
 				GarageRefresh.refresh()
 			end
 		end)
 		-- Buying the focused kart flips it from locked silhouette to its real look, so re-place it
 		-- (placeKart re-checks ownership) rather than only refreshing the panel text.
+		-- Karts owned as of the last paint, so a change can tell a PURCHASE from a grant, a rejoin or a
+		-- /lock. Only a kart that just became ours AND is the one on screen earns the reveal.
+		local ownedSnapshot: { [string]: boolean } = {}
 		DataController:OnChange("OwnedKarts", function()
 			if not open then
 				return
 			end
+			local now = Data.ownedKartSet()
+			local desc = S.currentKart()
+			local justBought = desc ~= nil and now[desc.Id] == true and ownedSnapshot[desc.Id] ~= true
+			ownedSnapshot = now
+
+			-- Ownership moved for the WHOLE lineup, not just the kart on screen: a purchase (or /lock)
+			-- has to re-place every kart whose silhouette no longer matches, because that look is baked
+			-- in at placement and cannot be toggled off.
+			GarageShowroom.refreshLocked(S.index, S.selectedSkin, S.selectedModelSkin)
 			local pad = GarageFocus.pad()
 			if pad then
-				if pad.kart then
-					GarageShowroom.detachDriver()
-					pad.kart:Destroy()
+				if justBought then
+					-- Present it: drop the camera to the closer customise framing, rise the kart back up
+					-- through the podium and play the reveal cue — the same beats a kart switch uses, so
+					-- a purchase reads as "here it is" rather than the silhouette quietly gaining colour.
+					pad.camCF = GarageFocus.padCamCF(pad, true)
+					GarageFocus.moveCamera()
+					GarageShowroom.triggerRise(pad, Cfg.SWITCH_RISE_TIME)
+					GarageAudio.kartReveal(desc and desc.Rarity)
 				end
-				pad.kart, pad.baseHalfHeight = GarageShowroom.placeKart(S.currentKart().Id, pad, S.selectedSkin, S.selectedModelSkin)
-				GarageShowroom.applyFocusVisibility()
 			end
+			-- Repainted, NOT rebuilt: the tiles, their order and the scroll position stay put and only the
+			-- padlock and the art tint change. A rebuild here re-dealt the whole rail with a stagger and
+			-- dropped you back at the scroll position's restore, which is a lot of motion to retire a badge.
+			GarageTiles.repaintLocks()
 			GarageRefresh.refresh()
 		end)
 		DataController:OnChange("EquippedKart", refreshIfOpen)
 		-- Ownership/equip badges are baked into the paint/skin tiles, so rebuild the strip when the
 		-- matching sub-mode is showing (a crate grant or an equip elsewhere should update the ✓/🔒).
+		-- Buying a skin retires its padlock in place, for the same reason the kart buy does: the strip you
+		-- were scrolled through should not re-deal itself to change one badge.
+		-- Ownership moving under a live garage cuts two ways, and both have to be handled or the podium
+		-- gets stuck: BUYING has to de-shadow (the silhouette is baked in at placement, so it survives
+		-- until the kart is placed again), and REVOKING can leave the SELECTION pointing at something no
+		-- longer owned. On that skin's own strip an unowned selection is legitimate -- focusing one is
+		-- how you reach its BUY view -- but anywhere else it is stale, and the equipped value is the
+		-- truth (GarageData now answers Default for an equip row it no longer owns).
+		local function resyncSkinSelection()
+			local desc = S.currentKart()
+			if not desc then
+				return
+			end
+			if S.subMode ~= "paint" then
+				S.selectedSkin = Data.equippedSkinOf(desc.Id)
+			end
+			if S.subMode ~= "skins" then
+				S.selectedModelSkin = Data.equippedModelSkinOf(desc.Id)
+			end
+		end
+
 		DataController:OnChange("OwnedKartSkins", function()
 			if open then
-				if S.subMode == "paint" then GarageNav.rebuildChooser() end
+				resyncSkinSelection()
+				GarageFocus.replaceSkin(S.selectedSkin) -- recolours, or rebuilds if the lock state moved
+				GarageShowroom.refreshLocked(S.index, S.selectedSkin, S.selectedModelSkin)
+				GarageShowroom.applyFocusVisibility()
+				GarageTiles.repaintLocks()
 				GarageRefresh.refresh()
 			end
 		end)
 		DataController:OnChange("OwnedKartModelSkins", function()
 			if open then
-				if S.subMode == "skins" then GarageNav.rebuildChooser() end
+				local before = S.selectedModelSkin
+				resyncSkinSelection()
+				-- replaceModelSkin ALWAYS rebuilds (the body swaps), so unlike the paint path it is asked
+				-- for only when something actually moved: the displayed skin changed, or its lock state
+				-- did. Otherwise an unrelated grant re-places the kart and restarts the driver's idle.
+				local pad = GarageFocus.pad()
+				local desc = S.currentKart()
+				if pad and pad.kart and desc then
+					local want = GarageShowroom.lockedFor(desc.Id, S.selectedSkin, S.selectedModelSkin)
+					if before ~= S.selectedModelSkin or want ~= (pad.kart:GetAttribute("GarageLocked") == true) then
+						GarageFocus.replaceModelSkin(S.selectedModelSkin)
+					end
+				end
+				GarageShowroom.refreshLocked(S.index, S.selectedSkin, S.selectedModelSkin)
+				GarageShowroom.applyFocusVisibility()
+				GarageTiles.repaintLocks()
 				GarageRefresh.refresh()
 			end
 		end)

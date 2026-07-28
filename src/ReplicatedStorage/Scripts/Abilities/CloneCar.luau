@@ -5,6 +5,7 @@ local CloneDecoy = require(script.Parent.Util:WaitForChild("CloneDecoy"))
 
 return Runtime.compile({
 	Id = "CloneCar",
+	Disabled = true, -- parked: not in active roster
 	Name = "Clone Car",
 	Icon = "👥",
 	Image = "rbxassetid://126008053235215",

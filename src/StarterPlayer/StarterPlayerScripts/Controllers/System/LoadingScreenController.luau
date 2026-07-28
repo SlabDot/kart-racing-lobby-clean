@@ -28,6 +28,9 @@ local AssetPreload = require(script.Parent.Parent:WaitForChild("Shared"):WaitFor
 local JOIN_MIN_SHOW = 1.5
 -- Never trap the player on the join screen.
 local JOIN_FAILSAFE = 30
+-- Longest the join screen holds for the icon cache. Past this the lobby opens and the rest of the
+-- catalog keeps warming behind it -- a slow CDN must not read as a stuck loading screen.
+local ASSET_HOLD = 5
 -- Matchmaking handoff: max time the "joining match" screen holds before the match's own RoundPhase
 -- takes over, so a never-arriving phase (failed start / cancel) can't trap the player.
 local MATCHMAKING_FAILSAFE = 15
@@ -130,9 +133,23 @@ local function runJoinSequence()
 	end
 	joinWaiting = false
 
-	-- Release the moment content + data are ready and the minimum has elapsed.
-	while (not clientReady() or os.clock() - startedAt < JOIN_MIN_SHOW) and os.clock() < deadline do
-		statusLabel.Text = if clientReady() then "Ready!" else "Finishing up\226\128\166"
+	-- Release the moment content + data are ready and the minimum has elapsed. "Content" includes the
+	-- icon cache: hold (bounded) for AssetPreload so the vote / garage don't open on empty tiles.
+	local function waitingOnAssets(): boolean
+		return not AssetPreload.done() and os.clock() - startedAt < ASSET_HOLD
+	end
+	while (not clientReady() or waitingOnAssets() or os.clock() - startedAt < JOIN_MIN_SHOW)
+		and os.clock() < deadline do
+		if not clientReady() then
+			statusLabel.Text = "Finishing up\226\128\166"
+		elseif waitingOnAssets() then
+			local done, total = AssetPreload.progress()
+			statusLabel.Text = if total > 0
+				then string.format("Loading icons\226\128\166 (%d/%d)", done, total)
+				else "Loading icons\226\128\166"
+		else
+			statusLabel.Text = "Ready!"
+		end
 		task.wait(0.05)
 	end
 
@@ -280,6 +297,11 @@ local function beginFlow()
 end
 
 function LoadingScreenController:Init()
+	-- Warm the icon cache from the earliest point in the boot we control -- the join sequence holds for
+	-- it, so every millisecond it gets before that is one the player doesn't wait. Spawned because
+	-- PreloadAsync yields per asset and must never sit on a lifecycle thread.
+	task.spawn(AssetPreload.warm)
+
 	-- Resolve the GUI OFF the Init thread. The module loader runs every controller's Init()
 	-- synchronously in one chain, so a blocking WaitForChild here (up to GUI_WAIT, and forever the
 	-- 10s+ it took when LoadingScreen is missing) freezes the boot of every later controller — that's
@@ -318,10 +340,6 @@ end
 function LoadingScreenController:Start()
 	startRequested = true
 	beginFlow() -- runs if the GUI already resolved; otherwise the Init resolver will
-	-- Map tiles were the only thing warmed here; the garage's kart / skin / ability art has the
-	-- same cold-cache pop, so the whole catalog now goes through Shared/AssetPreload. Spawned
-	-- because PreloadAsync yields per asset and must never sit on a lifecycle thread.
-	task.spawn(AssetPreload.warm)
 end
 
 return LoadingScreenController

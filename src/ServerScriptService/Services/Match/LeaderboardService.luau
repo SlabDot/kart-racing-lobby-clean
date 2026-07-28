@@ -21,6 +21,8 @@ local DataService = Import("DataService")
 
 local LeaderboardService = {}
 
+local SPECTATE_GUI = "Spectate Display"
+
 local BG = Color3.fromRGB(13, 16, 28)
 local PANEL = Color3.fromRGB(20, 26, 44)
 local ROW = Color3.fromRGB(26, 32, 52)
@@ -323,9 +325,11 @@ end
 
 -- MATCHES (live instanced races) --------------------------------------------
 
+type MatchSnap = { id: string, players: { number }, bots: number, phase: string? }
+
 -- One entry per live match scene (real M* matches + debug SIM* ones): id, the connected players'
--- display names, the AI-racer count, and (for real matches) the current phase from MatchManager.
-local function matchesSnapshot(): { { id: string, players: { string }, bots: number, phase: string? } }
+-- user ids, the AI-racer count, and (for real matches) the current phase from MatchManager.
+local function matchesSnapshot(): { MatchSnap }
 	local phaseById: { [string]: string? } = {}
 	local ok, mm = pcall(function()
 		return Import("MatchManager")
@@ -341,7 +345,7 @@ local function matchesSnapshot(): { { id: string, players: { string }, bots: num
 		end
 	end
 
-	local out: { { id: string, players: { string }, bots: number, phase: string? } } = {}
+	local out: { MatchSnap } = {}
 	local root = workspace:FindFirstChild(MatchScene.MATCHES_ROOT)
 	if root then
 		for _, scene in root:GetChildren() do
@@ -349,7 +353,7 @@ local function matchesSnapshot(): { { id: string, players: { string }, bots: num
 				continue
 			end
 			local kf = scene:FindFirstChild("Karts")
-			local players: { string } = {}
+			local players: { number } = {}
 			local bots = 0
 			if kf then
 				for _, k in kf:GetChildren() do
@@ -361,7 +365,7 @@ local function matchesSnapshot(): { { id: string, players: { string }, bots: num
 					else
 						local oid = k:GetAttribute("OwnerUserId")
 						if typeof(oid) == "number" then
-							table.insert(players, infoFor(oid :: number).display)
+							table.insert(players, oid :: number)
 						end
 					end
 				end
@@ -375,11 +379,18 @@ local function matchesSnapshot(): { { id: string, players: { string }, bots: num
 	return out
 end
 
-type MatchesRefs = { header: TextLabel?, count: TextLabel?, rows: Frame, rowTemplate: Frame, empty: GuiObject? }
+type MatchesRefs = {
+	layout: "Board" | "Slots",
+	rows: Frame,
+	rowTemplate: Frame,
+	header: TextLabel?,
+	count: TextLabel?,
+	empty: GuiObject?,
+}
 
 -- Refs out of one authored matches Holder: a RowTemplate we clone per match + a Rows holder + an
--- Empty state (Header/Count live deeper, resolved recursively). Shared by the Matches board and the
--- Spectate panels, which use the same authored design.
+-- Empty state (Header/Count live deeper, resolved recursively). Used by the Matches board and any
+-- Spectate panel still carrying this design.
 local function refsFromHolder(holder: Instance?): MatchesRefs?
 	local body = holder and holder:FindFirstChild("Body")
 	local rows = body and body:FindFirstChild("Rows")
@@ -388,17 +399,29 @@ local function refsFromHolder(holder: Instance?): MatchesRefs?
 		return nil
 	end
 	return {
-		header = holder:FindFirstChild("Header", true) :: TextLabel?,
-		count = holder:FindFirstChild("Count", true) :: TextLabel?,
+		layout = "Board",
 		rows = rows :: Frame,
 		rowTemplate = rowTemplate :: Frame,
+		header = holder:FindFirstChild("Header", true) :: TextLabel?,
+		count = holder:FindFirstChild("Count", true) :: TextLabel?,
 		empty = body:FindFirstChild("Empty") :: GuiObject?,
 	}
 end
 
+-- The authored Spectate panel art: a DisplayHolder list whose single UserSlot is the row template.
+-- No header, live count or empty state — the slot list is the whole design.
+local function refsFromDisplayHolder(holder: Instance?): MatchesRefs?
+	local slot = holder and holder:FindFirstChild("UserSlot")
+	if not (holder and slot and slot:IsA("Frame")) then
+		return nil
+	end
+	slot.Visible = false
+	return { layout = "Slots", rows = holder :: Frame, rowTemplate = slot }
+end
+
 -- Every AUTHORED SurfaceGui (designed in Studio, visible in edit) that renders the live-match list:
--- the Leaderboards "Matches" board plus the two Spectate panels in the Spawn Area. They share the
--- design, so one snapshot paints all of them.
+-- the Leaderboards "Matches" board plus the Spectate panels in the Spawn Area. One snapshot paints
+-- all of them; a panel carrying both layouts prefers the authored DisplayHolder art.
 local function findMatchesSurfaces(): { MatchesRefs }
 	local list: { MatchesRefs } = {}
 
@@ -410,15 +433,14 @@ local function findMatchesSurfaces(): { MatchesRefs }
 		table.insert(list, boardRefs)
 	end
 
-	local spawn = workspace:FindFirstChild("Spawn Area", true)
-	local spectate = spawn and spawn:FindFirstChild("Spectate")
-	if spectate then
-		for _, d in spectate:GetDescendants() do
-			if d:IsA("SurfaceGui") and d.Name == "Spectate Display" then
-				local r = refsFromHolder(d:FindFirstChild("Holder"))
-				if r then
-					table.insert(list, r)
-				end
+	-- Found by the authored SurfaceGui's name rather than by folder, so a panel paints wherever it's
+	-- parented (the Spawn Area pair and the import-staging copies alike).
+	for _, d in workspace:GetDescendants() do
+		if d:IsA("SurfaceGui") and d.Name == SPECTATE_GUI then
+			local r = refsFromDisplayHolder(d:FindFirstChild("DisplayHolder"))
+				or refsFromHolder(d:FindFirstChild("Holder"))
+			if r then
+				table.insert(list, r)
 			end
 		end
 	end
@@ -443,19 +465,29 @@ local function phaseColor(phase: string?): Color3
 	return Color3.fromRGB(90, 100, 130)
 end
 
-local function buildMatchRow(refs: MatchesRefs, m: { id: string, players: { string }, bots: number, phase: string? }, order: number)
+-- The client spectate-binder (MatchesBoardController) reads this attribute to know which match a
+-- click landed on, so every painted row carries it whatever the layout.
+local function newRow(refs: MatchesRefs, id: string, order: number): Frame
 	local row = refs.rowTemplate:Clone()
-	row.Name = "Row_" .. m.id
+	row.Name = "Row_" .. id
 	row.LayoutOrder = order
 	row.Visible = true
-	-- The client spectate-binder (MatchesBoardController) reads this to know which match to watch.
-	row:SetAttribute("MatchId", m.id)
+	row:SetAttribute("MatchId", id)
+	return row
+end
+
+local function buildBoardRow(refs: MatchesRefs, m: MatchSnap, order: number)
+	local row = newRow(refs, m.id, order)
 
 	local idL = row:FindFirstChild("MatchId") :: TextLabel?
 	if idL then
 		idL.Text = m.id
 	end
-	local who = if #m.players > 0 then table.concat(m.players, ", ") else "—"
+	local names: { string } = {}
+	for _, uid in m.players do
+		table.insert(names, infoFor(uid).display)
+	end
+	local who = if #names > 0 then table.concat(names, ", ") else "—"
 	if m.bots > 0 then
 		who ..= string.format("  +%d 🤖", m.bots)
 	end
@@ -480,12 +512,77 @@ local function buildMatchRow(refs: MatchesRefs, m: { id: string, players: { stri
 	row.Parent = refs.rows
 end
 
+-- The authored slot draws every string twice: a "<name>[Shadow]" label with a "<name>[Text]" copy
+-- stacked on it. Both need the same string or the shadow shows through as the old sample text.
+local function setStacked(root: Instance, name: string, text: string)
+	local label = root:FindFirstChild(name .. "[Shadow]", true) :: TextLabel?
+	if not label then
+		return
+	end
+	label.Text = text
+	for _, d in label:GetDescendants() do
+		if d:IsA("TextLabel") then
+			d.Text = text
+		end
+	end
+end
+
+local SLOT_NAMES_PER_LINE = 2
+
+local function slotPlayersText(m: MatchSnap): string
+	local parts: { string } = {}
+	for _, uid in m.players do
+		table.insert(parts, "@" .. infoFor(uid).user)
+	end
+	if m.bots > 0 then
+		table.insert(parts, "+" .. m.bots)
+	end
+	if #parts == 0 then
+		return "—"
+	end
+	local lines: { string } = {}
+	for i = 1, #parts, SLOT_NAMES_PER_LINE do
+		local last = math.min(i + SLOT_NAMES_PER_LINE - 1, #parts)
+		table.insert(lines, table.concat(parts, ",", i, last))
+	end
+	return table.concat(lines, ",<br/>")
+end
+
+local function buildSlotRow(refs: MatchesRefs, m: MatchSnap, order: number)
+	local row = newRow(refs, m.id, order)
+	setStacked(row, "Round", m.id)
+	setStacked(row, "Players", slotPlayersText(m))
+
+	-- The art has no phase pill, so the slot's divider carries the phase colour instead.
+	local line = row:FindFirstChild("Line") :: GuiObject?
+	if line then
+		line.BackgroundColor3 = phaseColor(m.phase)
+	end
+	row.Parent = refs.rows
+end
+
+-- The authored art has no Empty state, and a panel with nothing painted on it reads as broken rather
+-- than idle. Borrow a slot for the message; no MatchId, so a click falls through to the browse list.
+local function buildEmptySlot(refs: MatchesRefs)
+	local row = refs.rowTemplate:Clone()
+	row.Name = "Row_Empty"
+	row.Visible = true
+	setStacked(row, "Round", "—")
+	setStacked(row, "Players", "No matches running<br/>queue up to start one!")
+	local btn = row:FindFirstChild("UseButton", true) :: GuiObject?
+	if btn then
+		btn.Visible = false
+	end
+	row.Parent = refs.rows
+end
+
 -- nil (not "") so the first paint always runs — clearing the edit-time sample rows.
 local lastMatchesSig: string? = nil
 
-local function paintMatches(refs: MatchesRefs, snapshot: { { id: string, players: { string }, bots: number, phase: string? } })
+local function paintMatches(refs: MatchesRefs, snapshot: { MatchSnap })
+	-- Slots layout keeps its template inside the list it paints into, so never destroy it.
 	for _, c in refs.rows:GetChildren() do
-		if c:IsA("Frame") then
+		if c:IsA("Frame") and c ~= refs.rowTemplate then
 			c:Destroy()
 		end
 	end
@@ -495,12 +592,21 @@ local function paintMatches(refs: MatchesRefs, snapshot: { { id: string, players
 	if refs.count then
 		refs.count.Text = string.format("%d LIVE", #snapshot)
 	end
-	for i, m in snapshot do
-		buildMatchRow(refs, m, i)
+	if refs.layout == "Slots" then
+		if #snapshot == 0 then
+			buildEmptySlot(refs)
+		end
+		for i, m in snapshot do
+			buildSlotRow(refs, m, i)
+		end
+	else
+		for i, m in snapshot do
+			buildBoardRow(refs, m, i)
+		end
 	end
 end
 
-local function renderMatchesBoard(snapshot: { { id: string, players: { string }, bots: number, phase: string? } })
+local function renderMatchesBoard(snapshot: { MatchSnap })
 	if #matchesSurfaces == 0 then
 		return
 	end

@@ -98,5 +98,9 @@ Config.DRIFT_ROT = math.rad(0.8) -- idle look sway
 
 -- Locked karts render as a flat dark silhouette.
 Config.SHADOW_TINT = Color3.fromRGB(18, 19, 26)
+-- The rail's version of SHADOW_TINT. Lighter, because ImageColor3 multiplies into artwork that is
+-- already mid-tone, where SHADOW_TINT is painted onto lit 3D parts — matching the numbers would leave
+-- the tile a black rectangle with no readable shape.
+Config.TILE_LOCKED_TINT = Color3.fromRGB(64, 66, 78)
 
 return Config

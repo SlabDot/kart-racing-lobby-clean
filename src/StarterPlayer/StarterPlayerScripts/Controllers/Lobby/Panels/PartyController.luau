@@ -1,6 +1,6 @@
 --@title: PartyController
 --[[@description:
-	Drives the party strip beside the PLAY button (LobbyHUD.Dock.PartyStrip): the
+	Drives the party strip beside the PLAY button (LobbyHUD.PartyStrip): the
 	PlayerViewer circle is always you, then one avatar circle per other party member, then a single
 	(+) invite while the party has room. (+) opens Roblox's native friend invite carrying LaunchData
 	"party=<leaderId>" so a friend who joins is auto-added (PartyService). Incoming in-server invites

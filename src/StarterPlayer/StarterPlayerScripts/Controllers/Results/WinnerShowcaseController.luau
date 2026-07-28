@@ -2,18 +2,23 @@
 -- Copyright (c) 2026 Catalinz9. All Rights Reserved. Part of the proprietary kart system -- unauthorized use prohibited. See LICENSE.
 --@title: WinnerShowcaseController
 --[[@description:
-	Victory cinematic at the start of PostRace, before the scoreboard card. Driven by the
-	server's WinnerShowcase remote (payload: hero-line anchor CFrame, winner rows, team info).
-	On the event: freezes local kart views (KartController.freezeAll) so the server's anchored
-	poses show; takes the camera Scriptable and HOLDS it on the map's fixed Camera marker; slides in a
-	"{TEAM} TEAM WINS" / "{NAME} WINS" banner. After payload.duration restores camera/banner and
-	unfreezes. Self-contained GUI; a missing payload is ignored.
+	Victory cinematic at the start of PostRace, before the scoreboard card. Driven by the server's
+	WinnerShowcase remote (payload: hero-line anchor CFrame, winner rows, team info). On the event:
+	freezes local kart views (KartController.freezeAll) so the server's anchored poses show; takes the
+	camera Scriptable and HOLDS it on the map's fixed Camera marker; reveals the AUTHORED banner at
+	StarterGui.WinPanel.Banner — Title / Subtitle holders, each a Title + Shadow label pair.
+
+	What the banner LOOKS like is Studio's: font, size, stroke, gradient, placement. Wording and the
+	per-team colour are attributes on the Banner frame, so they are editable there too:
+	  TeamTitleFormat "{TEAM} TEAM WINS" · SoloTitleFormat "{NAME} WINS" · SoloSubtitle · NameSeparator
+	  Team1..4Name / Team1..4Color · SoloColor · RiseOffset
+	Delete a colour attribute and the authored colour stands. A missing banner only disables the
+	banner — the camera move and the kart freeze still run.
 ]]
 
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local RunService = game:GetService("RunService")
-local TweenService = game:GetService("TweenService")
 
 local Shared = ReplicatedStorage:WaitForChild("Scripts")
 local Network = require(Shared:WaitForChild("Network"))
@@ -23,6 +28,8 @@ local KartController = require(script.Parent.Parent:WaitForChild("KartController
 local SharedControllers = script.Parent.Parent:WaitForChild("Shared")
 local CameraKit = require(SharedControllers:WaitForChild("CameraKit"))
 local Transitions = require(SharedControllers:WaitForChild("Transitions"))
+local UI = require(SharedControllers:WaitForChild("UI"))
+local UIAnim = require(SharedControllers:WaitForChild("UIAnim"))
 
 local CAMERA_BIND = "WinnerShowcaseCam"
 local CAM_OWNER = "WinnerShowcase"
@@ -31,17 +38,9 @@ local LOOK_HEIGHT = 4.5 -- fallback aim height above the ground (driver/kart hei
 local FALLBACK_DIST = 28 -- fallback shot: studs in front of the anchor when there's no Camera marker
 local FALLBACK_HEIGHT = 12 -- fallback shot: camera height above the anchor
 
-local GOLD = Color3.fromRGB(34, 200, 255) -- cyan accent for the solo-win banner
-local WHITE = Color3.fromRGB(240, 240, 248)
-
--- Team id (number) -> { name, color } for the banner. Unknown teams fall back to
--- a generic "TEAM n" in neutral gold.
-local TEAM_PALETTE: { [number]: { name: string, color: Color3 } } = {
-	[1] = { name = "RED", color = Color3.fromRGB(235, 70, 70) },
-	[2] = { name = "BLUE", color = Color3.fromRGB(80, 150, 240) },
-	[3] = { name = "GREEN", color = Color3.fromRGB(90, 210, 120) },
-	[4] = { name = "GOLD", color = Color3.fromRGB(240, 200, 70) },
-}
+local RISE_DEFAULT = 46
+local SUB_DELAY = 0.12
+local FADE_OUT = 0.45
 
 local WinnerShowcaseController = {}
 
@@ -50,70 +49,44 @@ local player = Players.LocalPlayer
 -- One cinematic at a time; a new event supersedes the old.
 local generation = 0
 local cameraBound = false
-local gui: ScreenGui? = nil
 local showing = false
 
-local function buildGui(): (ScreenGui, TextLabel, TextLabel)
-	local screen = Instance.new("ScreenGui")
-	screen.Name = "WinnerShowcase"
-	screen.ResetOnSpawn = false
-	screen.IgnoreGuiInset = true
-	screen.DisplayOrder = 50
-	screen.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+local banner: Frame? = nil
+local titleHolder: Frame? = nil
+local subHolder: Frame? = nil
 
-	-- Title slab: large, centred, slides up + scales in.
-	local title = Instance.new("TextLabel")
-	title.Name = "Title"
-	title.AnchorPoint = Vector2.new(0.5, 0.5)
-	title.Position = UDim2.fromScale(0.5, 0.34)
-	title.Size = UDim2.fromScale(0.9, 0.16)
-	title.BackgroundTransparency = 1
-	title.Font = Enum.Font.GothamBlack
-	title.TextScaled = true
-	title.TextColor3 = WHITE
-	title.TextStrokeTransparency = 0.4
-	title.TextTransparency = 1
-	title.Text = ""
-	title.Parent = screen
-	local titleConstraint = Instance.new("UITextSizeConstraint")
-	titleConstraint.MaxTextSize = 96
-	titleConstraint.Parent = title
-
-	-- Subtitle: winner names (team) or "VICTORY" (solo).
-	local subtitle = Instance.new("TextLabel")
-	subtitle.Name = "Subtitle"
-	subtitle.AnchorPoint = Vector2.new(0.5, 0.5)
-	subtitle.Position = UDim2.fromScale(0.5, 0.46)
-	subtitle.Size = UDim2.fromScale(0.8, 0.06)
-	subtitle.BackgroundTransparency = 1
-	subtitle.Font = Enum.Font.GothamBold
-	subtitle.TextScaled = true
-	subtitle.TextColor3 = WHITE
-	subtitle.TextStrokeTransparency = 0.5
-	subtitle.TextTransparency = 1
-	subtitle.Text = ""
-	subtitle.Parent = screen
-	local subConstraint = Instance.new("UITextSizeConstraint")
-	subConstraint.MaxTextSize = 34
-	subConstraint.Parent = subtitle
-
-	screen.Parent = player:WaitForChild("PlayerGui")
-	return screen, title, subtitle
+local function attrString(name: string, default: string): string
+	local v = if banner then banner:GetAttribute(name) else nil
+	return if type(v) == "string" and v ~= "" then v else default
 end
 
--- Slide + fade the banner in, hold, then fade out within `duration`.
-local function animateBanner(title: TextLabel, subtitle: TextLabel, duration: number)
-	local restPos = title.Position
-	title.Position = restPos + UDim2.fromScale(0, 0.06)
-	local tweenIn = TweenInfo.new(0.5, Enum.EasingStyle.Back, Enum.EasingDirection.Out)
-	TweenService:Create(title, tweenIn, { TextTransparency = 0, Position = restPos }):Play()
-	TweenService:Create(subtitle, TweenInfo.new(0.6, Enum.EasingStyle.Quad), { TextTransparency = 0 }):Play()
+local function attrColor(name: string): Color3?
+	local v = if banner then banner:GetAttribute(name) else nil
+	return if typeof(v) == "Color3" then v else nil
+end
 
-	task.delay(math.max(0, duration - 0.6), function()
-		local out = TweenInfo.new(0.5, Enum.EasingStyle.Quad)
-		TweenService:Create(title, out, { TextTransparency = 1 }):Play()
-		TweenService:Create(subtitle, out, { TextTransparency = 1 }):Play()
-	end)
+-- Authored widgets ship their text as a Title + Shadow pair; both carry the same string.
+local function setPair(holder: Frame?, text: string)
+	if not holder then
+		return
+	end
+	for _, name in { "Title", "Shadow" } do
+		local label = holder:FindFirstChild(name)
+		if label and label:IsA("TextLabel") then
+			label.Text = text
+		end
+	end
+end
+
+-- Tint only the front label; the Shadow keeps whatever it was authored as.
+local function paint(holder: Frame?, color: Color3?)
+	if not (holder and color) then
+		return
+	end
+	local label = (holder :: Frame):FindFirstChild("Title")
+	if label and label:IsA("TextLabel") then
+		label.TextColor3 = color
+	end
 end
 
 -- Static shot: sit the camera on the authored Camera marker (payload.cameraCFrame) and HOLD it there
@@ -121,7 +94,9 @@ end
 -- map has no Camera marker, fall back to a fixed shot derived from the anchor.
 local function startShot(payload: any)
 	local cam = workspace.CurrentCamera
-	if not cam then return end
+	if not cam then
+		return
+	end
 	CameraKit.claim(CAM_OWNER, CameraKit.Scope.Match)
 	cam.CameraType = Enum.CameraType.Scriptable
 	cam.FieldOfView = if type(payload.cameraFOV) == "number" then payload.cameraFOV else FOV
@@ -174,31 +149,75 @@ local function stopOrbit()
 	end
 end
 
--- Title text + color from the payload.
-local function bannerText(payload: any): (string, string, Color3)
+local function teamName(teamId: any): string
+	local n = tonumber(teamId)
+	local authored = if n then attrString(`Team{n}Name`, "") else ""
+	return if authored ~= "" then authored else `TEAM {tostring(teamId or "?")}`
+end
+
+-- Title / subtitle / tint from the payload, spelled with the authored formats.
+local function bannerText(payload: any): (string, string, Color3?)
 	local winners = payload.winners or {}
-	if payload.isTeam then
-		local pal = TEAM_PALETTE[payload.teamId]
-		local teamName = if pal then pal.name else `TEAM {tostring(payload.teamId or "?")}`
-		local color = if pal then pal.color else GOLD
-		local names = {}
-		for _, w in winners do
-			table.insert(names, tostring(w.name))
-		end
-		return `{teamName} TEAM WINS`, table.concat(names, "   ·   "), color
+	local names = {}
+	for _, w in winners do
+		table.insert(names, tostring(w.name))
 	end
-	local name = if winners[1] then tostring(winners[1].name) else "WINNER"
-	return `{name} WINS`, "VICTORY", GOLD
+	if payload.isTeam then
+		local team = teamName(payload.teamId)
+		local n = tonumber(payload.teamId)
+		local color = (if n then attrColor(`Team{n}Color`) else nil) or attrColor("SoloColor")
+		local title = attrString("TeamTitleFormat", "{TEAM} TEAM WINS"):gsub("{TEAM}", function()
+			return team
+		end)
+		return title, table.concat(names, attrString("NameSeparator", "   ·   ")), color
+	end
+	local who = names[1] or "WINNER"
+	local title = attrString("SoloTitleFormat", "{NAME} WINS"):gsub("{NAME}", function()
+		return who
+	end)
+	return title, attrString("SoloSubtitle", "VICTORY"), attrColor("SoloColor")
+end
+
+local function hideBanner()
+	local b = banner
+	if not b then
+		return
+	end
+	UIAnim.fadeTree(b, 1, FADE_OUT, function()
+		if not showing then
+			b.Visible = false
+		end
+	end)
+end
+
+-- Slide the title up into its authored home, subtitle a beat behind it.
+local function showBanner(payload: any)
+	local b = banner
+	if not b then
+		return
+	end
+	local title, sub, color = bannerText(payload)
+	setPair(titleHolder, title)
+	setPair(subHolder, sub)
+	paint(titleHolder, color)
+
+	local rise = b:GetAttribute("RiseOffset")
+	local offset = Vector2.new(0, if type(rise) == "number" then rise else RISE_DEFAULT)
+	b.Visible = true
+	UIAnim.fadeTree(b, 0, 0)
+	if titleHolder then
+		UIAnim.slideIn(titleHolder, offset)
+	end
+	if subHolder then
+		UIAnim.slideIn(subHolder, offset, { delay = SUB_DELAY })
+	end
 end
 
 local function teardown()
 	showing = false
 	stopOrbit()
 	KartController.unfreeze()
-	if gui then
-		gui:Destroy()
-		gui = nil
-	end
+	hideBanner()
 end
 
 local function onWinnerShowcase(payload: any)
@@ -223,16 +242,16 @@ local function onWinnerShowcase(payload: any)
 	end
 
 	local duration = if type(payload.duration) == "number" then payload.duration else 6
-	local titleText, subText, color = bannerText(payload)
-
-	local screen, title, subtitle = buildGui()
-	gui = screen
-	title.Text = titleText
-	title.TextColor3 = color
-	subtitle.Text = subText
 
 	startShot(payload)
-	animateBanner(title, subtitle, duration)
+	showBanner(payload)
+
+	-- The banner leaves before the shot does, so the podium reads clean for the last beat.
+	task.delay(math.max(0, duration - FADE_OUT), function()
+		if myGen == generation and showing then
+			hideBanner()
+		end
+	end)
 
 	task.delay(duration, function()
 		if myGen == generation then
@@ -241,7 +260,19 @@ local function onWinnerShowcase(payload: any)
 	end)
 end
 
-function WinnerShowcaseController:Init() end
+function WinnerShowcaseController:Init()
+	local root = UI.wait("WinPanel", 10)
+	local found = if root then root:FindFirstChild("Banner") else nil
+	if found and found:IsA("Frame") then
+		local frame = found :: Frame
+		banner = frame
+		frame.Visible = false -- layering is the section's ZIndex inside WinPanel, not a DisplayOrder
+		titleHolder = frame:FindFirstChild("Title") :: Frame?
+		subHolder = frame:FindFirstChild("Subtitle") :: Frame?
+	else
+		warn("[WinnerShowcase] WinPanel.Banner missing; victory banner disabled")
+	end
+end
 
 function WinnerShowcaseController:Start()
 	Network.OnClientEvent("WinnerShowcase"):Connect(onWinnerShowcase)
@@ -263,7 +294,7 @@ function WinnerShowcaseController:Start()
 			end
 		end,
 		audit = function()
-			if showing or cameraBound or gui then
+			if showing or cameraBound then
 				return "victory cinematic still running (camera bind / frozen karts / banner)"
 			end
 			return nil

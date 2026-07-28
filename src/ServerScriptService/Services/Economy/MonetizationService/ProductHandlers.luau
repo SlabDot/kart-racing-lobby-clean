@@ -4,13 +4,16 @@
 --@author: wharkk
 --@date: 04/22/26
 --[[@description:
-	Per developer-product receipt handlers, keyed by exact product name. Called once
-	per successful purchase (deduplicated via profile.Data.PurchaseIdCache). For
-	gifts the player argument is the recipient, so awards land on the right player.
+	Per developer-product receipt handlers, keyed by exact product name. Called once per successful
+	purchase (deduplicated via profile.Data.PurchaseIdCache). For gifts the player argument is the
+	recipient, so awards land on the right player.
+
+	Nothing is written here by hand: the rows are built from ShopConfig.Products (bundles, Volts
+	packs) and from Catalog (every priced kart, ability, paint and skin). Each also registers its
+	"Gift: <name>" twin.
 ]]
 
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
-local ServerScriptService = game:GetService("ServerScriptService")
 
 type ReceiptInfo = {
 	PurchaseId: number,
@@ -22,37 +25,47 @@ type ReceiptInfo = {
 	ProductPurchaseChannel: Enum.ProductPurchaseChannel,
 }
 
+local Config = ReplicatedStorage.Config
+local ShopConfig = require(Config.ShopConfig)
+local PriceConfig = require(Config.PriceConfig)
+local AnalyticsConfig = require(Config.AnalyticsConfig)
 local Import = require(script:FindFirstAncestor("Services").Import)
-local DataService = Import("DataService")
-local Analytics = Import("Analytics")
-local ShopConfig = require(ReplicatedStorage.Config.ShopConfig)
-local AnalyticsConfig = require(ReplicatedStorage.Config.AnalyticsConfig)
+local Catalog = require(script.Parent.Catalog)
+local Grants = require(script.Parent.Grants)
 
-local function grantCoins(player: Player, amount: number, sku: string)
-	DataService:Increment(player, "Coins", amount)
-	Analytics.earnedVolts(player, amount, AnalyticsConfig.Transaction.ProductPurchase, sku)
+type Handler = (player: Player, receipt: ReceiptInfo) -> ()
+
+local handlers: { [string]: Handler } = {}
+
+-- Both halves of a product: the buy and its gift twin award identically, the gift flow just routes
+-- the recipient through as `player`.
+local function register(name: string, handler: Handler)
+	handlers[name] = handler
+	handlers[ShopConfig.giftName(name)] = handler
 end
 
-local handlers: { [string]: (player: Player, receipt: ReceiptInfo) -> () } = {
-	["100 Coins"] = function(player: Player, receipt: ReceiptInfo)
-		grantCoins(player, 100, "100 Coins")
-	end,
-
-	["Gift: 100 Coins"] = function(player: Player, receipt: ReceiptInfo)
-		grantCoins(player, 100, "100 Coins")
-	end,
-}
-
--- Volts packs come from the shared ShopConfig so the client shop and the award
--- amounts can never drift. Each pack also registers a "Gift: <name>" handler
--- (the gift flow routes the recipient through here as `player`).
-for _, pack in ShopConfig.VoltPacks do
-	local amount = pack.amount
-	local function award(player: Player, _receipt: ReceiptInfo)
-		grantCoins(player, amount, pack.product)
-	end
-	handlers[pack.product] = award
-	handlers["Gift: " .. pack.product] = award
+for _, entry in ShopConfig.Products do
+	register(entry.product, function(player, _receipt)
+		Grants.apply(player, entry.grant, entry.product)
+	end)
 end
 
-return handlers :: { [string]: (player: Player, receipt: ReceiptInfo) -> () }
+-- An already-owned catalogue item pays back what was spent instead. A developer product is
+-- consumable -- Roblox will happily sell the same kart twice -- and the prompt gate only covers the
+-- buyer's own client, not a gift to someone who already has it. Paying nothing back would be taking
+-- Robux for nothing.
+for _, entry in Catalog.entries() do
+	register(entry.product, function(player, receipt)
+		if Catalog.grant(player, entry.kind, entry.id) then
+			return
+		end
+		local refund = math.max(0, math.floor((receipt.CurrencySpent or 0) * PriceConfig.Conversion.VoltsPerRobux))
+		if refund > 0 then
+			Import("DataService"):Increment(player, "Coins", refund)
+			Import("Analytics").earnedVolts(player, refund, AnalyticsConfig.Transaction.DuplicateRefund, entry.product)
+		end
+		warn(`[Monetization] {player.Name} already owned {entry.kind}/{entry.id}; refunded {refund} Volts`)
+	end)
+end
+
+return handlers

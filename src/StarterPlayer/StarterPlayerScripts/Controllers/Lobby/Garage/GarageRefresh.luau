@@ -7,18 +7,22 @@
 ]]
 
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local RunService = game:GetService("RunService")
 
 local Shared = ReplicatedStorage.Scripts
 local Config = ReplicatedStorage.Config
 local Controllers = script:FindFirstAncestor("Controllers")
 local AbilityConfigs = require(Shared.Abilities)
 local AbilityShopConfig = require(Config.AbilityShopConfig)
+local AbilitySkinConfig = require(Config.AbilitySkinConfig)
 local KartShopConfig = require(Config.KartShopConfig)
 local KartSkinConfig = require(Config.KartSkinConfig)
 local RarityConfig = require(Config.RarityConfig)
+local PriceConfig = require(Config.PriceConfig)
 local Progression = require(Config.Progression)
 local Rewards = require(Config.Rewards)
 local DataController = require(Controllers.DataController)
+local Monetization = require(Controllers:WaitForChild("Monetization"):WaitForChild("MonetizationController"))
 local IconBadge = require(Controllers:WaitForChild("Shared"):WaitForChild("IconBadge"))
 local UIAnim = require(Controllers:WaitForChild("Shared"):WaitForChild("UIAnim"))
 local AbilityPreviews = require(Controllers:WaitForChild("Shared"):WaitForChild("AbilityPreviews"))
@@ -119,12 +123,20 @@ local function setCta(opts: {
 	equip: boolean?,
 	labelOn: string?, -- what the button reads once it IS on; skins say Unwear, karts say Equipped
 	labelOff: string?,
-	-- Which authored gradient each state wears. Defaults put the green on ON, because for a kart green
-	-- means "this is the one you're driving". Skins invert it: there, green means "this button does
-	-- something" -- Wear is the offer and Unwear is the undo, so the grey belongs on the worn one.
+	-- Which authored gradient each state wears. One rule everywhere: green is the button that DOES
+	-- something (Equip, Wear), grey is the state that is already true (Equipped, Unwear). The gradients
+	-- are named for those states, so the defaults are the rule and nothing needs to override them.
 	artOn: string?,
 	artOff: string?,
 	ownedChip: boolean?, -- false on the skin strips, where "owned" is true of everything on screen
+	-- What the Robux half of the buy pair would buy, as a PriceConfig kind + id. Absent (or with no
+	-- developer product made for it) hides that button rather than offering a price nothing can charge.
+	robux: { kind: string, id: string }?,
+	-- The VOLTS price, written onto the buy button. Must be the number the server will actually charge:
+	-- the button shipped with a placeholder title ("$249") that nothing overwrote, so every locked item
+	-- advertised the same made-up price and a purchase the player could not afford was refused with no
+	-- explanation on screen.
+	volts: number?,
 })
 	local forSale = not opts.owned
 	local function show(widget: GuiObject?, on: boolean)
@@ -132,8 +144,35 @@ local function setCta(opts: {
 			widget.Visible = on
 		end
 	end
-	show(S.buyWidget, forSale)
-	show(S.buyRobuxWidget, forSale)
+	local robuxPrice = if forSale and opts.robux then Monetization.robuxFor(opts.robux.kind, opts.robux.id) else nil
+	-- STUDIO ONLY. The storefront lists an item exactly when a developer product carrying its name
+	-- exists, and this place has none yet — so robuxFor answers nil for everything and the button can
+	-- never be seen while the panel is being built. In Studio it falls back to PriceConfig's converted
+	-- price purely so the button is visible; the prompt still goes through the server, which refuses
+	-- without a real product. LIVE IS UNCHANGED: a price with no product stays hidden rather than
+	-- offering a purchase that cannot complete. Delete this once the products exist.
+	if not robuxPrice and forSale and opts.robux and RunService:IsStudio() then
+		robuxPrice = PriceConfig.robux(opts.robux.kind, opts.robux.id)
+	end
+	S.robuxTarget = if robuxPrice then opts.robux else nil
+	-- A Volts price of 0 (or none) means NOT SOLD for Volts, not "free": the button hides instead of
+	-- advertising ⚡0 for something the server would hand over for nothing. Same rule the server-side
+	-- Catalog uses -- "sellable means PRICED" -- which is what keeps crate-only items off the shelf.
+	local voltsBuyable = forSale and (opts.volts or 0) > 0
+	show(S.buyWidget, voltsBuyable)
+	if voltsBuyable and opts.volts and S.buyWidget then
+		local title = S.buyWidget:FindFirstChild("Title")
+		if title and title:IsA("TextLabel") then
+			title.Text = `⚡ {opts.volts}`
+		end
+	end
+	show(S.buyRobuxWidget, robuxPrice ~= nil)
+	if robuxPrice and S.buyRobuxWidget then
+		local title = S.buyRobuxWidget:FindFirstChild("Title")
+		if title and title:IsA("TextLabel") then
+			title.Text = `R$ {robuxPrice}`
+		end
+	end
 	show(S.equipWidget, opts.owned and opts.equip ~= false)
 	show(S.previewWidget, opts.owned and opts.preview == true)
 	-- The grey OWNED chip rides alongside whichever action is up, so an owned item is never a lone
@@ -157,6 +196,50 @@ local function setCta(opts: {
 	end
 end
 
+-- What the info panel should be describing. The panel follows the FOCUS, and on a sub-mode strip the
+-- focus is the skin, not the kart carrying it — so a paint shows the paint's line and only falls back
+-- to the kart's when it has none of its own. "Default"/"None" describe themselves: they are the
+-- absence of a skin, which is a real answer rather than a missing one.
+local function skinDescription(kartId: string, kartDesc: any): string
+	if S.subMode == "paint" then
+		if S.selectedSkin == "Default" then
+			return "The kart's own paint, exactly as it ships."
+		end
+		local skin = KartShopConfig.skinById(S.selectedSkin)
+		return (skin and skin.Description) or (kartDesc and kartDesc.Description) or ""
+	elseif S.subMode == "skins" then
+		if S.selectedModelSkin == "Default" then
+			return "The kart's own bodywork, no skin applied."
+		end
+		local skin = KartSkinConfig.skinById(kartId, S.selectedModelSkin)
+		return (skin and skin.Description) or (kartDesc and kartDesc.Description) or ""
+	end
+	return (kartDesc and kartDesc.Description) or ""
+end
+
+-- Can't afford it. The balance is what's wrong, so the balance is what reacts: the wallet kicks and
+-- goes red, which points at the reason instead of just refusing. Paired with GarageAudio.denied.
+local DENY_TINT = Color3.fromRGB(255, 96, 96)
+local moneyRest: Color3? = nil -- the authored colour, captured ONCE: a second refusal mid-flash would
+-- otherwise capture the red as "rest" and leave the wallet permanently red.
+
+function GarageRefresh.denyPurchase()
+	GarageAudio.denied()
+	local money = S.coinsLabel
+	local holder = money and money.Parent
+	if holder and holder:IsA("GuiObject") then
+		UIAnim.punch(holder, 1.14)
+	end
+	if money then
+		moneyRest = moneyRest or money.TextColor3
+		money.TextColor3 = DENY_TINT
+		UIAnim.springTo(money, { TextColor3 = moneyRest })
+	end
+	if S.coinsShadow then
+		UIAnim.punch(S.coinsShadow, 1.06)
+	end
+end
+
 local function setStat(name: string, value: number)
 	local row = S.statBars[name]
 	if not row then
@@ -169,7 +252,10 @@ local function updateLevelCard(kartId: string)
 	local lvl = Data.kartLevelOf(kartId)
 	local xp = Data.kartXpOf(kartId)
 	local need = Progression.xpToNext(lvl)
-	setDual(S.card.levelBadge, S.card.levelShadow, "LV " .. lvl)
+	-- The shadowed pair was a wide plate that had room for "LV 5"; the current badge is a narrow
+	-- TextScaled chip authored as just "5", where the prefix only shrinks the number. The shadow twin
+	-- existing is what tells the two apart.
+	setDual(S.card.levelBadge, S.card.levelShadow, if S.card.levelShadow then "LV " .. lvl else tostring(lvl))
 	if S.card.xpFill then
 		-- Size only, NOT UIAnim.fillBar: the authored Filler is left-anchored (0, 0.5) and fillBar also
 		-- rewrites Position for a centre-anchored bar, which would walk this one off its track.
@@ -193,12 +279,21 @@ local function refreshKart()
 	-- locked one routes to refreshSkinBuy instead, so anything reaching here is owned and the only
 	-- question left is whether it is the one currently worn. "Default" is the kart's own look — always
 	-- owned, and equipped whenever no skin is on.
-	if S.subMode == "paint" then
+	if not owned then
+		-- A skin is worthless without the kart under it, and the server says so on every path
+		-- (buyModelSkin / equipSkin / equipModelSkin all refuse with "need-kart"). So an unowned kart
+		-- keeps its OWN buy CTA even on the skin strips: the next purchase that makes sense is the kart,
+		-- and offering Wear here would be a button whose request is refused with nothing on screen.
+		setCta({
+			owned = false,
+			robux = { kind = "Karts", id = kartId },
+			volts = KartShopConfig.priceOf(kartId),
+		})
+	elseif S.subMode == "paint" then
 		setCta({
 			owned = true,
 			equipped = Data.equippedSkinOf(kartId) == S.selectedSkin,
 			labelOff = "Wear", labelOn = "Unwear",
-			artOff = "Equipped", artOn = "Equip", -- green on WEAR, grey on UNWEAR
 			ownedChip = false,
 		})
 	elseif S.subMode == "skins" then
@@ -206,16 +301,20 @@ local function refreshKart()
 			owned = true,
 			equipped = Data.equippedModelSkinOf(kartId) == S.selectedModelSkin,
 			labelOff = "Wear", labelOn = "Unwear",
-			artOff = "Equipped", artOn = "Equip",
 			ownedChip = false,
 		})
 	else
-		setCta({ owned = owned, equipped = equipped })
+		setCta({
+			owned = owned,
+			equipped = equipped,
+			robux = { kind = "Karts", id = kartId },
+			volts = KartShopConfig.priceOf(kartId), -- nil for a free kart, which is owned and never for sale
+		})
 	end
 
 	setDual(S.nameLabel, S.nameShadow, desc.Name)
 	setDual(S.coinsLabel, S.coinsShadow, tostring(Data.coins()))
-	setDual(S.descLabel, S.descShadow, desc.Description or "")
+	setDual(S.descLabel, S.descShadow, skinDescription(kartId, desc))
 	if S.iconLabel then
 		-- Same split as the tiles: desc.Icon is an emoji, not an asset, so it must not go in the
 		-- image slot. Falls back to a skin's icon when the kart has no art of its own.
@@ -296,11 +395,20 @@ local function refreshAbility()
 	-- Wear the selected ability's gear, so the roster shows what you get before anything is played.
 	-- No-op for an ability that doesn't declare a ShowPiece, and it clears the previous one either
 	-- way — so stepping through the roster can't leave props stacked up.
-	AbilityPreviews.showpiece(id, kart, { setIdle = GarageShowroom.setIdleOffset })
+	AbilityPreviews.showpiece(id, kart, {
+		setIdle = GarageShowroom.setIdleOffset,
+		locked = AbilitySkins.lockedLookFor(id, showingSelection),
+	})
 	local owned = Data.ownedAbilitySet()[id] == true
 	-- An owned ability is not equipped from the garage (the loadout panel owns slots), so PREVIEW is
 	-- the action here and EQUIP would be a button with nowhere to go.
-	setCta({ owned = owned, preview = true, equip = false })
+	setCta({
+		owned = owned,
+		preview = true,
+		equip = false,
+		robux = { kind = "Abilities", id = id },
+		volts = AbilityShopConfig.priceOf(id),
+	})
 	local shape = desc.Shape or "self"
 
 	local look = AbilitySkins.displayFor(id, showingSelection)
@@ -359,10 +467,30 @@ end
 local function refreshAbilitySkinCTA()
 	local id = S.currentAbility()
 	local st = AbilitySkins.stateFor(id)
-	-- Ability skins get both: EQUIP puts the skin on, PREVIEW plays it. "None" counts as owned.
-	setCta({ owned = st.owned == true, equipped = st.equipped == true, preview = true })
+	-- EQUIP puts the skin on, PREVIEW plays it — and that is already two buttons, so the OWNED chip
+	-- stands down here for the same reason it does on the paint and model-skin strips: everything that
+	-- reaches this rail is owned, so the chip would only ever restate it while crowding the pair that
+	-- actually does something. "None" counts as owned.
+	-- The "None" tile is the ability's own look: owned by definition, and nothing to sell.
+	local skinId = AbilitySkins.shownSkinOf(id, true)
+	setCta({
+		owned = st.owned == true,
+		equipped = st.equipped == true,
+		preview = true,
+		ownedChip = false,
+		robux = if skinId then { kind = "AbilitySkins", id = skinId } else nil,
+		volts = if skinId then PriceConfig.voltsOr("AbilitySkins", skinId) else nil,
+	})
 	setDual(S.rarityText, S.rarityShadow,
 		if st.isNone then `{string.upper(st.rarity)} · NO SKIN` else `{string.upper(st.rarity)} SKIN · {st.name}`)
+	-- refreshAbility ran first and left the ABILITY's description here, which describes the wrong thing
+	-- once a skin is focused. A skin without its own line falls back to that same ability text.
+	if not st.isNone and skinId then
+		local skin = AbilitySkinConfig.skinById(id, skinId)
+		local ability = id and AbilityConfigs.get(id)
+		setDual(S.descLabel, S.descShadow,
+			(skin and skin.Description) or (ability and ability.Description) or "")
+	end
 	local accent = RarityConfig.color(st.rarity)
 	setRarityColor(accent)
 	setAccent(accent)
@@ -408,11 +536,15 @@ end
 -- it — name + rarity/price + a currency BUY button — exactly like a locked kart or ability.
 -- This view only exists for a LOCKED skin (an owned one is never focused into it), so the buy pair is
 -- unconditionally on.
-local function refreshSkinBuy(name: string, subtitle: string, accent: Color3, price: number)
-	setCta({ owned = false })
+local function refreshSkinBuy(name: string, subtitle: string, accent: Color3, price: number, robux: { kind: string, id: string })
+	setCta({ owned = false, robux = robux, volts = price })
 	setDual(S.nameLabel, S.nameShadow, name)
 	setDual(S.coinsLabel, S.coinsShadow, tostring(Data.coins()))
 	setDual(S.rarityText, S.rarityShadow, subtitle)
+	-- A locked skin is the one you most need described: this is the view that asks for money, and the
+	-- panel was leaving whatever the last item wrote sitting under the price.
+	local desc = S.currentKart()
+	setDual(S.descLabel, S.descShadow, skinDescription(desc and desc.Id or "", desc))
 	setRarityColor(accent)
 	setAccent(accent)
 	local can = Data.coins() >= price
@@ -476,9 +608,9 @@ function GarageRefresh.styleTiles()
 			if sel and not first then
 				UIAnim.punch(t.slot or t.btn, 1.1)
 			end
-			-- The icon settles at a STATIC scale and stays there — no breathing loop. Selection reads
-			-- from the size difference against its dimmed neighbours plus the halo sweep (driven by
-			-- GarageTiles off animSel), so nothing pulses under the art you are trying to look at.
+			-- The icon settles at a STATIC scale and stays there — no breathing loop, no gradient sweep.
+			-- Selection reads from the lit OuterGlow plus the size difference against its dimmed
+			-- neighbours, so nothing moves under the art you are trying to look at.
 			if t.icon and not t.iconHover then -- a pointer on it owns the scale; don't yank it
 				UIAnim.scaleTo(t.icon, if sel then Sel.REST else Sel.DIM)
 			end
@@ -576,8 +708,12 @@ local function styleRailButtons()
 	-- SKINS and PAINTS are what CUSTOMIZE opens onto, so they exist only inside that stage: browse shows
 	-- the toggle alone. Per BUTTON, never per holder — all three share one authored row, and hiding the
 	-- row would take the way back out with it.
+	--
+	-- Abilities are the exception: skins are the ONLY thing to customise there, so a CUSTOMIZE press
+	-- that can only ever land on skins is a wasted click. SKINS stands in for it in browse and hands the
+	-- slot back to the toggle (now reading BACK) once the strip is open — one button, either way.
 	if S.railSkins then
-		S.railSkins.Visible = customising
+		S.railSkins.Visible = if abilities then not customising else customising
 	end
 	-- Paints are kart finishes and mean nothing on an ability, so the ability side customises with skins
 	-- alone.
@@ -643,10 +779,14 @@ function GarageRefresh.updateStageButtons()
 	-- carries the ownership condition — you can't repaint one you don't own, where ability skins are
 	-- owned globally and browsing them costs nothing. BACK carries no condition at all: whatever got you
 	-- into customise, you must be able to leave.
+	--
+	-- On the ability side this button is BACK and nothing else: its CUSTOMIZE face would open the skins
+	-- strip, which is what the SKINS button in the same row already does (see styleRailButtons), so it
+	-- stays out of browse entirely rather than offering the same door twice.
 	local abilities = S.mode == "abilities"
 	local toggle = S.card.customiseToggle
 	if toggle then
-		toggle.Visible = (not browse) or abilities or owned
+		toggle.Visible = if abilities then not browse else ((not browse) or owned)
 		paintCustomiseToggle()
 	end
 	-- The CTA's separate pair predates that toggle and does the same two jobs; it only shows while the
@@ -771,9 +911,10 @@ function GarageRefresh.refresh()
 		local paint = lockedPaintFocus()
 		local model = lockedModelSkinFocus()
 		if paint then
-			refreshSkinBuy(paint.name, "🔒 PAINT", paint.color, paint.price)
+			refreshSkinBuy(paint.name, "🔒 PAINT", paint.color, paint.price, { kind = "Paints", id = S.selectedSkin })
 		elseif model then
-			refreshSkinBuy(model.name, "🔒 " .. string.upper(model.rarity), RarityConfig.color(model.rarity), model.price)
+			refreshSkinBuy(model.name, "🔒 " .. string.upper(model.rarity), RarityConfig.color(model.rarity), model.price,
+				{ kind = "ModelSkins", id = S.selectedModelSkin })
 		else
 			refreshKart()
 		end
@@ -782,6 +923,14 @@ function GarageRefresh.refresh()
 	-- karts have no stock data at all. So everything reads as in stock, and this call is the single
 	-- place the real rule lands once it exists — the two widgets are already wired to it.
 	GarageRefresh.paintStock(true)
+	-- The level card is the focused KART's progression — its level, its XP bar, its next Volts reward.
+	-- It belongs to the kart view alone: over the ability browser or a paint/skin strip it reads as
+	-- belonging to whatever is on screen, which is something else entirely. Owned here rather than in
+	-- setMode, which only knew about the tab and so left it up across the sub-mode strips.
+	local onKartView = S.mode ~= "abilities" and S.subMode ~= "paint" and S.subMode ~= "skins"
+	for _, bit in S.card.bits do
+		bit.Visible = onKartView
+	end
 	styleTabs()
 	styleRailButtons()
 	GarageRefresh.updateStageButtons()

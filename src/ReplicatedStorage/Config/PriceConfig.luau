@@ -7,6 +7,9 @@
 	carrying their own, so a price is edited once and the garage, the shelf and the server's buy
 	validator cannot end up disagreeing about what something costs.
 
+	Numbers only. What a kind IS -- its product name, its owned-items field, what ids exist -- lives in
+	CatalogKinds, which is downstream of this file.
+
 	To change a price, change a number below -- nothing else.
 ]]
 
@@ -64,15 +67,18 @@ PriceConfig.Volts = {
 		Gold = 2500,
 	} :: { [string]: number },
 
-	-- Whole-model kart swaps. 0 (or absent) = not sold for Volts; these come out of crates.
+	-- Whole-model kart swaps, priced on the same rarity ladder as the ability skins below (Rare 1000 /
+	-- Epic 1500 / Legendary 3000 / Mythic 5000) so the two skin economies read the same. These are also
+	-- crate drops; a price makes them buyable outright as well, it does not stop them dropping.
+	-- 0 here means NOT SOLD, and the buy button hides rather than offering it for nothing.
 	ModelSkins = {
-		Kart1_HoverKart = 0,
-		Kart2_Voltquad = 0,
-		Kart3_Ambulance = 0,
-		Kart4_ApexGT = 0,
-		Kart5_HotShot = 0,
-		Kart6_Hypercar = 0,
-		Kart7_RoadHog = 0,
+		Kart7_RoadHog = 1000, -- Rare
+		Kart2_Voltquad = 1500, -- Epic
+		Kart3_Ambulance = 1500, -- Epic
+		Kart4_ApexGT = 1500, -- Epic
+		Kart5_HotShot = 3000, -- Legendary
+		Kart6_Hypercar = 3000, -- Legendary
+		Kart1_HoverKart = 5000, -- Mythic
 	} :: { [string]: number },
 
 	-- Alternate ability VFX. 0 = not sold (Shield_Crimson is admin-only and granted, never bought).
@@ -133,18 +139,6 @@ PriceConfig.Conversion = {
 	Minimum = 5,
 }
 
--- Developer-product NAME per purchasable, for the Robux buy path. MonetizationService maps products
--- by name at startup (Products.Init) and ProcessReceipt routes on that name, so these must match the
--- dashboard EXACTLY. nil = no product exists yet, and a Robux price with no product here is display
--- only -- there is nothing to prompt.
-PriceConfig.Products = {
-	Karts = {} :: { [string]: string },
-	Abilities = {} :: { [string]: string },
-	Paints = {} :: { [string]: string },
-	ModelSkins = {} :: { [string]: string },
-	AbilitySkins = {} :: { [string]: string },
-}
-
 -- LOOKUPS ─────────────────────────────────────────────────────────────────────
 
 -- nil when the kind has no row for `id`, so a caller that treats "unpriced" as its own case (an
@@ -174,11 +168,6 @@ function PriceConfig.robux(kind: Kind, id: string, volts: number?): number
 	local base = volts or PriceConfig.voltsOr(kind, id)
 	local converted = base / PriceConfig.Conversion.VoltsPerRobux
 	return math.max(PriceConfig.Conversion.Minimum, math.floor(converted / 5 + 0.5) * 5 - 1)
-end
-
-function PriceConfig.productName(kind: Kind, id: string): string?
-	local table_ = (PriceConfig.Products :: any)[kind]
-	return if table_ then table_[id] else nil
 end
 
 -- Stamp `Price` onto authored catalogue entries ({ Id = …, Price = … } rows in the skin configs) so

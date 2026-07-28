@@ -430,6 +430,35 @@ local function grantAllForTesting(player: Player)
 	end
 end
 
+function AbilityService.ownsAbility(player: Player, abilityId: string): boolean
+	local owned = DataService:Get(player, "OwnedAbilities")
+	return type(owned) == "table" and table.find(owned, abilityId) ~= nil
+end
+
+-- Grant an ability outright, for the paths that don't spend Volts (a Robux product, a bundle, an
+-- admin grant). True if it was newly granted. Deliberately does NOT touch the loadout: the Volts buy
+-- doesn't either, and slotting is the loadout panel's call.
+function AbilityService.GrantAbility(player: Player, abilityId: string, source: string?): boolean
+	if AbilityConfigs.isDisabled(abilityId) or AbilityConfigs.isAdminOnly(abilityId) then
+		return false
+	end
+	if not DataService:GetProfile(player) then
+		return false
+	end
+	local owned = DataService:Get(player, "OwnedAbilities")
+	if type(owned) ~= "table" then
+		owned = {}
+	end
+	if table.find(owned, abilityId) then
+		return false
+	end
+	local copy = table.clone(owned)
+	table.insert(copy, abilityId)
+	DataService:Set(player, "OwnedAbilities", copy)
+	Analytics.reward(player, AnalyticsConfig.RewardKind.Ability, abilityId, source or AnalyticsConfig.RewardSource.Purchase)
+	return true
+end
+
 function AbilityService:Init()
 end
 

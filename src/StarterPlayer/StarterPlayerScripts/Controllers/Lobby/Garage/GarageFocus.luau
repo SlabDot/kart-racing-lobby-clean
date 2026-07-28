@@ -67,6 +67,21 @@ function GarageFocus.replaceSkin(skinId: string)
 	if not (pad and pad.kart) then
 		return
 	end
+	local desc = S.currentKart()
+	local kartId = desc and desc.Id
+	-- Crossing the LOCK boundary needs a rebuild, not a recolour: the locked look is baked in at
+	-- placement (parts flattened, decals stripped, SurfaceAppearance destroyed), so it can neither be
+	-- painted on nor painted off. Owned paint to owned paint stays in place, which is what keeps the
+	-- driver's idle from restarting on every step along the strip.
+	if kartId then
+		local wantLocked = GarageShowroom.lockedFor(kartId, skinId, S.selectedModelSkin)
+		if wantLocked ~= (pad.kart:GetAttribute("GarageLocked") == true) then
+			GarageShowroom.detachDriver()
+			pad.kart:Destroy()
+			pad.kart, pad.baseHalfHeight = GarageShowroom.placeKart(kartId, pad, skinId, S.selectedModelSkin)
+			return
+		end
+	end
 	KartShopConfig.applySkin(pad.kart, skinId)
 end
 

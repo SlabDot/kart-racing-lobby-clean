@@ -14,7 +14,8 @@ local Config = ReplicatedStorage.Config
 local Network = require(Shared.Network)
 local ItemConfig = require(Config.ItemConfig)
 local CrateConfig = require(Config.CrateConfig)
-local KartShopConfig = require(Config.KartShopConfig)
+local CatalogKinds = require(Config.CatalogKinds)
+local RarityConfig = require(Config.RarityConfig)
 
 local Controllers = script:FindFirstAncestor("Controllers")
 local DataController = require(Controllers.DataController)
@@ -295,17 +296,18 @@ end
 
 -- FILL ----------------------------------------------------------------------
 
+-- A drop can hand over several things at once ("a skin AND 250 Volts"), so the row names them all.
 local function dropLabel(drop): (string, string, Color3)
-	if drop.skin then
-		local skin = KartShopConfig.skinById(drop.skin)
-		local name = if skin then `{skin.Name} Skin` else drop.skin
-		return "🎨", name, if skin then skin.Color else Color3.fromRGB(200, 200, 200)
+	local rewards = CatalogKinds.rewardsOf(drop)
+	if #rewards == 0 then
+		return "❔", "?", Color3.fromRGB(200, 200, 200)
 	end
-	local item = ItemConfig.get(drop.itemId)
-	if not item then
-		return "❔", drop.itemId or "?", Color3.fromRGB(200, 200, 200)
+	local first = CatalogKinds.look(rewards[1])
+	local names = { first.name }
+	for i = 2, #rewards do
+		table.insert(names, CatalogKinds.look(rewards[i]).name)
 	end
-	return item.icon, item.name, ItemConfig.rarityColor(item.rarity)
+	return first.icon, table.concat(names, " + "), RarityConfig.color(first.rarity)
 end
 
 local function paintContents(itemId: string)

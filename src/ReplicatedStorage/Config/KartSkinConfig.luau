@@ -62,7 +62,7 @@ local SKINS: { [string]: { KartSkin } } = {
 		{
 			Id = "Kart2_Voltquad",
 			Name = "Voltquad",
-			Description = "Storm-charged quad. Blue arcs off every wheel.",
+			Description = "A storm charged quad. Blue arcs off every wheel.",
 			Icon = "rbxassetid://108263167417149",
 			Rarity = "Epic",
 			Price = 0,
@@ -71,15 +71,18 @@ local SKINS: { [string]: { KartSkin } } = {
 		},
 	},
 	Kart3 = {
-		{ Id = "Kart3_Ambulance", Name = "Ambulance", Rarity = "Epic", Price = 0, Icon = "rbxassetid://105240385939093", Model = "Kart3_Ambulance", Source = "Crate" },
+		{ Id = "Kart3_Ambulance", Name = "Ambulance", Rarity = "Epic", Price = 0, Icon = "rbxassetid://105240385939093", Model = "Kart3_Ambulance", Source = "Crate",
+			Description = "Emergency livery. Nobody is being rescued." },
 	},
 	Kart4 = {
-		{ Id = "Kart4_ApexGT", Name = "Apex GT", Icon = "rbxassetid://131776729759161", Rarity = "Epic", Price = 0, Model = "Kart4_ApexGT", Source = "Crate" },
+		{ Id = "Kart4_ApexGT", Name = "Apex GT", Icon = "rbxassetid://131776729759161", Rarity = "Epic", Price = 0, Model = "Kart4_ApexGT", Source = "Crate",
+			Description = "Low, wide and built for the apex it's named after." },
 	},
 	Kart5 = {
 		{
 			Id = "Kart5_HotShot",
 			Name = "Hotshot",
+			Description = "Wrapped in flames and loud about it. Sounds meaner than the stock Octane.",
 			Icon = "rbxassetid://108330694027097",
 			Rarity = "Legendary",
 			Price = 0,
@@ -94,12 +97,14 @@ local SKINS: { [string]: { KartSkin } } = {
 		},
 	},
 	Kart6 = {
-		{ Id = "Kart6_Hypercar", Name = "Hypercar", Icon = "rbxassetid://78176430613994", Rarity = "Legendary", Price = 0, Model = "Kart6_Hypercar", Source = "Crate" },
+		{ Id = "Kart6_Hypercar", Name = "Hypercar", Icon = "rbxassetid://78176430613994", Rarity = "Legendary", Price = 0, Model = "Kart6_Hypercar", Source = "Crate",
+			Description = "Supercar bodywork on a kart chassis. Absurd, and worth it." },
 	},
 	Kart7 = {
 		{
 			Id = "Kart7_RoadHog",
 			Name = "Road Hog",
+			Description = "All bonnet and bad manners. Takes up more lane than it should.",
 			Icon = "rbxassetid://83114000488906",
 			Rarity = "Rare",
 			Price = 0,

@@ -1572,6 +1572,20 @@ function AbilityPreviews.showpiece(id: string, kart: Model?, ctx: any?): boolean
 		return false
 	end
 	CollectionService:AddTag(prop, SHOWPIECE_TAG)
+	-- `ctx.locked` = the garage is showing gear that isn't owned yet (the ability, or the skin on it).
+	-- Same treatment a locked kart gets: a flat black fill with no rim, so the SHAPE reads and the
+	-- detail stays behind the purchase. Applied as a Highlight rather than by recolouring, because the
+	-- piece is rebuilt from scratch on every refresh and nothing here has to undo it.
+	if ctx and (ctx :: any).locked then
+		local hl = Instance.new("Highlight")
+		hl.Name = "GarageLockedTint"
+		hl.DepthMode = Enum.HighlightDepthMode.Occluded
+		hl.FillColor = Color3.new(0, 0, 0)
+		hl.FillTransparency = 0
+		hl.OutlineTransparency = 1
+		hl.Adornee = prop
+		hl.Parent = prop
+	end
 	return true
 end
 

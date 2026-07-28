@@ -727,8 +727,8 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 
 			-- Victory podium cinematic: the winning karts (FFA → top 3; team → the winning team) snap
 			-- onto the map's authored Showcase.Spot markers; the client holds a fixed camera (Showcase.Camera)
-			-- with an authored WinStats panel over each kart + a winner banner, THEN the scoreboard card. No markers
-			-- (or nobody scored) skips straight to the card.
+			-- and the authored WinPanel draws its banner over them, THEN its stat cards. No markers
+			-- (or nobody scored) skips straight to the cards.
 			local showcase = PodiumShowcase.build(results, MatchScene.kartsFolder(id), mapHandle.gameLogic(), RoundConfig.ShowcaseTime)
 			local cinematicElapsed = 0
 			if showcase and RoundConfig.ShowcaseTime > 0 then

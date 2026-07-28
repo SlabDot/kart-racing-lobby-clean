@@ -382,7 +382,7 @@ function AbilityHUD.attach(): Handle
 		end
 	end)
 
-	-- Managed menu: MenuManager owns the K hotkey, Escape-to-close, and the
+	-- Managed menu: MenuManager owns the K hotkey, X-to-close, and the
 	-- one-panel-open-at-a-time group.
 	MenuManager.register("AbilityLoadout", {
 		key = DEV_PANEL_KEY,

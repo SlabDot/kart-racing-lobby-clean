@@ -152,7 +152,7 @@ local function grantAllForTesting(player: Player)
 	topUp("OwnedKartModelSkins", modelSkins)
 end
 
-local function ownsKart(player: Player, kartId: string): boolean
+function KartShopService.ownsKart(player: Player, kartId: string): boolean
 	local owned = DataService:Get(player, "OwnedKarts")
 	if type(owned) == "table" then
 		for _, id in owned do
@@ -196,6 +196,24 @@ function KartShopService.GrantSkin(player: Player, skinId: string, source: strin
 	return true
 end
 
+-- Grant a kart outright, for the paths that don't spend Volts (a Robux product, a bundle, an admin
+-- grant). True if it was newly granted.
+function KartShopService.GrantKart(player: Player, kartId: string, source: string?): boolean
+	if not KartConfigs.exists(kartId) then
+		return false
+	end
+	if KartShopService.ownsKart(player, kartId) then
+		return false
+	end
+	DataService:Update(player, "OwnedKarts", function(list)
+		list = if type(list) == "table" then table.clone(list) else {}
+		table.insert(list, kartId)
+		return list
+	end)
+	Analytics.reward(player, AnalyticsConfig.RewardKind.Kart, kartId, source or AnalyticsConfig.RewardSource.Purchase)
+	return true
+end
+
 local function buyKart(player: Player, kartId: string)
 	if not DataService:GetProfile(player) then
 		return reply(player, "buyKart", false, kartId, "no-profile")
@@ -203,7 +221,7 @@ local function buyKart(player: Player, kartId: string)
 	if not KartConfigs.exists(kartId) then
 		return reply(player, "buyKart", false, kartId, "unknown")
 	end
-	if ownsKart(player, kartId) then
+	if KartShopService.ownsKart(player, kartId) then
 		return reply(player, "buyKart", false, kartId, "owned")
 	end
 	local price = KartShopConfig.priceOf(kartId)
@@ -256,7 +274,7 @@ local function equipSkin(player: Player, kartId: string, skinId: string)
 	if not DataService:GetProfile(player) then
 		return reply(player, "equipSkin", false, skinId, "no-profile")
 	end
-	if not ownsKart(player, kartId) then
+	if not KartShopService.ownsKart(player, kartId) then
 		return reply(player, "equipSkin", false, skinId, "need-kart")
 	end
 	local restore = skinId == "Default" or skinId == ""
@@ -313,7 +331,7 @@ local function buyModelSkin(player: Player, kartId: string, skinId: string)
 	if not skin then
 		return reply(player, "buyModelSkin", false, skinId, "unknown")
 	end
-	if not ownsKart(player, kartId) then
+	if not KartShopService.ownsKart(player, kartId) then
 		return reply(player, "buyModelSkin", false, skinId, "need-kart")
 	end
 	if KartShopService.ownsModelSkin(player, skinId) then
@@ -338,7 +356,7 @@ local function equipModelSkin(player: Player, kartId: string, skinId: string)
 	if not DataService:GetProfile(player) then
 		return reply(player, "equipModelSkin", false, skinId, "no-profile")
 	end
-	if not ownsKart(player, kartId) then
+	if not KartShopService.ownsKart(player, kartId) then
 		return reply(player, "equipModelSkin", false, skinId, "need-kart")
 	end
 	local restore = skinId == "Default" or skinId == ""

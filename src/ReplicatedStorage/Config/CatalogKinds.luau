@@ -1,0 +1,240 @@
+--!strict
+--@title: CatalogKinds
+--[[@description:
+	What a purchasable KIND is, one row each: the developer product it sells under, the profile field
+	that records owning one, the `grant` field a bundle or crate drop names it by, which ids exist,
+	and how one describes itself.
+
+	Every surface reads from here -- the server's Catalog and crate roller, the shop's cards, the
+	garage's ownership check, the reward reveal -- so a sixth kind is a row here plus its price tables
+	in PriceConfig, and nothing else. See docs/monetization.md.
+]]
+
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+
+local KartShopConfig = require(script.Parent.KartShopConfig)
+local KartSkinConfig = require(script.Parent.KartSkinConfig)
+local AbilitySkinConfig = require(script.Parent.AbilitySkinConfig)
+local AbilityShopConfig = require(script.Parent.AbilityShopConfig)
+local ItemConfig = require(script.Parent.ItemConfig)
+local KartConfigs = require(ReplicatedStorage.Scripts.Kart.Config.KartConfigs)
+local AbilityConfigs = require(ReplicatedStorage.Scripts.Abilities)
+
+local CatalogKinds = {}
+
+export type Kind = {
+	prefix: string, -- developer product is "<prefix>: <id>"
+	grantField: string, -- the ShopConfig.Grant / crate-drop field naming this kind
+	ownedField: string, -- profile field listing what the player owns
+	-- Whether a legacy "<owner>:<id>" entry in that field still counts. True only where ownership was
+	-- once recorded per-kart / per-ability before these became global unlocks; asserting it where it
+	-- was never used is how two surfaces end up disagreeing about the same item.
+	legacyPrefixed: boolean?,
+	ids: () -> { string },
+	describe: (string) -> (string, string), -- id -> display name, rarity tier
+	sellable: ((string) -> boolean)?, -- extra bar beyond having a price (admin-only variants)
+}
+
+CatalogKinds.Kinds = {
+	Karts = {
+		prefix = "Kart",
+		grantField = "karts",
+		ownedField = "OwnedKarts",
+		ids = function()
+			local out = {}
+			for _, id in KartConfigs.allKartIds() do
+				-- Kart8 exists only as another kart's skin model, not as a kart you can own.
+				if id:match("^Kart%d+$") and not KartSkinConfig.isSkinModel(id) then
+					table.insert(out, id)
+				end
+			end
+			return out
+		end,
+		describe = function(id)
+			local desc = KartConfigs.descriptorOf(id)
+			return (desc and desc.Name) or id, (desc and desc.Rarity) or "Common"
+		end,
+	},
+
+	Abilities = {
+		prefix = "Ability",
+		grantField = "abilities",
+		ownedField = "OwnedAbilities",
+		ids = AbilityConfigs.playerIds,
+		describe = function(id)
+			local ability = AbilityConfigs.get(id)
+			return (ability and ability.Name) or id, AbilityShopConfig.rarityOf(id)
+		end,
+	},
+
+	Paints = {
+		prefix = "Paint",
+		grantField = "paints",
+		ownedField = "OwnedKartSkins",
+		legacyPrefixed = true,
+		ids = function()
+			local out = {}
+			for _, skin in KartShopConfig.Skins do
+				table.insert(out, skin.Id)
+			end
+			return out
+		end,
+		describe = function(id)
+			local skin = KartShopConfig.skinById(id)
+			return (skin and skin.Name) or id, "Common"
+		end,
+	},
+
+	ModelSkins = {
+		prefix = "Kart Skin",
+		grantField = "modelSkins",
+		ownedField = "OwnedKartModelSkins",
+		ids = function()
+			local out = {}
+			for _, skins in KartSkinConfig.Skins do
+				for _, skin in skins do
+					table.insert(out, skin.Id)
+				end
+			end
+			return out
+		end,
+		describe = function(id)
+			local skin = KartSkinConfig.findSkin(id)
+			return (skin and skin.Name) or id, (skin and skin.Rarity) or "Common"
+		end,
+	},
+
+	AbilitySkins = {
+		prefix = "Ability Skin",
+		grantField = "abilitySkins",
+		ownedField = "OwnedAbilitySkins",
+		legacyPrefixed = true,
+		ids = function()
+			local out = {}
+			for _, skins in AbilitySkinConfig.Skins do
+				for _, skin in skins do
+					table.insert(out, skin.Id)
+				end
+			end
+			return out
+		end,
+		describe = function(id)
+			local skin = AbilitySkinConfig.findSkin(id)
+			return (skin and skin.Name) or id, (skin and skin.Rarity) or "Common"
+		end,
+		sellable = function(id)
+			local skin = AbilitySkinConfig.findSkin(id)
+			return skin ~= nil and not skin.AdminOnly
+		end,
+	},
+} :: { [string]: Kind }
+
+-- Dictionary order is not guaranteed in Luau, so anything walking every kind walks this.
+CatalogKinds.List = { "Karts", "Abilities", "Paints", "ModelSkins", "AbilitySkins" }
+
+-- Product-name OVERRIDES, for a product whose dashboard name can't follow the "<prefix>: <id>"
+-- convention. MonetizationService maps products by name at startup, so an override must match the
+-- dashboard EXACTLY.
+CatalogKinds.ProductOverrides = {} :: { [string]: string } -- "<kind>:<id>" -> product name
+
+function CatalogKinds.productName(kind: string, id: string): string
+	local override = CatalogKinds.ProductOverrides[`{kind}:{id}`]
+	if override then
+		return override
+	end
+	local spec = CatalogKinds.Kinds[kind]
+	return if spec then `{spec.prefix}: {id}` else id
+end
+
+function CatalogKinds.describe(kind: string, id: string): (string, string)
+	local spec = CatalogKinds.Kinds[kind]
+	if not spec then
+		return id, "Common"
+	end
+	return spec.describe(id)
+end
+
+-- REWARDS ─────────────────────────────────────────────────────────────────────
+-- A reward is a (kind, id, qty) triple, where `kind` is one of the five above plus the two that are
+-- granted but never "owned": Volts and Items. One vocabulary for what a crate rolled, what a bundle
+-- contained and what a card is selling, so each is described in exactly one place.
+
+export type Reward = {
+	kind: string,
+	id: string,
+	qty: number?,
+	duplicate: boolean?,
+}
+
+export type Look = {
+	name: string,
+	rarity: string,
+	icon: string, -- emoji; catalogue kinds have no glyph of their own, so they share one per kind
+}
+
+local KIND_ICON = {
+	Karts = "🏎️",
+	Abilities = "✨",
+	Paints = "🎨",
+	ModelSkins = "🚙",
+	AbilitySkins = "🌟",
+	Volts = "⚡",
+}
+
+function CatalogKinds.look(reward: Reward): Look
+	if reward.kind == "Volts" then
+		return { name = `{reward.qty or 0} Volts`, rarity = "Common", icon = KIND_ICON.Volts }
+	end
+	if reward.kind == "Items" then
+		local item = ItemConfig.get(reward.id)
+		local count = if (reward.qty or 1) > 1 then ` ×{reward.qty}` else ""
+		return {
+			name = (if item then item.name else reward.id) .. count,
+			rarity = if item then item.rarity else "Common",
+			icon = if item then item.icon else "❔",
+		}
+	end
+	local name, rarity = CatalogKinds.describe(reward.kind, reward.id)
+	return { name = name, rarity = rarity, icon = KIND_ICON[reward.kind] or "❔" }
+end
+
+-- Flatten a grant into the rewards it hands over, in a stable order. Used to preview a crate's drop
+-- table and to label what a bundle contains -- both of which have to read the same table the server
+-- will actually run.
+function CatalogKinds.rewardsOf(grant: any): { Reward }
+	local out: { Reward } = {}
+	if grant.volts and grant.volts > 0 then
+		table.insert(out, { kind = "Volts", id = "Volts", qty = grant.volts })
+	end
+	if grant.items then
+		for itemId, qty in grant.items do
+			table.insert(out, { kind = "Items", id = itemId, qty = qty })
+		end
+	end
+	for _, kind in CatalogKinds.List do
+		local ids = grant[CatalogKinds.Kinds[kind].grantField]
+		if ids then
+			for _, id in ids do
+				table.insert(out, { kind = kind, id = id })
+			end
+		end
+	end
+	return out
+end
+
+-- Does an owned-ids list contain `id`? Takes the list rather than reading it, so the client (replica)
+-- and the server (profile) can share one matching rule.
+function CatalogKinds.listHas(list: any, kind: string, id: string): boolean
+	if type(list) ~= "table" then
+		return false
+	end
+	local legacy = CatalogKinds.Kinds[kind] ~= nil and CatalogKinds.Kinds[kind].legacyPrefixed == true
+	for _, entry in list do
+		if entry == id or (legacy and type(entry) == "string" and entry:match(":" .. id .. "$")) then
+			return true
+		end
+	end
+	return false
+end
+
+return CatalogKinds

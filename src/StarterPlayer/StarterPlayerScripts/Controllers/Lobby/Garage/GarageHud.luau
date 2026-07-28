@@ -118,7 +118,14 @@ function GarageHud.build()
 
 	local levelHolder = rightPanel:WaitForChild("LevelProgressHolder")
 	local barHolder = levelHolder:WaitForChild("BarHolder")
+	-- Same shadowed-pair -> flat rename the InfoHolder had: the imported bar wrapped its number in
+	-- Name[Shadow]/Name[Text], the current one is a single `Level` label. Binding only the old names
+	-- left the badge nil, so the kart's level silently never updated from the authored placeholder.
 	S.card.levelBadge, S.card.levelShadow = GarageHud.dual(barHolder:FindFirstChild("Name[Shadow]"), "Name[Text]")
+	if not S.card.levelBadge then
+		local flat = barHolder:FindFirstChild("Level")
+		S.card.levelBadge = if flat and flat:IsA("TextLabel") then flat else nil
+	end
 	S.card.xpFill = barHolder:FindFirstChild("Filler")
 	S.card.rewardLine = levelHolder:FindFirstChild("NextReward")
 	S.card.bits = { levelHolder } -- hidden in the ABILITIES mode by setMode
@@ -188,16 +195,16 @@ function GarageHud.build()
 	S.coinsShadow = currency and currency:FindFirstChild("Shadow", true) :: TextLabel?
 	-- CloseButton is now the authored X widget (same art as the settings panel's ExitButton): a FRAME
 	-- whose `Main` is the actual ImageButton, so binding the frame would silently do nothing. Tilt it
-	-- and light its Effects glow, matching how the tasks panel binds the identical widget.
+	-- Tilt only, NO `lights`: bindButton dims a light node the moment it binds (+0.45 transparency, so a
+	-- hover has something to brighten toward), and on this widget the Effects glow is enough of the art
+	-- that dimming it read as the whole X going see-through. It keeps its authored look now.
 	local closeWidget = carFrame:FindFirstChild("CloseButton", true)
 	local closeHit = closeWidget and (closeWidget:FindFirstChild("Main") or closeWidget)
 	if closeHit and closeHit:IsA("GuiButton") then
 		closeHit.Active = true
-		local fx = closeWidget:FindFirstChild("Effects")
 		UIAnim.bindButton(closeHit, {
 			target = if closeWidget:IsA("GuiObject") then closeWidget else nil,
 			wobble = 6,
-			lights = if fx and fx:IsA("GuiObject") then { fx } else nil,
 		})
 		closeHit.Activated:Connect(function()
 			MenuManager.close("Garage")
@@ -257,10 +264,8 @@ function GarageHud.build()
 	local ownedWidget = carFrame:FindFirstChild("Owned", true)
 	S.ownedWidget = if ownedWidget and ownedWidget:IsA("GuiObject") then ownedWidget else nil
 
-	-- These four are authored as FRAMES whose `Main` is the actual ImageButton (same shape as
-	-- CloseButton), so binding the frame would silently do nothing. BuyRobux is deliberately left
-	-- unbound: no developer product exists for any of this yet (PriceConfig.Products is empty), so
-	-- there is nothing for it to prompt and a click that opened nothing would read as broken.
+	-- These are authored as FRAMES whose `Main` is the actual ImageButton (same shape as CloseButton),
+	-- so binding the frame would silently do nothing.
 	local function bindWidget(widget: GuiObject?, fn: () -> ())
 		local hit = widget and (widget:FindFirstChild("Main") or widget)
 		if hit and hit:IsA("GuiButton") then
@@ -273,6 +278,7 @@ function GarageHud.build()
 	-- call — which of them is on screen is what makes it a purchase or an equip.
 	bindWidget(S.buyWidget, Actions.onAction)
 	bindWidget(S.equipWidget, Actions.onAction)
+	bindWidget(S.buyRobuxWidget, Actions.buyWithRobux)
 	bindWidget(S.previewWidget, function()
 		if S.mode == "abilities" and S.subMode == "abilitySkins" then
 			Actions.previewAbilitySkin()
@@ -317,8 +323,14 @@ function GarageHud.build()
 	end
 	-- SKINS is context-sensitive: kart skins while browsing karts, ability skins once the ABILITIES
 	-- browser is up. Ability skins get no slot of their own because PAINT is meaningless there.
+	-- On the ability side this button REPLACES Customize, so it has to make the same stage move (camera
+	-- reframe + BACK in the row); setStage lands on abilitySkins by itself.
 	bindBtn(S.railSkins, function()
-		Nav.enterSub(if S.mode == "abilities" then "abilitySkins" else "skins")
+		if S.mode == "abilities" then
+			Nav.setStage("customise")
+		else
+			Nav.enterSub("skins")
+		end
 	end)
 
 	-- MODE TABS — the authored ModeTabs bar (KartsTab / AbilitiesTab), the top-level mode switch and the

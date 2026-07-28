@@ -4,8 +4,12 @@
 --[[@description:
 	Server-side monetization: gamepass + developer-product purchases, gifting,
 	session gift history, and regional-pricing arbitrage protection (sender price
-	level must be >= recipient's). Rate limited per player. Config lives in sibling
-	modules GamepassList / GamepassAwards / ProductHandlers.
+	level must be >= recipient's). Rate limited per player.
+
+	What is for sale is DATA: ShopConfig holds the Volts packs and the gamepasses (one row each,
+	presentation and award together), and Catalog lists every priced kart / ability / skin
+	automatically. Storefront tells the client which of those have a live product; Grants hands one
+	over. Nothing needs a handler written by hand -- see docs/monetization.md.
 
 	API:
 		MonetizationService:HasGamepass(player, name): boolean
@@ -32,6 +36,7 @@ local Import = require(script:FindFirstAncestor("Services").Import)
 local Gamepasses = require(script.Gamepasses)
 local Products = require(script.Products)
 local Gifts = require(script.Gifts)
+local Storefront = require(script.Storefront)
 local Signal = require(Shared.Signal)
 local Network = require(Shared.Network)
 local RateLimit = require(Shared.RateLimit)
@@ -44,22 +49,6 @@ local MonetizationService = {}
 MonetizationService.OnGamepassPurchased = Signal.New()
 MonetizationService.OnProductPurchased = Signal.New()
 
--- A gamepass receipt carries no price, so the Robux sink has to be priced from the catalog.
--- Cached per pass id: the price only changes when we change it, and the first purchase of a
--- session should not pay for a web call every time.
-local gamepassPrice: { [number]: number } = {}
-
-local function priceOfGamepass(passId: number): number
-	local cached = gamepassPrice[passId]
-	if cached then
-		return cached
-	end
-	local ok, info = pcall(MarketplaceService.GetProductInfo, MarketplaceService, passId, Enum.InfoType.GamePass)
-	local price = if ok and type(info) == "table" then tonumber(info.PriceInRobux) or 0 else 0
-	gamepassPrice[passId] = price
-	return price
-end
-
 local DataService: any = nil
 local Analytics: any = nil
 
@@ -70,6 +59,7 @@ function MonetizationService:Init()
 	Gamepasses.Init(DataService, require(script.GamepassList), require(script.GamepassAwards))
 	Products.Init(DataService, require(script.ProductHandlers))
 	Gifts.Init(DataService, Gamepasses, Products)
+	Storefront.Init(Products, Gamepasses)
 	Products.SetGiftHook(function(receipt)
 		return Gifts.ProcessGiftReceipt(receipt)
 	end)
@@ -84,6 +74,8 @@ function MonetizationService:Init()
 end
 
 function MonetizationService:Start()
+	Storefront.Start(Analytics)
+
 	local requestGamepassLimit = RateLimit.New(PURCHASE_RATE)
 	local requestProductLimit = RateLimit.New(PURCHASE_RATE)
 	local giftGamepassLimit = RateLimit.New(GIFT_RATE)
@@ -175,7 +167,7 @@ function MonetizationService:Start()
 		-- should wait on telemetry.
 		if wasPurchased then
 			task.spawn(function()
-				local price = priceOfGamepass(passId)
+				local price = Gamepasses.GetPriceById(passId)
 				DataService:Increment(player, "RobuxSpent", price)
 				Analytics.economy(
 					player,

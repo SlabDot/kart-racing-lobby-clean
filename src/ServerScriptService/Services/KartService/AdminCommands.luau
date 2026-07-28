@@ -23,6 +23,7 @@ local ItemConfig = require(ReplicatedStorage.Config.ItemConfig)
 local AbilitySkinConfig = require(ReplicatedStorage.Config.AbilitySkinConfig)
 local AbilityShopConfig = require(ReplicatedStorage.Config.AbilityShopConfig)
 local KartShopConfig = require(ReplicatedStorage.Config.KartShopConfig)
+local KartSkinConfig = require(ReplicatedStorage.Config.KartSkinConfig)
 local AnalyticsConfig = require(ReplicatedStorage.Config.AnalyticsConfig)
 -- Shared admin gate (same allowlist the abuse panel uses).
 local Import = require(script:FindFirstAncestor("Services").Import)
@@ -482,14 +483,61 @@ local function cmdLock(deps: Deps, player: Player, args: { string })
 	local karts = trim("OwnedKarts", function(id)
 		return KartShopConfig.isFreeKart(id)
 	end)
-	trim("OwnedAbilities", function(id)
+	local abilities = trim("OwnedAbilities", function(id)
 		return AbilityShopConfig.priceOf(id) == 0
 	end)
-	trim("OwnedKartSkins")
-	trim("OwnedKartModelSkins")
-	trim("OwnedAbilitySkins")
+	local kartSkins = trim("OwnedKartSkins")
+	local modelSkins = trim("OwnedKartModelSkins")
+	local abilitySkins = trim("OwnedAbilitySkins")
 
-	-- An equipped item that just became unowned would leave the player driving something they do not
+	local function setOf(list: { string }): { [string]: boolean }
+		local set = {}
+		for _, id in list do
+			set[id] = true
+		end
+		return set
+	end
+
+	-- EQUIP ROWS OUTLIVE OWNERSHIP unless they are cleaned up here, and a row pointing at something the
+	-- player no longer owns is a state nothing downstream can resolve: the garage reads it as "worn",
+	-- shadows the kart over a skin that can't be seen, bought back or taken off, and the panel goes on
+	-- describing the kart as if nothing were wrong. Anything unowned drops back to Default.
+	local function pruneEquipMap(key: string, ownedSet: { [string]: boolean })
+		local map = deps.DataService:Get(player, key)
+		if type(map) ~= "table" then
+			return
+		end
+		local kept: { [string]: string } = {}
+		for owner, id in map do
+			if type(id) == "string" and (id == "Default" or ownedSet[id]) then
+				kept[owner] = id
+			end
+		end
+		deps.DataService:Set(player, key, kept)
+	end
+	pruneEquipMap("EquippedKartSkins", setOf(kartSkins))
+	pruneEquipMap("EquippedKartModelSkins", setOf(modelSkins))
+	pruneEquipMap("EquippedAbilitySkins", setOf(abilitySkins))
+
+	-- The loadout is the same problem one level up: a slot holding an ability you no longer own would
+	-- be carried into a race.
+	local abilitySet = setOf(abilities)
+	local loadout = deps.DataService:Get(player, "EquippedAbilities")
+	if type(loadout) == "table" then
+		local kept: { string } = {}
+		for _, id in loadout do
+			if type(id) == "string" and abilitySet[id] then
+				table.insert(kept, id)
+			end
+		end
+		deps.DataService:Set(player, "EquippedAbilities", kept)
+	end
+	local single = deps.DataService:Get(player, "EquippedAbility")
+	if type(single) == "string" and not abilitySet[single] then
+		deps.DataService:Set(player, "EquippedAbility", abilities[1] or "")
+	end
+
+	-- An equipped kart that just became unowned would leave the player driving something they do not
 	-- have, so the equip falls back to the first kart still on the list.
 	local equipped = deps.DataService:Get(player, "EquippedKart")
 	if type(equipped) == "string" and not table.find(karts, equipped) and karts[1] then
@@ -500,8 +548,92 @@ local function cmdLock(deps: Deps, player: Player, args: { string })
 		tag(player), if all then "all" else "half", table.concat(karts, ", ")))
 end
 
+-- /unlock — the inverse of /lock: grant the whole catalogue and turn the dev top-ups back on. Written
+-- from the CONFIGS rather than by undoing whatever /lock trimmed, so it also picks up anything added
+-- since, and it is idempotent — running it twice grants the same set.
+local function cmdUnlock(deps: Deps, player: Player, _args: { string })
+	if not deps.DataService:GetProfile(player) then
+		warn(string.format("%s /unlock no profile loaded", tag(player)))
+		return
+	end
+	workspace:SetAttribute("KartDevMode", true)
+	workspace:SetAttribute("AbilityDevMode", true)
+
+	local function grant(key: string, ids: { string }): number
+		local have = deps.DataService:Get(player, key)
+		local list: { string } = {}
+		local seen: { [string]: boolean } = {}
+		if type(have) == "table" then
+			for _, id in have do
+				if not seen[id] then
+					seen[id] = true
+					table.insert(list, id)
+				end
+			end
+		end
+		for _, id in ids do
+			if not seen[id] then
+				seen[id] = true
+				table.insert(list, id)
+			end
+		end
+		deps.DataService:Set(player, key, list)
+		return #list
+	end
+
+	local kartIds: { string } = {}
+	local modelSkins: { string } = {}
+	for _, desc in KartConfigs.allDescriptors() do
+		table.insert(kartIds, desc.Id)
+		for _, skin in KartSkinConfig.skinsFor(desc.Id) do
+			table.insert(modelSkins, skin.Id)
+		end
+	end
+	local abilityIds = AbilityConfigs.playerIds()
+	local abilitySkins: { string } = {}
+	for _, id in abilityIds do
+		for _, skin in AbilitySkinConfig.skinsFor(id) do
+			-- AdminOnly skins stay out: they are the one thing ownership is supposed to gate by hand.
+			if not skin.AdminOnly then
+				table.insert(abilitySkins, skin.Id)
+			end
+		end
+	end
+	local paints: { string } = {}
+	for _, skin in KartShopConfig.Skins do
+		table.insert(paints, skin.Id)
+	end
+
+	print(string.format(
+		"%s /unlock — karts %d, abilities %d, paints %d, model skins %d, ability skins %d (dev top-ups back ON)",
+		tag(player),
+		grant("OwnedKarts", kartIds),
+		grant("OwnedAbilities", abilityIds),
+		grant("OwnedKartSkins", paints),
+		grant("OwnedKartModelSkins", modelSkins),
+		grant("OwnedAbilitySkins", abilitySkins)
+	))
+end
+
+-- /volts [amount] — top up the wallet for testing a purchase. Negative spends, so /volts -500 is how
+-- you get back to "can't afford" without buying anything. Defaults to 10000.
+local function cmdVolts(deps: Deps, player: Player, args: { string })
+	if not deps.DataService:GetProfile(player) then
+		warn(string.format("%s /volts no profile loaded", tag(player)))
+		return
+	end
+	local amount = tonumber(args[1]) or 10000
+	deps.DataService:Increment(player, "Coins", amount)
+	print(string.format("%s /volts %+d — balance now %s",
+		tag(player), amount, tostring(deps.DataService:Get(player, "Coins"))))
+end
+
 local handlers: { [string]: (deps: Deps, player: Player, args: { string }) -> () } = {
+	volts = cmdVolts,
+	coins = cmdVolts,
 	lock = cmdLock,
+	unlock = cmdUnlock,
+	grantall = cmdUnlock,
 	grantabilityskin = cmdGrantAbilitySkin,
 	mothership = cmdMothership,
 	task = cmdTask,

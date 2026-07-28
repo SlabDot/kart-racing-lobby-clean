@@ -27,6 +27,9 @@ local data: any
 local handlers: { [string]: (Player, any) -> () }
 local idByName: { [string]: number } = {}
 local nameById: { [number]: string } = {}
+-- The catalog page already carries each product's price, so the storefront never has to pay for a
+-- GetProductInfo per product -- which, across a whole priced roster, is dozens of web calls.
+local priceByName: { [string]: number } = {}
 local processing: { [number]: boolean } = {}
 local giftHook: ((any) -> (boolean, Player?, boolean?))? = nil
 
@@ -35,6 +38,7 @@ function Products.Init(dataService: any, productHandlers: { [string]: (Player, a
 	handlers = productHandlers
 	idByName = {}
 	nameById = {}
+	priceByName = {}
 	processing = {}
 	giftHook = nil
 
@@ -48,6 +52,7 @@ function Products.Init(dataService: any, productHandlers: { [string]: (Player, a
 		for _, product in pages:GetCurrentPage() do
 			idByName[product.Name] = product.ProductId
 			nameById[product.ProductId] = product.Name
+			priceByName[product.Name] = tonumber(product.PriceInRobux) or 0
 		end
 		if pages.IsFinished then break end
 		local advanced, err = pcall(function()
@@ -57,6 +62,7 @@ function Products.Init(dataService: any, productHandlers: { [string]: (Player, a
 			warn(`[Monetization] Could not fetch all developer product pages: {err}`)
 			idByName = {}
 			nameById = {}
+			priceByName = {}
 			return
 		end
 	end
@@ -68,6 +74,11 @@ end
 
 function Products.GetNameById(id: number): string?
 	return nameById[id]
+end
+
+-- nil = no such product on the dashboard, which is what "not for sale" means to the storefront.
+function Products.GetPriceByName(name: string): number?
+	return priceByName[name]
 end
 
 function Products.GetAllNames(): { string }

@@ -16,6 +16,7 @@ local AbilityShopConfig = require(Config.AbilityShopConfig)
 local KartShopConfig = require(Config.KartShopConfig)
 local KartSkinConfig = require(Config.KartSkinConfig)
 local DataController = require(Controllers.DataController)
+local Monetization = require(Controllers:WaitForChild("Monetization"):WaitForChild("MonetizationController"))
 local PlayerState = require(Controllers:WaitForChild("Shared"):WaitForChild("PlayerState"))
 local AbilityPreviews = require(Controllers:WaitForChild("Shared"):WaitForChild("AbilityPreviews"))
 local Cfg = require(script.Parent:WaitForChild("KartShowcaseConfig"))
@@ -81,7 +82,12 @@ function GarageActions.previewAbilityLocal(id: string, cinematic: boolean?)
 			if S.previewToken == token then
 				GarageHud.setCinematic(false)
 				-- put the resting gear back on, idle channel included
-				AbilityPreviews.showpiece(id, GarageFocus.kart(), { setIdle = GarageShowroom.setIdleOffset })
+				-- Same lock test as the panel's own paint: the piece comes back after a preview, and it
+				-- must come back in the state it left in rather than in full detail.
+				AbilityPreviews.showpiece(id, GarageFocus.kart(), {
+					setIdle = GarageShowroom.setIdleOffset,
+					locked = AbilitySkins.lockedLookFor(id, S.subMode == "abilitySkins"),
+				})
 			end
 		end)
 	end
@@ -100,6 +106,48 @@ function GarageActions.previewAbilitySkin()
 	-- every selection change rather than only on this button — which is what keeps the worn prop and
 	-- the played effect showing the same skin.
 	GarageActions.previewAbilityLocal(id, true)
+end
+
+-- Whether the payment result landing next is OURS. The shop panel and the ability stand prompt through
+-- the same signal, so without this the garage would congratulate you for a purchase made elsewhere.
+local robuxPending = false
+local robuxHooked = false
+
+-- The result arrives from the server, not from the prompt call: ShopPaymentFinished(false) covers a
+-- refusal (already owned, no such product, rate-limited) AND the player closing the dialog, true covers
+-- a completed receipt. Sounding "bought" at prompt time is what made a purchase that never happened —
+-- and, with no developer products on this place, could not happen — announce itself as a success.
+local function hookRobuxResult()
+	if robuxHooked then
+		return
+	end
+	robuxHooked = true
+	Monetization.OnPaymentFinished:Connect(function(success)
+		if not robuxPending then
+			return
+		end
+		robuxPending = false
+		if success then
+			GarageAudio.bought()
+		else
+			GarageAudio.denied()
+		end
+	end)
+end
+
+function GarageActions.buyWithRobux()
+	local target = S.robuxTarget
+	if not target then
+		return
+	end
+	hookRobuxResult()
+	robuxPending = true
+	-- A prompt that is never answered (dialog dismissed in a way the server never hears about) must not
+	-- leave the flag armed, or the next unrelated purchase plays the garage's cue.
+	task.delay(90, function()
+		robuxPending = false
+	end)
+	Monetization:PromptCatalog(target.kind, target.id)
 end
 
 -- Both remotes validate ownership and persist EquippedKart; they differ in where the live kart comes
@@ -127,25 +175,38 @@ function GarageActions.onAction()
 			if Data.coins() >= price then
 				Network:FireServer("AbilityBuyRequest", id)
 				GarageAudio.bought()
+			else
+				GarageRefresh.denyPurchase()
 			end
 		end
 		return
 	end
+	-- A skin needs the kart under it: the server refuses every skin buy and equip for a kart you do not
+	-- own ("need-kart"), so while the kart is unowned EVERY skin branch below stands down and the press
+	-- falls through to buying the kart itself. That is what the panel is offering in that state, and a
+	-- button has to do what it says.
+	local focusKart = S.currentKart()
+	local ownsFocusKart = focusKart ~= nil and Data.ownedKartSet()[focusKart.Id] == true
+
 	-- On the PAINT/SKINS sub-tabs, a focused locked skin owns the BUY button: spend currency to unlock
 	-- it (global unlock), mirroring the kart/ability buy. Equipping stays a separate tap on the tile.
-	if S.subMode == "paint" and S.selectedSkin ~= "Default" and not Data.ownsSkin(S.selectedSkin) then
+	if ownsFocusKart and S.subMode == "paint" and S.selectedSkin ~= "Default" and not Data.ownsSkin(S.selectedSkin) then
 		local s = KartShopConfig.skinById(S.selectedSkin)
 		if s and Data.coins() >= s.Price then
 			Network:FireServer("KartSkinBuyRequest", S.selectedSkin)
 			GarageAudio.bought()
+		else
+			GarageRefresh.denyPurchase()
 		end
 		return
-	elseif S.subMode == "skins" and S.selectedModelSkin ~= "Default" and not Data.ownsModelSkin(S.selectedModelSkin) then
+	elseif ownsFocusKart and S.subMode == "skins" and S.selectedModelSkin ~= "Default" and not Data.ownsModelSkin(S.selectedModelSkin) then
 		local d = S.currentKart()
 		local s = d and KartSkinConfig.skinById(d.Id, S.selectedModelSkin)
 		if s and Data.coins() >= s.Price then
 			Network:FireServer("KartModelSkinBuyRequest", d.Id, S.selectedModelSkin)
 			GarageAudio.bought()
+		else
+			GarageRefresh.denyPurchase()
 		end
 		return
 	end
@@ -166,10 +227,13 @@ function GarageActions.onAction()
 		Network:FireServer(remote, kartId, target)
 		GarageAudio.equipped(desc.Rarity)
 	end
-	if S.subMode == "paint" then
+	-- Guarded on the kart as well: without it, Wear on an unowned kart fired an equip the server drops
+	-- with "need-kart" and nothing said why. Unowned falls through to the kart buy below, which is what
+	-- the panel is showing.
+	if ownsFocusKart and S.subMode == "paint" then
 		toggleSkin("KartSkinEquipRequest", Data.equippedSkinOf(kartId), S.selectedSkin)
 		return
-	elseif S.subMode == "skins" then
+	elseif ownsFocusKart and S.subMode == "skins" then
 		toggleSkin("KartModelSkinEquipRequest", Data.equippedModelSkinOf(kartId), S.selectedModelSkin)
 		return
 	end
@@ -178,6 +242,8 @@ function GarageActions.onAction()
 		if Data.coins() >= (KartShopConfig.priceOf(kartId) or math.huge) then
 			Network:FireServer("KartBuyRequest", kartId)
 			GarageAudio.bought()
+		else
+			GarageRefresh.denyPurchase()
 		end
 	elseif DataController:Get("EquippedKart") ~= kartId then
 		Network:FireServer(equipRemote(), kartId)

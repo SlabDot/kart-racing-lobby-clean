@@ -132,6 +132,65 @@ local function makeTriplet(intro: AnimationTrack, loop: AnimationTrack, stop: An
 	return { enter = enter, exit = exit, active = function() return isActive end, dispose = dispose }
 end
 
+-- A clip that is pending moderation, or owned by an account other than the place's creator, still
+-- LoadAnimation()s and Play()s without erroring -- it just never gets a Length, so the driver sits in
+-- the default pose and nothing is logged. Studio hides this (the uploader can always load their own
+-- assets), so a published server is the only place it shows. Reported once per asset id per session,
+-- so respawns and kart switches can't spam.
+local clipReported: { [string]: boolean } = {}
+local function verifyClip(t: AnimationTrack, id: string, label: string)
+	if id == "" or clipReported[id] then
+		return
+	end
+	task.spawn(function()
+		local deadline = os.clock() + 5 -- generous: a cold asset fetch on a slow client is not a failure
+		while os.clock() < deadline do
+			if t.Length > 0 then
+				if not clipReported[id] then
+					clipReported[id] = true
+					print(`[DriverAnims] OK {label} {id} ({string.format("%.2f", t.Length)}s)`)
+				end
+				return
+			end
+			task.wait(0.25)
+		end
+		if not clipReported[id] then
+			clipReported[id] = true
+			warn(`[DriverAnims] UNPLAYABLE {label} {id} — loaded but still has no length after 5s; the asset is pending moderation or is not owned by this place's creator`)
+		end
+	end)
+end
+
+-- Second-stage probe, for when verifyClip says the asset is fine but nothing visibly moves: whether the
+-- playhead ADVANCES, whether the Animator is posing joints at all, and the rig facts that stop it.
+-- `posedJoints` counts 1 for the root pin below, so >1 means the clip IS driving the body. Once per
+-- session.
+local motionChecked = false
+local function motionCheck(model: Model?, t: AnimationTrack, label: string)
+	if motionChecked or not model then
+		return
+	end
+	motionChecked = true
+	task.spawn(function()
+		task.wait(1)
+		local hum = model:FindFirstChildOfClass("Humanoid")
+		local animator = hum and hum:FindFirstChildOfClass("Animator")
+		local before = t.TimePosition
+		task.wait(0.5)
+		local posed = 0
+		for _, d in model:GetDescendants() do
+			if d:IsA("Motor6D") and d.Transform ~= CFrame.identity then
+				posed += 1
+			end
+		end
+		print(string.format(
+			"[DriverAnims] motion %s | playing=%s advancing=%s (%.2f->%.2f len=%.2f) weight=%.2f speed=%.2f | tracks=%d posedJoints=%d | rig=%s",
+			label, tostring(t.IsPlaying), tostring(t.TimePosition > before), before, t.TimePosition, t.Length,
+			t.WeightCurrent, t.Speed,
+			animator and #animator:GetPlayingAnimationTracks() or -1, posed, model:GetFullName()))
+	end)
+end
+
 local function resolvePackFolder(kartModel: Model, kartId: string): Folder?
 	local root = ReplicatedStorage:FindFirstChild("DriverAnimations")
 	if not root then return nil end
@@ -199,6 +258,7 @@ function DriverAnimator.attach(
 				return nil
 			end
 			local t = animator:LoadAnimation(anim)
+			verifyClip(t, anim.AnimationId, `{pack.Name}.{name}`)
 			table.insert(ownedTracks, t)
 			return t
 		end
@@ -216,7 +276,11 @@ function DriverAnimator.attach(
 		if tb and bk and bs then brake = makeTriplet(tb, bk, bs, Enum.AnimationPriority.Action) end
 
 		-- Base layer always playing; blended by speed each frame.
-		if idle then idle:Play(0); idle:AdjustWeight(1, 0) end
+		if idle then
+			idle:Play(0)
+			idle:AdjustWeight(1, 0)
+			motionCheck(animator:FindFirstAncestorOfClass("Model"), idle, `{pack.Name}.Idle`)
+		end
 		if moving then moving:Play(0); moving:AdjustWeight(0.001, 0) end
 
 		-- Ability arm overlays for this kart's grip style. Loaded from raw ids (not the
@@ -229,6 +293,7 @@ function DriverAnimator.attach(
 				local anim = Instance.new("Animation")
 				anim.AnimationId = id
 				local t = animator:LoadAnimation(anim)
+				verifyClip(t, id, `{kartId}.{action}`)
 				t.Priority = OVERLAY_PRIORITY
 				t.Looped = false
 				overlays[action] = t

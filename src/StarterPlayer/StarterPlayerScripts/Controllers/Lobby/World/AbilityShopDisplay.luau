@@ -5,7 +5,10 @@
 
 	  * The panels (AbilityPanelDisplay): the ability the server put on them -- a fixed podium
 	    headliner (Top = 1/2/3) or a rotating offer -- as AbilityId / Rarity / Stock / PriceRobux
-	    attributes. This just repaints when they change.
+	    attributes. This repaints when they change, and the panel is the buy button: pressing one
+	    prompts its Robux product. The price shown is the storefront's (what will actually be
+	    charged) rather than the attribute's, and a panel with no product behind it -- or holding an
+	    ability you already own -- doesn't take presses.
 	  * The counter bar (AbilityShowcaseQRT): the LOCAL player's own equipped loadout, one cell per
 	    slot, each showing the key that fires it. Client-side because it is per-player.
 
@@ -17,7 +20,6 @@
 
 local Workspace = game:GetService("Workspace")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
-local RunService = game:GetService("RunService")
 
 local Controllers = script:FindFirstAncestor("Controllers")
 local AbilityConfigs = require(ReplicatedStorage.Scripts.Abilities)
@@ -25,6 +27,8 @@ local AbilityStandConfig = require(ReplicatedStorage.Config.AbilityStandConfig)
 local AbilityShopConfig = require(ReplicatedStorage.Config.AbilityShopConfig)
 local RarityConfig = require(ReplicatedStorage.Config.RarityConfig)
 local DataController = require(Controllers.DataController)
+local Monetization = require(Controllers:WaitForChild("Monetization"):WaitForChild("MonetizationController"))
+local GarageData = require(Controllers:WaitForChild("Lobby"):WaitForChild("Garage"):WaitForChild("GarageData"))
 local Keybinds = require(Controllers:WaitForChild("Shared"):WaitForChild("Keybinds"))
 
 local PANEL_NAME = "AbilityPanelDisplay"
@@ -40,34 +44,13 @@ type Slots = {
 	stock: TextLabel?,
 	robux: ImageLabel?,
 	shine: ImageLabel?,
+	buy: TextButton?, -- a transparent hit area over the whole panel, added below
 }
-
--- The Shine overlay wears the ability's rarity colour. Mythic is a rainbow tier, so those are driven
--- from one shared Heartbeat rather than a connection per panel.
-local rainbowShines: { [ImageLabel]: true } = {}
-local rainbowConn: RBXScriptConnection? = nil
 
 local function tintShine(shine: ImageLabel?, rarity: string?)
 	if not shine then
 		return
 	end
-	if rarity and RarityConfig.isRainbow(rarity) then
-		rainbowShines[shine] = true
-		if not rainbowConn then
-			rainbowConn = RunService.Heartbeat:Connect(function()
-				local color = RarityConfig.rainbowColor(os.clock())
-				for label in rainbowShines do
-					if label.Parent then
-						label.ImageColor3 = color
-					else
-						rainbowShines[label] = nil -- panel went away with the lobby
-					end
-				end
-			end)
-		end
-		return
-	end
-	rainbowShines[shine] = nil
 	shine.ImageColor3 = RarityConfig.color(rarity)
 end
 
@@ -85,6 +68,20 @@ local function slotsOf(panel: BasePart): Slots?
 	local amount = if price and price:IsA("TextLabel")
 		then price
 		else price and price:FindFirstChild("Amount")
+	-- The whole panel is the button; the authored design has no press target of its own, and a
+	-- transparent overlay keeps the art untouched. Above everything so a label can't eat the press.
+	local buy = holder:FindFirstChild("BuyHit") :: TextButton?
+	if not buy then
+		local hit = Instance.new("TextButton")
+		hit.Name = "BuyHit"
+		hit.Size = UDim2.fromScale(1, 1)
+		hit.BackgroundTransparency = 1
+		hit.Text = ""
+		hit.ZIndex = 50
+		hit.Visible = false
+		hit.Parent = holder
+		buy = hit
+	end
 	return {
 		title = holder:FindFirstChild("Title") :: TextLabel?,
 		icon = holder:FindFirstChild("Icon") :: ImageLabel?,
@@ -92,6 +89,7 @@ local function slotsOf(panel: BasePart): Slots?
 		stock = holder:FindFirstChild("Stock") :: TextLabel?,
 		robux = price and price:FindFirstChild("RobuxIcon") :: ImageLabel?,
 		shine = holder:FindFirstChild("Shine") :: ImageLabel?,
+		buy = buy,
 	}
 end
 
@@ -108,9 +106,17 @@ local function paint(panel: BasePart, slots: Slots)
 		-- Blank rather than stale: an ability with no art should not wear the last one's.
 		slots.icon.Image = (ability and (ability :: any).Image) or ""
 	end
+	-- The storefront's price is what the prompt will actually charge; the attribute is the config's
+	-- guess and only stands in until the storefront lands (or where no product exists at all).
+	local live = Monetization.robuxFor("Abilities", abilityId)
 	if slots.amount then
-		local price = panel:GetAttribute("PriceRobux")
+		local price = live or panel:GetAttribute("PriceRobux")
 		slots.amount.Text = if typeof(price) == "number" then tostring(price) else ""
+	end
+	if slots.buy then
+		local sellable = live ~= nil and not GarageData.owns("Abilities", abilityId)
+		slots.buy.Visible = sellable
+		slots.buy.Active = sellable
 	end
 	local rarity = panel:GetAttribute("Rarity")
 	tintShine(slots.shine, if typeof(rarity) == "string" then rarity else nil)
@@ -140,6 +146,21 @@ local function bind(panel: BasePart)
 	for _, attr in { "AbilityId", "PriceRobux", "Rarity", "Stock" } do
 		panel:GetAttributeChangedSignal(attr):Connect(repaint)
 	end
+	if slots.buy then
+		slots.buy.Activated:Connect(function()
+			local abilityId = panel:GetAttribute("AbilityId")
+			if typeof(abilityId) == "string" then
+				Monetization:PromptCatalog("Abilities", abilityId)
+			end
+		end)
+	end
+	-- Both change what the panel offers: the storefront decides whether it can be sold at all, and
+	-- buying one is what takes it off sale.
+	Monetization.onStorefront(repaint)
+	DataController:OnReady(function()
+		repaint()
+		DataController:OnChange("OwnedAbilities", repaint)
+	end)
 	repaint()
 end
 

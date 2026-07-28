@@ -129,15 +129,17 @@ end
 local function newBall(skinId: string?): Instance?
 	local sphere = Assets.get(ABILITY_ID, BALL_PATH, skinId)
 	if not sphere then return nil end
+	-- ScaleTo already carries the emitters (Size and Speed) with the mesh, so VfxScale is the
+	-- single-part path only -- applying both shrinks a Model skin's particles off its own art.
 	if sphere:IsA("Model") then
 		sphere:ScaleTo(sphere:GetScale() * CONFIG.BallScale)
 	elseif sphere:IsA("BasePart") then
 		sphere.Size *= CONFIG.BallScale
+		scaleParticleSizes(sphere, CONFIG.VfxScale)
 	else
 		sphere:Destroy()
 		return nil
 	end
-	scaleParticleSizes(sphere, CONFIG.VfxScale)
 	for _, p in ballParts(sphere) do
 		p.CanCollide = false
 		p.CanQuery = false

@@ -4,7 +4,8 @@
 	Sits the local player's avatar in the focused showroom kart, playing that kart's Idle clip.
 	Mirrors DriverAnimator's pack resolution (`DriverAnims` attribute, else kart id, else default)
 	AND its seating chain (DriverMount's mount offset + the root-motion lock), so the podium shows the
-	pose you actually race in. ONE rig is built and reused across switches.
+	pose you actually race in. ONE rig is built and reused across switches — a clone of the player's
+	live character, because the avatar-builder APIs return a jointless body (see buildRig).
 ]]
 
 local Players = game:GetService("Players")
@@ -12,8 +13,43 @@ local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local Workspace = game:GetService("Workspace")
 
 local DriverSeat = require(ReplicatedStorage.Scripts.Kart.Util.DriverSeat)
+local Data = require(script.Parent:WaitForChild("GarageData"))
 
 local GarageDriver = {}
+
+-- A locked kart is a flat black silhouette (GarageShowroom.applyShadow), and the driver sitting in it
+-- was staying in full colour — a bright avatar perched on a blacked-out kart. Done with an occluded
+-- Highlight rather than by recolouring parts: the rig is REUSED across karts, so a mutation would have
+-- to be undone perfectly on the next owned kart, and a shirt or accessory missed once stays black.
+-- Matches the kart's locked treatment (GarageShowroom): solid black fill, no rim.
+local LOCKED_TINT = Color3.fromRGB(0, 0, 0)
+
+-- Whether the CURRENT kart is locked, kept separately from the Highlight's Enabled. The showroom
+-- switches every silhouette off for an ability preview and back on afterwards, and the driver has to
+-- ride that same switch — otherwise the kart and the body disagree about being blacked out.
+local lockedNow = false
+
+local function setLockedLook(model: Model, locked: boolean)
+	local hl = model:FindFirstChild("GarageLockedTint") :: Highlight?
+	if not locked then
+		if hl then
+			hl.Enabled = false
+		end
+		return
+	end
+	if not hl then
+		hl = Instance.new("Highlight")
+		hl.Name = "GarageLockedTint"
+		hl.DepthMode = Enum.HighlightDepthMode.Occluded
+		hl.FillColor = LOCKED_TINT
+		hl.FillTransparency = 0
+		hl.OutlineColor = LOCKED_TINT
+		hl.OutlineTransparency = 1
+		hl.Adornee = model
+		hl.Parent = model
+	end
+	hl.Enabled = true
+end
 
 local DEFAULT_PACK = "Kart4" -- same fallback DriverAnimator uses
 
@@ -111,6 +147,101 @@ end
 -- unanchored or their Motor6Ds can't pose them and the Idle clip does nothing. (A weld to the seat
 -- would also carry the rig, but only via the physics solver — a frame behind the turntable's PivotTo,
 -- which reads as the driver sliding around in the seat while the kart spins.)
+local function jointCount(model: Model): number
+	local n = 0
+	for _, d in model:GetDescendants() do
+		if d:IsA("Motor6D") then
+			n += 1
+		end
+	end
+	return n
+end
+
+-- The mannequin is a CLONE of the player's live character, NOT CreateHumanoidModelFromUserId. That API
+-- (and CreateHumanoidModelFromDescription) hands back the 16 body parts and their 30 RigAttachments but
+-- no Motor6Ds at all, and BuildRigFromAttachments does not fill them in -- so the idle track loaded,
+-- played and advanced while posing nothing, which is exactly what the podium showed. The same clip
+-- drives the real character in training/game, so the live character is the one rig known to be jointed.
+-- Falls back to the old API if there is no character yet; the joint count is logged either way, because
+-- a jointless rig is silent by nature.
+local function buildRig(): Model?
+	local player = Players.LocalPlayer
+	local char = player.Character
+	if char and char:FindFirstChildOfClass("Humanoid") then
+		char.Archivable = true
+		local ok, clone = pcall(function()
+			return char:Clone()
+		end)
+		if ok and clone then
+			print(`[GarageDriver] rig from live character clone ({jointCount(char)} joints on the source)`)
+			for _, d in clone:GetDescendants() do
+				if d:IsA("LuaSourceContainer") then
+					d:Destroy() -- Animate would put the default idle up against the kart one
+				end
+			end
+			return clone
+		end
+		warn(`[GarageDriver] character clone failed ({tostring(clone)}); falling back to the avatar API`)
+	else
+		warn(`[GarageDriver] no live character (char={char ~= nil}); falling back to the avatar API, which ships no skeleton`)
+	end
+	local ok, model = pcall(function()
+		return Players:CreateHumanoidModelFromUserId(player.UserId)
+	end)
+	if not ok or not model then
+		warn(`[GarageDriver] CreateHumanoidModelFromUserId failed: {tostring(model)}`)
+		return nil
+	end
+	return model
+end
+
+-- The standard R15 skeleton: {joint, parent part, child part}. The joint's name is also the name of the
+-- RigAttachment that both parts carry, which is what makes the pose recoverable.
+local R15_JOINTS = {
+	{ "Root", "HumanoidRootPart", "LowerTorso" },
+	{ "Waist", "LowerTorso", "UpperTorso" },
+	{ "Neck", "UpperTorso", "Head" },
+	{ "LeftShoulder", "UpperTorso", "LeftUpperArm" },
+	{ "LeftElbow", "LeftUpperArm", "LeftLowerArm" },
+	{ "LeftWrist", "LeftLowerArm", "LeftHand" },
+	{ "RightShoulder", "UpperTorso", "RightUpperArm" },
+	{ "RightElbow", "RightUpperArm", "RightLowerArm" },
+	{ "RightWrist", "RightLowerArm", "RightHand" },
+	{ "LeftHip", "LowerTorso", "LeftUpperLeg" },
+	{ "LeftKnee", "LeftUpperLeg", "LeftLowerLeg" },
+	{ "LeftAnkle", "LeftLowerLeg", "LeftFoot" },
+	{ "RightHip", "LowerTorso", "RightUpperLeg" },
+	{ "RightKnee", "RightUpperLeg", "RightLowerLeg" },
+	{ "RightAnkle", "RightLowerLeg", "RightFoot" },
+}
+
+-- Last resort when the avatar API hands back a body with no skeleton: the parts DO ship their 30
+-- RigAttachments, which is every number a Motor6D needs, so the joints can be rebuilt from them.
+-- Humanoid:BuildRigFromAttachments() is meant to do exactly this and returns without doing it here.
+local function buildJoints(model: Model): number
+	local made = 0
+	for _, j in R15_JOINTS do
+		local name, parentName, childName = j[1], j[2], j[3]
+		local parent = model:FindFirstChild(parentName)
+		local child = model:FindFirstChild(childName)
+		if parent and child and parent:IsA("BasePart") and child:IsA("BasePart") and not child:FindFirstChild(name) then
+			local a0 = parent:FindFirstChild(name .. "RigAttachment")
+			local a1 = child:FindFirstChild(name .. "RigAttachment")
+			if a0 and a1 and a0:IsA("Attachment") and a1:IsA("Attachment") then
+				local m = Instance.new("Motor6D")
+				m.Name = name
+				m.Part0 = parent
+				m.Part1 = child
+				m.C0 = (a0 :: Attachment).CFrame
+				m.C1 = (a1 :: Attachment).CFrame
+				m.Parent = child
+				made += 1
+			end
+		end
+	end
+	return made
+end
+
 local function makeInert(model: Model)
 	local hrp = model:FindFirstChild("HumanoidRootPart")
 	for _, d in model:GetDescendants() do
@@ -131,6 +262,87 @@ local function makeInert(model: Model)
 		end)
 		hum.PlatformStand = true
 	end
+
+	local joints = jointCount(model)
+	if joints == 0 and hum then
+		pcall(function()
+			hum:BuildRigFromAttachments()
+		end)
+		joints = jointCount(model)
+		if joints == 0 then
+			joints = buildJoints(model)
+			print(`[GarageDriver] rig had no skeleton; rebuilt {joints} joints from its RigAttachments`)
+		end
+	end
+	if joints == 0 then
+		warn("[GarageDriver] rig has NO Motor6D joints — the idle will play and advance but pose nothing")
+	else
+		print(`[GarageDriver] rig ready: {joints} joints`)
+	end
+end
+
+-- Every reason the podium driver can end up posed but motionless, said out loud — these all used to be
+-- silent returns, which is indistinguishable in a published game from an animation that is pending
+-- moderation (that one loads and plays fine, it just never gets a Length). Reported once per asset id.
+local clipReported: { [string]: boolean } = {}
+local function verifyClip(t: AnimationTrack, id: string, label: string)
+	if id == "" or clipReported[id] then
+		return
+	end
+	task.spawn(function()
+		local deadline = os.clock() + 5 -- generous: a cold asset fetch on a slow client is not a failure
+		while os.clock() < deadline do
+			if t.Length > 0 then
+				if not clipReported[id] then
+					clipReported[id] = true
+					print(`[GarageDriver] OK {label} {id} ({string.format("%.2f", t.Length)}s)`)
+				end
+				return
+			end
+			task.wait(0.25)
+		end
+		if not clipReported[id] then
+			clipReported[id] = true
+			warn(`[GarageDriver] UNPLAYABLE {label} {id} — loaded but still has no length after 5s; the asset is pending moderation or is not owned by this place's creator`)
+		end
+	end)
+end
+
+-- Second-stage probe, for when verifyClip says the asset is fine but nothing visibly moves. Splits the
+-- remaining causes apart in a published server: whether the playhead ADVANCES (a stalled track reads as
+-- a dead asset but isn't), whether the Animator is actually posing joints, and the rig facts that stop
+-- it from doing so. `posedJoints` counts 1 for step()'s own root pin, so >1 means the clip is driving
+-- the body and the fault is downstream (visibility/scale/camera). Once per session: a diagnostic, not a
+-- monitor.
+local motionChecked = false
+local function motionCheck(model: Model, t: AnimationTrack, label: string)
+	if motionChecked then
+		return
+	end
+	motionChecked = true
+	task.spawn(function()
+		task.wait(1)
+		local hum = model:FindFirstChildOfClass("Humanoid")
+		local animator = hum and hum:FindFirstChildOfClass("Animator")
+		local before = t.TimePosition
+		task.wait(0.5)
+		local posed = 0
+		for _, d in model:GetDescendants() do
+			if d:IsA("Motor6D") and d.Transform ~= CFrame.identity then
+				posed += 1
+			end
+		end
+		local _, evalSM = pcall(function()
+			return hum and hum.EvaluateStateMachine
+		end)
+		print(string.format(
+			"[GarageDriver] motion %s | playing=%s advancing=%s (%.2f->%.2f len=%.2f) weight=%.2f speed=%.2f | tracks=%d posedJoints=%d | inWorkspace=%s scale=%.2f evalSM=%s platformStand=%s parent=%s",
+			label, tostring(t.IsPlaying), tostring(t.TimePosition > before), before, t.TimePosition, t.Length,
+			t.WeightCurrent, t.Speed,
+			animator and #animator:GetPlayingAnimationTracks() or -1, posed,
+			tostring(model:IsDescendantOf(workspace)), model:GetScale(), tostring(evalSM),
+			tostring(hum and hum.PlatformStand), tostring(model.Parent and model.Parent:GetFullName())))
+	end)
 end
 
 local function playIdle(kart: Model, kartId: string)
@@ -143,25 +355,38 @@ local function playIdle(kart: Model, kartId: string)
 		return
 	end
 	local pack = packFor(kart, kartId)
-	local clip = pack and pack:FindFirstChild("Idle")
+	if not pack then
+		warn(`[GarageDriver] no anim pack for {kartId}: ReplicatedStorage.DriverAnimations is missing, or has neither {kartId} nor {DEFAULT_PACK}`)
+		return
+	end
+	local clip = pack:FindFirstChild("Idle")
 	if not (clip and clip:IsA("Animation")) then
+		warn(`[GarageDriver] pack '{pack.Name}' has no Idle Animation`)
+		return
+	end
+	if (clip :: Animation).AnimationId == "" then
+		warn(`[GarageDriver] pack '{pack.Name}' Idle has an empty AnimationId`)
 		return
 	end
 	local hum = model:FindFirstChildOfClass("Humanoid")
 	local animator = hum and hum:FindFirstChildOfClass("Animator")
 	if not animator then
+		warn("[GarageDriver] driver rig has no Animator; idle skipped")
 		return
 	end
 	local ok, t = pcall(function()
 		return animator:LoadAnimation(clip)
 	end)
 	if not ok or not t then
+		warn(`[GarageDriver] LoadAnimation failed for {pack.Name}.Idle: {tostring(t)}`)
 		return
 	end
+	verifyClip(t, (clip :: Animation).AnimationId, `{pack.Name}.Idle`)
 	-- Idle priority beats the Humanoid's Core sit pose, same as DriverAnimator relies on.
 	t.Priority = Enum.AnimationPriority.Idle
 	t.Looped = true
 	t:Play(0.1)
+	motionCheck(model, t, `{pack.Name}.Idle`)
 	if resumeAt > 0 then
 		-- Only lands once the clip's length is known; TimePosition on a track that hasn't loaded yet is
 		-- discarded, which is why this waits for Length rather than writing it straight after Play.
@@ -183,6 +408,7 @@ local function seat(kart: Model, kartId: string)
 	local sp = seatMarker(kart)
 	local pose = DriverSeat.poseOf(sp)
 	if not (model and hrp and sp and pose) then
+		warn(`[GarageDriver] cannot seat in {kart.Name} ({kartId}): rig={model ~= nil} hrp={hrp ~= nil} seatMarker={sp ~= nil} pose={pose ~= nil}`)
 		return
 	end
 	-- Parent ALONGSIDE the kart, not inside it: a skin swap does pad.kart:Destroy(), which would take
@@ -197,7 +423,18 @@ local function seat(kart: Model, kartId: string)
 	-- Face the same way as the seat; the Idle clip carries the rest of the pose.
 	seatRef = sp
 	hrp.CFrame = pose * CFrame.new(mountOffset() * model:GetScale())
+	lockedNow = Data.ownedKartSet()[kartId] ~= true
+	setLockedLook(model, lockedNow)
 	playIdle(kart, kartId)
+end
+
+-- Follow the karts' silhouette switch, so the body is never blacked out on its own (or left in colour
+-- on a blacked-out kart). Only ever turns ON for a kart that is actually locked.
+function GarageDriver.setLockedEnabled(on: boolean)
+	local hl = rig and rig:FindFirstChild("GarageLockedTint") :: Highlight?
+	if hl then
+		hl.Enabled = on and lockedNow
+	end
 end
 
 -- Park the driver without destroying it: the kart it sits in is about to be destroyed (skin swap,
@@ -258,12 +495,9 @@ function GarageDriver.show(kart: Model?, kartId: string?)
 	end
 	building = true
 	task.spawn(function()
-		local player = Players.LocalPlayer
-		local ok, model = pcall(function()
-			return Players:CreateHumanoidModelFromUserId(player.UserId)
-		end)
+		local model = buildRig()
 		building = false
-		if not ok or not model then
+		if not model then
 			return
 		end
 		-- Seat into whatever is CURRENT, not the kart this build started for — the focus may have moved

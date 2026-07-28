@@ -20,15 +20,14 @@ local Network = require(Shared.Network)
 local RateLimit = require(Shared.RateLimit)
 local ItemConfig = require(Config.ItemConfig)
 local CrateConfig = require(Config.CrateConfig)
-local ItemShopConfig = require(Config.ItemShopConfig)
-local KartShopConfig = require(Config.KartShopConfig)
 local AnalyticsConfig = require(Config.AnalyticsConfig)
 
-local ServerScriptService = game:GetService("ServerScriptService")
 local Import = require(script:FindFirstAncestor("Services").Import)
 local DataService = Import("DataService")
-local KartShopService = Import("KartShopService")
 local Analytics = Import("Analytics")
+-- Sibling of the monetization modules rather than a service: a crate drop and a product purchase
+-- hand over the same shape, so they run through the same executor.
+local Grants = require(script.Parent.MonetizationService.Grants)
 
 local InventoryService = {}
 
@@ -121,9 +120,11 @@ function InventoryService:UseItem(player: Player, itemId: string): boolean
 	return true
 end
 
--- Consume one crate, roll a single weighted drop, grant it. A drop is either an inventory item
--- (itemId) or a kart skin (skin). Returns (ok, reason, extra) where extra describes the reward
--- for the client reveal: { itemId, qty } or { skin }.
+-- Consume one crate, roll one weighted drop, hand it over. The drop is a GRANT, so a crate can pay
+-- out anything a shop product can and this needs no per-reward branch.
+--
+-- Returns (ok, reason, extra) where extra is what the client reveal draws: the rewards as
+-- { kind, id, qty } pairs (kind "Volts" / "Items" / a CatalogKinds kind), plus any duplicate refund.
 function InventoryService:OpenCrate(player: Player, crateId: string): (boolean, string?, { [string]: any }?)
 	local drops = CrateConfig.dropsFor(crateId)
 	if not drops or #drops == 0 then
@@ -133,41 +134,40 @@ function InventoryService:OpenCrate(player: Player, crateId: string): (boolean, 
 		return false, "none-owned"
 	end
 	Analytics.funnel(player, "Crate", "OpenPressed", { crateId = crateId })
-	local total = 0
-	for _, d in drops do
-		total += d.weight
+
+	local drop = CrateConfig.roll(drops)
+	if not drop then
+		-- The crate is misconfigured (every weight <= 0). Give the crate back rather than eat it.
+		self:AddItem(player, crateId, 1, AnalyticsConfig.RewardSource.Crate)
+		warn(`[Inventory] {crateId} has no rollable drops`)
+		return false, "not-a-crate"
 	end
-	local roll = math.random() * total
-	local chosen = drops[#drops]
-	for _, d in drops do
-		roll -= d.weight
-		if roll <= 0 then
-			chosen = d
-			break
-		end
-	end
-	if chosen.skin then
-		local granted = KartShopService.GrantSkin(player, chosen.skin, AnalyticsConfig.RewardSource.Crate)
-		Analytics.funnel(player, "Crate", "RewardShown", { crateId = crateId, rarity = "skin" })
-		if granted then
-			return true, nil, { skin = chosen.skin }
-		end
-		local skin = KartShopConfig.skinById(chosen.skin)
-		local refund = payRefund(player, math.floor((skin and skin.Price or 0) * CrateConfig.DuplicateRefund), chosen.skin)
-		return true, nil, { skin = chosen.skin, duplicate = true, refund = refund }
-	end
-	local qty = math.random(chosen.min or 1, chosen.max or 1)
-	local added = self:AddItem(player, chosen.itemId, qty, AnalyticsConfig.RewardSource.Crate)
-	Analytics.funnel(player, "Crate", "RewardShown", { crateId = crateId, rarity = chosen.itemId })
-	-- At the stack cap the surplus would vanish, so it is paid out at the same rate selling it would
-	-- have returned.
-	local lost = qty - added
+
+	local report = Grants.apply(player, drop, crateId, AnalyticsConfig.Transaction.CratePayout)
+
+	-- Anything the grant couldn't land -- a skin already owned, an item at its stack cap -- is paid
+	-- back, or the roll is simply lost and the reveal celebrates nothing.
 	local refund = 0
-	if lost > 0 then
-		local item = ItemConfig.get(chosen.itemId)
-		refund = payRefund(player, math.floor((item and item.value or 0) * ItemShopConfig.SellRate) * lost, chosen.itemId)
+	for _, missed in report.missed do
+		refund += math.floor(Grants.voltsValueOf(missed) * CrateConfig.DuplicateRefund)
 	end
-	return true, nil, { itemId = chosen.itemId, qty = added, duplicate = added == 0, refund = refund }
+	refund = payRefund(player, refund, crateId)
+
+	local rewards = {}
+	if report.volts > 0 then
+		table.insert(rewards, { kind = "Volts", id = "Volts", qty = report.volts })
+	end
+	for _, entry in report.given do
+		table.insert(rewards, entry)
+	end
+	-- A missed reward is still what the crate rolled, so the card names it and says it was a
+	-- duplicate rather than showing an empty box.
+	for _, entry in report.missed do
+		table.insert(rewards, { kind = entry.kind, id = entry.id, qty = entry.qty, duplicate = true })
+	end
+
+	Analytics.funnel(player, "Crate", "RewardShown", { crateId = crateId, rarity = rewards[1] and rewards[1].id })
+	return true, nil, { crateId = crateId, rewards = rewards, refund = refund }
 end
 
 function InventoryService:Init()

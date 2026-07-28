@@ -74,9 +74,9 @@ UI.Huds = {
 -- Listing a ScreenGui here means "the units to reason about are my children, not me": an exclusive
 -- context hides those Frames individually rather than blanking the whole container (Scoreboard has to
 -- survive `spectate` while the rest of the match HUD hides).
--- StarterGui is six ScreenGuis now, by z-band: LobbyUI(12) MatchUI(30) SharedUI(35) ModalUI(41)
--- DebugUI(100), plus KartsGarage (the garage — it stays standalone because it's visible DURING its own
--- `showcase` context, while everything "lobby" hides).
+-- StarterGui is seven ScreenGuis now, by z-band: LobbyUI(12) MatchUI(30) SharedUI(35) ModalUI(41)
+-- WinPanel(60) DebugUI(100), plus KartsGarage (the garage — it stays standalone because it's visible
+-- DURING its own `showcase` context, while everything "lobby" hides).
 -- These MUST be listed or an exclusive context blanks the whole container: `spectate` whitelists
 -- Scoreboard/SpectateUI, which are Frames inside MatchUI.
 UI.Containers = {
@@ -84,6 +84,7 @@ UI.Containers = {
 	MatchUI = true,
 	SharedUI = true,
 	ModalUI = true,
+	WinPanel = true,
 	DebugUI = true,
 }
 
@@ -99,10 +100,11 @@ local EXCLUSIVE = {
 	-- Training ability picker: a clean modal — hide all other UI (kart HUD, training chrome, mobile
 	-- controls) behind the selector + its backdrop until it's closed. MatchBackdrop is the scrim.
 	abilityPick = { SelectorUI = true, MatchBackdrop = true },
-	-- Race over (PostRace): blank the whole screen down to the end screen — the victory banner cinematic,
-	-- the WinStats card, and the PostMatchBar (rematch + leave). Everything else (kart HUD, mobile
-	-- controls, chrome) hides until the player rematches or leaves. Set by RematchBarController.
-	results = { WinnerShowcase = true, WinStats = true, PostMatchBar = true },
+	-- Race over (PostRace): blank the whole screen down to the end screen — the three sections of the
+	-- authored WinPanel (Banner cinematic, Panels stat cards, Actions rematch/leave + player card).
+	-- Everything else (kart HUD, mobile controls, chrome) hides until the player rematches or leaves.
+	-- Set by RematchBarController.
+	results = { Banner = true, Panels = true, Actions = true },
 	-- The garage is reachable from training (M), where the player keeps their kart — so unlike the
 	-- lobby, the driving HUD (ability bar, touch controls, training hint) is live and would sit on top
 	-- of the showroom. Blank to the garage itself; ScreenFade covers the open/close either way.

@@ -4,7 +4,7 @@
 	Drives the authored StarterGui.Tasks QUESTS panel: a detailed pop-up over the always-on
 	LobbyHUD task strip. Fills Quest1..N (name / progress-bar fill / reward) from the replicated
 	Quests profile + QuestConfig. Registered with MenuManager as "Quests" in the "panel" group, so it
-	opens/closes through there (hotbar button, Escape, or any sibling panel opening). Quests auto-claim
+	opens/closes through there (hotbar button, the X close key, or any sibling panel opening). Quests auto-claim
 	server-side (QuestService), so there is no claim action — the QuestsList "Button" is hidden. A
 	missing authored node disables the panel gracefully.
 ]]
@@ -230,7 +230,7 @@ function TasksPanelController:Init()
 		claimBtn.Visible = false
 	end
 
-	-- "panel" group: opening any other panel closes this one (and Escape closes it).
+	-- "panel" group: opening any other panel closes this one (and X closes it).
 	MenuManager.register("Quests", {
 		group = "panel",
 		modal = true,

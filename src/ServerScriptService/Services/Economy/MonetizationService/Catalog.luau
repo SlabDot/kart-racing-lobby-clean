@@ -1,0 +1,172 @@
+--!strict
+
+--@title: Catalog
+--[[@description:
+	The server's half of a purchasable kind: how to hand one over, and who already has it. What a kind
+	IS -- its ids, its product name, its owned-items field -- comes from Config/CatalogKinds, so this
+	file only holds what needs a service.
+
+	Sellable means PRICED: an id worth 0 Volts is not for sale, whatever currency is offered, which is
+	what keeps crate-only skins out of the shop instead of listing them at the conversion floor.
+
+	Wired up by MonetizationService; do not require directly.
+]]
+
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+
+local Config = ReplicatedStorage.Config
+local PriceConfig = require(Config.PriceConfig)
+local CatalogKinds = require(Config.CatalogKinds)
+local KartSkinConfig = require(Config.KartSkinConfig)
+local AbilitySkinConfig = require(Config.AbilitySkinConfig)
+local AnalyticsConfig = require(Config.AnalyticsConfig)
+local Import = require(script:FindFirstAncestor("Services").Import)
+
+local Catalog = {}
+
+Catalog.ORDER = CatalogKinds.List
+
+export type Verbs = {
+	owns: (Player, string) -> boolean,
+	grant: (Player, string, string?) -> boolean,
+	-- Optional gate for the PROMPT only: a model skin is useless without its kart. Receipts never
+	-- consult it -- by then the money is spent, and refusing the grant would be theft.
+	requires: ((Player, string) -> (boolean, string?))?,
+}
+
+-- Services load after this module, so every one of them is reached lazily. Import caches, so the
+-- indirection costs a table lookup after the first call.
+Catalog.Kinds = {
+	Karts = {
+		owns = function(player, id)
+			return Import("KartShopService").ownsKart(player, id)
+		end,
+		grant = function(player, id, source)
+			return Import("KartShopService").GrantKart(player, id, source)
+		end,
+	},
+
+	Abilities = {
+		owns = function(player, id)
+			return Import("AbilityService").ownsAbility(player, id)
+		end,
+		grant = function(player, id, source)
+			return Import("AbilityService").GrantAbility(player, id, source)
+		end,
+	},
+
+	Paints = {
+		owns = function(player, id)
+			return Import("KartShopService").ownsSkin(player, id)
+		end,
+		grant = function(player, id, source)
+			return Import("KartShopService").GrantSkin(player, id, source)
+		end,
+	},
+
+	ModelSkins = {
+		owns = function(player, id)
+			return Import("KartShopService").ownsModelSkin(player, id)
+		end,
+		grant = function(player, id, source)
+			return Import("KartShopService").GrantModelSkin(player, id, source)
+		end,
+		requires = function(player, id)
+			local _, kartId = KartSkinConfig.findSkin(id)
+			if kartId and not Import("KartShopService").ownsKart(player, kartId) then
+				return false, "need-kart"
+			end
+			return true, nil
+		end,
+	},
+
+	AbilitySkins = {
+		owns = function(player, id)
+			return Import("AbilitySkinService").ownsAbilitySkin(player, id)
+		end,
+		grant = function(player, id, source)
+			return Import("AbilitySkinService").GrantAbilitySkin(player, id, source)
+		end,
+		requires = function(player, id)
+			local _, abilityId = AbilitySkinConfig.findSkin(id)
+			if abilityId and not Import("AbilityService").ownsAbility(player, abilityId) then
+				return false, "need-ability"
+			end
+			return true, nil
+		end,
+	},
+} :: { [string]: Verbs }
+
+export type Entry = {
+	kind: string,
+	id: string,
+	robux: number,
+	product: string,
+}
+
+-- Derived from static config, so both are built once and never invalidated.
+local entries: { Entry }? = nil
+local sellableIds: { [string]: { [string]: true } } = {}
+
+-- Everything for sale, priced and named. The caller decides which of these have a live product.
+function Catalog.entries(): { Entry }
+	if entries then
+		return entries
+	end
+	local out: { Entry } = {}
+	for _, kind in CatalogKinds.List do
+		local spec = CatalogKinds.Kinds[kind]
+		local set = {}
+		for _, id in spec.ids() do
+			local priced = PriceConfig.voltsOr(kind :: any, id) > 0
+			if priced and (spec.sellable == nil or spec.sellable(id)) then
+				set[id] = true
+				table.insert(out, {
+					kind = kind,
+					id = id,
+					robux = PriceConfig.robux(kind :: any, id),
+					product = CatalogKinds.productName(kind, id),
+				})
+			end
+		end
+		sellableIds[kind] = set
+	end
+	entries = out
+	return out
+end
+
+-- Can this player be shown a purchase prompt for it? Refusing here is the ONLY protection against
+-- paying Robux for something already owned -- a developer product is consumable and Roblox will sell
+-- the same one twice without complaint.
+function Catalog.canBuy(player: Player, kind: string, id: string): (boolean, string?)
+	local verbs = Catalog.Kinds[kind]
+	if not verbs then
+		return false, "unknown-kind"
+	end
+	Catalog.entries() -- fills sellableIds on the first call
+	if not (sellableIds[kind] and sellableIds[kind][id]) then
+		return false, "not-for-sale"
+	end
+	if verbs.owns(player, id) then
+		return false, "owned"
+	end
+	if verbs.requires then
+		local ok, reason = verbs.requires(player, id)
+		if not ok then
+			return false, reason
+		end
+	end
+	return true, nil
+end
+
+-- Hand it over. False means the player already had it -- the caller pays that back rather than
+-- taking Robux for nothing.
+function Catalog.grant(player: Player, kind: string, id: string, source: string?): boolean
+	local verbs = Catalog.Kinds[kind]
+	if not verbs then
+		return false
+	end
+	return verbs.grant(player, id, source or AnalyticsConfig.RewardSource.Purchase)
+end
+
+return Catalog

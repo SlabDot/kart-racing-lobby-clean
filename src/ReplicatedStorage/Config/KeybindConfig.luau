@@ -38,8 +38,9 @@ KeybindConfig.Devices = {
 KeybindConfig.FixedDevices = { touch = true } :: { [string]: boolean }
 
 -- Slot N's default key. Deliberately avoids drive (WASD/arrows), drift (Shift), brake (Space),
--- unstuck (V), look-behind (Ctrl), the charged modifier (LeftAlt) and every debug key
--- (P/X/H/K/O/F2/F7/1/2) -- V and H used to be here and double-fired with unstuck and the hitbox viz.
+-- unstuck (V), look-behind (Ctrl), the charged modifier (LeftAlt), the menu close key (X) and every
+-- debug key (P/J/H/K/O/F2/F7/1/2) -- V and H used to be here and double-fired with unstuck and the
+-- hitbox viz.
 local ABILITY_KEYS = {
 	Enum.KeyCode.Q, Enum.KeyCode.E, Enum.KeyCode.R, Enum.KeyCode.F,
 	Enum.KeyCode.C, Enum.KeyCode.Z, Enum.KeyCode.G, Enum.KeyCode.B,

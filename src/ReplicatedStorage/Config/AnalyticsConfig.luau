@@ -120,6 +120,7 @@ AnalyticsConfig.Transaction = table.freeze({
 	GamepassPurchase = "GamepassPurchase",
 	ItemSold = "ItemSold",
 	ItemUsed = "ItemUsed",
+	CratePayout = "CratePayout",
 	DuplicateRefund = "DuplicateRefund",
 	ShopPurchase = "ShopPurchase",
 	KartPurchase = "KartPurchase",

@@ -1,7 +1,10 @@
 --@title: MonetizationController
 --@author: wharkk
 --@date: 04/22/26
---[[@description: Client wrapper around the Monetization remotes: typed prompt/gift entry points + signals, so UI never touches RemoteEvents directly. ]]
+--[[@description: Client wrapper around the Monetization remotes: typed prompt/gift entry points +
+	signals, so UI never touches RemoteEvents directly. Also holds the storefront -- the server's
+	answer to what is actually on sale. `robuxFor` returning nil is what tells a Robux button to stay
+	hidden. ]]
 
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 
@@ -11,6 +14,10 @@ local Network = require(Shared:WaitForChild("Network"))
 local Signal = require(Shared:WaitForChild("Signal"))
 
 local MonetizationController = {}
+local storefront: any = nil
+-- Private: callers want onStorefront, which also covers the already-landed case.
+local storefrontLanded = Signal.New()
+
 MonetizationController.OnPaymentFinished = Signal.New()
 MonetizationController.OnPurchaseStatus = Signal.New()
 MonetizationController.OnGiftSent = Signal.New()
@@ -40,6 +47,47 @@ function MonetizationController:Init()
 end
 
 function MonetizationController:Start()
+	-- Off the lifecycle thread: this is a round trip that also waits on the server's first catalog
+	-- fetch, and no other controller's Start should sit behind a price lookup.
+	task.spawn(function()
+		local result: any = nil
+		for attempt = 1, 3 do
+			local ok, answer = pcall(function()
+				return Network:InvokeServer("Storefront")
+			end)
+			if ok and type(answer) == "table" then
+				result = answer
+				break
+			end
+			warn(`[Monetization] storefront attempt {attempt} failed: {answer}`)
+			task.wait(2)
+		end
+		-- Settle on an EMPTY storefront rather than leaving it nil: nil means "not answered yet", and
+		-- the shop sits on a loading state forever waiting for an answer that is never coming.
+		storefront = result or { catalog = {}, products = {}, passes = {} }
+		storefrontLanded:Fire(storefront)
+	end)
+end
+
+function MonetizationController.storefront(): any?
+	return storefront
+end
+
+-- Runs now if the storefront already landed, otherwise when it does -- a panel can open either side
+-- of the fetch.
+function MonetizationController.onStorefront(fn: (any) -> ())
+	if storefront then
+		fn(storefront)
+		return
+	end
+	storefrontLanded:Connect(fn)
+end
+
+-- The Robux price of a catalogue item, or nil when it isn't on sale -- no product made for it yet,
+-- or the storefront hasn't arrived. Either way the answer is "don't offer it".
+function MonetizationController.robuxFor(kind: string, id: string): number?
+	local byKind = storefront and storefront.catalog[kind]
+	return if byKind then byKind[id] else nil
 end
 
 function MonetizationController:PromptGamepass(gamepassName: string)
@@ -48,6 +96,13 @@ end
 
 function MonetizationController:PromptProduct(productName: string)
 	Network:FireServer("RequestProduct", productName)
+end
+
+-- Buy a catalogue item (a kart, an ability, a paint, a skin) for Robux. The server resolves which
+-- product that is and refuses if it's already owned -- a developer product is consumable, so nothing
+-- here can be trusted to only fire when it should.
+function MonetizationController:PromptCatalog(kind: string, id: string)
+	Network:FireServer("RequestCatalogPurchase", kind, id)
 end
 
 function MonetizationController:GiftGamepass(recipientUserId: number, gamepassName: string)

@@ -5,7 +5,7 @@
 	Registry + controller for toggleable client menus. A menu registers an id, optional toggle
 	key, optional exclusivity `group`, and EITHER `setOpen(open)` (owns its UI) OR `build(gui)`
 	(manager lazy-builds a ScreenGui on first open). Owns the single InputBegan routing toggle
-	keys + Escape, so keybinds can't collide and grouped panels can't stack.
+	keys + the X close key, so keybinds can't collide and grouped panels can't stack.
 ]]
 
 local Players = game:GetService("Players")
@@ -22,6 +22,10 @@ local UI = require(script.Parent:WaitForChild("UI"))
 -- by the LAST to close, which no single menu can know on its own.
 local MODAL_CONTEXT = "modal"
 local MODAL_BLUR = 24
+
+-- Close key. NOT Escape: Escape also opens Roblox's own game menu, so dismissing a panel with it put
+-- the platform menu on screen instead. Keep it off KeybindConfig's defaults (see the ABILITY_KEYS note).
+local CLOSE_KEY = Enum.KeyCode.X
 
 export type MenuDef = {
 	key: Enum.KeyCode?,
@@ -51,7 +55,7 @@ local MenuManager = {}
 
 local entries: { [string]: Entry } = {}
 local byKey: { [Enum.KeyCode]: string } = {}
-local openStack: { string } = {} -- most-recent-open last (Escape closes the top)
+local openStack: { string } = {} -- most-recent-open last (CLOSE_KEY closes the top)
 local pendingCloses = 0 -- async teardowns still in flight (see MenuDef.async)
 
 local function playerGui(): PlayerGui?
@@ -494,16 +498,16 @@ function MenuManager.attachLauncher()
 end
 
 UserInputService.InputBegan:Connect(function(input, gameProcessed)
-	-- Escape closes the most-recent menu, even when gameProcessed (an open menu is exactly when Escape should dismiss it).
-	if input.KeyCode == Enum.KeyCode.Escape then
+	if gameProcessed then
+		return -- typing in a TextBox, etc. — don't fire menu hotkeys (or eat a typed "x" as a close)
+	end
+	-- CLOSE_KEY dismisses the most-recent menu. Returning here means it can never also be a toggle key.
+	if input.KeyCode == CLOSE_KEY then
 		local top = openStack[#openStack]
 		if top then
 			setOpen(top, false)
 		end
 		return
-	end
-	if gameProcessed then
-		return -- typing in a TextBox, etc. — don't fire menu hotkeys
 	end
 	local id = byKey[input.KeyCode]
 	if id then

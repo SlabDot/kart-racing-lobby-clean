@@ -36,6 +36,8 @@ type Pad = {
 	kart: Model?,
 	upper: Model?,
 	upperOrigCF: CFrame?,
+	isCentre: boolean, -- the legendary stand in the middle of the ring: no left/right, so no fixtures
+	lights: { BasePart }, -- the two flanking fixtures' lenses; shared with the pads either side
 	riseOffset: number, -- Upper Part's reveal Y offset
 	kartOffset: number, -- the kart's own: lags riseOffset so the disc reads as lifting it
 	riseYaw: number,
@@ -53,7 +55,11 @@ local pads: { Pad } = {}
 -- preview VFX and reads as an ugly coloured smear over the effect. We keep it on only while browsing
 -- karts and switch it off for the duration of a preview (see setHighlightsEnabled).
 local highlightsOn = true
-local lightGroups: { { z: number, neon: { BasePart } } } = {} -- wall/ambient lights, tinted by nearest pad
+-- Garage."Led Lights": the fixture ring around the podiums. Each entry is one fixture's Lens parts
+-- plus its angle around the ring centre, so a pad can claim the nearest fixture on EACH side —
+-- neighbours deliberately share the one between them (see flankingLights).
+local lightGroups: { { angle: number, neon: { BasePart } } } = {}
+local ringCentre = Vector3.zero -- resolved with the pads; flankingLights needs it after resolve
 local holder: Folder
 local resolved = false
 local denseCount = 0 -- pads[1..denseCount] are all present; S.index must stay inside this run
@@ -206,6 +212,31 @@ local function resolvePads(): boolean
 		end
 		ringCenter = if n > 0 then sum / n else Vector3.zero
 	end
+	ringCentre = ringCenter
+
+	-- Fixtures are found by NEON, not by name: the lens is the only part of one that takes a colour,
+	-- and the housing beside it must stay its authored plastic. Angles are measured once here — the
+	-- ring never moves, and doing it per tint would be a dozen atan2s per frame on the rainbow path.
+	local ledFolder = garage:FindFirstChild("Led Lights")
+	if ledFolder then
+		for _, fixture in ledFolder:GetChildren() do
+			local neon = collectNeon(fixture)
+			if #neon > 0 then
+				local sum = Vector3.zero
+				for _, part in neon do
+					sum += part.Position
+				end
+				local mid = sum / #neon
+				table.insert(lightGroups, {
+					angle = math.atan2(mid.Z - ringCenter.Z, mid.X - ringCenter.X),
+					neon = neon,
+				})
+			end
+		end
+	end
+	if #lightGroups == 0 then
+		warn("[KartShowcase] Garage['Led Lights'] has no neon fixtures — the ring lights stay unlit")
+	end
 
 	-- The single highest-rarity kart is the "legendary" and gets the centre podium; the rest fill
 	-- the ring in roster order. pads[i] pairs 1:1 with roster[i] (build reads them together).
@@ -219,7 +250,7 @@ local function resolvePads(): boolean
 		end
 	end
 
-	local function makePad(model: Model, center: Vector3, outward: Vector3, back: number)
+	local function makePad(model: Model, center: Vector3, outward: Vector3, back: number, isCentre: boolean?)
 		-- We open in the BROWSE stage, so frame it pulled-back; setStage recomputes camCF when the
 		-- player picks a kart and moves into CUSTOMISE.
 		local camCF = GarageCamera.podiumCamera(center, outward, back + Cfg.OVERVIEW_ADD)
@@ -240,6 +271,8 @@ local function resolvePads(): boolean
 			back = back,
 			camCF = camCF,
 			neon = collectNeon(model),
+			isCentre = isCentre == true,
+			lights = {}, -- build() claims the flanking fixtures; empty until then
 			decals = {},
 			kart = nil,
 			upper = upper,
@@ -256,7 +289,7 @@ local function resolvePads(): boolean
 			local center = restCenter(centerModel)
 			-- No radial "outward" for the centre piece: frame it from the +Z (entrance) side.
 			if center then
-				pads[i] = makePad(centerModel, center, Vector3.new(0, 0, -1), Cfg.CAM_BACK_CENTER)
+				pads[i] = makePad(centerModel, center, Vector3.new(0, 0, -1), Cfg.CAM_BACK_CENTER, true)
 			end
 		else
 			local model = ringModels[nextRing]
@@ -387,9 +420,27 @@ end
 
 -- Locked karts render as a flat dark silhouette (Cfg.SHADOW_TINT): the SHAPE reads, but no
 -- paint/decals/skin, so the kart stays a tease until it's bought. Applied AFTER applySkin.
--- Outline on a locked kart so the silhouette's edges read against the room; black to keep the
--- "blacked-out / not owned" look rather than colouring it in.
-local LOCKED_OUTLINE = Color3.fromRGB(0, 0, 0)
+-- A locked kart is a plain black shadow: solid fill, NO rim. The outline is drawn fully transparent
+-- rather than merely black, because a Highlight's outline sits OUTSIDE the silhouette — even matched
+-- to the fill it reads as a halo against the room instead of disappearing into it.
+local LOCKED_FILL = Color3.fromRGB(0, 0, 0)
+
+-- Whether what the podium is about to SHOW is unowned — not just the kart, but the skin painted onto
+-- it. Previewing a locked paint or model skin used to render in full colour, which handed over the
+-- entire product before it was bought; the silhouette is the tease. "Default" is the kart's own look,
+-- so it is always yours.
+function GarageShowroom.lockedFor(kartId: string, skinId: string?, modelSkinId: string?): boolean
+	if Data.ownedKartSet()[kartId] ~= true then
+		return true
+	end
+	if modelSkinId and modelSkinId ~= "Default" and not Data.ownsModelSkin(modelSkinId) then
+		return true
+	end
+	if skinId and skinId ~= "Default" and not Data.ownsSkin(skinId) then
+		return true
+	end
+	return false
+end
 local function applyShadow(model: Model)
 	for _, d in model:GetDescendants() do
 		if d:IsA("BasePart") then
@@ -416,12 +467,16 @@ local function placeKart(kartId: string, pad: Pad, skinId: string?, modelSkinId:
 	if not tmpl then
 		return nil, 0
 	end
-	local owned = Data.ownedKartSet()[kartId] == true
+	local owned = not GarageShowroom.lockedFor(kartId, skinId, modelSkinId)
 	local model = tmpl:Clone()
 	-- Templates ship without it; ability previews read the kart's identity off this (e.g. Rocket's
 	-- gunner picks its per-kart animation set via KartId). Model skins keep the KART's id, not the
 	-- swapped model's, so a skin still animates as its own kart.
 	model:SetAttribute("KartId", kartId)
+	-- Which ownership this model was BUILT for. The locked look is baked in below (parts recoloured,
+	-- decals stripped, SurfaceAppearance destroyed), so it cannot be undone by toggling anything —
+	-- refreshLocked compares this against live ownership to decide who needs placing again.
+	model:SetAttribute("GarageLocked", not owned)
 	for _, d in model:GetDescendants() do
 		-- The baked Highlight is the kart's own contour look, so an unlocked kart keeps it. Only a
 		-- LOCKED kart is stripped, so the grey locked overlay added below is the model's only one.
@@ -439,10 +494,10 @@ local function placeKart(kartId: string, pad: Pad, skinId: string?, modelSkinId:
 		applyShadow(model)
 		local hl = Instance.new("Highlight")
 		hl.DepthMode = Enum.HighlightDepthMode.Occluded
-		hl.FillColor = LOCKED_OUTLINE
+		hl.FillColor = LOCKED_FILL
 		hl.FillTransparency = 0
-		hl.OutlineColor = LOCKED_OUTLINE
-		hl.OutlineTransparency = 0
+		hl.OutlineColor = LOCKED_FILL
+		hl.OutlineTransparency = 1
 		hl.Adornee = model
 		hl.Parent = model
 	end
@@ -486,15 +541,31 @@ local function tintNeon(neon: { BasePart }, color: Color3)
 	end
 end
 
-local function nearestLights(z: number): { BasePart }?
-	local best: { BasePart }?, bestD = nil, math.huge
+local DIM_LIGHT = Color3.fromRGB(40, 44, 60) -- unclaimed fixture / empty stand, same dim as a bare podium
+
+-- The two fixtures flanking `pos`: the nearest one each way around the ring. A fixture sits BETWEEN
+-- two podiums, so both claim it — that shared light is the seam between two rarities, and leaving it
+-- to one owner is what would put a dark gap between every pair of stands. Whoever is built last wins
+-- the shared one; with the ring built in roster order that is stable frame to frame.
+local function flankingLights(pos: Vector3): { BasePart }
+	local out: { BasePart } = {}
+	local a = math.atan2(pos.Z - ringCentre.Z, pos.X - ringCentre.X)
+	local cw, ccw, dCw, dCcw = nil, nil, math.huge, math.huge
 	for _, g in lightGroups do
-		local d = math.abs(g.z - z)
-		if d < bestD then
-			bestD, best = d, g.neon
+		-- Signed shortest way round, -pi..pi: positive is one way about the ring, negative the other.
+		local d = (g.angle - a + math.pi * 3) % (math.pi * 2) - math.pi
+		if d >= 0 then
+			if d < dCcw then dCcw, ccw = d, g end
+		elseif -d < dCw then
+			dCw, cw = -d, g
 		end
 	end
-	return if bestD < 40 then best else nil
+	for _, g in { ccw, cw } do
+		if g then
+			table.move(g.neon, 1, #g.neon, #out + 1, out)
+		end
+	end
+	return out
 end
 
 -- Park the driver before a caller destroys a pad kart out from under it; step() re-seats it once the
@@ -507,14 +578,23 @@ end
 function GarageShowroom.build()
 	highlightsOn = true -- a fresh build = back to browsing; never inherit a preview's "off" state
 	GarageShowroom.detachDriver()
+	-- Every fixture starts dark and only an OCCUPIED stand lights it, so an empty one can't fight its
+	-- neighbour for the light they share — order of the loop below stops mattering.
+	for _, g in lightGroups do
+		tintNeon(g.neon, DIM_LIGHT)
+	end
 	for i, pad in pads do
 		if pad.kart then
 			pad.kart:Destroy()
 			pad.kart = nil
 		end
+		-- The centre stand is equidistant from every fixture, so "left/right" is meaningless there —
+		-- its angle is atan2 of two near-zero offsets, which pointed it at whichever fixture rounding
+		-- favoured and gave that one a third owner. It lights its own podium only.
+		pad.lights = if pad.isCentre then {} else flankingLights(pad.center)
 		local desc = roster[i]
 		if not desc then
-			tintNeon(pad.neon, Color3.fromRGB(40, 44, 60)) -- empty stand: dim
+			tintNeon(pad.neon, DIM_LIGHT) -- empty stand: dim
 			pad.rainbow = false
 			continue
 		end
@@ -523,12 +603,44 @@ function GarageShowroom.build()
 		pad.kart, pad.baseHalfHeight = placeKart(desc.Id, pad, Data.equippedSkinOf(desc.Id), Data.equippedModelSkinOf(desc.Id))
 		local color = RarityConfig.color(pad.rarity)
 		tintNeon(pad.neon, color)
-		local lights = nearestLights(pad.center.Z)
-		if lights then
-			tintNeon(lights, color)
-		end
+		tintNeon(pad.lights, color)
 		setDecalsHidden(pad, true)
 	end
+end
+
+-- Re-place any kart whose placed-for ownership no longer matches the truth. Buying one kart, or a
+-- /lock, changes ownership for the WHOLE lineup, and the old code only ever re-placed the focused pad
+-- — so the rest of the ring kept the look it was built with: full-colour karts the player no longer
+-- owned, with the driver (which re-checks on every seat) correctly blacked out beside them.
+-- Only mismatched pads are rebuilt, so buying one kart doesn't re-clone the other ten.
+-- `focusIndex` + its displayed skins are passed in because the FOCUSED pad may be previewing a
+-- selection that differs from what is equipped (that is how a locked skin is reached to buy it).
+-- Re-deriving it from equipped data here would silently throw that preview away.
+function GarageShowroom.refreshLocked(focusIndex: number?, focusSkin: string?, focusModelSkin: string?): boolean
+	local rebuilt = false
+	for i, pad in pads do
+		local desc = roster[i]
+		if desc and pad.kart then
+			local placedLocked = pad.kart:GetAttribute("GarageLocked") == true
+			local skin = if i == focusIndex then focusSkin else Data.equippedSkinOf(desc.Id)
+			local modelSkin = if i == focusIndex then focusModelSkin else Data.equippedModelSkinOf(desc.Id)
+			-- Compared against the same rule placeKart used, skins included: a pad is only rebuilt when
+			-- what it is WEARING changed lock state, not merely when the kart's ownership did.
+			local wantLocked = GarageShowroom.lockedFor(desc.Id, skin, modelSkin)
+			if placedLocked ~= wantLocked then
+				if not rebuilt then
+					GarageShowroom.detachDriver() -- re-seats itself on the next step, onto whatever survives
+					rebuilt = true
+				end
+				pad.kart:Destroy()
+				pad.kart, pad.baseHalfHeight = placeKart(desc.Id, pad, skin, modelSkin)
+			end
+		end
+	end
+	if rebuilt then
+		GarageShowroom.applyFocusVisibility()
+	end
+	return rebuilt
 end
 
 function GarageShowroom.clear()
@@ -589,6 +701,7 @@ function GarageShowroom.applyFocusVisibility()
 			end
 		end
 	end
+	GarageDriver.setLockedEnabled(highlightsOn) -- the body blacks out with its kart, never apart from it
 end
 
 -- Toggle every locked-kart silhouette. Off while an ability preview plays (the outline is occluded, so
@@ -603,6 +716,7 @@ function GarageShowroom.setHighlightsEnabled(on: boolean)
 			end
 		end
 	end
+	GarageDriver.setLockedEnabled(on)
 end
 
 -- Place a pad's kart ON its podium top, spun by `spin` and posed by `preview`. Grounding tracks the
@@ -678,7 +792,9 @@ function GarageShowroom.step(focusIndex: number, dt: number)
 	end
 	for _, p in pads do
 		if p.rainbow then
-			tintNeon(p.neon, RarityConfig.rainbowColor(rainbowT))
+			local c = RarityConfig.rainbowColor(rainbowT)
+			tintNeon(p.neon, c)
+			tintNeon(p.lights, c) -- a Mythic stand whose flanking fixtures sat static read as a bug
 		end
 	end
 	-- Gentle idle drift around the hero shot (GarageCamera no-ops until the dolly-in lands and while
