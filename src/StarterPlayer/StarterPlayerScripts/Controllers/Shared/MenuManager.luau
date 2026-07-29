@@ -35,6 +35,9 @@ export type MenuDef = {
 	-- Blur the world + hide lobby chrome while open. Opt-in: the garage is a grouped panel too, but
 	-- it IS a 3D showcase, so blurring the thing you came to look at would be backwards.
 	modal: boolean?,
+	-- Freeze the character while open (default TRUE — a menu is normally a "stop and look" state).
+	-- Set false for overlays you should be able to walk around behind, e.g. Settings.
+	freeze: boolean?,
 	-- Tears down asynchronously (the garage fades to black, rebuilds the lobby camera under it, then
 	-- reveals). setOpen(false, onDone) MUST call onDone when that finishes: a grouped peer opening
 	-- after this one waits on it, or it would rise underneath the fade.
@@ -263,7 +266,18 @@ local function reconcileMovement()
 	movementReconcileQueued = true
 	task.defer(function()
 		movementReconcileQueued = false
-		setMovementFrozen(#openStack > 0)
+		-- Only menus that ASK to freeze count. Most panels are "stop and look", but Settings is
+		-- reachable from the topbar anywhere and reads as an overlay, not a place you go — being
+		-- rooted to the spot while you turn the volume down is just being stuck.
+		local freeze = false
+		for _, id in openStack do
+			local e = entries[id]
+			if e and e.def.freeze ~= false then
+				freeze = true
+				break
+			end
+		end
+		setMovementFrozen(freeze)
 	end)
 end
 

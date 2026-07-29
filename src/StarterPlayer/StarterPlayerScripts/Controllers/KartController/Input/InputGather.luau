@@ -61,6 +61,14 @@ end
 -- simmed Input struct, so it polls here rather than living on snapshot().
 InputGather.touch.lookBehind = false
 function InputGather.isLookBehindHeld(): boolean
+	-- Not while a panel is up. This is POLLED off the raw input state, so a mouse button bound to it
+	-- fires on every click — including clicks meant for the menu you have open, which turned the camera
+	-- round every time you pressed a button in Settings. Lazy require (cached) to avoid a hard
+	-- dependency from kart input onto the menu layer.
+	local ok, menus = pcall(Import, "MenuManager")
+	if ok and menus and menus.groupOpen("panel") then
+		return false
+	end
 	return Keybinds.isDown("lookBehind")
 		or (InputGather.touch.active and InputGather.touch.lookBehind == true)
 end

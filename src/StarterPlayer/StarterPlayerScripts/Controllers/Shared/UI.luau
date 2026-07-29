@@ -29,8 +29,11 @@ local player = Players.LocalPlayer
 
 -- Managed ScreenGuis -> visibility policy (see header). The single place to reason about chrome.
 UI.Huds = {
-	-- Idle-lobby chrome: present only when nothing else is going on.
-	LobbyHUD = "lobby",
+	-- Idle-lobby chrome, plus the one exception: the versus strip is a CHILD of this frame, so plain
+	-- "lobby" (hidden the moment any context is raised) took it down with everything else the instant
+	-- the queue context went up. `keep` reads the same for every other context — modal, showcase,
+	-- spectate all still blank it — it only spares it during matchmaking, where its child is the point.
+	LobbyHUD = { keep = { matchmaking = true } },
 	LobbyInfoHud = "lobby",
 	CurrencyHUD = "lobby", -- the Volts pill; chrome, so it hides once a match/vote/spectate starts
 	-- Container: the lobby panels (ShopPanel / BackpackPanel / QuestsPanel) plus the lobby chrome all
@@ -43,7 +46,11 @@ UI.Huds = {
 	-- nothing else, so a match/vote/spectate still blanks the whole thing.
 	-- Not "manual" either: that only ever forces OFF (nil once the context clears) and nothing sets
 	-- Enabled = true on it any more, so the lobby would stay dark after the first match.
-	LobbyUI = { keep = { modal = true } },
+	-- `matchmaking` is kept for the same reason `modal` is, and it bites the same way: the versus strip
+	-- and the search banner live INSIDE this container, so letting the queue context blank it takes the
+	-- one thing the pad exists to show down with it. A context whose whitelist names anything in here
+	-- has to be listed, or the exclusive pass never gets a say.
+	LobbyUI = { keep = { modal = true, matchmaking = true } },
 	-- KartsGarage is the garage (2D design) — fully owned by KartShowcaseController, which enables it on
 	-- Open and disables it on Close. It must NOT be chrome, or the showcase context would hide itself.
 	-- The PLAY button + party dock + matchmaking popup used to live in their own PlayMenu ScreenGui;
@@ -62,6 +69,9 @@ UI.Huds = {
 	SpectateUI = { show = { spectate = true } },
 	-- Authored map-vote screen (driven by VotingController) — present only during a vote.
 	MapVoting = { show = { vote = true } },
+	-- Ability kill-feed (ActionFeedController): racing chatter, so it stays down in the lobby and in
+	-- training even though hits are reported there too.
+	ActionFeed = { show = { match = true } },
 	-- Self-managed popup: only force-hidden when a context starts; its controller reopens it.
 	-- (KartShowcase is intentionally absent — its own controller fully owns it via setContext.)
 	PlayerProfileUI = "manual",
@@ -109,6 +119,10 @@ local EXCLUSIVE = {
 	-- lobby, the driving HUD (ability bar, touch controls, training hint) is live and would sit on top
 	-- of the showroom. Blank to the garage itself; ScreenFade covers the open/close either way.
 	showcase = { KartsGarage = true, ScreenFade = true },
+	-- Queueing: the mode picker (1v1 / 2v2 / …) and the search banner are the only things on screen
+	-- until the player leaves the queue. LobbyHUD is whitelisted because the picker is a Frame INSIDE
+	-- it, not a unit of its own — PlayMenuController hides the HUD's other children itself.
+	matchmaking = { LobbyHUD = true, SearchingForPlayer = true },
 }
 
 local pg: Instance? = nil
@@ -151,9 +165,11 @@ function UI.wait(name: string, timeout: number?): Instance?
 	if found then
 		return found
 	end
+	-- Poll rather than wait on DescendantAdded: if nothing is ever added the event never fires and the
+	-- timeout is never reached, which hangs the caller's Init past the loader's watchdog.
 	local deadline = os.clock() + (timeout or 10)
 	while os.clock() < deadline do
-		g.DescendantAdded:Wait()
+		task.wait(0.1)
 		found = g:FindFirstChild(name, true)
 		if found then
 			return found
@@ -216,7 +232,9 @@ end
 -- Highest priority first. Two exclusives CAN be raised at once -- a spectator whose match ends holds
 -- `spectate` while RematchBar raises `results` -- and their whitelists are disjoint, so hash order over
 -- activeContexts would pick either one at random. The end screen outranks the spectate bar.
-local EXCLUSIVE_PRIORITY = { "results", "abilityPick", "spectate", "showcase" }
+-- `matchmaking` is last: it is a lobby state, so anything that means a match actually started (results,
+-- spectate) outranks a queue that is on its way out anyway.
+local EXCLUSIVE_PRIORITY = { "results", "abilityPick", "spectate", "showcase", "matchmaking" }
 
 -- The whitelist of the highest-priority active exclusive context, or nil if none is active.
 local function exclusiveWhitelist(): { [string]: boolean }?
@@ -249,6 +267,23 @@ local function exclusiveNodes(g: Instance): { Instance }
 	return out
 end
 
+-- A blanked node that turns itself back on has to be caught. This pass runs ONCE per context change,
+-- but a HUD is free to show itself at any moment afterwards — and at the end of a race half a dozen
+-- controllers react to the same RoundPhase packet, in arbitrary order. Whichever of them runs after
+-- this pass put its HUD straight back over the results screen, which is the "sometimes the HUD is
+-- still there" bug: not a missing hide, a hide that was overwritten a frame later.
+--
+-- So while an exclusive is up we WATCH the units and re-hide any that light up. Torn down the moment
+-- the context clears, so nothing is left listening in the common case.
+local exclusiveWatch: { RBXScriptConnection } = {}
+
+local function stopWatching()
+	for _, conn in exclusiveWatch do
+		conn:Disconnect()
+	end
+	table.clear(exclusiveWatch)
+end
+
 -- While an exclusive context is active, hide every node not on its whitelist (remembering the ones we
 -- hid); once it clears, restore exactly those. Runs after the per-HUD policy pass.
 local function applyExclusive()
@@ -258,13 +293,27 @@ local function applyExclusive()
 	end
 	local wl = exclusiveWhitelist()
 	if wl then
+		stopWatching() -- the node set changes between contexts; rebuild rather than accumulate
 		for _, node in exclusiveNodes(g) do
-			if not wl[node.Name] and isShown(node) then
+			local allowed = wl[node.Name]
+			if not allowed and isShown(node) then
 				exclusiveHidden[node] = true
 				setShown(node, false)
 			end
+			if not allowed then
+				local prop = if node:IsA("ScreenGui") then "Enabled" else "Visible"
+				table.insert(exclusiveWatch, node:GetPropertyChangedSignal(prop):Connect(function()
+					-- Only while still blanked, and only for a node that just came ON: our own write
+					-- above fires this too, and re-entering would be a loop.
+					if exclusiveWhitelist() and isShown(node) then
+						exclusiveHidden[node] = true
+						setShown(node, false)
+					end
+				end))
+			end
 		end
 	else
+		stopWatching()
 		for node in exclusiveHidden do
 			if node.Parent then
 				setShown(node, true)

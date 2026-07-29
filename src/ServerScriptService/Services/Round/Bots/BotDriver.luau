@@ -208,6 +208,7 @@ local function addBot(layer: string, cf: CFrame, locked: boolean, teamId: string
 		MatchId = layer,
 		TeamId = teamId or "FFA",
 		SimBot = true,
+		BotLabel = "Bot " .. ownerCounter, -- what UI shows in place of a username (action feed, nameplates)
 		-- home is dummy-only; flag it pre-parent so the client nameplate can special-case it.
 		IsTrainingDummy = if home ~= nil then true else nil,
 		-- Anchor for broadcast position quantization (spawn point); set pre-parent so it replicates

@@ -148,6 +148,8 @@ AnalyticsConfig.RewardSource = table.freeze({
 	Crate = "crate",
 	Quest = "quest",
 	Admin = "admin",
+	Duel = "duel", -- a personal kart won off its owner in a 1v1 (KartWager)
+	Innate = "innate", -- a dev's own personal kart, re-granted on every profile load
 })
 
 AnalyticsConfig.LevelScope = table.freeze({

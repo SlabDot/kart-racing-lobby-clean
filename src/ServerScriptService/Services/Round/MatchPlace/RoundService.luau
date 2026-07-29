@@ -43,6 +43,7 @@ local ShowcasePrep = Import("ShowcasePrep")
 local LapService = Import("LapService")
 local MatchService = Import("MatchService")
 local KartProgress = Import("KartProgress")
+local KartWager = Import("KartWager")
 local KartService = require(Services.KartService.Main)
 local DataService = Import("DataService")
 local AdminVehicleSwap = Import("AdminVehicleSwap")
@@ -73,6 +74,9 @@ local currentTeamOf: { [Player]: number } = {}
 local currentTeams: { [number]: { Player } } = {}
 local currentTeamSize: number = 0
 local participantSpawnFloor: { [Player]: CFrame } = {}
+-- The model skin each player actually RACED, captured at spawn so a post-race unequip can't dodge
+-- losing it. Only read when the round turns out to be a 1v1 (see settleDuel).
+local participantSpawnModelSkin: { [Player]: string } = {}
 
 local function teamTag(teamId: number): string
 	return "T" .. teamId
@@ -276,6 +280,7 @@ local function spawnKartsAtMap(players: { Player }): { Player }
 	currentTeams = teams
 	currentTeamSize = MatchService:GetTeamSize()
 	table.clear(participantSpawnFloor)
+	table.clear(participantSpawnModelSkin)
 
 	-- Team order so teammates get neighbouring pads.
 	local ordered: { Player } = {}
@@ -321,6 +326,7 @@ local function spawnKartsAtMap(players: { Player }): { Player }
 		local floorCFrame = spawnCFrameFor(part)
 		participantSpawnFloor[player] = floorCFrame
 		local choice = DataService:Get(player, "EquippedKart") or FALLBACK_KART
+		participantSpawnModelSkin[player] = KartWager.racedSkin(DataService, player, choice)
 		local model = KartService:SpawnFor(player, choice, floorCFrame)
 		if model then
 			model:SetAttribute("TeamId", teamAttrFor(player))
@@ -378,6 +384,24 @@ local function computeTeamScores(results: { any }): ({ [number]: { score: number
 		return scores, nil
 	end
 	return scores, bestId
+end
+
+-- 1v1 stake: a two-player round with one racer per side is a duel, so the loser's personal kart (if
+-- they were driving one of their own) goes to the winner. Runs after scoreAndAward, which is what
+-- sets entry.won. Any other roster shape stakes nothing.
+local function settleDuel(results: { any })
+	local teamCount = 0
+	for _ in currentTeams do
+		teamCount += 1
+	end
+	if not KartWager.duelShape(#results, teamCount, currentTeamSize, 0) then
+		return
+	end
+	for _, entry in results do
+		local player = Players:GetPlayerByUserId(entry.userId)
+		entry.racedModelSkin = player and participantSpawnModelSkin[player]
+	end
+	KartWager.settleFromResults(results)
 end
 
 -- Tag each result with its team, pay out coins (winning team WinnerCoins, others
@@ -836,6 +860,7 @@ local function runRound()
 
 	local results = runRacingPhase(participants, winner)
 	local winningTeamId = scoreAndAward(results, winner)
+	settleDuel(results)
 	-- Daily quest progress rides the same result rows (races/laps/wins).
 	for _, entry in results do
 		local p = Players:GetPlayerByUserId(entry.userId)

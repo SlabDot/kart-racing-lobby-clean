@@ -1,19 +1,23 @@
 --!strict
 --@title: Catchup
 --[[@description:
-	Rubber-band assist for trailing racers: a top-speed bonus + an acceleration multiplier scaled by
-	how far behind the leader a racer actually is (a gap in laps, not just their rank), written to the
-	kart as CatchupBonus / CatchupAccel for the own-kart sim to mirror. Shared by LapTracker
+	Elastic rubber-band: the field is pulled toward its own average progress. Anyone behind the pack
+	gets a top-speed + acceleration bonus that grows with the gap; anyone ahead of it gets a top-speed
+	drag, so a lead closes from both ends and karts keep re-crossing instead of stringing out. Written
+	to the kart as CatchupBonus / CatchupAccel for the own-kart sim to mirror. Shared by LapTracker
 	(per-match) and LapService (match place).
 ]]
 
 local Catchup = {}
 
-local MAX_TOP_SPEED_BONUS = 30 -- studs/s added to BaseTopSpeed at full strength
-local MAX_ACCEL_BONUS = 0.35 -- fraction added to acceleration at full strength
--- Sitting on the leader's bumper earns nothing; the assist ramps in over the gap between these.
-local DEADZONE_LAPS = 0.04
-local FULL_GAP_LAPS = 0.3
+-- Reference kart is BaseTopSpeed 138 / BaseAccel 26.
+local MAX_TOP_SPEED_BONUS = 45 -- studs/s added at full strength behind the pack
+local MAX_ACCEL_BONUS = 0.9 -- fraction added to acceleration at full strength (recover fast after a hit)
+local MAX_LEAD_DRAG = 22 -- studs/s taken off whoever is ahead of the pack
+-- Distance from the pack average, in laps: nothing inside the deadzone, full strength at FULL_GAP.
+-- Deliberately tight -- a few hundred studs of lead should already be closing, not a third of a lap.
+local DEADZONE_LAPS = 0.005
+local FULL_GAP_LAPS = 0.04
 
 export type Entry = {
 	userId: number,
@@ -37,21 +41,32 @@ end
 -- `sorted` is the live standings, leader first.
 function Catchup.apply(sorted: { Entry }, kartOf: (number) -> Model?)
 	local total = #sorted
-	local leaderLaps = if total > 0 then sorted[1].lapsDone else nil
+	local sum, counted = 0, 0
+	for _, e in sorted do
+		if e.lapsDone then
+			sum += e.lapsDone
+			counted += 1
+		end
+	end
+	local packLaps = if counted > 0 then sum / counted else nil
+
 	for rank, e in sorted do
 		local kart = kartOf(e.userId)
 		if not kart then
 			continue
 		end
-		local strength: number
-		if leaderLaps and e.lapsDone then
-			local gap = leaderLaps - e.lapsDone
-			strength = math.clamp((gap - DEADZONE_LAPS) / (FULL_GAP_LAPS - DEADZONE_LAPS), 0, 1)
+		-- +1 = furthest behind the pack, -1 = furthest ahead of it.
+		local signed: number
+		if packLaps and e.lapsDone then
+			local gap = packLaps - e.lapsDone
+			local mag = math.clamp((math.abs(gap) - DEADZONE_LAPS) / (FULL_GAP_LAPS - DEADZONE_LAPS), 0, 1)
+			signed = if gap < 0 then -mag else mag
 		else
-			strength = if total > 1 then (rank - 1) / (total - 1) else 0
+			signed = if total > 1 then ((rank - 1) / (total - 1)) * 2 - 1 else 0
 		end
-		setQuantized(kart, "CatchupBonus", MAX_TOP_SPEED_BONUS * strength, 1)
-		setQuantized(kart, "CatchupAccel", MAX_ACCEL_BONUS * strength, 0.05)
+		local topSpeed = if signed >= 0 then MAX_TOP_SPEED_BONUS * signed else MAX_LEAD_DRAG * signed
+		setQuantized(kart, "CatchupBonus", topSpeed, 1)
+		setQuantized(kart, "CatchupAccel", MAX_ACCEL_BONUS * math.max(signed, 0), 0.05)
 	end
 end
 

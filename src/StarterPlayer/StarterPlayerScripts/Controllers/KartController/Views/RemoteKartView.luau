@@ -35,6 +35,7 @@ local NitroFlames = Import("NitroFlames")
 local DriftSparks = Import("DriftSparks")
 local WheelTrails = Import("WheelTrails")
 local CollisionFX = Import("CollisionFX")
+local KartFace = Import("KartFace")
 local getLocalFocusPosition = require(script.Parent:WaitForChild("RemoteKartView_FocusPosition"))
 
 -- Render each kart RENDER_DELAY in the past so there's always a future snapshot to
@@ -234,6 +235,11 @@ function RemoteKartView.attach(kartModel: Model, kartId: string): Handle
 	local collisionFxHandle = CollisionFX.attach(kartModel)
 	viewTrove:Add(function() collisionFxHandle.detach() end)
 
+	-- Face is model art, not an FX emitter, so it isn't LOD-gated either -- a kart going
+	-- red across the track is exactly the read it exists for.
+	local faceHandle = KartFace.attach(kartModel, state)
+	viewTrove:Add(function() faceHandle.detach() end)
+
 	-- Chassis tilt permanent too: LOD-detaching it sets PivotOffset to identity and
 	-- flattens the kart at the threshold. Cheap (one bind), so always-on is free.
 	-- Since it always runs and always overwrites Body.CFrame, ChassisTilt is the SINGLE
@@ -314,6 +320,7 @@ function RemoteKartView.attach(kartModel: Model, kartId: string): Handle
 				-- The pose stream carries only a collided BIT (no room for impact speed), so
 				-- scale loudness by this kart's rendered speed — a stand-still nudge stays quiet.
 				collisionFxHandle.trigger(latestVel)
+				faceHandle.hit()
 			end
 		end
 		poseHandlers[poseSlot] = onPose

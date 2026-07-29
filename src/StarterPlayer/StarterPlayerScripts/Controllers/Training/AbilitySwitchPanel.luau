@@ -32,10 +32,6 @@ local AbilitySwitchPanel = {}
 
 local OPEN_KEY = Enum.KeyCode.T
 
--- GridSelector has 4 authored tab holders; a player with more unlocked slots edits the
--- first 4 here (matchmaking uses 3). Past that needs more authored tabs, not code.
-local MAX_TABS = 4
-
 -- Beat between an auto-advancing pick and the next tab, so the selection reads before it moves.
 local ADVANCE_DELAY = 0.18
 
@@ -55,9 +51,11 @@ local function owned(): { string }
 	return if type(o) == "table" then o else {}
 end
 
+-- The authored tab bar caps how many slots are editable; a player with more unlocked slots edits
+-- the first N here. Past that needs more authored tabs, not code.
 local function slotCount(): number
 	local width = math.clamp(#loadout(), AbilitySlotConfig.DEFAULT_SLOTS, AbilitySlotConfig.MAX_SLOTS)
-	return math.min(width, MAX_TABS)
+	return math.min(width, GridSelector.slotCount())
 end
 
 -- One slot's roster: owned abilities, minus any equipped in ANOTHER slot (loadout stays
@@ -78,7 +76,7 @@ local function renderSlot(slotIndex: number)
 			end
 		end
 		if takenElsewhere then continue end
-		table.insert(items, { id = id, name = cfg.Name or id, icon = cfg.Icon, image = AbilityIcon.image(id) })
+		table.insert(items, { id = id, name = AbilityIcon.name(id) or cfg.Name or id, image = AbilityIcon.image(id) })
 	end
 	GridSelector.setItems(items)
 
@@ -86,15 +84,12 @@ local function renderSlot(slotIndex: number)
 	GridSelector.setSelected((type(here) == "string" and here ~= "") and here or nil)
 end
 
--- Mirror each slot's equipped ability into its tab (real Image, falling back to the emoji,
--- then the Q/E/R label for an empty slot).
+-- Mirror each slot's equipped ability into its tab (blank while the slot is empty — the authored
+-- tab carries its own key badge).
 local function refreshTabIcons()
 	local equipped = loadout()
 	for i = 1, slotCount() do
-		local label = Keybinds.slotLabel(i)
-		local id = equipped[i]
-		local cfg = (type(id) == "string" and id ~= "") and AbilityConfigs.get(id) or nil
-		GridSelector.setTabContent(i, { image = cfg and AbilityIcon.image(id), text = (cfg and cfg.Icon) or label })
+		GridSelector.setTabContent(i, AbilityIcon.image(equipped[i]))
 	end
 end
 
@@ -142,7 +137,6 @@ local function open()
 	GridSelector.open({
 		title = titleForSlot(1),
 		tabs = labels,
-		mode = "kart", -- the KartSelector frame; same layout matchmaking's ability picker uses
 		onTab = selectTab,
 		onSelect = onPick,
 		onClose = function() close() end, -- mobile has no T key; the match picker omits this

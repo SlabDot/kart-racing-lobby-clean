@@ -34,6 +34,7 @@ local AbilitySlotConfig = require(ReplicatedStorage.Scripts.Abilities.Util.Abili
 local KartAnim = require(ReplicatedStorage.Scripts.Kart.KartAnim)
 local MatchLayer = require(ReplicatedStorage.Scripts.MatchLayer)
 local Karts = require(ReplicatedStorage.Scripts.Abilities.Util.Karts)
+local ActionFeed = require(ReplicatedStorage.Scripts.ActionFeed)
 
 local AbilityService = {}
 
@@ -215,6 +216,7 @@ function AbilityService.tryActivate(player: Player, abilityId: string, act: any?
 	-- arg3 forcedVictimId stays nil on a self-cast; arg4 carries the activation
 	-- context so context-variant/combo abilities pick the same branch everywhere.
 	fireActivated(activatedRemote, player.UserId, abilityId, nil, useAct)
+	ActionFeed.reportCast(player.UserId, abilityId)
 	if cfg.OnServerActivated then
 		local ok, err = pcall(cfg.OnServerActivated, player.UserId, { act = useAct })
 		if not ok then
@@ -333,6 +335,7 @@ function AbilityService.forceActivate(ownerUserId: number, abilityId: string, ct
 	local act = (ctx and ctx.act) or NEUTRAL_ACT
 	local activatedRemote = ensureRemote("AbilityActivated")
 	fireActivated(activatedRemote, ownerUserId, abilityId, forcedVictimId, act)
+	ActionFeed.reportCast(ownerUserId, abilityId) -- covers bots (BotDriver casts through here) and admin force-casts
 
 	if cfg.OnServerActivated then
 		local serverCtx = { forcedVictimId = forcedVictimId, act = act }
@@ -481,6 +484,7 @@ function AbilityService:Start()
 	ensureRemote("AbilityActivated")
 	ensureRemote("AbilityCooldownSet") -- server-pushed start-line cooldown (primeRaceStart); exists before HUDs bind
 	local devEquip = ensureRemote("AbilityDevSetEquipped")
+	ActionFeed.serve() -- accepts victim-side hit reports for the match action feed
 
 	requestRemote.OnServerEvent:Connect(function(player, abilityId, rawAct)
 		if type(abilityId) ~= "string" or #abilityId == 0 then

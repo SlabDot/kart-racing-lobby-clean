@@ -135,8 +135,9 @@ function Scaffold.applySound(s: Sound, entry: { id: string, volume: number?, loo
 end
 
 -- Create / fill every Sound in the manifest: ability sounds at
--- AbilityAssets/<id>/Sounds/<name> (so Assets.playSound resolves them) and the loose
--- kart / race / UI library at Shared/SoundLibrary/<name>. Idempotent — an existing
+-- AbilityAssets/<id>/Sounds/<name>, skin overrides at
+-- AbilityAssets/<id>/Skins/<skinId>/Sounds/<name> (so Assets.playSound resolves both), and the
+-- loose kart / race / UI library at Shared/SoundLibrary/<name>. Idempotent — an existing
 -- Sound keeps its place; only its id/volume/looped are (re)written from the manifest.
 -- Returns the touched Instances (caller owns ChangeHistory + Selection).
 function Scaffold.fillFromManifest(): { Instance }
@@ -164,6 +165,16 @@ function Scaffold.fillFromManifest(): { Instance }
 		local soundsFolder = ensureFolder(ensureFolder(froot, id), "Sounds")
 		for name, entry in sounds do
 			ensureSound(soundsFolder, name, entry)
+		end
+	end
+
+	for id, skins in SoundManifest.SKIN or {} do
+		local skinsFolder = ensureFolder(ensureFolder(froot, id), "Skins")
+		for skinId, sounds in skins do
+			local soundsFolder = ensureFolder(ensureFolder(skinsFolder, skinId), "Sounds")
+			for name, entry in sounds do
+				ensureSound(soundsFolder, name, entry)
+			end
 		end
 	end
 

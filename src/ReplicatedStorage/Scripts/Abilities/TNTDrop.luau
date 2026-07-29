@@ -15,6 +15,7 @@ local Effects = require(script.Parent.Util:WaitForChild("Effects"))
 local HandProp = require(script.Parent.Util:WaitForChild("HandProp"))
 local DriverActionConfig = require(ReplicatedStorage:WaitForChild("Config"):WaitForChild("DriverActionConfig"))
 local MatchScene = require(script.Parent.Parent:WaitForChild("MatchScene"))
+local ActionFeed = require(script.Parent.Parent:WaitForChild("ActionFeed"))
 
 local ABILITY_ID = "TNTDrop"
 local ACTION = "OverhandThrow"
@@ -380,6 +381,7 @@ return Runtime.compile({
 				playDetonationVFX(detonationPos, skinId)
 				Traps.applyLocalAoE(ownerId, detonationPos, CONFIG.ExplosionRadiusStuds, function(victimKart)
 					blastKart(victimKart, detonationPos)
+					ActionFeed.report(ownerId, victimKart:GetAttribute("OwnerUserId"), ABILITY_ID)
 				end)
 			end)
 		end)

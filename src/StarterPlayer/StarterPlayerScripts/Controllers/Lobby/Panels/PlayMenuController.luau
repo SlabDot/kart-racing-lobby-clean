@@ -17,6 +17,7 @@ local MatchModes = require(Config.MatchModes)
 local Controllers = script:FindFirstAncestor("Controllers")
 local UIAnim = require(Controllers:WaitForChild("Shared"):WaitForChild("UIAnim"))
 local UI = require(Controllers:WaitForChild("Shared"):WaitForChild("UI"))
+local Transitions = require(Controllers:WaitForChild("Shared"):WaitForChild("Transitions"))
 local HudScale = require(Controllers:WaitForChild("Shared"):WaitForChild("HudScale"))
 local LoadingScreen = require(Controllers:WaitForChild("System"):WaitForChild("LoadingScreenController"))
 
@@ -82,17 +83,73 @@ local function setBanner(label: TextLabel?, text: string)
 	end
 end
 
+-- MATCHMAKING FOCUS -- while you are picking a mode or waiting in the queue, that IS the screen: the
+-- currency pill, task strip, hotbar, party dock and every other panel go away until you leave. The
+-- blanking itself is UI's `matchmaking` exclusive context; the one thing it can't do is the HUD's own
+-- children, because the picker is a Frame inside LobbyHUD rather than a unit of its own — so the
+-- siblings are hidden here, and only the ones that were actually up are put back.
+-- VsFrame is deliberately NOT here: the team-vs-team strip IS the thing the pad is for, and
+-- VsHudController owns when it shows. BottomHotbar stays listed for the off-pad case (the PLAY
+-- button) — on a pad VsHudController has already hidden it, so it never gets double-owned.
+local FOCUS_HIDES = { "BottomHotbar", "Play", "PartyStrip", "InvitePrompt" }
+-- The versus strip is the only thing left on screen, so give it the room.
+local VS_SCALE = 1.5
+local hiddenSiblings: { GuiObject } = {}
+local focused = false
+-- Three things can hold the screen and they overlap: standing on a pad, having the picker open, and
+-- waiting in the queue. Reference-counted by reason, or closing the picker while still stood on the
+-- pad would hand the lobby chrome back underneath you.
+local focusReasons: { [string]: true } = {}
+
+local function setFocus(reason: string, on: boolean)
+	focusReasons[reason] = if on then true else nil
+	local want = next(focusReasons) ~= nil
+	if want == focused then
+		return
+	end
+	focused = want
+	on = want
+	UI.setContext("matchmaking", on, "PlayMenu")
+	local hud = panel and panel.Parent
+	-- Scale rather than resize: the strip's slots are offset-sized, so growing the frame would only
+	-- pad it, and a UIScale composes with whatever HudScale published as the resting size.
+	local vs = hud and hud:FindFirstChild("VsFrame")
+	if vs and vs:IsA("GuiObject") then
+		UIAnim.scaleTo(vs, if on then VS_SCALE else 1)
+	end
+	if on then
+		if hud then
+			for _, name in FOCUS_HIDES do
+				local sib = hud:FindFirstChild(name)
+				if sib and sib:IsA("GuiObject") and sib.Visible then
+					sib.Visible = false
+					table.insert(hiddenSiblings, sib)
+				end
+			end
+		end
+	else
+		for _, sib in hiddenSiblings do
+			if sib.Parent then
+				sib.Visible = true
+			end
+		end
+		table.clear(hiddenSiblings)
+	end
+end
+
 local function hideBanner()
 	searchActive = false
 	if bannerRoot then
 		bannerRoot.Visible = false
 	end
+	setFocus("search", false) -- search over; the pad still holds it if you are stood on one
 end
 
 -- Show the top banner and run the elapsed timer until the search ends.
 local function startSearch(modeLabel: string)
 	searchStart = os.clock()
 	searchActive = true
+	setFocus("search", true) -- re-queueing from the rematch bar never opens the picker, so raise it here too
 	setBanner(bannerTitle, "Searching for players...")
 	setBanner(bannerMode, modeLabel)
 	setBanner(bannerTimer, "0:00")
@@ -116,8 +173,10 @@ local function joinQueue(channel: string)
 	local mode = MatchModes.byId(selectedModeId)
 	local where = if channel == "global" then "Global" else "Lobby"
 	Network:FireServer("MatchmakeRequest", { action = "join", modeId = selectedModeId, channel = channel })
-	-- Close the picker, hand over to the top search banner.
+	-- Close the picker, hand over to the top search banner. The picker's hold on the screen goes with
+	-- it — startSearch takes its own, so the blanking is continuous across the handover.
 	if panel then UIAnim.sinkOut(panel) end
+	setFocus("picker", false)
 	startSearch(`{mode and mode.label or "?"}  ·  {where}`)
 end
 
@@ -128,6 +187,7 @@ end
 
 local function openPanel()
 	if panel then
+		setFocus("picker", true)
 		UIAnim.riseIn(panel)
 	end
 end
@@ -141,6 +201,7 @@ local function closePanel()
 	if panel then
 		UIAnim.sinkOut(panel)
 	end
+	setFocus("picker", false) -- unconditional: the search and the pad hold their own reasons
 end
 
 local function onStatus(payload: any)
@@ -256,6 +317,22 @@ function PlayMenuController:Start()
 	if not panel then
 		return
 	end
+
+	-- Standing on a matchmaking pad IS the matchmaking state, whether or not the picker is up: the
+	-- screen clears the moment you step on and comes back when you step off. Zone-driven rather than
+	-- hooked onto the pad itself, so it holds for every way in (pad, PLAY button, party pull, rematch).
+	Transitions.register("PlayMenu", {
+		zones = { Transitions.Zone.Queue },
+		enter = function()
+			setFocus("pad", true)
+		end,
+		exit = function()
+			setFocus("pad", false)
+		end,
+		audit = function()
+			return if focusReasons.pad then "matchmaking focus still held for the pad" else nil
+		end,
+	})
 
 	if openButton then
 		UIAnim.bindButton(openButton)

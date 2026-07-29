@@ -60,8 +60,12 @@ function GarageRefresh.kartTileImage(desc): string?
 	if type(desc.Image) == "string" and #desc.Image > 0 then
 		return desc.Image
 	end
+	local userId = game:GetService("Players").LocalPlayer.UserId
 	for _, s in KartSkinConfig.skinsFor(desc.Id) do
-		if type(s.Icon) == "string" and #s.Icon > 0 then
+		-- Skip a personal skin you have no claim on: borrowing its icon would put a dev's kart on
+		-- the tile of anyone who hasn't won it.
+		if type(s.Icon) == "string" and #s.Icon > 0
+			and (KartSkinConfig.isInnate(s, userId) or Data.ownsModelSkin(s.Id)) then
 			return s.Icon
 		end
 	end
@@ -275,6 +279,12 @@ local function refreshKart()
 	local owned = Data.ownedKartSet()[kartId] == true
 	local equipped = DataController:Get("EquippedKart") == kartId
 	local rarity = RarityConfig.color(desc.Rarity)
+	-- Take the stand back off whatever the ability tab left on it, onto the tier of the kart + skin it
+	-- is actually showing. Cheap and unconditional: this runs per interaction, not per frame.
+	local kartPad = GarageFocus.pad()
+	if kartPad then
+		GarageShowroom.applyRarity(kartPad, kartId, S.selectedModelSkin, desc.Rarity or "Common")
+	end
 	-- On the PAINT / SKINS strips the CTA is about the focused SKIN, not the kart underneath it: a
 	-- locked one routes to refreshSkinBuy instead, so anything reaching here is owned and the only
 	-- question left is whether it is the one currently worn. "Default" is the kart's own look — always
@@ -417,6 +427,13 @@ local function refreshAbility()
 	-- and cooldown follow, so nothing that used to be here was lost.
 	local abilityRarity = AbilitySkins.rarityFor(id, showingSelection)
 	local rarityColor = RarityConfig.color(abilityRarity)
+	-- The stand under the demo wears the ABILITY's tier while this tab is up (its equipped/previewed
+	-- skin included, same rule as the card above it), so a Mythic skin lights the podium Mythic. Only
+	-- the focused pad: the rest of the ring is still showing karts. refreshKart puts it back.
+	local abilityPad = GarageFocus.pad()
+	if abilityPad then
+		GarageShowroom.setRarity(abilityPad, abilityRarity)
+	end
 	setDual(S.rarityText, S.rarityShadow,
 		`{string.upper(abilityRarity)} · {Cfg.SHAPE_LABEL[shape] or string.upper(shape)} · {math.floor(desc.Cooldown or 0)}s`)
 	setRarityColor(rarityColor)

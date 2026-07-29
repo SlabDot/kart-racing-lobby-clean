@@ -419,6 +419,7 @@ function ShopController:Init()
 	MenuManager.register("Shop", {
 		group = "panel",
 		modal = true,
+		freeze = false, -- a lobby overlay: keep walking while you browse
 		setOpen = function(on)
 			if on then
 				Telemetry.step("Purchase", "ShopOpened")

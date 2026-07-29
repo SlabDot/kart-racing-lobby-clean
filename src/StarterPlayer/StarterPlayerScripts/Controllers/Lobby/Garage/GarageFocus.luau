@@ -97,7 +97,11 @@ function GarageFocus.replaceModelSkin(modelSkinId: string)
 		GarageShowroom.detachDriver()
 		pad.kart:Destroy()
 	end
-	pad.kart, pad.baseHalfHeight = GarageShowroom.placeKart(S.currentKart().Id, pad, S.selectedSkin, modelSkinId)
+	local desc = S.currentKart()
+	pad.kart, pad.baseHalfHeight = GarageShowroom.placeKart(desc.Id, pad, S.selectedSkin, modelSkinId)
+	-- The stand + its two fixtures follow the skin being shown, so stepping along the rail recolours
+	-- the podium under the kart. Reverting a preview comes back through here too (resyncSkinPreview).
+	GarageShowroom.applyRarity(pad, desc.Id, modelSkinId, desc.Rarity or "Common")
 	pad.camCF = GarageFocus.padCamCF(pad, S.card.stage == "customise")
 	GarageCamera.moveTo(pad.camCF)
 end

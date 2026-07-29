@@ -11,6 +11,7 @@ local Debris = game:GetService("Debris")
 local MatchScene = require(script.Parent.Parent:WaitForChild("MatchScene"))
 local Karts = require(script.Parent.Util:WaitForChild("Karts"))
 local Effects = require(script.Parent.Util:WaitForChild("Effects"))
+local ActionFeed = require(script.Parent.Parent:WaitForChild("ActionFeed"))
 local Scope = require(script.Parent.Util:WaitForChild("Scope"))
 
 local EMIT_DURATION = 9
@@ -149,6 +150,7 @@ return Runtime.compile({
 			end
 
 			if not blinded then
+				ActionFeed.report(ownerId, lp.UserId, "SmokeScreen")
 				local pg = lp:FindFirstChildOfClass("PlayerGui")
 				if not pg then return end
 				blinded = true

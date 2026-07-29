@@ -146,10 +146,25 @@ local function grantAllForTesting(player: Player)
 	local modelSkins: { string } = {}
 	for _, list in KartSkinConfig.Skins do
 		for _, skin in list do
-			table.insert(modelSkins, skin.Id)
+			if KartSkinConfig.isInnate(skin, player.UserId) then
+				table.insert(modelSkins, skin.Id)
+			end
 		end
 	end
 	topUp("OwnedKartModelSkins", modelSkins)
+end
+
+-- A dev starts every session owning their own kart, dev mode or not — "sunder has his car from the
+-- start" is the rule, and re-granting on load means a profile wipe can't quietly take it away.
+-- Deliberately not part of grantAllForTesting: that one is gated on KartDevMode and switching it off
+-- for a live build must not strip a personal kart.
+local function grantPersonalSkins(player: Player)
+	if not DataService:GetProfile(player) then
+		return
+	end
+	for _, skinId in KartSkinConfig.innateSkinIds(player.UserId) do
+		KartShopService.GrantModelSkin(player, skinId, AnalyticsConfig.RewardSource.Innate)
+	end
 end
 
 function KartShopService.ownsKart(player: Player, kartId: string): boolean
@@ -292,6 +307,10 @@ local function equipSkin(player: Player, kartId: string, skinId: string)
 end
 
 -- MODEL skins (full model swap) — mirror the paint flow: owned globally, equipped per kart.
+-- Pure profile membership, deliberately with no Owners check on top: a personal skin won off its
+-- dev in a 1v1 is owned by the winner as fully as any crate drop, and an allowlist here would let
+-- them win it and never wear it. Personal skins are instead gated where they ENTER the profile
+-- (GrantModelSkin), which is the one place that can tell a duel prize from a crate roll.
 function KartShopService.ownsModelSkin(player: Player, skinId: string): boolean
 	local owned = DataService:Get(player, "OwnedKartModelSkins")
 	if type(owned) == "table" then
@@ -304,9 +323,26 @@ function KartShopService.ownsModelSkin(player: Player, skinId: string): boolean
 	return false
 end
 
+-- The one `source` that may put a PERSONAL skin into a stranger's profile: won off its dev in a 1v1.
+KartShopService.DUEL_SOURCE = AnalyticsConfig.RewardSource.Duel
+
 -- Grant a model skin into the global set. For crate drops / premium unlocks. True if newly granted.
 function KartShopService.GrantModelSkin(player: Player, skinId: string, source: string?): boolean
-	if not KartSkinConfig.findSkin(skinId) then
+	local skin = KartSkinConfig.findSkin(skinId)
+	if not skin then
+		return false
+	end
+	-- DataService:Update is a silent no-op without a profile, so returning true here would report a
+	-- grant that never landed — and the duel path announces a prize off the back of that `true`.
+	if not DataService:GetProfile(player) then
+		return false
+	end
+	-- Every other caller (crate roll, product, gamepass, dev top-up) is generic and would happily
+	-- hand out a dev's kart, so the refusal lives here rather than in each of them. Only two things
+	-- get past it: the owner themselves, and a duel prize.
+	if KartSkinConfig.isPersonal(skin)
+		and not KartSkinConfig.isInnate(skin, player.UserId)
+		and source ~= KartShopService.DUEL_SOURCE then
 		return false
 	end
 	if KartShopService.ownsModelSkin(player, skinId) then
@@ -329,6 +365,11 @@ local function buyModelSkin(player: Player, kartId: string, skinId: string)
 	end
 	local skin = KartSkinConfig.skinById(kartId, skinId)
 	if not skin then
+		return reply(player, "buyModelSkin", false, skinId, "unknown")
+	end
+	-- "unknown", not "not-for-sale": a personal skin shouldn't confirm it exists to anyone else, and
+	-- it has no price to its owner either — the only way one changes hands is a duel.
+	if KartSkinConfig.isPersonal(skin) then
 		return reply(player, "buyModelSkin", false, skinId, "unknown")
 	end
 	if not KartShopService.ownsKart(player, kartId) then
@@ -394,11 +435,13 @@ end
 function KartShopService:Start()
 	DataService.ProfileLoaded:Connect(function(player)
 		grantStarterKarts(player)
+		grantPersonalSkins(player)
 		grantAllForTesting(player)
 	end)
 	-- Catch-up: profiles that finished loading before this service started.
 	for _, player in game:GetService("Players"):GetPlayers() do
 		grantStarterKarts(player)
+		grantPersonalSkins(player)
 		grantAllForTesting(player)
 	end
 

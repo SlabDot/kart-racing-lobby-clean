@@ -1,7 +1,7 @@
 --!strict
 --@title: MatchListController
 --[[@description:
-	On-screen browser for the live matches (StarterGui.MatchSpecate): a scrollable list of the active
+	On-screen browser for the live matches (StarterGui.MatchSpetcate): a scrollable list of the active
 	match scenes, each row showing the match id + who's in it, with a Spectate button that hands off to
 	MatchSpectateController.WatchMatch. Opened from the world "Spectate" surfaces (MatchesBoardController),
 	replacing their per-row direct-spectate with this richer list. Loads in the lobby (NOT MatchOnly) so
@@ -183,9 +183,9 @@ function MatchListController.Close()
 end
 
 function MatchListController:Init()
-	local found = UI.wait("MatchSpecate", 10) :: Frame?
+	local found = UI.wait("MatchSpetcate", 10) :: Frame?
 	if not found then
-		warn("[MatchListController] MatchUI.MatchSpecate missing; match list disabled")
+		warn("[MatchListController] MatchUI.MatchSpetcate missing; match list disabled")
 		return
 	end
 	screen = found
@@ -193,7 +193,7 @@ function MatchListController:Init()
 
 	content = pathTo(found, "Content")
 	if not content then
-		warn("[MatchListController] MatchSpecate.Content missing; match list disabled")
+		warn("[MatchListController] MatchSpetcate.Content missing; match list disabled")
 		screen = nil
 		return
 	end
@@ -209,7 +209,7 @@ function MatchListController:Init()
 	end
 	template = mains[1]
 	if not template then
-		warn("[MatchListController] no Main template frame in MatchSpecate.Content; match list disabled")
+		warn("[MatchListController] no Main template frame in MatchSpetcate.Content; match list disabled")
 		screen = nil
 		return
 	end

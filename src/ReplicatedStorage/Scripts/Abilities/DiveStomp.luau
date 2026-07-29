@@ -6,6 +6,7 @@ local Karts = require(script.Parent.Util:WaitForChild("Karts"))
 local MatchScene = require(script.Parent.Parent:WaitForChild("MatchScene"))
 local Assets = require(script.Parent.Util:WaitForChild("Assets"))
 local Effects = require(script.Parent.Util:WaitForChild("Effects"))
+local ActionFeed = require(script.Parent.Parent:WaitForChild("ActionFeed"))
 local MathUtil = require(script.Parent.Parent.Kart:WaitForChild("Util"):WaitForChild("MathUtil"))
 
 local Debris = game:GetService("Debris")
@@ -134,6 +135,7 @@ local function performStomp(ownerId: number, forcedPower: number?)
 			local dir = if flat.Magnitude > 1e-3 then flat.Unit else casterCF.RightVector
 			Effects.fling(opp.kart, dir, CONFIG.BaseFlingOut * power, CONFIG.BaseFlingUp * power)
 			Effects.stun(opp.kart, CONFIG.BaseStunSeconds * power)
+			ActionFeed.report(ownerId, opp.ownerId, "DiveStomp")
 		end
 	end
 end

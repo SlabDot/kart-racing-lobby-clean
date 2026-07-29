@@ -33,6 +33,14 @@ export type KartSkin = {
 	-- to the kart's own sound, and a skin with no Sounds at all just sounds like its kart.
 	-- Swapped in by KartConfigs.resolveForModel — see SoundManifest's PER-SKIN section.
 	Sounds: { [string]: string }?,
+	-- PERSONAL skin. The UserIds that START with it, and the only players it can be WON from:
+	-- the sole way anyone else gets one is to beat an owner in a 1v1 while they are driving it
+	-- (KartWager, settled from Match's payout). Winning does not take it off the owner, and a
+	-- winner is not themselves a target -- every copy in circulation traces back to beating a
+	-- listed owner in person, so the kart can't spread on its own.
+	-- Never sold, never dropped, never handed out by a dev top-up.
+	-- Deliberately NOT AdminAuth: that returns true for everyone in Studio, and these are personal.
+	Owners: { number }?,
 }
 
 -- [kartId] = skins offered on that kart. Ids must be globally unique (ownership is global).
@@ -99,6 +107,12 @@ local SKINS: { [string]: { KartSkin } } = {
 	Kart6 = {
 		{ Id = "Kart6_Hypercar", Name = "Hypercar", Icon = "rbxassetid://78176430613994", Rarity = "Legendary", Price = 0, Model = "Kart6_Hypercar", Source = "Crate",
 			Description = "Supercar bodywork on a kart chassis. Absurd, and worth it." },
+		{ Id = "Kart6_ArminSupercar", Name = "Armin's Supercar", Icon = "rbxassetid://131177199405283", Rarity = "Admin", Price = 0, Model = "Kart6_ArminSupercar", Source = "Crate",
+			Description = "Wears its mood on the nose: grinning under 120, wide-eyed over 130, furious when you hit it.",
+			Owners = { 4859807019 } }, -- Armin
+		{ Id = "Kart6_ShadowDrifter", Name = "Shadow Drifter", Rarity = "Admin", Price = 0, Model = "Kart6_ShadowDrifter", Source = "Crate",
+			Description = "Matte black with the lights left on. Built to come out of the corner sideways.",
+			Owners = { 5662903226 } }, -- sunder
 	},
 	Kart7 = {
 		{
@@ -164,6 +178,41 @@ function KartSkinConfig.findSkin(skinId: string): (KartSkin?, string?)
 		end
 	end
 	return nil, nil
+end
+
+function KartSkinConfig.isPersonal(skin: KartSkin): boolean
+	return skin.Owners ~= nil
+end
+
+-- True for a skin this player is BORN with — no Owners list (public), or their id on it. This is the
+-- predicate for "may be granted freely": the starter grant, the KartDevMode top-up and /unlock all
+-- read it, so none of them can hand a dev's kart to anyone else. It is NOT "may equip" — a duel
+-- winner is false here and still owns the skin. Ownership lives in the profile; ask
+-- KartShopService.ownsModelSkin.
+function KartSkinConfig.isInnate(skin: KartSkin, userId: number): boolean
+	if not skin.Owners then
+		return true
+	end
+	return table.find(skin.Owners, userId) ~= nil
+end
+
+function KartSkinConfig.isInnateId(skinId: string, userId: number): boolean
+	local skin = KartSkinConfig.findSkin(skinId)
+	return skin == nil or KartSkinConfig.isInnate(skin, userId)
+end
+
+-- The personal skins `userId` starts with, granted on every profile load so a dev keeps their own
+-- kart across a wipe.
+function KartSkinConfig.innateSkinIds(userId: number): { string }
+	local ids: { string } = {}
+	for _, list in SKINS do
+		for _, s in list do
+			if s.Owners and table.find(s.Owners, userId) then
+				table.insert(ids, s.Id)
+			end
+		end
+	end
+	return ids
 end
 
 -- Only Garage skins are purchasable; a Crate skin's Price is not a valid buy price.

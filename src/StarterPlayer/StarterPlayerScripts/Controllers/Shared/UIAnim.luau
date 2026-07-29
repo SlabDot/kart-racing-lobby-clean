@@ -581,11 +581,13 @@ function UIAnim.staggerIn(nodes: { GuiObject }, gap: number?)
 end
 
 -- A quick scale "punch": kick to `to` then spring back to 1 (juice on open / confirm). `to` below 1
--- squashes instead of swelling — a "rejected" poke.
-function UIAnim.punch(gui: GuiObject, to: number?)
+-- squashes instead of swelling — a "rejected" poke. `preset` overrides the return spring for a caller
+-- that wants the kick without POP's overshoot — pass a critically damped pair ({1, n}) and it snaps
+-- back dead, no wobble.
+function UIAnim.punch(gui: GuiObject, to: number?, preset: { number }?)
 	local scale = ensureScale(gui)
 	setScaleNow(scale, to or 1.08)
-	springScale(scale, 1, POP)
+	springScale(scale, 1, preset or POP)
 end
 
 -- Spring a node's UIScale to a MULTIPLIER of its resting size, for callers that want to hold a scale

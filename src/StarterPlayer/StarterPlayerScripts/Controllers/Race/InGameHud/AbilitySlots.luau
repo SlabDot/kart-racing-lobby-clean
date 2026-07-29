@@ -20,6 +20,7 @@ local AbilityIcon = Import("AbilityIcon")
 local RarityConfig = Import("Config/RarityConfig")
 local Keybinds = Import("Keybinds")
 local UIAnim = Import("UIAnim")
+local UiSound = Import("UiSound")
 local PressFx = require(script.Parent:WaitForChild("PressFx"))
 
 local AbilitySlots = {}
@@ -28,6 +29,18 @@ local player = Players.LocalPlayer
 
 local READY_COLOR = Color3.fromRGB(120, 255, 190)
 local DENY_COLOR = Color3.fromRGB(255, 90, 90)
+
+-- The press answering itself. An ability's own audio (where it has any) belongs to its Apply and lands
+-- later, from the world — a keyboard cast was otherwise silent until the VFX caught up. Both resolve by
+-- name and fall back to the same id the manifest holds, so the bar is audible even before Fill Sounds
+-- has run. Under ~1s each — a cue longer than the press is still playing when the next one fires.
+local CAST_CUE, CAST_FALLBACK = "Ability Cast", "rbxassetid://93559396055838"
+local DENY_CUE, DENY_FALLBACK = "Ability Denied", "rbxassetid://79421786645116"
+
+-- Card kick: critically damped ({1, n}), so it returns dead instead of wobbling past its resting size.
+-- UIAnim's default POP is loose on purpose and reads as cartoonish on a card this small — the cast wants
+-- a hit, not a bounce. The amplitudes stay honest: the bounce was the problem, not the travel.
+local CARD_SPRING = { 1, 9 }
 
 -- Key badge motion, all multipliers of the authored UIScale on the Keybind frame.
 local KEY_PRESS = 0.82 -- struck: the badge goes down...
@@ -38,6 +51,7 @@ local KEY_DIM = 0.55 -- and faded this far toward invisible
 type Slot = {
 	frame: Frame,
 	body: Frame, -- the card's Main art: everything scaled/punched goes here, so the row never reflows
+	outer: GuiObject?, -- the rim, a SIBLING of Main — punched alongside it or the card moves in halves
 	label: TextLabel,
 	icon: ImageLabel?,
 	glow: GuiObject?,
@@ -124,12 +138,37 @@ local function equippedFor(i: number): string?
 	return if type(id) == "string" and #id > 0 then id else nil
 end
 
+-- Kick the card. Its art is three SIBLING layers — the name, the Outer rim, and the Main fill that holds
+-- the icon — under a frame the AbilityBar's UIListLayout measures. Punching only Main twitched the fill
+-- while the rim and the name held still, which is what made a cast look like nothing happened; punching
+-- each of them moves the card as one piece and still leaves the frame alone, so the row never reflows.
+-- The icon rides Main deliberately: it is anchored (0,0), so its own UIScale would swell it out of its
+-- top-left corner instead of about the card's centre.
+local function punchCard(slot: Slot, mult: number)
+	UIAnim.punch(slot.body, mult, CARD_SPRING)
+	if slot.outer then
+		UIAnim.punch(slot.outer, mult, CARD_SPRING)
+	end
+	UIAnim.punch(slot.label, mult, CARD_SPRING)
+end
+
+local function castCue(accepted: boolean)
+	if accepted then
+		UiSound.playWithFallback(CAST_CUE, CAST_FALLBACK, 0.5, 1.1)
+	else
+		UiSound.playWithFallback(DENY_CUE, DENY_FALLBACK, 0.3, 0.85)
+	end
+end
+
 local function fireSlot(i: number)
 	local slot = slots[i]
 	if not slot then return end
 	local id = equippedFor(i)
 	if not id or not AbilityConfigs.get(id) then return end
-	if os.clock() < slot.cdEndsAt then return end
+	if os.clock() < slot.cdEndsAt then
+		castCue(false) -- dropped here, so no server verdict is coming to answer the tap
+		return
+	end
 	local req = findRemote("AbilityActivateRequest")
 	if req then
 		req:FireServer(id)
@@ -202,7 +241,7 @@ local function onCoolEnd(slot: Slot)
 	setGlow(slot, true)
 	setKeybindLive(slot, true)
 	if slot.abilityId then
-		UIAnim.punch(slot.body, 1.12)
+		punchCard(slot, 1.14)
 		UIAnim.flash(slot.frame, READY_COLOR)
 	end
 end
@@ -252,7 +291,7 @@ local function renderSlot(i: number)
 	-- Swapping the equipped ability mid-session (loadout change, slot unlock) pops the new card in so the
 	-- change is visible on a HUD the player isn't looking directly at.
 	if changed and id then
-		UIAnim.punch(slot.body, 1.14)
+		punchCard(slot, 1.14)
 	end
 	paintKeybind(i)
 end
@@ -355,6 +394,7 @@ function AbilitySlots.mount(ctx: any)
 			continue
 		end
 		local icon = body:FindFirstChild("AbilityIcon") :: ImageLabel?
+		local outer = frame:FindFirstChild("Outer") :: GuiObject?
 		local glow = frame:FindFirstChild("Glow") :: GuiObject?
 		local keybind = frame:FindFirstChild("Keybind") :: Frame?
 		-- The badge's label carries an authoring holdover for a name ("SHIFT" holding a "Q"), so it is
@@ -408,6 +448,7 @@ function AbilitySlots.mount(ctx: any)
 		slots[i] = {
 			frame = frame,
 			body = body,
+			outer = outer,
 			label = label,
 			icon = icon,
 			glow = glow,
@@ -467,16 +508,21 @@ function AbilitySlots.mount(ctx: any)
 		if type(abilityId) ~= "string" or #abilityId == 0 then return end
 		-- Confirm the cast on the card that fired it (and squash-reject a refused one) — the server's
 		-- verdict is otherwise invisible on a keyboard cast, where the button never even moved.
+		local owned = false
 		for _, slot in slots do
 			if slot.abilityId == abilityId then
+				owned = true
 				pressKeybind(slot, not not success)
 				if success then
-					UIAnim.punch(slot.body, 1.2)
+					punchCard(slot, 1.18)
 				else
-					UIAnim.punch(slot.body, 0.94)
+					punchCard(slot, 0.94)
 					UIAnim.flash(slot.frame, DENY_COLOR)
 				end
 			end
+		end
+		if owned then
+			castCue(not not success)
 		end
 		if not success then return end
 		local cfg = AbilityConfigs.get(abilityId)

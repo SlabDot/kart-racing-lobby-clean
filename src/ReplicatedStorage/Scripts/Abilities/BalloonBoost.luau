@@ -60,6 +60,7 @@ return Runtime.compile({
 		end
 
 		kit.sound("Liftoff", 0.7)
+		kit.sound("Wind", 0.6) -- glider skins only; the stock bunch has no bed and resolves nil
 		if not ownVfx then
 			kit.vfx("Air Up Effect", "above")
 			-- WIND: streaks sustained through the whole float — Wind Effects fires as one-shot bursts,

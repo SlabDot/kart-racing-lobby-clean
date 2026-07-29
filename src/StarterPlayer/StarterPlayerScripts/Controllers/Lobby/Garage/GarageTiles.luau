@@ -344,8 +344,13 @@ function GarageTiles.buildSkinTiles()
 	-- the ⊘ glyph below.
 	local baseArt = if type(desc.Image) == "string" and #desc.Image > 0 then desc.Image else nil
 	local models = { { id = "Default", name = "None", rarity = "Common", icon = baseArt } }
+	local userId = game:GetService("Players").LocalPlayer.UserId
+	-- A personal skin is invisible until you have a claim on it: your own, or one you won off its
+	-- dev in a 1v1. Anyone else never learns the tile exists.
 	for _, s in KartSkinConfig.skinsFor(kartId) do
-		table.insert(models, { id = s.Id, name = s.Name, rarity = s.Rarity, icon = s.Icon })
+		if KartSkinConfig.isInnate(s, userId) or Data.ownsModelSkin(s.Id) then
+			table.insert(models, { id = s.Id, name = s.Name, rarity = s.Rarity, icon = s.Icon })
+		end
 	end
 	for i, m in models do
 		local isNone = m.id == "Default"

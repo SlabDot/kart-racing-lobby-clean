@@ -7,7 +7,7 @@
 	gameProcessed=false, like every other world UI in this game), so we raycast the click onto the
 	surface part and resolve what it landed on ourselves. Hitting a match row (each carries a `MatchId`
 	attribute stamped by LeaderboardService) spectates that match; hitting the panel anywhere else opens
-	the on-screen MatchSpecate list (MatchListController) to browse. No-ops on a place without
+	the on-screen MatchSpetcate list (MatchListController) to browse. No-ops on a place without
 	surfaces. ]]
 
 local Players = game:GetService("Players")

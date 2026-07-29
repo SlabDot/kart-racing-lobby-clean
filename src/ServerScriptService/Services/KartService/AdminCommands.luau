@@ -8,7 +8,7 @@
 	iteration). Dispatches slash commands from Chatted when the caller passes
 	the AdminAuth gate; output is server-console print/warn only.
 
-	Commands: /equipkart, /respawnkart, /grantkart, /listkarts (/karts),
+	Commands: /give (/gift /grant), /volts, /equipkart, /respawnkart, /grantkart, /listkarts (/karts),
 	/equipability, /grantability, /listabilities (/abilities),
 	/grantabilityskin, /mothership, /task (/tasks) — daily-quest dev manager.
 ]]
@@ -586,7 +586,9 @@ local function cmdUnlock(deps: Deps, player: Player, _args: { string })
 	for _, desc in KartConfigs.allDescriptors() do
 		table.insert(kartIds, desc.Id)
 		for _, skin in KartSkinConfig.skinsFor(desc.Id) do
-			table.insert(modelSkins, skin.Id)
+			if KartSkinConfig.isInnate(skin, player.UserId) then
+				table.insert(modelSkins, skin.Id)
+			end
 		end
 	end
 	local abilityIds = AbilityConfigs.playerIds()
@@ -615,22 +617,86 @@ local function cmdUnlock(deps: Deps, player: Player, _args: { string })
 	))
 end
 
--- /volts [amount] — top up the wallet for testing a purchase. Negative spends, so /volts -500 is how
--- you get back to "can't afford" without buying anything. Defaults to 10000.
+-- /volts [amount] [player] — top up a wallet for testing a purchase. Negative spends, so /volts -500
+-- is how you get back to "can't afford" without buying anything. Defaults to 10000 on yourself.
 local function cmdVolts(deps: Deps, player: Player, args: { string })
-	if not deps.DataService:GetProfile(player) then
-		warn(string.format("%s /volts no profile loaded", tag(player)))
+	local amount = tonumber(args[1]) or 10000
+	local target = resolveTarget(player, args[2])
+	if not target then
+		warn(string.format("%s /volts no player matching %q", tag(player), tostring(args[2])))
 		return
 	end
-	local amount = tonumber(args[1]) or 10000
-	deps.DataService:Increment(player, "Coins", amount)
-	print(string.format("%s /volts %+d — balance now %s",
-		tag(player), amount, tostring(deps.DataService:Get(player, "Coins"))))
+	local ok, why = Import("AdminGifts").give(target, "Volts", nil, amount)
+	print(string.format("%s /volts %s → %s%s",
+		tag(player), why, target.Name,
+		if ok then string.format(" (balance now %s)", tostring(deps.DataService:Get(target, "Coins"))) else " FAILED"))
+end
+
+-- /give <kind> <id> [qty] [player] — the one grant command; every kind routes through AdminGifts, so
+-- it hands over exactly what a purchase would.
+--   /give volts 5000 [player]          /give item crate_gold 3 [player]
+--   /give kart Kart3 [player]          /give ability NitroBoost [player]
+--   /give paint Gold [player]          /give kartskin Kart1_HoverKart [player]
+--   /give abilityskin Rocket_Wingman [player]
+--   /give all [player]                 -- the whole catalogue
+local GIVE_KINDS: { [string]: string } = {
+	volts = "Volts", v = "Volts", coins = "Volts",
+	item = "Items", items = "Items",
+	kart = "Karts", karts = "Karts",
+	ability = "Abilities", abilities = "Abilities",
+	paint = "Paints", paints = "Paints",
+	kartskin = "ModelSkins", modelskin = "ModelSkins", kartskins = "ModelSkins",
+	abilityskin = "AbilitySkins", abilityskins = "AbilitySkins",
+	all = "All", everything = "All",
+}
+
+local function cmdGive(_deps: Deps, player: Player, args: { string })
+	local AdminGifts = Import("AdminGifts")
+	local kind = GIVE_KINDS[string.lower(args[1] or "")]
+	if not kind then
+		warn(string.format("%s /give <volts|item|kart|ability|paint|kartskin|abilityskin|all> <id> [qty] [player]",
+			tag(player)))
+		return
+	end
+
+	if kind == "All" then
+		local target = resolveTarget(player, args[2])
+		if not target then
+			warn(string.format("%s /give all: no player matching %q", tag(player), tostring(args[2])))
+			return
+		end
+		local granted, total = AdminGifts.unlockAll(target)
+		print(string.format("%s /give all → %s: %d newly granted of %d", tag(player), target.Name, granted, total))
+		return
+	end
+
+	-- Volts reads args[2] as the amount; every other kind reads it as the id and args[3] as quantity.
+	local id: string? = if kind == "Volts" then nil else args[2]
+	local qty = if kind == "Volts" then tonumber(args[2]) else tonumber(args[3])
+	-- The quantity is optional, so on Items a non-numeric third token is the player, not a count.
+	local whoArg = if kind == "Volts" then args[3]
+		elseif kind == "Items" then (if qty then args[4] else args[3])
+		else args[3]
+	if kind ~= "Volts" and not id then
+		warn(string.format("%s /give %s needs an id — known: %s",
+			tag(player), kind, table.concat(AdminGifts.ids(kind), ", ")))
+		return
+	end
+	local target = resolveTarget(player, whoArg)
+	if not target then
+		warn(string.format("%s /give: no player matching %q", tag(player), tostring(whoArg)))
+		return
+	end
+	local ok, why = AdminGifts.give(target, kind, id, qty)
+	print(string.format("%s /give %s → %s: %s%s", tag(player), kind, target.Name, why, if ok then "" else " FAILED"))
 end
 
 local handlers: { [string]: (deps: Deps, player: Player, args: { string }) -> () } = {
 	volts = cmdVolts,
 	coins = cmdVolts,
+	give = cmdGive,
+	gift = cmdGive,
+	grant = cmdGive,
 	lock = cmdLock,
 	unlock = cmdUnlock,
 	grantall = cmdUnlock,

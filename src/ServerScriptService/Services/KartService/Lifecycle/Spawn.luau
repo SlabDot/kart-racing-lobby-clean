@@ -460,8 +460,16 @@ function Lifecycle.new(ctx: Context)
 		do
 			local modelSkins = ctx.DataService:Get(player, "EquippedKartModelSkins")
 			local skinId = if typeof(modelSkins) == "table" then modelSkins[kartId] else nil
+			-- Last gate: an equip row left over from a skin the player no longer owns would
+			-- otherwise still spawn the model. Read against OWNERSHIP, not KartSkinConfig's Owners
+			-- list — a duel winner legitimately drives a personal kart they aren't innate to.
+			-- Inlined rather than calling KartShopService.ownsModelSkin: that service requires
+			-- KartService back, and this runs on the spawn path.
 			if typeof(skinId) == "string" and #skinId > 0 then
-				modelName = KartSkinConfig.modelFor(kartId, skinId)
+				local owned = ctx.DataService:Get(player, "OwnedKartModelSkins")
+				if typeof(owned) == "table" and table.find(owned, skinId) then
+					modelName = KartSkinConfig.modelFor(kartId, skinId)
+				end
 			end
 		end
 		local inst = buildKartInstance(kartId, spawnCFrame, modelName)

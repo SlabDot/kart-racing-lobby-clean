@@ -16,8 +16,9 @@ local AbilityConfigs = require(ReplicatedStorage.Scripts.Abilities)
 local Controllers = script:FindFirstAncestor("Controllers")
 local Blur = require(Controllers:WaitForChild("Shared"):WaitForChild("Blur"))
 local PlayerState = require(Controllers:WaitForChild("Shared"):WaitForChild("PlayerState"))
-local IconBadge = require(Controllers:WaitForChild("Shared"):WaitForChild("IconBadge"))
 local MenuManager = require(Controllers:WaitForChild("Shared"):WaitForChild("MenuManager"))
+local UIAnim = require(Controllers:WaitForChild("Shared"):WaitForChild("UIAnim"))
+local UI = require(Controllers:WaitForChild("Shared"):WaitForChild("UI"))
 
 local PlayerProfileController = {}
 
@@ -26,6 +27,7 @@ local camera = workspace.CurrentCamera
 
 local MAX_DISTANCE = 90
 local DOUBLE_TAP_WINDOW = 0.4
+local MODAL_BLUR = 24 -- matches MenuManager's modal blur, so the card reads like the other panels
 local ACCENT = Color3.fromRGB(120, 90, 255)
 
 -- Flip to true to trace hover/click targeting. Per-frame while hovering — keep it off by default.
@@ -234,6 +236,34 @@ end
 
 -- PROFILE CARD --------------------------------------------------------------
 
+-- The authored Icon slot is an opaque placeholder box and there is no glyph label at all. Blank the
+-- slot and add the emoji fallback ONCE at boot, before any entrance runs: UIAnim's fade captures each
+-- node's transparency the first time it touches it, so a slot blanked later would be painted back in.
+local function prepTile(tile: Frame)
+	local main = tile.Base.Main
+	local slot = main:FindFirstChild("Icon") :: ImageLabel?
+	if not slot then
+		return
+	end
+	slot.BackgroundTransparency = 1
+	slot.ScaleType = Enum.ScaleType.Fit
+	slot.Image = ""
+	slot.Visible = false
+
+	local emoji = Instance.new("TextLabel")
+	emoji.Name = "IconEmoji"
+	emoji.BackgroundTransparency = 1
+	emoji.Text = ""
+	emoji.TextScaled = true
+	emoji.TextColor3 = Color3.fromRGB(235, 235, 245)
+	emoji.Font = Enum.Font.GothamBold
+	emoji.AnchorPoint = slot.AnchorPoint
+	emoji.Position = slot.Position
+	emoji.Size = slot.Size
+	emoji.ZIndex = slot.ZIndex + 1
+	emoji.Parent = main
+end
+
 local function findCard(pg: Instance): boolean
 	cardGui = pg:WaitForChild("SharedUI", 10) and pg:FindFirstChild("PlayerProfileUI", true) :: Frame
 	if not cardGui then
@@ -258,6 +288,10 @@ local function findCard(pg: Instance): boolean
 	local content = base:WaitForChild("MostPlayedKarts").Content :: Frame
 	kartTile = content.Kart
 	abilityTiles = { content.Ability1, content.Ability2, content.Ability3 }
+	prepTile(kartTile)
+	for _, tile in abilityTiles do
+		prepTile(tile)
+	end
 
 	-- The authored card has no close button: sink clicks on the card itself and add a full-screen
 	-- transparent backdrop behind it that closes when clicked off.
@@ -282,36 +316,24 @@ local function setStat(title: TextLabel, shadow: TextLabel, text: string)
 	shadow.Text = text
 end
 
--- `image` is an optional Roblox asset shown over the tile; when absent the emoji `icon` renders as
--- text. `nameLabel` is the tile's caption ("KartName" or "AbilityName").
+-- `image` is the kart/ability art, painted onto the tile's authored Icon slot; the emoji `icon` is
+-- only a fallback for entries with no art. `nameLabel` is the tile's caption ("KartName"/"AbilityName").
 local function setTile(tile: Frame, nameLabel: string, image: string?, icon: string, name: string)
 	local main = tile.Base.Main
 	local caption = main:FindFirstChild(nameLabel)
 	if caption and caption:IsA("TextLabel") then
 		caption.Text = name
 	end
-	local emoji = main:FindFirstChild("IconEmoji") :: TextLabel?
-	if not emoji then
-		local slot = main:FindFirstChild("Icon") :: ImageLabel?
-		emoji = Instance.new("TextLabel")
-		emoji.Name = "IconEmoji"
-		emoji.BackgroundTransparency = 1
-		emoji.TextScaled = true
-		emoji.Font = Enum.Font.GothamBold
-		emoji.ZIndex = 5
-		if slot then
-			emoji.Size = slot.Size
-			emoji.Position = slot.Position
-			emoji.AnchorPoint = slot.AnchorPoint
-			slot.ImageTransparency = 1 -- hide the authored placeholder image + its box
-			slot.BackgroundTransparency = 1
-		else
-			emoji.Size = UDim2.fromScale(0.7, 0.7)
-			emoji.Position = UDim2.fromScale(0.15, 0.1)
-		end
-		emoji.Parent = main
+	local hasImage = image ~= nil and image ~= ""
+	local slot = main:FindFirstChild("Icon") :: ImageLabel?
+	if slot then
+		slot.Image = if hasImage then image :: string else ""
+		slot.Visible = hasImage
 	end
-	IconBadge.apply(emoji, image, icon)
+	local emoji = main:FindFirstChild("IconEmoji") :: TextLabel?
+	if emoji then
+		emoji.Text = if hasImage then "" else icon
+	end
 	tile.Visible = true
 end
 
@@ -324,7 +346,7 @@ local function fillCard(data: any)
 
 	if data.topKart then
 		local desc = KartConfigs.descriptorOf(data.topKart)
-		setTile(kartTile, "KartName", nil, if desc then desc.Icon else "🏎️", if desc then desc.Name else data.topKart)
+		setTile(kartTile, "KartName", if desc then desc.Image else nil, if desc then desc.Icon else "🏎️", if desc then desc.Name else data.topKart)
 	else
 		kartTile.Visible = false
 	end
@@ -338,6 +360,19 @@ local function fillCard(data: any)
 			tile.Visible = false
 		end
 	end
+
+	-- The tiles arrive a round-trip after the card opened, so they get their own pop rather than
+	-- appearing fully formed behind the entrance.
+	local shown: { GuiObject } = {}
+	if kartTile.Visible then
+		table.insert(shown, kartTile)
+	end
+	for _, tile in abilityTiles do
+		if tile.Visible then
+			table.insert(shown, tile)
+		end
+	end
+	UIAnim.staggerIn(shown, 0.05)
 end
 
 -- OPEN / CLOSE --------------------------------------------------------------
@@ -349,8 +384,18 @@ function PlayerProfileController.open(other: Player)
 	dprint("open profile for", other.Name)
 	cardOpen = true
 	clearTarget()
-	Blur.show()
+	-- Same modal treatment the MenuManager panels get, asserted directly: this card isn't a
+	-- registered menu (it needs a target, so it must not appear in the touch launcher list).
+	Blur.show(MODAL_BLUR)
+	UI.setContext("modal", true, "PlayerProfile")
+	-- The stats come a round-trip later, so the previous player's tiles would ride in on the
+	-- entrance. Clear them and let fillCard stagger them back.
+	kartTile.Visible = false
+	for _, tile in abilityTiles do
+		tile.Visible = false
+	end
 	cardGui.Visible = true
+	UIAnim.riseIn(cardFrame)
 	avatarIcon.Image = `rbxthumb://type=AvatarHeadShot&id={other.UserId}&w=150&h=150`
 	setStat(nameLabel, nameShadow, other.DisplayName)
 	userLabel.Text = "@" .. other.Name
@@ -369,8 +414,14 @@ function PlayerProfileController.close()
 		return
 	end
 	cardOpen = false
-	cardGui.Visible = false
+	-- sinkOut hides `cardFrame`; drop the wrapper with it so its Dim backdrop stops eating clicks.
+	UIAnim.sinkOut(cardFrame, nil, function()
+		if not cardOpen then
+			cardGui.Visible = false
+		end
+	end)
 	Blur.hide()
+	UI.setContext("modal", false, "PlayerProfile")
 end
 
 local function registerTap(other: Player)

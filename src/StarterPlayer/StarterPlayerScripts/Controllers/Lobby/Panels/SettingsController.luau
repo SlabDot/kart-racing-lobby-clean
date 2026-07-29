@@ -21,6 +21,7 @@ local RunService = game:GetService("RunService")
 local Debris = game:GetService("Debris")
 
 local SoundKit = require(ReplicatedStorage.Scripts.SoundKit)
+local Network = require(ReplicatedStorage.Scripts.Network)
 local Config = ReplicatedStorage.Config
 local MusicConfig = require(Config.MusicConfig)
 local KeybindConfig = require(Config.KeybindConfig)
@@ -33,6 +34,7 @@ local HudScale = require(SharedUI:WaitForChild("HudScale"))
 local MenuManager = require(SharedUI:WaitForChild("MenuManager"))
 local Icon = require(ReplicatedStorage.Scripts.Utilities.ClientModuleUtils._Icon) -- TopbarPlus v3
 local Keybinds = require(SharedUI:WaitForChild("Keybinds"))
+local DataController = require(Controllers.DataController)
 local Import = require(SharedUI:WaitForChild("Import"))
 local SlotState = Import("AbilitySlotState")
 local MusicController = require(Controllers:WaitForChild("Audio"):WaitForChild("MusicController"))
@@ -293,6 +295,59 @@ local function dropdownLabel(row: any): string
 		end
 	end
 	return tostring(v)
+end
+
+-- ── persistence ───────────────────────────────────────────────────────────
+-- The values live as player attributes (fast to read, and Keybinds already worked that way); the
+-- profile is just where they sleep between sessions. Written whole rather than per key: the map is a
+-- few dozen short entries, and a partial write can't leave the panel disagreeing with the profile.
+local SAVE_DEBOUNCE = 1.5
+local saveQueued = false
+
+local function isPrefAttr(name: string): boolean
+	return string.sub(name, 1, #ATTR_PREFIX) == ATTR_PREFIX
+		or string.sub(name, 1, #Keybinds.ATTR_PREFIX) == Keybinds.ATTR_PREFIX
+end
+
+-- The saved map, flat as attributeName -> value. Two prefixes, so one watcher covers the settings
+-- rows AND the keybind cells — a row added to TABS later persists with no extra code.
+local function snapshotPrefs(): { [string]: any }
+	local out: { [string]: any } = {}
+	for name, value in player:GetAttributes() do
+		if isPrefAttr(name) then
+			out[name] = value
+		end
+	end
+	return out
+end
+
+local function queueSave()
+	if saveQueued then
+		return
+	end
+	saveQueued = true
+	-- Debounced: dragging a volume slider writes an attribute per frame, and each one would otherwise
+	-- be a remote call the server then rate-limits away — the LAST value is the one that matters.
+	task.delay(SAVE_DEBOUNCE, function()
+		saveQueued = false
+		Network:FireServer("SettingsSave", snapshotPrefs())
+	end)
+end
+
+-- Copy the saved map onto the attributes, then re-apply. Runs off DataController:OnReady because the
+-- profile replica lands after boot — reading it during Start would just see an empty table.
+local function hydrateFromProfile()
+	local saved = DataController:Get("Settings")
+	if type(saved) ~= "table" then
+		return
+	end
+	for name, value in saved do
+		if type(name) == "string" and isPrefAttr(name) and player:GetAttribute(name) == nil then
+			-- Only fill BLANKS: anything the player already touched this session is newer than the
+			-- profile, and a late replica must not undo a setting they just moved.
+			player:SetAttribute(name, value)
+		end
+	end
 end
 
 -- ── effects ───────────────────────────────────────────────────────────────
@@ -579,13 +634,15 @@ local function wireKeybind(frame: Instance, row: any)
 			if box then
 				box.Text = "…"
 			end
-			cancelCapture = Keybinds.capture(device.id, function(item)
+			cancelCapture = Keybinds.capture(device.id, function(item, cleared)
 				cancelCapture = nil
 				if item then
 					Keybinds.set(row.action, device.id, { item })
+				elseif cleared then
+					Keybinds.set(row.action, device.id, {}) -- Backspace/Delete: leave the action unbound
 				end
 				paintKeybind(frame, row) -- also restores the label when Escape cancels
-				if item then
+				if item or cleared then
 					cue(CUE_TICK, 0.35, 1.3)
 					UIAnim.flash(cell) -- the label just swaps text; flash so the rebind reads as landed
 				end
@@ -1132,6 +1189,9 @@ function SettingsController:Init()
 	MenuManager.register("Settings", {
 		group = "panel",
 		modal = true,
+		-- Reachable from the topbar in every zone and it's an overlay, not somewhere you go — so you
+		-- keep walking while it's open instead of being pinned in place to change the volume.
+		freeze = false,
 		setOpen = function(on)
 			if on then
 				SettingsController.Open()
@@ -1196,6 +1256,28 @@ function SettingsController:Start()
 			MenuManager.close("Settings")
 		end)
 	end
+
+	-- RESET: clears every stored pref and bind, so the panel falls back to the config defaults. The way
+	-- out of a bind you can't undo from the cell itself (a mouse button bound to something you now
+	-- trigger by clicking) — and the save watcher pushes the cleared map, so it survives the rejoin too.
+	local reset = pathTo(root, "Header", "ResetButton", "Main") :: GuiButton?
+	if reset then
+		UIAnim.bindButton(reset)
+		reset.Activated:Connect(function()
+			stopCapture() -- a cell mid-capture would write its bind back on top of the reset
+			for name in player:GetAttributes() do
+				if isPrefAttr(name) then
+					player:SetAttribute(name, nil)
+				end
+			end
+			Keybinds.resetAll() -- clears its cache as well as the attributes
+			applyAll()
+			for _, e in liveRows do
+				repaintRow(e, true)
+			end
+			cue(CUE_TICK, 0.4, 1.1)
+		end)
+	end
 	-- A rebind from any cell repaints the rest, so a key stolen from another action updates there too.
 	Keybinds.onChanged(function()
 		for _, e in liveRows do
@@ -1206,7 +1288,25 @@ function SettingsController:Start()
 	end)
 
 	renderTab(1)
-	applyAll() -- reflect persisted prefs before the panel is opened
+	applyAll() -- defaults immediately, so audio is never left at full while the profile is in flight
+
+	-- Then the saved prefs, once the profile replica lands: without this the join applies defaults and
+	-- the player turns the music down again every single session. OnReady rather than a wait, so the
+	-- loader is never blocked on the network.
+	DataController:OnReady(function()
+		hydrateFromProfile()
+		applyAll()
+		for _, e in liveRows do
+			repaintRow(e, true) -- the rows were built from defaults; show what was actually restored
+		end
+		-- Only start watching AFTER hydrating, or the hydrate's own SetAttribute calls would queue a
+		-- save that writes the profile straight back over itself.
+		player.AttributeChanged:Connect(function(name: string)
+			if isPrefAttr(name) then
+				queueSave()
+			end
+		end)
+	end)
 end
 
 return SettingsController

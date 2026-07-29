@@ -113,6 +113,12 @@ return {
 	-- stamps this onto the kart Model for client team-aware systems.
 	TeamId = "FFA",
 
+	-- Client preferences: the Settings panel's toggles/sliders/dropdowns AND the keybind overrides,
+	-- flat as attributeName -> value (see SettingsService for the key rules). One map rather than a
+	-- field per setting: the panel's row list is data (SettingsController.TABS) and every new row would
+	-- otherwise need a schema change to survive a rejoin. Values are only ever strings/numbers/bools.
+	Settings = {} :: { [string]: any },
+
 	OwnedGamepasses = ownedGamepasses,
 	PurchaseIdCache = purchaseIdCache,
 	GiftHistory = giftHistory,

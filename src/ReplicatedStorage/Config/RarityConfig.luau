@@ -1,9 +1,10 @@
 --!strict
 --@title: RarityConfig
 --[[@description:
-	Single source of truth for the rarity tiers -- ascending order, display colour, and whether
-	they animate (Mythic cycles a rainbow) -- plus the gradients that re-hue an authored card to
-	an accent colour. Used by the garage stand LEDs, showcase badge, roster ordering, ability HUD.
+	Single source of truth for the rarity tiers -- Common..Mythic, then Admin for personal/dev-only
+	items -- their ascending order, display colour and whether they animate (Mythic cycles a
+	rainbow), plus the gradients that re-hue an authored card to an accent colour. Used by the
+	garage stand LEDs, showcase badge, roster ordering, ability HUD.
 ]]
 
 local RarityConfig = {}
@@ -20,6 +21,10 @@ RarityConfig.Tiers = {
 	Epic = { order = 3, color = Color3.fromRGB(180, 95, 245) },
 	Legendary = { order = 4, color = Color3.fromRGB(245, 200, 60) },
 	Mythic = { order = 5, color = Color3.fromRGB(230, 60, 60), rainbow = true },
+	-- Above Mythic, and NOT for sale: personal/dev-only items (a KartSkin `Owners` allowlist, an
+	-- AbilitySkin `AdminOnly`). Cyan because it's the one hue the other five don't reach, and NOT
+	-- rainbow -- that animation is Mythic's tell, and two animated top tiers read as the same tier.
+	Admin = { order = 6, color = Color3.fromRGB(60, 245, 235) },
 } :: { [string]: Tier }
 
 local BLACK = Color3.fromRGB(0, 0, 0)
@@ -175,6 +180,15 @@ RarityConfig.CardArt = {
 		Color3.new(0.938536644, 0, 0),
 		Color3.new(0.14082551, 0, 0.00912489556),
 		Color3.new(0.947707355, 0, 0.0526588857)
+	),
+	-- The one tier with no entry on the authored sheet: built by rotating Mythic's stops onto cyan,
+	-- so it keeps the bright/near-black/bright rim rhythm the other five share. Clean values on
+	-- purpose -- there is no design here to round away.
+	Admin = art(
+		Color3.fromRGB(0, 138, 158), 18.5669994, 0.485000014,
+		Color3.new(0, 0.938536644, 0.947707355),
+		Color3.new(0, 0.14082551, 0.16),
+		Color3.new(0.0526588857, 0.947707355, 1)
 	),
 } :: { [string]: CardArt }
 

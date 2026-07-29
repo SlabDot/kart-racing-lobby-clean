@@ -234,6 +234,7 @@ function TasksPanelController:Init()
 	MenuManager.register("Quests", {
 		group = "panel",
 		modal = true,
+		freeze = false, -- a lobby overlay: keep walking while you read it
 		setOpen = function(on)
 			if on then
 				show()

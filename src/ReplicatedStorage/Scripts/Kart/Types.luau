@@ -92,10 +92,10 @@ export type KartState = {
 	sustainTimer: number,
 	sustainBonus: number,
 	-- Rubber-band catch-up: studs/s added to top speed, mirrored from the server-set
-	-- CatchupBonus kart attribute (scaled by race position). 0 for the leader.
+	-- CatchupBonus kart attribute (scaled by the gap to the pack). NEGATIVE out in front.
 	catchupBonus: number,
 	-- Same rubber-band, on acceleration: fraction added to BaseAccel (mirrored from CatchupAccel),
-	-- so a trailing racer also RECOVERS speed faster, not just carries a higher cap. 0 for the leader.
+	-- so a trailing racer also RECOVERS speed faster, not just carries a higher cap. 0 out in front.
 	catchupAccel: number,
 	-- Brakes disabled (CutTheBrakes). Maintained each tick from the replicated
 	-- Effect_BrakesCut_Until attribute; when true the integrator ignores brake input

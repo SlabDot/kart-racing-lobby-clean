@@ -64,7 +64,7 @@ local SKINS: { [string]: { AbilitySkin } } = {
 	BalloonBoost = {
 		{ Id = "BalloonBoost_Paraglider", Name = "Paraglider", Rarity = "Epic", Price = 1500,
 		  Description = "One rigid wing instead of a balloon bunch. Fades out rather than popping.",
-		  Icon = "rbxassetid://76116550311533", Needs = { "Sounds/Liftoff" } },
+		  Icon = "rbxassetid://76116550311533", Needs = { "Sounds/Liftoff", "Sounds/Wind" } },
 	},
 	-- A COLOUR skin: SlimeThrow draws itself procedurally (held gob, drip, ball, lens splat) and its
 	-- SKIN_LOOK palette also recolours the shared Slime rigs, so this needs no Skins/ art at all.
@@ -94,10 +94,16 @@ local SKINS: { [string]: { AbilitySkin } } = {
 	-- music via Karts.getSkin), so the skin is one config row plus a Skins/DiscoFever_Sun/ folder
 	-- that reuses the base leaf names (Models/Sphere, VFX/ToPlayers, Sounds/DiscoMusic). Models/Sphere
 	-- is the sun: a flat sprite + neon core, so it ships as a Model with `FaceCamera` rather than the
-	-- base ball's single part. Notes + music art land in the place later.
+	-- base ball's single part.
+	--
+	-- Nothing about being caught by it is a disco, so it re-authors the whole victim layer: a sunrise
+	-- swell instead of the track, a fire bed instead of silence, and a sun engulfing the racer instead
+	-- of the music notes (all built from the sun's own emitters, so the palette matches the ball).
+	-- The preview choreography swaps with it — see SKIN_CHOREO in DiscoFever.luau.
 	DiscoFever = {
 		{ Id = "DiscoFever_Sun", Name = "The Sun", Rarity = "Legendary", Price = 3000,
-		  Description = "The disco ball becomes a small sun. Everyone still dances." },
+		  Description = "The disco ball becomes a small sun. Everyone still dances.",
+		  Needs = { "Sounds/DiscoMusic", "Sounds/ToPlayers", "VFX/ToPlayers" } },
 	},
 	-- Behavioural (not art): the gunner IS one of the CASTER's own friends' avatars, cycling to a
 	-- different buddy on each cast (RocketLauncher's Wingman roster). No Skins/ folder — the look comes
@@ -105,7 +111,7 @@ local SKINS: { [string]: { AbilitySkin } } = {
 	Rocket = {
 		{ Id = "Rocket_Wingman", Name = "Wingman", Rarity = "Legendary", Price = 2500,
 		  Description = "Your gunner is one of your own friends. A different one every cast.",
-		  Icon = "rbxassetid://74195416420438" },
+		  Icon = "rbxassetid://136063377694830" },
 	},
 	UFO = {
 		{ Id = "UFO_Mothership", Name = "Mothership", Rarity = "Mythic", Price = 5000,

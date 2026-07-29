@@ -494,6 +494,23 @@ local function mountSustainedVfx(name: string, body: BasePart, skinId: string?):
 	end
 end
 
+-- A looping bed for the whole float. Not playSound: its Debris timer would truncate the loop.
+-- Only skins that fly rather than float author one (the Paraglider's wind), so a nil is normal.
+local function mountSustainedSound(name: string, body: BasePart, volume: number, skinId: string?): (() -> ())?
+	local clone = Assets.get("BalloonBoost", "Sounds/" .. name, skinId)
+	if not clone or not clone:IsA("Sound") then
+		return nil
+	end
+	clone.Looped = true
+	clone.Volume = volume
+	clone.Parent = body
+	clone:Play()
+	return function()
+		clone:Stop()
+		clone:Destroy()
+	end
+end
+
 type Balloon = { head: BasePart, restLocal: CFrame, phase: number, sep: Vector3, cf: CFrame? }
 
 -- Anchor the tie hub (`root`, driven by the body sway) and split the rest into INDEPENDENTLY-driven
@@ -724,6 +741,7 @@ function BalloonRig.onActivated(ownerId: number, _abilityId: string, kartModel: 
 
 		-- Wind streaks for the whole float (authored; nil if absent, or if the prop has its own).
 		local stopWind = if place.ownVfx then nil else mountSustainedVfx(VFX_WIND, body, skinId)
+		local stopWindBed = mountSustainedSound("Wind", body, 0.6, skinId)
 
 		local mountCF = balloonMountCFrame(kart, body, place)
 		local deadline = os.clock() + FLOAT_DURATION
@@ -869,6 +887,7 @@ function BalloonRig.onActivated(ownerId: number, _abilityId: string, kartModel: 
 				spawnAuthoredBurst(VFX_FULL_POP, body.CFrame, skinId)
 			end
 			if stopWind then stopWind() end
+			if stopWindBed then stopWindBed() end
 			for _, inst in spawned do
 				if inst.Parent then
 					for _, d in inst:GetDescendants() do

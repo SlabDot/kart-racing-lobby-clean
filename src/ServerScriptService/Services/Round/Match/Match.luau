@@ -28,6 +28,7 @@ local Import = require(script:FindFirstAncestor("Services").Import)
 local MapService = Import("MapService")
 local GridCamera = Import("GridCamera")
 local KartProgress = Import("KartProgress")
+local KartWager = Import("KartWager")
 local QuestService = Import("QuestService")
 local KartService = require(Services.KartService.Main)
 local DataService = Import("DataService")
@@ -99,10 +100,18 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 		return if isFFA then "FFA" else "T" .. tostring(teamOf[userId] or 0)
 	end
 
+	-- Can this match stake a personal kart? Same shape test RoundService uses (KartWager.duelShape).
+	local biggestTeam = 0
+	for _, team in teams do
+		biggestTeam = math.max(biggestTeam, #team)
+	end
+	local isDuel = KartWager.duelShape(#players, #teams, biggestTeam, fillBots)
+
 	-- Each racer's start-pad floor, for the on-death respawn (so a fall/death isn't a DNF).
 	local spawnFloors: { [number]: CFrame } = {}
 	local spawnTeamTag: { [number]: string } = {}
 	local lastSpawnKart: { [number]: string } = {} -- last kartId spawned per player, so a mid-Selection swap re-spawns
+	local lastSpawnModelSkin: { [number]: string } = {} -- the model skin they raced in; the 1v1 stake
 	local gridSpawned = false
 
 	local function members(): { Player }
@@ -264,6 +273,9 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 			KartService:SetLockedForRound(model, true)
 		end
 		lastSpawnKart[p.UserId] = kartId
+		-- Captured at the grid, not read back at payout: the stake is the kart they actually RACED,
+		-- so a post-race unequip can't dodge losing it.
+		lastSpawnModelSkin[p.UserId] = KartWager.racedSkin(DataService, p, kartId)
 		return model
 	end
 
@@ -418,6 +430,18 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 		for _, p in players do
 			LobbySpawnService.returnToLobby(p)
 		end
+	end
+
+	-- 1v1 stake: if the beaten player was racing a personal kart of their own, the winner takes a
+	-- copy. Runs after the payout loop so `entry.won` is already resolved.
+	local function settleDuel(results: { any })
+		if not isDuel then
+			return
+		end
+		for _, entry in results do
+			entry.racedModelSkin = lastSpawnModelSkin[entry.userId]
+		end
+		KartWager.settleFromResults(results)
 	end
 
 	local function payout(results: { any })
@@ -700,6 +724,7 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 
 			local results = lap.results()
 			payout(results)
+			settleDuel(results)
 			-- Bots aren't lap-tracked, so they never make the results — but the win screen should still
 			-- show the field. Append each racer bot after the human finishers (own unique team so an FFA
 			-- board stays FFA), with its kart for the viewport. No real time/laps to report.

@@ -19,6 +19,10 @@ local player = Players.LocalPlayer
 local ATTR_PREFIX = "Keybind_"
 local UNBOUND = "—"
 
+-- Published so the settings panel can persist these alongside its own prefs: both live as player
+-- attributes, and one prefix test there covers both (SettingsController.isPrefAttr).
+Keybinds.ATTR_PREFIX = ATTR_PREFIX
+
 -- Gamepad buttons are KeyCodes but IsKeyDown never reports them, so hold state is tracked here.
 local heldGamepad: { [Enum.KeyCode]: boolean } = {}
 local listeners: { () -> () } = {}
@@ -233,11 +237,16 @@ function Keybinds.matches(action: string, input: InputObject): boolean
 end
 
 -- Grab the next input from `device` and hand it back, so a Settings cell can rebind to it.
--- Returns a cancel function; Escape cancels and reports nil.
-function Keybinds.capture(device: string, done: (EnumItem?) -> ()): () -> ()
+-- Returns a cancel function. `done(item, cleared)`: an item to bind it, cleared = true to UNBIND,
+-- both nil = cancelled.
+--
+-- Backspace/Delete clear. Without a way to unbind, a bind you regret is a trap: the only way out of
+-- (say) right-click on look-behind was to press another mouse button, which just moves the problem —
+-- and Escape only cancels, leaving what was already there.
+function Keybinds.capture(device: string, done: (EnumItem?, boolean?) -> ()): () -> ()
 	local conn: RBXScriptConnection? = nil
 	local finished = false
-	local function finish(item: EnumItem?)
+	local function finish(item: EnumItem?, cleared: boolean?)
 		if finished then
 			return
 		end
@@ -245,24 +254,28 @@ function Keybinds.capture(device: string, done: (EnumItem?) -> ()): () -> ()
 		if conn then
 			conn:Disconnect()
 		end
-		done(item)
+		done(item, cleared)
 	end
 	conn = UserInputService.InputBegan:Connect(function(input)
 		local uit = input.UserInputType
-		if input.KeyCode == Enum.KeyCode.Escape then
-			return finish(nil)
+		local kc = input.KeyCode
+		if kc == Enum.KeyCode.Escape then
+			return finish(nil, nil)
+		end
+		if kc == Enum.KeyCode.Backspace or kc == Enum.KeyCode.Delete then
+			return finish(nil, true)
 		end
 		if device == "keyboard" and uit == Enum.UserInputType.Keyboard then
-			finish(input.KeyCode)
+			finish(kc)
 		elseif device == "mouse" and (uit == Enum.UserInputType.MouseButton1
 			or uit == Enum.UserInputType.MouseButton2 or uit == Enum.UserInputType.MouseButton3) then
 			finish(uit)
 		elseif device == "gamepad" and string.sub(uit.Name, 1, 7) == "Gamepad" then
-			finish(input.KeyCode)
+			finish(kc)
 		end
 	end)
 	return function()
-		finish(nil)
+		finish(nil, nil)
 	end
 end
 

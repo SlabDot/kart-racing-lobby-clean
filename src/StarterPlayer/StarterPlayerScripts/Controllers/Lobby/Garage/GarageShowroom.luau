@@ -37,7 +37,7 @@ type Pad = {
 	upper: Model?,
 	upperOrigCF: CFrame?,
 	isCentre: boolean, -- the legendary stand in the middle of the ring: no left/right, so no fixtures
-	lights: { BasePart }, -- the two flanking fixtures' lenses; shared with the pads either side
+	lights: { any }, -- LightGroups this stand colours: its two flanking fixtures, or the centre's own
 	riseOffset: number, -- Upper Part's reveal Y offset
 	kartOffset: number, -- the kart's own: lags riseOffset so the disc reads as lifting it
 	riseYaw: number,
@@ -55,11 +55,26 @@ local pads: { Pad } = {}
 -- preview VFX and reads as an ugly coloured smear over the effect. We keep it on only while browsing
 -- karts and switch it off for the duration of a preview (see setHighlightsEnabled).
 local highlightsOn = true
--- Garage."Led Lights": the fixture ring around the podiums. Each entry is one fixture's Lens parts
--- plus its angle around the ring centre, so a pad can claim the nearest fixture on EACH side —
--- neighbours deliberately share the one between them (see flankingLights).
-local lightGroups: { { angle: number, neon: { BasePart } } } = {}
+-- Garage."Led Lights": one entry per fixture — its Lens parts, its Beam(s) and PointLight(s), and its
+-- angle round the ring, so a pad can claim the nearest fixture on EACH side (neighbours deliberately
+-- share the one between them, see flankingLights). All three surfaces take the tier colour: lighting
+-- the lens and leaving the beam its authored cyan is what made a Legendary stand look half-painted.
+type LightGroup = {
+	angle: number,
+	radius: number,
+	lenses: { BasePart },
+	beams: { Beam },
+	points: { PointLight },
+}
+local lightGroups: { LightGroup } = {} -- the ring fixtures, one per stand-gap
+local centreLights: { LightGroup } = {} -- the centre stand's own fixture (its arms sit over the podium)
 local ringCentre = Vector3.zero -- resolved with the pads; flankingLights needs it after resolve
+local nextLightCheck = 0 -- next os.clock() the step loop re-checks for late-streaming fixtures
+
+-- A Beam's authored gradient, captured before anything tints it — re-reading Color after a tint would
+-- bake that rarity in as the "original" and the ramp would drift a shade every resolve. Weak keys:
+-- streaming hands us fresh Beams on the next visit and the old ones must not be held.
+local beamBase: { [Beam]: ColorSequence } = setmetatable({}, { __mode = "k" }) :: any
 local holder: Folder
 local resolved = false
 local denseCount = 0 -- pads[1..denseCount] are all present; S.index must stay inside this run
@@ -115,6 +130,20 @@ local function collectNeon(root: Instance): { BasePart }
 	return out
 end
 
+-- A stand's coloured surfaces: its Neon (Round Lights, Led Spheres) plus the Base ring, which is the
+-- one METAL piece authored as accent rather than structure — it ships in the room's cyan while the
+-- Column and Trims are grey. Material can't tell those apart, so the Base goes by name; the podiums
+-- were named for exactly this (see Garage.Podium.*.Lower Part).
+local function collectTinted(root: Instance): { BasePart }
+	local out = collectNeon(root)
+	for _, d in root:GetDescendants() do
+		if d:IsA("BasePart") and d.Name == "Base" and d.Material ~= Enum.Material.Neon then
+			table.insert(out, d)
+		end
+	end
+	return out
+end
+
 -- The "Kart Spawn" attachment the user placed to mark where the kart goes (usually under Upper Part,
 -- sometimes Lower Part — search all descendants).
 local function spawnAttachment(model: Model): Attachment?
@@ -158,6 +187,94 @@ local function restCenter(model: Model): Vector3?
 	local p = att.WorldPosition
 	return Vector3.new(p.X, top, p.Z)
 end
+
+-- Fixtures are found by NEON + emitter class, not by name: the lens is the only part that takes a
+-- colour and the housing beside it must stay its authored plastic. Angles are measured once here — the
+-- ring never moves, and doing it per tint would be a dozen atan2s per frame on the rainbow path.
+-- Reads ringCentre, so only call this once the pads have resolved theirs.
+local function resolveLights()
+	table.clear(lightGroups)
+	table.clear(centreLights)
+	local garage = Workspace:FindFirstChild("Garage", true)
+	local ledFolder = garage and garage:FindFirstChild("Led Lights")
+	if not ledFolder then
+		return
+	end
+	for _, fixture in ledFolder:GetChildren() do
+		local lenses = collectNeon(fixture)
+		local beams: { Beam } = {}
+		local points: { PointLight } = {}
+		for _, d in fixture:GetDescendants() do
+			if d:IsA("Beam") then
+				if beamBase[d] == nil then
+					beamBase[d] = d.Color
+				end
+				table.insert(beams, d)
+			elseif d:IsA("PointLight") then
+				table.insert(points, d)
+			end
+		end
+		if #lenses > 0 or #beams > 0 or #points > 0 then
+			local sum, n = Vector3.zero, 0
+			for _, part in lenses do
+				sum += part.Position
+				n += 1
+			end
+			local mid = if n > 0 then sum / n else fixture:GetPivot().Position
+			local flat = (mid - ringCentre) * Vector3.new(1, 0, 1)
+			table.insert(lightGroups, {
+				angle = math.atan2(flat.Z, flat.X),
+				radius = flat.Magnitude,
+				lenses = lenses,
+				beams = beams,
+				points = points,
+			})
+		end
+	end
+	-- The centre stand's fixture sits ON it, not out on the ring, so it has no angle worth measuring —
+	-- split it out by radius rather than by name, the same way everything else here is found by what it
+	-- IS. Anything inside 40% of the outermost fixture belongs to the middle.
+	local outer = 0
+	for _, g in lightGroups do
+		outer = math.max(outer, g.radius)
+	end
+	for i = #lightGroups, 1, -1 do
+		if lightGroups[i].radius < outer * 0.4 then
+			table.insert(centreLights, table.remove(lightGroups, i) :: LightGroup)
+		end
+	end
+end
+
+local function ledFolder(): Instance?
+	local garage = Workspace:FindFirstChild("Garage", true)
+	return garage and garage:FindFirstChild("Led Lights")
+end
+
+-- Whether the fixtures need finding again. They get their OWN check rather than riding the pad latch:
+-- `resolved` latches on the podium ring alone, and Led Lights streams in on its own schedule.
+--
+-- The count comparison is the important half. An EMPTY list was the obvious failure, but the one that
+-- actually shipped was a PARTIAL one: the near half of the ring replicated with the podiums and the far
+-- half arrived later, so the first resolve found 5 fixtures of 10, the list was non-empty and every
+-- probe was alive — so nothing re-ran, and the missing five kept their authored cyan for the whole
+-- visit (they never even got dimmed, which is what gave it away).
+local function lightsStale(): boolean
+	local folder = ledFolder()
+	if not folder then
+		return false -- nothing to find yet; don't churn
+	end
+	if #lightGroups + #centreLights ~= #folder:GetChildren() then
+		return true -- more (or fewer) fixtures than we hold: streaming moved under us
+	end
+	for _, g in lightGroups do
+		local probe: Instance? = g.lenses[1] or g.beams[1] or g.points[1]
+		if not (probe and probe.Parent) then
+			return true -- streamed out and back: these are dead instances, the live ones are new
+		end
+	end
+	return false
+end
+
 
 local function resolvePads(): boolean
 	-- A re-resolve (the ring was still streaming last time) drops every pad, so the karts a previous
@@ -214,29 +331,7 @@ local function resolvePads(): boolean
 	end
 	ringCentre = ringCenter
 
-	-- Fixtures are found by NEON, not by name: the lens is the only part of one that takes a colour,
-	-- and the housing beside it must stay its authored plastic. Angles are measured once here — the
-	-- ring never moves, and doing it per tint would be a dozen atan2s per frame on the rainbow path.
-	local ledFolder = garage:FindFirstChild("Led Lights")
-	if ledFolder then
-		for _, fixture in ledFolder:GetChildren() do
-			local neon = collectNeon(fixture)
-			if #neon > 0 then
-				local sum = Vector3.zero
-				for _, part in neon do
-					sum += part.Position
-				end
-				local mid = sum / #neon
-				table.insert(lightGroups, {
-					angle = math.atan2(mid.Z - ringCenter.Z, mid.X - ringCenter.X),
-					neon = neon,
-				})
-			end
-		end
-	end
-	if #lightGroups == 0 then
-		warn("[KartShowcase] Garage['Led Lights'] has no neon fixtures — the ring lights stay unlit")
-	end
+	resolveLights()
 
 	-- The single highest-rarity kart is the "legendary" and gets the centre podium; the rest fill
 	-- the ring in roster order. pads[i] pairs 1:1 with roster[i] (build reads them together).
@@ -270,7 +365,7 @@ local function resolvePads(): boolean
 			outward = outward,
 			back = back,
 			camCF = camCF,
-			neon = collectNeon(model),
+			neon = collectTinted(model),
 			isCentre = isCentre == true,
 			lights = {}, -- build() claims the flanking fixtures; empty until then
 			decals = {},
@@ -541,14 +636,75 @@ local function tintNeon(neon: { BasePart }, color: Color3)
 	end
 end
 
+-- Re-hue an authored beam gradient: keep its keypoint TIMES and its bright-to-dim falloff, swap only
+-- the hue. Scaling each stop by its brightness relative to the brightest is what preserves the taper —
+-- a flat ColorSequence.new(color) throws the artist's ramp away and the beam reads as a solid bar.
+local function rehue(base: ColorSequence, color: Color3): ColorSequence
+	local peak = 0
+	for _, k in base.Keypoints do
+		peak = math.max(peak, k.Value.R, k.Value.G, k.Value.B)
+	end
+	if peak <= 0 then
+		return ColorSequence.new(color)
+	end
+	local keys: { ColorSequenceKeypoint } = {}
+	for _, k in base.Keypoints do
+		local f = math.max(k.Value.R, k.Value.G, k.Value.B) / peak
+		table.insert(keys, ColorSequenceKeypoint.new(k.Time, Color3.new(color.R * f, color.G * f, color.B * f)))
+	end
+	return ColorSequence.new(keys)
+end
+
+local function ownsLight(pad: Pad?, g: LightGroup): boolean
+	if not pad then
+		return false
+	end
+	for _, owned in pad.lights do
+		if owned == g then
+			return true
+		end
+	end
+	return false
+end
+
+-- A fixture is lens + beam + point light: colour all three or the tier only half-lands.
+local function tintLights(groups: { LightGroup }, color: Color3)
+	for _, g in groups do
+		tintNeon(g.lenses, color)
+		for _, l in g.points do
+			l.Color = color
+		end
+		for _, b in g.beams do
+			local base = beamBase[b]
+			if base then
+				b.Color = rehue(base, color)
+			end
+		end
+	end
+end
+
 local DIM_LIGHT = Color3.fromRGB(40, 44, 60) -- unclaimed fixture / empty stand, same dim as a bare podium
+
+-- A stand wears the tier of what is STANDING ON IT: an equipped (or previewed) kart skin outranks the
+-- kart's own, so a Common kart in a Legendary skin lights its podium legendary. KART skins only —
+-- ability and ability-skin tiers belong to the ability rail, not to the thing on the podium. PAINT
+-- skins are excluded too: they're a colour, and KartSkinConfig gives a Rarity only to model skins.
+local function shownRarity(kartId: string, modelSkinId: string?, fallback: string): string
+	if type(modelSkinId) == "string" and modelSkinId ~= "" and modelSkinId ~= "Default" then
+		local skin = KartSkinConfig.skinById(kartId, modelSkinId)
+		if skin and type(skin.Rarity) == "string" and skin.Rarity ~= "" then
+			return skin.Rarity
+		end
+	end
+	return fallback
+end
 
 -- The two fixtures flanking `pos`: the nearest one each way around the ring. A fixture sits BETWEEN
 -- two podiums, so both claim it — that shared light is the seam between two rarities, and leaving it
 -- to one owner is what would put a dark gap between every pair of stands. Whoever is built last wins
 -- the shared one; with the ring built in roster order that is stable frame to frame.
-local function flankingLights(pos: Vector3): { BasePart }
-	local out: { BasePart } = {}
+local function flankingLights(pos: Vector3): { LightGroup }
+	local out: { LightGroup } = {}
 	local a = math.atan2(pos.Z - ringCentre.Z, pos.X - ringCentre.X)
 	local cw, ccw, dCw, dCcw = nil, nil, math.huge, math.huge
 	for _, g in lightGroups do
@@ -562,10 +718,27 @@ local function flankingLights(pos: Vector3): { BasePart }
 	end
 	for _, g in { ccw, cw } do
 		if g then
-			table.move(g.neon, 1, #g.neon, #out + 1, out)
+			table.insert(out, g)
 		end
 	end
 	return out
+end
+
+-- Re-find the fixtures and hand every stand its pair again. Separate from build() because fixtures can
+-- arrive while the garage is already open, and a stand is only linked to its pair at claim time.
+-- Defined here, below tintLights/flankingLights, because it calls them: declared above, they would be
+-- nil globals inside it and this would fail the first time streaming was late.
+local function relinkLights()
+	resolveLights()
+	for _, g in lightGroups do
+		tintLights({ g }, DIM_LIGHT) -- dark until a stand claims it below
+	end
+	for _, pad in pads do
+		pad.lights = if pad.isCentre then centreLights else flankingLights(pad.center)
+		if pad.kart then -- an empty stand leaves its share dark for the neighbour to light
+			tintLights(pad.lights, RarityConfig.color(pad.rarity))
+		end
+	end
 end
 
 -- Park the driver before a caller destroys a pad kart out from under it; step() re-seats it once the
@@ -575,35 +748,60 @@ function GarageShowroom.detachDriver()
 	driverFocus, driverKart = -1, nil
 end
 
+-- Colour a stand + the fixtures it owns from an EXPLICIT tier. The same podium shows karts on one tab
+-- and abilities on the other, so the tier under the lights is whatever the panel is currently about —
+-- a Mythic ability skin turns its stand Mythic exactly like a Mythic kart skin does.
+function GarageShowroom.setRarity(pad: Pad, rarity: string)
+	pad.rarity = rarity
+	pad.rainbow = RarityConfig.isRainbow(rarity)
+	local color = RarityConfig.color(rarity)
+	tintNeon(pad.neon, color)
+	tintLights(pad.lights, color)
+end
+
+-- The KART side's answer: an equipped or previewed kart skin outranks the kart's own tier. Public
+-- because the skin rail swaps what is on a pad without rebuilding the ring
+-- (GarageFocus.replaceModelSkin) and the podium has to follow the preview — that is how you see a
+-- skin's tier before buying it.
+function GarageShowroom.applyRarity(pad: Pad, kartId: string, modelSkinId: string?, fallback: string?)
+	GarageShowroom.setRarity(pad, shownRarity(kartId, modelSkinId, fallback or pad.rarity))
+end
+
 function GarageShowroom.build()
 	highlightsOn = true -- a fresh build = back to browsing; never inherit a preview's "off" state
 	GarageShowroom.detachDriver()
+	-- Led Lights can arrive after the ring latched, or come back as fresh instances after a stream-out,
+	-- so re-ask on every open rather than trusting the resolve.
+	if lightsStale() then
+		resolveLights()
+		if #lightGroups == 0 then
+			warn("[KartShowcase] Garage['Led Lights'] has no ring fixtures — the stand lights stay unlit")
+		end
+	end
 	-- Every fixture starts dark and only an OCCUPIED stand lights it, so an empty one can't fight its
 	-- neighbour for the light they share — order of the loop below stops mattering.
 	for _, g in lightGroups do
-		tintNeon(g.neon, DIM_LIGHT)
+		tintLights({ g }, DIM_LIGHT)
 	end
 	for i, pad in pads do
 		if pad.kart then
 			pad.kart:Destroy()
 			pad.kart = nil
 		end
-		-- The centre stand is equidistant from every fixture, so "left/right" is meaningless there —
-		-- its angle is atan2 of two near-zero offsets, which pointed it at whichever fixture rounding
-		-- favoured and gave that one a third owner. It lights its own podium only.
-		pad.lights = if pad.isCentre then {} else flankingLights(pad.center)
+		-- The centre stand is equidistant from every ring fixture, so "left/right" is meaningless there
+		-- (its angle is atan2 of two near-zero offsets, which pointed it at whichever fixture rounding
+		-- favoured). It owns the fixture standing over it instead — outright, since nothing else can
+		-- reach it.
+		pad.lights = if pad.isCentre then centreLights else flankingLights(pad.center)
 		local desc = roster[i]
 		if not desc then
 			tintNeon(pad.neon, DIM_LIGHT) -- empty stand: dim
 			pad.rainbow = false
 			continue
 		end
-		pad.rarity = desc.Rarity or "Common"
-		pad.rainbow = RarityConfig.isRainbow(pad.rarity)
-		pad.kart, pad.baseHalfHeight = placeKart(desc.Id, pad, Data.equippedSkinOf(desc.Id), Data.equippedModelSkinOf(desc.Id))
-		local color = RarityConfig.color(pad.rarity)
-		tintNeon(pad.neon, color)
-		tintNeon(pad.lights, color)
+		local modelSkin = Data.equippedModelSkinOf(desc.Id)
+		pad.kart, pad.baseHalfHeight = placeKart(desc.Id, pad, Data.equippedSkinOf(desc.Id), modelSkin)
+		GarageShowroom.applyRarity(pad, desc.Id, modelSkin, desc.Rarity or "Common")
 		setDecalsHidden(pad, true)
 	end
 end
@@ -790,11 +988,30 @@ function GarageShowroom.step(focusIndex: number, dt: number)
 			positionKart(p, 0, CFrame.identity)
 		end
 	end
+	-- Fixtures keep streaming in while the garage is open, and a stand is only linked to its pair at
+	-- claim time — so watch for the count moving and re-link. Polled at 2Hz rather than per frame: it
+	-- is one GetChildren, and streaming lands on its own schedule, not on ours.
+	if os.clock() >= nextLightCheck then
+		nextLightCheck = os.clock() + 0.5
+		if lightsStale() then
+			relinkLights()
+		end
+	end
 	for _, p in pads do
 		if p.rainbow then
 			local c = RarityConfig.rainbowColor(rainbowT)
 			tintNeon(p.neon, c)
-			tintNeon(p.lights, c) -- a Mythic stand whose flanking fixtures sat static read as a bug
+			-- tintLights, NOT tintNeon: pad.lights holds fixture GROUPS, and handing those to a
+			-- BasePart loop just wrote a `Color` field onto each table — no error, no light.
+			--
+			-- A fixture answers to two stands and this runs every frame, so an unfocused Mythic
+			-- neighbour would otherwise repaint the lights of the stand being looked at as fast as its
+			-- own tier could set them. A focused stand holds its two outright; the Mythic keeps the rest.
+			for _, g in p.lights do
+				if p == pad or not ownsLight(pad, g) then
+					tintLights({ g }, c)
+				end
+			end
 		end
 	end
 	-- Gentle idle drift around the hero shot (GarageCamera no-ops until the dolly-in lands and while

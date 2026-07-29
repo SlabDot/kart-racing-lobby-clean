@@ -29,6 +29,7 @@
 	    intensity= 1|2|3,                      -- Mild / Wild / Insane
 	    abilityId= <string>,                   -- action=="ability"
 	    seq      = { <string>, ... },          -- action=="combo"
+	    kind, id, qty                          -- action=="gift"  (see AdminGifts)
 	  }
 ]]
 
@@ -51,6 +52,7 @@ local DataService = Import("DataService")
 local AdminRocketRain = require(script.Parent.AdminRocketRain)
 local AdminMothership = require(script.Parent.AdminMothership)
 local AdminVehicleSwap = require(script.Parent.AdminVehicleSwap)
+local AdminGifts = require(script.Parent.AdminGifts)
 local Sabotage = require(script.Parent.AdminVehicleSabotage)
 
 local AdminActions = {}
@@ -392,6 +394,8 @@ local function dispatch(player: Player, payload: any): (string, boolean?)
 		text = string.sub(text, 1, 200)
 		ensureRemote("AdminAnnounce"):FireAllClients(player.DisplayName, text)
 		return "📢 announced to everyone"
+	elseif action == "gift" then
+		return AdminGifts.request(payload, resolveTargets(payload.target))
 	elseif action == "size" then
 		local scale = if amount then math.clamp(amount, 0.15, 6) else 2
 		local sizeRemote = ensureRemote("AdminSize")

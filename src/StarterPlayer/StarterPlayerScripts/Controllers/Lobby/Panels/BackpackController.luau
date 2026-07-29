@@ -211,6 +211,7 @@ function BackpackController:Init()
 	MenuManager.register("Backpack", {
 		group = "panel",
 		modal = true,
+		freeze = false, -- a lobby overlay: keep walking while you read it
 		setOpen = function(on)
 			if on then
 				BackpackController.Open()

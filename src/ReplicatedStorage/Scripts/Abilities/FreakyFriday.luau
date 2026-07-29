@@ -11,6 +11,7 @@ local Assets = require(script.Parent.Util:WaitForChild("Assets"))
 local Effects = require(script.Parent.Util:WaitForChild("Effects"))
 local Scope = require(script.Parent.Util:WaitForChild("Scope"))
 local MatchScene = require(script.Parent.Parent:WaitForChild("MatchScene"))
+local ActionFeed = require(script.Parent.Parent:WaitForChild("ActionFeed"))
 
 local RANGE = 60
 local MAX_PARTICIPANTS = 4
@@ -145,6 +146,7 @@ return Runtime.compile({
 			local n = #parts
 			for i, p in parts do
 				Effects.swap(p.kart, pos[(i % n) + 1], SWAP_TIME)
+				ActionFeed.report(ownerId, p.ownerId, "FreakyFriday")
 			end
 		end)
 	end,

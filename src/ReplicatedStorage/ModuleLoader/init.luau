@@ -501,10 +501,12 @@ local function loadModule(module: ModuleScript)
 			end)
 		end
 		coroutine.yield()
-		if coroutine.status(loopThread) ~= "dead" then
+		if coroutine.status(loopThread) == "suspended" then
 			task.cancel(loopThread)
 		end
-		if timeoutThread and coroutine.status(timeoutThread) ~= "dead" then
+		-- Only "suspended": when the timeout is what resumed us, that thread is still running its own
+		-- callback and cancelling it from here throws "cannot cancel thread".
+		if timeoutThread and coroutine.status(timeoutThread) == "suspended" then
 			task.cancel(timeoutThread)
 		end
 	end
@@ -613,10 +615,12 @@ local function initializeModule(loadedModule, module: ModuleScript)
 			end)
 		end
 		coroutine.yield()
-		if coroutine.status(loopThread) ~= "dead" then
+		if coroutine.status(loopThread) == "suspended" then
 			task.cancel(loopThread)
 		end
-		if timeoutThread and coroutine.status(timeoutThread) ~= "dead" then
+		-- Only "suspended": when the timeout is what resumed us, that thread is still running its own
+		-- callback and cancelling it from here throws "cannot cancel thread".
+		if timeoutThread and coroutine.status(timeoutThread) == "suspended" then
 			task.cancel(timeoutThread)
 		end
 	end
@@ -718,10 +722,12 @@ local function startModule(loadedModule, module: ModuleScript)
 			end)
 		end
 		coroutine.yield()
-		if coroutine.status(loopThread) ~= "dead" then
+		if coroutine.status(loopThread) == "suspended" then
 			task.cancel(loopThread)
 		end
-		if timeoutThread and coroutine.status(timeoutThread) ~= "dead" then
+		-- Only "suspended": when the timeout is what resumed us, that thread is still running its own
+		-- callback and cancelling it from here throws "cannot cancel thread".
+		if timeoutThread and coroutine.status(timeoutThread) == "suspended" then
 			task.cancel(timeoutThread)
 		end
 	end
