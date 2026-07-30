@@ -69,14 +69,19 @@ function KartDriverMount.unmount(character: Model)
 	if hum then
 		hum.PlatformStand = false
 		hum.Sit = false
-		-- Restore the values stashed at mount; fall back to engine defaults only if we never mounted this
-		-- character (defensive unmount), so we don't clobber a custom lobby speed with 16.
+		-- Restore only what a mount actually stashed. A defensive unmount (a despawn for a player who
+		-- never had a kart) must leave the humanoid untouched: this place ships CharacterWalkSpeed 35
+		-- and jumps by height, so writing 16/50 here made the lobby avatar crawl and hop.
 		local savedWalk = hum:GetAttribute(SAVED_WALKSPEED_ATTR)
 		local savedJump = hum:GetAttribute(SAVED_JUMPPOWER_ATTR)
-		hum.WalkSpeed = if typeof(savedWalk) == "number" then savedWalk else 16
-		hum.JumpPower = if typeof(savedJump) == "number" then savedJump else 50
-		hum:SetAttribute(SAVED_WALKSPEED_ATTR, nil)
-		hum:SetAttribute(SAVED_JUMPPOWER_ATTR, nil)
+		if typeof(savedWalk) == "number" then
+			hum.WalkSpeed = savedWalk
+			hum:SetAttribute(SAVED_WALKSPEED_ATTR, nil)
+		end
+		if typeof(savedJump) == "number" then
+			hum.JumpPower = savedJump
+			hum:SetAttribute(SAVED_JUMPPOWER_ATTR, nil)
+		end
 	end
 end
 

@@ -13,6 +13,7 @@ local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local Workspace = game:GetService("Workspace")
 
 local DriverSeat = require(ReplicatedStorage.Scripts.Kart.Util.DriverSeat)
+local DriverActionConfig = require(ReplicatedStorage.Config.DriverActionConfig)
 local Data = require(script.Parent:WaitForChild("GarageData"))
 
 local GarageDriver = {}
@@ -80,8 +81,11 @@ local function seatFix(): Vector3
 	return vec(SEAT_FIX_ATTR, SEAT_FIX_DEFAULT)
 end
 
--- The Root motor carries the seat fix; grabbing it once per rig keeps step() cheap.
-local function rootMotor(model: Model): Motor6D?
+-- The Root joint carries the seat fix; grabbing it once per rig keeps step() cheap. Matches
+-- DriverAnimator.findRootJoint: a Motor6D on legacy rigs, an AnimationConstraint on constraint-driven
+-- avatars (what Roblox ships now — 0 Motor6Ds, 15 AnimationConstraints). Both expose `.Transform`.
+-- A Motor6D-only lookup returns nil on a modern avatar and the podium's root lock never runs.
+local function rootMotor(model: Model): any
 	local hrp = model:FindFirstChild("HumanoidRootPart")
 	if not hrp then
 		return nil
@@ -89,6 +93,11 @@ local function rootMotor(model: Model): Motor6D?
 	for _, d in model:GetDescendants() do
 		if d:IsA("Motor6D") and d.Part0 == hrp then
 			return d
+		elseif d:IsA("AnimationConstraint") then
+			local a0, a1 = d.Attachment0, d.Attachment1
+			if (a0 and a0.Parent == hrp) or (a1 and a1.Parent == hrp) then
+				return d
+			end
 		end
 	end
 	return nil
@@ -98,7 +107,7 @@ local rig: Model? = nil
 -- The SeatAnchor / Seat part itself, not a cached CFrame: the podium kart spins, so the pose has to
 -- be re-read every frame.
 local seatRef: Instance? = nil
-local root: Motor6D? = nil
+local root: any = nil -- Motor6D or AnimationConstraint; see rootMotor
 local track: AnimationTrack? = nil
 local building = false
 local detached = false
@@ -450,6 +459,37 @@ function GarageDriver.detach()
 	end
 end
 
+-- The podium's half of DriverActionConfig.ThrowSeatDrop, so a previewed throw sits exactly where the
+-- raced one does. "Is a throw playing" is read off the rig itself — any track at the overlay priority
+-- PreviewKit uses — rather than wiring GarageDriver to PreviewKit's internals. The kart id comes from
+-- the seat's own kart model, whose name may be a skin's (throwSeatDropFor resolves that to its base).
+local THROW_DROP_RATE = 9
+local throwDrop = Vector3.zero
+local throwDropAt = os.clock()
+local function throwDropNow(model: Model, seat: Instance): Vector3
+	local dt = math.min(os.clock() - throwDropAt, 0.1)
+	throwDropAt = os.clock()
+
+	local hum = model:FindFirstChildOfClass("Humanoid")
+	local animator = hum and hum:FindFirstChildOfClass("Animator")
+	local throwing = false
+	if animator then
+		for _, t in animator:GetPlayingAnimationTracks() do
+			if t.Priority == Enum.AnimationPriority.Action4 then
+				throwing = true
+				break
+			end
+		end
+	end
+
+	local target = Vector3.zero
+	if throwing then
+		target = DriverActionConfig.throwOffsetFor(seat:FindFirstAncestorOfClass("Model"))
+	end
+	throwDrop += (target - throwDrop) * math.min(dt * THROW_DROP_RATE, 1)
+	return throwDrop
+end
+
 -- Re-pin the driver to its seat. Called from GarageShowroom.step AFTER positionKart, so the rig lands
 -- on the kart's final pose for the frame and the spin shows no lag.
 function GarageDriver.step()
@@ -470,7 +510,7 @@ function GarageDriver.step()
 		root = rootMotor(model)
 	end
 	if root then
-		root.Transform = CFrame.new(seatFix() * scale)
+		root.Transform = CFrame.new((seatFix() + throwDropNow(model, sp)) * scale)
 	end
 end
 

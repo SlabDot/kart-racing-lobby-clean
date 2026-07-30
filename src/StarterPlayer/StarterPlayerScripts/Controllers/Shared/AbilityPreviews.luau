@@ -797,7 +797,7 @@ local function dropModel(id: string, kart: Model, assetPath: string, anchorName:
 	return m
 end
 
-local function playSound(id: string, _kart: Model, name: string?, vol: number?)
+local function playSound(id: string, _kart: Model, name: string?, vol: number?, pitch: number?)
 	local soundName = name
 	if not soundName then
 		local sounds = Assets.getFolder(id, "Sounds", skinOf(_kart, id))
@@ -812,6 +812,9 @@ local function playSound(id: string, _kart: Model, name: string?, vol: number?)
 		return
 	end
 	clone.Volume = vol or 0.85
+	if pitch then
+		clone.PlaybackSpeed = pitch
+	end
 	clone.Looped = false -- a looped ambience (e.g. BlackHole's Hum) would drone on past the preview
 	-- Play 2D (parented to SoundService, NOT a spatial part) so the SFX is audible in the garage no
 	-- matter how far the showroom kart / the player's character sits from the camera-listener.
@@ -827,7 +830,7 @@ end
 --   kit.hop(height, dur), kit.anchor(name) -> CFrame, kit.camDir() -> Vector3
 --   kit.authored(anchor?, life?) -> bool  -- play ALL the ability's real VFX (sustained) at anchor
 --   kit.vfx(name, anchor?, life?) -> bool -- like authored but prefers one named child (falls back to all)
---   kit.sound(name?, vol?)                -- play an authored sound (or the first one)
+--   kit.sound(name?, vol?, pitch?)        -- play an authored sound (or the first one)
 -- PreviewKit's session plumbing takes no kart, so it must not be swept into the kart-bound copy below
 -- (kit.after(2, fn) would arrive as PreviewKit.after(kart, 2, fn)). kit.after is re-exposed by hand.
 local NOT_KART_BOUND = {
@@ -960,8 +963,8 @@ local function buildKit(id: string, kart: Model, ctx)
 			ctx.hold(dur, yaw)
 		end
 	end
-	kit.sound = function(soundName, vol)
-		playSound(id, kart, soundName, vol)
+	kit.sound = function(soundName, vol, pitch)
+		playSound(id, kart, soundName, vol, pitch)
 	end
 	-- Keep a WORLD point framed (pass nil to release). For an effect that leaves the kart behind — the
 	-- Mothership skin flying out of the showroom — a camera-local shot can't know where it went.

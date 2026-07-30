@@ -11,6 +11,9 @@
 	Commands: /give (/gift /grant), /volts, /equipkart, /respawnkart, /grantkart, /listkarts (/karts),
 	/equipability, /grantability, /listabilities (/abilities),
 	/grantabilityskin, /mothership, /task (/tasks) — daily-quest dev manager.
+
+	/football is the exception to all of the above: any player may run it, and it answers on their
+	screen rather than the console (see PUBLIC_COMMANDS).
 ]]
 
 local Players = game:GetService("Players")
@@ -691,7 +694,23 @@ local function cmdGive(_deps: Deps, player: Player, args: { string })
 	print(string.format("%s /give %s → %s: %s%s", tag(player), kind, target.Name, why, if ok then "" else " FAILED"))
 end
 
+-- /football [1|2|off] — the hidden football pitch (FootballConfig.Enabled). Unlike the rest of this
+-- file it answers the player, not the console, because it is the only command a non-admin can run.
+local function cmdFootball(_deps: Deps, player: Player, args: { string })
+	local FootballService = Import("FootballService")
+	local arg = string.lower(args[1] or "") -- "", "1", "2", or off/leave/exit
+	if arg == "off" or arg == "leave" or arg == "exit" then
+		FootballService.leave(player)
+		print(string.format("%s /football left", tag(player)))
+		return
+	end
+	local _, why = FootballService.join(player, tonumber(arg))
+	print(string.format("%s /football %s: %s", tag(player), arg, why))
+	FootballService.notify(player, why)
+end
+
 local handlers: { [string]: (deps: Deps, player: Player, args: { string }) -> () } = {
+	football = cmdFootball,
 	volts = cmdVolts,
 	coins = cmdVolts,
 	give = cmdGive,
@@ -728,14 +747,21 @@ local handlers: { [string]: (deps: Deps, player: Player, args: { string }) -> ()
 	abilities = cmdListAbilities,
 }
 
+-- Commands any player may run. /football is a hidden feature, not a dev tool — there is nothing to
+-- find unless FootballConfig.Enabled is on, and the service does its own validation.
+local PUBLIC_COMMANDS: { [string]: true } = {
+	football = true,
+}
+
 local function handleMessage(deps: Deps, player: Player, message: string)
 	if string.sub(message, 1, 1) ~= "/" then return end
-	if not isAdmin(player) then return end
 
 	local tokens = tokenize(message)
 	if #tokens == 0 then return end
 
 	local cmd = string.lower(string.sub(tokens[1], 2))
+	if not (isAdmin(player) or PUBLIC_COMMANDS[cmd]) then return end
+
 	local handler = handlers[cmd]
 	if not handler then
 		warn(string.format("%s unknown command /%s", tag(player), cmd))

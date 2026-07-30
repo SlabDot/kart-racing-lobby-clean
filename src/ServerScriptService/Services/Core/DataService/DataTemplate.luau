@@ -86,9 +86,9 @@ return {
 
 	-- 3-slot ability loadout (keys Q/E/R). EquippedAbility mirrors slot 1 for
 	-- single-ability readers and is kept in sync on every loadout change.
-	EquippedAbilities = { "Jump", "BalloonBoost", "GiantMode" },
+	EquippedAbilities = { "Jump", "NitroBoost", "Shield" },
 	EquippedAbility = "Jump",
-	OwnedAbilities = { "Jump", "BalloonBoost", "GiantMode" },
+	OwnedAbilities = { "Jump", "NitroBoost", "Shield" },
 
 	-- Cosmetic skin per ability, keyed by ability id. Missing = default look.
 	-- Assets live at RS.Shared.Assets.AbilityAssets.<AbilityId>.Skins.<skinId>/...

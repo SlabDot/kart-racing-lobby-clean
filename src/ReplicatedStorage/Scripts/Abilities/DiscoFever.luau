@@ -19,7 +19,7 @@ local CONFIG = {
 	Radius = 40,
 	Duration = 9, -- party length: ball, music, dance-notes, and the sway all run this long
 	-- Nobody in the party gets slowed to a crawl — they get a speed CEILING, as a fraction of their own
-	-- kart's top speed. It applies to the CASTER too: you throw the party, you dance at it.
+	-- kart's top speed. The caster is immune: they drive through their own party untouched.
 	SpeedCapFactor = 0.6,
 	-- The kart WEAVES; it does not spin. A constant yaw rate (what Effects.tumble does, and what this
 	-- used to stamp at 160°/s) is a donut held for the whole party — undriveable. Oscillating the yaw
@@ -60,19 +60,6 @@ local SCAN_INTERVAL = 0.15
 local function zoneOrigin(ctx: Karts.ForceCtx?, epicentreId: number): Vector3?
 	if not (ctx and (ctx :: any).act and (ctx :: any).act.drift == true) then return nil end
 	return Karts.getPos(Karts.findByOwner(epicentreId))
-end
-
--- Everyone dancing right now: opponents in range PLUS the caster, who is subject to their own party.
--- Karts.opponents always excludes its argument, so the caster has to be appended by hand.
-local function partyKarts(origin: Vector3, ownerId: number, radius: number): { Karts.KartRef }
-	local out = Karts.opponentsInRadius(origin, ownerId, radius)
-	local selfKart = Karts.findByOwner(ownerId)
-	local selfBody = Karts.getBody(selfKart)
-	local selfPos = Karts.getPos(selfKart)
-	if selfKart and selfBody and selfPos and (selfPos - origin).Magnitude <= radius then
-		table.insert(out, { kart = selfKart, body = selfBody, pos = selfPos, ownerId = ownerId })
-	end
-	return out
 end
 
 local function scaleParticleSizes(root: Instance, factor: number)
@@ -375,11 +362,6 @@ return {
 			Effects.disco(opp.kart, epicentreId, opts)
 			ActionFeed.report(ownerId, opp.ownerId, ABILITY_ID)
 		end
-		-- The caster dances at their own party — otherwise dropping the ball is a free speed edge.
-		local selfKart = Karts.findByOwner(ownerId)
-		if selfKart then
-			Effects.disco(selfKart, epicentreId, opts)
-		end
 	end,
 
 	OnActivated = function(ownerId: number, _abilityId: string, _kartModel: Model?, ctx: Karts.ForceCtx?)
@@ -419,7 +401,7 @@ return {
 			if not origin then return end
 
 			local inRange: { [Model]: boolean } = {}
-			for _, opp in partyKarts(origin, ownerId, CONFIG.Radius) do
+			for _, opp in Karts.opponentsInRadius(origin, ownerId, CONFIG.Radius) do
 				inRange[opp.kart] = true
 				if not dancing[opp.kart] then
 					-- Life is the party's REMAINING time, not Duration: a late joiner's notes must still

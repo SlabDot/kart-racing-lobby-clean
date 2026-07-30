@@ -1,10 +1,12 @@
 --!strict
 --@title: ActionFeedController
 --[[@description:
-	Drives the authored MatchUI.ActionFeed rows — "<caster> <verb> <victim> with <ABILITY>" — from
+	Drives the authored Actions.ActionFeed rows — "<caster> <verb> <victim> with <ABILITY>" — from
 	the server's ActionFeed broadcast, so everyone racing in the match sees who hit whom with what.
-	The authored frame ships three mock rows; the first is taken as the row template and the rest are
-	dropped. Visibility is the UI registry's job (match only); this only owns the rows.
+	The authored frame ships three mock rows, one per rarity; the first is taken as the row template
+	and the rest are dropped, so the verb + ability gradients are repainted per line rather than
+	inherited from whichever mock happened to be first.
+	Visibility is the UI registry's job (match only); this only owns the rows.
 ]]
 
 local Players = game:GetService("Players")
@@ -19,6 +21,7 @@ local Shared = script.Parent.Parent:WaitForChild("Shared")
 local UI = require(Shared:WaitForChild("UI"))
 local UIAnim = require(Shared:WaitForChild("UIAnim"))
 local HudScale = require(Shared:WaitForChild("HudScale"))
+local RarityText = require(Shared:WaitForChild("RarityText"))
 
 local ActionFeedController = {}
 
@@ -99,6 +102,12 @@ local function addRow(
 	end
 	row.Item.Text = string.upper(if skin then skin.Name elseif cfg then cfg.Name else abilityId)
 
+	-- The verb and the ability wear the tier of what was actually cast — a skin carries its own, which
+	-- is why this asks AbilitySkinConfig rather than the ability's shop tier.
+	local rarity = AbilitySkinConfig.rarityOf(abilityId, skinId)
+	RarityText.paint(row.Action1, rarity)
+	RarityText.paint(row.Item, rarity)
+
 	local icon = row.Item.ItemIcon
 	local image = (skin and skin.Icon) or (cfg and cfg.Image)
 	icon.Image = image or ""
@@ -123,7 +132,7 @@ end
 function ActionFeedController:Init()
 	local found = UI.wait("ActionFeed", 10) :: Frame?
 	if not found then
-		warn("[ActionFeedController] MatchUI.ActionFeed missing; action feed disabled")
+		warn("[ActionFeedController] Actions.ActionFeed missing; action feed disabled")
 		return
 	end
 	feed = found

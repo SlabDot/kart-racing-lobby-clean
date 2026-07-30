@@ -8,6 +8,7 @@
 	Remotes:
 		CrateOpenRequest (C->S) crateId
 		ItemUseRequest   (C->S) itemId
+		ItemGiftRequest  (C->S) itemId, targetUserId
 		InventoryResult  (S->C) action, ok, reason, extra   -- extra={itemId,qty} on crate open
 ]]
 
@@ -35,6 +36,7 @@ local InventoryService = {}
 -- worth being strict about; using a consumable is cheaper and players do spam it.
 local OPEN_RATE = 2
 local USE_RATE = 5
+local GIFT_RATE = 1 -- two profile writes and a notice on someone else's screen
 
 local function reply(player: Player, action: string, ok: boolean, reason: string?, extra: any?)
 	Network:FireClient("InventoryResult", player, action, ok, reason or "", extra)
@@ -120,6 +122,30 @@ function InventoryService:UseItem(player: Player, itemId: string): boolean
 	return true
 end
 
+-- Hand one item to another player in this server. The recipient's headroom is checked BEFORE the
+-- sender's copy is taken: taking first and rolling back on a clamped add logs a reward that never
+-- happened, and any rollback that itself fails loses the item outright.
+function InventoryService:GiftItem(sender: Player, target: Player, itemId: string): (boolean, string?)
+	local item = ItemConfig.get(itemId)
+	if not item or not ItemConfig.giftable(itemId) then
+		return false, "not-giftable"
+	end
+	if target == sender then
+		return false, "not-yourself"
+	end
+	if self:GetCount(sender, itemId) < 1 then
+		return false, "none-owned"
+	end
+	if self:GetCount(target, itemId) >= item.maxStack then
+		return false, "recipient-full"
+	end
+	if not self:RemoveItem(sender, itemId, 1) then
+		return false, "none-owned"
+	end
+	self:AddItem(target, itemId, 1, AnalyticsConfig.RewardSource.Gift)
+	return true
+end
+
 -- Consume one crate, roll one weighted drop, hand it over. The drop is a GRANT, so a crate can pay
 -- out anything a shop product can and this needs no per-reward branch.
 --
@@ -173,12 +199,14 @@ end
 function InventoryService:Init()
 	Network.getRemoteEvent("CrateOpenRequest")
 	Network.getRemoteEvent("ItemUseRequest")
+	Network.getRemoteEvent("ItemGiftRequest")
 	Network.getRemoteEvent("InventoryResult")
 end
 
 function InventoryService:Start()
 	local openLimit = RateLimit.New(OPEN_RATE)
 	local useLimit = RateLimit.New(USE_RATE)
+	local giftLimit = RateLimit.New(GIFT_RATE)
 
 	Network.OnServerEvent("CrateOpenRequest"):Connect(function(player, crateId)
 		if type(crateId) ~= "string" or not openLimit:CheckRate(player) then
@@ -197,6 +225,23 @@ function InventoryService:Start()
 			return
 		end
 		reply(player, "use", self:UseItem(player, itemId), nil, { itemId = itemId })
+	end)
+
+	Network.OnServerEvent("ItemGiftRequest"):Connect(function(player, itemId, targetUserId)
+		if type(itemId) ~= "string" or type(targetUserId) ~= "number" or not giftLimit:CheckRate(player) then
+			return
+		end
+		local target = Players:GetPlayerByUserId(targetUserId)
+		if not target then
+			return reply(player, "gift", false, "player-left")
+		end
+		local ok, why = self:GiftItem(player, target, itemId)
+		reply(player, "gift", ok, why, { itemId = itemId, to = target.DisplayName })
+		if ok then
+			-- The recipient is told by name: an item appearing in the backpack with no sender reads as
+			-- a bug, and the thank-you is half the reason to gift.
+			reply(target, "gifted", true, nil, { itemId = itemId, from = player.DisplayName })
+		end
 	end)
 end
 

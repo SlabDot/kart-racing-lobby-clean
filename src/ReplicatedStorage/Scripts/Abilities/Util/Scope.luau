@@ -15,8 +15,15 @@ export type Scope = typeof(setmetatable({} :: {
 	dead: boolean,
 }, Scope))
 
+-- Every scope that hasn't been cleaned yet, so a match-end sweep can cancel the loops that are
+-- still running (a projectile mid-flight, a channel mid-tick) instead of only the instances they
+-- have already spawned. Weak keys: a dropped scope that never cleans doesn't retain itself.
+local live: { [Scope]: true } = setmetatable({}, { __mode = "k" }) :: any
+
 function Scope.new(): Scope
-	return setmetatable({ items = {}, dead = false }, Scope) :: any
+	local self = setmetatable({ items = {}, dead = false }, Scope) :: any
+	live[self] = true
+	return self
 end
 
 local function disposeOne(item: any)
@@ -55,10 +62,23 @@ end
 function Scope.Clean(self: Scope)
 	if self.dead then return end
 	self.dead = true
+	live[self] = nil
 	for i = #self.items, 1, -1 do
 		disposeOne(self.items[i])
 	end
 	self.items = {}
+end
+
+-- Clean every live scope in this runtime. Match-end sweeps call it first, so no in-flight effect
+-- re-spawns into the folders they are about to clear.
+function Scope.cleanAll()
+	local snapshot: { Scope } = {}
+	for s in live do
+		table.insert(snapshot, s)
+	end
+	for _, s in snapshot do
+		s:Clean()
+	end
 end
 
 -- Schedule :Clean after `seconds`. Returns the scope for chaining.

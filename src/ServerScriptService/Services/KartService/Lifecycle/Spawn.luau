@@ -343,6 +343,13 @@ function Lifecycle.new(ctx: Context)
 			-- the RIDER, and the character outlives every kart. DespawnFor used to reset unconditionally
 			-- before this moved in here, and match teardown despawns players who may already be kartless.
 			PlayerReset.apply(player, nil)
+			-- A leave that races another teardown (fall watchdog, death, admin delete) gets here with
+			-- the instance already gone; without this the rider keeps the mount's seat weld and its
+			-- zeroed WalkSpeed/JumpPower. Idempotent when there was never a mount.
+			local kartless = player.Character
+			if kartless then
+				ctx.DriverMount.unmount(kartless)
+			end
 			return
 		end
 		-- Clear ability state while the kart still exists: nothing else runs the Effects onClear

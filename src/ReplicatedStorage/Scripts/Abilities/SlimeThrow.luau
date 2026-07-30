@@ -261,7 +261,7 @@ return Runtime.compile({
 	-- rests red and the base rests green with no extra wiring.
 	ShowPiece = {
 		build = function(kart: Model, kit: any): Instance?
-			return HandProp.showpiece(kit, heldSlime(Karts.getSkin(kart, "SlimeThrow")), ACTION)
+			return HandProp.showpiece(kit, heldSlime(Karts.getSkin(kart, "SlimeThrow")), ACTION, kart)
 		end,
 	},
 

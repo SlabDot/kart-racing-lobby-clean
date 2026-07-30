@@ -38,20 +38,21 @@ PriceConfig.Volts = {
 	-- changes its stock band on the shelf. Use RarityOverrides there if a price and a tier must
 	-- deliberately disagree.
 	Abilities = {
-		-- Starters (owned from the first join).
+		-- Starters (owned from the first join). Keep in step with AbilityService's
+		-- STARTER_ABILITIES: 0 is also what puts them in the Common band, i.e. the grey card.
 		Jump = 0,
-		BalloonBoost = 0,
-		GiantMode = 0,
+		NitroBoost = 0,
+		Shield = 0,
 
 		-- Roster.
-		NitroBoost = 400,
 		MiniMode = 400,
 		DiveStomp = 450,
 		Magnetizer = 500,
-		Shield = 500,
 		TNTDrop = 500,
 		CloneCar = 550,
+		GiantMode = 550,
 		Invisibility = 600,
+		BalloonBoost = 600,
 		BEWARE = 700,
 		Rocket = 800,
 		BlackHole = 900,

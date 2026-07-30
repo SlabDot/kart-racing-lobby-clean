@@ -9,7 +9,7 @@
 ]]
 
 return {
-	TopN = 6, -- rows shown per tab
+	TopN = 5, -- rows shown per tab; more than this overflows the authored slot list on the board
 	RefreshSeconds = 60, -- re-fetch the global top N this often
 	PushSeconds = 120, -- push present players' stats to the stores this often
 	DisplaySeconds = 6, -- auto-rotate to the next tab this often
@@ -23,11 +23,11 @@ return {
 
 	-- Tabs in display/rotation order. `stat` is the DataTemplate field; `path` overrides it when the
 	-- value is nested (Streak.Count). `store` is the OrderedDataStore name (bump the suffix to reset).
-	-- `accent` tints the value pill + active tab.
+	-- `accent` tints the value pill + active tab. `unit` follows the number on the slot badge.
 	Boards = {
-		{ stat = "WinStreak", title = "Win Streaks", icon = "🔥", store = "LB_WinStreak_v1", accent = { 255, 140, 50 } },
-		{ stat = "Laps", title = "Most Laps", icon = "🌀", store = "LB_Laps_v1", accent = { 90, 170, 255 } },
-		{ stat = "Wins", title = "Most Wins", icon = "🏆", store = "LB_Wins_v1", accent = { 240, 200, 70 } },
-		{ stat = "Level", title = "Highest Level", icon = "⭐", store = "LB_Level_v1", accent = { 80, 150, 240 } },
+		{ stat = "WinStreak", title = "Win Streaks", icon = "🔥", unit = "Streak", store = "LB_WinStreak_v1", accent = { 255, 140, 50 } },
+		{ stat = "Laps", title = "Most Laps", icon = "🌀", unit = "Laps", store = "LB_Laps_v1", accent = { 90, 170, 255 } },
+		{ stat = "Wins", title = "Most Wins", icon = "🏆", unit = "Wins", store = "LB_Wins_v1", accent = { 240, 200, 70 } },
+		{ stat = "Level", title = "Highest Level", icon = "⭐", unit = "Lvl", store = "LB_Level_v1", accent = { 80, 150, 240 } },
 	},
 }

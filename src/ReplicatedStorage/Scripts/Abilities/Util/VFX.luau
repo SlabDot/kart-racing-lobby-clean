@@ -6,6 +6,7 @@ local Debris = game:GetService("Debris")
 local TweenService = game:GetService("TweenService")
 
 local MatchScene = require(script.Parent.Parent.Parent:WaitForChild("MatchScene"))
+local AbilitySweep = require(script.Parent:WaitForChild("AbilitySweep"))
 
 local VFX = {}
 
@@ -20,6 +21,7 @@ function VFX.burstSphere(pos: Vector3, color: Color3, fromSize: number, toSize: 
 	part.CanCollide = false
 	part.CanQuery = false
 	part.CanTouch = false
+	AbilitySweep.mark(part)
 	part.Parent = MatchScene.localVfxParent()
 	TweenService:Create(part, TweenInfo.new(duration, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), {
 		Size = Vector3.new(toSize, toSize, toSize),
@@ -41,6 +43,7 @@ function VFX.burstRing(pos: Vector3, color: Color3, fromRadius: number, toRadius
 	part.CanCollide = false
 	part.CanQuery = false
 	part.CanTouch = false
+	AbilitySweep.mark(part)
 	part.Parent = MatchScene.localVfxParent()
 	TweenService:Create(part, TweenInfo.new(duration, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), {
 		Size = Vector3.new(0.3, toRadius * 2, toRadius * 2),
@@ -69,6 +72,7 @@ function VFX.playSound(parent: Instance, soundId: string, volume: number)
 	local s = Instance.new("Sound")
 	s.SoundId = soundId
 	s.Volume = volume
+	AbilitySweep.mark(s)
 	s.Parent = parent
 	s:Play()
 	Debris:AddItem(s, 5)
@@ -88,6 +92,7 @@ function VFX.spawnRig(template: BasePart, cframe: CFrame, parent: Instance?): Ba
 	rig.CanQuery = false
 	rig.CanTouch = false
 	rig.CFrame = cframe
+	AbilitySweep.mark(rig)
 	rig.Parent = parent or MatchScene.localVfxParent()
 	return rig
 end

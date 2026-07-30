@@ -53,14 +53,17 @@ UI.Huds = {
 	LobbyUI = { keep = { modal = true, matchmaking = true } },
 	-- KartsGarage is the garage (2D design) — fully owned by KartShowcaseController, which enables it on
 	-- Open and disables it on Close. It must NOT be chrome, or the showcase context would hide itself.
-	-- The PLAY button + party dock + matchmaking popup used to live in their own PlayMenu ScreenGui;
-	-- they're now merged into LobbyHUD (chrome above), so there's no separate entry to manage.
+	-- The PLAY button + party dock live in LobbyHUD (chrome above). The mode picker itself is
+	-- GamemodeHolder in the ModalUI container — a full-screen modal, so it belongs with the other
+	-- modal screens rather than inside the lobby chrome it covers.
 	-- Settings is a TopbarPlus icon in the real Roblox topbar now (not managed here).
 	-- The daily-task strip is lobby-only, so it clears out once training starts. The training button is
 	-- now an EXIT only — you enter by walking into the TpTraining doorway, so it has no lobby job left.
 	-- TrainingButtonController owns which variant (full Action / phone ActionCompact) shows.
 	TasksFrame = "lobby",
-	TrainingButton = { show = { training = true } },
+	-- Parked until the authored exit UI lands: an empty `show` never matches a context, so the button
+	-- stays down everywhere. Leaving training is L (TrainingController) or the exit gate until then.
+	TrainingButton = { show = {} },
 	-- Legacy authored spectate HUD (the MatchOnly Race/SpectateController's): only while spectating,
 	-- so it can't sit orphaned in the lobby where its controller never loads.
 	SpectateHUD = { show = { spectate = true } },
@@ -70,11 +73,11 @@ UI.Huds = {
 	-- Authored map-vote screen (driven by VotingController) — present only during a vote.
 	MapVoting = { show = { vote = true } },
 	-- Ability kill-feed (ActionFeedController): racing chatter, so it stays down in the lobby and in
-	-- training even though hits are reported there too.
+	-- training even though hits are reported there too. A Frame inside the `Actions` container below.
 	ActionFeed = { show = { match = true } },
-	-- Self-managed popup: only force-hidden when a context starts; its controller reopens it.
-	-- (KartShowcase is intentionally absent — its own controller fully owns it via setContext.)
-	PlayerProfileUI = "manual",
+	-- Another player's profile card. Not "manual": that is only ever forced OFF, and the `profile`
+	-- context below both hides the rest of the screen AND has to leave this one standing.
+	PlayerProfileUI = { show = { profile = true } },
 }
 
 -- CONTAINERS — a merged ScreenGui whose top-level Frames are the real HUDs/panels. StarterGui used to
@@ -84,9 +87,9 @@ UI.Huds = {
 -- Listing a ScreenGui here means "the units to reason about are my children, not me": an exclusive
 -- context hides those Frames individually rather than blanking the whole container (Scoreboard has to
 -- survive `spectate` while the rest of the match HUD hides).
--- StarterGui is seven ScreenGuis now, by z-band: LobbyUI(12) MatchUI(30) SharedUI(35) ModalUI(41)
--- WinPanel(60) DebugUI(100), plus KartsGarage (the garage — it stays standalone because it's visible
--- DURING its own `showcase` context, while everything "lobby" hides).
+-- StarterGui is eight ScreenGuis now, by z-band: LobbyUI(12) Actions(30) MatchUI(30) SharedUI(35)
+-- ModalUI(41) WinPanel(60) DebugUI(100), plus KartsGarage (the garage — it stays standalone because
+-- it's visible DURING its own `showcase` context, while everything "lobby" hides).
 -- These MUST be listed or an exclusive context blanks the whole container: `spectate` whitelists
 -- Scoreboard/SpectateUI, which are Frames inside MatchUI.
 UI.Containers = {
@@ -96,6 +99,10 @@ UI.Containers = {
 	ModalUI = true,
 	WinPanel = true,
 	DebugUI = true,
+	-- The kill feed's own ScreenGui (it moved out of MatchUI). Listed so the unit an exclusive context
+	-- reasons about stays the ActionFeed FRAME, as it was inside MatchUI — and so `enableContainers`
+	-- force-enables it, which is the one thing that survives someone toggling it off in Studio.
+	Actions = true,
 }
 
 local FOLDER_NAMES = { Lobby = true, Training = true, Match = true, Spectate = true, Shared = true }
@@ -119,10 +126,14 @@ local EXCLUSIVE = {
 	-- lobby, the driving HUD (ability bar, touch controls, training hint) is live and would sit on top
 	-- of the showroom. Blank to the garage itself; ScreenFade covers the open/close either way.
 	showcase = { KartsGarage = true, ScreenFade = true },
-	-- Queueing: the mode picker (1v1 / 2v2 / …) and the search banner are the only things on screen
-	-- until the player leaves the queue. LobbyHUD is whitelisted because the picker is a Frame INSIDE
-	-- it, not a unit of its own — PlayMenuController hides the HUD's other children itself.
-	matchmaking = { LobbyHUD = true, SearchingForPlayer = true },
+	-- Queueing: the mode picker (GamemodeHolder — 1v1 / 2v2 / … / Ranked) and the search banner are the
+	-- only things on screen until the player leaves the queue. LobbyHUD is whitelisted for its VsFrame
+	-- child (the team strip the pad exists to show) — PlayMenuController hides the HUD's other children
+	-- itself, since they are not units of their own.
+	matchmaking = { LobbyHUD = true, SearchingForPlayer = true, GamemodeHolder = true },
+	-- Viewing another player's profile: the card is the whole screen, so the lobby chrome, the daily
+	-- tasks strip and the touch controls all clear out behind it. Set by PlayerProfileController.
+	profile = { PlayerProfileUI = true },
 }
 
 local pg: Instance? = nil
@@ -234,7 +245,7 @@ end
 -- activeContexts would pick either one at random. The end screen outranks the spectate bar.
 -- `matchmaking` is last: it is a lobby state, so anything that means a match actually started (results,
 -- spectate) outranks a queue that is on its way out anyway.
-local EXCLUSIVE_PRIORITY = { "results", "abilityPick", "spectate", "showcase", "matchmaking" }
+local EXCLUSIVE_PRIORITY = { "results", "abilityPick", "spectate", "showcase", "matchmaking", "profile" }
 
 -- The whitelist of the highest-priority active exclusive context, or nil if none is active.
 local function exclusiveWhitelist(): { [string]: boolean }?

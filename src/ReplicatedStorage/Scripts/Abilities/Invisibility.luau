@@ -122,39 +122,22 @@ return Runtime.compile({
 	-- VFX is a one-shot pop, so the kart is the piece. It vanishes FULLY rather than half-ghosting;
 	-- see IdleFade for why a part-way fade looked bad.
 	--
-	-- LocalTransparencyModifier, NOT Transparency: it is a client-side render override, so it never
-	-- touches the authored value and the restore is just setting it back to 0. Writing Transparency
-	-- directly would fight BodyRestore, which stores originals in an attribute for the real cast.
+	-- The fade rides LocalTransparencyModifier, NOT Transparency: it is a client-side render override,
+	-- so it never touches the authored value and the restore is just setting it back to 0. Writing
+	-- Transparency directly would fight BodyRestore, which stores originals in an attribute for the
+	-- real cast. (Decals are the exception — see PreviewKit.fadeSetter.)
 	ShowPiece = {
 		build = function(kart: Model, kit: any): Instance?
 			local marker = Instance.new("Folder")
 			marker.Name = "InvisibilityIdle"
 			marker.Parent = kart
 
-			-- Collected once: the podium kart's parts don't change while a resting piece is up, and
-			-- re-walking the model every frame for a fade would be the expensive way to do this.
-			local parts: { BasePart } = {}
-			local function collect(m: Instance?)
-				if not m then return end
-				for _, d in m:GetDescendants() do
-					if d:IsA("BasePart") then
-						table.insert(parts, d)
-					end
-				end
-			end
-			collect(kart)
-			collect(kit.driver()) -- the rider ghosts with the kart, as it does in a real cloak
-			if #parts == 0 then
-				marker:Destroy()
-				return nil
-			end
+			-- The rider ghosts with the kart, as it does in a real cloak. The setter also fades Decal/
+			-- Texture liveries, which a LocalTransparencyModifier-only pass leaves floating in mid-air.
+			local setFade = kit.fadeSetter(true)
 
 			marker.Destroying:Connect(function()
-				for _, p in parts do
-					if p.Parent then
-						p.LocalTransparencyModifier = 0
-					end
-				end
+				setFade(0)
 			end)
 
 			local applied = -1
@@ -162,11 +145,7 @@ return Runtime.compile({
 				local ltm = kit.tease(t, nil, CONFIG.IdleIn, CONFIG.IdleHold, CONFIG.IdleOut) * CONFIG.IdleFade
 				if math.abs(ltm - applied) > 0.004 then
 					applied = ltm
-					for _, p in parts do
-						if p.Parent then
-							p.LocalTransparencyModifier = ltm
-						end
-					end
+					setFade(ltm)
 				end
 				return CFrame.identity -- a cloak shimmers, it doesn't move
 			end)

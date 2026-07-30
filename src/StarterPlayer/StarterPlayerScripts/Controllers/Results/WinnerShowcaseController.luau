@@ -23,7 +23,7 @@ local RunService = game:GetService("RunService")
 local Shared = ReplicatedStorage:WaitForChild("Scripts")
 local Network = require(Shared:WaitForChild("Network"))
 local Enums = require(Shared:WaitForChild("Enums"))
-local MatchScene = require(Shared:WaitForChild("MatchScene"))
+local AbilitySweep = require(Shared:WaitForChild("Abilities"):WaitForChild("Util"):WaitForChild("AbilitySweep"))
 local KartController = require(script.Parent.Parent:WaitForChild("KartController"))
 local SharedControllers = script.Parent.Parent:WaitForChild("Shared")
 local CameraKit = require(SharedControllers:WaitForChild("CameraKit"))
@@ -37,6 +37,8 @@ local FOV = 50 -- default lens when the Camera marker carries no FOV attribute
 local LOOK_HEIGHT = 4.5 -- fallback aim height above the ground (driver/kart height)
 local FALLBACK_DIST = 28 -- fallback shot: studs in front of the anchor when there's no Camera marker
 local FALLBACK_HEIGHT = 12 -- fallback shot: camera height above the anchor
+
+local LATE_SWEEP = 0.5 -- second ability sweep, for an effect broadcast on the last racing frame
 
 local RISE_DEFAULT = 46
 local SUB_DELAY = 0.12
@@ -149,6 +151,12 @@ local function stopOrbit()
 	end
 end
 
+-- The scene we're viewing (own match / spectated / lobby) is the one whose ability leftovers we own.
+local function sweepLocal()
+	local view = player and player:GetAttribute("ViewMatchId")
+	AbilitySweep.purge(if typeof(view) == "string" then view else nil)
+end
+
 local function teamName(teamId: any): string
 	local n = tonumber(teamId)
 	local authored = if n then attrString(`Team{n}Name`, "") else ""
@@ -232,14 +240,17 @@ local function onWinnerShowcase(payload: any)
 	showing = true
 	KartController.freezeAll()
 
-	-- Clear lingering world ability VFX + dropped props from the viewer's scene so the victory shot is
-	-- clean. Celebration bursts attach to the winner karts (VictoryVfx), not these folders, so they're
-	-- untouched; kart-attached ability effects are already wiped server-side (ShowcasePrep.resetAllKarts).
-	for _, folder in { MatchScene.localVfxParent(), MatchScene.localPropsParent() } do
-		for _, child in folder:GetChildren() do
-			child:Destroy()
+	-- Kill every ability effect the race left running on this client: in-flight Scopes first, then the
+	-- viewer scene's VFX/props and every tagged rig / hand prop / sound riding a kart or character.
+	-- Celebration bursts (VictoryVfx) are spawned after this and aren't ability-tagged, so they survive.
+	sweepLocal()
+	-- An effect broadcast on the last racing frame can land after the sweep, so sweep once more a beat
+	-- later — by then no further AbilityActivated can be in flight.
+	task.delay(LATE_SWEEP, function()
+		if myGen == generation and showing then
+			sweepLocal()
 		end
-	end
+	end)
 
 	local duration = if type(payload.duration) == "number" then payload.duration else 6
 

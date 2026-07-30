@@ -99,6 +99,10 @@ RarityConfig.rimGradient = gradient({
 	{ at = 1, hue = 0.02, sat = 0.42, val = 1.28 },
 })
 
+-- The authored sheet's rim ANGLE: four of its six tiers share this one, so it doubles as the angle
+-- for a rim re-hued onto something with no tier of its own (a kart paint, a locked item).
+RarityConfig.RIM_ROTATION = 18.5669994
+
 -- DARK card body: near-black at both ends with the tier colour showing through the middle. Mirrors
 -- the in-race ability card (authored black -> 0,60,134 -> black), where the art has to sit UNDER a
 -- readable icon -- cardGradient's saturated fill would drown it. Use this for anything overlaid

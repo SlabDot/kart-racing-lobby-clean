@@ -5,6 +5,10 @@
 	(mode row) and the server MatchmakingService (queue sizes + team forming) read from here.
 	A mode is NvN: `teamSize` players per team, `teamCount` teams; a match needs
 	teamSize * teamCount players. Add a mode = add a row.
+
+	The Play menu finds each mode's authored tile by name — `id` capitalised plus "Button"
+	("1v1" -> 1v1Button, "ffa" -> FfaButton) — so a new row also needs a tile in
+	StarterGui.ModalUI.GamemodeHolder or it is config-only and never shows.
 ]]
 
 export type Mode = {
@@ -21,6 +25,7 @@ MatchModes.List = {
 	{ id = "2v2", label = "2v2", teamSize = 2, teamCount = 2 },
 	{ id = "3v3", label = "3v3", teamSize = 3, teamCount = 2 },
 	{ id = "4v4", label = "4v4", teamSize = 4, teamCount = 2 },
+	{ id = "5v5", label = "5v5", teamSize = 5, teamCount = 2 },
 	{ id = "ffa", label = "Free For All", teamSize = 1, teamCount = 4 },
 } :: { Mode }
 

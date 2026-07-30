@@ -19,6 +19,10 @@ export type Ability = {
 	Image: string?,
 	Description: string,
 	Cooldown: number,
+	-- The DECLARED cooldown, before the Studio dev clamp below. Set by the loader, not by a module.
+	-- Anything sizing its own cadence off "how often can this really be cast" wants this, not
+	-- Cooldown — a bot pacing itself by the clamped value machine-guns in Studio only.
+	BaseCooldown: number?,
 	-- Driver-only state mutation on success.
 	Apply: ((state: Types.KartState, act: any?) -> ())?,
 	-- Every client: VFX / props / local AoE. Absent -> fallback sphere burst.
@@ -73,6 +77,7 @@ local function tryLoad(child: ModuleScript): Ability?
 		warn(string.format("[AbilityConfigs] %q missing numeric Cooldown", child.Name))
 		return nil
 	end
+	result.BaseCooldown = result.Cooldown
 	if DEV_COOLDOWN ~= nil then
 		result.Cooldown = math.min(result.Cooldown, DEV_COOLDOWN)
 	end

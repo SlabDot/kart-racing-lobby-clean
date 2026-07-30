@@ -4,18 +4,25 @@
 --[[@description:
 	Shared driver for the authored ability picker, StarterGui.ModalUI.SelectorUI.KartSelector.
 	The design owns every dimension — tab bar, grid columns, tile art, the timer's visibility.
-	This module only fills in content and drives state; it must never write Position/Size/CellSize.
+	This module only fills in content and drives state; it must never write Position/Size. The one
+	exception is the grid's CellSize/CellPadding, which are re-resolved from the authored scale into px
+	(see syncCells — scale cells and AutomaticCanvasSize cannot coexist).
 
 	Authored contract (resolved recursively, so the design can be re-nested in Studio freely):
 		Title.Completed          header text
 		TopSmallBoxBar.Item …    one per ability slot, in child order:
 		                           a GuiButton      -> the click target
-		                           AbilityIcon      -> art of the ability sitting in that slot
 		                           Keybind.SHIFT    -> key badge (Q/E/R), written from the caller's label
-		                           UIStroke         -> rim, golded while the tab is active
+		                           Main/Glow        -> the ability card (see below); Glow doubles as the
+		                                               ACTIVE-tab tell, so it is driven, not authored on
 		BottomBiggerBox          the grid ScrollingFrame; its authored `Ability` children are the tile
 		                         TEMPLATE — one is kept as the prototype at bind, the rest cleared
-		Ability tile             .Ability name label, .AbilityIcon art, .Glow selected halo
+		Ability card             tabs and tiles share one shape, the in-race bar's card:
+		                           Main             -> fill gradient + its rim UIStroke's gradient
+		                           Main.AbilityIcon -> art
+		                           Glow             -> halo, same gradient as the rim
+		                           Ability          -> name label (tiles only; tabs carry the key badge)
+		                         Main/rim/Glow are repainted per RarityConfig.CardArt tier.
 		SelectorTimer            countdown; its authored Visible is respected (hide it in Studio, not here)
 		SelectorUI.CloseButton   shown only when a caller passes onClose
 
@@ -30,7 +37,7 @@
 		setItems(items)                  items = { { id, name, image? } }
 		setSelected(id?)                 halo one tile (nil clears)
 		setActiveTab(index)
-		setTabContent(index, image?)     art for the ability in that slot ("" / nil clears)
+		setTabContent(index, abilityId?) the ability in that slot -- art + tier (nil clears)
 		setTitle(text) / setTimer(text, urgent?)
 		close()
 ]]
@@ -42,22 +49,37 @@ local Shared = script.Parent.Parent:WaitForChild("Shared")
 local ScreenManager = require(Shared:WaitForChild("ScreenManager"))
 local MatchBackdrop = require(Shared:WaitForChild("MatchBackdrop"))
 local UIAnim = require(Shared:WaitForChild("UIAnim"))
+local UiSound = require(Shared:WaitForChild("UiSound"))
+local AbilityIcon = require(Shared:WaitForChild("AbilityIcon"))
+local AbilityCard = require(Shared:WaitForChild("AbilityCard"))
 
 local GridSelector = {}
 
 local SCREEN = "selection" -- ScreenManager id; it owns the wipe between loading/vote and here
-local GOLD = Color3.fromRGB(255, 209, 92)
 local TIMER_CALM = Color3.fromRGB(245, 247, 255)
 local TIMER_URGENT = Color3.fromRGB(255, 92, 92)
 local DEAL_GAP = 0.03
+
+-- This widget owns its own click feedback, so training and the match Selection phase sound identical.
+-- Callers must not layer their own blip on a tab or a tile — that was a double-hit.
+local TAB_VOL, TAB_PITCH = 0.28, 1.12 -- navigation: lower and duller than committing to an ability
+local PICK_VOL, PICK_PITCH = 0.32, 1.35
+
+-- A click target must never render text. The authored tab buttons ship Roblox's default "TextButton"
+-- label, which sat on top of the card art once the tabs became cards.
+local function muteButton(b: GuiButton)
+	if b:IsA("TextButton") then
+		b.Text = ""
+	end
+end
 
 type Tab = {
 	item: GuiObject,
 	icon: ImageLabel?,
 	key: TextLabel?,
 	keybind: GuiObject?,
-	stroke: UIStroke?,
-	idleColor: Color3?,
+	glow: GuiObject?, -- lit on the ACTIVE tab, the same halo a selected tile uses
+	shine: (() -> ())?, -- restarted whenever the tab's card is repainted to a new tier
 }
 
 local gui: GuiObject? = nil -- SelectorUI: owns the scrim, so it toggles with the screen
@@ -65,10 +87,17 @@ local frame: GuiObject? = nil -- KartSelector
 local header: TextLabel? = nil
 local timerLabel: TextLabel? = nil
 local grid: ScrollingFrame? = nil
+local gridLayout: UIGridLayout? = nil
+local authoredCell: UDim2? = nil -- the design's scale cell, re-resolved to px on every resize
+local authoredPadding: UDim2? = nil
 local tileProto: GuiObject? = nil
 local closeButton: GuiButton? = nil
 
 local tabs: { Tab } = {}
+local activeTab = 0
+-- One shine per live tile. The grid is rebuilt on every tab switch, so these MUST be stopped before the
+-- tiles are destroyed: the loop is only paused by an invisible host, never ended by one.
+local tileShines: { () -> () } = {}
 local tiles: { [string]: { tile: GuiObject, glow: GuiObject? } } = {}
 local selectedId: string? = nil
 
@@ -100,24 +129,50 @@ local function bindTabs(root: GuiObject)
 		if not item:IsA("GuiObject") then continue end
 		local button = item:FindFirstChildWhichIsA("GuiButton", true)
 		if not button then continue end
-		local stroke = item:FindFirstChild("UIStroke")
 		local key = item:FindFirstChild("SHIFT", true)
+		local glow = item:FindFirstChild("Glow", true)
+		if glow then
+			glow.Visible = false
+		end
 		local index = #tabs + 1
 		table.insert(tabs, {
 			item = item,
 			icon = item:FindFirstChild("AbilityIcon", true),
 			key = key,
 			keybind = key and key.Parent,
-			stroke = stroke and stroke:IsA("UIStroke") and stroke or nil,
-			idleColor = stroke and stroke:IsA("UIStroke") and stroke.Color or nil,
+			glow = glow,
 		})
 		-- The tabs sit in a UIListLayout, so the press feedback rides the (overflowing) icon rather
 		-- than the layout child — scaling that would shove its neighbours sideways.
+		muteButton(button)
 		UIAnim.bindButton(button, { target = tabs[index].icon or item })
 		button.Activated:Connect(function()
+			UiSound.play(UiSound.TICK, TAB_VOL, TAB_PITCH)
 			if onTabCb then onTabCb(index) end
 		end)
 	end
+end
+
+-- The one place this module writes a dimension, and it has to. The authored CellSize/CellPadding are in
+-- SCALE, and scale inside a ScrollingFrame resolves against the CANVAS -- which AutomaticCanvasSize is
+-- computing from the content, so the two feed each other (measured: a 400px canvas reports 570px of
+-- content, 600 reports 874, 900 reports 1330). It never converges, settles short, and the last row of
+-- abilities cannot be scrolled to. Freezing the cells to pixels against the VISIBLE frame breaks the
+-- loop and the auto canvas then measures true. The authored scale stays the source of truth -- it is
+-- read once at bind and re-resolved here on every resize, so the design still owns the proportions.
+local function syncCells()
+	if not (grid and gridLayout and authoredCell and authoredPadding) then
+		return
+	end
+	local size = grid.AbsoluteSize
+	if size.X <= 0 or size.Y <= 0 then
+		return -- not laid out yet (hidden screen); the AbsoluteSize signal brings us back
+	end
+	local function px(v: UDim2): UDim2
+		return UDim2.fromOffset(v.X.Scale * size.X + v.X.Offset, v.Y.Scale * size.Y + v.Y.Offset)
+	end
+	gridLayout.CellSize = px(authoredCell)
+	gridLayout.CellPadding = px(authoredPadding)
 end
 
 -- Keep one authored tile as the prototype and clear the rest; the design ships a full grid of them
@@ -128,6 +183,14 @@ local function bindGrid(root: GuiObject)
 	if not grid then
 		warn("[GridSelector] KartSelector.BottomBiggerBox is not a ScrollingFrame; tiles disabled")
 		return
+	end
+	gridLayout = grid:FindFirstChildWhichIsA("UIGridLayout")
+	if gridLayout then
+		authoredCell = gridLayout.CellSize
+		authoredPadding = gridLayout.CellPadding
+		grid.AutomaticCanvasSize = Enum.AutomaticSize.Y -- correct once syncCells has frozen the cells
+		grid:GetPropertyChangedSignal("AbsoluteSize"):Connect(syncCells)
+		syncCells()
 	end
 	for _, c in grid:GetChildren() do
 		if not c:IsA("GuiObject") then continue end
@@ -161,8 +224,12 @@ function GridSelector.bind(): boolean
 	closeButton = gui:FindFirstChild("CloseButton", true)
 	if closeButton then
 		closeButton.Visible = false
+		muteButton(closeButton)
 		UIAnim.bindButton(closeButton)
+		-- Only the BUTTON gets the close cue; close() itself also runs when the round phase moves on,
+		-- and a dismissal sound there would play over the race starting.
 		closeButton.Activated:Connect(function()
+			UiSound.play(UiSound.CLOSE, 0.45)
 			if onCloseCb then onCloseCb() end
 		end)
 	end
@@ -185,7 +252,14 @@ function GridSelector.slotCount(): number
 	return #tabs
 end
 
-local function decorateTile(tile: GuiObject, item)
+-- Tabs and tiles are both the in-race bar's card, so both are dressed by the shared AbilityCard painter
+-- and a tier reads identically in the picker and the HUD. Tier comes from AbilityIcon, so an equipped
+-- skin outranks the ability's own.
+local function dressCard(root: GuiObject, abilityId: string?, index: number): () -> ()
+	return AbilityCard.dress(root, AbilityIcon.rarity(abilityId), AbilityCard.phaseFor(index))
+end
+
+local function decorateTile(tile: GuiObject, item, index: number)
 	local label = tile:FindFirstChild("Ability", true)
 	if label and label:IsA("TextLabel") then
 		label.Text = item.name or item.id
@@ -194,13 +268,17 @@ local function decorateTile(tile: GuiObject, item)
 	if icon and icon:IsA("ImageLabel") then
 		icon.Image = item.image or ""
 	end
+	table.insert(tileShines, dressCard(tile, item.id, index))
 end
 
 -- The authored tile ships no button; a transparent full-cover one is added rather than resizing any
 -- of its art. Author a GuiButton inside the tile and that one is used instead.
 local function clickTargetFor(tile: GuiObject): GuiButton
 	local existing = tile:FindFirstChildWhichIsA("GuiButton", true)
-	if existing then return existing end
+	if existing then
+		muteButton(existing)
+		return existing
+	end
 	local hit = Instance.new("TextButton")
 	hit.Name = "Hit"
 	hit.Text = ""
@@ -213,6 +291,10 @@ end
 
 function GridSelector.setItems(items)
 	if not (grid and tileProto) then return end
+	for _, stop in tileShines do
+		stop()
+	end
+	table.clear(tileShines)
 	for _, c in grid:GetChildren() do
 		if c:IsA("GuiObject") then c:Destroy() end
 	end
@@ -224,7 +306,7 @@ function GridSelector.setItems(items)
 		local tile = tileProto:Clone()
 		tile.Name = "Tile_" .. tostring(item.id)
 		tile.LayoutOrder = i
-		decorateTile(tile, item)
+		decorateTile(tile, item, i)
 		local glow = tile:FindFirstChild("Glow", true)
 		if glow then glow.Visible = false end
 		local id = item.id
@@ -232,6 +314,7 @@ function GridSelector.setItems(items)
 		UIAnim.bindButton(button, { target = tile }) -- UIGridLayout positions by CellSize, so a
 		-- tile's own UIScale can't disturb the grid
 		button.Activated:Connect(function()
+			UiSound.play(UiSound.TICK, PICK_VOL, PICK_PITCH)
 			if onSelectCb then onSelectCb(id) end
 		end)
 		tile.Parent = grid
@@ -239,6 +322,7 @@ function GridSelector.setItems(items)
 		table.insert(nodes, tile)
 	end
 	grid.CanvasPosition = Vector2.zero
+	syncCells() -- first populate can land before the screen has ever been laid out
 	UIAnim.staggerIn(nodes, DEAL_GAP)
 end
 
@@ -255,11 +339,16 @@ function GridSelector.setSelected(id: string?)
 	end
 end
 
+-- The active tab is haloed rather than rimmed in a flat accent: the card's rim already carries the
+-- ability's tier, and writing a colour over it would trade "what is in this slot" for "which slot am I
+-- editing". Glow answers the second question without touching the first -- the same halo a selected
+-- tile lights, and the same one the HUD card lights when an ability is ready.
 function GridSelector.setActiveTab(index: number)
+	activeTab = index
 	for i, t in tabs do
 		local active = (i == index)
-		if t.stroke then
-			t.stroke.Color = if active then GOLD else (t.idleColor or t.stroke.Color)
+		if t.glow then
+			t.glow.Visible = active
 		end
 		-- Pop only on the CHANGE: setActiveTab is re-asserted on every render, and an unguarded punch
 		-- would restart on the live tab continuously.
@@ -270,12 +359,23 @@ function GridSelector.setActiveTab(index: number)
 	end
 end
 
-function GridSelector.setTabContent(index: number, image: string?)
+function GridSelector.setTabContent(index: number, abilityId: string?)
 	local t = tabs[index]
-	if not (t and t.icon) then return end
-	local has = type(image) == "string" and image ~= ""
-	t.icon.Image = if has then image :: string else ""
-	t.icon.Visible = has
+	if not t then return end
+	local has = type(abilityId) == "string" and abilityId ~= ""
+	local id = if has then abilityId :: string else nil
+	if t.icon then
+		local image = if id then AbilityIcon.image(id) else nil
+		local hasImage = type(image) == "string" and image ~= ""
+		t.icon.Image = if hasImage then image :: string else ""
+		t.icon.Visible = hasImage
+	end
+	-- Restarted rather than left running: the shine slides along each gradient's own angle, and a new
+	-- tier rotates the rim.
+	if t.shine then
+		t.shine()
+	end
+	t.shine = dressCard(t.item, id, index)
 end
 
 -- `urgent` reddens the clock and ticks it with a punch. Driven off the DISPLAYED text changing, not
@@ -324,6 +424,7 @@ function GridSelector.open(config)
 	end
 
 	GridSelector.setTimer("")
+	UiSound.play(UiSound.OPEN, 0.5)
 	-- soft: whatever screen we take over from floats on the same MatchBackdrop, so this hands over
 	-- with an eased dip instead of a full-black snap between two lit screens.
 	ScreenManager.show(SCREEN, true)
@@ -331,6 +432,7 @@ end
 
 function GridSelector.close()
 	onSelectCb, onTabCb, onCloseCb = nil, nil, nil
+	activeTab = 0
 	if closeButton then
 		closeButton.Visible = false
 	end

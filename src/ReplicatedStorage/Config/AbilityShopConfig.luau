@@ -31,11 +31,19 @@ AbilityShopConfig.RarityBands = {
 	{ maxPrice = math.huge, rarity = "Mythic" },
 }
 
--- id -> tier, for an ability whose tier shouldn't follow its price. Empty by default: every entry here
--- is a place the card colour and the price tag deliberately disagree, so add them consciously.
+-- id -> tier, for an ability whose tier shouldn't follow its price. Every entry here is a place the
+-- card colour and the price tag deliberately disagree, so add them consciously.
 -- NOTE: an ability with no Prices entry falls to DefaultPrice and therefore lands in that band -- if a
 -- lot of the roster is unpriced they will all share one colour. Price them, or override them here.
-AbilityShopConfig.RarityOverrides = {} :: { [string]: string }
+-- These pin the roster to the authored tier ladder; only the three starters read Common (grey).
+AbilityShopConfig.RarityOverrides = {
+	Magnetizer = "Rare",
+	TNTDrop = "Rare",
+	CloneCar = "Rare",
+	SlimeThrow = "Rare", -- unpriced, so the band would read Epic
+	BEWARE = "Epic",
+	UFO = "Legendary", -- unpriced, so the band would read Epic
+} :: { [string]: string }
 
 function AbilityShopConfig.priceOf(id: string): number
 	return AbilityShopConfig.Prices[id] or AbilityShopConfig.DefaultPrice

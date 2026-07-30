@@ -76,6 +76,24 @@ local FLAME_PALETTE: { [string]: { Color3 } } = {
 	},
 }
 
+-- PlaybackSpeed per skin, applied to Turbo + Turbo Fizz. A skin with no authored Sounds folder
+-- inherits the stock turbo (see docs/ability-sounds.md); pitching it is what makes a colder flame
+-- sound colder without a second asset. Also shortens the clip, which is harmless -- the boost
+-- Stop()s it at BOOST_DURATION anyway.
+local SKIN_PITCH: { [string]: number } = {
+	NitroBoost_Blue = 1.18,
+}
+
+local function skinPitch(skinId: string?): number?
+	return if skinId then SKIN_PITCH[skinId] else nil
+end
+
+local function pitchSound(sound: Sound?, pitch: number?)
+	if sound and pitch then
+		sound.PlaybackSpeed = pitch
+	end
+end
+
 -- Which VFX part to mount and how to tint it, for an equipped skin. Shared by the in-game
 -- NitroFlames controller and the garage Preview so the two can never drift apart.
 local function resolveFlames(skinId: string?): (string, { Color3 }?)
@@ -113,9 +131,11 @@ return Runtime.compile({
 	Preview = function(kart, kit, ctx)
 		local DUR = BOOST_DURATION -- full turbo lasts the length of the Turbo sound (3s)
 
+		local pitch = skinPitch(Karts.getSkin(kart, "NitroBoost"))
+
 		-- ANTICIPATION: rev up — squat back on the rear, engine whining to ignite.
 		kit.lean(-7, 0, 0.08, 0.02)
-		kit.sound("Turbo", 0.9)
+		kit.sound("Turbo", 0.9, pitch)
 
 		-- ACTION: nitro flames light off BOTH exhaust pipes (like NitroFlames in-game); the kart lunges
 		-- forward and holds a vibrating high-speed pose for the whole turbo.
@@ -147,7 +167,7 @@ return Runtime.compile({
 
 		-- REACTION: turbo spends out — fizzle + settle back level.
 		task.delay(DUR, function()
-			kit.sound("Turbo Fizz", 0.5)
+			kit.sound("Turbo Fizz", 0.5, pitch)
 			kit.lean(2, 0, 0.25, 0)
 		end)
 	end,
@@ -196,7 +216,9 @@ return Runtime.compile({
 		local skin = Karts.getSkin(kart, "NitroBoost")
 
 		Assets.spawnVFX("NitroBoost", "Burst", MatchScene.localVfxParent(), Karts.getCFrame(kart) or body.CFrame, 1.0, skin)
+		local pitch = skinPitch(skin)
 		local turboSound = Assets.playSound("NitroBoost", "Turbo", body, if isSelf then 0.9 else 0.6, skin)
+		pitchSound(turboSound, pitch)
 
 		local fizzleDelay = if kart:GetAttribute("Drifting") == true
 			then DRIFT_NITRO_DURATION
@@ -212,6 +234,7 @@ return Runtime.compile({
 			if kart.Parent and Scale.tokenStillCurrent(kart, TOKEN_ATTR, token) and body.Parent then
 				-- Quiet + clipped fizzle: a brief spend-out cue, not a second of tail after the boost ends.
 				local fizz = Assets.playSound("NitroBoost", "Turbo Fizz", body, 0.3, skin)
+				pitchSound(fizz, pitch)
 				if fizz then
 					task.delay(0.45, function()
 						if fizz.Parent then

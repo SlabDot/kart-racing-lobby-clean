@@ -294,7 +294,7 @@ return Runtime.compile({
 	-- when that destroys it.
 	ShowPiece = {
 		build = function(kart: Model, kit: any): Instance?
-			return HandProp.showpiece(kit, heldCrate(Karts.getSkin(kart, ABILITY_ID)), ACTION)
+			return HandProp.showpiece(kit, heldCrate(Karts.getSkin(kart, ABILITY_ID)), ACTION, kart)
 		end,
 	},
 
@@ -319,7 +319,7 @@ return Runtime.compile({
 				-- Preview only — the in-race drop keeps the back mount's authored facing.
 				local land = bomb:GetPivot() * CFrame.Angles(0, math.pi, 0)
 				local rig = kit.driver()
-				local grip = if rig then HandProp.gripCFrame(rig, HandProp.THROW_HAND) else nil
+				local grip = if rig then HandProp.gripCFrame(rig, HandProp.handFor(kart)) else nil
 				local start = if grip
 					then CFrame.new(grip.Position) * land.Rotation
 					else kart:GetPivot() * CFrame.new(0, 2.5, 0)
@@ -369,7 +369,7 @@ return Runtime.compile({
 
 			-- Thrown FROM the hand that held it, or the arc starts on the wrong side of the driver.
 			local rider = Karts.getRiderCharacter(ownerId)
-			local grip = if rider then HandProp.gripCFrame(rider, HandProp.THROW_HAND) else nil
+			local grip = if rider then HandProp.gripCFrame(rider, HandProp.handFor(kart)) else nil
 			local fromCF = if grip
 				then CFrame.new(grip.Position) * placeCFrame.Rotation
 				else liveBody.CFrame * CFrame.new(0, 2, 0)

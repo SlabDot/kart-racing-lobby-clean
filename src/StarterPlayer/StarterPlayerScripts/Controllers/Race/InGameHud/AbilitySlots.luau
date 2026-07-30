@@ -17,7 +17,7 @@ local DataController = Import("DataController")
 local SlotConfig = Import("Scripts/Abilities/Util/AbilitySlotConfig")
 local SlotState = Import("AbilitySlotState")
 local AbilityIcon = Import("AbilityIcon")
-local RarityConfig = Import("Config/RarityConfig")
+local AbilityCard = Import("AbilityCard")
 local Keybinds = Import("Keybinds")
 local UIAnim = Import("UIAnim")
 local UiSound = Import("UiSound")
@@ -56,6 +56,7 @@ type Slot = {
 	icon: ImageLabel?,
 	glow: GuiObject?,
 	glowPulse: (() -> ())?,
+	shine: (() -> ())?, -- restarted on every repaint: a new tier rotates the rim the shine slides along
 	keybind: Frame?, -- authored per-card key hint (PC/console only; abilities aren't keybound on touch)
 	keybindText: TextLabel?,
 	veil: Frame,
@@ -252,20 +253,15 @@ end
 -- from AbilityIcon (equipped skin first, then the ability's own), the same source the garage cards use.
 -- Only colour + rotation move: transparency belongs to the cooldown + ready animations above, and
 -- writing it here would fight them. An empty slot keeps Common's silver, the sheet's own blank look.
-local function paintRarity(slot: Slot)
-	local art = RarityConfig.cardArt(AbilityIcon.rarity(slot.abilityId))
-
-	local function repaint(node: Instance?, seq: ColorSequence, rotation: number)
-		local gradient = node and node:FindFirstChildOfClass("UIGradient")
-		if gradient then
-			gradient.Color = seq
-			gradient.Rotation = rotation
-		end
+-- Tier art + its shine, through the shared AbilityCard painter so this card and the picker's cannot
+-- drift apart. Tier comes from AbilityIcon (equipped skin first, then the ability's own), the same
+-- source the garage cards use; an empty slot keeps Common's silver, the sheet's own blank look.
+-- Restarted per repaint, and staggered per slot so the row does not breathe as one block.
+local function paintRarity(slot: Slot, index: number)
+	if slot.shine then
+		slot.shine()
 	end
-
-	repaint(slot.body, art.body, art.bodyRotation)
-	repaint(slot.body:FindFirstChildOfClass("UIStroke"), art.rim, art.rimRotation)
-	repaint(slot.glow, art.rim, art.rimRotation)
+	slot.shine = AbilityCard.dress(slot.frame, AbilityIcon.rarity(slot.abilityId), AbilityCard.phaseFor(index))
 end
 
 local function renderSlot(i: number)
@@ -286,7 +282,7 @@ local function renderSlot(i: number)
 			slot.icon.ImageTransparency = 1
 		end
 	end
-	paintRarity(slot)
+	paintRarity(slot, i)
 	setGlow(slot, not slot.cooling)
 	-- Swapping the equipped ability mid-session (loadout change, slot unlock) pops the new card in so the
 	-- change is visible on a HUD the player isn't looking directly at.

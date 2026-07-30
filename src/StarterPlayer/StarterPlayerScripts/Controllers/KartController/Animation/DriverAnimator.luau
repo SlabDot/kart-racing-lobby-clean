@@ -245,10 +245,11 @@ function DriverAnimator.attach(
 	-- nothing downstream can undo it. Stop first, then destroy.
 	local ownedTracks: { AnimationTrack } = {}
 	local ownedAnims: { Animation } = {}
-	-- The Root Motor6D (HumanoidRootPart -> LowerTorso). These animations carry
-	-- root motion, which would slide the welded driver around the seat; we pin this
-	-- joint to its rest pose every frame so only the limbs/torso animate.
-	local rootMotor: Motor6D? = nil
+	-- The Root joint (HumanoidRootPart -> LowerTorso). These animations carry root motion, which
+	-- would slide the welded driver around the seat; we pin this joint to its rest pose every frame
+	-- so only the limbs/torso animate. Typed loose because it is a Motor6D on legacy rigs and an
+	-- AnimationConstraint on constraint-driven avatars -- see findRootJoint.
+	local rootMotor: any = nil
 
 	local function loadInto(animator: Animator)
 		local function track(name: string): AnimationTrack?
@@ -329,12 +330,27 @@ function DriverAnimator.attach(
 		rootMotor = nil
 	end
 
-	-- The Root Motor6D is named "Root", parented under LowerTorso, Part0 = HRP.
-	local function findRootMotor(char: Model): Motor6D?
+	-- The Root joint, named "Root" and parented under LowerTorso. TWO rig flavours reach here and
+	-- both expose `.Transform`, so the lock itself is identical once we have the joint:
+	--   legacy       Motor6D             Part0 = HRP
+	--   modern       AnimationConstraint Attachment0/1 parented to HRP
+	-- Current Roblox avatars are the constraint kind — 0 Motor6Ds, 15 AnimationConstraints — so a
+	-- Motor6D-only lookup returns nil and the root pin below SILENTLY NEVER RUNS. That is how the
+	-- packs' baked root offsets have been reaching the screen (Kart5's idle sits the torso 1.28
+	-- studs low; the shared throw clip doesn't, so the body jumped on every cast).
+	local function findRootJoint(char: Model): any
 		local hrp = char:FindFirstChild("HumanoidRootPart")
+		if not hrp then
+			return nil
+		end
 		for _, d in char:GetDescendants() do
 			if d:IsA("Motor6D") and d.Name == "Root" and (d.Part0 == hrp or d.Part1 == hrp) then
 				return d
+			elseif d:IsA("AnimationConstraint") then
+				local a0, a1 = d.Attachment0, d.Attachment1
+				if (a0 and a0.Parent == hrp) or (a1 and a1.Parent == hrp) then
+					return d
+				end
 			end
 		end
 		return nil
@@ -353,7 +369,7 @@ function DriverAnimator.attach(
 			animator = hum:WaitForChild("Animator", 5) :: Animator?
 		end
 		if animator and alive then
-			rootMotor = findRootMotor(char)
+			rootMotor = findRootJoint(char)
 			loadInto(animator)
 		end
 	end
@@ -393,7 +409,9 @@ function DriverAnimator.attach(
 		if actionCtrl then
 			actionCtrl.stop(0)
 		end
-		actionCtrl = DriverActionTrack.start(t, action, OVERLAY_FADE)
+		-- gripStyle: each style's clip opens its hand at a different frame, so the release seek is
+		-- per-style. Passing the wrong one launches the prop off the swing.
+		actionCtrl = DriverActionTrack.start(t, action, OVERLAY_FADE, gripStyle)
 	end
 	DriverActionRegistry.bind(onAction)
 
@@ -454,7 +472,12 @@ function DriverAnimator.attach(
 	local kartSeat = kartModel:FindFirstChildOfClass("Seat")
 	local trackedSeatWeld: Weld? = nil
 	local seatWeldBaseC0: CFrame? = nil
-	trove:Add(RunService.RenderStepped:Connect(function()
+	-- Extra seat drop while a throw overlay plays, eased so a kart that needs a big correction
+	-- doesn't snap. See DriverActionConfig.ThrowSeatDrop for why this is per-throw and not baked
+	-- into the kart's SeatAnchor.
+	local throwDrop = Vector3.zero
+	local THROW_DROP_RATE = 9 -- ~0.15s to settle
+	trove:Add(RunService.RenderStepped:Connect(function(dt)
 		if not alive or not enabled or not loaded then return end
 		local char = player.Character
 		local charScale = if char then char:GetScale() else 1
@@ -470,12 +493,22 @@ function DriverAnimator.attach(
 			weld.C0 = CFrame.new(base.Position * charScale) * base.Rotation
 		end
 
+		local throwing = false
+		for _, t in overlays do
+			if t.IsPlaying then
+				throwing = true
+				break
+			end
+		end
+		local target = if throwing then DriverActionConfig.throwOffsetFor(kartModel) else Vector3.zero
+		throwDrop += (target - throwDrop) * math.min(dt * THROW_DROP_RATE, 1)
+
 		local m = rootMotor
 		if m and m.Parent then
 			local fix = workspace:GetAttribute(SEAT_FIX_ATTR)
 			local v = if typeof(fix) == "Vector3" then fix else SEAT_FIX_DEFAULT
 			-- Scale the seat fix with the driver so the root offset stays proportional.
-			m.Transform = CFrame.new(v * charScale)
+			m.Transform = CFrame.new((v + throwDrop) * charScale)
 		end
 	end))
 

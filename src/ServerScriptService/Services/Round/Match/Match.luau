@@ -35,6 +35,7 @@ local DataService = Import("DataService")
 local LobbySpawnService = Import("LobbySpawnService")
 local MatchLayer = require(Shared.MatchLayer)
 local MatchScene = require(Shared.MatchScene)
+local AbilitySweep = require(Shared.Abilities.Util.AbilitySweep)
 local LapTracker = Import("LapTracker")
 local BotDriver = Import("BotDriver")
 local RoadPath = Import("RoadPath")
@@ -173,11 +174,21 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 		end
 	end
 
+	-- MatchId stays set through PostRace (it's what the scene + HUDs key off), and tryActivate treats
+	-- "in a match" as castable — so without this flag a cast during the podium would re-spawn the
+	-- ability VFX the win-screen sweep just cleared.
+	local function lockAbilities(locked: boolean)
+		for _, p in players do
+			p:SetAttribute("AbilitiesLocked", if locked then true else nil)
+		end
+	end
+
 	local function setLayer(active: boolean)
 		for _, p in players do
 			p:SetAttribute(MatchLayer.VIEW_ATTR, if active then id else "")
 			p:SetAttribute(MatchLayer.KART_ATTR, if active then id else "") -- read by kart spawn
 		end
+		lockAbilities(false)
 	end
 
 	-- Spectators leave with the match they were watching. Without this their ViewMatchId outlives the
@@ -565,6 +576,7 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 			KartService:SetRoadNodesForLayer(id, nil) -- drop this layer's scoped RoadNodes
 			task.wait(0.15) -- let the kart unmount settle, else the pivot below gets stomped
 			pcall(returnToLobby)
+			task.wait(0.2) -- returnToLobby pivots off a deferred thread; don't delete the arena under them
 			MatchScene.destroyScene(id) -- karts despawned + players cleared → drop the empty scene
 			if mapHandle then
 				pcall(mapHandle.destroy) -- free this match's arena instance + its slot (below)
@@ -720,6 +732,7 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 			end
 			racing = false
 			BotDriver.stopCasting(id) -- race over: bots stop firing abilities (they still pose for the podium)
+			lockAbilities(true) -- no cast may land between here and the podium
 			lap.stop()
 
 			local results = lap.results()
@@ -747,6 +760,7 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 			-- Win screen cleanup: wipe EVERY kart's lingering ability effects / rigs / scale (not just the
 			-- podium winners) and sweep decoy clones, so nothing dirty carries into the victory shot. The
 			-- clients drop their local world VFX + props off the same WinnerShowcase signal.
+			AbilitySweep.purge(id)
 			ShowcasePrep.resetAllKarts(MatchScene.kartsFolder(id))
 			ShowcasePrep.sweepClones()
 

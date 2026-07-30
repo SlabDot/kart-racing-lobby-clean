@@ -106,11 +106,11 @@ local function selectTab(index: number)
 	renderSlot(index)
 end
 
--- Mirror the loadout into the upper tab bar: each tab shows the art of the ability sitting in that
--- slot (blank while it's empty — the authored tab carries its own key badge).
+-- Mirror the loadout into the upper tab bar: each tab shows the art AND the tier of the ability sitting
+-- in that slot (blank while it's empty — the authored tab carries its own key badge).
 local function refreshTabIcons()
 	for i = 1, slotCount() do
-		GridSelector.setTabContent(i, abilityImage(slotAbilities[i]))
+		GridSelector.setTabContent(i, slotAbilities[i])
 	end
 end
 
@@ -124,7 +124,7 @@ local function onPick(id: string)
 	-- Sequential flow: after picking, step to the next ability tab (Q -> E -> R) so the
 	-- player fills the loadout in order. Stops on the last tab; a brief beat lets the pick
 	-- register first, and we only advance if they haven't switched tabs meanwhile.
-	UiSound.play(UiSound.TICK, 0.32, 1.35)
+	-- The pick blip belongs to GridSelector now (it owns the tile that was clicked).
 	local fromTab = activeSlot
 	if fromTab < slotCount() then
 		task.delay(0.18, function()
@@ -179,7 +179,6 @@ local function present()
 	GridSelector.setTimer(if endsAt then math.max(0, math.ceil(endsAt - os.clock())) .. "s" else "")
 	selectTab(1)
 	refreshTabIcons()
-	UiSound.play(UiSound.OPEN, 0.5)
 end
 
 local function open(duration: number?)

@@ -511,10 +511,12 @@ local function ensureRunning()
 		end
 		for _, b in bots do
 			if not b.locked and castLiveByLayer[b.layer] and b.abilityId and now >= b.nextCast then
-				-- Respect the ability's real cooldown (CAST_EVERY is just a floor), so bots don't spam
-				-- abilities with effectively no cooldown.
+				-- Respect the ability's DECLARED cooldown (CAST_EVERY is just a floor), so bots don't spam
+				-- abilities with effectively no cooldown. BaseCooldown, not Cooldown: the latter is clamped
+				-- to 0.5s in Studio for spam-testing, which had every bot recasting on the 3s floor and
+				-- burying the action feed under casts that could never happen live.
 				local cfg = AbilityConfigs.get(b.abilityId)
-				local cd = math.max(CAST_EVERY, (cfg and cfg.Cooldown) or CAST_EVERY)
+				local cd = math.max(CAST_EVERY, (cfg and (cfg.BaseCooldown or cfg.Cooldown)) or CAST_EVERY)
 				b.nextCast = now + cd
 				pcall(AbilityService.forceActivate, b.ownerId, b.abilityId)
 				-- One cast per frame across the whole grid: a packed match can't fire N casts (each a

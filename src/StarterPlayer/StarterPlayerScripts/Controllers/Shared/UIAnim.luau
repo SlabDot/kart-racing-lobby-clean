@@ -27,6 +27,8 @@ end
 
 local HOVER_SCALE = 1.06
 local PRESS_SCALE = 0.92
+-- Default rest offset for `lights`, overridable per button with opts.lightDim.
+local LIGHT_DIM = 0.45
 local POP_SCALE = 0.85
 
 -- Roblox does not guarantee MouseLeave when a hovered button is hidden or covered (a panel opening
@@ -292,15 +294,19 @@ end
 -- click target is a transparent overlay sitting on top of the art (the hotbar entries: `Button`
 -- covers `Icon`, so the Button gets the hover and the Icon gets the motion). Overrides motionTarget.
 -- opts.lift: on hover, also slide the target UP by this many px (springs back on leave) — a subtle
--- rise on top of the scale, e.g. inventory slots lifting when pointed at.
+-- rise on top of the scale, e.g. inventory slots lifting when pointed at. NOT for a UIListLayout /
+-- UIGridLayout child: the layout positions those internally and ignores the Position property
+-- outright, so the rise is a silent no-op. Target a node INSIDE the layout item instead.
 -- opts.wobble: tilt the target by this many degrees while pressed, springing back through zero on
 -- release — a physical "poke" bounce on top of the scale.
 -- opts.lights: authored glow/sheen nodes that sit a touch dim at rest and flare to their authored
 -- transparency while pointed at / pressed (so mobile taps and mouse hover both light the card up).
+-- opts.lightDim: how far below authored those lights rest, 0..1 (default LIGHT_DIM). Raise it when the
+-- glow IS the whole reaction — a card that doesn't also move needs a wide gap to read as responding.
 -- opts.card: a background node (e.g. the button's card) that scales up on hover and depresses on
 -- press alongside the target — the whole button reacts, not only the icon.
 -- opts.spin: a decorative background node that rotates slowly while hovered, then unwinds home.
-function UIAnim.bindButton(button: GuiButton, opts: { hover: number?, press: number?, target: GuiObject?, lift: number?, wobble: number?, lights: { GuiObject }?, card: GuiObject?, spin: GuiObject? }?): () -> ()
+function UIAnim.bindButton(button: GuiButton, opts: { hover: number?, press: number?, target: GuiObject?, lift: number?, wobble: number?, lights: { GuiObject }?, lightDim: number?, card: GuiObject?, spin: GuiObject? }?): () -> ()
 	opts = opts or {}
 	-- Authored buttons sometimes ship with Active=false, which silently blocks Activated (the press
 	-- feedback still fires via InputBegan, so it looks responsive but does nothing). Anything we bind
@@ -349,7 +355,7 @@ function UIAnim.bindButton(button: GuiButton, opts: { hover: number?, press: num
 	for _, node in opts.lights or {} do
 		local prop = if node:IsA("ImageLabel") or node:IsA("ImageButton") then "ImageTransparency" else "BackgroundTransparency"
 		local bright = (node :: any)[prop] :: number
-		local dim = math.min(1, bright + 0.45)
+		local dim = math.min(1, bright + (opts.lightDim or LIGHT_DIM))
 		table.insert(lights, { inst = node, prop = prop, bright = bright, dim = dim })
 		;(node :: any)[prop] = dim
 	end
@@ -628,6 +634,71 @@ function UIAnim.pulse(gui: GuiObject, mult: number?, period: number?, floor: num
 		end
 		spr.stop(scale, "Scale")
 		scale.Scale = baseOf(scale)
+	end
+end
+
+-- Ambient shine for gradient art (the rarity cards): slides a gradient's highlight back and forth so
+-- the card reads as lit rather than printed. A card passes its body + rim + glow gradients together.
+-- It OSCILLATES rather than sweeping one way because UIGradient does not tile: a full sweep drags the
+-- ramp off the object and parks its end colour across the card, which reads as the art dying every
+-- cycle. The tier ramps are symmetric (body is BLACK -> tier -> BLACK, rim is bright -> dark -> bright),
+-- so a small slide always has a highlight somewhere on the card and never exposes a flat end.
+-- `phase` (0..1) staggers cards against each other; a grid shimmering in lockstep reads as the whole
+-- screen pulsing instead of light moving across it.
+-- Returns stop(): cancels and restores the authored offsets. Cards that get destroyed MUST be stopped —
+-- a playing tween holds its instance alive.
+function UIAnim.shine(
+	gradients: { UIGradient },
+	opts: { amount: number?, period: number?, phase: number? }?
+): () -> ()
+	if reduced or #gradients == 0 then
+		return function() end
+	end
+	local o = opts or {}
+	local amount = o.amount or 0.3
+	local period = o.period or 2.4
+	-- A reversing, infinitely repeating tween rather than a RenderStepped loop: the engine steps this,
+	-- so a full grid of cards costs no Lua per frame and there is no connection to leak or to gate on
+	-- visibility. It also animates in Edit mode (spr springs do not), so the shine can be judged in
+	-- Studio without entering Play.
+	local info = TweenInfo.new(period / 2, Enum.EasingStyle.Sine, Enum.EasingDirection.InOut, -1, true)
+	local base: { Vector2 } = {}
+	local tweens: { Tween } = {}
+	for i, g in gradients do
+		base[i] = g.Offset
+		-- Offset is in the object's space, so the travel is projected onto the gradient's own angle to
+		-- slide ALONG its band rather than across it.
+		local rad = math.rad(g.Rotation)
+		local to = g.Offset + Vector2.new(math.cos(rad), math.sin(rad)) * amount
+		tweens[i] = TweenService:Create(g, info, { Offset = to })
+	end
+	-- Cards are staggered by DELAYING the start, and the travel runs from the authored offset outward
+	-- (rather than symmetrically either side of it) so a card still waiting its turn sits at exactly the
+	-- look the designer drew instead of parked at one extreme.
+	local stopped = false
+	local function play()
+		if stopped then
+			return
+		end
+		for _, t in tweens do
+			t:Play()
+		end
+	end
+	local wait_ = (o.phase or 0) * period
+	if wait_ > 0 then
+		task.delay(wait_, play)
+	else
+		play()
+	end
+	return function()
+		stopped = true
+		for i, t in tweens do
+			t:Cancel()
+			local g = gradients[i]
+			if g.Parent then
+				g.Offset = base[i]
+			end
+		end
 	end
 end
 

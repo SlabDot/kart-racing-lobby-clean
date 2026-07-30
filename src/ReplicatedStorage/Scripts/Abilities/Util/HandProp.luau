@@ -7,6 +7,7 @@ local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local RunService = game:GetService("RunService")
 
 local Karts = require(script.Parent:WaitForChild("Karts"))
+local AbilitySweep = require(script.Parent:WaitForChild("AbilitySweep"))
 local DriverActionConfig = require(ReplicatedStorage:WaitForChild("Config"):WaitForChild("DriverActionConfig"))
 local DriverActionRegistry = require(script.Parent.Parent.Parent:WaitForChild("DriverActionRegistry"))
 
@@ -14,11 +15,20 @@ export type Hand = "Left" | "Right"
 
 local HandProp = {}
 
--- Which hand the throw clips actually swing, in race and garage alike. The arm belongs to the CLIP
--- (OverhandThrow), not to the context: holding in-race with the "free" left arm left every driver
--- throwing with one arm while the bomb/tomato sat in the other. Previews always looked right because
--- they passed Right by hand.
+-- Fallback only, for a context with no kart to resolve. The arm belongs to the CLIP, and the clips
+-- do not agree: Truck (Kart4 + any skin on it) throws LEFT-handed, ATV and SteeringWheel throw
+-- right. Always prefer handFor(kart) — a context that picks its own hand is how the prop and the
+-- swing ended up on opposite arms.
 HandProp.THROW_HAND = "Right" :: Hand
+
+-- The hand that throws on this kart, so the prop is held in the one the clip actually swings.
+-- Takes the MODEL (its name may be a skin id, which gripStyleFor resolves back to the base kart).
+function HandProp.handFor(kart: Instance?): Hand
+	if not kart then
+		return HandProp.THROW_HAND
+	end
+	return DriverActionConfig.throwHandFor(kart.Name) :: Hand
+end
 
 -- Grip resolver, computed once: the Grip attachment (the avatar's held-item point at the END of
 -- the arm) when present, else the part's finger end — never the part centre.
@@ -75,6 +85,7 @@ function HandProp.hold(character: Model, prop: PVInstance, duration: number?, of
 	end
 
 	prop:PivotTo(grip())
+	AbilitySweep.mark(prop)
 	prop.Parent = character
 
 	local conn: RBXScriptConnection
@@ -110,13 +121,13 @@ end
 --
 -- `kit` is the preview kit (driver / driverActionHold / driverActionStop); passed in rather than
 -- required because PreviewKit is a client controller and abilities must not reach into those.
-function HandProp.showpiece(kit: any, prop: PVInstance, action: string): PVInstance?
+function HandProp.showpiece(kit: any, prop: PVInstance, action: string, kart: Model?): PVInstance?
 	local rig = kit.driver()
 	if not rig then
 		prop:Destroy()
 		return nil
 	end
-	HandProp.hold(rig, prop, nil, nil, HandProp.THROW_HAND)
+	HandProp.hold(rig, prop, nil, nil, HandProp.handFor(kart))
 	if not prop.Parent then
 		return nil -- no grip on this rig; hold() already cleaned the prop up
 	end
@@ -149,7 +160,7 @@ function HandProp.windup(ownerId: number, action: string, prop: PVInstance, wind
 	end
 	local rider = Karts.getRiderCharacter(ownerId)
 	if rider then
-		HandProp.hold(rider, prop, launchAt)
+		HandProp.hold(rider, prop, launchAt, nil, HandProp.handFor(Karts.findByOwner(ownerId)))
 	else
 		prop:Destroy()
 	end

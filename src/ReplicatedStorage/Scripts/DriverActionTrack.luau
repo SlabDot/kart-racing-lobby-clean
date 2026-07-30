@@ -28,8 +28,8 @@ end
 
 -- Restarts the track from the top. The Looped re-assert matters: the flag can revert when the
 -- clip data streams in after LoadAnimation.
-function DriverActionTrack.start(track: AnimationTrack, action: string, fadeSec: number?): Control
-	local win = DriverActionConfig.holdWindowFor(action)
+function DriverActionTrack.start(track: AnimationTrack, action: string, fadeSec: number?, gripStyle: string?): Control
+	local win = DriverActionConfig.holdWindowFor(action, gripStyle :: any)
 	local done = false
 
 	track:Stop(0)
@@ -79,8 +79,8 @@ end
 -- Garage showpiece variant: hold ONE frame of the idle window instead of looping it. A resting piece
 -- is on screen indefinitely, so even the tight loop's rewind would tick forever; a frozen playhead
 -- cannot twitch at all. Parks mid-window, where the pose is most settled.
-function DriverActionTrack.park(track: AnimationTrack, action: string, fadeSec: number?): Control
-	local win = DriverActionConfig.holdWindowFor(action)
+function DriverActionTrack.park(track: AnimationTrack, action: string, fadeSec: number?, gripStyle: string?): Control
+	local win = DriverActionConfig.holdWindowFor(action, gripStyle :: any)
 	local at = if win then (win.from + win.to) * 0.5 else 0
 	local done = false
 

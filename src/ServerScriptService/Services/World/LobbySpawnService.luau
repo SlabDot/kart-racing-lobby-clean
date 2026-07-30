@@ -97,6 +97,21 @@ local function bind(player: Player)
 	end
 end
 
+-- Seconds between the landing pivot and each re-assert of it.
+local REASSERT_DELAYS = { 0.4, 0.8 }
+
+-- One landing attempt. False = the character went away under us (the caller stops re-asserting).
+local function place(player: Player, character: Model, root: BasePart?, landing: CFrame): boolean
+	if player.Character ~= character or not character.Parent then
+		return false
+	end
+	if root and root.Parent then
+		root.AssemblyLinearVelocity = Vector3.zero
+	end
+	character:PivotTo(landing)
+	return true
+end
+
 -- Ability attributes stamped on the CHARACTER (not the kart, which is destroyed on despawn):
 -- In-place reset back to the lobby, shared by every training/match -> lobby path. Deliberately does NOT
 -- reload the character: it loads once on join and never respawns in normal play, so the client UI
@@ -135,35 +150,41 @@ function LobbySpawnService.returnToLobby(player: Player)
 
 	PlayerReset.apply(player)
 
-	local root = character:FindFirstChild("HumanoidRootPart")
-	if root and root:IsA("BasePart") then
+	local rootInst = character:FindFirstChild("HumanoidRootPart")
+	local root = if rootInst and rootInst:IsA("BasePart") then rootInst :: BasePart else nil
+	if root then
 		root.AssemblyLinearVelocity = Vector3.zero
 	end
 
 	-- Defer the pivot a frame: the kart unmount/weld teardown from the caller's despawn settles
 	-- next frame, and pivoting in the same one gets stomped (character stays in training/match).
 	task.delay(0.1, function()
-		if player.Character ~= character or not character.Parent then
-			return
-		end
 		local landing = lobbyLandingCFrame()
 		if not landing then
+			warn("[LobbySpawnService] no lobby spawn; " .. player.Name .. " left where the kart was")
+			return
+		end
+		if not place(player, character, root, landing) then
 			return
 		end
 		-- Roblox's documented teleport pattern: prefetch the destination, then pivot. A match return is
 		-- a ~100k-stud jump out of an arena that is streaming out behind us, so without this the client
 		-- can arrive before the lobby floor does and fall. Best-effort by contract, not a guarantee --
-		-- Workspace.StreamingIntegrityMode is what actually holds the character while it lands.
+		-- Workspace.StreamingIntegrityMode is what actually holds the character while it lands. The
+		-- pivot above already ran: the prefetch can yield for seconds, and a rider left hanging over a
+		-- despawned kart for that long is what other clients render as a body frozen in mid-air.
 		pcall(function()
 			player:RequestStreamAroundAsync(landing.Position, 3)
 		end)
-		if player.Character ~= character or not character.Parent then
-			return -- the yield above can outlive the character
+		-- Re-assert: spectators pin a mounted driver's HRP locally every frame (RemoteKartView), and a
+		-- pin that outlives our pivot leaves their copy stranded at the seat pose with no further
+		-- replication to correct it -- the leaver is standing still, so nothing else moves them again.
+		for _, gap in REASSERT_DELAYS do
+			task.wait(gap)
+			if not place(player, character, root, landing) then
+				return
+			end
 		end
-		if root and root.Parent then
-			root.AssemblyLinearVelocity = Vector3.zero
-		end
-		character:PivotTo(landing)
 	end)
 end
 

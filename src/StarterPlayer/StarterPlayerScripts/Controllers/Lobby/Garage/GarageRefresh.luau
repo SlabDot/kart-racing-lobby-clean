@@ -24,6 +24,7 @@ local Rewards = require(Config.Rewards)
 local DataController = require(Controllers.DataController)
 local Monetization = require(Controllers:WaitForChild("Monetization"):WaitForChild("MonetizationController"))
 local IconBadge = require(Controllers:WaitForChild("Shared"):WaitForChild("IconBadge"))
+local RarityText = require(Controllers:WaitForChild("Shared"):WaitForChild("RarityText"))
 local UIAnim = require(Controllers:WaitForChild("Shared"):WaitForChild("UIAnim"))
 local AbilityPreviews = require(Controllers:WaitForChild("Shared"):WaitForChild("AbilityPreviews"))
 local Cfg = require(script.Parent:WaitForChild("KartShowcaseConfig"))
@@ -84,12 +85,16 @@ local function setAccent(color: Color3)
 	end
 end
 
--- Guarded because the label is authored, and an InfoHolder re-import that renames or drops it used to
--- take the whole garage down mid-open rather than just losing a colour.
-local function setRarityColor(color: Color3)
-	if S.rarityText then
-		S.rarityText.TextColor3 = color
-	end
+-- The rarity line wears its TIER'S GRADIENT, not a flat colour -- the same authored ramp the action
+-- feed puts on the ability it names. The label ships one baked gold gradient, which multiplied every
+-- TextColor3 written under it, so a Rare kart and a Legendary one both read gold.
+local function setRarityTier(rarity: string?)
+	RarityText.paint(S.rarityText, rarity)
+end
+
+-- For a line naming something with no tier: a locked item, or a paint whose colour is the product.
+local function setRarityAccent(color: Color3)
+	RarityText.tint(S.rarityText, color)
 end
 
 -- TWO-STATE AUTHORED ART -----------------------------------------------------
@@ -336,10 +341,10 @@ local function refreshKart()
 
 	if owned then
 		setDual(S.rarityText, S.rarityShadow, string.upper(desc.Rarity))
-		setRarityColor(rarity)
+		setRarityTier(desc.Rarity)
 	else
 		setDual(S.rarityText, S.rarityShadow, "🔒 LOCKED")
-		setRarityColor(Color3.fromRGB(230, 180, 180))
+		setRarityAccent(Color3.fromRGB(230, 180, 180))
 	end
 
 	setStat("Speed", desc.BaseTopSpeed)
@@ -436,7 +441,7 @@ local function refreshAbility()
 	end
 	setDual(S.rarityText, S.rarityShadow,
 		`{string.upper(abilityRarity)} · {Cfg.SHAPE_LABEL[shape] or string.upper(shape)} · {math.floor(desc.Cooldown or 0)}s`)
-	setRarityColor(rarityColor)
+	setRarityTier(abilityRarity)
 	setAccent(rarityColor)
 	setDual(S.coinsLabel, S.coinsShadow, tostring(Data.coins()))
 	if S.iconLabel then IconBadge.apply(S.iconLabel, look.image, look.emoji) end
@@ -509,7 +514,7 @@ local function refreshAbilitySkinCTA()
 			(skin and skin.Description) or (ability and ability.Description) or "")
 	end
 	local accent = RarityConfig.color(st.rarity)
-	setRarityColor(accent)
+	setRarityTier(st.rarity)
 	setAccent(accent)
 	if S.priceLabel then
 		S.priceLabel.Text = if not st.owned then "🔒 LOCKED" elseif st.equipped then "EQUIPPED" else "OWNED"
@@ -553,7 +558,9 @@ end
 -- it — name + rarity/price + a currency BUY button — exactly like a locked kart or ability.
 -- This view only exists for a LOCKED skin (an owned one is never focused into it), so the buy pair is
 -- unconditionally on.
-local function refreshSkinBuy(name: string, subtitle: string, accent: Color3, price: number, robux: { kind: string, id: string })
+-- `rarity` is nil for a PAINT, which has no tier -- its swatch colour is the whole product, so the
+-- rarity line is re-hued onto that instead of a tier ramp.
+local function refreshSkinBuy(name: string, subtitle: string, rarity: string?, accent: Color3, price: number, robux: { kind: string, id: string })
 	setCta({ owned = false, robux = robux, volts = price })
 	setDual(S.nameLabel, S.nameShadow, name)
 	setDual(S.coinsLabel, S.coinsShadow, tostring(Data.coins()))
@@ -562,7 +569,11 @@ local function refreshSkinBuy(name: string, subtitle: string, accent: Color3, pr
 	-- panel was leaving whatever the last item wrote sitting under the price.
 	local desc = S.currentKart()
 	setDual(S.descLabel, S.descShadow, skinDescription(desc and desc.Id or "", desc))
-	setRarityColor(accent)
+	if rarity then
+		setRarityTier(rarity)
+	else
+		setRarityAccent(accent)
+	end
 	setAccent(accent)
 	local can = Data.coins() >= price
 	if S.priceLabel then S.priceLabel.Text = `⚡ {price}` end
@@ -928,10 +939,10 @@ function GarageRefresh.refresh()
 		local paint = lockedPaintFocus()
 		local model = lockedModelSkinFocus()
 		if paint then
-			refreshSkinBuy(paint.name, "🔒 PAINT", paint.color, paint.price, { kind = "Paints", id = S.selectedSkin })
+			refreshSkinBuy(paint.name, "🔒 PAINT", nil, paint.color, paint.price, { kind = "Paints", id = S.selectedSkin })
 		elseif model then
-			refreshSkinBuy(model.name, "🔒 " .. string.upper(model.rarity), RarityConfig.color(model.rarity), model.price,
-				{ kind = "ModelSkins", id = S.selectedModelSkin })
+			refreshSkinBuy(model.name, "🔒 " .. string.upper(model.rarity), model.rarity, RarityConfig.color(model.rarity),
+				model.price, { kind = "ModelSkins", id = S.selectedModelSkin })
 		else
 			refreshKart()
 		end

@@ -6,6 +6,9 @@
 	is fetched on a cadence and cached, and the display auto-rotates through the tabs (with a
 	"Loading…" state until the first fetch lands). The Duels board renders the live 1v1 queue. All
 	rendered server-side (replicates to every client). Every DataStore call is pcall-guarded.
+
+	The stat board paints whichever art it finds: the imported UserSlot card list ("Slots") or the
+	original Holder/Rows design ("Board").
 ]]
 
 local Players = game:GetService("Players")
@@ -30,9 +33,13 @@ local TOP_ROW = Color3.fromRGB(38, 44, 70)
 local SUBTLE = Color3.fromRGB(150, 158, 185)
 local WHITE = Color3.fromRGB(245, 247, 255)
 
+-- "Board" = the original Holder/Rows design, "Slots" = the imported UserSlot card list. Only the
+-- rows holder and the row template differ; the chrome around them is looked up the same way.
 type StatRefs = {
-	header: TextLabel, live: GuiObject, rows: Frame, rowTemplate: Frame,
-	loading: TextLabel, empty: TextLabel, tabs: { GuiObject? },
+	layout: "Board" | "Slots",
+	rows: Instance, rowTemplate: Frame,
+	header: TextLabel?, live: GuiObject?,
+	loading: GuiObject?, empty: GuiObject?, tabs: { GuiObject? },
 }
 
 local stores: { [string]: OrderedDataStore } = {}
@@ -86,6 +93,29 @@ local function cacheNames(userIds: { number })
 	end
 end
 
+-- The authored art draws every string twice: a "<name>[Shadow]" label with a "<name>[Text]" copy
+-- stacked on it. Both need the same string or the shadow shows through as the old sample text.
+local function setStacked(root: Instance, name: string, text: string)
+	local label = root:FindFirstChild(name .. "[Shadow]", true) :: TextLabel?
+	if not label then
+		return
+	end
+	label.Text = text
+	for _, d in label:GetDescendants() do
+		if d:IsA("TextLabel") then
+			d.Text = text
+		end
+	end
+end
+
+-- The staging import (Workspace.NewImportDenis) carries its own copy of every board, named the same.
+-- Prefer the lobby's, or a recursive find picks whichever the traversal reaches first.
+local function boardsFolder(): Instance?
+	local lobby = workspace:FindFirstChild("Lobby")
+	local scoped = lobby and lobby:FindFirstChild("Leaderboards", true)
+	return scoped or workspace:FindFirstChild("Leaderboards", true)
+end
+
 local function clear(holder: Frame)
 	for _, c in holder:GetChildren() do
 		if c:IsA("GuiObject") then
@@ -131,7 +161,7 @@ local function displaySurfaceOf(model: Instance): BasePart?
 end
 
 local function ensureSurface(boardModelName: string): Frame?
-	local lb = workspace:FindFirstChild("Leaderboards", true)
+	local lb = boardsFolder()
 	local model = lb and lb:FindFirstChild(boardModelName)
 	local surf = model and displaySurfaceOf(model)
 	if not surf then
@@ -164,28 +194,54 @@ end
 -- BOARD (fills the authored Workspace SurfaceGui) ----------------------------
 
 local function findStatSurface(): StatRefs?
-	local lb = workspace:FindFirstChild("Leaderboards", true)
+	local lb = boardsFolder()
 	local model = lb and lb:FindFirstChild(Config.StatBoardModel)
 	-- Authored SurfaceGui lives on the DisplaySurface part (mounted off the Screen mesh).
 	local sg = model and model:FindFirstChild("LeaderboardDisplay", true)
-	local holder = sg and sg:FindFirstChild("Holder")
+	if not sg then
+		warn("[LeaderboardService] authored LeaderboardDisplay missing on the stat board")
+		return nil
+	end
+
+	-- Slots art: a scrolling list of UserSlot cards. Header / Live / Loading / Empty / Tabs sit
+	-- alongside it under the SurfaceGui, outside the list the rows are painted into.
+	local list = sg:FindFirstChild("DisplayHolder")
+	list = list and list:FindFirstChild("ScrollingFrame")
+	local slot = list and list:FindFirstChild("UserSlot")
+	local legacyHolder = sg:FindFirstChild("Holder")
+	local tabsFrame = sg:FindFirstChild("Tabs") or (legacyHolder and legacyHolder:FindFirstChild("Tabs"))
+	local tabs: { GuiObject? } = {}
+	for i = 1, #Config.Boards do
+		tabs[i] = tabsFrame and tabsFrame:FindFirstChild("Tab" .. i) :: GuiObject?
+	end
+	if list and slot and slot:IsA("Frame") then
+		slot.Visible = false
+		return {
+			layout = "Slots",
+			rows = list,
+			rowTemplate = slot,
+			header = sg:FindFirstChild("Header") :: TextLabel?,
+			live = sg:FindFirstChild("Live") :: GuiObject?,
+			loading = sg:FindFirstChild("Loading") :: GuiObject?,
+			empty = sg:FindFirstChild("Empty") :: GuiObject?,
+			tabs = tabs,
+		}
+	end
+
+	local holder = legacyHolder
 	local body = holder and holder:FindFirstChild("Body")
-	local tabsFrame = holder and holder:FindFirstChild("Tabs")
 	if not (holder and body and tabsFrame) then
 		warn("[LeaderboardService] authored LeaderboardDisplay missing on the stat board")
 		return nil
 	end
-	local tabs: { GuiObject? } = {}
-	for i = 1, #Config.Boards do
-		tabs[i] = tabsFrame:FindFirstChild("Tab" .. i) :: GuiObject?
-	end
 	return {
-		header = holder:FindFirstChild("Header") :: TextLabel,
-		live = holder:FindFirstChild("Live") :: GuiObject,
+		layout = "Board",
 		rows = body:FindFirstChild("Rows") :: Frame,
 		rowTemplate = body:FindFirstChild("RowTemplate") :: Frame,
-		loading = body:FindFirstChild("Loading") :: TextLabel,
-		empty = body:FindFirstChild("Empty") :: TextLabel,
+		header = holder:FindFirstChild("Header") :: TextLabel?,
+		live = holder:FindFirstChild("Live") :: GuiObject?,
+		loading = body:FindFirstChild("Loading") :: TextLabel?,
+		empty = body:FindFirstChild("Empty") :: TextLabel?,
 		tabs = tabs,
 	}
 end
@@ -235,6 +291,42 @@ local function buildRow(refs: StatRefs, rank: number, userId: number, value: num
 	row.Parent = refs.rows
 end
 
+local RANK_TIERS = { "1st", "2nd", "3rd", "4th" }
+
+-- The slot card, its accent line and its place text each ship one gradient per podium tier, named
+-- for it. Leave this row's tier enabled and switch the rest off; past 4th they all wear 4th's.
+local function applyRankTier(row: Instance, rank: number)
+	local tier = RANK_TIERS[math.min(rank, #RANK_TIERS)]
+	for _, d in row:GetDescendants() do
+		if d:IsA("UIGradient") and table.find(RANK_TIERS, d.Name) then
+			d.Enabled = d.Name == tier
+		end
+	end
+end
+
+local ORDINALS = { "st", "nd", "rd" }
+
+local function ordinal(n: number): string
+	local tens = n % 100
+	local suffix = if tens >= 11 and tens <= 13 then "th" else ORDINALS[n % 10] or "th"
+	return n .. suffix
+end
+
+-- The badge label keeps the art's name ("Wins") on every tab; `unit` is what it actually reads.
+local function buildSlotRow(refs: StatRefs, rank: number, userId: number, value: number, board)
+	local info = infoFor(userId)
+	local row = refs.rowTemplate:Clone()
+	row.Name = "Row" .. rank
+	row.LayoutOrder = rank
+	row.Visible = true
+	applyRankTier(row, rank)
+	setStacked(row, "Place", ordinal(rank))
+	setStacked(row, "Displayname", info.display)
+	setStacked(row, "Username", "@" .. info.user)
+	setStacked(row, "Wins", comma(value) .. " " .. (board.unit or ""))
+	row.Parent = refs.rows :: any
+end
+
 local function renderStatBoard(boardIndex: number, rows: { { userId: number, value: number } }?, loading: boolean)
 	local refs = statRefs
 	if not refs then
@@ -242,18 +334,31 @@ local function renderStatBoard(boardIndex: number, rows: { { userId: number, val
 	end
 	local board = Config.Boards[boardIndex]
 
-	refs.header.Text = if loading then "Loading…" else board.title
-	refs.live.Visible = not loading
+	if refs.header then
+		refs.header.Text = if loading then "Loading…" else board.title
+	end
+	if refs.live then
+		refs.live.Visible = not loading
+	end
+	-- Slots art keeps its template inside the list it paints into, so never destroy it.
 	for _, c in refs.rows:GetChildren() do
-		if c:IsA("Frame") then
+		if c:IsA("Frame") and c ~= refs.rowTemplate then
 			c:Destroy()
 		end
 	end
-	refs.loading.Visible = loading
-	refs.empty.Visible = (not loading) and (not rows or #rows == 0)
+	if refs.loading then
+		refs.loading.Visible = loading
+	end
+	if refs.empty then
+		refs.empty.Visible = (not loading) and (not rows or #rows == 0)
+	end
 	if not loading and rows then
 		for rank, entry in rows do
-			buildRow(refs, rank, entry.userId, entry.value, board, rank == 1)
+			if refs.layout == "Slots" then
+				buildSlotRow(refs, rank, entry.userId, entry.value, board)
+			else
+				buildRow(refs, rank, entry.userId, entry.value, board, rank == 1)
+			end
 		end
 	end
 
@@ -425,7 +530,7 @@ end
 local function findMatchesSurfaces(): { MatchesRefs }
 	local list: { MatchesRefs } = {}
 
-	local lb = workspace:FindFirstChild("Leaderboards", true)
+	local lb = boardsFolder()
 	local model = lb and lb:FindFirstChild(Config.MatchesBoardModel)
 	local boardSg = model and model:FindFirstChild("MatchesDisplay", true)
 	local boardRefs = boardSg and refsFromHolder(boardSg:FindFirstChild("Holder"))
@@ -510,21 +615,6 @@ local function buildBoardRow(refs: MatchesRefs, m: MatchSnap, order: number)
 		bar.BackgroundColor3 = color
 	end
 	row.Parent = refs.rows
-end
-
--- The authored slot draws every string twice: a "<name>[Shadow]" label with a "<name>[Text]" copy
--- stacked on it. Both need the same string or the shadow shows through as the old sample text.
-local function setStacked(root: Instance, name: string, text: string)
-	local label = root:FindFirstChild(name .. "[Shadow]", true) :: TextLabel?
-	if not label then
-		return
-	end
-	label.Text = text
-	for _, d in label:GetDescendants() do
-		if d:IsA("TextLabel") then
-			d.Text = text
-		end
-	end
 end
 
 local SLOT_NAMES_PER_LINE = 2

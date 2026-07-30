@@ -28,6 +28,7 @@ local Services = ServerScriptService.Services
 local Network = require(Shared.Network)
 local Enums = require(Shared.Enums)
 local MatchScene = require(Shared.MatchScene)
+local AbilitySweep = require(Shared.Abilities.Util.AbilitySweep)
 local MapConfig = require(Config.MapConfig)
 local RoundConfig = require(Config.RoundConfig)
 local Rewards = require(Config.Rewards)
@@ -870,6 +871,10 @@ local function runRound()
 	end
 
 	broadcastPhase(Enums.Phase.PostRace, RoundConfig.PostRaceTime, { mapName = winner })
+
+	-- Legacy rounds run in the never-destroyed Lobby scene, so nothing else ever wipes their ability
+	-- leftovers: end every live effect and clear that scene's VFX/SFX/Props before the podium.
+	AbilitySweep.purge(nil)
 
 	-- CS:GO-style victory cinematic: clients release local kart control, the
 	-- winning karts snap into a hero line, the camera orbits them while the winner

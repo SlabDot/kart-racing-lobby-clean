@@ -20,6 +20,11 @@ export type Handle = { detach: () -> () }
 
 local VELOCITY_THRESHOLD = 5
 local ANCHORS = { "EndTrail1", "EndTrail2" }
+-- Authored anchor heights are inconsistent per kart -- some sit BELOW their own tyre contact patch,
+-- so the ribbon renders inside the road. Ride a fixed height over each kart's measured contact
+-- plane instead of trusting the authored Y. Clearance covers suspension compression, which pulls
+-- the body (and these attachments) down toward the wheels.
+local RIDE_HEIGHT = 0.6
 -- Drift anchors, not TireTrails: the tyre-contact ones sit low enough that suspension travel
 -- sinks the trail into the road. Heavy has no Drifting/Back, so fall back down the chain.
 local ANCHOR_SETS = { { "Drifting", "Back" }, { "Drifting" }, { "TireTrails" } }
@@ -35,6 +40,33 @@ local function anchorFolder(container: Instance): Instance?
 		end
 	end
 	return nil
+end
+
+-- Lowest point of the kart's wheels, in `container` object space. Hover karts have none; nil then
+-- means "keep the authored height". Projected onto the container's up axis rather than read off
+-- Size.Y so a canted or rotated wheel still measures its true bottom.
+local function contactPlaneY(kartModel: Model, container: BasePart): number?
+	local containerCF = container.CFrame
+	local up = containerCF.UpVector
+	local lowest: number? = nil
+	for _, d in kartModel:GetDescendants() do
+		if not (d:IsA("BasePart") and string.find(d.Name, "Wheel")) then
+			continue
+		end
+		local part = d :: BasePart
+		local cf, size = part.CFrame, part.Size
+		local halfSpan = 0.5
+			* (
+				math.abs(cf.RightVector:Dot(up)) * size.X
+				+ math.abs(cf.UpVector:Dot(up)) * size.Y
+				+ math.abs(cf.LookVector:Dot(up)) * size.Z
+			)
+		local y = containerCF:PointToObjectSpace(part.Position).Y - halfSpan
+		if not lowest or y < lowest then
+			lowest = y
+		end
+	end
+	return lowest
 end
 
 -- The spawned model keeps its template's name, so `modelName` is the equipped skin's id
@@ -70,6 +102,18 @@ local function assetFor(kartId: string, modelName: string?): (Attachment?, Color
 	return base, if typeof(tint) == "ColorSequence" then tint :: ColorSequence else nil
 end
 
+-- Everything `attach` needs in place. Callers that attach to a streamed-in world prop rather than a
+-- freshly spawned kart poll this first: streaming hands over the model before its VFX parts, and
+-- attach can only return the silent noop for a kart that is still missing them.
+function WheelTrails.ready(kartModel: Model): boolean
+	local container = kartModel:FindFirstChild("VFXContainer") :: BasePart?
+	if not (container and anchorFolder(container)) then
+		return false
+	end
+	local assets = ReplicatedStorage:FindFirstChild("Assets")
+	return assets ~= nil and assets:FindFirstChild("WheelTrails") ~= nil
+end
+
 function WheelTrails.attach(kartModel: Model, state: Types.KartState, kartId: string): Handle
 	local noop: Handle = { detach = function() end }
 
@@ -85,6 +129,10 @@ function WheelTrails.attach(kartModel: Model, state: Types.KartState, kartId: st
 	end
 	local authoredSpan = asset:FindFirstChildWhichIsA("Attachment")
 	local span = if authoredSpan then authoredSpan.CFrame.Position.Magnitude else 0
+	local rideY = contactPlaneY(kartModel, container)
+	if rideY then
+		rideY += RIDE_HEIGHT
+	end
 
 	local created: { Attachment } = {}
 	local trails: { Trail } = {}
@@ -99,9 +147,15 @@ function WheelTrails.attach(kartModel: Model, state: Types.KartState, kartId: st
 		-- Parented straight to VFXContainer, NOT into the anchor's folder: KartFX gathers every
 		-- emitter under those and would drive these against this module's gating. Wheel-parented
 		-- attachments are unusable -- Motor6D spins the wheels, whirling a two-point trail.
+		local base = anchor.CFrame
+		if rideY then
+			local p = base.Position
+			base = base - p + Vector3.new(p.X, rideY, p.Z)
+		end
+
 		local a0 = Instance.new("Attachment")
 		a0.Name = "WheelTrail"
-		a0.CFrame = anchor.CFrame
+		a0.CFrame = base
 		a0.Parent = container
 
 		-- Anchor's span direction (already correct for this kart) at the authored length, so each
@@ -110,7 +164,7 @@ function WheelTrails.attach(kartModel: Model, state: Types.KartState, kartId: st
 		local offset = if dir.Magnitude > 1e-3 and span > 0 then dir.Unit * span else dir
 		local a1 = Instance.new("Attachment")
 		a1.Name = "WheelTrailEnd"
-		a1.CFrame = anchor.CFrame * CFrame.new(offset)
+		a1.CFrame = base * CFrame.new(offset)
 		a1.Parent = container
 
 		for _, c in asset:GetChildren() do
