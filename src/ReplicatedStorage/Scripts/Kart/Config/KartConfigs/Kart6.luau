@@ -14,6 +14,7 @@ cfg.Id = "Kart6"
 cfg.Name = "Super Car"
 cfg.Description = "Obscene top end. Punishes anyone who lifts mid-corner."
 cfg.Icon = "🚘"
+cfg.Image = "rbxassetid://90336881955794"
 cfg.Rarity = "Legendary"
 
 -- Voice: high-strung Formula race car. Falls back to the shared engine until authored.

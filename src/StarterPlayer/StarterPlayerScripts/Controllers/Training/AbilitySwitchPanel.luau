@@ -20,6 +20,8 @@ local Network = require(Shared.Network)
 local AbilityConfigs = require(Shared.Abilities)
 local AbilitySlotConfig = require(Shared.Abilities.Util.AbilitySlotConfig)
 
+local FootballConfig = require(ReplicatedStorage.Config.FootballConfig)
+
 local GridSelector = require(script.Parent.Parent:WaitForChild("Menu"):WaitForChild("GridSelector"))
 local DataController = require(script.Parent.Parent.DataController)
 local InteractionController = require(script.Parent.Parent.InteractionController)
@@ -31,10 +33,6 @@ local AbilityIcon = require(script.Parent.Parent:WaitForChild("Shared"):WaitForC
 local AbilitySwitchPanel = {}
 
 local OPEN_KEY = Enum.KeyCode.T
-
--- GridSelector has 4 authored tab holders; a player with more unlocked slots edits the
--- first 4 here (matchmaking uses 3). Past that needs more authored tabs, not code.
-local MAX_TABS = 4
 
 -- Beat between an auto-advancing pick and the next tab, so the selection reads before it moves.
 local ADVANCE_DELAY = 0.18
@@ -55,15 +53,29 @@ local function owned(): { string }
 	return if type(o) == "table" then o else {}
 end
 
+-- The authored tab bar caps how many slots are editable; a player with more unlocked slots edits
+-- the first N here. Past that needs more authored tabs, not code.
 local function slotCount(): number
 	local width = math.clamp(#loadout(), AbilitySlotConfig.DEFAULT_SLOTS, AbilitySlotConfig.MAX_SLOTS)
-	return math.min(width, MAX_TABS)
+	return math.min(width, GridSelector.slotCount())
+end
+
+-- On the football pitch slot 1 is Jump for everyone and only the other two are yours to pick, so
+-- that tab shows what's in it and offers nothing (the server refuses the equip either way). The
+-- FootballTeam attribute is the server's stamp for "on the pitch".
+local function lockedSlot(): number?
+	return if player:GetAttribute("FootballTeam") then FootballConfig.LockedSlot else nil
 end
 
 -- One slot's roster: owned abilities, minus any equipped in ANOTHER slot (loadout stays
 -- unique — the server enforces this too), with the slot's current ability highlighted.
 local function renderSlot(slotIndex: number)
 	local equipped = loadout()
+	if slotIndex == lockedSlot() then
+		GridSelector.setItems({})
+		GridSelector.setSelected(nil)
+		return
+	end
 	local items = {}
 	for _, id in owned() do
 		local cfg = AbilityConfigs.get(id)
@@ -78,7 +90,7 @@ local function renderSlot(slotIndex: number)
 			end
 		end
 		if takenElsewhere then continue end
-		table.insert(items, { id = id, name = cfg.Name or id, icon = cfg.Icon, image = AbilityIcon.image(id) })
+		table.insert(items, { id = id, name = AbilityIcon.name(id) or cfg.Name or id, image = AbilityIcon.image(id) })
 	end
 	GridSelector.setItems(items)
 
@@ -86,19 +98,19 @@ local function renderSlot(slotIndex: number)
 	GridSelector.setSelected((type(here) == "string" and here ~= "") and here or nil)
 end
 
--- Mirror each slot's equipped ability into its tab (real Image, falling back to the emoji,
--- then the Q/E/R label for an empty slot).
+-- Mirror each slot's equipped ability into its tab — art and tier (blank while the slot is empty — the
+-- authored tab carries its own key badge).
 local function refreshTabIcons()
 	local equipped = loadout()
 	for i = 1, slotCount() do
-		local label = Keybinds.slotLabel(i)
-		local id = equipped[i]
-		local cfg = (type(id) == "string" and id ~= "") and AbilityConfigs.get(id) or nil
-		GridSelector.setTabContent(i, { image = cfg and AbilityIcon.image(id), text = (cfg and cfg.Icon) or label })
+		GridSelector.setTabContent(i, equipped[i])
 	end
 end
 
 local function titleForSlot(index: number): string
+	if index == lockedSlot() then
+		return ("%s  %s — LOCKED FOR FOOTBALL"):format(Keybinds.slotLabel(index), FootballConfig.LockedAbility:upper())
+	end
 	return ("CHANGE ABILITY  %s"):format(Keybinds.slotLabel(index))
 end
 
@@ -110,6 +122,20 @@ local function selectTab(index: number)
 	renderSlot(index)
 end
 
+local function nextEditableSlot(after: number): number?
+	local locked = lockedSlot()
+	for i = after + 1, slotCount() do
+		if i ~= locked then
+			return i
+		end
+	end
+	return nil
+end
+
+local function firstEditableSlot(): number
+	return nextEditableSlot(0) or 1
+end
+
 local function onPick(id: string)
 	Network:FireServer("AbilityEquipRequest", id, activeSlot)
 	GridSelector.setSelected(id) -- optimistic; the DataController change re-asserts
@@ -119,8 +145,9 @@ local function onPick(id: string)
 	local from = activeSlot
 	task.delay(ADVANCE_DELAY, function()
 		if not isOpen or activeSlot ~= from then return end
-		if from < slotCount() then
-			selectTab(from + 1)
+		local nextSlot = nextEditableSlot(from)
+		if nextSlot then
+			selectTab(nextSlot)
 		else
 			close()
 		end
@@ -130,7 +157,8 @@ end
 local function open()
 	if isOpen or not GridSelector.isBound() then return end
 	isOpen = true
-	activeSlot = 1
+	local start = firstEditableSlot()
+	activeSlot = start
 
 	local labels = {}
 	for i = 1, slotCount() do
@@ -140,15 +168,14 @@ local function open()
 	InteractionController.suppress()
 	UI.setContext("abilityPick", true, "AbilitySwitchPanel") -- exclusive overlay: hide the rest of the UI until closed
 	GridSelector.open({
-		title = titleForSlot(1),
+		title = titleForSlot(start),
 		tabs = labels,
-		mode = "kart", -- the KartSelector frame; same layout matchmaking's ability picker uses
 		onTab = selectTab,
 		onSelect = onPick,
 		onClose = function() close() end, -- mobile has no T key; the match picker omits this
 	})
 	GridSelector.setTimer("")
-	selectTab(1)
+	selectTab(start)
 	refreshTabIcons()
 end
 

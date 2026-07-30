@@ -13,9 +13,23 @@ local VfxGate = require(script.Parent:WaitForChild("VfxGate"))
 local CollisionFX = {}
 
 export type Handle = {
-	trigger: () -> (),
+	trigger: (impactSpeed: number?) -> (),
 	detach: () -> (),
 }
+
+-- Impact loudness ramp: closing speed (studs/s) -> 0..1. SOFT sits just above the
+-- rub-vs-bump gate (Tuning.KartBumpMinClosing) so a paint-trade is a faint tick, and
+-- only a near-top-speed ram hits full volume.
+local SOFT_IMPACT = 16
+local HARD_IMPACT = 90
+local MIN_VOLUME = 0.12
+local MAX_VOLUME = 0.85
+
+local function intensity(impactSpeed: number?): number
+	local v = impactSpeed or 0
+	if v ~= v then return 0 end
+	return math.clamp((v - SOFT_IMPACT) / (HARD_IMPACT - SOFT_IMPACT), 0, 1)
+end
 
 function CollisionFX.attach(kartModel: Model): Handle
 	local logOn = function()
@@ -89,7 +103,6 @@ function CollisionFX.attach(kartModel: Model): Handle
 		sound.SoundId = "rbxassetid://138081500"
 	end
 	sound.Name = "_collisionSfx"
-	sound.Volume = 0.6
 	sound.RollOffMaxDistance = 120
 	sound.RollOffMinDistance = 8
 	sound.Parent = body
@@ -99,7 +112,7 @@ function CollisionFX.attach(kartModel: Model): Handle
 	local COOLDOWN_S = 1.2
 	local lastTriggered = 0
 
-	local function trigger()
+	local function trigger(impactSpeed: number?)
 		-- Cross-layer kart (another match): no burst, it's not on our track.
 		if VfxGate.suppressed(kartModel) then
 			return
@@ -124,13 +137,15 @@ function CollisionFX.attach(kartModel: Model): Handle
 			end
 			return
 		end
-		sparks:Emit(40)
-		smoke:Emit(15)
+		local t = intensity(impactSpeed)
+		sparks:Emit(math.floor(10 + 30 * t))
+		smoke:Emit(math.floor(4 + 11 * t))
+		sound.Volume = math.min(1, MIN_VOLUME + (MAX_VOLUME - MIN_VOLUME) * t)
 		sound:Play()
 		if logOn() then
 			print(string.format(
-				"[CollisionFX] trigger() FIRED on %s at (%.1f, %.1f, %.1f)",
-				kartModel.Name, body.Position.X, body.Position.Y, body.Position.Z))
+				"[CollisionFX] trigger(impact=%.1f, t=%.2f) FIRED on %s at (%.1f, %.1f, %.1f)",
+				impactSpeed or 0, t, kartModel.Name, body.Position.X, body.Position.Y, body.Position.Z))
 		end
 	end
 

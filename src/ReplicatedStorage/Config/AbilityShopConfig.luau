@@ -13,29 +13,14 @@
 	Use RarityOverrides for anything whose tier shouldn't follow its price.
 ]]
 
+local PriceConfig = require(script.Parent.PriceConfig)
+
 local AbilityShopConfig = {}
 
-AbilityShopConfig.DefaultPrice = 500
-
-AbilityShopConfig.Prices = {
-	-- Starters (owned from the first join).
-	Jump = 0,
-	BalloonBoost = 0,
-	GiantMode = 0,
-
-	-- Roster.
-	NitroBoost = 400,
-	MiniMode = 400,
-	DiveStomp = 450,
-	Magnetizer = 500,
-	Shield = 500,
-	TNTDrop = 500,
-	CloneCar = 550,
-	Invisibility = 600,
-	BEWARE = 700,
-	Rocket = 800,
-	BlackHole = 900,
-} :: { [string]: number }
+-- The numbers live in PriceConfig (one file for every purchasable's price); these are the same
+-- tables, not copies, so nothing here can drift from what the server charges.
+AbilityShopConfig.DefaultPrice = PriceConfig.DefaultVolts.Abilities
+AbilityShopConfig.Prices = PriceConfig.Volts.Abilities
 
 -- Inclusive upper bounds, ascending. Tier names must exist in RarityConfig.Tiers.
 AbilityShopConfig.RarityBands = {
@@ -46,11 +31,19 @@ AbilityShopConfig.RarityBands = {
 	{ maxPrice = math.huge, rarity = "Mythic" },
 }
 
--- id -> tier, for an ability whose tier shouldn't follow its price. Empty by default: every entry here
--- is a place the card colour and the price tag deliberately disagree, so add them consciously.
+-- id -> tier, for an ability whose tier shouldn't follow its price. Every entry here is a place the
+-- card colour and the price tag deliberately disagree, so add them consciously.
 -- NOTE: an ability with no Prices entry falls to DefaultPrice and therefore lands in that band -- if a
 -- lot of the roster is unpriced they will all share one colour. Price them, or override them here.
-AbilityShopConfig.RarityOverrides = {} :: { [string]: string }
+-- These pin the roster to the authored tier ladder; only the three starters read Common (grey).
+AbilityShopConfig.RarityOverrides = {
+	Magnetizer = "Rare",
+	TNTDrop = "Rare",
+	CloneCar = "Rare",
+	SlimeThrow = "Rare", -- unpriced, so the band would read Epic
+	BEWARE = "Epic",
+	UFO = "Legendary", -- unpriced, so the band would read Epic
+} :: { [string]: string }
 
 function AbilityShopConfig.priceOf(id: string): number
 	return AbilityShopConfig.Prices[id] or AbilityShopConfig.DefaultPrice

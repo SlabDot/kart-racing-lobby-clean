@@ -36,6 +36,7 @@ local Import = require(script:FindFirstAncestor("Services").Import)
 local MapService = Import("MapService")
 local PoseBatcher = require(ServerScriptService.Services.KartService.Net.PoseBatcher)
 local RoadPath = Import("RoadPath")
+local RoundConfig = require(ReplicatedStorage.Config.RoundConfig)
 
 local BotDriver = {}
 
@@ -207,6 +208,7 @@ local function addBot(layer: string, cf: CFrame, locked: boolean, teamId: string
 		MatchId = layer,
 		TeamId = teamId or "FFA",
 		SimBot = true,
+		BotLabel = "Bot " .. ownerCounter, -- what UI shows in place of a username (action feed, nameplates)
 		-- home is dummy-only; flag it pre-parent so the client nameplate can special-case it.
 		IsTrainingDummy = if home ~= nil then true else nil,
 		-- Anchor for broadcast position quantization (spawn point); set pre-parent so it replicates
@@ -509,10 +511,12 @@ local function ensureRunning()
 		end
 		for _, b in bots do
 			if not b.locked and castLiveByLayer[b.layer] and b.abilityId and now >= b.nextCast then
-				-- Respect the ability's real cooldown (CAST_EVERY is just a floor), so bots don't spam
-				-- abilities with effectively no cooldown.
+				-- Respect the ability's DECLARED cooldown (CAST_EVERY is just a floor), so bots don't spam
+				-- abilities with effectively no cooldown. BaseCooldown, not Cooldown: the latter is clamped
+				-- to 0.5s in Studio for spam-testing, which had every bot recasting on the 3s floor and
+				-- burying the action feed under casts that could never happen live.
 				local cfg = AbilityConfigs.get(b.abilityId)
-				local cd = math.max(CAST_EVERY, (cfg and cfg.Cooldown) or CAST_EVERY)
+				local cd = math.max(CAST_EVERY, (cfg and (cfg.BaseCooldown or cfg.Cooldown)) or CAST_EVERY)
 				b.nextCast = now + cd
 				pcall(AbilityService.forceActivate, b.ownerId, b.abilityId)
 				-- One cast per frame across the whole grid: a packed match can't fire N casts (each a
@@ -605,10 +609,16 @@ function BotDriver.release(layer: string)
 	-- cast STARTUP_GRACE seconds past now so bots aren't flinging abilities the instant the lights go.
 	local castFloor = os.clock() + STARTUP_GRACE
 	castLiveByLayer[layer] = true
+	-- Bots sim server-side and never read the mirrored attribute, so stamp the start-line no-bump
+	-- grace straight onto their state (same deadline the drivers get from SetLockedForRound).
+	local noBump = if RoundConfig.StartNoBumpTime > 0
+		then workspace:GetServerTimeNow() + RoundConfig.StartNoBumpTime
+		else nil
 	for _, b in bots do
 		if b.layer == layer then
 			b.locked = false
 			b.inst.kartModel:SetAttribute("Parked", nil)
+			b.inst.state.noBumpUntil = noBump
 			b.nextCast = math.max(b.nextCast, castFloor)
 		end
 	end

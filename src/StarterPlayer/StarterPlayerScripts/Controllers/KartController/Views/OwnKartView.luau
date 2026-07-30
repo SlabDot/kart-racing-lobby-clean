@@ -58,6 +58,7 @@ local EngineAudio = Import("EngineAudio")
 local BoostAudio = Import("BoostAudio")
 local KartHUD = Import("KartHUD")
 local CollisionFX = Import("CollisionFX")
+local KartFace = Import("KartFace")
 local RemoteContactProvider = require(script.Parent:WaitForChild("RemoteContactProvider"))
 local KartDebug = Import("KartDebug")
 local OwnKartViewUnstuck = require(script.Parent:WaitForChild("OwnKartView_Unstuck"))
@@ -180,6 +181,7 @@ function OwnKartView.attach(kartModel: Model, kartId: string): Handle
 	-- Forward-declared so publishContactAttributes captures it as an upvalue;
 	-- without this it resolves as nil global and indexing .trigger errors.
 	local collisionFxHandle: CollisionFX.Handle? = nil
+	local faceHandle: KartFace.Handle? = nil
 	local function publishContactAttributes()
 		-- Local-only attributes for this client's RemoteContactProvider; client-set
 		-- attrs don't replicate, so cross-client pose goes via KartPoseUpdate below.
@@ -207,7 +209,8 @@ function OwnKartView.attach(kartModel: Model, kartId: string): Handle
 			wallHitPulse += 1
 			kartModel:SetAttribute("WallHitPulse", wallHitPulse)
 			-- Wall bonk fires collision FX too (its cooldown prevents stacking).
-			if collisionFxHandle then collisionFxHandle.trigger() end
+			if collisionFxHandle then collisionFxHandle.trigger(state.wallImpactSpeed) end
+			if faceHandle then faceHandle.hit() end
 			if workspace:GetAttribute("Kart_CollisionLog") == true then
 				print(string.format("[CollisionFX] WALL HIT → trigger() (impact=%.1f)", state.wallImpactSpeed or 0))
 			end
@@ -216,7 +219,8 @@ function OwnKartView.attach(kartModel: Model, kartId: string): Handle
 			collidedPulse += 1
 			kartModel:SetAttribute("CollidedPulse", collidedPulse)
 			-- Kart-vs-kart collision burst.
-			if collisionFxHandle then collisionFxHandle.trigger() end
+			if collisionFxHandle then collisionFxHandle.trigger(state.collisionImpactSpeed) end
+			if faceHandle then faceHandle.hit() end
 			if workspace:GetAttribute("Kart_CollisionLog") == true then
 				print("[CollisionFX] KART HIT → trigger()")
 			end
@@ -316,13 +320,26 @@ function OwnKartView.attach(kartModel: Model, kartId: string): Handle
 	local coinsAttr = kartModel:GetAttribute("Coins")
 	if typeof(coinsAttr) == "number" then state.coins = coinsAttr end
 
-	-- Server sets CatchupBonus (rubber-band top-speed bonus) by race position; mirror it.
-	viewTrove:Connect(kartModel:GetAttributeChangedSignal("CatchupBonus"), function()
-		local n = kartModel:GetAttribute("CatchupBonus")
-		state.catchupBonus = if typeof(n) == "number" then n else 0
+	-- Server sets the rubber-band assist (CatchupBonus = top speed, CatchupAccel = acceleration) from
+	-- the gap to the pack; mirror both into the sim.
+	local function mirrorNumberAttr(name: string, apply: (number) -> ())
+		viewTrove:Connect(kartModel:GetAttributeChangedSignal(name), function()
+			local n = kartModel:GetAttribute(name)
+			apply(if typeof(n) == "number" then n else 0)
+		end)
+		local seed = kartModel:GetAttribute(name)
+		apply(if typeof(seed) == "number" then seed else 0)
+	end
+	mirrorNumberAttr("CatchupBonus", function(n)
+		state.catchupBonus = n
 	end)
-	local catchupAttr = kartModel:GetAttribute("CatchupBonus")
-	state.catchupBonus = if typeof(catchupAttr) == "number" then catchupAttr else 0
+	mirrorNumberAttr("CatchupAccel", function(n)
+		state.catchupAccel = n
+	end)
+	-- Start-line no-bump grace, stamped on the server clock at GO (KartService:SetLockedForRound).
+	mirrorNumberAttr("NoBumpUntil", function(n)
+		state.noBumpUntil = if n > 0 then n else nil
+	end)
 
 	-- Seed boost magnitude so KartFX has a value on the first boost frame.
 	if snapshotBoostMagnitudeFallback > 0 then
@@ -496,6 +513,7 @@ function OwnKartView.attach(kartModel: Model, kartId: string): Handle
 	-- Speedometer — drives the authored StarterGui.KartHUD.
 	local speedHudHandle = KartHUD.attach(state, stats)
 	collisionFxHandle = CollisionFX.attach(kartModel)
+	faceHandle = KartFace.attach(kartModel, state)
 	local abilityHandle = AbilityClient.attach(state)
 	KartCamera.start(kartModel, state, stats)
 	viewTrove:Add(function() wheelHandle.detach() end)
@@ -511,6 +529,7 @@ function OwnKartView.attach(kartModel: Model, kartId: string): Handle
 	viewTrove:Add(function() boostAudioHandle.detach() end)
 	viewTrove:Add(function() speedHudHandle.detach() end)
 	viewTrove:Add(function() if collisionFxHandle then collisionFxHandle.detach() end end)
+	viewTrove:Add(function() if faceHandle then faceHandle.detach() end end)
 	viewTrove:Add(function() abilityHandle.detach() end)
 	viewTrove:Add(function() KartCamera.stop() end)
 

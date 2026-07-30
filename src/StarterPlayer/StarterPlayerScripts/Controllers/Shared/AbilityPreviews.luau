@@ -797,7 +797,7 @@ local function dropModel(id: string, kart: Model, assetPath: string, anchorName:
 	return m
 end
 
-local function playSound(id: string, _kart: Model, name: string?, vol: number?)
+local function playSound(id: string, _kart: Model, name: string?, vol: number?, pitch: number?)
 	local soundName = name
 	if not soundName then
 		local sounds = Assets.getFolder(id, "Sounds", skinOf(_kart, id))
@@ -812,6 +812,9 @@ local function playSound(id: string, _kart: Model, name: string?, vol: number?)
 		return
 	end
 	clone.Volume = vol or 0.85
+	if pitch then
+		clone.PlaybackSpeed = pitch
+	end
 	clone.Looped = false -- a looped ambience (e.g. BlackHole's Hum) would drone on past the preview
 	-- Play 2D (parented to SoundService, NOT a spatial part) so the SFX is audible in the garage no
 	-- matter how far the showroom kart / the player's character sits from the camera-listener.
@@ -827,7 +830,7 @@ end
 --   kit.hop(height, dur), kit.anchor(name) -> CFrame, kit.camDir() -> Vector3
 --   kit.authored(anchor?, life?) -> bool  -- play ALL the ability's real VFX (sustained) at anchor
 --   kit.vfx(name, anchor?, life?) -> bool -- like authored but prefers one named child (falls back to all)
---   kit.sound(name?, vol?)                -- play an authored sound (or the first one)
+--   kit.sound(name?, vol?, pitch?)        -- play an authored sound (or the first one)
 -- PreviewKit's session plumbing takes no kart, so it must not be swept into the kart-bound copy below
 -- (kit.after(2, fn) would arrive as PreviewKit.after(kart, 2, fn)). kit.after is re-exposed by hand.
 local NOT_KART_BOUND = {
@@ -960,8 +963,8 @@ local function buildKit(id: string, kart: Model, ctx)
 			ctx.hold(dur, yaw)
 		end
 	end
-	kit.sound = function(soundName, vol)
-		playSound(id, kart, soundName, vol)
+	kit.sound = function(soundName, vol, pitch)
+		playSound(id, kart, soundName, vol, pitch)
 	end
 	-- Keep a WORLD point framed (pass nil to release). For an effect that leaves the kart behind — the
 	-- Mothership skin flying out of the showroom — a camera-local shot can't know where it went.
@@ -1222,17 +1225,25 @@ local CAMERA: { [string]: (any, any?) -> () } = {
 		end -- each blast
 	end,
 	TNTDrop = function(cam, spec)
-		-- Two beats in ONE shot. Beat 1 creeps in on the bomb while the driver holds it up (the clip's
+		-- Three beats in ONE shot. Beat 1 creeps in on the bomb while the driver holds it up (the clip's
 		-- hold window opens ~1.24s in) with a touch of telephoto — that beat is the whole reason to
 		-- open this preview when you're checking a SKIN, and the old entry framed none of it. Beat 2
-		-- falls back and looks down as the bomb is lobbed behind the kart, giving the fuse and the
-		-- blast room. The boom jolt rides along at the end rather than being its own cam.shake, which
-		-- would cancel this via the camera token (same trap as BlackHole/DiveStomp).
+		-- falls back and looks down as the bomb is lobbed behind the kart. Beat 3 settles onto the
+		-- landed bomb for the whole fuse — the countdown is the ability, so it gets the lens rather
+		-- than being a two-second lull between the throw and the bang — then bails out just before
+		-- detonation so the blast is framed wide. The boom jolt rides along at the end rather than
+		-- being its own cam.shake, which would cancel this via the camera token (same trap as
+		-- BlackHole/DiveStomp).
 		local cfg = (AbilityConfigs.get("TNTDrop") or {}).Config
 		local launch = (cfg and cfg.LaunchDelay) or 3.2
-		local boom = launch + ((cfg and cfg.TossSeconds) or 0.35) + ((cfg and cfg.FuseSeconds) or 2.0)
+		local land = launch + ((cfg and cfg.TossSeconds) or 0.35)
+		local boom = land + ((cfg and cfg.FuseSeconds) or 2.0)
 		local dur = (spec and spec.dur) or (boom + 0.75)
 		local OUT = 0.5
+		-- Beat-3 framing. The bomb lands ~10 studs camera-side of the kart (Preview's dropModel), so
+		-- the read comes from telephoto rather than driving the lens further in. Tune here.
+		local CLOCK_IN, CLOCK_OUT = 0.45, 0.3 -- ramp on after landing / off before the blast
+		local CLOCK_UP, CLOCK_BACK, CLOCK_PITCH_DEG, CLOCK_FOV = 1.6, 2.5, -4, -12
 		local function smooth(x: number): number
 			x = math.clamp(x, 0, 1)
 			return x * x * (3 - 2 * x)
@@ -1242,15 +1253,27 @@ local CAMERA: { [string]: (any, any?) -> () } = {
 			-- the camera is already travelling when it does instead of lurching after it.
 			local handoff = smooth((el - launch + 0.35) / 0.5)
 			local close = smooth(el / 0.55) * (1 - handoff)
-			local wide = handoff * smooth(if el > dur - OUT then (dur - el) / OUT else 1)
+			-- Settles a beat AFTER the landing so the arc finishes in the wide frame, and is fully off
+			-- by `boom`, or the blast would be filmed from inside the fireball.
+			local clock = smooth((el - land - 0.2) / CLOCK_IN)
+				* (1 - smooth((el - (boom - CLOCK_OUT)) / CLOCK_OUT))
+			local wide = handoff * smooth(if el > dur - OUT then (dur - el) / OUT else 1) * (1 - clock)
 			local jolt = if el >= boom and el < boom + 0.6
 				then math.sin(el * 60) * 2.2 * (1 - (el - boom) / 0.6)
 				else 0
 			-- camera-local: -Z pushes in, +Z pulls back; +X pitch looks UP (at the raised bomb),
 			-- -X looks DOWN (at the crate once it's on the ground).
-			return CFrame.new(jolt, 0.8 * close + 6 * wide, -4.5 * close + 14 * wide)
-				* CFrame.Angles(math.rad(6) * close - math.rad(9) * wide + math.rad(jolt), 0, 0),
-				-6 * close
+			return CFrame.new(
+				jolt,
+				0.8 * close + 6 * wide + CLOCK_UP * clock,
+				-4.5 * close + 14 * wide + CLOCK_BACK * clock
+			)
+				* CFrame.Angles(
+					math.rad(6) * close - math.rad(9) * wide + math.rad(CLOCK_PITCH_DEG) * clock + math.rad(jolt),
+					0,
+					0
+				),
+				-6 * close + CLOCK_FOV * clock
 		end)
 	end,
 	CloneCar = function(cam)
@@ -1552,6 +1575,20 @@ function AbilityPreviews.showpiece(id: string, kart: Model?, ctx: any?): boolean
 		return false
 	end
 	CollectionService:AddTag(prop, SHOWPIECE_TAG)
+	-- `ctx.locked` = the garage is showing gear that isn't owned yet (the ability, or the skin on it).
+	-- Same treatment a locked kart gets: a flat black fill with no rim, so the SHAPE reads and the
+	-- detail stays behind the purchase. Applied as a Highlight rather than by recolouring, because the
+	-- piece is rebuilt from scratch on every refresh and nothing here has to undo it.
+	if ctx and (ctx :: any).locked then
+		local hl = Instance.new("Highlight")
+		hl.Name = "GarageLockedTint"
+		hl.DepthMode = Enum.HighlightDepthMode.Occluded
+		hl.FillColor = Color3.new(0, 0, 0)
+		hl.FillTransparency = 0
+		hl.OutlineTransparency = 1
+		hl.Adornee = prop
+		hl.Parent = prop
+	end
 	return true
 end
 

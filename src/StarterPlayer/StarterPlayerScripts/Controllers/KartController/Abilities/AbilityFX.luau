@@ -10,11 +10,11 @@
 
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local TweenService = game:GetService("TweenService")
-local Workspace = game:GetService("Workspace")
 
 local Import = require(script:FindFirstAncestor("Controllers").Shared.Import)
 local AbilityConfigs = Import("Scripts/Abilities")
 local MatchScene = Import("Scripts/MatchScene")
+local AbilitySweep = Import("Scripts/Abilities/Util/AbilitySweep")
 
 local AbilityFX = {}
 
@@ -100,7 +100,8 @@ local function playActivationFX(ownerId: number, abilityId: string, forcedVictim
 	burst.CanTouch = false
 	burst.CFrame = body.CFrame
 	burst.Transparency = 0.2
-	burst.Parent = Workspace
+	AbilitySweep.mark(burst)
+	burst.Parent = MatchScene.localVfxParent()
 	local expand = TweenService:Create(burst, TweenInfo.new(
 		0.5, Enum.EasingStyle.Quad, Enum.EasingDirection.Out
 	), {

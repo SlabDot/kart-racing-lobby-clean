@@ -1,6 +1,6 @@
 --@title: PartyController
 --[[@description:
-	Drives the party strip beside the PLAY button (LobbyHUD.Dock.PartyStrip): the
+	Drives the party strip beside the PLAY button (LobbyHUD.PartyStrip): the
 	PlayerViewer circle is always you, then one avatar circle per other party member, then a single
 	(+) invite while the party has room. (+) opens Roblox's native friend invite carrying LaunchData
 	"party=<leaderId>" so a friend who joins is auto-added (PartyService). Incoming in-server invites
@@ -60,8 +60,8 @@ local function ensureHeadshot(host: GuiObject, sizeScale: number): ImageLabel
 		img.Name = "Headshot"
 		img.BackgroundTransparency = 1
 		img.AnchorPoint = Vector2.new(0.5, 0.5)
-		img.Position = UDim2.fromScale(0.5, 0.5)
-		img.Size = UDim2.fromScale(sizeScale, sizeScale)
+		img.Position = UDim2.fromScale(0.5, 0.56)
+		img.Size = UDim2.fromScale(0.8, 0.8)
 		img.ScaleType = Enum.ScaleType.Crop
 		img.ZIndex = 5
 		-- The MainCircle CanvasGroup already masks children round; only round ourselves when we don't have it.

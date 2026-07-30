@@ -127,6 +127,23 @@ return {
 		},
 	},
 
+	-- ── skin overrides (resolve via Assets.playSound's skinId branch) ────────
+	-- [abilityId][skinId][name] -> AbilityAssets/<id>/Skins/<skinId>/Sounds/<name>. The name MUST
+	-- match the base ability's, or it overrides nothing -- except where the skin adds a beat the
+	-- base has no equivalent for (BalloonBoost/Wind: balloons float, only a wing makes wind).
+	SKIN = {
+		BlackHole = {
+			BlackHole_Tornado = {
+				Hum = { id = "rbxassetid://121860342301309", volume = 0.5, looped = true }, -- funnel roar, not a collapse
+			},
+		},
+		BalloonBoost = {
+			BalloonBoost_Paraglider = {
+				Wind = { id = "rbxassetid://110473577428559", volume = 0.6, looped = true }, -- held for the whole glide
+			},
+		},
+	},
+
 	-- ── loose library: kart / race / UI sounds (no ability home) ─────────────
 	-- Materialized under ReplicatedStorage.Sounds.SoundLibrary/<folder>/<name>. SoundKit
 	-- resolves by name RECURSIVELY, so the folders are organisational only.
@@ -173,6 +190,11 @@ return {
 		{ name = "Go", id = "rbxassetid://74213246213795", folder = "Race" },
 		{ name = "Lap", id = "rbxassetid://134027314657850", folder = "Race" },
 		{ name = "Finish", id = "rbxassetid://115665036785232", folder = "Race" },
+
+		-- Ability-bar press cues (InGameHud/AbilitySlots). Keep both under ~1s: they fire on every
+		-- press, and a cue longer than the press is still playing when the next one lands.
+		{ name = "Ability Cast", id = "rbxassetid://93559396055838", folder = "UI" },
+		{ name = "Ability Denied", id = "rbxassetid://79421786645116", folder = "UI" },
 
 		-- ── Misc (kept so the ids aren't lost; rehome when wired) ────────────────
 		{ name = "TNT Fuse", id = "rbxassetid://103607738665997", folder = "Misc" },
@@ -258,8 +280,8 @@ return {
 
 	-- ── TODO: asked for by code but with no authored id yet ────────────────────
 	-- Add an ABILITY / SKIN entry above once you pick an id:
-	--   FlashFreeze            / Crack        (Sound exists in the place but SoundId is EMPTY)
-	--   BlackHole_Tornado skin / Sounds/Hum   (looping wind roar; see docs/ability-sounds.md)
+	--   FlashFreeze       / Crack        (Sound exists in the place but SoundId is EMPTY)
+	--   Jump_Chopper skin / Sounds/Boing (rotor spin-up; a spring under a helicopter is wrong)
 	--
 	-- PLACEHOLDER REUSE — distinct ids would help these read apart:
 	--   132909565415882 is shared by CloneCar/Spawn, BEWARE/Spawn, FreakyFriday/Car Summon

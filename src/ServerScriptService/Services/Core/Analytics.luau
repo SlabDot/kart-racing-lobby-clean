@@ -10,6 +10,8 @@
 		Analytics.funnel(player, funnel, stepName, fields?)
 		Analytics.onboarding(player, stepName, fields?)      -- self-gating, one-time per profile
 		Analytics.economy(player, flow, currency, amount, endingBalance, transaction, sku?, fields?)
+		Analytics.reward(player, kind, id, source)           -- a grant with no currency in it
+		Analytics.levelUp(player, scope, level, id?)         -- account or per-kart
 		Analytics.custom(player, eventName, value?, fields?)
 
 	Remotes:
@@ -253,6 +255,18 @@ end
 function Analytics.earnedVolts(player: Player, amount: number, transaction: string, sku: string?, fields: { any }?)
 	local balance = if DataService then tonumber(DataService:Get(player, "Coins")) or 0 else 0
 	Analytics.economy(player, AnalyticsConfig.Flow.Source, AnalyticsConfig.CURRENCY_SOFT, amount, balance, transaction, sku, fields)
+end
+
+-- A grant that moves no currency: crate drops, admin grants, and the item half of a purchase (the
+-- Volts half is already an economy event). Kind and source come from AnalyticsConfig's closed sets.
+function Analytics.reward(player: Player, kind: string, id: string, source: string)
+	Analytics.custom(player, "Reward", 1, { kind, id, source })
+end
+
+-- Logged on every level gained, not only the ones that pay Volts -- the payout is configurable and
+-- one payout path doesn't have it, so progression would otherwise be invisible there.
+function Analytics.levelUp(player: Player, scope: string, level: number, id: string?)
+	Analytics.custom(player, "LevelUp", level, { scope, id } :: { any })
 end
 
 local function onClientStep(player: Player, funnelName: any, stepName: any, fields: any)

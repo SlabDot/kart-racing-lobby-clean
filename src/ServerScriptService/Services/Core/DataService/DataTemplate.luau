@@ -16,7 +16,10 @@
 local ownedGamepasses: { [string]: { owned: boolean, awarded: boolean } } = { 
 	["VIP"] = { owned = false, awarded = false },
 }
-local purchaseIdCache: { number } = { }
+-- purchaseId -> unix time it was granted. A MAP, not a list: a list has to be capped, and a capped
+-- list drops old ids that Roblox can still re-deliver. Legacy array profiles are converted on read
+-- (MonetizationService/Products).
+local purchaseIdCache: { [string]: number } = { }
 local giftHistory: { { GifterUserId: number, RecipientUserId: number, ItemType: string, ItemId: string | number, ItemName: string, Timestamp: number, PurchaseId: number? } } = { }
 
 return {
@@ -83,9 +86,9 @@ return {
 
 	-- 3-slot ability loadout (keys Q/E/R). EquippedAbility mirrors slot 1 for
 	-- single-ability readers and is kept in sync on every loadout change.
-	EquippedAbilities = { "Jump", "BalloonBoost", "GiantMode" },
+	EquippedAbilities = { "Jump", "NitroBoost", "Shield" },
 	EquippedAbility = "Jump",
-	OwnedAbilities = { "Jump", "BalloonBoost", "GiantMode" },
+	OwnedAbilities = { "Jump", "NitroBoost", "Shield" },
 
 	-- Cosmetic skin per ability, keyed by ability id. Missing = default look.
 	-- Assets live at RS.Shared.Assets.AbilityAssets.<AbilityId>.Skins.<skinId>/...
@@ -109,6 +112,12 @@ return {
 	-- Team id. "FFA" = free-for-all, "Red"/"Blue" for 2-team modes. Spawn
 	-- stamps this onto the kart Model for client team-aware systems.
 	TeamId = "FFA",
+
+	-- Client preferences: the Settings panel's toggles/sliders/dropdowns AND the keybind overrides,
+	-- flat as attributeName -> value (see SettingsService for the key rules). One map rather than a
+	-- field per setting: the panel's row list is data (SettingsController.TABS) and every new row would
+	-- otherwise need a schema change to survive a rejoin. Values are only ever strings/numbers/bools.
+	Settings = {} :: { [string]: any },
 
 	OwnedGamepasses = ownedGamepasses,
 	PurchaseIdCache = purchaseIdCache,

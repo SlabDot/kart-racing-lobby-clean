@@ -8,6 +8,7 @@
 	Remotes:
 		CrateOpenRequest (C->S) crateId
 		ItemUseRequest   (C->S) itemId
+		ItemGiftRequest  (C->S) itemId, targetUserId
 		InventoryResult  (S->C) action, ok, reason, extra   -- extra={itemId,qty} on crate open
 ]]
 
@@ -17,20 +18,39 @@ local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local Shared = ReplicatedStorage.Scripts
 local Config = ReplicatedStorage.Config
 local Network = require(Shared.Network)
+local RateLimit = require(Shared.RateLimit)
 local ItemConfig = require(Config.ItemConfig)
 local CrateConfig = require(Config.CrateConfig)
 local AnalyticsConfig = require(Config.AnalyticsConfig)
 
-local ServerScriptService = game:GetService("ServerScriptService")
 local Import = require(script:FindFirstAncestor("Services").Import)
 local DataService = Import("DataService")
-local KartShopService = Import("KartShopService")
 local Analytics = Import("Analytics")
+-- Sibling of the monetization modules rather than a service: a crate drop and a product purchase
+-- hand over the same shape, so they run through the same executor.
+local Grants = require(script.Parent.MonetizationService.Grants)
 
 local InventoryService = {}
 
+-- Per second. Each crate open is a weighted roll plus a profile write, so it is the one remote here
+-- worth being strict about; using a consumable is cheaper and players do spam it.
+local OPEN_RATE = 2
+local USE_RATE = 5
+local GIFT_RATE = 1 -- two profile writes and a notice on someone else's screen
+
 local function reply(player: Player, action: string, ok: boolean, reason: string?, extra: any?)
 	Network:FireClient("InventoryResult", player, action, ok, reason or "", extra)
+end
+
+-- Volts paid when a roll can't actually be granted (duplicate skin, full stack). Returns what was
+-- paid so the reveal can show it.
+local function payRefund(player: Player, amount: number, sku: string): number
+	if amount <= 0 then
+		return 0
+	end
+	DataService:Increment(player, "Coins", amount)
+	Analytics.earnedVolts(player, amount, AnalyticsConfig.Transaction.DuplicateRefund, sku)
+	return amount
 end
 
 function InventoryService:GetCount(player: Player, itemId: string): number
@@ -38,23 +58,38 @@ function InventoryService:GetCount(player: Player, itemId: string): number
 	return if type(inv) == "table" then tonumber(inv[itemId]) or 0 else 0
 end
 
-function InventoryService:AddItem(player: Player, itemId: string, qty: number?)
+-- `source` is an AnalyticsConfig.RewardSource: an item arriving is inflow whether it was bought,
+-- rolled out of a crate, or handed over by an admin, and the ledger can only separate them if the
+-- caller says which.
+-- Returns how many were ACTUALLY added, which is less than `qty` at the stack cap and zero for a
+-- maxStack-1 cosmetic already owned. Callers that paid for the item have to handle the shortfall --
+-- silently clamping is how a crate reward disappears.
+function InventoryService:AddItem(player: Player, itemId: string, qty: number?, source: string?): number
 	local item = ItemConfig.get(itemId)
 	if not item then
-		return
+		return 0
 	end
 	local n = math.floor(qty or 1)
 	if n <= 0 then
-		return
+		return 0
 	end
+	local added = 0
 	DataService:Update(player, "Inventory", function(inv)
 		local copy = table.clone(inv or {})
-		copy[itemId] = math.min(item.maxStack, (copy[itemId] or 0) + n)
+		local before = copy[itemId] or 0
+		local after = math.min(item.maxStack, before + n)
+		added = after - before
+		copy[itemId] = after
 		return copy
 	end)
+	if added <= 0 then
+		return 0
+	end
+	Analytics.reward(player, AnalyticsConfig.RewardKind.Item, itemId, source or AnalyticsConfig.RewardSource.Crate)
 	if CrateConfig.dropsFor(itemId) then
 		Analytics.funnel(player, "Crate", "CrateObtained", { crateId = itemId })
 	end
+	return added
 end
 
 function InventoryService:RemoveItem(player: Player, itemId: string, qty: number?): boolean
@@ -82,14 +117,40 @@ function InventoryService:UseItem(player: Player, itemId: string): boolean
 	end
 	if item.value > 0 then
 		DataService:Increment(player, "Coins", item.value)
-		Analytics.earnedVolts(player, item.value, AnalyticsConfig.Transaction.ItemSold, itemId)
+		Analytics.earnedVolts(player, item.value, AnalyticsConfig.Transaction.ItemUsed, itemId)
 	end
 	return true
 end
 
--- Consume one crate, roll a single weighted drop, grant it. A drop is either an inventory item
--- (itemId) or a kart skin (skin). Returns (ok, reason, extra) where extra describes the reward
--- for the client reveal: { itemId, qty } or { skin }.
+-- Hand one item to another player in this server. The recipient's headroom is checked BEFORE the
+-- sender's copy is taken: taking first and rolling back on a clamped add logs a reward that never
+-- happened, and any rollback that itself fails loses the item outright.
+function InventoryService:GiftItem(sender: Player, target: Player, itemId: string): (boolean, string?)
+	local item = ItemConfig.get(itemId)
+	if not item or not ItemConfig.giftable(itemId) then
+		return false, "not-giftable"
+	end
+	if target == sender then
+		return false, "not-yourself"
+	end
+	if self:GetCount(sender, itemId) < 1 then
+		return false, "none-owned"
+	end
+	if self:GetCount(target, itemId) >= item.maxStack then
+		return false, "recipient-full"
+	end
+	if not self:RemoveItem(sender, itemId, 1) then
+		return false, "none-owned"
+	end
+	self:AddItem(target, itemId, 1, AnalyticsConfig.RewardSource.Gift)
+	return true
+end
+
+-- Consume one crate, roll one weighted drop, hand it over. The drop is a GRANT, so a crate can pay
+-- out anything a shop product can and this needs no per-reward branch.
+--
+-- Returns (ok, reason, extra) where extra is what the client reveal draws: the rewards as
+-- { kind, id, qty } pairs (kind "Volts" / "Items" / a CatalogKinds kind), plus any duplicate refund.
 function InventoryService:OpenCrate(player: Player, crateId: string): (boolean, string?, { [string]: any }?)
 	local drops = CrateConfig.dropsFor(crateId)
 	if not drops or #drops == 0 then
@@ -99,39 +160,56 @@ function InventoryService:OpenCrate(player: Player, crateId: string): (boolean, 
 		return false, "none-owned"
 	end
 	Analytics.funnel(player, "Crate", "OpenPressed", { crateId = crateId })
-	local total = 0
-	for _, d in drops do
-		total += d.weight
+
+	local drop = CrateConfig.roll(drops)
+	if not drop then
+		-- The crate is misconfigured (every weight <= 0). Give the crate back rather than eat it.
+		self:AddItem(player, crateId, 1, AnalyticsConfig.RewardSource.Crate)
+		warn(`[Inventory] {crateId} has no rollable drops`)
+		return false, "not-a-crate"
 	end
-	local roll = math.random() * total
-	local chosen = drops[#drops]
-	for _, d in drops do
-		roll -= d.weight
-		if roll <= 0 then
-			chosen = d
-			break
-		end
+
+	local report = Grants.apply(player, drop, crateId, AnalyticsConfig.Transaction.CratePayout)
+
+	-- Anything the grant couldn't land -- a skin already owned, an item at its stack cap -- is paid
+	-- back, or the roll is simply lost and the reveal celebrates nothing.
+	local refund = 0
+	for _, missed in report.missed do
+		refund += math.floor(Grants.voltsValueOf(missed) * CrateConfig.DuplicateRefund)
 	end
-	if chosen.skin then
-		KartShopService.GrantSkin(player, chosen.skin)
-		Analytics.funnel(player, "Crate", "RewardShown", { crateId = crateId, rarity = "skin" })
-		return true, nil, { skin = chosen.skin }
+	refund = payRefund(player, refund, crateId)
+
+	local rewards = {}
+	if report.volts > 0 then
+		table.insert(rewards, { kind = "Volts", id = "Volts", qty = report.volts })
 	end
-	local qty = math.random(chosen.min or 1, chosen.max or 1)
-	self:AddItem(player, chosen.itemId, qty)
-	Analytics.funnel(player, "Crate", "RewardShown", { crateId = crateId, rarity = chosen.itemId })
-	return true, nil, { itemId = chosen.itemId, qty = qty }
+	for _, entry in report.given do
+		table.insert(rewards, entry)
+	end
+	-- A missed reward is still what the crate rolled, so the card names it and says it was a
+	-- duplicate rather than showing an empty box.
+	for _, entry in report.missed do
+		table.insert(rewards, { kind = entry.kind, id = entry.id, qty = entry.qty, duplicate = true })
+	end
+
+	Analytics.funnel(player, "Crate", "RewardShown", { crateId = crateId, rarity = rewards[1] and rewards[1].id })
+	return true, nil, { crateId = crateId, rewards = rewards, refund = refund }
 end
 
 function InventoryService:Init()
 	Network.getRemoteEvent("CrateOpenRequest")
 	Network.getRemoteEvent("ItemUseRequest")
+	Network.getRemoteEvent("ItemGiftRequest")
 	Network.getRemoteEvent("InventoryResult")
 end
 
 function InventoryService:Start()
+	local openLimit = RateLimit.New(OPEN_RATE)
+	local useLimit = RateLimit.New(USE_RATE)
+	local giftLimit = RateLimit.New(GIFT_RATE)
+
 	Network.OnServerEvent("CrateOpenRequest"):Connect(function(player, crateId)
-		if type(crateId) ~= "string" then
+		if type(crateId) ~= "string" or not openLimit:CheckRate(player) then
 			return
 		end
 		local ok, reasonOrNil, extra = self:OpenCrate(player, crateId)
@@ -143,10 +221,27 @@ function InventoryService:Start()
 	end)
 
 	Network.OnServerEvent("ItemUseRequest"):Connect(function(player, itemId)
-		if type(itemId) ~= "string" then
+		if type(itemId) ~= "string" or not useLimit:CheckRate(player) then
 			return
 		end
 		reply(player, "use", self:UseItem(player, itemId), nil, { itemId = itemId })
+	end)
+
+	Network.OnServerEvent("ItemGiftRequest"):Connect(function(player, itemId, targetUserId)
+		if type(itemId) ~= "string" or type(targetUserId) ~= "number" or not giftLimit:CheckRate(player) then
+			return
+		end
+		local target = Players:GetPlayerByUserId(targetUserId)
+		if not target then
+			return reply(player, "gift", false, "player-left")
+		end
+		local ok, why = self:GiftItem(player, target, itemId)
+		reply(player, "gift", ok, why, { itemId = itemId, to = target.DisplayName })
+		if ok then
+			-- The recipient is told by name: an item appearing in the backpack with no sender reads as
+			-- a bug, and the thank-you is half the reason to gift.
+			reply(target, "gifted", true, nil, { itemId = itemId, from = player.DisplayName })
+		end
 	end)
 end
 

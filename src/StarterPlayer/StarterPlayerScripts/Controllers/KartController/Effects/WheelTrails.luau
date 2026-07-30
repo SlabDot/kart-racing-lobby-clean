@@ -3,8 +3,8 @@
 --@title: WheelTrails
 --[[@description:
 	Per-kart rear-wheel trails, cloned at spawn from Assets.WheelTrails (edit them there in
-	Studio) so the kart templates ship without them. On whenever the kart is grounded and
-	moving. Cosmetic, no replication.
+	Studio) so the kart templates ship without them. A model skin may author its own entry and
+	falls back to its kart's. On whenever the kart is grounded and moving. Cosmetic, no replication.
 ]]
 
 local RunService = game:GetService("RunService")
@@ -20,6 +20,11 @@ export type Handle = { detach: () -> () }
 
 local VELOCITY_THRESHOLD = 5
 local ANCHORS = { "EndTrail1", "EndTrail2" }
+-- Authored anchor heights are inconsistent per kart -- some sit BELOW their own tyre contact patch,
+-- so the ribbon renders inside the road. Ride a fixed height over each kart's measured contact
+-- plane instead of trusting the authored Y. Clearance covers suspension compression, which pulls
+-- the body (and these attachments) down toward the wheels.
+local RIDE_HEIGHT = 0.6
 -- Drift anchors, not TireTrails: the tyre-contact ones sit low enough that suspension travel
 -- sinks the trail into the road. Heavy has no Drifting/Back, so fall back down the chain.
 local ANCHOR_SETS = { { "Drifting", "Back" }, { "Drifting" }, { "TireTrails" } }
@@ -37,17 +42,76 @@ local function anchorFolder(container: Instance): Instance?
 	return nil
 end
 
--- Keyed on the base kartId, never the displayed model name: a cosmetic skin swaps the body but
--- keeps the kart's identity, so Kart5 trails like Kart5 whether or not it's wearing Kart5_HotShot.
-local function assetFor(kartId: string): Attachment?
+-- Lowest point of the kart's wheels, in `container` object space. Hover karts have none; nil then
+-- means "keep the authored height". Projected onto the container's up axis rather than read off
+-- Size.Y so a canted or rotated wheel still measures its true bottom.
+local function contactPlaneY(kartModel: Model, container: BasePart): number?
+	local containerCF = container.CFrame
+	local up = containerCF.UpVector
+	local lowest: number? = nil
+	for _, d in kartModel:GetDescendants() do
+		if not (d:IsA("BasePart") and string.find(d.Name, "Wheel")) then
+			continue
+		end
+		local part = d :: BasePart
+		local cf, size = part.CFrame, part.Size
+		local halfSpan = 0.5
+			* (
+				math.abs(cf.RightVector:Dot(up)) * size.X
+				+ math.abs(cf.UpVector:Dot(up)) * size.Y
+				+ math.abs(cf.LookVector:Dot(up)) * size.Z
+			)
+		local y = containerCF:PointToObjectSpace(part.Position).Y - halfSpan
+		if not lowest or y < lowest then
+			lowest = y
+		end
+	end
+	return lowest
+end
+
+-- The spawned model keeps its template's name, so `modelName` is the equipped skin's id
+-- ("Kart1_HoverKart") or just the kartId when none is on.
+--
+-- A skin RESTYLES its kart's trail rather than replacing it: its entry holds a `TrailColor`
+-- ColorSequence and no Trail children, so the ribbons themselves — textures, widths, lifetimes, how
+-- many layers — still come from the kart. Retexture Kart1's trail in Studio and HoverKart follows
+-- it. Returns (trail source, colour override).
+--
+-- A skin that needs genuinely different ribbons can author Trail children instead; those win
+-- outright and it stops tracking the kart. Neither = the kart's own trail, unchanged.
+local function assetFor(kartId: string, modelName: string?): (Attachment?, ColorSequence?)
 	local assets = ReplicatedStorage:FindFirstChild("Assets")
 	local folder = assets and assets:FindFirstChild("WheelTrails")
 	if not folder then
 		warn("[WheelTrails] Assets.WheelTrails missing; wheel trails off")
-		return nil
+		return nil, nil
 	end
-	local entry = folder:FindFirstChild(kartId) or folder:FindFirstChild("Default")
-	return if entry and entry:IsA("Attachment") then entry else nil
+	local function entry(name: string?): Attachment?
+		local e = name and folder:FindFirstChild(name)
+		return if e and e:IsA("Attachment") then e :: Attachment else nil
+	end
+	local base = entry(kartId) or entry("Default")
+	local skin = if modelName ~= kartId then entry(modelName) else nil
+	if not skin then
+		return base, nil
+	end
+	if skin:FindFirstChildWhichIsA("Trail") then
+		return skin, nil
+	end
+	local tint = skin:GetAttribute("TrailColor")
+	return base, if typeof(tint) == "ColorSequence" then tint :: ColorSequence else nil
+end
+
+-- Everything `attach` needs in place. Callers that attach to a streamed-in world prop rather than a
+-- freshly spawned kart poll this first: streaming hands over the model before its VFX parts, and
+-- attach can only return the silent noop for a kart that is still missing them.
+function WheelTrails.ready(kartModel: Model): boolean
+	local container = kartModel:FindFirstChild("VFXContainer") :: BasePart?
+	if not (container and anchorFolder(container)) then
+		return false
+	end
+	local assets = ReplicatedStorage:FindFirstChild("Assets")
+	return assets ~= nil and assets:FindFirstChild("WheelTrails") ~= nil
 end
 
 function WheelTrails.attach(kartModel: Model, state: Types.KartState, kartId: string): Handle
@@ -59,12 +123,16 @@ function WheelTrails.attach(kartModel: Model, state: Types.KartState, kartId: st
 		return noop
 	end
 
-	local asset = assetFor(kartId)
+	local asset, tint = assetFor(kartId, kartModel.Name)
 	if not asset then
 		return noop
 	end
 	local authoredSpan = asset:FindFirstChildWhichIsA("Attachment")
 	local span = if authoredSpan then authoredSpan.CFrame.Position.Magnitude else 0
+	local rideY = contactPlaneY(kartModel, container)
+	if rideY then
+		rideY += RIDE_HEIGHT
+	end
 
 	local created: { Attachment } = {}
 	local trails: { Trail } = {}
@@ -79,9 +147,15 @@ function WheelTrails.attach(kartModel: Model, state: Types.KartState, kartId: st
 		-- Parented straight to VFXContainer, NOT into the anchor's folder: KartFX gathers every
 		-- emitter under those and would drive these against this module's gating. Wheel-parented
 		-- attachments are unusable -- Motor6D spins the wheels, whirling a two-point trail.
+		local base = anchor.CFrame
+		if rideY then
+			local p = base.Position
+			base = base - p + Vector3.new(p.X, rideY, p.Z)
+		end
+
 		local a0 = Instance.new("Attachment")
 		a0.Name = "WheelTrail"
-		a0.CFrame = anchor.CFrame
+		a0.CFrame = base
 		a0.Parent = container
 
 		-- Anchor's span direction (already correct for this kart) at the authored length, so each
@@ -90,12 +164,15 @@ function WheelTrails.attach(kartModel: Model, state: Types.KartState, kartId: st
 		local offset = if dir.Magnitude > 1e-3 and span > 0 then dir.Unit * span else dir
 		local a1 = Instance.new("Attachment")
 		a1.Name = "WheelTrailEnd"
-		a1.CFrame = anchor.CFrame * CFrame.new(offset)
+		a1.CFrame = base * CFrame.new(offset)
 		a1.Parent = container
 
 		for _, c in asset:GetChildren() do
 			if c:IsA("Trail") then
 				local t = c:Clone()
+				if tint then
+					t.Color = tint
+				end
 				t.Attachment0 = a0
 				t.Attachment1 = a1
 				t.Enabled = false

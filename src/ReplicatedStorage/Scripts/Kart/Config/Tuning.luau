@@ -13,6 +13,7 @@
 export type World = {
 	Gravity: number,
 	JumpGravityScale: number,
+	FallGravityScale: number,
 	MinRampAngle: number,
 	RampRollbackMinAngle: number,
 	RampRollbackMultiplier: number,
@@ -85,6 +86,13 @@ local World: World = {
 	-- Only a launch sets jumpArc; a downhill-crest float keeps full Gravity so it snaps back and
 	-- hugs the descent. Live-tunable via Kart_JumpGravityScale. Arc height ~ 1/this.
 	JumpGravityScale = 1.0,
+	-- Asymmetric gravity: extra weight on the DESCENT half of any non-ability arc. A symmetric arc
+	-- is geometrically too shallow at race pace -- 175 studs/s^2 against ~180 studs/s of horizontal
+	-- needs ~0.6s (over 100 studs of track) just to reach a 30deg path, so the kart sails past a
+	-- whole downhill in a near-straight line instead of curving onto it. Weighting only the fall
+	-- bends it back down without trimming the launch or the apex. 1 = symmetric (pure ballistics).
+	-- Live-tunable via Kart_FallGravityScale; ability arcs (gravityScale set) are exempt.
+	FallGravityScale = 1.7,
 	-- Slope threshold for the air-branch ramp launch (upward verticalVel when leaving a
 	-- sloped surface) AND for counting a surface as a ramp. Low so ANY real incline
 	-- launches (tag-independent); the launch pop still scales with tan(slope)*speed, so

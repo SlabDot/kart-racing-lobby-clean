@@ -20,12 +20,17 @@ local ItemConfig = require(Config.ItemConfig)
 local ItemShopConfig = require(Config.ItemShopConfig)
 local AnalyticsConfig = require(Config.AnalyticsConfig)
 
+local RateLimit = require(Shared.RateLimit)
 local Import = require(script:FindFirstAncestor("Services").Import)
 local DataService = Import("DataService")
 local Analytics = Import("Analytics")
 local InventoryService = require(script.Parent.InventoryService)
 
 local ShopService = {}
+
+-- Buys/sells per second. A human taps a tile a couple of times a second; anything past this is a
+-- loop, and every one of these writes to the profile.
+local BUY_RATE = 3
 
 local function reply(player: Player, action: string, ok: boolean, itemId: string, reason: string?)
 	Network:FireClient("ShopResult", player, action, ok, itemId, reason or "")
@@ -50,7 +55,7 @@ local function buy(player: Player, itemId: string)
 	})
 	DataService:Increment(player, "Coins", -cost)
 	Analytics.spentVolts(player, cost, AnalyticsConfig.Transaction.ShopPurchase, itemId)
-	InventoryService:AddItem(player, itemId, 1)
+	InventoryService:AddItem(player, itemId, 1, AnalyticsConfig.RewardSource.Purchase)
 	Analytics.funnel(player, "Purchase", "PaymentFinished")
 	Analytics.funnel(player, "Purchase", "ItemGranted")
 	reply(player, "buy", true, itemId)
@@ -80,13 +85,16 @@ function ShopService:Init()
 end
 
 function ShopService:Start()
+	local buyLimit = RateLimit.New(BUY_RATE)
+	local sellLimit = RateLimit.New(BUY_RATE)
+
 	Network.OnServerEvent("ShopBuyRequest"):Connect(function(player, itemId)
-		if type(itemId) == "string" then
+		if type(itemId) == "string" and buyLimit:CheckRate(player) then
 			buy(player, itemId)
 		end
 	end)
 	Network.OnServerEvent("ShopSellRequest"):Connect(function(player, itemId)
-		if type(itemId) == "string" then
+		if type(itemId) == "string" and sellLimit:CheckRate(player) then
 			sell(player, itemId)
 		end
 	end)

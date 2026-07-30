@@ -61,6 +61,14 @@ end
 -- simmed Input struct, so it polls here rather than living on snapshot().
 InputGather.touch.lookBehind = false
 function InputGather.isLookBehindHeld(): boolean
+	-- Not while a panel is up. This is POLLED off the raw input state, so a mouse button bound to it
+	-- fires on every click — including clicks meant for the menu you have open, which turned the camera
+	-- round every time you pressed a button in Settings. Lazy require (cached) to avoid a hard
+	-- dependency from kart input onto the menu layer.
+	local ok, menus = pcall(Import, "MenuManager")
+	if ok and menus and menus.groupOpen("panel") then
+		return false
+	end
 	return Keybinds.isDown("lookBehind")
 		or (InputGather.touch.active and InputGather.touch.lookBehind == true)
 end
@@ -73,7 +81,7 @@ function InputGather.startListening()
 		if DebugFlags.read("INPUT_LOG")
 			and (kc == Enum.KeyCode.P
 				or kc == Enum.KeyCode.F7
-				or kc == Enum.KeyCode.X
+				or kc == Enum.KeyCode.J
 				or kc == Enum.KeyCode.F2)
 		then
 			print(string.format("[KartDebug] InputBegan kc=%s gpe=%s",
@@ -115,12 +123,13 @@ function InputGather.startListening()
 					Duration = 2,
 				})
 			end)
-		elseif kc == Enum.KeyCode.X then
-			-- Toggle the kart debug viz (3D arrows + contact spheres) via Kart_Viz.
+		elseif kc == Enum.KeyCode.J then
+			-- Toggle the kart debug viz (3D arrows + contact spheres) via Kart_Viz. On J, not X:
+			-- X closes the top open menu now, so it would shut the Stats panel this just opened.
 			local now = workspace:GetAttribute("Kart_Viz") == true
 			local nextOn = not now
 			workspace:SetAttribute("Kart_Viz", nextOn)
-			-- Also open/close the Stats panel so X is a single debug-on key. Lazy
+			-- Also open/close the Stats panel so J is a single debug-on key. Lazy
 			-- require (cached) so InputGather doesn't hard-depend on MenuManager.
 			pcall(function()
 				local MenuManager = Import("MenuManager")
@@ -133,7 +142,7 @@ function InputGather.startListening()
 			pcall(function()
 				StarterGui:SetCore("SendNotification", {
 					Title = "Kart debug viz",
-					Text = if nextOn then "ON (X to toggle)" else "OFF",
+					Text = if nextOn then "ON (J to toggle)" else "OFF",
 					Duration = 2,
 				})
 			end)

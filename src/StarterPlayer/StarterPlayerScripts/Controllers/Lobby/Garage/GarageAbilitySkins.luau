@@ -39,6 +39,21 @@ function GarageAbilitySkins.shownSkinOf(abilityId: string?, useSelection: boolea
 	return id
 end
 
+-- Whether the gear the podium is about to WEAR is unowned — the ability itself, or the skin shown on
+-- it. Matches what a locked kart does: the showpiece renders as a flat silhouette so the shape reads
+-- but the detail stays behind the purchase. `shownSkinOf` returns nil for "Default", the ability's own
+-- look, which is owned by anyone who owns the ability.
+function GarageAbilitySkins.lockedLookFor(abilityId: string?, useSelection: boolean?): boolean
+	if not abilityId then
+		return false
+	end
+	if Data.ownedAbilitySet()[abilityId] ~= true then
+		return true
+	end
+	local skinId = GarageAbilitySkins.shownSkinOf(abilityId, useSelection)
+	return skinId ~= nil and not Data.ownsAbilitySkin(skinId)
+end
+
 -- Name + art for the ABILITIES browser (info panel and tiles): an equipped skin renames and re-arts
 -- the ability, so the roster shows what you actually race with rather than the stock look.
 function GarageAbilitySkins.displayFor(abilityId: string, useSelection: boolean?): { name: string, image: string?, emoji: string }

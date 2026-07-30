@@ -14,6 +14,7 @@ cfg.Id = "Kart4"
 cfg.Name = "Formula Car"
 cfg.Description = "Open wheels, closed mind. Only knows how to go fast."
 cfg.Icon = "🏎️"
+cfg.Image = "rbxassetid://113333390587468"
 cfg.Rarity = "Legendary"
 
 -- Voice: big V8 truck. Falls back to the shared engine until authored.

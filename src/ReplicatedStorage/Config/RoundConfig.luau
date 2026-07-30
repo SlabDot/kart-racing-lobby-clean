@@ -30,6 +30,10 @@ return {
 	SelectionTime = 15,
 	LoadingTime = 1,
 	CountdownTime = 3,
+	-- Start-line grace after GO: kart-vs-kart contact still SEPARATES (nobody drives through
+	-- anyone) but takes no rebound impulse, stun, or thud — a packed grid all reaching the first
+	-- corner together would otherwise detonate into the walls. 0 disables the grace.
+	StartNoBumpTime = 7,
 	-- Hard cap, not the expected length — races normally end at the lap goal.
 	-- Must comfortably exceed LapGoal * worst real lap time (Ocean: 3 laps at
 	-- 25s+ MinLapTime alone is 75s+), or finishing becomes impossible.

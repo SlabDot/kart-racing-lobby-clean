@@ -12,6 +12,7 @@ local TweenService = game:GetService("TweenService")
 local Debris = game:GetService("Debris")
 
 local MatchScene = require(script.Parent.Parent.Parent:WaitForChild("MatchScene"))
+local ActionFeed = require(script.Parent.Parent.Parent:WaitForChild("ActionFeed"))
 local Karts = require(script.Parent:WaitForChild("Karts"))
 local Effects = require(script.Parent:WaitForChild("Effects"))
 local VfxKit = require(script.Parent:WaitForChild("VfxKit"))
@@ -71,6 +72,9 @@ local function applyEffect(victim: any, entry: any, c: any)
 	end
 	local ok, err = pcall(fn, victim.kart, victim.body, entry, c)
 	if not ok then warn(string.format("[Runtime] effect %q errored: %s", tostring(entry.kind), tostring(err))) end
+	-- Every landing funnels through here — server-stamped effects, trap trips and projectile
+	-- detonations alike — so the feed sees a hit once, wherever it was resolved.
+	ActionFeed.report(c.ownerId, victim.ownerId, c.abilityId)
 end
 
 -- victim resolution (force-cast-aware)
@@ -175,7 +179,7 @@ Runtime.registerPrim("trap", "client", function(ctx)
 			local vbody = Karts.getBody(victimKart)
 			if not vbody then return end
 			local victim = { kart = victimKart, body = vbody, pos = Karts.getPos(victimKart) or vbody.Position, ownerId = victimKart:GetAttribute("OwnerUserId") }
-			local c2 = { ownerId = ctx.ownerId, origin = marker.Position, casterBody = casterBody }
+			local c2 = { ownerId = ctx.ownerId, abilityId = ctx.abilityId, origin = marker.Position, casterBody = casterBody }
 			for _, e in (step.onHit or {}) do applyEffect(victim, e, c2) end
 		end,
 	})
@@ -274,7 +278,7 @@ Runtime.registerPrim("projectile", "client", function(ctx)
 				local vbody = Karts.getBody(victimKart)
 				if not vbody then return end
 				local victim = { kart = victimKart, body = vbody, pos = Karts.getPos(victimKart) or vbody.Position, ownerId = victimKart:GetAttribute("OwnerUserId") }
-				local c2 = { ownerId = ctx.ownerId, origin = pos, casterBody = casterBody }
+				local c2 = { ownerId = ctx.ownerId, abilityId = ctx.abilityId, origin = pos, casterBody = casterBody }
 				for _, e in (step.onHit or {}) do applyEffect(victim, e, c2) end
 			end)
 		end

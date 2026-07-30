@@ -2,8 +2,8 @@
 --[[@description: Drives the authored StarterGui.LobbyUI.BackpackPanel: a grid of item slots filled
 	from the replicated Inventory — filled slots show the item icon + ×count and act on click (open
 	crate / use consumable / sell), the rest render as empty. The header search box filters by item
-	name. Registered with MenuManager as "Backpack" in the "panel" group (hotbar button, Escape, or a
-	sibling panel opening all drive it). Reads via DataController and talks to ShopService/
+	name. Registered with MenuManager as "Backpack" in the "panel" group (hotbar button, the X close
+	key, or a sibling panel opening all drive it). Reads via DataController and talks to ShopService/
 	InventoryService over the existing remotes. Layout lives in Studio; this fills + wires it. ]]
 
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
@@ -207,10 +207,11 @@ function BackpackController:Init()
 	template:Destroy()
 	HudScale.attach(holder :: Frame)
 
-	-- "panel" group: opening any other panel closes this one (and Escape closes it).
+	-- "panel" group: opening any other panel closes this one (and X closes it).
 	MenuManager.register("Backpack", {
 		group = "panel",
 		modal = true,
+		freeze = false, -- a lobby overlay: keep walking while you read it
 		setOpen = function(on)
 			if on then
 				BackpackController.Open()

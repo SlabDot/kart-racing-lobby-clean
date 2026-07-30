@@ -28,11 +28,14 @@ local Import = require(script:FindFirstAncestor("Services").Import)
 local MapService = Import("MapService")
 local GridCamera = Import("GridCamera")
 local KartProgress = Import("KartProgress")
+local KartWager = Import("KartWager")
+local QuestService = Import("QuestService")
 local KartService = require(Services.KartService.Main)
 local DataService = Import("DataService")
 local LobbySpawnService = Import("LobbySpawnService")
 local MatchLayer = require(Shared.MatchLayer)
 local MatchScene = require(Shared.MatchScene)
+local AbilitySweep = require(Shared.Abilities.Util.AbilitySweep)
 local LapTracker = Import("LapTracker")
 local BotDriver = Import("BotDriver")
 local RoadPath = Import("RoadPath")
@@ -98,10 +101,18 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 		return if isFFA then "FFA" else "T" .. tostring(teamOf[userId] or 0)
 	end
 
+	-- Can this match stake a personal kart? Same shape test RoundService uses (KartWager.duelShape).
+	local biggestTeam = 0
+	for _, team in teams do
+		biggestTeam = math.max(biggestTeam, #team)
+	end
+	local isDuel = KartWager.duelShape(#players, #teams, biggestTeam, fillBots)
+
 	-- Each racer's start-pad floor, for the on-death respawn (so a fall/death isn't a DNF).
 	local spawnFloors: { [number]: CFrame } = {}
 	local spawnTeamTag: { [number]: string } = {}
 	local lastSpawnKart: { [number]: string } = {} -- last kartId spawned per player, so a mid-Selection swap re-spawns
+	local lastSpawnModelSkin: { [number]: string } = {} -- the model skin they raced in; the 1v1 stake
 	local gridSpawned = false
 
 	local function members(): { Player }
@@ -163,11 +174,21 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 		end
 	end
 
+	-- MatchId stays set through PostRace (it's what the scene + HUDs key off), and tryActivate treats
+	-- "in a match" as castable — so without this flag a cast during the podium would re-spawn the
+	-- ability VFX the win-screen sweep just cleared.
+	local function lockAbilities(locked: boolean)
+		for _, p in players do
+			p:SetAttribute("AbilitiesLocked", if locked then true else nil)
+		end
+	end
+
 	local function setLayer(active: boolean)
 		for _, p in players do
 			p:SetAttribute(MatchLayer.VIEW_ATTR, if active then id else "")
 			p:SetAttribute(MatchLayer.KART_ATTR, if active then id else "") -- read by kart spawn
 		end
+		lockAbilities(false)
 	end
 
 	-- Spectators leave with the match they were watching. Without this their ViewMatchId outlives the
@@ -263,6 +284,9 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 			KartService:SetLockedForRound(model, true)
 		end
 		lastSpawnKart[p.UserId] = kartId
+		-- Captured at the grid, not read back at payout: the stake is the kart they actually RACED,
+		-- so a post-race unequip can't dodge losing it.
+		lastSpawnModelSkin[p.UserId] = KartWager.racedSkin(DataService, p, kartId)
 		return model
 	end
 
@@ -419,6 +443,18 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 		end
 	end
 
+	-- 1v1 stake: if the beaten player was racing a personal kart of their own, the winner takes a
+	-- copy. Runs after the payout loop so `entry.won` is already resolved.
+	local function settleDuel(results: { any })
+		if not isDuel then
+			return
+		end
+		for _, entry in results do
+			entry.racedModelSkin = lastSpawnModelSkin[entry.userId]
+		end
+		KartWager.settleFromResults(results)
+	end
+
 	local function payout(results: { any })
 		local winnerTeam = results[1] and teamOf[results[1].userId]
 		for _, entry in results do
@@ -427,6 +463,7 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 				continue
 			end
 			DataService:Increment(p, "Races", 1)
+			DataService:Increment(p, "Laps", entry.lap or 0)
 			local won = winnerTeam ~= nil and teamOf[entry.userId] == winnerTeam
 			entry.won = won
 			-- Surfaced to the client win screen (WinStatsController): the team to group by and the
@@ -439,13 +476,23 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 			else
 				DataService:Set(p, "WinStreak", 0)
 			end
-			local coins = if won then (Rewards.WinnerCoins or 100) else (Rewards.LoserCoins or 25)
-			if entry.finished then
-				coins += Rewards.FinishBonus or 0
-			end
+			-- Read off the profile, not MonetizationService:HasGamepass -- that falls back to a
+			-- UserOwnsGamePassAsync web call, and this runs per player inside the payout loop.
+			local vip = DataService:Get(p, { "OwnedGamepasses", "VIP", "owned" }) == true
+			local mult = if vip then (Rewards.VipPayoutMultiplier or 1) else 1
+			local tier = if vip then "vip" else "std"
+			local base = math.floor((if won then (Rewards.WinnerCoins or 100) else (Rewards.LoserCoins or 25)) * mult)
+			local bonus = math.floor((if entry.finished then (Rewards.FinishBonus or 0) else 0) * mult)
+			local coins = base + bonus
 			entry.coins = coins
 			DataService:Increment(p, "Coins", coins)
-			Analytics.earnedVolts(p, coins, AnalyticsConfig.Transaction.RacePayout, self.mapName)
+			-- Two events, one increment: the dashboard can separate placement pay from the
+			-- finish bonus. Map rides as a custom field, not the sku -- RoundService's copy of
+			-- this payout has to log the same sku or the source splits across two buckets.
+			Analytics.earnedVolts(p, base, AnalyticsConfig.Transaction.RacePayout, nil, { self.mapName, tier })
+			if bonus > 0 then
+				Analytics.earnedVolts(p, bonus, AnalyticsConfig.Transaction.FinishBonus, nil, { self.mapName, tier })
+			end
 
 			Analytics.funnel(p, "Match", "RaceFinish", { mapName = self.mapName })
 			if entry.finished then
@@ -469,8 +516,22 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 				if gained > 0 then
 					DataService:Set(p, "Level", nl)
 					entry.newLevel = nl
+					Analytics.levelUp(p, AnalyticsConfig.LevelScope.Account, nl)
+					-- Parity with RoundService: an in-lobby arena race used to level you up and pay
+					-- nothing for it, so the same level was worth 100 Volts or 0 depending on which
+					-- server you happened to race on.
+					local levelVolts = (Rewards.LevelUpVolts or 0) * gained
+					if levelVolts > 0 then
+						entry.levelVolts = levelVolts
+						DataService:Increment(p, "Coins", levelVolts)
+						Analytics.earnedVolts(p, levelVolts, AnalyticsConfig.Transaction.LevelUp)
+					end
 				end
 			end
+
+			-- Same result row RoundService feeds the dailies with. Without this, a daily is only
+			-- completable on a reserved match server -- in-lobby arena races counted for nothing.
+			QuestService.AddRaceResult(p, entry)
 
 			local kartId = DataService:Get(p, "EquippedKart")
 			if type(kartId) == "string" and kartId ~= "" then
@@ -515,6 +576,7 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 			KartService:SetRoadNodesForLayer(id, nil) -- drop this layer's scoped RoadNodes
 			task.wait(0.15) -- let the kart unmount settle, else the pivot below gets stomped
 			pcall(returnToLobby)
+			task.wait(0.2) -- returnToLobby pivots off a deferred thread; don't delete the arena under them
 			MatchScene.destroyScene(id) -- karts despawned + players cleared → drop the empty scene
 			if mapHandle then
 				pcall(mapHandle.destroy) -- free this match's arena instance + its slot (below)
@@ -670,10 +732,12 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 			end
 			racing = false
 			BotDriver.stopCasting(id) -- race over: bots stop firing abilities (they still pose for the podium)
+			lockAbilities(true) -- no cast may land between here and the podium
 			lap.stop()
 
 			local results = lap.results()
 			payout(results)
+			settleDuel(results)
 			-- Bots aren't lap-tracked, so they never make the results — but the win screen should still
 			-- show the field. Append each racer bot after the human finishers (own unique team so an FFA
 			-- board stays FFA), with its kart for the viewport. No real time/laps to report.
@@ -696,13 +760,14 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 			-- Win screen cleanup: wipe EVERY kart's lingering ability effects / rigs / scale (not just the
 			-- podium winners) and sweep decoy clones, so nothing dirty carries into the victory shot. The
 			-- clients drop their local world VFX + props off the same WinnerShowcase signal.
+			AbilitySweep.purge(id)
 			ShowcasePrep.resetAllKarts(MatchScene.kartsFolder(id))
 			ShowcasePrep.sweepClones()
 
 			-- Victory podium cinematic: the winning karts (FFA → top 3; team → the winning team) snap
 			-- onto the map's authored Showcase.Spot markers; the client holds a fixed camera (Showcase.Camera)
-			-- with an authored WinStats panel over each kart + a winner banner, THEN the scoreboard card. No markers
-			-- (or nobody scored) skips straight to the card.
+			-- and the authored WinPanel draws its banner over them, THEN its stat cards. No markers
+			-- (or nobody scored) skips straight to the cards.
 			local showcase = PodiumShowcase.build(results, MatchScene.kartsFolder(id), mapHandle.gameLogic(), RoundConfig.ShowcaseTime)
 			local cinematicElapsed = 0
 			if showcase and RoundConfig.ShowcaseTime > 0 then

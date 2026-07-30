@@ -28,6 +28,7 @@ local Services = ServerScriptService.Services
 local Network = require(Shared.Network)
 local Enums = require(Shared.Enums)
 local MatchScene = require(Shared.MatchScene)
+local AbilitySweep = require(Shared.Abilities.Util.AbilitySweep)
 local MapConfig = require(Config.MapConfig)
 local RoundConfig = require(Config.RoundConfig)
 local Rewards = require(Config.Rewards)
@@ -43,6 +44,7 @@ local ShowcasePrep = Import("ShowcasePrep")
 local LapService = Import("LapService")
 local MatchService = Import("MatchService")
 local KartProgress = Import("KartProgress")
+local KartWager = Import("KartWager")
 local KartService = require(Services.KartService.Main)
 local DataService = Import("DataService")
 local AdminVehicleSwap = Import("AdminVehicleSwap")
@@ -73,6 +75,9 @@ local currentTeamOf: { [Player]: number } = {}
 local currentTeams: { [number]: { Player } } = {}
 local currentTeamSize: number = 0
 local participantSpawnFloor: { [Player]: CFrame } = {}
+-- The model skin each player actually RACED, captured at spawn so a post-race unequip can't dodge
+-- losing it. Only read when the round turns out to be a 1v1 (see settleDuel).
+local participantSpawnModelSkin: { [Player]: string } = {}
 
 local function teamTag(teamId: number): string
 	return "T" .. teamId
@@ -276,6 +281,7 @@ local function spawnKartsAtMap(players: { Player }): { Player }
 	currentTeams = teams
 	currentTeamSize = MatchService:GetTeamSize()
 	table.clear(participantSpawnFloor)
+	table.clear(participantSpawnModelSkin)
 
 	-- Team order so teammates get neighbouring pads.
 	local ordered: { Player } = {}
@@ -321,6 +327,7 @@ local function spawnKartsAtMap(players: { Player }): { Player }
 		local floorCFrame = spawnCFrameFor(part)
 		participantSpawnFloor[player] = floorCFrame
 		local choice = DataService:Get(player, "EquippedKart") or FALLBACK_KART
+		participantSpawnModelSkin[player] = KartWager.racedSkin(DataService, player, choice)
 		local model = KartService:SpawnFor(player, choice, floorCFrame)
 		if model then
 			model:SetAttribute("TeamId", teamAttrFor(player))
@@ -380,11 +387,29 @@ local function computeTeamScores(results: { any }): ({ [number]: { score: number
 	return scores, bestId
 end
 
+-- 1v1 stake: a two-player round with one racer per side is a duel, so the loser's personal kart (if
+-- they were driving one of their own) goes to the winner. Runs after scoreAndAward, which is what
+-- sets entry.won. Any other roster shape stakes nothing.
+local function settleDuel(results: { any })
+	local teamCount = 0
+	for _ in currentTeams do
+		teamCount += 1
+	end
+	if not KartWager.duelShape(#results, teamCount, currentTeamSize, 0) then
+		return
+	end
+	for _, entry in results do
+		local player = Players:GetPlayerByUserId(entry.userId)
+		entry.racedModelSkin = player and participantSpawnModelSkin[player]
+	end
+	KartWager.settleFromResults(results)
+end
+
 -- Tag each result with its team, pay out coins (winning team WinnerCoins, others
 -- who raced enough LoserCoins, plus FinishBonus for hitting the lap goal), and
 -- persist Wins/Races. Stamps entry.coins so the client win screen can show the
 -- payout. Returns the winning team id. Mutates `results`.
-local function scoreAndAward(results: { any }): number?
+local function scoreAndAward(results: { any }, mapName: string?): number?
 	local scores, winningTeamId = computeTeamScores(results)
 
 	for _, entry in results do
@@ -396,6 +421,7 @@ local function scoreAndAward(results: { any }): number?
 
 		if not player then continue end
 		DataService:Increment(player, "Races", 1)
+		DataService:Increment(player, "Laps", entry.lap or 0)
 		Analytics.funnel(player, "Match", "RaceFinish")
 		if entry.finished then
 			Analytics.onboarding(player, "FirstRaceFinish")
@@ -447,6 +473,7 @@ local function scoreAndAward(results: { any }): number?
 			if gained > 0 then
 				DataService:Set(player, "Level", newLevel)
 				entry.newLevel = newLevel
+				Analytics.levelUp(player, AnalyticsConfig.LevelScope.Account, newLevel)
 				-- Level-up Volts drop, per level gained (separate from the race payout
 				-- below so it pays even on a 0-lap MinLapsForPayout miss).
 				local levelVolts = (Rewards.LevelUpVolts or 0) * gained
@@ -462,13 +489,21 @@ local function scoreAndAward(results: { any }): number?
 			entry.coins = 0
 			continue
 		end
-		local amount = if entry.won then Rewards.WinnerCoins else Rewards.LoserCoins
-		if entry.finished then
-			amount += Rewards.FinishBonus or 0
+		-- Off the profile rather than MonetizationService:HasGamepass, which can fall back to a web
+		-- call; this runs per player at the end of every race.
+		local vip = DataService:Get(player, { "OwnedGamepasses", "VIP", "owned" }) == true
+		local mult = if vip then (Rewards.VipPayoutMultiplier or 1) else 1
+		local tier = if vip then "vip" else "std"
+		local base = math.floor((if entry.won then Rewards.WinnerCoins else Rewards.LoserCoins) * mult)
+		local bonus = math.floor((if entry.finished then (Rewards.FinishBonus or 0) else 0) * mult)
+		entry.coins = base + bonus
+		DataService:Increment(player, "Coins", entry.coins)
+		-- Must match Match.payout's economy events exactly (same transactions, same sku, map as a
+		-- custom field) -- the two places feed one dashboard.
+		Analytics.earnedVolts(player, base, AnalyticsConfig.Transaction.RacePayout, nil, { mapName, tier })
+		if bonus > 0 then
+			Analytics.earnedVolts(player, bonus, AnalyticsConfig.Transaction.FinishBonus, nil, { mapName, tier })
 		end
-		entry.coins = amount
-		DataService:Increment(player, "Coins", amount)
-		Analytics.earnedVolts(player, amount, AnalyticsConfig.Transaction.RacePayout)
 	end
 
 	return winningTeamId
@@ -825,7 +860,8 @@ local function runRound()
 	Network:FireAllClients("Countdown", 0)
 
 	local results = runRacingPhase(participants, winner)
-	local winningTeamId = scoreAndAward(results)
+	local winningTeamId = scoreAndAward(results, winner)
+	settleDuel(results)
 	-- Daily quest progress rides the same result rows (races/laps/wins).
 	for _, entry in results do
 		local p = Players:GetPlayerByUserId(entry.userId)
@@ -835,6 +871,10 @@ local function runRound()
 	end
 
 	broadcastPhase(Enums.Phase.PostRace, RoundConfig.PostRaceTime, { mapName = winner })
+
+	-- Legacy rounds run in the never-destroyed Lobby scene, so nothing else ever wipes their ability
+	-- leftovers: end every live effect and clear that scene's VFX/SFX/Props before the podium.
+	AbilitySweep.purge(nil)
 
 	-- CS:GO-style victory cinematic: clients release local kart control, the
 	-- winning karts snap into a hero line, the camera orbits them while the winner

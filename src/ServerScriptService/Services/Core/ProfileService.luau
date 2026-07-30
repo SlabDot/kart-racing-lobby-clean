@@ -81,6 +81,7 @@ local function build(target: Player): any?
 		wins = wins,
 		races = races,
 		winRate = if races > 0 then math.floor(wins / races * 100 + 0.5) else 0,
+		equippedKart = equippedKart,
 		topKart = topKey(data.KartPlays) or equippedKart,
 		topAbilities = topKeys(data.AbilityPlays, 3, equippedAbilities),
 	}

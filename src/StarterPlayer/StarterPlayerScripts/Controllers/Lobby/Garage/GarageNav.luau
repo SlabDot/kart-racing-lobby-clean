@@ -47,7 +47,54 @@ function GarageNav.show(i: number, rise: boolean?)
 	GarageRefresh.refresh()
 end
 
+-- Selecting a tile only PREVIEWS now (equipping is the CTA's job), so the podium can be wearing a skin
+-- that was never equipped. Leaving the strip has to put the kart back into what it actually wears, or
+-- the preview follows you into the ability tab and out to the lobby as if you owned it.
+local function resyncSkinPreview()
+	local desc = S.currentKart()
+	if not desc then
+		return
+	end
+	local paint = Data.equippedSkinOf(desc.Id)
+	local model = Data.equippedModelSkinOf(desc.Id)
+	if S.selectedSkin == paint and S.selectedModelSkin == model then
+		return
+	end
+	S.selectedSkin, S.selectedModelSkin = paint, model
+	GarageFocus.replaceModelSkin(model) -- model first: the paint recolours whatever model is on
+	GarageFocus.replaceSkin(paint)
+	GarageShowroom.applyFocusVisibility()
+end
+
+-- An ability demos ON a kart, and a locked one is a black silhouette you do not own — so the ABILITIES
+-- tab drops focus onto the kart you actually drive rather than previewing effects on a kart that is
+-- still for sale. No-op when the focused kart is already owned, so browsing karts you own is untouched.
+local function focusOwnedKartForPreview()
+	local desc = S.currentKart()
+	if desc and Data.ownedKartSet()[desc.Id] == true then
+		return
+	end
+	local equipped = Data.equippedKart()
+	local owned = Data.ownedKartSet()
+	local target: number? = nil
+	for i, entry in S.roster do
+		if entry.Id == equipped then
+			target = i
+			break
+		elseif target == nil and owned[entry.Id] == true then
+			target = i -- first owned kart, in case the equipped one is not in the roster
+		end
+	end
+	if target and target ~= S.index then
+		GarageNav.show(target)
+	end
+end
+
 function GarageNav.setMode(m: string)
+	resyncSkinPreview()
+	if m == "abilities" then
+		focusOwnedKartForPreview()
+	end
 	S.mode = m
 	S.subMode = "karts" -- a tab switch always lands on STATS; the PAINT/SKINS sub-modes are opt-in per open
 	-- A tab switch cancels any in-progress preview, clean-view and worn gear included; refresh() at the
@@ -58,9 +105,9 @@ function GarageNav.setMode(m: string)
 	for _, part in S.kartParts do
 		part.Visible = not abilities
 	end
-	for _, bit in S.card.bits do
-		bit.Visible = not abilities -- level badge / xp bar / reward line / Overview + Statistics buttons
-	end
+	-- card.bits (the level card) is NOT set here: refresh() owns it, because the answer depends on the
+	-- sub-mode too and a tab switch is only half of that. Two writers is how it ended up showing over
+	-- the paint strip.
 	if abilities then
 		if S.card.overviewPopup then
 			S.card.overviewPopup.Visible = false
@@ -77,12 +124,81 @@ function GarageNav.setMode(m: string)
 end
 
 -- CHOOSER (bottom rail) — rebuilt for the active tab: kart tiles vs ability tiles, sharing kartTiles.
+-- Which LIST the rail is showing. Ability skins are per-ability, so two abilities' skin strips are
+-- different lists and must not inherit each other's offset.
+local function railKey(): string
+	if S.mode == "abilities" and S.subMode == "abilitySkins" then
+		return "abilitySkins:" .. tostring(S.currentAbility())
+	end
+	return S.mode .. ":" .. S.subMode
+end
+
+-- Record the offset AS IT CHANGES rather than reading it back at rebuild time. Reading it at rebuild
+-- was unreliable in both directions: rebuilds cascade (a stage change rebuilds, then the refresh it
+-- triggers rebuilds again), and by the second one the engine has already clamped the position to 0
+-- against the emptied canvas -- so the "remember" step overwrote the real offset with nothing.
+local scrollWatch: RBXScriptConnection? = nil
+
+local function watchRailScroll()
+	if scrollWatch or not S.kartScroll then
+		return
+	end
+	local scroll = S.kartScroll
+	scrollWatch = scroll:GetPropertyChangedSignal("CanvasPosition"):Connect(function()
+		local x = scroll.CanvasPosition.X
+		-- Zero is exactly what a rebuild clamps to, so it is never recorded; restoring 0 is the default
+		-- anyway, which makes "scrolled back to the far left" the one state not worth remembering.
+		-- Nor is anything the restore itself writes: its early frames are clamped against a canvas that
+		-- is still growing, and recording those would grind the saved offset down toward the left edge
+		-- a little more on every visit.
+		if x > 0 and S.railKey and not S.railRestoring then
+			S.railScroll[S.railKey] = x
+		end
+	end)
+end
+
+-- Put a list back where it was left. Two things have to be waited out: AutomaticCanvasSize.X only
+-- recomputes once the new tiles have laid out (until then the position is clamped against a zero-wide
+-- canvas), and staggerIn springs each tile up from small, so the canvas keeps GROWING for a few
+-- frames after that. Writing once would land short against a canvas that was still half-built, so it
+-- keeps re-applying until the canvas is wide enough to actually hold the offset.
+local function restoreRailScroll(key: string)
+	local want = S.railScroll[key]
+	S.railKey = key
+	S.railRestoring = nil
+	if not (S.kartScroll and want and want > 0) then
+		return
+	end
+	-- Claims the rail for the whole restore, not just the next reader: scrollToSelected runs at the end
+	-- of every refresh(), and one navigation fires several — so a one-shot claim gets eaten by the
+	-- first, and a later one springs the rail onto the selected tile instead.
+	S.railRestoring = key
+	task.spawn(function()
+		for _ = 1, 45 do
+			local scroll = S.kartScroll
+			if not scroll or S.railKey ~= key then
+				break
+			end
+			local canvas, window = scroll.AbsoluteCanvasSize.X, scroll.AbsoluteWindowSize.X
+			if window > 0 and canvas > window then
+				scroll.CanvasPosition = Vector2.new(math.clamp(want, 0, canvas - window), 0)
+				if canvas - window >= want then
+					break
+				end
+			end
+			task.wait()
+		end
+		if S.railRestoring == key then
+			S.railRestoring = nil
+		end
+	end)
+end
+
 local function clearChooser()
 	if not S.kartScroll then
 		return
 	end
-	-- No per-tile animation handles to stop here any more: the tile sweeps run off ONE shared loop in
-	-- GarageTiles that reads this very table, so table.clear below retires them by itself.
+	-- No per-tile animation handles to stop here: tiles carry no running loops of their own.
 	for _, c in S.kartScroll:GetChildren() do
 		if c:IsA("GuiObject") then
 			c:Destroy()
@@ -106,6 +222,8 @@ function GarageNav.showAbility(i: number)
 end
 
 function GarageNav.rebuildChooser()
+	watchRailScroll() -- idempotent; the rail is bound once and outlives every rebuild
+	local key = railKey()
 	clearChooser()
 	if S.mode == "abilities" then
 		if S.subMode == "abilitySkins" then
@@ -124,6 +242,7 @@ function GarageNav.rebuildChooser()
 		GarageTiles.buildKartTiles()
 	end
 	GarageRefresh.styleTiles()
+	restoreRailScroll(key)
 	-- Deal the new rail in left-to-right. Scaled on each tile's inner Slot, never the layout child, or
 	-- the stagger would shove the row around as it played.
 	local slots: { GuiObject } = {}
@@ -173,6 +292,7 @@ end
 
 -- Rail pick in customise: PAINT/SKINS are karts-mode sub-modes; ABILITIES swaps the ability browser in.
 function GarageNav.enterSub(sub: string)
+	resyncSkinPreview() -- an un-equipped preview must not survive the strip it was made on
 	if sub == "abilities" then
 		GarageNav.setMode("abilities")
 		return
@@ -200,7 +320,8 @@ function GarageNav.enterSub(sub: string)
 end
 
 -- Switch stage: reframe the focused kart at the new distance (glide) and swap the chrome. Entering
--- customise lands on PAINT; returning to browse resets to the kart pick.
+-- customise lands on the sub-mode that fits the TAB you came from; leaving resets the sub-mode within
+-- that same tab rather than dumping you back on KARTS.
 function GarageNav.setStage(name: string)
 	if S.card.stage == name then
 		return
@@ -213,9 +334,14 @@ function GarageNav.setStage(name: string)
 		GarageFocus.moveCamera()
 	end
 	if name == "customise" then
-		GarageNav.enterSub("paint")
+		-- Paints are kart-only, and enterSub("paint") force-switches the whole garage to the KARTS tab to
+		-- honour the request — so entering customise from ABILITIES has to land on its skins instead, or
+		-- pressing Customize there would silently throw away the ability you were looking at.
+		GarageNav.enterSub(if S.mode == "abilities" then "abilitySkins" else "paint")
 	else
-		GarageNav.setMode("karts")
+		-- Reset the sub-mode inside the CURRENT tab (setMode always lands back on the tab's own list), so
+		-- Back out of an ability's skins returns to the ability browser rather than to the karts.
+		GarageNav.setMode(S.mode)
 	end
 end
 

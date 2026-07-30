@@ -42,6 +42,7 @@ local RoundConfig = require(Config.RoundConfig)
 
 local Import = require(script:FindFirstAncestor("Services").Import)
 local MapService = Import("MapService")
+local Catchup = Import("Catchup")
 
 local MIN_CROSS_VELOCITY = 5
 local CHECKPOINT_RADIUS = 60 -- generous: a fast / boosted pass still lands inside the gate
@@ -50,7 +51,6 @@ local FINISH_HALF_WIDTH = 45 -- lateral band of the finish crossing (covers the 
 local PROGRESS_INTERVAL = 1 / 12 -- checkpoint + finish poll cadence (s)
 local POSITION_INTERVAL = 0.4 -- standings broadcast cadence (s)
 local DEFAULT_LAP_GOAL = 3
-local CATCHUP_MAX = 25 -- studs/s top-speed bonus for LAST place (rubber-band); leader gets 0
 
 local LapService = {}
 
@@ -305,16 +305,17 @@ local function broadcastPositions(positions: { [number]: Vector3 })
 		end
 		return a.name < b.name
 	end)
-	-- Rubber-band: trailing racers get a top-speed bonus scaled by how far back they sit
-	-- (leader 0 → last CATCHUP_MAX). The own-kart sim mirrors this CatchupBonus attribute.
-	local total = #list
-	for rank, e in list do
-		local kart = kartByOwner(e.userId)
-		if kart then
-			local frac = if total > 1 then (rank - 1) / (total - 1) else 0
-			kart:SetAttribute("CatchupBonus", CATCHUP_MAX * frac)
-		end
+	-- Rubber-band assist, scaled by the gap to the leader. Progress here is only as fine as the gate
+	-- spacing (no racing-line nodes in this place), so cleared gates stand in for the lap fraction.
+	local gates = #checkpointPositions
+	local standings = {}
+	for _, e in list do
+		table.insert(standings, {
+			userId = e.userId,
+			lapsDone = if gates > 0 then e.lap + (e.nextCp - 1) / gates else nil,
+		})
 	end
+	Catchup.apply(standings, kartByOwner)
 
 	local order = {}
 	for _, e in list do

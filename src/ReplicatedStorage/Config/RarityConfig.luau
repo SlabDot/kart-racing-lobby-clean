@@ -1,10 +1,10 @@
 --!strict
 --@title: RarityConfig
 --[[@description:
-	Single source of truth for the kart/loot rarity tiers: their ascending order, their
-	display colour, and whether they animate (Mythic cycles a rainbow). Used by the garage
-	stand LEDs, the showcase rarity badge, and roster ordering. Colours: Common green,
-	Rare blue, Epic purple, Legendary yellow, Mythic red (rainbow).
+	Single source of truth for the rarity tiers -- Common..Mythic, then Admin for personal/dev-only
+	items -- their ascending order, display colour and whether they animate (Mythic cycles a
+	rainbow), plus the gradients that re-hue an authored card to an accent colour. Used by the
+	garage stand LEDs, showcase badge, roster ordering, ability HUD.
 ]]
 
 local RarityConfig = {}
@@ -21,23 +21,28 @@ RarityConfig.Tiers = {
 	Epic = { order = 3, color = Color3.fromRGB(180, 95, 245) },
 	Legendary = { order = 4, color = Color3.fromRGB(245, 200, 60) },
 	Mythic = { order = 5, color = Color3.fromRGB(230, 60, 60), rainbow = true },
+	-- Above Mythic, and NOT for sale: personal/dev-only items (a KartSkin `Owners` allowlist, an
+	-- AbilitySkin `AdminOnly`). Cyan because it's the one hue the other five don't reach, and NOT
+	-- rainbow -- that animation is Mythic's tell, and two animated top tiers read as the same tier.
+	Admin = { order = 6, color = Color3.fromRGB(60, 245, 235) },
 } :: { [string]: Tier }
 
-local FALLBACK = RarityConfig.Tiers.Common
+local BLACK = Color3.fromRGB(0, 0, 0)
+
+local function tierOf(rarity: string?): Tier
+	return (rarity and RarityConfig.Tiers[rarity]) or RarityConfig.Tiers.Common
+end
 
 function RarityConfig.rank(rarity: string?): number
-	local t = rarity and RarityConfig.Tiers[rarity]
-	return if t then t.order else FALLBACK.order
+	return tierOf(rarity).order
 end
 
 function RarityConfig.color(rarity: string?): Color3
-	local t = rarity and RarityConfig.Tiers[rarity]
-	return if t then t.color else FALLBACK.color
+	return tierOf(rarity).color
 end
 
 function RarityConfig.isRainbow(rarity: string?): boolean
-	local t = rarity and RarityConfig.Tiers[rarity]
-	return (t and t.rainbow) == true
+	return tierOf(rarity).rainbow == true
 end
 
 -- A point on the rainbow wheel for an animated (Mythic) tier; `t` is seconds.
@@ -45,64 +50,154 @@ function RarityConfig.rainbowColor(t: number): Color3
 	return Color3.fromHSV((t * 0.35) % 1, 0.85, 1)
 end
 
--- GRADIENTS ------------------------------------------------------------------
--- The garage's authored tile ships ONE hard-coded orange palette for every item, so a Mythic kart
--- looked exactly like a Common one. These rebuild that same authored gradient SHAPE (its stop count
--- and light/dark rhythm) around any accent colour, so re-hueing a card keeps the art's design instead
--- of flattening it to a two-stop wash.
--- They take a Color3 rather than a tier name because most garage strips are not rarity-coloured at all
--- (ability tiles use their targeting-shape colour, paint tiles use the paint) — those get a matching
--- treatment for free.
+type Stop = {
+	at: number,
+	hue: number?,
+	sat: number?,
+	val: number?,
+	fixed: Color3?,
+}
 
-local function shift(c: Color3, dh: number, sMul: number, vMul: number): Color3
-	local h, s, v = Color3.toHSV(c)
-	return Color3.fromHSV((h + dh) % 1, math.clamp(s * sMul, 0, 1), math.clamp(v * vMul, 0, 1))
+local function stopColor(accent: Color3, stop: Stop): Color3
+	if stop.fixed then
+		return stop.fixed
+	end
+	if not (stop.hue or stop.sat or stop.val) then
+		return accent
+	end
+	local h, s, v = Color3.toHSV(accent)
+	return Color3.fromHSV(
+		(h + (stop.hue or 0)) % 1,
+		math.clamp(s * (stop.sat or 1), 0, 1),
+		math.clamp(v * (stop.val or 1), 0, 1)
+	)
 end
 
--- Card body: saturated base, lighter mid, a deeper hue-shifted trough, lighter again — the rhythm the
--- authored orange used (255,153,0 / 255,179,72 / 255,71,42 / 255,179,72).
-function RarityConfig.cardGradient(color: Color3): ColorSequence
-	local light = shift(color, 0, 0.72, 1.12)
-	return ColorSequence.new({
-		ColorSequenceKeypoint.new(0, color),
-		ColorSequenceKeypoint.new(0.49, light),
-		ColorSequenceKeypoint.new(0.75, shift(color, -0.04, 1, 0.72)),
-		ColorSequenceKeypoint.new(1, light),
-	})
+local function gradient(stops: { Stop }): (Color3) -> ColorSequence
+	return function(accent: Color3): ColorSequence
+		local keypoints: { ColorSequenceKeypoint } = table.create(#stops)
+		for i, stop in stops do
+			keypoints[i] = ColorSequenceKeypoint.new(stop.at, stopColor(accent, stop))
+		end
+		return ColorSequence.new(keypoints)
+	end
 end
+
+-- Card body: saturated base, lighter mid, a deeper hue-shifted trough, lighter again -- the rhythm
+-- the authored orange used (255,153,0 / 255,179,72 / 255,71,42 / 255,179,72).
+RarityConfig.cardGradient = gradient({
+	{ at = 0 },
+	{ at = 0.49, sat = 0.72, val = 1.12 },
+	{ at = 0.75, hue = -0.04, val = 0.72 },
+	{ at = 1, sat = 0.72, val = 1.12 },
+})
 
 -- Rim (InnerStroke): a muted body that flares to a bright highlight at the far end.
-function RarityConfig.rimGradient(color: Color3): ColorSequence
-	local body = shift(color, 0, 0.78, 0.72)
-	return ColorSequence.new({
-		ColorSequenceKeypoint.new(0, body),
-		ColorSequenceKeypoint.new(0.76, body),
-		ColorSequenceKeypoint.new(1, shift(color, 0.02, 0.42, 1.28)),
-	})
-end
+RarityConfig.rimGradient = gradient({
+	{ at = 0, sat = 0.78, val = 0.72 },
+	{ at = 0.76, sat = 0.78, val = 0.72 },
+	{ at = 1, hue = 0.02, sat = 0.42, val = 1.28 },
+})
 
--- DARK card body: near-black at both ends with the tier colour showing through the middle. Mirrors the
--- in-race ability card (authored black -> 0,60,134 -> black), where the art has to sit UNDER a readable
--- icon — cardGradient's saturated fill would drown it. Use this for anything overlaid with content;
--- cardGradient for a card that is mostly colour.
-function RarityConfig.deepGradient(color: Color3): ColorSequence
-	local mid = shift(color, 0, 1, 0.55)
-	return ColorSequence.new({
-		ColorSequenceKeypoint.new(0, Color3.fromRGB(0, 0, 0)),
-		ColorSequenceKeypoint.new(0.58, mid),
-		ColorSequenceKeypoint.new(1, Color3.fromRGB(0, 0, 0)),
-	})
-end
+-- The authored sheet's rim ANGLE: four of its six tiers share this one, so it doubles as the angle
+-- for a rim re-hued onto something with no tier of its own (a kart paint, a locked item).
+RarityConfig.RIM_ROTATION = 18.5669994
+
+-- DARK card body: near-black at both ends with the tier colour showing through the middle. Mirrors
+-- the in-race ability card (authored black -> 0,60,134 -> black), where the art has to sit UNDER a
+-- readable icon -- cardGradient's saturated fill would drown it. Use this for anything overlaid
+-- with content; cardGradient for a card that is mostly colour.
+RarityConfig.deepGradient = gradient({
+	{ at = 0, fixed = BLACK },
+	{ at = 0.58, val = 0.55 },
+	{ at = 1, fixed = BLACK },
+})
 
 -- Halo (OuterGlow): a pale core falling to the saturated tier colour at the edge.
-function RarityConfig.glowGradient(color: Color3): ColorSequence
-	local pale = shift(color, 0, 0.4, 1.25)
-	return ColorSequence.new({
-		ColorSequenceKeypoint.new(0, pale),
-		ColorSequenceKeypoint.new(0.49, pale),
-		ColorSequenceKeypoint.new(0.75, shift(color, -0.02, 1, 0.95)),
-		ColorSequenceKeypoint.new(1, shift(color, -0.04, 1, 0.82)),
-	})
+RarityConfig.glowGradient = gradient({
+	{ at = 0, sat = 0.4, val = 1.25 },
+	{ at = 0.49, sat = 0.4, val = 1.25 },
+	{ at = 0.75, hue = -0.02, val = 0.95 },
+	{ at = 1, hue = -0.04, val = 0.82 },
+})
+
+export type CardArt = {
+	body: ColorSequence,
+	bodyRotation: number,
+	rim: ColorSequence,
+	rimRotation: number,
+}
+
+local BODY_ROTATION = 48.4182854
+local BODY_MID = 0.576923072
+
+local function art(bodyMid: Color3, rimRotation: number, rimMid: number, rimA: Color3, rimB: Color3, rimC: Color3): CardArt
+	return {
+		body = ColorSequence.new({
+			ColorSequenceKeypoint.new(0, BLACK),
+			ColorSequenceKeypoint.new(BODY_MID, bodyMid),
+			ColorSequenceKeypoint.new(1, BLACK),
+		}),
+		bodyRotation = BODY_ROTATION,
+		rim = ColorSequence.new({
+			ColorSequenceKeypoint.new(0, rimA),
+			ColorSequenceKeypoint.new(rimMid, rimB),
+			ColorSequenceKeypoint.new(1, rimC),
+		}),
+		rimRotation = rimRotation,
+	}
+end
+
+-- The ability card art, transcribed tier-for-tier from the authored "NEW ABILITY COLORS" sheet in
+-- StarterGui.SharedUI. Hand-drawn, so none of it falls out of `color` above (Rare's body is a dark
+-- 0,60,134 against a 80,150,245 tier colour) -- a card reads its palette from here rather than
+-- re-hueing one accent. The odd literals are the sheet's own floats: most of these stops were never
+-- picked as whole 0-255 values, so rounding them to fromRGB would repaint the design, not copy it.
+-- `rim` doubles as the halo -- the sheet gives Main's stroke and the Glow image the same gradient.
+RarityConfig.CardArt = {
+	Common = art(
+		Color3.fromRGB(158, 157, 157), -33, 0.485000014,
+		Color3.new(0.902494848, 0.910734713, 0.938536644),
+		Color3.new(0.413565278, 0.42209506, 0.412588686),
+		Color3.new(0.947707355, 0.943801045, 0.911055148)
+	),
+	Rare = art(
+		Color3.new(0, 0.236907482, 0.526461065), 18.566761, 0.485576928,
+		Color3.new(0.0908203125, 0.848469973, 1),
+		Color3.new(0, 0.183333337, 1),
+		Color3.new(0, 0.966666639, 1)
+	),
+	Epic = art(
+		Color3.fromRGB(143, 0, 158), -17, 0.485000014,
+		Color3.new(0.921278715, 0.132494092, 0.886915386),
+		Color3.new(0.069443807, 0, 0.928145289),
+		Color3.new(0.938063622, 0.11493095, 0.947707355)
+	),
+	Legendary = art(
+		Color3.fromRGB(147, 103, 0), 18.5669994, 0.485000014,
+		Color3.new(0.984756231, 0.505073607, 0),
+		Color3.new(0.956115067, 0.963530958, 0),
+		Color3.new(0.990692019, 0.55373466, 0)
+	),
+	Mythic = art(
+		Color3.fromRGB(158, 0, 15), 18.5669994, 0.485000014,
+		Color3.new(0.938536644, 0, 0),
+		Color3.new(0.14082551, 0, 0.00912489556),
+		Color3.new(0.947707355, 0, 0.0526588857)
+	),
+	-- The one tier with no entry on the authored sheet: built by rotating Mythic's stops onto cyan,
+	-- so it keeps the bright/near-black/bright rim rhythm the other five share. Clean values on
+	-- purpose -- there is no design here to round away.
+	Admin = art(
+		Color3.fromRGB(0, 138, 158), 18.5669994, 0.485000014,
+		Color3.new(0, 0.938536644, 0.947707355),
+		Color3.new(0, 0.14082551, 0.16),
+		Color3.new(0.0526588857, 0.947707355, 1)
+	),
+} :: { [string]: CardArt }
+
+function RarityConfig.cardArt(rarity: string?): CardArt
+	return (rarity and RarityConfig.CardArt[rarity]) or RarityConfig.CardArt.Common
 end
 
 return RarityConfig

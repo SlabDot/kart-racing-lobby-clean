@@ -4,17 +4,29 @@
 --@author: wharkk
 --@date: 04/22/26
 --[[@description:
-	Registry of gamepasses by name (the name is the key used everywhere, not
-	the raw asset id). Per entry: Id (Roblox gamepass asset id, required) and
-	GiftProductId (optional dev-product id, same price as the pass; gifting
-	prompts that product and its receipt awards the pass to the recipient).
+	Gamepasses by name (the name is the key used everywhere, not the raw asset id), in the shape
+	Gamepasses.luau wants: Id (Roblox gamepass asset id) and GiftProductId (optional dev product at
+	the same price; gifting prompts it and its receipt awards the pass to the recipient).
+
+	Derived from ShopConfig.Gamepasses -- add a pass THERE, in one row, alongside how it presents in
+	the shop and what owning it awards. A row with no id yet is skipped: SyncAll would otherwise ask
+	Roblox about pass 0 on every join.
 ]]
+
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local ShopConfig = require(ReplicatedStorage.Config.ShopConfig)
 
 export type Entry = {
 	Id: number,
 	GiftProductId: number?,
 }
 
-return {
-	["VIP"] = { Id = 1804496042, GiftProductId = 3579708406 }
-} :: { [string]: Entry }
+local list: { [string]: Entry } = {}
+
+for _, pass in ShopConfig.Gamepasses do
+	if pass.id > 0 then
+		list[pass.name] = { Id = pass.id, GiftProductId = pass.giftProductId }
+	end
+end
+
+return list

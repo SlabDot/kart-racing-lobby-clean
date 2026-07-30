@@ -14,6 +14,7 @@ cfg.Id = "Kart2"
 cfg.Name = "ATV"
 cfg.Description = "Knobbly tyres and no manners. Shrugs off rough ground."
 cfg.Icon = "🏍️"
+cfg.Image = "rbxassetid://89517168151386"
 cfg.Rarity = "Epic"
 
 -- Voice: anti-gravity hovercraft — electric/sci-fi, no combustion. AmbientLoop is the

@@ -2,12 +2,13 @@
 --@title: RematchBarController
 --[[@description:
 	Swaps the lobby PLAY button and the post-race bar by context:
-	  * LobbyHUD.Play -- the lobby PLAY button (replaces the old PlayMenu.Dock.OpenButton), now merged
-	                     into LobbyHUD next to the party Dock; opens the matchmaking panel via
-	                     PlayMenuController.Open. Shown in the lobby.
-	  * PostMatchBar  -- shown after a race (on Scoreboard), over WinStats: RematchAndLeave (or
-	                     UnavailableAndLeave when there is no mode to re-queue) + Stats (headshot,
-	                     WinStreak, Wins). Rematch re-queues the last mode; Leave cancels the queue.
+	  * LobbyHUD.Play    -- the lobby PLAY button (replaces the old PlayMenu.Dock.OpenButton), now merged
+	                        into LobbyHUD next to the PartyStrip; opens the matchmaking panel via
+	                        PlayMenuController.Open. Shown in the lobby.
+	  * WinPanel.Actions -- shown after a race (on Scoreboard), the button half of the authored win
+	                        screen: RematchAndLeave (or UnavailableAndLeave when there is no mode to
+	                        re-queue) + Stats (player headshot, WinStreak, Wins). Rematch re-queues the
+	                        last mode; Leave cancels the queue.
 	Cleared back to the lobby on the next Voting/Racing/Intermission phase.
 ]]
 
@@ -31,7 +32,8 @@ local RematchBarController = {}
 
 local player = Players.LocalPlayer
 
-local postScreen: Frame? -- MatchUI.PostMatchBar
+local winPanel: Instance? -- StarterGui.WinPanel, the whole end screen
+local postScreen: Frame? -- WinPanel.Actions
 local playFrame: Frame?
 local rematchFrame: Frame?
 local unavailableFrame: Frame?
@@ -62,7 +64,16 @@ local function showLobby()
 	-- Leaving the end screen: drop the exclusive `results` blanking so the lobby/kart UI comes back.
 	UI.setContext("results", false, "RematchBar")
 	holdingResults = false
-	if postScreen then postScreen.Visible = false end
+	-- Close the WHOLE win screen, not just our buttons. Rematch/Leave fire on the click, which can beat
+	-- the phase packet the other two sections hide on — without this the banner + stat cards sit over
+	-- the lobby until the next RoundPhase lands.
+	if winPanel then
+		for _, section in winPanel:GetChildren() do
+			if section:IsA("GuiObject") then
+				section.Visible = false
+			end
+		end
+	end
 	if playFrame then playFrame.Visible = true end
 end
 
@@ -125,7 +136,7 @@ local function onRoundPhase(payload: any)
 	end
 	local phase = payload.phase
 	if phase == Enums.Phase.PostRace then
-		-- Race over: blank everything down to the end screen (win banner + WinStats + rematch/leave).
+		-- Race over: blank everything down to the WinPanel (banner + stat cards + rematch/leave).
 		UI.setContext("results", true, "RematchBar")
 		holdingResults = true
 	elseif phase == Enums.Phase.Intermission or phase == Enums.Phase.Voting or phase == Enums.Phase.Racing then
@@ -190,14 +201,15 @@ function RematchBarController:Init()
 		warn("[RematchBar] LobbyHUD.Play missing")
 	end
 
-	postScreen = UI.wait("PostMatchBar", 10) :: Frame?
+	winPanel = UI.wait("WinPanel", 10)
+	postScreen = (winPanel and winPanel:FindFirstChild("Actions")) :: Frame?
 	if postScreen then
-		postScreen.Visible = false -- sits above WinStats via ZIndex inside MatchUI now
+		postScreen.Visible = false -- sits above the stat cards via ZIndex inside WinPanel
 		rematchFrame = postScreen:FindFirstChild("RematchAndLeave") :: Frame?
 		unavailableFrame = postScreen:FindFirstChild("UnavailableAndLeave") :: Frame?
 		statsFrame = postScreen:FindFirstChild("Stats") :: Frame?
 	else
-		warn("[RematchBar] StarterGui.PostMatchBar missing")
+		warn("[RematchBar] StarterGui.WinPanel.Actions missing")
 	end
 
 	-- No HudScale on the Play button / party dock: both size themselves via UIAspectRatioConstraints,

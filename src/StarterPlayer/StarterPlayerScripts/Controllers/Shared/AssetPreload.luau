@@ -1,0 +1,128 @@
+--!strict
+--@title: AssetPreload
+--[[@description:
+	Warms the image cache for every catalog whose tiles get an Image the instant a screen opens --
+	map vote, garage karts + kart skins, the ability rail + ability skins. Without it those slots
+	render empty and pop in while the player is already looking at them. Authored UI art is not
+	swept: those images ship with the screens and are the engine's to load.
+
+	The join screen holds for this (bounded -- see LoadingScreenController.ASSET_HOLD), so the vote
+	and garage open on a warm cache.
+
+	PreloadAsync yields per asset and a dead or private id can stall its batch, so callers must run
+	this OFF a lifecycle thread (LoadingScreenController task.spawns it).
+
+	API:
+		AssetPreload.warm()      -- idempotent; safe to call from any thread that may yield
+		AssetPreload.done()      -- has the whole catalog been warmed?
+		AssetPreload.progress()  -- loaded, total
+]]
+
+local ContentProvider = game:GetService("ContentProvider")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+
+local Config = ReplicatedStorage.Config
+local MapConfig = require(Config.MapConfig)
+local KartSkinConfig = require(Config.KartSkinConfig)
+local AbilitySkinConfig = require(Config.AbilitySkinConfig)
+local KartConfigs = require(ReplicatedStorage.Scripts.Kart.Config.KartConfigs)
+local AbilityConfigs = require(ReplicatedStorage.Scripts.Abilities)
+
+-- A dead id costs one batch instead of the whole catalog; the workers keep the queue moving while
+-- one of them sits on a slow fetch.
+local BATCH = 8
+local WORKERS = 4
+
+local AssetPreload = {}
+
+local loaded = 0
+local total = 0
+local finished = false
+local warmed = false
+
+-- Ordered by when a player can first see it: the vote screen opens before the garage, and a kart
+-- tile is on screen before its skin rail.
+local function collect(): { string }
+	local seen: { [string]: true } = {}
+	local urls: { string } = {}
+	local function add(id: any)
+		if type(id) ~= "string" or id == "" or seen[id] then
+			return
+		end
+		seen[id] = true
+		table.insert(urls, id)
+	end
+
+	for _, mapName in MapConfig.GetAll() do
+		local cfg = MapConfig.Get(mapName)
+		add(cfg and cfg.ImageId)
+	end
+
+	for _, kartId in KartConfigs.allKartIds() do
+		local desc = KartConfigs.descriptorOf(kartId)
+		add(desc and desc.Image)
+	end
+	for _, kartId in KartConfigs.allKartIds() do
+		for _, skin in KartSkinConfig.skinsFor(kartId) do
+			add(skin.Icon)
+		end
+	end
+
+	for _, abilityId in AbilityConfigs.allIds() do
+		local ability = AbilityConfigs.get(abilityId)
+		add(ability and (ability :: any).Image)
+		for _, skin in AbilitySkinConfig.skinsFor(abilityId) do
+			add(skin.Icon)
+		end
+	end
+
+	return urls
+end
+
+function AssetPreload.warm()
+	if warmed then
+		return
+	end
+	warmed = true
+
+	-- The join screen holds on this, so a bug in a config must cost the art, not the boot.
+	local ok, urls = pcall(collect)
+	if not ok then
+		warn("[AssetPreload] collect failed: " .. tostring(urls))
+		urls = {}
+	end
+	total = #urls
+
+	local nextIndex = 1
+	local active = 0
+	for _ = 1, WORKERS do
+		active += 1
+		task.spawn(function()
+			while nextIndex <= total do
+				local i = nextIndex
+				nextIndex = i + BATCH
+				local batch = table.move(urls, i, math.min(i + BATCH - 1, total), 1, {})
+				local success, err = pcall(ContentProvider.PreloadAsync, ContentProvider, batch)
+				if not success then
+					warn(string.format("[AssetPreload] batch at %d failed: %s", i, tostring(err)))
+				end
+				loaded += #batch
+			end
+			active -= 1
+		end)
+	end
+	while active > 0 do
+		task.wait(0.05)
+	end
+	finished = true
+end
+
+function AssetPreload.done(): boolean
+	return finished
+end
+
+function AssetPreload.progress(): (number, number)
+	return loaded, total
+end
+
+return AssetPreload

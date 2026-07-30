@@ -25,6 +25,10 @@ local awards: { [string]: (Player) -> () }
 local nameById: { [string]: string }
 local nameByGiftProductId: { [string]: string }
 local awardLocks: { [string]: boolean } = {}
+-- A gamepass receipt carries no price, so the Robux sink and the storefront both have to ask the
+-- catalog. Cached per pass: the price only changes when we change it, and neither caller should pay
+-- for a web call every time.
+local priceById: { [number]: number } = {}
 
 function Gamepasses.Init(dataService: any, gamepassList: { [string]: Entry }, gamepassAwards: { [string]: (Player) -> () })
 	data = dataService
@@ -57,6 +61,17 @@ end
 
 function Gamepasses.GetNameByGiftProductId(id: number | string): string?
 	return nameByGiftProductId[tostring(id)]
+end
+
+function Gamepasses.GetPriceById(passId: number): number
+	local cached = priceById[passId]
+	if cached then
+		return cached
+	end
+	local ok, info = pcall(MarketplaceService.GetProductInfo, MarketplaceService, passId, Enum.InfoType.GamePass)
+	local price = if ok and type(info) == "table" then tonumber(info.PriceInRobux) or 0 else 0
+	priceById[passId] = price
+	return price
 end
 
 function Gamepasses.SetOwnedInProfile(player: Player, name: string, owned: boolean)

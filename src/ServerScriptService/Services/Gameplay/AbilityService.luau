@@ -29,10 +29,12 @@ local AbilityConfigs = require(ReplicatedStorage.Scripts.Abilities)
 local AbilityShopConfig = require(ReplicatedStorage.Config.AbilityShopConfig)
 local AnalyticsConfig = require(ReplicatedStorage.Config.AnalyticsConfig)
 local Analytics = Import("Analytics")
+local RateLimit = require(ReplicatedStorage.Scripts.RateLimit)
 local AbilitySlotConfig = require(ReplicatedStorage.Scripts.Abilities.Util.AbilitySlotConfig)
 local KartAnim = require(ReplicatedStorage.Scripts.Kart.KartAnim)
 local MatchLayer = require(ReplicatedStorage.Scripts.MatchLayer)
 local Karts = require(ReplicatedStorage.Scripts.Abilities.Util.Karts)
+local ActionFeed = require(ReplicatedStorage.Scripts.ActionFeed)
 
 local AbilityService = {}
 
@@ -44,6 +46,14 @@ local cooldownScale: { [Player]: number } = {} -- admin cooldown%: 1 = normal, 0
 -- seconds; this only caps a client spamming the relay directly.
 local ANIM_RELAY_MIN_INTERVAL = 0.15
 local animRelayLast: { [Player]: number } = {}
+
+-- A mode may pin one loadout slot for as long as a player is in it (football hands out Jump and lets
+-- you pick only the other two). Registered by that mode rather than looked up here, so nothing on the
+-- equip path depends on a mode being installed.
+local slotLockHook: ((Player) -> number?)? = nil
+function AbilityService.setSlotLockHook(fn: (Player) -> number?)
+	slotLockHook = fn
+end
 
 local function ensureEventsFolder(): Folder
 	local folder = ReplicatedStorage:FindFirstChild("Events")
@@ -149,6 +159,11 @@ function AbilityService.tryActivate(player: Player, abilityId: string, act: any?
 	if not LapService:IsRacing() and player:GetAttribute("InTraining") ~= true and not inMatch then
 		return false, "not-racing", 0
 	end
+	-- Set by Match when the race ends: MatchId (and so `inMatch`) outlives the racing phase, and a cast
+	-- during the podium would dirty the victory shot.
+	if player:GetAttribute("AbilitiesLocked") == true then
+		return false, "race-over", 0
+	end
 	-- Locked on the start-line grid (pre-GO countdown): the kart can't move, so it can't cast either.
 	-- Parked clears at GO (KartService:SetLockedForRound(false)); training / free-roam karts are never
 	-- parked, so this only gates the countdown window.
@@ -214,6 +229,7 @@ function AbilityService.tryActivate(player: Player, abilityId: string, act: any?
 	-- arg3 forcedVictimId stays nil on a self-cast; arg4 carries the activation
 	-- context so context-variant/combo abilities pick the same branch everywhere.
 	fireActivated(activatedRemote, player.UserId, abilityId, nil, useAct)
+	ActionFeed.reportCast(player.UserId, abilityId)
 	if cfg.OnServerActivated then
 		local ok, err = pcall(cfg.OnServerActivated, player.UserId, { act = useAct })
 		if not ok then
@@ -332,6 +348,7 @@ function AbilityService.forceActivate(ownerUserId: number, abilityId: string, ct
 	local act = (ctx and ctx.act) or NEUTRAL_ACT
 	local activatedRemote = ensureRemote("AbilityActivated")
 	fireActivated(activatedRemote, ownerUserId, abilityId, forcedVictimId, act)
+	ActionFeed.reportCast(ownerUserId, abilityId) -- covers bots (BotDriver casts through here) and admin force-casts
 
 	if cfg.OnServerActivated then
 		local serverCtx = { forcedVictimId = forcedVictimId, act = act }
@@ -395,7 +412,7 @@ end
 
 -- Abilities are now shop-gated: a fresh profile owns only the starters; everything else is bought
 -- via AbilityBuyRequest. The old "grant every ability on load" crutch is gone.
-local STARTER_ABILITIES = { "Jump", "BalloonBoost", "GiantMode" }
+local STARTER_ABILITIES = { "Jump", "NitroBoost", "Shield" }
 
 -- One-time reset: the old build granted every ability free. Strip a legacy profile back to the
 -- starters ONCE (marked by AbilityOwnershipResetV1) — owned list + loadout — so purchases persist after.
@@ -406,6 +423,25 @@ local function resetOwnershipOnce(player: Player)
 	DataService:Set(player, "EquippedAbilities", table.clone(STARTER_ABILITIES))
 	DataService:Set(player, "EquippedAbility", "Jump")
 	DataService:Set(player, "AbilityOwnershipResetV1", true)
+end
+
+-- Additive counterpart to the reset above, which only ever runs once: a profile created before the
+-- starter set changed has its flag set already, so it would never receive a newly-free ability.
+local function grantStarters(player: Player)
+	if not DataService:GetProfile(player) then return end
+	local owned = DataService:Get(player, "OwnedAbilities")
+	if type(owned) ~= "table" then owned = {} end
+	local copy = table.clone(owned)
+	local added = false
+	for _, id in STARTER_ABILITIES do
+		if not table.find(copy, id) then
+			table.insert(copy, id)
+			added = true
+		end
+	end
+	if added then
+		DataService:Set(player, "OwnedAbilities", copy)
+	end
 end
 
 -- Testing crutch: while AbilityDevMode is on, top up OwnedAbilities with every
@@ -429,12 +465,78 @@ local function grantAllForTesting(player: Player)
 	end
 end
 
+function AbilityService.ownsAbility(player: Player, abilityId: string): boolean
+	local owned = DataService:Get(player, "OwnedAbilities")
+	return type(owned) == "table" and table.find(owned, abilityId) ~= nil
+end
+
+-- Grant an ability outright, for the paths that don't spend Volts (a Robux product, a bundle, an
+-- admin grant). True if it was newly granted. Deliberately does NOT touch the loadout: the Volts buy
+-- doesn't either, and slotting is the loadout panel's call.
+function AbilityService.GrantAbility(player: Player, abilityId: string, source: string?): boolean
+	if AbilityConfigs.isDisabled(abilityId) or AbilityConfigs.isAdminOnly(abilityId) then
+		return false
+	end
+	if not DataService:GetProfile(player) then
+		return false
+	end
+	local owned = DataService:Get(player, "OwnedAbilities")
+	if type(owned) ~= "table" then
+		owned = {}
+	end
+	if table.find(owned, abilityId) then
+		return false
+	end
+	local copy = table.clone(owned)
+	table.insert(copy, abilityId)
+	DataService:Set(player, "OwnedAbilities", copy)
+	Analytics.reward(player, AnalyticsConfig.RewardKind.Ability, abilityId, source or AnalyticsConfig.RewardSource.Purchase)
+	return true
+end
+
+-- The Volts purchase, callable rather than inlined in its remote handler: the stock shelf sells the
+-- same abilities at the same price and must not carry a second copy of these rules. The reply is the
+-- caller's to send -- each entry point answers on its own remote.
+function AbilityService.BuyWithVolts(player: Player, abilityId: string): (boolean, string)
+	if AbilityConfigs.isDisabled(abilityId) or AbilityConfigs.isAdminOnly(abilityId) then
+		return false, "unavailable"
+	end
+	if not DataService:GetProfile(player) then
+		return false, "no-profile"
+	end
+	local owned = DataService:Get(player, "OwnedAbilities")
+	if type(owned) ~= "table" then owned = {} end
+	if table.find(owned, abilityId) then
+		return false, "already-owned"
+	end
+	local price = AbilityShopConfig.priceOf(abilityId)
+	local volts = tonumber(DataService:Get(player, "Coins")) or 0
+	if volts < price then
+		return false, "not-enough-volts"
+	end
+	Analytics.funnel(player, "Purchase", "PromptShown", {
+		currency = AnalyticsConfig.CURRENCY_SOFT,
+		itemKind = "ability",
+		itemId = abilityId,
+	})
+	DataService:Increment(player, "Coins", -price)
+	Analytics.spentVolts(player, price, AnalyticsConfig.Transaction.AbilityPurchase, abilityId)
+	local copy = table.clone(owned)
+	table.insert(copy, abilityId)
+	DataService:Set(player, "OwnedAbilities", copy)
+	Analytics.funnel(player, "Purchase", "PaymentFinished")
+	Analytics.funnel(player, "Purchase", "ItemGranted")
+	Analytics.reward(player, AnalyticsConfig.RewardKind.Ability, abilityId, AnalyticsConfig.RewardSource.Purchase)
+	return true, "ok"
+end
+
 function AbilityService:Init()
 end
 
 function AbilityService:Start()
 	DataService.ProfileLoaded:Connect(function(player)
 		resetOwnershipOnce(player) -- before scrub so the loadout settles on owned starters
+		grantStarters(player)
 		grantAllForTesting(player)
 		scrubLoadout(player)
 	end)
@@ -442,6 +544,7 @@ function AbilityService:Start()
 	for _, player in Players:GetPlayers() do
 		if DataService:GetProfile(player) then
 			resetOwnershipOnce(player)
+			grantStarters(player)
 			grantAllForTesting(player)
 			scrubLoadout(player)
 		end
@@ -451,6 +554,7 @@ function AbilityService:Start()
 	ensureRemote("AbilityActivated")
 	ensureRemote("AbilityCooldownSet") -- server-pushed start-line cooldown (primeRaceStart); exists before HUDs bind
 	local devEquip = ensureRemote("AbilityDevSetEquipped")
+	ActionFeed.serve() -- accepts victim-side hit reports for the match action feed
 
 	requestRemote.OnServerEvent:Connect(function(player, abilityId, rawAct)
 		if type(abilityId) ~= "string" or #abilityId == 0 then
@@ -476,6 +580,10 @@ function AbilityService:Start()
 	end
 	devEquip.OnServerEvent:Connect(function(player, abilityId, slot)
 		if workspace:GetAttribute("AbilityDevMode") ~= true then return end
+		-- The flag alone gated a remote that GRANTS abilities, and it defaults to true: any client
+		-- could fire this and take the whole 400-900 Volt shop for free. isAdmin passes in Studio,
+		-- so local testing is unaffected. (KartService's debug coin remote uses the same idea.)
+		if not AdminAuth.isAdmin(player) then return end
 		if type(abilityId) ~= "string" or AbilityConfigs.isDisabled(abilityId) then return end
 		-- Don't let the dev-equip menu grant/equip an admin-only ability to a
 		-- non-admin (the K menu hides them, but re-check here — never trust the client).
@@ -513,41 +621,18 @@ function AbilityService:Start()
 		shopResult:FireClient(player, action, ok, abilityId, reason or "")
 	end
 
+	-- Per second: buying moves Volts, equipping is loadout fiddling.
+	local buyLimit = RateLimit.New(3)
+	local equipLimit = RateLimit.New(8)
+
 	ensureRemote("AbilityBuyRequest").OnServerEvent:Connect(function(player, abilityId)
-		if type(abilityId) ~= "string" then return end
-		if AbilityConfigs.isDisabled(abilityId) or AbilityConfigs.isAdminOnly(abilityId) then
-			return shopReply(player, "buy", false, abilityId, "unavailable")
-		end
-		if not DataService:GetProfile(player) then
-			return shopReply(player, "buy", false, abilityId, "no-profile")
-		end
-		local owned = DataService:Get(player, "OwnedAbilities")
-		if type(owned) ~= "table" then owned = {} end
-		if table.find(owned, abilityId) then
-			return shopReply(player, "buy", false, abilityId, "already-owned")
-		end
-		local price = AbilityShopConfig.Prices[abilityId] or AbilityShopConfig.DefaultPrice
-		local volts = tonumber(DataService:Get(player, "Coins")) or 0
-		if volts < price then
-			return shopReply(player, "buy", false, abilityId, "not-enough-volts")
-		end
-		Analytics.funnel(player, "Purchase", "PromptShown", {
-			currency = AnalyticsConfig.CURRENCY_SOFT,
-			itemKind = "ability",
-			itemId = abilityId,
-		})
-		DataService:Increment(player, "Coins", -price)
-		Analytics.spentVolts(player, price, AnalyticsConfig.Transaction.AbilityPurchase, abilityId)
-		local copy = table.clone(owned)
-		table.insert(copy, abilityId)
-		DataService:Set(player, "OwnedAbilities", copy)
-		Analytics.funnel(player, "Purchase", "PaymentFinished")
-		Analytics.funnel(player, "Purchase", "ItemGranted")
-		shopReply(player, "buy", true, abilityId)
+		if type(abilityId) ~= "string" or not buyLimit:CheckRate(player) then return end
+		local ok, reason = AbilityService.BuyWithVolts(player, abilityId)
+		shopReply(player, "buy", ok, abilityId, if ok then nil else reason)
 	end)
 
 	ensureRemote("AbilityEquipRequest").OnServerEvent:Connect(function(player, abilityId, slot)
-		if type(abilityId) ~= "string" then return end
+		if type(abilityId) ~= "string" or not equipLimit:CheckRate(player) then return end
 		if AbilityConfigs.isDisabled(abilityId) or AbilityConfigs.isAdminOnly(abilityId) then
 			return shopReply(player, "equip", false, abilityId, "unavailable")
 		end
@@ -566,6 +651,9 @@ function AbilityService:Start()
 			AbilitySlotConfig.DEFAULT_SLOTS,
 			AbilitySlotConfig.MAX_SLOTS)
 		local idx = if type(slot) == "number" then math.clamp(math.floor(slot), 1, width) else 1
+		if slotLockHook and slotLockHook(player) == idx then
+			return shopReply(player, "equip", false, abilityId, "slot-locked")
+		end
 		local single = DataService:Get(player, "EquippedAbility")
 		local fallback = if type(single) == "string" and #single > 0 then single else abilityId
 		local newLoadout = {}

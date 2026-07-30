@@ -8,9 +8,12 @@
 	iteration). Dispatches slash commands from Chatted when the caller passes
 	the AdminAuth gate; output is server-console print/warn only.
 
-	Commands: /equipkart, /respawnkart, /grantkart, /listkarts (/karts),
+	Commands: /give (/gift /grant), /volts, /equipkart, /respawnkart, /grantkart, /listkarts (/karts),
 	/equipability, /grantability, /listabilities (/abilities),
 	/grantabilityskin, /mothership, /task (/tasks) — daily-quest dev manager.
+
+	/football is the exception to all of the above: any player may run it, and it answers on their
+	screen rather than the console (see PUBLIC_COMMANDS).
 ]]
 
 local Players = game:GetService("Players")
@@ -21,6 +24,10 @@ local KartConfigs = require(ReplicatedStorage.Scripts.Kart.Config.KartConfigs)
 local AbilityConfigs = require(ReplicatedStorage.Scripts.Abilities)
 local ItemConfig = require(ReplicatedStorage.Config.ItemConfig)
 local AbilitySkinConfig = require(ReplicatedStorage.Config.AbilitySkinConfig)
+local AbilityShopConfig = require(ReplicatedStorage.Config.AbilityShopConfig)
+local KartShopConfig = require(ReplicatedStorage.Config.KartShopConfig)
+local KartSkinConfig = require(ReplicatedStorage.Config.KartSkinConfig)
+local AnalyticsConfig = require(ReplicatedStorage.Config.AnalyticsConfig)
 -- Shared admin gate (same allowlist the abuse panel uses).
 local Import = require(script:FindFirstAncestor("Services").Import)
 local AdminAuth = Import("AdminAuth")
@@ -103,6 +110,7 @@ local function cmdGrantKart(deps: Deps, player: Player, args: { string })
 	end
 	table.insert(newList, kartId)
 	deps.DataService:Set(player, "OwnedKarts", newList)
+	Import("Analytics").reward(player, AnalyticsConfig.RewardKind.Kart, kartId, AnalyticsConfig.RewardSource.Admin)
 	print(string.format("%s granted kart %q (OwnedKarts now: %s)",
 		tag(player), kartId, table.concat(newList, ", ")))
 end
@@ -175,6 +183,7 @@ local function cmdGrantAbility(deps: Deps, player: Player, args: { string })
 	end
 	table.insert(newList, abilityId)
 	deps.DataService:Set(player, "OwnedAbilities", newList)
+	Import("Analytics").reward(player, AnalyticsConfig.RewardKind.Ability, abilityId, AnalyticsConfig.RewardSource.Admin)
 	print(string.format("%s granted ability %q (OwnedAbilities now: %s)",
 		tag(player), abilityId, table.concat(newList, ", ")))
 end
@@ -290,7 +299,7 @@ local function cmdAddItem(_deps: Deps, player: Player, args: { string })
 		return
 	end
 	local Inventory = Import("InventoryService")
-	Inventory:AddItem(target, itemId, qty)
+	Inventory:AddItem(target, itemId, qty, AnalyticsConfig.RewardSource.Admin)
 	print(string.format("%s granted %d× %q to %s (now ×%d)",
 		tag(player), qty, itemId, target.Name, Inventory:GetCount(target, itemId)))
 end
@@ -338,7 +347,7 @@ local function cmdGrantAbilitySkin(_deps: Deps, player: Player, args: { string }
 		warn(string.format("%s /grantabilityskin no player matching %q", tag(player), tostring(args[2])))
 		return
 	end
-	local granted = Import("AbilitySkinService").GrantAbilitySkin(target, skinId)
+	local granted = Import("AbilitySkinService").GrantAbilitySkin(target, skinId, AnalyticsConfig.RewardSource.Admin)
 	print(string.format("%s %s %q (%s skin for %s) to %s",
 		tag(player),
 		if granted then "granted" else "already owned",
@@ -439,7 +448,277 @@ local function cmdTask(_deps: Deps, player: Player, args: { string })
 	end
 end
 
+-- /lock [half|all] — strip ownership back so the LOCKED states can actually be looked at. Starters
+-- (free karts, 0-price abilities) are always kept: they are owned from the first join, so locking them
+-- would show a state no real player is ever in. The dev top-ups are switched off at the same time or
+-- this lasts exactly until the next rejoin, when they grant everything straight back.
+local function cmdLock(deps: Deps, player: Player, args: { string })
+	if not deps.DataService:GetProfile(player) then
+		warn(string.format("%s /lock no profile loaded", tag(player)))
+		return
+	end
+	local all = (args[1] or "half") == "all"
+	workspace:SetAttribute("KartDevMode", false)
+	workspace:SetAttribute("AbilityDevMode", false)
+
+	-- keep(id) marks the starters that survive regardless; everything else survives on parity alone,
+	-- so "half" leaves an interleaved mix of owned and locked rather than one owned block.
+	local function trim(key: string, keep: ((string) -> boolean)?): { string }
+		local owned = deps.DataService:Get(player, key)
+		local kept: { string } = {}
+		local n = 0
+		if type(owned) == "table" then
+			for _, id in owned do
+				if keep and keep(id) then
+					table.insert(kept, id)
+				else
+					n += 1
+					if not all and n % 2 == 0 then
+						table.insert(kept, id)
+					end
+				end
+			end
+		end
+		deps.DataService:Set(player, key, kept)
+		return kept
+	end
+
+	local karts = trim("OwnedKarts", function(id)
+		return KartShopConfig.isFreeKart(id)
+	end)
+	local abilities = trim("OwnedAbilities", function(id)
+		return AbilityShopConfig.priceOf(id) == 0
+	end)
+	local kartSkins = trim("OwnedKartSkins")
+	local modelSkins = trim("OwnedKartModelSkins")
+	local abilitySkins = trim("OwnedAbilitySkins")
+
+	local function setOf(list: { string }): { [string]: boolean }
+		local set = {}
+		for _, id in list do
+			set[id] = true
+		end
+		return set
+	end
+
+	-- EQUIP ROWS OUTLIVE OWNERSHIP unless they are cleaned up here, and a row pointing at something the
+	-- player no longer owns is a state nothing downstream can resolve: the garage reads it as "worn",
+	-- shadows the kart over a skin that can't be seen, bought back or taken off, and the panel goes on
+	-- describing the kart as if nothing were wrong. Anything unowned drops back to Default.
+	local function pruneEquipMap(key: string, ownedSet: { [string]: boolean })
+		local map = deps.DataService:Get(player, key)
+		if type(map) ~= "table" then
+			return
+		end
+		local kept: { [string]: string } = {}
+		for owner, id in map do
+			if type(id) == "string" and (id == "Default" or ownedSet[id]) then
+				kept[owner] = id
+			end
+		end
+		deps.DataService:Set(player, key, kept)
+	end
+	pruneEquipMap("EquippedKartSkins", setOf(kartSkins))
+	pruneEquipMap("EquippedKartModelSkins", setOf(modelSkins))
+	pruneEquipMap("EquippedAbilitySkins", setOf(abilitySkins))
+
+	-- The loadout is the same problem one level up: a slot holding an ability you no longer own would
+	-- be carried into a race.
+	local abilitySet = setOf(abilities)
+	local loadout = deps.DataService:Get(player, "EquippedAbilities")
+	if type(loadout) == "table" then
+		local kept: { string } = {}
+		for _, id in loadout do
+			if type(id) == "string" and abilitySet[id] then
+				table.insert(kept, id)
+			end
+		end
+		deps.DataService:Set(player, "EquippedAbilities", kept)
+	end
+	local single = deps.DataService:Get(player, "EquippedAbility")
+	if type(single) == "string" and not abilitySet[single] then
+		deps.DataService:Set(player, "EquippedAbility", abilities[1] or "")
+	end
+
+	-- An equipped kart that just became unowned would leave the player driving something they do not
+	-- have, so the equip falls back to the first kart still on the list.
+	local equipped = deps.DataService:Get(player, "EquippedKart")
+	if type(equipped) == "string" and not table.find(karts, equipped) and karts[1] then
+		deps.DataService:Set(player, "EquippedKart", karts[1])
+		print(string.format("%s /lock equipped kart was stripped; fell back to %q", tag(player), karts[1]))
+	end
+	print(string.format("%s /lock %s — karts kept: %s (KartDevMode + AbilityDevMode now false)",
+		tag(player), if all then "all" else "half", table.concat(karts, ", ")))
+end
+
+-- /unlock — the inverse of /lock: grant the whole catalogue and turn the dev top-ups back on. Written
+-- from the CONFIGS rather than by undoing whatever /lock trimmed, so it also picks up anything added
+-- since, and it is idempotent — running it twice grants the same set.
+local function cmdUnlock(deps: Deps, player: Player, _args: { string })
+	if not deps.DataService:GetProfile(player) then
+		warn(string.format("%s /unlock no profile loaded", tag(player)))
+		return
+	end
+	workspace:SetAttribute("KartDevMode", true)
+	workspace:SetAttribute("AbilityDevMode", true)
+
+	local function grant(key: string, ids: { string }): number
+		local have = deps.DataService:Get(player, key)
+		local list: { string } = {}
+		local seen: { [string]: boolean } = {}
+		if type(have) == "table" then
+			for _, id in have do
+				if not seen[id] then
+					seen[id] = true
+					table.insert(list, id)
+				end
+			end
+		end
+		for _, id in ids do
+			if not seen[id] then
+				seen[id] = true
+				table.insert(list, id)
+			end
+		end
+		deps.DataService:Set(player, key, list)
+		return #list
+	end
+
+	local kartIds: { string } = {}
+	local modelSkins: { string } = {}
+	for _, desc in KartConfigs.allDescriptors() do
+		table.insert(kartIds, desc.Id)
+		for _, skin in KartSkinConfig.skinsFor(desc.Id) do
+			if KartSkinConfig.isInnate(skin, player.UserId) then
+				table.insert(modelSkins, skin.Id)
+			end
+		end
+	end
+	local abilityIds = AbilityConfigs.playerIds()
+	local abilitySkins: { string } = {}
+	for _, id in abilityIds do
+		for _, skin in AbilitySkinConfig.skinsFor(id) do
+			-- AdminOnly skins stay out: they are the one thing ownership is supposed to gate by hand.
+			if not skin.AdminOnly then
+				table.insert(abilitySkins, skin.Id)
+			end
+		end
+	end
+	local paints: { string } = {}
+	for _, skin in KartShopConfig.Skins do
+		table.insert(paints, skin.Id)
+	end
+
+	print(string.format(
+		"%s /unlock — karts %d, abilities %d, paints %d, model skins %d, ability skins %d (dev top-ups back ON)",
+		tag(player),
+		grant("OwnedKarts", kartIds),
+		grant("OwnedAbilities", abilityIds),
+		grant("OwnedKartSkins", paints),
+		grant("OwnedKartModelSkins", modelSkins),
+		grant("OwnedAbilitySkins", abilitySkins)
+	))
+end
+
+-- /volts [amount] [player] — top up a wallet for testing a purchase. Negative spends, so /volts -500
+-- is how you get back to "can't afford" without buying anything. Defaults to 10000 on yourself.
+local function cmdVolts(deps: Deps, player: Player, args: { string })
+	local amount = tonumber(args[1]) or 10000
+	local target = resolveTarget(player, args[2])
+	if not target then
+		warn(string.format("%s /volts no player matching %q", tag(player), tostring(args[2])))
+		return
+	end
+	local ok, why = Import("AdminGifts").give(target, "Volts", nil, amount)
+	print(string.format("%s /volts %s → %s%s",
+		tag(player), why, target.Name,
+		if ok then string.format(" (balance now %s)", tostring(deps.DataService:Get(target, "Coins"))) else " FAILED"))
+end
+
+-- /give <kind> <id> [qty] [player] — the one grant command; every kind routes through AdminGifts, so
+-- it hands over exactly what a purchase would.
+--   /give volts 5000 [player]          /give item crate_gold 3 [player]
+--   /give kart Kart3 [player]          /give ability NitroBoost [player]
+--   /give paint Gold [player]          /give kartskin Kart1_HoverKart [player]
+--   /give abilityskin Rocket_Wingman [player]
+--   /give all [player]                 -- the whole catalogue
+local GIVE_KINDS: { [string]: string } = {
+	volts = "Volts", v = "Volts", coins = "Volts",
+	item = "Items", items = "Items",
+	kart = "Karts", karts = "Karts",
+	ability = "Abilities", abilities = "Abilities",
+	paint = "Paints", paints = "Paints",
+	kartskin = "ModelSkins", modelskin = "ModelSkins", kartskins = "ModelSkins",
+	abilityskin = "AbilitySkins", abilityskins = "AbilitySkins",
+	all = "All", everything = "All",
+}
+
+local function cmdGive(_deps: Deps, player: Player, args: { string })
+	local AdminGifts = Import("AdminGifts")
+	local kind = GIVE_KINDS[string.lower(args[1] or "")]
+	if not kind then
+		warn(string.format("%s /give <volts|item|kart|ability|paint|kartskin|abilityskin|all> <id> [qty] [player]",
+			tag(player)))
+		return
+	end
+
+	if kind == "All" then
+		local target = resolveTarget(player, args[2])
+		if not target then
+			warn(string.format("%s /give all: no player matching %q", tag(player), tostring(args[2])))
+			return
+		end
+		local granted, total = AdminGifts.unlockAll(target)
+		print(string.format("%s /give all → %s: %d newly granted of %d", tag(player), target.Name, granted, total))
+		return
+	end
+
+	-- Volts reads args[2] as the amount; every other kind reads it as the id and args[3] as quantity.
+	local id: string? = if kind == "Volts" then nil else args[2]
+	local qty = if kind == "Volts" then tonumber(args[2]) else tonumber(args[3])
+	-- The quantity is optional, so on Items a non-numeric third token is the player, not a count.
+	local whoArg = if kind == "Volts" then args[3]
+		elseif kind == "Items" then (if qty then args[4] else args[3])
+		else args[3]
+	if kind ~= "Volts" and not id then
+		warn(string.format("%s /give %s needs an id — known: %s",
+			tag(player), kind, table.concat(AdminGifts.ids(kind), ", ")))
+		return
+	end
+	local target = resolveTarget(player, whoArg)
+	if not target then
+		warn(string.format("%s /give: no player matching %q", tag(player), tostring(whoArg)))
+		return
+	end
+	local ok, why = AdminGifts.give(target, kind, id, qty)
+	print(string.format("%s /give %s → %s: %s%s", tag(player), kind, target.Name, why, if ok then "" else " FAILED"))
+end
+
+-- /football [1|2|off] — the hidden football pitch (FootballConfig.Enabled). Unlike the rest of this
+-- file it answers the player, not the console, because it is the only command a non-admin can run.
+local function cmdFootball(_deps: Deps, player: Player, args: { string })
+	local FootballService = Import("FootballService")
+	local arg = string.lower(args[1] or "") -- "", "1", "2", or off/leave/exit
+	if arg == "off" or arg == "leave" or arg == "exit" then
+		FootballService.leave(player)
+		print(string.format("%s /football left", tag(player)))
+		return
+	end
+	local _, why = FootballService.join(player, tonumber(arg))
+	print(string.format("%s /football %s: %s", tag(player), arg, why))
+	FootballService.notify(player, why)
+end
+
 local handlers: { [string]: (deps: Deps, player: Player, args: { string }) -> () } = {
+	football = cmdFootball,
+	volts = cmdVolts,
+	coins = cmdVolts,
+	give = cmdGive,
+	gift = cmdGive,
+	grant = cmdGive,
+	lock = cmdLock,
+	unlock = cmdUnlock,
+	grantall = cmdUnlock,
 	grantabilityskin = cmdGrantAbilitySkin,
 	mothership = cmdMothership,
 	task = cmdTask,
@@ -468,14 +747,21 @@ local handlers: { [string]: (deps: Deps, player: Player, args: { string }) -> ()
 	abilities = cmdListAbilities,
 }
 
+-- Commands any player may run. /football is a hidden feature, not a dev tool — there is nothing to
+-- find unless FootballConfig.Enabled is on, and the service does its own validation.
+local PUBLIC_COMMANDS: { [string]: true } = {
+	football = true,
+}
+
 local function handleMessage(deps: Deps, player: Player, message: string)
 	if string.sub(message, 1, 1) ~= "/" then return end
-	if not isAdmin(player) then return end
 
 	local tokens = tokenize(message)
 	if #tokens == 0 then return end
 
 	local cmd = string.lower(string.sub(tokens[1], 2))
+	if not (isAdmin(player) or PUBLIC_COMMANDS[cmd]) then return end
+
 	local handler = handlers[cmd]
 	if not handler then
 		warn(string.format("%s unknown command /%s", tag(player), cmd))

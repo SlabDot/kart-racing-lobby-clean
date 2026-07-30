@@ -46,7 +46,8 @@ export type PerKart = {
 	Id: string,
 	Name: string,
 	Description: string,
-	Icon: string,
+	Icon: string, -- emoji glyph, NOT an asset — the fallback for wherever Image is absent
+	Image: string?, -- "rbxassetid://..." tile art; preferred by the garage + selector UI
 	Rarity: string?, -- display tier for shop/selector UI (defaults to "Common" if omitted)
 	Sounds: KartSounds?, -- per-kart engine voice; nil = the shared default engine
 
@@ -147,6 +148,7 @@ export type Descriptor = {
 	Name: string,
 	Description: string,
 	Icon: string,
+	Image: string?,
 	Rarity: string,
 	-- Headline stats surfaced by the selector UI (the Info rows). Pulled straight
 	-- from PerKart so the UI needs no spawned model to render a card.
@@ -199,6 +201,7 @@ local function descriptorFrom(p: PerKart): Descriptor
 		Name = p.Name,
 		Description = p.Description,
 		Icon = p.Icon,
+		Image = p.Image,
 		Rarity = p.Rarity or "Common",
 		BaseTopSpeed = p.BaseTopSpeed,
 		BaseAccel = p.BaseAccel,

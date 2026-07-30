@@ -1,10 +1,12 @@
 --!nonstrict
 --@title: SettingsController
 --[[@description:
-	Tabbed settings modal on StarterGui.Settings. Categories (TABS) and their rows are data; the
-	controller renders the active tab by cloning the authored row templates (SettingName = header,
-	Setting2 = toggle, Setting4 = slider) into Content, and the tab strip (SelectionTab.Settings1..N)
-	switches category. Prefs persist as LocalPlayer attributes (Setting_*, no server API) and drive
+	Tabbed settings modal on StarterGui.SharedUI.SettingsPanel. EVERY row is authored in Studio under
+	Content, named <Tab>_<pref> (Audio_MusicEnabled, Controls_drift, ...); TABS maps each to its frame
+	via `inst` and this controller only binds behaviour to it. A tab switch just flips row visibility --
+	nothing is cloned or destroyed, and layout/art/copy are the designer's. Widget prototypes that have
+	no row to live on (switch on/off endpoints, dropdown popup) sit in SettingsPanel.Templates.
+	Prefs persist as LocalPlayer attributes (Setting_*, no server API) and drive
 	real effects: audio (MusicController + SFX/Music SoundGroups), video (Lighting shadows/post-fx,
 	FPS counter), interface (HudScale user multiplier, UIAnim reduced motion). Opened by a
 	gear icon on the Roblox topbar (TopbarPlus); closed by Header.ExitButton.
@@ -19,6 +21,7 @@ local RunService = game:GetService("RunService")
 local Debris = game:GetService("Debris")
 
 local SoundKit = require(ReplicatedStorage.Scripts.SoundKit)
+local Network = require(ReplicatedStorage.Scripts.Network)
 local Config = ReplicatedStorage.Config
 local MusicConfig = require(Config.MusicConfig)
 local KeybindConfig = require(Config.KeybindConfig)
@@ -31,6 +34,7 @@ local HudScale = require(SharedUI:WaitForChild("HudScale"))
 local MenuManager = require(SharedUI:WaitForChild("MenuManager"))
 local Icon = require(ReplicatedStorage.Scripts.Utilities.ClientModuleUtils._Icon) -- TopbarPlus v3
 local Keybinds = require(SharedUI:WaitForChild("Keybinds"))
+local DataController = require(Controllers.DataController)
 local Import = require(SharedUI:WaitForChild("Import"))
 local SlotState = Import("AbilitySlotState")
 local MusicController = require(Controllers:WaitForChild("Audio"):WaitForChild("MusicController"))
@@ -41,51 +45,67 @@ local player = Players.LocalPlayer
 
 local ATTR_PREFIX = "Setting_"
 local GEAR_ICON = "rbxassetid://78867782275280"
+-- Two levers, and only the second one actually enlarges the gear. IconImageScale is the image's
+-- size WITHIN the widget (theme default 0.5 = half, 1 = edge to edge); the widget clips, so pushing
+-- it past 1 crops the gear rather than growing it. Real size comes from the widget, 44px by default.
+local GEAR_ICON_SCALE = 0.8
+local GEAR_ICON_SIZE = 66 -- 1.5x the stock 44
 local HUD_SCALE_MIN, HUD_SCALE_MAX = 0.7, 1.3 -- slider 0..1 maps here (0.5 -> 1.0)
 
 -- Derived from KeybindConfig, so adding an action there adds a Controls row (and adding a device
 -- adds a column) with no change here. The header carries the device icons above the key cells.
--- Built per render rather than baked into TABS: the ability block has to match the LIVE slot count,
--- which the admin ">3 abilities" command widens mid-session.
+-- Every action is authored as a row under Content.Controls; the ability block is emitted in full and
+-- renderTab hides the slots past the LIVE count, which the admin ">3 abilities" command widens.
 local function controlRows(): { any }
 	local rows: { any } = {}
-	local function group(title: string, want: string, limit: number?)
-		table.insert(rows, { kind = "header", title = title, devices = true })
+	local function group(headerInst: string, want: string)
+		table.insert(rows, { kind = "header", inst = headerInst })
 		for _, action in KeybindConfig.Actions do
-			if action.group == want and (not limit or (action.slot or 0) <= limit) then
-				table.insert(rows, { kind = "keybind", action = action.id, title = action.title })
+			if action.group == want then
+				table.insert(rows, {
+					kind = "keybind",
+					inst = action.id, -- Content.Controls.<action.id>
+					action = action.id,
+					title = action.title,
+					slot = action.slot,
+				})
 			end
 		end
 	end
-	group("Movement", "movement")
-	group("Abilities", "ability", SlotState.get())
+	group("HeaderMovement", "movement")
+	group("HeaderAbilities", "ability")
 	return rows
 end
 
 -- kind: "header" | "toggle" (bool pref) | "slider" (0..1 pref) | "keybind" (per-device binds).
 -- Effects live in applyAll(); keybinds are read straight from Keybinds by InputGather.
+--
+-- Every row is AUTHORED in StarterGui.SharedUI.SettingsPanel.Content, grouped one Frame per tab:
+-- `name` is that group (Content.Audio), `inst` the row inside it (Content.Audio.MusicEnabled). Layout,
+-- art and the visible copy are the designer's -- `title` here is only what a header's device-column
+-- variant re-stamps, never a source of truth for the authored labels.
 local TABS = {
 	{ name = "Audio", rows = {
-		{ kind = "header", title = "Audio" },
-		{ kind = "toggle", pref = "MusicEnabled", default = true, title = "Music", desc = "Background music" },
-		{ kind = "slider", pref = "MusicVolume", default = MusicConfig.Volume, title = "Music Volume", desc = "How loud the music is" },
-		{ kind = "toggle", pref = "SFXEnabled", default = true, title = "Sound Effects", desc = "In-game sound effects" },
-		{ kind = "slider", pref = "SFXVolume", default = 1, title = "SFX Volume", desc = "How loud effects are" },
-		{ kind = "toggle", pref = "MuteAll", default = false, title = "Mute All", desc = "Silence everything" },
+		{ kind = "header", inst = "Header" },
+		{ kind = "toggle", inst = "MusicEnabled", pref = "MusicEnabled", default = true },
+		{ kind = "slider", inst = "MusicVolume", pref = "MusicVolume", default = MusicConfig.Volume },
+		{ kind = "toggle", inst = "SFXEnabled", pref = "SFXEnabled", default = true },
+		{ kind = "slider", inst = "SFXVolume", pref = "SFXVolume", default = 1 },
+		{ kind = "toggle", inst = "MuteAll", pref = "MuteAll", default = false },
 	} },
 	{ name = "Video", rows = {
-		{ kind = "header", title = "Video" },
-		{ kind = "dropdown", pref = "Quality", default = "high", title = "Graphics Quality", desc = "Shadows & post-processing",
+		{ kind = "header", inst = "Header" },
+		{ kind = "dropdown", inst = "Quality", pref = "Quality", default = "high",
 			options = { { label = "Low", value = "low" }, { label = "Medium", value = "medium" }, { label = "High", value = "high" } } },
-		{ kind = "toggle", pref = "FpsCounter", default = false, title = "FPS Counter", desc = "Show frames per second" },
-		{ kind = "dropdown", pref = "Fov", default = 0, title = "Camera FOV", desc = "Field of view while driving",
+		{ kind = "toggle", inst = "FpsCounter", pref = "FpsCounter", default = false },
+		{ kind = "dropdown", inst = "Fov", pref = "Fov", default = 0,
 			options = { { label = "Narrow", value = -10 }, { label = "Normal", value = 0 }, { label = "Wide", value = 10 }, { label = "Extra Wide", value = 20 } } },
 	} },
 	{ name = "Interface", rows = {
-		{ kind = "header", title = "Interface" },
-		{ kind = "slider", pref = "HudScaleHud", default = 0.5, title = "HUD Scale", desc = "Abilities, speed & standings" },
-		{ kind = "slider", pref = "HudScaleMenu", default = 0.5, title = "Menu Scale", desc = "Menus & panels" },
-		{ kind = "toggle", pref = "ReducedMotion", default = false, title = "Reduced Motion", desc = "Turn off UI animations" },
+		{ kind = "header", inst = "Header" },
+		{ kind = "slider", inst = "HudScaleHud", pref = "HudScaleHud", default = 0.5 },
+		{ kind = "slider", inst = "HudScaleMenu", pref = "HudScaleMenu", default = 0.5 },
+		{ kind = "toggle", inst = "ReducedMotion", pref = "ReducedMotion", default = false },
 	} },
 	{ name = "Controls", rowsFn = controlRows },
 }
@@ -93,7 +113,6 @@ local TABS = {
 local root: Frame? -- SharedUI.SettingsPanel (context-agnostic: the topbar gear works in every zone)
 local content: ScrollingFrame?
 local tabStrip: Instance?
-local templates: { [string]: Frame } = {}
 -- Authored dropdown art (Content.SettingDropdownExample): a UIListLayout container plus styled Item
 -- pills. Captured so the popup is the designer's art instead of the flat code-drawn boxes it used to
 -- build from hardcoded RGB. Nil if the example is absent -- openList falls back to the plain build.
@@ -101,7 +120,9 @@ local ddList: Frame? -- the container, emptied of its example items
 local ddItem: Frame? -- one option pill (Outer + Main + gradient + dual label)
 local tabButtons: { Frame } = {}
 local tabPainted = false -- the first paint snaps; only real tab switches animate
-local liveRows: { { row: any, frame: Frame } } = {}
+-- One entry per AUTHORED row, built once in bindRows. `tab` is which tab shows it.
+local liveRows: { { row: any, frame: Frame, tab: number, hScale: number } } = {}
+local tabGroups: { [number]: Frame } = {} -- Content.<tab.name>, shown one at a time
 local activeTab = 1
 
 local sfxGroup: SoundGroup?
@@ -155,11 +176,6 @@ local function setPair(host: Instance?, text: string)
 			l.Text = text
 		end
 	end
-end
-
--- Set both labels of an authored "Title"/"Desc" text group.
-local function setGroup(rowFrame: Instance, groupName: string, text: string)
-	setPair(rowFrame:FindFirstChild(groupName), text)
 end
 
 -- Hover/press on an authored pill: tint its fill, do NOT scale it. A dropdown is a list of targets
@@ -281,6 +297,59 @@ local function dropdownLabel(row: any): string
 	return tostring(v)
 end
 
+-- ── persistence ───────────────────────────────────────────────────────────
+-- The values live as player attributes (fast to read, and Keybinds already worked that way); the
+-- profile is just where they sleep between sessions. Written whole rather than per key: the map is a
+-- few dozen short entries, and a partial write can't leave the panel disagreeing with the profile.
+local SAVE_DEBOUNCE = 1.5
+local saveQueued = false
+
+local function isPrefAttr(name: string): boolean
+	return string.sub(name, 1, #ATTR_PREFIX) == ATTR_PREFIX
+		or string.sub(name, 1, #Keybinds.ATTR_PREFIX) == Keybinds.ATTR_PREFIX
+end
+
+-- The saved map, flat as attributeName -> value. Two prefixes, so one watcher covers the settings
+-- rows AND the keybind cells — a row added to TABS later persists with no extra code.
+local function snapshotPrefs(): { [string]: any }
+	local out: { [string]: any } = {}
+	for name, value in player:GetAttributes() do
+		if isPrefAttr(name) then
+			out[name] = value
+		end
+	end
+	return out
+end
+
+local function queueSave()
+	if saveQueued then
+		return
+	end
+	saveQueued = true
+	-- Debounced: dragging a volume slider writes an attribute per frame, and each one would otherwise
+	-- be a remote call the server then rate-limits away — the LAST value is the one that matters.
+	task.delay(SAVE_DEBOUNCE, function()
+		saveQueued = false
+		Network:FireServer("SettingsSave", snapshotPrefs())
+	end)
+end
+
+-- Copy the saved map onto the attributes, then re-apply. Runs off DataController:OnReady because the
+-- profile replica lands after boot — reading it during Start would just see an empty table.
+local function hydrateFromProfile()
+	local saved = DataController:Get("Settings")
+	if type(saved) ~= "table" then
+		return
+	end
+	for name, value in saved do
+		if type(name) == "string" and isPrefAttr(name) and player:GetAttribute(name) == nil then
+			-- Only fill BLANKS: anything the player already touched this session is newer than the
+			-- profile, and a late replica must not undo a setting they just moved.
+			player:SetAttribute(name, value)
+		end
+	end
+end
+
 -- ── effects ───────────────────────────────────────────────────────────────
 local function setFpsVisible(on: boolean)
 	if on and not fpsGui then
@@ -395,45 +464,9 @@ local function paintSlider(frame: Instance, frac: number, immediate: boolean?)
 	end
 end
 
--- The header's Category holds one icon per device column; only the Controls tab wants it.
--- A header that carries the device columns is authored with its own TitleInputs label, positioned to
--- clear the icon row; a plain header (Audio, Gameplay) keeps the default Title. Exactly one shows.
-local function paintHeaderTitle(frame: Instance, on: boolean, title: string)
-	local inputs = frame:FindFirstChild("TitleInputs")
-	if inputs and inputs:IsA("GuiObject") then
-		inputs.Visible = on
-		if on then
-			setPair(inputs, title)
-		end
-	end
-	local plain = frame:FindFirstChild("Title")
-	if plain and plain:IsA("GuiObject") then
-		-- Only stand the default title down when there is a TitleInputs to stand in for it.
-		plain.Visible = not (on and inputs ~= nil)
-	end
-end
-
-local function paintHeaderDevices(frame: Instance, on: boolean, title: string)
-	paintHeaderTitle(frame, on, title)
-	local cat = frame:FindFirstChild("Category")
-	if not (cat and cat:IsA("GuiObject")) then
-		return
-	end
-	cat.Visible = on
-	if not on then
-		return
-	end
-	for i = 1, 4 do
-		local icon = cat:FindFirstChild("Icon" .. i)
-		if icon and icon:IsA("GuiObject") then
-			local device = KeybindConfig.Devices[i]
-			icon.Visible = device ~= nil
-			if device then
-				setPair(icon, device.icon)
-			end
-		end
-	end
-end
+-- Headers carry no behaviour: each is authored with exactly the title it needs -- a plain Title on
+-- Audio/Video/Interface, and TitleInputs + the Category device-icon row on the two Controls headers,
+-- which is why there is no painter here and bindRows skips them.
 
 -- Column i is KeybindConfig.Devices[i]; a fixed device (touch) shows its state dimmed and isn't
 -- clickable, since MobileHud owns those controls rather than a bind.
@@ -464,7 +497,10 @@ end
 -- The canvas measurement mis-reads those (12 Controls rows measured 1288px of content but produced a
 -- 1200px canvas), so the last row sat ~88px past the end of the scroll and could not be reached.
 -- Pinning both to window-derived offsets makes the measured canvas match the laid-out content exactly.
-local listPadScale: number? = nil
+-- Rows are authored in OFFSET height (a Scale-height child contributes nothing to its group's
+-- AutomaticSize, which collapsed every group to zero in Studio and made them uneditable). The
+-- authored fraction lives on as the row's HScale attribute, and the per-tab list layouts carry
+-- PadScale, so both still recompute against the real viewport here.
 local function pinRowMetrics()
 	local c = content
 	if not c then
@@ -474,13 +510,21 @@ local function pinRowMetrics()
 	if h <= 0 then
 		return
 	end
-	local lay = c:FindFirstChildOfClass("UIListLayout")
-	if lay then
-		if listPadScale == nil then
-			listPadScale = lay.Padding.Scale
-		end
-		if (listPadScale :: number) > 0 then
-			lay.Padding = UDim.new(0, math.round((listPadScale :: number) * h))
+	-- ONLY each tab group's own row layout. Deliberately not GetDescendants: rows carry their own
+	-- UIListLayouts (the header's device-icon row, a keybind's key cells, the dropdown pills) whose
+	-- spacing is relative to the ROW, and rewriting those against the scroll frame's height would
+	-- blow them apart.
+	for _, group in tabGroups do
+		local lay = group:FindFirstChildOfClass("UIListLayout")
+		if lay then
+			local ps = lay:GetAttribute("PadScale")
+			if ps == nil and lay.Padding.Scale > 0 then
+				ps = lay.Padding.Scale
+				lay:SetAttribute("PadScale", ps)
+			end
+			if typeof(ps) == "number" and ps > 0 then
+				lay.Padding = UDim.new(0, math.round(ps * h))
+			end
 		end
 	end
 	for _, e in liveRows do
@@ -590,13 +634,15 @@ local function wireKeybind(frame: Instance, row: any)
 			if box then
 				box.Text = "…"
 			end
-			cancelCapture = Keybinds.capture(device.id, function(item)
+			cancelCapture = Keybinds.capture(device.id, function(item, cleared)
 				cancelCapture = nil
 				if item then
 					Keybinds.set(row.action, device.id, { item })
+				elseif cleared then
+					Keybinds.set(row.action, device.id, {}) -- Backspace/Delete: leave the action unbound
 				end
 				paintKeybind(frame, row) -- also restores the label when Escape cancels
-				if item then
+				if item or cleared then
 					cue(CUE_TICK, 0.35, 1.3)
 					UIAnim.flash(cell) -- the label just swaps text; flash so the rebind reads as landed
 				end
@@ -710,6 +756,10 @@ local function openList(row: any, box: GuiObject, setBoxLabel: (string) -> ())
 	popup.Name = "List"
 	popup.AutomaticSize = Enum.AutomaticSize.Y
 	popup.ZIndex = 61
+	-- Explicit: the prototype lives in SettingsPanel.Templates hidden (it is parented under a rendering
+	-- Frame, so an unhidden template would draw on top of the panel). The clone inherits that, and
+	-- without this the list opens correctly positioned and completely invisible.
+	popup.Visible = true
 	if not ddList then
 		popup.BackgroundColor3 = Color3.fromRGB(28, 32, 44)
 		popup.BorderSizePixel = 0
@@ -724,6 +774,14 @@ local function openList(row: any, box: GuiObject, setBoxLabel: (string) -> ())
 	popup.AnchorPoint = Vector2.new(0, 0)
 	popup.Position = UDim2.fromOffset(bp.X - rp.X, bp.Y - rp.Y + bs.Y + 4)
 	popup.Size = UDim2.fromOffset(bs.X, 0)
+	-- Pills are sized in OFFSET so AutomaticSize.Y can measure them; the authored gap between them is
+	-- Scale, which here would resolve against the height AutomaticSize is still deriving from it. Pin
+	-- it to the content height so the list can't collapse on itself.
+	local pillH = math.max(30, bs.Y)
+	local popupLay = popup:FindFirstChildOfClass("UIListLayout")
+	if popupLay and popupLay.Padding.Scale > 0 then
+		popupLay.Padding = UDim.new(0, math.round(popupLay.Padding.Scale * pillH * #row.options))
+	end
 	for _, o in row.options do
 		-- The authored Item is a Frame, so it needs a transparent hit button over it -- the same pattern
 		-- every other authored control in this panel uses.
@@ -735,7 +793,7 @@ local function openList(row: any, box: GuiObject, setBoxLabel: (string) -> ())
 			-- so a centre-anchored child sits half its own size up and to the left of its slot.
 			pill.AnchorPoint = Vector2.new(0, 0)
 			pill.Position = UDim2.fromScale(0, 0)
-			pill.Size = UDim2.new(1, 0, 0, math.max(30, bs.Y))
+			pill.Size = UDim2.new(1, 0, 0, pillH)
 			pill.Visible = true
 			setItemLabel(pill, o.label)
 			local overlay = Instance.new("TextButton")
@@ -748,7 +806,7 @@ local function openList(row: any, box: GuiObject, setBoxLabel: (string) -> ())
 			opt, hit = pill, overlay
 		else
 			local plain = Instance.new("TextButton")
-			plain.Size = UDim2.new(1, 0, 0, math.max(30, bs.Y))
+			plain.Size = UDim2.new(1, 0, 0, pillH)
 			plain.BackgroundColor3 = Color3.fromRGB(44, 50, 68)
 			plain.TextColor3 = Color3.fromRGB(235, 238, 245)
 			plain.Font = Enum.Font.GothamMedium
@@ -784,9 +842,9 @@ local function openList(row: any, box: GuiObject, setBoxLabel: (string) -> ())
 end
 
 local function wireDropdown(frame: Instance, row: any)
-	local switch = frame:FindFirstChild("Toggle") -- the row template is the toggle's; drop its switch
-	if switch then
-		switch:Destroy()
+	local switch = frame:FindFirstChild("Toggle") -- a dropdown row authored off the toggle art
+	if switch and switch:IsA("GuiObject") then
+		switch.Visible = false -- hidden, not destroyed: this is the designer's instance now
 	end
 	-- The closed control, in the same authored pill the list is made of. `box` stays the node everything
 	-- downstream measures and positions against (openList reads its AbsolutePosition/AbsoluteSize), and
@@ -794,7 +852,29 @@ local function wireDropdown(frame: Instance, row: any)
 	local box: GuiObject
 	local boxHit: GuiButton
 	local setBoxLabel: (string) -> ()
-	if ddItem then
+	local authored = frame:FindFirstChild("DropdownBox")
+	if authored and authored:IsA("GuiObject") then
+		-- Authored in Studio: adopt it as-is. Its own TextButton is the hit target -- the pill art
+		-- ships one, and leaving it unbound is what made a click land on nothing. Geometry is NOT
+		-- rewritten here; where the control sits on the row is the designer's call.
+		local pill = authored
+		pill.Visible = true
+		local hit = pill:FindFirstChild("Hit") or pill:FindFirstChildWhichIsA("TextButton")
+		if not (hit and hit:IsA("GuiButton")) then
+			local overlay = Instance.new("TextButton")
+			overlay.Name = "Hit"
+			overlay.Size = UDim2.fromScale(1, 1)
+			overlay.BackgroundTransparency = 1
+			overlay.Text = ""
+			overlay.ZIndex = 20
+			overlay.Parent = pill
+			hit = overlay
+		end
+		box, boxHit = pill, hit :: GuiButton
+		setBoxLabel = function(text: string)
+			setItemLabel(pill, text)
+		end
+	elseif ddItem then
 		local pill = ddItem:Clone()
 		pill.Name = "DropdownBox"
 		pill.Visible = true
@@ -806,6 +886,11 @@ local function wireDropdown(frame: Instance, row: any)
 		overlay.ZIndex = 20
 		overlay.Parent = pill
 		box, boxHit = pill, overlay
+		pill.AnchorPoint = Vector2.new(1, 0.5)
+		pill.Position = UDim2.new(1, -14, 0.5, 0)
+		pill.Size = UDim2.new(0.34, 0, 0.55, 0)
+		pill.ZIndex = 10
+		pill.Parent = frame
 		setBoxLabel = function(text: string)
 			setItemLabel(pill, text)
 		end
@@ -816,21 +901,23 @@ local function wireDropdown(frame: Instance, row: any)
 		plain.TextColor3 = Color3.fromRGB(235, 238, 245)
 		plain.Font = Enum.Font.GothamMedium
 		plain.TextScaled = true
+		plain.AnchorPoint = Vector2.new(1, 0.5)
+		plain.Position = UDim2.new(1, -14, 0.5, 0)
+		plain.Size = UDim2.new(0.34, 0, 0.55, 0)
+		plain.ZIndex = 10
+		plain.Parent = frame
 		box, boxHit = plain, plain
 		setBoxLabel = function(text: string)
 			plain.Text = text
 		end
 	end
-	box.AnchorPoint = Vector2.new(1, 0.5)
-	box.Position = UDim2.new(1, -14, 0.5, 0)
-	box.Size = UDim2.new(0.34, 0, 0.55, 0)
-	box.ZIndex = 10
 	setBoxLabel(dropdownLabel(row) .. "  ▾")
-	box.Parent = frame
-	if ddItem then
-		bindPillHover(box, boxHit) -- matches the list it opens: tint, no scale
-	else
+	-- Pill art gets the tint-on-hover the list uses; the plain fallback is a real button, so it gets
+	-- the standard press. Keyed off what `box` actually IS, not off whether a template happened to load.
+	if box:IsA("GuiButton") then
 		UIAnim.bindButton(boxHit)
+	else
+		bindPillHover(box, boxHit) -- matches the list it opens: tint, no scale
 	end
 	boxHit.Activated:Connect(function()
 		if activePopup then
@@ -842,6 +929,59 @@ local function wireDropdown(frame: Instance, row: any)
 end
 
 -- ── rendering ─────────────────────────────────────────────────────────────
+-- Attach behaviour to the authored rows, once. Nothing is created here: a row that is renamed or
+-- deleted in Studio simply stops being wired (and says so) rather than being rebuilt from code, so
+-- Content stays the single source of truth for what the panel looks like.
+local function bindRows()
+	local c = content
+	if not c then
+		return
+	end
+	table.clear(liveRows)
+	table.clear(tabGroups)
+	for tabIndex, tab in TABS do
+		local group = c:FindFirstChild(tab.name)
+		if not (group and group:IsA("Frame")) then
+			warn(string.format("[Settings] tab group %q missing from Content", tab.name))
+			continue
+		end
+		tabGroups[tabIndex] = group
+		for _, row in (if tab.rowsFn then tab.rowsFn() else tab.rows) do
+			local frame = group:FindFirstChild(row.inst)
+			if not (frame and frame:IsA("Frame")) then
+				-- Ability rows are authored only up to DEFAULT_SLOTS (3). KeybindConfig still emits an
+				-- action per slot to MAX_SLOTS (11) so the admin widen command binds real keys, but
+				-- those extra slots have no row to rebind from and their absence is expected, not a
+				-- fault -- author an abilityN frame under Content.Controls if you want one.
+				if row.slot == nil then
+					warn(string.format("[Settings] authored row %q missing from Content.%s", tostring(row.inst), tab.name))
+				end
+				continue
+			end
+			frame.Visible = true -- rows stay on inside their group; the GROUP is what a tab toggles
+			if row.kind == "toggle" then
+				wireToggle(frame, row)
+			elseif row.kind == "slider" then
+				wireSlider(frame, row)
+			elseif row.kind == "keybind" then
+				wireKeybind(frame, row)
+			elseif row.kind == "dropdown" then
+				wireDropdown(frame, row)
+			end
+			-- HScale is the authored height as a fraction of Content, kept as an attribute because the
+			-- Size itself is offset (see pinRowMetrics). Falls back to a Scale height for any row still
+			-- authored the old way.
+			local hs = frame:GetAttribute("HScale")
+			table.insert(liveRows, {
+				row = row,
+				frame = frame,
+				tab = tabIndex,
+				hScale = if typeof(hs) == "number" then hs else frame.Size.Y.Scale,
+			})
+		end
+	end
+end
+
 local function renderTab(index: number)
 	if not content then
 		return
@@ -887,49 +1027,32 @@ local function renderTab(index: number)
 	end
 	tabPainted = true
 
-	for _, e in liveRows do
-		e.frame:Destroy()
+	-- Rows are authored and bound once (bindRows); a tab switch only decides which are shown, so
+	-- nothing is destroyed or rebuilt and the designer's instances stay put. UIListLayout skips
+	-- hidden children, so the visible tab closes up on its own.
+	-- The ability slot count is read HERE, not baked in at bind time: the admin ">3 abilities"
+	-- command widens it mid-session, and the extra rows are already authored and waiting.
+	local slots = SlotState.get()
+	local shown: { any } = {}
+	for i, g in tabGroups do
+		g.Visible = i == index
 	end
-	table.clear(liveRows)
-
-	local tab = TABS[index]
-	for order, row in (if tab.rowsFn then tab.rowsFn() else tab.rows) do
-		local tmpl = templates[row.kind]
-		if not tmpl then
-			continue
+	for _, e in liveRows do
+		local on = e.tab == index and (e.row.slot == nil or e.row.slot <= slots)
+		-- Only slot-gated rows are touched individually; everything else rides its group's Visible,
+		-- so a tab switch is four property writes rather than thirty-five.
+		if e.row.slot ~= nil then
+			e.frame.Visible = e.row.slot <= slots
 		end
-		local frame = tmpl:Clone()
-		frame.Name = "Row" .. order
-		frame.LayoutOrder = order
-		frame.Visible = true
-		setGroup(frame, "Title", row.title or "")
-		if row.desc then
-			setGroup(frame, "Desc", row.desc)
+		if on then
+			repaintRow(e, true)
+			-- Hidden before it can draw: showing at full opacity for a frame before the fade takes
+			-- hold is what made a tab switch read as a bad refresh.
+			if not first then
+				UIAnim.fadeTree(e.frame, 1, 0)
+			end
+			table.insert(shown, e)
 		end
-		if row.kind == "header" then
-			paintHeaderDevices(frame, row.devices == true, row.title or "")
-		elseif row.kind == "toggle" then
-			wireToggle(frame, row)
-		elseif row.kind == "slider" then
-			wireSlider(frame, row)
-		elseif row.kind == "keybind" then
-			wireKeybind(frame, row)
-		elseif row.kind == "dropdown" then
-			wireDropdown(frame, row)
-		end
-		-- Captured from the template before pinRowMetrics converts it to an offset, so a viewport
-		-- resize can recompute the height instead of compounding off the already-pinned value.
-		local entry = { row = row, frame = frame, hScale = frame.Size.Y.Scale }
-		table.insert(liveRows, entry)
-		repaintRow(entry, true)
-		-- Hidden BEFORE parenting, and only once repaintRow has written the row's final look: parent
-		-- first and it renders at full opacity for a frame before any fade can hide it, which is the
-		-- flash that made a tab switch read as a bad refresh. Fading after the repaint also means the
-		-- captured "authored" transparency is the painted one, so the fade lands on the right value.
-		if not first then
-			UIAnim.fadeTree(frame, 1, 0)
-		end
-		frame.Parent = content
 	end
 	pinRowMetrics()
 	content.CanvasPosition = Vector2.zero -- a tab switch should start at the top, not mid-scroll
@@ -940,7 +1063,7 @@ local function renderTab(index: number)
 	-- children, so moving one reflows every row under it. Skipped on the first paint, where Open()'s
 	-- riseIn already fades the whole panel.
 	if not first then
-		for _, e in liveRows do
+		for _, e in shown do
 			UIAnim.fadeTree(e.frame, 0, 0.13)
 		end
 	end
@@ -951,13 +1074,12 @@ local function buildTabs()
 		return
 	end
 	for i, tab in TABS do
-		local btn = tabStrip:FindFirstChild("Settings" .. i)
+		-- Named for its category (Tab_Audio), not its slot, so reordering the strip in Studio can't
+		-- silently repoint a tab. Its label is authored too -- nothing is written here.
+		local btn = tabStrip:FindFirstChild("Tab_" .. tab.name)
 		if not (btn and btn:IsA("Frame")) then
+			warn(string.format("[Settings] tab button %q missing from SelectionTab", "Tab_" .. tab.name))
 			continue
-		end
-		local title = btn:FindFirstChild("Title")
-		if title and title:IsA("TextLabel") then
-			title.Text = tab.name
 		end
 		local hit = Instance.new("TextButton")
 		hit.Name = "Hit"
@@ -973,10 +1095,10 @@ local function buildTabs()
 		end)
 		table.insert(tabButtons, btn)
 	end
-	-- Hide authored tab slots we have no category for.
-	for i = #TABS + 1, 6 do
-		local extra = tabStrip:FindFirstChild("Settings" .. i)
-		if extra and extra:IsA("GuiObject") then
+	-- Spare authored tab slots (Spare5/Spare6) are already hidden in Studio; belt-and-braces in case
+	-- one gets switched back on while its category doesn't exist.
+	for _, extra in tabStrip:GetChildren() do
+		if extra:IsA("GuiObject") and extra.Name:match("^Spare%d+$") then
 			extra.Visible = false
 		end
 	end
@@ -987,6 +1109,13 @@ end
 local function registerGearButton()
 	local icon = Icon.new()
 	icon:setImage(GEAR_ICON)
+	icon:setImageScale(GEAR_ICON_SCALE)
+	-- No iconState -> applies to every state, so it can't shrink back on hover/select.
+	icon:modifyTheme({
+		{ "Widget", "MinimumWidth", GEAR_ICON_SIZE },
+		{ "Widget", "MinimumHeight", GEAR_ICON_SIZE },
+		{ "Widget", "DesiredWidth", GEAR_ICON_SIZE },
+	})
 	icon:setCaption("Settings")
 	icon:align("Right")
 	icon:oneClick(true)
@@ -1060,6 +1189,9 @@ function SettingsController:Init()
 	MenuManager.register("Settings", {
 		group = "panel",
 		modal = true,
+		-- Reachable from the topbar in every zone and it's an overlay, not somewhere you go — so you
+		-- keep walking while it's open instead of being pinned in place to change the volume.
+		freeze = false,
 		setOpen = function(on)
 			if on then
 				SettingsController.Open()
@@ -1070,50 +1202,33 @@ function SettingsController:Init()
 	})
 	HudScale.attach(root)
 
-	-- Capture the authored row templates, then clear the placeholder rows.
-	local map = { header = "SettingName", toggle = "Setting2", slider = "Setting4", keybind = "SettingKeybind" }
-	for kind, srcName in map do
-		local src = content:FindFirstChild(srcName)
-		if src and src:IsA("Frame") then
-			templates[kind] = src:Clone()
-		end
-	end
-	-- The on ("Toggle") and off ("DisabledToggle") states are authored as separate frames, usually on
-	-- different example rows. Read both endpoints, then keep ONE live switch per row to travel between.
-	if templates.toggle then
-		local offSwitch
-		for _, c in content:GetChildren() do
-			local w = c:FindFirstChild("DisabledToggle")
-			if w and w:IsA("GuiObject") then
-				offSwitch = w
-				break
+	-- Widget prototypes live in SettingsPanel.Templates -- authored, never rendered. Only two things
+	-- still need a prototype: the switch's two endpoints (a push-only knob can't derive its own off
+	-- state) and the dropdown popup, which is transient and has no row to live on. Every ROW is
+	-- authored directly in Content and merely bound below.
+	local tpl = root:FindFirstChild("Templates")
+	if tpl then
+		local onRow = tpl:FindFirstChild("ToggleOn")
+		local offRow = tpl:FindFirstChild("ToggleOff")
+		switchStates = UIAnim.switchStates(
+			onRow and onRow:FindFirstChild("Toggle"),
+			offRow and offRow:FindFirstChild("DisabledToggle")
+		)
+		local list = tpl:FindFirstChild("DropdownList")
+		if list and list:IsA("Frame") then
+			ddList = list:Clone()
+			local proto = ddList:FindFirstChild("Item2") or ddList:FindFirstChild("Item1")
+			ddItem = if proto and proto:IsA("Frame") then proto:Clone() else nil
+			for _, c in ddList:GetChildren() do
+				if c:IsA("GuiObject") then
+					c:Destroy() -- keep the layout, drop the placeholder items
+				end
 			end
 		end
-		switchStates = UIAnim.switchStates(templates.toggle:FindFirstChild("Toggle"), offSwitch)
-		local stray = templates.toggle:FindFirstChild("DisabledToggle")
-		if stray then
-			stray:Destroy()
-		end
+	else
+		warn("[Settings] SettingsPanel.Templates missing; switch + dropdown art unavailable")
 	end
-	templates.dropdown = templates.toggle -- the dropdown ROW reuses the toggle row chrome
-	-- ...but the LIST it opens has its own authored art. Grab the container (for its UIListLayout +
-	-- padding) and one Item as the option pill, then strip the example items out of the container.
-	local dropdownEx = content:FindFirstChild("SettingDropdownExample")
-	if dropdownEx and dropdownEx:IsA("Frame") then
-		ddList = dropdownEx:Clone()
-		local proto = ddList:FindFirstChild("Item2") or ddList:FindFirstChild("Item1")
-		ddItem = if proto and proto:IsA("Frame") then proto:Clone() else nil
-		for _, c in ddList:GetChildren() do
-			if c:IsA("GuiObject") then
-				c:Destroy() -- keep the layout, drop the four placeholder rows
-			end
-		end
-	end
-	for _, c in content:GetChildren() do
-		if c:IsA("GuiObject") then
-			c:Destroy()
-		end
-	end
+	bindRows()
 
 	-- A bottom gutter so the last row on a long tab (Controls) clears the panel edge. This has to be
 	-- UIPadding in OFFSET, never a computed CanvasSize: a ScrollingFrame's Scale-sized children
@@ -1141,6 +1256,28 @@ function SettingsController:Start()
 			MenuManager.close("Settings")
 		end)
 	end
+
+	-- RESET: clears every stored pref and bind, so the panel falls back to the config defaults. The way
+	-- out of a bind you can't undo from the cell itself (a mouse button bound to something you now
+	-- trigger by clicking) — and the save watcher pushes the cleared map, so it survives the rejoin too.
+	local reset = pathTo(root, "Header", "ResetButton", "Main") :: GuiButton?
+	if reset then
+		UIAnim.bindButton(reset)
+		reset.Activated:Connect(function()
+			stopCapture() -- a cell mid-capture would write its bind back on top of the reset
+			for name in player:GetAttributes() do
+				if isPrefAttr(name) then
+					player:SetAttribute(name, nil)
+				end
+			end
+			Keybinds.resetAll() -- clears its cache as well as the attributes
+			applyAll()
+			for _, e in liveRows do
+				repaintRow(e, true)
+			end
+			cue(CUE_TICK, 0.4, 1.1)
+		end)
+	end
 	-- A rebind from any cell repaints the rest, so a key stolen from another action updates there too.
 	Keybinds.onChanged(function()
 		for _, e in liveRows do
@@ -1151,7 +1288,25 @@ function SettingsController:Start()
 	end)
 
 	renderTab(1)
-	applyAll() -- reflect persisted prefs before the panel is opened
+	applyAll() -- defaults immediately, so audio is never left at full while the profile is in flight
+
+	-- Then the saved prefs, once the profile replica lands: without this the join applies defaults and
+	-- the player turns the music down again every single session. OnReady rather than a wait, so the
+	-- loader is never blocked on the network.
+	DataController:OnReady(function()
+		hydrateFromProfile()
+		applyAll()
+		for _, e in liveRows do
+			repaintRow(e, true) -- the rows were built from defaults; show what was actually restored
+		end
+		-- Only start watching AFTER hydrating, or the hydrate's own SetAttribute calls would queue a
+		-- save that writes the profile straight back over itself.
+		player.AttributeChanged:Connect(function(name: string)
+			if isPrefAttr(name) then
+				queueSave()
+			end
+		end)
+	end)
 end
 
 return SettingsController

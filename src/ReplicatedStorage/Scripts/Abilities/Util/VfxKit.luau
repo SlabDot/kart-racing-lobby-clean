@@ -7,6 +7,7 @@ local TweenService = game:GetService("TweenService")
 
 local VFX = require(script.Parent:WaitForChild("VFX"))
 local MatchScene = require(script.Parent.Parent.Parent:WaitForChild("MatchScene"))
+local AbilitySweep = require(script.Parent:WaitForChild("AbilitySweep"))
 
 local VfxKit = {}
 
@@ -61,6 +62,7 @@ KINDS.beam = function(c, e, pos, _vb)
 	part.CanCollide = false
 	part.CanQuery = false
 	part.CanTouch = false
+	AbilitySweep.mark(part)
 	part.Parent = MatchScene.localVfxParent()
 	TweenService:Create(part, TweenInfo.new(e.time or 0.5, Enum.EasingStyle.Quad, Enum.EasingDirection.In), {
 		Transparency = 1,
@@ -74,6 +76,7 @@ KINDS.particles = function(c, e, _pos, vb)
 	local host = vb or c.casterBody
 	if not host then return end
 	local att = Instance.new("Attachment")
+	AbilitySweep.mark(att) -- rides the victim's Body, outside every scene folder
 	att.Parent = host
 	local pe = Instance.new("ParticleEmitter")
 	pe.Texture = e.texture or "rbxasset://textures/particles/sparkles_main.dds"
@@ -108,6 +111,7 @@ KINDS.hover = function(_c, e, pos, _vb)
 	p.CanQuery = false
 	p.CanTouch = false
 	p.CFrame = CFrame.new(pos + Vector3.new(0, height, 0))
+	AbilitySweep.mark(p)
 	p.Parent = MatchScene.localVfxParent()
 	local time = e.time or 0.6
 	if e.drop then

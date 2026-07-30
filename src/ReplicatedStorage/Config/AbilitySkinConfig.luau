@@ -15,6 +15,7 @@
 ]]
 
 local AbilityShopConfig = require(script.Parent.AbilityShopConfig)
+local PriceConfig = require(script.Parent.PriceConfig)
 
 local AbilitySkinConfig = {}
 
@@ -23,6 +24,7 @@ export type AbilitySkin = {
 	Name: string,
 	Rarity: string, -- RarityConfig tier (drives the badge colour)
 	Price: number, -- Volts; 0 = free. Owned via grant (crate/premium), not a coin buy.
+	Description: string?, -- flavour line for the garage card; falls back to the ability's own
 	Icon: string?, -- "rbxassetid://..." for the garage tile; nil = the parent ability's Image.
 	-- Asset paths ("Sounds/Hum", "VFX/Burst") this skin must author ITSELF. A skin silently
 	-- inherits anything it doesn't override, which is usually right -- but wrong when the new
@@ -48,10 +50,12 @@ local SKINS: { [string]: { AbilitySkin } } = {
 	-- NitroBoost.luau's FLAME_PALETTE — re-listing one here is all it takes to bring it back.
 	NitroBoost = {
 		{ Id = "NitroBoost_Blue", Name = "Blue Flame", Rarity = "Rare", Price = 1000,
+		  Description = "Cold blue burn in place of the stock orange.",
 		  Icon = "rbxassetid://119197132214387" },
 	},
 	Magnetizer = {
 		{ Id = "Magnetizer_Voidpull", Name = "Voidpull", Rarity = "Rare", Price = 1000,
+		  Description = "Drags racers in on void light rather than magnetism.",
 		  Icon = "rbxassetid://102216711907935" },
 	},
 	-- One rigid wing instead of a poppable bunch: it mounts ON the kart (MountBack/Lift/Pitch on the
@@ -59,13 +63,15 @@ local SKINS: { [string]: { AbilitySkin } } = {
 	-- glider is wrong, hence the Needs.
 	BalloonBoost = {
 		{ Id = "BalloonBoost_Paraglider", Name = "Paraglider", Rarity = "Epic", Price = 1500,
-		  Icon = "rbxassetid://76116550311533", Needs = { "Sounds/Liftoff" } },
+		  Description = "One rigid wing instead of a balloon bunch. Fades out rather than popping.",
+		  Icon = "rbxassetid://76116550311533", Needs = { "Sounds/Liftoff", "Sounds/Wind" } },
 	},
 	-- A COLOUR skin: SlimeThrow draws itself procedurally (held gob, drip, ball, lens splat) and its
 	-- SKIN_LOOK palette also recolours the shared Slime rigs, so this needs no Skins/ art at all.
 	-- The splat sound is the one thing a recolour can't fake -- a tomato bursts, it doesn't squelch.
 	SlimeThrow = {
 		{ Id = "SlimeThrow_Tomato", Name = "Tomato Throw", Rarity = "Epic", Price = 1500,
+		  Description = "Same throw, ripe tomato. Bursts where the slime squelches.",
 		  Icon = "rbxassetid://116502359519082", Needs = { "Sounds/Splat" } },
 	},
 	-- Shield's shell is one authored model shared by every skin; each skin ships its own
@@ -74,31 +80,42 @@ local SKINS: { [string]: { AbilitySkin } } = {
 	-- Crimson = admin-only showpiece (red telescoping crystal spikes). Aegis = 3 upright shields
 	-- orbiting the kart on a level ring, each floating on its own phase.
 	Shield = {
-		{ Id = "Shield_Crimson", Name = "Crimson Shield", Rarity = "Mythic", Price = 0, AdminOnly = true },
-		{ Id = "Shield_Aegis", Name = "Aegis", Rarity = "Epic", Price = 1500 },
+		{ Id = "Shield_Crimson", Name = "Crimson Shield", Rarity = "Mythic", Price = 0, AdminOnly = true,
+		  Description = "Telescoping crystal spikes in deep red." },
+		{ Id = "Shield_Aegis", Name = "Aegis", Rarity = "Epic", Price = 1500,
+		  Description = "Three upright shields orbiting on a level ring, each on its own phase." },
 	},
 	TNTDrop = {
 		{ Id = "TNTDrop_TimeBomb", Name = "Time Bomb", Rarity = "Rare", Price = 1000,
+		  Description = "A ticking clock face on the charge. Same bang at the end of it.",
 		  Icon = "rbxassetid://108675078373557" },
 	},
 	-- Cosmetic art swap: DiscoFever already threads skinId through every asset call (ball, notes,
 	-- music via Karts.getSkin), so the skin is one config row plus a Skins/DiscoFever_Sun/ folder
 	-- that reuses the base leaf names (Models/Sphere, VFX/ToPlayers, Sounds/DiscoMusic). Models/Sphere
 	-- is the sun: a flat sprite + neon core, so it ships as a Model with `FaceCamera` rather than the
-	-- base ball's single part. Notes + music art land in the place later.
+	-- base ball's single part.
+	--
+	-- Nothing about being caught by it is a disco, so it re-authors the whole victim layer: a sunrise
+	-- swell instead of the track, a fire bed instead of silence, and a sun engulfing the racer instead
+	-- of the music notes (all built from the sun's own emitters, so the palette matches the ball).
+	-- The preview choreography swaps with it — see SKIN_CHOREO in DiscoFever.luau.
 	DiscoFever = {
-		{ Id = "DiscoFever_Sun", Name = "The Sun", Rarity = "Legendary", Price = 3000 },
+		{ Id = "DiscoFever_Sun", Name = "The Sun", Rarity = "Legendary", Price = 3000,
+		  Description = "The disco ball becomes a small sun. Everyone still dances.",
+		  Needs = { "Sounds/DiscoMusic", "Sounds/ToPlayers", "VFX/ToPlayers" } },
 	},
-	-- Behavioural (not art): the gunner is re-skinned at spawn to one of the CASTER's own friends'
-	-- avatars (Rocket.luau reads the id; RocketLauncher.applyFriendGunner does the ApplyDescription),
-	-- so a real buddy rides shotgun. No Skins/ folder — the look comes from the friend's Humanoid
-	-- Description, not authored assets.
+	-- Behavioural (not art): the gunner IS one of the CASTER's own friends' avatars, cycling to a
+	-- different buddy on each cast (RocketLauncher's Wingman roster). No Skins/ folder — the look comes
+	-- from the friends' Humanoid Descriptions, not authored assets.
 	Rocket = {
 		{ Id = "Rocket_Wingman", Name = "Wingman", Rarity = "Legendary", Price = 2500,
-		  Icon = "rbxassetid://74195416420438" },
+		  Description = "Your gunner is one of your own friends. A different one every cast.",
+		  Icon = "rbxassetid://136063377694830" },
 	},
 	UFO = {
 		{ Id = "UFO_Mothership", Name = "Mothership", Rarity = "Mythic", Price = 5000,
+		  Description = "A hull four times the width of the stock saucer, hovering twice as high.",
 		  Icon = "rbxassetid://83573647324659" },
 	},
 	-- A genuine behavioural variant (Jump.luau SKIN_PLAY), not a recolour: it re-shapes the whole arc
@@ -106,13 +123,15 @@ local SKINS: { [string]: { AbilitySkin } } = {
 	-- "Boing" under a helicopter is the giveaway.
 	Jump = {
 		{ Id = "Jump_Chopper", Name = "Chopper", Rarity = "Epic", Price = 1800,
+		  Description = "Rotor assisted lift. Higher, wider, and a pirouette instead of a somersault.",
 		  Needs = { "Sounds/Boing", "VFX/Wind Effects" } }, -- rotor spin-up + downwash, not a spring
 	},
 	-- Industrial IS the ability's original look (a black slab with an energy beam across it), demoted
 	-- when the brick-and-caution-tape wall became the default. Inherits everything else, and has no
 	-- Tape* parts, so it raises as one rigid slab.
 	BEWARE = {
-		{ Id = "BEWARE_Industrial", Name = "Industrial", Rarity = "Rare", Price = 1000 },
+		{ Id = "BEWARE_Industrial", Name = "Industrial", Rarity = "Rare", Price = 1000,
+		  Description = "The original slab: black steel and an energy beam, no caution tape." },
 	},
 	-- Singularity is the ability's ORIGINAL look, demoted to a skin when the new default
 	-- landed. Tornado swaps the singularity for a funnel and drops the lensing warp
@@ -121,11 +140,19 @@ local SKINS: { [string]: { AbilitySkin } } = {
 		-- Tornado needs its own bed: inheriting the base singularity Hum puts a black-hole
 		-- drone under a funnel cloud. Singularity IS the original look, so it inherits.
 		{ Id = "BlackHole_Tornado", Name = "Tornado", Rarity = "Epic", Price = 1500,
+		  Description = "A funnel cloud instead of a collapse. Throws racers straight up, not in.",
 		  Icon = "rbxassetid://94089048631294", Needs = { "Sounds/Hum" } },
 		{ Id = "BlackHole_Singularity", Name = "Singularity", Rarity = "Legendary", Price = 3000,
+		  Description = "The original collapse, lensing warp and all.",
 		  Icon = "rbxassetid://113920066076578" },
 	},
 }
+
+-- Prices live in PriceConfig (one file for every purchasable) and are stamped on here, so the Price
+-- written in each entry above is a placeholder the stamp overwrites.
+for _, list in SKINS do
+	PriceConfig.stampPrices("AbilitySkins", list)
+end
 
 AbilitySkinConfig.Skins = SKINS
 

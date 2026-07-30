@@ -3,11 +3,12 @@
 	Menu-driven matchmaking (the Play menu's queues), parallel to the pad-based LobbyQueueService.
 	A player picks a mode (1v1/2v2/…) and a channel and the client fires MatchmakeRequest:
 
-		Lobby  — play right here: when enough players gather, MatchManager:Begin runs the match
-		         as a layer on the shared lobby map (no teleport).
-		Global — cross-server: reserve a server of MatchmakingConfig.MatchPlaceId and teleport the
-		         party with TeleportData (mode/teamSize/expectedUserIds/teams). Falls back to a
-		         Lobby start when the match place isn't configured (or in Studio) so it's testable.
+		Lobby  — play right here, as a layer on the shared lobby map (no teleport).
+		Global — cross-server: a reserved server of MatchmakingConfig.MatchPlaceId, falling back to
+		         a Lobby start when none is configured (or in Studio) so it's testable.
+
+	The channel is the only difference between them here: both hand the formed party to MatchLaunch,
+	which owns the destination decision, the TeleportData and the reserve/teleport itself.
 
 	Parties (PartyService) queue as ONE group: when any member queues, the whole roster is enqueued
 	together and kept on the same team where the mode's team size allows. Each player holds at most
@@ -20,20 +21,16 @@
 ]]
 
 local Players = game:GetService("Players")
-local RunService = game:GetService("RunService")
-local TeleportService = game:GetService("TeleportService")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 
 local Shared = ReplicatedStorage.Scripts
 local Config = ReplicatedStorage.Config
 local Network = require(Shared.Network)
 local MatchModes = require(Config.MatchModes)
-local MatchmakingConfig = require(Config.MatchmakingConfig)
 local Import = require(script:FindFirstAncestor("Services").Import)
 local MatchService = Import("MatchService")
-local MatchManager = Import("MatchManager")
+local MatchLaunch = Import("MatchLaunch")
 local PartyService = Import("PartyService")
-local Analytics = Import("Analytics")
 
 local MatchmakingService = {}
 
@@ -120,6 +117,12 @@ local function removeGroupOf(userId: number): ({ number }, Ticket?)
 	return { userId }, t
 end
 
+-- Read by LobbyQueueService: a menu ticket takes the player off the physical pads, so nobody can be
+-- committed to two matchmaking flows at once (they'd be launched into two matches).
+function MatchmakingService.HasTicket(userId: number): boolean
+	return ticket[userId] ~= nil
+end
+
 local function canQueue(player: Player): boolean
 	if player:GetAttribute("InTraining") == true then
 		return false
@@ -148,69 +151,24 @@ local function notifyStarting(party: { number }, mode: MatchModes.Mode, channel:
 	end
 end
 
-local function startLobby(party: { number }, teams: { { number } }, mode: MatchModes.Mode)
-	local id = MatchManager:Begin({ players = playersFrom(party), teams = teams })
-	if not id then
-		for _, uid in party do
-			fireStatus(uid, { inQueue = false, modeId = mode.id, channel = "lobby", state = "error" })
-		end
-		return
-	end
-	for _, p in playersFrom(party) do
-		Analytics.funnel(p, "Match", "TeleportIssued", { teamSize = mode.teamSize })
-		Analytics.funnel(p, "Match", "MatchArrived", { teamSize = mode.teamSize })
-	end
-	notifyStarting(party, mode, "lobby")
-end
-
-local function startGlobal(party: { number }, teams: { { number } }, mode: MatchModes.Mode)
-	local placeId = MatchmakingConfig.MatchPlaceId
-	if placeId == nil or placeId == 0 or RunService:IsStudio() then
-		if placeId == nil or placeId == 0 then
-			warn("[MatchmakingService] global requested but MatchmakingConfig.MatchPlaceId is unset — starting in lobby")
-		end
-		startLobby(party, teams, mode)
-		return
-	end
-
-	-- String keys: TeleportData is JSON-serialised across the teleport. Read back by
-	-- MatchService.ingestTeleportData so the funnel spans both places.
-	local funnelSessions: { [string]: string } = {}
-	for _, p in playersFrom(party) do
-		funnelSessions[tostring(p.UserId)] = Analytics.sessionId(p, "Match") or Analytics.beginSession(p, "Match")
-		Analytics.funnel(p, "Match", "TeleportIssued", { teamSize = mode.teamSize })
-	end
-
-	local data = {
-		mode = mode.id,
-		teamSize = mode.teamSize,
-		expectedUserIds = party,
+-- `channel` is the player's CHOICE of where to play, not a capability: "lobby" always runs here,
+-- "global" reserves a server when one is configured (MatchLaunch falls back to here when it isn't).
+local function startMatch(party: { number }, teams: { { number } }, mode: MatchModes.Mode, channel: string)
+	notifyStarting(party, mode, channel)
+	MatchLaunch.start({
+		players = playersFrom(party),
 		teams = teams,
-		funnelSessions = funnelSessions,
-	}
-	notifyStarting(party, mode, "global")
-	task.spawn(function()
-		local ok, code = pcall(function()
-			return TeleportService:ReserveServer(placeId)
-		end)
-		if not ok or type(code) ~= "string" then
-			warn("[MatchmakingService] ReserveServer failed: " .. tostring(code))
-			for _, uid in party do
-				fireStatus(uid, { inQueue = false, modeId = mode.id, channel = "global", state = "error" })
-			end
+		modeId = mode.id,
+		teamSize = mode.teamSize,
+		runHere = channel == "lobby",
+	}, function(ok, reason)
+		if ok then
 			return
 		end
-		local opts = Instance.new("TeleportOptions")
-		opts.ReservedServerAccessCode = code
-		opts:SetTeleportData(data)
-		local tpOk, err = pcall(function()
-			TeleportService:TeleportAsync(placeId, playersFrom(party), opts)
-		end)
-		if not tpOk then
-			warn("[MatchmakingService] Teleport failed: " .. tostring(err))
-			for _, uid in party do
-				fireStatus(uid, { inQueue = false, modeId = mode.id, channel = "global", state = "error" })
-			end
+		warn(string.format("[MatchmakingService] %s %s launch failed for %d player(s): %s",
+			channel, mode.id, #party, tostring(reason)))
+		for _, uid in party do
+			fireStatus(uid, { inQueue = false, modeId = mode.id, channel = channel, state = "error" })
 		end
 	end)
 end
@@ -294,12 +252,7 @@ local function tryLaunch(channel: string, modeId: string)
 				ticket[uid] = nil
 			end
 		end
-		local teams = assignTeams(picked, mode)
-		if channel == "global" then
-			startGlobal(party, teams, mode)
-		else
-			startLobby(party, teams, mode)
-		end
+		startMatch(party, assignTeams(picked, mode), mode, channel)
 	end
 	broadcastQueue(channel, modeId)
 end
@@ -392,8 +345,16 @@ function MatchmakingService:Start()
 	end
 	Network.OnServerEvent("MatchmakeRequest"):Connect(onRequest)
 	Players.PlayerRemoving:Connect(function(player)
-		local _, t = removeGroupOf(player.UserId)
+		local displaced, t = removeGroupOf(player.UserId)
 		if t then
+			-- The leaver takes their whole party out of the queue with them, so the members still here
+			-- have to be told: without this their client sits on "searching" holding no ticket, and
+			-- nothing will ever match them again until they leave and re-queue by hand.
+			for _, uid in displaced do
+				if uid ~= player.UserId then
+					fireStatus(uid, { inQueue = false, modeId = t.modeId, channel = t.channel, state = "left" })
+				end
+			end
 			broadcastQueue(t.channel, t.modeId)
 		end
 	end)

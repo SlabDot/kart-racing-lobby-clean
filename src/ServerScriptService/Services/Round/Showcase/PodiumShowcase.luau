@@ -3,9 +3,9 @@
 	World victory showcase for the in-lobby Match. Poses the winning karts on AUTHORED markers
 	(GameLogic.Showcase.Spot1..SpotN — each part's position + facing is the pose) and hands the client
 	a FIXED camera (GameLogic.Showcase.Camera) so the shot never moves. FFA → the top finishers fill
-	the spots in order; team → the winning team's members. The client hangs the AUTHORED WinStats panel
-	over each kart from the full result rows in the payload. Nil-safe: no Showcase or no Spot markers →
-	nil, and Match skips straight to the results.
+	the spots in order; team → the winning team's members. The full result rows ride along in the
+	payload so the client can fill the authored WinPanel from them. Nil-safe: no Showcase or no Spot
+	markers → nil, and Match skips straight to the results.
 ]]
 
 local PodiumShowcase = {}
@@ -150,8 +150,8 @@ function PodiumShowcase.build(results: { any }, kartFolder: Folder?, gameLogic: 
 		return nil
 	end
 
-	-- Full result rows (with rank) so the client can fill the AUTHORED WinStats panel over each kart,
-	-- not a code-built card. The banner still reads winners[i].name.
+	-- Full result rows (with rank) so the client can fill the AUTHORED WinPanel stat cards, not a
+	-- code-built card. The banner still reads winners[i].name.
 	local winners = {}
 	for _, pl in placements do
 		local row = table.clone(pl.entry)
@@ -189,8 +189,8 @@ function PodiumShowcase.build(results: { any }, kartFolder: Folder?, gameLogic: 
 end
 
 -- Plant the poses. Bodies are anchored/authoritative, so after the clients freeze their local kart
--- views (KartController.freezeAll) these CFrames are what everyone sees. The world stat panels are
--- the client's job (authored WinStats design over each kart).
+-- views (KartController.freezeAll) these CFrames are what everyone sees. The stat panels are the
+-- client's job (the authored WinPanel, drawn along the bottom so these karts stay in frame).
 function PodiumShowcase.present(showcase: Showcase)
 	local cam = showcase.payload and showcase.payload.cameraCFrame
 	local camPos: Vector3? = if typeof(cam) == "CFrame" then (cam :: CFrame).Position else nil

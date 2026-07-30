@@ -32,6 +32,8 @@ local function perish(inst: Instance, after: number)
 	end)
 end
 
+local DECAL_FADE_ATTR = "Preview_DecalOrig"
+
 local PreviewKit = {}
 PreviewKit.TAG = PREVIEW_TAG
 
@@ -127,8 +129,6 @@ end
 PreviewKit.driver = driverOf
 
 -- Park a prop in the garage driver's throwing hand for `dur` (SlimeThrow/TNTDrop windups).
--- RIGHT hand here: the clip reads on the opposite arm on the garage rig vs the in-race driver
--- (which holds LEFT — see HandProp.hold).
 function PreviewKit.handProp(kart: Model, prop: PVInstance, dur: number, offset: CFrame?): boolean
 	local d = driverOf(kart)
 	if not d then
@@ -136,7 +136,7 @@ function PreviewKit.handProp(kart: Model, prop: PVInstance, dur: number, offset:
 		return false
 	end
 	CollectionService:AddTag(prop, PREVIEW_TAG)
-	HandProp.hold(d, prop, dur, offset, "Right")
+	HandProp.hold(d, prop, dur, offset, HandProp.handFor(kart))
 	return true
 end
 
@@ -174,7 +174,7 @@ function PreviewKit.driverAction(kart: Model, action: string, releaseAfter: numb
 	if not track then
 		return
 	end
-	local ctrl = DriverActionTrack.start(track, action, 0.1)
+	local ctrl = DriverActionTrack.start(track, action, 0.1, DriverActionConfig.gripStyleFor(kart.Name))
 	driverCtrl = ctrl
 	driverHeld = nil
 	if releaseAfter then
@@ -205,7 +205,7 @@ function PreviewKit.driverActionHold(kart: Model, action: string): any?
 	if not track then
 		return nil
 	end
-	local ctrl = DriverActionTrack.park(track, action, 0.1)
+	local ctrl = DriverActionTrack.park(track, action, 0.1, DriverActionConfig.gripStyleFor(kart.Name))
 	driverCtrl = ctrl
 	driverHeld = { action = action, ctrl = ctrl }
 	return driverHeld
@@ -264,12 +264,8 @@ function PreviewKit.resetKart(kart: Model)
 	local driver = driverOf(kart)
 	if driver then
 		driver:ScaleTo(1)
-		for _, d in driver:GetDescendants() do
-			if d:IsA("BasePart") then
-				d.LocalTransparencyModifier = 0
-			end
-		end
 	end
+	PreviewKit.fadeSetter(kart, true)(0)
 end
 
 local function tweenScalar(kart: Model, get, set, to, dur, hold, back)
@@ -352,27 +348,59 @@ function PreviewKit.scale(kart: Model, to: number, dur: number?, hold: number?)
 	end, to, dur or 0.4, hold or 0.6, 1)
 end
 
-function PreviewKit.fade(kart: Model, to: number, dur: number?, hold: number?)
-	local parts = {}
-	local function collect(m: Model)
+-- A fade channel over a kart (and optionally its rider): call the returned setter with 0 (opaque) .. 1
+-- (gone). Collected once, so a per-frame idle fade doesn't re-walk the model.
+--
+-- Decal/Texture carry their own Transparency and ignore LocalTransparencyModifier, so a BasePart-only
+-- fade leaves the livery floating on an otherwise-vanished kart. Their originals go on the instance so
+-- any reset can undo them, not just the closure that applied the fade.
+function PreviewKit.fadeSetter(kart: Model, withDriver: boolean?): (number) -> ()
+	local parts: { BasePart }, decals: { Decal } = {}, {}
+	local function collect(m: Instance?)
+		if not m then
+			return
+		end
 		for _, d in m:GetDescendants() do
 			if d:IsA("BasePart") then
 				table.insert(parts, d)
+			elseif d:IsA("Decal") then
+				table.insert(decals, d)
 			end
 		end
 	end
 	collect(kart)
-	local driver = driverOf(kart)
-	if driver then
-		collect(driver)
+	if withDriver then
+		collect(driverOf(kart))
 	end
+	return function(v: number)
+		for _, p in parts do
+			if p.Parent then
+				p.LocalTransparencyModifier = v
+			end
+		end
+		for _, dec in decals do
+			if not dec.Parent then
+				continue
+			end
+			local orig = dec:GetAttribute(DECAL_FADE_ATTR)
+			if typeof(orig) ~= "number" then
+				orig = dec.Transparency
+				dec:SetAttribute(DECAL_FADE_ATTR, orig)
+			end
+			if v <= 0 then
+				dec.Transparency = orig :: number
+				dec:SetAttribute(DECAL_FADE_ATTR, nil)
+			else
+				dec.Transparency = (orig :: number) + (1 - (orig :: number)) * v
+			end
+		end
+	end
+end
+
+function PreviewKit.fade(kart: Model, to: number, dur: number?, hold: number?)
 	tweenScalar(kart, function()
 		return 0
-	end, function(v)
-		for _, p in parts do
-			p.LocalTransparencyModifier = v
-		end
-	end, to, dur or 0.4, hold or 0.7, 0)
+	end, PreviewKit.fadeSetter(kart, true), to, dur or 0.4, hold or 0.7, 0)
 end
 
 function PreviewKit.flash(kart: Model, color: Color3, dur: number?)

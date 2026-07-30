@@ -20,6 +20,7 @@ local Assets = {}
 -- Used only by playSoundWithFallback. VFX requires nothing, so no dependency cycle.
 local VFX = require(script.Parent.VFX)
 local MatchScene = require(script.Parent.Parent.Parent:WaitForChild("MatchScene"))
+local AbilitySweep = require(script.Parent:WaitForChild("AbilitySweep"))
 
 local ROOT_NAME = "AbilityAssets"
 
@@ -53,10 +54,12 @@ local function resolveSkinned(abilityId: string, path: string, skinId: string?):
 end
 
 -- A CLONE of the asset at AbilityAssets/<id>/<path> (caller owns it). Nil if missing.
+-- Tagged for AbilitySweep here, at the one place every authored ability asset is cloned — the clone
+-- may end up welded to a kart or parented to a character, where no folder sweep can reach it.
 function Assets.get(abilityId: string, path: string, skinId: string?): Instance?
 	local found = resolveSkinned(abilityId, path, skinId)
 	if not found then return nil end
-	return found:Clone()
+	return AbilitySweep.mark(found:Clone())
 end
 
 function Assets.has(abilityId: string, path: string, skinId: string?): boolean

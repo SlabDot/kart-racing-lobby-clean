@@ -4,8 +4,12 @@
 --[[@description:
 	Server-side monetization: gamepass + developer-product purchases, gifting,
 	session gift history, and regional-pricing arbitrage protection (sender price
-	level must be >= recipient's). Rate limited per player. Config lives in sibling
-	modules GamepassList / GamepassAwards / ProductHandlers.
+	level must be >= recipient's). Rate limited per player.
+
+	What is for sale is DATA: ShopConfig holds the Volts packs and the gamepasses (one row each,
+	presentation and award together), and Catalog lists every priced kart / ability / skin
+	automatically. Storefront tells the client which of those have a live product; Grants hands one
+	over. Nothing needs a handler written by hand -- see docs/monetization.md.
 
 	API:
 		MonetizationService:HasGamepass(player, name): boolean
@@ -32,6 +36,7 @@ local Import = require(script:FindFirstAncestor("Services").Import)
 local Gamepasses = require(script.Gamepasses)
 local Products = require(script.Products)
 local Gifts = require(script.Gifts)
+local Storefront = require(script.Storefront)
 local Signal = require(Shared.Signal)
 local Network = require(Shared.Network)
 local RateLimit = require(Shared.RateLimit)
@@ -54,6 +59,7 @@ function MonetizationService:Init()
 	Gamepasses.Init(DataService, require(script.GamepassList), require(script.GamepassAwards))
 	Products.Init(DataService, require(script.ProductHandlers))
 	Gifts.Init(DataService, Gamepasses, Products)
+	Storefront.Init(Products, Gamepasses)
 	Products.SetGiftHook(function(receipt)
 		return Gifts.ProcessGiftReceipt(receipt)
 	end)
@@ -68,6 +74,8 @@ function MonetizationService:Init()
 end
 
 function MonetizationService:Start()
+	Storefront.Start(Analytics)
+
 	local requestGamepassLimit = RateLimit.New(PURCHASE_RATE)
 	local requestProductLimit = RateLimit.New(PURCHASE_RATE)
 	local giftGamepassLimit = RateLimit.New(GIFT_RATE)
@@ -153,6 +161,26 @@ function MonetizationService:Start()
 	end)
 
 	MarketplaceService.PromptGamePassPurchaseFinished:Connect(function(player, passId, wasPurchased)
+		-- Before the gift branch: on a gift the purchaser still spent the Robux, and the sink
+		-- belongs to whoever paid, not whoever got the pass.
+		-- Spawned: a cold price lookup is a web call, and nothing about the purchase flow below
+		-- should wait on telemetry.
+		if wasPurchased then
+			task.spawn(function()
+				local price = Gamepasses.GetPriceById(passId)
+				DataService:Increment(player, "RobuxSpent", price)
+				Analytics.economy(
+					player,
+					AnalyticsConfig.Flow.Sink,
+					AnalyticsConfig.CURRENCY_HARD,
+					price,
+					0,
+					AnalyticsConfig.Transaction.GamepassPurchase,
+					Gamepasses.GetNameById(passId) or "Unknown"
+				)
+			end)
+		end
+
 		if Gifts.OnGamepassPurchaseFinished(player, passId, wasPurchased) then
 			Network:FireClient("ShopPaymentFinished", player, wasPurchased)
 			Network:FireClient("ProductPurchaseStatus", player, if wasPurchased then "Success" else "End")
@@ -190,6 +218,7 @@ function MonetizationService:Start()
 				local player = Players:GetPlayerByUserId(receiptInfo.PlayerId)
 				if player then
 					Analytics.funnel(player, "Purchase", "ItemGranted")
+					DataService:Increment(player, "RobuxSpent", receiptInfo.CurrencySpent or 0)
 					Analytics.economy(
 						player,
 						AnalyticsConfig.Flow.Sink,

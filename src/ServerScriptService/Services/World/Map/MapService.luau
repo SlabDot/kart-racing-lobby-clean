@@ -151,31 +151,7 @@ function MapService:Load(mapName: string): Instance?
 		return nil
 	end
 
-	-- Marker parts (KillPlane, Checkpoints) are logic anchors, not geometry: make
-	-- sure a forgotten CanCollide can't wall a kart, and hide them in live play.
-	local gameLogic = clone:FindFirstChild("GameLogic")
-	if gameLogic then
-		local function scrubMarker(inst: Instance)
-			for _, p in inst:GetDescendants() do
-				if p:IsA("BasePart") then
-					p.CanCollide = false
-					p.CanQuery = false
-					p.CanTouch = false
-					p.Transparency = 1
-				end
-			end
-			if inst:IsA("BasePart") then
-				inst.CanCollide = false
-				inst.CanQuery = false
-				inst.CanTouch = false
-				inst.Transparency = 1
-			end
-		end
-		local killPlane = gameLogic:FindFirstChild("KillPlane")
-		if killPlane then scrubMarker(killPlane) end
-		local checkpoints = gameLogic:FindFirstChild("Checkpoints")
-		if checkpoints then scrubMarker(checkpoints) end
-	end
+	MapInstance.prepGameLogic(clone:FindFirstChild("GameLogic"))
 
 	return clone
 end

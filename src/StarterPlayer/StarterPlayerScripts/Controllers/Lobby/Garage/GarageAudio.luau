@@ -21,6 +21,7 @@ local OPEN, CLOSE = "Open UI", "Close Ui"
 local TICK = "Lap" -- 0.44s, the shortest thing in the library: reads as a UI tick, not a race cue
 local THUD = "Land" -- the podium disc settling
 local BUY = "Purchase"
+local DENY = "Wrong Way" -- 0.94s race warning; the closest thing the library has to a refusal
 
 -- The reveal's three channels land ~0.16-0.22s in (GarageShowroom.step), so the thud is delayed to hit
 -- WITH the landing instead of announcing a lift that hasn't happened yet.
@@ -88,6 +89,13 @@ end
 
 function GarageAudio.bought()
 	playTuned(BUY, 0.6)
+end
+
+-- Refused: the price is right there and the button did nothing, so silence reads as a broken button.
+-- "Wrong Way" is the library's only negative cue (a race warning); pitched down it stops sounding like
+-- a lap event and lands as a flat "no". Swap the name here if a dedicated deny sound ever ships.
+function GarageAudio.denied()
+	playTuned(DENY, 0.45, 0.85)
 end
 
 return GarageAudio

@@ -2,10 +2,9 @@
 --[[@description:
 	Pad-based matchmaking. Each "Queue <mode> <n>" station has N stand pads; a player
 	standing on a pad claims a slot (walking off releases it). When every pad in a
-	station is occupied, a short countdown runs and then the party is teleported to a
-	reserved match server with TeleportData (teamSize / expectedUserIds / teams) that
-	MatchService ingests on arrival. In Studio (no TeleportService) it logs the launch
-	instead so the queue flow is still testable.
+	station is occupied, a short countdown runs and the party is handed to MatchLaunch,
+	which decides between a reserved match server and running it here. This module owns
+	occupancy and the countdown; it does not know how a match starts.
 
 	The per-station occupancy snapshot ({ [stationName] = { capacity, count, countdown,
 	pads = { [i]=userId } } }) drives QueueDisplay, which renders the station screens +
@@ -14,31 +13,30 @@
 
 local Players = game:GetService("Players")
 local RunService = game:GetService("RunService")
-local TeleportService = game:GetService("TeleportService")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 
 local Shared = ReplicatedStorage.Scripts
-local Config = ReplicatedStorage.Config
 local QueueLayout = require(Shared.QueueLayout)
 local Network = require(Shared.Network)
 local Zones = require(Shared.Zones)
 local Import = require(script:FindFirstAncestor("Services").Import)
 local MatchService = Import("MatchService")
 local QueueDisplay = Import("QueueDisplay")
-local MatchManager = Import("MatchManager")
+local MatchLaunch = Import("MatchLaunch")
+local MatchmakingService = Import("MatchmakingService")
 local ZoneService = Import("ZoneService")
 local Analytics = Import("Analytics")
-local MatchmakingConfig = require(Config.MatchmakingConfig)
 
 local POLL_INTERVAL = 0.25
 local PAD_RADIUS = 7 -- XZ studs from pad center to count as "standing on it"
 local PAD_Y_BAND = 8 -- vertical tolerance (HRP sits above the pad top)
 local COUNTDOWN_SECONDS = 5
+-- Cap on how long a launched station stays latched waiting for its party to leave (see launch).
+local LAUNCH_RELEASE_TIMEOUT = 30
 
 local LobbyQueueService = {}
 
 local stations: { QueueLayout.Station } = {}
-local warnedInLobbyFallback = false
 -- Per-station runtime: each pad holds a TEAM (a list of userIds, up to station.teamSize), plus a
 -- countdown deadline. One pad = one team.
 type Runtime = { occupants: { [number]: { number } }, deadline: number?, launching: boolean }
@@ -97,6 +95,11 @@ local function padUnderPlayer(player: Player): (QueueLayout.Station?, number?, n
 	-- In an active match (instancing): not available to matchmake.
 	local matchId = player:GetAttribute("MatchId")
 	if typeof(matchId) == "string" and matchId ~= "" then
+		return nil, nil, math.huge
+	end
+	-- Already queued in the Play menu: the ticket wins and the pad releases them. Holding both would
+	-- commit one player to two matchmaking flows, and each can launch a match on its own.
+	if MatchmakingService.HasTicket(player.UserId) then
 		return nil, nil, math.huge
 	end
 	local pos = hrp.Position
@@ -190,39 +193,6 @@ local function stationPlayers(station: QueueLayout.Station): { Player }
 	return players
 end
 
-local function buildTeleportData(station: QueueLayout.Station)
-	local r = rt(station.name)
-	-- One pad = one team, in pad order.
-	local teams: { { number } } = {}
-	local expected: { number } = {}
-	for _, pad in station.pads do
-		local team = r.occupants[pad.index]
-		if team and #team > 0 then
-			table.insert(teams, table.clone(team))
-			for _, uid in team do
-				table.insert(expected, uid)
-			end
-		end
-	end
-
-	-- Per-user, not one id for the party: the Match funnel starts on the pad in THIS place and
-	-- finishes on the match server, and a shared id would merge every party member's run into one.
-	-- String keys: TeleportData is JSON-serialised across the teleport, which would turn a numeric
-	-- key into a string anyway.
-	local funnelSessions: { [string]: string } = {}
-	for _, p in stationPlayers(station) do
-		funnelSessions[tostring(p.UserId)] = Analytics.sessionId(p, "Match") or Analytics.beginSession(p, "Match")
-	end
-
-	return {
-		mode = station.mode,
-		teamSize = station.teamSize,
-		expectedUserIds = expected,
-		teams = teams,
-		funnelSessions = funnelSessions,
-	}
-end
-
 local function launch(station: QueueLayout.Station)
 	local r = rt(station.name)
 	if r.launching then
@@ -230,61 +200,42 @@ local function launch(station: QueueLayout.Station)
 	end
 	r.launching = true
 
-	local players: { Player } = stationPlayers(station)
-	local data = buildTeleportData(station)
-	for _, p in players do
-		Analytics.funnel(p, "Match", "TeleportIssued", { teamSize = station.teamSize })
+	local players = stationPlayers(station)
+	-- One pad = one team, in pad order.
+	local teams: { { number } } = {}
+	for _, pad in station.pads do
+		local team = r.occupants[pad.index]
+		if team and #team > 0 then
+			table.insert(teams, table.clone(team))
+		end
 	end
 
-	-- Run the match IN-LOBBY (MatchManager arenas, no teleport) when there's no match place configured
-	-- OR in Studio (which can't reserve a server). The short delay lets the party mount their karts +
-	-- leave the pads (excluded from occupancy once they carry a MatchId) before the station re-evaluates.
-	-- A LIVE server with MatchPlaceId set reserves + teleports below instead.
-	local targetPlace = MatchmakingConfig.MatchPlaceId
-	if targetPlace == nil or targetPlace == 0 or RunService:IsStudio() then
-		-- Announced ONCE per server, not per launch: with MatchPlaceId unset this branch is every
-		-- match, and "why did nobody teleport?" has no other answer in the log. MatchmakingService
-		-- already warns for the same condition on its own path.
-		if not warnedInLobbyFallback then
-			warnedInLobbyFallback = true
-			warn(string.format("[LobbyQueueService] running matches IN-LOBBY (no teleport): %s. Set MatchmakingConfig.MatchPlaceId to teleport to a reserved server.",
-				if RunService:IsStudio() then "Studio can't reserve servers" else "MatchmakingConfig.MatchPlaceId is 0/unset"))
-		end
-		-- No teleport on this path, so nothing else will report the arrival.
-		for _, p in players do
-			Analytics.funnel(p, "Match", "MatchArrived", { teamSize = station.teamSize })
-		end
-		MatchManager:Begin({ players = players, teams = data.teams })
-		task.delay(2, function()
-			r.launching = false
-			r.deadline = nil
-		end)
-		return
-	end
-
-	task.spawn(function()
-		local ok, code = pcall(function()
-			return TeleportService:ReserveServer(targetPlace)
-		end)
-		if not ok or type(code) ~= "string" then
-			warn(string.format("[LobbyQueueService] ReserveServer(%d) failed for station %q (%d player(s)) — party stays in the lobby and the countdown restarts: %s",
-				targetPlace, station.name, #players, tostring(code)))
+	MatchLaunch.start({
+		players = players,
+		teams = teams,
+		modeId = station.mode,
+		teamSize = station.teamSize,
+	}, function(ok, reason)
+		if not ok then
+			warn(string.format("[LobbyQueueService] station %q could not launch (%d player(s)): %s — the countdown restarts",
+				station.name, #players, tostring(reason)))
 			r.launching = false
 			r.deadline = nil
 			return
 		end
-		local opts = Instance.new("TeleportOptions")
-		opts.ReservedServerAccessCode = code
-		opts:SetTeleportData(data)
-		local tpOk, err = pcall(function()
-			TeleportService:TeleportAsync(targetPlace, players, opts)
-		end)
-		if not tpOk then
-			warn(string.format("[LobbyQueueService] TeleportAsync(%d) failed for station %q (%d player(s)) — party stays in the lobby and the countdown restarts: %s",
-				targetPlace, station.name, #players, tostring(err)))
+		-- Hold the latch until the party is actually off the pads, whichever way they left (a
+		-- teleport removes them; an in-lobby match gives them a MatchId, which drops them from
+		-- occupancy). Releasing it right away would let the station fire a SECOND launch for players
+		-- who are still standing there mid-handoff; never releasing it killed the station for the
+		-- rest of the server's life, since `tick` only launches while `not launching`.
+		task.spawn(function()
+			local deadline = os.clock() + LAUNCH_RELEASE_TIMEOUT
+			repeat
+				task.wait(1)
+			until #stationPlayers(station) == 0 or os.clock() > deadline
 			r.launching = false
 			r.deadline = nil
-		end
+		end)
 	end)
 end
 

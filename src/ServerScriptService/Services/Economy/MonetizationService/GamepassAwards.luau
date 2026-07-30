@@ -4,26 +4,31 @@
 --@author: wharkk
 --@date: 04/22/26
 --[[@description:
-	Per-gamepass award function, keyed by GamepassList name. Runs once per
-	player the first time ownership is confirmed (purchase / gift / join-time
-	SyncAll); the awarded flag in profile.Data.OwnedGamepasses[name] prevents
-	re-runs. For gifts, player is the recipient, not the gifter.
-]]
+	Per-gamepass award, keyed by GamepassList name. Runs once per player the first time ownership is
+	confirmed (purchase / gift / join-time SyncAll); the awarded flag in
+	profile.Data.OwnedGamepasses[name] prevents re-runs. For gifts, player is the recipient.
 
-local ServerScriptService = game:GetService("ServerScriptService")
+	Derived from each ShopConfig.Gamepasses row's `grant`. A PERK -- something a pass keeps giving,
+	rather than a one-off payout -- belongs in the gameplay code that reads
+	MonetizationService:HasGamepass, not here.
+]]
 
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 
-local Import = require(script:FindFirstAncestor("Services").Import)
-local DataService = Import("DataService")
-local Analytics = Import("Analytics")
-local AnalyticsConfig = require(ReplicatedStorage.Config.AnalyticsConfig)
+local Config = ReplicatedStorage.Config
+local ShopConfig = require(Config.ShopConfig)
+local AnalyticsConfig = require(Config.AnalyticsConfig)
+local Grants = require(script.Parent.Grants)
 
-return {
-	["VIP"] = function(player: Player)
-		print(`{player.Name} is now VIP!`)
+local awards: { [string]: (player: Player) -> () } = {}
 
-		DataService:Increment(player, "Coins", 250)
-		Analytics.earnedVolts(player, 250, AnalyticsConfig.Transaction.GamepassAward, "VIP")
-	end,
-} :: { [string]: (player: Player) -> () }
+for _, pass in ShopConfig.Gamepasses do
+	local grant = pass.grant
+	if grant then
+		awards[pass.name] = function(player: Player)
+			Grants.apply(player, grant, pass.name, AnalyticsConfig.Transaction.GamepassAward)
+		end
+	end
+end
+
+return awards

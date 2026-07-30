@@ -25,6 +25,7 @@ local Keybinds = Import("Keybinds")
 local UIAnim = Import("UIAnim")
 local UI = Import("UI")
 local PlayerState = Import("PlayerState")
+local Transitions = Import("Transitions")
 local Network = require(ReplicatedStorage.Scripts.Network)
 local Enums = require(ReplicatedStorage.Scripts.Enums)
 
@@ -125,11 +126,17 @@ local function bindConsoleHints(find: (string) -> Instance?)
 	if not frame then
 		return
 	end
+	-- A row is authored as <Row>{ wrapper{ Keybind, Title }, art… } — the wrapper is `Main` on the
+	-- current design and `Base` on the older one. Reaching past it by name keeps both readable.
+	local function contentOf(row: Instance): Instance
+		return row:FindFirstChild("Base") or row:FindFirstChild("Main") or row
+	end
+
 	local function setLabels(row: Instance?, keyText: string, title: string)
 		if not row then
 			return
 		end
-		local base = row:FindFirstChild("Base") or row
+		local base = contentOf(row)
 		local keybind = base:FindFirstChild("Keybind")
 		local titleFrame = base:FindFirstChild("Title")
 		if keybind then
@@ -160,9 +167,38 @@ local function bindConsoleHints(find: (string) -> Instance?)
 	-- being shown is the key that fires. Read off Keybinds, so a rebind follows automatically.
 	local function chipFor(rowName: string): GuiObject?
 		local row = frame:FindFirstChild(rowName)
-		local base = row and (row:FindFirstChild("Base") or row)
-		local chip = base and base:FindFirstChild("Keybind")
+		local chip = row and contentOf(row):FindFirstChild("Keybind")
 		return if chip and chip:IsA("GuiObject") then chip else nil
+	end
+
+	-- The chip's glyph, taken as the child that CARRIES the text rather than by name: it is a bare
+	-- TextLabel on some rows and a Shadow + label pair inside a wrapper on others, and scaling the
+	-- wrapper is what keeps the drop shadow locked to the letter it belongs to.
+	local function glyphOf(chip: GuiObject): GuiObject?
+		for _, child in chip:GetChildren() do
+			if child:IsA("TextLabel") then
+				return child
+			end
+			if child:IsA("GuiObject") and child:FindFirstChildWhichIsA("TextLabel", true) then
+				return child
+			end
+		end
+		return nil
+	end
+
+	-- UIAnim.flash hangs its own UIStroke on the chip, whose authored corners sit on its Outer/Main
+	-- children — without one of its own the lit rim draws as a square around a rounded key.
+	local function roundChip(chip: GuiObject)
+		if chip:FindFirstChildOfClass("UICorner") then
+			return
+		end
+		local inner = chip:FindFirstChild("Main")
+		local authored = inner and inner:FindFirstChildOfClass("UICorner")
+		local corner = Instance.new("UICorner")
+		if authored then
+			corner.CornerRadius = authored.CornerRadius
+		end
+		corner.Parent = chip
 	end
 
 	-- Which bind table an input belongs to. Drift and Brake are HELD, not tapped, so the chip stays lit
@@ -192,25 +228,37 @@ local function bindConsoleHints(find: (string) -> Instance?)
 	end
 
 	local HELD_TINT = Color3.fromRGB(255, 225, 130)
+	local HELD_CHIP = 1.16 -- both are multipliers of the authored UIScale on the chip, so the viewport
+	local HELD_GLYPH = 1.12 -- fit HudScale publishes as _hudBase still composes underneath
+
+	-- Held, not tapped: the chip and its glyph HOLD their bigger size for as long as the key is down
+	-- rather than punching once, so the legend tracks the action instead of the keystroke.
+	local function setHeld(rowName: string?, held: boolean)
+		local chip = if rowName then chipFor(rowName) else nil
+		if not chip then
+			return
+		end
+		UIAnim.scaleTo(chip, if held then HELD_CHIP else 1)
+		local glyph = glyphOf(chip)
+		if glyph then
+			UIAnim.scaleTo(glyph, if held then HELD_GLYPH else 1)
+		end
+		if held then
+			roundChip(chip)
+			UIAnim.flash(chip, HELD_TINT)
+		end
+	end
+
 	UserInputService.InputBegan:Connect(function(input, processed)
 		if processed then
 			return
 		end
-		local rowName = rowForInput(input)
-		local chip = rowName and chipFor(rowName)
-		if chip then
-			UIAnim.scaleTo(chip, 1.16)
-			UIAnim.flash(chip, HELD_TINT)
-		end
+		setHeld(rowForInput(input), true)
 	end)
 	-- Not gated on `processed`: a press that began un-processed must always be released, or a chip
 	-- stays lit for the rest of the race.
 	UserInputService.InputEnded:Connect(function(input)
-		local rowName = rowForInput(input)
-		local chip = rowName and chipFor(rowName)
-		if chip then
-			UIAnim.scaleTo(chip, 1)
-		end
+		setHeld(rowForInput(input), false)
 	end)
 	Keybinds.onChanged(refresh)
 	-- Swap the whole legend keyboard<->gamepad the moment the player picks up / plugs in a controller.
@@ -271,6 +319,14 @@ function InGameHud:Init()
 		-- The garage opens over training with the kart still held, and these sections write their own
 		-- Visible — so without this a kart respawn (switching kart in there) re-raises them over it.
 		if UI.contextActive("showcase") then
+			return false
+		end
+		-- The zone is the authority on whether the player is driving AT ALL, and it has to be checked
+		-- separately from the two conditions below: both can lie on the way back to the lobby. A kart
+		-- model can outlive the match client-side (streaming, a late despawn), and `raceActive` only
+		-- moves when a RoundPhase arrives — leaving mid-race never sends one, so it stays true. Either
+		-- one alone leaves the whole driving HUD sitting over the lobby.
+		if not PlayerState.isKarting() then
 			return false
 		end
 		return hasKart() and (PlayerState.isTraining() or raceActive)
@@ -360,7 +416,13 @@ function InGameHud:Init()
 	end
 	device.subscribe(refreshAll)
 	kart.subscribe(refreshAll)
-	PlayerState.Changed:Connect(refreshAll)
+	PlayerState.Changed:Connect(function()
+		-- Drop the phase on the way out of a race, so re-entering can't briefly inherit the last one.
+		if not PlayerState.isKarting() then
+			raceActive = false
+		end
+		refreshAll()
+	end)
 	-- Connected here in Init (before any Start-phase RoundPhaseSyncRequest) so a mid-race join's replayed
 	-- RoundPhase is caught. The whole driving HUD drops at PostRace; the lap/timer + board are race-only.
 	task.spawn(function()
@@ -371,6 +433,25 @@ function InGameHud:Init()
 			end
 		end)
 	end)
+
+	-- Audit-only owner: the zone gate in hudActive is the teardown, so there is nothing for an `exit`
+	-- to release — but a section still up outside a karting zone is exactly the bug this HUD keeps
+	-- having, and the sweep names it instead of leaving it to be noticed in play.
+	Transitions.register("InGameHud", {
+		zones = { Transitions.Zone.Training, Transitions.Zone.Match },
+		audit = function()
+			local up: { string } = {}
+			for _, f in displayFrames do
+				if f.Visible then
+					table.insert(up, f.Name)
+				end
+			end
+			if keybindFrame and keybindFrame.Visible then
+				table.insert(up, keybindFrame.Name)
+			end
+			return if #up > 0 then `sections still visible: {table.concat(up, ", ")}` else nil
+		end,
+	})
 
 	bindConsoleHints(find)
 	RaceInfo.mount(ctx)

@@ -6,6 +6,7 @@
 	keep the controller under Luau's 200-local-per-function cap.
 ]]
 
+local CatalogKinds = require(game:GetService("ReplicatedStorage").Config.CatalogKinds)
 local Controllers = script:FindFirstAncestor("Controllers")
 local DataController = require(Controllers.DataController)
 
@@ -56,12 +57,18 @@ function GarageData.ownsSkin(skinId: string): boolean
 	return false
 end
 
+-- An equipped id you no longer OWN is not worn. Ownership can be revoked under a live session (/lock,
+-- an admin grant taken back, a migration), and the equip row outlives it — which left the garage
+-- shadowing a kart over a skin the player could not see, buy back, or take off, while the panel talked
+-- about the kart as if nothing were wrong. Answering "Default" makes every reader agree: the showroom,
+-- the CTA, the strips and the preview resync all ask through here.
 function GarageData.equippedSkinOf(kartId: string): string
 	local map = DataController:Get("EquippedKartSkins")
-	if type(map) == "table" and type(map[kartId]) == "string" then
-		return map[kartId]
+	local id = if type(map) == "table" and type(map[kartId]) == "string" then map[kartId] else "Default"
+	if id ~= "Default" and not GarageData.ownsSkin(id) then
+		return "Default"
 	end
-	return "Default"
+	return id
 end
 
 -- ABILITY skins (cosmetic VFX swap) — owned globally, equipped per ability. Same legacy
@@ -80,10 +87,11 @@ end
 
 function GarageData.equippedAbilitySkinOf(abilityId: string): string
 	local map = DataController:Get("EquippedAbilitySkins")
-	if type(map) == "table" and type(map[abilityId]) == "string" then
-		return map[abilityId]
+	local id = if type(map) == "table" and type(map[abilityId]) == "string" then map[abilityId] else "Default"
+	if id ~= "Default" and not GarageData.ownsAbilitySkin(id) then
+		return "Default" -- see equippedSkinOf: an unowned equip row is not worn
 	end
-	return "Default"
+	return id
 end
 
 -- MODEL skins (full model swap) — owned globally, equipped per kart.
@@ -101,10 +109,23 @@ end
 
 function GarageData.equippedModelSkinOf(kartId: string): string
 	local map = DataController:Get("EquippedKartModelSkins")
-	if type(map) == "table" and type(map[kartId]) == "string" then
-		return map[kartId]
+	local id = if type(map) == "table" and type(map[kartId]) == "string" then map[kartId] else "Default"
+	if id ~= "Default" and not GarageData.ownsModelSkin(id) then
+		return "Default" -- see equippedSkinOf: an unowned equip row is not worn
 	end
-	return "Default"
+	return id
+end
+
+-- Ownership by CatalogKinds kind, for callers holding a (kind, id) pair rather than a known one --
+-- the shop's Robux tabs, the lobby ability stand. The field to read and whether legacy
+-- "<owner>:<id>" entries count both come from the kind's row, so this can't drift from the helpers
+-- above or from the server. Unknown kind = false, never a guess.
+function GarageData.owns(kind: string, id: string): boolean
+	local spec = CatalogKinds.Kinds[kind]
+	if not spec then
+		return false
+	end
+	return CatalogKinds.listHas(DataController:Get(spec.ownedField), kind, id)
 end
 
 -- Per-kart progression + play data (server-owned maps keyed by kart id; missing = 0/level 1).

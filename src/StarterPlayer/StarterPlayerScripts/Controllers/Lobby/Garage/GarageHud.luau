@@ -95,16 +95,37 @@ function GarageHud.build()
 	local info = rightPanel:WaitForChild("InfoHolder")
 	S.infoHolder = info :: any -- GarageRefresh replays an entrance over it whenever the focus changes
 	S.infoBg = info:FindFirstChild("BG") :: any -- tinted to the focused item's rarity accent
-	S.nameLabel, S.nameShadow = GarageHud.dual(info:FindFirstChild("Name[Shadow]"), "Name[Text]")
-	S.descLabel, S.descShadow = GarageHud.dual(info:FindFirstChild("Desc[Shadow]"), "Desc[Text]")
-	S.rarityText, S.rarityShadow = GarageHud.dual(info:FindFirstChild("Rarity[Shadow]"), "Rarity[Text]")
-	-- CheckButton is the only square in the imported InfoHolder, so it doubles as the ability icon slot.
-	S.iconLabel = info:FindFirstChild("CheckButton") :: any
-	S.cardGlow = (S.iconLabel and S.iconLabel:FindFirstChildOfClass("UIStroke")) :: UIStroke?
+	-- The imported panel shipped shadowed PAIRS (Name[Shadow] wrapping Name[Text]); the current design
+	-- is flat single labels (Title / Rarity / Description) with the shadow baked into a UIStroke. Take
+	-- whichever this build authored: binding only the old names left every one of these nil, and the
+	-- first unguarded write into them aborted the garage half-way through opening.
+	local function infoLabel(shadowName: string, textName: string, flatName: string): (TextLabel?, TextLabel?)
+		local shadow = info:FindFirstChild(shadowName)
+		if shadow and shadow:IsA("TextLabel") then
+			return GarageHud.dual(shadow, textName)
+		end
+		local flat = info:FindFirstChild(flatName)
+		return (if flat and flat:IsA("TextLabel") then flat else nil), nil
+	end
+	S.nameLabel, S.nameShadow = infoLabel("Name[Shadow]", "Name[Text]", "Title")
+	S.descLabel, S.descShadow = infoLabel("Desc[Shadow]", "Desc[Text]", "Description")
+	S.rarityText, S.rarityShadow = infoLabel("Rarity[Shadow]", "Rarity[Text]", "Rarity")
+	if not S.rarityText then
+		warn("[KartShowcase] InfoHolder has no rarity label (Rarity[Shadow] or Rarity); the card will open unstyled")
+	end
+	-- No icon slot: the InfoHolder's imported CheckButton (which used to double as one) is gone, so
+	-- S.iconLabel / S.cardGlow stay nil — every reader already guards for that.
 
 	local levelHolder = rightPanel:WaitForChild("LevelProgressHolder")
 	local barHolder = levelHolder:WaitForChild("BarHolder")
+	-- Same shadowed-pair -> flat rename the InfoHolder had: the imported bar wrapped its number in
+	-- Name[Shadow]/Name[Text], the current one is a single `Level` label. Binding only the old names
+	-- left the badge nil, so the kart's level silently never updated from the authored placeholder.
 	S.card.levelBadge, S.card.levelShadow = GarageHud.dual(barHolder:FindFirstChild("Name[Shadow]"), "Name[Text]")
+	if not S.card.levelBadge then
+		local flat = barHolder:FindFirstChild("Level")
+		S.card.levelBadge = if flat and flat:IsA("TextLabel") then flat else nil
+	end
 	S.card.xpFill = barHolder:FindFirstChild("Filler")
 	S.card.rewardLine = levelHolder:FindFirstChild("NextReward")
 	S.card.bits = { levelHolder } -- hidden in the ABILITIES mode by setMode
@@ -174,16 +195,16 @@ function GarageHud.build()
 	S.coinsShadow = currency and currency:FindFirstChild("Shadow", true) :: TextLabel?
 	-- CloseButton is now the authored X widget (same art as the settings panel's ExitButton): a FRAME
 	-- whose `Main` is the actual ImageButton, so binding the frame would silently do nothing. Tilt it
-	-- and light its Effects glow, matching how the tasks panel binds the identical widget.
+	-- Tilt only, NO `lights`: bindButton dims a light node the moment it binds (+0.45 transparency, so a
+	-- hover has something to brighten toward), and on this widget the Effects glow is enough of the art
+	-- that dimming it read as the whole X going see-through. It keeps its authored look now.
 	local closeWidget = carFrame:FindFirstChild("CloseButton", true)
 	local closeHit = closeWidget and (closeWidget:FindFirstChild("Main") or closeWidget)
 	if closeHit and closeHit:IsA("GuiButton") then
 		closeHit.Active = true
-		local fx = closeWidget:FindFirstChild("Effects")
 		UIAnim.bindButton(closeHit, {
 			target = if closeWidget:IsA("GuiObject") then closeWidget else nil,
 			wobble = 6,
-			lights = if fx and fx:IsA("GuiObject") then { fx } else nil,
 		})
 		closeHit.Activated:Connect(function()
 			MenuManager.close("Garage")
@@ -228,14 +249,65 @@ function GarageHud.build()
 		end)
 	end
 
-	-- SUB-MODE RAIL — the imported ButtonsHolder holds SKINS + PAINT, and the Statistics row's forward
-	-- arrow is the ABILITIES entry (its stat readouts were dropped with the old Right.Bottom).
-	-- abilitySkins has no rail slot by design; it is reached from inside the abilities browser.
-	local buttons = rightPanel:FindFirstChild("ButtonsHolder")
-	if buttons then
-		S.railSkins = buttons:FindFirstChild("SkinsButton") :: any
-		S.railPaint = buttons:FindFirstChild("WarpsButton") :: any -- authored "Warps" slot, relabelled PAINT
+	-- The stock pair. Both ship their two looks as authored gradients, so binding them is all this
+	-- does; GarageRefresh.paintStock picks the half to show.
+	S.stockLabel = carFrame:FindFirstChild("Stock", true) :: TextLabel?
+	local buyWidget = carFrame:FindFirstChild("Buy", true)
+	S.buyWidget = if buyWidget and buyWidget:IsA("GuiObject") then buyWidget else nil
+	local buyRobux = carFrame:FindFirstChild("BuyRobux", true)
+	S.buyRobuxWidget = if buyRobux and buyRobux:IsA("GuiObject") then buyRobux else nil
+	local equipWidget = carFrame:FindFirstChild("Equip", true)
+	S.equipWidget = if equipWidget and equipWidget:IsA("GuiObject") then equipWidget else nil
+	local previewWidget = carFrame:FindFirstChild("Preview", true)
+	S.previewWidget = if previewWidget and previewWidget:IsA("GuiObject") then previewWidget else nil
+	-- Deliberately never bound: Owned is a status chip that sits beside the action, not a second action.
+	local ownedWidget = carFrame:FindFirstChild("Owned", true)
+	S.ownedWidget = if ownedWidget and ownedWidget:IsA("GuiObject") then ownedWidget else nil
+
+	-- These are authored as FRAMES whose `Main` is the actual ImageButton (same shape as CloseButton),
+	-- so binding the frame would silently do nothing.
+	local function bindWidget(widget: GuiObject?, fn: () -> ())
+		local hit = widget and (widget:FindFirstChild("Main") or widget)
+		if hit and hit:IsA("GuiButton") then
+			hit.Active = true
+			UIAnim.bindButton(hit, { target = widget })
+			hit.Activated:Connect(fn)
+		end
 	end
+	-- onAction already branches on owned/locked and on the active mode, so BUY and EQUIP are the same
+	-- call — which of them is on screen is what makes it a purchase or an equip.
+	bindWidget(S.buyWidget, Actions.onAction)
+	bindWidget(S.equipWidget, Actions.onAction)
+	bindWidget(S.buyRobuxWidget, Actions.buyWithRobux)
+	bindWidget(S.previewWidget, function()
+		if S.mode == "abilities" and S.subMode == "abilitySkins" then
+			Actions.previewAbilitySkin()
+		elseif S.mode == "abilities" then
+			local id = S.currentAbility()
+			if id then
+				Actions.previewAbilityLocal(id, true)
+			end
+		end
+	end)
+
+	-- One button for both directions (authored Buttons.Customize), superseding the CTA pair above: it
+	-- relabels itself and swaps to its Back gradients on the way in, so the way out is the control you
+	-- already have your cursor on. Its own UIScale is what bindButton animates — the art ships one.
+	local toggle = carFrame:FindFirstChild("Customize", true)
+	S.card.customiseToggle = if toggle and toggle:IsA("GuiButton") then toggle else nil
+	bindBtn(S.card.customiseToggle, function()
+		Nav.setStage(if S.card.stage == "customise" then "browse" else "customise")
+	end)
+
+	-- SUB-MODE RAIL — SKINS + PAINTS sit in the SAME authored row as the toggle above (Skins · Customize ·
+	-- Paints), so the row is reached through the toggle rather than by name: two frames in this design are
+	-- called "Buttons", and a recursive lookup would be a coin flip between them. Falls back to the older
+	-- imported ButtonsHolder slots so a revert needs no code change. The Statistics row's forward arrow
+	-- stays the ABILITIES entry.
+	local rail = if S.card.customiseToggle then S.card.customiseToggle.Parent else nil
+	local legacy = rightPanel:FindFirstChild("ButtonsHolder")
+	S.railSkins = ((rail and rail:FindFirstChild("Skins")) or (legacy and legacy:FindFirstChild("SkinsButton"))) :: any
+	S.railPaint = ((rail and rail:FindFirstChild("Paints")) or (legacy and legacy:FindFirstChild("WarpsButton"))) :: any
 	local statsRow = rightPanel:FindFirstChild("StatsButtonHolder")
 	S.railKart = (statsRow and statsRow:FindFirstChild("ForwardButton")) :: any
 
@@ -251,8 +323,14 @@ function GarageHud.build()
 	end
 	-- SKINS is context-sensitive: kart skins while browsing karts, ability skins once the ABILITIES
 	-- browser is up. Ability skins get no slot of their own because PAINT is meaningless there.
+	-- On the ability side this button REPLACES Customize, so it has to make the same stage move (camera
+	-- reframe + BACK in the row); setStage lands on abilitySkins by itself.
 	bindBtn(S.railSkins, function()
-		Nav.enterSub(if S.mode == "abilities" then "abilitySkins" else "skins")
+		if S.mode == "abilities" then
+			Nav.setStage("customise")
+		else
+			Nav.enterSub("skins")
+		end
 	end)
 
 	-- MODE TABS — the authored ModeTabs bar (KartsTab / AbilitiesTab), the top-level mode switch and the

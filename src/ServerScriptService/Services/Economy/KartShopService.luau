@@ -20,6 +20,8 @@ local ServerScriptService = game:GetService("ServerScriptService")
 local Shared = ReplicatedStorage.Scripts
 local Config = ReplicatedStorage.Config
 local Network = require(Shared.Network)
+local RateLimit = require(Shared.RateLimit)
+local Zones = require(Shared.Zones)
 local KartConfigs = require(Shared.Kart.Config.KartConfigs)
 local KartShopConfig = require(Config.KartShopConfig)
 local KartSkinConfig = require(Config.KartSkinConfig)
@@ -40,9 +42,29 @@ local function logPurchase(player: Player, kind: string, id: string, price: numb
 	Analytics.spentVolts(player, price, transaction, id)
 	Analytics.funnel(player, "Purchase", "PaymentFinished")
 	Analytics.funnel(player, "Purchase", "ItemGranted")
+	Analytics.reward(player, kind, id, AnalyticsConfig.RewardSource.Purchase)
 end
 
 local KartShopService = {}
+
+-- Per second. Equipping is browsing (a player really does flick through skins); buying moves money.
+local BUY_RATE = 3
+local EQUIP_RATE = 8
+
+-- Paint and model skins are only read at SPAWN, so equipping while already sitting in a kart (the
+-- garage is reachable from training, where you keep your kart) changed the profile and nothing else
+-- -- the skin appeared to do nothing until the next spawn. Rebuild the live kart instead.
+-- Never in a match: respawning there is a free reposition, and the garage isn't reachable from one.
+local function refreshLiveKart(player: Player)
+	if player:GetAttribute(Zones.ATTR) == Zones.Zone.Match then
+		return
+	end
+	-- Lazy: KartService owns the kart lifecycle and loads after the economy services.
+	local KartService = require(ServerScriptService.Services.KartService.Main)
+	if KartService:GetKartModel(player) then
+		KartService.RespawnKart(player)
+	end
+end
 
 -- Starters every profile owns for free (matches DataTemplate). Existing profiles that predate these
 -- defaults kept an empty OwnedKarts (ProfileService only backfills MISSING keys, not an existing []),
@@ -124,13 +146,28 @@ local function grantAllForTesting(player: Player)
 	local modelSkins: { string } = {}
 	for _, list in KartSkinConfig.Skins do
 		for _, skin in list do
-			table.insert(modelSkins, skin.Id)
+			if KartSkinConfig.isInnate(skin, player.UserId) then
+				table.insert(modelSkins, skin.Id)
+			end
 		end
 	end
 	topUp("OwnedKartModelSkins", modelSkins)
 end
 
-local function ownsKart(player: Player, kartId: string): boolean
+-- A dev starts every session owning their own kart, dev mode or not — "sunder has his car from the
+-- start" is the rule, and re-granting on load means a profile wipe can't quietly take it away.
+-- Deliberately not part of grantAllForTesting: that one is gated on KartDevMode and switching it off
+-- for a live build must not strip a personal kart.
+local function grantPersonalSkins(player: Player)
+	if not DataService:GetProfile(player) then
+		return
+	end
+	for _, skinId in KartSkinConfig.innateSkinIds(player.UserId) do
+		KartShopService.GrantModelSkin(player, skinId, AnalyticsConfig.RewardSource.Innate)
+	end
+end
+
+function KartShopService.ownsKart(player: Player, kartId: string): boolean
 	local owned = DataService:Get(player, "OwnedKarts")
 	if type(owned) == "table" then
 		for _, id in owned do
@@ -156,8 +193,9 @@ function KartShopService.ownsSkin(player: Player, skinId: string): boolean
 end
 
 -- Grant a skin into the global OwnedKartSkins set. Called by InventoryService on a crate drop.
+-- `source` is an AnalyticsConfig.RewardSource -- a free unlock is still economy inflow.
 -- Returns true if it was newly granted.
-function KartShopService.GrantSkin(player: Player, skinId: string): boolean
+function KartShopService.GrantSkin(player: Player, skinId: string, source: string?): boolean
 	if not KartShopConfig.skinById(skinId) then
 		return false
 	end
@@ -169,6 +207,25 @@ function KartShopService.GrantSkin(player: Player, skinId: string): boolean
 		table.insert(list, skinId)
 		return list
 	end)
+	Analytics.reward(player, AnalyticsConfig.RewardKind.KartSkin, skinId, source or AnalyticsConfig.RewardSource.Crate)
+	return true
+end
+
+-- Grant a kart outright, for the paths that don't spend Volts (a Robux product, a bundle, an admin
+-- grant). True if it was newly granted.
+function KartShopService.GrantKart(player: Player, kartId: string, source: string?): boolean
+	if not KartConfigs.exists(kartId) then
+		return false
+	end
+	if KartShopService.ownsKart(player, kartId) then
+		return false
+	end
+	DataService:Update(player, "OwnedKarts", function(list)
+		list = if type(list) == "table" then table.clone(list) else {}
+		table.insert(list, kartId)
+		return list
+	end)
+	Analytics.reward(player, AnalyticsConfig.RewardKind.Kart, kartId, source or AnalyticsConfig.RewardSource.Purchase)
 	return true
 end
 
@@ -179,7 +236,7 @@ local function buyKart(player: Player, kartId: string)
 	if not KartConfigs.exists(kartId) then
 		return reply(player, "buyKart", false, kartId, "unknown")
 	end
-	if ownsKart(player, kartId) then
+	if KartShopService.ownsKart(player, kartId) then
 		return reply(player, "buyKart", false, kartId, "owned")
 	end
 	local price = KartShopConfig.priceOf(kartId)
@@ -191,7 +248,7 @@ local function buyKart(player: Player, kartId: string)
 		return reply(player, "buyKart", false, kartId, "not-enough")
 	end
 	DataService:Increment(player, "Coins", -price)
-	logPurchase(player, "kart", kartId, price, AnalyticsConfig.Transaction.KartPurchase)
+	logPurchase(player, AnalyticsConfig.RewardKind.Kart, kartId, price, AnalyticsConfig.Transaction.KartPurchase)
 	DataService:Update(player, "OwnedKarts", function(list)
 		list = if type(list) == "table" then table.clone(list) else {}
 		table.insert(list, kartId)
@@ -219,7 +276,7 @@ local function buySkin(player: Player, skinId: string)
 		return reply(player, "buySkin", false, skinId, "not-enough")
 	end
 	DataService:Increment(player, "Coins", -price)
-	logPurchase(player, "skin", skinId, price, AnalyticsConfig.Transaction.SkinPurchase)
+	logPurchase(player, AnalyticsConfig.RewardKind.KartSkin, skinId, price, AnalyticsConfig.Transaction.SkinPurchase)
 	DataService:Update(player, "OwnedKartSkins", function(list)
 		list = if type(list) == "table" then table.clone(list) else {}
 		table.insert(list, skinId)
@@ -232,7 +289,7 @@ local function equipSkin(player: Player, kartId: string, skinId: string)
 	if not DataService:GetProfile(player) then
 		return reply(player, "equipSkin", false, skinId, "no-profile")
 	end
-	if not ownsKart(player, kartId) then
+	if not KartShopService.ownsKart(player, kartId) then
 		return reply(player, "equipSkin", false, skinId, "need-kart")
 	end
 	local restore = skinId == "Default" or skinId == ""
@@ -245,10 +302,15 @@ local function equipSkin(player: Player, kartId: string, skinId: string)
 		return map
 	end)
 	Analytics.funnel(player, "Garage", "Equipped", { kartId = kartId, skinId = skinId })
+	refreshLiveKart(player)
 	reply(player, "equipSkin", true, if restore then "Default" else skinId)
 end
 
 -- MODEL skins (full model swap) — mirror the paint flow: owned globally, equipped per kart.
+-- Pure profile membership, deliberately with no Owners check on top: a personal skin won off its
+-- dev in a 1v1 is owned by the winner as fully as any crate drop, and an allowlist here would let
+-- them win it and never wear it. Personal skins are instead gated where they ENTER the profile
+-- (GrantModelSkin), which is the one place that can tell a duel prize from a crate roll.
 function KartShopService.ownsModelSkin(player: Player, skinId: string): boolean
 	local owned = DataService:Get(player, "OwnedKartModelSkins")
 	if type(owned) == "table" then
@@ -261,9 +323,26 @@ function KartShopService.ownsModelSkin(player: Player, skinId: string): boolean
 	return false
 end
 
+-- The one `source` that may put a PERSONAL skin into a stranger's profile: won off its dev in a 1v1.
+KartShopService.DUEL_SOURCE = AnalyticsConfig.RewardSource.Duel
+
 -- Grant a model skin into the global set. For crate drops / premium unlocks. True if newly granted.
-function KartShopService.GrantModelSkin(player: Player, skinId: string): boolean
-	if not KartSkinConfig.findSkin(skinId) then
+function KartShopService.GrantModelSkin(player: Player, skinId: string, source: string?): boolean
+	local skin = KartSkinConfig.findSkin(skinId)
+	if not skin then
+		return false
+	end
+	-- DataService:Update is a silent no-op without a profile, so returning true here would report a
+	-- grant that never landed — and the duel path announces a prize off the back of that `true`.
+	if not DataService:GetProfile(player) then
+		return false
+	end
+	-- Every other caller (crate roll, product, gamepass, dev top-up) is generic and would happily
+	-- hand out a dev's kart, so the refusal lives here rather than in each of them. Only two things
+	-- get past it: the owner themselves, and a duel prize.
+	if KartSkinConfig.isPersonal(skin)
+		and not KartSkinConfig.isInnate(skin, player.UserId)
+		and source ~= KartShopService.DUEL_SOURCE then
 		return false
 	end
 	if KartShopService.ownsModelSkin(player, skinId) then
@@ -274,6 +353,7 @@ function KartShopService.GrantModelSkin(player: Player, skinId: string): boolean
 		table.insert(list, skinId)
 		return list
 	end)
+	Analytics.reward(player, AnalyticsConfig.RewardKind.KartModelSkin, skinId, source or AnalyticsConfig.RewardSource.Crate)
 	return true
 end
 
@@ -287,7 +367,12 @@ local function buyModelSkin(player: Player, kartId: string, skinId: string)
 	if not skin then
 		return reply(player, "buyModelSkin", false, skinId, "unknown")
 	end
-	if not ownsKart(player, kartId) then
+	-- "unknown", not "not-for-sale": a personal skin shouldn't confirm it exists to anyone else, and
+	-- it has no price to its owner either — the only way one changes hands is a duel.
+	if KartSkinConfig.isPersonal(skin) then
+		return reply(player, "buyModelSkin", false, skinId, "unknown")
+	end
+	if not KartShopService.ownsKart(player, kartId) then
 		return reply(player, "buyModelSkin", false, skinId, "need-kart")
 	end
 	if KartShopService.ownsModelSkin(player, skinId) then
@@ -299,7 +384,7 @@ local function buyModelSkin(player: Player, kartId: string, skinId: string)
 		return reply(player, "buyModelSkin", false, skinId, "not-enough")
 	end
 	DataService:Increment(player, "Coins", -price)
-	logPurchase(player, "modelSkin", skinId, price, AnalyticsConfig.Transaction.SkinPurchase)
+	logPurchase(player, AnalyticsConfig.RewardKind.KartModelSkin, skinId, price, AnalyticsConfig.Transaction.SkinPurchase)
 	DataService:Update(player, "OwnedKartModelSkins", function(list)
 		list = if type(list) == "table" then table.clone(list) else {}
 		table.insert(list, skinId)
@@ -312,7 +397,7 @@ local function equipModelSkin(player: Player, kartId: string, skinId: string)
 	if not DataService:GetProfile(player) then
 		return reply(player, "equipModelSkin", false, skinId, "no-profile")
 	end
-	if not ownsKart(player, kartId) then
+	if not KartShopService.ownsKart(player, kartId) then
 		return reply(player, "equipModelSkin", false, skinId, "need-kart")
 	end
 	local restore = skinId == "Default" or skinId == ""
@@ -329,6 +414,7 @@ local function equipModelSkin(player: Player, kartId: string, skinId: string)
 		return map
 	end)
 	Analytics.funnel(player, "Garage", "Equipped", { kartId = kartId, skinId = skinId })
+	refreshLiveKart(player)
 	reply(player, "equipModelSkin", true, if restore then "Default" else skinId)
 end
 
@@ -349,36 +435,41 @@ end
 function KartShopService:Start()
 	DataService.ProfileLoaded:Connect(function(player)
 		grantStarterKarts(player)
+		grantPersonalSkins(player)
 		grantAllForTesting(player)
 	end)
 	-- Catch-up: profiles that finished loading before this service started.
 	for _, player in game:GetService("Players"):GetPlayers() do
 		grantStarterKarts(player)
+		grantPersonalSkins(player)
 		grantAllForTesting(player)
 	end
 
+	local buyLimit = RateLimit.New(BUY_RATE)
+	local equipLimit = RateLimit.New(EQUIP_RATE)
+
 	Network.OnServerEvent("KartBuyRequest"):Connect(function(player, kartId)
-		if type(kartId) == "string" then
+		if type(kartId) == "string" and buyLimit:CheckRate(player) then
 			buyKart(player, kartId)
 		end
 	end)
 	Network.OnServerEvent("KartSkinBuyRequest"):Connect(function(player, skinId)
-		if type(skinId) == "string" then
+		if type(skinId) == "string" and buyLimit:CheckRate(player) then
 			buySkin(player, skinId)
 		end
 	end)
 	Network.OnServerEvent("KartModelSkinBuyRequest"):Connect(function(player, kartId, skinId)
-		if type(kartId) == "string" and type(skinId) == "string" then
+		if type(kartId) == "string" and type(skinId) == "string" and buyLimit:CheckRate(player) then
 			buyModelSkin(player, kartId, skinId)
 		end
 	end)
 	Network.OnServerEvent("KartSkinEquipRequest"):Connect(function(player, kartId, skinId)
-		if type(kartId) == "string" and type(skinId) == "string" then
+		if type(kartId) == "string" and type(skinId) == "string" and equipLimit:CheckRate(player) then
 			equipSkin(player, kartId, skinId)
 		end
 	end)
 	Network.OnServerEvent("KartModelSkinEquipRequest"):Connect(function(player, kartId, skinId)
-		if type(kartId) == "string" and type(skinId) == "string" then
+		if type(kartId) == "string" and type(skinId) == "string" and equipLimit:CheckRate(player) then
 			equipModelSkin(player, kartId, skinId)
 		end
 	end)

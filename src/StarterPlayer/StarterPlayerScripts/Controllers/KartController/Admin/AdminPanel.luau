@@ -1,8 +1,9 @@
 --!strict
 --@title: AdminPanel
 --[[@description:
-	Admin panel for affecting other players' karts. Tabs: Actions, Abilities, Combos,
-	with a header Intensity selector. Everything funnels to one remote,
+	Admin panel for affecting other players' karts. A left nav rail (Actions, Abilities,
+	Combos, Gift — the last built by AdminGiftTab) drives the card area; targets live in
+	the right-hand panel, tuning in the header Intensity selector. Everything funnels to one remote,
 	AdminActionRequest(payload); the server re-checks admin authority and owns all
 	tuning, so this UI is a dumb sender. Toggle with P or the floating button (both
 	admin-gated); the window drags by its header. Visuals are authored at
@@ -16,9 +17,11 @@ local UserInputService = game:GetService("UserInputService")
 
 local Import = require(script:FindFirstAncestor("Controllers").Shared.Import)
 local AbilityConfigs = Import("Scripts/Abilities")
+local AdminGiftTab = require(script.Parent.AdminGiftTab)
 local SharedUI = script.Parent.Parent.Parent:WaitForChild("Shared")
 local MenuManager = require(SharedUI:WaitForChild("MenuManager"))
 local HudScale = require(SharedUI:WaitForChild("HudScale"))
+local UIAnim = require(SharedUI:WaitForChild("UIAnim"))
 
 local AdminPanel = {}
 
@@ -28,11 +31,13 @@ local TOGGLE_KEY = Enum.KeyCode.P
 local EVERYONE = "all" -- sentinel target meaning "every player in the server"
 local INTENSITY_NAMES = { "Mild", "Wild", "Insane" }
 
--- Palette (selection / state tinting applied at runtime; static look is authored)
-local CARD = Color3.fromRGB(31, 34, 48)
-local CARD_SEL = Color3.fromRGB(55, 42, 64)
-local STROKE = Color3.fromRGB(46, 50, 68)
-local SUBTLE = Color3.fromRGB(143, 150, 170)
+-- Palette (selection / state tinting applied at runtime; static look is authored). CARD is the
+-- authored surface level these widgets sit at -- keep it in step with the Studio design.
+local CARD = Color3.fromRGB(33, 36, 50)
+local CARD_SEL = Color3.fromRGB(58, 38, 74)
+local STROKE = Color3.fromRGB(48, 53, 74)
+local SUBTLE = Color3.fromRGB(138, 145, 168)
+local ON_ACCENT = Color3.fromRGB(18, 20, 28) -- text on a light accent fill (amber/green pills)
 local MAGENTA = Color3.fromRGB(236, 72, 153)
 local CYAN = Color3.fromRGB(56, 189, 248)
 local AMBER = Color3.fromRGB(251, 191, 36)
@@ -82,6 +87,11 @@ function AdminPanel.attach(): Handle
 	local playerGui = player:WaitForChild("PlayerGui") :: PlayerGui
 	local conns: { RBXScriptConnection } = {}
 	local clones: { Instance } = {} -- cloned rows/cards/buttons, torn down on detach
+	local unbinds: { () -> () } = {} -- UIAnim hover/press bindings, released on detach
+
+	local function motion(button: GuiButton)
+		table.insert(unbinds, UIAnim.bindButton(button))
+	end
 
 	-- Authored GUI (StarterGui.AdminPanel). Missing structure → disable gracefully.
 	local gui = playerGui:WaitForChild("DebugUI", 10) and playerGui:FindFirstChild("AdminPanel", true) :: Frame?
@@ -124,17 +134,21 @@ function AdminPanel.attach(): Handle
 		local pill = intCtrl:FindFirstChild("Pill" .. lvl) :: TextButton?
 		if pill then
 			intPills[lvl] = pill
+			motion(pill)
 			table.insert(conns, pill.Activated:Connect(function()
 				intensity = lvl
 				refreshIntensity()
 			end))
 		end
 	end
+	-- Each pill carries its own ActiveColor attribute (authored: Mild green, Wild amber, Insane red), so
+	-- the tier reads at a glance instead of three identical accent chips.
 	refreshIntensity = function()
 		for lvl, pill in intPills do
 			local on = lvl == intensity
-			pill.BackgroundColor3 = if on then MAGENTA else CARD
-			pill.TextColor3 = if on then Color3.fromRGB(255, 255, 255) else SUBTLE
+			local accent = pill:GetAttribute("ActiveColor") or MAGENTA
+			pill.BackgroundColor3 = if on then accent else CARD
+			pill.TextColor3 = if on then ON_ACCENT else SUBTLE
 		end
 	end
 
@@ -211,12 +225,13 @@ function AdminPanel.attach(): Handle
 		end
 	end
 
-	for _, name in { "Actions", "Abilities", "Combos" } do
+	for _, name in { "Actions", "Abilities", "Combos", "Gift" } do
 		local page = content:FindFirstChild(name) :: Frame?
 		local btn = tabBar:FindFirstChild("Tab" .. name) :: TextButton?
 		if page then pages[name] = page end
 		if btn then
 			tabBtns[name] = btn
+			motion(btn)
 			table.insert(conns, btn.Activated:Connect(function()
 				setTab(name)
 			end))
@@ -236,6 +251,7 @@ function AdminPanel.attach(): Handle
 		if ic then ic.Text = icon end
 		local tx = card:FindFirstChild("ActionLabel") :: TextLabel?
 		if tx then tx.Text = text end
+		motion(card)
 		table.insert(conns, card.Activated:Connect(onClick))
 	end
 
@@ -345,6 +361,7 @@ function AdminPanel.attach(): Handle
 			local annBox = annRow and annRow:FindFirstChild("AnnounceBox") :: TextBox?
 			local annBtn = annRow and annRow:FindFirstChild("AnnounceBtn") :: TextButton?
 			if annBox and annBtn then
+				motion(annBtn)
 				table.insert(conns, annBtn.Activated:Connect(function()
 					if #annBox.Text == 0 then
 						setStatus("Type a message first", false)
@@ -381,6 +398,7 @@ function AdminPanel.attach(): Handle
 				table.insert(clones, btn)
 				local s = btn:FindFirstChildOfClass("UIStroke")
 				if s then s.Color = (if adminOnly then MAGENTA else STROKE) end
+				motion(btn)
 				table.insert(conns, btn.Activated:Connect(function()
 					send({ action = "ability", abilityId = id })
 					setStatus(string.format("⚡ %s → %s", cfg.Name, targetLabel()), true)
@@ -422,12 +440,28 @@ function AdminPanel.attach(): Handle
 				if name then name.Text = string.format("%s  %s", combo.icon, combo.name) end
 				local seqLbl = btn:FindFirstChild("ComboSeq") :: TextLabel?
 				if seqLbl then seqLbl.Text = table.concat(combo.seq, "  →  ") end
+				motion(btn)
 				table.insert(conns, btn.Activated:Connect(function()
 					send({ action = "combo", seq = combo.seq })
 					setStatus(string.format("🌀 %s → %s", combo.name, targetLabel()), true)
 				end))
 			end
 		end
+	end
+
+	-- GIFT page
+	if pages.Gift then
+		AdminGiftTab.build({
+			page = pages.Gift,
+			send = send,
+			setStatus = function(msg, good) setStatus(msg, good) end,
+			targetLabel = targetLabel,
+			track = function(inst) table.insert(clones, inst) end,
+			bind = function(c) table.insert(conns, c) end,
+			motion = motion,
+			palette = { card = CARD, cardSel = CARD_SEL, stroke = STROKE, subtle = SUBTLE,
+				accent = MAGENTA, good = GREEN, warn = AMBER },
+		})
 	end
 
 	setTab("Actions")
@@ -466,6 +500,7 @@ function AdminPanel.attach(): Handle
 		table.insert(clones, row)
 		local nameLbl = row:FindFirstChild("NameLbl") :: TextLabel?
 		if nameLbl then nameLbl.Text = displayName end
+		motion(row)
 		bindTargetRow(row, value, userId)
 	end
 
@@ -486,6 +521,11 @@ function AdminPanel.attach(): Handle
 		end
 		subLbl.Text = "Target: " .. targetLabel()
 	end
+	-- The persistent rows bind their motion once; refreshTargets re-binds the CLICK every rebuild, but a
+	-- second hover binding on the same instance would stack springs.
+	motion(everyoneRow)
+	motion(toggleBtn)
+	motion(closeBtn)
 	refreshTargets()
 	refreshIntensity()
 	table.insert(conns, Players.PlayerAdded:Connect(function()
@@ -548,6 +588,8 @@ function AdminPanel.attach(): Handle
 			MenuManager.unregister("AdminPanel")
 			for _, c in conns do c:Disconnect() end
 			conns = {}
+			for _, u in unbinds do u() end
+			unbinds = {}
 			for _, inst in clones do
 				if inst and inst.Parent then inst:Destroy() end
 			end

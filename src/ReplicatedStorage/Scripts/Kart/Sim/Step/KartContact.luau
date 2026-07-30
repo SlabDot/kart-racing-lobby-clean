@@ -59,6 +59,10 @@ function KartContact.resolve(
 		-- separation, or stun) so we plow through. The other kart is still knocked
 		-- away by our boost speed on its own client.
 		local iAmRamming = state.ramUntil ~= nil and workspace:GetServerTimeNow() < (state.ramUntil :: number)
+		-- Start-line grace (RoundConfig.StartNoBumpTime): separation still resolves, so nobody drives
+		-- through anybody, but no impulse/stun/ram -- the whole grid arriving at turn 1 together would
+		-- otherwise chain-react into the walls. collidedThisTick stays false, so no thud/sparks either.
+		local softContact = state.noBumpUntil ~= nil and workspace:GetServerTimeNow() < (state.noBumpUntil :: number)
 		local fwdSelf = forwardFromYaw(prevYaw)
 		local rightSelfX, rightSelfZ = fwdSelf.Z, -fwdSelf.X
 		local logBounce = workspace:GetAttribute("Kart_BounceLog") == true
@@ -96,19 +100,20 @@ function KartContact.resolve(
 			-- Hit by a battering ram: fling away along the normal + stun regardless
 			-- of closing speed (skip the normal bump). Gated on not-already-stunned
 			-- so it launches once instead of compounding as the rammer passes through.
-			if info.ramming and state.bounceStunTicksRemaining == 0 then
+			if info.ramming and not softContact and state.bounceStunTicksRemaining == 0 then
 				local knock = RAM_KNOCKBACK
 				local stun = RAM_VICTIM_STUN
+				local closing = -((selfVxPre - info.velocity.X) * nx + (selfVzPre - info.velocity.Z) * nz)
 				if state.wallV2 then
 					-- Scale the fling by the rammer's actual closing speed (-vRelN);
 					-- freeze only for a brief redirect window.
-					local closing = -((selfVxPre - info.velocity.X) * nx + (selfVzPre - info.velocity.Z) * nz)
 					knock = math.clamp(closing * RAM_KNOCKBACK_PER_CLOSING, RAM_KNOCKBACK_MIN, RAM_KNOCKBACK_MAX)
 					stun = RAM_VICTIM_STUN_V2
 				end
 				state.pendingSeparation = state.pendingSeparation + Vector3.new(nx * RAM_SEPARATION, 0, nz * RAM_SEPARATION)
 				state.pendingImpulse = state.pendingImpulse + Vector3.new(nx * knock * selfMass, 0, nz * knock * selfMass)
 				state.collidedThisTick = true
+				state.collisionImpactSpeed = math.max(state.collisionImpactSpeed or 0, closing)
 				state.bounceStunTicksRemaining = stun
 				continue
 			end
@@ -130,6 +135,7 @@ function KartContact.resolve(
 			if pen <= 0 and vRelN >= 0 then continue end
 			local sepDist = math.min(pen, stats.MaxSeparationPush) * info.mass / (selfMass + info.mass)
 			state.pendingSeparation = state.pendingSeparation + Vector3.new(nx * sepDist, 0, nz * sepDist)
+			if softContact then continue end
 			-- Skip impulse (keep separation) during post-bounce stun so the relaxed
 			-- gate can't re-fire the bounce on persistent overlap.
 			if state.bounceStunTicksRemaining > 0 then continue end
@@ -149,6 +155,7 @@ function KartContact.resolve(
 			local j = math.clamp(-(1 + stats.KartRestitution) * vRelN / invMassSum, -jMax, jMax)
 			state.pendingImpulse = state.pendingImpulse + Vector3.new(nx * j, 0, nz * j)
 			state.collidedThisTick = true
+			state.collisionImpactSpeed = math.max(state.collisionImpactSpeed or 0, -vRelN)
 			state.bounceStunTicksRemaining = math.max(state.bounceStunTicksRemaining, stats.KartBounceStunTicks)
 		end
 		if state.collidedThisTick then

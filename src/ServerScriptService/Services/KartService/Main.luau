@@ -25,6 +25,7 @@ local DataService = Import("DataService")
 
 local Config = require(script.Parent.Config)
 local KartConfigs = require(Shared.Kart.Config.KartConfigs)
+local RoundConfig = require(ReplicatedStorage.Config.RoundConfig)
 
 -- Karts every player owns for free. Only Kart5 is free now; every other kart is bought
 -- in the Kart showcase shop. Backfilled on profile load so a save that never had Kart5
@@ -66,6 +67,9 @@ local ROAD_SAMPLE_INTERVAL = 0.15
 -- the placement sticks while the client rebootstraps (Inbound reads inst.respawnGuardUntil). Long enough
 -- to cover a round-trip; short enough that real re-falls recover quickly.
 local RESPAWN_GUARD_SECONDS = 0.5
+-- Ceiling on the void-pose hold below (see respawnAt). A driver that never acknowledges the snap
+-- must not be frozen out of the pose stream forever, so authority returns to it after this.
+local RESPAWN_HOLD_MAX_SECONDS = 4
 
 -- Players mid water-plunge (see the water-hazard loop in Start). Blocks re-trigger and the fall
 -- watchdog while the drown sequence owns the recovery.
@@ -139,11 +143,6 @@ end
 -- is the same value RoundService passes. Returns the kart Model or nil.
 function KartService:SpawnFor(player: Player, _kartName: string?, floorCFrame: CFrame?): Model?
 	if not lifecycle then return nil end
-	-- Tear down any existing kart first; spawnKart overwrites karts[player]
-	-- without destroying a prior entry, which would orphan the old model.
-	if karts[player] then
-		lifecycle.destroyKart(player)
-	end
 	lifecycle.spawnKart(player, floorCFrame)
 	local inst = karts[player]
 	return inst and inst.kartModel or nil
@@ -207,6 +206,10 @@ end
 -- the client integrator is what settles it to ride height, so the gate has to pass vertical motion.
 function KartService:SetLockedForRound(model: Model, locked: boolean)
 	model:SetAttribute("Parked", locked or nil)
+	-- Release = GO, so this is where the no-bump grace starts (see RoundConfig.StartNoBumpTime).
+	-- Server clock: the driver's sim reads it off the mirrored attribute.
+	local grace = RoundConfig.StartNoBumpTime or 0
+	model:SetAttribute("NoBumpUntil", if locked or grace <= 0 then nil else workspace:GetServerTimeNow() + grace)
 	for player, inst in karts do
 		if inst.kartModel == model then
 			inst.lockedByRound = locked
@@ -217,6 +220,26 @@ function KartService:SetLockedForRound(model: Model, locked: boolean)
 			return
 		end
 	end
+end
+
+-- Map-relative fall-rescue plane. RoundService sets this from MapService:GetFallRescueY() when a race
+-- map loads (and clears it on unload) so a kart that drives off the track is rescued ~1 second into
+-- the fall instead of plunging all the way to FallenPartsDestroyHeight.
+local customFallRescueY: number? = nil
+-- Per-match-layer fall plane: concurrent instanced matches live on their own maps at different arena
+-- slots, so each match's karts need that map's rescue Y (keyed by MatchId), falling back to the global
+-- one. Match sets/clears this for its layer.
+local fallRescueYByLayer: { [string]: number } = {}
+
+-- The Y below which this kart counts as fallen.
+local function rescueYFor(inst: any): number
+	local y = workspace.FallenPartsDestroyHeight + Config.FALL_RESCUE_MARGIN_STUDS
+	local layer = inst.kartModel and inst.kartModel:GetAttribute("MatchId")
+	local mapY = (typeof(layer) == "string" and fallRescueYByLayer[layer]) or customFallRescueY
+	if mapY and mapY > y then
+		y = mapY
+	end
+	return y
 end
 
 -- Place the kart at a known-good pose (a road node or a last-grounded sample) and let the sim settle.
@@ -235,6 +258,13 @@ local function respawnAt(player: Player, target: CFrame): boolean
 	local lift = (inst.stats and inst.stats.RestingYOffset or 2) + 2
 	Unstuck.resetKartAt(inst, target.Position + Vector3.new(0, lift, 0), nil, nil)
 	inst.respawnGuardUntil = os.clock() + RESPAWN_GUARD_SECONDS
+	-- The timed guard alone loses the race whenever the client takes longer than it to rebootstrap
+	-- (ping spike, streaming pause): the first packet past the deadline is STILL the falling pose,
+	-- the server adopts it, the watchdog re-fires, and the player falls over and over. So also refuse
+	-- any pose that is itself below the fall plane until the driver sends one that isn't — i.e. hold
+	-- until the client demonstrably applied the snap, not until a clock says it should have.
+	inst.respawnVoidY = rescueYFor(inst)
+	inst.respawnHoldUntil = os.clock() + RESPAWN_HOLD_MAX_SECONDS
 
 	-- Same post-reset sync as manual unstuck: push the new pose via Snap* so
 	-- spectators retarget, and bump UnstuckTick so the driver's OwnKartView
@@ -313,6 +343,16 @@ local function respawnNearestTrack(player: Player, fallbackPos: Vector3)
 	local node = nearestTrackNode(player, searchPos)
 	if node and respawnAt(player, node) then return end
 	if respawnOnRoad(player) then return end
+	-- The kart's own spawn point (its grid slot) before a full respawn: respawnKart resolves a LOBBY
+	-- pad, and a match place has none, so mid-race it lands the player at world origin — under the map,
+	-- which just falls again. Losing track position beats an unrecoverable fall loop.
+	local inst = karts[player]
+	local origin = inst and inst.poseOrigin
+	if typeof(origin) == "Vector3" and origin.Y > rescueYFor(inst) then
+		if respawnAt(player, CFrame.new(origin) * CFrame.fromOrientation(0, inst.state.yaw or 0, 0)) then
+			return
+		end
+	end
 	lifecycle.respawnKart(player)
 end
 
@@ -321,19 +361,10 @@ function KartService:GetLastRoadCFrame(player: Player): CFrame?
 	return lastRoadCFrame[player]
 end
 
--- Map-relative fall-rescue plane. RoundService sets this from
--- MapService:GetFallRescueY() when a race map loads (and clears it on unload)
--- so a kart that drives off the track is rescued ~1 second into the fall
--- instead of plunging all the way to FallenPartsDestroyHeight.
-local customFallRescueY: number? = nil
 function KartService:SetFallRescueY(y: number?)
 	customFallRescueY = y
 end
 
--- Per-match-layer fall plane: concurrent instanced matches live on their own maps at different arena
--- slots, so each match's karts need that map's rescue Y (keyed by MatchId), falling back to the global
--- one. Match sets/clears this for its layer.
-local fallRescueYByLayer: { [string]: number } = {}
 function KartService:SetFallRescueYForLayer(layer: string, y: number?)
 	if typeof(layer) == "string" and layer ~= "" then
 		fallRescueYByLayer[layer] = y
@@ -376,6 +407,16 @@ function KartService:Init()
 	-- race spawn pads, and player spawning is LobbySpawnService's job, not this one's.
 	if not spawnsFolder and templatesFolder then
 		warn(string.format("[KartService] No %s folder in Workspace, spawn fallback to origin", Config.SPAWNS_FOLDER_NAME))
+	end
+	-- Pads are pure CFrame anchors. classifyTrackPart skips them (so they never join Track), but an
+	-- authored CanCollide pad stays in Default — which IS collidable with the kart group, leaving an
+	-- invisible slab on the spawn point.
+	if spawnsFolder then
+		for _, pad in spawnsFolder:GetDescendants() do
+			if pad:IsA("BasePart") then
+				pad.CanCollide, pad.CanQuery, pad.CanTouch = false, false, false
+			end
+		end
 	end
 
 	lifecycle = Lifecycle.new({
@@ -522,25 +563,14 @@ function KartService:Start()
 	task.spawn(function()
 		while true do
 			task.wait(FALL_CHECK_INTERVAL)
-			local baseRescueY = workspace.FallenPartsDestroyHeight + Config.FALL_RESCUE_MARGIN_STUDS
 			-- Collect first: recovery mutates `karts`, which would corrupt a live walk.
 			local fallen: { Player } = {}
 			for player, inst in karts do
 				if drowning[player] then continue end
 				if inst.respawnGuardUntil and os.clock() < inst.respawnGuardUntil then continue end
 				local pos = inst.state and inst.state.position
-				if pos then
-					-- Map-relative plane (set during races) catches the fall far earlier — per the kart's
-					-- match layer first (instanced matches), else the global one.
-					local layer = inst.kartModel and inst.kartModel:GetAttribute("MatchId")
-					local mapY = (typeof(layer) == "string" and fallRescueYByLayer[layer]) or customFallRescueY
-					local rescueY = baseRescueY
-					if mapY and mapY > rescueY then
-						rescueY = mapY
-					end
-					if pos.Y < rescueY then
-						table.insert(fallen, player)
-					end
+				if pos and pos.Y < rescueYFor(inst) then
+					table.insert(fallen, player)
 				end
 			end
 			for _, player in fallen do

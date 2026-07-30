@@ -67,6 +67,9 @@ export type KartState = {
 	pendingImpulse: Vector3,
 	pendingSeparation: Vector3,
 	collidedThisTick: boolean,
+	-- Closing speed (studs/s) of the hardest kart-vs-kart contact this tick. Drives
+	-- FX loudness so a paint-trade isn't as loud as a full-speed ram.
+	collisionImpactSpeed: number?,
 	verticalVel: number,
 	airHorizontalVel: Vector3?,
 	-- The kart's true 3D along-surface velocity, recomputed each grounded tick (= velocity * the
@@ -89,8 +92,11 @@ export type KartState = {
 	sustainTimer: number,
 	sustainBonus: number,
 	-- Rubber-band catch-up: studs/s added to top speed, mirrored from the server-set
-	-- CatchupBonus kart attribute (scaled by race position). 0 for the leader.
+	-- CatchupBonus kart attribute (scaled by the gap to the pack). NEGATIVE out in front.
 	catchupBonus: number,
+	-- Same rubber-band, on acceleration: fraction added to BaseAccel (mirrored from CatchupAccel),
+	-- so a trailing racer also RECOVERS speed faster, not just carries a higher cap. 0 out in front.
+	catchupAccel: number,
 	-- Brakes disabled (CutTheBrakes). Maintained each tick from the replicated
 	-- Effect_BrakesCut_Until attribute; when true the integrator ignores brake input
 	-- so the kart can only coast down.
@@ -153,6 +159,9 @@ export type KartState = {
 	-- shrugs off all kart-vs-kart contact and plows through. The other kart is still
 	-- bumped by this kart's boost speed on its own client. nil = off.
 	ramUntil: number?,
+	-- Start-line grace deadline on the SHARED server clock (mirrored from the kart's NoBumpUntil):
+	-- kart contact separates but never bumps until it passes. nil / past = normal contact.
+	noBumpUntil: number?,
 	-- Last tick's input snapshot, so abilities whose Apply runs outside the tick loop
 	-- (e.g. directional Jump) can read the held input. nil before the first tick.
 	input: Input?,

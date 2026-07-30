@@ -11,6 +11,10 @@
 	hold the character even if the engine clears Sit.
 ]]
 
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+
+local DriverSeat = require(ReplicatedStorage.Scripts.Kart.Util.DriverSeat)
+
 local KartDriverMount = {}
 
 local SEAT_OFFSET = Vector3.new(0, 1.5, 0)
@@ -65,18 +69,25 @@ function KartDriverMount.unmount(character: Model)
 	if hum then
 		hum.PlatformStand = false
 		hum.Sit = false
-		-- Restore the values stashed at mount; fall back to engine defaults only if we never mounted this
-		-- character (defensive unmount), so we don't clobber a custom lobby speed with 16.
+		-- Restore only what a mount actually stashed. A defensive unmount (a despawn for a player who
+		-- never had a kart) must leave the humanoid untouched: this place ships CharacterWalkSpeed 35
+		-- and jumps by height, so writing 16/50 here made the lobby avatar crawl and hop.
 		local savedWalk = hum:GetAttribute(SAVED_WALKSPEED_ATTR)
 		local savedJump = hum:GetAttribute(SAVED_JUMPPOWER_ATTR)
-		hum.WalkSpeed = if typeof(savedWalk) == "number" then savedWalk else 16
-		hum.JumpPower = if typeof(savedJump) == "number" then savedJump else 50
-		hum:SetAttribute(SAVED_WALKSPEED_ATTR, nil)
-		hum:SetAttribute(SAVED_JUMPPOWER_ATTR, nil)
+		if typeof(savedWalk) == "number" then
+			hum.WalkSpeed = savedWalk
+			hum:SetAttribute(SAVED_WALKSPEED_ATTR, nil)
+		end
+		if typeof(savedJump) == "number" then
+			hum.JumpPower = savedJump
+			hum:SetAttribute(SAVED_JUMPPOWER_ATTR, nil)
+		end
 	end
 end
 
--- seatPart's CFrame is the sit pose; SEAT_OFFSET lifts the rider on top of it.
+-- The kart's SeatAnchor is the sit pose (seatPart's own CFrame is the fallback); SEAT_OFFSET lifts
+-- the rider on top of it. The weld still hangs off seatPart — a Weld needs a BasePart — so the
+-- anchor is folded into C0 rather than replacing Part0.
 function KartDriverMount.mount(seatPart: BasePart, character: Model): boolean
 	local hum = findHumanoid(character)
 	local hrp = findHRP(character)
@@ -100,16 +111,22 @@ function KartDriverMount.mount(seatPart: BasePart, character: Model): boolean
 	hum.WalkSpeed = 0
 	hum.Sit = true
 
+	local kart = seatPart:FindFirstAncestorOfClass("Model")
+	local pose = (kart and DriverSeat.cframe(kart)) or seatPart.CFrame
+	-- Seat-LOCAL, matching the weld below. The snap used to add SEAT_OFFSET in world space while the
+	-- weld applied it seat-local, so on a pitched seat the two disagreed for a frame.
+	local sit = pose * CFrame.new(SEAT_OFFSET)
+
 	hrp.Anchored = false
 	-- Snap HRP to the seat once so the weld forms at the right offset without a
 	-- one-frame yank.
-	hrp.CFrame = seatPart.CFrame + SEAT_OFFSET
+	hrp.CFrame = sit
 
 	local weld = Instance.new("Weld")
 	weld.Name = SEAT_WELD_NAME
 	weld.Part0 = seatPart
 	weld.Part1 = hrp
-	weld.C0 = CFrame.new(SEAT_OFFSET)
+	weld.C0 = seatPart.CFrame:Inverse() * sit
 	weld.C1 = CFrame.new()
 	weld.Parent = seatPart
 

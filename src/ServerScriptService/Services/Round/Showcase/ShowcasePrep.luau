@@ -9,9 +9,11 @@
 ]]
 
 local Players = game:GetService("Players")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
 
 local Import = require(script:FindFirstAncestor("Services").Import)
 local PlayerReset = Import("PlayerReset")
+local AbilitySweep = require(ReplicatedStorage.Scripts.Abilities.Util.AbilitySweep)
 
 local ShowcasePrep = {}
 
@@ -53,8 +55,12 @@ function ShowcasePrep.resetKart(kart: Model)
 		PlayerReset.applyToKart(kart) -- bot: no character, but its scale/cloak still needs clearing
 	end
 
-	-- Best-effort destroy of lingering ability rigs. Collect first (don't mutate
-	-- the hierarchy mid-iteration).
+	-- Tagged ability instances (authored rigs, sounds, hand props) go first; the name list below is
+	-- the backstop for procedural rigs that aren't built from an AbilityAssets clone.
+	AbilitySweep.purgeModel(kart)
+	local rider = if player then player.Character else nil
+	AbilitySweep.purgeModel(rider)
+
 	local doomed: { Instance } = {}
 	for _, child in kart:GetDescendants() do
 		if isRigArtifact(child.Name) then

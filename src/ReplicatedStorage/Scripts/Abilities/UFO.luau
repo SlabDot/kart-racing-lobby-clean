@@ -5,6 +5,7 @@
 --@date: 06/03/26
 -- Multi-target lock rides a private UFOTargetIds attr since Targeting holds only one.
 
+local Players = game:GetService("Players")
 local RunService = game:GetService("RunService")
 local CollectionService = game:GetService("CollectionService")
 local TweenService = game:GetService("TweenService")
@@ -18,6 +19,7 @@ local VFX = require(script.Parent.Util:WaitForChild("VFX"))
 local Traps = require(script.Parent.Util:WaitForChild("Traps"))
 local Assets = require(script.Parent.Util:WaitForChild("Assets"))
 local MatchScene = require(script.Parent.Parent:WaitForChild("MatchScene"))
+local ActionFeed = require(script.Parent.Parent:WaitForChild("ActionFeed"))
 
 local TARGET_ATTR = "UFOTargetIds"
 
@@ -28,9 +30,18 @@ local CONFIG = {
 	MaxStuds = 90,
 	MaxTargets = 3,
 
-	Lift = 14, -- studs the beam hauls a victim up. Kept low on purpose; the "clips into the ground on the
+	Lift = 12, -- studs the beam hauls a victim up. Kept low on purpose; the "clips into the ground on the
 	-- way down" was the release free-falling them, now fixed by an eased settle in Effects.Levitate.
-	LevitateDuration = 3.0,
+	LevitateDuration = 5.0,
+
+	-- The saucer ARRIVES over the caster and then hunts: it flies to its mark at Speed and the abduction
+	-- only starts once it is overhead. Server and client derive the delay from this same table and the
+	-- same two positions, so the beam landing and the actual levitate stay on the same beat.
+	Approach = {
+		Speed = 60, -- studs/sec it closes on its target
+		MinTime = 0.4, -- floor: a point-blank cast still reads as a hunt, not an instant grab
+		MaxTime = 2.0, -- ceiling: a target out at MaxStuds can't eat the whole cast in transit
+	},
 
 	-- One saucer PER nearby enemy (up to MaxTargets). Each drops in from high overhead, tracks its own
 	-- target while the beam holds it, then climbs back out.
@@ -48,7 +59,13 @@ local CONFIG = {
 	-- No enemy in range at cast: the saucer loiters over the caster this long, grabbing the first enemy
 	-- to wander into range; if none does, it climbs back up and vanishes.
 	HoverWaitDuration = 2.5,
-	LoiterHoverBonus = 22, -- extra height while searching, so the beam clearly hangs SHORT of the caster
+	LoiterHoverBonus = 8, -- extra height while searching, so the beam clearly hangs SHORT of the caster
+
+	-- Fraction of the authored beams' reach the saucer hovers at ON A CAST. The beams are fixed-length,
+	-- so at 1.0 the hull has to sit at their full reach — ~37 studs over the track for the stock saucer,
+	-- which put it up near the skybox. Under 1 they overshoot through the kart and die in the ground,
+	-- which still reads as a column of light; the garage preview has always done this (PreviewHoverScale).
+	MatchHoverScale = 0.65,
 	PreviewEntryHeight = 34, -- garage preview drop-in height (EntryHeight would start off-frame)
 
 	HullColor = Color3.fromRGB(150, 152, 170),
@@ -76,8 +93,10 @@ local CONFIG = {
 	Special = {
 		Radius = 150,
 		MaxTargets = 8,
-		Lift = 26,
-		LevitateDuration = 4.5,
+		Lift = 13,
+		-- Drives BOTH the abduction and how long the hull keeps station before it starts its exit
+		-- (runMothership departs at EntryTime + this), so raising it makes the ship linger too.
+		LevitateDuration = 10.0,
 		EntryHeight = 240, -- drops in from way up
 		EntryTime = 0.95,
 		HoverHeight = 55, -- looms this high over its FIXED world anchor (locked — it does NOT follow you)
@@ -188,6 +207,30 @@ local function playHover(body: BasePart, life: number, volume: number, skinId: s
 		Debris:AddItem(sound, 0.5)
 	end)
 	return sound
+end
+
+-- How long the saucer spends flying from where it entered to its mark. Horizontal only — the hover
+-- height is constant, so counting the vertical gap would stretch the flight of a target standing on a
+-- ramp. Called on BOTH sides with the same two positions: the client to drive the hull, the server to
+-- delay the levitate until the hull is actually there.
+local function approachTime(from: Vector3, to: Vector3): number
+	local flat = Vector3.new(to.X - from.X, 0, to.Z - from.Z).Magnitude
+	local ap = CONFIG.Approach
+	return math.clamp(flat / ap.Speed, ap.MinTime, ap.MaxTime)
+end
+
+local function smoothstep(t: number): number
+	return t * t * (3 - 2 * t)
+end
+
+-- The drift-cast mothership is admin-only. AdminAuth owns the IsAdmin attribute and only the server can
+-- write it, so reading it from OnServerActivated IS the authoritative gate; every client reads the same
+-- replicated value purely to decide whether to draw the thing. This module is shared code, which is why
+-- it goes through the attribute rather than requiring AdminAuth out of ServerScriptService.
+-- AdminAuth.isAdmin passes in Studio, so playtesting still gets the mothership.
+local function isAdminCaster(ownerId: number): boolean
+	local player = Players:GetPlayerByUserId(ownerId)
+	return player ~= nil and player:GetAttribute("IsAdmin") == true
 end
 
 local function serializeIds(ids: { number }): string
@@ -395,10 +438,16 @@ local function setSaucerFade(model: Instance, alpha: number)
 	end
 end
 
--- One self-contained saucer with its own lifecycle: eased drop-in from high overhead, track its point,
--- then climb back up and fade. `centerGetter()` returns the world point to hover over (a live target)
--- or nil; while nil the saucer loiters over `loiterGetter()` (the caster) and hangs its beam short.
--- Engages for `engageSeconds` once a point appears; if none appears within `waitSeconds`, it leaves.
+-- One self-contained saucer with its own lifecycle: eased drop-in from high overhead OVER THE CASTER,
+-- a hunt across to its mark, the abduction, then a climb back out. `centerGetter()` returns the world
+-- point to hover over (a live target) or nil; `loiterGetter()` is the caster, which is both where the
+-- saucer arrives and where it waits while nothing is in reach.
+--
+-- The drop-in always lands on the caster — a target is not chased until the hull is on screen, which is
+-- what makes the ability read as a summon rather than as something that materialises on top of you.
+-- Engages for `engageSeconds` once it ARRIVES over a target; if none appears within `waitSeconds`, it
+-- leaves. `waitSeconds` only governs the pre-acquisition loiter: once a mark is taken the saucer sees
+-- the flight through.
 -- Its instances live in a private sub-scope so one saucer finishing never tears down its siblings.
 local function runSaucer(
 	parent: Scope.Scope,
@@ -406,7 +455,11 @@ local function runSaucer(
 	centerGetter: () -> Vector3?,
 	loiterGetter: () -> Vector3,
 	engageSeconds: number,
-	waitSeconds: number
+	waitSeconds: number,
+	-- Flight time, when the caller already fixed it at cast (so the hull, the hover sound and the
+	-- server's levitate all run off ONE number). Omitted on the loitering path, where the mark isn't
+	-- known yet and the duration is derived at acquisition instead — as the server's poll also does.
+	approachSeconds: number?
 )
 	local scope = Scope.new()
 	parent:Add(function()
@@ -419,7 +472,11 @@ local function runSaucer(
 	saucer.Parent = MatchScene.localVfxParent()
 	scope:Add(saucer)
 
-	local hover = if authored then beamReach(saucer) * lk.HoverScale else lk.HoverAbove * lk.HoverScale
+	-- Only the authored branch takes MatchHoverScale: its height is DERIVED from beam geometry and came
+	-- out far too high. The mockup's HoverAbove is already a hand-set low number.
+	local hover = if authored
+		then beamReach(saucer) * lk.HoverScale * CONFIG.MatchHoverScale
+		else lk.HoverAbove * lk.HoverScale
 
 	-- The mockup has no beams of its own — give it the procedural beam + ring the original used.
 	local beam: BasePart? = nil
@@ -434,11 +491,12 @@ local function runSaucer(
 		scope:Add(ring)
 	end
 
-	local firstCenter = centerGetter() or loiterGetter()
-	local pos = firstCenter + Vector3.new(0, hover + CONFIG.EntryHeight, 0)
+	local pos = loiterGetter() + Vector3.new(0, hover + CONFIG.EntryHeight, 0)
 	local spin = 0
 	local t0 = os.clock()
-	local engagedAt: number? = nil
+	local acquiredAt: number? = nil -- when the hunt began (never before the drop-in has landed)
+	local approachDur = approachSeconds or CONFIG.Approach.MinTime
+	local engagedAt: number? = nil -- when it arrived overhead and the beam took hold
 	local exitStart: number? = nil
 
 	local flyOff = lk.ExitFlyOff == true
@@ -466,21 +524,33 @@ local function runSaucer(
 		spin += lk.SpinRad * dt
 
 		local center = centerGetter()
-		if center and not engagedAt then
+		local origin = loiterGetter()
+		-- Gated on the drop-in finishing, so the hunt starts from a saucer the caster can already see.
+		if center and not acquiredAt and el >= CONFIG.EntryTime then
+			acquiredAt = now
+			if not approachSeconds then
+				approachDur = approachTime(origin, center)
+			end
+		end
+		local approach = if acquiredAt then math.clamp((now - acquiredAt) / math.max(approachDur, 1e-3), 0, 1) else 0
+		if approach >= 1 and not engagedAt then
 			engagedAt = now
 		end
 		if not exitStart then
 			if engagedAt then
 				if now - engagedAt >= engageSeconds then exitStart = now end
-			elseif el >= waitSeconds then
+			-- Only ever gives up while it is EMPTY-HANDED and already landed. Testing `el` against
+			-- waitSeconds alone bailed on frame one of a targeted cast (waitSeconds is 0 there, and
+			-- nothing is acquired until the drop-in ends) — the saucer arrived and left without hunting.
+			elseif not acquiredAt and not center and el >= CONFIG.EntryTime + waitSeconds then
 				exitStart = now -- loitered the full wait, nobody came
 			end
 		end
 
 		local tilt: CFrame? = nil
-		local searching = center == nil
-		local aim = center or loiterGetter()
-		local hoverH = hover + (if searching then CONFIG.LoiterHoverBonus else 0)
+		-- Rides from the caster across to the mark, and sinks out of its search height as it closes.
+		local aim = if center then origin:Lerp(center, smoothstep(approach)) else origin
+		local hoverH = hover + CONFIG.LoiterHoverBonus * (1 - approach)
 		local landed = aim + Vector3.new(0, hoverH, 0)
 
 		if exitStart then
@@ -521,7 +591,9 @@ local function runSaucer(
 		poseSaucer(saucer, pos, spin, authored ~= nil, lk, tilt)
 
 		if beam and ring then
-			if center then
+			-- Only once it's overhead: a tractor beam raking across the track mid-flight would claim a
+			-- hold the ability doesn't have yet.
+			if center and engagedAt then
 				local len = math.max(0.2, (pos - center).Magnitude)
 				beam.Size = Vector3.new(lk.BeamWidth, lk.BeamWidth, len)
 				beam.CFrame = CFrame.lookAt((pos + center) * 0.5, center)
@@ -666,7 +738,9 @@ return {
 	Name = "UFO",
 	Icon = "🛸",
 	Image = "rbxassetid://132361134055236",
-	Description = "Call down a saucer that beams up nearby enemies — they float helpless with no traction for a few seconds. Cast while drifting for a MOTHERSHIP that abducts the whole pack.",
+	-- No longer advertises the drift-cast: that's the admin-only mothership now, and a shop blurb
+	-- promising a combo the buyer can never trigger is a support ticket waiting to happen.
+	Description = "Call down a saucer that hunts the nearest enemies and beams them up — they float helpless with no traction for a few seconds.",
 	Cooldown = CONFIG.Cooldown,
 	Config = CONFIG,
 
@@ -710,10 +784,13 @@ return {
 
 		-- DRIFT-cast (exactly like Nitro's drift-nitro): mothership — beam up the whole pack in a far
 		-- wider radius, lifted higher and longer. Gated on the authoritative replicated `Drifting`
-		-- attribute (OR the act.drift snapshot as backup). Scanned fresh here, not from the lock.
+		-- attribute (OR the act.drift snapshot as backup), and on the caster being an ADMIN. Scanned
+		-- fresh here, not from the lock. A non-admin drift-cast falls through to the ordinary saucer
+		-- below rather than being refused: the mothership is a hidden perk, and a drift that silently
+		-- did nothing would read as a bug.
 		local drifting = activator:GetAttribute("Drifting") == true
 			or (ctx ~= nil and ctx.act ~= nil and ctx.act.drift == true)
-		if drifting then
+		if drifting and isAdminCaster(ownerId) then
 			local sp = CONFIG.Special
 			local found = Targeting.findAll(activator, {
 				abilityId = "UFO",
@@ -725,14 +802,32 @@ return {
 			})
 			for _, t in found do
 				Effects.levitate(t.kart, sp.Lift, sp.LevitateDuration)
+				ActionFeed.report(ownerId, t.ownerId, "UFO")
 			end
 			return
+		end
+
+		-- Held until the saucer has actually flown from the caster to its mark (see runSaucer): the
+		-- abduction is what the hull is DOING, so starting it at cast hauls the victim up under empty sky.
+		-- Same table and same two positions the client draws the flight from. `entry` covers the drop-in,
+		-- which only the cast-time targets wait through — a victim found later is picked up by a saucer
+		-- that landed long ago.
+		local function grabOnArrival(kart: Model, entry: boolean)
+			local from, to = Karts.getPos(activator), Karts.getPos(kart)
+			local flight = if from and to then approachTime(from, to) else CONFIG.Approach.MinTime
+			task.delay(flight + (if entry then CONFIG.EntryTime else 0), function()
+				-- Re-checked on arrival: a victim who left or lost their kart in transit is simply missed.
+				if kart.Parent and Karts.getBody(kart) then
+					Effects.levitate(kart, CONFIG.Lift, CONFIG.LevitateDuration)
+					ActionFeed.report(ownerId, kart:GetAttribute("OwnerUserId"), "UFO")
+				end
+			end)
 		end
 
 		local locked = readTargetKarts(activator)
 		if #locked > 0 then
 			for _, kart in locked do
-				Effects.levitate(kart, CONFIG.Lift, CONFIG.LevitateDuration)
+				grabOnArrival(kart, true)
 			end
 			return
 		end
@@ -753,7 +848,7 @@ return {
 				})
 				if #found > 0 then
 					for _, t in found do
-						Effects.levitate(t.kart, CONFIG.Lift, CONFIG.LevitateDuration)
+						grabOnArrival(t.kart, false)
 					end
 					return
 				end
@@ -778,16 +873,21 @@ return {
 		-- DRIFT-cast: the mothership. Triggered off the replicated `Drifting` attribute (what Nitro's
 		-- drift-nitro / Rocket's rapid-fire use — set every frame from state.drift by OwnKartView, so it's
 		-- reliable and stays true through the whole slide) OR the press-frame act.drift snapshot as a
-		-- backup. ONE giant saucer drops onto a FIXED anchor and beams the whole pack at once.
+		-- backup, AND on the caster being an ADMIN. ONE giant saucer drops onto a FIXED anchor and beams
+		-- the whole pack at once. Every client evaluates the same gate so what's drawn matches what the
+		-- server actually applied — the server re-checks it independently.
 		local drifting = activator:GetAttribute("Drifting") == true
 			or (ctx ~= nil and ctx.act ~= nil and ctx.act.drift == true)
+		local admin = isAdminCaster(ownerId)
+		local mothership = drifting and admin
 		if RunService:IsStudio() then
-			print(string.format("[UFO] cast — Drifting attr=%s act.drift=%s -> mothership=%s",
+			print(string.format("[UFO] cast — Drifting attr=%s act.drift=%s admin=%s -> mothership=%s",
 				tostring(activator:GetAttribute("Drifting")),
 				tostring(ctx and ctx.act and ctx.act.drift),
-				tostring(drifting)))
+				tostring(admin),
+				tostring(mothership)))
 		end
-		if drifting then
+		if mothership then
 			local sp = CONFIG.Special
 			local found = Targeting.findAll(activator, {
 				abilityId = "UFO",
@@ -831,21 +931,25 @@ return {
 		end
 
 		if #targets > 0 then
-			-- One saucer per enemy in range: each drops in over its own target and beams it.
+			-- One saucer per enemy in range. Every one of them drops in over the CASTER and then flies to
+			-- its own mark, so a cast on three karts reads as a squadron launching rather than as three
+			-- hulls blinking into existence across the map.
 			for _, kart in targets do
-				local body = Karts.getBody(kart)
-				if body then
-					playHover(body, CONFIG.LevitateDuration + CONFIG.VisualLinger, CONFIG.HoverVolume, skinId)
-				end
-				local castPos = Karts.getPos(kart) or (body and body.Position) or casterPos()
+				local flight = approachTime(casterPos(), Karts.getPos(kart) or casterPos())
+				-- Held for the flight: the hover bed belongs to a saucer overhead, and at cast it is still
+				-- sat over the caster. Re-resolved on arrival so it rides the body the victim has THEN.
+				task.delay(CONFIG.EntryTime + flight, function()
+					local body = if kart.Parent then Karts.getBody(kart) else nil
+					if body then
+						playHover(body, CONFIG.LevitateDuration + CONFIG.VisualLinger, CONFIG.HoverVolume, skinId)
+					end
+				end)
 				local function live(): Vector3?
 					return if kart.Parent and Karts.getBody(kart) then Karts.getPos(kart) else nil
 				end
-				runSaucer(scope, skinId, live, function()
-					return castPos
-				end, CONFIG.LevitateDuration, 0)
+				runSaucer(scope, skinId, live, casterPos, CONFIG.LevitateDuration, 0, flight)
 			end
-			scope:CleanAfter(CONFIG.EntryTime + CONFIG.LevitateDuration + exitTime + CONFIG.VisualLinger + 0.5)
+			scope:CleanAfter(CONFIG.EntryTime + CONFIG.Approach.MaxTime + CONFIG.LevitateDuration + exitTime + CONFIG.VisualLinger + 0.5)
 		else
 			-- Nobody near: one saucer drops in over the caster and loiters, locking onto the first enemy
 			-- to enter range; if none does, it climbs back out and vanishes.
@@ -872,7 +976,7 @@ return {
 				return nil
 			end
 			runSaucer(scope, skinId, scan, casterPos, CONFIG.LevitateDuration, CONFIG.HoverWaitDuration)
-			scope:CleanAfter(CONFIG.EntryTime + CONFIG.HoverWaitDuration + CONFIG.LevitateDuration + exitTime + CONFIG.VisualLinger + 0.5)
+			scope:CleanAfter(CONFIG.EntryTime + CONFIG.HoverWaitDuration + CONFIG.Approach.MaxTime + CONFIG.LevitateDuration + exitTime + CONFIG.VisualLinger + 0.5)
 		end
 	end,
 

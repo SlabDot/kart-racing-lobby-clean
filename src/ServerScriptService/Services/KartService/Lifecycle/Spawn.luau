@@ -343,6 +343,13 @@ function Lifecycle.new(ctx: Context)
 			-- the RIDER, and the character outlives every kart. DespawnFor used to reset unconditionally
 			-- before this moved in here, and match teardown despawns players who may already be kartless.
 			PlayerReset.apply(player, nil)
+			-- A leave that races another teardown (fall watchdog, death, admin delete) gets here with
+			-- the instance already gone; without this the rider keeps the mount's seat weld and its
+			-- zeroed WalkSpeed/JumpPower. Idempotent when there was never a mount.
+			local kartless = player.Character
+			if kartless then
+				ctx.DriverMount.unmount(kartless)
+			end
 			return
 		end
 		-- Clear ability state while the kart still exists: nothing else runs the Effects onClear
@@ -444,8 +451,15 @@ function Lifecycle.new(ctx: Context)
 			end
 		end
 
-		-- Past every bail-out, so a failed spawn doesn't reset a kart the player still has. A fresh
-		-- kart starts clean; the rider's carried-over scale/cloak is what this actually clears.
+		-- A player can only ever own one kart: overwriting ctx.karts[player] below without this ORPHANS
+		-- the old model — an anchored Body and a live _overlapProbe left in the scene forever, which
+		-- reads in-game as an invisible wall where the player respawned. Past every bail-out, so a
+		-- failed spawn doesn't destroy the kart they still have.
+		if ctx.karts[player] then
+			destroyKart(player)
+		end
+
+		-- A fresh kart starts clean; the rider's carried-over scale/cloak is what this actually clears.
 		PlayerReset.apply(player, nil)
 
 		-- Cosmetic MODEL skin: swap the displayed model to the player's equipped skin for this kart.
@@ -453,8 +467,16 @@ function Lifecycle.new(ctx: Context)
 		do
 			local modelSkins = ctx.DataService:Get(player, "EquippedKartModelSkins")
 			local skinId = if typeof(modelSkins) == "table" then modelSkins[kartId] else nil
+			-- Last gate: an equip row left over from a skin the player no longer owns would
+			-- otherwise still spawn the model. Read against OWNERSHIP, not KartSkinConfig's Owners
+			-- list — a duel winner legitimately drives a personal kart they aren't innate to.
+			-- Inlined rather than calling KartShopService.ownsModelSkin: that service requires
+			-- KartService back, and this runs on the spawn path.
 			if typeof(skinId) == "string" and #skinId > 0 then
-				modelName = KartSkinConfig.modelFor(kartId, skinId)
+				local owned = ctx.DataService:Get(player, "OwnedKartModelSkins")
+				if typeof(owned) == "table" and table.find(owned, skinId) then
+					modelName = KartSkinConfig.modelFor(kartId, skinId)
+				end
 			end
 		end
 		local inst = buildKartInstance(kartId, spawnCFrame, modelName)

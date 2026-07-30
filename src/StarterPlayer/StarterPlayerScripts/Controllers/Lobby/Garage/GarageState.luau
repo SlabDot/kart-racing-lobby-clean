@@ -53,6 +53,13 @@ GarageState.subMode = "karts" -- lower pane on the KARTS tab: "karts" (stats) | 
 GarageState.card = { bits = {} } :: { [string]: any }
 GarageState.ctaSlot = {} :: { [string]: any }
 GarageState.kartTiles = {} :: { [number]: any } -- bottom chooser rail (per-tile: btn, selectEffect, hoverBlur, isSelected, …)
+-- The rail is destroyed and rebuilt on every list change, which drops its scroll offset. These
+-- remember where each list was left so stepping into customise and back lands where you were.
+GarageState.railScroll = {} :: { [string]: number } -- list key -> CanvasPosition.X
+GarageState.railKey = nil :: string? -- the list the rail is showing right now
+-- The list whose restore is IN FLIGHT. Held for the whole restore rather than consumed by the first
+-- reader: one navigation fires refresh() several times, and each one ends in scrollToSelected.
+GarageState.railRestoring = nil :: string?
 GarageState.statBars = {} :: { [string]: { value: TextLabel?, shadow: TextLabel? } } -- stat key -> its row's value labels
 GarageState.kartParts = {} :: { GuiObject } -- KARTS-tab-only regions, hidden while the ABILITIES codex shows
 
@@ -75,6 +82,16 @@ GarageState.cardGlow = nil :: UIStroke?
 GarageState.actionBtn = nil :: TextButton? -- EQUIP CTA (owned karts)
 GarageState.buyBtn = nil :: TextButton? -- BUY CTA (locked karts / abilities)
 GarageState.priceLabel = nil :: TextLabel? -- price / OWNED / EQUIPPED readout
+-- The stock pair, both carrying authored InStock / OutStock|NoStock gradients (GarageRefresh.paintStock).
+GarageState.stockLabel = nil :: TextLabel? -- InfoHolder.Stock: "In stock!" / "No stock!"
+GarageState.buyWidget = nil :: GuiObject? -- Buttons.Buttons.Buy: greys out when the answer is no
+GarageState.buyRobuxWidget = nil :: GuiObject? -- Buttons.Buttons.BuyRobux; both hide once the item is owned
+-- What BuyRobux would buy, written by the same refresh that decides whether to show it — so nil here
+-- and a hidden widget are always the same answer.
+GarageState.robuxTarget = nil :: { kind: string, id: string }?
+GarageState.equipWidget = nil :: GuiObject? -- Buttons.Buttons.Equip; replaces the buy pair once owned
+GarageState.previewWidget = nil :: GuiObject? -- Buttons.Buttons.Preview; the owned-ability action
+GarageState.ownedWidget = nil :: GuiObject? -- Buttons.Buttons.Owned; a status chip beside the action, never bound
 GarageState.descLabel = nil :: TextLabel? -- kart / ability description (RightHolder.InfoHolder)
 GarageState.descShadow = nil :: TextLabel?
 GarageState.iconLabel = nil :: ImageLabel? -- ability icon (abilities tab only)

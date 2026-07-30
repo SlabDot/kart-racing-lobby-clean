@@ -7,6 +7,7 @@
 
 	  UiSound.play("Open UI", 0.5)
 	  UiSound.play(UiSound.TICK, 0.3, 1.4)   -- pitched up reads as a UI blip
+	  UiSound.playWithFallback("Ability Cast", "rbxassetid://…", 0.45, 1.2)
 
 	Pure helper, no Init/Start. Names are as spelled in ReplicatedStorage.Sounds.SoundLibrary --
 	"Close Ui" really is capitalised like that.
@@ -28,16 +29,13 @@ UiSound.REWARD = "Coin"
 local MIN_GAP = 0.05
 local lastAt = 0
 
-function UiSound.play(name: string, volume: number?, speed: number?): Sound?
+local function emit(sound: Sound, volume: number?, speed: number?): Sound?
 	local now = os.clock()
 	if now - lastAt < MIN_GAP then
+		sound:Destroy()
 		return nil
 	end
 	lastAt = now
-	local sound = SoundKit.get(name) -- get, not play: the handle is needed to tune it before it starts
-	if not sound then
-		return nil
-	end
 	sound.Volume = volume or 0.5
 	if speed then
 		sound.PlaybackSpeed = speed
@@ -46,6 +44,18 @@ function UiSound.play(name: string, volume: number?, speed: number?): Sound?
 	sound:Play()
 	Debris:AddItem(sound, math.max(sound.TimeLength / (speed or 1) + 0.25, 3))
 	return sound
+end
+
+function UiSound.play(name: string, volume: number?, speed: number?): Sound?
+	local sound = SoundKit.get(name) -- get, not play: the handle is needed to tune it before it starts
+	return if sound then emit(sound, volume, speed) else nil
+end
+
+-- Same, but falls back to a raw asset id when the library has no `name` yet — mirrors
+-- Assets.playSoundWithFallback on the ability side, so a cue can ship before its asset is authored.
+-- Adding the library entry later swaps it with no code change.
+function UiSound.playWithFallback(name: string, fallbackId: string, volume: number?, speed: number?): Sound?
+	return emit(SoundKit.get(name) or SoundKit.fromId(fallbackId), volume, speed)
 end
 
 return UiSound

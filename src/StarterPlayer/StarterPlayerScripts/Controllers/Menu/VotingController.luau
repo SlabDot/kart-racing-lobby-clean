@@ -42,6 +42,7 @@ type Tile = {
 	voterScatter: Frame?, -- holder that owns this map's scattered voter avatars
 	shownVoters: { [number]: boolean }?, -- uids already on the tile, so only ARRIVALS animate
 	picTemplate: GuiObject?, -- the authored PlayerPic, cloned per voter
+	scatterYMax: number?, -- lowest avatar CENTRE that still clears the MapName strip
 }
 
 local mainFrame: GuiObject? = nil -- MapVoting.Main; animated out at the end of the winner hold
@@ -148,26 +149,41 @@ local MAX_AVATARS = 10
 
 -- Scatter box (tile-relative) the avatar CENTRES stay inside, so no clone spills off the card.
 local SCATTER_X_MIN, SCATTER_X_MAX = 0.16, 0.84
-local SCATTER_Y_MIN, SCATTER_Y_MAX = 0.22, 0.80
+local SCATTER_Y_MIN = 0.18
+local SCATTER_Y_MAX = 0.66 -- fallback; per-tile it comes off the authored MapName's top edge
+local SCATTER_GAP = 0.02 -- breathing room between the lowest avatar and the name strip
 local SCATTER_TILT = 14 -- deg, ± sticker tilt
 
 -- Deterministic spot for a voter: seed only off the userId so a player keeps the SAME spot across
 -- tally rebuilds — a voter joining or switching maps never reshuffles everyone already placed.
-local function scatterFor(uid: number): (number, number, number)
+local function scatterFor(uid: number, yMax: number): (number, number, number)
 	local rng = Random.new(uid * 97 + 13)
 	local fx, fy, ft = rng:NextNumber(), rng:NextNumber(), rng:NextNumber()
+	local yMin = math.min(SCATTER_Y_MIN, yMax)
 	return SCATTER_X_MIN + fx * (SCATTER_X_MAX - SCATTER_X_MIN),
-		SCATTER_Y_MIN + fy * (SCATTER_Y_MAX - SCATTER_Y_MIN),
+		yMin + fy * (yMax - yMin),
 		(ft - 0.5) * 2 * SCATTER_TILT
+end
+
+-- Avatars draw above the map name (ZIndex 30 vs 5), so the band has to STOP short of it or the
+-- stickers bury the name and its vote count. Measured off the authored strip rather than hardcoded,
+-- so moving MapName in Studio moves the band with it.
+local function scatterFloor(frame: GuiObject, pic: GuiObject): number
+	local name = frame:FindFirstChild("MapName")
+	if not (name and name:IsA("GuiObject")) then
+		return SCATTER_Y_MAX
+	end
+	local top = name.Position.Y.Scale - name.Size.Y.Scale * name.AnchorPoint.Y
+	return math.clamp(top - pic.Size.Y.Scale * 0.5 - SCATTER_GAP, 0.1, SCATTER_Y_MAX)
 end
 
 -- Each tile carries an authored PlayerPic (Outer/Inner) — the voter-avatar style. Hide that one and
 -- reuse it as a template, scattering clones across the map so a vote reads as players piling onto
 -- their pick. A transparent holder fills the tile and owns the scattered clones (easy clear/rebuild).
-local function setupVoterScatter(frame: GuiObject): (Frame?, GuiObject?)
+local function setupVoterScatter(frame: GuiObject): (Frame?, GuiObject?, number?)
 	local pic = frame:FindFirstChild("PlayerPic")
 	if not (pic and pic:IsA("GuiObject")) then
-		return nil, nil
+		return nil, nil, nil
 	end
 	local template = pic:Clone()
 	pic.Visible = false
@@ -179,7 +195,7 @@ local function setupVoterScatter(frame: GuiObject): (Frame?, GuiObject?)
 	holder.Size = UDim2.fromScale(1, 1)
 	holder.ZIndex = 30 -- above the map art/name, below the ClickCapture (50) so votes still register
 	holder.Parent = frame
-	return holder, template
+	return holder, template, scatterFloor(frame, pic)
 end
 
 -- Show one avatar per voter, scattered across this tile's map (rebuilt each tally update; cleared with {}).
@@ -203,7 +219,7 @@ local function setVoters(tile: Tile, userIds: { number })
 		local pic = template:Clone()
 		pic.Visible = true
 		pic.AnchorPoint = Vector2.new(0.5, 0.5)
-		local xs, ys, tilt = scatterFor(uid)
+		local xs, ys, tilt = scatterFor(uid, tile.scatterYMax or SCATTER_Y_MAX)
 		pic.Position = UDim2.fromScale(xs, ys)
 		pic.Rotation = tilt
 		pic.LayoutOrder = i
@@ -483,7 +499,7 @@ local function bind(): boolean
 		stroke.Color = ACCENT
 		stroke.Enabled = false
 		stroke.Parent = frame
-		local voterScatter, picTemplate = setupVoterScatter(frame :: GuiObject)
+		local voterScatter, picTemplate, scatterYMax = setupVoterScatter(frame :: GuiObject)
 		local tile: Tile = {
 			frame = frame :: GuiObject,
 			image = frame:FindFirstChild("MapImage") :: ImageLabel?,
@@ -494,6 +510,7 @@ local function bind(): boolean
 			candidateId = nil,
 			voterScatter = voterScatter,
 			picTemplate = picTemplate,
+			scatterYMax = scatterYMax,
 		}
 		frame.Visible = false
 		overlayButton(frame, function()

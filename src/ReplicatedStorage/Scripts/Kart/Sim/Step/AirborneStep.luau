@@ -143,9 +143,10 @@ function AirborneStep.run(state, input, surface, stats, dt, world, ctx): boolean
 	state.yaw = state.yaw - yawRate * dt
 
 	local gravMul = state.gravityScale or 1
+	local falling = (state.verticalVel or 0) <= 0
 	-- Descent-only extra weight (Jump's Anvil skin): floats up, then drops like a brick. Gated on
 	-- verticalVel so the rise keeps whatever gravity it launched with.
-	if state.fallGravityScale and (state.verticalVel or 0) <= 0 then
+	if state.fallGravityScale and falling then
 		gravMul = gravMul * state.fallGravityScale
 	end
 	-- Wall-ride cuts gravity so a cling glides instead of plummeting. Sticky:
@@ -153,11 +154,21 @@ function AirborneStep.run(state, input, surface, stats, dt, world, ctx): boolean
 	-- already in effect on the tick we re-touch.
 	if state.wallRideActive then
 		gravMul = gravMul * stats.WallRideGravityScale
-	elseif state.jumpArc then
-		-- Ramp jump arc: < 1 floats it (arcade hang time), 1 = real gravity (a natural kart arc). Live
-		-- Kart_JumpGravityScale so the air feel can be dialed toward "real" without a resync.
-		local jgs = workspace:GetAttribute("Kart_JumpGravityScale")
-		gravMul = gravMul * (if typeof(jgs) == "number" then jgs else stats.JumpGravityScale)
+	else
+		if state.jumpArc then
+			-- Ramp jump arc: < 1 floats it (arcade hang time), 1 = real gravity (a natural kart arc). Live
+			-- Kart_JumpGravityScale so the air feel can be dialed toward "real" without a resync.
+			local jgs = workspace:GetAttribute("Kart_JumpGravityScale")
+			gravMul = gravMul * (if typeof(jgs) == "number" then jgs else stats.JumpGravityScale)
+		end
+		-- Asymmetric fall (see Tuning.FallGravityScale): a symmetric arc descends far too shallowly at
+		-- race speed, so a crest reads as a straight glide over the downhill instead of a fall onto it.
+		-- Skipped when an ability owns the arc (gravityScale set) -- Jump/DiveStomp/Balloon publish exact
+		-- apex + airtime numbers off their own scales and must not be silently re-weighted.
+		if falling and state.gravityScale == nil then
+			local fgs = workspace:GetAttribute("Kart_FallGravityScale")
+			gravMul = gravMul * (if typeof(fgs) == "number" then fgs else stats.FallGravityScale)
+		end
 	end
 	state.verticalVel = state.verticalVel - stats.Gravity * gravMul * dt
 

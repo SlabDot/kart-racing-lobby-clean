@@ -46,6 +46,18 @@ function SoundKit.get(name: string): Sound?
 	return nil
 end
 
+-- A bare Sound on `soundId`, routed like a library one. For a cue that has to be audible before
+-- its library entry is authored — the caller still prefers `get` and reaches for this on nil.
+function SoundKit.fromId(soundId: string): Sound
+	local s = Instance.new("Sound")
+	s.SoundId = soundId
+	local grp = sfxGroup()
+	if grp then
+		s.SoundGroup = grp
+	end
+	return s
+end
+
 -- True if the library has a Sound named `name`.
 function SoundKit.has(name: string): boolean
 	local f = libraryFolder()

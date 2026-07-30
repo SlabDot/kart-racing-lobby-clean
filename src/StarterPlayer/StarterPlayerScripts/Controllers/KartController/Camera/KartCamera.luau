@@ -335,10 +335,14 @@ local function step(dt: number)
 	local spectacle = s.cameraSpectacleUntil ~= nil and now < s.cameraSpectacleUntil
 	local giant = s.cameraGiantUntil ~= nil and now < s.cameraGiantUntil
 
-	-- Rear-view: Ctrl held or really reversing; never while flung or free-looking.
-	local lookBehindOn = (InputGather.isLookBehindHeld() or s.velocity < TUNE.REVERSE_LOOK_THRESHOLD)
-		and not spectacle
-		and not (freeLook ~= nil and freeLook.blend() > 0)
+	-- Rear-view, from two sources that deserve different answers while the player is orbiting with
+	-- right-mouse. A HELD key is an explicit request and wins: dragging the camera used to swallow it
+	-- entirely, so Ctrl did nothing at all if you happened to be holding right-click. The AUTOMATIC
+	-- reverse-view still stands down mid-drag — that one is the camera guessing, and a guess has no
+	-- business overriding a deliberate drag.
+	local orbiting = freeLook ~= nil and freeLook.blend() > 0
+	local autoRear = s.velocity < TUNE.REVERSE_LOOK_THRESHOLD and not orbiting
+	local lookBehindOn = (InputGather.isLookBehindHeld() or autoRear) and not spectacle
 	local lookBehindTarget = if lookBehindOn then 1 else 0
 
 	-- Wall-ride up vector.

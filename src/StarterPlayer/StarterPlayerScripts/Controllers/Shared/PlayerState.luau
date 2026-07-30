@@ -54,6 +54,12 @@ function PlayerState.isLobby(): boolean
 	return Zones.isLobbySide(current)
 end
 
+-- Driving a kart of their own (Training or Match). The gate for any HUD that belongs to driving:
+-- kart-presence alone outlives the zone, since a kart model can linger client-side after the match.
+function PlayerState.isKarting(): boolean
+	return Zones.isKarting(current)
+end
+
 function PlayerState.isTraining(): boolean
 	return current == Zones.Zone.Training
 end

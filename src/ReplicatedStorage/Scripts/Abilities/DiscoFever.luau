@@ -10,6 +10,7 @@ local MatchScene = require(script.Parent.Parent:WaitForChild("MatchScene"))
 local Karts = require(script.Parent.Util:WaitForChild("Karts"))
 local Assets = require(script.Parent.Util:WaitForChild("Assets"))
 local Effects = require(script.Parent.Util:WaitForChild("Effects"))
+local ActionFeed = require(script.Parent.Parent:WaitForChild("ActionFeed"))
 local Scope = require(script.Parent.Util:WaitForChild("Scope"))
 
 local ABILITY_ID = "DiscoFever"
@@ -18,7 +19,7 @@ local CONFIG = {
 	Radius = 40,
 	Duration = 9, -- party length: ball, music, dance-notes, and the sway all run this long
 	-- Nobody in the party gets slowed to a crawl — they get a speed CEILING, as a fraction of their own
-	-- kart's top speed. It applies to the CASTER too: you throw the party, you dance at it.
+	-- kart's top speed. The caster is immune: they drive through their own party untouched.
 	SpeedCapFactor = 0.6,
 	-- The kart WEAVES; it does not spin. A constant yaw rate (what Effects.tumble does, and what this
 	-- used to stamp at 160°/s) is a donut held for the whole party — undriveable. Oscillating the yaw
@@ -45,6 +46,7 @@ local CONFIG = {
 
 local BALL_PATH = "Models/Sphere"
 local NOTES_PATH = "VFX/ToPlayers"
+local DANCER_SOUND = "Sounds/ToPlayers"
 
 -- Re-scan cadence for who's in the party. Per-frame is pointless for a 34-stud radius — a kart at top
 -- speed crosses ~2 studs in this window, so the notes still land the moment you pull alongside.
@@ -58,19 +60,6 @@ local SCAN_INTERVAL = 0.15
 local function zoneOrigin(ctx: Karts.ForceCtx?, epicentreId: number): Vector3?
 	if not (ctx and (ctx :: any).act and (ctx :: any).act.drift == true) then return nil end
 	return Karts.getPos(Karts.findByOwner(epicentreId))
-end
-
--- Everyone dancing right now: opponents in range PLUS the caster, who is subject to their own party.
--- Karts.opponents always excludes its argument, so the caster has to be appended by hand.
-local function partyKarts(origin: Vector3, ownerId: number, radius: number): { Karts.KartRef }
-	local out = Karts.opponentsInRadius(origin, ownerId, radius)
-	local selfKart = Karts.findByOwner(ownerId)
-	local selfBody = Karts.getBody(selfKart)
-	local selfPos = Karts.getPos(selfKart)
-	if selfKart and selfBody and selfPos and (selfPos - origin).Magnitude <= radius then
-		table.insert(out, { kart = selfKart, body = selfBody, pos = selfPos, ownerId = ownerId })
-	end
-	return out
 end
 
 local function scaleParticleSizes(root: Instance, factor: number)
@@ -129,15 +118,17 @@ end
 local function newBall(skinId: string?): Instance?
 	local sphere = Assets.get(ABILITY_ID, BALL_PATH, skinId)
 	if not sphere then return nil end
+	-- ScaleTo already carries the emitters (Size and Speed) with the mesh, so VfxScale is the
+	-- single-part path only -- applying both shrinks a Model skin's particles off its own art.
 	if sphere:IsA("Model") then
 		sphere:ScaleTo(sphere:GetScale() * CONFIG.BallScale)
 	elseif sphere:IsA("BasePart") then
 		sphere.Size *= CONFIG.BallScale
+		scaleParticleSizes(sphere, CONFIG.VfxScale)
 	else
 		sphere:Destroy()
 		return nil
 	end
-	scaleParticleSizes(sphere, CONFIG.VfxScale)
 	for _, p in ballParts(sphere) do
 		p.CanCollide = false
 		p.CanQuery = false
@@ -208,16 +199,65 @@ local function dropBallAbove(
 	return sphere
 end
 
-local function danceOn(victimBody: BasePart, skinId: string?, life: number?): Attachment?
+-- What an affected racer WEARS while they're in the party: the notes VFX, plus a bed on their own
+-- body if the skin authors one (the Sun's fire crackle — the base disco has no per-dancer sound and
+-- stays silent). Not playSound: that helper's own timer would cut a loop short, and this one has to
+-- last exactly as long as they keep dancing.
+local function danceOn(victimBody: BasePart, skinId: string?, life: number?): { Instance }
+	local worn: { Instance } = {}
+	local span = life or CONFIG.Duration
 	local notes = Assets.get(ABILITY_ID, NOTES_PATH, skinId)
-	if not (notes and notes:IsA("Attachment")) then return nil end
-	notes.CFrame = CFrame.new(0, 2.5, 0)
-	notes.Parent = victimBody
-	Debris:AddItem(notes, life or CONFIG.Duration)
-	return notes
+	if notes and notes:IsA("Attachment") then
+		notes.CFrame = CFrame.new(0, 2.5, 0)
+		notes.Parent = victimBody
+		Debris:AddItem(notes, span)
+		table.insert(worn, notes)
+	end
+	local bed = Assets.get(ABILITY_ID, DANCER_SOUND, skinId)
+	if bed and bed:IsA("Sound") then
+		bed.Looped = true
+		bed.Parent = victimBody
+		bed:Play()
+		Debris:AddItem(bed, span)
+		table.insert(worn, bed)
+	end
+	return worn
+end
+
+local function stopDancing(worn: { Instance })
+	for _, inst in worn do
+		if inst.Parent then inst:Destroy() end
+	end
 end
 
 local MUSIC_NAME = "DiscoMusic"
+local SUN_GLARE = Color3.fromRGB(255, 238, 46)
+
+-- What the stand-in victim DOES in the garage preview, per skin: the base party is a dance (bounce on
+-- the bar, hips after), the Sun scorches instead — it sags under the glare, then shimmers in the heat.
+-- Look only; the slow + weave the ability actually stamps are the same under every skin.
+type Choreo = { beat: number, steps: { { at: number, run: (any) -> () } } }
+
+local BASE_CHOREO: Choreo = {
+	beat = 1.6,
+	steps = {
+		{ at = 0, run = function(kit) kit.bounce(2.5, 2, 0.85) end },
+		{ at = 0.9, run = function(kit) kit.wobble(15, 0.85) end },
+	},
+}
+
+local SKIN_CHOREO: { [string]: Choreo } = {
+	DiscoFever_Sun = {
+		beat = 2.2,
+		steps = {
+			{ at = 0, run = function(kit)
+				kit.flash(SUN_GLARE, 0.5)
+				kit.lean(7, 0, 0.45, 0.5)
+			end },
+			{ at = 1.4, run = function(kit) kit.shake(0.6, 0.8) end },
+		},
+	},
+}
 
 -- Play the disco track (spatial, from the party epicentre) for the whole party, then fade it out as the
 -- effect ends. We manage the Sound directly instead of Assets.playSound: that helper auto-cleans at
@@ -263,46 +303,46 @@ return {
 		end,
 	},
 
-	-- Garage preview: drop the real disco ball spinning overhead + put the dance-notes VFX ON the
-	-- showroom kart itself (in a match those land on nearby ENEMIES — here the kart is the stand-in
-	-- victim), then make it boogie. Ball/notes are tagged so the next preview wipes them instantly.
+	-- Garage preview: drop the real ball spinning overhead + put the aura VFX ON the showroom kart
+	-- itself (in a match those land on nearby ENEMIES — here the kart is the stand-in victim), then
+	-- run the skin's choreography. Ball/aura are tagged so the next preview wipes them instantly.
 	Preview = function(kart: Model, kit: any, _ctx: any)
 		local body = Karts.getBody(kart)
 		if not body then return end
 		local skinId = Karts.getSkin(kart, ABILITY_ID)
 		local PREVIEW_LIFE = 6 -- keep in step with AbilityPreviews.PREVIEW_DUR.DiscoFever
-		local BEAT = 1.6
 
 		-- Tagged AbilityPreviewFX (PreviewKit.TAG) so the next preview's tag-wipe clears them instantly.
 		local ball = dropBallAbove(body, skinId, PREVIEW_LIFE, true)
 		if ball then
 			CollectionService:AddTag(ball, "AbilityPreviewFX")
 		end
-		local notes = danceOn(body, skinId, PREVIEW_LIFE)
-		if notes then
-			CollectionService:AddTag(notes, "AbilityPreviewFX")
+		local worn = danceOn(body, skinId, PREVIEW_LIFE)
+		for _, inst in worn do
+			CollectionService:AddTag(inst, "AbilityPreviewFX")
 		end
 
-		kit.sound(MUSIC_NAME, 0.8) -- the authored disco track (the preview kit stops it when the clip ends)
+		kit.sound(MUSIC_NAME, 0.8) -- resolves through the skin: the disco track, or the Sun's sunrise
 
-		-- Bounce + hip-sway per bar (each motion cancels the last, so the sequence never leaves a stuck
-		-- pose). The tagged ball/notes double as the liveness signal: once the next preview's tag-wipe
-		-- destroys them, a queued beat must NOT fire or it would fight that ability's choreography.
-		local live: Instance? = ball or notes
+		-- Each motion cancels the last (one offset channel), so a bar is a sequence, never a chord. The
+		-- tagged ball/aura double as the liveness signal: once the next preview's tag-wipe destroys them,
+		-- a queued step must NOT fire or it would fight that ability's choreography.
+		local live: Instance? = ball or worn[1]
 		local function dead(): boolean
 			return live ~= nil and live.Parent == nil
 		end
-		local function boogie()
-			if dead() then return end
-			kit.bounce(2.5, 2, 0.85)
-			task.delay(0.9, function()
-				if dead() then return end
-				kit.wobble(15, 0.85)
-			end)
+		local choreo = (skinId and SKIN_CHOREO[skinId]) or BASE_CHOREO
+		local function bar()
+			for _, step in choreo.steps do
+				task.delay(step.at, function()
+					if dead() then return end
+					step.run(kit)
+				end)
+			end
 		end
-		boogie()
-		for t = BEAT, PREVIEW_LIFE - 1, BEAT do
-			task.delay(t, boogie)
+		bar()
+		for t = choreo.beat, PREVIEW_LIFE - 1, choreo.beat do
+			task.delay(t, bar)
 		end
 	end,
 
@@ -320,11 +360,7 @@ return {
 		}
 		for _, opp in Karts.opponents(ownerId) do
 			Effects.disco(opp.kart, epicentreId, opts)
-		end
-		-- The caster dances at their own party — otherwise dropping the ball is a free speed edge.
-		local selfKart = Karts.findByOwner(ownerId)
-		if selfKart then
-			Effects.disco(selfKart, epicentreId, opts)
+			ActionFeed.report(ownerId, opp.ownerId, ABILITY_ID)
 		end
 	end,
 
@@ -346,13 +382,13 @@ return {
 		-- driving out drop them — mirroring the radius gate the Disco effect kind runs for the wobble.
 		-- Every client runs this over every dancer, so the notes are visible to all, not just the victim.
 		local scope = Scope.new()
-		local dancing: { [Model]: Attachment } = {}
+		local dancing: { [Model]: { Instance } } = {}
 		local endsAt = os.clock() + CONFIG.Duration
 		local nextScan = 0
 
 		scope:Add(function()
-			for kart_, notes in dancing do
-				if notes.Parent then notes:Destroy() end
+			for kart_, worn in dancing do
+				stopDancing(worn)
 				dancing[kart_] = nil
 			end
 		end)
@@ -365,19 +401,19 @@ return {
 			if not origin then return end
 
 			local inRange: { [Model]: boolean } = {}
-			for _, opp in partyKarts(origin, ownerId, CONFIG.Radius) do
+			for _, opp in Karts.opponentsInRadius(origin, ownerId, CONFIG.Radius) do
 				inRange[opp.kart] = true
 				if not dancing[opp.kart] then
 					-- Life is the party's REMAINING time, not Duration: a late joiner's notes must still
 					-- perish with the party, not outlive it by however long it took them to arrive.
-					local notes = danceOn(opp.body, skinId, math.max(0.1, endsAt - os.clock()))
-					if notes then dancing[opp.kart] = notes end
+					local worn = danceOn(opp.body, skinId, math.max(0.1, endsAt - os.clock()))
+					if #worn > 0 then dancing[opp.kart] = worn end
 				end
 			end
 
-			for kart_, notes in dancing do
-				if not inRange[kart_] or not notes.Parent then
-					if notes.Parent then notes:Destroy() end
+			for kart_, worn in dancing do
+				if not inRange[kart_] or not worn[1].Parent then
+					stopDancing(worn)
 					dancing[kart_] = nil
 				end
 			end

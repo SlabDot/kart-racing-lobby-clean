@@ -11,6 +11,7 @@ local Scope = require(script.Parent.Util:WaitForChild("Scope"))
 local Assets = require(script.Parent.Util:WaitForChild("Assets"))
 local Effects = require(script.Parent.Util:WaitForChild("Effects"))
 local MatchScene = require(script.Parent.Parent:WaitForChild("MatchScene"))
+local ActionFeed = require(script.Parent.Parent:WaitForChild("ActionFeed"))
 
 local ABILITY_ID = "BlackHole"
 local CONFIG = {
@@ -207,9 +208,11 @@ return Runtime.compile({
 				local flat = Vector3.new(pos.X - holePos.X, 0, pos.Z - holePos.Z)
 				if flat.Magnitude <= play.CatchRadius then
 					Effects.twister(opp.kart, holePos, play.WallRadius, play.Lift, CONFIG.SuctionDuration)
+					ActionFeed.report(ownerId, opp.ownerId, ABILITY_ID)
 				end
 			else
 				Effects.singularity(opp.kart, holePos, CONFIG.SuctionDuration)
+				ActionFeed.report(ownerId, opp.ownerId, ABILITY_ID)
 			end
 		end
 

@@ -7,7 +7,10 @@
 	independent of the HUD's notion of "focused".
 ]]
 
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+
 local AbilityPreviews = require(script:FindFirstAncestor("Controllers"):WaitForChild("Shared"):WaitForChild("AbilityPreviews"))
+local KartShopConfig = require(ReplicatedStorage.Config.KartShopConfig)
 local Cfg = require(script.Parent:WaitForChild("KartShowcaseConfig"))
 local GarageCamera = require(script.Parent:WaitForChild("GarageCamera"))
 local GarageShowroom = require(script.Parent:WaitForChild("GarageShowroom"))
@@ -55,16 +58,31 @@ function GarageFocus.padCamCF(pad: Pad, closeUp: boolean): CFrame
 	return GarageCamera.podiumCamera(pad.center, pad.outward, back)
 end
 
+-- A PAINT is a recolour of the model already standing there, so it is applied in place. It used to
+-- destroy and re-place the kart, which detached the driver and re-seated them — and re-seating reloads
+-- the idle clip, so every step along the paint strip snapped the animation back to frame 0. That
+-- restart is what read as the character glitching.
 function GarageFocus.replaceSkin(skinId: string)
 	local pad = GarageFocus.pad()
-	if not pad then
+	if not (pad and pad.kart) then
 		return
 	end
-	if pad.kart then
-		GarageShowroom.detachDriver()
-		pad.kart:Destroy()
+	local desc = S.currentKart()
+	local kartId = desc and desc.Id
+	-- Crossing the LOCK boundary needs a rebuild, not a recolour: the locked look is baked in at
+	-- placement (parts flattened, decals stripped, SurfaceAppearance destroyed), so it can neither be
+	-- painted on nor painted off. Owned paint to owned paint stays in place, which is what keeps the
+	-- driver's idle from restarting on every step along the strip.
+	if kartId then
+		local wantLocked = GarageShowroom.lockedFor(kartId, skinId, S.selectedModelSkin)
+		if wantLocked ~= (pad.kart:GetAttribute("GarageLocked") == true) then
+			GarageShowroom.detachDriver()
+			pad.kart:Destroy()
+			pad.kart, pad.baseHalfHeight = GarageShowroom.placeKart(kartId, pad, skinId, S.selectedModelSkin)
+			return
+		end
 	end
-	pad.kart, pad.baseHalfHeight = GarageShowroom.placeKart(S.currentKart().Id, pad, skinId, Data.equippedModelSkinOf(S.currentKart().Id))
+	KartShopConfig.applySkin(pad.kart, skinId)
 end
 
 -- A model skin swaps the whole body, so the footprint changes and the hero shot has to re-frame —
@@ -79,7 +97,11 @@ function GarageFocus.replaceModelSkin(modelSkinId: string)
 		GarageShowroom.detachDriver()
 		pad.kart:Destroy()
 	end
-	pad.kart, pad.baseHalfHeight = GarageShowroom.placeKart(S.currentKart().Id, pad, S.selectedSkin, modelSkinId)
+	local desc = S.currentKart()
+	pad.kart, pad.baseHalfHeight = GarageShowroom.placeKart(desc.Id, pad, S.selectedSkin, modelSkinId)
+	-- The stand + its two fixtures follow the skin being shown, so stepping along the rail recolours
+	-- the podium under the kart. Reverting a preview comes back through here too (resyncSkinPreview).
+	GarageShowroom.applyRarity(pad, desc.Id, modelSkinId, desc.Rarity or "Common")
 	pad.camCF = GarageFocus.padCamCF(pad, S.card.stage == "customise")
 	GarageCamera.moveTo(pad.camCF)
 end
