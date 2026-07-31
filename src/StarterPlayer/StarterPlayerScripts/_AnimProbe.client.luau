@@ -14,6 +14,8 @@ local MarketplaceService = game:GetService("MarketplaceService")
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 
+local Log = require(ReplicatedStorage:WaitForChild("Scripts"):WaitForChild("Log"))
+
 local TIMEOUT = 12 -- generous: a cold asset fetch on a slow client is not a failure
 local TAG = "[AnimProbe]"
 
@@ -50,6 +52,12 @@ local function pathOf(a: Instance): string
 end
 
 task.spawn(function()
+	-- Opt-in, because this walks every Animation in ReplicatedStorage and loads the lot on the join
+	-- frame. Set the workspace attribute LogVerbose on the live server when you actually want the
+	-- report; it reaches every client and the probe runs from the next join.
+	if not Log.isVerbose() then
+		return
+	end
 	local anims: { Animation } = {}
 	for _, d in ReplicatedStorage:GetDescendants() do
 		if d:IsA("Animation") and d.AnimationId ~= "" then

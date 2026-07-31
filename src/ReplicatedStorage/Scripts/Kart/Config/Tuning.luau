@@ -62,6 +62,7 @@ export type World = {
 	NormalTau: number,
 	NormalDeadbandRad: number,
 	GroundStickBand: number,
+	RoadFollowExtraReach: number,
 	RampSlopePersistTicks: number,
 	WheelHoldMaxTicks: number,
 	TwoWheelLeanRad: number,
@@ -261,6 +262,11 @@ local World: World = {
 	-- The kart stays grounded while chassisY is within this many studs above rest
 	-- height. Set near the mountable-step height so a curb/step keeps you grounded.
 	GroundStickBand = 2.5,
+	-- Extra reach (studs) a wheel keeps ONLY toward a surface that is the same road continuing
+	-- down: drivable and still angled like the one under us. Lets an abruptly-steepening road be
+	-- driven instead of launched off, without gluing the kart to whatever floor sits under a
+	-- ledge -- that fails either the angle test or this distance. Live "Kart_RoadFollowExtraReach".
+	RoadFollowExtraReach = 6,
 	-- A slope must persist this many consecutive ticks before ramp-rollback injects
 	-- velocity, so a single-tick normal spike on a seam adds nothing.
 	RampSlopePersistTicks = 2,

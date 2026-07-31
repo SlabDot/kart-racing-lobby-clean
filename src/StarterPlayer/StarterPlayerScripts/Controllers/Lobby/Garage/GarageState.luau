@@ -84,6 +84,7 @@ GarageState.buyBtn = nil :: TextButton? -- BUY CTA (locked karts / abilities)
 GarageState.priceLabel = nil :: TextLabel? -- price / OWNED / EQUIPPED readout
 -- The stock pair, both carrying authored InStock / OutStock|NoStock gradients (GarageRefresh.paintStock).
 GarageState.stockLabel = nil :: TextLabel? -- InfoHolder.Stock: "In stock!" / "No stock!"
+GarageState.restockLabel = nil :: TextLabel? -- RestockTimer: counts down to the shelf reset (GarageStock)
 GarageState.buyWidget = nil :: GuiObject? -- Buttons.Buttons.Buy: greys out when the answer is no
 GarageState.buyRobuxWidget = nil :: GuiObject? -- Buttons.Buttons.BuyRobux; both hide once the item is owned
 -- What BuyRobux would buy, written by the same refresh that decides whether to show it — so nil here
@@ -91,7 +92,7 @@ GarageState.buyRobuxWidget = nil :: GuiObject? -- Buttons.Buttons.BuyRobux; both
 GarageState.robuxTarget = nil :: { kind: string, id: string }?
 GarageState.equipWidget = nil :: GuiObject? -- Buttons.Buttons.Equip; replaces the buy pair once owned
 GarageState.previewWidget = nil :: GuiObject? -- Buttons.Buttons.Preview; the owned-ability action
-GarageState.ownedWidget = nil :: GuiObject? -- Buttons.Buttons.Owned; a status chip beside the action, never bound
+GarageState.ownedWidget = nil :: GuiObject? -- Buttons.Buttons.Owned; retired chip, kept only to force it hidden
 GarageState.descLabel = nil :: TextLabel? -- kart / ability description (RightHolder.InfoHolder)
 GarageState.descShadow = nil :: TextLabel?
 GarageState.iconLabel = nil :: ImageLabel? -- ability icon (abilities tab only)

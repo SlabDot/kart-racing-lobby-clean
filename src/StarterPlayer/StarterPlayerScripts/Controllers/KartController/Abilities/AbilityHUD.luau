@@ -21,6 +21,7 @@ local Workspace = game:GetService("Workspace")
 local Import = require(script:FindFirstAncestor("Controllers").Shared.Import)
 local AbilityConfigs = Import("Scripts/Abilities")
 local MatchScene = Import("Scripts/MatchScene")
+local Log = Import("Scripts/Log")
 local DataController = Import("DataController")
 local MenuManager = Import("MenuManager")
 local SlotConfig = Import("Scripts/Abilities/Util/AbilitySlotConfig")
@@ -320,7 +321,7 @@ function AbilityHUD.attach(): Handle
 						s.name.Text = AbilityIcon.name(id) or cfg.Name
 					end
 				else
-					print("[AbilityHUD] dev equip remote not available")
+					Log.print("[AbilityHUD] dev equip remote not available")
 				end
 			end))
 		end

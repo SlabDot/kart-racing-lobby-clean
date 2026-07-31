@@ -190,6 +190,12 @@ function Karts.areAllies(a: Model?, b: Model?): boolean
 	return ta == tb
 end
 
+-- Friendly fire is OFF everywhere: a caster's teammate is never a valid victim. Inert in FFA,
+-- where areAllies is always false.
+function Karts.isFriendly(casterOwnerId: number, victimKart: Model?): boolean
+	return Karts.areAllies(Karts.findByOwner(casterOwnerId), victimKart)
+end
+
 -- Team ids reach the client as "Red"/"Blue" or as "T<n>" (RoundService.teamTag); "FFA" and
 -- anything unrecognised use gray.
 local NEUTRAL_COLOR = Color3.fromRGB(180, 180, 180)
@@ -336,14 +342,19 @@ end
 
 -- Every kart whose OwnerUserId differs from excludeOwnerId, on the same match layer as the
 -- excluder, and that has a Body. Cloaked karts are skipped unless includeCloaked = true.
-function Karts.opponents(excludeOwnerId: number, includeCloaked: boolean?): { KartRef }
+-- Teammates are skipped as well — this is the broad phase every offensive path runs through,
+-- so default-deny here is what keeps a missed call site ally-safe. A support ability that
+-- deliberately reaches an ally (Magnetizer's draft) passes includeAllies.
+function Karts.opponents(excludeOwnerId: number, includeCloaked: boolean?, includeAllies: boolean?): { KartRef }
 	local out: { KartRef } = {}
 	local selfKart = Karts.findByOwner(excludeOwnerId)
 	for _, m in MatchScene.eachKart() do
 		local oid = m:GetAttribute("OwnerUserId")
 		if typeof(oid) == "number" and oid ~= excludeOwnerId then
 			local body = Karts.getBody(m)
-			if body and (includeCloaked or not Karts.isCloaked(m)) and Karts.sameLayer(m, selfKart) then
+			if body and (includeCloaked or not Karts.isCloaked(m)) and Karts.sameLayer(m, selfKart)
+				and (includeAllies or not Karts.areAllies(selfKart, m))
+			then
 				table.insert(out, { kart = m, body = body, pos = Karts.getPos(m) or body.Position, ownerId = oid :: number })
 			end
 		end

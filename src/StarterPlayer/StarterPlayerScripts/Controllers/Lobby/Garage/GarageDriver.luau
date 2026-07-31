@@ -14,31 +14,98 @@ local Workspace = game:GetService("Workspace")
 
 local DriverSeat = require(ReplicatedStorage.Scripts.Kart.Util.DriverSeat)
 local DriverActionConfig = require(ReplicatedStorage.Config.DriverActionConfig)
-local Data = require(script.Parent:WaitForChild("GarageData"))
+local Cfg = require(script.Parent:WaitForChild("KartShowcaseConfig"))
+local Log = require(ReplicatedStorage.Scripts.Log)
 
 local GarageDriver = {}
 
--- A locked kart is a flat black silhouette (GarageShowroom.applyShadow), and the driver sitting in it
--- was staying in full colour — a bright avatar perched on a blacked-out kart. Done with an occluded
--- Highlight rather than by recolouring parts: the rig is REUSED across karts, so a mutation would have
--- to be undone perfectly on the next owned kart, and a shirt or accessory missed once stays black.
--- Matches the kart's locked treatment (GarageShowroom): solid black fill, no rim.
+-- A locked kart wears BOTH halves of GarageShowroom's silhouette: the tint baked into its parts
+-- (applyShadow) and an occluded Highlight over the top. The driver has to wear both too, or the two
+-- disagree — the bake is what keeps the body black while an ability preview switches every Highlight
+-- off, which is when a Highlight-only driver used to pop back to full colour on a still-black kart.
 local LOCKED_TINT = Color3.fromRGB(0, 0, 0)
 
--- Whether the CURRENT kart is locked, kept separately from the Highlight's Enabled. The showroom
--- switches every silhouette off for an ability preview and back on afterwards, and the driver has to
--- ride that same switch — otherwise the kart and the body disagree about being blacked out.
-local lockedNow = false
+local rig: Model? = nil -- the one reused mannequin; declared here because the locked look mutates it
 
-local function setLockedLook(model: Model, locked: boolean)
-	local hl = model:FindFirstChild("GarageLockedTint") :: Highlight?
-	if not locked then
-		if hl then
-			hl.Enabled = false
-		end
+local lockedNow = false
+-- The showroom's Highlight switch, mirrored so a re-seat mid-preview doesn't hand the driver an
+-- outline the karts don't have.
+local highlightsOn = true
+
+-- Reversible twin of GarageShowroom.applyShadow: the kart can bake its silhouette in and forget it
+-- (every skin swap clones a fresh model), but ONE rig is reused across karts, so each mutation is
+-- paired with the undo that puts the shirt / PBR / accessory art back on the next owned kart.
+local shadowUndo: { () -> () } = {}
+local shadowed = false
+
+local function shade(model: Model)
+	if shadowed then
 		return
 	end
-	if not hl then
+	shadowed = true
+	for _, d in model:GetDescendants() do
+		if d:IsA("BasePart") then
+			local color, material, reflectance = d.Color, d.Material, d.Reflectance
+			d.Color = Cfg.SHADOW_TINT
+			d.Material = Enum.Material.SmoothPlastic
+			d.Reflectance = 0
+			table.insert(shadowUndo, function()
+				d.Color, d.Material, d.Reflectance = color, material, reflectance
+			end)
+			-- An accessory mesh carries its art here, and the texture beats Color.
+			if d:IsA("MeshPart") and d.TextureID ~= "" then
+				local id = d.TextureID
+				if pcall(function()
+					(d :: MeshPart).TextureID = ""
+				end) then
+					table.insert(shadowUndo, function()
+						(d :: MeshPart).TextureID = id
+					end)
+				end
+			end
+		elseif d:IsA("Decal") or d:IsA("Texture") then
+			local t = d.Transparency
+			d.Transparency = 1
+			table.insert(shadowUndo, function()
+				d.Transparency = t
+			end)
+		elseif d:IsA("SurfaceAppearance") or d:IsA("Clothing") or d:IsA("ShirtGraphic") then
+			local parent = d.Parent
+			d.Parent = nil -- parked, not destroyed (the kart's applyShadow can destroy: fresh clone)
+			table.insert(shadowUndo, function()
+				d.Parent = parent
+			end)
+		end
+	end
+end
+
+local function unshade()
+	for i = #shadowUndo, 1, -1 do
+		shadowUndo[i]()
+	end
+	table.clear(shadowUndo)
+	shadowed = false
+end
+
+-- Drop the undo list without running it: its closures hold the parts of a rig that is going away, and
+-- a stale `shadowed` would make the NEXT rig skip its own bake and sit in colour on a black kart.
+local function forgetShadow()
+	table.clear(shadowUndo)
+	shadowed = false
+end
+
+local function applyLockedLook()
+	local model = rig
+	if not model then
+		return
+	end
+	if lockedNow then
+		shade(model)
+	else
+		unshade()
+	end
+	local hl = model:FindFirstChild("GarageLockedTint") :: Highlight?
+	if lockedNow and not hl then
 		hl = Instance.new("Highlight")
 		hl.Name = "GarageLockedTint"
 		hl.DepthMode = Enum.HighlightDepthMode.Occluded
@@ -49,7 +116,9 @@ local function setLockedLook(model: Model, locked: boolean)
 		hl.Adornee = model
 		hl.Parent = model
 	end
-	hl.Enabled = true
+	if hl then
+		hl.Enabled = lockedNow and highlightsOn
+	end
 end
 
 local DEFAULT_PACK = "Kart4" -- same fallback DriverAnimator uses
@@ -103,7 +172,6 @@ local function rootMotor(model: Model): any
 	return nil
 end
 
-local rig: Model? = nil
 -- The SeatAnchor / Seat part itself, not a cached CFrame: the podium kart spins, so the pose has to
 -- be re-read every frame.
 local seatRef: Instance? = nil
@@ -182,7 +250,7 @@ local function buildRig(): Model?
 			return char:Clone()
 		end)
 		if ok and clone then
-			print(`[GarageDriver] rig from live character clone ({jointCount(char)} joints on the source)`)
+			Log.print(`[GarageDriver] rig from live character clone ({jointCount(char)} joints on the source)`)
 			for _, d in clone:GetDescendants() do
 				if d:IsA("LuaSourceContainer") then
 					d:Destroy() -- Animate would put the default idle up against the kart one
@@ -280,13 +348,13 @@ local function makeInert(model: Model)
 		joints = jointCount(model)
 		if joints == 0 then
 			joints = buildJoints(model)
-			print(`[GarageDriver] rig had no skeleton; rebuilt {joints} joints from its RigAttachments`)
+			Log.print(`[GarageDriver] rig had no skeleton; rebuilt {joints} joints from its RigAttachments`)
 		end
 	end
 	if joints == 0 then
 		warn("[GarageDriver] rig has NO Motor6D joints — the idle will play and advance but pose nothing")
 	else
-		print(`[GarageDriver] rig ready: {joints} joints`)
+		Log.print(`[GarageDriver] rig ready: {joints} joints`)
 	end
 end
 
@@ -304,7 +372,7 @@ local function verifyClip(t: AnimationTrack, id: string, label: string)
 			if t.Length > 0 then
 				if not clipReported[id] then
 					clipReported[id] = true
-					print(`[GarageDriver] OK {label} {id} ({string.format("%.2f", t.Length)}s)`)
+					Log.print(`[GarageDriver] OK {label} {id} ({string.format("%.2f", t.Length)}s)`)
 				end
 				return
 			end
@@ -432,18 +500,20 @@ local function seat(kart: Model, kartId: string)
 	-- Face the same way as the seat; the Idle clip carries the rest of the pose.
 	seatRef = sp
 	hrp.CFrame = pose * CFrame.new(mountOffset() * model:GetScale())
-	lockedNow = Data.ownedKartSet()[kartId] ~= true
-	setLockedLook(model, lockedNow)
+	-- Read off the MODEL, not re-derived from ownership: placeKart bakes the answer into GarageLocked
+	-- and it accounts for the model skin being shown too (GarageShowroom.lockedFor). Asking `do I own
+	-- this kart` here is what put a full-colour driver on the black silhouette of a locked SKIN
+	-- previewed on a kart the player already owns — the ordinary case for browsing the skin rail.
+	lockedNow = kart:GetAttribute("GarageLocked") == true
+	applyLockedLook()
 	playIdle(kart, kartId)
 end
 
--- Follow the karts' silhouette switch, so the body is never blacked out on its own (or left in colour
--- on a blacked-out kart). Only ever turns ON for a kart that is actually locked.
+-- Follow the karts' Highlight switch. The baked tint is deliberately NOT touched: the karts keep
+-- theirs through a preview, so the body keeps its own.
 function GarageDriver.setLockedEnabled(on: boolean)
-	local hl = rig and rig:FindFirstChild("GarageLockedTint") :: Highlight?
-	if hl then
-		hl.Enabled = on and lockedNow
-	end
+	highlightsOn = on
+	applyLockedLook()
 end
 
 -- Park the driver without destroying it: the kart it sits in is about to be destroyed (skin swap,
@@ -549,6 +619,7 @@ function GarageDriver.show(kart: Model?, kartId: string?)
 		end
 		model.Name = "_GarageDriver"
 		makeInert(model)
+		forgetShadow()
 		rig = model
 		seat(target, targetId)
 	end)
@@ -559,6 +630,8 @@ function GarageDriver.clear()
 	seatRef = nil
 	detached = false
 	stopTrack()
+	forgetShadow()
+	lockedNow = false
 	if rig then
 		rig:Destroy()
 		rig = nil

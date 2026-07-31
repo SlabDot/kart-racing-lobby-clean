@@ -58,6 +58,30 @@ local kartDriveEnableRemote = ensureRemote("KartDriveEnable", "RemoteEvent") :: 
 local LOCK_SETTLE_DOWN = 40
 local LOCK_SETTLE_UP = 8
 
+-- A rebroadcast pose must be stamped with the moment the DRIVER sampled it, not the moment it reached
+-- us. Stamping arrival folds wire jitter into the timestamp, so a spectator replays each segment at the
+-- wrong speed -- at 30 poses/s that is ~2 render frames of rush followed by ~2 of stall, the judder you
+-- see on nearby karts. Map the driver's clock onto ours with an offset ratcheted down to the
+-- least-delayed packet seen (the latency floor), leaking back up only fast enough to track clock drift.
+local POSE_CLOCK_LEAK = 0.002
+local POSE_CLOCK_RESYNC = 1
+-- The mapped time also can't predate arrival by more than the batch DTime field (u8 ms) can encode.
+local POSE_CLOCK_MAX_AGE = 0.25
+
+local function poseSampleTime(inst: any, sendTime: number, nowServer: number): number
+	if sendTime ~= sendTime then return nowServer end
+	local offset = nowServer - sendTime
+	local est = inst.poseClockOffset
+	if est == nil or math.abs(offset - est) > POSE_CLOCK_RESYNC then
+		est = offset
+	else
+		est = math.min(offset, est + POSE_CLOCK_LEAK * math.max(nowServer - (inst.poseClockAt or nowServer), 0))
+	end
+	inst.poseClockOffset = est
+	inst.poseClockAt = nowServer
+	return math.clamp(sendTime + est, nowServer - POSE_CLOCK_MAX_AGE, nowServer)
+end
+
 local Network = {}
 
 export type Context = {
@@ -199,7 +223,7 @@ function Network.attach(ctx: Context)
 		end
 
 		-- Enqueue this pose; PoseBatcher flushes ONE packed KartPoseBatch per match layer at the
-		-- rebroadcast rate (decoupled from this 20Hz upload). Culling happens at flush (by matchId);
+		-- rebroadcast rate (decoupled from this upload). Culling happens at flush (by matchId);
 		-- self-exclusion is moot -- the shared batch's own slot is dropped client-side. Gates:
 		-- Kart_PoseBroadcast (master) + Kart_PoseFreeRoam / Kart_PoseMatch (per-slice pinpoint).
 		local matchId = inst.matchId or ""
@@ -207,6 +231,7 @@ function Network.attach(ctx: Context)
 		if workspace:GetAttribute("Kart_PoseBroadcast") ~= false
 			and workspace:GetAttribute(sliceGate) ~= false then
 			local px, py, pz = MathUtil.encodePoseOffset(position, inst.poseOrigin)
+			local nowServer = workspace:GetServerTimeNow()
 			PoseBatcher.enqueue(matchId, {
 				slot = inst.poseSlot,
 				px = px,
@@ -215,7 +240,7 @@ function Network.attach(ctx: Context)
 				yaw = yaw,
 				collided = collidedBool,
 				driftTier = data.DriftTier,
-				recvT = workspace:GetServerTimeNow(),
+				recvT = poseSampleTime(inst, data.SendTime, nowServer),
 			})
 		end
 		if collidedBool and workspace:GetAttribute("Kart_CollisionLog") == true then

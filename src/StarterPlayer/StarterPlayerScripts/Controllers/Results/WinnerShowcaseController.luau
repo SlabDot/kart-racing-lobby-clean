@@ -14,6 +14,10 @@
 	  Team1..4Name / Team1..4Color · SoloColor · RiseOffset
 	Delete a colour attribute and the authored colour stands. A missing banner only disables the
 	banner — the camera move and the kart freeze still run.
+
+	Audio is this section's: a finish sting on every showcase, plus a fanfare layered on it when the
+	local player is among the winners. `payload.uiOnly` (the /testwin dev command) draws the banner
+	only — no camera claim, no kart freeze, no ability sweep.
 ]]
 
 local Players = game:GetService("Players")
@@ -30,6 +34,7 @@ local CameraKit = require(SharedControllers:WaitForChild("CameraKit"))
 local Transitions = require(SharedControllers:WaitForChild("Transitions"))
 local UI = require(SharedControllers:WaitForChild("UI"))
 local UIAnim = require(SharedControllers:WaitForChild("UIAnim"))
+local UiSound = require(SharedControllers:WaitForChild("UiSound"))
 
 local CAMERA_BIND = "WinnerShowcaseCam"
 local CAM_OWNER = "WinnerShowcase"
@@ -44,6 +49,13 @@ local RISE_DEFAULT = 46
 local SUB_DELAY = 0.12
 local FADE_OUT = 0.45
 
+-- The sting lands with the title on every showcase; the fanfare is layered on top only when the
+-- local player is one of the winners, so watching someone else win doesn't sound like your own.
+-- It is delayed a frame rather than fired alongside: UiSound throttles same-instant cues.
+local STING, STING_VOL = "Finish", 0.55
+local FANFARE, FANFARE_VOL, FANFARE_DELAY = "Summon Rarity 4", 0.5, 0.06
+local SHINE_PERIOD = 2.6
+
 local WinnerShowcaseController = {}
 
 local player = Players.LocalPlayer
@@ -52,6 +64,8 @@ local player = Players.LocalPlayer
 local generation = 0
 local cameraBound = false
 local showing = false
+local heldScene = false -- true once we own the camera + frozen karts; a UI-only payload never does
+local stopShine: (() -> ())? = nil
 
 local banner: Frame? = nil
 local titleHolder: Frame? = nil
@@ -186,10 +200,37 @@ local function bannerText(payload: any): (string, string, Color3?)
 	return title, attrString("SoloSubtitle", "VICTORY"), attrColor("SoloColor")
 end
 
+local function localWon(payload: any): boolean
+	for _, w in payload.winners or {} do
+		if tonumber(w.userId) == player.UserId then
+			return true
+		end
+	end
+	return false
+end
+
+-- The authored title/subtitle each carry a UIGradient; sweeping them reads as light moving across
+-- the words instead of a printed banner. Absent gradient = no shine, never an error.
+local function bannerGradients(): { UIGradient }
+	local out: { UIGradient } = {}
+	for _, holder in { titleHolder, subHolder } do
+		local label = holder and (holder :: Frame):FindFirstChild("Title")
+		local g = label and label:FindFirstChildOfClass("UIGradient")
+		if g then
+			table.insert(out, g)
+		end
+	end
+	return out
+end
+
 local function hideBanner()
 	local b = banner
 	if not b then
 		return
+	end
+	if stopShine then
+		stopShine()
+		stopShine = nil
 	end
 	UIAnim.fadeTree(b, 1, FADE_OUT, function()
 		if not showing then
@@ -219,12 +260,27 @@ local function showBanner(payload: any)
 	if subHolder then
 		UIAnim.slideIn(subHolder, offset, { delay = SUB_DELAY })
 	end
+
+	if stopShine then
+		stopShine()
+	end
+	stopShine = UIAnim.shine(bannerGradients(), { period = SHINE_PERIOD })
+
+	UiSound.play(STING, STING_VOL)
+	if localWon(payload) then
+		task.delay(FANFARE_DELAY, function()
+			UiSound.play(FANFARE, FANFARE_VOL)
+		end)
+	end
 end
 
 local function teardown()
 	showing = false
-	stopOrbit()
-	KartController.unfreeze()
+	if heldScene then
+		heldScene = false
+		stopOrbit()
+		KartController.unfreeze()
+	end
 	hideBanner()
 end
 
@@ -238,23 +294,33 @@ local function onWinnerShowcase(payload: any)
 	teardown()
 
 	showing = true
-	KartController.freezeAll()
+	-- `uiOnly` is the dev test payload (/testwin): draw the screen over wherever the player is standing
+	-- without claiming the camera or freezing kart views, so it can be run in the lobby.
+	local uiOnly = payload.uiOnly == true
+	heldScene = not uiOnly
+	if heldScene then
+		KartController.freezeAll()
+	end
 
 	-- Kill every ability effect the race left running on this client: in-flight Scopes first, then the
 	-- viewer scene's VFX/props and every tagged rig / hand prop / sound riding a kart or character.
 	-- Celebration bursts (VictoryVfx) are spawned after this and aren't ability-tagged, so they survive.
-	sweepLocal()
-	-- An effect broadcast on the last racing frame can land after the sweep, so sweep once more a beat
-	-- later — by then no further AbilityActivated can be in flight.
-	task.delay(LATE_SWEEP, function()
-		if myGen == generation and showing then
-			sweepLocal()
-		end
-	end)
+	if heldScene then
+		sweepLocal()
+		-- An effect broadcast on the last racing frame can land after the sweep, so sweep once more a beat
+		-- later — by then no further AbilityActivated can be in flight.
+		task.delay(LATE_SWEEP, function()
+			if myGen == generation and showing then
+				sweepLocal()
+			end
+		end)
+	end
 
 	local duration = if type(payload.duration) == "number" then payload.duration else 6
 
-	startShot(payload)
+	if heldScene then
+		startShot(payload)
+	end
 	showBanner(payload)
 
 	-- The banner leaves before the shot does, so the podium reads clean for the last beat.
@@ -269,6 +335,14 @@ local function onWinnerShowcase(payload: any)
 			teardown()
 		end
 	end)
+end
+
+-- Same contract as WinStatsController.dismiss: RematchBarController closes the end screen off the
+-- Rematch / Leave click, which beats the phase packet. Fades the banner and hands the camera back.
+function WinnerShowcaseController.dismiss()
+	if showing then
+		teardown()
+	end
 end
 
 function WinnerShowcaseController:Init()

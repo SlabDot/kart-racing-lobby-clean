@@ -26,6 +26,7 @@ local Config = ReplicatedStorage.Config
 local Services = ServerScriptService.Services
 
 local Network = require(Shared.Network)
+local Log = require(Shared.Log)
 local Enums = require(Shared.Enums)
 local MatchScene = require(Shared.MatchScene)
 local AbilitySweep = require(Shared.Abilities.Util.AbilitySweep)
@@ -161,7 +162,7 @@ local function pickCandidates(allMaps: { string }): { string }
 	if #allMaps <= k then
 		local copy = table.clone(allMaps)
 		shuffle(copy)
-		return copy
+		return MapConfig.OrderBallot(copy)
 	end
 
 	local totalCombos = nChooseK(#allMaps, k)
@@ -183,7 +184,7 @@ local function pickCandidates(allMaps: { string }): { string }
 		local key = canonicalKey(subset)
 		if not usedCombinations[key] then
 			usedCombinations[key] = true
-			return subset
+			return MapConfig.OrderBallot(subset)
 		end
 	end
 
@@ -193,7 +194,7 @@ local function pickCandidates(allMaps: { string }): { string }
 	for i = 1, k do
 		table.insert(subset, pool[i])
 	end
-	return subset
+	return MapConfig.OrderBallot(subset)
 end
 
 -- Broadcast the pre-round lobby state (players present vs. needed) so the client
@@ -530,6 +531,12 @@ local function runRacingPhase(players: { Player }, mapName: string): { any }
 	setKartsDriving(true)
 	LapService:StartRace(mapName, players)
 	broadcastPhase(Enums.Phase.Racing, RoundConfig.MaxRaceTime, { mapName = mapName })
+
+	-- Lazy: AbilityService pulls in LapService, so a top-level require here risks a load cycle.
+	local AbilityService = Import("AbilityService")
+	for _, player in players do
+		AbilityService.recordRaceLoadout(player)
+	end
 
 	-- Watch for mid-race deaths and put racers back in a kart on the track.
 	local racing = true
@@ -991,7 +998,7 @@ function RoundService:Start()
 	-- queue pads, which teleport parties to reserved match servers). Only a reserved
 	-- match server (or Studio) runs the round loop.
 	if not MatchService:ShouldRunRaceLoop() then
-		print(`[{script.Name}]: lobby/hub server — race loop disabled (queue pads matchmake)`)
+		Log.print(`[{script.Name}]: lobby/hub server — race loop disabled (queue pads matchmake)`)
 		return
 	end
 

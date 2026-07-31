@@ -16,9 +16,9 @@
 
 local Players = game:GetService("Players")
 local RunService = game:GetService("RunService")
-local TweenService = game:GetService("TweenService")
 
 local HudScale = require(script.Parent:WaitForChild("HudScale"))
+local UIAnim = require(script.Parent:WaitForChild("UIAnim"))
 
 local Notice = {}
 
@@ -66,12 +66,10 @@ function Notice.banner(headingText: string, bodyText: string, duration: number?)
 	if body then body.Text = bodyText end
 	banner.Position = BANNER_HIDDEN
 	banner.Visible = true
-	TweenService:Create(banner, TweenInfo.new(0.35, Enum.EasingStyle.Back, Enum.EasingDirection.Out), { Position = BANNER_SHOWN }):Play()
+	UIAnim.tween(banner, TweenInfo.new(0.35, Enum.EasingStyle.Back, Enum.EasingDirection.Out), { Position = BANNER_SHOWN })
 	task.delay(duration or 4.5, function()
 		if myToken ~= bannerToken or not banner then return end
-		local out = TweenService:Create(banner, TweenInfo.new(0.3, Enum.EasingStyle.Quad, Enum.EasingDirection.In), { Position = BANNER_HIDDEN })
-		out:Play()
-		out.Completed:Once(function()
+		UIAnim.tween(banner, TweenInfo.new(0.3, Enum.EasingStyle.Quad, Enum.EasingDirection.In), { Position = BANNER_HIDDEN }, function()
 			if myToken == bannerToken and banner then banner.Visible = false end
 		end)
 	end)
@@ -92,9 +90,7 @@ function Notice.flash(text: string, opts: { color: Color3?, duration: number? }?
 	flash.Visible = true
 	task.delay(o.duration or 2, function()
 		if myToken ~= flashToken or not flash then return end
-		local t = TweenService:Create(flash, TweenInfo.new(0.4), { TextTransparency = 1 })
-		t:Play()
-		t.Completed:Once(function()
+		UIAnim.tween(flash, TweenInfo.new(0.4), { TextTransparency = 1 }, function()
 			if myToken == flashToken and flash then flash.Visible = false end
 		end)
 	end)

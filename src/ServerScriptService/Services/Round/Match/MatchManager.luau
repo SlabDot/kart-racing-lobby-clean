@@ -25,6 +25,7 @@ local KartService = require(Services.KartService.Main)
 local TrainingService = Import("TrainingService")
 local Match = Import("Match")
 local MatchLog = Import("MatchLog")
+local Log = require(Shared.Log)
 
 local MAX_CONCURRENT = 6
 
@@ -71,7 +72,7 @@ local function pickCandidates(): { string }
 	for i = 1, math.min(#loadable, VOTE_CANDIDATES) do
 		out[i] = loadable[i]
 	end
-	return out
+	return MapConfig.OrderBallot(out)
 end
 
 -- Load THE shared map once (the first loadable map in MapConfig). All matches layer on it.
@@ -85,7 +86,7 @@ local function ensureMap(): boolean
 			if model then
 				sharedMap = name
 				KartService:SetFallRescueY(MapService:GetFallRescueY())
-				print(`[MatchManager] shared map loaded: {name}`)
+				Log.print(`[MatchManager] shared map loaded: {name}`)
 				return true
 			end
 		end
@@ -182,7 +183,7 @@ function MatchManager:Begin(party: { players: { Player }, teams: { { number } }?
 			activeCount -= 1
 		end
 		freeSlot(slotIndex)
-		print(`[MatchManager] match {m.id} ended ({activeCount} active)`)
+		Log.print(`[MatchManager] match {m.id} ended ({activeCount} active)`)
 	end, party.bots, slotOffset, party.botTeamIds)
 	active[id] = match
 	activeCount += 1

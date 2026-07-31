@@ -44,13 +44,14 @@ end
 
 -- Lowest point of the kart's wheels, in `container` object space. Hover karts have none; nil then
 -- means "keep the authored height". Projected onto the container's up axis rather than read off
--- Size.Y so a canted or rotated wheel still measures its true bottom.
+-- Size.Y so a canted or rotated wheel still measures its true bottom. Name PREFIX, not a substring:
+-- every kart has a `SteeringWheel`, which is the only match on a hover kart and sits cockpit-high.
 local function contactPlaneY(kartModel: Model, container: BasePart): number?
 	local containerCF = container.CFrame
 	local up = containerCF.UpVector
 	local lowest: number? = nil
 	for _, d in kartModel:GetDescendants() do
-		if not (d:IsA("BasePart") and string.find(d.Name, "Wheel")) then
+		if not (d:IsA("BasePart") and string.match(d.Name, "^Wheel")) then
 			continue
 		end
 		local part = d :: BasePart

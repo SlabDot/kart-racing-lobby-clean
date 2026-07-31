@@ -30,6 +30,9 @@
 	    abilityId= <string>,                   -- action=="ability"
 	    seq      = { <string>, ... },          -- action=="combo"
 	    kind, id, qty                          -- action=="gift"  (see AdminGifts)
+	    roleId   = <string>?,                  -- action=="role"  (nil clears; see RoleService)
+	    op, team = <string>, 1|2,              -- action=="football" (see footballOp)
+	    mode     = "day"|"night"|"auto",       -- action=="lighting" (server-wide; ignores target)
 	  }
 ]]
 
@@ -53,6 +56,7 @@ local AdminRocketRain = require(script.Parent.AdminRocketRain)
 local AdminMothership = require(script.Parent.AdminMothership)
 local AdminVehicleSwap = require(script.Parent.AdminVehicleSwap)
 local AdminGifts = require(script.Parent.AdminGifts)
+local RoleService = require(script.Parent.RoleService)
 local Sabotage = require(script.Parent.AdminVehicleSabotage)
 
 local AdminActions = {}
@@ -78,9 +82,15 @@ local BOMB = {
 	up = { 90, 130, 185 },
 	spin = { math.rad(540), math.rad(720), math.rad(900) },
 }
+-- Lobby day/night override, read by the client LightingController. An ATTRIBUTE rather than a remote so
+-- a player joining mid-override still picks it up; nil hands the lobby back to the timed cycle.
+local LOBBY_LIGHTING_ATTR = "LobbyLighting"
+
 local BOMB_BEHIND = 20 -- studs the charge drops behind the admin kart
 local BOMB_FUSE = 1.0  -- seconds of fuse before it blows
 local COMBO_STAGGER = 0.2
+-- `seq` is client-supplied and AdminAuth passes every Studio session, so cap the fan-out.
+local MAX_COMBO_STEPS = 12
 local TP_LIFT = Vector3.new(0, 3, 0) -- nudge teleport targets off the floor so they don't clip in
 
 local function ensureRemote(name: string): RemoteEvent
@@ -109,8 +119,12 @@ end
 
 -- The kart's flat (XZ) visual forward. Karts author their mesh so forward is
 -- -RightVector (same derivation the Magnetizer Pull uses); fall back to +Z.
-local function flatForward(body: BasePart): Vector3
-	local fwd = -body.CFrame.RightVector
+-- Takes the MODEL and reads the provider CFrame, never Body.CFrame: the server stopped writing the
+-- anchored Body per tick (KartService/Net/Inbound gates it behind Kart_ServerWriteBody, default
+-- off), so a Body transform read server-side is frozen at the pose the kart spawned in.
+local function flatForward(kart: Model): Vector3
+	local cf = Karts.getCFrame(kart)
+	local fwd = if cf then -cf.RightVector else Vector3.new(0, 0, 1)
 	local flat = Vector3.new(fwd.X, 0, fwd.Z)
 	return if flat.Magnitude > 1e-3 then flat.Unit else Vector3.new(0, 0, 1)
 end
@@ -176,12 +190,12 @@ local function doScramble(kart: Model, i: number)
 	for p = 0, pulses - 1 do
 		task.delay(p * T.scramble.interval, function()
 			if not kart.Parent then return end
-			local body = Karts.getBody(kart)
-			if not body then return end
+			local pos = Karts.getPos(kart)
+			if not pos then return end
 			local ang = math.random() * math.pi * 2
 			local dist = T.scramble.base + T.scramble.growth * p
 			local off = Vector3.new(math.cos(ang) * dist, T.scramble.up, math.sin(ang) * dist)
-			Effects.teleport(kart, body.Position + off)
+			Effects.teleport(kart, pos + off)
 		end)
 	end
 end
@@ -193,9 +207,9 @@ end
 -- and harder knockback than any normal ability bomb. Skips the admin so a "behind me"
 -- charge clears chasers without launching the caster.
 local function doBomb(adminKart: Model, adminId: number, i: number)
-	local adminBody = Karts.getBody(adminKart)
-	if not adminBody then return end
-	local center = adminBody.Position - flatForward(adminBody) * BOMB_BEHIND + Vector3.new(0, 2, 0)
+	local adminPos = Karts.getPos(adminKart)
+	if not adminPos then return end
+	local center = adminPos - flatForward(adminKart) * BOMB_BEHIND + Vector3.new(0, 2, 0)
 	local radius, out, up, spin = BOMB.radius[i], BOMB.out[i], BOMB.up[i], BOMB.spin[i]
 
 	local bomb = Instance.new("Part")
@@ -239,9 +253,9 @@ local function doBomb(adminKart: Model, adminId: number, i: number)
 		for _, p in Players:GetPlayers() do
 			if p.UserId == adminId then continue end
 			local kart = Karts.findByOwner(p.UserId)
-			local body = Karts.getBody(kart)
-			if kart and body then
-				local flat = Vector3.new(body.Position.X - center.X, 0, body.Position.Z - center.Z)
+			local pos = Karts.getPos(kart)
+			if kart and pos then
+				local flat = Vector3.new(pos.X - center.X, 0, pos.Z - center.Z)
 				local dist = flat.Magnitude
 				if dist <= radius then
 					bypassImmunity(kart)
@@ -258,26 +272,20 @@ end
 -- ── teleport-family (needs the admin's own kart as a reference point) ──────
 
 local function doBringToMe(adminKart: Model, kart: Model)
-	local adminBody = Karts.getBody(adminKart)
-	local body = Karts.getBody(kart)
-	if not (adminBody and body) then return end
-	local pos = adminBody.Position + flatForward(adminBody) * 14 + TP_LIFT
-	Effects.teleport(kart, pos)
+	local adminPos = Karts.getPos(adminKart)
+	if not adminPos then return end
+	Effects.teleport(kart, adminPos + flatForward(adminKart) * 14 + TP_LIFT)
 end
 
 local function doGoTo(adminKart: Model, targetKart: Model)
-	local adminBody = Karts.getBody(adminKart)
-	local body = Karts.getBody(targetKart)
-	if not (adminBody and body) then return end
-	local pos = body.Position + flatForward(body) * 14 + TP_LIFT
-	Effects.teleport(adminKart, pos)
+	local targetPos = Karts.getPos(targetKart)
+	if not targetPos then return end
+	Effects.teleport(adminKart, targetPos + flatForward(targetKart) * 14 + TP_LIFT)
 end
 
 local function doSwap(adminKart: Model, targetKart: Model)
-	local adminBody = Karts.getBody(adminKart)
-	local body = Karts.getBody(targetKart)
-	if not (adminBody and body) then return end
-	local aPos, tPos = adminBody.Position, body.Position
+	local aPos, tPos = Karts.getPos(adminKart), Karts.getPos(targetKart)
+	if not (aPos and tPos) then return end
 	Effects.teleport(adminKart, tPos + TP_LIFT)
 	Effects.teleport(targetKart, aPos + TP_LIFT)
 end
@@ -289,10 +297,10 @@ local function doShuffle()
 	local positions: { Vector3 } = {}
 	for _, p in Players:GetPlayers() do
 		local kart = Karts.findByOwner(p.UserId)
-		local body = Karts.getBody(kart)
-		if kart and body then
+		local pos = Karts.getPos(kart)
+		if kart and pos then
 			table.insert(karts, kart)
-			table.insert(positions, body.Position)
+			table.insert(positions, pos)
 		end
 	end
 	if #karts < 2 then return end
@@ -303,6 +311,19 @@ local function doShuffle()
 	for idx, kart in karts do
 		Effects.teleport(kart, positions[idx] + TP_LIFT)
 	end
+end
+
+-- Force the whole server's lobby onto one half of the day/night cycle, or hand it back ("auto").
+-- Shared by the panel's lighting cards and the /day /night /lighting chat commands.
+function AdminActions.setLobbyLighting(mode: string): (boolean, string)
+	if mode ~= "day" and mode ~= "night" and mode ~= "auto" then
+		return false, "lighting needs day / night / auto"
+	end
+	ReplicatedStorage:SetAttribute(LOBBY_LIGHTING_ATTR, if mode == "auto" then nil else mode)
+	if mode == "auto" then
+		return true, "🌗 lobby lighting → auto (back on the cycle)"
+	end
+	return true, string.format("%s lobby lighting → %s", (if mode == "day" then "☀️" else "🌙"), mode)
 end
 
 -- ── dispatch ──────────────────────────────────────────────────────────────
@@ -369,9 +390,47 @@ local function castAbilityOn(adminId: number, victimUid: number, abilityId: stri
 		return false
 	end
 	if isOffensiveAbility(abilityId) then
+		-- Offensive shapes cast FROM the admin, and the projectile/trap prims bail without a caster
+		-- body — so an admin on foot lands nothing. Guard it, or the panel reports a false green.
+		if not Karts.findByOwner(adminId) then
+			return false
+		end
 		return (AbilityService.forceActivate(adminId, abilityId, { forcedVictimId = victimUid }))
 	end
 	return (AbilityService.forceActivate(victimUid, abilityId))
+end
+
+-- Football pitch ops behind the panel's Football tab. Deliberately a thin relay onto the same
+-- FootballService API /football's admin verbs use, so the two surfaces can't drift apart.
+local function footballOp(payload: any): (string, boolean?)
+	local Football = Import("FootballService")
+	local op = if type(payload.op) == "string" then payload.op else ""
+	local blocked = Football.readyReason()
+	if blocked then
+		return "⚽ " .. blocked, false
+	end
+	if op == "start" then
+		local joined, skipped = Football.startMatch()
+		return string.format("⚽ kicked off — %d on, %d skipped", joined, skipped), joined > 0
+	elseif op == "gather" then
+		local joined, skipped = Football.gather()
+		return string.format("⚽ gathered %d, skipped %d", joined, skipped), joined > 0
+	elseif op == "stop" then
+		return string.format("⚽ pitch cleared (%d)", Football.endMatch())
+	elseif op == "shuffle" then
+		return string.format("⚽ teams shuffled (%d moved)", Football.shuffle())
+	elseif op == "reset" then
+		Football.resetScore()
+		return "⚽ score wiped"
+	elseif op == "team" then
+		-- Single target only: a side is per-player, so "EVERYONE" is never what was meant.
+		if type(payload.target) ~= "number" then return "pick ONE player for a side", false end
+		local victim = Players:GetPlayerByUserId(payload.target)
+		if not victim then return "that player left", false end
+		local ok, why = Football.setTeam(victim, payload.team)
+		return string.format("⚽ %s — %s", victim.DisplayName, why), ok
+	end
+	return "unknown football op", false
 end
 
 -- dispatch returns a short human summary which the server relays back to the
@@ -394,8 +453,22 @@ local function dispatch(player: Player, payload: any): (string, boolean?)
 		text = string.sub(text, 1, 200)
 		ensureRemote("AdminAnnounce"):FireAllClients(player.DisplayName, text)
 		return "📢 announced to everyone"
+	elseif action == "lighting" then
+		-- Server-wide, so it ignores target/intensity entirely.
+		local ok, summary = AdminActions.setLobbyLighting(tostring(payload.mode))
+		return summary, ok
 	elseif action == "gift" then
 		return AdminGifts.request(payload, resolveTargets(payload.target))
+	elseif action == "football" then
+		return footballOp(payload)
+	elseif action == "role" then
+		-- Single target only: a role persists, so "EVERYONE" is never what someone meant to click.
+		if type(payload.target) ~= "number" then return "pick one player for a role", false end
+		local victim = Players:GetPlayerByUserId(payload.target)
+		if not victim then return "that player left", false end
+		local roleId = if type(payload.roleId) == "string" and #payload.roleId > 0 then payload.roleId else nil
+		local ok, why = RoleService.assign(player, victim, roleId)
+		return (if ok then "🏷 " else "") .. why, ok
 	elseif action == "size" then
 		local scale = if amount then math.clamp(amount, 0.15, 6) else 2
 		local sizeRemote = ensureRemote("AdminSize")
@@ -508,20 +581,30 @@ local function dispatch(player: Player, payload: any): (string, boolean?)
 		if type(payload.seq) ~= "table" then return "bad combo", false end
 		local targets = resolveTargets(payload.target)
 		local comboHasOthers = hasOtherTargets(targets, player.UserId)
+		local steps, skipped = 0, 0
 		for step, abilityId in ipairs(payload.seq) do
-			if type(abilityId) == "string" and AbilityConfigs.exists(abilityId) then
-				local skipSelfOff = payload.target == "all" and isOffensiveAbility(abilityId)
-					and comboHasOthers
-				task.delay((step - 1) * COMBO_STAGGER, function()
-					for _, uid in targets do
-						if not (skipSelfOff and uid == player.UserId) then
-							castAbilityOn(player.UserId, uid, abilityId)
-						end
-					end
-				end)
+			if step > MAX_COMBO_STEPS then break end
+			if type(abilityId) ~= "string" or not AbilityConfigs.exists(abilityId) then
+				skipped += 1
+				continue
 			end
+			steps += 1
+			local skipSelfOff = payload.target == "all" and isOffensiveAbility(abilityId)
+				and comboHasOthers
+			-- Staggered off `steps`, not `step`, so a skipped id doesn't leave a silent gap.
+			task.delay((steps - 1) * COMBO_STAGGER, function()
+				for _, uid in targets do
+					if not (skipSelfOff and uid == player.UserId) then
+						castAbilityOn(player.UserId, uid, abilityId)
+					end
+				end
+			end)
 		end
-		return string.format("🌀 combo → %d", #targets)
+		if steps == 0 then
+			return "🌀 combo → no valid steps", false
+		end
+		return string.format("🌀 combo → %d step(s) × %d target(s)%s", steps, #targets,
+			if skipped > 0 then string.format(" (%d skipped)", skipped) else ""), #targets > 0
 	elseif action == "bomb" then
 		if adminKart then
 			doBomb(adminKart, player.UserId, i)
@@ -538,9 +621,9 @@ local function dispatch(player: Player, payload: any): (string, boolean?)
 		for _, uid in resolveTargets(payload.target) do
 			if payload.target == "all" and uid == player.UserId then continue end
 			local kart = Karts.findByOwner(uid)
-			local body = Karts.getBody(kart)
-			if kart and body then
-				AdminRocketRain.rainOn(body.Position, i, skipUid)
+			local pos = Karts.getPos(kart)
+			if kart and pos then
+				AdminRocketRain.rainOn(pos, i, skipUid)
 				n += 1
 			end
 		end
@@ -551,8 +634,7 @@ local function dispatch(player: Player, payload: any): (string, boolean?)
 	elseif action == "mothership" then
 		-- Giant UFO drops from the sky over the map and beams up EVERYONE. Fallback centre = the
 		-- admin's own kart so it still arrives in view when nobody else is spawned.
-		local adminBody = adminKart and Karts.getBody(adminKart)
-		AdminMothership.summon(adminBody and adminBody.Position or nil)
+		AdminMothership.summon(Karts.getPos(adminKart))
 		return "🛸 mothership inbound — everyone's going up"
 	elseif action == "shuffle" then
 		doShuffle()
@@ -661,6 +743,11 @@ local function dispatch(player: Player, payload: any): (string, boolean?)
 				Sabotage.clear(uid, kart, KartService, KartService.SetDriveEnabled)
 				-- Shrink an admin-widened loadout back to the default 3 slots.
 				local p = Players:GetPlayerByUserId(uid)
+				-- Cooldown% is otherwise only cleared on PlayerRemoving, so without this a
+				-- server-wide "Cooldown -100%" sticks for the rest of the session with no undo.
+				if p then
+					AbilityService.setCooldownScale(p, 1)
+				end
 				if p and DataService:GetProfile(p) then
 					local cur = DataService:Get(p, "EquippedAbilities")
 					if type(cur) == "table" and #cur > SlotConfig.DEFAULT_SLOTS then

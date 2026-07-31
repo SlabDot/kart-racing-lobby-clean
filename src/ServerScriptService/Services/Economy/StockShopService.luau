@@ -1,23 +1,17 @@
 --@title: StockShopService
 --[[@description:
-	The rotating ability shelf behind the StockShop panel: what is on sale this cycle, and how many are
-	LEFT. The shelf itself is clock-derived (StockShopConfig.shelfAt), so no cursor is stored -- the
+	The rotating ability shelf behind the StockShop panel: what is on sale this cycle. The shelf is
+	clock-derived (StockShopConfig.shelfAt), so no cursor is stored and nothing is per-server -- the
 	service publishes what the current instant implies and sleeps to the next boundary, which means a
-	restart resumes mid-cycle instead of starting a fresh shelf.
+	restart resumes mid-cycle instead of starting a fresh shelf, and every server is on the same one.
 
-	What it does own is SPENT stock: a unit sold is a unit gone until the shelf resets. That count is
-	per server and in memory -- a shelf of 8 is 8 here, not 8 across the game. Global scarcity needs a
-	MemoryStore and a very different failure story (docs/scale.md).
-
-	Volts buys are stock-enforced end to end: reserve, AbilityService.BuyWithVolts, release on refusal.
-	ROBUX buys go out through the normal catalogue prompt and are counted when the grant lands, because
-	once Roblox has taken the money the grant cannot be refused -- stock gates the BUTTON, and the last
-	unit can still be oversold by a payment already in flight. Same rule the duplicate-refund path in
-	ProductHandlers works to.
+	Scarcity is the CLOCK, not a unit count: nothing runs out, so there is no per-server remainder to
+	disagree about and no reason to hop servers looking for a fresh one. A shelved ability is buyable
+	until the reset takes it away.
 
 	Remotes:
-		StockShelf       (RF)     -> { cycle, resetsAt, offers = { { slot, abilityId, volts, robux, rarity, stock, left } } }
-		StockShelfUpdate (S->C)   same payload, broadcast on a reset or a sale
+		StockShelf       (RF)     -> { cycle, resetsAt, offers = { { slot, abilityId, volts, robux, rarity } } }
+		StockShelfUpdate (S->C)   same payload, broadcast on a reset
 		StockBuyRequest  (C->S)   slot
 		StockBuyResult   (S->C)   ok, abilityId, reason
 ]]
@@ -29,7 +23,6 @@ local Config = ReplicatedStorage.Config
 local Network = require(Shared.Network)
 local RateLimit = require(Shared.RateLimit)
 local StockShopConfig = require(Config.StockShopConfig)
-local CatalogKinds = require(Config.CatalogKinds)
 local AbilityConfigs = require(Shared.Abilities)
 local Import = require(script:FindFirstAncestor("Services").Import)
 
@@ -42,7 +35,6 @@ local pool: { string } = {}
 local cycle = -1
 local resetsAt = 0
 local offers: { StockShopConfig.Offer } = {}
-local left: { [number]: number } = {} -- slot -> units remaining this cycle
 
 local function payload(): any
 	local rows = {}
@@ -53,8 +45,6 @@ local function payload(): any
 			volts = offer.volts,
 			robux = offer.robux,
 			rarity = offer.rarity,
-			stock = offer.stock,
-			left = left[offer.slot] or 0,
 		})
 	end
 	return { cycle = cycle, resetsAt = resetsAt, offers = rows }
@@ -73,10 +63,6 @@ local function refresh(): number
 		cycle = current
 		resetsAt = endsAt
 		offers = StockShopConfig.shelfAt(cycle, pool)
-		left = {}
-		for _, offer in offers do
-			left[offer.slot] = offer.stock
-		end
 		broadcast()
 	end
 	return math.max(1, resetsAt - now)
@@ -100,41 +86,11 @@ local function buyWithVolts(player: Player, slot: number)
 	if not offer then
 		return reply(player, false, "", "not-on-shelf")
 	end
-	local remaining = left[slot] or 0
-	if remaining <= 0 then
-		return reply(player, false, offer.abilityId, "sold-out")
-	end
-	-- Reserved BEFORE the purchase, not after: the buy yields (profile writes), and two presses landing
-	-- either side of that yield would both read the same remaining count and both go through.
-	left[slot] = remaining - 1
-	local reservedIn = cycle
 	local ok, reason = Import("AbilityService").BuyWithVolts(player, offer.abilityId)
 	if not ok then
-		-- Only back into the shelf the reservation was taken from: a reset during the yield has already
-		-- rolled fresh counts, and handing one back there would invent a unit.
-		if cycle == reservedIn then
-			left[slot] = (left[slot] or 0) + 1
-		end
 		return reply(player, false, offer.abilityId, reason)
 	end
 	reply(player, true, offer.abilityId)
-	broadcast()
-end
-
--- A Robux purchase of a shelved ability spends a unit too, or the shelf would only ever run out of
--- Volts stock. The product name is the shelf's own -- CatalogKinds owns that spelling, so a rename
--- can't silently stop matching here.
-local function countProductPurchase(productName: string)
-	for _, offer in offers do
-		if CatalogKinds.productName("Abilities", offer.abilityId) == productName then
-			local remaining = left[offer.slot] or 0
-			if remaining > 0 then
-				left[offer.slot] = remaining - 1
-				broadcast()
-			end
-			return
-		end
-	end
 end
 
 function StockShopService:Init()
@@ -161,12 +117,6 @@ function StockShopService:Start()
 		if type(slot) ~= "number" or slot ~= slot then return end
 		if not buyLimit:CheckRate(player) then return end
 		buyWithVolts(player, math.floor(slot))
-	end)
-
-	Import("MonetizationService").OnProductPurchased:Connect(function(_player, productName)
-		if type(productName) == "string" then
-			countProductPurchase(productName)
-		end
 	end)
 
 	task.spawn(function()

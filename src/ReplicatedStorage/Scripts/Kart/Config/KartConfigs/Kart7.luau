@@ -15,5 +15,9 @@ cfg.Name = "Truck"
 cfg.Description = "Heavy, stubborn, and very hard to move off a racing line."
 cfg.Icon = "🚚"
 cfg.Image = "rbxassetid://91519884357856"
+-- Epic despite being the dearest kart (6500 Volts). Deliberate: rarity here is the tier the roster
+-- table assigns, not a band derived from price. It does mean the shelf weights and stocks the Truck
+-- as an Epic (commoner, larger batches) — use KartStockConfig.WeightOverrides if that needs tuning
+-- rather than re-tiering it, which would also recolour its garage card.
 cfg.Rarity = "Epic"
 return cfg

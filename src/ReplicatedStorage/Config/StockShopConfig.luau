@@ -1,15 +1,18 @@
 --!strict
 --@title: StockShopConfig
 --[[@description:
-	The rotating ability shelf behind the StockShop panel: what is on it, how many of each exist, and
-	when the whole shelf resets. Knobs at the top, the clock maths at the bottom.
+	The rotating ability shelf behind the StockShop panel: what is on it and when the whole shelf
+	resets. Knobs at the top, the clock maths at the bottom.
 
-	Read by Services/Economy/StockShopService (server, owns what is LEFT) and
+	Scarcity is TIME, not units: an ability on the shelf can be bought as often as players like for
+	as long as the cycle lasts, and the pressure is that it leaves at the reset. Nothing counts down.
+
+	Read by Services/Economy/StockShopService (server, publishes it) and
 	Controllers/Lobby/Panels/StockShopController (client, paints it).
 
 	The shelf itself is a pure function of the clock, so no cursor is stored anywhere and every server
 	shows the same shelf at the same instant. Unlike the lobby stand (AbilityStandConfig), which flips
-	one panel at a time, this one resets as a WHOLE -- that is what the authored "Resets in 2h" header
+	one panel at a time, this one resets as a WHOLE -- that is what the authored "Resets in" header
 	states, and staggering it would make that line a lie.
 ]]
 
@@ -23,8 +26,8 @@ local StockShopConfig = {}
 -- ─────────────────────────────────────────────────────────────────────────────
 
 -- How long one shelf lasts. The header counts down to the next boundary, so this is the number the
--- player reads ("Resets in 2h").
-StockShopConfig.ResetSeconds = 2 * 60 * 60
+-- player reads ("Resets in 9m").
+StockShopConfig.ResetSeconds = 10 * 60
 
 -- How many units the shelf carries. Capped by the pool -- no ability appears twice on one shelf.
 StockShopConfig.Slots = 5
@@ -61,26 +64,6 @@ StockShopConfig.Weights = {
 } :: { [string]: number }
 
 StockShopConfig.WeightOverrides = {} :: { [string]: number }
-
--- ─────────────────────────────────────────────────────────────────────────────
--- 3. STOCK
--- ─────────────────────────────────────────────────────────────────────────────
-
-StockShopConfig.Stock = {
-	-- How many of a unit exist for the cycle, rolled per tier. Rarer = scarcer.
-	ByRarity = {
-		Common = { 12, 25 },
-		Rare = { 8, 16 },
-		Epic = { 5, 10 },
-		Legendary = { 2, 6 },
-		Mythic = { 1, 3 },
-	} :: { [string]: { number } },
-
-	Fallback = { 5, 12 },
-}
-
--- The badge over each unit: counts ("7 LEFT") or the plain "IN STOCK!" the art shipped with.
-StockShopConfig.ShowCounts = false
 
 -- ═════════════════════════════════════════════════════════════════════════════
 -- Logic below. Editing above is enough for everyday changes.
@@ -147,14 +130,6 @@ local function draw(seed: number, pool: { string }): string
 	return pool[#pool]
 end
 
--- How many of `abilityId` exist for this cycle. Same clock, same seed, so every server rolls the same
--- number without a single network call; what has been SPENT is the service's business.
-function StockShopConfig.stockAt(cycle: number, slot: number, abilityId: string): number
-	local range = StockShopConfig.Stock.ByRarity[StockShopConfig.rarityOf(abilityId)]
-		or StockShopConfig.Stock.Fallback
-	return Random.new(cycle * 7919 + slot * 31):NextInteger(range[1], range[2])
-end
-
 -- The cycle covering `now`, and the unix time it ends.
 function StockShopConfig.cycleAt(now: number): (number, number)
 	local cycle = math.floor(now / StockShopConfig.ResetSeconds)
@@ -167,7 +142,6 @@ export type Offer = {
 	volts: number,
 	robux: number,
 	rarity: string,
-	stock: number, -- rolled for the cycle; the remaining count is the service's
 }
 
 function StockShopConfig.shelfAt(cycle: number, pool: { string }): { Offer }
@@ -200,7 +174,6 @@ function StockShopConfig.shelfAt(cycle: number, pool: { string }): { Offer }
 			volts = StockShopConfig.voltsOf(abilityId),
 			robux = StockShopConfig.robuxOf(abilityId),
 			rarity = StockShopConfig.rarityOf(abilityId),
-			stock = StockShopConfig.stockAt(cycle, slot, abilityId),
 		}
 	end
 	return offers

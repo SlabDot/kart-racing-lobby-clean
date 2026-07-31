@@ -20,6 +20,7 @@ local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local ServerScriptService = game:GetService("ServerScriptService")
 
 local FootballConfig = require(ReplicatedStorage.Config.FootballConfig)
+local FootballKick = require(ReplicatedStorage.Scripts.FootballKick)
 local KartCollisionGroups = require(ServerScriptService.Services.KartService.Physics.Groups)
 local KartRegistry = require(ServerScriptService.Services.KartService.Registry)
 
@@ -28,8 +29,6 @@ local FootballBall = {}
 local BALL_CFG = FootballConfig.Ball
 local KICK = FootballConfig.Kick
 local TRAIL_NAME = "FootballTrail"
-local SKIN = 0.3 -- studs of clearance left after pushing the ball out of a kart
-local MIN_CLOSING = 2 -- studs/s of approach below which a kart just leans on the ball
 local LOST_IDLE = 25 -- seconds at rest away from home before the ball is fetched back
 local LOST_DROP = 120 -- studs below home = it left the world
 
@@ -219,56 +218,16 @@ end
 
 --=== kart contact =========================================================================
 
--- Kart yaw convention: forward is -RightVector of a yaw-only rotation (see docs / TrainingDummyService).
-local function dirFromYaw(angle: number): Vector3
-	return -(CFrame.fromOrientation(0, angle, 0).RightVector)
-end
-
-local function kartVelocity(st: any): Vector3
-	local along = dirFromYaw(st.velDirAngle or st.yaw or 0) * (st.velocity or 0)
-	return Vector3.new(along.X, st.verticalVel or 0, along.Z)
-end
-
--- Closest point on the kart box to the ball centre, in the box's own space, plus the outward normal.
-local function contact(kartCF: CFrame, half: Vector3, centre: Vector3): (number, Vector3, Vector3)
-	local rel = kartCF:PointToObjectSpace(centre)
-	local closest = Vector3.new(
-		math.clamp(rel.X, -half.X, half.X),
-		math.clamp(rel.Y, -half.Y, half.Y),
-		math.clamp(rel.Z, -half.Z, half.Z)
-	)
-	local delta = rel - closest
-	local dist = delta.Magnitude
-	local normal: Vector3
-	if dist > 1e-3 then
-		normal = delta / dist
-	else
-		-- Centre swallowed by the box: leave along the face it is nearest, so a ball that ended up
-		-- inside a kart pops out sideways rather than through the length of it.
-		local px = half.X - math.abs(rel.X)
-		local py = half.Y - math.abs(rel.Y)
-		local pz = half.Z - math.abs(rel.Z)
-		if px <= py and px <= pz then
-			normal = Vector3.new(if rel.X >= 0 then 1 else -1, 0, 0)
-		elseif py <= pz then
-			normal = Vector3.new(0, if rel.Y >= 0 then 1 else -1, 0)
-		else
-			normal = Vector3.new(0, 0, if rel.Z >= 0 then 1 else -1)
-		end
-		dist = 0
-	end
-	return dist, kartCF:VectorToWorldSpace(normal), kartCF:PointToWorldSpace(closest + normal * radius)
-end
-
 local function collideKarts()
 	local part = ball
 	if not part then
 		return
 	end
 	local centre = part.Position
-	local vel = part.AssemblyLinearVelocity
+	local startVel = part.AssemblyLinearVelocity
+	local vel = startVel
 	local reach = radius + KICK.contactMargin
-	local touched = false
+	local moved = false
 
 	for _, userId in players do
 		local inst = KartRegistry.instByUserId(userId)
@@ -280,7 +239,7 @@ local function collideKarts()
 
 		local kartCF = CFrame.new(st.position) * CFrame.fromOrientation(0, st.yaw or 0, 0)
 		local half = body.Size / 2
-		local dist, normal, surface = contact(kartCF, half, centre)
+		local dist, normal, surface = FootballKick.contact(kartCF, half, centre, radius)
 		if dist >= reach then
 			continue
 		end
@@ -288,35 +247,29 @@ local function collideKarts()
 		-- Never leave the ball inside a kart. The collision group has karts driving through it, so
 		-- this positional push is the only thing keeping the ball out.
 		if dist < radius then
-			centre = surface + normal * SKIN
+			centre = surface + normal * FootballKick.SKIN
+			moved = true
 		end
 
-		-- Only a kart moving INTO the ball kicks it. Without this the base kick fires on mere contact,
-		-- so the ball squirts away from anyone parked against it and can never be dribbled.
-		local closing = kartVelocity(st):Dot(normal)
-		local desired = if closing > MIN_CLOSING
-			then math.clamp(closing * KICK.transfer + KICK.base, 0, KICK.maxSpeed)
-			else 0
-		local outward = vel:Dot(normal)
-		if desired > outward then
-			vel += normal * (desired - outward)
-			-- The normal runs kart -> ball, so a downward one means the kart came down ON the ball:
-			-- that's the spike (what Jump is for). Anything flatter gets the usual loft.
-			local lift = if normal.Y < -0.3
-				then -desired * (KICK.spike or 0)
-				else desired * KICK.up
-			vel = Vector3.new(vel.X, math.clamp(vel.Y + lift, -KICK.maxUp, KICK.maxUp), vel.Z)
-			if desired - outward > KICK.hitBoost then
-				local spin = math.min(desired / math.max(radius, 1), KICK.maxSpin)
-				part.AssemblyAngularVelocity = Vector3.yAxis:Cross(normal) * spin
-			end
+		local closing = FootballKick.kartVelocity(
+			st.velDirAngle or st.yaw or 0, st.velocity or 0, st.verticalVel or 0
+		):Dot(normal)
+		local spin: Vector3?
+		vel, spin = FootballKick.resolve(vel, normal, closing, radius)
+		if spin then
+			part.AssemblyAngularVelocity = spin
 		end
 		lastTouch = userId
-		touched = true
 	end
 
-	if touched then
-		part.CFrame = CFrame.new(centre) * (part.CFrame.Rotation)
+	-- Write ONLY what changed. Assigning CFrame to a server-owned physics part forces a replication
+	-- snapshot and resets the solver, so doing it every frame a kart was merely NEAR the ball fed
+	-- clients a stream of teleports, defeated their interpolation, and is what made a dribble feel
+	-- like the ball was lagging behind the kart.
+	if moved then
+		part.CFrame = CFrame.new(centre) * part.CFrame.Rotation
+	end
+	if vel ~= startVel then
 		part.AssemblyLinearVelocity = vel
 	end
 end

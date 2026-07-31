@@ -44,6 +44,10 @@ local SHIELD_SETTINGS = {
 	TextureSize = Vector2.new(6, 5.5),
 	TextureOffset = Vector2.new(0, 0.5),
 	Brightness = 3,
+	-- The module default (100) renders the reveal patch at up to 8000px across — invisible quality gain on
+	-- a soft tiled texture, real GPU cost. The gradients are vector, so only the texture loses resolution.
+	PixelsPerStud = 20,
+	MaxDistance = 200,
 }
 
 -- Per-part colour/texture overrides applied on top of SHIELD_SETTINGS. A ShieldBarrier that also
@@ -64,12 +68,11 @@ local VARIANTS: { { tag: string, override: { [string]: any } } } = {
 -- the offset over 6s across one TextureSize.Y). Kept in studs/sec.
 local SCROLL_SPEED = SHIELD_SETTINGS.TextureSize.Y / 6
 
--- The shield is background shimmer, not gameplay, and DistanceFade:Step is expensive, so drive it at a
--- fixed cadence instead of every frame. Scroll advances by the real elapsed time so the shimmer speed is
--- unchanged. NOTE: the reveal patch tracks the kart, so at slow cadences it SNAPS to the kart's new spot
--- each step rather than sliding — fine when parked, visibly steppy while racing. ~1/15 is the sweet spot
--- if that bugs you; higher values trade smoothness for CPU.
-local STEP_INTERVAL = 1 / 5
+-- The reveal patch tracks the kart, so it SNAPS to the kart's new spot each step rather than sliding: at
+-- race speed anything slower than ~1/30 reads as a stuttering hologram. Scroll advances by the real elapsed
+-- time, so changing this doesn't change the shimmer speed. Only one face per wall is stepped and only walls
+-- within REACH qualify, so the per-step cost is a face or two — cheap enough to run near frame rate.
+local STEP_INTERVAL = 1 / 30
 
 -- Perpendicular distance from a face plane at which we bother stepping it. Only the face a kart is in
 -- FRONT of ever reveals, so we step exactly that one face per wall (see step()). With a handful of HUGE

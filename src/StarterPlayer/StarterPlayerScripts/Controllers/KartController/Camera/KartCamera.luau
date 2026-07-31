@@ -29,27 +29,13 @@ local CameraFreeLook = require(script.Parent:WaitForChild("CameraFreeLook"))
 local Import = require(script:FindFirstAncestor("Controllers").Shared.Import)
 local InputGather = Import("InputGather")
 local CameraKit = Import("CameraKit")
+local CameraFov = Import("CameraFov")
 
 local KartCamera = {}
 
 local CAM_OWNER = "KartCamera"
 local LOG_CAMERA = false
 local alpha = MathUtil.expAlpha
-
--- Player FOV preference from Settings (Setting_Fov attribute, degrees offset; 0 = default).
--- Cached and refreshed on change so the render loop doesn't read an attribute every frame.
-local userFovOffset = 0
-do
-	local lp = Players.LocalPlayer
-	if lp then
-		local function readFov()
-			local v = lp:GetAttribute("Setting_Fov")
-			userFovOffset = if typeof(v) == "number" then math.clamp(v, -20, 20) else 0
-		end
-		readFov()
-		lp:GetAttributeChangedSignal("Setting_Fov"):Connect(readFov)
-	end
-end
 
 -- Feel constants. Low seat, tight yaw lock, drift swings the camera to the
 -- outside, steering peeks into the corner, speed + boost open the lens.
@@ -157,6 +143,12 @@ local TUNE = table.freeze({
 	BOOST_FOV_DECAY_TAU = 0.30,
 	AIR_Y_TAU = 0.50,
 	GROUND_Y_TAU = 0.08,
+	-- The two Y taus are 6x apart, so switching between them on the raw onGround bit makes the
+	-- vertical follow snap between tight and loose. Rolling terrain (the underwater wave road)
+	-- flickers that bit several times a second and the camera judders with it. Ease between them
+	-- instead: a couple of ticks of air barely moves the blend, a real launch is fully loose in
+	-- ~0.5s.
+	AIR_BLEND_TAU = 0.35,
 	VVEL_TAU = 0.10,
 
 	-- Rear-view: holding Ctrl or genuinely reversing sweeps the rig to the front
@@ -207,6 +199,7 @@ local Sm = {
 	lookBehind = 0, -- 0 = chase, 1 = swept to front looking back
 	vvel = 0,
 	accelPunch = 0, -- 0..1 "gaining speed" signal for the elastic pull
+	airBlend = 0, -- 0 = grounded follow, 1 = loose air follow
 	speedLag = 0, -- trailing average of speed; gap vs current = the gain
 	up = Vector3.yAxis,
 }
@@ -430,11 +423,14 @@ local function step(dt: number)
 		Sm.lookBehind = lookBehindTarget
 		Sm.accelPunch = 0
 		Sm.speedLag = speed
+		Sm.airBlend = if airborne and not followAir then 1 else 0
 		primed = true
 	else
 		-- Hold altitude loosely in the air (unless an ability wants tight follow),
-		-- tightly on the ground.
-		local yTau = if airborne and not followAir then TUNE.AIR_Y_TAU else TUNE.GROUND_Y_TAU
+		-- tightly on the ground — eased between the two, see AIR_BLEND_TAU.
+		local airTarget = if airborne and not followAir then 1 else 0
+		Sm.airBlend += (airTarget - Sm.airBlend) * alpha(dt, TUNE.AIR_BLEND_TAU)
+		local yTau = TUNE.GROUND_Y_TAU + (TUNE.AIR_Y_TAU - TUNE.GROUND_Y_TAU) * Sm.airBlend
 		local boostFovTau = if (boosting and Sm.boostFov < boostFovTarget)
 			then TUNE.BOOST_FOV_ATTACK_TAU else TUNE.BOOST_FOV_DECAY_TAU
 
@@ -507,11 +503,15 @@ local function step(dt: number)
 	-- Additive FOV warp fed by BlackHole (spaghettification): widens the view as the
 	-- kart is pulled into a hole. 0 / absent when no hole is acting on this kart.
 	local warpFov = if kartModel then kartModel:GetAttribute("BlackHoleWarpFov") else nil
+	-- The player's own offset is added AFTER the ceiling, not into it: inside the clamp a wide setting
+	-- was swallowed at speed (the stack already sits at MAX_FOV there) and only read at a standstill.
 	local targetFov = math.clamp(
-		Sm.fov + Sm.boostFov + Sm.accelPunch * TUNE.ACCEL_FOV_BONUS
-			+ (if typeof(warpFov) == "number" then warpFov else 0)
-			+ userFovOffset,
-		1, TUNE.MAX_FOV
+		math.clamp(
+			Sm.fov + Sm.boostFov + Sm.accelPunch * TUNE.ACCEL_FOV_BONUS
+				+ (if typeof(warpFov) == "number" then warpFov else 0),
+			1, TUNE.MAX_FOV
+		) + CameraFov.offset(),
+		1, 120 -- Roblox silently caps here
 	)
 
 	-- Cinematic intro swoop: on the first frame after the match view hands off, grab the pose it left the

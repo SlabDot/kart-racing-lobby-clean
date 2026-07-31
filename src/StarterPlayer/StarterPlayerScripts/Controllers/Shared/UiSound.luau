@@ -29,13 +29,17 @@ UiSound.REWARD = "Coin"
 local MIN_GAP = 0.05
 local lastAt = 0
 
-local function emit(sound: Sound, volume: number?, speed: number?): Sound?
+-- `layered` exempts a cue from the throttle: it is a second voice deliberately stacked on the one
+-- just played (UiSound.close), not a repeat racing it.
+local function emit(sound: Sound, volume: number?, speed: number?, layered: boolean?): Sound?
 	local now = os.clock()
-	if now - lastAt < MIN_GAP then
-		sound:Destroy()
-		return nil
+	if not layered then
+		if now - lastAt < MIN_GAP then
+			sound:Destroy()
+			return nil
+		end
+		lastAt = now
 	end
-	lastAt = now
 	sound.Volume = volume or 0.5
 	if speed then
 		sound.PlaybackSpeed = speed
@@ -56,6 +60,20 @@ end
 -- Adding the library entry later swaps it with no code change.
 function UiSound.playWithFallback(name: string, fallbackId: string, volume: number?, speed: number?): Sound?
 	return emit(SoundKit.get(name) or SoundKit.fromId(fallbackId), volume, speed)
+end
+
+-- THE DISMISSAL CUE: the whoosh with a click layered on top. The whoosh is the panel leaving; the
+-- click is the button you pressed, and it's the half that stays audible under the exit animation.
+-- Every panel calls this rather than picking its own, so closing anything sounds the same.
+local WHOOSH_VOL = 0.5
+local CLICK_VOL, CLICK_PITCH = 0.45, 1.6
+function UiSound.close(): Sound?
+	local whoosh = UiSound.play(UiSound.CLOSE, WHOOSH_VOL)
+	local click = SoundKit.get(UiSound.TICK)
+	if click then
+		emit(click, CLICK_VOL, CLICK_PITCH, true)
+	end
+	return whoosh
 end
 
 return UiSound

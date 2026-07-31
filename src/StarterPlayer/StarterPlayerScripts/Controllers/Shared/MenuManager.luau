@@ -5,7 +5,8 @@
 	Registry + controller for toggleable client menus. A menu registers an id, optional toggle
 	key, optional exclusivity `group`, and EITHER `setOpen(open)` (owns its UI) OR `build(gui)`
 	(manager lazy-builds a ScreenGui on first open). Owns the single InputBegan routing toggle
-	keys + the X close key, so keybinds can't collide and grouped panels can't stack.
+	keys + the X close key, so keybinds can't collide and grouped panels can't stack. Also owns the
+	shared open/close cue, so a panel is audible on both edges however it was dismissed.
 ]]
 
 local Players = game:GetService("Players")
@@ -14,6 +15,7 @@ local UserInputService = game:GetService("UserInputService")
 local UIAnim = require(script.Parent:WaitForChild("UIAnim"))
 local Blur = require(script.Parent:WaitForChild("Blur"))
 local UI = require(script.Parent:WaitForChild("UI"))
+local UiSound = require(script.Parent:WaitForChild("UiSound"))
 
 -- MODAL PRESENTATION -- the shared "this panel is the whole screen now" treatment: blur the world
 -- behind it and drop the lobby chrome (UI.Huds' "lobby" policy hides on any active context, and
@@ -26,6 +28,12 @@ local MODAL_BLUR = 24
 -- Close key. NOT Escape: Escape also opens Roblox's own game menu, so dismissing a panel with it put
 -- the platform menu on screen instead. Keep it off KeybindConfig's defaults (see the ABILITY_KEYS note).
 local CLOSE_KEY = Enum.KeyCode.X
+
+-- OPEN / CLOSE CUE -- owned here so every panel is audible on both edges. Per-controller cues only
+-- ever covered the paths that controller knew about, so the X key, a hotbar toggle and half the
+-- close buttons opened with a sound and shut in silence. Closing is the whoosh with a click layered
+-- over it (UiSound.close) — the click is the half you can pick out from the panel's exit animation.
+local OPEN_VOLUME = 0.5
 
 export type MenuDef = {
 	key: Enum.KeyCode?,
@@ -42,6 +50,9 @@ export type MenuDef = {
 	-- reveals). setOpen(false, onDone) MUST call onDone when that finishes: a grouped peer opening
 	-- after this one waits on it, or it would rise underneath the fade.
 	async: boolean?,
+	-- Play the shared open/close cue (default TRUE). Set false for a menu with its own voice — the
+	-- garage times its cue to the fade it tears down under, and would otherwise double up.
+	cue: boolean?,
 	-- Provide exactly one of setOpen / build:
 	setOpen: ((open: boolean, onDone: (() -> ())?) -> ())?, -- menu owns its own UI
 	build: ((gui: ScreenGui) -> ())?, -- manager owns a ScreenGui, lazy-built on first open
@@ -281,7 +292,10 @@ local function reconcileMovement()
 	end)
 end
 
-local function setOpen(id: string, open: boolean)
+-- `silent` suppresses the cue for closes the player didn't ask for: a peer being swapped out from
+-- under the panel they DID open (the incoming open cue is the swap), and teardowns driven by
+-- something else entirely (leaving the lobby, unregistering an admin menu).
+local function setOpen(id: string, open: boolean, silent: boolean?)
 	local entry = entries[id]
 	if not entry then
 		warn(string.format("[MenuManager] open/close of unknown menu %q", id))
@@ -296,7 +310,7 @@ local function setOpen(id: string, open: boolean)
 	if open and entry.def.group then
 		for otherId, other in entries do
 			if otherId ~= id and other.open and other.def.group == entry.def.group then
-				setOpen(otherId, false)
+				setOpen(otherId, false, true)
 			end
 		end
 		awaitPending()
@@ -308,6 +322,13 @@ local function setOpen(id: string, open: boolean)
 	entry.open = open
 	reconcileModal()
 	reconcileMovement()
+	if not silent and entry.def.cue ~= false then
+		if open then
+			UiSound.play(UiSound.OPEN, OPEN_VOLUME)
+		else
+			UiSound.close()
+		end
+	end
 	render(id, entry, open)
 
 	local idx = table.find(openStack, id)
@@ -345,7 +366,7 @@ function MenuManager.unregister(id: string)
 	if not entry then
 		return -- idempotent
 	end
-	setOpen(id, false)
+	setOpen(id, false, true)
 	if entry.def.key and byKey[entry.def.key] == id then
 		byKey[entry.def.key] = nil
 	end
@@ -358,8 +379,10 @@ end
 function MenuManager.open(id: string)
 	setOpen(id, true)
 end
-function MenuManager.close(id: string)
-	setOpen(id, false)
+-- `silent`: the caller is playing its own cue for this close (committing to something from inside the
+-- panel), so the dismissal cue would double up.
+function MenuManager.close(id: string, silent: boolean?)
+	setOpen(id, false, silent)
 end
 function MenuManager.toggle(id: string)
 	local entry = entries[id]
@@ -380,15 +403,17 @@ function MenuManager.groupOpen(group: string): boolean
 	end
 	return false
 end
+-- Both are teardowns driven by something other than the player (a zone change, a match starting), so
+-- they close silently — a cue here would fire out of nowhere with no panel in front of you.
 function MenuManager.closeAll()
 	for id in entries do
-		setOpen(id, false)
+		setOpen(id, false, true)
 	end
 end
 function MenuManager.closeGroup(group: string)
 	for id, entry in entries do
 		if entry.def.group == group then
-			setOpen(id, false)
+			setOpen(id, false, true)
 		end
 	end
 end

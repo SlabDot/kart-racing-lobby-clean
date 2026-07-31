@@ -59,6 +59,7 @@ local BoostAudio = Import("BoostAudio")
 local KartHUD = Import("KartHUD")
 local CollisionFX = Import("CollisionFX")
 local KartFace = Import("KartFace")
+local KartFumes = Import("KartFumes")
 local RemoteContactProvider = require(script.Parent:WaitForChild("RemoteContactProvider"))
 local KartDebug = Import("KartDebug")
 local OwnKartViewUnstuck = require(script.Parent:WaitForChild("OwnKartView_Unstuck"))
@@ -74,12 +75,12 @@ local MAX_SIM_TICKS_PER_HEARTBEAT = 4
 -- last tick's delta instead of clamping; capped so a hitch can't fling the kart.
 local MAX_RENDER_EXTRAP_TICKS = 1
 
--- Pose broadcast send rate (Hz). The sim ticks at 60Hz but spectators interpolate
--- between snapshots under a 100ms RENDER_DELAY buffer, so the wire rate is decoupled
--- from both sim and render: 20Hz still feeds the interpolator ~2 snapshots deep across the
--- RENDER_DELAY (0.10s) window. Every driver's stream fans out to (N-1) clients, so this directly
--- cuts everyone's recv. This is the floor -- below ~20Hz the buffer starves and remotes extrapolate.
-local POSE_SEND_HZ = 20
+-- Pose broadcast send rate (Hz). The sim ticks at 60Hz but spectators interpolate between snapshots
+-- under a 100ms RENDER_DELAY buffer, so the wire rate is decoupled from both sim and render. Match
+-- the server's rebroadcast rate (PoseBatcher DEFAULT_HZ): every upload then rides the very next flush
+-- with uniform spacing, and 100ms holds ~3 snapshots. At 20 it was 2, so one dropped unreliable packet
+-- starved the buffer and dropped the kart onto the extrapolation coast -- the judder on nearby karts.
+local POSE_SEND_HZ = 30
 
 -- High-frequency driver-to-server pose updates, buffer-packed via Blink (Net).
 local Net = require(ReplicatedStorage:WaitForChild("Net"))
@@ -504,6 +505,7 @@ function OwnKartView.attach(kartModel: Model, kartId: string): Handle
 	-- Mario-style tier-colored drift sparks.
 	local driftSparksHandle = DriftSparks.attach(kartModel, state)
 	local wheelTrailsHandle = WheelTrails.attach(kartModel, state, kartId)
+	local fumesHandle = KartFumes.attach(kartModel, state)
 	-- Stationary engine-rev audio (state.revActive / Space while stopped).
 	local revFxHandle = RevFX.attach(kartModel, state)
 	-- Moving engine loops (drive / reverse) + drift skid, driven by signed speed.
@@ -524,6 +526,7 @@ function OwnKartView.attach(kartModel: Model, kartId: string): Handle
 	viewTrove:Add(function() nitroHandle.detach() end)
 	viewTrove:Add(function() driftSparksHandle.detach() end)
 	viewTrove:Add(function() wheelTrailsHandle.detach() end)
+	viewTrove:Add(function() fumesHandle.detach() end)
 	viewTrove:Add(function() revFxHandle.detach() end)
 	viewTrove:Add(function() engineAudioHandle.detach() end)
 	viewTrove:Add(function() boostAudioHandle.detach() end)

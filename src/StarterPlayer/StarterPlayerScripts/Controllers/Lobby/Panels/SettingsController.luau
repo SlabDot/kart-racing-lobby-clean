@@ -37,6 +37,7 @@ local Keybinds = require(SharedUI:WaitForChild("Keybinds"))
 local DataController = require(Controllers.DataController)
 local Import = require(SharedUI:WaitForChild("Import"))
 local SlotState = Import("AbilitySlotState")
+local CameraFov = Import("CameraFov")
 local MusicController = require(Controllers:WaitForChild("Audio"):WaitForChild("MusicController"))
 
 local SettingsController = {}
@@ -50,7 +51,10 @@ local GEAR_ICON = "rbxassetid://78867782275280"
 -- it past 1 crops the gear rather than growing it. Real size comes from the widget, 44px by default.
 local GEAR_ICON_SCALE = 0.8
 local GEAR_ICON_SIZE = 66 -- 1.5x the stock 44
-local HUD_SCALE_MIN, HUD_SCALE_MAX = 0.7, 1.3 -- slider 0..1 maps here (0.5 -> 1.0)
+local HUD_SCALE_MIN, HUD_SCALE_MAX = 0.5, 1.5 -- slider 0..1 maps here; the midpoint is authored size
+-- Half, so the slider has room to go UP as well as down. Read in TWO places (the row below and
+-- applyAll's fallback); a mismatch shows up as the panel disagreeing with what you hear.
+local SFX_DEFAULT = 0.5
 
 -- Derived from KeybindConfig, so adding an action there adds a Controls row (and adding a device
 -- adds a column) with no change here. The header carries the device icons above the key cells.
@@ -90,7 +94,7 @@ local TABS = {
 		{ kind = "toggle", inst = "MusicEnabled", pref = "MusicEnabled", default = true },
 		{ kind = "slider", inst = "MusicVolume", pref = "MusicVolume", default = MusicConfig.Volume },
 		{ kind = "toggle", inst = "SFXEnabled", pref = "SFXEnabled", default = true },
-		{ kind = "slider", inst = "SFXVolume", pref = "SFXVolume", default = 1 },
+		{ kind = "slider", inst = "SFXVolume", pref = "SFXVolume", default = SFX_DEFAULT },
 		{ kind = "toggle", inst = "MuteAll", pref = "MuteAll", default = false },
 	} },
 	{ name = "Video", rows = {
@@ -100,6 +104,8 @@ local TABS = {
 		{ kind = "toggle", inst = "FpsCounter", pref = "FpsCounter", default = false },
 		{ kind = "dropdown", inst = "Fov", pref = "Fov", default = 0,
 			options = { { label = "Narrow", value = -10 }, { label = "Normal", value = 0 }, { label = "Wide", value = 10 }, { label = "Extra Wide", value = 20 } } },
+		{ kind = "dropdown", inst = "LobbyTime", pref = "LobbyTime", default = "auto",
+			options = { { label = "Day / Night Cycle", value = "auto" }, { label = "Always Day", value = "day" }, { label = "Always Night", value = "night" } } },
 	} },
 	{ name = "Interface", rows = {
 		{ kind = "header", inst = "Header" },
@@ -127,10 +133,13 @@ local activeTab = 1
 
 local sfxGroup: SoundGroup?
 
--- UI cues. Kept local rather than shared: this panel already OWNS the SFX SoundGroup these route
--- through, and it is six lines. Volumes sit low on purpose -- settings is a place you sit and read.
--- A missing library entry is skipped, never an error (SoundKit.get returns nil).
-local CUE_OPEN, CUE_CLOSE = "Open UI", "Close Ui"
+-- SoundGroup.Volume runs to 10, so the 0..1 slider scales this master gain rather than being the
+-- ceiling. Library cues are authored quiet (0.28-0.6) and at a flat 1.0 they sat under the music.
+local SFX_GAIN = 2.5
+
+-- In-panel cues (open/close belong to MenuManager). Kept local rather than shared: this panel already
+-- OWNS the SFX SoundGroup they route through. Volume sits low on purpose -- settings is a place you
+-- sit and read. A missing library entry is skipped, never an error (SoundKit.get returns nil).
 local CUE_TICK = "Lap" -- 0.44s, the shortest thing in the library; pitched up it reads as a UI blip
 local CUE_GAP = 0.05
 local lastCueAt = 0
@@ -405,7 +414,7 @@ local function applyAll()
 	MusicController:SetVolume(getNumber("MusicVolume", MusicConfig.Volume))
 	MusicController:SetMuted(not musicOn)
 	if sfxGroup then
-		sfxGroup.Volume = if sfxOn then getNumber("SFXVolume", 1) else 0
+		sfxGroup.Volume = if sfxOn then getNumber("SFXVolume", SFX_DEFAULT) * SFX_GAIN else 0
 	end
 
 	-- Quality only drives GlobalShadows (a single safe global). Post-processing effects are owned by
@@ -413,7 +422,8 @@ local function applyAll()
 	Lighting.GlobalShadows = getString("Quality", "high") ~= "low"
 	setFpsVisible(getBool("FpsCounter", false))
 
-	-- Camera FOV (Setting_Fov) is read directly by KartCamera; nothing to apply here.
+	-- Camera FOV (Setting_Fov) and the lobby day/night choice (Setting_LobbyTime) are owned by CameraFov
+	-- and LightingController, which watch the attribute themselves; nothing to apply here.
 	local function mapScale(frac: number): number
 		return HUD_SCALE_MIN + frac * (HUD_SCALE_MAX - HUD_SCALE_MIN)
 	end
@@ -557,6 +567,18 @@ local function repaintRow(entry: any, immediate: boolean?)
 end
 
 -- ── widget wiring ─────────────────────────────────────────────────────────
+-- Above every layer the designer authored in the row, whatever they ship, so the hit can't end up
+-- under one of them.
+local function topZIndex(frame: GuiObject): number
+	local z = frame.ZIndex
+	for _, d in frame:GetDescendants() do
+		if d:IsA("GuiObject") and d.ZIndex > z then
+			z = d.ZIndex
+		end
+	end
+	return z
+end
+
 local function wireToggle(frame: Instance, row: any)
 	local function flip()
 		local nv = not getBool(row.pref, row.default)
@@ -569,31 +591,23 @@ local function wireToggle(frame: Instance, row: any)
 		end
 		applyAll()
 	end
-	-- Hit targets: one over the whole row, plus one inside the switch — the authored Toggle has its
-	-- own Active element that otherwise eats clicks over the switch itself.
-	-- `animate` scales the host on hover, since the hit itself is transparent and scaling it shows
-	-- nothing. The row-wide hit deliberately opts OUT: it overlaps the switch's own hit, so both
-	-- would fire on the same hover and compound into a double-scale on the switch.
-	-- `lift` keeps these two from tying: the row hit and the switch hit are both +20 over parents that
-	-- are BOTH ZIndex 1, so which one takes a click over the switch was down to creation order.
-	local function addHit(parent: GuiObject, lift: number, animate: boolean?)
-		local hit = Instance.new("TextButton")
-		hit.Name = "Hit"
-		hit.Size = UDim2.fromScale(1, 1)
-		hit.BackgroundTransparency = 1
-		hit.Text = ""
-		hit.ZIndex = parent.ZIndex + lift
-		hit.Parent = parent
-		UIAnim.bindButton(hit, if animate then { target = parent } else nil)
-		hit.Activated:Connect(flip)
-	end
-	if frame:IsA("GuiObject") then
-		addHit(frame, 20)
+	-- ONE hit, over the whole row: the row IS the button. A second hit inside the switch used to
+	-- overlap this one, and which of the two took a click over the switch came down to render order --
+	-- so part of the row responded and part didn't. `target` keeps the reaction on the switch: the hit
+	-- is transparent, so scaling it would show nothing.
+	if not frame:IsA("GuiObject") then
+		return
 	end
 	local switch = frame:FindFirstChild("Toggle")
-	if switch and switch:IsA("GuiObject") then
-		addHit(switch, 40, true) -- the switch is the thing you're pointing at, so it's the thing that reacts
-	end
+	local hit = Instance.new("TextButton")
+	hit.Name = "Hit"
+	hit.Size = UDim2.fromScale(1, 1)
+	hit.BackgroundTransparency = 1
+	hit.Text = ""
+	hit.ZIndex = topZIndex(frame) + 1
+	hit.Parent = frame
+	UIAnim.bindButton(hit, if switch and switch:IsA("GuiObject") then { target = switch } else nil)
+	hit.Activated:Connect(flip)
 end
 
 -- Only one cell can be listening at a time; clicking another (or closing the panel) cancels it.
@@ -1104,6 +1118,25 @@ local function buildTabs()
 	end
 end
 
+-- The garage owns the whole screen (its `showcase` context blanks every other HUD), and the gear lives
+-- in the real topbar, which UI's exclusive pass can't reach — so it has to stand down itself.
+local HIDE_GEAR_CONTEXTS = { "showcase" }
+local gearIcon: any = nil
+
+local function syncGear()
+	if not gearIcon then
+		return
+	end
+	local hide = false
+	for _, ctx in HIDE_GEAR_CONTEXTS do
+		hide = hide or UI.contextActive(ctx)
+	end
+	gearIcon:setEnabled(not hide)
+	if hide then
+		MenuManager.close("Settings")
+	end
+end
+
 -- Settings is a TopbarPlus icon in the real Roblox topbar (was a lone hand-placed gear ScreenGui).
 -- oneClick = a momentary button (auto-deselects), so each press just toggles the panel.
 local function registerGearButton()
@@ -1120,11 +1153,27 @@ local function registerGearButton()
 	icon:align("Right")
 	icon:oneClick(true)
 	icon.selected:Connect(SettingsController.Toggle)
+	gearIcon = icon
+	UI.onChanged(syncGear)
+	syncGear()
 end
 
 -- ── open / close ──────────────────────────────────────────────────────────
 -- Driven through MenuManager ("Settings" in the "panel" group); riseIn/sinkOut own root.Visible, so
 -- sharing the SharedUI ScreenGui leaves nothing else to toggle.
+-- SharedUI sits at DisplayOrder 35, under the modal screens (ModalUI 41, WinPanel 60) — so the gear,
+-- which works in every zone, opened the panel BEHIND the gamemode picker in the queue and behind the
+-- end-of-race screen. Lift its container while open and hand the authored order back on close.
+local SETTINGS_ORDER = 90
+local container: ScreenGui? = nil
+local baseOrder = 0
+
+local function setRaised(on: boolean)
+	if container then
+		container.DisplayOrder = if on then SETTINGS_ORDER else baseOrder
+	end
+end
+
 function SettingsController.Open()
 	if not root then
 		return
@@ -1132,7 +1181,7 @@ function SettingsController.Open()
 	for _, e in liveRows do
 		repaintRow(e)
 	end
-	cue(CUE_OPEN, 0.45)
+	setRaised(true)
 	UIAnim.riseIn(root)
 end
 
@@ -1142,8 +1191,12 @@ function SettingsController.Close()
 	end
 	closePopup(true) -- the whole panel is leaving; no point animating a list inside it
 	stopCapture() -- a cell left listening would eat the player's next keypress in the lobby
-	cue(CUE_CLOSE, 0.45)
 	UIAnim.sinkOut(root)
+	task.delay(UIAnim.EXIT_TIME, function()
+		if not MenuManager.isOpen("Settings") then
+			setRaised(false)
+		end
+	end)
 end
 
 function SettingsController.Toggle()
@@ -1164,6 +1217,7 @@ end
 function SettingsController:Init()
 	sfxGroup = ensureGroup("SFX") -- SoundKit routes library SFX here
 	SlotState.start() -- idempotent; the Controls tab needs the live slot count in the lobby too
+	CameraFov.start() -- before the panel lookup: the FOV pref must hold even if the panel is missing
 
 	local found = UI.wait("SettingsPanel", 10) :: Frame?
 	if not (found and found:IsA("Frame")) then
@@ -1173,6 +1227,8 @@ function SettingsController:Init()
 	end
 	root = found
 	root.Visible = false
+	container = root:FindFirstAncestorOfClass("ScreenGui")
+	baseOrder = if container then container.DisplayOrder else 0
 
 	content = pathTo(root, "Content") :: ScrollingFrame?
 	tabStrip = pathTo(root, "SelectionTab", "Main", "Content")

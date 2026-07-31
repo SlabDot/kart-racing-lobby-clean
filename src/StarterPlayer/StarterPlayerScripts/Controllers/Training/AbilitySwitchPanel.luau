@@ -21,6 +21,8 @@ local AbilityConfigs = require(Shared.Abilities)
 local AbilitySlotConfig = require(Shared.Abilities.Util.AbilitySlotConfig)
 
 local FootballConfig = require(ReplicatedStorage.Config.FootballConfig)
+local RarityConfig = require(ReplicatedStorage.Config.RarityConfig)
+local AbilityShopConfig = require(ReplicatedStorage.Config.AbilityShopConfig)
 
 local GridSelector = require(script.Parent.Parent:WaitForChild("Menu"):WaitForChild("GridSelector"))
 local DataController = require(script.Parent.Parent.DataController)
@@ -67,8 +69,19 @@ local function lockedSlot(): number?
 	return if player:GetAttribute("FootballTeam") then FootballConfig.LockedSlot else nil
 end
 
--- One slot's roster: owned abilities, minus any equipped in ANOTHER slot (loadout stays
--- unique — the server enforces this too), with the slot's current ability highlighted.
+-- Common first, Mythic last, then alphabetical — the same aisle the match picker and the garage rail use.
+-- Ranked on the ability's OWN tier, not the equipped skin's, so a skin can't move the tile it's worn on.
+local function byRarity(a, b): boolean
+	local ra, rb = RarityConfig.rank(AbilityShopConfig.rarityOf(a.id)), RarityConfig.rank(AbilityShopConfig.rarityOf(b.id))
+	if ra ~= rb then
+		return ra < rb
+	end
+	return a.name < b.name
+end
+
+-- One slot's roster: owned abilities, with any equipped in ANOTHER slot dimmed rather than removed, so
+-- switching tabs doesn't reflow the grid (loadout stays unique — the server enforces this too). The
+-- slot's current ability is highlighted.
 local function renderSlot(slotIndex: number)
 	local equipped = loadout()
 	if slotIndex == lockedSlot() then
@@ -89,9 +102,14 @@ local function renderSlot(slotIndex: number)
 				break
 			end
 		end
-		if takenElsewhere then continue end
-		table.insert(items, { id = id, name = AbilityIcon.name(id) or cfg.Name or id, image = AbilityIcon.image(id) })
+		table.insert(items, {
+			id = id,
+			name = AbilityIcon.name(id) or cfg.Name or id,
+			image = AbilityIcon.image(id),
+			disabled = takenElsewhere,
+		})
 	end
+	table.sort(items, byRarity)
 	GridSelector.setItems(items)
 
 	local here = equipped[slotIndex]

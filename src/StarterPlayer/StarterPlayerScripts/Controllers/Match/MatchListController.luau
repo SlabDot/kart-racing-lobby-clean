@@ -18,6 +18,7 @@ local SharedUI = script.Parent.Parent:WaitForChild("Shared")
 local UI = require(SharedUI:WaitForChild("UI"))
 local UIAnim = require(SharedUI:WaitForChild("UIAnim"))
 local HudScale = require(SharedUI:WaitForChild("HudScale"))
+local UiSound = require(SharedUI:WaitForChild("UiSound"))
 
 local MatchSpectate = require(script.Parent:WaitForChild("MatchSpectateController"))
 
@@ -172,12 +173,18 @@ function MatchListController.Open(): boolean
 		return false
 	end
 	rebuild()
+	if not screen.Visible then
+		UiSound.play(UiSound.OPEN, 0.5)
+	end
 	screen.Visible = true
 	return true
 end
 
+-- Not a MenuManager menu (it opens off a world surface, over whatever else is up), so the cue every
+-- registered panel gets for free is played here.
 function MatchListController.Close()
-	if screen then
+	if screen and screen.Visible then
+		UiSound.close()
 		screen.Visible = false
 	end
 end

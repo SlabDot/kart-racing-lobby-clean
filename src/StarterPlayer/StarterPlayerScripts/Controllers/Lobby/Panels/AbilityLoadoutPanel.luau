@@ -13,7 +13,6 @@
 
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
-local TweenService = game:GetService("TweenService")
 
 local Shared = ReplicatedStorage.Scripts
 local Config = ReplicatedStorage.Config
@@ -186,13 +185,13 @@ local RAILFRAME_HOME, RAILFRAME_AWAY = UDim2.fromScale(0.03, 0.5), UDim2.fromSca
 
 local function slideChrome(hidden: boolean)
 	if detailPanel then
-		TweenService:Create(detailPanel, CINE_TWEEN, { Position = if hidden then DETAIL_AWAY else DETAIL_HOME }):Play()
+		UIAnim.tween(detailPanel, CINE_TWEEN, { Position = if hidden then DETAIL_AWAY else DETAIL_HOME })
 	end
 	if railBar then
-		TweenService:Create(railBar, CINE_TWEEN, { Position = if hidden then RAILBAR_AWAY else RAILBAR_HOME }):Play()
+		UIAnim.tween(railBar, CINE_TWEEN, { Position = if hidden then RAILBAR_AWAY else RAILBAR_HOME })
 	end
 	if railFrame then
-		TweenService:Create(railFrame, CINE_TWEEN, { Position = if hidden then RAILFRAME_AWAY else RAILFRAME_HOME }):Play()
+		UIAnim.tween(railFrame, CINE_TWEEN, { Position = if hidden then RAILFRAME_AWAY else RAILFRAME_HOME })
 	end
 	if cineFn then
 		cineFn(hidden) -- the garage fades its top bar / ‹ › arrows / dots
@@ -654,7 +653,7 @@ local function build()
 		local window = sf.AbsoluteWindowSize.X
 		local maxX = math.max(0, sf.AbsoluteCanvasSize.X - window)
 		local target = math.clamp(sf.CanvasPosition.X + dir * window * 0.7, 0, maxX)
-		TweenService:Create(sf, UI_TWEEN, { CanvasPosition = Vector2.new(target, 0) }):Play()
+		UIAnim.tween(sf, UI_TWEEN, { CanvasPosition = Vector2.new(target, 0) })
 	end
 	local function arrow(symbol: string, ax: number, px: number, dir: number)
 		local a = Instance.new("TextButton")

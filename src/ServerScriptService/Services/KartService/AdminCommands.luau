@@ -10,16 +10,23 @@
 
 	Commands: /give (/gift /grant), /volts, /equipkart, /respawnkart, /grantkart, /listkarts (/karts),
 	/equipability, /grantability, /listabilities (/abilities),
-	/grantabilityskin, /mothership, /task (/tasks) — daily-quest dev manager.
+	/grantabilityskin, /mothership, /task (/tasks) — daily-quest dev manager,
+	/testwin (/winscreen) — fake the win screen on your own client,
+	/day /night /lighting (/light) — force the lobby day/night half server-wide,
+	/tag /untag /tags (/roles) — staff role tags (see Config.RoleConfig).
 
 	/football is the exception to all of the above: any player may run it, and it answers on their
-	screen rather than the console (see PUBLIC_COMMANDS).
+	screen rather than the console (see PUBLIC_COMMANDS). Its join/leave verbs are public; the
+	match-running section (start/gather/team/shuffle/reset/stop/status) is gated on isAdmin inside
+	the handler, not by PUBLIC_COMMANDS.
 ]]
 
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local ServerScriptService = game:GetService("ServerScriptService")
 
+local Network = require(ReplicatedStorage.Scripts.Network)
+local Enums = require(ReplicatedStorage.Scripts.Enums)
 local KartConfigs = require(ReplicatedStorage.Scripts.Kart.Config.KartConfigs)
 local AbilityConfigs = require(ReplicatedStorage.Scripts.Abilities)
 local ItemConfig = require(ReplicatedStorage.Config.ItemConfig)
@@ -359,6 +366,109 @@ local function cmdMothership(_deps: Deps, player: Player, _args: { string })
 	print(string.format("%s /mothership summoned", tag(player)))
 end
 
+-- /testwin [n] [team] [cam] [off] — put the authored win screen on YOUR screen without racing.
+-- Fires the real WinnerShowcase + Scoreboard remotes at the caller only, so the banner, the stat
+-- cards and the rematch bar each run their real reveal against fake rows.
+--   n     1-8 racers to fake (default 3); you always finish 1st, the rest are other players then CPUs
+--   team  split them into two teams — the team-match layout (Slot1 only, "{TEAM} TEAM WINS")
+--   cam   also take the camera and freeze kart views, as the real showcase does. Default is UI only,
+--         which is what makes this runnable standing in the lobby.
+--   off   clear it (sends an Intermission phase to the caller)
+local TESTWIN_DURATION = 20 -- banner hold; longer than the real ShowcaseTime so it can be iterated on
+local TESTWIN_LEAD = 0.35 -- banner before cards, mirroring Match's showcase -> Scoreboard gap
+
+local function cmdTestWin(_deps: Deps, player: Player, args: { string })
+	local flags: { [string]: boolean } = {}
+	local count = 3
+	for _, a in args do
+		local n = tonumber(a)
+		if n then
+			count = math.clamp(math.floor(n), 1, 8)
+		else
+			flags[string.lower(a)] = true
+		end
+	end
+
+	if flags.off then
+		Network:FireClient("RoundPhase", player, { phase = Enums.Phase.Intermission, duration = 0 })
+		print(string.format("%s /testwin off — cleared", tag(player)))
+		return
+	end
+
+	local isTeam = flags.team == true
+	if isTeam then
+		count = math.max(count, 4) -- FFA is decided by team SIZE: below 4 every team still has one member
+	end
+
+	local pool: { Player } = { player }
+	for _, p in Players:GetPlayers() do
+		if p ~= player then
+			table.insert(pool, p)
+		end
+	end
+
+	local results: { any } = {}
+	for i = 1, count do
+		local p = pool[i]
+		local uid = if p then p.UserId else -i
+		table.insert(results, {
+			userId = uid,
+			name = if p then p.Name else `CPU {i}`,
+			kartId = "Kart1",
+			teamId = if isTeam then (if i <= math.ceil(count / 2) then 1 else 2) else uid,
+			position = i,
+			lap = 3,
+			finished = true,
+			won = i == 1,
+			coins = math.max(25, 260 - (i - 1) * 55),
+			raceTime = 74.5 + (i - 1) * 6.3,
+		})
+	end
+
+	-- Who the BANNER names: the winning team in a team match, the podium in FFA. Same shape
+	-- PodiumShowcase.build hands the client (rows + rank).
+	local winners: { any } = {}
+	for _, e in results do
+		if if isTeam then e.teamId == 1 else #winners < 3 then
+			local row = table.clone(e)
+			row.rank = #winners + 1
+			table.insert(winners, row)
+		end
+	end
+
+	local root = player.Character and player.Character:FindFirstChild("HumanoidRootPart")
+	local anchor = if root and root:IsA("BasePart") then (root :: BasePart).CFrame else CFrame.new()
+	Network:FireClient("WinnerShowcase", player, {
+		anchorCFrame = anchor,
+		focusPosition = anchor.Position,
+		winners = winners,
+		teamId = if isTeam then 1 else results[1].teamId,
+		isTeam = isTeam,
+		duration = TESTWIN_DURATION,
+		uiOnly = not flags.cam,
+	})
+	task.delay(TESTWIN_LEAD, function()
+		Network:FireClient("Scoreboard", player, results)
+	end)
+
+	print(string.format("%s /testwin %d racers, %s%s — Leave dismisses it, /testwin off force-clears",
+		tag(player), count, if isTeam then "team" else "ffa", if flags.cam then ", camera + freeze" else ""))
+end
+
+-- /day, /night, /lighting <day|night|auto> — force the lobby's day/night half for the whole server.
+-- `mode` is fixed for the aliases; /lighting reads it from the argument so "auto" is reachable.
+local function lightingCmd(mode: string?)
+	return function(_deps: Deps, player: Player, args: { string })
+		local requested = mode or string.lower(args[1] or "")
+		local ok, summary = Import("AdminActions").setLobbyLighting(requested)
+		if ok then
+			print(string.format("%s /lighting %s", tag(player), summary))
+		else
+			warn(string.format("%s /lighting: %s", tag(player), summary))
+		end
+	end
+end
+
 -- /task — dev manager for daily quests (see QuestService.Dev*). Subcommands:
 --   /task [list] [player]                — print the target's rolled set + progress + streak
 --   /task complete <id> [player]         — force-complete a quest in today's set (pays + toasts)
@@ -539,6 +649,9 @@ local function cmdLock(deps: Deps, player: Player, args: { string })
 	if type(single) == "string" and not abilitySet[single] then
 		deps.DataService:Set(player, "EquippedAbility", abilities[1] or "")
 	end
+	-- Dropping the unowned ids leaves a SHORT rack, which reads as a HUD full of dead cards. Widen it
+	-- back out of what the player still owns.
+	Import("AbilityService").normalizeLoadout(player)
 
 	-- An equipped kart that just became unowned would leave the player driving something they do not
 	-- have, so the equip falls back to the first kart still on the list.
@@ -694,22 +807,160 @@ local function cmdGive(_deps: Deps, player: Player, args: { string })
 	print(string.format("%s /give %s → %s: %s%s", tag(player), kind, target.Name, why, if ok then "" else " FAILED"))
 end
 
--- /football [1|2|off] — the hidden football pitch (FootballConfig.Enabled). Unlike the rest of this
--- file it answers the player, not the console, because it is the only command a non-admin can run.
+-- /football — the hidden football pitch (FootballConfig.Enabled). Two tiers: the join/leave verbs
+-- any player may run (this is the only public command in the file), and an admin section that runs
+-- a match for the lobby. Answers the player rather than the console, since callers are non-admins.
+local FOOTBALL_ADMIN_VERBS: { [string]: true } = {
+	start = true, gather = true, stop = true, ["end"] = true,
+	team = true, shuffle = true, swap = true, reset = true, status = true, who = true,
+}
+
+local function footballHelp(player: Player, isCaller: boolean)
+	print(string.format("%s /football [1|2|off] — join a side / leave", tag(player)))
+	if not isCaller then return end
+	print("           /football start          gather the lobby, wipe the score, kick off")
+	print("           /football gather         pull the lobby on without touching the score")
+	print("           /football team <who> <1|2>  move one player across")
+	print("           /football shuffle        even, randomised re-split")
+	print("           /football reset          wipe the score, kick off")
+	print("           /football stop           clear the pitch")
+	print("           /football status         roster + scoreline")
+end
+
+local function footballStatus(player: Player)
+	local FootballService = Import("FootballService")
+	local a, b = FootballService.scoreline()
+	local entries = FootballService.roster()
+	print(string.format("%s /football status — %d—%d, %d on the pitch", tag(player), a, b, #entries))
+	for _, e in entries do
+		print(string.format("   TEAM %d  %s", e.team, e.player.Name))
+	end
+	if #entries == 0 then
+		print(string.format("   (lobby players available to gather: %d)", #FootballService.gatherable()))
+	end
+end
+
 local function cmdFootball(_deps: Deps, player: Player, args: { string })
 	local FootballService = Import("FootballService")
-	local arg = string.lower(args[1] or "") -- "", "1", "2", or off/leave/exit
-	if arg == "off" or arg == "leave" or arg == "exit" then
+	local verb = string.lower(args[1] or "")
+
+	if verb == "off" or verb == "leave" or verb == "exit" then
 		FootballService.leave(player)
 		print(string.format("%s /football left", tag(player)))
 		return
 	end
-	local _, why = FootballService.join(player, tonumber(arg))
-	print(string.format("%s /football %s: %s", tag(player), arg, why))
-	FootballService.notify(player, why)
+
+	if not FOOTBALL_ADMIN_VERBS[verb] then
+		if verb ~= "" and not tonumber(verb) then
+			footballHelp(player, isAdmin(player))
+			return
+		end
+		local _, why = FootballService.join(player, tonumber(verb))
+		print(string.format("%s /football %s: %s", tag(player), verb, why))
+		FootballService.notify(player, why)
+		return
+	end
+
+	-- Past here the verb is an admin one. /football itself is public, so this gate is the only
+	-- thing standing between any player and yanking the lobby onto the pitch.
+	if not isAdmin(player) then
+		FootballService.notify(player, "that one's staff-only")
+		return
+	end
+
+	local blocked = FootballService.readyReason()
+	if blocked and verb ~= "status" and verb ~= "who" then
+		warn(string.format("%s /football %s: pitch unavailable — %s", tag(player), verb, blocked))
+		FootballService.notify(player, blocked)
+		return
+	end
+
+	if verb == "status" or verb == "who" then
+		footballStatus(player)
+		if blocked then
+			warn(string.format("%s   pitch unavailable — %s", tag(player), blocked))
+		end
+	elseif verb == "start" then
+		local joined, skipped = FootballService.startMatch()
+		local msg = string.format("kicked off — %d on, %d skipped", joined, skipped)
+		print(string.format("%s /football start: %s", tag(player), msg))
+		FootballService.notify(player, msg)
+	elseif verb == "gather" then
+		local joined, skipped = FootballService.gather()
+		local msg = string.format("gathered %d, skipped %d", joined, skipped)
+		print(string.format("%s /football gather: %s", tag(player), msg))
+		FootballService.notify(player, msg)
+	elseif verb == "stop" or verb == "end" then
+		local n = FootballService.endMatch()
+		print(string.format("%s /football stop: cleared %d", tag(player), n))
+		FootballService.notify(player, string.format("pitch cleared (%d)", n))
+	elseif verb == "shuffle" or verb == "swap" then
+		local moved = FootballService.shuffle()
+		print(string.format("%s /football shuffle: moved %d", tag(player), moved))
+		FootballService.notify(player, string.format("teams shuffled (%d moved)", moved))
+	elseif verb == "reset" then
+		FootballService.resetScore()
+		print(string.format("%s /football reset: score wiped", tag(player)))
+		FootballService.notify(player, "score wiped")
+	elseif verb == "team" then
+		local target = resolveTarget(player, args[2])
+		local side = tonumber(args[3])
+		if not target then
+			warn(string.format("%s /football team: no player matching %q", tag(player), tostring(args[2])))
+			return
+		end
+		if not side then
+			warn(string.format("%s /football team <who> <1|2>", tag(player)))
+			return
+		end
+		local ok, why = FootballService.setTeam(target, side)
+		print(string.format("%s /football team %s %d: %s%s", tag(player), target.Name, side, why,
+			if ok then "" else " FAILED"))
+		FootballService.notify(player, string.format("%s → %s", target.Name, why))
+	end
+end
+
+-- /tag <player> <role> — the chat-side of the tag manager. /untag <player> clears the grant,
+-- /tags lists the roles and who holds one right now.
+local function cmdTag(_deps: Deps, player: Player, args: { string })
+	local RoleService = Import("RoleService")
+	local target = resolveTarget(player, args[1])
+	if not target then
+		warn(string.format("%s /tag <player> <role> — no player matching %q", tag(player), tostring(args[1])))
+		return
+	end
+	local ok, why = RoleService.assign(player, target, args[2])
+	print(string.format("%s /tag: %s%s", tag(player), why, if ok then "" else " FAILED"))
+end
+
+local function cmdUntag(_deps: Deps, player: Player, args: { string })
+	local RoleService = Import("RoleService")
+	local target = resolveTarget(player, args[1])
+	if not target then
+		warn(string.format("%s /untag <player> — no player matching %q", tag(player), tostring(args[1])))
+		return
+	end
+	local ok, why = RoleService.assign(player, target, nil)
+	print(string.format("%s /untag: %s%s", tag(player), why, if ok then "" else " FAILED"))
+end
+
+local function cmdTags(_deps: Deps, player: Player, _args: { string })
+	local RoleConfig = require(ReplicatedStorage.Config.RoleConfig)
+	local RoleService = Import("RoleService")
+	print(string.format("%s roles: %s", tag(player), table.concat(RoleConfig.ordered(), ", ")))
+	for _, p in Players:GetPlayers() do
+		local role = RoleService.roleOf(p)
+		if role then
+			print(string.format("  %s — %s", p.Name, role))
+		end
+	end
 end
 
 local handlers: { [string]: (deps: Deps, player: Player, args: { string }) -> () } = {
+	tag = cmdTag,
+	untag = cmdUntag,
+	tags = cmdTags,
+	roles = cmdTags,
 	football = cmdFootball,
 	volts = cmdVolts,
 	coins = cmdVolts,
@@ -721,6 +972,12 @@ local handlers: { [string]: (deps: Deps, player: Player, args: { string }) -> ()
 	grantall = cmdUnlock,
 	grantabilityskin = cmdGrantAbilitySkin,
 	mothership = cmdMothership,
+	testwin = cmdTestWin,
+	winscreen = cmdTestWin,
+	day = lightingCmd("day"),
+	night = lightingCmd("night"),
+	lighting = lightingCmd(nil),
+	light = lightingCmd(nil),
 	task = cmdTask,
 	tasks = cmdTask,
 	additem = cmdAddItem,

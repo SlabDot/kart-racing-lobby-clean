@@ -60,8 +60,16 @@ function Runtime.registerEffect(kind: string, fn: (Model, BasePart, any, any) ->
 	EFFECT[kind] = fn
 end
 
+-- Kinds a cast may legitimately land on a teammate (Magnetizer's mutual draft). Everything else
+-- stops at the team line — victim lists are already ally-filtered, this is the backstop for
+-- steps that resolve their own victim (trap trips, projectile detonations).
+local FRIENDLY_SAFE: { [string]: boolean } = {
+	boost = true, speedFloor = true, cloak = true, noCollide = true, immune = true,
+}
+
 local warnedEffect: { [string]: boolean } = {}
 local function applyEffect(victim: any, entry: any, c: any)
+	if not FRIENDLY_SAFE[entry.kind] and Karts.isFriendly(c.ownerId, victim.kart) then return end
 	local fn = EFFECT[entry.kind]
 	if not fn then
 		if not warnedEffect[entry.kind] then

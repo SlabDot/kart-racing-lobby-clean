@@ -93,6 +93,12 @@ local function poseFloor(player: Player): CFrame?
 	return nil
 end
 
+local function hasTemplate(kartId: string): boolean
+	local templates = ReplicatedStorage:FindFirstChild("KartTemplates")
+	local base = templates and templates:FindFirstChild("Base")
+	return base ~= nil and base:FindFirstChild(kartId) ~= nil
+end
+
 -- Force `player`'s active kart to `kartId`, remembering their real EquippedKart
 -- to restore later. Returns (true) on success or (false, reason):
 --   "no-deps" / "no-profile" / "unknown-kart" / "no-character" / "spawn-failed".
@@ -102,6 +108,12 @@ function AdminVehicleSwap.giveVehicle(player: Player, kartId: string): (boolean,
 	if not d.DataService:GetProfile(player) then return false, "no-profile" end
 	if type(kartId) ~= "string" or not KartConfigs.exists(kartId) then
 		return false, "unknown-kart"
+	end
+	-- A KartConfigs row is NOT a model: "Default" and "Heavy" have configs but no template, and the
+	-- spawn lifecycle destroys the existing kart before it discovers that. Refuse up front, because
+	-- everything below this line writes to the persisted profile.
+	if not hasTemplate(kartId) then
+		return false, "no-model"
 	end
 	if not player.Character then return false, "no-character" end
 
@@ -153,6 +165,13 @@ function AdminVehicleSwap.giveVehicle(player: Player, kartId: string): (boolean,
 		model = if d.KartService.RespawnKart(player) then Karts.findByOwner(player.UserId) else nil
 	end
 	if not model then
+		-- Their old kart is already gone by now, so returning bare would strand them on foot with a
+		-- forced EquippedKart persisted. Undo the data, then respawn WITHOUT restore's "must still
+		-- have a kart" gate — not having one is precisely the state we're recovering from.
+		AdminVehicleSwap.restore(player.UserId, false)
+		if player.Character then
+			d.KartService.RespawnKart(player)
+		end
 		return false, "spawn-failed"
 	end
 	return true

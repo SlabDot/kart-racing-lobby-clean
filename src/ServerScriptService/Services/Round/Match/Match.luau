@@ -702,6 +702,7 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 			local AbilityService = Import("AbilityService")
 			for _, m in members() do
 				AbilityService.primeRaceStart(m)
+				AbilityService.recordRaceLoadout(m)
 			end
 			BotDriver.release(id) -- AI racers off the line at GO, same instant as players
 

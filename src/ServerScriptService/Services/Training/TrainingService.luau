@@ -114,6 +114,24 @@ local function spawnFloorCFrame(): CFrame?
 	return base
 end
 
+-- Rebuild a training player's kart at the training spawn. Anything that respawns a LIVE kart has to
+-- come through here: the garage is reachable from training, and a plain KartService.RespawnKart
+-- claims a lobby pad, which drops the player outside the area they opened the garage from.
+-- kartId nil = keep whatever they have equipped. False if they aren't in training (caller's cue to
+-- fall back to a normal respawn) or the spawn is missing.
+local function respawnInPlace(player: Player, kartId: string?): boolean
+	if not isTraining(player) then
+		return false
+	end
+	local floor = spawnFloorCFrame()
+	if not (floor and KartService:SpawnFor(player, kartId, floor)) then
+		return false
+	end
+	KartService.SetDriveEnabled(player, true)
+	return true
+end
+TrainingService.respawnInPlace = respawnInPlace
+
 local function enterTraining(player: Player)
 	if isTraining(player) then
 		return
@@ -129,6 +147,10 @@ local function enterTraining(player: Player)
 		return
 	end
 	player:SetAttribute(Zones.TRAINING_ATTR, true)
+	-- Training is where a player goes to TRY their abilities, so it is the one place a collapsed rack
+	-- is unmissable. Repairing on the way in means a profile broken by anything -- an old football
+	-- session, an admin trim -- heals itself here instead of needing to be noticed and reported.
+	Import("AbilityService").normalizeLoadout(player)
 	-- kartName nil: SpawnFor resolves the player's EquippedKart internally.
 	local model = KartService:SpawnFor(player, nil, floor)
 	if not model then
@@ -154,8 +176,7 @@ local function leaveTraining(player: Player)
 end
 TrainingService.leaveTraining = leaveTraining
 
--- Swap the training kart live: persist the equipped kart and respawn it at the training
--- spawn (NOT the lobby pads a normal respawn would use). Owned-only.
+-- Swap the training kart live: persist the equipped kart and rebuild it in place. Owned-only.
 local function switchKart(player: Player, kartId: string)
 	if not isTraining(player) or type(kartId) ~= "string" then
 		return
@@ -165,10 +186,7 @@ local function switchKart(player: Player, kartId: string)
 		return
 	end
 	DataService:Set(player, "EquippedKart", kartId)
-	local floor = spawnFloorCFrame()
-	if floor and KartService:SpawnFor(player, kartId, floor) then
-		KartService.SetDriveEnabled(player, true)
-	end
+	respawnInPlace(player, kartId)
 end
 
 local function onTouched(hit: BasePart)

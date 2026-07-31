@@ -20,8 +20,11 @@ local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 
 local Shared = ReplicatedStorage:WaitForChild("Scripts")
+local Config = ReplicatedStorage:WaitForChild("Config")
 local Network = require(Shared:WaitForChild("Network"))
 local Enums = require(Shared:WaitForChild("Enums"))
+local RarityConfig = require(Config:WaitForChild("RarityConfig"))
+local AbilityShopConfig = require(Config:WaitForChild("AbilityShopConfig"))
 local AbilityConfigs = require(Shared:WaitForChild("Abilities"))
 local AbilitySlotConfig = require(Shared:WaitForChild("Abilities"):WaitForChild("Util"):WaitForChild("AbilitySlotConfig"))
 
@@ -64,8 +67,21 @@ end
 local abilityImage = AbilityIcon.image
 
 -- ── tab rendering ────────────────────────────────────────────────────────────
--- One ability slot's roster. Abilities already chosen in ANOTHER slot are hidden, so the
--- loadout stays unique (the server enforces this too). selection = what's in this slot.
+-- One ability slot's roster. Every tab shows the SAME abilities in the same order — the ones already
+-- chosen in another slot come back dimmed and unpickable rather than being pulled out of the grid.
+-- Removing them re-flowed every tile on each pick, which read as the whole screen refreshing.
+-- (The unique-loadout rule is enforced server-side either way.)
+-- Common first, Mythic last, then alphabetical — the same low-to-high aisle the garage rail lays out,
+-- because playerIds() is catalogue order and reads as random tiers. Ranked on the ability's OWN tier, not
+-- the equipped skin's: a skin would otherwise move the tile it is worn on to a different row of the grid.
+local function byRarity(a, b): boolean
+	local ra, rb = RarityConfig.rank(AbilityShopConfig.rarityOf(a.id)), RarityConfig.rank(AbilityShopConfig.rarityOf(b.id))
+	if ra ~= rb then
+		return ra < rb
+	end
+	return a.name < b.name
+end
+
 local function renderSlot(slotIndex: number)
 	local items = {}
 	for _, id in AbilityConfigs.playerIds() do
@@ -78,13 +94,14 @@ local function renderSlot(slotIndex: number)
 				break
 			end
 		end
-		if takenElsewhere then continue end
 		table.insert(items, {
 			id = id,
 			name = AbilityIcon.name(id) or cfg.Name or id,
 			image = abilityImage(id),
+			disabled = takenElsewhere,
 		})
 	end
+	table.sort(items, byRarity)
 	GridSelector.setItems(items)
 
 	local equipped = slotAbilities[slotIndex]

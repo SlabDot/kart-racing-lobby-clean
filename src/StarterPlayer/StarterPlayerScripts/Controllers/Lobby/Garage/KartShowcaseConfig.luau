@@ -103,4 +103,17 @@ Config.SHADOW_TINT = Color3.fromRGB(18, 19, 26)
 -- the tile a black rectangle with no readable shape.
 Config.TILE_LOCKED_TINT = Color3.fromRGB(64, 66, 78)
 
+-- Aisle order: the podium ring and the tile rail read left to right in this order. Authored rather
+-- than derived, so it survives a rarity being re-tiered. Anything not listed falls in behind, by
+-- rarity then id.
+Config.KART_ORDER = {
+	"Kart5", -- Octane
+	"Kart1", -- Toy Car
+	"Kart7", -- Truck
+	"Kart3", -- Golf Kart
+	"Kart2", -- ATV
+	"Kart4", -- Formula Car
+	"Kart6", -- Super Car
+}
+
 return Config

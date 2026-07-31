@@ -12,6 +12,8 @@ local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local TweenService = game:GetService("TweenService")
 local SoundService = game:GetService("SoundService")
 local k = require(script.Parent:WaitForChild("PreviewKit"))
+local Blackout = require(script.Parent:WaitForChild("PreviewBlackout"))
+local MatchScene = require(ReplicatedStorage.Scripts.MatchScene)
 -- Ability descriptors, for a co-located PreviewInfo (see specOf). Acyclic: abilities never require
 -- this module.
 local AbilityConfigs = require(ReplicatedStorage.Scripts.Abilities)
@@ -1580,6 +1582,9 @@ function AbilityPreviews.showpiece(id: string, kart: Model?, ctx: any?): boolean
 	-- detail stays behind the purchase. Applied as a Highlight rather than by recolouring, because the
 	-- piece is rebuilt from scratch on every refresh and nothing here has to undo it.
 	if ctx and (ctx :: any).locked then
+		-- The Highlight only covers the piece's SURFACES; its emitters, beams and lights would keep
+		-- glowing in colour through the silhouette, so those are painted out directly.
+		Blackout.paintTree(prop)
 		local hl = Instance.new("Highlight")
 		hl.Name = "GarageLockedTint"
 		hl.DepthMode = Enum.HighlightDepthMode.Occluded
@@ -1609,6 +1614,7 @@ local lastAt = 0
 function AbilityPreviews.stop(kart: Model?, ctx)
 	ctx = ctx or {}
 	lastId = nil
+	Blackout.stop()
 	k.endSession()
 	for _, inst in CollectionService:GetTagged(k.TAG) do
 		inst:Destroy()
@@ -1640,6 +1646,12 @@ function AbilityPreviews.play(id: string, kart: Model?, ctx): boolean
 	end
 	AbilityPreviews.stop(kart, ctx)
 	lastId, lastAt = id, now
+
+	-- Unowned gear plays its clip as a silhouette (see showpiece): started here, straight after the
+	-- teardown, so the spawn folders hold nothing but this preview's own VFX.
+	if ctx.locked then
+		Blackout.start({ k.fxParent(), MatchScene.localVfxParent() }, k.TAG)
+	end
 
 	local color = ctx.color or Color3.fromRGB(120, 170, 255)
 	k.highlight(kart, color)

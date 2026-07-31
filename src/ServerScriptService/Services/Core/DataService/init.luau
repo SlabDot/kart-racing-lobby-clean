@@ -232,8 +232,26 @@ function DataService:Start()
 	end)
 end
 
+-- The starting profile, for code that must render SOMETHING for a player whose data it can't read
+-- (a leaderboard entry with no saved profile). Read-only: it is the live template every profile is
+-- reconciled against, so writing to it rewrites everyone's defaults.
+function DataService:Defaults(): any
+	return DataTemplate
+end
+
 function DataService:GetProfile(player: Player): any
 	return profiles[player]
+end
+
+-- Read-only snapshot of a player who is NOT in this server (a leaderboard entry whose profile card
+-- someone opened). YIELDS on a DataStore round-trip, and starts no session — the owning server keeps
+-- writing underneath it, so treat the result as a stale copy and never write it back. nil = no such
+-- profile, or the read failed.
+function DataService:PeekAsync(userId: number): any?
+	local ok, profile = pcall(function()
+		return playerStore:GetAsync(`Player_{userId}`)
+	end)
+	return if ok and profile then profile.Data else nil
 end
 
 function DataService:Get(player: Player, path: {any} | string): any

@@ -36,6 +36,9 @@ end
 -- low ceiling).
 local LOBBY_LIFT = 1
 
+-- The authored spawn marker faces away from the lobby, so land players turned around from it.
+local SPAWN_YAW = CFrame.Angles(0, math.pi, 0)
+
 -- Where to pivot a character to land on the lobby spawn: the marker's CFrame lifted by LOBBY_LIFT.
 -- nil when there's no spawn at all.
 local function lobbyLandingCFrame(): CFrame?
@@ -43,7 +46,7 @@ local function lobbyLandingCFrame(): CFrame?
 	if not spawn then
 		return nil
 	end
-	return spawn.CFrame + Vector3.new(0, LOBBY_LIFT, 0)
+	return (spawn.CFrame * SPAWN_YAW) + Vector3.new(0, LOBBY_LIFT, 0)
 end
 
 -- No-respawn invariant: the client UI caches its ScreenGuis assuming the character loads once and never
@@ -99,6 +102,11 @@ end
 
 -- Seconds between the landing pivot and each re-assert of it.
 local REASSERT_DELAYS = { 0.4, 0.8 }
+-- A re-assert is only for a pivot that did NOT take, and one that didn't leaves the character back
+-- where the kart was -- training is ~1900 studs from the lobby spawn, a match arena ~100k. Inside
+-- this radius the landing worked and any drift is the player WALKING, so re-pivoting them is a
+-- second teleport they didn't ask for. 35 studs/s over the 1.3s window is ~46 studs, well clear.
+local REASSERT_RADIUS = 250
 
 -- One landing attempt. False = the character went away under us (the caller stops re-asserting).
 local function place(player: Player, character: Model, root: BasePart?, landing: CFrame): boolean
@@ -181,6 +189,12 @@ function LobbySpawnService.returnToLobby(player: Player)
 		-- replication to correct it -- the leaver is standing still, so nothing else moves them again.
 		for _, gap in REASSERT_DELAYS do
 			task.wait(gap)
+			if player.Character ~= character or not character.Parent then
+				return
+			end
+			if (character:GetPivot().Position - landing.Position).Magnitude <= REASSERT_RADIUS then
+				return -- the landing took; any drift from here is the player walking off the pad
+			end
 			if not place(player, character, root, landing) then
 				return
 			end

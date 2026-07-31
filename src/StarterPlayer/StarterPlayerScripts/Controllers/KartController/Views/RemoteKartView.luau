@@ -3,7 +3,7 @@
 	--@title: RemoteKartView
 	--[[
 	Spectator view of someone else's kart. Body is anchored; the driver publishes its
-	post-tick pose at 60Hz via KartPoseBroadcast, and each render frame we draw the kart
+	post-tick pose at POSE_SEND_HZ via KartPoseBroadcast, and each render frame we draw the kart
 	at (now - RENDER_DELAY) by interpolating the two straddling snapshots. The driver's
 	character is welded to the server-owned Body, so we re-pin its HRP to the seat locally
 	each frame (driver-pin bind) to track the delayed pose. Cosmetics read state.*.
@@ -36,16 +36,17 @@ local DriftSparks = Import("DriftSparks")
 local WheelTrails = Import("WheelTrails")
 local CollisionFX = Import("CollisionFX")
 local KartFace = Import("KartFace")
+local KartFumes = Import("KartFumes")
+local EngineAudio = Import("EngineAudio")
 local getLocalFocusPosition = require(script.Parent:WaitForChild("RemoteKartView_FocusPosition"))
 
 -- Render each kart RENDER_DELAY in the past so there's always a future snapshot to
 -- interpolate INTO -- absorbs jitter / packet loss / reordering at the cost of fixed
 -- latency, and never extrapolates forward.
 local RENDER_DELAY = 0.10
--- Spectators have no local input to feel latency against, so buffer depth is nearly free. 0.10 is
--- only ~2 packets at the 20Hz upload rate, so ONE dropped unreliable packet starves the buffer and
--- drops the kart onto the MAX_EXTRAPOLATION coast -- which reads as the stutter/snap you see when
--- watching. 0.25 rides out four in a row.
+-- Spectators have no local input to feel latency against, so buffer depth is nearly free: 0.25 rides
+-- out several dropped unreliable packets in a row instead of dropping onto the MAX_EXTRAPOLATION
+-- coast, which reads as a stutter/snap.
 local SPECTATE_RENDER_DELAY = 0.25
 -- Seconds of delay retargeted per second. Snapping the delay would jump render time and lurch every
 -- kart at once; slewing warps playback ~35% off real speed for a beat instead, which reads as nothing.
@@ -115,6 +116,11 @@ local function ensureRenderDelayDriver()
 		local lp = Players.LocalPlayer
 		local spectating = lp ~= nil and lp:GetAttribute(Zones.ATTR) == Zones.Zone.Spectate
 		local target = if spectating then SPECTATE_RENDER_DELAY else RENDER_DELAY
+		-- Live tuning knob (same family as Kart_PoseHz): deeper = smoother but staler opponents.
+		local override = workspace:GetAttribute("Kart_RenderDelay")
+		if typeof(override) == "number" and override > 0 then
+			target = override
+		end
 		local step = RENDER_DELAY_SLEW * dt
 		activeRenderDelay = math.clamp(target, activeRenderDelay - step, activeRenderDelay + step)
 	end)
@@ -198,6 +204,15 @@ function RemoteKartView.attach(kartModel: Model, kartId: string): Handle
 		trove:Add(function() driftSparksHandle.detach() end)
 		local wheelTrailsHandle = WheelTrails.attach(kartModel, state, kartId)
 		trove:Add(function() wheelTrailsHandle.detach() end)
+		local fumesHandle = KartFumes.attach(kartModel, state)
+		trove:Add(function() fumesHandle.detach() end)
+		-- Rivals were silent: EngineAudio only ever attached to the own kart. The state written
+		-- above carries everything its RPM model reads (velocity / onGround / drift / boostTimer),
+		-- so it runs unchanged here in its remote mix. On the LOD trove deliberately — a whole grid
+		-- of karts each holding engine loops is worth bounding, and this already tears down past
+		-- TILT_DIST, well outside the ~150-stud audible field.
+		local engineAudioHandle = EngineAudio.attach(kartModel, state, stats, true)
+		trove:Add(function() engineAudioHandle.detach() end)
 	end
 
 	-- near / mid / far, set by updateCosmeticLOD, read by the render bind to gate
@@ -269,6 +284,10 @@ function RemoteKartView.attach(kartModel: Model, kartId: string): Handle
 	local suspYVel = 0
 	-- Most-recent velocity (for wheel spin in WheelAnimator).
 	local latestVel = 0
+	-- Split of that same segment: no velocity rides the wire, and ChassisTilt's airborne arc pitch
+	-- needs vertical and horizontal apart (latestVel is the full 3D magnitude).
+	local latestVertVel = 0
+	local latestAirVel = Vector3.zero
 	-- Mini-turbo charge tier (0..3): rides the pose stream now, not an attribute. Latest-wins.
 	local latestTier = 0
 	-- Throttle timer for the 4-wheel ground tilt raycast (GROUND_SAMPLE_INTERVAL).
@@ -356,6 +375,8 @@ function RemoteKartView.attach(kartModel: Model, kartId: string): Handle
 		-- so approximate it as facing -- spectator drift-slip visuals are cosmetic and minor.
 		state.velocity = latestVel
 		state.velDirAngle = yawForCosmetics
+		state.verticalVel = latestVertVel
+		state.airHorizontalVel = latestAirVel
 		-- Publish speed as a LOCAL attribute (non-replicating) so consumers that read kart Speed on this
 		-- client -- magnetizer, checkpoint arrow, Karts.getSpeed -- keep working now that the server no
 		-- longer replicates Speed. Derived from Δposition; rounded (dedups the local set).
@@ -446,6 +467,8 @@ function RemoteKartView.attach(kartModel: Model, kartId: string): Handle
 					local facing = MathUtil.forwardFromYaw(newRenderYaw)
 					local fwdDot = seg.X * facing.X + seg.Z * facing.Z
 					latestVel = if fwdDot >= 0 then seg.Magnitude / span else -(seg.Magnitude / span)
+					latestVertVel = seg.Y / span
+					latestAirVel = Vector3.new(seg.X / span, 0, seg.Z / span)
 				end
 			elseif s1 then
 				-- Past the newest snapshot (network gap). COAST from it along the last segment's
@@ -472,6 +495,8 @@ function RemoteKartView.attach(kartModel: Model, kartId: string): Handle
 					local facing = MathUtil.forwardFromYaw(newest.yaw)
 					local fwdDot = seg.X * facing.X + seg.Z * facing.Z
 					latestVel = if fwdDot >= 0 then seg.Magnitude / segDt else -(seg.Magnitude / segDt)
+					latestVertVel = seg.Y / segDt
+					latestAirVel = Vector3.new(seg.X / segDt, 0, seg.Z / segDt)
 				else
 					newRenderPos = newest.pos
 					newRenderYaw = newest.yaw

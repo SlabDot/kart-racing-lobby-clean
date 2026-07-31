@@ -1,12 +1,14 @@
 --@title: ProfileService
 --[[@description: Serves the public player-profile card (PlayerProfileController). Answers the
-	"ProfileRequest" RemoteFunction with a summary of a target player present in this server:
-	name, level, wins, win rate, and the most-played kart + top 3 abilities (from the KartPlays/
-	AbilityPlays tallies, falling back to the live loadout for players who haven't raced yet). ]]
+	"ProfileRequest" RemoteFunction with a summary of any userId: name, level, wins, win rate, and the
+	most-played kart + top 3 abilities (from the KartPlays/AbilityPlays tallies, falling back to the
+	live loadout for players who haven't raced yet). A player in this server is read live; anyone else
+	(a global leaderboard entry) is read from their saved profile, cached. ]]
 
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local ServerScriptService = game:GetService("ServerScriptService")
+local UserService = game:GetService("UserService")
 
 local Network = require(ReplicatedStorage.Scripts.Network)
 local Import = require(script:FindFirstAncestor("Services").Import)
@@ -61,22 +63,26 @@ local function topKeys(map: any, n: number, fallback: { string }): { string }
 	return out
 end
 
-local function build(target: Player): any?
-	local profile = DataService:GetProfile(target)
-	if not profile then
+local function build(userId: number, displayName: string, username: string, data: any): any?
+	if type(data) ~= "table" then
 		return nil
 	end
-	local data = profile.Data
 	local wins = tonumber(data.Wins) or 0
 	local races = tonumber(data.Races) or 0
 
-	local equippedKart = if type(data.EquippedKart) == "string" then data.EquippedKart else nil
-	local equippedAbilities = if type(data.EquippedAbilities) == "table" then data.EquippedAbilities else {}
+	-- Fall back to the starting loadout rather than to nothing. A card with no kart and no ability
+	-- tiles reads as broken, and the players it happens to are exactly the ones worth showing: someone
+	-- on the board whose profile we couldn't read, or who has never equipped anything.
+	local defaults = DataService:Defaults()
+	local equippedKart = if type(data.EquippedKart) == "string" then data.EquippedKart else defaults.EquippedKart
+	local equippedAbilities = if type(data.EquippedAbilities) == "table" and #data.EquippedAbilities > 0
+		then data.EquippedAbilities
+		else defaults.EquippedAbilities
 
 	return {
-		userId = target.UserId,
-		displayName = target.DisplayName,
-		username = target.Name,
+		userId = userId,
+		displayName = displayName,
+		username = username,
 		level = tonumber(data.Level) or 1,
 		wins = wins,
 		races = races,
@@ -87,18 +93,65 @@ local function build(target: Player): any?
 	}
 end
 
-function ProfileService:Init()
-	local remote = Network.getRemoteFunction("ProfileRequest")
-	remote.OnServerInvoke = function(_player: Player, targetUserId: any): any?
-		if type(targetUserId) ~= "number" then
-			return nil
-		end
-		local target = Players:GetPlayerByUserId(targetUserId)
-		if not target then
-			return nil
-		end
-		return build(target)
+-- Absent players only. A DataStore read per card would be a request per click on a board anyone can
+-- spam, so a userId is fetched at most once per CACHE_SECONDS and every caller shares the answer.
+-- `false` is cached too: a userId with no profile must not re-read on every click.
+local CACHE_SECONDS = 180
+local peeked: { [number]: { at: number, data: any } } = {}
+
+local function identify(userId: number): (string, string)
+	local ok, infos = pcall(function()
+		return UserService:GetUserInfosByUserIdsAsync({ userId })
+	end)
+	local info = ok and infos and infos[1]
+	if info then
+		return info.DisplayName, info.Username
 	end
+	return "User " .. userId, "user" .. userId
+end
+
+local function buildAbsent(userId: number): any?
+	local hit = peeked[userId]
+	if not (hit and os.clock() - hit.at < CACHE_SECONDS) then
+		local data = DataService:PeekAsync(userId)
+		hit = { at = os.clock(), data = data or false }
+		peeked[userId] = hit
+	end
+	local displayName, username = identify(userId)
+	-- No saved profile (or the read failed) still returns a card: the defaults give level 1, a zeroed
+	-- record and the starter loadout, which is a truthful "hasn't played" card rather than a blank one.
+	return build(userId, displayName, username, hit.data or DataService:Defaults())
+end
+
+function ProfileService:Init()
+	-- One in-flight request per player: InvokeServer yields, and the absent path yields TWICE (the
+	-- profile read, then the name lookup), which is long enough for a mashed board to stack calls.
+	local busy: { [Player]: boolean } = {}
+	local remote = Network.getRemoteFunction("ProfileRequest")
+	remote.OnServerInvoke = function(player: Player, targetUserId: any): any?
+		if type(targetUserId) ~= "number" or targetUserId ~= targetUserId then
+			return nil
+		end
+		targetUserId = math.floor(targetUserId)
+		local target = Players:GetPlayerByUserId(targetUserId)
+		if target then
+			-- Present: read the live profile, which is fresher than anything persisted. Defaults cover
+			-- the window where they are in the server but their profile hasn't loaded yet.
+			local profile = DataService:GetProfile(target)
+			local data = if profile then profile.Data else DataService:Defaults()
+			return build(targetUserId, target.DisplayName, target.Name, data)
+		end
+		if busy[player] then
+			return nil
+		end
+		busy[player] = true
+		local ok, result = pcall(buildAbsent, targetUserId)
+		busy[player] = nil
+		return if ok then result else nil
+	end
+	Players.PlayerRemoving:Connect(function(player)
+		busy[player] = nil
+	end)
 end
 
 return ProfileService

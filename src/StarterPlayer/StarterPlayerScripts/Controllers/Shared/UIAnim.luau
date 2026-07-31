@@ -21,8 +21,53 @@ local UIAnim = {}
 -- Settings "Reduced Motion": when on, every helper jumps straight to its end state (still runs
 -- onDone / hides), so no springs animate.
 local reduced = false
+-- Ambient loops (pulse / shine) refuse to start while Reduced Motion is on, but one ALREADY running
+-- when the player flips the toggle has to stop too — otherwise the setting reads as doing nothing
+-- until you reopen the screen. Each loop registers its own stop fn for exactly that.
+local liveLoops: { [() -> ()]: boolean } = {}
+
+local function registerLoop(stop: () -> ()): () -> ()
+	liveLoops[stop] = true
+	return function()
+		liveLoops[stop] = nil
+		stop()
+	end
+end
+
 function UIAnim.setReduced(on: boolean)
 	reduced = on == true
+	if not reduced then
+		return
+	end
+	for stop in liveLoops do
+		liveLoops[stop] = nil
+		stop()
+	end
+end
+function UIAnim.isReduced(): boolean
+	return reduced
+end
+
+-- For the few UI motions authored as a raw tween rather than a spring (banner slides, the countdown
+-- pop, the loadout rail). Honours Reduced Motion the same way every helper here does: jump to the end
+-- state and still fire `onDone`, so the setting reaches them too instead of stopping at this module.
+-- World/camera/audio tweens are NOT motion sickness surface and deliberately don't route through here.
+function UIAnim.tween(target: Instance, info: TweenInfo, goal: { [string]: any }, onDone: (() -> ())?): Tween?
+	if reduced then
+		for prop, value in goal do
+			(target :: any)[prop] = value
+		end
+		if onDone then
+			onDone()
+		end
+		return nil
+	end
+	local t = TweenService:Create(target, info, goal)
+	if onDone then
+		t.Completed:Once(onDone)
+	end
+	t:Play()
+	return t
 end
 
 local HOVER_SCALE = 1.06
@@ -100,6 +145,17 @@ local function fadeProps(inst: Instance): { string }?
 	return nil
 end
 
+-- The capture is ALSO stamped on the instance, because fadeBase is weak-keyed and a Roblox Instance
+-- key is collectable while the instance is still parented and on screen. Re-capturing then reads the
+-- LIVE property -- and a tree left faded between uses (any panel whose close ends at alpha 1, or a
+-- node parked invisible until it is needed) hands back 1.0 as its "authored" value, at which point
+-- alpha 0 computes to 1 and that node never comes back for the rest of the session. Mobile hits it
+-- far more often than desktop: less memory, more frequent collections. The attribute survives GC and
+-- dies with the instance, so first capture wins permanently and there is nothing to leak.
+local function baseAttr(prop: string): string
+	return "_uiFadeBase" .. prop
+end
+
 local function baseOfProp(inst: Instance, prop: string): number?
 	local m = fadeBase[inst]
 	if not m then
@@ -108,13 +164,17 @@ local function baseOfProp(inst: Instance, prop: string): number?
 	end
 	local v = m[prop]
 	if v == nil then
-		local ok, cur = pcall(function()
-			return (inst :: any)[prop]
-		end)
-		if not ok or type(cur) ~= "number" then
-			return nil
+		v = inst:GetAttribute(baseAttr(prop))
+		if type(v) ~= "number" then
+			local ok, cur = pcall(function()
+				return (inst :: any)[prop]
+			end)
+			if not ok or type(cur) ~= "number" then
+				return nil
+			end
+			v = cur
+			inst:SetAttribute(baseAttr(prop), v)
 		end
-		v = cur
 		m[prop] = v
 	end
 	return v
@@ -254,6 +314,18 @@ local function springScale(uiScale: UIScale, mult: number, preset: { number })
 	Tweener:TweenBounce(uiScale, { Scale = target }, preset[1], preset[2])
 end
 
+-- The authored resting Rotation, captured the same way homeOf captures Position: an entrance that tilts
+-- a node has to spring back to the angle the DESIGNER drew, which is not always 0 (badges and cards are
+-- often set off-square). Declared up here because staggerIn tilts long before homeOf appears below.
+local function spinOf(node: GuiObject): number
+	local r = node:GetAttribute("_uiAnimSpin")
+	if type(r) == "number" then
+		return r :: number
+	end
+	node:SetAttribute("_uiAnimSpin", node.Rotation)
+	return node.Rotation
+end
+
 -- Jump the scale with no spring (the start of a zoom, or a reduced-motion end state).
 local function setScaleNow(uiScale: UIScale, mult: number)
 	uiScale:SetAttribute("_uiAnimMult", mult)
@@ -274,6 +346,13 @@ end
 -- transparency leaves the rest of it solid. Interrupt-safe: a re-fade abandons the one in flight.
 function UIAnim.fadeTree(root: GuiObject, alpha: number, duration: number?, onDone: (() -> ())?)
 	runFade(root, math.clamp(alpha, 0, 1), duration or ENTER_TIME, bumpGen(root), onDone)
+end
+
+-- Put a tree back to its authored transparency once it is HIDDEN. sinkOut does this for you; call it
+-- by hand after any close that ends on fadeTree(root, 1) instead, so the panel is never left parked
+-- invisible between uses. See resetFade.
+function UIAnim.clearFade(root: GuiObject)
+	resetFade(root)
 end
 
 -- The imported designs ship interactive widgets as <Widget>{ Title, Effects/Outer, Main } where
@@ -569,20 +648,57 @@ end
 -- layout owns — the panel's own entrance fades them in; this adds a per-row pop on top. Every node is
 -- shrunk up front (same frame the call runs) so nothing snaps small mid-open before its turn. Honors
 -- reduced motion by dropping straight to rest with no stagger.
-function UIAnim.staggerIn(nodes: { GuiObject }, gap: number?)
+--
+-- An entry is a node, an ARRAY of nodes, or { nodes = {...}, spin = node }. The array forms exist for
+-- authored art built as sibling layers (an ability card is fill + rim + label, all children of the frame
+-- a list layout measures): those must scale together as ONE beat, or the card comes apart mid-entrance.
+-- `spin` is the node to TILT for that entry — the parent frame, since rotating it carries every layer at
+-- once and cannot reflow the row (rotation does not change AbsoluteSize, scale does).
+-- opts.scale: size to come in from (default POP_SCALE). Smaller = more of a deal, less of a nudge.
+-- opts.tilt: degrees to come in off-square, ALTERNATING sign down the list so a row reads as dealt by
+--   hand rather than stamped. Needs `spin` on the entry; ignored otherwise.
+-- opts.preset: the return spring, per springScale.
+type StaggerEntry = { nodes: { GuiObject }, spin: GuiObject? }
+function UIAnim.staggerIn(nodes: { any }, gap: number?, opts: { scale: number?, tilt: number?, preset: { number }? }?)
 	local g = gap or 0.05
-	for i, node in nodes do
-		local scale = ensureScale(node)
-		if reduced then
-			setScaleNow(scale, 1)
+	local o = opts or {}
+	local from = o.scale or POP_SCALE
+	local tilt = o.tilt or 0
+	local preset = o.preset or POP
+
+	local entries: { StaggerEntry } = {}
+	for _, entry in nodes do
+		if typeof(entry) == "Instance" then
+			table.insert(entries, { nodes = { entry :: GuiObject } })
+		elseif entry.nodes then
+			table.insert(entries, entry)
 		else
-			setScaleNow(scale, POP_SCALE)
-			task.delay(g * (i - 1), function()
-				if node.Parent then
-					springScale(scale, 1, POP)
-				end
-			end)
+			table.insert(entries, { nodes = entry })
 		end
+	end
+
+	for i, e in entries do
+		local spin = if tilt ~= 0 then e.spin else nil
+		for _, node in e.nodes do
+			setScaleNow(ensureScale(node), if reduced then 1 else from)
+		end
+		if spin then
+			spr.stop(spin, "Rotation")
+			spin.Rotation = spinOf(spin) + (if reduced then 0 else (if i % 2 == 0 then tilt else -tilt))
+		end
+		if reduced then
+			continue
+		end
+		task.delay(g * (i - 1), function()
+			for _, node in e.nodes do
+				if node.Parent then
+					springScale(ensureScale(node), 1, preset)
+				end
+			end
+			if spin and spin.Parent then
+				spr.target(spin, preset[1], preset[2], { Rotation = spinOf(spin) })
+			end
+		end)
 	end
 end
 
@@ -627,14 +743,14 @@ function UIAnim.pulse(gui: GuiObject, mult: number?, period: number?, floor: num
 		local a = (math.sin((os.clock() - t0) * math.pi * 2 / period_) + 1) / 2
 		scale.Scale = baseOf(scale) * (lo + (peak - lo) * a)
 	end)
-	return function()
+	return registerLoop(function()
 		if conn then
 			conn:Disconnect()
 			conn = nil
 		end
 		spr.stop(scale, "Scale")
 		scale.Scale = baseOf(scale)
-	end
+	end)
 end
 
 -- Ambient shine for gradient art (the rarity cards): slides a gradient's highlight back and forth so
@@ -690,7 +806,7 @@ function UIAnim.shine(
 	else
 		play()
 	end
-	return function()
+	return registerLoop(function()
 		stopped = true
 		for i, t in tweens do
 			t:Cancel()
@@ -699,7 +815,7 @@ function UIAnim.shine(
 				g.Offset = base[i]
 			end
 		end
-	end
+	end)
 end
 
 -- The authored resting Position, captured once (before we ever offset it) so drift animations
@@ -725,41 +841,72 @@ end
 -- left parked at whatever the fade wrote. Pair it with a CanvasGroup fade to still get an opacity reveal.
 -- opts.delay: hold off this long before flying in (stagger a group by passing an increasing delay).
 -- opts.preset: {dampingRatio, frequencyHz} for the travel — lower frequency = a longer, floatier glide.
-function UIAnim.slideIn(node: GuiObject, offset: Vector2, opts: { delay: number?, skipFade: boolean?, preset: { number }? }?)
+-- opts.scale: also come in from this size multiplier, so the node arrives with WEIGHT instead of reading
+--   as a decal being dragged across the screen. Composes with HudScale's fit (see baseOf).
+-- opts.rotate: degrees off its authored angle to start at, springing square as it lands — a horizontal
+--   fly-in reads as swinging into place rather than sliding on rails. Rotation never affects
+--   AbsoluteSize, so unlike scale it cannot reflow a layout the node sits in.
+-- opts.fadeTime: length of the opacity ramp (default ENTER_TIME). Worth stretching on a long travel —
+--   a 0.18s fade under a 1s glide means the node is solid for 80% of a flight you wanted to watch.
+function UIAnim.slideIn(
+	node: GuiObject,
+	offset: Vector2,
+	opts: { delay: number?, skipFade: boolean?, preset: { number }?, scale: number?, rotate: number?, fadeTime: number? }?
+)
 	opts = opts or {}
 	local delay = opts.delay
 	local skipFade = opts.skipFade
 	local preset = opts.preset or POP
+	local tilt = opts.rotate
 	local home = homeOf(node)
+	local rest = spinOf(node)
+	local away = home + UDim2.fromOffset(math.round(offset.X), math.round(offset.Y))
+	local uiScale = if opts.scale then ensureScale(node) else nil
 	local gen = bumpGen(node)
 	if reduced then
 		spr.stop(node, "Position")
+		spr.stop(node, "Rotation")
 		node.Position = home
+		node.Rotation = rest
+		if uiScale then
+			setScaleNow(uiScale, 1)
+		end
 		if not skipFade then
 			runFade(node, 0, 0, gen)
 		end
 		return
 	end
+	-- Where the node sits BEFORE it travels — also where it waits out opts.delay, so a node queued for
+	-- its turn is already off-screen rather than sitting at home and jumping out to fly back in.
+	local function park()
+		spr.stop(node, "Position")
+		node.Position = away
+		if tilt then
+			spr.stop(node, "Rotation")
+			node.Rotation = rest + tilt
+		end
+		if uiScale then
+			setScaleNow(uiScale, opts.scale :: number)
+		end
+	end
 	local function start()
 		if node:GetAttribute("_uiAnimGen") ~= gen or not node.Parent then
 			return -- superseded by a newer swap, or the panel was torn down while we waited
 		end
-		spr.stop(node, "Position")
-		node.Position = home + UDim2.fromOffset(math.round(offset.X), math.round(offset.Y))
-		spr.target(node, preset[1], preset[2], { Position = home })
+		park()
+		spr.target(node, preset[1], preset[2], if tilt then { Position = home, Rotation = rest } else { Position = home })
+		if uiScale then
+			springScale(uiScale, 1, preset)
+		end
 		if not skipFade then
-			runFade(node, 0, ENTER_TIME, gen)
+			runFade(node, 0, opts.fadeTime or ENTER_TIME, gen)
 		end
 	end
 	if delay and delay > 0 then
 		if not skipFade then
 			runFade(node, 1, 0, gen) -- hide NOW, so it doesn't sit lit while waiting its turn
-		else
-			-- No fade to hide behind, so park it off-screen for the wait instead of letting it sit at
-			-- home and then jump out to fly back in.
-			spr.stop(node, "Position")
-			node.Position = home + UDim2.fromOffset(math.round(offset.X), math.round(offset.Y))
 		end
+		park()
 		task.delay(delay, start)
 	else
 		start()
@@ -768,10 +915,13 @@ end
 
 -- Rich modal entrance for a CENTER-anchored frame: fades up while it rises from `drop` px below and
 -- zooms in on a spring overshoot. Reads as "the panel assembles and settles" instead of a flat appear.
-function UIAnim.riseIn(frame: GuiObject, drop: number?)
+-- `preset` ({dampingRatio, frequencyHz}) drives BOTH the travel and the zoom, so they stay one motion —
+-- a lower frequency is a longer, more readable glide (the race HUD's entrance uses one).
+function UIAnim.riseIn(frame: GuiObject, drop: number?, preset: { number }?)
 	local gen = bumpGen(frame)
 	local home = homeOf(frame)
 	local scale = ensureScale(frame)
+	local p = preset or POP
 	if reduced then
 		spr.stop(frame, "Position")
 		setScaleNow(scale, 1)
@@ -784,8 +934,8 @@ function UIAnim.riseIn(frame: GuiObject, drop: number?)
 	setScaleNow(scale, ZOOM_IN)
 	frame.Position = home + UDim2.fromOffset(0, drop or 26)
 	frame.Visible = true
-	springScale(scale, 1, POP)
-	spr.target(frame, POP[1], POP[2], { Position = home })
+	springScale(scale, 1, p)
+	spr.target(frame, p[1], p[2], { Position = home })
 	runFade(frame, 0, ENTER_TIME, gen)
 end
 

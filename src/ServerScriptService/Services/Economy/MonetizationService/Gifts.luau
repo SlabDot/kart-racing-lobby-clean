@@ -13,6 +13,8 @@
 local MarketplaceService = game:GetService("MarketplaceService")
 local Players = game:GetService("Players")
 
+local GiftInbox = require(script.Parent.GiftInbox)
+
 local Gifts = {}
 
 local MAX_SESSION_HISTORY = 100
@@ -401,10 +403,36 @@ function Gifts.ProcessGiftReceipt(receiptInfo: any): (boolean, Player?, boolean?
 	local expected: number? = if record.ItemType == "Gamepass" then record.GiftProductId else record.ItemId
 	if expected == nil or expected ~= receiptInfo.ProductId then return false, nil, false end
 
-	local recipient = Players:GetPlayerByUserId(record.RecipientUserId)
-	if not recipient or not data:GetProfile(recipient) then return false, nil, true end
-
 	record.PurchaseId = receiptInfo.PurchaseId
+
+	-- The recipient walked before the receipt landed. The Robux is ALREADY spent (Roblox charges at
+	-- purchase and re-calls ProcessReceipt until it is granted), so leaving this NotProcessedYet meant
+	-- the gifter had paid for nothing — and, because the pending record is what blocks a second gift,
+	-- stayed locked out of gifting across rejoins. Owe it to the user id instead: once the inbox write
+	-- lands the gift is durable, so the receipt can settle and the gifter is free.
+	local recipient = Players:GetPlayerByUserId(record.RecipientUserId)
+	if not recipient or not data:GetProfile(recipient) then
+		local deposited = GiftInbox.deposit(record.RecipientUserId, {
+			PurchaseId = receiptInfo.PurchaseId,
+			ProductId = receiptInfo.ProductId,
+			CurrencySpent = receiptInfo.CurrencySpent or 0,
+			ItemType = record.ItemType,
+			ItemName = record.ItemName,
+			GifterUserId = record.GifterUserId,
+			GifterName = record.GifterName,
+			Timestamp = os.time(),
+		})
+		if not deposited then
+			return false, nil, true -- nothing owes it yet; retry is the correct answer here and only here
+		end
+		clearPendingGift(purchaser, giftId, true)
+		recordGift(record)
+		if callbacks.OnGiftSent then
+			callbacks.OnGiftSent(purchaser, record)
+		end
+		return true, nil, false
+	end
+
 	purchaser:SetAttribute("_GiftInFlight", nil)
 	purchaser:SetAttribute("_GiftRecipientUserId", nil)
 	pending[giftId] = nil
@@ -432,6 +460,81 @@ function Gifts.ProcessGiftReceipt(receiptInfo: any): (boolean, Player?, boolean?
 		callbacks.OnGiftSent(purchaser, record)
 	end
 	return false, recipient, false
+end
+
+-- The other half of the inbox: hand over anything owed to this player, on join, in any server.
+-- YIELDS (DataStore + profile writes) -- call it spawned.
+--
+-- Delivery is at-least-once by design: the lease expires rather than the entry being cleared on read,
+-- so a server dying mid-drain retries instead of eating the gift. What makes that safe is claiming
+-- the PurchaseId against this profile first -- exactly what ProcessReceipt does -- so a replayed
+-- delivery grants nothing the second time.
+function Gifts.DeliverPending(player: Player)
+	local userId = player.UserId
+	if not GiftInbox.hasAny(userId) then
+		return
+	end
+	local leased = GiftInbox.lease(userId, os.time())
+	if #leased == 0 then
+		return
+	end
+
+	local delivered: { number } = {}
+	local retry: { number } = {}
+	for _, entry in leased do
+		if not data:GetProfile(player) then
+			table.insert(retry, entry.PurchaseId) -- they left mid-drain; the rest keeps until next time
+			continue
+		end
+		local claimed, alreadyGranted = products.ClaimPurchase(player, entry.PurchaseId)
+		if alreadyGranted then
+			table.insert(delivered, entry.PurchaseId) -- a previous drain landed it; just tidy the inbox
+			continue
+		end
+		if not claimed then
+			table.insert(retry, entry.PurchaseId)
+			continue
+		end
+
+		local ok: boolean
+		if entry.ItemType == "Gamepass" then
+			gamepasses.SetOwnedInProfile(player, entry.ItemName, true)
+			ok = gamepasses.AwardIfNotAwarded(player, entry.ItemName)
+		else
+			ok = products.DeliverTo(player, entry.ProductId, {
+				PurchaseId = entry.PurchaseId,
+				PlayerId = userId,
+				ProductId = entry.ProductId,
+				CurrencySpent = entry.CurrencySpent,
+			})
+		end
+
+		if not ok then
+			products.ReleasePurchase(player, entry.PurchaseId)
+			table.insert(retry, entry.PurchaseId)
+			continue
+		end
+
+		table.insert(delivered, entry.PurchaseId)
+		local record: GiftRecord = {
+			GifterUserId = entry.GifterUserId,
+			GifterName = entry.GifterName,
+			RecipientUserId = userId,
+			RecipientName = player.Name,
+			ItemType = entry.ItemType,
+			ItemId = entry.ProductId,
+			ItemName = entry.ItemName,
+			Timestamp = entry.Timestamp,
+			PurchaseId = entry.PurchaseId,
+		}
+		recordGift(record)
+		if callbacks.OnGiftReceived then
+			callbacks.OnGiftReceived(player, record)
+		end
+	end
+
+	GiftInbox.settle(userId, delivered)
+	GiftInbox.release(userId, retry)
 end
 
 function Gifts.GetSessionHistory(): { GiftRecord }

@@ -36,10 +36,11 @@ local TRANSITION_IN = CONFIG.TransitionIn
 local TRANSITION_OUT = CONFIG.TransitionOut
 
 -- Runs on every NON-giant client; flings its own kart when the giant overlaps it
--- (victim-authoritative, can't be a Runtime primitive).
+-- (victim-authoritative, can't be a Runtime primitive). The giant drives through teammates.
 local function startPushWatcher(giantOwnerId: number)
 	local lp = Players.LocalPlayer
 	if not lp or lp.UserId == giantOwnerId then return end
+	if Karts.isFriendly(giantOwnerId, Karts.findByOwner(lp.UserId)) then return end
 
 	local scope = Scope.new()
 	local t = 0

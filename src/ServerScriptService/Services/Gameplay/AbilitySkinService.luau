@@ -16,6 +16,7 @@ local ServerScriptService = game:GetService("ServerScriptService")
 local Shared = ReplicatedStorage.Scripts
 local Config = ReplicatedStorage.Config
 local Network = require(Shared.Network)
+local RateLimit = require(Shared.RateLimit)
 local AbilityConfigs = require(Shared.Abilities)
 local AbilitySkinConfig = require(Config.AbilitySkinConfig)
 local AnalyticsConfig = require(Config.AnalyticsConfig)
@@ -148,8 +149,11 @@ function AbilitySkinService:Start()
 		grantAllForTesting(player)
 	end
 
+	-- Per second. Equipping writes to the profile, so this is the only economy remote that was
+	-- unthrottled; 8 matches the ability loadout's own equip limit.
+	local equipLimit = RateLimit.New(8)
 	Network.OnServerEvent("AbilitySkinEquipRequest"):Connect(function(player, abilityId, skinId)
-		if type(abilityId) == "string" and type(skinId) == "string" then
+		if type(abilityId) == "string" and type(skinId) == "string" and equipLimit:CheckRate(player) then
 			AbilitySkinService.equipAbilitySkin(player, abilityId, skinId)
 		end
 	end)

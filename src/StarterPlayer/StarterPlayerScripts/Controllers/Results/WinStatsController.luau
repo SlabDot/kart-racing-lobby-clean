@@ -148,16 +148,26 @@ end
 -- The screen used to appear whole, in one frame, in silence. It is the payoff for a whole race, so
 -- it is dealt out instead: panels arrive worst-place first so the run builds to the winner, each
 -- panel's stat rows fade in behind it, and the VOLTS reward counts up rather than being printed.
+--
+-- NOTHING here scales a card or a row. Every label on this screen is TextScaled under an authored
+-- UITextSizeConstraint, so a UIScale anywhere above it resizes the TEXT -- and a scale left parked by
+-- an interrupted spring leaves it permanently oversized. Motion is position + transparency only;
+-- accents are strokes and sound.
+local PANEL_LEAD = 0.08 -- before the first card, so its cue clears the screen's own open whoosh
 local PANEL_GAP = 0.16 -- between panels
 local ROW_GAP = 0.07 -- between a panel's stat rows
 local VOLTS_COUNT_TIME = 0.7
+local VOLTS_TICK_GAP = 0.09 -- between count-up ticks; below UiSound's own throttle it just drops them
+local EXIT_FADE = 0.18
 local RISE_DEFAULT = 46
 local revealToken = 0
 local rise = RISE_DEFAULT -- px a card flies up from; authored as Panels.RiseOffset
 
 -- Stat rows sit under a UIListLayout, so they FADE in -- scaling or moving one would reflow the row
 -- above it. The panels themselves are absolutely placed in Panels, so those are free to travel.
-local function revealPanel(panel: Frame, delay: number, token: number)
+-- `pitch` rises with the card's place, so the three arrivals read as a run up to the winner rather
+-- than the same blip three times.
+local function revealPanel(panel: Frame, delay: number, token: number, pitch: number)
 	UIAnim.fadeTree(panel, 1, 0)
 	task.delay(delay, function()
 		if token ~= revealToken or not panel.Parent then
@@ -165,7 +175,7 @@ local function revealPanel(panel: Frame, delay: number, token: number)
 		end
 		UIAnim.fadeTree(panel, 0, 0.16)
 		UIAnim.slideIn(panel, Vector2.new(0, rise), { skipFade = true })
-		UiSound.play(UiSound.TICK, 0.3, 1.15)
+		UiSound.play(UiSound.TICK, 0.3, pitch)
 		local i = 0
 		for _, row in rowsOf(panel) do
 			i += 1
@@ -180,18 +190,21 @@ local function revealPanel(panel: Frame, delay: number, token: number)
 	end)
 end
 
--- Count the reward up. It is the one number on this screen the player actually earned, and printing
--- it instantly wastes it. Written straight (not sprung): the label is text, not a numeric property.
-local function countVolts(panel: Frame, total: number, delay: number, token: number)
-	if total <= 0 then
-		return
-	end
-	local row: Frame? = nil
+local function voltsRow(panel: Frame): Frame?
 	for _, r in rowsOf(panel) do
 		if statKey(r) == "VOLTS" then
-			row = r
+			return r
 		end
 	end
+	return nil
+end
+
+-- Count the reward up. It is the one number on this screen the player actually earned, and printing
+-- it instantly wastes it. Written straight (not sprung): the label is text, not a numeric property.
+-- It TICKS as it climbs and lands on a coin -- silent digits scrolling read as a loading spinner.
+-- The landing accent is a stroke flash, never a scale punch: the row is TextScaled (see REVEAL).
+local function countVolts(panel: Frame, total: number, delay: number, token: number)
+	local row = if total > 0 then voltsRow(panel) else nil
 	if not row then
 		return
 	end
@@ -201,18 +214,24 @@ local function countVolts(panel: Frame, total: number, delay: number, token: num
 			return
 		end
 		local t0 = os.clock()
+		local nextTick = 0
 		while os.clock() - t0 < VOLTS_COUNT_TIME do
 			if token ~= revealToken then
 				return
 			end
-			local a = (os.clock() - t0) / VOLTS_COUNT_TIME
+			local elapsed = os.clock() - t0
+			local a = elapsed / VOLTS_COUNT_TIME
 			local shown = math.floor(total * a * a * (3 - 2 * a)) -- smoothstep, so it eases to the total
 			setPair(holder, `+{shown}`)
+			if elapsed >= nextTick then
+				nextTick = elapsed + VOLTS_TICK_GAP
+				UiSound.play(UiSound.TICK, 0.16, 1.5 + a * 0.5)
+			end
 			task.wait()
 		end
 		setPair(holder, `+{total}`)
 		if row.Parent then
-			UIAnim.punch(row, 1.18)
+			UIAnim.flash(row)
 			UiSound.play(UiSound.REWARD, 0.5)
 		end
 	end)
@@ -228,9 +247,14 @@ local function showPanels(ranked: { any })
 		panel.Visible = entry ~= nil
 		if entry then
 			fillPanel(panel, entry)
-			local at = PANEL_GAP * (n - rank)
-			revealPanel(panel, at, token)
-			countVolts(panel, tonumber(entry.coins) or 0, at + 0.24, token)
+			local coins = tonumber(entry.coins) or 0
+			local vrow = if coins > 0 then voltsRow(panel) else nil
+			if vrow then
+				setPair(valueOf(vrow), "+0") -- fillPanel wrote the total; the count-up starts from zero
+			end
+			local at = PANEL_LEAD + PANEL_GAP * (n - rank)
+			revealPanel(panel, at, token, 1 + (n - rank) * 0.09)
+			countVolts(panel, coins, at + 0.24, token)
 		end
 	end
 end
@@ -277,11 +301,26 @@ local function suppressOldPanel()
 	end
 end
 
+-- Fade the CARDS rather than the Panels frame above them: the reveal fades those same subtrees, and
+-- two fades rooted at different ancestors would both be writing one label's transparency -- whichever
+-- lost would leave it parked. Same root = the fade's own generation guard settles it.
 local function hide()
 	revealToken += 1 -- retire any in-flight reveal so it can't animate a screen that is gone
-	if screen then
-		screen.Visible = false
+	local s = screen
+	if not (s and s.Visible) then
+		return
 	end
+	local token = revealToken
+	for _, panel in slots do
+		if panel.Visible then
+			UIAnim.fadeTree(panel, 1, EXIT_FADE)
+		end
+	end
+	task.delay(EXIT_FADE, function()
+		if token == revealToken then
+			s.Visible = false
+		end
+	end)
 end
 
 -- The stat cards, drawn along the bottom over the frozen showcase karts (the server sends Scoreboard
@@ -314,6 +353,13 @@ local function onScoreboard(results: any)
 	end
 	screen.Visible = true
 	UiSound.play(UiSound.OPEN, 0.45)
+end
+
+-- Dismissal from outside the phase loop: the Rematch / Leave click fires before the phase packet, and
+-- RematchBarController closes the whole screen off that click. Exported so the cards still FADE on
+-- that path instead of being blinked out by a hard Visible = false.
+function WinStatsController.dismiss()
+	hide()
 end
 
 local function onRoundPhase(payload: any)

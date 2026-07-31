@@ -1,7 +1,7 @@
 --@title: LeaderboardService
 --[[@description:
 	Drives the world leaderboard board (Workspace."Spawn Area".Leaderboards). One board cycles
-	through stat tabs (Win Streaks / Most Laps / Most Wins / Highest Level), each backed by an
+	through stat tabs (Win Streaks / Time Played / Most Wins / Highest Level), each backed by an
 	OrderedDataStore; present players' stats are pushed on join/leave/periodically, the global top N
 	is fetched on a cadence and cached, and the display auto-rotates through the tabs (with a
 	"Loading…" state until the first fetch lands). The Duels board renders the live 1v1 queue. All
@@ -19,6 +19,9 @@ local UserService = game:GetService("UserService")
 
 local Config = require(ReplicatedStorage.Config.LeaderboardConfig)
 local MatchScene = require(ReplicatedStorage.Scripts.MatchScene)
+local Network = require(ReplicatedStorage.Scripts.Network)
+local RateLimit = require(ReplicatedStorage.Scripts.RateLimit)
+local DisplayName = require(ReplicatedStorage.Scripts.DisplayName)
 local Import = require(script:FindFirstAncestor("Services").Import)
 local DataService = Import("DataService")
 
@@ -49,16 +52,59 @@ local statRefs: StatRefs? = nil
 local duelsHolder: Frame? = nil
 local matchesSurfaces: { MatchesRefs } = {}
 local currentTab = 1
+-- os.clock() the shown tab may rotate away at. A tap pushes it out to PIN_SECONDS so whoever pressed
+-- gets to read the board instead of watching it slide on 6 seconds later.
+local nextRotateAt = 0
+local PIN_SECONDS = 14
 
 local function accentOf(board): Color3
 	local a = board.accent
 	return if a then Color3.fromRGB(a[1], a[2], a[3]) else Color3.fromRGB(120, 90, 255)
 end
 
+-- An Icon element is authored as either art or an emoji, per tab, and the two are mid-migration —
+-- so paint by what the element IS rather than by what the board has. Transparency likewise: an
+-- ImageLabel ignores TextTransparency, which is what dimmed the inactive tabs.
+local function paintIcon(icon: Instance?, board, transparency: number?)
+	if icon and icon:IsA("ImageLabel") then
+		if board.iconImage then
+			icon.Image = board.iconImage
+		end
+		icon.ImageTransparency = transparency or 0
+	elseif icon and icon:IsA("TextLabel") then
+		icon.Text = board.icon
+		icon.TextTransparency = transparency or 0
+	end
+end
+
 local function comma(n: number): string
 	local s = tostring(math.floor(n + 0.5))
 	local out = s:reverse():gsub("(%d%d%d)", "%1,"):reverse()
 	return (out:gsub("^,", ""))
+end
+
+-- Coarse on purpose: two units, largest first. A board is read from across the lobby, where "3h 24m"
+-- lands and "3h 24m 07s" is a smear.
+local function durationText(seconds: number): string
+	local s = math.max(0, math.floor(seconds))
+	local days, hours, mins = s // 86400, (s % 86400) // 3600, (s % 3600) // 60
+	if days > 0 then
+		return string.format("%dd %dh", days, hours)
+	elseif hours > 0 then
+		return string.format("%dh %dm", hours, mins)
+	elseif mins > 0 then
+		return string.format("%dm", mins)
+	end
+	return string.format("%ds", s)
+end
+
+-- `withUnit` is the slot badge, which appends the board's unit; the pill shows the bare number.
+local function valueText(board, value: number, withUnit: boolean?): string
+	if board.format == "duration" then
+		return durationText(value)
+	end
+	local unit = if withUnit then board.unit else nil
+	return comma(value) .. (if unit and unit ~= "" then " " .. unit else "")
 end
 
 local function infoFor(userId: number): { display: string, user: string }
@@ -246,12 +292,49 @@ local function findStatSurface(): StatRefs?
 	}
 end
 
-local function buildRow(refs: StatRefs, rank: number, userId: number, value: number, board, isTop: boolean)
-	local info = infoFor(userId)
+-- Identity for the client's row hit-target (LeaderboardTabsController opens the profile card). Set
+-- before the row is parented so it replicates WITH the row — a ChildAdded listener that has to poll
+-- for a late attribute is a race the client loses on the first paint.
+local function stampIdentity(row: Instance, userId: number, info: { display: string, user: string })
+	row:SetAttribute("UserId", userId)
+	row:SetAttribute("DisplayName", info.display)
+	row:SetAttribute("Username", info.user)
+end
+
+-- Repaint the row already holding this rank rather than rebuilding it. The list used to be destroyed
+-- and re-cloned wholesale on every tab switch and every fetch, which flashed the board, snapped the
+-- scroll back to the top, and — because the client hangs a hit target on each row as it arrives —
+-- pulled the press target out from under the cursor. Every painter below is idempotent, so a reused
+-- row ends up identical to a fresh one. Returns whether it still needs parenting: a new row is
+-- parented LAST, so its identity attributes replicate with it.
+local function rowFor(refs: StatRefs, rank: number): (Frame, boolean)
+	local existing = (refs.rows :: Instance):FindFirstChild("Row" .. rank)
+	if existing and existing:IsA("Frame") and existing ~= refs.rowTemplate then
+		return existing, false
+	end
 	local row = refs.rowTemplate:Clone()
 	row.Name = "Row" .. rank
+	return row, true
+end
+
+-- Drop rows past the end of a list that just got shorter.
+local function pruneRows(refs: StatRefs, keep: number)
+	for _, c in (refs.rows :: Instance):GetChildren() do
+		if c:IsA("Frame") and c ~= refs.rowTemplate then
+			local rank = tonumber(c.Name:match("^Row(%d+)$") or "")
+			if not rank or rank > keep then
+				c:Destroy()
+			end
+		end
+	end
+end
+
+local function buildRow(refs: StatRefs, rank: number, userId: number, value: number, board, isTop: boolean)
+	local info = infoFor(userId)
+	local row, isNew = rowFor(refs, rank)
 	row.LayoutOrder = rank
 	row.Visible = true
+	stampIdentity(row, userId, info)
 	row.Size = UDim2.fromScale(1, if isTop then 0.2 else 0.145)
 	row.BackgroundColor3 = if isTop then TOP_ROW else ROW
 	local stroke = row:FindFirstChild("Stroke")
@@ -279,16 +362,15 @@ local function buildRow(refs: StatRefs, rank: number, userId: number, value: num
 	local pill = row:FindFirstChild("Pill")
 	if pill then
 		(pill :: Frame).BackgroundColor3 = accentOf(board)
-		local icon = pill:FindFirstChild("Icon") :: TextLabel?
-		if icon then
-			icon.Text = board.icon
-		end
+		paintIcon(pill:FindFirstChild("Icon"), board)
 		local val = pill:FindFirstChild("Value") :: TextLabel?
 		if val then
-			val.Text = comma(value)
+			val.Text = valueText(board, value)
 		end
 	end
-	row.Parent = refs.rows
+	if isNew then
+		row.Parent = refs.rows
+	end
 end
 
 local RANK_TIERS = { "1st", "2nd", "3rd", "4th" }
@@ -315,16 +397,18 @@ end
 -- The badge label keeps the art's name ("Wins") on every tab; `unit` is what it actually reads.
 local function buildSlotRow(refs: StatRefs, rank: number, userId: number, value: number, board)
 	local info = infoFor(userId)
-	local row = refs.rowTemplate:Clone()
-	row.Name = "Row" .. rank
+	local row, isNew = rowFor(refs, rank)
 	row.LayoutOrder = rank
 	row.Visible = true
+	stampIdentity(row, userId, info)
 	applyRankTier(row, rank)
 	setStacked(row, "Place", ordinal(rank))
-	setStacked(row, "Displayname", info.display)
-	setStacked(row, "Username", "@" .. info.user)
-	setStacked(row, "Wins", comma(value) .. " " .. (board.unit or ""))
-	row.Parent = refs.rows :: any
+	setStacked(row, "Displayname", DisplayName.clip(info.display))
+	setStacked(row, "Username", DisplayName.clipUser(info.user))
+	setStacked(row, "Wins", valueText(board, value, true))
+	if isNew then
+		row.Parent = refs.rows :: any
+	end
 end
 
 local function renderStatBoard(boardIndex: number, rows: { { userId: number, value: number } }?, loading: boolean)
@@ -340,18 +424,18 @@ local function renderStatBoard(boardIndex: number, rows: { { userId: number, val
 	if refs.live then
 		refs.live.Visible = not loading
 	end
-	-- Slots art keeps its template inside the list it paints into, so never destroy it.
-	for _, c in refs.rows:GetChildren() do
-		if c:IsA("Frame") and c ~= refs.rowTemplate then
-			c:Destroy()
-		end
-	end
 	if refs.loading then
 		refs.loading.Visible = loading
 	end
 	if refs.empty then
 		refs.empty.Visible = (not loading) and (not rows or #rows == 0)
 	end
+	-- Paint with the list hidden and reveal it once every row is final. One property instead of the
+	-- ~50 the rows themselves change, so if replication splits the batch across frames the worst a
+	-- client sees is a blank list for a frame — never half of the previous tab's names and gradients
+	-- sitting next to half of the new one's.
+	local holder = refs.rows :: any
+	holder.Visible = false
 	if not loading and rows then
 		for rank, entry in rows do
 			if refs.layout == "Slots" then
@@ -361,18 +445,33 @@ local function renderStatBoard(boardIndex: number, rows: { { userId: number, val
 			end
 		end
 	end
+	-- Slots art keeps its template inside the list it paints into, so pruning never touches it.
+	pruneRows(refs, if loading or not rows then 0 else #rows)
+	holder.Visible = (not loading) and rows ~= nil and #rows > 0
 
 	for i, tab in refs.tabs do
 		if tab then
 			local active = i == boardIndex
 			tab.BackgroundColor3 = if active then accentOf(Config.Boards[i]) else PANEL
 			tab.BackgroundTransparency = if active then 0 else 0.2
-			local icon = tab:FindFirstChild("Icon") :: TextLabel?
-			if icon then
-				icon.TextTransparency = if active then 0 else 0.25
-			end
+			paintIcon(tab:FindFirstChild("Icon"), Config.Boards[i], if active then 0 else 0.25)
 		end
 	end
+end
+
+-- Repaint what is already shown (fresh rows landed). Kept apart from showTab so a fetch can refresh
+-- the board without also resetting the dwell — a tab that repainted its way to a longer life would
+-- make the rotation drift with the fetch cadence.
+local function repaintCurrent()
+	local board = Config.Boards[currentTab]
+	local rows = cachedRows[board.stat]
+	renderStatBoard(currentTab, rows, rows == nil)
+end
+
+local function showTab(index: number, pinned: boolean?)
+	currentTab = index
+	nextRotateAt = os.clock() + (if pinned then PIN_SECONDS else Config.DisplaySeconds)
+	repaintCurrent()
 end
 
 -- DUELS (unchanged live board) ----------------------------------------------
@@ -758,6 +857,11 @@ local function fetchAll()
 		end
 		cacheNames(ids)
 	end
+	-- The shown tab is holding whatever the last fetch gave it (or "Loading…" on the first pass), and
+	-- with the rotation now deadline-driven nothing else repaints it until it changes.
+	if statRefs then
+		repaintCurrent()
+	end
 end
 
 local function duelsSnapshot(): { [string]: any }
@@ -819,15 +923,37 @@ function LeaderboardService:Start()
 		end
 	end)
 
-	-- Auto-rotate the displayed tab from cache.
+	-- Auto-rotate the displayed tab from cache, unless a tap has pinned one.
 	task.spawn(function()
+		showTab(currentTab)
 		while true do
-			local board = Config.Boards[currentTab]
-			local rows = cachedRows[board.stat]
-			renderStatBoard(currentTab, rows, rows == nil)
-			task.wait(Config.DisplaySeconds)
-			currentTab = (currentTab % #Config.Boards) + 1
+			task.wait(0.25)
+			if os.clock() >= nextRotateAt then
+				showTab((currentTab % #Config.Boards) + 1)
+			end
 		end
+	end)
+
+	-- Tapping a tab on the board jumps straight to that stat (LeaderboardTabsController raycasts the
+	-- press). The board is ONE shared world object, so this switches it for everyone in the server —
+	-- hence the pin (nobody can strobe it) and the rate limit (nobody can spam it).
+	local tapLimit = RateLimit.New(2)
+	Network.getRemoteEvent("LeaderboardTabRequest").OnServerEvent:Connect(function(player, index)
+		if not tapLimit:CheckRate(player) then
+			return
+		end
+		if typeof(index) ~= "number" or index ~= index then
+			return
+		end
+		index = math.floor(index)
+		if index < 1 or index > #Config.Boards then
+			return
+		end
+		if index == currentTab then
+			nextRotateAt = os.clock() + PIN_SECONDS -- re-tapping the shown tab just holds it longer
+			return
+		end
+		showTab(index, true)
 	end)
 
 	-- Duels board: cheap local read, refresh fast so it feels live.

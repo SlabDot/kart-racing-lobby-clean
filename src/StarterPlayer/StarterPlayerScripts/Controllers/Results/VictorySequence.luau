@@ -103,8 +103,8 @@ local function playOwnCelebration(cfg: any): (() -> ())?
 end
 
 local function onWinnerShowcase(payload: any)
-	if type(payload) ~= "table" then
-		return
+	if type(payload) ~= "table" or payload.uiOnly then
+		return -- uiOnly is the /testwin screen test: no karts to celebrate on, no seat to pose in
 	end
 	generation += 1
 	local myGen = generation

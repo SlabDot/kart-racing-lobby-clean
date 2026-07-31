@@ -23,6 +23,7 @@ local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 
 local Network = require(ReplicatedStorage.Scripts.Network)
+local RateLimit = require(ReplicatedStorage.Scripts.RateLimit)
 
 local MAX_PARTY = 5
 local INVITE_TTL = 60 -- seconds an invite stays acceptable
@@ -229,8 +230,21 @@ function PartyService:Init()
 end
 
 function PartyService:Start()
-	Network.OnServerEvent("PartyInviteRequest"):Connect(onInviteRequest)
-	Network.OnServerEvent("PartyInviteResponse"):Connect(onInviteResponse)
+	-- Per second. An invite puts a popup on SOMEONE ELSE's screen, which makes an unthrottled invite
+	-- remote a harassment tool rather than merely wasted work — the one remote here where the cost of
+	-- spamming it lands on a player who didn't ask for it.
+	local inviteLimit = RateLimit.New(2)
+	local responseLimit = RateLimit.New(4)
+	Network.OnServerEvent("PartyInviteRequest"):Connect(function(player, payload)
+		if inviteLimit:CheckRate(player) then
+			onInviteRequest(player, payload)
+		end
+	end)
+	Network.OnServerEvent("PartyInviteResponse"):Connect(function(player, payload)
+		if responseLimit:CheckRate(player) then
+			onInviteResponse(player, payload)
+		end
+	end)
 	Network.OnServerEvent("PartyLeaveRequest"):Connect(function(player)
 		leave(player.UserId)
 	end)

@@ -125,9 +125,9 @@ local function fireRocket(center: Vector3, i: number, skipUid: number)
 			for _, p in Players:GetPlayers() do
 				if p.UserId == skipUid then continue end
 				local kart = Karts.findByOwner(p.UserId)
-				local body = Karts.getBody(kart)
-				if kart and body then
-					local flat = Vector3.new(body.Position.X - impact.X, 0, body.Position.Z - impact.Z)
+				local pos = Karts.getPos(kart)
+				if kart and pos then
+					local flat = Vector3.new(pos.X - impact.X, 0, pos.Z - impact.Z)
 					local d = flat.Magnitude
 					if d <= radius then
 						kart:SetAttribute("ShieldActive", nil)

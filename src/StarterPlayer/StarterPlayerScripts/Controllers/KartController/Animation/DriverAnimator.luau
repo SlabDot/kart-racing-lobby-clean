@@ -27,6 +27,7 @@ local Utilities = Shared:WaitForChild("Utilities")
 local Kart = Shared:WaitForChild("Kart")
 local Types = require(Kart:WaitForChild("Types"))
 local ModuleUtils = require(Utilities:WaitForChild("ModuleUtils"))
+local Log = require(Shared:WaitForChild("Log"))
 local DriverActionRegistry = require(Shared:WaitForChild("DriverActionRegistry"))
 local DriverActionTrack = require(Shared:WaitForChild("DriverActionTrack"))
 local DriverActionConfig = require(ReplicatedStorage:WaitForChild("Config"):WaitForChild("DriverActionConfig"))
@@ -148,7 +149,7 @@ local function verifyClip(t: AnimationTrack, id: string, label: string)
 			if t.Length > 0 then
 				if not clipReported[id] then
 					clipReported[id] = true
-					print(`[DriverAnims] OK {label} {id} ({string.format("%.2f", t.Length)}s)`)
+					Log.print(`[DriverAnims] OK {label} {id} ({string.format("%.2f", t.Length)}s)`)
 				end
 				return
 			end
@@ -183,11 +184,11 @@ local function motionCheck(model: Model?, t: AnimationTrack, label: string)
 				posed += 1
 			end
 		end
-		print(string.format(
+		Log.printf(
 			"[DriverAnims] motion %s | playing=%s advancing=%s (%.2f->%.2f len=%.2f) weight=%.2f speed=%.2f | tracks=%d posedJoints=%d | rig=%s",
 			label, tostring(t.IsPlaying), tostring(t.TimePosition > before), before, t.TimePosition, t.Length,
 			t.WeightCurrent, t.Speed,
-			animator and #animator:GetPlayingAnimationTracks() or -1, posed, model:GetFullName()))
+			animator and #animator:GetPlayingAnimationTracks() or -1, posed, model:GetFullName())
 	end)
 end
 

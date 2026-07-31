@@ -18,6 +18,7 @@ local GarageCamera = require(script.Parent:WaitForChild("GarageCamera"))
 local GarageDriver = require(script.Parent:WaitForChild("GarageDriver"))
 local Cfg = require(script.Parent:WaitForChild("KartShowcaseConfig"))
 local Data = require(script.Parent:WaitForChild("GarageData"))
+local Log = require(ReplicatedStorage.Scripts.Log)
 
 type Pad = {
 	model: Model,
@@ -459,7 +460,7 @@ function GarageShowroom.awaitResolved(timeout: number): boolean
 	end
 	local ms = math.floor((os.clock() - t0) * 1000)
 	if ms > 100 then -- instant when the podiums are Persistent; anything else means they streamed late
-		print(`[KartShowcase] ring resolved in {ms}ms ({denseCount} podiums)`)
+		Log.print(`[KartShowcase] ring resolved in {ms}ms ({denseCount} podiums)`)
 	end
 	return true
 end
@@ -520,21 +521,16 @@ end
 -- to the fill it reads as a halo against the room instead of disappearing into it.
 local LOCKED_FILL = Color3.fromRGB(0, 0, 0)
 
--- Whether what the podium is about to SHOW is unowned — not just the kart, but the skin painted onto
--- it. Previewing a locked paint or model skin used to render in full colour, which handed over the
--- entire product before it was bought; the silhouette is the tease. "Default" is the kart's own look,
--- so it is always yours.
-function GarageShowroom.lockedFor(kartId: string, skinId: string?, modelSkinId: string?): boolean
+-- Whether what the podium is about to SHOW is unowned: the kart itself, or the MODEL skin swapped onto
+-- it — those are whole bodies, and rendering one before it's bought hands the product over, so the
+-- silhouette is the tease. WRAPS are deliberately excluded: a paint is a colour, it reads as nothing at
+-- all in silhouette, so an unowned one previews in full colour on the kart you own. "Default" is the
+-- kart's own look, so it is always yours.
+function GarageShowroom.lockedFor(kartId: string, modelSkinId: string?): boolean
 	if Data.ownedKartSet()[kartId] ~= true then
 		return true
 	end
-	if modelSkinId and modelSkinId ~= "Default" and not Data.ownsModelSkin(modelSkinId) then
-		return true
-	end
-	if skinId and skinId ~= "Default" and not Data.ownsSkin(skinId) then
-		return true
-	end
-	return false
+	return modelSkinId ~= nil and modelSkinId ~= "Default" and not Data.ownsModelSkin(modelSkinId)
 end
 local function applyShadow(model: Model)
 	for _, d in model:GetDescendants() do
@@ -562,7 +558,7 @@ local function placeKart(kartId: string, pad: Pad, skinId: string?, modelSkinId:
 	if not tmpl then
 		return nil, 0
 	end
-	local owned = not GarageShowroom.lockedFor(kartId, skinId, modelSkinId)
+	local owned = not GarageShowroom.lockedFor(kartId, modelSkinId)
 	local model = tmpl:Clone()
 	-- Templates ship without it; ability previews read the kart's identity off this (e.g. Rocket's
 	-- gunner picks its per-kart animation set via KartId). Model skins keep the KART's id, not the
@@ -813,7 +809,8 @@ end
 -- Only mismatched pads are rebuilt, so buying one kart doesn't re-clone the other ten.
 -- `focusIndex` + its displayed skins are passed in because the FOCUSED pad may be previewing a
 -- selection that differs from what is equipped (that is how a locked skin is reached to buy it).
--- Re-deriving it from equipped data here would silently throw that preview away.
+-- Re-deriving it from equipped data here would silently throw that preview away. `focusSkin` no longer
+-- feeds the lock decision (wraps don't lock a kart) — it is the paint a rebuilt kart is re-dressed in.
 function GarageShowroom.refreshLocked(focusIndex: number?, focusSkin: string?, focusModelSkin: string?): boolean
 	local rebuilt = false
 	for i, pad in pads do
@@ -822,9 +819,9 @@ function GarageShowroom.refreshLocked(focusIndex: number?, focusSkin: string?, f
 			local placedLocked = pad.kart:GetAttribute("GarageLocked") == true
 			local skin = if i == focusIndex then focusSkin else Data.equippedSkinOf(desc.Id)
 			local modelSkin = if i == focusIndex then focusModelSkin else Data.equippedModelSkinOf(desc.Id)
-			-- Compared against the same rule placeKart used, skins included: a pad is only rebuilt when
-			-- what it is WEARING changed lock state, not merely when the kart's ownership did.
-			local wantLocked = GarageShowroom.lockedFor(desc.Id, skin, modelSkin)
+			-- Compared against the same rule placeKart used: a pad is only rebuilt when what it is
+			-- WEARING changed lock state, not merely when the kart's ownership did.
+			local wantLocked = GarageShowroom.lockedFor(desc.Id, modelSkin)
 			if placedLocked ~= wantLocked then
 				if not rebuilt then
 					GarageShowroom.detachDriver() -- re-seats itself on the next step, onto whatever survives
@@ -899,7 +896,7 @@ function GarageShowroom.applyFocusVisibility()
 			end
 		end
 	end
-	GarageDriver.setLockedEnabled(highlightsOn) -- the body blacks out with its kart, never apart from it
+	GarageDriver.setLockedEnabled(highlightsOn) -- outline only; the driver's baked tint follows the kart's
 end
 
 -- Toggle every locked-kart silhouette. Off while an ability preview plays (the outline is occluded, so

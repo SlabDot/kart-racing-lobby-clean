@@ -10,6 +10,7 @@ local Players = game:GetService("Players")
 local Workspace = game:GetService("Workspace")
 
 local Zones = require(game:GetService("ReplicatedStorage").Scripts.Zones)
+local Log = require(game:GetService("ReplicatedStorage").Scripts.Log)
 
 local GarageStreaming = {}
 
@@ -66,7 +67,7 @@ local function acquire(player: Player)
 		end)
 		local ms = (os.clock() - t0) * 1000
 		if ok then
-			print(`[GarageStreaming] prefetch for {player.Name} took {math.floor(ms)}ms`)
+			Log.print(`[GarageStreaming] prefetch for {player.Name} took {math.floor(ms)}ms`)
 		else
 			warn(`[GarageStreaming] prefetch for {player.Name} failed after {math.floor(ms)}ms: {err}`)
 		end
@@ -103,7 +104,7 @@ local function auditPodiums()
 			end
 		end
 	end
-	print(`[GarageStreaming] {persistent}/{total} podiums Persistent`)
+	Log.print(`[GarageStreaming] {persistent}/{total} podiums Persistent`)
 end
 
 -- Keyed off the InGarage flag rather than the Garage zone: opening the garage from training keeps the

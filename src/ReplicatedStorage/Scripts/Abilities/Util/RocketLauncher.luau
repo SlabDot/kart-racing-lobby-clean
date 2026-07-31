@@ -919,6 +919,13 @@ local function detachRig(rig: Model)
 	end
 end
 
+-- Either joint system can go floppy, so both count. Guards the bail paths: a welded-rigid
+-- fallback rig would just burst apart, so it skips the ragdoll entirely.
+local function isJointed(rig: Model): boolean
+	return rig:FindFirstChildWhichIsA("Motor6D", true) ~= nil
+		or rig:FindFirstChildWhichIsA("AnimationConstraint", true) ~= nil
+end
+
 -- Turn the rig floppy: swap every Motor6D for a BallSocketConstraint, let the limbs
 -- collide, and kick the assembly along `launchVel`. Cosmetic + client-local, so plain
 -- local physics — no network ownership to manage.
@@ -945,6 +952,15 @@ local function ragdollRig(rig: Model, launchVel: Vector3)
 			socket.UpperAngle = 40
 			socket.Parent = m.Part0
 			m.Enabled = false
+		elseif m:IsA("AnimationConstraint") and m.Parent then
+			-- AvatarJointUpgrade rigs (the Wingman friend) have no Motor6D — limbs hang off
+			-- AnimationConstraints, and Roblox already ships a tuned BallSocketConstraint next to
+			-- each one that stays inactive while the animation joint drives. Switching the
+			-- AnimationConstraint off hands the limb straight to that socket. `Root` has no such
+			-- sibling; leaving it on keeps the HumanoidRootPart with the torso instead of stranded.
+			if m.Parent:FindFirstChild(m.Name .. "BallSocket") then
+				m.Enabled = false
+			end
 		end
 	end
 	-- Ball sockets split the rig into separate assemblies, so seed every part with the
@@ -996,9 +1012,8 @@ local function armLauncher(ownerId: number, launcherKart: Model, rig: Model, bod
 		bailing = true
 		local endLen = anim.shootEnd()
 		local bailAt = if endLen > 0 then math.min(CONFIG.BailAfterSec, endLen) else CONFIG.RigLingerSec
-		-- Only jointed rigs ragdoll; a welded-rigid fallback would just burst apart, so it
-		-- plays ShootEnd (if any) and despawns.
-		if not rig:FindFirstChildWhichIsA("Motor6D", true) then
+		-- Only jointed rigs ragdoll; a welded-rigid fallback plays ShootEnd (if any) and despawns.
+		if not isJointed(rig) then
 			task.delay((if endLen > 0 then endLen else 0) + CONFIG.RagdollLingerSec, endSession)
 			return
 		end
@@ -1369,7 +1384,7 @@ function RocketLauncher.buildPreviewGunner(kart: Model): { rig: Model, anim: Rig
 		-- Detach from the kart + ragdoll off the back, same velocity the cast bails with. No-op on a
 		-- rigid (jointless) fallback rig, which would just burst apart.
 		bail = function()
-			if not rig.Parent or not rig:FindFirstChildWhichIsA("Motor6D", true) then return end
+			if not rig.Parent or not isJointed(rig) then return end
 			detachRig(rig) -- drop the weld tying the rig to the kart body
 			-- The preview rig is parented UNDER the kart so it rides the turntable while mounted; once
 			-- ragdolling, the garage's per-frame PivotTo on the kart would drag the loose limbs and spin

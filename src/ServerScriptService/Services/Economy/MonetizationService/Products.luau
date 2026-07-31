@@ -329,4 +329,39 @@ function Products.ProcessReceipt(receiptInfo: any): Enum.ProductPurchaseDecision
 	return decision
 end
 
+-- Deferred delivery (GiftInbox). A gift whose recipient wasn't here at receipt time is granted later,
+-- on their next join, and these are the three pieces of ProcessReceipt that path has to reuse so it
+-- behaves identically: the same claim that makes a grant happen at most once, the release that undoes
+-- it when the grant didn't land, and the handler the receipt would have run.
+
+-- (claimed, alreadyGranted) -- see claimPurchase. Claim BEFORE granting; release if the grant fails.
+function Products.ClaimPurchase(player: Player, purchaseId: number): (boolean, boolean)
+	return claimPurchase(player, purchaseId)
+end
+
+function Products.ReleasePurchase(player: Player, purchaseId: number)
+	releasePurchase(player, purchaseId)
+end
+
+-- Run the product's receipt handler against `player`. `receipt` only has to carry the fields a
+-- handler reads (CurrencySpent, for the already-owned payback).
+function Products.DeliverTo(player: Player, productId: number, receipt: any): boolean
+	local name = nameById[productId]
+	if not name then
+		warn(`[Monetization] deferred delivery for unknown productId {productId}`)
+		return false
+	end
+	local handler = handlers[name]
+	if not handler then
+		warn(`[Monetization] deferred delivery has no handler for "{name}"`)
+		return false
+	end
+	local ok, err = pcall(handler, player, receipt)
+	if not ok then
+		warn(`[Monetization] deferred handler for "{name}" errored: {err}`)
+		return false
+	end
+	return true
+end
+
 return Products

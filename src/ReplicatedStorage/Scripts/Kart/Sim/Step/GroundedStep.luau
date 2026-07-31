@@ -727,6 +727,19 @@ function GroundedStep.run(state, input, surface, stats, dt, world, ctx): boolean
 				if state.chassisYVel > heaveUpCap then
 					state.chassisYVel = heaveUpCap
 				end
+				-- DESCENT mirror of that catch-up. Gravity is the only thing pulling the body down, and
+				-- a fast drop outruns it: measured at -48 studs/s the body lagged 5+ studs ABOVE rest
+				-- within 12 ticks, every wheel fell out of reach, footprintGroundY went nil and the
+				-- Integrator detached -- a "launch" off a DOWNHILL, which reads as the kart flying up as
+				-- the road drops away. While the body is above rest and the ground is falling, follow it
+				-- down at its own rate; gravity then closes the residual gap. Gated on being above rest
+				-- so a legitimate spring rebound (body at/below rest) is never rammed back into the road.
+				local aboveRest = state.chassisY - restVertical > 0
+				if groundVel < 0 and aboveRest and state.chassisYVel > groundVel
+					and workspace:GetAttribute("Kart_DownhillStick") ~= false
+				then
+					state.chassisYVel = groundVel
+				end
 				state.chassisY += state.chassisYVel * dt
 				-- (No position feed-forward here: the spring already tracks the ramp lag-free now that g is
 				-- lag-compensated and the damper measures velocity vs groundVel. Adding one on top double-fed
@@ -810,6 +823,15 @@ function GroundedStep.run(state, input, surface, stats, dt, world, ctx): boolean
 				-- re-grounding never pops; ease pitch/roll to level so a graze can't tumble it.
 				state.chassisY = state.position.Y
 				state.chassisYVel -= stats.Gravity * dt
+				-- Same downhill follow as the supported branch. This is the branch a road that drops
+				-- away steeply lands in (wheels found it but past spring travel, so no force): gravity
+				-- alone can't match the surface, so the body separates and the gap keeps growing until
+				-- the wheels lose it entirely. Fall with the road instead.
+				if groundVel < 0 and state.chassisY - restVertical > 0 and state.chassisYVel > groundVel
+					and workspace:GetAttribute("Kart_DownhillStick") ~= false
+				then
+					state.chassisYVel = groundVel
+				end
 				state.chassisY += state.chassisYVel * dt
 				state.verticalVel = state.chassisYVel
 				local ease = 1 - math.exp(-dt / 0.2)

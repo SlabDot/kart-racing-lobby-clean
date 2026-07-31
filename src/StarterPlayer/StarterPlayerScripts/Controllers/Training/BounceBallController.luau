@@ -4,14 +4,18 @@
 	the Box/Barrel/Cone props (InteractiblePropService). The kart sim runs locally and the server
 	hands a nearby prop's network ownership to this player (stamping `KnockOwner` + a kind tag).
 	Each frame, for props this player owns that the local kart is touching, we set the prop's
-	velocity outward — applied on the owning client, so it's instant and replicates up.
+	velocity outward — applied on the owning client, so it's instant and replicates up, and the
+	kind's impact sound plays on the same frame.
 ]]
 
 local Players = game:GetService("Players")
 local RunService = game:GetService("RunService")
 local CollectionService = game:GetService("CollectionService")
+local Debris = game:GetService("Debris")
 
-local MatchScene = require(game:GetService("ReplicatedStorage"):WaitForChild("Scripts"):WaitForChild("MatchScene"))
+local Shared = game:GetService("ReplicatedStorage"):WaitForChild("Scripts")
+local MatchScene = require(Shared:WaitForChild("MatchScene"))
+local SoundKit = require(Shared:WaitForChild("SoundKit"))
 
 local BounceBallController = {}
 
@@ -28,18 +32,98 @@ type Profile = {
 	maxSpeed: number,
 	up: number, -- fraction of the kick added upward (hop)
 	maxUp: number,
-	hitBoost: number, -- min boost before we add tumble spin
+	hitBoost: number, -- min boost before we add tumble spin AND play the impact
 	maxSpin: number, -- rad/s cap on the tumble
+	sound: string, -- SoundLibrary name (SoundManifest.LIBRARY, folder "Props")
+	soundId: string, -- same asset, for a place whose library hasn't been materialized
+	volume: number, -- scales the authored library level; every Props clip is authored hot (1.2)
+	bounce: number, -- studs/sec of velocity change (wall, floor, another prop) that counts as a hit
 }
 
 local PROFILES: { Profile } = {
-	{ tag = "KnockBall", contactMargin = 4, transfer = 1.25, base = 38, maxSpeed = 200, up = 0.12, maxUp = 55, hitBoost = 25, maxSpin = 30 },
-	{ tag = "KnockBox", contactMargin = 3, transfer = 1.1, base = 30, maxSpeed = 170, up = 0.05, maxUp = 28, hitBoost = 15, maxSpin = 14 },
-	{ tag = "KnockBarrel", contactMargin = 3, transfer = 1.2, base = 32, maxSpeed = 185, up = 0.05, maxUp = 26, hitBoost = 16, maxSpin = 26 },
-	{ tag = "KnockCone", contactMargin = 3, transfer = 1.1, base = 28, maxSpeed = 150, up = 0.03, maxUp = 20, hitBoost = 14, maxSpin = 16 },
+	{ tag = "KnockBall", contactMargin = 4, transfer = 1.25, base = 38, maxSpeed = 200, up = 0.12, maxUp = 55, hitBoost = 25, maxSpin = 30,
+	  sound = "Ball Hit", soundId = "rbxassetid://97013191587260", volume = 1, bounce = 22 },
+	{ tag = "KnockBox", contactMargin = 3, transfer = 1.1, base = 30, maxSpeed = 170, up = 0.05, maxUp = 28, hitBoost = 15, maxSpin = 14,
+	  sound = "Crate Hit", soundId = "rbxassetid://81629588521032", volume = 0.45, bounce = 32 },
+	{ tag = "KnockBarrel", contactMargin = 3, transfer = 1.2, base = 32, maxSpeed = 185, up = 0.05, maxUp = 26, hitBoost = 16, maxSpin = 26,
+	  sound = "Barrel Hit", soundId = "rbxassetid://127217916118875", volume = 1, bounce = 30 },
+	{ tag = "KnockCone", contactMargin = 3, transfer = 1.1, base = 28, maxSpeed = 150, up = 0.03, maxUp = 20, hitBoost = 14, maxSpin = 16,
+	  sound = "Traffic Cone Hit", soundId = "rbxassetid://95895084690102", volume = 1, bounce = 34 },
 }
 
+-- Impact SFX. Kick strength picks the volume and a little pitch scatter keeps a prop bouncing down a
+-- straight from machine-gunning the same clip. The rolloff is overridden because the default inverse
+-- curve is already down to a third by the time the sound reaches a camera sitting behind the kart.
+local SOUND_GAP = 0.14
+local SOUND_FULL_BOOST = 45 -- a hit this hard plays at the authored volume
+local SOUND_MIN_VOLUME = 0.6
+local ROLL_MIN = 30 -- full volume out to here: roughly where the chase camera sits
+local ROLL_MAX = 320
+
+-- SOUND_GAP is per PROP, which only stops one prop hitting twice. Driving through a row of boxes is
+-- one prop each, so it stacked the SAME clip N deep — that reads as one very loud hit, not as N.
+-- So the CLIP is capped too: MAX_VOICES starts inside VOICE_WINDOW, each one quieter than the last,
+-- so a pile-up thickens instead of just getting louder. Past ROLL_MAX the clip is inaudible anyway;
+-- culling there stops props being knocked around the far side of the map spending the budget.
+local VOICE_WINDOW = 0.2
+local MAX_VOICES = 3
+local VOICE_FALLOFF = 0.6 -- applied per voice already sounding
+
 local lastKartPos: Vector3? = nil
+local hitAt = setmetatable({}, { __mode = "k" }) :: any
+local lastVel = setmetatable({}, { __mode = "k" }) :: any
+local voices: { [string]: { number } } = {}
+
+local function playHit(prop: BasePart, p: Profile, boost: number)
+	local now = os.clock()
+	if now - (hitAt[prop] or 0) < SOUND_GAP then
+		return
+	end
+	local cam = workspace.CurrentCamera
+	if cam and (prop.Position - cam.CFrame.Position).Magnitude > ROLL_MAX then
+		return
+	end
+	local recent = voices[p.sound]
+	if not recent then
+		recent = {}
+		voices[p.sound] = recent
+	end
+	for i = #recent, 1, -1 do
+		if now - recent[i] > VOICE_WINDOW then
+			table.remove(recent, i)
+		end
+	end
+	if #recent >= MAX_VOICES then
+		return
+	end
+	local stacked = #recent
+	table.insert(recent, now)
+	hitAt[prop] = now
+	local s = SoundKit.get(p.sound) or SoundKit.fromId(p.soundId)
+	s.Volume *= p.volume
+		* math.clamp(boost / SOUND_FULL_BOOST, SOUND_MIN_VOLUME, 1)
+		* VOICE_FALLOFF ^ stacked
+	s.PlaybackSpeed *= 0.95 + math.random() * 0.12
+	s.RollOffMode = Enum.RollOffMode.Linear
+	s.RollOffMinDistance = ROLL_MIN
+	s.RollOffMaxDistance = ROLL_MAX
+	s.Parent = prop
+	s:Play()
+	Debris:AddItem(s, 5)
+end
+
+-- A bounce is a sharp change in the prop's velocity that no kick of ours explains: off a wall, the
+-- floor, or another prop. Read off the REPLICATED velocity rather than a Touched event, so it also
+-- covers props another player is knocking around, and so rolling (a gradual change) stays silent.
+-- playHit's own gap is what keeps the recoil frame after our own kick from sounding twice.
+local function checkBounce(prop: BasePart, p: Profile)
+	local v = prop.AssemblyLinearVelocity
+	local prev = lastVel[prop]
+	lastVel[prop] = v
+	if prev and (v - prev).Magnitude >= p.bounce then
+		playHit(prop, p, (v - prev).Magnitude)
+	end
+end
 
 local function localKart(): Model?
 	return MatchScene.findByOwner(player.UserId)
@@ -82,10 +166,12 @@ local function kick(prop: BasePart, p: Profile, kartPos: Vector3, kartReach: num
 	local newVel = current + dir * boost
 	local upY = math.clamp(newVel.Y + desired * p.up, -p.maxUp, p.maxUp)
 	prop.AssemblyLinearVelocity = Vector3.new(newVel.X, upY, newVel.Z)
-	-- Tumble/roll only on a real whack — overwriting spin every frame fought the physics.
+	-- Tumble/roll only on a real whack — overwriting spin every frame fought the physics. Same test
+	-- gates the impact sound: leaning on a prop keeps boost near zero, and only a hit should be heard.
 	if boost > p.hitBoost then
 		local spin = math.min(desired / math.max(radius, 1), p.maxSpin)
 		prop.AssemblyAngularVelocity = Vector3.yAxis:Cross(dir) * spin
+		playHit(prop, p, boost)
 	end
 end
 
@@ -94,24 +180,29 @@ function BounceBallController:Init() end
 function BounceBallController:Start()
 	RunService.Heartbeat:Connect(function(dt)
 		local kart = localKart()
-		if not kart then
+		local pos, vel, look, kartReach
+		if kart then
+			local pivot = kart:GetPivot()
+			pos = pivot.Position
+			vel = if lastKartPos and dt > 0 then (pos - lastKartPos) / dt else Vector3.zero
+			lastKartPos = pos
+			look = pivot.LookVector
+			local extents = kart:GetExtentsSize()
+			kartReach = math.max(extents.X, extents.Z) / 2
+		else
 			lastKartPos = nil
-			return
 		end
-		local pivot = kart:GetPivot()
-		local pos = pivot.Position
-		local vel = if lastKartPos and dt > 0 then (pos - lastKartPos) / dt else Vector3.zero
-		lastKartPos = pos
-		local look = pivot.LookVector
-
-		local extents = kart:GetExtentsSize()
-		local kartReach = math.max(extents.X, extents.Z) / 2
 
 		for _, profile in PROFILES do
 			for _, prop in CollectionService:GetTagged(profile.tag) do
-				if prop:IsA("BasePart") and prop:GetAttribute(OWNER_ATTR) == player.UserId then
+				if not prop:IsA("BasePart") then
+					continue
+				end
+				-- Kicking needs our kart; hearing a prop bounce does not.
+				if kart and prop:GetAttribute(OWNER_ATTR) == player.UserId then
 					kick(prop, profile, pos, kartReach, vel, look)
 				end
+				checkBounce(prop, profile)
 			end
 		end
 	end)

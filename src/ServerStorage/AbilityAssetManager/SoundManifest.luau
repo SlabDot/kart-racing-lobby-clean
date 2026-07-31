@@ -185,6 +185,12 @@ return {
 		{ name = "Car Bump", id = "rbxassetid://137582423207576", folder = "Impacts" },
 		{ name = "Car Slam", id = "rbxassetid://86557030712478", folder = "Impacts" },
 
+		-- ── Knock-props (training): the kick sound per prop kind, see BounceBallController ──
+		{ name = "Ball Hit", id = "rbxassetid://97013191587260", volume = 1.2, folder = "Props" },
+		{ name = "Crate Hit", id = "rbxassetid://81629588521032", volume = 1.2, folder = "Props" },
+		{ name = "Barrel Hit", id = "rbxassetid://127217916118875", volume = 1.2, folder = "Props" },
+		{ name = "Traffic Cone Hit", id = "rbxassetid://95895084690102", volume = 1.2, folder = "Props" },
+
 		-- ── Race / UI ───────────────────────────────────────────────────────────
 		{ name = "Coin", id = "rbxassetid://140732599496427", folder = "Race" },
 		{ name = "Go", id = "rbxassetid://74213246213795", folder = "Race" },
@@ -271,6 +277,16 @@ return {
 		{ name = "Kart1_HoverKart EngineReverse", id = "rbxassetid://125357183753556", folder = "Karts/Kart1_HoverKart" },
 		-- The levitation hum. Only the hover skin has one, which is why it lives here and not on a kart.
 		{ name = "Kart1_HoverKart AmbientLoop", id = "rbxassetid://136103454358529", looped = true, folder = "Karts/Kart1_HoverKart" },
+
+		{ name = "Kart6_ArminSupercar EngineIdle", id = "rbxassetid://84016310988142", looped = true, folder = "Karts/Kart6_ArminSupercar" },
+		{ name = "Kart6_ArminSupercar EngineDrive", id = "rbxassetid://82062388460688", folder = "Karts/Kart6_ArminSupercar" },
+		{ name = "Kart6_ArminSupercar EngineReverse", id = "rbxassetid://82069622122017", folder = "Karts/Kart6_ArminSupercar" },
+		{ name = "Kart6_ArminSupercar BoostPop", id = "rbxassetid://85376794279545", folder = "Karts/Kart6_ArminSupercar" },
+
+		{ name = "Kart4_BananaDenis EngineIdle", id = "rbxassetid://95979245398819", looped = true, folder = "Karts/Kart4_BananaDenis" },
+		{ name = "Kart4_BananaDenis EngineDrive", id = "rbxassetid://105579132466186", folder = "Karts/Kart4_BananaDenis" },
+		{ name = "Kart4_BananaDenis EngineReverse", id = "rbxassetid://100024876250459", folder = "Karts/Kart4_BananaDenis" },
+		{ name = "Kart4_BananaDenis BoostPop", id = "rbxassetid://128688536976469", folder = "Karts/Kart4_BananaDenis" },
 
 		{ name = "Kart7_RoadHog EngineIdle", id = "rbxassetid://139550656465813", looped = true, folder = "Karts/Kart7_RoadHog" },
 		{ name = "Kart7_RoadHog EngineDrive", id = "rbxassetid://116430311238780", folder = "Karts/Kart7_RoadHog" },

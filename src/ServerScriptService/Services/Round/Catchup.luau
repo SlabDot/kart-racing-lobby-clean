@@ -1,11 +1,10 @@
 --!strict
 --@title: Catchup
 --[[@description:
-	Elastic rubber-band: the field is pulled toward its own average progress. Anyone behind the pack
-	gets a top-speed + acceleration bonus that grows with the gap; anyone ahead of it gets a top-speed
-	drag, so a lead closes from both ends and karts keep re-crossing instead of stringing out. Written
-	to the kart as CatchupBonus / CatchupAccel for the own-kart sim to mirror. Shared by LapTracker
-	(per-match) and LapService (match place).
+	One-way rubber-band: anyone behind the leader gets a top-speed + acceleration bonus that grows
+	with the gap. The leader is never dragged -- earning a lead should never make your kart feel
+	worse. Written to the kart as CatchupBonus / CatchupAccel for the own-kart sim to
+	mirror. Shared by LapTracker (per-match) and LapService (match place).
 ]]
 
 local Catchup = {}
@@ -13,11 +12,18 @@ local Catchup = {}
 -- Reference kart is BaseTopSpeed 138 / BaseAccel 26.
 local MAX_TOP_SPEED_BONUS = 45 -- studs/s added at full strength behind the pack
 local MAX_ACCEL_BONUS = 0.9 -- fraction added to acceleration at full strength (recover fast after a hit)
-local MAX_LEAD_DRAG = 22 -- studs/s taken off whoever is ahead of the pack
--- Distance from the pack average, in laps: nothing inside the deadzone, full strength at FULL_GAP.
--- Deliberately tight -- a few hundred studs of lead should already be closing, not a third of a lap.
-local DEADZONE_LAPS = 0.005
-local FULL_GAP_LAPS = 0.04
+-- Distance behind the leader, in laps: nothing inside the deadzone, full strength at FULL_GAP.
+-- Laps are 3.3k-6.6k studs, so the deadzone is ~2 kart lengths and the full gap is most of a
+-- straight. Wide on purpose: a band that reached full strength a second off the leader's bumper
+-- would slingshot you past, cut out, drop you back, and re-engage -- surging, not racing. Nose to
+-- tail sits in the flat bottom of this curve, where the assist is near zero and skill decides.
+local DEADZONE_LAPS = 0.01
+local FULL_GAP_LAPS = 0.20
+-- Ceiling on how fast the published bonus may move (per second), so it is never felt arriving or
+-- leaving -- only the top speed it settles at. Without this the value steps at the poll rate and
+-- reads as the engine surging.
+local BONUS_SLEW_PER_SEC = 9
+local ACCEL_SLEW_PER_SEC = 0.18
 
 export type Entry = {
 	userId: number,
@@ -38,35 +44,65 @@ local function setQuantized(kart: Model, name: string, value: number, step: numb
 	end
 end
 
+-- Unquantized slew state. The published attribute can't stand in for it: reading back a value
+-- rounded to its quantum would swallow every slew step smaller than half that quantum and the
+-- bonus would never move at all.
+local smoothed: { [Model]: { bonus: number, accel: number } } = {}
+local lastApplyAt: number? = nil
+
+local function approach(current: number, target: number, maxDelta: number): number
+	local delta = target - current
+	if math.abs(delta) <= maxDelta then
+		return target
+	end
+	return current + (if delta > 0 then maxDelta else -maxDelta)
+end
+
 -- `sorted` is the live standings, leader first.
 function Catchup.apply(sorted: { Entry }, kartOf: (number) -> Model?)
 	local total = #sorted
-	local sum, counted = 0, 0
-	for _, e in sorted do
-		if e.lapsDone then
-			sum += e.lapsDone
-			counted += 1
-		end
-	end
-	local packLaps = if counted > 0 then sum / counted else nil
+	local clock = os.clock()
+	-- Clamped so the first call of a race, or a hitched server, can't jump the whole band in one step.
+	local dt = math.clamp(clock - (lastApplyAt or clock), 0, 0.5)
+	lastApplyAt = clock
+	local seen: { [Model]: true } = {}
+	-- Measured against the LEADER, not the field average. An average includes the leader and
+	-- everyone bunched behind them, so a whole pack chasing one runaway saw a gap of
+	-- (leaderLaps - myLaps) / #racers -- the band weakened as the field grew and did nothing at
+	-- 4v4/FFA, which is exactly where a leader in clean air is hardest to reach.
+	local leadLaps = sorted[1] and sorted[1].lapsDone
 
 	for rank, e in sorted do
 		local kart = kartOf(e.userId)
 		if not kart then
 			continue
 		end
-		-- +1 = furthest behind the pack, -1 = furthest ahead of it.
-		local signed: number
-		if packLaps and e.lapsDone then
-			local gap = packLaps - e.lapsDone
-			local mag = math.clamp((math.abs(gap) - DEADZONE_LAPS) / (FULL_GAP_LAPS - DEADZONE_LAPS), 0, 1)
-			signed = if gap < 0 then -mag else mag
+		-- 0 = at the leader (never a penalty), 1 = a full gap behind.
+		local strength: number
+		if leadLaps and e.lapsDone then
+			local gap = leadLaps - e.lapsDone
+			strength = math.clamp((gap - DEADZONE_LAPS) / (FULL_GAP_LAPS - DEADZONE_LAPS), 0, 1)
 		else
-			signed = if total > 1 then ((rank - 1) / (total - 1)) * 2 - 1 else 0
+			-- No progress source: rank stands in, spread leader-to-last so it agrees with the
+			-- gap branch above (leader 0, last 1).
+			strength = if total > 1 then (rank - 1) / (total - 1) else 0
 		end
-		local topSpeed = if signed >= 0 then MAX_TOP_SPEED_BONUS * signed else MAX_LEAD_DRAG * signed
-		setQuantized(kart, "CatchupBonus", topSpeed, 1)
-		setQuantized(kart, "CatchupAccel", MAX_ACCEL_BONUS * math.max(signed, 0), 0.05)
+		seen[kart] = true
+		local s = smoothed[kart]
+		if not s then
+			s = { bonus = 0, accel = 0 }
+			smoothed[kart] = s
+		end
+		s.bonus = approach(s.bonus, MAX_TOP_SPEED_BONUS * strength, BONUS_SLEW_PER_SEC * dt)
+		s.accel = approach(s.accel, MAX_ACCEL_BONUS * strength, ACCEL_SLEW_PER_SEC * dt)
+		setQuantized(kart, "CatchupBonus", s.bonus, 1)
+		setQuantized(kart, "CatchupAccel", s.accel, 0.05)
+	end
+
+	for kart in smoothed do
+		if not seen[kart] then
+			smoothed[kart] = nil
+		end
 	end
 end
 

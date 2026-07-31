@@ -34,7 +34,10 @@
 		isBound(): boolean
 		slotCount(): number              how many tab holders the design ships
 		open(config)                     config = { title, tabs: {string}?, onTab, onSelect, onClose? }
-		setItems(items)                  items = { { id, name, image? } }
+		setItems(items)                  items = { { id, name, image?, disabled? } }; diffed against what
+		                                 is already up, so switching tabs re-dresses the grid in place
+		                                 rather than destroying and re-dealing it
+		clearItems()                     drop every tile (a new roster, not a tab switch)
 		setSelected(id?)                 halo one tile (nil clears)
 		setActiveTab(index)
 		setTabContent(index, abilityId?) the ability in that slot -- art + tier (nil clears)
@@ -95,10 +98,10 @@ local closeButton: GuiButton? = nil
 
 local tabs: { Tab } = {}
 local activeTab = 0
--- One shine per live tile. The grid is rebuilt on every tab switch, so these MUST be stopped before the
--- tiles are destroyed: the loop is only paused by an invisible host, never ended by one.
-local tileShines: { () -> () } = {}
-local tiles: { [string]: { tile: GuiObject, glow: GuiObject? } } = {}
+-- Each tile owns its shine stop, which MUST run before that tile is destroyed: the loop is only paused
+-- by an invisible host, never ended by one.
+type Tile = { tile: GuiObject, glow: GuiObject?, stop: () -> (), dimmed: boolean }
+local tiles: { [string]: Tile } = {}
 local selectedId: string? = nil
 
 local onSelectCb: ((string) -> ())? = nil
@@ -229,7 +232,7 @@ function GridSelector.bind(): boolean
 		-- Only the BUTTON gets the close cue; close() itself also runs when the round phase moves on,
 		-- and a dismissal sound there would play over the race starting.
 		closeButton.Activated:Connect(function()
-			UiSound.play(UiSound.CLOSE, 0.45)
+			UiSound.close()
 			if onCloseCb then onCloseCb() end
 		end)
 	end
@@ -259,7 +262,7 @@ local function dressCard(root: GuiObject, abilityId: string?, index: number): ()
 	return AbilityCard.dress(root, AbilityIcon.rarity(abilityId), AbilityCard.phaseFor(index))
 end
 
-local function decorateTile(tile: GuiObject, item, index: number)
+local function decorateTile(tile: GuiObject, item, index: number): () -> ()
 	local label = tile:FindFirstChild("Ability", true)
 	if label and label:IsA("TextLabel") then
 		label.Text = item.name or item.id
@@ -268,7 +271,7 @@ local function decorateTile(tile: GuiObject, item, index: number)
 	if icon and icon:IsA("ImageLabel") then
 		icon.Image = item.image or ""
 	end
-	table.insert(tileShines, dressCard(tile, item.id, index))
+	return dressCard(tile, item.id, index)
 end
 
 -- The authored tile ships no button; a transparent full-cover one is added rather than resizing any
@@ -289,41 +292,96 @@ local function clickTargetFor(tile: GuiObject): GuiButton
 	return hit
 end
 
+-- A disabled tile stays in the grid, dimmed and unclickable, rather than being pulled out of it: the
+-- caller's roster is the same list on every tab, so removing entries would reflow every remaining tile
+-- on each pick — the "the whole screen refreshes" that this widget must not do.
+local DIM_ALPHA = 0.62
+local DIM_TIME = 0.18
+
+local function setTileDimmed(e: Tile, on: boolean)
+	if e.dimmed == on then return end
+	e.dimmed = on
+	UIAnim.fadeTree(e.tile, if on then DIM_ALPHA else 0, DIM_TIME)
+	if on and e.glow then e.glow.Visible = false end
+end
+
+local function buildTile(item, index: number): Tile
+	local tile = (tileProto :: GuiObject):Clone()
+	tile.Name = "Tile_" .. tostring(item.id)
+	local e: Tile = {
+		tile = tile,
+		glow = tile:FindFirstChild("Glow", true),
+		stop = decorateTile(tile, item, index),
+		dimmed = false,
+	}
+	if e.glow then e.glow.Visible = false end
+	local id = item.id
+	local button = clickTargetFor(tile)
+	UIAnim.bindButton(button, { target = tile }) -- UIGridLayout positions by CellSize, so a
+	-- tile's own UIScale can't disturb the grid
+	button.Activated:Connect(function()
+		if e.dimmed then
+			UIAnim.punch(tile, 0.94) -- squash, not a swell: this one is spoken for
+			UiSound.play(UiSound.TICK, TAB_VOL, 0.8)
+			return
+		end
+		UiSound.play(UiSound.TICK, PICK_VOL, PICK_PITCH)
+		if onSelectCb then onSelectCb(id) end
+	end)
+	tile.Parent = grid
+	return e
+end
+
+-- Diffed, not rebuilt. Tiles already on screen keep their instance (and their running shine), so a tab
+-- switch only re-dims and re-orders — nothing is destroyed, re-dealt or scrolled back to the top. Only
+-- genuinely new ability ids animate in.
 function GridSelector.setItems(items)
 	if not (grid and tileProto) then return end
-	for _, stop in tileShines do
-		stop()
-	end
-	table.clear(tileShines)
-	for _, c in grid:GetChildren() do
-		if c:IsA("GuiObject") then c:Destroy() end
-	end
-	table.clear(tiles)
-	selectedId = nil
+	local firstFill = next(tiles) == nil
+	local incoming: { [string]: boolean } = {}
+	local fresh: { GuiObject } = {}
 
-	local nodes = {}
 	for i, item in items do
-		local tile = tileProto:Clone()
-		tile.Name = "Tile_" .. tostring(item.id)
-		tile.LayoutOrder = i
-		decorateTile(tile, item, i)
-		local glow = tile:FindFirstChild("Glow", true)
-		if glow then glow.Visible = false end
-		local id = item.id
-		local button = clickTargetFor(tile)
-		UIAnim.bindButton(button, { target = tile }) -- UIGridLayout positions by CellSize, so a
-		-- tile's own UIScale can't disturb the grid
-		button.Activated:Connect(function()
-			UiSound.play(UiSound.TICK, PICK_VOL, PICK_PITCH)
-			if onSelectCb then onSelectCb(id) end
-		end)
-		tile.Parent = grid
-		tiles[id] = { tile = tile, glow = glow }
-		table.insert(nodes, tile)
+		incoming[item.id] = true
+		local e = tiles[item.id]
+		if not e then
+			e = buildTile(item, i)
+			tiles[item.id] = e
+			table.insert(fresh, e.tile)
+		end
+		e.tile.LayoutOrder = i
+		setTileDimmed(e, item.disabled == true)
 	end
-	grid.CanvasPosition = Vector2.zero
+
+	for id, e in tiles do
+		if not incoming[id] then
+			e.stop()
+			e.tile:Destroy()
+			tiles[id] = nil
+		end
+	end
+	if selectedId and not incoming[selectedId] then
+		selectedId = nil
+	end
+
+	if firstFill then
+		grid.CanvasPosition = Vector2.zero
+	end
 	syncCells() -- first populate can land before the screen has ever been laid out
-	UIAnim.staggerIn(nodes, DEAL_GAP)
+	if #fresh > 0 then
+		UIAnim.staggerIn(fresh, DEAL_GAP)
+	end
+end
+
+-- Drop every tile so the next setItems deals a fresh grid. For a caller taking the widget over from a
+-- different roster (training vs. the match picker), not for a tab switch.
+function GridSelector.clearItems()
+	for id, e in tiles do
+		e.stop()
+		e.tile:Destroy()
+		tiles[id] = nil
+	end
+	selectedId = nil
 end
 
 -- Selection is the authored `Glow` halo, which the design ships on so it can be seen in Studio.
@@ -331,7 +389,7 @@ function GridSelector.setSelected(id: string?)
 	local previous = selectedId
 	selectedId = id
 	for tid, e in tiles do
-		local isSel = tid == id
+		local isSel = tid == id and not e.dimmed
 		if e.glow then e.glow.Visible = isSel end
 		if isSel and tid ~= previous then
 			UIAnim.punch(e.tile, 1.12)
@@ -407,6 +465,7 @@ function GridSelector.open(config)
 	if not bound then return end
 	config = config or {}
 	onSelectCb, onTabCb, onCloseCb = config.onSelect, config.onTab, config.onClose
+	GridSelector.clearItems() -- a new caller deals its own grid; only tab switches reuse tiles
 	if closeButton then
 		closeButton.Visible = onCloseCb ~= nil
 	end

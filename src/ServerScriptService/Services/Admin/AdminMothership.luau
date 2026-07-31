@@ -248,9 +248,11 @@ end
 local function packCentroid(): Vector3?
 	local sum, n = Vector3.zero, 0
 	for _, p in Players:GetPlayers() do
-		local body = Karts.getBody(Karts.findByOwner(p.UserId))
-		if body then
-			sum += body.Position
+		-- getPos, not Body.Position: the server no longer writes the anchored Body, so its transform
+		-- is frozen at spawn and the centroid would land on the start line.
+		local pos = Karts.getPos(Karts.findByOwner(p.UserId))
+		if pos then
+			sum += pos
 			n += 1
 		end
 	end

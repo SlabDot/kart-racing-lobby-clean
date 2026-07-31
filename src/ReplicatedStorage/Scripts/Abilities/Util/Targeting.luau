@@ -32,7 +32,7 @@ export type FindOpts = {
 	-- Half-angle gate of forward: 90 = 180° half-space, 45 = 90° cone, 30 = 60° cone.
 	coneHalfAngleDeg: number?,
 	requireLineOfSight: boolean?,
-	-- "ally" / "enemy" / "any" (default).
+	-- "enemy" (default — friendly fire is off) / "ally" / "any".
 	allyFilter: ("ally" | "enemy" | "any")?,
 	-- Cap result count after sort. Nil = unlimited.
 	limit: number?,
@@ -164,11 +164,11 @@ function Targeting.findAll(activator: Model, opts: FindOpts): { Target }
 		for _, d in opts.directions do (dirSet :: any)[d] = true end
 	end
 	local coneHalfDeg = opts.coneHalfAngleDeg
-	local allyFilter = opts.allyFilter or "any"
+	local allyFilter = opts.allyFilter or "enemy"
 	local requireLoS = opts.requireLineOfSight == true
 
 	local results: { Target } = {}
-	for _, opp in Karts.opponents(ownerId :: number) do
+	for _, opp in Karts.opponents(ownerId :: number, nil, allyFilter ~= "enemy") do
 		local rel = opp.pos - actPos
 		local relFlat = Vector3.new(rel.X, 0, rel.Z)
 		local distance = relFlat.Magnitude
@@ -274,8 +274,9 @@ export type SphereOpts = {
 	requireLineOfSight: boolean?,
 	-- LoS measured from here when required. Defaults to `origin`.
 	losFromPos: Vector3?,
-	-- If set, classify ally/enemy against this kart.
+	-- Classify ally/enemy against this kart. Defaults to excludeOwnerId's kart.
 	allyKart: Model?,
+	-- "enemy" (default — friendly fire is off) / "ally" / "any".
 	allyFilter: ("ally" | "enemy" | "any")?,
 	filter: ((kart: Model, body: BasePart) -> boolean)?,
 }
@@ -285,7 +286,7 @@ export type SphereHit = {
 	body: BasePart,
 	-- Flat XZ distance from origin, studs.
 	distance: number,
-	-- Only set when allyKart was provided.
+	-- Only set when a caster kart could be resolved (allyKart or excludeOwnerId).
 	ally: boolean?,
 }
 
@@ -296,12 +297,12 @@ function Targeting.findInSphere(opts: SphereOpts): { SphereHit }
 
 	local origin = opts.origin
 	local excludeId = opts.excludeOwnerId
-	local allyKart = opts.allyKart
-	local allyFilter = opts.allyFilter or "any"
+	local allyFilter = opts.allyFilter or "enemy"
 	local requireLoS = opts.requireLineOfSight == true
 	local losFrom = opts.losFromPos or origin
 	-- Match-layer anchor: only hit karts on the caster's layer (allyKart or the excluded owner).
-	local anchorKart = allyKart or (if excludeId then Karts.findByOwner(excludeId) else nil)
+	-- Doubles as the team anchor, so an AoE that only passed excludeOwnerId still spares allies.
+	local anchorKart = opts.allyKart or (if excludeId then Karts.findByOwner(excludeId) else nil)
 
 	local out: { SphereHit } = {}
 	for _, m in MatchScene.eachKart() do
@@ -320,8 +321,8 @@ function Targeting.findInSphere(opts: SphereOpts): { SphereHit }
 		if distance > radius then continue end
 
 		local ally: boolean? = nil
-		if allyKart then
-			ally = Karts.areAllies(allyKart, m)
+		if anchorKart then
+			ally = Karts.areAllies(anchorKart, m)
 			if allyFilter == "ally" and not ally then continue end
 			if allyFilter == "enemy" and ally then continue end
 		end
@@ -385,6 +386,7 @@ export type ConeFromOpts = {
 	-- LoS measured from here when required. Defaults to `origin`.
 	losFromPos: Vector3?,
 	allyKart: Model?,
+	-- "enemy" (default — friendly fire is off) / "ally" / "any".
 	allyFilter: ("ally" | "enemy" | "any")?,
 	filter: ((kart: Model, body: BasePart) -> boolean)?,
 }
@@ -399,12 +401,12 @@ function Targeting.findInConeFrom(opts: ConeFromOpts): { SphereHit }
 	local minStuds = opts.minStuds or 0
 	local halfAngle = opts.halfAngleDeg
 	local excludeId = opts.excludeOwnerId
-	local allyKart = opts.allyKart
-	local allyFilter = opts.allyFilter or "any"
+	local allyFilter = opts.allyFilter or "enemy"
 	local requireLoS = opts.requireLineOfSight == true
 	local losFrom = opts.losFromPos or origin
 	-- Match-layer anchor: only hit karts on the caster's layer (allyKart or the excluded owner).
-	local anchorKart = allyKart or (if excludeId then Karts.findByOwner(excludeId) else nil)
+	-- Doubles as the team anchor, so a cone that only passed excludeOwnerId still spares allies.
+	local anchorKart = opts.allyKart or (if excludeId then Karts.findByOwner(excludeId) else nil)
 
 	local out: { SphereHit } = {}
 	for _, m in MatchScene.eachKart() do
@@ -430,8 +432,8 @@ function Targeting.findInConeFrom(opts: ConeFromOpts): { SphereHit }
 		-- Co-located: always inside the cone.
 
 		local ally: boolean? = nil
-		if allyKart then
-			ally = Karts.areAllies(allyKart, m)
+		if anchorKart then
+			ally = Karts.areAllies(anchorKart, m)
 			if allyFilter == "ally" and not ally then continue end
 			if allyFilter == "enemy" and ally then continue end
 		end

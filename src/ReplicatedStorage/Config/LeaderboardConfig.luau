@@ -2,14 +2,17 @@
 --@title: LeaderboardConfig
 --[[@description:
 	The world leaderboard board under Workspace."Spawn Area".Leaderboards. One board cycles through
-	stat tabs (Win Streaks / Most Laps / Most Wins / Highest Level), each ranked via its own
+	stat tabs (Win Streaks / Time Played / Most Wins / Highest Level), each ranked via its own
 	OrderedDataStore. LeaderboardService pushes each present player's stat to the stores, fetches the
 	global top N, and renders the current tab server-side (auto-rotating, replicates to everyone). A
 	"Loading…" state shows until the first fetch lands. The Duels board is live, not an ordered store.
 ]]
 
 return {
-	TopN = 5, -- rows shown per tab; more than this overflows the authored slot list on the board
+	-- Rows fetched per tab. Past ~5 the list is taller than the board's window, which is the point:
+	-- the authored holder is a ScrollingFrame (AutomaticCanvasSize Y), so the overflow scrolls under
+	-- the cursor rather than being clipped away.
+	TopN = 10,
 	RefreshSeconds = 60, -- re-fetch the global top N this often
 	PushSeconds = 120, -- push present players' stats to the stores this often
 	DisplaySeconds = 6, -- auto-rotate to the next tab this often
@@ -24,10 +27,18 @@ return {
 	-- Tabs in display/rotation order. `stat` is the DataTemplate field; `path` overrides it when the
 	-- value is nested (Streak.Count). `store` is the OrderedDataStore name (bump the suffix to reset).
 	-- `accent` tints the value pill + active tab. `unit` follows the number on the slot badge.
+	--
+	-- `iconImage` is uploaded art; `icon` is the emoji it replaces. A tab keeps its emoji until art
+	-- lands, so the two coexist: the service paints whichever the authored Icon element can show
+	-- (ImageLabel -> iconImage, TextLabel -> icon), and swapping a tab to art is this one field plus
+	-- retyping that element in Studio.
+	--
+	-- `format = "duration"` reads the value as SECONDS and writes it as "3h 24m" instead of a comma'd
+	-- count; it also drops `unit`, since the text already carries its own.
 	Boards = {
-		{ stat = "WinStreak", title = "Win Streaks", icon = "🔥", unit = "Streak", store = "LB_WinStreak_v1", accent = { 255, 140, 50 } },
-		{ stat = "Laps", title = "Most Laps", icon = "🌀", unit = "Laps", store = "LB_Laps_v1", accent = { 90, 170, 255 } },
-		{ stat = "Wins", title = "Most Wins", icon = "🏆", unit = "Wins", store = "LB_Wins_v1", accent = { 240, 200, 70 } },
+		{ stat = "WinStreak", title = "Win Streaks", icon = "🔥", iconImage = "rbxassetid://137193378703612", unit = "Streak", store = "LB_WinStreak_v1", accent = { 255, 140, 50 } },
+		{ stat = "Playtime", title = "Time Played", icon = "⏳", iconImage = "rbxassetid://133775724317614", format = "duration", store = "LB_Playtime_v1", accent = { 90, 170, 255 } },
+		{ stat = "Wins", title = "Most Wins", icon = "🏆", iconImage = "rbxassetid://97432506055931", unit = "Wins", store = "LB_Wins_v1", accent = { 240, 200, 70 } },
 		{ stat = "Level", title = "Highest Level", icon = "⭐", unit = "Lvl", store = "LB_Level_v1", accent = { 80, 150, 240 } },
 	},
 }

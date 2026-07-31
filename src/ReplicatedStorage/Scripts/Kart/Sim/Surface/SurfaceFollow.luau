@@ -64,6 +64,11 @@ local forwardFromYaw = MathUtil.forwardFromYaw
 -- driving keeps ground below center, only steep ramps put a wheel above it.
 local SUSPECT_HIT_ABOVE = 0.5
 
+-- How closely a surface past the reach floor must match the one we're on to count as the SAME
+-- road continuing downward (see the continuity branch). ~40 deg: a road that steepens hard still
+-- reads as road, a wall face or an unrelated floor below a ledge does not.
+local ROAD_CONTINUITY_DOT = math.cos(math.rad(40))
+
 -- Occlusion ray height for the LOW ramp-side case: cast this far above the chassis's
 -- GROUND level (not its center) so a short side wall sitting entirely below center is
 -- still intersected. Low enough to catch ~1-stud sides, above ground-seam noise.
@@ -355,6 +360,11 @@ function SurfaceFollow.sampleSuspension(
 	-- keeps the wheels registering through a bounce so it stays GROUNDED and the spring damps it out.
 	-- Wheels in the extra band give ~0 spring force (travel <= 0), so this only affects staying grounded.
 	local detectReach = maxDroop + stats.GroundStickBand
+	local roadFollowExtra = stats.RoadFollowExtraReach
+	local roadFollowOv = workspace:GetAttribute("Kart_RoadFollowExtraReach")
+	if typeof(roadFollowOv) == "number" then
+		roadFollowExtra = roadFollowOv
+	end
 	local restOff = stats.RestingYOffset * (sizeScale or 1)
 	local upN = if upNormal and upNormal.Y > 0.1 then upNormal else Vector3.yAxis
 
@@ -401,8 +411,25 @@ function SurfaceFollow.sampleSuspension(
 		local mountY = rootPosition.Y - (upN.X * off.X + upN.Z * off.Z) / upN.Y
 		local reachFloor = mountY - restOff - detectReach
 		local hit = rawHits[i]
+		local certainDrop = false
 		if hit and hit.Position.Y < reachFloor then
-			hit = nil -- ground is below this corner's suspension reach (a ledge) -> no contact
+			-- Past the spring's reach -- but a road that STEEPENS abruptly (the underwater wave
+			-- track) drops the surface past it within a tick or two at speed, every wheel reads a
+			-- miss, and the kart launches off tarmac it should still be driving on. Keep the contact
+			-- while the surface below is CONTINUOUS ROAD: drivable, still angled like the one we're
+			-- on, and within a bounded extra reach. A cliff fails the distance bound; a wall or a
+			-- floor at an unrelated angle fails the slope test. Those still drop out and fall.
+			local withinReach = hit.Position.Y >= reachFloor - roadFollowExtra
+			local continuous = withinReach
+				and hit.Normal:Dot(upN) >= ROAD_CONTINUITY_DOT
+				and WallClassify.isWalkable(hit.Normal, hit.Instance)
+			if not continuous then
+				-- Out of reach AND too far to be a stale-pose misread on a ramp = a drop we can be
+				-- sure of. Shares roadFollowExtra so live-tuning Kart_RoadFollowExtraReach can't open
+				-- a band that is neither continuous road nor a certain drop.
+				certainDrop = not withinReach
+				hit = nil
+			end
 		end
 		local usableY: number? = nil
 		if hit then
@@ -411,6 +438,10 @@ function SurfaceFollow.sampleSuspension(
 			usableY = hit.Position.Y
 			if wheelY then wheelY[i] = hit.Position.Y end
 			if wheelHoldTicks then wheelHoldTicks[i] = 0 end
+		elseif certainDrop then
+			-- The hold cache covers a one-tick seam miss, never a known drop: holding here railed the
+			-- body to ground it had already left (GroundedStep's nSup>=2 branch).
+			if wheelHoldTicks then wheelHoldTicks[i] = holdMax + 1 end
 		elseif wheelY and wheelHoldTicks then
 			wheelHoldTicks[i] = (wheelHoldTicks[i] or 0) + 1
 			if wheelHoldTicks[i] <= holdMax then

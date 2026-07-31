@@ -302,6 +302,18 @@ function AbilityService.primeRaceStart(player: Player)
 	end
 end
 
+-- The loadout a player actually RACED with, for the lobby's ThreeAbillitiesDisplay to show afterwards.
+-- Stamped at GO alongside primeRaceStart rather than at the finish, so a DNF or a mid-race disconnect
+-- still counts as "what you played" -- and only the two race paths call it, which is what keeps
+-- training out of it.
+function AbilityService.recordRaceLoadout(player: Player)
+	local loadout = DataService:Get(player, "EquippedAbilities")
+	if type(loadout) ~= "table" or #loadout == 0 then
+		return
+	end
+	DataService:Set(player, "LastMatchAbilities", table.clone(loadout))
+end
+
 -- A clientless owner (a server-driven bot) has no AbilityClient to run cfg.Apply, so BotDriver
 -- registers a hook here to run the driver-half against the bot's server sim instead.
 local botApplyHook: ((number, string, any) -> ())? = nil
@@ -414,6 +426,79 @@ end
 -- via AbilityBuyRequest. The old "grant every ability on load" crutch is gone.
 local STARTER_ABILITIES = { "Jump", "NitroBoost", "Shield" }
 
+local function castableId(id: any): boolean
+	return type(id) == "string" and #id > 0 and AbilityConfigs.get(id) ~= nil and not AbilityConfigs.isDisabled(id)
+end
+
+-- THE LOADOUT INVARIANT. It is a fixed-width rack, never a list: every slot holds a castable ability,
+-- and no two slots hold the same one while the player owns something else to put there. Breaking it
+-- doesn't error anywhere — it renders as cards that refuse to fire, which is what "I only have one
+-- ability" actually is.
+--
+-- Enforced HERE rather than at each writer because the ways to break it don't look alike: a short
+-- array (an admin trim, a legacy profile), a hole (a lost ability), or a duplicate (the football
+-- pitch's slot lock backfilling with the ability it just displaced). Every one of them collapses to
+-- the same symptom, so they get the same repair. Returns the loadout as it stands afterwards.
+function AbilityService.normalizeLoadout(player: Player): { string }
+	if not DataService:GetProfile(player) then
+		return {}
+	end
+	local current = DataService:Get(player, "EquippedAbilities")
+	current = if type(current) == "table" then current else {}
+
+	-- What may FILL a hole: owned, alive, and never admin-only. An admin who equipped an admin-only
+	-- ability keeps it (the loop below preserves any castable id), but it is not handed out as filler.
+	local pool: { string } = {}
+	local owned = DataService:Get(player, "OwnedAbilities")
+	for _, id in (if type(owned) == "table" then owned else {}) do
+		if castableId(id) and not AbilityConfigs.isAdminOnly(id) and not table.find(pool, id) then
+			table.insert(pool, id)
+		end
+	end
+	for _, id in STARTER_ABILITIES do
+		if castableId(id) and not table.find(pool, id) then
+			table.insert(pool, id) -- grantStarters means these are owned; belt and braces for a torn profile
+		end
+	end
+
+	local width = AbilitySlotConfig.clampCount(#current)
+	local built: { string } = {}
+	local taken: { [string]: boolean } = {}
+	for i = 1, width do
+		local id = current[i]
+		if castableId(id) and not taken[id] then
+			built[i] = id
+			taken[id] = true
+		end
+	end
+	local cursor = 1
+	for i = 1, width do
+		if built[i] then
+			continue
+		end
+		while cursor <= #pool and taken[pool[cursor]] do
+			cursor += 1
+		end
+		-- Owning fewer distinct abilities than the rack is wide is legitimate (admins widen past 3), so
+		-- the last resort repeats rather than leaving a slot empty: a duplicate card still fires.
+		local pick = pool[cursor] or pool[1] or STARTER_ABILITIES[1]
+		built[i] = pick
+		taken[pick] = true
+	end
+
+	local changed = #built ~= #current
+	for i = 1, width do
+		changed = changed or built[i] ~= current[i]
+	end
+	if changed then
+		DataService:Set(player, "EquippedAbilities", built)
+	end
+	if DataService:Get(player, "EquippedAbility") ~= built[1] then
+		DataService:Set(player, "EquippedAbility", built[1])
+	end
+	return built
+end
+
 -- One-time reset: the old build granted every ability free. Strip a legacy profile back to the
 -- starters ONCE (marked by AbilityOwnershipResetV1) — owned list + loadout — so purchases persist after.
 local function resetOwnershipOnce(player: Player)
@@ -510,6 +595,9 @@ function AbilityService.BuyWithVolts(player: Player, abilityId: string): (boolea
 		return false, "already-owned"
 	end
 	local price = AbilityShopConfig.priceOf(abilityId)
+	if price <= 0 then
+		return false, "not-for-sale" -- priced means sellable; see KartShopService.buySkin
+	end
 	local volts = tonumber(DataService:Get(player, "Coins")) or 0
 	if volts < price then
 		return false, "not-enough-volts"
@@ -539,6 +627,7 @@ function AbilityService:Start()
 		grantStarters(player)
 		grantAllForTesting(player)
 		scrubLoadout(player)
+		AbilityService.normalizeLoadout(player) -- repairs a profile already saved with a collapsed rack
 	end)
 	-- Catch-up: profiles that finished loading before this service started.
 	for _, player in Players:GetPlayers() do
@@ -573,10 +662,13 @@ function AbilityService:Start()
 	-- the player's EquippedAbility without going through the chat-based
 	-- admin commands. Auto-grants the ability if the player doesn't own
 	-- it yet so a fresh profile can try every ability immediately.
-	-- Gated by workspace.AbilityDevMode (defaults to true while we're
-	-- prototyping the roster); flip the attribute off to disable.
+	-- OFF, for the same reason KartDevMode is: the ability roster is SOLD — by the garage and by the
+	-- rotating shelf in StockShopService — and the dev top-up below grants every ability and every
+	-- ability skin on join, which leaves that shelf with nothing to sell. It defaulted to true while
+	-- the roster was being prototyped and was still true in the live place, so the whole ability
+	-- economy was being given away. /unlock turns it back on for a session, /lock turns it off.
 	if workspace:GetAttribute("AbilityDevMode") == nil then
-		workspace:SetAttribute("AbilityDevMode", true)
+		workspace:SetAttribute("AbilityDevMode", false)
 	end
 	devEquip.OnServerEvent:Connect(function(player, abilityId, slot)
 		if workspace:GetAttribute("AbilityDevMode") ~= true then return end

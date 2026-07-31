@@ -26,6 +26,7 @@ local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local Shared = ReplicatedStorage.Scripts
 local Config = ReplicatedStorage.Config
 local Network = require(Shared.Network)
+local RateLimit = require(Shared.RateLimit)
 local MatchModes = require(Config.MatchModes)
 local Import = require(script:FindFirstAncestor("Services").Import)
 local MatchService = Import("MatchService")
@@ -343,7 +344,15 @@ function MatchmakingService:Start()
 	if not MatchService:IsHubServer() then
 		return
 	end
-	Network.OnServerEvent("MatchmakeRequest"):Connect(onRequest)
+	-- Per second. A join/leave rewrites the queue AND broadcasts it to everyone else waiting in it, so
+	-- an unthrottled flip-flop is a spam channel into every queued player's client, not just our own
+	-- work. Pressing a mode tile is one call; 4 leaves room for a party member being pulled along.
+	local requestLimit = RateLimit.New(4)
+	Network.OnServerEvent("MatchmakeRequest"):Connect(function(player, payload)
+		if requestLimit:CheckRate(player) then
+			onRequest(player, payload)
+		end
+	end)
 	Players.PlayerRemoving:Connect(function(player)
 		local displaced, t = removeGroupOf(player.UserId)
 		if t then

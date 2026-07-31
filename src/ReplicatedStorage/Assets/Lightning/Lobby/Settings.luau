@@ -1,4 +1,7 @@
--- Lobby Lighting preset. Captured from the "Matchmaking system" place (the lobby/hub).
+-- Night half of the lobby day/night cycle; "LobbyDay" is the day half and the captured world look.
+-- Deliberately the SAME skybox as day: a skybox is a fixed texture, so ClockTime can't darken it. Night
+-- comes from the sun dropping below the horizon (geometry, shadows, sun direction) plus an ambient below
+-- day's -- leave OutdoorAmbient at or above the day value and the sunless scene just reads as flat day.
 -- Scalars = the Lighting service's own props; Effects = data the controller builds into Lighting.
 
 return {
@@ -6,8 +9,8 @@ return {
 
 	Scalars = {
 		Ambient = Color3.fromRGB(0, 0, 0),
-		OutdoorAmbient = Color3.fromRGB(120, 137, 157),
-		Brightness = 4,
+		OutdoorAmbient = Color3.fromRGB(45, 50, 68),
+		Brightness = 2,
 		ColorShift_Top = Color3.fromRGB(255, 250, 240),
 		ColorShift_Bottom = Color3.fromRGB(0, 0, 0),
 		EnvironmentDiffuseScale = 1,
@@ -15,8 +18,8 @@ return {
 		ExposureCompensation = 0,
 		GlobalShadows = true,
 		ShadowSoftness = 0.05,
-		ClockTime = 23.74,
-		GeographicLatitude = 32.89,
+		ClockTime = 0,
+		GeographicLatitude = 32.887,
 		FogColor = Color3.fromRGB(192, 192, 192),
 		FogStart = 0,
 		FogEnd = 100000,

@@ -10,6 +10,10 @@
 	                        re-queue) + Stats (player headshot, WinStreak, Wins). Rematch re-queues the
 	                        last mode; Leave cancels the queue.
 	Cleared back to the lobby on the next Voting/Racing/Intermission phase.
+
+	This half is the LAST beat of the end screen: it flies in after WinStatsController has finished
+	dealing its cards, so the result is read before the way off it is offered. Leaving fades the two
+	sections that own an exit and cuts the rest.
 ]]
 
 local Players = game:GetService("Players")
@@ -24,9 +28,19 @@ local Controllers = script:FindFirstAncestor("Controllers")
 local SharedUI = Controllers:WaitForChild("Shared")
 local UI = require(SharedUI:WaitForChild("UI"))
 local UIAnim = require(SharedUI:WaitForChild("UIAnim"))
+local UiSound = require(SharedUI:WaitForChild("UiSound"))
 local Transitions = require(SharedUI:WaitForChild("Transitions"))
 local PlayMenuController = require(Controllers:WaitForChild("Lobby"):WaitForChild("Panels"):WaitForChild("PlayMenuController"))
 local DataController = require(Controllers:WaitForChild("DataController"))
+local Results = Controllers:WaitForChild("Results")
+local WinStatsController = require(Results:WaitForChild("WinStatsController"))
+local WinnerShowcaseController = require(Results:WaitForChild("WinnerShowcaseController"))
+
+-- Entrance timing, measured against WinStatsController's card deal (~0.6s for three cards).
+local ACTIONS_DELAY = 0.62
+local STACK_LAG = 0.06
+local STATS_DROP = 40 -- px the player card falls from
+local STACK_SLIDE = 70 -- px the button stack flies in from, off to the right
 
 local RematchBarController = {}
 
@@ -60,6 +74,33 @@ local function setText(label: TextLabel?, text: string)
 	end
 end
 
+-- WinPanel sections that run their own exit; showLobby's sweep must not cut them short.
+local SELF_HIDING: { [string]: true } = { Banner = true, Panels = true, Actions = true }
+local EXIT_FADE = 0.18
+local exitToken = 0
+
+-- Fade the nodes the entrance flew IN (the player card, the button stack) rather than the Actions
+-- frame above them: two fades rooted at different ancestors both drive one label's transparency, and
+-- whichever loses leaves it parked.
+local function hidePost()
+	local screen = postScreen
+	if not (screen and screen.Visible) then
+		return
+	end
+	exitToken += 1
+	local token = exitToken
+	for _, node in { statsFrame, rematchFrame, unavailableFrame } do
+		if node and node.Visible then
+			UIAnim.fadeTree(node, 1, EXIT_FADE)
+		end
+	end
+	task.delay(EXIT_FADE, function()
+		if token == exitToken then
+			screen.Visible = false
+		end
+	end)
+end
+
 local function showLobby()
 	-- Leaving the end screen: drop the exclusive `results` blanking so the lobby/kart UI comes back.
 	UI.setContext("results", false, "RematchBar")
@@ -67,9 +108,17 @@ local function showLobby()
 	-- Close the WHOLE win screen, not just our buttons. Rematch/Leave fire on the click, which can beat
 	-- the phase packet the other two sections hide on — without this the banner + stat cards sit over
 	-- the lobby until the next RoundPhase lands.
+	if postScreen and postScreen.Visible then
+		UiSound.close() -- the whole end screen is leaving, so it gets the standard dismissal cue once
+	end
+	-- Banner and cards fade themselves out; anything else under WinPanel is cut. Hard-hiding those two
+	-- here instead would beat their own exit (they hide on the same phase packet) and blink them out.
+	WinnerShowcaseController.dismiss()
+	WinStatsController.dismiss()
+	hidePost()
 	if winPanel then
 		for _, section in winPanel:GetChildren() do
-			if section:IsA("GuiObject") then
+			if section:IsA("GuiObject") and not SELF_HIDING[section.Name] then
 				section.Visible = false
 			end
 		end
@@ -119,6 +168,12 @@ local function onScoreboard(results: any)
 	if isSpectating() then
 		return
 	end
+	-- Also raised on the PostRace phase packet; doing it here too means the chrome blanks even when the
+	-- screen is driven by a bare Scoreboard (the /testwin dev command). Idempotent either way.
+	UI.setContext("results", true, "RematchBar")
+	holdingResults = true
+	exitToken += 1 -- retire a pending exit so it can't hide the screen we are about to open
+
 	fillStats()
 	if statsFrame then statsFrame.Visible = true end
 
@@ -128,6 +183,22 @@ local function onScoreboard(results: any)
 
 	if playFrame then playFrame.Visible = false end
 	postScreen.Visible = true
+
+	-- Last beat of the screen: the buttons arrive after the stat cards have finished dealing, so the
+	-- player reads the result before they are offered a way off it. The card drops in from above, the
+	-- button stack in from the right — both absolutely positioned, so Position is free to travel.
+	local stack = if canRematch then rematchFrame else unavailableFrame
+	if statsFrame then
+		UIAnim.slideIn(statsFrame, Vector2.new(0, -STATS_DROP), { delay = ACTIONS_DELAY })
+	end
+	if stack then
+		UIAnim.slideIn(stack, Vector2.new(STACK_SLIDE, 0), { delay = ACTIONS_DELAY + STACK_LAG })
+	end
+	task.delay(ACTIONS_DELAY, function()
+		if postScreen and postScreen.Visible then
+			UiSound.play(UiSound.OPEN, 0.4)
+		end
+	end)
 end
 
 local function onRoundPhase(payload: any)

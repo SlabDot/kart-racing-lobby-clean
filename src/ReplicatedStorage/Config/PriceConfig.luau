@@ -79,6 +79,7 @@ PriceConfig.Volts = {
 		Kart4_ApexGT = 1500, -- Epic
 		Kart5_HotShot = 3000, -- Legendary
 		Kart6_Hypercar = 3000, -- Legendary
+		Kart4_BananaDenis = 3000, -- Legendary
 		Kart1_HoverKart = 5000, -- Mythic
 		Kart6_ArminSupercar = 5000, -- Admin; never sold (Owners allowlist), the row is display only
 		Kart6_ShadowDrifter = 5000, -- Admin; never sold (Owners allowlist), the row is display only

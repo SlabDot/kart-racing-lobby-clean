@@ -23,6 +23,8 @@
 
 local Players = game:GetService("Players")
 
+local HudScale = require(script.Parent:WaitForChild("HudScale"))
+
 local UI = {}
 
 local player = Players.LocalPlayer
@@ -127,16 +129,51 @@ local EXCLUSIVE = {
 	-- of the showroom. Blank to the garage itself; ScreenFade covers the open/close either way.
 	showcase = { KartsGarage = true, ScreenFade = true },
 	-- Queueing: the mode picker (GamemodeHolder — 1v1 / 2v2 / … / Ranked) and the search banner are the
-	-- only things on screen until the player leaves the queue. LobbyHUD is whitelisted for its VsFrame
-	-- child (the team strip the pad exists to show) — PlayMenuController hides the HUD's other children
+	-- only things on screen until the player leaves the queue. LobbyHUD is whitelisted for its JoinNoti
+	-- child (the queue card the pad exists to show) — PlayMenuController hides the HUD's other children
 	-- itself, since they are not units of their own.
 	matchmaking = { LobbyHUD = true, SearchingForPlayer = true, GamemodeHolder = true },
 	-- Viewing another player's profile: the card is the whole screen, so the lobby chrome, the daily
 	-- tasks strip and the touch controls all clear out behind it. Set by PlayerProfileController.
 	profile = { PlayerProfileUI = true },
+	-- The rotating ability shelf: the shop IS the screen while it's up, so the lobby chrome, the tasks
+	-- strip and the currency HUD all clear out behind it. Notice rides along because the shop's own
+	-- answers go through it ("Bought X!", "Not enough Volts") -- blanking that would swallow the reply
+	-- to the button the player just pressed. Set by StockShopController.
+	-- GiftPicker + its scrim ride along too: the gift button is ON a shelf card, so the picker it opens
+	-- is part of the shop, not something that replaced it.
+	stockShop = { StockShop = true, Notice = true, GiftPicker = true, GiftScrim = true },
+}
+
+-- Zoneless: the settings panel is opened from the topbar gear in EVERY zone, so an exclusive context
+-- (queue, results, garage, spectate) must not blank it — or the gear that opens it. TopbarPlus builds
+-- its own screens at runtime as TopbarStandard / TopbarCentered (+ their Clipped twins).
+local function alwaysShown(name: string): boolean
+	return name == "SettingsPanel" or string.sub(name, 1, 6) == "Topbar"
+end
+
+-- Which scale slider a screen follows. Only screens that DON'T attach themselves need naming: a
+-- controller calling HudScale.attach with its own group and reference size keeps ownership.
+local HUD_GROUP = {
+	KartHUD = true,
+	AbilityBar = true,
+	MobileControls = true,
+	MobileSteer = true,
+	MobileJoystick = true,
+	KeybindHints = true,
+	TrainingHud = true,
+	Countdown = true,
+	Overtake = true,
+	RaceInfoHud = true,
+	MiniLeaderboard = true,
+	Scoreboard = true,
+	ScoreboardSolo = true,
+	CheckpointArrow = true,
+	ActionFeed = true,
 }
 
 local pg: Instance? = nil
+local changedSubs: { () -> () } = {}
 local activeContexts: { [string]: boolean } = {}
 local exclusiveHidden: { [Instance]: boolean } = {} -- nodes (ScreenGui or Frame) we force-hid for an exclusive context
 local initialized = false
@@ -245,7 +282,8 @@ end
 -- activeContexts would pick either one at random. The end screen outranks the spectate bar.
 -- `matchmaking` is last: it is a lobby state, so anything that means a match actually started (results,
 -- spectate) outranks a queue that is on its way out anyway.
-local EXCLUSIVE_PRIORITY = { "results", "abilityPick", "spectate", "showcase", "matchmaking", "profile" }
+local EXCLUSIVE_PRIORITY =
+	{ "results", "abilityPick", "spectate", "showcase", "matchmaking", "stockShop", "profile" }
 
 -- The whitelist of the highest-priority active exclusive context, or nil if none is active.
 local function exclusiveWhitelist(): { [string]: boolean }?
@@ -306,7 +344,7 @@ local function applyExclusive()
 	if wl then
 		stopWatching() -- the node set changes between contexts; rebuild rather than accumulate
 		for _, node in exclusiveNodes(g) do
-			local allowed = wl[node.Name]
+			local allowed = wl[node.Name] or alwaysShown(node.Name)
 			if not allowed and isShown(node) then
 				exclusiveHidden[node] = true
 				setShown(node, false)
@@ -350,6 +388,17 @@ local function applyHuds()
 		end
 	end
 	applyExclusive()
+	for _, fn in changedSubs do
+		task.spawn(fn)
+	end
+end
+
+-- For HUDs that drive their own Visible outside the registry (the in-game HUD sections): re-assert
+-- after every apply. The exclusive restore above hands a node back EXACTLY as it found it, and the
+-- race HUD animates out — so a panel still mid-retract when `results` snapshots the screen is switched
+-- back on when that context clears, over the lobby, with its owner believing it is already down.
+function UI.onChanged(fn: () -> ())
+	table.insert(changedSubs, fn)
 end
 
 -- Who is asserting each context. A context stays active until EVERY owner releases it: `spectate` is
@@ -405,6 +454,83 @@ end
 
 -- LAYOUT (flatten) ----------------------------------------------------------
 
+-- Every screen PlayerGui has held this session. A name arriving a SECOND time is a ResetOnSpawn
+-- re-copy: the instance the controllers bound at Init has been destroyed under them, so they spend
+-- the rest of the session writing Visible on orphans while the live copy sits at whatever Studio
+-- authored (dark, for a container). Nothing here can re-bind them — the fix is ResetOnSpawn = false
+-- on the screen, so name it loudly rather than leaving a dead UI to be found in play.
+local seenScreens: { [string]: boolean } = {}
+
+local function noteScreen(s: ScreenGui)
+	if seenScreens[s.Name] then
+		warn(`[UI] {s.Name} was re-copied on respawn — set ResetOnSpawn = false on it in StarterGui; its controllers now hold destroyed frames`)
+	end
+	seenScreens[s.Name] = true
+	table.clear(hudCache)
+	if UI.Containers[s.Name] and UI.Huds[s.Name] == nil then
+		s.Enabled = true
+	end
+end
+
+-- The HUD/menu scale sliders used to reach only the eight code-built HUDs that remembered to call
+-- HudScale.attach, so moving them did nothing to the authored screens the player is actually looking
+-- at. Bind every authored screen's top-level frames to their group instead (a ScreenGui can't carry a
+-- UIScale). Purely multiplicative and 1.0 by default, so the designer's layout is untouched until the
+-- player asks. Authored screens only — the runtime ones (topbar, menu launcher) size themselves.
+local autoScaled: { [Instance]: boolean } = {}
+
+-- Code-built screens size themselves (TopbarPlus lays its widgets out against the real topbar inset;
+-- the menu launcher and the FPS pill are viewport-relative already), so they stay out of this.
+local RUNTIME_SCREEN_PREFIXES = { "Topbar", "Menu_", "MenuLauncher", "FpsCounter" }
+
+local function isRuntimeScreen(name: string): boolean
+	for _, prefix in RUNTIME_SCREEN_PREFIXES do
+		if string.sub(name, 1, #prefix) == prefix then
+			return true
+		end
+	end
+	return false
+end
+
+local function autoScale(screen: ScreenGui)
+	if autoScaled[screen] or isRuntimeScreen(screen.Name) then
+		return
+	end
+	autoScaled[screen] = true
+	local fallback = if HUD_GROUP[screen.Name] then "hud" else "menu"
+
+	-- A full-bleed wrapper (size 1,1 at the screen corner) is not a HUD — it's a canvas the real HUDs
+	-- are positioned inside. Scaling IT drags everything toward its corner anchor, which is what made
+	-- shrinking look like the HUD flying off. Scale the frames inside instead: each already carries the
+	-- anchor for the edge it hugs, so it shrinks in place.
+	local function isFullBleed(f: GuiObject): boolean
+		local s = f.Size
+		return s.X.Scale >= 0.99 and s.Y.Scale >= 0.99 and s.X.Offset == 0 and s.Y.Offset == 0
+	end
+
+	local function bindFrame(f: GuiObject, group: string, depth: number)
+		if isFullBleed(f) and depth < 2 then
+			for _, child in f:GetChildren() do
+				if child:IsA("GuiObject") then
+					bindFrame(child, if HUD_GROUP[child.Name] then "hud" else group, depth + 1)
+				end
+			end
+			return
+		end
+		HudScale.autoGroup(f, group)
+	end
+
+	local function bind(child: Instance)
+		if child:IsA("GuiObject") then
+			bindFrame(child, if HUD_GROUP[child.Name] then "hud" else fallback, 0)
+		end
+	end
+	for _, child in screen:GetChildren() do
+		bind(child)
+	end
+	screen.ChildAdded:Connect(bind)
+end
+
 local function hoist(child: Instance)
 	local g = gui()
 	if g and child:IsA("ScreenGui") then
@@ -418,6 +544,7 @@ local function hoist(child: Instance)
 				setShown(child, shown)
 			end
 		end
+		autoScale(child :: ScreenGui)
 	end
 end
 
@@ -456,11 +583,32 @@ function UI.init()
 	initialized = true
 	local g = player:WaitForChild("PlayerGui")
 	pg = g
+	-- Seed the roster BEFORE hoisting: hoist reparents folder-nested screens, which fires the handler
+	-- below, and a screen we hadn't recorded yet would read as a fresh copy.
+	for _, node in g:GetDescendants() do
+		if node:IsA("ScreenGui") then
+			seenScreens[node.Name] = true
+		end
+	end
 	for _, node in g:GetChildren() do
 		watchFolder(node)
 	end
-	g.ChildAdded:Connect(watchFolder)
+	-- StarterGui's copy can land AFTER this runs (it is tied to the character, not to PlayerScripts
+	-- loading), so binding only what is already here left the authored screens — the ability bar, the
+	-- touch cluster, the lobby chrome — with no scale binding at all in the common case.
+	g.ChildAdded:Connect(function(node)
+		watchFolder(node)
+		if node:IsA("ScreenGui") then
+			noteScreen(node)
+			autoScale(node)
+		end
+	end)
 	enableContainers(g)
+	for _, node in g:GetChildren() do
+		if node:IsA("ScreenGui") then
+			autoScale(node)
+		end
+	end
 	applyHuds()
 end
 

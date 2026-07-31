@@ -104,6 +104,10 @@ local SUSP_SAMPLE_INTERVAL = 1 / 30
 -- per-wheel suspension travel is imperceptible that far out. Re-checked a few times a sec.
 local SUSP_LOD_DIST = 220
 local SUSP_LOD_CHECK_INTERVAL = 0.2
+-- Airborne (jump / balloon): ground-planting is meaningless up there. Near the ground it rails
+-- the wheel to full droop, and high up the ray misses entirely and the last target sticks for the
+-- whole float. Hang the wheels a touch below rest instead, like an unloaded spring.
+local SUSP_AIR_DROOP = 0.25
 
 export type Handle = {
 	detach: () -> (),
@@ -339,9 +343,10 @@ function WheelAnimator.attach(
 			handlebarMax = math.rad(if typeof(hm) == "number" then hm else HANDLEBAR_MAX_DEG)
 		end
 		local suspOn = SUSP_ENABLED and suspLodOn and not suspDisabled
+		local airborne = state.onGround == false
 		-- Raycast the ground only on a sample frame (30Hz); travel eases toward the last
 		-- sampled target every frame below.
-		local doSuspSample = suspOn and (now - lastSuspSampleAt >= SUSP_SAMPLE_INTERVAL)
+		local doSuspSample = suspOn and not airborne and (now - lastSuspSampleAt >= SUSP_SAMPLE_INTERVAL)
 		-- On a sample tick, only one axle pair raycasts (front i<=2 / rear i>=3); the other holds.
 		local sampleFront = doSuspSample and suspPhase == 0
 		local sampleRear = doSuspSample and suspPhase == 1
@@ -369,6 +374,8 @@ function WheelAnimator.attach(
 			local sampleThis = if i <= 2 then sampleFront else sampleRear
 			if not suspOn then
 				w.targetTravel = 0  -- off / far: ease back to rigid rest
+			elseif airborne then
+				w.targetTravel = -SUSP_AIR_DROOP * sScale
 			elseif sampleThis and w.part then
 				-- rest offset + radius were captured at attach scale; bring them to live scale.
 				local restPos = (bodyCF * CFrame.new(w.restInBody.Position * sScale)).Position

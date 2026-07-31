@@ -5,13 +5,16 @@
 
 	  * The panels (AbilityPanelDisplay): the ability the server put on them -- a fixed podium
 	    headliner (Top = 1/2/3) or a rotating offer -- as AbilityId / Rarity / Stock / PriceRobux
-	    attributes. This repaints when they change, and the panel is the buy button: pressing one
-	    prompts its Robux product. The price shown is the storefront's (what will actually be
-	    charged) rather than the attribute's, and a panel with no product behind it -- or holding an
-	    ability you already own -- doesn't take presses.
-	  * The loadout panels (ThreeAbillitiesDisplay): the LOCAL player's own equipped loadout, one part
-	    per slot carrying a LoadoutSlot attribute, each showing the key that fires it. Client-side
-	    because it is per-player.
+	    attributes. This repaints when they change, and the whole panel is a button: pressing one
+	    deep-links into the garage's ability rail on that ability, where it can actually be read and
+	    bought. The price shown is the storefront's (what will actually be charged) rather than the
+	    attribute's.
+	  * The loadout panels (ThreeAbillitiesDisplay): the LOCAL player's last RACED loadout, on parts
+	    carrying a LoadoutSlot attribute -- either the authored three-card AbilityBar or the older
+	    one-part-per-slot Holder. Client-side because it is per-player: every client repaints the same
+	    world gui and sees only its own answer. Races only, never training (AbilityService writes
+	    LastMatchAbilities at GO, and nothing in the training area calls it); a profile that has never
+	    raced still carries the starter three, which is what a new player sees.
 	  * The floor ring (GroupRing): always lit, brightens while the local player stands in it, and is
 	    what opens the stock shelf -- stepping in opens the StockShop panel, stepping out closes it.
 
@@ -39,9 +42,15 @@ local AbilityShopConfig = require(ReplicatedStorage.Config.AbilityShopConfig)
 local RarityConfig = require(ReplicatedStorage.Config.RarityConfig)
 local DataController = require(Controllers.DataController)
 local Monetization = require(Controllers:WaitForChild("Monetization"):WaitForChild("MonetizationController"))
-local GarageData = require(Controllers:WaitForChild("Lobby"):WaitForChild("Garage"):WaitForChild("GarageData"))
+local KartShowcaseController =
+	require(Controllers:WaitForChild("Lobby"):WaitForChild("Garage"):WaitForChild("KartShowcaseController"))
 local Keybinds = require(Controllers:WaitForChild("Shared"):WaitForChild("Keybinds"))
 local MenuManager = require(Controllers:WaitForChild("Shared"):WaitForChild("MenuManager"))
+local UIAnim = require(Controllers:WaitForChild("Shared"):WaitForChild("UIAnim"))
+local UiSound = require(Controllers:WaitForChild("Shared"):WaitForChild("UiSound"))
+local WorldPanelInput = require(Controllers:WaitForChild("Shared"):WaitForChild("WorldPanelInput"))
+local AbilityIcon = require(Controllers:WaitForChild("Shared"):WaitForChild("AbilityIcon"))
+local AbilityCard = require(Controllers:WaitForChild("Shared"):WaitForChild("AbilityCard"))
 
 local PANEL_NAME = "AbilityPanelDisplay"
 local SHOP_NAME = "AbilityShop"
@@ -65,6 +74,8 @@ type Slots = {
 	robux: ImageLabel?,
 	shine: ImageLabel?,
 	buy: TextButton?, -- a transparent hit area over the whole panel, added below
+	holder: GuiObject?, -- the art the press target sits over; this is what actually moves on hover
+	canvas: BasePart, -- the part the gui is raycast against; owns whether the panel takes input at all
 }
 
 local function tintShine(shine: ImageLabel?, rarity: string?)
@@ -81,6 +92,12 @@ local function slotsOf(panel: BasePart): Slots?
 	if not holder then
 		return nil
 	end
+	-- A SurfaceGui takes input through a RAYCAST at its part, so a part with CanQuery off swallows every
+	-- press aimed at the gui on it -- the buttons look and light up fine and simply never fire. The art
+	-- ships these panels non-queryable (they are decoration until something binds them), so the binder
+	-- turns it back on. Local-only, and re-applied on every streaming cycle because the part is new.
+	local canvas = if surface and surface:IsA("BasePart") then surface :: BasePart else panel
+	canvas.CanQuery = true
 	-- Two authored layouts are in the wild: "Price" as a plain TextLabel, or as a row holding an
 	-- "Amount" label next to a "RobuxIcon". Accept either so re-authoring the gui in Studio doesn't
 	-- silently stop the price from painting.
@@ -110,6 +127,8 @@ local function slotsOf(panel: BasePart): Slots?
 		robux = price and price:FindFirstChild("RobuxIcon") :: ImageLabel?,
 		shine = holder:FindFirstChild("Shine") :: ImageLabel?,
 		buy = buy,
+		holder = holder :: GuiObject,
+		canvas = canvas,
 	}
 end
 
@@ -134,9 +153,11 @@ local function paint(panel: BasePart, slots: Slots)
 		slots.amount.Text = if typeof(price) == "number" then tostring(price) else ""
 	end
 	if slots.buy then
-		local sellable = live ~= nil and not GarageData.owns("Abilities", abilityId)
-		slots.buy.Visible = sellable
-		slots.buy.Active = sellable
+		-- Always pressable now that a press opens the garage rather than charging: an ability you already
+		-- own is still worth walking up to (skins, equipping), and a panel with no product behind it is
+		-- exactly the one a player most needs taken somewhere they can read about it.
+		slots.buy.Visible = true
+		slots.buy.Active = true
 	end
 	local rarity = panel:GetAttribute("Rarity")
 	tintShine(slots.shine, if typeof(rarity) == "string" then rarity else nil)
@@ -159,6 +180,16 @@ end
 local livePanels: { [BasePart]: Slots } = {}
 local liveSlots: { [BasePart]: number } = {}
 
+-- Input can stop without a MouseLeave (a menu opening drops the whole surface's CanQuery), which
+-- would leave whichever panel was hovered stuck at its hover scale. Put every live panel back.
+local function releasePanelHovers()
+	for _, slots in livePanels do
+		if slots.holder then
+			UIAnim.scaleTo(slots.holder :: GuiObject, 1)
+		end
+	end
+end
+
 local function bind(panel: BasePart)
 	local slots = slotsOf(panel)
 	if not slots then
@@ -166,6 +197,9 @@ local function bind(panel: BasePart)
 		return
 	end
 	livePanels[panel] = slots
+	-- Ownership of the canvas's CanQuery passes here: a wall panel that still lights up and deep-links
+	-- from behind an open garage reads as a bug, so the stand goes inert while a lobby menu is up.
+	WorldPanelInput.register(slots.canvas, releasePanelHovers)
 	local function repaint()
 		paint(panel, slots)
 	end
@@ -174,10 +208,28 @@ local function bind(panel: BasePart)
 		panel:GetAttributeChangedSignal(attr):Connect(repaint)
 	end
 	if slots.buy then
+		-- The hit area is a transparent overlay, so the motion goes on the ART under it (opts.target) --
+		-- scaling the overlay would animate nothing. The authored Shine doubles as the hover light: it
+		-- already carries the tier colour, so pointing at a panel brightens it in its OWN rarity rather
+		-- than in some generic highlight. lightDim is wide because on a wall, three studs away, a 4%
+		-- scale on its own is not a reaction anyone notices.
+		UIAnim.bindButton(slots.buy, {
+			target = slots.holder,
+			lights = if slots.shine then { slots.shine :: GuiObject } else nil,
+			lightDim = 0.45,
+			hover = 1.06,
+		})
 		slots.buy.Activated:Connect(function()
+			if WorldPanelInput.blocked() then
+				return -- a press already in flight when a menu opened
+			end
 			local abilityId = panel:GetAttribute("AbilityId")
 			if typeof(abilityId) == "string" then
-				Monetization:PromptCatalog("Abilities", abilityId)
+				UiSound.play(UiSound.TICK, 0.3, 1.35)
+				-- The panel advertises; the garage sells. A Robux prompt straight off a wall gave the player
+				-- no way to see what they were buying, so the press deep-links to the ability's own rail
+				-- entry instead -- where the description, the skins and both prices live.
+				KartShowcaseController.OpenTo("abilities", abilityId)
 			end
 		end)
 	end
@@ -190,12 +242,90 @@ local function repaintPanels()
 	end
 end
 
--- THE COUNTER SLOTS: one free-standing part per loadout slot, so they can be positioned
--- independently in Studio. Found by the LoadoutSlot attribute rather than by name or parent, so
--- moving or renaming one doesn't unbind it.
+-- THE COUNTER SLOTS: free-standing parts carrying a LoadoutSlot attribute, so they can be positioned
+-- independently in Studio. Found by that attribute rather than by name or parent, so moving or
+-- renaming one doesn't unbind it.
+--
+-- What they show is the loadout the player last RACED with (LastMatchAbilities), not what is equipped
+-- right now: the stand is a record of the last round, and a profile that has never raced carries the
+-- starter three, so "hasn't played yet" needs no special case here.
+local function lastRaced(): { any }
+	local loadout = DataController:Get("LastMatchAbilities")
+	return if type(loadout) == "table" then loadout else {}
+end
+
+-- The shine tweens hold their gradients alive, so a repaint has to stop the previous dressing first --
+-- and so does a part streaming out, or a lap of the lobby leaves a looping tween per streaming cycle.
+local barShines: { [GuiObject]: () -> () } = {}
+
+local function releaseBarShines(root: Instance)
+	for card, stop in barShines do
+		if card:IsDescendantOf(root) or card == root then
+			stop()
+			barShines[card] = nil
+		end
+	end
+end
+
+-- One part, the whole row: the authored AbilityBar ships the same card art the in-race bar does, so
+-- the cards are painted through the shared AbilityCard/AbilityIcon pair rather than re-resolving icon
+-- and tier here.
+local function paintLoadoutBar(bar: GuiObject)
+	local loadout = lastRaced()
+	-- All three cards share the name "Ability", so slot order is the UIListLayout's, not GetChildren's:
+	-- the leftmost card has to be the one the leftmost key fires.
+	local cards: { GuiObject } = {}
+	for _, card in bar:GetChildren() do
+		if card:IsA("GuiObject") and card.Name == "Ability" then
+			table.insert(cards, card)
+		end
+	end
+	table.sort(cards, function(a, b)
+		return a.LayoutOrder < b.LayoutOrder
+	end)
+	for index, card in cards do
+		local abilityId = loadout[index]
+		if type(abilityId) ~= "string" then
+			abilityId = nil
+		end
+		local label = card:FindFirstChild("Ability") :: TextLabel?
+		if label then
+			label.Text = AbilityIcon.name(abilityId) or "—"
+		end
+		local icon = card:FindFirstChild("AbilityIcon", true) :: ImageLabel?
+		if icon then
+			local image = if abilityId then AbilityIcon.image(abilityId) else nil
+			icon.Image = if type(image) == "string" then image else ""
+			-- Some abilities are emoji-only: hide the placeholder rather than show a broken square.
+			icon.ImageTransparency = if icon.Image == "" then 1 else 0
+		end
+		-- The live binding, not the authored glyph: slot keys are Q/E/R by default and a player can
+		-- rebind them, so the authored "SHIFT" would start wrong and drift further.
+		local keybind = card:FindFirstChild("Keybind")
+		local keyLabel = keybind and keybind:FindFirstChildWhichIsA("TextLabel", true)
+		if keyLabel then
+			keyLabel.Text = Keybinds.slotLabel(index)
+		end
+		local stop = barShines[card :: GuiObject]
+		if stop then
+			stop()
+		end
+		barShines[card :: GuiObject] =
+			AbilityCard.dress(card :: GuiObject, AbilityIcon.rarity(abilityId), AbilityCard.phaseFor(index))
+	end
+end
+
 local function paintLoadoutSlot(part: BasePart, slot: number)
 	local gui = part:FindFirstChild("LoadoutDisplay")
-	local holder = gui and gui:FindFirstChild("Holder")
+	if not gui then
+		return
+	end
+	local bar = gui:FindFirstChild("AbilityBar")
+	if bar and bar:IsA("GuiObject") then
+		return paintLoadoutBar(bar)
+	end
+	-- The older authored layout: one part per slot, one ability each.
+	local holder = gui:FindFirstChild("Holder")
 	if not holder then
 		return
 	end
@@ -204,12 +334,9 @@ local function paintLoadoutSlot(part: BasePart, slot: number)
 	local name = holder:FindFirstChild("AbilityName") :: TextLabel?
 	local shine = holder:FindFirstChild("Shine") :: ImageLabel?
 
-	local loadout = DataController:Get("EquippedAbilities")
-	local abilityId = if type(loadout) == "table" then loadout[slot] else nil
+	local abilityId = lastRaced()[slot]
 	local ability = if type(abilityId) == "string" then AbilityConfigs.get(abilityId) else nil
 	if key then
-		-- The live binding, not the part's name: slot keys are Q/E/R by default and a player can
-		-- rebind them, so a hardcoded "QRT" would start wrong and drift further.
 		key.Text = Keybinds.slotLabel(slot)
 	end
 	if icon then
@@ -222,7 +349,8 @@ local function paintLoadoutSlot(part: BasePart, slot: number)
 end
 
 local function bindLoadoutSlot(part: BasePart, slot: number)
-	if not (part:FindFirstChild("LoadoutDisplay") and part.LoadoutDisplay:FindFirstChild("Holder")) then
+	local gui = part:FindFirstChild("LoadoutDisplay")
+	if not (gui and (gui:FindFirstChild("AbilityBar") or gui:FindFirstChild("Holder"))) then
 		warn(string.format("[AbilityShopDisplay] %s has no LoadoutDisplay gui", part:GetFullName()))
 		return
 	end
@@ -356,7 +484,10 @@ function AbilityShopDisplay:Start()
 		shop.DescendantAdded:Connect(consider)
 		shop.DescendantRemoving:Connect(function(inst)
 			livePanels[inst] = nil
-			liveSlots[inst] = nil
+			if liveSlots[inst] then
+				liveSlots[inst] = nil
+				releaseBarShines(inst)
+			end
 		end)
 
 		-- One subscription for the whole stand, not one per part: what a repaint covers is whatever is
@@ -366,7 +497,12 @@ function AbilityShopDisplay:Start()
 			repaintPanels()
 			repaintSlots()
 			DataController:OnChange("OwnedAbilities", repaintPanels)
-			DataController:OnChange("EquippedAbilities", repaintSlots)
+			-- Written once per race, at GO, so this lands while the player is out on the track and the
+			-- stand is already showing the new row by the time they walk back to it.
+			DataController:OnChange("LastMatchAbilities", repaintSlots)
+			-- An equip changes the ability SKIN a card wears (AbilityIcon is skin-aware), so the row still
+			-- has to repaint on a loadout change even though it isn't what it displays.
+			DataController:OnChange("EquippedAbilitySkins", repaintSlots)
 		end)
 		Keybinds.onChanged(repaintSlots)
 	end)

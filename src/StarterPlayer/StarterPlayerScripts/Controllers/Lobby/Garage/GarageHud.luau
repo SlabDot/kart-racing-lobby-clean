@@ -6,11 +6,15 @@
 	close fade plus the ability-preview clean-view.
 ]]
 
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local Workspace = game:GetService("Workspace")
+
+local IconConfig = require(ReplicatedStorage.Config.IconConfig)
 
 local Controllers = script:FindFirstAncestor("Controllers")
 local MenuManager = require(Controllers:WaitForChild("Shared"):WaitForChild("MenuManager"))
 local UIAnim = require(Controllers:WaitForChild("Shared"):WaitForChild("UIAnim"))
+local IconBadge = require(Controllers:WaitForChild("Shared"):WaitForChild("IconBadge"))
 local UI = require(Controllers:WaitForChild("Shared"):WaitForChild("UI"))
 local GarageShowroom = require(script.Parent:WaitForChild("GarageShowroom"))
 local GarageAudio = require(script.Parent:WaitForChild("GarageAudio"))
@@ -193,6 +197,10 @@ function GarageHud.build()
 	local currency = carFrame:FindFirstChild("CurrencyDisplay", true)
 	S.coinsLabel = (currency and currency:FindFirstChild("Money", true)) :: TextLabel
 	S.coinsShadow = currency and currency:FindFirstChild("Shadow", true) :: TextLabel?
+	-- Painted from IconConfig rather than left to the authored art: the currency mark shows up in more
+	-- than one design, and one of them shipped a different bolt. IconBadge covers both slot shapes — an
+	-- ImageLabel takes the art directly, a glyph label gets it as an overlay.
+	IconBadge.apply(currency and currency:FindFirstChild("Icon", true), IconConfig.VOLTS, IconConfig.VOLTS_GLYPH)
 	-- CloseButton is now the authored X widget (same art as the settings panel's ExitButton): a FRAME
 	-- whose `Main` is the actual ImageButton, so binding the frame would silently do nothing. Tilt it
 	-- Tilt only, NO `lights`: bindButton dims a light node the moment it binds (+0.45 transparency, so a
@@ -252,6 +260,9 @@ function GarageHud.build()
 	-- The stock pair. Both ship their two looks as authored gradients, so binding them is all this
 	-- does; GarageRefresh.paintStock picks the half to show.
 	S.stockLabel = carFrame:FindFirstChild("Stock", true) :: TextLabel?
+	local restock = carFrame:FindFirstChild("RestockTimer", true)
+	S.restockLabel = if restock and restock:IsA("TextLabel") then restock else nil
+	require(script.Parent:WaitForChild("GarageStock")).start()
 	local buyWidget = carFrame:FindFirstChild("Buy", true)
 	S.buyWidget = if buyWidget and buyWidget:IsA("GuiObject") then buyWidget else nil
 	local buyRobux = carFrame:FindFirstChild("BuyRobux", true)
@@ -260,7 +271,7 @@ function GarageHud.build()
 	S.equipWidget = if equipWidget and equipWidget:IsA("GuiObject") then equipWidget else nil
 	local previewWidget = carFrame:FindFirstChild("Preview", true)
 	S.previewWidget = if previewWidget and previewWidget:IsA("GuiObject") then previewWidget else nil
-	-- Deliberately never bound: Owned is a status chip that sits beside the action, not a second action.
+	-- Retired chip, still authored: looked up only so setCta can keep it hidden. Never bound.
 	local ownedWidget = carFrame:FindFirstChild("Owned", true)
 	S.ownedWidget = if ownedWidget and ownedWidget:IsA("GuiObject") then ownedWidget else nil
 

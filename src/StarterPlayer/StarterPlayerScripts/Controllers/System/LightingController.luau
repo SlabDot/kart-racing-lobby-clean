@@ -14,6 +14,7 @@
 
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local Lighting = game:GetService("Lighting")
+local Players = game:GetService("Players")
 local TweenService = game:GetService("TweenService")
 
 local Shared = ReplicatedStorage:WaitForChild("Scripts")
@@ -23,6 +24,19 @@ local MapConfig = require(ReplicatedStorage:WaitForChild("Config"):WaitForChild(
 local PlayerState = require(script.Parent.Parent:WaitForChild("Shared"):WaitForChild("PlayerState"))
 
 local TRANSITION_TIME = 0.6
+
+-- Lobby only: alternate the night ("Lobby") and day ("LobbyDay") presets on this period. Phased off
+-- server time so everyone in a server sees the same half of the cycle.
+local LOBBY_PHASE_SECONDS = 8 * 60
+local LOBBY_DAY_PRESET = "LobbyDay"
+
+-- Admin override of the lobby cycle ("day" / "night"; absent = follow the clock). Written by
+-- AdminActions.setLobbyLighting as a ReplicatedStorage attribute, so a mid-override join still sees it.
+local LOBBY_LIGHTING_ATTR = "LobbyLighting"
+
+-- Per-player choice from the settings panel's Video tab ("auto" = follow the clock, "day", "night").
+-- The whole swap is already client-side, so this is just one more voice picking the local preset.
+local LOBBY_TIME_PREF = "Setting_LobbyTime"
 
 local SCALAR_KEYS = {
 	"Ambient", "OutdoorAmbient", "Brightness", "ColorShift_Bottom", "ColorShift_Top",
@@ -158,9 +172,29 @@ local function applyPreset(name: string)
 	applyScalars(settings and settings.Scalars or baselineScalars)
 end
 
+local function lobbyPreset(): string
+	-- The garage is lit for the night look it was built against, so it sits out the cycle.
+	if PlayerState.isGarage() or not presets or not presets:FindFirstChild(LOBBY_DAY_PRESET) then
+		return "Lobby"
+	end
+	-- An admin override outranks the player's setting: it is deliberate, temporary and server-wide,
+	-- so an event look isn't invisible to whoever pinned their lobby to day.
+	local forced = ReplicatedStorage:GetAttribute(LOBBY_LIGHTING_ATTR)
+	if forced ~= "day" and forced ~= "night" then
+		forced = Players.LocalPlayer:GetAttribute(LOBBY_TIME_PREF)
+	end
+	if forced == "day" then
+		return LOBBY_DAY_PRESET
+	elseif forced == "night" then
+		return "Lobby"
+	end
+	local isDay = math.floor(workspace:GetServerTimeNow() / LOBBY_PHASE_SECONDS) % 2 == 1
+	return if isDay then LOBBY_DAY_PRESET else "Lobby"
+end
+
 local function resolve(): string
 	if PlayerState.isLobby() and not matchActive and not spectateActive then
-		return "Lobby"
+		return lobbyPreset()
 	end
 	if currentMapName and presets then
 		local cfg = MapConfig.Get(currentMapName)
@@ -230,10 +264,22 @@ function LightingController:Start()
 		return
 	end
 	PlayerState.Changed:Connect(sync)
+	ReplicatedStorage:GetAttributeChangedSignal(LOBBY_LIGHTING_ATTR):Connect(sync)
+	-- Fires both when the player picks an option and when the saved profile hydrates on join.
+	Players.LocalPlayer:GetAttributeChangedSignal(LOBBY_TIME_PREF):Connect(sync)
 	-- RoundPhase WaitForChilds on the client; keep it off the loader thread so a late remote can't
 	-- stall startup. sync() below applies the lobby look immediately in the meantime.
 	task.spawn(function()
 		Network.OnClientEvent("RoundPhase"):Connect(onRoundPhase)
+	end)
+	task.spawn(function()
+		while true do
+			local elapsed = workspace:GetServerTimeNow() % LOBBY_PHASE_SECONDS
+			-- Overshoot the boundary; waking a hair early would resolve the same half and then idle
+			-- through the whole next period.
+			task.wait(LOBBY_PHASE_SECONDS - elapsed + 0.1)
+			sync()
+		end
 	end)
 	sync()
 end

@@ -17,13 +17,11 @@ export type Handle = { detach: () -> () }
 -- Looped engine sound pulled from Shared.SoundLibrary; pitch/volume are driven below.
 -- Absent library => no engine audio (graceful no-op), same as the old placeholder id.
 local ENGINE_LOOP_NAME = "Car Idle"
-local MAX_VOLUME = 0.6
+local MAX_VOLUME = 1.1
 local VOLUME_TAU = 0.08
 local BASE_PITCH = 1.0
 local PITCH_WOBBLE = 0.12
 local WOBBLE_HZ = 9
-local IDLE_VOLUME = 0.3 -- steady engine idle bed while grounded + stopped
-local IDLE_SPEED_CUTOFF = 12 -- idle fades out by this speed (Drive Forward takes over)
 
 local alpha = MathUtil.expAlpha
 
@@ -41,6 +39,7 @@ function RevFX.attach(kartModel: Model, state: any): Handle
 	sound.Name = "EngineRev"
 	sound.Looped = true
 	sound.Volume = 0
+	sound.RollOffMinDistance = 60 -- see EngineAudio.makeLoop
 	sound.RollOffMaxDistance = 80
 	sound.Parent = body
 	sound:Play()
@@ -51,18 +50,10 @@ function RevFX.attach(kartModel: Model, state: any): Handle
 		if not bound or not sound.Parent then
 			return
 		end
-		local v = math.abs(if typeof(state.velocity) == "number" then state.velocity else 0)
 		local grounded = state.onGround ~= false
-		-- Idle bed when grounded + nearly stopped, full volume while revving, silent
-		-- when moving (Drive Forward takes over) or airborne.
-		local target = 0
-		if grounded then
-			if state.revActive then
-				target = MAX_VOLUME
-			elseif v < IDLE_SPEED_CUTOFF then
-				target = IDLE_VOLUME * (1 - v / IDLE_SPEED_CUTOFF)
-			end
-		end
+		-- The burnout ONLY. This module used to hold an idle bed too, on the same "Car Idle"
+		-- sample EngineAudio beds with -- two clones of one loop stacked at a standstill.
+		local target = if grounded and state.revActive then MAX_VOLUME else 0
 		smVol = smVol + (target - smVol) * alpha(dt, VOLUME_TAU)
 		sound.Volume = smVol
 		-- Pitch climbs with rev charge while revving; otherwise a steady idle.

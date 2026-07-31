@@ -121,12 +121,13 @@ return Runtime.compile({
 		end)
 		Debris:AddItem(cloud, EMIT_DURATION + PARTICLE_TAIL)
 
-		-- victim-local blind + sustained re-arming slow (skip the activator)
+		-- victim-local blind + sustained re-arming slow (skip the activator and their team)
 		local lp = Players.LocalPlayer
 		if not lp or lp.UserId == ownerId then return end
 		local localKart = Karts.findByOwner(lp.UserId)
 		local localBody = Karts.getBody(localKart)
 		if not localKart or not localBody then return end
+		if Karts.isFriendly(ownerId, localKart) then return end
 
 		local emitDeadline = os.clock() + EMIT_DURATION
 		local scope = Scope.new()

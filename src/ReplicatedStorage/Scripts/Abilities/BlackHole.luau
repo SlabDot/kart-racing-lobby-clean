@@ -34,6 +34,8 @@ local CONFIG = {
 	IdleScale = 0.45,
 }
 
+local CATCH_POLL = 0.25
+
 -- Throat offset behind + above the body. Karts drive along body-local -X, so the REAR
 -- is +RightVector (LookVector is the SIDE).
 -- SKIN GAMEPLAY VARIANTS. Unlike the art flags further down (Lensing / Grounded / PreviewScale /
@@ -198,6 +200,7 @@ return Runtime.compile({
 		-- stamped at spawn, so it can't be spoofed from a client.
 		local play = playVariant(Karts.getSkin(activator, ABILITY_ID))
 
+		local stamped: { any } = {}
 		for _, opp in Karts.opponents(ownerId) do
 			if play.Updraft then
 				-- Twister, not Vortex: a vortex exists to collapse you to its throat (130 studs/sec of
@@ -210,10 +213,31 @@ return Runtime.compile({
 					Effects.twister(opp.kart, holePos, play.WallRadius, play.Lift, CONFIG.SuctionDuration)
 					ActionFeed.report(ownerId, opp.ownerId, ABILITY_ID)
 				end
-			else
+			elseif not Effects.isImmune(opp.kart) then
 				Effects.singularity(opp.kart, holePos, CONFIG.SuctionDuration)
-				ActionFeed.report(ownerId, opp.ownerId, ABILITY_ID)
+				table.insert(stamped, opp)
 			end
+		end
+
+		-- The singularity is stamped on EVERY opponent and the sim's rim decides who it actually
+		-- grips, so the feed can't be written at stamp time — that named the whole lobby as absorbed.
+		-- Poll the same rim for the life of the field instead, which also catches a racer who drives
+		-- into it late. ActionFeed collapses repeats within a cast, so re-reporting is free.
+		if #stamped > 0 then
+			task.spawn(function()
+				local deadline = os.clock() + CONFIG.SuctionDuration
+				repeat
+					for _, opp in stamped do
+						if not opp.body.Parent then continue end
+						local pos = Karts.getPos(opp.kart) or opp.body.Position
+						local flat = Vector3.new(pos.X - holePos.X, 0, pos.Z - holePos.Z)
+						if flat.Magnitude <= Effects.VORTEX_RADIUS then
+							ActionFeed.report(ownerId, opp.ownerId, ABILITY_ID)
+						end
+					end
+					task.wait(CATCH_POLL)
+				until os.clock() >= deadline
+			end)
 		end
 
 		task.delay(CONFIG.SuctionDuration, function()
@@ -346,9 +370,12 @@ return Runtime.compile({
 		end
 
 		-- Local "gravitational lensing": ramp blur + grade + FOV warp by how close THIS
-		-- client's kart is to the throat. The caster isn't pulled, so they don't get it.
+		-- client's kart is to the throat. Only whoever the hole can actually pull sees it —
+		-- not the caster, not their team.
 		local lp = Players.LocalPlayer
-		if lensing and RunService:IsClient() and lp and lp.UserId ~= ownerId then
+		if lensing and RunService:IsClient() and lp and lp.UserId ~= ownerId
+			and not Karts.isFriendly(ownerId, Karts.findByOwner(lp.UserId))
+		then
 			local localKart = Karts.findByOwner(lp.UserId)
 			local Lighting = game:GetService("Lighting")
 			local blur = Instance.new("BlurEffect")

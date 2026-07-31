@@ -61,9 +61,15 @@ local function refreshLiveKart(player: Player)
 	end
 	-- Lazy: KartService owns the kart lifecycle and loads after the economy services.
 	local KartService = require(ServerScriptService.Services.KartService.Main)
-	if KartService:GetKartModel(player) then
-		KartService.RespawnKart(player)
+	if not KartService:GetKartModel(player) then
+		return
 	end
+	-- A training player is standing in the training area, but a plain respawn claims a LOBBY pad --
+	-- that teleported them out of training on every skin equip. Training rebuilds at its own spawn.
+	if Import("TrainingService").respawnInPlace(player) then
+		return
+	end
+	KartService.RespawnKart(player)
 end
 
 -- Starters every profile owns for free (matches DataTemplate). Existing profiles that predate these
@@ -247,6 +253,10 @@ local function buyKart(player: Player, kartId: string)
 	if coins < price then
 		return reply(player, "buyKart", false, kartId, "not-enough")
 	end
+	-- Lazy: the stock shelf is a sibling economy service, and only this branch needs it.
+	if not Import("KartStockService").canBuy(kartId) then
+		return reply(player, "buyKart", false, kartId, "not-on-shelf")
+	end
 	DataService:Increment(player, "Coins", -price)
 	logPurchase(player, AnalyticsConfig.RewardKind.Kart, kartId, price, AnalyticsConfig.Transaction.KartPurchase)
 	DataService:Update(player, "OwnedKarts", function(list)
@@ -254,6 +264,10 @@ local function buyKart(player: Player, kartId: string)
 		table.insert(list, kartId)
 		return list
 	end)
+	-- Those writes can yield, and a player who leaves inside that window never receives the kart.
+	if not DataService:GetProfile(player) then
+		return
+	end
 	reply(player, "buyKart", true, kartId)
 end
 
@@ -270,7 +284,13 @@ local function buySkin(player: Player, skinId: string)
 	if KartShopService.ownsSkin(player, skinId) then
 		return reply(player, "buySkin", false, skinId, "owned")
 	end
+	-- PRICED means sellable, which is the same rule the Robux door enforces (Catalog.canBuy). Without
+	-- it `coins < 0` is never true, so a crate-only skin — and any id with no PriceConfig row, since
+	-- the default is 0 — could be claimed for nothing by firing the remote straight at the server.
 	local price = skin.Price or 0
+	if price <= 0 then
+		return reply(player, "buySkin", false, skinId, "not-for-sale")
+	end
 	local coins = tonumber(DataService:Get(player, "Coins")) or 0
 	if coins < price then
 		return reply(player, "buySkin", false, skinId, "not-enough")
@@ -379,6 +399,9 @@ local function buyModelSkin(player: Player, kartId: string, skinId: string)
 		return reply(player, "buyModelSkin", false, skinId, "owned")
 	end
 	local price = skin.Price or 0
+	if price <= 0 then
+		return reply(player, "buyModelSkin", false, skinId, "not-for-sale") -- see buySkin
+	end
 	local coins = tonumber(DataService:Get(player, "Coins")) or 0
 	if coins < price then
 		return reply(player, "buyModelSkin", false, skinId, "not-enough")
@@ -425,10 +448,11 @@ function KartShopService:Init()
 	Network.getRemoteEvent("KartSkinEquipRequest")
 	Network.getRemoteEvent("KartModelSkinEquipRequest")
 	Network.getRemoteEvent("KartShopResult")
-	-- Defaults ON while the roster is still being built, so a fresh profile can try every kart and
-	-- skin immediately. Set workspace.KartDevMode = false to restore real ownership gating.
+	-- OFF: real ownership gating, which is what makes the kart shelf (KartStockService) mean anything --
+	-- granting every kart on join leaves nothing to buy and no stock to run out. /unlock turns it back
+	-- on for a session when the whole roster needs trying, /lock turns it off again.
 	if workspace:GetAttribute("KartDevMode") == nil then
-		workspace:SetAttribute("KartDevMode", true)
+		workspace:SetAttribute("KartDevMode", false)
 	end
 end
 

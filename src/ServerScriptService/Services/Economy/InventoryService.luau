@@ -142,7 +142,13 @@ function InventoryService:GiftItem(sender: Player, target: Player, itemId: strin
 	if not self:RemoveItem(sender, itemId, 1) then
 		return false, "none-owned"
 	end
-	self:AddItem(target, itemId, 1, AnalyticsConfig.RewardSource.Gift)
+	-- RemoveItem yields (a profile write), so the headroom checked above can be gone by now and the
+	-- recipient's profile can have been released outright. AddItem reports 0 for both — unchecked,
+	-- that is the sender's item deleted rather than moved. Put it back and fail the gift instead.
+	if self:AddItem(target, itemId, 1, AnalyticsConfig.RewardSource.Gift) < 1 then
+		self:AddItem(sender, itemId, 1, AnalyticsConfig.RewardSource.Gift)
+		return false, "recipient-full"
+	end
 	return true
 end
 

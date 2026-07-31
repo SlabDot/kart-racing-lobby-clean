@@ -4,6 +4,7 @@
 --[[@description:
 	Read-through for kart-system debug toggles: each flag maps to Workspace attribute
 	"Kart_<NAME>", read live each call (no caching) so a mid-tick flip takes effect.
+	All of them are additionally armed by Log's LogVerbose — see DebugFlags.read.
 
 	Known flags:
 	  WALL_LOG     per-tick wall-contact diagnostics in Integrator
@@ -22,10 +23,17 @@
 	               THE ONE FOR "kart switched direction mid-air / on landing".
 ]]
 
+local Shared = game:GetService("ReplicatedStorage"):WaitForChild("Scripts")
+local Log = require(Shared:WaitForChild("Log"))
+
 local DebugFlags = {}
 
+-- Two switches, not one: the Kart_<NAME> attribute picks WHICH trace, Log's LogVerbose arms them at
+-- all. Every one of these is saved into the place the moment it is toggled in Studio, so a flag left
+-- on ships — Kart_AIR_LOG was live for a while, printing per tick for every kart in the air. Studio
+-- arms itself, so nothing changes while building; a live server needs LogVerbose set deliberately.
 function DebugFlags.read(name: string): boolean
-	return workspace:GetAttribute("Kart_" .. name) == true
+	return workspace:GetAttribute("Kart_" .. name) == true and Log.isVerbose()
 end
 
 return DebugFlags

@@ -11,6 +11,7 @@ local UserInputService = game:GetService("UserInputService")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 
 local Network = require(ReplicatedStorage.Scripts.Network)
+local DisplayName = require(ReplicatedStorage.Scripts.DisplayName)
 local KartConfigs = require(ReplicatedStorage.Scripts.Kart.Config.KartConfigs)
 local AbilityConfigs = require(ReplicatedStorage.Scripts.Abilities)
 local AbilityShopConfig = require(ReplicatedStorage.Config.AbilityShopConfig)
@@ -21,6 +22,7 @@ local PlayerState = require(Controllers:WaitForChild("Shared"):WaitForChild("Pla
 local MenuManager = require(Controllers:WaitForChild("Shared"):WaitForChild("MenuManager"))
 local UIAnim = require(Controllers:WaitForChild("Shared"):WaitForChild("UIAnim"))
 local UI = require(Controllers:WaitForChild("Shared"):WaitForChild("UI"))
+local UiSound = require(Controllers:WaitForChild("Shared"):WaitForChild("UiSound"))
 
 local PlayerProfileController = {}
 
@@ -321,8 +323,8 @@ local function setTile(tile: Frame, abilityId: string, index: number, image: str
 end
 
 local function fillCard(data: any)
-	nameLabel.Text = data.displayName
-	userLabel.Text = "@" .. data.username
+	nameLabel.Text = DisplayName.clip(data.displayName)
+	userLabel.Text = DisplayName.clipUser(data.username)
 	winsLabel.Text = `{data.wins} Wins`
 	rateLabel.Text = `{data.winRate}% Win Rate`
 	levelLabel.Text = tostring(data.level)
@@ -369,16 +371,38 @@ end
 
 -- OPEN / CLOSE --------------------------------------------------------------
 
-function PlayerProfileController.open(other: Player)
-	if cardOpen or not other or not inLobby() then
+-- Opens for a userId rather than a Player: a leaderboard entry is usually someone in ANOTHER server,
+-- so there is no Player instance to point at. The names are what to show while the round-trip is in
+-- flight — fillCard overwrites them with the server's answer.
+function PlayerProfileController.openUserId(userId: number, displayName: string?, username: string?)
+	-- Traced individually: every one of these is a silent no-op at the call site, which is
+	-- indistinguishable from a dead button to whoever just clicked one.
+	if not userId then
+		dprint("open refused: no userId")
 		return
 	end
-	dprint("open profile for", other.Name)
+	if cardOpen then
+		dprint("open refused: card already open")
+		return
+	end
+	if not inLobby() then
+		dprint("open refused: not in lobby (state:", PlayerState.get(), ")")
+		return
+	end
+	dprint("open profile for userId", userId)
 	cardOpen = true
 	clearTarget()
-	-- The stats come a round-trip later, so the previous player's tiles would ride in on the
-	-- entrance. Clear them and let fillCard stagger them back.
+	-- The stats come a round-trip later, so the previous player's card would ride in on the entrance.
+	-- Clear everything fillCard writes and let it fill them back. The numbers matter as much as the
+	-- tiles now that a profile can be fetched for someone in ANOTHER server: that read can come back
+	-- empty (no saved profile, or the DataStore said no), and a card that keeps the last player's
+	-- wins is worse than one that shows none.
 	kartName.Text = ""
+	kartImage.Visible = false
+	winsLabel.Text = ""
+	rateLabel.Text = ""
+	levelLabel.Text = ""
+	levelShadow.Text = ""
 	for _, tile in abilityTiles do
 		stopTileShine(tile)
 		tile.Visible = false
@@ -388,12 +412,13 @@ function PlayerProfileController.open(other: Player)
 	Blur.show(MODAL_BLUR)
 	UI.setContext("profile", true, "PlayerProfile")
 	UIAnim.riseIn(cardFrame)
-	avatarIcon.Image = `rbxthumb://type=AvatarHeadShot&id={other.UserId}&w=150&h=150`
-	nameLabel.Text = other.DisplayName
-	userLabel.Text = "@" .. other.Name
+	UiSound.play(UiSound.OPEN, 0.5)
+	avatarIcon.Image = `rbxthumb://type=AvatarHeadShot&id={userId}&w=150&h=150`
+	nameLabel.Text = DisplayName.clip(displayName)
+	userLabel.Text = if username then DisplayName.clipUser(username) else ""
 
 	task.spawn(function()
-		local data = Network:InvokeServer("ProfileRequest", other.UserId)
+		local data = Network:InvokeServer("ProfileRequest", userId)
 		if not (cardOpen and data) then
 			return
 		end
@@ -401,11 +426,19 @@ function PlayerProfileController.open(other: Player)
 	end)
 end
 
+function PlayerProfileController.open(other: Player)
+	if not other then
+		return
+	end
+	PlayerProfileController.openUserId(other.UserId, other.DisplayName, other.Name)
+end
+
 function PlayerProfileController.close()
 	if not cardOpen then
 		return
 	end
 	cardOpen = false
+	UiSound.close()
 	for _, tile in abilityTiles do
 		stopTileShine(tile)
 	end
@@ -447,12 +480,23 @@ function PlayerProfileController:Start()
 
 	local acc = 0
 	RunService.RenderStepped:Connect(function(dt)
-		-- Lobby-only, and never through an open panel: the ray doesn't care that a menu is covering the
-		-- world, so hovering "past" Settings/Shop lit players up behind it. Drop the target either way.
-		if not inLobby() or MenuManager.groupOpen("panel") then
+		-- Leaving the lobby closes the card outright.
+		if not inLobby() then
 			if cardOpen then
 				PlayerProfileController.close()
 			end
+			if target then
+				clearTarget()
+			end
+			return
+		end
+		-- An open panel only kills HOVER TARGETING: the ray doesn't care that a menu is covering the
+		-- world, so hovering "past" Settings/Shop lit players up behind it. It must NOT close the card,
+		-- which it used to — the card is a full-screen exclusive context, so a panel can't be opened
+		-- over it, and the only way that branch ever fired was on a card opened while a panel was
+		-- already up. That is exactly what a click on the world leaderboard does from the garage: the
+		-- card rose in and was slammed shut on the very next frame, with nothing on screen to explain it.
+		if MenuManager.groupOpen("panel") then
 			if target then
 				clearTarget()
 			end

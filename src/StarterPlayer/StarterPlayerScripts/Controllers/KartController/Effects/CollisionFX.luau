@@ -22,8 +22,8 @@ export type Handle = {
 -- only a near-top-speed ram hits full volume.
 local SOFT_IMPACT = 16
 local HARD_IMPACT = 90
-local MIN_VOLUME = 0.12
-local MAX_VOLUME = 0.85
+local MIN_VOLUME = 0.25
+local MAX_VOLUME = 1.6
 
 local function intensity(impactSpeed: number?): number
 	local v = impactSpeed or 0
@@ -103,8 +103,10 @@ function CollisionFX.attach(kartModel: Model): Handle
 		sound.SoundId = "rbxassetid://138081500"
 	end
 	sound.Name = "_collisionSfx"
-	sound.RollOffMaxDistance = 120
-	sound.RollOffMinDistance = 8
+	sound.RollOffMaxDistance = 200
+	-- Was 8, so an impact on the kart UNDER you attenuated to ~0.3 at chase-cam range.
+	-- Full out to 30 (own kart + a rival alongside), then away — impacts still read as distant.
+	sound.RollOffMinDistance = 30
 	sound.Parent = body
 
 	-- Throttle so aggressive bumping reads as one encounter instead of stacking
@@ -140,7 +142,7 @@ function CollisionFX.attach(kartModel: Model): Handle
 		local t = intensity(impactSpeed)
 		sparks:Emit(math.floor(10 + 30 * t))
 		smoke:Emit(math.floor(4 + 11 * t))
-		sound.Volume = math.min(1, MIN_VOLUME + (MAX_VOLUME - MIN_VOLUME) * t)
+		sound.Volume = MIN_VOLUME + (MAX_VOLUME - MIN_VOLUME) * t
 		sound:Play()
 		if logOn() then
 			print(string.format(

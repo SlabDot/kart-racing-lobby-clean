@@ -18,6 +18,7 @@ local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local Shared = ReplicatedStorage.Scripts
 local QueueLayout = require(Shared.QueueLayout)
 local Network = require(Shared.Network)
+local RateLimit = require(Shared.RateLimit)
 local Zones = require(Shared.Zones)
 local Import = require(script:FindFirstAncestor("Services").Import)
 local MatchService = Import("MatchService")
@@ -27,8 +28,13 @@ local MatchmakingService = Import("MatchmakingService")
 local ZoneService = Import("ZoneService")
 local Analytics = Import("Analytics")
 
-local POLL_INTERVAL = 0.25
+-- 20Hz. Nothing about a pad is client-predicted, so this poll IS the latency between stepping on one
+-- and the beams + VS strip appearing — at 4Hz that was a quarter second of nothing happening before
+-- the round trip even started. The tick is a distance test per player and a string compare; see
+-- displayKey, which replaced a per-tick JSONEncode of the whole snapshot.
+local POLL_INTERVAL = 0.05
 local PAD_RADIUS = 7 -- XZ studs from pad center to count as "standing on it"
+local PAD_EXIT_SLACK = 1.5 -- extra studs before an already-queued player loses the pad (anti-flicker)
 local PAD_Y_BAND = 8 -- vertical tolerance (HRP sits above the pad top)
 local COUNTDOWN_SECONDS = 5
 -- Cap on how long a launched station stays latched waiting for its party to leave (see launch).
@@ -49,6 +55,12 @@ local lastBroadcast: string? = nil
 -- strand a memo of our intent permanently out of sync.
 local queueFlag: { [Player]: boolean } = {}
 local queueFlagConns: { [Player]: RBXScriptConnection } = {}
+
+-- Leave, pressed on the queue card, while still physically stood on the pad. Held until they actually
+-- step off it (recomputeOccupancy clears it), so the pad doesn't re-claim them a frame later — and so
+-- walking back on is what re-queues them, which is the same gesture that queued them the first time.
+local optOut: { [Player]: boolean } = {}
+local leaveLimit = RateLimit.New(3)
 
 local function trackQueueFlag(player: Player)
 	if queueFlagConns[player] then
@@ -103,13 +115,17 @@ local function padUnderPlayer(player: Player): (QueueLayout.Station?, number?, n
 		return nil, nil, math.huge
 	end
 	local pos = hrp.Position
+	-- Someone already queued keeps their slot a little past the edge. Without it a player parked on the
+	-- boundary flickers in and out at the poll rate, and the poll is 20Hz — that's a strobing beam and a
+	-- VS strip rebuilt twenty times a second.
+	local slack = if queueFlag[player] then PAD_EXIT_SLACK else 0
 	local bestStation, bestPad, bestDist = nil, nil, math.huge
 	for _, station in stations do
 		for _, pad in station.pads do
 			if math.abs(pos.Y - pad.center.Y) <= PAD_Y_BAND then
 				local dx, dz = pos.X - pad.center.X, pos.Z - pad.center.Z
 				local d2 = dx * dx + dz * dz
-				local radius = pad.radius or PAD_RADIUS
+				local radius = (pad.radius or PAD_RADIUS) + slack
 				if d2 <= radius * radius and d2 < bestDist then
 					bestStation, bestPad, bestDist = station, pad.index, d2
 				end
@@ -130,6 +146,13 @@ local function recomputeOccupancy()
 	local meta: { [string]: { station: string, pad: number, teamSize: number } } = {}
 	for _, player in Players:GetPlayers() do
 		local station, padIndex, dist = padUnderPlayer(player)
+		if optOut[player] then
+			if station == nil then
+				optOut[player] = nil -- off the pad under their own steam; the next step back on queues them
+			else
+				station, padIndex = nil, nil
+			end
+		end
 		local queued = station ~= nil
 		if queueFlag[player] ~= queued then
 			ZoneService.setFlag(player, Zones.QUEUE_ATTR, queued)
@@ -263,6 +286,23 @@ local function snapshot(): { [string]: any }
 	return payload
 end
 
+-- Fingerprint of everything the pads currently SHOW (teams per pad + the countdown second), built
+-- straight off the runtime tables. The snapshot is only assembled when this changes, so the poll can
+-- run at 20Hz without allocating one per tick.
+local function displayKey(): string
+	local parts = table.create(#stations)
+	for _, station in stations do
+		local r = rt(station.name)
+		local pads = table.create(#station.pads)
+		for i = 1, #station.pads do
+			pads[i] = table.concat(r.occupants[i] or {}, ",")
+		end
+		local countdown = if r.deadline then math.max(0, math.ceil(r.deadline - os.clock())) else -1
+		table.insert(parts, string.format("%s|%d|%s", station.name, countdown, table.concat(pads, ";")))
+	end
+	return table.concat(parts, "/")
+end
+
 -- Public read of the current per-station occupancy (the Duels leaderboard renders 1v1 stations).
 function LobbyQueueService.GetSnapshot(): { [string]: any }
 	return snapshot()
@@ -287,17 +327,21 @@ local function tick()
 		end
 	end
 
-	local snap = snapshot()
 	-- Re-render (server-authoritative screens + teleporters) only when something changed.
-	local key = game:GetService("HttpService"):JSONEncode(snap)
+	local key = displayKey()
 	if key ~= lastBroadcast then
 		lastBroadcast = key
+		local snap = snapshot()
 		QueueDisplay.apply(snap)
 		Network:FireAllClients("QueueSnapshot", snap) -- client VS HUD reads this
 	end
 end
 
-function LobbyQueueService:Init() end
+function LobbyQueueService:Init()
+	-- Created on every server, handled only on the hub: the client resolves a remote by WaitForChild,
+	-- so a name that exists nowhere would hang the caller instead of doing nothing.
+	Network.getRemoteEvent("QueueLeaveRequest")
+end
 
 function LobbyQueueService:Start()
 	-- Only the hub (lobby / Studio) matchmakes; reserved match servers skip the pads.
@@ -321,7 +365,15 @@ function LobbyQueueService:Start()
 		trackQueueFlag(p)
 	end
 	Players.PlayerAdded:Connect(trackQueueFlag)
-	Players.PlayerRemoving:Connect(untrackQueueFlag)
+	Players.PlayerRemoving:Connect(function(p)
+		untrackQueueFlag(p)
+		optOut[p] = nil
+	end)
+	Network.OnServerEvent("QueueLeaveRequest"):Connect(function(p: Player)
+		if leaveLimit:CheckRate(p) then
+			optOut[p] = true
+		end
+	end)
 
 	local acc = 0
 	RunService.Heartbeat:Connect(function(dt)

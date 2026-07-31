@@ -105,7 +105,7 @@ end
 
 return Runtime.compile({
 	Id = "NitroBoost",
-	Name = "Nitro Boost",
+	Name = "Nitro",
 	Icon = "🚀",
 	Image = "rbxassetid://117480413760370",
 	Description = "A long surge of acceleration + top speed, flames building red to blue.",

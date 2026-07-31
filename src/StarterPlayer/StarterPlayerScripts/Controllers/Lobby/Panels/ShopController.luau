@@ -320,6 +320,18 @@ local function selectTab(id: string)
 	paint()
 end
 
+-- Entry point for anything that wants a SPECIFIC shelf — the lobby Volts pill's + goes straight to
+-- the Volts packs. The tab is set before opening so setOpen's paint already draws the right shelf;
+-- repaint covers the panel being open on another tab already, where setOpen never fires.
+function ShopController.openTab(id: string)
+	if tabById(id) then
+		activeTab = id
+		styleTabs()
+	end
+	MenuManager.open("Shop")
+	repaint()
+end
+
 -- The rail's buttons are copies of one template and all still carry its name, so they are taken in
 -- layout order rather than by name. Spare buttons hide; extra tabs beyond the authored count are
 -- dropped rather than silently unreachable, so the rail always matches what can be opened.

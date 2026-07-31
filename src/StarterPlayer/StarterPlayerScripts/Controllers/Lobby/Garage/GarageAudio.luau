@@ -32,12 +32,16 @@ local THUD_DELAY = 0.14
 local MIN_GAP = 0.07
 local lastAt = 0
 
-local function playTuned(name: string, volume: number, speed: number?)
-	local now = os.clock()
-	if now - lastAt < MIN_GAP then
-		return
+-- `layered` exempts a cue from the gap: it is a second voice deliberately stacked on the one just
+-- played (GarageAudio.close), not a repeat racing it.
+local function playTuned(name: string, volume: number, speed: number?, layered: boolean?)
+	if not layered then
+		local now = os.clock()
+		if now - lastAt < MIN_GAP then
+			return
+		end
+		lastAt = now
 	end
-	lastAt = now
 	local sound = SoundKit.get(name) -- get, not play: we need the handle to tune it before it starts
 	if not sound then
 		return -- library entry missing; the garage is silent here rather than broken
@@ -55,8 +59,11 @@ function GarageAudio.open()
 	playTuned(OPEN, 0.55)
 end
 
+-- Whoosh + click, matching every other panel's dismissal (Shared/UiSound.close): the whoosh alone was
+-- indistinguishable from the open cue under the garage's fade-out, the click cuts through it.
 function GarageAudio.close()
-	playTuned(CLOSE, 0.55)
+	playTuned(CLOSE, 0.5)
+	playTuned(TICK, 0.45, 1.6, true)
 end
 
 -- Stepping through the panel (an ability, a paint, a skin) -- nothing moves in the world, so this is
@@ -77,7 +84,7 @@ function GarageAudio.kartReveal(rarity: string?)
 	local rank = RarityConfig.rank(rarity)
 	local speed = 0.92 + (rank - 1) * 0.05
 	task.delay(THUD_DELAY, function()
-		playTuned(THUD, 0.45, speed)
+		playTuned(THUD, 0.6, speed)
 	end)
 end
 

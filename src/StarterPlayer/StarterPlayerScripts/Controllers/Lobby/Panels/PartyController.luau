@@ -40,19 +40,15 @@ local function headshotUrl(userId: number): string
 	return `rbxthumb://type=AvatarHeadShot&id={userId}&w=150&h=150`
 end
 
--- The player's headshot lives INSIDE the styled MainCircle (a CanvasGroup that clips + rounds it)
--- when the host has one, else directly on the host with its own round corner (the (+) member slots).
-local function ensureHeadshot(host: GuiObject, sizeScale: number): ImageLabel
+-- The avatar fills the styled MainCircle when the host has one (the PlayerViewer), else the host
+-- itself (the (+) member slots). It takes the place of the design's empty ViewportFrame: a headshot
+-- thumbnail is already a flat image, so there is no 3D view here to render into.
+local function ensureHeadshot(host: GuiObject): ImageLabel
 	local circle = host:FindFirstChild("MainCircle")
 	local target = if circle and circle:IsA("GuiObject") then circle else host
-	-- The authored MainCircle is a CanvasGroup with a black-multiply UIGradient meant for an empty
-	-- disc; on a CanvasGroup that gradient tints the whole group, so it would crush the avatar to
-	-- black. The avatar is the content now, so drop the decorative overlay.
-	if target ~= host then
-		local grad = target:FindFirstChildWhichIsA("UIGradient")
-		if grad then
-			grad.Enabled = false
-		end
+	local viewport = target:FindFirstChildWhichIsA("ViewportFrame")
+	if viewport then
+		viewport.Visible = false
 	end
 	local img = target:FindFirstChild("Headshot") :: ImageLabel?
 	if not img then
@@ -60,23 +56,22 @@ local function ensureHeadshot(host: GuiObject, sizeScale: number): ImageLabel
 		img.Name = "Headshot"
 		img.BackgroundTransparency = 1
 		img.AnchorPoint = Vector2.new(0.5, 0.5)
-		img.Position = UDim2.fromScale(0.5, 0.56)
-		img.Size = UDim2.fromScale(0.8, 0.8)
+		img.Position = UDim2.fromScale(0.5, 0.5)
+		img.Size = UDim2.fromScale(1, 1)
 		img.ScaleType = Enum.ScaleType.Crop
 		img.ZIndex = 5
-		-- The MainCircle CanvasGroup already masks children round; only round ourselves when we don't have it.
-		if target == host then
-			local corner = Instance.new("UICorner")
-			corner.CornerRadius = UDim.new(1, 0)
-			corner.Parent = img
-		end
+		-- Rounds ITSELF, always. MainCircle's ClipsDescendants only clips to the rectangle, so relying
+		-- on the host left a square avatar sitting over the round disc.
+		local corner = Instance.new("UICorner")
+		corner.CornerRadius = UDim.new(1, 0)
+		corner.Parent = img
 		img.Parent = target
 	end
 	return img
 end
 
 local function fillSlot(slot: ImageButton, userId: number)
-	local img = ensureHeadshot(slot, 1)
+	local img = ensureHeadshot(slot)
 	img.Image = headshotUrl(userId)
 	img.Visible = true
 	local icon = slot:FindFirstChild("AddIcon")
@@ -101,8 +96,7 @@ end
 
 local function paint(members: { number })
 	if youViewer then
-		-- Fill the circle like the member slots (fillSlot uses 1) so your headshot matches theirs.
-		ensureHeadshot(youViewer, 1).Image = headshotUrl(player.UserId)
+		ensureHeadshot(youViewer).Image = headshotUrl(player.UserId)
 	end
 
 	local others: { number } = {}

@@ -310,6 +310,7 @@ function KartShowcaseController:Init()
 	MenuManager.register("Garage", {
 		group = "panel",
 		async = true,
+		cue = false, -- GarageAudio has its own open/close, timed to the podium fade
 		setOpen = function(on, onDone)
 			if on then
 				KartShowcaseController.Open()
@@ -328,8 +329,18 @@ function KartShowcaseController:Init()
 			S.statMax.Brake = math.max(S.statMax.Brake, desc.BrakeAccel)
 		end
 	end
-	-- Order by rarity ascending (Common -> Mythic), then by Id, so the aisle reads low-to-high.
+	-- Cfg.KART_ORDER is the aisle; a kart it doesn't name falls in behind it, by rarity then Id.
+	local aisle: { [string]: number } = {}
+	for i, id in Cfg.KART_ORDER do
+		aisle[id] = i
+	end
 	table.sort(S.roster, function(a, b)
+		local oa, ob = aisle[a.Id], aisle[b.Id]
+		if oa and ob then
+			return oa < ob
+		elseif oa or ob then
+			return oa ~= nil
+		end
 		local ra, rb = RarityConfig.rank(a.Rarity), RarityConfig.rank(b.Rarity)
 		if ra ~= rb then
 			return ra < rb
@@ -363,8 +374,19 @@ function KartShowcaseController:Start()
 	-- in the game subscribed — so "click BUY, nothing happens" (not enough Volts, kart not owned,
 	-- skin not for sale) produced no output anywhere. Console-only for now; the garage has no
 	-- purchase-error UI yet.
+	local Notice = require(Controllers:WaitForChild("Shared"):WaitForChild("Notice"))
+	-- Only the shelf's refusals get words. The rest are still console-only (the garage has no purchase
+	-- -error UI yet), but a kart rotating off the shelf is a state the player can't see coming and
+	-- can't fix — a silent dead button there reads as the garage being broken.
+	local STOCK_REFUSAL = {
+		["not-on-shelf"] = "Not stocked right now — check back after the restock",
+	}
 	Network.OnClientEvent("KartShopResult"):Connect(function(action, ok, id, reason)
 		if ok == false then
+			local words = STOCK_REFUSAL[reason]
+			if words then
+				Notice.flash(words)
+			end
 			warn(string.format("[KartShowcase] %s refused for %s: %s", tostring(action), tostring(id), tostring(reason)))
 		end
 	end)
@@ -533,7 +555,7 @@ function KartShowcaseController:Start()
 				local pad = GarageFocus.pad()
 				local desc = S.currentKart()
 				if pad and pad.kart and desc then
-					local want = GarageShowroom.lockedFor(desc.Id, S.selectedSkin, S.selectedModelSkin)
+					local want = GarageShowroom.lockedFor(desc.Id, S.selectedModelSkin)
 					if before ~= S.selectedModelSkin or want ~= (pad.kart:GetAttribute("GarageLocked") == true) then
 						GarageFocus.replaceModelSkin(S.selectedModelSkin)
 					end

@@ -50,7 +50,7 @@ local BOOST_RPM = 1.0 -- boost pins the engine at redline
 local BOOST_PITCH_BONUS = 0.12 -- extra pitch on top while boosting (engine screaming)
 
 -- ── Drive layer (high-RPM tone, gear sawtooth) ──────────────────────────────
-local DRIVE_MAX_VOLUME = 0.5
+local DRIVE_MAX_VOLUME = 0.65
 local DRIVE_IN_RPM = 0.1 -- RPM at which the drive layer starts coming up over the idle bed
 -- Per-gear pitch band. Tight on purpose — the gear snaps + idle crossfade do the
 -- "feels fast" work, so the sample never has to stretch into chipmunk territory.
@@ -58,33 +58,59 @@ local GEAR_PITCH_LOW = 0.85 -- pitch just AFTER an upshift (bottom of a gear)
 local GEAR_PITCH_HIGH = 1.35 -- pitch just BEFORE an upshift (top of a gear)
 local TOPEND_PITCH_RISE = 0.18 -- global pitch added across the whole rev range, so higher
 -- gears still sit higher overall (not a flat repeating sawtooth)
+-- Hard ceiling on the stretch, because the three terms above STACK: top of 4th (1.35) + the
+-- top-end rise (0.18) + the boost bonus (0.12) reached 1.65, which is the chipmunk territory the
+-- band above is meant to avoid. The scream past this point is the Redline layer's job (timbre),
+-- not more resampling.
+local DRIVE_MAX_PITCH = 1.45
 
 -- ── Redline layer (very top-end — higher/whinier, crossfades ABOVE Drive) ────
 -- Past REDLINE_IN_RPM this layer fades UP while Drive fades DOWN, so the timbre
 -- shifts into a scream at the top instead of Drive just pitching higher.
-local REDLINE_MAX_VOLUME = 0.15 -- subtle top harmonic LAYERED on Drive (not a replacement)
+local REDLINE_MAX_VOLUME = 0.2 -- subtle top harmonic LAYERED on Drive (not a replacement)
 local REDLINE_IN_RPM = 0.86 -- only screams in at the very top of the rev range
 local REDLINE_MIN_PITCH = 0.95
 local REDLINE_MAX_PITCH = 1.25
 local REDLINE_BOOST_PITCH_BONUS = 0.1 -- extra scream while boosting (pinned at redline)
 
 -- ── Idle layer (low-RPM bed — the "Car Idle" loop) ──────────────────────────
-local IDLE_MAX_VOLUME = 0.42 -- loudest at a standstill
+local IDLE_MAX_VOLUME = 0.15 -- loudest at a standstill
 local IDLE_FADE_RPM = 0.5 -- idle is fully gone by this RPM (drive has taken over)
 local IDLE_MIN_PITCH = 0.9
 local IDLE_MAX_PITCH = 1.25
 
 -- ── Reverse layer ───────────────────────────────────────────────────────────
-local REVERSE_MAX_VOLUME = 0.4
+local REVERSE_MAX_VOLUME = 0.52
 local REVERSE_MIN_PITCH = 0.8
 local REVERSE_MAX_PITCH = 1.3
 
 -- ── Skid layer ──────────────────────────────────────────────────────────────
-local SKID_MAX_VOLUME = 0.5
+local SKID_MAX_VOLUME = 0.65
 local MIN_SKID_SPEED_FRAC = 0.1 -- need some motion for the skid to sound
 
 -- ── Ambient bed (per-kart continuous loop: hover hum / siren) ────────────────
-local AMBIENT_VOLUME = 0.25 -- fixed; always on while the kart is driven
+local AMBIENT_VOLUME = 0.32 -- fixed; always on while the kart is driven
+
+-- ── Audible field (every engine layer) ──────────────────────────────────────
+-- Full volume out to ROLLOFF_MIN, then away to nothing by ROLLOFF_MAX. The min is what keeps the
+-- own kart at full level under a chase camera; it is NOT a Roblox default and must be set
+-- explicitly, or a per-kart voice inherits 10 and plays quiet (see makeLoop).
+local ROLLOFF_MIN = 60
+local ROLLOFF_MAX = 90
+
+-- ── Master level ────────────────────────────────────────────────────────────
+-- ONE knob over every layer below, which keep their values as the BALANCE between each other.
+-- Turn this, not the eight of them. Sound.Volume runs to 10, so >1 is headroom, not a clamp.
+local ENGINE_GAIN = 2.0
+
+-- ── Someone ELSE's kart ─────────────────────────────────────────────────────
+-- Same engine model, different mix. The own-kart field is deliberately flat out to 60 studs, which
+-- for a rival would put a kart across the track at the level of the motor under you — so a remote
+-- kart gets a rolloff that actually falls away, and sits back in the mix besides. A FRACTION of
+-- ENGINE_GAIN rather than an absolute, so raising the master doesn't quietly bury the rivals.
+local REMOTE_GAIN_FRAC = 0.55
+local REMOTE_ROLLOFF_MIN = 18
+local REMOTE_ROLLOFF_MAX = 150
 
 -- ── Smoothing ───────────────────────────────────────────────────────────────
 local VOLUME_TAU = 0.08 -- volume smoothing time-constant (s)
@@ -97,14 +123,14 @@ local DRIVE_AIR_VOLUME_FRAC = 0 -- fraction of DRIVE_MAX_VOLUME while in the air
 -- ── Airborne free-rev loop ("Engine Air Loop") ──────────────────────────────
 -- Wheels off the ground = no engine load, so the motor free-revs. This loop owns
 -- the sound aloft while every ground layer (idle/drive/redline/skid) ducks out.
-local AIR_MAX_VOLUME = 0.4
+local AIR_MAX_VOLUME = 0.52
 local AIR_MIN_PITCH = 1.05
 local AIR_MAX_PITCH = 1.3
 
 -- One-shot air transitions (pulled from the library; silent if absent).
 local LAND_NAME = "Land"
 local HOP_NAME = "Hop"
-local IMPACT_MAX_VOLUME = 0.6
+local IMPACT_MAX_VOLUME = 0.78
 local MIN_AIR_TIME_FOR_LAND = 0.18 -- ignore stud-step ground flicker over bumps
 local HOP_MIN_UP_VEL = 18 -- only a real upward launch hops, not rolling off a ledge
 
@@ -113,14 +139,19 @@ local alpha = MathUtil.expAlpha
 -- Resolve the per-kart sound name first, the shared default second, so a kart with no
 -- override — or one whose per-kart sound isn't authored yet — falls back to the current
 -- engine instead of going silent.
-local function makeLoop(perKart: string?, default: string?, body: BasePart): Sound?
+local function makeLoop(perKart: string?, default: string?, body: BasePart, rollMin: number, rollMax: number): Sound?
 	local s = (if perKart then SoundKit.get(perKart) else nil) or (if default then SoundKit.get(default) else nil)
 	if not s then
 		return nil
 	end
 	s.Looped = true
 	s.Volume = 0
-	s.RollOffMaxDistance = 90
+	-- BOTH ends pinned. The shared engine sounds are authored at a 60-stud min, but the per-kart
+	-- voices were scaffolded on Roblox's 10-stud default — and inverse rolloff attenuates by
+	-- min/distance past it, so at a ~25-stud chase cam every kart that HAD its own engine played at
+	-- ~0.4x the level of the shared fallback it replaced. Setting only the max left that in place.
+	s.RollOffMinDistance = rollMin
+	s.RollOffMaxDistance = rollMax
 	s.Parent = body
 	s:Play()
 	return s
@@ -136,31 +167,55 @@ local function gearPitch(rpm: number): number
 	return GEAR_PITCH_LOW + (GEAR_PITCH_HIGH - GEAR_PITCH_LOW) * within + TOPEND_PITCH_RISE * rpm
 end
 
-function EngineAudio.attach(kartModel: Model, state: any, stats: any): Handle
+-- The cap the sim is actually driving toward this frame — GroundedStep's formula, minus the
+-- surface multiplier we can't see from here. Measured live because coins, a boost, the sustain
+-- ramp and catch-up all RAISE it: against a fixed BaseTopSpeed, everything past stock pinned
+-- fwdFrac at 1, so a fast kart sat flat out at redline with every layer at maximum pitch and the
+-- engine stopped answering the throttle at all. Leaving surface speedMult out is deliberate — it
+-- only ever lowers the cap, and dividing by it would rev the engine UP on grass.
+local function liveTopSpeed(state: any, stats: any, base: number): number
+	local coinFactor = 1 + (if typeof(state.coins) == "number" then state.coins else 0)
+		* (if typeof(stats.CoinTopSpeedBonusPerCoin) == "number" then stats.CoinTopSpeedBonusPerCoin else 0)
+	local boostBonus = if (if typeof(state.boostTimer) == "number" then state.boostTimer else 0) > 0
+		then (if typeof(state.boostMagnitude) == "number" then state.boostMagnitude else 0)
+		else 0
+	local sustain = if typeof(state.sustainBonus) == "number" then state.sustainBonus else 0
+	local catchup = if typeof(state.catchupBonus) == "number" then state.catchupBonus else 0
+	return math.max((base + boostBonus + sustain + catchup) * coinFactor, 1e-3)
+end
+
+-- `remote` = someone else's kart, driven off RemoteKartView's replicated state. Drops the two
+-- layers that only read from the driver's seat (the redline harmonic and the airborne free-rev
+-- whine) and the hop/land one-shots, which CollisionFX already covers out there.
+function EngineAudio.attach(kartModel: Model, state: any, stats: any, remote: boolean?): Handle
 	local body = kartModel:FindFirstChild("Body") :: BasePart?
 	if not body then
 		return { detach = function() end }
 	end
 
+	local gain = ENGINE_GAIN * (if remote then REMOTE_GAIN_FRAC else 1)
+	local rollMin = if remote then REMOTE_ROLLOFF_MIN else ROLLOFF_MIN
+	local rollMax = if remote then REMOTE_ROLLOFF_MAX else ROLLOFF_MAX
+
 	local sounds = if typeof(stats.Sounds) == "table" then stats.Sounds else nil
-	local idle = makeLoop(sounds and sounds.EngineIdle, IDLE_NAME, body)
-	local drive = makeLoop(sounds and sounds.EngineDrive, DRIVE_NAME, body)
-	local redline = makeLoop(nil, REDLINE_NAME, body)
-	local air = makeLoop(nil, AIR_NAME, body)
-	local reverse = makeLoop(sounds and sounds.EngineReverse, REVERSE_NAME, body)
-	local skid = makeLoop(nil, SKID_NAME, body)
+	local idle = makeLoop(sounds and sounds.EngineIdle, IDLE_NAME, body, rollMin, rollMax)
+	local drive = makeLoop(sounds and sounds.EngineDrive, DRIVE_NAME, body, rollMin, rollMax)
+	local redline = if remote then nil else makeLoop(nil, REDLINE_NAME, body, rollMin, rollMax)
+	local air = if remote then nil else makeLoop(nil, AIR_NAME, body, rollMin, rollMax)
+	local reverse = makeLoop(sounds and sounds.EngineReverse, REVERSE_NAME, body, rollMin, rollMax)
+	local skid = makeLoop(nil, SKID_NAME, body, rollMin, rollMax)
 	-- Always-on ambient bed (hover hum / siren). No shared default, so silent unless the
 	-- kart names one; fixed volume, no RPM modulation.
-	local ambient = makeLoop(sounds and sounds.AmbientLoop, nil, body)
+	local ambient = makeLoop(sounds and sounds.AmbientLoop, nil, body, rollMin, rollMax)
 	if ambient then
-		ambient.Volume = AMBIENT_VOLUME
+		ambient.Volume = AMBIENT_VOLUME * gain
 	end
 	if not (idle or drive or redline or air or reverse or skid or ambient) then
 		-- Nothing authored in the library yet — nothing to drive.
 		return { detach = function() end }
 	end
 
-	local topSpeed = if typeof(stats.BaseTopSpeed) == "number" and stats.BaseTopSpeed > 1e-3
+	local baseTopSpeed = if typeof(stats.BaseTopSpeed) == "number" and stats.BaseTopSpeed > 1e-3
 		then stats.BaseTopSpeed
 		else 138
 	local reverseTop = if typeof(stats.ReverseTopSpeed) == "number" and stats.ReverseTopSpeed > 1e-3
@@ -183,6 +238,7 @@ function EngineAudio.attach(kartModel: Model, state: any, stats: any): Handle
 		local v = if typeof(state.velocity) == "number" then state.velocity else 0
 		local onGround = state.onGround ~= false
 		local boosting = (if typeof(state.boostTimer) == "number" then state.boostTimer else 0) > 0
+		local topSpeed = liveTopSpeed(state, stats, baseTopSpeed)
 		local fwdFrac = math.clamp(v / topSpeed, 0, 1)
 		local revFrac = math.clamp(-v / reverseTop, 0, 1)
 		local a = alpha(dt, VOLUME_TAU)
@@ -192,13 +248,13 @@ function EngineAudio.attach(kartModel: Model, state: any, stats: any): Handle
 		-- (impact scaled by how long it was airborne). MIN_AIR_TIME filters the
 		-- one-frame ground flicker the integrator throws over stud steps / bumps.
 		if onGround then
-			if not prevOnGround and airTime >= MIN_AIR_TIME_FOR_LAND then
+			if not remote and not prevOnGround and airTime >= MIN_AIR_TIME_FOR_LAND then
 				local impact = math.clamp(airTime / 0.6, 0.3, 1)
 				SoundKit.play(LAND_NAME, body, IMPACT_MAX_VOLUME * impact)
 			end
 			airTime = 0
 		else
-			if prevOnGround then
+			if prevOnGround and not remote then
 				local vy = if typeof(state.verticalVel) == "number" then state.verticalVel else 0
 				if vy >= HOP_MIN_UP_VEL then
 					SoundKit.play(HOP_NAME, body, IMPACT_MAX_VOLUME)
@@ -237,7 +293,7 @@ function EngineAudio.attach(kartModel: Model, state: any, stats: any): Handle
 			-- own Car Idle clone — state.revActive) so the two never double up.
 			local idleFrac = math.clamp(rpm / IDLE_FADE_RPM, 0, 1)
 			local idleTarget = if onGround and v >= 0 and state.revActive ~= true
-				then IDLE_MAX_VOLUME * (1 - idleFrac)
+				then IDLE_MAX_VOLUME * gain * (1 - idleFrac)
 				else 0
 			iVol = iVol + (idleTarget - iVol) * a
 			iPitch = iPitch + ((IDLE_MIN_PITCH + (IDLE_MAX_PITCH - IDLE_MIN_PITCH) * idleFrac) - iPitch) * pa
@@ -249,17 +305,17 @@ function EngineAudio.attach(kartModel: Model, state: any, stats: any): Handle
 		if drive then
 			local vTarget
 			if not onGround then
-				vTarget = DRIVE_MAX_VOLUME * DRIVE_AIR_VOLUME_FRAC
+				vTarget = DRIVE_MAX_VOLUME * gain * DRIVE_AIR_VOLUME_FRAC
 			elseif v < 0 then
 				vTarget = 0
 			else
 				-- Comes up over the idle bed past DRIVE_IN_RPM and STAYS full through the top —
 				-- Redline layers ON TOP of it (same motor screaming), not a swap, so the
 				-- engine never changes character at redline.
-				vTarget = DRIVE_MAX_VOLUME
+				vTarget = DRIVE_MAX_VOLUME * gain
 					* math.clamp((rpm - DRIVE_IN_RPM) / (1 - DRIVE_IN_RPM), 0, 1)
 			end
-			local pTarget = gearPitch(rpm) + (if boosting then BOOST_PITCH_BONUS else 0)
+			local pTarget = math.min(gearPitch(rpm) + (if boosting then BOOST_PITCH_BONUS else 0), DRIVE_MAX_PITCH)
 			dVol = dVol + (vTarget - dVol) * a
 			dPitch = dPitch + (pTarget - dPitch) * pa
 			drive.Volume = dVol
@@ -269,7 +325,7 @@ function EngineAudio.attach(kartModel: Model, state: any, stats: any): Handle
 		-- ── Redline layer (very top-end — owns the scream above REDLINE_IN_RPM) ─
 		if redline then
 			-- Ground + forward only; airborne free-rev is owned by the air loop.
-			local vTarget = if onGround and v >= 0 then REDLINE_MAX_VOLUME * redlineFrac else 0
+			local vTarget = if onGround and v >= 0 then REDLINE_MAX_VOLUME * gain * redlineFrac else 0
 			local pTarget = REDLINE_MIN_PITCH
 				+ (REDLINE_MAX_PITCH - REDLINE_MIN_PITCH) * redlineFrac
 				+ (if boosting then REDLINE_BOOST_PITCH_BONUS else 0)
@@ -282,7 +338,7 @@ function EngineAudio.attach(kartModel: Model, state: any, stats: any): Handle
 		-- ── Reverse layer ───────────────────────────────────────────────────
 		if reverse then
 			-- Reverse only makes sense with traction on the ground.
-			local vTarget = if onGround then REVERSE_MAX_VOLUME * revFrac else 0
+			local vTarget = if onGround then REVERSE_MAX_VOLUME * gain * revFrac else 0
 			local pTarget = REVERSE_MIN_PITCH + (REVERSE_MAX_PITCH - REVERSE_MIN_PITCH) * revFrac
 			rVol = rVol + (vTarget - rVol) * a
 			rPitch = rPitch + (pTarget - rPitch) * pa
@@ -296,7 +352,7 @@ function EngineAudio.attach(kartModel: Model, state: any, stats: any): Handle
 			local skidding = onGround
 				and state.drift == true
 				and math.abs(v) >= MIN_SKID_SPEED_FRAC * topSpeed
-			local target = if skidding then SKID_MAX_VOLUME else 0
+			local target = if skidding then SKID_MAX_VOLUME * gain else 0
 			sVol = sVol + (target - sVol) * a
 			skid.Volume = sVol
 		end
@@ -305,7 +361,7 @@ function EngineAudio.attach(kartModel: Model, state: any, stats: any): Handle
 		if air then
 			-- Only aloft; every ground layer (idle/drive/redline/skid) is gated to
 			-- onGround, so they duck to silence and this owns the sound in the air.
-			local vTarget = if not onGround then AIR_MAX_VOLUME else 0
+			local vTarget = if not onGround then AIR_MAX_VOLUME * gain else 0
 			-- Pitch rides the (high) air RPM so it reads as a free-rev whine.
 			local pTarget = AIR_MIN_PITCH + (AIR_MAX_PITCH - AIR_MIN_PITCH) * math.clamp(rpm, 0, 1)
 			aVol = aVol + (vTarget - aVol) * a

@@ -237,6 +237,9 @@ function MonetizationService:Start()
 
 	DataService.ProfileLoaded:Connect(function(player)
 		Gamepasses.SyncAll(player)
+		-- Gifts bought while they were away. Spawned: both halves yield on DataStore + profile saves,
+		-- and nothing about joining should wait on them.
+		task.spawn(Gifts.DeliverPending, player)
 	end)
 end
 

@@ -1,244 +1,133 @@
 --@title: JumpPadController
---[[@description: World shop prompts. Parts tagged "JumpPad" get a Custom-styled ProximityPrompt —
-	the engine handles distance (attr Range), line-of-sight (no showing through walls) and keyboard/
-	gamepad input; we render StarterGui.Lobby.JumpPadUI.Template as a fixed-size screen card projected
-	above the pad (JumpPad=Title, View=Desc, Point=the button to press). Triggering deep-links the kart
-	garage to the pad's Tab/Target (attrs Title / Desc / Action / Tab / Target / Range). Client-only. ]]
+--[[@description: World shop pads. Parts tagged "JumpPad" open on approach — no card, no key, no
+	prompt: walking up to a pedestal is the interaction. Crossing a pad's inner radius (attrs Action /
+	Tab / Target / Range / OpenRange) opens its panel, and opening again needs a fresh approach: the
+	pad re-arms only after the player leaves that radius, so closing a panel while stood on the pad
+	stays closed.
+
+	A pad carrying a `Stand` attribute stands under one of the Kart Selecting pedestals and deep-links
+	to that pedestal's live KartId instead of its own Target — the shelf rotates, so an authored kart
+	id there would open last cycle's kart. Client-only. ]]
 
 local Players = game:GetService("Players")
 local RunService = game:GetService("RunService")
-local UserInputService = game:GetService("UserInputService")
 local CollectionService = game:GetService("CollectionService")
-local ProximityPromptService = game:GetService("ProximityPromptService")
 local Workspace = game:GetService("Workspace")
 
 local Controllers = script:FindFirstAncestor("Controllers")
 local InteractionController = require(Controllers.InteractionController)
 local KartShowcaseController = require(Controllers:WaitForChild("Lobby"):WaitForChild("Garage"):WaitForChild("KartShowcaseController"))
-local UI = require(Controllers:WaitForChild("Shared"):WaitForChild("UI"))
-local UIAnim = require(Controllers:WaitForChild("Shared"):WaitForChild("UIAnim"))
+local MenuManager = require(Controllers:WaitForChild("Shared"):WaitForChild("MenuManager"))
 
 local TAG = "JumpPad"
-local KEY = Enum.KeyCode.E
-local GAMEPAD_KEY = Enum.KeyCode.ButtonX
+local STAND_TAG = "KartStand"
 local DEFAULT_RANGE = 28
-local FLOAT = 9 -- studs above the pad centre the card floats
-
--- Console button glyph shown in "Point" when a gamepad is driving the prompt.
-local BUTTON_TEXT: { [string]: string } = {
-	ButtonX = "X",
-	ButtonY = "Y",
-	ButtonA = "A",
-	ButtonB = "B",
-	ButtonR1 = "RB",
-	ButtonL1 = "LB",
-}
+local OPEN_FRACTION = 0.5 -- of Range, when no OpenRange is authored
+local HEIGHT = 20 -- studs above/below a pad that still count as being at it
+local POLL = 0.1
 
 local JumpPadController = {}
 
 local player = Players.LocalPlayer
 
-local prompts: { [BasePart]: ProximityPrompt } = {}
-local screen: ScreenGui
-local card: Frame?
-local titleLabel: TextLabel?
-local viewLabel: TextLabel?
-local pointLabel: TextLabel?
-local shownPart: BasePart? = nil
-local pendingPop = false -- play the pop-in on the first frame the card is positioned (not at 0,0)
-local reopenGuard = false
+local inside: BasePart? = nil -- the pad whose inner radius we are standing in; re-arms on exit
 
-local function glyphFor(inputType: Enum.ProximityPromptInputType): string
-	if inputType == Enum.ProximityPromptInputType.Gamepad then
-		return BUTTON_TEXT[GAMEPAD_KEY.Name] or "A"
-	elseif inputType == Enum.ProximityPromptInputType.Touch then
-		return "TAP"
+-- Resolved once per pad rather than per poll, but re-checked: the lobby streams, and a stand that
+-- has been out and back is a NEW instance.
+local standOf: { [BasePart]: Instance } = {}
+
+local function standFor(part: BasePart): Instance?
+	local cached = standOf[part]
+	if cached and cached:IsDescendantOf(Workspace) then
+		return cached
 	end
-	return UserInputService:GetStringForKeyCode(KEY)
+	local index = tonumber(part:GetAttribute("Stand"))
+	if not index then
+		return nil
+	end
+	for _, stand in CollectionService:GetTagged(STAND_TAG) do
+		if stand:GetAttribute("StandIndex") == index then
+			standOf[part] = stand
+			return stand
+		end
+	end
+	return nil
 end
 
--- Open the garage on the pad's tab/target (or hand any other action to InteractionController).
-local function activate(part: BasePart)
-	if reopenGuard then
-		return
+-- A pedestal pad answers from the kart currently on its stand (KartStandService stamps it), so
+-- walking up to a kart always opens THAT kart.
+local function targetOf(part: BasePart): string?
+	local stand = standFor(part)
+	if not stand then
+		return part:GetAttribute("Target") :: string?
 	end
-	reopenGuard = true
-	task.delay(0.5, function()
-		reopenGuard = false
-	end)
+	local kartId = stand:GetAttribute("KartId")
+	return if type(kartId) == "string" and kartId ~= "" then kartId else nil
+end
+
+local function rangeOf(part: BasePart): number
+	return tonumber(part:GetAttribute("Range")) or DEFAULT_RANGE
+end
+
+local function openRangeOf(part: BasePart): number
+	return tonumber(part:GetAttribute("OpenRange")) or rangeOf(part) * OPEN_FRACTION
+end
+
+local function activate(part: BasePart)
 	local action = tostring(part:GetAttribute("Action") or "shop")
 	if action == "garage" then
 		-- OpenTo routes through MenuManager itself (closes the other panels, suppresses prompts).
-		KartShowcaseController.OpenTo(part:GetAttribute("Tab"), part:GetAttribute("Target"))
+		KartShowcaseController.OpenTo(part:GetAttribute("Tab"), targetOf(part))
 	else
 		InteractionController.open(action)
 	end
 end
 
-local function bindPad(part: BasePart)
-	if prompts[part] then
+-- Which pad you are at is decided by DISTANCE and nothing else: they sit a few studs apart, and
+-- anything fuzzier has a pedestal opening its neighbour's kart.
+local function nearest(): (BasePart?, number)
+	local character = player.Character
+	local root = character and character:FindFirstChild("HumanoidRootPart") :: BasePart?
+	if not root then
+		return nil, math.huge
+	end
+	local best: BasePart?, bestDist = nil, math.huge
+	for _, part in CollectionService:GetTagged(TAG) do
+		if part:IsA("BasePart") then
+			local delta = part.Position - root.Position
+			local flat = Vector2.new(delta.X, delta.Z).Magnitude
+			if math.abs(delta.Y) <= HEIGHT and flat <= rangeOf(part) and flat < bestDist then
+				best, bestDist = part, flat
+			end
+		end
+	end
+	return best, bestDist
+end
+
+local function poll()
+	-- Re-opening from under an open panel is the loop the re-arm rule exists to prevent.
+	if MenuManager.groupOpen("panel") then
 		return
 	end
-	local prompt = Instance.new("ProximityPrompt")
-	prompt.Name = "JumpPadPrompt"
-	prompt.Style = Enum.ProximityPromptStyle.Custom
-	prompt.RequiresLineOfSight = true -- hidden behind walls; only shows on approach with a clear view
-	prompt.MaxActivationDistance = tonumber(part:GetAttribute("Range")) or DEFAULT_RANGE
-	prompt.KeyboardKeyCode = KEY
-	prompt.GamepadKeyCode = GAMEPAD_KEY
-	prompt.HoldDuration = 0
-	prompt.ClickablePrompt = false -- we render + tap-target the card ourselves
-	prompt.ObjectText = tostring(part:GetAttribute("Title") or "Shop")
-	prompt.ActionText = tostring(part:GetAttribute("Desc") or "")
-	prompt.Parent = part
-	prompts[part] = prompt
-end
-
-local function unbindPad(part: BasePart)
-	local prompt = prompts[part]
-	if prompt then
-		prompt:Destroy()
-		prompts[part] = nil
-	end
-	if shownPart == part then
-		shownPart = nil
-		if card then
-			card.Visible = false
+	local part, dist = nearest()
+	local within = if part and dist <= openRangeOf(part) then part else nil
+	if within ~= inside then
+		inside = within
+		if within then
+			activate(within)
 		end
 	end
-end
-
-local function buildCard(template: Frame)
-	screen = Instance.new("ScreenGui")
-	screen.Name = "JumpPadPromptUI"
-	screen.ResetOnSpawn = false
-	screen.DisplayOrder = 6
-	screen.Parent = player:WaitForChild("PlayerGui")
-
-	local c = template:Clone()
-	c.Visible = false
-	c.AnchorPoint = Vector2.new(0.5, 1)
-	c.Position = UDim2.fromOffset(0, 0)
-	c.Size = UDim2.fromOffset(240, 120) -- fixed pixels; the template's UIAspectRatioConstraint holds ratio
-	c.Parent = screen
-	card = c
-
-	titleLabel = c:FindFirstChild("JumpPad") :: TextLabel?
-	viewLabel = c:FindFirstChild("View") :: TextLabel?
-	local pointFrame = c:FindFirstChild("Point")
-	pointLabel = pointFrame and pointFrame:FindFirstChild("Point") :: TextLabel?
-
-	-- Full-card tap/click target so mouse + touch can trigger the prompt too (gamepad/keyboard go
-	-- through the ProximityPrompt itself).
-	local hit = Instance.new("TextButton")
-	hit.Name = "Hit"
-	hit.Size = UDim2.fromScale(1, 1)
-	hit.BackgroundTransparency = 1
-	hit.Text = ""
-	hit.Selectable = false
-	hit.ZIndex = 10
-	hit.Parent = c
-	hit.Activated:Connect(function()
-		if shownPart then
-			activate(shownPart)
-		end
-	end)
 end
 
 function JumpPadController:Init() end
 
 function JumpPadController:Start()
-	task.spawn(function()
-		local holder = UI.wait("JumpPadUI", 10)
-		local template = holder and (holder:FindFirstChild("Template") :: Frame?)
-		if not template then
-			warn("[JumpPadController] StarterGui.Lobby.JumpPadUI.Template missing; jump pads disabled")
-			return
-		end
-		buildCard(template)
-
-		for _, part in CollectionService:GetTagged(TAG) do
-			if part:IsA("BasePart") then
-				bindPad(part)
-			end
-		end
-		CollectionService:GetInstanceAddedSignal(TAG):Connect(function(inst)
-			if inst:IsA("BasePart") then
-				bindPad(inst)
-			end
-		end)
-		CollectionService:GetInstanceRemovedSignal(TAG):Connect(function(inst)
-			if inst:IsA("BasePart") then
-				unbindPad(inst)
-			end
-		end)
-
-		RunService.RenderStepped:Connect(function()
-			if not (shownPart and card) then
-				return
-			end
-			local cam = Workspace.CurrentCamera
-			if not cam then
-				return
-			end
-			local world = shownPart.Position + Vector3.new(0, FLOAT, 0)
-			local pos = cam:WorldToViewportPoint(world)
-			if pos.Z <= 0 then -- behind the camera; an off-screen point just parks the card off-view
-				card.Visible = false
-				return
-			end
-			-- Gentle idle bob so a shown card breathes instead of sitting dead-still above the pad.
-			local bob = math.sin(os.clock() * 2.2) * 4
-			card.Position = UDim2.fromOffset(pos.X, pos.Y + bob)
-			if pendingPop then
-				pendingPop = false
-				UIAnim.popIn(card) -- now that it's positioned, pop it in from the pad
-			else
-				card.Visible = true
-			end
-		end)
-	end)
-
-	-- The prompt engine decides WHEN a pad is shown (in Range + clear line of sight); we just paint
-	-- the card for whichever pad it surfaces and tear it down when the pad hides.
-	ProximityPromptService.PromptShown:Connect(function(prompt, inputType)
-		if prompt.Name ~= "JumpPadPrompt" then
-			return
-		end
-		local part = prompt.Parent
-		if not (part and part:IsA("BasePart")) then
-			return
-		end
-		shownPart = part
-		pendingPop = true -- the render loop pops it once it's positioned above the pad
-		if titleLabel then
-			titleLabel.Text = tostring(part:GetAttribute("Title") or "Shop")
-		end
-		if viewLabel then
-			viewLabel.Text = tostring(part:GetAttribute("Desc") or "View")
-		end
-		if pointLabel then
-			pointLabel.Text = glyphFor(inputType)
-		end
-	end)
-
-	ProximityPromptService.PromptHidden:Connect(function(prompt)
-		if prompt.Name == "JumpPadPrompt" and prompt.Parent == shownPart then
-			shownPart = nil
-			pendingPop = false
-			if card then
-				card.Visible = false
-			end
-		end
-	end)
-
-	ProximityPromptService.PromptTriggered:Connect(function(prompt, plr)
-		if prompt.Name ~= "JumpPadPrompt" or plr ~= player then
-			return
-		end
-		local part = prompt.Parent
-		if part and part:IsA("BasePart") then
-			activate(part)
+	local acc = 0
+	RunService.Heartbeat:Connect(function(dt)
+		acc += dt
+		if acc >= POLL then
+			acc = 0
+			poll()
 		end
 	end)
 end

@@ -313,6 +313,34 @@ local function applyActive()
 	end
 end
 
+-- Called by the HUD coordinator when the bar itself flies in at the start of a race: deal the equipped
+-- cards one after another as it travels, so the loadout you just picked arrives card by card instead of
+-- as a finished row. Each card is dealt as a GROUP — the three sibling art layers scale together on one
+-- beat (punchCard's reasoning: scaling only Main twitches the fill while the rim and name hold still),
+-- while the TILT rides the card frame, which carries all three at once. Rotation can't reflow the row
+-- the way a scale on the frame would: it doesn't change AbsoluteSize.
+local DEAL_GAP = 0.16 -- paced to the bar's own (slow) glide, so the cards land one at a time
+local DEAL_SCALE = 0.6 -- dealt from small, not nudged from nearly-full
+local DEAL_TILT = 10 -- degrees, alternating down the row, so it reads as dealt rather than stamped
+local DEAL_SPRING = { 0.5, 2.6 } -- matches the bar's own settle; loose enough to land with a bounce
+
+function AbilitySlots.dealIn()
+	local groups = {}
+	for i, slot in slots do
+		if i > activeCount or not slot.frame.Visible then
+			continue
+		end
+		local pieces = { slot.body, slot.label }
+		if slot.outer then
+			table.insert(pieces, slot.outer)
+		end
+		table.insert(groups, { nodes = pieces, spin = slot.frame })
+	end
+	if #groups > 0 then
+		UIAnim.staggerIn(groups, DEAL_GAP, { scale = DEAL_SCALE, tilt = DEAL_TILT, preset = DEAL_SPRING })
+	end
+end
+
 local function startCooldown(abilityId: string, dur: number)
 	for _, slot in slots do
 		if slot.abilityId == abilityId then

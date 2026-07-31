@@ -20,6 +20,7 @@ local KartStepShared = require(script.Parent.KartStepShared)
 local GroundedStep = require(script.Parent.GroundedStep)
 local AirborneStep = require(script.Parent.AirborneStep)
 local WallClassify = require(script.Parent.Parent.Wall.WallClassify)
+local Engulf = require(script.Parent.Parent.Wall.Engulf)
 
 local Integrator = {}
 
@@ -37,7 +38,16 @@ local wallRideLogEnabled = KartStepShared.wallRideLogEnabled
 -- and gentle crests (low ramp / low speed) ATTACHED -- the suspension smooths them instead of firing
 -- a sub-stud micro-hop that chatters against the ground. SKIN is the clearance slack.
 local BALLISTIC_MIN_VY = 6.0
-local BALLISTIC_SKIN = 0.3
+-- How far the ground ahead may fall below the kart's climbing path before it counts as a
+-- launch instead of a dip the suspension should just ride down. At the old clearance-slack
+-- value (0.3) every crest on rolling terrain -- the underwater map's wave road -- fired a real
+-- takeoff, so the kart hopped its way along it. Wider band = glued over humps; a genuine ramp
+-- lip drops far more than this and still launches. Live knob: Kart_GroundStick.
+local GROUND_STICK = 2.5
+
+-- Climb rate of the engulf escape (studs/s). Fast enough to clear a thick block in a few
+-- ticks, slow enough to read as being pushed out rather than a teleport.
+local ENGULF_EJECT_SPEED = 55
 
 function Integrator.step(
 	state: Types.KartState,
@@ -140,13 +150,19 @@ function Integrator.step(
 				elseif not WallClassify.isWall(ahead.Normal, ahead.Instance) then
 					local nY = math.max(ahead.Normal.Y, 0.3)
 					local aheadRestY = ahead.Position.Y + restingYOffset / nY
-					detach = predictedY > aheadRestY + BALLISTIC_SKIN
+					local stickAttr = workspace:GetAttribute("Kart_GroundStick")
+					local stick = if typeof(stickAttr) == "number" then stickAttr else GROUND_STICK
+					detach = predictedY > aheadRestY + stick
 				end
 				-- else: a wall is ahead -> the collision sweep handles it; stay grounded.
 			end
 			if detach then
 				grounded = false
-				if climbVY > 0 then state.verticalVel = climbVY end -- carry real momentum into the arc
+				-- Carry the real vertical rate into the arc, DOWN as well as up. Keeping only the
+				-- upward half left a kart that detached mid-descent hanging at vY=0 while the road
+				-- fell away beneath it (measured: DETACH climbVY=-48.1 -> TAKEOFF vY=0.0), which from
+				-- the seat looks exactly like the kart leaping upward off a downhill.
+				state.verticalVel = climbVY
 				if state.debugOwn == true and DebugFlags.read("AIR_LOG") then
 					print(string.format("[AIR] DETACH tick=%d climbVY=%.1f posY=%.2f v=%.1f",
 						input.tick, climbVY, state.position.Y, state.velocity))
@@ -286,6 +302,32 @@ function Integrator.step(
 		wallStuck = AirborneStep.run(state, input, surface, stats, dt, world, ctx)
 	end
 
+	-- Engulf escape. The horizontal depenetration probes need a face to push off, and
+	-- neither a ray nor a shapecast ever reports the part it STARTS inside -- so a kart
+	-- whose centre is buried in a solid (teleport, a part closing over it, a deep tunnel)
+	-- reads as clear and sits there forever. Push it UP instead: no contact normal needed,
+	-- and open air is always above. Runs after the branch so it owns Y for the tick, and
+	-- forces the air branch next tick so the grounded surface-sit can't drag it back in.
+	if workspace:GetAttribute("Kart_EngulfEject") ~= false then
+		local lift, engulfPart = Engulf.liftOut(state.position, halfH, overlapParams)
+		if lift then
+			state.position += Vector3.new(0, math.min(lift, ENGULF_EJECT_SPEED * dt), 0)
+			-- Cancel any downward velocity rather than launching: the positional climb above
+			-- IS the escape, so the kart drops onto whatever it cleared instead of popping.
+			state.verticalVel = math.max(state.verticalVel or 0, 0)
+			if state.airHorizontalVel == nil then
+				local fwd = forwardFromYaw(state.velDirAngle)
+				state.airHorizontalVel = Vector3.new(fwd.X, 0, fwd.Z) * state.velocity
+			end
+			grounded = false
+			state.wallPushSource = "engulf"
+			if DebugFlags.read("WALL_LOG") then
+				print(string.format("[ENGULF] tick=%d inside=%s lift=%.2f posY=%.2f",
+					input.tick, engulfPart and engulfPart.Name or "?", lift, state.position.Y))
+			end
+		end
+	end
+
 	if groundDebugEnabled() then
 		local groundYStr = if surface.groundY then string.format("%.2f", surface.groundY) else "nil"
 		print(string.format(
@@ -324,6 +366,9 @@ function Integrator.step(
 	end
 
 	state.onGround = grounded
+	if grounded then
+		state.lastGroundedAt = os.clock()
+	end
 	-- Landing ends any active air-float modifiers (BalloonBoost / Jump) immediately
 	-- instead of lingering to their timers: balloon tilt, cut gravity, air-control
 	-- and air-camera all stop on touchdown. Those fields are only set while airborne,

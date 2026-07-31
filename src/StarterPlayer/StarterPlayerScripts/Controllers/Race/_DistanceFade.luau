@@ -1,6 +1,7 @@
 --@title: DistanceFade
 --@description: Vendored client-side proximity "force-field" reveal (by xander22). Drives the barrier
--- shield look; see BarrierShieldController. Kept verbatim — intricate tiling/gradient math.
+-- shield look; see BarrierShieldController. Tiling/gradient math is verbatim; Step's inner loop was
+-- reworked to cache per-tile lookups and skip unchanged writes.
 --[[
 	A client-side distance fade effect
 	Made by xander22 (youtube.com/@xand3r22, x.com/x4nder22)
@@ -523,6 +524,34 @@ local offsetMultipliers = {
 	},
 }
 
+-- Which gradient routine a tile index uses, and its row offset from the 2nd row (the y-scale correction
+-- that used to be a chain of name comparisons). Both are fixed by grid position.
+local GRADIENT_KIND = {
+	[1] = "corner", [4] = "corner", [13] = "corner", [16] = "corner",
+	[2] = "side", [3] = "side", [5] = "side", [8] = "side",
+	[9] = "side", [12] = "side", [14] = "side", [15] = "side",
+}
+local ROW_COEFF = { -1, -1, -1, -1, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2 }
+
+-- Resolves every per-tile lookup once, so Step's inner loop is arithmetic and property writes only. Built
+-- lazily because offsetMultipliers isn't in scope yet when AddFace creates the grid.
+local function BuildTileCache(surfaceGui)
+	local cache = {}
+	for _, tile in surfaceGui.ScaleFrame:GetChildren() do
+		local index = tonumber(tile.Name)
+		local mult = offsetMultipliers[index]
+		table.insert(cache, {
+			Tile = tile,
+			Image = tile.ScaleFrame.ImageLabel,
+			OffsetX = mult.OffsetX,
+			OffsetY = mult.OffsetY,
+			RowCoeff = ROW_COEFF[index],
+			Gradient = GRADIENT_KIND[index],
+		})
+	end
+	return cache
+end
+
 -- updates imageLabel's position to create the illusion of a seamless tiling texture
 local function UpdateTextureOffset(offsetX, offsetY, sizeOfOneTileX, sizeOfOneTileY)
 	local function ConvertToRange(value, sizeOfOneTile)
@@ -550,7 +579,7 @@ local function AdjustGradientOffset(uiGradient, offset)
 end
 
 -- updates tile's UIGradient transparency curve
-function UpdateSideGradient(tile)
+local function UpdateSideGradient(tile)
 	local uiGradient = tile.ScaleFrame.ImageLabel.UIGradient
 	local tileSize = tile.ScaleFrame.Size
 	local imagePosition = tile.ScaleFrame.ImageLabel.Position
@@ -617,7 +646,7 @@ function UpdateSideGradient(tile)
 end
 
 -- same as above, slightly different logic for corner gradient because it deals with offsets on X and Y axis at the same time, rather than one or the other
-function UpdateCornerGradient(tile)
+local function UpdateCornerGradient(tile)
 	local uiGradient = tile.ScaleFrame.ImageLabel.UIGradient
 	local tileSize = tile.ScaleFrame.Size
 	local imagePosition = tile.ScaleFrame.ImageLabel.Position
@@ -903,17 +932,32 @@ function DistanceFade:Step(targetPos: Vector3?)
 			local yScaleOffsetCoeff = yScaleMod - 1
 			local textureOffsetY = (-settingsTable.TextureOffset.Y / settingsTable.TextureSize.X) * tileSizeMod
 			-- loops through each tile in the grid and modifies "texture" based on info.SurfacePart size/position, TextureOrigin, and TextureOffset
-			for _,v in surfaceGui.ScaleFrame:GetChildren() do
-				local imageLabel = v.ScaleFrame.ImageLabel
-				imageLabel.Image = settingsTable.Texture
+			local tiles = info.Tiles
+			if tiles == nil then
+				tiles = BuildTileCache(surfaceGui)
+				info.Tiles = tiles
+			end
+			for _,entry in tiles do
+				local imageLabel = entry.Image
+				-- Texture/colours only change when settings do; skipping the unchanged writes is most of
+				-- the win here (they ran on all 16 tiles of every lit face, every step).
+				if entry.LastTexture ~= settingsTable.Texture then
+					imageLabel.Image = settingsTable.Texture
+					entry.LastTexture = settingsTable.Texture
+				end
+				if entry.LastTextureColor ~= settingsTable.TextureColor then
+					imageLabel.ImageColor3 = settingsTable.TextureColor
+					entry.LastTextureColor = settingsTable.TextureColor
+				end
+				if entry.LastBackgroundColor ~= settingsTable.BackgroundColor then
+					imageLabel.BackgroundColor3 = settingsTable.BackgroundColor
+					entry.LastBackgroundColor = settingsTable.BackgroundColor
+				end
 				imageLabel.ImageTransparency = transparency
-				imageLabel.ImageColor3 = settingsTable.TextureColor
 				imageLabel.BackgroundTransparency = backgroundTransparency
-				imageLabel.BackgroundColor3 = settingsTable.BackgroundColor
 
-				local mult = offsetMultipliers[tonumber(v.Name)]
-				local sizeOffsetX = ((1 / tileSizeMod) - 1) * tileSizeMod * mult["OffsetX"]
-				local sizeOffsetY = ((1 / tileSizeMod) - 1) * tileSizeMod * mult["OffsetY"]
+				local sizeOffsetX = ((1 / tileSizeMod) - 1) * tileSizeMod * entry.OffsetX
+				local sizeOffsetY = ((1 / tileSizeMod) - 1) * tileSizeMod * entry.OffsetY
 
 				local offsetX = textureOffsetX + sizeOffsetX + borderOffsetX + scaleOffset + (localOffset.X / (modifiedEffectRadius / 2)) * tileSizeMod
 				local offsetY = textureOffsetY + sizeOffsetY + borderOffsetY + scaleOffset + (localOffset.Y / (modifiedEffectRadius / 2)) * tileSizeMod
@@ -924,13 +968,7 @@ function DistanceFade:Step(targetPos: Vector3?)
 				-- another option was having 16 viewport frames with a textured part in each viewport frame, but it was way too resource-intensive and had some visual issues
 				imageLabel.TileSize = UDim2.new(math.max(.111 * tileSizeMod, .001), 0, math.max(.111 * tileSizeMod * yScaleMod, .001), 0) --math.max is to prevent a size of 0 which causes errors
 				-- modified y offset based on yScaleMod. centered around 2nd row so offset is multiplied based on row offset from 2nd row
-				if v.Name == "1" or v.Name == "2" or v.Name == "3" or v.Name == "4" then
-					offsetY -= (yScaleOffsetCoeff * tileSizeMod)
-				elseif v.Name == "9" or v.Name == "10" or v.Name == "11" or v.Name == "12" then
-					offsetY += (yScaleOffsetCoeff * tileSizeMod)
-				elseif v.Name == "13" or v.Name == "14" or v.Name == "15" or v.Name == "16" then
-					offsetY += (yScaleOffsetCoeff * tileSizeMod) * 2
-				end
+				offsetY += (yScaleOffsetCoeff * tileSizeMod) * entry.RowCoeff
 				local textureOffset = UpdateTextureOffset(offsetX, offsetY, tileSizeMod, tileSizeMod * yScaleMod)
 				-- this attempts to somewhat offset the tiling issue outlined above
 				local outOfBoundsX = 0
@@ -965,20 +1003,11 @@ function DistanceFade:Step(targetPos: Vector3?)
 				imageLabel.Position = textureOffset
 
 				-- updates gradients on each imageLabel based on its position in the clipsDescendants frame. slightly different logic for side/corner gradients
-				local sideGradients = {
-					2, 3, 5, 9, 8, 12, 14, 15
-				}
-				local cornerGradients = {
-					1, 4, 13, 16
-				}
-				if table.find(sideGradients, tonumber(v.Name)) then
-					local success, err = pcall(function() -- wrapped in pcall to catch "time must be a valid number" error, prevents output clutter
-						UpdateSideGradient(v)
-					end)
-				elseif table.find(cornerGradients, tonumber(v.Name)) then
-					local success, err = pcall(function() -- same as above
-						UpdateCornerGradient(v)
-					end)
+				-- pcall'd (not closure-wrapped) to catch "time must be a valid number", which prevents output clutter
+				if entry.Gradient == "side" then
+					pcall(UpdateSideGradient, entry.Tile)
+				elseif entry.Gradient == "corner" then
+					pcall(UpdateCornerGradient, entry.Tile)
 				end
 			end
 		end

@@ -37,9 +37,13 @@ local function apply(label: TextLabel?, seq: ColorSequence, rotation: number)
 	gradient.Enabled = true
 end
 
-function RarityText.paint(label: TextLabel?, rarity: string?)
+-- `rotation` overrides the sheet's rim angle for a label the angle doesn't suit: the stock shop's
+-- tier line is a short word in a tight slot, where a raked ramp crosses it diagonally and reads as a
+-- gradient on a slant rather than as the tier. The COLOURS are still the sheet's, so the tier is the
+-- same one the garage shows -- only the angle is local to the surface.
+function RarityText.paint(label: TextLabel?, rarity: string?, rotation: number?)
 	local art = RarityConfig.cardArt(rarity)
-	apply(label, art.rim, art.rimRotation)
+	apply(label, art.rim, rotation or art.rimRotation)
 end
 
 -- The same rim SHAPE re-hued onto an arbitrary accent, for a label naming something the tier list has

@@ -33,6 +33,10 @@ return {
 	Laps = 0,
 	RobuxSpent = 0,
 
+	-- Lifetime SECONDS connected, credited by PlaytimeService — time in the lobby counts, not just
+	-- time racing. Feeds the "Time Played" leaderboard.
+	Playtime = 0,
+
 	-- Current consecutive-win streak: +1 per won round, reset to 0 on a non-win. Feeds the
 	-- "Win Streaks" leaderboard + the streak fire-flame.
 	WinStreak = 0,
@@ -90,6 +94,11 @@ return {
 	EquippedAbility = "Jump",
 	OwnedAbilities = { "Jump", "NitroBoost", "Shield" },
 
+	-- The loadout the player last RACED with, stamped at GO by AbilityService.recordRaceLoadout and
+	-- shown on the lobby's ThreeAbillitiesDisplay. Training never writes it. Defaulting to the starters
+	-- is what makes "has never raced" show the default three without a fallback anywhere else.
+	LastMatchAbilities = { "Jump", "NitroBoost", "Shield" },
+
 	-- Cosmetic skin per ability, keyed by ability id. Missing = default look.
 	-- Assets live at RS.Shared.Assets.AbilityAssets.<AbilityId>.Skins.<skinId>/...
 	EquippedAbilitySkins = {} :: { [string]: string },
@@ -108,6 +117,10 @@ return {
 	-- Generic item inventory (see Config.ItemConfig): itemId -> quantity. Holds crates,
 	-- consumables, materials, cosmetics. Equipped cosmetics use the Equipped* fields above.
 	Inventory = {} :: { [string]: number },
+
+	-- Staff role granted at runtime by the tag manager (see Config.RoleConfig). "" = none; the
+	-- RoleConfig.Staff list is separate and always applies on top.
+	Role = "",
 
 	-- Team id. "FFA" = free-for-all, "Red"/"Blue" for 2-team modes. Spawn
 	-- stamps this onto the kart Model for client team-aware systems.

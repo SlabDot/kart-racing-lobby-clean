@@ -1,0 +1,395 @@
+--!nonstrict
+--@title: KartStandDisplay
+--[[@description:
+	Paints the billboards over the three kart pedestals in Workspace["Kart Selecting"]: each stand's
+	Title + Stock, and the shared Restock countdown.
+
+	KartStandService (server) owns WHAT is on each pedestal and stamps it on the stand folder as
+	KartId / KartName / Rarity / Volts / Left / ResetsAt. This only reads those, so the sign can never
+	disagree with the kart standing under it.
+
+	Signs live on Workspace["Kart Selecting"].StockSigns as attachments (Left / Middle / Right /
+	Restock); a stand says which one is its own through its Sign attribute rather than by position, so
+	the room can be rearranged in Studio without touching this.
+
+	STREAMING. The lobby streams in well after the client boots and its parts are REPLACED on every
+	re-entry, so nothing is resolved once at startup — same rule AbilityShopDisplay works to.
+
+	Client-only. Nothing found (the match place has no lobby) = nothing to bind.
+]]
+
+local CollectionService = game:GetService("CollectionService")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local RunService = game:GetService("RunService")
+local Workspace = game:GetService("Workspace")
+
+local RarityConfig = require(ReplicatedStorage.Config.RarityConfig)
+local KartStockConfig = require(ReplicatedStorage.Config.KartStockConfig)
+
+local Controllers = script:FindFirstAncestor("Controllers")
+local RarityText = require(Controllers.Shared.RarityText)
+local StateArt = require(Controllers.Shared.StateArt)
+
+local KartStandDisplay = {}
+
+local TAG = "KartStand"
+local ROOT = "Kart Selecting"
+
+local bound: { [Instance]: boolean } = {}
+
+-- Which stand a thing belongs to, from its own name or its nearest named ancestor. ONE rule for the
+-- whole room: the sign attachments, the LED fixtures and the pedestals are all named Stand<n>, so
+-- nothing has to be kept in step with an attribute that a rename can silently invalidate.
+-- Case-insensitive, because these get renamed by hand.
+local function standIndexIn(inst: Instance, root: Instance): number?
+	local node: Instance? = inst
+	while node and node ~= root do
+		local n = string.match(string.lower(node.Name), "^stand(%d+)")
+		if n then
+			return tonumber(n)
+		end
+		node = node.Parent
+	end
+	return nil
+end
+
+local function signFor(stand: Instance): Instance?
+	local root = Workspace:FindFirstChild(ROOT)
+	local signs = root and root:FindFirstChild("StockSigns")
+	if not signs then
+		return nil
+	end
+	local want = stand:GetAttribute("StandIndex")
+	for _, attachment in signs:GetChildren() do
+		local n = tonumber(string.match(string.lower(attachment.Name), "^stand(%d+)") or "")
+		if n and n == want then
+			return attachment:FindFirstChildWhichIsA("BillboardGui")
+		end
+	end
+	return nil
+end
+
+-- LED TINT -------------------------------------------------------------------
+-- Every fixture around a pedestal wears the tier of the kart standing on it. The room groups them
+-- three different ways -- inside StandN, as Limited Lights.StandNLight, as Small Lights
+-- Limited.StandNUpLight -- so ownership is read from the NAME rather than from parenting or
+-- proximity: an artist dragging a fixture somewhere else in the folder must not silently hand it to
+-- another stand, and the names are what they were authored to be.
+local UNSTOCKED_DIM = 0.72 -- how far toward black an unstocked stand's LEDs fall
+local RAINBOW_SPEED = 0.15 -- cycles per second for the Mythic tier
+
+local lit: { [number]: { parts: { BasePart }, lights: { Light } } } = {}
+local litDirty = true
+
+local function holders(): Instance?
+	local root = Workspace:FindFirstChild(ROOT)
+	return root and root:FindFirstChild("Kart Holders")
+end
+
+local function collectLit()
+	litDirty = false
+	table.clear(lit)
+	local root = holders()
+	if not root then
+		litDirty = true -- the lobby hasn't streamed in yet; try again next frame
+		return
+	end
+	for _, d in root:GetDescendants() do
+		local neon = d:IsA("BasePart") and d.Material == Enum.Material.Neon
+		local light = d:IsA("Light")
+		-- The kart's OWN neon (tail lights, engine glow) belongs to the kart, not the pedestal. It also
+		-- changes identity on every swap, so tinting it would leave the tier smeared across whichever
+		-- model happened to be standing there.
+		if (neon or light) and not d:FindFirstAncestor("DisplayKart") then
+			local idx = standIndexIn(d, root)
+			if idx then
+				local bucket = lit[idx]
+				if not bucket then
+					bucket = { parts = {}, lights = {} }
+					lit[idx] = bucket
+				end
+				if neon then
+					table.insert(bucket.parts, d :: BasePart)
+				else
+					table.insert(bucket.lights, d :: Light)
+				end
+			end
+		end
+	end
+end
+
+local function tintOf(stand: Instance): Color3
+	local rarity = stand:GetAttribute("Rarity")
+	local colour = if RarityConfig.isRainbow(rarity)
+		then RarityConfig.rainbowColor((os.clock() * RAINBOW_SPEED) % 1)
+		else RarityConfig.color(rarity)
+	-- An empty pedestal reads as the lights going down rather than as a different colour: the tier is
+	-- still what the kart IS, and swapping hue for availability would say two things with one signal.
+	if stand:GetAttribute("Shelved") ~= true then
+		colour = colour:Lerp(Color3.new(0, 0, 0), UNSTOCKED_DIM)
+	end
+	return colour
+end
+
+local function tint(stand: Instance)
+	if litDirty then
+		collectLit()
+	end
+	local bucket = lit[stand:GetAttribute("StandIndex") :: number]
+	if not bucket then
+		return
+	end
+	local colour = tintOf(stand)
+	for _, p in bucket.parts do
+		p.Color = colour
+	end
+	for _, l in bucket.lights do
+		l.Color = colour
+	end
+end
+
+local function paint(stand: Instance)
+	local gui = signFor(stand)
+	if not gui then
+		return
+	end
+	local title = gui:FindFirstChild("Title")
+	local stock = gui:FindFirstChild("Stock")
+	local kartId = stand:GetAttribute("KartId")
+	local empty = not kartId or kartId == ""
+	-- The kart's display name ("Golf Kart", "Truck"), not its id — KartStandService resolves that from
+	-- the descriptor so the sign reads the same name the garage card does.
+	if title and title:IsA("TextLabel") then
+		title.Visible = not empty
+		if not empty then
+			title.Text = stand:GetAttribute("KartName") or kartId
+			-- The tier's rim ramp, the same treatment the garage card and the kill feed use, so a
+			-- Legendary reads Legendary wherever it appears. RarityText owns the white-TextColor3 rule
+			-- a gradient needs; the Stock label below deliberately keeps its own InStock/OutStock pair,
+			-- because that says stock, not tier.
+			RarityText.paint(title, stand:GetAttribute("Rarity"))
+		end
+	end
+	if stock and stock:IsA("TextLabel") then
+		stock.Visible = not empty
+		if not empty then
+			-- Word AND gradient both come from the garage: KartStockConfig.readout is the shared
+			-- wording, InStock/OutStock are the same authored pair the garage panel switches between.
+			local shelved = stand:GetAttribute("Shelved") == true
+			stock.Text = KartStockConfig.readout(shelved)
+			StateArt.toggle(stock, shelved, StateArt.IN_STOCK, StateArt.OUT_STOCK)
+		end
+	end
+	tint(stand)
+end
+
+local function bind(stand: Instance)
+	if bound[stand] then
+		return
+	end
+	bound[stand] = true
+	for _, attr in { "KartId", "KartName", "Rarity", "Left", "ResetsAt" } do
+		stand:GetAttributeChangedSignal(attr):Connect(function()
+			paint(stand)
+		end)
+	end
+	paint(stand)
+end
+
+local function countdownText(secondsLeft: number): string
+	if secondsLeft <= 0 then
+		return "~ Restocking… ~"
+	end
+	local minutes = math.floor(secondsLeft / 60)
+	local seconds = secondsLeft % 60
+	return ("~ Restock in %02d:%02d ~"):format(minutes, seconds)
+end
+
+-- One clock for the whole room: every stand carries the same ResetsAt, so the sign is driven off
+-- whichever stand is currently streamed in rather than a stand of its own.
+local function paintClock()
+	local root = Workspace:FindFirstChild(ROOT)
+	local signs = root and root:FindFirstChild("StockSigns")
+	local attachment = signs and signs:FindFirstChild("Restock")
+	local gui = attachment and attachment:FindFirstChildWhichIsA("BillboardGui")
+	local label = gui and gui:FindFirstChild("RestockText")
+	if not (label and label:IsA("TextLabel")) then
+		return
+	end
+	local resetsAt
+	for _, stand in CollectionService:GetTagged(TAG) do
+		resetsAt = resetsAt or stand:GetAttribute("ResetsAt")
+	end
+	label.Text = if resetsAt then countdownText(math.max(0, resetsAt - os.time())) else ""
+end
+
+-- BUILDING THE KART ----------------------------------------------------------
+-- Client-side, from the KartId the server stamped. Everyone sees the same kart because everyone is
+-- reading the same server-drawn shelf; what nobody pays for is replicating ~130 parts per pedestal
+-- for a prop that can't be touched.
+--
+-- Facing is MEASURED, never assumed. A kart's forward is -Body.RightVector (not its LookVector), and
+-- how far that sits from the model's own pivot is a property of how each template was built. Reading
+-- it per kart means a template authored differently still lands nose-out instead of backwards --
+-- which is exactly what a hardcoded correction got wrong.
+local function forwardOffset(model: Model): number
+	local body = model:FindFirstChild("Body", true)
+	if not (body and body:IsA("BasePart")) then
+		return 0
+	end
+	local local_ = model:GetPivot():VectorToObjectSpace(-body.CFrame.RightVector)
+	return math.atan2(-local_.X, -local_.Z)
+end
+
+local function build(stand: Instance, kartId: string): Model?
+	local templates = ReplicatedStorage:FindFirstChild("KartTemplates")
+	local base = templates and templates:FindFirstChild("Base")
+	local template = base and base:FindFirstChild(kartId)
+	local slot = stand:GetAttribute("SlotCFrame") :: CFrame?
+	local slotSize = stand:GetAttribute("SlotSize") :: Vector3?
+	if not (template and template:IsA("Model") and slot and slotSize) then
+		return nil
+	end
+	local clone = (template :: Model):Clone()
+	clone.Name = "DisplayKart"
+
+	-- Ground on the BOUNDING BOX, not the pivot: a kart's pivot sits wherever its Body happened to be
+	-- built, so pivoting to the slot buries a tall kart and floats a flat one. Matching bbox bottoms is
+	-- what makes every kart in the roster rest on the pedestal the same way.
+	local bb, size = clone:GetBoundingBox()
+	local pivot = clone:GetPivot()
+	local face = math.rad((stand:GetAttribute("FaceYaw") :: number?) or 90)
+	local rest = CFrame.new(slot.Position.X, slot.Position.Y - slotSize.Y / 2 + size.Y / 2, slot.Position.Z)
+		* CFrame.fromOrientation(0, face - forwardOffset(clone), 0)
+	-- PivotTo moves the PIVOT, so convert the target (a bbox-centre pose) through the model's own
+	-- pivot→bbox offset before handing it over.
+	clone:PivotTo(rest * pivot:ToObjectSpace(bb):Inverse())
+
+	for _, d in clone:GetDescendants() do
+		if d:IsA("BasePart") then
+			d.Anchored = true -- a showroom prop, not a vehicle; unanchored it falls off the pedestal
+			d.CanCollide = false
+			d.CanQuery = false
+		end
+	end
+
+	-- The authored prop is the Studio placeholder so the room reads in Edit. Unparent rather than
+	-- destroy: it belongs to the server's copy of the tree, and this is only our view of it.
+	local previous = stand:FindFirstChild("DisplayKart")
+	clone.Parent = stand
+	if previous then
+		previous.Parent = nil
+	end
+	return clone
+end
+
+-- TURNTABLE ------------------------------------------------------------------
+-- Client-side: the pedestal karts are anchored props the server never touches again, so spinning them
+-- here costs nothing on the wire and every player gets a smooth turn regardless of their ping.
+--
+-- The spin is about the kart's own vertical centre line, NOT its pivot: a kart's pivot sits wherever
+-- its Body happened to be built, and turning around that makes the model orbit the pedestal instead
+-- of rotating on the spot.
+local SPIN_ATTR = "SpinDegreesPerSecond"
+local DEFAULT_SPIN = 18
+
+type Turntable = { model: Model, rest: CFrame, cx: number, cz: number }
+local turning: { [Instance]: Turntable } = {}
+local angle = 0
+
+local function capture(stand: Instance)
+	local model = stand:FindFirstChild("DisplayKart")
+	if not (model and model:IsA("Model")) then
+		turning[stand] = nil
+		return
+	end
+	local bb = model:GetBoundingBox()
+	turning[stand] = { model = model, rest = model:GetPivot(), cx = bb.Position.X, cz = bb.Position.Z }
+end
+
+local function spin(dt: number)
+	angle += dt
+	-- Mythic is the one tier that isn't a fixed colour, so its stands re-tint every frame. Every other
+	-- tier is written once when the shelf changes and left alone.
+	for _, stand in CollectionService:GetTagged(TAG) do
+		if RarityConfig.isRainbow(stand:GetAttribute("Rarity")) then
+			tint(stand)
+		end
+	end
+	for stand, t in turning do
+		if not t.model.Parent then
+			turning[stand] = nil
+		else
+			local rate = (stand:GetAttribute(SPIN_ATTR) :: number?) or DEFAULT_SPIN
+			if rate ~= 0 then
+				local a = math.rad(rate) * angle
+				local about = CFrame.new(t.cx, 0, t.cz) * CFrame.Angles(0, a, 0) * CFrame.new(-t.cx, 0, -t.cz)
+				t.model:PivotTo(about * t.rest)
+			end
+		end
+	end
+end
+
+function KartStandDisplay:Start()
+	-- Rebuild only when the KART actually changes: Left ticks down on every sale, and tearing a
+	-- 130-part model down and back up for a number that didn't change the model is wasted work — and
+	-- would visibly reset the turntable mid-spin.
+	local builtId: { [Instance]: string } = {}
+	local function attach(stand: Instance)
+		bind(stand)
+		local function rebuild()
+			local id = stand:GetAttribute("KartId")
+			if type(id) ~= "string" or id == "" or builtId[stand] == id then
+				return
+			end
+			builtId[stand] = id
+			if build(stand, id) then
+				capture(stand)
+			end
+		end
+		stand:GetAttributeChangedSignal("KartId"):Connect(rebuild)
+		rebuild()
+		capture(stand) -- spin the authored placeholder until the first KartId lands
+	end
+	CollectionService:GetInstanceAddedSignal(TAG):Connect(attach)
+	for _, stand in CollectionService:GetTagged(TAG) do
+		attach(stand)
+	end
+	RunService.RenderStepped:Connect(spin)
+
+	-- The fixtures stream in and out with the lobby, and a kart swap adds ~130 parts at once. Both just
+	-- mark the cache stale — the rebuild happens once, on the next tint, rather than per instance.
+	local root = holders()
+	if root then
+		local function stale()
+			litDirty = true
+		end
+		root.DescendantAdded:Connect(stale)
+		root.DescendantRemoving:Connect(stale)
+	end
+	-- The lobby usually streams in after this runs, so the first tint has nothing to colour. Re-apply
+	-- until the fixtures actually exist rather than leaving them on their authored colours forever.
+	task.spawn(function()
+		for _ = 1, 20 do
+			task.wait(0.5)
+			local found = false
+			for _, stand in CollectionService:GetTagged(TAG) do
+				tint(stand)
+				found = found or lit[stand:GetAttribute("StandIndex") :: number] ~= nil
+			end
+			if found then
+				break
+			end
+		end
+	end)
+
+	-- Off the lifecycle thread: the lobby streams in, and the boot must never wait on world content.
+	task.spawn(function()
+		while true do
+			paintClock()
+			task.wait(1)
+		end
+	end)
+end
+
+return KartStandDisplay

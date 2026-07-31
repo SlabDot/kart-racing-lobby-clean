@@ -109,11 +109,15 @@ export type WatchOpts = {
 	destroyOnHit: boolean?,
 }
 
--- Local player's kart, or nil if they're the activator (can't trip your own trap).
+-- Local player's kart, or nil if they're the activator (can't trip your own trap) or one of
+-- their teammates. Traps resolve their victim here rather than through Karts.opponents, so the
+-- friendly-fire rule has to be repeated.
 local function localVictimKart(activatorId: number): Model?
 	local lp = Players.LocalPlayer
 	if not lp or lp.UserId == activatorId then return nil end
-	return Karts.findByOwner(lp.UserId)
+	local kart = Karts.findByOwner(lp.UserId)
+	if Karts.isFriendly(activatorId, kart) then return nil end
+	return kart
 end
 
 -- Core watcher: Heartbeat runs `testHit` against the local kart each tick, fires `onHit`

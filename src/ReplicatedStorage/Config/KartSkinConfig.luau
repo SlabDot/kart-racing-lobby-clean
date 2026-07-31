@@ -85,6 +85,15 @@ local SKINS: { [string]: { KartSkin } } = {
 	Kart4 = {
 		{ Id = "Kart4_ApexGT", Name = "Apex GT", Icon = "rbxassetid://131776729759161", Rarity = "Epic", Price = 0, Model = "Kart4_ApexGT", Source = "Crate",
 			Description = "Low, wide and built for the apex it's named after." },
+		-- Id/Model keep the BananaDenis spelling; the displayed Name is deliberately just "denis".
+		{ Id = "Kart4_BananaDenis", Name = "denis", Icon = "rbxassetid://114109973887695", Rarity = "Legendary", Price = 0, Model = "Kart4_BananaDenis", Source = "Garage",
+			Description = "A banana on four wheels. Ripens at speed, bruises on contact.",
+			Sounds = {
+				EngineIdle = "Kart4_BananaDenis EngineIdle",
+				EngineDrive = "Kart4_BananaDenis EngineDrive",
+				EngineReverse = "Kart4_BananaDenis EngineReverse",
+				BoostPop = "Kart4_BananaDenis BoostPop",
+			} },
 	},
 	Kart5 = {
 		{
@@ -108,10 +117,16 @@ local SKINS: { [string]: { KartSkin } } = {
 		{ Id = "Kart6_Hypercar", Name = "Hypercar", Icon = "rbxassetid://78176430613994", Rarity = "Legendary", Price = 0, Model = "Kart6_Hypercar", Source = "Crate",
 			Description = "Supercar bodywork on a kart chassis. Absurd, and worth it." },
 		{ Id = "Kart6_ArminSupercar", Name = "Armin's Supercar", Icon = "rbxassetid://131177199405283", Rarity = "Admin", Price = 0, Model = "Kart6_ArminSupercar", Source = "Crate",
-			Description = "Wears its mood on the nose: grinning under 120, wide-eyed over 130, furious when you hit it.",
-			Owners = { 4859807019 } }, -- Armin
-		{ Id = "Kart6_ShadowDrifter", Name = "Shadow Drifter", Rarity = "Admin", Price = 0, Model = "Kart6_ShadowDrifter", Source = "Crate",
-			Description = "Matte black with the lights left on. Built to come out of the corner sideways.",
+			Description = "Don't hit Armin's kart... it has a temper. Only obtainable by defeating Armin in a race.",
+			Owners = { 4859807019 }, -- Armin
+			Sounds = {
+				EngineIdle = "Kart6_ArminSupercar EngineIdle",
+				EngineDrive = "Kart6_ArminSupercar EngineDrive",
+				EngineReverse = "Kart6_ArminSupercar EngineReverse",
+				BoostPop = "Kart6_ArminSupercar BoostPop",
+			} },
+		{ Id = "Kart6_ShadowDrifter", Name = "Shadow Drifter", Icon = "rbxassetid://117083349697370", Rarity = "Admin", Price = 0, Model = "Kart6_ShadowDrifter", Source = "Crate",
+			Description = "Sunder's Drifter. Only obtainable by beating Sunder in a race.",
 			Owners = { 5662903226 } }, -- sunder
 	},
 	Kart7 = {

@@ -6,7 +6,6 @@
 
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local SoundService = game:GetService("SoundService")
-local TweenService = game:GetService("TweenService")
 
 local Network = require(ReplicatedStorage.Scripts.Network)
 local SoundKit = require(ReplicatedStorage.Scripts.SoundKit)
@@ -14,6 +13,7 @@ local RoundConfig = require(ReplicatedStorage.Config.RoundConfig)
 
 local Controllers = script:FindFirstAncestor("Controllers")
 local UI = require(Controllers:WaitForChild("Shared"):WaitForChild("UI"))
+local UIAnim = require(Controllers:WaitForChild("Shared"):WaitForChild("UIAnim"))
 
 local CountdownController = {}
 
@@ -60,9 +60,9 @@ local function showLetter(index: number): ImageLabel?
 	end
 	letter.Visible = true
 
-	TweenService:Create(letter, TweenInfo.new(0.5), { ImageTransparency = 0 }):Play()
+	UIAnim.tween(letter, TweenInfo.new(0.5), { ImageTransparency = 0 })
 	if scale then
-		TweenService:Create(scale, TweenInfo.new(0.45, Enum.EasingStyle.Back, Enum.EasingDirection.Out), { Scale = 1 }):Play()
+		UIAnim.tween(scale, TweenInfo.new(0.45, Enum.EasingStyle.Back, Enum.EasingDirection.Out), { Scale = 1 })
 	end
 	return letter
 end
@@ -73,7 +73,7 @@ local function fadeOutGo(go: ImageLabel)
 		if shown ~= go then
 			return
 		end
-		TweenService:Create(go, TweenInfo.new(1.5), { ImageTransparency = 1 }):Play()
+		UIAnim.tween(go, TweenInfo.new(1.5), { ImageTransparency = 1 })
 		task.delay(1.6, function()
 			if shown == go then
 				hideAll()

@@ -65,8 +65,10 @@ AbilityStandConfig.WeightOverrides = {} :: { [string]: number }
 -- 2b. STOCK
 -- ─────────────────────────────────────────────────────────────────────────────
 
+-- Off, to match the kart + ability shelves: scarcity across this game is the CLOCK, and an "8 LEFT"
+-- line here would be the only surface still promising a count nothing enforces.
 AbilityStandConfig.Stock = {
-	Enabled = true,
+	Enabled = false,
 
 	-- How many of an offer exist while it is up, rolled per tier. Rarer = scarcer.
 	-- Every server rolls the same numbers from the same clock, so no networking is involved.
@@ -112,7 +114,7 @@ AbilityStandConfig.Price = {
 -- ─────────────────────────────────────────────────────────────────────────────
 
 AbilityStandConfig.Show = {
-	Stock = true, -- "14 LEFT" (needs a "Stock" TextLabel in the gui)
+	Stock = false, -- "14 LEFT" (needs a "Stock" TextLabel in the gui)
 	Countdown = false, -- "NEW IN 2:31" (needs a "Countdown" TextLabel in the gui)
 }
 

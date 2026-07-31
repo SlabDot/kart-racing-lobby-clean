@@ -81,7 +81,8 @@ local SKINS: { [string]: { AbilitySkin } } = {
 	-- orbiting the kart on a level ring, each floating on its own phase.
 	Shield = {
 		{ Id = "Shield_Crimson", Name = "Crimson Shield", Rarity = "Mythic", Price = 0, AdminOnly = true,
-		  Description = "Telescoping crystal spikes in deep red." },
+		  Description = "Telescoping crystal spikes in deep red.",
+		  Icon = "rbxassetid://72707025707070" },
 		{ Id = "Shield_Aegis", Name = "Aegis", Rarity = "Epic", Price = 1500,
 		  Description = "Three upright shields orbiting on a level ring, each on its own phase." },
 	},
@@ -103,6 +104,7 @@ local SKINS: { [string]: { AbilitySkin } } = {
 	DiscoFever = {
 		{ Id = "DiscoFever_Sun", Name = "The Sun", Rarity = "Legendary", Price = 3000,
 		  Description = "The disco ball becomes a small sun. Everyone still dances.",
+		  Icon = "rbxassetid://128624363542690",
 		  Needs = { "Sounds/DiscoMusic", "Sounds/ToPlayers", "VFX/ToPlayers" } },
 	},
 	-- Behavioural (not art): the gunner IS one of the CASTER's own friends' avatars, cycling to a
@@ -111,7 +113,7 @@ local SKINS: { [string]: { AbilitySkin } } = {
 	Rocket = {
 		{ Id = "Rocket_Wingman", Name = "Wingman", Rarity = "Legendary", Price = 2500,
 		  Description = "Your gunner is one of your own friends. A different one every cast.",
-		  Icon = "rbxassetid://136063377694830" },
+		  Icon = "rbxassetid://126545557239291" },
 	},
 	UFO = {
 		{ Id = "UFO_Mothership", Name = "Mothership", Rarity = "Mythic", Price = 5000,
@@ -124,6 +126,7 @@ local SKINS: { [string]: { AbilitySkin } } = {
 	Jump = {
 		{ Id = "Jump_Chopper", Name = "Chopper", Rarity = "Epic", Price = 1800,
 		  Description = "Rotor assisted lift. Higher, wider, and a pirouette instead of a somersault.",
+		  Icon = "rbxassetid://81703530123441",
 		  Needs = { "Sounds/Boing", "VFX/Wind Effects" } }, -- rotor spin-up + downwash, not a spring
 	},
 	-- Industrial IS the ability's original look (a black slab with an energy beam across it), demoted
@@ -131,7 +134,8 @@ local SKINS: { [string]: { AbilitySkin } } = {
 	-- Tape* parts, so it raises as one rigid slab.
 	BEWARE = {
 		{ Id = "BEWARE_Industrial", Name = "Industrial", Rarity = "Rare", Price = 1000,
-		  Description = "The original slab: black steel and an energy beam, no caution tape." },
+		  Description = "The original slab: black steel and an energy beam, no caution tape.",
+		  Icon = "rbxassetid://106058358536815" },
 	},
 	-- Singularity is the ability's ORIGINAL look, demoted to a skin when the new default
 	-- landed. Tornado swaps the singularity for a funnel and drops the lensing warp

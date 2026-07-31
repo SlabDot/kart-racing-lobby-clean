@@ -28,6 +28,7 @@ local GarageShowroom = require(script.Parent:WaitForChild("GarageShowroom"))
 local GarageFocus = require(script.Parent:WaitForChild("GarageFocus"))
 local GarageHud = require(script.Parent:WaitForChild("GarageHud"))
 local GarageRefresh = require(script.Parent:WaitForChild("GarageRefresh"))
+local GarageStock = require(script.Parent:WaitForChild("GarageStock"))
 local S = require(script.Parent:WaitForChild("GarageState"))
 local W = require(script.Parent:WaitForChild("GarageWidgets"))
 local Telemetry = require(Controllers:WaitForChild("Shared"):WaitForChild("Telemetry"))
@@ -37,8 +38,9 @@ local GarageActions = {}
 -- The channels a preview is allowed to drive. Shared by play and stopPreview so a teardown snaps back
 -- exactly what a preview could have moved — a stop that misses a channel is how a stuck lens or a
 -- tilted kart survives into browsing.
-local function previewCtx(desc)
+local function previewCtx(desc, locked: boolean?)
 	return {
+		locked = locked,
 		color = (desc and Cfg.SHAPE_COLOR[desc.Shape or "self"]) or W.BLUE,
 		shape = desc and desc.Shape,
 		setOffset = function(cf: CFrame?)
@@ -69,7 +71,10 @@ function GarageActions.previewAbilityLocal(id: string, cinematic: boolean?)
 		return
 	end
 	local desc = AbilityConfigs.get(id)
-	if not AbilityPreviews.play(id, kart, previewCtx(desc)) then
+	-- Same lock test the showpiece uses, so the clip plays in the silhouette the parked piece was
+	-- already wearing rather than showing the paid look for free.
+	local locked = AbilitySkins.lockedLookFor(id, S.subMode == "abilitySkins")
+	if not AbilityPreviews.play(id, kart, previewCtx(desc, locked)) then
 		return -- debounced re-tap; the running clip and its pending restore keep ownership
 	end
 	if cinematic then
@@ -216,9 +221,9 @@ function GarageActions.onAction()
 	end
 	local kartId = desc.Id
 	-- On the PAINT / SKINS strips the CTA belongs to the focused SKIN, and it TOGGLES: the button reads
-	-- Wear or Unwear, so a press has to do whichever it says. Taking one off is equipping "Default",
+	-- Equip or Unequip, so a press has to do whichever it says. Taking one off is equipping "Default",
 	-- the kart's own look. Locked skins never reach here (they BUY, handled above), and Default itself
-	-- cannot be unworn — there is nothing underneath it.
+	-- cannot be unequipped — there is nothing underneath it.
 	local function toggleSkin(remote: string, current: string, selected: string)
 		if current == selected and selected == "Default" then
 			return
@@ -227,7 +232,7 @@ function GarageActions.onAction()
 		Network:FireServer(remote, kartId, target)
 		GarageAudio.equipped(desc.Rarity)
 	end
-	-- Guarded on the kart as well: without it, Wear on an unowned kart fired an equip the server drops
+	-- Guarded on the kart as well: without it, Equip on an unowned kart fired an equip the server drops
 	-- with "need-kart" and nothing said why. Unowned falls through to the kart buy below, which is what
 	-- the panel is showing.
 	if ownsFocusKart and S.subMode == "paint" then
@@ -239,7 +244,11 @@ function GarageActions.onAction()
 	end
 	local owned = Data.ownedKartSet()[kartId] == true
 	if not owned then
-		if Data.coins() >= (KartShopConfig.priceOf(kartId) or math.huge) then
+		-- Checked here as well as on the server: the server is the authority, but a press that can only
+		-- come back "not-on-shelf" should sound like a refusal now rather than after a round trip.
+		if not GarageStock.inStock(kartId) then
+			GarageRefresh.denyPurchase()
+		elseif Data.coins() >= (KartShopConfig.priceOf(kartId) or math.huge) then
 			Network:FireServer("KartBuyRequest", kartId)
 			GarageAudio.bought()
 		else

@@ -14,6 +14,7 @@
 		MusicController:SetMuted(muted: boolean)
 ]]
 
+local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local SoundService = game:GetService("SoundService")
 local TweenService = game:GetService("TweenService")
@@ -122,7 +123,40 @@ playTrack = function(setName: string)
 	end
 end
 
-local function switchToSet(setName: string?)
+-- BOOT GATE ------------------------------------------------------------------
+-- Nothing plays under the boot loading screen. The logo intro has its own pacing, and a track coming
+-- up behind a black overlay reads as the game already running without you.
+--
+-- Phase changes that land during the intro are REMEMBERED, not dropped: a player joining
+-- mid-Intermission still hears the right set the moment the screen lifts, rather than silence until
+-- the next phase change. `currentSetName` is deliberately left alone while gated, so the deferred
+-- switch isn't swallowed by the no-op check below.
+local BOOT_ATTR = "BootScreenDone" -- stamped by ReplicatedFirst/LoadingScreen once the overlay is gone
+local BOOT_FAILSAFE = 35 -- longer than that screen's own 30s failsafe, so normal completion wins
+
+local booted = false
+local pendingSet: string? = nil
+local hasPending = false
+
+local switchToSet -- forward declaration: releaseBoot replays through it
+
+local function releaseBoot()
+	if booted then
+		return
+	end
+	booted = true
+	if hasPending then
+		local wanted = pendingSet
+		pendingSet, hasPending = nil, false
+		switchToSet(wanted)
+	end
+end
+
+function switchToSet(setName: string?)
+	if not booted then
+		pendingSet, hasPending = setName, true
+		return
+	end
 	if setName == currentSetName then
 		return
 	end
@@ -193,6 +227,32 @@ function MusicController:Start()
 	-- Before the first phase broadcast lands (fresh join mid-intermission),
 	-- default to the lobby mood instead of silence.
 	switchToSet(MusicConfig.PhaseSets.Intermission)
+
+	-- Held until the boot loading screen has gone. Spawned, never blocking: Start runs on the loader's
+	-- chain, and waiting here would stall every controller after this one.
+	task.spawn(function()
+		local player = Players.LocalPlayer
+		if player:GetAttribute(BOOT_ATTR) then
+			releaseBoot()
+			return
+		end
+		local conn: RBXScriptConnection
+		conn = player:GetAttributeChangedSignal(BOOT_ATTR):Connect(function()
+			if player:GetAttribute(BOOT_ATTR) then
+				conn:Disconnect()
+				releaseBoot()
+			end
+		end)
+		-- A loading screen that never finishes must not leave the game permanently silent — music is
+		-- an upgrade, never a dependency (same rule as an unresolvable track set).
+		task.delay(BOOT_FAILSAFE, function()
+			if not booted then
+				conn:Disconnect()
+				warn(`[MusicController] no {BOOT_ATTR} after {BOOT_FAILSAFE}s; starting music anyway`)
+				releaseBoot()
+			end
+		end)
+	end)
 end
 
 return MusicController

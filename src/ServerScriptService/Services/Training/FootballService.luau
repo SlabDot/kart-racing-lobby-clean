@@ -11,6 +11,9 @@
 	service tracks teams, score and the mode's one rule: slot 1 is Jump and cannot be changed.
 
 	Split: FootballBall owns the ball (trail / heat / touches / goal line), FootballDisplay the board.
+
+	The admin section at the bottom (gather / startMatch / setTeam / shuffle / resetScore / endMatch)
+	backs /football's staff verbs — same roster and score as the self-service path.
 ]]
 
 local Players = game:GetService("Players")
@@ -51,6 +54,13 @@ local goalsBy: { [number]: number } = {}
 local scores = { 0, 0 }
 local matchOver = false
 local sincePaint = 0
+local rebalancing = false -- set while a team switch is mid-flight (see drop)
+
+local function wipeScore()
+	matchOver = false
+	scores[1], scores[2] = 0, 0
+	table.clear(goalsBy)
+end
 
 -- Reuses the admin announce banner: a chat command's caller is a player, so the answer has to land
 -- on their screen, and this pitch isn't worth its own UI.
@@ -130,33 +140,41 @@ local function lockLoadout(player: Player)
 		DataService:Set(player, "OwnedAbilities", copy)
 	end
 
-	local width = math.max(#current, 3)
-	local built: { string } = {}
-	for i = 1, width do
-		local id = current[i]
-		built[i] = if type(id) == "string" and #id > 0 then id else locked
-	end
-	-- No ability may hold two slots: whatever the locked slot displaced takes over the slot Jump
-	-- was already sitting in.
+	-- Only the locked slot is written; every OTHER slot is left exactly as the player had it, and the
+	-- one that already held Jump (if any) takes over what the lock displaced. Filling holes with
+	-- `locked` first is what used to collapse a short or hole-y loadout into three Jumps -- one usable
+	-- ability on the pitch AND, once the restore below refused a torn snapshot, forever after.
+	local built = table.clone(current)
 	local displaced = built[slot]
-	for i = 1, width do
-		if i ~= slot and built[i] == locked then
-			built[i] = displaced
+	built[slot] = locked
+	if displaced and displaced ~= locked then
+		for i, id in built do
+			if i ~= slot and id == locked then
+				built[i] = displaced
+				break
+			end
 		end
 	end
-	built[slot] = locked
 	DataService:Set(player, "EquippedAbilities", built)
 	DataService:Set(player, "EquippedAbility", built[1])
+	-- Anything the clone carried in (a hole, a short array) is repaired against one rule rather than
+	-- this function inventing its own.
+	Import("AbilityService").normalizeLoadout(player)
 end
 
 local function restoreLoadout(player: Player)
 	local saved = savedLoadout[player]
 	savedLoadout[player] = nil
-	if not saved or #saved == 0 or not DataService:GetProfile(player) then
-		return
+	if not DataService:GetProfile(player) then
+		return -- profile already released (leaving the game); nothing to write to
 	end
-	DataService:Set(player, "EquippedAbilities", saved)
-	DataService:Set(player, "EquippedAbility", saved[1])
+	if saved and #saved > 0 then
+		DataService:Set(player, "EquippedAbilities", saved)
+		DataService:Set(player, "EquippedAbility", saved[1])
+	end
+	-- Runs even with no snapshot to put back: the player still leaves the pitch carrying the locked
+	-- slot, and bailing here is what left a torn loadout Jump-locked for good.
+	Import("AbilityService").normalizeLoadout(player)
 end
 
 -- AbilityService asks this before honouring an equip, so the pitch's locked slot can't be edited
@@ -285,9 +303,7 @@ local function finishMatch(winner: number)
 		if not matchOver then
 			return
 		end
-		matchOver = false
-		scores[1], scores[2] = 0, 0
-		table.clear(goalsBy)
+		wipeScore()
 		kickoff(1.5)
 		broadcast("⚽  KICKOFF", string.format("new match — first to %d", FootballConfig.ScoreToWin))
 		refresh("KICKOFF")
@@ -357,10 +373,10 @@ local function drop(player: Player)
 	roster[player] = nil
 	player:SetAttribute(TEAM_ATTR, nil)
 	restoreLoadout(player)
-	if playerCount() == 0 then
-		matchOver = false
-		scores[1], scores[2] = 0, 0
-		table.clear(goalsBy)
+	-- A team switch drops and re-joins, so the roster passes through empty. Without this the
+	-- score would wipe every time an admin moved the last player across.
+	if playerCount() == 0 and not rebalancing then
+		wipeScore()
 		kickoff(0)
 	end
 	refresh()
@@ -429,6 +445,155 @@ end
 
 function FootballService.isPlaying(player: Player): boolean
 	return roster[player] ~= nil
+end
+
+--=== admin orchestration ==================================================================
+-- Everything below is driven by /football's admin subcommands. It is the same roster/score state
+-- the self-service path owns, so it lives here rather than in a sibling module.
+
+-- Why the pitch is unusable, for a command that needs to say so. nil = usable.
+function FootballService.readyReason(): string?
+	if not FootballConfig.Enabled then
+		return "FootballConfig.Enabled is false"
+	end
+	if not root then
+		return `{FootballConfig.RootName} is not in this place`
+	end
+	if not ball then
+		return `{FootballConfig.BallName} is missing under {FootballConfig.RootName}`
+	end
+	if #goals ~= 2 then
+		return "Gol1/Gol2 missing"
+	end
+	if not (pads[1] and pads[2]) then
+		return "one of the teams has no spawn pads"
+	end
+	return nil
+end
+
+function FootballService.roster(): { { player: Player, team: number } }
+	local out = {}
+	for p, team in roster do
+		table.insert(out, { player = p, team = team })
+	end
+	table.sort(out, function(a, b)
+		if a.team ~= b.team then
+			return a.team < b.team
+		end
+		return a.player.Name < b.player.Name
+	end)
+	return out
+end
+
+function FootballService.scoreline(): (number, number)
+	return scores[1], scores[2]
+end
+
+-- Anyone standing in the lobby who could be pulled onto the pitch. Deliberately lobby-side only:
+-- yanking someone out of a race or the garage mid-flow is not something an admin should do by
+-- typing one word.
+function FootballService.gatherable(): { Player }
+	local out: { Player } = {}
+	for _, p in Players:GetPlayers() do
+		if roster[p] then
+			continue
+		end
+		local zone = p:GetAttribute(Zones.ATTR)
+		if typeof(zone) == "string" and Zones.isLobbySide(zone) then
+			table.insert(out, p)
+		end
+	end
+	return out
+end
+
+-- Pull the lobby onto the pitch, alternating sides so the teams come out even. Returns
+-- (joined, skipped) — a join can still fail per-player (no kart, debounce), so it is not fatal.
+function FootballService.gather(): (number, number)
+	local joined, skipped = 0, 0
+	for _, p in FootballService.gatherable() do
+		lastJoin[p] = nil -- an admin gather is not the spam the debounce guards against
+		-- No team argument: join() picks the smallest side, and the roster it reads has already
+		-- grown by everyone before p, so the sides come out even without a second tally here.
+		if FootballService.join(p) then
+			joined += 1
+		else
+			skipped += 1
+		end
+	end
+	if joined > 0 then
+		refresh()
+	end
+	return joined, skipped
+end
+
+-- Move one player across without bouncing them through the lobby: re-join on the new side reuses
+-- join()'s spawn + paint, and drop() first so the old highlight goes with it.
+function FootballService.setTeam(player: Player, team: number): (boolean, string)
+	if team ~= 1 and team ~= 2 then
+		return false, "pick team 1 or 2"
+	end
+	if roster[player] == team then
+		return true, `already on {FootballConfig.Teams[team].name}`
+	end
+	rebalancing = true
+	if roster[player] then
+		drop(player)
+	end
+	lastJoin[player] = nil
+	local ok, why = FootballService.join(player, team)
+	rebalancing = false
+	return ok, why
+end
+
+-- Even, randomised re-split of whoever is already on the pitch.
+function FootballService.shuffle(): number
+	local current = {}
+	for p in roster do
+		table.insert(current, p)
+	end
+	for i = #current, 2, -1 do
+		local j = math.random(i)
+		current[i], current[j] = current[j], current[i]
+	end
+	local moved = 0
+	for i, p in current do
+		local team = if i % 2 == 1 then 1 else 2
+		if roster[p] ~= team then
+			local ok = FootballService.setTeam(p, team)
+			if ok then
+				moved += 1
+			end
+		end
+	end
+	refresh("TEAMS SHUFFLED")
+	return moved
+end
+
+function FootballService.resetScore()
+	wipeScore()
+	kickoff(FootballConfig.KickoffFreeze)
+	broadcast("⚽  KICKOFF", `first to {FootballConfig.ScoreToWin}`)
+	refresh("KICKOFF")
+end
+
+-- Gather the lobby, wipe the score, kick off. The one command an admin needs to run a match.
+function FootballService.startMatch(): (number, number)
+	local joined, skipped = FootballService.gather()
+	FootballService.resetScore()
+	return joined, skipped
+end
+
+function FootballService.endMatch(): number
+	local leaving = {}
+	for p in roster do
+		table.insert(leaving, p)
+	end
+	for _, p in leaving do
+		FootballService.leave(p)
+	end
+	wipeScore()
+	refresh("PITCH EMPTY")
+	return #leaving
 end
 
 --=== boot =================================================================================

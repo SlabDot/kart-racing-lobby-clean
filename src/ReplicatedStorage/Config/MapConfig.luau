@@ -48,6 +48,20 @@ local Maps = {
 	},
 }
 
+-- Map that takes the first vote slot whenever it is on the ballot.
+local BALLOT_FIRST = "Desert"
+
+function MapConfig.OrderBallot(ballot: { string }): { string }
+	for i, name in ballot do
+		if name == BALLOT_FIRST then
+			table.remove(ballot, i)
+			table.insert(ballot, 1, name)
+			break
+		end
+	end
+	return ballot
+end
+
 function MapConfig.Get(mapName: string)
 	local entry = Maps[mapName]
 	if not entry then

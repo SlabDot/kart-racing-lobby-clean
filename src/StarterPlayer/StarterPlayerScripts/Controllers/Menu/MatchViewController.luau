@@ -63,15 +63,27 @@ local SKY_YAW_RATE = 0.05 -- rad/s
 -- up (stay on sky) after this long so a stalled stream can't strand the camera on nothing.
 local MAP_STREAM_TIMEOUT = 10
 
--- Selection: a gentle sway around the server's grid pose so it isn't a frozen frame.
+-- Selection: a slow arc around the start grid rather than a frozen frame — the camera drifts from one
+-- side of the server's pose to the other over the phase, easing down a little as it goes, so picking a
+-- loadout plays over a live broadcast shot. Same arc for every client (it's derived from the server pose
+-- + grid centre, not from anything local), so nobody sees a different race start.
+local ORBIT_ARC = math.rad(18) -- total sweep, centred on the server's pose
+local ORBIT_HIGH, ORBIT_LOW = 1.08, 0.94 -- height multipliers at the two ends of the arc
+local ORBIT_FALLBACK_TIME = 20 -- when the phase ships no duration
+-- Fallback when there's no grid centre to arc around: the old gentle sway in place.
 local SWAY_DEG = 4
 local SWAY_RATE = 0.5
+-- The race is about to start behind this; sharpen into it instead of snapping clear.
+local BLUR_FADE_OUT = 1
 
 local active = false
 local startedAt = 0
+local modeAt = 0 -- when the CURRENT mode began; the grid arc is timed off this, not off startedAt
 local mode: string? = nil -- "sky" | "spawn"
 local anchor: CFrame? = nil
 local skyBase: Vector3? = nil
+type Orbit = { centre: Vector3, radius: number, height: number, yaw: number, past: number, dur: number }
+local orbit: Orbit? = nil
 -- Bumped on every phase event so a pending "wait for the map, then swing onto it" task from a
 -- stale Selection cancels itself instead of yanking the camera during the next phase.
 local selectionToken = 0
@@ -99,11 +111,52 @@ local function skyDesired(t: number): CFrame
 	return CFrame.lookAt(base, base + Vector3.new(math.sin(yaw), SKY_RISE, math.cos(yaw)))
 end
 
+-- Rebuild the server's grid shot as an arc: radius/height/aim are MEASURED off the pose rather than
+-- re-stated here, so GridCamera stays the one place that decides how the grid is framed.
+local function makeOrbit(pose: CFrame, centre: Vector3, dur: number): Orbit?
+	local eye = pose.Position
+	local flat = Vector3.new(eye.X - centre.X, 0, eye.Z - centre.Z)
+	if flat.Magnitude < 1 then
+		return nil -- the pose sits on top of the grid; nothing to arc around
+	end
+	local dir = flat.Unit
+	-- How far PAST the grid centre the server's shot aims (it tilts the framing down onto the karts):
+	-- where the pose's look ray crosses the grid's ground plane.
+	local past = 0
+	local look = pose.LookVector
+	if look.Y < -1e-3 then
+		local aim = eye + look * ((centre.Y - eye.Y) / look.Y)
+		past = math.clamp(Vector3.new(aim.X - centre.X, 0, aim.Z - centre.Z):Dot(-dir), 0, flat.Magnitude * 0.5)
+	end
+	return {
+		centre = centre,
+		radius = flat.Magnitude,
+		height = eye.Y - centre.Y,
+		yaw = math.atan2(dir.X, dir.Z),
+		past = past,
+		dur = math.max(dur, 1),
+	}
+end
+
+local function orbitDesired(t: number): CFrame
+	local o = orbit :: Orbit
+	local a = math.clamp(t / o.dur, 0, 1)
+	local e = a * a * (3 - 2 * a) -- ease both ends: the drift starts and settles, never lurches
+	local yaw = o.yaw + (e - 0.5) * ORBIT_ARC
+	local dir = Vector3.new(math.sin(yaw), 0, math.cos(yaw))
+	local height = o.height * (ORBIT_HIGH + (ORBIT_LOW - ORBIT_HIGH) * e)
+	local eye = o.centre + dir * o.radius + Vector3.new(0, height, 0)
+	return CFrame.lookAt(eye, o.centre - dir * o.past)
+end
+
 local function spawnDesired(t: number): CFrame
+	if orbit then
+		return orbitDesired(t)
+	end
 	return (anchor :: CFrame) * CFrame.Angles(0, math.rad(SWAY_DEG) * math.sin(t * SWAY_RATE), 0)
 end
 
-local function enter(nextMode: string, nextAnchor: CFrame?)
+local function enter(nextMode: string, nextAnchor: CFrame?, centre: Vector3?, dur: number?)
 	if not active then
 		-- Global, not Match: this controller is lobby-resident and always unclaims itself, so it must
 		-- not be retirable — a Lobby transition landing mid-vote would park its camera for good.
@@ -114,9 +167,17 @@ local function enter(nextMode: string, nextAnchor: CFrame?)
 		startedAt = os.clock()
 	end
 	setHold(true)
+	if mode ~= nextMode then
+		-- The arc is timed from when the grid shot ACTUALLY starts, not from when this view opened: a
+		-- selection that waited on the map streaming in would otherwise join its own sweep half-done.
+		modeAt = os.clock()
+	end
 	mode = nextMode
 	anchor = nextAnchor
-	dbg("enter mode:", nextMode, "anchor:", nextAnchor ~= nil)
+	orbit = if nextMode == "spawn" and nextAnchor and centre
+		then makeOrbit(nextAnchor, centre, dur or ORBIT_FALLBACK_TIME)
+		else nil
+	dbg("enter mode:", nextMode, "anchor:", nextAnchor ~= nil, "orbit:", orbit ~= nil)
 	-- Sky is the fallback whenever there's no grid pose to aim at (vote, or a missing anchor).
 	if nextMode == "sky" or not nextAnchor then
 		captureSkyBase()
@@ -130,6 +191,7 @@ local function leave()
 	active = false
 	mode = nil
 	anchor = nil
+	orbit = nil
 	skyBase = nil
 	setHold(false)
 	Blur.hide()
@@ -147,9 +209,12 @@ local function handoff()
 	active = false
 	mode = nil
 	anchor = nil
+	orbit = nil
 	skyBase = nil
 	setHold(false)
-	Blur.hide()
+	-- Ramp it out rather than cutting: the picker is sinking away over the grid at the same moment, and
+	-- the world sharpening into the race is the transition.
+	Blur.hide(BLUR_FADE_OUT)
 	CameraKit.drop()
 	-- The kart camera takes over from here, but on a slow client the kart can be seconds from binding
 	-- (identity replication + a Body that's still streaming). Hold the watchdog off long enough to
@@ -166,12 +231,11 @@ local function onFrame(dt: number)
 		return
 	end
 	c.CameraType = Enum.CameraType.Scriptable
-	local t = os.clock() - startedAt
 	local desired: CFrame
 	if mode == "spawn" and anchor then
-		desired = spawnDesired(t)
+		desired = spawnDesired(os.clock() - modeAt)
 	elseif skyBase then
-		desired = skyDesired(t)
+		desired = skyDesired(os.clock() - startedAt)
 	else
 		return
 	end
@@ -210,6 +274,9 @@ local function onRoundPhase(payload: any)
 	if phase == Enums.Phase.Voting then
 		enter("sky", nil)
 	elseif phase == Enums.Phase.Selection then
+		-- The arc is paced to the phase so it finishes its sweep as the picking time runs out.
+		local arcCentre = if typeof(gridPos) == "Vector3" then gridPos else nil
+		local arcTime = tonumber(payload.duration)
 		-- Hold on the sky until the map streams in on THIS client, then swing down onto the grid
 		-- while the player picks kart/abilities — never point at an empty, half-loaded world.
 		if typeof(pose) ~= "CFrame" then
@@ -218,12 +285,13 @@ local function onRoundPhase(payload: any)
 		elseif typeof(gridPos) ~= "Vector3" or mapReady(gridPos) then
 			-- Ready (or no stream anchor to wait on): swing straight to the grid, no sky bounce.
 			dbg("selection: map ready (or no anchor) — swinging to grid now")
-			enter("spawn", pose)
+			enter("spawn", pose, arcCentre, arcTime)
 		else
 			dbg("selection: map not streamed yet — sky, waiting near", gridPos)
 			enter("sky", nil)
 			task.spawn(function()
-				local deadline = os.clock() + MAP_STREAM_TIMEOUT
+				local waitFrom = os.clock()
+				local deadline = waitFrom + MAP_STREAM_TIMEOUT
 				local streamed = false
 				while os.clock() < deadline do
 					if token ~= selectionToken then
@@ -239,7 +307,8 @@ local function onRoundPhase(payload: any)
 				if token == selectionToken and active then
 					dbg(if streamed then "selection: map streamed in — swinging to grid"
 						else "selection: STREAM TIMEOUT — swinging to grid anyway (may be empty)")
-					enter("spawn", pose)
+					-- Whatever the stream ate comes off the arc, so it still lands with the phase.
+					enter("spawn", pose, arcCentre, arcTime and math.max(arcTime - (os.clock() - waitFrom), 1))
 				end
 			end)
 		end

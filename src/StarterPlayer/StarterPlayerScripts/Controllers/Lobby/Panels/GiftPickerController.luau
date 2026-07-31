@@ -9,6 +9,7 @@
 
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local RunService = game:GetService("RunService")
 
 local Shared = ReplicatedStorage.Scripts
 local Config = ReplicatedStorage.Config
@@ -29,6 +30,25 @@ local GiftPickerController = {}
 local MENU_ID = "GiftPicker"
 local SLOT_STAGGER = 0.04
 
+-- The picker always opens ON TOP of something it belongs to -- a shelf card in the stock shop, the
+-- item close-up in the backpack -- so it layers rather than replaces. Both of those are authored at
+-- ZIndex 1 inside ModalUI, and equal ZIndex leaves the render order to child order, which is how the
+-- picker ended up UNDER the shop. Above SelectorUI's 41 so it wins there too.
+local SCRIM_Z, PICKER_Z = 55, 56
+-- Roblox cannot blur a GUI -- only the 3D world (BlurEffect) -- so "push the shop back" is a scrim.
+local SCRIM_COLOR = Color3.fromRGB(8, 9, 14)
+local SCRIM_ALPHA = 0.45
+
+-- STUDIO ONLY. Solo play is a one-player server, so the picker had nothing to list and the whole
+-- flow was untestable. Real user ids, so the headshots are real too; the send still goes to the
+-- server, which refuses a userId that isn't here ("player-left"). Never listed in a live server.
+local MOCK = {
+	{ userId = 1, name = "Roblox" },
+	{ userId = 156, name = "builderman" },
+	{ userId = 261, name = "Shedletsky" },
+	{ userId = 262, name = "Matt Dusek" },
+}
+
 local REFUSAL = {
 	["not-giftable"] = "That item can't be gifted",
 	["none-owned"] = "You don't have one to give",
@@ -40,11 +60,12 @@ local REFUSAL = {
 local player = Players.LocalPlayer
 
 local panel: Frame?
+local scrim: Frame?
 local list: ScrollingFrame?
 local template: ImageButton?
 local titleLabel: TextLabel?
 
-local pending: { title: string, pick: (Player) -> () }? -- what the pick is FOR; nil while closed
+local pending: { title: string, pick: (number, string) -> () }? -- what the pick is FOR; nil while closed
 
 local function setText(node: Instance?, value: string)
 	if not node then
@@ -71,15 +92,50 @@ local function headshot(image: ImageLabel, userId: number)
 	end)
 end
 
-local function others(): { Player }
-	local out: { Player } = {}
+-- Dims whatever the picker opened over, and swallows the presses aimed at it: Active means a stray
+-- click on a shelf card behind the picker can't buy an ability the player can no longer see properly.
+-- A sibling of the picker rather than a child, because it has to cover the WHOLE screen and the panel
+-- it hangs off is a small centred card.
+local function ensureScrim(under: Instance): Frame
+	local existing = under:FindFirstChild("GiftScrim")
+	if existing and existing:IsA("Frame") then
+		return existing
+	end
+	local f = Instance.new("Frame")
+	f.Name = "GiftScrim"
+	f.Size = UDim2.fromScale(1, 1)
+	f.BackgroundColor3 = SCRIM_COLOR
+	f.BackgroundTransparency = SCRIM_ALPHA
+	f.BorderSizePixel = 0
+	f.Active = true
+	f.Visible = false
+	f.ZIndex = SCRIM_Z
+	f.Parent = under
+	return f
+end
+
+type Candidate = { userId: number, name: string }
+
+-- Everyone but you, as plain (userId, name): a Studio mock has no Player to hand around, and the
+-- send only ever needed the id.
+local function others(): { Candidate }
+	local out: { Candidate } = {}
+	local seen: { [number]: boolean } = { [player.UserId] = true }
 	for _, p in Players:GetPlayers() do
-		if p ~= player then
-			table.insert(out, p)
+		if not seen[p.UserId] then
+			seen[p.UserId] = true
+			table.insert(out, { userId = p.UserId, name = p.DisplayName })
+		end
+	end
+	if RunService:IsStudio() then
+		for _, m in MOCK do
+			if not seen[m.userId] then
+				table.insert(out, m)
+			end
 		end
 	end
 	table.sort(out, function(a, b)
-		return a.DisplayName:lower() < b.DisplayName:lower()
+		return a.name:lower() < b.name:lower()
 	end)
 	return out
 end
@@ -89,7 +145,7 @@ local function fill()
 		return
 	end
 	for _, child in list:GetChildren() do
-		if child:IsA("GuiObject") then
+		if child:IsA("GuiObject") and child ~= template then
 			child:Destroy()
 		end
 	end
@@ -98,27 +154,20 @@ local function fill()
 		slot.Name = "Slot"
 		slot.Visible = true
 		slot.LayoutOrder = i
-		setText(slot:FindFirstChild("Txt[Shadow]"), other.DisplayName)
+		setText(slot:FindFirstChild("Txt[Shadow]"), other.name)
 		local head = slot:FindFirstChild("Head")
 		if head and head:IsA("ImageLabel") then
-			headshot(head, other.UserId)
+			headshot(head, other.userId)
 		end
 		UIAnim.bindButton(slot)
-		local userId = other.UserId
 		slot.Activated:Connect(function()
 			local job = pending
 			if not job then
 				return
 			end
-			-- Resolved at press time, not at fill time: the roster refresh is a repaint, and a slot
-			-- clicked in the same frame someone left would otherwise hand over a stale Player.
-			local target = Players:GetPlayerByUserId(userId)
-			if not target then
-				return Notice.flash(REFUSAL["player-left"])
-			end
 			UiSound.play(UiSound.TICK, 0.3, 1.35)
 			MenuManager.close(MENU_ID)
-			job.pick(target)
+			job.pick(other.userId, other.name)
 		end)
 		slot.Parent = list
 		-- Rows FADE in, staggered — they are UIListLayout children, so scaling one shoves the rest.
@@ -131,11 +180,14 @@ local function fill()
 	end
 end
 
--- Ask who, then hand the chosen player to `onPick`. The picker knows nothing about what is being
--- given — an inventory item and a Robux gift product both end here.
-function GiftPickerController.Choose(title: string, onPick: (Player) -> ())
+-- Ask who, then hand the chosen (userId, name) to `onPick`. The picker knows nothing about what is
+-- being given — an inventory item and a Robux gift product both end here.
+function GiftPickerController.Choose(title: string, onPick: (number, string) -> ())
+	-- Never fail silently: a gift button that does nothing when pressed is indistinguishable from a
+	-- dead button, and the two causes (panel missing, nobody to give to) need different fixes.
 	if not panel then
-		return
+		warn("[GiftPicker] Choose called but the picker never initialised — ModalUI.GiftPicker missing?")
+		return Notice.flash("Gifting is unavailable right now")
 	end
 	if #others() == 0 then
 		return Notice.flash("Nobody else is in this server yet")
@@ -150,8 +202,8 @@ function GiftPickerController.Open(itemId: string)
 	if not item then
 		return
 	end
-	GiftPickerController.Choose(`Gift {item.name}`, function(target)
-		Network:FireServer("ItemGiftRequest", itemId, target.UserId)
+	GiftPickerController.Choose(`Gift {item.name}`, function(userId)
+		Network:FireServer("ItemGiftRequest", itemId, userId)
 	end)
 end
 
@@ -163,6 +215,8 @@ function GiftPickerController:Init()
 	end
 	panel = found :: Frame
 	panel.Visible = false
+	panel.ZIndex = PICKER_Z
+	scrim = ensureScrim(panel.Parent :: Instance)
 
 	local scroll = panel:FindFirstChild("List")
 	local slot = scroll and scroll:FindFirstChild("Slot")
@@ -172,8 +226,10 @@ function GiftPickerController:Init()
 		return
 	end
 	list = scroll :: ScrollingFrame
-	template = (slot :: ImageButton):Clone()
-	slot:Destroy()
+	-- The authored Slot STAYS in the tree as the template, hidden. Cloning it and destroying the
+	-- original meant any second pass through Init found no template and disabled the picker outright.
+	template = slot :: ImageButton
+	template.Visible = false
 
 	titleLabel = panel:FindFirstChild("GifterName") :: TextLabel?
 
@@ -197,17 +253,30 @@ function GiftPickerController:Init()
 			end
 			if on then
 				fill()
+				if scrim then
+					-- Fades UP to the authored alpha rather than snapping: the shop dropping back is the
+					-- thing that says "this is on top of that", and a hard cut reads as a screen swap.
+					scrim.Visible = true
+					UIAnim.fadeTree(scrim, 1, 0)
+					UIAnim.fadeTree(scrim, 0, 0.15)
+				end
 				p.Visible = true
 				UIAnim.riseIn(p)
-				UiSound.play(UiSound.OPEN, 0.5)
 			else
+				if scrim then
+					local s = scrim
+					UIAnim.fadeTree(s, 1, 0.15, function()
+						if not MenuManager.isOpen(MENU_ID) then
+							s.Visible = false
+						end
+					end)
+				end
 				UIAnim.sinkOut(p, nil, function()
 					if not MenuManager.isOpen(MENU_ID) then
 						p.Visible = false
 						pending = nil
 					end
 				end)
-				UiSound.play(UiSound.CLOSE, 0.5)
 			end
 		end,
 	})

@@ -19,10 +19,14 @@ local CONFIG = {
 	LateralBias = 0.55,
 	HangGravityScale = 1.45,
 	AirControl = 0.1,
-	AirControlSideways = 2.2,
-	SidewaysSpeedMult = 1.4,
-	SidewaysImpulseBonus = 32,
-	SidewaysGravity = 0.85,
+	-- The sideways twins are a DODGE, not a second, bigger jump: A/D changes where the hop goes, not
+	-- how big it is. They used to be 32 / 0.85 / 1.4 / 2.2, which is apex 67.8 and 1.93s of airtime
+	-- against the straight hop's 23.8 / 0.90 — nearly three times the jump for touching a steer key,
+	-- with 22x the air authority. Now apex 28.5, airtime 1.02: a touch floatier and a touch wider.
+	AirControlSideways = 0.35,
+	SidewaysSpeedMult = 1.1,
+	SidewaysImpulseBonus = 6,
+	SidewaysGravity = 1.35,
 	JumpBoostMult = 1.3,
 	JumpBoostRefMag = 15,
 	JumpBoostHold = 1.5,
@@ -65,10 +69,9 @@ local CONFIG = {
 -- FOUR TRAPS, every one of which these values were caught by. Read before adding a skin:
 --
 -- 1. STEER CHANGES EVERYTHING. `sideways` (steering, not drifting) swaps in SidewaysGravity,
---    SidewaysImpulseBonus and SidewaysSpeedMult. A skin setting only HangGravityScale/AirControl
---    silently becomes a different jump the moment you touch A/D — Ejector inherited 0.85 gravity and
---    doubled to a 90-stud apex on steer; Anvil inherited 2.2 air control, 55x its own. Every skin
---    below pins the sideways twins deliberately.
+--    SidewaysImpulseBonus, SidewaysSpeedMult and AirControlSideways. A skin setting only
+--    HangGravityScale/AirControl silently becomes a different jump the moment you touch A/D, and
+--    inherits CONFIG's four for the steered case. Every skin below pins the twins deliberately.
 -- 2. AirControl > 0 CAPS YOUR SPEED. AirborneStep clamps horizontal to BaseTopSpeed * 1.05 = 144.9
 --    on the first airborne tick, so any MaxLaunchSpeed above that is dead config. AirControl = 0
 --    skips that block entirely and makes MaxLaunchSpeed real — the only way to build a genuinely
@@ -82,7 +85,8 @@ local CONFIG = {
 -- onGround = false itself, so AirborneStep's takeoff block never runs.
 --    g_up = 175 * HangGravityScale ;  apex = v0^2 / (2*g_up) ;  t_up = v0 / g_up
 --    g_down = g_up * FallGravityScale ;  airtime = t_up + sqrt(2*(apex + 4) / g_down)
--- Stock baseline: apex 23.8, airtime 0.90, ~131 studs travelled at race pace.
+-- Stock baseline: apex 23.8, airtime 0.90, ~131 studs travelled at race pace. Steering (the sideways
+-- twins) is deliberately close to it — apex 28.5, airtime 1.02 — so A/D aims the hop, not resizes it.
 local SKIN_PLAY: { [string]: { [string]: any } } = {
 	-- CHOPPER — the rotor. Longest airtime (1.44s) and by far the most steering authority: you fly
 	-- this one, and where you land is a decision. It pays for that with the lowest launch speed in the
@@ -214,6 +218,13 @@ end
 
 local AIR_SAFETY_CAP = CONFIG.AirSafetyCap
 local LATERAL_BIAS = CONFIG.LateralBias
+-- Heaviest gravity still readable as somebody ELSE's float (BalloonBoost runs 0.13). The old test was
+-- "lighter than my own HangGravityScale", which the jump's own sideways arc (0.85) satisfied — so a
+-- second jump treated the first one as a balloon, kept its weak gravity and skipped its own.
+local FLOAT_GRAVITY_MAX = 0.5
+-- Coyote window: a jump fires off the GROUND, but a curb or crest can drop onGround for a tick or
+-- two, and the cast is already spent by the time Apply runs.
+local GROUND_GRACE = 0.15
 local JUMP_BOOST_REF_MAG = CONFIG.JumpBoostRefMag
 local JUMP_BOOST_HOLD = CONFIG.JumpBoostHold
 
@@ -392,11 +403,33 @@ return Runtime.compile({
 			on = "driver",
 			fn = function(state: Types.KartState)
 				local cfg = localVariant()
+				local now = os.clock()
+
+				-- A genuine low-gravity float (BalloonBoost) is the ONE airborne cast this ability
+				-- takes — it has its own gentle re-hop below.
+				local floatLive = state.gravityScaleUntil ~= nil
+					and now < state.gravityScaleUntil
+					and (state.gravityScale or 1) <= FLOAT_GRAVITY_MAX
+
+				-- Anything else airborne is a re-cast mid-hop, and it does NOT stack. Each cast re-arms
+				-- verticalVel at whatever altitude the kart has already reached and re-opens the 8s
+				-- gravity/air-control windows, so the landing edge that clears them never runs: the hop
+				-- climbs a ladder and the arc it lands on belongs to no jump in particular.
+				if not state.onGround and not floatLive then
+					if now - (state.lastGroundedAt or 0) > GROUND_GRACE then
+						return
+					end
+				end
+
 				-- Lift to register airborne, but clamp so the roof can't teleport through a low
 				-- ceiling/overhang (the +Y bypasses the collision sweep).
 				state.position = state.position + Vector3.new(0, Karts.ceilingClampedLift(state.position, 4), 0)
 				state.onGround = false
 				state.justLeftGround = true
+				-- This ability owns its whole arc, so no ramp-launch float may be left multiplying it:
+				-- the Integrator skips the takeoff block that would re-decide jumpArc (we set onGround
+				-- ourselves), which means a stale true would silently halve gravity for the hop.
+				state.jumpArc = false
 
 				local inp = state.input
 				local steer = if inp then inp.steer else 0
@@ -406,11 +439,6 @@ return Runtime.compile({
 				local boostFrac = math.clamp((state.boostMagnitude or 0) / JUMP_BOOST_REF_MAG, 0, 1)
 				local boosted = boostFrac > 0
 				local boostMul = 1 + boostFrac * (cfg.JumpBoostMult - 1)
-
-				-- A floatier gravity window still live = a BalloonBoost float in progress.
-				local floatLive = state.gravityScaleUntil ~= nil
-					and os.clock() < state.gravityScaleUntil
-					and (state.gravityScale or 1) < cfg.HangGravityScale
 
 				if floatLive then
 					-- Under the float's weak gravity, a gentle re-hop already carries far — never

@@ -28,10 +28,10 @@ export type Handle = { detach: () -> () }
 local LOOP_NAME = "Boost Loop"
 local KICK_PREFIX = "Turbo " -- + tier (1/2/3) -> "Turbo 1" etc. in SoundLibrary
 local KICK_V2_SUFFIX = " v2" -- layered on top: "Turbo 1 v2" etc. (fuller NOS fwoosh+backfire)
-local LOOP_MAX_VOLUME = 0.45
-local KICK_VOLUME = 0.55 -- primary (v1) kick
-local KICK_V2_VOLUME = 0.4 -- layered v2 kick, quieter so the stacked pair doesn't clip
-local POP_VOLUME = 0.5 -- per-kart exhaust crackle / backfire on boost (stats.Sounds.BoostPop)
+local LOOP_MAX_VOLUME = 0.85
+local KICK_VOLUME = 1.05 -- primary (v1) kick
+local KICK_V2_VOLUME = 0.75 -- layered v2 kick, quieter so the stacked pair doesn't clip
+local POP_VOLUME = 0.95 -- per-kart exhaust crackle / backfire on boost (stats.Sounds.BoostPop)
 local VOLUME_TAU = 0.06
 
 local alpha = MathUtil.expAlpha
@@ -50,6 +50,9 @@ function BoostAudio.attach(kartModel: Model, state: any, stats: any): Handle
 	if loop then
 		loop.Looped = true
 		loop.Volume = 0
+		-- Pinned, not inherited: a per-kart voice scaffolds on Roblox's 10-stud default and plays
+		-- quiet under the chase cam (same trap as EngineAudio.makeLoop).
+		loop.RollOffMinDistance = 60
 		loop.RollOffMaxDistance = 90
 		loop.Parent = body
 		loop:Play()

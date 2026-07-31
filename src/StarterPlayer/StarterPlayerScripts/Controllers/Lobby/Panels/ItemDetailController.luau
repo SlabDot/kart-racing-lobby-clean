@@ -301,7 +301,6 @@ function ItemDetailController:Init()
 				refresh()
 				p.Visible = true
 				UIAnim.riseIn(p)
-				UiSound.play(UiSound.OPEN, 0.5)
 			else
 				UIAnim.sinkOut(p, nil, function()
 					if not MenuManager.isOpen(MENU_ID) then
@@ -309,7 +308,6 @@ function ItemDetailController:Init()
 						currentId = nil
 					end
 				end)
-				UiSound.play(UiSound.CLOSE, 0.5)
 			end
 		end,
 	})

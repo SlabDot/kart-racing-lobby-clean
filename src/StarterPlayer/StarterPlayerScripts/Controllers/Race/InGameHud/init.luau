@@ -23,6 +23,7 @@ local MatchScene = Import("Scripts/MatchScene")
 local HudScale = Import("HudScale")
 local Keybinds = Import("Keybinds")
 local UIAnim = Import("UIAnim")
+local UiSound = Import("UiSound")
 local UI = Import("UI")
 local PlayerState = Import("PlayerState")
 local Transitions = Import("Transitions")
@@ -43,9 +44,100 @@ local DISPLAY_SECTIONS = { "RaceInfoHud", "AbilityBar", "MiniLeaderboard" } -- s
 -- Match-only sections: hidden in the training area even with a kart held (you drive there to test
 -- abilities, not race, so the lap/timer panel + leaderboard would be meaningless). AbilityBar stays.
 local MATCH_ONLY_SECTIONS = { RaceInfoHud = true, MiniLeaderboard = true }
--- ...and only once the race proper is up (Countdown/Racing = "after GO"), so they don't flash on during
--- Selection/Loading while the kart already exists. PostRace hides them for the results/podium.
-local RACE_ACTIVE_PHASES = { [Enums.Phase.Countdown] = true, [Enums.Phase.Racing] = true }
+-- ...and only from Loading on — the beat the ability picker leaves and the camera hands over to the kart,
+-- so the HUD assembles around the player while the flag marshal walks out rather than appearing under the
+-- 3-2-1. NOT Selection: the kart already exists there, and the HUD would sit behind the picker.
+-- PostRace hides them for the results/podium.
+local RACE_ACTIVE_PHASES = {
+	[Enums.Phase.Loading] = true,
+	[Enums.Phase.Countdown] = true,
+	[Enums.Phase.Racing] = true,
+}
+-- The HUD ASSEMBLES rather than appearing: each section waits its turn, in the order it matters to the
+-- player, so the race opens with the loadout you just picked flying up first and the rest building around
+-- it. LEAD holds the whole thing off until the ability picker has sunk away and the chase camera is
+-- swinging in behind the kart — landing it on the frame the phase flips just looks like a repaint.
+-- Sections not listed enter last, with the tail of the cascade. TouchControls reads the lead off ctx so
+-- the phone pad joins the same assembly instead of arriving on its own.
+-- The bottom edge (ability bar + touch pad) travels as one, then the panels build in around it.
+local ENTER_ORDER = { AbilityBar = 0, MobileControls = 0, RaceInfoHud = 1, MiniLeaderboard = 2, KeybindHints = 3 }
+local ENTER_LEAD = 0.45
+local ENTER_STEP = 0.22 -- long enough that each section is its own beat, not one blur of motion
+-- LOW-frequency springs: the panels glide into place over roughly a second instead of snapping, which is
+-- the whole point of the entrance — you're meant to watch the HUD build. UIAnim's POP ({0.5, 4.4}) is for
+-- menus you've just clicked open and is far too quick to read here. The ability bar gets the looser of
+-- the two (less damping = a bigger settle) because it's the payoff: the loadout you just picked.
+local ENTER_SPRING = { 0.62, 2.3 }
+local HERO_SPRING = { 0.5, 2.5 }
+local ENTER_SCALE = 0.9 -- panels come in slightly small, so they arrive with weight
+local ENTER_TILT = 3 -- degrees, side-entering panels only: a horizontal fly-in swings square as it lands
+local ENTER_FADE = 0.38 -- stretched to cover the travel; the default 0.18 is solid before it's arrived
+-- Cue per section as it lands, pitched up the cascade — the assembly is worth hearing. 0 silences it.
+local ENTER_CUE_VOLUME = 0.16
+-- Sections whose CONTENTS cascade once the panel itself has landed (lap/timer, the three legend rows):
+-- a panel that arrives fully drawn reads as a screenshot sliding in, one that fills reads as built.
+local ENTER_CASCADE = { RaceInfoHud = true, KeybindHints = true }
+local CASCADE_LEAD = 0.14
+local CASCADE_GAP = 0.07
+local CASCADE_SCALE = 0.84
+
+local function enterDelay(name: string): number
+	return ENTER_LEAD + ENTER_STEP * (ENTER_ORDER[name] or #DISPLAY_SECTIONS)
+end
+
+-- Which screen edge a section belongs to, and the offset that parks it just off that edge.
+--
+-- Worked out from the AUTHORED Position/Size/AnchorPoint in SCALE space, never from AbsolutePosition:
+-- these frames spend nearly all of their life hidden, and a hidden GuiObject's absolute geometry is
+-- stale (measured: RaceInfoHud reports a negative Y while parked at its home position). The chosen edge
+-- is the one CHEAPEST to clear — the panel leaves and returns the way it is pinned, so the leaderboard
+-- flies in off the right rail and the lap panel drops from the top, instead of everything sliding up
+-- from the bottom like one sheet.
+local EDGE_VEC = {
+	up = Vector2.new(0, -1),
+	down = Vector2.new(0, 1),
+	left = Vector2.new(-1, 0),
+	right = Vector2.new(1, 0),
+}
+local EDGES = { "up", "down", "left", "right" } -- fixed order so a tie always resolves the same way
+-- Override where the geometry's answer isn't the design's: the legend is part of the left rail, and its
+-- corner is a hair closer to the bottom — which had it climbing in underneath the ability bar.
+local ENTER_EDGE = { KeybindHints = "left" }
+local ENTER_MARGIN = 26 -- extra px, so a shadow or stroke clears the edge too
+local ENTER_MAX = 0.42 -- never travel more than this fraction of the viewport
+
+local function enterOffset(f: GuiObject): Vector2
+	local cam = Workspace.CurrentCamera
+	local view = if cam then cam.ViewportSize else Vector2.new(1280, 720)
+	local vx, vy = math.max(view.X, 1), math.max(view.Y, 1)
+	local w = f.Size.X.Scale + f.Size.X.Offset / vx
+	local h = f.Size.Y.Scale + f.Size.Y.Offset / vy
+	local cx = f.Position.X.Scale + f.Position.X.Offset / vx + (0.5 - f.AnchorPoint.X) * w
+	local cy = f.Position.Y.Scale + f.Position.Y.Offset / vy + (0.5 - f.AnchorPoint.Y) * h
+	-- Travel to sit fully off each edge = the gap to it, plus the section's own span on that axis.
+	local cost = {
+		up = (cy - h / 2 + h) * vy,
+		down = (1 - cy - h / 2 + h) * vy,
+		left = (cx - w / 2 + w) * vx,
+		right = (1 - cx - w / 2 + w) * vx,
+	}
+	local edge = ENTER_EDGE[f.Name]
+	if not edge then
+		edge = EDGES[1]
+		for _, name in EDGES do
+			if cost[name] < cost[edge] then
+				edge = name
+			end
+		end
+	end
+	local span = if edge == "left" or edge == "right" then vx else vy
+	return EDGE_VEC[edge] * math.min(math.max(cost[edge], 0) + ENTER_MARGIN, span * ENTER_MAX)
+end
+
+local function isSideEntry(offset: Vector2): boolean
+	return math.abs(offset.X) > math.abs(offset.Y)
+end
+
 -- HUD info panels scale with the shared viewport fit. The control + ability clusters are NOT here: they
 -- size themselves natively via their authored UIAspectRatioConstraints (height-proportional in the HUD),
 -- so HudScale would double-scale them.
@@ -321,6 +413,12 @@ function InGameHud:Init()
 		if UI.contextActive("showcase") then
 			return false
 		end
+		-- Same for the end screen, which owns the whole screen through PostRace: `raceActive` covers the
+		-- normal path, but a kart respawn or a device flip re-evaluates this and must not deal the HUD
+		-- back in over the results.
+		if UI.contextActive("results") then
+			return false
+		end
 		-- The zone is the authority on whether the player is driving AT ALL, and it has to be checked
 		-- separately from the two conditions below: both can lie on the way back to the lobby. A kart
 		-- model can outlive the match client-side (streaming, a late despawn), and `raceActive` only
@@ -341,6 +439,9 @@ function InGameHud:Init()
 		onKart = kart.subscribe,
 		isHudActive = hudActive,
 		onHud = hud.subscribe,
+		enterDelay = enterDelay,
+		enterSpring = ENTER_SPRING,
+		enterOffset = enterOffset, -- so the touch pad flies in off the same edge maths as everything else
 	}
 
 	-- Info panels shrink with the shared viewport fit; the control/ability clusters are sized by Layout.
@@ -363,35 +464,100 @@ function InGameHud:Init()
 	end
 	local keybindFrame = find("KeybindHints") :: GuiObject?
 
-	-- Sections fly in from the screen edge they're anchored to and retract the same way, so the HUD
-	-- assembles around the player at the green light instead of blinking into existence.
-	local SECTION_DROP = { RaceInfoHud = -34, MiniLeaderboard = 30, KeybindHints = 30, AbilityBar = 90 }
-	-- The ability bar SLIDES UP from the bottom edge like the touch pad, but with skipFade: riseIn also
-	-- walks the subtree writing transparency, and the cards drive their own (the cooldown veil, the
-	-- ready glow) — a fade there captures a mid-cooldown value as the card's "authored" one and
-	-- restores it on close. Motion without opacity is exactly what these need.
+	-- The retract, still vertical and still snappy: it only runs on the way out of a race, where the
+	-- point is to be gone before the results screen draws, not to be admired.
+	local SECTION_DROP = { RaceInfoHud = -95, MiniLeaderboard = 85, KeybindHints = 85, AbilityBar = 90 }
+	-- No opacity ramp on the ability bar: a tree fade walks the subtree writing transparency, and the
+	-- cards drive their own (the cooldown veil, the ready glow) — it would capture a mid-cooldown value
+	-- as the card's "authored" one and restore it on close. Motion without opacity is what these need.
 	local SLIDE_ONLY_SECTIONS = { AbilityBar = true }
+
+	-- Cascade a landed panel's contents top-to-bottom. Sorted on ABSOLUTE position, not GetChildren order
+	-- (which is authoring order — the legend's rows come back Drift, Brake, LookBehind interleaved with
+	-- its constraints) and read after CASCADE_LEAD, by which point the panel is on screen and laid out.
+	local function cascade(f: GuiObject)
+		local kids: { GuiObject } = {}
+		for _, c in f:GetChildren() do
+			if c:IsA("GuiObject") then
+				table.insert(kids, c)
+			end
+		end
+		if #kids < 2 then
+			return
+		end
+		table.sort(kids, function(a, b)
+			local pa, pb = a.AbsolutePosition, b.AbsolutePosition
+			if math.abs(pa.Y - pb.Y) > 2 then
+				return pa.Y < pb.Y
+			end
+			return pa.X < pb.X
+		end)
+		UIAnim.staggerIn(kids, CASCADE_GAP, { scale = CASCADE_SCALE, preset = ENTER_SPRING })
+	end
+
+	local function playEntrance(f: GuiObject)
+		f.Visible = true
+		local hero = SLIDE_ONLY_SECTIONS[f.Name] == true
+		local offset = enterOffset(f)
+		UIAnim.slideIn(f, offset, {
+			skipFade = hero,
+			preset = if hero then HERO_SPRING else ENTER_SPRING,
+			scale = ENTER_SCALE,
+			-- Sign follows the travel: a panel coming from the right leans in from the right.
+			rotate = if isSideEntry(offset) then ENTER_TILT * math.sign(offset.X) else nil,
+			fadeTime = ENTER_FADE,
+		})
+		-- The bar arrives empty and deals its cards in as it flies, so the loadout reads card by card.
+		if hero then
+			AbilitySlots.dealIn()
+		end
+		if ENTER_CASCADE[f.Name] then
+			task.delay(CASCADE_LEAD, function()
+				if f.Visible and f.Parent then
+					cascade(f)
+				end
+			end)
+		end
+		if ENTER_CUE_VOLUME > 0 then
+			UiSound.play(UiSound.TICK, ENTER_CUE_VOLUME, 1.15 + 0.1 * (ENTER_ORDER[f.Name] or 0))
+		end
+	end
+
 	-- applyVisibility re-runs on every device / kart / zone / phase poke, so drive the motion off the
 	-- CHANGE: replaying the entrance on each poke would leave the HUD twitching. The first call has no
 	-- previous state and snaps, so booting into a match doesn't play a retract nobody asked for.
 	local shown: { [GuiObject]: boolean } = {}
+	-- Bumped on every transition, so a section told to hide while still waiting its turn never flies in
+	-- afterwards (leaving mid-countdown, the garage opening over training).
+	local entryToken: { [GuiObject]: number } = {}
 	local function setSection(f: GuiObject, visible: boolean)
 		if shown[f] == visible then
+			-- The `results` blanking snapshots whatever is still on screen when the race ends and hands it
+			-- BACK when it clears — and these panels animate out, so they are captured mid-retract and
+			-- switched on again over the lobby while our bookkeeping already reads "down". Correct the
+			-- drift rather than trusting it.
+			if not visible and f.Visible then
+				f.Visible = false
+			end
 			return
 		end
 		local first = shown[f] == nil
 		shown[f] = visible
+		entryToken[f] = (entryToken[f] or 0) + 1
 		if first then
 			f.Visible = visible
+			return
+		end
+		if visible then
+			local token = entryToken[f]
+			f.Visible = false -- held off screen for its turn rather than sitting there un-animated
+			task.delay(enterDelay(f.Name), function()
+				if shown[f] and entryToken[f] == token and f.Parent then
+					playEntrance(f)
+				end
+			end)
 		elseif SLIDE_ONLY_SECTIONS[f.Name] then
-			f.Visible = visible
-			if visible then
-				-- Travel off its OWN height rather than a fixed number, so it starts fully below the
-				-- screen edge on a phone and a tablet alike (same rule TouchControls uses for the pad).
-				UIAnim.slideIn(f, Vector2.new(0, math.max(f.AbsoluteSize.Y, 80) + 40), { skipFade = true })
-			end
-		elseif visible then
-			UIAnim.riseIn(f, SECTION_DROP[f.Name] or 28)
+			f.Visible = false
 		else
 			UIAnim.sinkOut(f, SECTION_DROP[f.Name] or 28)
 		end
@@ -416,6 +582,9 @@ function InGameHud:Init()
 	end
 	device.subscribe(refreshAll)
 	kart.subscribe(refreshAll)
+	-- A context flip is an input to hudActive too, and the end screen's restore pass can put a section
+	-- back after we retired it — so re-assert whenever UI re-applies rather than only on our own signals.
+	UI.onChanged(refreshAll)
 	PlayerState.Changed:Connect(function()
 		-- Drop the phase on the way out of a race, so re-entering can't briefly inherit the last one.
 		if not PlayerState.isKarting() then

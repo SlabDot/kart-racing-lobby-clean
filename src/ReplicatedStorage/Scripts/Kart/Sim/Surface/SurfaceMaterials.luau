@@ -15,13 +15,14 @@ local SurfaceMaterials = {}
 -- road material so the existing road just works.
 local ROAD_SURFACE_TAG = "RoadSurface"
 
--- Fallback when no material matches (untagged ground). Tag roads "Concrete"/"Road"
--- for the full 1.0; everything else is a bit slower.
-SurfaceMaterials.DEFAULT_SPEED = 0.8
+-- Unauthored ground is road: slowdown is opt-IN via a "Material" attribute. The old
+-- 0.8 default meant an untagged track could never reach BaseTopSpeed, and any
+-- authored surface that failed to resolve came out FASTER than the track itself.
+SurfaceMaterials.DEFAULT_SPEED = 1.0
 SurfaceMaterials.DEFAULT_ACCEL = 1.0
 -- Friction multiplier on coast/brake deceleration. 1.0 = full grip (road); below 1
 -- = slidier (loose surfaces).
-SurfaceMaterials.DEFAULT_FRICTION = 0.9
+SurfaceMaterials.DEFAULT_FRICTION = 1.0
 
 export type Entry = { speed: number, accel: number, friction: number }
 
@@ -41,6 +42,14 @@ local BY_NAME: { [string]: Entry } = {
 	Boost = { speed = 1.2, accel = 1.2, friction = 1.0 },
 }
 SurfaceMaterials.BY_NAME = BY_NAME
+
+-- Attribute strings are hand-typed in Studio, so match them case-insensitively.
+local BY_LOWER: { [string]: Entry } = {}
+for name, entry in pairs(BY_NAME) do
+	BY_LOWER[string.lower(name)] = entry
+end
+
+local warned: { [string]: true } = {}
 
 -- Roblox Material enum -> BY_NAME key, so Terrain / untagged parts get a sensible
 -- material from their built-in material.
@@ -65,10 +74,17 @@ function SurfaceMaterials.resolve(instance: Instance?, hitMaterial: Enum.Materia
 	if instance then
 		local mat = instance:GetAttribute("Material")
 		if typeof(mat) == "string" then
-			local e = BY_NAME[mat]
+			local e = BY_LOWER[string.lower(mat)]
 			if e then
 				return e
 			end
+			-- An unrecognised name is an authoring typo, not a road. Falling through to
+			-- the tag below would hand a slow surface full road speed.
+			if not warned[mat] then
+				warned[mat] = true -- resolve() runs per wheel per tick; warning every time would stall the sim
+				warn(`[SurfaceMaterials] unknown Material "{mat}" on {instance:GetFullName()}`)
+			end
+			return nil
 		end
 		if CollectionService:HasTag(instance, ROAD_SURFACE_TAG) then
 			return BY_NAME.RoadSurface

@@ -179,21 +179,46 @@ function TouchControls.mount(ctx: any)
 
 	Joystick.mount(ctx)
 
-	-- The pad slides up from the bottom edge it sits on rather than blinking into existence. Driven off
-	-- the CHANGE: refresh() re-runs on every kart / device / zone / phase poke, so an unguarded entrance
-	-- would replay constantly. Motion only, no fade — these frames carry PressFx's own shine transparency
-	-- and a tree fade over them would fight it (and leave a rim stuck lit).
+	-- The pad slides up from the bottom edge it sits on rather than blinking into existence, and waits for
+	-- its place in the coordinator's HUD entrance (ctx.enterDelay) so it arrives with the ability bar
+	-- rather than ahead of the assembly. Driven off the CHANGE: refresh() re-runs on every kart / device /
+	-- zone / phase poke, so an unguarded entrance would replay constantly. Motion only, no fade — these
+	-- frames carry PressFx's own shine transparency and a tree fade over them would fight it (and leave a
+	-- rim stuck lit).
 	local shown: { [GuiObject]: boolean } = {}
+	local entryToken: { [GuiObject]: number } = {}
 	local function setPad(f: GuiObject?, visible: boolean)
-		if not f or shown[f] == visible then
+		if not f then
+			return
+		end
+		if shown[f] == visible then
+			-- The end screen's blanking hands back exactly what it hid; if it caught the pad still up, it
+			-- returns it to the lobby behind our bookkeeping. See setSection in the coordinator.
+			if not visible and f.Visible then
+				f.Visible = false
+			end
 			return
 		end
 		local first = shown[f] == nil
 		shown[f] = visible
-		f.Visible = visible
-		if visible and not first then
-			UIAnim.slideIn(f, Vector2.new(0, math.max(f.AbsoluteSize.Y, 80) + 40), { skipFade = true })
+		entryToken[f] = (entryToken[f] or 0) + 1
+		if not visible or first then
+			f.Visible = visible
+			return
 		end
+		local token = entryToken[f]
+		f.Visible = false -- held off screen for its turn rather than sitting there un-animated
+		task.delay(if ctx.enterDelay then ctx.enterDelay("MobileControls") else 0, function()
+			if shown[f] and entryToken[f] == token and f.Parent then
+				f.Visible = true
+				-- Off the same edge maths the HUD sections use (the pad is pinned to a corner, so it
+				-- flies in sideways rather than climbing over the ability bar); own height as a fallback.
+				local offset = if ctx.enterOffset
+					then ctx.enterOffset(f)
+					else Vector2.new(0, math.max(f.AbsoluteSize.Y, 80) + 40)
+				UIAnim.slideIn(f, offset, { skipFade = true, preset = ctx.enterSpring })
+			end
+		end)
 	end
 
 	local function refresh()

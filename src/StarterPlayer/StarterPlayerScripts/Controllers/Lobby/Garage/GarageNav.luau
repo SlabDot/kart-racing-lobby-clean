@@ -334,10 +334,10 @@ function GarageNav.setStage(name: string)
 		GarageFocus.moveCamera()
 	end
 	if name == "customise" then
-		-- Paints are kart-only, and enterSub("paint") force-switches the whole garage to the KARTS tab to
-		-- honour the request — so entering customise from ABILITIES has to land on its skins instead, or
-		-- pressing Customize there would silently throw away the ability you were looking at.
-		GarageNav.enterSub(if S.mode == "abilities" then "abilitySkins" else "paint")
+		-- enterSub("skins") force-switches the whole garage to the KARTS tab to honour the request — so
+		-- entering customise from ABILITIES has to land on its own skins instead, or pressing Customize
+		-- there would silently throw away the ability you were looking at.
+		GarageNav.enterSub(if S.mode == "abilities" then "abilitySkins" else "skins")
 	else
 		-- Reset the sub-mode inside the CURRENT tab (setMode always lands back on the tab's own list), so
 		-- Back out of an ability's skins returns to the ability browser rather than to the karts.

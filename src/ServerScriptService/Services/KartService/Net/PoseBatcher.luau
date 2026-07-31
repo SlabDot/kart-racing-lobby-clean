@@ -5,7 +5,7 @@
 	Aggregates every kart's latest pose per match layer and flushes ONE packed KartPoseBatch per
 	layer at REBROADCAST_HZ, instead of firing a separate event per kart per tick. Wins:
 	  - bulk: one event id + one shared Base timestamp for the whole grid, not per kart
-	  - rate: rebroadcast is decoupled from the 20Hz upload the server needs for anti-cheat/laps,
+	  - rate: rebroadcast is decoupled from the upload the server needs for anti-cheat/laps,
 	    and it caps the every-frame training-dummy stream to the flush rate for free
 	  - latest-wins: multiple uploads between flushes collapse to the newest pose per kart
 	Callers (Inbound for humans, BotDriver for bots) just enqueue; culling + gating stay at the
@@ -19,7 +19,7 @@ local Net = require(ReplicatedStorage:WaitForChild("Net"))
 local MathUtil = require(ReplicatedStorage:WaitForChild("Scripts"):WaitForChild("Kart"):WaitForChild("Util"):WaitForChild("MathUtil"))
 local PoseRelevance = require(script.Parent:WaitForChild("PoseRelevance"))
 
--- MUST be >= the client/bot upload rate (20Hz). Flushing BELOW it downsamples 20->N, which aliases
+-- MUST be >= the client/bot upload rate (OwnKartView POSE_SEND_HZ). Flushing BELOW it downsamples, which aliases
 -- into irregular 50/100ms snapshot gaps -- invisible on the ground but, across a ballistic (airborne)
 -- arc, linear interpolation cuts the 100ms chord and the kart visibly snaps to the arc each gap. At
 -- >= upload rate every upload is delivered once with uniform spacing. The bandwidth win is the PACKING

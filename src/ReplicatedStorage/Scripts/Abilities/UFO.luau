@@ -28,7 +28,18 @@ local CONFIG = {
 
 	MinStuds = 0,
 	MaxStuds = 90,
-	MaxTargets = 3,
+	MaxTargets = 1, -- ONE victim per cast. At 3 a pack (or the training dummies) spawned a squadron.
+
+	-- The beam does not take hold the moment the saucer arrives: it hovers over its mark for `Time`
+	-- first, and a victim who gets `Escape` studs SIDEWAYS in that window slips it. Sideways is measured
+	-- against their heading at lock-on, so flooring it in a straight line never works — only a drift or
+	-- a hard swerve does. `Grace` is the client's slack for the levitate attribute to replicate before
+	-- it decides the abduction failed and flies the hull off empty-handed.
+	Lock = {
+		Time = 1.1,
+		Escape = 13,
+		Grace = 0.35,
+	},
 
 	Lift = 12, -- studs the beam hauls a victim up. Kept low on purpose; the "clips into the ground on the
 	-- way down" was the release free-falling them, now fixed by an eased settle in Effects.Levitate.
@@ -223,6 +234,32 @@ local function smoothstep(t: number): number
 	return t * t * (3 - 2 * t)
 end
 
+-- Whether the tractor beam actually took hold. The server owns the levitate, so BOTH sides read the
+-- capture off this one replicated deadline rather than each judging the dodge for themselves.
+local function isHeld(kart: Model): boolean
+	local until_ = kart:GetAttribute("Effect_Levitate_Until")
+	return typeof(until_) == "number" and until_ > workspace:GetServerTimeNow()
+end
+
+-- Blocks for CONFIG.Lock.Time and reports whether the victim stayed under the beam. Yields, so it must
+-- run on its own thread.
+local function survivesLock(kart: Model): boolean
+	local cf, origin = Karts.getCFrame(kart), Karts.getPos(kart)
+	if not (cf and origin) then return false end
+	local fwd = Vector3.new(-cf.RightVector.X, 0, -cf.RightVector.Z) -- kart forward is -RightVector here
+	fwd = if fwd.Magnitude > 1e-3 then fwd.Unit else Vector3.new(0, 0, 1)
+	local side = Vector3.new(-fwd.Z, 0, fwd.X)
+
+	local deadline = os.clock() + CONFIG.Lock.Time
+	while os.clock() < deadline do
+		task.wait(0.05)
+		if not (kart.Parent and Karts.getBody(kart)) then return false end
+		local p = Karts.getPos(kart)
+		if p and math.abs((p - origin):Dot(side)) >= CONFIG.Lock.Escape then return false end
+	end
+	return true
+end
+
 -- The drift-cast mothership is admin-only. AdminAuth owns the IsAdmin attribute and only the server can
 -- write it, so reading it from OnServerActivated IS the authoritative gate; every client reads the same
 -- replicated value purely to decide whether to draw the thing. This module is shared code, which is why
@@ -253,6 +290,15 @@ local function readTargetKarts(activator: Model): { Model }
 		end
 	end
 	return karts
+end
+
+-- An admin force-cast names its victim outright and skips CanActivate, so the ordinary lock is
+-- never written. Both halves read the victim off ctx instead of scanning from the caster.
+local function forcedKart(ctx: any): Model?
+	local id = if typeof(ctx) == "table" and typeof(ctx.forcedVictimId) == "number"
+		then ctx.forcedVictimId
+		else nil
+	return if id then Karts.findByOwner(id) else nil
 end
 
 local function newPart(name: string, size: Vector3, color: Color3, transparency: number): BasePart
@@ -459,7 +505,10 @@ local function runSaucer(
 	-- Flight time, when the caller already fixed it at cast (so the hull, the hover sound and the
 	-- server's levitate all run off ONE number). Omitted on the loitering path, where the mark isn't
 	-- known yet and the duration is derived at acquisition instead — as the server's poll also does.
-	approachSeconds: number?
+	approachSeconds: number?,
+	-- Did the beam take hold? Polled once the lock window is up; false means the victim swerved out of
+	-- it, and the hull leaves empty-handed instead of miming an abduction the server never applied.
+	heldGetter: (() -> boolean)?
 )
 	local scope = Scope.new()
 	parent:Add(function()
@@ -496,7 +545,8 @@ local function runSaucer(
 	local t0 = os.clock()
 	local acquiredAt: number? = nil -- when the hunt began (never before the drop-in has landed)
 	local approachDur = approachSeconds or CONFIG.Approach.MinTime
-	local engagedAt: number? = nil -- when it arrived overhead and the beam took hold
+	local engagedAt: number? = nil -- when it arrived overhead and the beam started charging
+	local held = false
 	local exitStart: number? = nil
 
 	local flyOff = lk.ExitFlyOff == true
@@ -536,6 +586,16 @@ local function runSaucer(
 		if approach >= 1 and not engagedAt then
 			engagedAt = now
 		end
+		if engagedAt and not exitStart and heldGetter and not held then
+			if now - (engagedAt :: number) >= CONFIG.Lock.Time + CONFIG.Lock.Grace then
+				if heldGetter() then
+					held = true
+				else
+					exitStart = now -- dodged: no hold to draw, so the hull gives up and leaves
+				end
+			end
+		end
+
 		if not exitStart then
 			if engagedAt then
 				if now - engagedAt >= engageSeconds then exitStart = now end
@@ -740,9 +800,14 @@ return {
 	Image = "rbxassetid://132361134055236",
 	-- No longer advertises the drift-cast: that's the admin-only mothership now, and a shop blurb
 	-- promising a combo the buyer can never trigger is a support ticket waiting to happen.
-	Description = "Call down a saucer that hunts the nearest enemies and beams them up — they float helpless with no traction for a few seconds.",
+	Description = "Call down a saucer that hunts the nearest enemy and beams them up — they float helpless with no traction for a few seconds, unless they swerve out from under the beam while it locks on.",
 	Cooldown = CONFIG.Cooldown,
 	Config = CONFIG,
+
+	-- Offensive, so an admin force-cast routes FROM the admin with the victim as the forced target
+	-- instead of making the victim the caster (which abducted their neighbours, not them).
+	Shape = "nearest",
+	Range = CONFIG.MaxStuds,
 
 	-- Selecting the ability parks the saucer overhead, slowly turning, before anything is played.
 	-- Mothership swaps the hull AND its width multiple, so the skin reads at a glance.
@@ -782,6 +847,8 @@ return {
 		local activator = Karts.findByOwner(ownerId)
 		if not activator then return end
 
+		local forced = forcedKart(ctx)
+
 		-- DRIFT-cast (exactly like Nitro's drift-nitro): mothership — beam up the whole pack in a far
 		-- wider radius, lifted higher and longer. Gated on the authoritative replicated `Drifting`
 		-- attribute (OR the act.drift snapshot as backup), and on the caster being an ADMIN. Scanned
@@ -790,7 +857,8 @@ return {
 		-- did nothing would read as a bug.
 		local drifting = activator:GetAttribute("Drifting") == true
 			or (ctx ~= nil and ctx.act ~= nil and ctx.act.drift == true)
-		if drifting and isAdminCaster(ownerId) then
+		-- A named victim never upgrades to the mothership: "UFO → PlayerX" must hit X, not the pack.
+		if not forced and drifting and isAdminCaster(ownerId) then
 			local sp = CONFIG.Special
 			local found = Targeting.findAll(activator, {
 				abilityId = "UFO",
@@ -817,14 +885,15 @@ return {
 			local flight = if from and to then approachTime(from, to) else CONFIG.Approach.MinTime
 			task.delay(flight + (if entry then CONFIG.EntryTime else 0), function()
 				-- Re-checked on arrival: a victim who left or lost their kart in transit is simply missed.
-				if kart.Parent and Karts.getBody(kart) then
-					Effects.levitate(kart, CONFIG.Lift, CONFIG.LevitateDuration)
-					ActionFeed.report(ownerId, kart:GetAttribute("OwnerUserId"), "UFO")
-				end
+				if not (kart.Parent and Karts.getBody(kart)) then return end
+				if not survivesLock(kart) then return end
+				if not (kart.Parent and Karts.getBody(kart)) then return end
+				Effects.levitate(kart, CONFIG.Lift, CONFIG.LevitateDuration)
+				ActionFeed.report(ownerId, kart:GetAttribute("OwnerUserId"), "UFO")
 			end)
 		end
 
-		local locked = readTargetKarts(activator)
+		local locked = if forced then { forced } else readTargetKarts(activator)
 		if #locked > 0 then
 			for _, kart in locked do
 				grabOnArrival(kart, true)
@@ -864,6 +933,7 @@ return {
 		if not actBody then return end
 		local skinId = Karts.getSkin(activator, "UFO")
 		local exitTime = if lookFor(skinId).ExitFlyOff then CONFIG.FlyOffTime else CONFIG.ExitTime
+		local forced = forcedKart(ctx)
 
 		local scope = Scope.new()
 		local function casterPos(): Vector3
@@ -879,7 +949,7 @@ return {
 		local drifting = activator:GetAttribute("Drifting") == true
 			or (ctx ~= nil and ctx.act ~= nil and ctx.act.drift == true)
 		local admin = isAdminCaster(ownerId)
-		local mothership = drifting and admin
+		local mothership = drifting and admin and not forced
 		if RunService:IsStudio() then
 			print(string.format("[UFO] cast — Drifting attr=%s act.drift=%s admin=%s -> mothership=%s",
 				tostring(activator:GetAttribute("Drifting")),
@@ -926,7 +996,7 @@ return {
 		end
 
 		local targets: { Model } = {}
-		for _, kart in readTargetKarts(activator) do
+		for _, kart in (if forced then { forced } else readTargetKarts(activator)) do
 			if Karts.getBody(kart) then table.insert(targets, kart) end
 		end
 
@@ -938,18 +1008,20 @@ return {
 				local flight = approachTime(casterPos(), Karts.getPos(kart) or casterPos())
 				-- Held for the flight: the hover bed belongs to a saucer overhead, and at cast it is still
 				-- sat over the caster. Re-resolved on arrival so it rides the body the victim has THEN.
-				task.delay(CONFIG.EntryTime + flight, function()
+				task.delay(CONFIG.EntryTime + flight + CONFIG.Lock.Time + CONFIG.Lock.Grace, function()
 					local body = if kart.Parent then Karts.getBody(kart) else nil
-					if body then
+					if body and isHeld(kart) then
 						playHover(body, CONFIG.LevitateDuration + CONFIG.VisualLinger, CONFIG.HoverVolume, skinId)
 					end
 				end)
 				local function live(): Vector3?
 					return if kart.Parent and Karts.getBody(kart) then Karts.getPos(kart) else nil
 				end
-				runSaucer(scope, skinId, live, casterPos, CONFIG.LevitateDuration, 0, flight)
+				runSaucer(scope, skinId, live, casterPos, CONFIG.Lock.Time + CONFIG.LevitateDuration, 0, flight, function()
+					return kart.Parent ~= nil and isHeld(kart)
+				end)
 			end
-			scope:CleanAfter(CONFIG.EntryTime + CONFIG.Approach.MaxTime + CONFIG.LevitateDuration + exitTime + CONFIG.VisualLinger + 0.5)
+			scope:CleanAfter(CONFIG.EntryTime + CONFIG.Approach.MaxTime + CONFIG.Lock.Time + CONFIG.LevitateDuration + exitTime + CONFIG.VisualLinger + 0.5)
 		else
 			-- Nobody near: one saucer drops in over the caster and loiters, locking onto the first enemy
 			-- to enter range; if none does, it climbs back out and vanishes.
@@ -975,8 +1047,10 @@ return {
 				end
 				return nil
 			end
-			runSaucer(scope, skinId, scan, casterPos, CONFIG.LevitateDuration, CONFIG.HoverWaitDuration)
-			scope:CleanAfter(CONFIG.EntryTime + CONFIG.HoverWaitDuration + CONFIG.Approach.MaxTime + CONFIG.LevitateDuration + exitTime + CONFIG.VisualLinger + 0.5)
+			runSaucer(scope, skinId, scan, casterPos, CONFIG.Lock.Time + CONFIG.LevitateDuration, CONFIG.HoverWaitDuration, nil, function()
+				return locked ~= nil and (locked :: Model).Parent ~= nil and isHeld(locked :: Model)
+			end)
+			scope:CleanAfter(CONFIG.EntryTime + CONFIG.HoverWaitDuration + CONFIG.Approach.MaxTime + CONFIG.Lock.Time + CONFIG.LevitateDuration + exitTime + CONFIG.VisualLinger + 0.5)
 		end
 	end,
 

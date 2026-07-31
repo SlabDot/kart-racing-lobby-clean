@@ -43,6 +43,9 @@ local PULL_YAW_MAX_RATE_RAD = 0.4
 -- pull inward + tangential swirl + a yaw tumble, all ramping from rim to throat.
 local VORTEX_RADIUS = 52
 local VORTEX_INNER = 5
+-- Exported because the stamp hits everyone and only the apply gate below knows who is
+-- actually gripped — the caster needs the same rim to report a truthful hit.
+Effects.VORTEX_RADIUS = VORTEX_RADIUS
 -- Radial pull (studs/sec) -- how hard it sucks you toward the center.
 local VORTEX_EDGE_SPEED = 40
 local VORTEX_CENTER_SPEED = 130
@@ -78,6 +81,12 @@ local TWISTER_SPIN_RAD = math.rad(300) -- chassis yaw while it whirls
 -- Levitate (UFO tractor beam) tuning. The victim eases up to BaseY + lift, hangs
 -- there with no traction (damps bleed off momentum), and slowly spins.
 local LEVITATE_RISE_ALPHA = 0.18
+-- Descending TO the hold (caught mid-jump, or the ground below dropping away) eases gentler than the
+-- haul up, so the catch reads as the beam taking hold rather than as a yank.
+local LEVITATE_HOLD_FALL_ALPHA = 0.08
+-- Ceiling on how far the hold may follow the ground up from the take-off height: a long ramp climb
+-- still carries the victim, a barrier top or a bridge crossing under the probe does not.
+local LEVITATE_MAX_CLIMB = 35
 -- Beamed victims keep DRIVING, just badly. The old values (0.9 / 0.85) bled momentum to nothing
 -- in well under a second, so the ability was a guaranteed multi-second stop with no counterplay --
 -- the single most oppressive thing in the kit. Now momentum only trickles away and speed is capped
@@ -457,17 +466,21 @@ register({
 			return
 		end
 
-		-- Lock in the take-off altitude on the first tick of the window.
+		-- Lock the reference altitude on the first tick of the window: the GROUND under the kart, not
+		-- its current Y. A victim caught mid-jump — or already held by an earlier beam — would otherwise
+		-- hold `lift` above wherever it happened to be, which is what carried karts off toward the sky.
 		local baseY = kartModel:GetAttribute("Effect_Levitate_BaseY")
 		if typeof(baseY) ~= "number" then
-			baseY = state.position.Y
+			baseY = currentRestY(state, kartModel, stats) or state.position.Y
 			kartModel:SetAttribute("Effect_Levitate_BaseY", baseY)
 		end
 
-		-- Ease up to the hover height; cancel the fall and stay airborne. Ground-clamped so a
-		-- victim driving uphill while beamed is carried OVER the rise, not dragged into it.
-		local targetY = settleTargetY(state, kartModel, stats, baseY) + lift
-		local newY = state.position.Y + (targetY - state.position.Y) * LEVITATE_RISE_ALPHA
+		-- Ease to the hover height; cancel the fall and stay airborne. Ground-clamped so a victim
+		-- driving uphill while beamed is carried OVER the rise, not dragged into it.
+		local groundY = math.min(settleTargetY(state, kartModel, stats, baseY), baseY + LEVITATE_MAX_CLIMB)
+		local targetY = groundY + lift
+		local alpha = if targetY < state.position.Y then LEVITATE_HOLD_FALL_ALPHA else LEVITATE_RISE_ALPHA
+		local newY = state.position.Y + (targetY - state.position.Y) * alpha
 		state.position = Vector3.new(state.position.X, newY, state.position.Z)
 		state.verticalVel = 0
 		state.onGround = false
@@ -1000,10 +1013,6 @@ function Effects.singularity(kart: Model, holePos: Vector3, durationSec: number)
 	kart:SetAttribute("Effect_Vortex_Until", now() + durationSec)
 end
 
--- Tractor-beam lift (UFO): raise the kart `liftStuds` above its take-off height
--- and hold it there, traction gone, for `durationSec`. Hostile, so immune karts
--- shrug it off. BaseY is cleared so the victim's first apply tick re-records the
--- lift-off altitude; the Levitate kind on the victim's client does the rest.
 -- Orbit `kart` around `centerPos` at `radiusStuds` while carrying it `liftStuds` up over the window.
 -- Unlike singularity() this does NOT collapse the victim to the centre — see the Twister kind.
 function Effects.twister(kart: Model, centerPos: Vector3, radiusStuds: number, liftStuds: number, durationSec: number)
@@ -1016,9 +1025,17 @@ function Effects.twister(kart: Model, centerPos: Vector3, radiusStuds: number, l
 	kart:SetAttribute("Effect_Twister_Until", now() + durationSec)
 end
 
+-- Tractor-beam lift (UFO): hold the kart `liftStuds` above the ground for `durationSec`, traction
+-- gone. Hostile, so immune karts shrug it off. A second beam onto a kart already held EXTENDS the
+-- window rather than re-recording BaseY: clearing it mid-hold re-locks at the lifted altitude, and
+-- the next lift stacks on top of the last (two casters, or Studio's clamped cooldowns, sent victims
+-- to the skybox). The Levitate kind on the victim's own client does the rest.
 function Effects.levitate(kart: Model, liftStuds: number, durationSec: number)
 	if isImmune(kart) then return end
-	kart:SetAttribute("Effect_Levitate_BaseY", nil)
+	local until_ = kart:GetAttribute("Effect_Levitate_Until")
+	if not (typeof(until_) == "number" and now() <= until_) then
+		kart:SetAttribute("Effect_Levitate_BaseY", nil)
+	end
 	kart:SetAttribute("Effect_Levitate_Lift", liftStuds)
 	kart:SetAttribute("Effect_Levitate_Until", now() + durationSec)
 end

@@ -78,6 +78,9 @@ export type KartState = {
 	-- is emergent physics, not a launch heuristic. Its horizontal part seeds air momentum. Nil at start.
 	groundVel3D: Vector3?,
 	justLeftGround: boolean,
+	-- os.clock() of the last grounded tick. Abilities that must only fire off the ground (Jump) read
+	-- it as a coyote window, so a bump-induced micro-detach doesn't eat the cast.
+	lastGroundedAt: number?,
 	-- True while airborne from a real ramp LAUNCH (took off moving upward), so gravity floats the
 	-- whole arc. A downhill-crest float (took off ~flat/down) leaves this false → full gravity hugs.
 	jumpArc: boolean,
@@ -92,7 +95,7 @@ export type KartState = {
 	sustainTimer: number,
 	sustainBonus: number,
 	-- Rubber-band catch-up: studs/s added to top speed, mirrored from the server-set
-	-- CatchupBonus kart attribute (scaled by the gap to the pack). NEGATIVE out in front.
+	-- CatchupBonus kart attribute (scaled by the gap to the pack). Never negative -- 0 out in front.
 	catchupBonus: number,
 	-- Same rubber-band, on acceleration: fraction added to BaseAccel (mirrored from CatchupAccel),
 	-- so a trailing racer also RECOVERS speed faster, not just carries a higher cap. 0 out in front.

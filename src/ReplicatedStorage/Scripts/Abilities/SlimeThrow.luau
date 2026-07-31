@@ -36,10 +36,10 @@ local SLIME_DARK = CONFIG.SlimeDark
 local SLIME_IMAGE = CONFIG.SlimeImage
 local TOKEN_ATTR = "SlimeThrow_Token"
 
--- Everything this ability draws is procedural (held gob, drip, projectile, lens splat), so a colour
--- skin is a palette rather than a duplicated art pack -- same trade as NitroBoost's FLAME_PALETTE.
--- `Main`/`Dark` are the gob's lit face and its shadow; the pair also doubles as the ramp used to
--- recolour the authored Slime Start / Slime Squirt rigs.
+-- Apart from the held model, everything this ability draws is procedural (drip, projectile, lens
+-- splat), so a colour skin is a palette rather than a duplicated art pack -- same trade as
+-- NitroBoost's FLAME_PALETTE. `Main`/`Dark` are the gob's lit face and its shadow; the pair also
+-- doubles as the ramp used to recolour the authored Slime Start / Slime Squirt rigs.
 -- `Art = true` means the Image already carries its own colour (a real tomato, not a recolourable
 -- blob), so the gobs must NOT be hue-multiplied by the Main/Dark ramp -- that only darkens the art.
 local BASE_LOOK = { Main = SLIME_GREEN, Dark = SLIME_DARK, Image = SLIME_IMAGE, Art = false }
@@ -72,12 +72,12 @@ CONFIG.LaunchDelay = LAUNCH_DELAY
 local PREVIEW_THROW_DUR = 0.55
 local PREVIEW_SPLAT_DUR = 1.5
 
--- What the driver holds through the windup: the skin's authored art where it has any (the Tomato's
--- real tomato), else the procedural gob drawn from the palette.
+-- What the driver holds through the windup: authored art (the base slime blob, or the skin's own --
+-- the Tomato's real tomato), falling back to a procedural gob from the palette.
 --
 -- Fitted to HeldGobStuds by measured extents rather than a fixed ScaleTo: ScaleTo is absolute against
--- a model's AUTHORED size, and this art ships at Scale 0.005, so scaling by a constant would inflate
--- it to fill the screen instead of shrinking it.
+-- a model's AUTHORED size, and the Tomato art ships at Scale 0.005, so scaling by a constant would
+-- inflate it to fill the screen instead of shrinking it.
 local function heldSlime(skinId: string?): PVInstance
 	local m = Assets.get("SlimeThrow", "Models/Held", skinId)
 	if m and m:IsA("Model") then

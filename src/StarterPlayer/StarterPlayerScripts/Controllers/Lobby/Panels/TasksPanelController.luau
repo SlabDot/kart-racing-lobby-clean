@@ -190,17 +190,15 @@ local function show()
 	main.Visible = true
 	UIAnim.slideIn(main, Vector2.new(0, 26), { skipFade = true })
 	UIAnim.punch(main, 0.95)
-	UiSound.play(UiSound.OPEN, 0.5)
 	paint(true) -- now the bars have somewhere to travel from
 end
 
 local function hide()
 	if not open then
-		return -- MenuManager can re-assert a close; don't fire the cue twice
+		return
 	end
 	open = false
 	if main then
-		UiSound.play(UiSound.CLOSE, 0.5)
 		UIAnim.sinkOut(main)
 	end
 end

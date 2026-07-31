@@ -1,43 +1,59 @@
+--!nonstrict
 --@title: VsHudController
---[[@description: When the local player is standing on a queue pad, hides the BottomHotbar and shows
-	the team-vs-team strip (LobbyHUD.VsFrame): one slot per team member, filled with avatar + name +
-	level (read from replicated leaderstats), "···" for empty slots. The local player's own slot also
-	shows their device (PC/Mobile/Console) and a streak fire-flame. Driven by the "QueueSnapshot"
-	broadcast from LobbyQueueService; steps off the pad → hotbar back, strip hidden. ]]
+--[[@description: The queue card. While you stand on a queue pad the authored LobbyHUD.JoinNoti rises at
+	the bottom of the screen: your pad's team on the left, the pad you are up against on the right, one
+	authored tile per slot (avatar + level, dim while the slot is empty), and the big VS counting the
+	station down once it fills. Driven by the "QueueSnapshot" broadcast from LobbyQueueService.
+	The authored JoinButton is the LEAVE button: it fires QueueLeaveRequest, which drops your claim on
+	the pad without making you walk off it.
+	The card sizes ITSELF (applySize): every authored width inside it resolves off the card's height, so
+	a 5v5 station is a wider card rather than tiles spilling out of the art. ]]
 
 local Players = game:GetService("Players")
-local UserInputService = game:GetService("UserInputService")
-local GuiService = game:GetService("GuiService")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 
 local Controllers = script:FindFirstAncestor("Controllers")
-local DataController = require(Controllers.DataController)
-local UI = require(Controllers:WaitForChild("Shared"):WaitForChild("UI"))
+local Shared = Controllers:WaitForChild("Shared")
+local UI = require(Shared:WaitForChild("UI"))
+local UIAnim = require(Shared:WaitForChild("UIAnim"))
+local UiSound = require(Shared:WaitForChild("UiSound"))
+local Network = require(ReplicatedStorage.Scripts.Network)
 
 local VsHudController = {}
 
 local player = Players.LocalPlayer
 
-local vsFrame: Frame
-local row: Frame
-local slotTemplate: Frame
-local vsTemplate: TextLabel
-local hotbar: Frame?
+-- The card is drawn entirely in fractions of its own height: the TopFrame is 0.545 of it, and every
+-- width inside the TopFrame (a player tile, the VS label) is a fraction of THAT height. So the whole
+-- card is one number wide once you know how many tiles it holds — no measuring, no feedback loop with
+-- the UIScale that riseIn puts on it.
+local TOP_H = 0.545454 -- TopFrame height / card height
+local TILE_W = 1.13 -- PlayerHolder width / TopFrame height
+local VS_W = 0.65 -- VS label width / TopFrame height
+local DESIGN_H = 198 -- the card at the size it was drawn; the clamps below only ever shrink it
+local MAX_VIEW_W, MAX_VIEW_H = 0.92, 0.3
+
+local CUE_JOIN, CUE_JOIN_VOL, CUE_JOIN_PITCH = "Hop", 0.4, 1.1
+local CUE_FULL = "Countdown"
+
+local card: Frame
+local aspect: UIAspectRatioConstraint?
+local topFrame: Frame
+local vsLabels: { TextLabel } = {}
+local vsText = "VS"
+local sides: { [string]: { holder: Frame, template: Frame, tiles: { Frame } } } = {}
+local leaveButton: GuiButton?
+
 local showing = false
-
-local function deviceGlyph(): string
-	if GuiService:IsTenFootInterface() then
-		return "🎮"
-	end
-	if UserInputService.TouchEnabled and not UserInputService.KeyboardEnabled then
-		return "📱"
-	end
-	return "🖥"
-end
-
-local function ownStreak(): number
-	return tonumber(DataController:Get("WinStreak")) or 0
-end
+local counting = false
+-- Leave is answered by the server's next poll, so snapshots taken BEFORE it landed still list you.
+-- Without this window the card flicks back up for one of them and drops again a moment later. Bounded,
+-- so a dropped request just means the card returns rather than the queue going invisible.
+local LEAVE_GRACE = 2
+local leavingUntil = 0
+-- Last roster drawn, per side, so a slot that FILLS can pop and chirp while a repaint of the same
+-- roster stays silent (the snapshot re-broadcasts on every countdown second).
+local drawn: { [string]: { number } } = { YourTeamHolder = {}, OtherTeamHolder = {} }
 
 local function levelOf(uid: number): number?
 	local p = Players:GetPlayerByUserId(uid)
@@ -46,142 +62,235 @@ local function levelOf(uid: number): number?
 	return lvl and lvl:IsA("ValueBase") and (lvl :: any).Value or nil
 end
 
-local function fillSlot(slot: Frame, uid: number?)
-	local avatar = slot:FindFirstChild("Avatar") :: ImageLabel
-	local dots = slot:FindFirstChild("Dots") :: TextLabel
-	local nameL = slot:FindFirstChild("PlayerName") :: TextLabel
-	local levelL = slot:FindFirstChild("Level") :: TextLabel
-	local deviceL = slot:FindFirstChild("Device") :: TextLabel
-	local flameL = slot:FindFirstChild("Flame") :: TextLabel
-	local stroke = slot:FindFirstChild("Stroke") :: UIStroke
-
-	if uid and uid ~= 0 then
-		local isLocal = uid == player.UserId
-		avatar.Visible = true
-		avatar.Image = ("rbxthumb://type=AvatarHeadShot&id=%d&w=150&h=150"):format(uid)
-		dots.Visible = false
-		local p = Players:GetPlayerByUserId(uid)
-		nameL.Text = if p then p.DisplayName else ""
-		local lvl = levelOf(uid)
-		levelL.Visible = lvl ~= nil
-		levelL.Text = tostring(lvl or "")
-		deviceL.Visible = isLocal
-		if isLocal then
-			deviceL.Text = deviceGlyph()
-		end
-		local streak = if isLocal then ownStreak() else 0
-		flameL.Visible = streak > 0
-		if streak > 0 then
-			flameL.Text = "🔥" .. streak
-		end
-		stroke.Color = if isLocal then Color3.fromRGB(120, 220, 140) else Color3.fromRGB(70, 76, 104)
-	else
-		avatar.Visible = false
-		dots.Visible = true
-		nameL.Text = ""
-		levelL.Visible = false
-		deviceL.Visible = false
-		flameL.Visible = false
-		stroke.Color = Color3.fromRGB(70, 76, 104)
-	end
-end
-
-local function rebuild(info: any)
-	for _, c in row:GetChildren() do
-		if c:IsA("GuiObject") then
-			c:Destroy()
-		end
-	end
-	local pads = info.pads or {}
-	local teamCount = tonumber(info.teamCount) or 0
-	local teamSize = tonumber(info.teamSize) or 1
-	local order = 0
-	for t = 1, teamCount do
-		if t > 1 then
-			local vs = vsTemplate:Clone()
-			vs.Visible = true
-			order += 1
-			vs.LayoutOrder = order
-			vs.Parent = row
-		end
-		local members = if type(pads[t]) == "table" then pads[t] else {}
-		for i = 1, teamSize do
-			local slot = slotTemplate:Clone()
-			slot.Visible = true
-			order += 1
-			slot.LayoutOrder = order
-			fillSlot(slot, members[i])
-			slot.Parent = row
+-- The design draws every string twice (a shadow behind the text), and neither copy is named for what
+-- it holds, so write every label in the subtree.
+local function setText(host: Instance, text: string)
+	for _, d in host:GetDescendants() do
+		if d:IsA("TextLabel") then
+			d.Text = text
 		end
 	end
 end
 
--- The station this player is currently standing in (own userId in any pad), or nil.
-local function activeStation(snap: any): any?
+local function applySize(tiles: number)
+	local ratio = TOP_H * (TILE_W * tiles + VS_W)
+	local view = workspace.CurrentCamera.ViewportSize
+	local h = math.min(DESIGN_H, view.X * MAX_VIEW_W / ratio, view.Y * MAX_VIEW_H)
+	card.Size = UDim2.fromOffset(math.round(ratio * h), math.round(h))
+	if aspect then
+		aspect.AspectRatio = ratio -- the constraint is FitWithinMaxSize; leaving it at the 1v1 ratio would clamp a 5v5 card back to two tiles wide
+	end
+end
+
+local function fillTile(tile: Frame, uid: number?)
+	local body = tile:FindFirstChild("Player")
+	local avatar = body and body:FindFirstChild("Avatar")
+	local level = body and body:FindFirstChild("LevelHolder")
+	local occupied = uid ~= nil and uid ~= 0
+	if avatar and avatar:IsA("ImageLabel") then
+		avatar.Visible = occupied
+		if occupied then
+			avatar.Image = string.format("rbxthumb://type=AvatarHeadShot&id=%d&w=150&h=150", uid :: number)
+		end
+	end
+	if level and level:IsA("GuiObject") then
+		local lvl = if occupied then levelOf(uid :: number) else nil
+		level.Visible = lvl ~= nil
+		if lvl then
+			setText(level, tostring(lvl))
+		end
+	end
+end
+
+-- Grow/shrink a side to `n` authored tiles. Cloned from the template captured at Init, so extra slots
+-- are the designer's tile and not a code-drawn approximation of it.
+local function setSlotCount(side: string, n: number)
+	local s = sides[side]
+	while #s.tiles > n do
+		local last = table.remove(s.tiles)
+		if last then
+			last:Destroy()
+		end
+	end
+	while #s.tiles < n do
+		local tile = s.template:Clone()
+		tile.LayoutOrder = #s.tiles + 1
+		tile.Visible = true
+		tile.Parent = s.holder
+		table.insert(s.tiles, tile)
+	end
+end
+
+local function paintSide(side: string, members: { number }, teamSize: number, silent: boolean)
+	setSlotCount(side, teamSize)
+	local before = drawn[side]
+	local after: { number } = {}
+	for i, tile in sides[side].tiles do
+		local uid = members[i] or 0
+		after[i] = uid
+		if uid ~= (before[i] or 0) then
+			fillTile(tile, uid)
+			if uid ~= 0 and not silent then
+				-- The BODY, not the tile: the tile is a UIListLayout child, and scaling one of those
+				-- reflows every slot next to it.
+				local body = tile:FindFirstChild("Player")
+				if body then
+					UIAnim.punch(body, 1.12)
+				end
+				UiSound.play(CUE_JOIN, CUE_JOIN_VOL, CUE_JOIN_PITCH)
+			elseif uid == 0 and not silent then
+				UiSound.play(UiSound.TICK, 0.25, 0.85)
+			end
+		end
+	end
+	drawn[side] = after
+end
+
+-- The station this player is standing in, plus which pad is theirs. The pad they are NOT on is the one
+-- the card draws opposite them — with more than two pads that is simply the next one along.
+local function myStation(snap: any): (any?, number?)
 	for _, info in snap do
-		for _, members in (info.pads or {}) do
+		for padIndex, members in (info.pads or {}) do
 			if type(members) == "table" then
 				for _, uid in members do
 					if uid == player.UserId then
-						return info
+						return info, padIndex
 					end
 				end
 			end
 		end
 	end
-	return nil
+	return nil, nil
+end
+
+local function show(silent: boolean)
+	showing = true
+	UIAnim.riseIn(card, 40)
+	if not silent then
+		UiSound.play(UiSound.OPEN, 0.45)
+	end
+end
+
+local function hide()
+	if not showing then
+		return
+	end
+	showing = false
+	counting = false
+	for side in drawn do
+		drawn[side] = {}
+	end
+	UIAnim.sinkOut(card, 40)
+	UiSound.play(UiSound.CLOSE, 0.4)
 end
 
 local function onSnapshot(snap: any)
 	if type(snap) ~= "table" then
 		return
 	end
-	local info = activeStation(snap)
-	if info then
-		showing = true
-		rebuild(info)
-		if hotbar then
-			hotbar.Visible = false
-		end
-		vsFrame.Visible = true
-	elseif showing then
-		showing = false
-		vsFrame.Visible = false
-		if hotbar then
-			hotbar.Visible = true
-		end
+	local info, myPad = myStation(snap)
+	if not info then
+		leavingUntil = 0
+		hide()
+		return
+	end
+	if os.clock() < leavingUntil then
+		return
+	end
+
+	local pads = info.pads or {}
+	local teamCount = math.max(tonumber(info.teamCount) or 1, 1)
+	local teamSize = math.max(tonumber(info.teamSize) or 1, 1)
+	local otherPad = (myPad % teamCount) + 1
+	local first = not showing
+
+	applySize(teamSize * 2)
+	paintSide("YourTeamHolder", pads[myPad] or {}, teamSize, first)
+	paintSide("OtherTeamHolder", if otherPad ~= myPad then pads[otherPad] or {} else {}, teamSize, first)
+
+	local countdown = tonumber(info.countdown)
+	for _, label in vsLabels do
+		label.Text = if countdown then tostring(countdown) else vsText
+	end
+	if countdown and not counting then
+		counting = true
+		UiSound.play(CUE_FULL, 0.5)
+	elseif not countdown then
+		counting = false
+	end
+
+	if first then
+		show(false)
 	end
 end
 
 function VsHudController:Init()
 	player:WaitForChild("PlayerGui")
-	-- Bounded waits: the bare WaitForChild here used to infinite-yield (stalling the whole
-	-- loader for minutes) whenever the LobbyHUD hadn't replicated yet at Init time. LobbyHUD is a
-	-- Frame inside the LobbyUI ScreenGui now, so resolve it by name at any depth.
+	-- Bounded: on a reserved match server the lobby HUD never arrives, and a bare WaitForChild here
+	-- used to stall the whole loader.
 	local hud = UI.wait("LobbyHUD", 5)
-	local vs = hud and hud:WaitForChild("VsFrame", 5)
-	local r = vs and vs:WaitForChild("Row", 5)
-	local st = vs and vs:WaitForChild("SlotTemplate", 5)
-	local vt = vs and vs:WaitForChild("VsTemplate", 5)
-	if not (vs and r and st and vt) then
-		warn("[VsHudController] LobbyHUD VsFrame/Row/SlotTemplate/VsTemplate missing; VS strip disabled")
+	local found = hud and hud:WaitForChild("JoinNoti", 5)
+	local top = found and found:FindFirstChild("TopFrame")
+	if not (found and top) then
+		warn("[VsHudController] LobbyHUD.JoinNoti/TopFrame missing; queue card disabled")
 		return
 	end
-	vsFrame = vs :: Frame
-	row = r :: Frame
-	slotTemplate = st :: Frame
-	vsTemplate = vt :: TextLabel
-	hotbar = (hud :: Instance):FindFirstChild("BottomHotbar") :: Frame?
-	vsFrame.Visible = false
+	card = found :: Frame
+	topFrame = top :: Frame
+	aspect = card:FindFirstChildOfClass("UIAspectRatioConstraint")
+	card.Visible = false
+
+	for _, side in { "YourTeamHolder", "OtherTeamHolder" } do
+		local holder = topFrame:FindFirstChild(side)
+		local tile = holder and holder:FindFirstChild("PlayerHolder")
+		if not (holder and tile) then
+			warn(string.format("[VsHudController] JoinNoti.TopFrame.%s.PlayerHolder missing; queue card disabled", side))
+			card = nil :: any
+			return
+		end
+		tile.LayoutOrder = 1
+		sides[side] = { holder = holder :: Frame, template = (tile :: Frame):Clone(), tiles = { tile :: Frame } }
+		fillTile(tile :: Frame, nil)
+	end
+
+	-- The VS in the middle doubles as the countdown, so keep what the designer wrote to put back.
+	local vs = topFrame:FindFirstChild("Txt[Shadow]")
+	for _, d in (if vs then vs:GetDescendants() else {}) do
+		if d:IsA("TextLabel") then
+			table.insert(vsLabels, d)
+		end
+	end
+	if vs and vs:IsA("TextLabel") then
+		table.insert(vsLabels, vs)
+		vsText = vs.Text
+	end
+
+	leaveButton = (card:FindFirstChild("LeaveButton") or card:FindFirstChild("JoinButton")) :: GuiButton?
+	applySize(2)
 end
 
 function VsHudController:Start()
-	if not vsFrame then
+	if not card then
 		return
 	end
-	-- QueueSnapshot is created lazily by LobbyQueueService, which only runs on the hub/lobby.
-	-- On a reserved match server it never appears, so a bare WaitForChild would yield forever and
-	-- stall the loader's Start phase — bound the wait and bail (this is a lobby-only feature).
+	if leaveButton then
+		UIAnim.bindButton(leaveButton)
+		leaveButton.Activated:Connect(function()
+			-- Hidden here rather than on the server's next snapshot: the pad is released within a poll,
+			-- but a button you press twice because nothing happened is a button that reads as broken.
+			leavingUntil = os.clock() + LEAVE_GRACE
+			hide()
+			Network:FireServer("QueueLeaveRequest")
+		end)
+	end
+	workspace.CurrentCamera:GetPropertyChangedSignal("ViewportSize"):Connect(function()
+		if showing then
+			applySize(#sides.YourTeamHolder.tiles + #sides.OtherTeamHolder.tiles)
+		end
+	end)
+
+	-- QueueSnapshot is created lazily by LobbyQueueService, which only runs on the hub. On a reserved
+	-- match server it never appears, so bound the wait and bail — this is a lobby-only HUD.
 	local events = ReplicatedStorage:WaitForChild("Events", 10)
 	local remote = events and events:WaitForChild("QueueSnapshot", 10)
 	if not remote then

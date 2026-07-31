@@ -19,6 +19,7 @@ local Import = require(script:FindFirstAncestor("Services").Import)
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local KartSkinConfig = require(ReplicatedStorage:WaitForChild("Config"):WaitForChild("KartSkinConfig"))
 local Network = require(ReplicatedStorage:WaitForChild("Scripts"):WaitForChild("Network"))
+local Log = require(ReplicatedStorage:WaitForChild("Scripts"):WaitForChild("Log"))
 
 -- Client-side surface for the prize. Placeholder home: KartWonNotice routes it through the shared
 -- Notice banner today, and re-points at the real notification system once that UI lands.
@@ -85,7 +86,7 @@ function KartWager.settle(winner: Player, loser: Player, loserSkinId: string?): 
 	end
 	local skin = KartSkinConfig.findSkin(stake)
 	Network:FireClient(NOTICE_REMOTE, winner, stake, if skin then skin.Name else stake, loser.Name)
-	print(string.format("[KartWager] %s won %q off %s in a 1v1", winner.Name, stake, loser.Name))
+	Log.printf("[KartWager] %s won %q off %s in a 1v1", winner.Name, stake, loser.Name)
 	return stake
 end
 

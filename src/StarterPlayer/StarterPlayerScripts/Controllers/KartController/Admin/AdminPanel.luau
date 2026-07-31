@@ -1,11 +1,13 @@
 --!strict
 --@title: AdminPanel
 --[[@description:
-	Admin panel for affecting other players' karts. A left nav rail (Actions, Abilities,
-	Combos, Gift — the last built by AdminGiftTab) drives the card area; targets live in
+	Admin panel for affecting other players' karts. A left nav rail (Actions, Abilities, Combos,
+	Gift, Roles, Football — the last three built by AdminGiftTab / AdminRolesTab / AdminFootballTab)
+	drives the card area; targets live in
 	the right-hand panel, tuning in the header Intensity selector. Everything funnels to one remote,
 	AdminActionRequest(payload); the server re-checks admin authority and owns all
-	tuning, so this UI is a dumb sender. Toggle with P or the floating button (both
+	tuning, so this UI is a dumb sender. Opens targeting YOU; picking EVERYONE routes every
+	action through a yes/no confirm first. Toggle with P or the floating button (both
 	admin-gated); the window drags by its header. Visuals are authored at
 	StarterGui.AdminPanel (TargetRowTemplate/ActionCardTemplate/AbilityBtnTemplate/
 	ComboBtnTemplate cloned per row); missing structure disables the panel gracefully.
@@ -17,7 +19,9 @@ local UserInputService = game:GetService("UserInputService")
 
 local Import = require(script:FindFirstAncestor("Controllers").Shared.Import)
 local AbilityConfigs = Import("Scripts/Abilities")
+local AdminFootballTab = require(script.Parent.AdminFootballTab)
 local AdminGiftTab = require(script.Parent.AdminGiftTab)
+local AdminRolesTab = require(script.Parent.AdminRolesTab)
 local SharedUI = script.Parent.Parent.Parent:WaitForChild("Shared")
 local MenuManager = require(SharedUI:WaitForChild("MenuManager"))
 local HudScale = require(SharedUI:WaitForChild("HudScale"))
@@ -65,7 +69,8 @@ local STATE_ACTIONS = {
 	{ id = "reset", icon = "🧹", label = "Reset", color = GREEN },
 }
 
--- Combo presets (Combos tab).
+-- Combo presets (Combos tab). Parked (`Disabled`) ids are legal here: forceActivate has no disabled
+-- gate, so an admin combo can still reach content that's out of the player roster.
 local COMBOS = {
 	{ name = "Tiny Terror", icon = "🤏", seq = { "MiniMode", "Shockwave" } },
 	{ name = "Yeet", icon = "🚀", seq = { "Jump", "Shockwave" } },
@@ -110,6 +115,12 @@ function AdminPanel.attach(): Handle
 	local tabBar = rightCol and rightCol:FindFirstChild("TabBar") :: Frame?
 	local content = rightCol and rightCol:FindFirstChild("Content") :: Frame?
 	local status = rightCol and rightCol:FindFirstChild("Status") :: TextLabel?
+	-- Optional on purpose: a missing dialog must not take the whole panel down with it.
+	local confirmModal = gui and gui:FindFirstChild("ConfirmModal") :: Frame?
+	local confirmCard = confirmModal and confirmModal:FindFirstChild("Card") :: Frame?
+	local confirmBody = confirmCard and confirmCard:FindFirstChild("Body") :: TextLabel?
+	local confirmYes = confirmCard and confirmCard:FindFirstChild("YesBtn") :: TextButton?
+	local confirmNo = confirmCard and confirmCard:FindFirstChild("NoBtn") :: TextButton?
 	if not (gui and toggleBtn and window and header and subLbl and intCtrl and closeBtn
 		and body and targetCol and targetScroll and targetRowTemplate and everyoneRow
 		and rightCol and tabBar and content and status) then
@@ -121,12 +132,14 @@ function AdminPanel.attach(): Handle
 	-- Shrink the window on small / mobile viewports (designed at ~1280×800).
 	HudScale.attach(window, { min = 0.6, max = 1.0 })
 
-	local selectedTarget: (number | string) = EVERYONE
+	-- Yourself, never EVERYONE: the panel opens pointed at the one player it is always safe to test on.
+	local selectedTarget: (number | string) = player.UserId
 	local intensity = 2 -- default Wild
 	local amountBox: TextBox? = nil -- optional explicit magnitude for Speed / Launch
 	local refreshTargets: () -> () = function() end
 	local refreshIntensity: () -> () = function() end
 	local setStatus: (msg: string, good: boolean?) -> () = function() end
+	local targetListeners: { () -> () } = {} -- tabs that mirror the selection (Roles)
 
 	-- Intensity segmented control (pills authored as Pill1..Pill3).
 	local intPills: { TextButton } = {}
@@ -193,9 +206,26 @@ function AdminPanel.attach(): Handle
 		return if p then p.DisplayName else tostring(selectedTarget)
 	end
 
-	local function send(payload: { [string]: any })
+	local function fire(payload: { [string]: any })
 		local remote = findRemote("AdminActionRequest")
-		if not remote then
+		if remote then remote:FireServer(payload) end
+	end
+
+	local function describe(payload: { [string]: any }): string
+		local detail = payload.abilityId or payload.kartId or payload.roleId or payload.op
+			or payload.kind or payload.mode
+		return if detail
+			then string.format("%s (%s)", tostring(payload.action), tostring(detail))
+			else tostring(payload.action)
+	end
+
+	-- EVERYONE is the one target you can't take back, so it never leaves on the click itself: the
+	-- payload is frozen with the target/intensity it was clicked with and only fires on Yes.
+	local pendingPayload: { [string]: any }? = nil
+	local askConfirm: (payload: { [string]: any }) -> () = fire
+
+	local function send(payload: { [string]: any })
+		if not findRemote("AdminActionRequest") then
 			setStatus("AdminActionRequest remote not ready yet", false)
 			return
 		end
@@ -205,7 +235,39 @@ function AdminPanel.attach(): Handle
 			local n = tonumber(amountBox.Text)
 			if n then payload.amount = n end
 		end
-		remote:FireServer(payload)
+		if selectedTarget == EVERYONE then
+			askConfirm(payload)
+			return
+		end
+		fire(payload)
+	end
+
+	if confirmModal and confirmBody and confirmYes and confirmNo then
+		local function closeConfirm()
+			confirmModal.Visible = false
+			pendingPayload = nil
+		end
+		askConfirm = function(payload)
+			pendingPayload = payload
+			confirmBody.Text = string.format(
+				"Are you sure you want to run %s on EVERYONE in this server? Every player is hit at once.",
+				describe(payload))
+			confirmModal.Visible = true
+		end
+		motion(confirmYes)
+		motion(confirmNo)
+		table.insert(conns, confirmYes.Activated:Connect(function()
+			local payload = pendingPayload
+			closeConfirm()
+			if payload then fire(payload) end
+		end))
+		table.insert(conns, confirmNo.Activated:Connect(function()
+			closeConfirm()
+			-- Overwrites the optimistic line the button already wrote, so a cancel leaves no trace.
+			setStatus("✋ Cancelled — nothing sent")
+		end))
+	else
+		warn("[AdminPanel] ConfirmModal missing; EVERYONE actions fire without confirmation")
 	end
 
 	-- Tab plumbing. Pages are authored under Content; tab buttons as Tab<Name>.
@@ -225,7 +287,7 @@ function AdminPanel.attach(): Handle
 		end
 	end
 
-	for _, name in { "Actions", "Abilities", "Combos", "Gift" } do
+	for _, name in { "Actions", "Abilities", "Combos", "Gift", "Roles", "Football" } do
 		local page = content:FindFirstChild(name) :: Frame?
 		local btn = tabBar:FindFirstChild("Tab" .. name) :: TextButton?
 		if page then pages[name] = page end
@@ -322,6 +384,9 @@ function AdminPanel.attach(): Handle
 			-- More: fly / wheels / delete-restore car / give car / ability slots.
 			local moreGrid = scroll:FindFirstChild("MoreGrid") :: Frame?
 			if moreGrid then
+				-- Authored at a fixed one-row height; let it grow so the lighting cards below wrap into
+				-- a visible second row instead of hiding behind the next section.
+				moreGrid.AutomaticSize = Enum.AutomaticSize.Y
 				makeActionCard(moreGrid, cardTemplate, "🦅", "Fly [x]", CYAN, function()
 					send({ action = "fly" })
 					setStatus(string.format("🦅 Fly → %s  (Reset = land)", targetLabel()), true)
@@ -342,17 +407,33 @@ function AdminPanel.attach(): Handle
 					send({ action = "restoreCar" })
 					setStatus(string.format("🚗 car back → %s", targetLabel()), true)
 				end)
-				makeActionCard(moreGrid, cardTemplate, "🏎️", "Give Default", VIOLET, function()
-					send({ action = "changeCar", kartId = "Default" })
-					setStatus(string.format("🏎️ Default → %s", targetLabel()), true)
+				-- Real template ids only. "Default"/"Heavy" have KartConfigs rows but NO model under
+				-- KartTemplates.Base, and the swap destroys the old kart before it discovers that.
+				makeActionCard(moreGrid, cardTemplate, "🏎️", "Give Kart5", VIOLET, function()
+					send({ action = "changeCar", kartId = "Kart5" })
+					setStatus(string.format("🏎️ Kart5 → %s", targetLabel()), true)
 				end)
-				makeActionCard(moreGrid, cardTemplate, "🚙", "Give Heavy", VIOLET, function()
-					send({ action = "changeCar", kartId = "Heavy" })
-					setStatus(string.format("🚙 Heavy → %s", targetLabel()), true)
+				makeActionCard(moreGrid, cardTemplate, "🚙", "Give Kart7", VIOLET, function()
+					send({ action = "changeCar", kartId = "Kart7" })
+					setStatus(string.format("🚙 Kart7 → %s", targetLabel()), true)
 				end)
 				makeActionCard(moreGrid, cardTemplate, "🎰", "Ability Slots", AMBER, function()
 					send({ action = "slots" })
 					setStatus(string.format("🎰 slots → %s  (AMOUNT = count)", targetLabel()), true)
+				end)
+
+				-- Lobby day/night. Server-wide by nature, so these ignore the selected target.
+				makeActionCard(moreGrid, cardTemplate, "☀️", "Lobby Day", AMBER, function()
+					send({ action = "lighting", mode = "day" })
+					setStatus("☀️ lobby → DAY (everyone)", true)
+				end)
+				makeActionCard(moreGrid, cardTemplate, "🌙", "Lobby Night", VIOLET, function()
+					send({ action = "lighting", mode = "night" })
+					setStatus("🌙 lobby → NIGHT (everyone)", true)
+				end)
+				makeActionCard(moreGrid, cardTemplate, "🌗", "Lobby Auto", GREEN, function()
+					send({ action = "lighting", mode = "auto" })
+					setStatus("🌗 lobby → auto (back on the cycle)", true)
 				end)
 			end
 
@@ -464,6 +545,40 @@ function AdminPanel.attach(): Handle
 		})
 	end
 
+	-- ROLES page (tag manager)
+	if pages.Roles then
+		AdminRolesTab.build({
+			page = pages.Roles,
+			send = send,
+			setStatus = function(msg, good) setStatus(msg, good) end,
+			targetLabel = targetLabel,
+			target = function() return selectedTarget end,
+			onTargetChange = function(cb) table.insert(targetListeners, cb) end,
+			track = function(inst) table.insert(clones, inst) end,
+			bind = function(c) table.insert(conns, c) end,
+			motion = motion,
+			palette = { card = CARD, cardSel = CARD_SEL, stroke = STROKE, subtle = SUBTLE,
+				accent = MAGENTA, good = GREEN, warn = AMBER },
+		})
+	end
+
+	-- FOOTBALL page (lobby pitch)
+	if pages.Football then
+		AdminFootballTab.build({
+			page = pages.Football,
+			send = send,
+			setStatus = function(msg, good) setStatus(msg, good) end,
+			targetLabel = targetLabel,
+			target = function() return selectedTarget end,
+			onTargetChange = function(cb) table.insert(targetListeners, cb) end,
+			track = function(inst) table.insert(clones, inst) end,
+			bind = function(c) table.insert(conns, c) end,
+			motion = motion,
+			palette = { card = CARD, cardSel = CARD_SEL, stroke = STROKE, subtle = SUBTLE,
+				accent = MAGENTA, good = GREEN, warn = AMBER },
+		})
+	end
+
 	setTab("Actions")
 
 	-- Target rows. EVERYONE reuses the authored EveryoneRow; players clone the template.
@@ -488,6 +603,7 @@ function AdminPanel.attach(): Handle
 			refreshTargets()
 			subLbl.Text = "Target: " .. targetLabel()
 			setStatus("Target: " .. targetLabel())
+			for _, listener in targetListeners do listener() end
 		end))
 	end
 
@@ -530,20 +646,26 @@ function AdminPanel.attach(): Handle
 	refreshIntensity()
 	table.insert(conns, Players.PlayerAdded:Connect(function()
 		if selectedTarget ~= EVERYONE and not Players:GetPlayerByUserId(selectedTarget :: number) then
-			selectedTarget = EVERYONE
+			selectedTarget = player.UserId
 		end
 		refreshTargets()
 	end))
 	table.insert(conns, Players.PlayerRemoving:Connect(function(left)
-		if selectedTarget == left.UserId then selectedTarget = EVERYONE end
+		-- Falls back to yourself, not EVERYONE: a target leaving must never silently widen the blast.
+		if selectedTarget == left.UserId then selectedTarget = player.UserId end
 		task.defer(refreshTargets)
 	end))
 
 	-- Open / close + admin gate
 	local function setOpen(open: boolean)
 		window.Visible = open
+		if confirmModal then confirmModal.Visible = false end
 		if open then subLbl.Text = "Target: " .. targetLabel() end
 	end
+	-- Window + panel are authored Visible so the design can be edited in Studio; MenuManager records
+	-- open=false on register without ever calling setOpen, so close it here or admins spawn open with
+	-- the manager disagreeing (first P press would then "open" an already-open panel).
+	setOpen(false)
 	table.insert(conns, toggleBtn.Activated:Connect(function() MenuManager.toggle("AdminPanel") end))
 	table.insert(conns, closeBtn.Activated:Connect(function() MenuManager.close("AdminPanel") end))
 
@@ -595,6 +717,7 @@ function AdminPanel.attach(): Handle
 			end
 			clones = {}
 			if window then window.Visible = false end
+			if confirmModal then confirmModal.Visible = false end
 		end,
 	}
 end

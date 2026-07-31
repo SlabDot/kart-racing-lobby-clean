@@ -35,13 +35,11 @@ local ChassisTilt = {}
 
 local DEBUG_TILT_LOG = false
 
--- LOD throttle. Distance from the local viewer -> pose-write interval (seconds; 0 = every
--- frame). ChassisTilt is the single Body writer, so this rate governs BOTH position and tilt
--- together -- throttling it below the display rate makes a moving kart visibly step/glitch,
--- because RemoteKartView interpolates state.position every frame but the body only moves on a
--- fired frame. So the full-rate band has to cover every kart you actually race against; only
--- true background karts get throttled, purely to cut the per-frame welded-assembly write with
--- large grids. The own / spectated kart (neverThrottle) is always full-rate.
+-- LOD throttle. Distance from the local viewer -> tilt-recompute interval (seconds; 0 = every
+-- frame). This throttles the tilt MATH only: a throttled frame still re-applies the last tilt to
+-- the freshly interpolated base pose, so the kart keeps MOVING every frame at any distance.
+-- (Skipping the write too is what made distant karts step 4-8 frames at a time.) A stale tilt is
+-- invisible past 250 studs; a stale position is not. The own kart (neverThrottle) never throttles.
 local CHASSIS_LOD_TIERS: { { dist: number, interval: number } } = {
 	{ dist = 250, interval = 0 },            -- <=250 studs: every frame
 	{ dist = 450, interval = 1 / 30 },       -- 30Hz
@@ -94,6 +92,17 @@ local ACCEL_PITCH_GAIN = 0.011
 local ACCEL_PITCH_LAG_TAU = 0.35
 local MAX_ACCEL_PITCH_RAD = math.rad(7)
 local ACCEL_PITCH_TAU = 0.12
+
+-- Airborne ballistic pitch: the nose follows the ARC -- lifting off a launch, tipping over as the
+-- kart falls -- instead of the body staying level while the whole trajectory happens under it. The
+-- angle is the real trajectory pitch, atan(vertical / horizontal), so it self-scales with how steep
+-- the drop actually is rather than needing a per-jump tune. Faded in by horizontal speed: a kart
+-- stepped off a ledge standing still has no arc to follow and would otherwise pitch to a
+-- meaningless 90deg. Scale keeps it slightly under the true angle (a kart is not a dart) and the
+-- clamp caps a long fall, where the true angle runs past 50deg.
+local AIR_PITCH_SCALE = 0.85
+local AIR_PITCH_MAX_RAD = math.rad(26)
+local AIR_PITCH_FADE_SPEED = 45
 
 -- Rev/burnout sway: while state.revActive the rear sweeps slow+wide left-right
 -- (nose planted via the front pivot) and the body leans into each swing, through
@@ -228,25 +237,33 @@ function ChassisTilt.attach(kartModel: Model, state: Types.KartState, getBasePos
 	local lastLodCheck = 0
 	local lastWriteAt = 0
 	local writeInterval = 0
+	-- dt banked across throttled frames, handed to the next full step so the smoothing eases at
+	-- wall-clock rate instead of 1/N speed at range.
+	local skippedDt = 0
 
 	local function step(dt: number)
 		dt = math.max(0, dt)
 		if not bound or not kartModel.Parent or not body then return end
 
-		-- LOD throttle: distant karts run the whole step (tilt math + the Body write) at the
-		-- tier rate for their range. state.position stays fresh every frame (RemoteKartView's
-		-- render bind isn't throttled), so a fired frame still writes the CURRENT interpolated
-		-- pose, just less often. The own kart (neverThrottle) always runs full-rate.
+		-- LOD throttle: distant karts recompute their tilt at the tier rate for their range, but
+		-- every frame still writes the pose -- RemoteKartView keeps renderBasePose fresh per frame,
+		-- so re-applying the held rotation to it is one CFrame multiply and the kart glides instead
+		-- of stepping. The own kart (neverThrottle) always runs the full step.
 		local now = os.clock()
 		if not neverThrottle and now - lastLodCheck >= CHASSIS_LOD_CHECK_INTERVAL then
 			lastLodCheck = now
 			local focus = getLocalFocusPosition()
 			writeInterval = if focus then intervalForDistance((state.position - focus).Magnitude) else 0
 		end
-		if writeInterval > 0 then
-			if now - lastWriteAt < writeInterval then return end
+		if writeInterval > 0 and now - lastWriteAt < writeInterval then
+			skippedDt += dt
+			-- Same rot as last time, so writePose leaves PivotOffset alone and only moves the body.
+			writePose(baseWorldPose(), lastRot or CFrame.identity)
+			return
 		end
 		lastWriteAt = now
+		dt += skippedDt
+		skippedDt = 0
 
 		-- Weight-shift signal (applied in the grounded branch). Updated every frame
 		-- so it stays continuous through the flip / wall-ride early-returns below.
@@ -405,6 +422,14 @@ function ChassisTilt.attach(kartModel: Model, state: Types.KartState, getBasePos
 			targetTiltZ = math.asin(math.clamp(forwardWorld:Dot(normal), -1, 1)) * SURFACE_TILT_SCALE
 			targetTiltX = -math.asin(math.clamp(rightWorld:Dot(normal), -1, 1)) * SURFACE_TILT_SCALE
 			targetTiltX = math.clamp(targetTiltX, -MAX_TILT_RAD, MAX_TILT_RAD)
+			-- Ride the arc on top of that anticipation: nose up while rising, over as it drops. Sign
+			-- matches the balloon float (positive tiltZ = nose-down), so a falling kart reads positive.
+			local ahv = state.airHorizontalVel
+			local hSpeed = if ahv then Vector3.new(ahv.X, 0, ahv.Z).Magnitude else math.abs(state.velocity)
+			local vVel = state.verticalVel or 0
+			local arcPitch = math.atan2(-vVel, math.max(hSpeed, 1)) * AIR_PITCH_SCALE
+			arcPitch = math.clamp(arcPitch, -AIR_PITCH_MAX_RAD, AIR_PITCH_MAX_RAD)
+			targetTiltZ = targetTiltZ + arcPitch * math.clamp(hSpeed / AIR_PITCH_FADE_SPEED, 0, 1)
 			targetTiltZ = math.clamp(targetTiltZ, -MAX_TILT_RAD, MAX_TILT_RAD)
 		end
 
