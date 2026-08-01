@@ -13,8 +13,9 @@
 
 export type Entry = string | { key: string, display: string }
 
+-- Volts ONLY. This list is the Roblox player list, and that board is meant to read as one number.
+-- Level and WinStreak still reach every client — as player ATTRIBUTES (DataService.PUBLIC_ATTRS) —
+-- so the overhead plate, queue cards and boards keep working with no column of their own.
 return {
-	"Level",
-	"Wins",
 	{ key = "Coins", display = "Volts" },
 } :: { Entry }

@@ -6,9 +6,10 @@
 	                        into LobbyHUD next to the PartyStrip; opens the matchmaking panel via
 	                        PlayMenuController.Open. Shown in the lobby.
 	  * WinPanel.Actions -- shown after a race (on Scoreboard), the button half of the authored win
-	                        screen: RematchAndLeave (or UnavailableAndLeave when there is no mode to
-	                        re-queue) + Stats (player headshot, WinStreak, Wins). Rematch re-queues the
-	                        last mode; Leave cancels the queue.
+	                        screen: RematchAndLeave (or UnavailableAndLeave when there is no match to
+	                        replay) + Stats (player headshot, WinStreak, Wins). Rematch casts a vote in
+	                        the server's RematchService session and reads back "Rematch 2/4"; the match
+	                        relaunches once everyone still in it has accepted. Leave cancels the queue.
 	Cleared back to the lobby on the next Voting/Racing/Intermission phase.
 
 	This half is the LAST beat of the end screen: it flies in after WinStatsController has finished
@@ -29,6 +30,7 @@ local SharedUI = Controllers:WaitForChild("Shared")
 local UI = require(SharedUI:WaitForChild("UI"))
 local UIAnim = require(SharedUI:WaitForChild("UIAnim"))
 local UiSound = require(SharedUI:WaitForChild("UiSound"))
+local ShadowText = require(SharedUI:WaitForChild("ShadowText"))
 local Transitions = require(SharedUI:WaitForChild("Transitions"))
 local PlayMenuController = require(Controllers:WaitForChild("Lobby"):WaitForChild("Panels"):WaitForChild("PlayMenuController"))
 local DataController = require(Controllers:WaitForChild("DataController"))
@@ -36,11 +38,12 @@ local Results = Controllers:WaitForChild("Results")
 local WinStatsController = require(Results:WaitForChild("WinStatsController"))
 local WinnerShowcaseController = require(Results:WaitForChild("WinnerShowcaseController"))
 
--- Entrance timing, measured against WinStatsController's card deal (~0.6s for three cards).
-local ACTIONS_DELAY = 0.62
+-- Entrance timing. The wait itself comes from WinStatsController.revealTime(results) — the buttons sit
+-- UNDER the podium now, so coming up while the winner's card is still landing reads as interrupting
+-- the result rather than following it.
 local STACK_LAG = 0.06
 local STATS_DROP = 40 -- px the player card falls from
-local STACK_SLIDE = 70 -- px the button stack flies in from, off to the right
+local STACK_RISE = 55 -- px the button bar rises from; it sits BELOW the cards, so it comes up, not in
 
 local RematchBarController = {}
 
@@ -53,9 +56,12 @@ local rematchFrame: Frame?
 local unavailableFrame: Frame?
 local statsFrame: Frame?
 
-local lastModeId: string? = nil
-local lastChannel: string? = nil
 local holdingResults = false
+
+-- The server's rematch vote for the match we're in (RematchService). `active` is what decides which
+-- button variant the win screen shows: with a session we offer the real rematch, without one there is
+-- nothing to play again and the screen falls back to opening the Play menu.
+local session = { active = false, count = 0, total = 0, mine = false }
 
 local function pathTo(root: Instance?, ...): any
 	local node: any = root
@@ -151,6 +157,45 @@ local function fillStats()
 	end
 end
 
+local ACCEPT_FLASH = Color3.fromRGB(255, 214, 110)
+
+-- "Rematch 2/4" — how many of the people you just raced have accepted. ShadowText, so the twin behind
+-- the label carries the same count instead of the designer's placeholder ("Rematch 0/1", which is what
+-- the fallback variant has been showing in every mode).
+local function refreshRematchLabel()
+	local button = rematchFrame and rematchFrame:FindFirstChild("Rematch")
+	if not button then
+		return
+	end
+	local text = if session.active and session.total > 0
+		then ("Rematch %d/%d"):format(session.count, session.total)
+		else "Rematch"
+	ShadowText.set(button, text)
+end
+
+local function onRematchStatus(payload: any)
+	if type(payload) ~= "table" then
+		return
+	end
+	local was = session.count
+	session.active = payload.active == true
+	session.count = tonumber(payload.count) or 0
+	session.total = tonumber(payload.total) or 0
+	session.mine = payload.mine == true
+	refreshRematchLabel()
+	-- Someone else accepting is the only news this screen carries while you wait on it, so it lands as
+	-- a beat rather than a silent text swap. A rim flash, NOT a punch: every label on this screen is
+	-- TextScaled, so a UIScale above one resizes the text, and a spring interrupted by the screen
+	-- hiding parks it there — the buttons would come back oversized next match.
+	-- Main, not its holder: that is the button carrying the UICorner, so the stroke follows the rounded
+	-- shape instead of boxing it.
+	local button = pathTo(rematchFrame, "Rematch", "Main") :: GuiObject?
+	if session.active and session.count > was and button and rematchFrame and rematchFrame.Visible then
+		UIAnim.flash(button, ACCEPT_FLASH)
+		UiSound.play(UiSound.TICK, 0.35, 1.25)
+	end
+end
+
 local function isSpectating(): boolean
 	local function attr(name: string): string
 		local v = player:GetAttribute(name)
@@ -175,29 +220,43 @@ local function onScoreboard(results: any)
 	exitToken += 1 -- retire a pending exit so it can't hide the screen we are about to open
 
 	fillStats()
-	if statsFrame then statsFrame.Visible = true end
+	refreshRematchLabel()
+	-- A live server session. This used to be "did we ever see a MatchmakeStatus searching packet",
+	-- which the queue pads never send at all and which a player whose join instantly filled the queue
+	-- never receives — so it was nil for nearly everyone, and every mode got the fallback variant.
+	local canRematch = session.active
+	local stack = if canRematch then rematchFrame else unavailableFrame
 
-	local canRematch = lastModeId ~= nil
-	if rematchFrame then rematchFrame.Visible = canRematch end
-	if unavailableFrame then unavailableFrame.Visible = not canRematch end
-
+	-- Hidden, not merely faded: a transparent button still takes clicks, and the first thing this
+	-- screen must not do is fire a rematch someone poked blind while the result was still being dealt.
+	for _, node in { statsFrame, rematchFrame, unavailableFrame } do
+		if node then
+			node.Visible = false
+		end
+	end
 	if playFrame then playFrame.Visible = false end
 	postScreen.Visible = true
 
-	-- Last beat of the screen: the buttons arrive after the stat cards have finished dealing, so the
-	-- player reads the result before they are offered a way off it. The card drops in from above, the
-	-- button stack in from the right — both absolutely positioned, so Position is free to travel.
-	local stack = if canRematch then rematchFrame else unavailableFrame
-	if statsFrame then
-		UIAnim.slideIn(statsFrame, Vector2.new(0, -STATS_DROP), { delay = ACTIONS_DELAY })
-	end
-	if stack then
-		UIAnim.slideIn(stack, Vector2.new(STACK_SLIDE, 0), { delay = ACTIONS_DELAY + STACK_LAG })
-	end
-	task.delay(ACTIONS_DELAY, function()
-		if postScreen and postScreen.Visible then
-			UiSound.play(UiSound.OPEN, 0.4)
+	-- Last beat of the screen: the winner's card lands and its reward finishes counting, THEN the way
+	-- off is offered. The player card drops from above, the button bar rises from under the podium —
+	-- both absolutely positioned, so Position is free to travel.
+	local token = exitToken
+	task.delay(WinStatsController.revealTime(results), function()
+		if token ~= exitToken or not (postScreen and postScreen.Visible) then
+			return -- superseded by a new scoreboard, or the screen already left
 		end
+		if statsFrame then
+			statsFrame.Visible = true
+			UIAnim.slideIn(statsFrame, Vector2.new(0, -STATS_DROP))
+		end
+		UiSound.play(UiSound.OPEN, 0.4)
+		task.delay(STACK_LAG, function()
+			if token ~= exitToken or not (stack and postScreen.Visible) then
+				return
+			end
+			stack.Visible = true
+			UIAnim.slideIn(stack, Vector2.new(0, STACK_RISE))
+		end)
 	end)
 end
 
@@ -215,16 +274,31 @@ local function onRoundPhase(payload: any)
 	end
 end
 
+-- A VOTE, not a queue request, and deliberately does NOT leave the screen: the count is the whole
+-- point, and you can only watch it fill from here. The server relaunches the match once everyone
+-- still in it has accepted. Firing MatchmakeRequest here instead was the old behaviour and could
+-- never work — MatchId is still set all through PostRace, and the queue rejects a player who holds one.
 local function doRematch()
-	if lastModeId then
-		Network:FireServer("MatchmakeRequest", { action = "join", modeId = lastModeId, channel = lastChannel or "lobby" })
-	else
-		PlayMenuController.Open()
+	if not session.active then
+		PlayMenuController.Open() -- nothing to play again (a bare /testwin, or the session already closed)
+		showLobby()
+		return
 	end
-	showLobby()
+	session.mine = not session.mine
+	Network:FireServer("RematchVote", { want = session.mine })
+	-- Optimistic, so the press answers on the frame it happened; the server's broadcast re-asserts.
+	session.count = math.clamp(session.count + (if session.mine then 1 else -1), 0, session.total)
+	refreshRematchLabel()
+	UiSound.play(UiSound.TICK, 0.4, if session.mine then 1.35 else 0.9)
 end
 
 local function doLeave()
+	-- Retract first: leaving while your vote still counts holds everyone else on a total they are
+	-- waiting for you to complete.
+	if session.active and session.mine then
+		session.mine = false
+		Network:FireServer("RematchVote", { want = false })
+	end
 	Network:FireServer("MatchmakeRequest", { action = "leave" })
 	showLobby()
 end
@@ -243,13 +317,6 @@ local function bindVariant(frame: Frame?, onRematch: () -> ())
 	if leaveBtn then
 		UIAnim.bindButton(leaveBtn)
 		leaveBtn.Activated:Connect(doLeave)
-	end
-end
-
-local function onStatus(payload: any)
-	if type(payload) == "table" and payload.state == "searching" and type(payload.modeId) == "string" then
-		lastModeId = payload.modeId
-		lastChannel = if type(payload.channel) == "string" then payload.channel else lastChannel
 	end
 end
 
@@ -279,6 +346,12 @@ function RematchBarController:Init()
 		rematchFrame = postScreen:FindFirstChild("RematchAndLeave") :: Frame?
 		unavailableFrame = postScreen:FindFirstChild("UnavailableAndLeave") :: Frame?
 		statsFrame = postScreen:FindFirstChild("Stats") :: Frame?
+		-- This variant is the "nothing to play again" one and counts nobody, so it must not ship the
+		-- designer's "Rematch 0/1" placeholder — that string is what made a dead button look like a
+		-- live vote stuck at zero.
+		if unavailableFrame then
+			ShadowText.set(unavailableFrame:FindFirstChild("Rematch"), "Rematch")
+		end
 	else
 		warn("[RematchBar] StarterGui.WinPanel.Actions missing")
 	end
@@ -314,7 +387,7 @@ function RematchBarController:Start()
 		end,
 	})
 
-	Network.OnClientEvent("MatchmakeStatus"):Connect(onStatus)
+	Network.OnClientEvent("RematchStatus"):Connect(onRematchStatus)
 	Network.OnClientEvent("Scoreboard"):Connect(onScoreboard)
 	Network.OnClientEvent("RoundPhase"):Connect(onRoundPhase)
 end

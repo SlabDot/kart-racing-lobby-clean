@@ -1,7 +1,7 @@
 --@title: ProfileInfo
 --[[@description: Server resolver: a userId -> PlayerCard.Info (name + level + win streak), so the
-	queue screens and training board read profile stats one consistent way. Level comes from the
-	replicated leaderstats Level, streak from DataService WinStreak. ]]
+	queue screens and training board read profile stats one consistent way. Level + streak come off
+	the profile; both are also published as player attributes for clients (DataService PUBLIC_ATTRS). ]]
 
 local Players = game:GetService("Players")
 local ServerScriptService = game:GetService("ServerScriptService")
@@ -12,9 +12,7 @@ local DataService = Import("DataService")
 local ProfileInfo = {}
 
 local function levelOf(player: Player): number?
-	local ls = player:FindFirstChild("leaderstats")
-	local lvl = ls and ls:FindFirstChild("Level")
-	return lvl and lvl:IsA("ValueBase") and (lvl :: any).Value or nil
+	return tonumber(DataService:Get(player, "Level"))
 end
 
 function ProfileInfo.forUserId(userId: number)

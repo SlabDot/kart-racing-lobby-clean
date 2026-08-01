@@ -242,7 +242,7 @@ return Runtime.compile({
 	Name = "Slime Throw",
 	Icon = "🟢",
 	Image = CONFIG.SlimeImage,
-	Description = "Launches sticky slime onto the nearest opponent's screen, obscuring their vision.",
+	Description = "Splatters slime across the nearest opponent's screen.",
 	Cooldown = 12.0,
 	Shape = "nearest",
 	Range = CONFIG.Range,

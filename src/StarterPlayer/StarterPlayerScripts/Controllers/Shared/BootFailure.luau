@@ -25,7 +25,7 @@ function BootFailure.watchTeleports()
 			return require(script.Parent:WaitForChild("Notice", 5))
 		end)
 		if ok and Notice then
-			Notice.flash("Couldn't join the match — you're still in the lobby", {
+			Notice.flash("Couldn't join the match. You're still in the lobby", {
 				color = Color3.fromRGB(255, 90, 80),
 				duration = 5,
 			})
@@ -97,7 +97,7 @@ function BootFailure.show(phase: string?, detail: string?)
 		end)
 		if not ok then
 			warn("[BootFailure] Rejoin teleport failed: " .. tostring(err))
-			button.Text = "Rejoin — failed, tap again"
+			button.Text = "Rejoin failed, tap again"
 		end
 	end)
 

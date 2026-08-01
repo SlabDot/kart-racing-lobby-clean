@@ -10,7 +10,7 @@ return Runtime.compile({
 	Disabled = true, -- parked: not in active roster
 	Name = "Shatterwave",
 	Icon = "🌀",
-	Description = "Shockwave that knocks karts back — SHATTERS any frosted kart, flinging it skyward.",
+	Description = "Knocks karts back and SHATTERS any frosted one skyward.",
 	Cooldown = 10.0,
 	Shape = "aoe",
 	Range = 22,

@@ -6,7 +6,7 @@ return Kit.define({
 	Id = "StaticShock",
 	Name = "Static Shock",
 	Icon = "⚡",
-	Description = "Zap the nearest kart — a jolt that stuns and spins them out.",
+	Description = "Zap the nearest kart with a jolt that stuns and spins it out.",
 	Cooldown = 8.0,
 	Target = { shape = "nearest", range = 40, requireTarget = true },
 	Effects = {

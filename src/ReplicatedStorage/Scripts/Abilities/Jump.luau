@@ -233,7 +233,7 @@ return Runtime.compile({
 	Name = "Jump",
 	Icon = "⤴️",
 	Image = "rbxassetid://130879402622384",
-	Description = "Spring-loaded pogo hop — boing over bumps and short walls.",
+	Description = "A spring-loaded pogo hop over bumps and short walls.",
 	Cooldown = CONFIG.Cooldown,
 	Shape = "self",
 

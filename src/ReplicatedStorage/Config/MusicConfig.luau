@@ -40,11 +40,19 @@ return {
 		Racing = true,
 	},
 
+	-- Final stretch: the last FinaleLeadTime seconds of a race — and all of overtime — swap to
+	-- FinaleSet, played at FinaleVolumeScale x the master level so the close is louder than the race.
+	-- A race shorter than the lead time is finale from the start. FinaleSet = nil disables it.
+	FinaleSet = "RaceFinale",
+	FinaleLeadTime = 30,
+	FinaleVolumeScale = 1.6,
+
 	-- mapName (MapConfig key) -> set name. Overrides PhaseSets for the RacePhases above,
 	-- so each track gets its own race music. A map without an entry uses the "Race" set.
 	MapSets = {
 		Ocean = "RaceOcean",
 		Desert = "RaceDesert",
+		Forest = "RaceForest",
 	},
 
 	-- Set name -> track entries. Entries are a SoundLibrary Sound name OR a raw
@@ -66,6 +74,12 @@ return {
 		},
 		RaceDesert = {
 			"rbxassetid://121446233265216", -- Desert Race
+		},
+		RaceForest = {
+			"Music Race Forest",
+		},
+		RaceFinale = {
+			"Music Race Forest",
 		},
 		Results = {
 			"Music Results",

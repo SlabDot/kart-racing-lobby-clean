@@ -15,6 +15,7 @@ local Import = require(script:FindFirstAncestor("Controllers").Shared.Import)
 local AbilityConfigs = Import("Scripts/Abilities")
 local MatchScene = Import("Scripts/MatchScene")
 local AbilitySweep = Import("Scripts/Abilities/Util/AbilitySweep")
+local AbilityCameraFX = Import("AbilityCameraFX")
 
 local AbilityFX = {}
 
@@ -120,9 +121,10 @@ local function onActivated(ownerId: any, abilityId: any, forcedVictimId: any, ac
 	if type(ownerId) ~= "number" or type(abilityId) ~= "string" then
 		return
 	end
-	playActivationFX(ownerId, abilityId,
-		if type(forcedVictimId) == "number" then forcedVictimId else nil,
-		if type(act) == "table" then act else nil)
+	local victim = if type(forcedVictimId) == "number" then forcedVictimId else nil
+	AbilityCameraFX.play(ownerId, abilityId, MatchScene.findByOwner(ownerId),
+		ABILITY_TINT[abilityId] or Color3.fromRGB(255, 255, 255), victim)
+	playActivationFX(ownerId, abilityId, victim, if type(act) == "table" then act else nil)
 end
 
 local started = false

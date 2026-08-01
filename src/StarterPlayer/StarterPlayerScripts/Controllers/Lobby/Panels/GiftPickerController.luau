@@ -24,6 +24,7 @@ local MenuManager = require(SharedUI:WaitForChild("MenuManager"))
 local UI = require(SharedUI:WaitForChild("UI"))
 local Notice = require(SharedUI:WaitForChild("Notice"))
 local UiSound = require(SharedUI:WaitForChild("UiSound"))
+local ShadowText = require(SharedUI:WaitForChild("ShadowText"))
 
 local GiftPickerController = {}
 
@@ -67,19 +68,7 @@ local titleLabel: TextLabel?
 
 local pending: { title: string, pick: (number, string) -> () }? -- what the pick is FOR; nil while closed
 
-local function setText(node: Instance?, value: string)
-	if not node then
-		return
-	end
-	if node:IsA("TextLabel") then
-		(node :: TextLabel).Text = value
-	end
-	for _, child in node:GetDescendants() do
-		if child:IsA("TextLabel") then
-			child.Text = value
-		end
-	end
-end
+local setText = ShadowText.set
 
 local function headshot(image: ImageLabel, userId: number)
 	task.spawn(function()

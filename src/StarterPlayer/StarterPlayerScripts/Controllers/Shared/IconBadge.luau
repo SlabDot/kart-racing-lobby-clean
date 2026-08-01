@@ -12,7 +12,15 @@
 	Plain helper (no Init/Start).
 ]]
 
+local ShadowText = require(script.Parent.ShadowText)
+
 local IconBadge = {}
+
+-- Every string this module writes goes through the twin writer, never straight to `.Text`. A price
+-- slot is usually a shadow pair, and writing the outer alone leaves the copy behind it reading
+-- whatever the last price -- or the designer's sample -- said. The MARK still goes on the outer only
+-- (see prefix): duplicating an ImageLabel a few px off its twin is a smear, not a shadow.
+local setText = ShadowText.set
 
 local function overlay(label: GuiObject): ImageLabel
 	local img = label:FindFirstChild("IconImage") :: ImageLabel?
@@ -51,15 +59,11 @@ function IconBadge.apply(label: GuiObject?, image: string?, emoji: string?)
 		local img = overlay(label)
 		img.Image = image
 		img.Visible = true
-		if label:IsA("TextLabel") or label:IsA("TextButton") then
-			label.Text = ""
-		end
+		setText(label, "")
 	else
 		local existing = label:FindFirstChild("IconImage") :: ImageLabel?
 		if existing then existing.Visible = false end
-		if label:IsA("TextLabel") or label:IsA("TextButton") then
-			label.Text = emoji or ""
-		end
+		setText(label, emoji or "")
 	end
 end
 
@@ -81,17 +85,18 @@ end
 local GAP = 4 -- px between the mark and the first digit
 local MARK_SCALE = 0.85 -- of the label's height; the aspect constraint squares it
 
--- Where a slot is a shadow TWIN (the shop's Price[Shadow] > Price[Text]), call this on the OUTER one
--- and write the inner's text separately: UIPadding cascades to children, so the inner inherits the
--- identical shift for free. Padding it as well would shift it twice, and marking it as well would put
--- a second white bolt a few px off the first -- a smear, not a shadow.
+-- Where a slot is a shadow TWIN (the shop's Price[Shadow] > Price[Text]), call this on the OUTER one.
+-- The string reaches both halves on its own; what stays outer-only is the PADDING and the MARK.
+-- UIPadding cascades to children, so the inner inherits the identical shift for free -- padding it as
+-- well would shift it twice, and marking it as well would put a second white bolt a few px off the
+-- first, which is a smear rather than a shadow.
 function IconBadge.prefix(label: TextLabel?, image: string?, glyph: string?, text: string)
 	if not label then
 		return
 	end
 	local pad = label:FindFirstChildOfClass("UIPadding")
 	if not (image and image ~= "") then
-		label.Text = if glyph and glyph ~= "" then `{glyph} {text}` else text
+		setText(label, if glyph and glyph ~= "" then `{glyph} {text}` else text)
 		local existing = label:FindFirstChild("IconMark")
 		if existing then
 			(existing :: ImageLabel).Visible = false
@@ -101,7 +106,7 @@ function IconBadge.prefix(label: TextLabel?, image: string?, glyph: string?, tex
 		end
 		return
 	end
-	label.Text = text
+	setText(label, text)
 
 	if not pad then
 		local p = Instance.new("UIPadding")

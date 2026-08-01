@@ -127,7 +127,7 @@ end
 
 local function titleForSlot(index: number): string
 	if index == lockedSlot() then
-		return ("%s  %s — LOCKED FOR FOOTBALL"):format(Keybinds.slotLabel(index), FootballConfig.LockedAbility:upper())
+		return ("%s  %s  LOCKED FOR FOOTBALL"):format(Keybinds.slotLabel(index), FootballConfig.LockedAbility:upper())
 	end
 	return ("CHANGE ABILITY  %s"):format(Keybinds.slotLabel(index))
 end

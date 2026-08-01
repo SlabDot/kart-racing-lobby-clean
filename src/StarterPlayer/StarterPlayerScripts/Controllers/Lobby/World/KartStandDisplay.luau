@@ -21,6 +21,7 @@
 local CollectionService = game:GetService("CollectionService")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local RunService = game:GetService("RunService")
+local TweenService = game:GetService("TweenService")
 local Workspace = game:GetService("Workspace")
 
 local RarityConfig = require(ReplicatedStorage.Config.RarityConfig)
@@ -29,6 +30,7 @@ local KartStockConfig = require(ReplicatedStorage.Config.KartStockConfig)
 local Controllers = script:FindFirstAncestor("Controllers")
 local RarityText = require(Controllers.Shared.RarityText)
 local StateArt = require(Controllers.Shared.StateArt)
+local UIAnim = require(Controllers.Shared.UIAnim)
 
 local KartStandDisplay = {}
 
@@ -148,6 +150,104 @@ local function tint(stand: Instance)
 	end
 end
 
+-- GLEAM ----------------------------------------------------------------------
+-- A light passing over the signs. UIAnim.gleam rather than shine(): these labels wear the tier ramp
+-- and the stock ramp, and those COLOURS are the message, so the highlight is a white streak crossing
+-- them rather than the ramps themselves being slid about.
+--
+-- Every sign on the row catching the light at once reads as a power flicker, so each is delayed
+-- against its neighbours and the light appears to travel down the room.
+local GLEAM_STAGGER = 0.4
+
+-- The signs hang in the air over the pedestals with nothing holding them up, so they HOVER: a slow
+-- rise and fall, each on its own phase. It is the difference between a sign that is placed and one
+-- that is floating there, and it also means the row is never completely still between gleams.
+local FLOAT_RISE = 0.35 -- studs
+local FLOAT_PERIOD = 3.4
+
+local gleaming: { [BillboardGui]: { () -> () } } = {}
+-- Weak keys: labels die with the streamed-out lobby, and this must not be what keeps them alive.
+local sweeps: { [TextLabel]: () -> () } = setmetatable({}, { __mode = "k" }) :: any
+
+-- World-space, so it is a hover and not a slide across the screen as the player walks around it.
+-- Raw TweenService rather than a spr spring (the house rule for UI): this is a BillboardGui property
+-- on a world prop, and it has to run on the same engine clock the gleam does.
+local function float(gui: BillboardGui, phase: number): () -> ()
+	local low = gui.StudsOffsetWorldSpace
+	local info = TweenInfo.new(FLOAT_PERIOD / 2, Enum.EasingStyle.Sine, Enum.EasingDirection.InOut, -1, true)
+	local tween = TweenService:Create(gui, info, { StudsOffsetWorldSpace = low + Vector3.new(0, FLOAT_RISE, 0) })
+	task.delay(phase, function()
+		if tween.PlaybackState ~= Enum.PlaybackState.Cancelled then
+			tween:Play()
+		end
+	end)
+	return function()
+		tween:Cancel()
+		gui.StudsOffsetWorldSpace = low
+	end
+end
+
+-- Reconciled rather than bound once: the signs are replaced wholesale on every lobby re-entry, and a
+-- tween left playing on a departed sign would hold it alive.
+local function gleamSigns()
+	for gui, stops in gleaming do
+		if not gui:IsDescendantOf(Workspace) then
+			for _, stop in stops do
+				stop()
+			end
+			gleaming[gui] = nil
+		end
+	end
+	local root = Workspace:FindFirstChild(ROOT)
+	local signs = root and root:FindFirstChild("StockSigns")
+	-- Under Reduced Motion gleam() hands back a no-op, and recording that would leave the signs dead
+	-- for the session even after the player turns the setting back off.
+	if not signs or UIAnim.isReduced() then
+		return
+	end
+	for i, attachment in signs:GetChildren() do
+		local gui = attachment:FindFirstChildWhichIsA("BillboardGui")
+		if gui and not gleaming[gui] then
+			local stops: { () -> () } = { float(gui, (i - 1) * (FLOAT_PERIOD / 4)) }
+			-- Gradient art is the selector: it takes in the kart name, the stock line, the board title and
+			-- the restock clock, and leaves out the drop shadow behind the title, which is meant to be a
+			-- shadow and not a second lit word.
+			for _, d in gui:GetDescendants() do
+				if d:IsA("TextLabel") and d:FindFirstChildOfClass("UIGradient") then
+					local stop, now = UIAnim.gleam(d, { delay = (i - 1) * GLEAM_STAGGER })
+					table.insert(stops, stop)
+					sweeps[d] = now
+				end
+			end
+			gleaming[gui] = stops
+		end
+	end
+end
+
+-- A restock is the one thing that ever happens to a sign, and text that swaps in place reads as a
+-- typo being corrected rather than as new stock arriving -- so a word that CHANGES lands with a kick
+-- and the light sweeps over it immediately. `kick` under 1 squashes instead, for a state going away.
+-- Weak keys for the same reason as `sweeps`: the labels belong to the streamed lobby.
+local shown: { [TextLabel]: string } = setmetatable({}, { __mode = "k" }) :: any
+
+local function setText(label: TextLabel, text: string, kick: number?)
+	local was = shown[label]
+	if was == text then
+		return
+	end
+	shown[label] = text
+	label.Text = text
+	-- The first fill is the sign being drawn, not news: without this the whole row pops on join.
+	if was == nil then
+		return
+	end
+	UIAnim.punch(label, kick or 1.16)
+	local sweep = sweeps[label]
+	if sweep then
+		sweep()
+	end
+end
+
 local function paint(stand: Instance)
 	local gui = signFor(stand)
 	if not gui then
@@ -162,7 +262,7 @@ local function paint(stand: Instance)
 	if title and title:IsA("TextLabel") then
 		title.Visible = not empty
 		if not empty then
-			title.Text = stand:GetAttribute("KartName") or kartId
+			setText(title, stand:GetAttribute("KartName") or kartId)
 			-- The tier's rim ramp, the same treatment the garage card and the kill feed use, so a
 			-- Legendary reads Legendary wherever it appears. RarityText owns the white-TextColor3 rule
 			-- a gradient needs; the Stock label below deliberately keeps its own InStock/OutStock pair,
@@ -176,7 +276,7 @@ local function paint(stand: Instance)
 			-- Word AND gradient both come from the garage: KartStockConfig.readout is the shared
 			-- wording, InStock/OutStock are the same authored pair the garage panel switches between.
 			local shelved = stand:GetAttribute("Shelved") == true
-			stock.Text = KartStockConfig.readout(shelved)
+			setText(stock, KartStockConfig.readout(shelved), if shelved then 1.16 else 0.9)
 			StateArt.toggle(stock, shelved, StateArt.IN_STOCK, StateArt.OUT_STOCK)
 		end
 	end
@@ -205,6 +305,11 @@ local function countdownText(secondsLeft: number): string
 	return ("~ Restock in %02d:%02d ~"):format(minutes, seconds)
 end
 
+-- Nobody watches four minutes of a five-minute countdown; the end of it is the part that has to be
+-- felt, so the clock takes a beat per second there and the turnover itself lands harder.
+local URGENT_SECONDS = 10
+local lastLeft: number? = nil
+
 -- One clock for the whole room: every stand carries the same ResetsAt, so the sign is driven off
 -- whichever stand is currently streamed in rather than a stand of its own.
 local function paintClock()
@@ -220,8 +325,20 @@ local function paintClock()
 	for _, stand in CollectionService:GetTagged(TAG) do
 		resetsAt = resetsAt or stand:GetAttribute("ResetsAt")
 	end
-	label.Text = if resetsAt then countdownText(math.max(0, resetsAt - os.time())) else ""
+	local left = if resetsAt then math.max(0, resetsAt - os.time()) else nil
+	label.Text = if left then countdownText(left) else ""
+	if left and left ~= lastLeft and left <= URGENT_SECONDS then
+		UIAnim.punch(label, if left == 0 then 1.3 else 1.1)
+		if left == 0 then
+			local sweep = sweeps[label]
+			if sweep then
+				sweep()
+			end
+		end
+	end
+	lastLeft = left
 end
+
 
 -- BUILDING THE KART ----------------------------------------------------------
 -- Client-side, from the KartId the server stamped. Everyone sees the same kart because everyone is
@@ -387,6 +504,7 @@ function KartStandDisplay:Start()
 	task.spawn(function()
 		while true do
 			paintClock()
+			gleamSigns()
 			task.wait(1)
 		end
 	end)

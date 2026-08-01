@@ -36,7 +36,7 @@ return {
 	-- `format = "duration"` reads the value as SECONDS and writes it as "3h 24m" instead of a comma'd
 	-- count; it also drops `unit`, since the text already carries its own.
 	Boards = {
-		{ stat = "WinStreak", title = "Win Streaks", icon = "🔥", iconImage = "rbxassetid://137193378703612", unit = "Streak", store = "LB_WinStreak_v1", accent = { 255, 140, 50 } },
+		{ stat = "WinStreak", title = "Win Streaks", icon = "🔥", iconImage = "rbxassetid://133944058361242", unit = "Streak", store = "LB_WinStreak_v1", accent = { 255, 140, 50 } },
 		{ stat = "Playtime", title = "Time Played", icon = "⏳", iconImage = "rbxassetid://133775724317614", format = "duration", store = "LB_Playtime_v1", accent = { 90, 170, 255 } },
 		{ stat = "Wins", title = "Most Wins", icon = "🏆", iconImage = "rbxassetid://97432506055931", unit = "Wins", store = "LB_Wins_v1", accent = { 240, 200, 70 } },
 		{ stat = "Level", title = "Highest Level", icon = "⭐", unit = "Lvl", store = "LB_Level_v1", accent = { 80, 150, 240 } },

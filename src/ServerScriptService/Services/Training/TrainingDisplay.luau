@@ -2,7 +2,8 @@
 --[[@description: Flat SurfaceGui on Workspace.TpTraining (its IconShowing marker face) showing who is
 	in the training area as fixed-size round avatar icons — locked size + rotation, no camera-facing
 	scaling. The look is AUTHORED in Studio: the SurfaceGui "TrainingDisplay" holds a Row > CardTemplate
-	(Avatar/Level/Flame) this clones per trainee — edit that template in Edit mode to restyle. Falls back
+	— the same player-card prefab as WinPanel.Actions.Stats (Main.PlayerHeadshot + two Streak badges) —
+	this clones per trainee; edit that template in Edit mode to restyle. Falls back
 	to a code-built card if the template is missing. Filled from TrainingService's roster via apply. ]]
 
 local Import = require(script:FindFirstAncestor("Services").Import)
@@ -23,22 +24,46 @@ local function avatarUrl(userId: number): string
 	return "rbxthumb://type=AvatarHeadShot&id=" .. userId .. "&w=150&h=150"
 end
 
--- Paint a cloned authored card by its named children (Avatar / Level / Flame).
+local function pathTo(root: Instance?, ...): any
+	local node: any = root
+	for _, name in { ... } do
+		if not node then
+			return nil
+		end
+		node = node:FindFirstChild(name)
+	end
+	return node
+end
+
+-- Authored badges ship their text as a Title + Shadow pair.
+local function setPair(holder: Instance?, text: string)
+	if not holder then
+		return
+	end
+	for _, name in { "Title", "Shadow" } do
+		local label = holder:FindFirstChild(name)
+		if label and label:IsA("TextLabel") then
+			label.Text = text
+		end
+	end
+end
+
+-- Paint a cloned card of the shared player-card prefab (WinPanel.Actions.Stats): headshot plus two
+-- badges — the one carrying a flame Icon is the win streak, the other the level.
 local function fillCard(card: Frame, info)
-	local avatar = card:FindFirstChild("Avatar")
-	if avatar and avatar:IsA("ImageLabel") then
-		avatar.Image = avatarUrl(info.userId)
+	local head = pathTo(card, "Main", "PlayerHeadshot")
+	if head and head:IsA("ImageLabel") then
+		head.Image = avatarUrl(info.userId)
 	end
-	local level = card:FindFirstChild("Level")
-	if level and level:IsA("TextLabel") then
-		level.Visible = info.level ~= nil
-		level.Text = if info.level then tostring(info.level) else ""
-	end
-	local flame = card:FindFirstChild("Flame")
-	if flame and flame:IsA("TextLabel") then
-		local streak = info.streak or 0
-		flame.Visible = streak > 0
-		flame.Text = if streak > 0 then "🔥" .. streak else ""
+
+	local streak = info.streak or 0
+	for _, badge in card:GetChildren() do
+		if badge.Name == "Streak" and badge:IsA("GuiObject") then
+			local isStreak = pathTo(badge, "Text", "Icon") ~= nil
+			local value = if isStreak then streak else info.level
+			badge.Visible = (tonumber(value) or 0) > 0
+			setPair(pathTo(badge, "Text", "Number"), tostring(value or 0))
+		end
 	end
 end
 

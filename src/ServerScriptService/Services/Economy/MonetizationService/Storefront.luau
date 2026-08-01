@@ -5,11 +5,14 @@
 	What the client is allowed to see (the Storefront RemoteFunction) and how it asks to buy a
 	catalogue item (RequestCatalogPurchase). Only what MarketplaceService actually returned is
 	listed, so a row whose product hasn't been made yet is invisible rather than a button that
-	prompts nothing. Built once per server. Wired up by MonetizationService; do not require directly.
+	prompts nothing.
+
+	Prices are the dashboard's and stay that way: the catalog is re-read on a timer and, when a price
+	actually moved, the rebuilt payload is pushed over StorefrontUpdated. A reprice reaches live
+	servers without a shutdown. Wired up by MonetizationService; do not require directly.
 ]]
 
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
-local RunService = game:GetService("RunService")
 
 local Shared = ReplicatedStorage.Scripts
 local Config = ReplicatedStorage.Config
@@ -20,13 +23,16 @@ local ShopConfig = require(Config.ShopConfig)
 local CatalogKinds = require(Config.CatalogKinds)
 local AnalyticsConfig = require(Config.AnalyticsConfig)
 local Catalog = require(script.Parent.Catalog)
--- Services load after this module, so AdminAuth is reached lazily at call time (same as Catalog does).
-local Import = require(script:FindFirstAncestor("Services").Import)
 
 local Storefront = {}
 
 -- Per second. Opening a tab is one request; a prompt is a deliberate press.
 local PROMPT_RATE = 2
+
+-- How often the dashboard is re-read. One paged call plus one lookup per gamepass, nowhere near
+-- MarketplaceService's throttle, and slow enough that a live server isn't polling the web for a
+-- number that changes a few times a year.
+local REFRESH_PERIOD = 300
 
 local products: any
 local gamepasses: any
@@ -54,10 +60,13 @@ local function buildPayload(): any
 		out.catalog[kind] = {}
 	end
 
-	-- A catalogue item is on sale exactly when a product carrying its name exists. The price shown is
-	-- the dashboard's, not PriceConfig's: the two should agree, but the one the player is charged wins.
+	-- A catalogue item is on sale exactly when its product exists -- by pinned id where CatalogKinds
+	-- gives one, by name otherwise. The price shown is the dashboard's, not PriceConfig's: the two
+	-- should agree, but the one the player is charged wins.
 	for _, entry in Catalog.entries() do
-		local price = products.GetPriceByName(entry.product)
+		local price = if entry.productId
+			then products.GetPriceById(entry.productId)
+			else products.GetPriceByName(entry.product)
 		if price then
 			out.catalog[entry.kind][entry.id] = price
 		end
@@ -109,7 +118,30 @@ function Storefront.Init(productsModule: any, gamepassesModule: any)
 	gamepasses = gamepassesModule
 	payload = nil
 	Network.getRemoteEvent("RequestCatalogPurchase")
+	Network.getRemoteEvent("StorefrontUpdated")
 	Network.getRemoteFunction("Storefront")
+end
+
+-- Re-read the dashboard and republish only on a real move. Rebuilding unconditionally would push an
+-- identical payload to every client every period; the client repaints its shop on receipt.
+local function refreshLoop()
+	while true do
+		task.wait(REFRESH_PERIOD)
+		local ok, moved = pcall(function()
+			return products.Refresh() or gamepasses.RefreshPrices()
+		end)
+		if ok and moved then
+			local rebuilt, result = pcall(buildPayload)
+			if rebuilt then
+				payload = result
+				Network:FireAllClients("StorefrontUpdated", result)
+			else
+				warn(`[Storefront] refresh rebuild failed: {result}`)
+			end
+		elseif not ok then
+			warn(`[Storefront] refresh failed: {moved}`)
+		end
+	end
 end
 
 function Storefront.Start(analytics: any)
@@ -121,6 +153,7 @@ function Storefront.Start(analytics: any)
 	-- Every client asks for this the moment it boots; building it now means the first join is served
 	-- from cache instead of paying for the gamepass price lookups itself.
 	task.spawn(getPayload)
+	task.spawn(refreshLoop)
 
 	Network.OnServerEvent("RequestCatalogPurchase"):Connect(function(player, kind, id)
 		if type(kind) ~= "string" or type(id) ~= "string" then
@@ -135,21 +168,11 @@ function Storefront.Start(analytics: any)
 			warn(`[Storefront] {player.Name} cannot buy {kind}/{id}: {reason}`)
 			return
 		end
-		local ok, err = products.Prompt(player, CatalogKinds.productName(kind, id))
+		local productId = CatalogKinds.productId(kind, id)
+		local ok, err = if productId
+			then products.PromptById(player, productId)
+			else products.Prompt(player, CatalogKinds.productName(kind, id))
 		if not ok then
-			-- No developer product exists for this item yet, so there is nothing to charge. In STUDIO,
-			-- for an ADMIN, grant it anyway so the Robux path can be exercised end to end before the
-			-- dashboard products are made. Both gates are load-bearing: RunService:IsStudio() is false
-			-- on every live server, so this can never hand out free items in production, and the admin
-			-- check keeps it off a teammate testing in the same Studio session. Delete once the products
-			-- exist -- at that point Prompt succeeds and this branch stops being reachable anyway.
-			if RunService:IsStudio() and Import("AdminAuth").isAdmin(player) then
-				local verbs = Catalog.Kinds[kind]
-				local granted = verbs ~= nil and verbs.grant(player, id, AnalyticsConfig.RewardSource.Admin) == true
-				Network:FireClient("ShopPaymentFinished", player, granted)
-				warn(`[Storefront] STUDIO TEST GRANT {kind}/{id} for {player.Name} (no product: {err})`)
-				return
-			end
 			Network:FireClient("ShopPaymentFinished", player, false)
 			warn(`[Storefront] {err}`)
 			return

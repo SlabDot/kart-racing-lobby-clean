@@ -296,7 +296,7 @@ local function onScoreboard(results: any)
 		placeL.Text = `You placed {ordinal(mine.position or 0)}  ·  {laps} {if laps == 1 then "lap" else "laps"}{timeStr}`
 		local coins = tonumber(mine.coins) or 0
 		local xp = tonumber(mine.xp) or 0
-		local rewardText = if coins > 0 then `+{coins} ⚡ Volts` else "No payout — finish a lap next time!"
+		local rewardText = if coins > 0 then `+{coins} ⚡ Volts` else "No payout. Finish a lap next time!"
 		if xp > 0 then
 			rewardText ..= `   ·   +{xp} XP`
 		end
@@ -347,15 +347,9 @@ local function onRoundPhase(payload: any)
 		card.Visible = false
 		task.delay(1, function()
 			if not localHasKart() then
-				Notice.flash("👀 Spectating this round — you'll race in the next one!", { color = DIM, duration = 4 })
+				Notice.flash("👀 Spectating this round. You'll race in the next one!", { color = DIM, duration = 4 })
 			end
 		end)
-	end
-end
-
-local function onLapUpdated(payload: any)
-	if type(payload) == "table" and payload.userId == player.UserId and (payload.lap or 0) > 0 then
-		SoundKit.play("Lap", SoundService, 0.6)
 	end
 end
 
@@ -367,8 +361,9 @@ function RaceResultsController:Start()
 	Network.OnClientEvent("RacerFinished"):Connect(onRacerFinished)
 	Network.OnClientEvent("Scoreboard"):Connect(onScoreboard)
 	Network.OnClientEvent("RoundPhase"):Connect(onRoundPhase)
-	-- The "Go" SFX + the 3/2/1/GO visuals are owned by CountdownController (SharedUI.Countdown overlay).
-	Network.OnClientEvent("LapUpdated"):Connect(onLapUpdated)
+	-- The "Go" SFX + the 3/2/1/GO visuals are owned by CountdownController (SharedUI.Countdown overlay);
+	-- the "Lap" cue moved to RaceBannerController, which plays it under the +1 LAP banner off this
+	-- same event — two owners meant the clip fired twice on itself.
 end
 
 return RaceResultsController

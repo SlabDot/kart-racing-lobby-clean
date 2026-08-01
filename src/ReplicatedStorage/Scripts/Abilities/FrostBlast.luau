@@ -8,7 +8,7 @@ return Runtime.compile({
 	Disabled = true, -- parked: not in active roster
 	Name = "Frost Blast",
 	Icon = "❄️",
-	Description = "Freeze the nearest kart — it slows hard and is left frosted (set up a Shatter).",
+	Description = "Freezes the nearest kart hard and leaves it frosted.",
 	Cooldown = 8.0,
 	Shape = "nearest",
 	Range = 40,

@@ -464,6 +464,7 @@ function Lifecycle.new(ctx: Context)
 
 		-- Cosmetic MODEL skin: swap the displayed model to the player's equipped skin for this kart.
 		local modelName: string? = nil
+		local wornModelSkin = "Default"
 		do
 			local modelSkins = ctx.DataService:Get(player, "EquippedKartModelSkins")
 			local skinId = if typeof(modelSkins) == "table" then modelSkins[kartId] else nil
@@ -476,6 +477,9 @@ function Lifecycle.new(ctx: Context)
 				local owned = ctx.DataService:Get(player, "OwnedKartModelSkins")
 				if typeof(owned) == "table" and table.find(owned, skinId) then
 					modelName = KartSkinConfig.modelFor(kartId, skinId)
+					-- Recorded even when the skin has no model of its own: this says which equip row the
+					-- build accounted for, not which model won.
+					wornModelSkin = skinId
 				end
 			end
 		end
@@ -500,13 +504,22 @@ function Lifecycle.new(ctx: Context)
 			end
 		end
 		-- Cosmetic kart skin: recolour the chassis to the player's equipped skin for this kart.
+		local wornPaintSkin = "Default"
 		do
 			local kartSkins = ctx.DataService:Get(player, "EquippedKartSkins")
 			local skinId = if typeof(kartSkins) == "table" then kartSkins[kartId] else nil
 			if typeof(skinId) == "string" then
 				KartShopConfig.applySkin(inst.kartModel, skinId)
+				if #skinId > 0 then
+					wornPaintSkin = skinId
+				end
 			end
 		end
+		-- What this kart is actually WEARING, next to the KartId it was built from. An equip persists to
+		-- the profile and rebuilds separately, so these are the only way a later reader can tell a kart
+		-- that missed its rebuild from one that is up to date -- see TrainingService.reconcileKart.
+		inst.kartModel:SetAttribute("ModelSkin", wornModelSkin)
+		inst.kartModel:SetAttribute("PaintSkin", wornPaintSkin)
 		-- Team membership: client team-aware systems read this off the Model.
 		do
 			local teamId = ctx.DataService:Get(player, "TeamId")

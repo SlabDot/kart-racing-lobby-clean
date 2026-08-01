@@ -30,6 +30,10 @@ export type Request = {
 	-- Run in THIS server whatever the config says — the Play menu's "Lobby" channel, where playing
 	-- here is the player's choice rather than a fallback. Omit for "teleport if configured".
 	runHere: boolean?,
+	-- AI fill, carried so a rematch rebuilds the grid it just raced on. In-lobby only; a teleported
+	-- match has the destination decide its own fill.
+	bots: number?,
+	botTeamIds: { string }?,
 }
 
 MatchLaunch.Lobby = "lobby"
@@ -102,7 +106,16 @@ function MatchLaunch.start(req: Request, done: ((ok: boolean, reason: string?) -
 	end
 
 	if MatchLaunch.destination(req.runHere) == MatchLaunch.Lobby then
-		local id = MatchManager:Begin({ players = req.players, teams = req.teams })
+		-- modeId/teamSize travel with the party so the match can offer a rematch of the thing that was
+		-- actually played; without them the win screen has no idea what mode it just ran.
+		local id = MatchManager:Begin({
+			players = req.players,
+			teams = req.teams,
+			modeId = req.modeId,
+			teamSize = req.teamSize,
+			bots = req.bots,
+			botTeamIds = req.botTeamIds,
+		})
 		if not id then
 			-- Begin refuses at MAX_CONCURRENT or with no loadable map. Reporting it is what stops a
 			-- full queue station retrying every couple of seconds for the rest of the server's life.

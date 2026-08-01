@@ -477,7 +477,7 @@ local function onStatus(payload: any)
 	elseif payload.state == "error" then
 		searchActive = false
 		UiSound.play(DENY_CUE, DENY_VOL, DENY_PITCH)
-		setBanner(bannerTitle, "Couldn't queue — try again.")
+		setBanner(bannerTitle, "Couldn't queue. Try again.")
 		task.delay(1.5, hideBanner)
 	end
 end

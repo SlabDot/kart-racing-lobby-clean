@@ -432,10 +432,12 @@ function DriverAnimator.attach(
 			moving:AdjustSpeed(0.85 + 0.3 * w)
 		end
 
-		-- Brake layer (highest): held brake/space while actually moving.
+		-- Brake layer (highest): held brake/space while still rolling FORWARD. S both brakes and
+		-- reverses, so once velocity goes negative the driver is driving, not braking -- gating on
+		-- absSpeed there pinned the brake pose on for the whole reverse and ate the steer layer.
 		local braking = input ~= nil
 			and (input.brake or input.slow)
-			and absSpeed > BRAKE_MIN_SPEED
+			and speed > BRAKE_MIN_SPEED
 		if brake then
 			if braking then brake.enter() else brake.exit() end
 		end

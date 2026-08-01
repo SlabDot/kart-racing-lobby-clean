@@ -98,7 +98,7 @@ function CollisionFX.attach(kartModel: Model): Handle
 
 	-- Impact thud from the library ("Car Bump"); keep the old id as a fallback so
 	-- collisions still sound if the library hasn't been authored yet.
-	local sound: Sound = SoundKit.get("Car Bump") or Instance.new("Sound")
+	local sound: Sound = SoundKit.get("Car Bump") or SoundKit.fromId("")
 	if sound.SoundId == "" then
 		sound.SoundId = "rbxassetid://138081500"
 	end

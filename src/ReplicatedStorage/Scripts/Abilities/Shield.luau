@@ -96,7 +96,7 @@ return Runtime.compile({
 	Name = "Shield",
 	Icon = "🛡️",
 	Image = "rbxassetid://73134935830891",
-	Description = "Energy bubble that blocks damage, knockback, and collision force for a few seconds.",
+	Description = "An energy bubble that blocks damage and knockback for a few seconds.",
 	Cooldown = 15.0,
 	Shape = "self",
 

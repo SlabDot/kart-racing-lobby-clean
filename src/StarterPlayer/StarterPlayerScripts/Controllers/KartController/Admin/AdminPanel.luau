@@ -264,7 +264,7 @@ function AdminPanel.attach(): Handle
 		table.insert(conns, confirmNo.Activated:Connect(function()
 			closeConfirm()
 			-- Overwrites the optimistic line the button already wrote, so a cancel leaves no trace.
-			setStatus("✋ Cancelled — nothing sent")
+			setStatus("✋ Cancelled, nothing sent")
 		end))
 	else
 		warn("[AdminPanel] ConfirmModal missing; EVERYONE actions fire without confirmation")

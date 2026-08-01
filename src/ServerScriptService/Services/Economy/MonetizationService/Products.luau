@@ -24,48 +24,91 @@ local PURCHASE_ID_TTL = 60 * 60 * 24 * 30
 local MAX_CACHE = 500
 
 local data: any
-local handlers: { [string]: (Player, any) -> () }
+local handlers: { [string | number]: (Player, any) -> () }
 local idByName: { [string]: number } = {}
 local nameById: { [number]: string } = {}
 -- The catalog page already carries each product's price, so the storefront never has to pay for a
 -- GetProductInfo per product -- which, across a whole priced roster, is dozens of web calls.
 local priceByName: { [string]: number } = {}
+local priceById: { [number]: number } = {}
 local processing: { [number]: boolean } = {}
 local giftHook: ((any) -> (boolean, Player?, boolean?))? = nil
 
-function Products.Init(dataService: any, productHandlers: { [string]: (Player, any) -> () })
-	data = dataService
-	handlers = productHandlers
-	idByName = {}
-	nameById = {}
-	priceByName = {}
-	processing = {}
-	giftHook = nil
-
+-- The whole dashboard catalog in one paged call, prices included. This is the ONLY price source:
+-- GetProductInfo answers from an internal cache and can hand back a price that was changed minutes
+-- ago, and a per-product call would be dozens of web requests to learn what this one already says.
+-- Returns nil (leaving the previous tables intact) rather than a half-read catalog, so a failed
+-- refresh de-lists nothing.
+local function fetchCatalog()
 	local ok, pages = pcall(MarketplaceService.GetDeveloperProductsAsync, MarketplaceService)
 	if not ok or pages == nil then
 		warn(`[Monetization] Could not fetch developer products: {pages}`)
-		return
+		return nil
 	end
 
+	local byName, byId, priceName, priceId = {}, {}, {}, {}
 	while true do
 		for _, product in pages:GetCurrentPage() do
-			idByName[product.Name] = product.ProductId
-			nameById[product.ProductId] = product.Name
-			priceByName[product.Name] = tonumber(product.PriceInRobux) or 0
+			local price = tonumber(product.PriceInRobux) or 0
+			byName[product.Name] = product.ProductId
+			byId[product.ProductId] = product.Name
+			priceName[product.Name] = price
+			priceId[product.ProductId] = price
 		end
-		if pages.IsFinished then break end
+		if pages.IsFinished then
+			break
+		end
 		local advanced, err = pcall(function()
 			pages:AdvanceToNextPageAsync()
 		end)
 		if not advanced then
 			warn(`[Monetization] Could not fetch all developer product pages: {err}`)
-			idByName = {}
-			nameById = {}
-			priceByName = {}
-			return
+			return nil
 		end
 	end
+	return byName, byId, priceName, priceId
+end
+
+function Products.Init(dataService: any, productHandlers: { [string | number]: (Player, any) -> () })
+	data = dataService
+	handlers = productHandlers
+	idByName = {}
+	nameById = {}
+	priceByName = {}
+	priceById = {}
+	processing = {}
+	giftHook = nil
+
+	Products.Refresh()
+end
+
+-- Re-read the dashboard. True when a price moved or a product appeared/vanished, which is the
+-- storefront's cue to rebuild and tell everyone; false covers both "nothing changed" and "the fetch
+-- failed", since neither should republish anything.
+function Products.Refresh(): boolean
+	local byName, byId, priceName, priceId = fetchCatalog()
+	if not (byName and byId and priceName and priceId) then
+		return false
+	end
+
+	local changed = false
+	for name, price in priceName do
+		if priceByName[name] ~= price then
+			changed = true
+			break
+		end
+	end
+	if not changed then
+		for name in priceByName do
+			if priceName[name] == nil then
+				changed = true
+				break
+			end
+		end
+	end
+
+	idByName, nameById, priceByName, priceById = byName, byId, priceName, priceId
+	return changed
 end
 
 function Products.GetIdByName(name: string): number?
@@ -81,6 +124,10 @@ function Products.GetPriceByName(name: string): number?
 	return priceByName[name]
 end
 
+function Products.GetPriceById(id: number): number?
+	return priceById[id]
+end
+
 function Products.GetAllNames(): { string }
 	local l = {}
 	for name in idByName do
@@ -93,6 +140,14 @@ function Products.Prompt(player: Player, name: string): (boolean, string?)
 	local id = idByName[name]
 	if not id then return false, `Unknown product "{name}"` end
 	MarketplaceService:PromptProductPurchase(player, id)
+	return true, nil
+end
+
+-- Still gated on the id being one of ours: prompting an id the dashboard never returned is how a
+-- typo'd CatalogKinds row charges Robux for another game's product.
+function Products.PromptById(player: Player, productId: number): (boolean, string?)
+	if not nameById[productId] then return false, `Unknown productId {productId}` end
+	MarketplaceService:PromptProductPurchase(player, productId)
 	return true, nil
 end
 
@@ -300,7 +355,9 @@ function Products.ProcessReceipt(receiptInfo: any): Enum.ProductPurchaseDecision
 		return Enum.ProductPurchaseDecision.NotProcessedYet
 	end
 
-	local handler = handlers[name]
+	-- Id first: a product pinned by id in CatalogKinds carries whatever name the dashboard gives it,
+	-- which is not the "<prefix>: <id>" name the handler would otherwise be filed under.
+	local handler = handlers[receiptInfo.ProductId] or handlers[name]
 	if not handler then
 		warn(`[Monetization] No ProductHandler registered for "{name}"`)
 		releasePurchase(player, purchaseId)
@@ -351,7 +408,7 @@ function Products.DeliverTo(player: Player, productId: number, receipt: any): bo
 		warn(`[Monetization] deferred delivery for unknown productId {productId}`)
 		return false
 	end
-	local handler = handlers[name]
+	local handler = handlers[productId] or handlers[name]
 	if not handler then
 		warn(`[Monetization] deferred delivery has no handler for "{name}"`)
 		return false

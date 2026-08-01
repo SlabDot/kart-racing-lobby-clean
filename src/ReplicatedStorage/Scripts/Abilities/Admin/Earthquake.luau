@@ -47,7 +47,7 @@ return {
 	Id = "Earthquake",
 	Name = "Ground Pound",
 	Icon = "🌋",
-	Description = "Slam the ground — every kart nearby gets launched straight up into the air.",
+	Description = "Slam the ground. Every kart nearby is launched straight up.",
 	Cooldown = 10.0,
 	Shape = "aoe",
 	Config = CONFIG,

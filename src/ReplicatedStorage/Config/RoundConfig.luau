@@ -9,6 +9,11 @@ return {
 	-- own MapConfig.RaceDuration (longer tracks → more time). This replaces the old "first to N laps".
 	RaceDuration = 120,
 
+	-- Sudden death. Leaders tied on LAP COUNT when the clock hits 0 keep racing for this long, and the
+	-- first of them to complete another lap wins outright. Nobody laps in time → the normal
+	-- progress ranking decides it. 0 disables overtime.
+	OvertimeDuration = 30,
+
 	-- Legacy: kept only so old lap-goal code paths (LapTracker.lapGoal / the reserved-server
 	-- RoundService) still resolve. Unused by the time-limited Match loop.
 	DefaultLapGoal = 3,
@@ -41,9 +46,9 @@ return {
 	-- Once the FIRST racer hits the map's LapGoal, everyone else has this long to
 	-- finish before the race is called (MaxRaceTime stays the hard cap).
 	FinishGraceTime = 20,
-	-- Post-race window. Must fit the winner cinematic (ShowcaseTime) plus the
-	-- scoreboard card that follows it, with MAP_UNLOAD_LEAD_TIME headroom.
-	PostRaceTime = 14,
+	-- Post-race window. Must fit the VICTORY/DEFEAT banner (~2.95s), the winner cinematic
+	-- (ShowcaseTime) and the scoreboard card that follows them, with MAP_UNLOAD_LEAD_TIME headroom.
+	PostRaceTime = 16,
 	-- Length of the CS:GO-style victory cinematic (orbit around the winning karts
 	-- + winner banner) that plays at the very start of PostRace, before the
 	-- scoreboard card. Set to 0 to skip the cinematic and go straight to the card.

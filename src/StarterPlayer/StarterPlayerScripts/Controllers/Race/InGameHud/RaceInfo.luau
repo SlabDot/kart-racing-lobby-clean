@@ -39,6 +39,7 @@ local teamBtn: GuiButton? = nil
 local phase: string? = nil
 local racingStartedAt: number? = nil
 local raceDuration = RoundConfig.RaceDuration
+local overtime = false
 local lastOrder: { any } = {}
 local mode = "global" -- "global" | "team"
 
@@ -70,6 +71,9 @@ local function setNode(node: Instance?, text: string)
 end
 
 local function fmtClock(seconds: number): string
+	if overtime then
+		return string.format("OVERTIME %ds", seconds)
+	end
 	if seconds >= 60 then
 		return string.format("%d:%02d Left!", seconds // 60, seconds % 60)
 	end
@@ -86,7 +90,8 @@ local function renderClock()
 		if timerMain then
 			-- Ramps toward the warning colour as the window closes, instead of flipping between two
 			-- colours on even seconds -- that read as a glitch rather than as time running out.
-			local heat = if urgent then 1 - math.clamp(seconds / math.max(warnAt, 1), 0, 1) else 0
+			-- Overtime is pinned at full heat: every second of it is the last one.
+			local heat = if overtime then 1 elseif urgent then 1 - math.clamp(seconds / math.max(warnAt, 1), 0, 1) else 0
 			timerMain.TextColor3 = CLOCK_CALM:Lerp(WARNING, heat)
 		end
 		-- A heartbeat on each whole second of the warning window: renderClock runs at 10Hz, so gate the
@@ -209,6 +214,7 @@ local function onRoundPhase(payload: any)
 	-- carried over from the last one.
 	lastRankOf = {}
 	lastShownSecond = nil
+	overtime = false
 	if phase == Enums.Phase.Countdown then
 		setPair(lapMain, lapShadow, LapDisplay.counter(0))
 		racingStartedAt = nil
@@ -242,6 +248,17 @@ local function onLapUpdated(payload: any)
 			UIAnim.springTo(lapMain, { TextColor3 = WHITE }, { 1, 3.2 })
 		end
 	end
+end
+
+-- Sudden death: the clock restarts on the overtime window and the race stays in the Racing phase,
+-- so the HUD only has to re-base its own timer.
+local function onOvertime(payload: any)
+	if type(payload) ~= "table" then return end
+	overtime = true
+	raceDuration = tonumber(payload.duration) or 0
+	racingStartedAt = os.clock()
+	lastShownSecond = nil
+	renderClock()
 end
 
 local function onRacePositions(payload: any)
@@ -303,6 +320,7 @@ function RaceInfo.start()
 		Network.OnClientEvent("RoundPhase"):Connect(onRoundPhase)
 		Network.OnClientEvent("LapUpdated"):Connect(onLapUpdated)
 		Network.OnClientEvent("RacePositions"):Connect(onRacePositions)
+		Network.OnClientEvent("RaceOvertime"):Connect(onOvertime)
 	end)
 	task.spawn(function()
 		while true do

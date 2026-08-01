@@ -108,7 +108,7 @@ return Runtime.compile({
 	Name = "BEWARE",
 	Icon = "🚧",
 	Image = "rbxassetid://139109733795279",
-	Description = "Drops a tall brick wall right behind your kart to block whoever's chasing.",
+	Description = "Drops a brick wall behind you to block whoever's chasing.",
 	Cooldown = CONFIG.Cooldown,
 	Shape = "self",
 

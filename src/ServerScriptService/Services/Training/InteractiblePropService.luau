@@ -1,9 +1,9 @@
 --@title: InteractiblePropService
 --[[@description:
-	Training "Interactible" knock-props (Box / Barrel / Cone) — a separate system from the
+	Training "Interactible" knock-props (Box / Barrel / Cone / Wheel) — a separate system from the
 	BounceBall balls. Discovered purely by TAG applied in Studio (PropBox / PropBarrel /
-	PropCone) so you pick exactly which props are live; tag the Model (welded into one rigid
-	assembly) or a single part.
+	PropCone / PropWheel) so you pick exactly which props are live; tag the Model (welded into one
+	rigid assembly) or a single part.
 
 	Setup: each prop is unanchored, welded into one assembly, dropped into the kart-passthrough
 	collision group (karts drive THROUGH), given per-kind physics, and stamped with a runtime
@@ -76,6 +76,13 @@ local KINDS: { Kind } = {
 		knockTag = "KnockCone",
 		physics = PhysicalProperties.new(0.8, 0.7, 0.05, 1, 1), -- light, no bounce, tumbles
 		returnIdle = 8, homeThreshold = 6, checkTilt = true, fallBelow = 40,
+	},
+	{
+		-- Tyres: rubber, so they bounce off a hit and keep rolling further than a barrel does.
+		tag = "PropWheel",
+		knockTag = "KnockWheel",
+		physics = PhysicalProperties.new(0.5, 0.4, 0.5, 1, 1),
+		returnIdle = 10, homeThreshold = 30, checkTilt = false, fallBelow = 60,
 	},
 	{
 		-- Same as PropBarrel (shares KnockBarrel so the client kick rolls it identically) but it blows up.
@@ -458,7 +465,7 @@ function InteractiblePropService:Start()
 	end
 
 	if #props == 0 then
-		warn("[InteractibleProp] no tagged props found — tag Models/parts with PropBox / PropBarrel / PropCone / ExplosiveBarrel")
+		warn("[InteractibleProp] no tagged props found — tag Models/parts with PropBox / PropBarrel / PropCone / PropWheel / ExplosiveBarrel")
 	end
 
 	local sinceOwner, sinceCheck, sinceBoom = 0, 0, 0

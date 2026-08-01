@@ -8,7 +8,7 @@ return Kit.define({
 	Disabled = true, -- parked: not in active roster
 	Name = "Ice Lance",
 	Icon = "🧊",
-	Description = "Fire an ice lance at the nearest kart — it slows hard and loses grip.",
+	Description = "An ice lance that leaves the nearest kart slow and gripless.",
 	Cooldown = 8.0,
 	Target = { shape = "nearest", range = 40, requireTarget = true },
 	Effects = {

@@ -618,6 +618,11 @@ local DEFAULT_CELEBRATION = "cheer"
 -- CFrame is what the now-frozen clients see — not a frame the driver still owned.
 local SHOWCASE_FREEZE_LEAD = 0.25
 
+-- VICTORY / DEFEAT banner before the podium: quiet beat, banner, then the cinematic once it has
+-- cleared. Mirrors Match's constants — keep the two in step (BannerConfig hold + 0.91s of motion).
+local RESULT_BANNER_DELAY = 0.35
+local RESULT_BANNER_LEAD = 2.6
+
 -- Tiered podium slot for `rank` (1-based, 1 = highest finisher among the winners),
 -- facing the camera. Used when a map has a GameLogic.Showcase marker but no explicit
 -- P1/P2/P3 slot parts. Karts sit AT the tier height — the map's podium geometry is
@@ -888,7 +893,19 @@ local function runRound()
 	-- banner animates in. Then the scoreboard card replaces it. No winner (nobody
 	-- scored) skips straight to the card.
 	local showcase = buildShowcase(results, winningTeamId)
-	local cinematicElapsed = 0
+
+	-- Personal result first, per racer (never broadcast — it's "did YOU win"), then the podium once
+	-- the banner has cleared. Same beat as Match's copy; the lead is the banner's whole reveal.
+	task.wait(RESULT_BANNER_DELAY)
+	for _, entry in results do
+		local p = Players:GetPlayerByUserId(entry.userId)
+		if p and p.Parent == Players then
+			Network:FireClient("ShowBanner", p, { kind = if entry.won then "Victory" else "Defeat" })
+		end
+	end
+	task.wait(RESULT_BANNER_LEAD)
+	local cinematicElapsed = RESULT_BANNER_DELAY + RESULT_BANNER_LEAD
+
 	if showcase and RoundConfig.ShowcaseTime > 0 then
 		Network:FireAllClients("WinnerShowcase", showcase.payload)
 		task.wait(SHOWCASE_FREEZE_LEAD)
@@ -907,7 +924,7 @@ local function runRound()
 			stageWinnerKarts(showcase)
 		end)
 		task.wait(RoundConfig.ShowcaseTime)
-		cinematicElapsed = SHOWCASE_FREEZE_LEAD + RoundConfig.ShowcaseTime
+		cinematicElapsed += SHOWCASE_FREEZE_LEAD + RoundConfig.ShowcaseTime
 	end
 
 	-- RESERVED (race SFX, wire later): client should SoundKit.play("Finish", …) on Scoreboard.
@@ -935,6 +952,10 @@ function RoundService:Init()
 	Network.getRemoteEvent("Countdown")
 	Network.getRemoteEvent("Scoreboard")
 	Network.getRemoteEvent("WinnerShowcase")
+	-- Not fired by this loop (overtime is Match's), but the client connects it at startup and would
+	-- park on a WaitForChild for a remote this place never creates.
+	Network.getRemoteEvent("RaceOvertime")
+	Network.getRemoteEvent("ShowBanner")
 	Network.getRemoteEvent("KartDriveEnable")
 	Network.getRemoteEvent("MatchInfo")
 	Network.getRemoteEvent("RoundPhaseSyncRequest")

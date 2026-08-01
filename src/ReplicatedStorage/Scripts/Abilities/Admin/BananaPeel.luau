@@ -42,7 +42,7 @@ return {
 	Id = "BananaPeel",
 	Name = "Banana Peel",
 	Icon = "🍌",
-	Description = "Drop a banana peel. The first kart to hit it spins out — classic.",
+	Description = "Drop a banana peel. The first kart to hit it spins out.",
 	Cooldown = 5.0,
 	Shape = "trap",
 	Config = CONFIG,

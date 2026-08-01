@@ -63,7 +63,7 @@ local SKINS: { [string]: { AbilitySkin } } = {
 	-- glider is wrong, hence the Needs.
 	BalloonBoost = {
 		{ Id = "BalloonBoost_Paraglider", Name = "Paraglider", Rarity = "Epic", Price = 1500,
-		  Description = "One rigid wing instead of a balloon bunch. Fades out rather than popping.",
+		  Description = "One rigid wing instead of balloons. Fades out instead of popping.",
 		  Icon = "rbxassetid://76116550311533", Needs = { "Sounds/Liftoff", "Sounds/Wind" } },
 	},
 	-- A COLOUR skin: SlimeThrow draws itself procedurally (held gob, drip, ball, lens splat) and its
@@ -84,7 +84,7 @@ local SKINS: { [string]: { AbilitySkin } } = {
 		  Description = "Telescoping crystal spikes in deep red.",
 		  Icon = "rbxassetid://72707025707070" },
 		{ Id = "Shield_Aegis", Name = "Aegis", Rarity = "Epic", Price = 1500,
-		  Description = "Three upright shields orbiting on a level ring, each on its own phase." },
+		  Description = "Three upright shields orbiting on a level ring." },
 	},
 	TNTDrop = {
 		{ Id = "TNTDrop_TimeBomb", Name = "Time Bomb", Rarity = "Rare", Price = 1000,
@@ -117,7 +117,7 @@ local SKINS: { [string]: { AbilitySkin } } = {
 	},
 	UFO = {
 		{ Id = "UFO_Mothership", Name = "Mothership", Rarity = "Mythic", Price = 5000,
-		  Description = "A hull four times the width of the stock saucer, hovering twice as high.",
+		  Description = "A hull four times the width, hovering twice as high.",
 		  Icon = "rbxassetid://83573647324659" },
 	},
 	-- A genuine behavioural variant (Jump.luau SKIN_PLAY), not a recolour: it re-shapes the whole arc
@@ -125,7 +125,7 @@ local SKINS: { [string]: { AbilitySkin } } = {
 	-- "Boing" under a helicopter is the giveaway.
 	Jump = {
 		{ Id = "Jump_Chopper", Name = "Chopper", Rarity = "Epic", Price = 1800,
-		  Description = "Rotor assisted lift. Higher, wider, and a pirouette instead of a somersault.",
+		  Description = "Rotor lift. Higher, wider, with a pirouette instead of a flip.",
 		  Icon = "rbxassetid://81703530123441",
 		  Needs = { "Sounds/Boing", "VFX/Wind Effects" } }, -- rotor spin-up + downwash, not a spring
 	},
@@ -144,7 +144,7 @@ local SKINS: { [string]: { AbilitySkin } } = {
 		-- Tornado needs its own bed: inheriting the base singularity Hum puts a black-hole
 		-- drone under a funnel cloud. Singularity IS the original look, so it inherits.
 		{ Id = "BlackHole_Tornado", Name = "Tornado", Rarity = "Epic", Price = 1500,
-		  Description = "A funnel cloud instead of a collapse. Throws racers straight up, not in.",
+		  Description = "A funnel cloud instead of a collapse. Throws racers up, not in.",
 		  Icon = "rbxassetid://94089048631294", Needs = { "Sounds/Hum" } },
 		{ Id = "BlackHole_Singularity", Name = "Singularity", Rarity = "Legendary", Price = 3000,
 		  Description = "The original collapse, lensing warp and all.",

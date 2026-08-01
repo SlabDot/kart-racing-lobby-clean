@@ -142,7 +142,7 @@ local function refresh()
 	local targets = spectatableTargets()
 	if #targets == 0 then
 		if chip then
-			chip.Text = "👁 Spectating — waiting for racers"
+			chip.Text = "👁 Spectating. Waiting for racers"
 			chip.Visible = true
 		end
 		setBarVisible(false)

@@ -190,17 +190,34 @@ return {
 		{ name = "Crate Hit", id = "rbxassetid://81629588521032", volume = 1.2, folder = "Props" },
 		{ name = "Barrel Hit", id = "rbxassetid://127217916118875", volume = 1.2, folder = "Props" },
 		{ name = "Traffic Cone Hit", id = "rbxassetid://95895084690102", volume = 1.2, folder = "Props" },
+		{ name = "Wheel Hit", id = "rbxassetid://110398254079899", volume = 1.2, folder = "Props" },
+		-- Held while a knocked wheel is still spinning (KartKnock's spin loop), so it must loop.
+		{ name = "Wheel Spin", id = "rbxassetid://86342160093649", volume = 0.35, looped = true, folder = "Props" },
+
+		-- ── Character (the LOCAL player's avatar only — CharacterSfxController) ──
+		{ name = "Footstep 1", id = "rbxassetid://103303399608382", volume = 0.5, folder = "Character" },
+		{ name = "Footstep 2", id = "rbxassetid://85802584683731", volume = 0.5, folder = "Character" },
+		{ name = "Character Jump", id = "rbxassetid://73008256975151", volume = 0.6, folder = "Character" },
 
 		-- ── Race / UI ───────────────────────────────────────────────────────────
 		{ name = "Coin", id = "rbxassetid://140732599496427", folder = "Race" },
 		{ name = "Go", id = "rbxassetid://74213246213795", folder = "Race" },
 		{ name = "Lap", id = "rbxassetid://134027314657850", folder = "Race" },
 		{ name = "Finish", id = "rbxassetid://115665036785232", folder = "Race" },
+		-- Banner stings (Config.BannerConfig -> RaceBannerController).
+		{ name = "Victory Sting", id = "rbxassetid://131780076596311", volume = 0.7, folder = "Race" },
+		{ name = "Defeat Sting", id = "rbxassetid://96564625133350", volume = 0.7, folder = "Race" },
 
 		-- Ability-bar press cues (InGameHud/AbilitySlots). Keep both under ~1s: they fire on every
 		-- press, and a cue longer than the press is still playing when the next one lands.
 		{ name = "Ability Cast", id = "rbxassetid://93559396055838", folder = "UI" },
 		{ name = "Ability Denied", id = "rbxassetid://79421786645116", folder = "UI" },
+		-- One tick per second of a phase clock (vote / selection). Authored quiet: it fires ~10 times
+		-- a phase, so at hit level it nags.
+		{ name = "Timer Tick", id = "rbxassetid://88100075010819", volume = 0.35, folder = "UI" },
+		-- PARKED, nothing plays it yet: the 6.5s "Based Logo Overdrive WOW" sting. Intended for a logo
+		-- reveal (boot intro / a big win beat) — wire it when that moment exists.
+		{ name = "Logo Sting", id = "rbxassetid://95134665043844", volume = 0.8, folder = "UI" },
 
 		-- ── Misc (kept so the ids aren't lost; rehome when wired) ────────────────
 		{ name = "TNT Fuse", id = "rbxassetid://103607738665997", folder = "Misc" },

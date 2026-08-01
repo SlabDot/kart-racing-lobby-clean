@@ -77,7 +77,7 @@ return Runtime.compile({
 	Name = "Giant Mode",
 	Icon = "🦣",
 	Image = "rbxassetid://115180367627456",
-	Description = "Grow into a giant — bigger, a bit faster, and you bulldoze any kart you run into.",
+	Description = "Grow huge. You get faster and bulldoze anything you hit.",
 	Cooldown = 20.0,
 	Shape = "self",
 

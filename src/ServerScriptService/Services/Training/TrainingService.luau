@@ -124,7 +124,14 @@ local function respawnInPlace(player: Player, kartId: string?): boolean
 		return false
 	end
 	local floor = spawnFloorCFrame()
-	if not (floor and KartService:SpawnFor(player, kartId, floor)) then
+	if not floor then
+		warn(`[TrainingService] no {SPAWN_PART_NAME}; cannot rebuild {player.Name}'s kart in place`)
+		return false
+	end
+	if not KartService:SpawnFor(player, kartId, floor) then
+		-- The old kart is already gone by the time SpawnFor can fail, so this is the player left on
+		-- foot in the training area -- never a silent no-op.
+		warn(`[TrainingService] in-place respawn failed for {player.Name} (kart={kartId or "equipped"})`)
 		return false
 	end
 	KartService.SetDriveEnabled(player, true)
@@ -178,16 +185,66 @@ TrainingService.leaveTraining = leaveTraining
 
 -- Swap the training kart live: persist the equipped kart and rebuild it in place. Owned-only.
 local function switchKart(player: Player, kartId: string)
-	if not isTraining(player) or type(kartId) ~= "string" then
+	if type(kartId) ~= "string" then
+		return
+	end
+	-- Both refusals used to be silent, which is what an equip that "does nothing" looks like from the
+	-- garage: the player presses Equip, the profile keeps the old kart, and nothing says why.
+	if not isTraining(player) then
+		warn(`[TrainingService] {player.Name} asked to switch to {kartId} but is not in training`)
 		return
 	end
 	local owned = DataService:Get(player, "OwnedKarts")
 	if type(owned) ~= "table" or not table.find(owned, kartId) then
+		warn(`[TrainingService] {player.Name} asked to switch to {kartId} they do not own`)
 		return
 	end
 	DataService:Set(player, "EquippedKart", kartId)
 	respawnInPlace(player, kartId)
 end
+
+local function skinOf(map: any, kartId: string): string
+	local id = if type(map) == "table" then map[kartId] else nil
+	return if type(id) == "string" and #id > 0 then id else "Default"
+end
+
+-- The model skin the SPAWN path would use: an equip row for a skin the player no longer owns is
+-- ignored there, so reading it raw here would report a mismatch no rebuild can ever settle.
+local function wantedModelSkin(player: Player, kartId: string): string
+	local id = skinOf(DataService:Get(player, "EquippedKartModelSkins"), kartId)
+	if id == "Default" then
+		return "Default"
+	end
+	local owned = DataService:Get(player, "OwnedKartModelSkins")
+	return if type(owned) == "table" and table.find(owned, id) then id else "Default"
+end
+
+-- Bring the live training kart back in line with the profile. An equip rebuilds the kart on the spot,
+-- but the garage is a whole session on top of that: a rebuild that failed (or an equip that landed
+-- while the kart was being replaced) otherwise stayed invisible until the next spawn, so the player
+-- closed the garage still sitting on the kart/skin they had just replaced. Cheap: three attribute
+-- reads, and it rebuilds only when they actually disagree.
+local function reconcileKart(player: Player)
+	if not isTraining(player) then
+		return
+	end
+	local kart = KartService:GetKartModel(player)
+	if not kart then
+		return
+	end
+	local equipped = DataService:Get(player, "EquippedKart")
+	local owned = DataService:Get(player, "OwnedKarts")
+	if type(equipped) ~= "string" or type(owned) ~= "table" or not table.find(owned, equipped) then
+		return -- the spawn path resolves an unowned equip to the default; nothing to match against
+	end
+	if kart:GetAttribute("KartId") == equipped
+		and kart:GetAttribute("ModelSkin") == wantedModelSkin(player, equipped)
+		and kart:GetAttribute("PaintSkin") == skinOf(DataService:Get(player, "EquippedKartSkins"), equipped) then
+		return
+	end
+	respawnInPlace(player)
+end
+TrainingService.reconcileKart = reconcileKart
 
 local function onTouched(hit: BasePart)
 	local character = hit and hit.Parent
@@ -307,6 +364,20 @@ function TrainingService:Start()
 	Network.OnServerEvent("TrainingSwitchKart"):Connect(function(player, kartId)
 		switchKart(player, kartId)
 	end)
+
+	-- Off the InGarage flag, not the zone: the garage is opened from training with M and Training
+	-- outranks Garage, so the zone never moves and a Changed hook would never fire here.
+	local function watchGarage(player: Player)
+		player:GetAttributeChangedSignal(Zones.GARAGE_ATTR):Connect(function()
+			if player:GetAttribute(Zones.GARAGE_ATTR) ~= true then
+				reconcileKart(player)
+			end
+		end)
+	end
+	Players.PlayerAdded:Connect(watchGarage)
+	for _, p in Players:GetPlayers() do
+		watchGarage(p)
+	end
 
 	Players.PlayerRemoving:Connect(function(player)
 		lastEnterAttempt[player] = nil

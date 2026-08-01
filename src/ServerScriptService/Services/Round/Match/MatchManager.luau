@@ -25,6 +25,7 @@ local KartService = require(Services.KartService.Main)
 local TrainingService = Import("TrainingService")
 local Match = Import("Match")
 local MatchLog = Import("MatchLog")
+local RematchService = Import("RematchService")
 local Log = require(Shared.Log)
 
 local MAX_CONCURRENT = 6
@@ -124,7 +125,7 @@ function MatchManager:EnsureMapLoaded(): boolean
 	return ensureMap()
 end
 
-function MatchManager:Begin(party: { players: { Player }, teams: { { number } }?, bots: number?, botTeamIds: { string }? }): string?
+function MatchManager:Begin(party: { players: { Player }, teams: { { number } }?, bots: number?, botTeamIds: { string }?, modeId: string?, teamSize: number? }): string?
 	if not party or type(party.players) ~= "table" or #party.players == 0 then
 		return nil
 	end
@@ -183,10 +184,19 @@ function MatchManager:Begin(party: { players: { Player }, teams: { { number } }?
 			activeCount -= 1
 		end
 		freeSlot(slotIndex)
+		-- After freeSlot: a unanimous rematch relaunches straight into the slot this match just gave up.
+		RematchService.close(m.id)
 		Log.print(`[MatchManager] match {m.id} ended ({activeCount} active)`)
 	end, party.bots, slotOffset, party.botTeamIds)
 	active[id] = match
 	activeCount += 1
+	RematchService.open(id, players, {
+		modeId = party.modeId,
+		teamSize = party.teamSize,
+		teams = teams,
+		bots = party.bots,
+		botTeamIds = party.botTeamIds,
+	})
 	MatchLog.event(id, "begin — %d player(s), %d bot(s), slot %d, ballot {%s} (%d active)",
 		#players, party.bots or 0, slotIndex, table.concat(candidates, ", "), activeCount)
 
@@ -199,6 +209,7 @@ function MatchManager:Begin(party: { players: { Player }, teams: { { number } }?
 				activeCount -= 1
 			end
 			freeSlot(slotIndex)
+			RematchService.close(id) -- run() throwing outside its own teardown would strand the session
 		end
 	end)
 	return id
@@ -211,6 +222,9 @@ function MatchManager:Init()
 		{
 			"RoundPhase", "Countdown", "Scoreboard", "KartDriveEnable", "MatchInfo", "LapUpdated",
 			"RacePositions", "RacerFinished", "LapRejected",
+			-- Sudden death, and the full-screen VICTORY / DEFEAT / OVERTIME / +1 LAP banners. Both are
+			-- fired late in a match (or never), and RaceBannerController connects them at startup.
+			"RaceOvertime", "ShowBanner",
 			-- Victory podium cinematic: the client WinnerShowcaseController + WinStatsController attach
 			-- OnClientEvent listeners at startup; pre-create it here (RoundService:Init, which normally
 			-- makes it, is disabled in the lobby) so their WaitForChild doesn't infinite-yield in Start.

@@ -155,7 +155,10 @@ end
 -- accents are strokes and sound.
 local PANEL_LEAD = 0.08 -- before the first card, so its cue clears the screen's own open whoosh
 local PANEL_GAP = 0.16 -- between panels
-local ROW_GAP = 0.07 -- between a panel's stat rows
+local WINNER_HOLD = 0.22 -- extra pause before the winner's card. The pause IS the drum roll
+local CARD_FADE = 0.18 -- a card's own fade-in, under its slide
+local VOLTS_LEAD = 0.24 -- after a card lands, before its reward starts counting
+local BUTTONS_BEAT = 0.3 -- after the winner's reward lands, before anything asks for a click
 local VOLTS_COUNT_TIME = 0.7
 local VOLTS_TICK_GAP = 0.09 -- between count-up ticks; below UiSound's own throttle it just drops them
 local EXIT_FADE = 0.18
@@ -163,29 +166,38 @@ local RISE_DEFAULT = 46
 local revealToken = 0
 local rise = RISE_DEFAULT -- px a card flies up from; authored as Panels.RiseOffset
 
--- Stat rows sit under a UIListLayout, so they FADE in -- scaling or moving one would reflow the row
--- above it. The panels themselves are absolutely placed in Panels, so those are free to travel.
--- `pitch` rises with the card's place, so the three arrivals read as a run up to the winner rather
--- than the same blip three times.
-local function revealPanel(panel: Frame, delay: number, token: number, pitch: number)
+-- When the card for `rank` lands, counting from the moment the results arrive. Worst place first, so
+-- the run builds; the winner's card gets an extra hold in front of it rather than arriving on the same
+-- metronome as the rest. One function so the reveal and `revealTime` below can never drift apart.
+local function landAt(shown: number, rank: number): number
+	local at = PANEL_LEAD + PANEL_GAP * (shown - rank)
+	return if rank == 1 and shown > 1 then at + WINNER_HOLD else at
+end
+
+-- The card travels (it is absolutely placed in Panels) and fades in as ONE unit. Two things it does
+-- NOT do, both learned the hard way:
+--   * It does not scale -- see REVEAL.
+--   * It does not run a second fade rooted on the stat rows. A fadeTree walks the whole subtree, so a
+--     row-rooted fade and this one both drive the same labels, and each tracks its own alpha: the row
+--     that started last snapped back to invisible after this fade had already brought it up.
+local function revealPanel(panel: Frame, delay: number, token: number, pitch: number, hero: boolean)
 	UIAnim.fadeTree(panel, 1, 0)
 	task.delay(delay, function()
 		if token ~= revealToken or not panel.Parent then
 			return
 		end
-		UIAnim.fadeTree(panel, 0, 0.16)
+		-- TRAVEL FIRST, THEN FADE. Both stamp the same `_uiAnimGen` on the node and an in-flight fade
+		-- stops the moment that stamp changes, so fading before the slide left the card parked at the
+		-- alpha 1 set above -- the card art invisible, only the rows lit by their own fades. That was
+		-- the win screen rendering as bare text floating over the world.
 		UIAnim.slideIn(panel, Vector2.new(0, rise), { skipFade = true })
-		UiSound.play(UiSound.TICK, 0.3, pitch)
-		local i = 0
-		for _, row in rowsOf(panel) do
-			i += 1
-			local r, at = row, ROW_GAP * (i - 1)
-			UIAnim.fadeTree(r, 1, 0)
-			task.delay(at, function()
-				if token == revealToken and r.Parent then
-					UIAnim.fadeTree(r, 0, 0.14)
-				end
-			end)
+		UIAnim.fadeTree(panel, 0, CARD_FADE)
+		UiSound.play(UiSound.TICK, if hero then 0.45 else 0.3, pitch)
+		if hero then
+			-- The card this whole screen is about. A rim flash on the panel behind the name, so the
+			-- landing is marked without scaling anything (every label here is TextScaled).
+			local plate = panel:FindFirstChild("UserPanel")
+			UIAnim.flash(if plate and plate:IsA("GuiObject") then plate else panel)
 		end
 	end)
 end
@@ -231,7 +243,8 @@ local function countVolts(panel: Frame, total: number, delay: number, token: num
 		end
 		setPair(holder, `+{total}`)
 		if row.Parent then
-			UIAnim.flash(row)
+			local bg = row:FindFirstChild("Bg") -- the row's authored fill, so the stroke follows its corners
+			UIAnim.flash(if bg and bg:IsA("GuiObject") then bg else row)
 			UiSound.play(UiSound.REWARD, 0.5)
 		end
 	end)
@@ -252,9 +265,9 @@ local function showPanels(ranked: { any })
 			if vrow then
 				setPair(valueOf(vrow), "+0") -- fillPanel wrote the total; the count-up starts from zero
 			end
-			local at = PANEL_LEAD + PANEL_GAP * (n - rank)
-			revealPanel(panel, at, token, 1 + (n - rank) * 0.09)
-			countVolts(panel, coins, at + 0.24, token)
+			local at = landAt(n, rank)
+			revealPanel(panel, at, token, 1 + (n - rank) * 0.09, rank == 1)
+			countVolts(panel, coins, at + VOLTS_LEAD, token)
 		end
 	end
 end
@@ -353,6 +366,29 @@ local function onScoreboard(results: any)
 	end
 	screen.Visible = true
 	UiSound.play(UiSound.OPEN, 0.45)
+end
+
+-- How long the reveal runs for `results`, measured from the Scoreboard packet: the winner's card
+-- landing plus its reward finishing counting, plus a beat. RematchBarController waits this out before
+-- flying its buttons in, so nothing asks for a click while the result is still being dealt. Derived
+-- from the same constants and the same landAt() the reveal uses, so the two cannot drift.
+function WinStatsController.revealTime(results: { any }?): number
+	if type(results) ~= "table" then
+		return PANEL_LEAD + BUTTONS_BEAT
+	end
+	local shown, hero
+	if isFFA(results) then
+		local ranked = sortedByPosition(results)
+		shown, hero = math.min(3, #ranked), ranked[1]
+	else
+		hero = findMine(results)
+		shown = if hero then 1 else 0
+	end
+	if shown == 0 then
+		return 0 -- nothing of yours to show (a spectated team match): don't hold the buttons back
+	end
+	local counting = hero and (tonumber(hero.coins) or 0) > 0
+	return landAt(shown, 1) + (if counting then VOLTS_LEAD + VOLTS_COUNT_TIME else 0) + BUTTONS_BEAT
 end
 
 -- Dismissal from outside the phase loop: the Rematch / Leave click fires before the phase packet, and

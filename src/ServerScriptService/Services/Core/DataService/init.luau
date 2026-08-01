@@ -94,6 +94,24 @@ local function buildLeaderstats(player: Player, profile: any)
 	folder.Parent = player
 end
 
+-- Profile fields published as PLAYER ATTRIBUTES rather than leaderstats: every client can read them
+-- for every player (overhead plate, queue cards, boards) without a remote, and without forcing a
+-- column into the Roblox player list — that list is Volts only by design.
+local PUBLIC_ATTRS = { "Level", "WinStreak" }
+
+local function syncPublicAttrs(player: Player, profile: any)
+	for _, key in PUBLIC_ATTRS do
+		player:SetAttribute(key, profile.Data[key])
+	end
+end
+
+local function updatePublicAttr(player: Player, path: {any}, value: any)
+	if #path ~= 1 then return end
+	if table.find(PUBLIC_ATTRS, path[1]) then
+		player:SetAttribute(path[1], value)
+	end
+end
+
 local function updateLeaderstat(player: Player, path: {any}, value: any)
 	if #path ~= 1 then return end
 	local display = leaderstatDisplayByKey[path[1]]
@@ -179,6 +197,7 @@ local function onPlayerAdded(player: Player)
 
 	profiles[player] = profile
 	buildLeaderstats(player, profile)
+	syncPublicAttrs(player, profile)
 
 	local replica = Replica.New({
 		Token = playerDataToken,
@@ -271,6 +290,7 @@ function DataService:Set(player: Player, path: {any} | string, value: any)
 		setByPath(profile.Data, p, value)
 	end
 	updateLeaderstat(player, p, value)
+	updatePublicAttr(player, p, value)
 end
 
 function DataService:Increment(player: Player, path: {any} | string, amount: number)
@@ -286,6 +306,7 @@ function DataService:Increment(player: Player, path: {any} | string, amount: num
 		setByPath(profile.Data, p, new)
 	end
 	updateLeaderstat(player, p, new)
+	updatePublicAttr(player, p, new)
 end
 
 function DataService:Update(player: Player, path: {any} | string, updater: (any) -> any)
@@ -300,6 +321,7 @@ function DataService:Update(player: Player, path: {any} | string, updater: (any)
 		setByPath(profile.Data, p, new)
 	end
 	updateLeaderstat(player, p, new)
+	updatePublicAttr(player, p, new)
 end
 
 return DataService

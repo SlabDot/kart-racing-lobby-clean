@@ -43,11 +43,12 @@ function AdminRolesTab.build(ctx: Ctx)
 	local roleGrid = scroll:FindFirstChild("RoleGrid") :: Frame?
 	local cardTemplate = scroll:FindFirstChild("RoleCardTemplate") :: TextButton?
 	local clearBtn = scroll:FindFirstChild("ClearTag") :: TextButton?
+	local hideBtn = scroll:FindFirstChild("HideTag") :: TextButton?
 	local roster = scroll:FindFirstChild("Roster") :: Frame?
 	local rowTemplate = scroll:FindFirstChild("RosterRowTemplate") :: Frame?
 	local emptyLbl = roster and roster:FindFirstChild("EmptyLbl") :: TextLabel?
 	if not (targetHdr and currentHolder and noneLbl and roleGrid and cardTemplate and clearBtn
-		and roster and rowTemplate and emptyLbl) then
+		and hideBtn and roster and rowTemplate and emptyLbl) then
 		warn("[AdminRolesTab] Roles page missing expected structure; tab disabled")
 		return
 	end
@@ -109,15 +110,27 @@ function AdminRolesTab.build(ctx: Ctx)
 		ctx.setStatus(string.format("🏷 cleared → %s", ctx.targetLabel()))
 	end))
 
+	ctx.motion(hideBtn)
+
 	local rosterClones: { Instance } = {}
-	local roleConns: { [Player]: RBXScriptConnection } = {}
+	local roleConns: { [Player]: { RBXScriptConnection } } = {}
+
+	local function selectedPlayer(): Player?
+		local uid = ctx.target()
+		return if type(uid) == "number" then Players:GetPlayerByUserId(uid) else nil
+	end
 
 	local function selectedRole(): string?
-		local uid = ctx.target()
-		if type(uid) ~= "number" then return nil end
-		local p = Players:GetPlayerByUserId(uid)
+		local p = selectedPlayer()
 		local role = p and p:GetAttribute("Role")
 		return if type(role) == "string" then role else nil
+	end
+
+	-- A hidden player's `Role` is nil to everyone, so "hidden" is the only thing the panel can say
+	-- about them — it can't name the rank it isn't being told.
+	local function selectedHidden(): boolean
+		local p = selectedPlayer()
+		return p ~= nil and p:GetAttribute("RoleHidden") == true
 	end
 
 	local refresh: () -> ()
@@ -139,17 +152,34 @@ function AdminRolesTab.build(ctx: Ctx)
 
 	local function watch(player: Player)
 		if roleConns[player] then return end
-		roleConns[player] = player:GetAttributeChangedSignal("Role"):Connect(function()
-			refresh()
-		end)
-		ctx.bind(roleConns[player])
+		local conns = {
+			player:GetAttributeChangedSignal("Role"):Connect(function() refresh() end),
+			player:GetAttributeChangedSignal("RoleHidden"):Connect(function() refresh() end),
+		}
+		roleConns[player] = conns
+		for _, c in conns do
+			ctx.bind(c)
+		end
 	end
+
+	ctx.bind(hideBtn.Activated:Connect(function()
+		if not needsOnePlayer() then return end
+		local hide = not selectedHidden()
+		ctx.send({ action = "roleHide", hidden = hide })
+		ctx.setStatus(string.format("%s %s → %s", if hide then "🙈" else "👁",
+			if hide then "hide tag" else "show tag", ctx.targetLabel()))
+	end))
+
+	local noneText = noneLbl.Text
 
 	refresh = function()
 		targetHdr.Text = "Target: " .. ctx.targetLabel()
 		local current = selectedRole()
+		local hidden = selectedHidden()
 		RoleTag.paint(currentChip, current)
 		noneLbl.Visible = current == nil
+		noneLbl.Text = if hidden then "🙈  tag hidden" else noneText
+		hideBtn.Text = if hidden then "👁  Show tag" else "🙈  Hide tag"
 
 		for _, inst in rosterClones do
 			if inst.Parent then inst:Destroy() end

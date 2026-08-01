@@ -17,8 +17,6 @@ local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local Config = ReplicatedStorage.Config
 local PriceConfig = require(Config.PriceConfig)
 local CatalogKinds = require(Config.CatalogKinds)
-local KartSkinConfig = require(Config.KartSkinConfig)
-local AbilitySkinConfig = require(Config.AbilitySkinConfig)
 local AnalyticsConfig = require(Config.AnalyticsConfig)
 local Import = require(script:FindFirstAncestor("Services").Import)
 
@@ -71,13 +69,9 @@ Catalog.Kinds = {
 		grant = function(player, id, source)
 			return Import("KartShopService").GrantModelSkin(player, id, source)
 		end,
-		requires = function(player, id)
-			local _, kartId = KartSkinConfig.findSkin(id)
-			if kartId and not Import("KartShopService").ownsKart(player, kartId) then
-				return false, "need-kart"
-			end
-			return true, nil
-		end,
+		-- No `requires`. A skin is bought once and worn on whatever you own now or later, so needing the
+		-- kart first only meant the shop refused to sell a look for a kart the player was saving up for.
+		-- EQUIPPING still needs the kart (KartShopService.equipModelSkin): there is nothing to put it on.
 	},
 
 	AbilitySkins = {
@@ -87,13 +81,7 @@ Catalog.Kinds = {
 		grant = function(player, id, source)
 			return Import("AbilitySkinService").GrantAbilitySkin(player, id, source)
 		end,
-		requires = function(player, id)
-			local _, abilityId = AbilitySkinConfig.findSkin(id)
-			if abilityId and not Import("AbilityService").ownsAbility(player, abilityId) then
-				return false, "need-ability"
-			end
-			return true, nil
-		end,
+		-- No `requires`, for the same reason as ModelSkins above. Equipping still needs the ability.
 	},
 } :: { [string]: Verbs }
 
@@ -102,6 +90,9 @@ export type Entry = {
 	id: string,
 	robux: number,
 	product: string,
+	-- Set only where CatalogKinds pins one. Where it is set it is the ONLY key used, so renaming the
+	-- product on the dashboard cannot unlist the item; where it is nil the product name is matched.
+	productId: number?,
 }
 
 -- Derived from static config, so both are built once and never invalidated.
@@ -126,6 +117,7 @@ function Catalog.entries(): { Entry }
 					id = id,
 					robux = PriceConfig.robux(kind :: any, id),
 					product = CatalogKinds.productName(kind, id),
+					productId = CatalogKinds.productId(kind, id),
 				})
 			end
 		end

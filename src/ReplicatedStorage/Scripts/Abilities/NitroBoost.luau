@@ -108,7 +108,7 @@ return Runtime.compile({
 	Name = "Nitro",
 	Icon = "🚀",
 	Image = "rbxassetid://117480413760370",
-	Description = "A long surge of acceleration + top speed, flames building red to blue.",
+	Description = "A long surge of speed, flames building red to blue.",
 	Cooldown = 16.0,
 	-- Exposed so the in-game NitroFlames controller reads the same schemes the Preview does.
 	-- `Config` is the one field Runtime.compile carries through to the compiled ability.

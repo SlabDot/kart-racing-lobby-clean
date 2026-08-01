@@ -522,7 +522,7 @@ local function renderDuelsBoard(snapshot: { [string]: any })
 	end
 
 	if active == 0 then
-		local none = label(list, "No duels right now — hop on a 1v1 pad!", SUBTLE, Enum.Font.Gotham, Enum.TextXAlignment.Center)
+		local none = label(list, "No duels right now. Hop on a 1v1 pad!", SUBTLE, Enum.Font.Gotham, Enum.TextXAlignment.Center)
 		none.Size = UDim2.fromScale(1, 0.1)
 	end
 end

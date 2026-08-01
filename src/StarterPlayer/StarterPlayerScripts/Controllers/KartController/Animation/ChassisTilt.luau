@@ -155,6 +155,48 @@ local FLIP_DIR = 1 -- fallback somersault direction if Jump didn't set an axis
 -- wallBlend.
 local WALL_ROLL_TAU = 0.12
 
+-- Impact jolt: a hit shoves and rocks the chassis on an underdamped spring, so the kart recoils
+-- and settles instead of merely changing direction. Rides the same PivotOffset as every other
+-- channel here, so neither the sim nor the chase camera sees it.
+local JOLT_FREQ = 3.6
+local JOLT_ZETA = 0.3
+local JOLT_PUSH = 9 -- studs/s of chassis velocity at a full-strength hit
+local JOLT_PUSH_MAX = 0.55
+local JOLT_PITCH = 7.5 -- rad/s
+local JOLT_ROLL = 6.0
+local JOLT_YAW = 3.0
+local JOLT_ROT_MAX = math.rad(14)
+
+type Jolt = {
+	pos: Vector3,
+	posVel: Vector3,
+	-- (roll, yaw, pitch), matching the local-axis convention in the header.
+	rot: Vector3,
+	rotVel: Vector3,
+	state: Types.KartState,
+}
+
+-- Live handles by model, so a view that only holds the kart (OwnKartView, RemoteKartView) can
+-- jolt it without threading the tilt handle through. Entries are removed on detach.
+local joltByModel: { [Model]: Jolt } = {}
+
+-- worldDir is the direction the hit pushed the kart; amount is 0..1.
+function ChassisTilt.jolt(kartModel: Model, worldDir: Vector3, amount: number)
+	local j = joltByModel[kartModel]
+	if not j or amount ~= amount or amount <= 0 or worldDir.Magnitude < 1e-3 then return end
+	amount = math.min(amount, 1)
+	local dir = worldDir.Unit
+	local fwd = MathUtil.forwardFromYaw(j.state.yaw)
+	local right = Vector3.new(-fwd.Z, 0, fwd.X)
+	local along = dir:Dot(fwd)
+	local across = dir:Dot(right)
+	-- Body-local axes: forward is -X, which puts world-right on -Z (see the header's convention).
+	j.posVel += Vector3.new(-along, dir.Y, -across) * (JOLT_PUSH * amount)
+	-- Nose dives away from a head-on hit (positive pitch = nose-down); a side hit rolls the body
+	-- and kicks the tail. Flip a sign here if a hit rocks the kart the wrong way.
+	j.rotVel += Vector3.new(across * JOLT_ROLL, across * JOLT_YAW, -along * JOLT_PITCH) * amount
+end
+
 local nextHandleId = 0
 
 export type Handle = {
@@ -206,6 +248,20 @@ function ChassisTilt.attach(kartModel: Model, state: Types.KartState, getBasePos
 	trove:Add(function()
 		if body and body.Parent then
 			body.PivotOffset = CFrame.identity
+		end
+	end)
+
+	local jolt: Jolt = {
+		pos = Vector3.zero,
+		posVel = Vector3.zero,
+		rot = Vector3.zero,
+		rotVel = Vector3.zero,
+		state = state,
+	}
+	joltByModel[kartModel] = jolt
+	trove:Add(function()
+		if joltByModel[kartModel] == jolt then
+			joltByModel[kartModel] = nil
 		end
 	end)
 
@@ -264,6 +320,25 @@ function ChassisTilt.attach(kartModel: Model, state: Types.KartState, getBasePos
 		lastWriteAt = now
 		dt += skippedDt
 		skippedDt = 0
+
+		local jolting = jolt.pos.Magnitude > 1e-4 or jolt.posVel.Magnitude > 1e-3
+			or jolt.rot.Magnitude > 1e-4 or jolt.rotVel.Magnitude > 1e-3
+		if jolting then
+			-- Semi-implicit Euler, velocity first, so a hard hit can't overshoot the step.
+			local w = JOLT_FREQ * 2 * math.pi
+			local damp = 2 * JOLT_ZETA * w
+			local stiff = w * w
+			jolt.posVel -= (jolt.pos * stiff + jolt.posVel * damp) * dt
+			jolt.pos += jolt.posVel * dt
+			jolt.rotVel -= (jolt.rot * stiff + jolt.rotVel * damp) * dt
+			jolt.rot += jolt.rotVel * dt
+			if jolt.pos.Magnitude > JOLT_PUSH_MAX then
+				jolt.pos = jolt.pos.Unit * JOLT_PUSH_MAX
+			end
+			if jolt.rot.Magnitude > JOLT_ROT_MAX then
+				jolt.rot = jolt.rot.Unit * JOLT_ROT_MAX
+			end
+		end
 
 		-- Weight-shift signal (applied in the grounded branch). Updated every frame
 		-- so it stays continuous through the flip / wall-ride early-returns below.
@@ -478,6 +553,10 @@ function ChassisTilt.attach(kartModel: Model, state: Types.KartState, getBasePos
 			local revRot = CFrame.Angles(revRoll, revYaw, 0)
 			local aboutFront = CFrame.new(revPivot) * revRot * CFrame.new(-revPivot)
 			rot = CFrame.Angles(currentTiltX, 0, currentTiltZ - revBounce) * aboutFront
+		end
+
+		if jolting then
+			rot = rot * CFrame.new(jolt.pos) * CFrame.Angles(jolt.rot.X, jolt.rot.Y, jolt.rot.Z)
 		end
 
 		local currentPivot = baseWorldPose()

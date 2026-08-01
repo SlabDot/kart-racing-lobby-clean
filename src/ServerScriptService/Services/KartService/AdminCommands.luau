@@ -12,8 +12,11 @@
 	/equipability, /grantability, /listabilities (/abilities),
 	/grantabilityskin, /mothership, /task (/tasks) — daily-quest dev manager,
 	/testwin (/winscreen) — fake the win screen on your own client,
+	/banner <overtime|victory|defeat|lap1|off> — slam a race banner on your own client,
+	/overtime [off] — simulate sudden death on your own client (banner + final-stretch music),
 	/day /night /lighting (/light) — force the lobby day/night half server-wide,
-	/tag /untag /tags (/roles) — staff role tags (see Config.RoleConfig).
+	/tag /untag /tags (/roles) — staff role tags (see Config.RoleConfig),
+	/hidetag /showtag [player] — go incognito: keep the rank, drop the plate + chat prefix.
 
 	/football is the exception to all of the above: any player may run it, and it answers on their
 	screen rather than the console (see PUBLIC_COMMANDS). Its join/leave verbs are public; the
@@ -35,6 +38,7 @@ local AbilityShopConfig = require(ReplicatedStorage.Config.AbilityShopConfig)
 local KartShopConfig = require(ReplicatedStorage.Config.KartShopConfig)
 local KartSkinConfig = require(ReplicatedStorage.Config.KartSkinConfig)
 local AnalyticsConfig = require(ReplicatedStorage.Config.AnalyticsConfig)
+local RoundConfig = require(ReplicatedStorage.Config.RoundConfig)
 -- Shared admin gate (same allowlist the abuse panel uses).
 local Import = require(script:FindFirstAncestor("Services").Import)
 local AdminAuth = Import("AdminAuth")
@@ -54,6 +58,10 @@ export type Deps = {
 }
 
 local isAdmin = AdminAuth.isAdmin
+
+-- Same reason as Match's RaceOvertime: the client connects to this at boot, long before any
+-- /banner is typed, and a remote that doesn't exist yet parks the listener on a WaitForChild.
+Network.getRemoteEvent("ShowBanner")
 
 local function tag(player: Player): string
 	return string.format("[AdminCommands][%s]", player.Name)
@@ -361,24 +369,204 @@ local function cmdGrantAbilitySkin(_deps: Deps, player: Player, args: { string }
 		skinId, skin.Rarity, abilityId, target.Name))
 end
 
+-- /banner <kind> [off] — slam a race banner (overtime / victory / defeat / lap1) onto YOUR screen.
+-- Case-insensitive; matched against Config.BannerConfig so a new banner needs no command change.
+local function cmdBanner(_deps: Deps, player: Player, args: { string })
+	local BannerConfig = require(ReplicatedStorage.Config.BannerConfig)
+	local wanted = string.lower(args[1] or "")
+	if wanted == "off" then
+		Network:FireClient("ShowBanner", player, { kind = "off" })
+		print(string.format("%s /banner off", tag(player)))
+		return
+	end
+	local names = {}
+	for name in BannerConfig do
+		table.insert(names, name)
+	end
+	table.sort(names)
+	local match: string? = nil
+	for _, name in names do
+		if string.lower(name) == wanted then
+			match = name
+			break
+		end
+	end
+	if not match then
+		warn(string.format("%s /banner <%s> [off]", tag(player), table.concat(names, "|")))
+		return
+	end
+	Network:FireClient("ShowBanner", player, { kind = match })
+	print(string.format("%s /banner %s", tag(player), match))
+end
+
+-- /overtime [off] — put YOUR OWN client in sudden death without racing one: the OVERTIME banner
+-- slams and the music drops into the final-stretch set (the same one the last 30 seconds of a race
+-- use — louder, and looping). `off` hands you back to the lobby music. Client-side only: a live
+-- match, if there is one, keeps running exactly as it was.
+local function cmdOvertime(_deps: Deps, player: Player, args: { string })
+	if string.lower(args[1] or "") == "off" then
+		Network:FireClient("RoundPhase", player, { phase = Enums.Phase.Intermission, duration = 0 })
+		print(string.format("%s /overtime off — music + banner cleared", tag(player)))
+		return
+	end
+	Network:FireClient("RaceOvertime", player, { duration = RoundConfig.OvertimeDuration })
+	print(string.format("%s /overtime — %ds sudden death simulated (banner + finale music). "
+		.. "The HUD clock only re-bases if you are actually racing. /overtime off to clear",
+		tag(player), RoundConfig.OvertimeDuration))
+end
+
 local function cmdMothership(_deps: Deps, player: Player, _args: { string })
 	Import("AdminMothership").summon()
 	print(string.format("%s /mothership summoned", tag(player)))
 end
 
--- /testwin [n] [team] [cam] [off] — put the authored win screen on YOUR screen without racing.
--- Fires the real WinnerShowcase + Scoreboard remotes at the caller only, so the banner, the stat
--- cards and the rematch bar each run their real reveal against fake rows.
---   n     1-8 racers to fake (default 3); you always finish 1st, the rest are other players then CPUs
---   team  split them into two teams — the team-match layout (Slot1 only, "{TEAM} TEAM WINS")
---   cam   also take the camera and freeze kart views, as the real showcase does. Default is UI only,
---         which is what makes this runnable standing in the lobby.
---   off   clear it (sends an Intermission phase to the caller)
+-- /testwin [n] [team] [cam] [karts [map]] [off] — put the authored win screen on YOUR screen without
+-- racing. Fires the real WinnerShowcase + Scoreboard remotes at the caller only, so the banner, the
+-- stat cards and the rematch bar each run their real reveal against fake rows.
+--   n      1-8 racers to fake (default 3); you always finish 1st, the rest are other players then CPUs
+--   team   split them into two teams — the team-match layout (Slot1 only, "{TEAM} TEAM WINS")
+--   karts  stage the WORLD showcase too: load a map, pose placeholder karts on its podium Spots and
+--          use the payload PodiumShowcase built from them, so the cards are checked against the real
+--          framing. Add a map name (desert/forest/studs/underwater) to pick one; default Desert.
+--   cam    take the camera + freeze kart views without staging a map (the bare cinematic path)
+--   off    clear it: sweeps any staged map and sends an Intermission phase to the caller
+-- The default is neither — UI only, no camera, no map, which is what makes it runnable in the lobby.
 local TESTWIN_DURATION = 20 -- banner hold; longer than the real ShowcaseTime so it can be iterated on
 local TESTWIN_LEAD = 0.35 -- banner before cards, mirroring Match's showcase -> Scoreboard gap
+local TESTWIN_LINGER = 3 -- extra seconds the staged map outlives the cinematic before it is swept
+local TESTWIN_OFFSET = Vector3.new(0, 2000, 0) -- staged well clear of any live arena
+
+-- A staged world showcase from `/testwin karts`: a real map instance with placeholder karts posed on
+-- its podium. Module-scoped so `/testwin off`, or the next /testwin, tears the previous one down --
+-- an orphaned map instance is the one thing this command could leave behind.
+local testWinStage: { destroy: () -> (), gen: number }? = nil
+local testWinGen = 0
+
+local function clearTestWinStage()
+	local stage = testWinStage
+	testWinStage = nil
+	if stage then
+		pcall(stage.destroy)
+	end
+end
+
+-- A map name from the loose args, matched case-insensitively against Assets.Maps ("desert" -> Desert).
+local function resolveMapName(tokens: { string }): string?
+	local assets = ReplicatedStorage:FindFirstChild("Assets")
+	local maps = assets and assets:FindFirstChild("Maps")
+	if not maps then
+		return nil
+	end
+	for _, token in tokens do
+		for _, m in maps:GetChildren() do
+			if string.lower(m.Name) == string.lower(token) then
+				return m.Name
+			end
+		end
+	end
+	return nil
+end
+
+-- Load `mapName`, drop a placeholder kart on each podium Spot, and hand back the REAL showcase payload
+-- -- PodiumShowcase.build/present, the same two calls Match makes -- so what you are looking at is the
+-- production framing, not a mock of it. nil if the map or its Showcase markers are missing.
+local function stageTestWinPodium(mapName: string, results: { any }, player: Player): any?
+	-- Lifted clear of its baked coords so this can't land on top of a match already running the same
+	-- map. The whole clone translates together, so the Showcase markers stay consistent with it.
+	local handle = Import("MapService"):LoadInstance(mapName, TESTWIN_OFFSET)
+	if not handle then
+		return nil
+	end
+	local base = ReplicatedStorage:FindFirstChild("KartTemplates")
+	base = base and base:FindFirstChild("Base")
+	local templates: { Model } = {}
+	for _, m in (base and base:GetChildren() or {}) do
+		if m:IsA("Model") then
+			table.insert(templates, m)
+		end
+	end
+	table.sort(templates, function(a, b)
+		return a.Name < b.Name
+	end)
+	if #templates == 0 then
+		handle.destroy()
+		return nil
+	end
+
+	-- Under the map root, so destroying the handle takes the karts with it: one cleanup path.
+	local folder = Instance.new("Folder")
+	folder.Name = "TestWinKarts"
+	folder.Parent = handle.root
+
+	for i, row in results do
+		local template = templates[((i - 1) % #templates) + 1]
+		local kart = template:Clone()
+		for _, d in kart:GetDescendants() do
+			if d:IsA("BasePart") then
+				d.Anchored = true -- nothing drives these; the podium poses them and they hold
+				d.CanCollide = false
+			end
+		end
+		kart:SetAttribute("OwnerUserId", row.userId) -- how PodiumShowcase matches a kart to a result row
+		row.kartId = template.Name
+		kart.Parent = folder
+	end
+
+	local showcase = Import("PodiumShowcase").build(results, folder, handle.gameLogic(), TESTWIN_DURATION)
+	if not showcase then
+		handle.destroy()
+		return nil
+	end
+	Import("PodiumShowcase").present(showcase)
+
+	-- StreamingEnabled is on, and content streams around the CHARACTER. Leaving it in the lobby while
+	-- the camera flies to a map 2000 studs up shows a void, so park the character just behind the
+	-- showcase camera (out of shot, anchored so it can't fall) and ask the client to stream there.
+	-- Undone by the teardown below, which is also what `/testwin off` runs.
+	local restoreChar: (() -> ())? = nil
+	local camCF = showcase.payload.cameraCFrame
+	local char = player.Character
+	local hrp = char and char:FindFirstChild("HumanoidRootPart")
+	if typeof(camCF) == "CFrame" and hrp and hrp:IsA("BasePart") then
+		local home = char:GetPivot()
+		local wasAnchored = hrp.Anchored
+		local focus = showcase.payload.focusPosition or (camCF :: CFrame).Position
+		local back = ((camCF :: CFrame).Position - focus).Unit * 8
+		char:PivotTo(CFrame.new((camCF :: CFrame).Position + back + Vector3.new(0, 2, 0)))
+		hrp.Anchored = true
+		restoreChar = function()
+			hrp.Anchored = wasAnchored
+			if char.Parent then
+				char:PivotTo(home)
+			end
+		end
+		pcall(function()
+			player:RequestStreamAroundAsync((camCF :: CFrame).Position, 5)
+		end)
+	end
+
+	testWinGen += 1
+	local myGen = testWinGen
+	testWinStage = {
+		gen = myGen,
+		destroy = function()
+			if restoreChar then
+				pcall(restoreChar)
+			end
+			handle.destroy()
+		end,
+	}
+	task.delay(TESTWIN_DURATION + TESTWIN_LINGER, function()
+		if testWinStage and testWinStage.gen == myGen then
+			clearTestWinStage()
+		end
+	end)
+	return showcase.payload
+end
 
 local function cmdTestWin(_deps: Deps, player: Player, args: { string })
 	local flags: { [string]: boolean } = {}
+	local words: { string } = {}
 	local count = 3
 	for _, a in args do
 		local n = tonumber(a)
@@ -386,14 +574,21 @@ local function cmdTestWin(_deps: Deps, player: Player, args: { string })
 			count = math.clamp(math.floor(n), 1, 8)
 		else
 			flags[string.lower(a)] = true
+			table.insert(words, a)
 		end
 	end
 
 	if flags.off then
+		clearTestWinStage()
 		Network:FireClient("RoundPhase", player, { phase = Enums.Phase.Intermission, duration = 0 })
 		print(string.format("%s /testwin off — cleared", tag(player)))
 		return
 	end
+
+	-- Every run supersedes the last: sweep any staged map (and un-park the character) up front, or a
+	-- second /testwin would orphan the first map — its own sweep is generation-guarded and would no
+	-- longer recognise it — and would save the arena as the character's "home" to return to.
+	clearTestWinStage()
 
 	local isTeam = flags.team == true
 	if isTeam then
@@ -425,34 +620,49 @@ local function cmdTestWin(_deps: Deps, player: Player, args: { string })
 		})
 	end
 
-	-- Who the BANNER names: the winning team in a team match, the podium in FFA. Same shape
-	-- PodiumShowcase.build hands the client (rows + rank).
-	local winners: { any } = {}
-	for _, e in results do
-		if if isTeam then e.teamId == 1 else #winners < 3 then
-			local row = table.clone(e)
-			row.rank = #winners + 1
-			table.insert(winners, row)
-		end
+	-- `karts` stages the real thing: a map instance, karts posed on its podium, and the payload
+	-- PodiumShowcase itself produced (its Camera marker, its focus centroid). Falls back to the flat
+	-- UI test if the map can't be staged, so the command always shows you something.
+	local mapName = if flags.karts then (resolveMapName(words) or "Desert") else nil
+	local payload = if mapName then stageTestWinPodium(mapName, results, player) else nil
+	local staged = payload ~= nil
+	if flags.karts and not staged then
+		warn(string.format("%s /testwin karts — could not stage %q; falling back to the UI-only test",
+			tag(player), tostring(mapName)))
 	end
 
-	local root = player.Character and player.Character:FindFirstChild("HumanoidRootPart")
-	local anchor = if root and root:IsA("BasePart") then (root :: BasePart).CFrame else CFrame.new()
-	Network:FireClient("WinnerShowcase", player, {
-		anchorCFrame = anchor,
-		focusPosition = anchor.Position,
-		winners = winners,
-		teamId = if isTeam then 1 else results[1].teamId,
-		isTeam = isTeam,
-		duration = TESTWIN_DURATION,
-		uiOnly = not flags.cam,
-	})
+	if not payload then
+		-- No world staged, so spell the banner ourselves: the winning team in a team match, the podium
+		-- in FFA. Same shape PodiumShowcase.build hands the client (rows + rank).
+		local winners: { any } = {}
+		for _, e in results do
+			if if isTeam then e.teamId == 1 else #winners < 3 then
+				local row = table.clone(e)
+				row.rank = #winners + 1
+				table.insert(winners, row)
+			end
+		end
+		local root = player.Character and player.Character:FindFirstChild("HumanoidRootPart")
+		local anchor = if root and root:IsA("BasePart") then (root :: BasePart).CFrame else CFrame.new()
+		payload = {
+			anchorCFrame = anchor,
+			focusPosition = anchor.Position,
+			winners = winners,
+			teamId = if isTeam then 1 else results[1].teamId,
+			isTeam = isTeam,
+			duration = TESTWIN_DURATION,
+			uiOnly = not flags.cam,
+		}
+	end
+
+	Network:FireClient("WinnerShowcase", player, payload)
 	task.delay(TESTWIN_LEAD, function()
 		Network:FireClient("Scoreboard", player, results)
 	end)
 
 	print(string.format("%s /testwin %d racers, %s%s — Leave dismisses it, /testwin off force-clears",
-		tag(player), count, if isTeam then "team" else "ffa", if flags.cam then ", camera + freeze" else ""))
+		tag(player), count, if isTeam then "team" else "ffa",
+		if staged then (", podium staged on " .. tostring(mapName)) elseif flags.cam then ", camera + freeze" else ""))
 end
 
 -- /day, /night, /lighting <day|night|auto> — force the lobby's day/night half for the whole server.
@@ -944,14 +1154,30 @@ local function cmdUntag(_deps: Deps, player: Player, args: { string })
 	print(string.format("%s /untag: %s%s", tag(player), why, if ok then "" else " FAILED"))
 end
 
+-- /hidetag [player] — no argument means yourself, which is the whole point of it.
+local function hideCmd(hidden: boolean)
+	return function(_deps: Deps, player: Player, args: { string })
+		local RoleService = Import("RoleService")
+		local target = if args[1] then resolveTarget(player, args[1]) else player
+		if not target then
+			warn(string.format("%s /hidetag [player] — no player matching %q", tag(player), tostring(args[1])))
+			return
+		end
+		local ok, why = RoleService.setHidden(player, target, hidden)
+		print(string.format("%s /%s: %s%s", tag(player), if hidden then "hidetag" else "showtag", why,
+			if ok then "" else " FAILED"))
+	end
+end
+
 local function cmdTags(_deps: Deps, player: Player, _args: { string })
 	local RoleConfig = require(ReplicatedStorage.Config.RoleConfig)
 	local RoleService = Import("RoleService")
 	print(string.format("%s roles: %s", tag(player), table.concat(RoleConfig.ordered(), ", ")))
 	for _, p in Players:GetPlayers() do
-		local role = RoleService.roleOf(p)
+		local role = RoleService.trueRoleOf(p)
 		if role then
-			print(string.format("  %s — %s", p.Name, role))
+			print(string.format("  %s — %s%s", p.Name, role,
+				if RoleService.isHidden(p) then " (hidden)" else ""))
 		end
 	end
 end
@@ -959,6 +1185,9 @@ end
 local handlers: { [string]: (deps: Deps, player: Player, args: { string }) -> () } = {
 	tag = cmdTag,
 	untag = cmdUntag,
+	hidetag = hideCmd(true),
+	showtag = hideCmd(false),
+	unhidetag = hideCmd(false),
 	tags = cmdTags,
 	roles = cmdTags,
 	football = cmdFootball,
@@ -972,6 +1201,8 @@ local handlers: { [string]: (deps: Deps, player: Player, args: { string }) -> ()
 	grantall = cmdUnlock,
 	grantabilityskin = cmdGrantAbilitySkin,
 	mothership = cmdMothership,
+	banner = cmdBanner,
+	overtime = cmdOvertime,
 	testwin = cmdTestWin,
 	winscreen = cmdTestWin,
 	day = lightingCmd("day"),

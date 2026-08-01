@@ -7,7 +7,8 @@
 	Tracks resolve from Shared.SoundLibrary by name (SoundKit) or from raw
 	"rbxassetid://" entries; an unresolvable set just stays silent (music is an
 	upgrade, never a dependency). All Sounds route through one SoundService
-	"Music" SoundGroup so volume / mute is a single fader.
+	"Music" SoundGroup so volume / mute is a single fader. The last MusicConfig.FinaleLeadTime
+	seconds of a race, and all of overtime, crossfade to FinaleSet at a louder level.
 
 	API (for a future settings menu):
 		MusicController:SetVolume(scale: number)  -- 0..1 master music level
@@ -24,6 +25,7 @@ local Config = ReplicatedStorage.Config
 
 local Network = require(Shared.Network)
 local SoundKit = require(Shared.SoundKit)
+local Enums = require(Shared.Enums)
 local MusicConfig = require(Config.MusicConfig)
 
 local MusicController = {}
@@ -38,9 +40,32 @@ local endedConn: RBXScriptConnection? = nil
 local generation = 0
 local muted = false
 local warnedSets: { [string]: boolean } = {}
+local finale = false
+-- Bumped by every race phase, so a scheduled finale from a race that already ended can't fire into
+-- the next one.
+local finaleToken = 0
 
 local function fadeInfo(): TweenInfo
 	return TweenInfo.new(MusicConfig.CrossfadeTime, Enum.EasingStyle.Linear)
+end
+
+local function groupVolume(): number
+	if muted then
+		return 0
+	end
+	local scale = if finale then (MusicConfig.FinaleVolumeScale or 1) else 1
+	return math.clamp(MusicConfig.Volume * scale, 0, 1)
+end
+
+local function applyGroupVolume(fade: boolean?)
+	if not musicGroup then
+		return
+	end
+	if fade then
+		TweenService:Create(musicGroup, fadeInfo(), { Volume = groupVolume() }):Play()
+	else
+		musicGroup.Volume = groupVolume()
+	end
 end
 
 -- Resolve one config entry to an owned, unparented Sound (nil if unplayable).
@@ -92,6 +117,12 @@ playTrack = function(setName: string)
 	-- doesn't silence a set that has playable siblings.
 	local myGen = generation
 	local count = #tracks
+	-- A one-track set loops NATIVELY instead of restarting through Ended. The restart path rebuilds
+	-- the Sound and fades it up from silence over CrossfadeTime, which lands as a hole in the music --
+	-- and every race track is shorter than a race (Forest is 72s against 120s + 30s of overtime), so
+	-- that hole reliably fell in the final stretch. Multi-track sets still advance on Ended, which is
+	-- what makes them shuffle.
+	local loopSingle = count == 1
 	local idx = pickNextIndex(count)
 	for attempt = 1, count do
 		local tryIdx = ((idx + attempt - 2) % count) + 1
@@ -100,20 +131,22 @@ playTrack = function(setName: string)
 			currentTrackIndex = tryIdx
 			local targetVolume = sound.Volume
 			sound.Volume = 0
-			sound.Looped = false
+			sound.Looped = loopSingle
 			sound.SoundGroup = musicGroup
 			sound.Name = `Music_{setName}_{tryIdx}`
 			sound.Parent = SoundService
 			sound:Play()
 			TweenService:Create(sound, fadeInfo(), { Volume = targetVolume }):Play()
 			currentSound = sound
-			endedConn = sound.Ended:Once(function()
-				sound:Destroy()
-				if generation == myGen then
-					currentSound = nil
-					playTrack(setName)
-				end
-			end)
+			if not loopSingle then
+				endedConn = sound.Ended:Once(function()
+					sound:Destroy()
+					if generation == myGen then
+						currentSound = nil
+						playTrack(setName)
+					end
+				end)
+			end
 			return
 		end
 	end
@@ -190,24 +223,71 @@ local function setForPhase(phase: string, data: any): string?
 	return MusicConfig.PhaseSets[phase]
 end
 
+-- Two set names that resolve to the same tracks (the Forest map races to the finale song already)
+-- must not "switch": that would restart the song for the last 30 seconds. Only the level lifts.
+local function sameTracks(a: string?, b: string?): boolean
+	if a == b then
+		return true
+	end
+	local ta = if a then MusicConfig.Sets[a] else nil
+	local tb = if b then MusicConfig.Sets[b] else nil
+	if not (ta and tb) or #ta ~= #tb then
+		return false
+	end
+	for i, entry in ta do
+		if tb[i] ~= entry then
+			return false
+		end
+	end
+	return true
+end
+
+local function enterFinale()
+	if finale then
+		return
+	end
+	finale = true
+	local set = MusicConfig.FinaleSet
+	if set and MusicConfig.Sets[set] and not sameTracks(currentSetName, set) then
+		switchToSet(set)
+	end
+	applyGroupVolume(true)
+end
+
 local function onRoundPhase(payload: any)
 	local phase = if type(payload) == "table" then payload.phase else nil
 	if type(phase) ~= "string" then
 		return
 	end
+	finaleToken += 1
+	local token = finaleToken
+	finale = false
 	switchToSet(setForPhase(phase, payload.data))
+	applyGroupVolume(true)
+
+	local duration = tonumber(payload.duration)
+	if phase == Enums.Phase.Racing and duration and MusicConfig.FinaleSet then
+		task.delay(math.max(0, duration - (MusicConfig.FinaleLeadTime or 0)), function()
+			if finaleToken == token then
+				enterFinale()
+			end
+		end)
+	end
+end
+
+-- Overtime is all finale, however long the race was.
+local function onOvertime()
+	enterFinale()
 end
 
 function MusicController:SetVolume(scale: number)
 	MusicConfig.Volume = math.clamp(scale, 0, 1)
-	if not muted then
-		musicGroup.Volume = MusicConfig.Volume
-	end
+	applyGroupVolume()
 end
 
 function MusicController:SetMuted(value: boolean)
 	muted = value
-	musicGroup.Volume = if muted then 0 else MusicConfig.Volume
+	applyGroupVolume()
 end
 
 function MusicController:Init()
@@ -219,11 +299,16 @@ function MusicController:Init()
 		musicGroup.Name = "Music"
 		musicGroup.Parent = SoundService
 	end
-	musicGroup.Volume = MusicConfig.Volume
+	applyGroupVolume()
 end
 
 function MusicController:Start()
 	Network.OnClientEvent("RoundPhase"):Connect(onRoundPhase)
+	-- Server-created remote: it doesn't exist until the first overtime, and OnClientEvent
+	-- WaitForChilds it — so this can never sit on the loader's Start chain.
+	task.spawn(function()
+		Network.OnClientEvent("RaceOvertime"):Connect(onOvertime)
+	end)
 	-- Before the first phase broadcast lands (fresh join mid-intermission),
 	-- default to the lobby mood instead of silence.
 	switchToSet(MusicConfig.PhaseSets.Intermission)

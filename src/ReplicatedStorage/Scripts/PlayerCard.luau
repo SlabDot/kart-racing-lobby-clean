@@ -45,6 +45,18 @@ local DEVICE_GLYPH: { [string]: string } = {
 	console = "🎮",
 }
 
+-- Authored art for the same three devices, for the surfaces that draw an ImageLabel rather than a
+-- glyph (the overhead plate). Keyed by the DeviceType attribute DeviceService stamps.
+PlayerCard.DEVICE_ICON = {
+	pc = "rbxassetid://108372881588409",
+	mobile = "rbxassetid://80545677770728",
+	console = "rbxassetid://95126296014583",
+} :: { [string]: string }
+
+-- The win-streak flame the count sits inside. Third-party art, not one of ours — if it ever
+-- moderates out, this is the one place to repoint.
+PlayerCard.STREAK_ICON = "rbxassetid://133944058361242"
+
 function PlayerCard.build(parent: Instance, props: Props?): Refs
 	local p: Props = props or {}
 

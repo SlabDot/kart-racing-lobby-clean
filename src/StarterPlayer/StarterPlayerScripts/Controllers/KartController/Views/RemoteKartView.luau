@@ -340,6 +340,9 @@ function RemoteKartView.attach(kartModel: Model, kartId: string): Handle
 				-- scale loudness by this kart's rendered speed — a stand-still nudge stays quiet.
 				collisionFxHandle.trigger(latestVel)
 				faceHandle.hit()
+				-- No direction on the wire either, so recoil back along its own heading -- right for
+				-- the wall/rear-end hits that dominate, and a plausible rock for the rest.
+				ChassisTilt.jolt(kartModel, -MathUtil.forwardFromYaw(yaw), math.clamp(latestVel / 90, 0.2, 1))
 			end
 		end
 		poseHandlers[poseSlot] = onPose

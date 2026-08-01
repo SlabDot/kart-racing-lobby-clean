@@ -91,6 +91,16 @@ function LapTracker.new(mapName: string, gameLogic: Instance?, lapPart: BasePart
 	local raceStartedAt = 0
 	local firstFinishAt: number? = nil
 	local running = false
+	local lapListeners: { (number, number) -> () } = {}
+
+	-- Every counted lap, whichever path counted it. Overtime (Match) rides this to decide sudden death
+	-- the instant a lap lands, rather than polling standings.
+	local function announceLap(state: RacerState)
+		send("LapUpdated", { userId = state.userId, lap = state.lap })
+		for _, cb in lapListeners do
+			task.spawn(cb, state.userId, state.lap)
+		end
+	end
 
 	local function signedFwd(pos: Vector3): number
 		if not (finishPos and finishFwd) then
@@ -153,7 +163,7 @@ function LapTracker.new(mapName: string, gameLogic: Instance?, lapPart: BasePart
 		state.nextCp = 1
 		state.misses = 0
 		lapLog("%s ✓ COMPLETED lap %d (fallback finish line)", state.name, state.lap)
-		send("LapUpdated", { userId = state.userId, lap = state.lap })
+		announceLap(state)
 	end
 
 	local function advance(pos: { [number]: Vector3 })
@@ -211,7 +221,7 @@ function LapTracker.new(mapName: string, gameLogic: Instance?, lapPart: BasePart
 					state.nextCp = 1 -- re-arm the checkpoint log for the new lap
 					state.misses = 0
 					lapLog("%s ✓ COMPLETED lap %d (dist %.0f / %d nodes)", state.name, lap, dist, nodes)
-					send("LapUpdated", { userId = state.userId, lap = lap })
+					announceLap(state)
 				end
 				continue
 			end
@@ -410,6 +420,10 @@ function LapTracker.new(mapName: string, gameLogic: Instance?, lapPart: BasePart
 
 	function self.stop()
 		running = false
+	end
+
+	function self.onLap(cb: (userId: number, lap: number) -> ())
+		table.insert(lapListeners, cb)
 	end
 
 	function self.isComplete(): boolean

@@ -4,7 +4,10 @@
 --[[@description: Client wrapper around the Monetization remotes: typed prompt/gift entry points +
 	signals, so UI never touches RemoteEvents directly. Also holds the storefront -- the server's
 	answer to what is actually on sale. `robuxFor` returning nil is what tells a Robux button to stay
-	hidden. ]]
+	hidden.
+
+	The storefront is not a one-shot: the server republishes it when a dashboard price moves, and
+	`onStorefront` runs again each time, so every panel that painted off it repaints itself. ]]
 
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 
@@ -17,6 +20,8 @@ local MonetizationController = {}
 local storefront: any = nil
 -- Private: callers want onStorefront, which also covers the already-landed case.
 local storefrontLanded = Signal.New()
+-- A push that beat the initial fetch home is the newer answer; the fetch must not overwrite it.
+local storefrontPushed = false
 
 MonetizationController.OnPaymentFinished = Signal.New()
 MonetizationController.OnPurchaseStatus = Signal.New()
@@ -44,6 +49,14 @@ function MonetizationController:Init()
 	Network.OnClientEvent("GiftValidationFailed"):Connect(function(data)
 		MonetizationController.OnGiftValidationFailed:Fire(data.ItemName, data.Reason)
 	end)
+	Network.OnClientEvent("StorefrontUpdated"):Connect(function(updated)
+		if type(updated) ~= "table" then
+			return
+		end
+		storefront = updated
+		storefrontPushed = true
+		storefrontLanded:Fire(storefront)
+	end)
 end
 
 function MonetizationController:Start()
@@ -62,6 +75,9 @@ function MonetizationController:Start()
 			warn(`[Monetization] storefront attempt {attempt} failed: {answer}`)
 			task.wait(2)
 		end
+		if storefrontPushed then
+			return
+		end
 		-- Settle on an EMPTY storefront rather than leaving it nil: nil means "not answered yet", and
 		-- the shop sits on a loading state forever waiting for an answer that is never coming.
 		storefront = result or { catalog = {}, products = {}, passes = {} }
@@ -73,14 +89,14 @@ function MonetizationController.storefront(): any?
 	return storefront
 end
 
--- Runs now if the storefront already landed, otherwise when it does -- a panel can open either side
--- of the fetch.
+-- Runs now if the storefront already landed, and again on every republish -- a panel can open either
+-- side of the fetch, and a price that moves under an open panel repaints it. `fn` must therefore be
+-- a repaint, not a build.
 function MonetizationController.onStorefront(fn: (any) -> ())
+	storefrontLanded:Connect(fn)
 	if storefront then
 		fn(storefront)
-		return
 	end
-	storefrontLanded:Connect(fn)
 end
 
 -- The Robux price of a catalogue item, or nil when it isn't on sale -- no product made for it yet,

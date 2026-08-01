@@ -11,22 +11,64 @@
 
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local SoundService = game:GetService("SoundService")
+local RunService = game:GetService("RunService")
 local Debris = game:GetService("Debris")
 
 local SoundKit = {}
 
 local LIBRARY_NAME = "SoundLibrary" -- under ReplicatedStorage.Sounds
+local SFX_GROUP_NAME = "SFX"
 
 local function libraryFolder(): Instance?
 	local sounds = ReplicatedStorage:FindFirstChild("Sounds")
 	return sounds and sounds:FindFirstChild(LIBRARY_NAME) or nil
 end
 
--- Route through the "SFX" SoundGroup when it exists (SettingsController creates it), so the
--- SFX toggle can fade library sounds. Absent group = ungrouped, same as before.
-local function sfxGroup(): SoundGroup?
-	local g = SoundService:FindFirstChild("SFX")
-	return (g and g:IsA("SoundGroup")) and g or nil
+local cachedGroup: SoundGroup? = nil
+
+-- The SFX bus every game sound belongs on, so one fader owns them all. CREATED here rather than
+-- looked up: the settings panel used to be the only thing that made it, and anything that played
+-- before that controller loaded — the engine idle loop above all, built once per spawn and then held
+-- for the session — was born ungrouped and stayed deaf to the slider forever after.
+-- Client only. A group made on the server replicates as a SECOND "SFX" under SoundService, and from
+-- then on FindFirstChild picks one of the two: half the sounds route into the copy the player's
+-- slider doesn't own. Server-made sounds are adopted client-side instead (Controllers/Audio/SfxBus).
+function SoundKit.sfxGroup(): SoundGroup?
+	if cachedGroup and cachedGroup.Parent then
+		return cachedGroup
+	end
+	local g = SoundService:FindFirstChild(SFX_GROUP_NAME)
+	if g and g:IsA("SoundGroup") then
+		cachedGroup = g
+		return g
+	end
+	if not RunService:IsClient() then
+		return nil
+	end
+	local ng = Instance.new("SoundGroup")
+	ng.Name = SFX_GROUP_NAME
+	ng.Parent = SoundService
+	cachedGroup = ng
+	return ng
+end
+
+-- Put `inst` on the SFX bus, descendants included — an authored VFX rig or kart model carries its
+-- Sounds inside it, and routing only the top instance is how those slipped past the slider.
+-- A Sound that already has a group is left alone: that's Music, whose fader is separate.
+function SoundKit.route(inst: Instance): Instance
+	local grp = SoundKit.sfxGroup()
+	if not grp then
+		return inst
+	end
+	if inst:IsA("Sound") and inst.SoundGroup == nil then
+		inst.SoundGroup = grp
+	end
+	for _, d in inst:GetDescendants() do
+		if d:IsA("Sound") and d.SoundGroup == nil then
+			d.SoundGroup = grp
+		end
+	end
+	return inst
 end
 
 -- A CLONE of SoundLibrary/<name> (caller owns + parents it), or nil if missing / not a Sound.
@@ -36,12 +78,7 @@ function SoundKit.get(name: string): Sound?
 	local f = libraryFolder()
 	local s = f and f:FindFirstChild(name, true)
 	if s and s:IsA("Sound") then
-		local clone = s:Clone()
-		local grp = sfxGroup()
-		if grp then
-			clone.SoundGroup = grp
-		end
-		return clone
+		return SoundKit.route(s:Clone()) :: Sound
 	end
 	return nil
 end
@@ -51,11 +88,7 @@ end
 function SoundKit.fromId(soundId: string): Sound
 	local s = Instance.new("Sound")
 	s.SoundId = soundId
-	local grp = sfxGroup()
-	if grp then
-		s.SoundGroup = grp
-	end
-	return s
+	return SoundKit.route(s) :: Sound
 end
 
 -- True if the library has a Sound named `name`.

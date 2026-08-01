@@ -31,7 +31,7 @@ return Runtime.compile({
 	Name = "Mini Mode",
 	Icon = "🤏",
 	Image = "rbxassetid://115180367627456",
-	Description = "Shrinks the kart, rider, and hitbox — harder to hit, easier to slip through gaps.",
+	Description = "Shrink down. Harder to hit, easier to slip through gaps.",
 	-- Must outlast the shrink (CONFIG.Duration) so you can't recast while still mini and refresh it
 	-- forever; the extra buffer is the real post-effect cooldown. Mirrors GiantMode (dur 6 / cd 20).
 	Cooldown = CONFIG.Duration + 6,

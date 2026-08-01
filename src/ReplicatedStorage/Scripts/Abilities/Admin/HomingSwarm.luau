@@ -7,7 +7,7 @@ return Runtime.compile({
 	Id = "HomingSwarm",
 	Name = "Homing Swarm",
 	Icon = "🛰️",
-	Description = "Launch a homing bolt at the nearest kart — it curves in, knocks back and stuns.",
+	Description = "A homing bolt that curves into the nearest kart and stuns it.",
 	Cooldown = 10.0,
 	Shape = "nearest",
 	Range = 120,

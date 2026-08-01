@@ -62,6 +62,11 @@ local function refreshLiveKart(player: Player)
 	-- Lazy: KartService owns the kart lifecycle and loads after the economy services.
 	local KartService = require(ServerScriptService.Services.KartService.Main)
 	if not KartService:GetKartModel(player) then
+		-- On foot in the lobby this is the normal case (the equip just persists), but a training player
+		-- with no live kart means the skin visibly did nothing and no one would know why.
+		if player:GetAttribute(Zones.ATTR) == Zones.Zone.Training then
+			warn(`[KartShopService] {player.Name} equipped a skin in training with no live kart to rebuild`)
+		end
 		return
 	end
 	-- A training player is standing in the training area, but a plain respawn claims a LOBBY pad --
@@ -70,6 +75,15 @@ local function refreshLiveKart(player: Player)
 		return
 	end
 	KartService.RespawnKart(player)
+end
+
+-- A skin is equipped per kart, so equipping one for a kart you aren't currently on only ever meant
+-- "wear this next time you pick Kart7" -- the rebuild below resolved the still-equipped kart and the
+-- press looked like it did nothing. Equipping a skin equips its kart.
+local function equipKart(player: Player, kartId: string)
+	if DataService:Get(player, "EquippedKart") ~= kartId then
+		DataService:Set(player, "EquippedKart", kartId)
+	end
 end
 
 -- Starters every profile owns for free (matches DataTemplate). Existing profiles that predate these
@@ -322,6 +336,7 @@ local function equipSkin(player: Player, kartId: string, skinId: string)
 		return map
 	end)
 	Analytics.funnel(player, "Garage", "Equipped", { kartId = kartId, skinId = skinId })
+	equipKart(player, kartId)
 	refreshLiveKart(player)
 	reply(player, "equipSkin", true, if restore then "Default" else skinId)
 end
@@ -378,7 +393,9 @@ function KartShopService.GrantModelSkin(player: Player, skinId: string, source: 
 end
 
 -- Buy a MODEL skin with Coins. Model skins are offered per-kart (their id belongs to one kart in the
--- config) and are useless without that kart, so buying one requires owning the kart — same as equip.
+-- config), but owning that kart is NOT required to buy one: the look is bought once and worn whenever
+-- the kart lands, and refusing the sale only turned "I'll take that for the kart I'm saving for" into
+-- a dead button. Equipping still needs the kart — there is nothing to put it on.
 local function buyModelSkin(player: Player, kartId: string, skinId: string)
 	if not DataService:GetProfile(player) then
 		return reply(player, "buyModelSkin", false, skinId, "no-profile")
@@ -391,9 +408,6 @@ local function buyModelSkin(player: Player, kartId: string, skinId: string)
 	-- it has no price to its owner either — the only way one changes hands is a duel.
 	if KartSkinConfig.isPersonal(skin) then
 		return reply(player, "buyModelSkin", false, skinId, "unknown")
-	end
-	if not KartShopService.ownsKart(player, kartId) then
-		return reply(player, "buyModelSkin", false, skinId, "need-kart")
 	end
 	if KartShopService.ownsModelSkin(player, skinId) then
 		return reply(player, "buyModelSkin", false, skinId, "owned")
@@ -437,6 +451,7 @@ local function equipModelSkin(player: Player, kartId: string, skinId: string)
 		return map
 	end)
 	Analytics.funnel(player, "Garage", "Equipped", { kartId = kartId, skinId = skinId })
+	equipKart(player, kartId)
 	refreshLiveKart(player)
 	reply(player, "equipModelSkin", true, if restore then "Default" else skinId)
 end

@@ -15,12 +15,9 @@
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local UserInputService = game:GetService("UserInputService")
-local SoundService = game:GetService("SoundService")
 local Lighting = game:GetService("Lighting")
 local RunService = game:GetService("RunService")
-local Debris = game:GetService("Debris")
 
-local SoundKit = require(ReplicatedStorage.Scripts.SoundKit)
 local Network = require(ReplicatedStorage.Scripts.Network)
 local Config = ReplicatedStorage.Config
 local MusicConfig = require(Config.MusicConfig)
@@ -34,11 +31,13 @@ local HudScale = require(SharedUI:WaitForChild("HudScale"))
 local MenuManager = require(SharedUI:WaitForChild("MenuManager"))
 local Icon = require(ReplicatedStorage.Scripts.Utilities.ClientModuleUtils._Icon) -- TopbarPlus v3
 local Keybinds = require(SharedUI:WaitForChild("Keybinds"))
+local UiSound = require(SharedUI:WaitForChild("UiSound"))
 local DataController = require(Controllers.DataController)
 local Import = require(SharedUI:WaitForChild("Import"))
 local SlotState = Import("AbilitySlotState")
 local CameraFov = Import("CameraFov")
 local MusicController = require(Controllers:WaitForChild("Audio"):WaitForChild("MusicController"))
+local SfxBus = require(Controllers:WaitForChild("Audio"):WaitForChild("SfxBus"))
 
 local SettingsController = {}
 
@@ -131,36 +130,9 @@ local liveRows: { { row: any, frame: Frame, tab: number, hScale: number } } = {}
 local tabGroups: { [number]: Frame } = {} -- Content.<tab.name>, shown one at a time
 local activeTab = 1
 
-local sfxGroup: SoundGroup?
-
--- SoundGroup.Volume runs to 10, so the 0..1 slider scales this master gain rather than being the
--- ceiling. Library cues are authored quiet (0.28-0.6) and at a flat 1.0 they sat under the music.
-local SFX_GAIN = 2.5
-
--- In-panel cues (open/close belong to MenuManager). Kept local rather than shared: this panel already
--- OWNS the SFX SoundGroup they route through. Volume sits low on purpose -- settings is a place you
--- sit and read. A missing library entry is skipped, never an error (SoundKit.get returns nil).
-local CUE_TICK = "Lap" -- 0.44s, the shortest thing in the library; pitched up it reads as a UI blip
-local CUE_GAP = 0.05
-local lastCueAt = 0
-local function cue(name: string, volume: number, speed: number?)
-	local now = os.clock()
-	if now - lastCueAt < CUE_GAP then
-		return -- dragging a slider or spamming a toggle must not stack into a buzz
-	end
-	lastCueAt = now
-	local sound = SoundKit.get(name)
-	if not sound then
-		return
-	end
-	sound.Volume = volume
-	if speed then
-		sound.PlaybackSpeed = speed
-	end
-	sound.Parent = SoundService
-	sound:Play()
-	Debris:AddItem(sound, math.max(sound.TimeLength / (speed or 1) + 0.25, 3))
-end
+-- In-panel cues (open/close belong to MenuManager) go through Shared/UiSound like every other panel:
+-- it owns the throttle that keeps a dragged slider from stacking into a buzz. Volumes stay low on
+-- purpose -- settings is a place you sit and read.
 local fpsGui: ScreenGui?
 local fpsConn: RBXScriptConnection?
 
@@ -413,9 +385,7 @@ local function applyAll()
 	local sfxOn = getBool("SFXEnabled", true) and not muteAll
 	MusicController:SetVolume(getNumber("MusicVolume", MusicConfig.Volume))
 	MusicController:SetMuted(not musicOn)
-	if sfxGroup then
-		sfxGroup.Volume = if sfxOn then getNumber("SFXVolume", SFX_DEFAULT) * SFX_GAIN else 0
-	end
+	SfxBus.apply(sfxOn, getNumber("SFXVolume", SFX_DEFAULT))
 
 	-- Quality only drives GlobalShadows (a single safe global). Post-processing effects are owned by
 	-- the lighting-preset / match-view systems, so we don't touch them here (that caused a join blur).
@@ -584,7 +554,7 @@ local function wireToggle(frame: Instance, row: any)
 		local nv = not getBool(row.pref, row.default)
 		player:SetAttribute(attrKey(row.pref), nv)
 		-- Pitch carries the direction: up for on, down for off, so the switch is audible without looking.
-		cue(CUE_TICK, 0.3, if nv then 1.5 else 1.1)
+		UiSound.play(UiSound.TICK, 0.3, if nv then 1.5 else 1.1)
 		paintToggle(frame, nv)
 		for _, e in liveRows do -- Mute All flips the effective state of the other audio rows
 			repaintRow(e)
@@ -657,7 +627,7 @@ local function wireKeybind(frame: Instance, row: any)
 				end
 				paintKeybind(frame, row) -- also restores the label when Escape cancels
 				if item or cleared then
-					cue(CUE_TICK, 0.35, 1.3)
+					UiSound.play(UiSound.TICK, 0.35, 1.3)
 					UIAnim.flash(cell) -- the label just swaps text; flash so the rebind reads as landed
 				end
 			end)
@@ -840,7 +810,7 @@ local function openList(row: any, box: GuiObject, setBoxLabel: (string) -> ())
 			player:SetAttribute(attrKey(row.pref), o.value)
 			setBoxLabel(o.label .. "  ▾")
 			applyAll()
-			cue(CUE_TICK, 0.3, 1.4)
+			UiSound.play(UiSound.TICK, 0.3, 1.4)
 			closePopup()
 		end)
 	end
@@ -852,7 +822,7 @@ local function openList(row: any, box: GuiObject, setBoxLabel: (string) -> ())
 	UIAnim.fadeTree(popup, 1, 0)
 	UIAnim.punch(popup, 0.9)
 	UIAnim.fadeTree(popup, 0, 0.12)
-	cue(CUE_TICK, 0.22, 1.25)
+	UiSound.play(UiSound.TICK, 0.22, 1.25)
 end
 
 local function wireDropdown(frame: Instance, row: any)
@@ -1004,7 +974,7 @@ local function renderTab(index: number)
 	closePopup(true) -- discarding with the tab, not dismissing
 	stopCapture()
 	if tabPainted then
-		cue(CUE_TICK, 0.3, 1.15) -- first paint rides Open()'s cue instead of doubling up
+		UiSound.play(UiSound.TICK, 0.3, 1.15) -- first paint rides Open()'s cue instead of doubling up
 	end
 	-- The underline fades rather than blinking on/off, so it stays put and dissolves between tabs.
 	-- Driving transparency (not Visible) keeps it a single springable number. Every layer under Line
@@ -1203,19 +1173,7 @@ function SettingsController.Toggle()
 	MenuManager.toggle("Settings")
 end
 
-local function ensureGroup(name: string): SoundGroup
-	local g = SoundService:FindFirstChild(name)
-	if g and g:IsA("SoundGroup") then
-		return g
-	end
-	local ng = Instance.new("SoundGroup")
-	ng.Name = name
-	ng.Parent = SoundService
-	return ng
-end
-
 function SettingsController:Init()
-	sfxGroup = ensureGroup("SFX") -- SoundKit routes library SFX here
 	SlotState.start() -- idempotent; the Controls tab needs the live slot count in the lobby too
 	CameraFov.start() -- before the panel lookup: the FOV pref must hold even if the panel is missing
 
@@ -1331,7 +1289,7 @@ function SettingsController:Start()
 			for _, e in liveRows do
 				repaintRow(e, true)
 			end
-			cue(CUE_TICK, 0.4, 1.1)
+			UiSound.play(UiSound.TICK, 0.4, 1.1)
 		end)
 	end
 	-- A rebind from any cell repaints the rest, so a key stolen from another action updates there too.

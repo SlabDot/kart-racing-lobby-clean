@@ -7,6 +7,7 @@ local TweenService = game:GetService("TweenService")
 
 local MatchScene = require(script.Parent.Parent.Parent:WaitForChild("MatchScene"))
 local AbilitySweep = require(script.Parent:WaitForChild("AbilitySweep"))
+local SoundKit = require(script.Parent.Parent.Parent:WaitForChild("SoundKit"))
 
 local VFX = {}
 
@@ -73,6 +74,7 @@ function VFX.playSound(parent: Instance, soundId: string, volume: number)
 	s.SoundId = soundId
 	s.Volume = volume
 	AbilitySweep.mark(s)
+	SoundKit.route(s) -- the raw-id fallbacks (Shockwave, TNTDrop, SlimeThrow) obey the SFX slider too
 	s.Parent = parent
 	s:Play()
 	Debris:AddItem(s, 5)

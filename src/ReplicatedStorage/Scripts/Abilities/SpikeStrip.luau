@@ -18,7 +18,7 @@ return Runtime.compile({
 	Name = "Spike Strip",
 	Icon = "🔩",
 	Image = "rbxassetid://138628334275301",
-	Description = "Lay a strip of spikes across the road. Damages and slows opponents.",
+	Description = "Lays spikes across the road. Damages and slows opponents.",
 	Cooldown = 8.0,
 	Shape = "trap",
 

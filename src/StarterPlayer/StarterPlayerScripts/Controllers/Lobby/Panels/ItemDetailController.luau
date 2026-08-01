@@ -26,6 +26,7 @@ local UIAnim = require(SharedUI:WaitForChild("UIAnim"))
 local MenuManager = require(SharedUI:WaitForChild("MenuManager"))
 local UI = require(SharedUI:WaitForChild("UI"))
 local UiSound = require(SharedUI:WaitForChild("UiSound"))
+local ShadowText = require(SharedUI:WaitForChild("ShadowText"))
 
 local ItemDetailController = {}
 
@@ -46,21 +47,7 @@ local giftBtn: GuiButton?
 
 local currentId: string? -- the item being shown; nil while closed
 
--- The authored button labels are a nested shadow/text pair, so both take the same string rather than
--- the caller addressing each.
-local function setText(node: Instance?, value: string)
-	if not node then
-		return
-	end
-	if node:IsA("TextLabel") then
-		(node :: TextLabel).Text = value
-	end
-	for _, child in node:GetDescendants() do
-		if child:IsA("TextLabel") then
-			child.Text = value
-		end
-	end
-end
+local setText = ShadowText.set
 
 -- The drop table fills the whole middle of the card, which is where the glyph and the blurb live —
 -- so the two swap rather than stack.

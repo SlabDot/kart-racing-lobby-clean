@@ -1,7 +1,7 @@
 --@title: BounceBallController
 --[[@description:
 	Client kick for the training knock-props: the bouncy BallsToBounce (BounceBallService) and
-	the Box/Barrel/Cone props (InteractiblePropService). The kart sim runs locally and the server
+	the Box/Barrel/Cone/Wheel props (InteractiblePropService). The kart sim runs locally and the server
 	hands a nearby prop's network ownership to this player (stamping `KnockOwner` + a kind tag).
 	Each frame, for props this player owns that the local kart is touching, we set the prop's
 	velocity outward — applied on the owning client, so it's instant and replicates up, and the
@@ -38,6 +38,8 @@ type Profile = {
 	soundId: string, -- same asset, for a place whose library hasn't been materialized
 	volume: number, -- scales the authored library level; every Props clip is authored hot (1.2)
 	bounce: number, -- studs/sec of velocity change (wall, floor, another prop) that counts as a hit
+	spinSound: string?, -- looped cue held while the prop is still spinning (tyres)
+	spinSoundId: string?,
 }
 
 local PROFILES: { Profile } = {
@@ -46,9 +48,12 @@ local PROFILES: { Profile } = {
 	{ tag = "KnockBox", contactMargin = 3, transfer = 1.1, base = 30, maxSpeed = 170, up = 0.05, maxUp = 28, hitBoost = 15, maxSpin = 14,
 	  sound = "Crate Hit", soundId = "rbxassetid://81629588521032", volume = 0.45, bounce = 32 },
 	{ tag = "KnockBarrel", contactMargin = 3, transfer = 1.2, base = 32, maxSpeed = 185, up = 0.05, maxUp = 26, hitBoost = 16, maxSpin = 26,
-	  sound = "Barrel Hit", soundId = "rbxassetid://127217916118875", volume = 1, bounce = 30 },
+	  sound = "Barrel Hit", soundId = "rbxassetid://127217916118875", volume = 0.45, bounce = 30 },
 	{ tag = "KnockCone", contactMargin = 3, transfer = 1.1, base = 28, maxSpeed = 150, up = 0.03, maxUp = 20, hitBoost = 14, maxSpin = 16,
-	  sound = "Traffic Cone Hit", soundId = "rbxassetid://95895084690102", volume = 1, bounce = 34 },
+	  sound = "Traffic Cone Hit", soundId = "rbxassetid://95895084690102", volume = 0.45, bounce = 34 },
+	{ tag = "KnockWheel", contactMargin = 3, transfer = 1.25, base = 34, maxSpeed = 190, up = 0.06, maxUp = 30, hitBoost = 16, maxSpin = 34,
+	  sound = "Wheel Hit", soundId = "rbxassetid://110398254079899", volume = 0.4, bounce = 28,
+	  spinSound = "Wheel Spin", spinSoundId = "rbxassetid://86342160093649" },
 }
 
 -- Impact SFX. Kick strength picks the volume and a little pitch scatter keeps a prop bouncing down a
@@ -123,6 +128,49 @@ local function checkBounce(prop: BasePart, p: Profile)
 	if prev and (v - prev).Magnitude >= p.bounce then
 		playHit(prop, p, (v - prev).Magnitude)
 	end
+end
+
+-- Spin loop (tyres): a knocked wheel keeps rolling long after the impact, and silence while it does
+-- reads as the prop being fake. Volume + pitch ride the spin rate, so it winds down as the wheel does.
+local SPIN_MIN = 6 -- rad/s under which the wheel counts as stopped
+local SPIN_FULL = 26 -- rad/s at which the loop plays at its authored level
+local SPIN_RANGE = 260
+
+local spinLoops = setmetatable({}, { __mode = "k" }) :: any
+local spinBase = setmetatable({}, { __mode = "k" }) :: any
+
+local function stopSpin(prop: BasePart)
+	local loop = spinLoops[prop]
+	if loop then
+		spinLoops[prop] = nil
+		loop:Destroy()
+	end
+end
+
+local function updateSpin(prop: BasePart, p: Profile)
+	if not p.spinSound then
+		return
+	end
+	local spin = prop.AssemblyAngularVelocity.Magnitude
+	if spin < SPIN_MIN then
+		stopSpin(prop)
+		return
+	end
+	local loop = spinLoops[prop]
+	if not loop then
+		loop = SoundKit.get(p.spinSound) or SoundKit.fromId(p.spinSoundId :: string)
+		loop.Looped = true
+		loop.RollOffMode = Enum.RollOffMode.Linear
+		loop.RollOffMinDistance = ROLL_MIN
+		loop.RollOffMaxDistance = SPIN_RANGE
+		loop.Parent = prop
+		loop:Play()
+		spinLoops[prop] = loop
+		spinBase[loop] = loop.Volume
+	end
+	local a = math.clamp((spin - SPIN_MIN) / (SPIN_FULL - SPIN_MIN), 0, 1)
+	loop.Volume = (spinBase[loop] or 1) * a
+	loop.PlaybackSpeed = 0.85 + 0.5 * a
 end
 
 local function localKart(): Model?
@@ -203,6 +251,7 @@ function BounceBallController:Start()
 					kick(prop, profile, pos, kartReach, vel, look)
 				end
 				checkBounce(prop, profile)
+				updateSpin(prop, profile)
 			end
 		end
 	end)

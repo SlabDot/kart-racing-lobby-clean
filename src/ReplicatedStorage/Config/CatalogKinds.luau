@@ -137,6 +137,57 @@ CatalogKinds.List = { "Karts", "Abilities", "Paints", "ModelSkins", "AbilitySkin
 -- dashboard EXACTLY.
 CatalogKinds.ProductOverrides = {} :: { [string]: string } -- "<kind>:<id>" -> product name
 
+-- Developer-product IDS, which outrank both the convention and an override wherever one is listed:
+-- an id survives the product being renamed on the dashboard, a name does not. The comment is the
+-- dashboard's display name at the time of writing -- it is documentation, nothing reads it.
+CatalogKinds.ProductIds = {
+	["Karts:Kart1"] = 3612561645, -- Toy Car
+	["Karts:Kart7"] = 3612561685, -- Truck
+	["Karts:Kart3"] = 3612561741, -- Golf Kart
+	["Karts:Kart2"] = 3612561798, -- ATV
+	["Karts:Kart4"] = 3612561825, -- Formula Car
+	["Karts:Kart6"] = 3612561862, -- Super Car
+
+	["ModelSkins:Kart1_HoverKart"] = 3612562066, -- Hover Kart
+	["ModelSkins:Kart5_HotShot"] = 3612562122, -- Hotshot
+	["ModelSkins:Kart7_RoadHog"] = 3612562182, -- Road Hog
+	["ModelSkins:Kart3_Ambulance"] = 3612562224, -- Ambulance
+	["ModelSkins:Kart2_Voltquad"] = 3612562265, -- Voldquad
+	["ModelSkins:Kart4_ApexGT"] = 3612562312, -- Apex GT
+	["ModelSkins:Kart6_Hypercar"] = 3612562386, -- Hypercar
+
+	["Abilities:Magnetizer"] = 3612563236, -- Magnetizer
+	["Abilities:MiniMode"] = 3612563274, -- Mini Mode
+	["Abilities:SlimeThrow"] = 3612563322, -- Slime Throw
+	["Abilities:TNTDrop"] = 3612563373, -- TNT Drop
+	["Abilities:BEWARE"] = 3612563415, -- BEWARE!
+	["Abilities:BalloonBoost"] = 3612563454, -- Balloon Boost
+	["Abilities:DiscoFever"] = 3612563496, -- Dance Party
+	["Abilities:GiantMode"] = 3612563532, -- Giant Mode
+	["Abilities:Invisibility"] = 3612563612, -- Invisibility
+	["Abilities:Rocket"] = 3612563654, -- Rocket Launcher
+	["Abilities:UFO"] = 3612563697, -- UFO
+	["Abilities:BlackHole"] = 3612563734, -- Black Hole
+
+	["AbilitySkins:Magnetizer_Voidpull"] = 3612563829, -- Voidpull
+	["AbilitySkins:SlimeThrow_Tomato"] = 3612563864, -- Tomato Throw
+	["AbilitySkins:TNTDrop_TimeBomb"] = 3612563913, -- Time Bomb
+	["AbilitySkins:BEWARE_Industrial"] = 3612564078, -- Industrial
+	["AbilitySkins:BalloonBoost_Paraglider"] = 3612564176, -- Paraglider
+	["AbilitySkins:DiscoFever_Sun"] = 3612564237, -- The Sun
+	["AbilitySkins:Rocket_Wingman"] = 3612564322, -- Wingman
+	["AbilitySkins:UFO_Mothership"] = 3612564391, -- Mothership
+	["AbilitySkins:BlackHole_Tornado"] = 3612564433, -- Tornado
+	["AbilitySkins:BlackHole_Singularity"] = 3612564464, -- Singularity
+	["AbilitySkins:Shield_Aegis"] = 3612570784, -- Aegis
+	["AbilitySkins:NitroBoost_Blue"] = 3612570872, -- Blue flame
+	["AbilitySkins:Jump_Chopper"] = 3612571202, -- Chopper
+} :: { [string]: number }
+
+function CatalogKinds.productId(kind: string, id: string): number?
+	return CatalogKinds.ProductIds[`{kind}:{id}`]
+end
+
 function CatalogKinds.productName(kind: string, id: string): string
 	local override = CatalogKinds.ProductOverrides[`{kind}:{id}`]
 	if override then

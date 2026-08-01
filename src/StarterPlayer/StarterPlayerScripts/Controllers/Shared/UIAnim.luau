@@ -344,6 +344,9 @@ end
 -- Fade an authored subtree to `alpha` (0 = exactly as authored, 1 = fully invisible) without needing a
 -- CanvasGroup — for art built as a wrapper frame plus child images/strokes, where driving one node's
 -- transparency leaves the rest of it solid. Interrupt-safe: a re-fade abandons the one in flight.
+-- That interrupt is per-NODE and shared with the motion helpers: slideIn/riseIn/sinkOut stamp the same
+-- generation, so calling one of those on the SAME root AFTER this kills the fade mid-flight and parks
+-- the tree at whatever alpha it had reached. Move first, fade second.
 function UIAnim.fadeTree(root: GuiObject, alpha: number, duration: number?, onDone: (() -> ())?)
 	runFade(root, math.clamp(alpha, 0, 1), duration or ENTER_TIME, bumpGen(root), onDone)
 end
@@ -816,6 +819,143 @@ function UIAnim.shine(
 			end
 		end
 	end)
+end
+
+-- What colour a light passing over this label can actually be SEEN in. White is the highlight
+-- everywhere it has somewhere to go, but a label that is already white (the restock clock, the board
+-- title) has none, so the pass borrows the most saturated colour of the label's own ramp and reads as
+-- a tinted light instead of a brighter one.
+local function highlightFor(label: TextLabel): Color3
+	local gradient = label:FindFirstChildOfClass("UIGradient")
+	if not gradient then
+		return Color3.new(1, 1, 1)
+	end
+	local lightest, accent, saturation = 0, nil, 0
+	for _, key in gradient.Color.Keypoints do
+		local c = key.Value
+		local high, low = math.max(c.R, c.G, c.B), math.min(c.R, c.G, c.B)
+		lightest = math.max(lightest, (high + low) / 2)
+		local s = if high > 0 then (high - low) / high else 0
+		if s > saturation then
+			saturation, accent = s, c
+		end
+	end
+	return if lightest > 0.85 and accent then accent else Color3.new(1, 1, 1)
+end
+
+-- A light streak that crosses a label and comes back around -- the gleam a storefront sign or a
+-- title wears. Sibling of shine(), and the right one whenever the label's OWN gradient carries
+-- meaning: sliding a tier ramp or a stock ramp turns the highlight into a hue change (the tier
+-- appears to shift colour) and, past a small slide, drags the ramp off the word entirely. This
+-- leaves the authored art untouched and passes a light over it instead.
+--
+-- The streak rides a WHITE COPY of the label parented under it, because a GuiObject honours only one
+-- UIGradient -- the label's own is already spoken for. The copy is invisible except where the band
+-- crosses, so nothing is double-drawn.
+-- Returns stop(), now() -- stop removes the copy (a label that gets destroyed MUST be stopped), and
+-- now() jumps the queue and sweeps immediately, for the moment the label's text CHANGES: the light
+-- catching the new word is what makes it read as newly arrived rather than as a correction.
+function UIAnim.gleam(
+	label: TextLabel?,
+	opts: {
+		band: number?,
+		sweep: number?,
+		gap: number?,
+		rotation: number?,
+		strength: number?,
+		delay: number?,
+		color: Color3?,
+	}?
+): (() -> (), () -> ())
+	if reduced or not label then
+		return function() end, function() end
+	end
+	local o = opts or {}
+	local band = o.band or 0.09
+	local rotation = o.rotation or 25
+
+	local streak = label:Clone()
+	for _, c in streak:GetChildren() do
+		c:Destroy() -- the copy's job is the band; its own stroke would draw a second outline
+	end
+	streak.Name = "_gleam"
+	streak.BackgroundTransparency = 1
+	streak.TextColor3 = o.color or highlightFor(label)
+	streak.TextTransparency = 0
+	streak.TextStrokeTransparency = 1
+	streak.Size = UDim2.fromScale(1, 1)
+	streak.Position = UDim2.new()
+	streak.AnchorPoint = Vector2.zero
+	streak.ZIndex = label.ZIndex + 1
+	-- Not inherited from the label: a label that was hidden when the copy was made (an empty pedestal)
+	-- would otherwise never gleam again once it came back. Hiding is the PARENT's job.
+	streak.Visible = true
+	streak.Parent = label
+
+	local gradient = Instance.new("UIGradient")
+	gradient.Color = ColorSequence.new(Color3.new(1, 1, 1))
+	gradient.Rotation = rotation
+	gradient.Transparency = NumberSequence.new({
+		NumberSequenceKeypoint.new(0, 1),
+		NumberSequenceKeypoint.new(math.max(0.01, 0.5 - band), 1),
+		NumberSequenceKeypoint.new(0.5, o.strength or 0.05),
+		NumberSequenceKeypoint.new(math.min(0.99, 0.5 + band), 1),
+		NumberSequenceKeypoint.new(1, 1),
+	})
+	local rad = math.rad(rotation)
+	local dir = Vector2.new(math.cos(rad), math.sin(rad))
+	gradient.Offset = -dir
+	gradient.Parent = streak
+
+	local text = label:GetPropertyChangedSignal("Text"):Connect(function()
+		streak.Text = label.Text
+	end)
+
+	-- One-way and repeating, unlike shine()'s oscillation: a highlight that slid back the way it came
+	-- would read as a wiper. The band starts and ends clear of the word, so the jump back to the start
+	-- is invisible, and DelayTime is the beat between passes -- a constantly-sweeping sign reads as
+	-- flashing rather than as glass.
+	local sweep = o.sweep or 0.85
+	local info = TweenInfo.new(sweep, Enum.EasingStyle.Linear, Enum.EasingDirection.Out, -1, false, o.gap or 2.6)
+	local tween = TweenService:Create(gradient, info, { Offset = dir })
+	-- A second, undelayed tween for now(): DelayTime applies to every play of the looping one, so
+	-- replaying it to sweep on demand would sit out the whole beat first.
+	local once = TweenService:Create(gradient, TweenInfo.new(sweep, Enum.EasingStyle.Linear), { Offset = dir })
+	local stopped = false
+	local function play()
+		if not stopped then
+			tween:Play()
+		end
+	end
+	once.Completed:Connect(function(state)
+		if state == Enum.PlaybackState.Completed then
+			gradient.Offset = -dir
+			play()
+		end
+	end)
+	if (o.delay or 0) > 0 then
+		task.delay(o.delay, play)
+	else
+		play()
+	end
+
+	local function now()
+		if stopped then
+			return
+		end
+		tween:Cancel() -- two tweens on one property fight; the loop resumes off once.Completed
+		gradient.Offset = -dir
+		once:Play()
+	end
+
+	return registerLoop(function()
+		stopped = true
+		tween:Cancel()
+		once:Cancel()
+		text:Disconnect()
+		streak:Destroy()
+	end),
+		now
 end
 
 -- The authored resting Position, captured once (before we ever offset it) so drift animations

@@ -35,7 +35,9 @@ local Grants = require(script.Parent.Grants)
 
 type Handler = (player: Player, receipt: ReceiptInfo) -> ()
 
-local handlers: { [string]: Handler } = {}
+-- Keyed by product name, and additionally by product id for the rows CatalogKinds pins one to --
+-- those carry a free-form dashboard name that no convention can reproduce.
+local handlers: { [string | number]: Handler } = {}
 
 -- Both halves of a product: the buy and its gift twin award identically, the gift flow just routes
 -- the recipient through as `player`.
@@ -55,7 +57,8 @@ end
 -- buyer's own client, not a gift to someone who already has it. Paying nothing back would be taking
 -- Robux for nothing.
 for _, entry in Catalog.entries() do
-	register(entry.product, function(player, receipt)
+	local handler: Handler
+	handler = function(player, receipt)
 		if Catalog.grant(player, entry.kind, entry.id) then
 			return
 		end
@@ -65,7 +68,11 @@ for _, entry in Catalog.entries() do
 			Import("Analytics").earnedVolts(player, refund, AnalyticsConfig.Transaction.DuplicateRefund, entry.product)
 		end
 		warn(`[Monetization] {player.Name} already owned {entry.kind}/{entry.id}; refunded {refund} Volts`)
-	end)
+	end
+	register(entry.product, handler)
+	if entry.productId then
+		handlers[entry.productId] = handler
+	end
 end
 
 return handlers

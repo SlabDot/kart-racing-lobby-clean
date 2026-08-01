@@ -15,6 +15,7 @@ local AbilityConfigs = require(Shared.Abilities)
 local AbilityShopConfig = require(Config.AbilityShopConfig)
 local KartShopConfig = require(Config.KartShopConfig)
 local KartSkinConfig = require(Config.KartSkinConfig)
+local PriceConfig = require(Config.PriceConfig)
 local DataController = require(Controllers.DataController)
 local Monetization = require(Controllers:WaitForChild("Monetization"):WaitForChild("MonetizationController"))
 local PlayerState = require(Controllers:WaitForChild("Shared"):WaitForChild("PlayerState"))
@@ -165,7 +166,22 @@ end
 
 function GarageActions.onAction()
 	if S.mode == "abilities" and S.subMode == "abilitySkins" then
-		AbilitySkins.equip(S.currentAbility()) -- equip only; PREVIEW is its own button
+		local abilityId = S.currentAbility()
+		local skinId = AbilitySkins.selected
+		-- A locked skin BUYS, an owned one equips -- the same two-state CTA the paint and model-skin
+		-- strips have. Without the buy half the panel advertised a Volts price for ability skins that
+		-- nothing on the client could ever spend, so the button read ⚡5000 and did nothing.
+		if skinId ~= "Default" and not Data.ownsAbilitySkin(skinId) then
+			local price = PriceConfig.voltsOr("AbilitySkins", skinId)
+			if price > 0 and Data.coins() >= price then
+				Network:FireServer("AbilitySkinBuyRequest", skinId)
+				GarageAudio.bought()
+			else
+				GarageRefresh.denyPurchase()
+			end
+			return
+		end
+		AbilitySkins.equip(abilityId) -- owned; PREVIEW is its own button
 		return
 	end
 	if S.mode == "abilities" then
@@ -186,16 +202,14 @@ function GarageActions.onAction()
 		end
 		return
 	end
-	-- A skin needs the kart under it: the server refuses every skin buy and equip for a kart you do not
-	-- own ("need-kart"), so while the kart is unowned EVERY skin branch below stands down and the press
-	-- falls through to buying the kart itself. That is what the panel is offering in that state, and a
-	-- button has to do what it says.
-	local focusKart = S.currentKart()
-	local ownsFocusKart = focusKart ~= nil and Data.ownedKartSet()[focusKart.Id] == true
-
 	-- On the PAINT/SKINS sub-tabs, a focused locked skin owns the BUY button: spend currency to unlock
 	-- it (global unlock), mirroring the kart/ability buy. Equipping stays a separate tap on the tile.
-	if ownsFocusKart and S.subMode == "paint" and S.selectedSkin ~= "Default" and not Data.ownsSkin(S.selectedSkin) then
+	--
+	-- Owning the kart is NOT a condition. It used to be, and the panel never agreed: the readout shows
+	-- the SKIN and its price whether or not the kart is owned, so standing the branch down meant a
+	-- button reading "🔒 PAINT ⚡800" spent 12,000 on a kart instead. The server sells skins on their
+	-- own now, so the press does what the button says and the kart is bought from its own tab.
+	if S.subMode == "paint" and S.selectedSkin ~= "Default" and not Data.ownsSkin(S.selectedSkin) then
 		local s = KartShopConfig.skinById(S.selectedSkin)
 		if s and Data.coins() >= s.Price then
 			Network:FireServer("KartSkinBuyRequest", S.selectedSkin)
@@ -204,7 +218,7 @@ function GarageActions.onAction()
 			GarageRefresh.denyPurchase()
 		end
 		return
-	elseif ownsFocusKart and S.subMode == "skins" and S.selectedModelSkin ~= "Default" and not Data.ownsModelSkin(S.selectedModelSkin) then
+	elseif S.subMode == "skins" and S.selectedModelSkin ~= "Default" and not Data.ownsModelSkin(S.selectedModelSkin) then
 		local d = S.currentKart()
 		local s = d and KartSkinConfig.skinById(d.Id, S.selectedModelSkin)
 		if s and Data.coins() >= s.Price then
@@ -224,11 +238,15 @@ function GarageActions.onAction()
 	-- Equip or Unequip, so a press has to do whichever it says. Taking one off is equipping "Default",
 	-- the kart's own look. Locked skins never reach here (they BUY, handled above), and Default itself
 	-- cannot be unequipped — there is nothing underneath it.
+	-- WORN, not merely equipped (Data.skinIsWorn): a skin saved on a kart the player isn't riding still
+	-- reads Equip, and pressing it puts them on that kart wearing it, rather than taking off a skin they
+	-- can't currently see.
 	local function toggleSkin(remote: string, current: string, selected: string)
-		if current == selected and selected == "Default" then
+		local worn = Data.skinIsWorn(kartId, current, selected)
+		if worn and selected == "Default" then
 			return
 		end
-		local target = if current == selected then "Default" else selected
+		local target = if worn then "Default" else selected
 		Network:FireServer(remote, kartId, target)
 		GarageAudio.equipped(desc.Rarity)
 	end

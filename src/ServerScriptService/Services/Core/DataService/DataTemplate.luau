@@ -122,6 +122,9 @@ return {
 	-- RoleConfig.Staff list is separate and always applies on top.
 	Role = "",
 
+	-- Self-applied "go incognito": suppresses the plate and the chat prefix without touching the rank.
+	RoleHidden = false,
+
 	-- Team id. "FFA" = free-for-all, "Red"/"Blue" for 2-team modes. Spawn
 	-- stamps this onto the kart Model for client team-aware systems.
 	TeamId = "FFA",

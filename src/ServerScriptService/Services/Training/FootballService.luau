@@ -305,7 +305,7 @@ local function finishMatch(winner: number)
 		end
 		wipeScore()
 		kickoff(1.5)
-		broadcast("⚽  KICKOFF", string.format("new match — first to %d", FootballConfig.ScoreToWin))
+		broadcast("⚽  KICKOFF", string.format("new match, first to %d", FootballConfig.ScoreToWin))
 		refresh("KICKOFF")
 	end)
 end

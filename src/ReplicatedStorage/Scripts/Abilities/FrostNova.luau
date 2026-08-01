@@ -8,7 +8,7 @@ return Kit.define({
 	Disabled = true, -- parked: not in active roster
 	Name = "Frost Nova",
 	Icon = "❄️",
-	Description = "Burst of frost — nearby karts skid, spin, and freeze for a beat.",
+	Description = "A burst of frost. Nearby karts skid, spin, and freeze.",
 	Cooldown = 10.0,
 	Target = { shape = "aoe", range = 24 },
 	Effects = {

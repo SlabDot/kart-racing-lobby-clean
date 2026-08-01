@@ -28,7 +28,7 @@ return Runtime.compile({
 	Name = "Magnetizer",
 	Icon = "🧲",
 	Image = "rbxassetid://89225950488535",
-	Description = "Equip the magnet: it pulses on whenever a kart comes near. Ally → mutual top-speed boost. Enemy → slowdown.",
+	Description = "A magnet that boosts nearby allies and drags down nearby enemies.",
 	Cooldown = MagnetRig.CONFIG.Cooldown,
 	Config = MagnetRig.CONFIG,
 

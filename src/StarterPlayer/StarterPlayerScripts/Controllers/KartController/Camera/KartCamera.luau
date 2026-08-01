@@ -30,6 +30,8 @@ local Import = require(script:FindFirstAncestor("Controllers").Shared.Import)
 local InputGather = Import("InputGather")
 local CameraKit = Import("CameraKit")
 local CameraFov = Import("CameraFov")
+local CameraShake = Import("CameraShake")
+local CameraPunch = Import("CameraPunch")
 
 local KartCamera = {}
 
@@ -169,6 +171,34 @@ local TUNE = table.freeze({
 	SPECTACLE_ROLL_FREQ = 1.6,
 })
 
+-- What the chase cam feeds CameraShake. Impacts come in from OwnKartView (it has the impact speed
+-- and the push direction); everything here is a state edge the camera already tracks.
+local SHAKE = table.freeze({
+	-- Touchdown. LAND_MIN sits above TUNE.LAND_TRIGGER_VVEL so a kerb hop is landDip alone
+	-- and only a real drop adds shake on top.
+	LAND_MIN_VVEL = 34,
+	LAND_MAX_VVEL = 165,
+	LAND_MAX = 0.55,
+	LAND_FOV = -5, -- the lens crunches IN on touchdown, opposite of the boost punch
+	LAND_DOLLY = -1.6,
+
+	-- Takeoff, from any source -- an ability hop, a ramp, a kerb -- since they all read as
+	-- "the ground let go while moving up".
+	HOP_MIN_VVEL = 26,
+	HOP_MAX_VVEL = 120,
+	HOP_MAX = 0.3,
+	HOP_FOV = 5,
+
+	-- On top of the sustained BOOST_FOV_PEAK: that one holds the lens open for the whole boost,
+	-- this is the snap at the moment it fires. Scaled by the boost's own magnitude rather than the
+	-- mini-turbo tier -- the tier is zeroed in the same sim tick the release awards the boost, so it
+	-- always reads 0 by the time this edge fires. Magnitude survives, and it covers panels too.
+	BOOST_FOV = 7,
+	BOOST_FOV_AT_FULL = 9, -- added on top at a tier-3-sized boost
+	BOOST_DOLLY = 2,
+	SPECTACLE = 0.8, -- flung/spun by TNT, BlackHole, a rocket: the biggest hit in the game
+})
+
 local BIND_NAME = "KartCameraStep"
 
 -- Bound target + connections.
@@ -210,6 +240,8 @@ local sizeMul = 1
 
 local prevYaw = 0
 local prevAirborne = false
+local prevBoosting = false
+local prevSpectacle = false
 local lastPos = Vector3.zero
 local primed = false
 local lastAnchor: Vector3? = nil -- last kart pivot we framed; persists across stop/start for switch handover
@@ -286,11 +318,21 @@ end
 
 local function step(dt: number)
 	dt = math.max(0, dt)
-	if matchHold then return end -- the pre-race match view owns the camera; don't fight it
+	-- Every early return below means we aren't driving the lens this frame. Drop the shake state
+	-- with them, or a hit taken on the way into the garage fires when the chase cam comes back.
+	if matchHold then
+		CameraShake.reset()
+		CameraPunch.reset()
+		return -- the pre-race match view owns the camera; don't fight it
+	end
 	-- Park while something else holds the camera (garage, spectate). We render at Camera priority, so
 	-- without this we'd overwrite their CFrame every frame and their view would never appear. Staying
 	-- bound (rather than being torn down) means we simply resume when their claim lifts.
-	if not CameraKit.isTop(CAM_OWNER) then return end
+	if not CameraKit.isTop(CAM_OWNER) then
+		CameraShake.reset()
+		CameraPunch.reset()
+		return
+	end
 	local s = stateRef
 	local m = kartModel
 	local stats = statsRef
@@ -301,7 +343,15 @@ local function step(dt: number)
 	-- Water plunge: hold the camera where it is while the kart drops into a water hazard, so the
 	-- view doesn't chase the fall. The server clears Drowning on the road respawn; the big pose
 	-- jump then snaps the camera cleanly (TELEPORT_THRESHOLD) without an ease through the void.
-	if m:GetAttribute("Drowning") == true then return end
+	if m:GetAttribute("Drowning") == true then
+		CameraShake.reset()
+		CameraPunch.reset()
+		return
+	end
+
+	-- Ability / impact framing pulses. Stepped once here and folded into the distance and FOV
+	-- stacks below, so they compose with the normal framing instead of overriding it.
+	local punchFov, punchDolly = CameraPunch.step(dt)
 
 	local pos, yaw = readPose()
 	local snap = (not primed) or ((pos - lastPos).Magnitude > TUNE.TELEPORT_THRESHOLD)
@@ -404,7 +454,12 @@ local function step(dt: number)
 	local pitchTarget = math.clamp(Sm.vvel * TUNE.PITCH_FROM_VVEL, TUNE.MIN_PITCH, TUNE.MAX_PITCH)
 
 	local landed = prevAirborne and (not airborne) and (s.verticalVel <= TUNE.LAND_TRIGGER_VVEL)
+	local tookOff = (not prevAirborne) and airborne
+	local boostStarted = boosting and not prevBoosting
+	local spectacleStarted = spectacle and not prevSpectacle
 	prevAirborne = airborne
+	prevBoosting = boosting
+	prevSpectacle = spectacle
 
 	if snap then
 		Sm.yaw = yaw
@@ -424,6 +479,8 @@ local function step(dt: number)
 		Sm.accelPunch = 0
 		Sm.speedLag = speed
 		Sm.airBlend = if airborne and not followAir then 1 else 0
+		CameraShake.reset() -- a teleport/respawn must not carry the last hit's shake through the cut
+		CameraPunch.reset()
 		primed = true
 	else
 		-- Hold altitude loosely in the air (unless an ability wants tight follow),
@@ -463,8 +520,37 @@ local function step(dt: number)
 	local right = Vector3.new(-fwd.Z, 0, fwd.X)
 	local anchor = Vector3.new(pos.X, Sm.anchorY, pos.Z)
 
+	-- Shake feeds. Skipped on a snap frame: the channels were just reset and the edges
+	-- (airborne, boosting) are meaningless across a teleport.
+	if not snap then
+		if landed then
+			local hit = math.clamp(
+				(-s.verticalVel - SHAKE.LAND_MIN_VVEL) / (SHAKE.LAND_MAX_VVEL - SHAKE.LAND_MIN_VVEL), 0, 1)
+			CameraShake.impulse(hit * SHAKE.LAND_MAX, -Vector3.yAxis)
+			CameraPunch.fov(hit * SHAKE.LAND_FOV)
+			CameraPunch.dolly(hit * SHAKE.LAND_DOLLY)
+		end
+		if tookOff and s.verticalVel > SHAKE.HOP_MIN_VVEL then
+			local launch = math.clamp(
+				(s.verticalVel - SHAKE.HOP_MIN_VVEL) / (SHAKE.HOP_MAX_VVEL - SHAKE.HOP_MIN_VVEL), 0, 1)
+			CameraShake.impulse(launch * SHAKE.HOP_MAX, Vector3.yAxis)
+			CameraPunch.fov(launch * SHAKE.HOP_FOV)
+		end
+		if boostStarted then
+			-- Speed is sold by the lens opening and the rig backing off, never by shake: a boost the
+			-- player asked for shouldn't feel like a crash.
+			local ref = math.max(stats.DriftReleaseBoost3Magnitude, 1)
+			local strength = math.clamp(s.boostMagnitude / ref, 0, 1)
+			CameraPunch.fov(SHAKE.BOOST_FOV + SHAKE.BOOST_FOV_AT_FULL * strength)
+			CameraPunch.dolly(SHAKE.BOOST_DOLLY)
+		end
+		if spectacleStarted then
+			CameraShake.impulse(SHAKE.SPECTACLE)
+		end
+	end
+
 	local camPos = anchor
-		- fwd * (Sm.dist + Sm.accelPunch * TUNE.ACCEL_DIST_BONUS)
+		- fwd * (Sm.dist + Sm.accelPunch * TUNE.ACCEL_DIST_BONUS + punchDolly)
 		+ Vector3.yAxis * (Sm.height - Sm.landDip)
 		+ right * Sm.lateral
 	local lookAt = anchor
@@ -507,7 +593,7 @@ local function step(dt: number)
 	-- was swallowed at speed (the stack already sits at MAX_FOV there) and only read at a standstill.
 	local targetFov = math.clamp(
 		math.clamp(
-			Sm.fov + Sm.boostFov + Sm.accelPunch * TUNE.ACCEL_FOV_BONUS
+			Sm.fov + Sm.boostFov + Sm.accelPunch * TUNE.ACCEL_FOV_BONUS + punchFov
 				+ (if typeof(warpFov) == "number" then warpFov else 0),
 			1, TUNE.MAX_FOV
 		) + CameraFov.offset(),
@@ -522,16 +608,19 @@ local function step(dt: number)
 		introUntil = now + INTRO_DUR
 		introPending = false
 	end
+	local outCF, outFov = targetCF, targetFov
 	if introFrom and now < introUntil then
 		local a = 1 - (introUntil - now) / INTRO_DUR
 		a = a * a * (3 - 2 * a) -- smoothstep ease-in-out
-		cam.CFrame = (introFrom :: CFrame):Lerp(targetCF, a)
-		cam.FieldOfView = introFromFov + (targetFov - introFromFov) * a
+		outCF = (introFrom :: CFrame):Lerp(targetCF, a)
+		outFov = introFromFov + (targetFov - introFromFov) * a
 	else
 		introFrom = nil
-		cam.CFrame = targetCF
-		cam.FieldOfView = targetFov
 	end
+	-- Shake rides on top of the finished pose (intro included) so it never feeds back into the
+	-- smoothed channels -- they frame the kart, this layer only kicks the lens.
+	cam.CFrame = CameraShake.apply(outCF, dt)
+	cam.FieldOfView = outFov
 end
 
 -- On respawn Roblox reverts the camera; re-assert Scriptable, rebuild free-look,

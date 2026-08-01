@@ -7,7 +7,6 @@
 ]]
 
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
-local RunService = game:GetService("RunService")
 
 local Shared = ReplicatedStorage.Scripts
 local Config = ReplicatedStorage.Config
@@ -149,16 +148,11 @@ local function setCta(opts: {
 			widget.Visible = on
 		end
 	end
+	-- nil = no developer product for it, in Studio and live alike, and the button hides rather than
+	-- advertising a price nothing can charge. Never fall back to PriceConfig's converted number here:
+	-- what the storefront returns is what the player is charged, and a number the prompt can't honour
+	-- is a button that takes a press and does nothing.
 	local robuxPrice = if forSale and opts.robux then Monetization.robuxFor(opts.robux.kind, opts.robux.id) else nil
-	-- STUDIO ONLY. The storefront lists an item exactly when a developer product carrying its name
-	-- exists, and this place has none yet — so robuxFor answers nil for everything and the button can
-	-- never be seen while the panel is being built. In Studio it falls back to PriceConfig's converted
-	-- price purely so the button is visible; the prompt still goes through the server, which refuses
-	-- without a real product. LIVE IS UNCHANGED: a price with no product stays hidden rather than
-	-- offering a purchase that cannot complete. Delete this once the products exist.
-	if not robuxPrice and forSale and opts.robux and RunService:IsStudio() then
-		robuxPrice = PriceConfig.robux(opts.robux.kind, opts.robux.id)
-	end
 	S.robuxTarget = if robuxPrice then opts.robux else nil
 	-- A Volts price of 0 (or none) means NOT SOLD for Volts, not "free": the button hides instead of
 	-- advertising ⚡0 for something the server would hand over for nothing. Same rule the server-side
@@ -301,13 +295,13 @@ local function refreshKart()
 	elseif S.subMode == "paint" then
 		setCta({
 			owned = true,
-			equipped = Data.equippedSkinOf(kartId) == S.selectedSkin,
+			equipped = Data.skinIsWorn(kartId, Data.equippedSkinOf(kartId), S.selectedSkin),
 			labelOff = "Equip", labelOn = "Unequip",
 		})
 	elseif S.subMode == "skins" then
 		setCta({
 			owned = true,
-			equipped = Data.equippedModelSkinOf(kartId) == S.selectedModelSkin,
+			equipped = Data.skinIsWorn(kartId, Data.equippedModelSkinOf(kartId), S.selectedModelSkin),
 			labelOff = "Equip", labelOn = "Unequip",
 		})
 	else

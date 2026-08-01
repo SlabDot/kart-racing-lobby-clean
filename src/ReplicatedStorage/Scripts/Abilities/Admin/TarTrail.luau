@@ -7,7 +7,7 @@ return Runtime.compile({
 	Id = "TarTrail",
 	Name = "Tar Trail",
 	Icon = "🛢️",
-	Description = "Lay a trail of sticky tar behind you — karts that drive over it bog down and lose brakes.",
+	Description = "Lay sticky tar behind you. Karts that cross it bog down.",
 	Cooldown = 12.0,
 	Shape = "trap",
 	Steps = {

@@ -116,6 +116,14 @@ function GarageData.equippedModelSkinOf(kartId: string): string
 	return id
 end
 
+-- Is the focused skin the one actually ON the player right now? An equip row for a kart they aren't
+-- riding is saved, not worn -- reading the row alone offered Unequip for a skin sitting on Kart7 while
+-- they drove Kart5, so reaching it meant taking it off and putting it straight back on. Equipping a
+-- skin is what moves them onto its kart (KartShopService.equipKart), and this is the test that says so.
+function GarageData.skinIsWorn(kartId: string, equippedSkinId: string, selectedSkinId: string): boolean
+	return equippedSkinId == selectedSkinId and GarageData.equippedKart() == kartId
+end
+
 -- Ownership by CatalogKinds kind, for callers holding a (kind, id) pair rather than a known one --
 -- the shop's Robux tabs, the lobby ability stand. The field to read and whether legacy
 -- "<owner>:<id>" entries count both come from the kind's row, so this can't drift from the helpers

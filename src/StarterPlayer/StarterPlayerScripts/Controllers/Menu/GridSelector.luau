@@ -68,6 +68,12 @@ local DEAL_GAP = 0.03
 local TAB_VOL, TAB_PITCH = 0.28, 1.12 -- navigation: lower and duller than committing to an ability
 local PICK_VOL, PICK_PITCH = 0.32, 1.35
 
+-- One beat per second of the phase clock, pitched up and louder once it turns urgent. Same cue and
+-- same numbers as the map vote's ballot clock, so the two screens tick identically.
+local TICK_SOUND = "Timer Tick"
+local TICK_VOL, TICK_URGENT_VOL = 0.3, 0.5
+local TICK_URGENT_PITCH = 1.12
+
 -- A click target must never render text. The authored tab buttons ship Roblox's default "TextButton"
 -- label, which sat on top of the card art once the tabs became cards.
 local function muteButton(b: GuiButton)
@@ -436,17 +442,20 @@ function GridSelector.setTabContent(index: number, abilityId: string?)
 	t.shine = dressCard(t.item, id, index)
 end
 
--- `urgent` reddens the clock and ticks it with a punch. Driven off the DISPLAYED text changing, not
--- elapsed time: callers poll this several times a second and re-send the same string, so punching on
--- every call would be a permanent vibration rather than a heartbeat.
+-- `urgent` reddens the clock, punches it and pitches the beat up. Driven off the DISPLAYED text
+-- changing, not elapsed time: callers poll this several times a second and re-send the same string, so
+-- reacting to every call would be a permanent vibration and a buzz rather than a heartbeat.
 function GridSelector.setTimer(text: string, urgent: boolean?)
 	if not timerLabel then return end
 	local next_ = text or ""
-	local changed = timerLabel.Text ~= next_
+	local ticked = timerLabel.Text ~= next_ and next_ ~= ""
 	timerLabel.Text = next_
 	timerLabel.TextColor3 = if urgent then TIMER_URGENT else TIMER_CALM
-	if urgent and changed and next_ ~= "" then
-		UIAnim.punch(timerLabel, 1.3)
+	if ticked then
+		UiSound.play(TICK_SOUND, if urgent then TICK_URGENT_VOL else TICK_VOL, if urgent then TICK_URGENT_PITCH else 1)
+		if urgent then
+			UIAnim.punch(timerLabel, 1.3)
+		end
 	end
 end
 

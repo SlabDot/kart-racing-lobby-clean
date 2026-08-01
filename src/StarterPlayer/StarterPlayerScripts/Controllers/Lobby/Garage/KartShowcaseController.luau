@@ -379,11 +379,31 @@ function KartShowcaseController:Start()
 	-- -error UI yet), but a kart rotating off the shelf is a state the player can't see coming and
 	-- can't fix — a silent dead button there reads as the garage being broken.
 	local STOCK_REFUSAL = {
-		["not-on-shelf"] = "Not stocked right now — check back after the restock",
+		["not-on-shelf"] = "Not stocked right now. Check back after the restock",
+		-- Reachable on EQUIP now that skins sell without the kart under them: owning the look and not the
+		-- kart is a normal state, and a tap that does nothing has to say which of the two is missing.
+		["need-kart"] = "Buy the kart first to put this skin on it",
 	}
 	Network.OnClientEvent("KartShopResult"):Connect(function(action, ok, id, reason)
 		if ok == false then
 			local words = STOCK_REFUSAL[reason]
+			if words then
+				Notice.flash(words)
+			end
+			warn(string.format("[KartShowcase] %s refused for %s: %s", tostring(action), tostring(id), tostring(reason)))
+		end
+	end)
+
+	-- The ability-skin twin of the above, which had no listener at all: every refusal on that tab was
+	-- silent, including the two the player can actually act on.
+	local SKIN_REFUSAL = {
+		["need-ability"] = "Unlock the ability first to wear its skin",
+		["not-enough-volts"] = "Not enough Volts",
+		["not-for-sale"] = "That skin isn't for sale",
+	}
+	Network.OnClientEvent("AbilitySkinResult"):Connect(function(action, ok, id, reason)
+		if ok == false then
+			local words = SKIN_REFUSAL[reason]
 			if words then
 				Notice.flash(words)
 			end

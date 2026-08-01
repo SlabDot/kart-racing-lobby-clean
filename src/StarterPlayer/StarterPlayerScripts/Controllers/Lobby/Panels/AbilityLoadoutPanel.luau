@@ -267,7 +267,7 @@ local function updateAction()
 		end
 	end
 	if note then
-		note.Text = if owned then "Equip abilities in the match" else "Locked — buy to preview & equip"
+		note.Text = if owned then "Equip abilities in the match" else "Locked. Buy to preview & equip"
 	end
 end
 
@@ -564,7 +564,7 @@ local function build()
 	dcpad.PaddingTop = UDim.new(0, 11)
 	dcpad.PaddingBottom = UDim.new(0, 11)
 	dcpad.Parent = descCard
-	dDesc = label(descCard, "Browse the rail below — tap any ability to see it fire on the kart on the stand.", UDim2.fromScale(1, 1), UDim2.fromScale(0, 0), Enum.Font.GothamMedium, Color3.fromRGB(212, 218, 234))
+	dDesc = label(descCard, "Browse the rail below. Tap any ability to see it fire on the kart on the stand.", UDim2.fromScale(1, 1), UDim2.fromScale(0, 0), Enum.Font.GothamMedium, Color3.fromRGB(212, 218, 234))
 	dDesc.TextXAlignment = Enum.TextXAlignment.Left
 	dDesc.TextYAlignment = Enum.TextYAlignment.Top
 	dDesc.TextWrapped = true

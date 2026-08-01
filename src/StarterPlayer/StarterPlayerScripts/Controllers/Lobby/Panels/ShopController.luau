@@ -209,7 +209,7 @@ local function paintCatalog(store: any, kinds: { string })
 	end)
 
 	if #rows == 0 then
-		return emptyNotice("Nothing here yet — check back soon.")
+		return emptyNotice("Nothing here yet. Check back soon.")
 	end
 	for _, row in rows do
 		local look = CatalogKinds.look({ kind = row.kind, id = row.id })

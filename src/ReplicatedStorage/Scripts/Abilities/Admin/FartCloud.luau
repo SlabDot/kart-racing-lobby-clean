@@ -61,7 +61,7 @@ return {
 	Id = "FartCloud",
 	Name = "Crop Duster",
 	Icon = "💨",
-	Description = "Let one rip — a stink cloud trails behind you. Drive through it and gag.",
+	Description = "Let one rip. The stink cloud behind you makes drivers gag.",
 	Cooldown = 7.0,
 	Shape = "trap", -- force-cast drops the cloud behind the chosen victim (owner = victim)
 	Config = CONFIG,

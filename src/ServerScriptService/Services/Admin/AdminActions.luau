@@ -31,6 +31,7 @@
 	    seq      = { <string>, ... },          -- action=="combo"
 	    kind, id, qty                          -- action=="gift"  (see AdminGifts)
 	    roleId   = <string>?,                  -- action=="role"  (nil clears; see RoleService)
+	    hidden   = <boolean>?,                 -- action=="roleHide" (nil toggles)
 	    op, team = <string>, 1|2,              -- action=="football" (see footballOp)
 	    mode     = "day"|"night"|"auto",       -- action=="lighting" (server-wide; ignores target)
 	  }
@@ -411,7 +412,7 @@ local function footballOp(payload: any): (string, boolean?)
 	end
 	if op == "start" then
 		local joined, skipped = Football.startMatch()
-		return string.format("⚽ kicked off — %d on, %d skipped", joined, skipped), joined > 0
+		return string.format("⚽ kicked off: %d on, %d skipped", joined, skipped), joined > 0
 	elseif op == "gather" then
 		local joined, skipped = Football.gather()
 		return string.format("⚽ gathered %d, skipped %d", joined, skipped), joined > 0
@@ -469,6 +470,17 @@ local function dispatch(player: Player, payload: any): (string, boolean?)
 		local roleId = if type(payload.roleId) == "string" and #payload.roleId > 0 then payload.roleId else nil
 		local ok, why = RoleService.assign(player, victim, roleId)
 		return (if ok then "🏷 " else "") .. why, ok
+	elseif action == "roleHide" then
+		if type(payload.target) ~= "number" then return "pick one player to hide", false end
+		local victim = Players:GetPlayerByUserId(payload.target)
+		if not victim then return "that player left", false end
+		local ok, why
+		if type(payload.hidden) == "boolean" then
+			ok, why = RoleService.setHidden(player, victim, payload.hidden)
+		else
+			ok, why = RoleService.toggleHidden(player, victim)
+		end
+		return (if ok then "🙈 " else "") .. why, ok
 	elseif action == "size" then
 		local scale = if amount then math.clamp(amount, 0.15, 6) else 2
 		local sizeRemote = ensureRemote("AdminSize")
@@ -635,7 +647,7 @@ local function dispatch(player: Player, payload: any): (string, boolean?)
 		-- Giant UFO drops from the sky over the map and beams up EVERYONE. Fallback centre = the
 		-- admin's own kart so it still arrives in view when nobody else is spawned.
 		AdminMothership.summon(Karts.getPos(adminKart))
-		return "🛸 mothership inbound — everyone's going up"
+		return "🛸 mothership inbound. Everyone's going up"
 	elseif action == "shuffle" then
 		doShuffle()
 		return "🎲 shuffled everyone"
@@ -797,7 +809,7 @@ function AdminActions:Start()
 			result:FireClient(player, tostring(summary), landed ~= false)
 		else
 			warn(string.format("[AdminActions] dispatch errored: %s", tostring(summary)))
-			result:FireClient(player, "errored — see server log", false)
+			result:FireClient(player, "errored, see server log", false)
 		end
 	end)
 

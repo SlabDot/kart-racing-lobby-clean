@@ -1,11 +1,16 @@
 --@title: AbilitySkinService
 --[[@description:
-	Server side of the ability cosmetic skins (the garage's ability SKINS sub-tab). Grant an ability
-	skin (owned GLOBALLY, dropped from crates / premium — not a coin buy) and equip an owned skin onto
-	an ability ("Default"/"" clears it). Writes EquippedAbilitySkins[abilityId]; the kart spawn stamps
-	Skin_<abilityId> from it so ability VFX render the equipped variant. Mirrors KartShopService.
+	Server side of the ability cosmetic skins (the garage's ability SKINS sub-tab). Buy a skin with
+	Volts, grant one (crates / premium), and equip an owned skin onto an ability ("Default"/"" clears
+	it). Owned GLOBALLY, equipped per ability. Writes EquippedAbilitySkins[abilityId]; the kart spawn
+	stamps Skin_<abilityId> from it so ability VFX render the equipped variant. Mirrors KartShopService.
+
+	BUYING does NOT require the ability under it; EQUIPPING does. A skin is bought once and worn on
+	whatever you own now or later, so the shop can sell one for an ability still on the shelf -- what it
+	must never do is put a look on an ability the player hasn't got.
 
 	Remotes:
+		AbilitySkinBuyRequest   (C->S) skinId              (Volts; the skin's own ability is not required)
 		AbilitySkinEquipRequest (C->S) abilityId, skinId   ("Default"/"" restores the default look)
 		AbilitySkinResult       (S->C) action, ok, id, reason
 ]]
@@ -20,6 +25,7 @@ local RateLimit = require(Shared.RateLimit)
 local AbilityConfigs = require(Shared.Abilities)
 local AbilitySkinConfig = require(Config.AbilitySkinConfig)
 local AnalyticsConfig = require(Config.AnalyticsConfig)
+local PriceConfig = require(Config.PriceConfig)
 local Import = require(script:FindFirstAncestor("Services").Import)
 local DataService = Import("DataService")
 local AdminAuth = Import("AdminAuth")
@@ -101,6 +107,40 @@ local function grantAllForTesting(player: Player)
 	end
 end
 
+-- The Volts door. Shaped after Catalog.canBuy / KartShopService.buySkin, which is the reference for
+-- rule 2: PRICED means sellable. Gating on affordability alone would hand over every skin the config
+-- prices at 0 -- the admin-only and crate-only ones -- because `volts < 0` is never true.
+local function buyAbilitySkin(player: Player, skinId: string)
+	if not DataService:GetProfile(player) then
+		return reply(player, "buyAbilitySkin", false, skinId, "no-profile")
+	end
+	local skin, abilityId = AbilitySkinConfig.findSkin(skinId)
+	if not (skin and abilityId) then
+		return reply(player, "buyAbilitySkin", false, skinId, "unknown")
+	end
+	-- Not "not-for-sale": an admin skin shouldn't confirm what it is to whoever fires the remote.
+	if skin.AdminOnly then
+		return reply(player, "buyAbilitySkin", false, skinId, "unknown")
+	end
+	if AbilitySkinService.ownsAbilitySkin(player, skinId) then
+		return reply(player, "buyAbilitySkin", false, skinId, "owned")
+	end
+	local price = PriceConfig.voltsOr("AbilitySkins", skinId)
+	if price <= 0 then
+		return reply(player, "buyAbilitySkin", false, skinId, "not-for-sale")
+	end
+	local volts = tonumber(DataService:Get(player, "Coins")) or 0
+	if volts < price then
+		return reply(player, "buyAbilitySkin", false, skinId, "not-enough-volts")
+	end
+	DataService:Increment(player, "Coins", -price)
+	Analytics.spentVolts(player, price, AnalyticsConfig.Transaction.SkinPurchase, skinId)
+	-- Through the grant rather than writing the list here, so a purchase and a crate drop land the
+	-- skin exactly the same way (and both are no-ops on a skin already owned).
+	AbilitySkinService.GrantAbilitySkin(player, skinId, AnalyticsConfig.RewardSource.Purchase)
+	reply(player, "buyAbilitySkin", true, skinId)
+end
+
 function AbilitySkinService.equipAbilitySkin(player: Player, abilityId: string, skinId: string)
 	if not DataService:GetProfile(player) then
 		return reply(player, "equipAbilitySkin", false, skinId, "no-profile")
@@ -138,6 +178,7 @@ function AbilitySkinService.equipAbilitySkin(player: Player, abilityId: string, 
 end
 
 function AbilitySkinService:Init()
+	Network.getRemoteEvent("AbilitySkinBuyRequest")
 	Network.getRemoteEvent("AbilitySkinEquipRequest")
 	Network.getRemoteEvent("AbilitySkinResult")
 end
@@ -152,6 +193,13 @@ function AbilitySkinService:Start()
 	-- Per second. Equipping writes to the profile, so this is the only economy remote that was
 	-- unthrottled; 8 matches the ability loadout's own equip limit.
 	local equipLimit = RateLimit.New(8)
+	-- Tighter than equip: a buy spends currency, so it matches the kart shop's own BUY_RATE.
+	local buyLimit = RateLimit.New(3)
+	Network.OnServerEvent("AbilitySkinBuyRequest"):Connect(function(player, skinId)
+		if type(skinId) == "string" and buyLimit:CheckRate(player) then
+			buyAbilitySkin(player, skinId)
+		end
+	end)
 	Network.OnServerEvent("AbilitySkinEquipRequest"):Connect(function(player, abilityId, skinId)
 		if type(abilityId) == "string" and type(skinId) == "string" and equipLimit:CheckRate(player) then
 			AbilitySkinService.equipAbilitySkin(player, abilityId, skinId)

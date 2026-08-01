@@ -273,7 +273,7 @@ return Runtime.compile({
 	Name = "TNT Drop",
 	Icon = "💣",
 	Image = "rbxassetid://74128411656261",
-	Description = "Drop a wobbling, beeping TNT crate. On 3-2-1 it YEETS anyone nearby sky-high in a dizzy helicopter spin.",
+	Description = "Drops a TNT crate. On 3-2-1 it YEETs anyone near it sky-high.",
 	Cooldown = 6.0,
 	Shape = "trap",
 

@@ -173,6 +173,19 @@ local function onPick(id: string)
 	end
 end
 
+-- ── the clock ─────────────────────────────────────────────────────────────────
+-- One rounding rule for every caller. present() used to ceil while the poll loop floored, so opening
+-- the picker showed a second that corrected itself a quarter-second later -- now that the clock ticks
+-- audibly that reads as a stutter on the first beat.
+local function pushTimer()
+	if not endsAt then
+		GridSelector.setTimer("")
+		return
+	end
+	local left = math.max(0, math.floor(endsAt - os.clock() + 0.5))
+	GridSelector.setTimer(left .. "s", left <= URGENT_AT)
+end
+
 -- ── open / close ──────────────────────────────────────────────────────────────
 -- The VISUAL half of opening, split out so it can be held back behind the map vote's winner screen.
 -- State (isOpen / endsAt / the loadout) is set in open() the moment the phase arrives, so the
@@ -193,7 +206,7 @@ local function present()
 
 	-- Read the remaining time off endsAt rather than the original duration: any wait above has
 	-- already eaten into it, and showing the full duration here would start the clock on a lie.
-	GridSelector.setTimer(if endsAt then math.max(0, math.ceil(endsAt - os.clock())) .. "s" else "")
+	pushTimer()
 	selectTab(1)
 	refreshTabIcons()
 end
@@ -278,8 +291,7 @@ function SelectionController:Start()
 		while true do
 			task.wait(0.25)
 			if isOpen and endsAt then
-				local left = math.max(0, math.floor(endsAt - os.clock() + 0.5))
-				GridSelector.setTimer(left .. "s", left <= URGENT_AT)
+				pushTimer()
 			end
 		end
 	end)

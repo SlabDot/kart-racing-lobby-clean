@@ -57,6 +57,12 @@ local FUNNEL_STEP_BY_PHASE = {
 -- the podium poses, so the anchored Body CFrame is what the now-frozen clients see.
 local SHOWCASE_FREEZE_LEAD = 0.25
 
+-- The personal result comes before the podium: a beat of quiet after the buzzer, then VICTORY /
+-- DEFEAT slams on each racer's own screen, then the cinematic once it has cleared. The lead is the
+-- banner's whole reveal (BannerConfig hold 1.7 + 0.91s of drop and exit), so the two never overlap.
+local RESULT_BANNER_DELAY = 0.35
+local RESULT_BANNER_LEAD = 2.6
+
 local FALLBACK_KART = "Default"
 
 -- Per-player budget for streaming the arena in before we mount them onto the grid.
@@ -67,6 +73,25 @@ local PREFETCH_TIMEOUT = 6
 local STREAM_HOLD_AFTER_SPAWN = 5
 
 local Match = {}
+
+-- The racers sharing the highest lap count at the buzzer, or nil when there's a clear leader (or
+-- overtime is off). Lap count, not the progress scalar: a metre of racing line is not a win.
+local function tiedLeaders(results: { any }): { number }?
+	if (RoundConfig.OvertimeDuration or 0) <= 0 then
+		return nil
+	end
+	local best = -1
+	for _, entry in results do
+		best = math.max(best, entry.lap or 0)
+	end
+	local tied = {}
+	for _, entry in results do
+		if (entry.lap or 0) == best then
+			table.insert(tied, entry.userId)
+		end
+	end
+	return if #tied >= 2 then tied else nil
+end
 
 -- id: unique layer string; players: the party; candidates: the map ballot; teams: { { userId } };
 -- onEnd(self): called when the match is fully torn down; botCount: AI racers to fill the grid;
@@ -731,12 +756,55 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 					break
 				end
 			end
+
+			-- SUDDEN DEATH: the buzzer with the leaders on the same lap count isn't a result, it's a tie
+			-- broken by a progress scalar nobody can see. Race on instead — first of the tied racers to
+			-- complete another lap takes it; if nobody does inside the window, the normal ranking stands.
+			local overtimeWinnerId: number? = nil
+			local contenders = tiedLeaders(lap.results())
+			if contenders and #members() > 0 then
+				local isContender: { [number]: boolean } = {}
+				for _, userId in contenders do
+					isContender[userId] = true
+				end
+				lap.onLap(function(userId: number)
+					if overtimeWinnerId == nil and isContender[userId] then
+						overtimeWinnerId = userId
+					end
+				end)
+				MatchLog.event(id, "OVERTIME: %d racers tied — sudden death for %ds",
+					#contenders, RoundConfig.OvertimeDuration)
+				sendViewers("RaceOvertime", { duration = RoundConfig.OvertimeDuration, contenders = contenders })
+				local otDeadline = os.clock() + RoundConfig.OvertimeDuration
+				while os.clock() < otDeadline and overtimeWinnerId == nil do
+					task.wait(0.1)
+					if #members() == 0 then
+						break
+					end
+				end
+				MatchLog.event(id, "overtime over: winner %s", tostring(overtimeWinnerId))
+			end
+
 			racing = false
 			BotDriver.stopCasting(id) -- race over: bots stop firing abilities (they still pose for the podium)
 			lockAbilities(true) -- no cast may land between here and the podium
 			lap.stop()
 
 			local results = lap.results()
+			-- The sudden-death lap is the win, even if the racer it beat is fractionally further along
+			-- the line by the time the tracker stops.
+			if overtimeWinnerId then
+				for i, entry in results do
+					if entry.userId == overtimeWinnerId then
+						table.remove(results, i)
+						table.insert(results, 1, entry)
+						break
+					end
+				end
+				for i, entry in results do
+					entry.position = i
+				end
+			end
 			payout(results)
 			settleDuel(results)
 			-- Bots aren't lap-tracked, so they never make the results — but the win screen should still
@@ -770,7 +838,19 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 			-- and the authored WinPanel draws its banner over them, THEN its stat cards. No markers
 			-- (or nobody scored) skips straight to the cards.
 			local showcase = PodiumShowcase.build(results, MatchScene.kartsFolder(id), mapHandle.gameLogic(), RoundConfig.ShowcaseTime)
-			local cinematicElapsed = 0
+
+			-- Sent per racer, never broadcast: this is "did YOU win". Spectators get nothing (they lost
+			-- nothing), and the bot rows resolve to no Player through their negative owner ids.
+			task.wait(RESULT_BANNER_DELAY)
+			for _, entry in results do
+				local p = Players:GetPlayerByUserId(entry.userId)
+				if p and p.Parent == Players then
+					Network:FireClient("ShowBanner", p, { kind = if entry.won then "Victory" else "Defeat" })
+				end
+			end
+			task.wait(RESULT_BANNER_LEAD)
+			local postRaceElapsed = RESULT_BANNER_DELAY + RESULT_BANNER_LEAD
+
 			if showcase and RoundConfig.ShowcaseTime > 0 then
 				sendViewers("WinnerShowcase", showcase.payload)
 				task.wait(SHOWCASE_FREEZE_LEAD) -- let clients freeze before we plant the poses
@@ -781,13 +861,11 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 				end)
 				sendViewers("Scoreboard", results) -- results overlay ON TOP of the framed, frozen karts
 				task.wait(RoundConfig.ShowcaseTime)
-				cinematicElapsed = SHOWCASE_FREEZE_LEAD + RoundConfig.ShowcaseTime
+				postRaceElapsed += SHOWCASE_FREEZE_LEAD + RoundConfig.ShowcaseTime
+			else -- no showcase ran → show the results card on its own
+				sendViewers("Scoreboard", results)
 			end
-
-			if cinematicElapsed == 0 then -- no showcase ran → show the results card on its own
-					sendViewers("Scoreboard", results)
-				end
-			task.wait(math.max(0, RoundConfig.PostRaceTime - cinematicElapsed))
+			task.wait(math.max(0, RoundConfig.PostRaceTime - postRaceElapsed))
 		end)
 
 		if not ok then

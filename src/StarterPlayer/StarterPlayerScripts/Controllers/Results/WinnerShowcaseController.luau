@@ -54,7 +54,7 @@ local FADE_OUT = 0.45
 -- It is delayed a frame rather than fired alongside: UiSound throttles same-instant cues.
 local STING, STING_VOL = "Finish", 0.55
 local FANFARE, FANFARE_VOL, FANFARE_DELAY = "Summon Rarity 4", 0.5, 0.06
-local SHINE_PERIOD = 2.6
+local TITLE_TILT = 2.5 -- degrees the title comes in off-square
 
 local WinnerShowcaseController = {}
 
@@ -65,7 +65,6 @@ local generation = 0
 local cameraBound = false
 local showing = false
 local heldScene = false -- true once we own the camera + frozen karts; a UI-only payload never does
-local stopShine: (() -> ())? = nil
 
 local banner: Frame? = nil
 local titleHolder: Frame? = nil
@@ -209,28 +208,10 @@ local function localWon(payload: any): boolean
 	return false
 end
 
--- The authored title/subtitle each carry a UIGradient; sweeping them reads as light moving across
--- the words instead of a printed banner. Absent gradient = no shine, never an error.
-local function bannerGradients(): { UIGradient }
-	local out: { UIGradient } = {}
-	for _, holder in { titleHolder, subHolder } do
-		local label = holder and (holder :: Frame):FindFirstChild("Title")
-		local g = label and label:FindFirstChildOfClass("UIGradient")
-		if g then
-			table.insert(out, g)
-		end
-	end
-	return out
-end
-
 local function hideBanner()
 	local b = banner
 	if not b then
 		return
-	end
-	if stopShine then
-		stopShine()
-		stopShine = nil
 	end
 	UIAnim.fadeTree(b, 1, FADE_OUT, function()
 		if not showing then
@@ -254,17 +235,14 @@ local function showBanner(payload: any)
 	local offset = Vector2.new(0, if type(rise) == "number" then rise else RISE_DEFAULT)
 	b.Visible = true
 	UIAnim.fadeTree(b, 0, 0)
+	-- The title swings square as it lands. Rotation, not scale: the labels are TextScaled under an
+	-- authored UITextSizeConstraint, and a UIScale above them resizes the TEXT.
 	if titleHolder then
-		UIAnim.slideIn(titleHolder, offset)
+		UIAnim.slideIn(titleHolder, offset, { rotate = TITLE_TILT })
 	end
 	if subHolder then
 		UIAnim.slideIn(subHolder, offset, { delay = SUB_DELAY })
 	end
-
-	if stopShine then
-		stopShine()
-	end
-	stopShine = UIAnim.shine(bannerGradients(), { period = SHINE_PERIOD })
 
 	UiSound.play(STING, STING_VOL)
 	if localWon(payload) then

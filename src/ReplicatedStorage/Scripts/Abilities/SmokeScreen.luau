@@ -61,7 +61,7 @@ return Runtime.compile({
 	Name = "Smoke Screen",
 	Icon = "🌫️",
 	Image = "rbxassetid://123943232454966",
-	Description = "Leaves a thick gray cloud behind your kart that blinds opponents driving through it.",
+	Description = "Leaves a smoke cloud that blinds anyone who drives through it.",
 	Cooldown = 9.0,
 	Shape = "self",
 

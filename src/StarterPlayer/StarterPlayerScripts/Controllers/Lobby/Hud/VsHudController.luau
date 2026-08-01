@@ -17,6 +17,7 @@ local Shared = Controllers:WaitForChild("Shared")
 local UI = require(Shared:WaitForChild("UI"))
 local UIAnim = require(Shared:WaitForChild("UIAnim"))
 local UiSound = require(Shared:WaitForChild("UiSound"))
+local ShadowText = require(Shared:WaitForChild("ShadowText"))
 local Network = require(ReplicatedStorage.Scripts.Network)
 
 local VsHudController = {}
@@ -55,22 +56,14 @@ local leavingUntil = 0
 -- roster stays silent (the snapshot re-broadcasts on every countdown second).
 local drawn: { [string]: { number } } = { YourTeamHolder = {}, OtherTeamHolder = {} }
 
+-- Level rides a player attribute, not leaderstats: that folder is Volts only now (DataService
+-- PUBLIC_ATTRS publishes the rest).
 local function levelOf(uid: number): number?
 	local p = Players:GetPlayerByUserId(uid)
-	local ls = p and p:FindFirstChild("leaderstats")
-	local lvl = ls and ls:FindFirstChild("Level")
-	return lvl and lvl:IsA("ValueBase") and (lvl :: any).Value or nil
+	return p and tonumber(p:GetAttribute("Level")) or nil
 end
 
--- The design draws every string twice (a shadow behind the text), and neither copy is named for what
--- it holds, so write every label in the subtree.
-local function setText(host: Instance, text: string)
-	for _, d in host:GetDescendants() do
-		if d:IsA("TextLabel") then
-			d.Text = text
-		end
-	end
-end
+local setText = ShadowText.set
 
 local function applySize(tiles: number)
 	local ratio = TOP_H * (TILE_W * tiles + VS_W)
@@ -255,6 +248,10 @@ function VsHudController:Init()
 
 	-- The VS in the middle doubles as the countdown, so keep what the designer wrote to put back.
 	local vs = topFrame:FindFirstChild("Txt[Shadow]")
+	-- Written half by half rather than through ShadowText.set (the countdown reuses the collected
+	-- labels), so the pin that set() would have done has to happen here: measured live, this pair's
+	-- shadow box was a third of its text's, which TextScaled turns into two different font sizes.
+	ShadowText.pin(vs)
 	for _, d in (if vs then vs:GetDescendants() else {}) do
 		if d:IsA("TextLabel") then
 			table.insert(vsLabels, d)

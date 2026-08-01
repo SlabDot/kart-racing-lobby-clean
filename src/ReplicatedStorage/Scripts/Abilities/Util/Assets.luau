@@ -21,6 +21,7 @@ local Assets = {}
 local VFX = require(script.Parent.VFX)
 local MatchScene = require(script.Parent.Parent.Parent:WaitForChild("MatchScene"))
 local AbilitySweep = require(script.Parent:WaitForChild("AbilitySweep"))
+local SoundKit = require(script.Parent.Parent.Parent:WaitForChild("SoundKit"))
 
 local ROOT_NAME = "AbilityAssets"
 
@@ -56,10 +57,14 @@ end
 -- A CLONE of the asset at AbilityAssets/<id>/<path> (caller owns it). Nil if missing.
 -- Tagged for AbilitySweep here, at the one place every authored ability asset is cloned — the clone
 -- may end up welded to a kart or parented to a character, where no folder sweep can reach it.
+-- Routed onto the SFX bus for the same reason: this is the ONE door every ability sound comes
+-- through — one-shots, the hand-managed loops (BlackHole's Hum, UFO's Hovering), skin overrides and
+-- the Sounds buried inside authored VFX rigs. They were all born ungrouped, which is why nitro and
+-- the rest kept playing with the SFX slider at zero.
 function Assets.get(abilityId: string, path: string, skinId: string?): Instance?
 	local found = resolveSkinned(abilityId, path, skinId)
 	if not found then return nil end
-	return AbilitySweep.mark(found:Clone())
+	return AbilitySweep.mark(SoundKit.route(found:Clone()))
 end
 
 function Assets.has(abilityId: string, path: string, skinId: string?): boolean

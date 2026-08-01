@@ -80,6 +80,12 @@ local CLOCK_CALM = Color3.fromRGB(255, 255, 255)
 local CLOCK_URGENT = Color3.fromRGB(255, 92, 92)
 local URGENT_AT = 5 -- seconds left when the headline reddens and starts ticking
 
+-- One tick per second of the ballot clock, pitched up and louder once it turns urgent.
+local TICK_SOUND = "Timer Tick"
+local TICK_VOLUME = 0.3
+local TICK_URGENT_VOLUME = 0.5
+local TICK_URGENT_PITCH = 1.12
+
 -- The authored headline is "CHOOSE MAP!" and it is kept -- the countdown is appended rather than
 -- replacing the design's copy. Shadow gets the same string so the two never disagree.
 local function setHeadline(seconds: number?)
@@ -92,8 +98,12 @@ local function setHeadline(seconds: number?)
 	end
 	-- Tick on the DISPLAYED second, not elapsed time: the loop below polls 4x a second and would
 	-- otherwise punch continuously instead of once a beat.
-	if urgent and seconds ~= lastShownSecond and titleHolder then
+	local ticked = seconds ~= nil and seconds ~= lastShownSecond
+	if urgent and ticked and titleHolder then
 		UIAnim.punch(titleHolder, 1.16)
+	end
+	if ticked then
+		UiSound.play(TICK_SOUND, if urgent then TICK_URGENT_VOLUME else TICK_VOLUME, if urgent then TICK_URGENT_PITCH else 1)
 	end
 	lastShownSecond = seconds
 end

@@ -48,6 +48,8 @@ local AbilityClient = Import("AbilityClient")
 local Karts = Import("Scripts/Abilities/Util/Karts")
 local Effects = Import("Scripts/Abilities/Util/Effects")
 local KartCamera = Import("KartCamera")
+local CameraShake = Import("CameraShake")
+local CameraPunch = Import("CameraPunch")
 local ChassisTilt = Import("ChassisTilt")
 local KartFX = Import("KartFX")
 local NitroFlames = Import("NitroFlames")
@@ -74,6 +76,20 @@ local MAX_SIM_TICKS_PER_HEARTBEAT = 4
 -- micro-freezes then jumps. Extrapolate the sub-tick remainder forward along the
 -- last tick's delta instead of clamping; capped so a hitch can't fling the kart.
 local MAX_RENDER_EXTRAP_TICKS = 1
+
+-- Impact reaction ramp, closing speed (studs/s) -> 0..1, matching CollisionFX's so the shake, the
+-- chassis recoil and the spark burst all read as one hit.
+local IMPACT_SOFT = 16
+local IMPACT_HARD = 90
+local IMPACT_SHAKE_MIN = 0.16
+local IMPACT_SHAKE_MAX = 0.7
+local IMPACT_FOV = -7
+local IMPACT_DOLLY = -2
+-- Scraping a wall sets the hit flag every tick, which at 60Hz would pin the shake at maximum and
+-- make a long scrape unplayable. Space the reactions out -- but let a genuinely harder hit through
+-- early, so being rammed mid-scrape still lands.
+local IMPACT_COOLDOWN_S = 0.22
+local IMPACT_OVERRIDE_STEP = 0.25
 
 -- Pose broadcast send rate (Hz). The sim ticks at 60Hz but spectators interpolate between snapshots
 -- under a 100ms RENDER_DELAY buffer, so the wire rate is decoupled from both sim and render. Match
@@ -183,6 +199,34 @@ function OwnKartView.attach(kartModel: Model, kartId: string): Handle
 	-- without this it resolves as nil global and indexing .trigger errors.
 	local collisionFxHandle: CollisionFX.Handle? = nil
 	local faceHandle: KartFace.Handle? = nil
+
+	local lastImpactAt = 0
+	local lastImpactHard = 0
+	-- pushDir is where the hit shoved the kart: the lens is kicked the same way and the chassis
+	-- recoils against it.
+	local function impactReaction(impactSpeed: number?, pushDir: Vector3)
+		local hard = math.clamp(((impactSpeed or 0) - IMPACT_SOFT) / (IMPACT_HARD - IMPACT_SOFT), 0, 1)
+		local now = os.clock()
+		if now - lastImpactAt < IMPACT_COOLDOWN_S and hard < lastImpactHard + IMPACT_OVERRIDE_STEP then
+			return
+		end
+		lastImpactAt = now
+		lastImpactHard = hard
+		CameraShake.impulse(IMPACT_SHAKE_MIN + (IMPACT_SHAKE_MAX - IMPACT_SHAKE_MIN) * hard, pushDir)
+		-- The lens crunches IN on a hit and the rig drops toward the kart: the opposite move to a
+		-- boost, which is what makes one read as losing speed and the other as gaining it.
+		CameraPunch.fov(IMPACT_FOV * hard)
+		CameraPunch.dolly(IMPACT_DOLLY * hard)
+		ChassisTilt.jolt(kartModel, pushDir, 0.35 + 0.65 * hard)
+	end
+
+	-- Which way the kart is actually travelling, so a wall it drove into shoves it back the way
+	-- it came (reversing into one included).
+	local function travelDir(): Vector3
+		local sign = if state.velocity < 0 then -1 else 1
+		return MathUtil.forwardFromYaw(state.velDirAngle) * sign
+	end
+
 	local function publishContactAttributes()
 		-- Local-only attributes for this client's RemoteContactProvider; client-set
 		-- attrs don't replicate, so cross-client pose goes via KartPoseUpdate below.
@@ -212,6 +256,7 @@ function OwnKartView.attach(kartModel: Model, kartId: string): Handle
 			-- Wall bonk fires collision FX too (its cooldown prevents stacking).
 			if collisionFxHandle then collisionFxHandle.trigger(state.wallImpactSpeed) end
 			if faceHandle then faceHandle.hit() end
+			impactReaction(state.wallImpactSpeed, -travelDir())
 			if workspace:GetAttribute("Kart_CollisionLog") == true then
 				print(string.format("[CollisionFX] WALL HIT → trigger() (impact=%.1f)", state.wallImpactSpeed or 0))
 			end
@@ -222,6 +267,11 @@ function OwnKartView.attach(kartModel: Model, kartId: string): Handle
 			-- Kart-vs-kart collision burst.
 			if collisionFxHandle then collisionFxHandle.trigger(state.collisionImpactSpeed) end
 			if faceHandle then faceHandle.hit() end
+			-- pendingImpulse is this tick's accumulated bump (Integrator clears it at the START of
+			-- the next one), so it's still the real push direction here.
+			local push = state.pendingImpulse
+			impactReaction(state.collisionImpactSpeed,
+				if push.Magnitude > 1e-3 then push else -travelDir())
 			if workspace:GetAttribute("Kart_CollisionLog") == true then
 				print("[CollisionFX] KART HIT → trigger()")
 			end
