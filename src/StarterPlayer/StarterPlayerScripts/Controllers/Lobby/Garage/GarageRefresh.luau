@@ -237,6 +237,23 @@ function GarageRefresh.denyPurchase()
 	end
 end
 
+-- Refused by the SHELF, not by the wallet. Same shape as denyPurchase, pointed at the thing that
+-- actually said no: the stock readout kicks, and the restock clock beside it comes along because it is
+-- the answer to "then when". Nothing here writes a colour -- both labels carry authored
+-- InStock / OutStock gradients that paintStock is already showing the right half of.
+function GarageRefresh.denyStock()
+	GarageAudio.denied()
+	if S.stockLabel then
+		UIAnim.punch(S.stockLabel, 1.14)
+	end
+	if S.restockLabel then
+		UIAnim.punch(S.restockLabel, 1.1)
+	end
+	if S.buyWidget then
+		UIAnim.punch(S.buyWidget, 1.08)
+	end
+end
+
 local function setStat(name: string, value: number)
 	local row = S.statBars[name]
 	if not row then
@@ -253,13 +270,25 @@ local function updateLevelCard(kartId: string)
 	-- TextScaled chip authored as just "5", where the prefix only shrinks the number. The shadow twin
 	-- existing is what tells the two apart.
 	setDual(S.card.levelBadge, S.card.levelShadow, if S.card.levelShadow then "LV " .. lvl else tostring(lvl))
+	local filled = math.clamp(if need > 0 then xp / need else 0, 0, 1)
 	if S.card.xpFill then
 		-- Size only, NOT UIAnim.fillBar: the authored Filler is left-anchored (0, 0.5) and fillBar also
 		-- rewrites Position for a centre-anchored bar, which would walk this one off its track.
-		UIAnim.springTo(S.card.xpFill, { Size = UDim2.new(math.clamp(if need > 0 then xp / need else 0, 0, 1), 0, 1, 0) })
+		UIAnim.springTo(S.card.xpFill, { Size = UDim2.new(filled, 0, 1, 0) })
 	end
-	if S.card.rewardLine then
-		S.card.rewardLine.Text = `Next: LV {lvl + 1} · +{Rewards.KartLevelUpVolts or 0} Volts`
+	-- The badge rides the head of the fill, so it travels on its own copy of the same spring. Half its
+	-- width is kept off each end or an empty (or full) bar hangs the number over the edge of the track.
+	-- Only the flat chip sitting IN the bar moves; the shadowed-pair design plates it elsewhere.
+	local badge = S.card.levelBadge
+	if badge and S.card.xpFill and badge.Parent == S.card.xpFill.Parent then
+		local half = badge.Size.X.Scale / 2
+		UIAnim.springTo(badge, { Position = UDim2.new(math.clamp(filled, half, 1 - half), 0, 0.5, 0) })
+	end
+	-- The label beside it ("Next Reward") is authored copy now that it names no level, so nothing here
+	-- writes it. KartProgress pays the per-level rate MULTIPLIED BY the level reached, so the rate on
+	-- its own is not what the next level is worth -- this used to advertise a flat 15 at every level.
+	if S.card.rewardVolts then
+		setVolts(S.card.rewardVolts, (Rewards.KartLevelUpVolts or 0) * (lvl + 1))
 	end
 end
 
@@ -271,7 +300,8 @@ local function refreshKart()
 	local kartId = desc.Id
 	local owned = Data.ownedKartSet()[kartId] == true
 	local equipped = DataController:Get("EquippedKart") == kartId
-	local rarity = RarityConfig.color(desc.Rarity)
+	local shownRarity = GarageShowroom.shownRarity(kartId, S.selectedModelSkin, desc.Rarity or "Common")
+	local rarity = RarityConfig.color(shownRarity)
 	-- Take the stand back off whatever the ability tab left on it, onto the tier of the kart + skin it
 	-- is actually showing. Cheap and unconditional: this runs per interaction, not per frame.
 	local kartPad = GarageFocus.pad()
@@ -326,10 +356,10 @@ local function refreshKart()
 	end
 
 	if owned then
-		setDual(S.rarityText, S.rarityShadow, string.upper(desc.Rarity))
-		setRarityTier(desc.Rarity)
+		setDual(S.rarityText, S.rarityShadow, shownRarity)
+		setRarityTier(shownRarity)
 	else
-		setDual(S.rarityText, S.rarityShadow, "🔒 LOCKED")
+		setDual(S.rarityText, S.rarityShadow, "🔒 Locked")
 		setRarityAccent(Color3.fromRGB(230, 180, 180))
 	end
 
@@ -426,7 +456,7 @@ local function refreshAbility()
 		GarageShowroom.setRarity(abilityPad, abilityRarity)
 	end
 	setDual(S.rarityText, S.rarityShadow,
-		`{string.upper(abilityRarity)} · {Cfg.SHAPE_LABEL[shape] or string.upper(shape)} · {math.floor(desc.Cooldown or 0)}s`)
+		`{abilityRarity} · {Cfg.SHAPE_LABEL[shape] or shape} · {math.floor(desc.Cooldown or 0)}s`)
 	setRarityTier(abilityRarity)
 	setAccent(rarityColor)
 	setDual(S.coinsLabel, S.coinsShadow, tostring(Data.coins()))
@@ -475,7 +505,8 @@ end
 local function refreshAbilitySkinCTA()
 	local id = S.currentAbility()
 	local st = AbilitySkins.stateFor(id)
-	-- The "None" tile is the ability's own look: owned by definition, and nothing to sell.
+	-- The "None" tile is the ability's own look: nothing to sell here, so a locked one reads locked and
+	-- sends you to the abilities tab to buy the ability itself.
 	local skinId = AbilitySkins.shownSkinOf(id, true)
 	setCta({
 		owned = st.owned == true,
@@ -485,7 +516,7 @@ local function refreshAbilitySkinCTA()
 		volts = if skinId then PriceConfig.voltsOr("AbilitySkins", skinId) else nil,
 	})
 	setDual(S.rarityText, S.rarityShadow,
-		if st.isNone then `{string.upper(st.rarity)} · NO SKIN` else `{string.upper(st.rarity)} SKIN · {st.name}`)
+		if st.isNone then `{st.rarity} · No skin` else `{st.rarity} skin · {st.name}`)
 	-- refreshAbility ran first and left the ABILITY's description here, which describes the wrong thing
 	-- once a skin is focused. A skin without its own line falls back to that same ability text.
 	if not st.isNone and skinId then
@@ -742,38 +773,54 @@ local function styleRailButtons()
 	sr(S.railKart, abilities and S.subMode ~= "abilitySkins")
 end
 
--- How far back an unselected tab sits: enough to read as "the other one", not so far that it looks
--- disabled. The pair is a two-way switch — both halves stay legible.
-local TAB_DIM = 0.55
+-- The unselected tab goes GREY, never see-through: fading it left the bar looking half-loaded, and a
+-- tab you can read the podium through stops reading as a button at all. Its authored colours are
+-- pulled PART of the way to their own luminance, so the art keeps its shape, its sweep and a trace of
+-- its hue — a full desaturation read as switched off rather than merely unselected.
+local GREY_MIX = 0.6 -- how far toward grey; 1 is fully desaturated
+local GREY_DIM = 0.95
+local authoredColour: { [UIGradient]: ColorSequence } = {}
+
+local function greyOf(seq: ColorSequence): ColorSequence
+	local keys = table.create(#seq.Keypoints)
+	for i, k in seq.Keypoints do
+		local c = k.Value
+		local lum = 0.299 * c.R + 0.587 * c.G + 0.114 * c.B
+		local mixed = c:Lerp(Color3.new(lum, lum, lum), GREY_MIX)
+		keys[i] = ColorSequenceKeypoint.new(k.Time, Color3.new(mixed.R * GREY_DIM, mixed.G * GREY_DIM, mixed.B * GREY_DIM))
+	end
+	return ColorSequence.new(keys)
+end
+
+-- Every gradient in the tab, fill and label alike: the label carries its own, and a coloured word on a
+-- grey plate looks like a rendering bug rather than a state.
+local function setTabGrey(b: GuiObject, grey: boolean)
+	for _, d in b:GetDescendants() do
+		if d:IsA("UIGradient") then
+			local authored = authoredColour[d]
+			if not authored then
+				authored = d.Color
+				authoredColour[d] = authored
+			end
+			d.Color = if grey then greyOf(authored) else authored
+		end
+	end
+end
 
 -- Top mode bar. ABILITIES stays lit across the whole ability browser, skins strip included — the strip
 -- is a sub-mode of that browser, not a third place to be.
 --
 -- Unlike the rail, BOTH tabs keep their authored black border: a tab that loses its outline entirely
 -- stops reading as a button and the bar looks like one control beside an empty slot. Selection is
--- carried by the white InnerStroke and the label's brightness instead. Still no colour writes — each
--- tab owns its own gradient (Karts warm, Abilities cool) and that identity is the art's, not ours.
+-- carried by the white InnerStroke and the colour returning to the loser's grey.
 local function styleTabs()
 	local abilities = S.mode == "abilities"
 	local function st(b: ImageButton?, active: boolean)
-		local changed, first = setActiveStroke(b, active, "InnerStroke")
-		local title = b and b:FindFirstChild("Title")
-		if not (changed and title and title:IsA("TextLabel")) then
+		local changed = setActiveStroke(b, active, "InnerStroke")
+		if not (changed and b) then
 			return
 		end
-		local dim = if active then 0 else TAB_DIM
-		local shadow = title:FindFirstChildOfClass("UIStroke") -- fades with its text or it outlives it
-		if first then
-			title.TextTransparency = dim
-			if shadow then
-				shadow.Transparency = dim
-			end
-			return
-		end
-		UIAnim.springTo(title, { TextTransparency = dim }, STROKE_SPRING)
-		if shadow then
-			UIAnim.springTo(shadow, { Transparency = dim }, STROKE_SPRING)
-		end
+		setTabGrey(b, not active)
 	end
 	st(S.tabKarts, not abilities)
 	st(S.tabAbilities, abilities)
@@ -957,9 +1004,9 @@ function GarageRefresh.refresh()
 		local paint = lockedPaintFocus()
 		local model = lockedModelSkinFocus()
 		if paint then
-			refreshSkinBuy(paint.name, "🔒 PAINT", nil, paint.color, paint.price, { kind = "Paints", id = S.selectedSkin })
+			refreshSkinBuy(paint.name, "🔒 Paint", nil, paint.color, paint.price, { kind = "Paints", id = S.selectedSkin })
 		elseif model then
-			refreshSkinBuy(model.name, "🔒 " .. string.upper(model.rarity), model.rarity, RarityConfig.color(model.rarity),
+			refreshSkinBuy(model.name, "🔒 " .. model.rarity, model.rarity, RarityConfig.color(model.rarity),
 				model.price, { kind = "ModelSkins", id = S.selectedModelSkin })
 		else
 			refreshKart()

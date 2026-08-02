@@ -4,8 +4,9 @@
 --[[@description:
 	Client-only nameplate over every other kart, cloned from the authored
 	ReplicatedStorage.Assets.Templates.Nameplate. Team source: kart Model `TeamId` attribute.
-	Teammates read everywhere (Friend gradient, no distance cap); enemies only up close
-	(Enemy gradient, capped MaxDistance) — in FFA nobody is an ally, so every plate is near-only.
+	Every kart's name reads at any range; teammates additionally read THROUGH the map (Friend
+	gradient, AlwaysOnTop) while an enemy plate stays occluded by geometry. Practice dummies are the
+	one near-only plate.
 ]]
 
 local Players = game:GetService("Players")
@@ -22,8 +23,13 @@ local PlayerState = Import("PlayerState")
 
 local TeammateMarker = {}
 
-local ENEMY_NEAR_STUDS = 100 -- enemies + practice dummies: plate only renders within this range
+local DUMMY_NEAR_STUDS = 100 -- practice dummies only: a training field of 🎯 plates is noise, not info
 local STUDS_OFFSET_Y = 5
+-- The authored plate is sized in STUDS, so on screen it shrinks with distance like anything else in
+-- the world -- at race spacing a name is a smudge. Past FULL_SIZE_STUDS the plate is grown by the
+-- same factor it would have shrunk, holding a constant on-screen size out to the growth ceiling.
+local FULL_SIZE_STUDS = 70
+local MAX_PLATE_GROWTH = 9
 local VISIBILITY_HZ = 20
 local FOLDER_NAME = "TeammateMarkers"
 local SHOWCASE_HIDDEN_ATTR = "ShowcaseHidden"
@@ -39,6 +45,8 @@ type Entry = {
 	friend: UIGradient,
 	enemy: UIGradient,
 	isDummy: boolean,
+	baseSize: UDim2,
+	growth: number,
 	teamConn: RBXScriptConnection,
 }
 
@@ -109,9 +117,25 @@ local function paint(entry: Entry)
 	local ally = not entry.isDummy and Karts.areAllies(Karts.findByOwner(localPlayer.UserId), entry.kart)
 	entry.friend.Enabled = ally
 	entry.enemy.Enabled = not ally
-	entry.gui.MaxDistance = if ally then math.huge else ENEMY_NEAR_STUDS
+	entry.gui.MaxDistance = if entry.isDummy then DUMMY_NEAR_STUDS else math.huge
 	-- Teammates read through the map; an enemy plate popping through walls would give their position away.
 	entry.gui.AlwaysOnTop = ally
+end
+
+-- Keeping the plate's BOTTOM edge where it sits at native size, so a grown plate rises off the kart
+-- instead of swallowing it.
+local function resize(entry: Entry, growth: number)
+	if math.abs(growth - entry.growth) < 0.02 then
+		return
+	end
+	entry.growth = growth
+	local base = entry.baseSize
+	entry.gui.Size = UDim2.new(
+		base.X.Scale * growth, base.X.Offset * growth,
+		base.Y.Scale * growth, base.Y.Offset * growth
+	)
+	local halfHeight = base.Y.Scale * 0.5
+	entry.gui.StudsOffsetWorldSpace = Vector3.new(0, STUDS_OFFSET_Y - halfHeight + halfHeight * growth, 0)
 end
 
 local function attach(kart: Model)
@@ -138,6 +162,8 @@ local function attach(kart: Model)
 		friend = plate.friend,
 		enemy = plate.enemy,
 		isDummy = isDummy,
+		baseSize = plate.gui.Size,
+		growth = 1,
 		teamConn = kart:GetAttributeChangedSignal("TeamId"):Connect(function()
 			local e = entries[kart]
 			if e then paint(e) end
@@ -177,6 +203,8 @@ local function updateVisibility()
 	local zoneAllows = Zones.isKarting(zone) or zone == Zones.Zone.Spectate
 
 	local viewLayer = MatchLayer.viewLayer(lp)
+	local camera = workspace.CurrentCamera
+	local eye = if camera then camera.CFrame.Position else nil
 	for _, e in entries do
 		if not e.body.Parent then
 			TeammateMarker.detach(e.kart)
@@ -192,6 +220,9 @@ local function updateVisibility()
 		-- Range is BillboardGui.MaxDistance's job (see paint), not this loop's.
 		e.gui.Enabled = MatchLayer.shares(MatchLayer.kartLayer(e.kart), viewLayer)
 			and not Karts.isCloaked(e.kart)
+		if e.gui.Enabled and eye and not e.isDummy then
+			resize(e, math.clamp((e.body.Position - eye).Magnitude / FULL_SIZE_STUDS, 1, MAX_PLATE_GROWTH))
+		end
 	end
 end
 

@@ -108,13 +108,53 @@ local SKIN_PLAY: { [string]: { [string]: any } } = {
 	},
 }
 
-local function playVariant(skinId: string?): { [string]: any }
-	local v = skinId and SKIN_PLAY[skinId]
-	if not v then
+-- Per-KART jump styles, keyed by the spawned model's name (so a kart skin can restyle the hop the
+-- way SKIN_PLAY restyles it per ability skin). Same traps apply -- read the four above before adding
+-- one; these values were checked against all of them.
+--
+-- Layered UNDER SKIN_PLAY: an equipped jump skin is an explicit choice and wins, so a Chopper on a
+-- Tank flies like a Chopper. The kart layer is the vehicle's default character, not an override.
+local KART_PLAY: { [string]: { [string]: any } } = {
+	-- TANK — 40 tonnes of it, and the whole point is that it does NOT do tricks. It goes up, it stays
+	-- level, it comes down hard. A tank that somersaults or barrel-rolls stops reading as heavy
+	-- instantly, which is why TrickKind is "none" (trap 4: TrickTurns = 0 would NOT have done this --
+	-- KartAnim.sanitize clamps a 0 back up to 1). The only thing that moves is the gun, which
+	-- TurretAnimator elevates while the wheels are off the ground.
+	--
+	-- Arc, by the maths in the block above:
+	--   g_up = 175 * 1.35 = 236.25 ; apex = 105^2 / (2*236.25) = 23.3 ; t_up = 0.444
+	--   g_down = 236.25 * 1.9 = 448.9 ; t_down = sqrt(2*(23.3+4)/448.9) = 0.349 ; airtime = 0.79s
+	-- Deliberately NOT a big hop: apex about level with stock (23.8) but SHORTER in the air than it
+	-- (0.90) because it falls 1.9x faster than it rose. It doesn't hang -- it drops. That fall also
+	-- comfortably clears TankSlam's 7-stud threshold, so a jump always lands with the ground smash.
+	Kart7_Tank = {
+		JumpImpulse = 105,
+		JumpLaunch = 45,
+		ForwardKick = 1.1,
+		HangGravityScale = 1.35,
+		FallGravityScale = 1.9,
+		AirControl = 0.03,
+		-- Trap 1: pin the sideways twins deliberately. A tank does not get a bigger, wider hop for
+		-- touching a steer key -- steering aims it and nothing else.
+		SidewaysGravity = 1.35,
+		SidewaysImpulseBonus = 0,
+		SidewaysSpeedMult = 1.0,
+		AirControlSideways = 0.06,
+		TrickKind = "none",
+	},
+}
+
+local function playVariant(skinId: string?, kartName: string?): { [string]: any }
+	local kartV = kartName and KART_PLAY[kartName]
+	local skinV = skinId and SKIN_PLAY[skinId]
+	if not kartV and not skinV then
 		return CONFIG
 	end
 	local merged = table.clone(CONFIG) :: any
-	for key, val in v do
+	for key, val in kartV or {} do
+		merged[key] = val
+	end
+	for key, val in skinV or {} do
 		merged[key] = val
 	end
 	return merged
@@ -213,7 +253,8 @@ local function localVariant(): { [string]: any }
 	if not lp then
 		return CONFIG
 	end
-	return playVariant(Karts.getSkin(Karts.findByOwner(lp.UserId), "Jump"))
+	local kart = Karts.findByOwner(lp.UserId)
+	return playVariant(Karts.getSkin(kart, "Jump"), kart and kart.Name)
 end
 
 local AIR_SAFETY_CAP = CONFIG.AirSafetyCap
@@ -291,7 +332,9 @@ return Runtime.compile({
 		-- Trick read from the SAME variant the real jump stages, on the SAME clock (TrickTime,
 		-- smoothstepped) that ChassisTilt uses — so the garage shows the flip you actually get, and
 		-- retuning TrickTurns/TrickTime moves both at once.
-		local cfg = playVariant(skinId)
+		-- Kart threaded in too, so a Tank on the podium previews the roll it will actually do rather
+		-- than the stock somersault. The HOPS stay per-skin (PREVIEW_HOPS): only the trick differs.
+		local cfg = playVariant(skinId, kart and kart.Name)
 		local defaultAxis = if cfg.TrickKind == "spin" then "yaw" else (cfg.TrickAxis or "pitch")
 		-- "none" means the step stages NO trick, so the preview must not spin either. It doesn't zero
 		-- TrickTurns (KartAnim clamps a 0 to 1, so the count is meaningless without the kind), which

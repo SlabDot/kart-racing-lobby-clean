@@ -1,7 +1,7 @@
 --!strict
 --@title: VfxGate
 --[[@description:
-	Single authority every kart cosmetic-VFX driver (KartFX, DriftSparks, NitroFlames, CollisionFX)
+	Single authority every kart cosmetic-VFX driver (KartFX, NitroFlames, CollisionFX)
 	consults before emitting. A kart's effects must NOT play for a viewer in a different match layer,
 	or other matches' nitro trails / drift smoke / tire dust leak across the shared map. Each driver
 	runs per-frame for remote karts too, so disabling emitters from LayerVisibilityController alone

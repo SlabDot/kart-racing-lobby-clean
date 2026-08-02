@@ -890,11 +890,7 @@ register({
 -- flag and a timed Effect_Immune_Until window. Both stamped server-side (synced clock)
 -- so they replicate to every client where trap reactions stamp on the local victim.
 local function isImmune(kart: Model): boolean
-	if kart:GetAttribute("ShieldActive") == true then
-		return true
-	end
-	local until_ = kart:GetAttribute("Effect_Immune_Until")
-	return typeof(until_) == "number" and now() <= until_
+	return Karts.isImmune(kart)
 end
 
 -- Is this kart currently immune to hostile abilities?
@@ -1137,6 +1133,23 @@ function Effects.clear(kart: Model, kind: string?)
 	local spec = KINDS_BY_NAME[kind]
 	if spec then
 		clearKind(kart, spec)
+	end
+end
+
+-- Kinds a cleanse must leave alone: buffs the victim earned themselves, and the two
+-- FreakyFriday movers (dropping a Swap mid-glide strands the kart between the two spots).
+local CLEANSE_KEEP: { [string]: boolean } = {
+	Boost = true, SpeedFloor = true, Cloak = true, NoCollide = true, Teleport = true, Swap = true,
+}
+
+-- Drop every hostile effect currently riding `kart`. Shield calls this on raise so the bubble
+-- also frees you from what already landed (a UFO lift, a vortex, a stun) rather than only
+-- refusing what comes next. Add-on kinds (KartEffects) are covered — we iterate KINDS.
+function Effects.cleanseHostile(kart: Model)
+	for _, spec in ipairs(KINDS) do
+		if not CLEANSE_KEEP[spec.name] then
+			clearKind(kart, spec)
+		end
 	end
 end
 

@@ -35,6 +35,7 @@ local KartAnim = require(ReplicatedStorage.Scripts.Kart.KartAnim)
 local MatchLayer = require(ReplicatedStorage.Scripts.MatchLayer)
 local Karts = require(ReplicatedStorage.Scripts.Abilities.Util.Karts)
 local ActionFeed = require(ReplicatedStorage.Scripts.ActionFeed)
+local KartRegistry = require(ServerScriptService.Services.KartService.Registry)
 
 local AbilityService = {}
 
@@ -85,6 +86,51 @@ local function getCooldown(player: Player, id: string): number
 	return pc[id] or 0
 end
 
+-- SPECTATOR MIRROR — a lobby spectator receives none of this player's remotes (AbilityActivateResult /
+-- AbilityCooldownSet go to the driver alone), so the loadout and its cooldowns ride the KART as
+-- attributes, which replicate to anyone the match is streamed to. Server TIME, not os.clock: the
+-- reader is another machine. Same channel LapTracker's Place/Lap already use for the Tab board.
+local SLOT_ATTR = { "Ability1", "Ability2", "Ability3" }
+local SLOT_CD_ATTR = { "Cd1Until", "Cd2Until", "Cd3Until" }
+
+local function kartOf(player: Player): Instance?
+	return Karts.findByOwner(player.UserId)
+end
+
+-- Publish the equipped rack on the kart, so a spectator's ability row can show what the racer is
+-- holding. Called at every spawn — the grid (so the cards are up through the countdown, not only from
+-- GO) and a mid-race respawn, which builds a WHOLE NEW model and would otherwise strand the watcher on
+-- an empty row. The live cooldowns are re-published with it for the same reason: the new kart carries
+-- none, while the gate they mirror kept running through the death.
+function AbilityService.stampLoadout(player: Player, kart: Instance?)
+	local model = kart or kartOf(player)
+	if not model then
+		return
+	end
+	local loadout = DataService:Get(player, "EquippedAbilities")
+	local now = os.clock()
+	for i, attrName in SLOT_ATTR do
+		local raw = if type(loadout) == "table" then loadout[i] else nil
+		local id = if type(raw) == "string" and #raw > 0 then raw else nil
+		model:SetAttribute(attrName, id)
+		local remain = if id then getCooldown(player, id) - now else 0
+		model:SetAttribute(SLOT_CD_ATTR[i], if remain > 0 then workspace:GetServerTimeNow() + remain else nil)
+	end
+end
+
+local function stampCooldown(player: Player, id: string, seconds: number)
+	local model = kartOf(player)
+	if not model then
+		return
+	end
+	local endsAt = workspace:GetServerTimeNow() + seconds
+	for i, attrName in SLOT_ATTR do
+		if model:GetAttribute(attrName) == id then
+			model:SetAttribute(SLOT_CD_ATTR[i], endsAt)
+		end
+	end
+end
+
 local function setCooldown(player: Player, id: string, untilTime: number)
 	local pc = cooldowns[player]
 	if not pc then
@@ -92,6 +138,9 @@ local function setCooldown(player: Player, id: string, untilTime: number)
 		cooldowns[player] = pc
 	end
 	pc[id] = untilTime
+	-- Every path that starts a cooldown comes through here (cast, race-start prime, admin scale), so
+	-- the mirror can't drift out of step with the real gate.
+	stampCooldown(player, id, untilTime - os.clock())
 end
 
 -- Public: server-side dispatcher. Used by the AbilityActivateRequest
@@ -147,6 +196,32 @@ local function fireActivated(remote: RemoteEvent, ownerUserId: number, abilityId
 			remote:FireClient(p, ownerUserId, abilityId, forcedVictimId, act)
 		end
 	end
+end
+
+-- The battering ram is SERVER-granted. It used to ride a bool in the pose packet, which meant a
+-- modified client could pin it true and permanently plow through everyone -- and the victim's client
+-- believed it, since the fling is applied victim-side. Only two abilities grant it, both of which
+-- already pass through this service's ownership/equip/cooldown gate, so the server knows the exact
+-- moment it was earned. It stamps RamUntil (shared server clock) on the kart and victims read that.
+-- The caster's own client still predicts locally for feel; see docs/anticheat.md.
+local function grantRamWindow(ownerUserId: number, cfg: any)
+	local window = cfg.RamWindow
+	if not window then
+		return
+	end
+	local kart = Karts.findByOwner(ownerUserId)
+	if not kart then
+		return
+	end
+	if window.RequiresDrift then
+		-- The server's own copy of the drift state (from the pose stream), not the client's activation
+		-- context: it's the same value every spectator is already rendering the kart with.
+		local state = KartRegistry.stateByModel(kart)
+		if not (state and state.drift) then
+			return
+		end
+	end
+	kart:SetAttribute("RamUntil", workspace:GetServerTimeNow() + window.Duration)
 end
 
 function AbilityService.tryActivate(player: Player, abilityId: string, act: any?): (boolean, string?, number)
@@ -229,6 +304,7 @@ function AbilityService.tryActivate(player: Player, abilityId: string, act: any?
 	-- arg3 forcedVictimId stays nil on a self-cast; arg4 carries the activation
 	-- context so context-variant/combo abilities pick the same branch everywhere.
 	fireActivated(activatedRemote, player.UserId, abilityId, nil, useAct)
+	grantRamWindow(player.UserId, cfg)
 	ActionFeed.reportCast(player.UserId, abilityId)
 	if cfg.OnServerActivated then
 		local ok, err = pcall(cfg.OnServerActivated, player.UserId, { act = useAct })
@@ -360,6 +436,12 @@ function AbilityService.forceActivate(ownerUserId: number, abilityId: string, ct
 	local act = (ctx and ctx.act) or NEUTRAL_ACT
 	local activatedRemote = ensureRemote("AbilityActivated")
 	fireActivated(activatedRemote, ownerUserId, abilityId, forcedVictimId, act)
+	-- Only an owner-centric cast earns the ram: with a forced victim the owner is the admin, not the
+	-- kart the ability lands on. Bots reach the ram this way for the first time -- they cast through
+	-- here, and the flag they never set by hand is now stamped for them.
+	if not forcedVictimId then
+		grantRamWindow(ownerUserId, cfg)
+	end
 	ActionFeed.reportCast(ownerUserId, abilityId) -- covers bots (BotDriver casts through here) and admin force-casts
 
 	if cfg.OnServerActivated then

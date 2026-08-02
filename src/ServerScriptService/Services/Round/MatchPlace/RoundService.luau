@@ -63,6 +63,26 @@ local MAP_UNLOAD_LEAD_TIME = 1
 
 local RoundService = {}
 
+-- Dev overrides for the admin chat commands (/skip, /endrace, /fastwin — see KartService/
+-- AdminCommands), read by holdPhase and the racing loop. Each is consumed by whatever acts on it, so
+-- PostRace still plays in full after a rushed race.
+RoundService.dev = { skip = false, rush = false, endRace = false, winnerId = nil :: number? }
+RoundService.isRunning = false -- true only where the loop below actually spawned; the commands route on it
+local dev = RoundService.dev
+
+-- task.wait(duration) that /skip or /fastwin can cut short. false = it was cut.
+local function holdPhase(duration: number): boolean
+	local deadline = os.clock() + duration
+	while os.clock() < deadline do
+		if dev.skip or dev.rush then
+			dev.skip = false
+			return false
+		end
+		task.wait(0.1)
+	end
+	return true
+end
+
 local usedCombinations: { [string]: boolean } = {}
 local lobbySpawn: BasePart? = nil
 local currentPhase: string = Enums.Phase.Intermission
@@ -210,6 +230,10 @@ end
 local function waitForMinPlayers()
 	broadcastMatchInfo()
 	while #Players:GetPlayers() < MatchService:GetRequiredPlayers() do
+		if dev.skip or dev.rush then
+			dev.skip = false
+			break
+		end
 		task.wait(1)
 		broadcastMatchInfo()
 	end
@@ -556,7 +580,11 @@ local function runRacingPhase(players: { Player }, mapName: string): { any }
 	local deadline = os.clock() + RoundConfig.MaxRaceTime
 	while os.clock() < deadline do
 		task.wait(0.25)
-		if LapService:IsRaceComplete() then
+		if LapService:IsRaceComplete() or dev.endRace or dev.rush then
+			break
+		end
+		if dev.skip then
+			dev.skip = false
 			break
 		end
 		local firstAt = LapService:FirstFinishAt()
@@ -585,10 +613,34 @@ local function runRacingPhase(players: { Player }, mapName: string): { any }
 	end
 
 	racing = false
+	dev.endRace = false -- consumed: what follows is the result presentation, which /endrace wants to SEE
+	dev.rush = false
 	for _, c in conns do c:Disconnect() end
 
 	local results = LapService:GetResults()
 	LapService:EndRace()
+
+	-- /endrace <player>: promote them to P1. The team score is driven by LAPS, so a forced win off an
+	-- unraced lap needs one credited or scoreAndAward would find no winner at all.
+	local forced = dev.winnerId
+	dev.winnerId = nil
+	if forced then
+		local bestLap = 0
+		for _, entry in results do
+			bestLap = math.max(bestLap, entry.lap or 0)
+		end
+		for i, entry in results do
+			if entry.userId == forced then
+				entry.lap = bestLap + 1
+				table.remove(results, i)
+				table.insert(results, 1, entry)
+				break
+			end
+		end
+		for i, entry in results do
+			entry.position = i
+		end
+	end
 	return results
 end
 
@@ -621,7 +673,7 @@ local SHOWCASE_FREEZE_LEAD = 0.25
 -- VICTORY / DEFEAT banner before the podium: quiet beat, banner, then the cinematic once it has
 -- cleared. Mirrors Match's constants — keep the two in step (BannerConfig hold + 0.91s of motion).
 local RESULT_BANNER_DELAY = 0.35
-local RESULT_BANNER_LEAD = 2.6
+local RESULT_BANNER_LEAD = 2.9
 
 -- Tiered podium slot for `rank` (1-based, 1 = highest finisher among the winners),
 -- facing the camera. Used when a map has a GameLogic.Showcase marker but no explicit
@@ -787,7 +839,7 @@ local function runRound()
 	KartService:SetFallRescueY(nil)
 	broadcastPhase(Enums.Phase.Intermission, RoundConfig.IntermissionTime)
 	waitForMinPlayers()
-	task.wait(RoundConfig.IntermissionTime)
+	holdPhase(RoundConfig.IntermissionTime)
 
 	-- Only vote on maps that actually have a loadable asset under Assets.Maps; a stale
 	-- config entry (no folder) would otherwise be picked and waste the round on a failed load.
@@ -814,7 +866,7 @@ local function runRound()
 		local candidates = pickCandidates(allMaps)
 		broadcastPhase(Enums.Phase.Voting, RoundConfig.VoteTime, { candidates = candidates })
 		VotingService:OpenVote(candidates, RoundConfig.VoteTime)
-		task.wait(RoundConfig.VoteTime)
+		holdPhase(RoundConfig.VoteTime)
 		winner = VotingService:Close() or candidates[math.random(1, #candidates)]
 	end
 
@@ -847,7 +899,7 @@ local function runRound()
 	if RoundConfig.SelectionTime and RoundConfig.SelectionTime > 0 then
 		setStreamFocus(gridFocus)
 		broadcastPhase(Enums.Phase.Selection, RoundConfig.SelectionTime, { mapName = winner, cameraCFrame = gridCamera, gridPos = gridPos })
-		task.wait(RoundConfig.SelectionTime)
+		holdPhase(RoundConfig.SelectionTime)
 	end
 
 	broadcastPhase(Enums.Phase.Loading, RoundConfig.LoadingTime, { mapName = winner, cameraCFrame = gridCamera, gridPos = gridPos })
@@ -858,12 +910,14 @@ local function runRound()
 	setKartsDriving(false)
 	-- Karts (and their drivers) are on the grid now, so let streaming follow the character again.
 	setStreamFocus(nil)
-	task.wait(RoundConfig.LoadingTime)
+	holdPhase(RoundConfig.LoadingTime)
 
 	broadcastPhase(Enums.Phase.Countdown, RoundConfig.CountdownTime, { mapName = winner })
 	for i = RoundConfig.CountdownTime, 1, -1 do
 		Network:FireAllClients("Countdown", i)
-		task.wait(1)
+		if not holdPhase(1) then
+			break
+		end
 	end
 	-- RESERVED (race SFX, wire later): client should SoundKit.play("Go", …) on
 	-- this Countdown==0 GO. Sounds are already authored in Shared.SoundLibrary:
@@ -923,13 +977,13 @@ local function runRound()
 		task.delay(0.5, function()
 			stageWinnerKarts(showcase)
 		end)
-		task.wait(RoundConfig.ShowcaseTime)
+		holdPhase(RoundConfig.ShowcaseTime)
 		cinematicElapsed += SHOWCASE_FREEZE_LEAD + RoundConfig.ShowcaseTime
 	end
 
 	-- RESERVED (race SFX, wire later): client should SoundKit.play("Finish", …) on Scoreboard.
 	Network:FireAllClients("Scoreboard", results)
-	task.wait(math.max(0, RoundConfig.PostRaceTime - MAP_UNLOAD_LEAD_TIME - cinematicElapsed))
+	holdPhase(math.max(0, RoundConfig.PostRaceTime - MAP_UNLOAD_LEAD_TIME - cinematicElapsed))
 
 	AdminVehicleSwap.restoreAll()
 	KartService:DespawnAll()
@@ -1023,6 +1077,7 @@ function RoundService:Start()
 		return
 	end
 
+	RoundService.isRunning = true
 	task.spawn(function()
 		while true do
 			local ok, err = pcall(runRound)

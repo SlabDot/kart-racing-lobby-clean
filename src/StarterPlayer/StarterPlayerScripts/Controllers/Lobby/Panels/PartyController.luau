@@ -1,10 +1,13 @@
 --@title: PartyController
 --[[@description:
-	Drives the party strip beside the PLAY button (LobbyHUD.PartyStrip): the
-	PlayerViewer circle is always you, then one avatar circle per other party member, then a single
-	(+) invite while the party has room. (+) opens Roblox's native friend invite carrying LaunchData
+	Drives every party roster in the lobby: the horizontal strip beside the PLAY button
+	(LobbyHUD.PartyStrip) and the vertical rail down the side of the Play picker
+	(ModalUI.GamemodeHolder.PartyRail). Both are the same widget — a PlayerViewer circle that is always
+	you, then one avatar circle per other member, then a single (+) invite while the party has room —
+	so they share one paint. (+) opens Roblox's native friend invite carrying LaunchData
 	"party=<leaderId>" so a friend who joins is auto-added (PartyService). Incoming in-server invites
-	show an Accept/Decline prompt. Reads PartyState to repaint. Missing GUI disables it.
+	show the shared Accept/Decline popup (Shared/RequestPrompt). Reads PartyState to repaint. Missing
+	GUI disables it.
 ]]
 
 local Players = game:GetService("Players")
@@ -16,6 +19,7 @@ local Network = require(ReplicatedStorage.Scripts.Network)
 local Controllers = script:FindFirstAncestor("Controllers")
 local UIAnim = require(Controllers:WaitForChild("Shared"):WaitForChild("UIAnim"))
 local UI = require(Controllers:WaitForChild("Shared"):WaitForChild("UI"))
+local RequestPrompt = require(Controllers:WaitForChild("Shared"):WaitForChild("RequestPrompt"))
 
 local PartyController = {}
 
@@ -23,18 +27,18 @@ local player = Players.LocalPlayer
 
 local DEFAULT_MAX = 5 -- until the first PartyState lands (mirrors PartyService.MAX_PARTY)
 
-local youViewer: GuiObject? -- PlayerViewer frame; your headshot fills its MainCircle
-local addSlots: { ImageButton } = {}
+type Roster = {
+	you: GuiObject?, -- PlayerViewer frame; your headshot fills its MainCircle
+	slots: { ImageButton },
+}
+
+local rosters: { Roster } = {}
 local slotEmpty: { [ImageButton]: boolean } = {}
 local currentMax = DEFAULT_MAX
-
-local prompt: Frame?
-local promptLabel: TextLabel?
-local acceptButton: GuiButton?
-local declineButton: GuiButton?
+-- Last state painted, so a roster that binds after one has landed doesn't sit empty until the next.
+local members: { number } = { player.UserId }
 
 local leaderId = player.UserId -- whose party we're in (defaults to our own)
-local pendingFrom: number? = nil
 
 local function headshotUrl(userId: number): string
 	return `rbxthumb://type=AvatarHeadShot&id={userId}&w=150&h=150`
@@ -94,39 +98,44 @@ local function inviteSlot(slot: ImageButton)
 	slotEmpty[slot] = true
 end
 
-local function paint(members: { number })
-	if youViewer then
-		ensureHeadshot(youViewer).Image = headshotUrl(player.UserId)
-	end
-
-	local others: { number } = {}
-	for _, uid in members do
-		if uid ~= player.UserId then
-			table.insert(others, uid)
-		end
+local function paintRoster(roster: Roster, others: { number })
+	if roster.you then
+		ensureHeadshot(roster.you).Image = headshotUrl(player.UserId)
 	end
 
 	-- You + one avatar circle per other member + a single (+) while there's room — never more
 	-- than currentMax circles total (you count as one), so a full party is all avatars, no (+).
-	local memberCap = math.min(currentMax - 1, #addSlots) -- add slots left after your circle
+	local memberCap = math.min(currentMax - 1, #roster.slots) -- add slots left after your circle
 	local used = 0
 	for _, uid in others do
 		if used >= memberCap then
 			break
 		end
 		used += 1
-		local slot = addSlots[used]
+		local slot = roster.slots[used]
 		slot.Visible = true
 		fillSlot(slot, uid)
 	end
 	if used < memberCap and 1 + #others < currentMax then
 		used += 1
-		local slot = addSlots[used]
+		local slot = roster.slots[used]
 		slot.Visible = true
 		inviteSlot(slot)
 	end
-	for i = used + 1, #addSlots do
-		addSlots[i].Visible = false
+	for i = used + 1, #roster.slots do
+		roster.slots[i].Visible = false
+	end
+end
+
+local function paint()
+	local others: { number } = {}
+	for _, uid in members do
+		if uid ~= player.UserId then
+			table.insert(others, uid)
+		end
+	end
+	for _, roster in rosters do
+		paintRoster(roster, others)
 	end
 end
 
@@ -138,49 +147,26 @@ local function onPartyState(payload: any)
 	if typeof(payload.max) == "number" then
 		currentMax = payload.max
 	end
-	local members: { number } = {}
+	local list: { number } = {}
 	if type(payload.members) == "table" then
 		for _, m in payload.members do
 			if type(m) == "table" and typeof(m.userId) == "number" then
-				table.insert(members, m.userId)
+				table.insert(list, m.userId)
 			end
 		end
 	end
-	paint(members)
-end
-
-local function hidePrompt()
-	pendingFrom = nil
-	if prompt then
-		prompt.Visible = false
-	end
+	members = list
+	paint()
 end
 
 local function onInvited(payload: any)
 	if type(payload) ~= "table" or typeof(payload.fromUserId) ~= "number" then
 		return
 	end
-	pendingFrom = payload.fromUserId
-	if promptLabel then
-		promptLabel.Text = `🎉 {payload.fromName or "A player"} invited you to their party`
-	end
-	if prompt then
-		UIAnim.popIn(prompt)
-	end
-	-- Auto-dismiss a stale prompt.
-	local mine = pendingFrom
-	task.delay(20, function()
-		if pendingFrom == mine then
-			hidePrompt()
-		end
+	local fromUserId = payload.fromUserId
+	RequestPrompt.show(`🎉 {payload.fromName or "A player"} invited you to their party`, 20, function(accept)
+		Network:FireServer("PartyInviteResponse", { fromUserId = fromUserId, accept = accept })
 	end)
-end
-
-local function respond(accept: boolean)
-	if pendingFrom then
-		Network:FireServer("PartyInviteResponse", { fromUserId = pendingFrom, accept = accept })
-	end
-	hidePrompt()
 end
 
 local function invite()
@@ -209,56 +195,61 @@ local function invite()
 	end
 end
 
+-- One roster per authored widget. The two differ only in the direction their UIListLayout runs, so
+-- nothing below cares which it is holding.
+local function addRoster(root: Instance): Roster?
+	local slots: { ImageButton } = {}
+	for i = 1, 8 do
+		local s = root:FindFirstChild("Add" .. i)
+		if s and s:IsA("ImageButton") then
+			table.insert(slots, s)
+		end
+	end
+	local you = root:FindFirstChild("PlayerViewer") :: GuiObject?
+	if #slots == 0 and not you then
+		return nil
+	end
+	local roster: Roster = { you = you, slots = slots }
+	table.insert(rosters, roster)
+	return roster
+end
+
 function PartyController:Init()
 	player:WaitForChild("PlayerGui")
 	local gui = UI.wait("LobbyHUD", 10) -- the party dock is merged into LobbyHUD now
 	local strip = gui and gui:FindFirstChild("PartyStrip", true)
-	if not (gui and strip) then
+	if strip then
+		addRoster(strip)
+	else
 		warn("[PartyController] LobbyHUD.PartyStrip missing; party strip disabled")
-		return
 	end
 
-	youViewer = strip:FindFirstChild("PlayerViewer") :: GuiObject?
-
-	for i = 1, 8 do
-		local s = strip:FindFirstChild("Add" .. i)
-		if s and s:IsA("ImageButton") then
-			table.insert(addSlots, s)
-		end
+	-- The vertical rail down the side of the Play picker. Its own widget rather than a re-parent of
+	-- the strip: the picker hides the whole lobby HUD while it is up (PlayMenuController's focus), and
+	-- the rail rides the panel's open/close animation because it lives inside it.
+	local picker = UI.wait("GamemodeHolder", 10)
+	local rail = picker and picker:FindFirstChild("PartyRail", true)
+	if rail then
+		addRoster(rail)
 	end
 
-	prompt = gui:FindFirstChild("InvitePrompt", true) :: Frame?
-	if prompt then
-		promptLabel = prompt:FindFirstChild("Label") :: TextLabel?
-		acceptButton = prompt:FindFirstChild("AcceptButton") :: GuiButton?
-		declineButton = prompt:FindFirstChild("DeclineButton") :: GuiButton?
-		prompt.Visible = false
-	end
-
-	paint({ player.UserId })
+	paint()
 end
 
 function PartyController:Start()
-	if #addSlots == 0 and not youViewer then
+	if #rosters == 0 then
 		return
 	end
-	for _, slot in addSlots do
-		UIAnim.bindButton(slot)
-		slot.Activated:Connect(function()
-			if slotEmpty[slot] then
-				invite()
-			end
-		end)
+	for _, roster in rosters do
+		for _, slot in roster.slots do
+			UIAnim.bindButton(slot)
+			slot.Activated:Connect(function()
+				if slotEmpty[slot] then
+					invite()
+				end
+			end)
+		end
 	end
-	if acceptButton then
-		UIAnim.bindButton(acceptButton)
-		acceptButton.Activated:Connect(function() respond(true) end)
-	end
-	if declineButton then
-		UIAnim.bindButton(declineButton)
-		declineButton.Activated:Connect(function() respond(false) end)
-	end
-
 	Network.OnClientEvent("PartyState"):Connect(onPartyState)
 	Network.OnClientEvent("PartyInvited"):Connect(onInvited)
 end

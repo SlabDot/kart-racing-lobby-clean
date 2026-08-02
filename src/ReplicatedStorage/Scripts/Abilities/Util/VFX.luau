@@ -69,10 +69,44 @@ function VFX.kartFlash(model: Model, color: Color3, duration: number)
 	end)
 end
 
+-- Roblox's default falloff (min 10 studs, Inverse) is intimate-object range: a rocket 60 studs up the
+-- track lands at a sixth of its volume. Abilities are fought at race spacing, so every one of their
+-- sounds gets widened. Raise-only, so an asset that already asks for more range keeps it.
+-- The gain is on top of that: engine + tyre loops sit under the camera and drown a one-shot fired
+-- from another kart. Clamped because Volume past ~3 clips into distortion.
+local SOUND_MIN_STUDS = 90
+local SOUND_MAX_STUDS = 1200
+local SOUND_GAIN = 2.2
+local SOUND_MAX_VOLUME = 3
+
+-- Ability loudness lives here, not at the call sites: `volume` there stays a relative mix value.
+function VFX.gain(volume: number): number
+	return math.min(volume * SOUND_GAIN, SOUND_MAX_VOLUME)
+end
+
+function VFX.tuneSound(inst: Instance): Instance
+	local function apply(s: Sound)
+		s.RollOffMode = Enum.RollOffMode.InverseTapered
+		s.RollOffMinDistance = math.max(s.RollOffMinDistance, SOUND_MIN_STUDS)
+		s.RollOffMaxDistance = math.max(s.RollOffMaxDistance, SOUND_MAX_STUDS)
+		s.Volume = VFX.gain(s.Volume)
+	end
+	if inst:IsA("Sound") then
+		apply(inst)
+	end
+	for _, d in inst:GetDescendants() do
+		if d:IsA("Sound") then
+			apply(d)
+		end
+	end
+	return inst
+end
+
 function VFX.playSound(parent: Instance, soundId: string, volume: number)
 	local s = Instance.new("Sound")
 	s.SoundId = soundId
 	s.Volume = volume
+	VFX.tuneSound(s)
 	AbilitySweep.mark(s)
 	SoundKit.route(s) -- the raw-id fallbacks (Shockwave, TNTDrop, SlimeThrow) obey the SFX slider too
 	s.Parent = parent

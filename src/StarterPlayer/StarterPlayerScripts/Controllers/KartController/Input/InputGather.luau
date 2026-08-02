@@ -42,6 +42,10 @@ InputGather.unstuckCallback = nil :: (() -> ())?
 -- falling edge launches a held-W player (kick + boost in Tick.luau) sized by rev time.
 InputGather.driveEnabled = true
 
+-- Set by SkateHop while a skateboard is attached: the brake key becomes a hop, so `slow` must not
+-- also fire or every ollie yanks the handbrake.
+InputGather.slowIsHop = false
+
 local function fireCoin(delta: number)
 	local cb = InputGather.coinDeltaCallback
 	if cb then cb(delta) end
@@ -190,7 +194,8 @@ function InputGather.snapshot(): Types.Input
 	local drift = Keybinds.isDown("drift")
 	-- `slow` is the brake pedal, priority over throttle (see Integrator); held with throttle at a
 	-- standstill is a burnout. Field name kept for back-compat with the Input struct.
-	local slow = Keybinds.isDown("slow")
+	-- SkateHop takes the key over on the skateboard, which has no handbrake to give up. S still brakes.
+	local slow = (not InputGather.slowIsHop) and Keybinds.isDown("slow")
 
 	local steer = 0
 	if steerLeft then steer = steer - 1 end

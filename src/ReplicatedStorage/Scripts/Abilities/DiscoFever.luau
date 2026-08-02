@@ -282,7 +282,7 @@ return {
 	Id = "DiscoFever",
 	Name = "Dance Party",
 	Icon = "🪩",
-	Image = "rbxassetid://106664590386660",
+	Image = "rbxassetid://103028396841056",
 	Description = "A disco ball drops and nearby karts can't drive straight.",
 	Cooldown = 32.0,
 	Shape = "aoe",
@@ -360,8 +360,31 @@ return {
 		}
 		for _, opp in Karts.opponents(ownerId) do
 			Effects.disco(opp.kart, epicentreId, opts)
-			ActionFeed.report(ownerId, opp.ownerId, ABILITY_ID)
 		end
+
+		-- The stamp hits everyone and the aura's own radius gate decides who actually dances, so the
+		-- feed can't be written at stamp time — that named the whole lobby. Poll the same radius the
+		-- gate uses (following the epicentre unless the party was pinned), which also catches a racer
+		-- who drives in late. ActionFeed collapses repeats within a cast, so re-reporting is free.
+		task.spawn(function()
+			local deadline = os.clock() + CONFIG.Duration
+			repeat
+				local origin = opts.pos or Karts.getPos(Karts.findByOwner(epicentreId))
+				if origin then
+					for _, opp in Karts.opponents(ownerId) do
+						if not opp.body.Parent then continue end
+						local pos = Karts.getPos(opp.kart) or opp.body.Position
+						-- Flat, not 3D: the Disco kind's own gate ignores height, so a kart on a bridge
+						-- over the party is dancing and the feed has to agree.
+						local flat = Vector3.new(pos.X - origin.X, 0, pos.Z - origin.Z)
+						if flat.Magnitude <= CONFIG.Radius then
+							ActionFeed.report(ownerId, opp.ownerId, ABILITY_ID)
+						end
+					end
+				end
+				task.wait(SCAN_INTERVAL)
+			until os.clock() >= deadline
+		end)
 	end,
 
 	OnActivated = function(ownerId: number, _abilityId: string, _kartModel: Model?, ctx: Karts.ForceCtx?)

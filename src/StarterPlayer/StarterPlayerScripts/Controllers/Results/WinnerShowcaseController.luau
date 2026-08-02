@@ -27,10 +27,12 @@ local RunService = game:GetService("RunService")
 local Shared = ReplicatedStorage:WaitForChild("Scripts")
 local Network = require(Shared:WaitForChild("Network"))
 local Enums = require(Shared:WaitForChild("Enums"))
+local MatchLayer = require(Shared:WaitForChild("MatchLayer"))
 local AbilitySweep = require(Shared:WaitForChild("Abilities"):WaitForChild("Util"):WaitForChild("AbilitySweep"))
 local KartController = require(script.Parent.Parent:WaitForChild("KartController"))
 local SharedControllers = script.Parent.Parent:WaitForChild("Shared")
 local CameraKit = require(SharedControllers:WaitForChild("CameraKit"))
+local ScreenFade = require(SharedControllers:WaitForChild("ScreenFade"))
 local Transitions = require(SharedControllers:WaitForChild("Transitions"))
 local UI = require(SharedControllers:WaitForChild("UI"))
 local UIAnim = require(SharedControllers:WaitForChild("UIAnim"))
@@ -252,13 +254,52 @@ local function showBanner(payload: any)
 	end
 end
 
-local function teardown()
-	showing = false
-	if heldScene then
-		heldScene = false
+local function awayFromMatch(): boolean
+	for _, attr in { MatchLayer.KART_ATTR, MatchLayer.VIEW_ATTR } do
+		local v = player:GetAttribute(attr)
+		if typeof(v) == "string" and v ~= "" then
+			return false
+		end
+	end
+	return true
+end
+
+-- Handing the camera back and being pivoted home are two events on two machines, and the gap between
+-- them is the arena seen from the driver's seat — the thing the end screen just spent ten seconds
+-- moving on from. So black out FIRST, release under the cover, and only reveal once the layer attrs
+-- say we are actually out of the match (HOME_TIMEOUT so a server that never clears them can't leave
+-- the player staring at black).
+local HOME_TIMEOUT = 1.2
+local HOME_SETTLE = 0.12
+
+local function releaseScene(cover: boolean)
+	if not heldScene then
+		return
+	end
+	heldScene = false
+	if not cover then
 		stopOrbit()
 		KartController.unfreeze()
+		return
 	end
+	task.spawn(function()
+		local tk = ScreenFade.fadeOut()
+		stopOrbit()
+		KartController.unfreeze()
+		local deadline = os.clock() + HOME_TIMEOUT
+		while os.clock() < deadline and not awayFromMatch() do
+			task.wait(0.05)
+		end
+		task.wait(HOME_SETTLE)
+		ScreenFade.fadeIn(nil, tk)
+	end)
+end
+
+-- `cover` is false only when a NEW showcase is superseding this one: it claims the camera on the next
+-- line, so there is no gap to hide.
+local function teardown(cover: boolean?)
+	showing = false
+	releaseScene(cover == true)
 	hideBanner()
 end
 
@@ -308,18 +349,17 @@ local function onWinnerShowcase(payload: any)
 		end
 	end)
 
-	task.delay(duration, function()
-		if myGen == generation then
-			teardown()
-		end
-	end)
+	-- `duration` times the BANNER only; the shot itself is held until the match actually ends (the
+	-- RoundPhase handler below, Rematch/Leave, or the zone exit). Releasing it on this timer instead
+	-- dropped the camera back onto the player's own kart for the rest of PostRace — ten seconds of
+	-- sitting in the arena behind the stat cards before the pivot to the lobby.
 end
 
 -- Same contract as WinStatsController.dismiss: RematchBarController closes the end screen off the
 -- Rematch / Leave click, which beats the phase packet. Fades the banner and hands the camera back.
 function WinnerShowcaseController.dismiss()
 	if showing then
-		teardown()
+		teardown(true)
 	end
 end
 
@@ -343,7 +383,7 @@ function WinnerShowcaseController:Start()
 	-- (-> Intermission/lobby) the camera bind + freeze must drop or the view stays stranded on the podium.
 	Network.OnClientEvent("RoundPhase"):Connect(function(payload)
 		if type(payload) == "table" and payload.phase ~= Enums.Phase.PostRace then
-			teardown()
+			teardown(true)
 		end
 	end)
 
@@ -353,7 +393,7 @@ function WinnerShowcaseController:Start()
 		zones = { Transitions.Zone.Match, Transitions.Zone.Spectate },
 		exit = function()
 			if showing then
-				teardown()
+				teardown(true)
 			end
 		end,
 		audit = function()

@@ -5,10 +5,10 @@
 	Drives the authored speedometer at StarterGui.KartHUD (Frame > Speed, Unit) from
 	the live kart `state.velocity`. Own-kart, cosmetic, no replication.
 
-	Only visible during the RACING phase — the kart spawns (and this attaches) back in
-	Loading/Countdown where it would just read "0", so we gate gui.Enabled on the round
-	phase (RoundPhase remote) and request a sync so a mid-race respawn shows it at once.
-	A missing GUI makes attach a silent no-op.
+	Up while you are actually driving: the RACING phase, or the training area (where there is no
+	round at all). Not in Loading/Countdown, where the kart exists but the readout would just say
+	"0". It follows the RoundPhase remote and the zone, and requests a phase sync so a mid-race
+	respawn shows it at once. A missing GUI makes attach a silent no-op.
 ]]
 
 local Players = game:GetService("Players")
@@ -19,8 +19,8 @@ local Shared = ReplicatedStorage:WaitForChild("Scripts")
 local Network = require(Shared:WaitForChild("Network"))
 local Enums = require(Shared:WaitForChild("Enums"))
 local Import = require(script:FindFirstAncestor("Controllers").Shared.Import)
-local HudScale = Import("HudScale")
 local UIAnim = Import("UIAnim")
+local PlayerState = Import("PlayerState")
 
 local KartHUD = {}
 
@@ -58,14 +58,15 @@ function KartHUD.attach(state: any, stats: any): Handle
 	if unitLabel then
 		unitLabel.Text = UNIT_TEXT
 	end
-	if frame then
-		HudScale.attach(frame, { group = "hud" }) -- speedometer scales with the gameplay HUD group
-	end
+	-- No HudScale.attach here: UI.autoScale already binds this frame to the "hud" group (it descends
+	-- the full-bleed KartHUD wrapper), and attach() would claim that binding away for the FIXED path --
+	-- size-only, never moves. The readout sits at y 0.764, a long way off the bottom edge, so staying
+	-- put while the ability bar below travels is what left it stranded mid-screen when the HUD was
+	-- shrunk and buried under the Q/E/R badges when it was grown. Auto-bound it travels by its anchor
+	-- (0.5, 1) instead, keeping its distance to the bottom -- and to the ability bar -- proportional.
 
 	local bound = true
-	-- Hidden until the race actually starts; the RoundPhase listener flips it on at
-	-- Racing and back off for every other phase.
-	gui.Visible = false
+	gui.Visible = false -- until refresh() decides otherwise, on the frame after this
 	-- Top speed sets where the colour ramp tops out. Read off the kart's own stats when it has them so
 	-- a slow kart still shows red at ITS limit, rather than never leaving white.
 	local topSpeed = FALLBACK_TOP
@@ -78,21 +79,31 @@ function KartHUD.attach(state: any, stats: any): Handle
 	end
 
 	local shown = false
-	local function applyPhase(phase: any)
+	local phase: any = nil
+	-- Training has no round, so there is no phase to wait for: you are driving the moment you are in
+	-- there. Edge-driven, never re-asserted — an exclusive context (the garage over training, the
+	-- ability picker, the results screen) hides this frame itself and hands it back on the way out,
+	-- and it WATCHES for anything switching itself on underneath. Writing Visible every frame would
+	-- fight that watcher; changing our mind is the only thing worth a write.
+	local function refresh()
 		if not (bound and gui.Parent) then
 			return
 		end
-		local on = phase == Enums.Phase.Racing
-		gui.Visible = on
-		-- Slides up from the bottom edge like the rest of the driving HUD instead of blinking on at GO.
-		-- Only on the CHANGE: a mid-race respawn re-sends the phase and would replay the entrance.
-		if on and not shown and frame then
-			UIAnim.slideIn(frame, Vector2.new(0, math.max(frame.AbsoluteSize.Y, 60) + 40), { skipFade = true })
+		local on = phase == Enums.Phase.Racing or PlayerState.isTraining()
+		if on == shown then
+			return
 		end
 		shown = on
+		gui.Visible = on
+		-- Slides up from the bottom edge like the rest of the driving HUD instead of blinking on at GO.
+		if on and frame then
+			UIAnim.slideIn(frame, Vector2.new(0, math.max(frame.AbsoluteSize.Y, 60) + 40), { skipFade = true })
+		end
 	end
 	local phaseConn = Network.OnClientEvent("RoundPhase"):Connect(function(payload)
-		if type(payload) == "table" then applyPhase(payload.phase) end
+		if type(payload) == "table" then
+			phase = payload.phase
+		end
 	end)
 	-- Mid-race respawn: ask the server to replay the current phase so we don't wait
 	-- for the next transition to reveal the speedo.
@@ -103,6 +114,9 @@ function KartHUD.attach(state: any, stats: any): Handle
 		if not bound then
 			return
 		end
+		-- The zone is read here rather than off PlayerState.Changed: this loop is already running, and
+		-- a subscription per attach would outlive every kart it was made for.
+		refresh()
 		local speed = math.abs(state.velocity or 0)
 		speedLabel.Text = tostring(math.floor(speed + 0.5))
 		speedLabel.TextColor3 = speedColor(speed / topSpeed)

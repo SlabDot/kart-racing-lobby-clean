@@ -44,6 +44,12 @@ local AIR_ANTICIPATE_DIST = 12
 local AIR_ANTICIPATE_TAU = 0.1
 local AIR_ANTICIPATE_MIN_NY = 0.2
 
+-- Ticks the velDir->yaw ease keeps running after touchdown even while drifting (see Tick.run).
+-- ~0.2s at 60Hz, which at DriftReleaseTau bleeds most of the landing misalignment before the
+-- powerslide owns the motion — long enough to kill the lurch, short enough that a drift landing
+-- still breaks into the slide immediately.
+local LANDING_REGRIP_TICKS = 12
+
 -- Mutates `state` in place; returns wallStuck (an overlap loop exhausted its
 -- budget) for the caller's anti-tunneling rollback. `ctx` = top-of-step locals.
 function AirborneStep.run(state, input, surface, stats, dt, world, ctx): boolean
@@ -405,6 +411,7 @@ function AirborneStep.run(state, input, surface, stats, dt, world, ctx): boolean
 			-- tick and clamps the pitch seeded below to SuspPartialMaxTiltRad, so a kart landing on a
 			-- slope sits flat instead of parallel to it. A fresh landing is a fresh measurement.
 			state.partialTicks = 0
+			state.landingRegripTicks = LANDING_REGRIP_TICKS
 			state.lastGroundNormal = surface.groundNormal or Vector3.yAxis
 			-- Seed the per-corner suspension tilt from the surface being landed on so the
 			-- body starts parallel to it instead of snapping from flat. Inverse of the

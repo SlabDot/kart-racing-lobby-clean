@@ -12,9 +12,12 @@
 		HudScale.attach(myFrame, { min = 0.7 })  -- override
 
 	autoGroup(frame, "hud"|"menu") is what the sliders drive, bound by UI.init to every authored
-	screen. Members sharing a parent form a CLUSTER that scales as ONE: a shared pivot, a shared
-	multiplier, and positions moving with sizes. That uniformity is the point -- gaps scale with the
-	art, so a cluster can neither drift apart when shrunk nor overlap when grown.
+	screen. THE ANCHOR POINT DECIDES WHERE A FRAME GOES: an AnchorPoint of 0 or 1 on an axis means it
+	belongs to that screen edge, so its distance from the edge scales with it and a bottom HUD stays a
+	block instead of drifting apart when shrunk; any other anchor means it grows in place. Members
+	sharing a parent form a CLUSTER to share a multiplier and a CAP -- whichever member runs out of room
+	(screen edge, or any frame on the same slider it would grow into) holds the whole group back, so the
+	HUD scales as one piece and can never overlap itself.
 	Plain helper (no Init/Start). See docs/responsive-ui.md.
 ]]
 
@@ -32,8 +35,32 @@ local updaters: { [() -> ()]: boolean } = {}
 -- controller's own attach() then REPLACES that, so the two can never drive the same UIScale.
 -- `applied` is the multiplier currently baked into the frame's AbsoluteSize, so any measurement can
 -- divide it back out and recover the authored resting rect -- including a NEIGHBOUR's.
-type Binding = { update: () -> (), scale: UIScale, rest: number, auto: boolean, applied: number }
+-- Which screen edge each axis belongs to, normalised; nil = that axis doesn't move. See pivotFor.
+export type Pivot = { x: number?, y: number? }
+
+-- A frame's geometry with its current multiplier divided back out: the anchor point it grows about
+-- (invariant under UIScale) and the size it would have at 1x.
+type Rest = { anchor: Vector2, size: Vector2, a: Vector2 }
+
+-- `geom` is the frame's rect AT 1x, republished on every update so any OTHER frame in the group can
+-- cap itself against this one without re-measuring a layout that has already moved.
+type Binding = {
+	update: () -> (),
+	scale: UIScale,
+	rest: number,
+	auto: boolean,
+	applied: number,
+	group: string,
+	pivot: Pivot,
+	geom: Rest?,
+}
 local bound: { [GuiObject]: Binding } = {}
+
+-- Every bound frame by scale group. The overlap cap reads THIS rather than a parent's children: the
+-- gameplay HUD is spread across containers (the speedometer is MatchUI.KartHUD.Frame, the ability bar
+-- is SharedUI.AbilityBar), so a per-parent scan can't see the neighbour a frame actually grows into —
+-- which is how those two came to sit on top of each other at max HUD scale.
+local groupMembers: { [string]: { [GuiObject]: true } } = {}
 
 local function writeBase(scale: UIScale, base: number)
 	scale:SetAttribute("_hudBase", base)
@@ -41,16 +68,30 @@ local function writeBase(scale: UIScale, base: number)
 	scale.Scale = base * (if type(mult) == "number" then mult else 1)
 end
 
+local function forget(target: GuiObject, binding: Binding)
+	updaters[binding.update] = nil
+	local members = groupMembers[binding.group]
+	if members then
+		members[target] = nil
+	end
+end
+
 local function claim(target: GuiObject, binding: Binding)
 	local prev = bound[target]
 	if prev then
-		updaters[prev.update] = nil
+		forget(target, prev)
 	end
 	bound[target] = binding
 	updaters[binding.update] = true
+	local members = groupMembers[binding.group]
+	if not members then
+		members = {}
+		groupMembers[binding.group] = members
+	end
+	members[target] = true
 	binding.update()
 	target.Destroying:Connect(function()
-		updaters[binding.update] = nil
+		forget(target, binding)
 		if bound[target] == binding then
 			bound[target] = nil
 		end
@@ -66,11 +107,9 @@ local function viewport(): Vector2?
 	return if vp.X >= 1 and vp.Y >= 1 then vp else nil
 end
 
--- A frame's geometry with its current multiplier divided back out: the anchor point it grows about
--- (invariant under UIScale) and the size it would have at 1x. nil while it has no layout -- hidden,
--- still streaming in, or inside a container that isn't enabled yet.
-type Rest = { anchor: Vector2, size: Vector2, a: Vector2 }
-
+-- Measured from the LIVE layout, so this is only honest for a frame we never move (the attach path).
+-- nil while it has no layout -- hidden, still streaming in, or inside a container that isn't enabled
+-- yet. The cluster path measures from its stored `home` instead; see homeRest.
 local function restOf(target: GuiObject): Rest?
 	local size = target.AbsoluteSize
 	if size.X < 1 or size.Y < 1 then
@@ -105,58 +144,111 @@ local function retry(pending: { boolean }, run: () -> ())
 	end)
 end
 
--- ── static frames (attach) ──────────────────────────────────────────────────
--- These don't move, so scaling up runs them off whichever edge they hug, and into whatever sits
--- beside them. Both are capped per frame.
+-- ── where a frame travels as it scales ──────────────────────────────────────
+-- THE ANCHOR POINT IS THE PIVOT. An AnchorPoint of 0 or 1 on an axis is the designer saying "I belong
+-- to that screen edge", so the frame's DISTANCE from that edge scales with it: the speedometer
+-- (anchor y=1) keeps its gap to the bottom instead of stranding itself mid-screen when the HUD is
+-- shrunk, and the ability bar below it moves with it. Any other anchor means the frame is placed on
+-- its own terms and simply grows in place — which is what keeps the ability bar's x=0.5 at 0.5.
+--
+-- The pivot must NEVER come from anywhere else. It used to be derived from the cluster's bounding box,
+-- which put the race HUD on the floor: on PC the visible `hud` cluster is KeybindHints (bottom LEFT)
+-- plus AbilityBar (bottom CENTRE), a box hugging the left edge and nothing else, so the shared pivot
+-- was x=0 and the ability bar travelled to 0.5*k — off the right of the screen at max scale.
 
-local function roomOnScreen(r: Rest, vp: Vector2): number
-	local cap = math.huge
-	local function limit(room: number, extent: number)
-		if extent > 0.01 then
-			cap = math.min(cap, room / extent)
-		end
+local function pivotFor(a: number): number?
+	if a <= 0.001 then
+		return 0
 	end
-	limit(r.anchor.X, r.a.X * r.size.X)
-	limit(vp.X - r.anchor.X, (1 - r.a.X) * r.size.X)
-	limit(r.anchor.Y, r.a.Y * r.size.Y)
-	limit(vp.Y - r.anchor.Y, (1 - r.a.Y) * r.size.Y)
+	if a >= 0.999 then
+		return 1
+	end
+	return nil -- placed on its own terms: this axis doesn't move
+end
+
+-- One axis of one frame: its anchor sits at `p + r*k`. A fixed axis is just r = 0, so every cap below
+-- stays one linear expression whether the frame travels or not.
+type Motion = { p: number, r: number }
+
+local function motionOf(anchor: number, pivot: number?, extent: number): Motion
+	if not pivot then
+		return { p = anchor, r = 0 }
+	end
+	local p = pivot * extent
+	return { p = p, r = anchor - p }
+end
+
+-- Both of the frame's edges travel at `r ± extent`, so each is linear in k and only the one moving
+-- TOWARD a screen edge can bind.
+local function capAgainstEdges(m: Motion, a: number, w: number, extent: number): number
+	local cap = math.huge
+	local near = m.r - a * w
+	if near < -0.01 then
+		cap = math.min(cap, m.p / -near)
+	end
+	local far = m.r + (1 - a) * w
+	if far > 0.01 then
+		cap = math.min(cap, (extent - m.p) / far)
+	end
 	return cap
 end
 
--- The low frame's far edge and the high frame's near edge close at a constant rate, so
---   loAnchor + (1-loA)*loW*k <= hiAnchor - hiA*hiW*k   ->   k <= (hiAnchor - loAnchor) / closing.
--- Only ONE axis has to stay clear, so a pair's cap is its best axis; pairs already overlapping at 1x
--- are layered by design (art behind a label) and are skipped rather than frozen.
-local function axisGap(anchorA: number, aA: number, wA: number, anchorB: number, aB: number, wB: number): number
-	local loAnchor, loA, loW, hiAnchor, hiA, hiW = anchorA, aA, wA, anchorB, aB, wB
-	if anchorB + (0.5 - aB) * wB < anchorA + (0.5 - aA) * wA then
-		loAnchor, loA, loW, hiAnchor, hiA, hiW = anchorB, aB, wB, anchorA, aA, wA
+-- The low frame's far edge and the high frame's near edge close at a constant rate:
+--   gap(k) = (hiP - loP) + ((hiR - hiA*hiW) - (loR + (1-loA)*loW)) * k
+-- Pairs already overlapping at 1x are layered by design (art behind a label) and are skipped rather
+-- than frozen.
+local function capAgainstPair(lo: Motion, aLo: number, wLo: number, hi: Motion, aHi: number, wHi: number): number
+	local rate = (hi.r - aHi * wHi) - (lo.r + (1 - aLo) * wLo)
+	if rate >= -0.01 then
+		return math.huge -- never closes
 	end
-	local closing = (1 - loA) * loW + hiA * hiW
-	if closing <= 0.01 then
-		return math.huge
-	end
-	local k = (hiAnchor - loAnchor) / closing
-	return if k >= 1 then k else 0 -- < 1 means they already overlap on this axis
+	local k = (hi.p - lo.p) / -rate
+	return if k >= 1 then k else 0
 end
 
-local function roomAmongSiblings(target: GuiObject, r: Rest): number
-	local parent = target.Parent
-	if not parent then
-		return math.huge
+-- Orders the pair on this axis by where they sit at 1x (the lower one's FAR edge is what closes).
+local function pairOnAxis(mA: Motion, aA: number, wA: number, mB: Motion, aB: number, wB: number): number
+	local cA = mA.p + mA.r + (0.5 - aA) * wA
+	local cB = mB.p + mB.r + (0.5 - aB) * wB
+	if cA <= cB then
+		return capAgainstPair(mA, aA, wA, mB, aB, wB)
 	end
-	local cap = math.huge
-	for _, sib in parent:GetChildren() do
-		if sib == target or not sib:IsA("GuiObject") or not sib.Visible then
-			continue
+	return capAgainstPair(mB, aB, wB, mA, aA, wA)
+end
+
+-- `Visible` on the frame itself isn't the question — a HUD sits inside wrappers and a container
+-- ScreenGui, any of which can be the thing that's down (KartHUD's wrapper hides while its speedometer
+-- child stays Visible). Only what a player can actually SEE is allowed to cap a neighbour.
+local function onScreen(o: GuiObject): boolean
+	local node: Instance? = o
+	while node and not node:IsA("LayerCollector") do
+		if node:IsA("GuiObject") and not (node :: GuiObject).Visible then
+			return false
 		end
-		local o = restOf(sib)
-		if not o then
-			continue
+		node = node.Parent
+	end
+	return node ~= nil and (node :: LayerCollector).Enabled
+end
+
+-- How far `target` can grow before it leaves the screen or runs into another frame on the same
+-- slider. Group-wide, not per-parent: see groupMembers. Only ONE axis has to stay clear, so a pair's
+-- cap is its later axis.
+local function roomFor(target: GuiObject, r: Rest, pivot: Pivot, group: string, vp: Vector2): number
+	local mx = motionOf(r.anchor.X, pivot.x, vp.X)
+	local my = motionOf(r.anchor.Y, pivot.y, vp.Y)
+	local cap = math.min(
+		capAgainstEdges(mx, r.a.X, r.size.X, vp.X),
+		capAgainstEdges(my, r.a.Y, r.size.Y, vp.Y)
+	)
+	for other in groupMembers[group] or {} do
+		local b = if other ~= target and other.Parent and onScreen(other) then bound[other] else nil
+		local o = b and b.geom
+		if not (b and o) then
+			continue -- never measured yet; its own update will fold us in
 		end
 		local pairCap = math.max(
-			axisGap(r.anchor.X, r.a.X, r.size.X, o.anchor.X, o.a.X, o.size.X),
-			axisGap(r.anchor.Y, r.a.Y, r.size.Y, o.anchor.Y, o.a.Y, o.size.Y)
+			pairOnAxis(mx, r.a.X, r.size.X, motionOf(o.anchor.X, b.pivot.x, vp.X), o.a.X, o.size.X),
+			pairOnAxis(my, r.a.Y, r.size.Y, motionOf(o.anchor.Y, b.pivot.y, vp.Y), o.a.Y, o.size.Y)
 		)
 		if pairCap > 0 then
 			cap = math.min(cap, pairCap)
@@ -164,6 +256,12 @@ local function roomAmongSiblings(target: GuiObject, r: Rest): number
 	end
 	return cap
 end
+
+-- ── static frames (attach) ──────────────────────────────────────────────────
+-- These never move — their controllers own where they sit — so scaling up runs them off whichever
+-- edge they hug, and into whatever sits beside them. Both are capped per frame.
+
+local FIXED: Pivot = { x = nil, y = nil }
 
 -- Attach (or reuse) a UIScale on `target` and keep it sized to the viewport.
 function HudScale.attach(target: GuiObject, opts: Opts?): UIScale
@@ -199,7 +297,8 @@ function HudScale.attach(target: GuiObject, opts: Opts?): UIScale
 		else
 			local r = restOf(target)
 			if r then
-				cap = math.max(math.min(roomOnScreen(r, vp), roomAmongSiblings(target, r)), 1)
+				binding.geom = r
+				cap = math.max(roomFor(target, r, FIXED, group, vp), 1)
 			else
 				retry(pending, update)
 			end
@@ -221,7 +320,7 @@ function HudScale.attach(target: GuiObject, opts: Opts?): UIScale
 		update()
 	end
 	HudScale.releaseAutoAncestors(target.Parent)
-	binding = { update = update, scale = scale, rest = 1, auto = false, applied = 1 }
+	binding = { update = update, scale = scale, rest = 1, auto = false, applied = 1, group = group, pivot = FIXED }
 	claim(target, binding)
 	bindCamera()
 	Workspace:GetPropertyChangedSignal("CurrentCamera"):Connect(bindCamera)
@@ -237,7 +336,7 @@ type Member = {
 	rest: number, -- authored UIScale value; part of the design, so it multiplies rather than resets
 	home: UDim2, -- where the frame sits at 1x
 	wrote: UDim2?, -- the last position WE wrote, so our own change signal is ignored
-	pivot: Vector2, -- normalised, from the last good measurement
+	pivot: Pivot,
 }
 
 type Cluster = { members: { Member }, group: string, pending: { boolean }, queued: boolean }
@@ -246,74 +345,11 @@ type Cluster = { members: { Member }, group: string, pending: { boolean }, queue
 -- independently, so they can't be one rigid block.
 local clusters: { [Instance]: { [string]: Cluster } } = {}
 
-local PIVOT_EDGE = 0.08
-
--- Where a cluster scales FROM, per axis, decided by its bounding box. Hugging one edge pins the whole
--- cluster to it (a bottom HUD stays at the bottom as it shrinks instead of wandering to the middle);
--- hugging neither scales about the centre. Hugging BOTH means the members line the screen rather than
--- forming a block — there each frame keeps its own edge instead (nil), which is what stops the touch
--- controls migrating inward. Normalised, and the parent is a screen-sized canvas (UI.autoScale only
--- descends full-bleed wrappers), so this is also the frame's own Position space.
-local function clusterPivot(lo: number, hi: number, extent: number): number?
-	local l, h = lo / extent, hi / extent
-	local hugLo, hugHi = l <= PIVOT_EDGE, h >= 1 - PIVOT_EDGE
-	if hugLo and hugHi then
-		return nil
-	end
-	return if hugLo then 0 elseif hugHi then 1 else 0.5
-end
-
-local function ownPivot(anchor: number, a: number, w: number, extent: number): number
-	local l = (anchor - a * w) / extent
-	local h = l + w / extent
-	if l <= PIVOT_EDGE and h < 1 - PIVOT_EDGE then
-		return 0
-	end
-	if h >= 1 - PIVOT_EDGE and l > PIVOT_EDGE then
-		return 1
-	end
-	return 0.5
-end
-
--- With positions scaling too, an edge travels as P + (A - P)k ± extent*k — linear in k, so only the
--- terms moving TOWARD a screen edge can bind.
-local function capAgainstEdges(p: number, anchor: number, a: number, w: number, extent: number): number
-	local cap = math.huge
-	local near = (anchor - p) - a * w
-	if near < -0.01 then
-		cap = math.min(cap, p / -near)
-	end
-	local far = (anchor - p) + (1 - a) * w
-	if far > 0.01 then
-		cap = math.min(cap, (extent - p) / far)
-	end
-	return cap
-end
-
--- Two members travelling from DIFFERENT pivots (the both-edges case) can still converge:
---   gap(k) = (pHi - pLo) + (rateHi - rateLo) * k
--- Sharing a pivot makes the rate difference the 1x gap itself, so the gap simply scales with k and
--- this never binds — which is exactly why a cluster with one pivot cannot overlap itself.
-local function capAgainstPair(
-	pLo: number, anchorLo: number, aLo: number, wLo: number,
-	pHi: number, anchorHi: number, aHi: number, wHi: number
-): number
-	local rateLo = (anchorLo - pLo) + (1 - aLo) * wLo
-	local rateHi = (anchorHi - pHi) - aHi * wHi
-	local rate = rateHi - rateLo
-	local base = pHi - pLo
-	if rate >= -0.01 then
-		return math.huge
-	end
-	return if base > 0 then base / -rate else math.huge
-end
-
 -- A member's rect AT 1x. The anchor comes from `home` — the authored position — NOT from
--- AbsolutePosition: the cluster has already moved the frame toward its pivot, so measuring live
--- geometry would read a layout that has crept away from the edge it belongs to, flip the bbox
--- classification, and walk the cluster to mid-screen one refresh at a time. Only the SIZE has to be
--- divided back out, since nothing else scales it.
-local function memberRest(m: Member, vp: Vector2): Rest?
+-- AbsolutePosition: we have already moved the frame toward its pivot, so measuring the live layout
+-- would read a position that has crept away from where it belongs and walk it further every refresh.
+-- Only the SIZE has to be divided back out, since nothing else scales it.
+local function homeRest(m: Member, vp: Vector2): Rest?
 	local size = m.target.AbsoluteSize
 	if size.X < 1 or size.Y < 1 then
 		return nil
@@ -336,27 +372,17 @@ local function memberRest(m: Member, vp: Vector2): Rest?
 	}
 end
 
--- Orders the pair on this axis (the one sitting lower is the one whose FAR edge closes the gap) and
--- asks how far they can travel before they meet.
-local function pairOnAxis(
-	pA: number, anchorA: number, aA: number, wA: number,
-	pB: number, anchorB: number, aB: number, wB: number
-): number
-	if anchorA + (0.5 - aA) * wA <= anchorB + (0.5 - aB) * wB then
-		return capAgainstPair(pA, anchorA, aA, wA, pB, anchorB, aB, wB)
-	end
-	return capAgainstPair(pB, anchorB, aB, wB, pA, anchorA, aA, wA)
-end
-
+-- The cluster shares a multiplier and a CAP — whichever member runs out of room first holds the whole
+-- group back, so the HUD scales as one piece. Where each member GOES is its own business, decided by
+-- its anchor (pivotFor): edge-anchored frames keep their distance to that edge proportional, so the
+-- bottom HUD stays a block as it grows and shrinks, and everything else stays put.
 local function refresh(cluster: Cluster)
 	local vp = viewport()
 	if not vp then
 		return
 	end
-	local live: { Member } = {}
-	local rests: { Rest } = {}
+	local cap = math.huge
 	local waiting = false
-	local loX, hiX, loY, hiY = math.huge, -math.huge, math.huge, -math.huge
 
 	for _, m in cluster.members do
 		if not m.target.Parent then
@@ -364,57 +390,25 @@ local function refresh(cluster: Cluster)
 		end
 		local anim = m.scale:GetAttribute("_uiAnimMult")
 		local settled = not (type(anim) == "number" and math.abs(anim - 1) > 0.001)
-		local r = if settled and m.target.Visible then memberRest(m, vp) else nil
-		if not r then
-			waiting = waiting or m.target.Visible -- a hidden member simply isn't part of the layout
-			continue
+		local visible = onScreen(m.target)
+		local r = if settled and visible then homeRest(m, vp) else nil
+		local b = bound[m.target]
+		if r then
+			local a = m.target.AnchorPoint
+			m.pivot = { x = pivotFor(a.X), y = pivotFor(a.Y) }
+			if b then
+				b.pivot = m.pivot
+				b.geom = r
+			end
+			cap = math.min(cap, roomFor(m.target, r, m.pivot, cluster.group, vp))
+		else
+			waiting = waiting or visible -- a hidden member simply isn't part of the layout
 		end
-		table.insert(live, m)
-		table.insert(rests, r)
-		loX = math.min(loX, r.anchor.X - r.a.X * r.size.X)
-		hiX = math.max(hiX, r.anchor.X + (1 - r.a.X) * r.size.X)
-		loY = math.min(loY, r.anchor.Y - r.a.Y * r.size.Y)
-		hiY = math.max(hiY, r.anchor.Y + (1 - r.a.Y) * r.size.Y)
 	end
 	if waiting then
 		retry(cluster.pending, function()
 			refresh(cluster)
 		end)
-	end
-
-	local cap = math.huge
-	if #live > 0 then
-		local sharedX = clusterPivot(loX, hiX, vp.X)
-		local sharedY = clusterPivot(loY, hiY, vp.Y)
-		for i, m in live do
-			local r = rests[i]
-			m.pivot = Vector2.new(
-				sharedX or ownPivot(r.anchor.X, r.a.X, r.size.X, vp.X),
-				sharedY or ownPivot(r.anchor.Y, r.a.Y, r.size.Y, vp.Y)
-			)
-		end
-		for i, m in live do
-			local r = rests[i]
-			cap = math.min(
-				cap,
-				capAgainstEdges(m.pivot.X * vp.X, r.anchor.X, r.a.X, r.size.X, vp.X),
-				capAgainstEdges(m.pivot.Y * vp.Y, r.anchor.Y, r.a.Y, r.size.Y, vp.Y)
-			)
-			for j = i + 1, #live do
-				local o, ro = live[j], rests[j]
-				-- A pair only touches once BOTH axes overlap, so the binding cap is the later of the two.
-				cap = math.min(cap, math.max(
-					pairOnAxis(
-						m.pivot.X * vp.X, r.anchor.X, r.a.X, r.size.X,
-						o.pivot.X * vp.X, ro.anchor.X, ro.a.X, ro.size.X
-					),
-					pairOnAxis(
-						m.pivot.Y * vp.Y, r.anchor.Y, r.a.Y, r.size.Y,
-						o.pivot.Y * vp.Y, ro.anchor.Y, ro.a.Y, ro.size.Y
-					)
-				))
-			end
-		end
 	end
 
 	local k = math.min(groupScale[cluster.group] or 1, math.max(cap, 1))
@@ -427,9 +421,13 @@ local function refresh(cluster: Cluster)
 			b.applied = k
 		end
 		writeBase(m.scale, m.rest * k)
+		-- An axis with no pivot is left exactly as authored, offset included: it isn't measured from a
+		-- screen edge, so there is no distance to scale.
 		local p = UDim2.new(
-			m.pivot.X + (m.home.X.Scale - m.pivot.X) * k, math.round(m.home.X.Offset * k),
-			m.pivot.Y + (m.home.Y.Scale - m.pivot.Y) * k, math.round(m.home.Y.Offset * k)
+			if m.pivot.x then m.pivot.x + (m.home.X.Scale - m.pivot.x) * k else m.home.X.Scale,
+			if m.pivot.x then math.round(m.home.X.Offset * k) else m.home.X.Offset,
+			if m.pivot.y then m.pivot.y + (m.home.Y.Scale - m.pivot.y) * k else m.home.Y.Scale,
+			if m.pivot.y then math.round(m.home.Y.Offset * k) else m.home.Y.Offset
 		)
 		m.wrote = p
 		m.target.Position = p
@@ -477,6 +475,7 @@ function HudScale.autoGroup(target: GuiObject, group: string): UIScale?
 	scale.Parent = target
 
 	local cluster = clusterFor(parent, group)
+	local a = target.AnchorPoint
 	local member: Member = {
 		target = target,
 		scale = scale,
@@ -485,7 +484,7 @@ function HudScale.autoGroup(target: GuiObject, group: string): UIScale?
 		rest = if existing then existing.Scale else 1,
 		home = target.Position,
 		wrote = nil,
-		pivot = Vector2.new(0.5, 0.5),
+		pivot = { x = pivotFor(a.X), y = pivotFor(a.Y) },
 	}
 	table.insert(cluster.members, member)
 
@@ -505,8 +504,10 @@ function HudScale.autoGroup(target: GuiObject, group: string): UIScale?
 		local b = bound[target]
 		local k = if b and b.applied > 0 then b.applied else 1
 		member.home = UDim2.new(
-			member.pivot.X + (p.X.Scale - member.pivot.X) / k, p.X.Offset / k,
-			member.pivot.Y + (p.Y.Scale - member.pivot.Y) / k, p.Y.Offset / k
+			if member.pivot.x then member.pivot.x + (p.X.Scale - member.pivot.x) / k else p.X.Scale,
+			if member.pivot.x then math.round(p.X.Offset / k) else p.X.Offset,
+			if member.pivot.y then member.pivot.y + (p.Y.Scale - member.pivot.y) / k else p.Y.Scale,
+			if member.pivot.y then math.round(p.Y.Offset / k) else p.Y.Offset
 		)
 	end)
 	-- A frame that was hidden (or a screen still streaming in) measures as zero, so the first honest
@@ -527,7 +528,10 @@ function HudScale.autoGroup(target: GuiObject, group: string): UIScale?
 		end
 		update()
 	end
-	claim(target, { update = update, scale = scale, rest = member.rest, auto = true, applied = 1 })
+	claim(target, {
+		update = update, scale = scale, rest = member.rest, auto = true, applied = 1,
+		group = group, pivot = member.pivot,
+	})
 	bindCamera()
 	Workspace:GetPropertyChangedSignal("CurrentCamera"):Connect(bindCamera)
 	return scale
@@ -542,7 +546,7 @@ function HudScale.releaseAutoAncestors(node: Instance?)
 		if node:IsA("GuiObject") then
 			local b = bound[node]
 			if b and b.auto then
-				updaters[b.update] = nil
+				forget(node :: GuiObject, b)
 				bound[node] = nil
 				writeBase(b.scale, b.rest)
 				local byGroup = if node.Parent then clusters[node.Parent] else nil

@@ -16,6 +16,7 @@
 	the way past so a stuck screen can't leave the game permanently silent either.
 ]]
 
+local ContextActionService = game:GetService("ContextActionService")
 local ReplicatedFirst = game:GetService("ReplicatedFirst")
 local Players = game:GetService("Players")
 local TweenService = game:GetService("TweenService")
@@ -42,6 +43,28 @@ loading.DisplayOrder = 1000
 loading.ResetOnSpawn = false
 loading.Parent = playerGui
 
+-- Nothing under the overlay may be clicked, walked or hotkeyed while it is up. Two locks, because
+-- neither covers the other: an Active full-screen frame eats mouse/touch aimed at the world and at
+-- the HUD beneath, and a max-priority ContextAction eats the keyboard — including WASD, since the
+-- default control module binds movement through ContextActionService too. Sunk input also reaches
+-- UserInputService with gameProcessed = true, so every controller's existing guard covers the rest.
+local SINK = "BootInputSink"
+
+local function lockInput()
+	for _, child in loading:GetChildren() do
+		if child:IsA("GuiObject") then
+			child.Active = true
+		end
+	end
+	local inputs: { any } = { Enum.UserInputType.MouseButton1, Enum.UserInputType.MouseButton2, Enum.UserInputType.MouseButton3 }
+	for _, key in Enum.KeyCode:GetEnumItems() do
+		table.insert(inputs, key)
+	end
+	ContextActionService:BindActionAtPriority(SINK, function()
+		return Enum.ContextActionResult.Sink
+	end, false, Enum.ContextActionPriority.High.Value + 1000, table.unpack(inputs))
+end
+
 local function ready(): boolean
 	return game:IsLoaded()
 		and player:FindFirstChild("leaderstats") ~= nil
@@ -63,6 +86,7 @@ local function fadeOut()
 end
 
 task.spawn(function()
+	lockInput()
 	local start = os.clock()
 	local deadline = start + FAILSAFE_SECONDS
 	while (not ready() or os.clock() - start < MIN_SHOW) and os.clock() < deadline do
@@ -74,6 +98,7 @@ task.spawn(function()
 	end
 	fadeOut()
 	loading:Destroy()
+	ContextActionService:UnbindAction(SINK)
 	-- Stamped AFTER the overlay is gone, never before: everything waiting on this is waiting to be
 	-- seen or heard, and a signal that fires early is the same bug as no signal at all.
 	player:SetAttribute(DONE_ATTR, true)

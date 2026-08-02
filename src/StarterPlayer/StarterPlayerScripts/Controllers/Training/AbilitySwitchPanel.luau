@@ -1,6 +1,6 @@
 --@title: AbilitySwitchPanel
---[[@description: Training-area ability switcher. Press T while in the training area to open the
-	loadout editor: one tab per slot (Q/E/R…), pick an owned ability to equip into it
+--[[@description: Training-area ability switcher. Opens on entering the training area, and on T
+	while there: one tab per slot (Q/E/R…), pick an owned ability to equip into it
 	(AbilityEquipRequest). On its own key (T) because Q/E/R are the ability CAST binds and Q opens
 	the kart switcher.
 
@@ -28,6 +28,7 @@ local GridSelector = require(script.Parent.Parent:WaitForChild("Menu"):WaitForCh
 local DataController = require(script.Parent.Parent.DataController)
 local InteractionController = require(script.Parent.Parent.InteractionController)
 local UI = require(script.Parent.Parent:WaitForChild("Shared"):WaitForChild("UI"))
+local AssetPreload = require(script.Parent.Parent:WaitForChild("Shared"):WaitForChild("AssetPreload"))
 local Keybinds = require(script.Parent.Parent:WaitForChild("Shared"):WaitForChild("Keybinds"))
 local Transitions = require(script.Parent.Parent:WaitForChild("Shared"):WaitForChild("Transitions"))
 local AbilityIcon = require(script.Parent.Parent:WaitForChild("Shared"):WaitForChild("AbilityIcon"))
@@ -157,6 +158,7 @@ end
 local function onPick(id: string)
 	Network:FireServer("AbilityEquipRequest", id, activeSlot)
 	GridSelector.setSelected(id) -- optimistic; the DataController change re-asserts
+	AssetPreload.warmAbility(id)
 	refreshTabIcons()
 	-- Auto-advance Q→E→R, then close on the last slot — fill the loadout fast, one tap per slot.
 	-- Guard on the slot not having changed (a manual tab click mid-beat cancels the auto-step).
@@ -212,9 +214,27 @@ end
 
 function AbilitySwitchPanel:Start()
 	Network.OnClientEvent("TrainingState"):Connect(function(state)
+		local wasInTraining = inTraining
 		inTraining = state == true
 		if not inTraining then
 			close()
+		elseif not wasInTraining then
+			-- Entering training opens the picker straight away: pick Q→E→R (onPick auto-advances and
+			-- closes on the last slot) before driving. Deferred until data is ready, else the grid
+			-- opens against an empty OwnedAbilities.
+			DataController:OnReady(function()
+				if not inTraining then
+					return
+				end
+				-- The picker can be closed without touching a slot, so warm what's already
+				-- equipped too -- onPick only covers what they change.
+				for _, id in loadout() do
+					AssetPreload.warmAbility(id)
+				end
+				if not isOpen then
+					open()
+				end
+			end)
 		end
 	end)
 	DataController:OnReady(function()

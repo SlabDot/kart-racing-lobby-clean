@@ -58,6 +58,25 @@ local FUMES: { [string]: Fume } = {
 		Rise = 5,
 		Rate = 65,
 	},
+	-- Diesel: slower, darker and heavier than the banana's cloud, and it hangs around longer.
+	Kart7_Tank = {
+		Texture = "rbxassetid://133237828327238",
+		Color = ColorSequence.new({
+			ColorSequenceKeypoint.new(0, Color3.fromRGB(70, 70, 74)),
+			ColorSequenceKeypoint.new(0.4, Color3.fromRGB(48, 48, 52)),
+			ColorSequenceKeypoint.new(1, Color3.fromRGB(32, 32, 36)),
+		}),
+		Lifetime = NumberRange.new(1.6, 2.8),
+		Speed = NumberRange.new(2, 5),
+		Size = NumberSequence.new({
+			NumberSequenceKeypoint.new(0, 1.2),
+			NumberSequenceKeypoint.new(0.3, 4.2),
+			NumberSequenceKeypoint.new(1, 8.5),
+		}),
+		Spread = 28,
+		Rise = 7,
+		Rate = 50,
+	},
 }
 
 local FADE = NumberSequence.new({

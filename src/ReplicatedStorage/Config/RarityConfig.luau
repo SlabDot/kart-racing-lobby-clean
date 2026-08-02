@@ -22,9 +22,10 @@ RarityConfig.Tiers = {
 	Legendary = { order = 4, color = Color3.fromRGB(245, 200, 60) },
 	Mythic = { order = 5, color = Color3.fromRGB(230, 60, 60), rainbow = true },
 	-- Above Mythic, and NOT for sale: personal/dev-only items (a KartSkin `Owners` allowlist, an
-	-- AbilitySkin `AdminOnly`). Cyan because it's the one hue the other five don't reach, and NOT
-	-- rainbow -- that animation is Mythic's tell, and two animated top tiers read as the same tier.
-	Admin = { order = 6, color = Color3.fromRGB(60, 245, 235) },
+	-- AbilitySkin `AdminOnly`). The garage's own green, taken deeper and fully saturated so it doesn't
+	-- read as Common's pale mint. NOT rainbow -- that animation is Mythic's tell, and two animated top
+	-- tiers read as the same tier.
+	Admin = { order = 6, color = Color3.fromRGB(35, 190, 95) },
 } :: { [string]: Tier }
 
 local BLACK = Color3.fromRGB(0, 0, 0)
@@ -185,14 +186,14 @@ RarityConfig.CardArt = {
 		Color3.new(0.14082551, 0, 0.00912489556),
 		Color3.new(0.947707355, 0, 0.0526588857)
 	),
-	-- The one tier with no entry on the authored sheet: built by rotating Mythic's stops onto cyan,
-	-- so it keeps the bright/near-black/bright rim rhythm the other five share. Clean values on
-	-- purpose -- there is no design here to round away.
+	-- The one tier with no entry on the authored sheet: built by rotating Mythic's stops onto the
+	-- garage green, so it keeps the bright/near-black/bright rim rhythm the other five share. Clean
+	-- values on purpose -- there is no design here to round away.
 	Admin = art(
-		Color3.fromRGB(0, 138, 158), 18.5669994, 0.485000014,
-		Color3.new(0, 0.938536644, 0.947707355),
-		Color3.new(0, 0.14082551, 0.16),
-		Color3.new(0.0526588857, 0.947707355, 1)
+		Color3.fromRGB(0, 120, 45), 18.5669994, 0.485000014,
+		Color3.new(0, 0.938536644, 0.352941185),
+		Color3.new(0, 0.14082551, 0.0470588244),
+		Color3.new(0.145098045, 0.947707355, 0.400000006)
 	),
 } :: { [string]: CardArt }
 

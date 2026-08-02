@@ -60,11 +60,11 @@ end
 -- Routed onto the SFX bus for the same reason: this is the ONE door every ability sound comes
 -- through — one-shots, the hand-managed loops (BlackHole's Hum, UFO's Hovering), skin overrides and
 -- the Sounds buried inside authored VFX rigs. They were all born ungrouped, which is why nitro and
--- the rest kept playing with the SFX slider at zero.
+-- the rest kept playing with the SFX slider at zero. Same reasoning for the falloff widening.
 function Assets.get(abilityId: string, path: string, skinId: string?): Instance?
 	local found = resolveSkinned(abilityId, path, skinId)
 	if not found then return nil end
-	return AbilitySweep.mark(SoundKit.route(found:Clone()))
+	return AbilitySweep.mark(VFX.tuneSound(SoundKit.route(found:Clone())))
 end
 
 function Assets.has(abilityId: string, path: string, skinId: string?): boolean
@@ -102,7 +102,7 @@ end
 function Assets.playSound(abilityId: string, name: string, parent: Instance, volume: number?, skinId: string?): Sound?
 	local clone = Assets.get(abilityId, "Sounds/" .. name, skinId)
 	if not clone or not clone:IsA("Sound") then return nil end
-	if volume then clone.Volume = volume end
+	if volume then clone.Volume = VFX.gain(volume) end
 	clone.Parent = parent
 	clone:Play()
 	local Debris = game:GetService("Debris")

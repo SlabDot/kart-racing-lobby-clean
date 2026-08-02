@@ -92,6 +92,11 @@ end
 
 function GarageNav.setMode(m: string)
 	resyncSkinPreview()
+	-- The customise stage belongs to the tab it was opened on, so a tab switch leaves it. Carrying it
+	-- across landed the rail on a BACK button pointing at the list that was already on screen (setMode
+	-- resets the sub-mode too), so it read as a dead button.
+	local leftCustomise = S.card.stage == "customise"
+	S.card.stage = "browse"
 	if m == "abilities" then
 		focusOwnedKartForPreview()
 	end
@@ -119,6 +124,14 @@ function GarageNav.setMode(m: string)
 	-- InfoHolder (name/desc/icon) is shared by both modes; keep it visible and let refresh fill it.
 	if S.descLabel then S.descLabel.Visible = true end
 	if S.iconLabel then S.iconLabel.Visible = true end
+	if leftCustomise then
+		local pad = GarageFocus.pad()
+		if pad then
+			pad.camCF = GarageFocus.padCamCF(pad, false)
+			GarageFocus.moveCamera()
+		end
+	end
+	GarageNav.applyStageUI()
 	GarageNav.rebuildChooser()
 	GarageRefresh.refresh() -- repaints the top tabs too (GarageRefresh.styleTabs)
 end

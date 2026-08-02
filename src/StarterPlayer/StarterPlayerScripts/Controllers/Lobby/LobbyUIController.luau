@@ -206,7 +206,7 @@ local function reveal(extra: any)
 	if (extra.refund or 0) > 0 then
 		label ..= ` — +{extra.refund} Volts`
 	end
-	showReward(look.icon, label, string.upper(look.rarity), RarityConfig.color(look.rarity))
+	showReward(look.icon, label, look.rarity, RarityConfig.color(look.rarity))
 end
 
 -- HOTBAR --------------------------------------------------------------------

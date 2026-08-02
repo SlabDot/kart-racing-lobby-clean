@@ -19,6 +19,7 @@ local KartSkinConfig = require(Config.KartSkinConfig)
 local RarityConfig = require(Config.RarityConfig)
 local Cfg = require(script.Parent:WaitForChild("KartShowcaseConfig"))
 local Data = require(script.Parent:WaitForChild("GarageData"))
+local GarageAudio = require(script.Parent:WaitForChild("GarageAudio"))
 local AbilitySkins = require(script.Parent:WaitForChild("GarageAbilitySkins"))
 local W = require(script.Parent:WaitForChild("GarageWidgets"))
 
@@ -171,7 +172,13 @@ function GarageTiles.makeTile(order: number, title: string, sub: string, opts: {
 	hit.Active = true
 	hit.Parent = tile
 	UIAnim.bindButton(hit, { target = slot, lift = 4 })
-	hit.Activated:Connect(opts.activate)
+	-- Re-picking the tile you are already on changes nothing, so the content swap has no cue to play;
+	-- the click is what keeps that press from reading as a dead button. When a swap DOES follow, the
+	-- throttle collapses the two into one blip.
+	hit.Activated:Connect(function()
+		GarageAudio.click()
+		opts.activate()
+	end)
 
 	-- ICON MOTION. The authored tile is a small bottom name-plate (`Slot`) with the art (`Icon`) towering
 	-- above it, so animating the plate barely touches what the player is actually pointing at. The icon
@@ -361,11 +368,11 @@ function GarageTiles.buildSkinTiles()
 		if not owned then
 			sub = "🔒"
 		elseif isNone then
-			sub = if equipped then "✓ NONE" else "NONE"
+			sub = if equipped then "✓ None" else "None"
 		elseif equipped then
-			sub = "✓ " .. string.upper(m.rarity)
+			sub = "✓ " .. m.rarity
 		else
-			sub = string.upper(m.rarity)
+			sub = m.rarity
 		end
 		GarageTiles.makeTile(i, m.name, sub, {
 			image = m.icon,

@@ -4,12 +4,11 @@
 	(one centered column titled "SCOREBOARD", for solo / free-for-all). The controller picks which by
 	the match's team count. Each row: headshot, display name, @username, Place / Laps, and a Ping
 	signal meter — all read live off the kart attributes the server stamps (LapTracker), so they work
-	for racers and spectators alike. Owns Tab only while in a match/spectate; the normal player list
-	stays in the lobby. Client-only. ]]
+	for racers and spectators alike. Owns Tab only while in a match/spectate; LeaderboardController's
+	player list has the key everywhere else (and owns the core-list switch). Client-only. ]]
 
 local Players = game:GetService("Players")
 local UserInputService = game:GetService("UserInputService")
-local StarterGui = game:GetService("StarterGui")
 local RunService = game:GetService("RunService")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 
@@ -303,17 +302,16 @@ function ScoreboardController.hide()
 	setBoardEnabled(soloBoard, false)
 end
 
--- Own Tab only while in a match/spectate (disable the core player list so Tab reaches us); restore it
--- — and close the board — back in the lobby.
+-- Own Tab only while in a match/spectate; LeaderboardController has the key everywhere else and reads
+-- this to stand down. Zone as well as the layer attribute: a MatchId that outlives the match (a
+-- teardown that missed one attribute) would otherwise leave this board bound to Tab in the lobby, over
+-- the player list. Lobby-side always wins.
+function ScoreboardController.ownsTab(): boolean
+	return ready and activeMatchId() ~= nil and not PlayerState.isLobby()
+end
+
 local function refreshContext()
-	-- Zone as well as the layer attribute: this owns the CORE player list, so a MatchId that outlives
-	-- the match (a teardown that missed one attribute) leaves the real list switched off in the lobby
-	-- with a match board bound to Tab over it. Lobby-side always wins.
-	local active = ready and activeMatchId() ~= nil and not PlayerState.isLobby()
-	pcall(function()
-		StarterGui:SetCoreGuiEnabled(Enum.CoreGuiType.PlayerList, not active)
-	end)
-	if not active then
+	if not ScoreboardController.ownsTab() then
 		ScoreboardController.hide()
 	end
 end

@@ -164,6 +164,15 @@ local function equipRemote(): string
 	return if PlayerState.isTraining() then "TrainingSwitchKart" else "KartEquipRequest"
 end
 
+-- A press that reaches no branch sends nothing, so the server never answers and the refusal listener
+-- has nothing to speak for it. That silence is what let a missing ownership local swallow every skin
+-- equip unnoticed, so every dead end says so out loud instead. Not denyPurchase: that flashes the
+-- WALLET, which points at money for refusals that have nothing to do with it.
+local function refused(what: string, why: string)
+	GarageAudio.denied()
+	warn(`[Garage] {what} did nothing: {why}`)
+end
+
 function GarageActions.onAction()
 	if S.mode == "abilities" and S.subMode == "abilitySkins" then
 		local abilityId = S.currentAbility()
@@ -187,7 +196,7 @@ function GarageActions.onAction()
 	if S.mode == "abilities" then
 		local id = S.currentAbility()
 		if not id then
-			return
+			return refused("Ability action", "no ability focused")
 		end
 		if Data.ownedAbilitySet()[id] then
 			GarageActions.previewAbilityLocal(id, true) -- owned → preview the effect
@@ -231,9 +240,10 @@ function GarageActions.onAction()
 	end
 	local desc = S.currentKart()
 	if not desc then
-		return
+		return refused("Equip", "no kart focused")
 	end
 	local kartId = desc.Id
+	local ownsFocusKart = Data.ownedKartSet()[kartId] == true
 	-- On the PAINT / SKINS strips the CTA belongs to the focused SKIN, and it TOGGLES: the button reads
 	-- Equip or Unequip, so a press has to do whichever it says. Taking one off is equipping "Default",
 	-- the kart's own look. Locked skins never reach here (they BUY, handled above), and Default itself
@@ -244,7 +254,7 @@ function GarageActions.onAction()
 	local function toggleSkin(remote: string, current: string, selected: string)
 		local worn = Data.skinIsWorn(kartId, current, selected)
 		if worn and selected == "Default" then
-			return
+			return refused("Equip", `{kartId} is already on its own look — nothing to take off`)
 		end
 		local target = if worn then "Default" else selected
 		Network:FireServer(remote, kartId, target)
@@ -260,12 +270,13 @@ function GarageActions.onAction()
 		toggleSkin("KartModelSkinEquipRequest", Data.equippedModelSkinOf(kartId), S.selectedModelSkin)
 		return
 	end
-	local owned = Data.ownedKartSet()[kartId] == true
-	if not owned then
+	if not ownsFocusKart then
 		-- Checked here as well as on the server: the server is the authority, but a press that can only
 		-- come back "not-on-shelf" should sound like a refusal now rather than after a round trip.
 		if not GarageStock.inStock(kartId) then
-			GarageRefresh.denyPurchase()
+			-- Sold out is not a money problem: flashing the wallet for it points at a balance that may be
+			-- perfectly fine, so the stock readout answers instead.
+			GarageRefresh.denyStock()
 		elseif Data.coins() >= (KartShopConfig.priceOf(kartId) or math.huge) then
 			Network:FireServer("KartBuyRequest", kartId)
 			GarageAudio.bought()

@@ -1,24 +1,30 @@
 --@title: SpotlightWatcher
 --[[@description:
-	Swivels the lobby "Spotlight Watch" lamps to follow the local player while they are lobby-side
-	and in range, easing back to their authored aim otherwise. Cosmetic and client-local: the parts
-	are anchored props, so nothing is replicated and no other client sees this one's lamps move.
+	Swivels every model tagged `SpotlightWatch` to follow the local player while they are lobby-side
+	and in range, easing back to its authored aim otherwise. A fixture opts in by carrying the tag and
+	a `Handle` part (the fixed bracket). Cosmetic and client-local: the parts are anchored props, so
+	nothing is replicated and no other client sees this one's lamps move.
 ]]
 
+local CollectionService = game:GetService("CollectionService")
 local Players = game:GetService("Players")
 local RunService = game:GetService("RunService")
-local Workspace = game:GetService("Workspace")
 
 local Import = require(script:FindFirstAncestor("Controllers").Shared.Import)
 local PlayerState = Import("PlayerState")
 
-local FOLDER_NAME = "Spotlight Monitor"
+local TAG = "SpotlightWatch"
 local HANDLE_NAME = "Handle"
 
 local TRACK_RANGE = 90
 local MAX_SWING = math.rad(55)
 local MAX_PITCH_SIN = 0.85
 local TURN_RATE = 5
+
+local STREAM_TIMEOUT = 30
+local POLL = 0.25
+local SETTLE_POLLS = 2
+local MIN_PARTS = 3
 
 local SpotlightWatcher = {}
 
@@ -29,7 +35,9 @@ type Lamp = {
 	offsets: { [BasePart]: CFrame },
 }
 
-local lamps: { Lamp } = {}
+local lamps: { [Instance]: Lamp } = {}
+local pending: { [Instance]: boolean } = {}
+local wantRunning = false
 local stepConn: RBXScriptConnection? = nil
 
 local function volume(part: BasePart): number
@@ -125,13 +133,26 @@ local function step(dt: number)
 
 		local base = CFrame.lookAt(lamp.hinge, lamp.hinge + lamp.dir)
 		for part, offset in lamp.offsets do
+			if part.Parent then
+				part.CFrame = base * offset
+			end
+		end
+	end
+end
+
+local function rest(lamp: Lamp)
+	lamp.dir = lamp.rest
+	local base = CFrame.lookAt(lamp.hinge, lamp.hinge + lamp.rest)
+	for part, offset in lamp.offsets do
+		if part.Parent then
 			part.CFrame = base * offset
 		end
 	end
 end
 
-local function setRunning(on: boolean)
-	if on == (stepConn ~= nil) or #lamps == 0 then
+local function refresh()
+	local on = wantRunning and next(lamps) ~= nil
+	if on == (stepConn ~= nil) then
 		return
 	end
 	if on then
@@ -140,34 +161,93 @@ local function setRunning(on: boolean)
 		(stepConn :: RBXScriptConnection):Disconnect()
 		stepConn = nil
 		for _, lamp in lamps do
-			lamp.dir = lamp.rest
-			local base = CFrame.lookAt(lamp.hinge, lamp.hinge + lamp.rest)
-			for part, offset in lamp.offsets do
-				part.CFrame = base * offset
-			end
+			rest(lamp)
 		end
 	end
 end
 
-function SpotlightWatcher:Start()
-	local lobby = Workspace:FindFirstChild("Lobby")
-	local folder = lobby and lobby:FindFirstChild(FOLDER_NAME, true)
-	if not folder then
-		return
-	end
-
-	for _, model in folder:GetChildren() do
-		if model:IsA("Model") then
-			local lamp = build(model)
-			if lamp then
-				table.insert(lamps, lamp)
-			end
+local function partCount(model: Model): number
+	local n = 0
+	for _, d in model:GetDescendants() do
+		if d:IsA("BasePart") then
+			n += 1
 		end
 	end
+	return n
+end
 
-	PlayerState.observe(function()
-		setRunning(PlayerState.isLobby())
+local bind: (Instance) -> ()
+
+-- The fixtures sit far from spawn, so streaming hands their meshes over well after Start, and a
+-- half-delivered one would bake a wrong hinge forever. Wait for the part count to stop growing.
+function bind(inst: Instance)
+	if lamps[inst] or pending[inst] or not (inst:IsA("Model") and inst:IsDescendantOf(workspace)) then
+		return
+	end
+	local model = inst :: Model
+	pending[model] = true
+	task.spawn(function()
+		local deadline = os.clock() + STREAM_TIMEOUT
+		local last, settled = -1, 0
+		while settled < SETTLE_POLLS do
+			if not model.Parent then
+				pending[model] = nil
+				return
+			end
+			local n = partCount(model)
+			settled = if n >= MIN_PARTS and n == last then settled + 1 else 0
+			last = n
+			if settled < SETTLE_POLLS and os.clock() > deadline then
+				pending[model] = nil
+				warn("[SpotlightWatcher] " .. model:GetFullName() .. " never streamed a whole fixture; not animating it")
+				return
+			end
+			task.wait(POLL)
+		end
+
+		pending[model] = nil
+		local lamp = build(model)
+		if not lamp then
+			return
+		end
+		lamps[model] = lamp
+
+		local conn: RBXScriptConnection
+		conn = model.DescendantRemoving:Connect(function(d)
+			if not (d:IsA("BasePart") and lamp.offsets[d]) then
+				return
+			end
+			conn:Disconnect()
+			lamps[model] = nil
+			rest(lamp)
+			refresh()
+			bind(model)
+		end)
+		refresh()
 	end)
+end
+
+local function unbind(inst: Instance)
+	local lamp = lamps[inst]
+	if not lamp then
+		return
+	end
+	lamps[inst] = nil
+	rest(lamp)
+	refresh()
+end
+
+function SpotlightWatcher:Start()
+	PlayerState.observe(function()
+		wantRunning = PlayerState.isLobby()
+		refresh()
+	end)
+
+	for _, inst in CollectionService:GetTagged(TAG) do
+		bind(inst)
+	end
+	CollectionService:GetInstanceAddedSignal(TAG):Connect(bind)
+	CollectionService:GetInstanceRemovedSignal(TAG):Connect(unbind)
 end
 
 return SpotlightWatcher

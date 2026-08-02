@@ -43,7 +43,8 @@ local store: DataStore? = nil
 -- One DURABLE write per user per server. Without this a script firing a trap in a loop turns the
 -- honeypot into a DataStore write-budget attack on ourselves — which is a worse bug than the one it
 -- catches. The in-memory counters keep counting, so the admin view still shows the real volume.
-local writtenThisSession: { [number]: true } = {}
+-- Keyed per user PER TAG so a pose flag doesn't swallow the durable record of a later trap hit.
+local writtenThisSession: { [number]: { [string]: true } } = {}
 local hits: { [number]: { [string]: number } } = {}
 
 local function getStore(): DataStore?
@@ -62,6 +63,12 @@ local function getStore(): DataStore?
 end
 
 local function record(player: Player, trap: string)
+	-- Traps never arm in Studio, but Honeypot.flag is reachable there through the anti-cheat gates,
+	-- and a solo playtest would only ever record the developer (loudly, since Studio DataStore access
+	-- is usually off).
+	if RunService:IsStudio() then
+		return
+	end
 	local s = getStore()
 	if not s then
 		return
@@ -84,20 +91,39 @@ local function record(player: Player, trap: string)
 	end)
 end
 
-local function onTripped(player: Player, trap: string)
+-- Count a flag against a user and durably record the first of its kind this session. Never punishes:
+-- that decision belongs to whoever reads the flags.
+local function count(player: Player, tag: string, note: string)
 	local userId = player.UserId
 	local perUser = hits[userId]
 	if not perUser then
 		perUser = {}
 		hits[userId] = perUser
 	end
-	perUser[trap] = (perUser[trap] or 0) + 1
+	perUser[tag] = (perUser[tag] or 0) + 1
 
-	if not writtenThisSession[userId] then
-		writtenThisSession[userId] = true
-		warn(`[Honeypot] {player.Name} ({userId}) fired decoy remote "{trap}" — flagged`)
-		task.spawn(record, player, trap)
+	local written = writtenThisSession[userId]
+	if not written then
+		written = {}
+		writtenThisSession[userId] = written
 	end
+	if not written[tag] then
+		written[tag] = true
+		warn(`[Honeypot] {player.Name} ({userId}) {note} — flagged`)
+		task.spawn(record, player, tag)
+	end
+end
+
+-- Public flag sink for the anti-cheat gates (see docs/anticheat.md), which reach a suspicion by
+-- accumulating evidence rather than by catching a call that is exploiting on its face. Deliberately
+-- NOT subject to HoneypotAction="kick": a decoy remote hit can only be a cheat, but a pose gate can
+-- be tripped by a bad afternoon on someone's wifi.
+function Honeypot.flag(player: Player, tag: string, detail: string?)
+	count(player, tag, `tripped anti-cheat "{tag}"{if detail then ": " .. detail else ""}`)
+end
+
+local function onTripped(player: Player, trap: string)
+	count(player, trap, `fired decoy remote "{trap}"`)
 
 	if workspace:GetAttribute(ACTION_ATTR) == "kick" then
 		player:Kick("Disconnected.")

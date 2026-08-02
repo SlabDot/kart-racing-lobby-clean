@@ -2,10 +2,13 @@
 --[[@description: Flat SurfaceGui on Workspace.TpTraining (its IconShowing marker face) showing who is
 	in the training area as fixed-size round avatar icons — locked size + rotation, no camera-facing
 	scaling. The look is AUTHORED in Studio: the SurfaceGui "TrainingDisplay" holds a Row > CardTemplate
-	— the same player-card prefab as WinPanel.Actions.Stats (Main.PlayerHeadshot + two Streak badges) —
-	this clones per trainee; edit that template in Edit mode to restyle. Falls back
-	to a code-built card if the template is missing. Filled from TrainingService's roster via apply. ]]
+	that PlayerCard captures and the queue pad screens clone too; edit that template in Edit mode to
+	restyle both. Falls back to a code-built card if the template is missing. Filled from
+	TrainingService's roster via apply. ]]
 
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+
+local PlayerCard = require(ReplicatedStorage.Scripts.PlayerCard)
 local Import = require(script:FindFirstAncestor("Services").Import)
 local ProfileInfo = Import("ProfileInfo")
 
@@ -22,49 +25,6 @@ local cardTemplate: Frame? = nil
 
 local function avatarUrl(userId: number): string
 	return "rbxthumb://type=AvatarHeadShot&id=" .. userId .. "&w=150&h=150"
-end
-
-local function pathTo(root: Instance?, ...): any
-	local node: any = root
-	for _, name in { ... } do
-		if not node then
-			return nil
-		end
-		node = node:FindFirstChild(name)
-	end
-	return node
-end
-
--- Authored badges ship their text as a Title + Shadow pair.
-local function setPair(holder: Instance?, text: string)
-	if not holder then
-		return
-	end
-	for _, name in { "Title", "Shadow" } do
-		local label = holder:FindFirstChild(name)
-		if label and label:IsA("TextLabel") then
-			label.Text = text
-		end
-	end
-end
-
--- Paint a cloned card of the shared player-card prefab (WinPanel.Actions.Stats): headshot plus two
--- badges — the one carrying a flame Icon is the win streak, the other the level.
-local function fillCard(card: Frame, info)
-	local head = pathTo(card, "Main", "PlayerHeadshot")
-	if head and head:IsA("ImageLabel") then
-		head.Image = avatarUrl(info.userId)
-	end
-
-	local streak = info.streak or 0
-	for _, badge in card:GetChildren() do
-		if badge.Name == "Streak" and badge:IsA("GuiObject") then
-			local isStreak = pathTo(badge, "Text", "Icon") ~= nil
-			local value = if isStreak then streak else info.level
-			badge.Visible = (tonumber(value) or 0) > 0
-			setPair(pathTo(badge, "Text", "Number"), tostring(value or 0))
-		end
-	end
 end
 
 -- Fallback card (only used when the authored CardTemplate is absent).
@@ -181,10 +141,10 @@ function TrainingDisplay.build()
 	local anchor = part:FindFirstChild("IconShowing") or part
 	local sg = part:FindFirstChild("TrainingDisplay", true)
 	local row = sg and sg:IsA("SurfaceGui") and sg:FindFirstChild("Row")
-	local tmpl = row and row:FindFirstChild("CardTemplate")
-	if sg and row and tmpl and tmpl:IsA("Frame") then
-		cardTemplate = tmpl:Clone()
-		tmpl:Destroy() -- the example only exists to author against; real cards are clones
+	-- PlayerCard captures the template out of this very Row (the queue screens clone it too), so ask
+	-- for it before deciding the authored path is unavailable.
+	cardTemplate = PlayerCard.template()
+	if row and cardTemplate then
 		content = row :: Frame
 		return
 	end
@@ -208,7 +168,7 @@ function TrainingDisplay.apply(userIds: { number })
 		if cardTemplate then
 			local card = cardTemplate:Clone()
 			card.Visible = true
-			fillCard(card, info)
+			PlayerCard.fillAuthored(card, info)
 			card.Parent = content
 		else
 			buildCard(content, info)

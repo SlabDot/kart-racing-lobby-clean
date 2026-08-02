@@ -77,6 +77,10 @@ UI.Huds = {
 	-- Ability kill-feed (ActionFeedController): racing chatter, so it stays down in the lobby and in
 	-- training even though hits are reported there too. A Frame inside the `Actions` container below.
 	ActionFeed = { show = { match = true } },
+	-- The Tab player list (LeaderboardController), which replaced the Roblox one. "manual" is exactly
+	-- right: any context starting closes it, and only Tab or its own X ever opens it again — it must
+	-- never come back on its own over a match, the garage or a panel.
+	Leaderboard = "manual",
 	-- Another player's profile card. Not "manual": that is only ever forced OFF, and the `profile`
 	-- context below both hides the rest of the screen AND has to leave this one standing.
 	PlayerProfileUI = { show = { profile = true } },
@@ -114,16 +118,33 @@ local FOLDER_NAMES = { Lobby = true, Training = true, Match = true, Spectate = t
 -- shows only its bar for now; add the "top" standings etc. to the whitelist when they exist.
 local EXCLUSIVE = {
 	-- LoadingScreen stays allowed so the lobby→spectate handoff overlay can cover the stream-in;
-	-- Scoreboard is the hold-Tab match board, which we want available while spectating too.
-	spectate = { SpectateUI = true, SpectateHUD = true, LoadingScreen = true, Scoreboard = true, ScoreboardSolo = true },
+	-- Scoreboard is the hold-Tab match board, which we want available while spectating too. The three
+	-- race sections are the watched racer's readouts, mirrored off kart attributes by InGameHud — the
+	-- ability row is inert there (no fire target, no key badges) and moves off bottom-centre so it can't
+	-- be mistaken for your own bar.
+	spectate = {
+		SpectateUI = true,
+		SpectateHUD = true,
+		LoadingScreen = true,
+		Scoreboard = true,
+		ScoreboardSolo = true,
+		RaceInfoHud = true,
+		MiniLeaderboard = true,
+		AbilityBar = true,
+	},
 	-- Training ability picker: a clean modal — hide all other UI (kart HUD, training chrome, mobile
 	-- controls) behind the selector + its backdrop until it's closed. MatchBackdrop is the scrim.
 	abilityPick = { SelectorUI = true, MatchBackdrop = true },
 	-- Race over (PostRace): blank the whole screen down to the end screen — the three sections of the
 	-- authored WinPanel (Banner cinematic, Panels stat cards, Actions rematch/leave + player card).
 	-- Everything else (kart HUD, mobile controls, chrome) hides until the player rematches or leaves.
-	-- Set by RematchBarController.
-	results = { Banner = true, Panels = true, Actions = true },
+	-- Set by RematchBarController on the PostRace packet, which lands BEFORE the VICTORY/DEFEAT banner —
+	-- so RaceBanner has to be listed or the watcher re-hides it the frame it shows itself and only the
+	-- sting survives. It sits in the SharedUI container, so it is a unit of its own here.
+	-- Notice rides along for the same reason it does in stockShop below: the rematch outcome ("starting
+	-- again", "searching for a match") is the ANSWER to the button the player just pressed, and it can
+	-- land before the phase packet that drops this context.
+	results = { Banner = true, Panels = true, Actions = true, RaceBanner = true, Notice = true },
 	-- The garage is reachable from training (M), where the player keeps their kart — so unlike the
 	-- lobby, the driving HUD (ability bar, touch controls, training hint) is live and would sit on top
 	-- of the showroom. Blank to the garage itself; ScreenFade covers the open/close either way.
@@ -152,6 +173,12 @@ local function alwaysShown(name: string): boolean
 	return name == "SettingsPanel" or string.sub(name, 1, 6) == "Topbar"
 end
 
+-- Screens whose visibility is owned by ScreenManager. An exclusive context may blank them, but must
+-- never hand them back: a restore behind ScreenManager's back leaves the overlay up with its owner
+-- believing it is already down, and requestHide then does nothing — the stuck "ENTERING SPECTATE"
+-- screen after a watched match ends.
+local SELF_OWNED = { LoadingScreen = true, SelectorUI = true }
+
 -- Which scale slider a screen follows. Only screens that DON'T attach themselves need naming: a
 -- controller calling HudScale.attach with its own group and reference size keeps ownership.
 local HUD_GROUP = {
@@ -170,6 +197,7 @@ local HUD_GROUP = {
 	ScoreboardSolo = true,
 	CheckpointArrow = true,
 	ActionFeed = true,
+	GunnerFire = true, -- the back-seat rider's fire button: gameplay control, not chrome
 }
 
 local pg: Instance? = nil
@@ -345,7 +373,12 @@ local function applyExclusive()
 		stopWatching() -- the node set changes between contexts; rebuild rather than accumulate
 		for _, node in exclusiveNodes(g) do
 			local allowed = wl[node.Name] or alwaysShown(node.Name)
-			if not allowed and isShown(node) then
+			if allowed then
+				-- No longer ours to restore. Handing over between two exclusives (spectate -> results at
+				-- the end of a watched match) otherwise leaves the node recorded from the FIRST context
+				-- while the second legitimately shows it, and the final restore switches it back on.
+				exclusiveHidden[node] = nil
+			elseif isShown(node) then
 				exclusiveHidden[node] = true
 				setShown(node, false)
 			end
@@ -364,7 +397,11 @@ local function applyExclusive()
 	else
 		stopWatching()
 		for node in exclusiveHidden do
-			if node.Parent then
+			-- A registry-managed HUD was already resolved by the policy pass that ran just above, and its
+			-- policy is the newer answer: a spectate bar hidden by `results` must NOT come back when that
+			-- clears, because `spectate` is gone too. Restoring it verbatim is what left the spectate bar
+			-- (and the Tab list, whose "manual" policy is only ever forced off) parked over the lobby.
+			if node.Parent and UI.Huds[node.Name] == nil and not SELF_OWNED[node.Name] then
 				setShown(node, true)
 			end
 			exclusiveHidden[node] = nil
@@ -415,6 +452,13 @@ end
 -- to know when to stand down. Registry-managed HUDs should use a policy instead.
 function UI.contextActive(context: string): boolean
 	return contextActive(context)
+end
+
+-- Is a screen-BLANKING context up? For input-driven HUDs that must not raise themselves over a screen
+-- the registry has already cleared down to a whitelist (the Tab leaderboard). Not "any context":
+-- training and match are always-on zone contexts, and those are places the board should still open.
+function UI.exclusiveActive(): boolean
+	return exclusiveWhitelist() ~= nil
 end
 
 -- Mark a context active/inactive (training / match / spectate / showcase / …) and re-apply.

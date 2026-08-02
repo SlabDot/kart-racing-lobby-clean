@@ -19,9 +19,9 @@ return {
 	OverspeedDecay = 50,
 
 	-- Scaled from Default (~0.81x), so Heavy turns ~20% lazier.
-	LowSpeedYawRate = 1.05,
-	HighSpeedYawRate = 0.85,
-	YawRateRampSpeed = 18,
+	LowSpeedYawRate = 1.35,
+	HighSpeedYawRate = 1.0,
+	YawRateRampSpeed = 15,
 	SteerCurveExp = 0.7,
 
 	DriftMinSpeed = 9,
@@ -42,11 +42,16 @@ return {
 	DriftTier2Charge = 220,
 	DriftTier3Charge = 360,
 	DriftReleaseBoost1Magnitude = 14,
-	DriftReleaseBoost1Duration = 0.65,
+	DriftReleaseBoost1Duration = 1.6,
 	DriftReleaseBoost2Magnitude = 26,
-	DriftReleaseBoost2Duration = 1.25,
+	DriftReleaseBoost2Duration = 2.3,
 	DriftReleaseBoost3Magnitude = 40,
-	DriftReleaseBoost3Duration = 1.9,
+	DriftReleaseBoost3Duration = 3.2,
+
+	-- Same boost punch as Default in curve terms; the lower BaseAccel keeps Heavy's
+	-- shove proportionally heavier off the line.
+	BoostAccelLaunchMult = 4.5,
+	BoostAccelTopMult = 1.8,
 
 	CoinTopSpeedBonusPerCoin = 0.012,
 	MaxCoins = 10,

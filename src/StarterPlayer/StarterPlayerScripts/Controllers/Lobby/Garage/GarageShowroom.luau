@@ -763,6 +763,10 @@ function GarageShowroom.applyRarity(pad: Pad, kartId: string, modelSkinId: strin
 	GarageShowroom.setRarity(pad, shownRarity(kartId, modelSkinId, fallback or pad.rarity))
 end
 
+-- Public so the info card can name the same tier the lights are showing: a Legendary kart wearing an
+-- Admin skin has to read ADMIN in both places.
+GarageShowroom.shownRarity = shownRarity
+
 function GarageShowroom.build()
 	highlightsOn = true -- a fresh build = back to browsing; never inherit a preview's "off" state
 	GarageShowroom.detachDriver()

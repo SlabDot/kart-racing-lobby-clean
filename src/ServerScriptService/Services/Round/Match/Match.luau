@@ -61,7 +61,7 @@ local SHOWCASE_FREEZE_LEAD = 0.25
 -- DEFEAT slams on each racer's own screen, then the cinematic once it has cleared. The lead is the
 -- banner's whole reveal (BannerConfig hold 1.7 + 0.91s of drop and exit), so the two never overlap.
 local RESULT_BANNER_DELAY = 0.35
-local RESULT_BANNER_LEAD = 2.6
+local RESULT_BANNER_LEAD = 2.9
 
 local FALLBACK_KART = "Default"
 
@@ -133,6 +133,12 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 	end
 	local isDuel = KartWager.duelShape(#players, #teams, biggestTeam, fillBots)
 
+	-- Dev overrides for the admin chat commands (/skip, /endrace, /fastwin, /endmatch — see
+	-- KartService/AdminCommands). Nothing in a normal match ever writes them; each is consumed by the
+	-- phase that acts on it, so PostRace still plays at full length after a rushed race.
+	local dev = { skip = false, rush = false, endRace = false, abort = false, winnerId = nil :: number? }
+	self.dev = dev
+
 	-- Each racer's start-pad floor, for the on-death respawn (so a fall/death isn't a DNF).
 	local spawnFloors: { [number]: CFrame } = {}
 	local spawnTeamTag: { [number]: string } = {}
@@ -182,6 +188,15 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 		end
 	end
 
+	-- FIND-only, never MatchScene.scene(): that one is create-or-get on the server, and teardown phases
+	-- Intermission AFTER destroying the scene — so asking for it there would resurrect the folder (and its
+	-- four subfolders) as a ghost match that the world Matches board would then paint forever.
+	local function sceneFolder(): Folder?
+		local root = workspace:FindFirstChild(MatchScene.MATCHES_ROOT)
+		local f = root and root:FindFirstChild(MatchScene.sceneId(id))
+		return if f and f:IsA("Folder") then f :: Folder else nil
+	end
+
 	local function phase(name: string, duration: number?, data: any?, includeWatchers: boolean?)
 		self.phase = name
 		MatchLog.event(id, "phase: %s%s", name, if duration then (" (" .. tostring(duration) .. "s)") else "")
@@ -190,6 +205,18 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 			for _, p in members() do
 				Analytics.funnel(p, "Match", funnelStep, { mapName = self.mapName })
 			end
+		end
+		-- Spectators receive no mid-match RoundPhase (it drives participant-only UI), so the two things
+		-- their HUD needs — what phase this match is in and when the clock runs out — ride the scene
+		-- folder, which replicates to anyone the match is streamed to.
+		local scene = sceneFolder()
+		if scene then
+			scene:SetAttribute("Phase", name)
+			local endsAt = if name == Enums.Phase.Racing and duration
+				then workspace:GetServerTimeNow() + duration
+				else nil
+			scene:SetAttribute("RaceEndsAt", endsAt)
+			scene:SetAttribute("Overtime", nil) -- sudden death is raised inside Racing; any edge ends it
 		end
 		local payload = { phase = name, duration = duration, data = data }
 		if includeWatchers then
@@ -307,6 +334,8 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 		if model then
 			model:SetAttribute("TeamId", teamTag)
 			KartService:SetLockedForRound(model, true)
+			-- Lazy require for the same reason the GO block's is: AbilityService pulls in Round.LapService.
+			Import("AbilityService").stampLoadout(p, model)
 		end
 		lastSpawnKart[p.UserId] = kartId
 		-- Captured at the grid, not read back at payout: the stake is the kart they actually RACED,
@@ -450,6 +479,7 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 		local model = KartService:SpawnFor(player, nil, target)
 		if model then
 			model:SetAttribute("TeamId", teamTagFor(player.UserId))
+			Import("AbilityService").stampLoadout(player, model) -- fresh model: re-publish the spectator mirror
 		end
 	end
 
@@ -467,6 +497,28 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 			LobbySpawnService.returnToLobby(p)
 		end
 	end
+
+	-- Leaving the win screen early. The roster pivot only runs at teardown, so without this the player
+	-- who pressed Leave sits in the arena watching their own kart until PostRace runs out. Dropped from
+	-- the roster as well: that same teardown must not yank them out of the lobby a second time.
+	-- PostRace only — a mid-race exit is a forfeit, which is a different feature.
+	local function releasePlayer(p: Player): boolean
+		if self.phase ~= Enums.Phase.PostRace then
+			return false
+		end
+		local index = table.find(players, p)
+		if not index then
+			return false
+		end
+		table.remove(players, index)
+		KartService:DespawnFor(p)
+		p:SetAttribute(MatchLayer.KART_ATTR, "")
+		p:SetAttribute(MatchLayer.VIEW_ATTR, "")
+		LobbySpawnService.returnToLobby(p)
+		MatchLog.event(id, "%s left the win screen", p.Name)
+		return true
+	end
+	self.releasePlayer = releasePlayer
 
 	-- 1v1 stake: if the beaten player was racing a personal kart of their own, the winner takes a
 	-- copy. Runs after the payout loop so `entry.won` is already resolved.
@@ -572,6 +624,19 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 		end
 	end
 
+	-- task.wait(duration) that /skip, /fastwin or /endmatch can cut short. false = it was cut.
+	local function holdPhase(duration: number): boolean
+		local deadline = os.clock() + duration
+		while os.clock() < deadline do
+			if dev.skip or dev.rush or dev.abort then
+				dev.skip = false
+				return false
+			end
+			task.wait(0.1)
+		end
+		return true
+	end
+
 	function self.run()
 		local conns: { RBXScriptConnection } = {}
 		local lap: any = nil
@@ -622,8 +687,11 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 			phase(Enums.Phase.Voting, RoundConfig.VoteTime, { candidates = candidates })
 			MatchLog.trace(id, "vote opened — ballot {%s}", table.concat(candidates, ", "))
 			local vote = VoteSession.new(members(), candidates, RoundConfig.VoteTime)
-			task.wait(RoundConfig.VoteTime)
+			holdPhase(RoundConfig.VoteTime)
 			local winner = vote.close()
+			if dev.abort then
+				return
+			end
 			self.mapName = winner
 			MatchLog.event(id, "vote → %s", winner)
 
@@ -684,7 +752,11 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 							break
 						end
 					end
-					if allReady then
+					if allReady or dev.rush or dev.abort then
+						break
+					end
+					if dev.skip then
+						dev.skip = false
 						break
 					end
 					task.wait(0.2)
@@ -702,20 +774,25 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 				spawnGrid()
 				releaseStreamFocusSoon(gridFocus)
 			end
-			task.wait(RoundConfig.LoadingTime)
+			holdPhase(RoundConfig.LoadingTime)
+			if dev.abort then
+				return
+			end
 
 			-- Flag marshal walks out and raises the flag; the 3-2-1 only starts once it's UP (real
 			-- start-line feel). Still "Loading" on the client while he raises, so no numbers tick early.
 			-- nil when the map ships no FlagMarshal folder — then it's just the plain countdown.
 			local marshal = FlagMarshal.begin((mapHandle.getFlagMarshal and mapHandle.getFlagMarshal()) or nil)
-			if marshal then
+			if marshal and not dev.rush then
 				marshal.awaitFlagUp(8)
 			end
 
 			phase(Enums.Phase.Countdown, RoundConfig.CountdownTime, { mapName = winner })
 			for i = RoundConfig.CountdownTime, 1, -1 do
 				send("Countdown", i)
-				task.wait(1)
+				if not holdPhase(1) then
+					break
+				end
 			end
 			send("Countdown", 0) -- "GO!" on the beat right after "1"
 			if marshal then
@@ -749,19 +826,29 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 				end))
 			end
 
+			local devEnded = false
 			local deadline = os.clock() + raceDuration
 			while os.clock() < deadline do
 				task.wait(0.25)
 				if #members() == 0 then
 					break
 				end
+				if dev.endRace or dev.rush or dev.skip or dev.abort then
+					devEnded = true
+					break
+				end
 			end
+			-- Consumed here: everything past this point is the result presentation, which /endrace is
+			-- asking to SEE, not to skip as well. A forced end also skips sudden death.
+			dev.skip = false
+			dev.endRace = false
+			dev.rush = false
 
 			-- SUDDEN DEATH: the buzzer with the leaders on the same lap count isn't a result, it's a tie
 			-- broken by a progress scalar nobody can see. Race on instead — first of the tied racers to
 			-- complete another lap takes it; if nobody does inside the window, the normal ranking stands.
 			local overtimeWinnerId: number? = nil
-			local contenders = tiedLeaders(lap.results())
+			local contenders = if devEnded then nil else tiedLeaders(lap.results())
 			if contenders and #members() > 0 then
 				local isContender: { [number]: boolean } = {}
 				for _, userId in contenders do
@@ -775,6 +862,11 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 				MatchLog.event(id, "OVERTIME: %d racers tied — sudden death for %ds",
 					#contenders, RoundConfig.OvertimeDuration)
 				sendViewers("RaceOvertime", { duration = RoundConfig.OvertimeDuration, contenders = contenders })
+				local otScene = sceneFolder()
+				if otScene then
+					otScene:SetAttribute("Overtime", true)
+					otScene:SetAttribute("RaceEndsAt", workspace:GetServerTimeNow() + RoundConfig.OvertimeDuration)
+				end
 				local otDeadline = os.clock() + RoundConfig.OvertimeDuration
 				while os.clock() < otDeadline and overtimeWinnerId == nil do
 					task.wait(0.1)
@@ -790,12 +882,18 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 			lockAbilities(true) -- no cast may land between here and the podium
 			lap.stop()
 
+			if dev.abort then
+				return -- /endmatch: straight to teardown, no payout and no win screen
+			end
+
 			local results = lap.results()
 			-- The sudden-death lap is the win, even if the racer it beat is fractionally further along
-			-- the line by the time the tracker stops.
-			if overtimeWinnerId then
+			-- the line by the time the tracker stops. /endrace <player> promotes the same way.
+			local promoteId = overtimeWinnerId or dev.winnerId
+			dev.winnerId = nil
+			if promoteId then
 				for i, entry in results do
-					if entry.userId == overtimeWinnerId then
+					if entry.userId == promoteId then
 						table.remove(results, i)
 						table.insert(results, 1, entry)
 						break
@@ -860,12 +958,12 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 					PodiumShowcase.restage(showcase)
 				end)
 				sendViewers("Scoreboard", results) -- results overlay ON TOP of the framed, frozen karts
-				task.wait(RoundConfig.ShowcaseTime)
+				holdPhase(RoundConfig.ShowcaseTime)
 				postRaceElapsed += SHOWCASE_FREEZE_LEAD + RoundConfig.ShowcaseTime
 			else -- no showcase ran → show the results card on its own
 				sendViewers("Scoreboard", results)
 			end
-			task.wait(math.max(0, RoundConfig.PostRaceTime - postRaceElapsed))
+			holdPhase(math.max(0, RoundConfig.PostRaceTime - postRaceElapsed))
 		end)
 
 		if not ok then

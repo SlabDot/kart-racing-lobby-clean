@@ -80,6 +80,8 @@ return Runtime.compile({
 	Description = "Grow huge. You get faster and bulldoze anything you hit.",
 	Cooldown = 20.0,
 	Shape = "self",
+	-- Bulldozing is the whole ability, so the window is unconditional and runs its full duration.
+	RamWindow = { Duration = DURATION },
 
 	-- Resting piece: the mirror of MiniMode's — the kart swells a little, rumbles while big, settles
 	-- back, rests, repeats. GiantMode ships no prop model and its only VFX are one-shot pops, so the

@@ -306,6 +306,11 @@ function MatchSpectateController.SwitchMatch()
 	beginSpectate(nil, "watchNext")
 end
 
+-- Spectate whichever match is live — the world board's "anywhere but a row" click, same as V.
+function MatchSpectateController.WatchAny()
+	beginSpectate(nil)
+end
+
 -- Spectate a SPECIFIC match — used by the world Matches board's per-row Spectate button.
 function MatchSpectateController.WatchMatch(matchId: string)
 	if typeof(matchId) ~= "string" or matchId == "" then

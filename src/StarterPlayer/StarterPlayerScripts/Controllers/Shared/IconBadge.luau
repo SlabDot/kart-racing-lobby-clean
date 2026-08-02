@@ -83,7 +83,11 @@ end
 -- Falls back to writing "<glyph> <text>" when there's no image, so a missing upload degrades to
 -- exactly what this replaced rather than to a bare number.
 local GAP = 4 -- px between the mark and the first digit
-local MARK_SCALE = 0.85 -- of the label's height; the aspect constraint squares it
+-- Of the label's height; the aspect constraint squares it. Flush with the line rather than inset: the
+-- text slots this lands in are TextScaled, so the box height IS the digits' height, and anything under
+-- 1 draws a mark visibly smaller than the number it marks. Matches the stock shop's authored icon,
+-- which is drawn a touch TALLER than its price text.
+local MARK_SCALE = 1
 
 -- Where a slot is a shadow TWIN (the shop's Price[Shadow] > Price[Text]), call this on the OUTER one.
 -- The string reaches both halves on its own; what stays outer-only is the PADDING and the MARK.
@@ -138,17 +142,27 @@ function IconBadge.prefix(label: TextLabel?, image: string?, glyph: string?, tex
 	-- every bounds change: the text is TextScaled inside a scrolling card, so it re-flows on resize as
 	-- well as on a new price.
 	local room = pad :: UIPadding
+	-- The reserved room only applies where the text is free to move: an edge-aligned label is already
+	-- parked against that edge, and padding it would drag the string off the edge it was authored to.
 	local function reflow()
 		if not (label and label.Parent) then
 			return
 		end
 		local block = label.AbsoluteSize.Y * MARK_SCALE + GAP
-		room.PaddingLeft = UDim.new(0, block)
-		if mark and mark.Parent then
-			-- The mark is a CHILD of the padded label, so its 0.5 scale is already the padded centre --
-			-- the same point the text centres on. Parking its right edge one GAP left of the text from
-			-- there is what leaves the pair centred on the button; compensating for the padding again
-			-- here would shift the whole block right by half of it.
+		local align = label.TextXAlignment
+		room.PaddingLeft = UDim.new(0, if align == Enum.TextXAlignment.Right then 0 else block)
+		if not (mark and mark.Parent) then
+			return
+		end
+		-- The mark is a CHILD of the padded label, so its scale offsets are already measured inside the
+		-- padding -- compensating for that again here would shift the whole block by it a second time.
+		if align == Enum.TextXAlignment.Right then
+			mark.Position = UDim2.new(1, -label.TextBounds.X - GAP, 0.5, 0)
+		elseif align == Enum.TextXAlignment.Left then
+			mark.Position = UDim2.new(0, -GAP, 0.5, 0)
+		else
+			-- 0.5 is the padded centre, the same point the text centres on, so parking the mark's right
+			-- edge one GAP left of the text from there leaves the pair centred as one block.
 			mark.Position = UDim2.new(0.5, -label.TextBounds.X / 2 - GAP, 0.5, 0)
 		end
 	end

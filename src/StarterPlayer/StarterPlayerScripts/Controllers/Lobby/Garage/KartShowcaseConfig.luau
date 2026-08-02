@@ -14,7 +14,7 @@ Config.SHAPE_COLOR = {
 	aoe = Color3.fromRGB(220, 110, 110),
 	nearest = Color3.fromRGB(150, 130, 240),
 }
-Config.SHAPE_LABEL = { self = "SELF", trap = "TRAP", aoe = "AREA", nearest = "TARGET" }
+Config.SHAPE_LABEL = { self = "Self", trap = "Trap", aoe = "Area", nearest = "Target" }
 
 -- Bottom-rail tile art + emphasis.
 --

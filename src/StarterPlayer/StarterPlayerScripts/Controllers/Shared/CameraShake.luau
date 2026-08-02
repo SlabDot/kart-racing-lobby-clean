@@ -16,28 +16,34 @@ local Players = game:GetService("Players")
 
 local CameraShake = {}
 
+-- One dial over every shake in the game, for when the whole thing needs to come down (or up)
+-- without re-balancing each feeder against the others.
+local MASTER = 1.0
+
 -- Trauma: amplitude is a power of trauma, so a small hit is a tap and a big one is a slam rather
 -- than the linear middle-ground that reads as constant wobble. The exponent is under 2 on purpose --
 -- nothing in the game sends trauma 1, so squaring quartered every real hit.
--- Decay is slow enough that a hard hit gets ~half a second of swing: the noise runs at 19Hz, and a
--- faster decay cut it off after two or three cycles, which read as a tick rather than a shake.
-local TRAUMA_DECAY = 1.15
+-- Decay ends a hard hit in ~a third of a second: long enough for a few swings at 16Hz, short enough
+-- that the lens is settled again before the player has to steer out of what hit them.
+local TRAUMA_DECAY = 1.5
 local TRAUMA_EXP = 1.6
-local NOISE_FREQ = 19
-local ROT_PITCH = math.rad(4.5)
-local ROT_YAW = math.rad(3.6)
-local ROT_ROLL = math.rad(5.8)
-local POS_LATERAL = 0.9
-local POS_VERTICAL = 0.75
+local NOISE_FREQ = 16
+-- Roll is deliberately the smallest axis: tipping the horizon is what turns shake into nausea, and
+-- it's the one players read as "the camera is broken" rather than "I got hit".
+local ROT_PITCH = math.rad(2.6)
+local ROT_YAW = math.rad(2.0)
+local ROT_ROLL = math.rad(2.2)
+local POS_LATERAL = 0.45
+local POS_VERTICAL = 0.4
 
 -- Kick: deliberately underdamped so the lens swings past centre once on the way back. That single
 -- overshoot is what separates "shoved" from "teleported an inch".
 local KICK_FREQ = 4.0
-local KICK_ZETA = 0.42
-local KICK_SPEED = 26 -- studs/s of lens velocity at amount 1
-local KICK_MAX = 1.6
-local KICK_PITCH_PER_STUD = math.rad(2.4)
-local KICK_ROLL_PER_STUD = math.rad(3.0)
+local KICK_ZETA = 0.5
+local KICK_SPEED = 16 -- studs/s of lens velocity at amount 1
+local KICK_MAX = 1.0
+local KICK_PITCH_PER_STUD = math.rad(1.8)
+local KICK_ROLL_PER_STUD = math.rad(2.0)
 
 local player = Players.LocalPlayer
 local reduced = false
@@ -63,7 +69,7 @@ end
 function CameraShake.impulse(amount: number, worldDir: Vector3?)
 	ensureWatch()
 	if reduced or amount ~= amount or amount <= 0 then return end
-	amount = math.min(amount, 1)
+	amount = math.min(amount * MASTER, 1)
 	trauma = math.min(1, trauma + amount)
 	if worldDir and worldDir.Magnitude > 1e-3 then
 		kickVel += worldDir.Unit * (KICK_SPEED * amount)

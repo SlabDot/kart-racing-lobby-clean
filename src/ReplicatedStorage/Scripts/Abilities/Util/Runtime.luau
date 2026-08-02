@@ -70,6 +70,10 @@ local FRIENDLY_SAFE: { [string]: boolean } = {
 local warnedEffect: { [string]: boolean } = {}
 local function applyEffect(victim: any, entry: any, c: any)
 	if not FRIENDLY_SAFE[entry.kind] and Karts.isFriendly(c.ownerId, victim.kart) then return end
+	-- Shielded victim: nothing lands and nothing is reported. Targeting already skips them, so
+	-- this catches the victim-authoritative paths (trap trips, projectile detonations) that
+	-- resolve their own victim after the cast, plus any hostile kind whose setter isn't gated.
+	if not FRIENDLY_SAFE[entry.kind] and Karts.isImmune(victim.kart) then return end
 	local fn = EFFECT[entry.kind]
 	if not fn then
 		if not warnedEffect[entry.kind] then
@@ -77,6 +81,30 @@ local function applyEffect(victim: any, entry: any, c: any)
 			warn(string.format("[Runtime] unknown effect kind %q", tostring(entry.kind)))
 		end
 		return
+	end
+	-- A tough kart (Kart7_Tank) shrugs part of a hostile hit off. Not immunity, which is separate and
+	-- all-or-nothing above: the effect still lands, it just doesn't last or bite as hard. The entry
+	-- is the ability's own step table and is shared across every victim of this cast, so it is
+	-- COPIED rather than scaled in place -- mutating it would permanently nerf the ability for
+	-- everyone the moment one tank was hit by it.
+	if not FRIENDLY_SAFE[entry.kind] then
+		local toughness = victim.kart and victim.kart:GetAttribute("Toughness")
+		if typeof(toughness) == "number" and toughness > 0 then
+			local keep = 1 - math.clamp(toughness, 0, 0.9)
+			local scaled = table.clone(entry)
+			if type(scaled.duration) == "number" then
+				scaled.duration *= keep
+			end
+			-- A slow is a speed MULTIPLIER (0.45 = 45% speed), so resisting pulls it back toward 1
+			-- rather than scaling it down, which would make the slow worse.
+			if type(scaled.factor) == "number" and scaled.factor < 1 then
+				scaled.factor = 1 - (1 - scaled.factor) * keep
+			end
+			if type(scaled.magnitude) == "number" then
+				scaled.magnitude *= keep
+			end
+			entry = scaled
+		end
 	end
 	local ok, err = pcall(fn, victim.kart, victim.body, entry, c)
 	if not ok then warn(string.format("[Runtime] effect %q errored: %s", tostring(entry.kind), tostring(err))) end
@@ -109,9 +137,14 @@ end)
 
 Runtime.registerPrim("status", "server", function(ctx)
 	local step = ctx.step
-	local targets = if step.target == "caster" then { { kart = ctx.casterKart } } else ctx.victims
+	local onCaster = step.target == "caster"
+	local targets = if onCaster then { { kart = ctx.casterKart } } else ctx.victims
+	-- Unregistered ids default to "debuff" (StatusTracker's own rule), so a new hostile status
+	-- is shield-proof without touching this.
+	local meta = Status.meta(step.id)
+	local hostile = not onCaster and ((meta and meta.kind) or "debuff") == "debuff"
 	for _, v in targets do
-		if v.kart then
+		if v.kart and not (hostile and Karts.isImmune(v.kart)) then
 			if step.clear then Status.clear(v.kart, step.id) else Status.grant(v.kart, step.id, step.duration or 4) end
 		end
 	end
@@ -404,6 +437,10 @@ function Runtime.compile(spec: any): any
 	if spec.Disabled ~= nil then ability.Disabled = spec.Disabled end
 	-- Preserve an ability's public `Config` table; compile would otherwise drop it.
 	if spec.Config ~= nil then ability.Config = spec.Config end
+	-- { Duration, RequiresDrift? }: the battering-ram window this ability earns. SERVER-owned -- the
+	-- server stamps RamUntil on the kart at cast, and victims read that, because a client-declared
+	-- "I am ramming" bool could simply be pinned true. See docs/anticheat.md.
+	if spec.RamWindow ~= nil then ability.RamWindow = spec.RamWindow end
 	-- Preserve a co-located Garage PREVIEW fn (kart, kit, ctx) -> (); client-only, run by AbilityPreviews.
 	if spec.Preview ~= nil then ability.Preview = spec.Preview end
 	-- Optional companion: PreviewInfo(skinId) -> { dur, hold, yaw, frame, beats }, letting an ability

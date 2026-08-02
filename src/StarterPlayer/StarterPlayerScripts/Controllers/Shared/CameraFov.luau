@@ -23,6 +23,12 @@ function CameraFov.offset(): number
 	return offset
 end
 
+-- Where the default character camera sits, so an additive on-foot effect (the lobby dash) knows
+-- what it is adding to and what to hand back.
+function CameraFov.base(): number
+	return DEFAULT_FOV + offset
+end
+
 function CameraFov.onChanged(fn: (number) -> ())
 	table.insert(subs, fn)
 end

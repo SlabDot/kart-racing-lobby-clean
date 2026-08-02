@@ -176,9 +176,9 @@ local TUNE = table.freeze({
 local SHAKE = table.freeze({
 	-- Touchdown. LAND_MIN sits above TUNE.LAND_TRIGGER_VVEL so a kerb hop is landDip alone
 	-- and only a real drop adds shake on top.
-	LAND_MIN_VVEL = 34,
+	LAND_MIN_VVEL = 40,
 	LAND_MAX_VVEL = 165,
-	LAND_MAX = 0.55,
+	LAND_MAX = 0.38,
 	LAND_FOV = -5, -- the lens crunches IN on touchdown, opposite of the boost punch
 	LAND_DOLLY = -1.6,
 
@@ -186,7 +186,7 @@ local SHAKE = table.freeze({
 	-- "the ground let go while moving up".
 	HOP_MIN_VVEL = 26,
 	HOP_MAX_VVEL = 120,
-	HOP_MAX = 0.3,
+	HOP_MAX = 0.16,
 	HOP_FOV = 5,
 
 	-- On top of the sustained BOOST_FOV_PEAK: that one holds the lens open for the whole boost,
@@ -196,7 +196,7 @@ local SHAKE = table.freeze({
 	BOOST_FOV = 7,
 	BOOST_FOV_AT_FULL = 9, -- added on top at a tier-3-sized boost
 	BOOST_DOLLY = 2,
-	SPECTACLE = 0.8, -- flung/spun by TNT, BlackHole, a rocket: the biggest hit in the game
+	SPECTACLE = 0.65, -- flung/spun by TNT, BlackHole, a rocket: the biggest hit in the game
 })
 
 local BIND_NAME = "KartCameraStep"
@@ -415,7 +415,7 @@ local function step(dt: number)
 	-- double-count against the silhouette it already correlates with.
 	local lookAhead = stats.KartHalfLength + (TUNE.LOOK_AHEAD - TUNE.REF_HALF_LENGTH) * sizeMul
 	distTarget = stats.KartHalfLength + (distTarget - TUNE.REF_HALF_LENGTH) * sizeMul
-	heightTarget = stats.KartHalfHeight + (heightTarget - TUNE.REF_HALF_HEIGHT) * sizeMul
+	heightTarget = stats.CameraHalfHeight + (heightTarget - TUNE.REF_HALF_HEIGHT) * sizeMul
 
 	-- The speed swing lands after the size reframe and is deliberately unscaled. sizeMul's job
 	-- is framing the kart; letting it stretch the swing too made the speed read itself a
@@ -424,7 +424,7 @@ local function step(dt: number)
 	distTarget += (TUNE.TOP_DIST - TUNE.IDLE_DIST) * speedNorm
 	heightTarget = math.max(
 		heightTarget + (TUNE.TOP_HEIGHT - TUNE.IDLE_HEIGHT) * speedNorm,
-		stats.KartHalfHeight + TUNE.MIN_HEIGHT_OVER_KART
+		stats.CameraHalfHeight + TUNE.MIN_HEIGHT_OVER_KART
 	)
 
 	local steerIn = liveSteer()
@@ -645,7 +645,7 @@ function KartCamera.start(model: Model, state: Types.KartState, stats: KartConfi
 		or model:FindFirstChild("CameraFocusAttachment", true)
 		or model:FindFirstChild("FocusAttachment", true)
 	focusAttachment = if focus and focus:IsA("Attachment") then focus else nil
-	local silhouette = math.sqrt(stats.KartHalfWidth ^ 2 + stats.KartHalfHeight ^ 2)
+	local silhouette = math.sqrt(stats.KartHalfWidth ^ 2 + stats.CameraHalfHeight ^ 2)
 	sizeMul = math.clamp((silhouette / TUNE.REF_SILHOUETTE) ^ TUNE.SIZE_COMPENSATION,
 		TUNE.SIZE_MUL_MIN, TUNE.SIZE_MUL_MAX)
 	prevYaw = 0

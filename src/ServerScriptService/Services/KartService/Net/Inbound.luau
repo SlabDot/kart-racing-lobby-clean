@@ -18,6 +18,7 @@ local MathUtil = require(Kart:WaitForChild("Util"):WaitForChild("MathUtil"))
 local RateLimit = require(Shared:WaitForChild("RateLimit"))
 local PoseRelevance = require(script.Parent:WaitForChild("PoseRelevance"))
 local PoseBatcher = require(script.Parent:WaitForChild("PoseBatcher"))
+local PoseGuard = require(script.Parent:WaitForChild("PoseGuard"))
 local Net = require(ReplicatedStorage:WaitForChild("Net"))
 
 -- All kart/ability networking is on vanilla RemoteEvents under
@@ -80,6 +81,41 @@ local function poseSampleTime(inst: any, sendTime: number, nowServer: number): n
 	inst.poseClockOffset = est
 	inst.poseClockAt = nowServer
 	return math.clamp(sendTime + est, nowServer - POSE_CLOCK_MAX_AGE, nowServer)
+end
+
+-- Debug / rollback gates read on the pose hot path. At 50 drivers x 30Hz these were ~7 workspace
+-- attribute lookups per packet -- ~10k/s to re-read values that change approximately never. Cached
+-- and refreshed on change instead; the comparisons downstream are unchanged, so an unset attribute
+-- still reads as nil.
+local flags: { [string]: any } = {}
+for _, name in {
+	"Kart_ServerWriteBody",
+	"Kart_ReplicateAttrs",
+	"Kart_ReplicateSpeed",
+	"Kart_PoseBroadcast",
+	"Kart_PoseFreeRoam",
+	"Kart_PoseMatch",
+	"Kart_CollisionLog",
+} do
+	flags[name] = workspace:GetAttribute(name)
+	workspace:GetAttributeChangedSignal(name):Connect(function()
+		flags[name] = workspace:GetAttribute(name)
+	end)
+end
+
+-- The effect-sync attributes below flip rarely but were written every packet regardless (4 x 1500/s
+-- at full load). Mirror them on the inst and only touch the Model when the value actually moves.
+local function setIfChanged(inst: any, name: string, value: any)
+	local cache = inst.attrCache
+	if not cache then
+		cache = {}
+		inst.attrCache = cache
+	end
+	if cache[name] == value then
+		return
+	end
+	cache[name] = value
+	inst.kartModel:SetAttribute(name, value)
 end
 
 local Network = {}
@@ -147,6 +183,8 @@ function Network.attach(ctx: Context)
 		local collidedBool = data.Collided
 		local inst = ctx.karts[player]
 		if not inst then return end
+		local nowClock = os.clock()
+		if not PoseGuard.admitPacket(inst, nowClock) then return end
 		-- Start-line lock. Dropping the stream outright (what this used to do) also threw away the
 		-- kart's SETTLE: it spawns at the pad's face and the client integrator is what ground-snaps it
 		-- to ride height, so with no pose accepted it hung at the spawn pose for every other client
@@ -184,16 +222,20 @@ function Network.attach(ctx: Context)
 		end
 		local body = inst.rootPart
 		if not body or not body.Parent then return end
-		-- Sanity gate: reject teleport-magnitude jumps (>1000 studs) from the last cached pose.
-		local lastPos = inst.state.position or body.Position
-		if (position - lastPos).Magnitude > 1000 then return end
+		-- Plausibility gate. Replaces a flat 1000-stud jump reject, which at 30 packets/s permitted
+		-- ~200x a kart's real top speed. PoseGuard bounds sustained travel to what this kart could
+		-- actually do, clamping rather than dropping so a lagging driver isn't frozen for everyone
+		-- else; nil means the packet is refused outright. See docs/anticheat.md.
+		local admitted = PoseGuard.check(inst, player, position, nowClock)
+		if not admitted then return end
+		position = admitted
 		-- The physical Body is NO LONGER written per-tick: it's anchored, so writing it auto-replicated
 		-- its CFrame to every client -- pure waste, since clients render from the pose stream. All
 		-- server-side readers now use inst.state via KartRegistry (per-tick loops) / the Karts.getPos
 		-- provider (ability targeting). Left behind a DEFAULT-OFF gate purely as a rollback: set
 		-- workspace Kart_ServerWriteBody=true to restore the old anchored write if a missed consumer
 		-- surfaces. (If written: Body.CFrame ONLY, never model:PivotTo -- see Spawn header.)
-		if workspace:GetAttribute("Kart_ServerWriteBody") == true then
+		if flags.Kart_ServerWriteBody == true then
 			body.CFrame = CFrame.new(position) * CFrame.fromOrientation(0, yaw, 0)
 		end
 		inst.state.position = position
@@ -205,12 +247,14 @@ function Network.attach(ctx: Context)
 		inst.state.driftTier = data.DriftTier
 		-- Effect-sync BOOLS (server-set -> replicate globally on change). DEBUG GATE:
 		-- Kart_ReplicateAttrs=false skips them. These rarely flip, so cheap.
-		if workspace:GetAttribute("Kart_ReplicateAttrs") ~= false then
-			inst.kartModel:SetAttribute("Drifting", data.Drift)
-			inst.kartModel:SetAttribute("OnGround", data.OnGround)
-			inst.kartModel:SetAttribute("BoostActive", data.BoostActive)
-			-- Battering ram (Drift+Nitro): spectators apply a hard knockback on contact.
-			inst.kartModel:SetAttribute("Ramming", data.Ramming)
+		if flags.Kart_ReplicateAttrs ~= false then
+			setIfChanged(inst, "Drifting", data.Drift)
+			setIfChanged(inst, "OnGround", data.OnGround)
+			setIfChanged(inst, "BoostActive", data.BoostActive)
+			-- data.Ramming is IGNORED. The battering ram makes the VICTIM's client fling itself, so a
+			-- client-declared flag was a free permanent ram; AbilityService now stamps RamUntil when a
+			-- cast actually earns one. The packet field stays in the Blink schema (removing it means
+			-- regenerating both sides) and is simply not read. See docs/anticheat.md.
 			-- NOTE: DriftTier is NOT a SetAttribute anymore -- it rides the culled pose broadcast below.
 		end
 		-- Speed is NO LONGER replicated: it churned nearly every tick under accel, GLOBALLY + RELIABLY
@@ -218,8 +262,8 @@ function Network.attach(ctx: Context)
 		-- KartRegistry; ability code uses Karts.getSpeed; clients publish it as a LOCAL attr from the
 		-- derived velocity (Own/RemoteKartView). DEFAULT-OFF rollback gate: Kart_ReplicateSpeed=true
 		-- restores the global write.
-		if workspace:GetAttribute("Kart_ReplicateSpeed") == true then
-			inst.kartModel:SetAttribute("Speed", math.round(velocity))
+		if flags.Kart_ReplicateSpeed == true then
+			setIfChanged(inst, "Speed", math.round(velocity))
 		end
 
 		-- Enqueue this pose; PoseBatcher flushes ONE packed KartPoseBatch per match layer at the
@@ -227,9 +271,8 @@ function Network.attach(ctx: Context)
 		-- self-exclusion is moot -- the shared batch's own slot is dropped client-side. Gates:
 		-- Kart_PoseBroadcast (master) + Kart_PoseFreeRoam / Kart_PoseMatch (per-slice pinpoint).
 		local matchId = inst.matchId or ""
-		local sliceGate = if matchId == "" then "Kart_PoseFreeRoam" else "Kart_PoseMatch"
-		if workspace:GetAttribute("Kart_PoseBroadcast") ~= false
-			and workspace:GetAttribute(sliceGate) ~= false then
+		local sliceGate = if matchId == "" then flags.Kart_PoseFreeRoam else flags.Kart_PoseMatch
+		if flags.Kart_PoseBroadcast ~= false and sliceGate ~= false then
 			local px, py, pz = MathUtil.encodePoseOffset(position, inst.poseOrigin)
 			local nowServer = workspace:GetServerTimeNow()
 			PoseBatcher.enqueue(matchId, {
@@ -243,7 +286,7 @@ function Network.attach(ctx: Context)
 				recvT = poseSampleTime(inst, data.SendTime, nowServer),
 			})
 		end
-		if collidedBool and workspace:GetAttribute("Kart_CollisionLog") == true then
+		if collidedBool and flags.Kart_CollisionLog == true then
 			print(string.format("[CollisionFX/Server] broadcast collided=true for ownerId=%d", player.UserId))
 		end
 	end)

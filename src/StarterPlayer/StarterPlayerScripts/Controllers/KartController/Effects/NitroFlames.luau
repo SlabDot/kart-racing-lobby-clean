@@ -2,9 +2,12 @@
 -- Copyright (c) 2026 Catalinz9. All Rights Reserved. Part of the proprietary kart system -- unauthorized use prohibited. See LICENSE.
 --@title: NitroFlames
 --[[@description:
-	Per-kart boost-flame controller, driven by boost STATE (state.boostTimer > 0), not any
-	one ability. On boost, the chosen nitro VFX is cloned+welded onto both pipe mounts
-	(PipeLeft / PipeRight); on release the emitters cut and the clones burn out.
+	Per-kart pipe-flame controller, driven by kart STATE, not any one ability. A live boost
+	(state.boostTimer > 0) burns the nitro VFX in the skin's own colours; a drift instead
+	burns a small steady jet in the charge-tier tint, and the boost that follows within
+	RELEASE_WINDOW wears that tier's release colour. The chosen VFX is cloned+welded onto
+	both pipe mounts (PipeLeft / PipeRight); when it ends the emitters cut and the clones
+	burn out.
 ]]
 
 local RunService = game:GetService("RunService")
@@ -26,6 +29,41 @@ export type Handle = { detach: () -> () }
 -- Left + right exhaust mounts on the kart (authored attachments, named per the model).
 local MOUNTS = { "PipeLeft", "PipeRight" }
 local SPECTATOR_RATE = 0.6 -- lighter emission on other players' karts
+-- A drift is a charge, not a boost: the same flames run as a small steady jet. Rate stays
+-- near full (a thinned rate spatters instead of burning) and the size does the shrinking.
+local DRIFT_RATE = 0.9
+local DRIFT_SIZE = 0.4
+local DRIFT_MIN_SPEED = 5
+-- A boost landing this soon after a drift IS that drift's release, so it wears the tier's
+-- colour instead of the skin's.
+local RELEASE_WINDOW = 0.35
+
+-- Charge-tier ramps (warm white -> blue -> orange -> pink). Written straight onto the
+-- emitters (not through recolourVFX) so a tier step is a live recolour of a flame that
+-- never stops burning.
+local DRIFT_TINTS: { [number]: { Color3 } } = {
+	[0] = { Color3.fromRGB(255, 245, 215), Color3.fromRGB(255, 190, 90) },
+	[1] = { Color3.fromRGB(190, 225, 255), Color3.fromRGB(60, 120, 255) },
+	[2] = { Color3.fromRGB(255, 220, 150), Color3.fromRGB(255, 110, 20) },
+	[3] = { Color3.fromRGB(255, 200, 255), Color3.fromRGB(200, 50, 255) },
+}
+-- The release burst: the same hue pushed hot, so the payoff colour still says which tier
+-- you banked. Tier 0 releases nothing, so it has no entry and the skin's flames stand.
+local RELEASE_TINTS: { [number]: { Color3 } } = {
+	[1] = { Color3.fromRGB(235, 250, 255), Color3.fromRGB(40, 140, 255), Color3.fromRGB(20, 60, 200) },
+	[2] = { Color3.fromRGB(255, 250, 220), Color3.fromRGB(255, 140, 30), Color3.fromRGB(210, 60, 0) },
+	[3] = { Color3.fromRGB(255, 235, 255), Color3.fromRGB(225, 70, 255), Color3.fromRGB(140, 20, 210) },
+}
+
+type Emitter = { pe: ParticleEmitter, rate: number, size: NumberSequence }
+
+local function scaleSeq(seq: NumberSequence, k: number): NumberSequence
+	local kps = {}
+	for _, kp in seq.Keypoints do
+		table.insert(kps, NumberSequenceKeypoint.new(kp.Time, kp.Value * k, kp.Envelope * k))
+	end
+	return NumberSequence.new(kps)
+end
 
 -- Which VFX part to mount, and how to tint it. An AUTHORED pack (VFX/<SkinId>) wins outright;
 -- otherwise the skin is a COLOUR over the shared DefaultNitro pack, taken from the palette the
@@ -47,14 +85,15 @@ local function scrub(part: BasePart)
 end
 
 -- Clone the nitro VFX onto one mount, welded so it rides the kart. Pushes the clone into
--- `roots`. Spectator karts emit lighter.
+-- `roots` and every emitter (with its authored rate/size, the baseline the caller scales
+-- from) into `emitters`.
 local function mountNitro(
 	kart: Model,
 	body: BasePart,
 	mountName: string,
 	vfxName: string,
-	isSelf: boolean,
 	roots: { Instance },
+	emitters: { Emitter },
 	tint: { Color3 }?
 )
 	local clone = Assets.get("NitroBoost", "VFX/" .. vfxName)
@@ -108,11 +147,14 @@ local function mountNitro(
 		clone.Parent = body
 	end
 
+	if clone:IsA("ParticleEmitter") then
+		table.insert(emitters, { pe = clone, rate = clone.Rate, size = clone.Size })
+	end
 	for _, d in clone:GetDescendants() do
 		if d:IsA("BasePart") then
 			scrub(d)
-		elseif d:IsA("ParticleEmitter") and not isSelf then
-			d.Rate = d.Rate * SPECTATOR_RATE
+		elseif d:IsA("ParticleEmitter") then
+			table.insert(emitters, { pe = d, rate = d.Rate, size = d.Size })
 		end
 	end
 	table.insert(roots, clone)
@@ -120,32 +162,63 @@ end
 
 function NitroFlames.attach(kartModel: Model, state: Types.KartState, isSelf: boolean): Handle
 	local vfxName, tint = resolveFlames(Karts.getSkin(kartModel, "NitroBoost"))
-	local active = false
+	local baseRate = if isSelf then 1 else SPECTATOR_RATE
+	-- nil = nothing burning; "boost" = a live boost; "drift" = the charge jet. A tier step
+	-- recolours in place rather than re-mounting, so the drift flame never breaks.
+	local activeKind: string? = nil
+	local activeTier = -1
 	local roots: { Instance } = {}
+	local emitters: { Emitter } = {}
+	-- Tier being charged and when it was last seen, so a boost that lands inside
+	-- RELEASE_WINDOW knows which drift released it.
+	local lastDriftTier = 0
+	local lastDriftAt = -math.huge
 
-	local function startFlames()
-		if active then
-			return
+	local function tintDrift(tier: number)
+		local ramp = DRIFT_TINTS[tier] or DRIFT_TINTS[0]
+		local seq = ColorSequence.new(ramp[1], ramp[2])
+		for _, e in emitters do
+			e.pe.Color = seq
 		end
+	end
+
+	local function startFlames(kind: string, tier: number)
 		local body = Karts.getBody(kartModel)
 		if not body then
 			return
 		end
-		roots = {}
+		roots, emitters = {}, {}
+		local colours = tint
+		if kind == "boost" and (os.clock() - lastDriftAt) <= RELEASE_WINDOW then
+			colours = RELEASE_TINTS[lastDriftTier] or tint
+		end
 		for _, name in MOUNTS do
-			mountNitro(kartModel, body, name, vfxName, isSelf, roots, tint)
+			mountNitro(kartModel, body, name, vfxName, roots, emitters, if kind == "drift" then nil else colours)
 		end
 		if #roots == 0 then
 			return
 		end
-		active = true
+		local rate = if kind == "drift" then baseRate * DRIFT_RATE else baseRate
+		for _, e in emitters do
+			if rate ~= 1 then
+				e.pe.Rate = e.rate * rate
+			end
+			if kind == "drift" then
+				e.pe.Size = scaleSeq(e.size, DRIFT_SIZE)
+			end
+		end
+		if kind == "drift" then
+			tintDrift(tier)
+		end
+		activeKind, activeTier = kind, tier
 	end
 
 	local function stopFlames()
-		if not active then
+		if not activeKind then
 			return
 		end
-		active = false
+		activeKind, activeTier = nil, -1
+		emitters = {}
 		-- Cut emission and let the live particles burn out before freeing the clone.
 		for _, r in roots do
 			if r.Parent then
@@ -170,16 +243,30 @@ function NitroFlames.attach(kartModel: Model, state: Types.KartState, isSelf: bo
 		end
 		-- Cross-layer kart (another match): cut its flames so they don't leak.
 		if VfxGate.suppressed(kartModel) then
-			if active then
-				stopFlames()
+			stopFlames()
+			return
+		end
+
+		local tier = math.clamp(state.driftTier or 0, 0, 3)
+		local wantKind: string?
+		if (state.boostTimer or 0) > 0 then
+			wantKind = "boost"
+		elseif state.drift and state.onGround and math.abs(state.velocity) > DRIFT_MIN_SPEED then
+			wantKind = "drift"
+			lastDriftTier = tier
+			lastDriftAt = os.clock()
+		end
+
+		if wantKind == activeKind then
+			if wantKind == "drift" and tier ~= activeTier then
+				tintDrift(tier)
+				activeTier = tier
 			end
 			return
 		end
-		local boosting = (state.boostTimer or 0) > 0
-		if boosting and not active then
-			startFlames()
-		elseif (not boosting) and active then
-			stopFlames()
+		stopFlames()
+		if wantKind then
+			startFlames(wantKind, tier)
 		end
 	end)
 

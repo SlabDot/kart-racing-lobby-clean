@@ -20,6 +20,7 @@ local ADMIN_USER_IDS: { number } = {
 	5662903226, -- sunder
 	593445707, -- Ghosti
 	158174020, -- Catalinz9
+	7425117907, -- Slabz91
 }
 
 local AdminAuth = {}

@@ -1,5 +1,6 @@
 local Players = game:GetService("Players")
 local RunService = game:GetService("RunService")
+local SoundService = game:GetService("SoundService")
 
 local TweenService = require(script:WaitForChild("Tweener"))
 local spr = require(script.Tweener:WaitForChild("Spring"))
@@ -17,6 +18,18 @@ local Letters = {
 	[7] = UI.Logo.V;
 }
 
+-- Deliberately NOT SoundKit and NOT on the SFX bus: this plays before ReplicatedStorage has
+-- replicated and before the player's settings exist, so a routed sound would be gambling on both.
+-- The boot sting is the one thing in the game that always plays. Parented to SoundService, or the
+-- boot script's Destroy cuts it off mid-note. Built at script load, played on the logo's first
+-- move: the 3s before that is a dead hold, and a sting spent under a black screen is a sting nobody
+-- hears land.
+local sting = Instance.new("Sound")
+sting.Name = "LogoSting"
+sting.SoundId = "rbxassetid://95134665043844"
+sting.Volume = 0.8
+sting.Parent = SoundService
+
 local function RunLoadingScreen()
 	spr.stop(UI.Logo.Wheel.UIScale,"Scale")
 	UI.Logo.Wheel.Position = UDim2.fromScale(1.3,0.468)
@@ -28,7 +41,8 @@ local function RunLoadingScreen()
 	UI.Logo.Based.Visible = true
 	
 	task.wait(3)
-	
+
+	sting:Play()
 	TweenService:TweenBounce(UI.Logo.Based,{
 		Size = UDim2.fromScale(0.251,0.117)
 	})

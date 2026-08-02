@@ -17,8 +17,10 @@ local BOOST_DURATION = 3.0 -- matches the Turbo sound length so flames + boost +
 local DRIFT_NITRO_MAG_BASE = 66
 local DRIFT_NITRO_MAG_PER_TIER = 18
 local DRIFT_NITRO_DURATION = 2.6
-local SPIN_DURATION = 1.6
-local SPIN_TURNS_BY_TIER: { [number]: number } = { [0] = 5, [1] = 6, [2] = 8, [3] = 10 }
+-- Kept just under DRIFT_NITRO_DURATION so the pirouette lands before the boost/ram window
+-- closes. Turns scale with it, so a longer spin is MORE rotation, not slower rotation.
+local SPIN_DURATION = 2.4
+local SPIN_TURNS_BY_TIER: { [number]: number } = { [0] = 8, [1] = 9, [2] = 12, [3] = 15 }
 
 local TOKEN_ATTR = "NitroBoost_Token"
 
@@ -110,6 +112,9 @@ return Runtime.compile({
 	Image = "rbxassetid://117480413760370",
 	Description = "A long surge of speed, flames building red to blue.",
 	Cooldown = 16.0,
+	-- The ram only comes with the drift combo, so the server grants it only when its own copy of the
+	-- kart's drift state agrees -- matching the `state.drift` branch in the apply step below.
+	RamWindow = { Duration = DRIFT_NITRO_DURATION, RequiresDrift = true },
 	-- Exposed so the in-game NitroFlames controller reads the same schemes the Preview does.
 	-- `Config` is the one field Runtime.compile carries through to the compiled ability.
 	Config = { FlamePalette = FLAME_PALETTE },

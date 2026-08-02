@@ -19,6 +19,8 @@ local Services = ServerScriptService.Services
 
 local Network = require(Shared.Network)
 local MapConfig = require(Config.MapConfig)
+local MatchLayer = require(Shared.MatchLayer)
+local RateLimit = require(Shared.RateLimit)
 local Import = require(script:FindFirstAncestor("Services").Import)
 local MapService = Import("MapService")
 local KartService = require(Services.KartService.Main)
@@ -119,6 +121,29 @@ function MatchManager:GetActiveSnapshot(): { { id: string, mapName: string?, pha
 	return out
 end
 
+-- The live matches, for the dev commands (/skip, /endrace, /fastwin, /endmatch). MatchOf resolves
+-- through the player's own layer attribute, so a spectator's ViewMatchId finds the match too.
+function MatchManager:All(): { any }
+	local out = {}
+	for _, match in active do
+		table.insert(out, match)
+	end
+	table.sort(out, function(a, b)
+		return a.id < b.id
+	end)
+	return out
+end
+
+function MatchManager:MatchOf(player: Player): any?
+	for _, attr in { MatchLayer.KART_ATTR, MatchLayer.VIEW_ATTR } do
+		local id = player:GetAttribute(attr)
+		if typeof(id) == "string" and id ~= "" and active[id] then
+			return active[id]
+		end
+	end
+	return nil
+end
+
 -- Load the shared race map if it isn't already (so callers — e.g. MatchDebug — can place karts on
 -- the real track instead of the lobby). Returns true once a map is live.
 function MatchManager:EnsureMapLoaded(): boolean
@@ -184,7 +209,7 @@ function MatchManager:Begin(party: { players: { Player }, teams: { { number } }?
 			activeCount -= 1
 		end
 		freeSlot(slotIndex)
-		-- After freeSlot: a unanimous rematch relaunches straight into the slot this match just gave up.
+		-- After freeSlot: a rematch relaunches straight into the slot this match just gave up.
 		RematchService.close(m.id)
 		Log.print(`[MatchManager] match {m.id} ended ({activeCount} active)`)
 	end, party.bots, slotOffset, party.botTeamIds)
@@ -235,12 +260,29 @@ function MatchManager:Init()
 			-- Per-match vote remotes (VoteSession): created here so clients attach their listeners at
 			-- startup, before the first match's OpenVote fires.
 			"OpenVote", "VoteUpdated", "VoteResolved", "CastVote",
+			-- Leave, pressed on the win screen: get me out of this match NOW rather than at the end of
+			-- PostRace (see Start).
+			"MatchExit",
 		}
 	do
 		Network.getRemoteEvent(name)
 	end
 end
 
-function MatchManager:Start() end
+function MatchManager:Start()
+	-- No payload to validate: the match is resolved from the caller's own layer attribute, and the
+	-- match itself refuses anything but PostRace. Rate-limited anyway — it despawns a kart and pivots
+	-- a character, so it is not free to spam.
+	local exitLimit = RateLimit.New(2)
+	Network.OnServerEvent("MatchExit"):Connect(function(player)
+		if not exitLimit:CheckRate(player) then
+			return
+		end
+		local match = self:MatchOf(player)
+		if match and match.releasePlayer and match.releasePlayer(player) then
+			RematchService.drop(player)
+		end
+	end)
+end
 
 return MatchManager

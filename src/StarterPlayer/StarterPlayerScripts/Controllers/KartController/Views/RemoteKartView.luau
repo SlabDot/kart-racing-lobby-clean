@@ -32,11 +32,11 @@ local WheelAnimator = Import("WheelAnimator")
 local ChassisTilt = Import("ChassisTilt")
 local KartFX = Import("KartFX")
 local NitroFlames = Import("NitroFlames")
-local DriftSparks = Import("DriftSparks")
 local WheelTrails = Import("WheelTrails")
 local CollisionFX = Import("CollisionFX")
 local KartFace = Import("KartFace")
 local KartFumes = Import("KartFumes")
+local TankSlam = Import("TankSlam")
 local EngineAudio = Import("EngineAudio")
 local getLocalFocusPosition = require(script.Parent:WaitForChild("RemoteKartView_FocusPosition"))
 
@@ -197,15 +197,15 @@ function RemoteKartView.attach(kartModel: Model, kartId: string): Handle
 		-- the kart when the viewer crosses the LOD threshold on a ramp.
 		local fxHandle = KartFX.attach(kartModel, state, getInput)
 		trove:Add(function() fxHandle.detach() end)
-		-- Boost flames driven by replicated boost state (BoostActive -> boostTimer).
+		-- Pipe flames driven by replicated boost state (BoostActive -> boostTimer) + drift.
 		local nitroHandle = NitroFlames.attach(kartModel, state, false)
 		trove:Add(function() nitroHandle.detach() end)
-		local driftSparksHandle = DriftSparks.attach(kartModel, state)
-		trove:Add(function() driftSparksHandle.detach() end)
 		local wheelTrailsHandle = WheelTrails.attach(kartModel, state, kartId)
 		trove:Add(function() wheelTrailsHandle.detach() end)
 		local fumesHandle = KartFumes.attach(kartModel, state)
 		trove:Add(function() fumesHandle.detach() end)
+		local slamHandle = TankSlam.attach(kartModel, state)
+		trove:Add(function() slamHandle.detach() end)
 		-- Rivals were silent: EngineAudio only ever attached to the own kart. The state written
 		-- above carries everything its RPM model reads (velocity / onGround / drift / boostTimer),
 		-- so it runs unchanged here in its remote mix. On the LOD trove deliberately — a whole grid

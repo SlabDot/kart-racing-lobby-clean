@@ -502,7 +502,7 @@ local function mountSustainedSound(name: string, body: BasePart, volume: number,
 		return nil
 	end
 	clone.Looped = true
-	clone.Volume = volume
+	clone.Volume = VFX.gain(volume)
 	clone.Parent = body
 	clone:Play()
 	return function()

@@ -11,7 +11,10 @@
 	Commands: /give (/gift /grant), /volts, /equipkart, /respawnkart, /grantkart, /listkarts (/karts),
 	/equipability, /grantability, /listabilities (/abilities),
 	/grantabilityskin, /mothership, /task (/tasks) — daily-quest dev manager,
+	/gunner <player> (/ungunner, /gunner off) — put another player on your back seat with an RPG,
 	/testwin (/winscreen) — fake the win screen on your own client,
+	/skip, /endrace [player], /fastwin [player|none], /endmatch — cut a LIVE race short
+		(/fastwin fast-forwards every phase to a real win screen),
 	/banner <overtime|victory|defeat|lap1|off> — slam a race banner on your own client,
 	/overtime [off] — simulate sudden death on your own client (banner + final-stretch music),
 	/day /night /lighting (/light) — force the lobby day/night half server-wide,
@@ -295,6 +298,40 @@ local function resolveTarget(caller: Player, who: string?): Player?
 	return nil
 end
 
+-- Round-flow dev commands, cutting a LIVE race short. All four relay to AdminActions.roundOp — the
+-- same door the panel's ROUND section uses — which picks the round system the caller's race is on.
+--   /skip                     cut the current phase (vote / selection / loading / countdown / race /
+--                             the post-race hold) short. One phase per call.
+--   /endrace [player]         stop racing now and run the real result path (payout, VICTORY / DEFEAT
+--                             banner, podium, scoreboard) off the laps actually driven. A named
+--                             player is handed 1st.
+--   /fastwin [player|none]    fast-forward EVERY phase to the win screen with you (or the named
+--                             player) on top. Post-race itself plays at full length -- it's the part
+--                             you came to look at.
+--   /endmatch                 bin the match outright: teardown, karts gone, everyone home. No payout
+--                             and no win screen (that's /endrace). In-lobby matches only.
+local function roundCmd(op: string, winnerDefault: boolean)
+	return function(_deps: Deps, player: Player, args: { string })
+		local winner: Player? = if winnerDefault then player else nil
+		local wanted = string.lower(args[1] or "")
+		if wanted == "none" or wanted == "any" then
+			winner = nil
+		elseif args[1] then
+			winner = resolveTarget(player, args[1])
+			if not winner then
+				warn(string.format("%s /%s: no player matching %q", tag(player), op, args[1]))
+				return
+			end
+		end
+		local summary, ok = Import("AdminActions").roundOp(player, op, winner and winner.UserId or nil)
+		if ok == false then
+			warn(string.format("%s /%s: %s", tag(player), op, summary))
+		else
+			print(string.format("%s /%s: %s", tag(player), op, summary))
+		end
+	end
+end
+
 -- /additem <itemId> [qty] [player] — grant inventory items (goes through the same AddItem the
 -- crate/shop paths use, so maxStack + replication behave identically).
 local function cmdAddItem(_deps: Deps, player: Player, args: { string })
@@ -420,9 +457,58 @@ local function cmdMothership(_deps: Deps, player: Player, _args: { string })
 	print(string.format("%s /mothership summoned", tag(player)))
 end
 
+-- /gunner <player> — put anyone but yourself on the back of your kart with a rocket launcher and a
+-- fire button. /gunner off drops them. Works in a match and in training; you both have to be in the
+-- SAME one (GunnerService compares layers exactly, so nobody reaches across matches).
+local function cmdGunner(_deps: Deps, player: Player, args: { string })
+	local GunnerService = Import("GunnerService")
+	local GunnerConfig = require(ReplicatedStorage.Config.GunnerConfig)
+	-- Answers on the caller's SCREEN too: this one is meant to be run in a live game, where the
+	-- server console isn't visible and a silent refusal reads as a broken command.
+	local function say(text: string)
+		Network:FireClient(GunnerConfig.StateRemote, player, { notice = text })
+	end
+
+	local who = args[1]
+	local off = who ~= nil and (string.lower(who) == "off" or string.lower(who) == "stop")
+	-- A bare /gunner drops the rider only when there IS one; otherwise it's someone reaching for the
+	-- command without knowing its shape, and a refusal would read as the command being broken.
+	if off or (who == nil and GunnerService.riderOf(player.UserId)) then
+		if GunnerService.dismount(player.UserId) then
+			print(string.format("%s /gunner off — rider dropped", tag(player)))
+			say("Rider dropped")
+		else
+			say("You have no rider aboard")
+		end
+		return
+	end
+	if who == nil then
+		print(string.format("%s /gunner <player> — put someone on your back seat; /gunner off drops them", tag(player)))
+		say("Usage: /gunner <player>   ·   /gunner off to drop them")
+		return
+	end
+
+	local target = resolveTarget(player, who)
+	if not target then
+		warn(string.format("%s /gunner <player> — no player matching %q", tag(player), tostring(who)))
+		say(`No player matching "{who}"`)
+		return
+	end
+	local ok, why = GunnerService.mount(player, target)
+	if ok then
+		print(string.format("%s /gunner: %s is riding your back seat — they fire with the button (or F)",
+			tag(player), target.Name))
+		say(`{target.Name} is on your back seat`)
+	else
+		warn(string.format("%s /gunner failed: %s", tag(player), tostring(why)))
+		say(`Can't: {tostring(why)}`)
+	end
+end
+
 -- /testwin [n] [team] [cam] [karts [map]] [off] — put the authored win screen on YOUR screen without
--- racing. Fires the real WinnerShowcase + Scoreboard remotes at the caller only, so the banner, the
--- stat cards and the rematch bar each run their real reveal against fake rows.
+-- racing. Fires the real ShowBanner + WinnerShowcase + Scoreboard remotes at the caller only, so the
+-- VICTORY slam, the banner, the stat cards and the rematch bar each run their real reveal against fake
+-- rows.
 --   n      1-8 racers to fake (default 3); you always finish 1st, the rest are other players then CPUs
 --   team   split them into two teams — the team-match layout (Slot1 only, "{TEAM} TEAM WINS")
 --   karts  stage the WORLD showcase too: load a map, pose placeholder karts on its podium Spots and
@@ -433,6 +519,7 @@ end
 -- The default is neither — UI only, no camera, no map, which is what makes it runnable in the lobby.
 local TESTWIN_DURATION = 20 -- banner hold; longer than the real ShowcaseTime so it can be iterated on
 local TESTWIN_LEAD = 0.35 -- banner before cards, mirroring Match's showcase -> Scoreboard gap
+local TESTWIN_BANNER_LEAD = 2.9 -- VICTORY slam before the showcase; Match's RESULT_BANNER_LEAD
 local TESTWIN_LINGER = 3 -- extra seconds the staged map outlives the cinematic before it is swept
 local TESTWIN_OFFSET = Vector3.new(0, 2000, 0) -- staged well clear of any live arena
 
@@ -655,9 +742,15 @@ local function cmdTestWin(_deps: Deps, player: Player, args: { string })
 		}
 	end
 
-	Network:FireClient("WinnerShowcase", player, payload)
-	task.delay(TESTWIN_LEAD, function()
-		Network:FireClient("Scoreboard", player, results)
+	-- The full-screen VICTORY / DEFEAT slam runs AHEAD of the showcase in a real match, so the test has
+	-- to lead with it too — otherwise the one part of the end screen this command can't check is the
+	-- first thing the player sees.
+	Network:FireClient("ShowBanner", player, { kind = if results[1].userId == player.UserId then "Victory" else "Defeat" })
+	task.delay(TESTWIN_BANNER_LEAD, function()
+		Network:FireClient("WinnerShowcase", player, payload)
+		task.delay(TESTWIN_LEAD, function()
+			Network:FireClient("Scoreboard", player, results)
+		end)
 	end)
 
 	print(string.format("%s /testwin %d racers, %s%s — Leave dismisses it, /testwin off force-clears",
@@ -1201,6 +1294,10 @@ local handlers: { [string]: (deps: Deps, player: Player, args: { string }) -> ()
 	grantall = cmdUnlock,
 	grantabilityskin = cmdGrantAbilitySkin,
 	mothership = cmdMothership,
+	gunner = cmdGunner,
+	ungunner = function(deps: Deps, player: Player, _args: { string })
+		cmdGunner(deps, player, { "off" })
+	end,
 	banner = cmdBanner,
 	overtime = cmdOvertime,
 	testwin = cmdTestWin,
@@ -1216,6 +1313,14 @@ local handlers: { [string]: (deps: Deps, player: Player, args: { string }) -> ()
 	removeitem = cmdRemoveItem,
 	listitems = cmdListItems,
 	items = cmdListItems,
+	skip = roundCmd("skip", false),
+	skipphase = roundCmd("skip", false),
+	endrace = roundCmd("endrace", false),
+	endround = roundCmd("endrace", false),
+	fastwin = roundCmd("fastwin", true),
+	rushwin = roundCmd("fastwin", true),
+	endmatch = roundCmd("endmatch", false),
+	abortmatch = roundCmd("endmatch", false),
 	matchmaking = cmdMatchmaking,
 	simmatch = cmdMatchmaking,
 	matchclear = cmdMatchClear,

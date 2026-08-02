@@ -1,7 +1,8 @@
 --!strict
 --@title: AdminPanel
 --[[@description:
-	Admin panel for affecting other players' karts. A left nav rail (Actions, Abilities, Combos,
+	Admin panel for affecting other players' karts (plus the ROUND section on Actions, which cuts a
+	live race short — see AdminActions.roundOp). A left nav rail (Actions, Abilities, Combos,
 	Gift, Roles, Football — the last three built by AdminGiftTab / AdminRolesTab / AdminFootballTab)
 	drives the card area; targets live in
 	the right-hand panel, tuning in the header Intensity selector. Everything funnels to one remote,
@@ -99,7 +100,21 @@ function AdminPanel.attach(): Handle
 	end
 
 	-- Authored GUI (StarterGui.AdminPanel). Missing structure → disable gracefully.
-	local gui = playerGui:WaitForChild("DebugUI", 10) and playerGui:FindFirstChild("AdminPanel", true) :: Frame?
+	local debugUi = playerGui:WaitForChild("DebugUI", 10)
+	local gui = debugUi and playerGui:FindFirstChild("AdminPanel", true) :: Frame?
+
+	-- DebugUI.Admin is the next admin-panel design, authored Visible so it can be edited in Studio and
+	-- wired to nothing yet — it would sit over the whole screen in play. Re-hidden if it lights up.
+	if debugUi then
+		local nextDesign = debugUi:FindFirstChild("Admin") :: GuiObject?
+		if nextDesign and nextDesign:IsA("GuiObject") then
+			local frame: GuiObject = nextDesign
+			frame.Visible = false
+			table.insert(conns, frame:GetPropertyChangedSignal("Visible"):Connect(function()
+				frame.Visible = false
+			end))
+		end
+	end
 	local toggleBtn = gui and gui:FindFirstChild("ToggleBtn") :: TextButton?
 	local window = gui and gui:FindFirstChild("Window") :: Frame?
 	local header = window and window:FindFirstChild("Header") :: Frame?
@@ -434,6 +449,30 @@ function AdminPanel.attach(): Handle
 				makeActionCard(moreGrid, cardTemplate, "🌗", "Lobby Auto", GREEN, function()
 					send({ action = "lighting", mode = "auto" })
 					setStatus("🌗 lobby → auto (back on the cycle)", true)
+				end)
+			end
+
+			-- ROUND: cut a live race short. Fast Win / End Race hand 1st place to the SELECTED
+			-- target, so these are the one place the target picker means "who wins" — EVERYONE
+			-- can't win a race, so it falls back to no forced winner (server-side).
+			local roundGrid = scroll:FindFirstChild("RoundGrid") :: Frame?
+			if roundGrid then
+				roundGrid.AutomaticSize = Enum.AutomaticSize.Y
+				makeActionCard(roundGrid, cardTemplate, "⏩", "Fast Win", GREEN, function()
+					send({ action = "round", op = "fastwin", forceWinner = true })
+					setStatus(string.format("⏩ fast-forwarding to the win screen — %s wins", targetLabel()), true)
+				end)
+				makeActionCard(roundGrid, cardTemplate, "🏁", "End Race", AMBER, function()
+					send({ action = "round", op = "endrace", forceWinner = true })
+					setStatus(string.format("🏁 race ends now — %s takes 1st", targetLabel()), true)
+				end)
+				makeActionCard(roundGrid, cardTemplate, "⏭", "Skip Phase", CYAN, function()
+					send({ action = "round", op = "skip" })
+					setStatus("⏭ current phase cut short", true)
+				end)
+				makeActionCard(roundGrid, cardTemplate, "🛑", "End Match", RED, function()
+					send({ action = "round", op = "endmatch" })
+					setStatus("🛑 match torn down — no payout, no win screen", true)
 				end)
 			end
 

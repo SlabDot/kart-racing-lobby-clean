@@ -29,6 +29,7 @@ local PlayerState = Import("PlayerState")
 local Transitions = Import("Transitions")
 local Network = require(ReplicatedStorage.Scripts.Network)
 local Enums = require(ReplicatedStorage.Scripts.Enums)
+local MatchLayer = require(ReplicatedStorage.Scripts.MatchLayer)
 
 local RaceInfo = require(script:WaitForChild("RaceInfo"))
 local AbilitySlots = require(script:WaitForChild("AbilitySlots"))
@@ -463,6 +464,26 @@ function InGameHud:Init()
 		end
 	end
 	local keybindFrame = find("KeybindHints") :: GuiObject?
+	local abilityFrame = find("AbilityBar") :: GuiObject?
+
+	-- SPECTATE — the same sections, reading the WATCHED racer instead of us: lap/clock/standings off the
+	-- kart + scene attributes (RaceInfo), the rack off the kart's stamped loadout (AbilitySlots.setMirror).
+	-- The row also leaves bottom-centre, which belongs to the spectate bar, and a rack you cannot cast
+	-- must not sit where your own one does. UIAnim caches an authored home the first time it animates a
+	-- node and springs entrances back to it, so the move has to update that cache too.
+	local SPECTATE_BAR_POS = UDim2.fromScale(0.145, 0.9648)
+	local abilityHome: UDim2? = nil
+	local function placeAbilityBar(watching: boolean)
+		if not abilityFrame then
+			return
+		end
+		abilityHome = abilityHome or abilityFrame.Position
+		local want = if watching then SPECTATE_BAR_POS else abilityHome
+		if abilityFrame.Position ~= want then
+			abilityFrame.Position = want
+			abilityFrame:SetAttribute("_uiAnimHome", want)
+		end
+	end
 
 	-- The retract, still vertical and still snappy: it only runs on the way out of a race, where the
 	-- point is to be gone before the results screen draws, not to be admired.
@@ -530,6 +551,16 @@ function InGameHud:Init()
 	-- Bumped on every transition, so a section told to hide while still waiting its turn never flies in
 	-- afterwards (leaving mid-countdown, the garage opening over training).
 	local entryToken: { [GuiObject]: number } = {}
+	-- A section is hidden between races, never rebuilt, so it comes back wearing whatever the last one
+	-- left on it — a stale lap count, a clock still red from the final seconds, a card mid-cooldown.
+	-- Each driver repaints itself from live state here, BEFORE the entrance plays, so the panel that
+	-- flies in is already the one the player should be reading.
+	local SECTION_RESET: { [string]: () -> () } = {
+		RaceInfoHud = RaceInfo.reset,
+		MiniLeaderboard = RaceInfo.reset, -- one driver, two sections; repainting twice costs nothing
+		AbilityBar = AbilitySlots.reset,
+	}
+
 	local function setSection(f: GuiObject, visible: boolean)
 		if shown[f] == visible then
 			-- The `results` blanking snapshots whatever is still on screen when the race ends and hands it
@@ -544,6 +575,10 @@ function InGameHud:Init()
 		local first = shown[f] == nil
 		shown[f] = visible
 		entryToken[f] = (entryToken[f] or 0) + 1
+		local reset = if visible then SECTION_RESET[f.Name] else nil
+		if reset then
+			reset()
+		end
 		if first then
 			f.Visible = visible
 			return
@@ -565,10 +600,17 @@ function InGameHud:Init()
 
 	local function applyVisibility()
 		local driving = hudActive()
-		local raceOnly = hasKart() and raceActive and not PlayerState.isTraining()
+		local watchedId = MatchLayer.spectatedOwner(player)
+		local watching = watchedId ~= nil
+		-- Point the row at their rack BEFORE the section is dealt in: the entrance repaints from whatever
+		-- the driver currently reads, so a late swap deals our own cards and corrects a frame later.
+		AbilitySlots.setMirror(watchedId)
+		placeAbilityBar(watching)
+		local raceOnly = watching or (hasKart() and raceActive and not PlayerState.isTraining())
 		for _, f in displayFrames do
-			-- Lap/timer + leaderboard: real race only. Everything else (ability bar): the driving HUD.
-			setSection(f, if MATCH_ONLY_SECTIONS[f.Name] then raceOnly else driving)
+			-- Lap/timer + leaderboard: real race only, or the race we're watching. Everything else (the
+			-- ability bar): the driving HUD, plus the mirrored rack while spectating.
+			setSection(f, if MATCH_ONLY_SECTIONS[f.Name] then raceOnly else (driving or watching))
 		end
 		if keybindFrame then
 			setSection(keybindFrame, driving and not isTouchLayout())
@@ -582,6 +624,10 @@ function InGameHud:Init()
 	end
 	device.subscribe(refreshAll)
 	kart.subscribe(refreshAll)
+	-- Entering spectate, cycling to another racer, and the match ending under us all land as these two
+	-- attributes (the server owns both), so they are the whole spectate half of the composite.
+	player:GetAttributeChangedSignal(MatchLayer.VIEW_ATTR):Connect(refreshAll)
+	player:GetAttributeChangedSignal(MatchLayer.VIEW_KART_ATTR):Connect(refreshAll)
 	-- A context flip is an input to hudActive too, and the end screen's restore pass can put a section
 	-- back after we retired it — so re-assert whenever UI re-applies rather than only on our own signals.
 	UI.onChanged(refreshAll)

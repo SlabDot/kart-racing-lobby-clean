@@ -29,6 +29,8 @@ export type World = {
 	KartBumpMinClosing: number,
 	KartRestitution: number,
 	KartBounceYawSpinFactor: number,
+	KartBumpSpeedKeep: number,
+	KartBumpMaxRedirect: number,
 	KartHitboxScale: number,
 	WallBounceMinSine: number,
 	WallBounceMinApproach: number,
@@ -147,6 +149,15 @@ local World: World = {
 	-- Mild yaw twist when clipped on the side (kart-only; walls never turn yaw),
 	-- scaled by the impulse. Small -- a heading nudge.
 	KartBounceYawSpinFactor = 0.005,
+	-- A bump costs LINE, not momentum. Floor on the speed one contact may leave you
+	-- with, as a fraction of the speed you arrived at: 0.92 = a bump can never take
+	-- more than 8%. Getting shunted to a crawl mid-pack is unrecoverable in a race,
+	-- which is a worse failure than a bump reading slightly soft.
+	KartBumpSpeedKeep = 0.92,
+	-- Ceiling on how far one contact may swing the MOTION heading. Past ~90deg off
+	-- yaw the throttle branch reads the kart as travelling backwards and brakes it to
+	-- a stop, so an unclamped side hit is a full stop dressed as a nudge.
+	KartBumpMaxRedirect = math.rad(20),
 	-- Head-on collapse: when a wall slide retains less than this fraction of the
 	-- pre-slide motion, drop the leftover so the kart doesn't crumb perpendicular to
 	-- the wall. Lower = keeps sliding on more head-on hits (only a near-perpendicular

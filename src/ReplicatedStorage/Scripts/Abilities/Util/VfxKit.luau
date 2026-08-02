@@ -2,6 +2,7 @@
 -- Declarative VFX library for the AbilityKit. Each spec is { kind, at, <params> }; VfxKit.draw renders it.
 -- `at` (default "victim"): per victim, "caster" at the caster body, or "origin" at the AoE epicentre.
 
+local CollectionService = game:GetService("CollectionService")
 local Debris = game:GetService("Debris")
 local TweenService = game:GetService("TweenService")
 
@@ -11,6 +12,7 @@ local AbilitySweep = require(script.Parent:WaitForChild("AbilitySweep"))
 
 local VfxKit = {}
 
+local VICTIM_OVERLAY_TAG = "AbilityVictimOverlay"
 local WHITE = Color3.fromRGB(255, 255, 255)
 local FALLBACK_SOUND = "rbxassetid://138186576"
 
@@ -155,6 +157,19 @@ function VfxKit.draw(c: any, entry: any, victims: { any })
 			local ok, err = pcall(fn, c, entry, pos, nil)
 			if not ok then warn(string.format("[VfxKit] %q errored: %s", tostring(entry.kind), tostring(err))) end
 		end
+	end
+end
+
+-- Full-screen overlays a victim wears (slime, smoke, brake flash). They live only on the victim's
+-- own client, so tagging them is enough for Shield to wipe every one when the bubble goes up —
+-- an ability that no longer affects you must not still be blinding you.
+function VfxKit.markVictimOverlay(gui: Instance)
+	CollectionService:AddTag(gui, VICTIM_OVERLAY_TAG)
+end
+
+function VfxKit.clearVictimOverlays()
+	for _, gui in CollectionService:GetTagged(VICTIM_OVERLAY_TAG) do
+		gui:Destroy()
 	end
 end
 

@@ -140,6 +140,24 @@ function RoadPath.progress(path: Path, pos: Vector3, idx: number): number
 	return idx + math.clamp(frac, 0, 1)
 end
 
+-- Mean stud distance between consecutive nodes (closing segment included when looping). The
+-- conversion factor between real speed and the node units `progress` counts in, which is what lets
+-- LapTracker cap a racer's credited travel against studs/sec. See docs/anticheat.md.
+function RoadPath.meanSpacing(path: Path): number
+	local positions = path.positions
+	local n = #positions
+	if n < 2 then
+		return 1
+	end
+	local total = 0
+	local segments = if path.loop then n else n - 1
+	for i = 1, segments do
+		local b = positions[if i == n then 1 else i + 1]
+		total += (b - positions[i]).Magnitude
+	end
+	return if total > 1e-3 then total / segments else 1
+end
+
 -- The point ~`studs` ahead of `idx` along the chain (wraps when looping; clamps to the last node on
 -- an open path). The pure-pursuit target BotDriver steers toward.
 function RoadPath.lookahead(path: Path, idx: number, studs: number): Vector3

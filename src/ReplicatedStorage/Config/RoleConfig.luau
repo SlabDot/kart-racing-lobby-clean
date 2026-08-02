@@ -83,6 +83,7 @@ RoleConfig.Staff = {
 	[5662903226] = "Owner", -- sunder
 	[158174020] = "Developer", -- Catalinz9
 	[593445707] = "Manager", -- Ghosti
+	[7425117907] = "Developer", -- Slabz91
 } :: { [number]: string }
 
 -- Extra spellings the chat command / tag manager accept.

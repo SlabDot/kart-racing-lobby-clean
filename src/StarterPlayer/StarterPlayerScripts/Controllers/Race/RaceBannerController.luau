@@ -1,7 +1,12 @@
 --@title: RaceBannerController
 --[[@description: The full-screen race banners, all on one authored frame (SharedUI.RaceBanner).
-	Config.BannerConfig picks the word + line art, size and sting; the slam is animated here (the
-	word drops onto a line that wipes open under it). Triggers:
+	Config.BannerConfig picks the word + line art, its size, sting and motion profile; the motion
+	itself lives here. Every profile draws its rule in first, left to right, and lands the word on it a
+	beat LATER; they differ in how the word arrives:
+		slam  — VICTORY / DEFEAT, drops in oversized and overshoots into place
+		alert — OVERTIME, streaks in sideways and throbs while it sits
+		pop   — +1 LAP, springs up small and floats away over the road
+	Triggers:
 		VICTORY / DEFEAT — ShowBanner, sent per racer as PostRace opens, ahead of the win panel
 		OVERTIME         — RaceOvertime, when the buzzer finds the leaders tied on laps
 		+1 LAP           — LapUpdated, on the local player's own lap (not during sudden death)
@@ -24,11 +29,15 @@ local RaceBannerController = {}
 local player = Players.LocalPlayer
 
 local HOLD = 2.4
--- The line opens FIRST and the word lands on it: the wipe is the wind-up, the slam is the beat.
-local LINE_OPEN = 0.26
-local WORD_LEAD = 0.08 -- the word starts falling while the line is still opening
+
+-- Every profile is TWO beats: the rule draws itself in first, left to right, and the word lands on it
+-- once the stroke has all but finished. The *_WORD_LAG below are those gaps, measured from the frame
+-- the stroke starts. Shrinking one back toward 0 merges the two beats into one again.
+local LINE_DRAW = 0.42 -- how long the stroke takes to run the full width
+local LINE_DRAW_FAST = 0.26 -- the +1 LAP tick, which has no time to spare
+-- slam.
 local WORD_DROP = 0.34
-local FLARE = 0.16 -- the line's overshoot as the word lands
+local SLAM_WORD_LAG = 0.28
 -- Exit: a squash of anticipation, then it launches up and out. A banner that only fades leaves the
 -- screen feeling abandoned — and this one is handing over to the win panel, so it has to clear with
 -- intent. Total exit is DIP_TIME + OUT_TIME; the server's lead before the podium is sized to it.
@@ -44,31 +53,78 @@ local EXIT_DIP = 0.94
 local EXIT_SCALE = 1.3
 local EXIT_RISE = 0.07 -- scale units it travels up on the way out
 local EXIT_TILT = 3
-local FLARE_WIDTH = 1.08
 
-local WIPE = TweenInfo.new(LINE_OPEN, Enum.EasingStyle.Quint, Enum.EasingDirection.Out)
+-- alert. A siren rather than a verdict: it arrives from off-frame at speed and never settles, because
+-- sudden death hasn't settled either.
+local ALERT_IN = 0.22
+local ALERT_ENTER_X = -0.55 -- scale units left of home it flies in from
+local ALERT_EXIT_X = 0.55
+local ALERT_TILT = -6
+local ALERT_OUT = 0.26
+local ALERT_THROB = 1.055
+local ALERT_PERIOD = 0.5
+local ALERT_THROB_LEAD = 0.18 -- the impact punch owns the frame's UIScale until here
+local ALERT_WORD_LAG = 0.3
+
+-- pop. A score popup: this one fires mid-race over the road, so it must read as a tick, not a result.
+local POP_IN = 0.3
+local POP_WORD_LAG = 0.18
+local POP_START_SCALE = 0.35
+local POP_ENTER_DROP = 0.05 -- scale units below home it springs up from
+local POP_FLOAT = 0.03 -- how far it drifts up across the hold
+local POP_OUT = 0.32
+local POP_EXIT_RISE = 0.09
+local POP_EXIT_SCALE = 1.14
+
+-- InOut, NOT Out. Every *Out* ease is front-loaded — measured, a Quart Out put 60% of the stroke's
+-- width on screen in its first 0.06s, which is why this read as the line appearing rather than being
+-- drawn. InOut keeps the middle of the sweep at a near-constant pace, so the eye can follow the tip
+-- across. The duration is a distant second to the easing here; don't "fix" a snappy line by lengthening
+-- it while it still eases Out.
+local DRAW = TweenInfo.new(LINE_DRAW, Enum.EasingStyle.Quad, Enum.EasingDirection.InOut)
+local DRAW_FAST = TweenInfo.new(LINE_DRAW_FAST, Enum.EasingStyle.Quad, Enum.EasingDirection.InOut)
 local SLAM = TweenInfo.new(WORD_DROP, Enum.EasingStyle.Back, Enum.EasingDirection.Out)
-local FLARE_OUT = TweenInfo.new(FLARE, Enum.EasingStyle.Quad, Enum.EasingDirection.Out)
 local DIP = TweenInfo.new(DIP_TIME, Enum.EasingStyle.Quad, Enum.EasingDirection.Out)
 -- Quart In, not Back In: the dip above IS the anticipation, and Back would add a second one.
 local OUT = TweenInfo.new(OUT_TIME, Enum.EasingStyle.Quart, Enum.EasingDirection.In)
 local LINE_OUT = TweenInfo.new(LINE_OUT_TIME, Enum.EasingStyle.Quart, Enum.EasingDirection.In)
+
+local STREAK_IN = TweenInfo.new(ALERT_IN, Enum.EasingStyle.Quint, Enum.EasingDirection.Out)
+local STREAK_OUT = TweenInfo.new(ALERT_OUT, Enum.EasingStyle.Quart, Enum.EasingDirection.In)
+local SPRING_UP = TweenInfo.new(POP_IN, Enum.EasingStyle.Back, Enum.EasingDirection.Out)
+local LIFT_OUT = TweenInfo.new(POP_OUT, Enum.EasingStyle.Quad, Enum.EasingDirection.Out)
 
 local root: GuiObject? = nil
 local word: ImageLabel? = nil
 local line: ImageLabel? = nil
 local wordHome: UDim2? = nil
 local lineHome: UDim2? = nil
+local lineHomePos: UDim2? = nil
+local lineAnchor: Vector2? = nil
+local lineClip: Frame? = nil
 local wordScale: UIScale? = nil
 local generation = 0
 local overtime = false
 
 local sting: Sound? = nil
+local dash: Sound? = nil
+local stopThrob: (() -> ())? = nil
 
 local function stopSting()
 	if sting then
 		sting:Destroy()
 		sting = nil
+	end
+	if dash then
+		dash:Destroy()
+		dash = nil
+	end
+end
+
+local function stopPulse()
+	if stopThrob then
+		stopThrob()
+		stopThrob = nil
 	end
 end
 
@@ -76,6 +132,7 @@ local function hide()
 	generation += 1
 	overtime = false -- any phase edge ends the sudden-death window
 	stopSting()
+	stopPulse()
 	if root then
 		root.Visible = false
 	end
@@ -99,13 +156,239 @@ local function lineSizeFor(art: any): UDim2
 	return UDim2.fromScale(widthScale, (widthScale * frame.X / aspect) / frame.Y)
 end
 
--- One banner, in four beats: the line wipes open (wind-up), the word drops onto it oversized and
--- overshoots into its authored pose (the beat), both swell slowly through the hold, then the whole
--- thing bursts outward and fades. Every pose is relative to what the designer authored, so resizing
--- the art in Studio changes the banner without touching this.
+type Ctx = {
+	gui: GuiObject,
+	word: ImageLabel,
+	line: ImageLabel,
+	scale: UIScale,
+	home: UDim2,
+	lineSize: UDim2,
+	rest: number,
+	hold: number,
+	art: any,
+	gen: number,
+}
+
+local function alive(c: Ctx): boolean
+	return generation == c.gen and c.gui.Parent ~= nil
+end
+
+-- 2D (parented to SoundService): the banner is screen space, so it must not pan or attenuate with
+-- wherever the kart happens to be.
+local function playSting(c: Ctx)
+	if c.art.sound then
+		sting = SoundKit.play(c.art.sound, SoundService, c.art.soundVolume)
+	end
+end
+
+local function collapseLine(c: Ctx, info: TweenInfo)
+	UIAnim.tween(lineClip :: Frame, info, { Size = UDim2.new(UDim.new(0, 0), c.lineSize.Y) })
+	UIAnim.tween(c.line, info, { ImageTransparency = 1 })
+end
+
+-- The rule is a SEPARATE beat, not part of the word's: it stays off-screen entirely until the word has
+-- landed and held, then DRAWS ITSELF IN from the left, like a stroke pulled across the frame. `at` is
+-- the gap after the word settles, and it wants to be long enough to read as a second event.
+--
+-- It is revealed through a CLIPPING MASK rather than by growing the ImageLabel. The line art is
+-- ScaleType.Stretch, so a narrow box squashes the whole dash into it instead of showing its left end —
+-- widening that box un-squashes the art in place, which is why it read as appearing rather than
+-- arriving. The mask is anchored to its left edge and only its WIDTH moves; the art inside is pinned at
+-- full pixel size and never scales, so what you see is more of the same stroke, uncovered left to right.
+local function openLine(c: Ctx, at: number, info: TweenInfo)
+	local clip = lineClip :: Frame
+	local anchor = lineAnchor :: Vector2
+	local home = lineHomePos :: UDim2
+	local frame = c.gui.AbsoluteSize
+
+	clip.AnchorPoint = Vector2.new(0, anchor.Y)
+	clip.Position = UDim2.new(home.X.Scale - anchor.X * c.lineSize.X.Scale, home.X.Offset, home.Y.Scale, home.Y.Offset)
+	clip.Size = UDim2.new(UDim.new(0, 0), c.lineSize.Y)
+	clip.ZIndex = c.line.ZIndex
+	c.line.Size = UDim2.fromOffset(c.lineSize.X.Scale * frame.X, c.lineSize.Y.Scale * frame.Y)
+	c.line.ImageTransparency = 0
+
+	task.delay(at, function()
+		if not alive(c) then
+			return
+		end
+		if c.art.lineSound then
+			dash = SoundKit.play(c.art.lineSound, SoundService, c.art.lineVolume)
+		end
+		UIAnim.tween(clip, info, { Size = c.lineSize })
+	end)
+end
+
+local function playSlam(c: Ctx)
+	c.word.Position = c.home + UDim2.fromScale(0, -WORD_DROP_HEIGHT)
+	c.word.ImageTransparency = 1
+	c.word.Rotation = WORD_TILT
+	c.scale.Scale = WORD_START_SCALE * c.rest
+
+	openLine(c, 0, DRAW)
+	task.delay(SLAM_WORD_LAG, function()
+		if not alive(c) then
+			return
+		end
+		UIAnim.tween(c.word, SLAM, { Position = c.home, Rotation = 0 })
+		UIAnim.tween(c.scale, SLAM, { Scale = c.rest })
+		UIAnim.tween(c.word, TweenInfo.new(0.1), { ImageTransparency = 0 })
+	end)
+
+	-- Impact: the frame kicks under the landing word, or the drop reads as a slide.
+	local impactAt = SLAM_WORD_LAG + WORD_DROP * 0.55
+	task.delay(impactAt, function()
+		if not alive(c) then
+			return
+		end
+		playSting(c)
+		UIAnim.punch(c.gui, 1.07)
+	end)
+
+	task.delay(impactAt + 0.3, function()
+		if not alive(c) then
+			return
+		end
+		UIAnim.tween(c.scale, TweenInfo.new(c.hold, Enum.EasingStyle.Sine, Enum.EasingDirection.InOut), { Scale = DRIFT_SCALE * c.rest })
+	end)
+
+	task.delay(SLAM_WORD_LAG + WORD_DROP + c.hold, function()
+		if not alive(c) then
+			return
+		end
+		collapseLine(c, LINE_OUT)
+		UIAnim.tween(c.scale, DIP, { Scale = EXIT_DIP * c.rest }, function()
+			if not alive(c) then
+				return
+			end
+			UIAnim.tween(c.scale, OUT, { Scale = EXIT_SCALE * c.rest })
+			UIAnim.tween(c.word, OUT, {
+				ImageTransparency = 1,
+				Rotation = EXIT_TILT,
+				Position = c.home + UDim2.fromScale(0, -EXIT_RISE),
+			})
+		end)
+		task.delay(DIP_TIME + OUT_TIME, function()
+			if generation == c.gen then
+				c.gui.Visible = false
+			end
+		end)
+	end)
+end
+
+-- The rule slashes in, the word streaks after it from the left and punches square on top, then the
+-- whole thing breathes on a fast cycle and streaks off right. Nothing about it comes to rest.
+local function playAlert(c: Ctx)
+	c.word.Position = c.home + UDim2.fromScale(ALERT_ENTER_X, 0)
+	c.word.ImageTransparency = 1
+	c.word.Rotation = ALERT_TILT
+	c.scale.Scale = c.rest
+
+	openLine(c, 0, DRAW)
+	task.delay(ALERT_WORD_LAG, function()
+		if not alive(c) then
+			return
+		end
+		UIAnim.tween(c.word, STREAK_IN, { Position = c.home, Rotation = 0 })
+		UIAnim.tween(c.word, TweenInfo.new(ALERT_IN * 0.4), { ImageTransparency = 0 })
+	end)
+
+	task.delay(ALERT_WORD_LAG + ALERT_IN * 0.7, function()
+		if not alive(c) then
+			return
+		end
+		playSting(c)
+		UIAnim.punch(c.gui, 1.09)
+	end)
+
+	-- The throb owns the frame's UIScale, so it may not start until the punch has sprung back.
+	task.delay(ALERT_WORD_LAG + ALERT_IN + ALERT_THROB_LEAD, function()
+		if not alive(c) then
+			return
+		end
+		stopPulse()
+		stopThrob = UIAnim.pulse(c.gui, ALERT_THROB, ALERT_PERIOD)
+	end)
+
+	task.delay(ALERT_WORD_LAG + ALERT_IN + c.hold, function()
+		if not alive(c) then
+			return
+		end
+		stopPulse()
+		collapseLine(c, STREAK_OUT)
+		UIAnim.tween(c.word, STREAK_OUT, {
+			ImageTransparency = 1,
+			Rotation = -ALERT_TILT,
+			Position = c.home + UDim2.fromScale(ALERT_EXIT_X, 0),
+		})
+		task.delay(ALERT_OUT, function()
+			if generation == c.gen then
+				c.gui.Visible = false
+			end
+		end)
+	end)
+end
+
+-- Springs up from under its home, drifts a little further up while it sits, then lifts away and fades.
+-- No dip, no launch: this fires while the player is driving and must not pull the eye off the road.
+local function playPop(c: Ctx)
+	c.word.Position = c.home + UDim2.fromScale(0, POP_ENTER_DROP)
+	c.word.ImageTransparency = 1
+	c.word.Rotation = 0
+	c.scale.Scale = POP_START_SCALE * c.rest
+
+	openLine(c, 0, DRAW_FAST)
+	task.delay(POP_WORD_LAG, function()
+		if not alive(c) then
+			return
+		end
+		UIAnim.tween(c.word, SPRING_UP, { Position = c.home })
+		UIAnim.tween(c.scale, SPRING_UP, { Scale = c.rest })
+		UIAnim.tween(c.word, TweenInfo.new(POP_IN * 0.35), { ImageTransparency = 0 })
+	end)
+
+	task.delay(POP_WORD_LAG + POP_IN * 0.5, function()
+		if not alive(c) then
+			return
+		end
+		playSting(c)
+		UIAnim.punch(c.gui, 1.05)
+	end)
+
+	task.delay(POP_WORD_LAG + POP_IN, function()
+		if not alive(c) then
+			return
+		end
+		UIAnim.tween(c.word, TweenInfo.new(c.hold, Enum.EasingStyle.Sine, Enum.EasingDirection.Out), {
+			Position = c.home + UDim2.fromScale(0, -POP_FLOAT),
+		})
+	end)
+
+	task.delay(POP_WORD_LAG + POP_IN + c.hold, function()
+		if not alive(c) then
+			return
+		end
+		collapseLine(c, LIFT_OUT)
+		UIAnim.tween(c.scale, LIFT_OUT, { Scale = POP_EXIT_SCALE * c.rest })
+		UIAnim.tween(c.word, LIFT_OUT, {
+			ImageTransparency = 1,
+			Position = c.home + UDim2.fromScale(0, -POP_EXIT_RISE),
+		})
+		task.delay(POP_OUT, function()
+			if generation == c.gen then
+				c.gui.Visible = false
+			end
+		end)
+	end)
+end
+
+local PROFILES: { [string]: (Ctx) -> () } = { slam = playSlam, alert = playAlert, pop = playPop }
+
+-- Every pose below is relative to what the designer authored, so resizing or moving the art in Studio
+-- changes the banner without touching this.
 local function play(kind: string)
 	local gui, w, l = root, word, line
-	if not (gui and w and l and wordHome and lineHome and wordScale) then
+	if not (gui and w and l and wordHome and lineHome and lineHomePos and lineAnchor and lineClip and wordScale) then
 		return
 	end
 	local art = BannerConfig[kind]
@@ -115,85 +398,25 @@ local function play(kind: string)
 	end
 	generation += 1
 	stopSting() -- a second banner cuts the first one's sting rather than layering onto it
-	local myGen = generation
-	local home = wordHome :: UDim2
-	local lineSize = lineSizeFor(art)
-	local scale = wordScale :: UIScale
-	-- Every scale below is a MULTIPLE of the banner's resting size, so a small banner slams, swells
-	-- and exits with the same proportions as a full-size one.
-	local rest = restScale(art)
+	stopPulse()
 
 	w.Image = art.word
 	l.Image = art.line
-
-	w.Position = home + UDim2.fromScale(0, -WORD_DROP_HEIGHT)
-	w.ImageTransparency = 1
-	w.Rotation = WORD_TILT
-	scale.Scale = WORD_START_SCALE * rest
-	l.Size = UDim2.new(UDim.new(0, 0), lineSize.Y)
-	l.ImageTransparency = 0
 	gui.Visible = true
 
-	UIAnim.tween(l, WIPE, { Size = lineSize })
-	task.delay(WORD_LEAD, function()
-		if generation ~= myGen or not w.Parent then
-			return
-		end
-		UIAnim.tween(w, SLAM, { Position = home, Rotation = 0 })
-		UIAnim.tween(scale, SLAM, { Scale = rest })
-		UIAnim.tween(w, TweenInfo.new(0.1), { ImageTransparency = 0 })
-	end)
-
-	-- Impact: the frame kicks and the line flares wider, then settles — the word landing has to hit
-	-- something, or the drop reads as a slide.
-	local impactAt = WORD_LEAD + WORD_DROP * 0.55
-	task.delay(impactAt, function()
-		if generation ~= myGen or not gui.Parent then
-			return
-		end
-		if art.sound then
-			-- 2D (parented to SoundService): the banner is screen space, so it must not pan or
-			-- attenuate with wherever the kart happens to be.
-			sting = SoundKit.play(art.sound, SoundService, art.soundVolume)
-		end
-		UIAnim.punch(gui, 1.07)
-		UIAnim.tween(l, FLARE_OUT, { Size = UDim2.new(UDim.new(lineSize.X.Scale * FLARE_WIDTH, 0), lineSize.Y) }, function()
-			if generation == myGen then
-				UIAnim.tween(l, TweenInfo.new(0.22, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), { Size = lineSize })
-			end
-		end)
-	end)
-
-	local hold = art.hold or HOLD
-	task.delay(impactAt + 0.3, function()
-		if generation ~= myGen or not w.Parent then
-			return
-		end
-		UIAnim.tween(scale, TweenInfo.new(hold, Enum.EasingStyle.Sine, Enum.EasingDirection.InOut), { Scale = DRIFT_SCALE * rest })
-	end)
-
-	task.delay(WORD_LEAD + WORD_DROP + hold, function()
-		if generation ~= myGen or not gui.Parent then
-			return
-		end
-		UIAnim.tween(l, LINE_OUT, { ImageTransparency = 1, Size = UDim2.new(UDim.new(0, 0), lineSize.Y) })
-		UIAnim.tween(scale, DIP, { Scale = EXIT_DIP * rest }, function()
-			if generation ~= myGen or not w.Parent then
-				return
-			end
-			UIAnim.tween(scale, OUT, { Scale = EXIT_SCALE * rest })
-			UIAnim.tween(w, OUT, {
-				ImageTransparency = 1,
-				Rotation = EXIT_TILT,
-				Position = home + UDim2.fromScale(0, -EXIT_RISE),
-			})
-		end)
-		task.delay(DIP_TIME + OUT_TIME, function()
-			if generation == myGen then
-				gui.Visible = false
-			end
-		end)
-	end)
+	local profile = PROFILES[tostring(art.motion)] or playSlam
+	profile({
+		gui = gui,
+		word = w,
+		line = l,
+		scale = wordScale :: UIScale,
+		home = wordHome :: UDim2,
+		lineSize = lineSizeFor(art),
+		rest = restScale(art),
+		hold = art.hold or HOLD,
+		art = art,
+		gen = generation,
+	})
 end
 
 local function onOvertime()
@@ -243,12 +466,27 @@ function RaceBannerController:Start()
 		-- rather than written into the code.
 		wordHome = word.Position
 		lineHome = line.Size
+		lineHomePos = line.Position
+		lineAnchor = line.AnchorPoint
 		wordScale = word:FindFirstChildWhichIsA("UIScale")
 		if not wordScale then
 			local s = Instance.new("UIScale")
 			s.Parent = word
 			wordScale = s
 		end
+		-- Built here rather than authored: it carries no art of its own and its whole geometry is
+		-- derived from the Line's, so having it in Studio would only be one more thing to keep in sync
+		-- when the Line moves. Reparenting the authored Line is safe — StarterGui is cloned per player.
+		local clip = Instance.new("Frame")
+		clip.Name = "LineClip"
+		clip.BackgroundTransparency = 1
+		clip.BorderSizePixel = 0
+		clip.ClipsDescendants = true
+		clip.Parent = root
+		line.AnchorPoint = Vector2.zero
+		line.Position = UDim2.fromScale(0, 0)
+		line.Parent = clip
+		lineClip = clip
 		hide()
 
 		-- One thread each: OnClientEvent WaitForChilds a server-created remote, so connecting two of

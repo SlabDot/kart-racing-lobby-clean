@@ -35,6 +35,17 @@ function MatchLayer.viewLayer(player: Player): string
 	return attr(player, MatchLayer.VIEW_ATTR)
 end
 
+-- The racer a LOBBY spectator's camera is on, or nil if we're not spectating. Same test ZoneService
+-- derives Zone.Spectate from (a view layer with no match of our own), so a racer — who also carries
+-- VIEW_ATTR — never reads as watching themselves. Bots own negative ids; 0/absent means "nobody yet".
+function MatchLayer.spectatedOwner(player: Player): number?
+	if attr(player, MatchLayer.KART_ATTR) ~= "" or attr(player, MatchLayer.VIEW_ATTR) == "" then
+		return nil
+	end
+	local uid = player:GetAttribute(MatchLayer.VIEW_KART_ATTR)
+	return if typeof(uid) == "number" and uid ~= 0 then uid :: number else nil
+end
+
 -- Can a kart on `kartLayer` be perceived/touched by a viewer on `viewLayer`?
 -- Separated ONLY when both are non-empty and differ.
 function MatchLayer.shares(kartLayer: string, viewLayer: string): boolean

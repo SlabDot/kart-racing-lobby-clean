@@ -13,9 +13,10 @@
 	this OFF a lifecycle thread (LoadingScreenController task.spawns it).
 
 	API:
-		AssetPreload.warm()      -- idempotent; safe to call from any thread that may yield
-		AssetPreload.done()      -- has the whole catalog been warmed?
-		AssetPreload.progress()  -- loaded, total
+		AssetPreload.warm()               -- idempotent; safe to call from any thread that may yield
+		AssetPreload.warmAbility(id)      -- that ability's sounds, on demand; never yields
+		AssetPreload.done()               -- has the whole catalog been warmed?
+		AssetPreload.progress()           -- loaded, total
 ]]
 
 local ContentProvider = game:GetService("ContentProvider")
@@ -115,6 +116,46 @@ function AssetPreload.warm()
 		task.wait(0.05)
 	end
 	finished = true
+end
+
+-- Ability SOUNDS are deliberately not in warm(): the join screen holds on that pass, and most of
+-- the roster is never cast in a given session. They're warmed per ability instead, at the two
+-- moments a cast becomes likely -- picked in Selection, or picked / already equipped on entering
+-- training -- which is seconds of slack before the first press. Uncached, the first cast plays late
+-- enough to read as silent (Shield's raise was the report).
+local warmedAbilities: { [string]: true } = {}
+
+-- Every Sound under the ability folder, so a skin override and the Sounds buried inside authored
+-- VFX rigs come along without the caller knowing which skin is equipped.
+function AssetPreload.warmAbility(abilityId: string)
+	if warmedAbilities[abilityId] then
+		return
+	end
+	warmedAbilities[abilityId] = true
+
+	local assets = ReplicatedStorage:FindFirstChild("Assets")
+	local root = assets and assets:FindFirstChild("AbilityAssets")
+	local folder = root and root:FindFirstChild(abilityId)
+	if not folder then
+		return
+	end
+
+	local sounds: { Instance } = {}
+	for _, d in folder:GetDescendants() do
+		if d:IsA("Sound") and d.SoundId ~= "" then
+			table.insert(sounds, d)
+		end
+	end
+	if #sounds == 0 then
+		return
+	end
+
+	task.spawn(function()
+		local ok, err = pcall(ContentProvider.PreloadAsync, ContentProvider, sounds)
+		if not ok then
+			warn(string.format("[AssetPreload] %s sounds failed: %s", abilityId, tostring(err)))
+		end
+	end)
 end
 
 function AssetPreload.done(): boolean

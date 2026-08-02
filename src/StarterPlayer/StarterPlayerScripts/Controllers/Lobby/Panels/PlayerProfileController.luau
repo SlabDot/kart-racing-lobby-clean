@@ -3,7 +3,10 @@
 	profile" prompt, then open a card with their name, wins, win rate and most-played abilities
 	(served by ProfileService over "ProfileRequest"). Cross-platform targeting: mouse on desktop
 	(double-click), screen-centre on gamepad (Ⓨ), tap-to-select then tap-again on touch. The card is
-	the authored StarterGui.SharedUI.PlayerProfileUI card, over a Lighting blur (Scripts.Blur). ]]
+	the authored StarterGui.SharedUI.PlayerProfileUI card, over a Lighting blur (Scripts.Blur).
+
+	Its Buttons row (Invite to Party -> PartyService, 1v1 -> DuelService) only shows for another
+	player who is in the lobby with us in THIS server. ]]
 
 local Players = game:GetService("Players")
 local RunService = game:GetService("RunService")
@@ -15,6 +18,7 @@ local DisplayName = require(ReplicatedStorage.Scripts.DisplayName)
 local KartConfigs = require(ReplicatedStorage.Scripts.Kart.Config.KartConfigs)
 local AbilityConfigs = require(ReplicatedStorage.Scripts.Abilities)
 local AbilityShopConfig = require(ReplicatedStorage.Config.AbilityShopConfig)
+local Zones = require(ReplicatedStorage.Scripts.Zones)
 local Controllers = script:FindFirstAncestor("Controllers")
 local AbilityCard = require(Controllers:WaitForChild("Shared"):WaitForChild("AbilityCard"))
 local Blur = require(Controllers:WaitForChild("Shared"):WaitForChild("Blur"))
@@ -30,7 +34,9 @@ local player = Players.LocalPlayer
 local camera = workspace.CurrentCamera
 
 local MAX_DISTANCE = 90
-local DOUBLE_TAP_WINDOW = 0.4
+-- Long enough that "Tap again to view profile" can actually be read and acted on — this window is a
+-- visible prompt state, not just a double-click threshold.
+local DOUBLE_TAP_WINDOW = 1.25
 local MODAL_BLUR = 24 -- matches MenuManager's modal blur, so the card reads like the other panels
 local ACCENT = Color3.fromRGB(120, 90, 255)
 
@@ -50,9 +56,10 @@ local highlight: Highlight
 local promptGui: BillboardGui
 local promptLabel: TextLabel
 
--- double-input tracking (desktop double-click / touch tap-again)
-local lastTapTarget: Player? = nil
-local lastTapAt = 0
+-- The player one more input away from opening (desktop double-click / touch tap-again), and the
+-- thread that disarms them once the window lapses.
+local armedTarget: Player? = nil
+local armExpiry: thread? = nil
 
 -- card refs (authored StarterGui.SharedUI.PlayerProfileUI)
 local cardGui: Frame
@@ -68,6 +75,13 @@ local kartImage: ImageLabel
 local kartName: TextLabel
 local abilityTiles: { Frame }
 local tileShines: { [Frame]: () -> () } = {} -- one per dressed tile; stopped before it is re-dressed or hidden
+
+-- Social actions (Invite to Party / 1v1). They act on a Player in THIS server, so they are hidden
+-- for our own card and for anyone the card was opened for by userId alone (a leaderboard entry).
+local actionsRow: Frame?
+local viewedPlayer: Player? = nil
+local actionConns: { RBXScriptConnection } = {}
+local rowBusy: { [Instance]: boolean } = {}
 
 local function isGamepadMode(): boolean
 	return UserInputService:GetLastInputType().Name:find("Gamepad") ~= nil
@@ -153,26 +167,65 @@ local function hoverTarget(): Player?
 	return other
 end
 
-local function promptText(): string
+local function isTouchMode(): boolean
+	return UserInputService.TouchEnabled and not UserInputService.MouseEnabled
+end
+
+-- Touch never shows an un-armed prompt (the selection IS the first tap), so there is no touch branch
+-- for the resting text.
+local function promptText(armed: boolean): string
+	if armed then
+		return "Tap again to view profile"
+	end
 	if isGamepadMode() then
 		return "Press  Ⓨ  to view profile"
-	end
-	if UserInputService.TouchEnabled and not UserInputService.MouseEnabled then
-		return "Tap again to view profile"
 	end
 	return "Double tap to view profile"
 end
 
+local function cancelArm()
+	if armExpiry then
+		task.cancel(armExpiry)
+		armExpiry = nil
+	end
+	armedTarget = nil
+end
+
 local function clearTarget()
+	cancelArm()
 	target = nil
 	highlight.Adornee = nil
 	promptGui.Enabled = false
+end
+
+-- One input in: hold them armed for the window, then fall back to the resting prompt so a stale
+-- half-press can never open a profile the player forgot they started.
+local function arm(other: Player)
+	cancelArm()
+	armedTarget = other
+	if target == other then
+		promptLabel.Text = promptText(true)
+	end
+	armExpiry = task.delay(DOUBLE_TAP_WINDOW, function()
+		armExpiry = nil
+		armedTarget = nil
+		if not target then
+			return
+		end
+		if isTouchMode() then
+			clearTarget() -- the selection only existed because of that tap
+		else
+			promptLabel.Text = promptText(false)
+		end
+	end)
+	dprint("armed", other.Name)
 end
 
 local function setTarget(other: Player?)
 	if other == target then
 		return
 	end
+	cancelArm()
 	target = other
 	local char = other and other.Character
 	if not (other and char) then
@@ -181,7 +234,7 @@ local function setTarget(other: Player?)
 	end
 	highlight.Adornee = char
 	promptGui.Adornee = char:FindFirstChild("HumanoidRootPart") or char:FindFirstChild("Head")
-	promptLabel.Text = promptText()
+	promptLabel.Text = promptText(false)
 	promptGui.Enabled = promptGui.Adornee ~= nil
 	dprint(`target -> {other.Name} (prompt adornee {promptGui.Adornee and promptGui.Adornee.Name or "nil"}, enabled {promptGui.Enabled})`)
 end
@@ -239,6 +292,71 @@ end
 
 -- PROFILE CARD --------------------------------------------------------------
 
+-- Both actions need a Player standing in the lobby with us: there is nothing to invite or challenge
+-- on our own card, on a card opened by userId alone (a leaderboard entry from another server), or on
+-- someone already driving.
+local function canAct(other: Player?): boolean
+	if not other or other == player or not other.Parent then
+		return false
+	end
+	local zone = other:GetAttribute(Zones.ATTR)
+	return type(zone) ~= "string" or Zones.isLobbySide(zone)
+end
+
+local function refreshActions()
+	if actionsRow then
+		actionsRow.Visible = cardOpen and canAct(viewedPlayer)
+	end
+end
+
+local function watchViewed(other: Player?)
+	for _, c in actionConns do
+		c:Disconnect()
+	end
+	table.clear(actionConns)
+	viewedPlayer = other
+	if other then
+		-- They can climb onto a kart or leave while their card is up; the buttons go with them.
+		table.insert(actionConns, other:GetAttributeChangedSignal(Zones.ATTR):Connect(refreshActions))
+		table.insert(actionConns, other.AncestryChanged:Connect(refreshActions))
+	end
+	refreshActions()
+end
+
+-- The button's own label IS the receipt; neither request answers instantly (the party invite has no
+-- ack at all), so without it a press looks like nothing happened.
+local function flashTitle(row: Instance, text: string)
+	local title = row:FindFirstChild("Title")
+	if not (title and title:IsA("TextLabel")) then
+		return
+	end
+	rowBusy[row] = true
+	local original = title.Text
+	title.Text = text
+	task.delay(2, function()
+		title.Text = original
+		rowBusy[row] = nil
+	end)
+end
+
+local function bindAction(row: Instance?, remote: string, sentText: string)
+	local button = row and row:FindFirstChild("Main")
+	if not (row and button and button:IsA("GuiButton")) then
+		warn("[PlayerProfileController] PlayerProfileUI.Buttons row missing its Main button")
+		return
+	end
+	UIAnim.bindButton(button, { target = row })
+	button.Activated:Connect(function()
+		local other = viewedPlayer
+		if rowBusy[row] or not canAct(other) then
+			return
+		end
+		Network:FireServer(remote, { targetUserId = (other :: Player).UserId })
+		UiSound.play(UiSound.TICK, 0.5)
+		flashTitle(row, sentText)
+	end)
+end
+
 -- Not every ability ships art, so each tile gets a glyph label behind its authored icon. Built ONCE
 -- at boot, before any entrance runs: UIAnim's fade captures a node's transparency the first time it
 -- touches it, so a label added later would be painted back in.
@@ -285,6 +403,13 @@ local function findCard(pg: Instance): boolean
 			table.insert(abilityTiles, tile)
 			prepTile(tile)
 		end
+	end
+
+	actionsRow = cardGui:FindFirstChild("Buttons") :: Frame?
+	if actionsRow then
+		bindAction(actionsRow:FindFirstChild("Invite"), "PartyInviteRequest", "Invited!")
+		bindAction(actionsRow:FindFirstChild("Challenge"), "DuelChallengeRequest", "Sent!")
+		actionsRow.Visible = false
 	end
 
 	local close = base:WaitForChild("CloseButton").Main :: ImageButton
@@ -412,6 +537,10 @@ function PlayerProfileController.openUserId(userId: number, displayName: string?
 	Blur.show(MODAL_BLUR)
 	UI.setContext("profile", true, "PlayerProfile")
 	UIAnim.riseIn(cardFrame)
+	watchViewed(Players:GetPlayerByUserId(userId))
+	if actionsRow and actionsRow.Visible then
+		UIAnim.riseIn(actionsRow)
+	end
 	UiSound.play(UiSound.OPEN, 0.5)
 	avatarIcon.Image = `rbxthumb://type=AvatarHeadShot&id={userId}&w=150&h=150`
 	nameLabel.Text = DisplayName.clip(displayName)
@@ -439,6 +568,7 @@ function PlayerProfileController.close()
 	end
 	cardOpen = false
 	UiSound.close()
+	watchViewed(nil)
 	for _, tile in abilityTiles do
 		stopTileShine(tile)
 	end
@@ -454,15 +584,12 @@ function PlayerProfileController.close()
 end
 
 local function registerTap(other: Player)
-	local now = os.clock()
-	if lastTapTarget == other and (now - lastTapAt) <= DOUBLE_TAP_WINDOW then
-		lastTapTarget = nil
+	if armedTarget == other then
 		PlayerProfileController.open(other)
 		return
 	end
-	lastTapTarget = other
-	lastTapAt = now
 	setTarget(other) -- touch: first tap also selects + shows the prompt
+	arm(other)
 end
 
 -- LIFECYCLE -----------------------------------------------------------------
@@ -532,14 +659,12 @@ function PlayerProfileController:Start()
 				dprint("click ignored (no hover target)")
 				return
 			end
-			local now = os.clock()
-			if lastTapTarget == target and (now - lastTapAt) <= DOUBLE_TAP_WINDOW then
+			if armedTarget == target then
 				dprint("double-click -> open", target.Name)
 				PlayerProfileController.open(target)
 			else
 				dprint("first click on", target.Name, "(click again to open)")
-				lastTapTarget = target
-				lastTapAt = now
+				arm(target)
 			end
 		elseif input.UserInputType == Enum.UserInputType.Gamepad1 then
 			if input.KeyCode == Enum.KeyCode.ButtonY and target then

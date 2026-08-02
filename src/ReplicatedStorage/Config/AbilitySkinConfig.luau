@@ -77,14 +77,15 @@ local SKINS: { [string]: { AbilitySkin } } = {
 	-- Shield's shell is one authored model shared by every skin; each skin ships its own
 	-- Skins/<id>/VFX/Bubble in the place (built via the Studio MCP). ShieldBubble drives them via
 	-- SpinSpeed/Pulse/Wobble/Float attributes + the Crystal sub-model emerge.
-	-- Crimson = admin-only showpiece (red telescoping crystal spikes). Aegis = 3 upright shields
-	-- orbiting the kart on a level ring, each floating on its own phase.
+	-- Crimson = admin-only showpiece (red telescoping crystal spikes). Aegis = a forcefield
+	-- membrane with 3 upright shields orbiting it, each floating on its own phase.
 	Shield = {
 		{ Id = "Shield_Crimson", Name = "Crimson Shield", Rarity = "Mythic", Price = 0, AdminOnly = true,
 		  Description = "Telescoping crystal spikes in deep red.",
 		  Icon = "rbxassetid://72707025707070" },
 		{ Id = "Shield_Aegis", Name = "Aegis", Rarity = "Epic", Price = 1500,
-		  Description = "Three upright shields orbiting on a level ring." },
+		  Description = "Three shields orbiting a shimmering energy bubble.",
+		  Icon = "rbxassetid://114116425446203" },
 	},
 	TNTDrop = {
 		{ Id = "TNTDrop_TimeBomb", Name = "Time Bomb", Rarity = "Rare", Price = 1000,
@@ -104,7 +105,7 @@ local SKINS: { [string]: { AbilitySkin } } = {
 	DiscoFever = {
 		{ Id = "DiscoFever_Sun", Name = "The Sun", Rarity = "Legendary", Price = 3000,
 		  Description = "The disco ball becomes a small sun. Everyone still dances.",
-		  Icon = "rbxassetid://128624363542690",
+		  Icon = "rbxassetid://116475340013020",
 		  Needs = { "Sounds/DiscoMusic", "Sounds/ToPlayers", "VFX/ToPlayers" } },
 	},
 	-- Behavioural (not art): the gunner IS one of the CASTER's own friends' avatars, cycling to a

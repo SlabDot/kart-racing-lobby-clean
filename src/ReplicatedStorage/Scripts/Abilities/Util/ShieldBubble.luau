@@ -25,9 +25,6 @@ local SHIMMER_TRANSPARENCY = 0.3
 -- shell, which is the snug look -- raise it if a kart starts poking through.
 local FIT_PADDING = 0.92
 
--- In-race the shell is anchored and pivot-followed while it grows (~150 CFrame writes/frame),
--- then welds to the body and costs nothing for the rest of the duration. Welding is also why
--- it can't spin -- it rides the kart's rotation instead.
 local GROW_TIME = 0.26
 local GROW_FROM = 0.5
 local REVEAL_TIME = 0.3
@@ -95,8 +92,7 @@ end
 -- A shaped skin can carry number attributes to bring its shell alive: SpinSpeed (deg/sec turntable),
 -- PulseAmp/PulseSpeed (a breathing scale), WobbleAmp/WobbleSpeed (a soft nod), BobAmp/BobSpeed (a
 -- vertical hover), FloatAmp/FloatSpeed (per-`Orbiter` drift along the shell's up axis). All optional;
--- a shell with none behaves exactly as the welded default. A welded shell can't move, so any of these
--- makes the shell skip the weld and ride a per-frame pivot for its whole life.
+-- a shell with none rides the kart's own rotation and sits still on it.
 type Anim = { spin: number?, pAmp: number, pSpd: number, wAmp: number, wSpd: number, bAmp: number, bSpd: number, fAmp: number, fSpd: number }
 
 local function readAnim(model: Instance): Anim
@@ -224,7 +220,10 @@ end
 local function innerRadius(centre: Vector3, hexes: { BasePart }): number
 	local r = math.huge
 	for _, p in hexes do
-		r = math.min(r, (p.Position - centre).Magnitude)
+		local d = (p.Position - centre).Magnitude
+		-- A one-piece membrane sits ON the centre, so its distance is 0 and fitScale would
+		-- divide by it: its own half-extent is the clearance the kart has to fit inside.
+		r = math.min(r, if d < 1e-2 then math.min(p.Size.X, p.Size.Y, p.Size.Z) * 0.5 else d)
 	end
 	return if r == math.huge then 1 else r
 end
@@ -380,36 +379,18 @@ function ShieldBubble.spawn(ownerId: number, kart: Model, body: BasePart, skinId
 	end
 	model.Parent = body
 
-	-- Grow phase: anchored, pivot-followed, scaling up. Bound after the kart's body writer
-	-- (RenderStepped runs before every BindToRenderStep, so it would read last frame's
-	-- CFrame and the shell would trail the kart by a frame).
+	-- The shell stays anchored and pivot-followed for its whole life. Bound after the kart's body
+	-- writer (ChassisTilt, Camera-1) so it reads this frame's CFrame, not last frame's.
+	-- It must NOT weld itself to the body instead: Body is anchored and CFrame-driven, so a welded
+	-- assembly is only re-solved on the physics step, which lands AFTER the frame is drawn -- the
+	-- shell then renders one frame behind the kart and visibly trails it at speed.
 	nextRigId += 1
 	local bindName = "ShieldBubbleGrow_" .. nextRigId
 	local startT = os.clock()
 	local grown = false
 
-	-- An animated skin (spin / pulse / wobble) can't be welded rigid, so it keeps the follow-bind
-	-- alive for its whole life and rides a per-frame pivot instead of welding. Opt-in per skin.
 	local anim = readAnim(model)
 	local isAnim = animated(anim)
-
-	local function weldToBody()
-		if grown then return end
-		grown = true
-		RunService:UnbindFromRenderStep(bindName)
-		if not model.Parent or not body.Parent then return end
-		model:ScaleTo(scale)
-		model:PivotTo(body.CFrame * CFrame.new(localCentre))
-		for _, d in model:GetDescendants() do
-			if d:IsA("BasePart") then
-				d.Anchored = false
-			end
-		end
-		local w = Instance.new("WeldConstraint")
-		w.Part0 = body
-		w.Part1 = shell
-		w.Parent = shell
-	end
 
 	-- Crystals telescope out of the membrane once it has formed: each is its own sub-model pivoted at
 	-- its base, so scaling it from ~0 grows it OUTWARD from the shell instead of from its middle.
@@ -444,20 +425,16 @@ function ShieldBubble.spawn(ownerId: number, kart: Model, body: BasePart, skinId
 		local rot = if isAnim then animRot(anim, el) else CFrame.identity
 		local t = el / GROW_TIME
 		if t >= 1 then
-			if isAnim then
-				if not grown then
-					grown = true
-					grownClock = os.clock()
-					model:ScaleTo(scale)
-				end
-				driveEmerge(os.clock() - grownClock)
-				local base = ringBase(body.CFrame * CFrame.new(localCentre), true)
-				local pivot = (base + Vector3.new(0, animBob(anim, el, scale), 0)) * rot
-				model:PivotTo(pivot)
-				floatOrbiters(model, orbiters, anim, el, pivot)
-			else
-				weldToBody()
+			if not grown then
+				grown = true
+				grownClock = os.clock()
+				model:ScaleTo(scale)
 			end
+			driveEmerge(os.clock() - grownClock)
+			local base = ringBase(body.CFrame * CFrame.new(localCentre), isAnim)
+			local pivot = (base + Vector3.new(0, animBob(anim, el, scale), 0)) * rot
+			model:PivotTo(pivot)
+			floatOrbiters(model, orbiters, anim, el, pivot)
 			return
 		end
 		-- Membrane grow: back-ease overshoot so it snaps out rather than inflating linearly. Crystals

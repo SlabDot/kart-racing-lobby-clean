@@ -356,6 +356,16 @@ local function respawnNearestTrack(player: Player, fallbackPos: Vector3)
 	lifecycle.respawnKart(player)
 end
 
+-- Put a kart back on the track. Same recovery the fall watchdog and the drown sequence use, so it
+-- inherits the anchor-to-last-grounded rule above: a player can never gain track position from it.
+-- Used by LapTracker's off-track guard (docs/anticheat.md).
+function KartService:RecoverToTrack(player: Player): boolean
+	local inst = karts[player]
+	if not inst then return false end
+	respawnNearestTrack(player, (inst.state and inst.state.position) or Vector3.zero)
+	return true
+end
+
 -- Last grounded pose for a player (persists across kart destroy), or nil.
 function KartService:GetLastRoadCFrame(player: Player): CFrame?
 	return lastRoadCFrame[player]
@@ -455,6 +465,12 @@ function KartService:Start()
 	-- One packed KartPoseBatch per match layer at the rebroadcast rate (Kart_PoseHz, default 30 -- must
 	-- stay >= the 20Hz upload rate or airborne arcs alias/snap). Inbound + BotDriver enqueue into it.
 	PoseBatcher.start()
+
+	-- Published so the knob is visible (and flippable) in the Studio explorer without a deploy. Off
+	-- disables the pose guard and the seat watchdog together; see docs/anticheat.md.
+	if workspace:GetAttribute("Kart_AntiCheat") == nil then
+		workspace:SetAttribute("Kart_AntiCheat", true)
+	end
 
 	Network.attach({
 		karts = karts,
@@ -591,6 +607,61 @@ function KartService:Start()
 				end
 			end
 		end
+	end)
+
+	-- Driver seat watchdog. The mount is a Weld plus WalkSpeed/JumpPower = 0 -- all of which is
+	-- client-side state for your own character, so a modified client can delete it and walk off while
+	-- its kart keeps driving. Nothing else re-checks it: isDriverMounted was only ever consulted by
+	-- the unstuck remote. Re-mount on the first miss (that also covers an engine hiccup or a mount
+	-- that raced a respawn); a driver still unseated after SEAT_STRIKES consecutive checks is having
+	-- the weld actively removed, so drop the kart and reload them into a fresh one on the track via
+	-- the CharacterAdded path the match already runs for mid-race deaths. See docs/anticheat.md.
+	local SEAT_CHECK_INTERVAL = 0.5
+	local SEAT_STRIKES = 3
+	local seatStrikes: { [Player]: number } = {}
+	task.spawn(function()
+		while true do
+			task.wait(SEAT_CHECK_INTERVAL)
+			if workspace:GetAttribute("Kart_AntiCheat") == false then continue end
+			local reset: { Player } = {}
+			for player, inst in karts do
+				if drowning[player] then continue end
+				if inst.respawnGuardUntil and os.clock() < inst.respawnGuardUntil then continue end
+				local character = player.Character
+				local hum: Humanoid? = if character then character:FindFirstChildOfClass("Humanoid") else nil
+				-- A dead or absent character is the death path's business, not ours.
+				if not character or not hum or hum.Health <= 0 then
+					seatStrikes[player] = nil
+					continue
+				end
+				if isDriverMounted(player, inst) then
+					seatStrikes[player] = nil
+					continue
+				end
+				local strikes = (seatStrikes[player] or 0) + 1
+				seatStrikes[player] = strikes
+				if strikes < SEAT_STRIKES then
+					if inst.seatPart then
+						DriverMount.mount(inst.seatPart, character)
+					end
+				else
+					table.insert(reset, player)
+				end
+			end
+			-- Collected first: destroyKart mutates `karts`, which would corrupt a live walk.
+			for _, player in reset do
+				seatStrikes[player] = nil
+				warn(string.format("[KartService] %s left the seat repeatedly; reloading into a fresh kart", player.Name))
+				Import("Honeypot").flag(player, "kart-seat-escape")
+				lifecycle.destroyKart(player)
+				if player.Parent == Players then
+					player:LoadCharacter()
+				end
+			end
+		end
+	end)
+	Players.PlayerRemoving:Connect(function(player)
+		seatStrikes[player] = nil
 	end)
 
 	-- Water hazard. A kart that overlaps a part tagged WATER_TAG plunges through it (Water is

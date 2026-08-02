@@ -288,6 +288,12 @@ local function paintLoadoutBar(bar: GuiObject)
 		if type(abilityId) ~= "string" then
 			abilityId = nil
 		end
+		-- The in-race card ships a cooldown sheet, Visible in the design so it can be authored; nothing
+		-- here ever counts down, so a copy of that art would sit on the wall reading "30s" forever.
+		local cooldown = card:FindFirstChild("Cooldown")
+		if cooldown and cooldown:IsA("GuiObject") then
+			cooldown.Visible = false
+		end
 		local label = card:FindFirstChild("Ability") :: TextLabel?
 		if label then
 			label.Text = AbilityIcon.name(abilityId) or "—"

@@ -1,13 +1,13 @@
 --!nonstrict
 --@title: VsHudController
 --[[@description: The queue card. While you stand on a queue pad the authored LobbyHUD.JoinNoti rises at
-	the bottom of the screen: your pad's team on the left, the pad you are up against on the right, one
-	authored tile per slot (avatar + level, dim while the slot is empty), and the big VS counting the
+	the bottom of the screen: your pad's team first, then every pad you are up against, one authored tile
+	per slot (avatar + level, dim while the slot is empty), and the VS between each pair counting the
 	station down once it fills. Driven by the "QueueSnapshot" broadcast from LobbyQueueService.
 	The authored JoinButton is the LEAVE button: it fires QueueLeaveRequest, which drops your claim on
 	the pad without making you walk off it.
 	The card sizes ITSELF (applySize): every authored width inside it resolves off the card's height, so
-	a 5v5 station is a wider card rather than tiles spilling out of the art. ]]
+	a 5v5 or a 2v2v2 station is a wider card rather than tiles spilling out of the art. ]]
 
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
@@ -25,24 +25,35 @@ local VsHudController = {}
 local player = Players.LocalPlayer
 
 -- The card is drawn entirely in fractions of its own height: the TopFrame is 0.545 of it, and every
--- width inside the TopFrame (a player tile, the VS label) is a fraction of THAT height. So the whole
--- card is one number wide once you know how many tiles it holds — no measuring, no feedback loop with
--- the UIScale that riseIn puts on it.
+-- width inside the TopFrame (a player tile, a VS label) is a fraction of THAT height. So the whole
+-- card is one number wide once you know how many tiles and separators it holds — no measuring, no
+-- feedback loop with the UIScale that riseIn puts on it.
 local TOP_H = 0.545454 -- TopFrame height / card height
 local TILE_W = 1.13 -- PlayerHolder width / TopFrame height
 local VS_W = 0.65 -- VS label width / TopFrame height
-local DESIGN_H = 198 -- the card at the size it was drawn; the clamps below only ever shrink it
+-- The card was drawn 198 px tall on a 1080p screen. As a PIXEL constant it stayed 198 px on every
+-- device, so it read a third of a phone and a postage stamp on a tablet -- AbsoluteSize is raw pixels
+-- (docs/responsive-ui.md). As a fraction of viewport height it holds the same physical size instead.
+local DESIGN_H = 198 / 1080
 local MAX_VIEW_W, MAX_VIEW_H = 0.92, 0.3
 
 local CUE_JOIN, CUE_JOIN_VOL, CUE_JOIN_PITCH = "Hop", 0.4, 1.1
 local CUE_FULL = "Countdown"
 
+type Side = { holder: Frame, template: Frame, tiles: { Frame } }
+type Separator = { root: TextLabel, labels: { TextLabel } }
+
 local card: Frame
 local aspect: UIAspectRatioConstraint?
 local topFrame: Frame
-local vsLabels: { TextLabel } = {}
 local vsText = "VS"
-local sides: { [string]: { holder: Frame, template: Frame, tiles: { Frame } } } = {}
+-- Sides in draw order, yours first. A station has one pad per team, so a 1v1v1 pad ring is three of
+-- these with a VS between each pair; the art only authors two, so the rest are clones of the opponent
+-- side and of its separator.
+local sides: { Side } = {}
+local separators: { Separator } = {}
+local sideTemplate: Frame
+local separatorTemplate: TextLabel
 local leaveButton: GuiButton?
 
 local showing = false
@@ -54,7 +65,7 @@ local LEAVE_GRACE = 2
 local leavingUntil = 0
 -- Last roster drawn, per side, so a slot that FILLS can pop and chirp while a repaint of the same
 -- roster stays silent (the snapshot re-broadcasts on every countdown second).
-local drawn: { [string]: { number } } = { YourTeamHolder = {}, OtherTeamHolder = {} }
+local drawn: { { number } } = {}
 
 -- Level rides a player attribute, not leaderstats: that folder is Volts only now (DataService
 -- PUBLIC_ATTRS publishes the rest).
@@ -65,14 +76,22 @@ end
 
 local setText = ShadowText.set
 
-local function applySize(tiles: number)
-	local ratio = TOP_H * (TILE_W * tiles + VS_W)
+local function applySize(tiles: number, seps: number)
+	local ratio = TOP_H * (TILE_W * tiles + VS_W * seps)
 	local view = workspace.CurrentCamera.ViewportSize
-	local h = math.min(DESIGN_H, view.X * MAX_VIEW_W / ratio, view.Y * MAX_VIEW_H)
+	local h = math.min(view.Y * DESIGN_H, view.X * MAX_VIEW_W / ratio, view.Y * MAX_VIEW_H)
 	card.Size = UDim2.fromOffset(math.round(ratio * h), math.round(h))
 	if aspect then
-		aspect.AspectRatio = ratio -- the constraint is FitWithinMaxSize; leaving it at the 1v1 ratio would clamp a 5v5 card back to two tiles wide
+		aspect.AspectRatio = ratio -- the constraint is FitWithinMaxSize; leaving it at the 1v1 ratio would clamp a wider card back to two tiles
 	end
+end
+
+local function resize()
+	local tiles = 0
+	for _, side in sides do
+		tiles += #side.tiles
+	end
+	applySize(tiles, #separators)
 end
 
 local function fillTile(tile: Frame, uid: number?)
@@ -97,28 +116,94 @@ end
 
 -- Grow/shrink a side to `n` authored tiles. Cloned from the template captured at Init, so extra slots
 -- are the designer's tile and not a code-drawn approximation of it.
-local function setSlotCount(side: string, n: number)
-	local s = sides[side]
-	while #s.tiles > n do
-		local last = table.remove(s.tiles)
+local function setSlotCount(side: Side, n: number)
+	while #side.tiles > n do
+		local last = table.remove(side.tiles)
 		if last then
 			last:Destroy()
 		end
 	end
-	while #s.tiles < n do
-		local tile = s.template:Clone()
-		tile.LayoutOrder = #s.tiles + 1
+	while #side.tiles < n do
+		local tile = side.template:Clone()
+		tile.LayoutOrder = #side.tiles + 1
 		tile.Visible = true
-		tile.Parent = s.holder
-		table.insert(s.tiles, tile)
+		tile.Parent = side.holder
+		table.insert(side.tiles, tile)
 	end
 end
 
-local function paintSide(side: string, members: { number }, teamSize: number, silent: boolean)
+local function makeSide(holder: Frame): Side?
+	local tile = holder:FindFirstChild("PlayerHolder")
+	if not (tile and tile:IsA("Frame")) then
+		return nil
+	end
+	tile.LayoutOrder = 1
+	fillTile(tile, nil)
+	return { holder = holder, template = tile:Clone(), tiles = { tile } }
+end
+
+local function makeSeparator(label: TextLabel): Separator
+	-- Written half by half rather than through ShadowText.set (the countdown reuses the collected
+	-- labels), so the pin that set() would have done has to happen here: measured live, this pair's
+	-- shadow box was a third of its text's, which TextScaled turns into two different font sizes.
+	ShadowText.pin(label)
+	local labels: { TextLabel } = { label }
+	for _, d in label:GetDescendants() do
+		if d:IsA("TextLabel") then
+			table.insert(labels, d)
+		end
+	end
+	return { root = label, labels = labels }
+end
+
+-- The TopFrame is one horizontal list: side, separator, side, separator, side…
+local function setTeamCount(n: number)
+	while #sides > n do
+		local side = table.remove(sides)
+		if side then
+			side.holder:Destroy()
+		end
+		table.remove(drawn)
+	end
+	while #sides < n do
+		local holder = sideTemplate:Clone()
+		holder.Parent = topFrame
+		local side = makeSide(holder)
+		if not side then
+			holder:Destroy()
+			break
+		end
+		table.insert(sides, side)
+		table.insert(drawn, {})
+	end
+	while #separators > math.max(#sides - 1, 0) do
+		local sep = table.remove(separators)
+		if sep then
+			sep.root:Destroy()
+		end
+	end
+	while #separators < #sides - 1 do
+		local label = separatorTemplate:Clone()
+		label.Parent = topFrame
+		table.insert(separators, makeSeparator(label))
+	end
+	for i, side in sides do
+		side.holder.LayoutOrder = (i - 1) * 2
+	end
+	for i, sep in separators do
+		sep.root.LayoutOrder = (i - 1) * 2 + 1
+	end
+end
+
+local function paintSide(index: number, members: { number }, teamSize: number, silent: boolean)
+	local side = sides[index]
+	if not side then
+		return
+	end
 	setSlotCount(side, teamSize)
-	local before = drawn[side]
+	local before = drawn[index] or {}
 	local after: { number } = {}
-	for i, tile in sides[side].tiles do
+	for i, tile in side.tiles do
 		local uid = members[i] or 0
 		after[i] = uid
 		if uid ~= (before[i] or 0) then
@@ -136,11 +221,11 @@ local function paintSide(side: string, members: { number }, teamSize: number, si
 			end
 		end
 	end
-	drawn[side] = after
+	drawn[index] = after
 end
 
--- The station this player is standing in, plus which pad is theirs. The pad they are NOT on is the one
--- the card draws opposite them — with more than two pads that is simply the next one along.
+-- The station this player is standing in, plus which pad is theirs. The pads they are NOT on are the
+-- ones the card draws opposite them, walked in ring order from their own so they always sit leftmost.
 local function myStation(snap: any): (any?, number?)
 	for _, info in snap do
 		for padIndex, members in (info.pads or {}) do
@@ -170,9 +255,7 @@ local function hide()
 	end
 	showing = false
 	counting = false
-	for side in drawn do
-		drawn[side] = {}
-	end
+	table.clear(drawn)
 	UIAnim.sinkOut(card, 40)
 	UiSound.play(UiSound.CLOSE, 0.4)
 end
@@ -194,21 +277,29 @@ local function onSnapshot(snap: any)
 	local pads = info.pads or {}
 	local teamCount = math.max(tonumber(info.teamCount) or 1, 1)
 	local teamSize = math.max(tonumber(info.teamSize) or 1, 1)
-	local otherPad = (myPad % teamCount) + 1
 	local first = not showing
 
-	applySize(teamSize * 2)
-	paintSide("YourTeamHolder", pads[myPad] or {}, teamSize, first)
-	paintSide("OtherTeamHolder", if otherPad ~= myPad then pads[otherPad] or {} else {}, teamSize, first)
+	setTeamCount(teamCount)
+	applySize(teamSize * teamCount, math.max(teamCount - 1, 0))
+	for i = 1, #sides do
+		local padIndex = ((myPad - 1 + i - 1) % teamCount) + 1
+		paintSide(i, pads[padIndex] or {}, teamSize, first)
+	end
 
 	local countdown = tonumber(info.countdown)
-	for _, label in vsLabels do
-		label.Text = if countdown then tostring(countdown) else vsText
+	for _, sep in separators do
+		for _, label in sep.labels do
+			label.Text = if countdown then tostring(countdown) else vsText
+		end
 	end
-	if countdown and not counting then
+	-- Both timers land in `countdown`, but only the full-house one is the match actually starting; the
+	-- wait timer can still run out of seats to fill. Cueing on that would fire the start sting a minute
+	-- early, every time someone stepped on a second pad.
+	local starting = countdown ~= nil and info.starting == true
+	if starting and not counting then
 		counting = true
 		UiSound.play(CUE_FULL, 0.5)
-	elseif not countdown then
+	elseif not starting then
 		counting = false
 	end
 
@@ -233,37 +324,35 @@ function VsHudController:Init()
 	aspect = card:FindFirstChildOfClass("UIAspectRatioConstraint")
 	card.Visible = false
 
-	for _, side in { "YourTeamHolder", "OtherTeamHolder" } do
-		local holder = topFrame:FindFirstChild(side)
-		local tile = holder and holder:FindFirstChild("PlayerHolder")
-		if not (holder and tile) then
-			warn(string.format("[VsHudController] JoinNoti.TopFrame.%s.PlayerHolder missing; queue card disabled", side))
+	local mine = topFrame:FindFirstChild("YourTeamHolder")
+	local other = topFrame:FindFirstChild("OtherTeamHolder")
+	-- The VS in the middle doubles as the countdown, so keep what the designer wrote to put back.
+	local vs = topFrame:FindFirstChild("Txt[Shadow]")
+	if not (mine and other and vs and vs:IsA("TextLabel")) then
+		warn("[VsHudController] JoinNoti.TopFrame is missing a team holder or the VS label; queue card disabled")
+		card = nil :: any
+		return
+	end
+	-- Cloned before anything touches them: a 1v1v1 card DESTROYS the extra sides when the player walks
+	-- onto a 1v1 pad, and these are the only copies left to rebuild them from.
+	sideTemplate = (other :: Frame):Clone()
+	separatorTemplate = vs:Clone()
+	vsText = vs.Text
+
+	for _, holder in { mine, other } do
+		local side = makeSide(holder :: Frame)
+		if not side then
+			warn(string.format("[VsHudController] JoinNoti.TopFrame.%s.PlayerHolder missing; queue card disabled", holder.Name))
 			card = nil :: any
 			return
 		end
-		tile.LayoutOrder = 1
-		sides[side] = { holder = holder :: Frame, template = (tile :: Frame):Clone(), tiles = { tile :: Frame } }
-		fillTile(tile :: Frame, nil)
+		table.insert(sides, side)
+		table.insert(drawn, {})
 	end
-
-	-- The VS in the middle doubles as the countdown, so keep what the designer wrote to put back.
-	local vs = topFrame:FindFirstChild("Txt[Shadow]")
-	-- Written half by half rather than through ShadowText.set (the countdown reuses the collected
-	-- labels), so the pin that set() would have done has to happen here: measured live, this pair's
-	-- shadow box was a third of its text's, which TextScaled turns into two different font sizes.
-	ShadowText.pin(vs)
-	for _, d in (if vs then vs:GetDescendants() else {}) do
-		if d:IsA("TextLabel") then
-			table.insert(vsLabels, d)
-		end
-	end
-	if vs and vs:IsA("TextLabel") then
-		table.insert(vsLabels, vs)
-		vsText = vs.Text
-	end
+	table.insert(separators, makeSeparator(vs))
 
 	leaveButton = (card:FindFirstChild("LeaveButton") or card:FindFirstChild("JoinButton")) :: GuiButton?
-	applySize(2)
+	resize()
 end
 
 function VsHudController:Start()
@@ -280,9 +369,18 @@ function VsHudController:Start()
 			Network:FireServer("QueueLeaveRequest")
 		end)
 	end
+	-- The server drops you from the queue the moment a match claims you, so the snapshot hides this
+	-- anyway — but the card must never survive INTO a match, and that is one dropped broadcast away.
+	player:GetAttributeChangedSignal("MatchId"):Connect(function()
+		local matchId = player:GetAttribute("MatchId")
+		if showing and typeof(matchId) == "string" and matchId ~= "" then
+			leavingUntil = 0
+			hide()
+		end
+	end)
 	workspace.CurrentCamera:GetPropertyChangedSignal("ViewportSize"):Connect(function()
 		if showing then
-			applySize(#sides.YourTeamHolder.tiles + #sides.OtherTeamHolder.tiles)
+			resize()
 		end
 	end)
 

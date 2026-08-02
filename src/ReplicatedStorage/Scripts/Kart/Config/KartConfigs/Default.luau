@@ -34,13 +34,13 @@ return {
 	-- strong yaw when slow (tight corners), gentle yaw at speed (sweepers don't
 	-- over-turn). LowSpeedYawRate is the WIDE end -- high turn-in authority once
 	-- you've scrubbed speed.
-	LowSpeedYawRate = 1.3,
+	LowSpeedYawRate = 1.65,
 	-- GENTLE end of the spread; still keeps real turn authority at top speed. Drift
 	-- inherits this via Steering.yawRateMagAt * DriftYawMultiplier.
-	HighSpeedYawRate = 0.9,
+	HighSpeedYawRate = 1.2,
 	-- Higher ramp speed = more gradual onramp; kart doesn't get full yaw authority
 	-- until moving briskly, killing the spin-out-at-standstill feel.
-	YawRateRampSpeed = 18,
+	YawRateRampSpeed = 14,
 	-- < 1 = falloff bows toward low-speed yaw rate, so mid-speed corners keep more
 	-- authority.
 	SteerCurveExp = 0.85,
@@ -78,14 +78,21 @@ return {
 	DriftTier1Charge = 110,
 	DriftTier2Charge = 240,
 	DriftTier3Charge = 400,
-	-- Release boosts stack additively with BaseTopSpeed via the boost max-rule; a
-	-- modest reward that rises with the tier, kept below NitroBoost (mag 30).
-	DriftReleaseBoost1Magnitude = 5,
-	DriftReleaseBoost1Duration = 0.45,
-	DriftReleaseBoost2Magnitude = 8,
-	DriftReleaseBoost2Duration = 0.85,
-	DriftReleaseBoost3Magnitude = 13,
-	DriftReleaseBoost3Duration = 1.3,
+	-- Release boosts stack additively with BaseTopSpeed via the boost max-rule. Magnitude
+	-- stays below NitroBoost (mag 30) -- the tier reward is in how LONG it runs, since the
+	-- boost accel curve means every extra second is ground actually gained.
+	DriftReleaseBoost1Magnitude = 8,
+	DriftReleaseBoost1Duration = 1.1,
+	DriftReleaseBoost2Magnitude = 15,
+	DriftReleaseBoost2Duration = 1.6,
+	DriftReleaseBoost3Magnitude = 24,
+	DriftReleaseBoost3Duration = 2.2,
+
+	-- Throttle curve while a boost is live, replacing ACCEL_LAUNCH_MULT/ACCEL_TOP_MULT.
+	-- ~2.8x the normal launch shove so nitro from a standstill is a kick, and it stays
+	-- above the normal launch rate all the way to the boosted cap.
+	BoostAccelLaunchMult = 4.5,
+	BoostAccelTopMult = 1.8,
 
 	CoinTopSpeedBonusPerCoin = 0.015,
 	MaxCoins = 10,
@@ -100,6 +107,8 @@ return {
 	-- not this. The old value was tuned against a fake speed*tan(slope) pop that also injected energy.
 	RampLaunchVelocityScale = 1.0,
 	Mass = 1.0,
+	-- No resistance to hostile abilities. Only a skin's Play block raises this (Kart7_Tank).
+	Toughness = 0,
 
 	-- Top-end surge: holding top speed digs in and pulls harder instead of sitting
 	-- at a soft cap. Kicks in after ~1.2s, the +28 surge builds in ~1.8s.

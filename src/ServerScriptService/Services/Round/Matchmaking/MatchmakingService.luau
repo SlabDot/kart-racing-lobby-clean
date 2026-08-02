@@ -258,6 +258,70 @@ local function tryLaunch(channel: string, modeId: string)
 	broadcastQueue(channel, modeId)
 end
 
+-- Put one group on a queue: pull every member out of whatever queue they were in first (`seen` is
+-- who is coming along, so nobody in the group is told they were displaced), then insert, ticket and
+-- evaluate. Shared by the join request and the rematch fallback below.
+local function enqueue(roster: { number }, seen: { [number]: boolean }, channel: string, mode: MatchModes.Mode)
+	local affectedQueues: { [string]: boolean } = {}
+	for _, uid in roster do
+		if ticket[uid] then
+			local displaced, t = removeGroupOf(uid)
+			if t then
+				affectedQueues[keyOf(t.channel, t.modeId)] = true
+			end
+			for _, did in displaced do
+				if not seen[did] then
+					fireStatus(did, { inQueue = false, state = "left" })
+				end
+			end
+		end
+	end
+
+	local q = queueFor(channel, mode.id)
+	table.insert(q, { members = roster })
+	for _, uid in roster do
+		ticket[uid] = { channel = channel, modeId = mode.id }
+	end
+
+	-- Refresh any queues we pulled members out of, then evaluate the one we just joined.
+	for ak in affectedQueues do
+		local c, m = ak:match("^(.-)|(.+)$")
+		if c and m and ak ~= keyOf(channel, mode.id) then
+			broadcastQueue(c, m)
+		end
+	end
+	tryLaunch(channel, mode.id)
+end
+
+-- Queue a group that never pressed a mode tile: the rematch fallback, for the players who accepted a
+-- rematch that could not form (a 1v1 where only one of them wants it). An ad-hoc group, NOT a party —
+-- they queue together this once and are nothing to each other afterwards. The client raises its own
+-- searching banner off the MatchmakeStatus this sends, the same as any party member pulled into a
+-- search they didn't start.
+function MatchmakingService.EnqueueGroup(players: { Player }, modeId: string, channel: string?): boolean
+	if not MatchService:IsHubServer() then
+		return false
+	end
+	local mode = MatchModes.byId(modeId)
+	if not mode then
+		return false -- not a queueable mode (a pad-only shape, say); the caller just drops it
+	end
+	local ch = if channel == "global" then "global" else "lobby"
+	local roster: { number } = {}
+	local seen: { [number]: boolean } = {}
+	for _, p in players do
+		if p.Parent == Players and canQueue(p) and not seen[p.UserId] then
+			seen[p.UserId] = true
+			table.insert(roster, p.UserId)
+		end
+	end
+	if #roster == 0 then
+		return false
+	end
+	enqueue(roster, seen, ch, mode)
+	return true
+end
+
 local function onRequest(player: Player, payload: any)
 	if type(payload) ~= "table" then
 		return
@@ -304,35 +368,7 @@ local function onRequest(player: Player, payload: any)
 		return
 	end
 
-	local affectedQueues: { [string]: boolean } = {}
-	for _, uid in roster do
-		if ticket[uid] then
-			local displaced, t = removeGroupOf(uid)
-			if t then
-				affectedQueues[keyOf(t.channel, t.modeId)] = true
-			end
-			for _, did in displaced do
-				if not seen[did] then
-					fireStatus(did, { inQueue = false, state = "left" })
-				end
-			end
-		end
-	end
-
-	local q = queueFor(channel, mode.id)
-	table.insert(q, { members = roster })
-	for _, uid in roster do
-		ticket[uid] = { channel = channel, modeId = mode.id }
-	end
-
-	-- Refresh any queues we pulled members out of, then evaluate the one we just joined.
-	for ak in affectedQueues do
-		local c, m = ak:match("^(.-)|(.+)$")
-		if c and m and ak ~= keyOf(channel, mode.id) then
-			broadcastQueue(c, m)
-		end
-	end
-	tryLaunch(channel, mode.id)
+	enqueue(roster, seen, channel, mode)
 end
 
 function MatchmakingService:Init()

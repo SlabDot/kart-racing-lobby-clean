@@ -6,16 +6,24 @@
 	Animates the PLAYER sitting in the kart (R15 character), not the kart mesh. Local
 	player's own kart only -- tracks on the network-owned character replicate to others.
 
-	Packs are Animation instances under ReplicatedStorage.DriverAnimations.<PackName>,
-	11 clips each:
+	Packs are Animation instances under ReplicatedStorage.DriverAnimations.<PackName>.
+	Required (9):
 		Idle, Moving                         -- base layer, speed-blended
 		MovingLeft, LeftLoop, LeftStop       -- steer-left triplet (intro -> loop -> outro)
 		MovingRight, RightLoop, RightStop    -- steer-right triplet
-		ToBrake, Braking, BrakingStop        -- brake triplet
+		ToBrake                              -- brake intro
+	Optional, silently skipped when absent:
+		Braking, BrakingStop                 -- rest of the brake triplet; without a loop the
+		                                        intro freezes on its last frame instead
+		DriftingLeftStart/Loop/Stop          -- drift triplets (Kart1_Skate)
+		DriftingRightStart/Loop/Stop
+		Jumping                              -- held while airborne
+		ToMove                               -- one-shot pull-away from a standstill
 
 	Pack selection: kart "DriverAnims" attr, else pack named after kartId, else DEFAULT_PACK.
-	Layered by AnimationPriority: Idle (base) < Movement (steer) < Action (brake); Idle
-	also beats Humanoid.Sit (Core) to replace the welded sit pose.
+	Layered by AnimationPriority: Idle (base) < Movement (steer/pull-away) < Action (brake)
+	< Action2 (drift) < Action3 (jump); Idle also beats Humanoid.Sit (Core) to replace the
+	welded sit pose.
 ]]
 
 local Players = game:GetService("Players")
@@ -50,6 +58,12 @@ local ENABLE_ATTR = "Kart_DriverAnims"
 local SEAT_FIX_ATTR = "Kart_DriverSeatFix"
 -- Starting guess: a touch up (+Y) and back (+Z) to seat the body. Dial via the attribute.
 local SEAT_FIX_DEFAULT = Vector3.new(0, 0.6, 0.6)
+-- Same Vector3 on the PACK folder, for a pack whose driver isn't in the usual sit pose (Kart1_Skate
+-- stands). Read live so it dials in Studio like the workspace one, and takes precedence over it.
+local PACK_SEAT_FIX_ATTR = "SeatFix"
+-- Euler degrees (YXZ) alongside it, for a driver who doesn't FACE the way the seat does — a skater
+-- rides sideways. Pack-only: there is no global counterpart, because no kart needs one.
+local PACK_SEAT_ROT_ATTR = "SeatRot"
 
 -- Steering deadzone (smoothed steer magnitude) before a turn pose engages.
 local STEER_DEADZONE = 0.22
@@ -58,6 +72,8 @@ local STEER_DEADZONE = 0.22
 local MOVING_FULL_SPEED = 26
 -- Minimum forward/backward speed for the brake pose to engage (no brake pose at a standstill).
 local BRAKE_MIN_SPEED = 4
+-- Speed past which the kart counts as pulling away, for the one-shot ToMove clip.
+local PULL_AWAY_SPEED = 2
 
 local FADE = 0.18 -- default crossfade for layer swaps
 
@@ -66,11 +82,34 @@ local FADE = 0.18 -- default crossfade for layer swaps
 local OVERLAY_PRIORITY = Enum.AnimationPriority.Action4
 local OVERLAY_FADE = 0.12
 
+-- Optional layers above the brake (Action). The frame loop already picks one state, so these only
+-- decide who wins during a crossfade.
+local DRIFT_PRIORITY = Enum.AnimationPriority.Action2
+local JUMP_PRIORITY = Enum.AnimationPriority.Action3
+
 export type Handle = { detach: () -> () }
+
+local function packSeatRot(pack: Instance): CFrame
+	local r = pack:GetAttribute(PACK_SEAT_ROT_ATTR)
+	if typeof(r) ~= "Vector3" then
+		return CFrame.identity
+	end
+	return CFrame.fromEulerAnglesYXZ(math.rad(r.X), math.rad(r.Y), math.rad(r.Z))
+end
+
+-- Freeze a track on its last frame: speed 0 keeps it playing (and posing) without advancing. Used
+-- when a triplet has an intro but no looped hold, which would otherwise snap back to the base pose
+-- the moment the intro ends.
+local function holdFinalFrame(t: AnimationTrack)
+	t:Play(0)
+	t.TimePosition = math.max(t.Length - 0.01, 0)
+	t:AdjustSpeed(0)
+end
 
 -- One intro->loop->outro clip group. enter() plays intro then chains the looped
 -- hold; exit() drops the hold and plays the outro once. A generation counter
 -- guards the async intro->loop chain so a fast re-trigger can't resurrect a stale loop.
+-- Only the intro is required; a pack may ship any prefix of the three.
 type Triplet = {
 	enter: () -> (),
 	exit: () -> (),
@@ -78,13 +117,17 @@ type Triplet = {
 	dispose: () -> (),
 }
 
-local function makeTriplet(intro: AnimationTrack, loop: AnimationTrack, stop: AnimationTrack, priority: Enum.AnimationPriority): Triplet
+local function makeTriplet(intro: AnimationTrack, loop: AnimationTrack?, stop: AnimationTrack?, priority: Enum.AnimationPriority): Triplet
 	intro.Priority = priority
-	loop.Priority = priority
-	stop.Priority = priority
 	intro.Looped = false
-	loop.Looped = true
-	stop.Looped = false
+	if loop then
+		loop.Priority = priority
+		loop.Looped = true
+	end
+	if stop then
+		stop.Priority = priority
+		stop.Looped = false
+	end
 
 	local gen = 0
 	local isActive = false
@@ -100,14 +143,18 @@ local function makeTriplet(intro: AnimationTrack, loop: AnimationTrack, stop: An
 		gen += 1
 		local myGen = gen
 		clearConn()
-		stop:Stop(FADE)
+		if stop then stop:Stop(FADE) end
 		intro.Looped = false
+		intro:AdjustSpeed(1) -- undo a previous holdFinalFrame
 		intro:Play(FADE)
 		-- Chain into the looped hold once the intro finishes (if still wanted).
 		introConn = intro.Stopped:Connect(function()
 			clearConn()
-			if isActive and gen == myGen then
+			if not (isActive and gen == myGen) then return end
+			if loop then
 				loop:Play(FADE)
+			else
+				holdFinalFrame(intro)
 			end
 		end)
 	end
@@ -118,8 +165,8 @@ local function makeTriplet(intro: AnimationTrack, loop: AnimationTrack, stop: An
 		gen += 1
 		clearConn()
 		intro:Stop(FADE)
-		loop:Stop(FADE)
-		stop:Play(FADE)
+		if loop then loop:Stop(FADE) end
+		if stop then stop:Play(FADE) end
 	end
 
 	-- Teardown counterpart to exit(): drops the pending intro->loop chain without playing the outro,
@@ -235,6 +282,9 @@ function DriverAnimator.attach(
 	-- Tracks are rebuilt whenever the driver's Animator (re)appears (respawn).
 	local idle: AnimationTrack?, moving: AnimationTrack? = nil, nil
 	local steerL: Triplet?, steerR: Triplet?, brake: Triplet? = nil, nil, nil
+	local driftL: Triplet?, driftR: Triplet?, jump: Triplet? = nil, nil, nil
+	local toMove: AnimationTrack? = nil
+	local wasRolling = false
 	-- Ability arm overlays keyed by action name (e.g. "SlimeThrow"), reloaded per Animator.
 	local overlays: { [string]: AnimationTrack } = {}
 	local loaded = false
@@ -253,10 +303,12 @@ function DriverAnimator.attach(
 	local rootMotor: any = nil
 
 	local function loadInto(animator: Animator)
-		local function track(name: string): AnimationTrack?
+		local function track(name: string, optional: boolean?): AnimationTrack?
 			local anim = clip(name)
 			if not anim then
-				warn("[DriverAnimator] pack '" .. pack.Name .. "' missing clip '" .. name .. "'")
+				if not optional then
+					warn("[DriverAnimator] pack '" .. pack.Name .. "' missing clip '" .. name .. "'")
+				end
 				return nil
 			end
 			local t = animator:LoadAnimation(anim)
@@ -272,10 +324,22 @@ function DriverAnimator.attach(
 
 		local ml, ll, ls = track("MovingLeft"), track("LeftLoop"), track("LeftStop")
 		local mr, rl, rs = track("MovingRight"), track("RightLoop"), track("RightStop")
-		local tb, bk, bs = track("ToBrake"), track("Braking"), track("BrakingStop")
+		local tb, bk, bs = track("ToBrake"), track("Braking", true), track("BrakingStop", true)
 		if ml and ll and ls then steerL = makeTriplet(ml, ll, ls, Enum.AnimationPriority.Movement) end
 		if mr and rl and rs then steerR = makeTriplet(mr, rl, rs, Enum.AnimationPriority.Movement) end
-		if tb and bk and bs then brake = makeTriplet(tb, bk, bs, Enum.AnimationPriority.Action) end
+		if tb then brake = makeTriplet(tb, bk, bs, Enum.AnimationPriority.Action) end
+
+		local dls, dll, dlp = track("DriftingLeftStart", true), track("DriftingLeftLoop", true), track("DriftingLeftStop", true)
+		local drs, drl, drp = track("DriftingRightStart", true), track("DriftingRightLoop", true), track("DriftingRightStop", true)
+		if dls then driftL = makeTriplet(dls, dll, dlp, DRIFT_PRIORITY) end
+		if drs then driftR = makeTriplet(drs, drl, drp, DRIFT_PRIORITY) end
+
+		-- Jump is a triplet of one: enter() holds the clip's last frame for the rest of the air time.
+		local jc = track("Jumping", true)
+		if jc then jump = makeTriplet(jc, nil, nil, JUMP_PRIORITY) end
+		toMove = track("ToMove", true)
+		if toMove then toMove.Priority = Enum.AnimationPriority.Movement; toMove.Looped = false end
+		wasRolling = false
 
 		-- Base layer always playing; blended by speed each frame.
 		if idle then
@@ -311,6 +375,9 @@ function DriverAnimator.attach(
 		if steerL then steerL.dispose() end
 		if steerR then steerR.dispose() end
 		if brake then brake.dispose() end
+		if driftL then driftL.dispose() end
+		if driftR then driftR.dispose() end
+		if jump then jump.dispose() end
 		for _, t in ownedTracks do
 			t:Stop(0) -- must precede Destroy, or the pose sticks on the joints with no way to clear it
 			t:Destroy()
@@ -322,6 +389,7 @@ function DriverAnimator.attach(
 		table.clear(ownedAnims)
 		overlays = {}
 		idle, moving, steerL, steerR, brake = nil, nil, nil, nil, nil
+		driftL, driftR, jump, toMove = nil, nil, nil, nil
 
 		-- Hand the Root joint back at rest. The per-frame block below pins it to the seat offset, and
 		-- the character survives the kart, so leaving it pinned bends the lobby avatar.
@@ -442,10 +510,37 @@ function DriverAnimator.attach(
 			if braking then brake.enter() else brake.exit() end
 		end
 
-		-- Steer layer: suppressed while braking so the brake pose reads cleanly.
+		-- Drift layer: a pack without drift clips just falls through to the steer layer, which is
+		-- what every kart but the skateboard does.
+		local drifting = (not braking) and state.drift and state.driftDir ~= 0 and absSpeed > BRAKE_MIN_SPEED
+		if driftL and driftR then
+			if drifting and state.driftDir < 0 then
+				driftR.exit(); driftL.enter()
+			elseif drifting and state.driftDir > 0 then
+				driftL.exit(); driftR.enter()
+			else
+				driftL.exit(); driftR.exit()
+			end
+		else
+			drifting = false
+		end
+
+		-- Air layer: held from takeoff to touchdown, so a ramp and an ability launch both read.
+		if jump then
+			if state.onGround then jump.exit() else jump.enter() end
+		end
+
+		-- Pull-away one-shot, fired on crossing out of a standstill under power.
+		local rolling = absSpeed > PULL_AWAY_SPEED
+		if toMove and rolling and not wasRolling and not braking then
+			toMove:Play(FADE)
+		end
+		wasRolling = rolling
+
+		-- Steer layer: suppressed while braking or drifting so those poses read cleanly.
 		local steer = state.steerSmoothed
-		local wantL = (not braking) and steer < -STEER_DEADZONE
-		local wantR = (not braking) and steer > STEER_DEADZONE
+		local wantL = (not braking) and (not drifting) and steer < -STEER_DEADZONE
+		local wantR = (not braking) and (not drifting) and steer > STEER_DEADZONE
 		if steerL and steerR then
 			if wantL then
 				steerR.exit(); steerL.enter()
@@ -508,10 +603,12 @@ function DriverAnimator.attach(
 
 		local m = rootMotor
 		if m and m.Parent then
-			local fix = workspace:GetAttribute(SEAT_FIX_ATTR)
+			local packFix = pack:GetAttribute(PACK_SEAT_FIX_ATTR)
+			local fix = if typeof(packFix) == "Vector3" then packFix else workspace:GetAttribute(SEAT_FIX_ATTR)
 			local v = if typeof(fix) == "Vector3" then fix else SEAT_FIX_DEFAULT
-			-- Scale the seat fix with the driver so the root offset stays proportional.
-			m.Transform = CFrame.new((v + throwDrop) * charScale)
+			-- Scale the seat fix with the driver so the root offset stays proportional. The rotation
+			-- is not scaled, and comes after the translation so SeatRot spins the body in place.
+			m.Transform = CFrame.new((v + throwDrop) * charScale) * packSeatRot(pack)
 		end
 	end))
 

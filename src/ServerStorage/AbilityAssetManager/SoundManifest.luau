@@ -207,6 +207,9 @@ return {
 		-- Banner stings (Config.BannerConfig -> RaceBannerController).
 		{ name = "Victory Sting", id = "rbxassetid://131780076596311", volume = 0.7, folder = "Race" },
 		{ name = "Defeat Sting", id = "rbxassetid://96564625133350", volume = 0.7, folder = "Race" },
+		-- The dash under a banner's word, drawn a beat after it lands (BannerConfig.lineSound). Short by
+		-- necessity: the line tears open in ~0.26s and a longer whoosh is still going when it has settled.
+		{ name = "Banner Dash", id = "rbxassetid://9120996719", volume = 0.5, folder = "Race" },
 
 		-- Ability-bar press cues (InGameHud/AbilitySlots). Keep both under ~1s: they fire on every
 		-- press, and a cue longer than the press is still playing when the next one lands.

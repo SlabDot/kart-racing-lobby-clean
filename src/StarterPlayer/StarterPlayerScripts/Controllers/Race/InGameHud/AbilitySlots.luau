@@ -21,6 +21,7 @@ local AbilityCard = Import("AbilityCard")
 local Keybinds = Import("Keybinds")
 local UIAnim = Import("UIAnim")
 local UiSound = Import("UiSound")
+local MatchScene = Import("Scripts/MatchScene")
 local PressFx = require(script.Parent:WaitForChild("PressFx"))
 
 local AbilitySlots = {}
@@ -48,6 +49,14 @@ local KEY_POP = 1.28 -- ...as its letter comes up
 local KEY_REST = 0.92 -- sat back while the ability recharges
 local KEY_DIM = 0.55 -- and faded this far toward invisible
 
+-- Out slower than in: the sheet landing is the refusal, its lift is the card coming back.
+local VEIL_FADE_IN, VEIL_FADE_OUT = 0.08, 0.2
+
+-- The icon greys out under the sheet and comes back to full colour with the ability. ImageColor3
+-- MULTIPLIES, so this drains the artwork rather than replacing it — the shape still reads.
+local ICON_READY = Color3.fromRGB(255, 255, 255)
+local ICON_COOLING = Color3.fromRGB(154, 155, 155)
+
 type Slot = {
 	frame: Frame,
 	body: Frame, -- the card's Main art: everything scaled/punched goes here, so the row never reflows
@@ -59,9 +68,8 @@ type Slot = {
 	shine: (() -> ())?, -- restarted on every repaint: a new tier rotates the rim the shine slides along
 	keybind: Frame?, -- authored per-card key hint (PC/console only; abilities aren't keybound on touch)
 	keybindText: TextLabel?,
-	veil: Frame,
-	veilFill: Frame,
-	veilText: TextLabel,
+	veil: Frame?,
+	veilText: TextLabel?,
 	abilityId: string?,
 	cooling: boolean,
 	cdEndsAt: number,
@@ -72,6 +80,22 @@ local slots: { Slot } = {}
 local activeCount = 0
 -- Set by mount() from the HUD ctx so the keybind hints honour the same touch detection (+ MobileHudForce).
 local isTouchFn: (() -> boolean)? = nil
+
+-- MIRROR MODE — while spectating, the row shows the WATCHED racer's rack instead of ours. Their
+-- loadout and cooldowns arrive as kart attributes (AbilityService stamps them; a spectator gets none of
+-- the per-driver remotes), and the cards go inert: nothing here can be cast.
+local SLOT_ATTR = { "Ability1", "Ability2", "Ability3" }
+local SLOT_CD_ATTR = { "Cd1Until", "Cd2Until", "Cd3Until" }
+-- Held as a userId, not a Model: streaming can swap the kart model out from under us mid-race, and a
+-- captured reference would leave the row stuck empty until the spectator cycled away and back.
+local mirrorUserId: number? = nil
+
+local function mirrorAttr(list: { string }, i: number): any
+	local uid = mirrorUserId
+	local kart = if uid then MatchScene.findByOwner(uid) else nil
+	local name = list[i]
+	return if kart and name then kart:GetAttribute(name) else nil
+end
 
 -- Active input family for the key badge: gamepad on console / after a pad press, keyboard otherwise.
 local function keyDevice(): string
@@ -92,7 +116,8 @@ local function paintKeybind(i: number)
 		return
 	end
 	local touch = if isTouchFn then isTouchFn() else false
-	local shown = (not touch) and slot.abilityId ~= nil and i <= activeCount
+	-- No badge while mirroring: the key would be a lie, the ability isn't ours to cast.
+	local shown = (not touch) and mirrorUserId == nil and slot.abilityId ~= nil and i <= activeCount
 	slot.keybind.Visible = shown
 	if shown and slot.keybindText then
 		slot.keybindText.Text = Keybinds.label("ability" .. i, keyDevice())
@@ -130,6 +155,10 @@ local function bindRemote(name: string, fn: (...any) -> ())
 end
 
 local function equippedFor(i: number): string?
+	if mirrorUserId then
+		local id = mirrorAttr(SLOT_ATTR, i)
+		return if type(id) == "string" and #id > 0 then id else nil
+	end
 	local loadout: any = nil
 	pcall(function() loadout = DataController:Get("EquippedAbilities") end)
 	local id: any = if type(loadout) == "table" then loadout[i] else nil
@@ -163,7 +192,7 @@ end
 
 local function fireSlot(i: number)
 	local slot = slots[i]
-	if not slot then return end
+	if not slot or mirrorUserId then return end -- someone else's rack: the card is a readout, not a button
 	local id = equippedFor(i)
 	if not id or not AbilityConfigs.get(id) then return end
 	if os.clock() < slot.cdEndsAt then
@@ -227,18 +256,34 @@ local function pressKeybind(slot: Slot, accepted: boolean)
 	end
 end
 
+-- The sheet is the card's own art, so it arrives and leaves by fading rather than blinking on: the
+-- veil covers the whole card, name included, which is why nothing else here dims the label.
+local function setVeil(slot: Slot, on: boolean)
+	if slot.icon then
+		slot.icon.ImageColor3 = if on then ICON_COOLING else ICON_READY
+	end
+	local veil = slot.veil
+	if not veil then
+		return
+	end
+	if on then
+		veil.Visible = true
+		UIAnim.fadeTree(veil, 0, VEIL_FADE_IN)
+	else
+		UIAnim.fadeTree(veil, 1, VEIL_FADE_OUT, function()
+			veil.Visible = false
+		end)
+	end
+end
+
 local function onCoolStart(slot: Slot)
-	slot.veil.Visible = true
-	slot.veilFill.Size = UDim2.fromScale(1, 1)
-	slot.veilText.TextTransparency = 0
-	UIAnim.springTo(slot.label, { TextTransparency = 0.5 })
+	setVeil(slot, true)
 	setGlow(slot, false)
 	setKeybindLive(slot, false)
 end
 
 local function onCoolEnd(slot: Slot)
-	slot.veil.Visible = false
-	UIAnim.springTo(slot.label, { TextTransparency = 0 })
+	setVeil(slot, false)
 	setGlow(slot, true)
 	setKeybindLive(slot, true)
 	if slot.abilityId then
@@ -272,6 +317,7 @@ local function renderSlot(i: number)
 	slot.label.Text = AbilityIcon.name(id) or "—"
 	if slot.icon then
 		slot.icon.BackgroundTransparency = 1
+		slot.icon.ImageColor3 = if slot.cooling then ICON_COOLING else ICON_READY -- a repaint mustn't relight a cooling card
 		local image = AbilityIcon.image(id)
 		if type(image) == "string" and #image > 0 then
 			slot.icon.Image = image
@@ -298,10 +344,26 @@ local function renderAll()
 	end
 end
 
+-- How many cards the row presents: our unlocked slot count normally, and while mirroring the last slot
+-- the watched racer actually carries — their rack is theirs, not a function of what we've unlocked.
+local function visibleCount(): number
+	if not mirrorUserId then
+		return activeCount
+	end
+	local last = 0
+	for i in slots do
+		if equippedFor(i) then
+			last = i
+		end
+	end
+	return last
+end
+
 local function applyActive()
 	local revealed: { GuiObject } = {}
+	local count = visibleCount()
 	for i, slot in slots do
-		local show = i <= activeCount
+		local show = i <= count
 		if show and not slot.frame.Visible then
 			table.insert(revealed, slot.body)
 		end
@@ -323,6 +385,56 @@ local DEAL_GAP = 0.16 -- paced to the bar's own (slow) glide, so the cards land 
 local DEAL_SCALE = 0.6 -- dealt from small, not nudged from nearly-full
 local DEAL_TILT = 10 -- degrees, alternating down the row, so it reads as dealt rather than stamped
 local DEAL_SPRING = { 0.5, 2.6 } -- matches the bar's own settle; loose enough to land with a bounce
+
+-- Put the row back to a clean loadout before it is dealt in. The bar is hidden between races, not
+-- rebuilt, so a race left mid-cooldown would otherwise deal its cards in still veiled and counting.
+function AbilitySlots.reset()
+	for _, slot in slots do
+		slot.cdEndsAt, slot.cdTotal, slot.cooling = 0, 0, false
+		if slot.veil then
+			slot.veil.Visible = false
+			UIAnim.clearFade(slot.veil) -- park the authored sheet back at its own transparency
+		end
+		setKeybindLive(slot, true)
+	end
+	renderAll() -- glow, icon, name and tier all follow the equipped loadout from here
+end
+
+-- Point the row at another racer (entering spectate) or back at our own loadout (nil). The cards keep
+-- their art and cooldown behaviour; only where the data comes from changes.
+function AbilitySlots.setMirror(userId: number?)
+	if mirrorUserId == userId then
+		return
+	end
+	mirrorUserId = userId
+	for _, slot in slots do
+		slot.cdEndsAt, slot.cdTotal = 0, 0
+	end
+	applyActive()
+	renderAll()
+	paintAllKeybinds()
+end
+
+-- The watched rack, re-read each frame while mirroring: attributes are a spectator's only channel, and
+-- a cast lands there as a silent write with no event to bind instead.
+local function pollMirror()
+	local kart = if mirrorUserId then MatchScene.findByOwner(mirrorUserId) else nil
+	local now = workspace:GetServerTimeNow()
+	local changed = false
+	for i, slot in slots do
+		local id = kart and kart:GetAttribute(SLOT_ATTR[i])
+		if (if type(id) == "string" and #id > 0 then id else nil) ~= slot.abilityId then
+			changed = true
+		end
+		local endsAt = kart and kart:GetAttribute(SLOT_CD_ATTR[i])
+		local remain = if type(endsAt) == "number" then endsAt - now else 0
+		slot.cdEndsAt = if remain > 0 then os.clock() + remain else 0
+	end
+	if changed then
+		applyActive()
+		renderAll()
+	end
+end
 
 function AbilitySlots.dealIn()
 	local groups = {}
@@ -350,47 +462,17 @@ local function startCooldown(abilityId: string, dur: number)
 	end
 end
 
--- Build the cooldown readout over a card: a dark sheet that RETREATS UPWARD as the ability recharges
--- (so the card relights from the bottom) plus a seconds label. The authored design has no cooldown
--- ring, so this is the whole readout — a static veil would only say "no", never "how long".
-local function buildVeil(body: Frame): (Frame, Frame, TextLabel)
-	local veil = Instance.new("Frame")
-	veil.Name = "Cooldown"
-	veil.Size = UDim2.fromScale(1, 1)
-	veil.Position = UDim2.fromScale(0.5, 0.5)
-	veil.AnchorPoint = Vector2.new(0.5, 0.5)
-	veil.BackgroundTransparency = 1
-	veil.ClipsDescendants = true -- so the draining sheet is cut at the card's edge, not the screen's
-	veil.BorderSizePixel = 0
-	veil.ZIndex = 60
+-- The cooldown readout is the card's own art: a `Cooldown` sheet over a `Timer` label, authored per
+-- card and left Visible in the design so it can be built there — so the first thing mount does is
+-- switch it off. Nothing is constructed here; the sheet fades, the label counts.
+local function findVeil(frame: Frame): (Frame?, TextLabel?)
+	local veil = frame:FindFirstChild("Cooldown")
+	if not (veil and veil:IsA("Frame")) then
+		warn("[InGameHud.AbilitySlots] card has no authored Cooldown; slot shows no timer")
+		return nil, nil
+	end
 	veil.Visible = false
-	local corner = Instance.new("UICorner")
-	local authored = body:FindFirstChildOfClass("UICorner")
-	corner.CornerRadius = if authored then authored.CornerRadius else UDim.new(0.18, 0)
-	corner.Parent = veil
-
-	local fill = Instance.new("Frame")
-	fill.Name = "Fill"
-	fill.AnchorPoint = Vector2.new(0.5, 0)
-	fill.Position = UDim2.fromScale(0.5, 0)
-	fill.Size = UDim2.fromScale(1, 1)
-	fill.BackgroundColor3 = Color3.fromRGB(0, 0, 0)
-	fill.BackgroundTransparency = 0.45
-	fill.BorderSizePixel = 0
-	fill.ZIndex = 60
-	fill.Parent = veil
-
-	local text = Instance.new("TextLabel")
-	text.Size = UDim2.fromScale(1, 1)
-	text.BackgroundTransparency = 1
-	text.Font = Enum.Font.GothamBlack
-	text.TextColor3 = Color3.fromRGB(255, 255, 255)
-	text.TextScaled = true
-	text.Text = ""
-	text.ZIndex = 61
-	text.Parent = veil
-	veil.Parent = body
-	return veil, fill, text
+	return veil, veil:FindFirstChildWhichIsA("TextLabel", true)
 end
 
 function AbilitySlots.mount(ctx: any)
@@ -424,7 +506,7 @@ function AbilitySlots.mount(ctx: any)
 		-- The badge's label carries an authoring holdover for a name ("SHIFT" holding a "Q"), so it is
 		-- found by class, not by name.
 		local keybindText = keybind and keybind:FindFirstChildWhichIsA("TextLabel", true)
-		local veil, veilFill, veilText = buildVeil(body)
+		local veil, veilText = findVeil(frame)
 
 		-- Record the badge as sitting at its authored transparency. An unprimed tree fades in from the
 		-- far end on its first run, so the first cooldown would snap the badge half-out before dimming.
@@ -480,7 +562,6 @@ function AbilitySlots.mount(ctx: any)
 			keybind = keybind,
 			keybindText = keybindText,
 			veil = veil,
-			veilFill = veilFill,
 			veilText = veilText,
 			abilityId = nil,
 			cooling = false,
@@ -565,6 +646,9 @@ function AbilitySlots.mount(ctx: any)
 	-- Only the drain itself is per-frame; entering and leaving cooldown are edge-triggered, so the
 	-- springs they start aren't restarted (and fought) every frame.
 	RunService.RenderStepped:Connect(function()
+		if mirrorUserId then
+			pollMirror()
+		end
 		local now = os.clock()
 		for _, slot in slots do
 			local remain = slot.cdEndsAt - now
@@ -573,11 +657,9 @@ function AbilitySlots.mount(ctx: any)
 				slot.cooling = cooling
 				if cooling then onCoolStart(slot) else onCoolEnd(slot) end
 			end
-			if cooling then
-				slot.veilFill.Size = UDim2.fromScale(1, math.clamp(remain / math.max(slot.cdTotal, 0.001), 0, 1))
-				slot.veilText.Text = if remain >= 1 then tostring(math.ceil(remain)) else string.format("%.1f", remain)
-				-- Fade the count out over the last beat so the card comes back clean, not with a "0" on it.
-				slot.veilText.TextTransparency = if remain < 0.35 then 1 - remain / 0.35 else 0
+			-- Seconds, spelled the way the card spells them ("30s").
+			if cooling and slot.veilText then
+				slot.veilText.Text = if remain >= 1 then string.format("%ds", math.ceil(remain)) else string.format("%.1fs", remain)
 			end
 		end
 	end)

@@ -13,6 +13,8 @@
 	be to matter; that's height, not class.
 ]]
 
+local CollectionService = game:GetService("CollectionService")
+
 local WallClassify = {}
 
 -- Surfaces flatter than this drive; steeper ones are walls. 75 lets a steep jump ramp
@@ -66,6 +68,32 @@ end
 -- Angle-only wall test (no instance / no override) -- for callers that only have a normal.
 function WallClassify.isWallNormal(n: Vector3): boolean
 	return n.Y < WallClassify.MAX_DRIVE_NORMAL_Y and n.Y > WallClassify.MIN_WALL_NORMAL_Y
+end
+
+-- A world query that passes THROUGH other karts' overlap probes. A probe is a solid,
+-- queryable box the height of the chassis, so a ground/ceiling ray that stops on one reads
+-- a neighbour kart as floor and pops the chassis up onto it. Kart-vs-kart is KartContact's
+-- job alone. The sim's rcParams exclude list covers this too, but it is a SNAPSHOT (rebuilt
+-- on kart add/remove, deferred a frame on the server) so a kart that just spawned, streamed
+-- in, or swapped group for a no-collide window stays visible for a few ticks -- exactly the
+-- ticks where karts are overlapping. Bounded: 3 stacked probes and we report a miss.
+local KART_SKIP_EPS = 0.05
+local MAX_KART_SKIPS = 3
+function WallClassify.rayPastKarts(origin: Vector3, delta: Vector3, params: RaycastParams): RaycastResult?
+	local from, remaining = origin, delta
+	for _ = 1, MAX_KART_SKIPS + 1 do
+		local hit = workspace:Raycast(from, remaining, params)
+		if not hit or not CollectionService:HasTag(hit.Instance, WallClassify.KART_PROBE_TAG) then
+			return hit
+		end
+		local mag = remaining.Magnitude
+		if mag < 1e-4 then return nil end
+		local dir = remaining / mag
+		local travelled = math.min(hit.Distance + KART_SKIP_EPS, mag)
+		from += dir * travelled
+		remaining = dir * (mag - travelled)
+	end
+	return nil
 end
 
 -- Live override for the climb band (Workspace attr Kart_StepClimbHeight); absent -> the

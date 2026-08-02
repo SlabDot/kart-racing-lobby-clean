@@ -14,8 +14,10 @@ local Network = require(ReplicatedStorage.Scripts.Network)
 local Enums = require(ReplicatedStorage.Scripts.Enums)
 local RoundConfig = require(ReplicatedStorage.Config.RoundConfig)
 local MatchScene = Import("Scripts/MatchScene")
+local MatchLayer = require(ReplicatedStorage.Scripts.MatchLayer)
 local UIAnim = Import("UIAnim")
 local LapDisplay = Import("LapDisplay")
+local DisplayName = Import("Scripts/DisplayName")
 
 local RaceInfo = {}
 
@@ -45,8 +47,12 @@ local mode = "global" -- "global" | "team"
 
 local lapBlock: GuiObject? = nil
 local timerBlock: GuiObject? = nil
+local myLap = 0 -- kept so the panel can repaint itself without waiting for the next LapUpdated
 local lastShownSecond: number? = nil
 local lastRankOf: { [number]: number } = {} -- userId -> rank at the previous broadcast
+-- Whose row is gilded and whose overtakes flash: ours while racing, the watched racer's while spectating.
+local highlightId = player.UserId
+local lastBoardKey = "" -- rebuild the rows only when the standings actually moved (spectate polls at 10Hz)
 
 local function ordinal(n: number): string
 	local two = n % 100
@@ -80,37 +86,68 @@ local function fmtClock(seconds: number): string
 	return string.format("%ds Left!", seconds)
 end
 
+-- SPECTATE — a watcher receives none of this match's remotes (they drive participant-only UI), so the
+-- same three readouts are rebuilt from what replicates instead: the racer's kart attributes (Lap,
+-- Place, stamped by LapTracker) and the scene folder's race clock (stamped by Match.phase).
+local function watchedKart(): (Model?, string?)
+	local uid = MatchLayer.spectatedOwner(player)
+	if not uid then
+		return nil, nil
+	end
+	local matchId = MatchLayer.viewLayer(player)
+	return MatchScene.findByOwner(uid), (if matchId ~= "" then matchId else nil)
+end
+
+local function paintClock(seconds: number)
+	setPair(timerMain, timerShadow, fmtClock(seconds))
+	local warnAt = RoundConfig.WarningEffectStartingTime
+	local urgent = seconds <= warnAt
+	if timerMain then
+		-- Ramps toward the warning colour as the window closes, instead of flipping between two
+		-- colours on even seconds -- that read as a glitch rather than as time running out.
+		-- Overtime is pinned at full heat: every second of it is the last one.
+		local heat = if overtime then 1 elseif urgent then 1 - math.clamp(seconds / math.max(warnAt, 1), 0, 1) else 0
+		timerMain.TextColor3 = CLOCK_CALM:Lerp(WARNING, heat)
+	end
+	-- A heartbeat on each whole second of the warning window: renderClock runs at 10Hz, so gate the
+	-- punch on the DISPLAYED second changing rather than on elapsed time.
+	if urgent and seconds ~= lastShownSecond and timerBlock then
+		-- The beat gets harder as the clock runs down: barely there at the top of the window,
+		-- unmissable on the last few seconds.
+		local heat = 1 - math.clamp(seconds / math.max(warnAt, 1), 0, 1)
+		UIAnim.punch(timerBlock, 1.10 + heat * 0.22)
+	end
+	lastShownSecond = seconds
+end
+
 local function renderClock()
+	local _, watchedMatch = watchedKart()
+	if watchedMatch then
+		local scene = MatchScene.scene(watchedMatch)
+		local endsAt = scene and scene:GetAttribute("RaceEndsAt")
+		overtime = scene ~= nil and scene:GetAttribute("Overtime") == true
+		if type(endsAt) == "number" then
+			paintClock(math.max(0, math.ceil(endsAt - workspace:GetServerTimeNow())))
+		end
+		return
+	end
 	if phase == Enums.Phase.Racing and racingStartedAt then
-		local remaining = math.max(0, raceDuration - (os.clock() - racingStartedAt))
-		local seconds = math.ceil(remaining)
-		setPair(timerMain, timerShadow, fmtClock(seconds))
-		local warnAt = RoundConfig.WarningEffectStartingTime
-		local urgent = seconds <= warnAt
-		if timerMain then
-			-- Ramps toward the warning colour as the window closes, instead of flipping between two
-			-- colours on even seconds -- that read as a glitch rather than as time running out.
-			-- Overtime is pinned at full heat: every second of it is the last one.
-			local heat = if overtime then 1 elseif urgent then 1 - math.clamp(seconds / math.max(warnAt, 1), 0, 1) else 0
-			timerMain.TextColor3 = CLOCK_CALM:Lerp(WARNING, heat)
-		end
-		-- A heartbeat on each whole second of the warning window: renderClock runs at 10Hz, so gate the
-		-- punch on the DISPLAYED second changing rather than on elapsed time.
-		if urgent and seconds ~= lastShownSecond and timerBlock then
-			-- The beat gets harder as the clock runs down: barely there at the top of the window,
-			-- unmissable on the last few seconds.
-			local heat = 1 - math.clamp(seconds / math.max(warnAt, 1), 0, 1)
-			UIAnim.punch(timerBlock, 1.10 + heat * 0.22)
-		end
-		lastShownSecond = seconds
+		paintClock(math.ceil(math.max(0, raceDuration - (os.clock() - racingStartedAt))))
 	end
 end
 
 -- LEADERBOARD ---------------------------------------------------------------
 
-local function usernameFor(userId: number, fallback: string): string
-	local p = Players:GetPlayerByUserId(userId)
-	return if p then "@" .. p.Name else fallback
+-- The broadcast's `name` is the USERNAME (LapTracker stores player.Name), so the display name has to
+-- come from the Player object. A racer is always in this server; anything that isn't (a debug bot)
+-- keeps the authored placeholder art and shows the one name it has.
+local function identityFor(entry: any): (number?, string, string)
+	local userId = tonumber(entry.userId)
+	local p = if userId then Players:GetPlayerByUserId(userId) else nil
+	if not p then
+		return nil, DisplayName.clip(tostring(entry.name or "?")), ""
+	end
+	return userId, DisplayName.clip(p.DisplayName), DisplayName.clipUser(p.Name)
 end
 
 local function myTeamId(): any
@@ -140,10 +177,17 @@ local function fillRow(row: Frame, entry: any, rank: number)
 	local dau = row:FindFirstChild("DisplayAndUser")
 	local displayName = dau and dau:FindFirstChild("DisplayName")
 	local username = dau and dau:FindFirstChild("Username")
-	local isMe = tonumber(entry.userId) == player.UserId
+	local isMe = tonumber(entry.userId) == highlightId
 
-	setNode(displayName, tostring(entry.name or "?"))
-	setNode(username, usernameFor(tonumber(entry.userId) or -1, ""))
+	local userId, display, user = identityFor(entry)
+	setNode(displayName, display)
+	setNode(username, user)
+	local model = row:FindFirstChild("Model")
+	if model and model:IsA("ImageLabel") and userId then
+		-- A headshot is square; the authored slot is not, so Fit rather than the art's Stretch.
+		model.ScaleType = Enum.ScaleType.Fit
+		model.Image = `rbxthumb://type=AvatarHeadShot&id={userId}&w=150&h=150`
+	end
 	setNode(row:FindFirstChild("LapsDone"), string.format("%d Laps", LapDisplay.count(entry.lap)))
 	setNode(row:FindFirstChild("Place"), if entry.finished then "FIN" else ordinal(rank))
 
@@ -169,7 +213,7 @@ local function reactToRank(row: Frame, entry: any, rank: number)
 	end
 	local prev = lastRankOf[userId]
 	lastRankOf[userId] = rank
-	if prev == nil or prev == rank or userId ~= player.UserId then
+	if prev == nil or prev == rank or userId ~= highlightId then
 		return
 	end
 	UIAnim.flash(row, if rank < prev then GAIN else LOSS)
@@ -186,6 +230,63 @@ local function renderLeaderboard()
 		else
 			row.Visible = false
 		end
+	end
+end
+
+-- Standings for a match we're only watching: LapTracker stamps Place/Lap on each kart for exactly this
+-- (the Tab board reads the same), so the rows come off the scene rather than off a broadcast.
+local function spectateOrder(matchId: string): { any }
+	local out: { any } = {}
+	local kf = MatchScene.kartsFolder(matchId)
+	if not kf then
+		return out
+	end
+	for _, k in kf:GetChildren() do
+		local uid = if k:IsA("Model") then k:GetAttribute("OwnerUserId") else nil
+		if typeof(uid) == "number" then
+			table.insert(out, {
+				userId = uid,
+				name = if k:GetAttribute("SimBot") then "Bot" else "Racer",
+				lap = k:GetAttribute("Lap"),
+				place = tonumber(k:GetAttribute("Place")),
+			})
+		end
+	end
+	table.sort(out, function(a, b)
+		local pa = a.place or math.huge
+		local pb = b.place or math.huge
+		if pa ~= pb then
+			return pa < pb
+		end
+		return a.userId < b.userId -- a stable tiebreak, so ungraded rows don't shuffle every poll
+	end)
+	return out
+end
+
+-- Polled (10Hz) rather than event-driven: nothing tells a spectator that a lap landed. Cheap because
+-- the repaint is gated on the standings actually moving.
+local function spectateRepaint()
+	local kart, matchId = watchedKart()
+	if not matchId then
+		if highlightId ~= player.UserId then
+			highlightId = player.UserId
+			lastBoardKey = ""
+		end
+		return
+	end
+	highlightId = MatchLayer.spectatedOwner(player) or player.UserId
+	setPair(lapMain, lapShadow, LapDisplay.counter(tonumber(kart and kart:GetAttribute("Lap")) or 0))
+
+	local order = spectateOrder(matchId)
+	local parts: { string } = { tostring(highlightId) } -- cycling targets inside one match moves the gild
+	for _, e in order do
+		table.insert(parts, `{e.userId}:{e.place or 0}:{e.lap or 0}`)
+	end
+	local key = table.concat(parts, "|")
+	if key ~= lastBoardKey then
+		lastBoardKey = key
+		lastOrder = order
+		renderLeaderboard()
 	end
 end
 
@@ -207,33 +308,50 @@ end
 
 -- EVENTS --------------------------------------------------------------------
 
+-- Repaint every readout from what is known right now, colours included. These panels are hidden
+-- between races, never unloaded, so this is what stops a new one opening on the last one's lap count
+-- and a clock still red from its final seconds. Safe mid-race: it renders live state rather than
+-- blanking, so a section that comes back (the garage closing over training) is correct immediately.
+function RaceInfo.reset()
+	setPair(lapMain, lapShadow, LapDisplay.counter(myLap))
+	if lapMain then
+		lapMain.TextColor3 = WHITE
+	end
+	if timerMain then
+		timerMain.TextColor3 = CLOCK_CALM
+	end
+	lastShownSecond = nil
+	if phase == Enums.Phase.Racing and racingStartedAt then
+		renderClock()
+	else
+		setPair(timerMain, timerShadow, fmtClock(raceDuration))
+	end
+	renderLeaderboard()
+end
+
 local function onRoundPhase(payload: any)
 	if type(payload) ~= "table" then return end
 	phase = payload.phase
 	-- Any phase edge clears the reaction memory, so a fresh race can't flash an "overtake" off ranks
 	-- carried over from the last one.
 	lastRankOf = {}
-	lastShownSecond = nil
 	overtime = false
-	if phase == Enums.Phase.Countdown then
-		setPair(lapMain, lapShadow, LapDisplay.counter(0))
-		racingStartedAt = nil
-		setPair(timerMain, timerShadow, fmtClock(raceDuration))
-	elseif phase == Enums.Phase.Racing then
+	if phase == Enums.Phase.Racing then
 		raceDuration = tonumber(payload.duration) or RoundConfig.RaceDuration
 		racingStartedAt = os.clock()
-		lastOrder = {}
-		renderClock()
-		renderLeaderboard()
 	else
+		-- Every other phase is a clean slate — Loading especially, which is the beat the panel flies in
+		-- on, and which used to leave the lap and the clock exactly as the previous race left them.
 		racingStartedAt = nil
-		lastOrder = {}
-		renderLeaderboard()
+		myLap = 0
 	end
+	lastOrder = {}
+	RaceInfo.reset()
 end
 
 local function onLapUpdated(payload: any)
 	if type(payload) ~= "table" or payload.userId ~= player.UserId then return end
+	myLap = payload.lap
 	local text = LapDisplay.counter(payload.lap)
 	local changed = lapMain ~= nil and lapMain.Text ~= text
 	setPair(lapMain, lapShadow, text)
@@ -311,7 +429,7 @@ function RaceInfo.mount(context: any)
 		end)
 	end
 	setModeButtons()
-	renderLeaderboard()
+	RaceInfo.reset()
 end
 
 function RaceInfo.start()
@@ -326,6 +444,7 @@ function RaceInfo.start()
 		while true do
 			task.wait(1 / 10)
 			renderClock()
+			spectateRepaint()
 		end
 	end)
 end

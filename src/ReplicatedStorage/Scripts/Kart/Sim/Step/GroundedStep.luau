@@ -44,6 +44,14 @@ local NORMAL_SMOOTH_TAU = 0.08
 -- takeoff/stick-band threshold (5) so the mirrored verticalVel can't trip jumpArc on flat ground.
 local HEAVE_UP_MARGIN = 3
 
+-- Surface speed caps ease DOWN, snap UP (multiplier units per second). A raw switch
+-- drops the cap the tick a wheel crosses onto grass and OverspeedDecay then hauls the
+-- kart down to it in half a second, which reads as a brake tap rather than a surface.
+-- Rises apply instantly so boost surfaces stay punchy and leaving the grass doesn't
+-- gate the recovery -- climbing back is already accel-limited. Tune via
+-- Kart_SurfaceMultFallRate.
+local SURFACE_MULT_FALL_RATE = 0.15
+
 -- Live suspension tuning override (per-authority: own kart reads the client's attr, bots read
 -- the server's). Absent -> the frozen stat. Same pattern as Kart_SuspGroundTau.
 local function readSuspNum(attr: string, default: number): number
@@ -120,7 +128,15 @@ function GroundedStep.run(state, input, surface, stats, dt, world, ctx): boolean
 		end
 	end
 
-	local speedMult = surface.speedMult
+	local targetSpeedMult = surface.speedMult
+	local speedMult = state.surfaceSpeedMult or targetSpeedMult
+	if targetSpeedMult >= speedMult then
+		speedMult = targetSpeedMult
+	else
+		local rate = readSuspNum("Kart_SurfaceMultFallRate", SURFACE_MULT_FALL_RATE)
+		speedMult = math.max(targetSpeedMult, speedMult - rate * dt)
+	end
+	state.surfaceSpeedMult = speedMult
 	local accelMult = surface.accelMult
 	local coinFactor = 1 + state.coins * stats.CoinTopSpeedBonusPerCoin
 	local boostBonus = if state.boostTimer > 0 then state.boostMagnitude else 0
@@ -159,6 +175,14 @@ function GroundedStep.run(state, input, surface, stats, dt, world, ctx): boolean
 	-- Throttle curve: punchy at low speed, easing toward the cap.
 	local speedFrac = if topSpeed > 1e-3 then math.clamp(math.abs(v) / topSpeed, 0, 1) else 0
 	local accelCurve = ACCEL_LAUNCH_MULT + (ACCEL_TOP_MULT - ACCEL_LAUNCH_MULT) * speedFrac
+	if boosting then
+		-- A boost that only raises the cap is invisible from a standstill -- the kart
+		-- climbs on the same curve, just further. Swap in the boost curve so nitro is a
+		-- shove at any speed.
+		local launch = stats.BoostAccelLaunchMult or ACCEL_LAUNCH_MULT
+		local top = stats.BoostAccelTopMult or ACCEL_TOP_MULT
+		accelCurve = launch + (top - launch) * speedFrac
+	end
 	local accel = stats.BaseAccel * accelMult * accelCurve * (1 + state.catchupAccel)
 
 	-- CutTheBrakes: while brakesCut is set, brake input is dead -- the kart only

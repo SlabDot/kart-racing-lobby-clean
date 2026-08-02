@@ -174,8 +174,20 @@ local function layerFor(userId: number): string
 	return if player then MatchLayer.viewLayer(player) else ""
 end
 
+-- The row has ONE victim slot, and targeting hands victims over in scene order, so an AoE that swept
+-- up a racer plus a pile of bots used to head the line with whichever bot came first. A real player
+-- is who the line is about; bots only front the line when they are all there is.
+local function pickVictim(victims: { number }): number
+	for _, id in victims do
+		if Players:GetPlayerByUserId(id) then
+			return id
+		end
+	end
+	return victims[1]
+end
+
 -- `victims` nil = a cast line ("Armin used TORNADO") rather than a landing. Several victims collapse
--- into the first one's headshot plus a "+N" tail, the same overflow MatchListController uses.
+-- into one headshot plus a "+N" tail.
 local function emit(casterId: number, victims: { number }?, abilityId: string)
 	local event = remote(ActionFeed.EVENT)
 	if not event then
@@ -186,7 +198,7 @@ local function emit(casterId: number, victims: { number }?, abilityId: string)
 	-- "BLACK HOLE"). Read here rather than trusted from the report.
 	local skinId = Karts.getSkin(Karts.findByOwner(casterId), abilityId)
 	local casterName = nameFor(casterId)
-	local victimId = victims and victims[1]
+	local victimId = victims and pickVictim(victims)
 	local victimName = nil
 	if victimId then
 		victimName = nameFor(victimId)

@@ -11,6 +11,9 @@ local Karts = require(script.Parent.Util:WaitForChild("Karts"))
 local Assets = require(script.Parent.Util:WaitForChild("Assets"))
 local VFX = require(script.Parent.Util:WaitForChild("VFX"))
 local ShieldBubble = require(script.Parent.Util:WaitForChild("ShieldBubble"))
+local Effects = require(script.Parent.Util:WaitForChild("Effects"))
+local Status = require(script.Parent.Util:WaitForChild("StatusTracker"))
+local VfxKit = require(script.Parent.Util:WaitForChild("VfxKit"))
 
 local DURATION = 5
 -- Garage preview runs its own short beat -- the full 5s in-race duration reads as a stall.
@@ -133,6 +136,11 @@ return Runtime.compile({
 		if not kart then return end
 		local token = nextToken(kart)
 		kart:SetAttribute("ShieldActive", true)
+		-- Raising the bubble also frees you from what already landed — a UFO lift, a vortex, a
+		-- stun, a frost debuff — so the shield reads as "leave me alone" and not just "nothing
+		-- new". Flag first: anything re-stamping this tick is refused by the immunity gate.
+		Effects.cleanseHostile(kart)
+		Status.cleanse(kart, "debuff")
 		task.delay(DURATION, function()
 			if kart.Parent and tokenStillCurrent(kart, token) then
 				kart:SetAttribute("ShieldActive", false)
@@ -146,10 +154,14 @@ return Runtime.compile({
 
 		local skinId = Karts.getSkin(kart, "Shield")
 
+		if Karts.isLocalActivator(ownerId) then
+			VfxKit.clearVictimOverlays()
+		end
+
 		local prior = body:FindFirstChild("ShieldBubble")
 		if prior then prior:Destroy() end
 
-		Assets.playSound("Shield", "Raise", body, 0.7, skinId)
+		Assets.playSound("Shield", "Raise", body, 1.0, skinId)
 
 		-- The authored hexagon shell sizes itself to the kart and fires its own raise /
 		-- break bursts off the emitters baked into the model, so it needs no separate

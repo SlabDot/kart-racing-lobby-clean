@@ -33,6 +33,7 @@
 	    roleId   = <string>?,                  -- action=="role"  (nil clears; see RoleService)
 	    hidden   = <boolean>?,                 -- action=="roleHide" (nil toggles)
 	    op, team = <string>, 1|2,              -- action=="football" (see footballOp)
+	    op, forceWinner = <string>, <bool>?,   -- action=="round"    (see roundOp; winner = target)
 	    mode     = "day"|"night"|"auto",       -- action=="lighting" (server-wide; ignores target)
 	  }
 ]]
@@ -434,6 +435,56 @@ local function footballOp(payload: any): (string, boolean?)
 	return "unknown football op", false
 end
 
+-- Round-flow ops behind the panel's ROUND section, and the door /skip /endrace /fastwin /endmatch
+-- come through too — one implementation, so the two surfaces can't drift.
+--
+-- They drive whichever round system is actually running the caller's race: the in-lobby arena match
+-- they are racing or spectating, the single live one if they are in none, else the match-place round
+-- loop. Each just raises a flag the round loop reads at its next poll (see Match's `dev` table).
+function AdminActions.roundOp(player: Player, op: string, winnerId: number?): (string, boolean?)
+	local MatchManager = Import("MatchManager")
+	local match = MatchManager:MatchOf(player)
+	if not match then
+		local live = MatchManager:All()
+		match = if #live == 1 then live[1] else nil
+	end
+
+	if op == "endmatch" then
+		if not match then
+			return string.format("no in-lobby match to end (%d running)", #MatchManager:All()), false
+		end
+		match.dev.abort = true
+		return string.format("🛑 %s torn down — no payout, no win screen", match.id), true
+	end
+
+	local dev, where
+	if match then
+		dev, where = match.dev, string.format("%s (%s)", match.id, tostring(match.phase))
+	else
+		local RoundService = Import("RoundService")
+		if not RoundService.isRunning then
+			return "no race running here — start one with /matchmaking", false
+		end
+		dev, where = RoundService.dev, "the round loop"
+	end
+
+	local winner = winnerId and Players:GetPlayerByUserId(winnerId)
+	local named = if winner then (" · " .. winner.DisplayName) else ""
+	if op == "skip" then
+		dev.skip = true
+		return string.format("⏭ %s — phase cut short", where), true
+	elseif op == "endrace" then
+		dev.winnerId = winnerId
+		dev.endRace = true
+		return string.format("🏁 %s ends now%s", where, if winner then named .. " takes 1st" else ""), true
+	elseif op == "fastwin" then
+		dev.winnerId = winnerId
+		dev.rush = true
+		return string.format("⏩ %s → win screen%s", where, if winner then named .. " wins" else ""), true
+	end
+	return "unknown round op", false
+end
+
 -- dispatch returns a short human summary which the server relays back to the
 -- admin (AdminActionResult). An optional 2nd return = "did it land" (false =>
 -- the panel renders the status red instead of green).
@@ -462,6 +513,10 @@ local function dispatch(player: Player, payload: any): (string, boolean?)
 		return AdminGifts.request(payload, resolveTargets(payload.target))
 	elseif action == "football" then
 		return footballOp(payload)
+	elseif action == "round" then
+		-- EVERYONE can't win a race, so it just means "no forced winner".
+		local winnerId = if type(payload.target) == "number" and payload.forceWinner then payload.target else nil
+		return AdminActions.roundOp(player, tostring(payload.op), winnerId)
 	elseif action == "role" then
 		-- Single target only: a role persists, so "EVERYONE" is never what someone meant to click.
 		if type(payload.target) ~= "number" then return "pick one player for a role", false end

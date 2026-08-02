@@ -1,9 +1,18 @@
 --@title: RematchService
 --[[@description:
 	The win screen's "play again" vote. One session per live match, opened by MatchManager with the
-	roster it launched: each human member votes, and when every one of them still in the server has,
-	the same match — same mode, same teams, same AI fill — is relaunched once the old one has
-	finished tearing down.
+	roster it launched. Each human member votes, and once the old match has finished tearing down the
+	people who accepted go again — same mode, same sides, same AI fill, a full fresh cycle (map vote,
+	loadout, race).
+
+	A decline is a DROP, not a veto. Whoever hasn't accepted by then just isn't in the next match and
+	stays in the lobby, exactly like someone who quit; requiring everyone meant one idle player killed
+	the button for a whole lobby. So the vote resolves three ways:
+	  * two sides survive  -> relaunch with them (a 2v2 whose pair declined becomes a clean 1v1)
+	  * one side survives  -> nobody to race, so they go on the QUEUE for the same mode as a group and
+	                          land in the hub with the searching banner up (the 1v1 case: neither queue
+	                          path adds bots, so a lone accepter can never restart anything)
+	  * nobody accepted    -> everyone to the lobby, silently
 
 	Deliberately NOT a re-queue. A rematch is "these people, again", and the pad stations run modes
 	(1v1v1) that the Play menu's MatchModes list has no row for, so a trip back through the queues
@@ -14,6 +23,8 @@
 	Remotes:
 		RematchVote   (C->S)  { want: boolean }
 		RematchStatus (S->C)  { active, count, total, mine }  -- active=false ends the session
+		                      on the closing packet, the accepters also get
+		                      outcome = "relaunch" | "requeue" (what their press turned into)
 ]]
 
 local Players = game:GetService("Players")
@@ -106,17 +117,12 @@ local function resync(player: Player)
 	sendStatus(session, player, count, total)
 end
 
--- Everyone still here wants it. A lone survivor counts: a solo match against AI fill is a match, and
--- refusing to restart it would make the button dead for exactly the player with nobody to wait on.
-local function unanimous(session: Session): boolean
-	local count, total = tally(session)
-	return total > 0 and count == total
-end
-
-local function relaunch(session: Session)
-	-- Lazy: MatchLaunch -> MatchManager -> here, so requiring it at the top is a require cycle.
-	local MatchLaunch = Import("MatchLaunch")
-
+-- Who is actually coming back, and the sides they take. A decline is a DROP, not a veto: whoever has
+-- not accepted by the time the match tears down simply isn't in the next one, exactly like someone
+-- who quit. Requiring everyone made one idle player enough to kill the button for a whole lobby.
+-- Teams are the ones they just played minus everyone missing; a side emptied that way is dropped
+-- rather than sent in short, which is what turns a 2v2 whose pair declined into a clean 1v1.
+local function accepted(session: Session): ({ Player }, { { number } })
 	local players: { Player } = {}
 	local voted: { [number]: boolean } = {}
 	for _, p in present(session) do
@@ -125,12 +131,7 @@ local function relaunch(session: Session)
 			voted[p.UserId] = true
 		end
 	end
-	if #players == 0 then
-		return
-	end
 
-	-- Keep the sides they just played. A team emptied by leavers is dropped rather than sent in short,
-	-- which is what turns a 2v2 whose pair quit into a clean 1v1.
 	local teams: { { number } } = {}
 	for _, team in session.teams do
 		local kept: { number } = {}
@@ -143,12 +144,28 @@ local function relaunch(session: Session)
 			table.insert(teams, kept)
 		end
 	end
+	return players, teams
+end
+
+-- A race needs opposition: two surviving sides, or AI fill to be the other one. Neither queue path
+-- adds bots (MatchmakingService wants `teamSize * teamCount` humans, the pads hand their team
+-- straight to MatchLaunch), so `bots` is 0 for every match a player can actually reach — which makes
+-- the one accepter of a 1v1 the case this rules out, and the reason for the queue fallback below.
+local function viable(session: Session, teams: { { number } }): boolean
+	return #teams >= 2 or (session.bots or 0) > 0
+end
+
+local function relaunch(session: Session, players: { Player }, teams: { { number } })
+	-- Lazy: MatchLaunch -> MatchManager -> here, so requiring it at the top is a require cycle.
+	local MatchLaunch = Import("MatchLaunch")
 
 	MatchLog.event(session.id, "rematch → relaunching with %d player(s)", #players)
 	MatchLaunch.start({
 		players = players,
 		teams = teams,
-		modeId = session.modeId or "rematch",
+		-- The REAL mode, not a "rematch" label: it is what the next session requeues on if that one
+		-- fails to fill, and it lands in Analytics as the match's mode either way.
+		modeId = session.modeId,
 		teamSize = session.teamSize or #players,
 		bots = session.bots,
 		botTeamIds = session.botTeamIds,
@@ -159,6 +176,21 @@ local function relaunch(session: Session)
 				session.id, #players, tostring(reason)))
 		end
 	end)
+end
+
+-- Accepted a rematch that can't form. Their press meant "again", so hand them to the queue for the
+-- same mode as one group rather than dropping them in the lobby with nothing: they land in the hub
+-- with the searching banner up, cancelable like any other queue.
+local function requeue(session: Session, players: { Player }): boolean
+	local MatchmakingService = Import("MatchmakingService")
+	local modeId = session.modeId
+	if type(modeId) ~= "string" then
+		return false
+	end
+	local ok = MatchmakingService.EnqueueGroup(players, modeId, "lobby")
+	MatchLog.event(session.id, "rematch → %d player(s) requeued for %s (%s)",
+		#players, modeId, if ok then "queued" else "not queueable")
+	return ok
 end
 
 -- Called by MatchManager as it starts a match, with the party it launched.
@@ -191,6 +223,26 @@ function RematchService.open(matchId: string, players: { Player }, opts: {
 	broadcast(session)
 end
 
+-- One player walking off the win screen (Leave). Same effect a quitter has — the bar drops by one —
+-- except they are still in the server, so `present` would keep counting them and hold everyone else
+-- on a total they can never reach.
+function RematchService.drop(player: Player)
+	local matchId = sessionOf[player.UserId]
+	local session = matchId and sessions[matchId]
+	if not session then
+		return
+	end
+	local index = table.find(session.userIds, player.UserId)
+	if not index then
+		return
+	end
+	table.remove(session.userIds, index)
+	session.votes[player.UserId] = nil
+	sessionOf[player.UserId] = nil
+	Network:FireClient("RematchStatus", player, { active = false })
+	broadcast(session)
+end
+
 -- Called by MatchManager once the match has fully torn down (MatchId cleared, arena slot freed).
 function RematchService.close(matchId: string)
 	local session = sessions[matchId]
@@ -203,14 +255,37 @@ function RematchService.close(matchId: string)
 			sessionOf[uid] = nil
 		end
 	end
+
+	local players, teams = accepted(session)
+	local going = if #players > 0 then (if viable(session, teams) then "relaunch" else "requeue") else nil
+
+	-- `outcome` is only ever sent to the players it happened to: everyone else is on their way to the
+	-- lobby and has nothing to be told.
+	local coming: { [number]: boolean } = {}
+	for _, p in players do
+		coming[p.UserId] = true
+	end
 	for _, p in present(session) do
-		Network:FireClient("RematchStatus", p, { active = false })
+		Network:FireClient("RematchStatus", p, { active = false, outcome = if coming[p.UserId] then going else nil })
 	end
-	if unanimous(session) then
-		task.delay(RELAUNCH_DELAY, function()
-			relaunch(session)
-		end)
+
+	if not going then
+		return
 	end
+	task.delay(RELAUNCH_DELAY, function()
+		-- Re-decided rather than reusing the roster above: someone can quit inside this window, and a
+		-- 1v1 that lost half of itself has to fall through to the queue instead of launching a race
+		-- with one car on the grid.
+		local goingPlayers, goingTeams = accepted(session)
+		if #goingPlayers == 0 then
+			return
+		end
+		if viable(session, goingTeams) then
+			relaunch(session, goingPlayers, goingTeams)
+		else
+			requeue(session, goingPlayers)
+		end
+	end)
 end
 
 local function onVote(player: Player, payload: any)

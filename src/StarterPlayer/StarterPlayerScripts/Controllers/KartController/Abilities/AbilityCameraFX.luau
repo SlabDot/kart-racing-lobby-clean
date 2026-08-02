@@ -44,40 +44,43 @@ local RECIPES: { [string]: Recipe } = {
 	-- The two speed abilities carry no shake at all: going fast is sold by FOV and the rig backing
 	-- off, and trauma on top of that just reads as a crash you asked for.
 	NitroBoost = { shake = 0, fov = 12, dolly = 2.5, flash = 0.2, recoil = 0.5 },
-	Jump = { shake = 0.12, fov = 5, dolly = 1.2, recoil = 0.2 }, -- takeoff/landing shake already carries the hop
-	Shield = { shake = 0.12, fov = -3, flash = 0.25, recoil = 0.2 },
-	Shockwave = { shake = 0.55, fov = 16, dolly = 3.5, flash = 0.5, blur = 8, world = 0.8, recoil = 0.9 },
-	BlackHole = { shake = 0.45, fov = 14, dolly = 4, flash = 0.45, blur = 10, world = 0.7, recoil = 0.7 },
-	Invisibility = { shake = 0.1, fov = -4, flash = 0.3, blur = 5, recoil = 0.15 },
+	Jump = { shake = 0, fov = 5, dolly = 1.2, recoil = 0.2 }, -- takeoff/landing shake already carries the hop
+	Shield = { shake = 0, fov = -3, flash = 0.25, recoil = 0.2 },
+	Shockwave = { shake = 0.4, fov = 16, dolly = 3.5, flash = 0.5, blur = 8, world = 0.8, recoil = 0.9 },
+	BlackHole = { shake = 0.34, fov = 14, dolly = 4, flash = 0.45, blur = 10, world = 0.7, recoil = 0.7 },
+	Invisibility = { shake = 0, fov = -4, flash = 0.3, blur = 5, recoil = 0.15 },
 	BalloonBoost = { shake = 0, fov = 8, dolly = 2, recoil = 0.35 },
-	MiniMode = { shake = 0.15, fov = -8, flash = 0.2, recoil = 0.2 }, -- lens closes in as the kart shrinks
-	TNTDrop = { shake = 0.2, fov = 5, flash = 0.15, recoil = 0.3 },
-	TripMine = { shake = 0.15, fov = 4, recoil = 0.25 },
-	OilSpill = { shake = 0.1, fov = 3, recoil = 0.2 },
-	SpikeStrip = { shake = 0.1, fov = 3, recoil = 0.2 },
-	SmokeScreen = { shake = 0.12, fov = 4, blur = 4, recoil = 0.2 },
-	Magnetizer = { shake = 0.3, fov = 9, flash = 0.3, world = 0.35, recoil = 0.4 },
-	BEWARE = { shake = 0.3, fov = 10, flash = 0.35, world = 0.4, recoil = 0.5 },
-	CutTheBrakes = { shake = 0.2, fov = 6, flash = 0.3, recoil = 0.3 },
-	SlimeThrow = { shake = 0.2, fov = 6, flash = 0.2, recoil = 0.45 },
-	CloneCar = { shake = 0.25, fov = 8, dolly = 2, flash = 0.25, world = 0.2, recoil = 0.4 },
-	FreakyFriday = { shake = 0.35, fov = 14, dolly = 3, flash = 0.5, blur = 8, world = 0.3, recoil = 0.6 },
-	Rocket = { shake = 0.3, fov = 10, dolly = 2, flash = 0.25, world = 0.2, recoil = 0.65 }, -- the launch, not the hit
-	GiantMode = { shake = 0.6, fov = 18, dolly = 6, flash = 0.4, world = 0.7, recoil = 0.8 },
-	DiveStomp = { shake = 0.4, fov = 12, dolly = 3, flash = 0.3, world = 0.3, recoil = 0.7 },
-	DiscoFever = { shake = 0.3, fov = 10, flash = 0.5, world = 0.4, recoil = 0.5 },
-	FrostBlast = { shake = 0.35, fov = 10, flash = 0.4, blur = 5, world = 0.45, recoil = 0.55 },
-	FrostNova = { shake = 0.45, fov = 14, dolly = 3, flash = 0.5, blur = 7, world = 0.6, recoil = 0.8 },
-	IceLance = { shake = 0.25, fov = 8, flash = 0.25, world = 0.2, recoil = 0.5 },
-	Shatterwave = { shake = 0.55, fov = 16, dolly = 3.5, flash = 0.5, blur = 8, world = 0.75, recoil = 0.9 },
-	UFO = { shake = 0.3, fov = 10, dolly = 3, flash = 0.3, world = 0.35, recoil = 0.5 },
+	MiniMode = { shake = 0, fov = -8, flash = 0.2, recoil = 0.2 }, -- lens closes in as the kart shrinks
+	TNTDrop = { shake = 0.1, fov = 5, flash = 0.15, recoil = 0.3 },
+	TripMine = { shake = 0, fov = 4, recoil = 0.25 },
+	OilSpill = { shake = 0, fov = 3, recoil = 0.2 },
+	SpikeStrip = { shake = 0, fov = 3, recoil = 0.2 },
+	SmokeScreen = { shake = 0, fov = 4, blur = 4, recoil = 0.2 },
+	Magnetizer = { shake = 0.2, fov = 9, flash = 0.3, world = 0.35, recoil = 0.4 },
+	BEWARE = { shake = 0.2, fov = 10, flash = 0.35, world = 0.4, recoil = 0.5 },
+	CutTheBrakes = { shake = 0, fov = 6, flash = 0.3, recoil = 0.3 },
+	SlimeThrow = { shake = 0.1, fov = 6, flash = 0.2, recoil = 0.45 },
+	CloneCar = { shake = 0.14, fov = 8, dolly = 2, flash = 0.25, world = 0.2, recoil = 0.4 },
+	FreakyFriday = { shake = 0.26, fov = 14, dolly = 3, flash = 0.5, blur = 8, world = 0.3, recoil = 0.6 },
+	Rocket = { shake = 0.24, fov = 10, dolly = 2, flash = 0.25, world = 0.2, recoil = 0.65 }, -- the launch, not the hit
+	GiantMode = { shake = 0.42, fov = 18, dolly = 6, flash = 0.4, world = 0.7, recoil = 0.8 },
+	DiveStomp = { shake = 0.3, fov = 12, dolly = 3, flash = 0.3, world = 0.3, recoil = 0.7 },
+	DiscoFever = { shake = 0.18, fov = 10, flash = 0.5, world = 0.4, recoil = 0.5 },
+	FrostBlast = { shake = 0.26, fov = 10, flash = 0.4, blur = 5, world = 0.45, recoil = 0.55 },
+	FrostNova = { shake = 0.34, fov = 14, dolly = 3, flash = 0.5, blur = 7, world = 0.6, recoil = 0.8 },
+	IceLance = { shake = 0.16, fov = 8, flash = 0.25, world = 0.2, recoil = 0.5 },
+	Shatterwave = { shake = 0.4, fov = 16, dolly = 3.5, flash = 0.5, blur = 8, world = 0.75, recoil = 0.9 },
+	UFO = { shake = 0.2, fov = 10, dolly = 3, flash = 0.3, world = 0.35, recoil = 0.5 },
 }
 
-local DEFAULT: Recipe = { shake = 0.15, fov = 5, flash = 0.15, recoil = 0.3 }
+-- shake = 0 on a row is a decision, not a gap: an ability you cast on yourself (shield, mini, oil,
+-- smoke) is sold by the FOV move and the chassis recoil. Trauma is reserved for things that BANG, so
+-- that when the lens does shake it still means something.
+local DEFAULT: Recipe = { shake = 0.08, fov = 5, flash = 0.15, recoil = 0.3 }
 
 -- Being on the receiving end of a targeted ability: the lens snaps in and the screen goes red for
 -- a beat, so a hit you didn't see coming still registers as something that happened TO you.
-local VICTIM: Recipe = { shake = 0.4, fov = -6, flash = 0.45 }
+local VICTIM: Recipe = { shake = 0.3, fov = -6, flash = 0.45 }
 local VICTIM_TINT = Color3.fromRGB(255, 70, 70)
 
 local NEAR = 30 -- full strength inside this radius

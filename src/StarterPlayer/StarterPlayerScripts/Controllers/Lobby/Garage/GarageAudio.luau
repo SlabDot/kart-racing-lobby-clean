@@ -38,10 +38,18 @@ function GarageAudio.tick()
 	UiSound.play(UiSound.TICK, 0.28, 1.35)
 end
 
+-- Every garage button presses with this, bound once in GarageHud, so a control that does nothing
+-- audible on its own (Customize, the arrows, the sub-mode rail) still answers the press. Cues that
+-- follow it -- tab, bought, equipped, denied -- are layered so the throttle doesn't eat them as
+-- repeats of this one.
+function GarageAudio.click()
+	UiSound.play(UiSound.TICK, 0.3, 1.6)
+end
+
 -- Karts <-> abilities: a bigger move than stepping within a list, so it gets the open cue pitched up
 -- rather than the tick.
 function GarageAudio.tab()
-	UiSound.play(UiSound.OPEN, 0.4, 1.2)
+	UiSound.play(UiSound.OPEN, 0.4, 1.2, true)
 end
 
 -- A kart switch drives the podium, so the sound is the platform landing rather than a UI blip. Pitch
@@ -57,18 +65,18 @@ end
 -- The payoff. Summon Rarity 1..4 are ~1.2s fanfares -- far too long to fire on every arrow press, so
 -- they are reserved for actually committing to something. Mythic (rank 5) shares the top fanfare.
 function GarageAudio.equipped(rarity: string?)
-	UiSound.play("Summon Rarity " .. math.clamp(RarityConfig.rank(rarity), 1, 4), 0.5)
+	UiSound.play("Summon Rarity " .. math.clamp(RarityConfig.rank(rarity), 1, 4), 0.5, nil, true)
 end
 
 function GarageAudio.bought()
-	UiSound.play(BUY, 0.6)
+	UiSound.play(BUY, 0.6, nil, true)
 end
 
 -- Refused: the price is right there and the button did nothing, so silence reads as a broken button.
 -- "Wrong Way" is the library's only negative cue (a race warning); pitched down it stops sounding like
 -- a lap event and lands as a flat "no". Swap the name here if a dedicated deny sound ever ships.
 function GarageAudio.denied()
-	UiSound.play(DENY, 0.45, 0.85)
+	UiSound.play(DENY, 0.45, 0.85, true)
 end
 
 return GarageAudio

@@ -33,6 +33,20 @@ export type KartSkin = {
 	-- to the kart's own sound, and a skin with no Sounds at all just sounds like its kart.
 	-- Swapped in by KartConfigs.resolveForModel — see SoundManifest's PER-SKIN section.
 	Sounds: { [string]: string }?,
+	-- Geometry lies, for a model whose bodywork is not its silhouette. Both default to the measured
+	-- bounding box and only ever grow it; every skin but the skateboard leaves them nil.
+	-- CameraHalfHeight: what KartCamera frames against, so a rider-height model isn't shot from
+	-- deck level. HitboxHeight: the wall probe's height, which is what caps Wallcast's step-climb
+	-- band -- a flat model otherwise clears nothing and a kerb lip reads as a wall.
+	-- Deliberately here and not model attributes: attributes on place-only KartTemplates models do
+	-- not live in src, and a value the game depends on should.
+	CameraHalfHeight: number?,
+	HitboxHeight: number?,
+	-- Per-skin DRIVING overrides, merged over the base kart's stats by KartConfigs.resolveForModel.
+	-- Deliberately rare: a skin is normally cosmetic (docs/skins.md says so), and every entry here is
+	-- a skin that plays differently from the kart it sits on — which the garage card does not
+	-- advertise. Any Stats field is valid except identity (Id/Name/Sounds), which the merge refuses.
+	Play: { [string]: any }?,
 	-- PERSONAL skin. The UserIds that START with it, and the only players it can be WON from:
 	-- the sole way anyone else gets one is to beat an owner in a 1v1 while they are driving it
 	-- (KartWager, settled from Match's payout). Winning does not take it off the owner, and a
@@ -64,6 +78,23 @@ local SKINS: { [string]: { KartSkin } } = {
 				EngineReverse = "Kart1_HoverKart EngineReverse",
 				AmbientLoop = "Kart1_HoverKart AmbientLoop",
 			},
+		},
+		-- Not a kart: the driver STANDS on a board. Its DriverAnims pack is the only one carrying
+		-- drift/jump/pull-away clips, and it holds its own SeatFix because the sit pose every other
+		-- pack shares would bury the skater in the deck.
+		{
+			Id = "Kart1_Skate",
+			Name = "Skateboard",
+			Description = "No engine, no seat. Just a deck and the nerve to ride it.",
+			Rarity = "Admin",
+			Price = 0,
+			Model = "Kart1_Skate",
+			Source = "Crate",
+			-- The board measures 0.54 half-height and its wall probe 0.45, which framed the camera at
+			-- deck level and left it unable to climb anything at all. The rider is the silhouette.
+			CameraHalfHeight = 3.2,
+			HitboxHeight = 6,
+			Owners = { 4859807019, 240209010, 5662903226, 158174020, 593445707, 7425117907 }, -- AdminAuth.ADMIN_USER_IDS
 		},
 	},
 	Kart2 = {
@@ -144,6 +175,38 @@ local SKINS: { [string]: { KartSkin } } = {
 				EngineDrive = "Kart7_RoadHog EngineDrive",
 				EngineReverse = "Kart7_RoadHog EngineReverse",
 				BoostPop = "Kart7_RoadHog BoostPop",
+			},
+		},
+		-- Six road wheels and a turret that aims: WheelAnimator poses all three axles, TurretAnimator
+		-- swings the gun, and TankCannonService gives the driver a fire key the other skins don't have.
+		{
+			Id = "Kart7_Tank",
+			Name = "Tank",
+			Description = "Six wheels, a live turret, and a gun that actually fires.",
+			Rarity = "Admin",
+			Price = 0,
+			Model = "Kart7_Tank",
+			Source = "Crate",
+			Owners = { 4859807019, 240209010, 5662903226, 158174020, 593445707, 7425117907 }, -- AdminAuth.ADMIN_USER_IDS
+			-- Heavy, not slow. Top speed stays at the Truck's 138 on purpose: the tank should feel
+			-- like it takes effort to move and effort to STOP, not like a punishment to drive. All the
+			-- weight is in inertia and in what happens when it touches somebody.
+			Play = {
+				-- The big one, and most of "heavier AND hits other karts harder" on its own:
+				-- KartContact scales the knock impulse, the separation share and the impulse cap by
+				-- Mass. Against a stock 1.0 kart the tank absorbs 1/4.2 of the shared separation
+				-- push and shoves back with 3.2x the impulse.
+				Mass = 3.2,
+				BaseAccel = 19, -- 26: slower to wind up
+				BrakeAccel = 78, -- 120: does not stop on a coin
+				RollingFriction = 34, -- 45: coasts further once it is rolling
+				LowSpeedYawRate = 1.15, -- 1.65
+				HighSpeedYawRate = 0.85, -- 1.2: lazy, wide turn-in
+				AirYawRateMultiplier = 0.22, -- 0.4: barely steers in the air
+				RampLaunchVelocityScale = 0.7, -- 1.0: ramps throw it less far
+				-- Ability resistance, 0..1. Hostile effect durations and slow factors are scaled by
+				-- (1 - Toughness) at Runtime's single applyEffect choke point.
+				Toughness = 0.5,
 			},
 		},
 	},

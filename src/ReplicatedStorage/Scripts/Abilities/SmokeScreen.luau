@@ -13,6 +13,7 @@ local Karts = require(script.Parent.Util:WaitForChild("Karts"))
 local Effects = require(script.Parent.Util:WaitForChild("Effects"))
 local ActionFeed = require(script.Parent.Parent:WaitForChild("ActionFeed"))
 local Scope = require(script.Parent.Util:WaitForChild("Scope"))
+local VfxKit = require(script.Parent.Util:WaitForChild("VfxKit"))
 
 local EMIT_DURATION = 9
 local BLIND_SLOW_FACTOR = 0.6
@@ -142,6 +143,8 @@ return Runtime.compile({
 				return
 			end
 			if os.clock() > emitDeadline then return end
+			-- Per tick, so raising the bubble inside the cloud clears the blind immediately.
+			if Karts.isImmune(localKart) then return end
 			if ((Karts.getPos(localKart) or localBody.Position) - cloud.Position).Magnitude > CLOUD_RADIUS then return end
 
 			slowAccum += dt
@@ -160,6 +163,7 @@ return Runtime.compile({
 				gui.IgnoreGuiInset = true
 				gui.ResetOnSpawn = false
 				gui.DisplayOrder = 50
+				VfxKit.markVictimOverlay(gui)
 				gui.Parent = pg
 				local frame = Instance.new("Frame")
 				frame.Size = UDim2.new(1, 0, 1, 0)

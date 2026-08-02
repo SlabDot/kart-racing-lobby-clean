@@ -34,6 +34,7 @@ local UiSound = require(script.Parent.Parent:WaitForChild("Shared"):WaitForChild
 local BootGate = require(script.Parent.Parent:WaitForChild("Shared"):WaitForChild("BootGate"))
 local Keybinds = require(script.Parent.Parent:WaitForChild("Shared"):WaitForChild("Keybinds"))
 local AbilityIcon = require(script.Parent.Parent:WaitForChild("Shared"):WaitForChild("AbilityIcon"))
+local AssetPreload = require(script.Parent.Parent:WaitForChild("Shared"):WaitForChild("AssetPreload"))
 
 local SelectionController = {}
 
@@ -136,6 +137,7 @@ local function onPick(id: string)
 	local slotIndex = activeSlot
 	fireEquip("AbilityEquipRequest", id, slotIndex)
 	slotAbilities[slotIndex] = id -- optimistic; OnChange re-asserts
+	AssetPreload.warmAbility(id) -- the grid is still up; cache it before the grid spawns
 	GridSelector.setSelected(id)
 	refreshTabIcons() -- reflect the pick in the upper tab bar
 	-- Sequential flow: after picking, step to the next ability tab (Q -> E -> R) so the

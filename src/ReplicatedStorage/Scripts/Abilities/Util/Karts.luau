@@ -329,6 +329,17 @@ function Karts.isCloaked(kart: Model?): boolean
 	return typeof(until_) == "number" and workspace:GetServerTimeNow() <= until_
 end
 
+-- Immune (Shield's bubble, or a timed Effect_Immune_Until window). Immune karts are skipped by
+-- every hostile targeting path the way cloaked ones are, so a shielded racer is not merely
+-- unaffected — the cast never picks them up (no beam latch, no rocket lock, no trap trip).
+-- Effects.isImmune delegates here; kept attribute-only so Karts stays free of an Effects cycle.
+function Karts.isImmune(kart: Model?): boolean
+	if not kart then return false end
+	if kart:GetAttribute("ShieldActive") == true then return true end
+	local until_ = kart:GetAttribute("Effect_Immune_Until")
+	return typeof(until_) == "number" and workspace:GetServerTimeNow() <= until_
+end
+
 -- Match-layer scoping: abilities only ever target karts on the caster's layer. A free-roam
 -- kart (empty "MatchId") shares with everyone, so lobby/training casting is unaffected; karts
 -- in a different match are invisible to targeting. Mirrors client visibility/collision.
@@ -341,11 +352,12 @@ function Karts.sameLayer(a: Model?, b: Model?): boolean
 end
 
 -- Every kart whose OwnerUserId differs from excludeOwnerId, on the same match layer as the
--- excluder, and that has a Body. Cloaked karts are skipped unless includeCloaked = true.
--- Teammates are skipped as well — this is the broad phase every offensive path runs through,
--- so default-deny here is what keeps a missed call site ally-safe. A support ability that
--- deliberately reaches an ally (Magnetizer's draft) passes includeAllies.
-function Karts.opponents(excludeOwnerId: number, includeCloaked: boolean?, includeAllies: boolean?): { KartRef }
+-- excluder, and that has a Body. Cloaked karts are skipped unless includeCloaked = true, immune
+-- (shielded) karts unless includeImmune = true — a support scan that legitimately reaches a
+-- shielded ally passes it. Teammates are skipped as well — this is the broad phase every
+-- offensive path runs through, so default-deny here is what keeps a missed call site ally-safe.
+-- A support ability that deliberately reaches an ally (Magnetizer's draft) passes includeAllies.
+function Karts.opponents(excludeOwnerId: number, includeCloaked: boolean?, includeAllies: boolean?, includeImmune: boolean?): { KartRef }
 	local out: { KartRef } = {}
 	local selfKart = Karts.findByOwner(excludeOwnerId)
 	for _, m in MatchScene.eachKart() do
@@ -353,6 +365,7 @@ function Karts.opponents(excludeOwnerId: number, includeCloaked: boolean?, inclu
 		if typeof(oid) == "number" and oid ~= excludeOwnerId then
 			local body = Karts.getBody(m)
 			if body and (includeCloaked or not Karts.isCloaked(m)) and Karts.sameLayer(m, selfKart)
+				and (includeImmune or not Karts.isImmune(m))
 				and (includeAllies or not Karts.areAllies(selfKart, m))
 			then
 				table.insert(out, { kart = m, body = body, pos = Karts.getPos(m) or body.Position, ownerId = oid :: number })

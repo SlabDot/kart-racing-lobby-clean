@@ -143,7 +143,7 @@ function Integrator.step(
 				local lookX = state.position.X + dir.X * lookDist
 				local lookZ = state.position.Z + dir.Z * lookDist
 				local origin = Vector3.new(lookX, state.position.Y + 4, lookZ)
-				local ahead = workspace:Raycast(origin, Vector3.new(0, -(8 + restingYOffset), 0), rcParams)
+				local ahead = WallClassify.rayPastKarts(origin, Vector3.new(0, -(8 + restingYOffset), 0), rcParams)
 				local predictedY = state.position.Y + climbVY * dt
 				if ahead == nil then
 					detach = true -- nothing under the path ahead: launching off the lip

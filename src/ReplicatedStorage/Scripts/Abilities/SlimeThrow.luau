@@ -10,6 +10,7 @@ local TweenService = game:GetService("TweenService")
 local Karts = require(script.Parent.Util:WaitForChild("Karts"))
 local Assets = require(script.Parent.Util:WaitForChild("Assets"))
 local HandProp = require(script.Parent.Util:WaitForChild("HandProp"))
+local VfxKit = require(script.Parent.Util:WaitForChild("VfxKit"))
 local DriverActionConfig = require(ReplicatedStorage:WaitForChild("Config"):WaitForChild("DriverActionConfig"))
 
 local ACTION = "OverhandThrow"
@@ -167,6 +168,7 @@ local function drawSlimeOverlay(dur: number, look: typeof(BASE_LOOK))
 	gui.IgnoreGuiInset = true
 	gui.ResetOnSpawn = false
 	gui.DisplayOrder = 50
+	VfxKit.markVictimOverlay(gui)
 	gui.Parent = pg
 
 	-- Green wash across the whole screen, fading as the slow wears off.

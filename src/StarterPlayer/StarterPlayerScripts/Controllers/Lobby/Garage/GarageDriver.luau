@@ -146,8 +146,27 @@ local function mountOffset(): Vector3
 	return vec(MOUNT_OFFSET_ATTR, MOUNT_OFFSET_DEFAULT)
 end
 
+-- A pack whose driver isn't in the usual sit pose (Kart1_Skate stands) carries its own SeatFix and
+-- wins over the global dial, same precedence DriverAnimator uses.
+local PACK_SEAT_FIX_ATTR = "SeatFix"
+local PACK_SEAT_ROT_ATTR = "SeatRot"
+local activePack: Folder? = nil
+
 local function seatFix(): Vector3
+	local packFix = activePack and activePack:GetAttribute(PACK_SEAT_FIX_ATTR)
+	if typeof(packFix) == "Vector3" then
+		return packFix
+	end
 	return vec(SEAT_FIX_ATTR, SEAT_FIX_DEFAULT)
+end
+
+-- Euler degrees (YXZ) for a driver who doesn't face the way the seat does; see DriverAnimator.
+local function seatRot(): CFrame
+	local r = activePack and activePack:GetAttribute(PACK_SEAT_ROT_ATTR)
+	if typeof(r) ~= "Vector3" then
+		return CFrame.identity
+	end
+	return CFrame.fromEulerAnglesYXZ(math.rad(r.X), math.rad(r.Y), math.rad(r.Z))
 end
 
 -- The Root joint carries the seat fix; grabbing it once per rig keeps step() cheap. Matches
@@ -254,6 +273,11 @@ local function buildRig(): Model?
 			for _, d in clone:GetDescendants() do
 				if d:IsA("LuaSourceContainer") then
 					d:Destroy() -- Animate would put the default idle up against the kart one
+				elseif d:IsA("IKControl") then
+					-- Cloned off a player who is ON a kart, these are DriverGripIK's. Clone keeps their
+					-- Target/Pole pointing at the ORIGINAL kart's attachments, so the mannequin's arms
+					-- solve toward a kart on the other side of the map.
+					d:Destroy()
 				end
 			end
 			return clone
@@ -432,6 +456,7 @@ local function playIdle(kart: Model, kartId: string)
 		return
 	end
 	local pack = packFor(kart, kartId)
+	activePack = pack
 	if not pack then
 		warn(`[GarageDriver] no anim pack for {kartId}: ReplicatedStorage.DriverAnimations is missing, or has neither {kartId} nor {DEFAULT_PACK}`)
 		return
@@ -580,7 +605,7 @@ function GarageDriver.step()
 		root = rootMotor(model)
 	end
 	if root then
-		root.Transform = CFrame.new((seatFix() + throwDropNow(model, sp)) * scale)
+		root.Transform = CFrame.new((seatFix() + throwDropNow(model, sp)) * scale) * seatRot()
 	end
 end
 

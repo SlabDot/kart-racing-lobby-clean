@@ -129,10 +129,13 @@ local function countdownText(secondsLeft: number): string
 	if hours > 0 then
 		return `Resets in {hours}h {minutes}m`
 	end
+	-- Seconds stay on below the hour: the ability shelf runs a 10-minute cycle, so a minutes-only
+	-- clock sits frozen on one number for a minute at a time.
+	local seconds = secondsLeft % 60
 	if minutes > 0 then
-		return `Resets in {minutes}m`
+		return `Resets in {minutes}m {seconds}s`
 	end
-	return `Resets in {secondsLeft}s`
+	return `Resets in {seconds}s`
 end
 
 local function paintTimer()
@@ -209,7 +212,7 @@ local function paintCard(offer: any)
 	-- so a card here and a card in the garage read as the same design rather than two takes on rarity.
 	local rarityLabel = body:FindFirstChild("Rarity")
 	if rarityLabel and rarityLabel:IsA("TextLabel") then
-		rarityLabel.Text = string.upper(tostring(tier or ""))
+		rarityLabel.Text = tostring(tier or "")
 		RarityText.paint(rarityLabel, tier, RARITY_ROTATION)
 	end
 

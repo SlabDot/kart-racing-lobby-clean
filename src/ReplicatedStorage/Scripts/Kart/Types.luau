@@ -94,6 +94,9 @@ export type KartState = {
 	bounceStunTicksRemaining: number,
 	sustainTimer: number,
 	sustainBonus: number,
+	-- Applied surface speed multiplier, rate-limited on the way down so crossing onto a
+	-- slower surface bleeds the cap instead of stepping it. Rises snap.
+	surfaceSpeedMult: number,
 	-- Rubber-band catch-up: studs/s added to top speed, mirrored from the server-set
 	-- CatchupBonus kart attribute (scaled by the gap to the pack). Never negative -- 0 out in front.
 	catchupBonus: number,
@@ -242,6 +245,10 @@ export type KartState = {
 	-- Consecutive ticks the sampled slope has exceeded RampRollbackMinAngle;
 	-- ramp-rollback only injects once this passes RampSlopePersistTicks.
 	rampSlopeTicks: number,
+	-- Ticks left of the post-landing re-grip window: a momentum-preserving touchdown hands
+	-- velDirAngle the FLIGHT heading, so a drift held through the jump would resume frozen at
+	-- that misalignment (the ease is drift-gated). Seeded on landing, counted down in Tick.run.
+	landingRegripTicks: number,
 	wallRideActive: boolean,
 	wallRideNormal: Vector3?,
 	-- Ticks of contact-loss tolerated before a ride detaches: reset on contact,

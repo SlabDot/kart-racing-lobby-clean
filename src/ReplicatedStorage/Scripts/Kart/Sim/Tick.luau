@@ -72,6 +72,7 @@ function Tick.initialState(rootCFrame: CFrame, coins: number?): Types.KartState
 		bounceStunTicksRemaining = 0,
 		sustainTimer = 0,
 		sustainBonus = 0,
+		surfaceSpeedMult = 1,
 		catchupBonus = 0,
 		catchupAccel = 0,
 		brakesCut = false,
@@ -90,6 +91,7 @@ function Tick.initialState(rootCFrame: CFrame, coins: number?): Types.KartState
 		wheelGroundSmooth = { rootCFrame.Position.Y, rootCFrame.Position.Y, rootCFrame.Position.Y, rootCFrame.Position.Y },
 		wheelHoldTicks = { 0, 0, 0, 0 },
 		rampSlopeTicks = 0,
+		landingRegripTicks = 0,
 		wallRideActive = false,
 		wallRideNormal = nil,
 		wallRideGrace = 0,
@@ -265,11 +267,17 @@ function Tick.run(
 	end
 
 	state.prevDriftInput = input.drift
+	if state.landingRegripTicks > 0 then
+		state.landingRegripTicks -= 1
+	end
 	-- velDirAngle->yaw ease: motion follows facing. Paused only during bounce stun so a
 	-- wall rebound reads as a knockback for that beat, then steering owns the motion again.
 	-- (The old extra cos(yaw-velDir)<0 skip kept the mirrored post-bounce direction pinned
 	-- until the glide fully decayed — steer turned the nose but the kart kept sliding away.)
-	if not state.drift and state.bounceStunTicksRemaining == 0 then
+	-- The regrip window overrides the drift gate: a drift held through a jump stays armed, and
+	-- would otherwise resume on the touchdown tick with velDirAngle still on the FLIGHT heading
+	-- — sliding off misaligned until the slip cap's instant snap corrects it (the landing lurch).
+	if (not state.drift or state.landingRegripTicks > 0) and state.bounceStunTicksRemaining == 0 then
 		local arc = MathUtil.shortestArcDelta(state.yaw, state.velDirAngle)
 		local alpha = 1 - math.exp(-stats.FixedDt / stats.DriftReleaseTau)
 		state.velDirAngle = state.velDirAngle + arc * alpha

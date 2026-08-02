@@ -21,13 +21,37 @@ local KartSkinConfig = require(ReplicatedStorage:WaitForChild("Config"):WaitForC
 -- spawned model's Name is the skin's Model name — that's the lookup key, no extra attribute needed.
 -- Built once at load. (KartSkinConfig requires nothing, so this can't cycle back into here.)
 local SKIN_SOUNDS_BY_MODEL: { [string]: { [string]: string } } = {}
+-- Same lookup, for the rare skin that also DRIVES differently (KartSkinConfig.Play).
+local SKIN_PLAY_BY_MODEL: { [string]: { [string]: any } } = {}
+-- And for one whose measured bounding box misrepresents it (Kart1_Skate: the rider is the
+-- silhouette, not the deck). Values only ever GROW the measured box.
+local SKIN_GEOMETRY_BY_MODEL: { [string]: { camera: number?, hitbox: number? } } = {}
 for _, list in KartSkinConfig.Skins do
 	for _, s in list do
 		if s.Sounds then
 			SKIN_SOUNDS_BY_MODEL[s.Model] = s.Sounds
 		end
+		if s.CameraHalfHeight or s.HitboxHeight then
+			SKIN_GEOMETRY_BY_MODEL[s.Model] = { camera = s.CameraHalfHeight, hitbox = s.HitboxHeight }
+		end
+		if s.Play then
+			SKIN_PLAY_BY_MODEL[s.Model] = s.Play
+		end
 	end
 end
+
+-- Identity and the sound table are NOT overridable from a Play block: Id is what every ownership,
+-- analytics and progression lookup keys on, and Sounds has its own per-role merge below that a
+-- wholesale replace here would silently defeat.
+local PLAY_LOCKED: { [string]: boolean } = {
+	Id = true,
+	Name = true,
+	Description = true,
+	Icon = true,
+	Image = true,
+	Rarity = true,
+	Sounds = true,
+}
 
 -- Per-kart engine SFX. Values are SoundLibrary names (see AbilityAssetManager/
 -- SoundManifest); each is optional and falls back to the shared engine default when
@@ -94,6 +118,10 @@ export type PerKart = {
 	DriftReleaseBoost2Duration: number,
 	DriftReleaseBoost3Magnitude: number,
 	DriftReleaseBoost3Duration: number,
+	-- Throttle curve used INSTEAD of ACCEL_LAUNCH_MULT/ACCEL_TOP_MULT while a boost is
+	-- live (nitro, panel, drift release), so a boost accelerates as well as raising the cap.
+	BoostAccelLaunchMult: number,
+	BoostAccelTopMult: number,
 
 	CoinTopSpeedBonusPerCoin: number,
 	MaxCoins: number,
@@ -106,6 +134,10 @@ export type PerKart = {
 	AirYawRateMultiplier: number,
 	RampLaunchVelocityScale: number,
 	Mass: number,
+	-- 0..1 resistance to HOSTILE ability effects: hit durations and slow factors are scaled by
+	-- (1 - Toughness) at Runtime.applyEffect. 0 (the fleet default) is "no resistance"; this is not
+	-- immunity, which is a separate all-or-nothing flag (Effects.grantImmunity).
+	Toughness: number,
 
 	-- After holding >= SustainBoostSpeedThreshold * naturalTopSpeed for
 	-- SustainBoostHoldTime (throttling, not braking/drifting/bounce-stunned),
@@ -126,6 +158,13 @@ export type Extents = {
 	KartHalfLength: number,
 	KartHalfHeight: number,
 	KartHalfWidth: number,
+	-- Half-height the CAMERA frames against, so a model whose rider is most of its silhouette
+	-- isn't shot from deck level. Defaults to KartHalfHeight; a model may raise it with a
+	-- "CameraHalfHeight" attribute. Framing only — nothing physical reads it.
+	CameraHalfHeight: number,
+	-- Forced height for the wall probe, which is what caps Wallcast's step-climb band. nil = measure
+	-- it from the model. Grows upward from the body bottom, so ride height is unaffected.
+	ProbeHeight: number?,
 	KartCenter: Vector3,
 	-- Body-center height above the ground, derived so the model's lowest point (wheels)
 	-- rests on the road. Scaled by sizeScale at runtime (GiantMode/MiniMode).
@@ -257,6 +296,9 @@ function KartConfigs.resolveForModel(kartId: string, model: Model): Stats
 	out.KartHalfLength = bbSize.X / 2
 	out.KartHalfHeight = bbSize.Y / 2
 	out.KartHalfWidth = bbSize.Z / 2
+	local geom = SKIN_GEOMETRY_BY_MODEL[model.Name]
+	out.CameraHalfHeight = math.max(geom and geom.camera or 0, out.KartHalfHeight)
+	out.ProbeHeight = geom and geom.hitbox or nil
 	out.KartCenter = centerLocal
 	-- From the Body part alone, so a tall decoration doesn't inflate it.
 	out.ChassisHalfHeight = primary.Size.Y / 2
@@ -280,6 +322,20 @@ function KartConfigs.resolveForModel(kartId: string, model: Model): Stats
 		end
 		for role, soundName in skinSounds do merged[role] = soundName end
 		out.Sounds = merged
+	end
+
+	-- A skin may also re-tune the driving (Kart7_Tank). Applied LAST so it wins over the base kart
+	-- and over the geometry-derived values above, and keyed on the model name for the same reason
+	-- the sounds are: a skinned kart is a clone of the skin's template.
+	local skinPlay = SKIN_PLAY_BY_MODEL[model.Name]
+	if skinPlay then
+		for key, value in skinPlay do
+			if PLAY_LOCKED[key] then
+				warn(string.format("[KartConfigs] %s Play cannot override %q; ignored", model.Name, key))
+			else
+				(out :: any)[key] = value
+			end
+		end
 	end
 	return table.freeze(out) :: any
 end

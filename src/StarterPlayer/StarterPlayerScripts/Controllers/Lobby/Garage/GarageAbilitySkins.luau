@@ -88,6 +88,12 @@ type Tile = {
 	emoji: string?,
 }
 
+-- The "None" tile is the ability's OWN look, so it is owned exactly when the ability is. Treating it
+-- as owned unconditionally let a locked ability's default tile read (and price) as unlocked.
+local function ownsBase(abilityId: string?): boolean
+	return abilityId ~= nil and Data.ownedAbilitySet()[abilityId] == true
+end
+
 local function tilesFor(abilityId: string): { Tile }
 	local equipped = Data.equippedAbilitySkinOf(abilityId)
 	local ability = AbilityConfigs.get(abilityId)
@@ -97,7 +103,7 @@ local function tilesFor(abilityId: string): { Tile }
 		-- No skin = the ability's own look, so the tile wears the ability's own tier rather than a
 		-- flat Common that made a Rare UFO's default read below its skins.
 		{ id = "Default", name = if ability then ability.Name else "Default",
-		  rarity = AbilitySkinConfig.rarityOf(abilityId), owned = true,
+		  rarity = AbilitySkinConfig.rarityOf(abilityId), owned = ownsBase(abilityId),
 		  equipped = equipped == "Default", icon = baseImage, emoji = baseEmoji },
 	}
 	local isAdmin = game:GetService("Players").LocalPlayer:GetAttribute("IsAdmin") == true
@@ -128,7 +134,7 @@ function GarageAbilitySkins.stateFor(abilityId: string?): { owned: boolean, equi
 	end
 	local skin = if isNone then nil else AbilitySkinConfig.skinById(abilityId, skinId)
 	return {
-		owned = isNone or Data.ownsAbilitySkin(skinId),
+		owned = if isNone then ownsBase(abilityId) else Data.ownsAbilitySkin(skinId),
 		equipped = Data.equippedAbilitySkinOf(abilityId) == skinId,
 		isNone = isNone,
 		name = if skin then skin.Name else "None",
@@ -164,11 +170,11 @@ function GarageAbilitySkins.build(
 		if not t.owned then
 			sub = "🔒"
 		elseif isNone then
-			sub = if t.equipped then "✓ DEFAULT" else "DEFAULT"
+			sub = if t.equipped then "✓ Default" else "Default"
 		elseif t.equipped then
-			sub = "✓ " .. string.upper(t.rarity)
+			sub = "✓ " .. t.rarity
 		else
-			sub = string.upper(t.rarity)
+			sub = t.rarity
 		end
 		local tile = t
 		makeTile(i, t.name, sub, {
@@ -176,7 +182,12 @@ function GarageAbilitySkins.build(
 			emoji = t.emoji or (if isNone then "⊘" else "✨"),
 			accent = RarityConfig.color(t.rarity),
 			rarity = t.rarity,
-			locked = false,
+			locked = false, -- selectable: an unowned skin still has to be reachable to buy it
+			-- Re-read live, like the kart/paint/model rails: without this the tile ships the
+			-- template's default (no padlock, full-brightness art) and an unbought skin reads as owned.
+			showLock = function()
+				return not (if isNone then ownsBase(abilityId) else Data.ownsAbilitySkin(tile.id))
+			end,
 			selected = function()
 				return tile.id == GarageAbilitySkins.selected
 			end,

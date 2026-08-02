@@ -37,6 +37,9 @@ local PAD_RADIUS = 7 -- XZ studs from pad center to count as "standing on it"
 local PAD_EXIT_SLACK = 1.5 -- extra studs before an already-queued player loses the pad (anti-flicker)
 local PAD_Y_BAND = 8 -- vertical tolerance (HRP sits above the pad top)
 local COUNTDOWN_SECONDS = 5
+-- How long a station that CAN start but isn't full waits for the seats to fill before starting
+-- short-handed. Nobody is dropped when it fires: whoever is on the pads is the team they play.
+local WAIT_SECONDS = 45
 -- Cap on how long a launched station stays latched waiting for its party to leave (see launch).
 local LAUNCH_RELEASE_TIMEOUT = 30
 
@@ -45,9 +48,22 @@ local LobbyQueueService = {}
 local stations: { QueueLayout.Station } = {}
 -- Per-station runtime: each pad holds a TEAM (a list of userIds, up to station.teamSize), plus a
 -- countdown deadline. One pad = one team.
-type Runtime = { occupants: { [number]: { number } }, deadline: number?, launching: boolean }
+type Runtime = {
+	occupants: { [number]: { number } },
+	deadline: number?, -- full house: the short countdown before it launches
+	waitUntil: number?, -- short-handed: launch with whoever is standing here when this runs out
+	launching: boolean,
+	party: { number },
+}
 local runtime: { [string]: Runtime } = {}
 local lastBroadcast: string? = nil
+
+-- Players already handed to MatchLaunch. Their bodies keep standing on the pad for a while — an
+-- in-lobby match sets MatchId a frame later (MatchManager:Begin spawns the run), a teleport takes
+-- seconds — and every one of those frames used to re-count them as queued: the station read "full"
+-- with a spent countdown, so the card they were leaving behind froze on 0 and the panels on "Starting…".
+-- Committed means OUT of the queue, whatever their body is still doing.
+local committed: { [number]: boolean } = {}
 
 -- Mirrors the live InQueue attribute so the 4Hz poll only writes on a flip. Tracks the ATTRIBUTE
 -- rather than what we last asked for: ZoneService both revokes the flag on its own (entering a match
@@ -84,7 +100,7 @@ end
 local function rt(name: string): Runtime
 	local r = runtime[name]
 	if not r then
-		r = { occupants = {}, deadline = nil, launching = false }
+		r = { occupants = {}, deadline = nil, waitUntil = nil, launching = false, party = {} }
 		runtime[name] = r
 	end
 	return r
@@ -107,6 +123,11 @@ local function padUnderPlayer(player: Player): (QueueLayout.Station?, number?, n
 	-- In an active match (instancing): not available to matchmake.
 	local matchId = player:GetAttribute("MatchId")
 	if typeof(matchId) == "string" and matchId ~= "" then
+		return nil, nil, math.huge
+	end
+	-- Handed to a match already: the pad is free the instant the party is committed, not whenever the
+	-- match gets round to stamping them.
+	if committed[player.UserId] then
 		return nil, nil, math.huge
 	end
 	-- Already queued in the Play menu: the ticket wins and the pad releases them. Holding both would
@@ -188,6 +209,21 @@ local function occupantCount(station: QueueLayout.Station): number
 	return n
 end
 
+-- Pads with anyone on them. Two of those is a match: a 3v3 station that never fills starts 1v1 or
+-- 2v2 on the wait timer, and a 3v3v3 starts 2v2v1 — the pads carry the teams, so a short-handed
+-- launch is the same launch with smaller teams.
+local function occupiedPads(station: QueueLayout.Station): number
+	local n = 0
+	local occ = rt(station.name).occupants
+	for _, pad in station.pads do
+		local team = occ[pad.index]
+		if team and #team > 0 then
+			n += 1
+		end
+	end
+	return n
+end
+
 -- Full = every pad has its full team (all slots taken).
 local function isFull(station: QueueLayout.Station): boolean
 	if #station.pads == 0 then
@@ -216,12 +252,37 @@ local function stationPlayers(station: QueueLayout.Station): { Player }
 	return players
 end
 
+local function uncommit(r: Runtime)
+	for _, uid in r.party do
+		committed[uid] = nil
+	end
+	table.clear(r.party)
+end
+
+-- Every member is out of this server's queue for good: gone, or carrying the MatchId an in-lobby
+-- match stamps on them.
+local function partyGone(r: Runtime): boolean
+	for _, uid in r.party do
+		local p = Players:GetPlayerByUserId(uid)
+		if p then
+			local matchId = p:GetAttribute("MatchId")
+			if not (typeof(matchId) == "string" and matchId ~= "") then
+				return false
+			end
+		end
+	end
+	return true
+end
+
 local function launch(station: QueueLayout.Station)
 	local r = rt(station.name)
 	if r.launching then
 		return
 	end
 	r.launching = true
+	-- Spent the moment it fires. Nothing below clears these while the party is still standing here, and
+	-- a deadline in the past renders as a countdown pinned at 0 on both the card and the pad panels.
+	r.deadline, r.waitUntil = nil, nil
 
 	local players = stationPlayers(station)
 	-- One pad = one team, in pad order.
@@ -233,6 +294,12 @@ local function launch(station: QueueLayout.Station)
 		end
 	end
 
+	table.clear(r.party)
+	for _, p in players do
+		committed[p.UserId] = true
+		table.insert(r.party, p.UserId)
+	end
+
 	MatchLaunch.start({
 		players = players,
 		teams = teams,
@@ -242,24 +309,36 @@ local function launch(station: QueueLayout.Station)
 		if not ok then
 			warn(string.format("[LobbyQueueService] station %q could not launch (%d player(s)): %s — the countdown restarts",
 				station.name, #players, tostring(reason)))
+			uncommit(r) -- still standing on their pads: give them the queue back
 			r.launching = false
-			r.deadline = nil
+			r.deadline, r.waitUntil = nil, nil
 			return
 		end
-		-- Hold the latch until the party is actually off the pads, whichever way they left (a
-		-- teleport removes them; an in-lobby match gives them a MatchId, which drops them from
-		-- occupancy). Releasing it right away would let the station fire a SECOND launch for players
-		-- who are still standing there mid-handoff; never releasing it killed the station for the
-		-- rest of the server's life, since `tick` only launches while `not launching`.
+		-- Hold the latch until the PARTY is gone, not until the pads are empty. On the old test one
+		-- bystander who stepped on after the launch kept the station latched for the whole timeout —
+		-- and a latched station still takes players, still lights its beams, and never counts down.
 		task.spawn(function()
 			local deadline = os.clock() + LAUNCH_RELEASE_TIMEOUT
 			repeat
 				task.wait(1)
-			until #stationPlayers(station) == 0 or os.clock() > deadline
+			until partyGone(r) or os.clock() > deadline
+			uncommit(r)
 			r.launching = false
-			r.deadline = nil
+			r.deadline, r.waitUntil = nil, nil
 		end)
 	end)
+end
+
+-- Seconds until this station launches, and whether that's the full-house countdown rather than the
+-- wait timer. Both are "time until the match starts" to a player, but only the first one earns the
+-- starting cue and the "Starting…" wording.
+local function timerOf(r: Runtime): (number?, boolean)
+	if r.deadline then
+		return math.max(0, math.ceil(r.deadline - os.clock())), true
+	elseif r.waitUntil then
+		return math.max(0, math.ceil(r.waitUntil - os.clock())), false
+	end
+	return nil, false
 end
 
 local function snapshot(): { [string]: any }
@@ -270,16 +349,16 @@ local function snapshot(): { [string]: any }
 		for i = 1, #station.pads do
 			pads[i] = r.occupants[i] or {}
 		end
-		local countdown: number? = nil
-		if r.deadline then
-			countdown = math.max(0, math.ceil(r.deadline - os.clock()))
-		end
+		local countdown, starting = timerOf(r)
 		payload[station.name] = {
 			capacity = #station.pads * station.teamSize,
 			count = occupantCount(station),
 			teamCount = #station.pads,
 			teamSize = station.teamSize,
 			countdown = countdown,
+			starting = starting, -- false while it's the wait timer: the seats can still fill
+			launching = r.launching, -- the party is on its way out; the pads read empty already
+
 			pads = pads, -- pads[i] = { userId, ... } (the team standing on pad i)
 		}
 	end
@@ -297,8 +376,9 @@ local function displayKey(): string
 		for i = 1, #station.pads do
 			pads[i] = table.concat(r.occupants[i] or {}, ",")
 		end
-		local countdown = if r.deadline then math.max(0, math.ceil(r.deadline - os.clock())) else -1
-		table.insert(parts, string.format("%s|%d|%s", station.name, countdown, table.concat(pads, ";")))
+		local countdown, starting = timerOf(r)
+		table.insert(parts, string.format("%s|%d|%s|%s|%s",
+			station.name, countdown or -1, tostring(starting), tostring(r.launching), table.concat(pads, ";")))
 	end
 	return table.concat(parts, "/")
 end
@@ -313,7 +393,10 @@ local function tick()
 	for _, station in stations do
 		local r = rt(station.name)
 		local full = isFull(station)
-		if full and not r.launching then
+		if r.launching then
+			-- Latched: the last party is still on its way out (see launch).
+		elseif full then
+			r.waitUntil = nil
 			if not r.deadline then
 				r.deadline = os.clock() + COUNTDOWN_SECONDS
 				for _, p in stationPlayers(station) do
@@ -322,8 +405,20 @@ local function tick()
 			elseif os.clock() >= r.deadline then
 				launch(station)
 			end
-		elseif not full then
+		else
 			r.deadline = nil
+			-- Two occupied pads is a match, whatever the station is nominally sized for. The timer only
+			-- runs while that's true, so a lone player standing on a pad never starts a countdown to a
+			-- match they'd be the only one in.
+			if occupiedPads(station) >= 2 then
+				if not r.waitUntil then
+					r.waitUntil = os.clock() + WAIT_SECONDS
+				elseif os.clock() >= r.waitUntil then
+					launch(station)
+				end
+			else
+				r.waitUntil = nil
+			end
 		end
 	end
 
@@ -368,6 +463,9 @@ function LobbyQueueService:Start()
 	Players.PlayerRemoving:Connect(function(p)
 		untrackQueueFlag(p)
 		optOut[p] = nil
+		-- A commit outlives the player it was made for by up to LAUNCH_RELEASE_TIMEOUT; without this, a
+		-- teleport that bounces someone straight back can't claim a pad until it expires.
+		committed[p.UserId] = nil
 	end)
 	Network.OnServerEvent("QueueLeaveRequest"):Connect(function(p: Player)
 		if leaveLimit:CheckRate(p) then

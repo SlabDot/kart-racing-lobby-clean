@@ -131,7 +131,10 @@ function GarageHud.build()
 		S.card.levelBadge = if flat and flat:IsA("TextLabel") then flat else nil
 	end
 	S.card.xpFill = barHolder:FindFirstChild("Filler")
-	S.card.rewardLine = levelHolder:FindFirstChild("NextReward")
+	-- NextReward is authored copy, never written from here. The right end of that same row, authored as
+	-- a placeholder "x2" (there is no XP multiplier) and shipped misspelt, carries the payout.
+	local rewardVolts = levelHolder:FindFirstChild("Muliplier") or levelHolder:FindFirstChild("Multiplier")
+	S.card.rewardVolts = if rewardVolts and rewardVolts:IsA("TextLabel") then rewardVolts else nil
 	S.card.bits = { levelHolder } -- hidden in the ABILITIES mode by setMode
 
 	-- Stat rows are dropped: the imported design ships no rows, and setStat no-ops on an empty statBars.
@@ -186,11 +189,16 @@ function GarageHud.build()
 	-- not-yet-authored control never crashes the garage. Expected authored nodes under KartsGarage:
 	--   CurrencyDisplay.Money · CloseButton · PrevButton · NextButton
 	--   CTA{ EquipButton, BuyButton, PriceLabel, CustomiseBtn, BackBtn }
+	-- Every garage control presses through here or through bindWidget below, so the click cue is bound
+	-- in these two places rather than repeated at each call site — a button added later gets it free.
 	local function bindBtn(b: Instance?, fn: () -> ())
 		if b and b:IsA("GuiButton") then
 			b.Active = true
 			UIAnim.bindButton(b)
-			b.Activated:Connect(fn)
+			b.Activated:Connect(function()
+				GarageAudio.click()
+				fn()
+			end)
 		end
 	end
 
@@ -282,7 +290,10 @@ function GarageHud.build()
 		if hit and hit:IsA("GuiButton") then
 			hit.Active = true
 			UIAnim.bindButton(hit, { target = widget })
-			hit.Activated:Connect(fn)
+			hit.Activated:Connect(function()
+				GarageAudio.click()
+				fn()
+			end)
 		end
 	end
 	-- onAction already branches on owned/locked and on the active mode, so BUY and EQUIP are the same

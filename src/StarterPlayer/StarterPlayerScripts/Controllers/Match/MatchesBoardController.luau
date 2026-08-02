@@ -6,15 +6,13 @@
 	World-space SurfaceGui GuiButtons don't fire .Activated here (clicks pass through with
 	gameProcessed=false, like every other world UI in this game), so we raycast the click onto the
 	surface part and resolve what it landed on ourselves. Hitting a match row (each carries a `MatchId`
-	attribute stamped by LeaderboardService) spectates that match; hitting the panel anywhere else opens
-	the on-screen MatchSpetcate list (MatchListController) to browse. No-ops on a place without
-	surfaces. ]]
+	attribute stamped by LeaderboardService) spectates that match; hitting the panel anywhere else picks
+	a live match for you. No-ops on a place without surfaces. ]]
 
 local Players = game:GetService("Players")
 local UserInputService = game:GetService("UserInputService")
 
 local MatchSpectate = require(script.Parent:WaitForChild("MatchSpectateController"))
-local MatchList = require(script.Parent:WaitForChild("MatchListController"))
 
 local MatchesBoardController = {}
 
@@ -109,13 +107,13 @@ local function tryClick(ray: Ray)
 		return
 	end
 	-- A hit on a painted row (its Spectate button included) watches that match directly; a hit anywhere
-	-- else on the panel opens the browse list. Testing the row FIRST is the point — MatchList.Open()
-	-- succeeds whenever the screen exists, so checking it first made the per-row path unreachable.
+	-- else on the panel drops you into whichever match is live, since the board is the one place a lobby
+	-- player goes to watch something.
 	local id = matchIdAtHit(part, sg, hit.Position)
 	if id then
 		MatchSpectate.WatchMatch(id)
 	else
-		MatchList.Open()
+		MatchSpectate.WatchAny()
 	end
 end
 

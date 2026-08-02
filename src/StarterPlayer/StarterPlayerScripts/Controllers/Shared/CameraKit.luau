@@ -316,8 +316,46 @@ local function watch(dt: number)
 	end
 end
 
+-- Roblox's PlayerModule only runs its transparency controller while one of ITS camera controllers is
+-- active, and CameraType.Scriptable switches that off — so whatever LocalTransparencyModifier the
+-- character is wearing at that instant is frozen there. Zoom to first person (parts at 1 = invisible),
+-- then walk into training: the kart cam goes Scriptable and the player's own rider stays invisible for
+-- as long as anything scripted drives the camera. Clearing it is safe — the module takes the property
+-- back the moment the camera returns to Custom.
+local function unfreezeLocalCharacter()
+	local char = Players.LocalPlayer and Players.LocalPlayer.Character
+	if not char then
+		return
+	end
+	for _, d in char:GetDescendants() do
+		if d:IsA("BasePart") or d:IsA("Decal") then
+			(d :: any).LocalTransparencyModifier = 0
+		end
+	end
+end
+
+local typeConn: RBXScriptConnection? = nil
+
+local function watchCameraType()
+	if typeConn then
+		typeConn:Disconnect()
+		typeConn = nil
+	end
+	local c = cam()
+	if not c then
+		return
+	end
+	typeConn = c:GetPropertyChangedSignal("CameraType"):Connect(function()
+		if c.CameraType ~= Enum.CameraType.Custom then
+			task.defer(unfreezeLocalCharacter) -- after the module has stood its controller down
+		end
+	end)
+end
+
 if RunService:IsClient() then
 	RunService.Heartbeat:Connect(watch)
+	watchCameraType()
+	Workspace:GetPropertyChangedSignal("CurrentCamera"):Connect(watchCameraType)
 end
 
 return CameraKit

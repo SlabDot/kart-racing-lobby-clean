@@ -297,7 +297,9 @@ function RemoteContactProvider.new(opts: Options): Provider
 				halfLength = rHalfLength,
 				halfWidth = rHalfWidth,
 				centerLocal = rCenterLocal,
-				ramming = model:GetAttribute("Ramming") == true,
+				-- Server-stamped window (AbilityService.grantRamWindow), on the shared server clock. This
+				-- decides whether WE get flung, so it can't come from the rammer's own client.
+				ramming = (tonumber(model:GetAttribute("RamUntil")) or 0) > workspace:GetServerTimeNow(),
 			}
 			local rOffset = MathUtil.yawRotate(rCenterLocal, rYaw)
 			local dx = (curr.X + rOffset.X) - ownCenterX

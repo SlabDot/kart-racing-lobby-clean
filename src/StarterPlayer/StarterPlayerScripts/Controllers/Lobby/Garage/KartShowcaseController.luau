@@ -19,7 +19,6 @@
 ]]
 
 local RunService = game:GetService("RunService")
-local StarterGui = game:GetService("StarterGui")
 local UserInputService = game:GetService("UserInputService")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local Players = game:GetService("Players")
@@ -35,7 +34,6 @@ local Controllers = script:FindFirstAncestor("Controllers")
 local DataController = require(Controllers.DataController)
 local Monetization = require(Controllers:WaitForChild("Monetization"):WaitForChild("MonetizationController"))
 local MenuManager = require(Controllers:WaitForChild("Shared"):WaitForChild("MenuManager"))
-local PlayerState = require(Controllers:WaitForChild("Shared"):WaitForChild("PlayerState"))
 local UI = require(Controllers:WaitForChild("Shared"):WaitForChild("UI"))
 local ScreenFade = require(Controllers:WaitForChild("Shared"):WaitForChild("ScreenFade"))
 local GarageAudio = require(script.Parent:WaitForChild("GarageAudio"))
@@ -63,17 +61,6 @@ KartShowcaseController.setCinematic = GarageHud.setCinematic
 -- Skin art that has to be fetched from the web can't be built on the frame it's first shown, so start
 -- it at OPEN — by the time the abilities rail is reached it's ready. Today that's just Wingman, whose
 -- gunners are the player's friends' real avatars (seconds of web calls + rig builds).
--- ScoreboardController owns the core player list inside a match/spectate (Tab is its board there), so
--- never hand it back on a garage that closed straight into one.
-local function setPlayerList(on: boolean)
-	if on and (PlayerState.isMatch() or PlayerState.get() == PlayerState.Zone.Spectate) then
-		return
-	end
-	pcall(function()
-		StarterGui:SetCoreGuiEnabled(Enum.CoreGuiType.PlayerList, on)
-	end)
-end
-
 local function prewarmAbilityArt()
 	if Data.equippedAbilitySkinOf("Rocket") ~= "Rocket_Wingman" then
 		return
@@ -138,7 +125,6 @@ function KartShowcaseController.Open()
 			GarageShowroom.build() -- place every kart on its podium + colour any LEDs by rarity
 			GarageShowroom.applyFocusVisibility() -- reveal only the focused kart
 			UI.setContext("showcase", true, "Garage")
-				setPlayerList(false) -- the core list overlaps the garage ✕, so it must go while we're in here
 			-- Kick off the rise reveal: drop every Upper Part and cascade them (+ their karts) up the ring.
 			GarageShowroom.triggerRiseAll(Cfg.RISE_TIME, Cfg.RISE_STAGGER)
 			S.card.stage = "browse" -- every open starts in the browse (kart-pick) stage
@@ -291,7 +277,6 @@ function KartShowcaseController.releaseGarage()
 		S.card.statsPopup.Visible = false
 	end
 	UI.setContext("showcase", false, "Garage") -- lobby chrome returns under black
-	setPlayerList(true)
 	GarageFocus.exitRoom() -- snap the camera back to the lobby (hidden under black)
 	if S.screen then
 		S.screen.Enabled = false
@@ -375,41 +360,49 @@ function KartShowcaseController:Start()
 	-- skin not for sale) produced no output anywhere. Console-only for now; the garage has no
 	-- purchase-error UI yet.
 	local Notice = require(Controllers:WaitForChild("Shared"):WaitForChild("Notice"))
-	-- Only the shelf's refusals get words. The rest are still console-only (the garage has no purchase
-	-- -error UI yet), but a kart rotating off the shelf is a state the player can't see coming and
-	-- can't fix — a silent dead button there reads as the garage being broken.
-	local STOCK_REFUSAL = {
+	-- Every reason both economy services can send. A refusal with no words used to pass silently, which
+	-- is indistinguishable from a button that does nothing at all — the state a broken equip guard sat in
+	-- unnoticed. Anything not listed still speaks, via the fallback.
+	local REFUSAL = {
 		["not-on-shelf"] = "Not stocked right now. Check back after the restock",
 		-- Reachable on EQUIP now that skins sell without the kart under them: owning the look and not the
 		-- kart is a normal state, and a tap that does nothing has to say which of the two is missing.
 		["need-kart"] = "Buy the kart first to put this skin on it",
-	}
-	Network.OnClientEvent("KartShopResult"):Connect(function(action, ok, id, reason)
-		if ok == false then
-			local words = STOCK_REFUSAL[reason]
-			if words then
-				Notice.flash(words)
-			end
-			warn(string.format("[KartShowcase] %s refused for %s: %s", tostring(action), tostring(id), tostring(reason)))
-		end
-	end)
-
-	-- The ability-skin twin of the above, which had no listener at all: every refusal on that tab was
-	-- silent, including the two the player can actually act on.
-	local SKIN_REFUSAL = {
 		["need-ability"] = "Unlock the ability first to wear its skin",
+		["not-enough"] = "Not enough Volts",
 		["not-enough-volts"] = "Not enough Volts",
-		["not-for-sale"] = "That skin isn't for sale",
+		["not-for-sale"] = "That one isn't for sale",
+		["not-owned"] = "You don't own that yet",
+		["owned"] = "You already own that",
+		["admin-only"] = "That one isn't obtainable",
+		["unknown"] = "That item no longer exists",
+		["unknown-ability"] = "That ability no longer exists",
+		["no-profile"] = "Your data is still loading — try again in a second",
 	}
-	Network.OnClientEvent("AbilitySkinResult"):Connect(function(action, ok, id, reason)
-		if ok == false then
-			local words = SKIN_REFUSAL[reason]
-			if words then
-				Notice.flash(words)
-			end
-			warn(string.format("[KartShowcase] %s refused for %s: %s", tostring(action), tostring(id), tostring(reason)))
+	-- Which widget flinches, for the two refusals that name one. Both of these play the deny cue
+	-- themselves, so the bare cue below is only for reasons that point at nothing in particular.
+	local FLINCH = {
+		["not-on-shelf"] = GarageRefresh.denyStock,
+		["not-enough"] = GarageRefresh.denyPurchase,
+		["not-enough-volts"] = GarageRefresh.denyPurchase,
+	}
+	local function refused(action, id, reason)
+		Notice.flash(REFUSAL[reason] or "That didn't go through")
+		local flinch = FLINCH[reason]
+		if flinch then
+			flinch()
+		else
+			GarageAudio.denied()
 		end
-	end)
+		warn(string.format("[KartShowcase] %s refused for %s: %s", tostring(action), tostring(id), tostring(reason)))
+	end
+	for _, remote in { "KartShopResult", "AbilitySkinResult" } do
+		Network.OnClientEvent(remote):Connect(function(action, ok, id, reason)
+			if ok == false then
+				refused(action, id, reason)
+			end
+		end)
+	end
 
 	-- Which items have a Robux price is a round trip, and it can land after the garage is already up.
 	-- Repaint when it does, or the BUY-ROBUX button stays hidden until the next time focus moves.

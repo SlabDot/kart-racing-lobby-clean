@@ -387,19 +387,19 @@ end
 
 -- Detonation reaction for a caught kart. Runs on the victim's own client only
 -- (applyLocalAoE), so the stamp lands on the locally-integrated kart.
-local function blastKart(kart: Model, detonationPos: Vector3)
+local function blastKart(kart: Model, detonationPos: Vector3, C: { [string]: any })
 	local body = Karts.getBody(kart)
 	if not body then return end
 	-- A nick, not a launch: cap their speed briefly, plus an optional light shove
 	-- away from the blast. Momentum-preserving — no fling/tumble.
-	Effects.slow(kart, CONFIG.HitSlowFactor, CONFIG.HitSlowSeconds)
-	if CONFIG.HitShoveOutStudsSec > 0 or CONFIG.HitHopUpStudsSec > 0 then
+	Effects.slow(kart, C.HitSlowFactor, C.HitSlowSeconds)
+	if C.HitShoveOutStudsSec > 0 or C.HitHopUpStudsSec > 0 then
 		local away = (Karts.getPos(kart) or body.Position) - detonationPos
 		local flat = Vector3.new(away.X, 0, away.Z)
 		if flat.Magnitude < 1e-3 then
 			flat = -(Karts.getCFrame(kart) or body.CFrame).RightVector
 		end
-		Effects.fling(kart, flat, CONFIG.HitShoveOutStudsSec, CONFIG.HitHopUpStudsSec)
+		Effects.fling(kart, flat, C.HitShoveOutStudsSec, C.HitHopUpStudsSec)
 	end
 end
 
@@ -420,7 +420,7 @@ local function burstEmitters(root: Instance?)
 	end
 end
 
-local function detonate(ownerId: number, pos: Vector3)
+local function detonate(ownerId: number, pos: Vector3, C: { [string]: any })
 	-- Boom VFX. The authored VFX/Explosion is a burst rig (Enabled=false emitters), so
 	-- parenting isn't enough — kick every emitter once. Generous lifetime for slow smoke.
 	local boom = Assets.spawnVFX("Rocket", "RocketExplosion", MatchScene.localVfxParent(), CFrame.new(pos), 3)
@@ -445,8 +445,8 @@ local function detonate(ownerId: number, pos: Vector3)
 		VFX.playSound(boomAnchor, "rbxassetid://138081500", 1.0)
 	end
 	-- Victim-authoritative blast — only the hit kart's client reacts.
-	Traps.applyLocalAoE(ownerId, pos, CONFIG.ExplosionRadiusStuds, function(kart)
-		blastKart(kart, pos)
+	Traps.applyLocalAoE(ownerId, pos, C.ExplosionRadiusStuds, function(kart)
+		blastKart(kart, pos, C)
 	end)
 end
 
@@ -515,9 +515,25 @@ end
 -- Fire one homing missile from `startCF` at `initialTarget`. Homes and detonates on
 -- proximity (or timeout / max range); re-acquires the nearest opponent if the target
 -- dies mid-flight. Self-contained: its own Scope cleans the Heartbeat.
-local function fireMissile(ownerId: number, launcherKart: Model, startCF: CFrame, initialTarget: Model?, spreadMul: number?, launchDirOverride: Vector3?)
+-- Per-shot flight tuning: a sparse table of CONFIG keys, so ONE projectile can fly differently
+-- (the Tank's cannon fires a big, fast, straight shell) without a second copy of the integrator.
+-- FLIGHT and SIZE only -- the blast deliberately stays shared, so every rocket in the game lands
+-- the same hit and there is one place to balance it.
+local function tuned(overrides: { [string]: any }?): { [string]: any }
+	if not overrides then
+		return CONFIG :: any
+	end
+	local t = table.clone(CONFIG :: any)
+	for k, v in overrides do
+		t[k] = v
+	end
+	return t
+end
+
+local function fireMissile(ownerId: number, launcherKart: Model, startCF: CFrame, initialTarget: Model?, spreadMul: number?, launchDirOverride: Vector3?, overrides: { [string]: any }?)
 	local scope = Scope.new()
 	local spread = spreadMul or 1
+	local C = tuned(overrides)
 
 	-- Projectile: authored Ammo model or a procedural part. Anchored + non-colliding;
 	-- CFrame/PivotTo'd each frame.
@@ -526,7 +542,7 @@ local function fireMissile(ownerId: number, launcherKart: Model, startCF: CFrame
 	local proj: BasePart
 	if missileInst and missileInst:IsA("Model") and missileInst.PrimaryPart then
 		model = missileInst
-		if CONFIG.AmmoScale ~= 1 then model:ScaleTo(CONFIG.AmmoScale) end
+		if C.AmmoScale ~= 1 then model:ScaleTo(C.AmmoScale) end
 		for _, d in model:GetDescendants() do
 			if d:IsA("BasePart") then
 				d.Anchored = true
@@ -591,7 +607,7 @@ local function fireMissile(ownerId: number, launcherKart: Model, startCF: CFrame
 			if n then table.insert(speedVfxNodes, n) end
 		end
 	end
-	local highSpeedThreshold = CONFIG.MissileMaxSpeedStudsSec * CONFIG.HighSpeedVfxFrac
+	local highSpeedThreshold = C.MissileMaxSpeedStudsSec * C.HighSpeedVfxFrac
 	local speedVfxOn = false
 	local function enableSpeedVfx()
 		local function on(d: Instance)
@@ -614,7 +630,7 @@ local function fireMissile(ownerId: number, launcherKart: Model, startCF: CFrame
 	local warned = isLocalKart(lockedKart)
 	if warned then attachWarning(proj) end
 
-	local pos = startCF.Position + Vector3.new(0, CONFIG.MissileSpawnUpStuds, 0)
+	local pos = startCF.Position + Vector3.new(0, C.MissileSpawnUpStuds, 0)
 	-- Launch straight at the target, not along the muzzle's facing (else it U-turns via
 	-- the capped homing). No target -> a clean kart-relative direction (noTargetDir).
 	local dir = noTargetDir(launcherKart)
@@ -633,7 +649,7 @@ local function fireMissile(ownerId: number, launcherKart: Model, startCF: CFrame
 	-- the missile leads off-centre and the same target can be hit or missed across a volley.
 	local rng = Random.new()
 	local biasAng = rng:NextNumber(0, math.pi * 2)
-	local biasMag = rng:NextNumber(CONFIG.AimSpreadStuds * 0.4, CONFIG.AimSpreadStuds) * spread
+	local biasMag = rng:NextNumber(C.AimSpreadStuds * 0.4, C.AimSpreadStuds) * spread
 	local aimBias = Vector3.new(math.cos(biasAng), 0, math.sin(biasAng)) * biasMag
 
 	local travelled = 0
@@ -642,11 +658,11 @@ local function fireMissile(ownerId: number, launcherKart: Model, startCF: CFrame
 	-- server-published signed scalar kart speed; abs() for reverse. Applied along `dir`,
 	-- correct firing forward or backward.
 	-- getSpeed: sim state on the server, local Speed attr on the client (Speed is no longer replicated).
-	local kartSpeed = math.abs(Karts.getSpeed(launcherKart)) * CONFIG.InheritKartSpeedFactor
-	local speed = math.max(CONFIG.MissileStartSpeedStudsSec, kartSpeed)
+	local kartSpeed = math.abs(Karts.getSpeed(launcherKart)) * C.InheritKartSpeedFactor
+	local speed = math.max(C.MissileStartSpeedStudsSec, kartSpeed)
 	-- Never let the cap pull the rocket BELOW its launch speed (a kart already
 	-- faster than MissileMaxSpeed still keeps its pace, just doesn't accelerate).
-	local speedCap = math.max(CONFIG.MissileMaxSpeedStudsSec, speed)
+	local speedCap = math.max(C.MissileMaxSpeedStudsSec, speed)
 	local prevTargetDist = math.huge -- for closest-approach (graze) detonation
 	local done = false
 	-- The proximity fuse scans ALL opponents (a fresh list alloc); at missile speed 20 Hz is plenty to
@@ -669,7 +685,7 @@ local function fireMissile(ownerId: number, launcherKart: Model, startCF: CFrame
 	local function finish(detonateAt: Vector3)
 		if done then return end
 		done = true
-		detonate(ownerId, detonateAt)
+		detonate(ownerId, detonateAt, C)
 		scope:Clean()
 	end
 
@@ -695,7 +711,7 @@ local function fireMissile(ownerId: number, launcherKart: Model, startCF: CFrame
 			local want = (targetPos + aimBias - pos)
 			if want.Magnitude > 1e-3 then
 				want = want.Unit
-				local maxTurn = math.rad(CONFIG.MissileTurnRateDeg) * dt
+				local maxTurn = math.rad(C.MissileTurnRateDeg) * dt
 				local angle = math.acos(math.clamp(dir:Dot(want), -1, 1))
 				if angle <= maxTurn or angle ~= angle then
 					dir = want
@@ -709,7 +725,7 @@ local function fireMissile(ownerId: number, launcherKart: Model, startCF: CFrame
 		end
 
 		-- Accelerate toward the cap each frame (faster and faster), then advance.
-		speed = math.min(speedCap, speed + CONFIG.MissileAccelStudsSec2 * dt)
+		speed = math.min(speedCap, speed + C.MissileAccelStudsSec2 * dt)
 		-- Kick the high-speed wind streaks on once it's really moving.
 		if not speedVfxOn and #speedVfxNodes > 0 and speed >= highSpeedThreshold then
 			speedVfxOn = true
@@ -726,10 +742,10 @@ local function fireMissile(ownerId: number, launcherKart: Model, startCF: CFrame
 		-- a lie the hit detection ignores.
 		local wovenPos = pos
 		local right = dir:Cross(Vector3.yAxis)
-		if CONFIG.WeaveAmplitudeStuds > 0 and right.Magnitude > 1e-3 then
-			local ramp = math.clamp(elapsed / math.max(CONFIG.WeaveRampSeconds, 1e-3), 0, 1)
-			local phase = elapsed * CONFIG.WeaveRateHz * 2 * math.pi
-			wovenPos = pos + right.Unit * (math.sin(phase) * CONFIG.WeaveAmplitudeStuds * ramp)
+		if C.WeaveAmplitudeStuds > 0 and right.Magnitude > 1e-3 then
+			local ramp = math.clamp(elapsed / math.max(C.WeaveRampSeconds, 1e-3), 0, 1)
+			local phase = elapsed * C.WeaveRateHz * 2 * math.pi
+			wovenPos = pos + right.Unit * (math.sin(phase) * C.WeaveAmplitudeStuds * ramp)
 		end
 		place(CFrame.lookAt(wovenPos, wovenPos + dir))
 
@@ -738,7 +754,7 @@ local function fireMissile(ownerId: number, launcherKart: Model, startCF: CFrame
 		if proxAccum >= PROX_FUSE_INTERVAL then
 			proxAccum = 0
 			for _, opp in Karts.opponents(ownerId) do
-				if (opp.pos - wovenPos).Magnitude <= CONFIG.ProximityFuseStuds then
+				if (opp.pos - wovenPos).Magnitude <= C.ProximityFuseStuds then
 					finish(wovenPos)
 					return
 				end
@@ -749,7 +765,7 @@ local function fireMissile(ownerId: number, launcherKart: Model, startCF: CFrame
 		-- starts growing). Pops a near miss without orbiting a dodging kart forever.
 		if targetPos then
 			local d = (targetPos - wovenPos).Magnitude
-			if d <= CONFIG.ArmingDistanceStuds and d > prevTargetDist then
+			if d <= C.ArmingDistanceStuds and d > prevTargetDist then
 				finish(wovenPos)
 				return
 			end
@@ -758,13 +774,13 @@ local function fireMissile(ownerId: number, launcherKart: Model, startCF: CFrame
 			prevTargetDist = math.huge
 		end
 
-		if elapsed >= CONFIG.MaxFlightSeconds or travelled >= CONFIG.MaxRangeStuds then
+		if elapsed >= C.MaxFlightSeconds or travelled >= C.MaxRangeStuds then
 			finish(wovenPos)
 		end
 	end)
 
 	-- Safety net: never let a missile linger if its kart is destroyed mid-flight.
-	scope:CleanAfter(CONFIG.MaxFlightSeconds + 1)
+	scope:CleanAfter(C.MaxFlightSeconds + 1)
 end
 
 -- Keep the rig armed: each frame, once reloaded, fire at the nearest enemy in range
@@ -1310,6 +1326,48 @@ local function wingmanGunner(casterUserId: number, castIndex: number): Model?
 		end
 	end
 	return nil
+end
+
+-- ONE rocket, for a real player riding the back seat (GunnerService) instead of the NPC gunner: no
+-- ammo counter, no rig, no bail-out, since the rider stays aboard. Runs on every client off the
+-- server's broadcast like OnActivated, and the muzzle is resolved from the rider's own character here
+-- rather than sent, so nothing about the shot is client-supplied.
+-- `overrides` is a sparse table of CONFIG flight/size keys (see `tuned`): the Tank's cannon passes
+-- one so the same shot leaves as a big straight shell instead of a small homing rocket.
+-- `dirOverride` launches along an explicit world direction instead of straight at the lock. A
+-- camera-aimed turret needs it: the relayed aim reaches a remote viewer before that viewer's turret
+-- joint has swung, so reading the muzzle's ORIENTATION there would fire along last frame's angle.
+-- Position still comes from the muzzle; only the heading is computed.
+function RocketLauncher.fireGunnerShot(driverOwnerId: number, driverKart: Model?, rider: Model?, overrides: { [string]: any }?, dirOverride: Vector3?)
+	local kart, body = Karts.onActivatedSetup(driverOwnerId, driverKart)
+	if not kart or not body then
+		return
+	end
+
+	local muzzle = rider and rider:FindFirstChild(CONFIG.AmmoSpawnAttach, true)
+	local startCF = if muzzle and muzzle:IsA("Attachment")
+		then (muzzle :: Attachment).WorldCFrame
+		else rigMountCFrame(kart, body)
+
+	local target = Targeting.find(kart, {
+		maxStuds = (overrides and overrides.FireRangeStuds) or CONFIG.FireRangeStuds,
+		allyFilter = "enemy",
+	})
+	local targetKart: Model? = target and target.kart or nil
+	-- noTargetDir is +RightVector -- BEHIND the kart -- because the back-seat gunner faces the rear.
+	-- A turret fires where it is pointing, so a muzzle-mounted shot takes the muzzle's own facing
+	-- instead; otherwise a tank with nobody in range shoots out of its own back.
+	local dir
+	if dirOverride and dirOverride.Magnitude > 1e-3 then
+		dir = dirOverride.Unit
+	elseif targetKart then
+		dir = nil
+	elseif overrides and overrides.NoTargetUseMuzzle and muzzle and muzzle:IsA("Attachment") then
+		dir = startCF.LookVector
+	else
+		dir = noTargetDir(kart)
+	end
+	fireMissile(driverOwnerId, kart, startCF, targetKart, nil, dir, overrides)
 end
 
 -- Start `userId`'s roster loading before anything needs it. The fetch + avatar builds take seconds, and

@@ -1,0 +1,159 @@
+--@title: DuelService
+--[[@description:
+	Player-to-player 1v1 challenges from the profile card. One player challenges another in the same
+	lobby server; on accept both are handed straight to MatchLaunch as a two-team "1v1" party, with
+	no pad and no queue in between.
+
+	Eligibility is re-checked on ACCEPT, not just on send: an invite lives for CHALLENGE_TTL seconds,
+	and either side can walk into the garage, a queue ticket or a match in that time.
+
+	Remotes:
+		DuelChallengeRequest  (C->S) { targetUserId }
+		DuelChallenged        (S->C) { fromUserId, fromName }
+		DuelChallengeResponse (C->S) { fromUserId, accept }
+		DuelChallengeResult   (S->C) { state = "sent"|"declined"|"unavailable"|"failed", name }
+]]
+
+local Players = game:GetService("Players")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+
+local Shared = ReplicatedStorage.Scripts
+local Network = require(Shared.Network)
+local RateLimit = require(Shared.RateLimit)
+local Zones = require(Shared.Zones)
+local Import = require(script:FindFirstAncestor("Services").Import)
+local MatchService = Import("MatchService")
+local MatchLaunch = Import("MatchLaunch")
+local MatchmakingService = Import("MatchmakingService")
+
+local MODE_ID = "1v1"
+local CHALLENGE_TTL = 45
+
+local DuelService = {}
+
+-- pending[targetId] = { [challengerId] = expiresAt }
+local pending: { [number]: { [number]: number } } = {}
+
+local function fire(userId: number, remote: string, payload: any)
+	local p = Players:GetPlayerByUserId(userId)
+	if p then
+		Network:FireClient(remote, p, payload)
+	end
+end
+
+-- Free to be dropped into a match right now: standing in the lobby world, not already committed to
+-- one through a pad, the Play menu or an arena they're driving in.
+local function isFree(player: Player?): boolean
+	if not player then
+		return false
+	end
+	local zone = player:GetAttribute(Zones.ATTR)
+	if type(zone) == "string" and not Zones.isLobbySide(zone) then
+		return false
+	end
+	local matchId = player:GetAttribute("MatchId")
+	if typeof(matchId) == "string" and matchId ~= "" then
+		return false
+	end
+	return not MatchmakingService.HasTicket(player.UserId)
+end
+
+local function onChallenge(player: Player, payload: any)
+	if type(payload) ~= "table" or typeof(payload.targetUserId) ~= "number" then
+		return
+	end
+	local targetId = math.floor(payload.targetUserId)
+	if targetId == player.UserId then
+		return
+	end
+	local target = Players:GetPlayerByUserId(targetId)
+	if not (target and isFree(target) and isFree(player)) then
+		fire(player.UserId, "DuelChallengeResult", { state = "unavailable", name = target and target.DisplayName })
+		return
+	end
+
+	pending[targetId] = pending[targetId] or {}
+	pending[targetId][player.UserId] = os.clock() + CHALLENGE_TTL
+	fire(targetId, "DuelChallenged", { fromUserId = player.UserId, fromName = player.DisplayName })
+	fire(player.UserId, "DuelChallengeResult", { state = "sent", name = target.DisplayName })
+end
+
+local function onResponse(player: Player, payload: any)
+	if type(payload) ~= "table" or typeof(payload.fromUserId) ~= "number" then
+		return
+	end
+	local fromId = math.floor(payload.fromUserId)
+	local bucket = pending[player.UserId]
+	local expires = bucket and bucket[fromId]
+	if bucket then
+		bucket[fromId] = nil
+	end
+	if not expires or os.clock() > expires then
+		return
+	end
+
+	local challenger = Players:GetPlayerByUserId(fromId)
+	if payload.accept ~= true then
+		fire(fromId, "DuelChallengeResult", { state = "declined", name = player.DisplayName })
+		return
+	end
+	if not (challenger and isFree(challenger) and isFree(player)) then
+		fire(player.UserId, "DuelChallengeResult", { state = "unavailable", name = challenger and challenger.DisplayName })
+		fire(fromId, "DuelChallengeResult", { state = "unavailable", name = player.DisplayName })
+		return
+	end
+
+	-- Both sides are dropped from every other pending challenge: they're about to be in a match, and
+	-- an accept landing a second later would try to launch them out of it.
+	pending[player.UserId] = nil
+	pending[fromId] = nil
+
+	MatchLaunch.start({
+		players = { challenger, player },
+		teams = { { fromId }, { player.UserId } },
+		modeId = MODE_ID,
+		teamSize = 1,
+	}, function(ok, reason)
+		if ok then
+			return
+		end
+		warn(`[DuelService] 1v1 launch failed ({tostring(reason)})`)
+		fire(fromId, "DuelChallengeResult", { state = "failed" })
+		fire(player.UserId, "DuelChallengeResult", { state = "failed" })
+	end)
+end
+
+function DuelService:Init()
+	Network.getRemoteEvent("DuelChallengeRequest")
+	Network.getRemoteEvent("DuelChallenged")
+	Network.getRemoteEvent("DuelChallengeResponse")
+	Network.getRemoteEvent("DuelChallengeResult")
+end
+
+function DuelService:Start()
+	if not MatchService:IsHubServer() then
+		return
+	end
+	-- Per second, and lower than the party invite's: this one puts a popup on someone else's screen
+	-- AND can yank them out of the lobby, so spamming it costs the target more than it costs the sender.
+	local challengeLimit = RateLimit.New(1)
+	local responseLimit = RateLimit.New(4)
+	Network.OnServerEvent("DuelChallengeRequest"):Connect(function(player, payload)
+		if challengeLimit:CheckRate(player) then
+			onChallenge(player, payload)
+		end
+	end)
+	Network.OnServerEvent("DuelChallengeResponse"):Connect(function(player, payload)
+		if responseLimit:CheckRate(player) then
+			onResponse(player, payload)
+		end
+	end)
+	Players.PlayerRemoving:Connect(function(player)
+		pending[player.UserId] = nil
+		for _, bucket in pending do
+			bucket[player.UserId] = nil
+		end
+	end)
+end
+
+return DuelService

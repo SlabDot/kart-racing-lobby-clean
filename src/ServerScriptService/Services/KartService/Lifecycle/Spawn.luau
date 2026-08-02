@@ -201,8 +201,15 @@ function Lifecycle.new(ctx: Context)
 		local bbCFrame, bbSize = kartModel:GetBoundingBox()
 		local bodyBottomY = body.Position.Y - body.Size.Y / 2
 		local obbTopY = bbCFrame.Position.Y + bbSize.Y / 2
+		-- Wallcast caps the step-climb band at the probe's own height, so a model as flat as
+		-- Kart1_Skate (≈0.9 studs) clears barely half a stud and a curb lip reads as a wall.
+		-- A skin's HitboxHeight raises the band to a normal kart's, growing UPWARD from the body
+		-- bottom — which for a rider-height model is also the honest silhouette.
 		local probeSizeY = obbTopY - bodyBottomY
-		local probeCenterWorld = Vector3.new(bbCFrame.Position.X, (bodyBottomY + obbTopY) / 2, bbCFrame.Position.Z)
+		if stats.ProbeHeight and stats.ProbeHeight > probeSizeY then
+			probeSizeY = stats.ProbeHeight
+		end
+		local probeCenterWorld = Vector3.new(bbCFrame.Position.X, bodyBottomY + probeSizeY / 2, bbCFrame.Position.Z)
 		local overlapProbe = Instance.new("Part")
 		overlapProbe.Name = "_overlapProbe"
 		overlapProbe.CollisionGroup = ctx.kartGroup
@@ -520,6 +527,13 @@ function Lifecycle.new(ctx: Context)
 		-- that missed its rebuild from one that is up to date -- see TrainingService.reconcileKart.
 		inst.kartModel:SetAttribute("ModelSkin", wornModelSkin)
 		inst.kartModel:SetAttribute("PaintSkin", wornPaintSkin)
+		-- Replicated so the victim-authoritative effect path can read it without resolving configs:
+		-- Runtime.applyEffect only ever holds the victim's Model. Left unset when the kart has no
+		-- resistance, so the read costs nothing on the whole rest of the fleet.
+		do
+			local toughness = KartConfigs.resolveForModel(inst.kartId, inst.kartModel).Toughness
+			inst.kartModel:SetAttribute("Toughness", if (toughness or 0) > 0 then toughness else nil)
+		end
 		-- Team membership: client team-aware systems read this off the Model.
 		do
 			local teamId = ctx.DataService:Get(player, "TeamId")

@@ -53,7 +53,6 @@ local CameraPunch = Import("CameraPunch")
 local ChassisTilt = Import("ChassisTilt")
 local KartFX = Import("KartFX")
 local NitroFlames = Import("NitroFlames")
-local DriftSparks = Import("DriftSparks")
 local WheelTrails = Import("WheelTrails")
 local RevFX = Import("RevFX")
 local EngineAudio = Import("EngineAudio")
@@ -62,6 +61,8 @@ local KartHUD = Import("KartHUD")
 local CollisionFX = Import("CollisionFX")
 local KartFace = Import("KartFace")
 local KartFumes = Import("KartFumes")
+local TankSlam = Import("TankSlam")
+local SkateHop = Import("SkateHop")
 local RemoteContactProvider = require(script.Parent:WaitForChild("RemoteContactProvider"))
 local KartDebug = Import("KartDebug")
 local OwnKartViewUnstuck = require(script.Parent:WaitForChild("OwnKartView_Unstuck"))
@@ -79,10 +80,13 @@ local MAX_RENDER_EXTRAP_TICKS = 1
 
 -- Impact reaction ramp, closing speed (studs/s) -> 0..1, matching CollisionFX's so the shake, the
 -- chassis recoil and the spark burst all read as one hit.
-local IMPACT_SOFT = 16
+-- SOFT sits well above a graze on purpose: brushing a wall while cornering is normal driving, and a
+-- lens that twitches every time you kiss the barrier is what makes shake feel cheap. Hitting
+-- something is still the loudest shake in the game -- it's the one the player caused and can learn from.
+local IMPACT_SOFT = 24
 local IMPACT_HARD = 90
-local IMPACT_SHAKE_MIN = 0.16
-local IMPACT_SHAKE_MAX = 0.7
+local IMPACT_SHAKE_MIN = 0.2
+local IMPACT_SHAKE_MAX = 0.85
 local IMPACT_FOV = -7
 local IMPACT_DOLLY = -2
 -- Scraping a wall sets the hit flag every tick, which at 60Hz would pin the shake at maximum and
@@ -550,12 +554,14 @@ function OwnKartView.attach(kartModel: Model, kartId: string): Handle
 	-- neverThrottle: the own kart is always full-rate (LOD throttle is for other karts only).
 	local tiltHandle = ChassisTilt.attach(kartModel, state, function() return renderBasePose end, true)
 	local fxHandle = KartFX.attach(kartModel, state, getInput)
-	-- Boost flames (drift release / panels / NitroBoost) fire off boost state.
+	-- Pipe flames: boost state burns the skin's colours, a drift burns the charge tier's.
 	local nitroHandle = NitroFlames.attach(kartModel, state, true)
-	-- Mario-style tier-colored drift sparks.
-	local driftSparksHandle = DriftSparks.attach(kartModel, state)
 	local wheelTrailsHandle = WheelTrails.attach(kartModel, state, kartId)
 	local fumesHandle = KartFumes.attach(kartModel, state)
+	-- Ground smash when a heavy kart lands from a real fall (opt-in by model name).
+	local slamHandle = TankSlam.attach(kartModel, state)
+	-- Space = ollie + one air hop, skateboard only (opt-in by model name).
+	local skateHopHandle = SkateHop.attach(kartModel, state)
 	-- Stationary engine-rev audio (state.revActive / Space while stopped).
 	local revFxHandle = RevFX.attach(kartModel, state)
 	-- Moving engine loops (drive / reverse) + drift skid, driven by signed speed.
@@ -574,9 +580,10 @@ function OwnKartView.attach(kartModel: Model, kartId: string): Handle
 	viewTrove:Add(function() tiltHandle.detach() end)
 	viewTrove:Add(function() fxHandle.detach() end)
 	viewTrove:Add(function() nitroHandle.detach() end)
-	viewTrove:Add(function() driftSparksHandle.detach() end)
 	viewTrove:Add(function() wheelTrailsHandle.detach() end)
 	viewTrove:Add(function() fumesHandle.detach() end)
+	viewTrove:Add(function() slamHandle.detach() end)
+	viewTrove:Add(function() skateHopHandle.detach() end)
 	viewTrove:Add(function() revFxHandle.detach() end)
 	viewTrove:Add(function() engineAudioHandle.detach() end)
 	viewTrove:Add(function() boostAudioHandle.detach() end)

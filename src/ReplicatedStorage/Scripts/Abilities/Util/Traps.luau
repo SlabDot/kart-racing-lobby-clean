@@ -145,6 +145,9 @@ local function watchLocal(
 			if not b then return end
 			victimBody = b
 		end
+		-- Tested per tick, not at resolve time: a shielded kart drives over the trap without
+		-- tripping it, and the trap is still armed for them once the bubble drops.
+		if Karts.isImmune(victimKart) then return end
 		local hit = testHit(victimBody)
 		if not hit then return end
 		fired = true
@@ -225,7 +228,7 @@ end
 -- of `originPos`. Activator client is skipped.
 function Traps.applyLocalAoE(activatorId: number, originPos: Vector3, radius: number, react: (kart: Model) -> ())
 	local victim = localVictimKart(activatorId)
-	if not victim then return end
+	if not victim or Karts.isImmune(victim) then return end
 	local body = Karts.getBody(victim)
 	if not body then return end
 	if (body.Position - originPos).Magnitude <= radius then

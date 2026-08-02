@@ -168,7 +168,7 @@ function Targeting.findAll(activator: Model, opts: FindOpts): { Target }
 	local requireLoS = opts.requireLineOfSight == true
 
 	local results: { Target } = {}
-	for _, opp in Karts.opponents(ownerId :: number, nil, allyFilter ~= "enemy") do
+	for _, opp in Karts.opponents(ownerId :: number, nil, allyFilter ~= "enemy", allyFilter ~= "enemy") do
 		local rel = opp.pos - actPos
 		local relFlat = Vector3.new(rel.X, 0, rel.Z)
 		local distance = relFlat.Magnitude
@@ -315,6 +315,7 @@ function Targeting.findInSphere(opts: SphereOpts): { SphereHit }
 		local pos = Karts.getPos(m)
 		if not pos then continue end
 		if Karts.isCloaked(m) then continue end
+		if allyFilter == "enemy" and Karts.isImmune(m) then continue end
 
 		local rel = pos - origin
 		local distance = Vector3.new(rel.X, 0, rel.Z).Magnitude
@@ -419,6 +420,7 @@ function Targeting.findInConeFrom(opts: ConeFromOpts): { SphereHit }
 		local pos = Karts.getPos(m)
 		if not pos then continue end
 		if Karts.isCloaked(m) then continue end
+		if allyFilter == "enemy" and Karts.isImmune(m) then continue end
 
 		local rel = pos - origin
 		local relFlat = Vector3.new(rel.X, 0, rel.Z)

@@ -209,7 +209,7 @@ local function playHover(body: BasePart, life: number, volume: number, skinId: s
 	local clone = Assets.get("UFO", "Sounds/" .. HOVER_SOUND, skinId)
 	if not (clone and clone:IsA("Sound")) then return nil end
 	local sound = clone :: Sound
-	sound.Volume = volume
+	sound.Volume = VFX.gain(volume)
 	sound.Parent = body
 	sound:Play()
 	task.delay(life, function()

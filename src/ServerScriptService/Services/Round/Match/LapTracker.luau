@@ -33,6 +33,41 @@ local FINISH_HALF_WIDTH = 45
 local PROGRESS_INTERVAL = 1 / 12
 local POSITION_INTERVAL = 0.4
 
+-- Anti-cheat backstop (docs/anticheat.md). Positions arrive from the driver's client, so a spoofed
+-- one could otherwise be spent directly on laps + standings + the payout that hangs off them. Each
+-- racer's credited travel comes out of a bucket refilling at their kart's plausible top speed, so
+-- progress can never outrun what the kart could physically have driven. The bucket (rather than a
+-- flat per-poll cap) is what keeps a legitimate fling or knockback fully credited -- it is one large
+-- displacement, not sustained speed, and PoseGuard already bounds it to a shorter burst than this.
+local PROGRESS_BURST_SECONDS = 1.5
+-- A poll longer than this (a server hitch) refills at most this much, so nobody banks credit for
+-- time the race wasn't advancing.
+local PROGRESS_MAX_DT = 0.5
+
+-- Off-track guard. OPTIONAL and OFF by default -- arm it with workspace Kart_OffTrackGuard = true.
+-- The pose budget bounds how fast a kart moves but not WHERE it is, so a modified client can hover
+-- or drive far off the course. It wins nothing (progress is capped, and measured on XZ), but it
+-- looks broken to everyone else, so this is about the view more than the scoreboard -- which is
+-- exactly why it defaults off: it can only ever cost a legitimate player, never gain them anything.
+--
+-- Deliberately not a physics check. The server doesn't simulate karts and never applies the sim's
+-- gravity, so "are they falling correctly" isn't a question it can ask. "Are they anywhere near the
+-- track" is, and it answers hovering, wall-clipping and off-course driving with one rule, off data
+-- the tracker already computes (the racer's nearest road node).
+local OFF_TRACK_STUDS = 120
+-- Height ABOVE the road only. Below is a fall, which is KartService's watchdog to handle -- racing
+-- this one against that one would snap a falling kart sideways mid-plunge.
+local OFF_TRACK_HEIGHT = 80
+-- Ramps, big air off a jump ability and a long knockback all read as off-track for a moment. Only a
+-- sustained one is a cheat.
+local OFF_TRACK_SECONDS = 3
+local OFF_TRACK_ATTR = "Kart_OffTrackGuard"
+
+local offTrackArmed = workspace:GetAttribute(OFF_TRACK_ATTR) == true
+workspace:GetAttributeChangedSignal(OFF_TRACK_ATTR):Connect(function()
+	offTrackArmed = workspace:GetAttribute(OFF_TRACK_ATTR) == true
+end)
+
 -- Shortest signed step between two loop coordinates (both in [1, n+1)), so crossing the node-N -> node-1
 -- seam reads as a small +1 forward step, not a big -n jump. Used to accumulate unwrapped travel.
 local function loopDelta(cur: number, prev: number, n: number): number
@@ -71,11 +106,24 @@ type RacerState = {
 	u: number?,
 	spawnU: number?,
 	prevS: number?,
+	stepBudget: number?, -- node units of travel this racer may still be credited for (see above)
+	offTrackSince: number?,
 	dbgSection: number?, -- last logged quarter-of-lap (0..3), so section changes print once
 }
 
 local function kartByOwner(ownerId: number): Model?
 	return MatchScene.findByOwner(ownerId)
+end
+
+-- Lazy + cold: only ever reached by the off-track guard, and requiring KartService at load would pull
+-- the whole spawn/lifecycle stack in behind a module Match already requires.
+local function recoverToTrack(userId: number)
+	local player = Players:GetPlayerByUserId(userId)
+	if not player then
+		return -- a bot: no client to be modified, so nothing to recover from
+	end
+	local KartService = require(game:GetService("ServerScriptService").Services.KartService.Main) :: any
+	KartService:RecoverToTrack(player)
 end
 
 -- mapName: drives lap/min-lap config; gameLogic + lapPart: this match's map-instance geometry;
@@ -87,6 +135,8 @@ function LapTracker.new(mapName: string, gameLogic: Instance?, lapPart: BasePart
 	local racers: { [Player]: RacerState } = {}
 	local checkpoints: { Vector3 } = {}
 	local nodePath: RoadPath.Path? = nil
+	local nodeSpacing = 1 -- mean studs per node; converts a speed cap into node units
+	local lastAdvanceAt = 0
 	local finishPos: Vector3?, finishFwd: Vector3?, finishRight: Vector3? = nil, nil, nil
 	local raceStartedAt = 0
 	local firstFinishAt: number? = nil
@@ -169,6 +219,8 @@ function LapTracker.new(mapName: string, gameLogic: Instance?, lapPart: BasePart
 	local function advance(pos: { [number]: Vector3 })
 		local n = #checkpoints
 		local now = os.clock()
+		local dt = math.clamp(now - lastAdvanceAt, 0, PROGRESS_MAX_DT)
+		lastAdvanceAt = now
 		for _, state in racers do
 			if state.finishedAt then
 				continue
@@ -204,8 +256,34 @@ function LapTracker.new(mapName: string, gameLogic: Instance?, lapPart: BasePart
 			if nodePath and state.u and state.spawnU and state.prevS then
 				local nodes = #nodePath.positions
 				state.nodeIdx = RoadPath.track(nodePath, p, state.nodeIdx, NODE_WINDOW)
+				if offTrackArmed then
+					local node = nodePath.positions[state.nodeIdx]
+					local ndx, ndz = p.X - node.X, p.Z - node.Z
+					local strayed = (ndx * ndx + ndz * ndz) > OFF_TRACK_STUDS * OFF_TRACK_STUDS
+						or (p.Y - node.Y) > OFF_TRACK_HEIGHT
+					if not strayed then
+						state.offTrackSince = nil
+					else
+						state.offTrackSince = state.offTrackSince or now
+						if now - (state.offTrackSince :: number) >= OFF_TRACK_SECONDS then
+							state.offTrackSince = nil
+							lapLog("%s off-track for %ds — recovering to the track", state.name, OFF_TRACK_SECONDS)
+							task.spawn(recoverToTrack, state.userId)
+						end
+					end
+				end
 				local curS = RoadPath.progress(nodePath, p, state.nodeIdx)
-				state.u += loopDelta(curS, state.prevS, nodes)
+				-- Credit travel only up to what this kart could have driven. prevS still follows the
+				-- racer's real position -- we cap what a step is WORTH, we don't pretend they're
+				-- somewhere else, so a spoofed jump simply buys nothing.
+				local perSecond = KartRegistry.plausibleTopSpeed(state.userId) / nodeSpacing
+				local budget = math.min(
+					perSecond * PROGRESS_BURST_SECONDS,
+					(state.stepBudget or 0) + perSecond * dt)
+				local raw = loopDelta(curS, state.prevS, nodes)
+				local spend = math.min(math.abs(raw), budget)
+				state.stepBudget = budget - spend
+				state.u += if raw >= 0 then spend else -spend
 				state.prevS = curS
 				local dist = state.u - state.spawnU
 				state.progress = dist
@@ -351,6 +429,8 @@ function LapTracker.new(mapName: string, gameLogic: Instance?, lapPart: BasePart
 		end
 
 		nodePath = RoadPath.read(gameLogic)
+		nodeSpacing = if nodePath then RoadPath.meanSpacing(nodePath) else 1
+		lastAdvanceAt = raceStartedAt
 
 		finishPos = lapPart and lapPart.Position or nil
 		finishFwd, finishRight = nil, nil
@@ -393,6 +473,7 @@ function LapTracker.new(mapName: string, gameLogic: Instance?, lapPart: BasePart
 				u = spawnU,
 				spawnU = spawnU,
 				prevS = spawnU,
+				stepBudget = 0,
 			}
 		end
 

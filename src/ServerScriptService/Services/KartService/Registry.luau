@@ -62,4 +62,21 @@ function KartRegistry.velocityByModel(model: Instance): number?
 	return if inst and inst.state then inst.state.velocity else nil
 end
 
+-- Headroom over a kart's own BaseTopSpeed covering every bonus that legally stacks on it: coins
+-- (1.15x), surface speedMult, drift-release (+13), NitroBoost (+30), sustain, catch-up, ability
+-- multipliers. 2.0 clears all of that at once, which is the right size: these gates exist to catch
+-- 200x, not 1.1x, and the lap cap makes a small overshoot worth nothing anyway.
+local SPEED_HEADROOM = 2.0
+local FALLBACK_TOP_SPEED = 140
+
+-- The fastest a kart could plausibly be travelling. BOTH anti-cheat gates (the pose budget in
+-- Net/PoseGuard and the lap-progress cap in LapTracker) bound against this one number rather than
+-- each inventing their own, so they can never disagree about what "too fast" means.
+-- See docs/anticheat.md.
+function KartRegistry.plausibleTopSpeed(userId: number): number
+	local inst = byUserId[userId]
+	local base = inst and inst.stats and inst.stats.BaseTopSpeed
+	return (if typeof(base) == "number" and base > 0 then base else FALLBACK_TOP_SPEED) * SPEED_HEADROOM
+end
+
 return KartRegistry

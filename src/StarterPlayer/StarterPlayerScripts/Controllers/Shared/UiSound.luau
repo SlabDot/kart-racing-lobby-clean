@@ -50,9 +50,11 @@ local function emit(sound: Sound, volume: number?, speed: number?, layered: bool
 	return sound
 end
 
-function UiSound.play(name: string, volume: number?, speed: number?): Sound?
+-- `layered` is the same exemption emit() takes: a cue deliberately stacked on the one just played (a
+-- payoff under a button's click), not a repeat racing it, so the throttle must not eat it.
+function UiSound.play(name: string, volume: number?, speed: number?, layered: boolean?): Sound?
 	local sound = SoundKit.get(name) -- get, not play: the handle is needed to tune it before it starts
-	return if sound then emit(sound, volume, speed) else nil
+	return if sound then emit(sound, volume, speed, layered) else nil
 end
 
 -- Same, but falls back to a raw asset id when the library has no `name` yet — mirrors

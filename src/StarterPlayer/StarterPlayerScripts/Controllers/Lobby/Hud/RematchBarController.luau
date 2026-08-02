@@ -30,6 +30,7 @@ local SharedUI = Controllers:WaitForChild("Shared")
 local UI = require(SharedUI:WaitForChild("UI"))
 local UIAnim = require(SharedUI:WaitForChild("UIAnim"))
 local UiSound = require(SharedUI:WaitForChild("UiSound"))
+local Notice = require(SharedUI:WaitForChild("Notice"))
 local ShadowText = require(SharedUI:WaitForChild("ShadowText"))
 local Transitions = require(SharedUI:WaitForChild("Transitions"))
 local PlayMenuController = require(Controllers:WaitForChild("Lobby"):WaitForChild("Panels"):WaitForChild("PlayMenuController"))
@@ -173,9 +174,20 @@ local function refreshRematchLabel()
 	ShadowText.set(button, text)
 end
 
+local OUTCOME_TEXT = {
+	-- The relaunch is 2s behind this packet (the old match is still landing everyone in the lobby), so
+	-- without a word here the win screen just closes onto the hub and the next match arrives unannounced.
+	relaunch = "Rematch — starting again…",
+	requeue = "Not everyone came back — searching for a match",
+}
+
 local function onRematchStatus(payload: any)
 	if type(payload) ~= "table" then
 		return
+	end
+	local outcome = OUTCOME_TEXT[payload.outcome]
+	if outcome then
+		Notice.flash(outcome)
 	end
 	local was = session.count
 	session.active = payload.active == true
@@ -300,6 +312,10 @@ local function doLeave()
 		Network:FireServer("RematchVote", { want = false })
 	end
 	Network:FireServer("MatchmakeRequest", { action = "leave" })
+	-- Cancelling the queue is NOT leaving the match: without this the server only pivots us home when
+	-- PostRace runs out, so pressing Leave dropped the screen and left us sitting in the arena for the
+	-- rest of it. WinnerShowcase's release covers the cut to the lobby.
+	Network:FireServer("MatchExit")
 	showLobby()
 end
 

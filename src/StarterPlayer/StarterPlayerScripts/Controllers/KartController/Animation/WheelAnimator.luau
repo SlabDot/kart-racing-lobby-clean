@@ -4,13 +4,14 @@
 --@copyright: (c) 2026 Catalinz9. All Rights Reserved. Unauthorized use prohibited. See LICENSE in repo root.
 --@date: 06/03/26
 --[[@description:
-	Cosmetic wheel motion for one kart, run locally. Writes Motor6D.Transform on the
-	four wheel joints from live state; nothing replicates.
+	Cosmetic wheel motion for one kart, run locally. Writes Motor6D.Transform on every
+	Motor6D_Wheel<F|M|R><L|R> joint under Body from live state; nothing replicates.
 
 	Mesh axis convention: axle is the wheel's local Z, steer axis is local Y -- front
-	joints take a yaw then roll, rear joints take only roll.
+	joints take a yaw then roll, rear joints a reduced yaw, middle joints only roll.
 
-	Karts with thruster pods instead of wheels are handed to ThrusterAnimator.
+	Karts with thruster pods instead of wheels are handed to ThrusterAnimator; a turreted
+	kart additionally gets TurretAnimator on top of its wheels.
 ]]
 
 local RunService = game:GetService("RunService")
@@ -28,6 +29,7 @@ local MatchScene = require(Shared:WaitForChild("MatchScene"))
 local Import = require(script:FindFirstAncestor("Controllers").Shared.Import)
 local getLocalFocusPosition = Import("RemoteKartView_FocusPosition")
 local ThrusterAnimator = require(script.Parent.ThrusterAnimator)
+local TurretAnimator = require(script.Parent.TurretAnimator)
 local SteeringMesh = require(script.Parent.SteeringMesh)
 
 local WheelAnimator = {}
@@ -120,6 +122,9 @@ type Wheel = {
 	-- a model rescale never changes, so the cache survives Mini/Giant.
 	c0: CFrame,
 	front: boolean,
+	-- Which axle this wheel belongs to, compacted to 0..n-1 over the axles the model actually
+	-- has. Drives the suspension raycast stagger (one axle samples per tick).
+	axle: number,
 	roll: number,
 	-- Suspension: wheel part, its radius, and its rest CFrame relative to Body (so
 	-- the no-suspension world position is bodyCF * restInBody each frame).
@@ -132,16 +137,38 @@ type Wheel = {
 	targetTravel: number,
 }
 
--- Joint name + matching wheel part name + is it a front (steering) wheel.
-local WHEEL_JOINTS = {
-	{ name = "Motor6D_WheelFL", part = "WheelFL", front = true },
-	{ name = "Motor6D_WheelFR", part = "WheelFR", front = true },
-	{ name = "Motor6D_WheelRL", part = "WheelRL", front = false },
-	{ name = "Motor6D_WheelRR", part = "WheelRR", front = false },
-}
+-- Wheel joints are discovered by scanning Body for "Motor6D_Wheel<axle><side>" rather than
+-- matched against a fixed list of four, so a six-wheeler (Kart7_Tank: F/M/R) poses every wheel
+-- instead of leaving the middle pair frozen. Axle order is fixed here, not read off the model,
+-- so the suspension stagger is deterministic whatever order GetChildren returns.
+local JOINT_PREFIX = "Motor6D_Wheel"
+local AXLE_ORDER = { F = 1, M = 2, R = 3 }
 
 local function clampTurn(a: number): number
 	return a - math.floor(a / FULL_TURN) * FULL_TURN
+end
+
+-- A turret rides ON TOP of whatever drives the chassis, so it composes with that handle rather
+-- than replacing it the way the thruster dispatch does. Karts without Motor6D_Turret pay a
+-- FindFirstChild and nothing else.
+local function withTurret(
+	kartModel: Model,
+	state: Types.KartState,
+	getInput: () -> Types.Input?,
+	stats: KartConfigs.Stats,
+	body: BasePart,
+	base: Handle
+): Handle
+	if not TurretAnimator.hasTurret(body) then
+		return base
+	end
+	local turret = TurretAnimator.attach(kartModel, state, getInput, stats)
+	return {
+		detach = function()
+			base.detach()
+			turret.detach()
+		end,
+	}
 end
 
 function WheelAnimator.attach(
@@ -163,7 +190,8 @@ function WheelAnimator.attach(
 	-- MODEL's joints rather than the kartId so a cosmetic skin swapping a wheeled body onto
 	-- a thruster kart (or the reverse) animates as whatever is actually on screen.
 	if ThrusterAnimator.hasThrusters(body) then
-		return ThrusterAnimator.attach(kartModel, state, getInput, stats)
+		return withTurret(kartModel, state, getInput, stats, body,
+			ThrusterAnimator.attach(kartModel, state, getInput, stats))
 	end
 
 	-- Radius drives the roll rate; fall back to 1 stud if the reference wheel is missing.
@@ -175,32 +203,61 @@ function WheelAnimator.attach(
 		warn("[WheelAnimator] WheelFL missing; roll rate defaulting to radius 1.0")
 	end
 
-	local wheels: { Wheel } = {}
-	for _, def in WHEEL_JOINTS do
-		local joint = body:FindFirstChild(def.name) :: Motor6D?
-		if joint then
-			local part = kartModel:FindFirstChild(def.part) :: BasePart?
-			-- Rest offset captured now (before we write any Transform), so bodyCF *
-			-- restInBody reconstructs the wheel's no-suspension world pose each frame.
-			local restInBody = if part then body.CFrame:ToObjectSpace(part.CFrame) else CFrame.identity
-			local wheelRadius = if part then part.Size.X / 2 else radius
-			table.insert(wheels, {
-				joint = joint,
-				c0 = joint.C0,
-				front = def.front,
-				roll = 0,
-				part = part,
-				radius = wheelRadius,
-				restInBody = restInBody,
-				travel = 0,
-				targetTravel = 0,
-			})
-		else
-			warn(string.format("[WheelAnimator] %s missing under Body; that wheel stays still", def.name))
+	type Found = { joint: Motor6D, part: BasePart?, rank: number, axleKey: string }
+	local found: { Found } = {}
+	for _, child in body:GetChildren() do
+		if not child:IsA("Motor6D") or string.sub(child.Name, 1, #JOINT_PREFIX) ~= JOINT_PREFIX then
+			continue
+		end
+		local axleKey, side = string.match(string.sub(child.Name, #JOINT_PREFIX + 1), "^([FMR])([LR])$")
+		local axleRank = if axleKey then AXLE_ORDER[axleKey] else nil
+		if not axleRank then
+			warn(string.format("[WheelAnimator] %s is not Motor6D_Wheel<F|M|R><L|R>; that wheel stays still", child.Name))
+			continue
+		end
+		table.insert(found, {
+			joint = child,
+			part = kartModel:FindFirstChild("Wheel" .. axleKey .. side) :: BasePart?,
+			rank = axleRank * 2 + (if side == "L" then 0 else 1),
+			axleKey = axleKey,
+		})
+	end
+	if #found == 0 then
+		return noop
+	end
+	table.sort(found, function(a, b)
+		return a.rank < b.rank
+	end)
+
+	-- Axles compacted to 0..n-1 over the ones present, so a kart missing an axle entirely
+	-- (Kart6_Hypercar has no rear wheels) doesn't leave a phase in the stagger that samples
+	-- nothing while the wheels it does have wait an extra tick.
+	local axleIndex: { [string]: number } = {}
+	local axleCount = 0
+	for _, f in found do
+		if not axleIndex[f.axleKey] then
+			axleIndex[f.axleKey] = axleCount
+			axleCount += 1
 		end
 	end
-	if #wheels == 0 then
-		return noop
+
+	local wheels: { Wheel } = {}
+	for _, f in found do
+		-- Rest offset captured now (before we write any Transform), so bodyCF *
+		-- restInBody reconstructs the wheel's no-suspension world pose each frame.
+		local restInBody = if f.part then body.CFrame:ToObjectSpace(f.part.CFrame) else CFrame.identity
+		table.insert(wheels, {
+			joint = f.joint,
+			c0 = f.joint.C0,
+			front = f.axleKey == "F",
+			axle = axleIndex[f.axleKey],
+			roll = 0,
+			part = f.part,
+			radius = if f.part then f.part.Size.X / 2 else radius,
+			restInBody = restInBody,
+			travel = 0,
+			targetTravel = 0,
+		})
 	end
 
 	-- Ground probe for wheel suspension. Exclude this kart AND every player character
@@ -245,8 +302,9 @@ function WheelAnimator.attach(
 	-- Suspension throttle + LOD state, plus cached live-tuning attributes (refreshed at
 	-- SUSP_LOD_CHECK_INTERVAL, ~5Hz, so the per-frame path reads no workspace attributes).
 	local lastSuspSampleAt = 0
-	-- Which axle pair raycasts on this sample tick (0 = front, 1 = rear). Staggering halves the rays per
-	-- tick; each wheel still refreshes every other 30Hz tick (~15Hz), which SUSP_TAU smooths out.
+	-- Which axle raycasts on this sample tick, cycling 0..axleCount-1. Staggering keeps the rays
+	-- per tick down to one axle; each wheel still refreshes every axleCount'th 30Hz tick (~15Hz on
+	-- a four-wheeler, ~10Hz on the six-wheeled tank), which SUSP_TAU smooths out.
 	local suspPhase = 0
 	local lastLodCheckAt = 0
 	local suspLodOn = true
@@ -347,18 +405,17 @@ function WheelAnimator.attach(
 		-- Raycast the ground only on a sample frame (30Hz); travel eases toward the last
 		-- sampled target every frame below.
 		local doSuspSample = suspOn and not airborne and (now - lastSuspSampleAt >= SUSP_SAMPLE_INTERVAL)
-		-- On a sample tick, only one axle pair raycasts (front i<=2 / rear i>=3); the other holds.
-		local sampleFront = doSuspSample and suspPhase == 0
-		local sampleRear = doSuspSample and suspPhase == 1
+		-- On a sample tick only one axle raycasts; the others hold their last target.
+		local sampleAxle = if doSuspSample then suspPhase else -1
 		if doSuspSample then
 			lastSuspSampleAt = now
-			suspPhase = 1 - suspPhase
+			suspPhase = (suspPhase + 1) % axleCount
 		end
 		-- How far the model has scaled since attach (Mini/Giant). All suspension distances
 		-- below are in attach-scale studs, so scale them to match the live geometry.
 		local sScale = kartModel:GetScale() / attachScale
 
-		for i, w in wheels do
+		for _, w in wheels do
 			-- During a held rev the rear wheels burn out in place (fronts stay locked).
 			local rate = rollRate
 			if state.revActive and not w.front then
@@ -366,12 +423,21 @@ function WheelAnimator.attach(
 				rate = REV_SPIN_RATE * (REV_SPIN_FLOOR + (1 - REV_SPIN_FLOOR) * charge)
 			end
 			w.roll = clampTurn(w.roll + rate * dt)
-			local yaw = if w.front then frontYaw else rearYaw
+			-- A middle axle is the pivot the hull turns about, so it takes no steer at all --
+			-- yawing it reads as the tank crabbing sideways.
+			local yaw
+			if w.front then
+				yaw = frontYaw
+			elseif w.axle == axleCount - 1 then
+				yaw = rearYaw
+			else
+				yaw = 0
+			end
 
 			-- Suspension travel: where the wheel sits vs its rigid rest position. On a sample
 			-- frame, raycast down from just above the rest point and plant the tyre on the hit
 			-- (center = ground + radius).
-			local sampleThis = if i <= 2 then sampleFront else sampleRear
+			local sampleThis = w.axle == sampleAxle
 			if not suspOn then
 				w.targetTravel = 0  -- off / far: ease back to rigid rest
 			elseif airborne then
@@ -424,13 +490,13 @@ function WheelAnimator.attach(
 		end
 	end)
 
-	return {
+	return withTurret(kartModel, state, getInput, stats, body, {
 		detach = function()
 			if not alive then return end
 			alive = false
 			trove:Clean()
 		end,
-	}
+	})
 end
 
 return WheelAnimator

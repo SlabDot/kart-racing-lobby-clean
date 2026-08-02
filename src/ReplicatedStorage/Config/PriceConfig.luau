@@ -83,6 +83,8 @@ PriceConfig.Volts = {
 		Kart1_HoverKart = 5000, -- Mythic
 		Kart6_ArminSupercar = 5000, -- Admin; never sold (Owners allowlist), the row is display only
 		Kart6_ShadowDrifter = 5000, -- Admin; never sold (Owners allowlist), the row is display only
+		Kart7_Tank = 5000, -- Admin; never sold (Owners allowlist), the row is display only
+		Kart1_Skate = 5000, -- Admin; never sold (Owners allowlist), the row is display only
 	} :: { [string]: number },
 
 	-- Alternate ability VFX. 0 = not sold (Shield_Crimson is admin-only and granted, never bought).

@@ -91,13 +91,14 @@ local function castGroundRay(
 	rcParams: RaycastParams
 ): RaycastResult?
 	local rootY = rootPosition.Y
-	local hit = workspace:Raycast(Vector3.new(x, rootY + startY, z), Vector3.new(0, -probeLen, 0), rcParams)
+	local ray = WallClassify.rayPastKarts
+	local hit = ray(Vector3.new(x, rootY + startY, z), Vector3.new(0, -probeLen, 0), rcParams)
 	if hit and hit.Position.Y > rootY + SUSPECT_HIT_ABOVE then
-		local upHit = workspace:Raycast(Vector3.new(x, rootY, z), Vector3.new(0, startY, 0), rcParams)
+		local upHit = ray(Vector3.new(x, rootY, z), Vector3.new(0, startY, 0), rcParams)
 		if upHit and upHit.Position.Y < hit.Position.Y then
 			local newOriginY = upHit.Position.Y - 0.05
 			local bottomY = rootY + startY - probeLen
-			hit = workspace:Raycast(Vector3.new(x, newOriginY, z), Vector3.new(0, bottomY - newOriginY, 0), rcParams)
+			hit = ray(Vector3.new(x, newOriginY, z), Vector3.new(0, bottomY - newOriginY, 0), rcParams)
 		end
 	end
 	-- Wall-top rejection: a wheel that found ground above the chassis must be reachable
@@ -122,7 +123,7 @@ local function castGroundRay(
 				local occlY = if aboveStep
 					then rootY
 					else (stepCeilY - WallClassify.stepClimbHeight() - 0.1) + OCCLUSION_LOW_RAY_HEIGHT
-				local occl = workspace:Raycast(Vector3.new(rootPosition.X, occlY, rootPosition.Z), Vector3.new(dx, 0, dz), rcParams)
+				local occl = ray(Vector3.new(rootPosition.X, occlY, rootPosition.Z), Vector3.new(dx, 0, dz), rcParams)
 				-- Reachability: reject the snap if a WALL face lies between chassis and wheel.
 				-- Tag-free -- a ramp FRONT is a slope (classify "drive") so head-on entry passes;
 				-- a ramp SIDE / a barrier is a wall so a sideways or over-the-top mount is refused.

@@ -68,6 +68,8 @@ function KartContact.resolve(
 		local logBounce = workspace:GetAttribute("Kart_BounceLog") == true
 		local seenAnyProbe = false
 		local seenAnyInfo = false
+		-- A ram is meant to fling, so it opts out of the bump clamps below.
+		local rammed = false
 		for _, part in hits do
 			if not CollectionService:HasTag(part, KART_PROBE_TAG) then continue end
 			seenAnyProbe = true
@@ -115,6 +117,7 @@ function KartContact.resolve(
 				state.collidedThisTick = true
 				state.collisionImpactSpeed = math.max(state.collisionImpactSpeed or 0, closing)
 				state.bounceStunTicksRemaining = stun
+				rammed = true
 				continue
 			end
 			local fwdOther = forwardFromYaw(info.yaw)
@@ -187,10 +190,25 @@ function KartContact.resolve(
 
 				local newSpeed = math.sqrt(vx * vx + vz * vz)
 				if newSpeed > 1e-3 then
-					state.velocity = newSpeed
-					state.velDirAngle = math.atan2(vz, -vx)
+					-- A bump costs line, not momentum. Two clamps, both about staying in the
+					-- race: the heading may only swing KartBumpMaxRedirect (past ~90deg off yaw
+					-- the throttle branch reads the kart as reversing and brakes it to a stop),
+					-- and the speed may not fall below KartBumpSpeedKeep of what you arrived
+					-- with. The push itself still lands -- you get moved off your line, you just
+					-- don't get parked.
+					local newDir = math.atan2(vz, -vx)
+					local maxTurn = if rammed then nil else stats.KartBumpMaxRedirect
+					if maxTurn then
+						local turn = MathUtil.shortestArcDelta(newDir, state.velDirAngle)
+						if math.abs(turn) > maxTurn then
+							newDir = state.velDirAngle + (if turn > 0 then maxTurn else -maxTurn)
+						end
+					end
+					local keep = if rammed then 0 else (stats.KartBumpSpeedKeep or 0)
+					state.velocity = math.max(newSpeed, vBeforeSpeed * keep)
+					state.velDirAngle = newDir
 				else
-					state.velocity = 0
+					state.velocity = if rammed then 0 else vBeforeSpeed * (stats.KartBumpSpeedKeep or 0)
 				end
 				if workspace:GetAttribute("Kart_BounceLog") == true then
 					print(string.format(

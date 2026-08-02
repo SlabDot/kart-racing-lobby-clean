@@ -44,12 +44,13 @@ local SettingsController = {}
 local player = Players.LocalPlayer
 
 local ATTR_PREFIX = "Setting_"
-local GEAR_ICON = "rbxassetid://78867782275280"
+local GEAR_ICON = "rbxassetid://123740137636907"
 -- Two levers, and only the second one actually enlarges the gear. IconImageScale is the image's
 -- size WITHIN the widget (theme default 0.5 = half, 1 = edge to edge); the widget clips, so pushing
 -- it past 1 crops the gear rather than growing it. Real size comes from the widget, 44px by default.
-local GEAR_ICON_SCALE = 0.8
-local GEAR_ICON_SIZE = 66 -- 1.5x the stock 44
+local GEAR_ICON_SCALE = 0.7
+local GEAR_ICON_SIZE = 44 -- stock widget size; larger overlapped neighbouring topbar icons
+local GEAR_ORDER = 2 -- keeps the screen corner; NetInfoController's readout takes 1, to its left
 local HUD_SCALE_MIN, HUD_SCALE_MAX = 0.5, 1.5 -- slider 0..1 maps here; the midpoint is authored size
 -- Half, so the slider has room to go UP as well as down. Read in TWO places (the row below and
 -- applyAll's fallback); a mismatch shows up as the panel disagreeing with what you hear.
@@ -1107,6 +1108,21 @@ local function syncGear()
 	end
 end
 
+-- The gear turns while pointed at and depresses when pressed. Which node gets which is forced by
+-- TopbarPlus: IconImage already owns a UIScale (IconImageScale, rewritten from the theme on every
+-- hover/select state change), so scaling it would fight the theme mid-hover — it takes the rotation
+-- instead, and the press-scale goes on IconSpot, which has no UIScale of its own. Rotation is safe
+-- despite the widget clipping: a square at image scale 0.7 still fits its own diagonal.
+local function bindGearMotion(icon: any)
+	local click = icon:getInstance("ClickRegion") :: GuiButton?
+	local spot = icon:getInstance("IconSpot") :: GuiObject?
+	local image = icon:getInstance("IconImage") :: GuiObject?
+	if not (click and spot and image) then
+		return
+	end
+	UIAnim.bindButton(click, { hover = 1, press = 0.9, target = spot, spin = image })
+end
+
 -- Settings is a TopbarPlus icon in the real Roblox topbar (was a lone hand-placed gear ScreenGui).
 -- oneClick = a momentary button (auto-deselects), so each press just toggles the panel.
 local function registerGearButton()
@@ -1121,8 +1137,12 @@ local function registerGearButton()
 	})
 	icon:setCaption("Settings")
 	icon:align("Right")
+	-- Explicit, because the gear now shares the right side with NetInfoController's ping readout and
+	-- right-aligned icons order left to right — the higher order keeps the screen corner.
+	icon:setOrder(GEAR_ORDER)
 	icon:oneClick(true)
 	icon.selected:Connect(SettingsController.Toggle)
+	bindGearMotion(icon)
 	gearIcon = icon
 	UI.onChanged(syncGear)
 	syncGear()

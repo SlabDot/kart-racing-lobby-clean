@@ -1,18 +1,27 @@
 --@title: NetInfoController
---[[@description: The thin white "Europe · 42 ms" readout in the bottom-right corner — server region
-	(ReplicatedStorage "ServerRegion", written by ServerRegionService) and the local player's live
-	ping. No background, always on. Client-only. ]]
+--[[@description: The "Europe · 42 ms" readout — server region (ReplicatedStorage "ServerRegion",
+	written by ServerRegionService) and the local player's live ping. A LOCKED TopbarPlus widget sitting
+	immediately left of the settings gear: the topbar sizes itself against Roblox's own inset, so the
+	readout stays proportionate on a phone instead of the fixed-offset corner label it used to be (18px
+	of a 400px-tall viewport reads as roughly three times its desktop size). Client-only. ]]
 
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
+
+local Icon = require(ReplicatedStorage.Scripts.Utilities.ClientModuleUtils._Icon) -- TopbarPlus v3
 
 local NetInfoController = {}
 
 local REGION_ATTR = "ServerRegion"
 local REFRESH = 1
+-- Right-aligned icons lay out in LayoutOrder left to right, so the HIGHEST order hugs the screen edge:
+-- the gear keeps the corner (SettingsController sets its own order) and the readout sits beside it.
+local ORDER = 1
+local TEXT_SIZE = 14 -- secondary chrome; the topbar default (16) is the weight a real button carries
 
 local player = Players.LocalPlayer
-local label: TextLabel
+local icon: any
+local shown = ""
 
 local function text(): string
 	local ping = math.floor(player:GetNetworkPing() * 1000 + 0.5)
@@ -21,35 +30,38 @@ local function text(): string
 	return if type(region) == "string" and region ~= "" then `{region}  ·  {ms}` else ms
 end
 
+-- setLabel rather than writing IconLabel.Text: the widget's width is recomputed from a theme change,
+-- so a raw write would leave the pill sized for whatever the first reading happened to be.
+local function paint()
+	local now = text()
+	if now == shown then
+		return
+	end
+	shown = now
+	icon:setLabel(now)
+end
+
 function NetInfoController:Init()
-	local gui = Instance.new("ScreenGui")
-	gui.Name = "NetInfo"
-	gui.ResetOnSpawn = false
-	gui.IgnoreGuiInset = false
-	gui.DisplayOrder = 50
-	gui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
-
-	label = Instance.new("TextLabel")
-	label.Name = "Readout"
-	label.AnchorPoint = Vector2.new(1, 1)
-	label.Position = UDim2.new(1, -14, 1, -10)
-	label.Size = UDim2.fromOffset(240, 18)
-	label.BackgroundTransparency = 1
-	label.FontFace = Font.new("rbxasset://fonts/families/GothamSSm.json", Enum.FontWeight.Light)
-	label.TextColor3 = Color3.new(1, 1, 1)
-	label.TextTransparency = 0.25
-	label.TextSize = 14
-	label.TextXAlignment = Enum.TextXAlignment.Right
-	label.Text = ""
-	label.Parent = gui
-
-	gui.Parent = player:WaitForChild("PlayerGui")
+	icon = Icon.new()
+	icon:align("Right")
+	icon:setOrder(ORDER)
+	icon:setTextSize(TEXT_SIZE)
+	-- Bare white text, no pill. IconButton is the widget's dark fill and IconOverlay its hover tint;
+	-- both are stated with no state argument so Selected/Viewing can't paint them back in.
+	icon:modifyTheme({
+		{ "IconButton", "BackgroundTransparency", 1 },
+		{ "IconOverlay", "BackgroundTransparency", 1 },
+		{ "IconLabel", "TextColor3", Color3.new(1, 1, 1) },
+		{ "IconLabel", "TextTransparency", 0 },
+	})
+	icon:lock() -- a readout, not a button: no hover, no press, no selection
+	paint()
 end
 
 function NetInfoController:Start()
 	task.spawn(function()
 		while true do
-			label.Text = text()
+			paint()
 			task.wait(REFRESH)
 		end
 	end)
