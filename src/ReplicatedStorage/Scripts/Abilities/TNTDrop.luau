@@ -44,6 +44,15 @@ local CONFIG = {
 local LAUNCH_DELAY = CONFIG.HoldSeconds + DriverActionConfig.releaseFor(ACTION)
 CONFIG.LaunchDelay = LAUNCH_DELAY
 
+-- Per-caster hold: a kart with no throw clip (Skate, Tank) has no arm swing for the hold to cover,
+-- so it drops on the cast instead of sitting on a pose that never plays. Everyone else is unchanged.
+local function holdOn(kart: Model?): number
+	return DriverActionConfig.windupFor(kart and kart.Name, ACTION, CONFIG.HoldSeconds)
+end
+local function launchDelayOn(kart: Model?): number
+	return holdOn(kart) + DriverActionConfig.releaseFor(ACTION)
+end
+
 local function buildProceduralCrate(placeCFrame: CFrame): (Model, BasePart)
 	local container = Instance.new("Model")
 	container.Name = "TNTCrate"
@@ -356,9 +365,9 @@ return Runtime.compile({
 		if not kart or not body then return end
 
 		local skinId = Karts.getSkin(kart, ABILITY_ID)
-		HandProp.windup(ownerId, ACTION, heldCrate(skinId), CONFIG.HoldSeconds)
+		HandProp.windup(ownerId, ACTION, heldCrate(skinId), holdOn(kart))
 
-		task.delay(LAUNCH_DELAY, function()
+		task.delay(launchDelayOn(kart), function()
 			if not kart.Parent then return end
 			local liveBody = Karts.getBody(kart)
 			if not liveBody then return end

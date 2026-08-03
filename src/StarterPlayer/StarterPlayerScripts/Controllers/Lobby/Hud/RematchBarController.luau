@@ -350,7 +350,7 @@ function RematchBarController:Init()
 
 	player:WaitForChild("PlayerGui")
 	local playMenu = UI.wait("LobbyHUD", 10) -- the PlayMenu frames are merged into LobbyHUD now
-	playFrame = (playMenu and playMenu:FindFirstChild("Play")) :: Frame?
+	playFrame = (playMenu and playMenu:FindFirstChild("Play", true)) :: Frame?
 	if not playFrame then
 		warn("[RematchBar] LobbyHUD.Play missing")
 	end

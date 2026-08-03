@@ -5,8 +5,9 @@
 	the caller's NpcMountSit seat with a rocket launcher, and gets a fire button that sends one rocket
 	out the back on a cooldown. A prototype for a future gamemode.
 
-	Server-authoritative: `rides` is the only thing that decides whether a shot happens; the client
-	sends an empty remote and the attributes are replicated state, never an input.
+	Server-authoritative: `rides` is the only thing that decides whether a shot happens. The rider's
+	AIM is the one client-supplied value, clamped here and re-published as attributes on the rider so
+	every client poses them the same way -- angles, never permission.
 ]]
 
 local Players = game:GetService("Players")
@@ -25,7 +26,7 @@ local KartService = require(ServerScriptService.Services.KartService.Main)
 
 local GunnerService = {}
 
-type Ride = { riderId: number, lastShot: number }
+type Ride = { riderId: number, lastShot: number, aimYaw: number, aimPitch: number }
 local rides: { [number]: Ride } = {} -- driverId -> ride
 local riderToDriver: { [number]: number } = {} -- the authority for "may this player fire?"
 
@@ -43,6 +44,31 @@ local function seatCFrame(kart: Model, body: BasePart): CFrame
 	local att = kart:FindFirstChild(GunnerConfig.SeatAttach, true)
 	local base = if att and att:IsA("Attachment") then (att :: Attachment).WorldCFrame else body.CFrame
 	return base * CFrame.Angles(0, math.rad(GunnerConfig.SeatYawDeg), 0) + Vector3.new(0, GunnerConfig.SeatLiftStuds, 0)
+end
+
+local COLLIDE_ATTR = "_gunnerWasCollidable"
+
+-- A welded passenger has to be non-physical. Their limbs hang off the back of the kart, which is
+-- exactly where the DRIVER's chase camera probes for geometry every frame: a collidable body there
+-- reels the lens in (occlusion) and shoves it up (the ground clamp), so picking up a gunner reads as
+-- the driving camera breaking. CanQuery goes with it so ability casts don't stop on them either.
+local function setPhantom(character: Model, on: boolean)
+	for _, d in character:GetDescendants() do
+		if not d:IsA("BasePart") then
+			continue
+		end
+		if on then
+			d:SetAttribute(COLLIDE_ATTR, d.CanCollide)
+			d.CanCollide = false
+			d.CanQuery = false
+			d.Massless = true
+		elseif typeof(d:GetAttribute(COLLIDE_ATTR)) == "boolean" then
+			d.CanCollide = d:GetAttribute(COLLIDE_ATTR) :: boolean
+			d.CanQuery = true
+			d.Massless = false
+			d:SetAttribute(COLLIDE_ATTR, nil)
+		end
+	end
 end
 
 local function weldRider(body: BasePart, character: Model, pose: CFrame): boolean
@@ -67,6 +93,7 @@ local function weldRider(body: BasePart, character: Model, pose: CFrame): boolea
 		(animate :: BaseScript).Disabled = true
 	end
 
+	setPhantom(character, true)
 	hrp.Anchored = false
 	hrp.CFrame = pose
 
@@ -141,6 +168,7 @@ local function stripRide(character: Model?)
 	if not character then
 		return
 	end
+	setPhantom(character, false)
 	local hrp = hrpOf(character)
 	if hrp then
 		for _, j in hrp:GetJoints() do
@@ -191,6 +219,8 @@ function GunnerService.dismount(driverId: number): boolean
 	local rider = playerOf(ride.riderId)
 	if rider then
 		rider:SetAttribute(GunnerConfig.RiderAttr, nil)
+		rider:SetAttribute(GunnerConfig.AimYawAttr, nil)
+		rider:SetAttribute(GunnerConfig.AimPitchAttr, nil)
 		stripRide(rider.Character)
 		Network:FireClient(GunnerConfig.StateRemote, rider, { mounted = false })
 		-- They gave up a kart to get on, so don't drop them onto a moving track.
@@ -244,38 +274,78 @@ function GunnerService.mount(driver: Player, rider: Player): (boolean, string?)
 	end
 	giveLauncher(character)
 
-	rides[driver.UserId] = { riderId = rider.UserId, lastShot = 0 }
+	rides[driver.UserId] = { riderId = rider.UserId, lastShot = 0, aimYaw = 0, aimPitch = 0 }
 	riderToDriver[rider.UserId] = driver.UserId
 	driver:SetAttribute(GunnerConfig.DriverAttr, rider.UserId)
+	-- Aim before the ride attribute: the clients pose riders off RiderAttr, so it must not be the
+	-- first thing they see or the first frame poses them from a missing aim.
+	rider:SetAttribute(GunnerConfig.AimYawAttr, 0)
+	rider:SetAttribute(GunnerConfig.AimPitchAttr, 0)
 	rider:SetAttribute(GunnerConfig.RiderAttr, driver.UserId)
 	Network:FireClient(GunnerConfig.StateRemote, rider, {
 		mounted = true,
 		driverId = driver.UserId,
-		notice = `You're the gunner on {driver.Name}'s kart — FIRE (or F) to shoot`,
+		notice = `You're the gunner on {driver.Name}'s kart — aim with the mouse, FIRE (or F) to shoot`,
 	})
 	return true
 end
 
 -- Same reach as AbilityService's own broadcast, so a rocket in one arena isn't drawn in another.
-local function broadcastShot(driverId: number, riderId: number)
+local function broadcastShot(driverId: number, ride: Ride)
 	local kart = Karts.findByOwner(driverId)
 	local layer = if kart then Karts.layer(kart) else ""
+	local payload = {
+		driverId = driverId,
+		riderId = ride.riderId,
+		aimYaw = ride.aimYaw,
+		aimPitch = ride.aimPitch,
+	}
 	for _, p in Players:GetPlayers() do
 		if MatchLayer.shares(layer, MatchLayer.viewLayer(p)) then
-			Network:FireClient(GunnerConfig.ShotRemote, p, { driverId = driverId, riderId = riderId })
+			Network:FireClient(GunnerConfig.ShotRemote, p, payload)
 		end
 	end
 end
 
-local function onFire(rider: Player)
+-- The rider's own ride, or nil if they aren't in one. The only thing that decides whether a client
+-- may aim or fire -- the payloads below are angles, never permission.
+local function rideOf(rider: Player): (Ride?, number?)
 	local driverId = riderToDriver[rider.UserId]
-	if not driverId then
+	local ride = if driverId then rides[driverId] else nil
+	if ride and ride.riderId == rider.UserId then
+		return ride, driverId
+	end
+	return nil, nil
+end
+
+-- Yaw WRAPS (the gunner traverses all the way round, as the tank turret does), pitch clamps to the
+-- arc a body welded to the seat could plausibly reach.
+local function takeAim(ride: Ride, rider: Player, yaw: any, pitch: any)
+	local y, p = tonumber(yaw), tonumber(pitch)
+	if not y or not p or y ~= y or p ~= p then
 		return
 	end
-	local ride = rides[driverId]
-	if not ride or ride.riderId ~= rider.UserId then
+	ride.aimYaw = (y + math.pi) % (2 * math.pi) - math.pi
+	ride.aimPitch = math.clamp(p, math.rad(GunnerConfig.MinPitchDeg), math.rad(GunnerConfig.MaxPitchDeg))
+	rider:SetAttribute(GunnerConfig.AimYawAttr, ride.aimYaw)
+	rider:SetAttribute(GunnerConfig.AimPitchAttr, ride.aimPitch)
+end
+
+local function onAim(rider: Player, aimYaw: any, aimPitch: any)
+	local ride = rideOf(rider)
+	if ride then
+		takeAim(ride, rider, aimYaw, aimPitch)
+	end
+end
+
+local function onFire(rider: Player, aimYaw: any, aimPitch: any)
+	local ride, driverId = rideOf(rider)
+	if not (ride and driverId) then
 		return
 	end
+	-- The aim the trigger was pulled on, not whatever the throttled stream last landed: at 12 Hz a
+	-- shot fired mid-sweep would otherwise leave along an aim up to a frame-and-a-half stale.
+	takeAim(ride, rider, aimYaw, aimPitch)
 	local now = os.clock()
 	if now - ride.lastShot < GunnerConfig.Cooldown - GunnerConfig.CooldownGrace then
 		return
@@ -286,7 +356,7 @@ local function onFire(rider: Player)
 		return
 	end
 	ride.lastShot = now
-	broadcastShot(driverId, rider.UserId)
+	broadcastShot(driverId, ride)
 end
 
 -- Any ride `userId` is part of, from either seat. Collected first: dismount mutates `rides`.
@@ -308,14 +378,22 @@ function GunnerService:Init()
 	Network.getRemoteEvent(GunnerConfig.StateRemote)
 	Network.getRemoteEvent(GunnerConfig.FireRemote)
 	Network.getRemoteEvent(GunnerConfig.ShotRemote)
+	Network.getRemoteEvent(GunnerConfig.AimRemote)
 end
 
 function GunnerService:Start()
 	-- Flood guard only; the cooldown above is the real gate.
 	local fireLimit = RateLimit.New(6)
-	Network.OnServerEvent(GunnerConfig.FireRemote):Connect(function(player)
+	Network.OnServerEvent(GunnerConfig.FireRemote):Connect(function(player, aimYaw, aimPitch)
 		if fireLimit:CheckRate(player) then
-			onFire(player)
+			onFire(player, aimYaw, aimPitch)
+		end
+	end)
+
+	local aimLimit = RateLimit.New(GunnerConfig.AimRate)
+	Network.OnServerEvent(GunnerConfig.AimRemote):Connect(function(player, aimYaw, aimPitch)
+		if aimLimit:CheckRate(player) then
+			onAim(player, aimYaw, aimPitch)
 		end
 	end)
 

@@ -127,7 +127,7 @@ local KART_PLAY: { [string]: { [string]: any } } = {
 	-- Deliberately NOT a big hop: apex about level with stock (23.8) but SHORTER in the air than it
 	-- (0.90) because it falls 1.9x faster than it rose. It doesn't hang -- it drops. That fall also
 	-- comfortably clears TankSlam's 7-stud threshold, so a jump always lands with the ground smash.
-	Kart7_Tank = {
+	Tank = {
 		JumpImpulse = 105,
 		JumpLaunch = 45,
 		ForwardKick = 1.1,

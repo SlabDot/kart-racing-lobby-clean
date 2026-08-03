@@ -54,4 +54,38 @@ function DriverSeat.cframe(kart: Model): CFrame?
 	return DriverSeat.poseOf(DriverSeat.marker(kart))
 end
 
+-- The driver-pose offset this kart's animation pack asks for: SeatFix studs then SeatRot degrees,
+-- in seat-local space. Shared because it must be baked into the seat weld SERVER-side -- a client
+-- writing weld.C0 moves the rider on that screen only, so a locally-applied offset leaves every
+-- other player watching a driver stood in the ground.
+-- Pack resolution mirrors DriverAnimator: the kart's DriverAnims attribute, else its KartId.
+local DEFAULT_PACK = "Kart4"
+
+function DriverSeat.packOffset(kart: Model?): CFrame
+	if not kart then
+		return CFrame.identity
+	end
+	local root = game:GetService("ReplicatedStorage"):FindFirstChild("DriverAnimations")
+	if not root then
+		return CFrame.identity
+	end
+	local attr = kart:GetAttribute("DriverAnims")
+	local kartId = kart:GetAttribute("KartId")
+	local wanted = if typeof(attr) == "string" and #attr > 0
+		then attr
+		elseif typeof(kartId) == "string" then kartId
+		else DEFAULT_PACK
+	local pack = root:FindFirstChild(wanted) or root:FindFirstChild(DEFAULT_PACK)
+	if not pack then
+		return CFrame.identity
+	end
+	local fix = pack:GetAttribute("SeatFix")
+	local rot = pack:GetAttribute("SeatRot")
+	local out = if typeof(fix) == "Vector3" then CFrame.new(fix) else CFrame.identity
+	if typeof(rot) == "Vector3" then
+		out *= CFrame.fromEulerAnglesYXZ(math.rad(rot.X), math.rad(rot.Y), math.rad(rot.Z))
+	end
+	return out
+end
+
 return DriverSeat

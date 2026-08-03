@@ -70,6 +70,16 @@ end
 -- the garage camera choreography (AbilityPreviews).
 local LAUNCH_DELAY = CONFIG.WindupSeconds + DriverActionConfig.releaseFor(ACTION)
 CONFIG.LaunchDelay = LAUNCH_DELAY
+
+-- Per-caster launch delay: a kart with no throw clip (Skate, Tank) skips the windup entirely, so the
+-- ball leaves on the cast rather than after three seconds of a pose that never plays. Everyone else
+-- gets LAUNCH_DELAY unchanged.
+local function windupOn(kart: Model?): number
+	return DriverActionConfig.windupFor(kart and kart.Name, ACTION, CONFIG.WindupSeconds)
+end
+local function launchDelayOn(kart: Model?): number
+	return windupOn(kart) + DriverActionConfig.releaseFor(ACTION)
+end
 local PREVIEW_THROW_DUR = 0.55
 local PREVIEW_SPLAT_DUR = 1.5
 
@@ -269,13 +279,15 @@ return Runtime.compile({
 
 	Steps = {
 		-- Launch + rough half-flight so the server slow lands with the splat, not the cast.
-		{ prim = "effect", on = "server", kind = "slow", delay = LAUNCH_DELAY + 0.5,
+		{ prim = "effect", on = "server", kind = "slow",
+			delay = function(ctx) return launchDelayOn(ctx.casterKart) + 0.5 end,
 			factor = CONFIG.SlimeSlowFactor, duration = CONFIG.OverlayDuration },
 
 		-- onHit slow is victim-side belt-and-braces; the server step above is source of truth.
 		-- projVfx "Slime Start" rides the ball (launch burst + trail); hitVfx "Slime Squirt"
 		-- is the authored impact splat at the landing point — both from AbilityAssets/SlimeThrow/VFX.
-		{ prim = "projectile", on = "client", delay = LAUNCH_DELAY,
+		{ prim = "projectile", on = "client",
+			delay = function(ctx) return launchDelayOn(ctx.casterKart) end,
 			ball = true, size = Vector3.new(1.8, 1.8, 1.8), color = SLIME_GREEN,
 			speed = CONFIG.ProjectileSpeed, homing = false, hitRadius = 4, blastRadius = 6, maxFlightSec = 1.0,
 			projVfx = "Slime Start", hitVfx = "Slime Squirt",
@@ -293,10 +305,10 @@ return Runtime.compile({
 
 		local skinId = Karts.getSkin(activator, "SlimeThrow")
 		local look = lookFor(skinId)
-		HandProp.windup(ownerId, ACTION, heldSlime(skinId), CONFIG.WindupSeconds)
+		HandProp.windup(ownerId, ACTION, heldSlime(skinId), windupOn(activator))
 
-		-- The projectile step launches at the same LAUNCH_DELAY (step.delay).
-		task.delay(LAUNCH_DELAY, function()
+		-- The projectile step launches at the same delay (step.delay resolves the same way).
+		task.delay(launchDelayOn(activator), function()
 			if not activator.Parent then return end
 
 			-- Throw whoosh from the caster. Positional + unguarded: every client plays its own

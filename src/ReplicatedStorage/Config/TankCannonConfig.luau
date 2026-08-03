@@ -6,27 +6,27 @@
 ]]
 
 local TankCannonConfig = {
-	-- Turret aim limit, shared: TurretAnimator clamps the visual to this and TankCannonService clamps
-	-- the relayed aim to it, so a forged remote can't fire out of the tank's own back.
-	YawLimitDeg = 40,
+	-- Full 360 traverse: the turret is not limited to a forward arc. 180 means "anywhere", since a
+	-- relayed aim is wrapped into [-180, 180] rather than clamped. NOTE this deliberately gives up
+	-- the guarantee the old 40deg arc bought -- the server can no longer refuse a shot for pointing
+	-- somewhere the driver couldn't have aimed, because now every direction qualifies.
+	YawLimitDeg = 180,
 
 	-- Only this kart model carries a cannon. Server-side this is the whole eligibility test, so
 	-- it must be the model name the skin spawns under, not the base kart id.
-	Model = "Kart7_Tank",
+	Model = "Tank",
 
 	FireRemote = "TankCannonFire", -- C->S, no payload
 	ShotRemote = "TankCannonShot", -- S->C on the layer: { driverId }
 
-	-- Full auto, by request. This is an admin-only kart, so the usual "is a free weapon on top of
-	-- three ability slots fair" question doesn't apply.
-	Cooldown = 0.1,
-	-- MUST stay below Cooldown. The server gate is (Cooldown - CooldownGrace); at the old 0.15 grace
-	-- a 0.1s cooldown goes NEGATIVE, which disables the server cooldown entirely and leaves RateLimit
-	-- as the only limiter. Kept proportional instead of fixed.
-	CooldownGrace = 0.02,
-	-- Flood guard, and at this cooldown it is genuinely close to the gate: 10 shots/sec is legal, so
-	-- anything at or below 10 would eat real shots. Headroom, not throttle.
-	FireRate = 15,
+	-- A deliberate shot, not a firehose.
+	Cooldown = 1.0,
+	-- MUST stay below Cooldown: the server gate is (Cooldown - CooldownGrace), and a grace larger
+	-- than the cooldown makes it negative, which disables the server cooldown entirely and leaves
+	-- RateLimit as the only limiter.
+	CooldownGrace = 0.1,
+	-- Flood guard only; the cooldown above is the real gate.
+	FireRate = 6,
 
 	Key = Enum.KeyCode.F,
 	-- Two separate points, and they must stay separate. RocketLauncher finds MuzzleAttach recursively
@@ -59,11 +59,12 @@ local TankCannonConfig = {
 		-- an oversized fuse pops the shell early and reads as a near-miss killing you.
 		ProximityFuseStuds = 8,
 		ArmingDistanceStuds = 16,
-		-- Both cut hard because of the 0.1s cooldown: every live shell is its own model + Heartbeat on
-		-- every client in the layer, and 10/sec against a 4s timeout is 40 of them at once. At 210
-		-- studs/s a 400-stud life is ~1.9s, so ~19 live worst case.
-		MaxFlightSeconds = 2.0,
-		MaxRangeStuds = 400,
+		-- These were only ever cut to bound the 10-shots/sec firehose (every live shell is its own
+		-- model + Heartbeat on every client in the layer). At a 1s cooldown a full-life shell is
+		-- ~3.5s, so about 4 are live at worst -- the short range was an artefact of the spam, not a
+		-- balance decision, so it goes back.
+		MaxFlightSeconds = 4.0,
+		MaxRangeStuds = 700,
 
 		-- Blast. Overridable only since the tank asked for it -- the Rocket ability keeps CONFIG's
 		-- numbers (radius 12, shove 15, hop 7) so the ability is untouched by this.

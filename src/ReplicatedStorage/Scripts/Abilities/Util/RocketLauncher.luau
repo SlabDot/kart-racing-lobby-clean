@@ -87,7 +87,9 @@ local CONFIG = {
 	-- Applied as an offset off the clean path (never integrated into it) so the weave can't
 	-- compound into a spiral or fight the homing. Amplitude eases in over WeaveRampSeconds so
 	-- the rocket leaves the tube straight and starts snaking once it's clear.
-	WeaveAmplitudeStuds = 4.0, -- how far it swings either side of the flight line
+	-- OFF: a rocket that snakes reads as a bug rather than as a threat, and it made an AIMED shot
+	-- (the back-seat gunner, the tank) leave visibly off the crosshair. Raise it to bring it back.
+	WeaveAmplitudeStuds = 0, -- how far it swings either side of the flight line
 	WeaveRateHz = 3.2, -- swings per second
 	WeaveRampSeconds = 0.25, -- ease-in before the weave reaches full amplitude
 	ArmingDistanceStuds = 13, -- within this of the target, detonate at closest approach
@@ -1354,6 +1356,18 @@ function RocketLauncher.fireGunnerShot(driverOwnerId: number, driverKart: Model?
 		allyFilter = "enemy",
 	})
 	local targetKart: Model? = target and target.kart or nil
+	-- An AIMED shot only locks what it is actually pointing at. Without this the homing quietly
+	-- overrules the crosshair: the rocket leaves along the aim and then curves at whichever enemy
+	-- Targeting picked, so pointing somewhere hits somewhere else.
+	local cone = overrides and overrides.AimConeDeg
+	if targetKart and cone and dirOverride and dirOverride.Magnitude > 1e-3 then
+		local toTarget = (Karts.getPos(targetKart) or startCF.Position) - startCF.Position
+		if toTarget.Magnitude < 1e-3
+			or math.deg(math.acos(math.clamp(toTarget.Unit:Dot(dirOverride.Unit), -1, 1))) > cone
+		then
+			targetKart = nil
+		end
+	end
 	-- noTargetDir is +RightVector -- BEHIND the kart -- because the back-seat gunner faces the rear.
 	-- A turret fires where it is pointing, so a muzzle-mounted shot takes the muzzle's own facing
 	-- instead; otherwise a tank with nobody in range shoots out of its own back.

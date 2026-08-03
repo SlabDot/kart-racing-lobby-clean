@@ -4,7 +4,7 @@
 --@copyright: (c) 2026 Catalinz9. All Rights Reserved. Unauthorized use prohibited. See LICENSE in repo root.
 --@date: 02/08/26
 --[[@description:
-	Cosmetic turret motion for a gun kart (Kart7_Tank), run locally alongside the wheels.
+	Cosmetic turret motion for a gun kart (Tank), run locally alongside the wheels.
 	Writes Motor6D.Transform on Motor6D_Turret, Motor6D_Gun and Motor6D_TurretHatch.
 
 	The DRIVER aims with the camera; everyone else poses the turret from the aim relayed with each
@@ -12,8 +12,8 @@
 	relay each viewer would swing the turret somewhere different and watch the shell leave at an
 	angle to the barrel.
 
-	Yaw is clamped to a narrow arc rather than tracking through a full circle: the tank's driver seat
-	sits inside the turret's own bounding box, so a turret that spins past the hull drags the perch.
+	Yaw is a full 360 traverse, wrapped rather than clamped. The driver does NOT turn with it -- they
+	are welded to SeatAnchor on the Body -- so the turret spins beneath them.
 ]]
 
 local Players = game:GetService("Players")
@@ -35,11 +35,20 @@ local TURRET_JOINT = "Motor6D_Turret"
 local GUN_JOINT = "Motor6D_Gun"
 local HATCH_JOINT = "Motor6D_TurretHatch"
 
-local YAW_LIMIT = math.rad(TankCannonConfig.YawLimitDeg)
+-- Full 360 traverse. Every angle below is therefore WRAPPED into [-pi, pi] rather than clamped:
+-- clamping a full-circle turret pins it at the seam behind the kart, and an unwrapped spring
+-- either takes the long way round or winds up past a full turn and unwinds visibly.
+local TWO_PI = math.pi * 2
+local function wrap(a: number): number
+	return ((a + math.pi) % TWO_PI) - math.pi
+end
+
 -- Spring, not an exponential ease: the turret overshoots its mark a touch and settles back, which is
 -- what sells the mass. An ease just glides to a stop and reads weightless.
 local YAW_FREQ = 2.1
 local YAW_ZETA = 0.55
+-- A full traverse should take a beat rather than snapping round the instant you flick the camera.
+local YAW_MAX_RATE = math.rad(220)
 -- With nobody in range the turret trails the direction of travel, which reads as bracing into a
 -- corner. Only a share of the slip, or it swings to full lock on every drift.
 local IDLE_SLIP_SHARE = 0.55
@@ -47,7 +56,7 @@ local IDLE_SLIP_SHARE = 0.55
 -- reads wrong the moment it points off the horizontal, so the vertical channel is deliberately
 -- absent rather than set to a small number, and recoil is a slide along the barrel's own axis.
 --
--- The ONE exception is a jump: the hull stays dead level (Jump's Kart7_Tank variant does no trick at
+-- The ONE exception is a jump: the hull stays dead level (Jump's Tank variant does no trick at
 -- all) and the gun cocks up instead, which is what gives an airborne tank something to read.
 local AIR_ELEVATION = math.rad(30)
 local AIR_UP_TAU = 0.16 -- snaps up off the launch
@@ -113,7 +122,7 @@ end
 function TurretAnimator.setAim(kartModel: Model, yaw: number)
 	local r = liveByModel[kartModel]
 	if not r or type(yaw) ~= "number" or yaw ~= yaw then return end
-	r.remoteAim = math.clamp(yaw, -YAW_LIMIT, YAW_LIMIT)
+	r.remoteAim = wrap(yaw)
 	r.remoteAimAt = os.clock()
 end
 
@@ -180,22 +189,14 @@ function TurretAnimator.attach(
 				local look = cam.CFrame.LookVector
 				local flat = Vector3.new(look.X, 0, look.Z)
 				if flat.Magnitude > 1e-3 then
-					target = math.clamp(
-						MathUtil.shortestArcDelta(math.atan2(flat.Z, -flat.X), state.yaw),
-						-YAW_LIMIT,
-						YAW_LIMIT
-					)
+					target = wrap(MathUtil.shortestArcDelta(math.atan2(flat.Z, -flat.X), state.yaw))
 				end
 			end
 		elseif live.remoteAim and now - live.remoteAimAt <= REMOTE_AIM_HOLD then
 			-- Remote viewer, recently fired: hold the aim the shooter actually used.
 			target = live.remoteAim
 		else
-			target = math.clamp(
-				MathUtil.shortestArcDelta(state.velDirAngle, state.yaw) * IDLE_SLIP_SHARE,
-				-YAW_LIMIT,
-				YAW_LIMIT
-			)
+			target = wrap(MathUtil.shortestArcDelta(state.velDirAngle, state.yaw) * IDLE_SLIP_SHARE)
 		end
 
 		-- Soft snap (driver only): nudge onto an enemy already near the crosshair. Throttled with the
@@ -211,23 +212,26 @@ function TurretAnimator.attach(
 					local to = tb.Position - body.CFrame.Position
 					local flat = Vector3.new(to.X, 0, to.Z)
 					if flat.Magnitude > 1e-3 then
-						local bearing = math.clamp(
-							MathUtil.shortestArcDelta(math.atan2(flat.Z, -flat.X), state.yaw),
-							-YAW_LIMIT,
-							YAW_LIMIT
-						)
-						if math.abs(bearing - target) <= SNAP_CONE then
-							target += (bearing - target) * SNAP_STRENGTH
+						local bearing = wrap(MathUtil.shortestArcDelta(math.atan2(flat.Z, -flat.X), state.yaw))
+						-- Wrapped difference, not (bearing - target): across the seam behind the kart
+						-- the raw subtraction reads as ~360deg apart and the snap never engages.
+						local off = wrap(bearing - target)
+						if math.abs(off) <= SNAP_CONE then
+							target = wrap(target + off * SNAP_STRENGTH)
 						end
 					end
 				end
 			end
 		end
 
-		-- Yaw spring (semi-implicit Euler, velocity first) so it overshoots and settles.
+		-- Yaw spring (semi-implicit Euler, velocity first) so it overshoots and settles. The error is
+		-- the WRAPPED arc to the target, which is what makes the turret always take the short way
+		-- round instead of unwinding 350deg to reach something 10deg away.
 		local w = YAW_FREQ * 2 * math.pi
-		yawVel -= ((yaw - target) * w * w + yawVel * 2 * YAW_ZETA * w) * dt
-		yaw = math.clamp(yaw + yawVel * dt, -YAW_LIMIT, YAW_LIMIT)
+		local err = wrap(target - yaw)
+		yawVel += (err * w * w - yawVel * 2 * YAW_ZETA * w) * dt
+		yawVel = math.clamp(yawVel, -YAW_MAX_RATE, YAW_MAX_RATE)
+		yaw = wrap(yaw + yawVel * dt)
 		live.aimYaw = yaw
 
 		if math.abs(live.slide) > 1e-4 or math.abs(live.slideVel) > 1e-3 then
@@ -250,10 +254,13 @@ function TurretAnimator.attach(
 			gun.Transform = CFrame.new(live.slide * sScale, 0, 0) * CFrame.Angles(0, 0, -airPitch)
 		end
 		if hatch then
-			-- Lags the barrel rather than matching it, so the plate rattles instead of moving as one
-			-- rigid piece with the gun.
+			-- Yawed WITH the turret: the plate sits on top of it, and now that the traverse is a full
+			-- circle a hatch bolted to the hull would visibly slide around the turret roof. Its joint
+			-- shares Body as Part0, so the same angle keeps the two in lockstep.
+			-- The lift lags the barrel rather than matching it, so the plate rattles instead of
+			-- moving as one rigid piece with the gun.
 			hatchLift += (live.slide * HATCH_SHARE - hatchLift) * MathUtil.expAlpha(dt, HATCH_TAU)
-			hatch.Transform = CFrame.new(0, math.abs(hatchLift) * sScale, 0)
+			hatch.Transform = CFrame.Angles(0, yaw, 0) * CFrame.new(0, math.abs(hatchLift) * sScale, 0)
 		end
 	end)
 

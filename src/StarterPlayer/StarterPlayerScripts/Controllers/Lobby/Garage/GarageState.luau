@@ -82,9 +82,9 @@ GarageState.cardGlow = nil :: UIStroke?
 GarageState.actionBtn = nil :: TextButton? -- EQUIP CTA (owned karts)
 GarageState.buyBtn = nil :: TextButton? -- BUY CTA (locked karts / abilities)
 GarageState.priceLabel = nil :: TextLabel? -- price / OWNED / EQUIPPED readout
--- The stock pair, both carrying authored InStock / OutStock|NoStock gradients (GarageRefresh.paintStock).
+-- Carries authored InStock / OutStock|NoStock gradients (GarageRefresh.paintStock). The authored
+-- RestockTimer beside it is hidden at build and never bound -- the garage shows no reset clock.
 GarageState.stockLabel = nil :: TextLabel? -- InfoHolder.Stock: "In stock!" / "No stock!"
-GarageState.restockLabel = nil :: TextLabel? -- RestockTimer: counts down to the shelf reset (GarageStock)
 GarageState.buyWidget = nil :: GuiObject? -- Buttons.Buttons.Buy: greys out when the answer is no
 GarageState.buyRobuxWidget = nil :: GuiObject? -- Buttons.Buttons.BuyRobux; both hide once the item is owned
 -- What BuyRobux would buy, written by the same refresh that decides whether to show it — so nil here
@@ -98,8 +98,6 @@ GarageState.descShadow = nil :: TextLabel?
 GarageState.iconLabel = nil :: ImageLabel? -- ability icon (abilities tab only)
 GarageState.chooserTemplate = nil :: Instance? -- authored SlotHolder, cloned per owned-kart / ability / paint / skin tile
 GarageState.chooserTemplateLocked = nil :: Instance? -- same slot with LockedIcon shown, cloned per locked kart
-GarageState.coinsLabel = nil :: TextLabel?
-GarageState.coinsShadow = nil :: TextLabel?
 GarageState.kartScroll = nil :: ScrollingFrame? -- KartList's inner scroll: the SHARED chooser (karts/abilities/paint/skins)
 GarageState.kartListPanel = nil :: Frame?
 GarageState.skinStripPanel = nil :: Frame?

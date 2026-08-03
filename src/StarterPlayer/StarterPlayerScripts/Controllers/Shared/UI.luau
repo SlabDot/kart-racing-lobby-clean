@@ -37,7 +37,10 @@ UI.Huds = {
 	-- spectate all still blank it — it only spares it during matchmaking, where its child is the point.
 	LobbyHUD = { keep = { matchmaking = true } },
 	LobbyInfoHud = "lobby",
-	CurrencyHUD = "lobby", -- the Volts pill; chrome, so it hides once a match/vote/spectate starts
+	-- The Volts pill: chrome, so it hides once a match/vote/spectate starts -- but it is also the ONLY
+	-- wallet on screen now (the garage's own currency widget is gone), so it has to survive `showcase`.
+	-- CurrencyHudController re-docks it top-right there; in the lobby it sits top-centre.
+	CurrencyHUD = { keep = { showcase = true } },
 	-- Container: the lobby panels (ShopPanel / BackpackPanel / QuestsPanel) plus the lobby chrome all
 	-- live in this one ScreenGui as Frames — each drives its own Visible, so the ScreenGui only has to
 	-- follow the context. SettingsPanel deliberately sits in SharedUI instead: it is reachable from the
@@ -148,7 +151,9 @@ local EXCLUSIVE = {
 	-- The garage is reachable from training (M), where the player keeps their kart — so unlike the
 	-- lobby, the driving HUD (ability bar, touch controls, training hint) is live and would sit on top
 	-- of the showroom. Blank to the garage itself; ScreenFade covers the open/close either way.
-	showcase = { KartsGarage = true, ScreenFade = true },
+	-- CurrencyHUD rides along: the garage sells things, and its own currency widget was retired in favour
+	-- of the one pill. Whitelisting is not enough on its own — its policy above has to keep it too.
+	showcase = { KartsGarage = true, ScreenFade = true, CurrencyHUD = true },
 	-- Queueing: the mode picker (GamemodeHolder — 1v1 / 2v2 / … / Ranked) and the search banner are the
 	-- only things on screen until the player leaves the queue. LobbyHUD is whitelisted for its JoinNoti
 	-- child (the queue card the pad exists to show) — PlayMenuController hides the HUD's other children

@@ -18,6 +18,7 @@ local Import = require(script:FindFirstAncestor("Controllers").Shared.Import)
 local IconConfig = Import("Config/IconConfig")
 local RoleConfig = Import("Config/RoleConfig")
 local SafeWait = Import("SafeWait")
+local UIAnim = Import("UIAnim")
 local PlayerCard = Import("Scripts/PlayerCard")
 local Zones = Import("Scripts/Zones")
 
@@ -39,6 +40,7 @@ type Entry = {
 	platform: ImageLabel?,
 	plus: ImageLabel?,
 	humanoid: Humanoid?,
+	rankShine: (() -> ())?,
 }
 
 local entries: { [Player]: Entry } = {}
@@ -85,6 +87,7 @@ local function build(player: Player, head: BasePart): Entry?
 		platform = main and main:FindFirstChild("Platform") :: ImageLabel?,
 		plus = main and main:FindFirstChild("Plus") :: ImageLabel?,
 		humanoid = nil,
+		rankShine = nil,
 	}
 end
 
@@ -96,14 +99,26 @@ local function paint(player: Player, entry: Entry)
 		entry.user.Text = "@" .. player.Name
 	end
 
-	-- Staff rank: the authored label carries its own rainbow gradient, so only the text and the
-	-- role's own colour are touched — the sweep stays as drawn.
+	-- Staff rank: the authored label carries its own rainbow gradient, so only the TEXT is touched --
+	-- the ramp is Denis's and is never recoloured per role.
+	--
+	-- It is lit the way the garage's rarity word is (UIAnim.shine): the ramp slides along its own angle
+	-- so OWNER reads as a live tag rather than a printed one. Started once per plate and left alone --
+	-- every role shares the one ramp, so a rank change has nothing to restart. clear() MUST stop it: a
+	-- playing tween holds the plate alive past Destroy.
 	if entry.rank then
 		local roleId = player:GetAttribute("Role")
 		local role = RoleConfig.get(if type(roleId) == "string" then roleId else nil)
 		entry.rank.Visible = role ~= nil
 		if role then
 			entry.rank.Text = string.upper(role.label or "")
+			if not entry.rankShine then
+				local gradient = entry.rank:FindFirstChildOfClass("UIGradient")
+				entry.rankShine = if gradient then UIAnim.shine({ gradient }) else nil
+			end
+		elseif entry.rankShine then
+			entry.rankShine()
+			entry.rankShine = nil
 		end
 	end
 
@@ -137,6 +152,9 @@ local function clear(player: Player)
 	if not entry then return end
 	if entry.humanoid and entry.humanoid.Parent then
 		entry.humanoid.DisplayDistanceType = Enum.HumanoidDisplayDistanceType.Viewer
+	end
+	if entry.rankShine then
+		entry.rankShine()
 	end
 	entry.gui:Destroy()
 	entries[player] = nil

@@ -27,7 +27,7 @@ local SkateHop = {}
 
 -- Opt-in by MODEL name, like TankSlam/KartFumes.
 local HOPPERS: { [string]: boolean } = {
-	Kart1_Skate = true,
+	Skate = true,
 }
 
 -- Deliberately well under the Jump ability's 110: this is an ollie over a kerb, not a launch, and
@@ -44,7 +44,6 @@ local COYOTE = 0.15
 local REHOP_LOCKOUT = 0.12
 -- Small, because the lift only has to register airborne; the impulse does the work.
 local LIFT = 2
-local AIR_CAM = 1.5
 
 export type Handle = { detach: () -> () }
 
@@ -59,7 +58,10 @@ function SkateHop.attach(kartModel: Model, state: Types.KartState): Handle
 	local airHopsLeft = AIR_HOPS
 	local lastHopAt = 0
 
-	InputGather.slowIsHop = true
+	-- The kart itself is the token, not a bare true: attach and detach across a kart swap are not
+	-- guaranteed to interleave detach-first, and a plain boolean lets the outgoing kart's detach
+	-- clear the incoming one's claim -- which reads as the hop key silently doing nothing.
+	InputGather.slowIsHop = kartModel
 
 	local function hop()
 		if not alive or not kartModel.Parent or not InputGather.driveEnabled then
@@ -99,7 +101,9 @@ function SkateHop.attach(kartModel: Model, state: Types.KartState): Handle
 				then Vector3.new(gv.X, 0, gv.Z)
 				else (state.airHorizontalVel or Vector3.zero)
 		end
-		state.cameraFollowAirUntil = now + AIR_CAM
+		-- Deliberately NOT setting cameraFollowAirUntil. That flag is the Jump ability's big-arc
+		-- camera and costs +8 studs of distance and +4 of height the moment it's set -- on a kerb
+		-- ollie that reads as the camera lurching every time you press the key.
 	end
 
 	trove:Add(UserInputService.InputBegan:Connect(function(input, gameProcessed)
@@ -123,7 +127,9 @@ function SkateHop.attach(kartModel: Model, state: Types.KartState): Handle
 				return
 			end
 			alive = false
-			InputGather.slowIsHop = false
+			if InputGather.slowIsHop == kartModel then
+				InputGather.slowIsHop = nil
+			end
 			trove:Clean()
 		end,
 	}

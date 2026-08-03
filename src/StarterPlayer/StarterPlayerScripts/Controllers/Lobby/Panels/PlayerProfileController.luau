@@ -6,7 +6,9 @@
 	the authored StarterGui.SharedUI.PlayerProfileUI card, over a Lighting blur (Scripts.Blur).
 
 	Its Buttons row (Invite to Party -> PartyService, 1v1 -> DuelService) only shows for another
-	player who is in the lobby with us in THIS server. ]]
+	player who is in the lobby with us in THIS server, and each button answers on itself: it punches,
+	swaps to the authored "sent" look and says what happened. The card's backdrop is the map they
+	race most. ]]
 
 local Players = game:GetService("Players")
 local RunService = game:GetService("RunService")
@@ -18,9 +20,11 @@ local DisplayName = require(ReplicatedStorage.Scripts.DisplayName)
 local KartConfigs = require(ReplicatedStorage.Scripts.Kart.Config.KartConfigs)
 local AbilityConfigs = require(ReplicatedStorage.Scripts.Abilities)
 local AbilityShopConfig = require(ReplicatedStorage.Config.AbilityShopConfig)
+local MapConfig = require(ReplicatedStorage.Config.MapConfig)
 local Zones = require(ReplicatedStorage.Scripts.Zones)
 local Controllers = script:FindFirstAncestor("Controllers")
 local AbilityCard = require(Controllers:WaitForChild("Shared"):WaitForChild("AbilityCard"))
+local StateArt = require(Controllers:WaitForChild("Shared"):WaitForChild("StateArt"))
 local Blur = require(Controllers:WaitForChild("Shared"):WaitForChild("Blur"))
 local PlayerState = require(Controllers:WaitForChild("Shared"):WaitForChild("PlayerState"))
 local MenuManager = require(Controllers:WaitForChild("Shared"):WaitForChild("MenuManager"))
@@ -39,6 +43,12 @@ local MAX_DISTANCE = 90
 local DOUBLE_TAP_WINDOW = 1.25
 local MODAL_BLUR = 24 -- matches MenuManager's modal blur, so the card reads like the other panels
 local ACCENT = Color3.fromRGB(120, 90, 255)
+local SENT_TINT = Color3.fromRGB(120, 235, 160)
+local FAILED_TINT = Color3.fromRGB(255, 120, 120)
+local RECEIPT_TIME = 2 -- how long a row wears its answer before returning to its resting look
+-- Shown for a player who has never finished a race, so the card is never backdrop-less.
+local FALLBACK_MAP = "Underwater"
+local MAP_FADE = TweenInfo.new(0.35, Enum.EasingStyle.Quad, Enum.EasingDirection.Out)
 
 -- Flip to true to trace hover/click targeting. Per-frame while hovering — keep it off by default.
 local DEBUG = false
@@ -73,6 +83,8 @@ local levelLabel: TextLabel
 local levelShadow: TextLabel
 local kartImage: ImageLabel
 local kartName: TextLabel
+local mapBg: ImageLabel
+local mapRest = 0 -- the backdrop's authored ImageTransparency; every fade here ends on it
 local abilityTiles: { Frame }
 local tileShines: { [Frame]: () -> () } = {} -- one per dressed tile; stopped before it is re-dressed or hidden
 
@@ -82,6 +94,9 @@ local actionsRow: Frame?
 local viewedPlayer: Player? = nil
 local actionConns: { RBXScriptConnection } = {}
 local rowBusy: { [Instance]: boolean } = {}
+local rowRest: { [Instance]: string } = {} -- authored Title text, captured before the first swap
+local rowToken: { [Instance]: number } = {} -- newest receipt wins; a late one can't restore over it
+local challengeRow: Frame?
 
 local function isGamepadMode(): boolean
 	return UserInputService:GetLastInputType().Name:find("Gamepad") ~= nil
@@ -304,8 +319,22 @@ local function canAct(other: Player?): boolean
 end
 
 local function refreshActions()
-	if actionsRow then
-		actionsRow.Visible = cardOpen and canAct(viewedPlayer)
+	if not actionsRow then
+		return
+	end
+	local want = cardOpen and canAct(viewedPlayer)
+	local appearing = want and not actionsRow.Visible
+	actionsRow.Visible = want
+	-- They can become actionable while their card is already up (stepping off a kart), so the row has
+	-- to bring its own entrance — the card's riseIn is long gone by then.
+	if appearing then
+		local rows: { GuiObject } = {}
+		for _, row in actionsRow:GetChildren() do
+			if row:IsA("GuiObject") then
+				table.insert(rows, row)
+			end
+		end
+		UIAnim.staggerIn(rows, 0.06)
 	end
 end
 
@@ -324,18 +353,36 @@ local function watchViewed(other: Player?)
 end
 
 -- The button's own label IS the receipt; neither request answers instantly (the party invite has no
--- ack at all), so without it a press looks like nothing happened.
-local function flashTitle(row: Instance, text: string)
+-- ack at all), so without it a press looks like nothing happened. The Invite row ships the authored
+-- Equip/Equipped pair, so its "sent" look is the designer's rather than a tint from here.
+local function dressRow(row: Instance, text: string?, sent: boolean)
 	local title = row:FindFirstChild("Title")
-	if not (title and title:IsA("TextLabel")) then
-		return
+	if title and title:IsA("TextLabel") then
+		rowRest[row] = rowRest[row] or title.Text
+		title.Text = text or rowRest[row]
+		UIAnim.punch(title, 1.12)
 	end
+	StateArt.toggle(row, sent, "Equipped", "Equip")
+end
+
+-- Both the press and any later answer land here, so a decline replaces the "Sent!" it arrives on top
+-- of and restarts the window rather than being restored away by it.
+local function receipt(row: Instance, text: string, tint: Color3)
 	rowBusy[row] = true
-	local original = title.Text
-	title.Text = text
-	task.delay(2, function()
-		title.Text = original
+	dressRow(row, text, true)
+	UIAnim.punch(row :: GuiObject, 1.06)
+	-- Flashed on the fill rather than the row: the row is a transparent holder, and a stroke on it
+	-- would ring nothing.
+	local fill = row:FindFirstChild("Main")
+	UIAnim.flash((if fill and fill:IsA("GuiObject") then fill else row) :: GuiObject, tint)
+	local token = (rowToken[row] or 0) + 1
+	rowToken[row] = token
+	task.delay(RECEIPT_TIME, function()
+		if rowToken[row] ~= token then
+			return
+		end
 		rowBusy[row] = nil
+		dressRow(row, nil, false)
 	end)
 end
 
@@ -345,7 +392,8 @@ local function bindAction(row: Instance?, remote: string, sentText: string)
 		warn("[PlayerProfileController] PlayerProfileUI.Buttons row missing its Main button")
 		return
 	end
-	UIAnim.bindButton(button, { target = row })
+	-- No `lift`: the rows are UIListLayout children, which ignore Position outright.
+	UIAnim.bindButton(button, { target = row :: GuiObject, hover = 1.06, press = 0.93, wobble = 6 })
 	button.Activated:Connect(function()
 		local other = viewedPlayer
 		if rowBusy[row] or not canAct(other) then
@@ -353,8 +401,27 @@ local function bindAction(row: Instance?, remote: string, sentText: string)
 		end
 		Network:FireServer(remote, { targetUserId = (other :: Player).UserId })
 		UiSound.play(UiSound.TICK, 0.5)
-		flashTitle(row, sentText)
+		receipt(row, sentText, SENT_TINT)
 	end)
+end
+
+-- What became of a 1v1 we sent from this card. DuelController owns the screen-wide Notice; this is
+-- the same answer on the button that asked for it, which is where the player is still looking.
+local DUEL_RECEIPTS = {
+	declined = { "Declined", FAILED_TINT },
+	unavailable = { "Busy", FAILED_TINT },
+	failed = { "Failed", FAILED_TINT },
+}
+
+local function onDuelResult(payload: any)
+	local row = challengeRow
+	if not (row and cardOpen and rowBusy[row]) then
+		return
+	end
+	local answer = if type(payload) == "table" and type(payload.state) == "string" then DUEL_RECEIPTS[payload.state] else nil
+	if answer then
+		receipt(row, answer[1], answer[2])
+	end
 end
 
 -- Not every ability ships art, so each tile gets a glyph label behind its authored icon. Built ONCE
@@ -396,6 +463,8 @@ local function findCard(pg: Instance): boolean
 	levelShadow = icon.Level.Level.Shadow
 	kartImage = base:WaitForChild("TopKart") :: ImageLabel
 	kartName = kartImage.KartName
+	mapBg = base:WaitForChild("Main").MapBg
+	mapRest = mapBg.ImageTransparency
 
 	abilityTiles = {}
 	for _, tile in base:WaitForChild("MostPlayedKarts").Content:GetChildren() do
@@ -405,10 +474,11 @@ local function findCard(pg: Instance): boolean
 		end
 	end
 
-	actionsRow = cardGui:FindFirstChild("Buttons") :: Frame?
+	actionsRow = cardGui:FindFirstChild("Buttons", true) :: Frame?
 	if actionsRow then
+		challengeRow = actionsRow:FindFirstChild("Challenge") :: Frame?
 		bindAction(actionsRow:FindFirstChild("Invite"), "PartyInviteRequest", "Invited!")
-		bindAction(actionsRow:FindFirstChild("Challenge"), "DuelChallengeRequest", "Sent!")
+		bindAction(challengeRow, "DuelChallengeRequest", "Sent!")
 		actionsRow.Visible = false
 	end
 
@@ -447,7 +517,28 @@ local function setTile(tile: Frame, abilityId: string, index: number, image: str
 	tile.Visible = true
 end
 
+-- The card wears the map they race most (ProfileService.topMap), so a profile looks like the player.
+-- Anyone with no races yet gets FALLBACK_MAP rather than the placeholder the design ships.
+-- `animate` is only ever true once the card is UP. The entrance fade captures each node's authored
+-- transparency the first time it touches it and restores to that forever after, so dipping this one
+-- to 1 on the way in pinned its base at invisible and the backdrop never came back.
+local function setMapBackdrop(mapName: string?, animate: boolean?)
+	local entry = (if type(mapName) == "string" then MapConfig.Get(mapName) else nil) or MapConfig.Get(FALLBACK_MAP)
+	local image = entry and entry.ImageId
+	if not (image and image ~= "") or mapBg.Image == image then
+		return
+	end
+	mapBg.Image = image
+	if not animate then
+		mapBg.ImageTransparency = mapRest
+		return
+	end
+	mapBg.ImageTransparency = 1
+	UIAnim.tween(mapBg, MAP_FADE, { ImageTransparency = mapRest })
+end
+
 local function fillCard(data: any)
+	setMapBackdrop(data.topMap, true)
 	nameLabel.Text = DisplayName.clip(data.displayName)
 	userLabel.Text = DisplayName.clipUser(data.username)
 	winsLabel.Text = `{data.wins} Wins`
@@ -524,6 +615,7 @@ function PlayerProfileController.openUserId(userId: number, displayName: string?
 	-- wins is worse than one that shows none.
 	kartName.Text = ""
 	kartImage.Visible = false
+	setMapBackdrop(nil) -- the last player's map must not ride in on the entrance
 	winsLabel.Text = ""
 	rateLabel.Text = ""
 	levelLabel.Text = ""
@@ -604,6 +696,8 @@ end
 function PlayerProfileController:Start()
 	camera = workspace.CurrentCamera
 	dprint("Start: hover/click listeners active")
+
+	Network.OnClientEvent("DuelChallengeResult"):Connect(onDuelResult)
 
 	local acc = 0
 	RunService.RenderStepped:Connect(function(dt)

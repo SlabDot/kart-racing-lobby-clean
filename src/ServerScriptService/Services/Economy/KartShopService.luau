@@ -151,6 +151,11 @@ local function grantAllForTesting(player: Player)
 	local templates = ReplicatedStorage:FindFirstChild("KartTemplates")
 	local kartIds: { string } = {}
 	for _, id in KartConfigs.allKartIds() do
+		-- Special karts (Tank/Skate) stay out unless this player is one of their owners: they are
+		-- the kart-side twin of an AdminOnly skin, and dev mode must not hand them out.
+		if KartShopConfig.isSpecialKart(id) and not KartShopConfig.isInnateKart(id, player.UserId) then
+			continue
+		end
 		if not templates or KartSkinConfig.findTemplate(templates, id) then
 			table.insert(kartIds, id)
 		end
@@ -184,6 +189,19 @@ local function grantPersonalSkins(player: Player)
 	end
 	for _, skinId in KartSkinConfig.innateSkinIds(player.UserId) do
 		KartShopService.GrantModelSkin(player, skinId, AnalyticsConfig.RewardSource.Innate)
+	end
+end
+
+-- Kart-side twin of the above, for the SPECIAL karts (Tank/Skate). Same rule and same reasons: the
+-- owners start every session with them, re-granted on load so a profile wipe can't take one away,
+-- and deliberately outside grantAllForTesting so turning dev mode off for a live build doesn't
+-- strip them.
+local function grantPersonalKarts(player: Player)
+	if not DataService:GetProfile(player) then
+		return
+	end
+	for _, kartId in KartShopConfig.innateKartIds(player.UserId) do
+		KartShopService.GrantKart(player, kartId, AnalyticsConfig.RewardSource.Innate)
 	end
 end
 
@@ -474,12 +492,14 @@ end
 function KartShopService:Start()
 	DataService.ProfileLoaded:Connect(function(player)
 		grantStarterKarts(player)
+		grantPersonalKarts(player)
 		grantPersonalSkins(player)
 		grantAllForTesting(player)
 	end)
 	-- Catch-up: profiles that finished loading before this service started.
 	for _, player in game:GetService("Players"):GetPlayers() do
 		grantStarterKarts(player)
+		grantPersonalKarts(player)
 		grantPersonalSkins(player)
 		grantAllForTesting(player)
 	end

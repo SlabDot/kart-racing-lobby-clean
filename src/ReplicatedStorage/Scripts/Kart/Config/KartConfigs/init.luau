@@ -23,16 +23,37 @@ local KartSkinConfig = require(ReplicatedStorage:WaitForChild("Config"):WaitForC
 local SKIN_SOUNDS_BY_MODEL: { [string]: { [string]: string } } = {}
 -- Same lookup, for the rare skin that also DRIVES differently (KartSkinConfig.Play).
 local SKIN_PLAY_BY_MODEL: { [string]: { [string]: any } } = {}
--- And for one whose measured bounding box misrepresents it (Kart1_Skate: the rider is the
--- silhouette, not the deck). Values only ever GROW the measured box.
-local SKIN_GEOMETRY_BY_MODEL: { [string]: { camera: number?, hitbox: number? } } = {}
+-- And for one whose measured bounding box misrepresents it (Skate: the rider is the
+-- silhouette, not the deck), plus the two cosmetic dials that fall out of the same mismatch --
+-- wheel spin rate and camera tilt. Geometry values only ever GROW the measured box.
+local SKIN_GEOMETRY_BY_MODEL: { [string]: {
+	camera: number?,
+	hitbox: number?,
+	spin: number?,
+	lookDown: number?,
+	distBonus: number?,
+	heightBonus: number?,
+	yTau: number?,
+	landDip: number?,
+} } = {}
 for _, list in KartSkinConfig.Skins do
 	for _, s in list do
 		if s.Sounds then
 			SKIN_SOUNDS_BY_MODEL[s.Model] = s.Sounds
 		end
-		if s.CameraHalfHeight or s.HitboxHeight then
-			SKIN_GEOMETRY_BY_MODEL[s.Model] = { camera = s.CameraHalfHeight, hitbox = s.HitboxHeight }
+		if s.CameraHalfHeight or s.HitboxHeight or s.WheelSpinScale or s.CameraLookDown
+			or s.CameraDistBonus or s.CameraHeightBonus or s.CameraYTauScale or s.CameraLandDipScale
+		then
+			SKIN_GEOMETRY_BY_MODEL[s.Model] = {
+				camera = s.CameraHalfHeight,
+				hitbox = s.HitboxHeight,
+				spin = s.WheelSpinScale,
+				lookDown = s.CameraLookDown,
+				distBonus = s.CameraDistBonus,
+				heightBonus = s.CameraHeightBonus,
+				yTau = s.CameraYTauScale,
+				landDip = s.CameraLandDipScale,
+			}
 		end
 		if s.Play then
 			SKIN_PLAY_BY_MODEL[s.Model] = s.Play
@@ -131,6 +152,18 @@ export type PerKart = {
 	-- wheels); nil = use the geometric value.
 	RestingYOffsetOverride: number?,
 
+	-- Geometry/camera overrides for a kart whose measured bounding box misrepresents it (Skate: the
+	-- rider is the silhouette, not the deck). Same four-plus-three dials a SKIN can set; a skin's
+	-- value wins over the kart's, and both win over the measured default. Left nil by the whole
+	-- normal roster, which measures fine.
+	CameraHalfHeight: number?,
+	HitboxHeight: number?,
+	WheelSpinScale: number?,
+	CameraLookDown: number?,
+	CameraDistBonus: number?,
+	CameraHeightBonus: number?,
+	CameraYTauScale: number?,
+
 	AirYawRateMultiplier: number,
 	RampLaunchVelocityScale: number,
 	Mass: number,
@@ -165,6 +198,16 @@ export type Extents = {
 	-- Forced height for the wall probe, which is what caps Wallcast's step-climb band. nil = measure
 	-- it from the model. Grows upward from the body bottom, so ride height is unaffected.
 	ProbeHeight: number?,
+	-- Cosmetic multiplier on the wheel roll rate; 1 = the honest speed/radius.
+	WheelSpinScale: number,
+	-- Extra studs the camera aim point drops, tilting the view down onto the driver. 0 = level.
+	CameraLookDown: number,
+	-- Additive camera rig offsets (studs) and a multiplier on its vertical follow tau. 0/0/1 = the
+	-- shared tuning; a skin whose ride doesn't match a kart's dials them.
+	CameraDistBonus: number,
+	CameraHeightBonus: number,
+	CameraYTauScale: number,
+	CameraLandDipScale: number,
 	KartCenter: Vector3,
 	-- Body-center height above the ground, derived so the model's lowest point (wheels)
 	-- rests on the road. Scaled by sizeScale at runtime (GiantMode/MiniMode).
@@ -262,6 +305,18 @@ function KartConfigs.massOf(kartId: string): number
 	return if p then p.Mass else 1.0
 end
 
+-- Contact mass multiplier for a runtime size scale (GiantMode / MiniMode / admin resize):
+-- a grown kart shoves a normal one aside, a shrunk one gets punted. Squared rather than the
+-- physical cube so a 1.8x giant is ~3x heavier instead of ~6x (an immovable wall); clamped so
+-- an admin typing 6 can't produce a kart nothing can separate from.
+local MASS_SIZE_EXPONENT = 2
+local MASS_SCALE_MIN, MASS_SCALE_MAX = 0.25, 5
+
+function KartConfigs.massScaleFor(sizeScale: number?): number
+	if typeof(sizeScale) ~= "number" or sizeScale <= 0 then return 1 end
+	return math.clamp(sizeScale ^ MASS_SIZE_EXPONENT, MASS_SCALE_MIN, MASS_SCALE_MAX)
+end
+
 function KartConfigs.descriptorOf(kartId: string): Descriptor?
 	local p = Catalog[kartId]
 	return if p then descriptorFrom(p) else nil
@@ -296,9 +351,24 @@ function KartConfigs.resolveForModel(kartId: string, model: Model): Stats
 	out.KartHalfLength = bbSize.X / 2
 	out.KartHalfHeight = bbSize.Y / 2
 	out.KartHalfWidth = bbSize.Z / 2
+	-- Resolution order per dial: the SKIN's value, else the KART's own, else the measured default.
+	-- The kart tier exists because Tank/Skate are karts in their own right rather than skins, and
+	-- the board still needs the camera framed on its rider instead of on the deck.
 	local geom = SKIN_GEOMETRY_BY_MODEL[model.Name]
-	out.CameraHalfHeight = math.max(geom and geom.camera or 0, out.KartHalfHeight)
-	out.ProbeHeight = geom and geom.hitbox or nil
+	local pk: any = perKart
+	local function dial(fromSkin: any, fromKart: any, fallback: any): any
+		if fromSkin ~= nil then return fromSkin end
+		if fromKart ~= nil then return fromKart end
+		return fallback
+	end
+	out.CameraHalfHeight = math.max(dial(geom and geom.camera, pk.CameraHalfHeight, 0), out.KartHalfHeight)
+	out.ProbeHeight = dial(geom and geom.hitbox, pk.HitboxHeight, nil)
+	out.WheelSpinScale = dial(geom and geom.spin, pk.WheelSpinScale, 1)
+	out.CameraLookDown = dial(geom and geom.lookDown, pk.CameraLookDown, 0)
+	out.CameraDistBonus = dial(geom and geom.distBonus, pk.CameraDistBonus, 0)
+	out.CameraHeightBonus = dial(geom and geom.heightBonus, pk.CameraHeightBonus, 0)
+	out.CameraYTauScale = dial(geom and geom.yTau, pk.CameraYTauScale, 1)
+	out.CameraLandDipScale = dial(geom and geom.landDip, pk.CameraLandDipScale, 1)
 	out.KartCenter = centerLocal
 	-- From the Body part alone, so a tall decoration doesn't inflate it.
 	out.ChassisHalfHeight = primary.Size.Y / 2
@@ -324,7 +394,7 @@ function KartConfigs.resolveForModel(kartId: string, model: Model): Stats
 		out.Sounds = merged
 	end
 
-	-- A skin may also re-tune the driving (Kart7_Tank). Applied LAST so it wins over the base kart
+	-- A skin may also re-tune the driving (Tank). Applied LAST so it wins over the base kart
 	-- and over the geometry-derived values above, and keyed on the model name for the same reason
 	-- the sounds are: a skinned kart is a clone of the skin's template.
 	local skinPlay = SKIN_PLAY_BY_MODEL[model.Name]

@@ -30,6 +30,9 @@ local DEFAULT_MAX = 5 -- until the first PartyState lands (mirrors PartyService.
 type Roster = {
 	you: GuiObject?, -- PlayerViewer frame; your headshot fills its MainCircle
 	slots: { ImageButton },
+	-- A widget authoring ONE circle (PartyStrip.AddPlayer) grows the rest from it on demand; a widget
+	-- authoring the full run (PartyRail.Add1..N) leaves this nil and just uses what's there.
+	template: ImageButton?,
 }
 
 local rosters: { Roster } = {}
@@ -98,6 +101,26 @@ local function inviteSlot(slot: ImageButton)
 	slotEmpty[slot] = true
 end
 
+local bindSlot: (slot: ImageButton) -> () -- assigned below: it needs `invite`
+
+local function slotAt(roster: Roster, index: number): ImageButton?
+	local existing = roster.slots[index]
+	if existing then
+		return existing
+	end
+	local template = roster.template
+	if not template then
+		return nil
+	end
+	local clone = template:Clone()
+	clone.Name = `{template.Name}{index}`
+	clone.LayoutOrder = index -- the strip sorts by LayoutOrder, and the PlayerViewer is 0
+	clone.Parent = template.Parent
+	roster.slots[index] = clone
+	bindSlot(clone)
+	return clone
+end
+
 local function paintRoster(roster: Roster, others: { number })
 	if roster.you then
 		ensureHeadshot(roster.you).Image = headshotUrl(player.UserId)
@@ -105,22 +128,27 @@ local function paintRoster(roster: Roster, others: { number })
 
 	-- You + one avatar circle per other member + a single (+) while there's room — never more
 	-- than currentMax circles total (you count as one), so a full party is all avatars, no (+).
-	local memberCap = math.min(currentMax - 1, #roster.slots) -- add slots left after your circle
+	local memberCap = if roster.template then currentMax - 1 else math.min(currentMax - 1, #roster.slots)
 	local used = 0
 	for _, uid in others do
 		if used >= memberCap then
 			break
 		end
+		local slot = slotAt(roster, used + 1)
+		if not slot then
+			break
+		end
 		used += 1
-		local slot = roster.slots[used]
 		slot.Visible = true
 		fillSlot(slot, uid)
 	end
 	if used < memberCap and 1 + #others < currentMax then
-		used += 1
-		local slot = roster.slots[used]
-		slot.Visible = true
-		inviteSlot(slot)
+		local slot = slotAt(roster, used + 1)
+		if slot then
+			used += 1
+			slot.Visible = true
+			inviteSlot(slot)
+		end
 	end
 	for i = used + 1, #roster.slots do
 		roster.slots[i].Visible = false
@@ -195,6 +223,15 @@ local function invite()
 	end
 end
 
+function bindSlot(slot: ImageButton)
+	UIAnim.bindButton(slot)
+	slot.Activated:Connect(function()
+		if slotEmpty[slot] then
+			invite()
+		end
+	end)
+end
+
 -- One roster per authored widget. The two differ only in the direction their UIListLayout runs, so
 -- nothing below cares which it is holding.
 local function addRoster(root: Instance): Roster?
@@ -205,11 +242,22 @@ local function addRoster(root: Instance): Roster?
 			table.insert(slots, s)
 		end
 	end
+	local template: ImageButton? = nil
+	if #slots == 0 then
+		local single = root:FindFirstChild("AddPlayer")
+		if single and single:IsA("ImageButton") then
+			template = single
+			table.insert(slots, single)
+		end
+	end
 	local you = root:FindFirstChild("PlayerViewer") :: GuiObject?
 	if #slots == 0 and not you then
 		return nil
 	end
-	local roster: Roster = { you = you, slots = slots }
+	for _, slot in slots do
+		bindSlot(slot)
+	end
+	local roster: Roster = { you = you, slots = slots, template = template }
 	table.insert(rosters, roster)
 	return roster
 end
@@ -239,16 +287,6 @@ end
 function PartyController:Start()
 	if #rosters == 0 then
 		return
-	end
-	for _, roster in rosters do
-		for _, slot in roster.slots do
-			UIAnim.bindButton(slot)
-			slot.Activated:Connect(function()
-				if slotEmpty[slot] then
-					invite()
-				end
-			end)
-		end
 	end
 	Network.OnClientEvent("PartyState"):Connect(onPartyState)
 	Network.OnClientEvent("PartyInvited"):Connect(onInvited)

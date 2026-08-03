@@ -118,7 +118,10 @@ end
 
 -- addWheels: un-register + un-hide. Drops the slow/stun re-stamp (they self-expire);
 -- also clears them now so the kart frees up immediately instead of on the deadline.
-function AdminVehicleSabotage.addWheels(uid: number, kart: Model?)
+-- Returns whether there was anything to undo, so the panel can't report a green
+-- "wheels restored" for a victim who never lost them.
+function AdminVehicleSabotage.addWheels(uid: number, kart: Model?): boolean
+	local was = AdminVehicleSabotage.wheelless[uid] == true
 	AdminVehicleSabotage.wheelless[uid] = nil
 	if kart then
 		for _, p in wheelParts(kart) do
@@ -127,6 +130,7 @@ function AdminVehicleSabotage.addWheels(uid: number, kart: Model?)
 		Effects.clear(kart, "Slow")
 		Effects.clear(kart, "Stun")
 	end
+	return was
 end
 
 -- The slice of KartService.Main this module drives. Injected by the caller so we
@@ -156,13 +160,15 @@ end
 -- restoreCar: RE-EQUIP the victim — SpawnFor a fresh kart at their last on-road
 -- pose (falls back to a lobby pad when there's no sample) and flip the drive gate
 -- back on. No-op if the player is gone (they'll get a kart on their next spawn).
-function AdminVehicleSabotage.restoreCar(uid: number, kartService: KartLifecycle, setDriveEnabled: ((Player, boolean) -> ())?)
+-- Returns whether they ended up with a kart.
+function AdminVehicleSabotage.restoreCar(uid: number, kartService: KartLifecycle, setDriveEnabled: ((Player, boolean) -> ())?): boolean
 	AdminVehicleSabotage.carless[uid] = nil
 	local player = Players:GetPlayerByUserId(uid)
-	if not player then return end
+	if not player then return false end
 	local floor = kartService:GetLastRoadCFrame(player)
 	kartService:SpawnFor(player, nil, floor)
 	if setDriveEnabled then setDriveEnabled(player, true) end
+	return Karts.findByOwner(uid) ~= nil
 end
 
 -- Re-assert the deleted-car state for everyone still in `carless`: if a death-

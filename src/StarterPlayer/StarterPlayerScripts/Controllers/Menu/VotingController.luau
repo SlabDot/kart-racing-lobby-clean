@@ -392,7 +392,7 @@ local function onVoteResolved(winner: string)
 	if titleLabel then titleLabel.TextColor3 = CLOCK_CALM end
 	if titleHolder then UIAnim.punch(titleHolder, 1.22) end
 	lastShownSecond = nil
-	UiSound.play(UiSound.REWARD, 0.6)
+	-- No cue on the lock-in: UiSound.REWARD is the Coin sample, and winning a map vote is not a payout.
 	-- No teardown here: handoff() runs when Selection actually opens (see onRoundPhase).
 	resolvedAt = os.clock()
 	resolvedToken += 1

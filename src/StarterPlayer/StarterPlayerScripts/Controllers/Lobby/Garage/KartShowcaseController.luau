@@ -28,6 +28,7 @@ local Config = ReplicatedStorage.Config
 local Network = require(Shared.Network)
 local KartConfigs = require(Shared.Kart.Config.KartConfigs)
 local KartSkinConfig = require(Config.KartSkinConfig)
+local KartShopConfig = require(Config.KartShopConfig)
 local RarityConfig = require(Config.RarityConfig)
 local AbilityShopConfig = require(Config.AbilityShopConfig)
 local Controllers = script:FindFirstAncestor("Controllers")
@@ -305,9 +306,24 @@ function KartShowcaseController:Init()
 		end,
 	})
 
+	-- Special karts (Tank/Skate) are hidden from anyone who can't have one, so a non-admin never sees
+	-- a locked kart with no way to get it. Gated on the ALLOWLIST rather than on OwnedKarts because
+	-- this roster is built once in Init, before the profile has necessarily replicated -- an
+	-- ownership read here would race and hide an owner's own kart on first join.
+	-- Known gap: a kart handed over by /give to someone off the allowlist stays hidden until the
+	-- allowlist names them.
+	local localUserId = Players.LocalPlayer.UserId
+	local function showsInGarage(id: string): boolean
+		if KartShopConfig.isSpecialKart(id) then
+			return KartShopConfig.isInnateKart(id, localUserId)
+		end
+		-- Skip karts that only exist as a skin's swap model (Kart8 = Kart5's Titan skin), and the
+		-- stat-preset ids (Default/Heavy) that have no template of their own.
+		return id:match("^Kart%d+$") ~= nil and not KartSkinConfig.isSkinModel(id)
+	end
+
 	for _, desc in KartConfigs.allDescriptors() do
-		-- Skip karts that only exist as a skin's swap model (Kart8 = Kart5's Titan skin), not their own kart.
-		if desc.Id:match("^Kart%d+$") and not KartSkinConfig.isSkinModel(desc.Id) then
+		if showsInGarage(desc.Id) then
 			table.insert(S.roster, desc)
 			S.statMax.Speed = math.max(S.statMax.Speed, desc.BaseTopSpeed)
 			S.statMax.Accel = math.max(S.statMax.Accel, desc.BaseAccel)

@@ -25,6 +25,7 @@ local Import = require(script:FindFirstAncestor("Services").Import)
 local DataService = Import("DataService")
 local AdminAuth = Import("AdminAuth")
 local LapService = Import("LapService")
+local QuestService = Import("QuestService")
 local AbilityConfigs = require(ReplicatedStorage.Scripts.Abilities)
 local AbilityShopConfig = require(ReplicatedStorage.Config.AbilityShopConfig)
 local AnalyticsConfig = require(ReplicatedStorage.Config.AnalyticsConfig)
@@ -306,6 +307,9 @@ function AbilityService.tryActivate(player: Player, abilityId: string, act: any?
 	fireActivated(activatedRemote, player.UserId, abilityId, nil, useAct)
 	grantRamWindow(player.UserId, cfg)
 	ActionFeed.reportCast(player.UserId, abilityId)
+	-- Past every gate and past setCooldown, so this is one REAL cast: forceActivate (the admin path)
+	-- deliberately never reaches here.
+	QuestService.AddProgress(player, "abilities", 1)
 	if cfg.OnServerActivated then
 		local ok, err = pcall(cfg.OnServerActivated, player.UserId, { act = useAct })
 		if not ok then

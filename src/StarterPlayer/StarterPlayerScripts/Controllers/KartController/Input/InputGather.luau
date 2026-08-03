@@ -42,9 +42,10 @@ InputGather.unstuckCallback = nil :: (() -> ())?
 -- falling edge launches a held-W player (kick + boost in Tick.luau) sized by rev time.
 InputGather.driveEnabled = true
 
--- Set by SkateHop while a skateboard is attached: the brake key becomes a hop, so `slow` must not
--- also fire or every ollie yanks the handbrake.
-InputGather.slowIsHop = false
+-- The kart that has claimed the brake key as a hop (SkateHop), or nil. Truthy = suppress `slow`, or
+-- every ollie yanks the handbrake too. Holding the KART rather than a boolean is what lets a kart
+-- swap release the claim safely; see SkateHop.detach.
+InputGather.slowIsHop = nil :: Model?
 
 local function fireCoin(delta: number)
 	local cb = InputGather.coinDeltaCallback

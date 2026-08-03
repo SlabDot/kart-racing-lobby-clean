@@ -22,6 +22,9 @@ end
 -- Matches Effects.ONESHOT_WINDOW (not exported). Used by impulse victim kinds (SuperJump).
 local ONESHOT_WINDOW = 0.5
 
+-- Hitbox scale past which the chase camera pulls back (GiantMode's own threshold is its 1.8 cast).
+local CAMERA_PULLBACK_SCALE = 1.25
+
 -- SECTION 1 — SELF recipes (driver Apply). Each is `fn(state, act)` matching the `apply`
 -- step. Mutate the CASTER's own predicted KartState; the integrator honors these fields,
 -- so the caster sees the change next tick (no replication). Land today.
@@ -267,6 +270,10 @@ function KartEffects.install()
 			end
 			state.hitboxScale = scale
 			state.hitboxScaleUntil = os.clock() + 0.2
+			-- A grown kart no longer fits the stock framing, so borrow GiantMode's pull-back.
+			if scale > CAMERA_PULLBACK_SCALE then
+				state.cameraGiantUntil = os.clock() + 0.2
+			end
 		end,
 	})
 end

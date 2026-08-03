@@ -138,7 +138,7 @@ type Wheel = {
 }
 
 -- Wheel joints are discovered by scanning Body for "Motor6D_Wheel<axle><side>" rather than
--- matched against a fixed list of four, so a six-wheeler (Kart7_Tank: F/M/R) poses every wheel
+-- matched against a fixed list of four, so a six-wheeler (Tank: F/M/R) poses every wheel
 -- instead of leaving the middle pair frozen. Axle order is fixed here, not read off the model,
 -- so the suspension stagger is deterministic whatever order GetChildren returns.
 local JOINT_PREFIX = "Motor6D_Wheel"
@@ -379,7 +379,9 @@ function WheelAnimator.attach(
 			end
 		end
 		smoothRollSpeed += (rollSpeed - smoothRollSpeed) * MathUtil.expAlpha(dt, ROLL_SPEED_TAU)
-		local rollRate = smoothRollSpeed / radius
+		-- speed/radius is the honest rate, but a 0.22-stud skateboard wheel strobes at it. The scale
+		-- is cosmetic and 1 for every kart that isn't a skin asking otherwise.
+		local rollRate = (smoothRollSpeed / radius) * (stats.WheelSpinScale or 1)
 		local frontYaw = -steerAngle
 		local rearYaw = -steerAngle * REAR_STEER_SHARE
 

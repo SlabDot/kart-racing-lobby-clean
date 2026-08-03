@@ -529,9 +529,9 @@ local function repaintRow(entry: any, immediate: boolean?)
 		local box = entry.frame:FindFirstChild("DropdownBox")
 		if box then
 			if box:IsA("TextButton") then
-				box.Text = dropdownLabel(entry.row) .. "  ▾"
+				box.Text = dropdownLabel(entry.row)
 			else
-				setItemLabel(box, dropdownLabel(entry.row) .. "  ▾")
+				setItemLabel(box, dropdownLabel(entry.row))
 			end
 		end
 	end
@@ -809,7 +809,7 @@ local function openList(row: any, box: GuiObject, setBoxLabel: (string) -> ())
 		end
 		hit.Activated:Connect(function()
 			player:SetAttribute(attrKey(row.pref), o.value)
-			setBoxLabel(o.label .. "  ▾")
+			setBoxLabel(o.label)
 			applyAll()
 			UiSound.play(UiSound.TICK, 0.3, 1.4)
 			closePopup()
@@ -896,7 +896,7 @@ local function wireDropdown(frame: Instance, row: any)
 			plain.Text = text
 		end
 	end
-	setBoxLabel(dropdownLabel(row) .. "  ▾")
+	setBoxLabel(dropdownLabel(row))
 	-- Pill art gets the tint-on-hover the list uses; the plain fallback is a real button, so it gets
 	-- the standard press. Keyed off what `box` actually IS, not off whether a template happened to load.
 	if box:IsA("GuiButton") then

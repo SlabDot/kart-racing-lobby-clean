@@ -82,7 +82,7 @@ local function applyEffect(victim: any, entry: any, c: any)
 		end
 		return
 	end
-	-- A tough kart (Kart7_Tank) shrugs part of a hostile hit off. Not immunity, which is separate and
+	-- A tough kart (Tank) shrugs part of a hostile hit off. Not immunity, which is separate and
 	-- all-or-nothing above: the effect still lands, it just doesn't last or bite as hard. The entry
 	-- is the ability's own step table and is shared across every victim of this cast, so it is
 	-- COPIED rather than scaled in place -- mutating it would permanently nerf the ability for
@@ -381,7 +381,15 @@ function runSteps(steps: { any }, baseCtx: any, surface: string)
 		end
 		-- Optional wind-up: a step.delay defers this step on its own surface (server or
 		-- client), so a cast can telegraph — e.g. throw the ball when the arm reaches release.
-		local d = tonumber(step.delay)
+		-- May be a FUNCTION of ctx, same as step.when: the windup covers the caster's arm clip, and
+		-- a kart with no clip for its grip style has nothing to cover, so it fires on the spot.
+		-- Anything non-numeric (including a function that throws) falls through to no delay.
+		local raw = step.delay
+		if type(raw) == "function" then
+			local ok, v = pcall(raw, ctx)
+			raw = if ok then v else nil
+		end
+		local d = tonumber(raw)
 		if d and d > 0 then
 			task.delay(d, runOne)
 		else

@@ -1,0 +1,156 @@
+--!strict
+--@title: AdminPageActions
+--[[@description:
+	The Actions category: every direct effect the panel can fire, one authored Action card each,
+	cloned into the section's grid. Cards carry no state of their own beyond the intensity trio,
+	which uses the card art's own Selected/Unselected pair.
+
+	Moderation (kick/ban) and anything aimed at EVERYONE go through ctx.guard, so they cost two
+	clicks -- this design has no confirm dialog to put them behind.
+]]
+
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+
+local Controllers = script:FindFirstAncestor("Controllers")
+local Import = require(Controllers.Shared.Import)
+local StateArt = require(Controllers.Shared.StateArt)
+local KartConfigs = Import("Scripts/Kart/Config/KartConfigs")
+local AdminKit = require(script.Parent.AdminKit)
+
+local AdminPageActions = {}
+
+local INTENSITY_NAMES = { "Mild", "Wild", "Insane" }
+local SIZE_STEP = 1.4 -- one Bigger/Smaller click; ~4 clicks spans the server's 0.15..6 clamp
+
+-- Kart ids with a spawnable model, in catalogue order. Mirrors AdminVehicleSwap's own hasTemplate
+-- gate, so a card is only offered for a swap the server will accept.
+local function kartTemplateIds(): { string }
+	local base = ReplicatedStorage:FindFirstChild("KartTemplates")
+	base = base and base:FindFirstChild("Base")
+	if not base then
+		return {}
+	end
+	local ids: { string } = {}
+	for _, id in KartConfigs.allKartIds() do
+		if base:FindFirstChild(id) then
+			table.insert(ids, id)
+		end
+	end
+	return ids
+end
+
+function AdminPageActions.build(section: Frame, ctx: AdminKit.Ctx, setIntensity: (number) -> (), intensity: () -> number)
+	local grid = section:FindFirstChildOfClass("UIGridLayout")
+	local template = AdminKit.template(section, "Action")
+	if not (grid and template) then
+		warn("[AdminPageActions] Actions section missing Action / UIGridLayout; page disabled")
+		return
+	end
+	local fit = AdminKit.rowFitter(section, grid)
+
+	local order = 0
+	local intensityCards: { [number]: GuiObject } = {}
+
+	local function card(label: string, onClick: () -> ()): GuiObject
+		order += 1
+		local node = AdminKit.clone(template, section, "Action_" .. label, order)
+		ctx.track(node)
+		local title = AdminKit.title(node)
+		if title then
+			title.Text = label
+		end
+		local btn = AdminKit.clicker(node)
+		ctx.motion(btn)
+		ctx.bind(btn.Activated:Connect(onClick))
+		return node
+	end
+
+	-- One card per action, label straight onto the art. `fire` is what the card sends; the status
+	-- line is written from the label so a new card never needs a second string.
+	local function act(label: string, payload: { [string]: any })
+		card(label, function()
+			ctx.send(payload)
+			ctx.status(string.format("%s → %s", label, ctx.targetLabel()))
+		end)
+	end
+
+	-- Costs two clicks: you can't take these back.
+	local function danger(label: string, payload: { [string]: any })
+		card(label, function()
+			ctx.send(payload, string.format("%s on %s", label, ctx.targetLabel()))
+		end)
+	end
+
+	local function paintIntensity()
+		for lvl, node in intensityCards do
+			StateArt.toggle(node, lvl == intensity(), "Selected", "Unselected")
+		end
+	end
+
+	for lvl, name in INTENSITY_NAMES do
+		intensityCards[lvl] = card(name, function()
+			setIntensity(lvl)
+			paintIntensity()
+			ctx.status(name .. " intensity")
+		end)
+	end
+
+	act("Bring", { action = "bringToMe" })
+	act("Go To", { action = "goTo" })
+	act("Swap", { action = "swap" })
+	act("Shuffle", { action = "shuffle" })
+	act("Fling", { action = "launch" })
+	act("TP Spam", { action = "scramble" })
+	act("Bomb", { action = "bomb" })
+	act("Rockets", { action = "rocketRain" })
+	act("Mothership", { action = "mothership" })
+
+	act("Speed", { action = "speed" })
+	act("Slow", { action = "slow" })
+	act("Freeze", { action = "freeze" })
+	act("No Cooldown", { action = "cooldown" })
+	act("Reset", { action = "reset" })
+
+	act("God On", { action = "god", on = true })
+	act("God Off", { action = "god", on = false })
+
+	act("Bigger", { action = "size", step = SIZE_STEP })
+	act("Smaller", { action = "size", step = 1 / SIZE_STEP })
+	act("Giant", { action = "ability", abilityId = "GiantMode" })
+	act("Tiny", { action = "ability", abilityId = "MiniMode" })
+
+	act("Fly", { action = "fly" })
+	act("No Wheels", { action = "removeWheels" })
+	act("Add Wheels", { action = "addWheels" })
+	act("Delete Car", { action = "deleteCar" })
+	act("Restore Car", { action = "restoreCar" })
+	act("More Slots", { action = "slots" })
+
+	for _, id in kartTemplateIds() do
+		local cfg = KartConfigs.descriptorOf(id)
+		act("Give " .. ((cfg and cfg.Name) or id), { action = "changeCar", kartId = id })
+	end
+
+	-- Server-wide by nature, so these ignore the selected target.
+	act("Lobby Day", { action = "lighting", mode = "day" })
+	act("Lobby Night", { action = "lighting", mode = "night" })
+	act("Lobby Auto", { action = "lighting", mode = "auto" })
+
+	-- The target picker means "who wins" here; EVERYONE falls back to no forced winner server-side.
+	danger("Fast Win", { action = "round", op = "fastwin", forceWinner = true })
+	danger("End Race", { action = "round", op = "endrace", forceWinner = true })
+	act("Skip Phase", { action = "round", op = "skip" })
+	danger("End Match", { action = "round", op = "endmatch" })
+
+	act("Reroll Dailies", { action = "quest", op = "roll" })
+	act("Clear Dailies", { action = "quest", op = "reset" })
+
+	danger("Kick", { action = "kick" })
+	danger("Ban 1 Day", { action = "ban", amount = 1 })
+	danger("Ban Forever", { action = "ban" })
+
+	fit(order)
+	paintIntensity()
+end
+
+return AdminPageActions

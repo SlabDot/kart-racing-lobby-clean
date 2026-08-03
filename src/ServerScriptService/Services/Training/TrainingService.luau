@@ -6,6 +6,9 @@
 	leave via the client Leave button / M key, which despawns the kart and returns
 	them to the lobby spawn.
 
+	The same rules can be handed out ANYWHERE via `cruise` (the staff /cruise command): a kart
+	under you, driving on and abilities live while you stand in the lobby. Same state, same exit.
+
 	Remotes:
 		TrainingState (S->C) inTraining: boolean   -- toggles the client leave HUD
 		TrainingLeave (C->S)                        -- request to exit training
@@ -46,6 +49,11 @@ local goBackPart: BasePart? = nil
 -- which clears the attribute without going through leaveTraining, left it stale: the go-back poll
 -- then kept despawning karts of players who had long since moved on to a match.
 local roster: { [Player]: true } = {}
+
+-- Free-roamers (/cruise): training players who are NOT in the training area. Tracked because every
+-- rebuild path below re-places a kart on the training spawn, which for these is a teleport across the
+-- map -- they get rebuilt where they are standing instead.
+local cruising: { [Player]: true } = {}
 
 local function isTraining(player: Player): boolean
 	return player:GetAttribute(Zones.TRAINING_ATTR) == true
@@ -114,6 +122,74 @@ local function spawnFloorCFrame(): CFrame?
 	return base
 end
 
+-- FREE ROAM (/cruise) ---------------------------------------------------------
+-- The training RULES -- a kart under you, driving on, abilities castable -- applied where the player
+-- is STANDING instead of at the training spawn, so the whole lobby is the practice area. It is the
+-- training state and not a new one on purpose: `InTraining` is what AbilityService's cast gate reads,
+-- so leaving is the ordinary leaveTraining path and the client's Leave HUD comes along for free.
+
+-- A kart's driving forward is the model's local -X, not its LookVector (every template measures the
+-- same), so a spawn CFrame aimed along the player's facing would drop them sideways -- the quarter
+-- turn is what lines the two up.
+local function floorUnder(character: Model): CFrame?
+	local root = character:FindFirstChild("HumanoidRootPart")
+	if not (root and root:IsA("BasePart")) then
+		return nil
+	end
+	local params = RaycastParams.new()
+	params.FilterType = Enum.RaycastFilterType.Exclude
+	params.FilterDescendantsInstances = { character }
+	local hit = workspace:Raycast((root :: BasePart).Position, Vector3.new(0, -60, 0), params)
+	local ground = if hit then hit.Position else (root :: BasePart).Position - Vector3.new(0, 3, 0)
+	local flat = (root :: BasePart).CFrame.LookVector * Vector3.new(1, 0, 1)
+	local facing = if flat.Magnitude > 0.01 then flat.Unit else Vector3.new(0, 0, -1)
+	return CFrame.lookAt(ground, ground + facing) * CFrame.Angles(0, -math.pi / 2, 0)
+end
+
+-- Where a free-roamer's kart should be rebuilt: under the kart it is on now (the live sim position --
+-- the server never moves the Body itself), falling back to the character.
+function TrainingService.cruiseFloor(player: Player): CFrame?
+	local kart = KartService:GetKartModel(player)
+	local pos = if kart then KartService:LivePositionByModel(kart) else nil
+	if kart and pos then
+		local half = kart:GetExtentsSize().Y / 2
+		return (kart:GetPivot() - kart:GetPivot().Position) + (pos - Vector3.new(0, half, 0))
+	end
+	local character = player.Character
+	return if character then floorUnder(character) else nil
+end
+
+-- (ok, why) -- the caller is a chat command that has to answer on screen either way. `where` overrides
+-- the spot: a caller that tore a previous cruise down first has to hand over the floor it captured
+-- BEFORE that teardown, since leaving returns the character to the lobby spawn.
+function TrainingService.cruise(player: Player, where: CFrame?): (boolean, string)
+	local matchId = player:GetAttribute("MatchId")
+	if typeof(matchId) == "string" and matchId ~= "" then
+		return false, "you're in a match — /cruise is a lobby thing"
+	end
+	local character = player.Character
+	local floor = where or (character and floorUnder(character))
+	if not floor then
+		return false, "no character to put a kart under"
+	end
+	player:SetAttribute(Zones.TRAINING_ATTR, true)
+	cruising[player] = true
+	Import("AbilityService").normalizeLoadout(player)
+	if not KartService:SpawnFor(player, nil, floor) then
+		player:SetAttribute(Zones.TRAINING_ATTR, nil)
+		cruising[player] = nil
+		return false, "kart spawn failed"
+	end
+	KartService.SetDriveEnabled(player, true)
+	Network:FireClient("TrainingState", player, true)
+	refreshDisplay()
+	return true, "cruising the lobby — abilities are live"
+end
+
+function TrainingService.isCruising(player: Player): boolean
+	return cruising[player] == true
+end
+
 -- Rebuild a training player's kart at the training spawn. Anything that respawns a LIVE kart has to
 -- come through here: the garage is reachable from training, and a plain KartService.RespawnKart
 -- claims a lobby pad, which drops the player outside the area they opened the garage from.
@@ -123,9 +199,9 @@ local function respawnInPlace(player: Player, kartId: string?): boolean
 	if not isTraining(player) then
 		return false
 	end
-	local floor = spawnFloorCFrame()
+	local floor = if cruising[player] then TrainingService.cruiseFloor(player) else spawnFloorCFrame()
 	if not floor then
-		warn(`[TrainingService] no {SPAWN_PART_NAME}; cannot rebuild {player.Name}'s kart in place`)
+		warn(`[TrainingService] no floor for {player.Name} (missing {SPAWN_PART_NAME}?); cannot rebuild in place`)
 		return false
 	end
 	if not KartService:SpawnFor(player, kartId, floor) then
@@ -174,6 +250,7 @@ local function leaveTraining(player: Player)
 		return
 	end
 	player:SetAttribute(Zones.TRAINING_ATTR, nil)
+	cruising[player] = nil
 	KartService:DespawnFor(player)
 	-- Reset the character in place (unseat, clear cloak fade / Mini-Giant scale, zero momentum)
 	-- and pivot to the lobby spawn. In-place, not a respawn, so the ability HUD/controllers stay.
@@ -381,6 +458,7 @@ function TrainingService:Start()
 
 	Players.PlayerRemoving:Connect(function(player)
 		lastEnterAttempt[player] = nil
+		cruising[player] = nil
 		refreshDisplay()
 	end)
 

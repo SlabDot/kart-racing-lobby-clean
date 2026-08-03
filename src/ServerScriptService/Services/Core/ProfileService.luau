@@ -2,8 +2,9 @@
 --[[@description: Serves the public player-profile card (PlayerProfileController). Answers the
 	"ProfileRequest" RemoteFunction with a summary of any userId: name, level, wins, win rate, and the
 	most-played kart + top 3 abilities (from the KartPlays/AbilityPlays tallies, falling back to the
-	live loadout for players who haven't raced yet). A player in this server is read live; anyone else
-	(a global leaderboard entry) is read from their saved profile, cached. ]]
+	live loadout for players who haven't raced yet) + their most-raced map, which the card wears as its
+	backdrop. A player in this server is read live; anyone else (a global leaderboard entry) is read
+	from their saved profile, cached. ]]
 
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
@@ -89,6 +90,7 @@ local function build(userId: number, displayName: string, username: string, data
 		winRate = if races > 0 then math.floor(wins / races * 100 + 0.5) else 0,
 		equippedKart = equippedKart,
 		topKart = topKey(data.KartPlays) or equippedKart,
+		topMap = topKey(data.MapPlays),
 		topAbilities = topKeys(data.AbilityPlays, 3, equippedAbilities),
 	}
 end

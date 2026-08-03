@@ -28,7 +28,7 @@ local TankSlam = {}
 -- Opt-in by MODEL name, like KartFumes/KartFace: a slam on every kart would turn each ramp in the
 -- game into a dust storm.
 local SLAMMERS: { [string]: boolean } = {
-	Kart7_Tank = true,
+	Tank = true,
 }
 
 -- Below this the landing is a kerb or a crest, not a fall, and firing on it makes the effect

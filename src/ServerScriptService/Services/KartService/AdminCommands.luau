@@ -4,27 +4,22 @@
 --@copyright: (c) 2026 Catalinz9. All Rights Reserved. Unauthorized use prohibited. See LICENSE in repo root.
 --@date: 06/03/26
 --[[@description:
-	Server-side chat-command interface for kart system testing (Studio
-	iteration). Dispatches slash commands from Chatted when the caller passes
-	the AdminAuth gate; output is server-console print/warn only.
+	Server-side chat-command interface for kart system testing. Dispatches slash commands from
+	Chatted when the caller passes the AdminAuth gate.
 
-	Commands: /give (/gift /grant), /volts, /equipkart, /respawnkart, /grantkart, /listkarts (/karts),
-	/equipability, /grantability, /listabilities (/abilities),
-	/grantabilityskin, /mothership, /task (/tasks) — daily-quest dev manager,
-	/gunner <player> (/ungunner, /gunner off) — put another player on your back seat with an RPG,
-	/testwin (/winscreen) — fake the win screen on your own client,
-	/skip, /endrace [player], /fastwin [player|none], /endmatch — cut a LIVE race short
-		(/fastwin fast-forwards every phase to a real win screen),
-	/banner <overtime|victory|defeat|lap1|off> — slam a race banner on your own client,
-	/overtime [off] — simulate sudden death on your own client (banner + final-stretch music),
-	/day /night /lighting (/light) — force the lobby day/night half server-wide,
-	/tag /untag /tags (/roles) — staff role tags (see Config.RoleConfig),
-	/hidetag /showtag [player] — go incognito: keep the rank, drop the plate + chat prefix.
+	The command list lives in ONE place — the HELP table next to `handlers`, which /help prints and
+	audits (any handler missing a line there is reported). Don't restate it here; it only rots.
 
-	/football is the exception to all of the above: any player may run it, and it answers on their
-	screen rather than the console (see PUBLIC_COMMANDS). Its join/leave verbs are public; the
-	match-running section (start/gather/team/shuffle/reset/stop/status) is gated on isAdmin inside
-	the handler, not by PUBLIC_COMMANDS.
+	Output goes to the server console AND to the caller's screen: print/warn are shadowed near the
+	top of the file so every line a handler emits is mirrored over the AdminNotice remote
+	(AnnounceBanner → Notice.flash). Nobody can read a console from inside a live server.
+
+	Most commands take a trailing [player] (case-insensitive Name or DisplayName prefix, "me" for
+	yourself); omitted means you.
+
+	/football is the exception to the admin gate: any player may run it, and it answers on their
+	screen (see PUBLIC_COMMANDS). Its join/leave verbs are public; the match-running section
+	(start/gather/team/shuffle/reset/stop/status) is gated on isAdmin inside the handler.
 ]]
 
 local Players = game:GetService("Players")
@@ -42,6 +37,7 @@ local KartShopConfig = require(ReplicatedStorage.Config.KartShopConfig)
 local KartSkinConfig = require(ReplicatedStorage.Config.KartSkinConfig)
 local AnalyticsConfig = require(ReplicatedStorage.Config.AnalyticsConfig)
 local RoundConfig = require(ReplicatedStorage.Config.RoundConfig)
+local SlotConfig = require(ReplicatedStorage.Scripts.Abilities.Util.AbilitySlotConfig)
 -- Shared admin gate (same allowlist the abuse panel uses).
 local Import = require(script:FindFirstAncestor("Services").Import)
 local AdminAuth = Import("AdminAuth")
@@ -65,10 +61,47 @@ local isAdmin = AdminAuth.isAdmin
 -- Same reason as Match's RaceOvertime: the client connects to this at boot, long before any
 -- /banner is typed, and a remote that doesn't exist yet parks the listener on a WaitForChild.
 Network.getRemoteEvent("ShowBanner")
+Network.getRemoteEvent("AdminNotice")
 
 local function tag(player: Player): string
 	return string.format("[AdminCommands][%s]", player.Name)
 end
+
+-- Every command answers by print/warn, and the server console is invisible to an admin standing
+-- in a live server — so a command that refused looked identical to one that worked. Shadowing the
+-- two globals here mirrors each line to the caller's screen (AdminNotice → Notice.flash) without
+-- touching forty call sites, and the console copy stays byte-identical.
+-- Sessions are keyed by the coroutine the Chatted handler runs on, so a handler that yields can't
+-- have its output land on another admin's screen; a task.delay callback has no session and just
+-- prints.
+type Reply = { lines: { string }, bad: boolean }
+local consolePrint, consoleWarn = print, warn
+local replies: { [thread]: Reply } = {}
+local REPLY_MAX_LINES = 10
+
+local function emit(bad: boolean, ...)
+	local parts = table.pack(...)
+	local words: { string } = {}
+	for idx = 1, parts.n do
+		words[idx] = tostring(parts[idx])
+	end
+	local line = table.concat(words, " ")
+	if bad then consoleWarn(line) else consolePrint(line) end
+
+	local co = coroutine.running()
+	local reply = if co then replies[co] else nil
+	if not reply then return end
+	reply.bad = reply.bad or bad
+	if #reply.lines < REPLY_MAX_LINES then
+		-- The "[AdminCommands][Name]" console prefix is noise on a screen the caller owns.
+		table.insert(reply.lines, (string.gsub(line, "^%[AdminCommands%]%[[^%]]*%]%s*", "")))
+	elseif #reply.lines == REPLY_MAX_LINES then
+		table.insert(reply.lines, "… more in the server console")
+	end
+end
+
+local function print(...) emit(false, ...) end
+local function warn(...) emit(true, ...) end
 
 local function tokenize(message: string): { string }
 	local tokens: { string } = {}
@@ -78,59 +111,86 @@ local function tokenize(message: string): { string }
 	return tokens
 end
 
+-- Resolve an optional trailing "who" arg to a player, defaulting to the caller. Matches
+-- case-insensitively against BOTH Name and DisplayName, and an exact hit always beats a prefix --
+-- with prefix-only matching over Name, "/give volts 1000 bob" could land on "bobby" while a real
+-- "Bob" was standing right there, and a DisplayName (the only name an admin can actually SEE
+-- above someone's head) never matched at all.
+local function resolveTarget(caller: Player, who: string?): Player?
+	if not who or who == "" then
+		return caller
+	end
+	local needle = string.lower(who)
+	if needle == "me" or needle == "self" then
+		return caller
+	end
+	local prefix: Player? = nil
+	for _, p in Players:GetPlayers() do
+		local name, display = string.lower(p.Name), string.lower(p.DisplayName)
+		if name == needle or display == needle then
+			return p
+		end
+		if not prefix
+			and (string.sub(name, 1, #needle) == needle or string.sub(display, 1, #needle) == needle)
+		then
+			prefix = p
+		end
+	end
+	return prefix
+end
+
 local function cmdEquipKart(deps: Deps, player: Player, args: { string })
 	local kartId = args[1]
 	if not kartId then
-		warn(string.format("%s /equipkart requires <kartId>", tag(player)))
+		warn(string.format("%s /equipkart <kartId> [player]", tag(player)))
 		return
 	end
-	local ok, reason = deps.KartService.SetEquippedKart(player, kartId)
+	local target = resolveTarget(player, args[2])
+	if not target then
+		warn(string.format("%s /equipkart no player matching %q", tag(player), tostring(args[2])))
+		return
+	end
+	local ok, reason = deps.KartService.SetEquippedKart(target, kartId)
 	if ok then
-		print(string.format("%s equipped kart %q", tag(player), kartId))
+		print(string.format("%s equipped kart %q on %s", tag(player), kartId, target.Name))
 	else
 		warn(string.format("%s failed to equip kart %q: %s", tag(player), kartId, tostring(reason)))
 	end
 end
 
-local function cmdRespawnKart(deps: Deps, player: Player, _args: { string })
-	local ok = deps.KartService.RespawnKart(player)
-	if ok then
-		print(string.format("%s respawned kart", tag(player)))
+local function cmdRespawnKart(deps: Deps, player: Player, args: { string })
+	local target = resolveTarget(player, args[1])
+	if not target then
+		warn(string.format("%s /respawnkart no player matching %q", tag(player), tostring(args[1])))
+		return
+	end
+	if deps.KartService.RespawnKart(target) then
+		print(string.format("%s respawned %s's kart", tag(player), target.Name))
 	else
 		warn(string.format("%s failed to respawn kart (no character or no profile?)", tag(player)))
 	end
 end
 
-local function cmdGrantKart(deps: Deps, player: Player, args: { string })
+-- Thin alias for `/give kart <id> [player]`: one grant path (Catalog.grant via AdminGifts) means
+-- ownership, analytics and replication behave identically however it was typed.
+local function cmdGrantKart(_deps: Deps, player: Player, args: { string })
 	local kartId = args[1]
 	if not kartId then
-		warn(string.format("%s /grantkart requires <kartId>", tag(player)))
+		warn(string.format("%s /grantkart <kartId> [player]", tag(player)))
 		return
 	end
 	if not KartConfigs.exists(kartId) then
 		warn(string.format("%s /grantkart unknown kartId %q", tag(player), kartId))
 		return
 	end
-	if not deps.DataService:GetProfile(player) then
-		warn(string.format("%s /grantkart no profile loaded", tag(player)))
+	local target = resolveTarget(player, args[2])
+	if not target then
+		warn(string.format("%s /grantkart no player matching %q", tag(player), tostring(args[2])))
 		return
 	end
-	local owned = deps.DataService:Get(player, "OwnedKarts")
-	local newList: { string } = {}
-	if type(owned) == "table" then
-		for _, id in owned do
-			table.insert(newList, id)
-		end
-	end
-	if table.find(newList, kartId) then
-		print(string.format("%s already owns %q", tag(player), kartId))
-		return
-	end
-	table.insert(newList, kartId)
-	deps.DataService:Set(player, "OwnedKarts", newList)
-	Import("Analytics").reward(player, AnalyticsConfig.RewardKind.Kart, kartId, AnalyticsConfig.RewardSource.Admin)
-	print(string.format("%s granted kart %q (OwnedKarts now: %s)",
-		tag(player), kartId, table.concat(newList, ", ")))
+	local ok, why = Import("AdminGifts").give(target, "Karts", kartId)
+	print(string.format("%s /grantkart %s → %s: %s%s", tag(player), kartId, target.Name, why,
+		if ok then "" else " FAILED"))
 end
 
 local function cmdListKarts(deps: Deps, player: Player, _args: { string })
@@ -149,10 +209,13 @@ local function cmdListKarts(deps: Deps, player: Player, _args: { string })
 	end
 end
 
+-- /equipability <abilityId> [slot] [player]. Writes the loadout RACK, not just the legacy
+-- EquippedAbility mirror: the rack is what tryActivate reads and what the HUD renders, so setting
+-- the mirror alone (what this did) left the ability equipped on paper and uncastable in the race.
 local function cmdEquipAbility(deps: Deps, player: Player, args: { string })
 	local abilityId = args[1]
 	if not abilityId then
-		warn(string.format("%s /equipability requires <abilityId>", tag(player)))
+		warn(string.format("%s /equipability <abilityId> [slot] [player]", tag(player)))
 		return
 	end
 	if not AbilityConfigs.exists(abilityId) then
@@ -163,47 +226,57 @@ local function cmdEquipAbility(deps: Deps, player: Player, args: { string })
 		warn(string.format("%s /equipability %q is disabled", tag(player), abilityId))
 		return
 	end
-	local owned = deps.DataService:Get(player, "OwnedAbilities")
-	if type(owned) ~= "table" or not table.find(owned, abilityId) then
-		warn(string.format("%s /equipability player does not own %q", tag(player), abilityId))
+	local slot = tonumber(args[2])
+	local target = resolveTarget(player, if slot then args[3] else args[2])
+	if not target then
+		warn(string.format("%s /equipability no player matching %q", tag(player), tostring(args[2])))
 		return
 	end
-	deps.DataService:Set(player, "EquippedAbility", abilityId)
-	print(string.format("%s equipped ability %q", tag(player), abilityId))
+	if not deps.DataService:GetProfile(target) then
+		warn(string.format("%s /equipability %s's data isn't loaded yet", tag(player), target.Name))
+		return
+	end
+	local owned = deps.DataService:Get(target, "OwnedAbilities")
+	if type(owned) ~= "table" or not table.find(owned, abilityId) then
+		warn(string.format("%s /equipability %s does not own %q — /grantability it first",
+			tag(player), target.Name, abilityId))
+		return
+	end
+	local rack = deps.DataService:Get(target, "EquippedAbilities")
+	rack = if type(rack) == "table" then table.clone(rack) else {}
+	local width = math.max(#rack, SlotConfig.DEFAULT_SLOTS)
+	local idx = math.clamp(math.floor(slot or 1), 1, width)
+	rack[idx] = abilityId
+	deps.DataService:Set(target, "EquippedAbilities", rack)
+	deps.DataService:Set(target, "EquippedAbility", rack[1])
+	-- Repairs whatever the write left behind (a hole in an unfilled slot, a duplicate of an id
+	-- already racked elsewhere) so the loadout invariant holds however this was typed.
+	local final = Import("AbilityService").normalizeLoadout(target)
+	print(string.format("%s %s slot %d = %q — loadout: %s",
+		tag(player), target.Name, idx, abilityId, table.concat(final, ", ")))
 end
 
-local function cmdGrantAbility(deps: Deps, player: Player, args: { string })
+local function cmdGrantAbility(_deps: Deps, player: Player, args: { string })
 	local abilityId = args[1]
 	if not abilityId then
-		warn(string.format("%s /grantability requires <abilityId>", tag(player)))
+		warn(string.format("%s /grantability <abilityId> [player]", tag(player)))
 		return
 	end
 	if not AbilityConfigs.exists(abilityId) then
 		warn(string.format("%s /grantability unknown abilityId %q", tag(player), abilityId))
 		return
 	end
-	if AbilityConfigs.isDisabled(abilityId) then
-		warn(string.format("%s /grantability %q is disabled", tag(player), abilityId))
+	local target = resolveTarget(player, args[2])
+	if not target then
+		warn(string.format("%s /grantability no player matching %q", tag(player), tostring(args[2])))
 		return
 	end
-	if not deps.DataService:GetProfile(player) then
-		warn(string.format("%s /grantability no profile loaded", tag(player)))
-		return
-	end
-	local owned = deps.DataService:Get(player, "OwnedAbilities")
-	local newList: { string } = {}
-	if type(owned) == "table" then
-		for _, id in owned do table.insert(newList, id) end
-	end
-	if table.find(newList, abilityId) then
-		print(string.format("%s already owns ability %q", tag(player), abilityId))
-		return
-	end
-	table.insert(newList, abilityId)
-	deps.DataService:Set(player, "OwnedAbilities", newList)
-	Import("Analytics").reward(player, AnalyticsConfig.RewardKind.Ability, abilityId, AnalyticsConfig.RewardSource.Admin)
-	print(string.format("%s granted ability %q (OwnedAbilities now: %s)",
-		tag(player), abilityId, table.concat(newList, ", ")))
+	-- Parked (Disabled) ids still grant: the panel can force-cast them, so owning one is legal --
+	-- it just will not show up in a player's roster.
+	local ok, why = Import("AdminGifts").give(target, "Abilities", abilityId)
+	print(string.format("%s /grantability %s → %s: %s%s%s", tag(player), abilityId, target.Name, why,
+		if AbilityConfigs.isDisabled(abilityId) then " (parked)" else "",
+		if ok then "" else " FAILED"))
 end
 
 local function cmdListAbilities(deps: Deps, player: Player, _args: { string })
@@ -281,21 +354,6 @@ local function cmdMatchVerbose(_deps: Deps, player: Player, args: { string })
 	local on = arg ~= "off" and arg ~= "0" and arg ~= "false"
 	MatchLog.setVerbose(on)
 	print(string.format("%s /matchverbose: %s", tag(player), if on then "ON" else "off"))
-end
-
--- Resolve an optional trailing "who" arg (case-insensitive name prefix) to a player, defaulting to
--- the caller.
-local function resolveTarget(caller: Player, who: string?): Player?
-	if not who then
-		return caller
-	end
-	local needle = string.lower(who)
-	for _, p in Players:GetPlayers() do
-		if string.sub(string.lower(p.Name), 1, #needle) == needle then
-			return p
-		end
-	end
-	return nil
 end
 
 -- Round-flow dev commands, cutting a LIVE race short. All four relay to AdminActions.roundOp — the
@@ -452,9 +510,53 @@ local function cmdOvertime(_deps: Deps, player: Player, args: { string })
 		tag(player), RoundConfig.OvertimeDuration))
 end
 
+-- Centred on the caller's kart when the map has nothing better, same as the panel's card --
+-- otherwise a lobby summon can arrive somewhere nobody is looking.
+-- /size <scale|big|small|reset> [player] — the chat door onto AdminActions.sizeOp, so it moves the
+-- model, the hitbox, the contact mass and the camera together exactly like the panel's Size cards.
+-- big/small step off the CURRENT size, so you can dial one in by eye without picking a number.
+local SIZE_STEP = 1.4
+
+local function cmdSize(_deps: Deps, player: Player, args: { string })
+	local raw = string.lower(args[1] or "")
+	local scale: number?, step: number? = nil, nil
+	if raw == "" then
+		warn(string.format("%s /size <0.15-6 | big | small | reset> [player]", tag(player)))
+		return
+	elseif raw == "reset" or raw == "off" or raw == "normal" then
+		scale = 1
+	elseif raw == "big" or raw == "bigger" or raw == "+" then
+		step = SIZE_STEP
+	elseif raw == "small" or raw == "smaller" or raw == "-" then
+		step = 1 / SIZE_STEP
+	else
+		scale = tonumber(raw)
+		if not scale then
+			warn(string.format("%s /size: %q isn't a number — try /size 3, /size big, /size reset", tag(player), raw))
+			return
+		end
+	end
+
+	local target = resolveTarget(player, args[2])
+	if not target then
+		warn(string.format("%s /size no player matching %q", tag(player), tostring(args[2])))
+		return
+	end
+	local summary, ok = Import("AdminActions").sizeOp({ target.UserId }, scale, step)
+	if ok then
+		print(string.format("%s %s → %s", tag(player), summary, target.DisplayName))
+	else
+		warn(string.format("%s %s", tag(player), summary))
+	end
+end
+
 local function cmdMothership(_deps: Deps, player: Player, _args: { string })
-	Import("AdminMothership").summon()
-	print(string.format("%s /mothership summoned", tag(player)))
+	local Karts = require(ReplicatedStorage.Scripts.Abilities.Util.Karts)
+	if Import("AdminMothership").summon(Karts.getPos(Karts.findByOwner(player.UserId))) then
+		print(string.format("%s /mothership summoned", tag(player)))
+	else
+		warn(string.format("%s /mothership: one's already up there", tag(player)))
+	end
 end
 
 -- /gunner <player> — put anyone but yourself on the back of your kart with a rocket launcher and a
@@ -897,7 +999,9 @@ local function cmdLock(deps: Deps, player: Player, args: { string })
 	end
 
 	local karts = trim("OwnedKarts", function(id)
-		return KartShopConfig.isFreeKart(id)
+		-- A special kart is not "free", so isFreeKart alone would have /lock STRIP an owner of their
+		-- own Tank. Innate ownership survives a lock the same way a personal skin does.
+		return KartShopConfig.isFreeKart(id) or KartShopConfig.isInnateKart(id, player.UserId)
 	end)
 	local abilities = trim("OwnedAbilities", function(id)
 		return AbilityShopConfig.priceOf(id) == 0
@@ -1003,7 +1107,11 @@ local function cmdUnlock(deps: Deps, player: Player, _args: { string })
 	local kartIds: { string } = {}
 	local modelSkins: { string } = {}
 	for _, desc in KartConfigs.allDescriptors() do
-		table.insert(kartIds, desc.Id)
+		-- Special karts are excluded for the same reason AdminOnly ability skins are, just below:
+		-- they are the thing ownership is supposed to gate by hand.
+		if not (KartShopConfig.isSpecialKart(desc.Id) and not KartShopConfig.isInnateKart(desc.Id, player.UserId)) then
+			table.insert(kartIds, desc.Id)
+		end
 		for _, skin in KartSkinConfig.skinsFor(desc.Id) do
 			if KartSkinConfig.isInnate(skin, player.UserId) then
 				table.insert(modelSkins, skin.Id)
@@ -1275,7 +1383,225 @@ local function cmdTags(_deps: Deps, player: Player, _args: { string })
 	end
 end
 
-local handlers: { [string]: (deps: Deps, player: Player, args: { string }) -> () } = {
+-- /cruise [kartId] [size] [abilityId …] — free-roam the LOBBY on a kart with abilities live, without
+-- walking to the training area. Every argument is optional and order-free: each token is read as a
+-- kart, a size or an ability, whichever it matches (case-insensitively), so /cruise Kart3 0.5 Shield
+-- and /cruise shield kart3 0.5 are the same command.
+--
+-- Anything you name that you don't own is GRANTED first. This is a staff toy for looking at karts and
+-- abilities in a space you can actually see them in — refusing to spawn the kart the admin just asked
+-- for would only send them to /give and back.
+--
+-- The kart is shrunk because the lobby was modelled around a walking player: at full size it fills the
+-- walkways. Small enough to fit between the props, not so small it stops reading as your kart.
+local CRUISE_SIZE = 0.62
+local CRUISE_SIZE_MIN, CRUISE_SIZE_MAX = 0.2, 1.5
+
+local function matchId(wanted: string, ids: { string }): string?
+	local needle = string.lower(wanted)
+	for _, id in ids do
+		if string.lower(id) == needle then
+			return id
+		end
+	end
+	return nil
+end
+
+local function cmdCruise(deps: Deps, player: Player, args: { string })
+	local TrainingService = Import("TrainingService")
+	local first = string.lower(args[1] or "")
+	if first == "off" or first == "stop" or first == "leave" then
+		if not TrainingService.isTraining(player) then
+			warn(string.format("%s /cruise off — you aren't on a lobby kart", tag(player)))
+			return
+		end
+		TrainingService.leaveTraining(player)
+		print(string.format("%s /cruise off — kart away, back on foot", tag(player)))
+		return
+	end
+
+	local kartId: string?, size: number? = nil, nil
+	local abilityIds: { string } = {}
+	local unknown: { string } = {}
+	for _, token in args do
+		local asNumber = tonumber(token)
+		local asKart = if asNumber then nil else matchId(token, KartConfigs.allKartIds())
+		local asAbility = if asNumber or asKart then nil else matchId(token, AbilityConfigs.allIds())
+		if asNumber then
+			size = asNumber
+		elseif asKart then
+			kartId = asKart
+		elseif asAbility then
+			table.insert(abilityIds, asAbility)
+		else
+			table.insert(unknown, token)
+		end
+	end
+	if #unknown > 0 then
+		warn(string.format("%s /cruise: ignored %s — not a kart id, an ability id or a size",
+			tag(player), table.concat(unknown, ", ")))
+	end
+
+	local AdminGifts = Import("AdminGifts")
+	-- Equipped by writing the profile rather than through SetEquippedKart: that one respawns the kart
+	-- on a lobby PAD, which teleports the caller away from the spot they typed the command on — and
+	-- cruise() is about to build the kart under them anyway.
+	if kartId then
+		AdminGifts.give(player, "Karts", kartId)
+		local owned = deps.DataService:Get(player, "OwnedKarts")
+		if type(owned) == "table" and table.find(owned, kartId) then
+			deps.DataService:Set(player, "EquippedKart", kartId)
+		else
+			warn(string.format("%s /cruise: could not grant %q — cruising on your equipped kart", tag(player), kartId))
+		end
+	end
+	if #abilityIds > 0 then
+		local rack = deps.DataService:Get(player, "EquippedAbilities")
+		rack = if type(rack) == "table" then table.clone(rack) else {}
+		for i, id in abilityIds do
+			AdminGifts.give(player, "Abilities", id)
+			rack[i] = id
+		end
+		deps.DataService:Set(player, "EquippedAbilities", rack)
+		deps.DataService:Set(player, "EquippedAbility", rack[1])
+	end
+
+	-- Re-entrant on purpose: running /cruise again while already cruising rebuilds the kart where you
+	-- are, which is how you swap kart or abilities without putting it away first. The spot is captured
+	-- BEFORE the teardown — leaving returns the character to the lobby spawn, so asking afterwards
+	-- where to put the kart answers "at the spawn point" and teleports the caller across the lobby.
+	local floor = TrainingService.cruiseFloor(player)
+	if TrainingService.isTraining(player) then
+		TrainingService.leaveTraining(player)
+	end
+	local ok, why = TrainingService.cruise(player, floor)
+	if not ok then
+		warn(string.format("%s /cruise: %s", tag(player), why))
+		return
+	end
+	local scale = math.clamp(size or CRUISE_SIZE, CRUISE_SIZE_MIN, CRUISE_SIZE_MAX)
+	Import("AdminActions").sizeOp({ player.UserId }, scale, nil)
+	local loadout = deps.DataService:Get(player, "EquippedAbilities")
+	print(string.format("%s /cruise — %s at x%.2f, abilities: %s. /cruise off to stop",
+		tag(player),
+		tostring(deps.DataService:Get(player, "EquippedKart")),
+		scale,
+		if type(loadout) == "table" then table.concat(loadout, ", ") else "none"))
+end
+
+type Handler = (deps: Deps, player: Player, args: { string }) -> ()
+-- Forward-declared: cmdHelp audits the table for commands nobody documented.
+local handlers: { [string]: Handler }
+
+-- /help — the command list, on screen and in the console. Grouped by what you'd be doing; the
+-- audit at the bottom of cmdHelp names any handler this table forgot, so a command added without
+-- a line here is reported rather than silently undiscoverable.
+local HELP: { { title: string, lines: { string } } } = {
+	{ title = "GRANT", lines = {
+		"/give <volts|item|kart|ability|paint|kartskin|abilityskin|all> <id> [qty] [player]",
+		"/volts [amount] [player]        top up a wallet (negative spends)",
+		"/additem <itemId> [qty] [player]   ·   /removeitem <itemId> [qty] [player]",
+		"/listitems  /listkarts  /listabilities      what exists + what's owned",
+		"/grantkart <kartId> [player]   ·   /grantability <id> [player]",
+		"/grantabilityskin <skinId> [player]",
+		"/lock [half|all]  strip ownership to see LOCKED states   ·   /unlock  grant everything",
+	} },
+	{ title = "KART", lines = {
+		"/size <0.15-6 | big | small | reset> [player]   grow or shrink a kart (mass + hitbox too)",
+		"/equipkart <kartId> [player]   ·   /equipability <id> [slot] [player]",
+		"/respawnkart [player]",
+		"/gunner <player>  back-seat RPG rider   ·   /gunner off  drops them",
+		"/cruise [kartId] [size] [abilityId …]   drive the LOBBY, abilities live   ·   /cruise off",
+	} },
+	{ title = "ROUND", lines = {
+		"/skip  cut the current phase   ·   /endrace [player]  real result path now",
+		"/fastwin [player|none]  fast-forward to the win screen   ·   /endmatch  bin it, no payout",
+		"/matchmaking <format|matches bots [exclude]>  bot matches   ·   /matchclear",
+		"/matchstatus  /matchcheck  /matchsplit  /matchverbose [on|off]",
+	} },
+	{ title = "SHOW", lines = {
+		"/testwin [n] [team] [cam] [karts [map]] [off]   fake the win screen on your client",
+		"/banner <overtime|victory|defeat|lap1|off>   ·   /overtime [off]",
+		"/day  /night  /lighting <day|night|auto>     server-wide lobby lighting",
+		"/mothership   ·   /football [1|2|off|start|gather|team|shuffle|reset|stop|status]",
+	} },
+	{ title = "STAFF", lines = {
+		"/tag <player> <role>   ·   /untag <player>   ·   /tags",
+		"/hidetag [player]   ·   /showtag [player]     keep the rank, drop the plate",
+	} },
+	{ title = "TASKS", lines = {
+		"/task [list|complete|progress|reset|roll|addrace|streak] …  daily-quest dev manager",
+	} },
+}
+
+-- Bare /help is an OVERVIEW: one line per group, names only. The screen mirror is capped at a
+-- handful of lines (a centre toast, not a console), and full usage for every command at once would
+-- be truncated to uselessness — `/help <word>` prints the matching usage lines instead.
+local function cmdHelp(_deps: Deps, player: Player, args: { string })
+	local filter = if args[1] then string.lower(args[1]) else nil
+	local documented: { [string]: boolean } = {}
+	local shown = 0
+	for _, group in HELP do
+		local hits: { string } = {}
+		local names: { string } = {}
+		for _, line in group.lines do
+			for name in string.gmatch(line, "/([%a]+)") do
+				if not documented[name] then
+					documented[name] = true
+					table.insert(names, "/" .. name)
+				end
+			end
+			if filter and string.find(string.lower(line), filter, 1, true) then
+				table.insert(hits, line)
+			end
+		end
+		if filter then
+			if #hits > 0 then
+				print(string.format("%s ── %s", tag(player), group.title))
+				for _, line in hits do
+					print("   " .. line)
+					shown += 1
+				end
+			end
+		else
+			print(string.format("%s %-6s %s", tag(player), group.title, table.concat(names, " ")))
+			shown += 1
+		end
+	end
+	if filter then
+		if shown == 0 then
+			warn(string.format("%s /help: nothing matching %q", tag(player), filter))
+		end
+		return
+	end
+	print(string.format("%s /help <word> for usage (e.g. /help kart)", tag(player)))
+
+	-- Aliases are legion (/gift, /coins, /rushwin …) and listing them all would bury the list, so
+	-- only report a PRIMARY name nobody documented.
+	local missing: { string } = {}
+	for name in handlers do
+		if not documented[name] then
+			table.insert(missing, "/" .. name)
+		end
+	end
+	table.sort(missing)
+	if #missing > 0 then
+		print(string.format("%s also (aliases / undocumented): %s", tag(player), table.concat(missing, " ")))
+	end
+end
+
+handlers = {
+	help = cmdHelp,
+	size = cmdSize,
+	scale = cmdSize,
+	big = function(deps: Deps, player: Player, args: { string })
+		cmdSize(deps, player, { "big", args[1] })
+	end,
+	small = function(deps: Deps, player: Player, args: { string })
+		cmdSize(deps, player, { "small", args[1] })
+	end,
+	commands = cmdHelp,
+	cmds = cmdHelp,
 	tag = cmdTag,
 	untag = cmdUntag,
 	hidetag = hideCmd(true),
@@ -1329,6 +1655,12 @@ local handlers: { [string]: (deps: Deps, player: Player, args: { string }) -> ()
 	matchstatus = cmdMatchStatus,
 	matches = cmdMatchStatus,
 	matchverbose = cmdMatchVerbose,
+	cruise = cmdCruise,
+	drive = cmdCruise,
+	lobbykart = cmdCruise,
+	uncruise = function(deps: Deps, player: Player, _args: { string })
+		cmdCruise(deps, player, { "off" })
+	end,
 	equipkart = cmdEquipKart,
 	respawnkart = cmdRespawnKart,
 	grantkart = cmdGrantKart,
@@ -1355,18 +1687,26 @@ local function handleMessage(deps: Deps, player: Player, message: string)
 	local cmd = string.lower(string.sub(tokens[1], 2))
 	if not (isAdmin(player) or PUBLIC_COMMANDS[cmd]) then return end
 
-	local handler = handlers[cmd]
-	if not handler then
-		warn(string.format("%s unknown command /%s", tag(player), cmd))
-		return
-	end
-
 	local args: { string } = {}
 	for i = 2, #tokens do table.insert(args, tokens[i]) end
 
-	local ok, err = pcall(handler, deps, player, args)
-	if not ok then
-		warn(string.format("%s handler /%s errored: %s", tag(player), cmd, tostring(err)))
+	local thread = coroutine.running()
+	local reply: Reply = { lines = {}, bad = false }
+	if thread then replies[thread] = reply end
+
+	local handler = handlers[cmd]
+	if not handler then
+		warn(string.format("%s unknown command /%s — try /help", tag(player), cmd))
+	else
+		local ok, err = pcall(handler, deps, player, args)
+		if not ok then
+			warn(string.format("%s handler /%s errored: %s", tag(player), cmd, tostring(err)))
+		end
+	end
+
+	if thread then replies[thread] = nil end
+	if #reply.lines > 0 then
+		Network:FireClient("AdminNotice", player, table.concat(reply.lines, "\n"), reply.bad)
 	end
 end
 

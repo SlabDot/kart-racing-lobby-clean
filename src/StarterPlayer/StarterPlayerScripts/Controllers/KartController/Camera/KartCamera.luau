@@ -66,6 +66,8 @@ local TUNE = table.freeze({
 	MIN_HEIGHT_OVER_KART = 1.2,
 
 	LOOK_AHEAD = 12,
+	-- Shared floor for how far below the kart the aim point sits; a skin adds to it via
+	-- stats.CameraLookDown when it wants the lens tipped down onto the driver.
 	LOOK_DOWN_OFFSET = 0.5,
 
 	-- Every distance above is authored against a reference kart, and the roster spans ~2x in
@@ -232,7 +234,24 @@ local Sm = {
 	airBlend = 0, -- 0 = grounded follow, 1 = loose air follow
 	speedLag = 0, -- trailing average of speed; gap vs current = the gain
 	up = Vector3.yAxis,
+	occlude = math.huge, -- allowed camera distance after the occlusion pull-in
 }
+
+-- Occlusion pull-in. The rig never checked geometry at all, which is survivable on a kart whose
+-- anchor sits ~3 studs up and is not on a board sitting half a stud up -- climbing a ramp put the
+-- lens inside it. Snap IN so the wall never clips, ease OUT so a ramp lip doesn't strobe the dolly.
+local OCCLUDE_SKIN = 1.2 -- keep the near plane off the surface
+local OCCLUDE_MIN = 3.0 -- never pull tighter than this, even in a corner
+local OCCLUDE_RELEASE_TAU = 0.28
+-- Above this |normal.Y| a hit is a floor, not a wall, and gets the ground clamp instead of a pull-in.
+local OCCLUDE_FLOOR_NORMAL = 0.7
+-- Ground clamp probe: start above the lens so a camera already buried still finds the surface.
+local GROUND_PROBE_UP = 8
+local GROUND_PROBE_DOWN = 14
+local GROUND_CLEARANCE = 1.5
+local occludeParams = RaycastParams.new()
+occludeParams.FilterType = Enum.RaycastFilterType.Exclude
+occludeParams.RespectCanCollide = true -- decorative non-collidable art must not yank the camera
 
 -- Framing scale for the mounted kart, from its measured silhouette. 1 = the reference kart.
 -- Resolved once per mount in start() — the extents can't change without a respawn.
@@ -427,6 +446,11 @@ local function step(dt: number)
 		stats.CameraHalfHeight + TUNE.MIN_HEIGHT_OVER_KART
 	)
 
+	-- Per-skin rig offsets, added LAST so they survive the size reframe and the speed swing intact
+	-- rather than being scaled down on a small model. 0 for every kart that doesn't ask.
+	distTarget += stats.CameraDistBonus
+	heightTarget += stats.CameraHeightBonus
+
 	local steerIn = liveSteer()
 
 	-- Lateral: swing to the outside of a drift (toward the slide), else a small
@@ -487,7 +511,10 @@ local function step(dt: number)
 		-- tightly on the ground — eased between the two, see AIR_BLEND_TAU.
 		local airTarget = if airborne and not followAir then 1 else 0
 		Sm.airBlend += (airTarget - Sm.airBlend) * alpha(dt, TUNE.AIR_BLEND_TAU)
-		local yTau = TUNE.GROUND_Y_TAU + (TUNE.AIR_Y_TAU - TUNE.GROUND_Y_TAU) * Sm.airBlend
+		-- Scaled per skin: the shared taus assume a kart that meets a ramp nose-first, and a board
+		-- that rockets up one at speed leaves the lens well behind in Y.
+		local yTau = (TUNE.GROUND_Y_TAU + (TUNE.AIR_Y_TAU - TUNE.GROUND_Y_TAU) * Sm.airBlend)
+			* stats.CameraYTauScale
 		local boostFovTau = if (boosting and Sm.boostFov < boostFovTarget)
 			then TUNE.BOOST_FOV_ATTACK_TAU else TUNE.BOOST_FOV_DECAY_TAU
 
@@ -508,7 +535,7 @@ local function step(dt: number)
 		Sm.up = Sm.up:Lerp(upTarget, alpha(dt, TUNE.WALL_UP_TAU))
 		Sm.accelPunch += (punchTarget - Sm.accelPunch) * alpha(dt, TUNE.ACCEL_PUNCH_TAU)
 		Sm.lookBehind += (lookBehindTarget - Sm.lookBehind) * alpha(dt, TUNE.LOOK_BEHIND_TAU)
-		if landed then Sm.landDip = TUNE.LAND_DIP end
+		if landed then Sm.landDip = TUNE.LAND_DIP * stats.CameraLandDipScale end
 		Sm.landDip += (0 - Sm.landDip) * alpha(dt, TUNE.HEIGHT_TAU)
 	end
 
@@ -556,7 +583,7 @@ local function step(dt: number)
 	local lookAt = anchor
 		+ fwd * lookAhead
 		+ right * (Sm.steer * TUNE.STEER_LOOK_AHEAD_BIAS * speedNorm)
-		- Vector3.yAxis * (TUNE.LOOK_DOWN_OFFSET + speedNorm * TUNE.SPEED_LOOK_DOWN)
+		- Vector3.yAxis * (TUNE.LOOK_DOWN_OFFSET + stats.CameraLookDown + speedNorm * TUNE.SPEED_LOOK_DOWN)
 		+ Vector3.yAxis * (Sm.pitch * lookAhead)
 
 	local focus = orbitFocus(anchor)
@@ -569,6 +596,48 @@ local function step(dt: number)
 			camPos = fl.applyOffset(camPos, focus, right)
 		end
 	end
+	-- Keep the lens outside the world, in two separate moves, because a wall and a floor want
+	-- opposite corrections and treating both as "pull in" is what dragged the camera DOWN: on a low
+	-- board the anchor->camera ray grazes the road behind you constantly, and every graze reeled the
+	-- rig in and therefore down.
+	--   WALL  (normal mostly horizontal) -> pull in along the view axis.
+	--   FLOOR (normal mostly up)         -> leave the distance alone and lift the camera clear.
+	-- Filter is rebuilt per frame: the kart model and the character both change across a respawn,
+	-- and neither should ever occlude the shot.
+	local ignore: { Instance } = {}
+	if kartModel then table.insert(ignore, kartModel) end
+	local ownChar = Players.LocalPlayer.Character
+	if ownChar then table.insert(ignore, ownChar) end
+	occludeParams.FilterDescendantsInstances = ignore
+
+	local toCam = camPos - anchor
+	local camDist = toCam.Magnitude
+	if camDist > 1e-3 then
+		local hit = Workspace:Raycast(anchor, toCam, occludeParams)
+		local allowed = if hit and math.abs(hit.Normal.Y) < OCCLUDE_FLOOR_NORMAL
+			then math.max((hit.Position - anchor).Magnitude - OCCLUDE_SKIN, OCCLUDE_MIN)
+			else camDist
+		if snap or allowed < Sm.occlude then
+			Sm.occlude = allowed
+		else
+			Sm.occlude += (allowed - Sm.occlude) * alpha(dt, OCCLUDE_RELEASE_TAU)
+		end
+		camPos = anchor + toCam / camDist * math.min(camDist, Sm.occlude)
+	end
+
+	-- Ground clamp: probe down onto whatever is under the lens and float above it. This is what
+	-- keeps the camera out of a ramp, and it can only ever raise the rig, never lower it.
+	local groundHit = Workspace:Raycast(
+		camPos + Vector3.yAxis * GROUND_PROBE_UP,
+		Vector3.yAxis * -(GROUND_PROBE_UP + GROUND_PROBE_DOWN),
+		occludeParams)
+	if groundHit then
+		local floor = groundHit.Position.Y + GROUND_CLEARANCE
+		if camPos.Y < floor then
+			camPos = Vector3.new(camPos.X, floor, camPos.Z)
+		end
+	end
+
 	local finalLookAt = lookAt:Lerp(focus, blend)
 
 	if LOG_CAMERA then

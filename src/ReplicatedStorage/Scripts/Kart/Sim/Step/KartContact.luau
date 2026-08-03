@@ -9,6 +9,7 @@
 ]]
 
 local CollectionService = game:GetService("CollectionService")
+local KartConfigs = require(script.Parent.Parent.Parent.Config.KartConfigs)
 local MathUtil = require(script.Parent.Parent.Parent.Util.MathUtil)
 local Wallcast = require(script.Parent.Parent.Wall.Wallcast)
 local WallClassify = require(script.Parent.Parent.Wall.WallClassify)
@@ -54,7 +55,10 @@ function KartContact.resolve(
 		local fwdPre = forwardFromYaw(prevVelDirAngle)
 		local selfVxPre = fwdPre.X * preTickVel
 		local selfVzPre = fwdPre.Z * preTickVel
-		local selfMass = stats.Mass
+		-- Size drives weight: the same hitboxScale that grew our OBB also makes us
+		-- heavier, so a giant wins the separation split and barely changes course on a
+		-- bump. The remote side scales info.mass off the model scale to match.
+		local selfMass = stats.Mass * KartConfigs.massScaleFor(state.hitboxScale)
 		-- Battering ram (Drift+Nitro): shrug off ALL kart contact (no impulse,
 		-- separation, or stun) so we plow through. The other kart is still knocked
 		-- away by our boost speed on its own client.
@@ -174,13 +178,13 @@ function KartContact.resolve(
 				local nz = state.pendingImpulse.Z / impulseMag
 				local preFwd = forwardFromYaw(state.velDirAngle)
 				local vBeforeSpeed = state.velocity
-				local vx = preFwd.X * state.velocity + state.pendingImpulse.X / stats.Mass
-				local vz = preFwd.Z * state.velocity + state.pendingImpulse.Z / stats.Mass
+				local vx = preFwd.X * state.velocity + state.pendingImpulse.X / selfMass
+				local vz = preFwd.Z * state.velocity + state.pendingImpulse.Z / selfMass
 
 				-- Mild arcade yaw twist on side clips (head-on hits don't spin,
 				-- sideness ~ 0), scaled by impulse so a harder clip turns you more —
 				-- a heading nudge, not a spin-out. KartBounceYawSpinFactor is kart-only.
-				local dvMag = impulseMag / stats.Mass
+				local dvMag = impulseMag / selfMass
 				local sideness = 1 - math.abs(fwdSelf.X * nx + fwdSelf.Z * nz)
 				local spinSign = fwdSelf.X * nz - fwdSelf.Z * nx
 				if spinSign > 0 then spinSign = 1
@@ -214,7 +218,7 @@ function KartContact.resolve(
 					print(string.format(
 						"[KartBump] impulseMag=%7.1f dv=%6.1f sideness=%.2f vBefore=%6.1f vAfter=%6.1f  (Rk=%.2f stun=%d mass=%.1f)",
 						impulseMag, dvMag, sideness, vBeforeSpeed, state.velocity,
-						stats.KartRestitution, stats.KartBounceStunTicks, stats.Mass))
+						stats.KartRestitution, stats.KartBounceStunTicks, selfMass))
 				end
 			end
 		end

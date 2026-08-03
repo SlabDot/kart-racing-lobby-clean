@@ -1,16 +1,17 @@
 --!strict
 --@title: GunnerController
 --[[@description:
-	The back-seat RPG rider's half (server: GunnerService): the fire button, the gunner pose, and the
-	camera. Every client also renders the rocket off GunnerShot through RocketLauncher.fireGunnerShot,
-	the same path the Rocket ability's multicast takes, which keeps the blast victim-authoritative.
+	The back-seat RPG rider's half (server: GunnerService): the fire button, the crosshair and the
+	gunner's animation. Aiming and the over-the-shoulder camera live in GunnerAim. Every client also
+	renders the rocket off GunnerShot through RocketLauncher.fireGunnerShot, the same path the Rocket
+	ability's multicast takes, which keeps the blast victim-authoritative -- and it flies down the aim
+	the shot was fired on, so every screen sees the same rocket go the same way.
 ]]
 
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local RunService = game:GetService("RunService")
 local UserInputService = game:GetService("UserInputService")
-local Workspace = game:GetService("Workspace")
 
 local Shared = ReplicatedStorage.Scripts
 local Network = require(Shared.Network)
@@ -25,13 +26,12 @@ local UI = require(SharedUI:WaitForChild("UI"))
 local UIAnim = require(SharedUI:WaitForChild("UIAnim"))
 local UiSound = require(SharedUI:WaitForChild("UiSound"))
 local Notice = require(SharedUI:WaitForChild("Notice"))
-local CameraKit = require(SharedUI:WaitForChild("CameraKit"))
+local GunnerAim = require(script.Parent:WaitForChild("GunnerAim"))
 
 local GunnerController = {}
 
 local player = Players.LocalPlayer
 local FIRE_KEY = Enum.KeyCode.F
-local CAM_OWNER = "GunnerRide"
 
 local ROCKET_ICON = (AbilityConfigs.get("Rocket") or {}).Image
 local READY_TINT = Color3.fromRGB(255, 138, 46)
@@ -50,6 +50,38 @@ local driverId: number? = nil
 local readyAt = 0
 local wasReady = true
 local tracks: { idle: AnimationTrack?, shoot: AnimationTrack? } = {}
+
+-- Four ticks and a dot at dead centre: the camera converges on the aim ray, so screen centre IS
+-- where the rocket goes. Sized in offset, not scale -- a crosshair that grows with the window stops
+-- being one.
+local function buildReticle(gui: ScreenGui)
+	local hair = Instance.new("Frame")
+	hair.Name = "Reticle"
+	hair.AnchorPoint = Vector2.new(0.5, 0.5)
+	hair.Position = UDim2.fromScale(0.5, 0.5)
+	hair.Size = UDim2.fromOffset(34, 34)
+	hair.BackgroundTransparency = 1
+	hair.Parent = gui
+
+	local dot = Instance.new("Frame")
+	dot.AnchorPoint = Vector2.new(0.5, 0.5)
+	dot.Position = UDim2.fromScale(0.5, 0.5)
+	dot.Size = UDim2.fromOffset(3, 3)
+	dot.BackgroundColor3 = READY_TINT
+	dot.BorderSizePixel = 0
+	dot.Parent = hair
+
+	for _, tick in { Vector2.new(0.5, 0), Vector2.new(0.5, 1), Vector2.new(0, 0.5), Vector2.new(1, 0.5) } do
+		local bar = Instance.new("Frame")
+		bar.AnchorPoint = Vector2.new(0.5, 0.5)
+		bar.Position = UDim2.fromScale(tick.X, tick.Y)
+		bar.Size = if tick.X == 0.5 then UDim2.fromOffset(2, 9) else UDim2.fromOffset(9, 2)
+		bar.BackgroundColor3 = Color3.fromRGB(240, 244, 255)
+		bar.BackgroundTransparency = 0.15
+		bar.BorderSizePixel = 0
+		bar.Parent = hair
+	end
+end
 
 local function buildUI()
 	local gui = Instance.new("ScreenGui")
@@ -173,6 +205,7 @@ local function buildUI()
 	keyCorner.CornerRadius = UDim.new(0.35, 0)
 	keyCorner.Parent = key
 
+	buildReticle(gui)
 	screen, button, ring, fill, count = gui, btn, stroke, cd, num
 end
 
@@ -183,49 +216,11 @@ local function fire()
 	-- Optimistic so the press answers on its own frame; the server decides if a rocket really leaves.
 	readyAt = os.clock() + GunnerConfig.Cooldown
 	wasReady = false
-	Network:FireServer(GunnerConfig.FireRemote)
+	Network:FireServer(GunnerConfig.FireRemote, GunnerAim.localAim())
 	if button then
 		UIAnim.punch(button, 0.88)
 	end
 	UiSound.play(UiSound.TICK, 0.5, 0.8)
-end
-
--- CameraSubject rather than a scripted pose, as MatchSpectateController does: it keeps orbit and
--- zoom, which is the point for a rider whose gun points backwards.
-local function takeCamera()
-	local id = driverId
-	if not id then
-		return
-	end
-	CameraKit.claim(CAM_OWNER, CameraKit.Scope.Match)
-	task.spawn(function()
-		for _ = 1, 60 do
-			if not mounted or driverId ~= id or not CameraKit.isTop(CAM_OWNER) then
-				return
-			end
-			local kart = Karts.findByOwner(id)
-			local body = kart and Karts.getBody(kart)
-			local cam = Workspace.CurrentCamera
-			if body and cam then
-				cam.CameraType = Enum.CameraType.Custom
-				cam.CameraSubject = body
-				return
-			end
-			task.wait(0.1)
-		end
-	end)
-end
-
-local function dropCamera()
-	CameraKit.unclaim(CAM_OWNER)
-	local cam = Workspace.CurrentCamera
-	local hum = player.Character and player.Character:FindFirstChildOfClass("Humanoid")
-	if cam and hum then
-		cam.CameraSubject = hum
-	end
-	if not CameraKit.isOwned() then
-		CameraKit.release()
-	end
 end
 
 local function animator(): Animator?
@@ -328,10 +323,12 @@ local function setMounted(on: boolean, fromDriverId: number?)
 	if on then
 		driverId = fromDriverId
 		startAnims()
-		takeCamera()
+		if fromDriverId then
+			GunnerAim.attach(fromDriverId)
+		end
 	else
 		stopAnims()
-		dropCamera()
+		GunnerAim.detach()
 		driverId = nil
 	end
 end
@@ -360,7 +357,14 @@ local function onShot(payload: any)
 		return
 	end
 	local riderChar = if riderId then Karts.getRiderCharacter(riderId) else nil
-	RocketLauncher.fireGunnerShot(shooterId, Karts.findByOwner(shooterId), riderChar)
+	local kart = Karts.findByOwner(shooterId)
+	-- The aim that was FIRED, not whatever this client last drew the gunner at: the pose stream is
+	-- throttled and smoothed, so reading it here would send the rocket a few degrees off on every
+	-- screen but the shooter's.
+	local dir = if kart
+		then GunnerAim.dirOf(kart, tonumber(payload.aimYaw) or 0, tonumber(payload.aimPitch) or 0)
+		else nil
+	RocketLauncher.fireGunnerShot(shooterId, kart, riderChar, GunnerConfig.Shot, dir)
 
 	if riderId == player.UserId and tracks.shoot then
 		local t = tracks.shoot :: AnimationTrack
@@ -383,8 +387,18 @@ function GunnerController:Start()
 		;(button :: ImageButton).Activated:Connect(fire)
 	end
 
+	GunnerAim.startPosing()
+
 	UserInputService.InputBegan:Connect(function(input, processed)
-		if not processed and input.KeyCode == FIRE_KEY then
+		if processed then
+			return
+		end
+		-- The cursor is locked to the crosshair while riding, so a click is a trigger pull and can't
+		-- be a UI press.
+		if input.KeyCode == FIRE_KEY
+			or input.KeyCode == Enum.KeyCode.ButtonR2
+			or input.UserInputType == Enum.UserInputType.MouseButton1
+		then
 			fire()
 		end
 	end)

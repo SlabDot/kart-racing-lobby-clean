@@ -12,7 +12,10 @@
 	adding an Actions entry with a clip id for each style.
 ]]
 
-export type GripStyle = "ATV" | "SteeringWheel" | "Truck"
+-- "None" is a real style, not an absence: a kart whose driver has no authored arm clip for an action.
+-- It resolves to no clip, which makes animIdFor return nil (so no overlay loads) and windupFor return
+-- 0 (so the ability throws on the spot instead of holding a pose nobody can see).
+export type GripStyle = "ATV" | "SteeringWheel" | "Truck" | "None"
 
 local DriverActionConfig = {}
 
@@ -22,6 +25,11 @@ DriverActionConfig.DefaultGripStyle = "SteeringWheel" :: GripStyle
 DriverActionConfig.GripStyleByKart = {
 	Kart1 = "ATV", -- off-road ATV / handlebars
 	Kart4 = "Truck", -- V8 truck
+	-- Neither has a throw clip: the skater has no wheel or bars to hold and the tank driver is inside
+	-- the hull. Playing one of the three authored grips on them mimed a throw against nothing, so
+	-- they get no overlay and no windup — the prop leaves on the cast.
+	Skate = "None",
+	Tank = "None",
 } :: { [string]: GripStyle }
 
 -- action (MOTION) name -> { gripStyle -> AnimationId }. Named for the motion, not an ability, so
@@ -235,6 +243,20 @@ end
 function DriverActionConfig.animIdFor(kartId: string, action: string): string?
 	local byStyle = DriverActionConfig.Actions[action]
 	return byStyle and byStyle[DriverActionConfig.gripStyleFor(kartId)]
+end
+
+function DriverActionConfig.hasClip(kartId: string, action: string): boolean
+	return DriverActionConfig.animIdFor(kartId, action) ~= nil
+end
+
+-- The windup an ability should actually wait out on this kart. The windup exists ONLY to cover the
+-- arm swing, so with no clip to cover it is dead time: the driver sits holding a prop, nothing moves,
+-- and it launches itself. Zero there and the throw reads as a single beat.
+function DriverActionConfig.windupFor(kartId: string?, action: string, base: number): number
+	if kartId and #kartId > 0 and not DriverActionConfig.hasClip(kartId, action) then
+		return 0
+	end
+	return base
 end
 
 return DriverActionConfig

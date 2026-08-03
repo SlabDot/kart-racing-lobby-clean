@@ -135,7 +135,7 @@ local DEFAULT_PACK = "Kart4" -- same fallback DriverAnimator uses
 local MOUNT_OFFSET_ATTR = "Kart_DriverMountOffset"
 local MOUNT_OFFSET_DEFAULT = Vector3.new(0, 1.5, 0) -- DriverMount.SEAT_OFFSET
 local SEAT_FIX_ATTR = "Kart_DriverSeatFix"
-local SEAT_FIX_DEFAULT = Vector3.new(0, 0.6, 0.6) -- DriverAnimator.SEAT_FIX_DEFAULT
+local SEAT_FIX_DEFAULT = Vector3.zero -- DriverAnimator.SEAT_FIX_DEFAULT; see the note there on why
 
 local function vec(attr: string, fallback: Vector3): Vector3
 	local v = Workspace:GetAttribute(attr)
@@ -146,7 +146,7 @@ local function mountOffset(): Vector3
 	return vec(MOUNT_OFFSET_ATTR, MOUNT_OFFSET_DEFAULT)
 end
 
--- A pack whose driver isn't in the usual sit pose (Kart1_Skate stands) carries its own SeatFix and
+-- A pack whose driver isn't in the usual sit pose (Skate stands) carries its own SeatFix and
 -- wins over the global dial, same precedence DriverAnimator uses.
 local PACK_SEAT_FIX_ATTR = "SeatFix"
 local PACK_SEAT_ROT_ATTR = "SeatRot"
@@ -597,7 +597,12 @@ function GarageDriver.step()
 	local hrp = model:FindFirstChild("HumanoidRootPart") :: BasePart?
 	if hrp and pose then
 		-- Scale the offset too: ability previews (GiantMode/MiniMode) scale kart and driver together.
-		hrp.CFrame = pose * CFrame.new(mountOffset() * scale)
+		-- The seat fix rides HERE rather than on the root joint, for the same reason DriverAnimator
+		-- moved it onto the weld: an AnimationConstraint rig (what avatars are now) discards a
+		-- Transform written to its root, so the podium showed the pose unmoved at any SeatFix.
+		hrp.CFrame = pose
+			* CFrame.new((mountOffset() + seatFix() + throwDropNow(model, sp)) * scale)
+			* seatRot()
 	end
 	-- Same root-motion lock the race runs. Written every frame AFTER the animator's own write, which
 	-- is what makes it win — see DriverAnimator's RenderStepped for the ordering rationale.
@@ -605,7 +610,9 @@ function GarageDriver.step()
 		root = rootMotor(model)
 	end
 	if root then
-		root.Transform = CFrame.new((seatFix() + throwDropNow(model, sp)) * scale) * seatRot()
+		-- Identity, not the seat fix: that moved onto the HRP above. What's left here is killing the
+		-- idle clip's baked root motion, and it only lands on a legacy Motor6D rig anyway.
+		root.Transform = CFrame.identity
 	end
 end
 

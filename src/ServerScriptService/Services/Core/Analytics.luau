@@ -247,7 +247,13 @@ function Analytics.custom(player: Player, eventName: string, value: number?, fie
 end
 
 -- Convenience for the Volts sinks: they all read the balance, deduct, then want to log the new one.
+-- Every sink funnels through here, which also makes it the one honest place to credit the "spend"
+-- daily quest — a hook at each buy path would silently miss the next sink someone adds. Required
+-- lazily because QuestService requires this module at the top.
 function Analytics.spentVolts(player: Player, amount: number, transaction: string, sku: string?, fields: { any }?)
+	if amount > 0 then
+		Import("QuestService").AddProgress(player, "spend", amount)
+	end
 	local balance = if DataService then tonumber(DataService:Get(player, "Coins")) or 0 else 0
 	Analytics.economy(player, AnalyticsConfig.Flow.Sink, AnalyticsConfig.CURRENCY_SOFT, amount, balance, transaction, sku, fields)
 end

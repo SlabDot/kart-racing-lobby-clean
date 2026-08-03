@@ -26,6 +26,7 @@ local AnalyticsConfig = require(Config.AnalyticsConfig)
 local Import = require(script:FindFirstAncestor("Services").Import)
 local DataService = Import("DataService")
 local Analytics = Import("Analytics")
+local QuestService = Import("QuestService")
 -- Sibling of the monetization modules rather than a service: a crate drop and a product purchase
 -- hand over the same shape, so they run through the same executor.
 local Grants = require(script.Parent.MonetizationService.Grants)
@@ -199,6 +200,7 @@ function InventoryService:OpenCrate(player: Player, crateId: string): (boolean, 
 	end
 
 	Analytics.funnel(player, "Crate", "RewardShown", { crateId = crateId, rarity = rewards[1] and rewards[1].id })
+	QuestService.AddProgress(player, "crates", 1)
 	return true, nil, { crateId = crateId, rewards = rewards, refund = refund }
 end
 

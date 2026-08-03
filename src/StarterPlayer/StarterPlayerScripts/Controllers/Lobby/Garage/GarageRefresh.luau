@@ -29,6 +29,7 @@ local RarityText = require(Controllers:WaitForChild("Shared"):WaitForChild("Rari
 local StateArt = require(Controllers:WaitForChild("Shared"):WaitForChild("StateArt"))
 local UIAnim = require(Controllers:WaitForChild("Shared"):WaitForChild("UIAnim"))
 local AbilityPreviews = require(Controllers:WaitForChild("Shared"):WaitForChild("AbilityPreviews"))
+local CurrencyHud = require(Controllers:WaitForChild("Lobby"):WaitForChild("Hud"):WaitForChild("CurrencyHudController"))
 local Cfg = require(script.Parent:WaitForChild("KartShowcaseConfig"))
 local Data = require(script.Parent:WaitForChild("GarageData"))
 local AbilitySkins = require(script.Parent:WaitForChild("GarageAbilitySkins"))
@@ -102,13 +103,37 @@ end
 -- The rarity line wears its TIER'S GRADIENT, not a flat colour -- the same authored ramp the action
 -- feed puts on the ability it names. The label ships one baked gold gradient, which multiplied every
 -- TextColor3 written under it, so a Rare kart and a Legendary one both read gold.
+--
+-- And it MOVES: the ramp slides along its own angle (UIAnim.shine), the same light the ability cards
+-- and the stock shelf wear, so the tier reads as lit rather than printed.
+local rarityShine: (() -> ())? = nil
+local shineKey: string? = nil
+
+-- Restarted only when the tier CHANGES -- a new tier re-angles the ramp the light slides along, and the
+-- key is what keeps refresh() (which runs on every single interaction) from resetting the shimmer to
+-- the top of its cycle on every click.
+local function lightRarity(key: string)
+	local label = S.rarityText
+	if not label or shineKey == key then
+		return
+	end
+	shineKey = key
+	if rarityShine then
+		rarityShine()
+	end
+	local gradient = label:FindFirstChildOfClass("UIGradient")
+	rarityShine = if gradient then UIAnim.shine({ gradient }) else nil
+end
+
 local function setRarityTier(rarity: string?)
 	RarityText.paint(S.rarityText, rarity)
+	lightRarity(rarity or "")
 end
 
 -- For a line naming something with no tier: a locked item, or a paint whose colour is the product.
 local function setRarityAccent(color: Color3)
 	RarityText.tint(S.rarityText, color)
+	lightRarity(color:ToHex())
 end
 
 -- Two-state authored art (Customize/Back, InStock/NoStock, Equip/Equipped) switches through
@@ -214,40 +239,21 @@ local function skinDescription(kartId: string, kartDesc: any): string
 	return (kartDesc and kartDesc.Description) or ""
 end
 
--- Can't afford it. The balance is what's wrong, so the balance is what reacts: the wallet kicks and
--- goes red, which points at the reason instead of just refusing. Paired with GarageAudio.denied.
-local DENY_TINT = Color3.fromRGB(255, 96, 96)
-local moneyRest: Color3? = nil -- the authored colour, captured ONCE: a second refusal mid-flash would
--- otherwise capture the red as "rest" and leave the wallet permanently red.
-
+-- Can't afford it. The balance is what's wrong, so the balance is what reacts, and the balance is the
+-- lobby Volts pill now — the garage's own currency widget was retired, so the flash belongs to whoever
+-- owns the pill. Paired with GarageAudio.denied.
 function GarageRefresh.denyPurchase()
 	GarageAudio.denied()
-	local money = S.coinsLabel
-	local holder = money and money.Parent
-	if holder and holder:IsA("GuiObject") then
-		UIAnim.punch(holder, 1.14)
-	end
-	if money then
-		moneyRest = moneyRest or money.TextColor3
-		money.TextColor3 = DENY_TINT
-		UIAnim.springTo(money, { TextColor3 = moneyRest })
-	end
-	if S.coinsShadow then
-		UIAnim.punch(S.coinsShadow, 1.06)
-	end
+	CurrencyHud.deny()
 end
 
 -- Refused by the SHELF, not by the wallet. Same shape as denyPurchase, pointed at the thing that
--- actually said no: the stock readout kicks, and the restock clock beside it comes along because it is
--- the answer to "then when". Nothing here writes a colour -- both labels carry authored
--- InStock / OutStock gradients that paintStock is already showing the right half of.
+-- actually said no. Nothing here writes a colour -- the label carries authored InStock / OutStock
+-- gradients that paintStock is already showing the right half of.
 function GarageRefresh.denyStock()
 	GarageAudio.denied()
 	if S.stockLabel then
 		UIAnim.punch(S.stockLabel, 1.14)
-	end
-	if S.restockLabel then
-		UIAnim.punch(S.restockLabel, 1.1)
 	end
 	if S.buyWidget then
 		UIAnim.punch(S.buyWidget, 1.08)
@@ -344,7 +350,6 @@ local function refreshKart()
 	end
 
 	setDual(S.nameLabel, S.nameShadow, desc.Name)
-	setDual(S.coinsLabel, S.coinsShadow, tostring(Data.coins()))
 	setDual(S.descLabel, S.descShadow, skinDescription(kartId, desc))
 	if S.iconLabel then
 		-- Same split as the tiles: desc.Icon is an emoji, not an asset, so it must not go in the
@@ -440,12 +445,11 @@ local function refreshAbility()
 		robux = { kind = "Abilities", id = id },
 		volts = AbilityShopConfig.priceOf(id),
 	})
-	local shape = desc.Shape or "self"
-
 	local look = AbilitySkins.displayFor(id, showingSelection)
 	setDual(S.nameLabel, S.nameShadow, look.name)
-	-- Tier leads the line and drives the colour (matching the card in the rail); the targeting shape
-	-- and cooldown follow, so nothing that used to be here was lost.
+	-- The tier ALONE, matching the kart side and the card in the rail. The targeting shape and cooldown
+	-- used to trail it, but "Self - 0s" is what most abilities resolve to: a line that says nothing,
+	-- twice, beside the one word that carries the tier's gradient.
 	local abilityRarity = AbilitySkins.rarityFor(id, showingSelection)
 	local rarityColor = RarityConfig.color(abilityRarity)
 	-- The stand under the demo wears the ABILITY's tier while this tab is up (its equipped/previewed
@@ -455,11 +459,9 @@ local function refreshAbility()
 	if abilityPad then
 		GarageShowroom.setRarity(abilityPad, abilityRarity)
 	end
-	setDual(S.rarityText, S.rarityShadow,
-		`{abilityRarity} · {Cfg.SHAPE_LABEL[shape] or shape} · {math.floor(desc.Cooldown or 0)}s`)
+	setDual(S.rarityText, S.rarityShadow, abilityRarity)
 	setRarityTier(abilityRarity)
 	setAccent(rarityColor)
-	setDual(S.coinsLabel, S.coinsShadow, tostring(Data.coins()))
 	if S.iconLabel then IconBadge.apply(S.iconLabel, look.image, look.emoji) end
 	setDual(S.descLabel, S.descShadow, desc.Description or "")
 
@@ -575,7 +577,6 @@ end
 local function refreshSkinBuy(name: string, subtitle: string, rarity: string?, accent: Color3, price: number, robux: { kind: string, id: string })
 	setCta({ owned = false, robux = robux, volts = price })
 	setDual(S.nameLabel, S.nameShadow, name)
-	setDual(S.coinsLabel, S.coinsShadow, tostring(Data.coins()))
 	setDual(S.rarityText, S.rarityShadow, subtitle)
 	-- A locked skin is the one you most need described: this is the view that asks for money, and the
 	-- panel was leaving whatever the last item wrote sitting under the price.
@@ -1026,7 +1027,6 @@ function GarageRefresh.refresh()
 		elseif stockAbility then Data.owns("Abilities", stockAbility)
 		else false
 	GarageRefresh.paintStock(owned, GarageStock.inStock(stockId))
-	GarageStock.paintTimer()
 	-- The level card is the focused KART's progression — its level, its XP bar, its next Volts reward.
 	-- It belongs to the kart view alone: over the ability browser or a paint/skin strip it reads as
 	-- belonging to whatever is on screen, which is something else entirely. Owned here rather than in

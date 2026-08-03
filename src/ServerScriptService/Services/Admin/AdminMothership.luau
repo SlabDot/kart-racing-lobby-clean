@@ -328,9 +328,11 @@ end
 -- Summon the mothership over the middle of the map (or `fallbackCentre` if no karts are spawned).
 -- Idempotent guard: one mothership at a time.
 local active = false
-function AdminMothership.summon(fallbackCentre: Vector3?)
+-- Returns false when one is already up there: the callers report to an admin, and a silent
+-- no-op read as a working button doing nothing.
+function AdminMothership.summon(fallbackCentre: Vector3?): boolean
 	if active then
-		return
+		return false
 	end
 	active = true
 
@@ -530,6 +532,7 @@ function AdminMothership.summon(fallbackCentre: Vector3?)
 		end
 		active = false
 	end)
+	return true
 end
 
 return AdminMothership

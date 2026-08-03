@@ -59,7 +59,7 @@ local FUMES: { [string]: Fume } = {
 		Rate = 65,
 	},
 	-- Diesel: slower, darker and heavier than the banana's cloud, and it hangs around longer.
-	Kart7_Tank = {
+	Tank = {
 		Texture = "rbxassetid://133237828327238",
 		Color = ColorSequence.new({
 			ColorSequenceKeypoint.new(0, Color3.fromRGB(70, 70, 74)),

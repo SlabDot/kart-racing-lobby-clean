@@ -1,11 +1,13 @@
 --@title: PlaytimeService
 --[[@description: Credits each player's lifetime Playtime (seconds connected) into their profile, so
-	the "Time Played" leaderboard and any profile readout just read the field. ]]
+	the "Time Played" leaderboard and any profile readout just read the field. Also feeds the
+	"playtime" daily quest, in whole minutes. ]]
 
 local Players = game:GetService("Players")
 
 local Import = require(script:FindFirstAncestor("Services").Import)
 local DataService = Import("DataService")
+local QuestService = Import("QuestService")
 
 local PlaytimeService = {}
 
@@ -16,6 +18,10 @@ local TICK = 30
 
 -- Player -> os.clock() of the last credited instant. Seconds accrue here between credits.
 local since: { [Player]: number } = {}
+
+-- Player -> seconds credited to Playtime but not yet worth a whole quest minute. The quest target is
+-- in minutes, and its progress bar is drawn from integers, so partial minutes wait here.
+local questSeconds: { [Player]: number } = {}
 
 -- Whole seconds only, with the remainder left on the clock — flooring a fractional credit every
 -- tick would quietly lose most of a second each time, which over a long session is minutes.
@@ -30,6 +36,13 @@ local function credit(player: Player)
 	end
 	since[player] = mark + elapsed
 	DataService:Increment(player, "Playtime", elapsed)
+
+	local banked = (questSeconds[player] or 0) + elapsed
+	local minutes = math.floor(banked / 60)
+	questSeconds[player] = banked - minutes * 60
+	if minutes > 0 then
+		QuestService.AddProgress(player, "playtime", minutes)
+	end
 end
 
 function PlaytimeService:Init() end
@@ -47,6 +60,7 @@ function PlaytimeService:Start()
 		end)
 		profile.OnSessionEnd:Connect(function()
 			since[player] = nil
+			questSeconds[player] = nil
 		end)
 	end)
 

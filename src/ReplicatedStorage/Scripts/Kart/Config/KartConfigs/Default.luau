@@ -107,7 +107,7 @@ return {
 	-- not this. The old value was tuned against a fake speed*tan(slope) pop that also injected energy.
 	RampLaunchVelocityScale = 1.0,
 	Mass = 1.0,
-	-- No resistance to hostile abilities. Only a skin's Play block raises this (Kart7_Tank).
+	-- No resistance to hostile abilities. Only the special karts raise it (see KartConfigs/Tank).
 	Toughness = 0,
 
 	-- Top-end surge: holding top speed digs in and pulls harder instead of sitting

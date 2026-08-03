@@ -27,15 +27,23 @@
 	             | "scramble"|"reset"|"bringToMe"|"goTo"|"swap"|"shuffle",
 	    target   = <UserId number> | "all",   -- ignored by "shuffle"
 	    intensity= 1|2|3,                      -- Mild / Wild / Insane
+	    amount   = <number>?,                  -- explicit magnitude, overrides intensity
+	                                           --   (speed / launch / fly / cooldown / slots / size)
+	    step     = <number>?,                  -- action=="size": multiply the CURRENT scale instead
 	    abilityId= <string>,                   -- action=="ability"
 	    seq      = { <string>, ... },          -- action=="combo"
 	    kind, id, qty                          -- action=="gift"  (see AdminGifts)
 	    roleId   = <string>?,                  -- action=="role"  (nil clears; see RoleService)
 	    hidden   = <boolean>?,                 -- action=="roleHide" (nil toggles)
+	    op, questId, laps, win                 -- action=="quest"  (see questOp; replies AdminQuestState)
 	    op, team = <string>, 1|2,              -- action=="football" (see footballOp)
 	    op, forceWinner = <string>, <bool>?,   -- action=="round"    (see roundOp; winner = target)
 	    mode     = "day"|"night"|"auto",       -- action=="lighting" (server-wide; ignores target)
+	    text, amount                           -- action=="kick"/"ban" (reason, ban days; 0 = forever)
 	  }
+
+	"kick" and "ban" are the exception to the one-gate rule: they also need AdminAuth.canModerate and
+	may only reach someone strictly below the caller's staff rank.
 ]]
 
 local Players = game:GetService("Players")
@@ -50,6 +58,7 @@ local AbilityService = Import("AbilityService")
 local AbilityConfigs = require(ReplicatedStorage.Scripts.Abilities)
 local Effects = require(ReplicatedStorage.Scripts.Abilities.Util.Effects)
 local Karts = require(ReplicatedStorage.Scripts.Abilities.Util.Karts)
+local KartEffects = require(ReplicatedStorage.Scripts.Abilities.Util.KartEffects)
 local KartFly = require(ReplicatedStorage.Scripts.Abilities.Util.KartFly)
 local SlotConfig = require(ReplicatedStorage.Scripts.Abilities.Util.AbilitySlotConfig)
 local KartService = require(ServerScriptService.Services.KartService.Main)
@@ -59,6 +68,7 @@ local AdminMothership = require(script.Parent.AdminMothership)
 local AdminVehicleSwap = require(script.Parent.AdminVehicleSwap)
 local AdminGifts = require(script.Parent.AdminGifts)
 local RoleService = require(script.Parent.RoleService)
+local QuestService = Import("QuestService")
 local Sabotage = require(script.Parent.AdminVehicleSabotage)
 
 local AdminActions = {}
@@ -136,7 +146,11 @@ end
 local godUsers: { [number]: boolean } = {}
 local speedUsers: { [number]: number } = {} -- uid -> persistent top-speed bonus (admin speed-max)
 local flyUsers: { [number]: number } = {} -- uid -> persistent fly speed (admin fly mode)
+local sizeUsers: { [number]: number } = {} -- uid -> persistent size scale (admin resize)
+local sizeKarts: { [number]: Model } = {} -- uid -> the kart the current scale is applied to
 local FLY_DEFAULT_SPEED = 90
+local SIZE_MIN, SIZE_MAX = 0.15, 6
+local SIZE_DEFAULT = 2
 local GOD_REFRESH = 3 -- seconds; immunity stamped a bit longer so it never lapses
 local SABOTAGE_DUR = GOD_REFRESH + 1 -- wheelless immobilise stamp; outlasts one loop tick
 
@@ -157,6 +171,25 @@ local function doFly(kart: Model, uid: number, amount: number?)
 	local speed = if amount then math.clamp(amount, 0, KartFly.MAX_SPEED) else FLY_DEFAULT_SPEED
 	flyUsers[uid] = speed
 	KartFly.start(kart, speed, GOD_REFRESH + 1)
+end
+
+-- Persistent RESIZE: the visual scale (AdminSize, tweened on every client) and the SIM size
+-- (Effect_KartHitbox_*, consumed by the owner's integrator) are two halves of one thing, so
+-- they're always set together — a kart that only LOOKS big drives through everyone, and one
+-- that's only big in the sim gets bumped by thin air. Hitbox scale also carries the contact
+-- mass (KartConfigs.massScaleFor) and the camera pull-back. Held by the keep-alive loop until
+-- Reset; scale 1 is the un-set.
+local function doSize(kart: Model, uid: number, scale: number)
+	if scale == 1 then
+		sizeUsers[uid] = nil
+		sizeKarts[uid] = nil
+		Effects.clear(kart, "KartHitbox")
+	else
+		sizeUsers[uid] = scale
+		sizeKarts[uid] = kart
+		KartEffects.forceHitboxScale(kart, scale, GOD_REFRESH + 1)
+	end
+	ensureRemote("AdminSize"):FireAllClients(uid, scale)
 end
 
 local function doSlow(kart: Model, i: number)
@@ -294,7 +327,7 @@ end
 
 -- Switch-places chaos: randomly permute every kart's position. Fisher-Yates on
 -- the snapshot of positions, then each kart lands on someone else's old spot.
-local function doShuffle()
+local function doShuffle(): number
 	local karts: { Model } = {}
 	local positions: { Vector3 } = {}
 	for _, p in Players:GetPlayers() do
@@ -305,7 +338,7 @@ local function doShuffle()
 			table.insert(positions, pos)
 		end
 	end
-	if #karts < 2 then return end
+	if #karts < 2 then return #karts end
 	for n = #positions, 2, -1 do
 		local m = math.random(n)
 		positions[n], positions[m] = positions[m], positions[n]
@@ -313,6 +346,7 @@ local function doShuffle()
 	for idx, kart in karts do
 		Effects.teleport(kart, positions[idx] + TP_LIFT)
 	end
+	return #karts
 end
 
 -- Force the whole server's lobby onto one half of the day/night cycle, or hand it back ("auto").
@@ -326,6 +360,37 @@ function AdminActions.setLobbyLighting(mode: string): (boolean, string)
 		return true, "🌗 lobby lighting → auto (back on the cycle)"
 	end
 	return true, string.format("%s lobby lighting → %s", (if mode == "day" then "☀️" else "🌙"), mode)
+end
+
+-- Resize one or more karts. `scale` is absolute (nil = SIZE_DEFAULT); `step` multiplies each
+-- target's CURRENT scale instead, which is what the panel's Bigger/Smaller cards and /size +/-
+-- ride on — relative to each victim, so stepping "everyone" doesn't flatten them all to one size.
+-- Shared by the panel action and the /size chat command.
+function AdminActions.sizeOp(uids: { number }, scale: number?, step: any): (string, boolean)
+	local mul = if type(step) == "number" then math.clamp(step, 0.1, 10) else nil
+	local base = if scale then math.clamp(scale, SIZE_MIN, SIZE_MAX) else SIZE_DEFAULT
+	local applied, miss, last = 0, 0, base
+	for _, uid in uids do
+		local kart = Karts.findByOwner(uid)
+		if kart then
+			last = if mul then math.clamp((sizeUsers[uid] or 1) * mul, SIZE_MIN, SIZE_MAX) else base
+			-- Snap the float back to exactly 1: stepping down then up lands on 0.99999…, which
+			-- doSize would keep registered (and re-stamping) as a "size" forever.
+			if math.abs(last - 1) < 0.02 then last = 1 end
+			doSize(kart, uid, last)
+			applied += 1
+		else
+			miss += 1
+		end
+	end
+	if applied == 0 then
+		return "📐 resize → nobody is on a kart", false
+	end
+	if last == 1 then
+		return string.format("📐 back to normal size → %d", applied), true
+	end
+	return string.format("📐 size x%.2f → %d%s", last, applied,
+		if miss > 0 then string.format(" (%d not driving)", miss) else ""), true
 end
 
 -- ── dispatch ──────────────────────────────────────────────────────────────
@@ -342,6 +407,20 @@ local function resolveTargets(target: any): { number }
 	end
 	return {}
 end
+
+-- The tail of dispatch handles these by looping the resolved targets; anything else reaching
+-- it is a typo, not an action (see the guard there).
+local PER_KART_ACTIONS: { [string]: boolean } = {
+	bringToMe = true,
+	fly = true,
+	speed = true,
+	slow = true,
+	freeze = true,
+	launch = true,
+	scramble = true,
+	reset = true,
+	god = true,
+}
 
 -- Actions that are buffs / neutral: when fired at EVERYONE they SHOULD include
 -- the admin too (so "Speed Hack → EVERYONE" speeds you up in a solo test, which
@@ -485,13 +564,129 @@ function AdminActions.roundOp(player: Player, op: string, winnerId: number?): (s
 	return "unknown round op", false
 end
 
+-- Daily-quest dev manager behind the panel's Quests tab — the same QuestService.Dev* surface the
+-- /task chat commands drive. Single target only: quest state persists, so EVERYONE is never meant.
+-- Every op ends by pushing the target's fresh snapshot to the admin, so the tab repaints off the
+-- server's truth rather than guessing what its own click did.
+-- Kick / ban. The only actions whose reach outlives this server, so they re-gate on
+-- AdminAuth.canModerate and can never touch someone at or above the caller's staff rank.
+-- `amount` is the ban length in DAYS; blank or 0 means permanent.
+local function moderateOp(admin: Player, payload: any, ban: boolean): (string, boolean?)
+	local verb = if ban then "ban" else "kick"
+	if not AdminAuth.canModerate(admin) then
+		return string.format("%sing needs Lead Developer or above", verb), false
+	end
+	local reason = if type(payload.text) == "string" and #payload.text > 0
+		then string.sub(payload.text, 1, 200)
+		else string.format("%sed by a moderator", verb)
+	local days = if type(payload.amount) == "number" then math.max(payload.amount, 0) else 0
+	local duration = if days > 0 then math.floor(days * 86400) else -1
+
+	local hit, outranked = 0, 0
+	for _, uid in resolveTargets(payload.target) do
+		if not AdminAuth.outranks(admin, uid) then
+			outranked += 1
+			continue
+		end
+		local victim = Players:GetPlayerByUserId(uid)
+		if ban then
+			local ok, err = pcall(function()
+				Players:BanAsync({
+					UserIds = { uid },
+					Duration = duration,
+					DisplayReason = reason,
+					PrivateReason = string.format("Admin panel · %s (%d)", admin.Name, admin.UserId),
+					ApplyToUniverse = true,
+				})
+			end)
+			if not ok then
+				-- BanAsync is unavailable in Studio and on unpublished places. A kick is the closest
+				-- thing that still works there, and saying so beats a silent no-op.
+				if victim then victim:Kick(reason) end
+				return string.format("⚠ ban unavailable here (%s) — kicked instead", tostring(err)), false
+			end
+			hit += 1
+		elseif victim then
+			victim:Kick(reason)
+			hit += 1
+		end
+	end
+
+	if hit == 0 then
+		return (if outranked > 0
+			then string.format("they outrank you — nobody %sed", verb)
+			else string.format("nobody to %s", verb)), false
+	end
+	local how = if not ban then "kicked"
+		elseif duration < 0 then "banned forever"
+		else string.format("banned for %d day(s)", days)
+	return string.format("%s %s → %d player(s)%s", (if ban then "🔨" else "👢"), how, hit,
+		(if outranked > 0 then string.format(" (%d outranked you)", outranked) else "")), true
+end
+
+local function questOp(admin: Player, payload: any): (string, boolean?)
+	if type(payload.target) ~= "number" then
+		return "pick one player for quests", false
+	end
+	local victim = Players:GetPlayerByUserId(payload.target)
+	if not victim then
+		return "that player left", false
+	end
+
+	local op = tostring(payload.op)
+	local questId = if type(payload.questId) == "string" then payload.questId else nil
+	local summary, ok = "unknown quest op", false
+
+	if op == "status" then
+		summary, ok = string.format("📋 %s's dailies", victim.DisplayName), true
+	elseif op == "complete" then
+		if not questId then
+			return "no quest picked", false
+		end
+		ok = QuestService.DevComplete(victim, questId)
+		summary = if ok
+			then string.format("✅ %s completed for %s (paid)", questId, victim.DisplayName)
+			else string.format("%s is not in %s's set, or is already done", questId, victim.DisplayName)
+	elseif op == "progress" then
+		if not questId then
+			return "no quest picked", false
+		end
+		local amount = if type(payload.amount) == "number" then payload.amount else 0
+		ok = QuestService.DevSetProgress(victim, questId, amount)
+		summary = if ok
+			then string.format("📈 %s → %d for %s", questId, math.floor(amount), victim.DisplayName)
+			else string.format("%s is not in %s's set", questId, victim.DisplayName)
+	elseif op == "reset" then
+		QuestService.DevReset(victim, false)
+		summary, ok = string.format("🧹 cleared %s's progress, same set", victim.DisplayName), true
+	elseif op == "roll" then
+		QuestService.DevReset(victim, true)
+		summary, ok = string.format("🎲 rolled a fresh set for %s", victim.DisplayName), true
+	elseif op == "streak" then
+		local count = math.max(0, math.floor(if type(payload.amount) == "number" then payload.amount else 1))
+		QuestService.DevSetStreak(victim, count)
+		summary, ok = string.format("🔥 %s's streak = %d (x%.2f)", victim.DisplayName, count,
+			QuestService.streakMultiplier(math.max(1, count))), true
+	elseif op == "addrace" then
+		-- Through the REAL race feed, so this exercises the same claim/pay path a finished race does.
+		local laps = math.max(0, math.floor(if type(payload.laps) == "number" then payload.laps else 3))
+		local won = payload.win == true
+		QuestService.AddRaceResult(victim, { lap = laps, won = won })
+		summary, ok = string.format("🏁 fed %s a race: +1 race, +%d laps%s", victim.DisplayName, laps,
+			if won then ", +1 win" else ""), true
+	end
+
+	ensureRemote("AdminQuestState"):FireClient(admin, QuestService.Snapshot(victim))
+	return summary, ok
+end
+
 -- dispatch returns a short human summary which the server relays back to the
 -- admin (AdminActionResult). An optional 2nd return = "did it land" (false =>
 -- the panel renders the status red instead of green).
 local function dispatch(player: Player, payload: any): (string, boolean?)
-	if type(payload) ~= "table" then return "bad payload" end
+	if type(payload) ~= "table" then return "bad payload", false end
 	local action = payload.action
-	if type(action) ~= "string" then return "bad action" end
+	if type(action) ~= "string" then return "bad action", false end
 	local i = 1
 	if type(payload.intensity) == "number" then
 		i = math.clamp(math.floor(payload.intensity), 1, 3)
@@ -501,10 +696,10 @@ local function dispatch(player: Player, payload: any): (string, boolean?)
 
 	if action == "announce" then
 		local text = payload.text
-		if type(text) ~= "string" or #text == 0 then return "empty message" end
+		if type(text) ~= "string" or #text == 0 then return "empty message", false end
 		text = string.sub(text, 1, 200)
 		ensureRemote("AdminAnnounce"):FireAllClients(player.DisplayName, text)
-		return "📢 announced to everyone"
+		return "📢 announced to everyone", true
 	elseif action == "lighting" then
 		-- Server-wide, so it ignores target/intensity entirely.
 		local ok, summary = AdminActions.setLobbyLighting(tostring(payload.mode))
@@ -536,15 +731,14 @@ local function dispatch(player: Player, payload: any): (string, boolean?)
 			ok, why = RoleService.toggleHidden(player, victim)
 		end
 		return (if ok then "🙈 " else "") .. why, ok
+	elseif action == "kick" then
+		return moderateOp(player, payload, false)
+	elseif action == "ban" then
+		return moderateOp(player, payload, true)
+	elseif action == "quest" then
+		return questOp(player, payload)
 	elseif action == "size" then
-		local scale = if amount then math.clamp(amount, 0.15, 6) else 2
-		local sizeRemote = ensureRemote("AdminSize")
-		local n = 0
-		for _, uid in resolveTargets(payload.target) do
-			sizeRemote:FireAllClients(uid, scale)
-			n += 1
-		end
-		return string.format("📐 size x%.2f → %d", scale, n)
+		return AdminActions.sizeOp(resolveTargets(payload.target), amount, payload.step)
 	elseif action == "cooldown" then
 		-- Per-player ability-cooldown reduction; amount is the % reduced (100 = instant,
 		-- 0 = normal, negative = longer). Buffs the admin too on EVERYONE.
@@ -675,9 +869,9 @@ local function dispatch(player: Player, payload: any): (string, boolean?)
 	elseif action == "bomb" then
 		if adminKart then
 			doBomb(adminKart, player.UserId, i)
-			return "💣 giant bomb dropped behind you"
+			return "💣 giant bomb dropped behind you", true
 		end
-		return "bomb needs your kart in the match"
+		return "bomb needs your kart in the match", false
 	elseif action == "rocketRain" then
 		-- Rain telegraphed rockets onto each target over ~5s; each detonates with a
 		-- doBomb-style AoE fling. Skip the admin on EVERYONE so a server-wide rain
@@ -701,46 +895,58 @@ local function dispatch(player: Player, payload: any): (string, boolean?)
 	elseif action == "mothership" then
 		-- Giant UFO drops from the sky over the map and beams up EVERYONE. Fallback centre = the
 		-- admin's own kart so it still arrives in view when nobody else is spawned.
-		AdminMothership.summon(Karts.getPos(adminKart))
-		return "🛸 mothership inbound. Everyone's going up"
+		if not AdminMothership.summon(Karts.getPos(adminKart)) then
+			return "🛸 one's already up there", false
+		end
+		return "🛸 mothership inbound. Everyone's going up", true
 	elseif action == "shuffle" then
-		doShuffle()
-		return "🎲 shuffled everyone"
+		if doShuffle() < 2 then
+			return "🎲 shuffle needs two karts out there", false
+		end
+		return "🎲 shuffled everyone", true
 	elseif action == "swap" then
 		if adminKart and type(payload.target) == "number" then
 			local tk = Karts.findByOwner(payload.target)
 			if tk and tk ~= adminKart then
 				doSwap(adminKart, tk)
-				return "🔀 swapped places"
+				return "🔀 swapped places", true
 			end
 		end
-		return "swap needs a player target + your kart"
+		return "swap needs a player target + your kart", false
 	elseif action == "goTo" then
 		if adminKart and type(payload.target) == "number" then
 			local tk = Karts.findByOwner(payload.target)
 			if tk and tk ~= adminKart then
 				doGoTo(adminKart, tk)
-				return "🏃 teleported to them"
+				return "🏃 teleported to them", true
 			end
 		end
-		return "go-to needs a player target + your kart"
+		return "go-to needs a player target + your kart", false
 	elseif action == "changeCar" then
 		local kartId = payload.kartId
 		if type(kartId) ~= "string" or #kartId == 0 then
 			return "change-car needs a kartId", false
 		end
 		local applied, miss = 0, 0
+		local why = "no target"
 		for _, uid in resolveTargets(payload.target) do
 			local p = Players:GetPlayerByUserId(uid)
 			if p then
-				local ok = AdminVehicleSwap.giveVehicle(p, kartId)
-				if ok then applied += 1 else miss += 1 end
+				local ok, reason = AdminVehicleSwap.giveVehicle(p, kartId)
+				if ok then
+					applied += 1
+				else
+					miss += 1
+					why = tostring(reason)
+				end
 			else
 				miss += 1
 			end
 		end
 		if applied == 0 then
-			return string.format("🚗 %s → no target", kartId), false
+			-- giveVehicle refuses a config row with no template ("no-model"), a victim on foot
+			-- ("no-character") and a failed spawn — all silent before, all worth reading.
+			return string.format("🚗 %s → %s", kartId, why), false
 		end
 		return string.format("🚗 %s → %d car(s) swapped", kartId, applied), true
 	elseif action == "removeWheels" then
@@ -756,10 +962,9 @@ local function dispatch(player: Player, payload: any): (string, boolean?)
 	elseif action == "addWheels" then
 		local applied = 0
 		for _, uid in resolveTargets(payload.target) do
-			Sabotage.addWheels(uid, Karts.findByOwner(uid))
-			applied += 1
+			if Sabotage.addWheels(uid, Karts.findByOwner(uid)) then applied += 1 end
 		end
-		return string.format("🛞 wheels restored → %d", applied)
+		return string.format("🛞 wheels restored → %d", applied), applied > 0
 	elseif action == "deleteCar" then
 		local applied = 0
 		for _, uid in resolveTargets(payload.target) do
@@ -771,13 +976,17 @@ local function dispatch(player: Player, payload: any): (string, boolean?)
 	elseif action == "restoreCar" then
 		local applied = 0
 		for _, uid in resolveTargets(payload.target) do
-			Sabotage.restoreCar(uid, KartService, KartService.SetDriveEnabled)
-			applied += 1
+			if Sabotage.restoreCar(uid, KartService, KartService.SetDriveEnabled) then applied += 1 end
 		end
-		return string.format("🚗 car restored → %d", applied)
+		return string.format("🚗 car restored → %d", applied), applied > 0
 	end
 
-	-- per-target actions
+	-- per-target actions. Unknown ids used to fall through the loop below and report a green
+	-- "applied to 0 kart(s)", which reads identically to a real action that found no target --
+	-- so a typo in a payload looked like a working button hitting nobody.
+	if not PER_KART_ACTIONS[action] then
+		return string.format("unknown action %q", action), false
+	end
 	local skipSelf = payload.target == "all" and not SELF_OK_ON_ALL[action]
 	local applied = 0
 	for _, uid in resolveTargets(payload.target) do
@@ -805,7 +1014,7 @@ local function dispatch(player: Player, payload: any): (string, boolean?)
 				flyUsers[uid] = nil
 				KartFly.stop(kart)
 				AdminVehicleSwap.restore(uid)
-				ensureRemote("AdminSize"):FireAllClients(uid, 1)
+				doSize(kart, uid, 1)
 				Effects.clearImmunity(kart)
 				Sabotage.clear(uid, kart, KartService, KartService.SetDriveEnabled)
 				-- Shrink an admin-widened loadout back to the default 3 slots.
@@ -840,9 +1049,12 @@ local function dispatch(player: Player, payload: any): (string, boolean?)
 		end
 	end
 	if action == "god" then
-		return string.format("🛡 God %s → %d", (if payload.on == false then "OFF" else "ON"), applied)
+		return string.format("🛡 God %s → %d", (if payload.on == false then "OFF" else "ON"), applied), applied > 0
 	end
-	return string.format("applied to %d kart(s)", applied)
+	if applied == 0 then
+		return string.format("%s → nobody's on a kart", action), false
+	end
+	return string.format("%s → %d kart(s)", action, applied), true
 end
 
 function AdminActions:Init() end
@@ -852,6 +1064,7 @@ function AdminActions:Start()
 	local result = ensureRemote("AdminActionResult")
 	ensureRemote("AdminAnnounce")
 	ensureRemote("AdminSize")
+	ensureRemote("AdminQuestState")
 	AdminVehicleSwap.configure({ KartService = KartService, DataService = DataService })
 
 	remote.OnServerEvent:Connect(function(player, payload)
@@ -891,6 +1104,18 @@ function AdminActions:Start()
 					KartFly.start(kart, speed, GOD_REFRESH + 1)
 				end
 			end
+			for uid, scale in sizeUsers do
+				local kart = Karts.findByOwner(uid)
+				if kart then
+					KartEffects.forceHitboxScale(kart, scale, GOD_REFRESH + 1)
+					-- A respawn hands back a fresh model at scale 1, so re-broadcast the
+					-- visual for that kart only — re-firing every tick would restart the tween.
+					if sizeKarts[uid] ~= kart then
+						sizeKarts[uid] = kart
+						ensureRemote("AdminSize"):FireAllClients(uid, scale)
+					end
+				end
+			end
 			for uid in Sabotage.wheelless do
 				local kart = Karts.findByOwner(uid)
 				if kart then
@@ -903,10 +1128,20 @@ function AdminActions:Start()
 		end
 	end)
 
+	-- A player who joins mid-resize has never seen the AdminSize broadcast, so every sized
+	-- kart would render at 1 for them while the sim treats it as huge.
+	Players.PlayerAdded:Connect(function(p)
+		for uid, scale in sizeUsers do
+			ensureRemote("AdminSize"):FireClient(p, uid, scale)
+		end
+	end)
+
 	Players.PlayerRemoving:Connect(function(p)
 		godUsers[p.UserId] = nil
 		speedUsers[p.UserId] = nil
 		flyUsers[p.UserId] = nil
+		sizeUsers[p.UserId] = nil
+		sizeKarts[p.UserId] = nil
 		AdminVehicleSwap.forget(p.UserId)
 		Sabotage.clear(p.UserId, Karts.findByOwner(p.UserId), KartService, KartService.SetDriveEnabled)
 	end)

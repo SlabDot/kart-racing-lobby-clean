@@ -610,6 +610,10 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 			-- completable on a reserved match server -- in-lobby arena races counted for nothing.
 			QuestService.AddRaceResult(p, entry)
 
+			if type(self.mapName) == "string" and self.mapName ~= "" then
+				DataService:Increment(p, { "MapPlays", self.mapName }, 1)
+			end
+
 			local kartId = DataService:Get(p, "EquippedKart")
 			if type(kartId) == "string" and kartId ~= "" then
 				DataService:Increment(p, { "KartPlays", kartId }, 1)

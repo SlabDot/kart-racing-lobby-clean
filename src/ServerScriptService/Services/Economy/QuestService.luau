@@ -2,13 +2,14 @@
 --@title: QuestService
 --[[@description:
 	Daily quests + play streak. On profile load: rolls a fresh daily SET (a random
-	QuestConfig.DailyCount subset of QuestConfig.Pool, stat-diverse when it can) when the UTC date
-	moved on, and advances the streak (yesterday -> +1, gap -> reset to 1). RoundService feeds race
-	results into AddRaceResult; quest rewards auto-claim the moment a target is hit, scaled by the
-	streak multiplier (QuestConfig.StreakBonusPerDay per consecutive day, capped), and announce via
-	the QuestCompleted remote for the client toast. All quest state lives in the profile
+	QuestConfig.DailyCount subset of QuestConfig.Pool, stat-diverse, always including one race quest)
+	when the UTC date moved on, and advances the streak (yesterday -> +1, gap -> reset to 1).
+	RoundService feeds race results into AddRaceResult; every other source calls AddProgress (see
+	QuestConfig for the stat -> feeder table). Quest rewards auto-claim the moment a target is hit,
+	scaled by the streak multiplier (QuestConfig.StreakBonusPerDay per consecutive day, capped), and
+	announce via the QuestCompleted remote for the client toast. All quest state lives in the profile
 	(Quests { Day, Set, Progress, Claimed } / Streak), so the panel/sidebar UIs read it straight off
-	the replica. Dev* methods back the /task admin commands (complete/progress/reset/roll/streak).
+	the replica. Status/Snapshot/Dev* back the /task chat commands and the admin panel's Quests tab.
 ]]
 
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
@@ -40,9 +41,15 @@ function QuestService.streakMultiplier(count: number): number
 	return 1 + math.min(bonus, QuestConfig.StreakBonusCap or math.huge)
 end
 
--- Roll a day's set: a random DailyCount subset of the Pool, preferring DISTINCT stats first (so a
--- typical set is one race / one laps / one wins rather than three lap quests), then filling from the
--- leftovers if the pool has fewer stats than slots.
+-- The stats RoundService/Match feed. Everything else in the pool is reachable in the lobby, which is
+-- why the roll seeds one of these deliberately (below) rather than letting chance decide.
+local RACE_STATS = { races = true, laps = true, wins = true }
+
+-- Roll a day's set: a random DailyCount subset of the Pool, preferring DISTINCT stats (so a typical
+-- set is one race / one spend / one playtime rather than three lap quests), then filling from the
+-- leftovers if the pool has fewer stats than slots. Exactly ONE pick is a race quest: this is a
+-- racing game, so a set that never mentions racing reads as broken, but the hub place has no round
+-- loop, so a set that is mostly racing is a set a solo player can't finish.
 local function rollSet(): { string }
 	local pool = QuestConfig.Pool
 	local count = math.min(QuestConfig.DailyCount or 3, #pool)
@@ -58,6 +65,15 @@ local function rollSet(): { string }
 
 	local ids: { string } = {}
 	local usedStats: { [string]: boolean } = {}
+	for _, idx in order do
+		if RACE_STATS[pool[idx].stat] then
+			for stat in RACE_STATS do
+				usedStats[stat] = true
+			end
+			table.insert(ids, pool[idx].id)
+			break
+		end
+	end
 	for _, idx in order do
 		if #ids >= count then
 			break
@@ -225,6 +241,52 @@ function QuestService.Status(player: Player): string
 		end
 	end
 	return table.concat(lines, "\n")
+end
+
+export type SnapshotQuest = {
+	id: string, icon: string, title: string, desc: string, stat: string,
+	target: number, have: number, claimed: boolean, volts: number,
+}
+export type Snapshot = {
+	userId: number, name: string, day: string,
+	streak: number, multiplier: number, quests: { SnapshotQuest },
+}
+
+-- The same view as Status, structured, for the admin panel's Quests tab (AdminActions relays it over
+-- AdminQuestState). Nobody's profile but your own replicates, so the panel cannot read this itself.
+function QuestService.Snapshot(player: Player): Snapshot?
+	if not DataService:GetProfile(player) then
+		return nil
+	end
+	rollDaily(player)
+	local quests = DataService:Get(player, "Quests")
+	local streak = DataService:Get(player, "Streak")
+	local streakCount = math.max(1, streakCountOf(player))
+	local progress = if type(quests) == "table" then quests.Progress or {} else {}
+	local claimed = if type(quests) == "table" then quests.Claimed or {} else {}
+
+	local rows: { SnapshotQuest } = {}
+	if type(quests) == "table" and type(quests.Set) == "table" then
+		for _, id in quests.Set do
+			local quest = QuestConfig.get(id)
+			if quest then
+				table.insert(rows, {
+					id = quest.id, icon = quest.icon, title = quest.title, desc = quest.desc,
+					stat = quest.stat, target = quest.target, volts = quest.volts,
+					have = math.min(quest.target, tonumber(progress[id]) or 0),
+					claimed = claimed[id] == true,
+				})
+			end
+		end
+	end
+	return {
+		userId = player.UserId,
+		name = player.DisplayName,
+		day = if type(quests) == "table" then tostring(quests.Day) else "?",
+		streak = if type(streak) == "table" then tonumber(streak.Count) or 0 else 0,
+		multiplier = QuestService.streakMultiplier(streakCount),
+		quests = rows,
+	}
 end
 
 -- Force one of today's quests to complete (progress -> target, pay + announce). Returns false if the

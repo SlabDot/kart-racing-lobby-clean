@@ -47,12 +47,54 @@ PriceConfig.stampPrices("Paints", SKINS)
 KartShopConfig.Skins = SKINS
 KartShopConfig.Prices = PRICES
 
+-- SPECIAL karts: not part of the numbered roster and not for sale at any price. Owned only by the
+-- listed UserIds, who are granted them on join.
+--
+-- This exists because "unpriced" already means "free to everyone" here (see isFreeKart), so a
+-- special kart with no price would be handed to the whole server. The parallel mechanism for skins
+-- is KartSkinConfig.Owners; this is the kart-side twin, deliberately the same shape.
+--
+-- Like the skin version, NOT AdminAuth: that returns true for everyone in Studio, and these are
+-- personal.
+local SPECIAL: { [string]: { number } } = {
+	Tank = { 4859807019, 240209010, 5662903226, 158174020, 593445707, 7425117907 },
+	Skate = { 4859807019, 240209010, 5662903226, 158174020, 593445707, 7425117907 },
+}
+
+KartShopConfig.SpecialKarts = SPECIAL
+
 function KartShopConfig.priceOf(kartId: string): number?
 	return PRICES[kartId]
 end
 
+-- A special kart is never free even though it has no price -- it isn't purchasable at all.
+function KartShopConfig.isSpecialKart(kartId: string): boolean
+	return SPECIAL[kartId] ~= nil
+end
+
+-- Is this player one of the ids a special kart belongs to?
+function KartShopConfig.isInnateKart(kartId: string, userId: number): boolean
+	local owners = SPECIAL[kartId]
+	if not owners then
+		return false
+	end
+	return table.find(owners, userId) ~= nil
+end
+
+-- Every special kart `userId` starts with. Used by the join-time grant.
+function KartShopConfig.innateKartIds(userId: number): { string }
+	local out: { string } = {}
+	for kartId, owners in SPECIAL do
+		if table.find(owners, userId) then
+			table.insert(out, kartId)
+		end
+	end
+	table.sort(out)
+	return out
+end
+
 function KartShopConfig.isFreeKart(kartId: string): boolean
-	return PRICES[kartId] == nil
+	return PRICES[kartId] == nil and SPECIAL[kartId] == nil
 end
 
 function KartShopConfig.skinById(skinId: string): Skin?

@@ -202,7 +202,7 @@ function Lifecycle.new(ctx: Context)
 		local bodyBottomY = body.Position.Y - body.Size.Y / 2
 		local obbTopY = bbCFrame.Position.Y + bbSize.Y / 2
 		-- Wallcast caps the step-climb band at the probe's own height, so a model as flat as
-		-- Kart1_Skate (≈0.9 studs) clears barely half a stud and a curb lip reads as a wall.
+		-- Skate (≈0.9 studs) clears barely half a stud and a curb lip reads as a wall.
 		-- A skin's HitboxHeight raises the band to a normal kart's, growing UPWARD from the body
 		-- bottom — which for a rider-height model is also the honest silhouette.
 		local probeSizeY = obbTopY - bodyBottomY

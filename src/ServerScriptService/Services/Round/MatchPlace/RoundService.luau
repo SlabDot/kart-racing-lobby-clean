@@ -458,7 +458,10 @@ local function scoreAndAward(results: { any }, mapName: string?): number?
 			DataService:Set(player, "WinStreak", 0)
 		end
 
-		-- "Most Played" tallies for the profile card: the kart raced + each equipped ability.
+		-- "Most Played" tallies for the profile card: the map, the kart raced + each equipped ability.
+		if type(mapName) == "string" and mapName ~= "" then
+			DataService:Increment(player, { "MapPlays", mapName }, 1)
+		end
 		local kartId = DataService:Get(player, "EquippedKart")
 		if type(kartId) == "string" and kartId ~= "" then
 			DataService:Increment(player, { "KartPlays", kartId }, 1)

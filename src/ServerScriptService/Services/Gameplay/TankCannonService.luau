@@ -1,7 +1,7 @@
 --!strict
 --@title: TankCannonService
 --[[@description:
-	The Tank kart's built-in cannon: a driver sitting in Kart7_Tank presses the fire key and the
+	The Tank kart's built-in cannon: a driver sitting in Tank presses the fire key and the
 	turret puts a rocket downrange, on its own cooldown and independent of the ability slots.
 
 	Server-authoritative in the same shape as GunnerService: the client sends an empty remote, and
@@ -24,7 +24,7 @@ local TankCannonService = {}
 
 local lastShot: { [number]: number } = {} -- driverId -> os.clock() of their last cannon shot
 
--- The kart the server spawned is the eligibility test: a player only drives Kart7_Tank if
+-- The kart the server spawned is the eligibility test: a player only drives Tank if
 -- KartShopService let them equip a skin their profile owns.
 local function cannonKartOf(player: Player): Model?
 	local kart = Karts.findByOwner(player.UserId)
@@ -42,14 +42,17 @@ local function broadcastShot(driverId: number, kart: Model, aimYaw: number)
 end
 
 -- The ONE client-supplied value in this whole path, because a camera direction exists only on its
--- own client. Clamped to the turret's own arc, so the worst a forged aim buys is a shot anywhere
--- inside the cone the driver could legitimately have pointed at -- never out of the tank's back.
-local YAW_LIMIT = math.rad(TankCannonConfig.YawLimitDeg)
+-- own client. WRAPPED into [-pi, pi] rather than clamped, because the turret now traverses a full
+-- circle. Worth being explicit that this gives up what the old 40deg arc bought: with 360 traverse
+-- every direction is legitimate, so this can only reject a non-number or an infinity, not a
+-- direction. Rate and cooldown are still fully server-gated, and the blast stays
+-- victim-authoritative, so the exposure is "shoots where they say", which is the feature.
+local TWO_PI = math.pi * 2
 local function sanitizeAim(value: any): number
-	if type(value) ~= "number" or value ~= value then
+	if type(value) ~= "number" or value ~= value or value == math.huge or value == -math.huge then
 		return 0
 	end
-	return math.clamp(value, -YAW_LIMIT, YAW_LIMIT)
+	return ((value + math.pi) % TWO_PI) - math.pi
 end
 
 local function onFire(player: Player, aimYaw: any)

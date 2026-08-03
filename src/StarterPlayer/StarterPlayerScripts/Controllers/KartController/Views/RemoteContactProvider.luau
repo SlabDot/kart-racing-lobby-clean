@@ -208,8 +208,14 @@ function RemoteContactProvider.new(opts: Options): Provider
 			node:SetPosition(remoteQueryPosition(model, body))
 		end
 
+		-- Runtime size (GiantMode / MiniMode / admin resize) grows OUR footprint the same way
+		-- the integrator grows the OBB; without it a giant's contacts are never even offered
+		-- to KartContact, so it drives through everything it should be shouldering aside.
+		local ownSize = if typeof(ownState.hitboxScale) == "number" then ownState.hitboxScale else 1
+		local ownHalfL = stats.KartHalfLength * ownSize
+		local ownHalfW = stats.KartHalfWidth * ownSize
 		local broadMargin = 1.0 + math.abs(ownState.velocity) * stats.FixedDt
-		local queryRadius = math.sqrt(stats.KartHalfLength * stats.KartHalfLength + stats.KartHalfWidth * stats.KartHalfWidth) + broadMargin + 96
+		local queryRadius = math.sqrt(ownHalfL * ownHalfL + ownHalfW * ownHalfW) + broadMargin + 96
 		local candidates = octree:RadiusSearch(contactQueryPosition(Vector3.new(ownCenterX, 0, ownCenterZ)), queryRadius)
 		-- No-collide pairs skip the custom contact resolver (the CollisionGroup path
 		-- handles physics-engine collision separately; both pipelines must opt out).
@@ -284,13 +290,15 @@ function RemoteContactProvider.new(opts: Options): Provider
 			-- side off a ramp) still do. yawRotate leaves Y alone, so the centre offsets are used raw.
 			local vScale = stats.KartHitboxScale or 1.0
 			local vGap = math.abs((curr.Y + rCenterLocal.Y) - (ownState.position.Y + stats.KartCenter.Y))
-			local vOverlap = vGap <= (stats.KartHalfHeight + rSizeY * 0.5) * vScale
+			local vOverlap = vGap <= (stats.KartHalfHeight * ownSize + rSizeY * 0.5) * vScale
 
 			preTickInfoByProbe[probe] = {
 				position = curr,
 				yaw = rYaw,
 				velocity = rVelocity,
-				mass = KartConfigs.massOf(rKartId),
+				-- Live scale feeds mass too: a giant remote wins the separation split against us
+					-- and shrugs off our bump, exactly as its own client resolves the pair.
+					mass = KartConfigs.massOf(rKartId) * KartConfigs.massScaleFor(sr),
 				-- Levitate stays in the gate: its release eases back to BaseY, and dropping below the
 				-- height threshold mid-ease shouldn't re-enable bumping before the effect ends.
 				grounded = vOverlap and not (ownLevitating or rLevitating),
@@ -314,8 +322,8 @@ function RemoteContactProvider.new(opts: Options): Provider
 			-- Scale half-extents by the hitbox scale so the threshold matches the
 			-- visual chassis, not the full BB (spoilers/antennas bumped from too far).
 			local hbs = stats.KartHitboxScale or 1.0
-			local rOwn = (math.abs(stats.KartHalfLength * (ownFwdX * nx + ownFwdZ * nz))
-				+ math.abs(stats.KartHalfWidth * (ownFwdZ * nx - ownFwdX * nz))) * hbs
+			local rOwn = (math.abs(ownHalfL * (ownFwdX * nx + ownFwdZ * nz))
+				+ math.abs(ownHalfW * (ownFwdZ * nx - ownFwdX * nz))) * hbs
 			local rRemote = (math.abs(rHalfLength * (rFwdX * nx + rFwdZ * nz))
 				+ math.abs(rHalfWidth * (rFwdZ * nx - rFwdX * nz))) * hbs
 			local bm = 1.0 + math.abs(ownState.velocity) * stats.FixedDt

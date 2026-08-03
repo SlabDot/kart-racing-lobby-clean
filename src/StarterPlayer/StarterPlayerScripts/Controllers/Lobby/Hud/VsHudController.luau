@@ -313,7 +313,7 @@ function VsHudController:Init()
 	-- Bounded: on a reserved match server the lobby HUD never arrives, and a bare WaitForChild here
 	-- used to stall the whole loader.
 	local hud = UI.wait("LobbyHUD", 5)
-	local found = hud and hud:WaitForChild("JoinNoti", 5)
+	local found = hud and hud:FindFirstChild("JoinNoti", true) -- nested under LobbyHUD.Main
 	local top = found and found:FindFirstChild("TopFrame")
 	if not (found and top) then
 		warn("[VsHudController] LobbyHUD.JoinNoti/TopFrame missing; queue card disabled")

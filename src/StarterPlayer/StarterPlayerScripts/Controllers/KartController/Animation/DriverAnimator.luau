@@ -15,7 +15,7 @@
 	Optional, silently skipped when absent:
 		Braking, BrakingStop                 -- rest of the brake triplet; without a loop the
 		                                        intro freezes on its last frame instead
-		DriftingLeftStart/Loop/Stop          -- drift triplets (Kart1_Skate)
+		DriftingLeftStart/Loop/Stop          -- drift triplets (Skate)
 		DriftingRightStart/Loop/Stop
 		Jumping                              -- held while airborne
 		ToMove                               -- one-shot pull-away from a standstill
@@ -50,20 +50,9 @@ local DEFAULT_PACK = "Kart4"
 -- Workspace attribute that gates the whole system (false = off). See `enabled`.
 local ENABLE_ATTR = "Kart_DriverAnims"
 
--- Where the driver sits relative to the seat, in the Root joint's local space
--- (≈ character-local: +Y up, +X/-X sideways, +Z/-Z fwd/back, studs). The clips
--- rest a bit low/left, so nudge this to line the body up. Tunable LIVE in Studio
--- via the workspace attribute "Kart_DriverSeatFix" (a Vector3) — set it, watch the
--- body move, then bake the final value into SEAT_FIX_DEFAULT here.
-local SEAT_FIX_ATTR = "Kart_DriverSeatFix"
--- Starting guess: a touch up (+Y) and back (+Z) to seat the body. Dial via the attribute.
-local SEAT_FIX_DEFAULT = Vector3.new(0, 0.6, 0.6)
--- Same Vector3 on the PACK folder, for a pack whose driver isn't in the usual sit pose (Kart1_Skate
--- stands). Read live so it dials in Studio like the workspace one, and takes precedence over it.
-local PACK_SEAT_FIX_ATTR = "SeatFix"
--- Euler degrees (YXZ) alongside it, for a driver who doesn't FACE the way the seat does — a skater
--- rides sideways. Pack-only: there is no global counterpart, because no kart needs one.
-local PACK_SEAT_ROT_ATTR = "SeatRot"
+-- The driver's seat pose (the pack's SeatFix / SeatRot) is NOT applied here. It is baked into the
+-- seat weld by DriverMount on the SERVER, because a client-side weld write moves the rider on that
+-- screen alone -- see DriverSeat.packOffset.
 
 -- Steering deadzone (smoothed steer magnitude) before a turn pose engages.
 local STEER_DEADZONE = 0.22
@@ -88,14 +77,6 @@ local DRIFT_PRIORITY = Enum.AnimationPriority.Action2
 local JUMP_PRIORITY = Enum.AnimationPriority.Action3
 
 export type Handle = { detach: () -> () }
-
-local function packSeatRot(pack: Instance): CFrame
-	local r = pack:GetAttribute(PACK_SEAT_ROT_ATTR)
-	if typeof(r) ~= "Vector3" then
-		return CFrame.identity
-	end
-	return CFrame.fromEulerAnglesYXZ(math.rad(r.X), math.rad(r.Y), math.rad(r.Z))
-end
 
 -- Freeze a track on its last frame: speed 0 keeps it playing (and posing) without advancing. Used
 -- when a triplet has an intro but no looped hold, which would otherwise snap back to the base pose
@@ -580,17 +561,6 @@ function DriverAnimator.attach(
 		local char = player.Character
 		local charScale = if char then char:GetScale() else 1
 
-		if not kartSeat then kartSeat = kartModel:FindFirstChildOfClass("Seat") end
-		local weld = kartSeat and kartSeat:FindFirstChild(KART_SEAT_WELD)
-		if weld and weld:IsA("Weld") then
-			if weld ~= trackedSeatWeld then
-				trackedSeatWeld = weld
-				seatWeldBaseC0 = weld.C0 -- authored offset, captured once (created at full scale)
-			end
-			local base = seatWeldBaseC0 :: CFrame
-			weld.C0 = CFrame.new(base.Position * charScale) * base.Rotation
-		end
-
 		local throwing = false
 		for _, t in overlays do
 			if t.IsPlaying then
@@ -601,14 +571,30 @@ function DriverAnimator.attach(
 		local target = if throwing then DriverActionConfig.throwOffsetFor(kartModel) else Vector3.zero
 		throwDrop += (target - throwDrop) * math.min(dt * THROW_DROP_RATE, 1)
 
+		-- The pack's SeatFix/SeatRot is NOT applied here: DriverMount bakes it into the weld C0 on
+		-- the server so every client sees the same rider. A client-side write moves the driver on
+		-- one screen only, which left everyone else watching a skater stood in the ground. What is
+		-- left here is the two things that are genuinely per-frame and per-client: the driver scale
+		-- correction, and the throw drop.
+		if not kartSeat then kartSeat = kartModel:FindFirstChildOfClass("Seat") end
+		local weld = kartSeat and kartSeat:FindFirstChild(KART_SEAT_WELD)
+		if weld and weld:IsA("Weld") then
+			if weld ~= trackedSeatWeld then
+				trackedSeatWeld = weld
+				seatWeldBaseC0 = weld.C0 -- authored offset + seat fix, captured once at full scale
+			end
+			local base = seatWeldBaseC0 :: CFrame
+			weld.C0 = CFrame.new(base.Position * charScale)
+				* base.Rotation
+				* CFrame.new(throwDrop * charScale)
+		end
+
+		-- A legacy Motor6D rig still gets its root pinned, but to identity now that the offset lives
+		-- on the weld: the job left here is killing the clips' baked root motion, which would
+		-- otherwise slide the driver around the seat.
 		local m = rootMotor
-		if m and m.Parent then
-			local packFix = pack:GetAttribute(PACK_SEAT_FIX_ATTR)
-			local fix = if typeof(packFix) == "Vector3" then packFix else workspace:GetAttribute(SEAT_FIX_ATTR)
-			local v = if typeof(fix) == "Vector3" then fix else SEAT_FIX_DEFAULT
-			-- Scale the seat fix with the driver so the root offset stays proportional. The rotation
-			-- is not scaled, and comes after the translation so SeatRot spins the body in place.
-			m.Transform = CFrame.new((v + throwDrop) * charScale) * packSeatRot(pack)
+		if m and m.Parent and m:IsA("Motor6D") then
+			m.Transform = CFrame.identity
 		end
 	end))
 

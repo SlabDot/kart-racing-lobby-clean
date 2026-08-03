@@ -108,7 +108,7 @@ local function setFocus(reason: string, on: boolean)
 	if on then
 		if lobbyHud then
 			for _, name in FOCUS_HIDES do
-				local sib = lobbyHud:FindFirstChild(name)
+				local sib = lobbyHud:FindFirstChild(name, true) -- they sit under LobbyHUD.Main now
 				if sib and sib:IsA("GuiObject") and sib.Visible then
 					sib.Visible = false
 					table.insert(hiddenSiblings, sib)

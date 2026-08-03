@@ -45,6 +45,8 @@ return {
 	-- "Most Played" kart + abilities on the player profile card.
 	KartPlays = {} :: { [string]: number },
 	AbilityPlays = {} :: { [string]: number },
+	-- Keyed by MapConfig name; drives the profile card's backdrop.
+	MapPlays = {} :: { [string]: number },
 
 	-- Per-kart level + XP (see Config.Progression + Round.KartProgress), keyed by kart id. The kart you
 	-- raced with levels up from play; XP is progress INTO the current level. Missing kart = level 1, 0 XP.

@@ -6,15 +6,11 @@
 	close fade plus the ability-preview clean-view.
 ]]
 
-local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local Workspace = game:GetService("Workspace")
-
-local IconConfig = require(ReplicatedStorage.Config.IconConfig)
 
 local Controllers = script:FindFirstAncestor("Controllers")
 local MenuManager = require(Controllers:WaitForChild("Shared"):WaitForChild("MenuManager"))
 local UIAnim = require(Controllers:WaitForChild("Shared"):WaitForChild("UIAnim"))
-local IconBadge = require(Controllers:WaitForChild("Shared"):WaitForChild("IconBadge"))
 local UI = require(Controllers:WaitForChild("Shared"):WaitForChild("UI"))
 local GarageShowroom = require(script.Parent:WaitForChild("GarageShowroom"))
 local GarageAudio = require(script.Parent:WaitForChild("GarageAudio"))
@@ -187,7 +183,7 @@ function GarageHud.build()
 
 	-- AUTHORED CHROME — layout lives in Studio; this only binds it. Every lookup is nil-guarded so a
 	-- not-yet-authored control never crashes the garage. Expected authored nodes under KartsGarage:
-	--   CurrencyDisplay.Money · CloseButton · PrevButton · NextButton
+	--   CloseButton · PrevButton · NextButton
 	--   CTA{ EquipButton, BuyButton, PriceLabel, CustomiseBtn, BackBtn }
 	-- Every garage control presses through here or through bindWidget below, so the click cue is bound
 	-- in these two places rather than repeated at each call site — a button added later gets it free.
@@ -202,13 +198,14 @@ function GarageHud.build()
 		end
 	end
 
+	-- RETIRED. The garage had a wallet of its own, which meant two currency readouts with two designs,
+	-- two icon sources and two "can't afford" flashes. The lobby Volts pill is the wallet everywhere now
+	-- and re-docks itself top-right while the garage is up (CurrencyHudController), so the authored
+	-- widget is hidden rather than deleted — the design keeps its slot.
 	local currency = carFrame:FindFirstChild("CurrencyDisplay", true)
-	S.coinsLabel = (currency and currency:FindFirstChild("Money", true)) :: TextLabel
-	S.coinsShadow = currency and currency:FindFirstChild("Shadow", true) :: TextLabel?
-	-- Painted from IconConfig rather than left to the authored art: the currency mark shows up in more
-	-- than one design, and one of them shipped a different bolt. IconBadge covers both slot shapes — an
-	-- ImageLabel takes the art directly, a glyph label gets it as an overlay.
-	IconBadge.apply(currency and currency:FindFirstChild("Icon", true), IconConfig.VOLTS, IconConfig.VOLTS_GLYPH)
+	if currency and currency:IsA("GuiObject") then
+		currency.Visible = false
+	end
 	-- CloseButton is now the authored X widget (same art as the settings panel's ExitButton): a FRAME
 	-- whose `Main` is the actual ImageButton, so binding the frame would silently do nothing. Tilt it
 	-- Tilt only, NO `lights`: bindButton dims a light node the moment it binds (+0.45 transparency, so a
@@ -268,8 +265,13 @@ function GarageHud.build()
 	-- The stock pair. Both ship their two looks as authored gradients, so binding them is all this
 	-- does; GarageRefresh.paintStock picks the half to show.
 	S.stockLabel = carFrame:FindFirstChild("Stock", true) :: TextLabel?
+	-- The authored RestockTimer is hidden rather than removed from the design: "NOT IN STOCK!" is the
+	-- whole message here, and a clock counting down beside it only invited someone to wait instead of
+	-- looking at the rest of the roster. The shelf itself is unchanged.
 	local restock = carFrame:FindFirstChild("RestockTimer", true)
-	S.restockLabel = if restock and restock:IsA("TextLabel") then restock else nil
+	if restock and restock:IsA("GuiObject") then
+		restock.Visible = false
+	end
 	require(script.Parent:WaitForChild("GarageStock")).start()
 	local buyWidget = carFrame:FindFirstChild("Buy", true)
 	S.buyWidget = if buyWidget and buyWidget:IsA("GuiObject") then buyWidget else nil
@@ -400,8 +402,9 @@ local function edgeOffset(panel: GuiObject, viewport: Vector2): Vector2
 	return Vector2.new(0, h + PAD)
 end
 
--- Opening order: the frame of the screen first (title, tabs, wallet), then the content it wraps.
-local INTRO_ORDER = { TitleHolder = 1, ModeTabs = 2, CurrencyDisplay = 3, CloseButton = 4, RightHolder = 5, CTA = 6, BottomHolder = 7 }
+-- Opening order: the frame of the screen first (title, tabs), then the content it wraps. Unlisted
+-- children sort last; the wallet is not here because the garage no longer draws one.
+local INTRO_ORDER = { TitleHolder = 1, ModeTabs = 2, CloseButton = 4, RightHolder = 5, CTA = 6, BottomHolder = 7 }
 -- Open() calls animateIn BEFORE its ScreenFade.fadeIn(0.36) — everything up to here happens under a
 -- black cover so the camera cut isn't seen. So the panels have to WAIT for that cover to lift, or they
 -- fly in behind it and are simply on-screen by the time the player can see anything. This is the whole

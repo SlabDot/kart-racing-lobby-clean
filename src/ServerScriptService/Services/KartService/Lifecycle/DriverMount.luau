@@ -115,7 +115,9 @@ function KartDriverMount.mount(seatPart: BasePart, character: Model): boolean
 	local pose = (kart and DriverSeat.cframe(kart)) or seatPart.CFrame
 	-- Seat-LOCAL, matching the weld below. The snap used to add SEAT_OFFSET in world space while the
 	-- weld applied it seat-local, so on a pitched seat the two disagreed for a frame.
-	local sit = pose * CFrame.new(SEAT_OFFSET)
+	-- The pack's SeatFix/SeatRot is folded in HERE, on the server, so it replicates. Applying it
+	-- client-side (which DriverAnimator used to) only moves the rider on the driver's own screen.
+	local sit = pose * CFrame.new(SEAT_OFFSET) * DriverSeat.packOffset(kart)
 
 	hrp.Anchored = false
 	-- Snap HRP to the seat once so the weld forms at the right offset without a

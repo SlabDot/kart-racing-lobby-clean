@@ -1,0 +1,110 @@
+--!strict
+--@title: AdminKit
+--[[@description:
+	Shared plumbing behind the authored admin panel (StarterGui.DebugUI.Admin): the Ctx every page is
+	handed, placeholder-to-template extraction, and the row maths that keeps a grown grid's cells the
+	size the artist drew them.
+]]
+
+local AdminKit = {}
+
+export type Ctx = {
+	-- Passing `confirm` (or aiming at EVERYONE) makes the call cost two clicks: the first reports
+	-- what it is about to do and sends nothing, the second within ARM_WINDOW fires it. This design
+	-- has no confirm dialog, so the status line is the whole safety net -- keep it the only one.
+	send: (payload: { [string]: any }, confirm: string?) -> (),
+	status: (msg: string, good: boolean?) -> (),
+	targetLabel: () -> string,
+	target: () -> (number | string),
+	onTargetChange: (() -> ()) -> (),
+	track: (Instance) -> (),
+	bind: (RBXScriptConnection) -> (),
+	motion: (GuiButton) -> (),
+	show: (screen: string) -> (),
+}
+
+AdminKit.ARM_WINDOW = 5
+
+-- The art draws a click surface three ways: the widget IS an ImageButton, it hides a full-bleed
+-- TextButton, or (ability cards) it is a plain Frame with nothing clickable at all. One accessor so
+-- no page has to know which of the three it was handed.
+function AdminKit.clicker(node: GuiObject): GuiButton
+	if node:IsA("GuiButton") then
+		return node
+	end
+	local existing = node:FindFirstChildWhichIsA("GuiButton")
+	if existing then
+		return existing
+	end
+	local btn = Instance.new("TextButton")
+	btn.Name = "ClickSurface"
+	btn.BackgroundTransparency = 1
+	btn.Text = ""
+	btn.Size = UDim2.fromScale(1, 1)
+	btn.ZIndex = node.ZIndex + 10
+	btn.Parent = node
+	return btn
+end
+
+-- The `Title` TextLabel every authored widget carries, wherever it sits.
+function AdminKit.title(node: Instance, name: string?): TextLabel?
+	local lbl = node:FindFirstChild(name or "Title")
+	return if lbl and lbl:IsA("TextLabel") then lbl else nil
+end
+
+-- Designs ship several copies of a row as placeholders. Keep the first as the template (hidden, so
+-- the layout skips it) and drop the rest. `className` matters where the art reuses one name for two
+-- classes -- the gift grid holds both an Ability card and an Ability caption label.
+function AdminKit.template(parent: Instance, name: string, className: string?): GuiObject?
+	local first: GuiObject? = nil
+	for _, child in parent:GetChildren() do
+		if child:IsA("GuiObject") and child.Name == name and (not className or child.ClassName == className) then
+			if first then
+				child:Destroy()
+			else
+				first = child
+			end
+		end
+	end
+	if first then
+		first.Visible = false
+	end
+	return first
+end
+
+-- Authoring scaffolding: spacer cells and notes-to-self that hold a grid open in Studio and must
+-- not survive into a built list.
+function AdminKit.hideAll(parent: Instance, name: string)
+	for _, child in parent:GetChildren() do
+		if child:IsA("GuiObject") and child.Name == name then
+			child.Visible = false
+		end
+	end
+end
+
+function AdminKit.clone(template: GuiObject, parent: Instance, name: string, order: number): GuiObject
+	local copy = template:Clone()
+	copy.Name = name
+	copy.Visible = true
+	copy.LayoutOrder = order
+	copy.Parent = parent
+	return copy
+end
+
+-- An authored section is sized for exactly the rows it ships with, and its cells are a SCALE of that
+-- height -- so adding cards would stretch every card rather than add a row. Snapshot the authored
+-- proportions once, then re-derive section height and cell scale from the row count, which keeps a
+-- cell at its drawn size for any list length.
+function AdminKit.rowFitter(section: GuiObject, grid: UIGridLayout): (count: number) -> ()
+	local cell, pad, size = grid.CellSize, grid.CellPadding, section.Size
+	local cols = math.max(1, math.floor((1 + pad.X.Scale) / (cell.X.Scale + pad.X.Scale) + 1e-3))
+	return function(count: number)
+		local rows = math.max(1, math.ceil(count / cols))
+		local span = cell.Y.Scale * rows + pad.Y.Scale * (rows - 1)
+		section.Size = UDim2.new(size.X.Scale, size.X.Offset, size.Y.Scale * span, size.Y.Offset)
+		grid.CellSize = UDim2.new(cell.X.Scale, cell.X.Offset, cell.Y.Scale / span, cell.Y.Offset)
+		grid.CellPadding = UDim2.new(pad.X.Scale, pad.X.Offset, pad.Y.Scale / span, pad.Y.Offset)
+	end
+end
+
+return AdminKit
