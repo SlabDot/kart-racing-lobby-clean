@@ -61,6 +61,12 @@ local CARD_STAGGER = 0.05 -- seconds between card fade-ins
 local RARITY_ROTATION = 0
 local URGENT_RESET = 5 * 60 -- the clock icon starts breathing inside this many seconds of the reset
 
+-- An owned card's body wears this over its tier art: the ramp, the rim and the halo all stay, just
+-- dimmed, so the wall still reads as a rarity ladder while what you own steps back from what you
+-- don't. The authored colour is pinned per card at clone time (BODY_BASE) and put back on the flip.
+local OWNED_TINT = Color3.fromRGB(122, 123, 123)
+local BODY_BASE = "BodyBaseColor"
+
 -- Why the server refused, in words. A repaint alone made a refusal look like a success minus the
 -- balance change.
 local REFUSAL = {
@@ -109,15 +115,12 @@ end
 -- An off-shelf card keeps its Volts button rather than dropping it: the price is still worth reading,
 -- and a button that vanishes says less than one you can see you can't press. The button ships BOTH
 -- looks as named gradients (green Stock / grey NoStock), so this switches rather than derives one.
---
--- OWNED wears the live half: it is good news, the same reason StockText.isPositive counts it as
--- positive. `pressable` is therefore separate from the look -- Active is what actually blocks a
--- GuiButton, and the hover binding is simply never attached to a button that can't fire, because
--- UIAnim.bindButton forces Active back on.
-local function setBuyState(button: GuiButton, positive: boolean, pressable: boolean)
-	StateArt.toggle(button, positive, "Stock", StateArt.NO_STOCK)
-	button.Active = pressable
-	button.AutoButtonColor = pressable
+-- Active is what actually blocks a GuiButton, and the hover binding is simply never attached to a
+-- button that can't fire, because UIAnim.bindButton forces Active back on.
+local function setBuyState(button: GuiButton, shelved: boolean)
+	StateArt.toggle(button, shelved, "Stock", StateArt.NO_STOCK)
+	button.Active = shelved
+	button.AutoButtonColor = shelved
 end
 
 local function countdownText(secondsLeft: number): string
@@ -176,6 +179,11 @@ local function paintCard(offer: any)
 	local owned = GarageData.owns("Abilities", offer.abilityId)
 	local tier = offer.rarity
 
+	if body:IsA("ImageLabel") then
+		local base = card:GetAttribute(BODY_BASE)
+		body.ImageColor3 = if owned then OWNED_TINT else (if typeof(base) == "Color3" then base else Color3.new(1, 1, 1))
+	end
+
 	setText(body:FindFirstChild("Title[Shadow]"), if ability then ability.Name else offer.abilityId)
 	setText(body:FindFirstChild("Desc[Shadow]"), if ability then ability.Description else "")
 
@@ -216,7 +224,7 @@ local function paintCard(offer: any)
 		RarityText.paint(rarityLabel, tier, RARITY_ROTATION)
 	end
 
-	-- Owned is the BUY BUTTON's line to say now, so the badge stands down rather than printing the word
+	-- Owned is the OWNED plate's line to say now, so the badge stands down rather than printing the word
 	-- a second time. Otherwise it answers the one question the wall has to: is this on today's shelf?
 	-- Written on EVERY paint, hidden or not. Skipping the owned case left the badge holding whatever it
 	-- was cloned with -- and the template ships its two halves disagreeing ("IN STOCK!" over
@@ -235,41 +243,49 @@ local function paintCard(offer: any)
 		return
 	end
 
+	-- The holder ships TWO authored rows sharing layout slots 0 and 1, and ownership picks which one the
+	-- card wears: unowned is BUY + Robux + the icon-only gift button, owned is the grey OWNED plate +
+	-- the wide worded gift button. Owning it is no longer written into the buy button -- OWNED is its
+	-- own drawn plate, so nothing here recolours or relabels a price.
+	local price = robuxFor(offer.abilityId)
+
 	-- Volts buy ONLY what the rotation is offering today: that is the whole point of the shelf, and it
 	-- is also the only half the server can honour -- StockBuyRequest is keyed by shelf slot, and an
 	-- ability that isn't on it has none. Robux is unrotated, so the rest of the wall stays purchasable.
 	-- Off-shelf the button stays on screen with its price, greyed and inert.
-	--
-	-- Owned, that same button is where the word goes -- a price you can't spend is not the answer the
-	-- card owes you. It keeps the live green so owning reads as the good outcome, minus the bolt: there
-	-- is no number for a currency mark to sit in front of.
 	local volts = buttons:FindFirstChild("BuyButton")
 	if volts and volts:IsA("GuiObject") then
-		volts.Visible = owned or offer.volts > 0
-		setVolts(volts, if owned then StockText.OWNED else tostring(offer.volts))
-		local mark = volts:FindFirstChild("Icon")
-		if mark and mark:IsA("GuiObject") then
-			mark.Visible = not owned
-		end
+		volts.Visible = not owned and offer.volts > 0
+		setVolts(volts, tostring(offer.volts))
 		if volts:IsA("GuiButton") then
-			setBuyState(volts, owned or offer.shelved, not owned and offer.shelved)
+			setBuyState(volts, offer.shelved)
 		end
 	end
-	-- The server refuses an ability you already have ("already-owned"), so a Robux button here would
-	-- take a press, open a prompt and fail.
-	local price = robuxFor(offer.abilityId)
 	local robux = buttons:FindFirstChild("Buy2Button")
 	if robux and robux:IsA("GuiObject") then
-		robux.Visible = price ~= nil and not owned
+		robux.Visible = not owned and price ~= nil
 		if price then
 			setText(robux:FindFirstChild("Price[Shadow]"), `R$ {price}`)
 		end
 	end
-	-- A gift is a Robux purchase of the "Gift: <product>" twin, so it lives and dies with the Robux
-	-- half: no product to buy, nothing to gift. Owning it changes nothing -- the gift is for someone else.
+	local plate = buttons:FindFirstChild("Owned")
+	if plate and plate:IsA("GuiObject") then
+		plate.Visible = owned
+		setText(plate:FindFirstChild("Price[Shadow]"), StockText.OWNED)
+	end
+	-- A gift is a Robux purchase of the "Gift: <product>" twin, so BOTH gift buttons live and die with
+	-- the Robux price: no product to buy, nothing to gift. Owning the ability changes only which one is
+	-- on screen -- the gift is for someone else either way, and the owned row has the width to say so.
 	local gift = buttons:FindFirstChild("GiftButton")
 	if gift and gift:IsA("GuiObject") then
-		gift.Visible = price ~= nil
+		gift.Visible = not owned and price ~= nil
+	end
+	local giftWide = buttons:FindFirstChild("GiftButtonSecond")
+	if giftWide and giftWide:IsA("GuiObject") then
+		giftWide.Visible = owned and price ~= nil
+		if price then
+			setText(giftWide:FindFirstChild("Price[Shadow]"), `Gift (R$ {price})`)
+		end
 	end
 
 	-- The overlay sits INSIDE the icon holder: it stamps the ability's own art as yours instead of
@@ -282,8 +298,8 @@ local function paintCard(offer: any)
 		-- it kicks so the eye lands on the new word, and the card's rim flashes its tier.
 		if owned and ownedSeen[offer.abilityId] == false then
 			UIAnim.popIn(ownedFrame)
-			if volts and volts:IsA("GuiObject") and volts.Visible then
-				UIAnim.punch(volts, 1.12)
+			if plate and plate:IsA("GuiObject") and plate.Visible then
+				UIAnim.punch(plate, 1.12)
 			end
 			UIAnim.flash(card, rarityColor)
 		else
@@ -411,9 +427,20 @@ local function build(ordered: { any })
 		card.Visible = true
 		card.LayoutOrder = rank
 		local body = card:FindFirstChild("Body")
+		if body and body:IsA("ImageLabel") then
+			card:SetAttribute(BODY_BASE, body.ImageColor3) -- what OWNED_TINT is put back to
+		end
 		local buttons = body and body:FindFirstChild("ButtonsHolder")
 		local volts = buttons and buttons:FindFirstChild("BuyButton")
 		local robux = buttons and buttons:FindFirstChild("Buy2Button")
+		local function chooseRecipient()
+			local ability = AbilityConfigs.get(offer.abilityId)
+			UiSound.play(UiSound.TICK, 0.3, 1.35)
+			GiftPickerController.Choose(`Gift {if ability then ability.Name else offer.abilityId}`, function(userId)
+				Telemetry.step("Purchase", "ItemViewed", { itemId = offer.abilityId })
+				Monetization:GiftProduct(userId, ShopConfig.giftName(CatalogKinds.productName("Abilities", offer.abilityId)))
+			end)
+		end
 		local gift = buttons and buttons:FindFirstChild("GiftButton")
 		if gift and gift:IsA("GuiButton") then
 			-- The new cards ship a real icon slot (IconImage) for this button; older ones carried a 🎁
@@ -422,14 +449,14 @@ local function build(ordered: { any })
 			local giftLabel = gift:FindFirstChild("IconImage") or gift:FindFirstChild("Price[Shadow]")
 			IconBadge.apply(giftLabel :: any, IconConfig.GIFT, "🎁")
 			UIAnim.bindButton(gift)
-			gift.Activated:Connect(function()
-				local ability = AbilityConfigs.get(offer.abilityId)
-				UiSound.play(UiSound.TICK, 0.3, 1.35)
-				GiftPickerController.Choose(`Gift {if ability then ability.Name else offer.abilityId}`, function(userId)
-					Telemetry.step("Purchase", "ItemViewed", { itemId = offer.abilityId })
-					Monetization:GiftProduct(userId, ShopConfig.giftName(CatalogKinds.productName("Abilities", offer.abilityId)))
-				end)
-			end)
+			gift.Activated:Connect(chooseRecipient)
+		end
+		-- The owned row's wide twin. Same gift, no mark stamped on it: its label already says the word
+		-- and the price, and the icon would land on top of them.
+		local giftWide = buttons and buttons:FindFirstChild("GiftButtonSecond")
+		if giftWide and giftWide:IsA("GuiButton") then
+			UIAnim.bindButton(giftWide)
+			giftWide.Activated:Connect(chooseRecipient)
 		end
 		-- Bound only when the card is actually buyable with Volts. Not a style choice: bindButton FORCES
 		-- Active back on, so binding a dead button and disabling it afterwards would revive it on the
@@ -449,7 +476,7 @@ local function build(ordered: { any })
 				Telemetry.step("Purchase", "ItemViewed", { itemId = offer.abilityId })
 				if GarageData.coins() < offer.volts then
 					UiSound.play(DENY_CUE, 0.35, 0.9)
-					return Notice.flash(REFUSAL["not-enough-volts"])
+					return Notice.fail(REFUSAL["not-enough-volts"])
 				end
 				UiSound.play(UiSound.TICK, 0.3, 1.35)
 				Network:FireServer("StockBuyRequest", offer.slot)
@@ -458,6 +485,11 @@ local function build(ordered: { any })
 		if robux and robux:IsA("GuiButton") then
 			UIAnim.bindButton(robux)
 			robux.Activated:Connect(function()
+				-- bindButton forces Active back on at the first hover, so an owned ability is refused
+				-- here rather than by the Active false paintCard writes.
+				if GarageData.owns("Abilities", offer.abilityId) then
+					return
+				end
 				Telemetry.step("Purchase", "ItemViewed", { itemId = offer.abilityId })
 				UiSound.play(UiSound.TICK, 0.3, 1.35)
 				Monetization:PromptCatalog("Abilities", offer.abilityId)
@@ -676,6 +708,7 @@ function StockShopController:Init()
 	MenuManager.register("StockShop", {
 		key = TOGGLE_KEY,
 		group = "panel",
+		roots = { panel :: GuiObject },
 		label = "Stock Shop",
 		modal = true,
 		freeze = false, -- a lobby overlay: keep walking while you browse
@@ -742,7 +775,7 @@ function StockShopController:Start()
 			-- below triggers once the profile lands.
 			UiSound.play(BUY_CUE, 0.55)
 		else
-			Notice.flash(REFUSAL[reason] or `Purchase failed ({tostring(reason)})`)
+			Notice.fail(REFUSAL[reason] or `Purchase failed ({tostring(reason)})`)
 			UiSound.play(DENY_CUE, 0.35, 0.9)
 			warn(`[StockShop] {tostring(abilityId)} refused: {tostring(reason)}`)
 		end

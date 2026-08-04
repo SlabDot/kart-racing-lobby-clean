@@ -39,10 +39,6 @@ function TrainingController:Init()
 	-- showroom (skins, stats, buying) everywhere. The server respawns the training kart on equip.
 	InteractionController.registerPanel("kart-switch", function()
 		MenuManager.open("Garage")
-		-- open() raises a manual suppression that only a panel's own close clears, and the garage
-		-- closes through MenuManager instead — so hand suppression over to it being an open "panel"
-		-- group menu, or M never re-arms after the first visit.
-		InteractionController.notifyClosed()
 	end)
 
 	-- Authored as a frame inside the SharedUI container (SharedUI.TrainingHud > Hint); resolved by name at

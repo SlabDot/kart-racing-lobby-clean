@@ -68,8 +68,8 @@ function GarageFocus.replaceSkin(skinId: string)
 		return
 	end
 	-- A wrap can't be shown on a silhouette: the locked look is baked in at placement (parts flattened,
-	-- decals stripped), and applySkin paints the Body + Rims, so this would punch two coloured panels
-	-- through a kart that is meant to read as a shadow.
+	-- decals stripped), and applySkin repaints every roled panel, so this would punch the wrap's
+	-- colours through a kart that is meant to read as a shadow.
 	if pad.kart:GetAttribute("GarageLocked") == true then
 		return
 	end

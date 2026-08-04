@@ -222,6 +222,12 @@ local function handoff()
 	CameraKit.unclaim(CAM_OWNER, 8)
 end
 
+-- This player has locked their loadout in. Don't hold the cinematic until the last picker is done —
+-- give the view to their own kart, already parked on the grid since Selection started.
+function MatchViewController.releaseToKart()
+	handoff()
+end
+
 local function onFrame(dt: number)
 	if not active or not CameraKit.isTop(CAM_OWNER) then
 		return -- parked, or our claim was retired on a return to the lobby while still active

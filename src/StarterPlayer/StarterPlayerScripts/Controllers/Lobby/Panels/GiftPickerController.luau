@@ -44,10 +44,10 @@ local SCRIM_ALPHA = 0.45
 -- flow was untestable. Real user ids, so the headshots are real too; the send still goes to the
 -- server, which refuses a userId that isn't here ("player-left"). Never listed in a live server.
 local MOCK = {
-	{ userId = 1, name = "Roblox" },
-	{ userId = 156, name = "builderman" },
-	{ userId = 261, name = "Shedletsky" },
-	{ userId = 262, name = "Matt Dusek" },
+	{ userId = 1, name = "Roblox", user = "Roblox" },
+	{ userId = 156, name = "builderman", user = "builderman" },
+	{ userId = 261, name = "Shedletsky", user = "Shedletsky" },
+	{ userId = 262, name = "Matt Dusek", user = "Matt_Dusek" },
 }
 
 local REFUSAL = {
@@ -103,7 +103,7 @@ local function ensureScrim(under: Instance): Frame
 	return f
 end
 
-type Candidate = { userId: number, name: string }
+type Candidate = { userId: number, name: string, user: string }
 
 -- Everyone but you, as plain (userId, name): a Studio mock has no Player to hand around, and the
 -- send only ever needed the id.
@@ -113,7 +113,7 @@ local function others(): { Candidate }
 	for _, p in Players:GetPlayers() do
 		if not seen[p.UserId] then
 			seen[p.UserId] = true
-			table.insert(out, { userId = p.UserId, name = p.DisplayName })
+			table.insert(out, { userId = p.UserId, name = p.DisplayName, user = p.Name })
 		end
 	end
 	if RunService:IsStudio() then
@@ -143,8 +143,9 @@ local function fill()
 		slot.Name = "Slot"
 		slot.Visible = true
 		slot.LayoutOrder = i
-		setText(slot:FindFirstChild("Txt[Shadow]"), other.name)
-		local head = slot:FindFirstChild("Head")
+		setText(slot:FindFirstChild("DisplayName", true), other.name)
+		setText(slot:FindFirstChild("Username", true), `@{other.user}`)
+		local head = slot:FindFirstChild("Head", true)
 		if head and head:IsA("ImageLabel") then
 			headshot(head, other.userId)
 		end
@@ -176,10 +177,10 @@ function GiftPickerController.Choose(title: string, onPick: (number, string) -> 
 	-- dead button, and the two causes (panel missing, nobody to give to) need different fixes.
 	if not panel then
 		warn("[GiftPicker] Choose called but the picker never initialised — ModalUI.GiftPicker missing?")
-		return Notice.flash("Gifting is unavailable right now")
+		return Notice.fail("Gifting is unavailable right now")
 	end
 	if #others() == 0 then
-		return Notice.flash("Nobody else is in this server yet")
+		return Notice.fail("Nobody else is in this server yet")
 	end
 	pending = { title = title, pick = onPick }
 	setText(titleLabel, title)
@@ -233,7 +234,9 @@ function GiftPickerController:Init()
 	-- Its own id, layered over the item close-up: closing the picker returns to the item you were
 	-- about to give away rather than dropping you back in the lobby.
 	MenuManager.register(MENU_ID, {
+		roots = { panel :: GuiObject, scrim :: GuiObject },
 		modal = true,
+		layered = true, -- goes with the panel underneath when a grouped one opens (see MenuDef.layered)
 		freeze = false,
 		setOpen = function(on)
 			local p = panel
@@ -290,7 +293,7 @@ function GiftPickerController:Start()
 			if ok then
 				Notice.flash(`Sent {if item then item.name else "it"} to {extra.to}`)
 			else
-				Notice.flash(REFUSAL[reason] or `Gift failed ({tostring(reason)})`)
+				Notice.fail(REFUSAL[reason] or `Gift failed ({tostring(reason)})`)
 			end
 		elseif action == "gifted" and type(extra) == "table" then
 			local item = ItemConfig.get(extra.itemId)
@@ -309,10 +312,10 @@ function GiftPickerController:Start()
 		UiSound.play(UiSound.OPEN, 0.5)
 	end)
 	Monetization.OnGiftFailed:Connect(function(recipientName, itemName, reason)
-		Notice.flash(`Gift of {itemName} to {recipientName} failed: {reason}`)
+		Notice.fail(`Gift of {itemName} to {recipientName} failed: {reason}`)
 	end)
 	Monetization.OnGiftValidationFailed:Connect(function(itemName, reason)
-		Notice.flash(`Can't gift {itemName}: {reason}`)
+		Notice.fail(`Can't gift {itemName}: {reason}`)
 	end)
 end
 

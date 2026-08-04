@@ -18,7 +18,9 @@ local cfg = table.clone(base)
 cfg.Id = "Skate"
 cfg.Name = "Skateboard"
 cfg.Description = "No engine, no seat. Just a deck and the nerve to ride it."
-cfg.Icon = "🛹"
+cfg.Icon = "🛹" -- emoji fallback for wherever Image isn't used
+-- Verified an Image asset (AssetTypeId 1, "skateboard"), not a Decal — a Decal id renders blank here.
+cfg.Image = "rbxassetid://125158082063213"
 cfg.Rarity = "Admin"
 
 -- A board turns on the rider leaning, not on a steering rack, so it gets more authority than the

@@ -134,6 +134,8 @@ export type Context = {
 
 	applyCoinDelta: (inst: any, delta: number) -> (),
 	isDriverMounted: (player: Player, inst: any) -> boolean,
+	recoveryRemaining: (player: Player) -> number,
+	stampRecovery: (player: Player) -> (),
 	destroyKart: (player: Player) -> (),
 	rebuildServerCastFilters: (inst: any) -> (),
 	setEquippedKart: (player: Player, kartId: string) -> (boolean, string?),
@@ -324,14 +326,12 @@ function Network.attach(ctx: Context)
 			return
 		end
 
-		local now = os.clock()
-		local lastUnstuckAt = inst.lastUnstuckAt
-		if lastUnstuckAt ~= nil then
-			local cooldownRemaining = ctx.UNSTUCK_COOLDOWN_SECONDS - (now - lastUnstuckAt)
-			if cooldownRemaining > 0 then
-				ctx.Unstuck.sendResult(player, false, "Cooldown", cooldownRemaining)
-				return
-			end
+		-- Player-keyed, not inst-keyed: a kart rebuild (death, fall rescue) used to hand back a fresh
+		-- inst with no lastUnstuckAt, which is what made suicide a cooldown-free unstuck.
+		local cooldownRemaining = ctx.recoveryRemaining(player)
+		if cooldownRemaining > 0 then
+			ctx.Unstuck.sendResult(player, false, "Cooldown", cooldownRemaining)
+			return
 		end
 
 		-- inst.state is already the authoritative live pose (the driver's stream keeps it current),
@@ -354,7 +354,7 @@ function Network.attach(ctx: Context)
 		-- (os.clock() is per-process, not shared).
 		inst.kartModel:SetAttribute("SnapTimestamp", workspace:GetServerTimeNow())
 		inst.kartModel:SetAttribute("UnstuckTick", (inst.kartModel:GetAttribute("UnstuckTick") or 0) + 1)
-		inst.lastUnstuckAt = now
+		ctx.stampRecovery(player)
 
 		ctx.Unstuck.sendResult(player, true, "Ok", 0)
 	end)

@@ -1107,6 +1107,32 @@ function UIAnim.sinkOut(frame: GuiObject, drop: number?, onDone: (() -> ())?)
 	runFade(frame, 1, EXIT_TIME, gen, finish)
 end
 
+-- The exit slideIn never had: fade out while the node flies `offset` px away, then hide it and put it
+-- back home. No zoom, unlike sinkOut — a panel leaving sideways reads as travel, and shrinking it
+-- mid-flight makes it look like it fell down a hole instead of off the edge.
+function UIAnim.slideOut(node: GuiObject, offset: Vector2, onDone: (() -> ())?)
+	local home = homeOf(node)
+	local gen = bumpGen(node)
+	local function finish()
+		if node:GetAttribute("_uiAnimGen") ~= gen then
+			return -- a newer slideIn took over; leave its state alone
+		end
+		spr.stop(node, "Position")
+		node.Visible = false
+		node.Position = home
+		resetFade(node)
+		if onDone then
+			onDone()
+		end
+	end
+	if reduced then
+		finish()
+		return
+	end
+	spr.target(node, EXIT[1], EXIT[2], { Position = home + UDim2.fromOffset(math.round(offset.X), math.round(offset.Y)) })
+	runFade(node, 1, EXIT_TIME, gen, finish)
+end
+
 function UIAnim.fillBar(fill: GuiObject, alpha: number)
 	alpha = math.clamp(alpha, 0, 1)
 	if reduced then

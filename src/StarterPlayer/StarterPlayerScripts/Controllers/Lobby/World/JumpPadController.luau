@@ -7,7 +7,10 @@
 
 	A pad carrying a `Stand` attribute stands under one of the Kart Selecting pedestals and deep-links
 	to that pedestal's live KartId instead of its own Target — the shelf rotates, so an authored kart
-	id there would open last cycle's kart. Client-only. ]]
+	id there would open last cycle's kart.
+
+	A pedestal that should ask for a keypress instead is tagged "LobbyInteract" with the same attrs;
+	the `garage` action registered here serves both. Client-only. ]]
 
 local Players = game:GetService("Players")
 local RunService = game:GetService("RunService")
@@ -74,13 +77,7 @@ local function openRangeOf(part: BasePart): number
 end
 
 local function activate(part: BasePart)
-	local action = tostring(part:GetAttribute("Action") or "shop")
-	if action == "garage" then
-		-- OpenTo routes through MenuManager itself (closes the other panels, suppresses prompts).
-		KartShowcaseController.OpenTo(part:GetAttribute("Tab"), targetOf(part))
-	else
-		InteractionController.open(action)
-	end
+	InteractionController.open(tostring(part:GetAttribute("Action") or "shop"), part)
 end
 
 -- Which pad you are at is decided by DISTANCE and nothing else: they sit a few studs apart, and
@@ -119,7 +116,14 @@ local function poll()
 	end
 end
 
-function JumpPadController:Init() end
+-- Registered here rather than in the garage itself: the stand deep-link is pad data, and a Q-prompted
+-- pedestal (tagged LobbyInteract instead of JumpPad) must resolve its target the same way.
+function JumpPadController:Init()
+	InteractionController.registerPanel("garage", function(part)
+		local tab = if part then part:GetAttribute("Tab") :: string? else nil
+		KartShowcaseController.OpenTo(tab, if part then targetOf(part) else nil)
+	end)
+end
 
 function JumpPadController:Start()
 	local acc = 0

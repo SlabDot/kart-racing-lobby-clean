@@ -71,7 +71,7 @@ local PICK_VOL, PICK_PITCH = 0.32, 1.35
 -- One beat per second of the phase clock, pitched up and louder once it turns urgent. Same cue and
 -- same numbers as the map vote's ballot clock, so the two screens tick identically.
 local TICK_SOUND = "Timer Tick"
-local TICK_VOL, TICK_URGENT_VOL = 0.3, 0.5
+local TICK_VOL, TICK_URGENT_VOL = 0.55, 0.85
 local TICK_URGENT_PITCH = 1.12
 
 -- A click target must never render text. The authored tab buttons ship Roblox's default "TextButton"

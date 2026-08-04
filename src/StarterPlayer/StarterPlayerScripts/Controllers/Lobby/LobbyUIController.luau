@@ -22,12 +22,26 @@ local Controllers = script:FindFirstAncestor("Controllers")
 local DataController = require(Controllers.DataController)
 local InteractionController = require(Controllers.InteractionController)
 local UIAnim = require(Controllers:WaitForChild("Shared"):WaitForChild("UIAnim"))
+local UiSound = require(Controllers:WaitForChild("Shared"):WaitForChild("UiSound"))
+local Notice = require(Controllers:WaitForChild("Shared"):WaitForChild("Notice"))
+local Blur = require(Controllers:WaitForChild("Shared"):WaitForChild("Blur"))
+local Transitions = require(Controllers:WaitForChild("Shared"):WaitForChild("Transitions"))
 local MenuManager = require(Controllers:WaitForChild("Shared"):WaitForChild("MenuManager"))
 local UI = require(Controllers:WaitForChild("Shared"):WaitForChild("UI"))
 
 local LobbyUIController = {}
 
 local player = Players.LocalPlayer
+
+-- Why InventoryService refused, in words. Keys are its `reason` codes.
+local INVENTORY_REFUSAL = {
+	["not-a-crate"] = "That isn't a pack",
+	["none-owned"] = "You don't have one of those",
+	["player-left"] = "They left the server",
+	["not-giftable"] = "That item can't be gifted",
+	["recipient-full"] = "They can't hold any more of those",
+	["not-yourself"] = "Pick someone else",
+}
 
 local revealLayer: ScreenGui -- top-most layer so crate rewards float above the shop/backpack panels
 local tasksFrame: Frame
@@ -60,6 +74,337 @@ local function taskRows(): { GuiObject }
 		return seq[a] < seq[b]
 	end)
 	return rows
+end
+
+local function allTasksDone(): boolean
+	local quests = DataController:Get("Quests")
+	local set = if type(quests) == "table" and type(quests.Set) == "table" then quests.Set else {}
+	local claimed = if type(quests) == "table" and type(quests.Claimed) == "table" then quests.Claimed else {}
+	if #set == 0 then
+		return false
+	end
+	for _, id in set do
+		if not claimed[id] then
+			return false
+		end
+	end
+	return true
+end
+
+-- DAILY RESET ---------------------------------------------------------------
+
+-- Quests roll on the UTC date, so the countdown is to the next UTC midnight — the same boundary
+-- QuestService.rollDaily tests. The client only counts down; the fresh set arrives as a Quests change.
+local function secondsToReset(): number
+	local t = os.date("!*t")
+	return 86400 - (t.hour * 3600 + t.min * 60 + t.sec)
+end
+
+local resetLabel: TextLabel?
+
+-- Doubles as the "come back tomorrow" line: with nothing left to do, the same countdown is no longer
+-- a deadline but the wait for the next set, and it says so.
+local function paintReset()
+	if not resetLabel then
+		return
+	end
+	local left = secondsToReset()
+	resetLabel.Text = string.format(
+		"%s %02d:%02d:%02d",
+		if allTasksDone() then "New tasks in" else "Resets in",
+		left // 3600,
+		left % 3600 // 60,
+		left % 60
+	)
+end
+
+local function startResetClock()
+	local label = tasksFrame:FindFirstChild("Reset")
+	if not (label and label:IsA("TextLabel")) then
+		return
+	end
+	resetLabel = label
+	task.spawn(function()
+		while label.Parent do
+			paintReset()
+			task.wait(1)
+		end
+	end)
+end
+
+-- COLLAPSE ------------------------------------------------------------------
+
+-- The strip slides off to the left until only the Close chip is left poking out, so the chip that
+-- collapsed it is also the one that brings it back. "<" tucks away, ">" pulls back in.
+local collapsed = false
+local closeLabel: TextLabel?
+local homePos: UDim2
+local hiddenFraction = 0
+
+local function collapsedPos(): UDim2
+	return homePos - UDim2.fromOffset(math.floor(tasksFrame.AbsoluteSize.X * hiddenFraction), 0)
+end
+
+local function setCollapsed(on: boolean)
+	collapsed = on
+	if closeLabel then
+		closeLabel.Text = if on then ">" else "<"
+	end
+	UIAnim.springTo(tasksFrame, { Position = if on then collapsedPos() else homePos })
+end
+
+-- ALL DONE ------------------------------------------------------------------
+
+-- Finishing the last daily is the one moment the strip stops being furniture: it leaves its corner,
+-- takes the middle of the screen at size to be looked at, then puts itself back. Fires once per set —
+-- on the FLIP to all-done, so a rejoin with the day already finished doesn't replay it.
+local CELEBRATE = {
+	TRAVEL = 1, -- fraction of the way to screen centre; 0.375 stops it 3/8 of the way across
+	SCALE = 1.55,
+	LEAD_IN = 0.55, -- lets the last row's cover finish popping before the strip takes off
+	HOLD = 3, -- roughly the fanfare's length, so the moment ends when the sound does
+	VOLUME = 0.75,
+	OUT = { 0.55, 3.4 }, -- long travel, so a lower frequency than POP and a little overshoot on arrival
+	BLUR = 18,
+	FADE = 0.3,
+}
+
+local CONTEXT = "tasksDone" -- the UI exclusive that blanks everything else; whitelist lives in UI.luau
+
+-- Matches MatchBackdrop's tint, but NOT that module: it is a ScreenGui at DisplayOrder 39 and the strip
+-- lives in SharedUI at 35, so the shared backdrop would bury the very thing it is meant to sit behind.
+-- A sibling Frame is also the only way to be BEHIND the strip and IN FRONT of the lobby in one node.
+local SCRIM_COLOR = Color3.fromRGB(13, 15, 22)
+local SCRIM_ALPHA = 0.45
+
+local celebrating = false
+local momentUp = false
+local allDoneSeen = false
+local celebrationOwed = false
+local scrim: Frame?
+
+local function ensureScrim(): Frame?
+	if scrim and scrim.Parent then
+		return scrim
+	end
+	local parent = tasksFrame.Parent
+	if not (parent and parent:IsA("ScreenGui")) then
+		return nil
+	end
+	local f = Instance.new("Frame")
+	f.Name = "TasksScrim"
+	f.Size = UDim2.fromScale(1, 1)
+	f.BackgroundColor3 = SCRIM_COLOR
+	f.BackgroundTransparency = 1
+	f.BorderSizePixel = 0
+	f.Active = true -- swallow presses aimed at what it just covered
+	f.Visible = false
+	f.ZIndex = tasksFrame.ZIndex - 1
+	f.Parent = parent
+	scrim = f
+	return f
+end
+
+-- Enter/exit are strictly paired through `momentUp`: Blur is REFCOUNTED, so an unmatched hide would
+-- pull the blur out from under whatever modal raised it next.
+local function enterMoment()
+	if momentUp then
+		return
+	end
+	momentUp = true
+	-- Scrim first: setContext runs the blanking pass immediately, and the pass can only whitelist a node
+	-- that already exists when it walks the container.
+	local s = ensureScrim()
+	if s then
+		s.BackgroundTransparency = 1
+		s.Visible = true
+	end
+	UI.setContext(CONTEXT, true, "LobbyUIController")
+	Blur.show(CELEBRATE.BLUR, CELEBRATE.FADE)
+	if s then
+		UIAnim.tween(s, TweenInfo.new(CELEBRATE.FADE), { BackgroundTransparency = SCRIM_ALPHA })
+	end
+end
+
+local function exitMoment()
+	if not momentUp then
+		return
+	end
+	momentUp = false
+	UI.setContext(CONTEXT, false, "LobbyUIController")
+	Blur.hide(CELEBRATE.FADE)
+	local s = scrim
+	if s then
+		UIAnim.tween(s, TweenInfo.new(CELEBRATE.FADE), { BackgroundTransparency = 1 }, function()
+			if not momentUp then
+				s.Visible = false
+			end
+		end)
+	end
+end
+
+-- AnchorPoint is (0, 0.5), so centring is a left-edge sum rather than a 0.5 position — and it accounts
+-- for SCALE because a UIScale grows the frame rightward from that same anchored edge.
+local function centrePos(): UDim2
+	local centre = UDim2.new(
+		0.5,
+		-math.floor(tasksFrame.AbsoluteSize.X * CELEBRATE.SCALE / 2),
+		homePos.Y.Scale,
+		homePos.Y.Offset
+	)
+	return homePos:Lerp(centre, CELEBRATE.TRAVEL)
+end
+
+local function endCelebration()
+	if not celebrating then
+		return
+	end
+	celebrating = false
+	exitMoment()
+	UIAnim.scaleTo(tasksFrame, 1)
+	UIAnim.springTo(tasksFrame, { Position = if collapsed then collapsedPos() else homePos })
+end
+
+local function celebrateAllDone()
+	if celebrating then
+		return
+	end
+	-- The strip is registered "lobby" in UI, so it is hidden during a race — and finishing the last
+	-- daily by RACING is the common way to finish it. Hold the moment until the strip is back on screen
+	-- instead of spending it behind the results screen. A panel being up counts as "not now" for the
+	-- same reason: this raises an exclusive context, and it would blank the screen the player is
+	-- actually using. It is not a menu itself, so the registry can't arbitrate for it — it just yields.
+	if not tasksFrame.Visible or MenuManager.anyOpen() then
+		celebrationOwed = true
+		return
+	end
+	celebrating = true
+	task.delay(CELEBRATE.LEAD_IN, function()
+		-- Cancelled during the lead-in (the chip was pressed), so the strip must stay where that left it.
+		if not celebrating then
+			return
+		end
+		if collapsed then
+			setCollapsed(false)
+		end
+		paintReset() -- the clock ticks once a second; don't fly out still reading "Resets in"
+		enterMoment()
+		UiSound.play(UiSound.FANFARE, CELEBRATE.VOLUME)
+		UIAnim.springTo(tasksFrame, { Position = centrePos() }, CELEBRATE.OUT)
+		UIAnim.scaleTo(tasksFrame, CELEBRATE.SCALE, CELEBRATE.OUT)
+		-- On the HEADER, never the strip: punch springs its target back to 1, which would drop the scale
+		-- the whole moment is built on.
+		local header = tasksFrame:FindFirstChild("Header")
+		if header and header:IsA("GuiObject") then
+			task.delay(0.34, function()
+				if celebrating then
+					UIAnim.punch(header, 1.12)
+				end
+			end)
+		end
+		task.delay(CELEBRATE.HOLD, endCelebration)
+	end)
+end
+
+-- Both ways round: a menu opening mid-flourish cuts it short and re-owes it, and the strip coming back
+-- (or the last menu closing) is when the debt is paid.
+local function watchDeferredCelebration()
+	local function retry()
+		if celebrationOwed and tasksFrame.Visible and not MenuManager.anyOpen() then
+			celebrationOwed = false
+			celebrateAllDone()
+		end
+	end
+	tasksFrame:GetPropertyChangedSignal("Visible"):Connect(retry)
+	MenuManager.observe(function(_, open)
+		if open then
+			if celebrating then
+				celebrationOwed = true
+				endCelebration()
+			end
+			return
+		end
+		task.defer(retry) -- after the close settles, so anyOpen() reads the final open-set
+	end)
+end
+
+local function wireCollapse()
+	local label = tasksFrame:FindFirstChild("Close")
+	local button = label and label:FindFirstChild("TextButton")
+	if not (label and label:IsA("TextLabel") and button and button:IsA("GuiButton")) then
+		warn("[LobbyUIController] TasksFrame.Close.TextButton missing; task strip cannot collapse")
+		return
+	end
+	closeLabel = label
+	-- Travel far enough that every child but the chip clears the screen edge, as a fraction of the
+	-- strip's width. Measured off the WIDEST sibling, not the chip's own left edge: the task rows reach
+	-- slightly past the chip, so anchoring on the chip left a sliver of them poking out beside it.
+	local widest = 0
+	for _, child in tasksFrame:GetChildren() do
+		if child:IsA("GuiObject") and child ~= label then
+			local left = child.Position.X.Scale - child.Size.X.Scale * child.AnchorPoint.X
+			widest = math.max(widest, left + child.Size.X.Scale)
+		end
+	end
+	-- The chip OVERLAPS the rows in the authored layout, so clearing the last of them necessarily eats
+	-- into the chip. Give the travel a margin past the rows, then stop once the chip is down to
+	-- CHIP_MIN_VISIBLE of itself — past that the thing you click to reopen is too small to hit.
+	local MARGIN = 0.03
+	local CHIP_MIN_VISIBLE = 0.6
+	local chipRight = label.Position.X.Scale + label.Size.X.Scale / 2
+	hiddenFraction = math.clamp(widest + MARGIN, 0, chipRight - label.Size.X.Scale * CHIP_MIN_VISIBLE)
+	-- A UIAspectRatioConstraint decides the rendered width, so the authored Size.X.Scale is not it —
+	-- collapsedPos turns this fraction into pixels off AbsoluteSize.
+
+	UIAnim.bindButton(button, { target = label, hover = 1.16, press = 0.88, wobble = 8 })
+	button.Activated:Connect(function()
+		endCelebration() -- pressing the chip mid-fanfare should answer, not wait the hold out
+		setCollapsed(not collapsed)
+		UiSound.play(if collapsed then UiSound.CLOSE else UiSound.OPEN, 0.5)
+	end)
+	tasksFrame:GetPropertyChangedSignal("AbsoluteSize"):Connect(function()
+		if collapsed and not celebrating then
+			UIAnim.springTo(tasksFrame, { Position = collapsedPos() })
+		end
+	end)
+end
+
+-- ROWS ----------------------------------------------------------------------
+
+-- A row ships BOTH looks: the bar + counter underneath, and a full-row `Finished` cover carrying the
+-- check mark. Completing swaps which one is up — nothing here builds art. Remembering the last state
+-- per id is what separates a genuine completion from a repaint of an already-done quest.
+local finishedSeen: { [string]: boolean } = {}
+local DONE_GLOW = Color3.fromRGB(120, 226, 150)
+
+local function setFinished(row: GuiObject, id: string, done: boolean, animate: boolean?)
+	local cover = row:FindFirstChild("Finished")
+	if not (cover and cover:IsA("GuiObject")) then
+		return
+	end
+	local flip = done and not finishedSeen[id]
+	finishedSeen[id] = done
+
+	if not done then
+		cover.Visible = false
+		return
+	end
+	if not (flip and animate) then
+		cover.Visible = true
+		return
+	end
+	UIAnim.popIn(cover)
+	UIAnim.flash(row, DONE_GLOW)
+	UiSound.play(UiSound.REWARD, 0.55)
+	local check = cover:FindFirstChild("CheckMark")
+	if check and check:IsA("GuiObject") then
+		-- After the cover has sprung most of the way in, so the tick lands ON it rather than with it.
+		task.delay(0.13, function()
+			if check.Parent then
+				UIAnim.punch(check, 1.4)
+			end
+		end)
+	end
 end
 
 local function paintTasks(animate: boolean?)
@@ -100,14 +445,29 @@ local function paintTasks(animate: boolean?)
 		local done = claimed[id] == true
 		local label = row:FindFirstChild("Completed")
 		if label and label:IsA("TextLabel") then
-			label.Text = if done then "✓" else `{have}/{quest.target}`
+			label.Text = `{if done then quest.target else have}/{quest.target}`
 		end
+		setFinished(row, id, done, animate)
 	end
+
+	local everything = allTasksDone()
+	if everything and not allDoneSeen and animate then
+		celebrateAllDone()
+	end
+	allDoneSeen = everything
 end
 
 -- Pulse the row whose quest just completed (QuestCompleted carries the quest id). The row index is
 -- the id's slot in TODAY's rolled set, not a fixed catalogue position.
 local function flashCompletedTask(id: string)
+	-- Tucked away, the rows aren't on screen to celebrate on; punch the chip that brings them back.
+	if collapsed then
+		if closeLabel then
+			UIAnim.punch(closeLabel, 1.35)
+			UIAnim.flash(closeLabel, DONE_GLOW)
+		end
+		return
+	end
 	local quests = DataController:Get("Quests")
 	local set = if type(quests) == "table" and type(quests.Set) == "table" then quests.Set else {}
 	local rows = taskRows()
@@ -306,6 +666,12 @@ function LobbyUIController:Init()
 	revealLayer.Parent = playerGui
 
 	tasksFrame.Visible = true
+	-- Every motion below (collapse, the all-done fly-out) springs back to this, so it has to be read
+	-- before anything is in a position to have moved it.
+	homePos = tasksFrame.Position
+	wireCollapse()
+	startResetClock()
+	watchDeferredCelebration()
 
 	wireHotbar()
 
@@ -324,6 +690,21 @@ function LobbyUIController:Start()
 	end
 	paintTasks(false)
 
+	-- The flourish holds the blur AND an exclusive context for its 3 seconds. It ends itself on a timer,
+	-- but leaving the lobby mid-flight should drop it NOW rather than blanking the screen the player is
+	-- moving to — and the audit turns any future path that strands it into a Studio warning instead of
+	-- "sometimes the screen is stuck".
+	Transitions.register("TasksCelebration", {
+		zones = { Transitions.Zone.Lobby, Transitions.Zone.Queue, Transitions.Zone.Garage },
+		exit = function()
+			celebrationOwed = false
+			endCelebration()
+		end,
+		audit = function()
+			return if momentUp then "tasks celebration still holds the blur + tasksDone context" else nil
+		end,
+	})
+
 	Network.OnClientEvent("QuestCompleted"):Connect(function(data)
 		paintTasks(true)
 		if type(data) == "table" and data.id then
@@ -333,6 +714,8 @@ function LobbyUIController:Start()
 	Network.OnClientEvent("InventoryResult"):Connect(function(action, ok, reason, extra)
 		if ok == false then
 			warn(string.format("[LobbyUI] inventory %s failed: %s", tostring(action), tostring(reason)))
+			-- The player pressed Use/Open/Sell and, until now, a refusal reached only the console.
+			Notice.fail(INVENTORY_REFUSAL[reason] or `Couldn't {tostring(action)} that`)
 		end
 		if ok and action == "open" and type(extra) == "table" then
 			reveal(extra)

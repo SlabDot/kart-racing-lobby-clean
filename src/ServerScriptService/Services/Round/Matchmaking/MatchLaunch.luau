@@ -82,6 +82,68 @@ local function teleportData(req: Request)
 	}
 end
 
+-- Rewrite `req` into the only shape a match can legally have: each player once, each userId on at
+-- most one team, no team member who isn't in the party.
+--
+-- Every front-end reaches here (pads, Play menu, duel, rematch, debug) and each can race another one:
+-- a player committed on a pad the same tick a menu ticket forms, a rematch relaunching while an
+-- accepter has already requeued, two same-named queue stations sharing a runtime. `teams` is a list of
+-- lists, so a userId that survives twice sits on BOTH sides of a 2v2 — the scoreboard, the podium and
+-- the win payout all read it as two racers. Fixing it at each front-end fixes it until the next race
+-- appears; fixing it here makes it unrepresentable. The issues are warned, not swallowed, so the race
+-- that caused one is still visible in the log.
+local function normalize(req: Request): { string }
+	local issues: { string } = {}
+
+	local players: { Player } = {}
+	local inParty: { [number]: boolean } = {}
+	for _, p in req.players do
+		if inParty[p.UserId] then
+			table.insert(issues, `{p.Name} listed twice in the party`)
+		else
+			inParty[p.UserId] = true
+			table.insert(players, p)
+		end
+	end
+	req.players = players
+
+	-- Empty teams stay empty: that's the caller saying "FFA, you decide", and the destination builds
+	-- one team per player from the party it actually receives.
+	if type(req.teams) ~= "table" or #req.teams == 0 then
+		req.teams = {}
+		return issues
+	end
+
+	local teams: { { number } } = {}
+	local placed: { [number]: boolean } = {}
+	for _, team in req.teams do
+		local kept: { number } = {}
+		for _, uid in team do
+			if placed[uid] then
+				table.insert(issues, `userId {uid} was on two teams`)
+			elseif not inParty[uid] then
+				table.insert(issues, `userId {uid} was on a team but not in the party`)
+			else
+				placed[uid] = true
+				table.insert(kept, uid)
+			end
+		end
+		if #kept > 0 then
+			table.insert(teams, kept)
+		end
+	end
+	-- A party member no team claimed still has to race for a side; giving them their own beats
+	-- spawning them tagged T0 against everyone.
+	for _, p in players do
+		if not placed[p.UserId] then
+			table.insert(issues, `{p.Name} was in the party but on no team`)
+			table.insert(teams, { p.UserId })
+		end
+	end
+	req.teams = teams
+	return issues
+end
+
 local function finish(done: ((boolean, string?) -> ())?, ok: boolean, reason: string?)
 	if not done then
 		return
@@ -96,6 +158,11 @@ end
 -- match, after the reserve + teleport round-trip otherwise. A caller that latched its queue releases
 -- it there — on failure the party is still standing in this server and must be able to try again.
 function MatchLaunch.start(req: Request, done: ((ok: boolean, reason: string?) -> ())?)
+	local issues = normalize(req)
+	if #issues > 0 then
+		warn(string.format("[MatchLaunch] %s party normalised: %s",
+			tostring(req.modeId), table.concat(issues, "; ")))
+	end
 	if #req.players == 0 then
 		finish(done, false, "no-players")
 		return

@@ -21,6 +21,7 @@ local Shared = ReplicatedStorage:WaitForChild("Scripts")
 local Network = require(Shared:WaitForChild("Network"))
 local Enums = require(Shared:WaitForChild("Enums"))
 local MapConfig = require(ReplicatedStorage:WaitForChild("Config"):WaitForChild("MapConfig"))
+local Zones = require(Shared:WaitForChild("Zones"))
 local PlayerState = require(script.Parent.Parent:WaitForChild("Shared"):WaitForChild("PlayerState"))
 
 local TRANSITION_TIME = 0.6
@@ -192,8 +193,14 @@ local function lobbyPreset(): string
 	return if isDay then LOBBY_DAY_PRESET else "Lobby"
 end
 
+-- Free roam (/cruise) is the training STATE, but the player is standing in the lobby: swapping to the
+-- arena look would relight the lobby around them.
+local function isCruising(): boolean
+	return Players.LocalPlayer:GetAttribute(Zones.CRUISE_ATTR) == true
+end
+
 local function resolve(): string
-	if PlayerState.isLobby() and not matchActive and not spectateActive then
+	if (PlayerState.isLobby() or isCruising()) and not matchActive and not spectateActive then
 		return lobbyPreset()
 	end
 	if currentMapName and presets then
@@ -267,6 +274,7 @@ function LightingController:Start()
 	ReplicatedStorage:GetAttributeChangedSignal(LOBBY_LIGHTING_ATTR):Connect(sync)
 	-- Fires both when the player picks an option and when the saved profile hydrates on join.
 	Players.LocalPlayer:GetAttributeChangedSignal(LOBBY_TIME_PREF):Connect(sync)
+	Players.LocalPlayer:GetAttributeChangedSignal(Zones.CRUISE_ATTR):Connect(sync)
 	-- RoundPhase WaitForChilds on the client; keep it off the loader thread so a late remote can't
 	-- stall startup. sync() below applies the lobby look immediately in the meantime.
 	task.spawn(function()

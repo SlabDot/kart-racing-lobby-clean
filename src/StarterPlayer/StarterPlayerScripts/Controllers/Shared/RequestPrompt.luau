@@ -1,54 +1,95 @@
 --@title: RequestPrompt
 --[[@description:
-	The one authored Accept/Decline popup (LobbyHUD.InvitePrompt), shared by every player-to-player
-	request: party invites and 1v1 challenges. One frame means one owner — two controllers binding
-	their own handlers to the same buttons would answer each other's prompts.
+	The one Accept/Decline popup (authored StarterGui.Notice.PartyInvitation), shared by every
+	player-to-player request: party invites, 1v1 challenges, and whatever asks next. One frame means
+	one owner — two controllers binding their own handlers to the same buttons would answer each
+	other's prompts.
 
-	A newer request replaces whatever is showing; the old one is simply dropped, since every sender
-	holds its own TTL server-side.
+	Nothing here is party-shaped: a caller passes the line to show, how long to wait, and what the two
+	buttons should say. It lives in the Notice ScreenGui because that is the layer for things the
+	player has to be able to answer — several exclusive contexts whitelist Notice for exactly that.
+
+	A newer request replaces whatever is showing; the old one is dropped and answered `false`, so its
+	sender hears back rather than waiting out its own server-side TTL.
 ]]
 
 local Players = game:GetService("Players")
 
 local Controllers = script:FindFirstAncestor("Controllers")
-local UIAnim = require(Controllers:WaitForChild("Shared"):WaitForChild("UIAnim"))
-local UI = require(Controllers:WaitForChild("Shared"):WaitForChild("UI"))
+local SharedUI = Controllers:WaitForChild("Shared")
+local UIAnim = require(SharedUI:WaitForChild("UIAnim"))
+local UI = require(SharedUI:WaitForChild("UI"))
+local UiSound = require(SharedUI:WaitForChild("UiSound"))
+local ShadowText = require(SharedUI:WaitForChild("ShadowText"))
 
 local RequestPrompt = {}
 
+export type Request = {
+	text: string,
+	ttl: number,
+	respond: (accept: boolean) -> (),
+	accept: string?, -- button labels; the authored defaults are "Accept" / "Decline"
+	decline: string?,
+}
+
+local DEFAULT_ACCEPT, DEFAULT_DECLINE = "Accept", "Decline"
+
 local frame: Frame?
-local label: TextLabel?
+local message: TextLabel?
+local labels: { [boolean]: Instance? } = {}
 local bound = false
 local live: ((accept: boolean) -> ())? = nil
+
+-- The two sides, by what pressing them means. Keyed on the answer rather than the name so the bind
+-- below is one loop and neither side can be wired to the wrong verb.
+local BUTTONS = {
+	[true] = { holder = "AcceptButtonHolder", button = "AcceptButton" },
+	[false] = { holder = "DeclineButtonHolder", button = "DeclineButton" },
+}
+
+local function answer(accept: boolean)
+	local respond = live
+	RequestPrompt.hide()
+	if respond then
+		respond(accept)
+	end
+end
 
 local function resolve(): Frame?
 	if frame and frame.Parent then
 		return frame
 	end
 	Players.LocalPlayer:WaitForChild("PlayerGui")
-	local gui = UI.wait("LobbyHUD", 10)
-	local found = gui and gui:FindFirstChild("InvitePrompt", true)
+	local found = UI.wait("PartyInvitation", 10)
 	if not (found and found:IsA("Frame")) then
 		return nil
 	end
 	frame = found
-	label = found:FindFirstChild("Label") :: TextLabel?
 	found.Visible = false
+	message = found:FindFirstChild("MainTxt", true) :: TextLabel?
 
-	if not bound then
-		bound = true
-		for name, accept in { AcceptButton = true, DeclineButton = false } do
-			local button = found:FindFirstChild(name)
-			if button and button:IsA("GuiButton") then
-				UIAnim.bindButton(button)
-				button.Activated:Connect(function()
-					local respond = live
-					RequestPrompt.hide()
-					if respond then
-						respond(accept)
-					end
-				end)
-			end
+	if bound then
+		return frame
+	end
+	bound = true
+	local holders = found:FindFirstChild("ButtonsHolder")
+	for accept, names in BUTTONS do
+		local holder = holders and holders:FindFirstChild(names.holder)
+		local button = holder and holder:FindFirstChild(names.button)
+		if button and button:IsA("GuiButton") then
+			-- The label is a shadow twin INSIDE the button, so it is the button that carries the press;
+			-- Glow is the authored sheen each side already ships.
+			local glow = holder and holder:FindFirstChild("Glow")
+			labels[accept] = button:FindFirstChild("MainTxt[Shadow]")
+			UIAnim.bindButton(button, {
+				target = holder :: GuiObject,
+				lights = if glow and glow:IsA("GuiObject") then { glow } else nil,
+			})
+			button.Activated:Connect(function()
+				answer(accept)
+			end)
+		else
+			warn(`[RequestPrompt] {names.holder}.{names.button} missing; that answer can't be given`)
 		end
 	end
 	return frame
@@ -56,27 +97,42 @@ end
 
 function RequestPrompt.hide()
 	live = nil
-	if frame then
-		frame.Visible = false
+	if frame and frame.Visible then
+		UIAnim.popOut(frame)
 	end
 end
 
--- `respond` fires once, with false on the button OR on timeout, so a sender can tell the server the
--- request went unanswered rather than leaving it hanging until its own TTL.
-function RequestPrompt.show(text: string, ttl: number, respond: (accept: boolean) -> ())
+-- `respond` fires exactly once: on a button, on the TTL running out, or on being replaced by a newer
+-- request. Always answering means a sender can tell the server the request went unanswered instead of
+-- leaving it hanging.
+function RequestPrompt.show(request: Request)
 	local f = resolve()
 	if not f then
-		warn("[RequestPrompt] LobbyHUD.InvitePrompt missing; player requests can't be answered")
+		warn("[RequestPrompt] Notice.PartyInvitation missing; player requests can't be answered")
+		request.respond(false)
 		return
 	end
-	live = respond
-	if label then
-		label.Text = text
-	end
-	UIAnim.popIn(f)
 
-	local mine = respond
-	task.delay(ttl, function()
+	-- Replaced, not stacked: one frame can only show one question, and the sender of the old one is
+	-- owed an answer rather than silence.
+	local previous = live
+	live = nil
+	if previous then
+		previous(false)
+	end
+
+	live = request.respond
+	if message then
+		message.Text = request.text
+	end
+	ShadowText.set(labels[true], request.accept or DEFAULT_ACCEPT)
+	ShadowText.set(labels[false], request.decline or DEFAULT_DECLINE)
+
+	UIAnim.popIn(f)
+	UiSound.play(UiSound.OPEN, 0.55)
+
+	local mine = request.respond
+	task.delay(request.ttl, function()
 		if live == mine then
 			RequestPrompt.hide()
 			mine(false)

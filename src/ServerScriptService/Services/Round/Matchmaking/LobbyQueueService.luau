@@ -36,7 +36,7 @@ local POLL_INTERVAL = 0.05
 local PAD_RADIUS = 7 -- XZ studs from pad center to count as "standing on it"
 local PAD_EXIT_SLACK = 1.5 -- extra studs before an already-queued player loses the pad (anti-flicker)
 local PAD_Y_BAND = 8 -- vertical tolerance (HRP sits above the pad top)
-local COUNTDOWN_SECONDS = 5
+local COUNTDOWN_SECONDS = 3
 -- How long a station that CAN start but isn't full waits for the seats to fill before starting
 -- short-handed. Nobody is dropped when it fires: whoever is on the pads is the team they play.
 local WAIT_SECONDS = 45
@@ -77,6 +77,7 @@ local queueFlagConns: { [Player]: RBXScriptConnection } = {}
 -- walking back on is what re-queues them, which is the same gesture that queued them the first time.
 local optOut: { [Player]: boolean } = {}
 local leaveLimit = RateLimit.New(3)
+local joinLimit = RateLimit.New(3)
 
 local function trackQueueFlag(player: Player)
 	if queueFlagConns[player] then
@@ -252,6 +253,25 @@ local function stationPlayers(station: QueueLayout.Station): { Player }
 	return players
 end
 
+-- Where a player pressing Join on the lobby queue board should be put down: the first pad of that
+-- station with room left. nil when the station is full or unknown — the board is a snapshot old, so
+-- "the seat went" is a normal answer, not an error.
+local function freeStand(stationName: string): CFrame?
+	for _, station in stations do
+		if station.name == stationName then
+			local occ = rt(station.name).occupants
+			for _, pad in station.pads do
+				local team = occ[pad.index]
+				if not team or #team < station.teamSize then
+					return pad.stand
+				end
+			end
+			return nil
+		end
+	end
+	return nil
+end
+
 local function uncommit(r: Runtime)
 	for _, uid in r.party do
 		committed[uid] = nil
@@ -284,13 +304,25 @@ local function launch(station: QueueLayout.Station)
 	-- a deadline in the past renders as a countdown pinned at 0 on both the card and the pad panels.
 	r.deadline, r.waitUntil = nil, nil
 
-	local players = stationPlayers(station)
-	-- One pad = one team, in pad order.
+	-- One pad = one team, in pad order. The roster is read back OUT of the teams rather than off the
+	-- occupancy table: those are the players this station is actually launching, and anything else the
+	-- runtime happens to hold (a pad index this station doesn't own) would ride along teamless.
 	local teams: { { number } } = {}
+	local players: { Player } = {}
 	for _, pad in station.pads do
 		local team = r.occupants[pad.index]
 		if team and #team > 0 then
-			table.insert(teams, table.clone(team))
+			local side: { number } = {}
+			for _, uid in team do
+				local p = Players:GetPlayerByUserId(uid)
+				if p then
+					table.insert(side, uid)
+					table.insert(players, p)
+				end
+			end
+			if #side > 0 then
+				table.insert(teams, side)
+			end
 		end
 	end
 
@@ -351,6 +383,7 @@ local function snapshot(): { [string]: any }
 		end
 		local countdown, starting = timerOf(r)
 		payload[station.name] = {
+			mode = station.mode, -- "1v1" / "2v2" / … — the lobby queue board labels its cards with it
 			capacity = #station.pads * station.teamSize,
 			count = occupantCount(station),
 			teamCount = #station.pads,
@@ -381,6 +414,13 @@ local function displayKey(): string
 			station.name, countdown or -1, tostring(starting), tostring(r.launching), table.concat(pads, ";")))
 	end
 	return table.concat(parts, "/")
+end
+
+-- Read by MatchmakingService / DuelService before they commit a player to anything: a pad party is
+-- handed to MatchLaunch a beat before the match stamps MatchId on it, and during that beat the player
+-- looks idle to everyone else. Whoever committed them first owns them.
+function LobbyQueueService.IsCommitted(userId: number): boolean
+	return committed[userId] == true
 end
 
 -- Public read of the current per-station occupancy (the Duels leaderboard renders 1v1 stations).
@@ -436,6 +476,7 @@ function LobbyQueueService:Init()
 	-- Created on every server, handled only on the hub: the client resolves a remote by WaitForChild,
 	-- so a name that exists nowhere would hang the caller instead of doing nothing.
 	Network.getRemoteEvent("QueueLeaveRequest")
+	Network.getRemoteEvent("QueueJoinRequest")
 end
 
 function LobbyQueueService:Start()
@@ -448,6 +489,24 @@ function LobbyQueueService:Start()
 	local queueRoot = workspace:FindFirstChild("QUEUE 1", true)
 	local queuesFolder = queueRoot and queueRoot:FindFirstChild("Queues")
 	stations = QueueLayout.allStations(queuesFolder)
+	-- Everything downstream keys off station.name — the runtime (rt), the snapshot the card reads, the
+	-- QueueDisplay panel map. Two folders with the same Name silently share all three, so one station's
+	-- pads write into the other's teams. The folder names are art; make them unique here.
+	do
+		local taken: { [string]: boolean } = {}
+		for _, station in stations do
+			if taken[station.name] then
+				local base, n = station.name, 2
+				while taken[base .. " #" .. n] do
+					n += 1
+				end
+				warn(string.format("[LobbyQueueService] duplicate queue station folder %q — tracking it as %q",
+					base, base .. " #" .. n))
+				station.name = base .. " #" .. n
+			end
+			taken[station.name] = true
+		end
+	end
 	if #stations == 0 then
 		warn("[LobbyQueueService] no queue stations found under \"QUEUE 1\".Queues")
 		return
@@ -471,6 +530,30 @@ function LobbyQueueService:Start()
 		if leaveLimit:CheckRate(p) then
 			optOut[p] = true
 		end
+	end)
+	-- Join pressed on the lobby queue board: stand them on a free pad of that station. Server-owned
+	-- because the pad they land on IS their team — the client only names the station.
+	Network.OnServerEvent("QueueJoinRequest"):Connect(function(p: Player, stationName: any)
+		if not (joinLimit:CheckRate(p) and type(stationName) == "string") then
+			return
+		end
+		local matchId = p:GetAttribute("MatchId")
+		if typeof(matchId) == "string" and matchId ~= "" then
+			return
+		end
+		if committed[p.UserId] or MatchmakingService.HasTicket(p.UserId) then
+			return
+		end
+		local character = p.Character
+		if not (character and character:FindFirstChild("HumanoidRootPart")) then
+			return
+		end
+		local stand = freeStand(stationName)
+		if not stand then
+			return
+		end
+		optOut[p] = nil -- pressing Join is the opposite of the Leave they may still be holding
+		character:PivotTo(stand + Vector3.new(0, 3, 0))
 	end)
 
 	local acc = 0

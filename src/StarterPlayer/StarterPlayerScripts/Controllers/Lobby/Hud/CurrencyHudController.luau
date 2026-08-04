@@ -2,10 +2,9 @@
 --[[@description: Binds the authored lobby Volts pill (LobbyUI.CurrencyHUD.VoltPill) to the player's
 	Coins balance: the amount rolls to each new value and the pill punches when it goes up. The pill's
 	+ opens the shop on the Volts packs shelf. UI.luau owns whether the pill is on screen (chrome);
-	this fills it, wires it, and PARKS it — the pill is the only wallet in the game now, so it follows
-	the screen it is on: top-centre in the lobby, top-right over the garage. ]]
+	this fills it and wires it. The LOBBY layout is the authored one and is never written to; the pill
+	is the only wallet in the game, so it slides right over the garage and back. ]]
 
-local GuiService = game:GetService("GuiService")
 local RunService = game:GetService("RunService")
 
 local Controllers = script:FindFirstAncestor("Controllers")
@@ -19,52 +18,36 @@ local CurrencyHudController = {}
 local ROLL_TIME = 0.35
 local PACKS_TAB = "Volts"
 
--- PARKING. The authored pill sits hard in the top-right corner, which is where the Roblox topbar puts
--- the settings gear — LobbyUI ignores the GUI inset, so the pill's y=0 is the real top of the display
--- and the two were drawn on top of each other. Everything here hangs BELOW the inset instead.
-local TOP_GAP = 10 -- px under the topbar
--- The garage dock stops at 0.90 of the width rather than at the edge: the corner past it is the
--- garage's own X (authored at 0.95–0.99), and 0.90 is exactly where the retired CurrencyDisplay ended
--- — so the pill lands in the slot the design already reserved for a wallet. Scale, not pixels, because
--- the X it has to clear is scale-positioned too.
+-- PARKING. NEVER write a pixel Offset into this pill — the authored layout is pure Scale and an
+-- offset breaks it on every aspect ratio it wasn't measured on (docs/responsive-ui.md). The LOBBY
+-- home is the authored one, captured at Init and restored verbatim; the garage is the only dock that
+-- moves it, and only along X — the height stays whatever Studio says.
+-- 0.90 rather than the edge: the corner past it is the garage's own X (authored at 0.95–0.99), so the
+-- pill lands in the slot the design already reserved for a wallet.
 local GARAGE_RIGHT = 0.90
 
 local pill: Frame?
 local amount: TextLabel?
 local docked: string? = nil
-local dockedTop: number? = nil
+local homePosition: UDim2? = nil
+local homeAnchor: Vector2? = nil
 
 local shown = 0
 local rolling: thread?
 
--- The inset is only ours to add when the screen opted out of it; a screen that honours it already
--- starts below the topbar and adding it again would double the gap.
-local function topOffset(): number
-	local screen = pill and pill:FindFirstAncestorWhichIsA("ScreenGui")
-	local ignores = screen ~= nil and screen.IgnoreGuiInset
-	return (if ignores then GuiService:GetGuiInset().Y else 0) + TOP_GAP
-end
-
--- Two homes, one rule: clear of the topbar. The lobby gives it the CENTRE (nothing else is up there and
--- the corner is the gear's); the garage takes the right, where the middle of the screen is the showroom
--- and the left is the info card.
--- The inset is re-read every call, not captured: it can still be 0 at Init (the topbar is not
--- necessarily up yet), and a stale one would park the pill back over the gear.
+-- The garage takes the right, where the middle of the screen is the showroom and the left is the info
+-- card. Anything else is the authored home, put back exactly as found.
 local function dock(where: string)
-	if not pill then
+	if not (pill and homePosition and homeAnchor) or docked == where then
 		return
 	end
-	local top = topOffset()
-	if docked == where and dockedTop == top then
-		return
-	end
-	docked, dockedTop = where, top
+	docked = where
 	if where == "garage" then
-		pill.AnchorPoint = Vector2.new(1, 0)
-		pill.Position = UDim2.new(GARAGE_RIGHT, 0, 0, top)
+		pill.AnchorPoint = Vector2.new(1, homeAnchor.Y)
+		pill.Position = UDim2.fromScale(GARAGE_RIGHT, homePosition.Y.Scale)
 	else
-		pill.AnchorPoint = Vector2.new(0.5, 0)
-		pill.Position = UDim2.new(0.5, 0, 0, top)
+		pill.AnchorPoint = homeAnchor
+		pill.Position = homePosition
 	end
 end
 
@@ -141,6 +124,8 @@ function CurrencyHudController:Init()
 		return
 	end
 
+	homePosition, homeAnchor = pill.Position, pill.AnchorPoint
+
 	local label = pill:FindFirstChild("Amount")
 	amount = if label and label:IsA("TextLabel") then label else nil
 	if not amount then
@@ -158,20 +143,17 @@ function CurrencyHudController:Init()
 		end)
 	end
 
-	dock("lobby")
 	paint(false)
 end
 
 function CurrencyHudController:Start()
 	-- Re-docked off the CONTEXT rather than the garage's own open/close: UI.onChanged fires on every
 	-- context flip, and `showcase` is exactly "the garage is up" however it was opened (lobby or
-	-- training). Cheap — dock() returns immediately unless the home actually changed.
-	local function redock()
+	-- training). Cheap — dock() returns immediately unless the home actually changed, so in a session
+	-- that never opens the garage the pill is never written to at all.
+	UI.onChanged(function()
 		dock(if UI.contextActive("showcase") then "garage" else "lobby")
-	end
-	UI.onChanged(redock)
-	-- Once more after boot: Init can run before the topbar exists, when GetGuiInset still answers 0.
-	task.delay(2, redock)
+	end)
 
 	if not amount then
 		return

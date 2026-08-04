@@ -21,6 +21,13 @@ cfg.Icon = "🪖" -- emoji fallback for wherever Image isn't used
 cfg.Image = "rbxassetid://135088310151824"
 cfg.Rarity = "Admin"
 
+cfg.Sounds = {
+	EngineIdle = "Tank EngineIdle",
+	EngineDrive = "Tank EngineDrive",
+	EngineReverse = "Tank EngineReverse",
+	BoostPop = "Tank BoostPop",
+}
+
 -- Top speed deliberately inherits Default's 138: heavy should mean effort to get moving and effort
 -- to stop, not a punishment to drive.
 --

@@ -179,7 +179,7 @@ CatalogKinds.ProductIds = {
 	["AbilitySkins:UFO_Mothership"] = 3612564391, -- Mothership
 	["AbilitySkins:BlackHole_Tornado"] = 3612564433, -- Tornado
 	["AbilitySkins:BlackHole_Singularity"] = 3612564464, -- Singularity
-	["AbilitySkins:Shield_Aegis"] = 3612570784, -- Aegis
+	["AbilitySkins:Shield_Aegis"] = 3612570784, -- Guardian
 	["AbilitySkins:NitroBoost_Blue"] = 3612570872, -- Blue flame
 	["AbilitySkins:Jump_Chopper"] = 3612571202, -- Chopper
 } :: { [string]: number }

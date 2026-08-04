@@ -649,6 +649,9 @@ function PlayMenuController:Start()
 	-- can walk behind, not a place you go.
 	MenuManager.register(MENU_ID, {
 		group = "panel",
+		-- GamemodeHolder only: the search banner outlives the picker (you stay queued after it closes),
+		-- so its visibility is not this menu's to answer for.
+		roots = { menu :: GuiObject },
 		modal = true,
 		freeze = false,
 		setOpen = function(open)
@@ -672,6 +675,32 @@ function PlayMenuController:Start()
 		end,
 	})
 
+	-- A search can be running with NO pad under you (re-queueing from the rematch bar raises "search"
+	-- on its own), so the Queue owner above never sees that one end. Leaving the lobby side entirely is
+	-- the moment every matchmaking reason is definitely over. Without this the reason stays held,
+	-- `matchmaking` stays raised, and its whitelist keeps the queue chrome on screen through TRAINING
+	-- with everything else blanked behind it — the picker that "gets stuck on the screen".
+	-- The picker itself is not cleared here: UIController closeGroup("panel")s on the same transition,
+	-- and clearing the reason out from under a menu that is somehow still up would drop the context
+	-- while its UI is still on screen.
+	Transitions.register("PlayMenuSearch", {
+		zones = { Transitions.Zone.Lobby, Transitions.Zone.Queue, Transitions.Zone.Garage },
+		exit = function()
+			hideBanner()
+		end,
+		audit = function()
+			local held = {}
+			for reason in focusReasons do
+				table.insert(held, reason)
+			end
+			if #held == 0 then
+				return nil
+			end
+			table.sort(held)
+			return "matchmaking focus still held: " .. table.concat(held, ", ")
+		end,
+	})
+
 	if exitButton then
 		UIAnim.bindButton(exitButton)
 		exitButton.Activated:Connect(function()
@@ -688,7 +717,7 @@ function PlayMenuController:Start()
 		addTileEntry(rankedButton) -- last beat of the deal, sitting beside the two mode rows
 		rankedButton.Activated:Connect(function()
 			UiSound.play(DENY_CUE, DENY_VOL, DENY_PITCH)
-			Notice.flash("Ranked is coming soon.")
+			Notice.fail("Ranked is coming soon.")
 		end)
 	end
 

@@ -210,6 +210,7 @@ function BackpackController:Init()
 	-- "panel" group: opening any other panel closes this one (and X closes it).
 	MenuManager.register("Backpack", {
 		group = "panel",
+		roots = { panel :: GuiObject }, -- so an exclusive can't hand it back after we've closed it
 		modal = true,
 		freeze = false, -- a lobby overlay: keep walking while you read it
 		setOpen = function(on)

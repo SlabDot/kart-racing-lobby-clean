@@ -12,8 +12,10 @@
 	relay each viewer would swing the turret somewhere different and watch the shell leave at an
 	angle to the barrel.
 
-	Yaw is a full 360 traverse, wrapped rather than clamped. The driver does NOT turn with it -- they
-	are welded to SeatAnchor on the Body -- so the turret spins beneath them.
+	Yaw is a full 360 traverse, wrapped rather than clamped. The driver TURNS WITH the turret: the
+	seat weld stays on the Body (the server owns it), so `riderC0` hands the two writers that already
+	pose the rider -- DriverAnimator for your own kart, RemoteKartView's driver pin for everyone
+	else's -- the same seat offset rotated about the turret's own axis.
 ]]
 
 local Players = game:GetService("Players")
@@ -96,6 +98,8 @@ type Live = {
 	aimYaw: number, -- current visual yaw, what a shot fires along
 	remoteAim: number?,
 	remoteAimAt: number,
+	body: BasePart,
+	joint: Motor6D,
 }
 
 -- Live handles by model so the cannon controller can kick / pose a turret it only holds the kart
@@ -126,6 +130,23 @@ function TurretAnimator.setAim(kartModel: Model, yaw: number)
 	r.remoteAimAt = os.clock()
 end
 
+-- The rider's seat offset (a KartSeatWeld C0, seat-local) turned with the turret, so the driver
+-- faces wherever the gun points instead of sitting square to the hull. Returns c0 untouched for a
+-- kart with no turret, which is every kart but this one.
+--
+-- Rotating the WELD rather than reparenting it to the turret part is deliberate: the weld is
+-- server-authored and this yaw is a per-client render value (the camera that drives it only exists
+-- on the driver's machine), so the rotation has to live where every client computes it for itself.
+-- A Motor6D rotates its Part1 about the joint frame Part0.CFrame * C0 -- that same frame is the
+-- pivot here, so the rider swings on the turret's axis and not around the seat.
+function TurretAnimator.riderC0(kartModel: Model, seatPart: BasePart, c0: CFrame): CFrame
+	local r = liveByModel[kartModel]
+	if not r or not r.body.Parent then return c0 end
+	local pivot = r.body.CFrame * r.joint.C0
+	local seat = seatPart.CFrame
+	return seat:Inverse() * pivot * CFrame.Angles(0, r.aimYaw, 0) * pivot:Inverse() * seat * c0
+end
+
 function TurretAnimator.hasTurret(body: Instance): boolean
 	local j = body:FindFirstChild(TURRET_JOINT)
 	return j ~= nil and j:IsA("Motor6D")
@@ -149,7 +170,15 @@ function TurretAnimator.attach(
 	local hatch = body:FindFirstChild(HATCH_JOINT) :: Motor6D?
 
 	local attachScale = kartModel:GetScale()
-	local live: Live = { slide = 0, slideVel = 0, aimYaw = 0, remoteAim = nil, remoteAimAt = 0 }
+	local live: Live = {
+		slide = 0,
+		slideVel = 0,
+		aimYaw = 0,
+		remoteAim = nil,
+		remoteAimAt = 0,
+		body = body,
+		joint = turret,
+	}
 	liveByModel[kartModel] = live
 
 	local yaw, yawVel = 0, 0

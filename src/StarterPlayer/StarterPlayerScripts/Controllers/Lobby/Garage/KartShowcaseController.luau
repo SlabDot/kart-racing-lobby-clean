@@ -354,10 +354,17 @@ function KartShowcaseController:Init()
 	-- Same low-to-high aisle as the karts; playerIds() is catalogue order, which read as random tiers.
 	-- Sorted on the ability's OWN tier, not the equipped skin's: this roster is built once, so keying it
 	-- off a skin would freeze the rail in whatever was equipped at boot and reshuffle it on the next join.
+	-- Cheapest first WITHIN a tier, the same ladder the stock shop wall sorts on, so an ability sits in
+	-- the same place in both. Alphabetical put Balloon Boost (600) ahead of Dance Party (500) and Giant
+	-- Mode (550) even though the tier is a price band -- the rail read as unordered inside each colour.
 	table.sort(S.abilityRoster, function(a, b)
 		local ra, rb = RarityConfig.rank(AbilityShopConfig.rarityOf(a)), RarityConfig.rank(AbilityShopConfig.rarityOf(b))
 		if ra ~= rb then
 			return ra < rb
+		end
+		local pa, pb = AbilityShopConfig.priceOf(a), AbilityShopConfig.priceOf(b)
+		if pa ~= pb then
+			return pa < pb
 		end
 		local ca, cb = AbilityConfigs.get(a), AbilityConfigs.get(b)
 		return (if ca then ca.Name else a) < (if cb then cb.Name else b)
@@ -403,7 +410,7 @@ function KartShowcaseController:Start()
 		["not-enough-volts"] = GarageRefresh.denyPurchase,
 	}
 	local function refused(action, id, reason)
-		Notice.flash(REFUSAL[reason] or "That didn't go through")
+		Notice.fail(REFUSAL[reason] or "That didn't go through")
 		local flinch = FLINCH[reason]
 		if flinch then
 			flinch()
@@ -439,7 +446,10 @@ function KartShowcaseController:Start()
 		zones = { Transitions.Zone.Garage, Transitions.Zone.Training },
 		exit = function()
 			if open then
-				KartShowcaseController.Close() -- server revoked it (a match started); close properly
+				-- Through the registry, NOT Close() directly: a bare Close leaves MenuManager's entry
+				-- reading open, and its next open() returns early as a no-op — the garage that could
+				-- never be reopened for the rest of the session after a match revoked it.
+				MenuManager.close("Garage", true)
 			else
 				KartShowcaseController.releaseGarage()
 			end

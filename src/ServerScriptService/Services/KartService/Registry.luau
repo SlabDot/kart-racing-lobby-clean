@@ -62,21 +62,45 @@ function KartRegistry.velocityByModel(model: Instance): number?
 	return if inst and inst.state then inst.state.velocity else nil
 end
 
--- Headroom over a kart's own BaseTopSpeed covering every bonus that legally stacks on it: coins
--- (1.15x), surface speedMult, drift-release (+13), NitroBoost (+30), sustain, catch-up, ability
--- multipliers. 2.0 clears all of that at once, which is the right size: these gates exist to catch
--- 200x, not 1.1x, and the lap cap makes a small overshoot worth nothing anyway.
+-- PEAK headroom: the largest instantaneous bonus stack that is legal for a moment -- NitroBoost
+-- (+30), drift-release (+13), a fling, a client resuming after a hitch. Sizes the burst allowance
+-- only; it is NOT a speed a kart may hold.
 local SPEED_HEADROOM = 2.0
+-- SUSTAINED headroom: what a kart may average indefinitely -- coins (1.15x) x surface speedMult,
+-- plus room for catch-up. Deliberately far below peak, because the two being one number is what let
+-- a speed hack sit at 2x base forever and have both gates call it legal: a token bucket bounds
+-- sustained rate to its REFILL rate, so refilling at peak bounds nothing.
+-- Live on workspace (Kart_SustainedHeadroom) so a false-positive wave is a tweak, not a deploy.
+local SUSTAINED_HEADROOM_DEFAULT = 1.6
+local SUSTAINED_ATTR = "Kart_SustainedHeadroom"
 local FALLBACK_TOP_SPEED = 140
 
--- The fastest a kart could plausibly be travelling. BOTH anti-cheat gates (the pose budget in
--- Net/PoseGuard and the lap-progress cap in LapTracker) bound against this one number rather than
--- each inventing their own, so they can never disagree about what "too fast" means.
--- See docs/anticheat.md.
-function KartRegistry.plausibleTopSpeed(userId: number): number
+-- Cached, not read per packet: this sits on the 1500/s pose path (see docs/anticheat.md).
+local sustainedHeadroom = SUSTAINED_HEADROOM_DEFAULT
+local function readSustained()
+	local n = workspace:GetAttribute(SUSTAINED_ATTR)
+	sustainedHeadroom = if typeof(n) == "number" and n > 0 then n else SUSTAINED_HEADROOM_DEFAULT
+end
+readSustained()
+workspace:GetAttributeChangedSignal(SUSTAINED_ATTR):Connect(readSustained)
+
+local function baseTopSpeed(userId: number): number
 	local inst = byUserId[userId]
 	local base = inst and inst.stats and inst.stats.BaseTopSpeed
-	return (if typeof(base) == "number" and base > 0 then base else FALLBACK_TOP_SPEED) * SPEED_HEADROOM
+	return if typeof(base) == "number" and base > 0 then base else FALLBACK_TOP_SPEED
+end
+
+-- The fastest a kart could plausibly be travelling FOR AN INSTANT. Sizes burst allowances only.
+-- BOTH anti-cheat gates (the pose budget in Net/PoseGuard and the lap-progress cap in LapTracker)
+-- bound against these two numbers rather than each inventing their own, so they can never disagree
+-- about what "too fast" means. See docs/anticheat.md.
+function KartRegistry.plausibleTopSpeed(userId: number): number
+	return baseTopSpeed(userId) * SPEED_HEADROOM
+end
+
+-- The fastest a kart may AVERAGE. This is the number that actually bounds a speed hack.
+function KartRegistry.sustainedTopSpeed(userId: number): number
+	return baseTopSpeed(userId) * sustainedHeadroom
 end
 
 return KartRegistry

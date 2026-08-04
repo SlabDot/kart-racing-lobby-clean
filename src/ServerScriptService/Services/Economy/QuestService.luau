@@ -228,12 +228,12 @@ function QuestService.Status(player: Player): string
 		QuestService.streakMultiplier(math.max(1, streakCount))
 	) }
 	if type(quests) == "table" and type(quests.Set) == "table" then
-		for _, id in quests.Set do
+		for slot, id in quests.Set do
 			local quest = QuestConfig.get(id)
 			if quest then
 				table.insert(lines, string.format(
-					"  %s %-8s %s — %d/%d%s (+%d⚡)",
-					quest.icon, id, quest.title,
+					"  [%d] %s %-8s %s — %d/%d%s (+%d⚡)",
+					slot, quest.icon, id, quest.title,
 					math.min(quest.target, tonumber(progress[id]) or 0), quest.target,
 					if claimed[id] then " ✓DONE" else "", quest.volts
 				))
@@ -287,6 +287,41 @@ function QuestService.Snapshot(player: Player): Snapshot?
 		multiplier = QuestService.streakMultiplier(streakCount),
 		quests = rows,
 	}
+end
+
+-- Today's rolled set, in slot order.
+function QuestService.SetIds(player: Player): { string }
+	if not DataService:GetProfile(player) then
+		return {}
+	end
+	rollDaily(player)
+	local quests = DataService:Get(player, "Quests")
+	if type(quests) == "table" and type(quests.Set) == "table" then
+		return table.clone(quests.Set)
+	end
+	return {}
+end
+
+-- Turn what a dev typed into a quest id: nothing -> the first unclaimed quest, a slot number -> that
+-- position in today's set, otherwise the id itself. Nobody should have to read an id off the console
+-- and type it back, so every Dev* entry point takes a token rather than a bare id.
+function QuestService.ResolveId(player: Player, token: string?): string?
+	local ids = QuestService.SetIds(player)
+	local slot = tonumber(token)
+	if slot then
+		return ids[math.floor(slot)]
+	end
+	if token then
+		return if table.find(ids, token) then token else nil
+	end
+	local quests = DataService:Get(player, "Quests")
+	local claimed = if type(quests) == "table" then quests.Claimed or {} else {}
+	for _, id in ids do
+		if not claimed[id] then
+			return id
+		end
+	end
+	return nil
 end
 
 -- Force one of today's quests to complete (progress -> target, pay + announce). Returns false if the
@@ -362,14 +397,34 @@ function QuestService:Init()
 end
 
 function QuestService:Start()
+	local Players = game:GetService("Players")
+
 	DataService.ProfileLoaded:Connect(function(player)
 		rollDaily(player)
 	end)
-	for _, player in game:GetService("Players"):GetPlayers() do
+	for _, player in Players:GetPlayers() do
 		if DataService:GetProfile(player) then
 			rollDaily(player)
 		end
 	end
+
+	-- Sitting in the lobby produces no gains, so without this a player who crosses UTC midnight keeps
+	-- yesterday's set (and loses the streak advance) until they race or rejoin. rollDaily is idempotent
+	-- per day, so a coarse tick is enough.
+	task.spawn(function()
+		local day = todayUTC()
+		while true do
+			task.wait(30)
+			if todayUTC() ~= day then
+				day = todayUTC()
+				for _, player in Players:GetPlayers() do
+					if DataService:GetProfile(player) then
+						rollDaily(player)
+					end
+				end
+			end
+		end
+	end)
 end
 
 return QuestService

@@ -22,9 +22,6 @@ local function findRemote(name: string): RemoteEvent?
 	return if r and r:IsA("RemoteEvent") then r else nil
 end
 
-local BAD = Color3.fromRGB(255, 110, 90)
-local GOOD = Color3.fromRGB(150, 235, 160)
-
 -- Command output is a few lines, not one word, so the toast holds longer the more it has to say.
 local function readTime(text: string): number
 	local lines = 1
@@ -57,7 +54,12 @@ function AnnounceBanner.attach()
 	whenReady("AdminNotice", function(remote)
 		remote.OnClientEvent:Connect(function(text, bad)
 			if type(text) ~= "string" or #text == 0 then return end
-			Notice.flash(text, { color = if bad == true then BAD else GOOD, duration = readTime(text) })
+			-- `bad` picks the TEMPLATE, not a tint: the toast's colour is the whole signal now, and while
+			-- this said it in a Color3 the flag was dropped and every failed command came back green.
+			Notice.toast(text, {
+				kind = if bad == true then "bad" else "good",
+				duration = readTime(text),
+			})
 		end)
 	end)
 end

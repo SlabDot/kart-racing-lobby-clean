@@ -545,10 +545,18 @@ local function respawnRacerAfterDeath(player: Player, character: Model)
 	end
 	if player.Parent ~= Players or player.Character ~= character then return end
 
+	-- Charged to the Unstuck clock; see the matching note in Match.respawnRacer.
+	local owed = KartService:RecoveryCooldownRemaining(player)
+	if owed > 0 then
+		task.wait(owed)
+		if player.Parent ~= Players or player.Character ~= character then return end
+	end
+
 	local target = KartService:GetLastRoadCFrame(player) or participantSpawnFloor[player]
 	if not target then return end
 
 	local model = KartService:SpawnFor(player, nil, target)
+	KartService:StampRecovery(player)
 	if model then
 		model:SetAttribute("TeamId", teamAttrFor(player))
 	end

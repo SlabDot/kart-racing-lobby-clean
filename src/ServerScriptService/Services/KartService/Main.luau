@@ -54,6 +54,11 @@ local counters = { nextCollisionId = 1 }
 -- destroy (keyed by Player, not inst) so a death/fall mid-race can put the player
 -- back on the track instead of at a lobby pad. Cleared on PlayerRemoving.
 local lastRoadCFrame: { [Player]: CFrame } = {}
+-- When each player last got a free reposition, by ANY route. Keyed by Player, not inst, because the
+-- thing it exists to stop is laundering the cooldown through a kart rebuild: Humanoid health is
+-- client-writable for your own character, so dying was an unstuck that skipped the wait
+-- (docs/anticheat.md). Unstuck and death-respawn share one clock so neither refills the other.
+local lastRecoveryAt: { [Player]: number } = {}
 -- Per-match-layer RoadNodes folder (the map instance's GameLogic.RoadNodes), keyed by MatchId. Concurrent
 -- instanced matches each load their own map at a different arena slot, so a kart's respawn must resolve
 -- to ITS match's nodes — a global tag scan could snap a fallen kart onto another match's track. Match
@@ -371,6 +376,19 @@ function KartService:GetLastRoadCFrame(player: Player): CFrame?
 	return lastRoadCFrame[player]
 end
 
+-- Seconds still owed before this player may be repositioned again, 0 if they are clear.
+function KartService:RecoveryCooldownRemaining(player: Player): number
+	local last = lastRecoveryAt[player]
+	if not last then
+		return 0
+	end
+	return math.max(0, Config.UNSTUCK_COOLDOWN_SECONDS - (os.clock() - last))
+end
+
+function KartService:StampRecovery(player: Player)
+	lastRecoveryAt[player] = os.clock()
+end
+
 function KartService:SetFallRescueY(y: number?)
 	customFallRescueY = y
 end
@@ -484,6 +502,12 @@ function KartService:Start()
 		CollisionGroups = CollisionGroups,
 		applyCoinDelta = applyCoinDelta,
 		isDriverMounted = isDriverMounted,
+		recoveryRemaining = function(player: Player)
+			return KartService:RecoveryCooldownRemaining(player)
+		end,
+		stampRecovery = function(player: Player)
+			KartService:StampRecovery(player)
+		end,
 		destroyKart = destroyKart,
 		rebuildServerCastFilters = lifecycle.rebuildServerCastFilters,
 		setEquippedKart = lifecycle.setEquippedKart,
@@ -543,6 +567,7 @@ function KartService:Start()
 		-- just finds nothing left.
 		KartService:DespawnFor(player)
 		lastRoadCFrame[player] = nil
+		lastRecoveryAt[player] = nil
 		drowning[player] = nil
 	end)
 

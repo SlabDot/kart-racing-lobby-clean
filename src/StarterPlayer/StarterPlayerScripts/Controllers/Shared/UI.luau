@@ -37,6 +37,9 @@ UI.Huds = {
 	-- spectate all still blank it — it only spares it during matchmaking, where its child is the point.
 	LobbyHUD = { keep = { matchmaking = true } },
 	LobbyInfoHud = "lobby",
+	-- The queue board (who else is forming a match). Chrome, except while YOU are queueing: watching
+	-- the other stations fill is the point of it, so it survives `matchmaking` like the versus strip.
+	QueueBoard = { keep = { matchmaking = true } },
 	-- The Volts pill: chrome, so it hides once a match/vote/spectate starts -- but it is also the ONLY
 	-- wallet on screen now (the garage's own currency widget is gone), so it has to survive `showcase`.
 	-- CurrencyHudController re-docks it top-right there; in the lobby it sits top-centre.
@@ -55,7 +58,12 @@ UI.Huds = {
 	-- and the search banner live INSIDE this container, so letting the queue context blank it takes the
 	-- one thing the pad exists to show down with it. A context whose whitelist names anything in here
 	-- has to be listed, or the exclusive pass never gets a say.
-	LobbyUI = { keep = { modal = true, matchmaking = true } },
+	-- `showcase` is the third for exactly that reason: the Volts pill is a Frame in here, and the garage
+	-- whitelists it. Disabling the container would take the pill down with it however the pill's own
+	-- policy reads — the container's answer always wins, because it is the thing being switched off.
+	-- Everything else in here still goes dark in the garage: each child is a unit the exclusive pass
+	-- hides on its own.
+	LobbyUI = { keep = { modal = true, matchmaking = true, showcase = true } },
 	-- KartsGarage is the garage (2D design) — fully owned by KartShowcaseController, which enables it on
 	-- Open and disables it on Close. It must NOT be chrome, or the showcase context would hide itself.
 	-- The PLAY button + party dock live in LobbyHUD (chrome above). The mode picker itself is
@@ -158,7 +166,17 @@ local EXCLUSIVE = {
 	-- only things on screen until the player leaves the queue. LobbyHUD is whitelisted for its JoinNoti
 	-- child (the queue card the pad exists to show) — PlayMenuController hides the HUD's other children
 	-- itself, since they are not units of their own.
-	matchmaking = { LobbyHUD = true, SearchingForPlayer = true, GamemodeHolder = true },
+	-- Invite Friends (with its scrim) is whitelisted because `matchmaking` tracks being FOCUSED on the
+	-- queue — which outlives the picker menu itself, since you stay queued after it closes. The invite
+	-- panel is a "panel"-group member now and REPLACES the picker rather than stacking on it (it hands
+	-- you back on dismiss), but it still has to be visible while that context is up.
+	matchmaking = {
+		LobbyHUD = true,
+		SearchingForPlayer = true,
+		GamemodeHolder = true,
+		["Invite Friends"] = true,
+		InviteScrim = true,
+	},
 	-- Viewing another player's profile: the card is the whole screen, so the lobby chrome, the daily
 	-- tasks strip and the touch controls all clear out behind it. Set by PlayerProfileController.
 	profile = { PlayerProfileUI = true },
@@ -169,6 +187,11 @@ local EXCLUSIVE = {
 	-- GiftPicker + its scrim ride along too: the gift button is ON a shelf card, so the picker it opens
 	-- is part of the shop, not something that replaced it.
 	stockShop = { StockShop = true, Notice = true, GiftPicker = true, GiftScrim = true },
+	-- Finishing the LAST daily task: the strip flies to screen centre over a blurred world for ~3s, so
+	-- for those seconds it is the only thing on screen. TasksScrim is its tint — a sibling Frame in the
+	-- SharedUI container (see LobbyUIController), so it is a unit of its own here and has to be listed
+	-- or the pass blanks the very thing it is dimming behind. Set by LobbyUIController.
+	tasksDone = { TasksFrame = true, TasksScrim = true },
 }
 
 -- Zoneless: the settings panel is opened from the topbar gear in EVERY zone, so an exclusive context
@@ -209,6 +232,23 @@ local pg: Instance? = nil
 local changedSubs: { () -> () } = {}
 local activeContexts: { [string]: boolean } = {}
 local exclusiveHidden: { [Instance]: boolean } = {} -- nodes (ScreenGui or Frame) we force-hid for an exclusive context
+
+-- Nodes whose visibility belongs to a CONTROLLER rather than a policy — every panel in this game, since
+-- they are whitelist entries and not UI.Huds entries. The restore pass below cannot tell "I hid this"
+-- from "its owner closed it while I had it hidden" (both are just a hidden node), so it asks the owner.
+-- See UI.own for what that fixes.
+local ownedNodes: { [Instance]: () -> boolean } = {}
+
+-- False only when a claim exists AND says the node should be down. Unclaimed nodes (the kart HUD,
+-- mobile controls, banners) keep the restore-everything behaviour, which is right for them.
+local function wantedByOwner(node: Instance): boolean
+	local fn = ownedNodes[node]
+	if not fn then
+		return true
+	end
+	local ok, want = pcall(fn)
+	return not ok or want == true
+end
 local initialized = false
 
 local function gui(): Instance?
@@ -315,8 +355,10 @@ end
 -- activeContexts would pick either one at random. The end screen outranks the spectate bar.
 -- `matchmaking` is last: it is a lobby state, so anything that means a match actually started (results,
 -- spectate) outranks a queue that is on its way out anyway.
+-- `tasksDone` is LAST on purpose: it is a 3-second flourish, so anything that means the player is
+-- actually doing something (queueing, a race ending, a panel) outranks it and takes the screen back.
 local EXCLUSIVE_PRIORITY =
-	{ "results", "abilityPick", "spectate", "showcase", "matchmaking", "stockShop", "profile" }
+	{ "results", "abilityPick", "spectate", "showcase", "matchmaking", "stockShop", "profile", "tasksDone" }
 
 -- The whitelist of the highest-priority active exclusive context, or nil if none is active.
 local function exclusiveWhitelist(): { [string]: boolean }?
@@ -406,7 +448,15 @@ local function applyExclusive()
 			-- policy is the newer answer: a spectate bar hidden by `results` must NOT come back when that
 			-- clears, because `spectate` is gone too. Restoring it verbatim is what left the spectate bar
 			-- (and the Tab list, whose "manual" policy is only ever forced off) parked over the lobby.
-			if node.Parent and UI.Huds[node.Name] == nil and not SELF_OWNED[node.Name] then
+			-- wantedByOwner is the same idea one step further out: a claimed node's controller may have
+			-- closed it while we had it blanked, and handing it back is how a panel ends up on screen
+			-- with its own menu flagged shut (close button dead, because close() early-returns).
+			if
+				node.Parent
+				and UI.Huds[node.Name] == nil
+				and not SELF_OWNED[node.Name]
+				and wantedByOwner(node)
+			then
 				setShown(node, true)
 			end
 			exclusiveHidden[node] = nil
@@ -455,6 +505,23 @@ end
 
 -- For HUDs that drive their own Visible outside this registry (the in-game HUD sections) and so have
 -- to know when to stand down. Registry-managed HUDs should use a policy instead.
+-- Claim a node whose visibility belongs to a CONTROLLER rather than to a policy, with a predicate for
+-- "should this be up right now". The restore pass consults it instead of blindly switching the node
+-- back on — and it is asked at RESTORE time, which is the only moment the answer is knowable.
+--
+-- Every panel in this game is such a node: they are whitelist entries, not UI.Huds entries, so the
+-- restore had nothing to go on and could not tell "I hid this" from "its owner closed it while I had
+-- it hidden". Both are just a hidden node. So an exclusive that blanked a panel on its way past would
+-- switch it back ON when it cleared: enter training with the backpack open (`abilityPick` blanks it,
+-- closeGroup closes it underneath), come back, and the backpack is on screen while MenuManager has it
+-- down as closed — which is also why its close button did nothing, close() returning early on a menu
+-- that is already flagged shut.
+function UI.own(node: Instance?, isWanted: () -> boolean)
+	if node then
+		ownedNodes[node] = isWanted
+	end
+end
+
 function UI.contextActive(context: string): boolean
 	return contextActive(context)
 end

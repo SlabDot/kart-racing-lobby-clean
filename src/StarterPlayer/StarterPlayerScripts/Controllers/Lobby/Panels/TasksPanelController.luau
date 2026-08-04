@@ -17,7 +17,6 @@ local QuestConfig = require(Config.QuestConfig)
 local Controllers = script:FindFirstAncestor("Controllers")
 local SharedUI = Controllers:WaitForChild("Shared")
 local UIAnim = require(SharedUI:WaitForChild("UIAnim"))
-local UiSound = require(SharedUI:WaitForChild("UiSound"))
 local HudScale = require(SharedUI:WaitForChild("HudScale"))
 local MenuManager = require(SharedUI:WaitForChild("MenuManager"))
 local UI = require(SharedUI:WaitForChild("UI"))
@@ -123,7 +122,8 @@ local function paint(animate: boolean?)
 					UIAnim.punch(reward, 1.45)
 					UIAnim.flash(reward, Color3.fromRGB(255, 214, 110))
 				end
-				UiSound.play(UiSound.REWARD, 0.55)
+				-- No sound here: the always-on task strip owns the completion cue and this panel sits on
+				-- top of it, so playing it again just doubles the same hit.
 			end
 		end
 		claimedSeen[id] = isClaimed
@@ -231,6 +231,7 @@ function TasksPanelController:Init()
 	-- "panel" group: opening any other panel closes this one (and X closes it).
 	MenuManager.register("Quests", {
 		group = "panel",
+		roots = { main :: GuiObject },
 		modal = true,
 		freeze = false, -- a lobby overlay: keep walking while you read it
 		setOpen = function(on)

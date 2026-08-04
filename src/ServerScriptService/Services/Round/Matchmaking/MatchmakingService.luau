@@ -132,6 +132,12 @@ local function canQueue(player: Player): boolean
 	if typeof(matchId) == "string" and matchId ~= "" then
 		return false
 	end
+	-- Lazy: LobbyQueueService requires us for HasTicket, so a top-level require is a cycle.
+	-- A pad party is handed to MatchLaunch before the match stamps MatchId, and in that window
+	-- MatchId alone says they're free — which is how one player ends up in two launches.
+	if Import("LobbyQueueService").IsCommitted(player.UserId) then
+		return false
+	end
 	return true
 end
 

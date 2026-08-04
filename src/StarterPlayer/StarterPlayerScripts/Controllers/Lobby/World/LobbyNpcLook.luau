@@ -1,9 +1,14 @@
 --!strict
 --@title: LobbyNpcLook
 --[[@description:
-	Tilts the ability shop merchant's head toward the local player's camera, so every client sees
-	Armin looking at THEM rather than at whoever the server picked. Client-only for that reason;
-	the pose is layered on top of the idle clip the server plays (LobbyNpcIdle).
+	Turns the ability shop merchant's head toward the local player's camera, so every client sees
+	Armin looking at THEM rather than at whoever the server picked.
+
+	The rig is a modern constraint-driven avatar (AnimationConstraint joints, no Motor6Ds) owned by
+	the server, so a client-side write to the neck's Transform is discarded by replication -- the
+	head is instead drawn by LOCAL copies of the head and its accessories, rotated about the neck
+	while the real ones are hidden with LocalTransparencyModifier. The clones track the replicated
+	parts every frame, so the server's idle clip (LobbyNpcIdle) still drives everything else.
 ]]
 
 local RunService = game:GetService("RunService")
@@ -19,29 +24,71 @@ local MAX_PITCH = math.rad(13)
 -- Past this he gives up instead of holding a clamped stare at a wall while the player is behind him.
 local ABANDON_YAW = math.rad(95)
 local FALLOFF_YAW = math.rad(65) -- where giving up starts to ease in
-local RANGE = 55
-local FALLOFF_RANGE = 40
+local RANGE = 140
+local FALLOFF_RANGE = 100
 local TURN_RATE = 4 -- exponential approach per second
 
-local function neckOf(npc: Model): any
-	for _, inst in npc:GetDescendants() do
-		if inst.Name == "Neck" and (inst:IsA("Motor6D") or inst:IsA("AnimationConstraint")) then
-			return inst
+type Piece = { source: BasePart, clone: BasePart }
+
+-- A clone of a rig part carries the joints and welds that attached the original, and those still
+-- point at the real rig's attachments: left in place they would drag the actual NPC around.
+local function stripJoints(part: BasePart)
+	for _, inst in part:GetDescendants() do
+		if inst:IsA("JointInstance") or inst:IsA("Constraint") or inst:IsA("WeldConstraint") then
+			inst:Destroy()
 		end
 	end
-	return nil
 end
 
--- The rest frames of R15 neck attachments are axis-aligned with the torso, so a rotation in torso
--- space can be written straight into the joint. Left-multiplied so the clip's own head motion is
--- carried along by the turn rather than replaced by it, and written after RenderPriority.Character
--- so it lands on top of the animator's pose for the frame instead of under it.
-local function bind(neck: any, head: BasePart, torso: BasePart, onLost: () -> ())
+local function copy(source: BasePart, parent: Instance): Piece
+	local clone = source:Clone()
+	stripJoints(clone)
+	clone.Anchored = true
+	clone.CanCollide = false
+	clone.CanQuery = false
+	clone.CanTouch = false
+	clone.Parent = parent
+	source.LocalTransparencyModifier = 1
+	source.CastShadow = false
+	return { source = source, clone = clone }
+end
+
+local function piecesOf(npc: Model, head: BasePart, parent: Instance): { Piece }
+	local pieces = { copy(head, parent) }
+	for _, inst in npc:GetChildren() do
+		if inst:IsA("Accessory") then
+			local handle = inst:FindFirstChild("Handle")
+			-- Hats and the face mask ride the head, so they have to turn with it; anything welded
+			-- elsewhere on the body is left alone.
+			if handle and handle:IsA("BasePart") and (handle.Position - head.Position).Magnitude < 4 then
+				table.insert(pieces, copy(handle :: BasePart, parent))
+			end
+		end
+	end
+	return pieces
+end
+
+local function release(pieces: { Piece }, holder: Folder)
+	for _, piece in pieces do
+		if piece.source.Parent then
+			piece.source.LocalTransparencyModifier = 0
+			piece.source.CastShadow = true
+		end
+	end
+	holder:Destroy()
+end
+
+local function bind(npc: Model, head: BasePart, torso: BasePart, neckOffset: Vector3, onLost: () -> ())
+	local holder = Instance.new("Folder")
+	holder.Name = BIND_NAME
+	holder.Parent = Workspace
+	local pieces = piecesOf(npc, head, holder)
 	local yaw, pitch = 0, 0
 
 	RunService:BindToRenderStep(BIND_NAME, Enum.RenderPriority.Character.Value + 1, function(dt)
-		if not (neck.Parent and head.Parent and torso.Parent) then
+		if not (head.Parent and torso.Parent) then
 			RunService:UnbindFromRenderStep(BIND_NAME)
+			release(pieces, holder)
 			onLost()
 			return
 		end
@@ -66,23 +113,40 @@ local function bind(neck: any, head: BasePart, torso: BasePart, onLost: () -> ()
 		local alpha = 1 - math.exp(-TURN_RATE * dt)
 		yaw += (wantYaw * weight - yaw) * alpha
 		pitch += (wantPitch * weight - pitch) * alpha
-		neck.Transform = CFrame.Angles(pitch, yaw, 0) * neck.Transform
+
+		-- Rotate about the neck joint, in the torso's axes rather than the head's own, so the turn
+		-- stays level with his body however the idle clip has him leaning.
+		local pivot = (head.CFrame * CFrame.new(neckOffset)).Position
+		local basis = torso.CFrame.Rotation
+		local turn = CFrame.new(pivot) * basis * CFrame.Angles(pitch, yaw, 0) * basis:Inverse() * CFrame.new(-pivot)
+		for _, piece in pieces do
+			if piece.source.Parent then
+				piece.source.LocalTransparencyModifier = 1
+				piece.clone.CFrame = turn * piece.source.CFrame
+			end
+		end
 	end)
 end
 
--- Streaming replaces the whole rig, so losing the joint means waiting for the next one rather than
+-- Streaming replaces the whole rig, so losing the head means waiting for the next one rather than
 -- staying dead for the session.
 local function resolve()
 	while true do
 		local npc = Workspace:FindFirstChild(NPC_NAME, true)
-		local neck = if npc and npc:IsA("Model") then neckOf(npc :: Model) else nil
 		local head = npc and npc:FindFirstChild("Head")
 		local torso = npc and (npc:FindFirstChild("UpperTorso") or npc:FindFirstChild("Torso"))
-		if neck and head and head:IsA("BasePart") and torso and torso:IsA("BasePart") then
+		if npc and npc:IsA("Model") and head and head:IsA("BasePart") and torso and torso:IsA("BasePart") then
+			local neck = head:FindFirstChild("NeckRigAttachment") :: Attachment?
 			local lost = false
-			bind(neck, head :: BasePart, torso :: BasePart, function()
-				lost = true
-			end)
+			bind(
+				npc :: Model,
+				head :: BasePart,
+				torso :: BasePart,
+				if neck then neck.CFrame.Position else Vector3.new(0, -0.6, 0),
+				function()
+					lost = true
+				end
+			)
 			repeat
 				task.wait(1)
 			until lost

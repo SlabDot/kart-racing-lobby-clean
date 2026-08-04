@@ -25,6 +25,7 @@ local Kart = Shared:WaitForChild("Kart")
 local KartConfigs = require(Kart:WaitForChild("Config"):WaitForChild("KartConfigs"))
 local Types = require(Kart:WaitForChild("Types"))
 local MathUtil = require(Kart:WaitForChild("Util"):WaitForChild("MathUtil"))
+local MatchScene = require(Shared:WaitForChild("MatchScene"))
 local CameraFreeLook = require(script.Parent:WaitForChild("CameraFreeLook"))
 local Import = require(script:FindFirstAncestor("Controllers").Shared.Import)
 local InputGather = Import("InputGather")
@@ -235,6 +236,7 @@ local Sm = {
 	speedLag = 0, -- trailing average of speed; gap vs current = the gain
 	up = Vector3.yAxis,
 	occlude = math.huge, -- allowed camera distance after the occlusion pull-in
+	groundLift = 0, -- studs the ground clamp is currently raising the lens by
 }
 
 -- Occlusion pull-in. The rig never checked geometry at all, which is survivable on a kart whose
@@ -245,13 +247,31 @@ local OCCLUDE_MIN = 3.0 -- never pull tighter than this, even in a corner
 local OCCLUDE_RELEASE_TAU = 0.28
 -- Above this |normal.Y| a hit is a floor, not a wall, and gets the ground clamp instead of a pull-in.
 local OCCLUDE_FLOOR_NORMAL = 0.7
--- Ground clamp probe: start above the lens so a camera already buried still finds the surface.
+-- Ground clamp probe. Starting above the lens is what lets a camera already inside a ramp find its
+-- way back out, but every stud of head start is also a stud of ceiling the probe can mistake for
+-- floor, so it is only spent when the occlusion cast says we really are behind terrain (see
+-- `buried` in step). In open air the probe starts at the lens and can only ever find real floor.
 local GROUND_PROBE_UP = 8
 local GROUND_PROBE_DOWN = 14
 local GROUND_CLEARANCE = 1.5
+local GROUND_NORMAL_MIN = 0.5 -- a downward ray grazing a wall face is not a floor hit
+-- The lift is an eased channel, not a raw clamp on camPos.Y. The probe result jumps by studs
+-- whenever it crosses a kerb, a ramp lip, another kart or a streaming boundary, and a raw clamp
+-- turned every one of those into a vertical teleport -- including a full release to 0 on any frame
+-- the ray found nothing at all. Fast up (never leave the lens visibly under the road), slow down.
+local GROUND_LIFT_RISE_TAU = 0.08
+local GROUND_LIFT_FALL_TAU = 0.22
 local occludeParams = RaycastParams.new()
 occludeParams.FilterType = Enum.RaycastFilterType.Exclude
 occludeParams.RespectCanCollide = true -- decorative non-collidable art must not yank the camera
+
+-- Occlusion / ground filter. Other players' karts and their characters are traffic, not scenery:
+-- letting them register yanked the lens in (and the ground probe up) every time one drove behind or
+-- under you. Excluding the Karts folders covers every scene's karts, including ones that spawn
+-- later. Rebuilt on an interval rather than per frame -- it only changes on a spawn or a join.
+local FILTER_REFRESH = 0.25
+local filterAge = math.huge
+local ignoreList: { Instance } = {}
 
 -- Framing scale for the mounted kart, from its measured silhouette. 1 = the reference kart.
 -- Resolved once per mount in start() — the extents can't change without a respawn.
@@ -327,6 +347,22 @@ local function orbitFocus(fallback: Vector3): Vector3
 	if vseat then return vseat.Position end
 
 	return m:GetPivot().Position
+end
+
+local function refreshOccludeFilter(dt: number)
+	filterAge += dt
+	if filterAge < FILTER_REFRESH then return end
+	filterAge = 0
+	table.clear(ignoreList)
+	for _, folder in MatchScene.allKartFolders() do
+		table.insert(ignoreList, folder)
+	end
+	if kartModel then table.insert(ignoreList, kartModel) end -- lobby/training karts can sit outside a scene
+	for _, p in Players:GetPlayers() do
+		local char = p.Character
+		if char then table.insert(ignoreList, char) end
+	end
+	occludeParams.FilterDescendantsInstances = ignoreList
 end
 
 local function readPose(): (Vector3, number)
@@ -602,18 +638,14 @@ local function step(dt: number)
 	-- rig in and therefore down.
 	--   WALL  (normal mostly horizontal) -> pull in along the view axis.
 	--   FLOOR (normal mostly up)         -> leave the distance alone and lift the camera clear.
-	-- Filter is rebuilt per frame: the kart model and the character both change across a respawn,
-	-- and neither should ever occlude the shot.
-	local ignore: { Instance } = {}
-	if kartModel then table.insert(ignore, kartModel) end
-	local ownChar = Players.LocalPlayer.Character
-	if ownChar then table.insert(ignore, ownChar) end
-	occludeParams.FilterDescendantsInstances = ignore
+	refreshOccludeFilter(dt)
 
 	local toCam = camPos - anchor
 	local camDist = toCam.Magnitude
+	local occHit: RaycastResult? = nil
 	if camDist > 1e-3 then
-		local hit = Workspace:Raycast(anchor, toCam, occludeParams)
+		occHit = Workspace:Raycast(anchor, toCam, occludeParams)
+		local hit = occHit
 		local allowed = if hit and math.abs(hit.Normal.Y) < OCCLUDE_FLOOR_NORMAL
 			then math.max((hit.Position - anchor).Magnitude - OCCLUDE_SKIN, OCCLUDE_MIN)
 			else camDist
@@ -627,16 +659,29 @@ local function step(dt: number)
 
 	-- Ground clamp: probe down onto whatever is under the lens and float above it. This is what
 	-- keeps the camera out of a ramp, and it can only ever raise the rig, never lower it.
+	--
+	-- The head start only applies when the kart->lens ray was blocked by something floor-like, i.e.
+	-- the lens really is on the far side of terrain. In open air it is 0, so the probe cannot reach
+	-- up and mistake a bridge deck or tunnel roof a few studs overhead for our road and slam the rig
+	-- onto it. The lift then rides an eased channel, so a probe that misses entirely (void,
+	-- unstreamed terrain, a ramp lip flickering in and out) decays instead of dropping in one frame.
+	local buried = occHit ~= nil and math.abs(occHit.Normal.Y) >= OCCLUDE_FLOOR_NORMAL
+	local probeUp = if buried then GROUND_PROBE_UP else 0
 	local groundHit = Workspace:Raycast(
-		camPos + Vector3.yAxis * GROUND_PROBE_UP,
-		Vector3.yAxis * -(GROUND_PROBE_UP + GROUND_PROBE_DOWN),
+		camPos + Vector3.yAxis * probeUp,
+		Vector3.yAxis * -(probeUp + GROUND_PROBE_DOWN),
 		occludeParams)
-	if groundHit then
-		local floor = groundHit.Position.Y + GROUND_CLEARANCE
-		if camPos.Y < floor then
-			camPos = Vector3.new(camPos.X, floor, camPos.Z)
-		end
+	local liftTarget = 0
+	if groundHit and groundHit.Normal.Y >= GROUND_NORMAL_MIN then
+		liftTarget = math.max(groundHit.Position.Y + GROUND_CLEARANCE - camPos.Y, 0)
 	end
+	if snap then
+		Sm.groundLift = liftTarget
+	else
+		local liftTau = if liftTarget > Sm.groundLift then GROUND_LIFT_RISE_TAU else GROUND_LIFT_FALL_TAU
+		Sm.groundLift += (liftTarget - Sm.groundLift) * alpha(dt, liftTau)
+	end
+	camPos += Vector3.yAxis * Sm.groundLift
 
 	local finalLookAt = lookAt:Lerp(focus, blend)
 
@@ -718,6 +763,7 @@ function KartCamera.start(model: Model, state: Types.KartState, stats: KartConfi
 	sizeMul = math.clamp((silhouette / TUNE.REF_SILHOUETTE) ^ TUNE.SIZE_COMPENSATION,
 		TUNE.SIZE_MUL_MIN, TUNE.SIZE_MUL_MAX)
 	prevYaw = 0
+	filterAge = math.huge -- the mounted kart changed; rebuild the ignore list on the next step
 	revertToken += 1 -- cancel any pending stop() revert; this is a live handover
 
 	-- Smooth handover: a kart SWITCH remounts a kart right where we were just framing. Keep the

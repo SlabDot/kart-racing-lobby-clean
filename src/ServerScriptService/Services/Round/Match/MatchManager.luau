@@ -164,11 +164,15 @@ function MatchManager:Begin(party: { players: { Player }, teams: { { number } }?
 	-- from under this one. Drop any already-in-match member (the queue path can't hit this, but the
 	-- debug entrypoints can).
 	local players: { Player } = {}
+	local inParty: { [number]: boolean } = {}
 	for _, p in party.players do
 		local mid = p:GetAttribute("MatchId")
-		if typeof(mid) == "string" and mid ~= "" then
+		if inParty[p.UserId] then
+			warn(string.format("[MatchManager] %s listed twice in the party — ignoring the repeat", p.Name))
+		elseif typeof(mid) == "string" and mid ~= "" then
 			warn(string.format("[MatchManager] %s already in match %q — not starting a duplicate", p.Name, mid))
 		else
+			inParty[p.UserId] = true
 			table.insert(players, p)
 		end
 	end
@@ -186,10 +190,26 @@ function MatchManager:Begin(party: { players: { Player }, teams: { { number } }?
 		end
 	end
 
-	local teams = party.teams
-	if type(teams) ~= "table" or #teams == 0 then
-		teams = {} -- FFA: one team per player
-		for _, p in players do
+	-- Teams are re-derived from the party that SURVIVED the filter above, never taken on trust: a
+	-- caller's list can name someone we just dropped, or the same userId on two sides (which is one
+	-- player racing against themselves). Everyone left over gets their own team, which is also the
+	-- FFA case — `teams` empty means the caller never had sides in mind.
+	local teams: { { number } } = {}
+	local placed: { [number]: boolean } = {}
+	for _, team in (type(party.teams) == "table" and party.teams or {}) :: { { number } } do
+		local kept: { number } = {}
+		for _, uid in team do
+			if inParty[uid] and not placed[uid] then
+				placed[uid] = true
+				table.insert(kept, uid)
+			end
+		end
+		if #kept > 0 then
+			table.insert(teams, kept)
+		end
+	end
+	for _, p in players do
+		if not placed[p.UserId] then
 			table.insert(teams, { p.UserId })
 		end
 	end
@@ -212,7 +232,7 @@ function MatchManager:Begin(party: { players: { Player }, teams: { { number } }?
 		-- After freeSlot: a rematch relaunches straight into the slot this match just gave up.
 		RematchService.close(m.id)
 		Log.print(`[MatchManager] match {m.id} ended ({activeCount} active)`)
-	end, party.bots, slotOffset, party.botTeamIds)
+	end, party.bots, slotOffset, party.botTeamIds, party.modeId)
 	active[id] = match
 	activeCount += 1
 	RematchService.open(id, players, {
@@ -263,6 +283,8 @@ function MatchManager:Init()
 			-- Leave, pressed on the win screen: get me out of this match NOW rather than at the end of
 			-- PostRace (see Start).
 			"MatchExit",
+			-- Duo (driver / gunner) role pick, opened at the head of Selection by DuoMode.
+			"DuoRoleOpen", "DuoRolePick", "DuoRoleState",
 		}
 	do
 		Network.getRemoteEvent(name)

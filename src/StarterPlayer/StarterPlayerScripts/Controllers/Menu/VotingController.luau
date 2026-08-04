@@ -71,7 +71,7 @@ local isOpen = false
 -- The winner is held until Selection is ready, with a floor so a fast map load can't flash it past
 -- unread, and a fallback so a match dying between the phases can't strand the grid on screen.
 local HANDOFF_FALLBACK = 8
-local MIN_WINNER_HOLD = 1.8
+local MIN_WINNER_HOLD = 3
 local resolvedAt: number? = nil
 local resolvedToken = 0
 
@@ -82,8 +82,8 @@ local URGENT_AT = 5 -- seconds left when the headline reddens and starts ticking
 
 -- One tick per second of the ballot clock, pitched up and louder once it turns urgent.
 local TICK_SOUND = "Timer Tick"
-local TICK_VOLUME = 0.3
-local TICK_URGENT_VOLUME = 0.5
+local TICK_VOLUME = 0.55
+local TICK_URGENT_VOLUME = 0.85
 local TICK_URGENT_PITCH = 1.12
 
 -- The authored headline is "CHOOSE MAP!" and it is kept -- the countdown is appended rather than
@@ -391,6 +391,10 @@ local function onVoteResolved(winner: string)
 	if titleShadow then titleShadow.Text = "MAP LOCKED IN!" end
 	if titleLabel then titleLabel.TextColor3 = CLOCK_CALM end
 	if titleHolder then UIAnim.punch(titleHolder, 1.22) end
+	-- Stop the ballot clock HERE, not down in releaseVote. The 4Hz countdown loop only guards on
+	-- voteEndsAt, so it used to repaint "CHOOSE MAP!  0s" (red, ticking, punching) over the lock-in a
+	-- quarter-second after it landed -- the winner never got to be the last thing on screen.
+	voteEndsAt = nil
 	lastShownSecond = nil
 	-- No cue on the lock-in: UiSound.REWARD is the Coin sample, and winning a map vote is not a payout.
 	-- No teardown here: handoff() runs when Selection actually opens (see onRoundPhase).

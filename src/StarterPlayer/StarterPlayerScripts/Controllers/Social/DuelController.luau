@@ -12,17 +12,22 @@ local Notice = require(Controllers:WaitForChild("Shared"):WaitForChild("Notice")
 
 local DuelController = {}
 
-local ACCENT = Color3.fromRGB(255, 170, 90)
 local CHALLENGE_TTL = 40 -- under DuelService's 45s, so the prompt never outlives the invite
+local RESULT_TIME = 2.5
 
 local function onChallenged(payload: any)
 	if type(payload) ~= "table" or typeof(payload.fromUserId) ~= "number" then
 		return
 	end
 	local fromUserId = payload.fromUserId
-	RequestPrompt.show(`⚔️ {payload.fromName or "A player"} challenged you to a 1v1`, CHALLENGE_TTL, function(accept)
-		Network:FireServer("DuelChallengeResponse", { fromUserId = fromUserId, accept = accept })
-	end)
+	RequestPrompt.show({
+		text = `{payload.fromName or "A player"} challenged you to a 1v1`,
+		ttl = CHALLENGE_TTL,
+		accept = "Fight",
+		respond = function(accept)
+			Network:FireServer("DuelChallengeResponse", { fromUserId = fromUserId, accept = accept })
+		end,
+	})
 end
 
 local function onResult(payload: any)
@@ -30,13 +35,17 @@ local function onResult(payload: any)
 		return
 	end
 	local who = if type(payload.name) == "string" then payload.name else "They"
-	local text = if payload.state == "sent" then `⚔️ Challenge sent to {who}`
-		elseif payload.state == "declined" then `{who} declined your 1v1`
-		elseif payload.state == "unavailable" then `{who} isn't free for a 1v1 right now`
-		elseif payload.state == "failed" then "The 1v1 couldn't start — try again"
-		else nil
-	if text then
-		Notice.flash(text, { color = ACCENT, duration = 2.5 })
+	-- Answered per outcome rather than as one line in one colour: three of these four are refusals, and
+	-- sharing a cue made "they declined" arrive looking exactly like "challenge sent".
+	local state = payload.state
+	if state == "sent" then
+		Notice.ok("Challenge sent", `To {who}`, { duration = RESULT_TIME })
+	elseif state == "declined" then
+		Notice.fail("1v1 declined", `{who} turned it down`, { duration = RESULT_TIME })
+	elseif state == "unavailable" then
+		Notice.fail("They're busy", `{who} isn't free for a 1v1 right now`, { duration = RESULT_TIME })
+	elseif state == "failed" then
+		Notice.fail("The 1v1 couldn't start", "Try again in a moment", { duration = RESULT_TIME })
 	end
 end
 

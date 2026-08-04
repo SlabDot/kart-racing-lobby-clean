@@ -276,7 +276,9 @@ function ItemDetailController:Init()
 
 	-- Own MenuManager id (NOT the "panel" group) so it layers over the backpack instead of closing it.
 	MenuManager.register(MENU_ID, {
+		roots = { panel :: GuiObject },
 		modal = true,
+		layered = true, -- but a grouped panel opening still takes it with it (see MenuDef.layered)
 		freeze = false,
 		setOpen = function(on)
 			local p = panel

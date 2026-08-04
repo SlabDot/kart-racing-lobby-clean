@@ -1,7 +1,7 @@
 --@title: PlayerProfileController
---[[@description: Hover/target another player in the lobby to outline them and show a "view
-	profile" prompt, then open a card with their name, wins, win rate and most-played abilities
-	(served by ProfileService over "ProfileRequest"). Cross-platform targeting: mouse on desktop
+--[[@description: Hover/target another player in the lobby to outline them and show the authored
+	"view profile" prompt (Assets.Templates.HoverPrompt), then open a card with their name, wins,
+	win rate and most-played abilities (served by ProfileService over "ProfileRequest"). Cross-platform targeting: mouse on desktop
 	(double-click), screen-centre on gamepad (Ⓨ), tap-to-select then tap-again on touch. The card is
 	the authored StarterGui.SharedUI.PlayerProfileUI card, over a Lighting blur (Scripts.Blur).
 
@@ -25,7 +25,7 @@ local Zones = require(ReplicatedStorage.Scripts.Zones)
 local Controllers = script:FindFirstAncestor("Controllers")
 local AbilityCard = require(Controllers:WaitForChild("Shared"):WaitForChild("AbilityCard"))
 local StateArt = require(Controllers:WaitForChild("Shared"):WaitForChild("StateArt"))
-local Blur = require(Controllers:WaitForChild("Shared"):WaitForChild("Blur"))
+local ShadowText = require(Controllers:WaitForChild("Shared"):WaitForChild("ShadowText"))
 local PlayerState = require(Controllers:WaitForChild("Shared"):WaitForChild("PlayerState"))
 local MenuManager = require(Controllers:WaitForChild("Shared"):WaitForChild("MenuManager"))
 local UIAnim = require(Controllers:WaitForChild("Shared"):WaitForChild("UIAnim"))
@@ -37,12 +37,20 @@ local PlayerProfileController = {}
 local player = Players.LocalPlayer
 local camera = workspace.CurrentCamera
 
+-- This card is a registered "panel" menu (see the register in Init), so EVERY open/close goes through
+-- MenuManager: it is an EXCLUSIVE screen, and two of those up at once is the bug where the loser is
+-- hidden while its controller still believes it is open, then springs back when the winner closes.
+-- `pendingTarget` is who the card is for, parked between the request and MenuManager calling reveal.
+local MENU_ID = "PlayerProfile"
+local pendingTarget: { userId: number, displayName: string?, username: string? }? = nil
+
 local MAX_DISTANCE = 90
 -- Long enough that "Tap again to view profile" can actually be read and acted on — this window is a
 -- visible prompt state, not just a double-click threshold.
 local DOUBLE_TAP_WINDOW = 1.25
-local MODAL_BLUR = 24 -- matches MenuManager's modal blur, so the card reads like the other panels
-local ACCENT = Color3.fromRGB(120, 90, 255)
+-- Pill height, not text height: the authored design spends about a third of it on the string, so this
+-- is ~2x the old hand-built pill for the same legibility.
+local PROMPT_HEIGHT = 52
 local SENT_TINT = Color3.fromRGB(120, 235, 160)
 local FAILED_TINT = Color3.fromRGB(255, 120, 120)
 local RECEIPT_TIME = 2 -- how long a row wears its answer before returning to its resting look
@@ -63,8 +71,8 @@ local mouse = player:GetMouse()
 local target: Player? = nil
 local cardOpen = false
 local highlight: Highlight
-local promptGui: BillboardGui
-local promptLabel: TextLabel
+local promptGui: BillboardGui?
+local promptLabel: TextLabel?
 
 -- The player one more input away from opening (desktop double-click / touch tap-again), and the
 -- thread that disarms them once the window lapses.
@@ -198,6 +206,12 @@ local function promptText(armed: boolean): string
 	return "Double tap to view profile"
 end
 
+local function setPromptText(armed: boolean)
+	if promptLabel then
+		ShadowText.set(promptLabel, promptText(armed))
+	end
+end
+
 local function cancelArm()
 	if armExpiry then
 		task.cancel(armExpiry)
@@ -210,7 +224,9 @@ local function clearTarget()
 	cancelArm()
 	target = nil
 	highlight.Adornee = nil
-	promptGui.Enabled = false
+	if promptGui then
+		promptGui.Enabled = false
+	end
 end
 
 -- One input in: hold them armed for the window, then fall back to the resting prompt so a stale
@@ -219,7 +235,7 @@ local function arm(other: Player)
 	cancelArm()
 	armedTarget = other
 	if target == other then
-		promptLabel.Text = promptText(true)
+		setPromptText(true)
 	end
 	armExpiry = task.delay(DOUBLE_TAP_WINDOW, function()
 		armExpiry = nil
@@ -230,7 +246,7 @@ local function arm(other: Player)
 		if isTouchMode() then
 			clearTarget() -- the selection only existed because of that tap
 		else
-			promptLabel.Text = promptText(false)
+			setPromptText(false)
 		end
 	end)
 	dprint("armed", other.Name)
@@ -248,10 +264,12 @@ local function setTarget(other: Player?)
 		return
 	end
 	highlight.Adornee = char
-	promptGui.Adornee = char:FindFirstChild("HumanoidRootPart") or char:FindFirstChild("Head")
-	promptLabel.Text = promptText(false)
-	promptGui.Enabled = promptGui.Adornee ~= nil
-	dprint(`target -> {other.Name} (prompt adornee {promptGui.Adornee and promptGui.Adornee.Name or "nil"}, enabled {promptGui.Enabled})`)
+	setPromptText(false)
+	if promptGui then
+		promptGui.Adornee = char:FindFirstChild("HumanoidRootPart") or char:FindFirstChild("Head")
+		promptGui.Enabled = promptGui.Adornee ~= nil
+	end
+	dprint(`target -> {other.Name} (prompt adornee {promptGui and promptGui.Adornee and promptGui.Adornee.Name or "nil"})`)
 end
 
 -- WORLD GUIS ----------------------------------------------------------------
@@ -266,43 +284,30 @@ local function buildWorldGuis(gui: Instance)
 	highlight.DepthMode = Enum.HighlightDepthMode.Occluded
 	highlight.Parent = gui
 
-	promptGui = Instance.new("BillboardGui")
-	promptGui.Name = "ProfilePrompt"
-	promptGui.Size = UDim2.fromOffset(220, 40)
-	promptGui.StudsOffset = Vector3.new(0, 0, 0) -- centred on the body (adorned to HumanoidRootPart)
-	promptGui.AlwaysOnTop = true
-	promptGui.Enabled = false
-	promptGui.Parent = gui
+	local assets = ReplicatedStorage:FindFirstChild("Assets")
+	local templates = assets and assets:FindFirstChild("Templates")
+	local tpl = templates and templates:FindFirstChild("HoverPrompt")
+	local label = tpl and tpl:FindFirstChild("MainTxt", true)
+	if not (tpl and tpl:IsA("Frame") and label and label:IsA("TextLabel")) then
+		warn("[PlayerProfileController] missing ReplicatedStorage.Assets.Templates.HoverPrompt (Frame -> MainTxt)")
+		return
+	end
 
-	local pill = Instance.new("Frame")
-	pill.Size = UDim2.fromScale(1, 1)
-	pill.BackgroundColor3 = Color3.fromRGB(15, 17, 26)
-	pill.BackgroundTransparency = 0.1
-	pill.BorderSizePixel = 0
-	pill.Parent = promptGui
-	local corner = Instance.new("UICorner")
-	corner.CornerRadius = UDim.new(0, 10)
-	corner.Parent = pill
-	local stroke = Instance.new("UIStroke")
-	stroke.Color = ACCENT
-	stroke.Thickness = 1.5
-	stroke.Transparency = 0.3
-	stroke.Parent = pill
+	local prompt = Instance.new("BillboardGui")
+	prompt.Name = "ProfilePrompt"
+	-- The pill is authored in SCALE against its container, so the host is sized off that ratio rather
+	-- than the other way round: a re-scaled design still lands at PROMPT_HEIGHT pixels.
+	local host = PROMPT_HEIGHT / tpl.Size.Y.Scale
+	prompt.Size = UDim2.fromOffset(host, host)
+	prompt.StudsOffset = Vector3.new(0, 0, 0) -- centred on the body (adorned to HumanoidRootPart)
+	prompt.AlwaysOnTop = true
+	prompt.Enabled = false
+	prompt.Parent = gui
+	promptGui = prompt
 
-	promptLabel = Instance.new("TextLabel")
-	promptLabel.Size = UDim2.fromScale(1, 1)
-	promptLabel.BackgroundTransparency = 1
-	promptLabel.Text = ""
-	promptLabel.TextColor3 = Color3.fromRGB(235, 235, 245)
-	promptLabel.TextScaled = true
-	promptLabel.Font = Enum.Font.GothamMedium
-	promptLabel.Parent = pill
-	local pad = Instance.new("UIPadding")
-	pad.PaddingLeft = UDim.new(0, 12)
-	pad.PaddingRight = UDim.new(0, 12)
-	pad.PaddingTop = UDim.new(0, 6)
-	pad.PaddingBottom = UDim.new(0, 6)
-	pad.Parent = pill
+	local pill = tpl:Clone()
+	pill.Parent = prompt
+	promptLabel = pill:FindFirstChild("MainTxt", true) :: TextLabel
 end
 
 -- PROFILE CARD --------------------------------------------------------------
@@ -484,7 +489,10 @@ local function findCard(pg: Instance): boolean
 
 	local close = base:WaitForChild("CloseButton").Main :: ImageButton
 	UIAnim.bindButton(close, { target = base.CloseButton })
-	close.Activated:Connect(PlayerProfileController.close)
+	-- Through the registry, so the open-set stays honest; MenuManager calls back into close().
+	close.Activated:Connect(function()
+		MenuManager.close(MENU_ID)
+	end)
 
 	cardGui.Visible = false
 	return true
@@ -605,6 +613,14 @@ function PlayerProfileController.openUserId(userId: number, displayName: string?
 		dprint("open refused: not in lobby (state:", PlayerState.get(), ")")
 		return
 	end
+	-- Through the registry, not straight into reveal(): this card is an exclusive screen, so it has to
+	-- close whatever panel is up (and be closed BY the next one). MenuManager's setOpen calls back into
+	-- reveal with the target parked below.
+	pendingTarget = { userId = userId, displayName = displayName, username = username }
+	MenuManager.open(MENU_ID)
+end
+
+local function reveal(userId: number, displayName: string?, username: string?)
 	dprint("open profile for userId", userId)
 	cardOpen = true
 	clearTarget()
@@ -626,7 +642,9 @@ function PlayerProfileController.openUserId(userId: number, displayName: string?
 	end
 	-- The card is the whole screen: `profile` is an exclusive context, so it blanks the lobby chrome
 	-- and the touch controls and shows this ScreenGui — the controller never writes cardGui.Visible.
-	Blur.show(MODAL_BLUR)
+	-- The BLUR is not ours: `modal = true` on the registration hands it to MenuManager, which raises it
+	-- off "is any modal menu open" instead of paired calls. Blur is refcounted, and a card closed by a
+	-- peer opening (rather than by its own X) used to skip the hide and leave the world blurred.
 	UI.setContext("profile", true, "PlayerProfile")
 	UIAnim.riseIn(cardFrame)
 	watchViewed(Players:GetPlayerByUserId(userId))
@@ -672,7 +690,6 @@ function PlayerProfileController.close()
 			UI.setContext("profile", false, "PlayerProfile")
 		end
 	end)
-	Blur.hide()
 end
 
 local function registerTap(other: Player)
@@ -691,6 +708,31 @@ function PlayerProfileController:Init()
 	buildWorldGuis(gui)
 	local ok = findCard(gui)
 	dprint("Init done (card found:", ok, ")")
+
+	-- "panel" group: opening any other panel closes this card, and opening this closes them. `modal`
+	-- hands the blur to MenuManager. `cue = false` — reveal/close play their own open/close cue.
+	MenuManager.register(MENU_ID, {
+		group = "panel",
+		roots = { cardGui :: GuiObject },
+		modal = true,
+		freeze = false, -- a lobby overlay: keep walking while you read someone's card
+		cue = false,
+		setOpen = function(on)
+			if not on then
+				PlayerProfileController.close()
+				return
+			end
+			local t = pendingTarget
+			pendingTarget = nil
+			if not t then
+				-- Opened with nobody to show (the launcher list, which offers every registered menu).
+				-- Hand the slot straight back rather than leaving the registry believing a card is up.
+				task.defer(MenuManager.close, MENU_ID, true)
+				return
+			end
+			reveal(t.userId, t.displayName, t.username)
+		end,
+	})
 end
 
 function PlayerProfileController:Start()
@@ -704,7 +746,7 @@ function PlayerProfileController:Start()
 		-- Leaving the lobby closes the card outright.
 		if not inLobby() then
 			if cardOpen then
-				PlayerProfileController.close()
+				MenuManager.close(MENU_ID, true) -- silent: the player didn't dismiss it, they left the lobby
 			end
 			if target then
 				clearTarget()

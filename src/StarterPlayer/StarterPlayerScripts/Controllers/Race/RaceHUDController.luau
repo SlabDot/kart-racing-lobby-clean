@@ -215,7 +215,7 @@ end
 local function onLapRejected(payload: any)
 	if type(payload) ~= "table" then return end
 	if payload.userId == player.UserId then
-		Notice.flash("Go through all the checkpoints!", { color = Color3.fromRGB(255, 90, 80), duration = 1.6 })
+		Notice.fail("Go through all the checkpoints!", nil, { duration = 1.6 })
 	end
 end
 

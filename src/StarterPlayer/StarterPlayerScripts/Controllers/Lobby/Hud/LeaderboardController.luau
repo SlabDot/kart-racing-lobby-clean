@@ -28,6 +28,8 @@ local LeaderboardController = {}
 -- A full-width row swelling reads as the list lurching, so it barely moves — and no `lift`, since a
 -- UIListLayout owns the Position of every row.
 local ROW_HOVER = 1.03
+-- Clearance past the screen edge, so the board starts fully outside it rather than peeking.
+local SLIDE_PAD = 60
 
 local board: ScreenGui?
 local main: Frame?
@@ -122,14 +124,28 @@ local function refresh()
 	end
 end
 
+-- How far right the board has to travel to sit entirely off-screen. Measured from where it actually is
+-- rather than from its width, so it still clears the edge if the design is moved in Studio. Nothing has
+-- been laid out on the frame the board is first enabled, so AbsoluteSize of 0 falls back to a slice of
+-- the viewport instead of a slide from nowhere.
+local function offscreenRight(frame: Frame): Vector2
+	local viewport = workspace.CurrentCamera.ViewportSize
+	if frame.AbsoluteSize.X <= 1 then
+		return Vector2.new(viewport.X * 0.4, 0)
+	end
+	return Vector2.new(viewport.X - frame.AbsolutePosition.X + SLIDE_PAD, 0)
+end
+
 function LeaderboardController.open()
 	if not (board and main) or isOpen() then
 		return
 	end
-	repaint() -- fill BEFORE it is on screen; a board that populates as it rises reads as a stutter
+	repaint() -- fill BEFORE it is on screen; a board that populates as it slides reads as a stutter
 	gen += 1
 	board.Enabled = true
-	UIAnim.riseIn(main :: Frame)
+	local frame = main :: Frame
+	frame.Visible = true -- slideOut leaves it hidden; slideIn only moves, it never re-shows
+	UIAnim.slideIn(frame, offscreenRight(frame))
 	UiSound.play(UiSound.OPEN, 0.4)
 end
 
@@ -139,8 +155,8 @@ function LeaderboardController.close()
 	end
 	gen += 1
 	local token = gen
-	UIAnim.sinkOut(main :: Frame)
-	task.delay(UIAnim.EXIT_TIME, function()
+	local frame = main :: Frame
+	UIAnim.slideOut(frame, offscreenRight(frame), function()
 		if board and token == gen then
 			board.Enabled = false
 		end

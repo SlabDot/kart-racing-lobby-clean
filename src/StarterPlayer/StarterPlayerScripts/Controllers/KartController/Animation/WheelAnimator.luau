@@ -194,15 +194,6 @@ function WheelAnimator.attach(
 			ThrusterAnimator.attach(kartModel, state, getInput, stats))
 	end
 
-	-- Radius drives the roll rate; fall back to 1 stud if the reference wheel is missing.
-	-- FindFirstChild (not WaitForChild): Body already replicated above, so blocking here
-	-- just stalls the kart for seconds when a model has no wheels.
-	local refWheel = kartModel:FindFirstChild("WheelFL") :: BasePart?
-	local radius = if refWheel then refWheel.Size.X / 2 else 1.0
-	if not refWheel then
-		warn("[WheelAnimator] WheelFL missing; roll rate defaulting to radius 1.0")
-	end
-
 	type Found = { joint: Motor6D, part: BasePart?, rank: number, axleKey: string }
 	local found: { Found } = {}
 	for _, child in body:GetChildren() do
@@ -215,9 +206,14 @@ function WheelAnimator.attach(
 			warn(string.format("[WheelAnimator] %s is not Motor6D_Wheel<F|M|R><L|R>; that wheel stays still", child.Name))
 			continue
 		end
+		-- The wheel is whichever end of the joint isn't Body. Guessing the name ("Wheel"..axle..side)
+		-- only held while every kart was a single shell with four parts called WheelFL..WheelRR; the
+		-- multi-panel karts name theirs per-panel (Kart5: LeftFrontOuterWheel), and a miss here costs
+		-- the roll rate AND the whole suspension, since both key off this part.
+		local wheelPart = if child.Part0 == body then child.Part1 else child.Part0
 		table.insert(found, {
 			joint = child,
-			part = kartModel:FindFirstChild("Wheel" .. axleKey .. side) :: BasePart?,
+			part = wheelPart,
 			rank = axleRank * 2 + (if side == "L" then 0 else 1),
 			axleKey = axleKey,
 		})
@@ -228,6 +224,15 @@ function WheelAnimator.attach(
 	table.sort(found, function(a, b)
 		return a.rank < b.rank
 	end)
+
+	-- Shared roll rate, taken off the front-most wheel present.
+	local radius = 1.0
+	local refWheel = found[1].part
+	if refWheel then
+		radius = refWheel.Size.X / 2
+	else
+		warn(string.format("[WheelAnimator] %s drives no part; roll rate defaulting to radius 1.0", found[1].joint.Name))
+	end
 
 	-- Axles compacted to 0..n-1 over the ones present, so a kart missing an axle entirely
 	-- (Kart6_Hypercar has no rear wheels) doesn't leave a phase in the stagger that samples

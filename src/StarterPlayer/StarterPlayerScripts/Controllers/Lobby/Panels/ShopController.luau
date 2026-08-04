@@ -30,8 +30,18 @@ local UIAnim = require(SharedUI:WaitForChild("UIAnim"))
 local MenuManager = require(SharedUI:WaitForChild("MenuManager"))
 local UI = require(SharedUI:WaitForChild("UI"))
 local Telemetry = require(SharedUI:WaitForChild("Telemetry"))
+local Notice = require(SharedUI:WaitForChild("Notice"))
 
 local ShopController = {}
+
+-- Why the server refused, in words. Keys are ShopService's `reason` codes.
+local REFUSAL = {
+	["no-profile"] = "Still loading your data",
+	["not-sold"] = "That isn't for sale",
+	["not-enough-volts"] = "Not enough Volts",
+	["none-owned"] = "You don't have one to sell",
+	["cant-sell"] = "That can't be sold",
+}
 
 local panel: Frame?
 local grid: ScrollingFrame?
@@ -430,6 +440,7 @@ function ShopController:Init()
 
 	MenuManager.register("Shop", {
 		group = "panel",
+		roots = { panel :: GuiObject },
 		modal = true,
 		freeze = false, -- a lobby overlay: keep walking while you browse
 		setOpen = function(on)
@@ -460,6 +471,9 @@ function ShopController:Start()
 	Network.OnClientEvent("ShopResult"):Connect(function(action, ok, itemId, reason)
 		if ok == false then
 			warn(string.format("[Shop] %s refused for %s: %s", tostring(action), tostring(itemId), tostring(reason)))
+			-- The warn goes to a console the player cannot see, so until now the comment above was only
+			-- half true: the repaint was still the whole answer.
+			Notice.fail(REFUSAL[reason] or `Couldn't {tostring(action)} that`)
 		end
 		repaint()
 	end)

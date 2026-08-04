@@ -22,6 +22,7 @@ local Network = require(Shared.Network)
 local Enums = require(Shared.Enums)
 local RoundConfig = require(Config.RoundConfig)
 local MapConfig = require(Config.MapConfig)
+local DuoConfig = require(Config.DuoConfig)
 local Rewards = require(Config.Rewards)
 local Progression = require(Config.Progression)
 local Import = require(script:FindFirstAncestor("Services").Import)
@@ -44,6 +45,7 @@ local PodiumShowcase = Import("PodiumShowcase")
 local ShowcasePrep = Import("ShowcasePrep")
 local MatchLog = Import("MatchLog")
 local VoteSession = Import("VoteSession")
+local DuoMode = Import("DuoMode")
 local Analytics = Import("Analytics")
 local AnalyticsConfig = require(Config.AnalyticsConfig)
 
@@ -95,8 +97,9 @@ end
 
 -- id: unique layer string; players: the party; candidates: the map ballot; teams: { { userId } };
 -- onEnd(self): called when the match is fully torn down; botCount: AI racers to fill the grid;
--- slotOffset: this match's arena-slot translation (where its own map instance is loaded).
-function Match.new(id: string, players: { Player }, candidates: { string }, teams: { { number } }, onEnd: (any) -> (), botCount: number?, slotOffset: Vector3?, botTeamIds: { string }?)
+-- slotOffset: this match's arena-slot translation (where its own map instance is loaded);
+-- modeId: DuoConfig.ModeId turns each team into a driver + a back-seat gunner (see DuoMode).
+function Match.new(id: string, players: { Player }, candidates: { string }, teams: { { number } }, onEnd: (any) -> (), botCount: number?, slotOffset: Vector3?, botTeamIds: { string }?, modeId: string?)
 	local self = { id = id }
 	local fillBots = botCount or 0
 	self.players = players -- the party roster (read by MatchManager:GetActiveSnapshot for the board)
@@ -107,10 +110,35 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 	local mapHandle: any = nil -- this match's MapInstance.Handle; loaded after the vote, destroyed on teardown
 
 	local teamOf: { [number]: number } = {}
+	local teamRoster: { [number]: { number } } = {}
+	local teamStartSize: { [number]: number } = {}
 	for ti, team in teams do
+		teamRoster[ti] = table.clone(team)
+		teamStartSize[ti] = #team
 		for _, uid in team do
 			teamOf[uid] = ti
 		end
+	end
+
+	-- A lap is worth (starting team size / teammates still in the server) to its team, so a 2v2 that
+	-- drops to 1v2 counts each of the lone racer's laps double, a 3v3 down to one counts triple. Scaled
+	-- as the lap lands, not at the buzzer: the laps the leaver drove while the team was whole are worth
+	-- exactly what they were then. Never below 1 -- a bot filling in can't shrink a lap.
+	local lapCredit: { [number]: number } = {}
+
+	local function teamMultiplier(teamId: number?): number
+		local size = teamId and teamStartSize[teamId]
+		if not size or size <= 1 then
+			return 1
+		end
+		local present = 0
+		for _, uid in teamRoster[teamId] do
+			local p = Players:GetPlayerByUserId(uid)
+			if p and p.Parent == Players then
+				present += 1
+			end
+		end
+		return math.max(1, size / math.max(1, present))
 	end
 
 	-- MatchManager expands FFA into one team per player, so an all-singleton roster IS FFA. Tagging
@@ -344,6 +372,24 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 		return model
 	end
 
+	-- A gunner whose driver left takes the wheel: same kart spawn the grid uses, at whatever the pair
+	-- last held, and unlocked immediately if the race is already running.
+	local function promoteGunner(shooter: Player, lostDriverId: number): boolean
+		local floor = KartService:GetLastRoadCFrame(shooter)
+			or spawnFloors[lostDriverId]
+			or spawnFloors[shooter.UserId]
+		if not floor then
+			return false
+		end
+		local model = spawnKartFor(shooter, floor, spawnTeamTag[lostDriverId] or teamTagFor(shooter.UserId))
+		if model and self.phase == Enums.Phase.Racing then
+			KartService:SetLockedForRound(model, false)
+		end
+		return model ~= nil
+	end
+
+	local duo = if modeId == DuoConfig.ModeId then DuoMode.new(id, teams, promoteGunner) else nil
+
 	local function spawnGrid()
 		local pads = mapHandle.getSpawnParts()
 
@@ -375,9 +421,15 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 			return pad.CFrame + Vector3.new(0, pad.Size.Y / 2, 0)
 		end
 
+		-- Gunners take no pad: they ride their driver's kart, which is mounted once the grid is up.
 		local ordered = {}
+		local riders: { Player } = {}
 		for _, p in players do
-			table.insert(ordered, p)
+			if duo and duo.isShooter(p.UserId) then
+				table.insert(riders, p)
+			else
+				table.insert(ordered, p)
+			end
 		end
 		table.sort(ordered, function(a, b)
 			return (teamOf[a.UserId] or 99) < (teamOf[b.UserId] or 99)
@@ -402,8 +454,18 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 			table.insert(assigned, { player = p, floor = floor, teamTag = teamTag })
 		end
 
-		local pending = #assigned
-		for _, a in assigned do
+		-- A gunner is welded onto their driver's kart the same frame it spawns, which is the same
+		-- 100k-stud jump — so they are streamed in with the grid even though they never own a pad.
+		local prefetch: { { player: Player, floor: CFrame } } = table.clone(assigned) :: any
+		for _, r in riders do
+			local floor = spawnFloors[duo and duo.driverIdOf(r.UserId) or 0]
+			if floor then
+				table.insert(prefetch, { player = r, floor = floor })
+			end
+		end
+
+		local pending = #prefetch
+		for _, a in prefetch do
 			task.spawn(function()
 				local t0 = os.clock()
 				local ok, err = pcall(function()
@@ -472,11 +534,24 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 		if player.Parent ~= Players or player.Character ~= character then
 			return
 		end
+		-- Dying is a reposition, so it is charged to the same clock as Unstuck: a player who just used
+		-- one waits out the remainder here rather than laundering a fresh one through their own
+		-- Humanoid (client-writable for your own character -- docs/anticheat.md). Serve the wait
+		-- instead of refusing, or a legitimate death strands them mid-race.
+		local owed = KartService:RecoveryCooldownRemaining(player)
+		if owed > 0 then
+			task.wait(owed)
+			if player.Parent ~= Players or player.Character ~= character then
+				return
+			end
+		end
+
 		local target = KartService:GetLastRoadCFrame(player) or spawnFloors[player.UserId]
 		if not target then
 			return
 		end
 		local model = KartService:SpawnFor(player, nil, target)
+		KartService:StampRecovery(player)
 		if model then
 			model:SetAttribute("TeamId", teamTagFor(player.UserId))
 			Import("AbilityService").stampLoadout(player, model) -- fresh model: re-publish the spectator mirror
@@ -532,9 +607,40 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 		KartWager.settleFromResults(results)
 	end
 
-	local function payout(results: { any })
-		local winnerTeam = results[1] and teamOf[results[1].userId]
+	-- Team match: the side with the most lap credit wins, NOT the side the fastest single racer is on.
+	-- Equal credit tie-breaks on the team's best finishing position. No credit anywhere = no winner.
+	local function scoredWinnerTeam(results: { any }): number?
+		local score: { [number]: number } = {}
+		local bestPos: { [number]: number } = {}
 		for _, entry in results do
+			local ti = teamOf[entry.userId]
+			if ti then
+				score[ti] = (score[ti] or 0) + (lapCredit[entry.userId] or 0)
+				bestPos[ti] = math.min(bestPos[ti] or math.huge, tonumber(entry.position) or math.huge)
+			end
+		end
+		local bestId: number? = nil
+		local bestScore, bestPlace = 0, math.huge
+		for ti, s in score do
+			local pos = bestPos[ti] or math.huge
+			MatchLog.event(id, "team %d: %.2f lap credit (x%.2f), best place %s",
+				ti, s, teamMultiplier(ti), tostring(pos))
+			if s > bestScore or (s == bestScore and pos < bestPlace) then
+				bestId, bestScore, bestPlace = ti, s, pos
+			end
+		end
+		return if bestScore > 0 then bestId else nil
+	end
+
+	-- forcedTeam: sudden death / a dev-forced winner already decided it; their team takes the match
+	-- whatever the lap credit says.
+	local function payout(results: { any }, forcedTeam: number?)
+		local winnerTeam = forcedTeam
+		if winnerTeam == nil then
+			winnerTeam = if isFFA then (results[1] and teamOf[results[1].userId]) else scoredWinnerTeam(results)
+		end
+		for _, entry in results do
+			entry.lapScore = lapCredit[entry.userId] or entry.lap or 0
 			local p = Players:GetPlayerByUserId(entry.userId)
 			if not p then
 				continue
@@ -654,6 +760,9 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 				return
 			end
 			tornDown = true
+			if duo then
+				pcall(duo.stop) -- unweld every gunner before the karts and the arena go
+			end
 			for _, c in conns do
 				c:Disconnect()
 			end
@@ -733,9 +842,19 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 			-- member has locked in (SelectionReady) so nobody sits on "waiting for players".
 			if RoundConfig.SelectionTime and RoundConfig.SelectionTime > 0 then
 				setStreamFocus(gridFocus)
-				phase(Enums.Phase.Selection, RoundConfig.SelectionTime, { mapName = winner, cameraCFrame = gridCamera, gridPos = gridPos })
+				-- Duo runs its role pick at the HEAD of Selection (the grid can't be built before we know
+				-- who drives), so the phase clock covers both steps and the ability picker opens after.
+				local selectionTime = RoundConfig.SelectionTime + (if duo then DuoConfig.RoleTime else 0)
+				phase(Enums.Phase.Selection, selectionTime,
+					{ mapName = winner, cameraCFrame = gridCamera, gridPos = gridPos, duo = duo ~= nil })
+				if duo then
+					duo.pickRoles(DuoConfig.RoleTime, RoundConfig.SelectionTime)
+				end
 				-- Populate the grid NOW so players watch their karts (locked, collision-off) while they pick.
 				spawnGrid()
+				if duo then
+					duo.mountAll()
+				end
 				-- Drivers are on the grid, so let streaming follow the character (not the far grid anchor).
 				releaseStreamFocusSoon(gridFocus)
 
@@ -751,6 +870,10 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 					local live = members()
 					local allReady = #live > 0
 					for _, p in live do
+						-- A gunner is never shown the ability picker, so it can never report ready.
+						if duo and duo.isShooter(p.UserId) then
+							continue
+						end
 						if not ready[p.UserId] then
 							allReady = false
 							break
@@ -817,12 +940,38 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 			local mapCfg = MapConfig.Get(winner)
 			local raceDuration = (mapCfg and mapCfg.RaceDuration) or RoundConfig.RaceDuration
 			phase(Enums.Phase.Racing, raceDuration, { mapName = winner })
-			lap = LapTracker.new(winner, mapHandle.gameLogic(), mapHandle.getLapDetection(), members(), send)
+			-- Gunners are deliberately not tracked: they cross no checkpoint, and their pair's result is
+			-- mirrored onto them at the buzzer (DuoMode.mirrorResults).
+			local racers = if duo then duo.driverMembers(members()) else members()
+			lap = LapTracker.new(winner, mapHandle.gameLogic(), mapHandle.getLapDetection(), racers, send)
+			if duo then
+				duo.startWatch()
+			end
+
+			-- Bank each lap at the multiplier that is live WHEN IT LANDS. onLap carries the running total,
+			-- not a delta, and the node-loop counter can jump more than one lap at a time.
+			local creditedLap: { [number]: number } = {}
+			lap.onLap(function(userId: number, lapNo: number)
+				local prev = creditedLap[userId] or 0
+				if lapNo <= prev then
+					return
+				end
+				creditedLap[userId] = lapNo
+				local mult = teamMultiplier(teamOf[userId])
+				lapCredit[userId] = (lapCredit[userId] or 0) + (lapNo - prev) * mult
+				if mult > 1 then
+					MatchLog.event(id, "lap %d for %d counted x%.2f (teammate short)", lapNo, userId, mult)
+				end
+			end)
 			lap.start()
 
 			-- Recover mid-race deaths into a kart on the track (see respawnRacer).
 			local racing = true
 			for _, p in members() do
+				-- Not the gunners: a fresh character is re-seated by DuoMode's watch, not handed a kart.
+				if duo and duo.isShooter(p.UserId) then
+					continue
+				end
 				table.insert(conns, p.CharacterAdded:Connect(function(char)
 					if racing then
 						task.spawn(respawnRacer, p, char)
@@ -891,6 +1040,9 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 			end
 
 			local results = lap.results()
+			if duo then
+				duo.mirrorResults(results) -- a pair is paid as a pair
+			end
 			-- The sudden-death lap is the win, even if the racer it beat is fractionally further along
 			-- the line by the time the tracker stops. /endrace <player> promotes the same way.
 			local promoteId = overtimeWinnerId or dev.winnerId
@@ -907,7 +1059,7 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 					entry.position = i
 				end
 			end
-			payout(results)
+			payout(results, if promoteId then teamOf[promoteId] else nil)
 			settleDuel(results)
 			-- Bots aren't lap-tracked, so they never make the results — but the win screen should still
 			-- show the field. Append each racer bot after the human finishers (own unique team so an FFA

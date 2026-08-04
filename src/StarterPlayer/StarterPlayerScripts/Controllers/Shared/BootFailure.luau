@@ -25,10 +25,7 @@ function BootFailure.watchTeleports()
 			return require(script.Parent:WaitForChild("Notice", 5))
 		end)
 		if ok and Notice then
-			Notice.flash("Couldn't join the match. You're still in the lobby", {
-				color = Color3.fromRGB(255, 90, 80),
-				duration = 5,
-			})
+			Notice.fail("Couldn't join the match", "You're still in the lobby", { duration = 5 })
 		end
 	end)
 end

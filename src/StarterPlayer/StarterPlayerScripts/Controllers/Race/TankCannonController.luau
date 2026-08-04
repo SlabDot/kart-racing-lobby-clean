@@ -19,7 +19,10 @@ local Karts = require(Shared.Abilities.Util.Karts)
 local RocketLauncher = require(Shared.Abilities.Util.RocketLauncher)
 local Assets = require(Shared.Abilities.Util.Assets)
 local MatchScene = require(Shared.MatchScene)
+local SoundKit = require(Shared.SoundKit)
 local TankCannonConfig = require(ReplicatedStorage.Config.TankCannonConfig)
+
+local SHOT_SOUND = "Tank Shoot"
 
 local Import = require(script:FindFirstAncestor("Controllers").Shared.Import)
 local TurretAnimator = Import("TurretAnimator")
@@ -143,7 +146,9 @@ local function onShot(payload: any)
 			shrinkVfx(flash, TankCannonConfig.FlashScale, TankCannonConfig.FlashEmitScale)
 		end
 	end
-	Assets.playSound("Rocket", "Launch", body, 0.85)
+	if not SoundKit.play(SHOT_SOUND, body, 0.85) then
+		Assets.playSound("Rocket", "Launch", body, 0.85)
+	end
 end
 
 function TankCannonController:Start()

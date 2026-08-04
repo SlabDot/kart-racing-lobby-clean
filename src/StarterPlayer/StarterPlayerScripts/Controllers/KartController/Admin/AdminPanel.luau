@@ -8,17 +8,20 @@
 	Everything funnels to one remote, AdminActionRequest(payload); the server re-checks admin
 	authority and owns all tuning, so this UI is a dumb sender. Opens targeting YOU. Anything
 	irreversible, and anything aimed at EVERYONE, costs two clicks -- this design has no confirm
-	dialog, so the status line is the whole safety net. Toggle with P or the floating DebugUI.ToggleBtn
+	dialog, so the status line is the whole safety net. Toggle with P or the left-aligned topbar icon
 	(both admin-gated); missing structure disables the panel gracefully.
 ]]
 
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 
+local Icon = require(ReplicatedStorage.Scripts.Utilities.ClientModuleUtils._Icon) -- TopbarPlus v3
+
 local Controllers = script:FindFirstAncestor("Controllers")
 local StateArt = require(Controllers.Shared.StateArt)
 local MenuManager = require(Controllers.Shared:WaitForChild("MenuManager"))
 local UIAnim = require(Controllers.Shared:WaitForChild("UIAnim"))
+local Notice = require(Controllers.Shared:WaitForChild("Notice"))
 local AdminKit = require(script.Parent.AdminKit)
 local AdminTargets = require(script.Parent.AdminTargets)
 local AdminPageActions = require(script.Parent.AdminPageActions)
@@ -34,6 +37,13 @@ local AdminPanel = {}
 export type Handle = { detach: () -> () }
 
 local TOGGLE_KEY = Enum.KeyCode.P
+
+-- Mirrors the settings gear (SettingsController), on the other side of the topbar: same widget size
+-- and the same image scale, so the two topbar buttons read as a pair.
+local ICON_IMAGE = "rbxassetid://13275855991"
+local ICON_IMAGE_SCALE = 0.7
+local ICON_SIZE = 44
+local ICON_ORDER = 1
 local EVERYONE = "all" -- sentinel target meaning "every player in the server"
 local STATUS_HOLD = 5
 
@@ -75,8 +85,12 @@ function AdminPanel.attach(): Handle
 		end))
 	end
 
-	-- Sits on DebugUI rather than inside Admin: it has to still be there while the panel is closed.
+	-- Replaced by the topbar icon below; the authored button is still in DebugUI and still ships
+	-- Visible, so it would sit in the corner doing nothing.
 	local toggleBtn = debugUi and debugUi:FindFirstChild("ToggleBtn") :: GuiObject?
+	if toggleBtn then
+		toggleBtn.Visible = false
+	end
 
 	local header = gui and gui:FindFirstChild("Header") :: Frame?
 	local closeBtn = header and header:FindFirstChild("Close") :: GuiObject?
@@ -132,9 +146,11 @@ function AdminPanel.attach(): Handle
 		end
 	end
 
+	-- The target ECHO keeps the label. It is not feedback: it fires on every rail click while an admin
+	-- scrolls the player list, and four stacked toasts is not what "I picked someone" should look like.
 	-- `token` is what stops an older message's timer from clearing a newer one.
 	local statusToken = 0
-	local function setStatus(msg: string, _good: boolean?)
+	local function echoTarget(msg: string)
 		local lbl = statusLbl
 		if not lbl then
 			return
@@ -148,6 +164,18 @@ function AdminPanel.attach(): Handle
 				lbl.Visible = false
 			end
 		end)
+	end
+
+	-- Pass/fail feedback is a toast. `good == false` is the only thing that reads as a failure: five
+	-- call sites pass no flag at all and are confirmations of an action that fired, so the default has
+	-- to be green. This flag used to be accepted and DISCARDED (the parameter was literally named
+	-- `_good`), which is why "Type a message first" arrived looking exactly like "+500 Volts → Bob".
+	local function setStatus(msg: string, good: boolean?)
+		if good == false then
+			Notice.fail(msg)
+		else
+			Notice.ok(msg)
+		end
 	end
 
 	local function targetLabel(): string
@@ -312,7 +340,7 @@ function AdminPanel.attach(): Handle
 		everyone = EVERYONE,
 		select = function(value)
 			selectedTarget = value
-			setStatus("Target: " .. targetLabel())
+			echoTarget("Target: " .. targetLabel())
 			for _, listener in targetListeners do
 				listener()
 			end
@@ -363,7 +391,7 @@ function AdminPanel.attach(): Handle
 		if open then
 			show("Main")
 			targets.refresh()
-			setStatus("Target: " .. targetLabel())
+			echoTarget("Target: " .. targetLabel())
 		end
 	end
 	-- Authored Visible so the design can be edited in Studio, and MenuManager records open=false on
@@ -377,14 +405,31 @@ function AdminPanel.attach(): Handle
 		MenuManager.close("AdminPanel")
 	end))
 
-	if toggleBtn then
-		local toggleClicker = AdminKit.clicker(toggleBtn)
-		motion(toggleClicker)
-		bind(toggleClicker.Activated:Connect(function()
-			MenuManager.toggle("AdminPanel")
-		end))
-	else
-		warn("[AdminPanel] DebugUI.ToggleBtn missing; P is the only way in")
+	-- Left side of the topbar, opposite the settings gear. oneClick = momentary, so each press is a
+	-- plain toggle rather than a selected/deselected state the panel would have to stay in sync with.
+	local adminIcon = Icon.new()
+	adminIcon:setImage(ICON_IMAGE)
+	adminIcon:setImageScale(ICON_IMAGE_SCALE)
+	adminIcon:modifyTheme({
+		{ "Widget", "MinimumWidth", ICON_SIZE },
+		{ "Widget", "MinimumHeight", ICON_SIZE },
+		{ "Widget", "DesiredWidth", ICON_SIZE },
+	})
+	adminIcon:setCaption("Admin")
+	adminIcon:setCaptionHint(TOGGLE_KEY)
+	adminIcon:align("Left")
+	adminIcon:setOrder(ICON_ORDER)
+	adminIcon:oneClick(true)
+	adminIcon:setEnabled(false)
+	adminIcon.selected:Connect(function()
+		MenuManager.toggle("AdminPanel")
+	end)
+	do
+		local click = adminIcon:getInstance("ClickRegion") :: GuiButton?
+		local spot = adminIcon:getInstance("IconSpot") :: GuiObject?
+		if click and spot then
+			table.insert(unbinds, UIAnim.bindButton(click, { hover = 1, press = 0.9, target = spot }))
+		end
 	end
 
 	-- Server feedback: AdminActions relays a one-line summary of each request.
@@ -416,9 +461,7 @@ function AdminPanel.attach(): Handle
 
 	local function applyAdminState()
 		local isAdmin = player:GetAttribute("IsAdmin") == true
-		if toggleBtn then
-			toggleBtn.Visible = isAdmin
-		end
+		adminIcon:setEnabled(isAdmin)
 		if isAdmin then
 			MenuManager.register("AdminPanel", { key = TOGGLE_KEY, group = "panel", setOpen = setOpen })
 		else
@@ -447,9 +490,7 @@ function AdminPanel.attach(): Handle
 			end
 			clones = {}
 			gui.Visible = false
-			if toggleBtn then
-				toggleBtn.Visible = false
-			end
+			adminIcon:destroy()
 		end,
 	}
 end

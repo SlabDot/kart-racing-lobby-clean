@@ -25,6 +25,7 @@ UiSound.OPEN = "Open UI"
 UiSound.CLOSE = "Close Ui"
 UiSound.TICK = "Lap" -- 0.44s, the shortest thing in the library
 UiSound.REWARD = "Coin"
+UiSound.FANFARE = "Victory Sting" -- 3.9s payoff, for finishing a WHOLE thing (not a single reward)
 
 local MIN_GAP = 0.05
 local lastAt = 0

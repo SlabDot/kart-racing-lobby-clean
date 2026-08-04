@@ -24,11 +24,13 @@ local Config = ReplicatedStorage:WaitForChild("Config")
 local Network = require(Shared:WaitForChild("Network"))
 local Enums = require(Shared:WaitForChild("Enums"))
 local RarityConfig = require(Config:WaitForChild("RarityConfig"))
+local DuoConfig = require(Config:WaitForChild("DuoConfig"))
 local AbilityShopConfig = require(Config:WaitForChild("AbilityShopConfig"))
 local AbilityConfigs = require(Shared:WaitForChild("Abilities"))
 local AbilitySlotConfig = require(Shared:WaitForChild("Abilities"):WaitForChild("Util"):WaitForChild("AbilitySlotConfig"))
 
 local GridSelector = require(script.Parent:WaitForChild("GridSelector"))
+local MatchView = require(script.Parent:WaitForChild("MatchViewController"))
 local UI = require(script.Parent.Parent:WaitForChild("Shared"):WaitForChild("UI"))
 local UiSound = require(script.Parent.Parent:WaitForChild("Shared"):WaitForChild("UiSound"))
 local BootGate = require(script.Parent.Parent:WaitForChild("Shared"):WaitForChild("BootGate"))
@@ -47,6 +49,7 @@ local LOCKIN_HOLD = 1.4 -- beat between the last pick and telling the server we'
 local VOTE_HANDOFF_WAIT = 3 -- ceiling on waiting for the map vote to clear before we draw over it
 local lockedIn = false -- the whole loadout is set; stops the lock-in celebration repeating
 local slotAbilities: { string } = {} -- local mirror of EquippedAbilities
+local close: () -> () -- onPick dismisses the screen itself on lock-in
 
 -- The authored tab bar caps how many slots this screen can edit; past that needs more authored
 -- tabs, not code.
@@ -153,20 +156,21 @@ local function onPick(id: string)
 		end)
 	else
 		-- Last slot picked: the loadout is set. Tell the server we're ready so Selection can end as
-		-- soon as everyone's locked in (rather than burning the whole timer), then it's karts + countdown.
-		-- NOT fired immediately. The server ends Selection the moment every member has locked in, so in
-		-- a small match that is the same frame -- "LOADOUT SET" appeared and the screen was gone before
-		-- it could be read. Holding the ready signal is the only thing that buys the player a beat to
-		-- see their own loadout confirmed; it costs the match at most LOCKIN_HOLD before the grid.
+		-- soon as everyone's locked in (rather than burning the whole timer), then drop the picker and
+		-- give the view to our own kart — it's been sitting on the grid since Selection opened, so
+		-- there's nothing to wait for locally while the rest of the lobby finishes picking.
+		-- The LOCKIN_HOLD beat is the only thing that buys the player time to see their own loadout
+		-- confirmed before the screen leaves.
 		-- Committing the last slot is the one real milestone here; guarded so re-picking a slot
 		-- afterwards does not re-fire the fanfare.
 		if not lockedIn then
 			lockedIn = true
 			UiSound.play(UiSound.REWARD, 0.55)
 			task.delay(LOCKIN_HOLD, function()
-				if isOpen then
-					fireEquip("SelectionReady")
-				end
+				if not isOpen then return end
+				fireEquip("SelectionReady")
+				close()
+				MatchView.releaseToKart()
 			end)
 		end
 		GridSelector.setTitle("LOADOUT SET!") -- SHORT on purpose: the header is TextScaled with a
@@ -246,7 +250,7 @@ local function open(duration: number?)
 	present()
 end
 
-local function close()
+function close()
 	isOpen = false
 	lockedIn = false
 	endsAt = nil
@@ -260,10 +264,25 @@ local function onRoundPhase(payload: any)
 	-- Don't open under the join loading screen; BootGate.onRelease re-syncs once it's gone.
 	if BootGate.isActive() then return end
 	if payload.phase == Enums.Phase.Selection then
+		-- A duo match spends the head of Selection on the seat pick, and the gunner never picks
+		-- abilities at all — so the picker opens on the role packet (below), not on the phase.
+		if type(payload.data) == "table" and payload.data.duo then
+			return
+		end
 		open(payload.duration)
 	elseif isOpen then
 		close()
 	end
+end
+
+local function onDuoRole(payload: any)
+	if type(payload) ~= "table" or payload.role ~= DuoConfig.Driver then
+		return
+	end
+	if BootGate.isActive() then
+		return
+	end
+	open(tonumber(payload.selectionTime))
 end
 
 function SelectionController:Init()
@@ -279,6 +298,7 @@ function SelectionController:Start()
 	end
 
 	Network.OnClientEvent("RoundPhase"):Connect(onRoundPhase)
+	Network.OnClientEvent(DuoConfig.StateRemote):Connect(onDuoRole)
 	pcall(function() Network:FireServer("RoundPhaseSyncRequest") end)
 
 	BootGate.onRelease(function()

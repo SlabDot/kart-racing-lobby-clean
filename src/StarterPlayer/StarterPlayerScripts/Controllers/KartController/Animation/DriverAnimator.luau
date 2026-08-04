@@ -39,6 +39,7 @@ local Log = require(Shared:WaitForChild("Log"))
 local DriverActionRegistry = require(Shared:WaitForChild("DriverActionRegistry"))
 local DriverActionTrack = require(Shared:WaitForChild("DriverActionTrack"))
 local DriverActionConfig = require(ReplicatedStorage:WaitForChild("Config"):WaitForChild("DriverActionConfig"))
+local TurretAnimator = require(script.Parent.TurretAnimator)
 
 local DriverAnimator = {}
 
@@ -577,16 +578,21 @@ function DriverAnimator.attach(
 		-- left here is the two things that are genuinely per-frame and per-client: the driver scale
 		-- correction, and the throw drop.
 		if not kartSeat then kartSeat = kartModel:FindFirstChildOfClass("Seat") end
-		local weld = kartSeat and kartSeat:FindFirstChild(KART_SEAT_WELD)
-		if weld and weld:IsA("Weld") then
+		local seat = kartSeat
+		local weld = seat and seat:FindFirstChild(KART_SEAT_WELD)
+		if seat and weld and weld:IsA("Weld") then
 			if weld ~= trackedSeatWeld then
 				trackedSeatWeld = weld
 				seatWeldBaseC0 = weld.C0 -- authored offset + seat fix, captured once at full scale
 			end
 			local base = seatWeldBaseC0 :: CFrame
-			weld.C0 = CFrame.new(base.Position * charScale)
+			local seated = CFrame.new(base.Position * charScale)
 				* base.Rotation
 				* CFrame.new(throwDrop * charScale)
+			-- Turret karts turn the rider with the gun; riderC0 is a no-op on every other kart. This
+			-- must stay the ONLY writer of this weld's C0 on our own kart, or the base capture above
+			-- picks up an already-rotated offset and the driver winds up.
+			weld.C0 = TurretAnimator.riderC0(kartModel, seat, seated)
 		end
 
 		-- A legacy Motor6D rig still gets its root pinned, but to identity now that the offset lives

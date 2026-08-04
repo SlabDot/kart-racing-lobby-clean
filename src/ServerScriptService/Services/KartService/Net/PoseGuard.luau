@@ -53,7 +53,10 @@ type Guard = {
 	lastAt: number,
 	-- Resolved once per kart, not per packet: a kart change is a respawn, which builds a fresh inst
 	-- and therefore a fresh guard. At 50 drivers x 30Hz the per-packet lookup was pure waste.
+	-- maxSpeed sizes the BUCKET (one legal instantaneous jump); refillSpeed is the rate it comes back
+	-- at, and is therefore the real ceiling on sustained travel. They are not the same number.
 	maxSpeed: number,
+	refillSpeed: number,
 	-- The position we last handed to inst.state. If inst.state.position no longer matches it, SOMETHING
 	-- ELSE moved the kart (unstuck, fall rescue, drown respawn, a fresh spawn) and the guard resyncs
 	-- instead of flagging. This is why no server-side teleport call site has to remember we exist.
@@ -81,10 +84,11 @@ local function log(fmt: string, ...)
 	end
 end
 
-local function newGuard(position: Vector3, now: number, maxSpeed: number): Guard
+local function newGuard(position: Vector3, now: number, maxSpeed: number, refillSpeed: number): Guard
 	return {
 		lastAt = now,
 		maxSpeed = maxSpeed,
+		refillSpeed = refillSpeed,
 		lastGiven = position,
 		budget = maxSpeed * BURST_SECONDS,
 		strikes = 0,
@@ -146,7 +150,8 @@ end
 function PoseGuard.check(inst: any, player: Player, position: Vector3, now: number): Vector3?
 	local guard: Guard? = inst.poseGuard
 	if not guard then
-		guard = newGuard(position, now, KartRegistry.plausibleTopSpeed(inst.ownerUserId or -1))
+		local owner = inst.ownerUserId or -1
+		guard = newGuard(position, now, KartRegistry.plausibleTopSpeed(owner), KartRegistry.sustainedTopSpeed(owner))
 		inst.poseGuard = guard
 		return position
 	end
@@ -182,7 +187,10 @@ function PoseGuard.check(inst: any, player: Player, position: Vector3, now: numb
 
 	local dt = math.clamp(now - g.lastAt, 0, MAX_REFILL_DT)
 	g.lastAt = now
-	g.budget = math.min(maxSpeed * BURST_SECONDS, g.budget + maxSpeed * dt)
+	-- Refills at SUSTAINED speed into a bucket sized by PEAK speed. An honest driver banks credit at
+	-- cruise and spends it on a boost/fling; a hack pinned above sustained drains the bucket once and
+	-- is clamped from then on, which is the bound the old single-rate version never had.
+	g.budget = math.min(maxSpeed * BURST_SECONDS, g.budget + g.refillSpeed * dt)
 	g.strikes = math.max(0, g.strikes - STRIKE_DECAY * dt)
 
 	if step <= g.budget then
@@ -192,7 +200,9 @@ function PoseGuard.check(inst: any, player: Player, position: Vector3, now: numb
 	end
 
 	local affordable = g.budget
-	local allowance = math.max(maxSpeed * dt, 1)
+	-- Weighted against sustained, not peak: once the bucket is empty the only thing still moving is
+	-- travel the kart cannot legally hold, so that is what a strike should be measured in.
+	local allowance = math.max(g.refillSpeed * dt, 1)
 	g.strikes += math.clamp((step - affordable) / allowance, 0, STRIKE_PER_PACKET_MAX)
 	g.budget = 0
 	log("%s over budget: step %.0f > %.0f (strikes %.1f)", player.Name, step, affordable, g.strikes)

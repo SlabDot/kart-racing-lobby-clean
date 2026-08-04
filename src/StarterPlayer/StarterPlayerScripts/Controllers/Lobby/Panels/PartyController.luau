@@ -4,16 +4,15 @@
 	(LobbyHUD.PartyStrip) and the vertical rail down the side of the Play picker
 	(ModalUI.GamemodeHolder.PartyRail). Both are the same widget — a PlayerViewer circle that is always
 	you, then one avatar circle per other member, then a single (+) invite while the party has room —
-	so they share one paint. (+) opens Roblox's native friend invite carrying LaunchData
-	"party=<leaderId>" so a friend who joins is auto-added (PartyService). Incoming in-server invites
-	show the shared Accept/Decline popup (Shared/RequestPrompt). Reads PartyState to repaint. Missing
-	GUI disables it.
+	so they share one paint. (+) opens the Invite Friends panel (InviteFriendsController), which owns
+	both invite routes from there. Incoming in-server invites show the shared Accept/Decline popup
+	(Shared/RequestPrompt). Reads PartyState to repaint. Missing GUI disables it.
+
+	Owns the client's party state: getState/observe are how everything else reads it.
 ]]
 
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
-local RunService = game:GetService("RunService")
-local SocialService = game:GetService("SocialService")
 
 local Network = require(ReplicatedStorage.Scripts.Network)
 local Controllers = script:FindFirstAncestor("Controllers")
@@ -42,6 +41,8 @@ local currentMax = DEFAULT_MAX
 local members: { number } = { player.UserId }
 
 local leaderId = player.UserId -- whose party we're in (defaults to our own)
+
+local observers: { () -> () } = {}
 
 local function headshotUrl(userId: number): string
 	return `rbxthumb://type=AvatarHeadShot&id={userId}&w=150&h=150`
@@ -185,6 +186,29 @@ local function onPartyState(payload: any)
 	end
 	members = list
 	paint()
+	for _, fn in observers do
+		task.spawn(fn)
+	end
+end
+
+-- The roster as everything outside this file sees it. `members` always leads with the leader when a
+-- party exists and is just us otherwise, so a caller can index it as party seats.
+function PartyController.getState(): { leaderId: number, members: { number }, max: number }
+	local list = table.clone(members)
+	if #list == 0 then
+		list = { player.UserId }
+	end
+	return { leaderId = leaderId, members = list, max = currentMax }
+end
+
+function PartyController.observe(fn: () -> ()): () -> ()
+	table.insert(observers, fn)
+	return function()
+		local i = table.find(observers, fn)
+		if i then
+			table.remove(observers, i)
+		end
+	end
 end
 
 local function onInvited(payload: any)
@@ -192,35 +216,19 @@ local function onInvited(payload: any)
 		return
 	end
 	local fromUserId = payload.fromUserId
-	RequestPrompt.show(`🎉 {payload.fromName or "A player"} invited you to their party`, 20, function(accept)
-		Network:FireServer("PartyInviteResponse", { fromUserId = fromUserId, accept = accept })
-	end)
+	RequestPrompt.show({
+		text = `{payload.fromName or "A player"} invited you to their party`,
+		ttl = 20,
+		accept = "Join",
+		respond = function(accept)
+			Network:FireServer("PartyInviteResponse", { fromUserId = fromUserId, accept = accept })
+		end,
+	})
 end
 
 local function invite()
-	-- Native friend invite (out-of-server). LaunchData links the joiner to our party leader.
-	local ok = pcall(function()
-		local options = Instance.new("ExperienceInviteOptions")
-		pcall(function()
-			options.LaunchData = "party=" .. tostring(leaderId)
-		end)
-		SocialService:PromptGameInvite(player, options)
-	end)
-	if not ok then
-		pcall(function()
-			SocialService:PromptGameInvite(player)
-		end)
-	end
-
-	-- In-server convenience + the Studio-testable path: directly invite another player present.
-	if RunService:IsStudio() then
-		for _, other in Players:GetPlayers() do
-			if other ~= player then
-				Network:FireServer("PartyInviteRequest", { targetUserId = other.UserId })
-				break
-			end
-		end
-	end
+	-- Lazy: InviteFriendsController reads our state, so requiring it at the top would be a cycle.
+	require(script.Parent:WaitForChild("InviteFriendsController")).Open()
 end
 
 function bindSlot(slot: ImageButton)

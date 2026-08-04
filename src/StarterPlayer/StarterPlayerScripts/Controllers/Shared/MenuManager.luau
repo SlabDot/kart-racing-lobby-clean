@@ -7,6 +7,15 @@
 	(manager lazy-builds a ScreenGui on first open). Owns the single InputBegan routing toggle
 	keys + the X close key, so keybinds can't collide and grouped panels can't stack. Also owns the
 	shared open/close cue, so a panel is audible on both edges however it was dismissed.
+
+	THE INVARIANT: any screen that takes over the display -- one that raises a UI EXCLUSIVE context --
+	must be registered here, in the "panel" group, and EVERY path that opens or closes it must go
+	through MenuManager. Two exclusive screens up at once do not merge; UI picks ONE whitelist by
+	EXCLUSIVE_PRIORITY, so the loser is hidden while its controller still believes it is open -- and it
+	springs back the moment the winner closes. Registering is what makes that unrepresentable: opening
+	any panel closes its peer first, and the peer's own close drops its own context. A close that
+	bypasses this leaves `entry.open` true forever, and the NEXT open returns early as a no-op (the
+	garage that could never be reopened after a match revoked it).
 ]]
 
 local Players = game:GetService("Players")
@@ -43,6 +52,18 @@ export type MenuDef = {
 	-- Blur the world + hide lobby chrome while open. Opt-in: the garage is a grouped panel too, but
 	-- it IS a 3D showcase, so blurring the thing you came to look at would be backwards.
 	modal: boolean?,
+	-- Sits ON TOP of whatever panel is up instead of replacing it (the invite panel, the gift picker,
+	-- the item close-up), so it deliberately has NO group -- closing it has to hand you back to the
+	-- panel underneath. Set this so the group's exclusivity can still reach it: without it, swapping
+	-- the panel underneath leaves the child floating over an unrelated screen, still holding the
+	-- shared modal blur up (invite -> garage: the garage opens under a blur that never clears).
+	layered: boolean?,
+	-- The node(s) this menu shows and hides (its panel, plus any scrim). Declaring them claims them
+	-- with UI.own, so an exclusive context that blanked them on its way past can't hand them back after
+	-- this menu has closed -- the panel that reappears in the lobby with its close button dead, because
+	-- the registry has it flagged shut and close() early-returns. Any menu driving an unregistered
+	-- (whitelist-only) node wants this; it is a no-op for one whose visibility a UI.Huds policy owns.
+	roots: { GuiObject }?,
 	-- Freeze the character while open (default TRUE — a menu is normally a "stop and look" state).
 	-- Set false for overlays you should be able to walk around behind, e.g. Settings.
 	freeze: boolean?,
@@ -70,6 +91,11 @@ local MenuManager = {}
 local entries: { [string]: Entry } = {}
 local byKey: { [Enum.KeyCode]: string } = {}
 local openStack: { string } = {} -- most-recent-open last (CLOSE_KEY closes the top)
+
+-- Fired for every open AND close, whoever caused it. A menu can be reached from the hotbar, a world
+-- prompt, a keybind or a grouped peer's exclusivity close, so anything deriving state from "is this
+-- panel up" (the hotbar's unread notifications) has to hear it here rather than off one entry point.
+local observers: { (id: string, open: boolean) -> () } = {}
 local pendingCloses = 0 -- async teardowns still in flight (see MenuDef.async)
 
 local function playerGui(): PlayerGui?
@@ -305,6 +331,17 @@ local function setOpen(id: string, open: boolean, silent: boolean?)
 		return
 	end
 
+	-- A grouped menu changing state — EITHER way — takes the layered children with it. They have no
+	-- group of their own (they layer rather than replace), which is exactly why the peer pass below
+	-- can't see them: whatever they were sitting on top of is going away, so they go too.
+	if entry.def.group then
+		for otherId, other in entries do
+			if other.open and other.def.layered then
+				setOpen(otherId, false, true)
+			end
+		end
+	end
+
 	-- Exclusivity: opening a grouped menu closes its peers first, and waits out any that tear down
 	-- asynchronously (yields — callers are event handlers, which already run on their own thread).
 	if open and entry.def.group then
@@ -338,6 +375,10 @@ local function setOpen(id: string, open: boolean, silent: boolean?)
 	if open then
 		table.insert(openStack, id)
 	end
+
+	for _, fn in observers do
+		task.spawn(fn, id, open)
+	end
 end
 
 function MenuManager.register(id: string, def: MenuDef)
@@ -350,6 +391,13 @@ function MenuManager.register(id: string, def: MenuDef)
 		existing.def = def
 	else
 		entries[id] = { def = def, open = false, gui = nil, built = false }
+	end
+	-- Asked at restore time, not now, so it always reflects the CURRENT open state.
+	for _, root in def.roots or {} do
+		UI.own(root, function()
+			local e = entries[id]
+			return e ~= nil and e.open
+		end)
 	end
 	if def.key then
 		local bound = byKey[def.key]
@@ -388,9 +436,25 @@ function MenuManager.toggle(id: string)
 	local entry = entries[id]
 	setOpen(id, not (entry and entry.open))
 end
+function MenuManager.observe(fn: (id: string, open: boolean) -> ()): () -> ()
+	table.insert(observers, fn)
+	return function()
+		local idx = table.find(observers, fn)
+		if idx then
+			table.remove(observers, idx)
+		end
+	end
+end
+
 function MenuManager.isOpen(id: string): boolean
 	local entry = entries[id]
 	return entry ~= nil and entry.open
+end
+
+-- "is ANY menu up?" — for things that aren't menus themselves but must not talk over one (the
+-- all-tasks-done flourish). Prefer groupOpen when you mean a specific family.
+function MenuManager.anyOpen(): boolean
+	return #openStack > 0
 end
 
 -- "is anything in this group up?" — lets other systems derive state (InteractionController hides its

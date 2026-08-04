@@ -25,6 +25,7 @@ local Import = require(script:FindFirstAncestor("Services").Import)
 local MatchService = Import("MatchService")
 local MatchLaunch = Import("MatchLaunch")
 local MatchmakingService = Import("MatchmakingService")
+local LobbyQueueService = Import("LobbyQueueService")
 
 local MODE_ID = "1v1"
 local CHALLENGE_TTL = 45
@@ -55,7 +56,12 @@ local function isFree(player: Player?): boolean
 	if typeof(matchId) == "string" and matchId ~= "" then
 		return false
 	end
-	return not MatchmakingService.HasTicket(player.UserId)
+	if MatchmakingService.HasTicket(player.UserId) then
+		return false
+	end
+	-- Standing in a pad queue counts as committed too: Zones.isLobbySide is true for Zone.Queue, so
+	-- without this a duel could be accepted out from under a station that is already counting down.
+	return not LobbyQueueService.IsCommitted(player.UserId)
 end
 
 local function onChallenge(player: Player, payload: any)

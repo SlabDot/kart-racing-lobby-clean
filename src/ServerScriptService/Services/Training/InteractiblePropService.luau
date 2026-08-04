@@ -46,6 +46,10 @@ local VERT_PAD = 6
 local FUSE_SECONDS = 0.8
 local BOOM_RESPAWN = 8
 local DETONATE_INTERVAL = 0.1
+local KICK_SPEED = 24 -- horizontal studs/sec a barrel picks up from a whack
+local KICK_RISE = 12 -- ...gained since the last sample, so one already rolling doesn't re-fuse
+local KICK_RANGE = 45 -- a kart must be this close for the kick to be a kart's
+local MAX_SWEEP = 200 -- a step longer than this is a respawn/teleport, not a drive-through
 
 type Kind = {
 	tag: string, -- Studio discovery tag
@@ -110,6 +114,8 @@ local byPart: { [BasePart]: Prop } = {}
 local owner: { [BasePart]: Player } = {}
 local lastPos: { [BasePart]: Vector3 } = {}
 local idle: { [BasePart]: number } = {}
+local lastSpeed: { [BasePart]: number } = {} -- explosive only: previous sample's horizontal speed
+local hasExplosive = false
 
 local CLAIM_RANGE = 120
 local HANDOFF_MARGIN = 30
@@ -219,6 +225,7 @@ local function register(inst: Instance, kind: Kind)
 	}
 	byPart[part] = prop
 	table.insert(props, prop)
+	hasExplosive = hasExplosive or kind.explosive == true
 	makeKnockable(prop)
 	log("registered", inst:GetFullName(), "as", kind.tag)
 end
@@ -367,6 +374,7 @@ end
 
 local function detonate(prop: Prop)
 	if not prop.part.Parent then
+		prop.fusing = false -- else the barrel is stuck lit and never checked again
 		return
 	end
 	prop.fusing = false
@@ -421,25 +429,62 @@ local function detonate(prop: Prop)
 	end)
 end
 
+local function fuse(prop: Prop)
+	prop.fusing = true
+	table.clear(prop.dwell)
+	task.delay(FUSE_SECONDS, function()
+		detonate(prop)
+	end)
+end
+
+-- Closest approach of the barrel to the kart's travel SEGMENT, not to where it happened to be at
+-- sample time: this runs at DETONATE_INTERVAL and a kart covers >10 studs between samples.
+local function flatSegDist(a: Vector3, b: Vector3, p: Vector3): number
+	local dx, dz = b.X - a.X, b.Z - a.Z
+	local len2 = dx * dx + dz * dz
+	local t = 0
+	if len2 > 1e-6 and len2 <= MAX_SWEEP * MAX_SWEEP then
+		t = math.clamp(((p.X - a.X) * dx + (p.Z - a.Z) * dz) / len2, 0, 1)
+	elseif len2 > 1e-6 then
+		t = 1
+	end
+	local cx, cz = a.X + dx * t - p.X, a.Z + dz * t - p.Z
+	return math.sqrt(cx * cx + cz * cz)
+end
+
 -- Explosive-only: light the fuse on a hard hit; the client kick keeps it rolling until the blast.
-local function checkDetonate(prop: Prop, karts: { KartInfo }, dt: number)
+local function checkDetonate(prop: Prop, karts: { KartInfo }, prev: { [number]: Vector3 }, dt: number)
 	local origin = prop.part.Position
 	local radius = math.max(prop.part.Size.X, prop.part.Size.Z) / 2
+
+	-- A whack shows up as a velocity spike on the barrel itself. That is the reliable signal: the
+	-- client kick (BounceBallController) launches a barrel at 32+ studs/sec on the first frame of
+	-- contact, so it is out of the proximity window below before the next sample even runs — hits
+	-- were being missed at random depending on where the 10Hz tick landed.
+	local v = prop.part.AssemblyLinearVelocity
+	local hspeed = Vector3.new(v.X, 0, v.Z).Magnitude
+	local rise = hspeed - (lastSpeed[prop.part] or 0)
+	lastSpeed[prop.part] = hspeed
+	if hspeed >= KICK_SPEED and rise >= KICK_RISE then
+		for _, k in karts do
+			if (Vector3.new(k.pos.X, origin.Y, k.pos.Z) - origin).Magnitude <= KICK_RANGE then
+				fuse(prop)
+				return
+			end
+		end
+	end
+
 	for _, k in karts do
-		local flat = (Vector3.new(k.pos.X, origin.Y, k.pos.Z) - origin).Magnitude
+		local flat = flatSegDist(prev[k.uid] or k.pos, k.pos, origin)
 		local vert = math.abs(k.pos.Y - origin.Y)
-		if flat <= radius + k.reach + CONTACT_PAD and vert <= radius + VERT_PAD then
+		if flat <= radius + k.reach + CONTACT_PAD and vert <= prop.part.Size.Y / 2 + VERT_PAD then
 			local hit = k.speed >= SPEED_THRESHOLD
 			if not hit then
 				prop.dwell[k.uid] = (prop.dwell[k.uid] or 0) + dt
 				hit = prop.dwell[k.uid] >= DWELL_SECONDS
 			end
 			if hit then
-				prop.fusing = true
-				table.clear(prop.dwell)
-				task.delay(FUSE_SECONDS, function()
-					detonate(prop)
-				end)
+				fuse(prop)
 				return
 			end
 		else
@@ -468,6 +513,7 @@ function InteractiblePropService:Start()
 		warn("[InteractibleProp] no tagged props found — tag Models/parts with PropBox / PropBarrel / PropCone / PropWheel / ExplosiveBarrel")
 	end
 
+	local prevKartPos: { [number]: Vector3 } = {}
 	local sinceOwner, sinceCheck, sinceBoom = 0, 0, 0
 	RunService.Heartbeat:Connect(function(dt)
 		sinceOwner += dt
@@ -483,15 +529,18 @@ function InteractiblePropService:Start()
 			end
 		end
 		sinceBoom += dt
-		if sinceBoom >= DETONATE_INTERVAL then
+		if sinceBoom >= DETONATE_INTERVAL and hasExplosive then
 			local elapsed = sinceBoom
 			sinceBoom = 0
-			local karts: { KartInfo }? = nil
+			local karts = kartsInfo()
 			for _, prop in props do
 				if prop.kind.explosive and not prop.fusing and not prop.exploding and prop.part.Parent then
-					karts = karts or kartsInfo()
-					checkDetonate(prop, karts, elapsed)
+					checkDetonate(prop, karts, prevKartPos, elapsed)
 				end
+			end
+			table.clear(prevKartPos)
+			for _, k in karts do
+				prevKartPos[k.uid] = k.pos
 			end
 		end
 	end)

@@ -29,6 +29,7 @@ local KartAnim = require(Kart:WaitForChild("KartAnim"))
 
 local Import = require(script:FindFirstAncestor("Controllers").Shared.Import)
 local WheelAnimator = Import("WheelAnimator")
+local TurretAnimator = Import("TurretAnimator")
 local ChassisTilt = Import("ChassisTilt")
 local KartFX = Import("KartFX")
 local NitroFlames = Import("NitroFlames")
@@ -608,8 +609,12 @@ function RemoteKartView.attach(kartModel: Model, kartId: string): Handle
 			if not weld or not weld:IsA("Weld") or weld.Part0 ~= seatPart then return end
 			local hrp = weld.Part1
 			if hrp and hrp.Parent then
-				-- Same constraint the weld enforces: hrp = seat * C0 * C1:Inverse().
-				hrp.CFrame = seatPart.CFrame * weld.C0 * weld.C1:Inverse()
+				-- Same constraint the weld enforces: hrp = seat * C0 * C1:Inverse(), with the rider
+				-- turned onto the turret's bearing on a kart that has one (riderC0 is a no-op
+				-- otherwise). The weld's own C0 stays the server's, so this reads the same base every
+				-- frame however far the turret has swung.
+				local c0 = TurretAnimator.riderC0(kartModel, seatPart, weld.C0)
+				hrp.CFrame = seatPart.CFrame * c0 * weld.C1:Inverse()
 			end
 		end)
 	end

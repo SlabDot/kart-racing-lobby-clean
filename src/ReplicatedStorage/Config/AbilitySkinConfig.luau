@@ -77,13 +77,13 @@ local SKINS: { [string]: { AbilitySkin } } = {
 	-- Shield's shell is one authored model shared by every skin; each skin ships its own
 	-- Skins/<id>/VFX/Bubble in the place (built via the Studio MCP). ShieldBubble drives them via
 	-- SpinSpeed/Pulse/Wobble/Float attributes + the Crystal sub-model emerge.
-	-- Crimson = admin-only showpiece (red telescoping crystal spikes). Aegis = a forcefield
+	-- Crimson = admin-only showpiece (red telescoping crystal spikes). Guardian = a forcefield
 	-- membrane with 3 upright shields orbiting it, each floating on its own phase.
 	Shield = {
 		{ Id = "Shield_Crimson", Name = "Crimson Shield", Rarity = "Mythic", Price = 0, AdminOnly = true,
 		  Description = "Telescoping crystal spikes in deep red.",
 		  Icon = "rbxassetid://72707025707070" },
-		{ Id = "Shield_Aegis", Name = "Aegis", Rarity = "Epic", Price = 1500,
+		{ Id = "Shield_Aegis", Name = "Guardian", Rarity = "Epic", Price = 1500,
 		  Description = "Three shields orbiting a shimmering energy bubble.",
 		  Icon = "rbxassetid://114116425446203" },
 	},

@@ -278,7 +278,6 @@ function Lifecycle.new(ctx: Context)
 			spawnPart = nil,
 			lastInput = nil,
 			unstuckCandidateSince = nil,
-			lastUnstuckAt = nil,
 		}
 		ctx.counters.nextCollisionId += 1
 		inst.octreeNode = ctx.collisionOctree:CreateNode(contactQueryPosition(state.position), overlapProbe)

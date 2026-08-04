@@ -1,8 +1,9 @@
 --@title: PodiumShowcase
 --[[@description:
 	World victory showcase for the in-lobby Match. Poses the winning karts on AUTHORED markers
-	(GameLogic.Showcase.Spot1..SpotN — each part's position + facing is the pose) and hands the client
-	a FIXED camera (GameLogic.Showcase.Camera) so the shot never moves. FFA → the top finishers fill
+	(GameLogic.Showcase.Spot1..SpotN — each part's position + facing is the pose, dropped onto the floor
+	measured beneath it) and hands the client a FIXED camera (GameLogic.Showcase.Camera) so the shot
+	never moves. FFA → the top finishers fill
 	the spots in order; team → the winning team's members. The full result rows ride along in the
 	payload so the client can fill the authored WinPanel from them. Nil-safe: no Showcase or no Spot
 	markers → nil, and Match skips straight to the results.
@@ -10,7 +11,7 @@
 
 local PodiumShowcase = {}
 
-local KART_REST = 2.7 -- pivot lift so the wheels rest on the marker's ground point; tune per map
+local GROUND_CLEARANCE = 0.05
 
 -- FFA = no team has more than one member (each racer their own team). Mirrors WinStatsController.
 local function isFFA(results: { any }): boolean
@@ -70,10 +71,33 @@ local function spotsOf(showcase: Instance): { BasePart }
 	return out
 end
 
--- Rotate + drop a kart so its VISUAL front (kart forward = -Body.RightVector, the repo convention)
--- faces `dir`, pivot at `pos`. Mirrors the win-screen viewport poser so the kart faces the camera
--- instead of showing a flank.
-local function faceKart(model: Model, pos: Vector3, dir: Vector3)
+-- Model:GetBoundingBox is pivot-oriented, so this is the true lowest point only once the kart is
+-- level — which poseKart guarantees before it reads it.
+local function bottomY(model: Model): number
+	local cf, size = model:GetBoundingBox()
+	return cf.Position.Y - size.Y * 0.5
+end
+
+local function restLift(model: Model): number
+	return model:GetPivot().Position.Y - bottomY(model)
+end
+
+-- Floor under a marker. The Spot parts are authored at chassis height rather than on the ground, and
+-- the pivot-to-wheel drop runs from 0.07 (a hover shell) to 4.9 (a monster-truck skin), so the rest
+-- height has to be measured per kart. Markers are CanQuery=false and skip themselves.
+local function floorUnder(spot: BasePart, kartFolder: Folder?): number?
+	local params = RaycastParams.new()
+	params.FilterType = Enum.RaycastFilterType.Exclude
+	params.FilterDescendantsInstances = if kartFolder then { kartFolder } else {}
+	params.IgnoreWater = true
+	local hit = workspace:Raycast(spot.Position + Vector3.new(0, 6, 0), Vector3.new(0, -300, 0), params)
+	return hit and hit.Position.Y or nil
+end
+
+-- Stand a kart flat on `ground` with its VISUAL front (kart forward = -Body.RightVector, the repo
+-- convention) turned toward `dir`. Whatever pitch/roll it ended the race with is dropped: a tilted
+-- kart both looks wrong on a podium and breaks the ground fit.
+local function poseKart(model: Model, ground: Vector3, dir: Vector3)
 	local body = model:FindFirstChild("Body")
 	if not (body and body:IsA("BasePart")) then
 		body = model.PrimaryPart or model:FindFirstChildWhichIsA("BasePart")
@@ -82,17 +106,14 @@ local function faceKart(model: Model, pos: Vector3, dir: Vector3)
 		return
 	end
 	model.PrimaryPart = body
-	local right = (body :: BasePart).CFrame.RightVector
-	local fwd = Vector3.new(-right.X, 0, -right.Z)
-	fwd = if fwd.Magnitude > 1e-3 then fwd.Unit else Vector3.new(0, 0, 1)
 	local target = Vector3.new(dir.X, 0, dir.Z)
 	target = if target.Magnitude > 1e-3 then target.Unit else Vector3.new(0, 0, 1)
-	local ang = math.atan2(fwd:Cross(target).Y, math.clamp(fwd:Dot(target), -1, 1))
-	model:PivotTo(CFrame.new(pos) * CFrame.Angles(0, ang, 0) * model:GetPivot().Rotation)
+	model:PivotTo(CFrame.lookAlong(ground, Vector3.yAxis:Cross(-target), Vector3.yAxis))
+	model:PivotTo(model:GetPivot() + Vector3.new(0, ground.Y + GROUND_CLEARANCE - bottomY(model), 0))
 end
 
 export type Showcase = {
-	placements: { { entry: any, kart: Model?, pos: Vector3, dir: Vector3, rank: number } },
+	placements: { { entry: any, kart: Model?, ground: Vector3, pos: Vector3, dir: Vector3, rank: number } },
 	anchorCFrame: CFrame,
 	payload: any,
 }
@@ -112,7 +133,15 @@ function PodiumShowcase.build(results: { any }, kartFolder: Folder?, gameLogic: 
 	if #sorted == 0 then
 		return nil
 	end
+	-- The first finisher is not always on the winning side: a team down a member scores its laps
+	-- scaled up, so `won` (set by the payout) is the authority and position only orders the podium.
 	local champion = sorted[1]
+	for _, e in sorted do
+		if e.won then
+			champion = e
+			break
+		end
+	end
 	local ffa = isFFA(results)
 
 	local podium: { any } = {}
@@ -137,10 +166,13 @@ function PodiumShowcase.build(results: { any }, kartFolder: Folder?, gameLogic: 
 		local kart = kartOf[tonumber(e.userId) or 0]
 		if kart then
 			local spot = spots[#placements + 1]
+			local lift = restLift(kart)
+			local groundY = floorUnder(spot, kartFolder) or (spot.Position.Y - lift)
 			table.insert(placements, {
 				entry = e,
 				kart = kart,
-				pos = spot.Position + Vector3.new(0, KART_REST, 0),
+				ground = Vector3.new(spot.Position.X, groundY, spot.Position.Z),
+				pos = Vector3.new(spot.Position.X, groundY + lift + GROUND_CLEARANCE, spot.Position.Z),
 				dir = spot.CFrame.LookVector,
 				rank = #placements + 1,
 			})
@@ -196,10 +228,9 @@ function PodiumShowcase.present(showcase: Showcase)
 	local camPos: Vector3? = if typeof(cam) == "CFrame" then (cam :: CFrame).Position else nil
 	for _, pl in showcase.placements do
 		if pl.kart and pl.kart.Parent then
-			-- Turn each kart to LOOK AT the camera (fallback: the Spot's own facing). faceKart flattens
-			-- to horizontal, so they stay upright.
+			-- Turn each kart to LOOK AT the camera (fallback: the Spot's own facing).
 			local dir = if camPos then camPos - pl.pos else pl.dir
-			faceKart(pl.kart, pl.pos, dir)
+			poseKart(pl.kart, pl.ground, dir)
 		end
 	end
 end

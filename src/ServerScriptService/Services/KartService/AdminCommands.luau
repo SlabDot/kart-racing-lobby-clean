@@ -607,6 +607,32 @@ local function cmdGunner(_deps: Deps, player: Player, args: { string })
 	end
 end
 
+-- /duo [2|3|4] — start a duo-gunner race with whoever is standing in the lobby. Teams are PAIRS, so
+-- the number is how many of them: 2 = 2v2, 4 = 2v2v2v2. The party votes a map as usual, then each
+-- pair picks who drives and who takes the back seat (DuoMode). /duo status lists who'd be pulled in.
+local function cmdDuo(_deps: Deps, player: Player, args: { string })
+	local DuoService = Import("DuoService")
+	local verb = if args[1] then string.lower(args[1]) else nil
+
+	if verb == "status" then
+		print(string.format("%s /duo status — %s", tag(player), DuoService.status(player)))
+		return
+	end
+
+	local teams = tonumber(verb)
+	if verb ~= nil and verb ~= "start" and teams == nil then
+		warn(string.format("%s /duo [2|3|4]   ·   /duo status", tag(player)))
+		return
+	end
+
+	local ok, msg = DuoService.start(player, teams)
+	if ok then
+		print(string.format("%s /duo: %s", tag(player), msg))
+	else
+		warn(string.format("%s /duo: %s", tag(player), msg))
+	end
+end
+
 -- /testwin [n] [team] [cam] [karts [map]] [off] — put the authored win screen on YOUR screen without
 -- racing. Fires the real ShowBanner + WinnerShowcase + Scoreboard remotes at the caller only, so the
 -- VICTORY slam, the banner, the stat cards and the rematch bar each run their real reveal against fake
@@ -876,8 +902,10 @@ end
 
 -- /task — dev manager for daily quests (see QuestService.Dev*). Subcommands:
 --   /task [list] [player]                — print the target's rolled set + progress + streak
---   /task complete <id> [player]         — force-complete a quest in today's set (pays + toasts)
---   /task progress <id> <amount> [player]— set a quest's raw progress (auto-claims at target)
+--   /task complete [what] [player]       — force-complete (pays + toasts). `what` is a slot (1..3), an
+--                                          id, "all", or nothing at all = the next unfinished one.
+--   /task progress [what] <amount> [player] — set a quest's raw progress (auto-claims at target)
+--   /task celebrate [player]             — replay the all-done fly-out (rewinds, then finishes the set)
 --   /task reset [player]                 — clear progress, keep the same set (retest)
 --   /task roll [player]                  — swap in a fresh random set
 --   /task addrace [laps] [win] [player]  — feed one fake race result through the REAL pipeline
@@ -900,32 +928,63 @@ local function cmdTask(_deps: Deps, player: Player, args: { string })
 			print(QuestService.Status(target))
 		end)
 	elseif sub == "complete" or sub == "done" then
-		local id = args[2]
-		if not id then
-			warn(string.format("%s /task complete <id> [player]", tag(player)))
-			return
-		end
+		local what = args[2]
 		forTarget(args[3], function(target)
-			if QuestService.DevComplete(target, id) then
+			if what and string.lower(what) == "all" then
+				local n = 0
+				for _, id in QuestService.SetIds(target) do
+					if QuestService.DevComplete(target, id) then
+						n += 1
+					end
+				end
+				print(string.format("%s completed %d task(s) for %s", tag(player), n, target.Name))
+				print(QuestService.Status(target))
+				return
+			end
+			local id = QuestService.ResolveId(target, what)
+			if id and QuestService.DevComplete(target, id) then
 				print(string.format("%s completed %q for %s", tag(player), id, target.Name))
 				print(QuestService.Status(target))
+			elseif id then
+				warn(string.format("%s /task complete: %s is already done", tag(player), id))
 			else
-				warn(string.format("%s /task complete: %q not in %s's set (see /task) or already done", tag(player), id, target.Name))
+				warn(string.format("%s /task complete: nothing left to finish for %s (see /task)", tag(player), target.Name))
 			end
 		end)
 	elseif sub == "progress" or sub == "set" then
-		local id = args[2]
+		-- `what` is optional, and a bare slot number reads the same as a bare amount. Two numbers means
+		-- slot-then-amount; one number is the amount, aimed at the next unfinished task.
+		local what: string? = args[2]
 		local amount = tonumber(args[3])
-		if not id or not amount then
-			warn(string.format("%s /task progress <id> <amount> [player]", tag(player)))
+		local who: string? = args[4]
+		if amount == nil then
+			what, amount, who = nil, tonumber(args[2]), args[3]
+		end
+		if not amount then
+			warn(string.format("%s /task progress [slot|id] <amount> [player]", tag(player)))
 			return
 		end
-		forTarget(args[4], function(target)
-			if QuestService.DevSetProgress(target, id, amount) then
+		forTarget(who, function(target)
+			local id = QuestService.ResolveId(target, what)
+			if id and QuestService.DevSetProgress(target, id, amount :: number) then
 				print(QuestService.Status(target))
 			else
-				warn(string.format("%s /task progress: %q not in %s's set (see /task)", tag(player), id, target.Name))
+				warn(string.format("%s /task progress: no task matching %q for %s (see /task)", tag(player), tostring(what), target.Name))
 			end
+		end)
+	elseif sub == "celebrate" or sub == "finish" then
+		-- Replays the all-done moment through the REAL flip: the strip only celebrates on the transition
+		-- to finished, so the set has to be wound back and re-finished. The beat between is what lets the
+		-- client observe the unfinished state — both writes in one frame replicate as one, and a
+		-- finished -> finished repaint is exactly what the animation is built not to fire on.
+		forTarget(args[2], function(target)
+			QuestService.DevReset(target, false)
+			task.wait(0.4)
+			for _, id in QuestService.SetIds(target) do
+				QuestService.DevComplete(target, id)
+			end
+			print(string.format("%s replayed the all-done celebration for %s", tag(player), target.Name))
+			print(QuestService.Status(target))
 		end)
 	elseif sub == "reset" then
 		forTarget(args[2], function(target)
@@ -959,7 +1018,7 @@ local function cmdTask(_deps: Deps, player: Player, args: { string })
 			print(string.format("%s set %s's streak to %d", tag(player), target.Name, math.floor(n)))
 		end)
 	else
-		warn(string.format("%s /task: unknown %q — list|complete|progress|reset|roll|addrace|streak", tag(player), sub))
+		warn(string.format("%s /task: unknown %q — list|complete|progress|celebrate|reset|roll|addrace|streak", tag(player), sub))
 	end
 end
 
@@ -1518,6 +1577,7 @@ local HELP: { { title: string, lines: { string } } } = {
 		"/fastwin [player|none]  fast-forward to the win screen   ·   /endmatch  bin it, no payout",
 		"/matchmaking <format|matches bots [exclude]>  bot matches   ·   /matchclear",
 		"/matchstatus  /matchcheck  /matchsplit  /matchverbose [on|off]",
+		"/duo [2|3|4]  driver + gunner pairs race (2v2 … 2v2v2v2)   ·   /duo status",
 	} },
 	{ title = "SHOW", lines = {
 		"/testwin [n] [team] [cam] [karts [map]] [off]   fake the win screen on your client",
@@ -1530,7 +1590,7 @@ local HELP: { { title: string, lines: { string } } } = {
 		"/hidetag [player]   ·   /showtag [player]     keep the rank, drop the plate",
 	} },
 	{ title = "TASKS", lines = {
-		"/task [list|complete|progress|reset|roll|addrace|streak] …  daily-quest dev manager",
+		"/task [list|complete|progress|celebrate|reset|roll|addrace|streak] …  daily-quest dev manager (id optional: slot number, or nothing = next open)",
 	} },
 }
 
@@ -1621,6 +1681,7 @@ handlers = {
 	grantabilityskin = cmdGrantAbilitySkin,
 	mothership = cmdMothership,
 	gunner = cmdGunner,
+	duo = cmdDuo,
 	ungunner = function(deps: Deps, player: Player, _args: { string })
 		cmdGunner(deps, player, { "off" })
 	end,

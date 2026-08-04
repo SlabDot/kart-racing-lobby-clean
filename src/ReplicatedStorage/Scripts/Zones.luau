@@ -24,6 +24,9 @@ Zones.Zone = table.freeze({
 Zones.GARAGE_ATTR = "InGarage"
 Zones.QUEUE_ATTR = "InQueue"
 Zones.TRAINING_ATTR = "InTraining"
+-- Free roam (/cruise): the training rules applied while standing in the lobby. Replicated so the
+-- client can tell it apart from the training area, which is a different world with its own look.
+Zones.CRUISE_ATTR = "Cruising"
 
 -- Zones in which the player is driving a kart of their own. Used to gate kart-owning teardown.
 function Zones.isKarting(zone: string): boolean

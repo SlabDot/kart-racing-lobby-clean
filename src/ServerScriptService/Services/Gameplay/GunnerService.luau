@@ -26,7 +26,11 @@ local KartService = require(ServerScriptService.Services.KartService.Main)
 
 local GunnerService = {}
 
-type Ride = { riderId: number, lastShot: number, aimYaw: number, aimPitch: number }
+type Ride = { riderId: number, lastShot: number, aimYaw: number, aimPitch: number, stay: boolean }
+
+-- What a caller may vary about a ride. `stay` is the duo gamemode's: the rider is IN a match, so
+-- dropping the ride must not pivot them home mid-race — the match owns where they end up.
+export type MountOptions = { stay: boolean?, notice: string? }
 local rides: { [number]: Ride } = {} -- driverId -> ride
 local riderToDriver: { [number]: number } = {} -- the authority for "may this player fire?"
 
@@ -223,15 +227,18 @@ function GunnerService.dismount(driverId: number): boolean
 		rider:SetAttribute(GunnerConfig.AimPitchAttr, nil)
 		stripRide(rider.Character)
 		Network:FireClient(GunnerConfig.StateRemote, rider, { mounted = false })
-		-- They gave up a kart to get on, so don't drop them onto a moving track.
-		pcall(function()
-			Import("LobbySpawnService").returnToLobby(rider)
-		end)
+		-- They gave up a kart to get on, so don't drop them onto a moving track. A ride the caller
+		-- owns the aftermath of (duo: the match re-seats or re-karts them) opts out.
+		if not ride.stay then
+			pcall(function()
+				Import("LobbySpawnService").returnToLobby(rider)
+			end)
+		end
 	end
 	return true
 end
 
-function GunnerService.mount(driver: Player, rider: Player): (boolean, string?)
+function GunnerService.mount(driver: Player, rider: Player, opts: MountOptions?): (boolean, string?)
 	if driver == rider then
 		return false, "you can't ride your own kart"
 	end
@@ -274,7 +281,13 @@ function GunnerService.mount(driver: Player, rider: Player): (boolean, string?)
 	end
 	giveLauncher(character)
 
-	rides[driver.UserId] = { riderId = rider.UserId, lastShot = 0, aimYaw = 0, aimPitch = 0 }
+	rides[driver.UserId] = {
+		riderId = rider.UserId,
+		lastShot = 0,
+		aimYaw = 0,
+		aimPitch = 0,
+		stay = opts ~= nil and opts.stay == true,
+	}
 	riderToDriver[rider.UserId] = driver.UserId
 	driver:SetAttribute(GunnerConfig.DriverAttr, rider.UserId)
 	-- Aim before the ride attribute: the clients pose riders off RiderAttr, so it must not be the
@@ -285,7 +298,8 @@ function GunnerService.mount(driver: Player, rider: Player): (boolean, string?)
 	Network:FireClient(GunnerConfig.StateRemote, rider, {
 		mounted = true,
 		driverId = driver.UserId,
-		notice = `You're the gunner on {driver.Name}'s kart — aim with the mouse, FIRE (or F) to shoot`,
+		notice = (opts and opts.notice)
+			or `You're the gunner on {driver.Name}'s kart — aim with the mouse, FIRE (or F) to shoot`,
 	})
 	return true
 end

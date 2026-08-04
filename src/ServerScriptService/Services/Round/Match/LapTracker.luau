@@ -276,9 +276,12 @@ function LapTracker.new(mapName: string, gameLogic: Instance?, lapPart: BasePart
 				-- Credit travel only up to what this kart could have driven. prevS still follows the
 				-- racer's real position -- we cap what a step is WORTH, we don't pretend they're
 				-- somewhere else, so a spoofed jump simply buys nothing.
-				local perSecond = KartRegistry.plausibleTopSpeed(state.userId) / nodeSpacing
+				-- Burst sizes the ceiling, sustained sizes the refill -- same split as PoseGuard, and for
+				-- the same reason: refilling at peak means 2x base forever buys 2x the laps.
+				local burstPerSecond = KartRegistry.plausibleTopSpeed(state.userId) / nodeSpacing
+				local perSecond = KartRegistry.sustainedTopSpeed(state.userId) / nodeSpacing
 				local budget = math.min(
-					perSecond * PROGRESS_BURST_SECONDS,
+					burstPerSecond * PROGRESS_BURST_SECONDS,
 					(state.stepBudget or 0) + perSecond * dt)
 				local raw = loopDelta(curS, state.prevS, nodes)
 				local spend = math.min(math.abs(raw), budget)

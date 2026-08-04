@@ -23,6 +23,7 @@ local Shared = ReplicatedStorage.Scripts
 local Services = ServerScriptService.Services
 
 local Network = require(Shared.Network)
+local RateLimit = require(Shared.RateLimit)
 local Zones = require(Shared.Zones)
 local KartService = require(Services.KartService.Main)
 local Import = require(script:FindFirstAncestor("Services").Import)
@@ -39,6 +40,11 @@ local LOBBY_SPAWN_NAMES = { "LobbySpawnLocation", "SpawnLocation" }
 
 local TrainingService = {}
 
+-- Both cost a full kart teardown/rebuild, so they are priced for a human pressing a button, not for
+-- the garage: an equip the player watches happen is one event.
+local leaveRate = RateLimit.New(2)
+local switchRate = RateLimit.New(2)
+
 local lastEnterAttempt: { [Player]: number } = {}
 local trainingSpawn: BasePart? = nil
 local lobbySpawn: BasePart? = nil
@@ -54,6 +60,11 @@ local roster: { [Player]: true } = {}
 -- rebuild path below re-places a kart on the training spawn, which for these is a teleport across the
 -- map -- they get rebuilt where they are standing instead.
 local cruising: { [Player]: true } = {}
+
+local function setCruising(player: Player, on: boolean)
+	cruising[player] = if on then true else nil
+	player:SetAttribute(Zones.CRUISE_ATTR, if on then true else nil)
+end
 
 local function isTraining(player: Player): boolean
 	return player:GetAttribute(Zones.TRAINING_ATTR) == true
@@ -172,12 +183,14 @@ function TrainingService.cruise(player: Player, where: CFrame?): (boolean, strin
 	if not floor then
 		return false, "no character to put a kart under"
 	end
+	-- Before InTraining: that flip is what moves the client into the Training zone, and a client that
+	-- sees the zone without the cruise flag relights the lobby for a frame.
+	setCruising(player, true)
 	player:SetAttribute(Zones.TRAINING_ATTR, true)
-	cruising[player] = true
 	Import("AbilityService").normalizeLoadout(player)
 	if not KartService:SpawnFor(player, nil, floor) then
 		player:SetAttribute(Zones.TRAINING_ATTR, nil)
-		cruising[player] = nil
+		setCruising(player, false)
 		return false, "kart spawn failed"
 	end
 	KartService.SetDriveEnabled(player, true)
@@ -250,7 +263,7 @@ local function leaveTraining(player: Player)
 		return
 	end
 	player:SetAttribute(Zones.TRAINING_ATTR, nil)
-	cruising[player] = nil
+	setCruising(player, false)
 	KartService:DespawnFor(player)
 	-- Reset the character in place (unseat, clear cloak fade / Mini-Giant scale, zero momentum)
 	-- and pivot to the lobby spawn. In-place, not a respawn, so the ability HUD/controllers stay.
@@ -274,6 +287,13 @@ local function switchKart(player: Player, kartId: string)
 	local owned = DataService:Get(player, "OwnedKarts")
 	if type(owned) ~= "table" or not table.find(owned, kartId) then
 		warn(`[TrainingService] {player.Name} asked to switch to {kartId} they do not own`)
+		return
+	end
+	-- Re-equipping the kart already under you is the shape spam takes: the rate limit still allows one
+	-- rebuild every half second forever, and this makes each of those free. A missing/mismatched live
+	-- kart still falls through, so it stays a repair path.
+	local live = KartService:GetKartModel(player)
+	if live and live:GetAttribute("KartId") == kartId and DataService:Get(player, "EquippedKart") == kartId then
 		return
 	end
 	DataService:Set(player, "EquippedKart", kartId)
@@ -425,6 +445,9 @@ function TrainingService:Start()
 	refreshDisplay()
 
 	Network.OnServerEvent("TrainingLeave"):Connect(function(player)
+		if not leaveRate:CheckRate(player) then
+			return
+		end
 		leaveTraining(player)
 	end)
 
@@ -439,6 +462,9 @@ function TrainingService:Start()
 	end)
 
 	Network.OnServerEvent("TrainingSwitchKart"):Connect(function(player, kartId)
+		if not switchRate:CheckRate(player) then
+			return
+		end
 		switchKart(player, kartId)
 	end)
 
@@ -464,7 +490,10 @@ function TrainingService:Start()
 
 	-- Rebuilds the roster cache as well as the board, so it also covers the paths that clear
 	-- InTraining without calling leaveTraining (returnToLobby, a match pulling a player out).
-	ZoneService.Changed:Connect(function(_player, zone, previous)
+	ZoneService.Changed:Connect(function(player, zone, previous)
+		if previous == Zones.Zone.Training and zone ~= Zones.Zone.Training then
+			setCruising(player, false)
+		end
 		if zone == Zones.Zone.Training or previous == Zones.Zone.Training then
 			refreshDisplay()
 		end

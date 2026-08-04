@@ -62,6 +62,19 @@ local function isHere(userId: number): Player?
 	return if p and p.Parent == Players then p else nil
 end
 
+-- Nothing else has claimed this player since they voted. Lazy requires: both of these reach
+-- MatchLaunch -> MatchManager -> here.
+local function claimable(player: Player): boolean
+	local matchId = player:GetAttribute("MatchId")
+	if typeof(matchId) == "string" and matchId ~= "" then
+		return false
+	end
+	if Import("MatchmakingService").HasTicket(player.UserId) then
+		return false
+	end
+	return not Import("LobbyQueueService").IsCommitted(player.UserId)
+end
+
 -- Everyone the vote is waiting on: the launched roster minus whoever has since left. Recomputed
 -- rather than stored, so a quitter lowers the bar instead of stranding the players still watching
 -- the screen on a total they can never reach.
@@ -126,7 +139,10 @@ local function accepted(session: Session): ({ Player }, { { number } })
 	local players: { Player } = {}
 	local voted: { [number]: boolean } = {}
 	for _, p in present(session) do
-		if session.votes[p.UserId] then
+		-- An accepter is loose in the lobby for the relaunch delay, holding no MatchId and no ticket,
+		-- so nothing stops them queueing or accepting a duel in the meantime. Whatever claimed them
+		-- first keeps them; the rematch goes on without them.
+		if session.votes[p.UserId] and claimable(p) then
 			table.insert(players, p)
 			voted[p.UserId] = true
 		end

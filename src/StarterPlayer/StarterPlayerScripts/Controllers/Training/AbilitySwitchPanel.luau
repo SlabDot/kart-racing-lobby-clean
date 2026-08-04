@@ -46,6 +46,13 @@ local isOpen = false
 local activeSlot = 1
 local close -- forward decl: onPick auto-advances into it, and open() wires the close button
 
+-- NOT a MenuManager menu, unlike every other screen that raises an exclusive context. It would have to
+-- join the "panel" group to be mutually exclusive with the garage, and UIController closeGroup("panel")s
+-- whenever the player leaves the LOBBY SIDE — which training is not. Entering training is both the
+-- thing that fires that close and the thing that opens this picker, so membership would race the two.
+-- The collision it would solve is barely reachable (opening this suppresses the M prompt that reaches
+-- the garage), and the Transitions backstop at the bottom already covers a stranded context.
+
 local function loadout(): { string }
 	local l = DataController:Get("EquippedAbilities")
 	return if type(l) == "table" then l else {}
@@ -175,7 +182,7 @@ local function onPick(id: string)
 end
 
 local function open()
-	if isOpen or not GridSelector.isBound() then return end
+	if isOpen or not inTraining or not GridSelector.isBound() then return end
 	isOpen = true
 	local start = firstEditableSlot()
 	activeSlot = start

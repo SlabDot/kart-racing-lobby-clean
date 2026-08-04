@@ -1,17 +1,23 @@
 --@title: InteractionController
---[[@description: Lobby "press Q" proximity prompts. Shows a floating [Q] badge over parts tagged
-	"LobbyInteract" (attrs Prompt/Action/Range) and opens the panel a controller registered via
-	registerPanel(action, fn). Code-driven contexts (setContext, e.g. training kart switch on M) arm
-	the key silently — no on-screen hint. ]]
+--[[@description: Lobby "press Q" proximity prompts. Raises the card each pad carries in the world
+	(pad > PadHolder > JumpPadPrompt) for parts tagged "LobbyInteract" (attrs Title/Prompt/Action/Range)
+	and opens the panel a controller registered via registerPanel(action, fn). Code-driven contexts
+	(setContext, e.g. training kart switch on M) arm the key silently — no on-screen hint. ]]
 
 local Players = game:GetService("Players")
 local RunService = game:GetService("RunService")
 local UserInputService = game:GetService("UserInputService")
 local CollectionService = game:GetService("CollectionService")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
 
-local MenuManager = require(script.Parent:WaitForChild("Shared"):WaitForChild("MenuManager"))
+local Templates = ReplicatedStorage:WaitForChild("Assets"):WaitForChild("Templates")
+
+local Shared = script.Parent:WaitForChild("Shared")
+local MenuManager = require(Shared:WaitForChild("MenuManager"))
+local UIAnim = require(Shared:WaitForChild("UIAnim"))
 
 local TAG = "LobbyInteract"
+local PROMPT_NAME = "JumpPadPrompt" -- the authored billboard, one under each tagged pad
 local DEFAULT_RANGE = 14
 local KEY = Enum.KeyCode.Q
 -- Per-action key overrides; anything not listed uses KEY. The kart switch (training)
@@ -22,12 +28,11 @@ local ACTION_KEYS: { [string]: Enum.KeyCode } = {
 local function keyFor(action: string?): Enum.KeyCode
 	return (action and ACTION_KEYS[action]) or KEY
 end
-local ACCENT = Color3.fromRGB(120, 90, 255)
 
 local InteractionController = {}
 
 local player = Players.LocalPlayer
-local panels: { [string]: () -> () } = {}
+local panels: { [string]: (BasePart?) -> () } = {}
 type Context = { prompt: string, action: string }
 local contexts: { [string]: Context } = {}
 
@@ -40,70 +45,142 @@ local function isSuppressed(): boolean
 end
 
 local activeAction: string? = nil
+local activePart: BasePart? = nil
 
-local billboard: BillboardGui
-local worldLabel: TextLabel
-local worldKeycap: TextLabel
+-- Each pad gets its OWN card, hung off the `PadHolder` part inside it: drag the holder, that's where the
+-- card floats — the Studio view IS the game view. The card itself is cloned from
+-- ReplicatedStorage.Assets.Templates.JumpPadPrompt (BillboardGui > Template > Background / JumpPad / View /
+-- Point > Point), so a new pad needs a holder and nothing else. Code only writes the three strings,
+-- switches one on and animates it: never Size, and Position only as the entry offset off `rest`.
+type Prompt = {
+	gui: BillboardGui,
+	card: Frame,
+	title: TextLabel,
+	verb: TextLabel,
+	key: TextLabel,
+	rest: UDim2,
+}
 
--- "[Q]  <text>" keycap + label, reused for both the world billboard and the hint.
--- Returns (label, keycap) so the caller can retitle the keycap per active action.
-local function makeBadge(parent: GuiObject): (TextLabel, TextLabel)
-	local row = Instance.new("Frame")
-	row.Size = UDim2.fromScale(1, 1)
-	row.BackgroundColor3 = Color3.fromRGB(15, 17, 26)
-	row.BackgroundTransparency = 0.1
-	row.BorderSizePixel = 0
-	row.Parent = parent
-	local corner = Instance.new("UICorner")
-	corner.CornerRadius = UDim.new(0, 10)
-	corner.Parent = row
-	local layout = Instance.new("UIListLayout")
-	layout.FillDirection = Enum.FillDirection.Horizontal
-	layout.VerticalAlignment = Enum.VerticalAlignment.Center
-	layout.HorizontalAlignment = Enum.HorizontalAlignment.Center
-	layout.Padding = UDim.new(0, 8)
-	layout.Parent = row
-	local pad = Instance.new("UIPadding")
-	pad.PaddingLeft = UDim.new(0, 10)
-	pad.PaddingRight = UDim.new(0, 14)
-	pad.Parent = row
+-- The card rises into its authored position from DROP pixels below as it pops in.
+local DROP = 22
 
-	local keycap = Instance.new("TextLabel")
-	keycap.Size = UDim2.fromScale(0.32, 0.7)
-	keycap.SizeConstraint = Enum.SizeConstraint.RelativeYY
-	keycap.BackgroundColor3 = ACCENT
-	keycap.Text = "Q"
-	keycap.TextColor3 = Color3.fromRGB(255, 255, 255)
-	keycap.TextScaled = true
-	keycap.Font = Enum.Font.GothamBold
-	keycap.LayoutOrder = 1
-	keycap.Parent = row
-	local kc = Instance.new("UICorner")
-	kc.CornerRadius = UDim.new(0, 6)
-	kc.Parent = keycap
+local prompts: { [BasePart]: Prompt } = {}
+local active: Prompt? = nil
+local exiting: Prompt? = nil -- still playing its pop-out; must not be switched off under it
+local stopPulse: (() -> ())? = nil
 
-	local label = Instance.new("TextLabel")
-	label.AutomaticSize = Enum.AutomaticSize.X
-	label.Size = UDim2.fromScale(0, 0.7)
-	label.BackgroundTransparency = 1
-	label.Text = "Interact"
-	label.TextColor3 = Color3.fromRGB(235, 235, 245)
-	label.TextScaled = true
-	label.Font = Enum.Font.GothamMedium
-	label.LayoutOrder = 2
-	label.Parent = row
-	return label, keycap
+-- Client-side only: the card is decoration, so it is built where it is read rather than replicated from
+-- the server. A pad with no `PadHolder` hangs its card off the pad itself.
+local function spawnPrompt(pad: BasePart): BillboardGui?
+	local template = Templates:FindFirstChild(PROMPT_NAME)
+	if not (template and template:IsA("BillboardGui")) then
+		warn(`[InteractionController] ReplicatedStorage.Assets.Templates.{PROMPT_NAME} missing — no interact prompts`)
+		return nil
+	end
+	local gui = template:Clone()
+	gui.Enabled = false
+	gui.Parent = pad:FindFirstChild("PadHolder") or pad
+	return gui
 end
 
-local function buildGuis()
-	billboard = Instance.new("BillboardGui")
-	billboard.Name = "InteractPrompt"
-	billboard.Size = UDim2.fromOffset(200, 46)
-	billboard.StudsOffsetWorldSpace = Vector3.new(0, 4, 0)
-	billboard.AlwaysOnTop = true
-	billboard.Enabled = false
-	billboard.Parent = player:WaitForChild("PlayerGui")
-	worldLabel, worldKeycap = makeBadge(billboard)
+-- Re-resolved rather than cached forever: the lobby streams, and a pad that has been out and back carries
+-- a NEW billboard.
+local function resolve(pad: BasePart): Prompt?
+	local cached = prompts[pad]
+	if cached and cached.gui:IsDescendantOf(pad) then
+		return cached
+	end
+	prompts[pad] = nil
+	local gui = pad:FindFirstChild(PROMPT_NAME, true)
+	if not (gui and gui:IsA("BillboardGui")) then
+		gui = spawnPrompt(pad)
+	end
+	if not (gui and gui:IsA("BillboardGui")) then
+		return nil
+	end
+	local card = gui:FindFirstChild("Template")
+	local title = card and card:FindFirstChild("JumpPad")
+	local verb = card and card:FindFirstChild("View")
+	local point = card and card:FindFirstChild("Point")
+	local key = point and point:FindFirstChild("Point")
+	if not (card and title and verb and key) then
+		warn(`[InteractionController] {gui:GetFullName()} needs Template > JumpPad / View / Point.Point`)
+		return nil
+	end
+	local prompt: Prompt = {
+		gui = gui,
+		card = card :: Frame,
+		title = title :: TextLabel,
+		verb = verb :: TextLabel,
+		key = key :: TextLabel,
+		rest = (card :: Frame).Position,
+	}
+	gui.Enabled = false
+	prompt.card.Visible = false
+	prompts[pad] = prompt
+	return prompt
+end
+
+-- `instant` skips the exit spring for a hide that must be gone THIS frame (a panel opening over it).
+local function hideCard(instant: boolean?)
+	local prompt = active
+	if not prompt then
+		return
+	end
+	if stopPulse then
+		stopPulse()
+		stopPulse = nil
+	end
+	active = nil
+	if instant then
+		prompt.card.Visible = false
+		prompt.gui.Enabled = false
+		return
+	end
+	exiting = prompt
+	UIAnim.springTo(prompt.card, { Position = prompt.rest + UDim2.fromOffset(0, DROP) })
+	UIAnim.popOut(prompt.card, function()
+		if active ~= prompt then
+			prompt.gui.Enabled = false
+		end
+		if exiting == prompt then
+			exiting = nil
+		end
+	end)
+end
+
+local function showCard(pad: BasePart, prompt: string, action: string?)
+	local shown = resolve(pad)
+	if not shown then
+		return
+	end
+	shown.title.Text = tostring(pad:GetAttribute("Title") or pad.Name)
+	shown.verb.Text = prompt
+	shown.key.Text = keyFor(action).Name
+	if active == shown then
+		return
+	end
+	hideCard(true)
+	active = shown
+	exiting = if exiting == shown then nil else exiting
+	shown.gui.Enabled = true
+	shown.card.Position = shown.rest + UDim2.fromOffset(0, DROP)
+	UIAnim.popIn(shown.card)
+	UIAnim.springTo(shown.card, { Position = shown.rest })
+	stopPulse = UIAnim.pulse(shown.key.Parent :: GuiObject, 1.09, 1.3)
+end
+
+-- Every other pad's card stays off, and each tagged pad gets its card built the first time it is seen.
+-- Cheap (a handful of pads) and self-healing after streaming.
+local function sweep()
+	for _, pad in CollectionService:GetTagged(TAG) do
+		if pad:IsA("BasePart") then
+			local prompt = resolve(pad)
+			if prompt and prompt ~= active and prompt ~= exiting and prompt.gui.Enabled then
+				prompt.gui.Enabled = false
+			end
+		end
+	end
 end
 
 -- nearest tagged part within its range, or nil
@@ -142,29 +219,30 @@ local function firstContext(): Context?
 end
 
 local function refresh()
+	sweep()
 	if isSuppressed() then
-		billboard.Enabled = false
-		activeAction = nil
+		hideCard(true)
+		activeAction, activePart = nil, nil
 		return
 	end
 	local part, prompt, action = nearestWorld()
 	if part then
-		worldLabel.Text = prompt :: string
-		worldKeycap.Text = keyFor(action).Name
-		billboard.Adornee = part
-		billboard.Enabled = true
-		activeAction = action
+		showCard(part, prompt :: string, action)
+		activeAction, activePart = action, part
 		return
 	end
-	billboard.Enabled = false
+	hideCard()
 	-- Code-driven contexts (e.g. training kart switch on M) still arm the key; no on-screen hint is shown.
 	local ctx = firstContext()
 	activeAction = if ctx then ctx.action else nil
+	activePart = nil
 end
 
 -- PUBLIC
 
-function InteractionController.registerPanel(action: string, openFn: () -> ())
+-- openFn receives the world part that triggered it (nil for code-driven contexts) so an action can
+-- read per-part attributes, e.g. which garage tab/item a pedestal points at.
+function InteractionController.registerPanel(action: string, openFn: (BasePart?) -> ())
 	panels[action] = openFn
 end
 
@@ -193,34 +271,25 @@ end
 -- Panels opened outside the Q flow (e.g. hotbar buttons) call this to hide prompts while up.
 function InteractionController.suppress()
 	suppressed = true
-	billboard.Enabled = false
+	hideCard(true)
 end
 
-function InteractionController.open(action: string)
+-- No manual suppression is raised here: every registered panel is either a MenuManager "panel" group
+-- menu (suppressed by being open) or raises suppress() itself. Latching it here instead left prompts
+-- dead after the first open, since a MenuManager close never calls notifyClosed.
+function InteractionController.open(action: string, part: BasePart?)
 	local openFn = panels[action]
 	if not openFn then
 		warn(`[InteractionController] no panel registered for action {action}`)
 		return
 	end
-	suppressed = true
-	billboard.Enabled = false
-	openFn()
+	hideCard(true)
+	openFn(part)
 end
 
-function InteractionController:Init()
-	buildGuis()
-end
+function InteractionController:Init() end
 
 function InteractionController:Start()
-	UserInputService.InputBegan:Connect(function(input, gameProcessed)
-		if gameProcessed or isSuppressed() or not activeAction then
-			return
-		end
-		if input.KeyCode == keyFor(activeAction) then
-			InteractionController.open(activeAction)
-		end
-	end)
-
 	local acc = 0
 	RunService.RenderStepped:Connect(function(dt)
 		acc += dt
@@ -229,6 +298,15 @@ function InteractionController:Start()
 		end
 		acc = 0
 		refresh()
+	end)
+
+	UserInputService.InputBegan:Connect(function(input, gameProcessed)
+		if gameProcessed or isSuppressed() or not activeAction then
+			return
+		end
+		if input.KeyCode == keyFor(activeAction) then
+			InteractionController.open(activeAction, activePart)
+		end
 	end)
 end
 

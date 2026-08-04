@@ -312,6 +312,14 @@ return {
 		{ name = "Kart7_RoadHog EngineDrive", id = "rbxassetid://116430311238780", folder = "Karts/Kart7_RoadHog" },
 		{ name = "Kart7_RoadHog EngineReverse", id = "rbxassetid://134504478825980", folder = "Karts/Kart7_RoadHog" },
 		{ name = "Kart7_RoadHog BoostPop", id = "rbxassetid://83866799220853", folder = "Karts/Kart7_RoadHog" },
+
+		-- Tank is its own kart id, not a skin, so these are per-KART names. "Tank Shoot" is the
+		-- cannon, read by TankCannonController rather than by the engine audio.
+		{ name = "Tank EngineIdle", id = "rbxassetid://135120002418164", looped = true, folder = "Karts/Tank" },
+		{ name = "Tank EngineDrive", id = "rbxassetid://87597055278011", folder = "Karts/Tank" },
+		{ name = "Tank EngineReverse", id = "rbxassetid://105787614604059", folder = "Karts/Tank" },
+		{ name = "Tank BoostPop", id = "rbxassetid://121565388369094", folder = "Karts/Tank" },
+		{ name = "Tank Shoot", id = "rbxassetid://74960722737551", folder = "Karts/Tank" },
 	},
 
 	-- ── TODO: asked for by code but with no authored id yet ────────────────────
