@@ -35,6 +35,7 @@ local KartService = require(ServerScriptService.Services.KartService.Main)
 local Import = require(script:FindFirstAncestor("Services").Import)
 local MapService = Import("MapService")
 local PoseBatcher = require(ServerScriptService.Services.KartService.Net.PoseBatcher)
+local KartRegistry = require(ServerScriptService.Services.KartService.Registry)
 local RoadPath = Import("RoadPath")
 local RoundConfig = require(ReplicatedStorage.Config.RoundConfig)
 
@@ -46,7 +47,12 @@ local TARGET_SPEED = 42 -- studs/s cruise; throttle releases above it so bots ar
 local CAST_EVERY = 3.0 -- seconds floor between bot ability casts (real Cooldown wins if larger)
 local STARTUP_GRACE = 10 -- seconds at the start of a race before bots may cast (no instant-spam)
 local MAX_TICKS_PER_FRAME = 4 -- sim catch-up cap per Heartbeat, mirrors OwnKartView
-local BROADCAST_HZ = 20 -- bot pose stream rate; RemoteKartView interpolates between updates
+-- Bot pose stream rate. Matches the human driver stream (30Hz) rather than undercutting it: the
+-- viewer's buffer and prediction horizon are sized from the BATCH cadence, so a kart that only
+-- appears in two batches out of three is systematically staler than everything around it and holds
+-- fewer snapshots than prediction needs. 20 was cheap when remote karts were purely interpolated and
+-- half a send interval of staleness just vanished into the buffer.
+local BROADCAST_HZ = 30
 local STUCK_TICKS = 60 -- fixed steps (~1s) nose-in-a-wall before we reverse to peel off (no teleport)
 local FALL_BELOW = 150 -- studs under the track before a genuinely-fallen bot is set back on its pad
 
@@ -419,6 +425,9 @@ local function writeBot(b: Bot, now: number)
 		and workspace:GetAttribute("Kart_PoseBroadcast") ~= false
 		and workspace:GetAttribute(subGate) ~= false then
 		local px, py, pz = MathUtil.encodePoseOffset(state.position, inst.poseOrigin)
+		-- Bots are rewound like drivers, so a cast aimed at one resolves the same way. Their pose is
+		-- server-simulated, so the stamp is simply now.
+		KartRegistry.recordPose(inst, workspace:GetServerTimeNow(), state.position, state.yaw)
 		-- Enqueue; PoseBatcher flushes one packed batch per layer at the rebroadcast rate. That flush
 		-- rate also caps this dummy every-moved-frame stream for free (latest-wins per slot).
 		PoseBatcher.enqueue(b.layer or "", {

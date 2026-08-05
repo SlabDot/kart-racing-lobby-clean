@@ -72,6 +72,41 @@ function AdminKit.template(parent: Instance, name: string, className: string?): 
 	return first
 end
 
+-- The card art ships a balloon glyph as its placeholder, which reads as a real (wrong) icon for the
+-- abilities that have no uploaded image. Blank it and draw a "?" instead.
+function AdminKit.icon(node: Instance, image: string?)
+	local main = node:FindFirstChild("Main")
+	local icon = main and main:FindFirstChild("AbilityIcon")
+	if not (icon and icon:IsA("ImageLabel")) then
+		return
+	end
+	local existing = icon:FindFirstChild("MissingIcon")
+	if image and image ~= "" then
+		icon.Image = image
+		icon.ImageTransparency = 0
+		if existing then
+			existing:Destroy()
+		end
+		return
+	end
+	icon.Image = ""
+	icon.ImageTransparency = 1
+	if existing then
+		return
+	end
+	local mark = Instance.new("TextLabel")
+	mark.Name = "MissingIcon"
+	mark.BackgroundTransparency = 1
+	mark.Size = UDim2.fromScale(1, 1)
+	mark.Font = Enum.Font.GothamBlack
+	mark.Text = "?"
+	mark.TextScaled = true
+	mark.TextColor3 = Color3.fromRGB(255, 255, 255)
+	mark.TextTransparency = 0.25
+	mark.ZIndex = icon.ZIndex
+	mark.Parent = icon
+end
+
 -- Authoring scaffolding: spacer cells and notes-to-self that hold a grid open in Studio and must
 -- not survive into a built list.
 function AdminKit.hideAll(parent: Instance, name: string)

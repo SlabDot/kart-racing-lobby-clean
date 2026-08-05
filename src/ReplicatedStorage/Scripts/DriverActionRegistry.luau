@@ -28,7 +28,7 @@ end
 
 -- Play a named driver action on the local kart, if a driver is bound. No-op otherwise
 -- (no kart, driver anims off, or action unknown for this kart's grip style). An action with a
--- DriverActionConfig.HoldWindow loops its idle-hold segment until release().
+-- DriverActionConfig.HoldWindow freezes on its hold pose until release().
 function DriverActionRegistry.play(action: string)
 	local h = current
 	if h then

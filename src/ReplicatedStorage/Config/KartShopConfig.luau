@@ -2,23 +2,30 @@
 --[[@description:
 	Economy for the Kart showcase: buy prices for the locked karts, and a shared set of
 	cosmetic wraps available on every kart. A wrap repaints by ROLE, read off the artist's own
-	MainColor1/MainColor2/SecondaryColor1/SecondaryColor2 folders (plus an optional pattern
+	MainColor1..3 / SecondaryColor1..3 folders (plus an optional pattern
 	texture), so a multi-panel kart changes everywhere rather than on one part (applySkin). The
 	implicit "Default" wrap is the kart's original look and is free. Used by KartShopService
 	(server validation), the garage (UI + preview), and KartService spawn. Prices are in
 	Volts (the Coins currency).
 ]]
 
+local MaterialService = game:GetService("MaterialService")
+
 local PriceConfig = require(script.Parent.PriceConfig)
 
 local KartShopConfig = {}
 
-export type Role = "Main1" | "Main2" | "Secondary1" | "Secondary2" | "Rim"
+export type Role = "Main1" | "Main2" | "Main3" | "Secondary1" | "Secondary2" | "Secondary3" | "Secondary4" | "Rim"
 
 export type WrapTexture = {
-	Id: string,
+	Id: string, -- ColorMap
 	Roles: { Role }?, -- defaults to Main1 alone
 	Opaque: boolean?, -- true = the pattern hides the wrap colour instead of tinting through it
+	-- The rest of the PBR set. A ColorMap alone reads as a sticker; the normal/roughness pair is what
+	-- makes a pattern look pressed INTO the panel. All optional, all the same tiling as the ColorMap.
+	NormalMap: string?,
+	MetalnessMap: string?,
+	RoughnessMap: string?,
 }
 
 export type Skin = {
@@ -27,9 +34,22 @@ export type Skin = {
 	Price: number,
 	Color: Color3, -- Main1: the shell, and the colour the garage swatch shows
 	Main2: Color3?,
+	Main3: Color3?,
 	Secondary1: Color3?,
 	Secondary2: Color3?,
-	Material: Enum.Material?,
+	Secondary3: Color3?,
+	Secondary4: Color3?, -- optional fourth trim slot; unset falls back to Secondary3 (see ROLE_FALLBACK)
+	Material: Enum.Material?, -- the shell's material (Main1 only), e.g. Metal for Midnight/Gold
+	-- A MaterialService MaterialVariant by name, painted on EVERY panel the wrap touches. The base
+	-- material it needs is read off the variant, so naming one here is the whole change.
+	MaterialVariant: string?,
+	-- Per-role plain materials, for a wrap built out of DIFFERENT surfaces rather than one finish --
+	-- VIP is rubber bodywork under gold metal trim. Wins over `MaterialVariant` on the roles it names.
+	RoleMaterial: { [Role]: Enum.Material }?,
+	-- Surface-only wrap: apply the material to every roled panel but leave the kart's own colours.
+	-- `Color` is then the garage swatch alone and never lands on the model.
+	KeepColors: boolean?,
+	Reflectance: number?, -- polish, for the gem/metal finishes; restored on Default like everything else
 	Texture: WrapTexture?,
 	Description: string?, -- flavour line for the garage card; falls back to the kart's own
 }
@@ -42,23 +62,99 @@ local PRICES: { [string]: number } = PriceConfig.Volts.Karts
 -- Price is stamped from PriceConfig below, so it is absent here on purpose.
 local SKINS: { Skin } = {
 	{ Id = "Crimson", Name = "Crimson", Price = 0,
-		Color = Color3.fromRGB(200, 45, 55), Main2 = Color3.fromRGB(238, 238, 244), Secondary1 = Color3.fromRGB(48, 48, 54),
+		Color = Color3.fromRGB(200, 45, 55), Main2 = Color3.fromRGB(238, 238, 244), Main3 = Color3.fromRGB(150, 32, 40),
+		Secondary1 = Color3.fromRGB(48, 48, 54), Secondary2 = Color3.fromRGB(70, 26, 30), Secondary3 = Color3.fromRGB(36, 36, 42),
 		Description = "Race red. The colour everyone assumes is fastest." },
-	{ Id = "Ocean", Name = "Ocean", Price = 0,
-		Color = Color3.fromRGB(40, 130, 215), Main2 = Color3.fromRGB(224, 240, 255), Secondary1 = Color3.fromRGB(20, 58, 98),
-		Description = "Deep blue with a glossy sheen, like it just came out of the rain." },
-	{ Id = "Slime", Name = "Slime", Price = 0,
-		Color = Color3.fromRGB(120, 210, 70), Main2 = Color3.fromRGB(228, 252, 130), Secondary1 = Color3.fromRGB(38, 74, 32),
-		Description = "Toxic green. Looks like it should be dripping." },
-	{ Id = "Bubblegum", Name = "Bubblegum", Price = 0,
-		Color = Color3.fromRGB(245, 120, 200), Main2 = Color3.fromRGB(255, 236, 246), Secondary1 = Color3.fromRGB(122, 40, 96),
-		Description = "Loud pink, zero subtlety. That's the point." },
-	{ Id = "Midnight", Name = "Midnight", Price = 0, Material = Enum.Material.Metal,
-		Color = Color3.fromRGB(35, 40, 75), Main2 = Color3.fromRGB(152, 162, 192), Secondary1 = Color3.fromRGB(88, 110, 182),
-		Description = "Brushed metal in almost black. Reads as expensive." },
-	{ Id = "Gold", Name = "Gold", Price = 0, Material = Enum.Material.Metal,
-		Color = Color3.fromRGB(232, 190, 60), Main2 = Color3.fromRGB(255, 242, 188), Secondary1 = Color3.fromRGB(92, 70, 22),
-		Description = "Polished gold. Subtlety was never the plan." },
+	-- Plain paint, like Crimson: no textures, no material tricks. Two things separate these four from
+	-- each other AND from Crimson. Hue: spaced roughly 72 degrees apart (yellow, green, blue, violet),
+	-- so no two sit near enough to be confused -- the old catalogue had two blues and two pinks, which
+	-- is why half of it read as the same wrap twice. Pattern: each one puts the colour on a DIFFERENT
+	-- set of roles, so they differ in layout, not only in hue.
+	--
+	-- Citrus: colour appears exactly once, everything else greyscale.
+	{ Id = "Citrus", Name = "Citrus", Price = 0,
+		Color = Color3.fromRGB(255, 205, 45), Main2 = Color3.fromRGB(250, 250, 252), Main3 = Color3.fromRGB(160, 160, 166),
+		Secondary1 = Color3.fromRGB(92, 92, 98), Secondary2 = Color3.fromRGB(58, 58, 64), Secondary3 = Color3.fromRGB(34, 34, 38),
+		Description = "Loud yellow on cold grey. Impossible to miss." },
+	-- Emerald: white stripe panel, rims left body-colour so the stripe carries the contrast alone.
+	{ Id = "Emerald", Name = "Emerald", Price = 0,
+		Color = Color3.fromRGB(40, 205, 110), Main2 = Color3.fromRGB(250, 250, 252), Main3 = Color3.fromRGB(40, 205, 110),
+		Secondary1 = Color3.fromRGB(236, 238, 240), Secondary2 = Color3.fromRGB(11, 52, 29), Secondary3 = Color3.fromRGB(7, 33, 19),
+		Description = "Racing green under a white stripe." },
+	-- Cobalt: white trim AND white rims -- the classic white-topped racer.
+	{ Id = "Cobalt", Name = "Cobalt", Price = 0,
+		Color = Color3.fromRGB(45, 120, 255), Main2 = Color3.fromRGB(250, 250, 252), Main3 = Color3.fromRGB(240, 242, 246),
+		Secondary1 = Color3.fromRGB(24, 86, 206), Secondary2 = Color3.fromRGB(12, 30, 72), Secondary3 = Color3.fromRGB(8, 19, 46),
+		Description = "Electric blue, white on top. Goes first." },
+	-- Amethyst: inverted. Near-black shell with the violet moved onto the trim and rims.
+	{ Id = "Amethyst", Name = "Amethyst", Price = 0,
+		Color = Color3.fromRGB(26, 24, 32), Main2 = Color3.fromRGB(168, 80, 255), Main3 = Color3.fromRGB(168, 80, 255),
+		Secondary1 = Color3.fromRGB(128, 44, 214), Secondary2 = Color3.fromRGB(18, 16, 22), Secondary3 = Color3.fromRGB(11, 10, 14),
+		Description = "Black bodywork lit by violet. Costs more, looks it." },
+
+	-- TEXTURED WRAPS. Each names a MaterialVariant from MaterialService."Kart Materials"; the base
+	-- material comes off the variant, so a row is colours + one name. Generated from the reference
+	-- builds kept in ServerStorage.KartTexturesBackup -- those models are documentation, not content:
+	-- nothing loads them at runtime, the wrap below IS the skin.
+	{ Id = "SugarRush", Name = "Sugar Rush", Price = 0, MaterialVariant = "MaterialCandy",
+		Color = Color3.fromRGB(255, 130, 204), Main2 = Color3.fromRGB(255, 235, 248), Main3 = Color3.fromRGB(225, 85, 174),
+		Secondary1 = Color3.fromRGB(120, 40, 95), Secondary2 = Color3.fromRGB(86, 25, 67), Secondary3 = Color3.fromRGB(58, 18, 45),
+		Description = "Spun sugar, poured over the bodywork." },
+	{ Id = "Glacier", Name = "Glacier", Price = 0, MaterialVariant = "MaterialIce", Reflectance = 0.12,
+		Color = Color3.fromRGB(127, 212, 255), Main2 = Color3.fromRGB(235, 250, 255), Main3 = Color3.fromRGB(80, 165, 215),
+		Secondary1 = Color3.fromRGB(40, 79, 110), Secondary2 = Color3.fromRGB(24, 52, 76), Secondary3 = Color3.fromRGB(18, 39, 60),
+		Description = "Cut from a glacier. The cold comes free." },
+	{ Id = "Diamond", Name = "Diamond", Price = 0, MaterialVariant = "MaterialDiamond", Reflectance = 0.30,
+		Color = Color3.fromRGB(103, 220, 255), Main2 = Color3.fromRGB(240, 249, 255), Main3 = Color3.fromRGB(58, 170, 220),
+		Secondary1 = Color3.fromRGB(28, 84, 120), Secondary2 = Color3.fromRGB(18, 44, 72), Secondary3 = Color3.fromRGB(12, 28, 48),
+		Description = "Faceted like a cut stone, priced like one too." },
+	{ Id = "Slime", Name = "Slime", Price = 0, MaterialVariant = "KartToxicSlime3", Reflectance = 0.08,
+		Color = Color3.fromRGB(200, 230, 40), Main2 = Color3.fromRGB(250, 255, 190), Main3 = Color3.fromRGB(32, 204, 13),
+		Secondary1 = Color3.fromRGB(58, 80, 14), Secondary2 = Color3.fromRGB(40, 46, 10), Secondary3 = Color3.fromRGB(26, 30, 6),
+		Description = "Still dripping. Better not to ask what it is." },
+	{ Id = "Rainbow", Name = "Rainbow", Price = 0, MaterialVariant = "MaterialRainbow", Reflectance = 0.15,
+		Color = Color3.fromRGB(236, 226, 255), Main2 = Color3.fromRGB(255, 249, 253), Main3 = Color3.fromRGB(229, 45, 180),
+		Secondary1 = Color3.fromRGB(71, 39, 62), Secondary2 = Color3.fromRGB(43, 21, 37), Secondary3 = Color3.fromRGB(25, 11, 21),
+		Description = "Never the same colour twice." },
+	-- VIP uses no texture at all: matte rubber bodywork with polished gold metal over the trim, rims
+	-- and detailing. That contrast is the skin -- a gold TEXTURE on the shell reads as a gold kart,
+	-- which is the cheaper-looking thing this deliberately isn't.
+	{ Id = "VIP", Name = "VIP", Price = 0, Reflectance = 0.18,
+		RoleMaterial = {
+			Main1 = Enum.Material.Rubber,
+			Main2 = Enum.Material.Metal, Main3 = Enum.Material.Metal,
+			Secondary1 = Enum.Material.Metal, Secondary2 = Enum.Material.Metal, Secondary3 = Enum.Material.Metal,
+		},
+		Color = Color3.fromRGB(38, 34, 30), Main2 = Color3.fromRGB(255, 184, 84), Main3 = Color3.fromRGB(206, 158, 44),
+		Secondary1 = Color3.fromRGB(26, 23, 20), Secondary2 = Color3.fromRGB(255, 184, 84), Secondary3 = Color3.fromRGB(12, 11, 9),
+		Description = "Black and gold. Everyone knows what it cost." },
+	{ Id = "Nether", Name = "Nether", Price = 0, MaterialVariant = "Minecraft Nether Portal Terrain Portal",
+		Color = Color3.fromRGB(196, 150, 255), Main2 = Color3.fromRGB(238, 224, 255), Main3 = Color3.fromRGB(140, 84, 220),
+		Secondary1 = Color3.fromRGB(70, 34, 116), Secondary2 = Color3.fromRGB(46, 22, 78), Secondary3 = Color3.fromRGB(28, 13, 48),
+		Description = "A portal, worn as paint. Hums slightly." },
+	{ Id = "Error404", Name = "Error 404", Price = 0, MaterialVariant = "Missing_Texture",
+		Color = Color3.fromRGB(255, 244, 252), Main2 = Color3.fromRGB(255, 229, 248), Main3 = Color3.fromRGB(216, 43, 170),
+		Secondary1 = Color3.fromRGB(76, 34, 65), Secondary2 = Color3.fromRGB(45, 18, 38), Secondary3 = Color3.fromRGB(28, 9, 23),
+		Description = "Texture not found. Ship it anyway." },
+	{ Id = "Hazard", Name = "Hazard", Price = 0, MaterialVariant = "danger",
+		Color = Color3.fromRGB(49, 255, 30), Main2 = Color3.fromRGB(203, 255, 198), Main3 = Color3.fromRGB(16, 198, 0),
+		Secondary1 = Color3.fromRGB(24, 127, 15), Secondary2 = Color3.fromRGB(15, 81, 9), Secondary3 = Color3.fromRGB(9, 50, 6),
+		Description = "Marked as dangerous. Accurate, usually." },
+	{ Id = "Malachite", Name = "Malachite", Price = 0, MaterialVariant = "marble",
+		Color = Color3.fromRGB(165, 255, 30), Main2 = Color3.fromRGB(232, 255, 198), Main3 = Color3.fromRGB(119, 198, 0),
+		Secondary1 = Color3.fromRGB(82, 127, 15), Secondary2 = Color3.fromRGB(52, 81, 9), Secondary3 = Color3.fromRGB(33, 50, 6),
+		Description = "Polished green stone, veined all the way through." },
+	{ Id = "Timber", Name = "Timber", Price = 0, MaterialVariant = "wood",
+		Color = Color3.fromRGB(255, 171, 87), Main2 = Color3.fromRGB(255, 244, 226), Main3 = Color3.fromRGB(196, 118, 46),
+		Secondary1 = Color3.fromRGB(120, 74, 32), Secondary2 = Color3.fromRGB(82, 52, 22), Secondary3 = Color3.fromRGB(50, 32, 14),
+		Description = "Real grain. Somehow still passes tech inspection." },
+	-- Surface-only: these two keep whatever colours the kart already wears.
+	{ Id = "Studs", Name = "Studs", Price = 0, MaterialVariant = "Small Stud", KeepColors = true,
+		Color = Color3.fromRGB(206, 206, 212),
+		Description = "Classic studs, in your kart's own colours." },
+	{ Id = "Fabricator", Name = "Fabricator", Price = 0, MaterialVariant = "Weld", KeepColors = true,
+		Color = Color3.fromRGB(176, 176, 182),
+		Description = "Welded panels. Looks built, not bought." },
 }
 PriceConfig.stampPrices("Paints", SKINS)
 
@@ -68,7 +164,7 @@ KartShopConfig.Prices = PRICES
 
 -- Which role each chassis part belongs to. A multi-panel kart splits its shell over a dozen meshes
 -- in a few colour families, and the MODEL already says which is which: the artist groups the panels
--- into MainColor1/MainColor2/SecondaryColor1/SecondaryColor2 folders. Reading the folders means a
+-- into MainColor1..3 / SecondaryColor1..3 folders. Reading the folders means a
 -- new kart wraps correctly the moment it lands, with no table here to extend and no dependence on
 -- what its panels happen to be called.
 --
@@ -77,9 +173,18 @@ KartShopConfig.Prices = PRICES
 local ROLE_BY_FOLDER: { [string]: Role } = {
 	MainColor1 = "Main1",
 	MainColor2 = "Main2",
+	MainColor3 = "Main3",
 	SecondaryColor1 = "Secondary1",
 	SecondaryColor2 = "Secondary2",
+	SecondaryColor3 = "Secondary3",
+	SecondaryColor4 = "Secondary4",
 }
+
+-- Secondary4 arrived with Kart6's recolour, long after every wrap was authored, so a wrap that names
+-- no colour for it FALLS BACK to Secondary3 rather than leaving that panel unpainted — an unpainted
+-- panel on ~20 existing wraps is a bug, where one more shade of the neighbouring trim is a look. A
+-- wrap that wants the fourth slot distinct just sets it.
+local ROLE_FALLBACK: { [string]: string } = { Secondary4 = "Secondary3" }
 
 -- The single-mesh karts predate the folders: their whole shell is one part called Body, with four
 -- rims beside it. Body sits loose on the foldered karts too, so it is named here either way.
@@ -104,6 +209,8 @@ local DEFAULT_TEXTURE_ROLES: { Role } = { "Main1" }
 -- the previous wrap's output and drift.
 local BASE_COLOR = "_wrapBaseColor"
 local BASE_MATERIAL = "_wrapBaseMaterial"
+local BASE_VARIANT = "_wrapBaseVariant"
+local BASE_REFLECTANCE = "_wrapBaseReflectance"
 
 local function baseColor(part: BasePart): Color3
 	local saved = part:GetAttribute(BASE_COLOR)
@@ -112,7 +219,14 @@ local function baseColor(part: BasePart): Color3
 	end
 	part:SetAttribute(BASE_COLOR, part.Color)
 	part:SetAttribute(BASE_MATERIAL, part.Material.Name)
+	part:SetAttribute(BASE_VARIANT, part.MaterialVariant)
+	part:SetAttribute(BASE_REFLECTANCE, part.Reflectance)
 	return part.Color
+end
+
+local function baseReflectance(part: BasePart): number
+	local saved = part:GetAttribute(BASE_REFLECTANCE)
+	return if typeof(saved) == "number" then saved else part.Reflectance
 end
 
 local function baseMaterial(part: BasePart): Enum.Material
@@ -120,12 +234,53 @@ local function baseMaterial(part: BasePart): Enum.Material
 	return (typeof(saved) == "string" and Enum.Material:FromName(saved)) or part.Material
 end
 
+local function baseVariant(part: BasePart): string
+	local saved = part:GetAttribute(BASE_VARIANT)
+	return if typeof(saved) == "string" then saved else part.MaterialVariant
+end
+
 local function restore(part: BasePart)
 	local saved = part:GetAttribute(BASE_COLOR)
 	if typeof(saved) == "Color3" then
 		part.Color = saved
 		part.Material = baseMaterial(part)
+		part.MaterialVariant = baseVariant(part)
+		part.Reflectance = baseReflectance(part)
 	end
+end
+
+-- A MaterialVariant only renders while the part sits on the variant's own BaseMaterial, and it fails
+-- SILENTLY otherwise -- the panel just shows plain plastic. So the base material is read off the
+-- variant rather than left to whoever writes the wrap row to remember.
+local variantMaterials: { [string]: Enum.Material } = {}
+local variantWarned: { [string]: boolean } = {}
+local function variantMaterial(name: string): Enum.Material?
+	local cached = variantMaterials[name]
+	if cached then
+		return cached
+	end
+	-- Recursive: material packs land as a FOLDER of variants under MaterialService (the Minecraft set,
+	-- the Backrooms pack, Studs+, the toxic slimes), and a nested one resolves for rendering but was
+	-- invisible to a direct-children lookup -- so the wrap fell back to the part's old base material
+	-- and the variant silently did nothing.
+	local variant
+	for _, d in MaterialService:GetDescendants() do
+		if d:IsA("MaterialVariant") and d.Name == name then
+			variant = d
+			break
+		end
+	end
+	if variant then
+		variantMaterials[name] = variant.BaseMaterial
+		return variant.BaseMaterial
+	end
+	-- The panels still paint, just in plain plastic, and that is indistinguishable from a wrap the
+	-- artist meant to look matte. Said once per name so a mis-typed variant is findable.
+	if not variantWarned[name] then
+		variantWarned[name] = true
+		warn(string.format("[KartShopConfig] wrap names MaterialVariant %q, which is not in MaterialService", name))
+	end
+	return nil
 end
 
 local function roleOf(part: BasePart, model: Model): Role?
@@ -252,12 +407,20 @@ function KartShopConfig.applySkin(model: Model, skinId: string?)
 		end
 	end
 
+	-- A KeepColors wrap is a SURFACE, not a livery: it dresses every roled panel with its material but
+	-- leaves the kart's own paint alone, so each kart keeps its identity and only the finish changes.
+	-- Its `Color` is then the garage swatch only and is never written to the model.
+	local keepColors = skin ~= nil and skin.KeepColors == true
+
 	local colors: { [string]: Color3? } = {}
-	if skin then
+	if skin and not keepColors then
 		colors.Main1 = skin.Color
 		colors.Main2 = skin.Main2
+		colors.Main3 = skin.Main3
 		colors.Secondary1 = skin.Secondary1
 		colors.Secondary2 = skin.Secondary2
+		colors.Secondary3 = skin.Secondary3
+		colors.Secondary4 = skin.Secondary4 or skin.Secondary3
 		colors.Rim = skin.Color:Lerp(BLACK, RIM_DARKEN)
 	end
 
@@ -275,14 +438,42 @@ function KartShopConfig.applySkin(model: Model, skinId: string?)
 		end
 		for _, part in parts do
 			clearWrapTexture(part)
-			if not (target and ref) then
+			if not skin or (not keepColors and not (target and ref)) then
 				restore(part)
 				continue
 			end
-			part.Color = shade(target, baseColor(part), ref)
-			if role == "Main1" then
-				part.Material = skin.Material or baseMaterial(part)
+			-- Pins colour/material/variant/reflectance on first touch. Called even when the colour is
+			-- being left alone, or a KeepColors wrap would have nothing to restore FROM on Default.
+			local base = baseColor(part)
+			if keepColors then
+				-- The kart's OWN colour, not whatever is on it right now: switching Cobalt -> Studded has
+				-- to land on the factory paint, or a surface wrap would inherit the last livery.
+				part.Color = base
+			else
+				part.Color = shade(target :: Color3, base, ref :: Color3)
 			end
+			-- A variant dresses EVERY panel the wrap paints (that's what makes a finish read as one
+			-- material); plain `Material` stays the shell's alone, which is what Midnight and Gold want.
+			-- Same fallback as the colour: a wrap that dresses Secondary3 in metal means the trim, and
+			-- the fourth slot is trim it was authored before.
+			local roleMaterial = skin.RoleMaterial
+				and (skin.RoleMaterial[role :: any] or skin.RoleMaterial[ROLE_FALLBACK[role] :: any])
+			if roleMaterial then
+				-- A plain material and a variant are mutually exclusive on a part, so naming one here
+				-- clears any variant this panel was wearing from the previous wrap.
+				part.Material = roleMaterial
+				part.MaterialVariant = ""
+			elseif skin.MaterialVariant then
+				part.Material = skin.Material or variantMaterial(skin.MaterialVariant) or baseMaterial(part)
+				part.MaterialVariant = skin.MaterialVariant
+			else
+				-- Written every time, not only for Main1: coming OFF a variant wrap these panels are
+				-- still wearing that variant's base material, and a wrap that never mentions materials
+				-- would leave them on it.
+				part.MaterialVariant = baseVariant(part)
+				part.Material = if role == "Main1" then skin.Material or baseMaterial(part) else baseMaterial(part)
+			end
+			part.Reflectance = skin.Reflectance or baseReflectance(part)
 		end
 	end
 
@@ -293,6 +484,9 @@ function KartShopConfig.applySkin(model: Model, skinId: string?)
 				local surface = Instance.new("SurfaceAppearance")
 				surface.Name = WRAP_TEXTURE
 				surface.ColorMap = texture.Id
+				surface.NormalMap = texture.NormalMap or ""
+				surface.MetalnessMap = texture.MetalnessMap or ""
+				surface.RoughnessMap = texture.RoughnessMap or ""
 				surface.AlphaMode = if texture.Opaque then Enum.AlphaMode.Transparency else Enum.AlphaMode.Overlay
 				surface.Parent = part
 			end

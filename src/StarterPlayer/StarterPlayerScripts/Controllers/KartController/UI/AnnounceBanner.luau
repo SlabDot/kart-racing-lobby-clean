@@ -2,16 +2,18 @@
 -- Copyright (c) 2026 Catalinz9. All Rights Reserved. Part of the proprietary kart system -- unauthorized use prohibited. See LICENSE.
 --@title: AnnounceBanner
 --[[@description:
-	Routes the two admin→client text remotes through the shared Notice system instead of owning a
-	ScreenGui: AdminAnnounce (server-wide, Notice.banner) and AdminNotice (the caller's own chat-
-	command output, Notice.flash — the server console is invisible in a live server). Notice owns
-	all GUI building + tweening; this controller is just the remote glue.
+	Routes the admin→client text remotes through the shared Notice system instead of owning a
+	ScreenGui: AdminAnnounce (server-wide, Notice.banner), AdminNotice (the caller's own chat-
+	command output, Notice.flash — the server console is invisible in a live server) and AdminPoll
+	(the panel's two-option question, asked through the shared Accept/Decline prompt). Notice and
+	RequestPrompt own all GUI building + tweening; this controller is just the remote glue.
 ]]
 
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 
 local Import = require(script:FindFirstAncestor("Controllers").Shared.Import)
 local Notice = Import("Notice")
+local RequestPrompt = Import("RequestPrompt")
 
 local AnnounceBanner = {}
 
@@ -59,6 +61,28 @@ function AnnounceBanner.attach()
 			Notice.toast(text, {
 				kind = if bad == true then "bad" else "good",
 				duration = readTime(text),
+			})
+		end)
+	end)
+
+	whenReady("AdminPoll", function(remote)
+		remote.OnClientEvent:Connect(function(question, optionA, optionB, ttl)
+			if type(question) ~= "string" or type(optionA) ~= "string" or type(optionB) ~= "string" then
+				return
+			end
+			local vote = findRemote("AdminPollVote")
+			RequestPrompt.show({
+				text = "🗳  " .. question,
+				ttl = if type(ttl) == "number" then ttl else 30,
+				accept = optionA,
+				decline = optionB,
+				-- A timed-out prompt also answers false, which here would be a silent vote for option
+				-- two; only a real press counts.
+				respond = function(pickedA, pressed)
+					if vote and pressed then
+						vote:FireServer(if pickedA then 1 else 2)
+					end
+				end,
 			})
 		end)
 	end)

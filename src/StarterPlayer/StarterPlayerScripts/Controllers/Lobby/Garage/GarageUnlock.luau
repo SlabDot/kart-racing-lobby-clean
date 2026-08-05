@@ -1,0 +1,649 @@
+--!nonstrict
+--@title: GarageUnlock
+--[[@description:
+	The garage's unlock payoff: the room drops to a spotlight, the locked silhouette burns off under a
+	white flash, the stand flares to the item's tier and the podium spins back up through a shockwave
+	while a card names what was won. HOW MUCH of that happens is the tier's business, not this file's --
+	Cfg.UnlockTier decides per rarity (see there). Every ownership watcher routes through `claim`, which
+	also owns the seen-sets that tell a PURCHASE from data that was already in the profile.
+]]
+
+local Debris = game:GetService("Debris")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local RunService = game:GetService("RunService")
+local TweenService = game:GetService("TweenService")
+local Workspace = game:GetService("Workspace")
+
+local Shared = ReplicatedStorage.Scripts
+local Config = ReplicatedStorage.Config
+local Controllers = script:FindFirstAncestor("Controllers")
+local AbilityConfigs = require(Shared.Abilities)
+local KartConfigs = require(Shared.Kart.Config.KartConfigs)
+local AbilityShopConfig = require(Config.AbilityShopConfig)
+local AbilitySkinConfig = require(Config.AbilitySkinConfig)
+local KartShopConfig = require(Config.KartShopConfig)
+local KartSkinConfig = require(Config.KartSkinConfig)
+local RarityConfig = require(Config.RarityConfig)
+local DataController = require(Controllers.DataController)
+local AbilityCard = require(Controllers:WaitForChild("Shared"):WaitForChild("AbilityCard"))
+local AbilityPreviews = require(Controllers:WaitForChild("Shared"):WaitForChild("AbilityPreviews"))
+local HudScale = require(Controllers:WaitForChild("Shared"):WaitForChild("HudScale"))
+local Notice = require(Controllers:WaitForChild("Shared"):WaitForChild("Notice"))
+local UIAnim = require(Controllers:WaitForChild("Shared"):WaitForChild("UIAnim"))
+local Cfg = require(script.Parent:WaitForChild("KartShowcaseConfig"))
+local GarageAudio = require(script.Parent:WaitForChild("GarageAudio"))
+local GarageCamera = require(script.Parent:WaitForChild("GarageCamera"))
+local GarageFocus = require(script.Parent:WaitForChild("GarageFocus"))
+local GarageHud = require(script.Parent:WaitForChild("GarageHud"))
+local GarageShowroom = require(script.Parent:WaitForChild("GarageShowroom"))
+local S = require(script.Parent:WaitForChild("GarageState"))
+
+local U = Cfg.Unlock
+
+local GarageUnlock = {}
+
+export type Item = {
+	name: string,
+	kind: string, -- the word under the name: Kart / Ability / Skin / Paint
+	rarity: string?, -- nil for a paint, which has no tier -- `accent` carries its colour instead
+	accent: Color3,
+	burnLock: boolean?, -- does a baked silhouette have to be swapped out mid-flash?
+	frameIn: boolean?, -- move the shot in on it (a kart bought from the browse stage)
+	demo: string?, -- ability id to play once the card lands: for a kind with no world beat of its own
+	reveal: (() -> ())?, -- the caller's re-place, run under the white
+}
+
+-- Latest-wins: a second unlock landing mid-sequence (a crate emptying) supersedes the first rather
+-- than stacking two flashes on one stand.
+local token = 0
+
+-- A paint has no tier, so it plays as the floor of the ladder rather than as nothing.
+local function tierOf(rarity: string?)
+	return Cfg.UnlockTier[rarity or "Common"] or Cfg.UnlockTier.Common
+end
+
+-- ── seen-sets ───────────────────────────────────────────────────────────────
+-- Which ids each owned-list held last time we looked. Snapshotted on open (prime), so the replication
+-- that arrives WITH the garage never reads as a purchase; a field never primed answers "nothing new"
+-- and primes instead, which is the same guarantee for a list that only appears later.
+
+local FIELDS = {
+	"OwnedKarts",
+	"OwnedAbilities",
+	"OwnedKartSkins",
+	"OwnedKartModelSkins",
+	"OwnedAbilitySkins",
+}
+
+local seen: { [string]: { [string]: boolean }? } = {}
+
+-- Legacy rows are "<owner>:<id>" (see GarageData) — keyed on the id alone, or a migration would read
+-- as every skin being unlocked at once.
+local function setOf(list: any): { [string]: boolean }
+	local out = {}
+	if type(list) == "table" then
+		for _, v in list do
+			if type(v) == "string" then
+				out[v:match("([^:]+)$") or v] = true
+			end
+		end
+	end
+	return out
+end
+
+function GarageUnlock.prime()
+	for _, field in FIELDS do
+		seen[field] = setOf(DataController:Get(field))
+	end
+end
+
+local function fresh(field: string): { string }
+	local now = setOf(DataController:Get(field))
+	local before = seen[field]
+	seen[field] = now
+	if not before then
+		return {}
+	end
+	local out = {}
+	for id in now do
+		if not before[id] then
+			table.insert(out, id)
+		end
+	end
+	return out
+end
+
+-- ── what was won ────────────────────────────────────────────────────────────
+
+local function tiered(name: string, kind: string, rarity: string?, burnLock: boolean?): Item
+	return {
+		name = name,
+		kind = kind,
+		rarity = rarity,
+		accent = RarityConfig.color(rarity),
+		burnLock = burnLock,
+	}
+end
+
+-- nil for an id no config can name: a stale entry, or a kind this garage doesn't show. Nothing is
+-- celebrated blind — a card reading "Unlocked: Kart9" is worse than no card.
+local function describe(field: string, id: string): Item?
+	if field == "OwnedKarts" then
+		local desc = KartConfigs.descriptorOf(id)
+		return desc and tiered(desc.Name, "Kart", desc.Rarity, true)
+	elseif field == "OwnedAbilities" then
+		local desc = AbilityConfigs.get(id)
+		if not desc then
+			return nil
+		end
+		local item = tiered(desc.Name, "Ability", AbilityShopConfig.rarityOf(id))
+		item.demo = id
+		return item
+	elseif field == "OwnedKartModelSkins" then
+		local skin = KartSkinConfig.findSkin(id)
+		return skin and tiered(skin.Name, "Kart Skin", skin.Rarity, true)
+	elseif field == "OwnedAbilitySkins" then
+		local skin, abilityId = AbilitySkinConfig.findSkin(id)
+		if not skin then
+			return nil
+		end
+		local item = tiered(skin.Name, "Ability Skin", AbilitySkinConfig.rarityOf(abilityId, id))
+		item.demo = abilityId
+		return item
+	elseif field == "OwnedKartSkins" then
+		local paint = KartShopConfig.skinById(id)
+		-- A paint IS its colour, so the card wears the swatch where a tiered item wears its ramp.
+		return paint and { name = paint.Name, kind = "Paint", accent = paint.Color }
+	end
+	return nil
+end
+
+-- ── the card + screen flash ─────────────────────────────────────────────────
+-- LAYOUT LIVES IN STUDIO: StarterGui.KartsGarage.UnlockCard (Glow / Outer / Main{Word, Rule, Subtitle})
+-- and .UnlockFlash. Both are deliberately left OUT of the HUD's CanvasGroup (see GarageHud.build) so an
+-- ability preview's clean-view can't fade the one thing that has to be read.
+--
+-- What CODE owns here is the data, never the design: the Subtitle's words, the tier colour on the Rule
+-- and Subtitle, and the card's tier art — the same Main-fill / rim / Glow ramps every other card in the
+-- game wears, painted through Shared/AbilityCard. Size, position, font and corner radius are all yours.
+
+local card: Frame? = nil
+local cardWord: TextLabel? = nil
+local cardSub: TextLabel? = nil
+local cardRule: Frame? = nil
+local cardRuleRest: UDim2? = nil -- the authored width the rule grows back out to
+local cardShine: (() -> ())? = nil
+local flashFrame: Frame? = nil
+local warnedMissing = false
+
+local function resolveCard(): Frame?
+	if card and card.Parent then
+		return card
+	end
+	local screen = S.screen
+	if not screen then
+		return nil
+	end
+	-- Recursive: a re-import that tucks the card inside another frame should cost a lookup, not the
+	-- whole payoff.
+	local holder = screen:FindFirstChild("UnlockCard", true)
+	local main = holder and holder:FindFirstChild("Main", true)
+	if not (holder and holder:IsA("Frame") and main) then
+		if not warnedMissing then
+			warnedMissing = true
+			warn("[KartShowcase] KartsGarage.UnlockCard is missing — unlocks play in the world with no card")
+		end
+		return nil
+	end
+	flashFrame = screen:FindFirstChild("UnlockFlash", true) :: Frame?
+	cardWord = main:FindFirstChild("Word", true) :: TextLabel?
+	cardSub = main:FindFirstChild("Subtitle", true) :: TextLabel?
+	cardRule = main:FindFirstChild("Rule", true) :: Frame?
+	cardRuleRest = if cardRule then cardRule.Size else nil
+	cardIcon = main:FindFirstChild("Icon", true) :: ImageLabel?
+	holder.Visible = false
+	HudScale.attach(holder, { min = 0.7, max = 1 })
+	-- Pins every transparency in the tree at its authored value BEFORE anything hides it: captured
+	-- later, from a card parked invisible, the base would read 1 and it could never fade back in.
+	UIAnim.fadeTree(holder, 1, 0)
+	card = holder
+	return holder
+end
+
+local function screenFlash(alpha: number)
+	if alpha <= 0 then
+		return
+	end
+	resolveCard() -- the flash is bound alongside the card; this may be the first unlock of the session
+	local white = flashFrame
+	if not white then
+		return
+	end
+	white.Visible = true
+	white.BackgroundTransparency = 1 - alpha
+	TweenService:Create(white, TweenInfo.new(0.34, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), {
+		BackgroundTransparency = 1,
+	}):Play()
+end
+
+local function hideCard()
+	if cardShine then
+		cardShine()
+		cardShine = nil
+	end
+	if flashFrame then
+		flashFrame.BackgroundTransparency = 1
+	end
+	local c = card
+	if c and c.Visible then
+		UIAnim.fadeTree(c, 1, U.CARD_FADE, function()
+			if c.Parent then
+				c.Visible = false
+			end
+		end)
+	end
+end
+
+local function showCard(item: Item, my: number, T)
+	local c = resolveCard()
+	if not c then
+		return
+	end
+	if cardSub then
+		cardSub.Text = (string.upper(`{item.rarity or ""} {item.kind} · {item.name}`):gsub("^%s+", ""))
+		cardSub.TextColor3 = item.accent
+	end
+	-- The card wears its TIER, exactly as the ability bar and the pickers do: body fill, rim and halo
+	-- from the authored sheet, lit by the same shine. A paint has no tier and falls back to Common's
+	-- art — its own swatch is on the rule and the subtitle, which is where a paint's identity lives.
+	if cardShine then
+		cardShine()
+	end
+	cardShine = AbilityCard.dress(c, item.rarity)
+	-- Hidden rather than left alone when the item has no art: the slot ships with placeholder kart
+	-- art, and IconBadge only ever paints over a slot, so an ability unlock would wear a kart.
+	if cardIcon then
+		if item.image then
+			IconBadge.apply(cardIcon, item.image, item.emoji)
+		else
+			cardIcon.Visible = false
+		end
+	end
+	local rest = cardRuleRest
+	if cardRule and rest then
+		cardRule.BackgroundColor3 = item.accent
+		cardRule.Size = UDim2.new(UDim.new(0, 0), rest.Y)
+	end
+	c.Visible = true
+	-- Motion first, fade second: a slideIn started after the fade cancels it and leaves the card
+	-- parked invisible at the end of its travel.
+	UIAnim.punch(c, 1.12)
+	if cardWord then
+		UIAnim.slideIn(cardWord, Vector2.new(0, -22), { skipFade = true, scale = 1.3 })
+	end
+	if cardSub then
+		UIAnim.slideIn(cardSub, Vector2.new(0, 16), { skipFade = true, delay = 0.06 })
+	end
+	-- Grows back out to the width the design drew, so retuning the rule in Studio retunes the animation.
+	if cardRule and rest then
+		UIAnim.springTo(cardRule, { Size = rest }, { 0.7, 3.2 })
+	end
+	UIAnim.fadeTree(c, 0, 0.14)
+	task.delay(T.hold, function()
+		if token == my then
+			hideCard()
+		end
+	end)
+end
+
+-- ── world beats ─────────────────────────────────────────────────────────────
+
+-- The locked look is BAKED into the placed model (parts flattened, decals stripped), so it cannot be
+-- faded off — only replaced. Driving its Highlight to white first is what the replacement hides
+-- behind: the shape is still there, it just stops being a shadow.
+local function chargeLock(model: Model?, dur: number)
+	local hl = model and model:FindFirstChildOfClass("Highlight")
+	if hl then
+		TweenService:Create(hl, TweenInfo.new(dur, Enum.EasingStyle.Quad, Enum.EasingDirection.In), {
+			FillColor = Color3.new(1, 1, 1),
+			OutlineTransparency = 0.4,
+		}):Play()
+	end
+end
+
+-- ...and the white coming back off the model that replaced it. Its own Highlight, destroyed after, so
+-- the kart's authored contour look is untouched.
+local function washOff(model: Model?)
+	if not (model and model.Parent) then
+		return
+	end
+	local hl = Instance.new("Highlight")
+	hl.DepthMode = Enum.HighlightDepthMode.Occluded
+	hl.FillColor = Color3.new(1, 1, 1)
+	hl.FillTransparency = 0.25
+	hl.OutlineColor = Color3.new(1, 1, 1)
+	hl.OutlineTransparency = 0
+	hl.Adornee = model
+	hl.Parent = model
+	TweenService:Create(hl, TweenInfo.new(U.WASH, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), {
+		FillTransparency = 1,
+		OutlineTransparency = 1,
+	}):Play()
+	Debris:AddItem(hl, U.WASH + 0.2)
+end
+
+-- The top tiers stutter before they fire: two or three hits of white on the stand during the charge,
+-- so a Legendary announces itself before anything is revealed. Nothing else in the garage strobes.
+local function strobeStand(pad, T, my: number)
+	for i = 1, T.strobe do
+		task.delay(U.STROBE_GAP * (i - 1), function()
+			if token == my then
+				GarageShowroom.flashStand(pad, U.STROBE_GAP * 0.9)
+			end
+		end)
+	end
+end
+
+local function tempPart(name: string, life: number): Part
+	local p = Instance.new("Part")
+	p.Name = name
+	p.Anchored = true
+	p.CanCollide, p.CanQuery, p.CanTouch = false, false, false
+	p.Material = Enum.Material.Neon
+	p.CastShadow = false
+	p.Parent = Workspace
+	Debris:AddItem(p, life)
+	return p
+end
+
+-- Mythic's tell, borrowed from the stand lights: the burst cycles the wheel instead of wearing one
+-- colour, so the top tier is a different KIND of light rather than more of the same.
+local function burstColors(accent: Color3, rainbow: boolean?): ColorSequence
+	if not rainbow then
+		return ColorSequence.new({
+			ColorSequenceKeypoint.new(0, Color3.new(1, 1, 1)),
+			ColorSequenceKeypoint.new(0.35, accent),
+			ColorSequenceKeypoint.new(1, accent),
+		})
+	end
+	local keys: { ColorSequenceKeypoint } = {}
+	for i = 0, 4 do
+		table.insert(keys, ColorSequenceKeypoint.new(i / 4, RarityConfig.rainbowColor(i * 0.6)))
+	end
+	return ColorSequence.new(keys)
+end
+
+local function burst(center: Vector3, accent: Color3, T, rarity: string?)
+	-- The tier's AUTHORED stand effect, when the pack ships one. It was drawn around a stand the same
+	-- size as these podiums, so it reads as art rather than as a generic shower, and everything below
+	-- is the fallback for a tier with no rig (or a place missing Assets.RarityVFX entirely).
+	if RarityVfx.play(CFrame.new(center), rarity, U.RISE + T.hold) then
+		return
+	end
+	local root = tempPart("UnlockBurst", 3.5)
+	root.Transparency = 1
+	root.Size = Vector3.one
+	root.CFrame = CFrame.new(center + Vector3.new(0, 2, 0))
+
+	local att = Instance.new("Attachment")
+	att.Parent = root
+	local colors = burstColors(accent, T.rainbow)
+
+	local sparks = Instance.new("ParticleEmitter")
+	sparks.Color = colors
+	sparks.Transparency = NumberSequence.new({
+		NumberSequenceKeypoint.new(0, 0),
+		NumberSequenceKeypoint.new(0.7, 0.2),
+		NumberSequenceKeypoint.new(1, 1),
+	})
+	sparks.Size = NumberSequence.new({
+		NumberSequenceKeypoint.new(0, 0.55),
+		NumberSequenceKeypoint.new(1, 0),
+	})
+	sparks.Lifetime = NumberRange.new(0.7, 1.4)
+	sparks.Speed = NumberRange.new(14, 30)
+	sparks.SpreadAngle = Vector2.new(180, 180)
+	sparks.Acceleration = Vector3.new(0, -32, 0)
+	sparks.Drag = 2
+	sparks.Rotation = NumberRange.new(0, 360)
+	sparks.RotSpeed = NumberRange.new(-160, 160)
+	sparks.LightEmission = 1
+	sparks.Enabled = false
+	sparks.Parent = att
+	sparks:Emit(T.sparks)
+
+	-- The tail. Slower, heavier and thrown WIDER than the sparks, so the moment settles over a couple
+	-- of seconds instead of ending on the frame the flash does.
+	if T.confetti > 0 then
+		local confetti = sparks:Clone()
+		confetti.Color = colors
+		confetti.Size = NumberSequence.new({
+			NumberSequenceKeypoint.new(0, 0.85),
+			NumberSequenceKeypoint.new(0.8, 0.7),
+			NumberSequenceKeypoint.new(1, 0),
+		})
+		confetti.Lifetime = NumberRange.new(1.8, 3)
+		confetti.Speed = NumberRange.new(20, 42)
+		confetti.Acceleration = Vector3.new(0, -18, 0)
+		confetti.Drag = 3.5
+		confetti.RotSpeed = NumberRange.new(-420, 420)
+		confetti.LightEmission = 0.4
+		confetti.Parent = att
+		confetti:Emit(T.confetti)
+	end
+
+	-- Flat discs, not spheres: they read as the stand letting go of something rather than as an
+	-- explosion, and they stay out of the kart they are meant to be presenting.
+	for i = 1, T.rings do
+		local hue = if T.rainbow then RarityConfig.rainbowColor(i * 0.45) else accent
+		task.delay(U.RING_GAP * (i - 1), function()
+			local ring = tempPart("UnlockRing", U.RING_TIME + 0.2)
+			ring.Shape = Enum.PartType.Cylinder
+			ring.Color = hue
+			ring.Transparency = 0.25
+			ring.Size = Vector3.new(0.4, 3, 3)
+			ring.CFrame = CFrame.new(center + Vector3.new(0, 0.6 + (i - 1) * 0.9, 0)) * CFrame.Angles(0, 0, math.rad(90))
+			TweenService:Create(ring, TweenInfo.new(U.RING_TIME, Enum.EasingStyle.Quint, Enum.EasingDirection.Out), {
+				Size = Vector3.new(0.15, U.RING_RADIUS, U.RING_RADIUS),
+				Transparency = 1,
+			}):Play()
+		end)
+	end
+
+	-- The column. From Rare up only: it is the beat that says "look here", and a Common unlock that
+	-- fires a pillar of light through the ceiling has nothing left to escalate to.
+	if T.beam then
+		local beam = tempPart("UnlockBeam", U.BEAM_TIME + 0.2)
+		beam.Shape = Enum.PartType.Cylinder
+		beam.Color = accent
+		beam.Transparency = 0.35
+		beam.Size = Vector3.new(U.BEAM_HEIGHT, 7, 7)
+		beam.CFrame = CFrame.new(center + Vector3.new(0, U.BEAM_HEIGHT / 2, 0)) * CFrame.Angles(0, 0, math.rad(90))
+		TweenService:Create(beam, TweenInfo.new(U.BEAM_TIME, Enum.EasingStyle.Quart, Enum.EasingDirection.Out), {
+			Size = Vector3.new(U.BEAM_HEIGHT, 0.5, 0.5),
+			Transparency = 1,
+		}):Play()
+	end
+end
+
+-- The lens, in two halves: a slow creep IN over the charge so the punch has somewhere to come from,
+-- then a decaying shudder from the moment the flash lands. Borrowed from the ability-preview channel
+-- (nothing else is running while an unlock plays) and released back to identity on the way out.
+local function lens(my: number, T, charge: number)
+	local t0 = os.clock()
+	local total = charge + U.KICK_TIME
+	local conn: RBXScriptConnection? = nil
+	conn = RunService.RenderStepped:Connect(function()
+		local t = os.clock() - t0
+		if t >= total or token ~= my then
+			if conn then
+				conn:Disconnect()
+			end
+			if token == my then
+				GarageCamera.setPreview(nil, nil)
+			end
+			return
+		end
+		if t < charge then
+			local u = t / charge
+			GarageCamera.setPreview(CFrame.new(0, 0, -U.CREEP * u * u), U.KICK_FOV * 0.35 * u)
+		else
+			local u = (t - charge) / U.KICK_TIME
+			local decay = (1 - u) * (1 - u)
+			GarageCamera.setPreview(CFrame.new(0, 0, T.kick * decay * math.cos(u * 22)), -U.KICK_FOV * decay)
+		end
+	end)
+end
+
+-- ── the sequence ────────────────────────────────────────────────────────────
+
+-- Everything the payoff holds, released in one call: the card, the shine loop, the lens offset, the
+-- blackout and any half-finished stand flash. Called on close, and by a superseding unlock.
+function GarageUnlock.stop()
+	token += 1
+	hideCard()
+	-- Unconditional: the payoff can be cut short between stowing the chrome and the beat that brings
+	-- it back (the garage closing, a match revoking it), and a panel left parked off-screen is a garage
+	-- with no buttons.
+	GarageHud.stow(false)
+	GarageCamera.setPreview(nil, nil)
+	GarageShowroom.clearFlash()
+	GarageShowroom.spotlight(nil)
+end
+
+function GarageUnlock.play(item: Item): boolean
+	local pad = GarageFocus.pad()
+	-- The reveal is the CALLER's re-place and must happen whether or not there is a stage to play it
+	-- on: skipping it would leave a bought kart standing as its own silhouette until the next refresh.
+	if not (pad and S.card.held) then
+		if item.reveal then
+			item.reveal()
+		end
+		return false
+	end
+	local T = tierOf(item.rarity)
+	-- The tier's charge, floored so the chrome is always clear of the screen before the flash lands.
+	-- Everything on the way in is timed off THIS, not off T.charge.
+	local charge = math.max(T.charge, U.STOW_OUT)
+	token += 1
+	local my = token
+	hideCard()
+	-- The garage steps aside for its own payoff: the panels fly out over the charge, so the flash lands
+	-- on the podium and nothing else. They come back ONCE, at the end of the whole beat (after the
+	-- ability's preview, where there is one) — and stop() puts them back unconditionally, for the
+	-- payoffs that never reach that beat.
+	GarageHud.stow(true)
+	GarageAudio.unlockCharge(item.rarity)
+	-- The shot either TRAVELS or shudders, never both — together they read as the camera coming loose.
+	local reframed = false
+	if item.frameIn and S.card.stage ~= "customise" then
+		pad.camCF = GarageFocus.padCamCF(pad, true)
+		GarageFocus.moveCamera()
+		reframed = true
+	end
+	if not reframed then
+		lens(my, T, charge)
+	end
+	if T.blackout then
+		GarageShowroom.spotlight(pad)
+	end
+	if item.burnLock then
+		chargeLock(pad.kart, charge)
+	end
+	if T.strobe > 0 then
+		strobeStand(pad, T, my)
+	end
+	task.delay(charge, function()
+		if item.reveal then
+			local ok, err = pcall(item.reveal)
+			if not ok then
+				warn(`[KartShowcase] unlock reveal failed: {err}`)
+			end
+		end
+		if token ~= my or not S.card.held then
+			return
+		end
+		-- Re-read the pad: the reveal above may have replaced the model standing on it.
+		local live = GarageFocus.pad() or pad
+		if item.burnLock then
+			washOff(live.kart)
+		end
+		GarageShowroom.flashStand(live, U.FLASH)
+		GarageShowroom.triggerRise(live, U.RISE, nil, T.spin)
+		-- The turntable squares the item up to the camera for the top tiers instead of leaving it to
+		-- drift past on its idle spin — you should be looking at the front of what you just won.
+		if T.face then
+			GarageShowroom.holdFacing(U.RISE + T.hold * 0.5, 0)
+		end
+		burst(live.center, item.accent, T, item.rarity)
+		GarageAudio.unlocked(item.rarity)
+		screenFlash(T.screenFlash)
+		showCard(item, my, T)
+		if T.blackout then
+			task.delay(T.hold * 0.6, function()
+				if token == my then
+					GarageShowroom.releaseSpotlight()
+				end
+			end)
+		end
+		-- The chrome comes back ONCE, at the very end. An ability's payoff is the ability itself: nothing
+		-- on the podium changed when it was bought, so as the card clears it plays its real preview (the
+		-- same clip the PREVIEW button runs) and the panels stay away for it. Flying them back at the
+		-- card and letting the preview's own clean-view hide them again was three moves where the moment
+		-- only ever wanted one.
+		local backAt = T.hold + U.CARD_FADE
+		local function bringBack()
+			if token == my then
+				GarageHud.stow(false)
+			end
+		end
+		if not item.demo then
+			task.delay(backAt, bringBack)
+			return
+		end
+		local kart = GarageFocus.kart()
+		task.delay(backAt, function()
+			if token ~= my or not S.card.held or S.mode ~= "abilities" then
+				return bringBack() -- payoff cut short, and the chrome is still owed its return
+			end
+			local Actions = require(script.Parent:WaitForChild("GarageActions"))
+			Actions.previewAbilityLocal(item.demo, true)
+			-- Same length the preview times its own chrome restore against, so the panels land just
+			-- after it rather than over the tail of the effect.
+			local runtime = AbilityPreviews.duration(item.demo, AbilityPreviews.skinOf(kart, item.demo))
+			task.delay(runtime + U.DEMO_TAIL, bringBack)
+		end)
+	end)
+	return true
+end
+
+-- The one door every ownership watcher comes through. `focusedId` is what that list currently has on
+-- the podium (nil when the garage is looking at something else): only that one earns the payoff,
+-- because a stand flaring for an item you cannot see says nothing about what you got. Returns whether
+-- the payoff took ownership of `reveal` — false means the caller runs it now, as it always did.
+function GarageUnlock.claim(field: string, focusedId: string?, reveal: (() -> ())?): boolean
+	local gained = fresh(field)
+	if #gained == 0 then
+		return false
+	end
+	local hero: Item? = nil
+	for _, id in gained do
+		local item = describe(field, id)
+		if not item then
+			continue
+		end
+		if id == focusedId and not hero then
+			hero = item
+		else
+			Notice.ok(`{item.name} unlocked`, item.kind)
+		end
+	end
+	if not hero then
+		return false
+	end
+	hero.reveal = reveal
+	hero.frameIn = field == "OwnedKarts"
+	return GarageUnlock.play(hero)
+end
+
+return GarageUnlock

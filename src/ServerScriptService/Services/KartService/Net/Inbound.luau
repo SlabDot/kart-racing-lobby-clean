@@ -19,7 +19,9 @@ local RateLimit = require(Shared:WaitForChild("RateLimit"))
 local PoseRelevance = require(script.Parent:WaitForChild("PoseRelevance"))
 local PoseBatcher = require(script.Parent:WaitForChild("PoseBatcher"))
 local PoseGuard = require(script.Parent:WaitForChild("PoseGuard"))
+local KartRegistry = require(script.Parent.Parent:WaitForChild("Registry"))
 local Net = require(ReplicatedStorage:WaitForChild("Net"))
+local ItemStats = require(script:FindFirstAncestor("Services").Import)("ItemStatsService")
 
 -- All kart/ability networking is on vanilla RemoteEvents under
 -- ReplicatedStorage.Events (Zap codegen was too fragile for the hot paths).
@@ -182,6 +184,11 @@ function Network.attach(ctx: Context)
 		-- and the sanity gate below can't catch it -- NaN comparisons are false).
 		if position ~= position or yaw ~= yaw then return end
 		local velocity = data.Velocity
+		-- Same guard on the fields that reach inst.state: PoseGuard only ever looks at position, so a
+		-- NaN velocity used to land in the state table and spread to every reader of it (LapTracker,
+		-- ability targeting, the speed HUD).
+		local velDirAngle = data.VelDirAngle
+		if velocity ~= velocity or velDirAngle ~= velDirAngle then return end
 		local collidedBool = data.Collided
 		local inst = ctx.karts[player]
 		if not inst then return end
@@ -240,9 +247,13 @@ function Network.attach(ctx: Context)
 		if flags.Kart_ServerWriteBody == true then
 			body.CFrame = CFrame.new(position) * CFrame.fromOrientation(0, yaw, 0)
 		end
+		-- Once per packet: poseSampleTime ratchets inst.poseClockOffset, so calling it twice would
+		-- advance the estimator twice. Feeds BOTH the rewind history and the rebroadcast stamp.
+		local sampleT = poseSampleTime(inst, data.SendTime, workspace:GetServerTimeNow())
+		KartRegistry.recordPose(inst, sampleT, position, yaw)
 		inst.state.position = position
 		inst.state.yaw = yaw
-		inst.state.velDirAngle = data.VelDirAngle
+		inst.state.velDirAngle = velDirAngle
 		inst.state.velocity = velocity
 		inst.state.drift = data.Drift
 		inst.state.onGround = data.OnGround
@@ -276,7 +287,6 @@ function Network.attach(ctx: Context)
 		local sliceGate = if matchId == "" then flags.Kart_PoseFreeRoam else flags.Kart_PoseMatch
 		if flags.Kart_PoseBroadcast ~= false and sliceGate ~= false then
 			local px, py, pz = MathUtil.encodePoseOffset(position, inst.poseOrigin)
-			local nowServer = workspace:GetServerTimeNow()
 			PoseBatcher.enqueue(matchId, {
 				slot = inst.poseSlot,
 				px = px,
@@ -285,9 +295,13 @@ function Network.attach(ctx: Context)
 				yaw = yaw,
 				collided = collidedBool,
 				driftTier = data.DriftTier,
-				recvT = poseSampleTime(inst, data.SendTime, nowServer),
+				recvT = sampleT,
 			})
 		end
+		-- Garage stat sheet (distance / top speed / drift + air time / bumps). In-memory arithmetic only
+		-- — ItemStatsService batches the profile write — but it IS on the 30Hz-per-driver path, so keep
+		-- it to a single call and never add a profile read here.
+		ItemStats.drive(player, inst.kartId, velocity, collidedBool == true, data.Drift == true, data.OnGround == true)
 		if collidedBool and flags.Kart_CollisionLog == true then
 			print(string.format("[CollisionFX/Server] broadcast collided=true for ownerId=%d", player.UserId))
 		end

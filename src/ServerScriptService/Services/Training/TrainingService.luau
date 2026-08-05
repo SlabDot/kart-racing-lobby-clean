@@ -237,6 +237,13 @@ local function enterTraining(player: Player)
 	if typeof(matchId) == "string" and matchId ~= "" then
 		return
 	end
+	-- Nor out of the showroom. The pad is a walk-into trigger and the garage leaves the character
+	-- standing in the lobby world, so a shove or a stray physics nudge can roll it across the pad —
+	-- and because Training outranks Garage without clearing InGarage (Zones.allowsGarage), the player
+	-- lands in training with the showroom still built underneath the training HUD.
+	if player:GetAttribute(Zones.GARAGE_ATTR) == true then
+		return
+	end
 	local floor = spawnFloorCFrame()
 	if not floor then
 		warn(`[TrainingService] {SPAWN_PART_NAME} missing; cannot enter training`)

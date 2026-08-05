@@ -290,14 +290,10 @@ end
 -- Show/hide the customise chrome for the active stage. Browse = kart pick only (rail + CUSTOMISE
 -- button, no paint/skin/ability controls); customise = the PAINT/SKINS/ABILITIES rail + a BACK button.
 function GarageNav.applyStageUI()
-	local browse = S.card.stage ~= "customise"
-	-- StatsButtonHolder (the row repurposed as ABILITIES) is plain stage chrome. ButtonsHolder is NOT
-	-- handled here: it carries the SKINS slot, which the ability browser needs at any stage, so
-	-- GarageRefresh.styleRailButtons owns its visibility on every refresh.
-	local statsRow = S.carFrame:FindFirstChild("StatsButtonHolder", true)
-	if statsRow and statsRow:IsA("GuiObject") then
-		statsRow.Visible = not browse
-	end
+	-- StatsButtonHolder is deliberately NOT stage-gated: it opens the focused item's stat sheet, which
+	-- is as much a reason to look at a kart you're deciding whether to buy as one you're painting.
+	-- ButtonsHolder is NOT handled here either: it carries the SKINS slot, which the ability browser
+	-- needs at any stage, so GarageRefresh.styleRailButtons owns its visibility on every refresh.
 	-- The top mode bar is deliberately NOT stage-gated: reaching the ability browser used to mean
 	-- entering customise first, which is the discoverability problem it exists to fix.
 	GarageRefresh.updateStageButtons() -- CUSTOMISE only on owned karts; BACK in customise

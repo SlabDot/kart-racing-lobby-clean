@@ -36,6 +36,7 @@
 	    roleId   = <string>?,                  -- action=="role"  (nil clears; see RoleService)
 	    hidden   = <boolean>?,                 -- action=="roleHide" (nil toggles)
 	    op, questId, laps, win                 -- action=="quest"  (see questOp; replies AdminQuestState)
+	    op, mode, amount                       -- action=="volts"    (drop/clear/test/rush; server-wide)
 	    op, team = <string>, 1|2,              -- action=="football" (see footballOp)
 	    op, forceWinner = <string>, <bool>?,   -- action=="round"    (see roundOp; winner = target)
 	    mode     = "day"|"night"|"auto",       -- action=="lighting" (server-wide; ignores target)
@@ -61,6 +62,7 @@ local Karts = require(ReplicatedStorage.Scripts.Abilities.Util.Karts)
 local KartEffects = require(ReplicatedStorage.Scripts.Abilities.Util.KartEffects)
 local KartFly = require(ReplicatedStorage.Scripts.Abilities.Util.KartFly)
 local SlotConfig = require(ReplicatedStorage.Scripts.Abilities.Util.AbilitySlotConfig)
+local VoltDropConfig = require(ReplicatedStorage.Config.VoltDropConfig)
 local KartService = require(ServerScriptService.Services.KartService.Main)
 local DataService = Import("DataService")
 local AdminRocketRain = require(script.Parent.AdminRocketRain)
@@ -680,6 +682,89 @@ local function questOp(admin: Player, payload: any): (string, boolean?)
 	return summary, ok
 end
 
+-- One poll at a time, server-wide: the question goes out as a two-button prompt, each player answers
+-- once, and the admin who asked gets the tally when it closes. Kept here rather than in a service
+-- because nothing else in the game asks the room a question.
+local POLL_TTL = 30
+local livePoll: {
+	options: { string },
+	votes: { [number]: number },
+	admin: Player,
+}? = nil
+
+local function pollOp(admin: Player, payload: any): (string, boolean?)
+	local text = if type(payload.text) == "string" then string.sub(payload.text, 1, 120) else ""
+	local a = if type(payload.optionA) == "string" then string.sub(payload.optionA, 1, 40) else ""
+	local b = if type(payload.optionB) == "string" then string.sub(payload.optionB, 1, 40) else ""
+	if #text == 0 then return "type a poll question first", false end
+	if #a == 0 or #b == 0 then return "a poll needs both options", false end
+	if livePoll then return "a poll is already running", false end
+
+	local poll = { options = { a, b }, votes = {}, admin = admin }
+	livePoll = poll
+	ensureRemote("AdminPoll"):FireAllClients(text, a, b, POLL_TTL)
+
+	task.delay(POLL_TTL, function()
+		if livePoll ~= poll then return end
+		livePoll = nil
+		local tally = { 0, 0 }
+		for _, choice in poll.votes do
+			tally[choice] += 1
+		end
+		local total = tally[1] + tally[2]
+		local summary = string.format("🗳 %s: %s %d · %s %d (%d voted)", text, a, tally[1], b, tally[2], total)
+		if poll.admin.Parent then
+			ensureRemote("AdminActionResult"):FireClient(poll.admin, summary, true)
+		end
+	end)
+	return string.format("🗳 poll sent — results in %ds", POLL_TTL), true
+end
+
+-- The Volts tab, behind the same ops as /voltdrop · /volttest · /voltrush. Server-wide by nature, so
+-- the selected target is ignored — except by "test", which drops in front of whoever clicked.
+local function voltsOp(player: Player, payload: any): (string, boolean?)
+	local VoltDrops = Import("VoltDropService")
+	local op = tostring(payload.op)
+	local count: number? = if type(payload.amount) == "number" then math.floor(payload.amount) else nil
+
+	if op == "clear" then
+		return string.format("🧹 swept %d Volts pickup(s)", VoltDrops.clear()), true
+	elseif op == "test" then
+		local placed = VoltDrops.dropInFront(player, count)
+		if placed == 0 then
+			return "nowhere to put them — no character and no kart", false
+		end
+		return string.format("⚡ %d in front of you", placed), true
+	elseif op == "drop" then
+		-- With no race running there's no racing line to follow, so they land in a ring around the
+		-- caller instead; that fallback is what makes this usable from the lobby.
+		local here = Karts.getPos(Karts.findByOwner(player.UserId))
+		if not here then
+			local root = player.Character and player.Character:FindFirstChild("HumanoidRootPart")
+			here = if root and root:IsA("BasePart") then (root :: BasePart).Position else nil
+		end
+		local placed, maps = VoltDrops.scatter(count, nil, nil, here)
+		if placed == 0 then
+			return "nothing placed — no live map, and nowhere to put you", false
+		end
+		return string.format("⚡ %d pickups %s", placed,
+			if maps > 0 then string.format("across %d map(s)", maps) else "around you"), true
+	elseif op == "rush" then
+		local mode = tostring(payload.mode)
+		if mode == "auto" then
+			workspace:SetAttribute(VoltDropConfig.Rush.Attr, nil)
+		else
+			workspace:SetAttribute(VoltDropConfig.Rush.Attr, mode == "on")
+		end
+		local override = workspace:GetAttribute(VoltDropConfig.Rush.Attr)
+		return string.format("⚡ Volt rush %s (%s) — %d per race",
+			if VoltDropConfig.rushActive() then "ON" else "off",
+			if type(override) == "boolean" then "forced" else "by calendar",
+			VoltDropConfig.Rush.Count), true
+	end
+	return "unknown Volts op", false
+end
+
 -- dispatch returns a short human summary which the server relays back to the
 -- admin (AdminActionResult). An optional 2nd return = "did it land" (false =>
 -- the panel renders the status red instead of green).
@@ -737,6 +822,10 @@ local function dispatch(player: Player, payload: any): (string, boolean?)
 		return moderateOp(player, payload, true)
 	elseif action == "quest" then
 		return questOp(player, payload)
+	elseif action == "volts" then
+		return voltsOp(player, payload)
+	elseif action == "poll" then
+		return pollOp(player, payload)
 	elseif action == "size" then
 		return AdminActions.sizeOp(resolveTargets(payload.target), amount, payload.step)
 	elseif action == "cooldown" then
@@ -1065,6 +1154,15 @@ function AdminActions:Start()
 	ensureRemote("AdminAnnounce")
 	ensureRemote("AdminSize")
 	ensureRemote("AdminQuestState")
+	ensureRemote("AdminPoll")
+
+	-- Votes are unauthenticated by design (everyone gets one) but still one per userId, and only while
+	-- a poll is actually live -- otherwise it is a free FireServer for anyone with a decompiler.
+	ensureRemote("AdminPollVote").OnServerEvent:Connect(function(voter, choice)
+		local poll = livePoll
+		if not poll or (choice ~= 1 and choice ~= 2) then return end
+		poll.votes[voter.UserId] = choice
+	end)
 	AdminVehicleSwap.configure({ KartService = KartService, DataService = DataService })
 
 	remote.OnServerEvent:Connect(function(player, payload)

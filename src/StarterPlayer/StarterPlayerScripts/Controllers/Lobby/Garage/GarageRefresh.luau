@@ -738,8 +738,11 @@ local function setActiveStroke(b: GuiObject?, active: boolean, strokeName: strin
 	return true, false
 end
 
--- Customise-rail highlight (Stage 2): PAINT / SKINS / ABILITIES. railKart is the Statistics row's
--- forward arrow, so it lights up in abilities mode rather than on a "stats" sub-mode.
+-- Defined with the tab greying below (it is the same authored "this is off" look), but the customise
+-- rail needs it first.
+local setGreyed: (GuiObject, boolean) -> ()
+
+-- Customise-rail highlight (Stage 2): PAINT / SKINS.
 local function styleRailButtons()
 	-- Do NOT write colours here. These are authored ImageButtons whose look comes from their gradient,
 	-- strokes and text styling; overwriting TextColor3 / stroke Colour with the old palette wrecked
@@ -765,22 +768,66 @@ local function styleRailButtons()
 		S.railPaint.Visible = customising and not abilities
 	end
 	sr(S.railPaint, not abilities and S.subMode == "paint")
+	-- A model skin swaps the whole body for one wearing its own art, so there are no colour roles left
+	-- for a wrap to repaint — PAINT greys out on a skinned kart, the same authored "off" look the
+	-- out-of-stock BUY and the unselected mode tab wear. Left visible and clickable on purpose: the
+	-- press answers with the deny cue (GarageHud), and a button that vanishes reads as a bug.
+	local blocked = S.paintBlocked()
+	if S.railPaint and S.railPaint:GetAttribute("_garageGrey") ~= blocked then
+		S.railPaint:SetAttribute("_garageGrey", blocked)
+		setGreyed(S.railPaint, blocked)
+	end
 	-- Two different jobs, so two different rules. On the KART side SKINS marks a sub-mode and lights for
 	-- the strip it opens. On the ABILITY side it stands in for CUSTOMIZE — a way IN, never a state — and
 	-- it can't ever light by that rule: reaching abilitySkins means the customise stage, which is exactly
 	-- when this button hands its slot back to the toggle. So it sat unlit for the whole ability browser,
 	-- flat beside a CUSTOMIZE whose authored outline nothing ever switches off. It keeps its own instead.
 	sr(S.railSkins, if abilities then true else S.subMode == "skins")
-	sr(S.railKart, abilities and S.subMode ~= "abilitySkins")
 end
 
 -- The unselected tab goes GREY, never see-through: fading it left the bar looking half-loaded, and a
--- tab you can read the podium through stops reading as a button at all. Its authored colours are
--- pulled PART of the way to their own luminance, so the art keeps its shape, its sweep and a trace of
--- its hue — a full desaturation read as switched off rather than merely unselected.
-local GREY_MIX = 0.6 -- how far toward grey; 1 is fully desaturated
-local GREY_DIM = 0.95
+-- tab you can read the podium through stops reading as a button at all.
+--
+-- The grey is BORROWED, not computed: the right panel already ships an authored "this is off" look in
+-- the Equip/Equipped pair, and a second grey derived some other way reads as a second state. Matched
+-- by ROLE because that look is three ramps, not one — the plate, its rim and the word each have their
+-- own, and pasting the fill's ramp onto a UIStroke is how a grey tab ends up with a dark outline the
+-- design never drew.
 local authoredColour: { [UIGradient]: ColorSequence } = {}
+local equippedRamps: { [string]: ColorSequence }? = nil
+
+local function roleOf(g: UIGradient): string
+	local p = g.Parent
+	if p and p:IsA("UIStroke") then
+		return "rim"
+	elseif p and p:IsA("TextLabel") then
+		return "label"
+	end
+	return "fill"
+end
+
+-- Read once off the live Equip widget rather than transcribed here, so retinting the Equipped state in
+-- Studio retints the inactive tabs with it.
+local function offRamps(): { [string]: ColorSequence }
+	if equippedRamps then
+		return equippedRamps
+	end
+	local art: { [string]: ColorSequence } = {}
+	if S.equipWidget then
+		for _, d in S.equipWidget:GetDescendants() do
+			if d:IsA("UIGradient") and d.Name == "Equipped" then
+				art[roleOf(d)] = d.Color
+			end
+		end
+	end
+	equippedRamps = art
+	return art
+end
+
+-- Only for a role the Equipped pair doesn't ship (or a panel authored without it): pulled PART of the
+-- way to its own luminance so the art keeps its shape and a trace of its hue.
+local GREY_MIX = 0.6
+local GREY_DIM = 0.95
 
 local function greyOf(seq: ColorSequence): ColorSequence
 	local keys = table.create(#seq.Keypoints)
@@ -793,9 +840,11 @@ local function greyOf(seq: ColorSequence): ColorSequence
 	return ColorSequence.new(keys)
 end
 
--- Every gradient in the tab, fill and label alike: the label carries its own, and a coloured word on a
--- grey plate looks like a rendering bug rather than a state.
-local function setTabGrey(b: GuiObject, grey: boolean)
+-- Every gradient in the button, fill and label alike: the label carries its own, and a coloured word on
+-- a grey plate looks like a rendering bug rather than a state. Shared with the customise rail's blocked
+-- PAINT slot, so "off" is one look across the panel.
+function setGreyed(b: GuiObject, grey: boolean)
+	local off = offRamps()
 	for _, d in b:GetDescendants() do
 		if d:IsA("UIGradient") then
 			local authored = authoredColour[d]
@@ -803,7 +852,7 @@ local function setTabGrey(b: GuiObject, grey: boolean)
 				authored = d.Color
 				authoredColour[d] = authored
 			end
-			d.Color = if grey then greyOf(authored) else authored
+			d.Color = if grey then (off[roleOf(d)] or greyOf(authored)) else authored
 		end
 	end
 end
@@ -821,7 +870,7 @@ local function styleTabs()
 		if not (changed and b) then
 			return
 		end
-		setTabGrey(b, not active)
+		setGreyed(b, not active)
 	end
 	st(S.tabKarts, not abilities)
 	st(S.tabAbilities, abilities)

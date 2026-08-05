@@ -27,8 +27,10 @@ local AdminTargets = require(script.Parent.AdminTargets)
 local AdminPageActions = require(script.Parent.AdminPageActions)
 local AdminPageAbilities = require(script.Parent.AdminPageAbilities)
 local AdminPageStats = require(script.Parent.AdminPageStats)
+local AdminPageVolts = require(script.Parent.AdminPageVolts)
 local AdminPageFootball = require(script.Parent.AdminPageFootball)
 local AdminPageGlobal = require(script.Parent.AdminPageGlobal)
+local AdminPagePolls = require(script.Parent.AdminPagePolls)
 local AdminScreenGift = require(script.Parent.AdminScreenGift)
 local AdminScreenRoles = require(script.Parent.AdminScreenRoles)
 
@@ -47,10 +49,16 @@ local ICON_ORDER = 1
 local EVERYONE = "all" -- sentinel target meaning "every player in the server"
 local STATUS_HOLD = 5
 
--- Category rail button -> the header label and body frame it reveals inside Main.
+-- Category rail button -> the header label and body frame it reveals inside Main. `extra` is a second
+-- frame shown between the two, for a page the art draws as widgets plus a card grid.
+-- The four action groups are one page module each: 45 cards on a single tab was a wall to read.
 local CATEGORIES = {
-	{ id = "Actions", header = "ActionsText", body = "Actions" },
+	{ id = "Player", header = "PlayerText", body = "Player" },
+	{ id = "Kart", header = "KartText", body = "Kart" },
+	{ id = "Round", header = "RoundText", body = "Round" },
+	{ id = "Mod", header = "ModText", body = "Mod" },
 	{ id = "Abilities", header = "AbilitiesText", body = "Abilities" },
+	{ id = "Volts", header = "VoltsText", body = "Volts", extra = "VoltsAmount" },
 	{ id = "Stats", header = "StatsText", body = "Stats" },
 	{ id = "Football", header = "FootballText", body = "Football" },
 }
@@ -98,6 +106,7 @@ function AdminPanel.attach(): Handle
 	local targetRail = gui and gui:FindFirstChild("Players") :: ScrollingFrame?
 	local main = gui and gui:FindFirstChild("Main") :: ScrollingFrame?
 	local globalSection = main and main:FindFirstChild("Global") :: Frame?
+	local pollsSection = main and main:FindFirstChild("Polls") :: Frame?
 	local globalToggle = main and main:FindFirstChild("GlobalMode") :: GuiObject?
 	if not (gui and header and closeBtn and rail and targetRail and main) then
 		warn("[AdminPanel] DebugUI.Admin missing expected structure; panel disabled")
@@ -107,8 +116,21 @@ function AdminPanel.attach(): Handle
 		return { detach = function() end }
 	end
 
-	local function motion(button: GuiButton)
-		table.insert(unbinds, UIAnim.bindButton(button))
+	-- AdminKit.clicker hands back whatever the art made clickable, and half the time that is a
+	-- transparent surface OVER the widget (the header Close is an ImageLabel with a bare TextButton
+	-- inside it; ability cards get a synthesised one). Scaling a transparent node shows nothing, which
+	-- is why those buttons looked dead — so the reaction goes on the widget the surface covers.
+	local function motion(button: GuiButton, opts: any?)
+		local o: any = opts or {}
+		if not o.target then
+			local drawn = button.BackgroundTransparency < 1
+				or (button:IsA("ImageButton") and (button :: ImageButton).Image ~= "")
+			local parent = button.Parent
+			if not drawn and parent and parent:IsA("GuiObject") then
+				o.target = parent
+			end
+		end
+		table.insert(unbinds, UIAnim.bindButton(button, o))
 	end
 	local function track(inst: Instance)
 		table.insert(clones, inst)
@@ -128,7 +150,7 @@ function AdminPanel.attach(): Handle
 	-- panel cannot tell an admin that a click armed rather than fired.
 	local statusLbl: TextLabel? = nil
 	do
-		local style = main:FindFirstChild("ActionsText")
+		local style = main:FindFirstChild("PlayerText")
 		if style and style:IsA("TextLabel") then
 			local lbl = style:Clone()
 			lbl.Name = "StatusLine"
@@ -273,7 +295,12 @@ function AdminPanel.attach(): Handle
 			end
 			if body then
 				body.Visible = on
-				body.LayoutOrder = 2
+				body.LayoutOrder = 3
+			end
+			local extra = cat.extra and main:FindFirstChild(cat.extra) :: GuiObject?
+			if extra then
+				extra.Visible = on
+				extra.LayoutOrder = 2
 			end
 			local btn = railBtns[cat.id]
 			if btn then
@@ -282,7 +309,12 @@ function AdminPanel.attach(): Handle
 		end
 		if globalSection then
 			globalSection.Visible = globalOn
-			globalSection.LayoutOrder = 3
+			globalSection.LayoutOrder = 4
+		end
+		-- Authored Visible and never hidden until now, so it drew over whichever category was open.
+		if pollsSection then
+			pollsSection.Visible = globalOn
+			pollsSection.LayoutOrder = 5
 		end
 		if globalToggle then
 			globalToggle.LayoutOrder = 0
@@ -353,13 +385,19 @@ function AdminPanel.attach(): Handle
 		motion = motion,
 	})
 
-	local actionsSection = main:FindFirstChild("Actions") :: Frame?
-	if actionsSection then
-		AdminPageActions.build(actionsSection, ctx, function(lvl)
-			intensity = lvl
-		end, function()
-			return intensity
-		end)
+	for _, group in { "Player", "Kart", "Round", "Mod" } do
+		local section = main:FindFirstChild(group) :: Frame?
+		if section then
+			AdminPageActions.build(section, ctx, group, function(lvl)
+				intensity = lvl
+			end, function()
+				return intensity
+			end)
+		end
+	end
+	local voltsSection = main:FindFirstChild("Volts") :: Frame?
+	if voltsSection then
+		AdminPageVolts.build(voltsSection, main:FindFirstChild("VoltsAmount") :: Frame?, ctx)
 	end
 	local abilitiesSection = main:FindFirstChild("Abilities") :: Frame?
 	if abilitiesSection then
@@ -375,6 +413,9 @@ function AdminPanel.attach(): Handle
 	end
 	if globalSection then
 		AdminPageGlobal.build(globalSection, ctx)
+	end
+	if pollsSection then
+		AdminPagePolls.build(pollsSection, ctx)
 	end
 	if screens.Gift then
 		AdminScreenGift.build(screens.Gift :: Frame, ctx)
@@ -400,7 +441,9 @@ function AdminPanel.attach(): Handle
 	setOpen(false)
 
 	local closeClicker = AdminKit.clicker(closeBtn)
-	motion(closeClicker)
+	-- Wider than the shared hover and a tilt on press: the X is the one control that has to read as
+	-- hit from the corner of your eye, since it is what you reach for while looking at something else.
+	motion(closeClicker, { hover = 1.14, press = 0.88, wobble = 10 })
 	bind(closeClicker.Activated:Connect(function()
 		MenuManager.close("AdminPanel")
 	end))
@@ -463,7 +506,9 @@ function AdminPanel.attach(): Handle
 		local isAdmin = player:GetAttribute("IsAdmin") == true
 		adminIcon:setEnabled(isAdmin)
 		if isAdmin then
-			MenuManager.register("AdminPanel", { key = TOGGLE_KEY, group = "panel", setOpen = setOpen })
+			-- freeze = false: the panel is a tool you keep open while driving/walking around to see what an
+			-- action did, not somewhere you go.
+			MenuManager.register("AdminPanel", { key = TOGGLE_KEY, group = "panel", freeze = false, setOpen = setOpen })
 		else
 			setOpen(false)
 			MenuManager.unregister("AdminPanel")

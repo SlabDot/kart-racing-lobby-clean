@@ -14,6 +14,7 @@ local UIAnim = require(Controllers:WaitForChild("Shared"):WaitForChild("UIAnim")
 local UI = require(Controllers:WaitForChild("Shared"):WaitForChild("UI"))
 local GarageShowroom = require(script.Parent:WaitForChild("GarageShowroom"))
 local GarageAudio = require(script.Parent:WaitForChild("GarageAudio"))
+local GarageStats = require(script.Parent:WaitForChild("GarageStats"))
 local S = require(script.Parent:WaitForChild("GarageState"))
 
 local GarageHud = {}
@@ -74,9 +75,15 @@ function GarageHud.build()
 	carFrame.Size = UDim2.fromScale(1, 1)
 	carFrame.BackgroundTransparency = 1
 	-- Move every authored frame (art + any authored chrome buttons) under one CarFrame so the whole HUD
-	-- fades/rises as a unit and the 3D podium reads through the empty centre.
+	-- fades/rises as a unit and the 3D podium reads through the empty centre. The unlock payoff's two
+	-- nodes stay OUT of it: they are not chrome, and inside the group they would fly in with the panels
+	-- on open and be faded away by an ability preview's clean-view — which is exactly when the card most
+	-- needs to be readable (GarageUnlock).
+	-- StatsPanel joins them for the same reason: it layers OVER the garage, so folding it into the
+	-- group would fade it out with the chrome it is sitting on top of.
+	local OUTSIDE_GROUP = { UnlockCard = true, UnlockFlash = true, StatsPanel = true }
 	for _, ch in kg:GetChildren() do
-		if ch:IsA("GuiObject") then
+		if ch:IsA("GuiObject") and not OUTSIDE_GROUP[ch.Name] then
 			ch.Parent = carFrame
 		end
 	end
@@ -326,24 +333,30 @@ function GarageHud.build()
 	-- SUB-MODE RAIL — SKINS + PAINTS sit in the SAME authored row as the toggle above (Skins · Customize ·
 	-- Paints), so the row is reached through the toggle rather than by name: two frames in this design are
 	-- called "Buttons", and a recursive lookup would be a coin flip between them. Falls back to the older
-	-- imported ButtonsHolder slots so a revert needs no code change. The Statistics row's forward arrow
-	-- stays the ABILITIES entry.
+	-- imported ButtonsHolder slots so a revert needs no code change.
 	local rail = if S.card.customiseToggle then S.card.customiseToggle.Parent else nil
 	local legacy = rightPanel:FindFirstChild("ButtonsHolder")
 	S.railSkins = ((rail and rail:FindFirstChild("Skins")) or (legacy and legacy:FindFirstChild("SkinsButton"))) :: any
 	S.railPaint = ((rail and rail:FindFirstChild("Paints")) or (legacy and legacy:FindFirstChild("WarpsButton"))) :: any
+	-- The Statistics row is back to meaning statistics: ABILITIES has its own ModeTabs entry now, so
+	-- the forward arrow no longer has to double as the way in there.
 	local statsRow = rightPanel:FindFirstChild("StatsButtonHolder")
-	S.railKart = (statsRow and statsRow:FindFirstChild("ForwardButton")) :: any
+	local statsBtn = statsRow and statsRow:FindFirstChild("ForwardButton")
+	GarageStats.init(kg)
+	if statsBtn then
+		bindBtn(statsBtn, GarageStats.open)
+	end
 
-	-- Keyed by the button, these entries crash the whole Init on a nil key -- and any slot the authored
-	-- panel happens not to ship is nil. Pairs, not keys.
-	for _, entry in { { S.railPaint, "paint" }, { S.railKart, "abilities" } } do
-		local b, sub = entry[1], entry[2]
-		if b then
-			bindBtn(b, function()
-				Nav.enterSub(sub)
-			end)
-		end
+	if S.railPaint then
+		bindBtn(S.railPaint, function()
+			-- Greyed by styleRailButtons on a skinned kart, but the button stays live and answers: a
+			-- control that swallows the press without a sound reads as broken rather than as refused.
+			if S.paintBlocked() then
+				GarageAudio.denied()
+				return
+			end
+			Nav.enterSub("paint")
+		end)
 	end
 	-- SKINS is context-sensitive: kart skins while browsing karts, ability skins once the ABILITIES
 	-- browser is up. Ability skins get no slot of their own because PAINT is meaningless there.
@@ -444,6 +457,48 @@ function GarageHud.animateIn()
 			preset = INTRO_SPRING,
 		})
 	end
+end
+
+-- Clear the screen for a beat that OWNS it — the unlock payoff. Every panel flies back out the edge it
+-- flew in from and returns the same way, so buying something reads as the garage stepping aside for it.
+-- Deliberately not setCinematic: that dims the group in place for an ability preview, and a purchase is
+-- a bigger moment than a preview — the card naming it should land on an empty screen, not a dim one.
+--
+-- Only what was ON SCREEN is put back: the stage hides panels of its own (the level card off the
+-- ability tab, SKINS/PAINTS outside customise), and restoring every child blind would undo that.
+local STOW_SPRING = { 0.72, 2.8 }
+local STOW_STAGGER = 0.05
+local stowed: { GuiObject } = {}
+
+function GarageHud.stow(on: boolean)
+	if not S.carFrame then
+		return
+	end
+	local camera = Workspace.CurrentCamera
+	local viewport = if camera then camera.ViewportSize else Vector2.new(1280, 720)
+	if on then
+		if #stowed > 0 then
+			return -- already away; a second unlock landing mid-payoff must not clear the list that
+			-- remembers which panels are owed a return, or nothing ever comes back
+		end
+		for _, child in S.carFrame:GetChildren() do
+			if child:IsA("GuiObject") and child.Visible then
+				table.insert(stowed, child)
+				UIAnim.slideOut(child, edgeOffset(child, viewport))
+			end
+		end
+		return
+	end
+	for i, child in stowed do
+		if child.Parent then
+			child.Visible = true
+			UIAnim.slideIn(child, edgeOffset(child, viewport), {
+				delay = STOW_STAGGER * (i - 1),
+				preset = STOW_SPRING,
+			})
+		end
+	end
+	table.clear(stowed)
 end
 
 -- Clean-view for an ability preview: fade the whole HUD chrome (top bar, ‹ › arrows, dots) so only

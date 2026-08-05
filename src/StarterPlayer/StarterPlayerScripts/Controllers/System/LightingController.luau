@@ -26,6 +26,11 @@ local PlayerState = require(script.Parent.Parent:WaitForChild("Shared"):WaitForC
 
 local TRANSITION_TIME = 0.6
 
+-- The garage is a lit room full of glossy bodywork, and the lobby's bloom blows the highlights out on
+-- it. It rides the same preset as the lobby, so this is a per-zone override rather than a preset of
+-- its own -- and it has to be applied separately, because applyPreset no-ops when the name is unchanged.
+local GARAGE_BLOOM = 0.1
+
 -- Lobby only: alternate the night ("Lobby") and day ("LobbyDay") presets on this period. Phased off
 -- server time so everyone in a server sees the same half of the cycle.
 local LOBBY_PHASE_SECONDS = 8 * 60
@@ -55,6 +60,10 @@ local baselineEffects: { Instance } = {}
 local applied: { Instance } = {}
 local current: string? = nil
 local scalarTween: Tween? = nil
+-- The bloom the ACTIVE preset asked for, so leaving the garage restores the right number whether the
+-- lobby is on its day or night look.
+local presetBloom: number? = nil
+local bloomTween: Tween? = nil
 -- True while a match is running (map vote onward); flips the whole flow to the OnKart look even
 -- though the player is still standing in the lobby without a MatchId yet.
 local matchActive = false
@@ -171,11 +180,38 @@ local function applyPreset(name: string)
 	end
 
 	applyScalars(settings and settings.Scalars or baselineScalars)
+
+	local bloom = Lighting:FindFirstChildOfClass("BloomEffect")
+	presetBloom = bloom and bloom.Intensity or nil
+end
+
+-- The FLAG, not the zone: the garage is reachable from training too, and there Training outranks
+-- Garage in ZoneService's recompute (see Zones.allowsGarage) -- so the zone stays Training with only
+-- InGarage set, and a zone test would dim the lobby route and miss the training one.
+local function garageOpen(): boolean
+	return Players.LocalPlayer:GetAttribute(Zones.GARAGE_ATTR) == true
+end
+
+local function applyGarageBloom()
+	local bloom = Lighting:FindFirstChildOfClass("BloomEffect")
+	if not bloom then
+		return
+	end
+	local target = if garageOpen() then GARAGE_BLOOM else presetBloom
+	if not target or math.abs(bloom.Intensity - target) < 0.001 then
+		return
+	end
+	if bloomTween then
+		bloomTween:Cancel()
+	end
+	bloomTween = TweenService:Create(bloom, TweenInfo.new(TRANSITION_TIME), { Intensity = target })
+	bloomTween:Play()
 end
 
 local function lobbyPreset(): string
-	-- The garage is lit for the night look it was built against, so it sits out the cycle.
-	if PlayerState.isGarage() or not presets or not presets:FindFirstChild(LOBBY_DAY_PRESET) then
+	-- The garage is lit for the night look it was built against, so it sits out the cycle. The FLAG
+	-- again, not isGarage(): the training route never leaves the Training zone.
+	if garageOpen() or not presets or not presets:FindFirstChild(LOBBY_DAY_PRESET) then
 		return "Lobby"
 	end
 	-- An admin override outranks the player's setting: it is deliberate, temporary and server-wide,
@@ -200,6 +236,12 @@ local function isCruising(): boolean
 end
 
 local function resolve(): string
+	-- The showroom is the same room whichever door you came through, so it gets the same light. Opened
+	-- from training this used to fall through to OnKart: the arena look on the podium, and the garage's
+	-- bloom override applied on top of a preset it was never measured against.
+	if garageOpen() then
+		return lobbyPreset()
+	end
 	if (PlayerState.isLobby() or isCruising()) and not matchActive and not spectateActive then
 		return lobbyPreset()
 	end
@@ -215,6 +257,7 @@ end
 
 local function sync()
 	applyPreset(resolve())
+	applyGarageBloom()
 end
 
 -- Spectating a match from the lobby wants the OnKart (arena) look even though the local player has no
@@ -275,6 +318,9 @@ function LightingController:Start()
 	-- Fires both when the player picks an option and when the saved profile hydrates on join.
 	Players.LocalPlayer:GetAttributeChangedSignal(LOBBY_TIME_PREF):Connect(sync)
 	Players.LocalPlayer:GetAttributeChangedSignal(Zones.CRUISE_ATTR):Connect(sync)
+	-- Opening the garage from training never changes the zone, so PlayerState.Changed alone would
+	-- never fire for that route.
+	Players.LocalPlayer:GetAttributeChangedSignal(Zones.GARAGE_ATTR):Connect(sync)
 	-- RoundPhase WaitForChilds on the client; keep it off the loader thread so a late remote can't
 	-- stall startup. sync() below applies the lobby look immediately in the meantime.
 	task.spawn(function()

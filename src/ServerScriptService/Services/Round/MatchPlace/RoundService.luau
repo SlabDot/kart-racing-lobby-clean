@@ -45,6 +45,7 @@ local ShowcasePrep = Import("ShowcasePrep")
 local LapService = Import("LapService")
 local MatchService = Import("MatchService")
 local KartProgress = Import("KartProgress")
+local ItemStats = Import("ItemStatsService")
 local KartWager = Import("KartWager")
 local KartService = require(Services.KartService.Main)
 local DataService = Import("DataService")
@@ -534,6 +535,16 @@ local function scoreAndAward(results: { any }, mapName: string?): number?
 		end
 	end
 
+	-- Garage stat sheet, in a pass of its own: the loop above `continue`s past the payout for a racer
+	-- under MinLapsForPayout, and their race still counts on the sheet. Reads entry.coins/levelVolts,
+	-- so it has to run after all of them are stamped.
+	for _, entry in results do
+		local player = Players:GetPlayerByUserId(entry.userId)
+		if player then
+			ItemStats.recordRace(player, DataService:Get(player, "EquippedKart"), DataService:Get(player, "EquippedAbilities"), entry)
+		end
+	end
+
 	return winningTeamId
 end
 
@@ -564,6 +575,9 @@ end
 
 local function runRacingPhase(players: { Player }, mapName: string): { any }
 	setKartsDriving(true)
+	-- No-op unless the volt rush event is on (see VoltDropConfig).
+	local _, mapRoot = MapService:GetCurrent()
+	Import("VoltDropService").onRaceStart(mapRoot)
 	LapService:StartRace(mapName, players)
 	broadcastPhase(Enums.Phase.Racing, RoundConfig.MaxRaceTime, { mapName = mapName })
 

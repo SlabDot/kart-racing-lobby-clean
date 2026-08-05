@@ -101,10 +101,9 @@ GarageState.chooserTemplateLocked = nil :: Instance? -- same slot with LockedIco
 GarageState.kartScroll = nil :: ScrollingFrame? -- KartList's inner scroll: the SHARED chooser (karts/abilities/paint/skins)
 GarageState.kartListPanel = nil :: Frame?
 GarageState.skinStripPanel = nil :: Frame?
--- RightHolder.ButtonsHolder{ SkinsButton, WarpsButton } plus the repurposed
--- StatsButtonHolder.ForwardButton (railKart = the ABILITIES entry).
--- railSkins doubles as the ability-skin entry while the ability browser is up.
-GarageState.railKart = nil :: ImageButton?
+-- RightHolder.ButtonsHolder{ SkinsButton, WarpsButton }. railSkins doubles as the ability-skin entry
+-- while the ability browser is up. (StatsButtonHolder.ForwardButton is GarageStats' and isn't a rail
+-- slot -- it opens a panel rather than switching sub-mode, so nothing here tracks its state.)
 GarageState.railPaint = nil :: ImageButton?
 GarageState.railSkins = nil :: ImageButton?
 
@@ -114,6 +113,12 @@ end
 
 function GarageState.currentKart()
 	return GarageState.roster[GarageState.index]
+end
+
+-- A model skin is a whole different body wearing its own art, so a wrap has no colour roles left to
+-- repaint on it (docs/skins.md). PAINT is therefore off the table for as long as one is on the kart.
+function GarageState.paintBlocked(): boolean
+	return GarageState.mode ~= "abilities" and GarageState.selectedModelSkin ~= "Default"
 end
 
 function GarageState.wrap(i: number): number

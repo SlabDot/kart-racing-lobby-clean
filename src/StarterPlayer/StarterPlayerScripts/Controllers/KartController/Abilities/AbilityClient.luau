@@ -17,6 +17,7 @@ local DataController = Import("DataController")
 local Keybinds = Import("Keybinds")
 local KeybindConfig = Import("Config/KeybindConfig")
 local SlotState = require(script.Parent:WaitForChild("AbilitySlotState"))
+local RemoteKartView = Import("RemoteKartView")
 
 -- Held while activating for an ability's "charged" variant. LeftShift is drift.
 local ABILITY_MODIFIER_KEY = Enum.KeyCode.LeftAlt
@@ -28,13 +29,23 @@ export type ActivationContext = {
 	steer: number, throttle: boolean, brake: boolean, drift: boolean, shift: boolean,
 	airborne: boolean, grounded: boolean, justJumped: boolean, driftTier: number,
 	speed: number, boosting: boolean, yaw: number, velDirAngle: number,
+	aimTime: number,
 }
 
 local NEUTRAL_ACT: ActivationContext = {
 	steer = 0, throttle = false, brake = false, drift = false, shift = false,
 	airborne = false, grounded = true, justJumped = false, driftTier = 0,
-	speed = 0, boosting = false, yaw = 0, velDirAngle = 0,
+	speed = 0, boosting = false, yaw = 0, velDirAngle = 0, aimTime = 0,
 }
+
+-- The instant this cast was aimed at, on the shared server clock: opponents are drawn a render delay
+-- in the past, so that -- not "now" -- is the world the player was pointing at. The server clamps it
+-- and rewinds targeting to match. Unlike the rest of the act this DOES affect who gets hit, but it
+-- only names an instant: the positions come from the server's own pose history, and the clamp bounds
+-- how far back a cast can reach. See docs/anticheat.md.
+local function aimTimeNow(): number
+	return workspace:GetServerTimeNow() - RemoteKartView.renderDelay()
+end
 
 local function captureAct(state: any): ActivationContext
 	local inp = state.input
@@ -52,6 +63,7 @@ local function captureAct(state: any): ActivationContext
 		boosting = (state.boostTimer or 0) > 0,
 		yaw = state.yaw or 0,
 		velDirAngle = state.velDirAngle or 0,
+		aimTime = aimTimeNow(),
 	}
 end
 

@@ -208,8 +208,10 @@ function Wallcast.moveAndSlide(
 				remaining = leftover - n * leftover:Dot(n)
 			end
 			if DebugFlags.read("WALLHIT_LOG") then
-				print(string.format("[WALLHIT] instance=%s n=(%.2f, %.2f, %.2f) dist=%.2f leftover=%.3f",
-					hit.Instance.Name, n.X, n.Y, n.Z, hit.Distance, remaining.Magnitude))
+				print(string.format("[WALLHIT] instance=%s (%s) n=(%.2f, %.2f, %.2f) dist=%.2f leftover=%.3f",
+					hit.Instance:GetFullName(), hit.Instance.ClassName,
+					n.X, n.Y, n.Z, hit.Distance, remaining.Magnitude))
+				SimViz.markPart(hit.Instance :: BasePart, SimViz.WALL)
 			end
 		end
 	end

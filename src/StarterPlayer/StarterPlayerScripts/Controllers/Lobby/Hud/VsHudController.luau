@@ -58,6 +58,9 @@ local leaveButton: GuiButton?
 
 local showing = false
 local counting = false
+-- The start cue is a ~3s "3-2-1" VOICE clip, not a blip: stepping off the pad while it plays used to
+-- leave it counting down a station you had already left. Held so leaving can cut it.
+local countdownCue: Sound? = nil
 -- Leave is answered by the server's next poll, so snapshots taken BEFORE it landed still list you.
 -- Without this window the card flicks back up for one of them and drops again a moment later. Bounded,
 -- so a dropped request just means the card returns rather than the queue going invisible.
@@ -206,8 +209,11 @@ local function paintSide(index: number, members: { number }, teamSize: number, s
 	for i, tile in side.tiles do
 		local uid = members[i] or 0
 		after[i] = uid
+		-- Painted every time, not only on a change: `drawn` is cleared when the card hides but the tiles
+		-- keep whoever they were last showing, so an empty slot the diff calls "unchanged" would still be
+		-- wearing the last opponent's avatar. The diff decides the pop and the chirp, never the content.
+		fillTile(tile, uid)
 		if uid ~= (before[i] or 0) then
-			fillTile(tile, uid)
 			if uid ~= 0 and not silent then
 				-- The BODY, not the tile: the tile is a UIListLayout child, and scaling one of those
 				-- reflows every slot next to it.
@@ -241,6 +247,14 @@ local function myStation(snap: any): (any?, number?)
 	return nil, nil
 end
 
+local function stopCountdownCue()
+	if countdownCue then
+		countdownCue:Stop()
+		countdownCue:Destroy()
+		countdownCue = nil
+	end
+end
+
 local function show(silent: boolean)
 	showing = true
 	UIAnim.riseIn(card, 40)
@@ -255,6 +269,7 @@ local function hide()
 	end
 	showing = false
 	counting = false
+	stopCountdownCue()
 	table.clear(drawn)
 	UIAnim.sinkOut(card, 40)
 	UiSound.play(UiSound.CLOSE, 0.4)
@@ -298,9 +313,10 @@ local function onSnapshot(snap: any)
 	local starting = countdown ~= nil and info.starting == true
 	if starting and not counting then
 		counting = true
-		UiSound.play(CUE_FULL, 0.5)
+		countdownCue = UiSound.play(CUE_FULL, 0.5)
 	elseif not starting then
 		counting = false
+		stopCountdownCue()
 	end
 
 	if first then

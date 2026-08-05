@@ -24,7 +24,7 @@ local CONFIG = {
 	DropLiftStuds = 1,
 	-- Crate sits in the driver's hand while the arm overlay winds up, then lobs behind.
 	HoldSeconds = 3.0,
-	LaunchDelay = 0, -- derived below: hold + the clip's post-release swing lag
+	LaunchDelay = 0, -- derived below: the PREVIEW launch beat (see PREVIEW_LAUNCH_DELAY)
 	TossSeconds = 0.35,
 	TossArcStuds = 4,
 	FuseSeconds = 2.0,
@@ -39,10 +39,13 @@ local CONFIG = {
 	TumbleSeconds = 1.5,
 	FallbackBoomId = "rbxassetid://138081500",
 }
--- Hold + the clip's post-release swing lag: the crate leaves the hand here. Exposed on CONFIG for
--- the garage camera choreography (AbilityPreviews).
-local LAUNCH_DELAY = CONFIG.HoldSeconds + DriverActionConfig.releaseFor(ACTION)
-CONFIG.LaunchDelay = LAUNCH_DELAY
+-- The garage preview does NOT hold. HoldSeconds buys a racer time to see the bomb coming; in the
+-- showroom it just parks the driver mid-raise for three seconds with nothing happening. Winding up
+-- for exactly as long as the raise takes plays the clip through and releases straight into the
+-- throw. CONFIG.LaunchDelay is read only by the preview camera (AbilityPreviews), so the
+-- choreography follows this without a second knob; the in-race cast times off launchDelayOn below.
+local PREVIEW_LAUNCH_DELAY = DriverActionConfig.holdFrameFor(ACTION) + DriverActionConfig.releaseFor(ACTION)
+CONFIG.LaunchDelay = PREVIEW_LAUNCH_DELAY
 
 -- Per-caster hold: a kart with no throw clip (Skate, Tank) has no arm swing for the hold to cover,
 -- so it drops on the cast instead of sitting on a pose that never plays. Everyone else is unchanged.
@@ -290,7 +293,7 @@ return Runtime.compile({
 
 	-- Held still through windup + toss + fuse + boom; slight angle so the throw reads.
 	PreviewInfo = function()
-		return { hold = true, dur = LAUNCH_DELAY + CONFIG.TossSeconds + CONFIG.FuseSeconds + 0.75, yaw = 25 }
+		return { hold = true, dur = PREVIEW_LAUNCH_DELAY + CONFIG.TossSeconds + CONFIG.FuseSeconds + 0.75, yaw = 25 }
 	end,
 
 	-- Resting piece: the driver raises the bomb and PARKS there, so selecting the ability shows what
@@ -314,10 +317,10 @@ return Runtime.compile({
 		-- read the kart's Skin_ attribute themselves), so it takes the skin explicitly -- without it
 		-- previewing a skin showed its art everywhere EXCEPT the bomb in the driver's hand.
 		local skinId = Karts.getSkin(kart, ABILITY_ID)
-		kit.driverAction(ACTION, CONFIG.HoldSeconds)
-		kit.handProp(heldCrate(skinId), LAUNCH_DELAY)
+		kit.driverAction(ACTION, DriverActionConfig.holdFrameFor(ACTION))
+		kit.handProp(heldCrate(skinId), PREVIEW_LAUNCH_DELAY)
 
-		kit.after(LAUNCH_DELAY, function()
+		kit.after(PREVIEW_LAUNCH_DELAY, function()
 			local life = CONFIG.TossSeconds + CONFIG.FuseSeconds + 0.2
 			local bomb = kit.dropModel("Models/DefaultTNT", "kartfront", life, 10)
 			if bomb then

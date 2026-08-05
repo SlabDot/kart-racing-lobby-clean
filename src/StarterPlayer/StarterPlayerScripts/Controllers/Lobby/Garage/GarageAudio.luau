@@ -72,6 +72,19 @@ function GarageAudio.bought()
 	UiSound.play(BUY, 0.6, nil, true)
 end
 
+-- The unlock is two cues, not one: the charge is what the fanfare lands ON. Dropped well below its
+-- normal pitch so the open whoosh reads as something winding up rather than a panel arriving — and
+-- deeper the rarer the item, so the wind-up already tells you how big the payoff is going to be.
+function GarageAudio.unlockCharge(rarity: string?)
+	UiSound.play(UiSound.OPEN, 0.42, 0.82 - RarityConfig.rank(rarity) * 0.04, true)
+end
+
+-- The payoff, one tier louder than an equip's — this is the biggest thing that happens in the garage.
+function GarageAudio.unlocked(rarity: string?)
+	UiSound.play("Summon Rarity " .. math.clamp(RarityConfig.rank(rarity), 1, 4), 0.75, nil, true)
+	UiSound.play(UiSound.REWARD, 0.3, 1.2, true)
+end
+
 -- Refused: the price is right there and the button did nothing, so silence reads as a broken button.
 -- "Wrong Way" is the library's only negative cue (a race warning); pitched down it stops sounding like
 -- a lap event and lands as a flat "no". Swap the name here if a dedicated deny sound ever ships.

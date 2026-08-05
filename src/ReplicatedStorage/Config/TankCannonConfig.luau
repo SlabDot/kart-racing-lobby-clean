@@ -71,6 +71,17 @@ local TankCannonConfig = {
 		ExplosionRadiusStuds = 18,
 		HitShoveOutStudsSec = 40, -- 15 on a rocket: this genuinely launches you
 		HitHopUpStudsSec = 16, -- the hop is what makes a shove register on a grounded kart at all
+		-- A DEAD STOP, where the rocket's 0.85 is only a nick. The slow channel multiplies ground
+		-- velocity each tick, so 0 pins them at zero for the whole window rather than letting the
+		-- integrator claw speed back between ticks. The shove above still lands: it rides the air
+		-- channel, so a hit kart is thrown, then touches down stationary.
+		HitSlowFactor = 0,
+		-- MUST stay below Cooldown, or one tank holding F keeps a victim permanently frozen.
+		HitSlowSeconds = 0.6,
+		-- The Rocket blast spins its victims; a shell does not. Being pinned AND spun reads as a
+		-- physics glitch rather than as a hit, so the tank keeps the stun (input loss, which is
+		-- the stop) and drops the tumble.
+		HitTumbleRateDeg = 0,
 		HighSpeedVfxFrac = 0.35, -- wind/ring VFX almost immediately, since it starts fast
 		InheritKartSpeedFactor = 0, -- muzzle velocity dominates; adding kart speed is noise here
 		FireRangeStuds = 190,

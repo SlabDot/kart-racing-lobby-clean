@@ -1597,12 +1597,15 @@ function AbilityPreviews.showpiece(id: string, kart: Model?, ctx: any?): boolean
 	return true
 end
 
--- Re-tapping the SAME ability inside this window is ignored: PREVIEW has no debounce of its own and
--- hammering it would restart the clip every frame, so the effect never gets far enough to be seen.
+-- Re-tapping the SAME ability is ignored until its clip has actually FINISHED: PREVIEW has no debounce
+-- of its own, and hammering it restarts the choreography before it has been seen. A flat 0.35s window
+-- was not enough — it let a second press land mid-clip, on top of a kart the first one still had
+-- transformed, which is how repeat presses on Mini walked the kart smaller and smaller.
 -- Switching to a DIFFERENT ability always cuts over immediately — that's a deliberate change of mind.
-local RETRIGGER_GAP = 0.35
+local RETRIGGER_GAP = 0.35 -- floor, for a clip too short to be its own delay
 local lastId: string? = nil
 local lastAt = 0
+local lastGap = RETRIGGER_GAP
 
 -- Tear the running preview all the way back to rest. `play` calls it before starting the next one;
 -- the garage calls it on close so nothing survives into the lobby.
@@ -1641,11 +1644,12 @@ function AbilityPreviews.play(id: string, kart: Model?, ctx): boolean
 	ctx = ctx or {}
 
 	local now = os.clock()
-	if id == lastId and now - lastAt < RETRIGGER_GAP then
+	if id == lastId and now - lastAt < lastGap then
 		return false
 	end
 	AbilityPreviews.stop(kart, ctx)
 	lastId, lastAt = id, now
+	lastGap = math.max(AbilityPreviews.duration(id, skinOf(kart, id)), RETRIGGER_GAP)
 
 	-- Unowned gear plays its clip as a silhouette (see showpiece): started here, straight after the
 	-- teardown, so the spawn folders hold nothing but this preview's own VFX.

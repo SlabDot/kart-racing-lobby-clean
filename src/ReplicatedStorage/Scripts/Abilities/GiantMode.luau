@@ -95,7 +95,10 @@ return Runtime.compile({
 			marker.Name = "GiantModeIdle"
 			marker.Parent = kart
 
-			local original = kart:GetScale()
+			-- The SHARED store, not the live scale: this piece is rebuilt on every garage refresh, and
+			-- one landing while a preview still had the kart shrunk captured that as full size — so the
+			-- next tease started from it and each press left the kart a little smaller again.
+			local original = Scale.captureOriginal(kart, Scale.ORIG_ATTR)
 			local applied = original
 			marker.Destroying:Connect(function()
 				if kart.Parent then

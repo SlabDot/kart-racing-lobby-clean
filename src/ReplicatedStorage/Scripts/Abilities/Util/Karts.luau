@@ -33,6 +33,38 @@ function Karts.setPositionProvider(fn: ((Model) -> (Vector3?, CFrame?, number?))
 	positionProvider = fn
 end
 
+-- REWIND. The caster aimed at their SCREEN, which draws opponents a render delay in the past; their
+-- cast then costs an upstream trip on top. Resolving it against the server's latest pose is
+-- therefore resolving it against a world the caster never saw -- at racing speed, tens of studs off,
+-- wider than any hit radius. Inside Karts.withRewind, every position/CFrame read below answers as of
+-- the given instant instead, so a cast lands where the caster was actually pointing.
+--
+-- Server-only: KartService injects a provider backed by its own recorded pose history. On the client
+-- this stays nil and reads fall through to the live render, which is already the right instant.
+local rewindProvider: ((Model, number) -> (Vector3?, CFrame?))? = nil
+local rewindAt: number? = nil
+
+function Karts.setRewindProvider(fn: ((Model, number) -> (Vector3?, CFrame?))?)
+	rewindProvider = fn
+end
+
+-- Resolve every kart read inside `fn` as of server time `t`. Nested calls and errors both restore
+-- the previous instant -- leaking a rewind would silently backdate unrelated targeting. A non-positive
+-- or absent `t` (a force-cast, a bot, a client that sent none) runs `fn` untouched, on live positions.
+function Karts.withRewind(t: number?, fn: (...any) -> ...any): ...any
+	if not t or t <= 0 or not rewindProvider then
+		return fn()
+	end
+	local previous = rewindAt
+	rewindAt = t
+	local returned = table.pack(pcall(fn))
+	rewindAt = previous
+	if not returned[1] then
+		error(returned[2], 0)
+	end
+	return table.unpack(returned, 2, returned.n)
+end
+
 function Karts.findByOwner(ownerId: number): Model?
 	return MatchScene.findByOwner(ownerId)
 end
@@ -80,6 +112,10 @@ end
 -- provider: the live rendered Body. Returns nil only if the kart is gone.
 function Karts.getPos(kart: Model?): Vector3?
 	if not kart then return nil end
+	if rewindAt and rewindProvider then
+		local p = rewindProvider(kart, rewindAt)
+		if p then return p end
+	end
 	if positionProvider then
 		local p = positionProvider(kart)
 		if p then return p end
@@ -92,6 +128,10 @@ end
 -- for facing (RightVector/LookVector) and mount offsets.
 function Karts.getCFrame(kart: Model?): CFrame?
 	if not kart then return nil end
+	if rewindAt and rewindProvider then
+		local _, c = rewindProvider(kart, rewindAt)
+		if c then return c end
+	end
 	if positionProvider then
 		local _, c = positionProvider(kart)
 		if c then return c end

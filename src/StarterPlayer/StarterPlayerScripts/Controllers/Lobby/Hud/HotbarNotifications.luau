@@ -4,6 +4,8 @@
 	tab; opening the tab reads it and the badge clears. Layout lives in Studio -- this fills, shows and
 	animates it. ]]
 
+local Players = game:GetService("Players")
+
 local Controllers = script:FindFirstAncestor("Controllers")
 local DataController = require(Controllers:WaitForChild("DataController"))
 local Import = require(Controllers:WaitForChild("Shared"):WaitForChild("Import"))
@@ -197,7 +199,9 @@ local function onShelf(tab: string, idField: string, ownedKey: string, payload: 
 		local text = RESTOCK_TOAST[tab]
 		if text and cycle and cycle > (toastedCycle[tab] or 0) then
 			toastedCycle[tab] = cycle
-			Notice.ok(text.title, text.body)
+			if Players.LocalPlayer:GetAttribute("Setting_StockNotifications") ~= false then
+				Notice.ok(text.title, text.body)
+			end
 		end
 	end
 	scanAfford(tab, idField, ownedKey)

@@ -1,11 +1,12 @@
 --!nonstrict
 --@title: QueueBoardController
---[[@description: The lobby queue board. One card per queue station anyone is standing in — the same
-	authored VS card the local queue strip uses (LobbyUI.QueueBoard.Slot), stacked top-right under the
-	Tab leaderboard (and at the top-right when that's closed). Pressing Join stands you on a free pad of
-	that station. A station that has filled counts 3-2-1 above its card before it launches.
+--[[@description: The lobby queue board. One card per queue station anyone is standing in — the authored
+	LobbyUI.QueueBoard card, cloned per station into the board's own list layout. Pressing Join stands you
+	on a free pad of that station; the VS between the teams counts a filling station down.
 	Driven by the "QueueSnapshot" broadcast from LobbyQueueService; the station YOU are standing in is
-	left out, because that one is already the JoinNoti card VsHudController raises. ]]
+	left out, because that one is already the JoinNoti card VsHudController raises.
+	The authored geometry is the design: nothing here writes a card's Size or the board's Position. The
+	one measurement code owns is the avatar footprint, which the art draws differently per team size. ]]
 
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
@@ -22,73 +23,74 @@ local QueueBoardController = {}
 
 local player = Players.LocalPlayer
 
--- The card's footprint, in fractions of its own height — the authored design's proportions, the same
--- ones the local queue strip resolves its width from. Kept in step with VsHudController: they draw the
--- SAME frame, so a change to one that isn't made to the other shows up as two differently-shaped cards
--- on screen at once.
-local TOP_H = 0.545454
-local TILE_W = 1.13
-local VS_W = 0.65
-local CD_FRAC = 0.24 -- the slot's countdown strip, above the card (authored in QueueBoard.Slot)
-local DESIGN_H = 198 / 1080 -- card height as a fraction of viewport height (docs/responsive-ui.md)
+-- Avatar footprint per card, keyed by how many players the station seats. Authored values — a 1v1 card
+-- fills its team box with one head, a 4v4 packs eight — so they are copied, never derived.
+local PICTURE_2 = UDim2.fromScale(1, 1)
+local PICTURE_4 = UDim2.fromScale(0.6, 0.7)
+local PICTURE_MANY = UDim2.fromScale(0.55, 0.55)
 
-local RIGHT_MARGIN = 16
-local TOP_MARGIN = 76 -- where the leaderboard itself starts, so a closed one leaves the board there
-local GAP = 8 -- between the leaderboard and the first card
-local BOTTOM_MARGIN = 24
-local BOARD_W = 0.22 -- viewport fractions; matches the leaderboard's width
+local MAX_CARDS = 4 -- what the board's authored height holds
 
 local COUNT_FROM = 3 -- seconds left when a filling station starts counting down out loud
 local CUE_VOL = 0.3
+local CUE_JOIN, CUE_JOIN_VOL, CUE_JOIN_PITCH = "Hop", 0.3, 1.15
+
+local ENTER_SCALE = 0.82
+local EXIT_SCALE = 0.85
+local EXIT_TIME = 0.16
+local TILE_PUNCH = 1.2
+local COUNT_PUNCH = 1.25
+local GLOW_MULT, GLOW_PERIOD = 1.035, 0.8
 
 local board: Frame
-local slotTemplate: Frame
--- Live cards, keyed by station name so a repaint reuses them (a rebuild every 20Hz snapshot would
--- restart every avatar load and every animation on the board).
-local cards: { [string]: Frame } = {}
--- Last second each station announced, so the 3-2-1 chirps once per number rather than per snapshot.
-local spoken: { [string]: number } = {}
+local cardTemplate: Frame
+local vsText = "VS"
 
-local function setText(node: Instance?, value: string)
-	ShadowText.set(node, value)
+-- Live cards, keyed by station name so a repaint reuses them (a rebuild every snapshot would restart
+-- every avatar load and every animation on the board).
+type Entry = {
+	frame: Frame,
+	drawn: { [string]: { number } }, -- roster last painted per side, so only a slot that FILLS pops
+	spoken: number?, -- last second announced, so 3-2-1 chirps once per number rather than per snapshot
+	sawIdle: boolean, -- this card has been seen NOT counting; until then its countdown is silent
+	glow: (() -> ())?,
+}
+local cards: { [string]: Entry } = {}
+
+local function pictureSize(seats: number): UDim2
+	if seats <= 2 then
+		return PICTURE_2
+	elseif seats <= 4 then
+		return PICTURE_4
+	end
+	return PICTURE_MANY
 end
 
--- ── docking ──────────────────────────────────────────────────────────────────
--- Under the leaderboard while it's up, at the leaderboard's own top edge when it isn't. Measured off
--- the live board rather than restated as a constant: the two live in different ScreenGuis, which need
--- not share a GUI inset, so only their absolute boxes can be compared.
-local function dock()
-	local view = workspace.CurrentCamera.ViewportSize
-	local lb = UI.get("Leaderboard")
-	local main = lb and lb:FindFirstChild("Main")
-	local top = TOP_MARGIN
-	if lb and lb.Enabled and main and main.AbsoluteSize.Y > 0 then
-		top = main.AbsolutePosition.Y + main.AbsoluteSize.Y + GAP
-	end
-	-- Position.Y is kept pure-offset so the board's own origin can be recovered from it.
-	local originY = board.AbsolutePosition.Y - board.Position.Y.Offset
-	board.Position = UDim2.new(1, -RIGHT_MARGIN, 0, math.round(top - originY))
-	board.Size = UDim2.new(BOARD_W, 0, 0, math.max(0, math.round(view.Y - top - BOTTOM_MARGIN)))
+local function sideOf(card: Frame, name: string): Frame?
+	local row = card:FindFirstChild("Frame")
+	local side = row and row:FindFirstChild(name)
+	return (side and side:IsA("Frame")) and side or nil
 end
 
--- ── one card ─────────────────────────────────────────────────────────────────
-local function tilesOf(holder: Frame, n: number): { Frame }
-	local out: { Frame } = {}
-	local template = holder:FindFirstChild("PlayerHolder") :: Frame?
-	if not template then
-		return out
-	end
+-- Grow/shrink a side to `n` avatars, cloned from the designer's own Picture.
+local function tilesOf(holder: Frame, n: number): { ImageLabel }
+	local out: { ImageLabel } = {}
 	for _, c in holder:GetChildren() do
-		if c:IsA("Frame") and c ~= template then
-			c:Destroy()
+		if c:IsA("ImageLabel") then
+			table.insert(out, c)
 		end
 	end
-	table.insert(out, template)
-	for i = 2, n do
-		local tile = template:Clone()
-		tile.LayoutOrder = i
+	if #out == 0 then
+		return out
+	end
+	for i = #out, n + 1, -1 do
+		out[i]:Destroy()
+		out[i] = nil
+	end
+	for i = #out + 1, n do
+		local tile = out[1]:Clone()
 		tile.Parent = holder
-		table.insert(out, tile)
+		out[i] = tile
 	end
 	for i, tile in out do
 		tile.LayoutOrder = i
@@ -96,91 +98,121 @@ local function tilesOf(holder: Frame, n: number): { Frame }
 	return out
 end
 
-local function fillTile(tile: Frame, uid: number?)
-	local body = tile:FindFirstChild("Player")
-	local avatar = body and body:FindFirstChild("Avatar")
-	local level = body and body:FindFirstChild("LevelHolder")
+local function fillTile(tile: ImageLabel, uid: number?, size: UDim2)
 	local occupied = uid ~= nil and uid ~= 0
-	if avatar and avatar:IsA("ImageLabel") then
-		avatar.Visible = occupied
-		if occupied then
-			avatar.Image = string.format("rbxthumb://type=AvatarHeadShot&id=%d&w=150&h=150", uid :: number)
-		end
-	end
-	if level and level:IsA("GuiObject") then
-		local p = occupied and Players:GetPlayerByUserId(uid :: number) or nil
-		local lvl = p and tonumber(p:GetAttribute("Level")) or nil
-		level.Visible = lvl ~= nil
-		if lvl then
-			setText(level, tostring(lvl))
-		end
+	tile.Size = size
+	tile.Visible = occupied
+	if occupied then
+		tile.Image = string.format("rbxthumb://type=AvatarHeadShot&id=%d&w=150&h=150", uid :: number)
 	end
 end
 
--- Slot height follows the CARD, whose width follows its team shape: a 2v2 is a wider, shorter card
--- than a 1v1 at the same board width. Clamped so no shape can spill past the board's edge.
-local function sizeSlot(slot: Frame, teamCount: number, teamSize: number)
-	local tiles = teamCount * teamSize
-	local ratio = TOP_H * (TILE_W * tiles + VS_W * math.max(teamCount - 1, 0))
-	local view = workspace.CurrentCamera.ViewportSize
-	local cardH = math.min(view.Y * DESIGN_H, board.AbsoluteSize.X / math.max(ratio, 0.01))
-	slot.Size = UDim2.fromOffset(math.round(ratio * cardH), math.round(cardH / (1 - CD_FRAC)))
-end
-
-local function makeCard(stationName: string): Frame
-	local slot = slotTemplate:Clone()
-	slot.Name = "Station_" .. stationName
-	slot.Visible = true
-	local join = slot.Card:FindFirstChild("JoinButton")
-	if join and join:IsA("GuiButton") then
-		UIAnim.bindButton(join)
-		join.Activated:Connect(function()
+local function makeCard(stationName: string): Entry
+	local card = cardTemplate:Clone()
+	card.Name = "Station_" .. stationName
+	card.Visible = true
+	local join = card:FindFirstChild("Join")
+	local button = join and join:FindFirstChildWhichIsA("GuiButton")
+	if button then
+		local joinArt = join:FindFirstChild("Background")
+		UIAnim.bindButton(button, {
+			target = join :: GuiObject,
+			lift = 3,
+			wobble = 3,
+			lights = if joinArt and joinArt:IsA("GuiObject") then { joinArt } else nil,
+			lightDim = 0.3,
+		})
+		button.Activated:Connect(function()
 			UiSound.play(UiSound.OPEN, 0.45)
 			Network:FireServer("QueueJoinRequest", stationName)
 		end)
 	end
-	slot.Parent = board
-	UIAnim.riseIn(slot, 24)
-	return slot
+	card.Parent = board
+	-- Grows into the list rather than appearing in it. punch() sets the scale NOW and springs to 1, so
+	-- there is no frame where the card sits full-size before the entrance starts.
+	UIAnim.fadeTree(card, 1, 0)
+	UIAnim.punch(card, ENTER_SCALE)
+	UIAnim.fadeTree(card, 0)
+	return { frame = card, drawn = {}, spoken = nil, sawIdle = false }
 end
 
-local function paint(slot: Frame, info: any)
-	local teamCount = math.max(tonumber(info.teamCount) or 1, 1)
-	local teamSize = math.max(tonumber(info.teamSize) or 1, 1)
-	local pads = info.pads or {}
-	local top = slot.Card.TopFrame
+local function stopGlow(entry: Entry)
+	if entry.glow then
+		entry.glow()
+		entry.glow = nil
+	end
+end
 
-	sizeSlot(slot, teamCount, teamSize)
+local function dropCard(entry: Entry)
+	stopGlow(entry)
+	local card = entry.frame
+	-- Renamed and shoved to the end of the list while it leaves: the same station can be re-added on the
+	-- very next snapshot, and two frames answering to one station name is a card that never gets painted.
+	card.Name = card.Name .. "_out"
+	card.LayoutOrder = 1000
+	UIAnim.scaleTo(card, EXIT_SCALE)
+	UIAnim.fadeTree(card, 1, EXIT_TIME, function()
+		card:Destroy()
+	end)
+end
+
+local function paintSide(entry: Entry, name: string, members: { number }, teamSize: number, size: UDim2, silent: boolean)
+	local holder = sideOf(entry.frame, name)
+	if not holder then
+		return
+	end
+	local before = entry.drawn[name] or {}
+	local after: { number } = {}
+	for i, tile in tilesOf(holder, teamSize) do
+		local uid = members[i] or 0
+		after[i] = uid
+		-- Painted every time, not only on a change: a slot the diff calls "unchanged" can still be
+		-- wearing the last occupant's avatar after the card was reused. The diff owns the pop, never
+		-- the content.
+		fillTile(tile, uid, size)
+		if uid ~= 0 and uid ~= (before[i] or 0) and not silent then
+			UIAnim.punch(tile, TILE_PUNCH)
+			UiSound.play(CUE_JOIN, CUE_JOIN_VOL, CUE_JOIN_PITCH)
+		end
+	end
+	entry.drawn[name] = after
+end
+
+local function paint(entry: Entry, info: any, silent: boolean): (boolean, number?)
+	local card = entry.frame
+	local teamSize = math.max(tonumber(info.teamSize) or 1, 1)
+	local teamCount = math.max(tonumber(info.teamCount) or 1, 1)
+	local size = pictureSize(teamSize * teamCount)
+	local pads = info.pads or {}
 
 	-- The authored card draws exactly two sides. A station with more pads than that is shown as the
 	-- first two — a 1v1v1 board card reads "who's in it", and the strip on your own screen is the one
 	-- that has to be exact.
-	local holders = { top:FindFirstChild("YourTeamHolder"), top:FindFirstChild("OtherTeamHolder") }
-	for i, holder in holders do
-		if holder then
-			local members = pads[i] or {}
-			for j, tile in tilesOf(holder :: Frame, teamSize) do
-				fillTile(tile, members[j])
-			end
-		end
+	for i, name in { "Left", "Right" } do
+		paintSide(entry, name, pads[i] or {}, teamSize, size, silent)
 	end
 
 	local countdown = tonumber(info.countdown)
 	local starting = countdown ~= nil and info.starting == true
-	-- The separator stays "VS" here, unlike the local strip: this card carries the count as the big
-	-- number above the players, and printing it twice on one card reads as two different clocks.
-	local show = starting and (countdown :: number) <= COUNT_FROM and (countdown :: number) > 0
-	local cd = slot:FindFirstChild("Countdown[Shadow]")
-	if cd then
-		cd.Visible = show
-		if show then
-			setText(cd, tostring(countdown))
+	local counting = starting and (countdown :: number) <= COUNT_FROM and (countdown :: number) > 0
+	local row = card:FindFirstChild("Frame")
+	local versus = row and row:FindFirstChild("Versus")
+	if versus and versus:IsA("GuiObject") then
+		ShadowText.set(versus, if counting then tostring(countdown) else vsText)
+		if counting and entry.spoken ~= countdown then
+			UIAnim.punch(versus, COUNT_PUNCH)
 		end
 	end
-	return show, countdown
+
+	local art = card:FindFirstChild("Background")
+	if counting and not entry.glow and art and art:IsA("GuiObject") then
+		entry.glow = UIAnim.pulse(art, GLOW_MULT, GLOW_PERIOD)
+	elseif not counting then
+		stopGlow(entry)
+	end
+	return counting, countdown
 end
 
--- ── snapshot ─────────────────────────────────────────────────────────────────
 local function myStation(snap: any): string?
 	for name, info in snap do
 		for _, members in (info.pads or {}) do
@@ -196,7 +228,6 @@ local function onSnapshot(snap: any)
 	if type(snap) ~= "table" then
 		return
 	end
-	dock()
 	local mine = myStation(snap)
 
 	local wanted: { { name: string, info: any } } = {}
@@ -215,35 +246,37 @@ local function onSnapshot(snap: any)
 	end)
 
 	local used: { [string]: boolean } = {}
-	local heightLeft = board.AbsoluteSize.Y
-	for i, entry in wanted do
-		local slot = cards[entry.name] or makeCard(entry.name)
-		cards[entry.name] = slot
-		slot.LayoutOrder = i
-		local counting, countdown = paint(slot, entry.info)
-		-- Cards past the bottom of the board are dropped rather than drawn half off-screen.
-		heightLeft -= slot.AbsoluteSize.Y + GAP
-		if heightLeft < 0 then
-			break
+	for i = 1, math.min(#wanted, MAX_CARDS) do
+		local item = wanted[i]
+		local entry = cards[item.name]
+		local fresh = entry == nil
+		if not entry then
+			entry = makeCard(item.name)
+			cards[item.name] = entry
 		end
-		used[entry.name] = true
+		entry.frame.LayoutOrder = i
+		used[item.name] = true
 
+		local counting, countdown = paint(entry, item.info, fresh)
 		-- One chirp per NUMBER, not per snapshot: the board repaints at the poll rate, and the same
-		-- second arrives a dozen times.
-		if counting and spoken[entry.name] ~= countdown then
-			spoken[entry.name] = countdown
-			UiSound.play(UiSound.TICK, CUE_VOL, 0.8 + (COUNT_FROM - (countdown :: number)) * 0.15)
-			UIAnim.punch(slot["Countdown[Shadow]"], 1.25)
-		elseif not counting then
-			spoken[entry.name] = nil
+		-- second arrives more than once. A card that has never been seen idle stays silent — the
+		-- station you just stepped off is mid-countdown the instant it becomes a board card, and
+		-- announcing it there is the 3-2-1 following you off the pad.
+		if counting then
+			if entry.sawIdle and entry.spoken ~= countdown then
+				UiSound.play(UiSound.TICK, CUE_VOL, 0.8 + (COUNT_FROM - (countdown :: number)) * 0.15)
+			end
+			entry.spoken = countdown
+		else
+			entry.spoken = nil
+			entry.sawIdle = true
 		end
 	end
 
-	for name, slot in cards do
+	for name, entry in cards do
 		if not used[name] then
 			cards[name] = nil
-			spoken[name] = nil
-			slot:Destroy()
+			dropCard(entry)
 		end
 	end
 end
@@ -253,15 +286,29 @@ function QueueBoardController:Init()
 	-- Bounded: on a reserved match server the lobby HUD never arrives, and a bare WaitForChild here
 	-- would stall the whole loader.
 	local found = UI.wait("QueueBoard", 5)
-	local template = found and found:FindFirstChild("Slot")
+	local template = found and found:FindFirstChildWhichIsA("Frame")
 	if not (found and template) then
-		warn("[QueueBoardController] LobbyUI.QueueBoard/Slot missing; queue board disabled")
+		warn("[QueueBoardController] LobbyUI.QueueBoard is missing its card; queue board disabled")
 		return
 	end
 	board = found :: Frame
-	slotTemplate = (template :: Frame):Clone()
-	-- Whatever the designer left in the board (the template, any mock cards) is not state; the
-	-- snapshot is.
+	cardTemplate = (template :: Frame):Clone()
+
+	local row = cardTemplate:FindFirstChild("Frame")
+	local versus = row and row:FindFirstChild("Versus")
+	if versus and versus:IsA("TextLabel") then
+		vsText = versus.Text
+	end
+	-- Down to one avatar per side up front: paint clones back up to the station's team size, and the
+	-- mock roster the designer left in would otherwise be the floor rather than the template.
+	for _, name in { "Left", "Right" } do
+		local holder = sideOf(cardTemplate, name)
+		if holder then
+			tilesOf(holder, 1)
+		end
+	end
+
+	-- Whatever the designer left in the board (the mock cards) is not state; the snapshot is.
 	for _, c in board:GetChildren() do
 		if c:IsA("GuiObject") then
 			c:Destroy()
@@ -273,14 +320,6 @@ function QueueBoardController:Start()
 	if not board then
 		return
 	end
-	dock()
-
-	local lb = UI.get("Leaderboard")
-	if lb then
-		lb:GetPropertyChangedSignal("Enabled"):Connect(dock)
-	end
-	workspace.CurrentCamera:GetPropertyChangedSignal("ViewportSize"):Connect(dock)
-
 	-- QueueSnapshot is created lazily by LobbyQueueService, which only runs on the hub; on a reserved
 	-- match server it never appears. Bounded, then bail — this is a lobby-only HUD.
 	local events = ReplicatedStorage:WaitForChild("Events", 10)

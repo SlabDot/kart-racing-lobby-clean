@@ -35,6 +35,10 @@ local board: ScreenGui?
 local main: Frame?
 local list: ScrollingFrame?
 local template: Frame?
+local endCap: Frame?
+local layout: UIListLayout?
+-- Where the artist parked the cap: the bottom of a FULL board, and the lowest it may ever sit.
+local endHome: UDim2?
 
 local rows: { [Player]: Frame } = {}
 local watched: { [Player]: RBXScriptConnection } = {}
@@ -118,6 +122,23 @@ local function repaint()
 	end
 end
 
+-- The cap closes the list, so it belongs under the LAST row, not at the bottom of a board drawn for a
+-- full server. Measured rather than derived from the row count so it also lands right mid-animation.
+local function fitEnd()
+	if not (endCap and list and main and layout and endHome) then
+		return
+	end
+	local height = (main :: Frame).AbsoluteSize.Y
+	if height <= 0 then
+		return
+	end
+	local top = (list :: ScrollingFrame).AbsolutePosition.Y - (main :: Frame).AbsolutePosition.Y
+	local filled = math.min((layout :: UIListLayout).AbsoluteContentSize.Y, (list :: ScrollingFrame).AbsoluteSize.Y)
+	local centre = (top + filled + (endCap :: Frame).AbsoluteSize.Y / 2) / height
+	local home = endHome :: UDim2
+	;(endCap :: Frame).Position = UDim2.new(home.X.Scale, home.X.Offset, math.min(centre, home.Y.Scale), home.Y.Offset)
+end
+
 local function refresh()
 	if isOpen() then
 		repaint()
@@ -145,6 +166,7 @@ function LeaderboardController.open()
 	board.Enabled = true
 	local frame = main :: Frame
 	frame.Visible = true -- slideOut leaves it hidden; slideIn only moves, it never re-shows
+	fitEnd()
 	UIAnim.slideIn(frame, offscreenRight(frame))
 	UiSound.play(UiSound.OPEN, 0.4)
 end
@@ -216,11 +238,22 @@ function LeaderboardController:Init()
 	board, main, list, template = found, frame, scroll, proto
 	found.Enabled = false
 	proto.Visible = false -- the authored row is the prototype; a UIListLayout skips it while hidden
+
+	local cap = frame:FindFirstChild("End")
+	local rowLayout = scroll:FindFirstChildOfClass("UIListLayout")
+	if cap and cap:IsA("Frame") and rowLayout then
+		endCap, layout, endHome = cap, rowLayout, cap.Position
+	end
 end
 
 function LeaderboardController:Start()
 	if not board then
 		return
+	end
+
+	if layout and main then
+		(layout :: UIListLayout):GetPropertyChangedSignal("AbsoluteContentSize"):Connect(fitEnd)
+		;(main :: Frame):GetPropertyChangedSignal("AbsoluteSize"):Connect(fitEnd)
 	end
 
 	local stats = (main :: Frame):FindFirstChild("Stats")

@@ -89,7 +89,12 @@ local SKID_MAX_VOLUME = 0.65
 local MIN_SKID_SPEED_FRAC = 0.1 -- need some motion for the skid to sound
 
 -- ── Ambient bed (per-kart continuous loop: hover hum / siren) ────────────────
-local AMBIENT_VOLUME = 0.32 -- fixed; always on while the kart is driven
+-- Rides the engine rather than sitting flat: barely there at a standstill, full once the kart is
+-- actually moving. Ceiling is half what the old fixed level was — a siren mixed at engine volume
+-- sat on top of everything else.
+local AMBIENT_MIN_VOLUME = 0.04
+local AMBIENT_MAX_VOLUME = 0.16
+local AMBIENT_RAMP_RPM = 0.55 -- fully up by here, so it peaks well before redline
 
 -- ── Audible field (every engine layer) ──────────────────────────────────────
 -- Full volume out to ROLLOFF_MIN, then away to nothing by ROLLOFF_MAX. The min is what keeps the
@@ -204,11 +209,10 @@ function EngineAudio.attach(kartModel: Model, state: any, stats: any, remote: bo
 	local air = if remote then nil else makeLoop(nil, AIR_NAME, body, rollMin, rollMax)
 	local reverse = makeLoop(sounds and sounds.EngineReverse, REVERSE_NAME, body, rollMin, rollMax)
 	local skid = makeLoop(nil, SKID_NAME, body, rollMin, rollMax)
-	-- Always-on ambient bed (hover hum / siren). No shared default, so silent unless the
-	-- kart names one; fixed volume, no RPM modulation.
+	-- Ambient bed (hover hum / siren). No shared default, so silent unless the kart names one.
 	local ambient = makeLoop(sounds and sounds.AmbientLoop, nil, body, rollMin, rollMax)
 	if ambient then
-		ambient.Volume = AMBIENT_VOLUME * gain
+		ambient.Volume = AMBIENT_MIN_VOLUME * gain
 	end
 	if not (idle or drive or redline or air or reverse or skid or ambient) then
 		-- Nothing authored in the library yet — nothing to drive.
@@ -225,6 +229,7 @@ function EngineAudio.attach(kartModel: Model, state: any, stats: any, remote: bo
 	local rpm = 0
 	local iVol, dVol, rVol, sVol = 0, 0, 0, 0
 	local rlVol, aVol = 0, 0
+	local amVol = AMBIENT_MIN_VOLUME * gain
 	local dPitch, iPitch, rPitch = GEAR_PITCH_LOW, IDLE_MIN_PITCH, REVERSE_MIN_PITCH
 	local rlPitch, aPitch = REDLINE_MIN_PITCH, AIR_MIN_PITCH
 	local prevOnGround = true
@@ -368,6 +373,15 @@ function EngineAudio.attach(kartModel: Model, state: any, stats: any, remote: bo
 			aPitch = aPitch + (pTarget - aPitch) * pa
 			air.Volume = aVol
 			air.PlaybackSpeed = aPitch
+		end
+
+		-- ── Ambient bed (hover hum / siren) ─────────────────────────────────
+		if ambient then
+			-- Reverse counts as driving: revFrac, not just rpm, which reverse pins near idle.
+			local drivenFrac = math.clamp(math.max(rpm, revFrac) / AMBIENT_RAMP_RPM, 0, 1)
+			local target = (AMBIENT_MIN_VOLUME + (AMBIENT_MAX_VOLUME - AMBIENT_MIN_VOLUME) * drivenFrac) * gain
+			amVol = amVol + (target - amVol) * a
+			ambient.Volume = amVol
 		end
 	end)
 

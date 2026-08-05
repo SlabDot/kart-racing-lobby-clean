@@ -19,9 +19,11 @@ return Runtime.compile({
 			homing = true,
 			ball = true,
 			color = SWARM,
-			speed = 110,
+			-- Must outrun a boosted kart (peak ~276 studs/s) or the bolt just trails its target until
+			-- maxFlightSec expires; homing can steer, it can't close a speed deficit.
+			speed = 320,
 			turnRateDeg = 200,
-			maxFlightSec = 5,
+			maxFlightSec = 2.5,
 			hitRadius = 6,
 			blastRadius = 12,
 			onHit = {

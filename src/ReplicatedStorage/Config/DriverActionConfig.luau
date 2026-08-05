@@ -45,19 +45,18 @@ DriverActionConfig.Actions = {
 } :: { [string]: { [string]: string } }
 
 export type HoldWindow = {
-	from: number,
-	to: number,
+	hold: number,
 	throwAt: number,
 	release: number,
 	throwAtByStyle: { [string]: number }?,
 }
 
--- Idle-hold window (s into the clip): the "prop in hand, arm up" segment.
---   from/to  — the LOOP. Keep it TIGHT. The rewind at `to` is a hard cut with no blend, so the
---              wider the window the bigger the pose jump, and the arm visibly twitches once per
---              cycle. A near-static sub-segment reads as a held pose.
+-- The hold beat (s into the clip): the "prop in hand, arm up" pose.
+--   hold     — the frame the playhead FREEZES on for the whole windup. Nothing loops: a loop's
+--              rewind is a hard cut with no blend, so the arm twitched once per cycle no matter how
+--              tight the window was. A frozen playhead cannot twitch at all.
 --   throwAt  — where release() jumps to: the frame the throw swing actually starts. Separate from
---              `to` because they are different things — the loop wants to be short and the swing
+--              `hold` because they are different things — the hold pose sits early and the swing
 --              starts late, and folding them into one field launched the prop mid-raise.
 --   release  — how long the swing runs past `throwAt` before the hand lets go; the prop launches then.
 --
@@ -76,19 +75,37 @@ export type HoldWindow = {
 -- the left arm's swing peaks at 2.72s. Anything measured off the wrong limb is meaningless.
 DriverActionConfig.HoldWindow = {
 	OverhandThrow = {
-		from = 1.40,
-		to = 1.70,
+		hold = 1.55,
 		throwAt = 2.73, -- SteeringWheel, the default style
 		release = 0.20,
 		throwAtByStyle = { ATV = 2.37, SteeringWheel = 2.73, Truck = 2.52 },
 	},
 } :: { [string]: HoldWindow }
 
+-- Arm-only HOLD clips: action -> gripStyle -> AnimationId. A second animation, played INSTEAD of the
+-- full action clip for the whole windup, keying ONLY the throwing arm (upper arm / lower arm / hand)
+-- so the torso, head and off arm keep steering underneath. Release swaps it out for the full clip at
+-- `throwAt`, so the swing still plays complete.
+--
+-- Layering alone cannot do this. Priority is per JOINT, not per limb: a track only overrides the
+-- joints its clip has keyframes for, and everything else falls through to the layer below. The full
+-- OverhandThrow clip keys the whole upper body, so freezing it freezes the driver's steering too —
+-- the mask has to live in the clip.
+--
+-- Authored by taking the full clip's pose at `hold` and deleting every track but the throwing arm's
+-- (ThrowHandByStyle says which arm), so the two poses match exactly and release has nothing to jump.
+--
+-- EMPTY = not authored yet, and that is a supported state: with no hold clip the full clip freezes on
+-- `hold` instead. Correct arm pose, but the upper body freezes with it.
+DriverActionConfig.HoldClips = {
+	OverhandThrow = {},
+} :: { [string]: { [string]: string } }
+
 -- Live tuning while the game runs: set these on Workspace and the next throw uses them, so the
 -- timing can be dialled in against the real clip instead of by config edit + restart. Absent
 -- attribute = the measured value above. `release` is deliberately NOT tunable here — the ability
 -- baked it into LAUNCH_DELAY at load, and a live change would desync the projectile from the prop.
---   Throw_HoldFrom, Throw_HoldTo  (numbers, the idle loop)
+--   Throw_Hold  (number, the frozen hold frame)
 --   Throw_ThrowAt_ATV, Throw_ThrowAt_SteeringWheel, Throw_ThrowAt_Truck  (numbers)
 local function tuned(name: string): number?
 	local v = workspace:GetAttribute(name)
@@ -105,16 +122,28 @@ function DriverActionConfig.holdWindowFor(action: string, gripStyle: GripStyle?)
 	local style = gripStyle or DriverActionConfig.DefaultGripStyle
 	local byStyle = w.throwAtByStyle
 	return {
-		from = tuned("Throw_HoldFrom") or w.from,
-		to = tuned("Throw_HoldTo") or w.to,
+		hold = tuned("Throw_Hold") or w.hold,
 		throwAt = tuned("Throw_ThrowAt_" .. style) or (byStyle and byStyle[style]) or w.throwAt,
 		release = w.release,
 	}
 end
 
+-- The arm-only hold clip for a kart's grip style, or nil when unauthored (freeze the full clip).
+function DriverActionConfig.holdClipIdFor(kartId: string, action: string): string?
+	local byStyle = DriverActionConfig.HoldClips[action]
+	return byStyle and byStyle[DriverActionConfig.gripStyleFor(kartId)]
+end
+
 function DriverActionConfig.releaseFor(action: string): number
 	local w = DriverActionConfig.HoldWindow[action]
 	return if w then w.release else 0
+end
+
+-- How long the raise itself takes, i.e. the shortest windup that still plays the whole arm-up before
+-- release jumps to the swing. Anything less cuts into the raise; anything more is a frozen pose.
+function DriverActionConfig.holdFrameFor(action: string): number
+	local w = DriverActionConfig.HoldWindow[action]
+	return if w then (tuned("Throw_Hold") or w.hold) else 0
 end
 
 -- WHICH ARM each clip swings, measured off the keyframes (range + peak angular velocity of the

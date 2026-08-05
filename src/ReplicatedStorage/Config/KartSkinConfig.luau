@@ -111,7 +111,15 @@ local SKINS: { [string]: { KartSkin } } = {
 	},
 	Kart3 = {
 		{ Id = "Kart3_Ambulance", Name = "Ambulance", Rarity = "Epic", Price = 0, Icon = "rbxassetid://105240385939093", Model = "Kart3_Ambulance", Source = "Crate",
-			Description = "Emergency livery. Nobody is being rescued." },
+			Description = "Emergency livery. Nobody is being rescued.",
+			-- The siren is the AmbientLoop the base Kart3 leaves commented out.
+			Sounds = {
+				EngineIdle = "Kart3_Ambulance EngineIdle",
+				EngineDrive = "Kart3_Ambulance EngineDrive",
+				EngineReverse = "Kart3_Ambulance EngineReverse",
+				BoostPop = "Kart3_Ambulance BoostPop",
+				AmbientLoop = "Kart3_Ambulance AmbientLoop",
+			} },
 	},
 	Kart4 = {
 		{ Id = "Kart4_ApexGT", Name = "Apex GT", Icon = "rbxassetid://131776729759161", Rarity = "Epic", Price = 0, Model = "Kart4_ApexGT", Source = "Crate",

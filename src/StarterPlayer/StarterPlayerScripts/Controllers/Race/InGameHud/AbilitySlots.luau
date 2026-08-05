@@ -22,6 +22,7 @@ local Keybinds = Import("Keybinds")
 local UIAnim = Import("UIAnim")
 local UiSound = Import("UiSound")
 local MatchScene = Import("Scripts/MatchScene")
+local RemoteKartView = Import("RemoteKartView")
 local PressFx = require(script.Parent:WaitForChild("PressFx"))
 
 local AbilitySlots = {}
@@ -201,7 +202,10 @@ local function fireSlot(i: number)
 	end
 	local req = findRemote("AbilityActivateRequest")
 	if req then
-		req:FireServer(id)
+		-- No kart state to snapshot from here (this is the HUD, not the driver loop), but the aim
+		-- instant still has to ride along or a tapped cast resolves against a staler world than a
+		-- keyed one. Everything else sanitizes to neutral server-side, as it did when this sent no act.
+		req:FireServer(id, { aimTime = workspace:GetServerTimeNow() - RemoteKartView.renderDelay() })
 	end
 end
 

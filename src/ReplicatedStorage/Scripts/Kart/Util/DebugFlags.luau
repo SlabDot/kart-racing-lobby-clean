@@ -13,7 +13,8 @@
 	  STATE_LOG    end-of-tick state dump in Integrator
 	  PHASE_LOG    ground/landing/state prints (OR'd with workspace.KartGroundDebug)
 	  SLOPE_ENTRY  slope-entry/exit transition prints
-	  WALLHIT_LOG  moveAndSlide wall-hit prints
+	  WALLHIT_LOG  moveAndSlide wall-hit prints (full path + class) and red-highlights
+	               the blocker with a nameplate. THE ONE FOR "what is this invisible wall".
 	  WallViz      3D solver viz: swept wall volume + hit normals + depenetration
 	               (SimViz; also drawn by the server bot sim)
 	  STOP_LOG     fires when velocity drops >0.5 studs/sec in one tick with reason

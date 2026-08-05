@@ -661,7 +661,16 @@ register({
 		end
 		local flat = Vector3.new(dir.X, 0, dir.Z)
 		if flat.Magnitude > 1e-3 then
-			state.airHorizontalVel = (state.airHorizontalVel or Vector3.zero) + flat.Unit * out
+			local airHV = (state.airHorizontalVel or Vector3.zero) + flat.Unit * out
+			state.airHorizontalVel = airHV
+			-- Re-seed groundVel3D too, or this shove is discarded outright. Flinging a GROUNDED
+			-- kart makes the Integrator recompute justLeftGround as true, and AirborneStep's
+			-- takeoff block then hard-assigns airHorizontalVel from groundVel3D -- the line above,
+			-- overwritten a few microseconds later. It only ever looked like it worked because a
+			-- moving victim's own momentum stood in for the shove; a stopped one just popped
+			-- vertically. groundVel3D is the documented takeoff seed, so writing it here is what
+			-- makes an ability launch survive the handoff. Y stays 0: verticalVel below owns the lift.
+			state.groundVel3D = Vector3.new(airHV.X, 0, airHV.Z)
 		end
 		-- Lift off the floor BEFORE handing to the air branch, else the next raycast
 		-- still reads grounded and the grounded branch zeroes verticalVel (the launch

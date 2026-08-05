@@ -29,6 +29,7 @@ local Import = require(script:FindFirstAncestor("Services").Import)
 local MapService = Import("MapService")
 local GridCamera = Import("GridCamera")
 local KartProgress = Import("KartProgress")
+local ItemStats = Import("ItemStatsService")
 local KartWager = Import("KartWager")
 local QuestService = Import("QuestService")
 local KartService = require(Services.KartService.Main)
@@ -731,6 +732,9 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 					entry.kartVolts = kl.volts
 				end
 			end
+			-- Last in the loop body: the garage stat sheet's "Volts earned" row sums entry.coins,
+			-- levelVolts and kartVolts, and all three are only stamped by this point.
+			ItemStats.recordRace(p, kartId, DataService:Get(p, "EquippedAbilities"), entry)
 		end
 	end
 
@@ -934,6 +938,9 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 				AbilityService.recordRaceLoadout(m)
 			end
 			BotDriver.release(id) -- AI racers off the line at GO, same instant as players
+			-- No-op unless the volt rush event is on. The drop rides the map instance, so teardown
+			-- takes whatever is left uncollected with it.
+			Import("VoltDropService").onRaceStart(mapHandle.root)
 
 			-- Time-limited race: run for a fixed duration (map override, else the global default), then rank
 			-- by laps + progress. The duration rides the phase payload so the HUD counts the same clock down.

@@ -3,7 +3,7 @@
 --@title: RemoteContactProvider
 --[[
 	Client-side kart-vs-kart contact prediction. Watches Workspace.Karts, keeps a
-	spatial index of sibling karts' SnapPosition, and each tick produces the
+	spatial index of sibling karts' live poses, and each tick produces the
 	preTickInfoByProbe table for Tick.run's bump resolver plus a preTickOwnContacts
 	broad-phase list. Also makes the RaycastParams / OverlapParams that exclude other
 	karts so wall queries don't trip on neighbour geometry. See the Provider type below.
@@ -46,12 +46,26 @@ local function contactQueryPosition(position: Vector3): Vector3
 	return Vector3.new(position.X, 0, position.Z)
 end
 
-local function remoteQueryPosition(model: Model, body: BasePart): Vector3
-	local snapPosAttr = model:GetAttribute("SnapPosition")
-	if typeof(snapPosAttr) == "Vector3" then
-		return contactQueryPosition(snapPosAttr)
+-- On a REMOTE kart the Snap* attrs are not a pose feed: the owning client's writes never replicate,
+-- so the only writer is the server, and only at respawn/unstuck (Main.respawnAt, Unstuck.resetKartAt,
+-- PoseGuard, Inbound) — one retarget, then frozen forever. Trusting them past that pinned a
+-- respawned kart's contact hitbox to its respawn point while the visible kart drove away. Fresh, the
+-- snap wins and covers the interpolation gap; stale, the live Body (moved every frame by
+-- RemoteKartView) wins.
+local SNAP_MAX_AGE = 0.25
+
+local function freshSnapPosition(model: Model, now: number): Vector3?
+	local pos = model:GetAttribute("SnapPosition")
+	local stamp = model:GetAttribute("SnapTimestamp")
+	if typeof(pos) ~= "Vector3" or typeof(stamp) ~= "number" or now - stamp > SNAP_MAX_AGE then
+		return nil
 	end
-	return contactQueryPosition(body.Position)
+	return pos
+end
+
+local function remoteQueryPosition(model: Model, body: BasePart, now: number?): Vector3
+	local snap = freshSnapPosition(model, now or workspace:GetServerTimeNow())
+	return contactQueryPosition(snap or body.Position)
 end
 
 local RemoteContactProvider = {}
@@ -196,8 +210,12 @@ function RemoteContactProvider.new(opts: Options): Provider
 		local ownCenterX = ownState.position.X + ownOffset.X
 		local ownCenterZ = ownState.position.Z + ownOffset.Z
 
-		-- Refresh node positions in case a SnapPosition arrived but its
-		-- AttributeChanged listener hasn't fired yet (frame-ordering race).
+		-- Must use server time, not os.clock(): Effect_NoCollide_Until and SnapTimestamp
+		-- are server-stamped, so a per-process os.clock() would compare garbage.
+		local nowClock = workspace:GetServerTimeNow()
+
+		-- Every tick, not just on the SnapPosition signal: a remote kart's live pose is its Body, which
+		-- fires no attribute change. The signal only covers the respawn retarget.
 		for probe, node in nodes do
 			local model = modelByProbe[probe]
 			local body = bodyByProbe[probe]
@@ -205,7 +223,7 @@ function RemoteContactProvider.new(opts: Options): Provider
 				if model then unregister(model) end
 				continue
 			end
-			node:SetPosition(remoteQueryPosition(model, body))
+			node:SetPosition(remoteQueryPosition(model, body, nowClock))
 		end
 
 		-- Runtime size (GiantMode / MiniMode / admin resize) grows OUR footprint the same way
@@ -219,9 +237,6 @@ function RemoteContactProvider.new(opts: Options): Provider
 		local candidates = octree:RadiusSearch(contactQueryPosition(Vector3.new(ownCenterX, 0, ownCenterZ)), queryRadius)
 		-- No-collide pairs skip the custom contact resolver (the CollisionGroup path
 		-- handles physics-engine collision separately; both pipelines must opt out).
-		-- Must use server time, not os.clock(): Effect_NoCollide_Until and SnapTimestamp
-		-- are server-stamped, so a per-process os.clock() would compare garbage.
-		local nowClock = workspace:GetServerTimeNow()
 		local ownNoCollideUntil = kartModel:GetAttribute("Effect_NoCollide_Until")
 		local ownNoColActive = typeof(ownNoCollideUntil) == "number" and nowClock <= ownNoCollideUntil
 		-- A levitated kart (UFO tractor beam) floats well above the road, but kart-vs-kart contact is
@@ -253,9 +268,10 @@ function RemoteContactProvider.new(opts: Options): Provider
 			end
 			local kartIdAttr = model:GetAttribute("KartId")
 			local rKartId = if typeof(kartIdAttr) == "string" then kartIdAttr else "Default"
+			local snapPos = freshSnapPosition(model, nowClock)
 			local snapTimeAttr = model:GetAttribute("SnapTimestamp")
-			local dtSinceSnap = if typeof(snapTimeAttr) == "number" then math.min(math.max(0, nowClock - snapTimeAttr), 0.1) else 0
-			local snapYawAttr = model:GetAttribute("SnapYaw")
+			local dtSinceSnap = if snapPos and typeof(snapTimeAttr) == "number" then math.min(math.max(0, nowClock - snapTimeAttr), 0.1) else 0
+			local snapYawAttr = if snapPos then model:GetAttribute("SnapYaw") else nil
 			local snapYawRateAttr = model:GetAttribute("SnapYawRate")
 			local rYaw: number
 			if typeof(snapYawAttr) == "number" then
@@ -275,15 +291,9 @@ function RemoteContactProvider.new(opts: Options): Provider
 			local rCenterLocal = dims.centerLocal * sr
 			local rLevUntil = model:GetAttribute("Effect_Levitate_Until")
 			local rLevitating = typeof(rLevUntil) == "number" and nowClock <= rLevUntil
-			local snapVelAttr = model:GetAttribute("SnapVelocity")
+			local snapVelAttr = if snapPos then model:GetAttribute("SnapVelocity") else nil
 			local rVelocity = if typeof(snapVelAttr) == "Vector3" then snapVelAttr else Vector3.zero
-			local snapPosAttr = model:GetAttribute("SnapPosition")
-			local curr
-			if typeof(snapPosAttr) == "Vector3" and typeof(snapTimeAttr) == "number" then
-				curr = snapPosAttr + rVelocity * dtSinceSnap
-			else
-				curr = body.Position
-			end
+			local curr = if snapPos then snapPos + rVelocity * dtSinceSnap else body.Position
 			-- Contact resolves flat in XZ (dx/dz below discard Y), so a kart hovering overhead shares the
 			-- footprint of one driving underneath. Gate on real box overlap in Y: anything lifted clear —
 			-- balloon, jump, dive, fling, fly — stops bumping, while karts level with each other (side by

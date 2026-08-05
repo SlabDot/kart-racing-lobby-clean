@@ -15,6 +15,7 @@ local Workspace = game:GetService("Workspace")
 
 local InputGather = require(script:WaitForChild("Input"):WaitForChild("InputGather"))
 local DebugHUD = require(script:WaitForChild("Debug"):WaitForChild("DebugHUD"))
+local ClockDebug = require(script:WaitForChild("Debug"):WaitForChild("ClockDebug"))
 local Import = require(script:FindFirstAncestor("Controllers").Shared.Import)
 local AbilityHUD = Import("AbilityHUD")
 local AbilityFX = Import("AbilityFX")
@@ -198,6 +199,9 @@ function KartController:Init()
 	if UiConfig.Debug then
 		DebugHUD.create() -- single debug overlay, off by default (UiConfig.Debug)
 	end
+	-- Deliberately NOT behind UiConfig.Debug: the point of the clock readout is diagnosing a live
+	-- server, where flipping one workspace boolean has to be the whole procedure. Inert until then.
+	ClockDebug.start()
 	AbilityFX.start() -- spectator ability VFX; independent of any authored ability HUD frame
 	AbilityHUD.attach() -- authored cards + dev panel where that frame ships (no-op under the InGameHUD)
 	StatsMenu.attach()

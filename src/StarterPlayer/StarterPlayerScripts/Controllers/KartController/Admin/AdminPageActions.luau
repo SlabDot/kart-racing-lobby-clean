@@ -1,12 +1,16 @@
 --!strict
 --@title: AdminPageActions
 --[[@description:
-	The Actions category: every direct effect the panel can fire, one authored Action card each,
-	cloned into the section's grid. Cards carry no state of their own beyond the intensity trio,
-	which uses the card art's own Selected/Unselected pair.
+	Every direct effect the panel can fire, one authored Action card each, cloned into a section's
+	grid. Cards carry no state of their own beyond the intensity trio, which uses the card art's own
+	Selected/Unselected pair.
 
-	Moderation (kick/ban) and anything aimed at EVERYONE go through ctx.guard, so they cost two
-	clicks -- this design has no confirm dialog to put them behind.
+	One module, four tabs: build() is called once per group ("Player" / "Kart" / "Round" / "Mod"),
+	each with its own authored section. They were a single 45-card grid, which is a wall rather than
+	a menu.
+
+	Moderation (kick/ban) and anything aimed at EVERYONE go through the two-click confirm, since this
+	design has no confirm dialog to put them behind.
 ]]
 
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
@@ -39,7 +43,7 @@ local function kartTemplateIds(): { string }
 	return ids
 end
 
-function AdminPageActions.build(section: Frame, ctx: AdminKit.Ctx, setIntensity: (number) -> (), intensity: () -> number)
+function AdminPageActions.build(section: Frame, ctx: AdminKit.Ctx, group: string, setIntensity: (number) -> (), intensity: () -> number)
 	local grid = section:FindFirstChildOfClass("UIGridLayout")
 	local template = AdminKit.template(section, "Action")
 	if not (grid and template) then
@@ -87,67 +91,72 @@ function AdminPageActions.build(section: Frame, ctx: AdminKit.Ctx, setIntensity:
 		end
 	end
 
-	for lvl, name in INTENSITY_NAMES do
-		intensityCards[lvl] = card(name, function()
-			setIntensity(lvl)
-			paintIntensity()
-			ctx.status(name .. " intensity")
-		end)
+	if group == "Player" then
+		-- The trio lives here because everything it scales -- speed, fling, bomb -- is on this tab.
+		for lvl, name in INTENSITY_NAMES do
+			intensityCards[lvl] = card(name, function()
+				setIntensity(lvl)
+				paintIntensity()
+				ctx.status(name .. " intensity")
+			end)
+		end
+
+		act("Bring", { action = "bringToMe" })
+		act("Go To", { action = "goTo" })
+		act("Swap", { action = "swap" })
+		act("Shuffle", { action = "shuffle" })
+		act("Fling", { action = "launch" })
+		act("TP Spam", { action = "scramble" })
+		act("Bomb", { action = "bomb" })
+		act("Rockets", { action = "rocketRain" })
+		act("Mothership", { action = "mothership" })
+
+		act("Speed", { action = "speed" })
+		act("Slow", { action = "slow" })
+		act("Freeze", { action = "freeze" })
+		act("No Cooldown", { action = "cooldown" })
+		act("Reset", { action = "reset" })
+
+		act("God On", { action = "god", on = true })
+		act("God Off", { action = "god", on = false })
+
+		act("Bigger", { action = "size", step = SIZE_STEP })
+		act("Smaller", { action = "size", step = 1 / SIZE_STEP })
+		act("Giant", { action = "ability", abilityId = "GiantMode" })
+		act("Tiny", { action = "ability", abilityId = "MiniMode" })
+		act("Fly", { action = "fly" })
+	elseif group == "Kart" then
+		act("No Wheels", { action = "removeWheels" })
+		act("Add Wheels", { action = "addWheels" })
+		act("Delete Car", { action = "deleteCar" })
+		act("Restore Car", { action = "restoreCar" })
+		act("More Slots", { action = "slots" })
+
+		for _, id in kartTemplateIds() do
+			local cfg = KartConfigs.descriptorOf(id)
+			act("Give " .. ((cfg and cfg.Name) or id), { action = "changeCar", kartId = id })
+		end
+	elseif group == "Round" then
+		-- The target picker means "who wins" here; EVERYONE falls back to no forced winner server-side.
+		danger("Fast Win", { action = "round", op = "fastwin", forceWinner = true })
+		danger("End Race", { action = "round", op = "endrace", forceWinner = true })
+		act("Skip Phase", { action = "round", op = "skip" })
+		danger("End Match", { action = "round", op = "endmatch" })
+
+		act("Reroll Dailies", { action = "quest", op = "roll" })
+		act("Clear Dailies", { action = "quest", op = "reset" })
+
+		-- Server-wide by nature, so these ignore the selected target.
+		act("Lobby Day", { action = "lighting", mode = "day" })
+		act("Lobby Night", { action = "lighting", mode = "night" })
+		act("Lobby Auto", { action = "lighting", mode = "auto" })
+	elseif group == "Mod" then
+		danger("Kick", { action = "kick" })
+		danger("Ban 1 Day", { action = "ban", amount = 1 })
+		danger("Ban Forever", { action = "ban" })
+	else
+		warn(string.format("[AdminPageActions] unknown group %q; page left empty", group))
 	end
-
-	act("Bring", { action = "bringToMe" })
-	act("Go To", { action = "goTo" })
-	act("Swap", { action = "swap" })
-	act("Shuffle", { action = "shuffle" })
-	act("Fling", { action = "launch" })
-	act("TP Spam", { action = "scramble" })
-	act("Bomb", { action = "bomb" })
-	act("Rockets", { action = "rocketRain" })
-	act("Mothership", { action = "mothership" })
-
-	act("Speed", { action = "speed" })
-	act("Slow", { action = "slow" })
-	act("Freeze", { action = "freeze" })
-	act("No Cooldown", { action = "cooldown" })
-	act("Reset", { action = "reset" })
-
-	act("God On", { action = "god", on = true })
-	act("God Off", { action = "god", on = false })
-
-	act("Bigger", { action = "size", step = SIZE_STEP })
-	act("Smaller", { action = "size", step = 1 / SIZE_STEP })
-	act("Giant", { action = "ability", abilityId = "GiantMode" })
-	act("Tiny", { action = "ability", abilityId = "MiniMode" })
-
-	act("Fly", { action = "fly" })
-	act("No Wheels", { action = "removeWheels" })
-	act("Add Wheels", { action = "addWheels" })
-	act("Delete Car", { action = "deleteCar" })
-	act("Restore Car", { action = "restoreCar" })
-	act("More Slots", { action = "slots" })
-
-	for _, id in kartTemplateIds() do
-		local cfg = KartConfigs.descriptorOf(id)
-		act("Give " .. ((cfg and cfg.Name) or id), { action = "changeCar", kartId = id })
-	end
-
-	-- Server-wide by nature, so these ignore the selected target.
-	act("Lobby Day", { action = "lighting", mode = "day" })
-	act("Lobby Night", { action = "lighting", mode = "night" })
-	act("Lobby Auto", { action = "lighting", mode = "auto" })
-
-	-- The target picker means "who wins" here; EVERYONE falls back to no forced winner server-side.
-	danger("Fast Win", { action = "round", op = "fastwin", forceWinner = true })
-	danger("End Race", { action = "round", op = "endrace", forceWinner = true })
-	act("Skip Phase", { action = "round", op = "skip" })
-	danger("End Match", { action = "round", op = "endmatch" })
-
-	act("Reroll Dailies", { action = "quest", op = "roll" })
-	act("Clear Dailies", { action = "quest", op = "reset" })
-
-	danger("Kick", { action = "kick" })
-	danger("Ban 1 Day", { action = "ban", amount = 1 })
-	danger("Ban Forever", { action = "ban" })
 
 	fit(order)
 	paintIntensity()

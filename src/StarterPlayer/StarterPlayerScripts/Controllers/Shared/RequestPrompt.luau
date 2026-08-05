@@ -27,7 +27,9 @@ local RequestPrompt = {}
 export type Request = {
 	text: string,
 	ttl: number,
-	respond: (accept: boolean) -> (),
+	-- `pressed` separates a real Decline from a TTL that ran out or a newer request taking the frame.
+	-- Both answer false, and a caller that treats them alike (a poll) would count silence as a vote.
+	respond: (accept: boolean, pressed: boolean) -> (),
 	accept: string?, -- button labels; the authored defaults are "Accept" / "Decline"
 	decline: string?,
 }
@@ -51,7 +53,7 @@ local function answer(accept: boolean)
 	local respond = live
 	RequestPrompt.hide()
 	if respond then
-		respond(accept)
+		respond(accept, true)
 	end
 end
 
@@ -109,7 +111,7 @@ function RequestPrompt.show(request: Request)
 	local f = resolve()
 	if not f then
 		warn("[RequestPrompt] Notice.PartyInvitation missing; player requests can't be answered")
-		request.respond(false)
+		request.respond(false, false)
 		return
 	end
 
@@ -118,7 +120,7 @@ function RequestPrompt.show(request: Request)
 	local previous = live
 	live = nil
 	if previous then
-		previous(false)
+		previous(false, false)
 	end
 
 	live = request.respond
@@ -135,7 +137,7 @@ function RequestPrompt.show(request: Request)
 	task.delay(request.ttl, function()
 		if live == mine then
 			RequestPrompt.hide()
-			mine(false)
+			mine(false, false)
 		end
 	end)
 end

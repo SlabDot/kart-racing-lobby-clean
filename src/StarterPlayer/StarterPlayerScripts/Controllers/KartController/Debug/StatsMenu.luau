@@ -164,7 +164,7 @@ local ROWS: { RowSpec } = {
 		kind = "toggle",
 		attr = "Kart_WALLHIT_LOG",
 		label = "Wall-Hit Log",
-		help = "Wallcast.sweep hit prints.",
+		help = "Wallcast.sweep hit prints (full path + class) and red-highlights the blocker with a nameplate. THE one for invisible walls.",
 		defaultOn = false,
 	},
 	{

@@ -97,19 +97,28 @@ local CONFIG = {
 	MaxFlightSeconds = 18, -- detonate in place if it never reaches anyone
 	MaxRangeStuds = 700, -- detonate if it flies this far without a hit
 
-	-- Proximity fuse + blast. A hit is a momentum nick: a brief speed cap plus a small
-	-- shove, not TNTDrop's sky-high fling. Tuned DOWN when the drift/air salvo landed —
-	-- three simultaneous hits at the old per-hit values stacked into a near-stop.
+	-- Proximity fuse + blast. Sized to the training explosive barrels
+	-- (InteractiblePropService): a rocket that connects should throw you, spin you and take
+	-- the wheel off you, not nick your momentum. The old numbers were cut when the drift/air
+	-- salvo landed, but the one-shot effect channels stamp rather than accumulate (fling/
+	-- tumble/stun all overwrite on a fresh Until), so three simultaneous hits land as one --
+	-- the salvo was never the multiplier it looked like.
 	ProximityFuseStuds = 6, -- detonate when this close to a kart
-	ExplosionRadiusStuds = 12,
-	ExplosionPeakStuds = 17,
+	ExplosionRadiusStuds = 34,
+	ExplosionPeakStuds = 34,
 	HitSlowFactor = 0.85, -- cap forward speed to 85% on hit (1 = no slow)
 	HitSlowSeconds = 0.7, -- ...for this long
 	-- Impact shove. Effects.knockback does nothing to a grounded kart (GroundedStep
-	-- zeroes airHorizontalVel each tick), so use a small fling: a tiny hop makes the
-	-- kart briefly airborne so the outward shove lands. Set both to 0 for none.
-	HitShoveOutStudsSec = 15, -- outward shove
-	HitHopUpStudsSec = 7, -- little hop so the shove registers on the ground
+	-- zeroes airHorizontalVel each tick), so use a fling: the hop makes the kart briefly
+	-- airborne so the outward shove lands. Set both to 0 for none.
+	HitShoveOutStudsSec = 48, -- outward shove
+	HitHopUpStudsSec = 58, -- the hop is most of the launch, not just a ground-clearance nudge
+	-- Spin + control loss, the other half of what makes a barrel read as an explosion rather
+	-- than a bump. Stun halves velocity per tick AND zeroes input, so it's the real "you lost
+	-- this corner"; tumble is the visual. Any of the three at 0 skips that channel.
+	HitTumbleRateDeg = 540,
+	HitTumbleSeconds = 1.5,
+	HitStunSeconds = 0.6,
 
 	BoomColor = Color3.fromRGB(255, 140, 30),
 	BoomCore = Color3.fromRGB(255, 90, 30),
@@ -392,8 +401,6 @@ end
 local function blastKart(kart: Model, detonationPos: Vector3, C: { [string]: any })
 	local body = Karts.getBody(kart)
 	if not body then return end
-	-- A nick, not a launch: cap their speed briefly, plus an optional light shove
-	-- away from the blast. Momentum-preserving — no fling/tumble.
 	Effects.slow(kart, C.HitSlowFactor, C.HitSlowSeconds)
 	if C.HitShoveOutStudsSec > 0 or C.HitHopUpStudsSec > 0 then
 		local away = (Karts.getPos(kart) or body.Position) - detonationPos
@@ -402,6 +409,12 @@ local function blastKart(kart: Model, detonationPos: Vector3, C: { [string]: any
 			flat = -(Karts.getCFrame(kart) or body.CFrame).RightVector
 		end
 		Effects.fling(kart, flat, C.HitShoveOutStudsSec, C.HitHopUpStudsSec)
+	end
+	if C.HitTumbleRateDeg > 0 and C.HitTumbleSeconds > 0 then
+		Effects.tumble(kart, math.rad(C.HitTumbleRateDeg), C.HitTumbleSeconds)
+	end
+	if C.HitStunSeconds > 0 then
+		Effects.stun(kart, C.HitStunSeconds)
 	end
 end
 

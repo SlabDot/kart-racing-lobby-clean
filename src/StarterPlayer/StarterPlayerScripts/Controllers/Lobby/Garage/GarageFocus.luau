@@ -44,7 +44,8 @@ function GarageFocus.padFit(pad: Pad): number
 	end
 	-- Damp toward 1.0 so the framing tracks size without matching it stud-for-stud.
 	local raw = footprint / Cfg.CAM_FIT_REFERENCE
-	return math.clamp(1 + (raw - 1) * Cfg.CAM_FIT_STRENGTH, Cfg.CAM_FIT_MIN, Cfg.CAM_FIT_MAX)
+	local strength = if raw > 1 then Cfg.CAM_FIT_STRENGTH_LARGE else Cfg.CAM_FIT_STRENGTH
+	return math.clamp(1 + (raw - 1) * strength, Cfg.CAM_FIT_MIN, Cfg.CAM_FIT_MAX)
 end
 
 -- Hero-shot CFrame for a pad at the active stage's distance: browse pulls back, customise moves in.

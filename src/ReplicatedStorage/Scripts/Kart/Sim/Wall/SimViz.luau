@@ -112,4 +112,52 @@ function SimViz.arrow(origin: Vector3, direction: Vector3, color: Color3, label:
 	end
 end
 
+-- Last-hit marker, not a per-tick draw: one reusable Highlight + nameplate that re-adorns to whatever
+-- last blocked us, so it survives long enough to stop and read it. Own kart only (see setActive).
+local markHighlight: Highlight? = nil
+local markLabel: TextLabel? = nil
+local markGui: BillboardGui? = nil
+
+function SimViz.markPart(part: BasePart, color: Color3)
+	if not activeIsOwn then
+		return
+	end
+	local c = ensureContainer()
+	if not (markHighlight and markHighlight.Parent) then
+		local h = Instance.new("Highlight")
+		h.Name = "_KartLastHit"
+		h.FillTransparency = 0.6
+		h.OutlineTransparency = 0
+		h.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
+		h.Parent = c
+		markHighlight = h
+
+		local bb = Instance.new("BillboardGui")
+		bb.Name = "_KartLastHitLabel"
+		bb.Size = UDim2.fromOffset(420, 26)
+		bb.StudsOffset = Vector3.new(0, 3, 0)
+		bb.AlwaysOnTop = true
+		bb.Parent = c
+		markGui = bb
+
+		local txt = Instance.new("TextLabel")
+		txt.Size = UDim2.fromScale(1, 1)
+		txt.BackgroundTransparency = 1
+		txt.TextScaled = true
+		txt.TextStrokeTransparency = 0
+		txt.Font = Enum.Font.SourceSansBold
+		txt.Parent = bb
+		markLabel = txt
+	end
+	local h = markHighlight :: Highlight
+	h.FillColor = color
+	h.OutlineColor = color
+	h.Adornee = part
+	local bb = markGui :: BillboardGui
+	bb.Adornee = part
+	local txt = markLabel :: TextLabel
+	txt.TextColor3 = color
+	txt.Text = part:GetFullName()
+end
+
 return SimViz

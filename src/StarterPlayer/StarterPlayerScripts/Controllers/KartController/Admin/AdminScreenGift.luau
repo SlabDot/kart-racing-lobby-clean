@@ -98,11 +98,7 @@ function AdminScreenGift.build(screen: Frame, ctx: AdminKit.Ctx)
 			if name then
 				name.Text = entry.name
 			end
-			local main = card:FindFirstChild("Main")
-			local icon = main and main:FindFirstChild("AbilityIcon") :: ImageLabel?
-			if icon and entry.image then
-				icon.Image = entry.image
-			end
+			AdminKit.icon(card, entry.image)
 
 			local btn = AdminKit.clicker(card)
 			ctx.motion(btn)

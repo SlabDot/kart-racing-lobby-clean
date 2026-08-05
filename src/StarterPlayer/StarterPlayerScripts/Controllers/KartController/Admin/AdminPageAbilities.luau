@@ -36,13 +36,7 @@ function AdminPageAbilities.build(section: Frame, ctx: AdminKit.Ctx)
 		if name then
 			name.Text = cfg.Name
 		end
-		-- Abilities without an uploaded icon keep the card's authored placeholder rather than
-		-- rendering an empty square.
-		local main = node:FindFirstChild("Main")
-		local icon = main and main:FindFirstChild("AbilityIcon") :: ImageLabel?
-		if icon and cfg.Image then
-			icon.Image = cfg.Image
-		end
+		AdminKit.icon(node, cfg.Image)
 
 		local btn = AdminKit.clicker(node)
 		ctx.motion(btn)

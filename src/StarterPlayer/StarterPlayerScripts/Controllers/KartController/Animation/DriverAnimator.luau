@@ -269,6 +269,8 @@ function DriverAnimator.attach(
 	local wasRolling = false
 	-- Ability arm overlays keyed by action name (e.g. "SlimeThrow"), reloaded per Animator.
 	local overlays: { [string]: AnimationTrack } = {}
+	-- Arm-only hold clips, same keys. Only present for a grip style that has one authored.
+	local holdOverlays: { [string]: AnimationTrack } = {}
 	local loaded = false
 	-- One load's tracks + the Animation objects built for the overlays. The driver's Animator outlives
 	-- the kart (LobbySpawnService keeps the lobby character alive and never reloads it), so a merely
@@ -335,18 +337,26 @@ function DriverAnimator.attach(
 		-- pack) at OVERLAY_PRIORITY so they ride over the steering pose; not played until
 		-- triggered via playAction.
 		overlays = {}
+		holdOverlays = {}
+		local function loadOverlay(id: string, label: string): AnimationTrack
+			local anim = Instance.new("Animation")
+			anim.AnimationId = id
+			local t = animator:LoadAnimation(anim)
+			verifyClip(t, id, label)
+			t.Priority = OVERLAY_PRIORITY
+			t.Looped = false
+			table.insert(ownedTracks, t)
+			table.insert(ownedAnims, anim)
+			return t
+		end
 		for action in DriverActionConfig.Actions do
 			local id = DriverActionConfig.animIdFor(kartId, action)
 			if id then
-				local anim = Instance.new("Animation")
-				anim.AnimationId = id
-				local t = animator:LoadAnimation(anim)
-				verifyClip(t, id, `{kartId}.{action}`)
-				t.Priority = OVERLAY_PRIORITY
-				t.Looped = false
-				overlays[action] = t
-				table.insert(ownedTracks, t)
-				table.insert(ownedAnims, anim)
+				overlays[action] = loadOverlay(id, `{kartId}.{action}`)
+				local holdId = DriverActionConfig.holdClipIdFor(kartId, action)
+				if holdId then
+					holdOverlays[action] = loadOverlay(holdId, `{kartId}.{action}.Hold`)
+				end
 			end
 		end
 		loaded = true
@@ -370,6 +380,7 @@ function DriverAnimator.attach(
 		table.clear(ownedTracks)
 		table.clear(ownedAnims)
 		overlays = {}
+		holdOverlays = {}
 		idle, moving, steerL, steerR, brake = nil, nil, nil, nil, nil
 		driftL, driftR, jump, toMove = nil, nil, nil, nil
 
@@ -445,7 +456,7 @@ function DriverAnimator.attach(
 	-- Ability arm overlay trigger (caster-only; called via DriverActionRegistry). Replays
 	-- from the top so a re-cast restarts the throw. Silent no-op if this action has no clip
 	-- for the kart's grip style, or the driver anims are off / not loaded. DriverActionTrack
-	-- owns the HoldWindow loop-until-release semantics.
+	-- owns the freeze-until-release semantics.
 	local actionCtrl: DriverActionTrack.Control? = nil
 	local function onAction(action: string, phase: DriverActionRegistry.Phase)
 		if not alive or not enabled or not loaded then return end
@@ -462,7 +473,7 @@ function DriverAnimator.attach(
 		end
 		-- gripStyle: each style's clip opens its hand at a different frame, so the release seek is
 		-- per-style. Passing the wrong one launches the prop off the swing.
-		actionCtrl = DriverActionTrack.start(t, action, OVERLAY_FADE, gripStyle)
+		actionCtrl = DriverActionTrack.start(t, action, OVERLAY_FADE, gripStyle, holdOverlays[action])
 	end
 	DriverActionRegistry.bind(onAction)
 
@@ -562,12 +573,17 @@ function DriverAnimator.attach(
 		local char = player.Character
 		local charScale = if char then char:GetScale() else 1
 
+		-- holdOverlays counts too: with an arm-only hold clip the full clip does not play until
+		-- release, so checking `overlays` alone would drop the seat offset for the whole windup.
 		local throwing = false
-		for _, t in overlays do
-			if t.IsPlaying then
-				throwing = true
-				break
+		for _, set in { overlays, holdOverlays } do
+			for _, t in set do
+				if t.IsPlaying then
+					throwing = true
+					break
+				end
 			end
+			if throwing then break end
 		end
 		local target = if throwing then DriverActionConfig.throwOffsetFor(kartModel) else Vector3.zero
 		throwDrop += (target - throwDrop) * math.min(dt * THROW_DROP_RATE, 1)

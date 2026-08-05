@@ -115,6 +115,7 @@ AnalyticsConfig.Transaction = table.freeze({
 	LevelUp = "LevelUp",
 	KartLevelUp = "KartLevelUp",
 	QuestReward = "QuestReward",
+	VoltPickup = "VoltPickup",
 	GamepassAward = "GamepassAward",
 	ProductPurchase = "ProductPurchase",
 	GamepassPurchase = "GamepassPurchase",

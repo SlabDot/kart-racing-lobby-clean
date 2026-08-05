@@ -21,6 +21,7 @@
 local Players = game:GetService("Players")
 local UserInputService = game:GetService("UserInputService")
 
+local BootGate = require(script.Parent:WaitForChild("BootGate"))
 local UIAnim = require(script.Parent:WaitForChild("UIAnim"))
 local Blur = require(script.Parent:WaitForChild("Blur"))
 local UI = require(script.Parent:WaitForChild("UI"))
@@ -328,6 +329,12 @@ local function setOpen(id: string, open: boolean, silent: boolean?)
 		return
 	end
 	if entry.open == open then
+		return
+	end
+	-- Nothing may open under the join loading screen. It sinks input, but a menu can also be opened by
+	-- a world prompt or a controller reacting to state, and the panel renders OVER the overlay — you
+	-- close it and the loading screen you thought was gone is still there.
+	if open and BootGate.isActive() then
 		return
 	end
 

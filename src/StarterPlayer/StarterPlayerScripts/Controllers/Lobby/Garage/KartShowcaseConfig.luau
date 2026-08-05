@@ -70,6 +70,10 @@ Config.CUSTOMISE_ADD = 3
 -- read as if the camera lunged at them.
 Config.CAM_FIT_REFERENCE = 17
 Config.CAM_FIT_STRENGTH = 0.5
+-- Above the reference the damping is weaker, because the two directions aren't symmetric: a small kart
+-- with the lens too close still reads as a kart, while the Truck (22 studs against a 15-stud median)
+-- overflowed the frame. Only the biggest two karts are far enough over the reference for this to bite.
+Config.CAM_FIT_STRENGTH_LARGE = 0.85
 Config.CAM_FIT_MIN = 0.78
 Config.CAM_FIT_MAX = 1.45
 
@@ -86,6 +90,58 @@ Config.REVEAL_SPIN = 55 -- degrees the kart spins as it settles (the disc turns 
 Config.RISE_KART_LAG = 0.05 -- seconds the kart trails the disc, so the disc reads as lifting it
 Config.RISE_SPIN_STRETCH = 1.6 -- spin runs this much longer than the lift: follow-through after landing
 Config.RISE_DISC_SPIN_SHARE = 0.45 -- fraction of the kart's spin the platform turns
+
+-- UNLOCK PAYOFF (GarageUnlock). The order matters more than the numbers: the silhouette is BAKED into
+-- the placed model, so it can only be swapped, never faded — the charge is the white the swap hides
+-- behind, and everything else is timed off it. What VARIES by tier lives in UnlockTier below.
+Config.Unlock = {
+	WASH = 0.45, -- the white coming back off the revealed model
+	FLASH = 0.7, -- stand + its fixtures easing from white down to the item's tier
+	RISE = 0.9, -- the podium re-rise, slower than a kart switch: this one is worth watching
+	CREEP = 1.1, -- studs the lens drifts IN over the charge, so the punch has somewhere to come from
+	-- A shudder, not a move. Suppressed whenever the shot TRAVELS instead (a purchase made while
+	-- browsing reframes to the close-up) — the two together read as the camera being knocked loose.
+	KICK_TIME = 0.5,
+	KICK_FOV = 4,
+	RING_TIME = 0.6,
+	RING_RADIUS = 30,
+	RING_GAP = 0.09, -- stagger between a tier's shockwaves
+	BEAM_TIME = 0.7,
+	BEAM_HEIGHT = 70,
+	STROBE_GAP = 0.11, -- the stand's stutter during a top-tier charge
+	CARD_FADE = 0.4,
+	-- Floor under every tier's charge: the chrome has to be gone before the flash lands, or the reveal
+	-- happens behind panels still on their way out. Common's 0.16s charge is shorter than that flight.
+	STOW_OUT = 0.26,
+	DEMO_TAIL = 0.2, -- after an ability's preview ends, before the chrome flies back
+	SPOT_RESTORE = 0.8, -- the rest of the ring easing back up after a blackout
+}
+
+-- What a tier's unlock IS, not merely how much of it there is. The ladder is structural: Common gets a
+-- clean pop with the room lights left alone, and only from Rare up do the other stands cut out, the
+-- light column fire and the screen take a flash — so a cheap unlock can never be mistaken for a
+-- Legendary one at a glance. Everything here is per-tier; the shared timings are above.
+--   blackout : the rest of the ring goes dark for the reveal (the item is the only lit thing left)
+--   strobe   : stutters of white on the stand during the charge, before the flare
+--   rings    : staggered shockwave discs
+--   rainbow  : the burst cycles hue instead of wearing one colour (Mythic's tell, per RarityConfig)
+Config.UnlockTier = {
+	Common = { charge = 0.16, spin = 160, sparks = 45, confetti = 0, rings = 1, beam = false,
+		screenFlash = 0, kick = 1.4, hold = 1.5, blackout = false, strobe = 0, face = false },
+	Rare = { charge = 0.2, spin = 240, sparks = 80, confetti = 20, rings = 1, beam = true,
+		screenFlash = 0.35, kick = 1.9, hold = 1.8, blackout = true, strobe = 0, face = false },
+	Epic = { charge = 0.26, spin = 360, sparks = 120, confetti = 45, rings = 2, beam = true,
+		screenFlash = 0.45, kick = 2.4, hold = 2.1, blackout = true, strobe = 0, face = true },
+	Legendary = { charge = 0.34, spin = 540, sparks = 170, confetti = 75, rings = 3, beam = true,
+		screenFlash = 0.55, kick = 3, hold = 2.5, blackout = true, strobe = 2, face = true },
+	Mythic = { charge = 0.42, spin = 720, sparks = 230, confetti = 110, rings = 3, beam = true,
+		screenFlash = 0.62, kick = 3.4, hold = 2.9, blackout = true, strobe = 3, face = true,
+		rainbow = true },
+	-- Mythic's weight without its rainbow: Admin is the one tier above it, and two animated top tiers
+	-- read as the same tier (the same reason RarityConfig leaves Admin un-animated).
+	Admin = { charge = 0.42, spin = 720, sparks = 230, confetti = 110, rings = 3, beam = true,
+		screenFlash = 0.62, kick = 3.4, hold = 2.9, blackout = true, strobe = 3, face = true },
+}
 
 -- Drag-to-rotate: studs of cursor travel -> one full turn.
 Config.DRAG_TURN_PER_PX = math.rad(0.6)

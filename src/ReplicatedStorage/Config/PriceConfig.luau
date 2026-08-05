@@ -59,13 +59,28 @@ PriceConfig.Volts = {
 	} :: { [string]: number },
 
 	-- Chassis colour skins, offered on every kart.
+	-- Two tiers. The plain colours are cheap everyday paint; the textured ones cost more because a
+	-- finish reads as rarer than a hue -- and the gem/metal ones sit at the top of that.
 	Paints = {
 		Crimson = 300,
-		Ocean = 300,
-		Slime = 500,
-		Bubblegum = 800,
-		Midnight = 1200,
-		Gold = 2500,
+		Citrus = 400,
+		Emerald = 500,
+		Cobalt = 600,
+		Amethyst = 800,
+
+		Studs = 600,
+		Fabricator = 700,
+		Timber = 800,
+		Hazard = 900,
+		Error404 = 1000,
+		Slime = 1200,
+		Malachite = 1400,
+		Glacier = 1500,
+		SugarRush = 1600,
+		Nether = 2200,
+		Diamond = 2600,
+		Rainbow = 3000,
+		VIP = 4000,
 	} :: { [string]: number },
 
 	-- Whole-model kart swaps, priced on the same rarity ladder as the ability skins below (Rare 1000 /

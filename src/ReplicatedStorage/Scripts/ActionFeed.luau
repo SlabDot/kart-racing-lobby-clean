@@ -213,6 +213,16 @@ local function emit(casterId: number, victims: { number }?, abilityId: string)
 	end
 end
 
+-- Server-side "an ability landed on someone" subscribers (the garage stat sheet). They hang off
+-- broadcast rather than emit: emit collapses an AoE into ONE feed line, and a stat counter wants each
+-- victim. The per-victim dedupe above has already run by then, so a listener sees one call per landing.
+local hitListeners: { (number, number, string) -> () } = {}
+
+function ActionFeed.onHit(fn: (casterId: number, victimId: number, abilityId: string) -> ())
+	assert(IS_SERVER, "ActionFeed.onHit is server-only")
+	table.insert(hitListeners, fn)
+end
+
 -- One AoE cast lands on everyone at once and would otherwise print a row per victim, so a landing
 -- opens a short collection window and the whole group goes out as one line.
 local function broadcast(casterId: number, victimId: number, abilityId: string)
@@ -225,6 +235,9 @@ local function broadcast(casterId: number, victimId: number, abilityId: string)
 		named[victimId] = true
 	elseif not fresh(`{casterId}>{victimId}>{abilityId}`) then
 		return -- nothing ever stamped a cast for this pair, so the time window is all there is
+	end
+	for _, fn in hitListeners do
+		task.spawn(fn, casterId, victimId, abilityId)
 	end
 	lastHit[key] = os.clock() -- stamped now, not at flush, so the cast line still stands down
 	local group = pending[key]

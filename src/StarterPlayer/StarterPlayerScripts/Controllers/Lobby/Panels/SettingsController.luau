@@ -112,6 +112,7 @@ local TABS = {
 		{ kind = "slider", inst = "HudScaleHud", pref = "HudScaleHud", default = 0.5 },
 		{ kind = "slider", inst = "HudScaleMenu", pref = "HudScaleMenu", default = 0.5 },
 		{ kind = "toggle", inst = "ReducedMotion", pref = "ReducedMotion", default = false },
+		{ kind = "toggle", inst = "StockNotifications", pref = "StockNotifications", default = true },
 	} },
 	{ name = "Controls", rowsFn = controlRows },
 }

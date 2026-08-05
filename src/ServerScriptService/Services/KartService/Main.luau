@@ -480,6 +480,15 @@ function KartService:Start()
 		return s.position, CFrame.new(s.position) * CFrame.fromOrientation(0, s.yaw, 0), s.velocity
 	end)
 
+	-- Lag compensation for ability targeting: resolve a cast against the world as of the instant the
+	-- caster aimed, reconstructed from the pose history KartRegistry records. nil for a kart with no
+	-- history yet, which leaves that read on the live position.
+	Karts.setRewindProvider(function(model: Model, t: number): (Vector3?, CFrame?)
+		local pos, yaw = KartRegistry.poseAt(model, t)
+		if not pos then return nil, nil end
+		return pos, CFrame.new(pos) * CFrame.fromOrientation(0, yaw or 0, 0)
+	end)
+
 	-- One packed KartPoseBatch per match layer at the rebroadcast rate (Kart_PoseHz, default 30 -- must
 	-- stay >= the 20Hz upload rate or airborne arcs alias/snap). Inbound + BotDriver enqueue into it.
 	PoseBatcher.start()

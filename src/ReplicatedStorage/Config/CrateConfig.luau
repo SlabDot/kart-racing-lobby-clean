@@ -9,7 +9,7 @@
 	Volts, items, karts, abilities, paints, kart skins and ability skins with no new plumbing. Add a
 	drop by adding a row.
 
-		{ weight = 12, paints = { "Gold" } }
+		{ weight = 12, paints = { "Amethyst" } }
 		{ weight = 30, volts = 500 }
 		{ weight = 8,  items = { volt_cache = 2 } }
 		{ weight = 1,  abilitySkins = { "Rocket_Wingman" }, volts = 250 }   -- stacks fine
@@ -36,8 +36,8 @@ CrateConfig.Crates = {
 		{ weight = 12, items = { sticker_flame = 1 } },
 		{ weight = 7, items = { sticker_bolt = 1 } },
 		{ weight = 8, paints = { "Crimson" } },
-		{ weight = 8, paints = { "Ocean" } },
-		{ weight = 5, paints = { "Slime" } },
+		{ weight = 8, paints = { "Citrus" } },
+		{ weight = 5, paints = { "Emerald" } },
 		{ weight = 3, modelSkins = { "Kart1_HoverKart" } },
 		{ weight = 1, items = { crate_gold = 1 } },
 	},
@@ -46,10 +46,10 @@ CrateConfig.Crates = {
 		{ weight = 16, items = { sticker_flame = 1 } },
 		{ weight = 16, items = { sticker_bolt = 1 } },
 		{ weight = 14, items = { trail_rainbow = 1 } },
-		{ weight = 12, paints = { "Bubblegum" } },
-		{ weight = 9, paints = { "Midnight" } },
+		{ weight = 12, paints = { "Emerald" } },
+		{ weight = 9, paints = { "Cobalt" } },
 		{ weight = 6, items = { crown = 1 } },
-		{ weight = 5, paints = { "Gold" } },
+		{ weight = 5, paints = { "Amethyst" } },
 		{ weight = 4, modelSkins = { "Kart6_Hypercar" } },
 		{ weight = 3, modelSkins = { "Kart4_ApexGT" } },
 		{ weight = 2, abilitySkins = { "NitroBoost_Blue" } },

@@ -18,8 +18,18 @@ local CONFIG = {
 	Range = 80,
 	-- Slime sits in the driver's hand while the arm overlay winds up, then releases.
 	WindupSeconds = 3.0,
-	LaunchDelay = 0, -- derived below: windup + the clip's post-release swing lag
-	ProjectileSpeed = 90,
+	LaunchDelay = 0, -- derived below: the PREVIEW launch beat (see PREVIEW_LAUNCH_DELAY)
+	-- The gob LEAVES at throwing pace and winds up from there. A single constant couldn't be both: at
+	-- 90 it was slower than everyone it was thrown at and could only land on a kart coming toward
+	-- you, and a flat 320 reads as hitscan rather than something a driver lobbed. Terminal speed has
+	-- to clear a boosted kart's peak (~276 studs/s) or a fleeing target is never caught.
+	ProjectileSpeed = 110, -- launch
+	ProjectileAccel = 700,
+	-- 380 rather than "just over 276": the gob spends its first third accelerating, so terminal speed
+	-- has to beat a fleeing kart by enough to also claw back the ground lost during the wind-up.
+	-- Measured from 40 studs behind -- catches a sustained 220 in 0.57s and even a 276 spike in 0.85s.
+	ProjectileMaxSpeed = 380,
+	MaxFlightSeconds = 0.9, -- also caps how far a shot that hits nothing travels (~289 studs)
 	HeldGobStuds = 1.6, -- what sits in the hand: gob diameter, and the size authored art is fitted to
 	OverlayDuration = 3,
 	SlimeSlowFactor = 0.55,
@@ -65,15 +75,17 @@ local function rigTint(skinId: string?): { Color3 }?
 	local look = SKIN_LOOK[skinId]
 	return { look.Main, look.Dark }
 end
--- Windup + the clip's post-release swing lag: the ball leaves the hand here, so every launch-side
--- beat (projectile step, throw sound, splat schedule, preview) syncs to it. Exposed on CONFIG for
--- the garage camera choreography (AbilityPreviews).
-local LAUNCH_DELAY = CONFIG.WindupSeconds + DriverActionConfig.releaseFor(ACTION)
-CONFIG.LaunchDelay = LAUNCH_DELAY
+-- The garage preview does NOT hold. WindupSeconds buys a racer time to react to an incoming gob; in
+-- the showroom it just parks the driver mid-cock-back for three seconds with nothing happening.
+-- Winding up for exactly as long as the raise takes plays the clip through and releases straight
+-- into the throw. CONFIG.LaunchDelay is read only by the preview camera (AbilityPreviews), so the
+-- pull-back follows this without a second knob; the in-race cast times off launchDelayOn below.
+local PREVIEW_LAUNCH_DELAY = DriverActionConfig.holdFrameFor(ACTION) + DriverActionConfig.releaseFor(ACTION)
+CONFIG.LaunchDelay = PREVIEW_LAUNCH_DELAY
 
 -- Per-caster launch delay: a kart with no throw clip (Skate, Tank) skips the windup entirely, so the
 -- ball leaves on the cast rather than after three seconds of a pose that never plays. Everyone else
--- gets LAUNCH_DELAY unchanged.
+-- gets the full WindupSeconds.
 local function windupOn(kart: Model?): number
 	return DriverActionConfig.windupFor(kart and kart.Name, ACTION, CONFIG.WindupSeconds)
 end
@@ -264,7 +276,7 @@ return Runtime.compile({
 	-- A throw has to hold still to read (spinning swings the launch point away mid-flight);
 	-- 3/4 angle so it's not flat head-on. Length derived from the beats that actually play.
 	PreviewInfo = function()
-		return { hold = true, dur = LAUNCH_DELAY + PREVIEW_THROW_DUR + PREVIEW_SPLAT_DUR, yaw = 25 }
+		return { hold = true, dur = PREVIEW_LAUNCH_DELAY + PREVIEW_THROW_DUR + PREVIEW_SPLAT_DUR, yaw = 25 }
 	end,
 
 	-- Resting piece: the driver cocks back with the gob in hand and PARKS there, so selecting the
@@ -278,9 +290,11 @@ return Runtime.compile({
 	},
 
 	Steps = {
-		-- Launch + rough half-flight so the server slow lands with the splat, not the cast.
+		-- Launch + rough flight so the server slow lands with the splat, not the cast. Scales off the
+		-- flight cap, so it tracked the projectile getting ~3.5x faster instead of holding the slow
+		-- back half a second after the gob had already landed.
 		{ prim = "effect", on = "server", kind = "slow",
-			delay = function(ctx) return launchDelayOn(ctx.casterKart) + 0.5 end,
+			delay = function(ctx) return launchDelayOn(ctx.casterKart) + CONFIG.MaxFlightSeconds * 0.5 end,
 			factor = CONFIG.SlimeSlowFactor, duration = CONFIG.OverlayDuration },
 
 		-- onHit slow is victim-side belt-and-braces; the server step above is source of truth.
@@ -289,7 +303,9 @@ return Runtime.compile({
 		{ prim = "projectile", on = "client",
 			delay = function(ctx) return launchDelayOn(ctx.casterKart) end,
 			ball = true, size = Vector3.new(1.8, 1.8, 1.8), color = SLIME_GREEN,
-			speed = CONFIG.ProjectileSpeed, homing = false, hitRadius = 4, blastRadius = 6, maxFlightSec = 1.0,
+			speed = CONFIG.ProjectileSpeed, accel = CONFIG.ProjectileAccel, maxSpeed = CONFIG.ProjectileMaxSpeed,
+			homing = false, hitRadius = 4, blastRadius = 6,
+			maxFlightSec = CONFIG.MaxFlightSeconds,
 			projVfx = "Slime Start", hitVfx = "Slime Squirt",
 			skin = function(skinId: string?)
 				return { color = lookFor(skinId).Main, tint = rigTint(skinId) }
@@ -330,8 +346,11 @@ return Runtime.compile({
 
 			-- Land the drip/splat/overlay when the ball does (capped by the step's maxFlightSec).
 			local flight = if casterBody
-				then math.min((targetBody.Position - casterBody.Position).Magnitude / CONFIG.ProjectileSpeed, 1.0)
-				else 0.5
+				then math.min(Runtime.timeToTravel(
+					(targetBody.Position - casterBody.Position).Magnitude,
+					CONFIG.ProjectileSpeed, CONFIG.ProjectileAccel, CONFIG.ProjectileMaxSpeed),
+					CONFIG.MaxFlightSeconds)
+				else CONFIG.MaxFlightSeconds * 0.5
 			task.delay(flight, function()
 				if not (targetKart.Parent and targetBody.Parent) then return end
 				attachDrip(targetKart, targetBody, CONFIG.OverlayDuration, look)
@@ -352,9 +371,9 @@ return Runtime.compile({
 	Preview = function(kart, kit, ctx)
 		local skinId = Karts.getSkin(kart, "SlimeThrow")
 		local look, tint = lookFor(skinId), rigTint(skinId)
-		kit.driverAction(ACTION, CONFIG.WindupSeconds)
-		kit.handProp(heldSlime(skinId), LAUNCH_DELAY)
-		kit.after(LAUNCH_DELAY, function()
+		kit.driverAction(ACTION, DriverActionConfig.holdFrameFor(ACTION))
+		kit.handProp(heldSlime(skinId), PREVIEW_LAUNCH_DELAY)
+		kit.after(PREVIEW_LAUNCH_DELAY, function()
 			kit.sound("Throw", 0.7)
 			kit.vfx("Slime Start", "front", 0.7, nil, nil, tint)
 			-- dist is deliberately long: the clamp lands it in FRONT of the lens at any camera

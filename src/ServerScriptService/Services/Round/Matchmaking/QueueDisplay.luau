@@ -1,8 +1,9 @@
 --@title: QueueDisplay
---[[@description: Server-side renderer for the queue station screens + teleporters. For each pad it
-	builds a SurfaceGui on the station's Screen panel — one cell per team slot, each the same authored
-	card the training board uses (headshot, level, win streak, device), with the pad's joined/needed
-	count on top — and disables that pad's Teleporter effects until the pad is occupied.
+--[[@description: Server-side renderer for the queue station screens + teleporters. Every panel is a
+	clone of the AUTHORED screen (ReplicatedStorage.Assets.Templates.QueueScreen — background, title
+	and one player card), with that card cloned once per team slot and painted by PlayerCard. Nothing
+	here draws its own UI: without the template a station shows no screen rather than a code-built
+	stand-in. Also disables a pad's Teleporter effects until the pad is occupied.
 	Server-authoritative: built once and replicated, so every client sees the same thing. Driven by
 	LobbyQueueService's occupancy snapshot (QueueDisplay.apply). ]]
 
@@ -14,16 +15,13 @@ local ProfileInfo = Import("ProfileInfo")
 
 local QueueDisplay = {}
 
--- A slot is either a clone of the authored card or, if that prefab isn't in the place, the
--- code-drawn cell PlayerCard falls back to.
-type SlotRefs = { card: Frame?, refs: PlayerCard.Refs? }
-type HeaderRefs = { title: TextLabel, shadow: TextLabel }
-type PanelRefs = { header: HeaderRefs, slots: { SlotRefs } }
+type PanelRefs = { title: TextLabel, slots: { Frame } }
 local byStation: { [string]: { [number]: PanelRefs } } = {}
 local teleByStation: { [string]: { [number]: { Instance } } } = {}
 
-local EMPTY_BG = Color3.fromRGB(18, 22, 34)
-local ACCENT = Color3.fromRGB(120, 90, 255)
+local TEMPLATE_NAME = "QueueScreen"
+local EMPTY_TITLE = "Empty"
+local GRID_GAP = 0.06 -- only between cards; a one-seat pad keeps the authored rect exactly
 local WAITING = Color3.fromRGB(255, 190, 80) -- the seats can still fill
 local GO = Color3.fromRGB(130, 245, 160) -- committed, the match is leaving
 
@@ -63,40 +61,11 @@ local function isEffect(inst: Instance): boolean
 	return false
 end
 
-local function makeLabel(holder: Instance, name: string, posY: number, sizeY: number, color: Color3, font: Enum.Font): TextLabel
-	local l = Instance.new("TextLabel")
-	l.Name = name
-	l.AnchorPoint = Vector2.new(0.5, 0.5)
-	l.Position = UDim2.fromScale(0.5, posY)
-	l.Size = UDim2.fromScale(0.95, sizeY)
-	l.BackgroundTransparency = 1
-	l.Text = ""
-	l.TextColor3 = color
-	l.TextScaled = true
-	l.Font = font
-	l.Parent = holder
-	return l
-end
-
--- The header is drawn twice like every authored string in this game (docs: shadow twins) — a dark
--- copy a hair below the white one — so the count reads as part of the card art instead of a debug
--- label floating over it. The twin carries the PLAIN text: the colour on the timer is a rich-text
--- tag, and a coloured shadow is just a second word.
-local function buildHeader(holder: Frame): HeaderRefs
-	local shadow = makeLabel(holder, "HeaderShadow", 0.085, 0.13, Color3.fromRGB(6, 8, 14), Enum.Font.GothamBlack)
-	local title = makeLabel(holder, "Header", 0.075, 0.13, Color3.fromRGB(255, 255, 255), Enum.Font.GothamBlack)
-	title.RichText = true
-	title.ZIndex = 2
-	local stroke = Instance.new("UIStroke")
-	stroke.Color = Color3.fromRGB(6, 8, 14)
-	stroke.Thickness = 3
-	stroke.Parent = title
-	return { title = title, shadow = shadow }
-end
-
-local function setHeader(refs: HeaderRefs, plain: string, rich: string)
-	refs.title.Text = rich
-	refs.shadow.Text = plain
+local function screenTemplate(): SurfaceGui?
+	local assets = ReplicatedStorage:FindFirstChild("Assets")
+	local templates = assets and assets:FindFirstChild("Templates")
+	local found = templates and templates:FindFirstChild(TEMPLATE_NAME)
+	return if found and found:IsA("SurfaceGui") then found else nil
 end
 
 -- The screen mesh is a thin flat panel: its big display face is perpendicular to the part's
@@ -117,90 +86,64 @@ local function screenFace(part: BasePart, target: Vector3): Enum.NormalId
 	return if (a[2] :: Vector3):Dot(toTarget) >= (b[2] :: Vector3):Dot(toTarget) then a[1] else b[1]
 end
 
--- One profile cell — the shared authored card, placed by the grid in buildPanel. The card carries
--- its own UIAspectRatioConstraint, so a scale size gives it the cell to fit inside rather than a
--- shape to stretch to.
-local function buildSlot(parent: Frame, pos: UDim2, size: UDim2): SlotRefs
-	local template = PlayerCard.template()
-	if template then
-		local card = template:Clone()
-		local ratio = card:FindFirstChildOfClass("UIAspectRatioConstraint")
-		if ratio then
-			-- The card was authored at a fixed pixel size on the training board. Here it is given a grid
-			-- cell instead, and only FitWithinMaxSize reads that cell as a box to fit inside.
-			ratio.AspectType = Enum.AspectType.FitWithinMaxSize
-		end
-		card.AnchorPoint = Vector2.new(0.5, 0.5)
-		card.Position = pos
-		card.Size = size
-		card.Visible = true
-		card.Parent = parent
-		return { card = card }
+-- The authored screen ships ONE card; a 3v3 pad needs three. The card's own rect becomes the content
+-- box and the clones grid inside it, so the art keeps its authored placement at every team size.
+local function buildPanel(template: SurfaceGui, panelPart: BasePart, face: Enum.NormalId, teamSize: number): PanelRefs?
+	local sg = template:Clone()
+	local title = sg:FindFirstChild("Title")
+	local card = sg:FindFirstChild("CardTemplate")
+	if not (title and title:IsA("TextLabel") and card and card:IsA("Frame")) then
+		sg:Destroy()
+		return nil
 	end
-	return { refs = PlayerCard.build(parent, { position = pos, size = size, accent = ACCENT }) }
-end
 
--- teamSize profile cells in a near-square grid (1->full, 2->row, 4->2x2 corners, ...).
-local function buildPanel(panelPart: BasePart, face: Enum.NormalId, teamSize: number): PanelRefs
 	for _, existing in panelPart:GetChildren() do
 		if existing:IsA("SurfaceGui") then
 			existing:Destroy()
 		end
 	end
-
-	local sg = Instance.new("SurfaceGui")
 	sg.Name = "QueueDisplay"
 	sg.Face = face
-	sg.SizingMode = Enum.SurfaceGuiSizingMode.PixelsPerStud
-	sg.PixelsPerStud = 50
-	sg.LightInfluence = 0
-	sg.Brightness = 2
-	sg.AlwaysOnTop = false
 	sg.Parent = panelPart
-
-	local holder = Instance.new("Frame")
-	holder.Size = UDim2.fromScale(1, 1)
-	holder.BackgroundColor3 = EMPTY_BG
-	holder.BorderSizePixel = 0
-	holder.Parent = sg
-
-	local header = buildHeader(holder)
 
 	local content = Instance.new("Frame")
 	content.Name = "Content"
-	content.Position = UDim2.fromScale(0.02, 0.17)
-	content.Size = UDim2.fromScale(0.96, 0.81)
+	content.AnchorPoint = (card :: Frame).AnchorPoint
+	content.Position = (card :: Frame).Position
+	content.Size = (card :: Frame).Size
+	content.ZIndex = (card :: Frame).ZIndex
 	content.BackgroundTransparency = 1
-	content.Parent = holder
+	content.Parent = sg
+	card.Parent = nil
 
 	local n = math.max(1, teamSize)
 	local cols = math.ceil(math.sqrt(n))
 	local rows = math.ceil(n / cols)
-	local gap = 0.04
-	local slots: { SlotRefs } = {}
+	local cw, ch = 1 / cols, 1 / rows
+	local gap = if n > 1 then GRID_GAP else 0
+	local slots: { Frame } = {}
 	for i = 0, n - 1 do
 		local col, row = i % cols, math.floor(i / cols)
-		local cw, ch = 1 / cols, 1 / rows
-		local pos = UDim2.fromScale((col + 0.5) * cw, (row + 0.5) * ch)
-		local size = UDim2.fromScale(cw - gap, ch - gap)
-		slots[i + 1] = buildSlot(content, pos, size)
+		-- A short last row is centred: 3 seats in a 2x2 grid left a hole in the corner, which reads as a
+		-- player who dropped out rather than a team of three.
+		local inRow = math.min(cols, n - row * cols)
+		local slot = (card :: Frame):Clone()
+		slot.AnchorPoint = Vector2.new(0.5, 0.5)
+		slot.Position = UDim2.fromScale(0.5 + (col + 0.5 - inRow / 2) * cw, (row + 0.5) * ch)
+		slot.Size = UDim2.fromScale(cw - gap, ch - gap)
+		slot.Visible = true
+		slot.Parent = content
+		slots[i + 1] = slot
 	end
+	card:Destroy()
 
-	return { header = header, slots = slots }
-end
-
-local function fillSlot(slot: SlotRefs, userId: number?)
-	local info = if userId and userId ~= 0 then ProfileInfo.forUserId(userId) else nil
-	if slot.card then
-		PlayerCard.fillAuthored(slot.card :: Frame, info)
-	elseif slot.refs then
-		PlayerCard.fill(slot.refs :: PlayerCard.Refs, info)
-	end
+	return { title = title :: TextLabel, slots = slots }
 end
 
 local function updatePad(refs: PanelRefs, members: { number })
 	for i, slot in refs.slots do
-		fillSlot(slot, members[i])
+		local userId = members[i]
+		PlayerCard.fillAuthored(slot, if userId and userId ~= 0 then ProfileInfo.forUserId(userId) else nil)
 	end
 end
 
@@ -281,13 +224,19 @@ end
 
 -- Build the screens + teleporter map for every station (call once, server-side).
 function QueueDisplay.build(stations: { any })
+	local template = screenTemplate()
+	if not template then
+		warn(string.format("[QueueDisplay] ReplicatedStorage.Assets.Templates.%s missing — queue pad screens disabled", TEMPLATE_NAME))
+		return
+	end
 	for _, station in stations do
 		local ok, err = pcall(function()
 			byStation[station.name] = {}
 			local built = 0
 			for _, pad in station.pads do
-				if pad.panel then
-					byStation[station.name][pad.index] = buildPanel(pad.panel, screenFace(pad.panel, pad.center), station.teamSize)
+				local panel = pad.panel and buildPanel(template, pad.panel, screenFace(pad.panel, pad.center), station.teamSize)
+				if panel then
+					byStation[station.name][pad.index] = panel
 					built += 1
 				end
 			end
@@ -317,20 +266,18 @@ function QueueDisplay.apply(snapshot: { [string]: any })
 			local starting = info.launching or (info.countdown and info.starting)
 			for padIndex, refs in stationPanels do
 				local members = pads[padIndex] or {}
+				local occupied = #members > 0
 				local count = `{#members}/{teamSize}`
-				local plain, rich
 				if starting then
-					plain = "STARTING"
-					rich = colored(plain, GO)
+					refs.title.Text = colored("STARTING", GO)
 				elseif info.countdown then
 					-- The wait timer keeps the count beside it: it's the seats still open that make the
 					-- number mean anything ("2/3 · 31s" — fill it and you go sooner).
-					plain = `{count}  {info.countdown}s`
-					rich = `{count}  {colored(`{info.countdown}s`, WAITING)}`
+					refs.title.Text = `{count}  {colored(`{info.countdown}s`, WAITING)}`
 				else
-					plain, rich = count, count
+					refs.title.Text = if occupied then count else EMPTY_TITLE
 				end
-				setHeader(refs.header, plain, rich)
+				PlayerCard.setTwoState(refs.title, occupied)
 				updatePad(refs, members)
 			end
 		end

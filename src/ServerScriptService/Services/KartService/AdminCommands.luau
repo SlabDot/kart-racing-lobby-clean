@@ -1218,6 +1218,78 @@ local function cmdVolts(deps: Deps, player: Player, args: { string })
 		if ok then string.format(" (balance now %s)", tostring(deps.DataService:Get(target, "Coins"))) else " FAILED"))
 end
 
+-- /voltdrop [count] [min] [max] — scatter Volts along the racing line of EVERY live map, worth a
+-- random amount each. With no race running they land in a ring around you instead, which is what
+-- makes this usable from the lobby. /voltdrop clear sweeps whatever nobody picked up.
+local function cmdVoltDrop(_deps: Deps, player: Player, args: { string })
+	local VoltDrops = Import("VoltDropService")
+	local first = string.lower(args[1] or "")
+	if first == "clear" or first == "off" or first == "sweep" then
+		print(string.format("%s /voltdrop clear — swept %d", tag(player), VoltDrops.clear()))
+		return
+	end
+
+	local count = tonumber(args[1])
+	local min = tonumber(args[2])
+	local max = tonumber(args[3]) or (if min then min else nil)
+	if args[1] and not count then
+		warn(string.format("%s /voltdrop [count] [min] [max]   ·   /voltdrop clear", tag(player)))
+		return
+	end
+
+	local Karts = require(ReplicatedStorage.Scripts.Abilities.Util.Karts)
+	local here = Karts.getPos(Karts.findByOwner(player.UserId))
+	if not here then
+		local root = player.Character and player.Character:FindFirstChild("HumanoidRootPart")
+		here = if root and root:IsA("BasePart") then (root :: BasePart).Position else nil
+	end
+
+	local placed, maps = VoltDrops.scatter(count, min, max, here)
+	if placed == 0 then
+		warn(string.format("%s /voltdrop: nothing placed — no live map with a racing line, and nowhere to put you", tag(player)))
+		return
+	end
+	print(string.format("%s /voltdrop: %d Volts pickups %s", tag(player), placed,
+		if maps > 0 then string.format("across %d map(s)", maps) else "around you"))
+end
+
+-- /volttest [count] [min] [max] — hang Volts in the air in front of your face so the animation can
+-- actually be looked at: they pop in, spin and bob where you're aiming, and collect when you walk or
+-- drive into them. Works on foot and on a kart, in the lobby or mid-race.
+local function cmdVoltTest(_deps: Deps, player: Player, args: { string })
+	local VoltDrops = Import("VoltDropService")
+	local count = tonumber(args[1])
+	if args[1] and not count then
+		warn(string.format("%s /volttest [count] [min] [max]", tag(player)))
+		return
+	end
+	local placed = VoltDrops.dropInFront(player, count, tonumber(args[2]), tonumber(args[3]))
+	if placed == 0 then
+		warn(string.format("%s /volttest: nowhere to put them — no character and no kart", tag(player)))
+		return
+	end
+	print(string.format("%s /volttest: %d in front of you — drive into one to collect it, /voltdrop clear to sweep",
+		tag(player), placed))
+end
+
+-- /voltrush [on|off|auto] — the "volt day" switch: every race starts with the track scattered.
+-- `auto` clears the override and hands it back to the calendar in VoltDropConfig.
+local function cmdVoltRush(_deps: Deps, player: Player, args: { string })
+	local VoltDropConfig = require(ReplicatedStorage.Config.VoltDropConfig)
+	local wanted = string.lower(args[1] or "")
+	if wanted == "auto" or wanted == "reset" then
+		workspace:SetAttribute(VoltDropConfig.Rush.Attr, nil)
+	elseif wanted ~= "" and wanted ~= "status" then
+		workspace:SetAttribute(VoltDropConfig.Rush.Attr, wanted ~= "off" and wanted ~= "0" and wanted ~= "false")
+	end
+	local override = workspace:GetAttribute(VoltDropConfig.Rush.Attr)
+	print(string.format("%s /voltrush: %s (%s) — %d per race, %d-%d Volts each",
+		tag(player),
+		if VoltDropConfig.rushActive() then "ON" else "off",
+		if type(override) == "boolean" then "forced" else "by calendar",
+		VoltDropConfig.Rush.Count, VoltDropConfig.Rush.MinVolts, VoltDropConfig.Rush.MaxVolts))
+end
+
 -- /give <kind> <id> [qty] [player] — the one grant command; every kind routes through AdminGifts, so
 -- it hands over exactly what a purchase would.
 --   /give volts 5000 [player]          /give item crate_gold 3 [player]
@@ -1564,6 +1636,9 @@ local HELP: { { title: string, lines: { string } } } = {
 		"/grantkart <kartId> [player]   ·   /grantability <id> [player]",
 		"/grantabilityskin <skinId> [player]",
 		"/lock [half|all]  strip ownership to see LOCKED states   ·   /unlock  grant everything",
+		"/voltdrop [count] [min] [max]  scatter Volts over every live map   ·   /voltdrop clear",
+		"/volttest [count]              hang some in front of your face to watch the pickup anim",
+		"/voltrush [on|off|auto]        volt day: every race starts scattered",
 	} },
 	{ title = "KART", lines = {
 		"/size <0.15-6 | big | small | reset> [player]   grow or shrink a kart (mass + hitbox too)",
@@ -1672,6 +1747,14 @@ handlers = {
 	football = cmdFootball,
 	volts = cmdVolts,
 	coins = cmdVolts,
+	voltdrop = cmdVoltDrop,
+	voltdrops = cmdVoltDrop,
+	dropvolts = cmdVoltDrop,
+	voltrush = cmdVoltRush,
+	voltday = cmdVoltRush,
+	volttest = cmdVoltTest,
+	testvolt = cmdVoltTest,
+	voltface = cmdVoltTest,
 	give = cmdGive,
 	gift = cmdGive,
 	grant = cmdGive,

@@ -17,6 +17,9 @@ local VFX = require(ReplicatedStorage.Scripts.Abilities.Util.VFX)
 local HandProp = require(ReplicatedStorage.Scripts.Abilities.Util.HandProp)
 local DriverActionConfig = require(ReplicatedStorage.Config.DriverActionConfig)
 local DriverActionTrack = require(ReplicatedStorage.Scripts.DriverActionTrack)
+-- The SAME original-scale store the real Mini/Giant casts use, so a preview and a cast can never
+-- disagree about what full size is (see Abilities.Util.Scale).
+local Scale = require(ReplicatedStorage.Scripts.Abilities.Util.Scale)
 
 local CollectionService = game:GetService("CollectionService")
 
@@ -142,22 +145,23 @@ end
 
 -- Play a DriverActionConfig arm overlay on the garage driver rig. Showroom clones keep their
 -- template name (= kartId), so the grip-style lookup matches the real kart; unknown names fall
--- back to the default grip clip. DriverActionTrack owns the HoldWindow loop; `releaseAfter`
--- (seconds from play) triggers the throw, mirroring the in-race play()/release() split.
--- resetKart stops a still-running/held clip.
+-- back to the default grip clip. DriverActionTrack owns the freeze-until-release semantics;
+-- `releaseAfter` (seconds from play) triggers the throw, mirroring the in-race play()/release()
+-- split. resetKart stops a still-running/held clip.
 local driverCtrl: DriverActionTrack.Control? = nil
--- The parked-in-hold-window overlay a showpiece owns, if any (see driverActionHold).
+-- The held overlay a showpiece owns, if any (see driverActionHold).
 local driverHeld: any = nil
 
--- Load the action's clip onto the garage rig, retiring whatever overlay was running. Returns nil if
--- this kart/action has no authored clip for the rig's grip style.
-local function loadDriverTrack(kart: Model, action: string): AnimationTrack?
+-- Load the action's clips onto the garage rig, retiring whatever overlay was running. Returns nil if
+-- this kart/action has no authored clip for the rig's grip style; the second return is the arm-only
+-- hold clip, nil where that style has none.
+local function loadDriverTrack(kart: Model, action: string): (AnimationTrack?, AnimationTrack?)
 	local d = driverOf(kart)
 	local hum = d and d:FindFirstChildOfClass("Humanoid")
 	local animator = hum and hum:FindFirstChildOfClass("Animator")
 	local id = DriverActionConfig.animIdFor(kart.Name, action)
 	if not (animator and id) then
-		return nil
+		return nil, nil
 	end
 	if driverCtrl then
 		driverCtrl.stop(0)
@@ -166,15 +170,17 @@ local function loadDriverTrack(kart: Model, action: string): AnimationTrack?
 	if track then
 		track.Priority = Enum.AnimationPriority.Action4
 	end
-	return track
+	local holdId = DriverActionConfig.holdClipIdFor(kart.Name, action)
+	local hold = if holdId then DriverActionTrack.load(animator :: Animator, holdId) else nil
+	return track, hold
 end
 
 function PreviewKit.driverAction(kart: Model, action: string, releaseAfter: number?)
-	local track = loadDriverTrack(kart, action)
+	local track, hold = loadDriverTrack(kart, action)
 	if not track then
 		return
 	end
-	local ctrl = DriverActionTrack.start(track, action, 0.1, DriverActionConfig.gripStyleFor(kart.Name))
+	local ctrl = DriverActionTrack.start(track, action, 0.1, DriverActionConfig.gripStyleFor(kart.Name), hold)
 	driverCtrl = ctrl
 	driverHeld = nil
 	if releaseAfter then
@@ -186,11 +192,9 @@ function PreviewKit.driverAction(kart: Model, action: string, releaseAfter: numb
 	end
 end
 
--- Showpiece variant: FREEZE the overlay on one frame of its idle window, so the driver keeps the
--- prop up for as long as the piece is on the podium. Frozen rather than looped (DriverActionTrack
--- .park vs .start): a resting piece is on screen indefinitely, so even a tight loop's rewind would
--- tick forever. Idempotent for the same action — a refresh rebuilds the showpiece, and a plain
--- restart would re-play the raise every time the panel repaints.
+-- Showpiece variant: the same frozen hold with no release scheduled, so the driver keeps the prop up
+-- for as long as the piece is on the podium. Idempotent for the same action — a refresh rebuilds the
+-- showpiece, and a plain restart would re-play the raise every time the panel repaints.
 -- Returns a token for driverActionStop; nil if this kart/action has no authored clip.
 function PreviewKit.driverActionHold(kart: Model, action: string): any?
 	-- Keep the RUNNING clip when the action is unchanged (a repaint, or stepping between two abilities
@@ -201,11 +205,11 @@ function PreviewKit.driverActionHold(kart: Model, action: string): any?
 		driverHeld = { action = action, ctrl = driverCtrl }
 		return driverHeld
 	end
-	local track = loadDriverTrack(kart, action)
+	local track, hold = loadDriverTrack(kart, action)
 	if not track then
 		return nil
 	end
-	local ctrl = DriverActionTrack.park(track, action, 0.1, DriverActionConfig.gripStyleFor(kart.Name))
+	local ctrl = DriverActionTrack.start(track, action, 0.1, DriverActionConfig.gripStyleFor(kart.Name), hold)
 	driverCtrl = ctrl
 	driverHeld = { action = action, ctrl = ctrl }
 	return driverHeld
@@ -227,7 +231,7 @@ end
 
 -- Kart-mutating transforms (scale/fade/tint) that hold then self-restore. They edit the kart in
 -- place (not a tagged spawn), so the tag-wipe in AbilityPreviews.play can't clear them — each
--- registers a reset here so a NEW preview snaps the kart back to rest (scale 1 / opaque / original
+-- registers a reset here so a NEW preview snaps the kart back to rest (true scale / opaque / original
 -- tint) instead of leaving e.g. Invisibility's fade lingering under GiantMode's scale.
 local activeXforms: { { kart: Model, reset: () -> () } } = {}
 
@@ -261,9 +265,11 @@ function PreviewKit.resetKart(kart: Model)
 
 	-- The driver rig is scaled/faded alongside the kart, so it needs the same snap back to rest — and
 	-- unconditionally: an interrupted GiantMode leaves it scaled with no registered reset of its own.
+	-- Back to the KART's rest, not to 1: PreviewKit.scale drives the pair off one value, and several
+	-- templates ship a baked scale that is not 1 (the Truck 1.211, the Skate 0.12).
 	local driver = driverOf(kart)
 	if driver then
-		driver:ScaleTo(1)
+		driver:ScaleTo(Scale.captureOriginal(kart, Scale.ORIG_ATTR))
 	end
 	PreviewKit.fadeSetter(kart, true)(0)
 end
@@ -336,8 +342,15 @@ end
 
 -- TRANSFORMS ON THE KART (survive the spin) ---------------------------------
 
-function PreviewKit.scale(kart: Model, to: number, dur: number?, hold: number?)
+-- `mult` is a MULTIPLIER of full size, matching what the real cast applies (MiniMode tweens to
+-- original * ShrinkScale) — passing it straight to ScaleTo instead is what made the preview a
+-- different size from the ability on any template whose baked scale isn't 1, and turned Mini into a
+-- 3.7x GROWTH on the Skate. Full size comes from the shared store, never from the live scale: read
+-- live, a preview fired while the kart was still shrunk captured the shrunk value as "full" and every
+-- repeat press compounded it a little smaller.
+function PreviewKit.scale(kart: Model, mult: number, dur: number?, hold: number?)
 	local driver = driverOf(kart)
+	local rest = Scale.captureOriginal(kart, Scale.ORIG_ATTR)
 	tweenScalar(kart, function()
 		return kart:GetScale()
 	end, function(v)
@@ -345,7 +358,7 @@ function PreviewKit.scale(kart: Model, to: number, dur: number?, hold: number?)
 		if driver and driver.Parent then
 			driver:ScaleTo(v)
 		end
-	end, to, dur or 0.4, hold or 0.6, 1)
+	end, rest * mult, dur or 0.4, hold or 0.6, rest)
 end
 
 -- A fade channel over a kart (and optionally its rider): call the returned setter with 0 (opaque) .. 1

@@ -44,6 +44,7 @@ type Pad = {
 	riseYaw: number,
 	riseStart: number?,
 	riseDur: number?,
+	riseSpin: number?, -- degrees this rise turns through; nil = Cfg.REVEAL_SPIN (an unlock turns further)
 }
 
 local GarageShowroom = {}
@@ -537,6 +538,9 @@ local function applyShadow(model: Model)
 		if d:IsA("BasePart") then
 			d.Color = Cfg.SHADOW_TINT
 			d.Material = Enum.Material.SmoothPlastic
+			-- Cleared with the rest of the surface detail: a wrap's MaterialVariant survives a plain
+			-- Material write and would texture the silhouette it is meant to be hidden behind.
+			d.MaterialVariant = ""
 			d.Reflectance = 0
 		elseif d:IsA("Decal") or d:IsA("Texture") then
 			(d :: any).Transparency = 1
@@ -622,7 +626,11 @@ local function placeKart(kartId: string, pad: Pad, skinId: string?, modelSkinId:
 	-- offsets by it so the VISIBLE kart stays centred (and doesn't orbit) while the turntable spins.
 	local off = model:GetPivot():PointToObjectSpace(model:GetBoundingBox().Position)
 	pad.centerOffXZ = Vector3.new(off.X, 0, off.Z)
-	return model, liftToGround
+	-- Returned at S=1, because the render loop re-grounds as `lift * GetScale()` for the Giant/Mini
+	-- previews. A template built by scaling it in Studio ships a baked Scale that is NOT 1 (the Truck
+	-- is 1.211, the Skate 0.12) while its parts are already at final size, so handing the measured lift
+	-- back raw squared that factor in — the Truck hovered 0.9 studs over the podium, the Skate sank.
+	return model, liftToGround / model:GetScale()
 end
 GarageShowroom.placeKart = placeKart
 
@@ -767,6 +775,60 @@ end
 -- Admin skin has to read ADMIN in both places.
 GarageShowroom.shownRarity = shownRarity
 
+-- Blow the stand out to white and let it fall back to the tier it is already wearing — the unlock's
+-- light. Driven from step() rather than its own loop so it lands AFTER the rainbow tint each frame;
+-- on its own it would be overwritten mid-flash on any Mythic stand.
+local flashPad: Pad? = nil
+local flashStart, flashDur = 0, 0
+
+function GarageShowroom.flashStand(pad: Pad, dur: number)
+	flashPad, flashStart, flashDur = pad, os.clock(), math.max(dur, 0.05)
+end
+
+function GarageShowroom.clearFlash()
+	local p = flashPad
+	flashPad = nil
+	if p then
+		GarageShowroom.setRarity(p, p.rarity)
+	end
+end
+
+-- Kill the lights on every stand EXCEPT this one, so the unlocked item is the only lit thing in the
+-- room. The cut is instant (a room going dark should not fade); coming back is eased from step(), and
+-- `release` starts that — a blackout with no release would leave the ring dark for the whole visit.
+local spotPad: Pad? = nil
+local spotReleased: number? = nil
+
+local function tintStand(pad: Pad, color: Color3)
+	tintNeon(pad.neon, color)
+	tintLights(pad.lights, color)
+end
+
+function GarageShowroom.spotlight(pad: Pad?)
+	spotPad, spotReleased = pad, nil
+	if not pad then
+		for _, p in pads do
+			if p.kart then
+				GarageShowroom.setRarity(p, p.rarity)
+			else
+				tintStand(p, DIM_LIGHT)
+			end
+		end
+		return
+	end
+	for _, p in pads do
+		if p ~= pad then
+			tintStand(p, DIM_LIGHT)
+		end
+	end
+end
+
+function GarageShowroom.releaseSpotlight()
+	if spotPad and not spotReleased then
+		spotReleased = os.clock()
+	end
+end
+
 function GarageShowroom.build()
 	highlightsOn = true -- a fresh build = back to browsing; never inherit a preview's "off" state
 	GarageShowroom.detachDriver()
@@ -843,6 +905,9 @@ function GarageShowroom.refreshLocked(focusIndex: number?, focusSkin: string?, f
 end
 
 function GarageShowroom.clear()
+	-- Not clearFlash/releaseSpotlight: the pads below are about to lose their karts anyway, and build()
+	-- re-tints the whole ring on the next visit.
+	flashPad, spotPad, spotReleased = nil, nil, nil
 	GarageDriver.clear()
 	driverFocus, driverKart = -1, nil
 	for _, pad in pads do
@@ -865,15 +930,16 @@ end
 -- Drop `pad` (its Upper Part + the kart riding it) to Cfg.RISE_DROP and start it easing back up over
 -- `dur` with the settling spin. step() animates it via riseStart/riseDur; used for the open cascade
 -- (staggered via `delay`) and re-fired fast on every kart switch.
-function GarageShowroom.triggerRise(pad: Pad, dur: number, delay: number?)
+function GarageShowroom.triggerRise(pad: Pad, dur: number, delay: number?, spinDeg: number?)
 	pad.riseDur = dur
 	pad.riseStart = os.clock() + (delay or 0)
 	pad.riseOffset = Cfg.RISE_DROP
 	pad.kartOffset = Cfg.RISE_DROP
-	pad.riseYaw = math.rad(Cfg.REVEAL_SPIN)
+	pad.riseSpin = spinDeg or Cfg.REVEAL_SPIN
+	pad.riseYaw = math.rad(pad.riseSpin)
 	if pad.upper and pad.upperOrigCF then
 		pad.upper:PivotTo(CFrame.new(0, Cfg.RISE_DROP, 0) * pad.upperOrigCF
-			* CFrame.Angles(0, math.rad(Cfg.REVEAL_SPIN) * Cfg.RISE_DISC_SPIN_SHARE, 0))
+			* CFrame.Angles(0, pad.riseYaw * Cfg.RISE_DISC_SPIN_SHARE, 0))
 	end
 end
 
@@ -954,7 +1020,7 @@ function GarageShowroom.step(focusIndex: number, dt: number)
 			-- the platform. Clamped, the kart rides the disc up, carries a little past it at the top, and
 			-- drops back onto it: the lag turns into a landing instead of a clipping bug.
 			p.kartOffset = math.max(Cfg.RISE_DROP * (1 - easeSettle(tKart)), p.riseOffset)
-			p.riseYaw = math.rad(Cfg.REVEAL_SPIN) * (1 - easeOutCubic(tSpin))
+			p.riseYaw = math.rad(p.riseSpin or Cfg.REVEAL_SPIN) * (1 - easeOutCubic(tSpin))
 			-- The platform turns only a fraction of the kart's spin, so the kart out-turns the furniture
 			-- it is standing on instead of the pair rotating as one welded piece.
 			p.upper:PivotTo(CFrame.new(0, p.riseOffset, 0) * p.upperOrigCF
@@ -1013,6 +1079,40 @@ function GarageShowroom.step(focusIndex: number, dt: number)
 					tintLights({ g }, c)
 				end
 			end
+		end
+	end
+	-- Re-asserted every frame while it holds, not written once: the rainbow loop above repaints its
+	-- stands unconditionally, and a Mythic neighbour would otherwise light itself back up mid-blackout.
+	if spotPad then
+		local e = if spotReleased then (now - spotReleased) / Cfg.Unlock.SPOT_RESTORE else 0
+		if e >= 1 then
+			spotPad, spotReleased = nil, nil
+			for _, p in pads do
+				if p.kart then
+					GarageShowroom.setRarity(p, p.rarity)
+				else
+					tintStand(p, DIM_LIGHT)
+				end
+			end
+		else
+			for _, p in pads do
+				if p ~= spotPad then
+					local lit = if p.kart then RarityConfig.color(p.rarity) else DIM_LIGHT
+					tintStand(p, DIM_LIGHT:Lerp(lit, e * e))
+				end
+			end
+		end
+	end
+	if flashPad then
+		local t = (now - flashStart) / flashDur
+		if t >= 1 or not flashPad.model.Parent then
+			GarageShowroom.clearFlash()
+		else
+			-- Squared, so the white holds a beat before it drops into the tier rather than ramping off
+			-- linearly from the frame it lands.
+			local c = Color3.new(1, 1, 1):Lerp(RarityConfig.color(flashPad.rarity), t * t)
+			tintNeon(flashPad.neon, c)
+			tintLights(flashPad.lights, c)
 		end
 	end
 	-- Gentle idle drift around the hero shot (GarageCamera no-ops until the dolly-in lands and while

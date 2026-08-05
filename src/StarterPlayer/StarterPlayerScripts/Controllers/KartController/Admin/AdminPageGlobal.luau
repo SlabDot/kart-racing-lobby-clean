@@ -3,9 +3,9 @@
 --[[@description:
 	The Global page, reached by the GlobalMode toggle: server-wide tools rather than per-player ones.
 
-	Only the announcement is live. Duration, ImageID, the stock override and the Songs / Events /
-	Polls buttons are drawn but have no AdminActions handler behind them yet, so they say so instead
-	of failing silently -- see PARKED.
+	The announcement and the Polls block (AdminPagePolls) are live. Duration, ImageID, the stock
+	override and the Songs / Events buttons are drawn but have no AdminActions handler behind them
+	yet, so they say so instead of failing silently -- see PARKED.
 ]]
 
 local AdminKit = require(script.Parent.AdminKit)
@@ -18,7 +18,6 @@ local PARKED = {
 	Set = "a shop stock override",
 	Songs = "a music picker",
 	Events = "an event trigger",
-	Polls = "a poll builder",
 }
 
 local function boxIn(parent: Instance?, name: string): TextBox?

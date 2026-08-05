@@ -52,12 +52,70 @@ local GarageRefresh = require(script.Parent:WaitForChild("GarageRefresh"))
 local GarageNav = require(script.Parent:WaitForChild("GarageNav"))
 local GarageTiles = require(script.Parent:WaitForChild("GarageTiles"))
 local GarageActions = require(script.Parent:WaitForChild("GarageActions"))
+local GarageUnlock = require(script.Parent:WaitForChild("GarageUnlock"))
+local PlayerState = require(Controllers:WaitForChild("Shared"):WaitForChild("PlayerState"))
 
 local KartShowcaseController = {}
 
 local open = false
+-- Whether THIS showroom was opened from the training area (the M prompt), captured at Open. Training
+-- outranks Garage and the Transitions owner is active in both zones, so nothing else can tell a garage
+-- that belongs in training from one that was dragged into it. See the zone watcher in Init.
+local openedInTraining = false
 
 KartShowcaseController.setCinematic = GarageHud.setCinematic
+
+-- CHARACTER PIN -- MenuManager stands the PlayerModule controls down on the way in, but that only
+-- takes the player's INPUT away: the humanoid itself is still walkable, so a shove, a dash still in
+-- flight or anything that writes MoveTo walks a body the player can't see (the camera is 2000 studs
+-- away in the showroom) into whatever it happens to touch. Pinning the humanoid is what makes the
+-- garage a place you stand still in.
+-- Values are captured per HUMANOID rather than assumed: a respawn while the room is up hands us a
+-- fresh one, and restoring the previous character's numbers onto it would be a guess.
+local pinned: { hum: Humanoid, walk: number, jumpPower: number, jumpHeight: number }? = nil
+local respawnConn: RBXScriptConnection? = nil
+
+local function pinHumanoid(char: Model?)
+	local hum = char and char:FindFirstChildOfClass("Humanoid")
+	if not hum then
+		return
+	end
+	pinned = { hum = hum, walk = hum.WalkSpeed, jumpPower = hum.JumpPower, jumpHeight = hum.JumpHeight }
+	hum.WalkSpeed = 0
+	-- Both, because which one the humanoid obeys is Workspace.CharacterUseJumpPower; writing the
+	-- inactive one is free and means this doesn't break if that setting ever changes.
+	hum.JumpPower = 0
+	hum.JumpHeight = 0
+end
+
+local function setCharacterPinned(on: boolean)
+	if respawnConn then
+		respawnConn:Disconnect()
+		respawnConn = nil
+	end
+	local lp = Players.LocalPlayer
+	if on then
+		if not pinned then
+			pinHumanoid(lp and lp.Character)
+		end
+		if lp then
+			respawnConn = lp.CharacterAdded:Connect(function(char)
+				pinned = nil
+				pinHumanoid(char)
+			end)
+		end
+		return
+	end
+	local held = pinned
+	pinned = nil
+	-- Only if it is still the character we froze: a respawn we somehow missed already gave the player a
+	-- humanoid with its own speed, and writing ours onto it would be the restore doing the damage.
+	if held and held.hum.Parent then
+		held.hum.WalkSpeed = held.walk
+		held.hum.JumpPower = held.jumpPower
+		held.hum.JumpHeight = held.jumpHeight
+	end
+end
 
 -- Skin art that has to be fetched from the web can't be built on the frame it's first shown, so start
 -- it at OPEN — by the time the abilities rail is reached it's ready. Today that's just Wingman, whose
@@ -78,6 +136,9 @@ function KartShowcaseController.Open()
 		return
 	end
 	open = true
+	-- Read BEFORE the GarageState fire below: that is what moves the zone, and after it the answer is
+	-- whatever the showroom itself caused.
+	openedInTraining = PlayerState.isTraining()
 	prewarmAbilityArt()
 	local target = S.card.pendingTarget
 	S.card.pendingTarget = nil
@@ -113,6 +174,11 @@ function KartShowcaseController.Open()
 			-- first of them: everything below can throw, and the recovery path has to be able to let go
 			-- of whatever got as far as being acquired.
 			S.card.held = true
+			setCharacterPinned(true)
+			-- Snapshot ownership as it stands NOW: everything the profile already holds (and anything
+			-- granted while the garage was shut) must not read as a purchase on the first replication
+			-- after opening.
+			GarageUnlock.prime()
 			-- Open focused on the deep-link kart if given, else the first unlocked kart.
 			S.index = S.firstOwnedIndex()
 			if target and target.tab ~= "abilities" and target.id then
@@ -252,7 +318,8 @@ function KartShowcaseController.Close(onDone: (() -> ())?)
 end
 
 -- Every resource the garage holds, released in one idempotent call: the streaming pin, the preview
--- lens, the popups, the chrome context, the camera claim and the cloned podium karts. Close runs it
+-- lens, the popups, the chrome context, the camera claim, the character pin and the cloned podium
+-- karts. Close runs it
 -- under a fade; the Transitions owner below runs it unconditionally when the zone leaves Garage (a
 -- match starting while the showroom is open), and Open runs it if its setup throws part-way.
 function KartShowcaseController.releaseGarage()
@@ -265,11 +332,13 @@ function KartShowcaseController.releaseGarage()
 	end
 	S.card.held = false
 	open = false
+	setCharacterPinned(false)
 	-- The streaming hold is released server-side by GarageStreaming when the zone leaves Garage.
 	-- Closing mid-preview must end the session, not just the pose: its per-frame loops and delayed
 	-- bursts would otherwise keep running (and its world FX keep sitting in AbilityPreviewFX) after
 	-- the garage is gone.
 	GarageActions.stopPreview()
+	GarageUnlock.stop() -- a card mid-hold, its shine loop and the lens shudder all die with the room
 	GarageCamera.setPreview(nil, nil) -- reset the lens so a reopen starts on the clean hero shot
 	if S.card.overviewPopup then
 		S.card.overviewPopup.Visible = false
@@ -458,9 +527,25 @@ function KartShowcaseController:Start()
 			if open then
 				return "showroom still open outside the Garage zone"
 			end
+			if pinned then
+				return "character still pinned at WalkSpeed 0"
+			end
 			return if S.card.held then "showroom resources still held (camera / focus pin / pad karts)" else nil
 		end,
 	})
+
+	-- The hole the owner above cannot see: Garage -> Training is active-zone to active-zone, so no exit
+	-- fires, and a showroom opened in the LOBBY survives being pulled into the training area — the
+	-- podium left sitting under the training HUD. TrainingService refuses the pad while InGarage is set,
+	-- so this is the backstop for every other path that can stamp InTraining (admin, MatchDebug).
+	-- A garage opened FROM training is the legitimate case and is left alone.
+	PlayerState.observe(function()
+		if open and not openedInTraining and PlayerState.isTraining() then
+			-- Through the registry for the same reason the exit above is: a bare Close leaves
+			-- MenuManager reading open, and the garage can never be reopened.
+			MenuManager.close("Garage", true)
+		end
+	end)
 
 	RunService.RenderStepped:Connect(function(dt)
 		if open then
@@ -509,40 +594,35 @@ function KartShowcaseController:Start()
 		-- Repainted, not rebuilt: buying an ability only retires its padlock, and the roster it sits in is
 		-- unchanged, so the strip keeps its tiles and its scroll position.
 		DataController:OnChange("OwnedAbilities", function()
-			if open and S.mode == "abilities" then
+			if not open then
+				return
+			end
+			-- Nothing on the podium changes when an ability is bought — the kart standing there is not
+			-- the product — so this unlock has no reveal to hand over: the stand, the burst and the card
+			-- are the whole payoff.
+			GarageUnlock.claim("OwnedAbilities", if S.mode == "abilities" then S.currentAbility() else nil)
+			if S.mode == "abilities" then
 				GarageTiles.repaintLocks()
 				GarageRefresh.refresh()
 			end
 		end)
 		-- Buying the focused kart flips it from locked silhouette to its real look, so re-place it
 		-- (placeKart re-checks ownership) rather than only refreshing the panel text.
-		-- Karts owned as of the last paint, so a change can tell a PURCHASE from a grant, a rejoin or a
-		-- /lock. Only a kart that just became ours AND is the one on screen earns the reveal.
-		local ownedSnapshot: { [string]: boolean } = {}
 		DataController:OnChange("OwnedKarts", function()
 			if not open then
 				return
 			end
-			local now = Data.ownedKartSet()
-			local desc = S.currentKart()
-			local justBought = desc ~= nil and now[desc.Id] == true and ownedSnapshot[desc.Id] ~= true
-			ownedSnapshot = now
-
 			-- Ownership moved for the WHOLE lineup, not just the kart on screen: a purchase (or /lock)
 			-- has to re-place every kart whose silhouette no longer matches, because that look is baked
-			-- in at placement and cannot be toggled off.
-			GarageShowroom.refreshLocked(S.index, S.selectedSkin, S.selectedModelSkin)
-			local pad = GarageFocus.pad()
-			if pad then
-				if justBought then
-					-- Present it: drop the camera to the closer customise framing, rise the kart back up
-					-- through the podium and play the reveal cue — the same beats a kart switch uses, so
-					-- a purchase reads as "here it is" rather than the silhouette quietly gaining colour.
-					pad.camCF = GarageFocus.padCamCF(pad, true)
-					GarageFocus.moveCamera()
-					GarageShowroom.triggerRise(pad, Cfg.SWITCH_RISE_TIME)
-					GarageAudio.kartReveal(desc and desc.Rarity)
-				end
+			-- in at placement and cannot be toggled off. Handed to the unlock when the kart that just
+			-- became ours is the one being looked at, so the swap lands under its white flash instead of
+			-- the silhouette quietly gaining colour a beat before the celebration starts.
+			local desc = S.currentKart()
+			local function reveal()
+				GarageShowroom.refreshLocked(S.index, S.selectedSkin, S.selectedModelSkin)
+			end
+			if not GarageUnlock.claim("OwnedKarts", desc and desc.Id, reveal) then
+				reveal()
 			end
 			-- Repainted, NOT rebuilt: the tiles, their order and the scroll position stay put and only the
 			-- padlock and the art tint change. A rebuild here re-dealt the whole rail with a stagger and
@@ -575,17 +655,30 @@ function KartShowcaseController:Start()
 		end
 
 		DataController:OnChange("OwnedKartSkins", function()
-			if open then
+			if not open then
+				return
+			end
+			local function reveal()
 				resyncSkinSelection()
 				GarageFocus.replaceSkin(S.selectedSkin) -- recolours, or rebuilds if the lock state moved
 				GarageShowroom.refreshLocked(S.index, S.selectedSkin, S.selectedModelSkin)
 				GarageShowroom.applyFocusVisibility()
-				GarageTiles.repaintLocks()
-				GarageRefresh.refresh()
 			end
+			-- A paint is only "on the podium" while its own strip is up: anywhere else the kart is
+			-- wearing whatever is equipped, and flaring the stand for a colour that isn't on it would
+			-- celebrate the wrong thing.
+			local focused = if S.subMode == "paint" then S.selectedSkin else nil
+			if not GarageUnlock.claim("OwnedKartSkins", focused, reveal) then
+				reveal()
+			end
+			GarageTiles.repaintLocks()
+			GarageRefresh.refresh()
 		end)
 		DataController:OnChange("OwnedKartModelSkins", function()
-			if open then
+			if not open then
+				return
+			end
+			local function reveal()
 				local before = S.selectedModelSkin
 				resyncSkinSelection()
 				-- replaceModelSkin ALWAYS rebuilds (the body swaps), so unlike the paint path it is asked
@@ -601,9 +694,13 @@ function KartShowcaseController:Start()
 				end
 				GarageShowroom.refreshLocked(S.index, S.selectedSkin, S.selectedModelSkin)
 				GarageShowroom.applyFocusVisibility()
-				GarageTiles.repaintLocks()
-				GarageRefresh.refresh()
 			end
+			local focused = if S.subMode == "skins" then S.selectedModelSkin else nil
+			if not GarageUnlock.claim("OwnedKartModelSkins", focused, reveal) then
+				reveal()
+			end
+			GarageTiles.repaintLocks()
+			GarageRefresh.refresh()
 		end)
 		-- Equipping does NOT rebuild the strip. Which tiles exist is decided by ownership, and the only
 		-- per-tile equip marker was a `sub` string makeTile never renders (the authored slot has no
@@ -639,7 +736,15 @@ function KartShowcaseController:Start()
 			end
 			GarageRefresh.refresh()
 		end
-		DataController:OnChange("OwnedAbilitySkins", refreshAbilitySkins)
+		DataController:OnChange("OwnedAbilitySkins", function()
+			if not open then
+				return
+			end
+			local focused = if S.subMode == "abilitySkins" then AbilitySkins.shownSkinOf(S.currentAbility(), true) else nil
+			if not GarageUnlock.claim("OwnedAbilitySkins", focused, refreshAbilitySkins) then
+				refreshAbilitySkins()
+			end
+		end)
 		DataController:OnChange("EquippedAbilitySkins", refreshAbilitySkins)
 	end)
 end

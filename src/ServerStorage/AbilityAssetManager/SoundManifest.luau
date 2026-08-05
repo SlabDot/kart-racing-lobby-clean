@@ -308,6 +308,12 @@ return {
 		{ name = "Kart4_BananaDenis EngineReverse", id = "rbxassetid://100024876250459", folder = "Karts/Kart4_BananaDenis" },
 		{ name = "Kart4_BananaDenis BoostPop", id = "rbxassetid://128688536976469", folder = "Karts/Kart4_BananaDenis" },
 
+		{ name = "Kart3_Ambulance EngineIdle", id = "rbxassetid://87177204306031", looped = true, folder = "Karts/Kart3_Ambulance" },
+		{ name = "Kart3_Ambulance EngineDrive", id = "rbxassetid://134444515298181", folder = "Karts/Kart3_Ambulance" },
+		{ name = "Kart3_Ambulance EngineReverse", id = "rbxassetid://134304259600743", folder = "Karts/Kart3_Ambulance" },
+		{ name = "Kart3_Ambulance BoostPop", id = "rbxassetid://114945885119676", folder = "Karts/Kart3_Ambulance" },
+		{ name = "Kart3_Ambulance AmbientLoop", id = "rbxassetid://115279037860164", looped = true, folder = "Karts/Kart3_Ambulance" },
+
 		{ name = "Kart7_RoadHog EngineIdle", id = "rbxassetid://139550656465813", looped = true, folder = "Karts/Kart7_RoadHog" },
 		{ name = "Kart7_RoadHog EngineDrive", id = "rbxassetid://116430311238780", folder = "Karts/Kart7_RoadHog" },
 		{ name = "Kart7_RoadHog EngineReverse", id = "rbxassetid://134504478825980", folder = "Karts/Kart7_RoadHog" },

@@ -18,6 +18,12 @@ local PoseRelevance = {}
 -- encode against this ONE value so a kart's stream is self-consistent; the spectator's per-kart
 -- timeOffset absorbs the constant epoch, so clients never need it. Module loads at server start.
 PoseRelevance.EPOCH = workspace:GetServerTimeNow()
+-- Published because clients now DO need it. While remote karts were only ever interpolated, the
+-- per-kart timeOffset absorbed this constant and nobody had to know it. Predicting to present is
+-- different: the client has to know its own one-way latency, and the only way to measure that from a
+-- one-way stream is to compare a send time against a clock both ends share. GetServerTimeNow is that
+-- clock, but the wire carries time as ms since THIS epoch, so the client needs the epoch to compare.
+workspace:SetAttribute("Kart_PoseEpoch", PoseRelevance.EPOCH)
 
 local membersByMatch: { [string]: { [Player]: boolean } } = {}
 -- Array mirror of membersByMatch, rebuilt only on membership change so the hot path (Blink FireList,

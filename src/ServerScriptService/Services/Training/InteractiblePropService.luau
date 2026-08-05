@@ -23,6 +23,7 @@ local ServerScriptService = game:GetService("ServerScriptService")
 
 local KartCollisionGroups = require(ServerScriptService.Services.KartService.Physics.Groups)
 local KartRegistry = require(ServerScriptService.Services.KartService.Registry)
+local PhysicsGuard = require(ServerScriptService.Services.Core.PhysicsGuard)
 local MatchScene = require(game:GetService("ReplicatedStorage").Scripts.MatchScene)
 local Effects = require(game:GetService("ReplicatedStorage").Scripts.Abilities.Util.Effects)
 
@@ -245,6 +246,13 @@ end
 
 local function setOwner(prop: Prop, newOwner: Player?)
 	owner[prop.part] = newOwner
+	if newOwner then
+		-- Idempotent. From here the prop is client-simulated, which is also the only window in which
+		-- it can be handed non-finite physics.
+		PhysicsGuard.watch(prop.part, function()
+			return owner[prop.part]
+		end)
+	end
 	pcall(function()
 		prop.part:SetNetworkOwner(newOwner) -- nil = server
 	end)

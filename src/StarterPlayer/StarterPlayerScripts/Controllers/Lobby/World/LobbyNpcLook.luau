@@ -1,7 +1,7 @@
 --!strict
 --@title: LobbyNpcLook
 --[[@description:
-	Turns the ability shop merchant's head toward the local player's camera, so every client sees
+	Turns the ability shop merchant's head toward the local player's character, so every client sees
 	Armin looking at THEM rather than at whoever the server picked.
 
 	The rig is a modern constraint-driven avatar (AnimationConstraint joints, no Motor6Ds) owned by
@@ -11,6 +11,7 @@
 	parts every frame, so the server's idle clip (LobbyNpcIdle) still drives everything else.
 ]]
 
+local Players = game:GetService("Players")
 local RunService = game:GetService("RunService")
 local Workspace = game:GetService("Workspace")
 
@@ -92,11 +93,12 @@ local function bind(npc: Model, head: BasePart, torso: BasePart, neckOffset: Vec
 			onLost()
 			return
 		end
-		local camera = Workspace.CurrentCamera
+		local character = Players.LocalPlayer.Character
+		local target = character and (character:FindFirstChild("Head") or character.PrimaryPart)
 
 		local wantYaw, wantPitch, weight = 0, 0, 0
-		if camera then
-			local delta = camera.CFrame.Position - head.Position
+		if target and target:IsA("BasePart") then
+			local delta = target.Position - head.Position
 			local distance = delta.Magnitude
 			if distance > 1 then
 				local dir = torso.CFrame:VectorToObjectSpace(delta / distance)

@@ -62,6 +62,71 @@ function KartRegistry.velocityByModel(model: Instance): number?
 	return if inst and inst.state then inst.state.velocity else nil
 end
 
+-- REWIND HISTORY. Ability targeting resolves on the server against the latest pose, but the caster
+-- aimed at what their screen showed: RemoteKartView draws opponents a render delay in the past, and
+-- their cast then costs another upstream trip. At 220+ studs/s that gap is tens of studs -- wider
+-- than any hit radius -- so a fast cast resolves against a kart that has already left. Keep a short
+-- trail of stamped poses per kart so a cast can be resolved as of the moment it was aimed.
+--
+-- The entries are recorded by the SERVER off the timestamp Net/Inbound already reconstructs
+-- (poseSampleTime, driver clock mapped onto ours). A client only ever names an instant, and that
+-- instant is clamped to MAX_REWIND -- it can never supply a position. See docs/anticheat.md.
+local HISTORY_LEN = 16
+-- Furthest back a cast may be resolved. Matches Inbound's POSE_CLOCK_MAX_AGE (the oldest a pose
+-- timestamp can claim to be), so the two can't disagree about how stale "still acceptable" is.
+-- At 30Hz, HISTORY_LEN covers ~0.53s -- comfortably past this.
+KartRegistry.MAX_REWIND = 0.25
+
+local function ringIndex(counter: number): number
+	return ((counter - 1) % HISTORY_LEN) + 1
+end
+
+function KartRegistry.recordPose(inst: any, t: number, position: Vector3, yaw: number)
+	if not inst then return end
+	local hist = inst.poseHist
+	if not hist then
+		hist = table.create(HISTORY_LEN)
+		inst.poseHist = hist
+		inst.poseHistN = 0
+	end
+	local n = (inst.poseHistN or 0) + 1
+	inst.poseHistN = n
+	hist[ringIndex(n)] = { t = t, pos = position, yaw = yaw }
+end
+
+local function shortestAngle(delta: number): number
+	return (delta + math.pi) % (2 * math.pi) - math.pi
+end
+
+-- The kart's pose as of server time `t`, INTERPOLATED between the straddling snapshots. Snapping to
+-- the nearest one instead would reintroduce up to half a packet interval of error -- 33ms at 30Hz,
+-- ~7 studs at racing speed, against hit radii of 4-6. nil if this kart has no history yet (a bot,
+-- or a driver whose first pose hasn't landed), which leaves callers on the live position.
+function KartRegistry.poseAt(model: Instance, t: number): (Vector3?, number?)
+	local inst = byModel[model]
+	local hist = inst and inst.poseHist
+	local n = inst and inst.poseHistN or 0
+	if not hist or n == 0 then return nil, nil end
+
+	local newest = hist[ringIndex(n)]
+	if not newest or t >= newest.t then
+		return newest and newest.pos, newest and newest.yaw
+	end
+	local newer = newest
+	for back = 1, math.min(n, HISTORY_LEN) - 1 do
+		local older = hist[ringIndex(n - back)]
+		if not older or older.t > newer.t then break end -- ring wrapped past a stale slot
+		if older.t <= t then
+			local span = newer.t - older.t
+			local a = if span > 1e-6 then (t - older.t) / span else 0
+			return older.pos:Lerp(newer.pos, a), older.yaw + shortestAngle(newer.yaw - older.yaw) * a
+		end
+		newer = older
+	end
+	-- Older than anything we kept: the oldest snapshot is the closest honest answer.
+	return newer.pos, newer.yaw
+end
+
 -- PEAK headroom: the largest instantaneous bonus stack that is legal for a moment -- NitroBoost
 -- (+30), drift-release (+13), a fling, a client resuming after a hitch. Sizes the burst allowance
 -- only; it is NOT a speed a kart may hold.

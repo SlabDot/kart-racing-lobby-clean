@@ -29,6 +29,7 @@ local Keybinds = Import("Keybinds")
 local SlotState = require(script.Parent:WaitForChild("AbilitySlotState"))
 local HudScale = Import("HudScale")
 local PlayerState = Import("PlayerState")
+local RemoteKartView = Import("RemoteKartView")
 local IconBadge = Import("IconBadge")
 local AbilityIcon = Import("AbilityIcon")
 
@@ -202,7 +203,7 @@ function AbilityHUD.attach(): Handle
 		if not AbilityConfigs.get(equipped) then return end
 		if os.clock() < slots[i].cdEndsAt then return end
 		local req = findRemote("AbilityActivateRequest")
-		if req then req:FireServer(equipped) end
+		if req then req:FireServer(equipped, { aimTime = workspace:GetServerTimeNow() - RemoteKartView.renderDelay() }) end
 	end
 
 	for i = 1, MAX_SLOTS do

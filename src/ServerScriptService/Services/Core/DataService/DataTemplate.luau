@@ -53,6 +53,13 @@ return {
 	KartLevels = {} :: { [string]: number },
 	KartXP = {} :: { [string]: number },
 
+	-- The garage Stats sheet (see Config.ItemStatsConfig + Gameplay.ItemStatsService, the only writer):
+	-- id -> statKey -> total. Nested, and written as a WHOLE-TABLE Set per flush so the client's
+	-- OnChange fires — the live driving keys (distance, drift, bumps…) would otherwise be a write per
+	-- pose packet. A missing id or key is 0.
+	KartStats = {} :: { [string]: { [string]: number } },
+	AbilityStats = {} :: { [string]: { [string]: number } },
+
 	-- Progression (see Config.Progression): Level is 1-based, XP is progress
 	-- INTO the current level (not lifetime). XP comes from racing.
 	Level = 1,

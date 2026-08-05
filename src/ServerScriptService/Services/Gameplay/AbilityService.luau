@@ -43,6 +43,14 @@ local AbilityService = {}
 local cooldowns: { [Player]: { [string]: number } } = {}
 local cooldownScale: { [Player]: number } = {} -- admin cooldown%: 1 = normal, 0 = instant
 
+-- Fired for a REAL player cast only — past every gate in tryActivate, so bots and admin force-casts
+-- (forceActivate) never reach it. Subscribed by ItemStatsService for the garage stat sheet.
+local castListeners: { (Player, string) -> () } = {}
+
+function AbilityService.onCast(fn: (player: Player, abilityId: string) -> ())
+	table.insert(castListeners, fn)
+end
+
 -- Per-player throttle on the cosmetic animation relay (anti-spam). Abilities are
 -- cooldown-gated server-side anyway, so legitimate traffic is ~1 per several
 -- seconds; this only caps a client spamming the relay directly.
@@ -153,14 +161,29 @@ end
 local NEUTRAL_ACT = {
 	steer = 0, throttle = false, brake = false, drift = false, shift = false,
 	airborne = false, grounded = true, justJumped = false, driftTier = 0,
-	speed = 0, boosting = false, yaw = 0, velDirAngle = 0,
+	speed = 0, boosting = false, yaw = 0, velDirAngle = 0, aimTime = 0,
 }
+
+-- `aimTime` is the one act field that DOES decide who gets hit: targeting rewinds to it so a cast
+-- lands where the caster was aiming rather than where the victim has since got to. It is safe to
+-- accept from the client because it only names an instant -- the positions come from the server's
+-- own recorded pose history -- and it is clamped here to a window no wider than the one a genuinely
+-- laggy player already gets. A client asking for more just gets the oldest pose we kept.
+local function clampAimTime(raw: any): number
+	local now = workspace:GetServerTimeNow()
+	if type(raw) ~= "number" or raw ~= raw or raw <= 0 then
+		return now -- absent (HUD paths, bots, force-casts) = resolve live, the old behaviour
+	end
+	return math.clamp(raw, now - KartRegistry.MAX_REWIND, now)
+end
+
 local function sanitizeAct(raw: any)
 	if type(raw) ~= "table" then return NEUTRAL_ACT end
 	local function num(v: any): number
 		return if type(v) == "number" and v == v then v else 0
 	end
 	return {
+		aimTime = clampAimTime(raw.aimTime),
 		steer = math.clamp(num(raw.steer), -1, 1),
 		throttle = raw.throttle == true,
 		brake = raw.brake == true,
@@ -285,11 +308,17 @@ function AbilityService.tryActivate(player: Player, abilityId: string, act: any?
 	if cdUntil > now then
 		return false, "cooldown", cdUntil - now
 	end
+	-- The aim instant this cast resolves at. CanActivate below and the dispatch further down BOTH
+	-- rewind to it: a requireTarget gate judging range against the live world would reject casts the
+	-- cast itself would then have landed, which at speed is most of them.
+	local aimTime = if type(act) == "table" then tonumber(act.aimTime) else nil
 	-- Per-ability activation gate (e.g. Magnetizer needs a target in
 	-- front). Runs BEFORE we set cooldown so a no-op cast isn't
 	-- punished by an unnecessary lockout.
 	if cfg.CanActivate then
-		local ok, reason = cfg.CanActivate(player.UserId)
+		local ok, reason = Karts.withRewind(aimTime, function()
+			return cfg.CanActivate(player.UserId)
+		end)
 		-- In AbilityDevMode a target-less offensive cast is let through so abilities
 		-- (UFO, Magnetizer, requireTarget casts, …) are testable solo: it fires and
 		-- plays VFX, just hits nobody. Genuine can't-cast reasons (no-kart) still block.
@@ -310,6 +339,9 @@ function AbilityService.tryActivate(player: Player, abilityId: string, act: any?
 	-- Past every gate and past setCooldown, so this is one REAL cast: forceActivate (the admin path)
 	-- deliberately never reaches here.
 	QuestService.AddProgress(player, "abilities", 1)
+	for _, fn in castListeners do
+		task.spawn(fn, player, abilityId)
+	end
 	if cfg.OnServerActivated then
 		local ok, err = pcall(cfg.OnServerActivated, player.UserId, { act = useAct })
 		if not ok then

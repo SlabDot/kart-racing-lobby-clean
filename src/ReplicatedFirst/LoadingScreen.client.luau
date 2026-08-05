@@ -73,6 +73,7 @@ end
 
 local function fadeOut()
 	local TIME = 0.5
+	loading:SetAttribute("FadingOut", true) -- the tip rotator stops swapping rather than fading a line back in
 	for _, d in loading:GetDescendants() do
 		if d:IsA("ImageLabel") or d:IsA("ImageButton") then
 			TweenService:Create(d, TweenInfo.new(TIME), { ImageTransparency = 1 }):Play()

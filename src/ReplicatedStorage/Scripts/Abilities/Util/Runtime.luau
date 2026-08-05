@@ -31,6 +31,54 @@ local function flatten(v: Vector3): Vector3
 	return if f.Magnitude > 1e-3 then f.Unit else Vector3.new(0, 0, 1)
 end
 
+-- Flat travel velocity of a kart. Kart forward is the Body's local -X (-RightVector), NOT LookVector.
+local function kartVelocity(kart: Model?): Vector3
+	local cf = Karts.getCFrame(kart)
+	if not cf then return Vector3.zero end
+	return flatten(-cf.RightVector) * Karts.getSpeed(kart)
+end
+
+-- How long a projectile launched at `v0` and accelerating at `a` (capped at `vmax`) takes to cover
+-- `d` studs. Exported: an ability that stages its own follow-up on impact (SlimeThrow's splat) has
+-- to predict the same arrival the integrator will produce, and guessing d/speed stopped being right
+-- the moment the shot started accelerating.
+function Runtime.timeToTravel(d: number, v0: number, a: number, vmax: number): number
+	v0 = math.max(v0, 1)
+	if a <= 0 then return d / v0 end
+	-- Distance covered while still accelerating; past it the shot is at vmax and travel is linear.
+	local tCap = math.max(vmax - v0, 0) / a
+	local dCap = v0 * tCap + 0.5 * a * tCap * tCap
+	if d <= dCap then
+		return (math.sqrt(v0 * v0 + 2 * a * d) - v0) / a
+	end
+	return tCap + (d - dCap) / math.max(vmax, 1)
+end
+
+-- Where to point a shot so it meets a target moving at `targetVel`. Two passes of fixed-point on
+-- "time to reach where it'll be by then" -- converges fast for the speed ratios here and, unlike a
+-- closed-form solve, degrades to a sane lead rather than NaN when the target is outrunning the shot.
+local function interceptPoint(from: Vector3, targetPos: Vector3, targetVel: Vector3,
+	v0: number, accel: number, maxSpeed: number): Vector3
+	local t = Runtime.timeToTravel((targetPos - from).Magnitude, v0, accel, maxSpeed)
+	for _ = 1, 2 do
+		t = Runtime.timeToTravel((targetPos + targetVel * t - from).Magnitude, v0, accel, maxSpeed)
+	end
+	return targetPos + targetVel * t
+end
+
+-- Closest approach between two points moving linearly over one frame, expressed in RELATIVE space:
+-- `a` and `b` are (projectile - target) at the frame's start and end. Returns the fraction of the
+-- frame at closest approach and the distance there.
+local function closestApproach(a: Vector3, b: Vector3): (number, number)
+	local ab = b - a
+	local len2 = ab:Dot(ab)
+	local t = if len2 > 1e-8 then math.clamp(-a:Dot(ab) / len2, 0, 1) else 0
+	return t, (a + ab * t).Magnitude
+end
+
+-- Sizes the projectile's broad-phase scan only -- generous on purpose, it never decides a hit.
+local MAX_TARGET_SPEED = 320
+
 local function dirFor(entry: any, victimKart: Model, c: any): Vector3
 	if typeof(entry.dir) == "Vector3" then return flatten(entry.dir) end
 	local from = if entry.dirFrom == "caster" and c.casterPos then c.casterPos else c.origin
@@ -252,9 +300,30 @@ Runtime.registerPrim("projectile", "client", function(ctx)
 	local step = ctx.step
 	local casterBody = ctx.casterBody
 	if not casterBody then return end
+	-- `speed` is the LAUNCH speed and is integrated per frame. With step.accel the shot leaves slow
+	-- enough to read as thrown and still ends up outrunning a boosted kart, instead of having to pick
+	-- one or the other with a single constant.
+	local speed = step.speed or 90
+	local accel = step.accel or 0
+	local maxSpeed = step.maxSpeed or math.huge
+	local homing = step.homing == true
+	local hitRadius = step.hitRadius or 6
+
 	local startPos = casterBody.Position + Vector3.new(0, 2, 0)
-	local aim = ctx.victims[1] and ctx.victims[1].body.Position
-		or (startPos - casterBody.CFrame.RightVector * 30)
+	local target = ctx.victims[1]
+	-- Aim at where the target WILL be, not where it is: a kart crossing at racing speed clears the
+	-- blast radius during the shot's own flight time, so an unled shot trails behind it every time.
+	-- Homing corrects in flight and doesn't need the lead, but starting pointed at the intercept
+	-- costs it nothing. step.lead = false opts a deliberately dumb projectile out.
+	local aim: Vector3
+	if target then
+		local live = Karts.getPos(target.kart) or target.pos
+		aim = if step.lead == false
+			then live
+			else interceptPoint(startPos, live, kartVelocity(target.kart), speed, accel, maxSpeed)
+	else
+		aim = startPos - casterBody.CFrame.RightVector * 30
+	end
 	local dir = flatten(aim - startPos)
 
 	-- A colour skin (no art of its own) recolours the shot: step.skin(skinId) -> { color, tint },
@@ -294,22 +363,12 @@ Runtime.registerPrim("projectile", "client", function(ctx)
 	end
 
 	local scope = ctx.scope or Scope.new()
-	local speed = step.speed or 90
-	local homing = step.homing == true
 	local turn = math.rad(step.turnRateDeg or 140)
 	local maxFlight = step.maxFlightSec or 4
-	local hitRadius = step.hitRadius or 6
 	local flown = 0
 	local detonated = false
-
-	local function nearestTo(pos: Vector3, searchRadius: number): any?
-		local best, bestD = nil, math.huge
-		for _, opp in Karts.opponentsInRadius(pos, ctx.ownerId, searchRadius) do
-			local d = (opp.body.Position - pos).Magnitude
-			if d < bestD then best, bestD = opp, d end
-		end
-		return best
-	end
+	-- Where each candidate was at the END of last frame, so this frame's test knows how it moved.
+	local prevSeen: { [number]: Vector3 } = {}
 
 	local function detonate(pos: Vector3)
 		if detonated then return end
@@ -344,18 +403,48 @@ Runtime.registerPrim("projectile", "client", function(ctx)
 	scope:Connect(RunService.Heartbeat, function(dt)
 		if detonated or not proj.Parent then return end
 		flown += dt
-		-- ONE opponent scan per frame drives both homing and the hit test (was two full
-		-- opponentsInRadius scans). Homing searches wide; non-homing only needs the hit radius.
-		local nearest = nearestTo(proj.Position, if homing then 120 else hitRadius)
-		if homing and nearest then
-			local want = flatten(nearest.body.Position - proj.Position)
-			dir = flatten(dir:Lerp(want, math.clamp(turn * dt, 0, 1)))
+		local oldPos = proj.Position
+		-- Trapezoid, not `newSpeed * dt`: under acceleration the end-of-frame speed overstates the
+		-- whole step, and that error compounds into the hit test and the scan radius.
+		local nextSpeed = if accel > 0 then math.min(speed + accel * dt, maxSpeed) else speed
+		local stepLen = (speed + nextSpeed) * 0.5 * dt
+		speed = nextSpeed
+		-- ONE opponent scan per frame drives both homing and the hit test. The scan has to cover the
+		-- whole swept segment plus how far a kart could have moved within it -- scanning only
+		-- hitRadius (what this did) meant a target closing faster than that radius per frame was
+		-- never even a candidate on the frame it was struck.
+		local scanRadius = if homing then 120 else (hitRadius + stepLen + MAX_TARGET_SPEED * dt)
+		local candidates = Karts.opponentsInRadius(oldPos, ctx.ownerId, scanRadius)
+
+		if homing then
+			local nearest, bestD = nil, math.huge
+			for _, opp in candidates do
+				local d = (opp.pos - oldPos).Magnitude
+				if d < bestD then nearest, bestD = opp, d end
+			end
+			if nearest then
+				local want = flatten(nearest.pos - oldPos)
+				dir = flatten(dir:Lerp(want, math.clamp(turn * dt, 0, 1)))
+			end
 		end
-		local newPos = proj.Position + dir * (speed * dt)
+		local newPos = oldPos + dir * stepLen
 		proj.CFrame = CFrame.lookAt(newPos, newPos + dir)
 		if projRig and projRig.Parent then projRig.CFrame = proj.CFrame end
-		if nearest and (nearest.body.Position - newPos).Magnitude <= hitRadius then
-			detonate(newPos)
+
+		-- Swept, against every candidate: at racing speed a head-on pair closes further in one frame
+		-- than the hit radius is wide, so testing where the projectile ENDED UP misses contacts that
+		-- happened mid-frame -- the shot passes clean through. Take the earliest contact, not the
+		-- kart that happens to be nearest at the end of the step.
+		local hitAt = math.huge
+		for _, opp in candidates do
+			local endPos = opp.pos
+			local wasAt = prevSeen[opp.ownerId] or endPos
+			prevSeen[opp.ownerId] = endPos
+			local t, dist = closestApproach(oldPos - wasAt, newPos - endPos)
+			if dist <= hitRadius and t < hitAt then hitAt = t end
+		end
+		if hitAt < math.huge then
+			detonate(oldPos:Lerp(newPos, hitAt))
 		elseif flown >= maxFlight then
 			detonate(newPos)
 		end
@@ -463,15 +552,22 @@ function Runtime.compile(spec: any): any
 		local act = (ctxIn and ctxIn.act) or {}
 		local casterKart = kartModel or Karts.findByOwner(ownerId)
 		local casterBody = Karts.getBody(casterKart)
-		return {
-			ownerId = ownerId, abilityId = spec.Id, act = act,
-			forced = ctxIn and ctxIn.forcedVictimId,
-			casterKart = casterKart, casterBody = casterBody,
-			casterPos = Karts.getPos(casterKart),
-			origin = Karts.resolveOrigin(ownerId, ctxIn),
-			victims = resolveVictims(ownerId, ctxIn, shape, range),
-			scope = if surface == "client" then Scope.new() else nil,
-		}
+		-- Rewind the whole resolution -- caster and victims alike -- to the instant the caster aimed,
+		-- so range and origin are measured against ONE consistent world rather than a caster from now
+		-- and victims from then. Server only: the client is already rendering that instant, and
+		-- withRewind is inert there (no provider injected). See AbilityService's clampAimTime.
+		local aimTime = if IS_SERVER then tonumber(act.aimTime) else nil
+		return Karts.withRewind(aimTime, function()
+			return {
+				ownerId = ownerId, abilityId = spec.Id, act = act,
+				forced = ctxIn and ctxIn.forcedVictimId,
+				casterKart = casterKart, casterBody = casterBody,
+				casterPos = Karts.getPos(casterKart),
+				origin = Karts.resolveOrigin(ownerId, ctxIn),
+				victims = resolveVictims(ownerId, ctxIn, shape, range),
+				scope = if surface == "client" then Scope.new() else nil,
+			}
+		end)
 	end
 
 	local function dispatch(ownerId: number, ctxIn: any, surface: string, kartModel: Model?)

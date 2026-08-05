@@ -10,6 +10,7 @@
 	raw -1/0/+1 (sim locks driftDir on rising edge).
 ]]
 
+local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local StarterGui = game:GetService("StarterGui")
 local UserInputService = game:GetService("UserInputService")
@@ -19,6 +20,7 @@ local Types = Import("Scripts/Kart/Types")
 local RuntimeToggles = require(script.Parent:WaitForChild("RuntimeToggles"))
 local Keybinds = Import("Keybinds")
 local DebugFlags = Import("Scripts/Kart/Util/DebugFlags")
+local Zones = Import("Scripts/Zones")
 
 local InputGather = {}
 
@@ -170,7 +172,21 @@ function InputGather.startListening()
 
 end
 
+-- The showroom is reachable from the training area (M) and the player keeps their kart under it, so
+-- without this you drive around behind the podium — and out of the training pad, which is how a garage
+-- ends up in a zone it was never opened in. MenuManager's freeze only stands the CHARACTER down; a
+-- seated driver isn't using those controls.
+-- Read off the replicated attribute rather than the garage controller: kart input must not take a
+-- dependency on the lobby UI layer.
+local function showroomOpen(): boolean
+	local lp = Players.LocalPlayer
+	return lp ~= nil and lp:GetAttribute(Zones.GARAGE_ATTR) == true
+end
+
 function InputGather.snapshot(): Types.Input
+	if showroomOpen() then
+		return { tick = 0, steer = 0, throttle = false, brake = false, drift = false, slow = true }
+	end
 	-- Start-line freeze (see driveEnabled): handbrake forced on, steer zeroed, but
 	-- throttle read live so W winds the rocket-start rev; drift/brake suppressed.
 	if not InputGather.driveEnabled then
