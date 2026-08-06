@@ -12,6 +12,7 @@ local ServerScriptService = game:GetService("ServerScriptService")
 local UserService = game:GetService("UserService")
 
 local Network = require(ReplicatedStorage.Scripts.Network)
+local RateLimit = require(ReplicatedStorage.Scripts.RateLimit)
 local Import = require(script:FindFirstAncestor("Services").Import)
 local DataService = Import("DataService")
 
@@ -116,22 +117,30 @@ local function buildAbsent(userId: number): any?
 	local hit = peeked[userId]
 	if not (hit and os.clock() - hit.at < CACHE_SECONDS) then
 		local data = DataService:PeekAsync(userId)
-		hit = { at = os.clock(), data = data or false }
+		-- The name lookup is a web call of its own, so it belongs behind the SAME cache entry — read
+		-- outside it, a repeat view of one card still cost a UserService round trip every time.
+		local displayName, username = identify(userId)
+		hit = { at = os.clock(), data = data or false, displayName = displayName, username = username }
 		peeked[userId] = hit
 	end
-	local displayName, username = identify(userId)
 	-- No saved profile (or the read failed) still returns a card: the defaults give level 1, a zeroed
 	-- record and the starter loadout, which is a truthful "hasn't played" card rather than a blank one.
-	return build(userId, displayName, username, hit.data or DataService:Defaults())
+	return build(userId, hit.displayName, hit.username, hit.data or DataService:Defaults())
 end
 
 function ProfileService:Init()
 	-- One in-flight request per player: InvokeServer yields, and the absent path yields TWICE (the
 	-- profile read, then the name lookup), which is long enough for a mashed board to stack calls.
 	local busy: { [Player]: boolean } = {}
+	-- `busy` only serialises ONE lookup in flight; a client feeding fresh userIds still drives a real
+	-- DataStore read per round trip, and the GetAsync budget is server-wide.
+	local askLimit = RateLimit.New(3)
 	local remote = Network.getRemoteFunction("ProfileRequest")
 	remote.OnServerInvoke = function(player: Player, targetUserId: any): any?
 		if type(targetUserId) ~= "number" or targetUserId ~= targetUserId then
+			return nil
+		end
+		if not askLimit:CheckRate(player) then
 			return nil
 		end
 		targetUserId = math.floor(targetUserId)
@@ -153,6 +162,7 @@ function ProfileService:Init()
 	end
 	Players.PlayerRemoving:Connect(function(player)
 		busy[player] = nil
+		askLimit:CleanSource(player)
 	end)
 end
 

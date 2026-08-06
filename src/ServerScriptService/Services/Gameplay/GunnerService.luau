@@ -374,7 +374,9 @@ local function onFire(rider: Player, aimYaw: any, aimPitch: any)
 end
 
 -- Any ride `userId` is part of, from either seat. Collected first: dismount mutates `rides`.
-local function dropRidesFor(userId: number)
+-- Public because leaving a match is a second exit from a ride: without it the leaver keeps the
+-- rider weld and PlatformStand, and the only other dismount runs off a roster they are no longer on.
+function GunnerService.dropRidesFor(userId: number)
 	local drivers: { number } = {}
 	if rides[userId] then
 		table.insert(drivers, userId)
@@ -412,14 +414,14 @@ function GunnerService:Start()
 	end)
 
 	Players.PlayerRemoving:Connect(function(player)
-		dropRidesFor(player.UserId)
+		GunnerService.dropRidesFor(player.UserId)
 	end)
 
 	-- A respawn hands the rider a fresh character with no weld and no launcher, so the ride is over
 	-- in every way except the bookkeeping.
 	local function watch(player: Player)
 		player.CharacterAdded:Connect(function()
-			dropRidesFor(player.UserId)
+			GunnerService.dropRidesFor(player.UserId)
 		end)
 	end
 	for _, p in Players:GetPlayers() do

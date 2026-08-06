@@ -24,6 +24,7 @@ local PlayMenu = Import("PlayMenuController")
 local Transitions = Import("Transitions")
 local LightingController = Import("LightingController")
 local CameraKit = Import("CameraKit")
+local Notice = Import("Notice")
 
 local MatchSpectateController = {}
 
@@ -89,6 +90,27 @@ local function targetsInMatch(matchId: string): { Target }
 		return a.userId < b.userId
 	end)
 	return list
+end
+
+-- A match's karts only stream in once the server pins us, so the client can't count racers up front —
+-- but scene folders replicate to everyone, so their absence is a reliable "no match is running".
+-- Enough to keep an empty lobby from flashing the spectate UI; the server has the real answer and
+-- replies "none" when the match turns out to be empty.
+local function anyMatchScene(): boolean
+	local root = workspace:FindFirstChild(MatchScene.MATCHES_ROOT)
+	if not root then
+		return false
+	end
+	for _, scene in root:GetChildren() do
+		if scene.Name ~= MatchScene.LOBBY_SCENE then
+			return true
+		end
+	end
+	return false
+end
+
+local function nothingToWatch()
+	Notice.fail("Nothing to spectate", "No matches are running right now.")
 end
 
 local function setName(display: string, user: string?)
@@ -221,6 +243,11 @@ local function beginSpectate(matchId: string?, action: string?)
 	end
 	local prevMatchId = currentMatchId -- for "switch": wait until the server moves us off this one
 	if not spectating then
+		local live = if matchId then MatchScene.scene(matchId) ~= nil else anyMatchScene()
+		if not live then
+			nothingToWatch()
+			return
+		end
 		-- Claim BEFORE suspending: suspendOwn stops the KartCamera, whose deferred hand-back checks
 		-- whether anyone owns the camera. Claiming first makes it see us and leave the view alone.
 		CameraKit.claim(CAM_OWNER)
@@ -272,9 +299,11 @@ local function beginSpectate(matchId: string?, action: string?)
 					follow(list[1])
 				else
 					stop()
+					nothingToWatch()
 				end
 			else
 				stop()
+				nothingToWatch()
 			end
 		end
 	end)
@@ -396,6 +425,17 @@ function MatchSpectateController:Start()
 		end
 		return Enum.ContextActionResult.Pass
 	end, false, Enum.KeyCode.V)
+
+	-- The server refuses a spectate request with nothing behind it (dead board row, match emptied out
+	-- between the click and the request). Drop straight back to the lobby instead of sitting in an
+	-- empty spectate view until the 8s stream-in wait gives up.
+	Network.OnClientEvent("Spectate"):Connect(function(reason)
+		if reason ~= "none" then
+			return
+		end
+		stop()
+		nothingToWatch()
+	end)
 
 	-- Spectate is now a zone of its own (ViewMatchId with no MatchId), so leaving it — because the
 	-- match ended, because we got pulled into our own race, because we walked into training — runs

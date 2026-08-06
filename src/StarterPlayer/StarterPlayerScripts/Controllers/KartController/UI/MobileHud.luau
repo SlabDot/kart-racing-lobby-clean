@@ -16,6 +16,7 @@ local Workspace = game:GetService("Workspace")
 
 local Import = require(script:FindFirstAncestor("Controllers").Shared.Import)
 local InputGather = Import("InputGather")
+local InputMode = Import("InputMode")
 local HudScale = Import("HudScale")
 local MatchScene = Import("Scripts/MatchScene")
 local PlayerState = Import("PlayerState")
@@ -154,13 +155,8 @@ function MobileHud.isEnabled(): boolean
 	return state.enabled
 end
 
--- On for touch devices, overridden by MobileHudForce. Uses `not MouseEnabled`
--- (true on mobile + Studio's emulator), not `not KeyboardEnabled`: phones and the
--- emulator often still report a keyboard, which made that check never fire.
 local function resolveEnabled(): boolean
-	local force = Workspace:GetAttribute("MobileHudForce")
-	if typeof(force) == "boolean" then return force end
-	return UserInputService.TouchEnabled and not UserInputService.MouseEnabled
+	return InputMode.isTouch()
 end
 
 function MobileHud.attach()
@@ -201,11 +197,11 @@ function MobileHud.attach()
 	table.insert(state.conns, PlayerState.Changed:Connect(updateDriving))
 	updateDriving()
 
-	-- Live toggle from the workspace attribute (Studio-friendly).
-	table.insert(state.conns, Workspace:GetAttributeChangedSignal("MobileHudForce"):Connect(function()
+	-- Follow a live device swap (and the MobileHudForce override, which InputMode owns).
+	table.insert(state.conns, { Disconnect = InputMode.changed(function()
 		state.enabled = resolveEnabled()
 		refresh()
-	end))
+	end) } :: any)
 
 	state.enabled = resolveEnabled()
 	refresh()

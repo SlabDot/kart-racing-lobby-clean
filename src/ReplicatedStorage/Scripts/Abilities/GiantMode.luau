@@ -76,7 +76,7 @@ return Runtime.compile({
 	Id = "GiantMode",
 	Name = "Giant Mode",
 	Icon = "🦣",
-	Image = "rbxassetid://115180367627456",
+	Image = "rbxassetid://106422684546077",
 	Description = "Grow huge. You get faster and bulldoze anything you hit.",
 	Cooldown = 20.0,
 	Shape = "self",

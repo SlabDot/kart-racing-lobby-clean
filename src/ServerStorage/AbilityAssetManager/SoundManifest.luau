@@ -221,11 +221,23 @@ return {
 		-- PARKED, nothing plays it yet: the 6.5s "Based Logo Overdrive WOW" sting. Intended for a logo
 		-- reveal (boot intro / a big win beat) — wire it when that moment exists.
 		{ name = "Logo Sting", id = "rbxassetid://95134665043844", volume = 0.8, folder = "UI" },
+		-- The two toast voices (Notice.ok / Notice.fail). A toast says which it was by COLOUR, so these
+		-- carry the same split in sound and must stay short — several can land in a row after a purchase.
+		{ name = "Notif Good", id = "rbxassetid://96152422213058", volume = 0.45, folder = "UI" },
+		{ name = "Notif Bad", id = "rbxassetid://136159784468160", volume = 0.45, folder = "UI" },
 
 		-- ── Misc (kept so the ids aren't lost; rehome when wired) ────────────────
 		{ name = "TNT Fuse", id = "rbxassetid://103607738665997", folder = "Misc" },
 		{ name = "Tripmine Explosion", id = "rbxassetid://86768467751517", folder = "Misc" },
 		{ name = "Volta", id = "rbxassetid://96911548069188", folder = "Misc" },
+		-- ── Garage spray cans (GarageAudio.sprayed) ──────────────────────────────
+		-- Buying a WRAP or a SKIN is the one purchase whose product is paint, so it gets its own
+		-- payoff instead of the shared Purchase chime: the can rattles, then it sprays. The shake is
+		-- the wind-up and has to stay ahead of the hiss — SPRAY_DELAY in GarageAudio owns that gap.
+		-- Two hisses, not one, so a wrap and a skin don't sound like the same purchase.
+		{ name = "Spray Can Shake", id = "rbxassetid://106266256306777", volume = 0.45, folder = "Garage" },
+		{ name = "Spraypaint", id = "rbxassetid://87272726343109", volume = 0.5, folder = "Garage" }, -- wraps
+		{ name = "Spray Paint v2", id = "rbxassetid://138394335846442", volume = 0.5, folder = "Garage" }, -- skins
 
 		-- ── PER-KART ENGINE VOICES (KartConfigs/KartN.Sounds) ────────────────────
 		-- EngineAudio/BoostAudio look these per-kart names up first, falling back to the
@@ -266,7 +278,7 @@ return {
 
 		-- Kart5 — Lamborghini exotic
 		{ name = "Kart5 EngineIdle", id = KART_IDLE_DEFAULT, looped = true, folder = "Karts/Kart5" },
-		{ name = "Kart5 EngineDrive", id = KART_DRIVE_DEFAULT, folder = "Karts/Kart5" },
+		{ name = "Kart5 EngineDrive", id = "rbxassetid://104100891614495", folder = "Karts/Kart5" }, -- own voice, not the shared default
 		{ name = "Kart5 EngineReverse", id = KART_REVERSE_DEFAULT, folder = "Karts/Kart5" },
 		{ name = "Kart5 BoostPop", id = KART_POP_DEFAULT, folder = "Karts/Kart5" },
 
@@ -326,6 +338,12 @@ return {
 		{ name = "Tank EngineReverse", id = "rbxassetid://105787614604059", folder = "Karts/Tank" },
 		{ name = "Tank BoostPop", id = "rbxassetid://121565388369094", folder = "Karts/Tank" },
 		{ name = "Tank Shoot", id = "rbxassetid://74960722737551", folder = "Karts/Tank" },
+
+		-- Skate — its own kart id, not a Kart1 skin. Deliberately NO EngineIdle row: a board has no
+		-- engine, so KartConfigs/Skate sets EngineIdle = false and a parked board is silent.
+		{ name = "Skate EngineDrive", id = "rbxassetid://84950679033358", folder = "Karts/Skate" },
+		{ name = "Skate EngineReverse", id = "rbxassetid://136037738290842", folder = "Karts/Skate" },
+		{ name = "Skate BoostPop", id = "rbxassetid://130769311446993", folder = "Karts/Skate" },
 	},
 
 	-- ── TODO: asked for by code but with no authored id yet ────────────────────

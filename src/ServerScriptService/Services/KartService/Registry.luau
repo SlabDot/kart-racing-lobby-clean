@@ -155,17 +155,63 @@ local function baseTopSpeed(userId: number): number
 	return if typeof(base) == "number" and base > 0 then base else FALLBACK_TOP_SPEED
 end
 
+-- The sim's own ceiling is
+--   topSpeed = (BaseTopSpeed + boostBonus + sustainBonus + catchupBonus) * coinFactor * speedMult
+-- (Kart/Sim/Step/GroundedStep). Three of those four terms are ADDITIVE studs/s, which a flat multiple
+-- of BaseTopSpeed cannot express: the slower the kart, the larger a multiple the same +45 needs. That
+-- mismatch is what billed an honest racer -- catch-up band + sustain boost + a full coin stack, all
+-- legal, all at once -- as a speed hack. Both ceilings are derived from the kart's OWN stats instead,
+-- so a new kart or a retuned bonus can't silently fall outside them.
+local CATCHUP_MAX_BONUS = 45 -- Round/Catchup MAX_TOP_SPEED_BONUS
+local ABILITY_BOOST_MAX = 52 -- Abilities/NitroBoost BOOST_MAGNITUDE; boosts take the max, never stack
+local SURFACE_SPEED_MULT_MAX = 1 -- the only multipliers shipped are 1 (road) and 0.55 (off-road)
+-- Physics slop: integration differs slightly between the driver's sim and our model of it, and being
+-- a few studs/s generous costs nothing (a hack has to hold the excess to matter, and the bucket
+-- bounds that).
+local HONEST_SLOP = 1.05
+
+local function coinFactorMax(stats: any): number
+	if stats and typeof(stats.MaxCoins) == "number" and typeof(stats.CoinTopSpeedBonusPerCoin) == "number" then
+		return 1 + stats.MaxCoins * stats.CoinTopSpeedBonusPerCoin
+	end
+	return 1
+end
+
+-- The fastest this kart may AVERAGE without cheating: every additive bonus it can hold indefinitely.
+local function honestSustained(userId: number): number
+	local inst = byUserId[userId]
+	local stats = inst and inst.stats
+	local sustain = if stats and typeof(stats.SustainBoostMagnitude) == "number" then stats.SustainBoostMagnitude else 0
+	return (baseTopSpeed(userId) + sustain + CATCHUP_MAX_BONUS)
+		* coinFactorMax(stats)
+		* SURFACE_SPEED_MULT_MAX
+		* HONEST_SLOP
+end
+
+-- Sustained plus the single largest momentary boost, since boostMagnitude takes the max of whatever
+-- fired rather than summing them.
+local function honestPeak(userId: number): number
+	local inst = byUserId[userId]
+	local stats = inst and inst.stats
+	local drift = if stats and typeof(stats.DriftReleaseBoost3Magnitude) == "number"
+		then stats.DriftReleaseBoost3Magnitude
+		else 0
+	return honestSustained(userId) + math.max(ABILITY_BOOST_MAX, drift) * coinFactorMax(stats) * HONEST_SLOP
+end
+
 -- The fastest a kart could plausibly be travelling FOR AN INSTANT. Sizes burst allowances only.
 -- BOTH anti-cheat gates (the pose budget in Net/PoseGuard and the lap-progress cap in LapTracker)
 -- bound against these two numbers rather than each inventing their own, so they can never disagree
 -- about what "too fast" means. See docs/anticheat.md.
+-- max() of the two: the headroom knobs can still RAISE a ceiling during a false-positive wave, but
+-- they can no longer sit BELOW what the sim itself hands out.
 function KartRegistry.plausibleTopSpeed(userId: number): number
-	return baseTopSpeed(userId) * SPEED_HEADROOM
+	return math.max(honestPeak(userId), baseTopSpeed(userId) * SPEED_HEADROOM)
 end
 
 -- The fastest a kart may AVERAGE. This is the number that actually bounds a speed hack.
 function KartRegistry.sustainedTopSpeed(userId: number): number
-	return baseTopSpeed(userId) * sustainedHeadroom
+	return math.max(honestSustained(userId), baseTopSpeed(userId) * sustainedHeadroom)
 end
 
 return KartRegistry

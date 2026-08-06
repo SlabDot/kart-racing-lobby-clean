@@ -37,6 +37,12 @@ local STRIKE_DECAY = 3
 -- One packet's strike is (overage / allowance), so a teleport maxes it out and a nudge barely counts.
 local STRIKE_PER_PACKET_MAX = 4
 local STRIKE_LIMIT = 25
+-- How far the clamped pose may fall behind what the driver reports before we conclude OUR model is
+-- wrong and take their word for it. Strikes are weighted by real travel, so a hack's step is huge and
+-- it hits STRIKE_LIMIT long before this; what reaches it instead is a small steady overspeed we
+-- didn't budget for, and letting THAT diverge without bound is how every other client ends up
+-- watching a kart drift further behind where it actually is for the rest of the race.
+local MAX_CLAMP_DRIFT = 25
 -- Snaps in one session before the player is written to ExploitFlags. More than a couple means it
 -- isn't a bad connection.
 local CORRECTIONS_BEFORE_FLAG = 3
@@ -61,6 +67,11 @@ type Guard = {
 	-- ELSE moved the kart (unstuck, fall rescue, drown respawn, a fresh spawn) and the guard resyncs
 	-- instead of flagging. This is why no server-side teleport call site has to remember we exist.
 	lastGiven: Vector3,
+	-- What the DRIVER last claimed, which is not what we last handed out once a clamp is in play.
+	-- `step` must be measured from this: billing them from our own clamped output makes every later
+	-- step include the gap the clamp itself opened, so the overage -- and the strike weighted by it --
+	-- compounds packet over packet into a snap-back that the driver did nothing to earn.
+	lastReported: Vector3,
 	budget: number,
 	strikes: number,
 	corrections: number,
@@ -90,6 +101,7 @@ local function newGuard(position: Vector3, now: number, maxSpeed: number, refill
 		maxSpeed = maxSpeed,
 		refillSpeed = refillSpeed,
 		lastGiven = position,
+		lastReported = position,
 		budget = maxSpeed * BURST_SECONDS,
 		strikes = 0,
 		corrections = 0,
@@ -161,6 +173,7 @@ function PoseGuard.check(inst: any, player: Player, position: Vector3, now: numb
 	if not isEnabled then
 		g.lastAt = now
 		g.lastGiven = position
+		g.lastReported = position
 		return position
 	end
 
@@ -169,11 +182,12 @@ function PoseGuard.check(inst: any, player: Player, position: Vector3, now: numb
 	local live = inst.state and inst.state.position
 	if live and (live - g.lastGiven).Magnitude > 1e-3 then
 		g.lastGiven = live
+		g.lastReported = live
 		g.budget = maxSpeed * BURST_SECONDS
 		g.strikes = 0
 	end
 
-	if (position - g.lastGiven).Magnitude > HARD_TELEPORT_STUDS then
+	if (position - g.lastReported).Magnitude > HARD_TELEPORT_STUDS then
 		return nil
 	end
 
@@ -182,8 +196,9 @@ function PoseGuard.check(inst: any, player: Player, position: Vector3, now: numb
 	-- down and a 3D budget would fight the fall watchdog for every plunge, ramp launch and drown. Up
 	-- is worth nothing anyway -- lap progress is measured on XZ (RoadPath), so a kart can fly and
 	-- still gain no ground. Hovering is a known residual; see docs/anticheat.md.
-	local dx, dz = position.X - g.lastGiven.X, position.Z - g.lastGiven.Z
+	local dx, dz = position.X - g.lastReported.X, position.Z - g.lastReported.Z
 	local step = math.sqrt(dx * dx + dz * dz)
+	g.lastReported = position
 
 	local dt = math.clamp(now - g.lastAt, 0, MAX_REFILL_DT)
 	g.lastAt = now
@@ -211,12 +226,21 @@ function PoseGuard.check(inst: any, player: Player, position: Vector3, now: numb
 		-- Their reported Y stands: we're rationing ground covered, not arguing about altitude.
 		local scale = affordable / step
 		g.lastGiven = Vector3.new(g.lastGiven.X + dx * scale, position.Y, g.lastGiven.Z + dz * scale)
+		local drift = Vector3.new(position.X - g.lastGiven.X, 0, position.Z - g.lastGiven.Z).Magnitude
+		if drift > MAX_CLAMP_DRIFT then
+			log("%s clamp drifted %.0f studs without earning a snap — conceding the pose", player.Name, drift)
+			g.lastGiven = position
+			g.budget = maxSpeed * BURST_SECONDS
+			g.strikes = 0
+			return position
+		end
 		return g.lastGiven
 	end
 
 	g.strikes = 0
 	g.corrections += 1
 	g.budget = maxSpeed * BURST_SECONDS
+	g.lastReported = g.lastGiven -- they were just snapped; their next step is measured from there
 	correct(inst, g.lastGiven)
 	warn(string.format("[PoseGuard] snapped %s back (correction #%d)", player.Name, g.corrections))
 	if g.corrections == CORRECTIONS_BEFORE_FLAG then

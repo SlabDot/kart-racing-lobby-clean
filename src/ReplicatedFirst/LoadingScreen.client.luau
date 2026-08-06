@@ -6,7 +6,7 @@
 	reads PlayerGui.Loading.AbsoluteSize; a ScreenGui left in ReplicatedFirst never renders).
 
 	Holds until three things are true: the world has replicated (game.Loaded), the profile has landed
-	(player.leaderstats, which DataService builds on load), and the logo intro has finished its run.
+	(the DataReady attribute, which DataService sets on load), and the logo intro has finished its run.
 	Waiting on the intro as well as on readiness is the point — a fast load used to cut the animation
 	off mid-flight, which is what made the screen look broken rather than quick.
 
@@ -67,7 +67,7 @@ end
 
 local function ready(): boolean
 	return game:IsLoaded()
-		and player:FindFirstChild("leaderstats") ~= nil
+		and player:GetAttribute("DataReady") == true
 		and loading:GetAttribute(INTRO_ATTR) == true
 end
 
@@ -95,7 +95,7 @@ task.spawn(function()
 	end
 	if os.clock() >= deadline then
 		warn(`[LoadingScreen] gave up after {FAILSAFE_SECONDS}s (loaded={game:IsLoaded()} `
-			.. `data={player:FindFirstChild("leaderstats") ~= nil} intro={loading:GetAttribute(INTRO_ATTR)}); opening anyway`)
+			.. `data={player:GetAttribute("DataReady")} intro={loading:GetAttribute(INTRO_ATTR)}); opening anyway`)
 	end
 	fadeOut()
 	loading:Destroy()

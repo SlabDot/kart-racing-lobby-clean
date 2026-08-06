@@ -77,6 +77,20 @@ local function collect(): { string }
 		end
 	end
 
+	-- The cues a panel fires the instant it is pressed, which is too late to start streaming: cold,
+	-- the first one plays seconds after the press or not at all. Only these two folders -- they are a
+	-- dozen short files, while Music and the kart loops are large and have their own moments to load in.
+	local sounds = ReplicatedStorage:FindFirstChild("Sounds")
+	local library = sounds and sounds:FindFirstChild("SoundLibrary")
+	for _, folderName in { "UI", "Summon" } do
+		local folder = library and library:FindFirstChild(folderName)
+		for _, s in (if folder then folder:GetChildren() else {}) do
+			if s:IsA("Sound") then
+				add(s.SoundId)
+			end
+		end
+	end
+
 	return urls
 end
 

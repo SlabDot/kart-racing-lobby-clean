@@ -25,22 +25,22 @@ local ItemStatsConfig = {}
 
 -- level / xp / winRate / hitRate carry no stored key: the client derives them (GarageStats.values).
 ItemStatsConfig.Kart = {
-	{ key = "level", icon = "🏅", title = "Level", unit = "plain" },
+	{ key = "level", icon = "🏅", image = IconConfig.LEVEL, title = "Level", unit = "plain" },
 	{ key = "xp", icon = "✨", title = "XP", unit = "plain" },
-	{ key = "races", icon = "🏁", title = "Races", unit = "count" },
+	{ key = "races", icon = "🏁", image = IconConfig.RACES, title = "Races", unit = "count" },
 	{ key = "wins", icon = "🏆", image = IconConfig.TROPHY, title = "Wins", unit = "count" },
-	{ key = "winRate", icon = "📈", title = "Win Rate", unit = "percent" },
-	{ key = "podiums", icon = "🥉", title = "Podiums", unit = "count" },
+	{ key = "winRate", icon = "📈", image = IconConfig.RATE, title = "Win Rate", unit = "percent" },
+	{ key = "podiums", icon = "🥉", image = IconConfig.PODIUM, title = "Podiums", unit = "count" },
 	{ key = "bestPos", icon = "🥇", title = "Best Finish", unit = "ordinal" },
-	{ key = "laps", icon = "🔄", title = "Laps", unit = "count" },
-	{ key = "distance", icon = "🛣️", title = "Distance", unit = "distance" },
+	{ key = "laps", icon = "🔄", image = IconConfig.LAPS, title = "Laps", unit = "count" },
+	{ key = "distance", icon = "🛣️", image = IconConfig.DISTANCE, title = "Distance", unit = "distance" },
 	-- NOT IconConfig.LIGHTNING, though it is free: it is a bolt, and so is the Volts mark four rows
 	-- down. Two bolts in one list read as the same stat twice.
-	{ key = "topSpeed", icon = "💨", title = "Top Speed", unit = "speed" },
+	{ key = "topSpeed", icon = "💨", image = IconConfig.SPEED, title = "Top Speed", unit = "speed" },
 	{ key = "driveTime", icon = "⏱️", image = IconConfig.HOURGLASS, title = "Time Driven", unit = "time" },
-	{ key = "driftTime", icon = "🌀", title = "Drift Time", unit = "time" },
-	{ key = "airTime", icon = "🪂", title = "Air Time", unit = "time" },
-	{ key = "bumps", icon = "💥", title = "Bumps", unit = "count" },
+	{ key = "driftTime", icon = "🌀", image = IconConfig.DRIFT, title = "Drift Time", unit = "time" },
+	{ key = "airTime", icon = "🪂", image = IconConfig.AIR_TIME, title = "Air Time", unit = "time" },
+	{ key = "bumps", icon = "💥", image = IconConfig.BUMP, title = "Bumps", unit = "count" },
 	{ key = "casts", icon = "🎆", title = "Abilities Used", unit = "count" },
 	{ key = "hits", icon = "🎯", title = "Hits Landed", unit = "count" },
 	{ key = "hitsTaken", icon = "🛡️", title = "Hits Taken", unit = "count" },
@@ -48,12 +48,13 @@ ItemStatsConfig.Kart = {
 } :: { Row }
 
 ItemStatsConfig.Ability = {
-	{ key = "races", icon = "🏁", title = "Races Equipped", unit = "count" },
+	{ key = "races", icon = "🏁", image = IconConfig.RACES, title = "Races Equipped", unit = "count" },
 	{ key = "wins", icon = "🏆", image = IconConfig.TROPHY, title = "Wins With It", unit = "count" },
-	{ key = "winRate", icon = "📈", title = "Win Rate", unit = "percent" },
+	{ key = "winRate", icon = "📈", image = IconConfig.RATE, title = "Win Rate", unit = "percent" },
 	{ key = "casts", icon = "🎆", title = "Times Used", unit = "count" },
 	{ key = "hits", icon = "🎯", title = "Racers Hit", unit = "count" },
-	{ key = "hitRate", icon = "📊", title = "Hit Rate", unit = "percent" },
+	-- The same mark as Win Rate above: two rates are one idea, and the sheets never show both rows.
+	{ key = "hitRate", icon = "📊", image = IconConfig.RATE, title = "Hit Rate", unit = "percent" },
 	{ key = "hitsTaken", icon = "🛡️", title = "Times Hit By It", unit = "count" },
 } :: { Row }
 
@@ -112,27 +113,16 @@ function ItemStatsConfig.format(unit: string, value: number): string
 	return tostring(value)
 end
 
---[[ ART STILL NEEDED — every row above with no `image` is drawing an emoji. In upload order of how
-	much each one is worth (a row's glyph is a placeholder, not a decision):
+--[[ ART STILL NEEDED — every row above with no `image` is drawing an emoji. A row's glyph is a
+	placeholder, not a decision:
 
-	  podium/rostrum      podiums          -- 🥉 and 🥇 are two medals two rows apart; ONE podium mark
-	  first-place medal   bestPos             plus one medal reads far better than two medals
-	  chequered flag      races  (both sheets)
-	  lap arrows          laps
-	  road / route        distance
-	  speedometer         topSpeed         -- NOT a bolt: IconConfig.VOLTS already owns that shape here
-	  drift smoke         driftTime
-	  airborne kart       airTime
-	  impact burst        bumps
-	  level chevron       level
+	  first-place medal   bestPos          -- the podium mark landed; this is the other half of that pair
 	  xp spark            xp
-	  rising graph        winRate, hitRate -- one mark can serve both (they are the same idea)
 	  ability burst       casts  (both sheets)
 	  crosshair           hits   (both sheets)
 	  shield              hitsTaken (both sheets)
 
-	16 marks; a shared graph for the two rate rows makes it 15. IconConfig.LIGHTNING, .GIFT and
-	.PREMIUM are the glyphs we own that no row here wants.
+	5 marks left. IconConfig.LIGHTNING, .GIFT and .PREMIUM are the glyphs we own that no row here wants.
 ]]
 
 return ItemStatsConfig

@@ -138,6 +138,10 @@ function LobbySpawnService.returnToLobby(player: Player)
 	player:SetAttribute(Zones.QUEUE_ATTR, nil)
 	player:SetAttribute(MatchLayer.KART_ATTR, "")
 	player:SetAttribute(MatchLayer.VIEW_ATTR, "")
+	-- Match raises this for the podium and clears it over its OWN roster at teardown, so a player who
+	-- left the win screen early (already off that roster) kept it for the rest of the session and every
+	-- later cast — lobby, training, next race — was silently refused as "race-over".
+	player:SetAttribute("AbilitiesLocked", nil)
 
 	local character = player.Character
 	if not character then

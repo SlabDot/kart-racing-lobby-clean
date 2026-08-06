@@ -58,6 +58,12 @@ local PlayerState = require(Controllers:WaitForChild("Shared"):WaitForChild("Pla
 local KartShowcaseController = {}
 
 local open = false
+-- Bumped by every Open, Close and release. Open's setup yields several times (streaming, the podium
+-- build) and a panel opening over it tears the room down MID-SETUP -- the rest of that setup then
+-- claimed the camera back after the teardown had already handed it to the lobby, which is the shop
+-- that opens with the garage camera still on screen. Everything after a yield checks its own
+-- generation and bails.
+local sessionGen = 0
 -- Whether THIS showroom was opened from the training area (the M prompt), captured at Open. Training
 -- outranks Garage and the Transitions owner is active in both zones, so nothing else can tell a garage
 -- that belongs in training from one that was dragged into it. See the zone watcher in Init.
@@ -131,11 +137,95 @@ end
 -- Deep-link target (S.card.pendingTarget) captured by OpenTo before Open runs, so Open's (async,
 -- under-fade) setup can land on the right kart/ability instead of the default kart tab. Consumed
 -- once, then cleared.
+-- The two browsable lists. Both are mutated IN PLACE: GarageShowroom and GarageTiles were handed these
+-- exact tables at Init, and reassigning would leave them reading the old ones.
+--
+-- Rebuilt on every open rather than fixed at Init, which is what makes something handed over mid-session
+-- show up without a rejoin. Init runs before the profile has necessarily replicated, so it can only be
+-- the allowlist's answer; by the time the room opens, ownership is the better one.
+--
+-- Special karts (Tank/Skate) and the admin abilities belong to no catalogue — no price, no shelf, only
+-- an allowlist or an admin handing one over — so they appear for whoever has one and stay hidden from
+-- everyone else, who would otherwise be looking at a locked item with no way to get it.
+local function buildRosters()
+	local localUserId = Players.LocalPlayer.UserId
+	local ownedKarts = Data.ownedKartSet()
+	local function showsInGarage(id: string): boolean
+		if KartShopConfig.isSpecialKart(id) then
+			return KartShopConfig.isInnateKart(id, localUserId) or ownedKarts[id] == true
+		end
+		-- Skip karts that only exist as a skin's swap model (Kart8 = Kart5's Titan skin), and the
+		-- stat-preset ids (Default/Heavy) that have no template of their own.
+		return id:match("^Kart%d+$") ~= nil and not KartSkinConfig.isSkinModel(id)
+	end
+
+	table.clear(S.roster)
+	S.statMax.Speed, S.statMax.Accel, S.statMax.Brake = 1, 1, 1 -- re-derived below, not accumulated across rebuilds
+	for _, desc in KartConfigs.allDescriptors() do
+		if showsInGarage(desc.Id) then
+			table.insert(S.roster, desc)
+			S.statMax.Speed = math.max(S.statMax.Speed, desc.BaseTopSpeed)
+			S.statMax.Accel = math.max(S.statMax.Accel, desc.BaseAccel)
+			S.statMax.Brake = math.max(S.statMax.Brake, desc.BrakeAccel)
+		end
+	end
+	-- Cfg.KART_ORDER is the aisle; a kart it doesn't name falls in behind it, by rarity then Id.
+	local aisle: { [string]: number } = {}
+	for i, id in Cfg.KART_ORDER do
+		aisle[id] = i
+	end
+	table.sort(S.roster, function(a, b)
+		local oa, ob = aisle[a.Id], aisle[b.Id]
+		if oa and ob then
+			return oa < ob
+		elseif oa or ob then
+			return oa ~= nil
+		end
+		local ra, rb = RarityConfig.rank(a.Rarity), RarityConfig.rank(b.Rarity)
+		if ra ~= rb then
+			return ra < rb
+		end
+		return a.Id < b.Id
+	end)
+
+	table.clear(S.abilityRoster)
+	for _, id in AbilityConfigs.visibleIds(DataController:Get("OwnedAbilities")) do
+		table.insert(S.abilityRoster, id)
+	end
+	-- Same low-to-high aisle as the karts; the catalogue's own order read as random tiers. Sorted on the
+	-- ability's OWN tier, not the equipped skin's: keying it off a skin would reshuffle the rail every
+	-- time one was equipped. Cheapest first WITHIN a tier, the same ladder the stock shop wall sorts on,
+	-- so an ability sits in the same place in both. Alphabetical put Balloon Boost (600) ahead of Dance
+	-- Party (500) and Giant Mode (550) even though the tier is a price band -- the rail read as unordered
+	-- inside each colour.
+	table.sort(S.abilityRoster, function(a, b)
+		local ra, rb = RarityConfig.rank(AbilityShopConfig.rarityOf(a)), RarityConfig.rank(AbilityShopConfig.rarityOf(b))
+		if ra ~= rb then
+			return ra < rb
+		end
+		local pa, pb = AbilityShopConfig.priceOf(a), AbilityShopConfig.priceOf(b)
+		if pa ~= pb then
+			return pa < pb
+		end
+		local ca, cb = AbilityConfigs.get(a), AbilityConfigs.get(b)
+		return (if ca then ca.Name else a) < (if cb then cb.Name else b)
+	end)
+
+	-- Re-published even though it is the same table: the showroom latches its podium resolve against the
+	-- roster LENGTH, and a list that just grew has to unlatch it. See GarageShowroom.setRoster.
+	GarageShowroom.setRoster(S.roster)
+end
+
 function KartShowcaseController.Open()
 	if open then
 		return
 	end
 	open = true
+	sessionGen += 1
+	local gen = sessionGen
+	-- Before anything reads a roster: awaitResolved sizes the podium ring against it, and the tiles and
+	-- the focus index are both built off it further down.
+	buildRosters()
 	-- Read BEFORE the GarageState fire below: that is what moves the zone, and after it the answer is
 	-- whatever the showroom itself caused.
 	openedInTraining = PlayerState.isTraining()
@@ -156,7 +246,7 @@ function KartShowcaseController.Open()
 			-- RequestStreamAroundAsync and ReplicationFocus are server-only, so doing it here was a
 			-- no-op swallowed by a pcall. We only wait for the result.
 			GarageShowroom.awaitResolved(6)
-			if not open then -- closed during the fade-out
+			if gen ~= sessionGen then -- closed (or re-opened) during the fade-out
 				ScreenFade.fadeIn(0.25, tk)
 				return
 			end
@@ -191,6 +281,16 @@ function KartShowcaseController.Open()
 			end
 			GarageShowroom.build() -- place every kart on its podium + colour any LEDs by rarity
 			GarageShowroom.applyFocusVisibility() -- reveal only the focused kart
+			-- build() yields, and a panel opening over us tears the room down while it does. Anything
+			-- past this line CLAIMS things (the showcase context, the camera), so re-claiming them for a
+			-- session that is already over is what stranded the lobby under the garage camera.
+			if gen ~= sessionGen then
+				if not open then
+					KartShowcaseController.releaseGarage() -- hands back whatever we got as far as taking
+				end -- a NEWER open owns the room now; it will tear down what we claimed
+				ScreenFade.fadeIn(0.25, tk)
+				return
+			end
 			UI.setContext("showcase", true, "Garage")
 			-- Kick off the rise reveal: drop every Upper Part and cascade them (+ their karts) up the ring.
 			GarageShowroom.triggerRiseAll(Cfg.RISE_TIME, Cfg.RISE_STAGGER)
@@ -287,13 +387,17 @@ end
 -- onDone fires once the teardown + reveal has finished (the Panels registry waits on it before it
 -- opens the next panel, so nothing rises under our fade).
 function KartShowcaseController.Close(onDone: (() -> ())?)
-	if not open then
+	-- `S.card.held` and not `open` alone: a close that lands while Open is still setting up finds the
+	-- intent already false but the room's resources — the camera above all — very much taken. Bailing
+	-- there is what let the next panel open with the showroom camera still on screen.
+	if not open and not S.card.held then
 		if onDone then
 			onDone()
 		end
 		return
 	end
 	open = false
+	sessionGen += 1 -- any in-flight Open is now stale and stands down instead of re-claiming
 	-- Fade to black, then tear everything down UNDER black — the camera fly-back to the lobby, the
 	-- lens/kart-pose reset, and the lobby chrome coming back all happen unseen, and we reveal on the
 	-- clean lobby.
@@ -332,6 +436,7 @@ function KartShowcaseController.releaseGarage()
 	end
 	S.card.held = false
 	open = false
+	sessionGen += 1 -- the zone-driven teardown ends the session too, so a mid-setup Open stands down
 	setCharacterPinned(false)
 	-- The streaming hold is released server-side by GarageStreaming when the zone leaves Garage.
 	-- Closing mid-preview must end the session, not just the pose: its per-frame loops and delayed
@@ -375,70 +480,7 @@ function KartShowcaseController:Init()
 		end,
 	})
 
-	-- Special karts (Tank/Skate) are hidden from anyone who can't have one, so a non-admin never sees
-	-- a locked kart with no way to get it. Gated on the ALLOWLIST rather than on OwnedKarts because
-	-- this roster is built once in Init, before the profile has necessarily replicated -- an
-	-- ownership read here would race and hide an owner's own kart on first join.
-	-- Known gap: a kart handed over by /give to someone off the allowlist stays hidden until the
-	-- allowlist names them.
-	local localUserId = Players.LocalPlayer.UserId
-	local function showsInGarage(id: string): boolean
-		if KartShopConfig.isSpecialKart(id) then
-			return KartShopConfig.isInnateKart(id, localUserId)
-		end
-		-- Skip karts that only exist as a skin's swap model (Kart8 = Kart5's Titan skin), and the
-		-- stat-preset ids (Default/Heavy) that have no template of their own.
-		return id:match("^Kart%d+$") ~= nil and not KartSkinConfig.isSkinModel(id)
-	end
-
-	for _, desc in KartConfigs.allDescriptors() do
-		if showsInGarage(desc.Id) then
-			table.insert(S.roster, desc)
-			S.statMax.Speed = math.max(S.statMax.Speed, desc.BaseTopSpeed)
-			S.statMax.Accel = math.max(S.statMax.Accel, desc.BaseAccel)
-			S.statMax.Brake = math.max(S.statMax.Brake, desc.BrakeAccel)
-		end
-	end
-	-- Cfg.KART_ORDER is the aisle; a kart it doesn't name falls in behind it, by rarity then Id.
-	local aisle: { [string]: number } = {}
-	for i, id in Cfg.KART_ORDER do
-		aisle[id] = i
-	end
-	table.sort(S.roster, function(a, b)
-		local oa, ob = aisle[a.Id], aisle[b.Id]
-		if oa and ob then
-			return oa < ob
-		elseif oa or ob then
-			return oa ~= nil
-		end
-		local ra, rb = RarityConfig.rank(a.Rarity), RarityConfig.rank(b.Rarity)
-		if ra ~= rb then
-			return ra < rb
-		end
-		return a.Id < b.Id
-	end)
-	for _, id in AbilityConfigs.playerIds() do
-		table.insert(S.abilityRoster, id)
-	end
-	-- Same low-to-high aisle as the karts; playerIds() is catalogue order, which read as random tiers.
-	-- Sorted on the ability's OWN tier, not the equipped skin's: this roster is built once, so keying it
-	-- off a skin would freeze the rail in whatever was equipped at boot and reshuffle it on the next join.
-	-- Cheapest first WITHIN a tier, the same ladder the stock shop wall sorts on, so an ability sits in
-	-- the same place in both. Alphabetical put Balloon Boost (600) ahead of Dance Party (500) and Giant
-	-- Mode (550) even though the tier is a price band -- the rail read as unordered inside each colour.
-	table.sort(S.abilityRoster, function(a, b)
-		local ra, rb = RarityConfig.rank(AbilityShopConfig.rarityOf(a)), RarityConfig.rank(AbilityShopConfig.rarityOf(b))
-		if ra ~= rb then
-			return ra < rb
-		end
-		local pa, pb = AbilityShopConfig.priceOf(a), AbilityShopConfig.priceOf(b)
-		if pa ~= pb then
-			return pa < pb
-		end
-		local ca, cb = AbilityConfigs.get(a), AbilityConfigs.get(b)
-		return (if ca then ca.Name else a) < (if cb then cb.Name else b)
-	end)
-	GarageShowroom.setRoster(S.roster) -- pads pair 1:1 with roster; the scene reads it to place karts
+	buildRosters() -- pads pair 1:1 with roster; the scene reads it to place karts
 	GarageShowroom.init() -- bind KartTemplates + make the live holder
 
 	-- resolvePads() is deferred to Open() via GarageShowroom.ensureResolved(): the room is far from spawn and
@@ -726,9 +768,11 @@ function KartShowcaseController:Start()
 			if not open then
 				return
 			end
-			if S.subMode == "abilitySkins" then
-				AbilitySkins.syncTo(S.currentAbility())
-			end
+			-- Deliberately NO syncTo here. That re-parks the strip on the EQUIPPED skin, which is right
+			-- when you step to another ability (GarageNav does it there) and wrong for a data change on
+			-- the one you are looking at: buying a skin does not equip it, so re-parking threw the
+			-- selection off the skin that had just been bought and back onto Default — the podium went on
+			-- showing the stock look for something you had paid for a second earlier.
 			-- The ability tiles carry the equipped skin's name/art, so they go stale on an equip too --
 			-- not just the skin strip.
 			if S.mode == "abilities" then

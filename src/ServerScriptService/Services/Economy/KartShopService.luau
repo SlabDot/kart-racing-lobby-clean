@@ -26,6 +26,7 @@ local KartConfigs = require(Shared.Kart.Config.KartConfigs)
 local KartShopConfig = require(Config.KartShopConfig)
 local KartSkinConfig = require(Config.KartSkinConfig)
 local AnalyticsConfig = require(Config.AnalyticsConfig)
+local CatalogKinds = require(Config.CatalogKinds)
 local Import = require(script:FindFirstAncestor("Services").Import)
 local DataService = Import("DataService")
 local Analytics = Import("Analytics")
@@ -84,6 +85,24 @@ local function equipKart(player: Player, kartId: string)
 	if DataService:Get(player, "EquippedKart") ~= kartId then
 		DataService:Set(player, "EquippedKart", kartId)
 	end
+end
+
+-- Clear a revoked skin out of a per-kart equip map. The SPAWN path reads these maps without asking
+-- whether the skin is still owned (Lifecycle/Spawn), so a take-back that only touched the owned list
+-- would keep dressing the kart in the skin it just removed.
+local function unwear(player: Player, field: string, skinId: string)
+	DataService:Update(player, field, function(map)
+		if type(map) ~= "table" then
+			return map
+		end
+		local copy = table.clone(map)
+		for kartId, worn in map do
+			if worn == skinId then
+				copy[kartId] = nil
+			end
+		end
+		return copy
+	end)
 end
 
 -- Starters every profile owns for free (matches DataTemplate). Existing profiles that predate these
@@ -249,6 +268,18 @@ function KartShopService.GrantSkin(player: Player, skinId: string, source: strin
 	return true
 end
 
+-- Take a paint back (the admin gift panel). False means they didn't have it.
+function KartShopService.RevokeSkin(player: Player, skinId: string): boolean
+	local kept, removed = CatalogKinds.listWithout(DataService:Get(player, "OwnedKartSkins"), "Paints", skinId)
+	if not removed then
+		return false
+	end
+	DataService:Set(player, "OwnedKartSkins", kept)
+	unwear(player, "EquippedKartSkins", skinId)
+	refreshLiveKart(player)
+	return true
+end
+
 -- Grant a kart outright, for the paths that don't spend Volts (a Robux product, a bundle, an admin
 -- grant). True if it was newly granted.
 function KartShopService.GrantKart(player: Player, kartId: string, source: string?): boolean
@@ -264,6 +295,29 @@ function KartShopService.GrantKart(player: Player, kartId: string, source: strin
 		return list
 	end)
 	Analytics.reward(player, AnalyticsConfig.RewardKind.Kart, kartId, source or AnalyticsConfig.RewardSource.Purchase)
+	return true
+end
+
+-- Take a kart back (the admin gift panel). EquippedKart pointing at a kart they no longer own spawns
+-- nothing at all, so this re-seats them on one they do -- a stat-preset id ("Default"/"Heavy") is not a
+-- kart you can be put in, which is why the fallback matches on the numbered ones.
+function KartShopService.RevokeKart(player: Player, kartId: string): boolean
+	local kept, removed = CatalogKinds.listWithout(DataService:Get(player, "OwnedKarts"), "Karts", kartId)
+	if not removed then
+		return false
+	end
+	DataService:Set(player, "OwnedKarts", kept)
+	if DataService:Get(player, "EquippedKart") == kartId then
+		local fallback = DEFAULT_EQUIPPED
+		for _, id in kept do
+			if type(id) == "string" and id:match("^Kart%d+$") then
+				fallback = id
+				break
+			end
+		end
+		equipKart(player, fallback)
+		refreshLiveKart(player)
+	end
 	return true
 end
 
@@ -392,10 +446,11 @@ function KartShopService.GrantModelSkin(player: Player, skinId: string, source: 
 	end
 	-- Every other caller (crate roll, product, gamepass, dev top-up) is generic and would happily
 	-- hand out a dev's kart, so the refusal lives here rather than in each of them. Only two things
-	-- get past it: the owner themselves, and a duel prize.
+	-- get past it: the owner themselves, a duel prize, and an admin deliberately handing one over.
 	if KartSkinConfig.isPersonal(skin)
 		and not KartSkinConfig.isInnate(skin, player.UserId)
-		and source ~= KartShopService.DUEL_SOURCE then
+		and source ~= KartShopService.DUEL_SOURCE
+		and source ~= AnalyticsConfig.RewardSource.Admin then
 		return false
 	end
 	if KartShopService.ownsModelSkin(player, skinId) then
@@ -407,6 +462,18 @@ function KartShopService.GrantModelSkin(player: Player, skinId: string, source: 
 		return list
 	end)
 	Analytics.reward(player, AnalyticsConfig.RewardKind.KartModelSkin, skinId, source or AnalyticsConfig.RewardSource.Crate)
+	return true
+end
+
+-- Take a model skin back (the admin gift panel). False means they didn't have it.
+function KartShopService.RevokeModelSkin(player: Player, skinId: string): boolean
+	local kept, removed = CatalogKinds.listWithout(DataService:Get(player, "OwnedKartModelSkins"), "ModelSkins", skinId)
+	if not removed then
+		return false
+	end
+	DataService:Set(player, "OwnedKartModelSkins", kept)
+	unwear(player, "EquippedKartModelSkins", skinId)
+	refreshLiveKart(player)
 	return true
 end
 

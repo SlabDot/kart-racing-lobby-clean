@@ -268,6 +268,39 @@ local function dressCard(root: GuiObject, abilityId: string?, index: number): ()
 	return AbilityCard.dress(root, AbilityIcon.rarity(abilityId), AbilityCard.phaseFor(index))
 end
 
+-- An ability with no uploaded art left the slot EMPTY, which reads as a broken tile rather than as a
+-- missing icon -- and an admin-gifted ability is the case that has no art at all. So the slot always
+-- says something: whatever AbilityIcon.glyph gives it — the ability's own emoji, or the Admin tier's
+-- green "?" for a dev-only one. Same answer the admin panel's cards give (AdminKit.icon).
+local function paintIcon(icon: ImageLabel, abilityId: string?, image: string?)
+	local mark = icon:FindFirstChild("MissingIcon")
+	if type(image) == "string" and image ~= "" then
+		icon.Image = image
+		icon.Visible = true
+		if mark then
+			mark:Destroy()
+		end
+		return
+	end
+	icon.Image = ""
+	icon.Visible = true
+	local glyph, glyphColor = AbilityIcon.glyph(abilityId)
+	if not mark then
+		local label = Instance.new("TextLabel")
+		label.Name = "MissingIcon"
+		label.BackgroundTransparency = 1
+		label.Size = UDim2.fromScale(1, 1)
+		label.Font = Enum.Font.GothamBlack
+		label.TextScaled = true
+		label.TextColor3 = Color3.new(1, 1, 1)
+		label.ZIndex = icon.ZIndex
+		label.Parent = icon
+		mark = label
+	end
+	;(mark :: TextLabel).Text = glyph
+	;(mark :: TextLabel).TextColor3 = glyphColor or Color3.new(1, 1, 1)
+end
+
 local function decorateTile(tile: GuiObject, item, index: number): () -> ()
 	local label = tile:FindFirstChild("Ability", true)
 	if label and label:IsA("TextLabel") then
@@ -275,7 +308,7 @@ local function decorateTile(tile: GuiObject, item, index: number): () -> ()
 	end
 	local icon = tile:FindFirstChild("AbilityIcon", true)
 	if icon and icon:IsA("ImageLabel") then
-		icon.Image = item.image or ""
+		paintIcon(icon, item.id, item.image)
 	end
 	return dressCard(tile, item.id, index)
 end
@@ -429,10 +462,14 @@ function GridSelector.setTabContent(index: number, abilityId: string?)
 	local has = type(abilityId) == "string" and abilityId ~= ""
 	local id = if has then abilityId :: string else nil
 	if t.icon then
-		local image = if id then AbilityIcon.image(id) else nil
-		local hasImage = type(image) == "string" and image ~= ""
-		t.icon.Image = if hasImage then image :: string else ""
-		t.icon.Visible = hasImage
+		-- An EMPTY tab (no ability chosen yet) still hides outright; only a chosen one with no art falls
+		-- back to the glyph, or the untouched tabs would all show a "?" before anything is picked.
+		if id then
+			paintIcon(t.icon, id, AbilityIcon.image(id))
+		else
+			t.icon.Image = ""
+			t.icon.Visible = false
+		end
 	end
 	-- Restarted rather than left running: the shine slides along each gradient's own angle, and a new
 	-- tier rotates the rim.

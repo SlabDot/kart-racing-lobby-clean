@@ -13,6 +13,7 @@ local ReplicatedStorage = game:GetService("ReplicatedStorage")
 
 local Config = ReplicatedStorage:WaitForChild("Config")
 local AbilitySkinConfig = require(Config:WaitForChild("AbilitySkinConfig"))
+local RarityConfig = require(Config:WaitForChild("RarityConfig"))
 local AbilityConfigs = require(ReplicatedStorage:WaitForChild("Scripts"):WaitForChild("Abilities"))
 
 local Controllers = script:FindFirstAncestor("Controllers")
@@ -66,6 +67,19 @@ function AbilityIcon.rarity(abilityId: string?): string?
 		return nil
 	end
 	return AbilitySkinConfig.rarityOf(abilityId, equippedSkinId(abilityId))
+end
+
+-- The character a slot draws when there's no image, and what colour to draw it. An ADMIN ability is
+-- deliberately anonymous: a green "?" rather than its own emoji, so a gifted ability reads as one of
+-- the dev-only set at a glance instead of as a normal ability nobody else happens to have. There is no
+-- uploaded question-mark asset — this is a glyph, drawn in the Admin tier's green.
+-- Everything else keeps its emoji, uncoloured (the caller's own text colour stands).
+function AbilityIcon.glyph(abilityId: string?): (string, Color3?)
+	local cfg = if type(abilityId) == "string" then AbilityConfigs.get(abilityId) else nil
+	if cfg and cfg.AdminOnly then
+		return "?", RarityConfig.color("Admin")
+	end
+	return (cfg and cfg.Icon) or "❓", nil
 end
 
 return AbilityIcon

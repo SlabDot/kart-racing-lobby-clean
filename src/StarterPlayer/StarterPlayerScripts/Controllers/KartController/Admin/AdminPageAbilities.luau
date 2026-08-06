@@ -9,6 +9,7 @@
 local Controllers = script:FindFirstAncestor("Controllers")
 local Import = require(Controllers.Shared.Import)
 local AbilityConfigs = Import("Scripts/Abilities")
+local AbilityCard = Import("AbilityCard")
 local AdminKit = require(script.Parent.AdminKit)
 
 local AdminPageAbilities = {}
@@ -37,6 +38,12 @@ function AdminPageAbilities.build(section: Frame, ctx: AdminKit.Ctx)
 			name.Text = cfg.Name
 		end
 		AdminKit.icon(node, cfg.Image)
+		-- The dev-only half of the list wears the Admin tier's green (body + rim + halo), the same art
+		-- the garage gives it. It is also the divider: this page lists the player roster first and the
+		-- admin one after it, with nothing but order to say where one ends and the other begins.
+		if cfg.AdminOnly then
+			AbilityCard.paint(node, "Admin")
+		end
 
 		local btn = AdminKit.clicker(node)
 		ctx.motion(btn)

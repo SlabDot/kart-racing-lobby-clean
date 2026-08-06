@@ -14,11 +14,16 @@
 
 local Players = game:GetService("Players")
 
+local Haptics = require(script.Parent:WaitForChild("Haptics"))
+
 local CameraShake = {}
 
 -- One dial over every shake in the game, for when the whole thing needs to come down (or up)
 -- without re-balancing each feeder against the others.
 local MASTER = 1.0
+
+-- The player's own dial on top of MASTER (Settings > Video). 0 means the lens never moves.
+local SHAKE_PREF = "Setting_CameraShake"
 
 -- Trauma: amplitude is a power of trauma, so a small hit is a tap and a big one is a slam rather
 -- than the linear middle-ground that reads as constant wobble. The exponent is under 2 on purpose --
@@ -47,6 +52,7 @@ local KICK_ROLL_PER_STUD = math.rad(2.0)
 
 local player = Players.LocalPlayer
 local reduced = false
+local userScale = 1
 local watching = false
 
 local trauma = 0
@@ -59,17 +65,30 @@ local function ensureWatch()
 	watching = true
 	local function read()
 		reduced = player:GetAttribute("Setting_ReducedMotion") == true
+		userScale = math.clamp(tonumber(player:GetAttribute(SHAKE_PREF)) or 1, 0, 2)
 	end
 	read()
 	player:GetAttributeChangedSignal("Setting_ReducedMotion"):Connect(read)
+	player:GetAttributeChangedSignal(SHAKE_PREF):Connect(function()
+		read()
+		if userScale <= 0 then -- drop what is already swinging, or the lens keeps moving after the switch
+			trauma, kick, kickVel = 0, Vector3.zero, Vector3.zero
+		end
+	end)
 end
 
 -- amount is 0..1 trauma. worldDir (optional, need not be unit) also punches the lens along that
 -- direction -- pass the direction the hit pushed you, not the direction it came from.
 function CameraShake.impulse(amount: number, worldDir: Vector3?)
 	ensureWatch()
-	if reduced or amount ~= amount or amount <= 0 then return end
-	amount = math.min(amount * MASTER, 1)
+	if amount ~= amount or amount <= 0 then return end
+	-- Rumble rides the same call every impact already makes, so a feeder never has to remember to buzz
+	-- as well as shake. Sent BEFORE the ReducedMotion gate on purpose: that setting is about what the
+	-- CAMERA does to your eyes — a player who turns it off to stop the lens moving has not asked to
+	-- stop feeling hits, and Haptics has its own switch (Setting_Vibration).
+	Haptics.impulse(amount)
+	if reduced or userScale <= 0 then return end
+	amount = math.min(amount * MASTER * userScale, 1)
 	trauma = math.min(1, trauma + amount)
 	if worldDir and worldDir.Magnitude > 1e-3 then
 		kickVel += worldDir.Unit * (KICK_SPEED * amount)
@@ -80,6 +99,9 @@ function CameraShake.reset()
 	trauma = 0
 	kick = Vector3.zero
 	kickVel = Vector3.zero
+	-- Whoever resets the shake is tearing down the thing that caused it (a kart despawn, a zone
+	-- change), and rumble is hardware state that outlives the script unless it is told otherwise.
+	Haptics.stop()
 end
 
 function CameraShake.apply(cf: CFrame, dt: number): CFrame
@@ -98,7 +120,7 @@ function CameraShake.apply(cf: CFrame, dt: number): CFrame
 	end
 
 	local amp = trauma ^ TRAUMA_EXP
-	if reduced or (amp < 1e-4 and kick.Magnitude < 1e-3) then
+	if reduced or userScale <= 0 or (amp < 1e-4 and kick.Magnitude < 1e-3) then
 		return cf
 	end
 

@@ -260,6 +260,23 @@ local function sync()
 	applyGarageBloom()
 end
 
+local lastZone: string? = nil
+
+-- An in-lobby match ends by clearing MatchId, and the closing Intermission can miss you entirely (leave
+-- the win screen and you're off the match roster before it is sent) -- so arena -> lobby is itself the
+-- end of the match. Zone-gated, not attribute-gated: in the dedicated match place nobody carries a
+-- MatchId, the zone never reaches Match, and the phase flag stays the only authority there.
+local function onZoneChanged()
+	local zone = PlayerState.get()
+	local left = lastZone == Zones.Zone.Match or lastZone == Zones.Zone.Spectate
+	lastZone = zone
+	if left and Zones.isLobbySide(zone) then
+		matchActive = false
+		currentMapName = nil
+	end
+	sync()
+end
+
 -- Spectating a match from the lobby wants the OnKart (arena) look even though the local player has no
 -- MatchId. MatchSpectateController toggles this on begin/stop.
 function LightingController.setSpectating(active: boolean)
@@ -313,7 +330,8 @@ function LightingController:Start()
 		warn("[LightingController] Assets.Lightning missing; lighting swap disabled")
 		return
 	end
-	PlayerState.Changed:Connect(sync)
+	lastZone = PlayerState.get()
+	PlayerState.Changed:Connect(onZoneChanged)
 	ReplicatedStorage:GetAttributeChangedSignal(LOBBY_LIGHTING_ATTR):Connect(sync)
 	-- Fires both when the player picks an option and when the saved profile hydrates on join.
 	Players.LocalPlayer:GetAttributeChangedSignal(LOBBY_TIME_PREF):Connect(sync)

@@ -6,7 +6,8 @@
 	this table sells at DefaultPrice. Disabled abilities are unbuyable (server checks the
 	catalog flag, not price).
 
-	Also the source of an ability's RARITY tier, which the garage colours its cards by.
+	Also the source of an ability's RARITY tier, which the garage colours its cards by. Admin-only
+	abilities short-circuit to the Admin tier — they have no price to derive one from.
 	Abilities carry no Rarity field of their own the way karts do, so rather than add a second
 	hand-maintained ladder that can drift out of step with the economy, the tier is DERIVED from
 	price: an expensive ability reads as a rare one, and pricing a new ability tiers it for free.
@@ -49,10 +50,26 @@ function AbilityShopConfig.priceOf(id: string): number
 	return AbilityShopConfig.Prices[id] or AbilityShopConfig.DefaultPrice
 end
 
+-- Lazy, and the only require in this file that isn't a config: the ability CATALOGUE pulls in every
+-- ability module, and most callers here only want a price. Load-order matters too — this config is
+-- required from Config/, which resolves before Scripts/.
+local function isAdminAbility(id: string): boolean
+	local ok, AbilityConfigs = pcall(function()
+		return require(game:GetService("ReplicatedStorage").Scripts.Abilities)
+	end)
+	return ok and (AbilityConfigs :: any).isAdminOnly(id)
+end
+
 function AbilityShopConfig.rarityOf(id: string): string
 	local override = AbilityShopConfig.RarityOverrides[id]
 	if override then
 		return override
+	end
+	-- Admin abilities are unpriced, so the band below would tier them off DefaultPrice and paint them
+	-- like any bought ability. They aren't bought at all — they arrive by gift — so they wear the tier
+	-- that means exactly that. Checked after the overrides so a specific id can still be pinned.
+	if isAdminAbility(id) then
+		return "Admin"
 	end
 	local price = AbilityShopConfig.priceOf(id)
 	for _, band in AbilityShopConfig.RarityBands do

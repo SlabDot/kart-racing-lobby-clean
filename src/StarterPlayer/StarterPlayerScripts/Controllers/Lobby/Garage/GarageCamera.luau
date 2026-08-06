@@ -111,25 +111,32 @@ function GarageCamera.exit()
 	active = false
 	entryDone = false
 	camAim, lastAim, aimBlend = nil, nil, 0 -- leaving mid-preview must not leave the lens tracking a dead point
+	-- Kill the move in flight FIRST. The dolly-in and every podium glide is a 0.75s tween on CFrame AND
+	-- FieldOfView, and unclaiming does not stop it: leave the garage while one is running -- open it and
+	-- press a menu, step a kart and walk out -- and it goes on writing both for the rest of its run,
+	-- straight over the lobby view restored just below, then fights the player camera for what is left.
+	-- That is the garage view that "sometimes" came back to the lobby with you.
+	CameraKit.cancel()
 	-- Restore the pre-garage camera instantly (the ~2000-stud tween would fly across the map, so the
 	-- caller hides this under a fade). Self-restore from our own snapshot — see enter().
-	local restoredType = nil
 	if pushed then
 		local c = Workspace.CurrentCamera
 		if c and savedCF then
 			c.CFrame = savedCF
 			c.FieldOfView = savedFov or c.FieldOfView
 			c.CameraType = savedType or c.CameraType
-			restoredType = c.CameraType
 		end
 		savedCF, savedType, savedFov = nil, nil, nil
 		pushed = false
 	end
 	CameraKit.unclaim(CAM_OWNER)
-	-- The snapshot is only worth restoring if something still drives what it points at. Opening the
-	-- garage from a kart saves Scriptable; if the kart went away while we were in here (or we never
-	-- got as far as taking the snapshot on a rapid toggle), restoring it strands the view.
-	if restoredType ~= Enum.CameraType.Custom and not CameraKit.isOwned() then
+	-- Nobody else driving => the camera has to be the player's own again, and release() is the only
+	-- thing that says so properly. Unconditional now, where it used to trust a restored `Custom` to
+	-- sort itself out: the snapshot can name a humanoid that no longer exists (a respawn while the
+	-- showroom was up), and Custom with a stale subject doesn't re-target until the next CharacterAdded.
+	-- Someone else claiming (a kart) means the view is theirs, and the snapshot was already written
+	-- above for them to overwrite.
+	if not CameraKit.isOwned() then
 		CameraKit.release()
 	end
 end

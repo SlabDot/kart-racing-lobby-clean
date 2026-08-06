@@ -23,6 +23,16 @@ cfg.Icon = "🛹" -- emoji fallback for wherever Image isn't used
 cfg.Image = "rbxassetid://125158082063213"
 cfg.Rarity = "Admin"
 
+-- Voice: wheels on pavement, not an engine. Names resolve from the SoundLibrary (see
+-- AbilityAssetManager/SoundManifest). `false` rather than unset on the idle: a parked board is
+-- SILENT, where leaving it unset would fall back to the shared car idle.
+cfg.Sounds = {
+	EngineIdle = false,
+	EngineDrive = "Skate EngineDrive",
+	EngineReverse = "Skate EngineReverse",
+	BoostPop = "Skate BoostPop",
+}
+
 -- A board turns on the rider leaning, not on a steering rack, so it gets more authority than the
 -- ATV it used to sit on -- especially at speed and in the air, where the hop and double jump leave
 -- you committed far more often than on a kart.

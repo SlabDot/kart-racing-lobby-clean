@@ -47,27 +47,54 @@ local ABILITY_KEYS = {
 	Enum.KeyCode.T, Enum.KeyCode.Y, Enum.KeyCode.N,
 }
 
--- Only the first few slots get a pad button; a controller runs out of free buttons past that.
-local ABILITY_PAD = { Enum.KeyCode.ButtonX, Enum.KeyCode.ButtonA, Enum.KeyCode.ButtonL1 }
+-- Square, Triangle, Cross -- one per slot a player actually has. DEFAULT_SLOTS is 3 and the rack is a
+-- fixed width, so slots 4+ only exist behind an admin widen; binding the D-pad to them spent four
+-- buttons on something nobody can cast and took them away from the panel shortcuts and the training
+-- controls, which every pad player needs.
+--
+-- Cross is the awkward one: ButtonA is the gamepad's UI-activate button, so Roblox delivers it with
+-- gameProcessed set whenever anything is selectable, and dropping processed presses is what made it
+-- dead here before. AbilityClient now lets pad presses through that check and gates on the real
+-- question instead (no picker, no panel open) -- see the InputBegan there. All three double as lobby
+-- shortcuts (GamepadNavController), which is safe because those stand down the moment you hold a kart.
+local ABILITY_PAD = { Enum.KeyCode.ButtonX, Enum.KeyCode.ButtonY, Enum.KeyCode.ButtonA }
 
 local Actions: { Action } = {
+	-- PAD: triggers are the pedals (R2 gas, L2 brake), both shoulders drift, and the LEFT STICK IS THE
+	-- ONLY STEERING -- the D-pad is deliberately not a fallback, it belongs to the abilities and the
+	-- panel shortcuts. Steering and `brake` (REVERSE, a distinct action from `slow`) therefore carry no
+	-- gamepad bind at all: both live on stick axes, which InputGather owns directly, since an axis has
+	-- no place in a bind list (Keybinds.isDown answers about buttons) and so is not rebindable.
 	{ id = "steerLeft", title = "Steer Left", group = "movement", touch = true,
-		keyboard = { Enum.KeyCode.A, Enum.KeyCode.Left }, gamepad = { Enum.KeyCode.DPadLeft } },
+		keyboard = { Enum.KeyCode.A, Enum.KeyCode.Left } },
 	{ id = "steerRight", title = "Steer Right", group = "movement", touch = true,
-		keyboard = { Enum.KeyCode.D, Enum.KeyCode.Right }, gamepad = { Enum.KeyCode.DPadRight } },
+		keyboard = { Enum.KeyCode.D, Enum.KeyCode.Right } },
 	{ id = "throttle", title = "Accelerate", group = "movement", touch = true,
 		keyboard = { Enum.KeyCode.W, Enum.KeyCode.Up }, gamepad = { Enum.KeyCode.ButtonR2 } },
+	-- L2 is BOTH, on purpose. Every modern console racer (Gran Turismo, Forza) puts the brake on the
+	-- left trigger and lets it become reverse once the car has stopped, so reverse never gets a button
+	-- of its own -- and on a keyboard these stay separate keys, which is why they are still two actions.
+	-- The shared default is registered in INTENTIONAL_SHARED below so the duplicate audit stays useful.
 	{ id = "brake", title = "Reverse", group = "movement", touch = true,
 		keyboard = { Enum.KeyCode.S, Enum.KeyCode.Down }, gamepad = { Enum.KeyCode.ButtonL2 } },
+	-- R1 alone, not either shoulder: L1 is the UI back button everywhere in this game (PadHint.BACK), and
+	-- a drift bind on it means the press that closes the garage over training also lurches the kart.
 	{ id = "drift", title = "Drift", group = "movement", touch = true,
-		keyboard = { Enum.KeyCode.LeftShift, Enum.KeyCode.RightShift }, gamepad = { Enum.KeyCode.ButtonR1 } },
+		keyboard = { Enum.KeyCode.LeftShift, Enum.KeyCode.RightShift },
+		gamepad = { Enum.KeyCode.ButtonR1 } },
 	{ id = "slow", title = "Brake", group = "movement",
-		keyboard = { Enum.KeyCode.Space }, gamepad = { Enum.KeyCode.ButtonB } },
+		keyboard = { Enum.KeyCode.Space }, gamepad = { Enum.KeyCode.ButtonL2 } },
+	-- L3, the last free button once the triggers took the pedals, both shoulders took drift and the face
+	-- cluster went to abilities. Clicking the STEERING stick would be a bad home for anything you reach
+	-- for mid-corner (which is why lookBehind sits on R3, not L3) — but unstuck is pressed when you are
+	-- already stopped and stuck, so the one thing it never collides with is steering.
 	{ id = "unstuck", title = "Unstuck", group = "movement", touch = true,
-		keyboard = { Enum.KeyCode.V }, gamepad = { Enum.KeyCode.ButtonY } },
+		keyboard = { Enum.KeyCode.V }, gamepad = { Enum.KeyCode.ButtonL3 } },
 	-- No touch flag on slow/lookBehind: MobileHud only authors steer/gas/brake/drift/unstuck.
+	-- R3, not L3: the LEFT stick is the steering stick now, and a peek you have to press it to get is
+	-- one you trigger by accident mid-corner and can't reach on purpose. Nothing else uses the right one.
 	{ id = "lookBehind", title = "Look Behind", group = "movement",
-		keyboard = { Enum.KeyCode.LeftControl, Enum.KeyCode.RightControl }, gamepad = { Enum.KeyCode.ButtonL3 } },
+		keyboard = { Enum.KeyCode.LeftControl, Enum.KeyCode.RightControl }, gamepad = { Enum.KeyCode.ButtonR3 } },
 }
 
 for slot = 1, AbilitySlotConfig.MAX_SLOTS do
@@ -104,6 +131,12 @@ end
 -- Shipping a key on two actions means one press fires both, which is exactly how V ended up on both
 -- unstuck and ability 6. Rebinding is guarded at runtime (Keybinds.set steals); this guards the
 -- defaults, at load, where a typo is cheap to find.
+-- Pairs that SHARE a default on purpose, keyed "device:action|action" with the two action ids sorted.
+-- One entry, so the audit below still catches every accidental collision.
+local INTENTIONAL_SHARED: { [string]: true } = {
+	["gamepad:brake|slow"] = true, -- one left trigger: brake, then reverse when stopped (see above)
+}
+
 for _, device in { "keyboard", "mouse", "gamepad" } do
 	local seen: { [string]: string } = {}
 	for _, a in Actions do
@@ -112,8 +145,14 @@ for _, device in { "keyboard", "mouse", "gamepad" } do
 			for _, item in list do
 				local prev = seen[item.Name]
 				if prev then
-					warn(string.format("[KeybindConfig] %s default %q is on BOTH %q and %q",
-						device, item.Name, prev, a.id))
+					local lo, hi = prev, a.id
+					if lo > hi then
+						lo, hi = hi, lo
+					end
+					if not INTENTIONAL_SHARED[`{device}:{lo}|{hi}`] then
+						warn(string.format("[KeybindConfig] %s default %q is on BOTH %q and %q",
+							device, item.Name, prev, a.id))
+					end
 				end
 				seen[item.Name] = a.id
 			end

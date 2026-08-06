@@ -17,6 +17,7 @@ local MatchLayer = require(ReplicatedStorage.Scripts.MatchLayer)
 local Import = require(script:FindFirstAncestor("Controllers").Shared.Import)
 local LapDisplay = Import("LapDisplay")
 local PlayerState = Import("PlayerState")
+local UI = Import("UI")
 
 local ScoreboardController = {}
 
@@ -289,14 +290,24 @@ function ScoreboardController.show()
 	if not mid or not gridReady(mid) then
 		return -- only after the grid spawns (past voting/selection); nothing to show before that
 	end
+	-- Refuse while a screen that blanks us is up. Asked as "would the winning exclusive context hide
+	-- this node", NOT as "is any exclusive up": `spectate` whitelists both boards on purpose (watching a
+	-- match is exactly when you want the standings), while `results` does not — so Tab over the win
+	-- screen put the board on top of it and then fought the re-hide watcher for the rest of PostRace.
+	local ref = teamBoard or soloBoard
+	if ref and UI.blockedBy(ref.gui) then
+		return
+	end
 	isOpen = true
 	populate(mid)
 end
 
+-- No early-out on `isOpen`. That flag is our INTENT, and the boards can be on screen without it: the
+-- exclusive restore hands back everything it blanked when the last context clears, so a board blanked
+-- by `results` came back ON in the lobby with the controller believing it was shut — and Tab belongs to
+-- the player list there, so nothing could ever close it again. Two boolean writes; make them
+-- unconditionally and the state can't drift.
 function ScoreboardController.hide()
-	if not isOpen then
-		return
-	end
 	isOpen = false
 	setBoardEnabled(teamBoard, false)
 	setBoardEnabled(soloBoard, false)
@@ -347,6 +358,19 @@ function ScoreboardController:Start()
 			soloGui.Visible = false
 		end
 		ready = true
+
+		-- Claim both boards, so the exclusive restore asks US whether they should come back rather than
+		-- handing back everything it blanked. Answered at restore time, which is the only moment the
+		-- answer is knowable: holding Tab as the race ends means we were legitimately up when `results`
+		-- blanked us, and by the time that context clears we are in the lobby and want nothing.
+		UI.own(teamGui, function()
+			return isOpen
+		end)
+		if soloGui then
+			UI.own(soloGui, function()
+				return isOpen
+			end)
+		end
 
 		player:GetAttributeChangedSignal(MatchLayer.KART_ATTR):Connect(refreshContext)
 		player:GetAttributeChangedSignal(MatchLayer.VIEW_ATTR):Connect(refreshContext)

@@ -25,6 +25,7 @@ local RateLimit = require(Shared.RateLimit)
 local AbilityConfigs = require(Shared.Abilities)
 local AbilitySkinConfig = require(Config.AbilitySkinConfig)
 local AnalyticsConfig = require(Config.AnalyticsConfig)
+local CatalogKinds = require(Config.CatalogKinds)
 local PriceConfig = require(Config.PriceConfig)
 local Import = require(script:FindFirstAncestor("Services").Import)
 local DataService = Import("DataService")
@@ -74,6 +75,29 @@ function AbilitySkinService.GrantAbilitySkin(player: Player, skinId: string, sou
 		return list
 	end)
 	Analytics.reward(player, AnalyticsConfig.RewardKind.AbilitySkin, skinId, source or AnalyticsConfig.RewardSource.Crate)
+	return true
+end
+
+-- Take one back (the admin gift panel). The equip row goes with it: the spawn path dresses an ability
+-- from EquippedAbilitySkins without re-checking ownership, so leaving it would keep the skin on.
+function AbilitySkinService.RevokeAbilitySkin(player: Player, skinId: string): boolean
+	local kept, removed = CatalogKinds.listWithout(DataService:Get(player, "OwnedAbilitySkins"), "AbilitySkins", skinId)
+	if not removed then
+		return false
+	end
+	DataService:Set(player, "OwnedAbilitySkins", kept)
+	DataService:Update(player, "EquippedAbilitySkins", function(map)
+		if type(map) ~= "table" then
+			return map
+		end
+		local copy = table.clone(map)
+		for abilityId, worn in map do
+			if worn == skinId then
+				copy[abilityId] = nil
+			end
+		end
+		return copy
+	end)
 	return true
 end
 

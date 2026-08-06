@@ -1,9 +1,9 @@
 --!strict
 --@title: AdminScreenGift
 --[[@description:
-	The Gift screen: hand the selected target any catalogue entry or inventory item. Pick a category,
-	optionally filter by name, click a card -- it sends { action = "gift", kind, id, qty } and
-	AdminGifts decides whether it lands.
+	The Gift screen: hand the selected target any catalogue entry or inventory item, or take one back.
+	Pick a category, optionally filter by name, click a card -- it sends
+	{ action = "gift", kind, id, qty, take } and AdminGifts decides whether it lands.
 
 	The category tiles are all authored as "Action", so they are bound by their label rather than by
 	child order.
@@ -15,6 +15,7 @@ local StateArt = require(Controllers.Shared.StateArt)
 local CatalogKinds = Import("Config/CatalogKinds")
 local ItemConfig = Import("Config/ItemConfig")
 local AbilityConfigs = Import("Scripts/Abilities")
+local AbilityCard = Import("AbilityCard")
 local AdminKit = require(script.Parent.AdminKit)
 
 local AdminScreenGift = {}
@@ -30,7 +31,7 @@ local KIND_OF_LABEL = {
 	["Items"] = "Items",
 }
 
-type Entry = { id: string, name: string, image: string? }
+type Entry = { id: string, name: string, image: string?, rarity: string? }
 
 local function entriesOf(kind: string): { Entry }
 	local out: { Entry } = {}
@@ -39,13 +40,14 @@ local function entriesOf(kind: string): { Entry }
 			table.insert(out, { id = id, name = item.name })
 		end
 	else
-		local spec = CatalogKinds.Kinds[kind]
-		if spec then
-			for _, id in spec.ids() do
-				local name = CatalogKinds.describe(kind, id)
-				local cfg = if kind == "Abilities" then AbilityConfigs.get(id) else nil
-				table.insert(out, { id = id, name = name, image = cfg and cfg.Image })
-			end
+		-- adminIds, not ids: the admin-only abilities and the personal karts are exactly what this screen
+		-- exists to hand over, and they are the ones no other surface will ever list.
+		for _, id in CatalogKinds.adminIds(kind) do
+			-- describe() hands back the tier too, and it is the only thing on this screen that says
+			-- which of these are the dev-only entries — the list is otherwise one flat wall of cards.
+			local name, rarity = CatalogKinds.describe(kind, id)
+			local cfg = if kind == "Abilities" then AbilityConfigs.get(id) else nil
+			table.insert(out, { id = id, name = name, image = cfg and cfg.Image, rarity = rarity })
 		end
 	end
 	table.sort(out, function(a, b)
@@ -57,6 +59,24 @@ end
 local function boxIn(parent: Instance, name: string): TextBox?
 	local holder = parent:FindFirstChild(name)
 	return if holder then holder:FindFirstChildWhichIsA("TextBox") else nil
+end
+
+-- The GIVE/TAKE arm, built from a spare category tile because that is the only widget on this screen
+-- that ships the Selected/Unselected pair an armed toggle needs. Parented to the SCREEN rather than
+-- the Categories grid: the grid is authored three-wide and exactly two rows deep, so a seventh cell
+-- would start a third row hanging over the item list.
+local TOGGLE_POS = UDim2.fromScale(0.16, 1.0169) -- the footer row, left of the authored Back button
+local TOGGLE_SIZE = UDim2.fromScale(0.24, 0.1089)
+
+local function makeModeToggle(screen: Frame, template: GuiObject): (GuiObject, TextLabel?)
+	local tile = template:Clone()
+	tile.Name = "GiveTakeToggle"
+	tile.Visible = true
+	tile.AnchorPoint = Vector2.new(0.5, 0)
+	tile.Position = TOGGLE_POS
+	tile.Size = TOGGLE_SIZE
+	tile.Parent = screen
+	return tile, AdminKit.title(tile)
 end
 
 function AdminScreenGift.build(screen: Frame, ctx: AdminKit.Ctx)
@@ -71,8 +91,18 @@ function AdminScreenGift.build(screen: Frame, ctx: AdminKit.Ctx)
 	end
 	AdminKit.hideAll(grid, "PADDING")
 	AdminKit.hideAll(grid, "Ability") -- also catches the leftover caption label, not just the card
+	-- The authored UIPadding is the whole reason this list couldn't be scrolled to its end:
+	-- AutomaticCanvasSize doesn't count it, so the canvas came out exactly that much short of the
+	-- content (measured at 39 cards: 888 content, 859 canvas). A grid can't take a slack tail the way
+	-- a list can — an extra child is an extra CELL, which only adds height when it happens to wrap —
+	-- so the inset is dropped instead, and the canvas then matches the content exactly.
+	local inset = grid:FindFirstChildOfClass("UIPadding")
+	if inset then
+		inset:Destroy()
+	end
 
 	local currentKind = "Karts"
+	local taking = false
 	local cards: { GuiObject } = {}
 	local tiles: { [string]: GuiObject } = {}
 
@@ -99,14 +129,25 @@ function AdminScreenGift.build(screen: Frame, ctx: AdminKit.Ctx)
 				name.Text = entry.name
 			end
 			AdminKit.icon(card, entry.image)
+			-- Admin-tier entries (the personal karts, the dev-only abilities) wear the Admin green
+			-- rather than the card's authored gold, so "this one is not part of the economy" is
+			-- readable at a glance in a list that is mostly things players can actually buy.
+			if entry.rarity == "Admin" then
+				AbilityCard.paint(card, "Admin")
+			end
 
 			local btn = AdminKit.clicker(card)
 			ctx.motion(btn)
 			local kind, id = currentKind, entry.id
 			ctx.bind(btn.Activated:Connect(function()
 				local qty = if qtyBox then tonumber(qtyBox.Text) else nil
-				ctx.send({ action = "gift", kind = kind, id = id, qty = qty })
-				ctx.status(string.format("%s → %s", entry.name, ctx.targetLabel()), true)
+				-- Taking costs the second click: it is the only thing on this screen that removes
+				-- something a player may have paid for, and the status line is the whole safety net.
+				local confirm = if taking then string.format("TAKE %s from %s?", entry.name, ctx.targetLabel()) else nil
+				ctx.send({ action = "gift", kind = kind, id = id, qty = qty, take = taking }, confirm)
+				if not taking then
+					ctx.status(string.format("%s → %s", entry.name, ctx.targetLabel()), true)
+				end
 			end))
 		end
 		if order == 0 then
@@ -122,6 +163,7 @@ function AdminScreenGift.build(screen: Frame, ctx: AdminKit.Ctx)
 		render()
 	end
 
+	local categoryTile: GuiObject? = nil
 	for _, tile in categories:GetChildren() do
 		if not tile:IsA("GuiObject") then
 			continue
@@ -131,12 +173,32 @@ function AdminScreenGift.build(screen: Frame, ctx: AdminKit.Ctx)
 		if not kind then
 			continue
 		end
+		categoryTile = tile
 		tiles[kind] = tile
 		local btn = AdminKit.clicker(tile)
 		ctx.motion(btn)
 		ctx.bind(btn.Activated:Connect(function()
 			setKind(kind)
 		end))
+	end
+
+	if categoryTile then
+		local toggle, toggleLabel = makeModeToggle(screen, categoryTile)
+		ctx.track(toggle)
+		local function paintMode()
+			if toggleLabel then
+				toggleLabel.Text = if taking then "TAKE" else "GIVE"
+			end
+			StateArt.toggle(toggle, taking, "Selected", "Unselected")
+		end
+		local btn = AdminKit.clicker(toggle)
+		ctx.motion(btn)
+		ctx.bind(btn.Activated:Connect(function()
+			taking = not taking
+			paintMode()
+			ctx.status(if taking then "TAKE armed — clicking a card removes it" else "Giving", not taking)
+		end))
+		paintMode()
 	end
 
 	if searchBox then

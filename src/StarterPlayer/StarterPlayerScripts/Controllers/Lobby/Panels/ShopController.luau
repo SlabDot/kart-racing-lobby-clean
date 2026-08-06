@@ -26,6 +26,7 @@ local Monetization = require(Controllers:WaitForChild("Monetization"):WaitForChi
 -- garage disagreeing about whether you already own what's on the card.
 local GarageData = require(Controllers:WaitForChild("Lobby"):WaitForChild("Garage"):WaitForChild("GarageData"))
 local SharedUI = Controllers:WaitForChild("Shared")
+local Money = require(SharedUI:WaitForChild("Money"))
 local UIAnim = require(SharedUI:WaitForChild("UIAnim"))
 local MenuManager = require(SharedUI:WaitForChild("MenuManager"))
 local UI = require(SharedUI:WaitForChild("UI"))
@@ -164,7 +165,7 @@ local function paintPacks(store: any)
 	for _, pack in store.products do
 		makeCard({
 			title = `{pack.icon or ""} {pack.title}`,
-			price = `R$ {pack.robux}`,
+			price = Money.robux(pack.robux),
 			rarity = pack.rarity,
 			tag = pack.tag,
 			onClick = function()
@@ -183,7 +184,7 @@ local function paintGamepasses(store: any)
 		local owned = ownsGamepass(pass.name)
 		makeCard({
 			title = `{pass.icon or ""} {pass.title}`,
-			price = if owned then "OWNED" else `R$ {pass.robux}`,
+			price = if owned then "OWNED" else Money.robux(pass.robux),
 			rarity = pass.rarity,
 			tag = pass.tag,
 			dim = owned,
@@ -225,7 +226,7 @@ local function paintCatalog(store: any, kinds: { string })
 		local look = CatalogKinds.look({ kind = row.kind, id = row.id })
 		makeCard({
 			title = `{look.icon} {look.name}`,
-			price = `R$ {row.robux}`,
+			price = Money.robux(row.robux),
 			rarity = look.rarity,
 			onClick = function()
 				Telemetry.step("Purchase", "ItemViewed", { itemId = row.id })
@@ -376,6 +377,20 @@ function ShopController.IsOpen(): boolean
 end
 
 function ShopController:Init()
+	-- SUPERSEDED. LobbyUI.Shop is the redesigned shop and ExclusiveShopController drives it, taking over
+	-- this controller's MenuManager id. Both registering "Shop" would mean the second silently replaces
+	-- the first's def, leaving one controller convinced it still owns a panel it no longer opens — so
+	-- this one stands down rather than racing for it.
+	--
+	-- Checked FIRST, before the UI.wait below. Once the old panel is deleted from the design that wait
+	-- runs its full 10 seconds and stalls the whole client boot behind it, to decide something we
+	-- already know. DIRECT child of LobbyUI: "Shop" also names the hotbar tab inside LobbyHUD.
+	local lobbyUI = UI.get("LobbyUI")
+	local redesign = lobbyUI and lobbyUI:FindFirstChild("Shop")
+	if redesign and redesign:IsA("GuiObject") then
+		return
+	end
+
 	local found = UI.wait("ShopPanel", 10)
 	if not (found and found:IsA("Frame")) then
 		warn("[Shop] LobbyUI.ShopPanel missing; shop disabled")
@@ -384,9 +399,8 @@ function ShopController:Init()
 	panel = found :: Frame
 	panel.Visible = false
 
-	local holder = panel:FindFirstChild("ShopHolder")
-	local mainHolder = holder and holder:FindFirstChild("MainShopHolder")
-	local scroll = mainHolder and mainHolder:FindFirstChild("ShopScroll")
+	local holder = panel
+	local scroll = holder:WaitForChild("Main")
 	if not (scroll and scroll:IsA("ScrollingFrame")) then
 		warn("[Shop] ShopPanel layout incomplete (ShopHolder.MainShopHolder.ShopScroll); shop disabled")
 		panel = nil

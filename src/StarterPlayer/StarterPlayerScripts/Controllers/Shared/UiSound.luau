@@ -30,6 +30,34 @@ UiSound.FANFARE = "Victory Sting" -- 3.9s payoff, for finishing a WHOLE thing (n
 local MIN_GAP = 0.05
 local lastAt = 0
 
+-- A dead or private id never fires Loaded, so the reap can't wait on it forever.
+local LOAD_GRACE = 10
+
+-- TimeLength reads 0 until the asset streams in, so a lifetime measured on a COLD clone is always the
+-- 3s floor -- and a cue slower than that to arrive gets destroyed before it is ever heard, while one
+-- that arrives at 2s is heard late. Both are the same bug, and the rarely-played cues (the unlock
+-- fanfares) are exactly the ones that are cold. So the clock starts when the sound is actually ready.
+local function reap(sound: Sound, speed: number?)
+	Debris:AddItem(sound, math.max(sound.TimeLength / (speed or 1) + 0.25, 3))
+end
+
+local function reapWhenLoaded(sound: Sound, speed: number?)
+	if sound.IsLoaded then
+		reap(sound, speed)
+		return
+	end
+	local done = false
+	local function once()
+		if done then
+			return
+		end
+		done = true
+		reap(sound, speed)
+	end
+	sound.Loaded:Once(once)
+	task.delay(LOAD_GRACE, once)
+end
+
 -- `layered` exempts a cue from the throttle: it is a second voice deliberately stacked on the one
 -- just played (UiSound.close), not a repeat racing it.
 local function emit(sound: Sound, volume: number?, speed: number?, layered: boolean?): Sound?
@@ -47,13 +75,21 @@ local function emit(sound: Sound, volume: number?, speed: number?, layered: bool
 	end
 	sound.Parent = SoundService -- UI cues are non-positional
 	sound:Play()
-	Debris:AddItem(sound, math.max(sound.TimeLength / (speed or 1) + 0.25, 3))
+	reapWhenLoaded(sound, speed)
 	return sound
 end
 
 -- `layered` is the same exemption emit() takes: a cue deliberately stacked on the one just played (a
 -- payoff under a button's click), not a repeat racing it, so the throttle must not eat it.
 function UiSound.play(name: string, volume: number?, speed: number?, layered: boolean?): Sound?
+	-- A missing LIBRARY entry is already skipped rather than raised (see the header) — but a missing
+	-- CONSTANT is not: UiSound.Typo is nil, and nil reaches SoundKit.get as a name and throws from
+	-- inside a cue, taking the caller's click handler down with it. The whole point of this module is
+	-- that a sound can never be the thing that breaks a button, so name it and carry on.
+	if type(name) ~= "string" then
+		warn(`[UiSound] play() called with a {typeof(name)} name — a UiSound.* constant that does not exist?`)
+		return nil
+	end
 	local sound = SoundKit.get(name) -- get, not play: the handle is needed to tune it before it starts
 	return if sound then emit(sound, volume, speed, layered) else nil
 end

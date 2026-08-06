@@ -155,14 +155,38 @@ function QueueLayout.parseStation(folder: Instance): Station
 		end
 	end
 
+	-- One level down as well as the top: the stands live in a "Pads" FOLDER, and a Folder has no
+	-- bounds of its own, so scanning only direct children saw no pads at all — a station was parsed
+	-- off whatever loose Platform meshes it happened to also carry (two stations had two, one had
+	-- one, five had none and were dead).
 	for _, child in folder:GetChildren() do
-		if child.Name == "Screen" and child:IsA("Model") then
+		if child:IsA("Folder") or (child.Name == "Screen" and child:IsA("Model")) then
 			for _, sub in child:GetChildren() do
 				consider(sub)
 			end
 		else
 			consider(child)
 		end
+	end
+
+	-- A marked pad beats a measured one. The size heuristic can only GUESS which slab is a stand, and
+	-- it guessed off the Platform meshes that have since been deleted from the art — which is what
+	-- killed five stations at once. A "Teleporter" volume is the artist saying "a player stands here",
+	-- so wherever they exist they ARE the pad list and the geometry pass is ignored.
+	local marked: { Cand } = {}
+	for _, d in folder:GetDescendants() do
+		if d.Name == "Teleporter" and d:IsA("BasePart") then
+			table.insert(marked, {
+				pos = d.Position,
+				-- The stand surface is the pad UNDER the marker, not the marker's own lid.
+				top = d.Position.Y - d.Size.Y / 2,
+				size = d.Size,
+				inst = d,
+			})
+		end
+	end
+	if #marked > 0 then
+		padCands = marked
 	end
 
 	local padClusters = cluster(padCands)

@@ -45,6 +45,10 @@ local Monetization = require(Controllers:WaitForChild("Monetization"):WaitForChi
 local KartShowcaseController =
 	require(Controllers:WaitForChild("Lobby"):WaitForChild("Garage"):WaitForChild("KartShowcaseController"))
 local Keybinds = require(Controllers:WaitForChild("Shared"):WaitForChild("Keybinds"))
+local PadHint = require(Controllers:WaitForChild("Shared"):WaitForChild("PadHint"))
+local Money = require(Controllers:WaitForChild("Shared"):WaitForChild("Money"))
+local InputMode = require(Controllers:WaitForChild("Shared"):WaitForChild("InputMode"))
+local KeybindConfig = require(game:GetService("ReplicatedStorage").Config.KeybindConfig)
 local MenuManager = require(Controllers:WaitForChild("Shared"):WaitForChild("MenuManager"))
 local UIAnim = require(Controllers:WaitForChild("Shared"):WaitForChild("UIAnim"))
 local UiSound = require(Controllers:WaitForChild("Shared"):WaitForChild("UiSound"))
@@ -150,7 +154,16 @@ local function paint(panel: BasePart, slots: Slots)
 	local live = Monetization.robuxFor("Abilities", abilityId)
 	if slots.amount then
 		local price = live or panel:GetAttribute("PriceRobux")
-		slots.amount.Text = if typeof(price) == "number" then tostring(price) else ""
+		local has = typeof(price) == "number"
+		-- The inline Robux glyph rather than a bare number, so the price reads as a PRICE from across
+		-- the lobby instead of as a quantity of something.
+		slots.amount.Text = if has then Money.robux(price :: number) else ""
+		-- The authored RobuxIcon becomes a duplicate symbol once the glyph is in the text, so it stands
+		-- down. Kept in the design (just hidden) — dropping back to the icon is one line if the glyph
+		-- ever renders wrong on a platform.
+		if slots.robux then
+			slots.robux.Visible = false
+		end
 	end
 	if slots.buy then
 		-- Always pressable now that a press opens the garage rather than charging: an ability you already
@@ -270,6 +283,20 @@ end
 -- One part, the whole row: the authored AbilityBar ships the same card art the in-race bar does, so
 -- the cards are painted through the shared AbilityCard/AbilityIcon pair rather than re-resolving icon
 -- and tier here.
+-- The slot's key badge, in whatever the player can actually press. On a pad that is the engine's own
+-- button artwork rather than a letter: Keybinds.slotLabel answers for the KEYBOARD, so these panels
+-- read "Q / E / R" to someone holding a controller — and slotLabel's gamepad names are Xbox-lettered
+-- anyway, so "X" on a DualSense would name Cross while the bind is actually Square.
+--
+-- `chip` is what the glyph is drawn into, `label` the text it replaces. On the older one-part layout
+-- they are the same node, which is fine: the glyph simply centres on the label it blanked.
+-- Declared above both callers — a function defined below them would be captured as a nil global.
+local function setSlotKey(chip: GuiObject, label: TextLabel, slot: number)
+	local pad = Keybinds.get(KeybindConfig.abilityAction(slot), "gamepad")[1]
+	local showing = PadHint.setKeyGlyph(chip, pad :: any)
+	label.Text = if showing then "" else Keybinds.slotLabel(slot)
+end
+
 local function paintLoadoutBar(bar: GuiObject)
 	local loadout = lastRaced()
 	-- All three cards share the name "Ability", so slot order is the UIListLayout's, not GetChildren's:
@@ -310,7 +337,7 @@ local function paintLoadoutBar(bar: GuiObject)
 		local keybind = card:FindFirstChild("Keybind")
 		local keyLabel = keybind and keybind:FindFirstChildWhichIsA("TextLabel", true)
 		if keyLabel then
-			keyLabel.Text = Keybinds.slotLabel(index)
+			setSlotKey(keybind :: GuiObject, keyLabel, index)
 		end
 		local stop = barShines[card :: GuiObject]
 		if stop then
@@ -343,7 +370,7 @@ local function paintLoadoutSlot(part: BasePart, slot: number)
 	local abilityId = lastRaced()[slot]
 	local ability = if type(abilityId) == "string" then AbilityConfigs.get(abilityId) else nil
 	if key then
-		key.Text = Keybinds.slotLabel(slot)
+		setSlotKey(key, key, slot)
 	end
 	if icon then
 		icon.Image = (ability and (ability :: any).Image) or ""
@@ -511,6 +538,9 @@ function AbilityShopDisplay:Start()
 			DataController:OnChange("EquippedAbilitySkins", repaintSlots)
 		end)
 		Keybinds.onChanged(repaintSlots)
+		-- Also on a DEVICE swap, not just a rebind: the bind has not changed when a controller is picked
+		-- up, but which of its device columns the badge should be showing has.
+		InputMode.changed(repaintSlots)
 	end)
 end
 

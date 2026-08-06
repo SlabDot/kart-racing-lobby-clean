@@ -1297,6 +1297,7 @@ end
 --   /give paint Gold [player]          /give kartskin Kart1_HoverKart [player]
 --   /give abilityskin Rocket_Wingman [player]
 --   /give all [player]                 -- the whole catalogue
+-- /take <same args> is the mirror: same kinds, same ids, taken back instead of handed over.
 local GIVE_KINDS: { [string]: string } = {
 	volts = "Volts", v = "Volts", coins = "Volts",
 	item = "Items", items = "Items",
@@ -1308,23 +1309,27 @@ local GIVE_KINDS: { [string]: string } = {
 	all = "All", everything = "All",
 }
 
-local function cmdGive(_deps: Deps, player: Player, args: { string })
+-- /take reads exactly the same arguments and routes to the same module, so the two can never disagree
+-- about what a kind is called or which token is the id.
+local function giveOrTake(taking: boolean, player: Player, args: { string })
 	local AdminGifts = Import("AdminGifts")
+	local verb = if taking then "/take" else "/give"
 	local kind = GIVE_KINDS[string.lower(args[1] or "")]
 	if not kind then
-		warn(string.format("%s /give <volts|item|kart|ability|paint|kartskin|abilityskin|all> <id> [qty] [player]",
-			tag(player)))
+		warn(string.format("%s %s <volts|item|kart|ability|paint|kartskin|abilityskin|all> <id> [qty] [player]",
+			tag(player), verb))
 		return
 	end
 
 	if kind == "All" then
 		local target = resolveTarget(player, args[2])
 		if not target then
-			warn(string.format("%s /give all: no player matching %q", tag(player), tostring(args[2])))
+			warn(string.format("%s %s all: no player matching %q", tag(player), verb, tostring(args[2])))
 			return
 		end
-		local granted, total = AdminGifts.unlockAll(target)
-		print(string.format("%s /give all → %s: %d newly granted of %d", tag(player), target.Name, granted, total))
+		local n, total = if taking then AdminGifts.lockAll(target) else AdminGifts.unlockAll(target)
+		print(string.format("%s %s all %s %s: %d of %d %s", tag(player), verb, if taking then "←" else "→",
+			target.Name, n, total, if taking then "taken" else "newly granted"))
 		return
 	end
 
@@ -1336,17 +1341,26 @@ local function cmdGive(_deps: Deps, player: Player, args: { string })
 		elseif kind == "Items" then (if qty then args[4] else args[3])
 		else args[3]
 	if kind ~= "Volts" and not id then
-		warn(string.format("%s /give %s needs an id — known: %s",
-			tag(player), kind, table.concat(AdminGifts.ids(kind), ", ")))
+		warn(string.format("%s %s %s needs an id — known: %s",
+			tag(player), verb, kind, table.concat(AdminGifts.ids(kind), ", ")))
 		return
 	end
 	local target = resolveTarget(player, whoArg)
 	if not target then
-		warn(string.format("%s /give: no player matching %q", tag(player), tostring(whoArg)))
+		warn(string.format("%s %s: no player matching %q", tag(player), verb, tostring(whoArg)))
 		return
 	end
-	local ok, why = AdminGifts.give(target, kind, id, qty)
-	print(string.format("%s /give %s → %s: %s%s", tag(player), kind, target.Name, why, if ok then "" else " FAILED"))
+	local ok, why = if taking then AdminGifts.take(target, kind, id, qty) else AdminGifts.give(target, kind, id, qty)
+	print(string.format("%s %s %s %s %s: %s%s", tag(player), verb, kind, if taking then "←" else "→",
+		target.Name, why, if ok then "" else " FAILED"))
+end
+
+local function cmdGive(_deps: Deps, player: Player, args: { string })
+	giveOrTake(false, player, args)
+end
+
+local function cmdTake(_deps: Deps, player: Player, args: { string })
+	giveOrTake(true, player, args)
 end
 
 -- /football — the hidden football pitch (FootballConfig.Enabled). Two tiers: the join/leave verbs
@@ -1630,6 +1644,7 @@ local handlers: { [string]: Handler }
 local HELP: { { title: string, lines: { string } } } = {
 	{ title = "GRANT", lines = {
 		"/give <volts|item|kart|ability|paint|kartskin|abilityskin|all> <id> [qty] [player]",
+		"/take <same args>              hand it back: same kinds, same ids, in reverse",
 		"/volts [amount] [player]        top up a wallet (negative spends)",
 		"/additem <itemId> [qty] [player]   ·   /removeitem <itemId> [qty] [player]",
 		"/listitems  /listkarts  /listabilities      what exists + what's owned",
@@ -1758,6 +1773,8 @@ handlers = {
 	give = cmdGive,
 	gift = cmdGive,
 	grant = cmdGive,
+	take = cmdTake,
+	revoke = cmdTake,
 	lock = cmdLock,
 	unlock = cmdUnlock,
 	grantall = cmdUnlock,

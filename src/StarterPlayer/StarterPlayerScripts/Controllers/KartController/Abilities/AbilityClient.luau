@@ -16,6 +16,7 @@ local Types = Import("Scripts/Kart/Types")
 local DataController = Import("DataController")
 local Keybinds = Import("Keybinds")
 local KeybindConfig = Import("Config/KeybindConfig")
+local InputGather = Import("InputGather")
 local SlotState = require(script.Parent:WaitForChild("AbilitySlotState"))
 local RemoteKartView = Import("RemoteKartView")
 
@@ -88,6 +89,18 @@ function AbilityClient.attach(state: Types.KartState): Handle
 	local cdEndsAt: { [string]: number } = {}
 
 	local function requestActivate(slot: number)
+		-- A loadout picker is up: the ability you would be casting is the one you have not chosen yet.
+		if InputGather.uiLocked then
+			return
+		end
+		-- Circle is BOTH ability 3 and the console back button, so a press with a panel up would close it
+		-- and cast in the same frame. `gameProcessed` catches this only while the pointer happens to be
+		-- over a button; the panel being open is the honest test. Lazy require (cached) so kart input
+		-- keeps its "no hard dependency on the menu layer" rule -- same reason InputGather does it.
+		local menusOk, menus = pcall(Import, "MenuManager")
+		if menusOk and menus and menus.anyOpen() then
+			return
+		end
 		local req = getRemote("AbilityActivateRequest")
 		if not req then
 			return
@@ -114,8 +127,20 @@ function AbilityClient.attach(state: Types.KartState): Handle
 		req:FireServer(equipped, act)
 	end
 
+	-- `gameProcessed` is the right test for a KEYBOARD press: it means the player is typing, and a cast
+	-- would be a stray letter. It is the wrong test for a PAD press. ButtonA is the gamepad's
+	-- UI-activate button, so Roblox sets the flag on it whenever anything on screen is selectable —
+	-- which on a lobby full of buttons is essentially always — and an ability bound there never fires.
+	-- A controller has no text entry, so there is nothing to protect against; requestActivate already
+	-- asks the questions that actually matter (a picker up, a panel open).
+	local function padPress(input: InputObject): boolean
+		return string.sub(input.UserInputType.Name, 1, 7) == "Gamepad"
+	end
+
 	table.insert(conns, UserInputService.InputBegan:Connect(function(input, gameProcessed)
-		if gameProcessed then return end
+		if gameProcessed and not padPress(input) then
+			return
+		end
 		for slot = 1, SlotState.get() do
 			if Keybinds.matches(KeybindConfig.abilityAction(slot), input) then
 				requestActivate(slot)

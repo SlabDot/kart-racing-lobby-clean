@@ -131,6 +131,17 @@ local function driverOf(kart: Model): Model?
 end
 PreviewKit.driver = driverOf
 
+-- The rider is its OWN model with its own rest scale — only the MULTIPLIER is shared with the kart.
+-- Handing it the kart's absolute scale shrank the avatar to 12% on the Skate (baked scale 0.12,
+-- parts already at final size) and grew it 21% on the Truck (1.211), while every 1.0 template hid
+-- the bug. `mult` is 1 at rest, so this is also the reset.
+local function scaleDriver(driver: Model?, mult: number)
+	if not (driver and driver.Parent) then
+		return
+	end
+	driver:ScaleTo(Scale.captureOriginal(driver, Scale.ORIG_ATTR) * mult)
+end
+
 -- Park a prop in the garage driver's throwing hand for `dur` (SlimeThrow/TNTDrop windups).
 function PreviewKit.handProp(kart: Model, prop: PVInstance, dur: number, offset: CFrame?): boolean
 	local d = driverOf(kart)
@@ -265,12 +276,7 @@ function PreviewKit.resetKart(kart: Model)
 
 	-- The driver rig is scaled/faded alongside the kart, so it needs the same snap back to rest — and
 	-- unconditionally: an interrupted GiantMode leaves it scaled with no registered reset of its own.
-	-- Back to the KART's rest, not to 1: PreviewKit.scale drives the pair off one value, and several
-	-- templates ship a baked scale that is not 1 (the Truck 1.211, the Skate 0.12).
-	local driver = driverOf(kart)
-	if driver then
-		driver:ScaleTo(Scale.captureOriginal(kart, Scale.ORIG_ATTR))
-	end
+	scaleDriver(driverOf(kart), 1)
 	PreviewKit.fadeSetter(kart, true)(0)
 end
 
@@ -355,9 +361,7 @@ function PreviewKit.scale(kart: Model, mult: number, dur: number?, hold: number?
 		return kart:GetScale()
 	end, function(v)
 		kart:ScaleTo(v)
-		if driver and driver.Parent then
-			driver:ScaleTo(v)
-		end
+		scaleDriver(driver, v / rest)
 	end, rest * mult, dur or 0.4, hold or 0.6, rest)
 end
 

@@ -13,8 +13,6 @@
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local RunService = game:GetService("RunService")
-local UserInputService = game:GetService("UserInputService")
-local Workspace = game:GetService("Workspace")
 -- NOTE: the spectator ability VFX (AbilityActivated → OnActivated) now lives in the sibling AbilityFX
 -- module so it survives without this authored HUD; this file only drives the loadout cards + dev panel.
 
@@ -26,6 +24,7 @@ local DataController = Import("DataController")
 local MenuManager = Import("MenuManager")
 local SlotConfig = Import("Scripts/Abilities/Util/AbilitySlotConfig")
 local Keybinds = Import("Keybinds")
+local InputMode = Import("InputMode")
 local SlotState = require(script.Parent:WaitForChild("AbilitySlotState"))
 local HudScale = Import("HudScale")
 local PlayerState = Import("PlayerState")
@@ -131,14 +130,8 @@ function AbilityHUD.attach(): Handle
 
 	-- Device-aware placement: authored as a mid-right column (PC); on touch the
 	-- bottom-right is taken by Gas/Brake/Drift, so lift the column above that cluster.
-	-- Mirrors MobileHud's touch detection + MobileHudForce override.
-	local function isTouchLayout(): boolean
-		local force = Workspace:GetAttribute("MobileHudForce")
-		if typeof(force) == "boolean" then return force end
-		return UserInputService.TouchEnabled and not UserInputService.MouseEnabled
-	end
 	local function placeRow()
-		if isTouchLayout() then
+		if InputMode.isTouch() then
 			row.AnchorPoint = Vector2.new(1, 1)
 			row.Position = UDim2.new(1, -14, 1, -210) -- bottom edge ~10px above the Drift button
 		else
@@ -147,8 +140,8 @@ function AbilityHUD.attach(): Handle
 		end
 	end
 	placeRow()
-	-- Re-place if MobileHudForce is toggled live (Studio testing).
-	table.insert(conns, Workspace:GetAttributeChangedSignal("MobileHudForce"):Connect(placeRow))
+	-- Re-place on a live device swap (and on the MobileHudForce override, which InputMode owns).
+	table.insert(conns, { Disconnect = InputMode.changed(placeRow) } :: any)
 
 	local slots: { SlotUI } = {}
 

@@ -8,14 +8,17 @@
 	keys + the X close key, so keybinds can't collide and grouped panels can't stack. Also owns the
 	shared open/close cue, so a panel is audible on both edges however it was dismissed.
 
-	THE INVARIANT: any screen that takes over the display -- one that raises a UI EXCLUSIVE context --
-	must be registered here, in the "panel" group, and EVERY path that opens or closes it must go
-	through MenuManager. Two exclusive screens up at once do not merge; UI picks ONE whitelist by
-	EXCLUSIVE_PRIORITY, so the loser is hidden while its controller still believes it is open -- and it
-	springs back the moment the winner closes. Registering is what makes that unrepresentable: opening
-	any panel closes its peer first, and the peer's own close drops its own context. A close that
-	bypasses this leaves `entry.open` true forever, and the NEXT open returns early as a no-op (the
-	garage that could never be reopened after a match revoked it).
+	THE INVARIANT: a menu that is OPEN is on screen, and a menu that is on screen is open.
+
+	Every path that opens or closes a panel goes through here, and a panel that takes over the display
+	declares `exclusive` rather than raising the UI context itself -- so the context cannot outlive the
+	panel and blank whatever opens next. In return the registry guarantees the other direction: the
+	roots of every open menu are exempt from exclusive blanking (UI.addAllowProvider below) and keep
+	their container up, so it no longer matters WHICH context is up when a panel opens. auditOpen checks
+	the invariant a beat later and names anything still holding a panel down.
+
+	A close that bypasses this leaves `entry.open` true forever, and the NEXT open returns early as a
+	no-op (the garage that could never be reopened after a match revoked it).
 ]]
 
 local Players = game:GetService("Players")
@@ -26,6 +29,8 @@ local UIAnim = require(script.Parent:WaitForChild("UIAnim"))
 local Blur = require(script.Parent:WaitForChild("Blur"))
 local UI = require(script.Parent:WaitForChild("UI"))
 local UiSound = require(script.Parent:WaitForChild("UiSound"))
+local PadHint = require(script.Parent:WaitForChild("PadHint"))
+local InputMode = require(script.Parent:WaitForChild("InputMode"))
 
 -- MODAL PRESENTATION -- the shared "this panel is the whole screen now" treatment: blur the world
 -- behind it and drop the lobby chrome (UI.Huds' "lobby" policy hides on any active context, and
@@ -38,6 +43,11 @@ local MODAL_BLUR = 24
 -- Close key. NOT Escape: Escape also opens Roblox's own game menu, so dismissing a panel with it put
 -- the platform menu on screen instead. Keep it off KeybindConfig's defaults (see the ABILITY_KEYS note).
 local CLOSE_KEY = Enum.KeyCode.X
+-- The console half of CLOSE_KEY. L1 is the one we advertise (PadHint.BACK owns that choice and every
+-- badge drawn from it); Circle stays live but unlabelled, because it is the platform's back button and
+-- a console player will try it whatever the screen says.
+local BACK_PAD = PadHint.BACK
+local BACK_PAD_ALT = Enum.KeyCode.ButtonB
 
 -- OPEN / CLOSE CUE -- owned here so every panel is audible on both edges. Per-controller cues only
 -- ever covered the paths that controller knew about, so the X key, a hotbar toggle and half the
@@ -53,6 +63,15 @@ export type MenuDef = {
 	-- Blur the world + hide lobby chrome while open. Opt-in: the garage is a grouped panel too, but
 	-- it IS a 3D showcase, so blurring the thing you came to look at would be backwards.
 	modal: boolean?,
+	-- The UI EXCLUSIVE context this panel raises: while it is open the screen blanks to that context's
+	-- whitelist (see UI's EXCLUSIVE table). Declared here rather than raised by the controller, because
+	-- a context is the one piece of a panel's state that MUST NOT outlive it -- a controller that drops
+	-- its own at the end of a close animation leaves it up over the NEXT panel, and the exclusive pass
+	-- then blanks a screen the player just asked for. Raised before the panel renders and dropped a
+	-- beat after it is gone, exactly like the modal chrome.
+	-- The garage is the deliberate exception (it raises `showcase` itself): its context has to change
+	-- under the fade it tears down beneath, which is a full second away from MenuManager's edges.
+	exclusive: string?,
 	-- Sits ON TOP of whatever panel is up instead of replacing it (the invite panel, the gift picker,
 	-- the item close-up), so it deliberately has NO group -- closing it has to hand you back to the
 	-- panel underneath. Set this so the group's exclusivity can still reach it: without it, swapping
@@ -246,6 +265,111 @@ local function reconcileModal()
 	end)
 end
 
+-- PER-PANEL EXCLUSIVE CONTEXTS (MenuDef.exclusive) -- raised and dropped off the same open-set the
+-- modal treatment runs on, so a panel can neither forget to drop its own nor hold it past its close.
+-- Raising is IMMEDIATE (hiding more of the screen can never flash, and the panel's entrance starts in
+-- this same frame); dropping waits out the exit, like the chrome above, so the screen behind doesn't
+-- pop in under a panel still on its way off.
+local activeExclusives: { [string]: boolean } = {}
+
+-- A panel closed to make way for another is still ON SCREEN for the length of its exit, so it keeps
+-- its blanking exemption (below) until that lands. Without the grace the incoming panel's context cuts
+-- the outgoing one to black on its first frame, and a swap reads as a flicker rather than a handover.
+local closingUntil: { [string]: number } = {}
+
+local function reconcileExclusives()
+	local want: { [string]: boolean } = {}
+	for _, entry in entries do
+		if entry.open and entry.def.exclusive then
+			want[entry.def.exclusive] = true
+		end
+	end
+	for ctx in want do
+		if not activeExclusives[ctx] then
+			activeExclusives[ctx] = true
+			UI.setContext(ctx, true, "MenuManager")
+		end
+	end
+	for ctx in activeExclusives do
+		if not want[ctx] then
+			activeExclusives[ctx] = nil
+			task.delay(UIAnim.EXIT_TIME, function()
+				if not activeExclusives[ctx] then -- a re-open inside the exit keeps it up
+					UI.setContext(ctx, false, "MenuManager")
+				end
+			end)
+		end
+	end
+end
+
+-- THE INVARIANT, ENFORCED AND THEN CHECKED: a menu that is open is on screen.
+--   * enforced -- every open menu's roots are exempt from exclusive blanking (the provider at the
+--     bottom of this file). That is what makes "which context is up" irrelevant to whether the panel
+--     the player just opened is visible, and it retires the old habit of naming each panel by hand in
+--     every whitelist it might ever be opened over.
+--   * checked -- see auditOpen. Enforcement only covers the ways WE know of to blank a screen.
+--
+-- One re-apply per frame. The exempt set changes with no context change at all (a panel opening over
+-- an exclusive is exactly that), so without this nothing would re-resolve the screen for it.
+local settleQueued = false
+
+local function settle()
+	if settleQueued then
+		return
+	end
+	settleQueued = true
+	task.defer(function()
+		settleQueued = false
+		UI.apply()
+	end)
+end
+
+-- Visible AND under an enabled ScreenGui AND not inside a hidden parent: "the player can see this".
+local function onScreen(node: Instance): boolean
+	local n: Instance? = node
+	while n do
+		if n:IsA("GuiObject") and not (n :: GuiObject).Visible then
+			return false
+		elseif n:IsA("ScreenGui") then
+			return (n :: ScreenGui).Enabled
+		elseif n:IsA("PlayerGui") then
+			return true
+		end
+		n = n.Parent
+	end
+	return false
+end
+
+-- A panel the player asked for that they cannot see is the bug this whole file exists to prevent, and
+-- it is silent by nature: the registry says open, the controller believes it is open, and the screen is
+-- blank. So ask, one beat after the entrance has had its chance to run, and name the context sitting on
+-- it if there is one. Not fatal and not healed -- a wrong guess at healing hides the real cause -- but
+-- never again invisible in the log.
+local AUDIT_DELAY = 0.25 -- longer than any entrance; short enough to land while the panel is still up
+
+local function auditOpen(id: string)
+	task.delay(AUDIT_DELAY, function()
+		local entry = entries[id]
+		if not (entry and entry.open) then
+			return
+		end
+		local roots = MenuManager.rootsOf(id)
+		if #roots == 0 then
+			return -- nothing declared to check; `roots` is what makes a menu auditable
+		end
+		for _, root in roots do
+			if onScreen(root) then
+				return
+			end
+		end
+		local blocker = UI.blockedBy(roots[1])
+		warn(string.format(
+			"[MenuManager] %q is open but nothing of it is on screen%s",
+			id,
+			if blocker then ` — the "{blocker}" exclusive context is blanking it` else " — check its own render"))
+	end)
+end
+
 -- MOVEMENT LOCK -- a menu is a "stop and look" state, so freeze the character (and hide the mobile
 -- move thumbstick) while ANY menu is open. Driven off the same open-set as the modal treatment via a
 -- single bool, so a second panel can't double-disable and closing the LAST one always re-enables.
@@ -319,6 +443,18 @@ local function reconcileMovement()
 	end)
 end
 
+-- A respawn hands the player a new character with the default controls ENABLED, whatever we last told
+-- the PlayerModule — so dying (or resetting) with a menu up walked you around behind it. The memo is
+-- what would swallow the re-freeze, so clear it and let the reconcile above answer again off the
+-- open-set. Nothing to do on the way out of a menu: enabling twice is a no-op.
+local function refreezeAfterRespawn()
+	if not movementFrozen then
+		return
+	end
+	movementFrozen = false
+	reconcileMovement()
+end
+
 -- `silent` suppresses the cue for closes the player didn't ask for: a peer being swapped out from
 -- under the panel they DID open (the incoming open cue is the swap), and teardowns driven by
 -- something else entirely (leaving the lobby, unregistering an admin menu).
@@ -365,6 +501,7 @@ local function setOpen(id: string, open: boolean, silent: boolean?)
 
 	entry.open = open
 	reconcileModal()
+	reconcileExclusives() -- before render: the screen it blanks must already be gone as the panel rises
 	reconcileMovement()
 	if not silent and entry.def.cue ~= false then
 		if open then
@@ -381,7 +518,13 @@ local function setOpen(id: string, open: boolean, silent: boolean?)
 	end
 	if open then
 		table.insert(openStack, id)
+		closingUntil[id] = nil
+		auditOpen(id)
+	else
+		closingUntil[id] = os.clock() + UIAnim.EXIT_TIME
+		task.delay(UIAnim.EXIT_TIME, settle) -- re-resolve once the grace is over
 	end
+	settle()
 
 	for _, fn in observers do
 		task.spawn(fn, id, open)
@@ -458,6 +601,27 @@ function MenuManager.isOpen(id: string): boolean
 	return entry ~= nil and entry.open
 end
 
+-- The menu CLOSE_KEY / ButtonB would dismiss: most-recently opened.
+function MenuManager.topOpen(): string?
+	return openStack[#openStack]
+end
+
+-- Where a menu's content lives, for anything that has to reach INTO an open panel — gamepad
+-- navigation picking a button to select. Declared `roots` first (the accurate answer); a `build`
+-- menu's manager-owned ScreenGui otherwise.
+function MenuManager.rootsOf(id: string): { GuiObject }
+	local entry = entries[id]
+	if not entry then
+		return {}
+	end
+	if entry.def.roots then
+		return entry.def.roots
+	end
+	local gui = entry.gui
+	local child = if gui then rootChild(gui) else nil
+	return if child then { child } else {}
+end
+
 -- "is ANY menu up?" — for things that aren't menus themselves but must not talk over one (the
 -- all-tasks-done flourish). Prefer groupOpen when you mean a specific family.
 function MenuManager.anyOpen(): boolean
@@ -508,7 +672,9 @@ end
 
 local launcherGui: ScreenGui? = nil
 
--- One "☰" button (top-left) opening a tap-list of every menu; the only way to reach menus on touch. Call once.
+-- One "☰" button (top-left) opening a tap-list of every menu; the only way to reach menus on touch.
+-- OFF on a controller: a pad reaches every one of these through the D-pad shortcuts and the virtual
+-- cursor, so the hamburger is just a code-drawn box sitting in the corner of a console screen. Call once.
 function MenuManager.attachLauncher()
 	if launcherGui then
 		return
@@ -605,9 +771,54 @@ function MenuManager.attachLauncher()
 			list.Visible = true
 		end
 	end)
+
+	local function applyDevice()
+		local on = not InputMode.isGamepad()
+		gui.Enabled = on
+		if not on then
+			list.Visible = false -- a list left open would come back with the launcher on the next swap
+		end
+	end
+	applyDevice()
+	InputMode.changed(applyDevice)
 end
 
+-- "This node belongs to a menu that is OPEN" — the registry's half of the invariant above. UI asks it
+-- for every unit an exclusive context would blank, and for anything that lights up while one is held.
+-- BOTH directions of the ancestry are allowed: the unit UI reasons about is a whole ScreenGui (or a
+-- container's top-level Frame), and a root can sit either side of that line — a panel IS the unit, a
+-- deeper root is inside one, and hiding that outer unit would take the panel with it.
+do
+	local lp = Players.LocalPlayer
+	if lp then
+		lp.CharacterAdded:Connect(refreezeAfterRespawn)
+	end
+end
+
+UI.addAllowProvider(function(node: Instance): boolean
+	for id, entry in entries do
+		local closing = closingUntil[id]
+		if entry.open or (closing ~= nil and os.clock() < closing) then
+			for _, root in MenuManager.rootsOf(id) do
+				if root == node or root:IsDescendantOf(node) or node:IsDescendantOf(root) then
+					return true
+				end
+			end
+		end
+	end
+	return false
+end)
+
 UserInputService.InputBegan:Connect(function(input, gameProcessed)
+	-- Tested BEFORE gameProcessed, unlike everything below it. The gamepad virtual cursor is parked over
+	-- a button most of the time it is up, which makes every press read as processed — gate on it and a
+	-- console player has no way back out of a panel. Safe to check early because a pad button, unlike the
+	-- "x" of CLOSE_KEY, can never be someone typing. Both only act while a menu is UP, which is what
+	-- keeps L1 free for whatever it does in a kart.
+	if (input.KeyCode == BACK_PAD or input.KeyCode == BACK_PAD_ALT) and #openStack > 0 then
+		setOpen(openStack[#openStack], false)
+		return
+	end
 	if gameProcessed then
 		return -- typing in a TextBox, etc. — don't fire menu hotkeys (or eat a typed "x" as a close)
 	end

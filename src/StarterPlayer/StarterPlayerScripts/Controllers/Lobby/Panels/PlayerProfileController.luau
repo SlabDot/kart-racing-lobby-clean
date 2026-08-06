@@ -27,9 +27,9 @@ local AbilityCard = require(Controllers:WaitForChild("Shared"):WaitForChild("Abi
 local StateArt = require(Controllers:WaitForChild("Shared"):WaitForChild("StateArt"))
 local ShadowText = require(Controllers:WaitForChild("Shared"):WaitForChild("ShadowText"))
 local PlayerState = require(Controllers:WaitForChild("Shared"):WaitForChild("PlayerState"))
+local InputMode = require(Controllers:WaitForChild("Shared"):WaitForChild("InputMode"))
 local MenuManager = require(Controllers:WaitForChild("Shared"):WaitForChild("MenuManager"))
 local UIAnim = require(Controllers:WaitForChild("Shared"):WaitForChild("UIAnim"))
-local UI = require(Controllers:WaitForChild("Shared"):WaitForChild("UI"))
 local UiSound = require(Controllers:WaitForChild("Shared"):WaitForChild("UiSound"))
 
 local PlayerProfileController = {}
@@ -107,7 +107,7 @@ local rowToken: { [Instance]: number } = {} -- newest receipt wins; a late one c
 local challengeRow: Frame?
 
 local function isGamepadMode(): boolean
-	return UserInputService:GetLastInputType().Name:find("Gamepad") ~= nil
+	return InputMode.isGamepad()
 end
 
 -- Profile viewing is a LOBBY-only feature: PlayerState is the single source of truth for the local
@@ -168,8 +168,7 @@ end
 -- screen-centre. Touch returns nil here and selects via taps instead.
 local lastHoverLog: string? = nil
 local function hoverTarget(): Player?
-	local lit = UserInputService:GetLastInputType()
-	if lit == Enum.UserInputType.Touch then
+	if InputMode.isTouch() then
 		return nil
 	end
 	local ray
@@ -191,7 +190,7 @@ local function hoverTarget(): Player?
 end
 
 local function isTouchMode(): boolean
-	return UserInputService.TouchEnabled and not UserInputService.MouseEnabled
+	return InputMode.isTouch()
 end
 
 -- Touch never shows an un-armed prompt (the selection IS the first tap), so there is no touch branch
@@ -640,12 +639,10 @@ local function reveal(userId: number, displayName: string?, username: string?)
 		stopTileShine(tile)
 		tile.Visible = false
 	end
-	-- The card is the whole screen: `profile` is an exclusive context, so it blanks the lobby chrome
-	-- and the touch controls and shows this ScreenGui — the controller never writes cardGui.Visible.
-	-- The BLUR is not ours: `modal = true` on the registration hands it to MenuManager, which raises it
-	-- off "is any modal menu open" instead of paired calls. Blur is refcounted, and a card closed by a
-	-- peer opening (rather than by its own X) used to skip the hide and leave the world blurred.
-	UI.setContext("profile", true, "PlayerProfile")
+	-- The card is the whole screen, but neither half of that is ours: `exclusive = "profile"` on the
+	-- registration blanks the lobby chrome and the touch controls, and `modal = true` raises the blur —
+	-- both driven by MenuManager off "is this menu open", so a card closed by a peer opening (rather
+	-- than by its own X) can't skip either release. The controller never writes cardGui.Visible.
 	UIAnim.riseIn(cardFrame)
 	watchViewed(Players:GetPlayerByUserId(userId))
 	if actionsRow and actionsRow.Visible then
@@ -682,14 +679,10 @@ function PlayerProfileController.close()
 	for _, tile in abilityTiles do
 		stopTileShine(tile)
 	end
-	-- The chrome comes back only once the card has finished sinking, or the lobby would light up
-	-- behind a panel still on screen. Dropping the context also hides the wrapper (and its Dim
-	-- backdrop, which would otherwise keep eating clicks).
-	UIAnim.sinkOut(cardFrame, nil, function()
-		if not cardOpen then
-			UI.setContext("profile", false, "PlayerProfile")
-		end
-	end)
+	-- The chrome coming back behind the card (and the wrapper going down with it, Dim backdrop
+	-- included, or it would keep eating clicks) rides on the `profile` context, which MenuManager drops
+	-- once this exit has landed.
+	UIAnim.sinkOut(cardFrame)
 end
 
 local function registerTap(other: Player)
@@ -715,6 +708,7 @@ function PlayerProfileController:Init()
 		group = "panel",
 		roots = { cardGui :: GuiObject },
 		modal = true,
+		exclusive = "profile", -- the card is the whole screen; MenuManager raises + drops it with us
 		freeze = false, -- a lobby overlay: keep walking while you read someone's card
 		cue = false,
 		setOpen = function(on)
@@ -773,7 +767,7 @@ function PlayerProfileController:Start()
 			return
 		end
 		acc = 0
-		if UserInputService:GetLastInputType() == Enum.UserInputType.Touch then
+		if InputMode.isTouch() then
 			-- touch hover is tap-driven; just drop a stale selection once it walks away.
 			if target and not withinRange(target) then
 				clearTarget()

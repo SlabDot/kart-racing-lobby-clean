@@ -93,6 +93,14 @@ local function ownedSet(): { [string]: boolean }
 	end
 	return set
 end
+-- Rebuilt off ownership rather than fixed at Init: an admin-gifted ability belongs to no catalogue, so
+-- the rail only learns about it when the profile says it is owned.
+local function rebuildRoster()
+	local ids = AbilityConfigs.visibleIds(DataController:Get("OwnedAbilities"))
+	table.clear(roster)
+	table.move(ids, 1, #ids, 1, roster)
+end
+
 -- The unlocked abilities, in the master roster order. The lobby codex only ever shows these —
 -- equipping happens in-match (the Selection phase), not here.
 local function ownedRoster(): { string }
@@ -369,7 +377,9 @@ local function fillDetail(id: string)
 	if not desc then
 		return
 	end
-	IconBadge.apply(dIcon, AbilityIcon.image(id), desc.Icon or "❓")
+	local glyph, glyphColor = AbilityIcon.glyph(id)
+	IconBadge.apply(dIcon, AbilityIcon.image(id), glyph)
+	dIcon.TextColor3 = glyphColor or TEXT
 	dName.Text = AbilityIcon.name(id) or desc.Name or id
 	dDesc.Text = desc.Description or "No description."
 	dCooldown.Text = `⏱ {math.floor(desc.Cooldown or 0)}s`
@@ -414,8 +424,9 @@ local function makeCard(order: number, id: string)
 	stroke(cell, LINE, 1)
 	cell.Parent = grid
 	UIAnim.bindButton(cell)
-	local icon = label(cell, desc.Icon or "❓", UDim2.fromScale(1, 0.78), UDim2.fromScale(0, 0.11), Enum.Font.GothamBlack, TEXT)
-	IconBadge.apply(icon, AbilityIcon.image(id), desc.Icon or "❓")
+	local glyph, glyphColor = AbilityIcon.glyph(id)
+	local icon = label(cell, glyph, UDim2.fromScale(1, 0.78), UDim2.fromScale(0, 0.11), Enum.Font.GothamBlack, glyphColor or TEXT)
+	IconBadge.apply(icon, AbilityIcon.image(id), glyph)
 	if not owned then
 		icon.TextTransparency = 0.55 -- greyed so locked abilities read as unavailable
 		local iconImg = icon:FindFirstChild("IconImage") :: ImageLabel?
@@ -785,14 +796,13 @@ function AbilityLoadoutPanel.onKartChanged()
 end
 
 function AbilityLoadoutPanel:Init()
-	for _, id in AbilityConfigs.playerIds() do
-		table.insert(roster, id)
-	end
+	rebuildRoster()
 	build()
 end
 
 function AbilityLoadoutPanel:Start()
 	local function sync()
+		rebuildRoster()
 		if shown and card.Visible then
 			refresh()
 			if selectedId then

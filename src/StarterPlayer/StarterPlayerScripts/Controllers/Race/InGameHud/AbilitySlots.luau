@@ -9,7 +9,6 @@
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local RunService = game:GetService("RunService")
-local UserInputService = game:GetService("UserInputService")
 
 local Import = require(script:FindFirstAncestor("Controllers").Shared.Import)
 local AbilityConfigs = Import("Scripts/Abilities")
@@ -18,7 +17,10 @@ local SlotConfig = Import("Scripts/Abilities/Util/AbilitySlotConfig")
 local SlotState = Import("AbilitySlotState")
 local AbilityIcon = Import("AbilityIcon")
 local AbilityCard = Import("AbilityCard")
+local InputMode = Import("InputMode")
+local InputGather = Import("InputGather")
 local Keybinds = Import("Keybinds")
+local PadHint = Import("PadHint")
 local UIAnim = Import("UIAnim")
 local UiSound = Import("UiSound")
 local MatchScene = Import("Scripts/MatchScene")
@@ -98,19 +100,37 @@ local function mirrorAttr(list: { string }, i: number): any
 	return if kart and name then kart:GetAttribute(name) else nil
 end
 
--- Active input family for the key badge: gamepad on console / after a pad press, keyboard otherwise.
+-- Active input family for the key badge. Touch never shows one (you tap the card), so the touch mode
+-- falls through to keyboard and paintKeybind hides the badge instead.
 local function keyDevice(): string
-	if string.sub(UserInputService:GetLastInputType().Name, 1, 7) == "Gamepad" then
-		return "gamepad"
-	end
-	if UserInputService.GamepadEnabled and not UserInputService.KeyboardEnabled then
-		return "gamepad"
-	end
-	return "keyboard"
+	return if InputMode.isGamepad() then "gamepad" else "keyboard"
 end
 
 -- The card's key hint: shown only on PC/console for an equipped, active slot (touch fires by tapping the
 -- card, so a key badge there is meaningless). The bind is per SLOT (ability1/2/3), not per ability.
+-- The pad glyph overlay on a chip, created on demand. A gamepad bind is drawn as the engine's own
+-- button artwork rather than Keybinds.label's text, which is Xbox-lettered — "X" on a DualSense names
+-- Cross while the bind is Square, so the letter is worse than no hint at all.
+local GLYPH_NAME = "_PadGlyph"
+
+local function padGlyph(chip: GuiObject): ImageLabel
+	local existing = chip:FindFirstChild(GLYPH_NAME)
+	if existing and existing:IsA("ImageLabel") then
+		return existing
+	end
+	local img = Instance.new("ImageLabel")
+	img.Name = GLYPH_NAME
+	img.BackgroundTransparency = 1
+	img.AnchorPoint = Vector2.new(0.5, 0.5)
+	img.Position = UDim2.fromScale(0.5, 0.5)
+	img.Size = UDim2.fromScale(1, 1)
+	img.SizeConstraint = Enum.SizeConstraint.RelativeYY
+	img.ZIndex = chip.ZIndex + 5
+	img.Visible = false
+	img.Parent = chip
+	return img
+end
+
 local function paintKeybind(i: number)
 	local slot = slots[i]
 	if not (slot and slot.keybind) then
@@ -120,9 +140,21 @@ local function paintKeybind(i: number)
 	-- No badge while mirroring: the key would be a lie, the ability isn't ours to cast.
 	local shown = (not touch) and mirrorUserId == nil and slot.abilityId ~= nil and i <= activeCount
 	slot.keybind.Visible = shown
-	if shown and slot.keybindText then
-		slot.keybindText.Text = Keybinds.label("ability" .. i, keyDevice())
+	if not (shown and slot.keybindText) then
+		return
 	end
+	local device = keyDevice()
+	local image = ""
+	if device == "gamepad" then
+		local first = Keybinds.get("ability" .. i, "gamepad")[1]
+		image = if first then PadHint.glyphFor(first :: any) else ""
+	end
+	local glyph = padGlyph(slot.keybind)
+	glyph.Image = image
+	glyph.Visible = image ~= ""
+	-- The authored label stays the fallback: a pad button with no artwork (and every keyboard bind)
+	-- still reads as text rather than as an empty chip.
+	slot.keybindText.Text = if image ~= "" then "" else Keybinds.label("ability" .. i, device)
 end
 
 local function paintAllKeybinds()
@@ -194,6 +226,7 @@ end
 local function fireSlot(i: number)
 	local slot = slots[i]
 	if not slot or mirrorUserId then return end -- someone else's rack: the card is a readout, not a button
+	if InputGather.uiLocked then return end -- a loadout picker is up; nothing is chosen to cast yet
 	local id = equippedFor(i)
 	if not id or not AbilityConfigs.get(id) then return end
 	if os.clock() < slot.cdEndsAt then
@@ -577,9 +610,6 @@ function AbilitySlots.mount(ctx: any)
 	-- Hide/relabel the key badges when the device flips (touch<->pc, keyboard<->gamepad) or a rebind lands.
 	ctx.onDevice(paintAllKeybinds)
 	Keybinds.onChanged(paintAllKeybinds)
-	UserInputService.LastInputTypeChanged:Connect(paintAllKeybinds)
-	UserInputService.GamepadConnected:Connect(paintAllKeybinds)
-	UserInputService.GamepadDisconnected:Connect(paintAllKeybinds)
 
 	DataController:OnReady(function()
 		renderAll()

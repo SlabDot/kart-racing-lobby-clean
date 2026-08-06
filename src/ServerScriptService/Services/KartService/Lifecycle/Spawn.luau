@@ -415,7 +415,7 @@ function Lifecycle.new(ctx: Context)
 		return DEFAULT_KART_ID
 	end
 
-	-- floorCFrameOverride (RoundService at race start): place the kart on that
+	-- floorCFrameOverride (race grid, training, /cruise): place the kart on that
 	-- floor CFrame instead of a lobby pad, lifted half its height so the Body
 	-- center clears the floor.
 	local function spawnKart(player: Player, floorCFrameOverride: CFrame?)
@@ -435,10 +435,39 @@ function Lifecycle.new(ctx: Context)
 		end
 
 		local kartId = resolveKartIdForPlayer(player)
+
+		-- Cosmetic MODEL skin: swap the displayed model to the player's equipped skin for this kart.
+		-- Resolved before the spawn CFrame because the skin decides how tall the thing being placed is.
+		local modelName: string? = nil
+		local wornModelSkin = "Default"
+		do
+			local modelSkins = ctx.DataService:Get(player, "EquippedKartModelSkins")
+			local skinId = if typeof(modelSkins) == "table" then modelSkins[kartId] else nil
+			-- Last gate: an equip row left over from a skin the player no longer owns would
+			-- otherwise still spawn the model. Read against OWNERSHIP, not KartSkinConfig's Owners
+			-- list — a duel winner legitimately drives a personal kart they aren't innate to.
+			-- Inlined rather than calling KartShopService.ownsModelSkin: that service requires
+			-- KartService back, and this runs on the spawn path.
+			if typeof(skinId) == "string" and #skinId > 0 then
+				local owned = ctx.DataService:Get(player, "OwnedKartModelSkins")
+				if typeof(owned) == "table" and table.find(owned, skinId) then
+					modelName = KartSkinConfig.modelFor(kartId, skinId)
+					-- Recorded even when the skin has no model of its own: this says which equip row the
+					-- build accounted for, not which model won.
+					wornModelSkin = skinId
+				end
+			end
+		end
+
 		local spawnPart: BasePart? = nil
 		local spawnCFrame: CFrame
 		if floorCFrameOverride then
-			local template = KartSkinConfig.findTemplate(ctx.templatesFolder, kartId)
+			-- Measured on the model that will ACTUALLY be built, skin and all: a MODEL SKIN swaps in a
+			-- different model (Skate stands ~0.9 studs against a normal kart's ~6), so lifting by the base
+			-- kart's half-height dropped the skinned kart in from the air or buried it in the floor —
+			-- everywhere a floor override is used, which is the grid, training and /cruise.
+			local template = KartSkinConfig.findTemplate(ctx.templatesFolder, modelName or kartId)
+				or KartSkinConfig.findTemplate(ctx.templatesFolder, kartId)
 			local halfHeight = if template then template:GetExtentsSize().Y / 2 else 0
 			spawnCFrame = floorCFrameOverride + Vector3.new(0, halfHeight, 0)
 		else
@@ -468,27 +497,6 @@ function Lifecycle.new(ctx: Context)
 		-- A fresh kart starts clean; the rider's carried-over scale/cloak is what this actually clears.
 		PlayerReset.apply(player, nil)
 
-		-- Cosmetic MODEL skin: swap the displayed model to the player's equipped skin for this kart.
-		local modelName: string? = nil
-		local wornModelSkin = "Default"
-		do
-			local modelSkins = ctx.DataService:Get(player, "EquippedKartModelSkins")
-			local skinId = if typeof(modelSkins) == "table" then modelSkins[kartId] else nil
-			-- Last gate: an equip row left over from a skin the player no longer owns would
-			-- otherwise still spawn the model. Read against OWNERSHIP, not KartSkinConfig's Owners
-			-- list — a duel winner legitimately drives a personal kart they aren't innate to.
-			-- Inlined rather than calling KartShopService.ownsModelSkin: that service requires
-			-- KartService back, and this runs on the spawn path.
-			if typeof(skinId) == "string" and #skinId > 0 then
-				local owned = ctx.DataService:Get(player, "OwnedKartModelSkins")
-				if typeof(owned) == "table" and table.find(owned, skinId) then
-					modelName = KartSkinConfig.modelFor(kartId, skinId)
-					-- Recorded even when the skin has no model of its own: this says which equip row the
-					-- build accounted for, not which model won.
-					wornModelSkin = skinId
-				end
-			end
-		end
 		local inst = buildKartInstance(kartId, spawnCFrame, modelName)
 		if not inst then
 			releaseSpawn(spawnPart)

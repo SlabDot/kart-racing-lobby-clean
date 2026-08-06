@@ -35,6 +35,24 @@ InputGather.touch = {
 	slow = false,
 }
 
+-- The left stick STEERS AND NOTHING ELSE, which is how every console racer does it -- the triggers are
+-- the pedals. It cannot be a Keybind (a thumbstick is an axis; Keybinds.isDown answers about buttons),
+-- so it is merged in snapshot() the same way the touch source is. Analog, because the sim reads steer
+-- as a CONTINUOUS number: a rate multiplier with 0.1 thresholds, not a flag.
+InputGather.padSteer = 0
+
+-- Below this the stick reads as centred (sticks rest off-zero and wear looser with age); above it the
+-- remaining travel is rescaled to the full 0..1 so the deadzone doesn't cost the player any range.
+local STICK_DEADZONE = 0.18
+
+local function applyDeadzone(x: number): number
+	local mag = math.abs(x)
+	if mag <= STICK_DEADZONE then
+		return 0
+	end
+	return math.sign(x) * math.min((mag - STICK_DEADZONE) / (1 - STICK_DEADZONE), 1)
+end
+
 InputGather.coinDeltaCallback = nil :: ((number) -> ())?
 InputGather.unstuckCallback = nil :: (() -> ())?
 
@@ -43,6 +61,16 @@ InputGather.unstuckCallback = nil :: (() -> ())?
 -- W is a burnout winding up state.revCharge. At GO the forced brake releases and the
 -- falling edge launches a held-W player (kick + boost in Tick.luau) sized by rev time.
 InputGather.driveEnabled = true
+
+-- A full-screen picker owns the player: the post-vote Selection screen and the training ability
+-- switcher both leave you sitting in a kart you can still drive and cast from while you choose, which
+-- means the race can effectively start before anybody has a loadout. Distinct from `driveEnabled` (the
+-- start-line gate) because the two nest -- and because THIS one takes the throttle too, where the
+-- start-line freeze deliberately passes it through to wind up the rocket start.
+--
+-- Client-side only. The server does not yet refuse a cast from a player who has not locked in, so this
+-- is the honest UI, not an enforcement boundary.
+InputGather.uiLocked = false
 
 -- The kart that has claimed the brake key as a hop (SkateHop), or nil. Truthy = suppress `slow`, or
 -- every ollie yanks the handbrake too. Holding the KART rather than a boolean is what lets a kart
@@ -170,6 +198,21 @@ function InputGather.startListening()
 		end
 	end)
 
+	UserInputService.InputChanged:Connect(function(input)
+		if input.KeyCode == Enum.KeyCode.Thumbstick1 then
+			-- X only. Y is deliberately ignored: the triggers are the pedals, and a stick pushed into a
+			-- corner is well past any sane deadzone on BOTH axes — so reading Y here made a hard turn
+			-- also read as throttle.
+			InputGather.padSteer = applyDeadzone(input.Position.X)
+		end
+	end)
+	-- A pad unplugged (or the window losing focus) mid-corner never sends a centring frame, which would
+	-- leave the kart steering into a wall for the rest of the race.
+	local function centreStick()
+		InputGather.padSteer = 0
+	end
+	UserInputService.GamepadDisconnected:Connect(centreStick)
+	UserInputService.WindowFocusReleased:Connect(centreStick)
 end
 
 -- The showroom is reachable from the training area (M) and the player keeps their kart under it, so
@@ -184,7 +227,9 @@ local function showroomOpen(): boolean
 end
 
 function InputGather.snapshot(): Types.Input
-	if showroomOpen() then
+	-- Parked: handbrake on, everything else dead. Same shape for both, but they are different states —
+	-- one is "you are in the garage", the other "you have not chosen a loadout yet".
+	if showroomOpen() or InputGather.uiLocked then
 		return { tick = 0, steer = 0, throttle = false, brake = false, drift = false, slow = true }
 	end
 	-- Start-line freeze (see driveEnabled): handbrake forced on, steer zeroed, but
@@ -207,6 +252,8 @@ function InputGather.snapshot(): Types.Input
 	local steerLeft = Keybinds.isDown("steerLeft")
 	local steerRight = Keybinds.isDown("steerRight")
 	local throttle = Keybinds.isDown("throttle")
+	-- Reverse. On a pad this is the SAME left trigger as `slow` below (see KeybindConfig), so holding L2
+	-- brakes and reverses in one motion, the way a console racer does — no separate reverse button.
 	local brake = Keybinds.isDown("brake")
 	local drift = Keybinds.isDown("drift")
 	-- `slow` is the brake pedal, priority over throttle (see Integrator); held with throttle at a
@@ -217,6 +264,11 @@ function InputGather.snapshot(): Types.Input
 	local steer = 0
 	if steerLeft then steer = steer - 1 end
 	if steerRight then steer = steer + 1 end
+	-- Stick only when the D-pad/keys are idle: a held key is a deliberate full-lock and must not be
+	-- watered down by a stick resting a little off centre.
+	if steer == 0 then
+		steer = InputGather.padSteer
+	end
 
 	-- Merge the touch source on top of the keyboard; no-op unless touch.active.
 	local t = InputGather.touch

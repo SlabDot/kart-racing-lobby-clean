@@ -29,6 +29,7 @@ local AnnounceBanner = Import("AnnounceBanner")
 local MobileHud = Import("MobileHud")
 local OwnKartView = Import("OwnKartView")
 local RemoteKartView = Import("RemoteKartView")
+local KartNamePlate = Import("KartNamePlate")
 local TeammateMarker = Import("TeammateMarker")
 local UiConfig = Import("UiConfig")
 local MatchScene = Import("Scripts/MatchScene")
@@ -232,6 +233,7 @@ function KartController:Start()
 	MatchScene.observeKarts(onKartAdded, onKartRemoved)
 
 	TeammateMarker.start()
+	KartNamePlate.start()
 end
 
 return KartController

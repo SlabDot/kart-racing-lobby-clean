@@ -15,6 +15,8 @@ local Templates = ReplicatedStorage:WaitForChild("Assets"):WaitForChild("Templat
 local Shared = script.Parent:WaitForChild("Shared")
 local MenuManager = require(Shared:WaitForChild("MenuManager"))
 local UIAnim = require(Shared:WaitForChild("UIAnim"))
+local InputMode = require(Shared:WaitForChild("InputMode"))
+local Keybinds = require(Shared:WaitForChild("Keybinds"))
 
 local TAG = "LobbyInteract"
 local PROMPT_NAME = "JumpPadPrompt" -- the authored billboard, one under each tagged pad
@@ -29,7 +31,30 @@ local function keyFor(action: string?): Enum.KeyCode
 	return (action and ACTION_KEYS[action]) or KEY
 end
 
+-- The pad half of a prompt key. Circle is the default: it is free in-kart (ability 3 moved to Cross)
+-- and cannot collide with its menu-back duty, because isSuppressed() stands every prompt down while a
+-- panel is open. A prompt is proximity-gated -- only ever one is armed -- so one shared button is
+-- normally enough.
+--
+-- kart-switch is the exception, and deliberately: it opens the GARAGE, which is D-pad ← from the lobby
+-- (GamepadNavController). Reaching the same screen with the same button in both places is worth more
+-- than the tidiness of one prompt button, and the lobby shortcut stands down while you hold a kart, so
+-- the two can never both answer a press.
+local PAD_KEY = Enum.KeyCode.ButtonB
+local ACTION_PAD_KEYS: { [string]: Enum.KeyCode } = {
+	["kart-switch"] = Enum.KeyCode.DPadLeft,
+}
+local function padKeyFor(action: string?): Enum.KeyCode
+	return (action and ACTION_PAD_KEYS[action]) or PAD_KEY
+end
+
 local InteractionController = {}
+
+-- The training hint bar names the same two keys this arms, and a bar that disagrees with the pad you
+-- are stood on is worse than no bar.
+function InteractionController.promptKeys(action: string?): (Enum.KeyCode, Enum.KeyCode)
+	return keyFor(action), padKeyFor(action)
+end
 
 local player = Players.LocalPlayer
 local panels: { [string]: (BasePart?) -> () } = {}
@@ -46,6 +71,13 @@ end
 
 local activeAction: string? = nil
 local activePart: BasePart? = nil
+
+-- Is a prompt armed right now? Anything else claiming Circle in the same zone has to stand down while
+-- one is up, or a single press fires both (leaving training AND opening the pad you are stood on).
+-- Declared HERE, below the two locals it reads: a function body above them would capture globals.
+function InteractionController.hasPrompt(): boolean
+	return activeAction ~= nil and not isSuppressed()
+end
 
 -- Each pad gets its OWN card, hung off the `PadHolder` part inside it: drag the holder, that's where the
 -- card floats — the Studio view IS the game view. The card itself is cloned from
@@ -156,7 +188,9 @@ local function showCard(pad: BasePart, prompt: string, action: string?)
 	end
 	shown.title.Text = tostring(pad:GetAttribute("Title") or pad.Name)
 	shown.verb.Text = prompt
-	shown.key.Text = keyFor(action).Name
+	-- The card is a world BillboardGui with a plain text key, so a pad button is named by the shape the
+	-- platform prints on it rather than by an engine glyph image ("ButtonB" would mean nothing).
+	shown.key.Text = Keybinds.buttonLabel(if InputMode.isGamepad() then padKeyFor(action) else keyFor(action))
 	if active == shown then
 		return
 	end
@@ -301,10 +335,14 @@ function InteractionController:Start()
 	end)
 
 	UserInputService.InputBegan:Connect(function(input, gameProcessed)
-		if gameProcessed or isSuppressed() or not activeAction then
+		-- gameProcessed is skipped for the pad, as everywhere else a controller has to reach past it:
+		-- the flag rides every face button while anything is selectable, and a prompt has no text entry
+		-- to protect. isSuppressed() below is the real gate.
+		local pad = string.sub(input.UserInputType.Name, 1, 7) == "Gamepad"
+		if (gameProcessed and not pad) or isSuppressed() or not activeAction then
 			return
 		end
-		if input.KeyCode == keyFor(activeAction) then
+		if input.KeyCode == keyFor(activeAction) or (pad and input.KeyCode == padKeyFor(activeAction)) then
 			InteractionController.open(activeAction, activePart)
 		end
 	end)

@@ -31,6 +31,10 @@ export type Kind = {
 	-- was never used is how two surfaces end up disagreeing about the same item.
 	legacyPrefixed: boolean?,
 	ids: () -> { string },
+	-- Ids an ADMIN may hand over, where that is wider than what anyone can obtain: the admin-only
+	-- abilities and the personal karts. Only the gift panel reads it -- the shop, the crates and the
+	-- ownership checks all stay on `ids`, so widening this can't put an admin item up for sale.
+	adminIds: (() -> { string })?,
 	describe: (string) -> (string, string), -- id -> display name, rarity tier
 	sellable: ((string) -> boolean)?, -- extra bar beyond having a price (admin-only variants)
 }
@@ -50,6 +54,20 @@ CatalogKinds.Kinds = {
 			end
 			return out
 		end,
+		-- The special karts (Tank/Skate) too: they belong to an allowlist rather than a price, and
+		-- handing one over is the only way anyone off it ever drives one.
+		adminIds = function()
+			local out = {}
+			for _, id in KartConfigs.allKartIds() do
+				if KartSkinConfig.isSkinModel(id) then
+					continue
+				end
+				if id:match("^Kart%d+$") or KartShopConfig.isSpecialKart(id) then
+					table.insert(out, id)
+				end
+			end
+			return out
+		end,
 		describe = function(id)
 			local desc = KartConfigs.descriptorOf(id)
 			return (desc and desc.Name) or id, (desc and desc.Rarity) or "Common"
@@ -61,6 +79,17 @@ CatalogKinds.Kinds = {
 		grantField = "abilities",
 		ownedField = "OwnedAbilities",
 		ids = AbilityConfigs.playerIds,
+		-- Abilities/Admin/* included; the parked (Disabled) ones are not -- every grant path refuses those,
+		-- so listing one is a card that can only ever fail.
+		adminIds = function()
+			local out = {}
+			for _, id in AbilityConfigs.allIds() do
+				if not AbilityConfigs.isDisabled(id) then
+					table.insert(out, id)
+				end
+			end
+			return out
+		end,
 		describe = function(id)
 			local ability = AbilityConfigs.get(id)
 			return (ability and ability.Name) or id, AbilityShopConfig.rarityOf(id)
@@ -197,6 +226,14 @@ function CatalogKinds.productName(kind: string, id: string): string
 	return if spec then `{spec.prefix}: {id}` else id
 end
 
+function CatalogKinds.adminIds(kind: string): { string }
+	local spec = CatalogKinds.Kinds[kind]
+	if not spec then
+		return {}
+	end
+	return if spec.adminIds then spec.adminIds() else spec.ids()
+end
+
 function CatalogKinds.describe(kind: string, id: string): (string, string)
 	local spec = CatalogKinds.Kinds[kind]
 	if not spec then
@@ -286,6 +323,26 @@ function CatalogKinds.listHas(list: any, kind: string, id: string): boolean
 		end
 	end
 	return false
+end
+
+-- listHas's twin: the same list with `id` gone, plus whether anything went. Taking something back has
+-- to match the same way owning it does, or a legacy "<owner>:<id>" entry survives the revoke and the
+-- player still owns what was just removed.
+function CatalogKinds.listWithout(list: any, kind: string, id: string): ({ any }, boolean)
+	local kept: { any } = {}
+	if type(list) ~= "table" then
+		return kept, false
+	end
+	local legacy = CatalogKinds.Kinds[kind] ~= nil and CatalogKinds.Kinds[kind].legacyPrefixed == true
+	local removed = false
+	for _, entry in list do
+		if entry == id or (legacy and type(entry) == "string" and entry:match(":" .. id .. "$")) then
+			removed = true
+		else
+			table.insert(kept, entry)
+		end
+	end
+	return kept, removed
 end
 
 return CatalogKinds

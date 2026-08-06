@@ -14,7 +14,13 @@ local ALLOWED = {
 	Kart_PoseBroadcast = true,
 	Kart_CollisionLog = true,
 }
-remote.OnServerEvent:Connect(function(_plr, name, enabled)
+-- Admin-gated (passes in Studio) like every other dev remote: these gates are SERVER-WIDE, and the
+-- panel that drives them is a client UI, which enforces nothing. Kart_PoseBroadcast=false alone
+-- freezes every kart in every match for everyone until the server restarts.
+local AdminAuth = require(script.Parent.Services.Admin.AdminAuth)
+
+remote.OnServerEvent:Connect(function(plr, name, enabled)
+	if not AdminAuth.isAdmin(plr) then return end
 	if type(name) ~= "string" or not ALLOWED[name] then return end
 	workspace:SetAttribute(name, enabled == true)
 end)

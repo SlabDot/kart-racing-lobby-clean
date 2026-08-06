@@ -79,24 +79,37 @@ local function watch(player: Player, layer: string, target: number?)
 	player:SetAttribute(MatchLayer.VIEW_ATTR, layer) -- MatchStreaming reacts: pins the match + focuses us
 end
 
+-- Nothing to watch. The client can't tell an empty match from one whose karts haven't streamed in
+-- yet, so it needs to hear this to drop the spectate view and say so.
+local function deny(player: Player)
+	Network:FireClient("Spectate", player, "none")
+end
+
 local function onRequest(player: Player, action: any, arg: any)
 	if racing(player) then
 		return -- in your own match: your kart controller owns the view
 	end
 	if action == "watchMatch" then
-		if typeof(arg) == "string" and arg ~= "" then
+		-- A board row can outlive its match; only pin a layer that still has a racer in it.
+		if typeof(arg) == "string" and arg ~= "" and hasKart(arg) then
 			watch(player, arg)
+		else
+			deny(player)
 		end
 	elseif action == "watchAny" then
 		local layer = anyWatchableLayer()
 		if layer then
 			watch(player, layer)
+		else
+			deny(player)
 		end
 	elseif action == "watchNext" then
 		-- Switch to a different live match than the one we're watching.
 		local layer = nextWatchableLayer(player:GetAttribute(MatchLayer.VIEW_ATTR))
 		if layer then
 			watch(player, layer)
+		else
+			deny(player)
 		end
 	elseif action == "watch" then
 		-- Cycle to a specific racer; resolve their match layer (same match while cycling = no-op).

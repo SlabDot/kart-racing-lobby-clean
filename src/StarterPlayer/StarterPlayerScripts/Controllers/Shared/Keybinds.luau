@@ -11,6 +11,7 @@ local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local UserInputService = game:GetService("UserInputService")
 
 local KeybindConfig = require(ReplicatedStorage.Config.KeybindConfig)
+local InputMode = require(script.Parent:WaitForChild("InputMode"))
 
 local Keybinds = {}
 
@@ -38,6 +39,22 @@ local PRETTY: { [string]: string } = {
 	ButtonR1 = "R1", ButtonR2 = "R2", ButtonR3 = "R3",
 	DPadLeft = "D←", DPadRight = "D→", DPadUp = "D↑", DPadDown = "D↓",
 }
+
+-- What the pad PRINTS on its face buttons. PRETTY is Xbox-lettered for the Settings > Controls grid,
+-- where the column header says which device you are reading; a prompt in the world has no such header,
+-- and "B" there names the wrong button on the DualSense half of the playerbase.
+local PAD_SHAPES: { [Enum.KeyCode]: string } = {
+	[Enum.KeyCode.ButtonA] = "✕",
+	[Enum.KeyCode.ButtonB] = "○",
+	[Enum.KeyCode.ButtonX] = "□",
+	[Enum.KeyCode.ButtonY] = "△",
+}
+
+-- One key, drawn the way a player would name it, whatever device it belongs to. For the hardcoded
+-- prompts (M / T / ○ / D←) that have no KeybindConfig action to look up.
+function Keybinds.buttonLabel(keyCode: Enum.KeyCode): string
+	return PAD_SHAPES[keyCode] or PRETTY[keyCode.Name] or keyCode.Name
+end
 
 -- The devices a bind can actually be stored for, precomputed: isDown() walks this every snapshot.
 local BINDABLE: { string } = {}
@@ -181,11 +198,20 @@ function Keybinds.label(action: string, device: string): string
 	return if #parts == 0 then UNBOUND else table.concat(parts, "/")
 end
 
--- The ability HUD/pickers show a single short key badge, so this is the primary keyboard bind only
--- (not the "/"-joined list) and falls back to the slot number when the player has unbound it.
+-- The PRIMARY bind, for a chip with room for one key: drift is Shift OR RightShift, and label()'s
+-- "⇧/⇧ᴿ" reads as a chord you have to press both of.
+function Keybinds.keyLabel(action: string, device: string): string
+	local first = Keybinds.get(action, device)[1]
+	return if first then (PRETTY[first.Name] or first.Name) else Keybinds.label(action, device)
+end
+
+-- The ability HUD/pickers show a single short key badge, so this is the primary bind only (not the
+-- "/"-joined list) and falls back to the slot number when the player has unbound it. Follows the
+-- ACTIVE device: a controller reading "Q / E / R" over its ability cards is naming keys it hasn't got.
 function Keybinds.slotLabel(slot: number): string
-	local first = Keybinds.get(KeybindConfig.abilityAction(slot), "keyboard")[1]
-	return if first then (PRETTY[first.Name] or first.Name) else tostring(slot)
+	local device = if InputMode.isGamepad() then "gamepad" else "keyboard"
+	local first = Keybinds.get(KeybindConfig.abilityAction(slot), device)[1]
+	return if first then Keybinds.buttonLabel(first) else tostring(slot)
 end
 
 function Keybinds.onChanged(fn: () -> ()): () -> ()

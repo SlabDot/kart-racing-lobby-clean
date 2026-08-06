@@ -28,6 +28,7 @@ local LapService = Import("LapService")
 local QuestService = Import("QuestService")
 local AbilityConfigs = require(ReplicatedStorage.Scripts.Abilities)
 local AbilityShopConfig = require(ReplicatedStorage.Config.AbilityShopConfig)
+local CatalogKinds = require(ReplicatedStorage.Config.CatalogKinds)
 local AnalyticsConfig = require(ReplicatedStorage.Config.AnalyticsConfig)
 local Analytics = Import("Analytics")
 local RateLimit = require(ReplicatedStorage.Scripts.RateLimit)
@@ -124,6 +125,19 @@ function AbilityService.stampLoadout(player: Player, kart: Instance?)
 		model:SetAttribute(attrName, id)
 		local remain = if id then getCooldown(player, id) - now else 0
 		model:SetAttribute(SLOT_CD_ATTR[i], if remain > 0 then workspace:GetServerTimeNow() + remain else nil)
+	end
+end
+
+-- A bot owns no profile and no cooldown gate, so nothing on the paths above ever reaches its kart --
+-- which left a spectator who cycled onto one staring at an empty row. Its single cast ability rides
+-- slot 1 of the same attributes, and BotDriver re-stamps the countdown each time it fires.
+function AbilityService.stampBotLoadout(kart: Instance, abilityId: string, cdSeconds: number?)
+	kart:SetAttribute(SLOT_ATTR[1], abilityId)
+	kart:SetAttribute(SLOT_CD_ATTR[1],
+		if cdSeconds and cdSeconds > 0 then workspace:GetServerTimeNow() + cdSeconds else nil)
+	for i = 2, #SLOT_ATTR do
+		kart:SetAttribute(SLOT_ATTR[i], nil)
+		kart:SetAttribute(SLOT_CD_ATTR[i], nil)
 	end
 end
 
@@ -282,14 +296,16 @@ function AbilityService.tryActivate(player: Player, abilityId: string, act: any?
 	if cfg.Disabled then
 		return false, "disabled", 0
 	end
-	-- Admin-only abilities (Abilities/Admin/*) can never be self-cast by a
-	-- normal player, even if one somehow ends up owned + equipped. They're
-	-- delivered exclusively through the admin panel's force path.
-	if cfg.AdminOnly and not AdminAuth.isAdmin(player) then
+	local owned = DataService:Get(player, "OwnedAbilities")
+	local ownsIt = type(owned) == "table" and table.find(owned, abilityId) ~= nil
+	-- Admin-only abilities (Abilities/Admin/*) are OWNERSHIP-gated, not rank-gated. Nothing a player can
+	-- do puts one in a profile -- not the shop, not a crate, not the dev top-up -- so the only way to own
+	-- one is an admin handing it over (AdminGifts), and that hand-over is the permission. Kept as its own
+	-- refusal rather than folded into "not-owned" so the admin reading the log can tell the two apart.
+	if cfg.AdminOnly and not ownsIt and not AdminAuth.isAdmin(player) then
 		return false, "admin-only", 0
 	end
-	local owned = DataService:Get(player, "OwnedAbilities")
-	if type(owned) ~= "table" or not table.find(owned, abilityId) then
+	if not ownsIt then
 		return false, "not-owned", 0
 	end
 	-- The ability must be in the player's 3-slot loadout (EquippedAbilities), with
@@ -567,14 +583,19 @@ function AbilityService.normalizeLoadout(player: Player): { string }
 	-- What may FILL a hole: owned, alive, and never admin-only. An admin who equipped an admin-only
 	-- ability keeps it (the loop below preserves any castable id), but it is not handed out as filler.
 	local pool: { string } = {}
+	local ownsIt: { [string]: boolean } = {}
 	local owned = DataService:Get(player, "OwnedAbilities")
 	for _, id in (if type(owned) == "table" then owned else {}) do
-		if castableId(id) and not AbilityConfigs.isAdminOnly(id) and not table.find(pool, id) then
-			table.insert(pool, id)
+		if castableId(id) then
+			ownsIt[id] = true
+			if not AbilityConfigs.isAdminOnly(id) and not table.find(pool, id) then
+				table.insert(pool, id)
+			end
 		end
 	end
 	for _, id in STARTER_ABILITIES do
 		if castableId(id) and not table.find(pool, id) then
+			ownsIt[id] = true
 			table.insert(pool, id) -- grantStarters means these are owned; belt and braces for a torn profile
 		end
 	end
@@ -584,7 +605,9 @@ function AbilityService.normalizeLoadout(player: Player): { string }
 	local taken: { [string]: boolean } = {}
 	for i = 1, width do
 		local id = current[i]
-		if castableId(id) and not taken[id] then
+		-- Ownership, not just castability: a revoked ability left in its slot renders as a card that
+		-- refuses to fire, which reads as a broken HUD rather than as something taken away.
+		if castableId(id) and ownsIt[id] and not taken[id] then
 			built[i] = id
 			taken[id] = true
 		end
@@ -610,6 +633,7 @@ function AbilityService.normalizeLoadout(player: Player): { string }
 	end
 	if changed then
 		DataService:Set(player, "EquippedAbilities", built)
+		AbilityService.stampLoadout(player) -- a repair mid-race must reach the spectator mirror too
 	end
 	if DataService:Get(player, "EquippedAbility") ~= built[1] then
 		DataService:Set(player, "EquippedAbility", built[1])
@@ -677,7 +701,13 @@ end
 -- admin grant). True if it was newly granted. Deliberately does NOT touch the loadout: the Volts buy
 -- doesn't either, and slotting is the loadout panel's call.
 function AbilityService.GrantAbility(player: Player, abilityId: string, source: string?): boolean
-	if AbilityConfigs.isDisabled(abilityId) or AbilityConfigs.isAdminOnly(abilityId) then
+	if AbilityConfigs.isDisabled(abilityId) then
+		return false
+	end
+	-- The one `source` that may put an admin-only ability into a profile, the same shape GrantModelSkin
+	-- uses for a duel prize: every other caller (crate roll, product, gamepass, dev top-up) is generic and
+	-- would otherwise hand Abilities/Admin/* out, so the refusal lives here rather than in each of them.
+	if AbilityConfigs.isAdminOnly(abilityId) and source ~= AnalyticsConfig.RewardSource.Admin then
 		return false
 	end
 	if not DataService:GetProfile(player) then
@@ -694,6 +724,21 @@ function AbilityService.GrantAbility(player: Player, abilityId: string, source: 
 	table.insert(copy, abilityId)
 	DataService:Set(player, "OwnedAbilities", copy)
 	Analytics.reward(player, AnalyticsConfig.RewardKind.Ability, abilityId, source or AnalyticsConfig.RewardSource.Purchase)
+	return true
+end
+
+-- Take one back (the admin gift panel's only caller). normalizeLoadout is what makes it land rather
+-- than just unrecording it: the rack keeps a slot filled with something they still own.
+function AbilityService.RevokeAbility(player: Player, abilityId: string): boolean
+	if not DataService:GetProfile(player) then
+		return false
+	end
+	local kept, removed = CatalogKinds.listWithout(DataService:Get(player, "OwnedAbilities"), "Abilities", abilityId)
+	if not removed then
+		return false
+	end
+	DataService:Set(player, "OwnedAbilities", kept)
+	AbilityService.normalizeLoadout(player)
 	return true
 end
 
@@ -821,6 +866,7 @@ function AbilityService:Start()
 		DataService:Set(player, "EquippedAbilities", newLoadout)
 		-- Keep the legacy single mirror = slot 1 for any single-ability reader.
 		DataService:Set(player, "EquippedAbility", newLoadout[1])
+		AbilityService.stampLoadout(player)
 	end)
 
 	-- Player-facing ability shop: buy with Volts (the Coins field) + equip into a
@@ -843,12 +889,15 @@ function AbilityService:Start()
 
 	ensureRemote("AbilityEquipRequest").OnServerEvent:Connect(function(player, abilityId, slot)
 		if type(abilityId) ~= "string" or not equipLimit:CheckRate(player) then return end
-		if AbilityConfigs.isDisabled(abilityId) or AbilityConfigs.isAdminOnly(abilityId) then
+		if AbilityConfigs.isDisabled(abilityId) then
 			return shopReply(player, "equip", false, abilityId, "unavailable")
 		end
 		if not DataService:GetProfile(player) then
 			return shopReply(player, "equip", false, abilityId, "no-profile")
 		end
+		-- No separate admin-only bar: the ownership check below IS it. Only an admin gift can put one of
+		-- those in a profile, and refusing to slot what was deliberately handed over would make the gift
+		-- visible in the garage and uncastable everywhere else. Same rule as tryActivate.
 		local owned = DataService:Get(player, "OwnedAbilities")
 		if type(owned) ~= "table" or not table.find(owned, abilityId) then
 			return shopReply(player, "equip", false, abilityId, "not-owned")
@@ -883,6 +932,9 @@ function AbilityService:Start()
 		newLoadout[idx] = abilityId
 		DataService:Set(player, "EquippedAbilities", newLoadout)
 		DataService:Set(player, "EquippedAbility", newLoadout[1])
+		-- The kart is already on the grid while Selection is still open, so the spawn-time stamp is the
+		-- rack you arrived with; without this a spectator watches the loadout you replaced.
+		AbilityService.stampLoadout(player)
 		shopReply(player, "equip", true, abilityId)
 	end)
 

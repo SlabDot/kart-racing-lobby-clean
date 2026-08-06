@@ -43,6 +43,8 @@ local RoundConfig = require(Config.RoundConfig)
 local Import = require(script:FindFirstAncestor("Services").Import)
 local MapService = Import("MapService")
 local Catchup = Import("Catchup")
+-- One band for the whole place: a match place runs a single race at a time.
+local catchup = Catchup.new()
 
 local MIN_CROSS_VELOCITY = 5
 local CHECKPOINT_RADIUS = 60 -- generous: a fast / boosted pass still lands inside the gate
@@ -315,7 +317,7 @@ local function broadcastPositions(positions: { [number]: Vector3 })
 			lapsDone = if gates > 0 then e.lap + (e.nextCp - 1) / gates else nil,
 		})
 	end
-	Catchup.apply(standings, kartByOwner)
+	catchup.apply(standings, kartByOwner)
 
 	local order = {}
 	for _, e in list do

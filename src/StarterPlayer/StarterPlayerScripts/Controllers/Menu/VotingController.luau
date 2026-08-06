@@ -20,6 +20,8 @@ local MatchBackdrop = require(script.Parent.Parent:WaitForChild("Shared"):WaitFo
 local Transitions = require(script.Parent.Parent:WaitForChild("Shared"):WaitForChild("Transitions"))
 local UIAnim = require(script.Parent.Parent:WaitForChild("Shared"):WaitForChild("UIAnim"))
 local UiSound = require(script.Parent.Parent:WaitForChild("Shared"):WaitForChild("UiSound"))
+local GamepadNav = require(script.Parent.Parent:WaitForChild("System"):WaitForChild("GamepadNavController"))
+local InputGather = require(script.Parent.Parent:WaitForChild("KartController"):WaitForChild("Input"):WaitForChild("InputGather"))
 
 local VotingController = {}
 
@@ -318,6 +320,13 @@ local function onOpenVote(payload: any)
 	end
 	UIAnim.staggerIn(shown, 0.06)
 	UiSound.play(UiSound.OPEN, 0.5)
+
+	-- Same deal as the ability picker: a grid of map cards on a timer, and NOT a MenuManager panel (it
+	-- drives its own `vote` context), so the gamepad pointer has to be asked for by name. And the player
+	-- is sat in a kart on the grid the whole time this is up — without the lock you can drive off and
+	-- cast while the lobby is still choosing where to race.
+	GamepadNav.claimPointer()
+	InputGather.uiLocked = true
 end
 
 -- payload per map is either a voter list { userId, ... } (VoteSession — drives avatars) or a bare count
@@ -351,6 +360,12 @@ end
 -- Guarded on isOpen so the zone backstop and a resolve can't both release: MatchBackdrop is
 -- refcounted, and a second hide() would steal the selection screen's scrim.
 local function releaseVote()
+	-- Cleared BEFORE the isOpen guard, like the training picker's close: these two are GLOBAL state, not
+	-- this screen's, so a release arriving when the vote is already down (the zone backstop, a second
+	-- resolve) is exactly when a leaked pointer or a stuck input lock needs clearing. The Selection
+	-- screen re-claims both a moment later, and both calls are idempotent.
+	GamepadNav.releasePointer()
+	InputGather.uiLocked = false
 	if not isOpen then
 		return
 	end

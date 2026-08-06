@@ -27,6 +27,9 @@ Catalog.ORDER = CatalogKinds.List
 export type Verbs = {
 	owns: (Player, string) -> boolean,
 	grant: (Player, string, string?) -> boolean,
+	-- Take it back. Reached only from the admin gift panel -- nothing a player does revokes anything --
+	-- so each one also repairs whatever the loss breaks (a rack slot, an equipped kart, a worn skin).
+	revoke: (Player, string) -> boolean,
 	-- Optional gate for the PROMPT only: a model skin is useless without its kart. Receipts never
 	-- consult it -- by then the money is spent, and refusing the grant would be theft.
 	requires: ((Player, string) -> (boolean, string?))?,
@@ -42,6 +45,9 @@ Catalog.Kinds = {
 		grant = function(player, id, source)
 			return Import("KartShopService").GrantKart(player, id, source)
 		end,
+		revoke = function(player, id)
+			return Import("KartShopService").RevokeKart(player, id)
+		end,
 	},
 
 	Abilities = {
@@ -50,6 +56,9 @@ Catalog.Kinds = {
 		end,
 		grant = function(player, id, source)
 			return Import("AbilityService").GrantAbility(player, id, source)
+		end,
+		revoke = function(player, id)
+			return Import("AbilityService").RevokeAbility(player, id)
 		end,
 	},
 
@@ -60,6 +69,9 @@ Catalog.Kinds = {
 		grant = function(player, id, source)
 			return Import("KartShopService").GrantSkin(player, id, source)
 		end,
+		revoke = function(player, id)
+			return Import("KartShopService").RevokeSkin(player, id)
+		end,
 	},
 
 	ModelSkins = {
@@ -68,6 +80,9 @@ Catalog.Kinds = {
 		end,
 		grant = function(player, id, source)
 			return Import("KartShopService").GrantModelSkin(player, id, source)
+		end,
+		revoke = function(player, id)
+			return Import("KartShopService").RevokeModelSkin(player, id)
 		end,
 		-- No `requires`. A skin is bought once and worn on whatever you own now or later, so needing the
 		-- kart first only meant the shop refused to sell a look for a kart the player was saving up for.
@@ -80,6 +95,9 @@ Catalog.Kinds = {
 		end,
 		grant = function(player, id, source)
 			return Import("AbilitySkinService").GrantAbilitySkin(player, id, source)
+		end,
+		revoke = function(player, id)
+			return Import("AbilitySkinService").RevokeAbilitySkin(player, id)
 		end,
 		-- No `requires`, for the same reason as ModelSkins above. Equipping still needs the ability.
 	},
@@ -159,6 +177,15 @@ function Catalog.grant(player: Player, kind: string, id: string, source: string?
 		return false
 	end
 	return verbs.grant(player, id, source or AnalyticsConfig.RewardSource.Purchase)
+end
+
+-- Take it back. False means they didn't have it to begin with.
+function Catalog.revoke(player: Player, kind: string, id: string): boolean
+	local verbs = Catalog.Kinds[kind]
+	if not verbs then
+		return false
+	end
+	return verbs.revoke(player, id)
 end
 
 return Catalog

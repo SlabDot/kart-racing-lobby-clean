@@ -7,6 +7,7 @@
 ]]
 
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local TweenService = game:GetService("TweenService")
 
 local Controllers = script:FindFirstAncestor("Controllers")
 local RarityConfig = require(ReplicatedStorage.Config.RarityConfig)
@@ -72,11 +73,59 @@ function GarageAudio.bought()
 	UiSound.play(BUY, 0.6, nil, true)
 end
 
+-- Buying a WRAP or a SKIN, where the product IS paint: the can rattles, then it sprays. Replaces the
+-- generic Purchase chime on those two buys only — a kart and an ability still get the chime, so the
+-- can is what tells you which kind of thing you just bought without reading anything.
+-- `kind` picks the hiss: "wrap" and "skin" have their own so the two don't blur together.
+local SHAKE = "Spray Can Shake"
+local SPRAY = { wrap = "Spraypaint", skin = "Spray Paint v2" }
+local SPRAY_DELAY = 0.22 -- the rattle has to finish winding up before the hiss starts
+
+function GarageAudio.sprayed(kind: string)
+	UiSound.play(SHAKE, 0.45, nil, true)
+	task.delay(SPRAY_DELAY, function()
+		UiSound.play(SPRAY[kind] or SPRAY.wrap, 0.55, nil, true)
+	end)
+end
+
 -- The unlock is two cues, not one: the charge is what the fanfare lands ON. Dropped well below its
 -- normal pitch so the open whoosh reads as something winding up rather than a panel arriving — and
 -- deeper the rarer the item, so the wind-up already tells you how big the payoff is going to be.
 function GarageAudio.unlockCharge(rarity: string?)
 	UiSound.play(UiSound.OPEN, 0.42, 0.82 - RarityConfig.rank(rarity) * 0.04, true)
+end
+
+-- The charge whoosh is a transient: it announces the wind-up and is gone, leaving the rest of the
+-- charge silent for the fanfare to land in. This is the BED under it — it swells for the whole charge
+-- so the payoff arrives on a build. The library has no wind, so it's the engine's air loop pitched far
+-- down, where it reads as rushing air rather than as a car; looped because the top tiers' charge can
+-- outlast the clip. Fades rather than cuts, so it is still under the first beat of the fanfare.
+local WIND = "Engine Air Loop"
+local WIND_PITCH = 0.45
+local WIND_PEAK = 0.5
+local WIND_FADE = 0.25
+
+function GarageAudio.unlockWind(rarity: string?, duration: number)
+	local wind = UiSound.play(WIND, 0, WIND_PITCH, true)
+	if not wind then
+		return
+	end
+	wind.Looped = true
+	local peak = WIND_PEAK * (0.8 + RarityConfig.rank(rarity) * 0.04)
+	TweenService:Create(wind, TweenInfo.new(duration, Enum.EasingStyle.Quad, Enum.EasingDirection.In), {
+		Volume = peak,
+	}):Play()
+	task.delay(duration, function()
+		if not wind.Parent then
+			return
+		end
+		TweenService:Create(wind, TweenInfo.new(WIND_FADE), { Volume = 0 }):Play()
+		-- Dropped as soon as it is silent: UiSound's reap is sized off the CLIP, and a 9s loop slowed to
+		-- 0.45 would otherwise sit in SoundService for twenty seconds after nobody can hear it.
+		task.delay(WIND_FADE, function()
+			wind:Destroy()
+		end)
+	end)
 end
 
 -- The payoff, one tier louder than an equip's — this is the biggest thing that happens in the garage.

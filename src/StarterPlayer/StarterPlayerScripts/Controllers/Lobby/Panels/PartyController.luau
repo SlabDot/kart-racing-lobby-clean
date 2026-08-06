@@ -18,6 +18,7 @@ local Network = require(ReplicatedStorage.Scripts.Network)
 local Controllers = script:FindFirstAncestor("Controllers")
 local UIAnim = require(Controllers:WaitForChild("Shared"):WaitForChild("UIAnim"))
 local UI = require(Controllers:WaitForChild("Shared"):WaitForChild("UI"))
+local PadHint = require(Controllers:WaitForChild("Shared"):WaitForChild("PadHint"))
 local RequestPrompt = require(Controllers:WaitForChild("Shared"):WaitForChild("RequestPrompt"))
 
 local PartyController = {}
@@ -78,6 +79,46 @@ local function ensureHeadshot(host: GuiObject): ImageLabel
 	return img
 end
 
+-- One Triangle badge PER ROSTER, on that roster's first (+) circle. Per-roster rather than one
+-- globally: the lobby strip and the rail down the side of the Play picker are two separate rosters and
+-- are never on screen together, so a single shared badge went to whichever bound first (the strip) and
+-- left the picker's rail unmarked. Within ONE roster it still stays a single glyph — several (+) circles
+-- all opening the same panel would read as several different shortcuts.
+local padSlot: { [Instance]: ImageButton } = {} -- roster root -> the badged slot
+local padDetach: { [Instance]: () -> () } = {}
+
+-- Which roster a slot belongs to. inviteSlot/fillSlot are called per SLOT and have no roster to hand,
+-- and the roster list is a handful of entries, so a scan is cheaper than threading it through.
+local function rosterRootOf(slot: ImageButton): Instance?
+	for _, roster in rosters do
+		if table.find(roster.slots, slot) then
+			return (roster.slots[1] :: Instance).Parent
+		end
+	end
+	return nil
+end
+
+local function claimPadHint(slot: ImageButton)
+	local root = rosterRootOf(slot)
+	if not root or padSlot[root] ~= nil then
+		return -- this roster's first (+) keeps it until it fills
+	end
+	padSlot[root] = slot
+	padDetach[root] = PadHint.attach(slot, Enum.KeyCode.ButtonY, { scale = 0.46 })
+end
+
+local function releasePadHint(slot: ImageButton)
+	local root = rosterRootOf(slot)
+	if not root or padSlot[root] ~= slot then
+		return
+	end
+	local detach = padDetach[root]
+	if detach then
+		detach()
+	end
+	padSlot[root], padDetach[root] = nil, nil
+end
+
 local function fillSlot(slot: ImageButton, userId: number)
 	local img = ensureHeadshot(slot)
 	img.Image = headshotUrl(userId)
@@ -87,6 +128,7 @@ local function fillSlot(slot: ImageButton, userId: number)
 		icon.Visible = false
 	end
 	slotEmpty[slot] = false
+	releasePadHint(slot)
 end
 
 -- The lone (+) invite slot: no headshot, the authored AddIcon shows through.
@@ -100,6 +142,7 @@ local function inviteSlot(slot: ImageButton)
 		icon.Visible = true
 	end
 	slotEmpty[slot] = true
+	claimPadHint(slot)
 end
 
 local bindSlot: (slot: ImageButton) -> () -- assigned below: it needs `invite`

@@ -3,7 +3,7 @@
 --@title: AnnounceBanner
 --[[@description:
 	Routes the admin→client text remotes through the shared Notice system instead of owning a
-	ScreenGui: AdminAnnounce (server-wide, Notice.banner), AdminNotice (the caller's own chat-
+	ScreenGui: AdminAnnounce (server-wide, the authored GlobalMessages row), AdminNotice (the caller's own chat-
 	command output, Notice.flash — the server console is invisible in a live server) and AdminPoll
 	(the panel's two-option question, asked through the shared Accept/Decline prompt). Notice and
 	RequestPrompt own all GUI building + tweening; this controller is just the remote glue.
@@ -46,10 +46,23 @@ end
 
 function AnnounceBanner.attach()
 	whenReady("AdminAnnounce", function(remote)
-		remote.OnClientEvent:Connect(function(fromName, text)
+		remote.OnClientEvent:Connect(function(fromName, text, fromUserId)
 			if type(text) ~= "string" then return end
-			local name = if type(fromName) == "string" then fromName else "Admin"
-			Notice.banner("📢  ANNOUNCEMENT · " .. name, text)
+			-- ALWAYS the authored GlobalMessages row (avatar + name + message). The old Notice.banner was
+			-- two labels in a frame Notice placed by hand; the design ships the real thing.
+			--
+			-- Two shapes arrive here. The admin panel sends (displayName, text, userId) and gets the chip.
+			-- FootballService fires this same remote with (title, body) and no sender at all, so there the
+			-- first argument is a HEADING, not a name — folded into the line rather than dropped into a
+			-- username slot it was never written for.
+			if type(fromUserId) == "number" then
+				local name = if type(fromName) == "string" then fromName else "Admin"
+				Notice.global(text, { userId = fromUserId, name = name })
+			elseif type(fromName) == "string" and #fromName > 0 then
+				Notice.global(`{fromName} · {text}`)
+			else
+				Notice.global(text)
+			end
 		end)
 	end)
 

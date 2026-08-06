@@ -29,6 +29,7 @@ local Controllers = script:FindFirstAncestor("Controllers")
 local SharedUI = Controllers:WaitForChild("Shared")
 local UI = require(SharedUI:WaitForChild("UI"))
 local UIAnim = require(SharedUI:WaitForChild("UIAnim"))
+local PadHint = require(SharedUI:WaitForChild("PadHint"))
 local UiSound = require(SharedUI:WaitForChild("UiSound"))
 local Notice = require(SharedUI:WaitForChild("Notice"))
 local ShadowText = require(SharedUI:WaitForChild("ShadowText"))
@@ -336,6 +337,31 @@ local function bindVariant(frame: Frame?, onRematch: () -> ())
 	end
 end
 
+-- The lobby's one call to action, lit the way the garage art is: the plate's ramp slides along its own
+-- angle (shine) and a light crosses the word (gleam, because sliding the word's own ramp would move its
+-- pink tip instead of lighting it). Two Backgrounds ship under Play and only one carries a gradient, so
+-- the plate is found by its gradient rather than by name. Never stopped -- the frame only toggles Visible.
+local function litPlayButton()
+	if not playFrame then
+		return
+	end
+	local title = playFrame:FindFirstChild("Title")
+	local plate: { UIGradient } = {}
+	for _, node in playFrame:GetDescendants() do
+		if node:IsA("UIGradient") and node.Parent ~= title then
+			table.insert(plate, node)
+		end
+	end
+	-- Slide and swing together, on deliberately unrelated periods: the highlight drifts on a path that
+	-- doesn't repeat for a couple of minutes, so a button that is on screen the whole session never
+	-- settles into a visible loop.
+	UIAnim.shine(plate, { amount = 0.12, period = 3.2 })
+	UIAnim.swirl(plate, { arc = 34, period = 5.3 })
+	if title and title:IsA("TextLabel") then
+		UIAnim.gleam(title, { gap = 3.2 })
+	end
+end
+
 -- The Play frame replaces the lobby HUD's old play button; hide it so the old one never lingers.
 local function hideOldPlayButton()
 	local playMenu = UI.get("LobbyHUD")
@@ -378,12 +404,19 @@ function RematchBarController:Init()
 end
 
 function RematchBarController:Start()
+	litPlayButton()
+
 	local playBtn = pathTo(playFrame, "Main") :: GuiButton?
 	if playBtn then
 		UIAnim.bindButton(playBtn)
 		playBtn.Activated:Connect(function()
 			PlayMenuController.Open()
 		end)
+		-- Badge only: GamepadNavController already opens the picker on this button. On the FRAME, not
+		-- `Main`, so the glyph isn't parented to the thing the pointer has to hit.
+		if playFrame then
+			PadHint.attach(playFrame, Enum.KeyCode.ButtonX, { scale = 0.42 })
+		end
 	end
 
 	bindVariant(rematchFrame, doRematch)

@@ -4,7 +4,8 @@
 --@copyright: (c) 2026 Catalinz9. All Rights Reserved. Unauthorized use prohibited. See LICENSE in repo root.
 --@date: 06/03/26
 --[[@description:
-	Free-look orbit for KartCamera: right-mouse-drag on desktop, one-finger drag on touch. Pure
+	Free-look orbit for KartCamera: right-mouse-drag on desktop, one-finger drag on touch, RIGHT STICK
+	on a controller (deflection is the hold; it recentres when you let go). Pure
 	transform module: step(dt) advances state, applyOffset() returns the orbited position; it
 	never touches the Camera object. WindowFocusReleased is treated as a synthetic mouse-up so the
 	camera doesn't latch on when alt-tabbing mid-drag.
@@ -27,6 +28,11 @@ local TUNE = table.freeze({
 	-- Higher than the mouse: a thumb swipe covers far fewer pixels than a mouse drag, and looking
 	-- behind has to be reachable in one swipe rather than three.
 	TOUCH_SENSITIVITY = 0.005,
+	-- RADIANS PER SECOND at full deflection, not per event: a stick reports a POSITION where a mouse
+	-- reports a movement, so it is integrated in step() instead of being orbited per InputChanged.
+	-- ~2.6 rad/s puts a full turn behind you in a bit over a second of held stick.
+	PAD_SENSITIVITY = 2.6,
+	PAD_DEADZONE = 0.2,
 	RESPONSE_TAU = 0.08,
 	RETURN_TAU = 0.28,
 	BLEND_TAU = 0.12,
@@ -56,6 +62,9 @@ function CameraFreeLook.attach(): Handle
 	-- The specific finger that started the orbit. Latched so a second finger (holding gas, tapping an
 	-- ability) neither hijacks the drag nor ends it on ITS lift.
 	local touchInput: InputObject? = nil
+	-- Right-stick deflection, held between events. There is no button to hold here, so DEFLECTION is
+	-- the hold: pushing the stick engages free-look, letting it centre releases it back to default.
+	local padLook = Vector2.zero
 	local mouseCaptured = false
 	local currentYaw = DEFAULT_YAW
 	local currentPitch = DEFAULT_PITCH
@@ -68,6 +77,7 @@ function CameraFreeLook.attach(): Handle
 	local inputBeganConn: RBXScriptConnection? = nil
 	local inputEndedConn: RBXScriptConnection? = nil
 	local inputChangedConn: RBXScriptConnection? = nil
+	local gamepadLostConn: RBXScriptConnection? = nil
 	local focusReleasedConn: RBXScriptConnection? = nil
 
 	-- Release ONLY our own lock, and always back to a movable mode. savedMouseBehavior is sanitized on
@@ -136,6 +146,16 @@ function CameraFreeLook.attach(): Handle
 	end)
 
 	inputChangedConn = UserInputService.InputChanged:Connect(function(input, _gameProcessedEvent)
+		-- Handled BEFORE the isLookHeld guard, unlike the mouse and touch paths: those are only ever
+		-- read while an already-held button/finger is dragging, but the stick is what DOES the holding —
+		-- gate it on isLookHeld and free-look could never engage from a controller at all.
+		if input.KeyCode == Enum.KeyCode.Thumbstick2 then
+			local v = Vector2.new(input.Position.X, input.Position.Y)
+			padLook = if v.Magnitude > TUNE.PAD_DEADZONE then v else Vector2.zero
+			-- captureMouse false: there is no cursor involved, and locking one would strand it.
+			setLookHeld(padLook ~= Vector2.zero, false)
+			return
+		end
 		if not isLookHeld then return end
 		if input.UserInputType == Enum.UserInputType.MouseMovement then
 			orbit(input.Delta, TUNE.SENSITIVITY)
@@ -146,12 +166,25 @@ function CameraFreeLook.attach(): Handle
 
 	focusReleasedConn = UserInputService.WindowFocusReleased:Connect(function()
 		touchInput = nil
+		padLook = Vector2.zero
+		setLookHeld(false, false)
+	end)
+	-- A pad unplugged mid-look never sends a centring frame, which would spin the camera forever.
+	gamepadLostConn = UserInputService.GamepadDisconnected:Connect(function()
+		padLook = Vector2.zero
 		setLookHeld(false, false)
 	end)
 
 	local handle = {} :: Handle
 
 	function handle.step(dt: number)
+		-- Integrated per frame, not per event: a held stick sends no further InputChanged once it stops
+		-- moving, so orbiting on the event alone would nudge once and stop dead.
+		if padLook ~= Vector2.zero then
+			-- Signs match the mouse: pushing right looks right, pushing up looks up. Stick Y is +1 UP
+			-- while a mouse drag upward is a NEGATIVE delta, hence the flip on Y only.
+			orbit(Vector3.new(padLook.X, -padLook.Y, 0), TUNE.PAD_SENSITIVITY * dt)
+		end
 		local tau = if isLookHeld then TUNE.RESPONSE_TAU else TUNE.RETURN_TAU
 		local a = alpha(dt, tau)
 
@@ -189,6 +222,7 @@ function CameraFreeLook.attach(): Handle
 
 	function handle.detach()
 		touchInput = nil
+		padLook = Vector2.zero
 		setLookHeld(false, false)
 
 		if inputBeganConn then
@@ -206,6 +240,10 @@ function CameraFreeLook.attach(): Handle
 		if focusReleasedConn then
 			focusReleasedConn:Disconnect()
 			focusReleasedConn = nil
+		end
+		if gamepadLostConn then
+			gamepadLostConn:Disconnect()
+			gamepadLostConn = nil
 		end
 
 		restoreMouseBehavior()

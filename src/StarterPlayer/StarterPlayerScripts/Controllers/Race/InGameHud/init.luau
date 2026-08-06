@@ -21,6 +21,7 @@ local Workspace = game:GetService("Workspace")
 local Import = require(script:FindFirstAncestor("Controllers").Shared.Import)
 local MatchScene = Import("Scripts/MatchScene")
 local HudScale = Import("HudScale")
+local InputMode = Import("InputMode")
 local Keybinds = Import("Keybinds")
 local UIAnim = Import("UIAnim")
 local UiSound = Import("UiSound")
@@ -151,11 +152,7 @@ local function hudAuthored(): boolean
 end
 
 local function isTouchLayout(): boolean
-	local force = Workspace:GetAttribute("MobileHudForce")
-	if typeof(force) == "boolean" then
-		return force
-	end
-	return UserInputService.TouchEnabled and not UserInputService.MouseEnabled
+	return InputMode.isTouch()
 end
 
 -- Minimal fire-once-per-change publisher; the HUD lives for the session so subscribers never detach.
@@ -178,23 +175,44 @@ local enabled = false
 -- PC / console keybind legend: the non-obvious action keys (WASD steering is omitted — everyone knows
 -- it). Each authored row (named for its action) carries a Keybind chip + a Title; this fills both from
 -- the live bind for the ACTIVE device, so a controller shows R1/L3/B and a keyboard shows ⇧/Ctrl/V.
--- Visibility is owned by applyVisibility (kart held + non-touch).
+-- Visibility is owned by applyVisibility (kart held + non-touch + the Control Hints setting).
+--
+-- `pad` rows are the CONSOLE-only extras. A keyboard player can see their hands and knows where WASD
+-- and V are; a pad player has every control under a thumb they can't look at, so the pedals and the
+-- stick clicks are worth naming too. The legend grows upward to fit them (see rowMetrics).
 local KEYBIND_ROWS = {
 	{ row = "Drift", action = "drift", title = "Drift" },
 	{ row = "Brake", action = "slow", title = "Brake" },
+	{ row = "Accelerate", action = "throttle", title = "Accelerate", pad = true },
 	{ row = "LookBehind", action = "lookBehind", title = "Look Behind" },
 }
 
+-- The legend is authored for three rows: each is ROW_H of the frame's height with ROW_PAD between, and
+-- the frame's own height comes off its width through a 1.2 aspect constraint. Adding the console rows
+-- keeps every row exactly the size the designer drew and makes the FRAME taller instead (it is anchored
+-- bottom-left, so it grows up the rail rather than under the ability bar) — hence the aspect, the row
+-- heights and the list padding all divide by the same factor.
+local HINT_ROW_H = 0.22
+local HINT_ROW_PAD = 0.08
+local HINT_BASE_ROWS = 3
+local HINT_BASE_ASPECT = 1.2
+
+local function hintBlock(n: number): number
+	return n * HINT_ROW_H + math.max(n - 1, 0) * HINT_ROW_PAD
+end
+
+-- Settings > Interface > Control Hints. Opt-out, so a player who has never opened settings still gets
+-- taught the keys; absent means on, like every other opt-out pref.
+local HINTS_PREF = "Setting_ControlHints"
+
+local function hintsWanted(): boolean
+	return player:GetAttribute(HINTS_PREF) ~= false
+end
+
+-- Touch has no legend of its own (the pad IS the legend), so a touch session falls back to keyboard
+-- glyphs — but applyVisibility hides the whole frame there anyway.
 local function hintDevice(): string
-	if string.sub(UserInputService:GetLastInputType().Name, 1, 7) == "Gamepad" then
-		return "gamepad"
-	end
-	-- Console (or any pad-only session before the first stick move): show pad glyphs from the start,
-	-- not keyboard keys the player has no way to press. LastInputType is unreliable until first input.
-	if UserInputService.GamepadEnabled and not UserInputService.KeyboardEnabled then
-		return "gamepad"
-	end
-	return "keyboard"
+	return if InputMode.isGamepad() then "gamepad" else "keyboard"
 end
 
 -- The legend spells the modifier keys out (icon + word) so a new player reads the key instead of guessing
@@ -204,7 +222,10 @@ local KEY_WORD = { LeftShift = "Shift", RightShift = "Shift", LeftControl = "Ctr
 
 local function hintKeyLabel(action: string, device: string): string
 	if device ~= "keyboard" then
-		return Keybinds.label(action, device)
+		-- Written out (R2 / L2 / R1 / R3) rather than drawn as the engine's button artwork. Those glyphs
+		-- are tiny at chip size and the four rows here are all triggers, shoulders and stick clicks --
+		-- whose names are the SAME on every pad, unlike the face cluster where ✕○□△ vs ABXY diverge.
+		return Keybinds.keyLabel(action, device)
 	end
 	local first = Keybinds.get(action, "keyboard")[1]
 	if not first then
@@ -247,10 +268,46 @@ local function bindConsoleHints(find: (string) -> Instance?)
 			end
 		end
 	end
+	-- Re-fit the frame around however many rows the active device shows, keeping each row's drawn size.
+	local aspect = frame:FindFirstChildOfClass("UIAspectRatioConstraint")
+	local layout = frame:FindFirstChildOfClass("UIListLayout")
+	local function rowMetrics(count: number)
+		local factor = hintBlock(count) / hintBlock(HINT_BASE_ROWS)
+		if aspect then
+			aspect.AspectRatio = HINT_BASE_ASPECT / factor
+		end
+		if layout then
+			layout.Padding = UDim.new(HINT_ROW_PAD / factor, 0)
+		end
+		return HINT_ROW_H / factor
+	end
+
 	local function refresh()
 		local device = hintDevice()
+		local pad = device == "gamepad"
+		local count = 0
 		for _, r in KEYBIND_ROWS do
-			setLabels(frame:FindFirstChild(r.row), hintKeyLabel(r.action, device), r.title)
+			if r.pad ~= true or pad then
+				count += 1
+			end
+		end
+		local rowH = rowMetrics(count)
+		local order = 0
+		for _, r in KEYBIND_ROWS do
+			local row = frame:FindFirstChild(r.row)
+			local on = r.pad ~= true or pad
+			if row and row:IsA("GuiObject") then
+				row.Visible = on
+				if on then
+					order += 1
+					row.LayoutOrder = order -- every authored row ships LayoutOrder 1; the list order is ours
+					row.Size = UDim2.new(row.Size.X.Scale, row.Size.X.Offset, rowH, 0)
+				end
+			end
+			if not on then
+				continue
+			end
+			setLabels(row, hintKeyLabel(r.action, device), r.title)
 		end
 	end
 	refresh()
@@ -355,9 +412,7 @@ local function bindConsoleHints(find: (string) -> Instance?)
 	end)
 	Keybinds.onChanged(refresh)
 	-- Swap the whole legend keyboard<->gamepad the moment the player picks up / plugs in a controller.
-	UserInputService.LastInputTypeChanged:Connect(refresh)
-	UserInputService.GamepadConnected:Connect(refresh)
-	UserInputService.GamepadDisconnected:Connect(refresh)
+	InputMode.changed(refresh)
 end
 
 function InGameHud:Init()
@@ -499,7 +554,7 @@ function InGameHud:Init()
 	local function cascade(f: GuiObject)
 		local kids: { GuiObject } = {}
 		for _, c in f:GetChildren() do
-			if c:IsA("GuiObject") then
+			if c:IsA("GuiObject") and c.Visible then -- the legend parks its console-only rows hidden
 				table.insert(kids, c)
 			end
 		end
@@ -613,7 +668,7 @@ function InGameHud:Init()
 			setSection(f, if MATCH_ONLY_SECTIONS[f.Name] then raceOnly else (driving or watching))
 		end
 		if keybindFrame then
-			setSection(keybindFrame, driving and not isTouchLayout())
+			setSection(keybindFrame, driving and not isTouchLayout() and hintsWanted())
 		end
 	end
 	-- One re-evaluation point: repaint the display frames AND poke TouchControls (via `hud`) whenever any
@@ -626,6 +681,7 @@ function InGameHud:Init()
 	kart.subscribe(refreshAll)
 	-- Entering spectate, cycling to another racer, and the match ending under us all land as these two
 	-- attributes (the server owns both), so they are the whole spectate half of the composite.
+	player:GetAttributeChangedSignal(HINTS_PREF):Connect(refreshAll)
 	player:GetAttributeChangedSignal(MatchLayer.VIEW_ATTR):Connect(refreshAll)
 	player:GetAttributeChangedSignal(MatchLayer.VIEW_KART_ATTR):Connect(refreshAll)
 	-- A context flip is an input to hudActive too, and the end screen's restore pass can put a section
@@ -686,8 +742,9 @@ function InGameHud:Init()
 		kart.fire()
 	end)
 
-	-- Device layout can flip live via MobileHudForce (Studio testing); swap touch controls / hints.
-	Workspace:GetAttributeChangedSignal("MobileHudForce"):Connect(function()
+	-- Swap the touch controls / hints whenever the player changes device mid-session — picking up a
+	-- phone, plugging in a pad, or flipping MobileHudForce in Studio (InputMode owns all three).
+	InputMode.changed(function()
 		device.fire()
 	end)
 

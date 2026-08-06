@@ -41,6 +41,7 @@ local UIAnim = require(SharedUI:WaitForChild("UIAnim"))
 local MenuManager = require(SharedUI:WaitForChild("MenuManager"))
 local UI = require(SharedUI:WaitForChild("UI"))
 local Notice = require(SharedUI:WaitForChild("Notice"))
+local Money = require(SharedUI:WaitForChild("Money"))
 local Telemetry = require(SharedUI:WaitForChild("Telemetry"))
 local UiSound = require(SharedUI:WaitForChild("UiSound"))
 local RarityText = require(SharedUI:WaitForChild("RarityText"))
@@ -265,7 +266,7 @@ local function paintCard(offer: any)
 	if robux and robux:IsA("GuiObject") then
 		robux.Visible = not owned and price ~= nil
 		if price then
-			setText(robux:FindFirstChild("Price[Shadow]"), `R$ {price}`)
+			setText(robux:FindFirstChild("Price[Shadow]"), Money.robux(price))
 		end
 	end
 	local plate = buttons:FindFirstChild("Owned")
@@ -284,7 +285,7 @@ local function paintCard(offer: any)
 	if giftWide and giftWide:IsA("GuiObject") then
 		giftWide.Visible = owned and price ~= nil
 		if price then
-			setText(giftWide:FindFirstChild("Price[Shadow]"), `Gift (R$ {price})`)
+			setText(giftWide:FindFirstChild("Price[Shadow]"), `Gift ({Money.robux(price)})`)
 		end
 	end
 
@@ -711,13 +712,14 @@ function StockShopController:Init()
 		roots = { panel :: GuiObject },
 		label = "Stock Shop",
 		modal = true,
+		-- The shop IS the screen while it is up. MenuManager owns the context off the open-set (raised
+		-- before this render, dropped once the panel has sunk), so it can't outlive the panel and blank
+		-- whatever opens next.
+		exclusive = "stockShop",
 		freeze = false, -- a lobby overlay: keep walking while you browse
 		setOpen = function(on)
 			if on then
 				Telemetry.step("Purchase", "ShopOpened")
-				-- Raised BEFORE the panel animates in, so the lobby chrome is already gone as the shop
-				-- rises rather than blinking out from under it a frame later.
-				UI.setContext("stockShop", true, "StockShopController")
 				-- Before riseIn: it snapshots the tree to fade it in, so cards created afterwards miss the
 				-- fade and snap in at full opacity over a fading panel.
 				render()
@@ -732,9 +734,6 @@ function StockShopController:Init()
 				end
 			else
 				UIAnim.sinkOut(panel)
-				-- Released on the same beat the panel starts sinking: the chrome springs back underneath
-				-- it, which reads as the shop lifting off the lobby rather than the lobby popping in after.
-				UI.setContext("stockShop", false, "StockShopController")
 				if stopClockPulse then
 					stopClockPulse()
 					stopClockPulse = nil

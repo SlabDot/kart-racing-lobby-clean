@@ -184,7 +184,7 @@ function GarageActions.onAction()
 			local price = PriceConfig.voltsOr("AbilitySkins", skinId)
 			if price > 0 and Data.coins() >= price then
 				Network:FireServer("AbilitySkinBuyRequest", skinId)
-				GarageAudio.bought()
+				GarageAudio.sprayed("skin")
 			else
 				GarageRefresh.denyPurchase()
 			end
@@ -222,7 +222,7 @@ function GarageActions.onAction()
 		local s = KartShopConfig.skinById(S.selectedSkin)
 		if s and Data.coins() >= s.Price then
 			Network:FireServer("KartSkinBuyRequest", S.selectedSkin)
-			GarageAudio.bought()
+			GarageAudio.sprayed("wrap")
 		else
 			GarageRefresh.denyPurchase()
 		end
@@ -232,7 +232,7 @@ function GarageActions.onAction()
 		local s = d and KartSkinConfig.skinById(d.Id, S.selectedModelSkin)
 		if s and Data.coins() >= s.Price then
 			Network:FireServer("KartModelSkinBuyRequest", d.Id, S.selectedModelSkin)
-			GarageAudio.bought()
+			GarageAudio.sprayed("skin")
 		else
 			GarageRefresh.denyPurchase()
 		end

@@ -25,6 +25,7 @@ local GunnerConfig = require(ReplicatedStorage.Config.GunnerConfig)
 
 local Import = require(script:FindFirstAncestor("Controllers").Shared.Import)
 local CameraKit = Import("CameraKit")
+local InputMode = Import("InputMode")
 
 local GunnerAim = {}
 
@@ -164,7 +165,9 @@ end
 -- Default on their own schedule, and a gunner whose mouse escapes the window can't aim at all.
 -- Holding UnlockKey gives it back so the rider can still reach the rest of the HUD.
 local function upkeepMouse()
-	if UserInputService.TouchEnabled and not UserInputService.MouseEnabled then
+	-- Mouse look only. Touch drags and the pad's Thumbstick2 both aim without a cursor, and taking it
+	-- on a console would hide the pointer the gamepad UI selection still needs.
+	if not InputMode.isKeyboard() then
 		return
 	end
 	local want = not UserInputService:IsKeyDown(GunnerConfig.UnlockKey)

@@ -7,7 +7,8 @@
 
 	  Notice.ok(title, body?, opts?)       -- green toast: it worked
 	  Notice.fail(title, body?, opts?)     -- red toast: it didn't
-	  Notice.banner(heading, body, dur?)   -- top slide-in card (admin announcements)
+	  Notice.global(text, opts?)           -- server-wide announcement, on the authored GlobalMessages row
+	  Notice.banner(heading, body, dur?)   -- top slide-in card (code-placed; kept for its old callers)
 	  Notice.setWarning(on, text?, color?) -- persistent flashing centre warning (wrong way)
 
 	The TOASTS are the everyday one. They clone Notice.ToastTemplates.GreenNoti / .RedNoti into
@@ -28,6 +29,7 @@ local RunService = game:GetService("RunService")
 
 local HudScale = require(script.Parent:WaitForChild("HudScale"))
 local UIAnim = require(script.Parent:WaitForChild("UIAnim"))
+local UiSound = require(script.Parent:WaitForChild("UiSound"))
 
 local Notice = {}
 
@@ -40,6 +42,18 @@ local bound = false
 local BANNER_SHOWN = UDim2.new(0.5, 0, 0, 24)
 local BANNER_HIDDEN = UDim2.new(0.5, 0, 0, -90)
 
+-- Above EVERY other screen. A notice is the answer to something the player just did, so it must never
+-- end up behind the panel that caused it — and it was: authored at 50, it lost to WinPanel (60) and
+-- the admin panel (100), so a toast raised from either was invisible. Asserted in code rather than
+-- left to the authored value, because a re-import resets it and the only symptom is a cue nobody sees.
+local DISPLAY_ORDER = 150
+
+local function raise(gui: Instance?)
+	if gui and gui:IsA("ScreenGui") and gui.DisplayOrder < DISPLAY_ORDER then
+		gui.DisplayOrder = DISPLAY_ORDER
+	end
+end
+
 -- Resolve the authored GUI once. Returns true if usable.
 local function resolve(): boolean
 	if bound then
@@ -49,6 +63,7 @@ local function resolve(): boolean
 	local lp = Players.LocalPlayer
 	local pg = lp and lp:WaitForChild("PlayerGui", 10)
 	local gui = pg and pg:WaitForChild("Notice", 10)
+	raise(gui)
 	local root = gui and gui:FindFirstChild("Root")
 	if not root then
 		return false
@@ -106,6 +121,7 @@ local function resolveToasts(): Frame?
 	local lp = Players.LocalPlayer
 	local pg = lp and lp:WaitForChild("PlayerGui", 10)
 	local gui = pg and pg:WaitForChild("Notice", 10)
+	raise(gui) -- toasts can resolve before the banner ever does, so both entry points assert it
 	local holder = gui and gui:FindFirstChild("Toasts")
 	local tpl = gui and gui:FindFirstChild("ToastTemplates")
 	if not (holder and holder:IsA("Frame") and tpl) then
@@ -143,10 +159,15 @@ function Notice.toast(title: string, opts: ToastOpts?)
 		return
 	end
 	local o = opts or {}
-	local template = templates[o.kind or "good"] or templates.good or templates.bad
+	local kind = o.kind or "good"
+	local template = templates[kind] or templates.good or templates.bad
 	if not template then
 		return
 	end
+	-- Sounded here rather than in ok/fail, so every route to a toast is covered by one call and a
+	-- toast that could not render stays silent. Layered: a toast almost always lands on the click that
+	-- caused it, and the throttle would otherwise read it as that click repeating.
+	UiSound.play(if kind == "bad" then "Notif Bad" else "Notif Good", nil, nil, true)
 
 	-- Retire from the FRONT: the oldest card is the one the player has already read.
 	while #liveToasts >= MAX_TOASTS do
@@ -201,6 +222,132 @@ end
 function Notice.flash(text: string, opts: { color: Color3?, duration: number?, kind: ("good" | "bad")? }?)
 	local o = opts or {}
 	Notice.toast(text, { kind = o.kind, duration = o.duration })
+end
+
+-- ── global messages (server-wide announcements) ──────────────────────────────
+--
+-- The authored StarterGui.Notice.GlobalMessages: a top-centre vertical list whose one child Frame is
+-- the row — an avatar chip (Player1: PlayerImage + Username + Shine) beside the message itself
+-- (Notification). Treated as a TEMPLATE and cloned, the same way the toasts treat theirs, so several
+-- announcements stack instead of overwriting each other.
+--
+-- This is what an announcement wears now, in place of the code-positioned Root.Banner: the banner was
+-- two labels in a frame this file placed by hand, and the design ships the real thing.
+
+export type GlobalOpts = {
+	userId: number?, -- the avatar chip; without one the chip stands down and the text takes the row
+	name: string?,
+	duration: number?,
+}
+
+local GLOBAL_TIME = 6 -- longer than a toast: this is somebody talking to the whole server
+local MAX_GLOBALS = 3
+local GLOBAL_IN, GLOBAL_OUT = 0.22, 0.25
+
+local globalHolder: Frame? = nil
+local globalTemplate: Frame? = nil
+local liveGlobals: { Frame } = {}
+local globalSeq = 0
+
+local function resolveGlobals(): (Frame?, Frame?)
+	if globalHolder and globalHolder.Parent and globalTemplate then
+		return globalHolder, globalTemplate
+	end
+	local lp = Players.LocalPlayer
+	local pg = lp and lp:WaitForChild("PlayerGui", 10)
+	local gui = pg and pg:WaitForChild("Notice", 10)
+	raise(gui)
+	local holder = gui and gui:FindFirstChild("GlobalMessages")
+	if not (holder and holder:IsA("Frame")) then
+		return nil, nil
+	end
+	-- The authored row, never one of our own clones: this can re-resolve after a live message has been
+	-- added (the cache drops when the holder is re-parented), and adopting a clone as the template would
+	-- make every later message a copy of a copy — with the last sender's face baked in.
+	local row: Frame? = nil
+	for _, c in holder:GetChildren() do
+		if c:IsA("Frame") and not string.match(c.Name, "^Global%d") then
+			row = c
+			break
+		end
+	end
+	if not row then
+		warn("[Notice] GlobalMessages has no row frame to use as a template; announcements have nowhere to go")
+		return nil, nil
+	end
+	row.Visible = false -- the authored row IS the template; it is never the one on screen
+	globalHolder, globalTemplate = holder, row
+	HudScale.attach(holder, { min = 0.7, max = 1.0 })
+	return holder, row
+end
+
+local function retireGlobal(card: Frame)
+	local idx = table.find(liveGlobals, card)
+	if not idx then
+		return
+	end
+	table.remove(liveGlobals, idx)
+	UIAnim.fadeTree(card, 1, GLOBAL_OUT, function()
+		card:Destroy()
+		-- The holder is the authored frame, not one of ours: hidden again once the last message is gone,
+		-- or an empty list sits over the top of the screen eating nothing but looking like a bug.
+		if #liveGlobals == 0 and globalHolder then
+			globalHolder.Visible = false
+		end
+	end)
+end
+
+function Notice.global(text: string, opts: GlobalOpts?)
+	local holder, template = resolveGlobals()
+	if not (holder and template) then
+		return
+	end
+	local o: GlobalOpts = opts or {}
+	while #liveGlobals >= MAX_GLOBALS do
+		retireGlobal(liveGlobals[1]) -- oldest first: it is the one that has been read
+	end
+
+	local card = template:Clone()
+	globalSeq += 1
+	card.Name = "Global" .. globalSeq
+	-- NEWEST ON TOP. A vertical list grows downward, so the newest message takes the lowest LayoutOrder:
+	-- the announcement that just arrived is the one at eye level, and the older ones sink.
+	card.LayoutOrder = -globalSeq
+
+	local note = card:FindFirstChild("Notification")
+	if note and note:IsA("TextLabel") then
+		note.Text = text
+	end
+	local chip = card:FindFirstChild("Player1")
+	if chip and chip:IsA("GuiObject") then
+		-- No sender (a system announcement) means no chip: the row's horizontal list re-centres the
+		-- message on its own, so there is no hole where a face would have been.
+		chip.Visible = o.userId ~= nil
+		local userName = chip:FindFirstChild("Username")
+		if userName and userName:IsA("TextLabel") then
+			userName.Text = o.name or ""
+		end
+		local image = chip:FindFirstChild("PlayerImage")
+		if image and image:IsA("ImageLabel") and o.userId then
+			-- rbxthumb, not the headshot-thumbnail URL the art was authored with: that one is the legacy
+			-- web endpoint and can come back blank in-game.
+			image.Image = `rbxthumb://type=AvatarHeadShot&id={o.userId}&w=150&h=150`
+		end
+	end
+
+	card.Visible = true
+	card.Parent = holder
+	holder.Visible = true
+	table.insert(liveGlobals, card)
+
+	UIAnim.fadeTree(card, 1, 0)
+	UIAnim.fadeTree(card, 0, GLOBAL_IN)
+
+	task.delay(o.duration or GLOBAL_TIME, function()
+		if card.Parent then
+			retireGlobal(card)
+		end
+	end)
 end
 
 -- ── persistent flashing warning (toggle) ─────────────────────────────────────

@@ -93,6 +93,12 @@ local MAX_EXTRAPOLATION = 0.2
 -- newest snapshot over this window. Without it a downward last segment (UFO release settle)
 -- parked the kart a few studs underground until the next packet.
 local EXTRAP_RECOVER = 0.3
+-- ...but ONLY for a sender that has actually stopped. Easing a MOVING kart back onto a snapshot that
+-- is stale by construction draws it travelling BACKWARD along its own velocity: 0.2 * v studs of
+-- reverse (36 at racing speed against 12 in the lobby), then a forward snap when the stale snapshot
+-- is finally pruned. Holding the coast is wrong by at most the same distance and never reverses,
+-- which is the half players actually see. Above this speed the recovery is off and the coast holds.
+local EXTRAP_RECOVER_MAX_SPEED = 10
 -- ADAPTIVE BUFFER. A fixed delay pays for the worst network you might have, on every network you
 -- actually have. Size it to measured batch inter-arrival instead: hold the recent gaps, take a high
 -- percentile (the standard target -- cover ~95% of arrivals, let the rare straggler coast), and add a
@@ -799,7 +805,9 @@ function RemoteKartView.attach(kartModel: Model, kartId: string): Handle
 						else segYawRate
 					local coastPos = newest.pos + smoothVel * extrapT
 					local coastYaw = newest.yaw + smoothYawRate * extrapT
-					local recover = math.clamp((gapT - MAX_EXTRAPOLATION) / EXTRAP_RECOVER, 0, 1)
+					local recover = if smoothVel.Magnitude > EXTRAP_RECOVER_MAX_SPEED
+						then 0
+						else math.clamp((gapT - MAX_EXTRAPOLATION) / EXTRAP_RECOVER, 0, 1)
 					newRenderPos = coastPos:Lerp(newest.pos, recover)
 					newRenderYaw = coastYaw + MathUtil.shortestArcDelta(newest.yaw, coastYaw) * recover
 					-- Never coast DOWNWARD past the last known pose: sparse far-LOD streams starve the

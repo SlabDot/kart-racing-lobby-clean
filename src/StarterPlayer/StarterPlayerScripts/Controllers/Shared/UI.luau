@@ -10,6 +10,12 @@
 	    active CONTEXT set (training / match / spectate / showcase / …) drives show/hide. Controllers
 	    flip a context with UI.setContext(name, on); the registry does the rest.
 
+	An EXCLUSIVE context blanks the screen to a whitelist. Which one wins when two are up is decided by
+	RECENCY (the last raised), with a short rank table for the handful that must not be — see
+	EXCLUSIVE_RANK. Panels never have to appear in a whitelist: MenuManager claims the roots of every
+	open menu through UI.addAllowProvider, and a claimed node is exempt from blanking AND keeps its
+	container up.
+
 	ADD A NEW UI — pick ONE of:
 	  * Authored lobby HUD that should hide while karting → add a line to UI.Huds below.
 	  * Code-built / dynamic HUD → call UI.register("MyHud", policy) from its controller's Init.
@@ -198,7 +204,12 @@ local EXCLUSIVE = {
 -- (queue, results, garage, spectate) must not blank it — or the gear that opens it. TopbarPlus builds
 -- its own screens at runtime as TopbarStandard / TopbarCentered (+ their Clipped twins).
 local function alwaysShown(name: string): boolean
-	return name == "SettingsPanel" or string.sub(name, 1, 6) == "Topbar"
+	-- `Notice` is here for the same reason it asserts its own DisplayOrder: a notice is the ANSWER to
+	-- something — a purchase, a refusal, an announcement to the whole server — and an answer that lands
+	-- behind whatever is on screen was never delivered. Two whitelists named it by hand (results,
+	-- stockShop) and every other context blanked it, so an announcement fired while anyone was in the
+	-- garage, the queue or a profile card simply did not exist for them.
+	return name == "SettingsPanel" or name == "Notice" or string.sub(name, 1, 6) == "Topbar"
 end
 
 -- Screens whose visibility is owned by ScreenManager. An exclusive context may blank them, but must
@@ -350,24 +361,71 @@ local function visibleUnder(policy: any): boolean?
 	return nil
 end
 
--- Highest priority first. Two exclusives CAN be raised at once -- a spectator whose match ends holds
--- `spectate` while RematchBar raises `results` -- and their whitelists are disjoint, so hash order over
--- activeContexts would pick either one at random. The end screen outranks the spectate bar.
--- `matchmaking` is last: it is a lobby state, so anything that means a match actually started (results,
--- spectate) outranks a queue that is on its way out anyway.
--- `tasksDone` is LAST on purpose: it is a 3-second flourish, so anything that means the player is
--- actually doing something (queueing, a race ending, a panel) outranks it and takes the screen back.
-local EXCLUSIVE_PRIORITY =
-	{ "results", "abilityPick", "spectate", "showcase", "matchmaking", "stockShop", "profile", "tasksDone" }
+-- WHICH EXCLUSIVE WINS. Two of them CAN be up at once -- a spectator whose match ends holds `spectate`
+-- while RematchBar raises `results` -- and only one whitelist can be applied, so the tie has to be
+-- broken somehow.
+--
+-- The default is RECENCY: the context raised LAST wins. A fixed ladder answers "which screen matters
+-- more" with a guess made when it was written, and it was wrong for every pair its author didn't
+-- picture -- opening the shop while stood on a queue pad left `matchmaking` on top, so the panel the
+-- player had just asked for was blanked on arrival while its controller went on believing it was open
+-- (blur, and nothing else). "The screen you just asked for" is right for every lobby pair and needs no
+-- maintenance as screens are added.
+--
+-- RANK is the short list where recency is NOT the answer, and it overrides it outright:
+--   results / abilityPick / spectate -- raised by the ROUND, not by the player. A lobby screen that
+--     somehow survives into one of them must not end up sitting over the end screen.
+--   tasksDone -- a 3-second flourish, so anything the player is actually doing takes the screen back.
+-- Everything unlisted is 0 and competes on recency; that is where new screens belong.
+local EXCLUSIVE_RANK: { [string]: number } = {
+	results = 30,
+	abilityPick = 20,
+	spectate = 10,
+	tasksDone = -10,
+}
 
--- The whitelist of the highest-priority active exclusive context, or nil if none is active.
-local function exclusiveWhitelist(): { [string]: boolean }?
-	for _, ctx in EXCLUSIVE_PRIORITY do
-		if activeContexts[ctx] then
-			return EXCLUSIVE[ctx]
+local contextSeq = 0
+local contextRaisedAt: { [string]: number } = {} -- when each active context went up; recency above
+
+-- The active exclusive context with the screen, by (rank, recency). nil if none is up.
+local function winningExclusive(): string?
+	local best, bestRank, bestSeq = nil, -math.huge, -math.huge
+	for ctx in activeContexts do
+		if EXCLUSIVE[ctx] then
+			local rank = EXCLUSIVE_RANK[ctx] or 0
+			local seq = contextRaisedAt[ctx] or 0
+			if rank > bestRank or (rank == bestRank and seq > bestSeq) then
+				best, bestRank, bestSeq = ctx, rank, seq
+			end
 		end
 	end
-	return nil
+	return best
+end
+
+local function exclusiveWhitelist(): { [string]: boolean }?
+	local ctx = winningExclusive()
+	return if ctx then EXCLUSIVE[ctx] else nil
+end
+
+-- OPEN MENUS ARE NEVER BLANKED. Registered as a provider by MenuManager (which knows the roots of
+-- every open panel) rather than pushed as a set, so the answer is taken live at the moment of each
+-- pass -- including from the re-hide watcher below, which fires on a panel that lights up mid-context.
+-- Before this, every whitelist had to name by hand each panel that might be opened over it, and the
+-- one nobody thought of went dark with its owner believing it was on screen.
+local allowProviders: { (node: Instance) -> boolean } = {}
+
+local function allowedByProvider(node: Instance): boolean
+	for _, fn in allowProviders do
+		local ok, allow = pcall(fn, node)
+		if ok and allow then
+			return true
+		end
+	end
+	return false
+end
+
+local function isAllowed(node: Instance, wl: { [string]: boolean }): boolean
+	return wl[node.Name] == true or alwaysShown(node.Name) or allowedByProvider(node)
 end
 
 -- The units an exclusive context reasons about: a container contributes its top-level Frames (each is
@@ -410,6 +468,19 @@ end
 
 -- While an exclusive context is active, hide every node not on its whitelist (remembering the ones we
 -- hid); once it clears, restore exactly those. Runs after the per-HUD policy pass.
+-- A node WE blanked, handed back: only if it is still parented, isn't a policy-managed HUD (the policy
+-- pass just answered for those), isn't ScreenManager's, and its owner still wants it up.
+local function restoreHidden(node: Instance)
+	if
+		node.Parent
+		and UI.Huds[node.Name] == nil
+		and not SELF_OWNED[node.Name]
+		and wantedByOwner(node)
+	then
+		setShown(node, true)
+	end
+end
+
 local function applyExclusive()
 	local g = gui()
 	if not g then
@@ -419,12 +490,17 @@ local function applyExclusive()
 	if wl then
 		stopWatching() -- the node set changes between contexts; rebuild rather than accumulate
 		for _, node in exclusiveNodes(g) do
-			local allowed = wl[node.Name] or alwaysShown(node.Name)
+			local allowed = isAllowed(node, wl)
 			if allowed then
-				-- No longer ours to restore. Handing over between two exclusives (spectate -> results at
-				-- the end of a watched match) otherwise leaves the node recorded from the FIRST context
-				-- while the second legitimately shows it, and the final restore switches it back on.
-				exclusiveHidden[node] = nil
+				-- Handing over between two exclusives: a node the OUTGOING context blanked can be on the
+				-- incoming one's whitelist, and then it has to come back on — dropping the record alone
+				-- left it dark with its controller believing it was open. That is the shop opened while
+				-- the queue still held `matchmaking` (it outranks `stockShop`, so the panel was blanked
+				-- on arrival): the queue lets go a moment later and nothing ever switched the shop on.
+				if exclusiveHidden[node] then
+					exclusiveHidden[node] = nil
+					restoreHidden(node)
+				end
 			elseif isShown(node) then
 				exclusiveHidden[node] = true
 				setShown(node, false)
@@ -433,8 +509,11 @@ local function applyExclusive()
 				local prop = if node:IsA("ScreenGui") then "Enabled" else "Visible"
 				table.insert(exclusiveWatch, node:GetPropertyChangedSignal(prop):Connect(function()
 					-- Only while still blanked, and only for a node that just came ON: our own write
-					-- above fires this too, and re-entering would be a loop.
-					if exclusiveWhitelist() and isShown(node) then
+					-- above fires this too, and re-entering would be a loop. Re-asked rather than
+					-- captured: a panel opening under this context becomes allowed WITHOUT the node set
+					-- changing, and re-hiding it here is what fought its entrance animation.
+					local wlNow = exclusiveWhitelist()
+					if wlNow and isShown(node) and not isAllowed(node, wlNow) then
 						exclusiveHidden[node] = true
 						setShown(node, false)
 					end
@@ -451,14 +530,7 @@ local function applyExclusive()
 			-- wantedByOwner is the same idea one step further out: a claimed node's controller may have
 			-- closed it while we had it blanked, and handing it back is how a panel ends up on screen
 			-- with its own menu flagged shut (close button dead, because close() early-returns).
-			if
-				node.Parent
-				and UI.Huds[node.Name] == nil
-				and not SELF_OWNED[node.Name]
-				and wantedByOwner(node)
-			then
-				setShown(node, true)
-			end
+			restoreHidden(node)
 			exclusiveHidden[node] = nil
 		end
 	end
@@ -474,6 +546,15 @@ local function applyHuds()
 		local s = resolveHud(g, name)
 		if s and (s:IsA("ScreenGui") or s:IsA("GuiObject")) then
 			local shown = visibleUnder(policy)
+			-- A policy can blank a panel from ABOVE: the lobby panels are Frames inside the LobbyUI
+			-- container, whose own policy goes dark under any context its `keep` list doesn't name — so
+			-- opening one panel over another's context took the whole container, and the panel inside it,
+			-- down for the length of the outgoing context. An open menu keeps its container up; the same
+			-- claim that exempts it from exclusive blanking answers for this too, instead of every
+			-- container's keep list having to name every context a panel might raise.
+			if shown == false and allowedByProvider(s) then
+				shown = true
+			end
 			if shown ~= nil then
 				setShown(s, shown)
 			end
@@ -551,8 +632,35 @@ function UI.setContext(context: string, active: boolean, owner: string)
 	local now = contextActive(context)
 	activeContexts[context] = now or nil -- derived mirror; the HUD policies read this
 	if was ~= now then
+		-- Stamped on the RISING edge only, so a second owner joining an already-active context doesn't
+		-- shuffle it to the front of the recency order (see EXCLUSIVE_RANK).
+		if now then
+			contextSeq += 1
+			contextRaisedAt[context] = contextSeq
+		else
+			contextRaisedAt[context] = nil
+		end
 		applyHuds()
 	end
+end
+
+-- Exempt a node from exclusive blanking for as long as `fn` says so. MenuManager registers the one
+-- provider that matters — "this is a root of a menu that is OPEN" — see allowProviders.
+function UI.addAllowProvider(fn: (node: Instance) -> boolean)
+	table.insert(allowProviders, fn)
+	applyHuds()
+end
+
+-- Which exclusive context is currently keeping this node off the screen, or nil if nothing is. For the
+-- owner that has just shown something and wants to know whether the player can actually see it —
+-- MenuManager audits every panel it opens through this, so a screen that opens into the void is a
+-- named warning instead of a blank screen and a bug report.
+function UI.blockedBy(node: Instance): string?
+	local ctx = winningExclusive()
+	if not ctx then
+		return nil
+	end
+	return if isAllowed(node, EXCLUSIVE[ctx]) then nil else ctx
 end
 
 -- Register (or replace) a HUD's policy at runtime, then apply it immediately.

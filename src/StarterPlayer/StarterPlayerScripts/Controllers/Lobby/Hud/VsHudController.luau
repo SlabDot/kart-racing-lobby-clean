@@ -70,8 +70,8 @@ local leavingUntil = 0
 -- roster stays silent (the snapshot re-broadcasts on every countdown second).
 local drawn: { { number } } = {}
 
--- Level rides a player attribute, not leaderstats: that folder is Volts only now (DataService
--- PUBLIC_ATTRS publishes the rest).
+-- Level rides a player attribute, not leaderstats: that folder is empty now (DataService
+-- PUBLIC_ATTRS publishes everything public).
 local function levelOf(uid: number): number?
 	local p = Players:GetPlayerByUserId(uid)
 	return p and tonumber(p:GetAttribute("Level")) or nil

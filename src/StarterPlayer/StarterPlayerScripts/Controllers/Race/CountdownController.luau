@@ -14,6 +14,9 @@ local RoundConfig = require(ReplicatedStorage.Config.RoundConfig)
 local Controllers = script:FindFirstAncestor("Controllers")
 local UI = require(Controllers:WaitForChild("Shared"):WaitForChild("UI"))
 local UIAnim = require(Controllers:WaitForChild("Shared"):WaitForChild("UIAnim"))
+local GamepadNav = require(Controllers:WaitForChild("System"):WaitForChild("GamepadNavController"))
+local InputGather = require(Controllers:WaitForChild("KartController"):WaitForChild("Input"):WaitForChild("InputGather"))
+local Haptics = require(Controllers:WaitForChild("Shared"):WaitForChild("Haptics"))
 
 local CountdownController = {}
 
@@ -92,10 +95,12 @@ local function playSequence()
 	SoundKit.play(COUNTDOWN_SOUND, SoundService)
 	for n = 1, RoundConfig.CountdownTime do
 		showLetter(n)
+		Haptics.tick(0.35) -- a beat per number: small motor only, so it reads as a click not a crash
 		task.wait(step)
 	end
 	task.wait(GO_HOLD) -- hold on the last number so GO reads as its own moment, after the voice
 	local go = showLetter(GO_INDEX)
+	Haptics.impulse(0.7) -- GO gets the big motor: the one moment the pad should shove, not tick
 	SoundKit.play(GO_SOUND, SoundService, GO_VOLUME)
 	if go then
 		fadeOutGo(go)
@@ -109,6 +114,12 @@ local function onCountdown(count: number)
 	if running or type(count) ~= "number" or count <= 0 then
 		return
 	end
+	-- The last possible moment to be sure no picker still owns the player: 3-2-1 means every selection
+	-- screen is behind us. A pointer that survives into the race eats the stick you steer with, and a
+	-- leaked uiLocked is worse still — it parks the kart for the whole race with no way to clear it.
+	-- Both are idempotent, so this costs nothing when nothing leaked.
+	GamepadNav.releasePointer()
+	InputGather.uiLocked = false
 	running = true
 	task.spawn(function()
 		playSequence()

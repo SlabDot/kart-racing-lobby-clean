@@ -30,12 +30,20 @@ local InteractionController = require(script.Parent.Parent.InteractionController
 local UI = require(script.Parent.Parent:WaitForChild("Shared"):WaitForChild("UI"))
 local AssetPreload = require(script.Parent.Parent:WaitForChild("Shared"):WaitForChild("AssetPreload"))
 local Keybinds = require(script.Parent.Parent:WaitForChild("Shared"):WaitForChild("Keybinds"))
+local GamepadNav = require(script.Parent.Parent:WaitForChild("System"):WaitForChild("GamepadNavController"))
+local InputGather = require(script.Parent.Parent:WaitForChild("KartController"):WaitForChild("Input"):WaitForChild("InputGather"))
 local Transitions = require(script.Parent.Parent:WaitForChild("Shared"):WaitForChild("Transitions"))
 local AbilityIcon = require(script.Parent.Parent:WaitForChild("Shared"):WaitForChild("AbilityIcon"))
 
 local AbilitySwitchPanel = {}
 
 local OPEN_KEY = Enum.KeyCode.T
+-- D-pad ↑, free now that steering is stick-only and slots 4-5 (which nobody has — DEFAULT_SLOTS is 3)
+-- gave their binds back. Mirrors the lobby, where ↑ is the Backpack: up is where your loadout lives.
+-- The lobby shortcut itself stands down while you hold a kart, so the two never both answer a press.
+local OPEN_PAD = Enum.KeyCode.DPadUp
+-- Published so the training hint bar names the real key on both devices instead of its own copy of it.
+AbilitySwitchPanel.OPEN_KEY, AbilitySwitchPanel.OPEN_PAD = OPEN_KEY, OPEN_PAD
 
 -- Beat between an auto-advancing pick and the next tab, so the selection reads before it moves.
 local ADVANCE_DELAY = 0.18
@@ -100,7 +108,10 @@ local function renderSlot(slotIndex: number)
 	local items = {}
 	for _, id in owned() do
 		local cfg = AbilityConfigs.get(id)
-		if not cfg or AbilityConfigs.isDisabled(id) or AbilityConfigs.isAdminOnly(id) then
+		-- No admin-only filter: this walks what the player OWNS, and an admin ability only gets into a
+		-- profile by being handed over deliberately (AdminGifts). Hiding it here would leave a gift that
+		-- can be equipped everywhere except the place you go to try it out.
+		if not cfg or AbilityConfigs.isDisabled(id) then
 			continue
 		end
 		local takenElsewhere = false
@@ -204,9 +215,20 @@ local function open()
 	GridSelector.setTimer("")
 	selectTab(start)
 	refreshTabIcons()
+
+	-- Same deal as the match Selection screen: not a MenuManager panel, so the gamepad pointer has to be
+	-- asked for by name — and the player is sitting in a drivable kart the whole time this is up.
+	GamepadNav.claimPointer()
+	InputGather.uiLocked = true
 end
 
 function close()
+	-- Cleared BEFORE the isOpen guard, unlike everything below it. These two are GLOBAL state, not this
+	-- panel's, and a close arriving when the panel is already shut (leaving training, a second close from
+	-- the X after the auto-advance already fired) is exactly the case where a leaked pointer or a stuck
+	-- input lock needs clearing. Training has no countdown to act as the backstop the race gets.
+	GamepadNav.releasePointer()
+	InputGather.uiLocked = false
 	if not isOpen then return end
 	isOpen = false
 	GridSelector.close()
@@ -267,7 +289,13 @@ function AbilitySwitchPanel:Start()
 	})
 
 	UserInputService.InputBegan:Connect(function(input, gameProcessed)
-		if gameProcessed or input.KeyCode ~= OPEN_KEY then
+		-- Pad presses reach past gameProcessed, as everywhere else a controller has to: the flag rides
+		-- every face button while anything is selectable, and a pad has no typing to protect.
+		local pad = string.sub(input.UserInputType.Name, 1, 7) == "Gamepad"
+		if gameProcessed and not pad then
+			return
+		end
+		if input.KeyCode ~= OPEN_KEY and not (pad and input.KeyCode == OPEN_PAD) then
 			return
 		end
 		if isOpen then

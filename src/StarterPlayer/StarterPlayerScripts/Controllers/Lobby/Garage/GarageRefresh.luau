@@ -26,6 +26,7 @@ local DataController = require(Controllers.DataController)
 local Monetization = require(Controllers:WaitForChild("Monetization"):WaitForChild("MonetizationController"))
 local IconBadge = require(Controllers:WaitForChild("Shared"):WaitForChild("IconBadge"))
 local RarityText = require(Controllers:WaitForChild("Shared"):WaitForChild("RarityText"))
+local Money = require(Controllers:WaitForChild("Shared"):WaitForChild("Money"))
 local StateArt = require(Controllers:WaitForChild("Shared"):WaitForChild("StateArt"))
 local UIAnim = require(Controllers:WaitForChild("Shared"):WaitForChild("UIAnim"))
 local AbilityPreviews = require(Controllers:WaitForChild("Shared"):WaitForChild("AbilityPreviews"))
@@ -37,6 +38,7 @@ local GarageAudio = require(script.Parent:WaitForChild("GarageAudio"))
 local GarageFocus = require(script.Parent:WaitForChild("GarageFocus"))
 local GarageHud = require(script.Parent:WaitForChild("GarageHud"))
 local GarageShowroom = require(script.Parent:WaitForChild("GarageShowroom"))
+local SprayPreview = require(script.Parent:WaitForChild("SprayPreview"))
 local GarageStock = require(script.Parent:WaitForChild("GarageStock"))
 local S = require(script.Parent:WaitForChild("GarageState"))
 local W = require(script.Parent:WaitForChild("GarageWidgets"))
@@ -194,7 +196,7 @@ local function setCta(opts: {
 	if robuxPrice and S.buyRobuxWidget then
 		local title = S.buyRobuxWidget:FindFirstChild("Title")
 		if title and title:IsA("TextLabel") then
-			title.Text = `R$ {robuxPrice}`
+			title.Text = Money.robux(robuxPrice)
 		end
 	end
 	show(S.equipWidget, opts.owned and opts.equip ~= false)
@@ -517,8 +519,8 @@ local function refreshAbilitySkinCTA()
 		robux = if skinId then { kind = "AbilitySkins", id = skinId } else nil,
 		volts = if skinId then PriceConfig.voltsOr("AbilitySkins", skinId) else nil,
 	})
-	setDual(S.rarityText, S.rarityShadow,
-		if st.isNone then `{st.rarity} · No skin` else `{st.rarity} skin · {st.name}`)
+	-- The tier ALONE, same as the kart and ability views: the skin's name is already the title above it.
+	setDual(S.rarityText, S.rarityShadow, st.rarity)
 	-- refreshAbility ran first and left the ABILITY's description here, which describes the wrong thing
 	-- once a skin is focused. A skin without its own line falls back to that same ability text.
 	if not st.isNone and skinId then
@@ -655,6 +657,11 @@ function GarageRefresh.styleTiles()
 			if t.icon and not t.iconHover then -- a pointer on it owns the scale; don't yank it
 				UIAnim.scaleTo(t.icon, if sel then Sel.REST else Sel.DIM)
 			end
+			-- The picked paint's can turns; every other tile is a still. No-op on the strips whose
+			-- tiles wear a flat icon.
+			if t.icon then
+				SprayPreview.setSpin(t.icon, sel)
+			end
 			if sel and not first and t.icon then
 				UIAnim.punch(t.icon, Sel.PUNCH)
 			end
@@ -745,11 +752,18 @@ local setGreyed: (GuiObject, boolean) -> ()
 -- Customise-rail highlight (Stage 2): PAINT / SKINS.
 local function styleRailButtons()
 	-- Do NOT write colours here. These are authored ImageButtons whose look comes from their gradient,
-	-- strokes and text styling; overwriting TextColor3 / stroke Colour with the old palette wrecked
-	-- them at runtime. Active state drives the art's own OuterStroke and nothing else.
-	local function sr(b: ImageButton?, active: boolean)
-		setActiveStroke(b, active)
-	end
+	-- strokes and text styling; overwriting TextColor3 / stroke Colour with the old palette wrecked them
+	-- at runtime.
+	--
+	-- SELECTED IS A FILL, NOT AN OUTLINE. The open strip's button keeps its full-colour art; the other
+	-- wears the authored "off" grey — the same ramp the unselected mode tab and the sold-out BUY already
+	-- use, read live off the Equipped widget. A border bolted onto art that never drew one reads as a
+	-- rendering fault, and value contrast is what a selected state is actually made of.
+	--
+	-- And the row is FIXED. Never hide, never reorder, never resize the option you are on: the whole
+	-- point of a row like this is that all of it is scannable at once, and a button that moves between
+	-- presses costs the player the muscle memory that made it fast. Both grey while the kart strip is up
+	-- is correct rather than unfinished — you are in neither of them yet.
 	local abilities = S.mode == "abilities"
 	local customising = S.card.stage == "customise"
 	-- SKINS and PAINTS are what CUSTOMIZE opens onto, so they exist only inside that stage: browse shows
@@ -767,22 +781,30 @@ local function styleRailButtons()
 	if S.railPaint then
 		S.railPaint.Visible = customising and not abilities
 	end
-	sr(S.railPaint, not abilities and S.subMode == "paint")
-	-- A model skin swaps the whole body for one wearing its own art, so there are no colour roles left
-	-- for a wrap to repaint — PAINT greys out on a skinned kart, the same authored "off" look the
-	-- out-of-stock BUY and the unselected mode tab wear. Left visible and clickable on purpose: the
-	-- press answers with the deny cue (GarageHud), and a button that vanishes reads as a bug.
-	local blocked = S.paintBlocked()
-	if S.railPaint and S.railPaint:GetAttribute("_garageGrey") ~= blocked then
-		S.railPaint:SetAttribute("_garageGrey", blocked)
-		setGreyed(S.railPaint, blocked)
+	-- ONE writer for the grey, because two answers land on the same pixels: "you are not in this strip"
+	-- and "this strip is not available". A model skin swaps the whole body for one wearing its own art,
+	-- so there are no colour roles left for a wrap to repaint and PAINT is refused outright on a skinned
+	-- kart. Left visible and clickable either way — the press answers with the deny cue (GarageHud), and
+	-- a button that vanishes reads as a bug.
+	local function setRailGrey(b: GuiObject?, grey: boolean)
+		if not b or b:GetAttribute("_garageGrey") == grey then
+			return
+		end
+		b:SetAttribute("_garageGrey", grey)
+		setGreyed(b, grey)
 	end
-	-- Two different jobs, so two different rules. On the KART side SKINS marks a sub-mode and lights for
-	-- the strip it opens. On the ABILITY side it stands in for CUSTOMIZE — a way IN, never a state — and
-	-- it can't ever light by that rule: reaching abilitySkins means the customise stage, which is exactly
-	-- when this button hands its slot back to the toggle. So it sat unlit for the whole ability browser,
-	-- flat beside a CUSTOMIZE whose authored outline nothing ever switches off. It keeps its own instead.
-	sr(S.railSkins, if abilities then true else S.subMode == "skins")
+	setRailGrey(S.railPaint, S.paintBlocked() or S.subMode ~= "paint")
+	-- On the ability side SKINS is a way IN, never a state (it stands in for CUSTOMIZE there), so it is
+	-- never the greyed half of a pair — there is no pair.
+	setRailGrey(S.railSkins, if abilities then false else S.subMode ~= "skins")
+	-- The outline the selected one used to wear is nobody's now: clear it once, or a button that was lit
+	-- when this shipped keeps a border the row no longer has a use for.
+	for _, b in { S.railSkins, S.railPaint } do
+		local stroke = b and b:FindFirstChild("OuterStroke")
+		if stroke and stroke:IsA("UIStroke") and stroke.Transparency < 1 then
+			stroke.Transparency = 1
+		end
+	end
 end
 
 -- The unselected tab goes GREY, never see-through: fading it left the bar looking half-loaded, and a

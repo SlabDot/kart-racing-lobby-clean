@@ -3,7 +3,7 @@
 --[[@description:
 	The in-server player list, on Tab: the authored StarterGui.Leaderboard, one row per player with
 	their Level and win streak. Both ride player ATTRIBUTES (DataService PUBLIC_ATTRS), so the board
-	needs no remote — the leaderstats folder itself is Volts only by design.
+	needs no remote — the leaderstats folder is empty by design (it fed a topbar readout we don't want).
 
 	This REPLACES the Roblox player list, which is switched off for the whole session here (it is the
 	only owner of that flag now). Tab is shared with the match scoreboard: that board owns the key

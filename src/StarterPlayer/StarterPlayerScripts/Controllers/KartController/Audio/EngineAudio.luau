@@ -144,8 +144,14 @@ local alpha = MathUtil.expAlpha
 -- Resolve the per-kart sound name first, the shared default second, so a kart with no
 -- override — or one whose per-kart sound isn't authored yet — falls back to the current
 -- engine instead of going silent.
-local function makeLoop(perKart: string?, default: string?, body: BasePart, rollMin: number, rollMax: number): Sound?
-	local s = (if perKart then SoundKit.get(perKart) else nil) or (if default then SoundKit.get(default) else nil)
+local function makeLoop(perKart: (string | false)?, default: string?, body: BasePart, rollMin: number, rollMax: number): Sound?
+	-- `false` is the kart saying it HAS no such layer (the Skate has no engine to idle), so it must not
+	-- fall through to the shared default the way an unset name does.
+	if perKart == false then
+		return nil
+	end
+	local name = if type(perKart) == "string" then perKart else nil
+	local s = (if name then SoundKit.get(name) else nil) or (if default then SoundKit.get(default) else nil)
 	if not s then
 		return nil
 	end

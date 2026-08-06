@@ -142,4 +142,25 @@ function AdminKit.rowFitter(section: GuiObject, grid: UIGridLayout): (count: num
 	end
 end
 
+-- AutomaticCanvasSize lands SHORT on these lists, so the last rows can't be scrolled to (Roles:
+-- 722px of content, 697px of canvas). This adds a fixed invisible tail so the missing stretch is
+-- inside the canvas.
+--
+-- It has to be a child with an OFFSET height, not a canvas we write ourselves: every row in this
+-- panel is sized in Scale, and a Scale child only resolves against the frame's window while
+-- AutomaticCanvasSize is on. Turning it off flips them to resolving against the canvas, and then
+-- canvas and content feed each other — measured, a row went 84 -> 119 -> 164px over three passes.
+function AdminKit.scrollSlack(scroll: ScrollingFrame, px: number?)
+	local existing = scroll:FindFirstChild("ScrollSlack")
+	if existing then
+		return
+	end
+	local slack = Instance.new("Frame")
+	slack.Name = "ScrollSlack"
+	slack.BackgroundTransparency = 1
+	slack.Size = UDim2.new(1, 0, 0, px or 40)
+	slack.LayoutOrder = 2 ^ 30 -- always last, whatever the page numbers its rows
+	slack.Parent = scroll
+end
+
 return AdminKit

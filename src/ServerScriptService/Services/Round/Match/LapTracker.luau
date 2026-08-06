@@ -132,6 +132,7 @@ function LapTracker.new(mapName: string, gameLogic: Instance?, lapPart: BasePart
 	local self = {}
 
 	local mapConfig = MapConfig.Get(mapName)
+	local catchup = Catchup.new() -- per-match: a shared band has every concurrent match wiping the others' state
 	local racers: { [Player]: RacerState } = {}
 	local checkpoints: { Vector3 } = {}
 	local nodePath: RoadPath.Path? = nil
@@ -381,7 +382,7 @@ function LapTracker.new(mapName: string, gameLogic: Instance?, lapPart: BasePart
 				lapsDone = if e.progress and nodes > 0 then e.progress / nodes else nil,
 			})
 		end
-		Catchup.apply(standings, kartByOwner)
+		catchup.apply(standings, kartByOwner)
 		for rank, e in list do
 			local kart = kartByOwner(e.userId)
 			if kart then

@@ -26,6 +26,7 @@ local UI = require(SharedUI:WaitForChild("UI"))
 local UIAnim = require(SharedUI:WaitForChild("UIAnim"))
 local UiSound = require(SharedUI:WaitForChild("UiSound"))
 local Notice = require(SharedUI:WaitForChild("Notice"))
+local InputMode = require(SharedUI:WaitForChild("InputMode"))
 local GunnerAim = require(script.Parent:WaitForChild("GunnerAim"))
 
 local GunnerController = {}
@@ -194,12 +195,16 @@ local function buildUI()
 	key.BackgroundColor3 = BASE_BOTTOM
 	key.BackgroundTransparency = 0.25
 	key.Font = Enum.Font.GothamBold
-	key.Text = "F"
 	key.TextColor3 = Color3.fromRGB(226, 232, 248)
 	key.TextScaled = true
 	key.ZIndex = 3
-	key.Visible = not UserInputService.TouchEnabled
 	key.Parent = btn
+	-- The trigger is FIRE_KEY, R2 or a click (see the InputBegan below) — so the badge names whichever
+	-- of those the player can actually press, and goes away on touch, where the button IS the target.
+	InputMode.bind(function()
+		key.Text = if InputMode.isGamepad() then "R2" else FIRE_KEY.Name
+		key.Visible = not InputMode.isTouch()
+	end)
 
 	local keyCorner = Instance.new("UICorner")
 	keyCorner.CornerRadius = UDim.new(0.35, 0)

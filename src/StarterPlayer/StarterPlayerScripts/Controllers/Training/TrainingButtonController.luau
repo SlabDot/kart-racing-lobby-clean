@@ -5,24 +5,15 @@
 	(training only) is owned by the UI.Huds policy, not this controller. ]]
 
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
-local UserInputService = game:GetService("UserInputService")
-local Workspace = game:GetService("Workspace")
 
 local Network = require(ReplicatedStorage.Scripts.Network)
 local SharedUI = script.Parent.Parent:WaitForChild("Shared")
 local UI = require(SharedUI:WaitForChild("UI"))
 local UIAnim = require(SharedUI:WaitForChild("UIAnim"))
+local InputMode = require(SharedUI:WaitForChild("InputMode"))
+local PadHint = require(SharedUI:WaitForChild("PadHint"))
 
 local TrainingButtonController = {}
-
--- Touch layout gets the compact variant; PC/console the full pill. MobileHudForce lets Studio force it.
-local function isTouch(): boolean
-	local force = Workspace:GetAttribute("MobileHudForce")
-	if typeof(force) == "boolean" then
-		return force
-	end
-	return UserInputService.TouchEnabled and not UserInputService.MouseEnabled
-end
 
 local function bind(button: TextButton?)
 	if not button then
@@ -46,15 +37,26 @@ function TrainingButtonController:Init()
 	end
 	local full = container:FindFirstChild("Action") :: TextButton?
 	local compact = container:FindFirstChild("ActionCompact") :: TextButton?
-	local touch = isTouch()
-	if full then
-		full.Visible = not touch
-	end
-	if compact then
-		compact.Visible = touch
-	end
+	-- Re-picked on every device swap, not just at boot: a player who joins on a phone and pairs a
+	-- controller was left with the compact tap variant for the rest of the session.
+	InputMode.bind(function()
+		local touch = InputMode.isTouch()
+		if full then
+			full.Visible = not touch
+		end
+		if compact then
+			compact.Visible = touch
+		end
+	end)
 	bind(full)
 	bind(compact)
+	-- Badge only, no press: TrainingController owns the Circle handler, because it is the one that can
+	-- see whether an interaction prompt has claimed the button first.
+	for _, btn in { full, compact } do
+		if btn then
+			PadHint.attach(btn, PadHint.BACK, { scale = 0.62 })
+		end
+	end
 end
 
 function TrainingButtonController:Start() end

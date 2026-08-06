@@ -12,6 +12,7 @@ local Controllers = script:FindFirstAncestor("Controllers")
 local MenuManager = require(Controllers:WaitForChild("Shared"):WaitForChild("MenuManager"))
 local UIAnim = require(Controllers:WaitForChild("Shared"):WaitForChild("UIAnim"))
 local UI = require(Controllers:WaitForChild("Shared"):WaitForChild("UI"))
+local PadHint = require(Controllers:WaitForChild("Shared"):WaitForChild("PadHint"))
 local GarageShowroom = require(script.Parent:WaitForChild("GarageShowroom"))
 local GarageAudio = require(script.Parent:WaitForChild("GarageAudio"))
 local GarageStats = require(script.Parent:WaitForChild("GarageStats"))
@@ -229,15 +230,35 @@ function GarageHud.build()
 		closeHit.Activated:Connect(function()
 			MenuManager.close("Garage")
 		end)
+		-- Badge only, no bind: the back button already closes the top menu (MenuManager's BACK_PAD), and
+		-- binding it here as well would run the close twice.
+		PadHint.attach(closeWidget :: GuiObject, PadHint.BACK, { scale = 0.62 })
 	else
 		warn("[KartShowcase] CloseButton has no bindable button; the garage cannot be closed by the X")
 	end
-	bindBtn(carFrame:FindFirstChild("PrevButton", true), function()
+	-- Cycling goes on the TRIGGERS, the other "previous / next page" pair on console, leaving the face
+	-- cluster for the CTAs. Not the shoulders any more: L1 is the back button (PadHint.BACK), so a press
+	-- meant for the previous kart also shut the garage behind it. Not the D-pad either — the gamepad
+	-- cursor moves on it. The kart is parked while the showroom is up (InputGather.showroomOpen), so L2
+	-- being the brake costs nothing here.
+	local prevBtn = carFrame:FindFirstChild("PrevButton", true)
+	local nextBtn = carFrame:FindFirstChild("NextButton", true)
+	bindBtn(prevBtn, function()
 		Nav.cycle(-1)
 	end)
-	bindBtn(carFrame:FindFirstChild("NextButton", true), function()
+	bindBtn(nextBtn, function()
 		Nav.cycle(1)
 	end)
+	if prevBtn and prevBtn:IsA("GuiObject") then
+		PadHint.bind(prevBtn, Enum.KeyCode.ButtonL2, function()
+			Nav.cycle(-1)
+		end, { scale = 0.62 })
+	end
+	if nextBtn and nextBtn:IsA("GuiObject") then
+		PadHint.bind(nextBtn, Enum.KeyCode.ButtonR2, function()
+			Nav.cycle(1)
+		end, { scale = 0.62 })
+	end
 
 	local cta = carFrame:FindFirstChild("CTA", true)
 	if cta then
@@ -294,22 +315,29 @@ function GarageHud.build()
 
 	-- These are authored as FRAMES whose `Main` is the actual ImageButton (same shape as CloseButton),
 	-- so binding the frame would silently do nothing.
-	local function bindWidget(widget: GuiObject?, fn: () -> ())
+	-- Pad button per CTA. Buy and Equip share Cross because setCta only ever shows ONE of them, and
+	-- PadHint.bind scopes a press to the node actually being on screen — so the same button means
+	-- "take this kart" whichever face the CTA is wearing.
+	local function bindWidget(widget: GuiObject?, fn: () -> (), padKey: Enum.KeyCode?)
 		local hit = widget and (widget:FindFirstChild("Main") or widget)
 		if hit and hit:IsA("GuiButton") then
 			hit.Active = true
 			UIAnim.bindButton(hit, { target = widget })
-			hit.Activated:Connect(function()
+			local function press()
 				GarageAudio.click()
 				fn()
-			end)
+			end
+			hit.Activated:Connect(press)
+			if padKey and widget then
+				PadHint.bind(widget, padKey, press, { scale = 0.62 })
+			end
 		end
 	end
 	-- onAction already branches on owned/locked and on the active mode, so BUY and EQUIP are the same
 	-- call — which of them is on screen is what makes it a purchase or an equip.
-	bindWidget(S.buyWidget, Actions.onAction)
-	bindWidget(S.equipWidget, Actions.onAction)
-	bindWidget(S.buyRobuxWidget, Actions.buyWithRobux)
+	bindWidget(S.buyWidget, Actions.onAction, Enum.KeyCode.ButtonA)
+	bindWidget(S.equipWidget, Actions.onAction, Enum.KeyCode.ButtonA)
+	bindWidget(S.buyRobuxWidget, Actions.buyWithRobux, Enum.KeyCode.ButtonX)
 	bindWidget(S.previewWidget, function()
 		if S.mode == "abilities" and S.subMode == "abilitySkins" then
 			Actions.previewAbilitySkin()
@@ -319,16 +347,23 @@ function GarageHud.build()
 				Actions.previewAbilityLocal(id, true)
 			end
 		end
-	end)
+	end, Enum.KeyCode.ButtonY)
 
 	-- One button for both directions (authored Buttons.Customize), superseding the CTA pair above: it
 	-- relabels itself and swaps to its Back gradients on the way in, so the way out is the control you
 	-- already have your cursor on. Its own UIScale is what bindButton animates — the art ships one.
 	local toggle = carFrame:FindFirstChild("Customize", true)
 	S.card.customiseToggle = if toggle and toggle:IsA("GuiButton") then toggle else nil
-	bindBtn(S.card.customiseToggle, function()
+	local function toggleCustomise()
 		Nav.setStage(if S.card.stage == "customise" then "browse" else "customise")
-	end)
+	end
+	bindBtn(S.card.customiseToggle, toggleCustomise)
+	if S.card.customiseToggle then
+		-- The toggle is its own way back out, so one button covers both directions — same as the click.
+		-- DOWN, not up: the rail below reads left/right, and going INTO it is a downward move. (Up is also
+		-- the lobby's Backpack shortcut, so it is the one direction a player arrives here with a habit for.)
+		PadHint.bind(S.card.customiseToggle, Enum.KeyCode.DPadDown, toggleCustomise, { scale = 0.5 })
+	end
 
 	-- SUB-MODE RAIL — SKINS + PAINTS sit in the SAME authored row as the toggle above (Skins · Customize ·
 	-- Paints), so the row is reached through the toggle rather than by name: two frames in this design are
@@ -347,28 +382,34 @@ function GarageHud.build()
 		bindBtn(statsBtn, GarageStats.open)
 	end
 
+	local function enterPaint()
+		-- Greyed by styleRailButtons on a skinned kart, but the button stays live and answers: a
+		-- control that swallows the press without a sound reads as broken rather than as refused.
+		if S.paintBlocked() then
+			GarageAudio.denied()
+			return
+		end
+		Nav.enterSub("paint")
+	end
 	if S.railPaint then
-		bindBtn(S.railPaint, function()
-			-- Greyed by styleRailButtons on a skinned kart, but the button stays live and answers: a
-			-- control that swallows the press without a sound reads as broken rather than as refused.
-			if S.paintBlocked() then
-				GarageAudio.denied()
-				return
-			end
-			Nav.enterSub("paint")
-		end)
+		bindBtn(S.railPaint, enterPaint)
+		PadHint.bind(S.railPaint, Enum.KeyCode.DPadRight, enterPaint, { scale = 0.5 })
 	end
 	-- SKINS is context-sensitive: kart skins while browsing karts, ability skins once the ABILITIES
 	-- browser is up. Ability skins get no slot of their own because PAINT is meaningless there.
 	-- On the ability side this button REPLACES Customize, so it has to make the same stage move (camera
 	-- reframe + BACK in the row); setStage lands on abilitySkins by itself.
-	bindBtn(S.railSkins, function()
+	local function enterSkins()
 		if S.mode == "abilities" then
 			Nav.setStage("customise")
 		else
 			Nav.enterSub("skins")
 		end
-	end)
+	end
+	bindBtn(S.railSkins, enterSkins)
+	if S.railSkins then
+		PadHint.bind(S.railSkins, Enum.KeyCode.DPadLeft, enterSkins, { scale = 0.5 })
+	end
 
 	-- MODE TABS — the authored ModeTabs bar (KartsTab / AbilitiesTab), the top-level mode switch and the
 	-- entry to the ability browser, which previously hung off the Statistics row's forward arrow two

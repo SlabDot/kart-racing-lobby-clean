@@ -95,9 +95,15 @@ local function buildLeaderstats(player: Player, profile: any)
 end
 
 -- Profile fields published as PLAYER ATTRIBUTES rather than leaderstats: every client can read them
--- for every player (overhead plate, queue cards, boards) without a remote, and without forcing a
--- column into the Roblox player list — that list is Volts only by design.
+-- for every player (overhead plate, queue cards, boards) without a remote, and without handing the
+-- engine a stat to render in its own chrome — the leaderstats list is empty now, deliberately.
 local PUBLIC_ATTRS = { "Level", "WinStreak" }
+
+-- The boot's data-ready signal. This used to be "did a leaderstats folder appear", which stopped
+-- working the moment that list went empty — and an empty list is deliberate (see Leaderstats.luau).
+-- Set LAST, after the profile is in `profiles` and its fields are published, so a client that sees it
+-- can read everything it gates on.
+local READY_ATTR = "DataReady"
 
 local function syncPublicAttrs(player: Player, profile: any)
 	for _, key in PUBLIC_ATTRS do
@@ -206,6 +212,7 @@ local function onPlayerAdded(player: Player)
 	})
 	subscribeReplicaToPlayer(player, replica)
 	replicas[player] = replica
+	player:SetAttribute(READY_ATTR, true)
 	replica.Maid:Add(function()
 		if replicas[player] == replica then
 			replicas[player] = nil

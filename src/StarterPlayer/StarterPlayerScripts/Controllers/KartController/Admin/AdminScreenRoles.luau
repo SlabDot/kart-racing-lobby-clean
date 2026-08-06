@@ -39,6 +39,8 @@ function AdminScreenRoles.build(screen: Frame, ctx: AdminKit.Ctx)
 		return
 	end
 
+	AdminKit.scrollSlack(list)
+
 	local selectedLbl = list:FindFirstChild("PlayerSelected") :: GuiObject?
 	local buttons = list:FindFirstChild("Buttons") :: GuiObject?
 	local padding = list:FindFirstChild("PADDING") :: GuiObject?

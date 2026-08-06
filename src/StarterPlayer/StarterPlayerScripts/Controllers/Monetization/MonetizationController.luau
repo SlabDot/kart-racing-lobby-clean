@@ -9,6 +9,7 @@
 	The storefront is not a one-shot: the server republishes it when a dashboard price moves, and
 	`onStorefront` runs again each time, so every panel that painted off it repaints itself. ]]
 
+local MarketplaceService = game:GetService("MarketplaceService")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 
 local Shared = ReplicatedStorage:WaitForChild("Scripts")
@@ -23,6 +24,35 @@ local storefrontLanded = Signal.New()
 -- A push that beat the initial fetch home is the newer answer; the fetch must not overwrite it.
 local storefrontPushed = false
 
+-- HOW LONG THE ROBUX PROMPT IS IN THE WAY. It is Roblox's own full-screen UI and the SERVER opens it,
+-- so there is no "opened" event to listen for: `pending` is set where we ask for one, and cleared when
+-- the engine reports the prompt closed. The grant replicates on the server's receipt, which can land
+-- while that prompt is still on screen — so anything that plays a payoff must ask how long to hold
+-- rather than firing the moment ownership changes.
+local PROMPT_SETTLE = 0.9
+-- A prompt that never opens (no product behind the id, a refused request) would otherwise hold every
+-- later payoff for the rest of the session.
+local PENDING_TTL = 60
+
+local promptPending = false
+local promptClosedAt = -math.huge
+
+local function promptOpened()
+	promptPending = true
+	task.delay(PENDING_TTL, function()
+		promptPending = false
+	end)
+end
+
+-- Seconds a caller should wait before showing something the player needs to SEE. 0 when no prompt is
+-- involved, which is every non-Robux path.
+function MonetizationController.promptSettle(): number
+	if promptPending then
+		return PROMPT_SETTLE
+	end
+	return math.max(0, PROMPT_SETTLE - (os.clock() - promptClosedAt))
+end
+
 MonetizationController.OnPaymentFinished = Signal.New()
 MonetizationController.OnPurchaseStatus = Signal.New()
 MonetizationController.OnGiftSent = Signal.New()
@@ -31,6 +61,19 @@ MonetizationController.OnGiftReceived = Signal.New()
 MonetizationController.OnGiftValidationFailed = Signal.New()
 
 function MonetizationController:Init()
+	-- All three close the same piece of screen, and which one fires depends on what was prompted.
+	for _, signal in
+		{
+			MarketplaceService.PromptProductPurchaseFinished,
+			MarketplaceService.PromptPurchaseFinished,
+			MarketplaceService.PromptGamePassPurchaseFinished,
+		}
+	do
+		signal:Connect(function()
+			promptPending = false
+			promptClosedAt = os.clock()
+		end)
+	end
 	Network.OnClientEvent("ShopPaymentFinished"):Connect(function(success)
 		MonetizationController.OnPaymentFinished:Fire(success)
 	end)
@@ -107,10 +150,12 @@ function MonetizationController.robuxFor(kind: string, id: string): number?
 end
 
 function MonetizationController:PromptGamepass(gamepassName: string)
+	promptOpened()
 	Network:FireServer("RequestGamepass", gamepassName)
 end
 
 function MonetizationController:PromptProduct(productName: string)
+	promptOpened()
 	Network:FireServer("RequestProduct", productName)
 end
 
@@ -118,6 +163,7 @@ end
 -- product that is and refuses if it's already owned -- a developer product is consumable, so nothing
 -- here can be trusted to only fire when it should.
 function MonetizationController:PromptCatalog(kind: string, id: string)
+	promptOpened()
 	Network:FireServer("RequestCatalogPurchase", kind, id)
 end
 

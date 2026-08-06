@@ -6,8 +6,12 @@
 	orchestrator (and under Luau's 200-local cap); the camera lives in GarageCamera.
 ]]
 
+local Players = game:GetService("Players")
 local Workspace = game:GetService("Workspace")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
+
+local Controllers = script:FindFirstAncestor("Controllers")
+local KartNamePlate = require(Controllers:WaitForChild("Shared"):WaitForChild("KartNamePlate"))
 
 local Config = ReplicatedStorage.Config
 local KartShopConfig = require(Config.KartShopConfig)
@@ -585,6 +589,11 @@ local function placeKart(kartId: string, pad: Pad, skinId: string?, modelSkinId:
 		end
 	end
 	KartShopConfig.applySkin(model, skinId)
+	-- Your own name on the plate, so the podium shows the kart as you'll actually race it. Skipped on a
+	-- LOCKED kart: that look is a flat silhouette and a crisp name on it breaks the one thing it says.
+	if owned then
+		KartNamePlate.apply(model, Players.LocalPlayer.DisplayName)
+	end
 	if not owned then
 		applyShadow(model)
 		local hl = Instance.new("Highlight")
@@ -1207,8 +1216,12 @@ function GarageShowroom.count(): number
 	return denseCount
 end
 
+-- The roster can GROW mid-session (a kart handed over by an admin), and `resolved` latches on
+-- denseCount >= #roster -- so a ring that was complete for the old list would short-circuit
+-- ensureResolved and leave the new kart's index without a podium. Unlatch and let it re-resolve.
 function GarageShowroom.setRoster(r: { any })
 	roster = r
+	resolved = false
 end
 
 -- Bind the kart templates + a live holder for the placed karts (deferred to Start, like the old

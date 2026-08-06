@@ -171,6 +171,14 @@ function CameraKit.drop()
 	table.remove(stack)
 end
 
+-- Stop whatever move is in flight, leaving the camera exactly where it is. For an owner tearing down
+-- MID-TWEEN: unclaim() deliberately doesn't do this (a hand-off often wants the move to land), so an
+-- exit that writes its restore by hand has a tween still driving CFrame + FieldOfView over the top of
+-- it for the rest of its run.
+function CameraKit.cancel()
+	cancelActive()
+end
+
 -- Convenience: a CFrame at `from` looking at `target`.
 function CameraKit.lookAt(from: Vector3, target: Vector3): CFrame
 	return CFrame.lookAt(from, target)

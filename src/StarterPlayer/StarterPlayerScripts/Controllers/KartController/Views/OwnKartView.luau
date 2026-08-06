@@ -62,6 +62,7 @@ local CollisionFX = Import("CollisionFX")
 local KartFace = Import("KartFace")
 local KartFumes = Import("KartFumes")
 local TankSlam = Import("TankSlam")
+local KartHaptics = Import("KartHaptics")
 local SkateHop = Import("SkateHop")
 local RemoteContactProvider = require(script.Parent:WaitForChild("RemoteContactProvider"))
 local KartDebug = Import("KartDebug")
@@ -560,6 +561,9 @@ function OwnKartView.attach(kartModel: Model, kartId: string): Handle
 	local fumesHandle = KartFumes.attach(kartModel, state)
 	-- Ground smash when a heavy kart lands from a real fall (opt-in by model name).
 	local slamHandle = TankSlam.attach(kartModel, state)
+	-- Controller rumble for driving: landings, drift tiers, boosts, wall grind, off-road, revving.
+	-- OWN kart only — the pad in your hands answers to the kart you are driving, not to a rival's.
+	local hapticsHandle = KartHaptics.attach(kartModel, state)
 	-- Space = ollie + one air hop, skateboard only (opt-in by model name).
 	local skateHopHandle = SkateHop.attach(kartModel, state)
 	-- Stationary engine-rev audio (state.revActive / Space while stopped).
@@ -583,6 +587,7 @@ function OwnKartView.attach(kartModel: Model, kartId: string): Handle
 	viewTrove:Add(function() wheelTrailsHandle.detach() end)
 	viewTrove:Add(function() fumesHandle.detach() end)
 	viewTrove:Add(function() slamHandle.detach() end)
+	viewTrove:Add(function() hapticsHandle.detach() end)
 	viewTrove:Add(function() skateHopHandle.detach() end)
 	viewTrove:Add(function() revFxHandle.detach() end)
 	viewTrove:Add(function() engineAudioHandle.detach() end)

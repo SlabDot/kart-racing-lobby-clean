@@ -821,6 +821,66 @@ function UIAnim.shine(
 	end)
 end
 
+-- The other axis a gradient can move on: shine() slides the ramp ALONG its angle, this TURNS the angle,
+-- so the light swings around the art instead of running one way across it. The two compose — on the
+-- same gradient with mismatched periods the highlight never retraces the same path, which is what stops
+-- an always-on button reading as a looping GIF.
+-- `arc` is the swing in degrees. Below 360 it rocks back and forth, which is what an asymmetric ramp
+-- (bright top -> dark bottom, the shape of every plate in this game) wants: a full turn would carry the
+-- dark end over the top and read as the button flipping upside down. Exactly 360 is a seamless one-way
+-- spin, for ramps that are symmetric or radial and have no "up".
+-- Returns stop(): restores the authored rotation. A gradient whose art gets destroyed MUST be stopped.
+function UIAnim.swirl(
+	gradients: { UIGradient },
+	opts: { arc: number?, period: number?, phase: number? }?
+): () -> ()
+	if reduced or #gradients == 0 then
+		return function() end
+	end
+	local o = opts or {}
+	local arc = o.arc or 40
+	local period = o.period or 4.7
+	local full = arc >= 360
+	-- A one-way spin must NOT reverse (it would unwind visibly) and must be linear, or the seam where
+	-- 360 wraps to 0 shows as a hitch. A rock reverses on a Sine so it eases at each end of the swing.
+	local info = if full
+		then TweenInfo.new(period, Enum.EasingStyle.Linear, Enum.EasingDirection.Out, -1, false)
+		else TweenInfo.new(period / 2, Enum.EasingStyle.Sine, Enum.EasingDirection.InOut, -1, true)
+	local base: { number } = {}
+	local tweens: { Tween } = {}
+	for i, g in gradients do
+		base[i] = g.Rotation
+		-- The rock travels from the authored angle outward rather than either side of it, so a gradient
+		-- still waiting out its phase sits at exactly the angle the designer drew.
+		tweens[i] = TweenService:Create(g, info, { Rotation = g.Rotation + arc })
+	end
+	local stopped = false
+	local function play()
+		if stopped then
+			return
+		end
+		for _, t in tweens do
+			t:Play()
+		end
+	end
+	local wait_ = (o.phase or 0) * period
+	if wait_ > 0 then
+		task.delay(wait_, play)
+	else
+		play()
+	end
+	return registerLoop(function()
+		stopped = true
+		for i, t in tweens do
+			t:Cancel()
+			local g = gradients[i]
+			if g.Parent then
+				g.Rotation = base[i]
+			end
+		end
+	end)
+end
+
 -- What colour a light passing over this label can actually be SEEN in. White is the highlight
 -- everywhere it has somewhere to go, but a label that is already white (the restock clock, the board
 -- title) has none, so the pass borrows the most saturated colour of the label's own ramp and reads as

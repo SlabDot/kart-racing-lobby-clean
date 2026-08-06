@@ -163,6 +163,20 @@ function AbilityConfigs.playerIds(): { string }
 	return out
 end
 
+-- What a picker should LIST for someone holding `owned`: the player-facing roster, plus anything they
+-- actually own that isn't in it. An admin ability can only enter a profile by being handed over
+-- (AdminGifts), so ownership is the licence -- and a gift nothing renders is a gift that never arrived.
+function AbilityConfigs.visibleIds(owned: { string }?): { string }
+	local out = AbilityConfigs.playerIds()
+	for _, id in (owned or {}) do
+		local cfg = if type(id) == "string" then Catalog[resolve(id)] else nil
+		if cfg and not cfg.Disabled and not table.find(out, cfg.Id) then
+			table.insert(out, cfg.Id)
+		end
+	end
+	return out
+end
+
 function AbilityConfigs.adminIds(): { string }
 	local out: { string } = {}
 	for _, id in OrderList do

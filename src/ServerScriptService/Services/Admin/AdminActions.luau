@@ -32,7 +32,7 @@
 	    step     = <number>?,                  -- action=="size": multiply the CURRENT scale instead
 	    abilityId= <string>,                   -- action=="ability"
 	    seq      = { <string>, ... },          -- action=="combo"
-	    kind, id, qty                          -- action=="gift"  (see AdminGifts)
+	    kind, id, qty, take                    -- action=="gift"  (take = revoke; see AdminGifts)
 	    roleId   = <string>?,                  -- action=="role"  (nil clears; see RoleService)
 	    hidden   = <boolean>?,                 -- action=="roleHide" (nil toggles)
 	    op, questId, laps, win                 -- action=="quest"  (see questOp; replies AdminQuestState)
@@ -783,7 +783,10 @@ local function dispatch(player: Player, payload: any): (string, boolean?)
 		local text = payload.text
 		if type(text) ~= "string" or #text == 0 then return "empty message", false end
 		text = string.sub(text, 1, 200)
-		ensureRemote("AdminAnnounce"):FireAllClients(player.DisplayName, text)
+		-- UserId rides along so the client can put the announcer's face on the message (the authored
+		-- GlobalMessages row). It is also what tells that path apart from FootballService's (title, body)
+		-- use of this same remote, which has no sender at all.
+		ensureRemote("AdminAnnounce"):FireAllClients(player.DisplayName, text, player.UserId)
 		return "📢 announced to everyone", true
 	elseif action == "lighting" then
 		-- Server-wide, so it ignores target/intensity entirely.

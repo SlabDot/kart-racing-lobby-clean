@@ -3,7 +3,7 @@
 	clone of the AUTHORED screen (ReplicatedStorage.Assets.Templates.QueueScreen — background, title
 	and one player card), with that card cloned once per team slot and painted by PlayerCard. Nothing
 	here draws its own UI: without the template a station shows no screen rather than a code-built
-	stand-in. Also disables a pad's Teleporter effects until the pad is occupied.
+	stand-in. Also holds a pad's beams/emitters dark until the pad is occupied.
 	Server-authoritative: built once and replicated, so every client sees the same thing. Driven by
 	LobbyQueueService's occupancy snapshot (QueueDisplay.apply). ]]
 
@@ -155,8 +155,8 @@ local function setEffects(effects: { Instance }, on: boolean)
 	end
 end
 
--- Match each parsed pad to the Que slot whose teleporter sits closest to it (XZ), so effects
--- light on the right slot regardless of "Pad N" naming/order. Effects start off.
+-- Match each parsed pad to the slot whose VFX sits closest to it (XZ), so effects light on the right
+-- slot regardless of naming/order. Effects start off — an unlit pad is an empty pad.
 local function mapTeleporters(station)
 	local pads = station.folder:FindFirstChild("Pads") or station.folder:FindFirstChild("Queque")
 	if not pads then
@@ -165,40 +165,49 @@ local function mapTeleporters(station)
 	local slots: { { pos: Vector3, effects: { Instance } } } = {}
 	local teleCount = 0
 	for _, slotModel in pads:GetChildren() do
-		local tele = slotModel:FindFirstChild("Teleporter")
-		if not tele then
-			continue
-		end
-		teleCount += 1
+		-- Effects are found by CLASS anywhere in the slot, not under one blessed child name. They used to
+		-- have to live under "Teleporter"; the rebuilt pads keep them in a "Neon" folder instead, and a
+		-- Teleporter that is only a marker volume (no children — which is what the lobby's are) would
+		-- otherwise make its whole pad look effect-less and get skipped.
 		local effects: { Instance } = {}
-		for _, d in tele:GetDescendants() do
+		for _, d in slotModel:GetDescendants() do
 			if isEffect(d) then
 				(d :: any).Enabled = false
 				table.insert(effects, d)
 			end
 		end
+		if #effects == 0 then
+			continue
+		end
+		teleCount += 1
 		-- Tint by the slot's "Pad N" name so the runtime matches the colours authored in Workspace.
-		local padNum = tonumber(slotModel.Name:match("(%d+)%s*$"))
+		-- ONLY that naming: the lobby's pads are named for the colour they already ARE ("GreenPad",
+		-- "OrangePad", "PinkPad2"…), so tinting them would fight the art. A bare trailing digit would
+		-- also read the second same-colour pad in a station as pad 2 and repaint it.
+		local padNum = tonumber(slotModel.Name:match("^Pad%s*(%d+)%s*$"))
 		local color = padNum and PAD_COLORS[padNum]
 		if color then
 			colorizeEffects(effects, color)
 		end
 
-		local zone = tele:FindFirstChild("ZoneVolume")
+		-- Where the pad IS, for the nearest-slot match below. The Teleporter volume is the authored
+		-- answer (it is centred on the stand area); the model pivot is the fallback.
+		local anchor = slotModel:FindFirstChild("Teleporter") or slotModel
+		local zone = anchor:FindFirstChild("ZoneVolume")
 		local pos: Vector3
 		if zone and zone:IsA("BasePart") then
 			pos = zone.Position
-		elseif tele:IsA("PVInstance") then
-			pos = tele:GetPivot().Position
+		elseif anchor:IsA("PVInstance") then
+			pos = anchor:GetPivot().Position
 		else
-			pos = slotModel:IsA("PVInstance") and slotModel:GetPivot().Position or Vector3.zero
+			pos = Vector3.zero
 		end
 		table.insert(slots, { pos = pos, effects = effects })
 	end
-	-- Silent when it works; a station whose slots have no Teleporter child gets no pad VFX at all, and
+	-- Silent when it works; a station whose slots hold no effect instance at all gets no pad VFX, and
 	-- that used to look identical to a healthy build in the log.
 	if teleCount == 0 then
-		warn(string.format("[QueueDisplay] station %q has no Teleporter under any pad slot — no queue pad VFX", station.name))
+		warn(string.format("[QueueDisplay] station %q has no beams/emitters under any pad slot — no queue pad VFX", station.name))
 	end
 	local map: { [number]: { Instance } } = {}
 	local used: { [number]: boolean } = {}

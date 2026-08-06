@@ -108,9 +108,9 @@ local function updateWaitStatus()
 	end
 end
 
--- leaderstats is DataService's data-ready proxy (built once the profile loads).
+-- DataReady is DataService's ready signal, set once the profile is loaded and replicated.
 local function clientReady(): boolean
-	return game:IsLoaded() and player:FindFirstChild("leaderstats") ~= nil
+	return game:IsLoaded() and player:GetAttribute("DataReady") == true
 end
 
 local function runJoinSequence()

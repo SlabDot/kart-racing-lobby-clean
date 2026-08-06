@@ -29,7 +29,9 @@ for _, kind in CatalogKinds.List do
 	table.insert(AdminGifts.List, kind)
 end
 
--- Every id a kind can hand over. Volts has none (the amount is the payload).
+-- Every id a kind can hand over. Volts has none (the amount is the payload). Deliberately the ADMIN
+-- list, not the sellable one: the admin-only abilities and the personal karts are exactly the things
+-- an admin opens this panel to hand over, and nothing else reads it.
 function AdminGifts.ids(kind: string): { string }
 	if kind == "Volts" then
 		return {}
@@ -42,8 +44,7 @@ function AdminGifts.ids(kind: string): { string }
 		table.sort(out)
 		return out
 	end
-	local spec = CatalogKinds.Kinds[kind]
-	return if spec then spec.ids() else {}
+	return CatalogKinds.adminIds(kind)
 end
 
 -- One gift to one player. The reason is shown to the admin, so it distinguishes "already owned" from
@@ -93,6 +94,53 @@ function AdminGifts.give(target: Player, kind: string, id: string?, qty: number?
 	return true, id
 end
 
+-- The mirror of `give`. Volts take a negative amount, items come off the stack, and every catalogue
+-- kind routes through Catalog.revoke -- which is where the repair lives (a rack slot backfilled, an
+-- equipped kart re-seated, a worn skin taken off), so a take-back lands as cleanly as a purchase does.
+function AdminGifts.take(target: Player, kind: string, id: string?, qty: number?): (boolean, string)
+	local DataService = Import("DataService")
+	if not DataService:GetProfile(target) then
+		return false, "no profile loaded"
+	end
+
+	if kind == "Volts" then
+		local amount = math.clamp(math.abs(math.floor(qty or 0)), 0, VOLTS_CAP)
+		if amount == 0 then
+			return false, "amount is 0"
+		end
+		-- Clamped at the wallet: an admin trimming a balance shouldn't be able to leave it negative,
+		-- which every "can you afford it" test in the economy reads as a debt you can never clear.
+		local have = tonumber(DataService:Get(target, "Coins")) or 0
+		local taken = math.min(amount, have)
+		if taken <= 0 then
+			return false, "wallet already empty"
+		end
+		DataService:Increment(target, "Coins", -taken)
+		return true, string.format("-%d Volts", taken)
+	end
+
+	if type(id) ~= "string" or #id == 0 then
+		return false, "no id"
+	end
+
+	if kind == "Items" then
+		local want = math.clamp(math.floor(qty or 1), 1, QTY_CAP)
+		if not Import("InventoryService"):RemoveItem(target, id, want) then
+			return false, `{id} x{want} not held`
+		end
+		return true, `{id} -{want}`
+	end
+
+	local Catalog = Import("Catalog")
+	if not Catalog.Kinds[kind] then
+		return false, `unknown kind {kind}`
+	end
+	if not Catalog.revoke(target, kind, id) then
+		return false, `{id} not owned`
+	end
+	return true, id
+end
+
 -- Grant the whole catalogue. Written from the CONFIGS (like /unlock) so it picks up anything added
 -- since, and it is idempotent. AdminOnly ability skins stay out -- those are gated by hand, and an
 -- admin who wants one can still gift it by id.
@@ -112,6 +160,23 @@ function AdminGifts.unlockAll(target: Player): (number, number)
 		end
 	end
 	return granted, total
+end
+
+-- The mirror of unlockAll: strip the whole catalogue back. Walks the ADMIN id lists so anything gifted
+-- from this panel comes off again -- an unlockAll/lockAll pair that disagreed about which ids exist is
+-- how a take-all leaves the one admin item it can't see still owned.
+function AdminGifts.lockAll(target: Player): (number, number)
+	local Catalog = Import("Catalog")
+	local removed, total = 0, 0
+	for _, kind in CatalogKinds.List do
+		for _, id in CatalogKinds.adminIds(kind) do
+			total += 1
+			if Catalog.revoke(target, kind, id) then
+				removed += 1
+			end
+		end
+	end
+	return removed, total
 end
 
 local function nameOf(uids: { number }): string
@@ -134,6 +199,7 @@ function AdminGifts.request(payload: any, uids: { number }): (string, boolean?)
 	end
 	local id = if type(payload.id) == "string" then payload.id else nil
 	local qty = if type(payload.qty) == "number" then payload.qty else nil
+	local take = payload.take == true
 
 	local hits, reason = 0, ""
 	for _, uid in uids do
@@ -141,12 +207,16 @@ function AdminGifts.request(payload: any, uids: { number }): (string, boolean?)
 		if not p then
 			continue
 		end
-		if kind == "All" then
+		if kind == "All" and not take then
 			local granted, total = AdminGifts.unlockAll(p)
 			hits += 1
 			reason = string.format("%d/%d new", granted, total)
+		elseif kind == "All" then
+			local removed, total = AdminGifts.lockAll(p)
+			hits += 1
+			reason = string.format("%d/%d taken", removed, total)
 		else
-			local ok, why = AdminGifts.give(p, kind, id, qty)
+			local ok, why = if take then AdminGifts.take(p, kind, id, qty) else AdminGifts.give(p, kind, id, qty)
 			if ok then
 				hits += 1
 				reason = why
@@ -156,10 +226,13 @@ function AdminGifts.request(payload: any, uids: { number }): (string, boolean?)
 		end
 	end
 
+	-- The verb is in the arrow: a gift goes TO someone, a take comes FROM them. Same status line either
+	-- way, so an admin who armed TAKE and forgot can still tell which one just ran.
+	local icon = if take then "↩️" else "🎁"
 	if hits == 0 then
-		return `🎁 {reason}`, false
+		return `{icon} {reason}`, false
 	end
-	return `🎁 {reason} → {nameOf(uids)}`, true
+	return if take then `{icon} {reason} ← {nameOf(uids)}` else `{icon} {reason} → {nameOf(uids)}`, true
 end
 
 return AdminGifts

@@ -376,9 +376,12 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 	-- A gunner whose driver left takes the wheel: same kart spawn the grid uses, at whatever the pair
 	-- last held, and unlocked immediately if the race is already running.
 	local function promoteGunner(shooter: Player, lostDriverId: number): boolean
-		local floor = KartService:GetLastRoadCFrame(shooter)
-			or spawnFloors[lostDriverId]
+		-- This match's pads FIRST. A gunner never drives, so they are never in the road-pose sampler and
+		-- their GetLastRoadCFrame is whatever they last drove — a previous arena slot or the training
+		-- area, tens of thousands of studs away — and being non-nil it would win over the right answer.
+		local floor = spawnFloors[lostDriverId]
 			or spawnFloors[shooter.UserId]
+			or KartService:GetLastRoadCFrame(shooter)
 		if not floor then
 			return false
 		end
@@ -587,10 +590,18 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 			return false
 		end
 		table.remove(players, index)
+		-- Before the pivot, and before they leave the roster's reach: a duo gunner is welded to their
+		-- driver's Body, which DespawnFor doesn't touch (they own no kart) and returnToLobby can't undo
+		-- (it strips no welds) — the pivot would be reeled straight back to the arena seat. Teardown's
+		-- duo.stop() is the only other dismount, and it runs off the roster this line just removed them from.
+		Import("GunnerService").dropRidesFor(p.UserId)
 		KartService:DespawnFor(p)
 		p:SetAttribute(MatchLayer.KART_ATTR, "")
 		p:SetAttribute(MatchLayer.VIEW_ATTR, "")
 		LobbySpawnService.returnToLobby(p)
+		-- Off the roster, so teardown's Intermission will never reach them: anything keyed off the phase
+		-- (lighting preset, music, race HUD) would stay in match mode for the rest of the session.
+		Network:FireClient("RoundPhase", p, { phase = Enums.Phase.Intermission })
 		MatchLog.event(id, "%s left the win screen", p.Name)
 		return true
 	end

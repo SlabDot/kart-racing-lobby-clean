@@ -21,6 +21,7 @@ local SharedFolder = Controllers:WaitForChild("Shared")
 local UIAnim = require(SharedFolder:WaitForChild("UIAnim"))
 local UI = require(SharedFolder:WaitForChild("UI"))
 local MenuManager = require(SharedFolder:WaitForChild("MenuManager"))
+local PadHint = require(SharedFolder:WaitForChild("PadHint"))
 local Notice = require(SharedFolder:WaitForChild("Notice"))
 local UiSound = require(SharedFolder:WaitForChild("UiSound"))
 local Transitions = require(SharedFolder:WaitForChild("Transitions"))
@@ -96,16 +97,21 @@ local focused = false
 -- pad would hand the lobby chrome back underneath you.
 local focusReasons: { [string]: true } = {}
 
-local function setFocus(reason: string, on: boolean)
-	focusReasons[reason] = if on then true else nil
-	local want = next(focusReasons) ~= nil
+-- Menus other than the picker that are up right now. The queue focus is a LOBBY state that outlives
+-- the picker (you stay queued after it closes), so it is the one thing here that can still be holding
+-- the screen while the player is looking at a panel — and "queueing" is not the answer to "what am I
+-- looking at" once they have opened one. It stands down under any other menu and comes straight back
+-- when that closes, because the reasons that raised it are still held.
+local otherMenusOpen: { [string]: true } = {}
+
+local function applyFocus()
+	local want = next(focusReasons) ~= nil and next(otherMenusOpen) == nil
 	if want == focused then
 		return
 	end
 	focused = want
-	on = want
-	UI.setContext("matchmaking", on, "PlayMenu")
-	if on then
+	UI.setContext("matchmaking", want, "PlayMenu")
+	if want then
 		if lobbyHud then
 			for _, name in FOCUS_HIDES do
 				local sib = lobbyHud:FindFirstChild(name, true) -- they sit under LobbyHUD.Main now
@@ -122,7 +128,18 @@ local function setFocus(reason: string, on: boolean)
 			end
 		end
 		table.clear(hiddenSiblings)
+		-- Re-resolve the whole registry after handing the siblings back. This restore is a REPLAY of a
+		-- list captured when the focus went up, so anything that changed underneath it in between (a
+		-- panel opening and closing, another context blanking the screen) leaves the two views of the
+		-- lobby disagreeing — and the registry's answer is the correct one. Cheap, and it makes the
+		-- release idempotent instead of order-dependent.
+		UI.apply()
 	end
+end
+
+local function setFocus(reason: string, on: boolean)
+	focusReasons[reason] = if on then true else nil
+	applyFocus()
 end
 
 local function hideBanner()
@@ -633,6 +650,18 @@ function PlayMenuController:Init()
 		bannerMode = sroot:FindFirstChild("Mode", true) :: TextLabel?
 		bannerTimer = sroot:FindFirstChild("Timer", true) :: TextLabel?
 		bannerCancel = sroot:FindFirstChild("CancelButton", true) :: GuiButton?
+		-- The authored X was resolved here and never bound, so the only way out of a search was to walk
+		-- onto a pad or open a panel. Circle rides the same handler: while the banner is up there is no
+		-- menu open and you are not karting, so it is free (it is only the menu-back / ability 3 elsewhere).
+		if bannerCancel then
+			UIAnim.bindButton(bannerCancel)
+			bannerCancel.Activated:Connect(leaveQueue)
+			-- Smaller than the garage badges and pinned to the corner: this button is already a small
+			-- round X, so a half-height glyph on it would read as the button rather than a hint about it.
+			PadHint.bind(bannerCancel, PadHint.BACK, leaveQueue, { scale = 0.55 })
+		else
+			warn("[PlayMenuController] SearchingForPlayer.CancelButton missing; the search cannot be cancelled from the banner")
+		end
 		sroot.Visible = false
 	else
 		warn("[PlayMenuController] LobbyUI.SearchingForPlayer missing; search banner disabled")
@@ -658,6 +687,30 @@ function PlayMenuController:Start()
 			setOpen(open)
 		end,
 	})
+
+	-- OPENING ANY OTHER PANEL ENDS THE GLOBAL SEARCH. Two things go wrong without this, and the second
+	-- is the one that leaves the lobby broken:
+	--   1. You cannot be browsing the garage and committed to a queue that may teleport you out of it.
+	--   2. `matchmaking` blanks the screen through UI's exclusive context, but FOCUS_HIDES ALSO hides
+	--      LobbyHUD's own children by hand -- they are Frames inside a whitelisted HUD, not units the
+	--      context can reason about. Raise a SECOND exclusive over that (the garage's `showcase`) and
+	--      the two blankings interleave: whichever releases last restores against a screen the other
+	--      already changed, and `hiddenSiblings` hands back a stale list. Dropping the search on the way
+	--      in means the two are never up together, which is what makes the restore correct by
+	--      construction rather than by ordering luck.
+	-- Deliberately NOT limited to the garage: every panel is the player moving on.
+	-- The same pass tracks WHICH other menus are up, so the queue focus can stand down under them (see
+	-- otherMenusOpen) instead of blanking them.
+	MenuManager.observe(function(id: string, open: boolean)
+		if id == MENU_ID then
+			return
+		end
+		if open and searchActive then
+			leaveQueue()
+		end
+		otherMenusOpen[id] = if open then true else nil
+		applyFocus()
+	end)
 
 	-- Standing on a matchmaking pad IS the matchmaking state, whether or not the picker is up: the
 	-- screen clears the moment you step on and comes back when you step off. Zone-driven rather than

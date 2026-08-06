@@ -26,9 +26,13 @@ local KartSkinConfig = require(Config.KartSkinConfig)
 local RarityConfig = require(Config.RarityConfig)
 local DataController = require(Controllers.DataController)
 local AbilityCard = require(Controllers:WaitForChild("Shared"):WaitForChild("AbilityCard"))
+local AbilityIcon = require(Controllers:WaitForChild("Shared"):WaitForChild("AbilityIcon"))
 local AbilityPreviews = require(Controllers:WaitForChild("Shared"):WaitForChild("AbilityPreviews"))
 local HudScale = require(Controllers:WaitForChild("Shared"):WaitForChild("HudScale"))
+local IconBadge = require(Controllers:WaitForChild("Shared"):WaitForChild("IconBadge"))
 local Notice = require(Controllers:WaitForChild("Shared"):WaitForChild("Notice"))
+local RarityVfx = require(Controllers:WaitForChild("Shared"):WaitForChild("RarityVfx"))
+local Monetization = require(Controllers:WaitForChild("Monetization"):WaitForChild("MonetizationController"))
 local UIAnim = require(Controllers:WaitForChild("Shared"):WaitForChild("UIAnim"))
 local Cfg = require(script.Parent:WaitForChild("KartShowcaseConfig"))
 local GarageAudio = require(script.Parent:WaitForChild("GarageAudio"))
@@ -50,6 +54,8 @@ export type Item = {
 	burnLock: boolean?, -- does a baked silhouette have to be swapped out mid-flash?
 	frameIn: boolean?, -- move the shot in on it (a kart bought from the browse stage)
 	demo: string?, -- ability id to play once the card lands: for a kind with no world beat of its own
+	image: string?, -- art for the card's Icon slot; nil hides it rather than leaving the authored art
+	emoji: string?,
 	reveal: (() -> ())?, -- the caller's re-place, run under the white
 }
 
@@ -130,7 +136,15 @@ end
 local function describe(field: string, id: string): Item?
 	if field == "OwnedKarts" then
 		local desc = KartConfigs.descriptorOf(id)
-		return desc and tiered(desc.Name, "Kart", desc.Rarity, true)
+		if not desc then
+			return nil
+		end
+		local item = tiered(desc.Name, "Kart", desc.Rarity, true)
+		-- Lazy: GarageRefresh reaches GarageUnlock back through GarageHud.
+		local Refresh = require(script.Parent:WaitForChild("GarageRefresh"))
+		item.image = Refresh.kartTileImage(desc)
+		item.emoji = desc.Icon
+		return item
 	elseif field == "OwnedAbilities" then
 		local desc = AbilityConfigs.get(id)
 		if not desc then
@@ -138,10 +152,17 @@ local function describe(field: string, id: string): Item?
 		end
 		local item = tiered(desc.Name, "Ability", AbilityShopConfig.rarityOf(id))
 		item.demo = id
+		item.image = AbilityIcon.image(id)
+		item.emoji = desc.Icon
 		return item
 	elseif field == "OwnedKartModelSkins" then
 		local skin = KartSkinConfig.findSkin(id)
-		return skin and tiered(skin.Name, "Kart Skin", skin.Rarity, true)
+		if not skin then
+			return nil
+		end
+		local item = tiered(skin.Name, "Kart Skin", skin.Rarity, true)
+		item.image = skin.Icon
+		return item
 	elseif field == "OwnedAbilitySkins" then
 		local skin, abilityId = AbilitySkinConfig.findSkin(id)
 		if not skin then
@@ -149,6 +170,7 @@ local function describe(field: string, id: string): Item?
 		end
 		local item = tiered(skin.Name, "Ability Skin", AbilitySkinConfig.rarityOf(abilityId, id))
 		item.demo = abilityId
+		item.image = skin.Icon or AbilityIcon.image(abilityId)
 		return item
 	elseif field == "OwnedKartSkins" then
 		local paint = KartShopConfig.skinById(id)
@@ -171,6 +193,7 @@ local card: Frame? = nil
 local cardWord: TextLabel? = nil
 local cardSub: TextLabel? = nil
 local cardRule: Frame? = nil
+local cardIcon: ImageLabel? = nil
 local cardRuleRest: UDim2? = nil -- the authored width the rule grows back out to
 local cardShine: (() -> ())? = nil
 local flashFrame: Frame? = nil
@@ -249,8 +272,14 @@ local function showCard(item: Item, my: number, T)
 	if not c then
 		return
 	end
+	-- One fact per label: the headline says WHAT KIND, the subtitle says WHICH ONE. Both are TextScaled,
+	-- so a line that also carried the tier shrank the name to unreadable -- and the tier is already on
+	-- the card art, the rule and the subtitle's own colour.
+	if cardWord then
+		cardWord.Text = string.upper(`NEW {item.kind} UNLOCKED`)
+	end
 	if cardSub then
-		cardSub.Text = (string.upper(`{item.rarity or ""} {item.kind} · {item.name}`):gsub("^%s+", ""))
+		cardSub.Text = string.upper(item.name)
 		cardSub.TextColor3 = item.accent
 	end
 	-- The card wears its TIER, exactly as the ability bar and the pickers do: body fill, rim and halo
@@ -511,7 +540,7 @@ function GarageUnlock.stop()
 	GarageShowroom.spotlight(nil)
 end
 
-function GarageUnlock.play(item: Item): boolean
+local function start(item: Item): boolean
 	local pad = GarageFocus.pad()
 	-- The reveal is the CALLER's re-place and must happen whether or not there is a stage to play it
 	-- on: skipping it would leave a bought kart standing as its own silhouette until the next refresh.
@@ -534,6 +563,7 @@ function GarageUnlock.play(item: Item): boolean
 	-- payoffs that never reach that beat.
 	GarageHud.stow(true)
 	GarageAudio.unlockCharge(item.rarity)
+	GarageAudio.unlockWind(item.rarity, charge)
 	-- The shot either TRAVELS or shudders, never both — together they read as the camera coming loose.
 	local reframed = false
 	if item.frameIn and S.card.stage ~= "customise" then
@@ -613,6 +643,35 @@ function GarageUnlock.play(item: Item): boolean
 			local runtime = AbilityPreviews.duration(item.demo, AbilityPreviews.skinOf(kart, item.demo))
 			task.delay(runtime + U.DEMO_TAIL, bringBack)
 		end)
+	end)
+	return true
+end
+
+-- A Robux buy grants while Roblox's purchase prompt is still on screen, so the payoff played behind it
+-- and was over by the time the prompt cleared. Only the SHOW waits for the prompt to clear.
+--
+-- The reveal does not wait: it is the caller's re-place, and the panel repaint that follows `claim`
+-- runs immediately either way -- so holding it left the rail and the podium painting the pre-purchase
+-- look (a bought skin still showing the default) for as long as the hold. It costs the swap-under-the-
+-- flash that `burnLock` buys for a kart, which is no loss here: the player is looking at a purchase
+-- prompt at that moment, so there is no surprise on screen to protect.
+--
+-- Deferred ONCE, never re-checked: a settle that renewed itself could hold the payoff forever.
+function GarageUnlock.play(item: Item): boolean
+	local settle = Monetization.promptSettle()
+	if settle <= 0 then
+		return start(item)
+	end
+	local reveal = item.reveal
+	item.reveal = nil
+	if reveal then
+		local ok, err = pcall(reveal)
+		if not ok then
+			warn(`[KartShowcase] unlock reveal failed: {err}`)
+		end
+	end
+	task.delay(settle, function()
+		start(item)
 	end)
 	return true
 end

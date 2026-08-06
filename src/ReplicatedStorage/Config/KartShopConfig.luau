@@ -152,7 +152,8 @@ local SKINS: { Skin } = {
 	{ Id = "Studs", Name = "Studs", Price = 0, MaterialVariant = "Small Stud", KeepColors = true,
 		Color = Color3.fromRGB(206, 206, 212),
 		Description = "Classic studs, in your kart's own colours." },
-	{ Id = "Fabricator", Name = "Fabricator", Price = 0, MaterialVariant = "Weld", KeepColors = true,
+	-- Id stays "Fabricator": it is what every owned-skin save and the PriceConfig row are keyed on.
+	{ Id = "Fabricator", Name = "Weld", Price = 0, MaterialVariant = "Weld", KeepColors = true,
 		Color = Color3.fromRGB(176, 176, 182),
 		Description = "Welded panels. Looks built, not bought." },
 }

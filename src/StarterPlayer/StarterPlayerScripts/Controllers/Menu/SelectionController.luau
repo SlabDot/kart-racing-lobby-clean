@@ -33,9 +33,12 @@ local GridSelector = require(script.Parent:WaitForChild("GridSelector"))
 local MatchView = require(script.Parent:WaitForChild("MatchViewController"))
 local UI = require(script.Parent.Parent:WaitForChild("Shared"):WaitForChild("UI"))
 local UiSound = require(script.Parent.Parent:WaitForChild("Shared"):WaitForChild("UiSound"))
+local GamepadNav = require(script:FindFirstAncestor("Controllers"):WaitForChild("System"):WaitForChild("GamepadNavController"))
+local InputGather = require(script:FindFirstAncestor("Controllers"):WaitForChild("KartController"):WaitForChild("Input"):WaitForChild("InputGather"))
 local BootGate = require(script.Parent.Parent:WaitForChild("Shared"):WaitForChild("BootGate"))
 local Keybinds = require(script.Parent.Parent:WaitForChild("Shared"):WaitForChild("Keybinds"))
 local AbilityIcon = require(script.Parent.Parent:WaitForChild("Shared"):WaitForChild("AbilityIcon"))
+local DataController = require(script.Parent.Parent:WaitForChild("DataController"))
 local AssetPreload = require(script.Parent.Parent:WaitForChild("Shared"):WaitForChild("AssetPreload"))
 
 local SelectionController = {}
@@ -88,7 +91,9 @@ end
 
 local function renderSlot(slotIndex: number)
 	local items = {}
-	for _, id in AbilityConfigs.playerIds() do
+	-- visibleIds, not playerIds: an admin-gifted ability is owned and castable but sits in no catalogue,
+	-- so listing the catalogue alone would leave it unpickable everywhere it matters.
+	for _, id in AbilityConfigs.visibleIds(DataController:Get("OwnedAbilities")) do
 		local cfg = AbilityConfigs.get(id)
 		if not cfg then continue end
 		local takenElsewhere = false
@@ -165,6 +170,9 @@ local function onPick(id: string)
 		-- afterwards does not re-fire the fanfare.
 		if not lockedIn then
 			lockedIn = true
+			-- Every slot is chosen: give the kart back now rather than at close(), so the LOCKIN_HOLD beat
+			-- is spent admiring a loadout you can already move with.
+			InputGather.uiLocked = false
 			UiSound.play(UiSound.REWARD, 0.55)
 			task.delay(LOCKIN_HOLD, function()
 				if not isOpen then return end
@@ -215,6 +223,14 @@ local function present()
 	pushTimer()
 	selectTab(1)
 	refreshTabIcons()
+
+	-- A grid of cards on a timer is the worst possible screen to step through one selection at a time,
+	-- and this is not a MenuManager panel, so the pointer has to be asked for by name. Claimed rather
+	-- than toggled: Selection runs inside the match zone, where the pointer is normally taken away.
+	GamepadNav.claimPointer()
+	-- You are already sitting in your kart on the grid while this is up, so without this you can drive
+	-- off and cast during the picker — with whatever loadout the last race left you.
+	InputGather.uiLocked = true
 end
 
 local function open(duration: number?)
@@ -257,6 +273,10 @@ function close()
 	slotAbilities = {}
 	activeSlot = 1
 	GridSelector.close()
+	GamepadNav.releasePointer() -- the race is next; a pointer must not survive into it
+	-- Unconditional, not just on lock-in: the timer running out closes this too, and a player who never
+	-- picked must still be able to drive.
+	InputGather.uiLocked = false
 end
 
 local function onRoundPhase(payload: any)

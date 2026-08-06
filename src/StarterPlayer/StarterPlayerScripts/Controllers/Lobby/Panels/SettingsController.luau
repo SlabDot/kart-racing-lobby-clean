@@ -76,6 +76,10 @@ local function controlRows(): { any }
 			end
 		end
 	end
+	-- Controller rumble. It lives on this tab rather than Audio or Interface because it is the one
+	-- setting here that is about the DEVICE in your hands, next to the binds for that device. Opt-out
+	-- (default true), matching how Haptics reads the attribute: absent means on.
+	table.insert(rows, { kind = "toggle", inst = "Vibration", pref = "Vibration", default = true })
 	group("HeaderMovement", "movement")
 	group("HeaderAbilities", "ability")
 	return rows
@@ -104,6 +108,8 @@ local TABS = {
 		{ kind = "toggle", inst = "FpsCounter", pref = "FpsCounter", default = false },
 		{ kind = "dropdown", inst = "Fov", pref = "Fov", default = 0,
 			options = { { label = "Narrow", value = -10 }, { label = "Normal", value = 0 }, { label = "Wide", value = 10 }, { label = "Extra Wide", value = 20 } } },
+		{ kind = "dropdown", inst = "CameraShake", pref = "CameraShake", default = 1,
+			options = { { label = "Off", value = 0 }, { label = "Subtle", value = 0.5 }, { label = "Normal", value = 1 }, { label = "Intense", value = 1.5 } } },
 		{ kind = "dropdown", inst = "LobbyTime", pref = "LobbyTime", default = "auto",
 			options = { { label = "Day / Night Cycle", value = "auto" }, { label = "Always Day", value = "day" }, { label = "Always Night", value = "night" } } },
 	} },
@@ -111,6 +117,7 @@ local TABS = {
 		{ kind = "header", inst = "Header" },
 		{ kind = "slider", inst = "HudScaleHud", pref = "HudScaleHud", default = 0.5 },
 		{ kind = "slider", inst = "HudScaleMenu", pref = "HudScaleMenu", default = 0.5 },
+		{ kind = "toggle", inst = "ControlHints", pref = "ControlHints", default = true },
 		{ kind = "toggle", inst = "ReducedMotion", pref = "ReducedMotion", default = false },
 		{ kind = "toggle", inst = "StockNotifications", pref = "StockNotifications", default = true },
 	} },
@@ -394,8 +401,9 @@ local function applyAll()
 	Lighting.GlobalShadows = getString("Quality", "high") ~= "low"
 	setFpsVisible(getBool("FpsCounter", false))
 
-	-- Camera FOV (Setting_Fov) and the lobby day/night choice (Setting_LobbyTime) are owned by CameraFov
-	-- and LightingController, which watch the attribute themselves; nothing to apply here.
+	-- Camera FOV (Setting_Fov), the lobby day/night choice (Setting_LobbyTime) and shake strength
+	-- (Setting_CameraShake) are owned by CameraFov, LightingController and CameraShake, which watch
+	-- their attribute themselves; nothing to apply here.
 	local function mapScale(frac: number): number
 		return HUD_SCALE_MIN + frac * (HUD_SCALE_MAX - HUD_SCALE_MIN)
 	end

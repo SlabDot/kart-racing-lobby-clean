@@ -21,6 +21,7 @@ local Cfg = require(script.Parent:WaitForChild("KartShowcaseConfig"))
 local Data = require(script.Parent:WaitForChild("GarageData"))
 local GarageAudio = require(script.Parent:WaitForChild("GarageAudio"))
 local AbilitySkins = require(script.Parent:WaitForChild("GarageAbilitySkins"))
+local SprayPreview = require(script.Parent:WaitForChild("SprayPreview"))
 local W = require(script.Parent:WaitForChild("GarageWidgets"))
 
 -- Anything the controller reassigns (the scroll, the templates, the selection indices) arrives as a
@@ -316,7 +317,6 @@ function GarageTiles.buildPaintTiles()
 		local owned = p.id == "Default" or Data.ownsSkin(p.id)
 		local equipped = Data.equippedSkinOf(kartId) == p.id
 		GarageTiles.makeTile(i, p.name, if not owned then "🔒" elseif equipped then "✓ ON" else "PAINT", {
-			tint = p.color,
 			keepBg = true,
 			clearImage = true,
 			accent = p.color,
@@ -331,6 +331,12 @@ function GarageTiles.buildPaintTiles()
 				ctx.onPickPaint(kartId, p.id, ownedKart, owned)
 			end,
 		})
+		-- The wrap sells itself in the can rather than as a colour block: a swatch could only ever show
+		-- `Color`, which says nothing about the wraps whose product is a texture or a finish.
+		local entry = ctx.tiles[i]
+		if entry and entry.icon then
+			SprayPreview.mount(entry.icon, p.id)
+		end
 	end
 end
 

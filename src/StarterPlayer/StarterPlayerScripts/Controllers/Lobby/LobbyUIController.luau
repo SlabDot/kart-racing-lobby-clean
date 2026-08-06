@@ -27,6 +27,7 @@ local Notice = require(Controllers:WaitForChild("Shared"):WaitForChild("Notice")
 local Blur = require(Controllers:WaitForChild("Shared"):WaitForChild("Blur"))
 local Transitions = require(Controllers:WaitForChild("Shared"):WaitForChild("Transitions"))
 local MenuManager = require(Controllers:WaitForChild("Shared"):WaitForChild("MenuManager"))
+local PadHint = require(Controllers:WaitForChild("Shared"):WaitForChild("PadHint"))
 local UI = require(Controllers:WaitForChild("Shared"):WaitForChild("UI"))
 
 local LobbyUIController = {}
@@ -611,6 +612,15 @@ local function hotbarEntry(name: string): HotbarNodes?
 	}
 end
 
+-- The pad button each tab answers to, mirroring GamepadNavController's shortcut table. Kept here as the
+-- BADGE only — the presses themselves are that controller's, so nothing is bound twice.
+local HOTBAR_PAD: { [string]: Enum.KeyCode } = {
+	Garage = Enum.KeyCode.DPadLeft,
+	Quests = Enum.KeyCode.DPadDown,
+	Shop = Enum.KeyCode.DPadRight,
+	Backpack = Enum.KeyCode.DPadUp,
+}
+
 local function wireHotbar()
 	local map = {
 		Shop = function() MenuManager.toggle("Shop") end,
@@ -621,6 +631,14 @@ local function wireHotbar()
 	for name, fn in map do
 		local e = hotbarEntry(name)
 		if e then
+			-- On the card, not the transparent click overlay: the overlay is the input target and sits
+			-- above everything, so a badge parented there would be the thing the pointer hits. (The card
+			-- itself is a clipping CanvasGroup — PadHint climbs to the entry so the corner isn't cut off.)
+			-- Top-LEFT: the authored unread Notification already owns the top-right corner.
+			local padKey = HOTBAR_PAD[name]
+			if padKey then
+				PadHint.attach(e.card or e.button, padKey, { scale = 0.34, anchor = Vector2.new(0, 0) })
+			end
 			-- bindButton owns the whole feel: hover swells the icon + lifts it + swells the card +
 			-- lights the glow/sheen; press dips + tilts + depresses the card; release pops back through
 			-- zero for a bounce. A punch on Activated would fight that spring and settle it at rest while

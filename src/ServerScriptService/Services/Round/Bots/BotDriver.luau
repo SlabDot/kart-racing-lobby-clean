@@ -202,6 +202,17 @@ local function roadAhead(pos: Vector3, dir: Vector3, params: RaycastParams?): bo
 	return hit ~= nil and math.abs(hit.Position.Y - pos.Y) <= SENSE_DROP_TOL
 end
 
+-- Publish the bot's one ability (and how long until it can cast again) on its kart, the only channel a
+-- spectator's ability row reads. Lazy Import: AbilityService pulls in Round.LapService, same reason
+-- ensureRunning takes it late.
+local function stampBotAbility(b: Bot, cdSeconds: number?)
+	local model = b.inst.kartModel
+	if not (model and b.abilityId) then
+		return
+	end
+	Import("AbilityService").stampBotLoadout(model, b.abilityId, cdSeconds)
+end
+
 local function addBot(layer: string, cf: CFrame, locked: boolean, teamId: string?, home: CFrame?, kartIdOverride: string?): Bot?
 	if #castAbilities == 0 then
 		castAbilities = resolveCastAbilities()
@@ -256,6 +267,7 @@ local function addBot(layer: string, cf: CFrame, locked: boolean, teamId: string
 		home = home,
 	}
 	table.insert(bots, bot)
+	stampBotAbility(bot, bot.nextCast - os.clock())
 	return bot
 end
 
@@ -528,6 +540,7 @@ local function ensureRunning()
 				local cd = math.max(CAST_EVERY, (cfg and (cfg.BaseCooldown or cfg.Cooldown)) or CAST_EVERY)
 				b.nextCast = now + cd
 				pcall(AbilityService.forceActivate, b.ownerId, b.abilityId)
+				stampBotAbility(b, cd)
 				-- One cast per frame across the whole grid: a packed match can't fire N casts (each a
 				-- multicast + ability logic + VFX) in a single frame and hitch the server/clients.
 				break
@@ -629,6 +642,7 @@ function BotDriver.release(layer: string)
 			b.inst.kartModel:SetAttribute("Parked", nil)
 			b.inst.state.noBumpUntil = noBump
 			b.nextCast = math.max(b.nextCast, castFloor)
+			stampBotAbility(b, b.nextCast - os.clock()) -- the opening wait, as the drivers' own row shows it
 		end
 	end
 end

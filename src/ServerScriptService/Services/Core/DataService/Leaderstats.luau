@@ -13,9 +13,10 @@
 
 export type Entry = string | { key: string, display: string }
 
--- Volts ONLY. This list is the Roblox player list, and that board is meant to read as one number.
--- Level and WinStreak still reach every client — as player ATTRIBUTES (DataService.PUBLIC_ATTRS) —
--- so the overhead plate, queue cards and boards keep working with no column of their own.
-return {
-	{ key = "Coins", display = "Volts" },
-} :: { Entry }
+-- EMPTY, and it has to stay that way. The Roblox player list is off for the session
+-- (LeaderboardController), but a leaderstats folder holding exactly ONE stat is also rendered by the
+-- engine as CoreGui.RobloxGui.TopRightContainer.OneStatFrame — a bare number in the topbar that no
+-- CoreGuiType flag hides and that sat on top of our own chrome. The wallet on screen is the authored
+-- Volts pill (CurrencyHudController), and every other public field reaches clients as a player
+-- ATTRIBUTE (DataService.PUBLIC_ATTRS). Adding a row here puts that topbar text back.
+return {} :: { Entry }

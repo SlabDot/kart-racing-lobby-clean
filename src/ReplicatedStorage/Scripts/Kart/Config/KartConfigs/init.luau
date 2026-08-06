@@ -76,11 +76,14 @@ local PLAY_LOCKED: { [string]: boolean } = {
 
 -- Per-kart engine SFX. Values are SoundLibrary names (see AbilityAssetManager/
 -- SoundManifest); each is optional and falls back to the shared engine default when
--- unset OR when its sound isn't authored yet, so a kart never goes silent.
+-- unset OR when its sound isn't authored yet, so a kart never goes silent by accident.
+-- Set one to `false` to mean it genuinely has no such layer.
 export type KartSounds = {
-	EngineIdle: string?, -- low-RPM bed (default "Car Idle")
-	EngineDrive: string?, -- high-RPM tone (default "Drive Forward")
-	EngineReverse: string?, -- reverse gear (default "Reverse Engine")
+	-- `false` means the kart HAS no such layer and must stay silent, which is not the same as unset:
+	-- unset falls back to the shared engine. The Skate has no engine to idle.
+	EngineIdle: (string | false)?, -- low-RPM bed (default "Car Idle")
+	EngineDrive: (string | false)?, -- high-RPM tone (default "Drive Forward")
+	EngineReverse: (string | false)?, -- reverse gear (default "Reverse Engine")
 	BoostPop: string?, -- exhaust crackle / backfire one-shot on boost (no shared default)
 	-- Continuous loop played the whole time the kart is driven, at a fixed low volume
 	-- (Kart2 hover hum, Kart3 optional siren). No shared default — silent when unset.
