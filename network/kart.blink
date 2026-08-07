@@ -13,11 +13,17 @@ option Casing = Pascal
 
 -- Driver -> server, per simulation tick (unreliable: newest pose wins, drops are fine).
 -- Steer is NOT sent: spectators derive it from yaw rate, and the server only ever relayed it.
+-- WorldVel is the driver's exact 3D sim velocity. VelDirAngle/Velocity stay because the server writes
+-- them straight into inst.state and half the server reads them; WorldVel exists because the SPECTATOR
+-- path needs a vector and reconstructing one from angle+scalar+vertical on the server would have to
+-- re-derive the airborne case (airHorizontalVel) that only the driver knows. 12 B on a stream that
+-- goes one client -> server and is never fanned out, so it costs nothing that matters.
 struct KartInput {
 	Position: vector,
 	Yaw: f32,
 	VelDirAngle: f32,
 	Velocity: f32,
+	WorldVel: vector,
 	Drift: boolean,
 	OnGround: boolean,
 	BoostActive: boolean,
@@ -28,8 +34,17 @@ struct KartInput {
 	SendTime: f64,
 }
 
--- One kart's pose inside a batch. Velocity/Steer are NOT sent (spectators derive wheel spin from
--- Δposition, wheel turn from yaw rate). Packed to 12 B:
+-- One kart's pose inside a batch. Packed to 18 B.
+--
+-- Velocity IS sent (it wasn't, until 2026-08-07). Deriving it from Δposition looked free but wasn't:
+-- differentiating a 0.25-stud grid at 30 Hz carries ~+-7.5 studs/s of noise straight into wheel spin,
+-- engine RPM, collision loudness and the Speed attribute other systems read -- and the driver already
+-- ships the exact number to the server, so the old scheme discarded a good value one hop from where it
+-- was needed and reconstructed a worse one on every client. It also gives interpolation a real tangent
+-- (Hermite, below) and is what any future prediction would have to be built on.
+-- Steer is still NOT sent -- wheel turn is derived from yaw rate, which is accurate enough for a
+-- cosmetic.
+--
 --   Slot  = per-kart id (u16, kart.collisionId % 65536) instead of the f64 UserId. PoseSlot attribute
 --           maps it back on the client; unique among live karts.
 --   Pos   = i16 offsets from the kart's PoseOrigin (spawn) at MathUtil.POSE_POS_SCALE units/stud,
@@ -40,11 +55,16 @@ struct KartInput {
 --           (Boost/Ramming/Drift/OnGround) stay as attributes -- dedup'd on change.
 --   DTime = ms this pose predates the batch Base (0..255). Seq is dropped: the client orders by the
 --           reconstructed send time (Base - DTime), one server clock for every kart.
+--   Vel   = i16 world velocity at MathUtil POSE_VEL_SCALE units/stud-per-second (+-8191 studs/s at
+--           0.25 resolution), decoded via MathUtil.decodePoseVel. Absolute, not origin-relative.
 struct PoseLite {
 	Slot: u16,
 	PosX: i16,
 	PosY: i16,
 	PosZ: i16,
+	VelX: i16,
+	VelY: i16,
+	VelZ: i16,
 	Yaw: u16,
 	Flags: u8,
 	DTime: u8,

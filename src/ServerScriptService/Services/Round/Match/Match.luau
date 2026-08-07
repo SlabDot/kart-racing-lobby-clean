@@ -66,7 +66,9 @@ local SHOWCASE_FREEZE_LEAD = 0.25
 local RESULT_BANNER_DELAY = 0.35
 local RESULT_BANNER_LEAD = 2.9
 
-local FALLBACK_KART = "Default"
+-- Must be a kart with a MODEL. "Default" is a stat preset with no template, so it could only ever
+-- fail to spawn; Kart5 is the free starter every profile owns. Mirrors Lifecycle/Spawn's own fallback.
+local FALLBACK_KART = "Kart5"
 
 -- Per-player budget for streaming the arena in before we mount them onto the grid.
 local PREFETCH_TIMEOUT = 6
@@ -174,6 +176,10 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 	local lastSpawnKart: { [number]: string } = {} -- last kartId spawned per player, so a mid-Selection swap re-spawns
 	local lastSpawnModelSkin: { [number]: string } = {} -- the model skin they raced in; the 1v1 stake
 	local gridSpawned = false
+	-- Who has reported the arena streamed in on their OWN machine (the MapLoaded ack). Collected from
+	-- the start of the match, not just while the loading gate is open: most clients stream the track
+	-- during Selection and ack there, long before the gate asks.
+	local mapLoaded: { [number]: boolean } = {}
 
 	local function members(): { Player }
 		local out = {}
@@ -183,6 +189,42 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 			end
 		end
 		return out
+	end
+
+	-- THE CONTEST TEST. A match is worth running while it has someone to show it to (a human) and
+	-- someone to race against. Bots count as opponents — a lone human against five bots is a real
+	-- race — so the case this catches is the one nothing caught before: the last opponent leaves, or
+	-- never spawns, and the survivor is left driving a 120-second solo lap around an empty track.
+	-- Who is actually racing. Before the grid exists that's the roster it WILL have; after, it's the
+	-- karts really on the track — which is the honest count, because it also excludes a player whose
+	-- kart failed to spawn. A member with no kart is a passenger, not an opponent.
+	local function racersOnTrack(): number
+		if not gridSpawned then
+			return #members() + fillBots
+		end
+		local n = 0
+		local kf = MatchScene.kartsFolder(id)
+		if kf then
+			for _, m in kf:GetChildren() do
+				if m:IsA("Model") then
+					n += 1
+				end
+			end
+		end
+		return n
+	end
+
+	-- self.soloOk (set by MatchManager from the party) exempts a match from needing an opponent. Only
+	-- the isolation debug tools want that: startSplit puts each connected player in a match of their
+	-- own precisely to prove two one-kart matches stay separate. A match with NOBODY in it still ends.
+	local function abandoned(): boolean
+		if #members() == 0 then
+			return true
+		end
+		if self.soloOk then
+			return false
+		end
+		return racersOnTrack() < 2
 	end
 
 	local function layerAttr(p: Player, name: string): string
@@ -245,6 +287,12 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 				then workspace:GetServerTimeNow() + duration
 				else nil
 			scene:SetAttribute("RaceEndsAt", endsAt)
+			-- The 3-2-1 as an INSTANT (when the karts are released) rather than a tick. A tick only
+			-- tells you a countdown is happening; the instant tells you where it already is, which is
+			-- what lets a spectator tuning in on "2" pick it up at 2 instead of replaying from 3.
+			scene:SetAttribute("CountdownEndsAt", if name == Enums.Phase.Countdown and duration
+				then workspace:GetServerTimeNow() + duration
+				else nil)
 			scene:SetAttribute("Overtime", nil) -- sudden death is raised inside Racing; any edge ends it
 		end
 		local payload = { phase = name, duration = duration, data = data }
@@ -435,8 +483,31 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 				table.insert(ordered, p)
 			end
 		end
+		-- The grid is drawn, not inherited. Everything upstream hands the party over in a fixed order
+		-- (pad 1..N on a queue station, join order in the Play menu), so without this the third pad is
+		-- always the third car off the line. Teams still start contiguous -- only WHICH team gets the
+		-- front row, and who leads it, is random.
+		local gridRank: { [number]: number } = {}
+		do
+			local ids: { number } = {}
+			for ti in teamRoster do
+				table.insert(ids, ti)
+			end
+			table.sort(ids)
+			for i = #ids, 2, -1 do
+				local j = math.random(1, i)
+				ids[i], ids[j] = ids[j], ids[i]
+			end
+			for rank, ti in ids do
+				gridRank[ti] = rank
+			end
+		end
+		for i = #ordered, 2, -1 do
+			local j = math.random(1, i)
+			ordered[i], ordered[j] = ordered[j], ordered[i]
+		end
 		table.sort(ordered, function(a, b)
-			return (teamOf[a.UserId] or 99) < (teamOf[b.UserId] or 99)
+			return (gridRank[teamOf[a.UserId] or 0] or 99) < (gridRank[teamOf[b.UserId] or 0] or 99)
 		end)
 
 		-- Assign pads first, mount second, so every player can be prefetched in one parallel batch
@@ -749,7 +820,26 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 		end
 	end
 
+	-- Raised the moment a PRE-RACE phase finds the match no longer has a contest in it. Not a `dev`
+	-- field: dev.abort is an admin asking for teardown, this is the match deciding for itself, and the
+	-- two want different logging.
+	local dead = false
+	local function callOffIfAbandoned(where: string): boolean
+		if dead then
+			return true
+		end
+		if not abandoned() then
+			return false
+		end
+		dead = true
+		MatchLog.event(id, "abandoned during %s — %d player(s), %d racer(s) on track; calling it off",
+			where, #members(), racersOnTrack())
+		return true
+	end
+
 	-- task.wait(duration) that /skip, /fastwin or /endmatch can cut short. false = it was cut.
+	-- An abandoned match cuts it short too: every pre-race phase is a wait, and waiting out a vote or a
+	-- countdown for a grid nobody is on just delays the teardown by up to a minute.
 	local function holdPhase(duration: number): boolean
 		local deadline = os.clock() + duration
 		while os.clock() < deadline do
@@ -757,9 +847,57 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 				dev.skip = false
 				return false
 			end
+			if callOffIfAbandoned("hold") then
+				return false
+			end
 			task.wait(0.1)
 		end
 		return true
+	end
+
+	-- THE LOADING GATE. Holds the start until every racer has acked the track (MapLoaded), because the
+	-- karts are parked for all of Loading anyway — the wait costs nothing, and starting without it drops
+	-- whoever is still streaming into a countdown over an empty world, then into a race they spend
+	-- catching up to. Ends the instant the last ack lands, and gives up at MapLoadTimeout so one client
+	-- that will never answer can't hold the whole grid.
+	local function awaitMapLoaded()
+		local started = os.clock()
+		local minimumUntil = started + RoundConfig.LoadingTime
+		local deadline = started + RoundConfig.MapLoadTimeout
+		local lastWaiting = -1
+		local waiting = 0
+		while true do
+			local live = members()
+			waiting = 0
+			for _, p in live do
+				if not mapLoaded[p.UserId] then
+					waiting += 1
+				end
+			end
+			-- On change only: this is a loading screen counting down, not a progress bar.
+			if waiting ~= lastWaiting then
+				lastWaiting = waiting
+				send("MatchLoadProgress", { waiting = waiting, total = #live })
+			end
+			if dev.rush or dev.abort or callOffIfAbandoned("Loading") then
+				break
+			end
+			if dev.skip then
+				dev.skip = false
+				break
+			end
+			if waiting == 0 and os.clock() >= minimumUntil then
+				break
+			end
+			if os.clock() >= deadline then
+				MatchLog.event(id, "map gate timed out — starting with %d player(s) still loading", waiting)
+				break
+			end
+			task.wait(0.2)
+		end
+		-- Always closed out, timeout included: the client's status line is waiting to be told to stop.
+		send("MatchLoadProgress", { waiting = 0, total = #members(), done = true })
+		MatchLog.trace(id, "map gate cleared in %.1fs", os.clock() - started)
 	end
 
 	function self.run()
@@ -811,24 +949,32 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 		local ok, err = pcall(function()
 			setLayer(true)
 
+			-- Listening from here rather than from inside awaitMapLoaded: a client whose track streams
+			-- in during Selection acks then, and an ack fired before the gate opened must not be lost.
+			table.insert(conns, Network.OnServerEvent("MapLoaded"):Connect(function(p)
+				if teamOf[p.UserId] ~= nil then
+					mapLoaded[p.UserId] = true
+				end
+			end))
+
 			-- VOTE: this match's members ballot on their own candidates (scoped to members, not server-wide).
 			phase(Enums.Phase.Voting, RoundConfig.VoteTime, { candidates = candidates })
 			MatchLog.trace(id, "vote opened — ballot {%s}", table.concat(candidates, ", "))
 			local vote = VoteSession.new(members(), candidates, RoundConfig.VoteTime)
 			holdPhase(RoundConfig.VoteTime)
 			local winner = vote.close()
-			if dev.abort then
-				return
+			if dev.abort or callOffIfAbandoned("Voting") then
+				return -- nothing has been built yet; teardown just puts whoever is left back in the lobby
 			end
 			self.mapName = winner
 			MatchLog.event(id, "vote → %s", winner)
 
 			-- Load THIS match's own map instance at its arena slot. On a failed load, fall back to any
 			-- other candidate that loads (the slot is empty, so a duplicate translate is fine).
-			mapHandle = MapService:LoadInstance(winner, slotOffset)
+			mapHandle = MapService:LoadInstance(winner, slotOffset, id)
 			if not mapHandle then
 				for _, name in candidates do
-					mapHandle = MapService:LoadInstance(name, slotOffset)
+					mapHandle = MapService:LoadInstance(name, slotOffset, id)
 					if mapHandle then
 						winner = name
 						self.mapName = name
@@ -894,7 +1040,7 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 							break
 						end
 					end
-					if allReady or dev.rush or dev.abort then
+					if allReady or dev.rush or dev.abort or callOffIfAbandoned("Selection") then
 						break
 					end
 					if dev.skip then
@@ -904,6 +1050,9 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 					task.wait(0.2)
 				end
 				readyConn:Disconnect()
+				if callOffIfAbandoned("Selection") then
+					return -- the grid is up, but teardown despawns it; better than a countdown to nobody
+				end
 				resyncSelectionKarts() -- catch a last-instant swap before the grid locks in
 			end
 
@@ -916,8 +1065,8 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 				spawnGrid()
 				releaseStreamFocusSoon(gridFocus)
 			end
-			holdPhase(RoundConfig.LoadingTime)
-			if dev.abort then
+			awaitMapLoaded()
+			if dev.abort or callOffIfAbandoned("Loading") then
 				return
 			end
 
@@ -936,6 +1085,27 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 					break
 				end
 			end
+			-- Last gate before the karts are released. Past this line the race has happened as far as
+			-- the players are concerned, so an abandonment from here on ENDS the race (with results and
+			-- payout) instead of calling it off.
+			if callOffIfAbandoned("Countdown") then
+				return
+			end
+			-- LAST-CHANCE SPAWN, before the unlock so the retry is released with everyone else. A grid
+			-- spawn can fail (a template that hasn't replicated, a client that never streamed in) and
+			-- until now that player raced the whole match with no kart — present on the leaderboard,
+			-- never moving. Their pad is still reserved (spawnFloors keeps it for exactly this), so it
+			-- costs one attempt: a racer who starts a beat late is recoverable, one with no kart is not.
+			for _, p in members() do
+				if not MatchScene.findByOwner(p.UserId) and not (duo and duo.isShooter(p.UserId)) then
+					local floor = spawnFloors[p.UserId]
+					if floor then
+						MatchLog.event(id, "no kart for %s at GO — retrying the grid spawn", p.Name)
+						spawnKartFor(p, floor, spawnTeamTag[p.UserId] or teamTagFor(p.UserId))
+					end
+				end
+			end
+
 			send("Countdown", 0) -- "GO!" on the beat right after "1"
 			if marshal then
 				marshal.go() -- flag drops on the same beat
@@ -945,6 +1115,11 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 			-- pulls in Round.LapService, so a top-level require would risk a load cycle).
 			local AbilityService = Import("AbilityService")
 			for _, m in members() do
+				-- Repair the rack before the flag, not after someone finds a slot that won't fire: a
+				-- short/holed/duplicated loadout (a revoked ability, a legacy profile, an admin trim)
+				-- reads in-race as "my ability does nothing". normalizeLoadout fills from what they own,
+				-- falling back to the starters, so everyone starts with three castable slots.
+				AbilityService.normalizeLoadout(m)
 				AbilityService.primeRaceStart(m)
 				AbilityService.recordRaceLoadout(m)
 			end
@@ -1001,7 +1176,12 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 			local deadline = os.clock() + raceDuration
 			while os.clock() < deadline do
 				task.wait(0.25)
-				if #members() == 0 then
+				-- Was `#members() == 0` — it only ended a race nobody was in, and let the far more
+				-- common case run its full length: the last opponent quits (or was never on the grid)
+				-- and the survivor drives a solo lap for two minutes. Falling out here lands on the
+				-- normal results path, so they still get the win and the payout for what they raced.
+				if abandoned() then
+					MatchLog.event(id, "race ended early — %d racer(s) left on track", racersOnTrack())
 					break
 				end
 				if dev.endRace or dev.rush or dev.skip or dev.abort then
@@ -1041,8 +1221,8 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 				local otDeadline = os.clock() + RoundConfig.OvertimeDuration
 				while os.clock() < otDeadline and overtimeWinnerId == nil do
 					task.wait(0.1)
-					if #members() == 0 then
-						break
+					if abandoned() then
+						break -- sudden death with one racer left is decided already
 					end
 				end
 				MatchLog.event(id, "overtime over: winner %s", tostring(overtimeWinnerId))

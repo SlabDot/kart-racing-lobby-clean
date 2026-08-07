@@ -72,8 +72,8 @@ local openedInTraining = false
 KartShowcaseController.setCinematic = GarageHud.setCinematic
 
 -- CHARACTER PIN -- MenuManager stands the PlayerModule controls down on the way in, but that only
--- takes the player's INPUT away: the humanoid itself is still walkable, so a shove, a dash still in
--- flight or anything that writes MoveTo walks a body the player can't see (the camera is 2000 studs
+-- takes the player's INPUT away: the humanoid itself is still walkable, so a shove or anything that
+-- writes MoveTo walks a body the player can't see (the camera is 2000 studs
 -- away in the showroom) into whatever it happens to touch. Pinning the humanoid is what makes the
 -- garage a place you stand still in.
 -- Values are captured per HUMANOID rather than assumed: a respawn while the room is up hands us a
@@ -751,7 +751,7 @@ function KartShowcaseController:Start()
 		DataController:OnChange("EquippedKartSkins", function()
 			if open then
 				S.selectedSkin = Data.equippedSkinOf(S.currentKart().Id)
-				GarageFocus.replaceSkin(S.selectedSkin)
+				GarageFocus.replaceSkin(S.selectedSkin, true) -- an equip lands the same way a browse does
 				GarageShowroom.applyFocusVisibility()
 				GarageRefresh.refresh()
 			end

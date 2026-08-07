@@ -212,6 +212,27 @@ local function onRoundPhase(payload: any)
 	end
 end
 
+-- The server's loading gate (Match.awaitMapLoaded) holds the start until everyone's track has arrived.
+-- While it waits there is nothing determinate left for the bar to say, so it hands over to the sweep
+-- and the status line names how many players the whole grid is waiting on — a stall with a reason
+-- reads as the game working, an unexplained one reads as frozen.
+local function onLoadProgress(payload: any)
+	if not joinComplete or type(payload) ~= "table" then
+		return
+	end
+	local waiting = tonumber(payload.waiting) or 0
+	if payload.done or waiting <= 0 then
+		statusLabel.Text = "Ready\226\128\166"
+		return
+	end
+	stopFillTween()
+	barFill.Visible = false
+	sweep.Visible = true
+	statusLabel.Text = if waiting == 1
+		then "Waiting for 1 player\226\128\166"
+		else string.format("Waiting for %d players\226\128\166", waiting)
+end
+
 -- Public: bridge the matchmaking → match handoff. PlayMenuController calls this when a match is found
 -- ("starting"), so the full screen is up before the match's own Loading phase (onRoundPhase) takes it
 -- over. A failsafe hides it if no phase ever arrives (failed start), so the player is never trapped.
@@ -280,6 +301,7 @@ local function beginFlow()
 			screenGui.Enabled = visible
 		end)
 		Network.OnClientEvent("RoundPhase"):Connect(onRoundPhase)
+		Network.OnClientEvent("MatchLoadProgress"):Connect(onLoadProgress)
 		pcall(function() Network:FireServer("RoundPhaseSyncRequest") end)
 	end)
 

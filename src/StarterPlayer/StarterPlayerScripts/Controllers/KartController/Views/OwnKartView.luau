@@ -293,12 +293,19 @@ function OwnKartView.attach(kartModel: Model, kartId: string): Handle
 		if now - lastPoseSendAt < (1 / POSE_SEND_HZ) then return end
 		lastPoseSendAt = now
 
+		-- Exact 3D sim velocity for the spectator stream. Spectators used to differentiate our
+		-- quantized positions to get this, which cost them ~+-7.5 studs/s of noise on wheel spin,
+		-- engine RPM and every other consumer -- while the honest number sat right here.
+		local worldVel = MathUtil.worldVelocity(
+			state.onGround, state.velocity, state.velDirAngle, state.verticalVel, state.airHorizontalVel)
+
 		outSeq = outSeq + 1
 		Net.KartPoseUpdate.Fire({
 			Position = state.position,
 			Yaw = state.yaw,
 			VelDirAngle = state.velDirAngle,
 			Velocity = state.velocity,
+			WorldVel = worldVel,
 			Drift = state.drift,
 			OnGround = state.onGround,
 			BoostActive = state.boostTimer > 0,

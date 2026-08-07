@@ -6,6 +6,11 @@
 	which decides between a reserved match server and running it here. This module owns
 	occupancy and the countdown; it does not know how a match starts.
 
+	A short-handed station can also be started by hand: Start on the queue card is a vote, and when
+	everyone standing there has cast one the same countdown runs early. It needs two occupied pads —
+	uneven shapes (3v1, 1v2) are startable, an empty other side is not — and it stays closed
+		(`startOpen`) until the wait timer is half spent, so the first half is spent recruiting.
+
 	The per-station occupancy snapshot ({ [stationName] = { capacity, count, countdown,
 	pads = { [i]=userId } } }) drives QueueDisplay, which renders the station screens +
 	teleporters server-side (built once, replicated to every client).
@@ -76,8 +81,16 @@ local queueFlagConns: { [Player]: RBXScriptConnection } = {}
 -- step off it (recomputeOccupancy clears it), so the pad doesn't re-claim them a frame later — and so
 -- walking back on is what re-queues them, which is the same gesture that queued them the first time.
 local optOut: { [Player]: boolean } = {}
+-- Who has already been told the pad they are stood on is full. Standing on one is a 20Hz condition and
+-- a toast per tick is a wall of red, so it is said once per arrival and re-armed by stepping off.
+local fullNotified: { [number]: boolean } = {}
+-- Start, pressed on the queue card: a vote to skip the wait timer. Stored as the STATION it was cast
+-- on rather than a bare flag, so stepping off a pad (or onto another station) drops it without
+-- anything having to notice — see the prune at the end of recomputeOccupancy.
+local readyVote: { [number]: string } = {}
 local leaveLimit = RateLimit.New(3)
 local joinLimit = RateLimit.New(3)
+local startLimit = RateLimit.New(4)
 
 local function trackQueueFlag(player: Player)
 	if queueFlagConns[player] then
@@ -157,15 +170,18 @@ local function padUnderPlayer(player: Player): (QueueLayout.Station?, number?, n
 	return bestStation, bestPad, bestDist
 end
 
--- Recompute every station's occupancy from current player positions. Each player claims their
--- single nearest pad; per pad the nearest `teamSize` players fill the team (overflow is dropped).
+-- Recompute every station's occupancy from current player positions. A SEAT IS KEPT: once a player
+-- holds a slot they hold it until they step off, and only free slots are handed out.
+--
+-- This used to rebuild every pad from scratch each tick and give the slots to the nearest `teamSize`
+-- claimants, which meant a 5th player walking onto a full pad silently evicted whoever happened to be
+-- a stud further from the centre — someone who never moved, was already queued, and would then watch
+-- the match launch without them. It also re-sorted the survivors by live distance, so the avatars
+-- shuffled between slots (and re-fired the client's join punch) whenever anyone drifted.
 local function recomputeOccupancy()
-	for _, station in stations do
-		rt(station.name).occupants = {}
-	end
-	type Claim = { uid: number, dist: number }
-	local byPad: { [string]: { Claim } } = {}
-	local meta: { [string]: { station: string, pad: number, teamSize: number } } = {}
+	type Claim = { uid: number, station: string, pad: number, teamSize: number, dist: number }
+	local claims: { Claim } = {}
+	local claimedKey: { [number]: string } = {}
 	for _, player in Players:GetPlayers() do
 		local station, padIndex, dist = padUnderPlayer(player)
 		if optOut[player] then
@@ -175,30 +191,92 @@ local function recomputeOccupancy()
 				station, padIndex = nil, nil
 			end
 		end
-		local queued = station ~= nil
+		if station and padIndex then
+			claimedKey[player.UserId] = station.name .. "#" .. padIndex
+			table.insert(claims, {
+				uid = player.UserId, station = station.name, pad = padIndex,
+				teamSize = station.teamSize, dist = dist,
+			})
+		end
+	end
+
+	-- Release the seats of anyone no longer stood on the pad holding them — walked off, pressed Leave,
+	-- entered a match, left the server. Compacted rather than left as a hole, so `#team` stays the
+	-- honest count every caller below reads it as.
+	local seated: { [number]: boolean } = {}
+	local seatedStation: { [number]: string } = {}
+	for name, r in runtime do
+		for padIndex, team in r.occupants do
+			local key = name .. "#" .. padIndex
+			for i = #team, 1, -1 do
+				if claimedKey[team[i]] == key then
+					seated[team[i]] = true
+					seatedStation[team[i]] = name
+				else
+					table.remove(team, i)
+				end
+			end
+		end
+	end
+
+	-- Nearest first, so when two players step on at once the last seat goes to whoever is actually
+	-- stood on the thing. Past that the pad is full and hands out nothing.
+	table.sort(claims, function(a, b)
+		return a.dist < b.dist
+	end)
+	local blocked: { [number]: string } = {} -- uid -> station that had no room for them
+	for _, claim in claims do
+		if not seated[claim.uid] then
+			local r = rt(claim.station)
+			local team = r.occupants[claim.pad]
+			if not team then
+				team = {}
+				r.occupants[claim.pad] = team
+			end
+			if #team < claim.teamSize then
+				table.insert(team, claim.uid)
+				seated[claim.uid] = true
+				seatedStation[claim.uid] = claim.station
+			else
+				blocked[claim.uid] = claim.station
+			end
+		end
+	end
+
+	-- Tell them, once. Without this the pad simply ignores you: no slot, no card, no countdown, and
+	-- (since the eviction bug was fixed) nothing visibly happening at all.
+	for uid in fullNotified do
+		if blocked[uid] == nil then
+			fullNotified[uid] = nil -- stepped off, or a seat opened up: say it again next time
+		end
+	end
+	for uid, stationName in blocked do
+		if not fullNotified[uid] then
+			fullNotified[uid] = true
+			local p = Players:GetPlayerByUserId(uid)
+			if p then
+				Network:FireClient("QueuePadFull", p, stationName)
+			end
+		end
+	end
+
+	-- A Start vote belongs to the station it was cast on. Comparing against where they are seated NOW
+	-- drops it when they step off, when they walk to another station, and when a match claims them —
+	-- all three without a case of their own.
+	for uid, stationName in readyVote do
+		if seatedStation[uid] ~= stationName then
+			readyVote[uid] = nil
+		end
+	end
+
+	-- Queued means SEATED, not merely stood on a pad. Someone overflowing a full pad is not in the team
+	-- that launches, and flagging them InQueue put them on a card, in a countdown and in nothing else.
+	for _, player in Players:GetPlayers() do
+		local queued = seated[player.UserId] == true
 		if queueFlag[player] ~= queued then
 			ZoneService.setFlag(player, Zones.QUEUE_ATTR, queued)
 			queueFlag[player] = player:GetAttribute(Zones.QUEUE_ATTR) == true
 		end
-		if station and padIndex then
-			local key = station.name .. "#" .. padIndex
-			if not byPad[key] then
-				byPad[key] = {}
-				meta[key] = { station = station.name, pad = padIndex, teamSize = station.teamSize }
-			end
-			table.insert(byPad[key], { uid = player.UserId, dist = dist })
-		end
-	end
-	for key, claims in byPad do
-		table.sort(claims, function(a, b)
-			return a.dist < b.dist
-		end)
-		local m = meta[key]
-		local team: { number } = {}
-		for i = 1, math.min(#claims, m.teamSize) do
-			table.insert(team, claims[i].uid)
-		end
-		rt(m.station).occupants[m.pad] = team
 	end
 end
 
@@ -238,6 +316,77 @@ local function isFull(station: QueueLayout.Station): boolean
 		end
 	end
 	return true
+end
+
+-- Can this station be started by hand? It needs someone to race, which is the same bar the wait timer
+-- uses: two occupied pads. Uneven is fine and deliberate — 3v1, 3v2 and 1v2 are all startable. What it
+-- rules out is a full team starting against an empty station.
+local function canStartEarly(station: QueueLayout.Station): boolean
+	return occupiedPads(station) >= 2
+end
+
+-- How many of the players seated here have pressed Start, out of how many are seated.
+local function startVotes(station: QueueLayout.Station): (number, number)
+	local ready, total = 0, 0
+	for _, team in rt(station.name).occupants do
+		for _, uid in team do
+			total += 1
+			if readyVote[uid] == station.name then
+				ready += 1
+			end
+		end
+	end
+	return ready, total
+end
+
+-- Start is not offered the moment a rival turns up: the first half of the wait timer belongs to filling
+-- the seats (the card recruits instead), and only past halfway is starting short-handed worth showing.
+local function isStartOpen(station: QueueLayout.Station): boolean
+	if not canStartEarly(station) then
+		return false
+	end
+	local r = rt(station.name)
+	-- Already counting down. startReady is re-derived every tick, so closing this now would cancel the
+	-- very countdown the votes opened.
+	if r.deadline then
+		return true
+	end
+	return r.waitUntil ~= nil and (r.waitUntil :: number) - os.clock() <= WAIT_SECONDS / 2
+end
+
+-- Unanimous, and startable. Not sticky: someone stepping onto a free pad during the countdown has not
+-- voted, so this goes false again and tick cancels the countdown it started.
+local function startReady(station: QueueLayout.Station): boolean
+	if not isStartOpen(station) then
+		return false
+	end
+	local ready, total = startVotes(station)
+	return total > 0 and ready == total
+end
+
+-- Which seated players are ready, for the card (it draws its own button off whether YOU are in here).
+local function readyIds(station: QueueLayout.Station): { [number]: boolean }
+	local ids: { [number]: boolean } = {}
+	for _, team in rt(station.name).occupants do
+		for _, uid in team do
+			if readyVote[uid] == station.name then
+				ids[uid] = true
+			end
+		end
+	end
+	return ids
+end
+
+-- The station a player currently holds a seat at, or nil. Their vote is scoped to it.
+local function stationOf(userId: number): string?
+	for name, r in runtime do
+		for _, team in r.occupants do
+			if table.find(team, userId) then
+				return name
+			end
+		end
+	end
+	return nil
 end
 
 local function stationPlayers(station: QueueLayout.Station): { Player }
@@ -315,7 +464,9 @@ local function launch(station: QueueLayout.Station)
 			local side: { number } = {}
 			for _, uid in team do
 				local p = Players:GetPlayerByUserId(uid)
-				if p then
+				-- Parent check too: someone can leave between the pad poll and this read, and a Player
+				-- already out of the tree would ride into the match as a racer who can never finish.
+				if p and p.Parent == Players then
 					table.insert(side, uid)
 					table.insert(players, p)
 				end
@@ -332,7 +483,17 @@ local function launch(station: QueueLayout.Station)
 		table.insert(r.party, p.UserId)
 	end
 
-	MatchLaunch.start({
+	-- Everything the launch latched, handed back. Idempotent, and the ONLY way out of `launching`.
+	local function release()
+		uncommit(r) -- still standing on their pads: give them the queue back
+		r.launching = false
+		r.deadline, r.waitUntil = nil, nil
+	end
+
+	-- pcall because `committed` is already stamped on this party: a throw out of MatchLaunch (Begin
+	-- erroring, a bad map) would leave the station latched and every member permanently committed —
+	-- unable to queue, duel or matchmake for the rest of the server's life, with nothing to clear it.
+	local started, err = pcall(MatchLaunch.start, {
 		players = players,
 		teams = teams,
 		modeId = station.mode,
@@ -341,9 +502,7 @@ local function launch(station: QueueLayout.Station)
 		if not ok then
 			warn(string.format("[LobbyQueueService] station %q could not launch (%d player(s)): %s — the countdown restarts",
 				station.name, #players, tostring(reason)))
-			uncommit(r) -- still standing on their pads: give them the queue back
-			r.launching = false
-			r.deadline, r.waitUntil = nil, nil
+			release()
 			return
 		end
 		-- Hold the latch until the PARTY is gone, not until the pads are empty. On the old test one
@@ -354,11 +513,14 @@ local function launch(station: QueueLayout.Station)
 			repeat
 				task.wait(1)
 			until partyGone(r) or os.clock() > deadline
-			uncommit(r)
-			r.launching = false
-			r.deadline, r.waitUntil = nil, nil
+			release()
 		end)
 	end)
+	if not started then
+		warn(string.format("[LobbyQueueService] station %q threw while launching (%d player(s)): %s — releasing the party",
+			station.name, #players, tostring(err)))
+		release()
+	end
 end
 
 -- Seconds until this station launches, and whether that's the full-house countdown rather than the
@@ -382,6 +544,7 @@ local function snapshot(): { [string]: any }
 			pads[i] = r.occupants[i] or {}
 		end
 		local countdown, starting = timerOf(r)
+		local ready = startVotes(station)
 		payload[station.name] = {
 			mode = station.mode, -- "1v1" / "2v2" / … — the lobby queue board labels its cards with it
 			capacity = #station.pads * station.teamSize,
@@ -391,6 +554,12 @@ local function snapshot(): { [string]: any }
 			countdown = countdown,
 			starting = starting, -- false while it's the wait timer: the seats can still fill
 			launching = r.launching, -- the party is on its way out; the pads read empty already
+
+			-- Start-early state, for the card's Start button.
+			canStart = canStartEarly(station), -- false = nobody to race yet
+			startOpen = isStartOpen(station), -- false = the card offers "invite a friend" instead
+			ready = readyIds(station), -- { [userId] = true } — the card checks itself against this
+			readyCount = ready,
 
 			pads = pads, -- pads[i] = { userId, ... } (the team standing on pad i)
 		}
@@ -407,11 +576,19 @@ local function displayKey(): string
 		local r = rt(station.name)
 		local pads = table.create(#station.pads)
 		for i = 1, #station.pads do
-			pads[i] = table.concat(r.occupants[i] or {}, ",")
+			-- "!" marks a seat whose player has pressed Start. Pressing it changes nothing else about the
+			-- station, so without it here the card would never be told the vote landed.
+			local team = r.occupants[i] or {}
+			local cells = table.create(#team)
+			for j, uid in team do
+				cells[j] = if readyVote[uid] == station.name then uid .. "!" else tostring(uid)
+			end
+			pads[i] = table.concat(cells, ",")
 		end
 		local countdown, starting = timerOf(r)
-		table.insert(parts, string.format("%s|%d|%s|%s|%s",
-			station.name, countdown or -1, tostring(starting), tostring(r.launching), table.concat(pads, ";")))
+		table.insert(parts, string.format("%s|%d|%s|%s|%s|%s",
+			station.name, countdown or -1, tostring(starting), tostring(r.launching),
+			tostring(isStartOpen(station)), table.concat(pads, ";")))
 	end
 	return table.concat(parts, "/")
 end
@@ -433,14 +610,19 @@ local function tick()
 	for _, station in stations do
 		local r = rt(station.name)
 		local full = isFull(station)
+		-- Everyone here pressed Start: the same countdown a full house gets, so the cue, the "Starting…"
+		-- wording and the 3-2-1 on both the card and the pad panels all come along for free.
+		local early = not full and startReady(station)
 		if r.launching then
 			-- Latched: the last party is still on its way out (see launch).
-		elseif full then
+		elseif full or early then
 			r.waitUntil = nil
 			if not r.deadline then
 				r.deadline = os.clock() + COUNTDOWN_SECONDS
-				for _, p in stationPlayers(station) do
-					Analytics.funnel(p, "Match", "QueueFull", { teamSize = station.teamSize })
+				if full then
+					for _, p in stationPlayers(station) do
+						Analytics.funnel(p, "Match", "QueueFull", { teamSize = station.teamSize })
+					end
 				end
 			elseif os.clock() >= r.deadline then
 				launch(station)
@@ -477,6 +659,7 @@ function LobbyQueueService:Init()
 	-- so a name that exists nowhere would hang the caller instead of doing nothing.
 	Network.getRemoteEvent("QueueLeaveRequest")
 	Network.getRemoteEvent("QueueJoinRequest")
+	Network.getRemoteEvent("QueueStartRequest")
 end
 
 function LobbyQueueService:Start()
@@ -515,13 +698,22 @@ function LobbyQueueService:Start()
 	-- Build the server-authoritative screens + teleporters once; replicates to all clients.
 	QueueDisplay.build(stations)
 
+	-- Declared up front so the client's OnClientEvent resolves at boot rather than on the first fire.
+	Network.getRemoteEvent("QueueSnapshot")
+	Network.getRemoteEvent("QueuePadFull")
+
 	for _, p in Players:GetPlayers() do
 		trackQueueFlag(p)
 	end
 	Players.PlayerAdded:Connect(trackQueueFlag)
+	-- Every per-player table this module keeps is emptied here. The seats themselves need no help: the
+	-- next recomputeOccupancy only keeps a userId that still claims the pad holding it, and someone who
+	-- left claims nothing (RateLimit forgets departing players on its own).
 	Players.PlayerRemoving:Connect(function(p)
 		untrackQueueFlag(p)
 		optOut[p] = nil
+		fullNotified[p.UserId] = nil
+		readyVote[p.UserId] = nil
 		-- A commit outlives the player it was made for by up to LAUNCH_RELEASE_TIMEOUT; without this, a
 		-- teleport that bounces someone straight back can't claim a pad until it expires.
 		committed[p.UserId] = nil
@@ -530,6 +722,19 @@ function LobbyQueueService:Start()
 		if leaveLimit:CheckRate(p) then
 			optOut[p] = true
 		end
+	end)
+	-- Start pressed on the queue card: a vote to go now instead of waiting out the timer. A toggle, so
+	-- the same button takes it back. Everything it can be wrong about is re-derived per tick (startReady),
+	-- so this only has to record it against a station the player is really seated at.
+	Network.OnServerEvent("QueueStartRequest"):Connect(function(p: Player)
+		if not startLimit:CheckRate(p) then
+			return
+		end
+		local stationName = stationOf(p.UserId)
+		if not stationName then
+			return
+		end
+		readyVote[p.UserId] = if readyVote[p.UserId] == stationName then nil else stationName
 	end)
 	-- Join pressed on the lobby queue board: stand them on a free pad of that station. Server-owned
 	-- because the pad they land on IS their team — the client only names the station.

@@ -19,7 +19,9 @@ local Network = require(ReplicatedStorage.Scripts.Network)
 local DisplayName = require(ReplicatedStorage.Scripts.DisplayName)
 local KartConfigs = require(ReplicatedStorage.Scripts.Kart.Config.KartConfigs)
 local AbilityConfigs = require(ReplicatedStorage.Scripts.Abilities)
-local AbilityShopConfig = require(ReplicatedStorage.Config.AbilityShopConfig)
+local AbilitySkinConfig = require(ReplicatedStorage.Config.AbilitySkinConfig)
+local KartSkinConfig = require(ReplicatedStorage.Config.KartSkinConfig)
+local KartShopConfig = require(ReplicatedStorage.Config.KartShopConfig)
 local MapConfig = require(ReplicatedStorage.Config.MapConfig)
 local Zones = require(ReplicatedStorage.Scripts.Zones)
 local Controllers = script:FindFirstAncestor("Controllers")
@@ -506,10 +508,18 @@ local function stopTileShine(tile: Frame)
 end
 
 -- These tiles are the same authored card as the in-race bar and the ability picker, so they get the same
--- tier art and shine. Rarity comes from AbilityShopConfig, NOT AbilityIcon: this is someone ELSE's
--- profile, and AbilityIcon.rarity resolves against the LOCAL player's equipped skins — it would paint
--- their abilities in our tiers.
-local function setTile(tile: Frame, abilityId: string, index: number, image: string?, icon: string, name: string)
+-- tier art and shine. The skin comes from the SERVER payload, not AbilityIcon: this is someone ELSE's
+-- profile, and AbilityIcon resolves against the LOCAL player's equipped skins — it would paint their
+-- abilities in our skins and tiers.
+local function setTile(
+	tile: Frame,
+	abilityId: string,
+	skinId: string?,
+	index: number,
+	image: string?,
+	icon: string,
+	name: string
+)
 	tile.Ability.Text = name
 	local hasImage = image ~= nil and image ~= ""
 	local slot = tile.Main.AbilityIcon :: ImageLabel
@@ -520,7 +530,8 @@ local function setTile(tile: Frame, abilityId: string, index: number, image: str
 		emoji.Text = if hasImage then "" else icon
 	end
 	stopTileShine(tile)
-	tileShines[tile] = AbilityCard.dress(tile, AbilityShopConfig.rarityOf(abilityId), AbilityCard.phaseFor(index))
+	tileShines[tile] =
+		AbilityCard.dress(tile, AbilitySkinConfig.rarityOf(abilityId, skinId), AbilityCard.phaseFor(index))
 	tile.Visible = true
 end
 
@@ -557,9 +568,22 @@ local function fillCard(data: any)
 	-- most-played fallback for a profile fetched before the loadout is known.
 	local kartId = data.equippedKart or data.topKart
 	local desc = if kartId then KartConfigs.descriptorOf(kartId) else nil
-	kartName.Text = if desc then desc.Name else (kartId or "—")
-	if desc and desc.Image and desc.Image ~= "" then
-		kartImage.Image = desc.Image
+	-- A model skin renames and re-arts the kart the way it does in the garage, so the slot shows what
+	-- they actually drive. A paint has no art of its own — it only gets to speak when no model skin has
+	-- already renamed the kart out from under it.
+	local skin = if kartId and data.kartSkin then KartSkinConfig.skinById(kartId, data.kartSkin) else nil
+	local paint = if data.kartPaint then KartShopConfig.skinById(data.kartPaint) else nil
+	local label = if skin then skin.Name elseif desc then desc.Name else (kartId or "—")
+	if paint and not skin then
+		label ..= ` · {paint.Name}`
+	end
+	kartName.Text = label
+	local art = if skin and type(skin.Icon) == "string" and skin.Icon ~= ""
+		then skin.Icon
+		elseif desc then desc.Image
+		else nil
+	if art and art ~= "" then
+		kartImage.Image = art
 	end
 	kartImage.Visible = kartId ~= nil
 
@@ -567,13 +591,17 @@ local function fillCard(data: any)
 		local abilityId = data.topAbilities[i]
 		if abilityId then
 			local ability = AbilityConfigs.get(abilityId)
+			local skinId = if type(data.abilitySkins) == "table" then data.abilitySkins[abilityId] else nil
+			local abilitySkin = if skinId then AbilitySkinConfig.skinById(abilityId, skinId) else nil
+			local image = if ability then ability.Image else nil
 			setTile(
 				tile,
 				abilityId,
+				skinId,
 				i,
-				if ability then ability.Image else nil,
+				if abilitySkin then (abilitySkin.Icon or image) else image,
 				if ability then ability.Icon else "❓",
-				if ability then ability.Name else abilityId
+				if abilitySkin then abilitySkin.Name elseif ability then ability.Name else abilityId
 			)
 		else
 			stopTileShine(tile)

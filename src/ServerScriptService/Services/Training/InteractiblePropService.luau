@@ -1,9 +1,15 @@
 --@title: InteractiblePropService
 --[[@description:
-	Training "Interactible" knock-props (Box / Barrel / Cone / Wheel) — a separate system from the
+	"Interactible" knock-props (Box / Barrel / Cone / Wheel) — a separate system from the
 	BounceBall balls. Discovered purely by TAG applied in Studio (PropBox / PropBarrel /
 	PropCone / PropWheel) so you pick exactly which props are live; tag the Model (welded into one
 	rigid assembly) or a single part.
+
+	Lives in two places: the training area (one fixed set, up for the session) and inside RACE MAPS,
+	where every match clones its own arena — so a prop is PER ROUND by construction (a fresh clone
+	each round, dropped when the arena is). Each prop is scoped to its arena's match layer, so it
+	only ever answers to the karts racing in ITS match, and registration is undone when the arena
+	goes: without that, every round's props stayed in the scan lists for the life of the server.
 
 	Setup: each prop is unanchored, welded into one assembly, dropped into the kart-passthrough
 	collision group (karts drive THROUGH), given per-kind physics, and stamped with a runtime
@@ -25,6 +31,7 @@ local KartCollisionGroups = require(ServerScriptService.Services.KartService.Phy
 local KartRegistry = require(ServerScriptService.Services.KartService.Registry)
 local PhysicsGuard = require(ServerScriptService.Services.Core.PhysicsGuard)
 local MatchScene = require(game:GetService("ReplicatedStorage").Scripts.MatchScene)
+local MatchLayer = require(game:GetService("ReplicatedStorage").Scripts.MatchLayer)
 local Effects = require(game:GetService("ReplicatedStorage").Scripts.Abilities.Util.Effects)
 
 local InteractiblePropService = {}
@@ -105,6 +112,7 @@ type Prop = {
 	home: CFrame,
 	kind: Kind,
 	tagInst: Instance, -- the tagged Model/part the client watches DetonatedAt on
+	layer: string, -- the match this prop belongs to ("" = training / lobby, one shared layer)
 	dwell: { [number]: number }, -- per-kart userId → seconds of contact (explosive only)
 	fusing: boolean?, -- lit, rolling toward the blast
 	exploding: boolean?, -- blown, hidden, waiting to respawn
@@ -112,11 +120,12 @@ type Prop = {
 
 local props: { Prop } = {}
 local byPart: { [BasePart]: Prop } = {}
+local byTag: { [Instance]: Prop } = {} -- what the untag/destroy signal hands back
 local owner: { [BasePart]: Player } = {}
 local lastPos: { [BasePart]: Vector3 } = {}
 local idle: { [BasePart]: number } = {}
 local lastSpeed: { [BasePart]: number } = {} -- explosive only: previous sample's horizontal speed
-local hasExplosive = false
+local explosiveCount = 0 -- >0 gates the detonation scan; a count, since arenas come and go
 
 local CLAIM_RANGE = 120
 local HANDOFF_MARGIN = 30
@@ -194,6 +203,58 @@ local function makeKnockable(prop: Prop)
 	end)
 end
 
+-- Which match a prop answers to. Race props ride inside an arena clone, which MapInstance stamps
+-- with its match id before parenting; anything else (the training set) is on the shared free-roam
+-- layer. Resolved ONCE at registration — a prop never changes arena.
+local function layerOf(inst: Instance): string
+	local node: Instance? = inst
+	while node and node ~= workspace do
+		local v = node:GetAttribute(MatchLayer.KART_ATTR)
+		if typeof(v) == "string" and v ~= "" then
+			return v
+		end
+		node = node.Parent
+	end
+	return ""
+end
+
+-- Karts racing on one layer only. Scoping matters for cost more than for distance (arena slots are
+-- tens of thousands of studs apart, so a far match's kart could never be "near" a prop anyway):
+-- unscoped, every prop in every live arena tested against every kart in the server, per tick.
+local function kartsOnLayer(layer: string): { Model }
+	local out: { Model } = {}
+	local kf = MatchScene.kartsFolder(layer)
+	if kf then
+		for _, m in kf:GetChildren() do
+			if m:IsA("Model") then
+				table.insert(out, m)
+			end
+		end
+	end
+	return out
+end
+
+-- Drop a prop out of every scan list. Called when its arena is torn down at the end of a round --
+-- the props themselves die with the clone, but these tables are the service's own and would
+-- otherwise grow by a whole map's worth of props (40-50) every single round, forever.
+local function unregister(prop: Prop)
+	local part = prop.part
+	byPart[part] = nil
+	byTag[prop.tagInst] = nil
+	owner[part] = nil
+	lastPos[part] = nil
+	idle[part] = nil
+	lastSpeed[part] = nil
+	PhysicsGuard.unwatch(part)
+	local at = table.find(props, prop)
+	if at then
+		table.remove(props, at)
+	end
+	if prop.kind.explosive then
+		explosiveCount -= 1
+	end
+end
+
 -- Register a tagged instance (Model or part) as a prop. Idempotent per drive-part.
 local function register(inst: Instance, kind: Kind)
 	local part: BasePart?
@@ -222,18 +283,22 @@ local function register(inst: Instance, kind: Kind)
 		home = if model then model:GetPivot() else part.CFrame,
 		kind = kind,
 		tagInst = inst,
+		layer = layerOf(inst),
 		dwell = {},
 	}
 	byPart[part] = prop
+	byTag[inst] = prop
 	table.insert(props, prop)
-	hasExplosive = hasExplosive or kind.explosive == true
+	if kind.explosive then
+		explosiveCount += 1
+	end
 	makeKnockable(prop)
-	log("registered", inst:GetFullName(), "as", kind.tag)
+	log("registered", inst:GetFullName(), "as", kind.tag, "layer", if prop.layer == "" then "<free-roam>" else prop.layer)
 end
 
-local function kartPosByPlayer(): { [Player]: Vector3 }
+local function kartPosByPlayer(layer: string): { [Player]: Vector3 }
 	local out: { [Player]: Vector3 } = {}
-	for _, model in MatchScene.eachKart() do
+	for _, model in kartsOnLayer(layer) do
 		local uid = model:GetAttribute("OwnerUserId")
 		local p = if typeof(uid) == "number" then Players:GetPlayerByUserId(uid) else nil
 		if p then
@@ -262,10 +327,15 @@ end
 -- Hand each prop to the nearest driver in range, so that driver's client can kick it locally.
 -- Hysteresis (HANDOFF_MARGIN) keeps it from flapping between two nearby karts.
 local function updateOwnership()
-	local kartPos = kartPosByPlayer()
+	local byLayer: { [string]: { [Player]: Vector3 } } = {}
 	for _, prop in props do
 		if not prop.part.Parent or prop.exploding then
 			continue
+		end
+		local kartPos = byLayer[prop.layer]
+		if not kartPos then
+			kartPos = kartPosByPlayer(prop.layer)
+			byLayer[prop.layer] = kartPos
 		end
 		local pos = prop.part.Position
 		local nearest: Player? = nil
@@ -347,9 +417,9 @@ end
 
 type KartInfo = { model: Model, uid: number, pos: Vector3, speed: number, reach: number }
 
-local function kartsInfo(): { KartInfo }
+local function kartsInfo(layer: string): { KartInfo }
 	local out: { KartInfo } = {}
-	for _, model in MatchScene.eachKart() do
+	for _, model in kartsOnLayer(layer) do
 		local uid = model:GetAttribute("OwnerUserId")
 		if typeof(uid) ~= "number" then
 			continue
@@ -390,7 +460,7 @@ local function detonate(prop: Prop)
 	setOwner(prop, nil)
 	local origin = prop.part.Position
 
-	for _, k in kartsInfo() do
+	for _, k in kartsInfo(prop.layer) do
 		if (k.pos - origin).Magnitude > BLAST_RADIUS then
 			continue
 		end
@@ -510,15 +580,19 @@ function InteractiblePropService:Init()
 end
 
 function InteractiblePropService:Start()
-	-- Runtime tagging (tag a prop while the game runs / streams in later): set it up on the fly.
+	-- A round's arena is cloned in mid-session, so the added signal is not just for hand-tagging in
+	-- Studio: it is how every race map's props are discovered at all. The removed signal is the other
+	-- half — it fires for tagged descendants when the arena is destroyed at teardown.
 	for _, kind in KINDS do
 		CollectionService:GetInstanceAddedSignal(kind.tag):Connect(function(inst)
 			register(inst, kind)
 		end)
-	end
-
-	if #props == 0 then
-		warn("[InteractibleProp] no tagged props found — tag Models/parts with PropBox / PropBarrel / PropCone / PropWheel / ExplosiveBarrel")
+		CollectionService:GetInstanceRemovedSignal(kind.tag):Connect(function(inst)
+			local prop = byTag[inst]
+			if prop then
+				unregister(prop)
+			end
+		end)
 	end
 
 	local prevKartPos: { [number]: Vector3 } = {}
@@ -532,23 +606,38 @@ function InteractiblePropService:Start()
 		sinceCheck += dt
 		if sinceCheck >= CHECK_INTERVAL then
 			sinceCheck = 0
-			for _, prop in props do
-				checkReturn(prop)
+			-- Reverse, because a prop whose arena was torn down leaves the list here. The removal
+			-- signal below normally gets there first; this is the backstop that guarantees no round's
+			-- props outlive their round, whatever order the engine tears a clone down in.
+			for i = #props, 1, -1 do
+				local prop = props[i]
+				if not prop.part:IsDescendantOf(workspace) then
+					unregister(prop)
+				else
+					checkReturn(prop)
+				end
 			end
 		end
 		sinceBoom += dt
-		if sinceBoom >= DETONATE_INTERVAL and hasExplosive then
+		if sinceBoom >= DETONATE_INTERVAL and explosiveCount > 0 then
 			local elapsed = sinceBoom
 			sinceBoom = 0
-			local karts = kartsInfo()
+			local byLayer: { [string]: { KartInfo } } = {}
 			for _, prop in props do
 				if prop.kind.explosive and not prop.fusing and not prop.exploding and prop.part.Parent then
+					local karts = byLayer[prop.layer]
+					if not karts then
+						karts = kartsInfo(prop.layer)
+						byLayer[prop.layer] = karts
+					end
 					checkDetonate(prop, karts, prevKartPos, elapsed)
 				end
 			end
 			table.clear(prevKartPos)
-			for _, k in karts do
-				prevKartPos[k.uid] = k.pos
+			for _, karts in byLayer do
+				for _, k in karts do
+					prevKartPos[k.uid] = k.pos
+				end
 			end
 		end
 	end)

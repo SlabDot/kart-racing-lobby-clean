@@ -20,6 +20,7 @@ local UIAnim = Import("UIAnim")
 local UiSound = Import("UiSound")
 local DisplayName = Import("Scripts/DisplayName")
 local PlayerState = Import("PlayerState")
+local InputMode = Import("InputMode")
 local PlayerProfileController = Import("PlayerProfileController")
 local ScoreboardController = require(script.Parent.ScoreboardController)
 
@@ -213,18 +214,20 @@ local function unwatch(p: Player)
 	refresh()
 end
 
-function LeaderboardController:Init()
-	-- The whole point of this board: the Roblox list is off for the session, and nothing turns it back
-	-- on. Unconditional, and before the lookup below — the match scoreboard needs Tab to reach it too,
-	-- so a missing authored board must not hand the key back to the core list.
-	pcall(function()
-		StarterGui:SetCoreGuiEnabled(Enum.CoreGuiType.PlayerList, false)
-	end)
+-- The cached board is only good while it is the one on screen. A ScreenGui re-copied on respawn leaves
+-- this holding an orphan: every open() then enables a board nobody can see, and Tab reads as dead.
+local function boardIsLive(): boolean
+	local pg = Players.LocalPlayer and Players.LocalPlayer:FindFirstChildOfClass("PlayerGui")
+	return board ~= nil and pg ~= nil and board:IsDescendantOf(pg)
+end
 
-	local found = UI.wait("Leaderboard", 10)
+local function resolve(wait: boolean): boolean
+	local found = UI.get("Leaderboard") or (if wait then UI.wait("Leaderboard", 10) else nil)
 	if not (found and found:IsA("ScreenGui")) then
-		warn("[Leaderboard] StarterGui.Leaderboard missing; the player list is disabled")
-		return
+		if wait then
+			warn("[Leaderboard] StarterGui.Leaderboard missing; the player list is disabled")
+		end
+		return false
 	end
 
 	local frame = found:FindFirstChild("Main")
@@ -232,21 +235,74 @@ function LeaderboardController:Init()
 	local proto = if scroll then scroll:FindFirstChild("Frame") else nil
 	if not (frame and frame:IsA("Frame") and scroll and scroll:IsA("ScrollingFrame") and proto and proto:IsA("Frame")) then
 		warn("[Leaderboard] Main.ScrollingFrame.Frame missing; the player list is disabled")
-		return
+		return false
 	end
 
 	board, main, list, template = found, frame, scroll, proto
+	table.clear(rows) -- the old rows belong to the board we just dropped
 	found.Enabled = false
 	proto.Visible = false -- the authored row is the prototype; a UIListLayout skips it while hidden
 
 	local cap = frame:FindFirstChild("End")
 	local rowLayout = scroll:FindFirstChildOfClass("UIListLayout")
+	endCap, layout, endHome = nil, nil, nil
 	if cap and cap:IsA("Frame") and rowLayout then
 		endCap, layout, endHome = cap, rowLayout, cap.Position
 	end
+	return true
+end
+
+-- Re-resolve on demand rather than only at boot, so a board lost to a respawn costs one stale press
+-- instead of the rest of the session.
+local function ensureBoard(): boolean
+	if boardIsLive() then
+		return true
+	end
+	return resolve(false)
+end
+
+-- "Nothing turns it back on" was not true: TopbarPlus re-enabled the core list whenever a dropdown icon
+-- deselected (patched out in _Icon), and Tab then opened Roblox's list instead of ours. Re-asserted
+-- rather than set once, so any future library that "restores" it loses the argument.
+local function hideCoreList()
+	pcall(function()
+		StarterGui:SetCoreGuiEnabled(Enum.CoreGuiType.PlayerList, false)
+	end)
+end
+
+function LeaderboardController:Init()
+	-- Before the lookup below — the match scoreboard needs Tab to reach it too, so a missing authored
+	-- board must not hand the key back to the core list.
+	hideCoreList()
+	resolve(true)
 end
 
 function LeaderboardController:Start()
+	-- Tab is wired FIRST, and unconditionally: it is the only way into this board, and hanging it off a
+	-- boot-time lookup meant one bad lookup cost the player their list for the whole session. The
+	-- handler re-resolves (ensureBoard) before it opens anything.
+	-- The device swap is the moment it went wrong in practice: play on a pad, put it down, press Tab on
+	-- the keyboard and the core list was back.
+	InputMode.changed(hideCoreList)
+
+	UserInputService.InputBegan:Connect(function(input: InputObject, processed: boolean)
+		if processed or input.KeyCode ~= Enum.KeyCode.Tab then
+			return
+		end
+		hideCoreList()
+		-- The match board holds Tab while racing/spectating; an exclusive context (garage, queue,
+		-- results, profile) has already blanked the screen down to itself; and training is its own room
+		-- with its own HUD. None of the three is somewhere this board may raise itself over.
+		if ScoreboardController.ownsTab() or UI.exclusiveActive() or PlayerState.isTraining() then
+			return
+		end
+		if not ensureBoard() then
+			warn("[Leaderboard] no live board to open; the authored ScreenGui is gone from PlayerGui")
+			return
+		end
+		LeaderboardController.toggle()
+	end)
+
 	if not board then
 		return
 	end
@@ -280,19 +336,6 @@ function LeaderboardController:Start()
 	end
 	Players.PlayerAdded:Connect(watch)
 	Players.PlayerRemoving:Connect(unwatch)
-
-	UserInputService.InputBegan:Connect(function(input: InputObject, processed: boolean)
-		if processed or input.KeyCode ~= Enum.KeyCode.Tab then
-			return
-		end
-		-- The match board holds Tab while racing/spectating; an exclusive context (garage, queue,
-		-- results, profile) has already blanked the screen down to itself; and training is its own room
-		-- with its own HUD. None of the three is somewhere this board may raise itself over.
-		if ScoreboardController.ownsTab() or UI.exclusiveActive() or PlayerState.isTraining() then
-			return
-		end
-		LeaderboardController.toggle()
-	end)
 end
 
 return LeaderboardController

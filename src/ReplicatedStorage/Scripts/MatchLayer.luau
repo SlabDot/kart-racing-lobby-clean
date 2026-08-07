@@ -55,6 +55,13 @@ function MatchLayer.shares(kartLayer: string, viewLayer: string): boolean
 	return kartLayer == viewLayer
 end
 
+-- Who an event that HAPPENED on `eventLayer` is broadcast to. Exact, unlike shares(): a free-roam
+-- layer ("" = lobby or training) is visible to everyone, but it is not part of any match, so a
+-- training cast must not reach a live race's feed/VFX — nor a race's reach the lobby.
+function MatchLayer.hears(eventLayer: string, viewLayer: string): boolean
+	return eventLayer == viewLayer
+end
+
 -- Stricter than shares(): two karts physically COLLIDE only on the EXACT same layer. Perception is
 -- lenient (lobby "" is visible to all); contact is not — a free-roam lobby kart must never bump a kart
 -- racing in an overlaid match (or in a different match) even though it can see it. Same lobby = bump,

@@ -8,8 +8,10 @@
 ]]
 
 local Players = game:GetService("Players")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
 
 local Controllers = script:FindFirstAncestor("Controllers")
+local DisplayName = require(ReplicatedStorage.Scripts.DisplayName)
 local StateArt = require(Controllers.Shared.StateArt)
 local AdminKit = require(script.Parent.AdminKit)
 
@@ -88,7 +90,7 @@ function AdminTargets.attach(opts: Opts): { refresh: () -> () }
 			end
 			local name = AdminKit.title(slot, "DisplayName")
 			if name then
-				name.Text = p.DisplayName
+				name.Text = DisplayName.clip(p.DisplayName)
 			end
 			opts.motion(AdminKit.clicker(slot))
 			bindRow(slot, p.UserId)

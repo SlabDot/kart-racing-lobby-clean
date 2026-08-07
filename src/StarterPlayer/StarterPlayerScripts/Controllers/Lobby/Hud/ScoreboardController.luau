@@ -15,6 +15,7 @@ local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local MatchScene = require(ReplicatedStorage.Scripts.MatchScene)
 local MatchLayer = require(ReplicatedStorage.Scripts.MatchLayer)
 local Import = require(script:FindFirstAncestor("Controllers").Shared.Import)
+local DisplayName = Import("Scripts/DisplayName")
 local LapDisplay = Import("LapDisplay")
 local PlayerState = Import("PlayerState")
 local UI = Import("UI")
@@ -67,14 +68,19 @@ local function setText(frame: Instance, mainName: string, text: string)
 	end
 end
 
--- The boards are Frames inside the MatchUI container now, not ScreenGuis of their own.
+-- The boards are Frames inside the MatchUI container now, not ScreenGuis of their own. Scoped to that
+-- container, NOT a name walk over the whole PlayerGui: the admin panel's Football tab also ships a
+-- frame called "Scoreboard", it has no Main, and whichever one the walk reached first decided the
+-- session. Measured on a live client — it found the admin one.
+local CONTAINER = "MatchUI"
+
 local function findGui(pg: Instance, name: string, wait: boolean): GuiObject?
 	local deadline = os.clock() + (if wait then 10 else 0)
 	repeat
-		for _, d in pg:GetDescendants() do
-			if d:IsA("GuiObject") and d.Name == name then
-				return d :: GuiObject
-			end
+		local host = pg:FindFirstChild(CONTAINER)
+		local found = if host then host:FindFirstChild(name, true) else nil
+		if found and found:IsA("GuiObject") then
+			return found :: GuiObject
 		end
 		if not wait then
 			return nil
@@ -236,8 +242,8 @@ local function fillRow(row: Frame, e: Entry)
 	row.Visible = true
 	local base = row.Base
 	ensureHeadshot(row).Image = if e.userId > 0 then headshot(e.userId) else ""
-	setText(base.Users.DisplayName, "DisplayName", e.name)
-	;(base.Users.User :: TextLabel).Text = if e.user then "@" .. e.user else ""
+	setText(base.Users.DisplayName, "DisplayName", DisplayName.clip(e.name))
+	;(base.Users.User :: TextLabel).Text = if e.user then DisplayName.clipUser(e.user) else ""
 	setText(base.Stats.Place, "Title", if e.place then "#" .. e.place else "—")
 	setText(base.Stats.Laps, "Title", if e.lapGoal then `{e.lap}/{e.lapGoal}` else tostring(e.lap))
 	setPing(base.Stats.Ping, e.ping)
@@ -327,12 +333,23 @@ local function refreshContext()
 	end
 end
 
-local function cacheBoard(g: ScreenGui): Board
-	local main = g:WaitForChild("Main")
+-- Never yields. A WaitForChild here is a trap: handed a frame that will never grow the child (the wrong
+-- "Scoreboard"), it hangs this thread for the whole session with nothing in the log but an infinite-yield
+-- warning, and the board is never cached. A board that isn't authored the way we expect is a warning
+-- and a nil, not a stall.
+local function cacheBoard(g: GuiObject): Board?
+	local main = g:FindFirstChild("Main")
+	local content = if main then main:FindFirstChild("ContentLocalTeam") else nil
+	local header = if main then main:FindFirstChild("LocalTeamHeader") else nil
+	local title = if header then header:FindFirstChild("Title") else nil
+	if not (main and content and title) then
+		warn(`[ScoreboardController] {g:GetFullName()} is not a board (Main/ContentLocalTeam/LocalTeamHeader.Title); ignored`)
+		return nil
+	end
 	return {
 		gui = g,
-		localContent = main:WaitForChild("ContentLocalTeam") :: Frame,
-		localTitle = main:WaitForChild("LocalTeamHeader"):WaitForChild("Title"),
+		localContent = content :: Frame,
+		localTitle = title,
 		enemyContent = main:FindFirstChild("ContentEnemyTeam") :: Frame?,
 	}
 end
@@ -350,6 +367,9 @@ function ScoreboardController:Start()
 			return
 		end
 		teamBoard = cacheBoard(teamGui)
+		if not teamBoard then
+			return -- cacheBoard has warned; a half-cached board would fail row by row instead
+		end
 		teamGui.Visible = false
 
 		local soloGui = findGui(pg, "ScoreboardSolo", false)

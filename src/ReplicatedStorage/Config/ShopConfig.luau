@@ -103,7 +103,7 @@ ShopConfig.Gamepasses = {
 		icon = "👑",
 		tag = "+250 VOLTS",
 		rarity = "Legendary",
-		grant = { volts = 250 },
+		grant = { volts = 250, modelSkins = { "Kart5_VIP" } },
 	},
 } :: { Gamepass }
 

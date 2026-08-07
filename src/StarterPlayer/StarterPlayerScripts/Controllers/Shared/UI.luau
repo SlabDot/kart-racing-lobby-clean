@@ -93,7 +93,8 @@ UI.Huds = {
 	MapVoting = { show = { vote = true } },
 	-- Ability kill-feed (ActionFeedController): racing chatter, so it stays down in the lobby and in
 	-- training even though hits are reported there too. A Frame inside the `Actions` container below.
-	ActionFeed = { show = { match = true } },
+	-- Up while SPECTATING as well — a watcher is being shown the race, and the feed is part of the race.
+	ActionFeed = { show = { match = true, spectate = true } },
 	-- The Tab player list (LeaderboardController), which replaced the Roblox one. "manual" is exactly
 	-- right: any context starting closes it, and only Tab or its own X ever opens it again — it must
 	-- never come back on its own over a match, the garage or a panel.
@@ -152,6 +153,12 @@ local EXCLUSIVE = {
 	-- Training ability picker: a clean modal — hide all other UI (kart HUD, training chrome, mobile
 	-- controls) behind the selector + its backdrop until it's closed. MatchBackdrop is the scrim.
 	abilityPick = { SelectorUI = true, MatchBackdrop = true },
+	-- The MATCH loadout picker (Selection phase), raised by SelectionController. Same two units as
+	-- abilityPick, but a context of its own because it has to outrank whatever the LOBBY left up: this
+	-- screen opens straight out of the queue, where `matchmaking` is still held (it tracks being focused
+	-- on the queue, which outlives the picker menu — see below). SelectorUI is SELF_OWNED, so a context
+	-- that blanks it never hands it back, and the picker stayed dark for the whole match.
+	selection = { SelectorUI = true, MatchBackdrop = true },
 	-- Race over (PostRace): blank the whole screen down to the end screen — the three sections of the
 	-- authored WinPanel (Banner cinematic, Panels stat cards, Actions rematch/leave + player card).
 	-- Everything else (kart HUD, mobile controls, chrome) hides until the player rematches or leaves.
@@ -169,7 +176,7 @@ local EXCLUSIVE = {
 	-- of the one pill. Whitelisting is not enough on its own — its policy above has to keep it too.
 	showcase = { KartsGarage = true, ScreenFade = true, CurrencyHUD = true },
 	-- Queueing: the mode picker (GamemodeHolder — 1v1 / 2v2 / … / Ranked) and the search banner are the
-	-- only things on screen until the player leaves the queue. LobbyHUD is whitelisted for its JoinNoti
+	-- only things on screen until the player leaves the queue. LobbyHUD is whitelisted for its QueueCard
 	-- child (the queue card the pad exists to show) — PlayMenuController hides the HUD's other children
 	-- itself, since they are not units of their own.
 	-- Invite Friends (with its scrim) is whitelisted because `matchmaking` tracks being FOCUSED on the
@@ -378,6 +385,8 @@ end
 --   tasksDone -- a 3-second flourish, so anything the player is actually doing takes the screen back.
 -- Everything unlisted is 0 and competes on recency; that is where new screens belong.
 local EXCLUSIVE_RANK: { [string]: number } = {
+	-- Above `results`: the end screen of the LAST race must never outrank the picker for the next one.
+	selection = 40,
 	results = 30,
 	abilityPick = 20,
 	spectate = 10,

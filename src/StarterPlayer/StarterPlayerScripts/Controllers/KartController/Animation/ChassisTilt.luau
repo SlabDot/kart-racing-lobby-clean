@@ -56,11 +56,14 @@ local function intervalForDistance(d: number): number
 	return 1 / 5
 end
 
+-- For a RAW normal: the legacy per-tick plane fit, and every remote kart (whose normal is this
+-- viewer's own 4-wheel sample, taken at GROUND_SAMPLE_INTERVAL). This is the only smoothing those
+-- get, so it has to outlast the gap between samples or the body traces a staircase.
 local TILT_TAU = 0.1
--- Sim-suspension already produces a smooth, spring-shaped tilt in lastGroundNormal, so this
--- layer should follow it almost 1:1 -- extra smoothing here just re-lags the tilt (felt as "the
--- kart doesn't tilt fast enough going up a ramp"). Tune ramp responsiveness via Kart_SuspFrequency,
--- not this. Raw per-tick normal (simSusp off) still keeps the heavier TILT_TAU.
+-- For a PRE-SMOOTHED normal (state.tiltPreSmoothed): sim-suspension already produces a smooth,
+-- spring-shaped tilt in lastGroundNormal, so this layer follows it almost 1:1 -- extra smoothing
+-- here just re-lags the tilt (felt as "the kart doesn't tilt fast enough going up a ramp"). Tune
+-- ramp responsiveness via Kart_SuspFrequency, not this.
 local TILT_TAU_CLEAN = 0.025
 -- Grounded<->airborne is a real tilt discontinuity (surface lean -> level -> new surface lean), so the
 -- fast clean tau SNAPS it. Ease the transitions instead: on takeoff let the nose settle to level over the
@@ -522,7 +525,7 @@ function ChassisTilt.attach(kartModel: Model, state: Types.KartState, getBasePos
 		elseif now - landClock < TILT_LAND_SETTLE then
 			tiltTau = TILT_LAND_TAU
 		else
-			tiltTau = if state.simSusp then TILT_TAU_CLEAN else TILT_TAU
+			tiltTau = if state.tiltPreSmoothed then TILT_TAU_CLEAN else TILT_TAU
 		end
 
 		local a = alphaFn(dt, tiltTau)

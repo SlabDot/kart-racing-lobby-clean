@@ -441,10 +441,11 @@ function Icon.new()
 			self.chatWasPreviouslyActive = nil
 			StarterGui:SetCore("ChatActive", true)
 		end
-		if self.playerlistWasPreviouslyActive then
-			self.playerlistWasPreviouslyActive = nil
-			StarterGui:SetCoreGuiEnabled(Enum.CoreGuiType.PlayerList, true)
-		end
+		-- LOCAL PATCH: the restore is gone on purpose. The Roblox player list is off for the whole
+		-- session (LeaderboardController owns that flag) because Tab belongs to our own board — and this
+		-- line handed it back every time a dropdown icon deselected, so Tab then opened the CORE list
+		-- instead. Keep the field cleared so the library's own state stays consistent.
+		self.playerlistWasPreviouslyActive = nil
 	end)
 	
 	-- There's a rare occassion where the appearance is not

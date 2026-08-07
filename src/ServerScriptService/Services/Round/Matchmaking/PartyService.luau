@@ -194,6 +194,13 @@ local function onInviteResponse(player: Player, payload: any)
 	if payload.accept ~= true then
 		return
 	end
+	-- The inviter has to still be here. Accepting an invite from someone who left built them a party
+	-- around a ghost leader: ensureParty below would create the entry, nothing can ever remove it (their
+	-- PlayerRemoving has already run), and the accepter sits in a two-member party with a name that
+	-- isn't in the server.
+	if not Players:GetPlayerByUserId(leaderId) then
+		return
+	end
 	-- Make sure the inviter's party exists (they may still be solo).
 	ensureParty(leaderId)
 	tryAdd(leaderId, player.UserId)
@@ -250,6 +257,10 @@ function PartyService:Start()
 	end)
 	Players.PlayerRemoving:Connect(function(player)
 		pending[player.UserId] = nil
+		-- ...and the invites they SENT, which live in everyone else's bucket.
+		for _, bucket in pending do
+			bucket[player.UserId] = nil
+		end
 		leave(player.UserId)
 	end)
 	Players.PlayerAdded:Connect(onJoin)

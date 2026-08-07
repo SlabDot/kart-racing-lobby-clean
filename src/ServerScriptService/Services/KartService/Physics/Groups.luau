@@ -64,6 +64,10 @@ function KartCollisionGroups.setup()
 	setPair(G.PlayerCharacter, G.Kart, false)
 	setPair(G.PlayerCharacter, G.Track, true)
 	setPair(G.PlayerCharacter, "Default", true)
+	-- Players walk THROUGH each other. The per-part CanCollide = false in
+	-- applyCharacterCollisionGroup can't do this on its own: the Humanoid re-enables CanCollide on
+	-- the limbs it owns, so a crowded lobby spawn pad flings everyone standing on it.
+	setPair(G.PlayerCharacter, G.PlayerCharacter, false)
 
 	setPair(G.Kart, G.Kart, true)
 	setPair(G.Kart, G.Track, true)

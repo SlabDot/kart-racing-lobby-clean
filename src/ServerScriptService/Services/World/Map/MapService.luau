@@ -160,7 +160,7 @@ end
 -- baked coords (offset nil) or a free arena-slot offset for a duplicate. Coexists with other
 -- instances and with the legacy single CurrentMap, so several matches can run in one server.
 -- Returns a MapInstance.Handle, or nil if the map is unusable.
-function MapService:LoadInstance(mapName: string, offset: Vector3?): MapInstance.Handle?
+function MapService:LoadInstance(mapName: string, offset: Vector3?, layerId: string?): MapInstance.Handle?
 	if not mapsFolder then
 		local assets = ReplicatedStorage:FindFirstChild("Assets")
 		mapsFolder = assets and assets:FindFirstChild("Maps")
@@ -175,7 +175,7 @@ function MapService:LoadInstance(mapName: string, offset: Vector3?): MapInstance
 		arenasFolder.Name = "Arenas"
 		arenasFolder.Parent = workspace
 	end
-	return MapInstance.new(template, arenasFolder, mapName, offset)
+	return MapInstance.new(template, arenasFolder, mapName, offset, layerId)
 end
 
 -- True if `mapName` has a loadable asset (exists AND carries GameLogic). Vote-candidate

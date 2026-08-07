@@ -76,15 +76,28 @@ end
 -- Buying a WRAP or a SKIN, where the product IS paint: the can rattles, then it sprays. Replaces the
 -- generic Purchase chime on those two buys only — a kart and an ability still get the chime, so the
 -- can is what tells you which kind of thing you just bought without reading anything.
+--
+-- The two halves are separate because they belong to different moments: the rattle is the PRESS (the
+-- can being shaken, before the server has answered), and the hiss belongs to the paint actually
+-- landing — GarageSpray fires it on the frame its jets open, so the sound is what the cans are doing.
 -- `kind` picks the hiss: "wrap" and "skin" have their own so the two don't blur together.
 local SHAKE = "Spray Can Shake"
 local SPRAY = { wrap = "Spraypaint", skin = "Spray Paint v2" }
 local SPRAY_DELAY = 0.22 -- the rattle has to finish winding up before the hiss starts
 
-function GarageAudio.sprayed(kind: string)
+function GarageAudio.canShake()
 	UiSound.play(SHAKE, 0.45, nil, true)
+end
+
+function GarageAudio.hiss(kind: string?)
+	UiSound.play(SPRAY[kind or "wrap"] or SPRAY.wrap, 0.55, nil, true)
+end
+
+-- Both halves in one, for a paint that arrives with no press behind it (a crate, a gift).
+function GarageAudio.sprayed(kind: string)
+	GarageAudio.canShake()
 	task.delay(SPRAY_DELAY, function()
-		UiSound.play(SPRAY[kind] or SPRAY.wrap, 0.55, nil, true)
+		GarageAudio.hiss(kind)
 	end)
 end
 

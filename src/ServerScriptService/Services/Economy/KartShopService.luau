@@ -164,9 +164,10 @@ local function grantAllForTesting(player: Player)
 		end
 	end
 
-	-- Only karts that actually have a model: Default/Heavy are stat presets with no template, and
-	-- equipping one spawns nothing. Where the place ships no KartTemplates at all (lobby-only), we
-	-- can't tell, so grant everything rather than nothing.
+	-- Only karts that actually have a model. The stat presets are already off the roster
+	-- (KartConfigs.PRESET_IDS), so this now catches the other case: a roster kart whose template is
+	-- missing. Where the place ships no KartTemplates at all (lobby-only), we can't tell, so grant
+	-- everything rather than nothing.
 	local templates = ReplicatedStorage:FindFirstChild("KartTemplates")
 	local kartIds: { string } = {}
 	for _, id in KartConfigs.allKartIds() do
@@ -209,6 +210,25 @@ local function grantPersonalSkins(player: Player)
 	for _, skinId in KartSkinConfig.innateSkinIds(player.UserId) do
 		KartShopService.GrantModelSkin(player, skinId, AnalyticsConfig.RewardSource.Innate)
 	end
+end
+
+-- The skins a gamepass carries. Spawned: HasGamepass falls through to a blocking MarketplaceService
+-- call for a profile that hasn't recorded the pass yet, and nothing about joining should wait on it.
+local function grantGamepassSkins(player: Player)
+	if not DataService:GetProfile(player) then
+		return
+	end
+	task.spawn(function()
+		local Monetization = Import("MonetizationService")
+		for _, entry in KartSkinConfig.gamepassSkins() do
+			if
+				not KartShopService.ownsModelSkin(player, entry.Id)
+				and Monetization:HasGamepass(player, entry.Gamepass)
+			then
+				KartShopService.GrantModelSkin(player, entry.Id, AnalyticsConfig.RewardSource.Purchase)
+			end
+		end
+	end)
 end
 
 -- Kart-side twin of the above, for the SPECIAL karts (Tank/Skate). Same rule and same reasons: the
@@ -561,6 +581,7 @@ function KartShopService:Start()
 		grantStarterKarts(player)
 		grantPersonalKarts(player)
 		grantPersonalSkins(player)
+		grantGamepassSkins(player)
 		grantAllForTesting(player)
 	end)
 	-- Catch-up: profiles that finished loading before this service started.
@@ -568,6 +589,7 @@ function KartShopService:Start()
 		grantStarterKarts(player)
 		grantPersonalKarts(player)
 		grantPersonalSkins(player)
+		grantGamepassSkins(player)
 		grantAllForTesting(player)
 	end
 

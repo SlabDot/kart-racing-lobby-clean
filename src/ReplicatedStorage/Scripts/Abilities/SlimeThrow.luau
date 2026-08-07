@@ -16,6 +16,10 @@ local DriverActionConfig = require(ReplicatedStorage:WaitForChild("Config"):Wait
 local ACTION = "OverhandThrow"
 local CONFIG = {
 	Range = 80,
+	-- How long the driver holds a wound-up gob waiting for someone to come within Range before
+	-- giving up. Long enough to cover a corner's worth of closing, short enough that the arm overlay
+	-- doesn't look stuck. Cooldown is paid either way, same as a UFO that loiters and finds nobody.
+	HoldSeconds = 4,
 	-- Slime sits in the driver's hand while the arm overlay winds up, then releases.
 	WindupSeconds = 3.0,
 	LaunchDelay = 0, -- derived below: the PREVIEW launch beat (see PREVIEW_LAUNCH_DELAY)
@@ -270,7 +274,10 @@ return Runtime.compile({
 	Cooldown = 12.0,
 	Shape = "nearest",
 	Range = CONFIG.Range,
-	requireTarget = true,
+	-- NOT requireTarget. With Range 80 in a spread-out race the nearest opponent is usually further
+	-- than that, so the cast was simply refused -- which is why this worked in training (dummies parked
+	-- next to you) and never in a match. Follows UFO: cast it, hold the gob, and throw at the first
+	-- racer who comes into range (steps carry awaitTarget below).
 	Config = CONFIG,
 
 	-- A throw has to hold still to read (spinning swings the launch point away mid-flight);
@@ -295,6 +302,7 @@ return Runtime.compile({
 		-- back half a second after the gob had already landed.
 		{ prim = "effect", on = "server", kind = "slow",
 			delay = function(ctx) return launchDelayOn(ctx.casterKart) + CONFIG.MaxFlightSeconds * 0.5 end,
+			awaitTarget = CONFIG.HoldSeconds,
 			factor = CONFIG.SlimeSlowFactor, duration = CONFIG.OverlayDuration },
 
 		-- onHit slow is victim-side belt-and-braces; the server step above is source of truth.
@@ -302,6 +310,7 @@ return Runtime.compile({
 		-- is the authored impact splat at the landing point — both from AbilityAssets/SlimeThrow/VFX.
 		{ prim = "projectile", on = "client",
 			delay = function(ctx) return launchDelayOn(ctx.casterKart) end,
+			awaitTarget = CONFIG.HoldSeconds,
 			ball = true, size = Vector3.new(1.8, 1.8, 1.8), color = SLIME_GREEN,
 			speed = CONFIG.ProjectileSpeed, accel = CONFIG.ProjectileAccel, maxSpeed = CONFIG.ProjectileMaxSpeed,
 			homing = false, hitRadius = 4, blastRadius = 6,
@@ -338,8 +347,16 @@ return Runtime.compile({
 			if ctx and ctx.forcedVictimId then
 				targetKart = Karts.findByOwner(ctx.forcedVictimId)
 			else
-				local nearest = Karts.findNearestOpponent(activator, ownerId, CONFIG.Range)
-				targetKart = if nearest then nearest.kart else nil
+				-- Hold for a target the same way the steps do (their awaitTarget), so the drip, the
+				-- splat sound and the victim overlay ride the racer the throw actually went to
+				-- instead of giving up on the tick the arm came down.
+				local deadline = os.clock() + CONFIG.HoldSeconds
+				repeat
+					local nearest = Karts.findNearestOpponent(activator, ownerId, CONFIG.Range)
+					targetKart = if nearest then nearest.kart else nil
+					if targetKart or not activator.Parent then break end
+					task.wait(0.1)
+				until os.clock() >= deadline
 			end
 			local targetBody = Karts.getBody(targetKart)
 			if not targetKart or not targetBody then return end

@@ -315,7 +315,7 @@ local function broadcastShot(driverId: number, ride: Ride)
 		aimPitch = ride.aimPitch,
 	}
 	for _, p in Players:GetPlayers() do
-		if MatchLayer.shares(layer, MatchLayer.viewLayer(p)) then
+		if MatchLayer.hears(layer, MatchLayer.viewLayer(p)) then
 			Network:FireClient(GunnerConfig.ShotRemote, p, payload)
 		end
 	end

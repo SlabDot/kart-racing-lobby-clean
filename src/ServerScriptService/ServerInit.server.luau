@@ -18,11 +18,10 @@ local RunService = game:GetService("RunService")
 local ModuleLoader = require(ReplicatedStorage.ModuleLoader)
 local MatchmakingConfig = require(ReplicatedStorage.Config.MatchmakingConfig)
 
--- The round/map/match services only matter on a reserved match server in the configured match
--- place. The lobby place (MatchmakingConfig not pointed here) skips Init/Start for anything
--- attributed MatchOnly — they stay require()-able (so AbilityService:LapService and
--- LobbyQueueService:MatchService still work), they just never run their round loops here.
--- Mirrors MatchService:ShouldRunRaceLoop.
+-- The map/match services only matter on a reserved match server in the configured match place. The
+-- lobby place (MatchmakingConfig not pointed here) skips Init/Start for anything attributed
+-- MatchOnly — they stay require()-able (so LobbyQueueService:MatchService and Match:MapService still
+-- work), they just never run a lifecycle here. Mirrors MatchService:ShouldRunRaceLoop.
 -- A match server is ONLY a reserved instance the lobby queue teleported a party into (PrivateServerId
 -- set, no owner). A NORMAL join — the public lobby OR any Studio session — is the lobby/hub and is never
 -- auto-placed into a match; matches are tested in-lobby via /matchmaking, and the reserved-server flow

@@ -519,9 +519,9 @@ end
 -- Round-flow ops behind the panel's ROUND section, and the door /skip /endrace /fastwin /endmatch
 -- come through too — one implementation, so the two surfaces can't drift.
 --
--- They drive whichever round system is actually running the caller's race: the in-lobby arena match
--- they are racing or spectating, the single live one if they are in none, else the match-place round
--- loop. Each just raises a flag the round loop reads at its next poll (see Match's `dev` table).
+-- They drive the arena match actually running the caller's race: the one they are racing or
+-- spectating, or the single live one if they are in none. Each just raises a flag the match reads at
+-- its next poll (see Match's `dev` table).
 function AdminActions.roundOp(player: Player, op: string, winnerId: number?): (string, boolean?)
 	local MatchManager = Import("MatchManager")
 	local match = MatchManager:MatchOf(player)
@@ -538,16 +538,11 @@ function AdminActions.roundOp(player: Player, op: string, winnerId: number?): (s
 		return string.format("🛑 %s torn down — no payout, no win screen", match.id), true
 	end
 
-	local dev, where
-	if match then
-		dev, where = match.dev, string.format("%s (%s)", match.id, tostring(match.phase))
-	else
-		local RoundService = Import("RoundService")
-		if not RoundService.isRunning then
-			return "no race running here — start one with /matchmaking", false
-		end
-		dev, where = RoundService.dev, "the round loop"
+	if not match then
+		return "no race running here — start one with /matchmaking", false
 	end
+	local dev = match.dev
+	local where = string.format("%s (%s)", match.id, tostring(match.phase))
 
 	local winner = winnerId and Players:GetPlayerByUserId(winnerId)
 	local named = if winner then (" · " .. winner.DisplayName) else ""

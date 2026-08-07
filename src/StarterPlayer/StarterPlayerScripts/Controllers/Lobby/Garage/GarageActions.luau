@@ -222,7 +222,8 @@ function GarageActions.onAction()
 		local s = KartShopConfig.skinById(S.selectedSkin)
 		if s and Data.coins() >= s.Price then
 			Network:FireServer("KartSkinBuyRequest", S.selectedSkin)
-			GarageAudio.sprayed("wrap")
+			-- Rattle only: the hiss belongs to the cans that fly in when the grant lands (GarageSpray).
+			GarageAudio.canShake()
 		else
 			GarageRefresh.denyPurchase()
 		end
@@ -232,7 +233,7 @@ function GarageActions.onAction()
 		local s = d and KartSkinConfig.skinById(d.Id, S.selectedModelSkin)
 		if s and Data.coins() >= s.Price then
 			Network:FireServer("KartModelSkinBuyRequest", d.Id, S.selectedModelSkin)
-			GarageAudio.sprayed("skin")
+			GarageAudio.canShake()
 		else
 			GarageRefresh.denyPurchase()
 		end
@@ -298,7 +299,7 @@ end
 function GarageActions.selectPaint(kartId: string, skinId: string, ownedKart: boolean, owned: boolean)
 	Telemetry.step("Garage", "SkinPreviewed", { kartId = kartId, skinId = skinId })
 	S.selectedSkin = skinId
-	GarageFocus.replaceSkin(skinId)
+	GarageFocus.sprayTo(skinId) -- the cans put it on: going spray-to-spray IS the animation
 	GarageShowroom.applyFocusVisibility()
 	GarageRefresh.refresh()
 end

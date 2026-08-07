@@ -1,15 +1,20 @@
 --@title: CountdownController
---[[@description: The race-start "3 / 2 / 1 / GO" overlay (SharedUI.Countdown). Ported off the old
-	embedded LocalScript so behavior lives in a controller. The visuals are client-paced to the voice
-	clip (numbers span CLIP_LENGTH, GO lands on its end) rather than the server's 1s ticks; the server
-	GO (Countdown == 0) still owns race-start timing. Plays SoundKit "Countdown"/"Go". ]]
+--[[@description: The race-start "3 / 2 / 1 / GO" overlay (SharedUI.Countdown). The visuals are paced
+	to the voice clip (numbers span CLIP_LENGTH, GO lands on its end) but ANCHORED to the server clock
+	instant the karts are released — the scene's CountdownEndsAt. That makes the sequence a clock you
+	join rather than a cutscene you replay: a spectator who starts watching on "2" gets 2-1-GO, not
+	3-2-1-GO. The legacy reserved match place has no per-match scene and still ticks a remote; a tick
+	is read as "GO is `count` seconds away" and runs the same timeline. Plays SoundKit "Countdown"/"Go". ]]
 
+local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local SoundService = game:GetService("SoundService")
 
 local Network = require(ReplicatedStorage.Scripts.Network)
 local SoundKit = require(ReplicatedStorage.Scripts.SoundKit)
 local RoundConfig = require(ReplicatedStorage.Config.RoundConfig)
+local MatchLayer = require(ReplicatedStorage.Scripts.MatchLayer)
+local MatchScene = require(ReplicatedStorage.Scripts.MatchScene)
 
 local Controllers = script:FindFirstAncestor("Controllers")
 local UI = require(Controllers:WaitForChild("Shared"):WaitForChild("UI"))
@@ -29,6 +34,15 @@ local CLIP_LENGTH = 2.875 -- length of the Countdown clip; the numbers span it
 local GO_HOLD = 0.35 -- anticipation beat between the last number and GO
 local GO_VOLUME = 1 -- over the 0.5 authored default; the horn is the payoff, it should cut through
 local GO_INDEX = RoundConfig.CountdownTime + 1 -- the "GO" image sits right after the numbers
+-- Tune in later than this past the horn and the countdown is simply over — showing GO to someone
+-- who arrived mid-first-lap is worse than showing them nothing.
+local GO_LATE_GRACE = 1
+-- How often we look for a countdown to join. Polled rather than bound to the attribute because the
+-- scene we care about changes under us (a spectator cycles matches), and re-binding a signal per
+-- target is more moving parts than one cheap FindFirstChild.
+local WATCH_INTERVAL = 0.1
+
+local player = Players.LocalPlayer
 
 local root: GuiObject? -- SharedUI.Countdown; holds the "3"/"2"/"1"/"GO" images named 1..GO_INDEX
 local shown: ImageLabel? = nil
@@ -86,19 +100,64 @@ local function fadeOutGo(go: ImageLabel)
 	end)
 end
 
-local function playSequence()
-	-- The whole sequence still lands GO at ~CLIP_LENGTH (just before the server's GO at
-	-- CountdownTime seconds), so the horn never fires after the karts are already released. The
-	-- hold is carved OUT of the number pacing rather than added on top: numbers run a touch quicker,
-	-- then "1" sits alone for GO_HOLD before the horn.
-	local step = (CLIP_LENGTH - GO_HOLD) / RoundConfig.CountdownTime
-	SoundKit.play(COUNTDOWN_SOUND, SoundService)
-	for n = 1, RoundConfig.CountdownTime do
-		showLetter(n)
-		Haptics.tick(0.35) -- a beat per number: small motor only, so it reads as a click not a crash
-		task.wait(step)
+local function waitUntil(serverT: number)
+	local remaining = serverT - workspace:GetServerTimeNow()
+	if remaining > 0 then
+		task.wait(remaining)
 	end
-	task.wait(GO_HOLD) -- hold on the last number so GO reads as its own moment, after the voice
+end
+
+-- Bumped per sequence so a countdown that is superseded (a spectator switching to a match that is
+-- also starting) can't keep driving the overlay from its own thread.
+local seqGen = 0
+
+-- `releaseAt` is the server-clock instant the karts go, on the shared clock. Every beat below is
+-- placed against it rather than against elapsed local time, so joining halfway in costs nothing:
+-- we work out which number is on screen right now and carry on from there.
+--
+-- The visual timeline is a touch SHORTER than the server's countdown (the voice clip is 2.875s
+-- against 3), which is deliberate and preserved here — the horn lands just before the release
+-- rather than just after it.
+local function playSequence(releaseAt: number)
+	seqGen += 1
+	local gen = seqGen
+
+	local startAt = releaseAt - RoundConfig.CountdownTime
+	-- The hold is carved OUT of the number pacing rather than added on top: numbers run a touch
+	-- quicker, then the last one sits alone for GO_HOLD before the horn.
+	local step = (CLIP_LENGTH - GO_HOLD) / RoundConfig.CountdownTime
+	local goAt = startAt + CLIP_LENGTH
+	local elapsed = workspace:GetServerTimeNow() - startAt
+
+	if elapsed < CLIP_LENGTH then
+		-- Which number is on screen RIGHT NOW. Clamped, so arriving inside the GO_HOLD beat still
+		-- shows the last number for its remainder instead of a blank screen.
+		local first = math.clamp(math.floor(elapsed / step) + 1, 1, RoundConfig.CountdownTime)
+		-- Seek the voice to where the numbers are, or it counts "3" over a "2" on screen. Skipped
+		-- entirely once the numbers are done — only the horn is left to play.
+		if elapsed < CLIP_LENGTH - GO_HOLD then
+			local voice = SoundKit.play(COUNTDOWN_SOUND, SoundService)
+			if voice and elapsed > 0.15 then
+				voice.TimePosition = elapsed
+			end
+		end
+		for n = first, RoundConfig.CountdownTime do
+			if seqGen ~= gen then
+				return
+			end
+			showLetter(n)
+			Haptics.tick(0.35) -- a beat per number: small motor only, so it reads as a click not a crash
+			waitUntil(startAt + n * step)
+		end
+	end
+
+	if seqGen ~= gen then
+		return
+	end
+	waitUntil(goAt)
+	if seqGen ~= gen then
+		return
+	end
 	local go = showLetter(GO_INDEX)
 	Haptics.impulse(0.7) -- GO gets the big motor: the one moment the pad should shove, not tick
 	SoundKit.play(GO_SOUND, SoundService, GO_VOLUME)
@@ -107,24 +166,43 @@ local function playSequence()
 	end
 end
 
--- The server ticks Countdown down every second; the first non-zero tick just starts our own timeline
--- (which paces itself to the clip). Later ticks + the 0/GO tick are owned by that timeline.
-local running = false
-local function onCountdown(count: number)
-	if running or type(count) ~= "number" or count <= 0 then
+-- The match we're racing in, or failing that the one we're watching. A spectator receives none of a
+-- match's remotes, so both cases resolve through the same door: the scene folder, which replicates to
+-- anyone it's streamed to.
+local function activeMatchId(): string?
+	local mine = player:GetAttribute(MatchLayer.KART_ATTR)
+	if typeof(mine) == "string" and mine ~= "" then
+		return mine
+	end
+	local watched = MatchLayer.viewLayer(player)
+	return if watched ~= "" then watched else nil
+end
+
+-- Which release instant we've already run, so the same countdown can't start twice. Both sources
+-- describe the SAME moment — the scene attribute exactly, a remote tick to within its own latency —
+-- so they dedupe against each other on the instant rather than needing to know about each other. It
+-- is also what collapses the legacy tick stream (3, 2, 1 all name one release) into one sequence.
+local lastRelease: number? = nil
+local RELEASE_SAME = 1.5
+
+local function start(releaseAt: number, racingMyself: boolean)
+	if workspace:GetServerTimeNow() > releaseAt + GO_LATE_GRACE then
+		return -- the horn is long gone; this is a race in progress, not a start
+	end
+	if lastRelease and math.abs(releaseAt - lastRelease) < RELEASE_SAME then
 		return
 	end
-	-- The last possible moment to be sure no picker still owns the player: 3-2-1 means every selection
-	-- screen is behind us. A pointer that survives into the race eats the stick you steer with, and a
-	-- leaked uiLocked is worse still — it parks the kart for the whole race with no way to clear it.
-	-- Both are idempotent, so this costs nothing when nothing leaked.
-	GamepadNav.releasePointer()
-	InputGather.uiLocked = false
-	running = true
-	task.spawn(function()
-		playSequence()
-		running = false
-	end)
+	lastRelease = releaseAt
+	if racingMyself then
+		-- The last possible moment to be sure no picker still owns the player: 3-2-1 means every
+		-- selection screen is behind us. A pointer that survives into the race eats the stick you
+		-- steer with, and a leaked uiLocked is worse still — it parks the kart for the whole race with
+		-- no way to clear it. Both are idempotent, so this costs nothing when nothing leaked. NOT for a
+		-- spectator: they may be driving a menu with that pointer, and no countdown should take it.
+		GamepadNav.releasePointer()
+		InputGather.uiLocked = false
+	end
+	task.spawn(playSequence, releaseAt)
 end
 
 function CountdownController:Init() end
@@ -137,7 +215,38 @@ function CountdownController:Start()
 			return
 		end
 		hideAll()
-		Network.OnClientEvent("Countdown"):Connect(onCountdown)
+
+		-- Instanced matches: join whatever countdown the scene says is running — ours, or the one we
+		-- are watching. This is the whole spectator path; they get no remotes at all.
+		task.spawn(function()
+			while true do
+				task.wait(WATCH_INTERVAL)
+				local id = activeMatchId()
+				local scene = if id then MatchScene.scene(id) else nil
+				local releaseAt = scene and scene:GetAttribute("CountdownEndsAt")
+				if typeof(releaseAt) == "number" then
+					start(releaseAt, player:GetAttribute(MatchLayer.KART_ATTR) == id)
+				end
+			end
+		end)
+
+		-- Legacy reserved match place (RoundService ticks every member): no per-match scene, so the
+		-- tick is all there is. Read as "GO is `count` away" and run the same clock-anchored timeline,
+		-- which means a client that only hears "2" starts at 2 rather than replaying from 3.
+		Network.OnClientEvent("Countdown"):Connect(function(count)
+			if type(count) ~= "number" or count <= 0 then
+				return
+			end
+			-- A tick is only worth anything where nothing better exists: it dates the release from when
+			-- the packet LANDED, so it carries one trip of error the scene attribute doesn't. Where both
+			-- are available the racer should be anchored to the same instant as the spectators.
+			local id = activeMatchId()
+			local scene = if id then MatchScene.scene(id) else nil
+			if scene and typeof(scene:GetAttribute("CountdownEndsAt")) == "number" then
+				return
+			end
+			start(workspace:GetServerTimeNow() + count, true)
+		end)
 	end)
 end
 

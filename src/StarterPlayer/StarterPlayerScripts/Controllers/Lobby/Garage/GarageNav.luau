@@ -62,7 +62,7 @@ local function resyncSkinPreview()
 	end
 	S.selectedSkin, S.selectedModelSkin = paint, model
 	GarageFocus.replaceModelSkin(model) -- model first: the paint recolours whatever model is on
-	GarageFocus.replaceSkin(paint)
+	GarageFocus.replaceSkin(paint, true)
 	GarageShowroom.applyFocusVisibility()
 end
 

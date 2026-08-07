@@ -442,14 +442,24 @@ local function writeBot(b: Bot, now: number)
 		KartRegistry.recordPose(inst, workspace:GetServerTimeNow(), state.position, state.yaw)
 		-- Enqueue; PoseBatcher flushes one packed batch per layer at the rebroadcast rate. That flush
 		-- rate also caps this dummy every-moved-frame stream for free (latest-wins per slot).
+		local bvx, bvy, bvz = MathUtil.encodePoseVel(MathUtil.worldVelocity(
+			state.onGround, state.velocity, state.velDirAngle, state.verticalVel, state.airHorizontalVel))
 		PoseBatcher.enqueue(b.layer or "", {
 			slot = inst.poseSlot,
 			px = px,
 			py = py,
 			pz = pz,
+			vx = bvx,
+			vy = bvy,
+			vz = bvz,
 			yaw = state.yaw,
 			collided = state.collidedThisTick,
 			driftTier = state.driftTier,
+			-- Same three cosmetic bools the human path packs (PoseBatcher Flags), so a bot's flames
+			-- and flips survive Kart_ReplicateAttrs being off exactly like a player's.
+			drift = state.drift == true,
+			onGround = state.onGround == true,
+			boost = (state.boostTimer or 0) > 0,
 			recvT = workspace:GetServerTimeNow(),
 		})
 	end

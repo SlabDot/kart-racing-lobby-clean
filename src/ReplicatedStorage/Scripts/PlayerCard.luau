@@ -22,9 +22,9 @@ export type Info = {
 
 -- Authored art for the three devices, keyed by the DeviceType attribute DeviceService stamps.
 PlayerCard.DEVICE_ICON = {
-	pc = "rbxassetid://78829777869322",
+	pc = "rbxassetid://86345393850917",
 	mobile = "rbxassetid://82270548093173",
-	console = "rbxassetid://125407706495715",
+	console = "rbxassetid://117921111948176",
 } :: { [string]: string }
 
 -- The win-streak flame the count sits inside. Third-party art, not one of ours — if it ever

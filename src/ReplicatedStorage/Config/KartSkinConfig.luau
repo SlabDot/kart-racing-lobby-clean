@@ -15,8 +15,10 @@ local PriceConfig = require(script.Parent.PriceConfig)
 local KartSkinConfig = {}
 
 -- Where a skin comes from. Drives the "Obtained from" line in the garage/crate UI.
--- Garage = buyable for Price; Crate = drop-only (Price is ignored, never listed for sale).
-export type Source = "Garage" | "Crate"
+-- Garage = buyable for Price; Crate = drop-only (Price is ignored, never listed for sale);
+-- Gamepass = handed over by a ShopConfig.Gamepasses row's `grant`, so it must stay unpriced —
+-- a Volts price would make the garage's buy remote a second, cheaper door onto a Robux pass.
+export type Source = "Garage" | "Crate" | "Gamepass"
 
 export type KartSkin = {
 	Id: string,
@@ -27,6 +29,10 @@ export type KartSkin = {
 	Price: number, -- Volts; 0 = not purchasable (Crate skins)
 	Model: string, -- KartTemplates child to display instead of the kart's own model
 	Source: Source,
+	-- The ShopConfig.Gamepasses row that hands a Source == "Gamepass" skin over. Neither buy button
+	-- can offer such a skin (no Volts price, no developer product), so the garage names the pass on
+	-- the locked card instead of showing a card with nothing on it.
+	Gamepass: string?,
 	-- Engine voice for this skin, overriding the base kart's while it's equipped. Keys are
 	-- KartConfigs.Sounds roles (EngineIdle / EngineDrive / EngineReverse / BoostPop / AmbientLoop);
 	-- values are SoundLibrary names, by convention "<SkinId> <Role>". Anything omitted falls through
@@ -151,6 +157,17 @@ local SKINS: { [string]: { KartSkin } } = {
 				BoostPop = "Kart5_HotShot BoostPop",
 			},
 		},
+		{
+			Id = "Kart5_VIP",
+			Name = "VIP",
+			Description = "Gold trim, neon underglow. Comes with the VIP pass.",
+			Icon = "rbxassetid://78011833442354",
+			Rarity = "Legendary",
+			Price = 0,
+			Model = "Kart5_VIP",
+			Source = "Gamepass",
+			Gamepass = "VIP",
+		},
 	},
 	Kart6 = {
 		{ Id = "Kart6_Hypercar", Name = "Hypercar", Icon = "rbxassetid://78176430613994", Rarity = "Legendary", Price = 0, Model = "Kart6_Hypercar", Source = "Crate",
@@ -267,6 +284,30 @@ function KartSkinConfig.innateSkinIds(userId: number): { string }
 		end
 	end
 	return ids
+end
+
+-- Every skin a gamepass carries, as (skin id, pass name). Re-read on each profile load rather than
+-- left to the pass's own one-off award: that award flag is per PASS, so anyone who bought the pass
+-- before its kart existed is already marked awarded and would never be given it.
+function KartSkinConfig.gamepassSkins(): { { Id: string, Gamepass: string } }
+	local out: { { Id: string, Gamepass: string } } = {}
+	for _, list in SKINS do
+		for _, s in list do
+			if s.Source == "Gamepass" and s.Gamepass then
+				table.insert(out, { Id = s.Id, Gamepass = s.Gamepass })
+			end
+		end
+	end
+	return out
+end
+
+-- Where a locked skin comes from, when that is something other than the two the buy buttons already
+-- say by being there. nil = the card's rarity line stands on its own.
+function KartSkinConfig.obtainedFrom(skin: KartSkin): string?
+	if skin.Source ~= "Gamepass" then
+		return nil
+	end
+	return if skin.Gamepass then skin.Gamepass .. " Gamepass" else "Gamepass"
 end
 
 -- Only Garage skins are purchasable; a Crate skin's Price is not a valid buy price.

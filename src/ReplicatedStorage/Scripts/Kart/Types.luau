@@ -202,6 +202,11 @@ export type KartState = {
 	-- Whether the sim-suspension path is active this tick (read once from
 	-- workspace.Kart_SimSusp). false = legacy hard-snap.
 	simSusp: boolean,
+	-- Whether lastGroundNormal arrives at the render layer ALREADY smoothed (the chassis spring
+	-- synthesises it) rather than as a raw per-sample plane fit. ChassisTilt picks its tilt tau off
+	-- this. Distinct from simSusp on purpose: a view that never runs the sim (RemoteKartView) keeps a
+	-- default-true simSusp but has nothing smoothing its normal.
+	tiltPreSmoothed: boolean?,
 	-- Whether the v2 wall-collision response is active this tick (read once from
 	-- workspace.Kart_WallV2). true = momentum-preserving reflection + never-freeze.
 	wallV2: boolean,

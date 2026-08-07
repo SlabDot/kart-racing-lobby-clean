@@ -29,6 +29,46 @@ function MathUtil.decodePoseOffset(dx: number, dy: number, dz: number, origin: V
 	return Vector3.new(origin.X + dx * inv, origin.Y + dy * inv, origin.Z + dz * inv)
 end
 
+-- Broadcast pose VELOCITY, same i16 treatment as position but absolute rather than origin-relative
+-- (a velocity has no anchor). Range +-8191 studs/s at 0.25 studs/s resolution -- the fastest thing in
+-- the game is a ~500 studs/s void plunge against a 318 studs/s peak on the ground, so the range is
+-- never the binding constraint, and 0.25 is two orders below the +-7.5 studs/s of noise that deriving
+-- velocity from quantized positions used to carry. Clamps rather than wraps, like the position codec.
+local POSE_VEL_SCALE = 4
+
+function MathUtil.encodePoseVel(v: Vector3): (number, number, number)
+	local s = POSE_VEL_SCALE
+	return
+		math.clamp(math.round(v.X * s), -32768, 32767),
+		math.clamp(math.round(v.Y * s), -32768, 32767),
+		math.clamp(math.round(v.Z * s), -32768, 32767)
+end
+
+-- The sim stores velocity in two different shapes -- grounded it is a signed speed along
+-- velDirAngle, airborne it is a free horizontal vector (airHorizontalVel) plus verticalVel -- and
+-- both pose senders (OwnKartView, BotDriver) have to flatten that into one world vector. Doing it
+-- here means the airborne case can't be got right in one sender and wrong in the other, which is
+-- exactly the sort of split that only shows up on ramps.
+function MathUtil.worldVelocity(
+	onGround: boolean,
+	velocity: number,
+	velDirAngle: number,
+	verticalVel: number?,
+	airHorizontalVel: Vector3?
+): Vector3
+	local vy = verticalVel or 0
+	if not onGround and airHorizontalVel then
+		return Vector3.new(airHorizontalVel.X, vy, airHorizontalVel.Z)
+	end
+	local fwd = MathUtil.forwardFromYaw(velDirAngle)
+	return Vector3.new(fwd.X * velocity, vy, fwd.Z * velocity)
+end
+
+function MathUtil.decodePoseVel(vx: number, vy: number, vz: number): Vector3
+	local inv = 1 / POSE_VEL_SCALE
+	return Vector3.new(vx * inv, vy * inv, vz * inv)
+end
+
 -- Yaw (heading, radians) as a u16: quantize [0, 2pi) to [0, 65535]. Precision 2pi/65535 ~= 0.0001 rad
 -- (~0.005deg) -- far finer than the pose stream needs. Luau `%` returns a non-negative result for a
 -- positive divisor, so negative yaw normalizes correctly.

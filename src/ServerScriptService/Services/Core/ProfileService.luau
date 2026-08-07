@@ -2,8 +2,8 @@
 --[[@description: Serves the public player-profile card (PlayerProfileController). Answers the
 	"ProfileRequest" RemoteFunction with a summary of any userId: name, level, wins, win rate, and the
 	most-played kart + top 3 abilities (from the KartPlays/AbilityPlays tallies, falling back to the
-	live loadout for players who haven't raced yet) + their most-raced map, which the card wears as its
-	backdrop. A player in this server is read live; anyone else (a global leaderboard entry) is read
+	live loadout for players who haven't raced yet) + the skins they wear on those + their most-raced
+	map, which the card wears as its backdrop. A player in this server is read live; anyone else (a global leaderboard entry) is read
 	from their saved profile, cached. ]]
 
 local Players = game:GetService("Players")
@@ -65,6 +65,27 @@ local function topKeys(map: any, n: number, fallback: { string }): { string }
 	return out
 end
 
+-- The skin `key` actually WEARS, or nil. Mirrors GarageData.equippedSkinOf: an equip row for a skin
+-- the player no longer owns is not worn, so the card must not paint it either. `legacy` allows the old
+-- "<owner>:<skinId>" ownership entries the kart-paint and ability-skin lists still carry.
+local function wornSkin(equipped: any, key: string?, owned: any, legacy: boolean): string?
+	if not key or type(equipped) ~= "table" then
+		return nil
+	end
+	local id = equipped[key]
+	if type(id) ~= "string" or id == "" or id == "Default" then
+		return nil
+	end
+	if type(owned) == "table" then
+		for _, entry in owned do
+			if entry == id or (legacy and type(entry) == "string" and entry:match(":" .. id .. "$")) then
+				return id
+			end
+		end
+	end
+	return nil
+end
+
 local function build(userId: number, displayName: string, username: string, data: any): any?
 	if type(data) ~= "table" then
 		return nil
@@ -81,6 +102,19 @@ local function build(userId: number, displayName: string, username: string, data
 		then data.EquippedAbilities
 		else defaults.EquippedAbilities
 
+	local topAbilities = topKeys(data.AbilityPlays, 3, equippedAbilities)
+
+	-- Cosmetics ride along so the card shows the loadout they actually race with. The kart slot is a
+	-- flat icon, so only the MODEL skin can re-art it; the paint has no art of its own and travels as a
+	-- name.
+	local abilitySkins: { [string]: string } = {}
+	for _, abilityId in topAbilities do
+		local skinId = wornSkin(data.EquippedAbilitySkins, abilityId, data.OwnedAbilitySkins, true)
+		if skinId then
+			abilitySkins[abilityId] = skinId
+		end
+	end
+
 	return {
 		userId = userId,
 		displayName = displayName,
@@ -90,9 +124,12 @@ local function build(userId: number, displayName: string, username: string, data
 		races = races,
 		winRate = if races > 0 then math.floor(wins / races * 100 + 0.5) else 0,
 		equippedKart = equippedKart,
+		kartSkin = wornSkin(data.EquippedKartModelSkins, equippedKart, data.OwnedKartModelSkins, false),
+		kartPaint = wornSkin(data.EquippedKartSkins, equippedKart, data.OwnedKartSkins, true),
+		abilitySkins = abilitySkins,
 		topKart = topKey(data.KartPlays) or equippedKart,
 		topMap = topKey(data.MapPlays),
-		topAbilities = topKeys(data.AbilityPlays, 3, equippedAbilities),
+		topAbilities = topAbilities,
 	}
 end
 

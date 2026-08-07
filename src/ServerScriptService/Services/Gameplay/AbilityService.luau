@@ -24,7 +24,6 @@ local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local Import = require(script:FindFirstAncestor("Services").Import)
 local DataService = Import("DataService")
 local AdminAuth = Import("AdminAuth")
-local LapService = Import("LapService")
 local QuestService = Import("QuestService")
 local AbilityConfigs = require(ReplicatedStorage.Scripts.Abilities)
 local AbilityShopConfig = require(ReplicatedStorage.Config.AbilityShopConfig)
@@ -225,12 +224,12 @@ local function layerForOwner(ownerUserId: number): string
 	return if p then MatchLayer.viewLayer(p) else ""
 end
 
--- AbilityActivated only reaches clients on the activator's layer (free-roam "" = everyone), so a
--- cast in match M1 isn't shown to viewers in M2. Mirrors kart visibility + ability targeting.
+-- AbilityActivated only reaches clients on the activator's EXACT layer, so a cast in match M1 isn't
+-- shown to viewers in M2 — nor a free-roam cast (training) to anyone racing.
 local function fireActivated(remote: RemoteEvent, ownerUserId: number, abilityId: string, forcedVictimId: number?, act: any)
 	local layer = layerForOwner(ownerUserId)
 	for _, p in Players:GetPlayers() do
-		if MatchLayer.shares(layer, MatchLayer.viewLayer(p)) then
+		if MatchLayer.hears(layer, MatchLayer.viewLayer(p)) then
 			remote:FireClient(p, ownerUserId, abilityId, forcedVictimId, act)
 		end
 	end
@@ -263,13 +262,12 @@ local function grantRamWindow(ownerUserId: number, cfg: any)
 end
 
 function AbilityService.tryActivate(player: Player, abilityId: string, act: any?): (boolean, string?, number)
-	-- Castable while: the legacy global race is running (LapService:IsRacing), OR the player is
-	-- in the training area (InTraining), OR the player is in an instanced match (MatchId set —
-	-- those run on a per-match LapTracker, not the global LapService). Otherwise blocked
-	-- (lobby / intermission). Admin forceActivate bypasses this (doesn't go through tryActivate).
+	-- Castable while: the player is in the training area (InTraining), OR in an instanced match
+	-- (MatchId set). Otherwise blocked (lobby / intermission). Admin forceActivate bypasses this
+	-- (doesn't go through tryActivate).
 	local matchId = player:GetAttribute("MatchId")
 	local inMatch = typeof(matchId) == "string" and matchId ~= ""
-	if not LapService:IsRacing() and player:GetAttribute("InTraining") ~= true and not inMatch then
+	if player:GetAttribute("InTraining") ~= true and not inMatch then
 		return false, "not-racing", 0
 	end
 	-- Set by Match when the race ends: MatchId (and so `inMatch`) outlives the racing phase, and a cast
@@ -459,7 +457,7 @@ function AbilityService.broadcastBotAnim(ownerId: number, anim: any)
 	local relay = ensureRemote("KartAnimRelay")
 	local layer = layerForOwner(ownerId)
 	for _, p in Players:GetPlayers() do
-		if MatchLayer.shares(layer, MatchLayer.viewLayer(p)) then
+		if MatchLayer.hears(layer, MatchLayer.viewLayer(p)) then
 			relay:FireClient(p, ownerId, clean)
 		end
 	end
@@ -961,7 +959,7 @@ function AbilityService:Start()
 		local ownerId = player.UserId
 		local layer = layerForOwner(ownerId)
 		for _, other in Players:GetPlayers() do
-			if other ~= player and MatchLayer.shares(layer, MatchLayer.viewLayer(other)) then
+			if other ~= player and MatchLayer.hears(layer, MatchLayer.viewLayer(other)) then
 				animRelay:FireClient(other, ownerId, clean)
 			end
 		end

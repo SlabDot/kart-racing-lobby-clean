@@ -15,6 +15,7 @@ local RunService = game:GetService("RunService")
 local MatchLayer = require(script.Parent:WaitForChild("MatchLayer"))
 local RateLimit = require(script.Parent:WaitForChild("RateLimit"))
 local Karts = require(script.Parent:WaitForChild("Abilities"):WaitForChild("Util"):WaitForChild("Karts"))
+local DisplayName = require(script.Parent:WaitForChild("DisplayName"))
 
 local ActionFeed = {}
 
@@ -154,7 +155,7 @@ end
 local function nameFor(userId: number): string
 	local player = Players:GetPlayerByUserId(userId)
 	if player then
-		return player.DisplayName
+		return DisplayName.clip(player.DisplayName)
 	end
 	local kart = Karts.findByOwner(userId)
 	if not (kart and kart:GetAttribute("SimBot")) then
@@ -207,7 +208,7 @@ local function emit(casterId: number, victims: { number }?, abilityId: string)
 		end
 	end
 	for _, viewer in Players:GetPlayers() do
-		if MatchLayer.shares(layer, MatchLayer.viewLayer(viewer)) then
+		if MatchLayer.hears(layer, MatchLayer.viewLayer(viewer)) then
 			event:FireClient(viewer, casterId, casterName, victimId, victimName, abilityId, skinId)
 		end
 	end

@@ -12,7 +12,7 @@ IconConfig.LIGHTNING = "rbxassetid://137193378703612"
 IconConfig.TROPHY = "rbxassetid://97432506055931"
 IconConfig.GIFT = "rbxassetid://132570460183604"
 IconConfig.HOURGLASS = "rbxassetid://133775724317614"
-IconConfig.PREMIUM = "rbxassetid://76608437699798"
+IconConfig.PREMIUM = "rbxassetid://128238734741429"
 
 -- Volts. Named for the CURRENCY, not the art, so a re-skin is one line here rather than a hunt for
 -- every place a bolt happens to be drawn. NOT the LIGHTNING glyph above: this is the bolt the stock

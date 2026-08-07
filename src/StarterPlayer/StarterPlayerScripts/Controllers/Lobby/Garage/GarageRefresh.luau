@@ -241,6 +241,29 @@ local function skinDescription(kartId: string, kartDesc: any): string
 	return (kartDesc and kartDesc.Description) or ""
 end
 
+-- Title + art for the same focus the description follows. Without this the panel named the KART while
+-- describing the focused paint/skin, so an owned one read "Kart 5" over someone else's copy. "Default"
+-- is the kart's own look, so it keeps the kart's name and art.
+local function skinDisplay(kartId: string, kartDesc: any): (string, string?)
+	local name = (kartDesc and kartDesc.Name) or kartId
+	local image = if kartDesc then GarageRefresh.kartTileImage(kartDesc) else nil
+	if S.subMode == "paint" and S.selectedSkin ~= "Default" then
+		local skin = KartShopConfig.skinById(S.selectedSkin)
+		if skin then
+			name = skin.Name
+		end
+	elseif S.subMode == "skins" and S.selectedModelSkin ~= "Default" then
+		local skin = KartSkinConfig.skinById(kartId, S.selectedModelSkin)
+		if skin then
+			name = skin.Name
+			if type(skin.Icon) == "string" and #skin.Icon > 0 then
+				image = skin.Icon
+			end
+		end
+	end
+	return name, image
+end
+
 -- Can't afford it. The balance is what's wrong, so the balance is what reacts, and the balance is the
 -- lobby Volts pill now — the garage's own currency widget was retired, so the flash belongs to whoever
 -- owns the pill. Paired with GarageAudio.denied.
@@ -351,18 +374,27 @@ local function refreshKart()
 		})
 	end
 
-	setDual(S.nameLabel, S.nameShadow, desc.Name)
+	local focusName, focusImage = skinDisplay(kartId, desc)
+	setDual(S.nameLabel, S.nameShadow, focusName)
 	setDual(S.descLabel, S.descShadow, skinDescription(kartId, desc))
 	if S.iconLabel then
 		-- Same split as the tiles: desc.Icon is an emoji, not an asset, so it must not go in the
 		-- image slot. Falls back to a skin's icon when the kart has no art of its own.
-		IconBadge.apply(S.iconLabel, GarageRefresh.kartTileImage(desc), desc.Icon or "🏎️")
+		IconBadge.apply(S.iconLabel, focusImage, desc.Icon or "🏎️")
 	end
+	local paintSkin = if S.subMode == "paint" and S.selectedSkin ~= "Default"
+		then KartShopConfig.skinById(S.selectedSkin) else nil
 	if S.cardGlow then
-		setAccent(rarity)
+		setAccent(if paintSkin then paintSkin.Color else rarity)
 	end
 
-	if owned then
+	if owned and paintSkin then
+		-- A paint has no tier (KartSkinConfig gives Rarity to model skins only), so the line says what
+		-- the panel is describing instead of borrowing the kart's tier. Matches the locked view's
+		-- "🔒 Paint", and the swatch colour is the accent.
+		setDual(S.rarityText, S.rarityShadow, "Paint")
+		setRarityAccent(paintSkin.Color)
+	elseif owned then
 		setDual(S.rarityText, S.rarityShadow, shownRarity)
 		setRarityTier(shownRarity)
 	else
@@ -584,6 +616,10 @@ local function refreshSkinBuy(name: string, subtitle: string, rarity: string?, a
 	-- panel was leaving whatever the last item wrote sitting under the price.
 	local desc = S.currentKart()
 	setDual(S.descLabel, S.descShadow, skinDescription(desc and desc.Id or "", desc))
+	if S.iconLabel then
+		local _, image = skinDisplay(desc and desc.Id or "", desc)
+		IconBadge.apply(S.iconLabel, image, (desc and desc.Icon) or "🏎️")
+	end
 	if rarity then
 		setRarityTier(rarity)
 	else
@@ -610,13 +646,13 @@ local function lockedPaintFocus(): { name: string, color: Color3, price: number 
 	return s and { name = s.Name, color = s.Color, price = s.Price }
 end
 
-local function lockedModelSkinFocus(): { name: string, rarity: string, price: number }?
+local function lockedModelSkinFocus(): { name: string, rarity: string, price: number, from: string? }?
 	if S.subMode ~= "skins" or S.selectedModelSkin == "Default" or Data.ownsModelSkin(S.selectedModelSkin) then
 		return nil
 	end
 	local desc = S.currentKart()
 	local s = desc and KartSkinConfig.skinById(desc.Id, S.selectedModelSkin)
-	return s and { name = s.Name, rarity = s.Rarity, price = s.Price }
+	return s and { name = s.Name, rarity = s.Rarity, price = s.Price, from = KartSkinConfig.obtainedFrom(s) }
 end
 
 -- The one bottom tile currently selected (kart index / ability index / chosen paint / chosen skin).
@@ -1078,7 +1114,10 @@ function GarageRefresh.refresh()
 		if paint then
 			refreshSkinBuy(paint.name, "🔒 Paint", nil, paint.color, paint.price, { kind = "Paints", id = S.selectedSkin })
 		elseif model then
-			refreshSkinBuy(model.name, "🔒 " .. model.rarity, model.rarity, RarityConfig.color(model.rarity),
+			-- A skin no button can sell (a gamepass one) says where it DOES come from, or the card
+			-- is a rarity line over two hidden buttons and no way to tell what to do about it.
+			local subtitle = if model.from then `🔒 {model.rarity} · {model.from}` else "🔒 " .. model.rarity
+			refreshSkinBuy(model.name, subtitle, model.rarity, RarityConfig.color(model.rarity),
 				model.price, { kind = "ModelSkins", id = S.selectedModelSkin })
 		else
 			refreshKart()

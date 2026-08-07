@@ -13,6 +13,8 @@ local AbilityPreviews = require(script:FindFirstAncestor("Controllers"):WaitForC
 local KartShopConfig = require(ReplicatedStorage.Config.KartShopConfig)
 local Cfg = require(script.Parent:WaitForChild("KartShowcaseConfig"))
 local GarageCamera = require(script.Parent:WaitForChild("GarageCamera"))
+local GarageCoat = require(script.Parent:WaitForChild("GarageCoat"))
+local GarageSpray = require(script.Parent:WaitForChild("GarageSpray"))
 local GarageShowroom = require(script.Parent:WaitForChild("GarageShowroom"))
 local S = require(script.Parent:WaitForChild("GarageState"))
 local Data = require(script.Parent:WaitForChild("GarageData"))
@@ -63,7 +65,12 @@ end
 -- destroy and re-place the kart, which detached the driver and re-seated them — and re-seating reloads
 -- the idle clip, so every step along the paint strip snapped the animation back to frame 0. That
 -- restart is what read as the character glitching.
-function GarageFocus.replaceSkin(skinId: string)
+-- `animate` sprays it on — the cans, the cloud and the wrap sweeping under them (see sprayTo). EVERY
+-- paint switch the player causes takes it: stepping the rail, clicking a tile, equipping, and the
+-- revert when they leave the strip. Switching paint IS the spray, so there is only one way it looks.
+-- It stays opt-IN because the beats that hide a swap on purpose — the unlock's strip, and the repaint
+-- its own sweep is about to replay — must land in one frame with nothing on top of them.
+function GarageFocus.replaceSkin(skinId: string, animate: boolean?)
 	local pad = GarageFocus.pad()
 	if not (pad and pad.kart) then
 		return
@@ -74,7 +81,50 @@ function GarageFocus.replaceSkin(skinId: string)
 	if pad.kart:GetAttribute("GarageLocked") == true then
 		return
 	end
+	if animate and GarageFocus.sprayTo(skinId) then
+		return
+	end
 	KartShopConfig.applySkin(pad.kart, skinId)
+end
+
+-- PUTTING A PAINT ON is what the cans are for — not buying one. A wrap can arrive from a shelf, a
+-- pack, a gift or a rail step, and only one of those is a purchase, so the beat belongs to the moment
+-- the colour lands rather than to the till. Stepping the paint rail plays the whole thing: cans in,
+-- hiss, cloud, and the wrap sweeping on underneath it.
+--
+-- The wrap lands on the JETS, not on the press, so a step that is superseded before its cans open
+-- would leave the kart on the previous colour while the rail says otherwise. `pending` is that debt:
+-- the next step pays it instantly before starting its own.
+local pending: string? = nil
+
+function GarageFocus.sprayTo(skinId: string): boolean
+	local pad = GarageFocus.pad()
+	if not (pad and pad.kart and pad.kart:GetAttribute("GarageLocked") ~= true) then
+		return false
+	end
+	if pending and pending ~= skinId then
+		KartShopConfig.applySkin(pad.kart, pending)
+	end
+	pending = skinId
+	local kart = pad.kart
+	local skin = KartShopConfig.skinById(skinId)
+	local played = GarageSpray.play(pad, {
+		color = if skin then skin.Color else Color3.new(1, 1, 1),
+		skinId = skinId,
+		kind = "wrap",
+		onCover = function()
+			pending = nil
+			GarageCoat.swap(kart, function()
+				KartShopConfig.applySkin(kart, skinId)
+			end, Cfg.Spray.WAVE)
+		end,
+	})
+	-- Straight on, not back through replaceSkin: that would ask for the spray again and never return.
+	if not played then
+		pending = nil
+		KartShopConfig.applySkin(kart, skinId)
+	end
+	return played
 end
 
 -- A model skin swaps the whole body, so the footprint changes and the hero shot has to re-frame —

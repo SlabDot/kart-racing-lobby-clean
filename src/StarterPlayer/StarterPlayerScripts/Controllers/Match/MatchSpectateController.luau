@@ -15,6 +15,7 @@ local ContextActionService = game:GetService("ContextActionService")
 local RunService = game:GetService("RunService")
 
 local Import = require(script:FindFirstAncestor("Controllers").Shared.Import)
+local DisplayName = Import("Scripts/DisplayName")
 local Network = Import("Scripts/Network")
 local MatchScene = Import("Scripts/MatchScene")
 local UI = Import("UI")
@@ -114,14 +115,15 @@ local function nothingToWatch()
 end
 
 local function setName(display: string, user: string?)
+	local clipped = DisplayName.clip(display)
 	if nameLabel then
-		nameLabel.Text = display
+		nameLabel.Text = clipped
 	end
 	if nameShadow then
-		nameShadow.Text = display -- keep the drop-shadow in sync with the name
+		nameShadow.Text = clipped -- keep the drop-shadow in sync with the name
 	end
 	if userLabel then
-		userLabel.Text = if user then "@" .. user else ""
+		userLabel.Text = if user then DisplayName.clipUser(user) else ""
 	end
 end
 

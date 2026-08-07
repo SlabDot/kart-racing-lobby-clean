@@ -4,7 +4,14 @@
 	its OWN map instance (its own arena slot), so a LapTracker is handed THAT instance's lap-detection
 	part + checkpoints (from the match's mapHandle) and only watches its own racers crossing them,
 	sending lap/standings events to its match's members via `send` (not FireAllClients). Closure-table
-	handle (no metatables), driven by Match. Mirrors LapService's checkpoint-validated, swept-finish logic.
+	handle (no metatables), driven by Match.
+
+	A lap is a forward crossing of the racer's own grid seam on the RoadNodes chain, gated on having
+	visited LAP_NODE_FRACTION of the nodes since the last one. Nodes are the gate rather than the map's
+	3-4 Checkpoints because four gates are far too coarse to catch a skip. Position on the chain is
+	re-read every poll, never accumulated: a running distance total drifts off the racing line the
+	instant anything is clipped or teleported, and it takes the lap boundary and the standings with it.
+	Maps with no usable RoadNodes still fall back to the finish-plane + checkpoint path below.
 
 	send(remoteName, payload) — fan out to this match's recipients (members + spectators).
 ]]
@@ -33,16 +40,30 @@ local FINISH_HALF_WIDTH = 45
 local PROGRESS_INTERVAL = 1 / 12
 local POSITION_INTERVAL = 0.4
 
--- Anti-cheat backstop (docs/anticheat.md). Positions arrive from the driver's client, so a spoofed
--- one could otherwise be spent directly on laps + standings + the payout that hangs off them. Each
--- racer's credited travel comes out of a bucket refilling at their kart's plausible top speed, so
--- progress can never outrun what the kart could physically have driven. The bucket (rather than a
--- flat per-poll cap) is what keeps a legitimate fling or knockback fully credited -- it is one large
--- displacement, not sustained speed, and PoseGuard already bounds it to a shorter burst than this.
-local PROGRESS_BURST_SECONDS = 1.5
--- A poll longer than this (a server hitch) refills at most this much, so nobody banks credit for
--- time the race wasn't advancing.
+-- A poll longer than this (a server hitch) is clamped, so a stall can't be read as a teleport.
 local PROGRESS_MAX_DT = 0.5
+
+-- LAP GATE. A lap is a seam crossing that the racer EARNED by actually visiting the road, measured as
+-- the fraction of this map's nodes touched since the last counted lap. Nodes replaced the old 3-4
+-- Checkpoints because 4 gates are too coarse to catch a real skip; a node chain is a gate every few
+-- studs. Well below 1.0 on purpose -- an intended shortcut cuts a corner and legitimately misses the
+-- nodes around it, so demanding every node would reject the fast line. 0.5 is set for how fat this
+-- game's shortcuts are; it buys leniency at the cost of tolerating a half-track skip, so raise it if a
+-- map is ever found to be cuttable in half.
+local LAP_NODE_FRACTION = 0.5
+-- Nodes are marked between polls, not per node, so a normally-driven gap gets filled in. Past this the
+-- gap wasn't DRIVEN (a fling, a rescue, a fold-back rescan, a cut across the map) and only the landing
+-- node is marked -- leaving the skipped ones unvisited, which is precisely what the gate measures.
+-- Sized above one poll of honest travel: ~4.6 nodes at racing pace on 4-stud spacing at PROGRESS_INTERVAL.
+local NODE_FILL_MAX = 12
+-- TELEPORT DETECTION. Respawns, fall rescues, unstucks and PoseGuard snap-backs move a kart without it
+-- driving there, and billing that as travel is what used to desync lap counting permanently. Detected
+-- here off world displacement (NOT road progress -- a shortcut covers road fast while covering studs
+-- normally, so a progress-based test punishes exactly the line we want to allow). A detected jump
+-- re-seeds the tracker without marking nodes or counting a crossing, so it is worth nothing and costs
+-- nothing. Horizontal only, matching RoadPath: a void fall must not read as a teleport, its rescue must.
+local TELEPORT_SLOP = 1.5
+local TELEPORT_MIN_STUDS = 40
 
 -- Off-track guard. OPTIONAL and OFF by default -- arm it with workspace Kart_OffTrackGuard = true.
 -- The pose budget bounds how fast a kart moves but not WHERE it is, so a modified client can hover
@@ -100,19 +121,55 @@ type RacerState = {
 	prevFwd: number?,
 	lastRejectAt: number,
 	nodeIdx: number, -- position on the RoadNodes chain (0 = map has no path; fall back to checkpoints)
-	progress: number?, -- distance travelled along the racing line (node units); the ranking scalar (nil w/o nodes)
-	-- Node-loop lap counting (maps with a RoadNodes path): u = unwrapped loop coordinate accumulated via
-	-- loopDelta; spawnU = u at the grid. lap = floor((u - spawnU) / nodeCount). prevS = last wrapped coord.
-	u: number?,
-	spawnU: number?,
+	progress: number?, -- lap * nodeCount + position within the lap; the ranking scalar (nil w/o nodes)
+	-- Node-loop lap counting (maps with a RoadNodes path). seamS is the racer's own grid coordinate on
+	-- the chain, so lap N lands at the point they started from however the LapDetection part is placed.
+	-- prevS is the last wrapped coordinate; a lap is prevS -> curS crossing seamS forward with enough of
+	-- `visited` filled. Deliberately NOT an accumulator: a distance total drifts off the racing line the
+	-- moment anything is clipped or teleported, and takes the lap boundary with it.
+	seamS: number?,
 	prevS: number?,
-	stepBudget: number?, -- node units of travel this racer may still be credited for (see above)
+	prevPos: Vector3?, -- last polled world position, for teleport detection
+	visited: { [number]: boolean }?, -- nodes touched since the last counted lap
+	visitedCount: number?,
 	offTrackSince: number?,
 	dbgSection: number?, -- last logged quarter-of-lap (0..3), so section changes print once
 }
 
 local function kartByOwner(ownerId: number): Model?
 	return MatchScene.findByOwner(ownerId)
+end
+
+-- Mark the nodes between two tracked indices, walking FORWARD around the loop (fromIdx exclusive,
+-- toIdx inclusive). A gap wider than NODE_FILL_MAX marks only the landing node -- see NODE_FILL_MAX.
+local function markVisited(state: RacerState, fromIdx: number, toIdx: number, nodes: number)
+	local visited = state.visited
+	if not visited then
+		return
+	end
+	local function mark(i: number)
+		if not visited[i] then
+			visited[i] = true
+			state.visitedCount = (state.visitedCount or 0) + 1
+		end
+	end
+	local gap = (toIdx - fromIdx) % nodes
+	if gap == 0 or gap > NODE_FILL_MAX then
+		mark(toIdx)
+		return
+	end
+	for k = 1, gap do
+		mark((fromIdx + k - 1) % nodes + 1)
+	end
+end
+
+local function clearVisited(state: RacerState)
+	state.visited = {}
+	state.visitedCount = 0
+	if state.nodeIdx > 0 then
+		state.visited[state.nodeIdx] = true
+		state.visitedCount = 1
+	end
 end
 
 -- Lazy + cold: only ever reached by the off-track guard, and requiring KartService at load would pull
@@ -136,7 +193,6 @@ function LapTracker.new(mapName: string, gameLogic: Instance?, lapPart: BasePart
 	local racers: { [Player]: RacerState } = {}
 	local checkpoints: { Vector3 } = {}
 	local nodePath: RoadPath.Path? = nil
-	local nodeSpacing = 1 -- mean studs per node; converts a speed cap into node units
 	local lastAdvanceAt = 0
 	local finishPos: Vector3?, finishFwd: Vector3?, finishRight: Vector3? = nil, nil, nil
 	local raceStartedAt = 0
@@ -250,12 +306,13 @@ function LapTracker.new(mapName: string, gameLogic: Instance?, lapPart: BasePart
 					state.nextCp = reached + 1
 				end
 			end
-			-- Primary: node-loop lap counting. Track the racer along the RoadNodes racing line, accumulate
-			-- unwrapped travel (u), and derive the lap from full loops completed since the grid. A lap needs a
-			-- whole forward loop of node travel, so there's no shortcut to farm and no finish plane / lateral
-			-- gate to mis-tune; progress (u - spawnU) doubles as the ranking scalar.
-			if nodePath and state.u and state.spawnU and state.prevS then
+			-- Primary: node-loop lap counting. A lap is a forward crossing of the racer's own grid seam,
+			-- gated on having actually visited LAP_NODE_FRACTION of the chain since the last one. Position
+			-- on the chain is read fresh every poll rather than accumulated, so nothing -- a clip, a fling,
+			-- a respawn -- can drift the lap boundary off the line the way a distance total does.
+			if nodePath and state.seamS and state.prevS and state.prevPos then
 				local nodes = #nodePath.positions
+				local prevIdx = state.nodeIdx
 				state.nodeIdx = RoadPath.track(nodePath, p, state.nodeIdx, NODE_WINDOW)
 				if offTrackArmed then
 					local node = nodePath.positions[state.nodeIdx]
@@ -274,36 +331,65 @@ function LapTracker.new(mapName: string, gameLogic: Instance?, lapPart: BasePart
 					end
 				end
 				local curS = RoadPath.progress(nodePath, p, state.nodeIdx)
-				-- Credit travel only up to what this kart could have driven. prevS still follows the
-				-- racer's real position -- we cap what a step is WORTH, we don't pretend they're
-				-- somewhere else, so a spoofed jump simply buys nothing.
-				-- Burst sizes the ceiling, sustained sizes the refill -- same split as PoseGuard, and for
-				-- the same reason: refilling at peak means 2x base forever buys 2x the laps.
-				local burstPerSecond = KartRegistry.plausibleTopSpeed(state.userId) / nodeSpacing
-				local perSecond = KartRegistry.sustainedTopSpeed(state.userId) / nodeSpacing
-				local budget = math.min(
-					burstPerSecond * PROGRESS_BURST_SECONDS,
-					(state.stepBudget or 0) + perSecond * dt)
-				local raw = loopDelta(curS, state.prevS, nodes)
-				local spend = math.min(math.abs(raw), budget)
-				state.stepBudget = budget - spend
-				state.u += if raw >= 0 then spend else -spend
+				local prevRel = (state.prevS - state.seamS) % nodes
+				local curRel = (curS - state.seamS) % nodes
+				local step = loopDelta(curS, state.prevS, nodes)
+
+				-- Moved further than the kart could have driven: something repositioned it. Re-seed and
+				-- charge nothing either way -- no nodes marked, no crossing tested.
+				local dxw, dzw = p.X - state.prevPos.X, p.Z - state.prevPos.Z
+				local worldStep = math.sqrt(dxw * dxw + dzw * dzw)
+				local teleportStuds = math.max(
+					KartRegistry.plausibleTopSpeed(state.userId) * dt * TELEPORT_SLOP,
+					TELEPORT_MIN_STUDS)
+				if worldStep > teleportStuds then
+					lapLog("%s repositioned %.0f studs (>%.0f) — re-seeding, no lap credit",
+						state.name, worldStep, teleportStuds)
+					state.prevS = curS
+					state.prevPos = p
+					state.progress = state.lap * nodes + curRel
+					continue
+				end
+
+				markVisited(state, prevIdx, state.nodeIdx, nodes)
 				state.prevS = curS
-				local dist = state.u - state.spawnU
-				state.progress = dist
-				local section = math.floor((dist % nodes) / nodes * 4) -- 0..3 quarter of the current lap
+				state.prevPos = p
+				-- Ranking = laps EARNED plus honest position within the current one. A skip can't buy rank
+				-- because it can't buy the lap, and the within-lap term is read off a PoseGuard-clamped
+				-- position, so neither half needs a second speed cap of its own.
+				state.progress = state.lap * nodes + curRel
+
+				local section = math.floor(curRel / nodes * 4) -- 0..3 quarter of the current lap
 				if section ~= state.dbgSection then
-					lapLog("%s at %d%% of lap %d (node %d/%d, dist %.0f)", state.name, section * 25, state.lap + 1, state.nodeIdx, nodes, dist)
+					lapLog("%s at %d%% of lap %d (node %d/%d, nodes hit %d/%d)", state.name, section * 25,
+						state.lap + 1, state.nodeIdx, nodes, state.visitedCount or 0, nodes)
 					state.dbgSection = section
 				end
-				local lap = math.max(0, math.floor(dist / nodes))
-				if lap > state.lap then
-					state.lap = lap
-					state.lastLapAt = now
-					state.nextCp = 1 -- re-arm the checkpoint log for the new lap
-					state.misses = 0
-					lapLog("%s ✓ COMPLETED lap %d (dist %.0f / %d nodes)", state.name, lap, dist, nodes)
-					announceLap(state)
+
+				-- Forward crossing of the seam: travelling forward, the seam-relative coordinate climbs and
+				-- wraps back to ~0 as it passes. Reversing over the line steps it backward and counts nothing.
+				local crossed = step >= 0 and curRel < prevRel
+				if crossed then
+					local needed = math.ceil(nodes * LAP_NODE_FRACTION)
+					local hit = state.visitedCount or 0
+					if now - state.lastLapAt < (mapConfig and mapConfig.MinLapTime or 0) then
+						lapLog("%s crossed the line too soon after lap %d — ignored", state.name, state.lap)
+					elseif hit < needed then
+						lapLog("%s lap REJECTED: only %d/%d nodes visited (need %d)", state.name, hit, nodes, needed)
+						if now - state.lastRejectAt > 2 then
+							state.lastRejectAt = now
+							send("LapRejected", { userId = state.userId })
+						end
+					else
+						state.lap += 1
+						state.lastLapAt = now
+						state.nextCp = 1 -- re-arm the checkpoint log for the new lap
+						state.misses = 0
+						clearVisited(state)
+						state.progress = state.lap * nodes + curRel
+						lapLog("%s ✓ COMPLETED lap %d (%d/%d nodes visited)", state.name, state.lap, hit, nodes)
+						announceLap(state)
+					end
 				end
 				continue
 			end
@@ -433,7 +519,6 @@ function LapTracker.new(mapName: string, gameLogic: Instance?, lapPart: BasePart
 		end
 
 		nodePath = RoadPath.read(gameLogic)
-		nodeSpacing = if nodePath then RoadPath.meanSpacing(nodePath) else 1
 		lastAdvanceAt = raceStartedAt
 
 		finishPos = lapPart and lapPart.Position or nil
@@ -459,12 +544,11 @@ function LapTracker.new(mapName: string, gameLogic: Instance?, lapPart: BasePart
 			local kart = kartByOwner(player.UserId)
 			local body = kart and kart:FindFirstChild("Body")
 			local startPos = (body and body:IsA("BasePart")) and body.Position or finishPos
-			-- Grid coordinate on the racing line: laps are counted as full loops travelled from here, so the
-			-- start-line pass (grid sits just behind the line) is lap 0 and the first completed loop is lap 1 —
-			-- consistent regardless of where the LapDetection part sits relative to the grid.
+			-- Grid coordinate on the racing line. It is this racer's own seam, so lap N lands where they
+			-- started — consistent regardless of where the LapDetection part sits relative to the grid.
 			local startIdx = if nodePath and startPos then RoadPath.nearestIndex(nodePath, startPos) else 0
-			local spawnU = if nodePath and startPos then RoadPath.progress(nodePath, startPos, startIdx) else nil
-			racers[player] = {
+			local seamS = if nodePath and startPos then RoadPath.progress(nodePath, startPos, startIdx) else nil
+			local state: RacerState = {
 				userId = player.UserId,
 				name = player.Name,
 				lap = 0,
@@ -474,11 +558,13 @@ function LapTracker.new(mapName: string, gameLogic: Instance?, lapPart: BasePart
 				prevFwd = if startPos then signedFwd(startPos) else nil,
 				lastRejectAt = 0,
 				nodeIdx = startIdx,
-				u = spawnU,
-				spawnU = spawnU,
-				prevS = spawnU,
-				stepBudget = 0,
+				seamS = seamS,
+				prevS = seamS,
+				prevPos = startPos,
+				progress = if seamS then 0 else nil,
 			}
+			clearVisited(state)
+			racers[player] = state
 		end
 
 		lapLog("start '%s': mode=%s nodes=%d checkpoints=%d racers=%d", mapName,

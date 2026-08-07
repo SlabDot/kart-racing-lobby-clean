@@ -223,16 +223,35 @@ function MatchManager:Begin(party: { players: { Player }, teams: { { number } }?
 
 	counter += 1
 	local id = "M" .. counter
-	local match = Match.new(id, players, candidates, teams, function(m)
-		if active[m.id] then
-			active[m.id] = nil
+
+	-- ONE idempotent release, called by both the normal end and the run-error path. It used to be two
+	-- copies of the same three lines, and freeing an arena slot TWICE is not harmless: the second free
+	-- hands out a slot a later match is already loaded into, and two arenas at one offset puts two
+	-- matches in the same coordinates — exactly what the slot system exists to prevent. Reachable
+	-- because teardown calls onEnd unprotected, so anything throwing in there (RematchService.close)
+	-- surfaces as run() throwing, after the slot was already given back.
+	local released = false
+	local function release()
+		if released then
+			return
+		end
+		released = true
+		if active[id] then
+			active[id] = nil
 			activeCount -= 1
 		end
 		freeSlot(slotIndex)
 		-- After freeSlot: a rematch relaunches straight into the slot this match just gave up.
-		RematchService.close(m.id)
+		RematchService.close(id)
+	end
+
+	local match = Match.new(id, players, candidates, teams, function(m)
+		release()
 		Log.print(`[MatchManager] match {m.id} ended ({activeCount} active)`)
 	end, party.bots, slotOffset, party.botTeamIds, party.modeId)
+	-- Debug isolation runs (MatchDebug.startSplit) are one player per match on purpose; everything
+	-- else has to have someone to race, or Match calls itself off.
+	match.soloOk = party.solo == true
 	active[id] = match
 	activeCount += 1
 	RematchService.open(id, players, {
@@ -249,12 +268,7 @@ function MatchManager:Begin(party: { players: { Player }, teams: { { number } }?
 		local ok, err = pcall(match.run)
 		if not ok then
 			warn(`[MatchManager] match {id} error: {err}`)
-			if active[id] then
-				active[id] = nil
-				activeCount -= 1
-			end
-			freeSlot(slotIndex)
-			RematchService.close(id) -- run() throwing outside its own teardown would strand the session
+			release() -- run() throwing outside its own teardown would strand the session
 		end
 	end)
 	return id
@@ -277,6 +291,9 @@ function MatchManager:Init()
 			-- Client → server: fired when a player has locked their whole loadout, so Selection can end
 			-- early once everyone's ready instead of always burning the full SelectionTime.
 			"SelectionReady",
+			-- The loading gate (Match.awaitMapLoaded): clients ack the arena once it has streamed in
+			-- around the grid, and the server reports back how many it is still holding for.
+			"MapLoaded", "MatchLoadProgress",
 			-- Per-match vote remotes (VoteSession): created here so clients attach their listeners at
 			-- startup, before the first match's OpenVote fires.
 			"OpenVote", "VoteUpdated", "VoteResolved", "CastVote",

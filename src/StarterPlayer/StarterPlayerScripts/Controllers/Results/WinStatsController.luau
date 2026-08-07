@@ -26,6 +26,7 @@ local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local Shared = ReplicatedStorage.Scripts
 local Network = require(Shared.Network)
 local Enums = require(Shared.Enums)
+local DisplayName = require(Shared.DisplayName)
 
 local SharedUI = script.Parent.Parent:WaitForChild("Shared")
 local UI = require(SharedUI:WaitForChild("UI"))
@@ -128,8 +129,8 @@ local function fillPanel(panel: Frame?, entry: any)
 	local display = (p and p.DisplayName) or entry.name or "Racer"
 	local place = ordinal(tonumber(entry.position) or 0)
 
-	setPair(pathTo(panel, "UserPanel", "User", "DisplayName"), display)
-	setText(pathTo(panel, "UserPanel", "User", "Username", "Title"), if p then `@{p.Name}` else "")
+	setPair(pathTo(panel, "UserPanel", "User", "DisplayName"), DisplayName.clip(display))
+	setText(pathTo(panel, "UserPanel", "User", "Username", "Title"), if p then DisplayName.clipUser(p.Name) else "")
 	setPair(pathTo(panel, "UserPanel", "Tier", "Tier"), place)
 	local avatar = pathTo(panel, "UserPanel", "Model")
 	if avatar then

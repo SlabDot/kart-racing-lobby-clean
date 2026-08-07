@@ -37,12 +37,15 @@ local UIAnim = require(Controllers:WaitForChild("Shared"):WaitForChild("UIAnim")
 local Cfg = require(script.Parent:WaitForChild("KartShowcaseConfig"))
 local GarageAudio = require(script.Parent:WaitForChild("GarageAudio"))
 local GarageCamera = require(script.Parent:WaitForChild("GarageCamera"))
+local GarageCoat = require(script.Parent:WaitForChild("GarageCoat"))
 local GarageFocus = require(script.Parent:WaitForChild("GarageFocus"))
 local GarageHud = require(script.Parent:WaitForChild("GarageHud"))
 local GarageShowroom = require(script.Parent:WaitForChild("GarageShowroom"))
+local GarageSpray = require(script.Parent:WaitForChild("GarageSpray"))
 local S = require(script.Parent:WaitForChild("GarageState"))
 
 local U = Cfg.Unlock
+local Sp = Cfg.Spray
 
 local GarageUnlock = {}
 
@@ -56,6 +59,11 @@ export type Item = {
 	demo: string?, -- ability id to play once the card lands: for a kind with no world beat of its own
 	image: string?, -- art for the card's Icon slot; nil hides it rather than leaving the authored art
 	emoji: string?,
+	-- The product IS paint: cans fly in and put it on the kart, and the repaint happens under their
+	-- cloud. `skinId` is the wrap they wear; `kind` picks the hiss (see GarageAudio).
+	-- `coat`: run the wet-paint band down the body as the jets land (GarageCoat). Wraps only — a model
+	-- skin's reveal is a whole new body coming out from under a silhouette, which needs no help.
+	spray: { kind: string, skinId: string?, coat: boolean? }?,
 	reveal: (() -> ())?, -- the caller's re-place, run under the white
 }
 
@@ -131,6 +139,22 @@ local function tiered(name: string, kind: string, rarity: string?, burnLock: boo
 	}
 end
 
+-- Remember the look the kart HAS, on the frame the jets open, so the sweep at the end of the charge
+-- plays from there to the wrap that was bought.
+--
+-- It deliberately does NOT put the kart back to its equipped paint first. It used to: a wrap previews
+-- in full colour on the podium whether or not you own it (`lockedFor` excludes wraps on purpose), so
+-- the reveal had nothing to reveal, and the fix was to strip it. But every paint switch is now its own
+-- spray (GarageFocus.sprayTo), so the colour already ARRIVED by being sprayed on when it was picked —
+-- and a purchase that yanks the kart back to default to re-spray the same wrap reads as the garage
+-- forgetting what you were looking at. Buying plays over what is there.
+local function holdPaint()
+	local kart = GarageFocus.kart()
+	if kart then
+		GarageCoat.hold(kart)
+	end
+end
+
 -- nil for an id no config can name: a stale entry, or a kind this garage doesn't show. Nothing is
 -- celebrated blind — a card reading "Unlocked: Kart9" is worse than no card.
 local function describe(field: string, id: string): Item?
@@ -162,6 +186,7 @@ local function describe(field: string, id: string): Item?
 		end
 		local item = tiered(skin.Name, "Kart Skin", skin.Rarity, true)
 		item.image = skin.Icon
+		item.spray = { kind = "skin" } -- the cans stay in their own livery: a model skin has no wrap colour
 		return item
 	elseif field == "OwnedAbilitySkins" then
 		local skin, abilityId = AbilitySkinConfig.findSkin(id)
@@ -175,7 +200,13 @@ local function describe(field: string, id: string): Item?
 	elseif field == "OwnedKartSkins" then
 		local paint = KartShopConfig.skinById(id)
 		-- A paint IS its colour, so the card wears the swatch where a tiered item wears its ramp.
-		return paint and { name = paint.Name, kind = "Paint", accent = paint.Color }
+		return paint
+			and {
+				name = paint.Name,
+				kind = "Paint",
+				accent = paint.Color,
+				spray = { kind = "wrap", skinId = id, coat = true },
+			}
 	end
 	return nil
 end
@@ -341,16 +372,18 @@ local function chargeLock(model: Model?, dur: number)
 end
 
 -- ...and the white coming back off the model that replaced it. Its own Highlight, destroyed after, so
--- the kart's authored contour look is untouched.
-local function washOff(model: Model?)
+-- the kart's authored contour look is untouched. A sprayed item washes off in the PAINT's colour
+-- instead: the kart comes out of the cloud still wet with what was just put on it.
+local function washOff(model: Model?, tint: Color3?)
 	if not (model and model.Parent) then
 		return
 	end
+	local wet = tint or Color3.new(1, 1, 1)
 	local hl = Instance.new("Highlight")
 	hl.DepthMode = Enum.HighlightDepthMode.Occluded
-	hl.FillColor = Color3.new(1, 1, 1)
+	hl.FillColor = wet
 	hl.FillTransparency = 0.25
-	hl.OutlineColor = Color3.new(1, 1, 1)
+	hl.OutlineColor = wet
 	hl.OutlineTransparency = 0
 	hl.Adornee = model
 	hl.Parent = model
@@ -536,6 +569,8 @@ function GarageUnlock.stop()
 	-- with no buttons.
 	GarageHud.stow(false)
 	GarageCamera.setPreview(nil, nil)
+	GarageSpray.stop()
+	GarageCoat.stop() -- a garage closed mid-coat must not leave the kart lit
 	GarageShowroom.clearFlash()
 	GarageShowroom.spotlight(nil)
 end
@@ -554,6 +589,11 @@ local function start(item: Item): boolean
 	-- The tier's charge, floored so the chrome is always clear of the screen before the flash lands.
 	-- Everything on the way in is timed off THIS, not off T.charge.
 	local charge = math.max(T.charge, U.STOW_OUT)
+	-- Paint takes as long as the cans take: the charge runs until their cloud is thick, because that is
+	-- the frame the reveal repaints under. A tier's own charge is far too short for a can to fly in.
+	if item.spray then
+		charge = math.max(charge, GarageSpray.COAT_AT)
+	end
 	token += 1
 	local my = token
 	hideCard()
@@ -580,6 +620,23 @@ local function start(item: Item): boolean
 	if item.burnLock then
 		chargeLock(pad.kart, charge)
 	end
+	if item.spray then
+		-- The hiss is the cans'. Without them (no template in the place, an empty pad) it still has to be
+		-- heard, or the rattle the press played is left hanging with no answer.
+		local sprayed = GarageSpray.play(pad, {
+			color = item.accent,
+			skinId = item.spray.skinId,
+			kind = item.spray.kind,
+			onCover = if item.spray.coat then holdPaint else nil,
+		})
+		if not sprayed then
+			task.delay(Cfg.Spray.IN, function()
+				if token == my then
+					GarageAudio.hiss(item.spray.kind)
+				end
+			end)
+		end
+	end
 	if T.strobe > 0 then
 		strobeStand(pad, T, my)
 	end
@@ -595,11 +652,35 @@ local function start(item: Item): boolean
 		end
 		-- Re-read the pad: the reveal above may have replaced the model standing on it.
 		local live = GarageFocus.pad() or pad
-		if item.burnLock then
-			washOff(live.kart)
+		-- The wrap the reveal just applied, handed back out panel by panel from where the strip left the
+		-- kart — so the paint is seen ARRIVING. The colour then settles over it once the wave is
+		-- through. A wrap the sweep can't run on (a locked kart, a strip that never happened) falls
+		-- back to the flat wash, which is all it ever had.
+		-- Put the bought wrap on OURSELVES rather than trusting the reveal to have done it. On the Robux
+		-- path the reveal ran before the beat even started (see play), so by now the only thing that has
+		-- touched the kart is the strip — and a sweep that captured THAT would play the old paint onto
+		-- the old paint and leave it there. Idempotent when the reveal did do it.
+		if item.spray and item.spray.coat and item.spray.skinId then
+			GarageFocus.replaceSkin(item.spray.skinId)
+		end
+		local coated = item.spray and item.spray.coat and GarageCoat.sweep(live.kart, Sp.WAVE)
+		if coated then
+			task.delay(Sp.WAVE, function()
+				if token == my then
+					GarageCoat.wet(live.kart, item.accent)
+				end
+			end)
+		elseif item.burnLock or item.spray then
+			washOff(live.kart, if item.spray then item.accent else nil)
 		end
 		GarageShowroom.flashStand(live, U.FLASH)
-		GarageShowroom.triggerRise(live, U.RISE, nil, T.spin)
+		-- NOT for a paint. The disc dropping and lifting is the podium PRESENTING something new — right
+		-- for a kart or a body swap, wrong for a colour landing on the kart already standing there: the
+		-- bob reads as the stand hiccupping under a car that never left it.
+		-- A model skin still rises: that one IS a new body arriving.
+		if not (item.spray and item.spray.coat) then
+			GarageShowroom.triggerRise(live, U.RISE, nil, T.spin)
+		end
 		-- The turntable squares the item up to the camera for the top tiers instead of leaving it to
 		-- drift past on its idle spin — you should be looking at the front of what you just won.
 		if T.face then

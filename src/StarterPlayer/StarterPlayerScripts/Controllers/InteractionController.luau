@@ -289,7 +289,7 @@ function InteractionController.setContext(id: string, prompt: string?, action: s
 	end
 end
 
--- Q is shared with the lobby dash, which asks whether a prompt has claimed it this frame.
+-- For anything else that wants Q: whether a prompt has claimed it this frame.
 function InteractionController.armedKey(): Enum.KeyCode?
 	if isSuppressed() or not activeAction then
 		return nil

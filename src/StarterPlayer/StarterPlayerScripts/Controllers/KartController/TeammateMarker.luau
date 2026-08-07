@@ -18,6 +18,7 @@ local Karts = require(Scripts:WaitForChild("Abilities"):WaitForChild("Util"):Wai
 local MatchLayer = require(Scripts:WaitForChild("MatchLayer"))
 local MatchScene = require(Scripts:WaitForChild("MatchScene"))
 local Import = require(script:FindFirstAncestor("Controllers").Shared.Import)
+local DisplayName = Import("Scripts/DisplayName")
 local Zones = Import("Scripts/Zones")
 local PlayerState = Import("PlayerState")
 
@@ -77,7 +78,7 @@ local function ownerNameFor(kart: Model): string
 	local owner = kart:GetAttribute("OwnerUserId")
 	if typeof(owner) ~= "number" then return kart.Name end
 	local p = Players:GetPlayerByUserId(owner)
-	return if p then p.DisplayName else kart.Name
+	return DisplayName.clip(if p then p.DisplayName else kart.Name)
 end
 
 type Plate = { gui: BillboardGui, label: TextLabel, friend: UIGradient, enemy: UIGradient }
@@ -103,7 +104,7 @@ local function buildPlate(kart: Model, body: BasePart): Plate?
 		warn("[TeammateMarker] Nameplate template needs Username -> Friend/Enemy gradients")
 		return nil
 	end
-
+	
 	gui.Name = "TeammateMarker"
 	gui.Adornee = body
 	gui.StudsOffsetWorldSpace = Vector3.new(0, STUDS_OFFSET_Y, 0)

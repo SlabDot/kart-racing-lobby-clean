@@ -143,6 +143,50 @@ Config.UnlockTier = {
 		screenFlash = 0.62, kick = 3.4, hold = 2.9, blackout = true, strobe = 3, face = true },
 }
 
+-- THE SPRAY (GarageSpray): what a bought paint LOOKS like landing on the kart. IN + COAT is the whole
+-- reason these numbers are here rather than in the module — GarageUnlock stretches its charge to that
+-- sum, so the kart's repaint happens on the frame the cloud is thickest and is never seen switching.
+Config.Spray = {
+	-- How many cans fly in: one per colour the wrap actually paints, clamped to this. A can that
+	-- sprays a colour the kart is not getting is a lie about what was bought.
+	CANS_MIN = 3,
+	CANS_MAX = 5,
+	-- The ring is measured off the kart, then pulled well INSIDE its footprint and hung above it: a can
+	-- parked at kart height, at arm's length, reads as a pipe lying beside the car. Angled down from
+	-- above it reads as a can, and the jet has a visible gap to cross. Both are span + pad, so a long
+	-- kart doesn't push the cans out of shot.
+	RADIUS_SPAN = 0.36,
+	RADIUS_PAD = 2,
+	HEIGHT_SPAN = 0.55,
+	HEIGHT_PAD = 3.2,
+	CAN_SCALE = 0.55, -- the can ships at 6.5 studs — hand-sized next to a kart, not a barrel
+	FAR = 2.6, -- multiple of the ring radius the cans start out at, off-shot
+	IN = 0.3,
+	COAT = 0.24, -- into the hiss, the cloud is thick enough to swap the paint under
+	SPRAY = 0.62,
+	OUT = 0.24,
+	SPIN = 2.8, -- rad/s the ring of cans turns while hosing
+	RATTLE = 26, -- rad/s wobble on the way in: the can being shaken
+	BOB = 0.35, -- studs of hover sway
+	JET_RATE = 120,
+	PUFF_GAP = 0.07, -- between cloud pulses
+	PUFF = 3, -- particles per pulse per can
+	FLECK = 2, -- chips of the wrap's own pattern per pulse per can; textured wraps only
+	COVER = 4, -- the first pulse is this many times a normal one: it hides the strip, not builds to it
+	-- The coat (GarageCoat): the wrap arriving panel by panel, played from whatever the kart has ON to
+	-- whatever it is being given. Nothing is ever stripped back to default first — every paint switch
+	-- is its own spray now, so a purchase plays over what is already there.
+	WAVE = 0.32, -- the bought wrap arriving, nose to tail
+	WAVE_PART = 0.12, -- the wave's soft edge: how far apart the first and last panel of one "front" are
+	COAT_PULSES = 3, -- the colour settling once the wave has passed
+	COAT_GAP = 0.11, -- between passes
+	COAT_PULSE = 0.24, -- one pass, up and back down
+	COAT_DECAY = 0.22, -- each pass lands this much weaker than the last, so the kart settles
+	COAT_FILL = 0.55, -- peak opacity of the flush
+	COAT_OUTLINE = 0.7, -- the rim reads brighter than the body: wet edges catch the light first
+	CLOUD_LIFE = 1.3,
+}
+
 -- Drag-to-rotate: studs of cursor travel -> one full turn.
 Config.DRAG_TURN_PER_PX = math.rad(0.6)
 -- Garage podium-ring centre — used to stream the garage in (far from spawn) and as the orbit centre.

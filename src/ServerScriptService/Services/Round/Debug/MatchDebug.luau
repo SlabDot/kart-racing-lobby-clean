@@ -69,7 +69,7 @@ function MatchDebug.checkIsolation(): { string }
 	for i = 1, #karts do
 		for j = i + 1, #karts do
 			local la, lb = Karts.layer(karts[i]), Karts.layer(karts[j])
-			if la ~= "" and lb ~= "" and la ~= lb and Karts.sameLayer(karts[i], karts[j]) then
+			if la ~= lb and Karts.sameLayer(karts[i], karts[j]) then
 				table.insert(leaks, string.format("LEAK — karts on %q and %q report sameLayer=true", la, lb))
 			end
 		end
@@ -293,7 +293,9 @@ function MatchDebug.startTogether(): string?
 		warn("[MatchDebug] no connected players")
 		return nil
 	end
-	local id = MatchManager:Begin({ players = ps })
+	-- solo when there's only one of us: this is a debug start, not a real queue, so it should run
+	-- rather than call itself off for having no opponent.
+	local id = MatchManager:Begin({ players = ps, solo = #ps < 2 })
 	print(string.format("[MatchDebug] started match %s with %d player(s)", tostring(id), #ps))
 	return id
 end
@@ -308,7 +310,9 @@ function MatchDebug.startSplit()
 		))
 	end
 	for _, p in ps do
-		local id = MatchManager:Begin({ players = { p } })
+		-- solo: one player per match IS the test (two one-kart matches must stay separate), so these
+		-- are exempt from the contest test that ends an opponentless match.
+		local id = MatchManager:Begin({ players = { p }, solo = true })
 		print(string.format("[MatchDebug] %s -> match %s", p.Name, tostring(id)))
 	end
 end
