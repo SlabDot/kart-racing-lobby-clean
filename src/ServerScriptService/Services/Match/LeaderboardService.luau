@@ -885,6 +885,12 @@ function LeaderboardService:Init()
 		stores[board.store] = if ok then store else nil
 	end
 	statRefs = findStatSurface()
+	if statRefs then
+		-- The place FILE ships whatever rows were saved into it last (blank cards off an older template),
+		-- and rowFor would repaint one of those instead of cloning the authored slot. Wipe them before
+		-- the first paint so every row on the board was built here.
+		pruneRows(statRefs :: StatRefs, 0)
+	end
 	duelsHolder = ensureSurface(Config.DuelsBoardModel)
 	matchesSurfaces = findMatchesSurfaces()
 end

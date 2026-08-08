@@ -16,16 +16,22 @@ export type Mode = {
 	label: string,
 	teamSize: number,
 	teamCount: number,
+	duration: number?, -- race seconds; falls back to the map's own, then RoundConfig.RaceDuration
 }
 
 local MatchModes = {}
 
+-- `duration` is the race clock for this mode -- bigger matches get longer, so a 5v5 is not decided
+-- before half the grid has found the racing line. Rewards for the same modes live in Config/Rewards
+-- (Rewards.Modes, keyed by these ids); a new mode needs a row in BOTH, plus an authored tile.
 MatchModes.List = {
-	{ id = "1v1", label = "1v1", teamSize = 1, teamCount = 2 },
-	{ id = "2v2", label = "2v2", teamSize = 2, teamCount = 2 },
-	{ id = "3v3", label = "3v3", teamSize = 3, teamCount = 2 },
-	{ id = "4v4", label = "4v4", teamSize = 4, teamCount = 2 },
-	{ id = "5v5", label = "5v5", teamSize = 5, teamCount = 2 },
+	{ id = "1v1", label = "1v1", teamSize = 1, teamCount = 2, duration = 120 },
+	{ id = "1v1v1", label = "1v1v1", teamSize = 1, teamCount = 3, duration = 150 },
+	{ id = "2v2", label = "2v2", teamSize = 2, teamCount = 2, duration = 150 },
+	{ id = "3v3", label = "3v3", teamSize = 3, teamCount = 2, duration = 180 },
+	{ id = "4v4", label = "4v4", teamSize = 4, teamCount = 2, duration = 210 },
+	{ id = "2v2v2", label = "2v2v2", teamSize = 2, teamCount = 3, duration = 210 },
+	{ id = "5v5", label = "5v5", teamSize = 5, teamCount = 2, duration = 240 },
 	{ id = "ffa", label = "Free For All", teamSize = 1, teamCount = 4 },
 } :: { Mode }
 

@@ -213,7 +213,7 @@ end
 
 -- ── the card + screen flash ─────────────────────────────────────────────────
 -- LAYOUT LIVES IN STUDIO: StarterGui.KartsGarage.UnlockCard (Glow / Outer / Main{Word, Rule, Subtitle})
--- and .UnlockFlash. Both are deliberately left OUT of the HUD's CanvasGroup (see GarageHud.build) so an
+-- and .UnlockFlash. Both are deliberately left OUT of the HUD's CarFrame (see GarageHud.build) so an
 -- ability preview's clean-view can't fade the one thing that has to be read.
 --
 -- What CODE owns here is the data, never the design: the Subtitle's words, the tier colour on the Rule

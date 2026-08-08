@@ -329,6 +329,21 @@ local function onOpenVote(payload: any)
 	InputGather.uiLocked = true
 end
 
+-- Everyone has voted, so the server cut the ballot short. The countdown loop reads voteEndsAt, so
+-- moving it is the whole change — the number drops to the new remainder on the next tick.
+local function onVoteHurry(payload: any)
+	local seconds = if type(payload) == "table" then tonumber(payload.duration) else nil
+	if not (isOpen and seconds) then
+		return
+	end
+	local ends = os.clock() + seconds
+	if voteEndsAt and ends >= voteEndsAt then
+		return -- a hurry can only ever bring the clock in
+	end
+	voteEndsAt = ends
+	setHeadline(math.max(0, math.floor(seconds + 0.5)))
+end
+
 -- payload per map is either a voter list { userId, ... } (VoteSession — drives avatars) or a bare count
 -- number (legacy VotingService). Handle both: count from the list length or the number; avatars only
 -- when we have the list.
@@ -602,6 +617,7 @@ function VotingController:Start()
 	task.spawn(function()
 		Network.OnClientEvent("OpenVote"):Connect(onOpenVote)
 		Network.OnClientEvent("VoteUpdated"):Connect(onVoteUpdated)
+		Network.OnClientEvent("VoteHurry"):Connect(onVoteHurry)
 		Network.OnClientEvent("VoteResolved"):Connect(onVoteResolved)
 	end)
 

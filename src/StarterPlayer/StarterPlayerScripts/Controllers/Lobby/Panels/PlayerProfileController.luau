@@ -139,11 +139,12 @@ local function withinRange(other: Player): boolean
 	return (myRoot.Position - theirRoot.Position).Magnitude <= MAX_DISTANCE
 end
 
--- Every present player's character (the local one included), as a raycast whitelist.
-local function characterFilter(): { Instance }
+-- Every present player's character, as a raycast whitelist. The local one is included by default --
+-- pointing a CURSOR at yourself is a deliberate act and resolves to your own profile.
+local function characterFilter(excludeSelf: boolean?): { Instance }
 	local list: { Instance } = {}
 	for _, p in Players:GetPlayers() do
-		if p.Character then
+		if p.Character and not (excludeSelf and p == player) then
 			table.insert(list, p.Character)
 		end
 	end
@@ -152,10 +153,10 @@ end
 
 -- Cast along a ray that ONLY collides with player characters — scenery never blocks it. The
 -- caller's withinRange() enforces the distance cap, so a far/through-wall hit is dropped there.
-local function castForPlayer(origin: Vector3, direction: Vector3): Player?
+local function castForPlayer(origin: Vector3, direction: Vector3, excludeSelf: boolean?): Player?
 	local params = RaycastParams.new()
 	params.FilterType = Enum.RaycastFilterType.Include
-	params.FilterDescendantsInstances = characterFilter()
+	params.FilterDescendantsInstances = characterFilter(excludeSelf)
 	local hit = workspace:Raycast(origin, direction.Unit * MAX_DISTANCE, params)
 	return hit and playerFromInstance(hit.Instance) or nil
 end
@@ -173,14 +174,19 @@ local function hoverTarget(): Player?
 	if InputMode.isTouch() then
 		return nil
 	end
+	-- A PAD HAS NO CURSOR: it aims screen-centre, and in the third-person lobby camera that ray goes
+	-- straight through your own back — so self was permanently the target and "Press Ⓨ to view profile"
+	-- sat on screen for the whole session. The reticle only counts as pointing at SOMEONE ELSE.
+	-- A mouse keeps self-hover: moving a cursor onto yourself is a deliberate act, not where it rests.
+	local pad = isGamepadMode()
 	local ray
-	if isGamepadMode() then
+	if pad then
 		local vp = camera.ViewportSize
 		ray = camera:ViewportPointToRay(vp.X / 2, vp.Y / 2)
 	else
 		ray = mouse.UnitRay
 	end
-	local other = castForPlayer(ray.Origin, ray.Direction)
+	local other = castForPlayer(ray.Origin, ray.Direction, pad)
 	if DEBUG then
 		local raw = other and other.Name or "nil"
 		if raw ~= lastHoverLog then

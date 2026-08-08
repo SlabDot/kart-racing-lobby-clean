@@ -65,7 +65,10 @@ GarageState.kartParts = {} :: { GuiObject } -- KARTS-tab-only regions, hidden wh
 
 -- Bound to the authored StarterGui.KartsGarage by GarageHud.build; nil until then.
 GarageState.screen = nil :: ScreenGui?
-GarageState.group = nil :: CanvasGroup? -- wraps CarFrame so open/close + cinematic dim the whole HUD at once
+-- Wraps CarFrame. A plain Frame on purpose — a fullscreen CanvasGroup rasterised the HUD and made it
+-- blurry; the fades that wanted it run as UIAnim.fadeTree over CarFrame instead. This node is now only
+-- the visibility/click switch (a faded tree still takes clicks).
+GarageState.group = nil :: Frame?
 GarageState.carFrame = nil :: Frame?
 -- Authored KartsGarage.ModeTabs: the KARTS / ABILITIES switch, and the only entry to the ability
 -- browser. Ability SKINS is not up here — it's the railSkins slot under the ability's own card.

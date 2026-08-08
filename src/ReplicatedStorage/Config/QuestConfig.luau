@@ -36,7 +36,9 @@ local QuestConfig = {
 		{ id = "play5", icon = "🏎️", title = "Daily Driver", desc = "Play 5 races", stat = "races", target = 5, volts = 240 },
 		{ id = "laps6", icon = "🔄", title = "Warm Up", desc = "Complete 6 laps", stat = "laps", target = 6, volts = 150 },
 		{ id = "laps9", icon = "🔄", title = "Lap Hound", desc = "Complete 9 laps", stat = "laps", target = 9, volts = 200 },
-		{ id = "laps15", icon = "🛞", title = "Distance Demon", desc = "Complete 15 laps", stat = "laps", target = 15, volts = 300 },
+		-- NOT 🛞: the tyre is a 2020 codepoint and Windows 10's emoji font has no glyph for it, so the
+		-- quest badge drew an empty box. Every glyph in this table has to exist on the oldest client.
+		{ id = "laps15", icon = "🔁", title = "Distance Demon", desc = "Complete 15 laps", stat = "laps", target = 15, volts = 300 },
 		{ id = "win1", icon = "🏆", title = "Top Volt", desc = "Win a race", stat = "wins", target = 1, volts = 300 },
 		{ id = "win2", icon = "👑", title = "Double Up", desc = "Win 2 races", stat = "wins", target = 2, volts = 520 },
 		{ id = "spend250", icon = "💸", title = "Big Spender", desc = "Spend 250 Volts", stat = "spend", target = 250, volts = 120 },

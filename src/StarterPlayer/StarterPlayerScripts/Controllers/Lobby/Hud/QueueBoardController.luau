@@ -153,6 +153,9 @@ local function fillTile(tile: Frame, uid: number?, scale: number)
 		local part = tile:FindFirstChild(name)
 		if part and part:IsA("GuiObject") then
 			part.Visible = shown
+			if name == "Empty" then
+				UIAnim.dots(part, shown)
+			end
 		end
 	end
 end

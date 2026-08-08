@@ -37,6 +37,23 @@ local EMERGE_STAGGER = 0.35
 local SHIMMER_INTERVAL = 0.16
 local SHIMMER_COUNT = 5
 
+-- IMPACT (something hit the shield and was refused)
+local IMPACT_TIME = 0.45 -- how long the ripple takes to cross the shell
+local IMPACT_SWELL = 0.09 -- peak extra scale, as a fraction
+local IMPACT_FLASH = 0.05 -- transparency a tile flashes to as the wave passes it
+local IMPACT_COOLDOWN = 0.07 -- an AoE lands on every tile at once; one ripple is enough
+
+-- Particles are emitted into WORLD space unless locked, so at racing speed a 1-second particle ends up
+-- a hundred studs behind the kart and the shell drags a comet tail. Locked, they ride the shell. The
+-- break burst deliberately unlocks first: an explosion should stay where it happened.
+local function lockParticles(root: Instance, locked: boolean)
+	for _, d in root:GetDescendants() do
+		if d:IsA("ParticleEmitter") and d:GetAttribute("WorldSpace") ~= true then
+			d.LockedToPart = locked
+		end
+	end
+end
+
 -- COLOUR SKINS -------------------------------------------------------------------------------------
 -- The shell is one authored model shared by every skin, so a colour skin recolours the per-cast
 -- CLONE in place rather than shipping a duplicate model -- the SlimeThrow_Tomato route. lookFor()
@@ -343,6 +360,18 @@ local nextRigId = 0
 -- One shell per owner: a re-cast (or a force-cast) tears the previous one down first so
 -- two shells can never share a body.
 local activeByOwner: { [number]: () -> () } = {}
+-- The live shell's impact handler, so a blocked hit can reach the shell that blocked it.
+local impactByOwner: { [number]: (Vector3?) -> () } = {}
+
+-- Something hit `ownerId`'s shield and was refused. `dir` is the WORLD direction the hit came from;
+-- without one the ripple starts at the nose. No-ops when that owner has no shell up, so a caller never
+-- has to know whether the visual exists.
+function ShieldBubble.impact(ownerId: number, dir: Vector3?)
+	local fn = impactByOwner[ownerId]
+	if fn then
+		fn(dir)
+	end
+end
 
 -- Returns false when the authored asset is missing/malformed so the caller can fall
 -- back to its procedural bubble.
@@ -405,6 +434,47 @@ function ShieldBubble.spawn(ownerId: number, kart: Model, body: BasePart, skinId
 	local orbiters = orbitersOf(model)
 	local grownClock = 0
 
+	-- IMPACT. A hit sends a ring of light across the shell FROM the side it came from and kicks the
+	-- whole thing out a fraction — together they read as the bubble taking the blow, rather than as the
+	-- attack simply not working. `hitPulse` decays in the render bind, which already owns ScaleTo.
+	local hitPulse = 0
+	local lastImpact = 0
+	local function doImpact(dir: Vector3?)
+		local nowClock = os.clock()
+		if nowClock - lastImpact < IMPACT_COOLDOWN then
+			return -- an AoE refuses on every tile in one tick; one ripple says it
+		end
+		lastImpact = nowClock
+		hitPulse = 1
+		burstEmitters(model)
+
+		-- Ordered by how far round the shell each tile is from the contact point, so the flash travels
+		-- outward from where it was struck instead of lighting the whole dome at once.
+		local from = if dir and dir.Magnitude > 1e-3 then -dir.Unit else -body.CFrame.RightVector
+		local centre = model:GetPivot().Position
+		local keyed: { { part: BasePart, key: number } } = {}
+		for _, p in hexes do
+			local d = p.Position - centre
+			local key = if d.Magnitude < 1e-3 then 0 else math.acos(math.clamp(d.Unit:Dot(from), -1, 1))
+			table.insert(keyed, { part = p, key = key })
+		end
+		table.sort(keyed, function(a, b)
+			return a.key < b.key
+		end)
+		for i, e in keyed do
+			task.delay(IMPACT_TIME * 0.6 * ((i - 1) / math.max(#keyed, 1)), function()
+				if e.part.Parent then
+					TweenService:Create(
+						e.part,
+						TweenInfo.new(IMPACT_TIME * 0.4, Enum.EasingStyle.Quad, Enum.EasingDirection.Out, 0, true),
+						{ Transparency = IMPACT_FLASH }
+					):Play()
+				end
+			end)
+		end
+	end
+	impactByOwner[ownerId] = doImpact
+
 	local function driveEmerge(el2: number)
 		local n = math.max(#emergers, 1)
 		for i, c in emergers do
@@ -416,20 +486,25 @@ function ShieldBubble.spawn(ownerId: number, kart: Model, body: BasePart, skinId
 		end
 	end
 
-	RunService:BindToRenderStep(bindName, Enum.RenderPriority.Camera.Value + 5, function()
+	RunService:BindToRenderStep(bindName, Enum.RenderPriority.Camera.Value + 5, function(dt)
 		if not model.Parent or not body.Parent then
 			RunService:UnbindFromRenderStep(bindName)
 			return
 		end
 		local el = os.clock() - startT
 		local rot = if isAnim then animRot(anim, el) else CFrame.identity
+		-- Decays toward 0 over IMPACT_TIME; while it is up the whole shell rides a fraction bigger.
+		if hitPulse > 0 then
+			hitPulse = math.max(0, hitPulse - dt / IMPACT_TIME)
+		end
 		local t = el / GROW_TIME
 		if t >= 1 then
 			if not grown then
 				grown = true
 				grownClock = os.clock()
-				model:ScaleTo(scale)
 			end
+			-- Re-applied every frame rather than once at grow: the impact swell rides on top of it.
+			model:ScaleTo(scale * (1 + hitPulse * IMPACT_SWELL))
 			driveEmerge(os.clock() - grownClock)
 			local base = ringBase(body.CFrame * CFrame.new(localCentre), isAnim)
 			local pivot = (base + Vector3.new(0, animBob(anim, el, scale), 0)) * rot
@@ -449,6 +524,7 @@ function ShieldBubble.spawn(ownerId: number, kart: Model, body: BasePart, skinId
 		end
 	end)
 
+	lockParticles(model, true)
 	setEffectsEnabled(model, true)
 	burstEmitters(model)
 	sweepTo(ordered, REVEAL_TIME, restT)
@@ -460,10 +536,15 @@ function ShieldBubble.spawn(ownerId: number, kart: Model, body: BasePart, skinId
 		if activeByOwner[ownerId] == endShell then
 			activeByOwner[ownerId] = nil
 		end
+		if impactByOwner[ownerId] == doImpact then
+			impactByOwner[ownerId] = nil
+		end
 		RunService:UnbindFromRenderStep(bindName)
 		if not model.Parent then return end
 		-- Break beat: one last burst off the model's own emitters, then stop the continuous
-		-- ones. Emit() particles live out their lifetime regardless.
+		-- ones. Emit() particles live out their lifetime regardless. Unlocked first so the break
+		-- scatters where it happened instead of being dragged along by a kart that is still moving.
+		lockParticles(model, false)
 		burstEmitters(model)
 		setEffectsEnabled(model, false)
 		sweepTo(ordered, FADE_TIME, 1, true)

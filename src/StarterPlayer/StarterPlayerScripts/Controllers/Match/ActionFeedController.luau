@@ -47,6 +47,25 @@ local function headshot(userId: number): string
 	return `rbxthumb://type=AvatarHeadShot&id={userId}&w=150&h=150`
 end
 
+-- An ability with no uploaded art left the slot empty, which reads as a broken row rather than as a
+-- missing icon. Same trick as the picker's tiles (GridSelector.paintIcon), but the mark is always "?"
+-- — the line already spells the ability out, so the slot only has to say "no art for this one".
+local function paintMissing(icon: ImageLabel, image: string?)
+	if image and image ~= "" then
+		return
+	end
+	local label = Instance.new("TextLabel")
+	label.Name = "MissingIcon"
+	label.BackgroundTransparency = 1
+	label.Size = UDim2.fromScale(1, 1)
+	label.Font = Enum.Font.GothamBlack
+	label.TextScaled = true
+	label.Text = "?"
+	label.TextColor3 = Color3.new(1, 1, 1)
+	label.ZIndex = icon.ZIndex
+	label.Parent = icon
+end
+
 local function retire(row: Frame)
 	local at = table.find(rows, row)
 	if at then
@@ -111,7 +130,8 @@ local function addRow(
 	local icon = row.Item.ItemIcon
 	local image = (skin and skin.Icon) or (cfg and cfg.Image)
 	icon.Image = image or ""
-	icon.Visible = image ~= nil
+	icon.Visible = true
+	paintMissing(icon, image)
 
 	table.insert(rows, 1, row)
 	row.Visible = true

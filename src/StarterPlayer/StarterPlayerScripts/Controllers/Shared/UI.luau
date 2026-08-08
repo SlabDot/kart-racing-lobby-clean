@@ -46,9 +46,13 @@ UI.Huds = {
 	-- The queue board (who else is forming a match). Chrome, except while YOU are queueing: watching
 	-- the other stations fill is the point of it, so it survives `matchmaking` like the versus strip.
 	QueueBoard = { keep = { matchmaking = true } },
-	-- The Volts pill: chrome, so it hides once a match/vote/spectate starts -- but it is also the ONLY
-	-- wallet on screen now (the garage's own currency widget is gone), so it has to survive `showcase`.
-	-- CurrencyHudController re-docks it top-right there; in the lobby it sits top-centre.
+	-- The Volts pill: chrome, and the ONLY wallet in the game (the garage's own currency widget is gone),
+	-- so it survives `showcase` -- you are shopping there. It is deliberately NOT kept for match or
+	-- training: over a race the wallet is a NOTIFICATION, not chrome, and CurrencyHudController raises it
+	-- for a couple of seconds per payout and takes it away again. Listing those contexts here made this
+	-- pass show it at the start of every race, a frame before the controller's onChanged hid it again --
+	-- subscribers run AFTER the visibility loop below, so a `keep` the controller disagrees with is a
+	-- guaranteed flash. Its LobbyUI container DOES keep them, or there would be nothing to raise.
 	CurrencyHUD = { keep = { showcase = true } },
 	-- Container: the lobby panels (ShopPanel / BackpackPanel / QuestsPanel) plus the lobby chrome all
 	-- live in this one ScreenGui as Frames — each drives its own Visible, so the ScreenGui only has to
@@ -69,7 +73,11 @@ UI.Huds = {
 	-- policy reads — the container's answer always wins, because it is the thing being switched off.
 	-- Everything else in here still goes dark in the garage: each child is a unit the exclusive pass
 	-- hides on its own.
-	LobbyUI = { keep = { modal = true, matchmaking = true, showcase = true } },
+	-- `match` and `training` are here for the same reason `showcase` is, and only for that reason: the
+	-- Volts pill is a Frame in this container and its own policy keeps it in both. The container's
+	-- answer always wins, so the pill's would never have been asked. Every other child is a registered
+	-- unit whose own policy is plain chrome, so they still go dark.
+	LobbyUI = { keep = { modal = true, matchmaking = true, showcase = true, match = true, training = true } },
 	-- KartsGarage is the garage (2D design) — fully owned by KartShowcaseController, which enables it on
 	-- Open and disables it on Close. It must NOT be chrome, or the showcase context would hide itself.
 	-- The PLAY button + party dock live in LobbyHUD (chrome above). The mode picker itself is
@@ -205,6 +213,11 @@ local EXCLUSIVE = {
 	-- SharedUI container (see LobbyUIController), so it is a unit of its own here and has to be listed
 	-- or the pass blanks the very thing it is dimming behind. Set by LobbyUIController.
 	tasksDone = { TasksFrame = true, TasksScrim = true },
+	-- Opening a prize wheel. The reveal itself is 3D — a rig parented to the camera — so the only thing
+	-- left on screen is its press target, and everything the lobby had up clears out from behind it.
+	-- Raised and dropped by WheelReveal alongside the rig, not by a menu: it is a payoff that plays, not
+	-- a screen anybody opened.
+	wheelReveal = { WheelRevealTap = true },
 }
 
 -- Zoneless: the settings panel is opened from the topbar gear in EVERY zone, so an exclusive context

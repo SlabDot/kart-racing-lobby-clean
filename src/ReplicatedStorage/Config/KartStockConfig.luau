@@ -92,6 +92,18 @@ KartStockConfig.Weights = {
 
 KartStockConfig.WeightOverrides = {} :: { [string]: number }
 
+-- How many slots one tier may fill at once. Two Legendaries standing side by side flattens the top of
+-- the ladder: the tier is meant to be the thing worth coming back for, and a pair of them reads as a
+-- sale rather than a find. A tier not listed here is uncapped -- three Commons is a quiet hour, which
+-- is fine.
+--
+-- Like MinChanged this is a preference, not a guarantee: a pool that cannot honour it fills the slot
+-- anyway, because a shelf with a hole in it is worse.
+KartStockConfig.MaxPerRarity = {
+	Legendary = 1,
+	Mythic = 1,
+} :: { [string]: number }
+
 -- The pedestals state availability only -- a world sign is read by everyone walking past, so it has
 -- no "OWNED" to say. The words themselves come from StockText, so the sign and the garage panel two
 -- steps away can never phrase the same state differently. The other half of that look is the authored
@@ -194,12 +206,16 @@ export type Offer = {
 	rarity: string,
 }
 
--- One cycle's karts. Two rules, in order of who wins: no kart twice on one shelf, and at most
--- `Slots - MinChanged` of them carried over from `previous`. The carry-over budget is what makes the
--- shelf visibly turn over; the uniqueness rule is what stops it offering the same kart twice.
+-- One cycle's karts. Three rules, hardest first: no kart twice on one shelf, no tier over its
+-- `MaxPerRarity` cap, and at most `Slots - MinChanged` carried over from `previous`. Uniqueness stops
+-- the shelf offering the same kart twice, the cap keeps the top of the ladder scarce, and the
+-- carry-over budget is what makes the shelf visibly turn over.
 --
--- Both relax rather than fail when the pool is too small to honour them (a three-kart pool cannot
--- rotate two out of three), because a shelf with a hole in it is worse than a shelf that repeats.
+-- They relax in reverse of that order when the pool is too small to honour them (a three-kart pool
+-- cannot rotate two out of three) -- a repeated kart is a smaller lie than two Legendaries, and both
+-- beat a slot with nothing in it.
+local RELAX_NONE, RELAX_CARRY, RELAX_CAP = 0, 1, 2
+
 local function drawIds(cycle: number, pool: { string }, previous: { [string]: boolean }): { string }
 	local slots = math.min(KartStockConfig.Slots, #pool)
 	local budget = math.max(0, slots - math.min(KartStockConfig.MinChanged, math.max(0, #pool - slots)))
@@ -208,17 +224,24 @@ local function drawIds(cycle: number, pool: { string }, previous: { [string]: bo
 	end
 	local ids: { string } = {}
 	local taken: { [string]: boolean } = {}
+	local perRarity: { [string]: number } = {}
 	local carried = 0
 
-	local function accept(id: string): boolean
+	local function accept(id: string, relax: number): boolean
 		if taken[id] then
 			return false
 		end
 		local repeated = previous[id] == true
-		if repeated and carried >= budget then
+		if repeated and carried >= budget and relax < RELAX_CARRY then
+			return false
+		end
+		local rarity = KartStockConfig.rarityOf(id)
+		local cap = KartStockConfig.MaxPerRarity[rarity]
+		if cap and (perRarity[rarity] or 0) >= cap and relax < RELAX_CAP then
 			return false
 		end
 		taken[id] = true
+		perRarity[rarity] = (perRarity[rarity] or 0) + 1
 		if repeated then
 			carried += 1
 		end
@@ -229,28 +252,23 @@ local function drawIds(cycle: number, pool: { string }, previous: { [string]: bo
 		local chosen: string? = nil
 		for attempt = 0, 24 do
 			local candidate = draw(cycle * 2179 + slot * 23 + attempt, pool)
-			if accept(candidate) then
+			if accept(candidate, RELAX_NONE) then
 				chosen = candidate
 				break
 			end
 		end
-		if not chosen then
-			-- The draws kept landing on karts already shelved or over the carry-over budget (a lopsided
-			-- pool). Walk it in order for the first id that still fits, then for any free id at all --
-			-- the slot count is clamped to the pool, so one exists even once the budget is spent.
+		-- The draws kept landing on karts already shelved, over the carry-over budget or over their
+		-- tier's cap (a lopsided pool). Walk the pool in order, giving up one rule per pass. The slot
+		-- count is clamped to the pool, so the last pass -- which only asks that the kart isn't already
+		-- on this shelf -- always finds one.
+		for relax = RELAX_NONE, RELAX_CAP do
+			if chosen then
+				break
+			end
 			for _, id in pool do
-				if accept(id) then
+				if accept(id, relax) then
 					chosen = id
 					break
-				end
-			end
-			if not chosen then
-				for _, id in pool do
-					if not taken[id] then
-						taken[id] = true
-						chosen = id
-						break
-					end
 				end
 			end
 		end

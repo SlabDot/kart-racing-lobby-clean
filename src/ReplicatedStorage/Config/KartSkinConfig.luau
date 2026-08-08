@@ -158,6 +158,15 @@ local SKINS: { [string]: { KartSkin } } = {
 			},
 		},
 		{
+			Id = "Kart5_Slime",
+			Name = "Slime",
+			Description = "Dripping with the stuff. Somehow still road legal.",
+			Rarity = "Epic",
+			Price = 0,
+			Model = "Kart5_Slime",
+			Source = "Crate",
+		},
+		{
 			Id = "Kart5_VIP",
 			Name = "VIP",
 			Description = "Gold trim, neon underglow. Comes with the VIP pass.",

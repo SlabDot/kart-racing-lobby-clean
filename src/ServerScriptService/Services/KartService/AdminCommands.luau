@@ -31,6 +31,9 @@ local Enums = require(ReplicatedStorage.Scripts.Enums)
 local KartConfigs = require(ReplicatedStorage.Scripts.Kart.Config.KartConfigs)
 local AbilityConfigs = require(ReplicatedStorage.Scripts.Abilities)
 local ItemConfig = require(ReplicatedStorage.Config.ItemConfig)
+local CatalogKinds = require(ReplicatedStorage.Config.CatalogKinds)
+local CrateConfig = require(ReplicatedStorage.Config.CrateConfig)
+local RarityConfig = require(ReplicatedStorage.Config.RarityConfig)
 local AbilitySkinConfig = require(ReplicatedStorage.Config.AbilitySkinConfig)
 local AbilityShopConfig = require(ReplicatedStorage.Config.AbilityShopConfig)
 local KartShopConfig = require(ReplicatedStorage.Config.KartShopConfig)
@@ -62,6 +65,7 @@ local isAdmin = AdminAuth.isAdmin
 -- /banner is typed, and a remote that doesn't exist yet parks the listener on a WaitForChild.
 Network.getRemoteEvent("ShowBanner")
 Network.getRemoteEvent("AdminNotice")
+Network.getRemoteEvent("WheelReveal")
 
 local function tag(player: Player): string
 	return string.format("[AdminCommands][%s]", player.Name)
@@ -557,6 +561,86 @@ local function cmdMothership(_deps: Deps, player: Player, _args: { string })
 	else
 		warn(string.format("%s /mothership: one's already up there", tag(player)))
 	end
+end
+
+local GOLD_RANK = RarityConfig.rank("Legendary")
+local GOLD_TRIES = 40
+
+-- One drop from a crate's own table, as the { kind, id, qty } triple the reveal draws.
+local function wheelRoll(crateId: string)
+	local drops = CrateConfig.dropsFor(crateId)
+	local drop = drops and CrateConfig.roll(drops)
+	local rewards = if drop then CatalogKinds.rewardsOf(drop) else nil
+	return rewards and rewards[1]
+end
+
+local function anyCrate(): string
+	local ids = {}
+	for id in CrateConfig.Crates do
+		table.insert(ids, id)
+	end
+	table.sort(ids)
+	return ids[math.random(#ids)]
+end
+
+-- /wheel [crateId | Kind:id | gold] [player] — play the prize-wheel reveal on someone's screen.
+-- Nothing is granted: this is the ANIMATION, and /give is how anything actually changes hands.
+local function cmdWheel(_deps: Deps, player: Player, args: { string })
+	local spec = args[1]
+	local reward, consumed = nil, false
+
+	if spec and string.find(spec, ":", 1, true) then
+		consumed = true
+		local kind, id = string.match(spec, "^([^:]+):(.+)$")
+		local lower = string.lower(kind or "")
+		for name in CatalogKinds.Kinds do
+			if string.lower(name) == lower then
+				kind = name
+			end
+		end
+		if lower == "volts" then
+			reward = { kind = "Volts", id = "Volts", qty = tonumber(id) or 500 }
+		elseif lower == "items" then
+			reward = { kind = "Items", id = id, qty = 1 }
+		elseif CatalogKinds.Kinds[kind] then
+			reward = { kind = kind, id = id }
+		else
+			warn(string.format("%s /wheel: no kind %q — try Karts/Abilities/Paints/ModelSkins/AbilitySkins/Items/Volts",
+				tag(player), tostring(kind)))
+			return
+		end
+	elseif spec and CrateConfig.isCrate(spec) then
+		consumed = true
+		reward = wheelRoll(spec)
+	elseif spec and string.lower(spec) == "gold" then
+		consumed = true
+		-- Rerolled rather than given a second reveal path: the shell is picked from the TIER, so
+		-- "make it gold" really means "roll me a good one".
+		for _ = 1, GOLD_TRIES do
+			local rolled = wheelRoll(anyCrate())
+			if rolled and RarityConfig.rank(CatalogKinds.look(rolled).rarity) >= GOLD_RANK then
+				reward = rolled
+				break
+			end
+		end
+	end
+
+	-- The spec is optional, so a first word nothing above claimed is the target ("/wheel bob").
+	local who = if consumed then args[2] else args[1]
+	local target = resolveTarget(player, who)
+	if not target then
+		warn(string.format("%s /wheel: no player matching %q", tag(player), tostring(who)))
+		return
+	end
+	reward = reward or wheelRoll(anyCrate())
+	if not reward then
+		warn(string.format("%s /wheel: nothing to roll — every crate table is empty", tag(player)))
+		return
+	end
+
+	Network:FireClient("WheelReveal", target, reward)
+	local look = CatalogKinds.look(reward)
+	print(string.format("%s /wheel %s (%s) → %s", tag(player), look.name, look.rarity, target.DisplayName))
 end
 
 -- /gunner <player> — put anyone but yourself on the back of your kart with a rocket launcher and a
@@ -1674,6 +1758,7 @@ local HELP: { { title: string, lines: { string } } } = {
 		"/banner <overtime|victory|defeat|lap1|off>   ·   /overtime [off]",
 		"/day  /night  /lighting <day|night|auto>     server-wide lobby lighting",
 		"/mothership   ·   /football [1|2|off|start|gather|team|shuffle|reset|stop|status]",
+		"/wheel [crateId|Kind:id|gold] [player]   spin the prize wheel on their screen (shows, grants nothing)",
 	} },
 	{ title = "STAFF", lines = {
 		"/tag <player> <role>   ·   /untag <player>   ·   /tags",
@@ -1740,8 +1825,62 @@ local function cmdHelp(_deps: Deps, player: Player, args: { string })
 	end
 end
 
+-- /code <CODE> — PUBLIC. Every decision is CodeService's; this only carries the string across and
+-- prints the answer, which the dispatcher mirrors onto the caller's screen.
+local function cmdCode(_deps: Deps, player: Player, args: { string })
+	local CodeService = Import("CodeService")
+	if not args[1] then
+		print("usage: /code <CODE>")
+		return
+	end
+	local result = CodeService.redeem(player, args[1])
+	if not result.ok then
+		warn(result.reason)
+		return
+	end
+	local parts: { string } = {}
+	if (result.volts or 0) > 0 then
+		table.insert(parts, string.format("%d Volts", result.volts))
+	end
+	if (result.given or 0) > 0 then
+		table.insert(parts, string.format("%d item(s)", result.given))
+	end
+	print(string.format("Code redeemed: %s", #parts > 0 and table.concat(parts, " + ") or "done"))
+end
+
+-- /codes — ADMIN. list | reload | export
+-- There is no `add` on purpose: experience configs are READ-ONLY to a running server. Codes are added
+-- on Creator Hub, in Studio's File -> Open Configs, or via the Open Cloud Configs API, and land in
+-- live servers with no restart. `export` prints the current set as JSON to edit and paste back.
+local function cmdCodes(_deps: Deps, player: Player, args: { string })
+	if not isAdmin(player) then
+		return
+	end
+	local CodeService = Import("CodeService")
+	local sub = string.lower(args[1] or "list")
+
+	if sub == "reload" then
+		print(if CodeService.refresh() then "codes re-read from the config" else "no config snapshot — built-ins only")
+		return
+	end
+	if sub == "export" or sub == "json" then
+		print("paste this into the `codes` config key:")
+		print(CodeService.exportJson())
+		return
+	end
+
+	local lines = CodeService.list()
+	print(string.format("%d code(s) live:", #lines))
+	for _, line in lines do
+		print("  " .. line)
+	end
+end
+
 handlers = {
 	help = cmdHelp,
+	code = cmdCode,
+	redeem = cmdCode,
+	codes = cmdCodes,
 	size = cmdSize,
 	scale = cmdSize,
 	big = function(deps: Deps, player: Player, args: { string })
@@ -1780,6 +1919,9 @@ handlers = {
 	grantall = cmdUnlock,
 	grantabilityskin = cmdGrantAbilitySkin,
 	mothership = cmdMothership,
+	wheel = cmdWheel,
+	spin = cmdWheel,
+	wheelspin = cmdWheel,
 	gunner = cmdGunner,
 	duo = cmdDuo,
 	ungunner = function(deps: Deps, player: Player, _args: { string })
@@ -1837,6 +1979,8 @@ handlers = {
 -- find unless FootballConfig.Enabled is on, and the service does its own validation.
 local PUBLIC_COMMANDS: { [string]: true } = {
 	football = true,
+	code = true, -- everyone redeems; /codes (the manager) stays admin-only
+	redeem = true,
 }
 
 local function handleMessage(deps: Deps, player: Player, message: string)

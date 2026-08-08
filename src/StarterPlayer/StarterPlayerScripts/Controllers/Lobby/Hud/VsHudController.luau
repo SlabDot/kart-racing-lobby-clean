@@ -130,7 +130,10 @@ local function fillTile(tile: Frame, uid: number?)
 	if occupied and avatar and avatar:IsA("ImageLabel") then
 		avatar.Image = string.format("rbxthumb://type=AvatarHeadShot&id=%d&w=150&h=150", uid :: number)
 	end
-	setVisible(tile, "Empty", not occupied)
+	local empty = setVisible(tile, "Empty", not occupied)
+	if empty and empty:IsA("GuiObject") then
+		UIAnim.dots(empty, not occupied)
+	end
 	setVisible(tile, "Shine", occupied)
 
 	local lvl = if occupied then levelOf(uid :: number) else nil

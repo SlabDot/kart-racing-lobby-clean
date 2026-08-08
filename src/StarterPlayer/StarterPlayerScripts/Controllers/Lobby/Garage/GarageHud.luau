@@ -89,13 +89,15 @@ function GarageHud.build()
 		end
 	end
 
-	-- CanvasGroup wrapper: open/close fade + the ability-preview clean-view (setCinematic) dim it at once.
-	local group = Instance.new("CanvasGroup")
+	-- A plain Frame, NOT a CanvasGroup. A group this size rasterises the entire HUD into one texture
+	-- capped well under a modern viewport and stretches it back up — every label and stroke in the
+	-- garage rendered soft, worst on the high-DPI phones. The fades that wanted the group (open/close,
+	-- setCinematic) run as tree fades instead; UIAnim.fadeTree exists for exactly this.
+	local group = Instance.new("Frame")
 	S.group = group
 	group.Name = "ShowcaseGroup"
 	group.Size = UDim2.fromScale(1, 1)
 	group.BackgroundTransparency = 1
-	group.GroupTransparency = 1
 	group.Parent = S.screen
 	carFrame.Parent = group
 	carFrame.Visible = true
@@ -474,12 +476,15 @@ function GarageHud.animateIn()
 	-- Lazy: GarageRefresh requires GarageHud (for setDual), so a top-level require here would cycle.
 	-- Runs before Open's first show/setMode, so that first paint is treated as a first paint.
 	require(script.Parent:WaitForChild("GarageRefresh")).resetSwapMemory()
-	S.group.GroupTransparency = 1
-	UIAnim.fade(S.group, 0)
+	S.group.Visible = true
+	-- Snap the tree back to authored, no ramp: a previous close or clean-view can have left it faded,
+	-- and there is nothing to reveal here anyway — the panels are parked off-screen by slideIn below
+	-- and the whole beat plays under ScreenFade's black cover.
+	UIAnim.fadeTree(S.carFrame, 0, 0)
 	-- Each panel flies in from its own edge instead of the whole HUD rising as one slab. Motion only
-	-- (skipFade): the CanvasGroup above already fades the lot, and these subtrees animate their own
-	-- transparencies (the rail's tile glows, the info panel's content cascade) — a second fade writing
-	-- over those from here is what leaves a glow parked at the wrong value.
+	-- (skipFade): these subtrees animate their own transparencies (the rail's tile glows, the info
+	-- panel's content cascade) — a fade writing over those from here is what leaves a glow parked at
+	-- the wrong value.
 	local camera = Workspace.CurrentCamera
 	local viewport = if camera then camera.ViewportSize else Vector2.new(1280, 720)
 	local panels: { GuiObject } = {}
@@ -542,12 +547,16 @@ function GarageHud.stow(on: boolean)
 	table.clear(stowed)
 end
 
+local CINEMATIC_FADE = 0.22
+
 -- Clean-view for an ability preview: fade the whole HUD chrome (top bar, ‹ › arrows, dots) so only
 -- the 3D effect reads. The ability panel slides its own pieces away + calls this; both restore when
 -- the preview ends. Camera framing is left to the per-ability preview (CAMERA[id] / its ctx.cam).
-function GarageHud.setCinematic(on: boolean)
-	if S.group then
-		UIAnim.fade(S.group, if on then 1 else 0)
+function GarageHud.setCinematic(on: boolean, onDone: (() -> ())?)
+	if S.carFrame then
+		UIAnim.fadeTree(S.carFrame, if on then 1 else 0, CINEMATIC_FADE, onDone)
+	elseif onDone then
+		onDone()
 	end
 	-- Locked-kart outlines draw through the preview VFX (occluded Highlight), so kill them for the
 	-- clean-view and restore them when we return to browsing.

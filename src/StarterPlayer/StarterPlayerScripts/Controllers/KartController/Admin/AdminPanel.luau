@@ -56,7 +56,7 @@ local CATEGORIES = {
 	{ id = "Player", header = "PlayerText", body = "Player" },
 	{ id = "Kart", header = "KartText", body = "Kart" },
 	{ id = "Round", header = "RoundText", body = "Round" },
-	{ id = "Mod", header = "ModText", body = "Mod" },
+	{ id = "Mod", header = "ModText", body = "Mod", extra = "ModUnban" },
 	{ id = "Abilities", header = "AbilitiesText", body = "Abilities" },
 	{ id = "Volts", header = "VoltsText", body = "Volts", extra = "VoltsAmount" },
 	{ id = "Stats", header = "StatsText", body = "Stats" },
@@ -385,6 +385,21 @@ function AdminPanel.attach(): Handle
 		motion = motion,
 	})
 
+	-- The Mod tab is a card grid with nowhere to type, and an unban target is never in the server to
+	-- be picked off the target rail — so it borrows the authored Volts amount row as a name field.
+	local unbanRow: Frame? = nil
+	do
+		local source = main:FindFirstChild("VoltsAmount")
+		if source and source:IsA("Frame") then
+			local row = source:Clone()
+			row.Name = "ModUnban"
+			row.Visible = false
+			row.Parent = main
+			track(row)
+			unbanRow = row
+		end
+	end
+
 	for _, group in { "Player", "Kart", "Round", "Mod" } do
 		local section = main:FindFirstChild(group) :: Frame?
 		if section then
@@ -392,7 +407,7 @@ function AdminPanel.attach(): Handle
 				intensity = lvl
 			end, function()
 				return intensity
-			end)
+			end, if group == "Mod" then unbanRow else nil)
 		end
 	end
 	local voltsSection = main:FindFirstChild("Volts") :: Frame?

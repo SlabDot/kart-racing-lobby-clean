@@ -29,6 +29,10 @@ return {
 	MaxPlayers = 12,
 	IntermissionTime = 5,
 	VoteTime = 10,
+	-- What's left on the ballot clock once EVERY member has voted. Nobody is being waited for at that
+	-- point, so the rest of the vote is dead time — most visible in a 1v1, where both votes are usually
+	-- in within a second or two. Kept above zero so the last tally still lands on screen.
+	VoteHurryTime = 3,
 	-- Post-vote kart + ability loadout pick. Clients open the selection UI for this
 	-- long; equips persist as players choose, so anyone who doesn't pick just keeps
 	-- their current loadout (or the Default backup).

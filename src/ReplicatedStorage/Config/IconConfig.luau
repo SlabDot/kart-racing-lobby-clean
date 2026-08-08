@@ -34,6 +34,9 @@ IconConfig.AIR_TIME = "rbxassetid://131273732398326"
 -- Serves BOTH rate rows: a win rate and a hit rate are the same idea drawn once (see ItemStatsConfig).
 IconConfig.RATE = "rbxassetid://80571295734408"
 IconConfig.LAPS = "rbxassetid://84975258690904"
+-- Borrowed from the Guardian shield skin's icon (AbilitySkinConfig.Shield) — a shield is already the
+-- drawing "hits taken" wants, and it is the one stat mark we own art for without an upload.
+IconConfig.SHIELD = "rbxassetid://114116425446203"
 
 -- The glyph to fall back to when a slot can only render text (IconBadge.apply's third argument).
 IconConfig.VOLTS_GLYPH = "⚡"

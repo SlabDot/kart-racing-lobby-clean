@@ -348,10 +348,16 @@ function SelectionController:Start()
 	-- auto-advance (the "click -> next -> back" flicker).
 	-- The roster is the exception -- it IS server data now that the grid lists only what's owned,
 	-- and a gift landing mid-selection must not leave the picker showing a stale set.
-	DataController:OnChange("OwnedAbilities", function()
-		if isOpen then
-			renderSlot(activeSlot)
-		end
+	-- Behind OnReady: OnChange needs the replica and hard-errors without it, and Start runs on the boot
+	-- thread, which can beat the profile down the wire. That threw during Start and took the whole
+	-- controller with it, so the picker lost its timer loop and its phase wiring too -- a roster refresh
+	-- is not worth failing boot over. OnReady fires immediately when the data is already in.
+	DataController:OnReady(function()
+		DataController:OnChange("OwnedAbilities", function()
+			if isOpen then
+				renderSlot(activeSlot)
+			end
+		end)
 	end)
 
 	task.spawn(function()

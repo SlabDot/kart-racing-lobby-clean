@@ -1,7 +1,7 @@
 --!strict
 
 --@title: DataTemplate
---@author: wharkk
+--@author: Catalinz9 <P
 --@date: 04/22/26
 --[[@description:
 	Per-player persistent data schema. Cloned for new profiles and
@@ -36,6 +36,11 @@ return {
 	-- Lifetime SECONDS connected, credited by PlaytimeService — time in the lobby counts, not just
 	-- time racing. Feeds the "Time Played" leaderboard.
 	Playtime = 0,
+
+	-- Redeemed code name -> os.time() it was used. Keyed by name rather than kept as a list so the
+	-- "already used this" check is a lookup, and so a code retired from CodeConfig still blocks a
+	-- second redemption by anyone who had it.
+	RedeemedCodes = {},
 
 	-- Current consecutive-win streak: +1 per won round, reset to 0 on a non-win. Feeds the
 	-- "Win Streaks" leaderboard + the streak fire-flame.

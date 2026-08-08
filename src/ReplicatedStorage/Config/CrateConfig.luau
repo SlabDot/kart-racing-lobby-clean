@@ -52,6 +52,7 @@ CrateConfig.Crates = {
 		{ weight = 5, paints = { "Amethyst" } },
 		{ weight = 4, modelSkins = { "Kart6_Hypercar" } },
 		{ weight = 3, modelSkins = { "Kart4_ApexGT" } },
+		{ weight = 3, modelSkins = { "Kart5_Slime" } },
 		{ weight = 2, abilitySkins = { "NitroBoost_Blue" } },
 		{ weight = 1, abilitySkins = { "Rocket_Wingman" } },
 	},

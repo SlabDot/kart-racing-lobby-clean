@@ -29,6 +29,7 @@ local KartStockConfig = require(ReplicatedStorage.Config.KartStockConfig)
 
 local Controllers = script:FindFirstAncestor("Controllers")
 local RarityText = require(Controllers.Shared.RarityText)
+local RarityVfx = require(Controllers.Shared.RarityVfx)
 local StateArt = require(Controllers.Shared.StateArt)
 local UIAnim = require(Controllers.Shared.UIAnim)
 
@@ -148,6 +149,68 @@ local function tint(stand: Instance)
 	for _, l in bucket.lights do
 		l.Color = colour
 	end
+end
+
+-- STAND VFX ------------------------------------------------------------------
+-- The authored per-tier rig (Assets.RarityVFX) is PARKED on the pedestal rather than played: these
+-- rigs are ambient by construction (emitters ship Enabled=true), so the tier is on show for as long
+-- as that kart is on the shelf. Swapping tier means a fresh clone, because RarityVfx only ever
+-- disables emitters and a stopped rig can't be lit again without waking ones its author left off.
+--
+-- Alignment is TOP SURFACE to top surface: a rig's origin is the top of the stand it was drawn
+-- around, and the pedestal's Platform disc is that same mesh, so a stand built a little taller than
+-- the others (Stand2) still lands at the height the effect was authored at. The offset is measured
+-- off the template rather than hardcoded, so re-authoring a rig doesn't leave this behind.
+local VFX_NAME = "RarityVfx"
+
+local vfxTier: { [Instance]: string } = {}
+
+local function topOffset(rig: Model): number
+	local vfx = rig:FindFirstChild("Vfx")
+	if vfx and vfx:IsA("BasePart") then
+		return (vfx.Position.Y + vfx.Size.Y / 2) - rig:GetPivot().Position.Y
+	end
+	local bb, size = rig:GetBoundingBox()
+	return (bb.Position.Y + size.Y / 2) - rig:GetPivot().Position.Y
+end
+
+local function standVfx(stand: Instance)
+	local kartId = stand:GetAttribute("KartId")
+	local rarity = stand:GetAttribute("Rarity")
+	-- An empty pedestal drops its effect with its lights: availability is one signal, said once.
+	local stocked = type(kartId) == "string" and kartId ~= "" and stand:GetAttribute("Shelved") == true
+	local want = if stocked and type(rarity) == "string" then rarity else ""
+	if vfxTier[stand] == want then
+		return
+	end
+	vfxTier[stand] = want
+
+	local previous = stand:FindFirstChild(VFX_NAME)
+	if previous then
+		previous:Destroy()
+	end
+	if want == "" then
+		return
+	end
+
+	local platform = stand:FindFirstChild("Platform")
+	local template = RarityVfx.template(want)
+	if not (platform and platform:IsA("BasePart") and template) then
+		vfxTier[stand] = nil -- the lobby hasn't streamed in yet; place it on the next paint
+		return
+	end
+	local rig = template:Clone()
+	rig.Name = VFX_NAME
+	local top = platform.Position.Y + platform.Size.Y / 2
+	rig:PivotTo(CFrame.new(platform.Position.X, top - topOffset(rig), platform.Position.Z))
+	for _, d in rig:GetDescendants() do
+		if d:IsA("BasePart") then
+			d.Anchored = true
+			d.CanCollide = false
+			d.CanQuery = false
+		end
+	end
+	rig.Parent = stand
 end
 
 -- GLEAM ----------------------------------------------------------------------
@@ -281,6 +344,7 @@ local function paint(stand: Instance)
 		end
 	end
 	tint(stand)
+	standVfx(stand)
 end
 
 local function bind(stand: Instance)
@@ -288,7 +352,7 @@ local function bind(stand: Instance)
 		return
 	end
 	bound[stand] = true
-	for _, attr in { "KartId", "KartName", "Rarity", "Left", "ResetsAt" } do
+	for _, attr in { "KartId", "KartName", "Rarity", "Shelved", "Left", "ResetsAt" } do
 		stand:GetAttributeChangedSignal(attr):Connect(function()
 			paint(stand)
 		end)
@@ -492,6 +556,7 @@ function KartStandDisplay:Start()
 			local found = false
 			for _, stand in CollectionService:GetTagged(TAG) do
 				tint(stand)
+				standVfx(stand)
 				found = found or lit[stand:GetAttribute("StandIndex") :: number] ~= nil
 			end
 			if found then

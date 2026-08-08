@@ -139,6 +139,15 @@ local playerDataToken: any = nil
 local profiles: { [Player]: any } = {}
 local replicas: { [Player]: any } = {}
 
+-- CROSS-SERVER PROFILE MESSAGING. One place builds the DataStore key, so a sender and a session can
+-- never disagree about it.
+local function profileKey(userId: number): string
+	return `Player_{userId}`
+end
+
+-- kind -> handler. A message is `{ kind = "...", ... }`; anything else is dropped as malformed.
+local messageHandlers: { [string]: (Player, any) -> () } = {}
+
 local function destroyReplica(player: Player)
 	local replica = replicas[player]
 	if replica then
@@ -172,7 +181,7 @@ local function subscribeReplicaToPlayer(player: Player, replica: any)
 end
 
 local function onPlayerAdded(player: Player)
-	local profile = playerStore:StartSessionAsync(`Player_{player.UserId}`, {
+	local profile = playerStore:StartSessionAsync(profileKey(player.UserId), {
 		Cancel = function()
 			return player.Parent ~= Players
 		end,
@@ -219,6 +228,30 @@ local function onPlayerAdded(player: Player)
 		end
 	end)
 
+	-- Registered AFTER the replica, so a handler can write through DataService the moment it fires.
+	-- `processed()` is the ACK: call it and ProfileStore drops the message, skip it and the message is
+	-- redelivered on the next session. So it is called only when a handler actually ran without
+	-- erroring -- an unknown kind (a message sent by a newer build) is deliberately left unacked so a
+	-- later deploy still delivers it, rather than being silently eaten now.
+	profile:MessageHandler(function(message: any, processed: () -> ())
+		if type(message) ~= "table" or type(message.kind) ~= "string" then
+			warn(`[DataService] malformed profile message for {player.Name}; dropping`)
+			processed()
+			return
+		end
+		local handler = messageHandlers[message.kind]
+		if not handler then
+			warn(`[DataService] no handler for profile message {message.kind}; leaving it queued`)
+			return
+		end
+		local ok, err = pcall(handler, player, message)
+		if ok then
+			processed()
+		else
+			warn(`[DataService] handler for {message.kind} errored, message stays queued: {err}`)
+		end
+	end)
+
 	DataService.ProfileLoaded:Fire(player, profile)
 end
 
@@ -227,6 +260,39 @@ local function onPlayerRemoving(player: Player)
 	if profile then
 		profile:EndSession()
 	end
+end
+
+-- Handle a kind of profile message. Register at Init, before anyone can send one -- a message that
+-- arrives with no handler stays queued rather than being delivered to nothing.
+function DataService:OnMessage(kind: string, handler: (Player, any) -> ())
+	if messageHandlers[kind] then
+		warn(`[DataService] OnMessage({kind}) registered twice; the later handler wins`)
+	end
+	messageHandlers[kind] = handler
+end
+
+-- Send `message` to a user's PROFILE, wherever they are: this server, another server, or offline. It
+-- is queued on the profile and delivered when a session next holds it, so unlike a remote or
+-- MessagingService it survives the recipient being away. YIELDS, and returns false if the write
+-- failed -- a caller that owes something must treat false as "not delivered" and retry.
+--
+-- `message` must be JSON-acceptable and carry a `kind` matching an OnMessage registration.
+function DataService:SendMessage(userId: number, message: any): boolean
+	if type(message) ~= "table" or type(message.kind) ~= "string" then
+		warn("[DataService] SendMessage needs a table with a string `kind`")
+		return false
+	end
+	if not playerStore then
+		return false
+	end
+	local ok, result = pcall(function()
+		return playerStore:MessageAsync(profileKey(userId), message)
+	end)
+	if not ok then
+		warn(`[DataService] SendMessage to {userId} failed: {result}`)
+		return false
+	end
+	return result == true
 end
 
 function DataService:Init()

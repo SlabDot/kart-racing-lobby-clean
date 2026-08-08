@@ -278,25 +278,16 @@ local VEL_SMOOTH_TAU = 0.06
 -- actually FOLLOWING is sampled every frame instead -- it fills the screen, so its tilt gets the
 -- same rate the driver's own sim runs at.
 local GROUND_SAMPLE_INTERVAL = 1 / 30
--- TRAJECTORY PITCH. Below which the direction of travel is noise rather than a slope (a kart nudging
--- around the lobby), and above which it is trusted outright. Between them the two pitches cross-fade.
-local TRAJ_PITCH_MIN_SPEED = 12
-local TRAJ_PITCH_FULL_SPEED = 30
--- Cap on the normal's horizontal component, i.e. the steepest attitude this can ask for (~70 deg).
--- ChassisTilt clamps too; this keeps the rebuild below from ever taking a sqrt of a negative.
-local MAX_TILT_COMPONENT = 0.94
--- Ease on the fitted plane, which only refreshes at GROUND_SAMPLE_INTERVAL. Short: it is bridging a
--- 33 ms sample gap, not damping a wobble -- the wobble is gone because the pitch no longer comes from
--- this at speed.
+-- Ease on the fitted plane, which only refreshes at GROUND_SAMPLE_INTERVAL and IS the attitude (pitch
+-- and roll both). Bridges the 33 ms sample gap so the body doesn't step at the sample rate. Short,
+-- because ChassisTilt smooths downstream as well and stacking the two only adds lag. Cosmetic ONLY --
+-- the raw fit is what feeds the sampler's upNormal and the height walk.
 local FITTED_NORMAL_TAU = 0.05
--- Sanity net on a locally-resolved Y, NOT a tuning knob: local and wire describe the same delayed
--- instant so they agree in normal play, and a clamp that engages every frame is itself a
--- discontinuity (at 3 studs it fought a descending kart and rang). Loose enough to never bind on real
--- ground, tight enough that a plane fitted on ground the kart isn't over is a seam, not a fall.
-local LOCAL_Y_MAX_DRIFT = 30
--- How fast a plane re-fit step is absorbed. Short: it is hiding a seam between two fits of the same
--- surface, not damping anything, and nothing accumulates behind it.
-local GROUND_Y_SETTLE_TAU = 0.07
+-- Step ceiling handed to the ground probe. The sampler's own probe starts START_Y (15) above the body
+-- and only casts DOWN, so any hit is already within 15 studs -- this just has to clear that, and then
+-- nothing gets rejected for sitting too high. Not math.huge: the value is arithmetic, and a real
+-- number keeps it that way.
+local VIEW_STEP_CEILING = 64
 
 -- Tiered LOD: near (FX + 4-ray ground tilt), mid (same), far (no particles, no ground
 -- sampling -- kart eases to flat, wheels + tilt smoothing stay on). FX currently run
@@ -472,60 +463,8 @@ end
 -- tangent's contribution to TANGENT_MAX x the chord degrades to a lerp in exactly those cases.
 local TANGENT_MAX = 1.5
 
--- The attitude a kart climbing/descending a slope must be at, taken from the slope it is ACTUALLY
--- travelling rather than from geometry under it.
---
--- The 4-wheel plane fit is bistable at a ramp lip: between two samples the kart moves most of a
--- wheelbase, so wheels gain and lose the ramp and the fitted plane flips between flat and full ramp
--- angle. Smoothing that only trades wobble for mush, because the input itself is discontinuous.
--- The velocity is not -- it is the driver's own, replicated exactly, and interpolated C1 across the
--- segment. A kart going up a 20 deg ramp HAS a velocity 20 deg above horizontal; that is the pitch,
--- already measured, with no raycast and nothing to flip.
---
--- Roll still comes from the fitted plane: a banked corner is real geometry, and the direction of
--- travel is blind to it. So this takes pitch from one source and roll from the other and rebuilds a
--- unit normal from the two components.
-local function trajectoryNormal(fitted: Vector3, vel: Vector3, yaw: number): Vector3
-	local horiz = math.sqrt(vel.X * vel.X + vel.Z * vel.Z)
-	local blend = math.clamp((horiz - TRAJ_PITCH_MIN_SPEED) / (TRAJ_PITCH_FULL_SPEED - TRAJ_PITCH_MIN_SPEED), 0, 1)
-	if blend <= 0 then
-		return fitted -- parked or crawling: the direction of travel says nothing about the surface
-	end
-	local travel = vel.Magnitude > 1e-3 and vel.Unit or nil
-	if not travel then
-		return fitted
-	end
-	-- Gram-Schmidt: the up-ish vector perpendicular to the travel direction, inside the vertical plane
-	-- containing it. No trig and no sign convention to get backwards -- and it degenerates to yAxis
-	-- exactly when the travel is level, which is what the flat should look like.
-	local perp = Vector3.yAxis - travel * Vector3.yAxis:Dot(travel)
-	if perp.Magnitude < 1e-3 then
-		return fitted -- travelling straight up/down; there is no meaningful surface pitch
-	end
-	local nTraj = perp.Unit
-
-	local fwd = MathUtil.forwardFromYaw(yaw)
-	local right = Vector3.new(fwd.Z, 0, -fwd.X) -- SurfaceFollow's own convention
-	local nf = nTraj:Dot(fwd) * blend + fitted:Dot(fwd) * (1 - blend)
-	local nr = fitted:Dot(right)
-	local mag2 = nf * nf + nr * nr
-	local cap = MAX_TILT_COMPONENT * MAX_TILT_COMPONENT
-	if mag2 > cap then
-		local s = math.sqrt(cap / mag2)
-		nf, nr = nf * s, nr * s
-	end
-	return (Vector3.yAxis * math.sqrt(math.max(1 - nf * nf - nr * nr, 0)) + fwd * nf + right * nr).Unit
-end
-
 -- Ground height at `pos` on the plane last fitted at `planeAt`. Exact on any flat surface, which is
 -- what a ramp is, so the frames between raycasts track the slope instead of holding one height.
-local function groundYAt(pos: Vector3, planeY: number, planeAt: Vector3, n: Vector3): number
-	if n.Y <= 0.1 then
-		return planeY -- near-vertical fit: walking it would divide the height away
-	end
-	return planeY - ((pos.X - planeAt.X) * n.X + (pos.Z - planeAt.Z) * n.Z) / n.Y
-end
-
 local function hermite(p0: Vector3, v0: Vector3, p1: Vector3, v1: Vector3, h: number, s: number): Vector3
 	local chord = (p1 - p0).Magnitude
 	local limit = TANGENT_MAX * chord
@@ -800,9 +739,6 @@ function RemoteKartView.attach(kartModel: Model, kartId: string): Handle
 	-- this rather than renderPos so it can't accumulate its own remainder -- see the absorber below.
 	local idealPos = initialCFrame.Position
 	local renderYaw = initialYawValue
-	-- suspY is the rendered (cushioned) Y; renderPos.Y stays the raw target.
-	local suspY = initialCFrame.Position.Y
-	local suspYVel = 0
 	-- Most-recent velocity (for wheel spin in WheelAnimator).
 	local latestVel = 0
 	-- Split of that same segment: no velocity rides the wire, and ChassisTilt's airborne arc pitch
@@ -826,23 +762,6 @@ function RemoteKartView.attach(kartModel: Model, kartId: string): Handle
 	-- continuous too -- the fit only refreshes at GROUND_SAMPLE_INTERVAL, and a 30 Hz staircase in the
 	-- roll would survive whatever we do to the pitch.
 	local fittedTarget = Vector3.yAxis
-	-- The plane the last raycast fitted: height, the XZ it was measured at, and its normal. Y is
-	-- resolved off this every frame (groundYAt), so frames that didn't raycast still track the slope.
-	-- The NORMAL kept here is the raw fit, not the eased fittedNormal -- easing is for how the body
-	-- LOOKS; feeding it into the height walk would drift the geometry.
-	local groundPlaneY: number? = nil
-	local groundPlaneAt = Vector3.zero
-	local groundPlaneN = Vector3.yAxis
-	-- Absorbs the step when a re-fit disagrees with the plane it replaced. An OFFSET that decays, not
-	-- a filter on the height: a filter settles with a standing error of (descent rate x tau), which on
-	-- a ramp at racing speed is metres -- it sags into the LOCAL_Y_MAX_DRIFT clamp and rings against
-	-- it. This is the same reason the positional correction above is an offset. Zero standing lag at
-	-- any descent rate, because between re-fits there is nothing to correct.
-	local groundYOffset = 0
-	-- Which source drew the last frame's height, so a ground<->air switch can be absorbed rather than
-	-- shown. nil = nothing drawn yet.
-	local wasGroundedY: boolean? = nil
-	local lastYTarget: number? = nil
 
 	if typeof(ownerUserId) == "number" and poseSlot ~= nil then
 		ensureDispatcher()
@@ -1294,12 +1213,6 @@ function RemoteKartView.attach(kartModel: Model, kartId: string): Handle
 				-- alone, the spring would slide Y across the teleport (it only ever assigned through this
 				-- path before, so this cost nothing to skip) and the plane would resolve a local Y from
 				-- ground the kart is no longer over. Re-seed both; the next sample refits.
-				suspY = newRenderPos.Y
-				suspYVel = 0
-				groundPlaneY = nil
-				groundYOffset = 0
-				wasGroundedY = nil
-				lastYTarget = nil
 			end
 			renderPos = newRenderPos
 			renderYaw = newRenderYaw
@@ -1359,7 +1272,15 @@ function RemoteKartView.attach(kartModel: Model, kartId: string): Handle
 			-- ChassisTilt clamp). sampleSuspension drops a wheel that can't reach and leans on the
 			-- bounded 2-wheel synth instead, which is what makes the driver's own kart clip a corner
 			-- flat. No look-ahead here on purpose: we are drawing a pose that already happened.
-			-- rideUp = false because a remote's height comes off the wire, never off the footprint.
+			-- NO STEP CEILING. The sampler normally rejects ground more than Kart_StepClimbHeight above
+			-- the body, because the SIM has to decide whether a kart may drive up a thing. A view does
+			-- not: it is not granting the kart permission to climb anything, it is asking where the
+			-- surface under it already is. Enforcing the rule here made the probe refuse to see a ramp
+			-- and fall through to the floor beneath -- measured on a 32 deg slope, every wheel live and
+			-- the fit not partial, fitY came back as exactly the floor height 5.7 studs under the ground
+			-- the kart was actually on. Self-sustaining too: drawn low, the ceiling drops further.
+			-- rideUp stays false. It only edits footprintGroundY to mount things ABOVE the ceiling, which
+			-- is 5 extra casts to work around a rule we are no longer applying.
 			local sample = SurfaceFollow.sampleSuspension(
 				samplePos, sampleYaw, latestVel, sampleYaw, stats, groundRcParams,
 				-- upNormal must be the RAW last fit, never the eased one. It is not cosmetic: the sampler
@@ -1371,7 +1292,7 @@ function RemoteKartView.attach(kartModel: Model, kartId: string): Handle
 				-- parked, the ease converges and the loop is stable, which is exactly the stationary-is-
 				-- fine / moving-is-flat split.
 				state.wheelY, state.wheelHoldTicks, currentSizeScale(), fittedTarget, false,
-				sampleDt / stats.FixedDt)
+				sampleDt / stats.FixedDt, VIEW_STEP_CEILING)
 			-- nil normal means one of two different things, and flattening both is what popped a kart
 			-- level for a frame mid-ledge: partialHit = "no plane measurable, keep what we had",
 			-- everything missed = genuinely airborne, ease to flat.
@@ -1393,20 +1314,6 @@ function RemoteKartView.attach(kartModel: Model, kartId: string): Handle
 			-- drops in and out between samples. It was overwriting the wire value every frame, so the
 			-- flag ChassisTilt picks its tilt tau from -- grounded vs the takeoff/landing transition --
 			-- flapped on exactly the geometry the flicker happens on.
-			-- The spring's rest target, which this view computed and then threw away.
-			local newPlaneY = sample.footprintGroundY
-			if newPlaneY then
-				local newAt = Vector3.new(samplePos.X, 0, samplePos.Z)
-				-- Carry the disagreement rather than showing it: what the OUTGOING plane said the height
-				-- was here, minus what the incoming one says. On one continuous surface that is ~0 (the
-				-- re-fit agrees with the walk); at a real lip it is the genuine step, and absorbing it is
-				-- what stops the body snapping as the fit crosses over.
-				if groundPlaneY then
-					groundYOffset += groundYAt(renderPos, groundPlaneY, groundPlaneAt, groundPlaneN)
-						- groundYAt(renderPos, newPlaneY, newAt, fittedTarget)
-				end
-				groundPlaneY, groundPlaneAt, groundPlaneN = newPlaneY, newAt, fittedTarget
-			end
 		end
 
 		-- Rebuild the attitude every frame: pitch off the trajectory (continuous by construction), roll
@@ -1416,73 +1323,26 @@ function RemoteKartView.attach(kartModel: Model, kartId: string): Handle
 		if lodTier ~= "far" then
 			local eased = fittedNormal:Lerp(fittedTarget, MathUtil.expAlpha(dt, FITTED_NORMAL_TAU))
 			fittedNormal = if eased.Magnitude > 1e-3 then eased.Unit else fittedTarget
-			-- Same grounded answer the height uses (the driver's, not our flickering sample), so the
-			-- attitude and the height can never disagree about which regime the kart is in.
-			state.lastGroundNormal = if latestOnGround
-				then trajectoryNormal(fittedNormal, renderVel or Vector3.zero, renderYaw)
-				else fittedNormal
+			-- The fitted plane IS the attitude, pitch and roll both. Pitch cannot come from the replicated
+				-- velocity even now that it carries a vertical rate: that rate is the CHASSIS rising, which
+				-- over a bump or under suspension travel says nothing about the surface angle. Geometry is the
+				-- only honest source for an angle -- and it is cosmetic, so a local answer that differs slightly
+				-- between viewers costs nothing.
+				state.lastGroundNormal = fittedNormal
 		end
 
-		-- Vertical suspension on the interpolated Y (state.onGround is set just
-		-- above from the ground sample). Same asymmetric rule as OwnKartView:
-		-- firm follow up, gravity-cushioned fall down, snap on teleport-scale
-		-- jumps, follow exactly while airborne.
-		do
-			-- LOCAL Y, the same thing that makes the driver's own kart look right: their view never
-			-- renders a network Y at all, it sits on the ground its own sample found. A remote's wire Y
-			-- is quantised to a 0.25-stud grid (PoseLite.PosY is an i16 at POSE_POS_SCALE) -- constant
-			-- and therefore invisible on the flat, but on a ramp it sweeps the grid and arrives as a
-			-- 30 Hz buzz no interpolation can remove, because the steps are IN the samples.
-			--
-			-- GROUNDED comes off the wire (Flags bit4, the driver's own sim answer). WHERE the ground
-			-- is, is entirely ours. That split matters: our local sample's onGround flickers over a
-			-- crest, and a boolean that flickers switches the height between two sources frame to frame
-			-- -- which is a stutter no smoothing downstream can see, let alone fix. The driver's flag
-			-- already carries the sim's hysteresis, so it is the stable one.
-			local grounded = latestOnGround and lodTier ~= "far" and groundPlaneY ~= nil
-			local targetY
-			if grounded then
-				targetY = groundYAt(renderPos, groundPlaneY :: number, groundPlaneAt, groundPlaneN)
-					+ stats.RestingYOffset * currentSizeScale()
-				-- Sanity net only, and deliberately loose: local and wire describe the same delayed
-				-- instant, so they agree in normal play. This exists for a plane fitted on the wrong
-				-- surface (geometry not streamed in yet) and must never be the thing shaping the ride --
-				-- a clamp that engages every frame IS a discontinuity.
-				targetY = math.clamp(targetY, renderPos.Y - LOCAL_Y_MAX_DRIFT, renderPos.Y + LOCAL_Y_MAX_DRIFT)
-			else
-				targetY = renderPos.Y -- airborne: no ground to sit on, and the interpolation is smooth
-			end
-
-			-- Continuity across the ground/air switch. The two sources disagree by whatever the wire's
-			-- quantisation and our plane fit differ by, so switching between them steps the body. Carry
-			-- the step in the same decaying offset that absorbs a plane re-fit instead of showing it.
-			if wasGroundedY ~= nil and wasGroundedY ~= grounded and lastYTarget then
-				groundYOffset += lastYTarget - targetY
-			end
-			wasGroundedY = grounded
-			lastYTarget = targetY
-
-			if math.abs(groundYOffset) > 1e-4 then
-				groundYOffset *= math.exp(-dt / GROUND_Y_SETTLE_TAU)
-				targetY += groundYOffset
-			else
-				groundYOffset = 0
-			end
-
-			-- Drawn as resolved. NO spring: the height is already continuous (exact between re-fits,
-			-- with every step carried by the offset above). A spring lags a constant-rate descent --
-			-- 200 studs/s down a 20 deg ramp is 73 studs/s of vertical, 5.2 studs of standing lag --
-			-- and then rings against the drift clamp, which was the up/down/up/down on a downslope.
-			-- The driver's own sim only gets away with a spring because it feed-forwards the rest
-			-- height's vertical velocity (Types.luau prevRestY/restYVelSmooth); groundedStep does not.
-			suspY = targetY
-			suspYVel = 0
-		end
-		local cushionedPos = Vector3.new(renderPos.X, suspY, renderPos.Z)
+		-- The drawn pose IS the replicated one. There is deliberately no local ground-follow here: that
+		-- would be a SECOND source of truth for where the kart is, and every disagreement between it and
+		-- the wire then needs reconciling -- which is how this once grew a plane-walk, a decaying offset,
+		-- a deadzone, a drift clamp and a ground/air switch, none of which fixed the actual defect. The
+		-- defect was upstream: a grounded kart shipped a FLAT world velocity, so both the interpolation
+		-- tangent and the prediction drew a level path while it climbed. Fixed at the sender
+		-- (MathUtil.worldVelocity), so the wire Y is right on a slope and interpolating it is the whole
+		-- job. Only the TILT is still derived locally, because pitch/roll are not replicated at all.
 
 		-- Publish the untilted target pose for ChassisTilt (the single writer, Camera-1
 		-- after this) -- no Body.CFrame write here, so the welded assembly moves once/frame.
-		renderBasePose = CFrame.new(cushionedPos) * CFrame.fromOrientation(0, renderYaw, 0)
+		renderBasePose = CFrame.new(renderPos) * CFrame.fromOrientation(0, renderYaw, 0)
 
 		-- Hitbox viz (H key) is own-kart-only; remote/bot karts never show it.
 

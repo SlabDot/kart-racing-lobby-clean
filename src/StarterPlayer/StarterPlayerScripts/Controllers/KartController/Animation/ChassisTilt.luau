@@ -33,7 +33,33 @@ local getLocalFocusPosition = Import("RemoteKartView_FocusPosition")
 
 local ChassisTilt = {}
 
-local DEBUG_TILT_LOG = false
+-- LIVE FEEL KNOBS. Every tilt number below is a code constant, so dialling how the kart leans used to
+-- mean edit -> sync -> restart for each guess. These read a workspace attribute of the same name and
+-- fall back to the constant when it is unset, so feel can be tuned in a running session the way the
+-- suspension already is (Kart_Susp*). Cached off a change signal, never read per frame: this runs in
+-- the render step for every visible kart, which is the exact cost the pose path was audited to remove.
+local feelCache: { [string]: number } = {}
+local function feel(attr: string, default: number): number
+	local cached = feelCache[attr]
+	if cached ~= nil then
+		return cached
+	end
+	local function read()
+		local raw = workspace:GetAttribute(attr)
+		feelCache[attr] = if type(raw) == "number" then raw else default
+	end
+	read()
+	workspace:GetAttributeChangedSignal(attr):Connect(read)
+	return feelCache[attr]
+end
+
+-- workspace.Kart_TiltLog. Cached off a change signal rather than read per frame per kart: this sits
+-- in the render step and an attribute lookup there is exactly the cost the pose path was audited for.
+-- Was a hardcoded false, so the attribute existed and did nothing.
+local debugTiltLog = workspace:GetAttribute("Kart_TiltLog") == true
+workspace:GetAttributeChangedSignal("Kart_TiltLog"):Connect(function()
+	debugTiltLog = workspace:GetAttribute("Kart_TiltLog") == true
+end)
 
 -- LOD throttle. Distance from the local viewer -> tilt-recompute interval (seconds; 0 = every
 -- frame). This throttles the tilt MATH only: a throttled frame still re-applies the last tilt to
@@ -85,7 +111,8 @@ local SURFACE_TILT_SCALE = 1.0
 
 -- Chassis bank INTO a powerslide, scaling 0.55x (tier 0) to 1.0x (tier 3), clamped
 -- to MAX_TILT_RAD. Multiplied by driftDir; flip sign if it leans out of the slide.
-local DRIFT_LEAN_RAD = math.rad(9)
+local DRIFT_LEAN_DEG = 9
+local DRIFT_LEAN_RAD = math.rad(DRIFT_LEAN_DEG)
 
 -- Acceleration weight-shift: nose up on throttle (squat), down on brake (dive).
 -- Driven by current-speed minus a LAGGED average (speedDelta), not a raw /dt
@@ -296,6 +323,7 @@ function ChassisTilt.attach(kartModel: Model, state: Types.KartState, getBasePos
 	local lastLodCheck = 0
 	local lastWriteAt = 0
 	local writeInterval = 0
+	local lastTiltLogAt = 0 -- Kart_TiltLog throttle
 	-- dt banked across throttled frames, handed to the next full step so the smoothing eases at
 	-- wall-clock rate instead of 1/N speed at range.
 	local skippedDt = 0
@@ -349,6 +377,8 @@ function ChassisTilt.attach(kartModel: Model, state: Types.KartState, getBasePos
 		local speedDelta = state.velocity - smVelLag
 		local accelPitchTarget = math.clamp(-speedDelta * ACCEL_PITCH_GAIN, -MAX_ACCEL_PITCH_RAD, MAX_ACCEL_PITCH_RAD)
 		smAccelPitch = smAccelPitch + (accelPitchTarget - smAccelPitch) * alphaFn(dt, ACCEL_PITCH_TAU)
+		-- Kart_TiltAccelPitch scales the whole squat/dive weight-shift (0 disables it).
+		smAccelPitch = smAccelPitch * feel("Kart_TiltAccelPitch", 1)
 
 		local revTarget = if state.revActive then 1 else 0
 		revBlend = revBlend + (revTarget - revBlend) * alphaFn(dt, REV_BLEND_TAU)
@@ -481,12 +511,17 @@ function ChassisTilt.attach(kartModel: Model, state: Types.KartState, getBasePos
 			targetTiltZ = BALLOON_TILT_RAD + rockPitch + vPitch
 			targetTiltX = rockRoll + bank
 		elseif state.onGround then
-			targetTiltZ = math.asin(math.clamp(forwardWorld:Dot(normal), -1, 1)) * SURFACE_TILT_SCALE
-			targetTiltX = -math.asin(math.clamp(rightWorld:Dot(normal), -1, 1)) * SURFACE_TILT_SCALE
+			-- Kart_TiltSurfaceScale: how much of the surface angle the body actually takes. 1 = sit
+			-- exactly on the slope; below 1 leans less than the ground does, which reads calmer over
+			-- broken terrain at the cost of looking a little detached from it.
+			local surfaceScale = feel("Kart_TiltSurfaceScale", SURFACE_TILT_SCALE)
+			targetTiltZ = math.asin(math.clamp(forwardWorld:Dot(normal), -1, 1)) * surfaceScale
+			targetTiltX = -math.asin(math.clamp(rightWorld:Dot(normal), -1, 1)) * surfaceScale
 			-- Lean into the powerslide, scaling with charge tier (see DRIFT_LEAN_RAD).
 			if state.drift and state.driftDir ~= 0 then
 				local tierF = 0.55 + 0.15 * math.clamp(state.driftTier or 0, 0, 3)
-				targetTiltX = targetTiltX + state.driftDir * DRIFT_LEAN_RAD * tierF
+				targetTiltX = targetTiltX
+					+ state.driftDir * math.rad(feel("Kart_TiltDriftLeanDeg", DRIFT_LEAN_DEG)) * tierF
 			end
 			targetTiltX = math.clamp(targetTiltX, -MAX_TILT_RAD, MAX_TILT_RAD)
 			-- Acceleration weight-shift: squat on throttle, dive on brake.
@@ -525,18 +560,28 @@ function ChassisTilt.attach(kartModel: Model, state: Types.KartState, getBasePos
 		elseif now - landClock < TILT_LAND_SETTLE then
 			tiltTau = TILT_LAND_TAU
 		else
-			tiltTau = if state.tiltPreSmoothed then TILT_TAU_CLEAN else TILT_TAU
+			-- Kart_TiltTau / Kart_TiltTauClean: how quickly the body settles onto the target angle.
+			-- Bigger = smoother and laggier, smaller = crisper and twitchier.
+			tiltTau = if state.tiltPreSmoothed then feel("Kart_TiltTauClean", TILT_TAU_CLEAN)
+				else feel("Kart_TiltTau", TILT_TAU)
 		end
 
 		local a = alphaFn(dt, tiltTau)
 		currentTiltX = currentTiltX + (targetTiltX - currentTiltX) * a
 		currentTiltZ = currentTiltZ + (targetTiltZ - currentTiltZ) * a
 
-		if DEBUG_TILT_LOG then
-			print(string.format("[TILT] tiltX=%.4f tiltZ=%.4f rotMag=%.4f onGround=%s",
-				currentTiltX, currentTiltZ,
-				math.sqrt(currentTiltX * currentTiltX + currentTiltZ * currentTiltZ),
-				tostring(state.onGround)))
+		-- Remote karts only (the own kart passes neverThrottle) and throttled: this is for watching
+		-- somebody ELSE's kart on a slope, and one line per frame per kart is a wall.
+		if debugTiltLog and not neverThrottle and now - lastTiltLogAt >= 0.15 then
+			lastTiltLogAt = now
+			local n = state.lastGroundNormal or Vector3.yAxis
+			print(string.format(
+				"[TILT] %s pitch=%+6.2f->%+6.2f roll=%+6.2f->%+6.2f tau=%.3f onGround=%-5s normal=(%+.2f,%+.2f,%+.2f) nTiltDeg=%5.2f",
+				kartModel.Name,
+				math.deg(currentTiltZ), math.deg(targetTiltZ),
+				math.deg(currentTiltX), math.deg(targetTiltX),
+				tiltTau, tostring(state.onGround), n.X, n.Y, n.Z,
+				math.deg(math.acos(math.clamp(n.Y, -1, 1)))))
 		end
 
 		local rot = CFrame.Angles(currentTiltX, 0, currentTiltZ)

@@ -8,7 +8,7 @@
 	This REPLACES the Roblox player list, which is switched off for the whole session here (it is the
 	only owner of that flag now). Tab is shared with the match scoreboard: that board owns the key
 	while racing or spectating, this one everywhere else EXCEPT training, where it stays shut. A row
-	opens that player's profile card; the header X closes the board. Client-only. ]]
+	opens that player's PlayerInfoPanel beside the board; the header X closes the board. Client-only. ]]
 
 local Players = game:GetService("Players")
 local StarterGui = game:GetService("StarterGui")
@@ -21,14 +21,11 @@ local UiSound = Import("UiSound")
 local DisplayName = Import("Scripts/DisplayName")
 local PlayerState = Import("PlayerState")
 local InputMode = Import("InputMode")
-local PlayerProfileController = Import("PlayerProfileController")
 local ScoreboardController = require(script.Parent.ScoreboardController)
+local PlayerInfoPanel = require(script.Parent.PlayerInfoPanel)
 
 local LeaderboardController = {}
 
--- A full-width row swelling reads as the list lurching, so it barely moves — and no `lift`, since a
--- UIListLayout owns the Position of every row.
-local ROW_HOVER = 1.03
 -- Clearance past the screen edge, so the board starts fully outside it rather than peeking.
 local SLIDE_PAD = 60
 
@@ -40,8 +37,13 @@ local endCap: Frame?
 local layout: UIListLayout?
 -- Where the artist parked the cap: the bottom of a FULL board, and the lowest it may ever sit.
 local endHome: UDim2?
+-- The two authored looks of a row: the plain Frame and its FrameHovered twin. Rows swap between these
+-- fills rather than animating — a row is a full-width strip, and scaling one reads as the list lurching.
+local restFill: Color3?
+local hoverFill: Color3?
 
 local rows: { [Player]: Frame } = {}
+local selected: Frame? = nil
 local watched: { [Player]: RBXScriptConnection } = {}
 -- Bumped by every open and close, so a reopen inside the exit animation can't be switched off by the
 -- previous close's delayed Enabled = false.
@@ -74,6 +76,23 @@ local function setLabel(row: Frame, name: string, text: string)
 	end
 end
 
+local function paint(row: Frame, lit: boolean)
+	if restFill and hoverFill then
+		row.BackgroundColor3 = if lit then hoverFill :: Color3 else restFill :: Color3
+	end
+end
+
+-- The lit row is the one whose card is up, so hovering another may tint it but must not un-tint that.
+local function selectRow(row: Frame?)
+	if selected and selected ~= row then
+		paint(selected :: Frame, false)
+	end
+	selected = row
+	if row then
+		paint(row, true)
+	end
+end
+
 local function ensureRow(p: Player): Frame?
 	local existing = rows[p]
 	if existing then
@@ -85,12 +104,20 @@ local function ensureRow(p: Player): Frame?
 	local row = (template :: Frame):Clone()
 	row.Name = "Row_" .. p.UserId
 	row.Visible = true
+	paint(row, false)
 	local hit = row:FindFirstChild("TextButton")
 	if hit and hit:IsA("GuiButton") then
-		UIAnim.bindButton(hit, { hover = ROW_HOVER, target = row })
+		hit.Active = true -- authored buttons ship Active = false, which silently swallows Activated
+		hit.MouseEnter:Connect(function()
+			paint(row, true)
+		end)
+		hit.MouseLeave:Connect(function()
+			paint(row, row == selected)
+		end)
 		hit.Activated:Connect(function()
 			UiSound.play(UiSound.OPEN, 0.45)
-			PlayerProfileController.openUserId(p.UserId, p.DisplayName, p.Name)
+			PlayerInfoPanel.toggle(p)
+			selectRow(if PlayerInfoPanel.viewing() == p then row else nil)
 		end)
 	end
 	row.Parent = list
@@ -117,6 +144,9 @@ local function repaint()
 	end
 	for p, row in rows do
 		if not live[p] then
+			if PlayerInfoPanel.viewing() == p then
+				PlayerInfoPanel.hide() -- their card outlived them
+			end
 			row:Destroy()
 			rows[p] = nil
 		end
@@ -178,6 +208,7 @@ function LeaderboardController.close()
 	end
 	gen += 1
 	local token = gen
+	PlayerInfoPanel.hide() -- the card belongs to the board; it never outlives it
 	local frame = main :: Frame
 	UIAnim.slideOut(frame, offscreenRight(frame), function()
 		if board and token == gen then
@@ -240,8 +271,36 @@ local function resolve(wait: boolean): boolean
 
 	board, main, list, template = found, frame, scroll, proto
 	table.clear(rows) -- the old rows belong to the board we just dropped
+	selected = nil
 	found.Enabled = false
-	proto.Visible = false -- the authored row is the prototype; a UIListLayout skips it while hidden
+
+	-- The hovered look is a second authored row, not a colour picked here.
+	local lit = scroll:FindFirstChild("FrameHovered")
+	restFill, hoverFill = nil, nil
+	if lit and lit:IsA("Frame") then
+		restFill, hoverFill = proto.BackgroundColor3, lit.BackgroundColor3
+	else
+		warn("[Leaderboard] ScrollingFrame.FrameHovered missing; rows won't light on hover")
+	end
+
+	-- EVERY authored Frame in the list is art (the prototype and its hovered twin), never an entry —
+	-- rows are clones named Row_<userId>, and a UIListLayout skips a hidden child. Hidden as a set
+	-- rather than one by one, so a template renamed or duplicated in Studio (FrameHovered spent a while
+	-- as a second "Frame") can't leave a ghost row sitting in the board.
+	for _, child in scroll:GetChildren() do
+		if child:IsA("Frame") and not child.Name:match("^Row_") then
+			child.Visible = false
+		end
+	end
+
+	local card = found:FindFirstChild("PlayerInfo")
+	if card and card:IsA("Frame") then
+		PlayerInfoPanel.bind(card, function()
+			selectRow(nil)
+		end)
+	else
+		warn("[Leaderboard] PlayerInfo missing; rows open nothing")
+	end
 
 	local cap = frame:FindFirstChild("End")
 	local rowLayout = scroll:FindFirstChildOfClass("UIListLayout")

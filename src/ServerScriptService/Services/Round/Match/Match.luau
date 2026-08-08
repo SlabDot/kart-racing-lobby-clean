@@ -23,12 +23,14 @@ local Enums = require(Shared.Enums)
 local RoundConfig = require(Config.RoundConfig)
 local MapConfig = require(Config.MapConfig)
 local DuoConfig = require(Config.DuoConfig)
+local MatchModes = require(Config.MatchModes)
 local Rewards = require(Config.Rewards)
 local Progression = require(Config.Progression)
 local Import = require(script:FindFirstAncestor("Services").Import)
 local MapService = Import("MapService")
 local GridCamera = Import("GridCamera")
 local KartProgress = Import("KartProgress")
+local RaceVolts = Import("RaceVolts")
 local ItemStats = Import("ItemStatsService")
 local KartWager = Import("KartWager")
 local QuestService = Import("QuestService")
@@ -715,6 +717,37 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 		return if bestScore > 0 then bestId else nil
 	end
 
+	-- Every team in finishing order, so a three-sided mode can pay a SECOND place. Same ordering the
+	-- winner is picked by -- lap credit, tie-broken on the team's best finishing position -- just kept
+	-- whole instead of collapsed to its first entry. FFA rosters are all singletons, so this ranks
+	-- individual racers there, which is exactly what 1v1v1 wants.
+	local function rankTeams(results: { any }): { [number]: number }
+		local score: { [number]: number } = {}
+		local bestPos: { [number]: number } = {}
+		local order: { number } = {}
+		for _, entry in results do
+			local ti = teamOf[entry.userId]
+			if ti then
+				if score[ti] == nil then
+					table.insert(order, ti)
+				end
+				score[ti] = (score[ti] or 0) + (lapCredit[entry.userId] or 0)
+				bestPos[ti] = math.min(bestPos[ti] or math.huge, tonumber(entry.position) or math.huge)
+			end
+		end
+		table.sort(order, function(a, b)
+			if score[a] ~= score[b] then
+				return score[a] > score[b]
+			end
+			return (bestPos[a] or math.huge) < (bestPos[b] or math.huge)
+		end)
+		local place: { [number]: number } = {}
+		for i, ti in order do
+			place[ti] = i
+		end
+		return place
+	end
+
 	-- forcedTeam: sudden death / a dev-forced winner already decided it; their team takes the match
 	-- whatever the lap credit says.
 	local function payout(results: { any }, forcedTeam: number?)
@@ -722,6 +755,12 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 		if winnerTeam == nil then
 			winnerTeam = if isFFA then (results[1] and teamOf[results[1].userId]) else scoredWinnerTeam(results)
 		end
+		local rates = Rewards.forMode(modeId)
+		-- A `second` payout only means anything with three or more sides. In a two-team mode second
+		-- place IS the loser, and paying it as a podium place would make losing a 5v5 worth more than
+		-- winning a 1v1.
+		local placeOf = if #teams >= 3 then rankTeams(results) else nil
+		local minLaps = Rewards.MinLapsForPayout or 0
 		for _, entry in results do
 			entry.lapScore = lapCredit[entry.userId] or entry.lap or 0
 			local p = Players:GetPlayerByUserId(entry.userId)
@@ -747,15 +786,39 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 			local vip = DataService:Get(p, { "OwnedGamepasses", "VIP", "owned" }) == true
 			local mult = if vip then (Rewards.VipPayoutMultiplier or 1) else 1
 			local tier = if vip then "vip" else "std"
-			local base = math.floor((if won then (Rewards.WinnerCoins or 100) else (Rewards.LoserCoins or 25)) * mult)
-			local bonus = math.floor((if entry.finished then (Rewards.FinishBonus or 0) else 0) * mult)
+			-- ANTI-FARM GATE. A racer who never completed a lap is paid nothing for the match however it
+			-- ended — a bot parked on the grid takes a share of a team win by doing nothing, and that is
+			-- the entire reason to write one. Volts already earned DURING the race are untouched: each of
+			-- those required the thing it paid for.
+			local raced = (entry.lap or 0) >= minLaps
+			entry.noPayoutReason = if raced then nil else "no lap completed"
+
+			local place = if placeOf then placeOf[teamOf[entry.userId] or -1] else nil
+			local rate
+			if won then
+				rate = rates.win or 0
+			elseif place == 2 and rates.second then
+				rate = rates.second
+			else
+				rate = rates.lose or 0
+			end
+			entry.place = place
+
+			local base = if raced then math.floor(rate * mult) else 0
+			local bonus = if raced and entry.finished then math.floor((rates.finishBonus or Rewards.FinishBonus or 0) * mult) else 0
 			local coins = base + bonus
 			entry.coins = coins
-			DataService:Increment(p, "Coins", coins)
+			if coins > 0 then
+				DataService:Increment(p, "Coins", coins)
+			else
+				MatchLog.event(id, "no payout for %d: %s", entry.userId, entry.noPayoutReason or "zero rate")
+			end
 			-- Two events, one increment: the dashboard can separate placement pay from the
 			-- finish bonus. Map rides as a custom field, not the sku -- RoundService's copy of
 			-- this payout has to log the same sku or the source splits across two buckets.
-			Analytics.earnedVolts(p, base, AnalyticsConfig.Transaction.RacePayout, nil, { self.mapName, tier })
+			if base > 0 then
+				Analytics.earnedVolts(p, base, AnalyticsConfig.Transaction.RacePayout, nil, { self.mapName, tier })
+			end
 			if bonus > 0 then
 				Analytics.earnedVolts(p, bonus, AnalyticsConfig.Transaction.FinishBonus, nil, { self.mapName, tier })
 			end
@@ -853,6 +916,31 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 			task.wait(0.1)
 		end
 		return true
+	end
+
+	-- The ballot's own hold. Same clock as holdPhase, plus the one thing a vote can know that a plain
+	-- timer can't: everyone has already picked. From then on the rest of the ballot is dead time — a
+	-- 1v1 usually has both votes in within seconds — so it is cut to VoteHurryTime and the clients are
+	-- told, once. Not ended outright: the last tally (and a changed mind) still gets a moment.
+	local function holdVote(vote: any, duration: number)
+		local deadline = os.clock() + duration
+		local hurried = false
+		while os.clock() < deadline do
+			if dev.skip or dev.rush or dev.abort then
+				dev.skip = false
+				return
+			end
+			if callOffIfAbandoned("Voting") then
+				return
+			end
+			if not hurried and vote.allVoted() then
+				hurried = true
+				local left = vote.hurry(RoundConfig.VoteHurryTime)
+				deadline = os.clock() + left
+				MatchLog.trace(id, "vote: everyone in — %.1fs left", left)
+			end
+			task.wait(0.1)
+		end
 	end
 
 	-- THE LOADING GATE. Holds the start until every racer has acked the track (MapLoaded), because the
@@ -961,7 +1049,7 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 			phase(Enums.Phase.Voting, RoundConfig.VoteTime, { candidates = candidates })
 			MatchLog.trace(id, "vote opened — ballot {%s}", table.concat(candidates, ", "))
 			local vote = VoteSession.new(members(), candidates, RoundConfig.VoteTime)
-			holdPhase(RoundConfig.VoteTime)
+			holdVote(vote, RoundConfig.VoteTime)
 			local winner = vote.close()
 			if dev.abort or callOffIfAbandoned("Voting") then
 				return -- nothing has been built yet; teardown just puts whoever is left back in the lobby
@@ -1131,7 +1219,10 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 			-- Time-limited race: run for a fixed duration (map override, else the global default), then rank
 			-- by laps + progress. The duration rides the phase payload so the HUD counts the same clock down.
 			local mapCfg = MapConfig.Get(winner)
-			local raceDuration = (mapCfg and mapCfg.RaceDuration) or RoundConfig.RaceDuration
+			-- MODE first: the clock is a property of the match being played (a 5v5 needs longer than a
+			-- 1v1), and only a map with its own explicit override outranks the global default under it.
+			local mode = if modeId then MatchModes.byId(modeId) else nil
+			local raceDuration = (mode and mode.duration) or (mapCfg and mapCfg.RaceDuration) or RoundConfig.RaceDuration
 			phase(Enums.Phase.Racing, raceDuration, { mapName = winner })
 			-- Gunners are deliberately not tracked: they cross no checkpoint, and their pair's result is
 			-- mirrored onto them at the buzzer (DuoMode.mirrorResults).
@@ -1155,7 +1246,14 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 				if mult > 1 then
 					MatchLog.event(id, "lap %d for %d counted x%.2f (teammate short)", lapNo, userId, mult)
 				end
+				local racer = Players:GetPlayerByUserId(userId)
+				if racer then
+					RaceVolts.lap(racer, lapNo - prev)
+				end
 			end)
+			for _, racer in racers do
+				RaceVolts.beginRace(racer.UserId, modeId)
+			end
 			lap.start()
 
 			-- Recover mid-race deaths into a kart on the track (see respawnRacer).
@@ -1210,6 +1308,14 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 						overtimeWinnerId = userId
 					end
 				end)
+				-- Paid to the tied leaders, not the field: reaching sudden death IS the achievement, and it
+				-- lands while the wallet cue can still be seen (the result screen is a phase away).
+				for _, userId in contenders do
+					local racer = Players:GetPlayerByUserId(userId)
+					if racer then
+						RaceVolts.overtime(racer)
+					end
+				end
 				MatchLog.event(id, "OVERTIME: %d racers tied — sudden death for %ds",
 					#contenders, RoundConfig.OvertimeDuration)
 				sendViewers("RaceOvertime", { duration = RoundConfig.OvertimeDuration, contenders = contenders })

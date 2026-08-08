@@ -3,12 +3,20 @@
 --@date: 04/23/26
 --[[@description: End-of-race coin payouts; players below MinLapsForPayout laps get nothing (no idle payout). ]]
 
-return {
+local Rewards = {
 	-- Volts (the Coins data field, branded Volts in game).
-	WinnerCoins = 50,
-	LoserCoins = 25,
+	-- FALLBACKS. Every matchmaking mode has its own numbers in Rewards.Modes below and these are only
+	-- reached by a match with no mode id -- keep them in the same shape as a mode row.
+	WinnerCoins = 5,
+	LoserCoins = 2,
 	-- Extra Volts for actually completing the lap goal (stacks with win/lose payout).
-	FinishBonus = 15,
+	FinishBonus = 0,
+
+	-- ANTI-FARM GATE. Under this many completed laps a player is paid NOTHING for the match -- not the
+	-- win, not the loss, not the finish bonus -- however it ended. A bot parked on the grid wins its
+	-- share of a team match by doing nothing at all, and an idle payout is the whole reason to write
+	-- one. Volts earned DURING the race (laps, overtime, ability hits) are unaffected: each already
+	-- required the player to do the thing.
 	MinLapsForPayout = 1,
 
 	-- XP (see Config.Progression for the level curve).
@@ -18,6 +26,15 @@ return {
 
 	-- Volts dropped per level GAINED (a 2-level jump pays twice).
 	LevelUpVolts = 100,
+
+	-- Fallbacks for a match whose mode has no row in Rewards.Modes below (ffa, a dev match, training).
+	-- A NAMED mode should always have its own row -- these exist so an unlisted one still pays something
+	-- rather than silently paying nothing.
+	LapVolts = 2,
+	OvertimeVolts = 3,
+	AbilityHitVolts = 1,
+	-- Uncapped, farming one soft target pays better than racing.
+	AbilityHitsPaidPerRace = 20,
 
 	-- Multiplies the race payout (placement + finish bonus) for VIP owners. The pass was a one-time
 	-- 250-Volt drop, which is nothing to keep paying for; this is what makes it worth owning.
@@ -32,3 +49,36 @@ return {
 	-- the XP curve, so a farmer collected first levels over and over.
 	KartLevelUpVolts = 15,
 }
+
+-- PER-MODE PAYOUTS. Keyed by MatchModes id; that file owns the same modes' timers, so a new mode needs
+-- a row in both. `second` is only read where a mode has THREE OR MORE teams — in a 2-team mode second
+-- place IS the loser, so the row's `lose` is what pays.
+--   win / second / lose  are the end-of-race payout, and are gated on MinLapsForPayout above.
+--   perLap / overtime / abilityHit  are paid live during the race (Round/Race/RaceVolts).
+Rewards.Modes = {
+	["1v1"] = { win = 5, lose = 2, perLap = 2, overtime = 3, abilityHit = 1 },
+	["1v1v1"] = { win = 6, second = 4, lose = 2, perLap = 2, overtime = 4, abilityHit = 1 },
+	["2v2"] = { win = 7, lose = 3, perLap = 2, overtime = 4, abilityHit = 1 },
+	["3v3"] = { win = 9, lose = 4, perLap = 2, overtime = 5, abilityHit = 1 },
+	["4v4"] = { win = 10, lose = 4, perLap = 2, overtime = 6, abilityHit = 1 },
+	["2v2v2"] = { win = 10, second = 7, lose = 3, perLap = 2, overtime = 5, abilityHit = 1 },
+	["5v5"] = { win = 10, lose = 3, perLap = 2, overtime = 5, abilityHit = 1 },
+} :: { [string]: { [string]: number } }
+
+-- The numbers for `modeId`, falling back to the flat ones above for a match with no mode (a dev match,
+-- an unlisted mode). Never returns nil: a payout path must always have something to pay.
+function Rewards.forMode(modeId: string?): { [string]: number }
+	local row = if modeId then Rewards.Modes[modeId] else nil
+	if row then
+		return row
+	end
+	return {
+		win = Rewards.WinnerCoins,
+		lose = Rewards.LoserCoins,
+		perLap = Rewards.LapVolts,
+		overtime = Rewards.OvertimeVolts,
+		abilityHit = Rewards.AbilityHitVolts,
+	}
+end
+
+return Rewards

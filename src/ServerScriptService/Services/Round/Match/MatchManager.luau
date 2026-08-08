@@ -296,7 +296,7 @@ function MatchManager:Init()
 			"MapLoaded", "MatchLoadProgress",
 			-- Per-match vote remotes (VoteSession): created here so clients attach their listeners at
 			-- startup, before the first match's OpenVote fires.
-			"OpenVote", "VoteUpdated", "VoteResolved", "CastVote",
+			"OpenVote", "VoteUpdated", "VoteResolved", "VoteHurry", "CastVote",
 			-- Leave, pressed on the win screen: get me out of this match NOW rather than at the end of
 			-- PostRace (see Start).
 			"MatchExit",

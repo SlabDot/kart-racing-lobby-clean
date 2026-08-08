@@ -43,7 +43,42 @@ local function kartTemplateIds(): { string }
 	return ids
 end
 
-function AdminPageActions.build(section: Frame, ctx: AdminKit.Ctx, group: string, setIntensity: (number) -> (), intensity: () -> number)
+-- The Mod tab's typed row (AdminPanel clones it from the authored Volts amount row): a ban target is
+-- never in the server to be picked off the target rail, so lifting one takes a name instead.
+local function buildUnban(row: Frame, ctx: AdminKit.Ctx)
+	local holder = row:FindFirstChild("TextBox")
+	local box = holder and holder:FindFirstChildWhichIsA("TextBox")
+	local apply = row:FindFirstChild("Apply") :: GuiObject?
+	if not (box and apply) then
+		warn("[AdminPageActions] unban row missing TextBox / Apply; unbanning disabled")
+		return
+	end
+
+	local heading = AdminKit.title(row)
+	if heading then
+		heading.Text = "Unban"
+	end
+	local applyLabel = AdminKit.title(apply)
+	if applyLabel then
+		applyLabel.Text = "Unban"
+	end
+	box.Text = ""
+	box.PlaceholderText = "username or UserId"
+
+	local btn = AdminKit.clicker(apply)
+	ctx.motion(btn)
+	ctx.bind(btn.Activated:Connect(function()
+		local who = (string.gsub(box.Text, "%s", ""))
+		if #who == 0 then
+			ctx.status("Type a username or UserId first", false)
+			return
+		end
+		-- Two clicks like the ban cards: the same mistyped name that bans a stranger unbans one.
+		ctx.send({ action = "unban", text = who }, "unban " .. who)
+	end))
+end
+
+function AdminPageActions.build(section: Frame, ctx: AdminKit.Ctx, group: string, setIntensity: (number) -> (), intensity: () -> number, unbanRow: Frame?)
 	local grid = section:FindFirstChildOfClass("UIGridLayout")
 	local template = AdminKit.template(section, "Action")
 	if not (grid and template) then
@@ -112,6 +147,7 @@ function AdminPageActions.build(section: Frame, ctx: AdminKit.Ctx, group: string
 		act("Mothership", { action = "mothership" })
 
 		act("Speed", { action = "speed" })
+		act("Speed Off", { action = "speed", on = false })
 		act("Slow", { action = "slow" })
 		act("Freeze", { action = "freeze" })
 		act("No Cooldown", { action = "cooldown" })
@@ -154,6 +190,9 @@ function AdminPageActions.build(section: Frame, ctx: AdminKit.Ctx, group: string
 		danger("Kick", { action = "kick" })
 		danger("Ban 1 Day", { action = "ban", amount = 1 })
 		danger("Ban Forever", { action = "ban" })
+		if unbanRow then
+			buildUnban(unbanRow, ctx)
+		end
 	else
 		warn(string.format("[AdminPageActions] unknown group %q; page left empty", group))
 	end

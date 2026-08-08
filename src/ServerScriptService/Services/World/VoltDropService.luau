@@ -342,8 +342,7 @@ function VoltDropService.dropInFront(player: Player, count: number?, min: number
 		local spread = if n > 1 then (i - 1) / (n - 1) - 0.5 else 0
 		local at = from * CFrame.Angles(0, -spread * Config.PreviewArc, 0)
 		local point = at.Position + at.LookVector * Config.PreviewDistance
-		-- No ground ray: this one hangs where you can see it, not where the floor is.
-		spawnOne(point + Vector3.new(0, Config.PreviewHeight - Config.Hover, 0), rollAmount(lo, hi), parent, "", source)
+		spawnOne(groundAt(point), rollAmount(lo, hi), parent, "", source)
 	end
 	return n
 end

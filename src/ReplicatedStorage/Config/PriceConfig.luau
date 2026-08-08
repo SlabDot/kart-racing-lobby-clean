@@ -24,13 +24,15 @@ PriceConfig.Volts = {
 	-- (KartShopConfig.isFreeKart reads it), so never add a 0 row to make one free.
 	-- Kart5 "Octane" is deliberately absent -- it is the starter. There is no Kart8 kart; that model
 	-- is Kart5's Legendary "Hypekat" skin.
+	-- The ladder is by NAME, not by id -- the ids are not in price order (Kart7 is the Truck, the second
+	-- cheapest, and Kart2 is the ATV). Names are the ones in CatalogKinds.
 	Karts = {
-		Kart1 = 250,
-		Kart2 = 400,
-		Kart3 = 900,
-		Kart4 = 1600,
-		Kart6 = 4000,
-		Kart7 = 6500,
+		Kart1 = 200, -- Toy Car
+		Kart7 = 400, -- Truck
+		Kart3 = 700, -- Golf Kart
+		Kart2 = 1000, -- ATV
+		Kart4 = 1500, -- Formula Car
+		Kart6 = 2000, -- Super Car
 	} :: { [string]: number },
 
 	-- CAREFUL: an ability's price also decides its RARITY. AbilityShopConfig.RarityBands maps price
@@ -44,18 +46,25 @@ PriceConfig.Volts = {
 		NitroBoost = 0,
 		Shield = 0,
 
-		-- Roster.
-		MiniMode = 400,
+		-- Roster. AbilityShopConfig.RarityBands were rescaled with this ladder -- change one and check
+		-- the other, or the card colours stop matching the progression.
+		MiniMode = 50,
+		Magnetizer = 75,
+		SlimeThrow = 125,
+		TNTDrop = 150,
+		BEWARE = 200,
+		DiscoFever = 250, -- "Dance Party"
+		GiantMode = 300,
+		BalloonBoost = 400,
+		Invisibility = 500,
+		Rocket = 750, -- "Rocket Launcher"
+		UFO = 1000,
+		BlackHole = 1500,
+
+		-- Not in the priced roster: kept at their old numbers so they stay buyable and tiered, but they
+		-- sit off the ladder above. Price them properly or retire them.
 		DiveStomp = 450,
-		Magnetizer = 500,
-		TNTDrop = 500,
 		CloneCar = 550,
-		GiantMode = 550,
-		Invisibility = 600,
-		BalloonBoost = 600,
-		BEWARE = 700,
-		Rocket = 800,
-		BlackHole = 900,
 	} :: { [string]: number },
 
 	-- Chassis colour skins, offered on every kart.
@@ -83,40 +92,14 @@ PriceConfig.Volts = {
 		VIP = 4000,
 	} :: { [string]: number },
 
-	-- Whole-model kart swaps, priced on the same rarity ladder as the ability skins below (Rare 1000 /
-	-- Epic 1500 / Legendary 3000 / Mythic 5000) so the two skin economies read the same. These are also
-	-- crate drops; a price makes them buyable outright as well, it does not stop them dropping.
-	-- 0 here means NOT SOLD, and the buy button hides rather than offering it for nothing.
-	ModelSkins = {
-		Kart7_RoadHog = 1000, -- Rare
-		Kart2_Voltquad = 1500, -- Epic
-		Kart3_Ambulance = 1500, -- Epic
-		Kart4_ApexGT = 1500, -- Epic
-		Kart5_HotShot = 3000, -- Legendary
-		Kart6_Hypercar = 3000, -- Legendary
-		Kart4_BananaDenis = 3000, -- Legendary
-		Kart1_HoverKart = 5000, -- Mythic
-		Kart6_ArminSupercar = 5000, -- Admin; never sold (Owners allowlist), the row is display only
-		Kart6_ShadowDrifter = 5000, -- Admin; never sold (Owners allowlist), the row is display only
-	} :: { [string]: number },
-
-	-- Alternate ability VFX. 0 = not sold (Shield_Crimson is admin-only and granted, never bought).
-	AbilitySkins = {
-		NitroBoost_Blue = 1000,
-		Magnetizer_Voidpull = 1000,
-		TNTDrop_TimeBomb = 1000,
-		BEWARE_Industrial = 1000,
-		BalloonBoost_Paraglider = 1500,
-		SlimeThrow_Tomato = 1500,
-		Shield_Aegis = 1500,
-		BlackHole_Tornado = 1500,
-		Jump_Chopper = 1800,
-		Rocket_Wingman = 2500,
-		DiscoFever_Sun = 3000,
-		BlackHole_Singularity = 3000,
-		UFO_Mothership = 5000,
-		Shield_Crimson = 0,
-	} :: { [string]: number },
+	-- SKINS ARE NOT SOLD FOR VOLTS. Both skin economies are Robux-or-crate: you either pay real money
+	-- (see PriceConfig.Robux) or you pull one out of a crate. An empty table means every skin id falls
+	-- to DefaultVolts.ModelSkins / .AbilitySkins = 0, and both buy handlers (KartShopService.buySkin /
+	-- buyModelSkin, AbilitySkinService) reject `price <= 0` with "not-for-sale" -- so a 0 here really is
+	-- unsellable rather than free, which is NOT true of every kind in this file (see DefaultVolts).
+	-- Re-adding a row here is all it takes to put one back on the Volts shelf.
+	ModelSkins = {} :: { [string]: number },
+	AbilitySkins = {} :: { [string]: number },
 }
 
 -- What an id with no row above is worth. Abilities are the exception: the roster is priced by band,
@@ -140,15 +123,60 @@ PriceConfig.DefaultVolts = {
 -- Authored Robux prices. Anything absent is CONVERTED from its Volts price (see below), so every
 -- purchasable already has a Robux price -- add a row here only to override one.
 PriceConfig.Robux = {
-	Karts = {} :: { [string]: number },
+	Karts = {
+		Kart1 = 249, -- Toy Car
+		Kart7 = 499, -- Truck
+		Kart3 = 799, -- Golf Kart
+		Kart2 = 1249, -- ATV
+		Kart4 = 1999, -- Formula Car
+		Kart6 = 2499, -- Super Car
+	} :: { [string]: number },
 	Abilities = {
-		TNTDrop = 99,
-		Magnetizer = 149,
-		BlackHole = 299,
+		MiniMode = 49,
+		Magnetizer = 74,
+		SlimeThrow = 124,
+		TNTDrop = 169,
+		BEWARE = 229,
+		DiscoFever = 279, -- "Dance Party"
+		GiantMode = 349,
+		BalloonBoost = 499,
+		Invisibility = 649,
+		Rocket = 999, -- "Rocket Launcher"
+		UFO = 1499,
+		BlackHole = 2499,
 	} :: { [string]: number },
 	Paints = {} :: { [string]: number },
-	ModelSkins = {} :: { [string]: number },
-	AbilitySkins = {} :: { [string]: number },
+
+	-- The ONLY way to buy a skin. Priced by rarity: Rare 399 / Epic 799 / Legendary 1399, and Mythic is
+	-- not sold at all -- the Hover Kart is a leaderboard reward, so it has no row and converts from a 0
+	-- Volts price to nothing sellable. Admin skins are display-only rows elsewhere and stay unpriced.
+	ModelSkins = {
+		Kart7_RoadHog = 399, -- Rare
+		Kart2_Voltquad = 799, -- Epic
+		Kart3_Ambulance = 799, -- Epic
+		Kart4_ApexGT = 799, -- Epic
+		Kart5_HotShot = 1399, -- Legendary
+		Kart6_Hypercar = 1399, -- Legendary
+		Kart4_BananaDenis = 1399, -- Legendary
+	} :: { [string]: number },
+
+	-- Same ladder one tier down, because these drop far more often: Rare 299 / Epic 499 / Legendary 799
+	-- / Mythic 1199. Shield_Crimson is admin-granted and deliberately has no row.
+	AbilitySkins = {
+		Magnetizer_Voidpull = 299, -- Rare
+		NitroBoost_Blue = 299, -- Rare (Blue Flame)
+		TNTDrop_TimeBomb = 299, -- Rare
+		BEWARE_Industrial = 299, -- Rare
+		SlimeThrow_Tomato = 499, -- Epic (Tomato Throw)
+		Jump_Chopper = 499, -- Epic
+		Shield_Aegis = 499, -- Epic (Guardian)
+		BalloonBoost_Paraglider = 499, -- Epic
+		BlackHole_Tornado = 499, -- Epic
+		Rocket_Wingman = 799, -- Legendary
+		DiscoFever_Sun = 799, -- Legendary (The Sun)
+		BlackHole_Singularity = 799, -- Legendary
+		UFO_Mothership = 1199, -- Mythic
+	} :: { [string]: number },
 }
 
 -- Volts -> Robux for anything unauthored. The result is rounded to a "…9" so a converted price reads

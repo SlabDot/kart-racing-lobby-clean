@@ -54,14 +54,21 @@ function MathUtil.worldVelocity(
 	velocity: number,
 	velDirAngle: number,
 	verticalVel: number?,
-	airHorizontalVel: Vector3?
+	airHorizontalVel: Vector3?,
+	-- Measured d(chassis Y)/dt for a GROUNDED kart. Required for a correct grounded vector and there
+	-- is no way to derive it here: the sim zeroes verticalVel on the ground (vertical motion there is
+	-- the suspension's business, not the mover's), so without this the grounded case is flat -- a kart
+	-- climbing a 32 deg ramp at 200 studs/s reports (-200, 0, 0). Spectators use this vector as their
+	-- interpolation tangent AND their prediction ray, so a flat one draws a flat path while the kart
+	-- climbs, and the remote kart sinks into every slope in proportion to its speed.
+	groundedVerticalRate: number?
 ): Vector3
 	local vy = verticalVel or 0
 	if not onGround and airHorizontalVel then
 		return Vector3.new(airHorizontalVel.X, vy, airHorizontalVel.Z)
 	end
 	local fwd = MathUtil.forwardFromYaw(velDirAngle)
-	return Vector3.new(fwd.X * velocity, vy, fwd.Z * velocity)
+	return Vector3.new(fwd.X * velocity, groundedVerticalRate or vy, fwd.Z * velocity)
 end
 
 function MathUtil.decodePoseVel(vx: number, vy: number, vz: number): Vector3

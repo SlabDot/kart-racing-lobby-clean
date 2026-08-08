@@ -173,8 +173,8 @@ local function repaint()
 end
 
 -- The garage's own 2D chrome, out of the way while the sheet is up — the same clean-view an ability
--- preview makes. Visible is the half setCinematic doesn't do: a CanvasGroup at GroupTransparency 1
--- still takes clicks, so every button behind the card would stay live.
+-- preview makes. Visible is the half setCinematic doesn't do: a tree faded to invisible still takes
+-- clicks, so every button behind the card would stay live.
 local function setGarageChrome(shown: boolean)
 	-- Lazy: GarageHud requires this module to bind the Stats button, so a require at the top would
 	-- close the cycle.
@@ -183,14 +183,11 @@ local function setGarageChrome(shown: boolean)
 	if shown and group then
 		group.Visible = true
 	end
-	GarageHud.setCinematic(not shown)
-	if not shown and group then
-		UIAnim.fade(group, 1, false, function()
-			if MenuManager.isOpen(MENU_ID) then
-				group.Visible = false
-			end
-		end)
-	end
+	GarageHud.setCinematic(not shown, if shown then nil else function()
+		if group and MenuManager.isOpen(MENU_ID) then
+			group.Visible = false
+		end
+	end)
 end
 
 -- Open the sheet on whatever the garage is focused on right now.

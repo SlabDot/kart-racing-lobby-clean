@@ -314,7 +314,13 @@ function SurfaceFollow.sampleSuspension(
 	-- must pass elapsed/FixedDt, or WheelHoldMaxTicks silently becomes a number of FRAMES: the hold is
 	-- what bridges a wheel dropping off a ramp lip, so a framerate-dependent one wobbles the body on
 	-- exactly the geometry it exists for.
-	holdStep: number?
+	holdStep: number?,
+	-- How far above the body a hit may sit before it is rejected as a step/wall rather than ground.
+	-- Defaults to WallClassify.stepClimbHeight() -- the SIM's rule for what a kart is allowed to drive
+	-- up. A VIEW has no business enforcing that: it is not deciding whether the kart MAY climb the
+	-- surface, only where the surface it is already on actually is. Applying the rule there makes the
+	-- probe refuse to see a ramp and fall through to whatever is underneath it.
+	stepCeilExtra: number?
 ): Types.SurfaceInfo
 	local START_Y = 15
 	local probeLen = START_Y + stats.GroundProbeExtra
@@ -332,7 +338,7 @@ function SurfaceFollow.sampleSuspension(
 	}
 
 	local stepCeilY = rootPosition.Y - stats.RestingYOffset * (sizeScale or 1)
-		+ WallClassify.stepClimbHeight() + 0.1
+		+ (stepCeilExtra or WallClassify.stepClimbHeight()) + 0.1
 	local function castAt(p: Vector3): RaycastResult?
 		return castGroundRay(p.X, p.Z, rootPosition, START_Y, probeLen, stepCeilY, rcParams)
 	end

@@ -898,13 +898,27 @@ register({
 -- kinds + the FreakyFriday Teleport are NOT gated. Two sources: Shield's ShieldActive
 -- flag and a timed Effect_Immune_Until window. Both stamped server-side (synced clock)
 -- so they replicate to every client where trap reactions stamp on the local victim.
+-- Every hostile stamp below funnels through here, so a `true` from this is the shield ACTUALLY doing
+-- its job -- not a targeting query wondering whether it should bother. That distinction is why
+-- Effects.isImmune goes straight to Karts and never through this: a rocket deciding not to lock on is
+-- not a hit, and animating one would flash the bubble at anybody who merely looked at it.
+-- Stamped as an attribute rather than fired down a remote: every client that can see the kart can see
+-- the block, spectators included, with no per-viewer fan-out to get wrong.
+local SHIELD_HIT_ATTR = "ShieldHitClock"
+
 local function isImmune(kart: Model): boolean
-	return Karts.isImmune(kart)
+	if not Karts.isImmune(kart) then
+		return false
+	end
+	if RunService:IsServer() then
+		kart:SetAttribute(SHIELD_HIT_ATTR, now())
+	end
+	return true
 end
 
--- Is this kart currently immune to hostile abilities?
+-- Is this kart currently immune to hostile abilities? A pure query -- see the note above.
 function Effects.isImmune(kart: Model): boolean
-	return isImmune(kart)
+	return Karts.isImmune(kart)
 end
 
 -- Grant a timed immunity window (server-side). Max-rule: never shortens a longer one.

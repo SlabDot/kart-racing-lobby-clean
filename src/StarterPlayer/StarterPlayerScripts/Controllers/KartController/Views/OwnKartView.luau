@@ -232,6 +232,11 @@ function OwnKartView.attach(kartModel: Model, kartId: string): Handle
 		return MathUtil.forwardFromYaw(state.velDirAngle) * sign
 	end
 
+	-- d(chassis Y)/dt measured across the last sim tick, for the pose stream's world velocity. Declared
+	-- HERE, above the sender, rather than read off prevPos: prevPos is a local declared further down, so
+	-- a function defined at this point sees it as a nil global -- it compiles and then throws.
+	local groundedVertRate = 0
+
 	local function publishContactAttributes()
 		-- Local-only attributes for this client's RemoteContactProvider; client-set
 		-- attrs don't replicate, so cross-client pose goes via KartPoseUpdate below.
@@ -296,8 +301,12 @@ function OwnKartView.attach(kartModel: Model, kartId: string): Handle
 		-- Exact 3D sim velocity for the spectator stream. Spectators used to differentiate our
 		-- quantized positions to get this, which cost them ~+-7.5 studs/s of noise on wheel spin,
 		-- engine RPM and every other consumer -- while the honest number sat right here.
+		-- groundedVertRate is measured across the last tick, so this is the chassis's true vertical rate
+		-- -- ramp climb, suspension and all. Without it the grounded vector is flat and every spectator
+		-- predicts a level path up a slope (see worldVelocity).
 		local worldVel = MathUtil.worldVelocity(
-			state.onGround, state.velocity, state.velDirAngle, state.verticalVel, state.airHorizontalVel)
+			state.onGround, state.velocity, state.velDirAngle, state.verticalVel, state.airHorizontalVel,
+			groundedVertRate)
 
 		outSeq = outSeq + 1
 		Net.KartPoseUpdate.Fire({
@@ -524,6 +533,10 @@ function OwnKartView.attach(kartModel: Model, kartId: string): Handle
 
 		-- Abilities-driven per-tick mutations (pull, speed floor, no-collide expiry).
 		Effects.apply(state, kartModel, stats)
+
+		-- Measured AFTER Effects, so an ability that moves the chassis is in the number the pose stream
+		-- ships. This is the whole tick's vertical motion, which is what a spectator has to predict along.
+		groundedVertRate = (state.position.Y - prevPos.Y) / stats.FixedDt
 
 		-- Stuck tracking: input wanted motion, but state.position didn't move.
 		local moved = (state.position - prevPos).Magnitude
