@@ -41,7 +41,7 @@ local PULL_YAW_MAX_RATE_RAD = 0.4
 
 -- Vortex (BlackHole suction) tuning. The kart SPIRALS toward a fixed point: radial
 -- pull inward + tangential swirl + a yaw tumble, all ramping from rim to throat.
-local VORTEX_RADIUS = 52
+local VORTEX_RADIUS = 42
 local VORTEX_INNER = 5
 -- Exported because the stamp hits everyone and only the apply gate below knows who is
 -- actually gripped — the caster needs the same rim to report a truthful hit.
@@ -503,6 +503,9 @@ register({
 		-- Lazy abduction drift + a follow-cam so the float reads clearly.
 		state.yaw = state.yaw + LEVITATE_SPIN_RAD * stats.FixedDt
 		state.cameraFollowAirUntil = os.clock() + 0.3
+		-- The saucer holds ~24 studs DIRECTLY overhead, which is ~54° above a camera that only
+		-- frames 33° — so the victim heard the beam and never once saw the ship. Tilt up while held.
+		state.cameraLookUpUntil = os.clock() + 0.3
 	end,
 })
 
@@ -898,13 +901,27 @@ register({
 -- kinds + the FreakyFriday Teleport are NOT gated. Two sources: Shield's ShieldActive
 -- flag and a timed Effect_Immune_Until window. Both stamped server-side (synced clock)
 -- so they replicate to every client where trap reactions stamp on the local victim.
+-- Every hostile stamp below funnels through here, so a `true` from this is the shield ACTUALLY doing
+-- its job -- not a targeting query wondering whether it should bother. That distinction is why
+-- Effects.isImmune goes straight to Karts and never through this: a rocket deciding not to lock on is
+-- not a hit, and animating one would flash the bubble at anybody who merely looked at it.
+-- Stamped as an attribute rather than fired down a remote: every client that can see the kart can see
+-- the block, spectators included, with no per-viewer fan-out to get wrong.
+local SHIELD_HIT_ATTR = "ShieldHitClock"
+
 local function isImmune(kart: Model): boolean
-	return Karts.isImmune(kart)
+	if not Karts.isImmune(kart) then
+		return false
+	end
+	if RunService:IsServer() then
+		kart:SetAttribute(SHIELD_HIT_ATTR, now())
+	end
+	return true
 end
 
--- Is this kart currently immune to hostile abilities?
+-- Is this kart currently immune to hostile abilities? A pure query -- see the note above.
 function Effects.isImmune(kart: Model): boolean
-	return isImmune(kart)
+	return Karts.isImmune(kart)
 end
 
 -- Grant a timed immunity window (server-side). Max-rule: never shortens a longer one.

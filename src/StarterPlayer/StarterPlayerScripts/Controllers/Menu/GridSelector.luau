@@ -508,6 +508,8 @@ function GridSelector.setTitle(text: string)
 end
 
 function GridSelector.open(config)
+	warn(("[SelProbe] GridSelector.open bound=%s tabs=%d screenNow=%s"):format(
+		tostring(bound), #tabs, tostring(ScreenManager.getCurrent())))
 	if not bound then return end
 	config = config or {}
 	onSelectCb, onTabCb, onCloseCb = config.onSelect, config.onTab, config.onClose
@@ -533,6 +535,13 @@ function GridSelector.open(config)
 	-- soft: whatever screen we take over from floats on the same MatchBackdrop, so this hands over
 	-- with an eased dip instead of a full-black snap between two lit screens.
 	ScreenManager.show(SCREEN, true)
+	task.delay(1.5, function()
+		warn(("[SelProbe] +1.5s screen=%s SelectorUI.Visible=%s KartSelector.Visible=%s blockedBy=%s tiles=%d"):format(
+			tostring(ScreenManager.getCurrent()),
+			tostring(gui and gui.Visible), tostring(frame and frame.Visible),
+			tostring(gui and require(Shared:WaitForChild("UI")).blockedBy(gui)),
+			grid and #grid:GetChildren() or -1))
+	end)
 end
 
 function GridSelector.close()

@@ -24,6 +24,7 @@ local Services = ServerScriptService.Services
 
 local Network = require(Shared.Network)
 local RateLimit = require(Shared.RateLimit)
+local MatchLayer = require(Shared.MatchLayer)
 local Zones = require(Shared.Zones)
 local KartService = require(Services.KartService.Main)
 local Import = require(script:FindFirstAncestor("Services").Import)
@@ -175,7 +176,7 @@ end
 -- BEFORE that teardown, since leaving returns the character to the lobby spawn.
 function TrainingService.cruise(player: Player, where: CFrame?): (boolean, string)
 	local matchId = player:GetAttribute("MatchId")
-	if typeof(matchId) == "string" and matchId ~= "" then
+	if MatchLayer.isMatch(matchId) then
 		return false, "you're in a match — /cruise is a lobby thing"
 	end
 	local character = player.Character
@@ -234,7 +235,7 @@ local function enterTraining(player: Player)
 	end
 	-- Don't pull a player into training out of an active (instanced) match.
 	local matchId = player:GetAttribute("MatchId")
-	if typeof(matchId) == "string" and matchId ~= "" then
+	if MatchLayer.isMatch(matchId) then
 		return
 	end
 	-- Nor out of the showroom. The pad is a walk-into trigger and the garage leaves the character
@@ -250,6 +251,20 @@ local function enterTraining(player: Player)
 		return
 	end
 	player:SetAttribute(Zones.TRAINING_ATTR, true)
+	-- The training AREA gets its own layer, set BEFORE the kart spawns so the kart inherits it (Spawn
+	-- copies the player's MatchId once and never re-reads it). This is what keeps the lobby from
+	-- perceiving the training ground 57 studs away: pose broadcast and kart streaming are both bucketed
+	-- by layer, so a lobby player no longer receives training karts at all -- which is also why they
+	-- stopped being audible from the lobby. /cruise deliberately does NOT do this: a cruising player is
+	-- standing in the lobby and belongs on the lobby's layer.
+	player:SetAttribute(MatchLayer.KART_ATTR, MatchLayer.TRAINING)
+	-- The VIEW layer has to move with the kart layer, exactly as Match.setLayer moves both. Everything
+	-- broadcast about a player is matched with MatchLayer.hears(eventLayer, viewLayer), which is strict
+	-- equality — so a training player whose kart sat on "training" while their view stayed on the lobby's
+	-- "" was not a recipient of their OWN casts. AbilityActivated never arrived, OnActivated never ran,
+	-- and every ability visual (balloons, the shield bubble, the UFO saucer) silently drew nothing while
+	-- the ability itself worked, because Apply rides the un-gated per-driver result remote instead.
+	player:SetAttribute(MatchLayer.VIEW_ATTR, MatchLayer.TRAINING)
 	-- Training is where a player goes to TRY their abilities, so it is the one place a collapsed rack
 	-- is unmissable. Repairing on the way in means a profile broken by anything -- an old football
 	-- session, an admin trim -- heals itself here instead of needing to be noticed and reported.
@@ -258,6 +273,8 @@ local function enterTraining(player: Player)
 	local model = KartService:SpawnFor(player, nil, floor)
 	if not model then
 		player:SetAttribute(Zones.TRAINING_ATTR, nil)
+		player:SetAttribute(MatchLayer.KART_ATTR, "")
+		player:SetAttribute(MatchLayer.VIEW_ATTR, "")
 		return
 	end
 	KartService.SetDriveEnabled(player, true)
@@ -270,6 +287,8 @@ local function leaveTraining(player: Player)
 		return
 	end
 	player:SetAttribute(Zones.TRAINING_ATTR, nil)
+	player:SetAttribute(MatchLayer.KART_ATTR, "") -- back to the lobby's layer
+	player:SetAttribute(MatchLayer.VIEW_ATTR, "") -- ...and the view with it, or the lobby goes silent
 	setCruising(player, false)
 	KartService:DespawnFor(player)
 	-- Reset the character in place (unseat, clear cloak fade / Mini-Giant scale, zero momentum)
@@ -487,6 +506,21 @@ function TrainingService:Start()
 	Players.PlayerAdded:Connect(watchGarage)
 	for _, p in Players:GetPlayers() do
 		watchGarage(p)
+	end
+
+	-- The board's device glyph rides an attribute the client reports on every input swap, and the roster
+	-- itself hasn't changed when that happens — so without this the card keeps whatever device the player
+	-- walked in on. Only repaints for someone actually on the board.
+	local function watchDevice(player: Player)
+		player:GetAttributeChangedSignal("DeviceType"):Connect(function()
+			if roster[player] then
+				refreshDisplay()
+			end
+		end)
+	end
+	Players.PlayerAdded:Connect(watchDevice)
+	for _, p in Players:GetPlayers() do
+		watchDevice(p)
 	end
 
 	Players.PlayerRemoving:Connect(function(player)

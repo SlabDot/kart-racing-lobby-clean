@@ -5,6 +5,9 @@
 	off to GiftPickerController. Layers OVER the backpack rather than replacing it (its own MenuManager
 	id, not the "panel" group), so closing it returns to the grid.
 
+	Opened through `OpenForGift` it is instead the confirmation for a gift whose recipient is already
+	known (the backpack in gift mode): View and Use stand down and Gift sends it to them by name.
+
 	Layout lives in Studio; this fills + wires it. The drop rows are the one code-built part — the
 	authored Contents frame ships empty because the list is per crate. ]]
 
@@ -23,6 +26,7 @@ local DataController = require(Controllers.DataController)
 local GiftPickerController = require(script.Parent.GiftPickerController)
 local SharedUI = Controllers:WaitForChild("Shared")
 local UIAnim = require(SharedUI:WaitForChild("UIAnim"))
+local Money = require(SharedUI:WaitForChild("Money"))
 local MenuManager = require(SharedUI:WaitForChild("MenuManager"))
 local UI = require(SharedUI:WaitForChild("UI"))
 local UiSound = require(SharedUI:WaitForChild("UiSound"))
@@ -46,6 +50,13 @@ local useBtn: GuiButton?
 local giftBtn: GuiButton?
 
 local currentId: string? -- the item being shown; nil while closed
+
+-- Gift mode: opened from a player (the leaderboard card's Send Gift) rather than from the backpack,
+-- so the recipient is already known and the card is a confirmation. The whole card becomes that one
+-- question — View and Use are hidden, so a crate meant as a present can't be opened by a misclick,
+-- and the button row never has to fit three.
+local recipient: { userId: number, name: string }? = nil
+local onGifted: (() -> ())? = nil
 
 local setText = ShadowText.set
 
@@ -179,20 +190,25 @@ local function refresh()
 	end
 
 	local isCrate = item.kind == "crate"
+	local gifting = recipient ~= nil
 	if viewBtn then
-		viewBtn.Visible = isCrate
+		viewBtn.Visible = isCrate and not gifting
 	end
-	if isCrate then
+	if isCrate and not gifting then
 		paintContents(id)
 	else
 		showContents(false)
 	end
 
 	if useBtn then
-		setText(useBtn, if isCrate then "OPEN" elseif item.kind == "consumable" then "USE" else `SELL +{item.value}⚡`)
+		useBtn.Visible = not gifting
+		setText(useBtn, if isCrate then "OPEN" elseif item.kind == "consumable" then "USE" else `SELL +{Money.comma(item.value)}⚡`)
 	end
 	if giftBtn then
-		giftBtn.Visible = ItemConfig.giftable(id)
+		-- The authored row fits TWO buttons, so Gift stands down for a crate's View outside gift mode —
+		-- a crate is still giftable, just from the player side (Send Gift on their card) rather than here.
+		giftBtn.Visible = ItemConfig.giftable(id) and (gifting or not isCrate)
+		setText(giftBtn, if gifting then `GIFT TO {string.upper((recipient :: any).name)}` else "GIFT")
 	end
 end
 
@@ -201,6 +217,18 @@ function ItemDetailController.Open(itemId: string)
 		return
 	end
 	currentId = itemId
+	recipient, onGifted = nil, nil
+	MenuManager.open(MENU_ID)
+end
+
+-- Confirm-and-send for a recipient chosen first. `sent` is how the caller (the backpack in gift mode)
+-- learns the job is done — this card can't require it back without a cycle.
+function ItemDetailController.OpenForGift(itemId: string, userId: number, name: string, sent: (() -> ())?)
+	if not (ItemConfig.giftable(itemId) and userId > 0) then
+		return
+	end
+	currentId = itemId
+	recipient, onGifted = { userId = userId, name = name }, sent
 	MenuManager.open(MENU_ID)
 end
 
@@ -260,8 +288,23 @@ function ItemDetailController:Init()
 		giftBtn = gift
 		UIAnim.bindButton(gift)
 		gift.Activated:Connect(function()
-			if currentId then
-				GiftPickerController.Open(currentId)
+			local id = currentId
+			if not id then
+				return
+			end
+			UiSound.play(UiSound.TICK, 0.3, 1.35)
+			local to = recipient
+			if not to then
+				GiftPickerController.Open(id) -- item first: the picker asks who
+				return
+			end
+			-- The answer (sent / refused) arrives on InventoryResult, which GiftPickerController toasts
+			-- for every sender — this card doesn't repeat it.
+			Network:FireServer("ItemGiftRequest", id, to.userId)
+			local done = onGifted
+			MenuManager.close(MENU_ID)
+			if done then
+				done()
 			end
 		end)
 	end
@@ -295,6 +338,7 @@ function ItemDetailController:Init()
 					if not MenuManager.isOpen(MENU_ID) then
 						p.Visible = false
 						currentId = nil
+						recipient, onGifted = nil, nil
 					end
 				end)
 			end

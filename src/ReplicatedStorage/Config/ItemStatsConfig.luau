@@ -41,9 +41,9 @@ ItemStatsConfig.Kart = {
 	{ key = "driftTime", icon = "🌀", image = IconConfig.DRIFT, title = "Drift Time", unit = "time" },
 	{ key = "airTime", icon = "🪂", image = IconConfig.AIR_TIME, title = "Air Time", unit = "time" },
 	{ key = "bumps", icon = "💥", image = IconConfig.BUMP, title = "Bumps", unit = "count" },
-	{ key = "casts", icon = "🎆", title = "Abilities Used", unit = "count" },
+	{ key = "casts", icon = "❓", title = "Abilities Used", unit = "count" },
 	{ key = "hits", icon = "🎯", title = "Hits Landed", unit = "count" },
-	{ key = "hitsTaken", icon = "🛡️", title = "Hits Taken", unit = "count" },
+	{ key = "hitsTaken", icon = "🛡️", image = IconConfig.SHIELD, title = "Hits Taken", unit = "count" },
 	{ key = "volts", icon = IconConfig.VOLTS_GLYPH, image = IconConfig.VOLTS, title = "Volts Earned", unit = "count" },
 } :: { Row }
 
@@ -51,21 +51,21 @@ ItemStatsConfig.Ability = {
 	{ key = "races", icon = "🏁", image = IconConfig.RACES, title = "Races Equipped", unit = "count" },
 	{ key = "wins", icon = "🏆", image = IconConfig.TROPHY, title = "Wins With It", unit = "count" },
 	{ key = "winRate", icon = "📈", image = IconConfig.RATE, title = "Win Rate", unit = "percent" },
-	{ key = "casts", icon = "🎆", title = "Times Used", unit = "count" },
+	{ key = "casts", icon = "❓", title = "Times Used", unit = "count" },
 	{ key = "hits", icon = "🎯", title = "Racers Hit", unit = "count" },
 	-- The same mark as Win Rate above: two rates are one idea, and the sheets never show both rows.
 	{ key = "hitRate", icon = "📊", image = IconConfig.RATE, title = "Hit Rate", unit = "percent" },
-	{ key = "hitsTaken", icon = "🛡️", title = "Times Hit By It", unit = "count" },
+	{ key = "hitsTaken", icon = "🛡️", image = IconConfig.SHIELD, title = "Times Hit By It", unit = "count" },
 } :: { Row }
 
 function ItemStatsConfig.rows(scope: string): { Row }
 	return if scope == "ability" then ItemStatsConfig.Ability else ItemStatsConfig.Kart
 end
 
+local Format = require(game:GetService("ReplicatedStorage"):WaitForChild("Scripts"):WaitForChild("Format"))
+
 local function thousands(n: number): string
-	local s = tostring(math.floor(n))
-	local out = s:reverse():gsub("(%d%d%d)", "%1,"):reverse()
-	return (out:gsub("^,", ""))
+	return Format.comma(n)
 end
 
 local ORDINAL_SUFFIX = { "st", "nd", "rd" }
@@ -110,7 +110,9 @@ function ItemStatsConfig.format(unit: string, value: number): string
 	elseif unit == "count" then
 		return thousands(value)
 	end
-	return tostring(value)
+	-- Grouped, not tostring: an unlisted unit is still a number a player reads, and this fallback is
+	-- what a new stat row gets before anyone gives it a unit.
+	return thousands(value)
 end
 
 --[[ ART STILL NEEDED — every row above with no `image` is drawing an emoji. A row's glyph is a
@@ -118,11 +120,10 @@ end
 
 	  first-place medal   bestPos          -- the podium mark landed; this is the other half of that pair
 	  xp spark            xp
-	  ability burst       casts  (both sheets)
+	  ability burst       casts  (both sheets) -- drawing a "?" until then: the ability it counts is unknown
 	  crosshair           hits   (both sheets)
-	  shield              hitsTaken (both sheets)
 
-	5 marks left. IconConfig.LIGHTNING, .GIFT and .PREMIUM are the glyphs we own that no row here wants.
+	4 marks left. IconConfig.LIGHTNING, .GIFT and .PREMIUM are the glyphs we own that no row here wants.
 ]]
 
 return ItemStatsConfig

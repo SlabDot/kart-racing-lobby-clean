@@ -15,6 +15,7 @@ local ReplicatedStorage = game:GetService("ReplicatedStorage")
 
 local Scripts = ReplicatedStorage:WaitForChild("Scripts")
 local MatchScene = require(Scripts:WaitForChild("MatchScene"))
+local DisplayName = require(Scripts:WaitForChild("DisplayName"))
 
 local KartNamePlate = {}
 
@@ -87,7 +88,7 @@ function KartNamePlate.apply(kart: Model, name: string?): SurfaceGui?
 	end
 	local label = gui:FindFirstChild("Username")
 	if label and label:IsA("TextLabel") then
-		label.Text = name or ""
+		label.Text = DisplayName.clip(name)
 	end
 	return gui
 end

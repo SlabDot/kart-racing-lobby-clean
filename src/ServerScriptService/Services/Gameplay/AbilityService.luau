@@ -24,7 +24,6 @@ local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local Import = require(script:FindFirstAncestor("Services").Import)
 local DataService = Import("DataService")
 local AdminAuth = Import("AdminAuth")
-local LapService = Import("LapService")
 local QuestService = Import("QuestService")
 local AbilityConfigs = require(ReplicatedStorage.Scripts.Abilities)
 local AbilityShopConfig = require(ReplicatedStorage.Config.AbilityShopConfig)
@@ -225,12 +224,12 @@ local function layerForOwner(ownerUserId: number): string
 	return if p then MatchLayer.viewLayer(p) else ""
 end
 
--- AbilityActivated only reaches clients on the activator's layer (free-roam "" = everyone), so a
--- cast in match M1 isn't shown to viewers in M2. Mirrors kart visibility + ability targeting.
+-- AbilityActivated only reaches clients on the activator's EXACT layer, so a cast in match M1 isn't
+-- shown to viewers in M2 — nor a free-roam cast (training) to anyone racing.
 local function fireActivated(remote: RemoteEvent, ownerUserId: number, abilityId: string, forcedVictimId: number?, act: any)
 	local layer = layerForOwner(ownerUserId)
 	for _, p in Players:GetPlayers() do
-		if MatchLayer.shares(layer, MatchLayer.viewLayer(p)) then
+		if MatchLayer.hears(layer, MatchLayer.viewLayer(p)) then
 			remote:FireClient(p, ownerUserId, abilityId, forcedVictimId, act)
 		end
 	end
@@ -262,39 +261,64 @@ local function grantRamWindow(ownerUserId: number, cfg: any)
 	kart:SetAttribute("RamUntil", workspace:GetServerTimeNow() + window.Duration)
 end
 
+-- Refusals were invisible from both ends: the server returned a reason, the client dropped it, and the
+-- player got a dead key. Log it here, where the reason and the state that produced it are both in hand.
+-- The two routine gates fire on ordinary presses, so they only speak under Kart_AbilityLog; every other
+-- reason is a real "why can't I cast" and always logs. Rate-limited per player+reason.
+local ROUTINE_REFUSAL: { [string]: boolean } = { cooldown = true, ["no-target"] = true }
+local REFUSAL_LOG_GAP = 2
+local lastRefusal: { [string]: number } = {}
+
+local function refuse(player: Player, abilityId: string, why: string, cd: number?): (boolean, string, number)
+	if not ROUTINE_REFUSAL[why] or workspace:GetAttribute("Kart_AbilityLog") == true then
+		local key = player.UserId .. "|" .. why
+		local now = os.clock()
+		if now - (lastRefusal[key] or -math.huge) >= REFUSAL_LOG_GAP then
+			lastRefusal[key] = now
+			local kart = Karts.findByOwner(player.UserId)
+			warn(string.format(
+				"[AbilityService] %s cannot cast %s: %s | Zone=%s MatchId=%s InTraining=%s Locked=%s Parked=%s",
+				player.Name, tostring(abilityId), why,
+				tostring(player:GetAttribute("Zone")), tostring(player:GetAttribute("MatchId")),
+				tostring(player:GetAttribute("InTraining")), tostring(player:GetAttribute("AbilitiesLocked")),
+				tostring(kart and kart:GetAttribute("Parked"))))
+		end
+	end
+	return false, why, cd or 0
+end
+
 function AbilityService.tryActivate(player: Player, abilityId: string, act: any?): (boolean, string?, number)
-	-- Castable while: the legacy global race is running (LapService:IsRacing), OR the player is
-	-- in the training area (InTraining), OR the player is in an instanced match (MatchId set —
-	-- those run on a per-match LapTracker, not the global LapService). Otherwise blocked
-	-- (lobby / intermission). Admin forceActivate bypasses this (doesn't go through tryActivate).
+	-- Castable while: the player is in the training area (InTraining), OR in an instanced match
+	-- (MatchId set). Otherwise blocked (lobby / intermission). Admin forceActivate bypasses this
+	-- (doesn't go through tryActivate).
 	local matchId = player:GetAttribute("MatchId")
-	local inMatch = typeof(matchId) == "string" and matchId ~= ""
-	if not LapService:IsRacing() and player:GetAttribute("InTraining") ~= true and not inMatch then
-		return false, "not-racing", 0
+	local inMatch = MatchLayer.isMatch(matchId)
+	if player:GetAttribute("InTraining") ~= true and not inMatch then
+		return refuse(player, abilityId, "not-racing", 0)
 	end
 	-- Set by Match when the race ends: MatchId (and so `inMatch`) outlives the racing phase, and a cast
 	-- during the podium would dirty the victory shot.
 	if player:GetAttribute("AbilitiesLocked") == true then
-		return false, "race-over", 0
+		return refuse(player, abilityId, "race-over", 0)
 	end
 	-- Locked on the start-line grid (pre-GO countdown): the kart can't move, so it can't cast either.
 	-- Parked clears at GO (KartService:SetLockedForRound(false)); training / free-roam karts are never
 	-- parked, so this only gates the countdown window.
 	local ownKart = Karts.findByOwner(player.UserId)
 	if ownKart and ownKart:GetAttribute("Parked") == true then
-		return false, "parked", 0
+		return refuse(player, abilityId, "parked", 0)
 	end
 	if not DataService:GetProfile(player) then
-		return false, "no-profile", 0
+		return refuse(player, abilityId, "no-profile", 0)
 	end
 	local cfg = AbilityConfigs.get(abilityId)
 	if not cfg then
-		return false, "unknown-ability", 0
+		return refuse(player, abilityId, "unknown-ability", 0)
 	end
 	-- Parked roster entries refuse outright (stale equips are scrubbed on profile
 	-- load, but never trust the client to only ask for enabled ids).
 	if cfg.Disabled then
-		return false, "disabled", 0
+		return refuse(player, abilityId, "disabled", 0)
 	end
 	local owned = DataService:Get(player, "OwnedAbilities")
 	local ownsIt = type(owned) == "table" and table.find(owned, abilityId) ~= nil
@@ -303,10 +327,10 @@ function AbilityService.tryActivate(player: Player, abilityId: string, act: any?
 	-- one is an admin handing it over (AdminGifts), and that hand-over is the permission. Kept as its own
 	-- refusal rather than folded into "not-owned" so the admin reading the log can tell the two apart.
 	if cfg.AdminOnly and not ownsIt and not AdminAuth.isAdmin(player) then
-		return false, "admin-only", 0
+		return refuse(player, abilityId, "admin-only", 0)
 	end
 	if not ownsIt then
-		return false, "not-owned", 0
+		return refuse(player, abilityId, "not-owned", 0)
 	end
 	-- The ability must be in the player's 3-slot loadout (EquippedAbilities), with
 		-- the legacy single EquippedAbility honoured as a fallback. Per-ability
@@ -317,12 +341,12 @@ function AbilityService.tryActivate(player: Player, abilityId: string, act: any?
 			equipped = true
 		end
 	if not equipped then
-		return false, "not-equipped", 0
+		return refuse(player, abilityId, "not-equipped", 0)
 	end
 	local now = os.clock()
 	local cdUntil = getCooldown(player, abilityId)
 	if cdUntil > now then
-		return false, "cooldown", cdUntil - now
+		return refuse(player, abilityId, "cooldown", cdUntil - now)
 	end
 	-- The aim instant this cast resolves at. CanActivate below and the dispatch further down BOTH
 	-- rewind to it: a requireTarget gate judging range against the live world would reject casts the
@@ -335,13 +359,19 @@ function AbilityService.tryActivate(player: Player, abilityId: string, act: any?
 		local ok, reason = Karts.withRewind(aimTime, function()
 			return cfg.CanActivate(player.UserId)
 		end)
-		-- In AbilityDevMode a target-less offensive cast is let through so abilities
-		-- (UFO, Magnetizer, requireTarget casts, …) are testable solo: it fires and
-		-- plays VFX, just hits nobody. Genuine can't-cast reasons (no-kart) still block.
-		local soloTestBypass = workspace:GetAttribute("AbilityDevMode") == true
+		-- A target-less offensive cast is let through so abilities (UFO, Magnetizer, requireTarget
+		-- casts, …) are testable solo: it fires and plays VFX, just hits nobody. Genuine can't-cast
+		-- reasons (no-kart) still block.
+		--
+		-- TRAINING counts as well as AbilityDevMode. The training area exists to try your abilities,
+		-- and alone in there — or with only dummies, which don't answer an "enemy" target query — every
+		-- offensive ability was refused "no-target" and dropped without a word. A match is unaffected:
+		-- this only widens where a MISSING TARGET is forgiven, never who can be hit.
+		local soloTestBypass = (workspace:GetAttribute("AbilityDevMode") == true
+				or player:GetAttribute("InTraining") == true)
 			and (reason == nil or reason == "no-target")
 		if not ok and not soloTestBypass then
-			return false, reason or "no-target", 0
+			return refuse(player, abilityId, reason or "no-target", 0)
 		end
 	end
 	setCooldown(player, abilityId, now + cfg.Cooldown * getCooldownScale(player))
@@ -399,6 +429,13 @@ export type ForceCtx = { forcedVictimId: number?, act: any? }
 -- Admin cooldown%: per-player multiplier on every ability cooldown (0 = instant). Cleared on leave.
 function AbilityService.setCooldownScale(player: Player, scale: number)
 	cooldownScale[player] = if scale == 1 then nil else math.clamp(scale, 0, 5)
+end
+
+-- Drop every live cooldown for this player. Deliberately NOT part of PlayerReset.apply: that runs on
+-- every kart spawn, and clearing cooldowns there would turn a respawn into a free reset. PlayerReset
+-- calls this only on the transitions where it cannot be farmed — see PlayerReset.onZoneChanged.
+function AbilityService.clearCooldowns(player: Player)
+	cooldowns[player] = nil
 end
 
 -- Put every equipped ability on cooldown the instant the race starts (GO), so nobody dumps their
@@ -459,7 +496,7 @@ function AbilityService.broadcastBotAnim(ownerId: number, anim: any)
 	local relay = ensureRemote("KartAnimRelay")
 	local layer = layerForOwner(ownerId)
 	for _, p in Players:GetPlayers() do
-		if MatchLayer.shares(layer, MatchLayer.viewLayer(p)) then
+		if MatchLayer.hears(layer, MatchLayer.viewLayer(p)) then
 			relay:FireClient(p, ownerId, clean)
 		end
 	end
@@ -961,7 +998,7 @@ function AbilityService:Start()
 		local ownerId = player.UserId
 		local layer = layerForOwner(ownerId)
 		for _, other in Players:GetPlayers() do
-			if other ~= player and MatchLayer.shares(layer, MatchLayer.viewLayer(other)) then
+			if other ~= player and MatchLayer.hears(layer, MatchLayer.viewLayer(other)) then
 				animRelay:FireClient(other, ownerId, clean)
 			end
 		end

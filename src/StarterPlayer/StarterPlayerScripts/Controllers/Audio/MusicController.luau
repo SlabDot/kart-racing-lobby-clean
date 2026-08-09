@@ -13,6 +13,7 @@
 	API (for a future settings menu):
 		MusicController:SetVolume(scale: number)  -- 0..1 master music level
 		MusicController:SetMuted(muted: boolean)
+		MusicController:SetSilenced(key, on, fadeTime)  -- area hold: fades the group out, track keeps running
 ]]
 
 local Players = game:GetService("Players")
@@ -39,6 +40,11 @@ local endedConn: RBXScriptConnection? = nil
 -- from the previous set can't advance or stop the new one.
 local generation = 0
 local muted = false
+-- Areas that want the music out of the way while they own the screen (the garage). Keyed rather than
+-- a boolean so two of them can overlap and the second one leaving doesn't unsilence for the first.
+local silencers: { [string]: true } = {}
+local silenced = false
+local groupTween: Tween? = nil
 local warnedSets: { [string]: boolean } = {}
 local finale = false
 -- Bumped by every race phase, so a scheduled finale from a race that already ended can't fire into
@@ -50,22 +56,38 @@ local function fadeInfo(): TweenInfo
 end
 
 local function groupVolume(): number
-	if muted then
+	if muted or silenced then
 		return 0
 	end
 	local scale = if finale then (MusicConfig.FinaleVolumeScale or 1) else 1
 	return math.clamp(MusicConfig.Volume * scale, 0, 1)
 end
 
-local function applyGroupVolume(fade: boolean?)
+-- A fade left running would keep writing Volume over whatever a later call set, so every apply cancels
+-- the one before it — leaving a garage mid fade-out has to win, not queue behind it.
+local function applyGroupVolume(fade: (boolean | number)?)
 	if not musicGroup then
 		return
 	end
-	if fade then
-		TweenService:Create(musicGroup, fadeInfo(), { Volume = groupVolume() }):Play()
-	else
-		musicGroup.Volume = groupVolume()
+	if groupTween then
+		groupTween:Cancel()
+		groupTween = nil
 	end
+	local seconds = if type(fade) == "number" then fade elseif fade then MusicConfig.CrossfadeTime else 0
+	if seconds <= 0 then
+		musicGroup.Volume = groupVolume()
+		return
+	end
+	local t = TweenService:Create(musicGroup, TweenInfo.new(seconds, Enum.EasingStyle.Sine), {
+		Volume = groupVolume(),
+	})
+	groupTween = t
+	t.Completed:Once(function()
+		if groupTween == t then
+			groupTween = nil
+		end
+	end)
+	t:Play()
 end
 
 -- Resolve one config entry to an owned, unparented Sound (nil if unplayable).
@@ -288,6 +310,24 @@ end
 function MusicController:SetMuted(value: boolean)
 	muted = value
 	applyGroupVolume()
+end
+
+-- Silence the music for an area that owns the screen and wants only its own SFX heard (the garage),
+-- WITHOUT stopping the track: this is a group fade, so the song keeps running and you come back to it
+-- where it got to. Stopping and re-picking on every visit would restart the lobby loop each time you
+-- glanced at a kart. `fadeTime` defaults to the crossfade; pass 0 for a hard cut.
+function MusicController:SetSilenced(key: string, on: boolean, fadeTime: number?)
+	if on then
+		silencers[key] = true
+	else
+		silencers[key] = nil
+	end
+	local want = next(silencers) ~= nil
+	if want == silenced then
+		return
+	end
+	silenced = want
+	applyGroupVolume(fadeTime or MusicConfig.CrossfadeTime)
 end
 
 function MusicController:Init()

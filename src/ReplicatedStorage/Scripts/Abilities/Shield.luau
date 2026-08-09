@@ -167,7 +167,16 @@ return Runtime.compile({
 		-- break bursts off the emitters baked into the model, so it needs no separate
 		-- Pulse or CrackBurst asset. The procedural ball below is the fallback.
 		if ShieldBubble.spawn(ownerId, kart, body, skinId, DURATION) then
+			-- The server stamps this every time the bubble refuses a hostile effect (Effects.isImmune's
+			-- internal gate). Watching the attribute rather than a remote means a spectator watching this
+			-- kart sees the block too, off the same signal.
+			local hitConn: RBXScriptConnection
+			hitConn = kart:GetAttributeChangedSignal("ShieldHitClock"):Connect(function()
+				ShieldBubble.impact(ownerId, nil)
+				Assets.playSound("Shield", "Block", body, 0.55, skinId)
+			end)
 			task.delay(DURATION, function()
+				hitConn:Disconnect()
 				if body.Parent then
 					Assets.playSound("Shield", "Break", body, 0.6, skinId)
 				end

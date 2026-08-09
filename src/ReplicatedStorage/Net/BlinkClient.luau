@@ -161,12 +161,12 @@ local Queue: any = {
 local SerdesEvent = "?"
 local SerdesThread: thread?
 Queue.Unreliable[1] = table.create(256)
-export type KartInput = { Position: Vector3, Yaw: number, VelDirAngle: number, Velocity: number, Drift: boolean, OnGround: boolean, BoostActive: boolean, Collided: boolean, Ramming: boolean, DriftTier: number, Seq: number, SendTime: number }
-export type PoseLite = { Slot: number, PosX: number, PosY: number, PosZ: number, Yaw: number, Flags: number, DTime: number }
-export type KartPoseBatch = { Base: number, Poses: { { Slot: number, PosX: number, PosY: number, PosZ: number, Yaw: number, Flags: number, DTime: number } } }
-function SerdesFunctions.WriteEVENT_KartPoseUpdate(Value: { Position: Vector3, Yaw: number, VelDirAngle: number, Velocity: number, Drift: boolean, OnGround: boolean, BoostActive: boolean, Collided: boolean, Ramming: boolean, DriftTier: number, Seq: number, SendTime: number }): ()
-	-- Allocate BLOCK: 43 bytes
-	local BLOCK_START = Allocate(43)
+export type KartInput = { Position: Vector3, Yaw: number, VelDirAngle: number, Velocity: number, WorldVel: Vector3, Drift: boolean, OnGround: boolean, BoostActive: boolean, Collided: boolean, Ramming: boolean, DriftTier: number, Seq: number, SendTime: number }
+export type PoseLite = { Slot: number, PosX: number, PosY: number, PosZ: number, VelX: number, VelY: number, VelZ: number, Yaw: number, Flags: number, DTime: number }
+export type KartPoseBatch = { Base: number, Poses: { { Slot: number, PosX: number, PosY: number, PosZ: number, VelX: number, VelY: number, VelZ: number, Yaw: number, Flags: number, DTime: number } } }
+function SerdesFunctions.WriteEVENT_KartPoseUpdate(Value: { Position: Vector3, Yaw: number, VelDirAngle: number, Velocity: number, WorldVel: Vector3, Drift: boolean, OnGround: boolean, BoostActive: boolean, Collided: boolean, Ramming: boolean, DriftTier: number, Seq: number, SendTime: number }): ()
+	-- Allocate BLOCK: 55 bytes
+	local BLOCK_START = Allocate(55)
 	buffer.writeu8(SendBuffer, BLOCK_START + 0, 0)
 	local Vector = Value.Position
 	buffer.writef32(SendBuffer, BLOCK_START + 1, Vector.X)
@@ -175,17 +175,21 @@ function SerdesFunctions.WriteEVENT_KartPoseUpdate(Value: { Position: Vector3, Y
 	buffer.writef32(SendBuffer, BLOCK_START + 13, Value.Yaw)
 	buffer.writef32(SendBuffer, BLOCK_START + 17, Value.VelDirAngle)
 	buffer.writef32(SendBuffer, BLOCK_START + 21, Value.Velocity)
-	buffer.writeu8(SendBuffer, BLOCK_START + 25, Value.Drift and 1 or 0)
-	buffer.writeu8(SendBuffer, BLOCK_START + 26, Value.OnGround and 1 or 0)
-	buffer.writeu8(SendBuffer, BLOCK_START + 27, Value.BoostActive and 1 or 0)
-	buffer.writeu8(SendBuffer, BLOCK_START + 28, Value.Collided and 1 or 0)
-	buffer.writeu8(SendBuffer, BLOCK_START + 29, Value.Ramming and 1 or 0)
-	buffer.writeu8(SendBuffer, BLOCK_START + 30, Value.DriftTier)
-	buffer.writeu32(SendBuffer, BLOCK_START + 31, Value.Seq)
-	buffer.writef64(SendBuffer, BLOCK_START + 35, Value.SendTime)
+	local Vector = Value.WorldVel
+	buffer.writef32(SendBuffer, BLOCK_START + 25, Vector.X)
+	buffer.writef32(SendBuffer, BLOCK_START + 29, Vector.Y)
+	buffer.writef32(SendBuffer, BLOCK_START + 33, Vector.Z)
+	buffer.writeu8(SendBuffer, BLOCK_START + 37, Value.Drift and 1 or 0)
+	buffer.writeu8(SendBuffer, BLOCK_START + 38, Value.OnGround and 1 or 0)
+	buffer.writeu8(SendBuffer, BLOCK_START + 39, Value.BoostActive and 1 or 0)
+	buffer.writeu8(SendBuffer, BLOCK_START + 40, Value.Collided and 1 or 0)
+	buffer.writeu8(SendBuffer, BLOCK_START + 41, Value.Ramming and 1 or 0)
+	buffer.writeu8(SendBuffer, BLOCK_START + 42, Value.DriftTier)
+	buffer.writeu32(SendBuffer, BLOCK_START + 43, Value.Seq)
+	buffer.writef64(SendBuffer, BLOCK_START + 47, Value.SendTime)
 end
 
-function SerdesFunctions.ReadEVENT_KartPoseBroadcast(): ({ Base: number, Poses: { { Slot: number, PosX: number, PosY: number, PosZ: number, Yaw: number, Flags: number, DTime: number } } })
+function SerdesFunctions.ReadEVENT_KartPoseBroadcast(): ({ Base: number, Poses: { { Slot: number, PosX: number, PosY: number, PosZ: number, VelX: number, VelY: number, VelZ: number, Yaw: number, Flags: number, DTime: number } } })
 	-- Read BLOCK: 6 bytes
 	local BLOCK_START = Read(6)
 	local Value = {} :: any
@@ -195,8 +199,8 @@ function SerdesFunctions.ReadEVENT_KartPoseBroadcast(): ({ Base: number, Poses: 
 	if Length < 0 then error(`Expected "Length" to be larger than 0, got {Length} instead.`) end
 	if Length > 65535 then error(`Expected "Length" to be smaller than 65535, got {Length} instead.`) end
 	Value.Poses = table.create(Length)
-		-- Read BLOCK: 12 bytes
-	local ARRAY_START_1 = Read(12 * Length)
+		-- Read BLOCK: 18 bytes
+	local ARRAY_START_1 = Read(18 * Length)
 	for Index = 1, Length do
 		local Item_1 = {} :: any
 		-- Read 2
@@ -218,15 +222,27 @@ function SerdesFunctions.ReadEVENT_KartPoseBroadcast(): ({ Base: number, Poses: 
 		-- Read 2
 		local OPERATION_OFFSET_4 = ARRAY_START_1
 		ARRAY_START_1 += 2
-		Item_1.Yaw = buffer.readu16(RecieveBuffer, OPERATION_OFFSET_4)
-		-- Read 1
+		Item_1.VelX = buffer.readi16(RecieveBuffer, OPERATION_OFFSET_4)
+		-- Read 2
 		local OPERATION_OFFSET_5 = ARRAY_START_1
-		ARRAY_START_1 += 1
-		Item_1.Flags = buffer.readu8(RecieveBuffer, OPERATION_OFFSET_5)
-		-- Read 1
+		ARRAY_START_1 += 2
+		Item_1.VelY = buffer.readi16(RecieveBuffer, OPERATION_OFFSET_5)
+		-- Read 2
 		local OPERATION_OFFSET_6 = ARRAY_START_1
+		ARRAY_START_1 += 2
+		Item_1.VelZ = buffer.readi16(RecieveBuffer, OPERATION_OFFSET_6)
+		-- Read 2
+		local OPERATION_OFFSET_7 = ARRAY_START_1
+		ARRAY_START_1 += 2
+		Item_1.Yaw = buffer.readu16(RecieveBuffer, OPERATION_OFFSET_7)
+		-- Read 1
+		local OPERATION_OFFSET_8 = ARRAY_START_1
 		ARRAY_START_1 += 1
-		Item_1.DTime = buffer.readu8(RecieveBuffer, OPERATION_OFFSET_6)
+		Item_1.Flags = buffer.readu8(RecieveBuffer, OPERATION_OFFSET_8)
+		-- Read 1
+		local OPERATION_OFFSET_9 = ARRAY_START_1
+		ARRAY_START_1 += 1
+		Item_1.DTime = buffer.readu8(RecieveBuffer, OPERATION_OFFSET_9)
 		table.insert(Value.Poses, Item_1)
 	end
 	-- END ARRAY
@@ -302,7 +318,7 @@ Unreliable.OnClientEvent:Connect(function(Buffer: buffer, Instances: {Instance})
 		local BLOCK_START = Read(1)
 		local Index = buffer.readu8(RecieveBuffer, BLOCK_START + 0)
 		if Index == 1 then
-			local Value: { Base: number, Poses: { { Slot: number, PosX: number, PosY: number, PosZ: number, Yaw: number, Flags: number, DTime: number } } } = SerdesFunctions.ReadEVENT_KartPoseBroadcast()
+			local Value: { Base: number, Poses: { { Slot: number, PosX: number, PosY: number, PosZ: number, VelX: number, VelY: number, VelZ: number, Yaw: number, Flags: number, DTime: number } } } = SerdesFunctions.ReadEVENT_KartPoseBroadcast()
 			if Events.Unreliable[1] ~= nil then
 				SerdesEvent = "KartPoseBroadcast"
 				Events.Unreliable[1](Value)
@@ -316,7 +332,7 @@ local Returns = table.freeze({
 	StepReplication = StepReplication,
 
 	KartPoseUpdate = {
-		Fire = function(Value: { Position: Vector3, Yaw: number, VelDirAngle: number, Velocity: number, Drift: boolean, OnGround: boolean, BoostActive: boolean, Collided: boolean, Ramming: boolean, DriftTier: number, Seq: number, SendTime: number }): ()
+		Fire = function(Value: { Position: Vector3, Yaw: number, VelDirAngle: number, Velocity: number, WorldVel: Vector3, Drift: boolean, OnGround: boolean, BoostActive: boolean, Collided: boolean, Ramming: boolean, DriftTier: number, Seq: number, SendTime: number }): ()
 			local Previous = Save()
 			Load()
 			SerdesFunctions.WriteEVENT_KartPoseUpdate(Value)
@@ -327,7 +343,7 @@ local Returns = table.freeze({
 		end
 	},
 	KartPoseBroadcast = {
-		On = function(Listener: (Value: { Base: number, Poses: { { Slot: number, PosX: number, PosY: number, PosZ: number, Yaw: number, Flags: number, DTime: number } } }) -> ()): () -> ()
+		On = function(Listener: (Value: { Base: number, Poses: { { Slot: number, PosX: number, PosY: number, PosZ: number, VelX: number, VelY: number, VelZ: number, Yaw: number, Flags: number, DTime: number } } }) -> ()): () -> ()
 			Events.Unreliable[1] = Listener
 			return function (): ()
 				if Events.Unreliable[1] == Listener then

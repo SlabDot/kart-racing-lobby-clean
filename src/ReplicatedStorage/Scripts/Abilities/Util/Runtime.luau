@@ -25,6 +25,10 @@ local Status = require(script.Parent:WaitForChild("StatusTracker"))
 local Runtime = {}
 local IS_SERVER = RunService:IsServer()
 
+-- How often an armed step re-checks for a target (see step.awaitTarget). Karts close on each other
+-- at ~200 studs/s, so a coarser poll would let one drive through the acquisition window.
+local AWAIT_POLL = 0.1
+
 -- effect-spec registry: {kind,...} -> existing Effects.* setter
 local function flatten(v: Vector3): Vector3
 	local f = Vector3.new(v.X, 0, v.Z)
@@ -464,6 +468,37 @@ function runSteps(steps: { any }, baseCtx: any, surface: string)
 		if stepSurface ~= surface then continue end
 		if type(step.when) == "function" and not step.when(baseCtx.act) then continue end
 		local ctx = setmetatable({ step = step }, { __index = baseCtx })
+		-- ARM AND WAIT (step.awaitTarget = seconds). A "nearest" cast resolves its victims once, at
+		-- cast time -- so with the pack spread out, which in a real race is most of the time, the
+		-- list comes back empty and the whole cast is spent on nothing (or refused outright, if the
+		-- ability also sets requireTarget). This holds the step open instead: keep re-resolving until
+		-- someone comes into range, then run against them. It is UFO's loiter, generalised -- that
+		-- ability hand-rolled the same idea and is the reason it works at race spacing.
+		-- Per STEP and per surface on purpose: the server slow and the client projectile each wait on
+		-- their own machine and acquire from their own view, exactly as they already resolve.
+		-- Only the WAITING case goes off-thread. A step that needs no wait runs synchronously, in
+		-- order, exactly as before -- steps that feed each other (status then effect) depend on it.
+		local function acquireThenRun(run: () -> ())
+			local hold = tonumber(step.awaitTarget)
+			if not hold or hold <= 0 or #ctx.victims > 0 or type(baseCtx.reacquire) ~= "function" then
+				run()
+				return
+			end
+			task.spawn(function()
+				local deadline = os.clock() + hold
+				while os.clock() < deadline do
+					task.wait(AWAIT_POLL)
+					local found = baseCtx.reacquire()
+					if #found > 0 then
+						ctx.victims = found
+						run()
+						return
+					end
+				end
+				-- Nobody ever came: the step simply doesn't fire. The caster still paid the cooldown,
+				-- same as UFO's saucer climbing back out empty-handed.
+			end)
+		end
 		local function runOne()
 			local ok, err = pcall(spec.run, ctx)
 			if not ok then warn(string.format("[Runtime] primitive %q errored: %s", tostring(step.prim), tostring(err))) end
@@ -480,9 +515,11 @@ function runSteps(steps: { any }, baseCtx: any, surface: string)
 		end
 		local d = tonumber(raw)
 		if d and d > 0 then
-			task.delay(d, runOne)
+			task.delay(d, function()
+				acquireThenRun(runOne)
+			end)
 		else
-			runOne()
+			acquireThenRun(runOne)
 		end
 	end
 end
@@ -565,6 +602,12 @@ function Runtime.compile(spec: any): any
 				casterPos = Karts.getPos(casterKart),
 				origin = Karts.resolveOrigin(ownerId, ctxIn),
 				victims = resolveVictims(ownerId, ctxIn, shape, range),
+				-- Re-run the same resolution LATER, for steps that arm and wait (step.awaitTarget).
+				-- Deliberately not rewound: a wait is about the world as it becomes, not as it was
+				-- when the caster aimed.
+				reacquire = function()
+					return resolveVictims(ownerId, ctxIn, shape, range)
+				end,
 				scope = if surface == "client" then Scope.new() else nil,
 			}
 		end)

@@ -67,6 +67,7 @@ local LOCK_SETTLE_UP = 8
 -- see on nearby karts. Map the driver's clock onto ours with an offset ratcheted down to the
 -- least-delayed packet seen (the latency floor), leaking back up only fast enough to track clock drift.
 local POSE_CLOCK_LEAK = 0.002
+local POSE_CLOCK_FALL = 0.02
 local POSE_CLOCK_RESYNC = 1
 -- The mapped time also can't predate arrival by more than the batch DTime field (u8 ms) can encode.
 local POSE_CLOCK_MAX_AGE = 0.25
@@ -78,7 +79,14 @@ local function poseSampleTime(inst: any, sendTime: number, nowServer: number): n
 	if est == nil or math.abs(offset - est) > POSE_CLOCK_RESYNC then
 		est = offset
 	else
-		est = math.min(offset, est + POSE_CLOCK_LEAK * math.max(nowServer - (inst.poseClockAt or nowServer), 0))
+		-- Slew-limited BOTH ways. The down side used to be an instant ratchet to any new minimum, and
+		-- that is not a harmless bias here: sampleT is what the spectator reconstructs its render clock
+		-- from, and a downward step can stamp a pose EARLIER than the one before it -- which the client
+		-- then silently discards as out-of-order (RemoteKartView's lastSendTime gate). So one unusually
+		-- quick packet could drop the poses after it, starving the buffer and dropping every spectator
+		-- onto the prediction coast. Falling 10x faster than it leaks keeps the floor-seeking bias.
+		local elapsed = math.max(nowServer - (inst.poseClockAt or nowServer), 0)
+		est = math.clamp(offset, est - POSE_CLOCK_FALL * elapsed, est + POSE_CLOCK_LEAK * elapsed)
 	end
 	inst.poseClockOffset = est
 	inst.poseClockAt = nowServer
@@ -287,14 +295,32 @@ function Network.attach(ctx: Context)
 		local sliceGate = if matchId == "" then flags.Kart_PoseFreeRoam else flags.Kart_PoseMatch
 		if flags.Kart_PoseBroadcast ~= false and sliceGate ~= false then
 			local px, py, pz = MathUtil.encodePoseOffset(position, inst.poseOrigin)
+			-- Velocity rides the broadcast unvalidated: PoseGuard bounds POSITION, which is what buys
+			-- laps and hits, and a spoofed velocity can only mislead the cosmetic layer + an
+			-- interpolation tangent that RemoteKartView clamps anyway. Guard NaN, since the decoder
+			-- would quantize it into a garbage i16 rather than reject it.
+			local wv = data.WorldVel
+			if wv.X ~= wv.X or wv.Y ~= wv.Y or wv.Z ~= wv.Z then
+				wv = Vector3.zero
+			end
+			local vx, vy, vz = MathUtil.encodePoseVel(wv)
 			PoseBatcher.enqueue(matchId, {
 				slot = inst.poseSlot,
 				px = px,
 				py = py,
 				pz = pz,
+				vx = vx,
+				vy = vy,
+				vz = vz,
 				yaw = yaw,
 				collided = collidedBool,
 				driftTier = data.DriftTier,
+				-- Cosmetic state rides the pose it decorates (see PoseBatcher's Flags note): the
+				-- attributes above are gated by Kart_ReplicateAttrs, and remote karts must not lose
+				-- their flames and flips because a debug gate was left off.
+				drift = data.Drift == true,
+				onGround = data.OnGround == true,
+				boost = data.BoostActive == true,
 				recvT = sampleT,
 			})
 		end

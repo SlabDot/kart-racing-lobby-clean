@@ -1,8 +1,8 @@
 --!strict
 --@title: LeaderboardTabsController
 --[[@description:
-	Makes the world leaderboard board interactive: its stat tabs and its player rows both hover and
-	press, and the row list scrolls.
+	Makes the world leaderboard board interactive: its stat tabs press and swell, its player rows
+	brighten under the cursor, and the row list scrolls.
 
 	  * Tab -> asks the server to show that stat (LeaderboardService pins it so it can't rotate away
 	    under you).
@@ -13,7 +13,7 @@
 	part is queryable — the art ships DisplaySurface non-queryable and LeaderboardService creates it
 	that way, so the one line that makes any of this work is the CanQuery below (same trick as
 	AbilityShopDisplay). With it on, MouseEnter/Activated and the ScrollingFrame's wheel all behave
-	exactly as they do on screen, and the motion is plain UIAnim.bindButton.
+	exactly as they do on screen.
 
 	Rows are server-painted and thrown away on every repaint, so they are bound as they arrive rather
 	than once at startup. Client-only; no board in this place = nothing to bind. ]]
@@ -34,32 +34,66 @@ local Config = require(ReplicatedStorage.Config.LeaderboardConfig)
 local LeaderboardTabsController = {}
 
 local TAB_HOVER = 1.14
--- A full-width row swelling like a tab reads as the list lurching, so it barely moves. No `lift`
--- either: bindButton's lift writes Position, and a UIListLayout owns the Position of every row.
-local ROW_HOVER = 1.03
+-- How far a hovered row is lifted towards white. Applied to whatever the server painted it, so the
+-- top row and the rest each brighten from their own fill — same idea as the Tab board's FrameHovered.
+local ROW_LIFT = 0.18
 
--- Nodes currently wearing a hover pose. Tracked because a hover can end without MouseLeave: the row
--- list is hidden for the duration of a repaint, and a menu opening drops the whole surface's input.
--- Either way the node under the cursor would keep its hover scale forever — the "sometimes it sticks"
--- bug — so hover is released explicitly at those two moments.
-local hoverPosed: { [GuiObject]: true } = {}
+-- Nodes currently wearing a hover pose, each with the call that takes it off again. Tracked because a
+-- hover can end without MouseLeave: the row list is hidden for the duration of a repaint, and a menu
+-- opening drops the whole surface's input. Either way the node under the cursor would keep its hover
+-- pose forever — the "sometimes it sticks" bug — so hover is released explicitly at those two moments.
+local hoverPosed: { [GuiObject]: () -> () } = {}
 
 local function releaseHover()
-	for node in hoverPosed do
+	for node, release in hoverPosed do
 		if node.Parent then
-			UIAnim.scaleTo(node, 1)
+			release()
 		end
 	end
 	table.clear(hoverPosed)
 end
 
-local function trackHover(hit: TextButton, node: GuiObject)
+-- `pose(on)` is whatever wearing the hover looks like for this node; releaseHover replays pose(false).
+local function trackHover(hit: TextButton, node: GuiObject, pose: ((boolean) -> ())?)
 	hit.MouseEnter:Connect(function()
-		hoverPosed[node] = true
+		hoverPosed[node] = if pose then function()
+			pose(false)
+		end else function() end
+		if pose then
+			pose(true)
+		end
 	end)
 	hit.MouseLeave:Connect(function()
 		hoverPosed[node] = nil
+		if pose then
+			pose(false)
+		end
 	end)
+end
+
+-- A full-width row swelling like a tab reads as the list lurching, so it brightens instead of moving.
+-- The rest colour tracks the SERVER's repaints (rank changes, top-row styling) instead of being
+-- captured once — restoring a stale fill on leave would undo a repaint that landed mid-hover.
+local function tintOnHover(hit: TextButton, row: Frame)
+	local rest = row.BackgroundColor3
+	local hovered = false
+	local function lit(): Color3
+		return rest:Lerp(Color3.new(1, 1, 1), ROW_LIFT)
+	end
+	local function pose(on: boolean)
+		hovered = on
+		row.BackgroundColor3 = if on then lit() else rest
+	end
+	row:GetPropertyChangedSignal("BackgroundColor3"):Connect(function()
+		local now = row.BackgroundColor3
+		if not hovered then
+			rest = now
+		elseif now ~= lit() then
+			rest = now -- repainted underneath us; keep the hover on top of the new fill
+			pose(true)
+		end
+	end)
+	trackHover(hit, row, pose)
 end
 
 -- The authored art has no press targets, so each one gets a transparent button on top. Above
@@ -83,7 +117,11 @@ end
 local function bindTab(tab: GuiObject, index: number)
 	local hit = hitTarget(tab, "TabHit")
 	UIAnim.bindButton(hit, { hover = TAB_HOVER, target = tab })
-	trackHover(hit, tab)
+	trackHover(hit, tab, function(on)
+		if not on then
+			UIAnim.scaleTo(tab, 1)
+		end
+	end)
 	hit.Activated:Connect(function()
 		-- Belt and braces with the CanQuery drop: a press already in flight when a menu opened still
 		-- lands, and switching the board from behind a menu you can't see it through is nonsense.
@@ -103,8 +141,7 @@ local function bindRow(row: GuiObject, template: GuiObject?)
 		return
 	end
 	local hit = hitTarget(row, "RowHit")
-	UIAnim.bindButton(hit, { hover = ROW_HOVER, target = row })
-	trackHover(hit, row)
+	tintOnHover(hit, row :: Frame)
 
 	local lastFire = 0
 	local function openProfile()

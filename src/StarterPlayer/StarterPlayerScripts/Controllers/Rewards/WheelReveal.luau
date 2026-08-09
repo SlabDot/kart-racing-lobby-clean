@@ -1,0 +1,809 @@
+--!nonstrict
+--@title: WheelReveal
+--[[@description:
+	The prize payoff, played OUT IN THE WORLD rather than as a takeover of the screen: you throw a wheel
+	out in front of you, it lands flat on the ground, rocks itself still the way a dropped coin does,
+	springs its lid off in a burst, floats what you won over the bowl for a moment, and then sends it
+	to you on a trail. A golden one rolls a lap around you before it settles.
+
+	Thrown, and then on its own: where it lands is decided as it leaves your hand and never re-read, so
+	walking away leaves the wheel where you put it instead of dragging it along behind you. Only the
+	prize's flight home follows you, because that one is coming TO you.
+
+	SEVERAL can be up at once (see `play` — an admin /wheel 5, or a crate paying out in pieces), so this
+	holds a list rather than a single rig, and every spot is chosen clear of the ones already taken.
+
+	Nothing is pressed and nothing is blanked. The reveal owns no camera, no input and no UI context —
+	it is a thing that happens near you while the lobby carries on, which is what lets it fire on a
+	crate open, a drop or an admin /wheel without asking whoever is playing to stop what they are doing.
+
+	Who draws what: PrizeModel answers "what does this reward look like" for every kind, WheelShell owns
+	the lid and the bowl, PrizePlate names it. `play(reward)` takes the { kind, id, qty } triple a crate
+	rolls (CatalogKinds.Reward), so a crate open, a drop and an admin /wheel are all one call.
+]]
+
+local Debris = game:GetService("Debris")
+local Players = game:GetService("Players")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local RunService = game:GetService("RunService")
+local SoundService = game:GetService("SoundService")
+local Workspace = game:GetService("Workspace")
+
+local Import = require(script:FindFirstAncestor("Controllers").Shared.Import)
+local MatchScene = Import("Scripts/MatchScene")
+local Network = Import("Scripts/Network")
+local SoundKit = Import("Scripts/SoundKit")
+local VFX = Import("Scripts/Abilities/Util/VFX")
+local CatalogKinds = Import("Config/CatalogKinds")
+local RarityConfig = Import("Config/RarityConfig")
+local KartShopConfig = Import("Config/KartShopConfig")
+local AbilityCard = Import("AbilityCard")
+local Haptics = Import("Haptics")
+local RarityVfx = Import("RarityVfx")
+local Transitions = Import("Transitions")
+local UIAnim = Import("UIAnim")
+local PrizeModel = require(script.Parent.PrizeModel)
+local PrizePlate = require(script.Parent.PrizePlate)
+local WheelShell = require(script.Parent.WheelShell)
+
+local WheelReveal = {}
+
+local ASSET_FOLDER = "WheelBox" -- ReplicatedStorage.Assets.WheelBox.{Standard,Golden}
+
+-- Where it lands: this far along the way you are LOOKING, measured from where you are standing, so it
+-- is in front of you whichever way you happen to be facing when it fires. Close enough to read the
+-- prize, far enough that a kart-sized one is not in your face.
+-- Candidate spots, tried ring by ring and fanned out either side of where you are looking. The first
+-- one clear of every wheel already on the ground wins, which is the whole of the no-overlap rule: one
+-- wheel takes the spot straight ahead, the next takes the one beside it.
+local RINGS = { 9, 6, 12.5, 16 }
+local FAN = { 0, 28, -28, 56, -56, 84, -84, 115, -115, 145, -145, 180 }
+local SPACING = 6.5 -- studs between two landing spots. A prize is 4.5 across, so this is it plus air
+local MAX_LIVE = 12 -- past this the oldest is retired, so a fat crate cannot carpet the lobby
+local PROBE_UP = 3 -- how far over your own footing the floor probe starts
+local PROBE_DOWN = 12 -- and how far below it before that spot counts as a drop rather than a floor
+
+local WHEEL_SIZE = 3.6 -- wheel diameter in studs: a real kart wheel, because it lands in a real place
+local PRIZE_SPAN = 4.5 -- the sphere the prize fits inside (see PrizeModel.fit)
+local HOVER = 3.2 -- how high over the ground the prize hangs while you look at it
+local PLATE_UP = 2.6 -- and how far over the prize its name sits
+local PLATE_HEIGHT = 1.05
+
+-- The throw. It leaves your hand, arcs out edge-on like a tossed wheel and is spinning the whole way.
+local THROW = 0.45
+local THROW_LIFT = 2.2 -- how far the arc bows over the straight line to where it is going
+local HAND_UP = 1.4 -- where it leaves you, relative to your feet
+local HAND_OUT = 1.2
+local RIDE_H = 2.6 -- the height it travels at, thrown or circling, before it settles
+
+local FALL = 0.4 -- and the flop from that height onto the spot
+local CRACK = 0.22 -- the lid breaking its seam before it lets go
+local RISE = 0.9 -- the prize climbing out of the bowl and settling
+local HOLD = 1.3 -- how long it hangs there
+local FLY = 0.75 -- and how long it takes to reach you
+local GRAVITY = Vector3.new(0, -55, 0) -- what the thrown lid falls under; not the world's, it is debris
+
+-- A dropped disc does not stop dead: it leans onto its rim and rolls that lean around itself, faster
+-- and flatter as it goes, until it slaps down. Tilt decays, precession winds UP — that acceleration is
+-- the whole tell, and the clicks ride it, so the wheel SOUNDS like it is settling.
+--
+-- It is then taken back OFF over the tail (see `easeToRest` at the wobble). Left to the wind-up alone
+-- the precession is an angle read off the clock with no brake on it: the wheel is still turning four
+-- times a second when the settle "ends", keeps winding up through the open and the burst, and only
+-- appears to stop because the reveal is over. Nothing here should end by being cut off.
+local WOBBLE_TILT = math.rad(27)
+local WOBBLE_RATE = 8.5 -- up from 6.5 to keep the turns, and so the clatter, through the gentler tail
+local WOBBLE_WIND = 2.4
+local SPIN = 3.5 -- turns/second it is still carrying about its own axle when it lands
+
+-- THE GOLDEN ARRIVAL. A gold wheel does not simply fall: it rolls a lap around you first, upright and
+-- banked into the turn, and only flops flat at the end of it. Nothing else in the reveal announces the
+-- tier before the lid is off, and this one does it from the first second.
+local ORBIT = 2 -- seconds it spends circling you
+local ORBIT_LAPS = 1.25
+local ORBIT_R = 8 -- studs out from you
+local ORBIT_BANK = math.rad(20) -- lean into the turn, the way anything on one wheel has to
+-- Where in the lap it comes off the power. Before this it holds its pace; after it, it coasts to a
+-- dead stop exactly as it reaches the bearing it is going to drop on. A lap that runs at full speed
+-- into the drop reads as the animation being cut rather than the wheel arriving.
+local ORBIT_BRAKE = 0.6
+-- Two golden wheels circling at once would pass through each other, so each takes its own lane. They
+-- share an angular speed, which is what keeps a lane's worth of separation constant once they have it.
+local ORBIT_STEP = 2.4
+
+local TRAIL_SPAN = 0.9 -- ribbon width on the prize's flight home
+
+-- Per tier: how long it rocks before the lid goes (the wait IS the tension, and a Mythic makes you
+-- wait), how many shockwaves the burst throws, whether a column of light goes up with it, and whether
+-- the GOLDEN shell is the one that falls.
+local TIER = {
+	Common = { wobble = 0.55, rings = 1, beam = false, gold = false },
+	Rare = { wobble = 0.75, rings = 2, beam = false, gold = false },
+	Epic = { wobble = 1, rings = 2, beam = true, gold = false },
+	Legendary = { wobble = 1.25, rings = 3, beam = true, gold = true },
+	Mythic = { wobble = 1.5, rings = 4, beam = true, gold = true },
+	Admin = { wobble = 1.5, rings = 4, beam = true, gold = true },
+}
+
+local KIND_WORD = {
+	Karts = "KART",
+	Abilities = "ABILITY",
+	Paints = "PAINT",
+	ModelSkins = "KART SKIN",
+	AbilitySkins = "ABILITY SKIN",
+	Volts = "VOLTS",
+	Items = "ITEM",
+}
+
+local function tierOf(rarity: string?)
+	return TIER[rarity or "Common"] or TIER.Common
+end
+
+local function clamp01(x: number): number
+	return math.clamp(x, 0, 1)
+end
+
+local function easeInQuad(u: number): number
+	return u * u
+end
+
+local function easeOutQuad(u: number): number
+	return 1 - (1 - u) ^ 2
+end
+
+-- The Y rotation that puts the wheel's AXLE across `travel`, so it rolls the way it is going instead of
+-- skating there sideways. The axle is the shell's own +Z (see WheelShell), and a Y-only rotation of `h`
+-- points +Z at (sin h, 0, cos h) — so we want that to be `travel` turned a quarter.
+local function headingFor(travel: Vector3): number
+	local flat = Vector3.new(travel.X, 0, travel.Z)
+	if flat.Magnitude < 1e-3 then
+		return 0
+	end
+	return math.atan2(-flat.Z, flat.X)
+end
+
+local function easeOutBack(u: number): number
+	local c = 1.70158
+	return 1 + (c + 1) * (u - 1) ^ 3 + c * (u - 1) ^ 2
+end
+
+local function smoothstep(u: number): number
+	return u * u * (3 - 2 * u)
+end
+
+-- Coming to a stop is a SHAPE, not just an endpoint. A speed that reaches zero while still falling
+-- fast — a straight-line brake, or anything easing by a power under 1 — arrives with a corner in it,
+-- and a corner in the speed is exactly what reads as "it stopped weirdly". This is the profile
+-- everything here slows on: it leaves 1 flat and reaches 0 flat, so the deceleration itself fades in
+-- and out and the last few frames drift into rest instead of falling off a cliff.
+local function easeToRest(x: number): number
+	local v = clamp01(x)
+	return 1 - v * v * (3 - 2 * v)
+end
+
+-- How far through the lap it is at `u`, and how fast it is going there (both 0..1, the speed relative
+-- to a lap run flat out). It holds its pace to ORBIT_BRAKE and then coasts to a standstill exactly as
+-- it arrives — on `easeToRest`, so it neither jerks as it comes off the power nor snaps at the end.
+-- The two halves are normalised so the total is still exactly one lap, because the lap has to finish
+-- on the bearing it drops on however the braking is tuned. (The tail's speed is `easeToRest(v)`, so
+-- the distance it covers is that integrated: v - v³ + v⁴/2, which is the ½ the normaliser expects.)
+local function lapEase(u: number): (number, number)
+	local pace = 2 / (1 + ORBIT_BRAKE)
+	if u <= ORBIT_BRAKE then
+		return u * pace, pace
+	end
+	local v = clamp01((u - ORBIT_BRAKE) / (1 - ORBIT_BRAKE))
+	return (ORBIT_BRAKE + (1 - ORBIT_BRAKE) * (v - v ^ 3 + v ^ 4 * 0.5)) * pace, easeToRest(v) * pace
+end
+
+local function make(class: string, parent: Instance, props: { [string]: any }): any
+	local inst = Instance.new(class)
+	for key, value in props do
+		inst[key] = value
+	end
+	inst.Parent = parent
+	return inst
+end
+
+local function cue(name: string, volume: number, speed: number?): Sound?
+	local sound = SoundKit.get(name)
+	if not sound then
+		return nil
+	end
+	sound.Volume = volume
+	sound.PlaybackSpeed = speed or 1
+	sound.Parent = SoundService
+	sound:Play()
+	Debris:AddItem(sound, 8)
+	return sound
+end
+
+-- A paint has no tier — it IS a colour, so everything here wears the swatch where a tiered item wears
+-- its ramp (same rule as the garage's unlock card).
+local function accentFor(reward, rarity: string): Color3
+	if reward.kind == "Paints" then
+		local paint = KartShopConfig.skinById(reward.id)
+		if paint and paint.Color then
+			return paint.Color
+		end
+	end
+	return RarityConfig.color(rarity)
+end
+
+local function rootOf(): BasePart?
+	local player = Players.LocalPlayer
+	local char = player and player.Character
+	local root = char and char:FindFirstChild("HumanoidRootPart")
+	return if root and root:IsA("BasePart") then root :: BasePart else nil
+end
+
+-- The underside of the player, which is what the wheel has to land level with.
+local function feetY(root: BasePart): number
+	local hum = root.Parent and root.Parent:FindFirstChildOfClass("Humanoid")
+	return root.Position.Y - (if hum then hum.HipHeight else 2) - root.Size.Y * 0.5
+end
+
+-- Ground in front of the player, along the way the CAMERA is pointing: a wheel that lands behind you
+-- is a reveal you never saw. It walks BACK toward you (AHEAD) until it finds floor at a height you
+-- could have walked to, so a reveal fired at the lip of a drop lands at your feet instead of somewhere
+-- down the hole, and one fired facing a wall lands this side of it.
+--
+-- Two things the probe must not do, both learned from the lobby floor. It starts just over your OWN
+-- footing rather than high over the target, because the lobby hangs an invisible 44-stud SpawnLocation
+-- seven studs up and a ray dropped from above lands the wheel on top of it in mid-air. And it respects
+-- CanCollide, because that slab — like most decorative geometry — is not solid, and a raycast will
+-- happily hit things you can walk through.
+-- ── state ───────────────────────────────────────────────────────────────────
+-- One entry per wheel on the ground. Several can be up at once, so nothing here is a single rig and
+-- everything a running reveal owns hangs off its own entry — the loop it drives, the spinning sound it
+-- holds, the shine keeping its plate's gradients alive, and the patch of floor it has claimed.
+
+type Live = {
+	rig: Model,
+	spot: Vector3, -- what the next wheel has to stay clear of
+	lane: number?, -- the orbit radius it has taken, for a golden one still circling
+	alive: boolean,
+	loop: RBXScriptConnection?,
+	shine: (() -> ())?,
+	spinner: Sound?,
+}
+
+local live: { Live } = {}
+
+local function retire(entry: Live)
+	entry.alive = false
+	if entry.loop then
+		entry.loop:Disconnect()
+		entry.loop = nil
+	end
+	-- A playing tween holds its gradients alive, and these are about to be destroyed.
+	if entry.shine then
+		entry.shine()
+		entry.shine = nil
+	end
+	if entry.spinner then
+		entry.spinner:Destroy()
+		entry.spinner = nil
+	end
+	if entry.rig then
+		entry.rig:Destroy()
+	end
+	local at = table.find(live, entry)
+	if at then
+		table.remove(live, at)
+	end
+end
+
+function WheelReveal.stop()
+	for i = #live, 1, -1 do
+		retire(live[i])
+	end
+end
+
+function WheelReveal.isPlaying(): boolean
+	return #live > 0
+end
+
+-- ── where it goes ───────────────────────────────────────────────────────────
+
+local function taken(pos: Vector3): boolean
+	for _, entry in live do
+		local a, b = Vector3.new(pos.X, 0, pos.Z), Vector3.new(entry.spot.X, 0, entry.spot.Z)
+		if entry.alive and (a - b).Magnitude < SPACING then
+			return true
+		end
+	end
+	return false
+end
+
+-- The lane a golden wheel circles in. Same angular speed for all of them, so once two are a lane apart
+-- they stay a lane apart; it is only the RADIUS that has to differ.
+local function freeLane(): number
+	for i = 0, 5 do
+		local r = ORBIT_R + i * ORBIT_STEP
+		local clash = false
+		for _, entry in live do
+			if entry.alive and entry.lane == r then
+				clash = true
+				break
+			end
+		end
+		if not clash then
+			return r
+		end
+	end
+	return ORBIT_R
+end
+
+-- Ground in front of the player, along the way the CAMERA is pointing: a wheel that lands behind you
+-- is a reveal you never saw. Candidates fan out either side of that and step through the rings until
+-- one has floor under it AND is clear of every wheel already down, so throwing five in a row lays them
+-- out in an arc rather than in a pile. A spot with floor but no room is kept as the last resort.
+--
+-- Two things the probe must not do, both learned from the lobby floor. It starts just over your OWN
+-- footing rather than high over the target, because the lobby hangs an invisible 44-stud SpawnLocation
+-- seven studs up and a ray dropped from above lands the wheel on top of it in mid-air. And it respects
+-- CanCollide, because that slab — like most decorative geometry — is not solid, and a raycast will
+-- happily hit things you can walk through.
+local function landingSpot(camera: Camera): Vector3
+	local root = rootOf()
+	local from = if root then root.Position else camera.CFrame.Position
+	local base = if root then feetY(root) else from.Y - 3
+	local look = camera.CFrame.LookVector
+	local flat = Vector3.new(look.X, 0, look.Z)
+	flat = if flat.Magnitude > 1e-3 then flat.Unit else Vector3.zAxis
+
+	local params = RaycastParams.new()
+	params.FilterType = Enum.RaycastFilterType.Exclude
+	params.FilterDescendantsInstances = { (if root then root.Parent else camera) :: Instance, MatchScene.localVfxParent() }
+	params.IgnoreWater = true
+	params.RespectCanCollide = true
+
+	local crowded: Vector3? = nil
+	for _, ring in RINGS do
+		for _, deg in FAN do
+			local spot = from + (CFrame.Angles(0, math.rad(deg), 0) * flat) * ring
+			local hit = Workspace:Raycast(Vector3.new(spot.X, base + PROBE_UP, spot.Z), Vector3.yAxis * -(PROBE_UP + PROBE_DOWN), params)
+			if hit then
+				local at = Vector3.new(spot.X, hit.Position.Y, spot.Z)
+				if not taken(at) then
+					return at
+				end
+				crowded = crowded or at
+			end
+		end
+	end
+	return crowded or (from + flat * RINGS[1] - Vector3.yAxis * (from.Y - base))
+end
+
+-- ── the sequence ────────────────────────────────────────────────────────────
+
+function WheelReveal.play(reward): boolean
+	local camera = Workspace.CurrentCamera
+	if not (camera and type(reward) == "table" and type(reward.kind) == "string") then
+		return false
+	end
+	local look = CatalogKinds.look(reward)
+	local tier = tierOf(look.rarity)
+	local accent = accentFor(reward, look.rarity)
+	local rainbow = RarityConfig.isRainbow(look.rarity)
+
+	local assets = ReplicatedStorage:FindFirstChild("Assets")
+	local box = assets and assets:FindFirstChild(ASSET_FOLDER)
+	local template = box and box:FindFirstChild(if tier.gold then "Golden" else "Standard")
+	if not (template and template:IsA("Model")) then
+		warn(`[WheelReveal] ReplicatedStorage.Assets.{ASSET_FOLDER} has no wheel to open`)
+		return false
+	end
+
+	-- Room is made rather than taken: the OLDEST goes, so a crate paying out more than the floor can
+	-- hold still ends on the ones you have not seen yet.
+	while #live >= MAX_LIVE do
+		retire(live[1])
+	end
+
+	local model = Instance.new("Model")
+	model.Name = "WheelReveal"
+
+	local shell = WheelShell.build(template :: Model, WHEEL_SIZE, model)
+	local radius = shell.radius
+	local _, shellSize = shell.model:GetBoundingBox()
+	local halfThick = shellSize.Z * 0.5
+
+	-- Built and blacked out before the wheel has even landed: it is already in there, and the sliver of
+	-- it that shows as the lid breaks its seam should be a shape rather than the answer.
+	local prize, hint = PrizeModel.build(reward, look, accent, PRIZE_SPAN)
+	prize.Parent = model
+	local prizeScale = prize:GetScale()
+	local unmask: (() -> ())? = PrizeModel.silhouette(prize)
+
+	-- Rides the prize on its way to you. Its own part rather than an attachment inside the prize: the
+	-- prize is re-pivoted every frame and may be one mesh, a coin or a whole kart, and the ribbon has to
+	-- hang off the same point on all of them.
+	local carrier = make("Part", model, {
+		Name = "Carrier",
+		Size = Vector3.new(0.2, 0.2, 0.2),
+		Transparency = 1,
+		Anchored = true,
+		CanCollide = false,
+		CanQuery = false,
+		CanTouch = false,
+		CastShadow = false,
+	})
+	local a0 = make("Attachment", carrier, { Position = Vector3.new(0, TRAIL_SPAN * 0.5, 0) })
+	local a1 = make("Attachment", carrier, { Position = Vector3.new(0, -TRAIL_SPAN * 0.5, 0) })
+	local trail = make("Trail", carrier, {
+		Attachment0 = a0,
+		Attachment1 = a1,
+		Color = ColorSequence.new(accent, Color3.new(1, 1, 1)),
+		Transparency = NumberSequence.new({ NumberSequenceKeypoint.new(0, 0.1), NumberSequenceKeypoint.new(1, 1) }),
+		WidthScale = NumberSequence.new({ NumberSequenceKeypoint.new(0, 1), NumberSequenceKeypoint.new(1, 0) }),
+		Lifetime = 0.35,
+		LightEmission = 1,
+		FaceCamera = true,
+		Enabled = false,
+	})
+	local glow = make("PointLight", carrier, {
+		Color = accent,
+		Range = 22,
+		Brightness = 0,
+		Shadows = false,
+	})
+
+	local kindWord = KIND_WORD[reward.kind] or string.upper(reward.kind)
+	-- The tier is already on the plate's art and in its colour, so the line under the name says the one
+	-- thing the art cannot. A paint and a pile of Volts have no tier worth naming.
+	local sub = if reward.kind == "Volts" or reward.kind == "Paints"
+		then kindWord
+		else `{kindWord}  ·  {string.upper(look.rarity)}`
+	local nameplate, faces = PrizePlate.build(model, PLATE_HEIGHT, look.name, sub, accent)
+	for _, face in faces do
+		-- Pinned at the authored values BEFORE anything hides it: captured later, from a plate already
+		-- transparent, the base would read 1 and it could never fade back in.
+		UIAnim.fadeTree(face, 1, 0)
+	end
+
+	local ground = landingSpot(camera)
+	local reduced = UIAnim.isReduced()
+	local wobbleFor = if reduced then 0.2 else tier.wobble
+	-- Every landmark below is on the SEQUENCE clock, which the throw and the golden lap run ahead of:
+	-- `seq` is negative for as long as the wheel is still in the air, and 0 is the moment it commits to
+	-- the ground. Reduced motion skips the lap — it is the one beat that moves the world around the
+	-- player rather than in front of them — but never the throw, which is where the wheel comes FROM.
+	local orbitFor = if tier.gold and not reduced then ORBIT else 0
+	local lane = if orbitFor > 0 then freeLane() else nil
+	local entry: Live = { rig = model, spot = ground, lane = lane, alive = true }
+	table.insert(live, entry)
+	model.Parent = MatchScene.localVfxParent()
+
+	local entryFor = THROW + orbitFor
+	local openAt = FALL + wobbleFor
+	local burstAt = openAt + CRACK
+	local flyAt = burstAt + RISE + HOLD
+	local endAt = flyAt + FLY
+	local landCentre = ground + Vector3.yAxis * (radius * math.sin(WOBBLE_TILT) + halfThick * math.cos(WOBBLE_TILT))
+	-- EVERYTHING the flight is measured against is frozen here, on the frame it leaves your hand: where
+	-- you were standing, where it is going, and the bearing between the two. Read live instead — as the
+	-- lap first was — and the wheel drags around after you as you walk, which is the one thing a thing
+	-- you have thrown must never do.
+	local hub0 = rootOf()
+	local hubPos = if hub0 then Vector3.new(hub0.Position.X, feetY(hub0), hub0.Position.Z) else ground
+	-- NOT `look`: that name already holds this reward's CatalogKinds look for the whole of `play`, and
+	-- shadowing it here handed a Vector3 to every `look.rarity` after this line — the summon sting, the
+	-- tier rig and the plate's own art — which threw from the burst onward, every frame, so the reveal
+	-- stopped dead the moment the lid came off.
+	local aim = camera.CFrame.LookVector
+	local face = Vector3.new(aim.X, 0, aim.Z)
+	face = if face.Magnitude > 1e-3 then face.Unit else Vector3.zAxis
+	local hand = hubPos + Vector3.yAxis * HAND_UP + face * HAND_OUT
+	-- The lap is scheduled to FINISH on the bearing of the landing spot, so the wheel peels off toward
+	-- the ground it is about to take rather than breaking the circle wherever it happened to reach.
+	local landAngle = math.atan2(ground.Z - hubPos.Z, ground.X - hubPos.X)
+	-- Where the throw is aimed: the mouth of the lap for a golden one, the spot itself for the rest.
+	local entryPoint = if lane
+		then hubPos
+			+ Vector3.new(math.cos(landAngle - ORBIT_LAPS * math.pi * 2), 0, math.sin(landAngle - ORBIT_LAPS * math.pi * 2)) * lane
+			+ Vector3.yAxis * RIDE_H
+		else ground + Vector3.yAxis * RIDE_H
+
+	local hoverPos = ground + Vector3.new(0, HOVER, 0)
+	local notch = math.huge
+	local spun, roll, yaw = 0, 0, 0
+	-- Where the last airborne phase left off, rewritten every frame it is still in the air so the
+	-- hand-off into the flop cannot snap. Seeded with where the THROW ends rather than left empty: one
+	-- frame long enough to skip the throw outright would otherwise reach the flop with nowhere to
+	-- fall from.
+	local exitPos = entryPoint
+	local exitYaw, exitBank = headingFor(entryPoint - hand), ORBIT_BANK
+	local exitRate = ((entryPoint - hand).Magnitude / THROW) / math.max(radius, 0.01)
+	local landed, opened, launched = false, false, false
+	local t0 = os.clock()
+
+	cue("Turbo 1", 0.4, 1.25)
+	local spinner = SoundKit.get("Wheel Spin")
+	entry.spinner = spinner
+	if spinner then
+		spinner.Looped = true
+		spinner.Volume = 0.4
+		spinner.Parent = SoundService
+		spinner:Play()
+	end
+
+	entry.loop = RunService.RenderStepped:Connect(function(dt)
+		if not entry.alive then
+			return
+		end
+		local cam = Workspace.CurrentCamera
+		local t = os.clock() - t0
+		local seq = t - entryFor
+		local settling = clamp01((seq - FALL) / math.max(wobbleFor, 0.01))
+		-- The lane goes back the moment this one stops circling, not when the whole reveal ends. Held for
+		-- the full six seconds, a burst of golden ones runs the lanes out and starts doubling up in a
+		-- ring that is only busy for the first two.
+		if seq >= 0 and entry.lane then
+			entry.lane = nil
+		end
+
+		if rainbow then
+			local hue = RarityConfig.rainbowColor(t)
+			glow.Color = hue
+			trail.Color = ColorSequence.new(hue, Color3.new(1, 1, 1))
+			for _, face in faces do
+				local kind = face:FindFirstChild("Kind", true)
+				if kind then
+					kind.TextColor3 = hue
+				end
+			end
+		end
+
+		-- THE WHEEL, in four numbers whatever it is doing: where it is, which way it is headed, how far
+		-- it is leaning, and how far it has been laid DOWN. `flop` 0 is a wheel stood on its edge and
+		-- rolling; 1 is a wheel lying flat with its axle up, which is the only way it can open (the shell
+		-- splits along its own Z, so Z has to be the way out). The lap, the drop and the wobble are all
+		-- the same formula with those four dialled differently.
+		local centre, heading, tilt, flop = Vector3.zero, 0, WOBBLE_TILT, 1
+		local rate = SPIN * math.pi * 2
+		if t < THROW then
+			-- OUT OF YOUR HAND. Edge-on and bowed over the straight line, so it reads as thrown rather
+			-- than as a thing that appeared and slid.
+			local u = clamp01(t / THROW)
+			centre = hand:Lerp(entryPoint, easeOutQuad(u)) + Vector3.yAxis * math.sin(u * math.pi) * THROW_LIFT
+			local travel = entryPoint - hand
+			heading = headingFor(Vector3.new(travel.X, 0, travel.Z))
+			tilt, flop = ORBIT_BANK * u, 0
+			rate = (travel.Magnitude / THROW) / math.max(radius, 0.01)
+			exitPos, exitYaw, exitBank, exitRate = centre, heading, tilt, rate
+		elseif seq < 0 then
+			-- The lap, around where you WERE when you threw it, coasting to a stop as it arrives.
+			local u = clamp01((t - THROW) / orbitFor)
+			local along, pace = lapEase(u)
+			local ang = landAngle + (along - 1) * ORBIT_LAPS * math.pi * 2
+			local radial = Vector3.new(math.cos(ang), 0, math.sin(ang))
+			local ride = lane or ORBIT_R
+			centre = hubPos + radial * ride + Vector3.yAxis * RIDE_H
+			-- Axle horizontal and across the way it is going, so the disc rolls along the circle rather
+			-- than skating round it sideways.
+			heading = headingFor(Vector3.new(-math.sin(ang), 0, math.cos(ang)))
+			-- It stands up out of its lean as it slows, the way anything on one wheel does when it stops
+			-- needing to fight the corner.
+			tilt, flop = ORBIT_BANK * clamp01(pace / (2 / (1 + ORBIT_BRAKE))), 0
+			-- Rolling without slipping: ground covered over its own radius, off the speed it is ACTUALLY
+			-- doing, so the tread slows with it instead of scrubbing on at cruising pace.
+			rate = (ride * pace * ORBIT_LAPS * math.pi * 2 / orbitFor) / math.max(radius, 0.01)
+			exitPos, exitYaw, exitBank, exitRate = centre, heading, tilt, rate
+		elseif seq < FALL then
+			local u = clamp01(seq / FALL)
+			-- Falls the way a thing falls: slowly at first and then all at once.
+			centre = exitPos:Lerp(landCentre, easeInQuad(u))
+			heading = exitYaw
+			tilt = exitBank + (WOBBLE_TILT - exitBank) * u
+			rate = exitRate + (SPIN * math.pi * 2 - exitRate) * u
+			-- Back-loaded, so a wheel that arrived rolling stays a rolling wheel until the last moment
+			-- and then slaps over. Nothing to blend for one that simply fell: it was flat all along.
+			flop = smoothstep(clamp01((u - 0.45) / 0.55))
+		else
+			tilt = WOBBLE_TILT * (1 - settling) ^ 1.4
+			-- The precession as a RATE that is integrated, not as an angle read off the clock. It winds
+			-- up the way a settling coin does and is then taken back down to nothing over the tail, so
+			-- the wheel comes to REST — an angle formula has no way to stop, and this one used to still
+			-- be turning four times a second at the moment the lid opened.
+			local w = seq - FALL
+			yaw += WOBBLE_RATE * (1 + WOBBLE_WIND * w) * easeToRest(settling) * dt
+			heading = exitYaw + yaw
+			rate = SPIN * math.pi * 2 * (1 - settling)
+		end
+		if reduced then
+			tilt, heading, rate = 0, 0, 0
+		end
+		if seq >= FALL then
+			-- Resting on its rim, so the centre rides higher the further over it is leaning.
+			centre = ground + Vector3.yAxis * (radius * math.sin(tilt) + halfThick * math.cos(tilt))
+		end
+		-- Accumulated rather than derived from `t`: the rate changes three times on the way in, and a
+		-- roll computed from the clock jumps at every one of those handovers.
+		roll += rate * dt
+		local wheelCF = CFrame.new(centre)
+			* CFrame.Angles(0, heading, 0)
+			* CFrame.Angles(tilt, 0, 0)
+			* CFrame.Angles(-math.pi * 0.5 * flop, 0, 0)
+			* CFrame.Angles(0, 0, roll)
+
+		if seq >= FALL and not landed then
+			landed = true
+			cue("Wheel Hit", 0.6, 0.9)
+			Haptics.impulse(0.18)
+			VFX.burstRing(ground + Vector3.yAxis * 0.15, Color3.fromRGB(190, 180, 165), radius * 0.6, radius * 3.4, 0.5)
+		end
+		-- The clatter of a coin going down, riding the same acceleration the wobble does.
+		if landed and seq < openAt then
+			local at = math.floor(heading / (math.pi * 0.5))
+			if at ~= notch then
+				if notch ~= math.huge then
+					cue("Lap", 0.14, 1.5 + settling * 1.1)
+				end
+				notch = at
+			end
+		end
+		if spinner then
+			spinner.PlaybackSpeed = if seq < 0 then 1.5 elseif seq < FALL then 1.2 else 0.5 + (1 - settling) * 0.6
+		end
+
+		if seq < burstAt then
+			WheelShell.pose(shell, wheelCF, clamp01((seq - openAt) / CRACK))
+		else
+			WheelShell.blow(shell, wheelCF, seq - burstAt, GRAVITY)
+		end
+
+		-- THE BURST. Fired from the loop rather than off a delay, so it lands on the same frame the lid
+		-- does however the timeline drifts.
+		if seq >= burstAt and not opened then
+			opened = true
+			if unmask then
+				unmask()
+				unmask = nil
+			end
+			if spinner then
+				spinner:Destroy()
+				spinner, entry.spinner = nil, nil
+			end
+			cue("Wall Slam", 0.5)
+			-- The library's four summon stings, one per tier: the sound is the first thing that tells you
+			-- how good this is, and it lands before the prize is even out of the bowl.
+			cue(`Summon Rarity {math.clamp(RarityConfig.rank(look.rarity), 1, 4)}`, 0.65)
+			Haptics.impulse(0.4)
+			VFX.burstSphere(centre, Color3.new(1, 1, 1), radius * 0.4, radius * 3, 0.35)
+			for i = 1, tier.rings do
+				task.delay((i - 1) * 0.1, function()
+					if entry.alive then
+						VFX.burstRing(ground + Vector3.yAxis * 0.2, accent, radius * 0.6, radius * (2.5 + i * 1.2), 0.6)
+					end
+				end)
+			end
+			if tier.beam then
+				-- The column. From Epic up only: it is the beat that says "look here", and a Common that
+				-- fires a pillar of light through the sky has nothing left to escalate to.
+				local column = make("Part", model, {
+					Name = "Column",
+					Shape = Enum.PartType.Cylinder,
+					Size = Vector3.new(40, radius * 2.2, radius * 2.2),
+					Color = accent,
+					Material = Enum.Material.Neon,
+					Transparency = 0.4,
+					Anchored = true,
+					CanCollide = false,
+					CanQuery = false,
+					CanTouch = false,
+					CastShadow = false,
+					CFrame = CFrame.new(ground + Vector3.yAxis * 20) * CFrame.Angles(0, 0, math.pi * 0.5),
+				})
+				UIAnim.tween(column, TweenInfo.new(0.7, Enum.EasingStyle.Quart, Enum.EasingDirection.Out), {
+					Size = Vector3.new(40, 0.4, 0.4),
+					Transparency = 1,
+				})
+				Debris:AddItem(column, 0.9)
+			end
+			-- The tier's own authored stand rig. It was drawn around a garage podium — which is exactly
+			-- what a wheel on the floor with something rising out of it now is.
+			local tierRig = RarityVfx.play(CFrame.new(ground), look.rarity, RISE + HOLD, model)
+			if tierRig then
+				local _, rigSize = tierRig:GetBoundingBox()
+				tierRig:ScaleTo(tierRig:GetScale() * (PRIZE_SPAN * 1.6 / math.max(rigSize.X, rigSize.Z)))
+				tierRig:PivotTo(CFrame.new(ground))
+			end
+			task.delay(0.08, function()
+				if not entry.alive then
+					return
+				end
+				cue("Coin", 0.5)
+				local stops = {}
+				for _, face in faces do
+					UIAnim.fadeTree(face, 0, 0.2)
+					table.insert(stops, AbilityCard.dress(face, look.rarity))
+				end
+				entry.shine = function()
+					for _, stop in stops do
+						stop()
+					end
+				end
+			end)
+		end
+
+		-- THE PRIZE. Shut in the wheel it is no bigger than the wheel is thick, so it cannot poke out of
+		-- something that has not opened yet; the lid coming off is what takes that ceiling away.
+		local out = clamp01((seq - burstAt) / RISE)
+		local flight = clamp01((seq - flyAt) / FLY)
+		local home = rootOf()
+		local target = if home then home.Position + Vector3.yAxis * 0.6 else cam and cam.CFrame.Position or hoverPos
+		local shut = math.min(1, halfThick * 1.6 / math.max(PRIZE_SPAN, 0.01))
+		local grow = if out > 0 then shut + (1 - shut) * easeOutBack(out) else shut
+		-- Reads as being pulled IN rather than merely travelling: it shrinks the whole way, and the last
+		-- of it disappears into you.
+		prize:ScaleTo(prizeScale * grow * (1 - flight * 0.72))
+
+		local settled = seq - (burstAt + RISE)
+		local bob = if settled > 0 and not reduced then math.sin(settled * 2.2) * 0.16 else 0
+		local at = centre:Lerp(hoverPos + Vector3.yAxis * bob, easeOutBack(out))
+		if flight > 0 then
+			-- Lifts as it goes before it comes down at you, so the flight has a shape instead of being a
+			-- straight slide across the screen.
+			at = at:Lerp(target, easeInQuad(flight)) + Vector3.yAxis * math.sin(flight * math.pi) * 1.6
+		end
+		spun += math.rad(hint.spin) * (if reduced then 0 else dt)
+		local turn = if hint.spin > 0 then spun else math.rad(24) * math.sin(t * 0.9)
+		local entrySpin = if reduced then 0 else math.rad(900) * (1 - out) ^ 2
+		prize:PivotTo(CFrame.new(at)
+			* CFrame.Angles(0, math.rad(hint.yaw) + turn + entrySpin, 0)
+			-- Pitch is measured from the camera's side in PrizeModel (near end DOWN); out here the piece
+			-- turns about world Y, so the same lean is a rotation the other way about its own X.
+			* CFrame.Angles(math.rad(-hint.pitch), 0, 0))
+
+		carrier.CFrame = CFrame.new(at)
+		trail.Enabled = flight > 0 and flight < 1
+		glow.Brightness = 4 * out * (1 - flight * 0.5) + 14 * math.exp(-math.max(seq - burstAt, 0) * 4)
+
+		-- The plate turns to face you wherever you are standing, and clears off the moment the prize
+		-- starts moving: by then it has been read, and a label chasing what it labels is noise.
+		if cam then
+			local platePos = at + Vector3.yAxis * PLATE_UP
+			local eye = cam.CFrame.Position
+			nameplate.CFrame = CFrame.lookAt(platePos, Vector3.new(eye.X, platePos.Y, eye.Z))
+		end
+		if flight > 0 and not launched then
+			launched = true
+			cue("Turbo 2", 0.35, 1.3)
+			for _, face in faces do
+				UIAnim.fadeTree(face, 1, 0.25)
+			end
+		end
+
+		if seq >= endAt then
+			-- Caught. The last of it goes into you rather than onto the floor.
+			cue("Coin", 0.6, 1.15)
+			Haptics.impulse(0.25)
+			VFX.burstSphere(target, accent, 0.4, 3.4, 0.35)
+			retire(entry)
+		end
+	end)
+
+	return true
+end
+
+function WheelReveal:Start()
+	-- Nothing else tears these down: they are loose rigs in the world on their own timers, so a zone
+	-- change mid-reveal would otherwise carry a wheel into a race.
+	Transitions.register("WheelReveal", {
+		zones = { Transitions.Zone.Lobby, Transitions.Zone.Queue, Transitions.Zone.Garage },
+		exit = WheelReveal.stop,
+		audit = function()
+			return if #live > 0 then `{#live} wheel reveal(s) still on the ground` else nil
+		end,
+	})
+
+	Network.OnClientEvent("WheelReveal"):Connect(function(reward)
+		if type(reward) == "table" then
+			WheelReveal.play(reward)
+		end
+	end)
+end
+
+return WheelReveal

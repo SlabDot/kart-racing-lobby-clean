@@ -18,6 +18,7 @@ local Shared = ReplicatedStorage.Scripts
 local Config = ReplicatedStorage.Config
 local AbilityConfigs = require(Shared.Abilities)
 local Network = require(Shared.Network)
+local Format = require(Shared.Format)
 local RarityConfig = require(Config.RarityConfig)
 local AbilitySkinConfig = require(Config.AbilitySkinConfig)
 local AbilityShopConfig = require(Config.AbilityShopConfig)
@@ -271,7 +272,7 @@ local function updateAction()
 		buyBtn.Visible = infoMode and id ~= nil and not owned
 		if id and not owned then
 			local price = AbilityShopConfig.Prices[id] or AbilityShopConfig.DefaultPrice
-			buyBtn.Text = `🔒 BUY · {price} ⚡`
+			buyBtn.Text = `🔒 BUY · {Format.comma(price)} ⚡`
 		end
 	end
 	if note then

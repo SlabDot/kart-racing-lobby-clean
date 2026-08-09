@@ -4,7 +4,10 @@
 	crate / use consumable / sell), the rest render as empty. The header search box filters by item
 	name. Registered with MenuManager as "Backpack" in the "panel" group (hotbar button, the X close
 	key, or a sibling panel opening all drive it). Reads via DataController and talks to ShopService/
-	InventoryService over the existing remotes. Layout lives in Studio; this fills + wires it. ]]
+	InventoryService over the existing remotes. Layout lives in Studio; this fills + wires it.
+
+	`OpenForGift` is the same grid as an item picker for one player (their Send Gift): only what can be
+	sent is shown, the header says who it's for, and a slot leads to the confirm card. ]]
 
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 
@@ -21,6 +24,7 @@ local UIAnim = require(SharedUI:WaitForChild("UIAnim"))
 local HudScale = require(SharedUI:WaitForChild("HudScale"))
 local UI = require(SharedUI:WaitForChild("UI"))
 local MenuManager = require(SharedUI:WaitForChild("MenuManager"))
+local Notice = require(SharedUI:WaitForChild("Notice"))
 
 local BackpackController = {}
 
@@ -32,6 +36,15 @@ local grid: ScrollingFrame?
 local slotTemplate: Frame?
 local searchBox: TextBox?
 local filter = ""
+-- Gift mode: opened from a player rather than from the hotbar (their card's Send Gift), so the grid
+-- is narrowed to what can actually be sent and a slot leads to the confirm card instead of the
+-- item's own actions. Cleared on every close, including one caused by another panel opening.
+local giftTo: { userId: number, name: string }? = nil
+local titleHome: string? = nil
+
+-- Our own close buttons route through MenuManager, not Close() directly, or its open-state
+-- bookkeeping (and the prompt suppression derived from it) would think we're still up.
+local closeSelf: () -> ()
 
 local function pathTo(root: Instance?, ...): any
 	local node: any = root
@@ -95,7 +108,12 @@ local function fillSlot(face: Frame, itemId: string, item, qty: number)
 	btn.ZIndex = 5
 	UIAnim.bindButton(btn, { target = face, lift = 8 })
 	btn.Activated:Connect(function()
-		ItemDetailController.Open(itemId)
+		local to = giftTo
+		if to then
+			ItemDetailController.OpenForGift(itemId, to.userId, to.name, closeSelf)
+		else
+			ItemDetailController.Open(itemId)
+		end
 	end)
 end
 
@@ -108,6 +126,9 @@ local function entries(): { { id: string, item: any, qty: number } }
 	for itemId, qty in inv do
 		local item = ItemConfig.get(itemId)
 		local matches = filter == "" or string.find(string.lower(item and item.name or ""), filter, 1, true) ~= nil
+		if giftTo and not ItemConfig.giftable(itemId) then
+			matches = false -- a slot you can't send is a dead slot while gifting
+		end
 		if item and qty > 0 and matches then
 			table.insert(list, { id = itemId, item = item, qty = qty })
 		end
@@ -150,24 +171,69 @@ local function paint()
 	end
 end
 
+-- The header string is drawn twice (Title over TitleShadow), so both are written or the shadow keeps
+-- the word underneath the new one.
+local function setTitle(text: string)
+	local header = pathTo(holder, "Header")
+	for _, name in { "Title", "TitleShadow" } do
+		local label = header and header:FindFirstChild(name)
+		if label and label:IsA("TextLabel") then
+			label.Text = text
+		end
+	end
+end
+
 -- PUBLIC
 
 function BackpackController.IsOpen(): boolean
 	return panel ~= nil and panel.Visible
 end
 
+-- Whose grid this is: the whole inventory, or one player's gift list.
+local function applyMode()
+	paint()
+	setTitle(if giftTo then `Gift to {(giftTo :: any).name}` else titleHome or "")
+end
+
 function BackpackController.Open()
 	if not (panel and holder) then
 		return
 	end
-	paint()
+	applyMode()
 	panel.Visible = true
 	UIAnim.riseIn(holder)
+end
+
+-- Recipient first: their card asked to send something, so the grid becomes the item picker. Refused
+-- up front when there is nothing sendable — an empty grid under "Gift to X" reads as a broken panel.
+function BackpackController.OpenForGift(userId: number, name: string)
+	if not (panel and holder) then
+		return
+	end
+	giftTo = { userId = userId, name = name }
+	filter = ""
+	if searchBox then
+		(searchBox :: TextBox).Text = "" -- a search left over from the last visit hides half the list
+	end
+	if #entries() == 0 then
+		giftTo = nil
+		Notice.fail("Nothing to gift yet", "Crates, consumables and materials can be sent")
+		return
+	end
+	if BackpackController.IsOpen() then
+		applyMode() -- already up (opened from the hotbar): switch it over rather than re-entering
+	else
+		MenuManager.open("Backpack")
+	end
 end
 
 function BackpackController.Close()
 	if not panel or not panel.Visible then
 		return
+	end
+	giftTo = nil -- a gift errand ends with the panel, however it was closed
+	if titleHome then
+		setTitle(titleHome :: string)
 	end
 	if searchBox then
 		searchBox.Text = ""
@@ -180,9 +246,7 @@ function BackpackController.Close()
 	end)
 end
 
--- Our own close buttons route through MenuManager, not Close() directly, or its open-state
--- bookkeeping (and the prompt suppression derived from it) would think we're still up.
-local function closeSelf()
+function closeSelf()
 	MenuManager.close("Backpack")
 end
 
@@ -206,6 +270,9 @@ function BackpackController:Init()
 	slotTemplate = (template :: Frame):Clone()
 	template:Destroy()
 	HudScale.attach(holder :: Frame)
+
+	local title = pathTo(holder, "Header", "Title")
+	titleHome = if title and title:IsA("TextLabel") then title.Text else nil
 
 	-- "panel" group: opening any other panel closes this one (and X closes it).
 	MenuManager.register("Backpack", {

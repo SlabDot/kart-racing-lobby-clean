@@ -380,15 +380,16 @@ function Karts.isImmune(kart: Model?): boolean
 	return typeof(until_) == "number" and workspace:GetServerTimeNow() <= until_
 end
 
--- Match-layer scoping: abilities only ever target karts on the caster's layer. A free-roam
--- kart (empty "MatchId") shares with everyone, so lobby/training casting is unaffected; karts
--- in a different match are invisible to targeting. Mirrors client visibility/collision.
+-- Match-layer scoping: abilities only ever target karts on the caster's EXACT layer. Free-roam
+-- ("" = lobby or training) is one layer of its own, so training players still reach each other but
+-- can never reach into a live match. Mirrors client collision, not client visibility -- a free-roam
+-- kart is VISIBLE to everyone, which is not the same as being hittable by them.
 function Karts.layer(kart: Model?): string
 	return if kart then MatchLayer.kartLayer(kart) else ""
 end
 
 function Karts.sameLayer(a: Model?, b: Model?): boolean
-	return MatchLayer.shares(Karts.layer(a), Karts.layer(b))
+	return MatchLayer.collides(Karts.layer(a), Karts.layer(b))
 end
 
 -- Every kart whose OwnerUserId differs from excludeOwnerId, on the same match layer as the

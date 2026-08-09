@@ -13,6 +13,7 @@ local MenuManager = require(Controllers:WaitForChild("Shared"):WaitForChild("Men
 local UIAnim = require(Controllers:WaitForChild("Shared"):WaitForChild("UIAnim"))
 local UI = require(Controllers:WaitForChild("Shared"):WaitForChild("UI"))
 local PadHint = require(Controllers:WaitForChild("Shared"):WaitForChild("PadHint"))
+local Notice = require(Controllers:WaitForChild("Shared"):WaitForChild("Notice"))
 local GarageShowroom = require(script.Parent:WaitForChild("GarageShowroom"))
 local GarageAudio = require(script.Parent:WaitForChild("GarageAudio"))
 local GarageStats = require(script.Parent:WaitForChild("GarageStats"))
@@ -47,6 +48,87 @@ function GarageHud.firstLabelExcept(parent: Instance?, exceptName: string): Text
 	return nil
 end
 
+-- THE RAIL'S CANVAS. AutomaticCanvasSize measures a canvas far SHORTER than the content when the
+-- children carry a UIAspectRatioConstraint, which the authored SlotHolder does: measured at 13 karts,
+-- 2562px of canvas for 5174px of tiles, so the last third of the roster could not be scrolled to at all.
+-- It is a measurement bug and not a layout one -- the tile lays out at the same 334px with the
+-- constraint stripped, only the canvas changes -- so the constraint is left exactly as authored.
+--
+-- The canvas is therefore written by hand. Driving CanvasSize was tried before and ran away, for a real
+-- reason: once CanvasSize is set, a child sized in SCALE resolves against the CANVAS, so the tiles grew,
+-- the content grew, and the canvas chased it. That loop is cut by resolving every horizontal metric in
+-- the rail -- tile widths, the list padding, the frame padding, the trailing spacer -- against the
+-- WINDOW, as offsets. With nothing horizontal scale-based, the content size cannot depend on the canvas.
+--
+-- Nothing is switched over until the window has a real width: pinning against 0 would zero every tile,
+-- and a half-pinned rail under a manual canvas is exactly the runaway above.
+local function bindCanvas(scroll: ScrollingFrame)
+	local layout = scroll:FindFirstChildOfClass("UIListLayout")
+	if not layout then
+		return
+	end
+	local padding = scroll:FindFirstChildOfClass("UIPadding")
+	-- Captured BEFORE anything is rewritten: the rewrite overwrites the very scale a later resize has
+	-- to re-resolve. Weak keys so a torn-down rail's tiles are not held alive by this.
+	local listPad, padL, padR = layout.Padding, padding and padding.PaddingLeft, padding and padding.PaddingRight
+	local authored: { [GuiObject]: UDim } = setmetatable({}, { __mode = "k" }) :: any
+	local pinned = false
+
+	local function pin(child: GuiObject, width: number)
+		local was = authored[child]
+		if not was then
+			was = child.Size.X
+			authored[child] = was
+		end
+		child.Size = UDim2.new(0, was.Scale * width + was.Offset, child.Size.Y.Scale, child.Size.Y.Offset)
+	end
+
+	local function resolve(): boolean
+		local width = scroll.AbsoluteWindowSize.X
+		if width <= 0 then
+			return false
+		end
+		layout.Padding = UDim.new(0, listPad.Scale * width + listPad.Offset)
+		if padding and padL and padR then
+			padding.PaddingLeft = UDim.new(0, padL.Scale * width + padL.Offset)
+			padding.PaddingRight = UDim.new(0, padR.Scale * width + padR.Offset)
+		end
+		for _, c in scroll:GetChildren() do
+			if c:IsA("GuiObject") then
+				pin(c, width)
+			end
+		end
+		pinned = true
+		scroll.AutomaticCanvasSize = Enum.AutomaticSize.None
+		return true
+	end
+
+	local function sync()
+		if pinned then
+			scroll.CanvasSize = UDim2.fromOffset(layout.AbsoluteContentSize.X, 0)
+		end
+	end
+
+	resolve()
+	sync()
+	scroll.ChildAdded:Connect(function(child)
+		if not child:IsA("GuiObject") then
+			return
+		end
+		if pinned then
+			pin(child, scroll.AbsoluteWindowSize.X)
+		else
+			resolve()
+		end
+	end)
+	layout:GetPropertyChangedSignal("AbsoluteContentSize"):Connect(sync)
+	-- Rotating a phone re-resolves every pinned width against the new window.
+	scroll:GetPropertyChangedSignal("AbsoluteSize"):Connect(function()
+		resolve()
+		sync()
+	end)
+end
+
 -- Bind the HUD refs to the authored StarterGui.KartsGarage (the 2D garage design). Its three art
 -- frames (TitleHolder / BottomHolder / RightHolder) are reparented under one CarFrame so the whole HUD
 -- fades + rises as a unit and the 3D podium reads through the empty centre. The art carries
@@ -57,6 +139,44 @@ function GarageHud.build()
 	-- below need them, and by then every module is loaded.
 	local Nav = require(script.Parent:WaitForChild("GarageNav"))
 	local Actions = require(script.Parent:WaitForChild("GarageActions"))
+	-- Same lazy reason: GarageRefresh requires THIS module, so it can only be taken once everything is
+	-- loaded. Data and GarageStock are leaves and come along for the ride rather than a second pattern.
+	local Refresh = require(script.Parent:WaitForChild("GarageRefresh"))
+	local Data = require(script.Parent:WaitForChild("GarageData"))
+	local Stock = require(script.Parent:WaitForChild("GarageStock"))
+
+	-- SKINS and SPRAYS stay on the row for a locked item and refuse on press. The refusal points at the
+	-- thing that fixes it: the BUY widget flinches, so the eye goes to the button that would unlock it
+	-- rather than to the door that just said no.
+	--
+	-- Out of stock is NOT a money problem, so it gets its own answer — flashing the wallet for it would
+	-- point at a balance that may be perfectly fine. Same split onAction already makes when BUY is
+	-- pressed, which is what keeps a refusal here reading the same as a refusal there.
+	local function refuseLocked(): boolean
+		if S.mode == "abilities" then
+			local id = S.currentAbility()
+			if id and Data.ownedAbilitySet()[id] == true then
+				return false
+			end
+			GarageAudio.denied()
+			Refresh.denyPurchase()
+			Notice.fail("You don't own this ability", "Buy it first to customise it")
+			return true
+		end
+		local desc = S.currentKart()
+		if desc and Data.ownedKartSet()[desc.Id] == true then
+			return false
+		end
+		GarageAudio.denied()
+		if desc and not Stock.inStock(desc.Id) then
+			Refresh.denyStock()
+			Notice.fail("That kart is out of stock", "Come back when it restocks")
+		else
+			Refresh.denyPurchase()
+			Notice.fail("You don't own this kart", "Buy it first to customise it")
+		end
+		return true
+	end
 
 	local kg = UI.wait("KartsGarage", 12) :: ScreenGui?
 	if not (kg and kg:IsA("ScreenGui")) then
@@ -89,13 +209,15 @@ function GarageHud.build()
 		end
 	end
 
-	-- CanvasGroup wrapper: open/close fade + the ability-preview clean-view (setCinematic) dim it at once.
-	local group = Instance.new("CanvasGroup")
+	-- A plain Frame, NOT a CanvasGroup. A group this size rasterises the entire HUD into one texture
+	-- capped well under a modern viewport and stretches it back up — every label and stroke in the
+	-- garage rendered soft, worst on the high-DPI phones. The fades that wanted the group (open/close,
+	-- setCinematic) run as tree fades instead; UIAnim.fadeTree exists for exactly this.
+	local group = Instance.new("Frame")
 	S.group = group
 	group.Name = "ShowcaseGroup"
 	group.Size = UDim2.fromScale(1, 1)
 	group.BackgroundTransparency = 1
-	group.GroupTransparency = 1
 	group.Parent = S.screen
 	carFrame.Parent = group
 	carFrame.Visible = true
@@ -155,12 +277,26 @@ function GarageHud.build()
 	kartScroll.ScrollingEnabled = true
 	kartScroll.ClipsDescendants = true
 	kartScroll.ScrollingDirection = Enum.ScrollingDirection.X
-	-- Leave AutomaticCanvasSize alone (the art ships AutomaticSize.X). Driving CanvasSize by hand makes
-	-- the strip's Scale children resolve against the CANVAS instead of the window, so writing the
-	-- measured content width back widened the tiles, which grew the content, which grew the canvas —
-	-- unbounded once content passed the window (~6 tiles). Left automatic, the engine keeps the tiles
-	-- window-relative and the canvas is stable at any count.
-	local slot = kartScroll:FindFirstChild("SlotHolder")
+	-- The rail ships SEVERAL authored SlotHolders as sample tiles, and they are not identical: only some
+	-- carry the newer parts (the Equipped tick). FindFirstChild returns whichever comes first, so the
+	-- template was a coin flip — land on an older sample and every tile silently loses whatever the
+	-- newer one had. Prefer the most complete slot instead of the first one.
+	local slot: Instance? = nil
+	local slotScore = -1
+	for _, c in kartScroll:GetChildren() do
+		if c:IsA("GuiObject") and c.Name == "SlotHolder" then
+			local score = #c:GetChildren()
+			if c:FindFirstChild("Equipped") then
+				score += 100 -- the tick is the part that matters; never take a slot without it if one exists
+			end
+			if c:FindFirstChild("Notification") then
+				score += 100 -- same rule for the "new" dot: a template without it can never badge
+			end
+			if score > slotScore then
+				slot, slotScore = c, score
+			end
+		end
+	end
 
 	if slot then
 		local function templateWithLock(showLock: boolean): Instance
@@ -183,6 +319,8 @@ function GarageHud.build()
 	if not S.chooserTemplate then
 		warn("[KartShowcase] no SlotHolder template in the rail — the chooser will be empty")
 	end
+	-- Before the first rebuild, so every tile is pinned as it arrives rather than in a sweep afterwards.
+	bindCanvas(kartScroll)
 
 	-- Tiles are the garage's core and depend only on scroll + template + roster, so they are built
 	-- BEFORE the chrome below. The chrome is all optional and nil-guarded; binding it first meant one
@@ -265,6 +403,11 @@ function GarageHud.build()
 		S.actionBtn = cta:FindFirstChild("EquipButton", true) :: TextButton
 		S.buyBtn = cta:FindFirstChild("BuyButton", true) :: TextButton?
 		S.priceLabel = cta:FindFirstChild("PriceLabel", true) :: TextLabel?
+		if not S.actionBtn then
+			-- Loud, because GarageRefresh indexes S.actionBtn unguarded and the symptom otherwise lands
+			-- there as a bare nil index with nothing naming the CTA.
+			warn("[KartShowcase] CTA.EquipButton missing — the equip/buy slot is dead for this session")
+		end
 		-- Authored slot geometry, captured before any mode reshapes it (see resetCtaSlots).
 		if S.actionBtn then
 			S.ctaSlot.size = S.actionBtn.Size
@@ -349,10 +492,24 @@ function GarageHud.build()
 		end
 	end, Enum.KeyCode.ButtonY)
 
-	-- One button for both directions (authored Buttons.Customize), superseding the CTA pair above: it
-	-- relabels itself and swaps to its Back gradients on the way in, so the way out is the control you
-	-- already have your cursor on. Its own UIScale is what bindButton animates — the art ships one.
-	local toggle = carFrame:FindFirstChild("Customize", true)
+	-- THE BUTTON ROW: Skins · Sprays · Back. Found as a unit rather than by hunting one member, because
+	-- everything below hangs off it — the row used to be reached through `Customize.Parent`, so renaming
+	-- that one button to `Back` nil'd the toggle AND both rail buttons at once, and three controls went
+	-- dead for the price of one rename. Two frames in this design are called "Buttons", so the row is
+	-- identified by what it CONTAINS (a Skins child) rather than by name alone.
+	local function buttonRow(): Instance?
+		for _, d in carFrame:GetDescendants() do
+			if d:IsA("GuiObject") and d.Name == "Buttons" and d:FindFirstChild("Skins") then
+				return d
+			end
+		end
+		return nil
+	end
+	local row = buttonRow()
+	-- Named `Back` in the current art and `Customize` in the last pass, where one button relabelled
+	-- itself for both directions. Taken from the row, never a recursive lookup: several UIGradients in
+	-- here are also called "Back".
+	local toggle = row and (row:FindFirstChild("Back") or row:FindFirstChild("Customize"))
 	S.card.customiseToggle = if toggle and toggle:IsA("GuiButton") then toggle else nil
 	local function toggleCustomise()
 		Nav.setStage(if S.card.stage == "customise" then "browse" else "customise")
@@ -365,14 +522,16 @@ function GarageHud.build()
 		PadHint.bind(S.card.customiseToggle, Enum.KeyCode.DPadDown, toggleCustomise, { scale = 0.5 })
 	end
 
-	-- SUB-MODE RAIL — SKINS + PAINTS sit in the SAME authored row as the toggle above (Skins · Customize ·
-	-- Paints), so the row is reached through the toggle rather than by name: two frames in this design are
-	-- called "Buttons", and a recursive lookup would be a coin flip between them. Falls back to the older
+	-- SUB-MODE RAIL — SKINS + SPRAYS are the other two members of that same row. Falls back to the older
 	-- imported ButtonsHolder slots so a revert needs no code change.
-	local rail = if S.card.customiseToggle then S.card.customiseToggle.Parent else nil
+	local rail = row or (if S.card.customiseToggle then S.card.customiseToggle.Parent else nil)
 	local legacy = rightPanel:FindFirstChild("ButtonsHolder")
 	S.railSkins = ((rail and rail:FindFirstChild("Skins")) or (legacy and legacy:FindFirstChild("SkinsButton"))) :: any
-	S.railPaint = ((rail and rail:FindFirstChild("Paints")) or (legacy and legacy:FindFirstChild("WarpsButton"))) :: any
+	-- The wrap button has been "Sprays", "Paints" and "WarpsButton" across three passes of the art, and
+	-- a rename silently nils this ref -- which costs the press handler, the show/hide AND the grey, so
+	-- the button just sits there doing nothing. All three names are accepted rather than chased.
+	S.railPaint = ((rail and (rail:FindFirstChild("Sprays") or rail:FindFirstChild("Paints")))
+		or (legacy and legacy:FindFirstChild("WarpsButton"))) :: any
 	-- The Statistics row is back to meaning statistics: ABILITIES has its own ModeTabs entry now, so
 	-- the forward arrow no longer has to double as the way in there.
 	local statsRow = rightPanel:FindFirstChild("StatsButtonHolder")
@@ -382,11 +541,10 @@ function GarageHud.build()
 		bindBtn(statsBtn, GarageStats.open)
 	end
 
+	-- Never refused any more: a skinned kart simply has its skin taken off for the duration of the
+	-- strip (GarageNav.enterSub), so there is always a body for the wrap to land on.
 	local function enterPaint()
-		-- Greyed by styleRailButtons on a skinned kart, but the button stays live and answers: a
-		-- control that swallows the press without a sound reads as broken rather than as refused.
-		if S.paintBlocked() then
-			GarageAudio.denied()
+		if refuseLocked() then
 			return
 		end
 		Nav.enterSub("paint")
@@ -400,6 +558,9 @@ function GarageHud.build()
 	-- On the ability side this button REPLACES Customize, so it has to make the same stage move (camera
 	-- reframe + BACK in the row); setStage lands on abilitySkins by itself.
 	local function enterSkins()
+		if refuseLocked() then
+			return
+		end
 		if S.mode == "abilities" then
 			Nav.setStage("customise")
 		else
@@ -421,11 +582,19 @@ function GarageHud.build()
 		S.tabKarts = tabs:FindFirstChild("KartsTab") :: any
 		S.tabAbilities = tabs:FindFirstChild("AbilitiesTab") :: any
 	end
+	-- Pressing the tab you are already on does NOTHING — not even a re-enter. setMode rebuilds the
+	-- roster and resets the sub-mode, so letting it through threw you out of a strip and back to the
+	-- top of the list for a press that should mean "stay here". Hover is deliberately left alone: the
+	-- tab still lights under the cursor, it just has nothing to do.
 	bindBtn(S.tabKarts, function()
-		Nav.setMode("karts")
+		if S.mode ~= "karts" then
+			Nav.setMode("karts")
+		end
 	end)
 	bindBtn(S.tabAbilities, function()
-		Nav.setMode("abilities")
+		if S.mode ~= "abilities" then
+			Nav.setMode("abilities")
+		end
 	end)
 end
 
@@ -459,27 +628,30 @@ end
 -- Opening order: the frame of the screen first (title, tabs), then the content it wraps. Unlisted
 -- children sort last; the wallet is not here because the garage no longer draws one.
 local INTRO_ORDER = { TitleHolder = 1, ModeTabs = 2, CloseButton = 4, RightHolder = 5, CTA = 6, BottomHolder = 7 }
--- Open() calls animateIn BEFORE its ScreenFade.fadeIn(0.36) — everything up to here happens under a
+-- Open() calls animateIn BEFORE its ScreenFade.fadeIn(0.18) — everything up to here happens under a
 -- black cover so the camera cut isn't seen. So the panels have to WAIT for that cover to lift, or they
 -- fly in behind it and are simply on-screen by the time the player can see anything. This is the whole
 -- reason the entrance looked instant; it wasn't fast, it was hidden.
-local INTRO_LEAD_IN = 0.34
-local INTRO_STAGGER = 0.12
+local INTRO_LEAD_IN = 0.17
+local INTRO_STAGGER = 0.06
 -- Deliberately slacker + slower than POP: a long glide with a soft settle, so the assembly is legible
 -- rather than a snap. Frequency is what governs the travel time here, not the damping.
-local INTRO_SPRING = { 0.68, 2.4 }
+local INTRO_SPRING = { 0.68, 4.8 }
 
 function GarageHud.animateIn()
 	GarageAudio.open()
 	-- Lazy: GarageRefresh requires GarageHud (for setDual), so a top-level require here would cycle.
 	-- Runs before Open's first show/setMode, so that first paint is treated as a first paint.
 	require(script.Parent:WaitForChild("GarageRefresh")).resetSwapMemory()
-	S.group.GroupTransparency = 1
-	UIAnim.fade(S.group, 0)
+	S.group.Visible = true
+	-- Snap the tree back to authored, no ramp: a previous close or clean-view can have left it faded,
+	-- and there is nothing to reveal here anyway — the panels are parked off-screen by slideIn below
+	-- and the whole beat plays under ScreenFade's black cover.
+	UIAnim.fadeTree(S.carFrame, 0, 0)
 	-- Each panel flies in from its own edge instead of the whole HUD rising as one slab. Motion only
-	-- (skipFade): the CanvasGroup above already fades the lot, and these subtrees animate their own
-	-- transparencies (the rail's tile glows, the info panel's content cascade) — a second fade writing
-	-- over those from here is what leaves a glow parked at the wrong value.
+	-- (skipFade): these subtrees animate their own transparencies (the rail's tile glows, the info
+	-- panel's content cascade) — a fade writing over those from here is what leaves a glow parked at
+	-- the wrong value.
 	local camera = Workspace.CurrentCamera
 	local viewport = if camera then camera.ViewportSize else Vector2.new(1280, 720)
 	local panels: { GuiObject } = {}
@@ -507,8 +679,8 @@ end
 --
 -- Only what was ON SCREEN is put back: the stage hides panels of its own (the level card off the
 -- ability tab, SKINS/PAINTS outside customise), and restoring every child blind would undo that.
-local STOW_SPRING = { 0.72, 2.8 }
-local STOW_STAGGER = 0.05
+local STOW_SPRING = { 0.72, 5.6 }
+local STOW_STAGGER = 0.025
 local stowed: { GuiObject } = {}
 
 function GarageHud.stow(on: boolean)
@@ -542,12 +714,16 @@ function GarageHud.stow(on: boolean)
 	table.clear(stowed)
 end
 
+local CINEMATIC_FADE = 0.11
+
 -- Clean-view for an ability preview: fade the whole HUD chrome (top bar, ‹ › arrows, dots) so only
 -- the 3D effect reads. The ability panel slides its own pieces away + calls this; both restore when
 -- the preview ends. Camera framing is left to the per-ability preview (CAMERA[id] / its ctx.cam).
-function GarageHud.setCinematic(on: boolean)
-	if S.group then
-		UIAnim.fade(S.group, if on then 1 else 0)
+function GarageHud.setCinematic(on: boolean, onDone: (() -> ())?)
+	if S.carFrame then
+		UIAnim.fadeTree(S.carFrame, if on then 1 else 0, CINEMATIC_FADE, onDone)
+	elseif onDone then
+		onDone()
 	end
 	-- Locked-kart outlines draw through the preview VFX (occluded Highlight), so kill them for the
 	-- clean-view and restore them when we return to browsing.

@@ -1,7 +1,7 @@
 --@title: round_config
 --@author: wharkk
 --@date: 04/23/26
---[[@description: Round/game-loop tunables read by RoundService. Not hot-applied; a running round keeps the values live at its start. ]]
+--[[@description: Round/game-loop tunables read by the match loop (Round/Match). Not hot-applied; a running match keeps the values live at its start. ]]
 
 return {
 	-- Time-limited races: a race runs for RaceDuration seconds and whoever has completed the most laps
@@ -14,8 +14,8 @@ return {
 	-- progress ranking decides it. 0 disables overtime.
 	OvertimeDuration = 30,
 
-	-- Legacy: kept only so old lap-goal code paths (LapTracker.lapGoal / the reserved-server
-	-- RoundService) still resolve. Unused by the time-limited Match loop.
+	-- Legacy: kept only so old lap-goal code paths (LapTracker.lapGoal) still resolve. Unused by the
+	-- time-limited Match loop.
 	DefaultLapGoal = 3,
 
 	MinPlayers = 1,
@@ -29,11 +29,20 @@ return {
 	MaxPlayers = 12,
 	IntermissionTime = 5,
 	VoteTime = 10,
+	-- What's left on the ballot clock once EVERY member has voted. Nobody is being waited for at that
+	-- point, so the rest of the vote is dead time — most visible in a 1v1, where both votes are usually
+	-- in within a second or two. Kept above zero so the last tally still lands on screen.
+	VoteHurryTime = 3,
 	-- Post-vote kart + ability loadout pick. Clients open the selection UI for this
 	-- long; equips persist as players choose, so anyone who doesn't pick just keeps
 	-- their current loadout (or the Default backup).
 	SelectionTime = 15,
+	-- Minimum the loading screen stays up. The phase itself ends when every racer has reported the
+	-- track streamed in on their own machine (MapLoaded), not on this clock.
 	LoadingTime = 1,
+	-- Ceiling on that wait. Past it the race starts without the stragglers rather than holding a full
+	-- grid on a loading screen for one client that will never answer.
+	MapLoadTimeout = 20,
 	CountdownTime = 3,
 	-- Start-line grace after GO: kart-vs-kart contact still SEPARATES (nobody drives through
 	-- anyone) but takes no rebound impulse, stun, or thud — a packed grid all reaching the first

@@ -15,6 +15,7 @@ local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 
 local Import = require(script:FindFirstAncestor("Controllers").Shared.Import)
+local DisplayName = Import("Scripts/DisplayName")
 local IconConfig = Import("Config/IconConfig")
 local RoleConfig = Import("Config/RoleConfig")
 local SafeWait = Import("SafeWait")
@@ -93,10 +94,10 @@ end
 
 local function paint(player: Player, entry: Entry)
 	if entry.name then
-		entry.name.Text = player.DisplayName
+		entry.name.Text = DisplayName.clip(player.DisplayName)
 	end
 	if entry.user then
-		entry.user.Text = "@" .. player.Name
+		entry.user.Text = DisplayName.clipUser(player.Name)
 	end
 
 	-- Staff rank: the authored label carries its own rainbow gradient, so only the TEXT is touched --

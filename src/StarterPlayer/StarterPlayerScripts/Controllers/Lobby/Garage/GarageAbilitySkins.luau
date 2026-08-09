@@ -188,6 +188,8 @@ function GarageAbilitySkins.build(
 			showLock = function()
 				return not (if isNone then ownsBase(abilityId) else Data.ownsAbilitySkin(tile.id))
 			end,
+			-- "Default" is the ability's own look, not a grant, so there is nothing to be new about.
+			newEntry = if isNone then nil else { key = "OwnedAbilitySkins", id = tile.id },
 			selected = function()
 				return tile.id == GarageAbilitySkins.selected
 			end,

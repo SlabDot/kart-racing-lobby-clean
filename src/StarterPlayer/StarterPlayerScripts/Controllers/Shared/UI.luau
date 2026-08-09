@@ -46,10 +46,21 @@ UI.Huds = {
 	-- The queue board (who else is forming a match). Chrome, except while YOU are queueing: watching
 	-- the other stations fill is the point of it, so it survives `matchmaking` like the versus strip.
 	QueueBoard = { keep = { matchmaking = true } },
-	-- The Volts pill: chrome, so it hides once a match/vote/spectate starts -- but it is also the ONLY
-	-- wallet on screen now (the garage's own currency widget is gone), so it has to survive `showcase`.
-	-- CurrencyHudController re-docks it top-right there; in the lobby it sits top-centre.
-	CurrencyHUD = { keep = { showcase = true } },
+	-- The Volts pill: chrome, and the ONLY wallet in the game (the garage's own currency widget is gone),
+	-- so it survives `showcase` -- you are shopping there. It is deliberately NOT kept for match or
+	-- training: over a race the wallet is a NOTIFICATION, not chrome, and CurrencyHudController raises it
+	-- for a couple of seconds per payout and takes it away again. Listing those contexts here made this
+	-- pass show it at the start of every race, a frame before the controller's onChanged hid it again --
+	-- subscribers run AFTER the visibility loop below, so a `keep` the controller disagrees with is a
+	-- guaranteed flash. Its LobbyUI container DOES keep them, or there would be nothing to raise.
+	-- NOT kept for `showcase` any more: the garage authors its own VoltPill and CurrencyHudController
+	-- binds the balance to that one while the garage is up, so keeping this would put two wallets on
+	-- screen. It is still chrome everywhere else, and deliberately not kept for match or training —
+	-- over a race the wallet is a NOTIFICATION, raised by the controller for a couple of seconds per
+	-- payout and taken away again. Listing those contexts here made this pass show it at the start of
+	-- every race, a frame before the controller's onChanged hid it again: subscribers run AFTER the
+	-- visibility loop, so a `keep` the controller disagrees with is a guaranteed flash.
+	CurrencyHUD = "lobby",
 	-- Container: the lobby panels (ShopPanel / BackpackPanel / QuestsPanel) plus the lobby chrome all
 	-- live in this one ScreenGui as Frames — each drives its own Visible, so the ScreenGui only has to
 	-- follow the context. SettingsPanel deliberately sits in SharedUI instead: it is reachable from the
@@ -69,7 +80,11 @@ UI.Huds = {
 	-- policy reads — the container's answer always wins, because it is the thing being switched off.
 	-- Everything else in here still goes dark in the garage: each child is a unit the exclusive pass
 	-- hides on its own.
-	LobbyUI = { keep = { modal = true, matchmaking = true, showcase = true } },
+	-- `match` and `training` are here for the same reason `showcase` is, and only for that reason: the
+	-- Volts pill is a Frame in this container and its own policy keeps it in both. The container's
+	-- answer always wins, so the pill's would never have been asked. Every other child is a registered
+	-- unit whose own policy is plain chrome, so they still go dark.
+	LobbyUI = { keep = { modal = true, matchmaking = true, showcase = true, match = true, training = true } },
 	-- KartsGarage is the garage (2D design) — fully owned by KartShowcaseController, which enables it on
 	-- Open and disables it on Close. It must NOT be chrome, or the showcase context would hide itself.
 	-- The PLAY button + party dock live in LobbyHUD (chrome above). The mode picker itself is
@@ -93,7 +108,8 @@ UI.Huds = {
 	MapVoting = { show = { vote = true } },
 	-- Ability kill-feed (ActionFeedController): racing chatter, so it stays down in the lobby and in
 	-- training even though hits are reported there too. A Frame inside the `Actions` container below.
-	ActionFeed = { show = { match = true } },
+	-- Up while SPECTATING as well — a watcher is being shown the race, and the feed is part of the race.
+	ActionFeed = { show = { match = true, spectate = true } },
 	-- The Tab player list (LeaderboardController), which replaced the Roblox one. "manual" is exactly
 	-- right: any context starting closes it, and only Tab or its own X ever opens it again — it must
 	-- never come back on its own over a match, the garage or a panel.
@@ -101,6 +117,11 @@ UI.Huds = {
 	-- Another player's profile card. Not "manual": that is only ever forced OFF, and the `profile`
 	-- context below both hides the rest of the screen AND has to leave this one standing.
 	PlayerProfileUI = { show = { profile = true } },
+	-- The garage's full-screen backdrop (DisplayOrder -10, so it sits under everything). `show` and not
+	-- chrome: it is the room's own background and has no business behind the lobby. Whitelisted in
+	-- `showcase` below as well — the exclusive pass blanks every ScreenGui it isn't told about,
+	-- registered or not, so a policy alone would show it and the blank would take it straight back down.
+	GarageBackground = { show = { showcase = true } },
 }
 
 -- CONTAINERS — a merged ScreenGui whose top-level Frames are the real HUDs/panels. StarterGui used to
@@ -152,6 +173,12 @@ local EXCLUSIVE = {
 	-- Training ability picker: a clean modal — hide all other UI (kart HUD, training chrome, mobile
 	-- controls) behind the selector + its backdrop until it's closed. MatchBackdrop is the scrim.
 	abilityPick = { SelectorUI = true, MatchBackdrop = true },
+	-- The MATCH loadout picker (Selection phase), raised by SelectionController. Same two units as
+	-- abilityPick, but a context of its own because it has to outrank whatever the LOBBY left up: this
+	-- screen opens straight out of the queue, where `matchmaking` is still held (it tracks being focused
+	-- on the queue, which outlives the picker menu — see below). SelectorUI is SELF_OWNED, so a context
+	-- that blanks it never hands it back, and the picker stayed dark for the whole match.
+	selection = { SelectorUI = true, MatchBackdrop = true },
 	-- Race over (PostRace): blank the whole screen down to the end screen — the three sections of the
 	-- authored WinPanel (Banner cinematic, Panels stat cards, Actions rematch/leave + player card).
 	-- Everything else (kart HUD, mobile controls, chrome) hides until the player rematches or leaves.
@@ -167,21 +194,30 @@ local EXCLUSIVE = {
 	-- of the showroom. Blank to the garage itself; ScreenFade covers the open/close either way.
 	-- CurrencyHUD rides along: the garage sells things, and its own currency widget was retired in favour
 	-- of the one pill. Whitelisting is not enough on its own — its policy above has to keep it too.
-	showcase = { KartsGarage = true, ScreenFade = true, CurrencyHUD = true },
+	-- GarageBackground is the room's backdrop rather than a HUD, and it is the reason a whitelist entry
+	-- is not optional: it renders under everything (DisplayOrder -10), so being blanked here looked like
+	-- the art had simply not been added.
+	showcase = { KartsGarage = true, GarageBackground = true, ScreenFade = true },
 	-- Queueing: the mode picker (GamemodeHolder — 1v1 / 2v2 / … / Ranked) and the search banner are the
-	-- only things on screen until the player leaves the queue. LobbyHUD is whitelisted for its JoinNoti
+	-- only things on screen until the player leaves the queue. LobbyHUD is whitelisted for its QueueCard
 	-- child (the queue card the pad exists to show) — PlayMenuController hides the HUD's other children
 	-- itself, since they are not units of their own.
 	-- Invite Friends (with its scrim) is whitelisted because `matchmaking` tracks being FOCUSED on the
 	-- queue — which outlives the picker menu itself, since you stay queued after it closes. The invite
 	-- panel is a "panel"-group member now and REPLACES the picker rather than stacking on it (it hands
 	-- you back on dismiss), but it still has to be visible while that context is up.
+	-- TouchGui is the PlayerModule's own touch controls, and this is the ONE exclusive raised while the
+	-- player still drives their character (it comes from standing on the pad, not from a menu, so
+	-- nothing calls Controls:Disable). Blanking it left the thumbstick live-but-invisible: it moves the
+	-- character off a ContextAction binding, but a disabled ScreenGui sinks nothing, so every drag ALSO
+	-- reached the touch camera — walking on a phone panned the view with you.
 	matchmaking = {
 		LobbyHUD = true,
 		SearchingForPlayer = true,
 		GamemodeHolder = true,
-		["Invite Friends"] = true,
+		InviteFriends = true,
 		InviteScrim = true,
+		TouchGui = true,
 	},
 	-- Viewing another player's profile: the card is the whole screen, so the lobby chrome, the daily
 	-- tasks strip and the touch controls all clear out behind it. Set by PlayerProfileController.
@@ -378,6 +414,8 @@ end
 --   tasksDone -- a 3-second flourish, so anything the player is actually doing takes the screen back.
 -- Everything unlisted is 0 and competes on recency; that is where new screens belong.
 local EXCLUSIVE_RANK: { [string]: number } = {
+	-- Above `results`: the end screen of the LAST race must never outrank the picker for the next one.
+	selection = 40,
 	results = 30,
 	abilityPick = 20,
 	spectate = 10,

@@ -81,6 +81,9 @@ function Integrator.step(
 	if state.cameraFollowAirUntil and os.clock() > state.cameraFollowAirUntil then
 		state.cameraFollowAirUntil = nil
 	end
+	if state.cameraLookUpUntil and os.clock() > state.cameraLookUpUntil then
+		state.cameraLookUpUntil = nil
+	end
 	local sizeScale = state.hitboxScale or 1
 	local halfL = stats.KartHalfLength * sizeScale
 	local halfW = stats.KartHalfWidth * sizeScale

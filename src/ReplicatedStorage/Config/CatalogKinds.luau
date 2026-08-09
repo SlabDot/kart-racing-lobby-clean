@@ -110,7 +110,7 @@ CatalogKinds.Kinds = {
 		end,
 		describe = function(id)
 			local skin = KartShopConfig.skinById(id)
-			return (skin and skin.Name) or id, "Common"
+			return (skin and skin.Name) or id, KartShopConfig.rarityOf(id)
 		end,
 	},
 

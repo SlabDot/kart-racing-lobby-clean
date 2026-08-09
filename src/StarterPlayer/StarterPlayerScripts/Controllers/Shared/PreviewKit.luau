@@ -625,6 +625,12 @@ function PreviewKit.clone(kart: Model, o)
 			-- the garage's selected kart carries a green Highlight/selection outline + nametag; a bare
 			-- twin shouldn't wear them.
 			d:Destroy()
+		elseif d:IsA("Sound") then
+			-- THIS CLONES A LIVE KART, and a live kart's Body is where EngineAudio parents its looped
+			-- idle/drive/redline/skid beds -- all Playing. Cloned, every decoy brought a second engine
+			-- with it, riding the kart a couple of studs away for its whole life. Several decoys stacked
+			-- several engines. A twin is a silent prop; the kart it copies is still making the noise.
+			d:Destroy()
 		end
 	end
 	c.Parent = fxParent()
@@ -920,7 +926,9 @@ function PreviewKit.orbiters(kart: Model, o)
 		for _, d in c:GetDescendants() do
 			-- Strip anything the preview already stamped onto the kart (the singularity VFX parented at
 			-- "center", a highlight) so the clones are bare karts, not karts each wearing a black hole.
-			if d:IsA("Script") or d:IsA("LocalScript") or d:IsA("ModuleScript") or d:IsA("Humanoid") or d:IsA("Highlight") or CollectionService:HasTag(d, PREVIEW_TAG) then
+			-- Sound is in the list for the same reason the rest are: the kart being copied is LIVE, and its
+			-- Body holds EngineAudio's looped beds. `count` bare karts meant `count` extra engines.
+			if d:IsA("Script") or d:IsA("LocalScript") or d:IsA("ModuleScript") or d:IsA("Humanoid") or d:IsA("Highlight") or d:IsA("Sound") or CollectionService:HasTag(d, PREVIEW_TAG) then
 				d:Destroy()
 			elseif d:IsA("BasePart") then
 				d.Anchored = true

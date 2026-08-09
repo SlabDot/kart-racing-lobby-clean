@@ -32,11 +32,29 @@ export type Entry = {
 	px: number,
 	py: number,
 	pz: number,
+	vx: number,
+	vy: number,
+	vz: number,
 	yaw: number,
 	collided: boolean,
 	driftTier: number,
+	drift: boolean,
+	onGround: boolean,
+	boost: boolean,
 	recvT: number, -- workspace:GetServerTimeNow() at enqueue
 }
+
+-- Flags is a u8 and only bits 0-2 were spoken for, so the three cosmetic bools ride here rather than
+-- as replicated attributes. They used to be SetAttribute'd behind the Kart_ReplicateAttrs debug gate
+-- — which meant switching that gate off silently killed every remote kart's nitro flames, drift jet
+-- and jump flip, because a missing OnGround attribute reads as "grounded" and gates the trick off.
+-- Same reasoning that already moved Speed and DriftTier off attributes: cosmetics belong on the
+-- match-culled stream that carries the pose they decorate.
+local F_COLLIDED = 1
+local F_DRIFT_TIER = 2 -- bits 1-2 (tier 0..3)
+local F_DRIFT = 8
+local F_ONGROUND = 16
+local F_BOOST = 32
 
 local PoseBatcher = {}
 
@@ -67,8 +85,15 @@ local function flush()
 				PosX = e.px,
 				PosY = e.py,
 				PosZ = e.pz,
+				VelX = e.vx,
+				VelY = e.vy,
+				VelZ = e.vz,
 				Yaw = MathUtil.encodeYaw(e.yaw),
-				Flags = (if e.collided then 1 else 0) + e.driftTier * 2,
+				Flags = (if e.collided then F_COLLIDED else 0)
+					+ e.driftTier * F_DRIFT_TIER
+					+ (if e.drift then F_DRIFT else 0)
+					+ (if e.onGround then F_ONGROUND else 0)
+					+ (if e.boost then F_BOOST else 0),
 				DTime = dtime,
 			}
 		end

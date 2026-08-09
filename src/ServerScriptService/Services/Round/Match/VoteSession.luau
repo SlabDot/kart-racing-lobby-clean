@@ -4,7 +4,8 @@
 	ONE match's members only (Network:FireClient, never FireAllClients), so concurrent matches each
 	vote on their own candidate list without stepping on each other. Reuses the existing OpenVote /
 	VoteUpdated / VoteResolved / CastVote remotes; the payload shape matches VotingService so the
-	client vote UI works unchanged.
+	client vote UI works unchanged. VoteHurry is the one addition: once every member has voted the
+	ballot clock is cut short, and the clients are told so their countdown drops with it.
 
 	A module-level player→session registry + a single CastVote handler routes each member's cast to
 	their own session. Casts from a player with no active session are ignored, so this coexists with
@@ -56,6 +57,7 @@ local function ensureHandler()
 	Network.getRemoteEvent("OpenVote")
 	Network.getRemoteEvent("VoteUpdated")
 	Network.getRemoteEvent("VoteResolved")
+	Network.getRemoteEvent("VoteHurry")
 	Network.getRemoteEvent("CastVote")
 
 	Network.OnServerEvent("CastVote"):Connect(function(player, mapName)
@@ -151,6 +153,35 @@ function VoteSession.new(members: { Player }, candidates: { string }, duration: 
 		end
 		votes[player] = mapName
 		broadcastTallies()
+	end
+
+	-- Everyone still here has picked something. False for an empty session: a match whose last member
+	-- left is abandoned, not decided.
+	function self.allVoted(): boolean
+		local live = connected()
+		if #live == 0 then
+			return false
+		end
+		for _, p in live do
+			if not votes[p] then
+				return false
+			end
+		end
+		return true
+	end
+
+	-- Bring the deadline forward and say so, so each client's ballot clock drops with it instead of
+	-- counting down to a vote that has already closed. Never extends: the ballot can only get shorter.
+	function self.hurry(seconds: number): number
+		local remaining = math.max(0, voteEndsAt - os.clock())
+		if closed or seconds >= remaining then
+			return remaining
+		end
+		voteEndsAt = os.clock() + seconds
+		for _, p in connected() do
+			Network:FireClient("VoteHurry", p, { duration = seconds })
+		end
+		return seconds
 	end
 
 	function self.remove(player: Player)

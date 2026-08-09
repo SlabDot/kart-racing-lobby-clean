@@ -1,8 +1,7 @@
 {
   "properties": {
     "Attributes": {
-      "LoaderPriority": 0,
-      "MatchOnly": true
+      "LoaderPriority": 0
     },
     "Tags": ["LOAD_MODULE"]
   }

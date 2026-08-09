@@ -95,7 +95,19 @@ function Tick.initialState(rootCFrame: CFrame, coins: number?): Types.KartState
 		wallRideActive = false,
 		wallRideNormal = nil,
 		wallRideGrace = 0,
+		-- FALSE for anyone who doesn't run the sim. A spectator view builds a state through here and
+		-- then only ever fills it from the wire, so this must describe "nothing has smoothed my tilt
+		-- yet" rather than inheriting the sim's default. Tick.run raises it each tick for a real sim.
+		tiltPreSmoothed = false,
 	}
+end
+
+-- THE sim-suspension master flag. Default ON (the hard-snap path teleports Y on every step/seam);
+-- set the attribute false to A/B the legacy snap. Exposed rather than re-read at each call site: the
+-- render side decides whether to run its OWN vertical filter from this answer, and a default that
+-- disagreed with the sim's would double-filter every grounded remote kart.
+function Tick.simSuspEnabled(): boolean
+	return workspace:GetAttribute("Kart_SimSusp") ~= false
 end
 
 function Tick.run(
@@ -110,12 +122,16 @@ function Tick.run(
 	-- tick loop (directional Jump) can read the held keys.
 	state.input = input
 
-	-- Sim-suspension master flag, read ONCE per tick and stashed so the sampler and
-	-- the integrator's vertical branch see one consistent value. Default ON (the
-	-- hard-snap path teleports Y on every step/seam); set the attribute to false
-	-- to A/B the legacy snap.
-	local simSusp = workspace:GetAttribute("Kart_SimSusp") ~= false
+	-- Read ONCE per tick and stashed so the sampler and the integrator's vertical branch see one
+	-- consistent value.
+	local simSusp = Tick.simSuspEnabled()
 	state.simSusp = simSusp
+	-- Is lastGroundNormal handed to the render layer already SMOOTH? Only under sim-suspension, where
+	-- GroundedStep synthesises it from the chassis spring; the legacy branch writes the raw per-tick
+	-- plane fit. ChassisTilt picks its tilt tau off this, and it must NOT be inferred from simSusp:
+	-- a remote kart's state carries simSusp = true from initialState and never runs this function, so
+	-- inferring it gave every other player's kart a 25ms filter over a 30Hz raw normal — a staircase.
+	state.tiltPreSmoothed = simSusp
 	-- Solver viz draws only for the local own kart; bots (server sim) stay silent.
 	SimViz.setActive(state.debugOwn == true)
 	-- v2 KART-vs-kart ram response (WallBounce no longer reads this — walls have one

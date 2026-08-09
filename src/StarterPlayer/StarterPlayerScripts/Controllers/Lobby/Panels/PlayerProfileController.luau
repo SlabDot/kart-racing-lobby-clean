@@ -17,9 +17,12 @@ local ReplicatedStorage = game:GetService("ReplicatedStorage")
 
 local Network = require(ReplicatedStorage.Scripts.Network)
 local DisplayName = require(ReplicatedStorage.Scripts.DisplayName)
+local Format = require(ReplicatedStorage.Scripts.Format)
 local KartConfigs = require(ReplicatedStorage.Scripts.Kart.Config.KartConfigs)
 local AbilityConfigs = require(ReplicatedStorage.Scripts.Abilities)
-local AbilityShopConfig = require(ReplicatedStorage.Config.AbilityShopConfig)
+local AbilitySkinConfig = require(ReplicatedStorage.Config.AbilitySkinConfig)
+local KartSkinConfig = require(ReplicatedStorage.Config.KartSkinConfig)
+local KartShopConfig = require(ReplicatedStorage.Config.KartShopConfig)
 local MapConfig = require(ReplicatedStorage.Config.MapConfig)
 local Zones = require(ReplicatedStorage.Scripts.Zones)
 local Controllers = script:FindFirstAncestor("Controllers")
@@ -137,11 +140,12 @@ local function withinRange(other: Player): boolean
 	return (myRoot.Position - theirRoot.Position).Magnitude <= MAX_DISTANCE
 end
 
--- Every present player's character (the local one included), as a raycast whitelist.
-local function characterFilter(): { Instance }
+-- Every present player's character, as a raycast whitelist. The local one is included by default --
+-- pointing a CURSOR at yourself is a deliberate act and resolves to your own profile.
+local function characterFilter(excludeSelf: boolean?): { Instance }
 	local list: { Instance } = {}
 	for _, p in Players:GetPlayers() do
-		if p.Character then
+		if p.Character and not (excludeSelf and p == player) then
 			table.insert(list, p.Character)
 		end
 	end
@@ -150,10 +154,10 @@ end
 
 -- Cast along a ray that ONLY collides with player characters — scenery never blocks it. The
 -- caller's withinRange() enforces the distance cap, so a far/through-wall hit is dropped there.
-local function castForPlayer(origin: Vector3, direction: Vector3): Player?
+local function castForPlayer(origin: Vector3, direction: Vector3, excludeSelf: boolean?): Player?
 	local params = RaycastParams.new()
 	params.FilterType = Enum.RaycastFilterType.Include
-	params.FilterDescendantsInstances = characterFilter()
+	params.FilterDescendantsInstances = characterFilter(excludeSelf)
 	local hit = workspace:Raycast(origin, direction.Unit * MAX_DISTANCE, params)
 	return hit and playerFromInstance(hit.Instance) or nil
 end
@@ -171,14 +175,19 @@ local function hoverTarget(): Player?
 	if InputMode.isTouch() then
 		return nil
 	end
+	-- A PAD HAS NO CURSOR: it aims screen-centre, and in the third-person lobby camera that ray goes
+	-- straight through your own back — so self was permanently the target and "Press Ⓨ to view profile"
+	-- sat on screen for the whole session. The reticle only counts as pointing at SOMEONE ELSE.
+	-- A mouse keeps self-hover: moving a cursor onto yourself is a deliberate act, not where it rests.
+	local pad = isGamepadMode()
 	local ray
-	if isGamepadMode() then
+	if pad then
 		local vp = camera.ViewportSize
 		ray = camera:ViewportPointToRay(vp.X / 2, vp.Y / 2)
 	else
 		ray = mouse.UnitRay
 	end
-	local other = castForPlayer(ray.Origin, ray.Direction)
+	local other = castForPlayer(ray.Origin, ray.Direction, pad)
 	if DEBUG then
 		local raw = other and other.Name or "nil"
 		if raw ~= lastHoverLog then
@@ -506,10 +515,18 @@ local function stopTileShine(tile: Frame)
 end
 
 -- These tiles are the same authored card as the in-race bar and the ability picker, so they get the same
--- tier art and shine. Rarity comes from AbilityShopConfig, NOT AbilityIcon: this is someone ELSE's
--- profile, and AbilityIcon.rarity resolves against the LOCAL player's equipped skins — it would paint
--- their abilities in our tiers.
-local function setTile(tile: Frame, abilityId: string, index: number, image: string?, icon: string, name: string)
+-- tier art and shine. The skin comes from the SERVER payload, not AbilityIcon: this is someone ELSE's
+-- profile, and AbilityIcon resolves against the LOCAL player's equipped skins — it would paint their
+-- abilities in our skins and tiers.
+local function setTile(
+	tile: Frame,
+	abilityId: string,
+	skinId: string?,
+	index: number,
+	image: string?,
+	icon: string,
+	name: string
+)
 	tile.Ability.Text = name
 	local hasImage = image ~= nil and image ~= ""
 	local slot = tile.Main.AbilityIcon :: ImageLabel
@@ -520,7 +537,8 @@ local function setTile(tile: Frame, abilityId: string, index: number, image: str
 		emoji.Text = if hasImage then "" else icon
 	end
 	stopTileShine(tile)
-	tileShines[tile] = AbilityCard.dress(tile, AbilityShopConfig.rarityOf(abilityId), AbilityCard.phaseFor(index))
+	tileShines[tile] =
+		AbilityCard.dress(tile, AbilitySkinConfig.rarityOf(abilityId, skinId), AbilityCard.phaseFor(index))
 	tile.Visible = true
 end
 
@@ -548,7 +566,7 @@ local function fillCard(data: any)
 	setMapBackdrop(data.topMap, true)
 	nameLabel.Text = DisplayName.clip(data.displayName)
 	userLabel.Text = DisplayName.clipUser(data.username)
-	winsLabel.Text = `{data.wins} Wins`
+	winsLabel.Text = `{Format.comma(tonumber(data.wins) or 0)} Wins`
 	rateLabel.Text = `{data.winRate}% Win Rate`
 	levelLabel.Text = tostring(data.level)
 	levelShadow.Text = levelLabel.Text
@@ -557,9 +575,22 @@ local function fillCard(data: any)
 	-- most-played fallback for a profile fetched before the loadout is known.
 	local kartId = data.equippedKart or data.topKart
 	local desc = if kartId then KartConfigs.descriptorOf(kartId) else nil
-	kartName.Text = if desc then desc.Name else (kartId or "—")
-	if desc and desc.Image and desc.Image ~= "" then
-		kartImage.Image = desc.Image
+	-- A model skin renames and re-arts the kart the way it does in the garage, so the slot shows what
+	-- they actually drive. A paint has no art of its own — it only gets to speak when no model skin has
+	-- already renamed the kart out from under it.
+	local skin = if kartId and data.kartSkin then KartSkinConfig.skinById(kartId, data.kartSkin) else nil
+	local paint = if data.kartPaint then KartShopConfig.skinById(data.kartPaint) else nil
+	local label = if skin then skin.Name elseif desc then desc.Name else (kartId or "—")
+	if paint and not skin then
+		label ..= ` · {paint.Name}`
+	end
+	kartName.Text = label
+	local art = if skin and type(skin.Icon) == "string" and skin.Icon ~= ""
+		then skin.Icon
+		elseif desc then desc.Image
+		else nil
+	if art and art ~= "" then
+		kartImage.Image = art
 	end
 	kartImage.Visible = kartId ~= nil
 
@@ -567,13 +598,17 @@ local function fillCard(data: any)
 		local abilityId = data.topAbilities[i]
 		if abilityId then
 			local ability = AbilityConfigs.get(abilityId)
+			local skinId = if type(data.abilitySkins) == "table" then data.abilitySkins[abilityId] else nil
+			local abilitySkin = if skinId then AbilitySkinConfig.skinById(abilityId, skinId) else nil
+			local image = if ability then ability.Image else nil
 			setTile(
 				tile,
 				abilityId,
+				skinId,
 				i,
-				if ability then ability.Image else nil,
+				if abilitySkin then (abilitySkin.Icon or image) else image,
 				if ability then ability.Icon else "❓",
-				if ability then ability.Name else abilityId
+				if abilitySkin then abilitySkin.Name elseif ability then ability.Name else abilityId
 			)
 		else
 			stopTileShine(tile)

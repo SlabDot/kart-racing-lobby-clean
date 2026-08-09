@@ -35,7 +35,7 @@ end
 local function broadcastShot(driverId: number, kart: Model, aimYaw: number)
 	local layer = Karts.layer(kart)
 	for _, p in Players:GetPlayers() do
-		if MatchLayer.shares(layer, MatchLayer.viewLayer(p)) then
+		if MatchLayer.hears(layer, MatchLayer.viewLayer(p)) then
 			Network:FireClient(TankCannonConfig.ShotRemote, p, { driverId = driverId, aimYaw = aimYaw })
 		end
 	end

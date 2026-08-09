@@ -756,6 +756,105 @@ function UIAnim.pulse(gui: GuiObject, mult: number?, period: number?, floor: num
 	end)
 end
 
+local DOT_PERIOD = 1.6
+local DOT_DIM = 0.65 -- how far toward invisible a dot sinks at the bottom of the wave
+local DOT_PEAK, DOT_FLOOR = 1.16, 0.88
+
+type Dot = { scale: UIScale, fade: { FadeEntry } }
+
+local dotLoops: { [GuiObject]: () -> () } = {}
+
+-- A fade running on an ancestor (the queue card rising in, a board card leaving) covers these dots too,
+-- and the wave rewrites the same property every frame — so it has to fold that fade in rather than
+-- paint over it and leave three solid dots behind a card that has otherwise gone.
+local function ancestorFade(node: GuiObject): number
+	local worst = 0
+	local at: Instance? = node
+	while at and not at:IsA("LayerCollector") do
+		local a = fadeAlpha[at]
+		if type(a) == "number" and a > worst then
+			worst = a
+		end
+		at = at.Parent
+	end
+	return worst
+end
+
+-- The waiting indicator: the authored dots inside an empty slot travel in sequence, so the slot reads
+-- as waiting for someone rather than as art that failed to load. Driven per-frame for the same reason
+-- pulse is — a continuous oscillation, not a move toward a target.
+-- Brightness carries the wave and scale only seasons it: the dots sit in a UIListLayout, so a big scale
+-- swing on one shoves the others sideways and the row sloshes instead of pulsing in place.
+-- Toggled rather than started and stopped by the caller — the slots repaint on every snapshot, and
+-- restarting the loop each time would park the wave at phase 0 forever.
+function UIAnim.dots(root: GuiObject, on: boolean)
+	local live = dotLoops[root]
+	if on == (live ~= nil) or (on and reduced) then
+		return
+	end
+	if not on then
+		(live :: () -> ())()
+		return
+	end
+
+	local nodes: { GuiObject } = {}
+	for _, child in root:GetChildren() do
+		if child:IsA("GuiObject") then
+			table.insert(nodes, child)
+		end
+	end
+	table.sort(nodes, function(a, b)
+		return a.Name < b.Name
+	end)
+	local dots: { Dot } = {}
+	for _, node in nodes do
+		table.insert(dots, { scale = ensureScale(node), fade = fadeList(node) })
+	end
+	if #dots == 0 then
+		return
+	end
+
+	local t0 = os.clock()
+	local conn: RBXScriptConnection? = RunService.RenderStepped:Connect(function()
+		if not isHoverable(root) then
+			return
+		end
+		local t = os.clock() - t0
+		local outer = ancestorFade(root)
+		for i, dot in dots do
+			local a = (math.sin((t / DOT_PERIOD - (i - 1) / #dots) * math.pi * 2) + 1) / 2
+			dot.scale.Scale = baseOf(dot.scale) * (DOT_FLOOR + (DOT_PEAK - DOT_FLOOR) * a)
+			local alpha = 1 - (1 - DOT_DIM * (1 - a)) * (1 - outer)
+			for _, e in dot.fade do
+				(e.inst :: any)[e.prop] = e.base + (1 - e.base) * alpha
+			end
+		end
+	end)
+	local gone: RBXScriptConnection?
+	local stop = registerLoop(function()
+		if conn then
+			conn:Disconnect()
+			conn = nil
+		end
+		if gone then
+			gone:Disconnect()
+			gone = nil
+		end
+		for _, dot in dots do
+			spr.stop(dot.scale, "Scale")
+			dot.scale.Scale = baseOf(dot.scale)
+			for _, e in dot.fade do
+				(e.inst :: any)[e.prop] = e.base
+			end
+		end
+		dotLoops[root] = nil
+	end)
+	-- A slot that shrinks out of a resized card is destroyed while still waiting; without this its loop
+	-- keeps the tile alive and keeps costing a frame.
+	gone = root.Destroying:Connect(stop)
+	dotLoops[root] = stop
+end
+
 -- Ambient shine for gradient art (the rarity cards): slides a gradient's highlight back and forth so
 -- the card reads as lit rather than printed. A card passes its body + rim + glow gradients together.
 -- It OSCILLATES rather than sweeping one way because UIGradient does not tile: a full sweep drags the
@@ -1193,17 +1292,18 @@ function UIAnim.slideOut(node: GuiObject, offset: Vector2, onDone: (() -> ())?)
 	runFade(node, 1, EXIT_TIME, gen, finish)
 end
 
+-- Only the WIDTH is progress. The vertical half stays as authored: the quests panel draws its fill at
+-- 0.64 of the bar's height, and writing 1 there stretched it over the frame it sits in.
 function UIAnim.fillBar(fill: GuiObject, alpha: number)
 	alpha = math.clamp(alpha, 0, 1)
+	local size = UDim2.new(alpha, 0, fill.Size.Y.Scale, fill.Size.Y.Offset)
+	local pos = UDim2.new(alpha / 2, 0, fill.Position.Y.Scale, fill.Position.Y.Offset)
 	if reduced then
-		fill.Size = UDim2.new(alpha, 0, 1, 0)
-		fill.Position = UDim2.new(alpha / 2, 0, 0.5, 0)
+		fill.Size = size
+		fill.Position = pos
 		return
 	end
-	spr.target(fill, FILL[1], FILL[2], {
-		Size = UDim2.new(alpha, 0, 1, 0),
-		Position = UDim2.new(alpha / 2, 0, 0.5, 0),
-	})
+	spr.target(fill, FILL[1], FILL[2], { Size = size, Position = pos })
 end
 
 function UIAnim.springTo(inst: Instance, props: { [string]: any }, preset: { number }?)

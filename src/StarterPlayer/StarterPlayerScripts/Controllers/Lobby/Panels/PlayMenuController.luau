@@ -87,7 +87,7 @@ end
 -- blanking itself is UI's `matchmaking` exclusive context; the one thing it can't do is the lobby
 -- HUD's own children, because they are Frames inside a whitelisted HUD rather than units of their own
 -- — so the ones that were actually up are hidden here and put back on release.
--- JoinNoti is deliberately NOT here: the queue card IS the thing the pad is for, and VsHudController
+-- QueueCard is deliberately NOT here: the queue card IS the thing the pad is for, and VsHudController
 -- owns when it shows (and sizes itself to the station), so this list is everything it replaces.
 local FOCUS_HIDES = { "BottomHotbar", "Play", "PartyStrip", "InvitePrompt" }
 local hiddenSiblings: { GuiObject } = {}

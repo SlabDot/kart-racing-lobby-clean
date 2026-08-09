@@ -1,144 +1,227 @@
 --!strict
 --@title: MatchesBoardController
 --[[@description:
-	Client click-handler for the world match-list surfaces: the "Live Matches" leaderboard board and
-	every Spectate panel (all painted by LeaderboardService, whichever layout they carry).
-	World-space SurfaceGui GuiButtons don't fire .Activated here (clicks pass through with
-	gameProcessed=false, like every other world UI in this game), so we raycast the click onto the
-	surface part and resolve what it landed on ourselves. Hitting a match row (each carries a `MatchId`
-	attribute stamped by LeaderboardService) spectates that match; hitting the panel anywhere else picks
-	a live match for you. No-ops on a place without surfaces. ]]
+	Makes the world match-list surfaces interactive: every Spectate panel in the lobby plus the
+	"Matches" leaderboard board, both painted by LeaderboardService.
 
-local Players = game:GetService("Players")
-local UserInputService = game:GetService("UserInputService")
+	  * A match row -> watches that match (the row carries a `MatchId` stamped by LeaderboardService,
+	    whichever of the two authored layouts the surface is wearing).
+	  * Anywhere else on the panel -> browses, because walking up to a Spectate panel and pressing it
+	    is a request to watch SOMETHING.
 
+	Input is the SurfaceGui's own, exactly as the leaderboard board takes it: a world SurfaceGui's
+	buttons behave the way they do on screen as soon as the part is queryable, so a transparent hit
+	target per row is the whole mechanism. That replaced a hand-rolled click raycast which mapped the
+	hit into the part's local frame and searched rows by pixel band -- it could not see ZIndex or
+	clipping, was only correct while the surface's Face and PixelsPerStud agreed with its arithmetic,
+	and swept the whole workspace behind a cooldown on the click path.
+
+	Rows are server-painted and destroyed on every repaint, so they bind as they arrive rather than
+	once at startup. Client-only; no surfaces in this place (a match server) = nothing to bind. ]]
+
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local Workspace = game:GetService("Workspace")
+
+local Controllers = script:FindFirstAncestor("Controllers")
+local UIAnim = require(Controllers:WaitForChild("Shared"):WaitForChild("UIAnim"))
+local UiSound = require(Controllers:WaitForChild("Shared"):WaitForChild("UiSound"))
+local WorldPanelInput = require(Controllers:WaitForChild("Shared"):WaitForChild("WorldPanelInput"))
 local MatchSpectate = require(script.Parent:WaitForChild("MatchSpectateController"))
+local Config = require(ReplicatedStorage.Config.LeaderboardConfig)
 
 local MatchesBoardController = {}
 
-local player = Players.LocalPlayer
-local mouse = player:GetMouse()
-
 local SPECTATE_GUI = "Spectate Display"
-local RESCAN_COOLDOWN = 5
+local USE_HOVER = 1.08
+local PRESS_GAP = 0.3
 
--- The parts carrying clickable match rows: the Leaderboards "Matches" board plus every Spectate panel,
--- located by its authored SurfaceGui name so a panel works wherever it's parented.
-local surfaces: { BasePart } = {}
-local lastScan = -math.huge
+-- Nodes wearing a hover pose, each with the call that takes it off. A hover here can end without
+-- MouseLeave twice over: a repaint destroys the row under the cursor, and a menu opening drops the
+-- whole surface's input. Either way the pose would stick for the rest of the session.
+local hoverPosed: { [GuiObject]: () -> () } = {}
 
-local function add(ds: Instance?)
-	if ds and ds:IsA("BasePart") and ds:FindFirstChildOfClass("SurfaceGui") and not table.find(surfaces, ds) then
-		-- Raycasts skip CanQuery=false parts (even an Include filter); force it on the client so the
-		-- click never depends on the saved place property.
-		ds.CanQuery = true
-		table.insert(surfaces, ds)
-	end
-end
-
-local function rescan()
-	lastScan = os.clock()
-	table.clear(surfaces)
-
-	local lb = workspace:FindFirstChild("Leaderboards", true)
-	local m = lb and lb:FindFirstChild("Matches")
-	add(m and m:FindFirstChild("DisplaySurface"))
-
-	for _, d in workspace:GetDescendants() do
-		if d:IsA("SurfaceGui") and d.Name == SPECTATE_GUI then
-			add(d.Parent)
+local function releaseHover()
+	for node, release in hoverPosed do
+		if node.Parent then
+			release()
 		end
 	end
+	table.clear(hoverPosed)
 end
 
--- Cached: scanning the whole workspace per click is far too expensive. Only rebuild when the cache is
--- empty or a panel went away (streaming), and never more than once per cooldown.
-local function displaySurfaces(): { BasePart }
-	local stale = #surfaces == 0
-	for _, p in surfaces do
-		if not p:IsDescendantOf(workspace) then
-			stale = true
-			break
+local function trackHover(hit: GuiButton, node: GuiObject, pose: (boolean) -> ())
+	hit.MouseEnter:Connect(function()
+		hoverPosed[node] = function()
+			pose(false)
 		end
-	end
-	if stale and (os.clock() - lastScan) > RESCAN_COOLDOWN then
-		rescan()
-	end
-	return surfaces
+		pose(true)
+	end)
+	hit.MouseLeave:Connect(function()
+		hoverPosed[node] = nil
+		pose(false)
+	end)
 end
 
--- Which match row sits under a world hit on the board: map the hit into the part's local frame,
--- convert to the SurfaceGui's pixel space (Face=Front → canvas Y is the part's local Y, inverted),
--- then find the row whose pixel band contains it. Layout-agnostic — LeaderboardService stamps
--- `MatchId` on every painted row, whichever design the surface carries.
-local function matchIdAtHit(part: BasePart, sg: SurfaceGui, hitPos: Vector3): string?
-	local lp = part.CFrame:PointToObjectSpace(hitPos)
-	local v = 0.5 - (lp.Y / part.Size.Y) -- 0 = top of the board, 1 = bottom
-	local pixelY = v * sg.AbsoluteSize.Y
-	for _, row in sg:GetDescendants() do
-		if row:IsA("GuiObject") and row.Visible then
-			local id = row:GetAttribute("MatchId")
-			if typeof(id) == "string" then
-				local y0 = row.AbsolutePosition.Y
-				if pixelY >= y0 and pixelY <= y0 + row.AbsoluteSize.Y then
-					return id :: string
-				end
+-- The authored art has no press targets, so each one gets a transparent button on top. Above its
+-- siblings (a slot ships a texture, a stroke and a gradient) so nothing can eat the press.
+local function hitTarget(parent: Instance, name: string, zIndex: number): TextButton
+	local existing = parent:FindFirstChild(name)
+	if existing and existing:IsA("TextButton") then
+		return existing
+	end
+	local hit = Instance.new("TextButton")
+	hit.Name = name
+	hit.Size = UDim2.fromScale(1, 1)
+	hit.BackgroundTransparency = 1
+	hit.Text = ""
+	hit.ZIndex = zIndex
+	hit.Active = true
+	hit.Parent = parent
+	return hit
+end
+
+-- Bound for ANY row, with the identity read at PRESS time rather than here: a row arrives by
+-- replication and there is no guarantee its attributes land in the same frame as the instance, so a
+-- bind gated on MatchId would leave rows that missed the check dead forever. A row with no id is the
+-- "no matches running" slot, and falling through to the browse list is what that slot is inviting.
+local function bindRow(row: GuiObject, template: GuiObject?)
+	if row == template or not row:IsA("Frame") or row:FindFirstChild("RowHit") then
+		return
+	end
+	local hit = hitTarget(row, "RowHit", 50)
+
+	-- The slot art ships its own UseButton, so the hover lives on THAT rather than on the row: the
+	-- slot is a white fill under a gradient over a texture, and tinting it fights both. Rows from the
+	-- board layout have no button and simply don't pose.
+	local use = row:FindFirstChild("UseButton", true)
+	if use and use:IsA("GuiObject") then
+		UIAnim.bindButton(hit, { hover = USE_HOVER, target = use })
+		trackHover(hit, use, function(on)
+			if not on then
+				UIAnim.scaleTo(use, 1)
 			end
-		end
+		end)
 	end
-	return nil
+
+	local lastFire = 0
+	hit.Activated:Connect(function()
+		-- Belt and braces with the CanQuery drop: a press already in flight when a menu opened still
+		-- lands, and spectating from behind a screen you can't see the panel through is nonsense.
+		if WorldPanelInput.blocked() or os.clock() - lastFire < PRESS_GAP then
+			return
+		end
+		lastFire = os.clock()
+		UiSound.play(UiSound.OPEN, 0.5)
+		local id = row:GetAttribute("MatchId")
+		if typeof(id) == "string" then
+			MatchSpectate.WatchMatch(id :: string)
+		else
+			MatchSpectate.WatchAny()
+		end
+	end)
 end
 
-local function tryClick(ray: Ray)
-	local parts = displaySurfaces()
-	if #parts == 0 then
-		return
-	end
-	local params = RaycastParams.new()
-	params.FilterType = Enum.RaycastFilterType.Include
-	params.FilterDescendantsInstances = parts
-	local hit = workspace:Raycast(ray.Origin, ray.Direction.Unit * 1000, params)
-	if not hit then
-		return
-	end
-	local part = hit.Instance
-	local sg = part:FindFirstChildOfClass("SurfaceGui")
-	if not sg then
-		return
-	end
-	-- A hit on a painted row (its Spectate button included) watches that match directly; a hit anywhere
-	-- else on the panel drops you into whichever match is live, since the board is the one place a lobby
-	-- player goes to watch something.
-	local id = matchIdAtHit(part, sg, hit.Position)
-	if id then
-		MatchSpectate.WatchMatch(id)
-	else
+-- Under Sibling ZIndex a lower-ZIndex sibling sits behind the row list's whole branch, so this only
+-- ever catches what the rows didn't.
+local function bindPanel(gui: SurfaceGui)
+	local hit = hitTarget(gui, "PanelHit", 0)
+	hit.Activated:Connect(function()
+		if WorldPanelInput.blocked() then
+			return
+		end
+		UiSound.play(UiSound.OPEN, 0.5)
 		MatchSpectate.WatchAny()
+	end)
+end
+
+-- The two authored layouts, resolved the way the server resolves them to paint into: the Spectate
+-- panel's DisplayHolder slot list (whose UserSlot template stays parented inside the list it fills,
+-- so it must never be bound) or the board's Holder/Body/Rows.
+local function listOf(gui: SurfaceGui): (Instance?, GuiObject?)
+	local holder = gui:FindFirstChild("DisplayHolder")
+	local slot = holder and holder:FindFirstChild("UserSlot")
+	if holder and slot and slot:IsA("Frame") then
+		return holder, slot
+	end
+	local body = gui:FindFirstChild("Body", true)
+	return body and body:FindFirstChild("Rows"), nil
+end
+
+local bound: { [SurfaceGui]: boolean } = {}
+
+-- Each surface disowns itself when its part leaves, so the sweep below picks up the replacement.
+-- Doing it here rather than after a sweep is what keeps one connection per bind: re-arming from the
+-- sweep would re-connect every surface that was still bound, once per panel that ever streamed out.
+local function bindSurface(part: BasePart, gui: SurfaceGui)
+	local list, template = listOf(gui)
+	if not list or bound[gui] then
+		return
+	end
+	bound[gui] = true
+	local conn: RBXScriptConnection
+	conn = part.AncestryChanged:Connect(function()
+		if not part:IsDescendantOf(Workspace) then
+			conn:Disconnect()
+			bound[gui] = nil
+		end
+	end)
+
+	-- Ownership of CanQuery passes to WorldPanelInput, which drops it while a lobby menu is open.
+	-- Local-only either way -- the saved place property is left alone.
+	WorldPanelInput.register(part, releaseHover)
+	bindPanel(gui)
+	-- An Active layout frame absorbs the presses meant for the panel behind it, which would make the
+	-- gaps between slots dead. The leaderboard's own list ships Active=false; these two don't.
+	local frame = if list:IsA("GuiObject") then list :: GuiObject else nil
+	if frame then
+		frame.Active = false
+	end
+
+	for _, child in list:GetChildren() do
+		if child:IsA("GuiObject") then
+			bindRow(child, template)
+		end
+	end
+	list.ChildAdded:Connect(function(child)
+		if child:IsA("GuiObject") then
+			bindRow(child, template)
+		end
+	end)
+end
+
+local function sweep()
+	local lb = Workspace:FindFirstChild("Leaderboards", true)
+	local model = lb and lb:FindFirstChild(Config.MatchesBoardModel)
+	local boardGui = model and model:FindFirstChild("MatchesDisplay", true)
+	if boardGui and boardGui:IsA("SurfaceGui") and boardGui.Parent and boardGui.Parent:IsA("BasePart") then
+		bindSurface(boardGui.Parent :: BasePart, boardGui)
+	end
+	-- Found by the authored SurfaceGui's name rather than by folder, so a panel works wherever it is
+	-- parented -- the same rule LeaderboardService paints them by.
+	for _, d in Workspace:GetDescendants() do
+		if d:IsA("SurfaceGui") and d.Name == SPECTATE_GUI and d.Parent and d.Parent:IsA("BasePart") then
+			bindSurface(d.Parent :: BasePart, d)
+		end
 	end
 end
 
 function MatchesBoardController:Init() end
 
+-- The panels STREAM: they arrive after the client boots, and walking far enough away replaces them
+-- with new instances on return -- which would leave the hit targets on a dead part and the panel
+-- silently inert for the rest of the session. So the sweep never stops; it only slows down, because
+-- "everything is bound" is not a state this can observe (a panel that has not streamed in yet is
+-- indistinguishable from one that does not exist in this place).
+local FAST_POLL, FAST_TICKS, SLOW_POLL = 1, 30, 10
+
 function MatchesBoardController:Start()
-	rescan()
-
-	UserInputService.InputBegan:Connect(function(input)
-		-- Don't gate on gameProcessed: the board click is a world click (gameProcessed=false).
-		if input.UserInputType == Enum.UserInputType.MouseButton1 then
-			tryClick(mouse.UnitRay)
+	task.spawn(function()
+		local ticks = 0
+		while true do
+			sweep()
+			ticks += 1
+			task.wait(if ticks < FAST_TICKS then FAST_POLL else SLOW_POLL)
 		end
-	end)
-
-	UserInputService.TouchTap:Connect(function(positions: { any })
-		if #positions == 0 then
-			return
-		end
-		local camera = workspace.CurrentCamera
-		if not camera then
-			return
-		end
-		local pos = positions[1]
-		tryClick(camera:ViewportPointToRay(pos.X, pos.Y))
 	end)
 end
 

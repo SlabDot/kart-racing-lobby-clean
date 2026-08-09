@@ -29,31 +29,61 @@ local CrateConfig = {}
 -- disappointment, not a farm.
 CrateConfig.DuplicateRefund = 0.25
 
+-- NO KART SKINS in either crate. A kart model skin is sold or earned, never rolled.
+--
+-- The two crates split the cosmetic pool rather than sharing it: the Basic Wheel is the spray shelf,
+-- the Exclusive Wheel is the ability-skin shelf. That is what makes the second price point mean
+-- something -- the same table behind both would leave the dearer crate selling nothing new.
 CrateConfig.Crates = {
+	-- SPRAYS ONLY, banded by the tiers in KartShopConfig.Rarities. Weights total 100, so each one IS
+	-- its percentage: Common 60 (12x5), Rare 24 (6x4), Epic 12 (3x4), Legendary 3 (1x3), Mythic 1.
+	-- VIP is the one spray left out -- the gamepass grants it, and a crate must not undercut a pass.
 	crate_basic = {
-		{ weight = 50, items = { volt_cache = 1 } },
-		{ weight = 30, items = { scrap = 2 } },
-		{ weight = 12, items = { sticker_flame = 1 } },
-		{ weight = 7, items = { sticker_bolt = 1 } },
-		{ weight = 8, paints = { "Crimson" } },
-		{ weight = 8, paints = { "Citrus" } },
-		{ weight = 5, paints = { "Emerald" } },
-		{ weight = 3, modelSkins = { "Kart1_HoverKart" } },
-		{ weight = 1, items = { crate_gold = 1 } },
-	},
-	crate_gold = {
-		{ weight = 30, items = { volt_cache = 3 } },
-		{ weight = 16, items = { sticker_flame = 1 } },
-		{ weight = 16, items = { sticker_bolt = 1 } },
-		{ weight = 14, items = { trail_rainbow = 1 } },
+		{ weight = 12, paints = { "Crimson" } },
+		{ weight = 12, paints = { "Citrus" } },
 		{ weight = 12, paints = { "Emerald" } },
-		{ weight = 9, paints = { "Cobalt" } },
-		{ weight = 6, items = { crown = 1 } },
-		{ weight = 5, paints = { "Amethyst" } },
-		{ weight = 4, modelSkins = { "Kart6_Hypercar" } },
-		{ weight = 3, modelSkins = { "Kart4_ApexGT" } },
-		{ weight = 2, abilitySkins = { "NitroBoost_Blue" } },
-		{ weight = 1, abilitySkins = { "Rocket_Wingman" } },
+		{ weight = 12, paints = { "Cobalt" } },
+		{ weight = 12, paints = { "Amethyst" } },
+
+		{ weight = 6, paints = { "Studs" } },
+		{ weight = 6, paints = { "Fabricator" } },
+		{ weight = 6, paints = { "Timber" } },
+		{ weight = 6, paints = { "Hazard" } },
+
+		{ weight = 3, paints = { "Error404" } },
+		{ weight = 3, paints = { "Slime" } },
+		{ weight = 3, paints = { "Malachite" } },
+		{ weight = 3, paints = { "Glacier" } },
+
+		{ weight = 1, paints = { "SugarRush" } },
+		{ weight = 1, paints = { "Nether" } },
+		{ weight = 1, paints = { "Diamond" } },
+
+		{ weight = 1, paints = { "Rainbow" } },
+	},
+	-- ABILITY SKINS. Weights are out of 1500 so the authored bands land exactly: Rare 60% (225x4),
+	-- Epic 24% (72x5), Legendary 5% (25x3), Mythic 1% (15), and 10% (150) rolls Volts instead so the
+	-- four printed percentages stay literally true rather than being normalised up to fill the gap.
+	-- Shield_Crimson is deliberately absent: it is AdminOnly.
+	crate_gold = {
+		{ weight = 225, abilitySkins = { "Magnetizer_Voidpull" } },
+		{ weight = 225, abilitySkins = { "NitroBoost_Blue" } },
+		{ weight = 225, abilitySkins = { "TNTDrop_TimeBomb" } },
+		{ weight = 225, abilitySkins = { "BEWARE_Industrial" } },
+
+		{ weight = 72, abilitySkins = { "SlimeThrow_Tomato" } },
+		{ weight = 72, abilitySkins = { "Jump_Chopper" } },
+		{ weight = 72, abilitySkins = { "Shield_Aegis" } },
+		{ weight = 72, abilitySkins = { "BalloonBoost_Paraglider" } },
+		{ weight = 72, abilitySkins = { "BlackHole_Tornado" } },
+
+		{ weight = 25, abilitySkins = { "Rocket_Wingman" } },
+		{ weight = 25, abilitySkins = { "DiscoFever_Sun" } },
+		{ weight = 25, abilitySkins = { "BlackHole_Singularity" } },
+
+		{ weight = 15, abilitySkins = { "UFO_Mothership" } },
+
+		{ weight = 150, volts = 250 },
 	},
 } :: { [string]: { Drop } }
 

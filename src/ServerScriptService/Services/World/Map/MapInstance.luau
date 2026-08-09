@@ -16,6 +16,7 @@
 
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local MapConfig = require(ReplicatedStorage.Config.MapConfig)
+local MatchLayer = require(ReplicatedStorage.Scripts.MatchLayer)
 
 local MapInstance = {}
 
@@ -162,11 +163,18 @@ local function prepFlagMarshal(gameLogic: Instance?): FlagNodes?
 end
 
 -- Build a live map under `parent` (e.g. a per-match Folder). offset nil/zero = baked coords.
+-- `layerId` stamps the arena with the match it belongs to, under the SAME attribute a kart carries,
+-- so anything living in the map (knock-props today) can find its layer by walking up. Set before
+-- parenting: tagged content inside the clone is discovered the instant it enters the DataModel, and
+-- a discovery that ran before the stamp would read the arena as free-roam.
 -- Returns nil (and cleans up) if the map has no spawn pads or no lap line.
-function MapInstance.new(template: Instance, parent: Instance, mapName: string, offset: Vector3?): Handle?
+function MapInstance.new(template: Instance, parent: Instance, mapName: string, offset: Vector3?, layerId: string?): Handle?
 	local off = offset or Vector3.zero
 	local clone = template:Clone()
 	translate(clone, off)
+	if layerId and layerId ~= "" then
+		clone:SetAttribute(MatchLayer.KART_ATTR, layerId)
+	end
 	clone.Parent = parent
 
 	local gameLogic = clone:FindFirstChild("GameLogic")

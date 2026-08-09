@@ -26,11 +26,13 @@ local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local Shared = ReplicatedStorage.Scripts
 local Network = require(Shared.Network)
 local Enums = require(Shared.Enums)
+local DisplayName = require(Shared.DisplayName)
 
 local SharedUI = script.Parent.Parent:WaitForChild("Shared")
 local UI = require(SharedUI:WaitForChild("UI"))
 local UIAnim = require(SharedUI:WaitForChild("UIAnim"))
 local UiSound = require(SharedUI:WaitForChild("UiSound"))
+local Money = require(SharedUI:WaitForChild("Money"))
 
 local WinStatsController = {}
 
@@ -107,9 +109,9 @@ local function statValue(key: string, entry: any): string?
 	elseif key == "TIME" then
 		return if type(entry.raceTime) == "number" then formatTime(entry.raceTime) else "DNF"
 	elseif key == "LAPS" then
-		return tostring(tonumber(entry.lap) or 0)
+		return Money.comma(tonumber(entry.lap) or 0)
 	elseif key == "VOLTS" then
-		return `+{tonumber(entry.coins) or 0}`
+		return `+{Money.comma(tonumber(entry.coins) or 0)}`
 	end
 	return nil -- a row we have no number for keeps whatever Studio put in it
 end
@@ -128,8 +130,8 @@ local function fillPanel(panel: Frame?, entry: any)
 	local display = (p and p.DisplayName) or entry.name or "Racer"
 	local place = ordinal(tonumber(entry.position) or 0)
 
-	setPair(pathTo(panel, "UserPanel", "User", "DisplayName"), display)
-	setText(pathTo(panel, "UserPanel", "User", "Username", "Title"), if p then `@{p.Name}` else "")
+	setPair(pathTo(panel, "UserPanel", "User", "DisplayName"), DisplayName.clip(display))
+	setText(pathTo(panel, "UserPanel", "User", "Username", "Title"), if p then DisplayName.clipUser(p.Name) else "")
 	setPair(pathTo(panel, "UserPanel", "Tier", "Tier"), place)
 	local avatar = pathTo(panel, "UserPanel", "Model")
 	if avatar then
@@ -234,14 +236,14 @@ local function countVolts(panel: Frame, total: number, delay: number, token: num
 			local elapsed = os.clock() - t0
 			local a = elapsed / VOLTS_COUNT_TIME
 			local shown = math.floor(total * a * a * (3 - 2 * a)) -- smoothstep, so it eases to the total
-			setPair(holder, `+{shown}`)
+			setPair(holder, `+{Money.comma(shown)}`)
 			if elapsed >= nextTick then
 				nextTick = elapsed + VOLTS_TICK_GAP
 				UiSound.play(UiSound.TICK, 0.16, 1.5 + a * 0.5)
 			end
 			task.wait()
 		end
-		setPair(holder, `+{total}`)
+		setPair(holder, `+{Money.comma(total)}`)
 		if row.Parent then
 			local bg = row:FindFirstChild("Bg") -- the row's authored fill, so the stroke follows its corners
 			UIAnim.flash(if bg and bg:IsA("GuiObject") then bg else row)

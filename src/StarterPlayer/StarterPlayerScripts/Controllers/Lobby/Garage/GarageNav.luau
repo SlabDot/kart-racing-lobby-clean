@@ -62,7 +62,10 @@ local function resyncSkinPreview()
 	end
 	S.selectedSkin, S.selectedModelSkin = paint, model
 	GarageFocus.replaceModelSkin(model) -- model first: the paint recolours whatever model is on
-	GarageFocus.replaceSkin(paint)
+	-- INSTANT, not sprayed. The cans belong to CHOOSING a paint; this is the undo that runs when you
+	-- leave the strip, and spraying it made pressing Back play the whole beat again to put back the
+	-- colour the kart already had before you walked in. `animate` false skips sprayTo entirely.
+	GarageFocus.replaceSkin(paint, false)
 	GarageShowroom.applyFocusVisibility()
 end
 
@@ -306,6 +309,18 @@ function GarageNav.enterSub(sub: string)
 		GarageNav.setMode("abilities")
 		return
 	end
+	-- SKINS and SPRAYS are the doors INTO customise now rather than controls that live inside it, so
+	-- entering a strip has to move the STAGE too. Without this the sub-mode changed while the stage sat
+	-- on "browse", which is the state where the row shows both doors and no BACK — the strip opened
+	-- underneath a row that still said you had not gone anywhere.
+	--
+	-- Handed to setStage rather than assigning the stage here, so the camera reframe and applyStageUI
+	-- happen exactly once and in their own order. It calls straight back into this function with the
+	-- sub we asked for, and the guard below is what stops the two recursing.
+	if S.card.stage ~= "customise" then
+		GarageNav.setStage("customise", sub)
+		return
+	end
 	-- Ability skins ride the ABILITIES browser, so switch mode first (setMode resets subMode) and
 	-- only then park on the skins sub-mode.
 	if sub == "abilitySkins" then
@@ -323,6 +338,21 @@ function GarageNav.enterSub(sub: string)
 	end
 	if S.subMode ~= sub then
 		S.subMode = sub
+		-- A wrap repaints COLOUR ROLES, and a model skin is a different body wearing its own art — it
+		-- has none for a wrap to touch. So the sprays strip takes the skin off for the duration: you
+		-- are shown the kart the paint will actually land on, rather than picking colours against a
+		-- body that cannot wear them.
+		--
+		-- Nothing is equipped by this and nothing has to be restored by hand — resyncSkinPreview() at
+		-- the top of this function puts the kart back into what it actually WEARS on the way out, and
+		-- it already runs for every strip change. The same call is what stops the preview following you
+		-- into the ability tab or out to the lobby.
+		if sub == "paint" and S.selectedModelSkin ~= "Default" then
+			S.selectedModelSkin = "Default"
+			GarageFocus.replaceModelSkin("Default") -- model first: the paint recolours whatever body is on
+			GarageFocus.replaceSkin(S.selectedSkin, true)
+			GarageShowroom.applyFocusVisibility()
+		end
 		GarageNav.rebuildChooser()
 		GarageRefresh.refresh()
 	end
@@ -331,7 +361,10 @@ end
 -- Switch stage: reframe the focused kart at the new distance (glide) and swap the chrome. Entering
 -- customise lands on the sub-mode that fits the TAB you came from; leaving resets the sub-mode within
 -- that same tab rather than dumping you back on KARTS.
-function GarageNav.setStage(name: string)
+-- `sub` is which strip to land on, for the case where entering customise was a request for a
+-- PARTICULAR one (pressing SPRAYS). Absent, it falls back to the tab's own default below — which is
+-- what CUSTOMIZE and the pad shortcut still want.
+function GarageNav.setStage(name: string, sub: string?)
 	if S.card.stage == name then
 		return
 	end
@@ -346,7 +379,7 @@ function GarageNav.setStage(name: string)
 		-- enterSub("skins") force-switches the whole garage to the KARTS tab to honour the request — so
 		-- entering customise from ABILITIES has to land on its own skins instead, or pressing Customize
 		-- there would silently throw away the ability you were looking at.
-		GarageNav.enterSub(if S.mode == "abilities" then "abilitySkins" else "skins")
+		GarageNav.enterSub(sub or (if S.mode == "abilities" then "abilitySkins" else "skins"))
 	else
 		-- Reset the sub-mode inside the CURRENT tab (setMode always lands back on the tab's own list), so
 		-- Back out of an ability's skins returns to the ability browser rather than to the karts.
@@ -389,6 +422,7 @@ GarageTiles.init({
 	onPickAbility = GarageNav.showAbility,
 	onPickPaint = GarageActions.selectPaint,
 	onPickModelSkin = GarageActions.selectModelSkin,
+	onEquip = GarageActions.equipSelected,
 	onCustomise = function()
 		GarageNav.setStage("customise")
 	end,

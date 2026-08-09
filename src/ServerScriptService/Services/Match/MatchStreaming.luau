@@ -24,6 +24,22 @@ local MatchStreaming = {}
 local pinnedLayer: { [Player]: string } = {}
 local pinnedKarts: { [Player]: { [Model]: true } } = {}
 
+-- DIAGNOSTICS. Own switch (workspace attribute `Kart_StreamLog`), deliberately NOT behind
+-- DebugFlags/LogVerbose: that arms every Kart_* flag at once and buries this under the pose spam.
+-- `MatchStreaming.dump()` prints the whole picture on demand and is the fast way to answer
+-- "why can't I see that player" -- it lists every kart, its layer, and who it is pinned to.
+local LOG_ATTR = "Kart_StreamLog"
+
+local function logging(): boolean
+	return workspace:GetAttribute(LOG_ATTR) == true
+end
+
+local function slog(fmt: string, ...: any)
+	if logging() then
+		print("[MatchStreaming] " .. string.format(fmt, ...))
+	end
+end
+
 -- Racing wins over spectating (you can't spectate while in your own match), so a stale ViewMatchId
 -- never overrides the match you're actually in.
 local function perceivedLayer(player: Player): string
@@ -118,17 +134,27 @@ local function reconcile(player: Player)
 	unpinAll(player)
 	pinnedLayer[player] = layer
 	if layer == "" then
+		-- NOTHING IS PINNED HERE, and karts are PersistentPerPlayer (Lifecycle/Spawn) -- a mode that is
+		-- NOT distance-streamed: such a model reaches only players passed to AddPersistentPlayer. So a
+		-- kart left on the free-roam layer replicates to nobody at all, which is exactly what "I can't
+		-- see other players in training" looks like. Logged rather than silently fixed, because the
+		-- intended answer might instead be that free-roam karts should not be PersistentPerPlayer.
+		slog("%s -> layer '' (free-roam): pinning SKIPPED; free-roam karts replicate to nobody", player.Name)
 		return
 	end
 	local folder = MatchScene.kartsFolder(layer)
 	if not folder then
+		slog("%s -> layer %q but MatchScene.kartsFolder(%q) is nil; nothing to pin", player.Name, layer, layer)
 		return
 	end
+	local n = 0
 	for _, k in folder:GetChildren() do
 		if k:IsA("Model") then
 			pinKart(player, k)
+			n += 1
 		end
 	end
+	slog("%s -> layer %q: pinned %d kart(s)", player.Name, layer, n)
 	refocus(player)
 end
 
@@ -140,16 +166,66 @@ local function onKartAdded(kart: Model)
 	end
 	local layer = MatchLayer.kartLayer(kart)
 	if layer == "" then
+		slog("kart %s spawned on layer '' -- PersistentPerPlayer, pinned to nobody, so INVISIBLE to all",
+			kart:GetFullName())
 		return
 	end
+	local pinned = 0
 	for _, p in Players:GetPlayers() do
 		if pinnedLayer[p] == layer then
+			pinned += 1
 			pinKart(p, kart)
 			-- Covers a reconcile that ran before any kart on this layer existed (a racer whose own kart
 			-- spawns after their MatchId is set) and a spectate target that only just streamed in.
 			refocus(p)
 		end
 	end
+	slog("kart %s spawned on layer %q: pinned to %d player(s)", kart.Name, layer, pinned)
+end
+
+-- One-shot picture of who can see what. Call from the server console (or an admin command) the moment
+-- a kart is missing: it is the difference between "the model never replicated" and "it replicated and
+-- the client is not drawing it", which are different bugs in different files.
+function MatchStreaming.dump(): string
+	local lines: { string } = { "=== MatchStreaming ===" }
+	for _, p in Players:GetPlayers() do
+		local set = pinnedKarts[p]
+		local n = 0
+		if set then
+			for _ in set do
+				n += 1
+			end
+		end
+		table.insert(lines, string.format(
+			"  %s  MatchId=%q ViewMatchId=%q perceived=%q pinnedLayer=%q pinnedKarts=%d focus=%s",
+			p.Name,
+			tostring(p:GetAttribute(MatchLayer.KART_ATTR)),
+			tostring(p:GetAttribute(MatchLayer.VIEW_ATTR)),
+			perceivedLayer(p),
+			tostring(pinnedLayer[p]),
+			n,
+			p.ReplicationFocus and p.ReplicationFocus:GetFullName() or "nil"
+		))
+	end
+	for _, kart in MatchScene.eachKart() do
+		local viewers: { string } = {}
+		for p, set in pinnedKarts do
+			if set[kart] then
+				table.insert(viewers, p.Name)
+			end
+		end
+		table.insert(lines, string.format(
+			"  KART %s  layer=%q mode=%s owner=%s -> visible to: %s",
+			kart.Name,
+			MatchLayer.kartLayer(kart),
+			kart.ModelStreamingMode.Name,
+			tostring(kart:GetAttribute("OwnerUserId")),
+			#viewers > 0 and table.concat(viewers, ", ") or "NOBODY"
+		))
+	end
+	local out = table.concat(lines, "\n")
+	print(out)
+	return out
 end
 
 local function onKartRemoved(kart: Model)

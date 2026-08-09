@@ -27,6 +27,7 @@ local Shared = ReplicatedStorage.Scripts
 local Config = ReplicatedStorage.Config
 local Network = require(Shared.Network)
 local RateLimit = require(Shared.RateLimit)
+local MatchLayer = require(Shared.MatchLayer)
 local MatchModes = require(Config.MatchModes)
 local Import = require(script:FindFirstAncestor("Services").Import)
 local MatchService = Import("MatchService")
@@ -129,7 +130,7 @@ local function canQueue(player: Player): boolean
 		return false
 	end
 	local matchId = player:GetAttribute("MatchId")
-	if typeof(matchId) == "string" and matchId ~= "" then
+	if MatchLayer.isMatch(matchId) then
 		return false
 	end
 	-- Lazy: LobbyQueueService requires us for HasTicket, so a top-level require is a cycle.
@@ -297,6 +298,23 @@ local function enqueue(roster: { number }, seen: { [number]: boolean }, channel:
 		end
 	end
 	tryLaunch(channel, mode.id)
+end
+
+-- A queued group is a SNAPSHOT of the party that pressed the tile, so a roster that changes underneath
+-- it would still launch the old lineup — someone who left or was kicked gets pulled into the match
+-- anyway. PartyService calls this on every departure: the whole group comes off the queue and re-presses
+-- Play, rather than launching a lineup nobody currently agrees on.
+function MatchmakingService.DropQueuedGroup(userId: number)
+	if not ticket[userId] then
+		return
+	end
+	local displaced, t = removeGroupOf(userId)
+	for _, did in displaced do
+		fireStatus(did, { inQueue = false, state = "left" })
+	end
+	if t then
+		broadcastQueue(t.channel, t.modeId)
+	end
 end
 
 -- Queue a group that never pressed a mode tile: the rematch fallback, for the players who accepted a

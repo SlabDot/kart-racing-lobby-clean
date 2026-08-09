@@ -1,11 +1,14 @@
 --@title: InviteFriendsController
 --[[@description:
-	The authored StarterGui.ModalUI["Invite Friends"] panel — what the party (+) opens. Three tabs
-	(All / Friends / In Lobby) over one card grid, a search box, and the live party roster down the
-	side. A card for someone in THIS server invites over PartyInviteRequest and can challenge them to
-	a 1v1; a friend who is elsewhere has no Player to point at, so their Invite goes out through
+	The authored StarterGui.ModalUI.InviteFriends panel — what the party (+) opens. Three tabs
+	(All / Friends / In Lobby) over one card grid, a search box, and the live party roster (YourParty)
+	down the side. A card for someone in THIS server invites over PartyInviteRequest and can challenge
+	them to a 1v1; a friend who is elsewhere has no Player to point at, so their Invite goes out through
 	Roblox's native prompt aimed AT THEM (ExperienceInviteOptions.InviteUser), carrying the same
-	"party=<leaderId>" LaunchData PartyController used to send. Party state is PartyController's —
+	"party=<leaderId>" LaunchData PartyController used to send.
+
+	The party rail is where a party is EDITED: each occupied seat carries Kick + Promote (leader only),
+	and your own seat carries Leave. All three go out through PartyController, which owns party state —
 	this only paints it.
 
 	Rows rank by how reachable someone is: in this server, then online elsewhere
@@ -13,6 +16,7 @@
 	the search box filters the full set, so the cap costs reach, not access.
 ]]
 
+local GuiService = game:GetService("GuiService")
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local SocialService = game:GetService("SocialService")
@@ -27,7 +31,6 @@ local SharedUI = Controllers:WaitForChild("Shared")
 local UIAnim = require(SharedUI:WaitForChild("UIAnim"))
 local UI = require(SharedUI:WaitForChild("UI"))
 local MenuManager = require(SharedUI:WaitForChild("MenuManager"))
-local ShadowText = require(SharedUI:WaitForChild("ShadowText"))
 local Notice = require(SharedUI:WaitForChild("Notice"))
 local UiSound = require(SharedUI:WaitForChild("UiSound"))
 local PartyController = require(script.Parent:WaitForChild("PartyController"))
@@ -35,7 +38,7 @@ local PartyController = require(script.Parent:WaitForChild("PartyController"))
 local InviteFriendsController = {}
 
 local MENU_ID = "InviteFriends"
-local PANEL_NAME = "Invite Friends"
+local PANEL_NAME = "InviteFriends"
 
 -- Same band as the gift picker's 55/56, one step up so the two can never tie.
 local SCRIM_Z, PANEL_Z = 57, 58
@@ -80,7 +83,8 @@ local scrim: TextButton?
 local grid: ScrollingFrame?
 local cardTemplate: Frame?
 local searchBox: TextBox?
-local partySlots: { Frame } = {}
+local youSlot: Frame? -- YourParty.You: always the local player, never kickable
+local partySlots: { Frame } = {} -- YourParty.User seats, in authored LayoutOrder
 
 local cards: { Frame } = {} -- live rows, index-aligned with the last fill
 local activeSource = "all"
@@ -233,6 +237,11 @@ end
 local function roster(): { Entry }
 	local out: { Entry } = {}
 	local seen: { [number]: boolean } = {}
+	-- Anyone already in the party is on the rail beside this grid; offering to invite them again is a
+	-- button whose only outcome is "they're already here".
+	for _, userId in PartyController.getState().members do
+		seen[userId] = true
+	end
 	local function add(list: { Entry })
 		for _, e in list do
 			if not seen[e.userId] and matchesQuery(e) then
@@ -272,21 +281,26 @@ end
 
 -- CARDS ---------------------------------------------------------------------
 
-local function ensurePfp(holder: Frame, userId: number)
-	local img = holder:FindFirstChild("Headshot") :: ImageLabel?
+-- The art ships the avatar slot already — a MainCircle holding an (unused) ViewportFrame and a flat
+-- ImageLabel, named PlayerImage on some copies and ImageLabel on others. A headshot thumbnail IS a
+-- flat image, so the viewport never renders and the label is what we fill.
+local function avatarOf(circle: GuiObject): ImageLabel?
+	local img = circle:FindFirstChild("PlayerImage") or circle:FindFirstChild("ImageLabel")
+	return if img and img:IsA("ImageLabel") then img else nil
+end
+
+local function setAvatar(circle: GuiObject, userId: number?)
+	local viewport = circle:FindFirstChildWhichIsA("ViewportFrame")
+	if viewport then
+		viewport.Visible = false
+	end
+	local img = avatarOf(circle)
 	if not img then
-		img = Instance.new("ImageLabel")
-		img.Name = "Headshot"
-		img.BackgroundTransparency = 1
-		img.Size = UDim2.fromScale(1, 1)
-		img.ScaleType = Enum.ScaleType.Crop
-		img.ZIndex = holder.ZIndex + 1
-		-- Rounds ITSELF: the holder's ClipsDescendants only clips to the rectangle, so leaning on it
-		-- leaves a square avatar sitting over the round disc.
-		local corner = Instance.new("UICorner")
-		corner.CornerRadius = UDim.new(1, 0)
-		corner.Parent = img
-		img.Parent = holder
+		return
+	end
+	img.Visible = userId ~= nil
+	if not userId then
+		return
 	end
 	-- Guarded: a pooled row usually keeps the same occupant across a refill, and rewriting the same
 	-- thumbnail url still counts as a property write on every card, every keystroke.
@@ -296,36 +310,67 @@ local function ensurePfp(holder: Frame, userId: number)
 	end
 end
 
--- What they're playing on. Only knowable for someone in this server: DeviceService stamps the
--- attribute off that client's own report, so a friend in another server has no answer and shows none.
-local function setDevice(infoHolder: Frame, userId: number)
-	local icon = infoHolder:FindFirstChild("Device") :: ImageLabel?
-	if not icon then
+-- The grid cards nest their name pair under NamesHolder, the party seats hold them directly — only the
+-- two label names are fixed, so both are reached the same way.
+local function setNames(info: Instance?, displayName: string, username: string)
+	if not info then
 		return
 	end
-	local other = Players:GetPlayerByUserId(userId)
-	local art = if other then PlayerCard.DEVICE_ICON[tostring(other:GetAttribute("DeviceType"))] else nil
-	if icon.Image ~= (art or "") then
-		icon.Image = art or ""
+	local shown = info:FindFirstChild("DisplayName", true)
+	local handle = info:FindFirstChild("Username", true)
+	if shown and shown:IsA("TextLabel") then
+		shown.Text = DisplayName.clip(displayName)
 	end
-	icon.Visible = art ~= nil
+	if handle and handle:IsA("TextLabel") then
+		handle.Text = if username ~= "" then DisplayName.clipUser(username) else ""
+	end
 end
 
--- The button's own label IS the receipt: a party invite is never acked, so without it a press looks
--- like nothing happened.
-local function receipt(button: GuiButton, text: string)
-	local shadow = button:FindFirstChild("Txt[Shadow]")
-	if not shadow then
+-- What they're playing on. Only knowable for someone in this server: DeviceService stamps the
+-- attribute off that client's own report, so a friend in another server has no answer and shows none.
+-- Two widgets wear it — a bare `Device` label on the grid cards, a `Platform` badge (Bg + Icon) on the
+-- party seats — so the caller hands over whichever it has.
+local function setDevice(host: GuiObject?, userId: number?)
+	if not host then
 		return
 	end
-	restText[button] = restText[button] or (shadow :: TextLabel).Text
-	ShadowText.set(shadow, text)
-	UIAnim.punch(button, 1.08)
-	local token = (receiptToken[button] or 0) + 1
-	receiptToken[button] = token
+	local other = if userId then Players:GetPlayerByUserId(userId) else nil
+	local art = if other then PlayerCard.DEVICE_ICON[tostring(other:GetAttribute("DeviceType"))] else nil
+	local icon = if host:IsA("ImageLabel") then host else host:FindFirstChild("Icon") :: ImageLabel?
+	if icon and icon.Image ~= (art or "") then
+		icon.Image = art or ""
+	end
+	host.Visible = art ~= nil
+end
+
+-- Every authored button in this panel is the same sandwich: an ImageButton wearing the art, a `Title`
+-- caption, and a transparent `Main` TextButton on top. Main is what the press actually lands on, so
+-- binding the ImageButton alone gets swallowed — bind Main, animate the shell.
+local function bindPress(shell: GuiObject, onPress: () -> ())
+	local main = shell:FindFirstChild("Main")
+	local target = if main and main:IsA("GuiButton") then main else shell
+	if not target:IsA("GuiButton") then
+		return
+	end
+	UIAnim.bindButton(target, { target = shell })
+	target.Activated:Connect(onPress)
+end
+
+-- The button's own caption IS the receipt: a party invite is never acked, so without it a press looks
+-- like nothing happened.
+local function receipt(shell: GuiObject, text: string)
+	local title = shell:FindFirstChild("Title")
+	if not (title and title:IsA("TextLabel")) then
+		return
+	end
+	restText[shell] = restText[shell] or title.Text
+	title.Text = text
+	UIAnim.punch(shell, 1.08)
+	local token = (receiptToken[shell] or 0) + 1
+	receiptToken[shell] = token
 	task.delay(RECEIPT_TIME, function()
-		if receiptToken[button] == token then
-			ShadowText.set(shadow, restText[button])
+		if receiptToken[shell] == token then
+			title.Text = restText[shell] or title.Text
 		end
 	end)
 end
@@ -376,11 +421,10 @@ local cardEntry: { [Frame]: Entry } = {}
 
 local function bindCard(card: Frame)
 	local buttons = card.ButtonsHolder
-	local invite = buttons.InviteButton :: ImageButton
-	local duel = buttons["1v1Button"] :: ImageButton
+	local invite = buttons.Invite :: ImageButton
+	local duel = buttons:FindFirstChild("Challenge") :: ImageButton?
 
-	UIAnim.bindButton(invite)
-	invite.Activated:Connect(function()
+	bindPress(invite, function()
 		local entry = cardEntry[card]
 		if not entry then
 			return
@@ -395,31 +439,33 @@ local function bindCard(card: Frame)
 		end
 	end)
 
-	UIAnim.bindButton(duel)
-	duel.Activated:Connect(function()
-		local entry = cardEntry[card]
-		if not (entry and entry.present) then
-			return
-		end
-		UiSound.play(UiSound.TICK, 0.4)
-		Network:FireServer("DuelChallengeRequest", { targetUserId = entry.userId })
-		receipt(duel, "Sent!")
-	end)
+	if duel then
+		bindPress(duel, function()
+			local entry = cardEntry[card]
+			if not (entry and entry.present) then
+				return
+			end
+			UiSound.play(UiSound.TICK, 0.4)
+			Network:FireServer("DuelChallengeRequest", { targetUserId = entry.userId })
+			receipt(duel, "Sent!")
+		end)
+	end
 end
 
 local function dressCard(card: Frame, entry: Entry)
 	cardEntry[card] = entry
-	local names = card.InfoHolder.NamesHolder
-	;(names.DisplayName :: TextLabel).Text = DisplayName.clip(entry.displayName)
-	;(names.Username :: TextLabel).Text = DisplayName.clipUser(entry.username)
-	ensurePfp(card.InfoHolder.PFPHolder, entry.userId)
-	setDevice(card.InfoHolder, entry.userId)
+	setNames(card.InfoHolder, entry.displayName, entry.username)
+	setAvatar(card.MainCircle, entry.userId)
+	setDevice(card.InfoHolder:FindFirstChild("Device") :: GuiObject?, entry.userId)
 
 	-- A duel drops both players into a match here and now, so it needs a Player in this server. A
 	-- friend elsewhere gets the invite alone rather than a button that can only ever fail.
 	-- Hiding it is the WHOLE change: ButtonsHolder centres its row, so the lone Invite keeps its
 	-- authored width and just re-centres. Stretching it to fill the gap made it read as a banner.
-	;(card.ButtonsHolder["1v1Button"] :: ImageButton).Visible = entry.present
+	local duel = card.ButtonsHolder:FindFirstChild("Challenge")
+	if duel and duel:IsA("GuiObject") then
+		duel.Visible = entry.present
+	end
 end
 
 -- Rows are POOLED, never destroyed: a refill runs on every keystroke in the search box, and
@@ -495,6 +541,26 @@ end
 
 -- TABS ----------------------------------------------------------------------
 
+local function tabHolder(root: Frame, name: string): Frame?
+	local holder = root.Holder.Header.ButtonsHolder:FindFirstChild(name)
+	return if holder and holder:IsA("Frame") then holder else nil
+end
+
+-- Two-state art, but not two-state INSTANCES: one ImageButton wearing both a `Selected` and an
+-- `Unselected` gradient, and picking a tab is enabling one and disabling the other.
+local function paintTab(holder: Frame, on: boolean)
+	local button = holder:FindFirstChild("Button")
+	if not button then
+		return
+	end
+	for _, name in { "Selected", "Unselected" } do
+		local grad = button:FindFirstChild(name)
+		if grad and grad:IsA("UIGradient") then
+			grad.Enabled = if name == "Selected" then on else not on
+		end
+	end
+end
+
 local function selectTab(source: string)
 	activeSource = source
 	local root = panel
@@ -504,11 +570,9 @@ local function selectTab(source: string)
 	end
 	Log.printf("[InviteFriends] tab -> %s", source)
 	for _, tab in TABS do
-		local holder = root.Header.ButtonsHolder:FindFirstChild(tab.name)
+		local holder = tabHolder(root, tab.name)
 		if holder then
-			local on = tab.source == source
-			;(holder.ButtonON :: GuiObject).Visible = on
-			;(holder.ButtonOFF :: GuiObject).Visible = not on
+			paintTab(holder, tab.source == source)
 		end
 	end
 	if source ~= "lobby" then
@@ -527,24 +591,126 @@ end
 
 -- PARTY RAIL ----------------------------------------------------------------
 
--- One slot per party seat: the authored pair is a filled member (UserAvailable) or an empty seat
--- (UserNotAvailable), so painting is picking a half — nothing here builds a look.
+-- Which member each seat currently holds. Kick/Promote are bound ONCE per seat and read this, so a
+-- repaint never rebinds anything.
+local seatUser: { [Frame]: number } = {}
+
+local function bindSeat(slot: Frame)
+	local buttons = slot:FindFirstChild("ButtonsHolder")
+	if not buttons then
+		return
+	end
+	local kick = buttons:FindFirstChild("Kick")
+	local promote = buttons:FindFirstChild("Promote")
+	if kick and kick:IsA("GuiObject") then
+		bindPress(kick, function()
+			local userId = seatUser[slot]
+			if not userId then
+				return
+			end
+			UiSound.play(UiSound.TICK, 0.4)
+			PartyController.kick(userId)
+		end)
+	end
+	if promote and promote:IsA("GuiObject") then
+		bindPress(promote, function()
+			local userId = seatUser[slot]
+			if not userId then
+				return
+			end
+			UiSound.play(UiSound.TICK, 0.4)
+			PartyController.promote(userId)
+		end)
+	end
+end
+
+-- Your own seat. The art ships no control on it — the party edit buttons only exist on the OTHER
+-- seats — so Leave borrows one of those: a member seat's ButtonsHolder cloned across with Promote
+-- dropped and Kick relabelled. An authored ButtonsHolder on `You` (or a `Leave` button anywhere in it)
+-- wins outright, so this falls away the moment the design ships one.
+local leaveButton: GuiObject?
+
+local function ensureLeaveButton(you: Frame, seat: Frame?)
+	local existing = you:FindFirstChild("Leave", true)
+	if existing and existing:IsA("GuiObject") then
+		leaveButton = existing
+	elseif seat and not you:FindFirstChild("ButtonsHolder") then
+		local source = seat:FindFirstChild("ButtonsHolder")
+		local template = source and source:FindFirstChild("Kick")
+		if not (source and template and source:IsA("GuiObject") and template:IsA("GuiObject")) then
+			return
+		end
+		local holder = source:Clone()
+		for _, child in holder:GetChildren() do
+			if child:IsA("GuiObject") and child.Name ~= "Kick" then
+				child:Destroy()
+			end
+		end
+		local button = holder:FindFirstChild("Kick") :: GuiObject
+		button.Name = "Leave"
+		local title = button:FindFirstChild("Title")
+		if title and title:IsA("TextLabel") then
+			title.Text = "Leave"
+		end
+		holder.Parent = you
+		leaveButton = button
+	end
+	if leaveButton then
+		bindPress(leaveButton, function()
+			UiSound.play(UiSound.TICK, 0.4)
+			PartyController.leave()
+		end)
+	end
+end
+
+-- One authored seat per party slot: filled seats show their occupant, empty ones show the `Empty`
+-- caption. Nothing here builds a look — painting is choosing which authored half is visible.
 local function paintParty()
 	local state = PartyController.getState()
+	local isLeader = PartyController.isLeader()
+
+	local others: { number } = {}
+	for _, userId in state.members do
+		if userId ~= player.UserId then
+			table.insert(others, userId)
+		end
+	end
+
+	if youSlot then
+		local you = youSlot
+		setAvatar(you.MainCircle, player.UserId)
+		setDevice(you.MainCircle:FindFirstChild("Platform") :: GuiObject?, player.UserId)
+		setNames(you:FindFirstChild("InfoHolder"), player.DisplayName, player.Name)
+	end
+	if leaveButton then
+		leaveButton.Visible = #others > 0
+	end
+
 	for i, slot in partySlots do
-		local userId = state.members[i]
+		local userId = others[i]
 		local filled = userId ~= nil
-		;(slot.UserAvailable :: GuiObject).Visible = filled
-		;(slot.UserNotAvailable :: GuiObject).Visible = not filled
-		slot.Visible = i <= state.max
+		seatUser[slot] = userId
+		slot.Visible = i + 1 <= state.max -- +1: `You` takes the first seat of the party
+
+		local empty = slot:FindFirstChild("Empty")
+		if empty and empty:IsA("GuiObject") then
+			empty.Visible = not filled
+		end
+		local info = slot:FindFirstChild("InfoHolder")
+		if info and info:IsA("GuiObject") then
+			info.Visible = filled
+		end
+		-- Only the leader edits the roster; everyone else reads it.
+		local buttons = slot:FindFirstChild("ButtonsHolder")
+		if buttons and buttons:IsA("GuiObject") then
+			buttons.Visible = filled and isLeader
+		end
+
+		setAvatar(slot.MainCircle, userId)
+		setDevice(slot.MainCircle:FindFirstChild("Platform") :: GuiObject?, userId)
 		if filled then
-			local card = slot.UserAvailable
 			local other = Players:GetPlayerByUserId(userId)
-			local names = card.InfoHolder.NamesHolder
-			;(names.DisplayName :: TextLabel).Text = DisplayName.clip(if other then other.DisplayName else "Player")
-			;(names.Username :: TextLabel).Text = if other then DisplayName.clipUser(other.Name) else ""
-			ensurePfp(card.InfoHolder.PFPHolder, userId)
-			setDevice(card.InfoHolder, userId)
+			setNames(info, if other then other.DisplayName else "Player", if other then other.Name else "")
 		end
 	end
 end
@@ -630,28 +796,80 @@ local function setOpen(open: boolean)
 	end
 end
 
+-- ModalUI is IgnoreGuiInset, so a panel centred at 0.5 is centred on the PHYSICAL screen and the real
+-- topbar eats its top edge — on a phone that bar is a far bigger share of a shorter viewport than any
+-- authored margin allows for. Re-centre in the band BELOW it, and take the same height back out of the
+-- size budget so the bottom edge doesn't pay for the move. The panel's constraint is FitWithinMaxSize,
+-- so a shorter budget narrows it at its authored shape rather than squashing it.
+local function fitBelowTopbar(p: Frame)
+	local homeSize, homePos = p.Size, p.Position
+	local function apply()
+		local inset = GuiService.TopbarInset.Max.Y
+		local size = UDim2.new(
+			homeSize.X.Scale,
+			homeSize.X.Offset,
+			homeSize.Y.Scale,
+			homeSize.Y.Offset - math.round(homeSize.Y.Scale * inset)
+		)
+		local pos = UDim2.new(
+			homePos.X.Scale,
+			homePos.X.Offset,
+			homePos.Y.Scale,
+			homePos.Y.Offset + math.round(inset * (1 - homePos.Y.Scale))
+		)
+		p.Size = size
+		if p.Position ~= pos then
+			p.Position = pos
+			p:SetAttribute("_uiAnimHome", pos) -- riseIn/sinkOut spring back to this, not the authored centre
+		end
+	end
+	apply()
+	GuiService:GetPropertyChangedSignal("TopbarInset"):Connect(apply)
+end
+
 function InviteFriendsController:Init()
-	local found = UI.wait(PANEL_NAME, 10)
+	-- Resolved THROUGH ModalUI, not by a bare name search: the queue card ships its own frame called
+	-- InviteFriends, and UI.wait's recursive lookup makes no promise about which of the two it hands
+	-- back. Binding the wrong one disables the panel and the (+) falls through to the native prompt.
+	local modal = UI.wait("ModalUI", 10)
+	local found = modal and modal:FindFirstChild(PANEL_NAME)
 	if not (found and found:IsA("Frame")) then
-		warn(`[InviteFriends] ModalUI["{PANEL_NAME}"] missing; the party (+) falls back to the native prompt`)
+		warn(`[InviteFriends] ModalUI.{PANEL_NAME} missing; the party (+) falls back to the native prompt`)
 		return
 	end
 	panel = found :: Frame
 	panel.Visible = false
 	panel.ZIndex = PANEL_Z
 	scrim = ensureScrim(panel.Parent :: Instance)
+	fitBelowTopbar(panel :: Frame)
 
-	local scroll = panel.UsersHolder:FindFirstChild("ScrollingFrame")
-	local sample = scroll and scroll:FindFirstChild("User")
-	if not (scroll and scroll:IsA("ScrollingFrame") and sample and sample:IsA("Frame")) then
-		warn("[InviteFriends] layout incomplete (UsersHolder.ScrollingFrame.User); panel disabled")
+	local holderFrame = panel:FindFirstChild("Holder")
+	local scroll = holderFrame and holderFrame:FindFirstChild("ScrollingFrame")
+	if not (holderFrame and scroll and scroll:IsA("ScrollingFrame")) then
+		warn("[InviteFriends] layout incomplete (Holder.ScrollingFrame); panel disabled")
+		panel = nil
+		return
+	end
+	-- The template has to be a card that ships BOTH buttons: the design's later samples drop Challenge,
+	-- and cloning one of those loses the 1v1 for every row.
+	local sample: Frame? = nil
+	for _, child in scroll:GetChildren() do
+		if child:IsA("Frame") and child:FindFirstChild("ButtonsHolder") then
+			sample = child :: Frame
+			if (child :: Frame).ButtonsHolder:FindFirstChild("Challenge") then
+				break
+			end
+		end
+	end
+	if not sample then
+		warn("[InviteFriends] no User card to clone from; panel disabled")
 		panel = nil
 		return
 	end
 	grid = scroll :: ScrollingFrame
 	-- The authored card STAYS in the tree as the template, hidden: cloning it and destroying the
 	-- original leaves a second pass through Init with nothing to clone from.
-	cardTemplate = sample :: Frame
+	cardTemplate = sample
 	cardTemplate.Visible = false
 	for _, extra in scroll:GetChildren() do
 		if extra:IsA("Frame") and extra ~= cardTemplate then
@@ -660,27 +878,27 @@ function InviteFriendsController:Init()
 	end
 
 	for _, tab in TABS do
-		local holder = panel.Header.ButtonsHolder:FindFirstChild(tab.name)
+		local holder = tabHolder(panel :: Frame, tab.name)
 		if not holder then
 			warn(`[InviteFriends] Header.ButtonsHolder.{tab.name} missing — the {tab.label} tab can't be picked`)
+			continue
 		end
-		if holder then
-			ShadowText.set(holder:FindFirstChild("Txt[Shadow]"), tab.label)
-			for _, half in { holder:FindFirstChild("ButtonON"), holder:FindFirstChild("ButtonOFF") } do
-				if half and half:IsA("GuiButton") then
-					UIAnim.bindButton(half)
-					half.Activated:Connect(function()
-						if activeSource ~= tab.source then
-							UiSound.play(UiSound.TICK, 0.35, 1.3)
-							selectTab(tab.source)
-						end
-					end)
+		local label = holder:FindFirstChild("Label")
+		if label and label:IsA("TextLabel") then
+			label.Text = tab.label
+		end
+		local button = holder:FindFirstChild("Button")
+		if button and button:IsA("GuiObject") then
+			bindPress(button, function()
+				if activeSource ~= tab.source then
+					UiSound.play(UiSound.TICK, 0.35, 1.3)
+					selectTab(tab.source)
 				end
-			end
+			end)
 		end
 	end
 
-	searchBox = panel.Header.SearchBox:FindFirstChild("TextBox") :: TextBox?
+	searchBox = holderFrame.Header.SearchBox:FindFirstChild("TextBox") :: TextBox?
 	if searchBox then
 		(searchBox :: TextBox):GetPropertyChangedSignal("Text"):Connect(function()
 			query = (searchBox :: TextBox).Text:lower()
@@ -688,10 +906,25 @@ function InviteFriendsController:Init()
 		end)
 	end
 
-	for _, slot in panel.YourParty.SlotsHolder:GetChildren() do
-		if slot:IsA("Frame") then
-			table.insert(partySlots, slot)
+	local yourParty = holderFrame:FindFirstChild("YourParty")
+	if yourParty then
+		youSlot = yourParty:FindFirstChild("You") :: Frame?
+		for _, slot in yourParty:GetChildren() do
+			if slot:IsA("Frame") and slot ~= youSlot then
+				table.insert(partySlots, slot)
+				bindSeat(slot)
+			end
 		end
+		-- Seats are read in authored order, not child order: the grid sorts by LayoutOrder, so a roster
+		-- assigned by child order would fill the seats in a different order than they are drawn.
+		table.sort(partySlots, function(a, b)
+			return a.LayoutOrder < b.LayoutOrder
+		end)
+		if youSlot then
+			ensureLeaveButton(youSlot, partySlots[1])
+		end
+	else
+		warn("[InviteFriends] Holder.YourParty missing — the party rail won't paint")
 	end
 
 	local exit = panel:FindFirstChild("ExitButton")

@@ -113,19 +113,30 @@ local function footLift(rig: Model): number
 	return pivotY - lowest
 end
 
--- Real ground Y under `pos` — raycast down through the solid road (RespectCanCollide skips the
--- non-collide markers + the rig itself, so we hit the track, not the marker's authored Y). Falls
--- back to pos.Y if the ray misses.
+-- Real ground Y under `pos` — raycast down to the track surface, excluding the rig itself so he
+-- can't stand on his own head. Falls back to pos.Y if the ray misses.
+--
+-- NO RespectCanCollide. The track a kart drives on is NOT necessarily collidable — Underwater is 509
+-- non-collide parts to 99 collidable, and its road and start line are both CanCollide = false. The
+-- kart's own ground sim never filters on CanCollide (nothing in this game does; this function was the
+-- only place that did), so respecting it here meant the ray fell straight THROUGH the road and landed
+-- on the seabed: the marshal spawned 230 studs underground on that map, and only that map.
 local GROUND_RAY = 400
+-- How far the ray is allowed to move him off the authored marker. The marker is the designer's
+-- intent and the ray is only a refinement, so a hole under the start line parks him at the marker
+-- instead of dropping him into the void. Measured worst legitimate correction is ~5 studs (Studs).
+local GROUND_SNAP_MAX = 20
 local function groundY(pos: Vector3, rig: Model): number
 	local params = RaycastParams.new()
 	params.FilterType = Enum.RaycastFilterType.Exclude
 	params.FilterDescendantsInstances = { rig }
 	params.IgnoreWater = true
-	params.RespectCanCollide = true
 	local origin = pos + Vector3.new(0, GROUND_RAY * 0.25, 0)
 	local hit = workspace:Raycast(origin, Vector3.new(0, -GROUND_RAY, 0), params)
-	return hit and hit.Position.Y or pos.Y
+	if not hit or math.abs(hit.Position.Y - pos.Y) > GROUND_SNAP_MAX then
+		return pos.Y
+	end
+	return hit.Position.Y
 end
 
 -- A standing pose whose FEET sit at ground `pos` (the marker point), yaw-facing `lookAt` (feet stay

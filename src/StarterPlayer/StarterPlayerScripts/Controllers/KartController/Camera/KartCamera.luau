@@ -132,6 +132,16 @@ local TUNE = table.freeze({
 	MAX_PITCH = math.rad(22),
 	MIN_PITCH = math.rad(-18),
 	PITCH_TAU = 0.24,
+	-- Held by something overhead (a UFO tractor beam): tilt up so the ship lifting you is on screen.
+	-- Beamed, the lens sits ~20 back / ~11 up (the FOLLOW_AIR bonuses are live) and the saucer holds
+	-- ~24 studs over the kart — 52° above the view axis, where half of a 66° FOV is 33°: permanently
+	-- out of frame, which is why a beamed victim only ever HEARD the ship. Measured both ways: this
+	-- lands the stock saucer's rim at +20° and the (higher, wider) Mothership skin's at +32°, with the
+	-- kart itself still 5° inside the bottom edge — past ~1.1 you lose your own kart. It is NOT
+	-- tan(angle): Sm.pitch raises the look target at lookAhead (12) while the lens is ~32 back, so the
+	-- tilt bought is atan(pitch * 12 / 32).
+	-- Added AFTER the vvel clamp; MAX_PITCH is the ramp budget and would cap this at 22°.
+	BEAMED_PITCH = 0.95,
 
 	-- Touchdown dip so landings register; decays on HEIGHT_TAU.
 	LAND_DIP = 1.2,
@@ -246,7 +256,15 @@ local OCCLUDE_SKIN = 1.2 -- keep the near plane off the surface
 local OCCLUDE_MIN = 3.0 -- never pull tighter than this, even in a corner
 local OCCLUDE_RELEASE_TAU = 0.28
 -- Above this |normal.Y| a hit is a floor, not a wall, and gets the ground clamp instead of a pull-in.
-local OCCLUDE_FLOOR_NORMAL = 0.7
+-- 0.6 (~53°), not the 0.7 (~45.6°) this started at: Desert's ramps are built at exactly 45.0°, whose
+-- normal.Y is 0.7071 — a hundredth clear of the old cutoff, so any mesh seam, lip or side face on the
+-- way up crossed it and read as a wall. A real wall is near 0 either way.
+local OCCLUDE_FLOOR_NORMAL = 0.6
+-- ...but world up alone can't tell a ramp from a wall. A ramp past ~46° has |normal.Y| < 0.7, and the
+-- anchor->lens ray grazes the deck behind you on every climb, so each one snapped the boom to
+-- OCCLUDE_MIN and crawled it back out over RELEASE_TAU -- the camera diving at the kart on a ramp.
+-- A hit facing the same way as the surface the kart is ON is that surface: lift over it, don't reel in.
+local OCCLUDE_ROAD_DOT = 0.85 -- ~32° of slack, to cover suspension tilt in the kart's own normal
 -- Ground clamp probe. Starting above the lens is what lets a camera already inside a ramp find its
 -- way back out, but every stud of head start is also a stud of ceiling the probe can mistake for
 -- floor, so it is only spent when the occlusion cast says we really are behind terrain (see
@@ -272,6 +290,15 @@ occludeParams.RespectCanCollide = true -- decorative non-collidable art must not
 local FILTER_REFRESH = 0.25
 local filterAge = math.huge
 local ignoreList: { Instance } = {}
+
+-- Road, or something standing on it? `roadNormal` is the kart's own ground normal, so a ramp reads as
+-- road at any pitch while a wall never does.
+local function isRoadLike(normal: Vector3, roadNormal: Vector3?): boolean
+	if math.abs(normal.Y) >= OCCLUDE_FLOOR_NORMAL then
+		return true
+	end
+	return roadNormal ~= nil and normal:Dot(roadNormal) >= OCCLUDE_ROAD_DOT
+end
 
 -- Framing scale for the mounted kart, from its measured silhouette. 1 = the reference kart.
 -- Resolved once per mount in start() — the extents can't change without a respawn.
@@ -512,6 +539,9 @@ local function step(dt: number)
 	-- Pitch from (smoothed) vertical velocity so only real ramps register.
 	Sm.vvel += (s.verticalVel - Sm.vvel) * alpha(dt, TUNE.VVEL_TAU)
 	local pitchTarget = math.clamp(Sm.vvel * TUNE.PITCH_FROM_VVEL, TUNE.MIN_PITCH, TUNE.MAX_PITCH)
+	if s.cameraLookUpUntil ~= nil and now < s.cameraLookUpUntil then
+		pitchTarget += TUNE.BEAMED_PITCH
+	end
 
 	local landed = prevAirborne and (not airborne) and (s.verticalVel <= TUNE.LAND_TRIGGER_VVEL)
 	local tookOff = (not prevAirborne) and airborne
@@ -636,9 +666,17 @@ local function step(dt: number)
 	-- opposite corrections and treating both as "pull in" is what dragged the camera DOWN: on a low
 	-- board the anchor->camera ray grazes the road behind you constantly, and every graze reeled the
 	-- rig in and therefore down.
-	--   WALL  (normal mostly horizontal) -> pull in along the view axis.
-	--   FLOOR (normal mostly up)         -> leave the distance alone and lift the camera clear.
+	--   WALL  (facing across the road) -> pull in along the view axis.
+	--   ROAD  (facing the way the kart's own surface does, ramps included) -> leave the distance
+	--         alone and lift the camera clear.
 	refreshOccludeFilter(dt)
+
+	-- Held through the air too: after a ramp launch the deck we just left is exactly what the ray
+	-- behind us keeps hitting, and it is no more a wall in flight than it was on the way up.
+	local groundNormal = s.lastGroundNormal
+	local roadNormal = if typeof(groundNormal) == "Vector3" and groundNormal.Magnitude > 1e-3
+		then groundNormal.Unit
+		else nil
 
 	local toCam = camPos - anchor
 	local camDist = toCam.Magnitude
@@ -646,7 +684,7 @@ local function step(dt: number)
 	if camDist > 1e-3 then
 		occHit = Workspace:Raycast(anchor, toCam, occludeParams)
 		local hit = occHit
-		local allowed = if hit and math.abs(hit.Normal.Y) < OCCLUDE_FLOOR_NORMAL
+		local allowed = if hit and not isRoadLike(hit.Normal, roadNormal)
 			then math.max((hit.Position - anchor).Magnitude - OCCLUDE_SKIN, OCCLUDE_MIN)
 			else camDist
 		if snap or allowed < Sm.occlude then
@@ -665,14 +703,19 @@ local function step(dt: number)
 	-- up and mistake a bridge deck or tunnel roof a few studs overhead for our road and slam the rig
 	-- onto it. The lift then rides an eased channel, so a probe that misses entirely (void,
 	-- unstreamed terrain, a ramp lip flickering in and out) decays instead of dropping in one frame.
-	local buried = occHit ~= nil and math.abs(occHit.Normal.Y) >= OCCLUDE_FLOOR_NORMAL
+	local buried = occHit ~= nil and isRoadLike(occHit.Normal, roadNormal)
 	local probeUp = if buried then GROUND_PROBE_UP else 0
 	local groundHit = Workspace:Raycast(
 		camPos + Vector3.yAxis * probeUp,
 		Vector3.yAxis * -(probeUp + GROUND_PROBE_DOWN),
 		occludeParams)
 	local liftTarget = 0
-	if groundHit and groundHit.Normal.Y >= GROUND_NORMAL_MIN then
+	-- The road normal earns a hit here too, so a ramp too steep for GROUND_NORMAL_MIN still lifts the
+	-- lens out of itself instead of leaving it buried in the deck. Dot only, not isRoadLike: that one
+	-- takes |Y|, which down here would also accept a surface facing away from us.
+	local onRoad = roadNormal ~= nil and groundHit ~= nil
+		and groundHit.Normal:Dot(roadNormal :: Vector3) >= OCCLUDE_ROAD_DOT
+	if groundHit and (groundHit.Normal.Y >= GROUND_NORMAL_MIN or onRoad) then
 		liftTarget = math.max(groundHit.Position.Y + GROUND_CLEARANCE - camPos.Y, 0)
 	end
 	if snap then

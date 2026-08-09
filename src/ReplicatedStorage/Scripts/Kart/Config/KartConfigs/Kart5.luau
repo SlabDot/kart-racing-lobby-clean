@@ -18,10 +18,15 @@ cfg.Image = "rbxassetid://119398753148470"
 cfg.Rarity = "Rare"
 
 -- Voice: exotic Lamborghini. Falls back to the shared engine until authored.
+-- Borrowing Kart1's voice until Kart5 gets one worth keeping. Only EngineDrive actually differed
+-- (rbxassetid://104100891614495 — the harsh one); idle, reverse and boost were already the same
+-- assets under both names. The "Kart5 *" set is untouched in SoundLibrary/Karts/Kart5 and its
+-- SoundManifest rows, so putting those names back here is the whole undo.
+-- The Kart5_HotShot skin is unaffected — a skin's own Sounds win (SKIN_SOUNDS_BY_MODEL).
 cfg.Sounds = {
-	EngineIdle = "Kart5 EngineIdle", -- exotic V10/V12 idle
-	EngineDrive = "Kart5 EngineDrive", -- high-RPM Lamborghini scream
-	EngineReverse = "Kart5 EngineReverse", -- quiet reverse gear + exotic engine
-	BoostPop = "Kart5 BoostPop", -- sharp exhaust crackle + aggressive backfire
+	EngineIdle = "Kart1 EngineIdle",
+	EngineDrive = "Kart1 EngineDrive",
+	EngineReverse = "Kart1 EngineReverse",
+	BoostPop = "Kart1 BoostPop",
 }
 return cfg

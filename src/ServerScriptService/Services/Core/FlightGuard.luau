@@ -1,0 +1,156 @@
+--!strict
+--@title: FlightGuard
+--[[@description:
+	On-foot flight gate (see docs/anticheat.md). A character is network-owned by its own player at all
+	times, so a modified client can hover or fly anywhere it is on foot — the lobby, the garage, the
+	pits, training. None of the kart gates reach it: they all reason about a kart's pose stream, and
+	someone walking has no kart.
+
+	The one thing the server can assert about a walking body is that it must FALL, because gravity is
+	the server's own number. "Airborne and never descending" is therefore a physical impossibility
+	rather than a guess, which is what keeps this free of the speed/position heuristics that punish
+	laggy players. The last grounded pose is held per player and they are put back on it.
+]]
+
+local Players = game:GetService("Players")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+
+local RoleConfig = require(ReplicatedStorage.Config.RoleConfig)
+local Import = require(script:FindFirstAncestor("Services").Import)
+
+local FlightGuard = {}
+
+local ENABLED_ATTR = "AntiCheat_Flight"
+local POLL = 0.25
+-- Airborne this long without ever descending. Gravity is 175, so a jump's whole arc — launch, apex,
+-- and the moment it passes DESCEND_RATE downward — is about 0.4s; two seconds is five times the
+-- longest honest hang time in the game.
+local HOVER_SECONDS = 2
+-- Downward speed that counts as genuinely falling and re-arms the timer. A free fall passes it within
+-- 0.15s of apex. Nothing being HELD up ever reaches it, and a slow "descent" under it is still flight.
+local DESCEND_RATE = 25
+-- Corrections in one session before the player is written to ExploitFlags. One can be a bad frame on
+-- a moving platform; a stream of them cannot.
+local FLAG_AT = 3
+-- Staff fly for a living (admin actions, walking a map). Nothing at this rank or above is corrected.
+local EXEMPT_RANK = RoleConfig.rank("Developer")
+
+-- States where a character legitimately does not fall and the humanoid, not physics, is holding it.
+local HELD_STATES: { [Enum.HumanoidStateType]: boolean } = {
+	[Enum.HumanoidStateType.Climbing] = true,
+	[Enum.HumanoidStateType.Swimming] = true,
+	[Enum.HumanoidStateType.Dead] = true,
+}
+
+type Entry = {
+	grounded: CFrame?, -- last pose seen with a floor under it; where a correction puts them back
+	airborneFor: number,
+	corrections: number, -- survives respawns, or dying would be a free strike reset
+	flagged: boolean,
+}
+
+local entries: { [Player]: Entry } = {}
+
+local function entryFor(player: Player): Entry
+	local entry = entries[player]
+	if not entry then
+		entry = { grounded = nil, airborneFor = 0, corrections = 0, flagged = false }
+		entries[player] = entry
+	end
+	return entry
+end
+
+local function exempt(player: Player): boolean
+	local role = player:GetAttribute("Role")
+	return RoleConfig.rank(if type(role) == "string" then role else nil) >= EXEMPT_RANK
+end
+
+local function correct(player: Player, entry: Entry, character: Model, root: BasePart)
+	entry.airborneFor = 0
+	entry.corrections += 1
+	root.AssemblyLinearVelocity = Vector3.zero
+	root.AssemblyAngularVelocity = Vector3.zero
+	-- No anchor yet means they have not touched ground since spawning. Zeroing the velocity is all
+	-- that is left, and the next poll re-corrects — a nuisance rather than a fix, but it still flags.
+	local home = entry.grounded
+	if home then
+		character:PivotTo(home)
+	end
+
+	warn(string.format("[FlightGuard] %s held %.1fs of airborne without falling — %s (correction #%d)",
+		player.Name, HOVER_SECONDS, if home then "returned to their last grounded pose" else "no grounded pose to return to",
+		entry.corrections))
+
+	if not entry.flagged and entry.corrections >= FLAG_AT then
+		entry.flagged = true
+		Import("Honeypot").flag(player, "onfoot-flight",
+			string.format("%d flight corrections on foot", entry.corrections))
+	end
+end
+
+local function step(player: Player, dt: number)
+	local character = player.Character
+	local root = character and character:FindFirstChild("HumanoidRootPart") :: BasePart?
+	local humanoid = character and character:FindFirstChildOfClass("Humanoid")
+	if not (character and root and humanoid) or humanoid.Health <= 0 then
+		return
+	end
+	local entry = entryFor(player)
+
+	-- Something the SERVER anchored is carrying them: a kart seat, the gunner mount welded onto an
+	-- anchored Body, a moving platform. One test covers every one of them, and a client cannot anchor
+	-- its way out of the guard — Anchored does not replicate upward.
+	local assemblyRoot = root.AssemblyRootPart
+	if (assemblyRoot and assemblyRoot.Anchored) or humanoid.SeatPart or HELD_STATES[humanoid:GetState()] then
+		entry.airborneFor = 0
+		return
+	end
+
+	if humanoid.FloorMaterial ~= Enum.Material.Air then
+		entry.grounded = root.CFrame
+		entry.airborneFor = 0
+		return
+	end
+	if root.AssemblyLinearVelocity.Y <= -DESCEND_RATE then
+		entry.airborneFor = 0 -- falling, which is the only honest way to be in the air
+		return
+	end
+
+	entry.airborneFor += dt
+	if entry.airborneFor >= HOVER_SECONDS and not exempt(player) then
+		correct(player, entry, character, root)
+	end
+end
+
+function FlightGuard:Start()
+	Players.PlayerRemoving:Connect(function(player)
+		entries[player] = nil
+	end)
+	-- A respawn is a new body with no history: the old grounded pose belongs to wherever they died,
+	-- and putting a fresh character back on it would be the guard doing the teleporting. Corrections
+	-- deliberately stay.
+	local function bind(player: Player)
+		player.CharacterAdded:Connect(function()
+			local entry = entryFor(player)
+			entry.grounded = nil
+			entry.airborneFor = 0
+		end)
+	end
+	for _, player in Players:GetPlayers() do
+		bind(player)
+	end
+	Players.PlayerAdded:Connect(bind)
+
+	task.spawn(function()
+		while true do
+			local dt = task.wait(POLL)
+			if workspace:GetAttribute(ENABLED_ATTR) ~= false then
+				for _, player in Players:GetPlayers() do
+					step(player, dt)
+				end
+			end
+		end
+	end)
+end
+
+return FlightGuard

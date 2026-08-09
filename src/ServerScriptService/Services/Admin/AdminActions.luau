@@ -41,10 +41,11 @@
 	    op, forceWinner = <string>, <bool>?,   -- action=="round"    (see roundOp; winner = target)
 	    mode     = "day"|"night"|"auto",       -- action=="lighting" (server-wide; ignores target)
 	    text, amount                           -- action=="kick"/"ban" (reason, ban days; 0 = forever)
+	    text                                   -- action=="unban" (username or UserId; ignores target)
 	  }
 
-	"kick" and "ban" are the exception to the one-gate rule: they also need AdminAuth.canModerate and
-	may only reach someone strictly below the caller's staff rank.
+	"kick", "ban" and "unban" are the exception to the one-gate rule: they also need
+	AdminAuth.canModerate; kick/ban may only reach someone strictly below the caller's staff rank.
 ]]
 
 local Players = game:GetService("Players")
@@ -65,6 +66,11 @@ local SlotConfig = require(ReplicatedStorage.Scripts.Abilities.Util.AbilitySlotC
 local VoltDropConfig = require(ReplicatedStorage.Config.VoltDropConfig)
 local KartService = require(ServerScriptService.Services.KartService.Main)
 local DataService = Import("DataService")
+local Broadcast = Import("Broadcast")
+
+-- Topic names shared by the publishers and the per-server handlers in Start.
+local ANNOUNCE_TOPIC = "AdminAnnounce"
+local KICK_TOPIC = "AdminKick"
 local AdminRocketRain = require(script.Parent.AdminRocketRain)
 local AdminMothership = require(script.Parent.AdminMothership)
 local AdminVehicleSwap = require(script.Parent.AdminVehicleSwap)
@@ -519,9 +525,9 @@ end
 -- Round-flow ops behind the panel's ROUND section, and the door /skip /endrace /fastwin /endmatch
 -- come through too — one implementation, so the two surfaces can't drift.
 --
--- They drive whichever round system is actually running the caller's race: the in-lobby arena match
--- they are racing or spectating, the single live one if they are in none, else the match-place round
--- loop. Each just raises a flag the round loop reads at its next poll (see Match's `dev` table).
+-- They drive the arena match actually running the caller's race: the one they are racing or
+-- spectating, or the single live one if they are in none. Each just raises a flag the match reads at
+-- its next poll (see Match's `dev` table).
 function AdminActions.roundOp(player: Player, op: string, winnerId: number?): (string, boolean?)
 	local MatchManager = Import("MatchManager")
 	local match = MatchManager:MatchOf(player)
@@ -538,16 +544,11 @@ function AdminActions.roundOp(player: Player, op: string, winnerId: number?): (s
 		return string.format("🛑 %s torn down — no payout, no win screen", match.id), true
 	end
 
-	local dev, where
-	if match then
-		dev, where = match.dev, string.format("%s (%s)", match.id, tostring(match.phase))
-	else
-		local RoundService = Import("RoundService")
-		if not RoundService.isRunning then
-			return "no race running here — start one with /matchmaking", false
-		end
-		dev, where = RoundService.dev, "the round loop"
+	if not match then
+		return "no race running here — start one with /matchmaking", false
 	end
+	local dev = match.dev
+	local where = string.format("%s (%s)", match.id, tostring(match.phase))
 
 	local winner = winnerId and Players:GetPlayerByUserId(winnerId)
 	local named = if winner then (" · " .. winner.DisplayName) else ""
@@ -585,6 +586,7 @@ local function moderateOp(admin: Player, payload: any, ban: boolean): (string, b
 	local duration = if days > 0 then math.floor(days * 86400) else -1
 
 	local hit, outranked = 0, 0
+	local kickIds: { number } = {}
 	for _, uid in resolveTargets(payload.target) do
 		if not AdminAuth.outranks(admin, uid) then
 			outranked += 1
@@ -608,10 +610,18 @@ local function moderateOp(admin: Player, payload: any, ban: boolean): (string, b
 				return string.format("⚠ ban unavailable here (%s) — kicked instead", tostring(err)), false
 			end
 			hit += 1
-		elseif victim then
-			victim:Kick(reason)
+		else
+			-- NOT kicked here. BanAsync already reaches the whole universe, but Kick only reaches this
+			-- server -- GetPlayerByUserId is nil for someone on another one, so a target who happened to
+			-- be in a different match used to come back as "nobody to kick". Collected and broadcast
+			-- below instead; the local server runs the same handler, so this one still kicks instantly.
+			table.insert(kickIds, uid)
 			hit += 1
 		end
+	end
+
+	if #kickIds > 0 then
+		Broadcast.publish(KICK_TOPIC, { userIds = kickIds, reason = reason })
 	end
 
 	if hit == 0 then
@@ -619,11 +629,45 @@ local function moderateOp(admin: Player, payload: any, ban: boolean): (string, b
 			then string.format("they outrank you — nobody %sed", verb)
 			else string.format("nobody to %s", verb)), false
 	end
-	local how = if not ban then "kicked"
+	-- "kick sent", not "kicked": the fan-out is fire-and-forget, so this server cannot know whether a
+	-- target on another one was actually holding a session. Ban can claim the deed — BanAsync is
+	-- universe-wide and answered before we got here.
+	local how = if not ban then "kick sent to all servers →"
 		elseif duration < 0 then "banned forever"
 		else string.format("banned for %d day(s)", days)
 	return string.format("%s %s → %d player(s)%s", (if ban then "🔨" else "👢"), how, hit,
 		(if outranked > 0 then string.format(" (%d outranked you)", outranked) else "")), true
+end
+
+-- Lift a ban. The target picker can't help here — a banned player is never in the server to be
+-- selected — so it takes a typed username or UserId instead and ignores payload.target.
+local function unbanOp(admin: Player, payload: any): (string, boolean?)
+	if not AdminAuth.canModerate(admin) then
+		return "unbanning needs Lead Developer or above", false
+	end
+	local who = if type(payload.text) == "string" then (string.gsub(payload.text, "%s", "")) else ""
+	if #who == 0 then
+		return "type a username or UserId to unban", false
+	end
+	local uid = tonumber(who)
+	if not uid then
+		local found, res = pcall(function()
+			return Players:GetUserIdFromNameAsync(who)
+		end)
+		if not found or type(res) ~= "number" then
+			return string.format("no such player %q (%s)", who, tostring(res)), false
+		end
+		uid = res
+	end
+
+	local ok, err = pcall(function()
+		Players:UnbanAsync({ UserIds = { uid }, ApplyToUniverse = true })
+	end)
+	if not ok then
+		-- Same Studio/unpublished-place hole BanAsync has, and there is no local stand-in for a lift.
+		return string.format("⚠ unban unavailable here (%s)", tostring(err)), false
+	end
+	return string.format("🔓 unbanned %s (%d)", who, uid), true
 end
 
 local function questOp(admin: Player, payload: any): (string, boolean?)
@@ -783,11 +827,15 @@ local function dispatch(player: Player, payload: any): (string, boolean?)
 		local text = payload.text
 		if type(text) ~= "string" or #text == 0 then return "empty message", false end
 		text = string.sub(text, 1, 200)
-		-- UserId rides along so the client can put the announcer's face on the message (the authored
-		-- GlobalMessages row). It is also what tells that path apart from FootballService's (title, body)
-		-- use of this same remote, which has no sender at all.
-		ensureRemote("AdminAnnounce"):FireAllClients(player.DisplayName, text, player.UserId)
-		return "📢 announced to everyone", true
+		-- EVERY server, not just this one. FireAllClients reaches only the players sharing a server
+		-- with the admin, which in a hub + match-servers game is a fraction of "everyone"; Broadcast
+		-- fans it out and each server fires its own clients (see announceLocally).
+		local reached = Broadcast.publish(ANNOUNCE_TOPIC, {
+			name = player.DisplayName,
+			text = text,
+			userId = player.UserId,
+		})
+		return if reached then "📢 announced to everyone" else "📢 announced HERE only — cross-server send failed", true
 	elseif action == "lighting" then
 		-- Server-wide, so it ignores target/intensity entirely.
 		local ok, summary = AdminActions.setLobbyLighting(tostring(payload.mode))
@@ -823,6 +871,22 @@ local function dispatch(player: Player, payload: any): (string, boolean?)
 		return moderateOp(player, payload, false)
 	elseif action == "ban" then
 		return moderateOp(player, payload, true)
+	elseif action == "unban" then
+		return unbanOp(player, payload)
+	elseif action == "speed" and payload.on == false then
+		-- Speed is a HELD buff (speedUsers, re-stamped by the keep-alive loop), so it has to be
+		-- unregistered as well as cleared — and off the registry even for someone who isn't on a
+		-- kart right now, or the loop hands it back the moment they spawn one.
+		local n = 0
+		for _, uid in resolveTargets(payload.target) do
+			speedUsers[uid] = nil
+			local kart = Karts.findByOwner(uid)
+			if kart then
+				Effects.clear(kart, "Boost")
+			end
+			n += 1
+		end
+		return string.format("🐢 Speed OFF → %d", n), n > 0
 	elseif action == "quest" then
 		return questOp(player, payload)
 	elseif action == "volts" then
@@ -1156,6 +1220,31 @@ function AdminActions:Start()
 	local result = ensureRemote("AdminActionResult")
 	ensureRemote("AdminAnnounce")
 	ensureRemote("AdminSize")
+
+	-- Every server runs this, including the one the admin typed on (Broadcast dispatches locally
+	-- first). So the remote is still what reaches clients — only the fan-out changed.
+	Broadcast.subscribe(ANNOUNCE_TOPIC, function(msg)
+		if type(msg.text) ~= "string" then
+			return
+		end
+		ensureRemote("AdminAnnounce"):FireAllClients(msg.name, msg.text, msg.userId)
+	end)
+
+	-- The rank check (canModerate + outranks, per target) already ran on the server that published
+	-- this, and only our own servers can publish to our topics -- so this end just executes. It kicks
+	-- whoever it happens to be holding and ignores the rest, which is the whole point of the fan-out.
+	Broadcast.subscribe(KICK_TOPIC, function(msg)
+		if type(msg.userIds) ~= "table" then
+			return
+		end
+		local reason = if type(msg.reason) == "string" then msg.reason else "Kicked by a moderator"
+		for _, uid in msg.userIds do
+			local victim = if type(uid) == "number" then Players:GetPlayerByUserId(uid) else nil
+			if victim then
+				victim:Kick(reason)
+			end
+		end
+	end)
 	ensureRemote("AdminQuestState")
 	ensureRemote("AdminPoll")
 

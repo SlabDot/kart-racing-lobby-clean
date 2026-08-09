@@ -31,6 +31,9 @@ local Enums = require(ReplicatedStorage.Scripts.Enums)
 local KartConfigs = require(ReplicatedStorage.Scripts.Kart.Config.KartConfigs)
 local AbilityConfigs = require(ReplicatedStorage.Scripts.Abilities)
 local ItemConfig = require(ReplicatedStorage.Config.ItemConfig)
+local CatalogKinds = require(ReplicatedStorage.Config.CatalogKinds)
+local CrateConfig = require(ReplicatedStorage.Config.CrateConfig)
+local RarityConfig = require(ReplicatedStorage.Config.RarityConfig)
 local AbilitySkinConfig = require(ReplicatedStorage.Config.AbilitySkinConfig)
 local AbilityShopConfig = require(ReplicatedStorage.Config.AbilityShopConfig)
 local KartShopConfig = require(ReplicatedStorage.Config.KartShopConfig)
@@ -62,6 +65,8 @@ local isAdmin = AdminAuth.isAdmin
 -- /banner is typed, and a remote that doesn't exist yet parks the listener on a WaitForChild.
 Network.getRemoteEvent("ShowBanner")
 Network.getRemoteEvent("AdminNotice")
+Network.getRemoteEvent("WheelReveal")
+Network.getRemoteEvent("ZoneCover")
 
 local function tag(player: Player): string
 	return string.format("[AdminCommands][%s]", player.Name)
@@ -556,6 +561,156 @@ local function cmdMothership(_deps: Deps, player: Player, _args: { string })
 		print(string.format("%s /mothership summoned", tag(player)))
 	else
 		warn(string.format("%s /mothership: one's already up there", tag(player)))
+	end
+end
+
+local GOLD_RANK = RarityConfig.rank("Legendary")
+local GOLD_TRIES = 40
+
+-- One drop from a crate's own table, as the { kind, id, qty } triple the reveal draws.
+local function wheelRoll(crateId: string)
+	local drops = CrateConfig.dropsFor(crateId)
+	local drop = drops and CrateConfig.roll(drops)
+	local rewards = if drop then CatalogKinds.rewardsOf(drop) else nil
+	return rewards and rewards[1]
+end
+
+local function anyCrate(): string
+	local ids = {}
+	for id in CrateConfig.Crates do
+		table.insert(ids, id)
+	end
+	table.sort(ids)
+	return ids[math.random(#ids)]
+end
+
+local WHEEL_MAX = 10 -- more than the client lays out cleanly, and past a point it is just noise
+
+-- Pulls a count out of the args and hands back the rest. Written `x5` or plainly `5`; a bare 1 is what
+-- every /wheel already does, so only 2+ counts, which also keeps a player literally named "5" reachable.
+local function wheelCount(args: { string }): (number, { string })
+	local rest = {}
+	local count = 1
+	for _, word in args do
+		local n = tonumber(string.match(word, "^x(%d+)$") or (string.match(word, "^%d+$") and word))
+		if n and count == 1 and n > 1 then
+			count = math.min(n, WHEEL_MAX)
+		else
+			table.insert(rest, word)
+		end
+	end
+	return count, rest
+end
+
+-- /cover [seconds] [player] — play the zone-transition cover without going anywhere. The animation is
+-- normally only reachable by actually travelling between the lobby, training and an arena, which is a
+-- slow way to look at a 0.6s wipe. Default hold is long enough to watch the loading loop run.
+local COVER_DEFAULT = 3
+local COVER_MAX = 30
+local function cmdCover(_deps: Deps, player: Player, args: { string })
+	local seconds = tonumber(args[1])
+	-- The count is optional, so a first word that isn't a number is the target ("/cover bob").
+	local who = if seconds then args[2] else args[1]
+	seconds = math.clamp(seconds or COVER_DEFAULT, 0.1, COVER_MAX)
+
+	local target = resolveTarget(player, who)
+	if not target then
+		warn(string.format("%s /cover: no player matching %q", tag(player), tostring(who)))
+		return
+	end
+	Network:FireClient("ZoneCover", target, seconds)
+	print(string.format("%s /cover %.1fs → %s", tag(player), seconds, target.DisplayName))
+end
+
+-- /wheel [crateId | Kind:id | gold] [xN] [player] — play the prize-wheel reveal on someone's screen.
+-- Nothing is granted: this is the ANIMATION, and /give is how anything actually changes hands.
+local function cmdWheel(_deps: Deps, player: Player, args: { string })
+	local count: number
+	count, args = wheelCount(args)
+	local spec = args[1]
+	local reward, consumed = nil, false
+	-- How to roll ANOTHER one, for a repeat count. Left nil where the spec named an exact reward: that
+	-- one repeats verbatim, because asking for five of a thing and getting five different things is not
+	-- what was asked. A crate (or no spec at all) re-rolls, so `xN` fans out across its table.
+	local reroll: (() -> any)? = nil
+
+	if spec and string.find(spec, ":", 1, true) then
+		consumed = true
+		local kind, id = string.match(spec, "^([^:]+):(.+)$")
+		local lower = string.lower(kind or "")
+		for name in CatalogKinds.Kinds do
+			if string.lower(name) == lower then
+				kind = name
+			end
+		end
+		if lower == "volts" then
+			reward = { kind = "Volts", id = "Volts", qty = tonumber(id) or 500 }
+		elseif lower == "items" then
+			reward = { kind = "Items", id = id, qty = 1 }
+		elseif CatalogKinds.Kinds[kind] then
+			reward = { kind = kind, id = id }
+		else
+			warn(string.format("%s /wheel: no kind %q — try Karts/Abilities/Paints/ModelSkins/AbilitySkins/Items/Volts",
+				tag(player), tostring(kind)))
+			return
+		end
+	elseif spec and CrateConfig.isCrate(spec) then
+		consumed = true
+		reroll = function()
+			return wheelRoll(spec)
+		end
+		reward = reroll()
+	elseif spec and string.lower(spec) == "gold" then
+		consumed = true
+		-- Rerolled rather than given a second reveal path: the shell is picked from the TIER, so
+		-- "make it gold" really means "roll me a good one".
+		reroll = function()
+			for _ = 1, GOLD_TRIES do
+				local rolled = wheelRoll(anyCrate())
+				if rolled and RarityConfig.rank(CatalogKinds.look(rolled).rarity) >= GOLD_RANK then
+					return rolled
+				end
+			end
+			return nil
+		end
+		reward = reroll()
+	end
+
+	-- The spec is optional, so a first word nothing above claimed is the target ("/wheel bob").
+	local who = if consumed then args[2] else args[1]
+	local target = resolveTarget(player, who)
+	if not target then
+		warn(string.format("%s /wheel: no player matching %q", tag(player), tostring(who)))
+		return
+	end
+	if not reward then
+		reroll = reroll or function()
+			return wheelRoll(anyCrate())
+		end
+		reward = reroll()
+	end
+	if not reward then
+		warn(string.format("%s /wheel: nothing to roll — every crate table is empty", tag(player)))
+		return
+	end
+
+	Network:FireClient("WheelReveal", target, reward)
+	local look = CatalogKinds.look(reward)
+	print(string.format("%s /wheel %s (%s) → %s%s", tag(player), look.name, look.rarity, target.DisplayName,
+		if count > 1 then string.format(" (x%d)", count) else ""))
+	if count <= 1 then
+		return
+	end
+	-- The rest are staggered so they are THROWN one after another rather than all on one frame, and
+	-- each is rolled fresh where the spec was a crate — five identical prizes is a worse test than five
+	-- different ones, and an explicit Kind:id still repeats exactly as asked.
+	for i = 2, count do
+		task.delay((i - 1) * 0.45, function()
+			if not target.Parent then
+				return
+			end
+			Network:FireClient("WheelReveal", target, (reroll and reroll()) or reward)
+		end)
 	end
 end
 
@@ -1674,6 +1829,8 @@ local HELP: { { title: string, lines: { string } } } = {
 		"/banner <overtime|victory|defeat|lap1|off>   ·   /overtime [off]",
 		"/day  /night  /lighting <day|night|auto>     server-wide lobby lighting",
 		"/mothership   ·   /football [1|2|off|start|gather|team|shuffle|reset|stop|status]",
+		"/wheel [crateId|Kind:id|gold] [xN] [player]   throw prize wheels on their screen (shows, grants nothing)",
+		"/cover [seconds] [player]   play the zone-transition cover without travelling anywhere",
 	} },
 	{ title = "STAFF", lines = {
 		"/tag <player> <role>   ·   /untag <player>   ·   /tags",
@@ -1740,8 +1897,62 @@ local function cmdHelp(_deps: Deps, player: Player, args: { string })
 	end
 end
 
+-- /code <CODE> — PUBLIC. Every decision is CodeService's; this only carries the string across and
+-- prints the answer, which the dispatcher mirrors onto the caller's screen.
+local function cmdCode(_deps: Deps, player: Player, args: { string })
+	local CodeService = Import("CodeService")
+	if not args[1] then
+		print("usage: /code <CODE>")
+		return
+	end
+	local result = CodeService.redeem(player, args[1])
+	if not result.ok then
+		warn(result.reason)
+		return
+	end
+	local parts: { string } = {}
+	if (result.volts or 0) > 0 then
+		table.insert(parts, string.format("%d Volts", result.volts))
+	end
+	if (result.given or 0) > 0 then
+		table.insert(parts, string.format("%d item(s)", result.given))
+	end
+	print(string.format("Code redeemed: %s", #parts > 0 and table.concat(parts, " + ") or "done"))
+end
+
+-- /codes — ADMIN. list | reload | export
+-- There is no `add` on purpose: experience configs are READ-ONLY to a running server. Codes are added
+-- on Creator Hub, in Studio's File -> Open Configs, or via the Open Cloud Configs API, and land in
+-- live servers with no restart. `export` prints the current set as JSON to edit and paste back.
+local function cmdCodes(_deps: Deps, player: Player, args: { string })
+	if not isAdmin(player) then
+		return
+	end
+	local CodeService = Import("CodeService")
+	local sub = string.lower(args[1] or "list")
+
+	if sub == "reload" then
+		print(if CodeService.refresh() then "codes re-read from the config" else "no config snapshot — built-ins only")
+		return
+	end
+	if sub == "export" or sub == "json" then
+		print("paste this into the `codes` config key:")
+		print(CodeService.exportJson())
+		return
+	end
+
+	local lines = CodeService.list()
+	print(string.format("%d code(s) live:", #lines))
+	for _, line in lines do
+		print("  " .. line)
+	end
+end
+
 handlers = {
 	help = cmdHelp,
+	code = cmdCode,
+	redeem = cmdCode,
+	codes = cmdCodes,
 	size = cmdSize,
 	scale = cmdSize,
 	big = function(deps: Deps, player: Player, args: { string })
@@ -1780,6 +1991,11 @@ handlers = {
 	grantall = cmdUnlock,
 	grantabilityskin = cmdGrantAbilitySkin,
 	mothership = cmdMothership,
+	wheel = cmdWheel,
+	spin = cmdWheel,
+	wheelspin = cmdWheel,
+	cover = cmdCover,
+	transition = cmdCover,
 	gunner = cmdGunner,
 	duo = cmdDuo,
 	ungunner = function(deps: Deps, player: Player, _args: { string })
@@ -1837,6 +2053,8 @@ handlers = {
 -- find unless FootballConfig.Enabled is on, and the service does its own validation.
 local PUBLIC_COMMANDS: { [string]: true } = {
 	football = true,
+	code = true, -- everyone redeems; /codes (the manager) stays admin-only
+	redeem = true,
 }
 
 local function handleMessage(deps: Deps, player: Player, message: string)

@@ -15,6 +15,7 @@ local Shared = ReplicatedStorage.Scripts
 local Config = ReplicatedStorage.Config
 local Network = require(Shared.Network)
 local ItemConfig = require(Config.ItemConfig)
+local DisplayName = require(Shared.DisplayName)
 
 local Controllers = script:FindFirstAncestor("Controllers")
 local Monetization = require(Controllers:WaitForChild("Monetization"):WaitForChild("MonetizationController"))
@@ -143,8 +144,8 @@ local function fill()
 		slot.Name = "Slot"
 		slot.Visible = true
 		slot.LayoutOrder = i
-		setText(slot:FindFirstChild("DisplayName", true), other.name)
-		setText(slot:FindFirstChild("Username", true), `@{other.user}`)
+		setText(slot:FindFirstChild("DisplayName", true), DisplayName.clip(other.name))
+		setText(slot:FindFirstChild("Username", true), DisplayName.clipUser(other.user))
 		local head = slot:FindFirstChild("Head", true)
 		if head and head:IsA("ImageLabel") then
 			headshot(head, other.userId)

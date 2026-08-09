@@ -72,8 +72,8 @@ local openedInTraining = false
 KartShowcaseController.setCinematic = GarageHud.setCinematic
 
 -- CHARACTER PIN -- MenuManager stands the PlayerModule controls down on the way in, but that only
--- takes the player's INPUT away: the humanoid itself is still walkable, so a shove, a dash still in
--- flight or anything that writes MoveTo walks a body the player can't see (the camera is 2000 studs
+-- takes the player's INPUT away: the humanoid itself is still walkable, so a shove or anything that
+-- writes MoveTo walks a body the player can't see (the camera is 2000 studs
 -- away in the showroom) into whatever it happens to touch. Pinning the humanoid is what makes the
 -- garage a place you stand still in.
 -- Values are captured per HUMANOID rather than assumed: a respawn while the room is up hands us a
@@ -264,6 +264,7 @@ function KartShowcaseController.Open()
 			-- first of them: everything below can throw, and the recovery path has to be able to let go
 			-- of whatever got as far as being acquired.
 			S.card.held = true
+			GarageAudio.holdMusic(true)
 			setCharacterPinned(true)
 			-- Snapshot ownership as it stands NOW: everything the profile already holds (and anything
 			-- granted while the garage was shut) must not read as a purchase on the first replication
@@ -341,7 +342,7 @@ function KartShowcaseController.Open()
 				end
 				GarageNav.show(S.index)
 			end
-			ScreenFade.fadeIn(0.36, tk) -- reveal the dolly-in + HUD rise
+			ScreenFade.fadeIn(0.18, tk) -- reveal the dolly-in + HUD rise
 		end)
 		if not ok then
 			warn(`[KartShowcase] Open failed mid-setup: {err}`)
@@ -437,6 +438,7 @@ function KartShowcaseController.releaseGarage()
 	S.card.held = false
 	open = false
 	sessionGen += 1 -- the zone-driven teardown ends the session too, so a mid-setup Open stands down
+	GarageAudio.holdMusic(false)
 	setCharacterPinned(false)
 	-- The streaming hold is released server-side by GarageStreaming when the zone leaves Garage.
 	-- Closing mid-preview must end the session, not just the pose: its per-frame loops and delayed
@@ -751,7 +753,7 @@ function KartShowcaseController:Start()
 		DataController:OnChange("EquippedKartSkins", function()
 			if open then
 				S.selectedSkin = Data.equippedSkinOf(S.currentKart().Id)
-				GarageFocus.replaceSkin(S.selectedSkin)
+				GarageFocus.replaceSkin(S.selectedSkin, true) -- an equip lands the same way a browse does
 				GarageShowroom.applyFocusVisibility()
 				GarageRefresh.refresh()
 			end

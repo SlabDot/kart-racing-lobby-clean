@@ -8,11 +8,14 @@
 	This REPLACES the Roblox player list, which is switched off for the whole session here (it is the
 	only owner of that flag now). Tab is shared with the match scoreboard: that board owns the key
 	while racing or spectating, this one everywhere else EXCEPT training, where it stays shut. A row
-	opens that player's profile card; the header X closes the board. Client-only. ]]
+	opens that player's PlayerInfoPanel beside the board; the header X closes the board. Client-only. ]]
 
 local Players = game:GetService("Players")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local StarterGui = game:GetService("StarterGui")
 local UserInputService = game:GetService("UserInputService")
+
+local Icon = require(ReplicatedStorage.Scripts.Utilities.ClientModuleUtils._Icon) -- TopbarPlus v3
 
 local Import = require(script:FindFirstAncestor("Controllers").Shared.Import)
 local UI = Import("UI")
@@ -20,16 +23,23 @@ local UIAnim = Import("UIAnim")
 local UiSound = Import("UiSound")
 local DisplayName = Import("Scripts/DisplayName")
 local PlayerState = Import("PlayerState")
-local PlayerProfileController = Import("PlayerProfileController")
+local InputMode = Import("InputMode")
 local ScoreboardController = require(script.Parent.ScoreboardController)
+local PlayerInfoPanel = require(script.Parent.PlayerInfoPanel)
 
 local LeaderboardController = {}
 
--- A full-width row swelling reads as the list lurching, so it barely moves — and no `lift`, since a
--- UIListLayout owns the Position of every row.
-local ROW_HOVER = 1.03
 -- Clearance past the screen edge, so the board starts fully outside it rather than peeking.
 local SLIDE_PAD = 60
+
+-- The standings button, sized and scaled to match the settings gear so the two read as one topbar set —
+-- and ordered to sit directly against it. Right-aligned icons run left to right, so the gear's 2 keeps
+-- the screen corner and this takes the slot beside it; NetInfoController's ping readout moved out to 0.
+local ICON_IMAGE = "rbxassetid://97432506055931" -- trophy; the closest verified mark we have for standings
+local ICON_SCALE = 0.7
+local ICON_SIZE = 44
+local ICON_ORDER = 1
+local standingsIcon: any = nil
 
 local board: ScreenGui?
 local main: Frame?
@@ -39,8 +49,13 @@ local endCap: Frame?
 local layout: UIListLayout?
 -- Where the artist parked the cap: the bottom of a FULL board, and the lowest it may ever sit.
 local endHome: UDim2?
+-- The two authored looks of a row: the plain Frame and its FrameHovered twin. Rows swap between these
+-- fills rather than animating — a row is a full-width strip, and scaling one reads as the list lurching.
+local restFill: Color3?
+local hoverFill: Color3?
 
 local rows: { [Player]: Frame } = {}
+local selected: Frame? = nil
 local watched: { [Player]: RBXScriptConnection } = {}
 -- Bumped by every open and close, so a reopen inside the exit animation can't be switched off by the
 -- previous close's delayed Enabled = false.
@@ -73,6 +88,23 @@ local function setLabel(row: Frame, name: string, text: string)
 	end
 end
 
+local function paint(row: Frame, lit: boolean)
+	if restFill and hoverFill then
+		row.BackgroundColor3 = if lit then hoverFill :: Color3 else restFill :: Color3
+	end
+end
+
+-- The lit row is the one whose card is up, so hovering another may tint it but must not un-tint that.
+local function selectRow(row: Frame?)
+	if selected and selected ~= row then
+		paint(selected :: Frame, false)
+	end
+	selected = row
+	if row then
+		paint(row, true)
+	end
+end
+
 local function ensureRow(p: Player): Frame?
 	local existing = rows[p]
 	if existing then
@@ -84,12 +116,20 @@ local function ensureRow(p: Player): Frame?
 	local row = (template :: Frame):Clone()
 	row.Name = "Row_" .. p.UserId
 	row.Visible = true
+	paint(row, false)
 	local hit = row:FindFirstChild("TextButton")
 	if hit and hit:IsA("GuiButton") then
-		UIAnim.bindButton(hit, { hover = ROW_HOVER, target = row })
+		hit.Active = true -- authored buttons ship Active = false, which silently swallows Activated
+		hit.MouseEnter:Connect(function()
+			paint(row, true)
+		end)
+		hit.MouseLeave:Connect(function()
+			paint(row, row == selected)
+		end)
 		hit.Activated:Connect(function()
 			UiSound.play(UiSound.OPEN, 0.45)
-			PlayerProfileController.openUserId(p.UserId, p.DisplayName, p.Name)
+			PlayerInfoPanel.toggle(p)
+			selectRow(if PlayerInfoPanel.viewing() == p then row else nil)
 		end)
 	end
 	row.Parent = list
@@ -116,6 +156,9 @@ local function repaint()
 	end
 	for p, row in rows do
 		if not live[p] then
+			if PlayerInfoPanel.viewing() == p then
+				PlayerInfoPanel.hide() -- their card outlived them
+			end
 			row:Destroy()
 			rows[p] = nil
 		end
@@ -177,6 +220,7 @@ function LeaderboardController.close()
 	end
 	gen += 1
 	local token = gen
+	PlayerInfoPanel.hide() -- the card belongs to the board; it never outlives it
 	local frame = main :: Frame
 	UIAnim.slideOut(frame, offscreenRight(frame), function()
 		if board and token == gen then
@@ -213,18 +257,20 @@ local function unwatch(p: Player)
 	refresh()
 end
 
-function LeaderboardController:Init()
-	-- The whole point of this board: the Roblox list is off for the session, and nothing turns it back
-	-- on. Unconditional, and before the lookup below — the match scoreboard needs Tab to reach it too,
-	-- so a missing authored board must not hand the key back to the core list.
-	pcall(function()
-		StarterGui:SetCoreGuiEnabled(Enum.CoreGuiType.PlayerList, false)
-	end)
+-- The cached board is only good while it is the one on screen. A ScreenGui re-copied on respawn leaves
+-- this holding an orphan: every open() then enables a board nobody can see, and Tab reads as dead.
+local function boardIsLive(): boolean
+	local pg = Players.LocalPlayer and Players.LocalPlayer:FindFirstChildOfClass("PlayerGui")
+	return board ~= nil and pg ~= nil and board:IsDescendantOf(pg)
+end
 
-	local found = UI.wait("Leaderboard", 10)
+local function resolve(wait: boolean): boolean
+	local found = UI.get("Leaderboard") or (if wait then UI.wait("Leaderboard", 10) else nil)
 	if not (found and found:IsA("ScreenGui")) then
-		warn("[Leaderboard] StarterGui.Leaderboard missing; the player list is disabled")
-		return
+		if wait then
+			warn("[Leaderboard] StarterGui.Leaderboard missing; the player list is disabled")
+		end
+		return false
 	end
 
 	local frame = found:FindFirstChild("Main")
@@ -232,21 +278,158 @@ function LeaderboardController:Init()
 	local proto = if scroll then scroll:FindFirstChild("Frame") else nil
 	if not (frame and frame:IsA("Frame") and scroll and scroll:IsA("ScrollingFrame") and proto and proto:IsA("Frame")) then
 		warn("[Leaderboard] Main.ScrollingFrame.Frame missing; the player list is disabled")
-		return
+		return false
 	end
 
 	board, main, list, template = found, frame, scroll, proto
+	table.clear(rows) -- the old rows belong to the board we just dropped
+	selected = nil
 	found.Enabled = false
-	proto.Visible = false -- the authored row is the prototype; a UIListLayout skips it while hidden
+
+	-- The hovered look is a second authored row, not a colour picked here.
+	local lit = scroll:FindFirstChild("FrameHovered")
+	restFill, hoverFill = nil, nil
+	if lit and lit:IsA("Frame") then
+		restFill, hoverFill = proto.BackgroundColor3, lit.BackgroundColor3
+	else
+		warn("[Leaderboard] ScrollingFrame.FrameHovered missing; rows won't light on hover")
+	end
+
+	-- EVERY authored Frame in the list is art (the prototype and its hovered twin), never an entry —
+	-- rows are clones named Row_<userId>, and a UIListLayout skips a hidden child. Hidden as a set
+	-- rather than one by one, so a template renamed or duplicated in Studio (FrameHovered spent a while
+	-- as a second "Frame") can't leave a ghost row sitting in the board.
+	for _, child in scroll:GetChildren() do
+		if child:IsA("Frame") and not child.Name:match("^Row_") then
+			child.Visible = false
+		end
+	end
+
+	local card = found:FindFirstChild("PlayerInfo")
+	if card and card:IsA("Frame") then
+		PlayerInfoPanel.bind(card, function()
+			selectRow(nil)
+		end)
+	else
+		warn("[Leaderboard] PlayerInfo missing; rows open nothing")
+	end
 
 	local cap = frame:FindFirstChild("End")
 	local rowLayout = scroll:FindFirstChildOfClass("UIListLayout")
+	endCap, layout, endHome = nil, nil, nil
 	if cap and cap:IsA("Frame") and rowLayout then
 		endCap, layout, endHome = cap, rowLayout, cap.Position
 	end
+	return true
+end
+
+-- Re-resolve on demand rather than only at boot, so a board lost to a respawn costs one stale press
+-- instead of the rest of the session.
+local function ensureBoard(): boolean
+	if boardIsLive() then
+		return true
+	end
+	return resolve(false)
+end
+
+-- "Nothing turns it back on" was not true: TopbarPlus re-enabled the core list whenever a dropdown icon
+-- deselected (patched out in _Icon), and Tab then opened Roblox's list instead of ours. Re-asserted
+-- rather than set once, so any future library that "restores" it loses the argument.
+local function hideCoreList()
+	pcall(function()
+		StarterGui:SetCoreGuiEnabled(Enum.CoreGuiType.PlayerList, false)
+	end)
+end
+
+function LeaderboardController:Init()
+	-- Before the lookup below — the match scoreboard needs Tab to reach it too, so a missing authored
+	-- board must not hand the key back to the core list.
+	hideCoreList()
+	resolve(true)
 end
 
 function LeaderboardController:Start()
+	-- Tab is wired FIRST, and unconditionally: it is the only way into this board, and hanging it off a
+	-- boot-time lookup meant one bad lookup cost the player their list for the whole session. The
+	-- handler re-resolves (ensureBoard) before it opens anything.
+	-- The device swap is the moment it went wrong in practice: play on a pad, put it down, press Tab on
+	-- the keyboard and the core list was back.
+	InputMode.changed(hideCoreList)
+
+	UserInputService.InputBegan:Connect(function(input: InputObject, processed: boolean)
+		if processed or input.KeyCode ~= Enum.KeyCode.Tab then
+			return
+		end
+		hideCoreList()
+		-- The match board holds Tab while racing/spectating; an exclusive context (garage, queue,
+		-- results, profile) has already blanked the screen down to itself; and training is its own room
+		-- with its own HUD. None of the three is somewhere this board may raise itself over.
+		if ScoreboardController.ownsTab() or UI.exclusiveActive() or PlayerState.isTraining() then
+			return
+		end
+		if not ensureBoard() then
+			warn("[Leaderboard] no live board to open; the authored ScreenGui is gone from PlayerGui")
+			return
+		end
+		LeaderboardController.toggle()
+	end)
+
+	-- THE STANDINGS BUTTON. Registered before the `board` bail-out below: touch and console have no Tab
+	-- at all, so this is their only way to either board, and a missing authored player list must not
+	-- also cost them the match scoreboard.
+	--
+	-- Deliberately NOT the same handler as Tab. Tab stands down when the match board owns it, because
+	-- ScoreboardController binds the key itself as a HOLD. A button has nothing to hold, so here the
+	-- match case is answered rather than declined: in a race or spectating it toggles the scoreboard,
+	-- everywhere else the player list, and the player presses one thing to see "who is winning" wherever
+	-- they are.
+	local function toggleStandings()
+		hideCoreList()
+		if ScoreboardController.ownsTab() then
+			ScoreboardController.toggle()
+			return
+		end
+		-- Same three refusals as Tab, minus the one just handled.
+		if UI.exclusiveActive() or PlayerState.isTraining() then
+			return
+		end
+		if not ensureBoard() then
+			warn("[Leaderboard] no live board to open; the authored ScreenGui is gone from PlayerGui")
+			return
+		end
+		LeaderboardController.toggle()
+	end
+
+	-- Down whenever a press would be refused, so the button is never a control that does nothing. The
+	-- match case is asked FIRST and separately: spectating raises an exclusive context that whitelists
+	-- the scoreboard on purpose, so "an exclusive is up" is not a refusal there.
+	local function syncStandingsIcon()
+		if not standingsIcon then
+			return
+		end
+		local usable = ScoreboardController.ownsTab()
+			or not (UI.exclusiveActive() or PlayerState.isTraining())
+		standingsIcon:setEnabled(usable)
+	end
+
+	standingsIcon = Icon.new()
+	standingsIcon:setImage(ICON_IMAGE)
+	standingsIcon:setImageScale(ICON_SCALE)
+	standingsIcon:modifyTheme({
+		{ "Widget", "MinimumWidth", ICON_SIZE },
+		{ "Widget", "MinimumHeight", ICON_SIZE },
+		{ "Widget", "DesiredWidth", ICON_SIZE },
+	})
+	standingsIcon:setCaption("Standings")
+	standingsIcon:setCaptionHint(Enum.KeyCode.Tab)
+	standingsIcon:align("Right")
+	standingsIcon:setOrder(ICON_ORDER)
+	standingsIcon:oneClick(true) -- momentary: each press is a toggle, with no selected state to keep in sync
+	standingsIcon.selected:Connect(toggleStandings)
+	UI.onChanged(syncStandingsIcon)
+	PlayerState.observe(syncStandingsIcon)
+	syncStandingsIcon()
+
 	if not board then
 		return
 	end
@@ -280,19 +463,6 @@ function LeaderboardController:Start()
 	end
 	Players.PlayerAdded:Connect(watch)
 	Players.PlayerRemoving:Connect(unwatch)
-
-	UserInputService.InputBegan:Connect(function(input: InputObject, processed: boolean)
-		if processed or input.KeyCode ~= Enum.KeyCode.Tab then
-			return
-		end
-		-- The match board holds Tab while racing/spectating; an exclusive context (garage, queue,
-		-- results, profile) has already blanked the screen down to itself; and training is its own room
-		-- with its own HUD. None of the three is somewhere this board may raise itself over.
-		if ScoreboardController.ownsTab() or UI.exclusiveActive() or PlayerState.isTraining() then
-			return
-		end
-		LeaderboardController.toggle()
-	end)
 end
 
 return LeaderboardController

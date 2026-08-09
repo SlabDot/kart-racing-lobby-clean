@@ -33,6 +33,7 @@ local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local Shared = ReplicatedStorage.Scripts
 local Network = require(Shared.Network)
 local RateLimit = require(Shared.RateLimit)
+local MatchLayer = require(Shared.MatchLayer)
 local Import = require(script:FindFirstAncestor("Services").Import)
 local MatchLog = Import("MatchLog")
 
@@ -66,7 +67,7 @@ end
 -- MatchLaunch -> MatchManager -> here.
 local function claimable(player: Player): boolean
 	local matchId = player:GetAttribute("MatchId")
-	if typeof(matchId) == "string" and matchId ~= "" then
+	if MatchLayer.isMatch(matchId) then
 		return false
 	end
 	if Import("MatchmakingService").HasTicket(player.UserId) then

@@ -173,6 +173,44 @@ local function refused(what: string, why: string)
 	warn(`[Garage] {what} did nothing: {why}`)
 end
 
+-- Equip whatever the tile that was just tapped selected. EQUIP ONLY — it never buys and never asks the
+-- wallet for anything. That separation is the whole point: the rail equips on tap now that the CTA's
+-- Equip button is gone, and routing a tap through onAction() would have made one click on a LOCKED
+-- tile spend Volts with no confirmation. A locked or unowned item silently does nothing here; buying
+-- is still the BUY button's job.
+function GarageActions.equipSelected()
+	local desc = S.currentKart()
+	if not desc then
+		return
+	end
+	local kartId = desc.Id
+	if Data.ownedKartSet()[kartId] ~= true then
+		return -- can't equip anything onto a kart that isn't yours; the panel is showing BUY
+	end
+	if S.subMode == "paint" then
+		local sel = S.selectedSkin
+		if sel ~= "Default" and not Data.ownsSkin(sel) then
+			return
+		end
+		if Data.equippedSkinOf(kartId) ~= sel then
+			Network:FireServer("KartSkinEquipRequest", kartId, sel)
+			GarageAudio.equipped(desc.Rarity)
+		end
+	elseif S.subMode == "skins" then
+		local sel = S.selectedModelSkin
+		if sel ~= "Default" and not Data.ownsModelSkin(sel) then
+			return
+		end
+		if Data.equippedModelSkinOf(kartId) ~= sel then
+			Network:FireServer("KartModelSkinEquipRequest", kartId, sel)
+			GarageAudio.equipped(desc.Rarity)
+		end
+	elseif DataController:Get("EquippedKart") ~= kartId then
+		Network:FireServer(equipRemote(), kartId)
+		GarageAudio.equipped(desc.Rarity)
+	end
+end
+
 function GarageActions.onAction()
 	if S.mode == "abilities" and S.subMode == "abilitySkins" then
 		local abilityId = S.currentAbility()
@@ -222,7 +260,8 @@ function GarageActions.onAction()
 		local s = KartShopConfig.skinById(S.selectedSkin)
 		if s and Data.coins() >= s.Price then
 			Network:FireServer("KartSkinBuyRequest", S.selectedSkin)
-			GarageAudio.sprayed("wrap")
+			-- Rattle only: the hiss belongs to the cans that fly in when the grant lands (GarageSpray).
+			GarageAudio.canShake()
 		else
 			GarageRefresh.denyPurchase()
 		end
@@ -232,7 +271,7 @@ function GarageActions.onAction()
 		local s = d and KartSkinConfig.skinById(d.Id, S.selectedModelSkin)
 		if s and Data.coins() >= s.Price then
 			Network:FireServer("KartModelSkinBuyRequest", d.Id, S.selectedModelSkin)
-			GarageAudio.sprayed("skin")
+			GarageAudio.canShake()
 		else
 			GarageRefresh.denyPurchase()
 		end
@@ -298,7 +337,7 @@ end
 function GarageActions.selectPaint(kartId: string, skinId: string, ownedKart: boolean, owned: boolean)
 	Telemetry.step("Garage", "SkinPreviewed", { kartId = kartId, skinId = skinId })
 	S.selectedSkin = skinId
-	GarageFocus.replaceSkin(skinId)
+	GarageFocus.sprayTo(skinId) -- the cans put it on: going spray-to-spray IS the animation
 	GarageShowroom.applyFocusVisibility()
 	GarageRefresh.refresh()
 end

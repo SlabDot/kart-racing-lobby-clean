@@ -50,11 +50,13 @@ function TrainingButtonController:Init()
 	end)
 	bind(full)
 	bind(compact)
-	-- Badge only, no press: TrainingController owns the Circle handler, because it is the one that can
-	-- see whether an interaction prompt has claimed the button first.
+	-- Badge only, no press: TrainingController owns the handler, because it is the one that can see
+	-- whether an interaction prompt has claimed the button first — and it owns WHICH button, so the
+	-- badge can't advertise one thing while the handler listens for another.
+	local TrainingController = require(script.Parent:WaitForChild("TrainingController"))
 	for _, btn in { full, compact } do
 		if btn then
-			PadHint.attach(btn, PadHint.BACK, { scale = 0.62 })
+			PadHint.attach(btn, TrainingController.LEAVE_PAD, { scale = 0.62 })
 		end
 	end
 end

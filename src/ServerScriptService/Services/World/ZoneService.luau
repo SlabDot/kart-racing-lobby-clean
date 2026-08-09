@@ -39,11 +39,17 @@ end
 
 local function compute(player: Player): string
 	local Zone = Zones.Zone
-	if str(player, MatchLayer.KART_ATTR) ~= "" then
+	-- isMatch, not `~= ""`: training now carries a layer id of its own, and it is not a match. Reading
+	-- this as Zone.Match would put every training player into the match zone and take the whole
+	-- transition system with it.
+	if MatchLayer.isMatch(str(player, MatchLayer.KART_ATTR)) then
 		return Zone.Match
 	end
-	-- Racers carry ViewMatchId too; only a viewer has one WITHOUT a match of their own.
-	if str(player, MatchLayer.VIEW_ATTR) ~= "" then
+	-- Racers carry ViewMatchId too; only a viewer has one WITHOUT a match of their own. isMatch, not
+	-- `~= ""`, for the same reason the branch above uses it: training now carries a VIEW layer of its
+	-- own ("training", so a training player receives their own broadcasts), and that is not something
+	-- anyone is spectating — reading it as one put the whole training area in the Spectate zone.
+	if MatchLayer.isMatch(str(player, MatchLayer.VIEW_ATTR)) then
 		return Zone.Spectate
 	end
 	if player:GetAttribute(Zones.TRAINING_ATTR) == true then
@@ -133,6 +139,14 @@ function ZoneService:Init()
 end
 
 function ZoneService:Start()
+	-- Every transition scrubs the player of whatever the last context did to them. Here rather than at
+	-- each call site because the call sites are the thing that forgets: abilities stayed dead for a
+	-- whole training session off one missing clear. PlayerReset owns WHAT gets cleared; this owns WHEN.
+	local PlayerReset = require(script.Parent:WaitForChild("PlayerReset"))
+	changed.Event:Connect(function(player: Player, zone: string, previous: string)
+		PlayerReset.onZoneChanged(player, zone, previous)
+	end)
+
 	Players.PlayerRemoving:Connect(function(player)
 		pending[player] = nil
 	end)

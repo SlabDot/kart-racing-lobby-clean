@@ -18,7 +18,6 @@ local MenuManager = require(script.Parent.Parent:WaitForChild("Shared"):WaitForC
 local UI = require(script.Parent.Parent:WaitForChild("Shared"):WaitForChild("UI"))
 local InputMode = require(script.Parent.Parent:WaitForChild("Shared"):WaitForChild("InputMode"))
 local Keybinds = require(script.Parent.Parent:WaitForChild("Shared"):WaitForChild("Keybinds"))
-local PadHint = require(script.Parent.Parent:WaitForChild("Shared"):WaitForChild("PadHint"))
 
 local TrainingController = {}
 
@@ -28,8 +27,12 @@ local gui: GuiObject? = nil -- SharedUI.TrainingHud frame
 local hint: TextLabel? = nil
 
 local LEAVE_KEY = Enum.KeyCode.L
--- Leaving training is a back, so it is the back button (PadHint.BACK owns which one that is).
-local LEAVE_PAD = PadHint.BACK
+-- NOT PadHint.BACK any more. You are sitting in a drivable kart the whole time you are in here, and L1
+-- drifts now — so the back button was throwing you out of the area every time you tried to take a
+-- corner. Down completes the training D-pad cluster (Up = ability, Left = kart, Down = leave); the
+-- lobby shortcut on it stands down while you hold a kart, which in here you always do.
+local LEAVE_PAD = Enum.KeyCode.DPadDown
+TrainingController.LEAVE_PAD = LEAVE_PAD -- the exit button badges it; one owner for which button this is
 
 -- The bar is authored with the KEYBOARD keys baked into its text, which left a controller reading
 -- "[M] Kart [T] Ability" — three keys it does not have. Every entry names the module that owns the

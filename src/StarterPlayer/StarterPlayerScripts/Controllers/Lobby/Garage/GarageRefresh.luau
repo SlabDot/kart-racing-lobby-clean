@@ -199,6 +199,10 @@ local function setCta(opts: {
 			title.Text = Money.robux(robuxPrice)
 		end
 	end
+	-- EQUIP stays on the KART strip and is gone on sprays / skins, which is why it is a per-call flag
+	-- rather than a rule in here: those two strips equip on TAP and carry the tick on the tile itself
+	-- (SlotHolder.Equipped), so a button describing whichever tile is focused would be a second, worse
+	-- answer. The kart strip keeps the button and does not equip on tap.
 	show(S.equipWidget, opts.owned and opts.equip ~= false)
 	show(S.previewWidget, opts.owned and opts.preview == true)
 	-- Retired: EQUIP standing where the buy pair was already says you own it, so the chip was a
@@ -239,6 +243,29 @@ local function skinDescription(kartId: string, kartDesc: any): string
 		return (skin and skin.Description) or (kartDesc and kartDesc.Description) or ""
 	end
 	return (kartDesc and kartDesc.Description) or ""
+end
+
+-- Title + art for the same focus the description follows. Without this the panel named the KART while
+-- describing the focused paint/skin, so an owned one read "Kart 5" over someone else's copy. "Default"
+-- is the kart's own look, so it keeps the kart's name and art.
+local function skinDisplay(kartId: string, kartDesc: any): (string, string?)
+	local name = (kartDesc and kartDesc.Name) or kartId
+	local image = if kartDesc then GarageRefresh.kartTileImage(kartDesc) else nil
+	if S.subMode == "paint" and S.selectedSkin ~= "Default" then
+		local skin = KartShopConfig.skinById(S.selectedSkin)
+		if skin then
+			name = skin.Name
+		end
+	elseif S.subMode == "skins" and S.selectedModelSkin ~= "Default" then
+		local skin = KartSkinConfig.skinById(kartId, S.selectedModelSkin)
+		if skin then
+			name = skin.Name
+			if type(skin.Icon) == "string" and #skin.Icon > 0 then
+				image = skin.Icon
+			end
+		end
+	end
+	return name, image
 end
 
 -- Can't afford it. The balance is what's wrong, so the balance is what reacts, and the balance is the
@@ -330,17 +357,19 @@ local function refreshKart()
 			robux = { kind = "Karts", id = kartId },
 			volts = KartShopConfig.priceOf(kartId),
 		})
+	-- No EQUIP on these two: the tile IS the button here (tap equips) and the tick on it says which one
+	-- is on. The buy half is untouched, so a locked wrap or skin still shows its price.
 	elseif S.subMode == "paint" then
 		setCta({
 			owned = true,
+			equip = false,
 			equipped = Data.skinIsWorn(kartId, Data.equippedSkinOf(kartId), S.selectedSkin),
-			labelOff = "Equip", labelOn = "Unequip",
 		})
 	elseif S.subMode == "skins" then
 		setCta({
 			owned = true,
+			equip = false,
 			equipped = Data.skinIsWorn(kartId, Data.equippedModelSkinOf(kartId), S.selectedModelSkin),
-			labelOff = "Equip", labelOn = "Unequip",
 		})
 	else
 		setCta({
@@ -351,18 +380,27 @@ local function refreshKart()
 		})
 	end
 
-	setDual(S.nameLabel, S.nameShadow, desc.Name)
+	local focusName, focusImage = skinDisplay(kartId, desc)
+	setDual(S.nameLabel, S.nameShadow, focusName)
 	setDual(S.descLabel, S.descShadow, skinDescription(kartId, desc))
 	if S.iconLabel then
 		-- Same split as the tiles: desc.Icon is an emoji, not an asset, so it must not go in the
 		-- image slot. Falls back to a skin's icon when the kart has no art of its own.
-		IconBadge.apply(S.iconLabel, GarageRefresh.kartTileImage(desc), desc.Icon or "🏎️")
+		IconBadge.apply(S.iconLabel, focusImage, desc.Icon or "🏎️")
 	end
+	local paintSkin = if S.subMode == "paint" and S.selectedSkin ~= "Default"
+		then KartShopConfig.skinById(S.selectedSkin) else nil
 	if S.cardGlow then
-		setAccent(rarity)
+		setAccent(if paintSkin then paintSkin.Color else rarity)
 	end
 
-	if owned then
+	if owned and paintSkin then
+		-- A paint has no tier (KartSkinConfig gives Rarity to model skins only), so the line says what
+		-- the panel is describing instead of borrowing the kart's tier. Matches the locked view's
+		-- "🔒 Paint", and the swatch colour is the accent.
+		setDual(S.rarityText, S.rarityShadow, "Paint")
+		setRarityAccent(paintSkin.Color)
+	elseif owned then
 		setDual(S.rarityText, S.rarityShadow, shownRarity)
 		setRarityTier(shownRarity)
 	else
@@ -584,6 +622,10 @@ local function refreshSkinBuy(name: string, subtitle: string, rarity: string?, a
 	-- panel was leaving whatever the last item wrote sitting under the price.
 	local desc = S.currentKart()
 	setDual(S.descLabel, S.descShadow, skinDescription(desc and desc.Id or "", desc))
+	if S.iconLabel then
+		local _, image = skinDisplay(desc and desc.Id or "", desc)
+		IconBadge.apply(S.iconLabel, image, (desc and desc.Icon) or "🏎️")
+	end
 	if rarity then
 		setRarityTier(rarity)
 	else
@@ -610,13 +652,13 @@ local function lockedPaintFocus(): { name: string, color: Color3, price: number 
 	return s and { name = s.Name, color = s.Color, price = s.Price }
 end
 
-local function lockedModelSkinFocus(): { name: string, rarity: string, price: number }?
+local function lockedModelSkinFocus(): { name: string, rarity: string, price: number, from: string? }?
 	if S.subMode ~= "skins" or S.selectedModelSkin == "Default" or Data.ownsModelSkin(S.selectedModelSkin) then
 		return nil
 	end
 	local desc = S.currentKart()
 	local s = desc and KartSkinConfig.skinById(desc.Id, S.selectedModelSkin)
-	return s and { name = s.Name, rarity = s.Rarity, price = s.Price }
+	return s and { name = s.Name, rarity = s.Rarity, price = s.Price, from = KartSkinConfig.obtainedFrom(s) }
 end
 
 -- The one bottom tile currently selected (kart index / ability index / chosen paint / chosen skin).
@@ -773,30 +815,39 @@ local function styleRailButtons()
 	-- Abilities are the exception: skins are the ONLY thing to customise there, so a CUSTOMIZE press
 	-- that can only ever land on skins is a wasted click. SKINS stands in for it in browse and hands the
 	-- slot back to the toggle (now reading BACK) once the strip is open — one button, either way.
+	-- THE ROW IS A SLOT SWAP. Pressing a door replaces THAT DOOR with BACK and leaves the other one
+	-- standing, so karts read Skins·Sprays browsing, Back·Sprays inside skins, Skins·Back inside
+	-- sprays. The other door stays because it is the way ACROSS -- switching strips is one press, not
+	-- back-then-in.
+	--
+	-- Back lands in the right slot on its own: the row is a UIListLayout on SortOrder = LayoutOrder
+	-- (Skins 0, Back 1, Sprays 2) and a list only lays out VISIBLE children, so hiding Skins puts Back
+	-- first and hiding Sprays puts it second. Nothing here positions anything.
+	--
+	-- OWNERSHIP DOES NOT HIDE THEM. A locked kart keeps both doors on the row and the press REFUSES
+	-- with a toast (GarageHud.refuseLocked) instead: a control that vanishes cannot tell you why it
+	-- vanished, and "you don't own this, buy it first" is the one thing worth saying at that moment.
+	-- It also stops a locked kart showing an empty row, which read as the UI being broken.
 	if S.railSkins then
-		S.railSkins.Visible = if abilities then not customising else customising
+		S.railSkins.Visible = if customising then S.subMode ~= "skins" and S.subMode ~= "abilitySkins" else true
 	end
 	-- Paints are kart finishes and mean nothing on an ability, so the ability side customises with skins
-	-- alone.
+	-- alone. They also mean nothing on a SKINNED kart: a model skin swaps the whole body for one wearing
+	-- its own art, so there are no colour roles left for a wrap to repaint.
+	--
 	if S.railPaint then
-		S.railPaint.Visible = customising and not abilities
+		S.railPaint.Visible = not abilities and (if customising then S.subMode ~= "paint" else true)
 	end
-	-- ONE writer for the grey, because two answers land on the same pixels: "you are not in this strip"
-	-- and "this strip is not available". A model skin swaps the whole body for one wearing its own art,
-	-- so there are no colour roles left for a wrap to repaint and PAINT is refused outright on a skinned
-	-- kart. Left visible and clickable either way — the press answers with the deny cue (GarageHud), and
-	-- a button that vanishes reads as a bug.
-	local function setRailGrey(b: GuiObject?, grey: boolean)
-		if not b or b:GetAttribute("_garageGrey") == grey then
-			return
+	-- NEITHER DOOR IS EVER GREYED. Sprays used to grey on a skinned kart because a wrap had no colour
+	-- roles to repaint there; entering the strip now takes the skin off for the duration instead, so
+	-- there is nothing left to refuse. Anything greyed by an earlier build is cleared once — a button
+	-- styled before this change would otherwise keep a washed-out ramp no rule can take off again.
+	for _, b in { S.railSkins, S.railPaint } do
+		if b and b:GetAttribute("_garageGrey") ~= nil then
+			setGreyed(b, false)
+			b:SetAttribute("_garageGrey", nil)
 		end
-		b:SetAttribute("_garageGrey", grey)
-		setGreyed(b, grey)
 	end
-	setRailGrey(S.railPaint, S.paintBlocked() or S.subMode ~= "paint")
-	-- On the ability side SKINS is a way IN, never a state (it stands in for CUSTOMIZE there), so it is
-	-- never the greyed half of a pair — there is no pair.
-	setRailGrey(S.railSkins, if abilities then false else S.subMode ~= "skins")
 	-- The outline the selected one used to wear is nobody's now: clear it once, or a button that was lit
 	-- when this shipped keeps a border the row no longer has a use for.
 	for _, b in { S.railSkins, S.railPaint } do
@@ -882,27 +933,39 @@ end
 -- Top mode bar. ABILITIES stays lit across the whole ability browser, skins strip included — the strip
 -- is a sub-mode of that browser, not a third place to be.
 --
+-- The art ships BOTH looks as named gradients (Selected / Unselected) on the tab AND on its Title, so
+-- selection is a SWITCH, not a recolour: enable one pair, disable the other. The KARTS tab is magenta
+-- selected and grey unselected, ABILITIES cyan and grey — none of which code has to know.
+--
+-- setGreyed is deliberately not used here any more. It WRITES UIGradient.Color, so it would repaint
+-- the very ramps the art is switching between and the two would fight over the same pixels — the tab
+-- would come back from a grey-out wearing a derived grey instead of the authored one.
+--
 -- Unlike the rail, BOTH tabs keep their authored black border: a tab that loses its outline entirely
--- stops reading as a button and the bar looks like one control beside an empty slot. Selection is
--- carried by the white InnerStroke and the colour returning to the loser's grey.
+-- stops reading as a button and the bar looks like one control beside an empty slot.
 local function styleTabs()
 	local abilities = S.mode == "abilities"
 	local function st(b: ImageButton?, active: boolean)
-		local changed = setActiveStroke(b, active, "InnerStroke")
-		if not (changed and b) then
-			return
-		end
-		setGreyed(b, not active)
+		-- Unconditional, and BEFORE the stroke: gating it on the stroke having changed would skip the
+		-- switch entirely on art that ships no InnerStroke to change.
+		StateArt.toggle(b, active, "Selected", "Unselected")
+		setActiveStroke(b, active, "InnerStroke")
+		-- Both tabs stay fully hoverable, including the one you are on: the row keeps feeling alive
+		-- under the cursor. Only the PRESS is dead on the active tab, and that is gated at the handler
+		-- (GarageHud) rather than by making the button non-interactive here — Interactable = false
+		-- would take the hover down with it, which is the thing we want to keep.
 	end
 	st(S.tabKarts, not abilities)
 	st(S.tabAbilities, abilities)
 end
 
--- The authored Buttons.Customize is ONE button doing two jobs: CUSTOMIZE in the browse stage, BACK
--- once you are inside it.
+-- The current art ships a dedicated BACK button, so there is nothing to relabel: it only ever shows
+-- inside a strip and only ever says one thing. The swap is kept for the older art, where ONE button
+-- carried both faces — detected by the button's own name rather than by a flag, so a revert needs no
+-- code change. Writing "Customize" onto a button called Back is exactly the bug this guards.
 local function paintCustomiseToggle()
 	local btn = S.card.customiseToggle
-	if not btn then
+	if not btn or btn.Name == "Back" then
 		return
 	end
 	local back = S.card.stage == "customise"
@@ -951,7 +1014,10 @@ function GarageRefresh.updateStageButtons()
 	local abilities = S.mode == "abilities"
 	local toggle = S.card.customiseToggle
 	if toggle then
-		toggle.Visible = if abilities then not browse else ((not browse) or owned)
+		-- BACK is the way OUT and nothing else now, so it exists only inside a strip — on both tabs.
+		-- The way IN is the Skins / Sprays pair itself (styleRailButtons), which is why this no longer
+		-- has to show in browse on the kart side and no longer carries the ownership condition.
+		toggle.Visible = not browse
 		paintCustomiseToggle()
 	end
 	-- The CTA's separate pair predates that toggle and does the same two jobs; it only shows while the
@@ -1016,7 +1082,7 @@ local function playFocusSwap(dir: number, strong: boolean, silent: boolean)
 	-- characterful once a minute reads as the panel thrashing when you are picking through a roster.
 	-- A tab switch (strong) still gets more than a step within one list.
 	local push = if strong then 26 else 14
-	local gap = if strong then 0.035 else 0.02
+	local gap = if strong then 0.018 else 0.01
 	if info then
 		-- Scale-only re-seat, NOT riseIn: riseIn fades the whole subtree, and the cascade below fades
 		-- these same children from its own loop — two RenderStepped writers on one transparency, with
@@ -1033,7 +1099,7 @@ local function playFocusSwap(dir: number, strong: boolean, silent: boolean)
 	-- The icon carries the identity, so it spins in rather than just appearing.
 	if S.iconLabel then
 		S.iconLabel.Rotation = if strong then -40 else -22
-		UIAnim.springTo(S.iconLabel, { Rotation = 0 }, { 0.45, 4 })
+		UIAnim.springTo(S.iconLabel, { Rotation = 0 }, { 0.45, 8 })
 		UIAnim.punch(S.iconLabel, if strong then 1.4 else 1.25)
 	end
 	-- No rim-flash on the card: UIAnim.flash hangs a bright UIStroke on the panel, and the authored
@@ -1078,7 +1144,10 @@ function GarageRefresh.refresh()
 		if paint then
 			refreshSkinBuy(paint.name, "🔒 Paint", nil, paint.color, paint.price, { kind = "Paints", id = S.selectedSkin })
 		elseif model then
-			refreshSkinBuy(model.name, "🔒 " .. model.rarity, model.rarity, RarityConfig.color(model.rarity),
+			-- A skin no button can sell (a gamepass one) says where it DOES come from, or the card
+			-- is a rarity line over two hidden buttons and no way to tell what to do about it.
+			local subtitle = if model.from then `🔒 {model.rarity} · {model.from}` else "🔒 " .. model.rarity
+			refreshSkinBuy(model.name, subtitle, model.rarity, RarityConfig.color(model.rarity),
 				model.price, { kind = "ModelSkins", id = S.selectedModelSkin })
 		else
 			refreshKart()
@@ -1110,6 +1179,15 @@ function GarageRefresh.refresh()
 	styleRailButtons()
 	GarageRefresh.updateStageButtons()
 	GarageRefresh.styleTiles()
+	-- The padlock and the EQUIPPED tick are per-TILE answers, and this is the only thing that runs
+	-- after the profile replicates: equipping fires a remote and the new value arrives a round trip
+	-- later, so repainting at press time would paint the OLD answer and the tick would sit on the
+	-- previous item. Re-asking here is also what a purchase already relied on — it just never had a
+	-- caller on the equip path, which is why the tick never moved.
+	--
+	-- Lazy require: GarageNav builds the tiles and requires this module, so taking GarageTiles at the
+	-- top would close that loop.
+	require(script.Parent:WaitForChild("GarageTiles")).repaintLocks()
 	scrollToSelected()
 	if swapped then
 		playFocusSwap(dir, strong, isKart)

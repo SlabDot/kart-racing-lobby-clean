@@ -81,7 +81,7 @@ local function bind(player: Player)
 			return
 		end
 		local matchId = player:GetAttribute(MatchLayer.KART_ATTR)
-		if typeof(matchId) == "string" and matchId ~= "" then
+		if MatchLayer.isMatch(matchId) then
 			return
 		end
 		task.defer(function()

@@ -1,7 +1,7 @@
 --!strict
 
 --@title: DataTemplate
---@author: wharkk
+--@author: Catalinz9 <P
 --@date: 04/22/26
 --[[@description:
 	Per-player persistent data schema. Cloned for new profiles and
@@ -36,6 +36,11 @@ return {
 	-- Lifetime SECONDS connected, credited by PlaytimeService — time in the lobby counts, not just
 	-- time racing. Feeds the "Time Played" leaderboard.
 	Playtime = 0,
+
+	-- Redeemed code name -> os.time() it was used. Keyed by name rather than kept as a list so the
+	-- "already used this" check is a lookup, and so a code retired from CodeConfig still blocks a
+	-- second redemption by anyone who had it.
+	RedeemedCodes = {},
 
 	-- Current consecutive-win streak: +1 per won round, reset to 0 on a non-win. Feeds the
 	-- "Win Streaks" leaderboard + the streak fire-flame.
@@ -122,6 +127,13 @@ return {
 	-- Missing = the kart's own model. Config: RS.Config.KartSkinConfig. Cosmetic only (stats unchanged).
 	EquippedKartModelSkins = {} :: { [string]: string },
 	OwnedKartModelSkins = { "Kart5_HotShot" } :: { string },  -- global model-skin ids unlocked/granted. TEMP: seeded with the demo skin so it's testable; gate behind a real unlock later.
+
+	-- Cosmetics the player has actually LOOKED AT in the garage, as "<OwnedListKey>:<id>" entries
+	-- (Scripts.CosmeticNew). The garage badges owned-minus-this, so a spray from a crate keeps its dot
+	-- until it is clicked, across rejoins. Seeded rather than defaulted empty: a profile that predates
+	-- this would otherwise read its whole wardrobe as new, hence the flag below.
+	SeenCosmetics = {} :: { string },
+	CosmeticsSeeded = false,
 
 	-- Generic item inventory (see Config.ItemConfig): itemId -> quantity. Holds crates,
 	-- consumables, materials, cosmetics. Equipped cosmetics use the Equipped* fields above.

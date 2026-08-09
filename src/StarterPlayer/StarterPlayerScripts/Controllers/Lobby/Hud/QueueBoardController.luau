@@ -4,9 +4,10 @@
 	LobbyUI.QueueBoard card, cloned per station into the board's own list layout. Pressing Join stands you
 	on a free pad of that station; the VS between the teams counts a filling station down.
 	Driven by the "QueueSnapshot" broadcast from LobbyQueueService; the station YOU are standing in is
-	left out, because that one is already the JoinNoti card VsHudController raises.
-	The authored geometry is the design: nothing here writes a card's Size or the board's Position. The
-	one measurement code owns is the avatar footprint, which the art draws differently per team size. ]]
+	left out, because that one is already the QueueCard VsHudController raises.
+	The authored geometry is the design: nothing here writes a card's Size or the board's Position. Code
+	owns two measurements — the avatar footprint, which the art draws differently per team size, and the
+	share of the row each team box takes once a station has more than the two the card authors. ]]
 
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
@@ -23,12 +24,6 @@ local QueueBoardController = {}
 
 local player = Players.LocalPlayer
 
--- Avatar footprint per card, keyed by how many players the station seats. Authored values — a 1v1 card
--- fills its team box with one head, a 4v4 packs eight — so they are copied, never derived.
-local PICTURE_2 = UDim2.fromScale(1, 1)
-local PICTURE_4 = UDim2.fromScale(0.6, 0.7)
-local PICTURE_MANY = UDim2.fromScale(0.55, 0.55)
-
 local MAX_CARDS = 4 -- what the board's authored height holds
 
 local COUNT_FROM = 3 -- seconds left when a filling station starts counting down out loud
@@ -42,41 +37,82 @@ local TILE_PUNCH = 1.2
 local COUNT_PUNCH = 1.25
 local GLOW_MULT, GLOW_PERIOD = 1.035, 0.8
 
+-- The authored row, as fractions of the CARD's width: the span the teams share (gaps included), the gap
+-- itself, one VS between a pair, and the height of a team box.
+local ROW_SPAN = 0.92
+local GAP = 0.02
+local VS_W = 0.2387
+local BOX_H = 0.2427
+
 local board: Frame
 local cardTemplate: Frame
+local sideTemplate: Frame
+local separatorTemplate: TextLabel
 local vsText = "VS"
 
 -- Live cards, keyed by station name so a repaint reuses them (a rebuild every snapshot would restart
 -- every avatar load and every animation on the board).
 type Entry = {
 	frame: Frame,
-	drawn: { [string]: { number } }, -- roster last painted per side, so only a slot that FILLS pops
+	sides: { Frame }, -- one team box per pad, in draw order
+	seps: { TextLabel }, -- the VS between each pair; all of them carry the countdown
+	drawn: { { number } }, -- roster last painted per side, so only a slot that FILLS pops
 	spoken: number?, -- last second announced, so 3-2-1 chirps once per number rather than per snapshot
 	sawIdle: boolean, -- this card has been seen NOT counting; until then its countdown is silent
 	glow: (() -> ())?,
 }
 local cards: { [string]: Entry } = {}
 
-local function pictureSize(seats: number): UDim2
-	if seats <= 2 then
-		return PICTURE_2
-	elseif seats <= 4 then
-		return PICTURE_4
-	end
-	return PICTURE_MANY
+-- How the tiles inside one team box stack. The art packs a 4-team into 2x2 rather than a strip, and a
+-- box only wraps at the width code gives it, so the same shape has to be picked here.
+local function tileGrid(teamSize: number): (number, number)
+	local perRow = math.ceil(math.sqrt(teamSize))
+	return perRow, math.ceil(teamSize / perRow)
 end
 
-local function sideOf(card: Frame, name: string): Frame?
+-- One avatar footprint for the whole card, as a fraction of a team box's HEIGHT: tall enough to fill
+-- the box, narrow enough that every box and separator still sits inside the row.
+-- Height is deliberately the unit. Every box is AutomaticSize.X, so its width is whatever its tiles add
+-- up to — a tile measured against its own box's width is a feedback loop, and it resolved differently
+-- on cards with identical authored numbers.
+local function tileScale(sides: number, teamSize: number): number
+	local perRow, rows = tileGrid(teamSize)
+	local vs = VS_W * 2 / sides
+	local box = (ROW_SPAN - (vs + GAP * 2) * (sides - 1)) / sides
+	return math.min(1 / rows, box / (perRow * BOX_H))
+end
+
+local function rowOf(card: Frame): Frame?
 	local row = card:FindFirstChild("Frame")
-	local side = row and row:FindFirstChild(name)
-	return (side and side:IsA("Frame")) and side or nil
+	return (row and row:IsA("Frame")) and row or nil
 end
 
--- Grow/shrink a side to `n` avatars, cloned from the designer's own Picture.
-local function tilesOf(holder: Frame, n: number): { ImageLabel }
-	local out: { ImageLabel } = {}
+-- The row's own children ARE the sides: a Frame is a team box, a TextLabel is a separator. Read that
+-- way rather than by name so a cloned third side needs no name nobody would recognise.
+local function readRow(card: Frame): ({ Frame }, { TextLabel })
+	local sides: { Frame } = {}
+	local seps: { TextLabel } = {}
+	local row = rowOf(card)
+	for _, c in (row and row:GetChildren() or {}) do
+		if c:IsA("TextLabel") then
+			table.insert(seps, c)
+		elseif c:IsA("Frame") then
+			table.insert(sides, c)
+		end
+	end
+	local function byOrder(a: GuiObject, b: GuiObject)
+		return a.LayoutOrder < b.LayoutOrder
+	end
+	table.sort(sides, byOrder)
+	table.sort(seps, byOrder)
+	return sides, seps
+end
+
+-- Grow/shrink a side to `n` avatars, cloned from the designer's own PlayerHolder.
+local function tilesOf(holder: Frame, n: number): { Frame }
+	local out: { Frame } = {}
 	for _, c in holder:GetChildren() do
-		if c:IsA("ImageLabel") then
+		if c:IsA("Frame") and c.Name == "PlayerHolder" then
 			table.insert(out, c)
 		end
 	end
@@ -98,12 +134,77 @@ local function tilesOf(holder: Frame, n: number): { ImageLabel }
 	return out
 end
 
-local function fillTile(tile: ImageLabel, uid: number?, size: UDim2)
+-- The tile is the QueueCard's PlayerHolder: an occupied slot wears the headshot, a free one falls back to
+-- the authored Empty dots rather than vanishing.
+local function fillTile(tile: Frame, uid: number?, scale: number)
 	local occupied = uid ~= nil and uid ~= 0
-	tile.Size = size
-	tile.Visible = occupied
-	if occupied then
-		tile.Image = string.format("rbxthumb://type=AvatarHeadShot&id=%d&w=150&h=150", uid :: number)
+	tile.SizeConstraint = Enum.SizeConstraint.RelativeYY
+	tile.Size = UDim2.fromScale(scale, scale)
+	tile.Visible = true
+
+	local avatar = tile:FindFirstChild("Avatar")
+	if avatar and avatar:IsA("ImageLabel") then
+		avatar.Visible = occupied
+		if occupied then
+			avatar.Image = string.format("rbxthumb://type=AvatarHeadShot&id=%d&w=150&h=150", uid :: number)
+		end
+	end
+	for name, shown in { Shine = occupied, Empty = not occupied } do
+		local part = tile:FindFirstChild(name)
+		if part and part:IsA("GuiObject") then
+			part.Visible = shown
+			if name == "Empty" then
+				UIAnim.dots(part, shown)
+			end
+		end
+	end
+end
+
+-- Grow/shrink a card to `n` team boxes, then re-lay the row: N boxes and N-1 separators, sharing the
+-- span the designer drew for two.
+local function setSideCount(entry: Entry, n: number, teamSize: number)
+	local row = rowOf(entry.frame)
+	if not row then
+		return
+	end
+	while #entry.sides > n do
+		local last = table.remove(entry.sides)
+		if last then
+			last:Destroy()
+		end
+		table.remove(entry.drawn)
+	end
+	while #entry.sides < n do
+		local side = sideTemplate:Clone()
+		side.Parent = row
+		table.insert(entry.sides, side)
+		table.insert(entry.drawn, {})
+	end
+
+	local wanted = math.max(n - 1, 0)
+	while #entry.seps > wanted do
+		local last = table.remove(entry.seps)
+		if last then
+			last:Destroy()
+		end
+	end
+	while #entry.seps < wanted do
+		local sep = separatorTemplate:Clone()
+		sep.Parent = row
+		table.insert(entry.seps, sep)
+	end
+
+	-- A box's width is only ever its authored MINIMUM (AutomaticSize.X), and that minimum is also what
+	-- makes the tiles inside it wrap. So it is written as exactly one row of them.
+	local perRow = tileGrid(teamSize)
+	local box = perRow * tileScale(n, teamSize) * BOX_H
+	for i, side in entry.sides do
+		side.LayoutOrder = (i - 1) * 2
+		side.Size = UDim2.fromScale(box, side.Size.Y.Scale)
+	end
+	for i, sep in entry.seps do
+		sep.LayoutOrder = (i - 1) * 2 + 1
+		sep.Size = UDim2.fromScale(VS_W * 2 / n, sep.Size.Y.Scale)
 	end
 end
 
@@ -133,7 +234,12 @@ local function makeCard(stationName: string): Entry
 	UIAnim.fadeTree(card, 1, 0)
 	UIAnim.punch(card, ENTER_SCALE)
 	UIAnim.fadeTree(card, 0)
-	return { frame = card, drawn = {}, spoken = nil, sawIdle = false }
+	local sides, seps = readRow(card)
+	local drawn: { { number } } = {}
+	for _ in sides do
+		table.insert(drawn, {})
+	end
+	return { frame = card, sides = sides, seps = seps, drawn = drawn, spoken = nil, sawIdle = false }
 end
 
 local function stopGlow(entry: Entry)
@@ -156,12 +262,12 @@ local function dropCard(entry: Entry)
 	end)
 end
 
-local function paintSide(entry: Entry, name: string, members: { number }, teamSize: number, size: UDim2, silent: boolean)
-	local holder = sideOf(entry.frame, name)
+local function paintSide(entry: Entry, index: number, members: { number }, teamSize: number, size: number, silent: boolean)
+	local holder = entry.sides[index]
 	if not holder then
 		return
 	end
-	local before = entry.drawn[name] or {}
+	local before = entry.drawn[index] or {}
 	local after: { number } = {}
 	for i, tile in tilesOf(holder, teamSize) do
 		local uid = members[i] or 0
@@ -175,30 +281,27 @@ local function paintSide(entry: Entry, name: string, members: { number }, teamSi
 			UiSound.play(CUE_JOIN, CUE_JOIN_VOL, CUE_JOIN_PITCH)
 		end
 	end
-	entry.drawn[name] = after
+	entry.drawn[index] = after
 end
 
 local function paint(entry: Entry, info: any, silent: boolean): (boolean, number?)
 	local card = entry.frame
 	local teamSize = math.max(tonumber(info.teamSize) or 1, 1)
 	local teamCount = math.max(tonumber(info.teamCount) or 1, 1)
-	local size = pictureSize(teamSize * teamCount)
+	local size = tileScale(teamCount, teamSize)
 	local pads = info.pads or {}
 
-	-- The authored card draws exactly two sides. A station with more pads than that is shown as the
-	-- first two — a 1v1v1 board card reads "who's in it", and the strip on your own screen is the one
-	-- that has to be exact.
-	for i, name in { "Left", "Right" } do
-		paintSide(entry, name, pads[i] or {}, teamSize, size, silent)
+	setSideCount(entry, teamCount, teamSize)
+	for i = 1, teamCount do
+		paintSide(entry, i, pads[i] or {}, teamSize, size, silent)
 	end
 
 	local countdown = tonumber(info.countdown)
 	local starting = countdown ~= nil and info.starting == true
 	local counting = starting and (countdown :: number) <= COUNT_FROM and (countdown :: number) > 0
-	local row = card:FindFirstChild("Frame")
-	local versus = row and row:FindFirstChild("Versus")
-	if versus and versus:IsA("GuiObject") then
-		ShadowText.set(versus, if counting then tostring(countdown) else vsText)
+	local word = if counting then tostring(countdown) else vsText
+	for _, versus in entry.seps do
+		ShadowText.set(versus, word)
 		if counting and entry.spoken ~= countdown then
 			UIAnim.punch(versus, COUNT_PUNCH)
 		end
@@ -294,19 +397,22 @@ function QueueBoardController:Init()
 	board = found :: Frame
 	cardTemplate = (template :: Frame):Clone()
 
-	local row = cardTemplate:FindFirstChild("Frame")
-	local versus = row and row:FindFirstChild("Versus")
-	if versus and versus:IsA("TextLabel") then
-		vsText = versus.Text
-	end
 	-- Down to one avatar per side up front: paint clones back up to the station's team size, and the
 	-- mock roster the designer left in would otherwise be the floor rather than the template.
-	for _, name in { "Left", "Right" } do
-		local holder = sideOf(cardTemplate, name)
-		if holder then
-			tilesOf(holder, 1)
-		end
+	local sides, seps = readRow(cardTemplate)
+	for _, holder in sides do
+		tilesOf(holder, 1)
 	end
+	if not (sides[1] and seps[1]) then
+		warn("[QueueBoardController] the QueueBoard card has no team box or no VS; queue board disabled")
+		board = nil :: any
+		return
+	end
+	vsText = seps[1].Text
+	-- Cloned before a card ever paints: a 1v1 station DESTROYS the extra sides, and these are the only
+	-- copies left to build a 1v1v1 card back up from.
+	sideTemplate = sides[#sides]:Clone()
+	separatorTemplate = seps[#seps]:Clone()
 
 	-- Whatever the designer left in the board (the mock cards) is not state; the snapshot is.
 	for _, c in board:GetChildren() do

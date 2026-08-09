@@ -20,6 +20,7 @@ local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local Shared = ReplicatedStorage.Scripts
 local Network = require(Shared.Network)
 local RateLimit = require(Shared.RateLimit)
+local MatchLayer = require(Shared.MatchLayer)
 local Zones = require(Shared.Zones)
 local Import = require(script:FindFirstAncestor("Services").Import)
 local MatchService = Import("MatchService")
@@ -53,7 +54,7 @@ local function isFree(player: Player?): boolean
 		return false
 	end
 	local matchId = player:GetAttribute("MatchId")
-	if typeof(matchId) == "string" and matchId ~= "" then
+	if MatchLayer.isMatch(matchId) then
 		return false
 	end
 	if MatchmakingService.HasTicket(player.UserId) then

@@ -26,7 +26,6 @@ local Scripts = script.Parent.Parent:WaitForChild("Shared")
 local CameraKit = require(Scripts:WaitForChild("CameraKit"))
 local Blur = require(Scripts:WaitForChild("Blur"))
 local BootGate = require(Scripts:WaitForChild("BootGate"))
-local Notice = require(Scripts:WaitForChild("Notice"))
 local Transitions = require(Scripts:WaitForChild("Transitions"))
 
 local MatchViewController = {}
@@ -256,6 +255,53 @@ local function mapReady(pos: Vector3): boolean
 	return #Workspace:GetPartBoundsInRadius(pos, READY_RADIUS) > 0
 end
 
+-- The server holds the race start until every client has acked its track (Match.awaitMapLoaded), and
+-- this is that ack. It reports on SETTLED geometry, not on the first part to land: `mapReady` above is
+-- "enough of the map is here to point a camera at", which the stream reaches seconds before the track
+-- is actually finished arriving. Counting past the default 20-part cap is the whole point, hence the
+-- params.
+local ACK_PARAMS = OverlapParams.new()
+ACK_PARAMS.MaxParts = 400
+local ACK_SETTLE_POLLS = 3 -- consecutive unchanged counts that mean the stream has stopped growing
+local ACK_TIMEOUT = 12
+-- The grid the running ack task is working on, so a repeat phase event doesn't start a second one and
+-- a new match at a REUSED arena slot still gets a fresh ack (cleared on any non-loading phase).
+local ackPos: Vector3? = nil
+
+local function reportMapLoaded(gridPos: Vector3)
+	if ackPos == gridPos then
+		return
+	end
+	ackPos = gridPos
+	task.spawn(function()
+		local deadline = os.clock() + ACK_TIMEOUT
+		local last, stable = -1, 0
+		local settled = false
+		while os.clock() < deadline do
+			if ackPos ~= gridPos then
+				return -- the match moved on; this ack is for a grid nobody is waiting on
+			end
+			local count = #Workspace:GetPartBoundsInRadius(gridPos, READY_RADIUS, ACK_PARAMS)
+			stable = if count > 0 and count == last then stable + 1 else 0
+			if stable >= ACK_SETTLE_POLLS then
+				settled = true
+				break
+			end
+			last = count
+			task.wait(0.2)
+		end
+		-- Part of the track beats none of it: a client still filling in is better served by the race
+		-- starting than by everyone waiting on a stream that is clearly working. Nothing at all streamed
+		-- stays SILENT — that is exactly the client the gate exists to wait for, until its own ceiling.
+		if settled or last > 0 then
+			dbg("map ack", if settled then "settled" else "partial", last, "parts")
+			Network:FireServer("MapLoaded")
+		else
+			dbg("map ack: nothing streamed near the grid — staying silent")
+		end
+	end)
+end
+
 local function onRoundPhase(payload: any)
 	if type(payload) ~= "table" then
 		return
@@ -277,6 +323,14 @@ local function onRoundPhase(payload: any)
 	local pose = if type(data) == "table" then data.cameraCFrame else nil
 	local gridPos = if type(data) == "table" then data.gridPos else nil
 	dbg("phase", phase, "| pose:", typeof(pose), "| gridPos:", gridPos)
+	-- Selection and Loading both carry the grid centre; ack from whichever reaches us first (a client
+	-- that joins mid-flow, or re-syncs, only sees the later one). Any other phase means there is no
+	-- track to answer for, so the next match gets a fresh ack even at the same arena slot.
+	if typeof(gridPos) == "Vector3" and (phase == Enums.Phase.Selection or phase == Enums.Phase.Loading) then
+		reportMapLoaded(gridPos)
+	else
+		ackPos = nil
+	end
 	if phase == Enums.Phase.Voting then
 		enter("sky", nil)
 	elseif phase == Enums.Phase.Selection then
@@ -323,10 +377,9 @@ local function onRoundPhase(payload: any)
 		-- drops the blur, no lobby snap-back). The kart's parked on the grid through Loading/Countdown, so
 		-- the chase cam just frames it there until it drives at GO. During Selection the hold kept the
 		-- chase cam off so it didn't fight the blurred grid cinematic.
+		-- No "waiting for players" toast here any more: the loading screen is up over this and says it
+		-- properly, counting the players the server is actually still holding for (MatchLoadProgress).
 		handoff()
-		if phase == Enums.Phase.Loading then
-			Notice.flash("Waiting for players\226\128\166", { duration = tonumber(payload.duration) or 3 })
-		end
 	else
 		leave()
 	end

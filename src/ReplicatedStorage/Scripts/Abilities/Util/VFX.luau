@@ -70,12 +70,14 @@ function VFX.kartFlash(model: Model, color: Color3, duration: number)
 end
 
 -- Roblox's default falloff (min 10 studs, Inverse) is intimate-object range: a rocket 60 studs up the
--- track lands at a sixth of its volume. Abilities are fought at race spacing, so every one of their
--- sounds gets widened. Raise-only, so an asset that already asks for more range keeps it.
+-- track lands at a sixth of its volume. Abilities are fought at race spacing, so their range is
+-- widened -- but SET, not raised: Roblox's default RollOffMaxDistance is 10000, so a raise-only max
+-- was a no-op on every authored Sound and each one carried across the whole map, which is why a
+-- race sounded like every ability was cast next to you. Past MAX a cast is silent.
 -- The gain is on top of that: engine + tyre loops sit under the camera and drown a one-shot fired
 -- from another kart. Clamped because Volume past ~3 clips into distortion.
-local SOUND_MIN_STUDS = 90
-local SOUND_MAX_STUDS = 1200
+local SOUND_MIN_STUDS = 40 -- full volume out to here
+local SOUND_MAX_STUDS = 500
 local SOUND_GAIN = 2.2
 local SOUND_MAX_VOLUME = 3
 
@@ -87,8 +89,8 @@ end
 function VFX.tuneSound(inst: Instance): Instance
 	local function apply(s: Sound)
 		s.RollOffMode = Enum.RollOffMode.InverseTapered
-		s.RollOffMinDistance = math.max(s.RollOffMinDistance, SOUND_MIN_STUDS)
-		s.RollOffMaxDistance = math.max(s.RollOffMaxDistance, SOUND_MAX_STUDS)
+		s.RollOffMinDistance = SOUND_MIN_STUDS
+		s.RollOffMaxDistance = SOUND_MAX_STUDS
 		s.Volume = VFX.gain(s.Volume)
 	end
 	if inst:IsA("Sound") then

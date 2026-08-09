@@ -5,9 +5,9 @@
 	AbilityService. Grants/removes items through InventoryService.
 
 	Remotes:
-		ShopBuyRequest  (C->S) itemId
+		ShopBuyRequest  (C->S) itemId, qty?
 		ShopSellRequest (C->S) itemId
-		ShopResult      (S->C) action, ok, itemId, reason
+		ShopResult      (S->C) action, ok, itemId, reason, qty
 ]]
 
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
@@ -31,34 +31,38 @@ local ShopService = {}
 -- Buys/sells per second. A human taps a tile a couple of times a second; anything past this is a
 -- loop, and every one of these writes to the profile.
 local BUY_RATE = 3
+-- The largest bulk tier the shop offers. Bulk is ONE request, not N: the rate limit above would eat a
+-- ten-tap loop, and ten separate debits are ten profile writes for one player decision.
+local MAX_QTY = 10
 
-local function reply(player: Player, action: string, ok: boolean, itemId: string, reason: string?)
-	Network:FireClient("ShopResult", player, action, ok, itemId, reason or "")
+local function reply(player: Player, action: string, ok: boolean, itemId: string, reason: string?, qty: number?)
+	Network:FireClient("ShopResult", player, action, ok, itemId, reason or "", qty or 1)
 end
 
-local function buy(player: Player, itemId: string)
+local function buy(player: Player, itemId: string, qty: number)
 	if not DataService:GetProfile(player) then
-		return reply(player, "buy", false, itemId, "no-profile")
+		return reply(player, "buy", false, itemId, "no-profile", qty)
 	end
 	local cost = ItemShopConfig.costOf(itemId)
 	if not cost then
-		return reply(player, "buy", false, itemId, "not-sold")
+		return reply(player, "buy", false, itemId, "not-sold", qty)
 	end
+	local total = cost * qty
 	local volts = tonumber(DataService:Get(player, "Coins")) or 0
-	if volts < cost then
-		return reply(player, "buy", false, itemId, "not-enough-volts")
+	if volts < total then
+		return reply(player, "buy", false, itemId, "not-enough-volts", qty)
 	end
 	Analytics.funnel(player, "Purchase", "PromptShown", {
 		currency = AnalyticsConfig.CURRENCY_SOFT,
 		itemKind = "item",
 		itemId = itemId,
 	})
-	DataService:Increment(player, "Coins", -cost)
-	Analytics.spentVolts(player, cost, AnalyticsConfig.Transaction.ShopPurchase, itemId)
-	InventoryService:AddItem(player, itemId, 1, AnalyticsConfig.RewardSource.Purchase)
+	DataService:Increment(player, "Coins", -total)
+	Analytics.spentVolts(player, total, AnalyticsConfig.Transaction.ShopPurchase, itemId)
+	InventoryService:AddItem(player, itemId, qty, AnalyticsConfig.RewardSource.Purchase)
 	Analytics.funnel(player, "Purchase", "PaymentFinished")
 	Analytics.funnel(player, "Purchase", "ItemGranted")
-	reply(player, "buy", true, itemId)
+	reply(player, "buy", true, itemId, nil, qty)
 end
 
 local function sell(player: Player, itemId: string)
@@ -88,9 +92,12 @@ function ShopService:Start()
 	local buyLimit = RateLimit.New(BUY_RATE)
 	local sellLimit = RateLimit.New(BUY_RATE)
 
-	Network.OnServerEvent("ShopBuyRequest"):Connect(function(player, itemId)
+	Network.OnServerEvent("ShopBuyRequest"):Connect(function(player, itemId, qty)
 		if type(itemId) == "string" and buyLimit:CheckRate(player) then
-			buy(player, itemId)
+			-- Clamped, not validated-and-rejected: qty is decoration on a request whose real gate is the
+			-- Volts check. floor() also closes the fractional-quantity hole (0.5 of a crate at half price).
+			local n = math.clamp(math.floor(tonumber(qty) or 1), 1, MAX_QTY)
+			buy(player, itemId, n)
 		end
 	end)
 	Network.OnServerEvent("ShopSellRequest"):Connect(function(player, itemId)

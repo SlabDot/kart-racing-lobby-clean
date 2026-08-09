@@ -24,12 +24,15 @@ AbilityShopConfig.DefaultPrice = PriceConfig.DefaultVolts.Abilities
 AbilityShopConfig.Prices = PriceConfig.Volts.Abilities
 
 -- Inclusive upper bounds, ascending. Tier names must exist in RarityConfig.Tiers.
+-- Rescaled with the 50..1500 Volts ladder in PriceConfig. On the OLD bands (450/600/800) that ladder
+-- put nine of the twelve abilities in Rare and read as one grey wall of cards -- these are cut so the
+-- roster lands 4 Rare / 3 Epic / 3 Legendary / 2 Mythic. Reprice an ability and check this table.
 AbilityShopConfig.RarityBands = {
 	{ maxPrice = 0, rarity = "Common" }, -- starters: everyone owns them, so they read as the base tier
-	{ maxPrice = 450, rarity = "Rare" },
-	{ maxPrice = 600, rarity = "Epic" },
-	{ maxPrice = 800, rarity = "Legendary" },
-	{ maxPrice = math.huge, rarity = "Mythic" },
+	{ maxPrice = 150, rarity = "Rare" }, -- MiniMode, Magnetizer, SlimeThrow, TNTDrop
+	{ maxPrice = 300, rarity = "Epic" }, -- BEWARE, DiscoFever, GiantMode
+	{ maxPrice = 750, rarity = "Legendary" }, -- BalloonBoost, Invisibility, Rocket
+	{ maxPrice = math.huge, rarity = "Mythic" }, -- UFO, BlackHole
 }
 
 -- id -> tier, for an ability whose tier shouldn't follow its price. Every entry here is a place the

@@ -307,7 +307,20 @@ function SurfaceFollow.sampleSuspension(
 	wheelY: { number }?,
 	wheelHoldTicks: { number }?,
 	sizeScale: number?,
-	upNormal: Vector3?
+	upNormal: Vector3?,
+	rideUpObstacles: boolean?,
+	-- How much of the hold budget THIS call spends, in sim ticks. The sim runs at a fixed FixedDt and
+	-- passes nothing (1 call = 1 tick). A caller sampling on a render frame or a wall-clock throttle
+	-- must pass elapsed/FixedDt, or WheelHoldMaxTicks silently becomes a number of FRAMES: the hold is
+	-- what bridges a wheel dropping off a ramp lip, so a framerate-dependent one wobbles the body on
+	-- exactly the geometry it exists for.
+	holdStep: number?,
+	-- How far above the body a hit may sit before it is rejected as a step/wall rather than ground.
+	-- Defaults to WallClassify.stepClimbHeight() -- the SIM's rule for what a kart is allowed to drive
+	-- up. A VIEW has no business enforcing that: it is not deciding whether the kart MAY climb the
+	-- surface, only where the surface it is already on actually is. Applying the rule there makes the
+	-- probe refuse to see a ramp and fall through to whatever is underneath it.
+	stepCeilExtra: number?
 ): Types.SurfaceInfo
 	local START_Y = 15
 	local probeLen = START_Y + stats.GroundProbeExtra
@@ -325,12 +338,15 @@ function SurfaceFollow.sampleSuspension(
 	}
 
 	local stepCeilY = rootPosition.Y - stats.RestingYOffset * (sizeScale or 1)
-		+ WallClassify.stepClimbHeight() + 0.1
+		+ (stepCeilExtra or WallClassify.stepClimbHeight()) + 0.1
 	local function castAt(p: Vector3): RaycastResult?
 		return castGroundRay(p.X, p.Z, rootPosition, START_Y, probeLen, stepCeilY, rcParams)
 	end
 
 	local holdMax = stats.WheelHoldMaxTicks
+	-- Clamped to one full budget: a caller returning after a long gap expires the hold exactly once
+	-- rather than driving the counter arbitrarily far past it.
+	local holdInc = math.clamp(holdStep or 1, 0, holdMax + 1)
 	local liveHits: { RaycastResult? } = { nil, nil, nil, nil }
 	local livePos: { Vector3? } = { nil, nil, nil, nil }
 	-- Raw usable ground Y per wheel (live hit or held), nil on a true miss. Captured before
@@ -444,7 +460,7 @@ function SurfaceFollow.sampleSuspension(
 			-- body to ground it had already left (GroundedStep's nSup>=2 branch).
 			if wheelHoldTicks then wheelHoldTicks[i] = holdMax + 1 end
 		elseif wheelY and wheelHoldTicks then
-			wheelHoldTicks[i] = (wheelHoldTicks[i] or 0) + 1
+			wheelHoldTicks[i] = (wheelHoldTicks[i] or 0) + holdInc
 			if wheelHoldTicks[i] <= holdMax then
 				usableY = wheelY[i]  -- hold the last-good height
 			end
@@ -544,8 +560,10 @@ function SurfaceFollow.sampleSuspension(
 	-- top (driving off = the grid clears and the footprint springs back down). Clamped
 	-- to STEP_CLIMB_HEIGHT: anything taller is a wall the sweep already blocks, not
 	-- something to mount. Needs a real plane (>= 3 live corners); the synthesized
-	-- 2-wheel lean isn't a measured surface, so skip it there.
-	if groundNormal and liveCount >= 3 and groundNormal.Y > OBSTACLE_MIN_GROUND_NY then
+	-- 2-wheel lean isn't a measured surface, so skip it there. `rideUpObstacles = false` skips the
+	-- whole grid (5 casts): it only edits footprintGroundY, which a caller that takes its height from
+	-- somewhere else (a spectator drawing a replicated pose) never reads.
+	if rideUpObstacles ~= false and groundNormal and liveCount >= 3 and groundNormal.Y > OBSTACLE_MIN_GROUND_NY then
 		local cx, cy, cz, cn = 0, 0, 0, 0
 		for i = 1, 4 do
 			if livePos[i] then

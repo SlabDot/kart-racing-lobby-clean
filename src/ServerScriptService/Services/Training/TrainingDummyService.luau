@@ -18,6 +18,7 @@ local ReplicatedStorage = game:GetService("ReplicatedStorage")
 
 local Import = require(script:FindFirstAncestor("Services").Import)
 local BotDriver = Import("BotDriver")
+local DummyRider = require(script.Parent.DummyRider)
 local MatchScene = require(ReplicatedStorage.Scripts.MatchScene)
 local KartRegistry = require(ServerScriptService.Services.KartService.Registry)
 
@@ -110,6 +111,8 @@ local function registerMarkers(markers: { BasePart })
 		})
 	end
 	for _, pair in BotDriver.spawnDummies(specs) do
+		local kartId = pair.model:GetAttribute("KartId")
+		DummyRider.seat(pair.model, if typeof(kartId) == "string" then kartId else DEFAULT_KART)
 		table.insert(dummies, {
 			model = pair.model,
 			ownerId = pair.model:GetAttribute("OwnerUserId") :: number,

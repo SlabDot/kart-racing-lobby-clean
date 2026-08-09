@@ -84,6 +84,8 @@ type Bot = {
 	stuck: number,
 	lastDir: Vector3,
 	locked: boolean,
+	-- Measured d(chassis Y)/dt from the last sim tick, for the pose stream's world velocity.
+	vertRate: number?,
 	lastSend: number,
 	lastSteer: number,
 	sense: RaycastParams?, -- road-sensing feeler filter (excludes the bot's own kart)
@@ -378,7 +380,11 @@ local function stepBot(b: Bot)
 
 	-- Mirror the driver client's pre-tick setup, then run the authoritative sim.
 	Wallcast.setCurrentKart(inst.rootPart, inst.overlapProbe)
+	local prevY = state.position.Y
 	Tick.run(state, input, inst.world, inst.stats)
+	-- Same measurement OwnKartView takes: the grounded world velocity is flat without it, so a bot on
+	-- a slope would stream a vector spectators predict a flat path from (see MathUtil.worldVelocity).
+	b.vertRate = (state.position.Y - prevY) / (inst.stats.FixedDt or (1 / 60))
 	-- Pump server-stamped ability effects (slow/knockback/brakesCut/stun/fling/…) into the bot's state,
 	-- post-tick like OwnKartView does for a player, so bots actually react to abilities used on them.
 	Effects.apply(state, inst.kartModel, inst.stats)
@@ -442,14 +448,25 @@ local function writeBot(b: Bot, now: number)
 		KartRegistry.recordPose(inst, workspace:GetServerTimeNow(), state.position, state.yaw)
 		-- Enqueue; PoseBatcher flushes one packed batch per layer at the rebroadcast rate. That flush
 		-- rate also caps this dummy every-moved-frame stream for free (latest-wins per slot).
+		local bvx, bvy, bvz = MathUtil.encodePoseVel(MathUtil.worldVelocity(
+			state.onGround, state.velocity, state.velDirAngle, state.verticalVel, state.airHorizontalVel,
+			b.vertRate))
 		PoseBatcher.enqueue(b.layer or "", {
 			slot = inst.poseSlot,
 			px = px,
 			py = py,
 			pz = pz,
+			vx = bvx,
+			vy = bvy,
+			vz = bvz,
 			yaw = state.yaw,
 			collided = state.collidedThisTick,
 			driftTier = state.driftTier,
+			-- Same three cosmetic bools the human path packs (PoseBatcher Flags), so a bot's flames
+			-- and flips survive Kart_ReplicateAttrs being off exactly like a player's.
+			drift = state.drift == true,
+			onGround = state.onGround == true,
+			boost = (state.boostTimer or 0) > 0,
 			recvT = workspace:GetServerTimeNow(),
 		})
 	end
@@ -710,6 +727,28 @@ function BotDriver.pushDummy(ownerId: number, dir: Vector3, speed: number)
 				if (st.velocity or 0) < speed then
 					st.velocity = speed
 				end
+			end
+			return
+		end
+	end
+end
+
+-- Point a dummy AT something and hold a cruise. Distinct from pushDummy, which is a shove: it sets
+-- only the travel direction, and the grounded sim then pulls that back toward the kart's own heading.
+-- A locked dummy steers 0, so its heading never changes and a pushed one drives off along whatever
+-- way it spawned facing regardless of where you aim it. This turns the CHASSIS too, and holds the
+-- speed rather than only raising it. Debug rigs only (RampTestBot) -- not a gameplay path.
+function BotDriver.aimDummy(ownerId: number, dir: Vector3, speed: number)
+	for _, b in bots do
+		if b.ownerId == ownerId then
+			local flat = Vector3.new(dir.X, 0, dir.Z)
+			if flat.Magnitude > 1e-3 then
+				local u = flat.Unit
+				local yaw = math.atan2(u.Z, -u.X) -- sim forward = (-cos, 0, sin)
+				local st = b.inst.state
+				st.yaw = yaw
+				st.velDirAngle = yaw
+				st.velocity = speed
 			end
 			return
 		end

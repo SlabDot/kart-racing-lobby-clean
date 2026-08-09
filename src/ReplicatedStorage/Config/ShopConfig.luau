@@ -59,32 +59,70 @@ ShopConfig.Tabs = {
 	{ id = "Items", title = "Items", source = "items" },
 }
 
+-- Five packs, in the order the authored cards read them (Shop.Main.Volts, three on Top then two on
+-- Bottom). A pack only reaches the shelf once a developer product of the SAME name exists on the
+-- dashboard: Storefront lists by name, so a typo here is an invisible card rather than a broken one.
 ShopConfig.Products = {
+	{
+		product = "80 Volts",
+		title = "Volts Pack",
+		icon = "⚡",
+		rarity = "Common",
+		grant = { volts = 80 },
+	},
+	{
+		product = "250 Volts",
+		title = "Volts Pack",
+		icon = "⚡",
+		rarity = "Common",
+		grant = { volts = 250 },
+	},
+	{
+		product = "525 Volts",
+		title = "Volts Pack",
+		icon = "⚡",
+		rarity = "Rare",
+		grant = { volts = 525 },
+	},
+	{
+		product = "1200 Volts",
+		title = "Volts Pack",
+		icon = "⚡",
+		rarity = "Epic",
+		grant = { volts = 1200 },
+	},
+	{
+		product = "2500 Volts",
+		title = "Volts Pack",
+		icon = "💛",
+		tag = "BEST VALUE",
+		rarity = "Legendary",
+		grant = { volts = 2500 },
+	},
+	-- Retired ladders. A dashboard product cannot be deleted, only taken off sale, and an unhandled
+	-- receipt is retried forever -- so every product ever sold keeps a row here to be honoured on
+	-- arrival. `hidden` only takes it off the shelf.
 	{
 		product = "500 Volts",
 		title = "500 Volts",
 		icon = "⚡",
-		rarity = "Common",
+		hidden = true,
 		grant = { volts = 500 },
 	},
 	{
 		product = "2750 Volts",
 		title = "2750 Volts",
 		icon = "⚡",
-		tag = "+10% BONUS",
-		rarity = "Rare",
+		hidden = true,
 		grant = { volts = 2750 },
 	},
 	{
 		product = "12000 Volts",
 		title = "12000 Volts",
 		icon = "💛",
-		tag = "+20% BONUS",
-		rarity = "Epic",
+		hidden = true,
 		grant = { volts = 12000 },
 	},
-	-- Predates the packs above and may still exist on the dashboard. Kept so a receipt for it is
-	-- still honoured (an unhandled receipt is retried forever), hidden so it isn't offered again.
 	{
 		product = "100 Coins",
 		title = "100 Volts",
@@ -103,7 +141,7 @@ ShopConfig.Gamepasses = {
 		icon = "👑",
 		tag = "+250 VOLTS",
 		rarity = "Legendary",
-		grant = { volts = 250 },
+		grant = { volts = 250, modelSkins = { "Kart5_VIP" } },
 	},
 } :: { Gamepass }
 

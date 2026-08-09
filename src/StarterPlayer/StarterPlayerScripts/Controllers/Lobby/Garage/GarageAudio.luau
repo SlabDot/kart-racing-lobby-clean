@@ -12,8 +12,17 @@ local TweenService = game:GetService("TweenService")
 local Controllers = script:FindFirstAncestor("Controllers")
 local RarityConfig = require(ReplicatedStorage.Config.RarityConfig)
 local UiSound = require(Controllers:WaitForChild("Shared"):WaitForChild("UiSound"))
+local MusicController = require(Controllers:WaitForChild("Audio"):WaitForChild("MusicController"))
 
 local GarageAudio = {}
+
+-- The garage is its own room: the lobby track has no business under it, but cutting a song dead is
+-- worse than hearing it — so the Music group fades and the track goes on playing behind the silence
+-- (MusicController.SetSilenced), and you come back to where it got to. SFX are untouched: the whole
+-- point is that the podium thud, the sprays and the buys are the only things left to hear.
+local MUSIC_KEY = "Garage"
+local MUSIC_OUT = 1.1 -- slower than the entrance, so the fade outlives the panels flying in
+local MUSIC_IN = 1.6 -- slower still coming back: the lobby should swell, not snap on
 
 -- Names as they exist in ReplicatedStorage.Sounds.SoundLibrary; the shared open/close/tick come from
 -- UiSound so a panel can't drift from the rest of the game on the cues everything shares.
@@ -21,9 +30,9 @@ local THUD = "Land" -- the podium disc settling
 local BUY = "Purchase"
 local DENY = "Wrong Way" -- 0.94s race warning; the closest thing the library has to a refusal
 
--- The reveal's three channels land ~0.16-0.22s in (GarageShowroom.step), so the thud is delayed to hit
+-- The reveal's three channels land ~0.08-0.11s in (GarageShowroom.step), so the thud is delayed to hit
 -- WITH the landing instead of announcing a lift that hasn't happened yet.
-local THUD_DELAY = 0.14
+local THUD_DELAY = 0.07
 
 function GarageAudio.open()
 	UiSound.play(UiSound.OPEN, 0.55)
@@ -31,6 +40,13 @@ end
 
 function GarageAudio.close()
 	UiSound.close() -- the shared whoosh + click; the click is what cuts through the garage's fade-out
+end
+
+-- Balanced against the garage's held-resources flag, not its open/close cues: an Open that throws
+-- part-way still tears down, and the music has to come back with everything else or the lobby stays
+-- silent for the rest of the session.
+function GarageAudio.holdMusic(on: boolean)
+	MusicController:SetSilenced(MUSIC_KEY, on, if on then MUSIC_OUT else MUSIC_IN)
 end
 
 -- Stepping through the panel (an ability, a paint, a skin) -- nothing moves in the world, so this is
@@ -76,15 +92,28 @@ end
 -- Buying a WRAP or a SKIN, where the product IS paint: the can rattles, then it sprays. Replaces the
 -- generic Purchase chime on those two buys only — a kart and an ability still get the chime, so the
 -- can is what tells you which kind of thing you just bought without reading anything.
+--
+-- The two halves are separate because they belong to different moments: the rattle is the PRESS (the
+-- can being shaken, before the server has answered), and the hiss belongs to the paint actually
+-- landing — GarageSpray fires it on the frame its jets open, so the sound is what the cans are doing.
 -- `kind` picks the hiss: "wrap" and "skin" have their own so the two don't blur together.
 local SHAKE = "Spray Can Shake"
 local SPRAY = { wrap = "Spraypaint", skin = "Spray Paint v2" }
 local SPRAY_DELAY = 0.22 -- the rattle has to finish winding up before the hiss starts
 
-function GarageAudio.sprayed(kind: string)
+function GarageAudio.canShake()
 	UiSound.play(SHAKE, 0.45, nil, true)
+end
+
+function GarageAudio.hiss(kind: string?)
+	UiSound.play(SPRAY[kind or "wrap"] or SPRAY.wrap, 0.55, nil, true)
+end
+
+-- Both halves in one, for a paint that arrives with no press behind it (a crate, a gift).
+function GarageAudio.sprayed(kind: string)
+	GarageAudio.canShake()
 	task.delay(SPRAY_DELAY, function()
-		UiSound.play(SPRAY[kind] or SPRAY.wrap, 0.55, nil, true)
+		GarageAudio.hiss(kind)
 	end)
 end
 

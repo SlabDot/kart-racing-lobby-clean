@@ -30,7 +30,11 @@ local MatchScene = require(Shared:WaitForChild("MatchScene"))
 local KartRegistry = require(script.Parent.Parent:WaitForChild("Registry"))
 local PlayerReset = require(script:FindFirstAncestor("Services").Import)("PlayerReset")
 
-local DEFAULT_KART_ID = "Default"
+-- The kart every fallback lands on. MUST be a real model in KartTemplates.Base, not a stat preset:
+-- this was "Default", which has a KartConfigs row but no template, so every fallback path ended in
+-- "No Default template, cannot build kart" — i.e. the backup could only ever fail. Kart5 is the free
+-- starter every profile owns (DataTemplate.OwnedKarts), so falling back to it is always grantable.
+local DEFAULT_KART_ID = "Kart5"
 local PROFILE_WAIT_TIMEOUT = 10
 local KART_BODY_TAG = "Kart"
 local KART_PROBE_TAG = "KartProbe"
@@ -410,6 +414,13 @@ function Lifecycle.new(ctx: Context)
 		if typeof(equipped) == "string" then
 			warn(string.format("[Lifecycle] Unavailable EquippedKart %q for %s, falling back to %s",
 				equipped, player.Name, DEFAULT_KART_ID))
+		end
+		-- Re-grant as well as re-equip: the fallback is only a fallback if they own it, or the next
+		-- ownership check (shop equip, showcase) hands them back to this same branch forever.
+		if type(owned) == "table" and not table.find(owned, DEFAULT_KART_ID) then
+			local grown = table.clone(owned)
+			table.insert(grown, DEFAULT_KART_ID)
+			ctx.DataService:Set(player, "OwnedKarts", grown)
 		end
 		ctx.DataService:Set(player, "EquippedKart", DEFAULT_KART_ID)
 		return DEFAULT_KART_ID

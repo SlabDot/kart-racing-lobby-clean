@@ -89,13 +89,20 @@ local function byRarity(a, b): boolean
 	return a.name < b.name
 end
 
+local function owned(): { string }
+	local o = DataController:Get("OwnedAbilities")
+	return if type(o) == "table" then o else {}
+end
+
+-- Walk what the player OWNS, not the catalogue: AbilityEquipRequest refuses anything else
+-- ("not-owned") while the tile picks optimistically and auto-advances, so an unowned tile reads
+-- as equipped here and then races with the old loadout. No admin-only filter for the same reason
+-- the training picker skips one -- an admin ability only enters a profile by being handed over.
 local function renderSlot(slotIndex: number)
 	local items = {}
-	-- visibleIds, not playerIds: an admin-gifted ability is owned and castable but sits in no catalogue,
-	-- so listing the catalogue alone would leave it unpickable everywhere it matters.
-	for _, id in AbilityConfigs.visibleIds(DataController:Get("OwnedAbilities")) do
-		local cfg = AbilityConfigs.get(id)
-		if not cfg then continue end
+	for _, id in owned() do
+		local cfg = if type(id) == "string" then AbilityConfigs.get(id) else nil
+		if not cfg or cfg.Disabled then continue end
 		local takenElsewhere = false
 		for j = 1, slotCount() do
 			if j ~= slotIndex and slotAbilities[j] == id then
@@ -205,10 +212,16 @@ end
 -- State (isOpen / endsAt / the loadout) is set in open() the moment the phase arrives, so the
 -- countdown stays honest no matter how long this waits.
 local function present()
+	warn(("[SelProbe] present() slotCount=%d exclusive=%s"):format(slotCount(), tostring(UI.exclusiveActive())))
 	local labels = {}
 	for i = 1, slotCount() do
 		labels[i] = Keybinds.slotLabel(i)
 	end
+
+	-- Claim the screen BEFORE the selector shows itself. SelectorUI is a unit an exclusive context can
+	-- blank, and one is routinely still up when a match forms (`matchmaking` is held while queueing) —
+	-- unclaimed, the picker was hidden the frame it opened and, being SELF_OWNED, never handed back.
+	UI.setContext("selection", true, "Selection")
 
 	-- The whole layout lives in StarterGui.ModalUI.SelectorUI.KartSelector (design it there).
 	GridSelector.open({
@@ -234,6 +247,8 @@ local function present()
 end
 
 local function open(duration: number?)
+	warn(("[SelProbe] open() bound=%s isOpen=%s voteActive=%s dur=%s")
+		:format(tostring(GridSelector.isBound()), tostring(isOpen), tostring(UI.contextActive("vote")), tostring(duration)))
 	if not GridSelector.isBound() then return end
 	-- Idempotent: a re-sync or duplicate Selection broadcast must NOT reset us to the first
 	-- tab (that was the "loops back to the first" bug). Just refresh the timer and bail.
@@ -273,6 +288,7 @@ function close()
 	slotAbilities = {}
 	activeSlot = 1
 	GridSelector.close()
+	UI.setContext("selection", false, "Selection")
 	GamepadNav.releasePointer() -- the race is next; a pointer must not survive into it
 	-- Unconditional, not just on lock-in: the timer running out closes this too, and a player who never
 	-- picked must still be able to drive.
@@ -281,6 +297,8 @@ end
 
 local function onRoundPhase(payload: any)
 	if type(payload) ~= "table" then return end
+	warn(("[SelProbe] RoundPhase=%s boot=%s duo=%s"):format(tostring(payload.phase), tostring(BootGate.isActive()),
+		tostring(type(payload.data) == "table" and payload.data.duo)))
 	-- Don't open under the join loading screen; BootGate.onRelease re-syncs once it's gone.
 	if BootGate.isActive() then return end
 	if payload.phase == Enums.Phase.Selection then
@@ -328,6 +346,19 @@ function SelectionController:Start()
 	-- No server-data re-render: the loadout UI is driven by the player's own picks (the
 	-- session), so re-rendering on every EquippedAbilities change just fought the
 	-- auto-advance (the "click -> next -> back" flicker).
+	-- The roster is the exception -- it IS server data now that the grid lists only what's owned,
+	-- and a gift landing mid-selection must not leave the picker showing a stale set.
+	-- Behind OnReady: OnChange needs the replica and hard-errors without it, and Start runs on the boot
+	-- thread, which can beat the profile down the wire. That threw during Start and took the whole
+	-- controller with it, so the picker lost its timer loop and its phase wiring too -- a roster refresh
+	-- is not worth failing boot over. OnReady fires immediately when the data is already in.
+	DataController:OnReady(function()
+		DataController:OnChange("OwnedAbilities", function()
+			if isOpen then
+				renderSlot(activeSlot)
+			end
+		end)
+	end)
 
 	task.spawn(function()
 		while true do

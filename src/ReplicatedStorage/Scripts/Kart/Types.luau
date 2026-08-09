@@ -131,6 +131,10 @@ export type KartState = {
 	-- Hint that the kart is GIANT (GiantMode) so the camera pulls up + back to fit
 	-- the frame. os.clock() deadline set by GiantMode.Apply; read by KartCamera.
 	cameraGiantUntil: number?,
+	-- Hint that something OVERHEAD is holding the kart (a UFO tractor beam) so the camera
+	-- tilts up to put it in frame. Its own deadline rather than cameraFollowAirUntil's: that
+	-- one is also set by Jump / DiveStomp / BalloonRig, and tilting up on every jump is wrong.
+	cameraLookUpUntil: number?,
 	-- Cosmetic tilt window (BalloonBoost): while the deadline is future, ChassisTilt
 	-- pitches the chassis nose-down (balloons "lift" the rear). Visual only.
 	balloonTiltUntil: number?,
@@ -202,6 +206,11 @@ export type KartState = {
 	-- Whether the sim-suspension path is active this tick (read once from
 	-- workspace.Kart_SimSusp). false = legacy hard-snap.
 	simSusp: boolean,
+	-- Whether lastGroundNormal arrives at the render layer ALREADY smoothed (the chassis spring
+	-- synthesises it) rather than as a raw per-sample plane fit. ChassisTilt picks its tilt tau off
+	-- this. Distinct from simSusp on purpose: a view that never runs the sim (RemoteKartView) keeps a
+	-- default-true simSusp but has nothing smoothing its normal.
+	tiltPreSmoothed: boolean?,
 	-- Whether the v2 wall-collision response is active this tick (read once from
 	-- workspace.Kart_WallV2). true = momentum-preserving reflection + never-freeze.
 	wallV2: boolean,

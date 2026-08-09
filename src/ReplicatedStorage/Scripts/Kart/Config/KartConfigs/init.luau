@@ -247,6 +247,15 @@ local KartConfigs = {}
 local Catalog: { [string]: PerKart } = {}
 local OrderList: { string } = {}
 
+-- Stat PRESETS, not karts. `Default` is the row every real config clones for its tuning; `Heavy` is
+-- a variant nothing inherits. Neither has a model in KartTemplates.Base, so anywhere they were
+-- OFFERED — the admin kart list, the grant catalogue, the rotating shop shelf, asset preload — was
+-- offering a kart that can only fail to spawn. They stay in the Catalog, because `exists()` and
+-- Spawn's DEFAULT_KART_ID resolve through it; they are simply not part of the roster.
+-- Named here rather than flagged in the config files: every kart is a `table.clone` of Default, so a
+-- field on Default would be inherited by the whole roster and hide all of it.
+local PRESET_IDS: { [string]: boolean } = { Default = true, Heavy = true }
+
 local function tryLoad(child: ModuleScript)
 	local ok, result = pcall(require, child)
 	if not ok then
@@ -270,7 +279,9 @@ local function tryLoad(child: ModuleScript)
 		return
 	end
 	Catalog[result.Id] = result :: any
-	table.insert(OrderList, result.Id)
+	if not PRESET_IDS[result.Id] then
+		table.insert(OrderList, result.Id)
+	end
 end
 
 for _, child in script:GetChildren() do
@@ -299,6 +310,8 @@ function KartConfigs.exists(kartId: string): boolean
 	return Catalog[kartId] ~= nil
 end
 
+-- The ROSTER: every kart that can actually be spawned, equipped, sold or granted. Excludes the stat
+-- presets (see PRESET_IDS) — use `exists()` if you only need to resolve an id.
 function KartConfigs.allKartIds(): { string }
 	return table.clone(OrderList)
 end

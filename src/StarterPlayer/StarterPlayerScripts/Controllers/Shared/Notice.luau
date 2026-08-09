@@ -15,7 +15,9 @@
 	Notice.Toasts, a full-screen frame with a UIListLayout — which is what the templates were drawn
 	for, so each keeps its authored scale. They STACK rather than replace: two results landing together
 	(a gift sent and a gift received) are two separate answers, and coalescing them would swallow one.
-	Oldest expires first, and the stack is capped so a burst can't paper the screen.
+	Oldest expires first, and the stack is capped so a burst can't paper the screen. The stack rides at
+	the top of the screen and only drops to its authored spacing while a GlobalMessages row is actually
+	up there to clear.
 
 	`Notice.flash(text, opts)` is the older single-line call kept for its ~30 sites; it is a green toast
 	unless given `kind = "bad"`. Prefer ok/fail in new code — the colour IS the message, and a caller
@@ -24,8 +26,10 @@
 	Lazy-binds the GUI on first use; a missing GUI just no-ops.
 ]]
 
+local GuiService = game:GetService("GuiService")
 local Players = game:GetService("Players")
 local RunService = game:GetService("RunService")
+local TweenService = game:GetService("TweenService")
 
 local HudScale = require(script.Parent:WaitForChild("HudScale"))
 local UIAnim = require(script.Parent:WaitForChild("UIAnim"))
@@ -114,6 +118,36 @@ local templates: { [string]: Frame } = {}
 local liveToasts: { Frame } = {}
 local toastSeq = 0
 
+-- The stack hangs off the holder's authored PaddingTop, and that number was drawn to clear the
+-- GlobalMessages row overhead — a row that is hidden almost all the time. So the everyday toast sat a
+-- seventh of the screen down from the top with nothing above it. The authored value is kept for when a
+-- global message IS up (it is what the two were spaced against) and stood down when there is nothing to
+-- clear, where the only thing worth avoiding is Roblox's own topbar. Read from GetGuiInset rather than
+-- guessed: this ScreenGui sets IgnoreGuiInset, so y=0 really is behind the topbar.
+local TOAST_TOP_GAP = 12
+local TOAST_SHIFT = TweenInfo.new(0.22, Enum.EasingStyle.Quad, Enum.EasingDirection.Out)
+local toastPadding: UIPadding? = nil
+local authoredToastPad: UDim? = nil
+local globalsOnScreen = false -- written by the globals section below
+
+local function syncToastTop()
+	local pad = toastPadding
+	if not pad then
+		return
+	end
+	local want = authoredToastPad
+	if not globalsOnScreen then
+		local inset = GuiService:GetGuiInset()
+		want = UDim.new(0, inset.Y + TOAST_TOP_GAP)
+	end
+	if not want or pad.PaddingTop == want then
+		return
+	end
+	-- Tweened, because a global message arriving or expiring under a live toast would otherwise teleport
+	-- the whole stack down the screen mid-read.
+	TweenService:Create(pad, TOAST_SHIFT, { PaddingTop = want }):Play()
+end
+
 local function resolveToasts(): Frame?
 	if toastHolder and toastHolder.Parent then
 		return toastHolder
@@ -137,6 +171,14 @@ local function resolveToasts(): Frame?
 		end
 	end
 	toastHolder = holder
+	-- Captured before anything moves it, so the "a global is up" spacing stays whatever the art says
+	-- rather than a number this file invented.
+	local pad = holder:FindFirstChildOfClass("UIPadding")
+	if pad then
+		toastPadding = pad
+		authoredToastPad = authoredToastPad or pad.PaddingTop
+	end
+	syncToastTop()
 	HudScale.attach(holder, { min = 0.7, max = 1.0 })
 	return holder
 end
@@ -164,6 +206,7 @@ function Notice.toast(title: string, opts: ToastOpts?)
 	if not template then
 		return
 	end
+	syncToastTop() -- no-op unless the topbar or the message row above changed since the last one
 	-- Sounded here rather than in ok/fail, so every route to a toast is covered by one call and a
 	-- toast that could not render stays silent. Layered: a toast almost always lands on the click that
 	-- caused it, and the throttle would otherwise read it as that click repeating.
@@ -293,6 +336,10 @@ local function retireGlobal(card: Frame)
 		-- or an empty list sits over the top of the screen eating nothing but looking like a bug.
 		if #liveGlobals == 0 and globalHolder then
 			globalHolder.Visible = false
+			-- Only once it has actually FADED, not when it was retired: the toasts sliding up through a
+			-- message still on its way out is the jump this whole thing exists to avoid.
+			globalsOnScreen = false
+			syncToastTop()
 		end
 	end)
 end
@@ -339,6 +386,8 @@ function Notice.global(text: string, opts: GlobalOpts?)
 	card.Parent = holder
 	holder.Visible = true
 	table.insert(liveGlobals, card)
+	globalsOnScreen = true
+	syncToastTop() -- make room above the toasts for the row that just appeared
 
 	UIAnim.fadeTree(card, 1, 0)
 	UIAnim.fadeTree(card, 0, GLOBAL_IN)

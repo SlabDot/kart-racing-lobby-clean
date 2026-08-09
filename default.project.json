@@ -22,10 +22,10 @@
     },
     "StarterPlayer": {
       "$properties": {
-        "CameraMaxZoomDistance": 40,
+        "CameraMaxZoomDistance": 25,
         "CharacterBreakJointsOnDeath": false,
         "CharacterUseJumpPower": false,
-        "CharacterWalkSpeed": 35,
+        "CharacterWalkSpeed": 50,
         "EnableMouseLockOption": false
       },
       "StarterCharacterScripts": {
