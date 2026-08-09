@@ -26,6 +26,7 @@ local DataController = require(Controllers.DataController)
 local GiftPickerController = require(script.Parent.GiftPickerController)
 local SharedUI = Controllers:WaitForChild("Shared")
 local UIAnim = require(SharedUI:WaitForChild("UIAnim"))
+local Money = require(SharedUI:WaitForChild("Money"))
 local MenuManager = require(SharedUI:WaitForChild("MenuManager"))
 local UI = require(SharedUI:WaitForChild("UI"))
 local UiSound = require(SharedUI:WaitForChild("UiSound"))
@@ -201,7 +202,7 @@ local function refresh()
 
 	if useBtn then
 		useBtn.Visible = not gifting
-		setText(useBtn, if isCrate then "OPEN" elseif item.kind == "consumable" then "USE" else `SELL +{item.value}⚡`)
+		setText(useBtn, if isCrate then "OPEN" elseif item.kind == "consumable" then "USE" else `SELL +{Money.comma(item.value)}⚡`)
 	end
 	if giftBtn then
 		-- The authored row fits TWO buttons, so Gift stands down for a crate's View outside gift mode —

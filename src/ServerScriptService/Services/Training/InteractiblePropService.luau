@@ -38,17 +38,15 @@ local InteractiblePropService = {}
 
 local OWNER_ATTR = "KnockOwner"
 
--- Explosive-barrel detonation (the ExplosiveBarrel kind only). A kart in contact AT SPEED (or
--- lingering) starts a fuse; it keeps rolling from the client kick, then blows: AoE fling/tumble/stun
--- + a DetonatedAt stamp the client (ExplosiveBarrelController) plays the boom off, then it respawns.
+-- Explosive-barrel detonation (the ExplosiveBarrel kind only). ANY kart contact starts a fuse; it
+-- keeps rolling from the client kick, then blows: AoE fling/tumble/stun + a DetonatedAt stamp the
+-- client (ExplosiveBarrelController) plays the boom off, then it respawns.
 local BLAST_RADIUS = 34
 local FLING_OUT = 48
 local FLING_UP = 58
 local TUMBLE_RATE = math.rad(540)
 local TUMBLE_SECONDS = 1.5
 local STUN_SECONDS = 0.6
-local SPEED_THRESHOLD = 55
-local DWELL_SECONDS = 1.0
 local CONTACT_PAD = 3
 local VERT_PAD = 6
 local FUSE_SECONDS = 0.8
@@ -113,7 +111,6 @@ type Prop = {
 	kind: Kind,
 	tagInst: Instance, -- the tagged Model/part the client watches DetonatedAt on
 	layer: string, -- the match this prop belongs to ("" = training / lobby, one shared layer)
-	dwell: { [number]: number }, -- per-kart userId → seconds of contact (explosive only)
 	fusing: boolean?, -- lit, rolling toward the blast
 	exploding: boolean?, -- blown, hidden, waiting to respawn
 }
@@ -218,17 +215,30 @@ local function layerOf(inst: Instance): string
 	return ""
 end
 
--- Karts racing on one layer only. Scoping matters for cost more than for distance (arena slots are
+-- Which karts a prop answers to. Scoping matters for cost more than for distance (arena slots are
 -- tens of thousands of studs apart, so a far match's kart could never be "near" a prop anyway):
 -- unscoped, every prop in every live arena tested against every kart in the server, per tick.
+--
+-- A MATCH prop takes its own arena's folder and nothing else. A FREE-ROAM prop (the training set)
+-- takes every free-roam kart wherever it is parked, asked of the kart's own layer rather than of one
+-- scene: training karts left the lobby's "" when training became its own layer, and a prop that kept
+-- reading the Lobby folder found no kart, handed ownership to nobody, and sat there unkickable.
 local function kartsOnLayer(layer: string): { Model }
 	local out: { Model } = {}
-	local kf = MatchScene.kartsFolder(layer)
-	if kf then
-		for _, m in kf:GetChildren() do
-			if m:IsA("Model") then
-				table.insert(out, m)
+	if MatchLayer.isMatch(layer) then
+		local kf = MatchScene.kartsFolder(layer)
+		if kf then
+			for _, m in kf:GetChildren() do
+				if m:IsA("Model") then
+					table.insert(out, m)
+				end
 			end
+		end
+		return out
+	end
+	for _, m in MatchScene.eachKart() do
+		if MatchLayer.isFreeRoam(MatchLayer.kartLayer(m)) then
+			table.insert(out, m)
 		end
 	end
 	return out
@@ -284,7 +294,6 @@ local function register(inst: Instance, kind: Kind)
 		kind = kind,
 		tagInst = inst,
 		layer = layerOf(inst),
-		dwell = {},
 	}
 	byPart[part] = prop
 	byTag[inst] = prop
@@ -509,7 +518,6 @@ end
 
 local function fuse(prop: Prop)
 	prop.fusing = true
-	table.clear(prop.dwell)
 	task.delay(FUSE_SECONDS, function()
 		detonate(prop)
 	end)
@@ -530,8 +538,10 @@ local function flatSegDist(a: Vector3, b: Vector3, p: Vector3): number
 	return math.sqrt(cx * cx + cz * cz)
 end
 
--- Explosive-only: light the fuse on a hard hit; the client kick keeps it rolling until the blast.
-local function checkDetonate(prop: Prop, karts: { KartInfo }, prev: { [number]: Vector3 }, dt: number)
+-- Explosive-only: light the fuse the moment a kart touches it; the client kick keeps it rolling until
+-- the blast. Contact alone — it used to want a hard hit (55 studs/sec) or a second of leaning on it,
+-- so nudging one at parking speed did nothing and the barrel read as inert.
+local function checkDetonate(prop: Prop, karts: { KartInfo }, prev: { [number]: Vector3 })
 	local origin = prop.part.Position
 	local radius = math.max(prop.part.Size.X, prop.part.Size.Z) / 2
 
@@ -556,17 +566,8 @@ local function checkDetonate(prop: Prop, karts: { KartInfo }, prev: { [number]: 
 		local flat = flatSegDist(prev[k.uid] or k.pos, k.pos, origin)
 		local vert = math.abs(k.pos.Y - origin.Y)
 		if flat <= radius + k.reach + CONTACT_PAD and vert <= prop.part.Size.Y / 2 + VERT_PAD then
-			local hit = k.speed >= SPEED_THRESHOLD
-			if not hit then
-				prop.dwell[k.uid] = (prop.dwell[k.uid] or 0) + dt
-				hit = prop.dwell[k.uid] >= DWELL_SECONDS
-			end
-			if hit then
-				fuse(prop)
-				return
-			end
-		else
-			prop.dwell[k.uid] = nil
+			fuse(prop)
+			return
 		end
 	end
 end
@@ -620,7 +621,6 @@ function InteractiblePropService:Start()
 		end
 		sinceBoom += dt
 		if sinceBoom >= DETONATE_INTERVAL and explosiveCount > 0 then
-			local elapsed = sinceBoom
 			sinceBoom = 0
 			local byLayer: { [string]: { KartInfo } } = {}
 			for _, prop in props do
@@ -630,7 +630,7 @@ function InteractiblePropService:Start()
 						karts = kartsInfo(prop.layer)
 						byLayer[prop.layer] = karts
 					end
-					checkDetonate(prop, karts, prevKartPos, elapsed)
+					checkDetonate(prop, karts, prevKartPos)
 				end
 			end
 			table.clear(prevKartPos)

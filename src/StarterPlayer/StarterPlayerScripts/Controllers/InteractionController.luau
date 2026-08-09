@@ -1,7 +1,9 @@
 --@title: InteractionController
 --[[@description: Lobby "press Q" proximity prompts. Raises the card each pad carries in the world
 	(pad > PadHolder > JumpPadPrompt) for parts tagged "LobbyInteract" (attrs Title/Prompt/Action/Range)
-	and opens the panel a controller registered via registerPanel(action, fn). Code-driven contexts
+	and opens the panel a controller registered via registerPanel(action, fn). The card is also a button,
+	which is the whole interaction on touch — where it reads "TAP" and there is no key to arm.
+	Code-driven contexts
 	(setContext, e.g. training kart switch on M) arm the key silently — no on-screen hint. ]]
 
 local Players = game:GetService("Players")
@@ -9,6 +11,8 @@ local RunService = game:GetService("RunService")
 local UserInputService = game:GetService("UserInputService")
 local CollectionService = game:GetService("CollectionService")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local GuiService = game:GetService("GuiService")
+local Workspace = game:GetService("Workspace")
 
 local Templates = ReplicatedStorage:WaitForChild("Assets"):WaitForChild("Templates")
 
@@ -101,6 +105,17 @@ local active: Prompt? = nil
 local exiting: Prompt? = nil -- still playing its pop-out; must not be switched off under it
 local stopPulse: (() -> ())? = nil
 
+-- Two paths can open the same card (its own button, and the screen-rect hit test below), and a touch
+-- that satisfies both must still open one panel.
+local lastPress = 0
+local function pressOpen(action: string, part: BasePart?)
+	if os.clock() - lastPress < 0.3 then
+		return
+	end
+	lastPress = os.clock()
+	InteractionController.open(action, part)
+end
+
 -- Client-side only: the card is decoration, so it is built where it is read rather than replicated from
 -- the server. A pad with no `PadHolder` hangs its card off the pad itself.
 local function spawnPrompt(pad: BasePart): BillboardGui?
@@ -130,6 +145,15 @@ local function resolve(pad: BasePart): Prompt?
 	if not (gui and gui:IsA("BillboardGui")) then
 		return nil
 	end
+	-- Three gates stand between a press and a billboard, and the art ships all three shut: the gui hands
+	-- input to its buttons only while Active is on, and a world gui is hit through a RAYCAST at the part
+	-- it hangs off -- the transparent PadHolder, which has CanQuery disabled. Miss either and the button
+	-- below is present, visible and simply never fires. Same trap WorldPanelInput documents for the
+	-- surface panels; re-applied per resolve because a streamed-back pad is a new part.
+	gui.Active = true
+	if gui.Parent and gui.Parent:IsA("BasePart") then
+		(gui.Parent :: BasePart).CanQuery = true
+	end
 	local card = gui:FindFirstChild("Template")
 	local title = card and card:FindFirstChild("JumpPad")
 	local verb = card and card:FindFirstChild("View")
@@ -138,6 +162,33 @@ local function resolve(pad: BasePart): Prompt?
 	if not (card and title and verb and key) then
 		warn(`[InteractionController] {gui:GetFullName()} needs Template > JumpPad / View / Point.Point`)
 		return nil
+	end
+	-- The press target: a transparent overlay over the authored card, above everything so a label can't
+	-- eat it. Live on EVERY device rather than only on touch -- device detection is a moving target
+	-- (Studio's emulator still reports a mouse, so it reads keyboard), and a card gating its own hit area
+	-- on it spends that session untappable. A click does what Q does; only the badge differs.
+	local hit = card:FindFirstChild("TapHit") :: TextButton
+	if not hit then
+		hit = Instance.new("TextButton")
+		hit.Name = "TapHit"
+		hit.Size = UDim2.fromScale(1, 1)
+		hit.BackgroundTransparency = 1
+		hit.Text = ""
+		hit.ZIndex = 50
+		hit.Parent = card
+	end
+	-- A re-resolve of a card that is still the same instance must not stack a second opener on it.
+	if not hit:GetAttribute("Bound") then
+		hit:SetAttribute("Bound", true)
+		hit.Activated:Connect(function()
+			if isSuppressed() or prompts[pad] ~= active then
+				return
+			end
+			local action = pad:GetAttribute("Action")
+			if type(action) == "string" then
+				pressOpen(action, pad)
+			end
+		end)
 	end
 	local prompt: Prompt = {
 		gui = gui,
@@ -190,7 +241,9 @@ local function showCard(pad: BasePart, prompt: string, action: string?)
 	shown.verb.Text = prompt
 	-- The card is a world BillboardGui with a plain text key, so a pad button is named by the shape the
 	-- platform prints on it rather than by an engine glyph image ("ButtonB" would mean nothing).
-	shown.key.Text = Keybinds.buttonLabel(if InputMode.isGamepad() then padKeyFor(action) else keyFor(action))
+	shown.key.Text = if InputMode.isTouch()
+		then "TAP"
+		else Keybinds.buttonLabel(if InputMode.isGamepad() then padKeyFor(action) else keyFor(action))
 	if active == shown then
 		return
 	end
@@ -243,6 +296,47 @@ local function nearestWorld(): (BasePart?, string?, string?)
 		return best, bestPrompt, bestAction
 	end
 	return nil, nil, nil
+end
+
+-- Did this press land on the card that is up? Asked here rather than left to the card's own button
+-- because reaching that button depends on a chain of properties on the billboard AND on the part under
+-- it, any one of which the art can ship shut -- and a shop you cannot open on a phone is not worth that
+-- fragility. The caller has already dropped anything gameProcessed, so a press that the HUD took (the
+-- lobby PLAY button overlaps this card) never gets here.
+--
+-- Input positions and gui rects do not always agree on whether the topbar inset is counted, so the
+-- press is tried against the rect shifted both ways. Harmless: only one card is ever up, and the worst
+-- an inset-sized slack does is make the target a little generous, which on a phone is a gift.
+local function pressedCard(input: InputObject): boolean
+	local prompt = active
+	if not (prompt and prompt.card.Visible and prompt.gui.Enabled) then
+		return false
+	end
+	local pad = activePart
+	local camera = Workspace.CurrentCamera
+	if pad and camera then
+		local _, onScreen = camera:WorldToViewportPoint(pad.Position)
+		if not onScreen then
+			return false -- the card is behind us; its rect means nothing
+		end
+	end
+	local topLeft, size = prompt.card.AbsolutePosition, prompt.card.AbsoluteSize
+	if size.X <= 0 or size.Y <= 0 then
+		return false
+	end
+	local inset = GuiService:GetGuiInset()
+	local at = Vector2.new(input.Position.X, input.Position.Y)
+	for _, point in { at, at + inset, at - inset } do
+		if
+			point.X >= topLeft.X
+			and point.X <= topLeft.X + size.X
+			and point.Y >= topLeft.Y
+			and point.Y <= topLeft.Y + size.Y
+		then
+			return true
+		end
+	end
+	return false
 end
 
 local function firstContext(): Context?
@@ -343,7 +437,12 @@ function InteractionController:Start()
 			return
 		end
 		if input.KeyCode == keyFor(activeAction) or (pad and input.KeyCode == padKeyFor(activeAction)) then
-			InteractionController.open(activeAction, activePart)
+			pressOpen(activeAction, activePart)
+		elseif
+			(input.UserInputType == Enum.UserInputType.Touch or input.UserInputType == Enum.UserInputType.MouseButton1)
+			and pressedCard(input)
+		then
+			pressOpen(activeAction, activePart)
 		end
 	end)
 end

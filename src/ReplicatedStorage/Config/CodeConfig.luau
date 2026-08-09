@@ -22,6 +22,9 @@
 		}
 
 	Codes are matched CASE-INSENSITIVELY and trimmed, so "  overtake " redeems OVERTAKE.
+
+	HOW TO ADD ONE: docs/codes.md. Short version -- Studio File > Open Configs, key `codes`, add a line
+	to the JSON object, Publish. One key holds every code; there is no key per code.
 ]]
 
 local ShopConfig = require(script.Parent.ShopConfig)
@@ -44,6 +47,8 @@ CodeConfig.ConfigKey = "codes" -- ConfigService key holding the JSON object abov
 -- this is a counter the game itself has to increment. A DataStore is the right home for it.
 CodeConfig.UsesStore = "CodeUses"
 CodeConfig.UsesKey = "counts" -- { [CODE] = totalRedemptions }
+
+CodeConfig.Remote = "RedeemCode" -- RemoteFunction the shop's Codes section invokes
 
 CodeConfig.MaxLength = 32 -- longer input is rejected before it costs anything to look up
 CodeConfig.RateSeconds = 2 -- per player, between attempts

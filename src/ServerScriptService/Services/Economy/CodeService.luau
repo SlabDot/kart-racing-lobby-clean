@@ -26,6 +26,7 @@ local RunService = game:GetService("RunService")
 
 local AnalyticsConfig = require(ReplicatedStorage.Config.AnalyticsConfig)
 local CodeConfig = require(ReplicatedStorage.Config.CodeConfig)
+local Network = require(ReplicatedStorage.Scripts.Network)
 local Import = require(script:FindFirstAncestor("Services").Import)
 
 local CodeService = {}
@@ -244,6 +245,12 @@ function CodeService:Init() end
 function CodeService:Start()
 	if not RunService:IsServer() then
 		return
+	end
+
+	-- The shop's Codes section invokes this. Everything it can send is one string, and redeem() does
+	-- every check including the per-player rate limit -- so this is only a transport.
+	Network.getRemoteFunction(CodeConfig.Remote).OnServerInvoke = function(player: Player, input: any)
+		return CodeService.redeem(player, input)
 	end
 
 	-- ConfigService is server-only and yields, so the snapshot is taken off the Start thread. Until it

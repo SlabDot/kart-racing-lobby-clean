@@ -24,6 +24,7 @@ local Shared = ReplicatedStorage.Scripts
 local QueueLayout = require(Shared.QueueLayout)
 local Network = require(Shared.Network)
 local RateLimit = require(Shared.RateLimit)
+local MatchLayer = require(Shared.MatchLayer)
 local Zones = require(Shared.Zones)
 local Import = require(script:FindFirstAncestor("Services").Import)
 local MatchService = Import("MatchService")
@@ -136,7 +137,7 @@ local function padUnderPlayer(player: Player): (QueueLayout.Station?, number?, n
 	-- entering a match, and the client's Garage transition owner tears the room down on that.
 	-- In an active match (instancing): not available to matchmake.
 	local matchId = player:GetAttribute("MatchId")
-	if typeof(matchId) == "string" and matchId ~= "" then
+	if MatchLayer.isMatch(matchId) then
 		return nil, nil, math.huge
 	end
 	-- Handed to a match already: the pad is free the instant the party is committed, not whenever the
@@ -435,7 +436,7 @@ local function partyGone(r: Runtime): boolean
 		local p = Players:GetPlayerByUserId(uid)
 		if p then
 			local matchId = p:GetAttribute("MatchId")
-			if not (typeof(matchId) == "string" and matchId ~= "") then
+			if not (MatchLayer.isMatch(matchId)) then
 				return false
 			end
 		end
@@ -567,9 +568,9 @@ local function snapshot(): { [string]: any }
 	return payload
 end
 
--- Fingerprint of everything the pads currently SHOW (teams per pad + the countdown second), built
--- straight off the runtime tables. The snapshot is only assembled when this changes, so the poll can
--- run at 20Hz without allocating one per tick.
+-- Fingerprint of everything the pads currently SHOW (teams per pad, each seat's device glyph, and the
+-- countdown second), built straight off the runtime tables. The snapshot is only assembled when this
+-- changes, so the poll can run at 20Hz without allocating one per tick.
 local function displayKey(): string
 	local parts = table.create(#stations)
 	for _, station in stations do
@@ -581,7 +582,14 @@ local function displayKey(): string
 			local team = r.occupants[i] or {}
 			local cells = table.create(#team)
 			for j, uid in team do
-				cells[j] = if readyVote[uid] == station.name then uid .. "!" else tostring(uid)
+				-- The device glyph is drawn from a live attribute the CLIENT reports, so it can change
+				-- without the occupancy doing anything. Left out of the fingerprint, a player who picked
+				-- up a controller kept a keyboard icon on the pad screen until someone joined or left.
+				local p = Players:GetPlayerByUserId(uid)
+				local device = p and p:GetAttribute("DeviceType")
+				cells[j] = string.format("%d%s:%s", uid,
+					if readyVote[uid] == station.name then "!" else "",
+					if type(device) == "string" then device else "?")
 			end
 			pads[i] = table.concat(cells, ",")
 		end
@@ -743,7 +751,7 @@ function LobbyQueueService:Start()
 			return
 		end
 		local matchId = p:GetAttribute("MatchId")
-		if typeof(matchId) == "string" and matchId ~= "" then
+		if MatchLayer.isMatch(matchId) then
 			return
 		end
 		if committed[p.UserId] or MatchmakingService.HasTicket(p.UserId) then

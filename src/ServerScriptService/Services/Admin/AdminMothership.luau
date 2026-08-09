@@ -8,8 +8,8 @@
 	a helicopter — before it banks over, winds up and blasts off sideways across the sky.
 
 	Server-authoritative + server-spawned VFX only: the saucer, beam, particles and lights are
-	Anchored parts parented to workspace and moved each Heartbeat, so they replicate to all clients
-	with no client module (same approach as AdminRocketRain). The levitate/tumble go through the
+	Anchored parts under one Persistent stage model, moved each Heartbeat, so they replicate to all
+	clients however far from the map centre they are (same approach as AdminRocketRain). The levitate/tumble go through the
 	shared Effects channel (server-stamped, consumed on each victim's own integrator tick), exactly
 	like the UFO ability. Access is gated by AdminActions (AdminAuth.isAdmin).
 ]]
@@ -42,6 +42,7 @@ local CONFIG = {
 	ExitSpinRad = math.rad(200), -- hull spins up as it charges
 
 	Lift = 85, -- studs every kart is hauled up while the beam holds
+	GhostTail = 1.5, -- ghost window past the beam: the release EASES back down, it isn't instant
 	TumbleRate = math.rad(260), -- helicopter spin on every abducted kart
 	SpinRad = math.rad(30), -- the hull's own slow ominous turn
 	BobStuds = 5, -- gentle hover bob amplitude
@@ -73,10 +74,22 @@ local function prep(p: BasePart)
 	CollectionService:AddTag(p, KART_PROBE_TAG)
 end
 
--- ── one-shot ground/air VFX (all Anchored, workspace-parented, auto-cleaned) ────────────────
+-- Everything this event draws lives under ONE Persistent model. The ship hangs over the MAP CENTRE
+-- while the beam lifts each victim where they stand, so a player out at the edge of a big track is
+-- further from it than their streaming radius — the beam hauls them up and the sky is empty.
+-- Persistent replicates the whole stage regardless of where the viewer is.
+local function buildStage(): Model
+	local stage = Instance.new("Model")
+	stage.Name = "AdminMothershipStage"
+	stage.ModelStreamingMode = Enum.ModelStreamingMode.Persistent
+	stage.Parent = workspace
+	return stage
+end
+
+-- ── one-shot ground/air VFX (all Anchored, stage-parented, auto-cleaned) ────────────────
 
 -- Flat ring on the ground that expands and fades (arrival shockwave / warning pulse).
-local function groundRing(pos: Vector3, color: Color3, fromR: number, toR: number, dur: number, thickness: number)
+local function groundRing(stage: Model, pos: Vector3, color: Color3, fromR: number, toR: number, dur: number, thickness: number)
 	local ring = Instance.new("Part")
 	ring.Shape = Enum.PartType.Cylinder
 	ring.Size = Vector3.new(thickness, fromR * 2, fromR * 2)
@@ -86,7 +99,7 @@ local function groundRing(pos: Vector3, color: Color3, fromR: number, toR: numbe
 	-- Cylinder long axis is local X → roll it flat onto the ground.
 	ring.CFrame = CFrame.new(pos + Vector3.new(0, 0.4, 0)) * CFrame.Angles(0, 0, math.rad(90))
 	prep(ring)
-	ring.Parent = workspace
+	ring.Parent = stage
 	TweenService:Create(ring, TweenInfo.new(dur, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), {
 		Size = Vector3.new(thickness, toR * 2, toR * 2),
 		Transparency = 1,
@@ -95,7 +108,7 @@ local function groundRing(pos: Vector3, color: Color3, fromR: number, toR: numbe
 end
 
 -- Expanding neon sphere flash.
-local function flash(pos: Vector3, color: Color3, toSize: number, dur: number)
+local function flash(stage: Model, pos: Vector3, color: Color3, toSize: number, dur: number)
 	local ball = Instance.new("Part")
 	ball.Shape = Enum.PartType.Ball
 	ball.Size = Vector3.new(2, 2, 2)
@@ -104,7 +117,7 @@ local function flash(pos: Vector3, color: Color3, toSize: number, dur: number)
 	ball.Transparency = 0.05
 	ball.CFrame = CFrame.new(pos)
 	prep(ball)
-	ball.Parent = workspace
+	ball.Parent = stage
 	TweenService:Create(ball, TweenInfo.new(dur, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), {
 		Size = Vector3.new(toSize, toSize, toSize),
 		Transparency = 1,
@@ -113,15 +126,15 @@ local function flash(pos: Vector3, color: Color3, toSize: number, dur: number)
 end
 
 -- The rising "beam me up" particle column — a flat invisible disc at the map centre emitting glowing
--- motes straight up through the beam. Returned so the caller can toggle Enabled and clean it up.
-local function buildRisingStream(centre: Vector3, width: number): (Part, ParticleEmitter)
+-- motes straight up through the beam. The emitter is returned so the caller can toggle Enabled.
+local function buildRisingStream(stage: Model, centre: Vector3, width: number): (Part, ParticleEmitter)
 	local host = Instance.new("Part")
 	host.Name = "AbductionStream"
 	host.Size = Vector3.new(width * 0.85, 1, width * 0.85)
 	host.Transparency = 1
 	host.CFrame = CFrame.new(centre + Vector3.new(0, 1, 0))
 	prep(host)
-	host.Parent = workspace
+	host.Parent = stage
 
 	local pe = Instance.new("ParticleEmitter")
 	pe.Texture = "rbxasset://textures/particles/sparkles_main.dds"
@@ -314,6 +327,13 @@ local function abductEveryone()
 		if kart then
 			Effects.levitate(kart, CONFIG.Lift, CONFIG.HoldSeconds)
 			Effects.tumble(kart, CONFIG.TumbleRate, CONFIG.HoldSeconds)
+			-- Levitate alone only opts out of the CUSTOM contact resolver (RemoteContactProvider gates
+			-- on Effect_Levitate_Until); the physics CollisionGroup path is a separate pipeline and
+			-- still had every victim solid at the spot they were beamed from, so you'd drive into a
+			-- kart that was visibly 85 studs overhead. noCollide is the one that covers both — and it
+			-- works here precisely because the mothership takes EVERYONE, so both sides of any pair
+			-- are ghosted (a lone UFO victim can't use this: the pair rule needs both).
+			Effects.noCollide(kart, CONFIG.HoldSeconds + CONFIG.GhostTail)
 		end
 	end
 end
@@ -337,6 +357,7 @@ function AdminMothership.summon(fallbackCentre: Vector3?): boolean
 	active = true
 
 	local centre = mapCentre(fallbackCentre)
+	local stage = buildStage()
 	local authored = loadAuthored()
 	local saucer: Model
 	local upright: boolean
@@ -345,7 +366,7 @@ function AdminMothership.summon(fallbackCentre: Vector3?): boolean
 	else
 		saucer, upright = buildProcedural()
 	end
-	saucer.Parent = workspace
+	saucer.Parent = stage
 
 	local diameter = diameterOf(saucer)
 	local radius = diameter * 0.5
@@ -367,7 +388,7 @@ function AdminMothership.summon(fallbackCentre: Vector3?): boolean
 	lightHost.Size = Vector3.new(2, 2, 2)
 	lightHost.Transparency = 1
 	prep(lightHost)
-	lightHost.Parent = workspace
+	lightHost.Parent = stage
 	local spot = Instance.new("SpotLight")
 	spot.Face = Enum.NormalId.Bottom
 	spot.Angle = 80
@@ -384,7 +405,7 @@ function AdminMothership.summon(fallbackCentre: Vector3?): boolean
 	beamOuter.Material = Enum.Material.Neon
 	beamOuter.Transparency = 1
 	prep(beamOuter)
-	beamOuter.Parent = workspace
+	beamOuter.Parent = stage
 
 	local beamCore = Instance.new("Part")
 	beamCore.Name = "TractorCore"
@@ -393,16 +414,16 @@ function AdminMothership.summon(fallbackCentre: Vector3?): boolean
 	beamCore.Material = Enum.Material.Neon
 	beamCore.Transparency = 1
 	prep(beamCore)
-	beamCore.Parent = workspace
+	beamCore.Parent = stage
 
 	local outerW = diameter * CONFIG.BeamWidthFrac
 	local coreW = diameter * CONFIG.CoreWidthFrac
 
-	local stream, streamPe = buildRisingStream(centre, outerW)
+	local _, streamPe = buildRisingStream(stage, centre, outerW)
 	local hum = playHum(saucer.PrimaryPart)
 
 	-- Warning telegraph: a shadow ring spreading wider on the ground while it descends.
-	groundRing(centre, Color3.fromRGB(40, 60, 50), radius * 0.4, radius * 1.15, CONFIG.WarnTime, 0.6)
+	groundRing(stage, centre, Color3.fromRGB(40, 60, 50), radius * 0.4, radius * 1.15, CONFIG.WarnTime, 0.6)
 
 	-- Departure heading: away from the pack (or an arbitrary bearing when nobody's spawned), so the
 	-- fly-off crosses the players' view instead of vanishing behind them.
@@ -422,8 +443,8 @@ function AdminMothership.summon(fallbackCentre: Vector3?): boolean
 
 	local function onArrive()
 		arrived = true
-		flash(landed - Vector3.new(0, radius * 0.2, 0), CONFIG.CoreColor, radius * 1.6, 0.6)
-		groundRing(centre, CONFIG.BeamColor, radius * 0.3, radius * 2.2, 0.8, 0.8)
+		flash(stage, landed - Vector3.new(0, radius * 0.2, 0), CONFIG.CoreColor, radius * 1.6, 0.6)
+		groundRing(stage, centre, CONFIG.BeamColor, radius * 0.3, radius * 2.2, 0.8, 0.8)
 		streamPe.Enabled = true
 		glow.Brightness = 6
 		spot.Brightness = 5
@@ -467,8 +488,8 @@ function AdminMothership.summon(fallbackCentre: Vector3?): boolean
 
 			if charge >= 1 and not booming then
 				booming = true
-				flash(pos, CONFIG.CoreColor, radius * 1.4, 0.45)
-				groundRing(centre, CONFIG.BeamColor, radius * 0.5, radius * 3.2, 0.7, 0.8)
+				flash(stage, pos, CONFIG.CoreColor, radius * 1.4, 0.45)
+				groundRing(stage, centre, CONFIG.BeamColor, radius * 0.5, radius * 3.2, 0.7, 0.8)
 			end
 
 			local fade = math.min(1, charge * 0.4 + blast * 3)
@@ -486,11 +507,7 @@ function AdminMothership.summon(fallbackCentre: Vector3?): boolean
 			end
 		else
 			conn:Disconnect()
-			saucer:Destroy()
-			beamOuter:Destroy()
-			beamCore:Destroy()
-			stream:Destroy()
-			lightHost:Destroy()
+			stage:Destroy()
 			active = false
 			return
 		end
@@ -521,11 +538,7 @@ function AdminMothership.summon(fallbackCentre: Vector3?): boolean
 	end)
 
 	-- Hard failsafe so a mishap never leaves anything stuck in the sky.
-	Debris:AddItem(saucer, totalTime + 2)
-	Debris:AddItem(beamOuter, totalTime + 2)
-	Debris:AddItem(beamCore, totalTime + 2)
-	Debris:AddItem(stream, totalTime + 2)
-	Debris:AddItem(lightHost, totalTime + 2)
+	Debris:AddItem(stage, totalTime + 2)
 	task.delay(totalTime + 2, function()
 		if conn.Connected then
 			conn:Disconnect()

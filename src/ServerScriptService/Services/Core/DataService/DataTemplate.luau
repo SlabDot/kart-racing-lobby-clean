@@ -128,6 +128,13 @@ return {
 	EquippedKartModelSkins = {} :: { [string]: string },
 	OwnedKartModelSkins = { "Kart5_HotShot" } :: { string },  -- global model-skin ids unlocked/granted. TEMP: seeded with the demo skin so it's testable; gate behind a real unlock later.
 
+	-- Cosmetics the player has actually LOOKED AT in the garage, as "<OwnedListKey>:<id>" entries
+	-- (Scripts.CosmeticNew). The garage badges owned-minus-this, so a spray from a crate keeps its dot
+	-- until it is clicked, across rejoins. Seeded rather than defaulted empty: a profile that predates
+	-- this would otherwise read its whole wardrobe as new, hence the flag below.
+	SeenCosmetics = {} :: { string },
+	CosmeticsSeeded = false,
+
 	-- Generic item inventory (see Config.ItemConfig): itemId -> quantity. Holds crates,
 	-- consumables, materials, cosmetics. Equipped cosmetics use the Equipped* fields above.
 	Inventory = {} :: { [string]: number },

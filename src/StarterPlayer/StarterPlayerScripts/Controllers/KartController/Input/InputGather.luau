@@ -35,6 +35,13 @@ InputGather.touch = {
 	slow = false,
 }
 
+-- TOUCH ONLY. Gas and Drift are separate on-screen buttons, so starting a drift means lifting the
+-- thumb off the gas — and the sim coasts down the tick throttle drops, which made drifting on a phone
+-- cost speed no matter how you did it. Hold the released touch throttle for this long instead. A
+-- deliberate slow-down (brake or handbrake, from either source) cuts it immediately.
+local TOUCH_THROTTLE_GRACE = 1.0
+local touchThrottleUntil = 0
+
 -- The left stick STEERS AND NOTHING ELSE, which is how every console racer does it -- the triggers are
 -- the pedals. It cannot be a Keybind (a thumbstick is an axis; Keybinds.isDown answers about buttons),
 -- so it is merged in snapshot() the same way the touch source is. Analog, because the sim reads steer
@@ -278,6 +285,16 @@ function InputGather.snapshot(): Types.Input
 		brake = brake or t.brake
 		drift = drift or t.drift
 		slow = slow or t.slow
+
+		local now = os.clock()
+		if t.throttle then
+			touchThrottleUntil = now + TOUCH_THROTTLE_GRACE
+		elseif brake or slow then
+			touchThrottleUntil = 0
+		end
+		throttle = throttle or now < touchThrottleUntil
+	else
+		touchThrottleUntil = 0
 	end
 
 	return {

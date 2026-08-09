@@ -903,14 +903,24 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 	-- task.wait(duration) that /skip, /fastwin or /endmatch can cut short. false = it was cut.
 	-- An abandoned match cuts it short too: every pre-race phase is a wait, and waiting out a vote or a
 	-- countdown for a grid nobody is on just delays the teardown by up to a minute.
-	local function holdPhase(duration: number): boolean
+	--
+	-- `keepPresentation` is the post-race exception. Winning because the last opponent quit ALSO makes
+	-- the match abandoned, so the plain check cut the victory banner, the podium and the scoreboard
+	-- after a fraction of a second and dropped the winner straight back in the lobby — the one result
+	-- screen you most want to see. The presentation runs its full length for whoever is still here;
+	-- a match nobody is left in still cuts.
+	local function holdPhase(duration: number, keepPresentation: boolean?): boolean
 		local deadline = os.clock() + duration
 		while os.clock() < deadline do
 			if dev.skip or dev.rush or dev.abort then
 				dev.skip = false
 				return false
 			end
-			if callOffIfAbandoned("hold") then
+			if keepPresentation then
+				if #members() == 0 then
+					return false
+				end
+			elseif callOffIfAbandoned("hold") then
 				return false
 			end
 			task.wait(0.1)
@@ -1418,12 +1428,12 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 					PodiumShowcase.restage(showcase)
 				end)
 				sendViewers("Scoreboard", results) -- results overlay ON TOP of the framed, frozen karts
-				holdPhase(RoundConfig.ShowcaseTime)
+				holdPhase(RoundConfig.ShowcaseTime, true)
 				postRaceElapsed += SHOWCASE_FREEZE_LEAD + RoundConfig.ShowcaseTime
 			else -- no showcase ran → show the results card on its own
 				sendViewers("Scoreboard", results)
 			end
-			holdPhase(math.max(0, RoundConfig.PostRaceTime - postRaceElapsed))
+			holdPhase(math.max(0, RoundConfig.PostRaceTime - postRaceElapsed), true)
 		end)
 
 		if not ok then

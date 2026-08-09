@@ -132,6 +132,16 @@ local TUNE = table.freeze({
 	MAX_PITCH = math.rad(22),
 	MIN_PITCH = math.rad(-18),
 	PITCH_TAU = 0.24,
+	-- Held by something overhead (a UFO tractor beam): tilt up so the ship lifting you is on screen.
+	-- Beamed, the lens sits ~20 back / ~11 up (the FOLLOW_AIR bonuses are live) and the saucer holds
+	-- ~24 studs over the kart — 52° above the view axis, where half of a 66° FOV is 33°: permanently
+	-- out of frame, which is why a beamed victim only ever HEARD the ship. Measured both ways: this
+	-- lands the stock saucer's rim at +20° and the (higher, wider) Mothership skin's at +32°, with the
+	-- kart itself still 5° inside the bottom edge — past ~1.1 you lose your own kart. It is NOT
+	-- tan(angle): Sm.pitch raises the look target at lookAhead (12) while the lens is ~32 back, so the
+	-- tilt bought is atan(pitch * 12 / 32).
+	-- Added AFTER the vvel clamp; MAX_PITCH is the ramp budget and would cap this at 22°.
+	BEAMED_PITCH = 0.95,
 
 	-- Touchdown dip so landings register; decays on HEIGHT_TAU.
 	LAND_DIP = 1.2,
@@ -529,6 +539,9 @@ local function step(dt: number)
 	-- Pitch from (smoothed) vertical velocity so only real ramps register.
 	Sm.vvel += (s.verticalVel - Sm.vvel) * alpha(dt, TUNE.VVEL_TAU)
 	local pitchTarget = math.clamp(Sm.vvel * TUNE.PITCH_FROM_VVEL, TUNE.MIN_PITCH, TUNE.MAX_PITCH)
+	if s.cameraLookUpUntil ~= nil and now < s.cameraLookUpUntil then
+		pitchTarget += TUNE.BEAMED_PITCH
+	end
 
 	local landed = prevAirborne and (not airborne) and (s.verticalVel <= TUNE.LAND_TRIGGER_VVEL)
 	local tookOff = (not prevAirborne) and airborne

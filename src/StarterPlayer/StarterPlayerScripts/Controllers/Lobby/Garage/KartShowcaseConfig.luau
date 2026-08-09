@@ -42,8 +42,8 @@ Config.TileIcon = {
 	HOVER = 1.03,
 }
 
-Config.CAM_TWEEN = TweenInfo.new(0.75, Enum.EasingStyle.Quint, Enum.EasingDirection.Out)
-Config.UI_TWEEN = TweenInfo.new(0.32, Enum.EasingStyle.Quint, Enum.EasingDirection.Out)
+Config.CAM_TWEEN = TweenInfo.new(0.38, Enum.EasingStyle.Quint, Enum.EasingDirection.Out)
+Config.UI_TWEEN = TweenInfo.new(0.16, Enum.EasingStyle.Quint, Enum.EasingDirection.Out)
 Config.SPIN_SPEED = 0.5
 
 -- Per-podium hero shot: camera on the ring's INNER side, offset sideways for a 3/4 angle. Smaller
@@ -80,14 +80,14 @@ Config.CAM_FIT_MAX = 1.45
 -- Reveal: on open each podium's Upper Part (+ its kart) starts RISE_DROP studs down and rises to
 -- rest over RISE_TIME with a small overshoot + settling spin, staggered around the ring for a cascade.
 Config.RISE_DROP = -12
-Config.RISE_TIME = 0.6
+Config.RISE_TIME = 0.3
 -- Switching karts re-fires the reveal, so this plays on EVERY press of the arrows: at 1.5s it was
 -- longer than the gap between presses and the garage felt like it was wading. Keep it short.
-Config.SWITCH_RISE_TIME = 0.7
-Config.RISE_STAGGER = 0.05 -- per-podium delay (ring order) for the cascade; 0 = all together
+Config.SWITCH_RISE_TIME = 0.35
+Config.RISE_STAGGER = 0.025 -- per-podium delay (ring order) for the cascade; 0 = all together
 Config.REVEAL_SPIN = 55 -- degrees the kart spins as it settles (the disc turns a fraction of this)
 -- The reveal's three channels are deliberately not in step; see GarageShowroom.step.
-Config.RISE_KART_LAG = 0.05 -- seconds the kart trails the disc, so the disc reads as lifting it
+Config.RISE_KART_LAG = 0.025 -- seconds the kart trails the disc, so the disc reads as lifting it
 Config.RISE_SPIN_STRETCH = 1.6 -- spin runs this much longer than the lift: follow-through after landing
 Config.RISE_DISC_SPIN_SHARE = 0.45 -- fraction of the kart's spin the platform turns
 
@@ -198,10 +198,11 @@ Config.DRIFT_ROT = math.rad(0.8) -- idle look sway
 
 -- Locked karts render as a flat dark silhouette.
 Config.SHADOW_TINT = Color3.fromRGB(18, 19, 26)
--- The rail's version of SHADOW_TINT. Lighter, because ImageColor3 multiplies into artwork that is
--- already mid-tone, where SHADOW_TINT is painted onto lit 3D parts — matching the numbers would leave
--- the tile a black rectangle with no readable shape.
-Config.TILE_LOCKED_TINT = Color3.fromRGB(64, 66, 78)
+-- The rail's version of SHADOW_TINT, and the ONE number the whole locked tile is dimmed by: it is
+-- multiplied (ImageColor3) into every piece of the card's art, so the tier gradients underneath keep
+-- their hue and simply go darker. Much lighter than SHADOW_TINT, which is painted onto lit 3D parts —
+-- matching those numbers left the tile a near-black rectangle with the rarity unreadable.
+Config.TILE_LOCKED_TINT = Color3.fromRGB(131, 131, 131)
 
 -- Aisle order: the podium ring and the tile rail read left to right in this order. Authored rather
 -- than derived, so it survives a rarity being re-tiered. Anything not listed falls in behind, by

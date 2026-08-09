@@ -62,10 +62,10 @@ function ItemStatsConfig.rows(scope: string): { Row }
 	return if scope == "ability" then ItemStatsConfig.Ability else ItemStatsConfig.Kart
 end
 
+local Format = require(game:GetService("ReplicatedStorage"):WaitForChild("Scripts"):WaitForChild("Format"))
+
 local function thousands(n: number): string
-	local s = tostring(math.floor(n))
-	local out = s:reverse():gsub("(%d%d%d)", "%1,"):reverse()
-	return (out:gsub("^,", ""))
+	return Format.comma(n)
 end
 
 local ORDINAL_SUFFIX = { "st", "nd", "rd" }
@@ -110,7 +110,9 @@ function ItemStatsConfig.format(unit: string, value: number): string
 	elseif unit == "count" then
 		return thousands(value)
 	end
-	return tostring(value)
+	-- Grouped, not tostring: an unlisted unit is still a number a player reads, and this fallback is
+	-- what a new stat row gets before anyone gives it a unit.
+	return thousands(value)
 end
 
 --[[ ART STILL NEEDED — every row above with no `image` is drawing an emoji. A row's glyph is a

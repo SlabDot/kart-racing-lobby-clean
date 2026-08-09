@@ -116,7 +116,7 @@ local SKINS: { Skin } = {
 		Color = Color3.fromRGB(200, 230, 40), Main2 = Color3.fromRGB(250, 255, 190), Main3 = Color3.fromRGB(32, 204, 13),
 		Secondary1 = Color3.fromRGB(58, 80, 14), Secondary2 = Color3.fromRGB(40, 46, 10), Secondary3 = Color3.fromRGB(26, 30, 6),
 		Description = "Still dripping. Better not to ask what it is." },
-	{ Id = "Rainbow", Name = "Rainbow", Price = 0, MaterialVariant = "MaterialRainbow", Pattern = "rbxassetid://252684207", Reflectance = 0.15,
+	{ Id = "Rainbow", Name = "Rainbow", Price = 0, MaterialVariant = "MaterialRainbow", Pattern = "rbxassetid://96091008127671", Reflectance = 0.15,
 		Color = Color3.fromRGB(236, 226, 255), Main2 = Color3.fromRGB(255, 249, 253), Main3 = Color3.fromRGB(229, 45, 180),
 		Secondary1 = Color3.fromRGB(71, 39, 62), Secondary2 = Color3.fromRGB(43, 21, 37), Secondary3 = Color3.fromRGB(25, 11, 21),
 		Description = "Never the same colour twice." },
@@ -132,9 +132,12 @@ local SKINS: { Skin } = {
 		Color = Color3.fromRGB(38, 34, 30), Main2 = Color3.fromRGB(255, 184, 84), Main3 = Color3.fromRGB(206, 158, 44),
 		Secondary1 = Color3.fromRGB(26, 23, 20), Secondary2 = Color3.fromRGB(255, 184, 84), Secondary3 = Color3.fromRGB(12, 11, 9),
 		Description = "Black and gold. Everyone knows what it cost." },
-	{ Id = "Nether", Name = "Purple Grid", Price = 0, MaterialVariant = "Minecraft Nether Portal Terrain Portal", Pattern = "rbxassetid://9228727963",
-		Color = Color3.fromRGB(196, 150, 255), Main2 = Color3.fromRGB(238, 224, 255), Main3 = Color3.fromRGB(140, 84, 220),
-		Secondary1 = Color3.fromRGB(70, 34, 116), Secondary2 = Color3.fromRGB(46, 22, 78), Secondary3 = Color3.fromRGB(28, 13, 48),
+	-- Ramp hue-rotated purple -> green, then pulled back to 55% saturation: the straight rotation kept
+	-- the purple's punch, which on a green hue reads as neon. Brightness is untouched either way, so it
+	-- still has the light-to-dark shape the purple one had.
+	{ Id = "Nether", Name = "Green Grid", Price = 0, MaterialVariant = "Portal", Pattern = "rbxassetid://87082916284486",
+		Color = Color3.fromRGB(197, 255, 203), Main2 = Color3.fromRGB(238, 255, 240), Main3 = Color3.fromRGB(145, 220, 153),
+		Secondary1 = Color3.fromRGB(71, 116, 75), Secondary2 = Color3.fromRGB(47, 78, 51), Secondary3 = Color3.fromRGB(29, 48, 30),
 		Description = "A portal, worn as paint. Hums slightly." },
 	{ Id = "Error404", Name = "Error 404", Price = 0, MaterialVariant = "Missing_Texture", Pattern = "rbxassetid://8693349028",
 		Color = Color3.fromRGB(255, 244, 252), Main2 = Color3.fromRGB(255, 229, 248), Main3 = Color3.fromRGB(216, 43, 170),
@@ -166,6 +169,39 @@ PriceConfig.stampPrices("Paints", SKINS)
 -- Exposed for the showcase UI to iterate.
 KartShopConfig.Skins = SKINS
 KartShopConfig.Prices = PRICES
+
+-- A spray's tier. Listed rather than banded off price, because the split is not a price split: the
+-- five plain colours are the starter set and stay Common however dear they get, while everything with
+-- a pattern or a material behind it climbs. Unlisted ids read Common.
+local RARITIES: { [string]: string } = {
+	Crimson = "Common",
+	Citrus = "Common",
+	Emerald = "Common",
+	Cobalt = "Common",
+	Amethyst = "Common",
+
+	Studs = "Rare",
+	Fabricator = "Rare",
+	Timber = "Rare",
+	Hazard = "Rare",
+
+	Error404 = "Epic",
+	Slime = "Epic",
+	Malachite = "Epic",
+	Glacier = "Epic",
+
+	SugarRush = "Legendary",
+	Nether = "Legendary",
+	Diamond = "Legendary",
+
+	Rainbow = "Mythic",
+	VIP = "Mythic",
+}
+KartShopConfig.Rarities = RARITIES
+
+function KartShopConfig.rarityOf(skinId: string?): string
+	return (skinId and RARITIES[skinId]) or "Common"
+end
 
 -- Which role each chassis part belongs to. A multi-panel kart splits its shell over a dozen meshes
 -- in a few colour families, and the MODEL already says which is which: the artist groups the panels
@@ -328,6 +364,43 @@ local function shade(target: Color3, base: Color3, ref: Color3): Color3
 	return Color3.fromHSV(th, s, v)
 end
 
+-- A Decal/Texture sitting ON a roled panel is part of that panel's paint, not art of its own: the
+-- spray can's sleeve is a flat colour under a gradient decal, and leaving the decal at its authored
+-- grey left every wrap grey from the waist down. A decal that is genuinely artwork (a logo, a rainbow
+-- print) opts out with PaintRole = "None" on the decal itself.
+--
+-- It darkens toward the wrap's OWN shadow rather than toward black or a neutral: how far is the ratio
+-- the artist authored (the can's grey is 0.41 of its white sleeve), and where to is the darkest
+-- colour the wrap paints. That keeps the shading inside the palette — the hand-tinted reference cans
+-- in Workspace.UpdatedSprays are all a desaturated, deeper version of their own sleeve, which lerping
+-- toward a neutral cannot produce.
+local BASE_DECAL_COLOR = "_wrapBaseColor3"
+
+local function value(c: Color3): number
+	local _, _, v = c:ToHSV()
+	return v
+end
+
+local function skinOverlays(part: BasePart, target: Color3?, ref: Color3?, shadow: Color3?)
+	for _, d in part:GetChildren() do
+		if not (d:IsA("Decal") or d:IsA("Texture")) or d:GetAttribute("PaintRole") == "None" then
+			continue
+		end
+		local base = d:GetAttribute(BASE_DECAL_COLOR)
+		if typeof(base) ~= "Color3" then
+			base = d.Color3
+			d:SetAttribute(BASE_DECAL_COLOR, base)
+		end
+		if not (target and ref) then
+			d.Color3 = base :: Color3
+			continue
+		end
+		local refV = value(ref)
+		local keep = if refV > 0.02 then math.clamp(value(base :: Color3) / refV, 0, 1) else 1
+		d.Color3 = target:Lerp(shadow or BLACK, 1 - keep)
+	end
+end
+
 local function clearWrapTexture(part: BasePart)
 	local existing = part:FindFirstChild(WRAP_TEXTURE)
 	if existing then
@@ -476,6 +549,13 @@ function KartShopConfig.applySkin(model: Model, skinId: string?)
 		colors.Rim = skin.Color:Lerp(BLACK, RIM_DARKEN)
 	end
 
+	local shadow: Color3? = nil
+	for _, c in colors do
+		if c and (not shadow or value(c) < value(shadow)) then
+			shadow = c
+		end
+	end
+
 	for role, parts in byRole do
 		local target = colors[role]
 		local ref, refV = nil :: Color3?, -1
@@ -492,6 +572,7 @@ function KartShopConfig.applySkin(model: Model, skinId: string?)
 			clearWrapTexture(part)
 			if not skin or (not keepColors and not (target and ref)) then
 				restore(part)
+				skinOverlays(part, nil, nil)
 				continue
 			end
 			-- Pins colour/material/variant/reflectance on first touch. Called even when the colour is
@@ -504,6 +585,7 @@ function KartShopConfig.applySkin(model: Model, skinId: string?)
 			else
 				part.Color = shade(target :: Color3, base, ref :: Color3)
 			end
+			skinOverlays(part, if keepColors then nil else target, ref, shadow)
 			-- A variant dresses EVERY panel the wrap paints (that's what makes a finish read as one
 			-- material); plain `Material` stays the shell's alone, which is what Midnight and Gold want.
 			-- Same fallback as the colour: a wrap that dresses Secondary3 in metal means the trim, and
@@ -544,6 +626,26 @@ function KartShopConfig.applySkin(model: Model, skinId: string?)
 			end
 		end
 	end
+end
+
+-- Wrap a SPRAY CAN. Everything applySkin does, plus the one thing the can needs that a kart does not:
+-- a KeepColors wrap paints no colour, and where a kart then keeps its own paint, the can would keep
+-- the TEMPLATE's — a white sleeve with a near-black cap and nozzle, on which a studded or welded
+-- finish is invisible. Priming it in the wrap's swatch first makes the can's "own colour" the wrap,
+-- so the surface reads on every part.
+--
+-- Use this, not applySkin, for anything that shows a wrap AS a can: the shop tile, the buy spray, the
+-- prize wheel.
+function KartShopConfig.dressSprayCan(can: Model, skinId: string?)
+	local skin = if skinId then KartShopConfig.skinById(skinId) else nil
+	if skin and skin.KeepColors then
+		for _, d in can:GetDescendants() do
+			if d:IsA("BasePart") then
+				d.Color = skin.Color
+			end
+		end
+	end
+	KartShopConfig.applySkin(can, skinId)
 end
 
 return KartShopConfig

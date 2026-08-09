@@ -15,8 +15,10 @@ local NetInfoController = {}
 local REGION_ATTR = "ServerRegion"
 local REFRESH = 1
 -- Right-aligned icons lay out in LayoutOrder left to right, so the HIGHEST order hugs the screen edge:
--- the gear keeps the corner (SettingsController sets its own order) and the readout sits beside it.
-local ORDER = 1
+-- the gear keeps the corner (SettingsController sets its own order), the standings button sits beside
+-- it (LeaderboardController, order 1), and this readout takes the inside end. It gives way because the
+-- two BUTTONS belong together — a readout wedged between them reads as a gap, not as chrome.
+local ORDER = 0
 local TEXT_SIZE = 14 -- secondary chrome; the topbar default (16) is the weight a real button carries
 
 local player = Players.LocalPlayer

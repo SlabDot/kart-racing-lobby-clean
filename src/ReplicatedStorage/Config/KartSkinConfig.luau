@@ -161,10 +161,17 @@ local SKINS: { [string]: { KartSkin } } = {
 			Id = "Kart5_Slime",
 			Name = "Slime",
 			Description = "Dripping with the stuff. Somehow still road legal.",
+			Icon = "rbxassetid://83045606152888",
 			Rarity = "Epic",
 			Price = 0,
 			Model = "Kart5_Slime",
 			Source = "Crate",
+			Sounds = {
+				EngineIdle = "Kart5_Slime EngineIdle",
+				EngineDrive = "Kart5_Slime EngineDrive",
+				EngineReverse = "Kart5_Slime EngineReverse",
+				BoostPop = "Kart5_Slime BoostPop",
+			},
 		},
 		{
 			Id = "Kart5_VIP",
@@ -176,6 +183,12 @@ local SKINS: { [string]: { KartSkin } } = {
 			Model = "Kart5_VIP",
 			Source = "Gamepass",
 			Gamepass = "VIP",
+			Sounds = {
+				EngineIdle = "Kart5_VIP EngineIdle",
+				EngineDrive = "Kart5_VIP EngineDrive",
+				EngineReverse = "Kart5_VIP EngineReverse",
+				BoostPop = "Kart5_VIP BoostPop",
+			},
 		},
 	},
 	Kart6 = {

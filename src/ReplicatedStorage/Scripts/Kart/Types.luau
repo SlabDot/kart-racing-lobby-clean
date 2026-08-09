@@ -131,6 +131,10 @@ export type KartState = {
 	-- Hint that the kart is GIANT (GiantMode) so the camera pulls up + back to fit
 	-- the frame. os.clock() deadline set by GiantMode.Apply; read by KartCamera.
 	cameraGiantUntil: number?,
+	-- Hint that something OVERHEAD is holding the kart (a UFO tractor beam) so the camera
+	-- tilts up to put it in frame. Its own deadline rather than cameraFollowAirUntil's: that
+	-- one is also set by Jump / DiveStomp / BalloonRig, and tilting up on every jump is wrong.
+	cameraLookUpUntil: number?,
 	-- Cosmetic tilt window (BalloonBoost): while the deadline is future, ChassisTilt
 	-- pitches the chassis nose-down (balloons "lift" the rear). Visual only.
 	balloonTiltUntil: number?,

@@ -97,7 +97,7 @@ end
 
 local function displayOf(row, values: { [string]: number }): string
 	if row.key == "xp" then
-		return `{math.floor(values.xp)} / {values.xpNext}`
+		return `{ItemStatsConfig.format("count", values.xp)} / {ItemStatsConfig.format("count", values.xpNext)}`
 	end
 	return ItemStatsConfig.format(row.unit, values[row.key] or 0)
 end

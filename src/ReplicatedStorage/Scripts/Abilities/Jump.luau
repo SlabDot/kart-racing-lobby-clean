@@ -36,7 +36,7 @@ local CONFIG = {
 	-- Jumping DURING a low-gravity float (BalloonBoost) keeps the float's weak gravity, so the
 	-- full JumpImpulse would rocket you skyward (~11x the normal apex). Give a gentle re-hop instead.
 	FloatJumpImpulse = 34,
-	Cooldown = 3.0,
+	Cooldown = 8.0,
 
 	-- Trick shape. Kind "flip" = the pitch/roll somersault; "spin" = a yaw pirouette (DriftSpin's
 	-- renderer, reused); "none" = stays upright. A variant may also set TrickAxis ("pitch"/"roll")

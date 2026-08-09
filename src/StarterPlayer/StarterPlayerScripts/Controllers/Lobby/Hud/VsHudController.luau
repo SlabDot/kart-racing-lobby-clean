@@ -18,6 +18,7 @@ local Controllers = script:FindFirstAncestor("Controllers")
 local Shared = Controllers:WaitForChild("Shared")
 local Import = require(Shared:WaitForChild("Import"))
 local UI = require(Shared:WaitForChild("UI"))
+local MatchLayer = require(game:GetService("ReplicatedStorage"):WaitForChild("Scripts"):WaitForChild("MatchLayer"))
 local UIAnim = require(Shared:WaitForChild("UIAnim"))
 local UiSound = require(Shared:WaitForChild("UiSound"))
 local Notice = require(Shared:WaitForChild("Notice"))
@@ -490,7 +491,7 @@ function VsHudController:Start()
 	-- anyway — but the card must never survive INTO a match, and that is one dropped broadcast away.
 	player:GetAttributeChangedSignal("MatchId"):Connect(function()
 		local matchId = player:GetAttribute("MatchId")
-		if showing and typeof(matchId) == "string" and matchId ~= "" then
+		if showing and MatchLayer.isMatch(matchId) then
 			hide()
 		end
 	end)

@@ -319,6 +319,18 @@ function ScoreboardController.hide()
 	setBoardEnabled(soloBoard, false)
 end
 
+-- Tab is HELD to read this board, which leaves touch and console with no way in at all — neither has a
+-- key to hold. The topbar standings button drives this instead, and a button is a toggle: pressed once
+-- to bring the board up, again to send it away. `isOpen` is intent rather than what is on screen (see
+-- hide), so ask show/hide to reconcile rather than trusting it to be the whole story.
+function ScoreboardController.toggle()
+	if isOpen then
+		ScoreboardController.hide()
+	else
+		ScoreboardController.show()
+	end
+end
+
 -- Own Tab only while in a match/spectate; LeaderboardController has the key everywhere else and reads
 -- this to stand down. Zone as well as the layer attribute: a MatchId that outlives the match (a
 -- teardown that missed one attribute) would otherwise leave this board bound to Tab in the lobby, over

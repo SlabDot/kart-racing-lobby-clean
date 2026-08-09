@@ -285,7 +285,7 @@ function GarageSpray.play(pad: Pad, opts: Opts): boolean
 	local cans = {}
 	for i = 1, count do
 		local can = tmpl:Clone()
-		KartShopConfig.applySkin(can, skinId)
+		KartShopConfig.dressSprayCan(can, skinId)
 		ghost(can)
 		can:ScaleTo(Sp.CAN_SCALE)
 		can.Parent = Workspace

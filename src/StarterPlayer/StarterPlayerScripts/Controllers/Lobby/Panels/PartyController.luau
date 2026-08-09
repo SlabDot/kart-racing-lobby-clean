@@ -8,7 +8,8 @@
 	both invite routes from there. Incoming in-server invites show the shared Accept/Decline popup
 	(Shared/RequestPrompt). Reads PartyState to repaint. Missing GUI disables it.
 
-	Owns the client's party state: getState/observe are how everything else reads it.
+	Owns the client's party state: getState/observe are how everything else reads it, and
+	leave/kick/promote are the only places the roster remotes are named.
 ]]
 
 local Players = game:GetService("Players")
@@ -20,6 +21,7 @@ local UIAnim = require(Controllers:WaitForChild("Shared"):WaitForChild("UIAnim")
 local UI = require(Controllers:WaitForChild("Shared"):WaitForChild("UI"))
 local PadHint = require(Controllers:WaitForChild("Shared"):WaitForChild("PadHint"))
 local RequestPrompt = require(Controllers:WaitForChild("Shared"):WaitForChild("RequestPrompt"))
+local Notice = require(Controllers:WaitForChild("Shared"):WaitForChild("Notice"))
 
 local PartyController = {}
 
@@ -244,6 +246,34 @@ function PartyController.getState(): { leaderId: number, members: { number }, ma
 	return { leaderId = leaderId, members = list, max = currentMax }
 end
 
+function PartyController.isLeader(): boolean
+	return leaderId == player.UserId
+end
+
+-- A party of one is nobody's party: the strip shows you alone either way, so "in a party" is what
+-- gates Leave, Kick and Promote rather than the existence of a leader.
+function PartyController.inParty(): boolean
+	return #members > 1
+end
+
+function PartyController.leave()
+	if PartyController.inParty() then
+		Network:FireServer("PartyLeaveRequest")
+	end
+end
+
+function PartyController.kick(userId: number)
+	if PartyController.isLeader() and userId ~= player.UserId then
+		Network:FireServer("PartyKickRequest", { targetUserId = userId })
+	end
+end
+
+function PartyController.promote(userId: number)
+	if PartyController.isLeader() and userId ~= player.UserId then
+		Network:FireServer("PartyPromoteRequest", { targetUserId = userId })
+	end
+end
+
 function PartyController.observe(fn: () -> ()): () -> ()
 	table.insert(observers, fn)
 	return function()
@@ -341,6 +371,12 @@ function PartyController:Start()
 	end
 	Network.OnClientEvent("PartyState"):Connect(onPartyState)
 	Network.OnClientEvent("PartyInvited"):Connect(onInvited)
+	-- Being removed is otherwise indistinguishable from the leader disbanding: both arrive as a
+	-- PartyState that says you're solo.
+	Network.OnClientEvent("PartyKicked"):Connect(function(payload)
+		local by = if type(payload) == "table" then payload.byName else nil
+		Notice.fail(`{by or "The leader"} removed you from the party`)
+	end)
 end
 
 return PartyController

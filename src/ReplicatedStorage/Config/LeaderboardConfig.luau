@@ -35,10 +35,16 @@ return {
 	--
 	-- `format = "duration"` reads the value as SECONDS and writes it as "3h 24m" instead of a comma'd
 	-- count; it also drops `unit`, since the text already carries its own.
+	--
+	-- `min` is what it takes to be RANKED at all. Every present player's stat is pushed whatever it is
+	-- (a broken streak has to overwrite the old one, or it would stand forever), so the stores fill up
+	-- with the value everyone starts on — and a Time Played board reading "0s" down eight of its ten
+	-- rows, or a Highest Level board of Level 1s, reads as broken rather than as empty. Anything under
+	-- `min` is dropped when the top N is read, so a board shows real ranks or says it has none yet.
 	Boards = {
-		{ stat = "WinStreak", title = "Win Streaks", icon = "🔥", iconImage = "rbxassetid://133944058361242", unit = "Streak", store = "LB_WinStreak_v1", accent = { 255, 140, 50 } },
-		{ stat = "Playtime", title = "Time Played", icon = "⏳", iconImage = "rbxassetid://133775724317614", format = "duration", store = "LB_Playtime_v1", accent = { 90, 170, 255 } },
-		{ stat = "Wins", title = "Most Wins", icon = "🏆", iconImage = "rbxassetid://97432506055931", unit = "Wins", store = "LB_Wins_v1", accent = { 240, 200, 70 } },
-		{ stat = "Level", title = "Highest Level", icon = "⭐", iconImage = "rbxassetid://127040497766209", unit = "Lvl", store = "LB_Level_v1", accent = { 80, 150, 240 } },
+		{ stat = "WinStreak", title = "Win Streaks", icon = "🔥", iconImage = "rbxassetid://133944058361242", unit = "Streak", min = 1, store = "LB_WinStreak_v1", accent = { 255, 140, 50 } },
+		{ stat = "Playtime", title = "Time Played", icon = "⏳", iconImage = "rbxassetid://133775724317614", format = "duration", min = 60, store = "LB_Playtime_v1", accent = { 90, 170, 255 } },
+		{ stat = "Wins", title = "Most Wins", icon = "🏆", iconImage = "rbxassetid://97432506055931", unit = "Wins", min = 1, store = "LB_Wins_v1", accent = { 240, 200, 70 } },
+		{ stat = "Level", title = "Highest Level", icon = "⭐", iconImage = "rbxassetid://127040497766209", unit = "Lvl", min = 2, store = "LB_Level_v1", accent = { 80, 150, 240 } },
 	},
 }

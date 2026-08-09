@@ -13,6 +13,7 @@ local Import = require(Controllers:WaitForChild("Shared"):WaitForChild("Import")
 local UI = Import("UI")
 local UIAnim = Import("UIAnim")
 local VoltFly = Import("VoltFly")
+local Money = Import("Money")
 
 local CurrencyHudController = {}
 
@@ -27,10 +28,13 @@ local PACKS_TAB = "Volts"
 -- pill lands in the slot the design already reserved for a wallet.
 local GARAGE_RIGHT = 0.90
 
--- RACE. The authored home is top-right, which is exactly where MiniLeaderboard is anchored (1, 0) for
--- the whole race — so the wallet moves to the free top-left corner instead of sitting under the
--- standings. Scale only, and the authored height is kept, like every other dock here.
-local RACE_LEFT = 0.008
+-- RACE. Under the standings, right-aligned with them. The top-LEFT corner this used to take is where
+-- the ability action feed writes, so a payout flashing there covered the line telling you what had just
+-- hit you. Below MiniLeaderboard is the free space, but the height cannot be authored: the board draws
+-- one row per racer and hides the rest, so its bottom edge moves with the size of the field. So it is
+-- MEASURED off the last visible row and written back as pure scale — still no pixel Offset on the pill
+-- (docs/responsive-ui.md), just a scale derived from where the board actually ended up.
+local RACE_GAP = 0.018 -- of the screen height, between the board's last row and the pill
 
 -- TRANSIENT MODE. In the lobby and the garage the pill is a wallet: always up, and its + is a button.
 -- In a race or in training it is a NOTIFICATION — down until Volts land, up for the flight and the roll,
@@ -59,6 +63,53 @@ local revealed = false
 local revealToken = 0
 local homeOrder: number? = nil
 
+-- The standings board's right edge and the bottom of its LAST VISIBLE row, in absolute pixels. Nil when
+-- the board isn't up — training has no leaderboard, and the pill is transient there too.
+-- The rows are what's measured rather than the frame: the frame is a fixed-size box sized for a full
+-- field, so in a 2-player race its bottom edge is most of a screen below the last name on it.
+local function boardEdges(): (number?, number?)
+	local board = UI.get("MiniLeaderboard")
+	if not (board and board:IsA("GuiObject") and board.Visible and board.AbsoluteSize.Y > 0) then
+		return nil, nil
+	end
+	local content = board:FindFirstChild("Content")
+	local bottom: number? = nil
+	if content then
+		for _, row in content:GetChildren() do
+			if row:IsA("GuiObject") and row.Visible then
+				local edge = row.AbsolutePosition.Y + row.AbsoluteSize.Y
+				if not bottom or edge > bottom then
+					bottom = edge
+				end
+			end
+		end
+	end
+	return board.AbsolutePosition.X + board.AbsoluteSize.X, bottom or (board.AbsolutePosition.Y + board.AbsoluteSize.Y)
+end
+
+-- Re-measured on every reveal rather than once on entering the race: racers finish and drop off the
+-- board mid-race, so the row the pill hangs under is not the same one it was a lap ago.
+local function applyRaceDock(): boolean
+	local p = pill
+	local parent = p and p.Parent
+	if not (p and parent and parent:IsA("GuiObject")) then
+		return false
+	end
+	local box = (parent :: GuiObject)
+	if box.AbsoluteSize.X <= 0 or box.AbsoluteSize.Y <= 0 then
+		return false
+	end
+	local right, bottom = boardEdges()
+	if not (right and bottom) then
+		return false
+	end
+	p.AnchorPoint = Vector2.new(1, 0)
+	p.Position = UDim2.fromScale(
+		(right - box.AbsolutePosition.X) / box.AbsoluteSize.X,
+		(bottom - box.AbsolutePosition.Y) / box.AbsoluteSize.Y + RACE_GAP)
+	return true
+end
+
 -- The garage takes the right, where the middle of the screen is the showroom and the left is the info
 -- card. Anything else is the authored home, put back exactly as found.
 local function dock(where: string)
@@ -70,11 +121,58 @@ local function dock(where: string)
 		pill.AnchorPoint = Vector2.new(1, homeAnchor.Y)
 		pill.Position = UDim2.fromScale(GARAGE_RIGHT, homePosition.Y.Scale)
 	elseif where == "race" then
-		pill.AnchorPoint = Vector2.new(0, homeAnchor.Y)
-		pill.Position = UDim2.fromScale(RACE_LEFT, homePosition.Y.Scale)
+		-- The board may not have laid out yet (this fires on the context flip, the HUD sections cascade
+		-- in after it). Left at the authored home until the first reveal re-measures — and in training,
+		-- where there is no board at all, that home IS the answer.
+		if not applyRaceDock() then
+			pill.AnchorPoint = homeAnchor
+			pill.Position = homePosition
+		end
 	else
 		pill.AnchorPoint = homeAnchor
 		pill.Position = homePosition
+	end
+end
+
+-- The GARAGE ships its own authored pill (KartsGarage.VoltPill), so the lobby one is no longer dragged
+-- across to stand in for it. The balance follows whichever pill is currently on screen instead: one
+-- owner for the roll and the punch, two places it can be drawn.
+--
+-- dock("garage") stays as the fallback for a build whose garage has no pill of its own — deleting it
+-- would leave that case with the wallet sitting over the info card.
+local lobbyPill: Frame? = nil
+local garagePill: Frame? = nil
+
+-- Assigned by Init once `paint` exists; a swap has to REDRAW, or the pill just handed the balance
+-- sits on whatever number its art was authored with until the next payout happens to arrive.
+local repaint: (() -> ())? = nil
+-- Each pill's + is wired once, the first time that pill is bound. Wiring it in Init only ever reached
+-- the lobby one, which is why the garage's + did nothing.
+local plusWired: { [GuiObject]: boolean } = {}
+
+local function bindPill(target: Frame?)
+	if not target or target == pill then
+		return
+	end
+	pill = target
+	local label = target:FindFirstChild("Amount")
+	amount = if label and label:IsA("TextLabel") then label else nil
+	if not amount then
+		warn(`[CurrencyHud] {target:GetFullName()} has no Amount label — the balance will not draw on it`)
+	end
+	-- The authored + is an ImageLabel with the click target parented inside it.
+	local plus = target:FindFirstChild("Plus") :: GuiObject?
+	local plusButton = (plus and plus:FindFirstChildWhichIsA("GuiButton")) :: GuiButton?
+	if plus and plusButton and not plusWired[plusButton] then
+		plusWired[plusButton] = true
+		UIAnim.bindButton(plusButton, { target = plus })
+		plusButton.Activated:Connect(function()
+			-- Lazy: the shop requires the garage's read helpers, which pull half the lobby in at Init.
+			Import("ShopController").openTab(PACKS_TAB)
+		end)
+	end
+	if repaint then
+		repaint()
 	end
 end
 
@@ -142,6 +240,11 @@ local function reveal()
 	if not transient then
 		return
 	end
+	-- Before it is shown, never after: the pill pops in at the position it is given, and re-seating it a
+	-- frame later would slide it across the screen in front of the player.
+	if docked == "race" then
+		applyRaceDock()
+	end
 	if not revealed then
 		revealed = true
 		applyVisibility(true)
@@ -175,14 +278,7 @@ function CurrencyHudController.deny()
 	end
 end
 
-local function withCommas(n: number): string
-	local text = tostring(n)
-	local grouped, count = text, 0
-	repeat
-		grouped, count = string.gsub(grouped, "^(-?%d+)(%d%d%d)", "%1,%2")
-	until count == 0
-	return grouped
-end
+local withCommas = Money.comma
 
 local function coins(): number
 	return tonumber(DataController:Get("Coins")) or 0
@@ -243,24 +339,18 @@ function CurrencyHudController:Init()
 
 	homePosition, homeAnchor = pill.Position, pill.AnchorPoint
 
-	local label = pill:FindFirstChild("Amount")
-	amount = if label and label:IsA("TextLabel") then label else nil
-	if not amount then
-		warn("[CurrencyHud] VoltPill.Amount missing — the Volts balance is NOT bound")
+	-- Handed to bindPill so a swap can redraw; `paint` is a local defined above this function.
+	repaint = function()
+		paint(false)
 	end
 
-	-- The authored + is an ImageLabel with the click target parented inside it.
-	local plus = pill:FindFirstChild("Plus") :: GuiObject?
-	local plusButton = (plus and plus:FindFirstChildWhichIsA("GuiButton")) :: GuiButton?
-	if plus and plusButton then
-		UIAnim.bindButton(plusButton, { target = plus })
-		plusButton.Activated:Connect(function()
-			-- Lazy: the shop requires the garage's read helpers, which pull half the lobby in at Init.
-			Import("ShopController").openTab(PACKS_TAB)
-		end)
-	end
-
-	paint(false)
+	-- The lobby pill is remembered as the one to hand back to, then bound through the SAME path the
+	-- garage's goes through — one place wires the Amount label and the + button, so neither pill can
+	-- end up with only half of it. (The + used to be wired here and here only, which is exactly why
+	-- the garage's did nothing.)
+	lobbyPill = pill
+	pill = nil -- force bindPill to treat it as a change rather than a no-op
+	bindPill(lobbyPill)
 end
 
 function CurrencyHudController:Start()
@@ -283,10 +373,24 @@ function CurrencyHudController:Start()
 			racing = racing or UI.contextActive(context)
 		end
 		if UI.contextActive("showcase") then
-			dock("garage")
+			-- Resolved on first use, not at Init: the garage's ScreenGui is reparented into CarFrame by
+			-- GarageHud.build, which has not run when this controller starts.
+			if garagePill == nil then
+				local kg = UI.get("KartsGarage")
+				local found = kg and kg:FindFirstChild("VoltPill", true)
+				garagePill = (if found and found:IsA("Frame") then found else nil) :: Frame?
+			end
+			if garagePill then
+				bindPill(garagePill)
+			else
+				bindPill(lobbyPill)
+				dock("garage")
+			end
 		elseif racing then
+			bindPill(lobbyPill)
 			dock("race")
 		else
+			bindPill(lobbyPill)
 			dock("lobby")
 		end
 		-- The garage is reachable from training, and there the pill is a WALLET again — you are shopping.

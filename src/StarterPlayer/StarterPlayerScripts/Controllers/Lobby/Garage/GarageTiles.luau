@@ -20,6 +20,7 @@ local RarityConfig = require(Config.RarityConfig)
 local Cfg = require(script.Parent:WaitForChild("KartShowcaseConfig"))
 local Data = require(script.Parent:WaitForChild("GarageData"))
 local GarageAudio = require(script.Parent:WaitForChild("GarageAudio"))
+local GarageNew = require(script.Parent:WaitForChild("GarageNew"))
 local AbilitySkins = require(script.Parent:WaitForChild("GarageAbilitySkins"))
 local SprayPreview = require(script.Parent:WaitForChild("SprayPreview"))
 local W = require(script.Parent:WaitForChild("GarageWidgets"))
@@ -46,14 +47,62 @@ export type Ctx = {
 	onPickPaint: (string, string, boolean, boolean) -> (),
 	onPickModelSkin: (string, string, boolean, boolean) -> (),
 	onCustomise: () -> (),
+	-- Equips whatever the tap just selected. Equip-only by construction (GarageActions.equipSelected),
+	-- so a tap on a locked tile can never reach a purchase.
+	onEquip: () -> (),
 }
 
 local GarageTiles = {}
 
+-- A locked tile keeps its TIER and loses its BRIGHTNESS: the same treatment the icon already gets,
+-- where ImageColor3 MULTIPLIES the artwork by Cfg.TILE_LOCKED_TINT. Applied to the colours the card
+-- art is built from, so the whole tile dims as one piece.
+--
+-- Replacing the tier with a flat grey was tried and is wrong: this design draws no rarity text on a
+-- tile (makeTile takes a `sub`, the authored SlotHolder has nowhere to put it), so the card colour is
+-- the ONLY thing carrying rarity — grey it and a locked Legendary is indistinguishable from a locked
+-- Common. Dimming keeps the hue and still reads as "not yours".
+-- Every piece of card art under Background, so the WHOLE card dims rather than just the panel: the
+-- authored slot is a stack (BG, InnerStroke, Halftone, OuterStroke, OuterGlow) and tinting one of
+-- them leaves the others lit over the top of it.
+--
+-- The padlock is deliberately not in here — it is the thing SAYING locked, so it stays bright. The
+-- icon is handled on its own line, because a paint swatch opts out of that one.
+local function cardArt(tile: Instance): { ImageLabel }
+	local nodes: { ImageLabel } = {}
+	local background = tile:FindFirstChild("Background", true)
+	if background then
+		for _, d in background:GetDescendants() do
+			if d:IsA("ImageLabel") then
+				table.insert(nodes, d)
+			end
+		end
+	end
+	return nodes
+end
+
+local function multiply(a: Color3, b: Color3): Color3
+	return Color3.new(a.R * b.R, a.G * b.G, a.B * b.B)
+end
+
+-- Copied off UpdatedSprays.Default, the artist's own can: white bodywork, black trim.
+local DEFAULT_BODY = Color3.fromRGB(248, 248, 248)
+local DEFAULT_TRIM = Color3.fromRGB(17, 17, 17)
+
+
 local ctx: Ctx
+
+local newBound = false
 
 function GarageTiles.init(c: Ctx)
 	ctx = c
+	-- A crate opened, a gift delivered or a code redeemed WITH the garage already up has to dot the tile
+	-- it just granted. Bound once, not per init: init re-runs on every open and the tile table it walks
+	-- is the live one, so a second subscription would only repaint everything twice.
+	if not newBound then
+		newBound = true
+		GarageNew.onChanged(GarageTiles.repaintLocks)
+	end
 end
 
 -- Re-hue the authored tile art to the item's accent. The template is a single hard-coded orange, so
@@ -61,7 +110,7 @@ end
 -- built from `accent`, which every strip already supplies (rarity colour for karts/skins, shape colour
 -- for abilities, the paint's own colour). Colour only: the gradients are never rotated — a sweeping
 -- halo under the selected tile read as a spinning smear, not as "you are here".
-local function paintRarity(tile: Instance, accent: Color3)
+local function paintRarity(tile: Instance, accent: Color3, trim: Color3?)
 	local function setGradient(node: Instance?, seq: ColorSequence)
 		local gradient = node and node:FindFirstChildOfClass("UIGradient")
 		if gradient then
@@ -69,7 +118,10 @@ local function paintRarity(tile: Instance, accent: Color3)
 		end
 	end
 	local bg = tile:FindFirstChild("BG", true)
-	setGradient(bg, RarityConfig.cardGradient(accent))
+	-- An item with TWO colours (Default is white bodywork over black trim) paints its card as the ramp
+	-- BETWEEN them, so the tile shows what the can shows. Everything else has one accent and gets the
+	-- tier ramp built from it.
+	setGradient(bg, if trim then ColorSequence.new(accent, trim) else RarityConfig.cardGradient(accent))
 	setGradient(bg and bg:FindFirstChild("InnerStroke"), RarityConfig.rimGradient(accent))
 	setGradient(tile:FindFirstChild("OuterGlow", true), RarityConfig.glowGradient(accent))
 end
@@ -88,6 +140,16 @@ function GarageTiles.repaintLocks()
 		if t.showLock and t.paintLock then
 			t.paintLock(t.showLock() == true)
 		end
+		-- The tick rides the same pass: equipping is the other thing that changes a tile without
+		-- changing the LIST, and rebuilding the rail to move one badge throws away the scroll position.
+		if t.isEquipped and t.paintEquipped then
+			t.paintEquipped(t.isEquipped() == true)
+		end
+		-- ...and so does the "new" dot, for the same reason: a grant landing while the rail is open
+		-- changes one badge, not the roster.
+		if t.paintNew then
+			t.paintNew(t.newEntry ~= nil and GarageNew.isNew(t.newEntry.key, t.newEntry.id))
+		end
 	end
 end
 
@@ -95,7 +157,9 @@ end
 -- by cloning a locked template. Buying something can then just re-ask every tile (repaintLocks) instead
 -- of rebuilding the rail — which re-dealt every tile with a stagger and threw away the scroll position
 -- to change one badge.
-function GarageTiles.makeTile(order: number, title: string, sub: string, opts: { image: string?, emoji: string?, tint: Color3?, keepBg: boolean?, clearImage: boolean?, template: Instance?, accent: Color3, rarity: string?, locked: boolean, showLock: (() -> boolean)?, selected: () -> boolean, activate: () -> () })
+-- `newEntry` names the profile list + id this tile stands for ({ key = "OwnedKartSkins", id = … }), which
+-- is all GarageNew needs to answer whether it is still unread. Nil = a tile with nothing to be new about.
+function GarageTiles.makeTile(order: number, title: string, sub: string, opts: { image: string?, emoji: string?, tint: Color3?, keepBg: boolean?, clearImage: boolean?, template: Instance?, accent: Color3, trim: Color3?, rarity: string?, locked: boolean, showLock: (() -> boolean)?, equipped: (() -> boolean)?, newEntry: { key: string, id: string }?, selected: () -> boolean, activate: () -> () })
 	local showLock = if opts.showLock then opts.showLock() else opts.locked
 	local tmpl = (opts.template or ctx.template()) :: any
 	local tile = tmpl:Clone() :: any
@@ -108,14 +172,21 @@ function GarageTiles.makeTile(order: number, title: string, sub: string, opts: {
 	-- The name is a flat `Title` label on the current design and a Name[Shadow]/Name[Text] pair on the
 	-- imported one, so take whichever this build ships.
 	local nameShadow = tile:FindFirstChild("Name[Shadow]", true)
+	-- Only the LIT half is tracked. On the shadow-twin design the parent is the drop shadow, and a
+	-- greyed shadow is just a second washed-out word behind the first.
+	local titleLabel: TextLabel? = nil
 	if nameShadow then
-		ctx.setDual(nameShadow:FindFirstChild("Name[Text]") :: TextLabel?, nameShadow :: TextLabel?, title)
+		titleLabel = nameShadow:FindFirstChild("Name[Text]") :: TextLabel?
+		ctx.setDual(titleLabel, nameShadow :: TextLabel?, title)
 	else
-		local titleLabel = tile:FindFirstChild("Title", true)
-		if titleLabel and titleLabel:IsA("TextLabel") then
-			titleLabel.Text = title
+		local flat = tile:FindFirstChild("Title", true)
+		if flat and flat:IsA("TextLabel") then
+			titleLabel = flat :: TextLabel
+			flat.Text = title
 		end
 	end
+	-- Captured before anything greys it, so unlocking restores what the art shipped rather than white.
+	local titleRest = if titleLabel then titleLabel.TextColor3 else nil
 	local icon = tile:FindFirstChild("Icon", true)
 	if icon then
 		-- Geometry is the design's: the art places and sizes Icon itself. It used to be overridden from
@@ -141,16 +212,82 @@ function GarageTiles.makeTile(order: number, title: string, sub: string, opts: {
 	-- place. Paint swatches keep full-brightness art (their colour IS the product), hence the
 	-- clearImage exemption on the tint.
 	local lockIcon = tile:FindFirstChild("LockedIcon", true)
+	-- The tier is painted ONCE and always true. Locking never re-hues it — it multiplies the art on
+	-- top (below), so the gradients keep the rarity and simply go darker. Painting a grey tier instead
+	-- made every locked card identical, which is the one thing this rail cannot afford: the authored
+	-- slot has nowhere to print a rarity word (makeTile takes a `sub` and drops it), so colour is the
+	-- only rarity signal a tile has.
+	paintRarity(tile, opts.accent, opts.trim)
+	local shine = tile:FindFirstChild("Shine", true)
+	-- Captured per node: the art does not ship uniformly white, and unlocking has to put back what the
+	-- designer chose rather than a guess.
+	local art = cardArt(tile)
+	local artRest: { [ImageLabel]: Color3 } = {}
+	for _, node in art do
+		artRest[node] = node.ImageColor3
+	end
+
+	-- Rides the lock rather than being applied once at build: buying re-asks every tile
+	-- (repaintLocks) instead of rebuilding the rail, and a card left bright under a padlock — or dim
+	-- after a purchase — is the whole reason that path exists.
 	local function paintLock(locked: boolean)
+		local tint = Cfg.TILE_LOCKED_TINT
 		if lockIcon and lockIcon:IsA("GuiObject") then
 			lockIcon.Visible = locked
 		end
 		if icon and icon:IsA("ImageLabel") and not opts.clearImage then
-			icon.ImageColor3 = if locked then Cfg.TILE_LOCKED_TINT else Color3.new(1, 1, 1)
+			icon.ImageColor3 = if locked then tint else Color3.new(1, 1, 1)
+		end
+		for _, node in art do
+			node.ImageColor3 = if locked then tint else artRest[node]
+		end
+		-- The halo is the one piece already carrying the tier as a flat colour rather than a ramp, so
+		-- it takes the multiply by hand instead of through its own ImageColor3.
+		if shine and shine:IsA("ImageLabel") then
+			shine.ImageColor3 = if locked then multiply(opts.accent, tint) else opts.accent
+		end
+		if titleLabel and titleRest then
+			titleLabel.TextColor3 = if locked then multiply(titleRest, tint) else titleRest
 		end
 	end
+	-- EQUIPPED TICK. The authored slot carries it (SlotHolder.Equipped) and it replaces the CTA's Equip
+	-- button: the rail says what is on, per item, instead of one button describing whichever tile
+	-- happens to be focused. A strip that has no notion of "equipped" (locked karts on the buy rail)
+	-- passes no predicate and the tick simply never shows.
+	local tick = tile:FindFirstChild("Equipped", true)
+	-- The tick ships a UIShadow. Hiding the label should take its shadow with it, but the effect
+	-- carries its own Enabled and is the kind of thing that leaves a shadow floating under a badge
+	-- that is not there, so both are driven rather than one being trusted to imply the other.
+	local tickShadow = if tick then tick:FindFirstChildOfClass("UIShadow") else nil
+	local function paintEquipped(on: boolean)
+		if tick and tick:IsA("GuiObject") then
+			tick.Visible = on
+		end
+		if tickShadow then
+			tickShadow.Enabled = on
+		end
+	end
+	paintEquipped(opts.equipped ~= nil and opts.equipped() == true)
+
+	-- NEW DOT. Authored as `Notification` on the slot, the same shape the hotbar buttons use, and
+	-- driven exactly like the tick above: the art is Studio's, this only shows it. A rail whose items
+	-- have no profile list behind them (the buy shelf's stock offers) passes no entry and never dots.
+	local newBadge = tile:FindFirstChild("Notification", true)
+	local newBadgeShadow = if newBadge then newBadge:FindFirstChildOfClass("UIShadow") else nil
+	local function paintNew(on: boolean)
+		if newBadge and newBadge:IsA("GuiObject") then
+			if on and not newBadge.Visible then
+				UIAnim.punch(newBadge, 1.35) -- only on the way IN; a repaint pass must not re-pop it
+			end
+			newBadge.Visible = on
+		end
+		if newBadgeShadow then
+			newBadgeShadow.Enabled = on
+		end
+	end
+	paintNew(opts.newEntry ~= nil and GarageNew.isNew(opts.newEntry.key, opts.newEntry.id))
+
 	paintLock(showLock)
-	paintRarity(tile, opts.accent)
 	-- The tile is the layout child; `Slot` is its single inner node. All motion goes on Slot — scaling
 	-- the layout child would grow its footprint and shove every tile after it along the rail.
 	local slot = (tile:FindFirstChild("Slot") or tile) :: GuiObject
@@ -178,6 +315,12 @@ function GarageTiles.makeTile(order: number, title: string, sub: string, opts: {
 	-- throttle collapses the two into one blip.
 	hit.Activated:Connect(function()
 		GarageAudio.click()
+		-- The click is what reads it, not focusing or scrolling past it — "pana nu apas pe el". Marked
+		-- before activate() so the dot is already gone by the time the content swap animates.
+		if opts.newEntry then
+			GarageNew.markSeen(opts.newEntry.key, opts.newEntry.id)
+			paintNew(false)
+		end
 		opts.activate()
 	end)
 
@@ -226,7 +369,7 @@ function GarageTiles.makeTile(order: number, title: string, sub: string, opts: {
 		end
 	end)
 	tile.Parent = ctx.scroll()
-	ctx.tiles[order] = { btn = tile, slot = slot, icon = icon, selectEffect = selectEffect, hoverBlur = hoverBlur, rarity = opts.accent, keepBg = opts.keepBg, locked = opts.locked, isSelected = opts.selected, activate = opts.activate, showLock = opts.showLock, paintLock = paintLock }
+	ctx.tiles[order] = { btn = tile, slot = slot, icon = icon, selectEffect = selectEffect, hoverBlur = hoverBlur, rarity = opts.accent, keepBg = opts.keepBg, locked = opts.locked, isSelected = opts.selected, activate = opts.activate, showLock = opts.showLock, paintLock = paintLock, isEquipped = opts.equipped, paintEquipped = paintEquipped, newEntry = opts.newEntry, paintNew = paintNew }
 end
 
 function GarageTiles.buildKartTiles()
@@ -245,17 +388,21 @@ function GarageTiles.buildKartTiles()
 			showLock = function()
 				return Data.ownedKartSet()[desc.Id] ~= true
 			end,
+			equipped = function()
+				return Data.equippedKart() == desc.Id
+			end,
+			newEntry = { key = "OwnedKarts", id = desc.Id },
 			selected = function()
 				return i == ctx.index()
 			end,
 			activate = function()
-				-- Tapping the already-focused kart moves into the customise stage, but only if it is
-				-- UNLOCKED, matching the CUSTOMISE button. A locked kart just re-focuses.
-				if i == ctx.index() and ctx.card.stage ~= "customise" and Data.ownedKartSet()[desc.Id] == true then
-					ctx.onCustomise()
-				else
-					ctx.onPickKart(i, true)
-				end
+				-- FOCUS ONLY. The kart strip keeps its EQUIP button, so a tap here must not equip as
+				-- well — clicking along the rail would re-equip every kart you passed. Sprays and skins
+				-- are the ones that equip on tap, because they have no button of their own.
+				--
+				-- It also never opens a strip: the row's SKINS / SPRAYS buttons are the only way in, so
+				-- a second tap on the same tile can't mean something different from the first.
+				ctx.onPickKart(i, true)
 			end,
 		})
 	end
@@ -289,6 +436,7 @@ function GarageTiles.buildAbilityTiles()
 			showLock = function()
 				return Data.ownedAbilitySet()[aid] ~= true
 			end,
+			newEntry = { key = "OwnedAbilities", id = aid },
 			selected = function()
 				return ctx.abilityRoster[ctx.abilityIndex()] == aid
 			end,
@@ -309,7 +457,12 @@ function GarageTiles.buildPaintTiles()
 	end
 	local kartId = desc.Id
 	local ownedKart = Data.ownedKartSet()[kartId] == true
-	local paints = { { id = "Default", name = "Default", color = Color3.fromRGB(150, 152, 162) } }
+	-- Default's swatch is the artist's own Default can (UpdatedSprays.Default): white bodywork over
+	-- black trim. It is NOT a KartShopConfig row and must not become one — applySkin reads "Default"
+	-- as "strip the wrap and restore the kart's authored look", so a row here would make it paint
+	-- instead of restore. The two colours are copied rather than read off the staging model, which
+	-- lives in Workspace and is not shipped content.
+	local paints = { { id = "Default", name = "Default", color = DEFAULT_BODY, trim = DEFAULT_TRIM } }
 	for _, skin in KartShopConfig.Skins do
 		table.insert(paints, { id = skin.Id, name = skin.Name, color = skin.Color })
 	end
@@ -320,15 +473,23 @@ function GarageTiles.buildPaintTiles()
 			keepBg = true,
 			clearImage = true,
 			accent = p.color,
+			trim = p.trim, -- only Default carries one; every wrap sells on its single colour
+
 			locked = false, -- selectable: the arrows/panel can reach a locked paint to buy it
 			showLock = function()
 				return not (p.id == "Default" or Data.ownsSkin(p.id))
 			end,
+			equipped = function()
+				return Data.equippedSkinOf(kartId) == p.id
+			end,
+			-- Default is not a profile entry (it is the absence of a wrap), so it can never be new.
+			newEntry = if p.id == "Default" then nil else { key = "OwnedKartSkins", id = p.id },
 			selected = function()
 				return p.id == ctx.selectedSkin()
 			end,
 			activate = function()
 				ctx.onPickPaint(kartId, p.id, ownedKart, owned)
+				ctx.onEquip() -- tapping a slot IS equipping now; the Equip button is gone
 			end,
 		})
 		-- The wrap sells itself in the can rather than as a colour block: a swatch could only ever show
@@ -389,11 +550,17 @@ function GarageTiles.buildSkinTiles()
 			showLock = function()
 				return not (isNone or Data.ownsModelSkin(m.id))
 			end,
+			equipped = function()
+				return Data.equippedModelSkinOf(kartId) == m.id
+			end,
+			-- "None" is the kart's own model, not a grant, so it has no profile entry to be new about.
+			newEntry = if isNone then nil else { key = "OwnedKartModelSkins", id = m.id },
 			selected = function()
 				return m.id == ctx.selectedModelSkin()
 			end,
 			activate = function()
 				ctx.onPickModelSkin(kartId, m.id, ownedKart, owned)
+				ctx.onEquip()
 			end,
 		})
 	end

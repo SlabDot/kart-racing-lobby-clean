@@ -10,6 +10,8 @@
 	changes with it.
 ]]
 
+local Format = require(game:GetService("ReplicatedStorage"):WaitForChild("Scripts"):WaitForChild("Format"))
+
 local Money = {}
 
 -- Roblox inline icon glyphs (release 541). \u{E001} is Premium, \u{E002} is Robux. They need no font
@@ -17,12 +19,10 @@ local Money = {}
 Money.ROBUX_GLYPH = "\u{E002}"
 Money.PREMIUM_GLYPH = "\u{E001}"
 
--- Thousands separators, because a five-figure Volt pack reads as noise without them.
+-- Thousands separators, because a five-figure Volt pack reads as noise without them. Kept as a
+-- Money.* name because that is what the price call sites ask for; the one implementation is shared.
 function Money.comma(n: number): string
-	local whole = tostring(math.floor(math.abs(n)))
-	local out = whole:reverse():gsub("(%d%d%d)", "%1,"):reverse()
-	out = (out:gsub("^,", ""))
-	return if n < 0 then "-" .. out else out
+	return Format.comma(n)
 end
 
 -- The price on a button. No space after the glyph: it is an icon, and the gap reads as a typo.

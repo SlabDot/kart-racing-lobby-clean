@@ -394,7 +394,18 @@ local function ordinal(n: number): string
 	return n .. suffix
 end
 
--- The badge label keeps the art's name ("Wins") on every tab; `unit` is what it actually reads.
+-- The slot's value label and its badge both keep the art's names ("Wins", inside an ImageLabel called
+-- "Streak") on every tab; `unit` is what the label actually reads.
+local SLOT_VALUE = "Wins"
+
+-- The badge is found through the value label it holds rather than by its own name: that name is the
+-- stat the art happened to ship with, and the flame stayed on the badge through Time Played, Most
+-- Wins and Highest Level alike.
+local function slotBadge(row: Instance): Instance?
+	local value = row:FindFirstChild(SLOT_VALUE .. "[Shadow]", true)
+	return value and value.Parent
+end
+
 local function buildSlotRow(refs: StatRefs, rank: number, userId: number, value: number, board)
 	local info = infoFor(userId)
 	local row, isNew = rowFor(refs, rank)
@@ -405,7 +416,8 @@ local function buildSlotRow(refs: StatRefs, rank: number, userId: number, value:
 	setStacked(row, "Place", ordinal(rank))
 	setStacked(row, "Displayname", DisplayName.clip(info.display))
 	setStacked(row, "Username", DisplayName.clipUser(info.user))
-	setStacked(row, "Wins", valueText(board, value, true))
+	setStacked(row, SLOT_VALUE, valueText(board, value, true))
+	paintIcon(slotBadge(row), board)
 	if isNew then
 		row.Parent = refs.rows :: any
 	end
@@ -842,9 +854,12 @@ local function fetchAll()
 				return store:GetSortedAsync(false, Config.TopN)
 			end)
 			if ok and pages then
+				local min = board.min or 1
 				for _, entry in pages:GetCurrentPage() do
 					local uid = tonumber(entry.key)
-					if uid then
+					-- Dropped here rather than never pushed: the value has to keep being written even when
+					-- it is worthless, or a streak that broke would rank on the number it broke from.
+					if uid and entry.value >= min then
 						table.insert(rows, { userId = uid, value = entry.value })
 					end
 				end

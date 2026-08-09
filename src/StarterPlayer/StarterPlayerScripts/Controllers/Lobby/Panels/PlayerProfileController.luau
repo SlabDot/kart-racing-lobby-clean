@@ -17,6 +17,7 @@ local ReplicatedStorage = game:GetService("ReplicatedStorage")
 
 local Network = require(ReplicatedStorage.Scripts.Network)
 local DisplayName = require(ReplicatedStorage.Scripts.DisplayName)
+local Format = require(ReplicatedStorage.Scripts.Format)
 local KartConfigs = require(ReplicatedStorage.Scripts.Kart.Config.KartConfigs)
 local AbilityConfigs = require(ReplicatedStorage.Scripts.Abilities)
 local AbilitySkinConfig = require(ReplicatedStorage.Config.AbilitySkinConfig)
@@ -565,7 +566,7 @@ local function fillCard(data: any)
 	setMapBackdrop(data.topMap, true)
 	nameLabel.Text = DisplayName.clip(data.displayName)
 	userLabel.Text = DisplayName.clipUser(data.username)
-	winsLabel.Text = `{data.wins} Wins`
+	winsLabel.Text = `{Format.comma(tonumber(data.wins) or 0)} Wins`
 	rateLabel.Text = `{data.winRate}% Win Rate`
 	levelLabel.Text = tostring(data.level)
 	levelShadow.Text = levelLabel.Text

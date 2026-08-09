@@ -11,8 +11,11 @@
 	opens that player's PlayerInfoPanel beside the board; the header X closes the board. Client-only. ]]
 
 local Players = game:GetService("Players")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local StarterGui = game:GetService("StarterGui")
 local UserInputService = game:GetService("UserInputService")
+
+local Icon = require(ReplicatedStorage.Scripts.Utilities.ClientModuleUtils._Icon) -- TopbarPlus v3
 
 local Import = require(script:FindFirstAncestor("Controllers").Shared.Import)
 local UI = Import("UI")
@@ -28,6 +31,15 @@ local LeaderboardController = {}
 
 -- Clearance past the screen edge, so the board starts fully outside it rather than peeking.
 local SLIDE_PAD = 60
+
+-- The standings button, sized and scaled to match the settings gear so the two read as one topbar set —
+-- and ordered to sit directly against it. Right-aligned icons run left to right, so the gear's 2 keeps
+-- the screen corner and this takes the slot beside it; NetInfoController's ping readout moved out to 0.
+local ICON_IMAGE = "rbxassetid://97432506055931" -- trophy; the closest verified mark we have for standings
+local ICON_SCALE = 0.7
+local ICON_SIZE = 44
+local ICON_ORDER = 1
+local standingsIcon: any = nil
 
 local board: ScreenGui?
 local main: Frame?
@@ -361,6 +373,62 @@ function LeaderboardController:Start()
 		end
 		LeaderboardController.toggle()
 	end)
+
+	-- THE STANDINGS BUTTON. Registered before the `board` bail-out below: touch and console have no Tab
+	-- at all, so this is their only way to either board, and a missing authored player list must not
+	-- also cost them the match scoreboard.
+	--
+	-- Deliberately NOT the same handler as Tab. Tab stands down when the match board owns it, because
+	-- ScoreboardController binds the key itself as a HOLD. A button has nothing to hold, so here the
+	-- match case is answered rather than declined: in a race or spectating it toggles the scoreboard,
+	-- everywhere else the player list, and the player presses one thing to see "who is winning" wherever
+	-- they are.
+	local function toggleStandings()
+		hideCoreList()
+		if ScoreboardController.ownsTab() then
+			ScoreboardController.toggle()
+			return
+		end
+		-- Same three refusals as Tab, minus the one just handled.
+		if UI.exclusiveActive() or PlayerState.isTraining() then
+			return
+		end
+		if not ensureBoard() then
+			warn("[Leaderboard] no live board to open; the authored ScreenGui is gone from PlayerGui")
+			return
+		end
+		LeaderboardController.toggle()
+	end
+
+	-- Down whenever a press would be refused, so the button is never a control that does nothing. The
+	-- match case is asked FIRST and separately: spectating raises an exclusive context that whitelists
+	-- the scoreboard on purpose, so "an exclusive is up" is not a refusal there.
+	local function syncStandingsIcon()
+		if not standingsIcon then
+			return
+		end
+		local usable = ScoreboardController.ownsTab()
+			or not (UI.exclusiveActive() or PlayerState.isTraining())
+		standingsIcon:setEnabled(usable)
+	end
+
+	standingsIcon = Icon.new()
+	standingsIcon:setImage(ICON_IMAGE)
+	standingsIcon:setImageScale(ICON_SCALE)
+	standingsIcon:modifyTheme({
+		{ "Widget", "MinimumWidth", ICON_SIZE },
+		{ "Widget", "MinimumHeight", ICON_SIZE },
+		{ "Widget", "DesiredWidth", ICON_SIZE },
+	})
+	standingsIcon:setCaption("Standings")
+	standingsIcon:setCaptionHint(Enum.KeyCode.Tab)
+	standingsIcon:align("Right")
+	standingsIcon:setOrder(ICON_ORDER)
+	standingsIcon:oneClick(true) -- momentary: each press is a toggle, with no selected state to keep in sync
+	standingsIcon.selected:Connect(toggleStandings)
+	UI.onChanged(syncStandingsIcon)
+	PlayerState.observe(syncStandingsIcon)
+	syncStandingsIcon()
 
 	if not board then
 		return

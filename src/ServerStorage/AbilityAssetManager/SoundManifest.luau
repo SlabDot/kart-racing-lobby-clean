@@ -200,7 +200,9 @@ return {
 		{ name = "Character Jump", id = "rbxassetid://73008256975151", volume = 0.6, folder = "Character" },
 
 		-- ── Race / UI ───────────────────────────────────────────────────────────
-		{ name = "Coin", id = "rbxassetid://140732599496427", folder = "Race" },
+		-- The Volts pickup cue (VoltDropConfig.CollectSound). Named "Coin" from before the currency was
+		-- branded Volts; the name is what VoltPickupController asks for, so it stays.
+		{ name = "Coin", id = "rbxassetid://82470298955910", folder = "Race" },
 		{ name = "Go", id = "rbxassetid://74213246213795", folder = "Race" },
 		{ name = "Lap", id = "rbxassetid://134027314657850", folder = "Race" },
 		{ name = "Finish", id = "rbxassetid://115665036785232", folder = "Race" },
@@ -319,6 +321,17 @@ return {
 		{ name = "Kart4_BananaDenis EngineDrive", id = "rbxassetid://105579132466186", folder = "Karts/Kart4_BananaDenis" },
 		{ name = "Kart4_BananaDenis EngineReverse", id = "rbxassetid://100024876250459", folder = "Karts/Kart4_BananaDenis" },
 		{ name = "Kart4_BananaDenis BoostPop", id = "rbxassetid://128688536976469", folder = "Karts/Kart4_BananaDenis" },
+
+		{ name = "Kart5_Slime EngineIdle", id = "rbxassetid://107724673005893", looped = true, folder = "Karts/Kart5_Slime" },
+		{ name = "Kart5_Slime EngineDrive", id = "rbxassetid://99453458840942", folder = "Karts/Kart5_Slime" },
+		{ name = "Kart5_Slime EngineReverse", id = "rbxassetid://136136517020200", folder = "Karts/Kart5_Slime" },
+		{ name = "Kart5_Slime BoostPop", id = "rbxassetid://107448917476967", folder = "Karts/Kart5_Slime" },
+
+		-- The VIP pass kart's own voice, on the Octane shell.
+		{ name = "Kart5_VIP EngineIdle", id = "rbxassetid://76543486621695", looped = true, folder = "Karts/Kart5_VIP" },
+		{ name = "Kart5_VIP EngineDrive", id = "rbxassetid://91932137217330", folder = "Karts/Kart5_VIP" },
+		{ name = "Kart5_VIP EngineReverse", id = "rbxassetid://113264704089915", folder = "Karts/Kart5_VIP" },
+		{ name = "Kart5_VIP BoostPop", id = "rbxassetid://103107429679886", folder = "Karts/Kart5_VIP" },
 
 		{ name = "Kart3_Ambulance EngineIdle", id = "rbxassetid://87177204306031", looped = true, folder = "Karts/Kart3_Ambulance" },
 		{ name = "Kart3_Ambulance EngineDrive", id = "rbxassetid://134444515298181", folder = "Karts/Kart3_Ambulance" },

@@ -23,6 +23,7 @@ local RunService = game:GetService("RunService")
 
 local FootballConfig = require(ReplicatedStorage.Config.FootballConfig)
 local Network = require(ReplicatedStorage.Scripts.Network)
+local MatchLayer = require(ReplicatedStorage.Scripts.MatchLayer)
 local SoundKit = require(ReplicatedStorage.Scripts.SoundKit)
 local VFX = require(ReplicatedStorage.Scripts.Abilities.Util.VFX)
 local Zones = require(ReplicatedStorage.Scripts.Zones)
@@ -400,7 +401,7 @@ function FootballService.join(player: Player, team: number?): (boolean, string)
 		return false, "the pitch is not set up in this place"
 	end
 	local matchId = player:GetAttribute("MatchId")
-	if typeof(matchId) == "string" and matchId ~= "" then
+	if MatchLayer.isMatch(matchId) then
 		return false, "you're in a match"
 	end
 	local index = team or smallestTeam()

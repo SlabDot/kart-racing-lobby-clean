@@ -60,7 +60,7 @@ local ABILITY_KEYS = {
 local ABILITY_PAD = { Enum.KeyCode.ButtonX, Enum.KeyCode.ButtonY, Enum.KeyCode.ButtonA }
 
 local Actions: { Action } = {
-	-- PAD: triggers are the pedals (R2 gas, L2 brake), both shoulders drift, and the LEFT STICK IS THE
+	-- PAD: triggers are the pedals (R2 gas, L2 brake/reverse), both shoulders drift, and the LEFT STICK IS THE
 	-- ONLY STEERING -- the D-pad is deliberately not a fallback, it belongs to the abilities and the
 	-- panel shortcuts. Steering and `brake` (REVERSE, a distinct action from `slow`) therefore carry no
 	-- gamepad bind at all: both live on stick axes, which InputGather owns directly, since an axis has
@@ -71,19 +71,25 @@ local Actions: { Action } = {
 		keyboard = { Enum.KeyCode.D, Enum.KeyCode.Right } },
 	{ id = "throttle", title = "Accelerate", group = "movement", touch = true,
 		keyboard = { Enum.KeyCode.W, Enum.KeyCode.Up }, gamepad = { Enum.KeyCode.ButtonR2 } },
-	-- L2 is BOTH, on purpose. Every modern console racer (Gran Turismo, Forza) puts the brake on the
-	-- left trigger and lets it become reverse once the car has stopped, so reverse never gets a button
-	-- of its own -- and on a keyboard these stay separate keys, which is why they are still two actions.
-	-- The shared default is registered in INTENTIONAL_SHARED below so the duplicate audit stays useful.
+	-- Every modern console racer (Gran Turismo, Forza) puts the brake on the left trigger and lets it
+	-- become reverse once the car has stopped, so reverse never gets a button of its own -- and on a
+	-- keyboard these stay separate keys, which is why they are still two actions. See `slow` below for
+	-- why the trigger is on THIS action only.
 	{ id = "brake", title = "Reverse", group = "movement", touch = true,
 		keyboard = { Enum.KeyCode.S, Enum.KeyCode.Down }, gamepad = { Enum.KeyCode.ButtonL2 } },
-	-- R1 alone, not either shoulder: L1 is the UI back button everywhere in this game (PadHint.BACK), and
-	-- a drift bind on it means the press that closes the garage over training also lurches the kart.
+	-- BOTH shoulders, so the hand that isn't on the stick can drift too. L1 is also the UI back button
+	-- (PadHint.BACK), but that one only acts with a menu UP (see MenuManager) — the one binding that read
+	-- L1 mid-drive was training's Leave, and it moved to the D-pad with the rest of the training controls.
 	{ id = "drift", title = "Drift", group = "movement", touch = true,
 		keyboard = { Enum.KeyCode.LeftShift, Enum.KeyCode.RightShift },
-		gamepad = { Enum.KeyCode.ButtonR1 } },
+		gamepad = { Enum.KeyCode.ButtonR1, Enum.KeyCode.ButtonL1 } },
+	-- No pad bind. The handbrake and reverse are the same left trigger on a controller, and `slow` wins
+	-- over `brake` in the sim (GroundedStep: "ease to 0 and HOLD, no reverse") — so binding both to L2
+	-- meant a pad player braked to a standstill and could never back up. L2 is `brake` alone, which
+	-- already decelerates at the same BrakeAccel and then reverses once stopped: the console-racer
+	-- behaviour the comment above describes, which the double bind was quietly preventing.
 	{ id = "slow", title = "Brake", group = "movement",
-		keyboard = { Enum.KeyCode.Space }, gamepad = { Enum.KeyCode.ButtonL2 } },
+		keyboard = { Enum.KeyCode.Space } },
 	-- L3, the last free button once the triggers took the pedals, both shoulders took drift and the face
 	-- cluster went to abilities. Clicking the STEERING stick would be a bad home for anything you reach
 	-- for mid-corner (which is why lookBehind sits on R3, not L3) — but unstuck is pressed when you are
@@ -132,10 +138,9 @@ end
 -- unstuck and ability 6. Rebinding is guarded at runtime (Keybinds.set steals); this guards the
 -- defaults, at load, where a typo is cheap to find.
 -- Pairs that SHARE a default on purpose, keyed "device:action|action" with the two action ids sorted.
--- One entry, so the audit below still catches every accidental collision.
-local INTENTIONAL_SHARED: { [string]: true } = {
-	["gamepad:brake|slow"] = true, -- one left trigger: brake, then reverse when stopped (see above)
-}
+-- Empty on purpose: brake|slow used to live here, and the sharing it was excusing is exactly what broke
+-- reverse on a pad. Keep it that way unless the sim can actually tell the two apart.
+local INTENTIONAL_SHARED: { [string]: true } = {}
 
 for _, device in { "keyboard", "mouse", "gamepad" } do
 	local seen: { [string]: string } = {}

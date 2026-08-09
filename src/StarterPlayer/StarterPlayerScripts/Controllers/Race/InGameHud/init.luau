@@ -20,7 +20,6 @@ local Workspace = game:GetService("Workspace")
 
 local Import = require(script:FindFirstAncestor("Controllers").Shared.Import)
 local MatchScene = Import("Scripts/MatchScene")
-local HudScale = Import("HudScale")
 local InputMode = Import("InputMode")
 local Keybinds = Import("Keybinds")
 local UIAnim = Import("UIAnim")
@@ -140,10 +139,13 @@ local function isSideEntry(offset: Vector2): boolean
 	return math.abs(offset.X) > math.abs(offset.Y)
 end
 
--- HUD info panels scale with the shared viewport fit. The control + ability clusters are NOT here: they
--- size themselves natively via their authored UIAspectRatioConstraints (height-proportional in the HUD),
--- so HudScale would double-scale them.
-local SCALED_SECTIONS = { "RaceInfoHud", "MiniLeaderboard", "KeybindHints" }
+-- NOTHING here takes the shared viewport fit. RaceInfoHud / MiniLeaderboard / KeybindHints used to,
+-- back when they were plain Scale boxes; they each carry a Width-dominant UIAspectRatioConstraint now,
+-- which already makes their footprint a constant fraction of the screen. Fitting on top of that is the
+-- double-scale this file excludes the control clusters for (docs/responsive-ui.md), and it lands hardest
+-- on phones: the fit bottoms out at its 0.65 clamp there, so the lap/timer block and the leaderboard
+-- rendered a third smaller on the device with the least room to read them. UI.init's autoGroup still
+-- binds them to the "hud" slider — the multiplier without the fit, which is all they need.
 
 -- StarterGui is always populated at load, so this presence check is race-free (same guard the retired
 -- MobileHud / RaceHUDController / MatchHudController use to stand down).
@@ -499,14 +501,6 @@ function InGameHud:Init()
 		enterSpring = ENTER_SPRING,
 		enterOffset = enterOffset, -- so the touch pad flies in off the same edge maths as everything else
 	}
-
-	-- Info panels shrink with the shared viewport fit; the control/ability clusters are sized by Layout.
-	for _, name in SCALED_SECTIONS do
-		local f = find(name)
-		if f and f:IsA("GuiObject") then
-			HudScale.attach(f, { group = "hud" })
-		end
-	end
 
 	-- Display sections show whenever the local player holds a kart (hidden in the idle lobby, benched, or
 	-- spectating — the UI spectate context also force-hides them as a fallback). Touch clusters are owned

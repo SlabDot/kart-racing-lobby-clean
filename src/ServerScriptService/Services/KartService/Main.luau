@@ -16,6 +16,7 @@ local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local RunService = game:GetService("RunService")
 
 local Shared = ReplicatedStorage.Scripts
+local MatchLayer = require(Shared.MatchLayer)
 local ModuleUtils = require(Shared.Utilities.ModuleUtils)
 local MatchScene = require(Shared.MatchScene)
 local Karts = require(Shared.Abilities.Util.Karts)
@@ -328,7 +329,10 @@ end
 local function nearestTrackNode(player: Player, pos: Vector3): CFrame?
 	local inst = karts[player]
 	local layer = inst and inst.kartModel and inst.kartModel:GetAttribute("MatchId")
-	if typeof(layer) == "string" and layer ~= "" then
+	-- isMatch, not `~= ""`: only a MATCH has its own road nodes. Training carries a layer id now, and
+	-- treating it as one would look up a folder that does not exist and hand back nil -- i.e. no rescue
+	-- node for anyone who drove off the training ground.
+	if MatchLayer.isMatch(layer) then
 		local folder = roadNodesByLayer[layer]
 		return if folder then nearestNodeIn(folder:GetChildren(), pos) else nil
 	end

@@ -41,7 +41,7 @@ local PULL_YAW_MAX_RATE_RAD = 0.4
 
 -- Vortex (BlackHole suction) tuning. The kart SPIRALS toward a fixed point: radial
 -- pull inward + tangential swirl + a yaw tumble, all ramping from rim to throat.
-local VORTEX_RADIUS = 52
+local VORTEX_RADIUS = 42
 local VORTEX_INNER = 5
 -- Exported because the stamp hits everyone and only the apply gate below knows who is
 -- actually gripped — the caster needs the same rim to report a truthful hit.
@@ -503,6 +503,9 @@ register({
 		-- Lazy abduction drift + a follow-cam so the float reads clearly.
 		state.yaw = state.yaw + LEVITATE_SPIN_RAD * stats.FixedDt
 		state.cameraFollowAirUntil = os.clock() + 0.3
+		-- The saucer holds ~24 studs DIRECTLY overhead, which is ~54° above a camera that only
+		-- frames 33° — so the victim heard the beam and never once saw the ship. Tilt up while held.
+		state.cameraLookUpUntil = os.clock() + 0.3
 	end,
 })
 

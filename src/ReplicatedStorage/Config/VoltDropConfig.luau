@@ -7,7 +7,9 @@
 
 local VoltDropConfig = {}
 
-VoltDropConfig.Template = "VoltPickup" -- under ReplicatedStorage.Assets.Templates
+-- Under ReplicatedStorage.Assets.Templates. VoltVfx is the bolt WITH its sparkle emitters; the older
+-- plain "VoltPickup" is still there and is a one-word rollback.
+VoltDropConfig.Template = "VoltVfx"
 VoltDropConfig.Tag = "VoltPickup"
 VoltDropConfig.LooseFolder = "VoltDrops" -- workspace holder for drops made off a map (lobby / training)
 

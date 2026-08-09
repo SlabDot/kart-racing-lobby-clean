@@ -66,6 +66,7 @@ local isAdmin = AdminAuth.isAdmin
 Network.getRemoteEvent("ShowBanner")
 Network.getRemoteEvent("AdminNotice")
 Network.getRemoteEvent("WheelReveal")
+Network.getRemoteEvent("ZoneCover")
 
 local function tag(player: Player): string
 	return string.format("[AdminCommands][%s]", player.Name)
@@ -583,11 +584,55 @@ local function anyCrate(): string
 	return ids[math.random(#ids)]
 end
 
--- /wheel [crateId | Kind:id | gold] [player] — play the prize-wheel reveal on someone's screen.
+local WHEEL_MAX = 10 -- more than the client lays out cleanly, and past a point it is just noise
+
+-- Pulls a count out of the args and hands back the rest. Written `x5` or plainly `5`; a bare 1 is what
+-- every /wheel already does, so only 2+ counts, which also keeps a player literally named "5" reachable.
+local function wheelCount(args: { string }): (number, { string })
+	local rest = {}
+	local count = 1
+	for _, word in args do
+		local n = tonumber(string.match(word, "^x(%d+)$") or (string.match(word, "^%d+$") and word))
+		if n and count == 1 and n > 1 then
+			count = math.min(n, WHEEL_MAX)
+		else
+			table.insert(rest, word)
+		end
+	end
+	return count, rest
+end
+
+-- /cover [seconds] [player] — play the zone-transition cover without going anywhere. The animation is
+-- normally only reachable by actually travelling between the lobby, training and an arena, which is a
+-- slow way to look at a 0.6s wipe. Default hold is long enough to watch the loading loop run.
+local COVER_DEFAULT = 3
+local COVER_MAX = 30
+local function cmdCover(_deps: Deps, player: Player, args: { string })
+	local seconds = tonumber(args[1])
+	-- The count is optional, so a first word that isn't a number is the target ("/cover bob").
+	local who = if seconds then args[2] else args[1]
+	seconds = math.clamp(seconds or COVER_DEFAULT, 0.1, COVER_MAX)
+
+	local target = resolveTarget(player, who)
+	if not target then
+		warn(string.format("%s /cover: no player matching %q", tag(player), tostring(who)))
+		return
+	end
+	Network:FireClient("ZoneCover", target, seconds)
+	print(string.format("%s /cover %.1fs → %s", tag(player), seconds, target.DisplayName))
+end
+
+-- /wheel [crateId | Kind:id | gold] [xN] [player] — play the prize-wheel reveal on someone's screen.
 -- Nothing is granted: this is the ANIMATION, and /give is how anything actually changes hands.
 local function cmdWheel(_deps: Deps, player: Player, args: { string })
+	local count: number
+	count, args = wheelCount(args)
 	local spec = args[1]
 	local reward, consumed = nil, false
+	-- How to roll ANOTHER one, for a repeat count. Left nil where the spec named an exact reward: that
+	-- one repeats verbatim, because asking for five of a thing and getting five different things is not
+	-- what was asked. A crate (or no spec at all) re-rolls, so `xN` fans out across its table.
+	local reroll: (() -> any)? = nil
 
 	if spec and string.find(spec, ":", 1, true) then
 		consumed = true
@@ -611,18 +656,24 @@ local function cmdWheel(_deps: Deps, player: Player, args: { string })
 		end
 	elseif spec and CrateConfig.isCrate(spec) then
 		consumed = true
-		reward = wheelRoll(spec)
+		reroll = function()
+			return wheelRoll(spec)
+		end
+		reward = reroll()
 	elseif spec and string.lower(spec) == "gold" then
 		consumed = true
 		-- Rerolled rather than given a second reveal path: the shell is picked from the TIER, so
 		-- "make it gold" really means "roll me a good one".
-		for _ = 1, GOLD_TRIES do
-			local rolled = wheelRoll(anyCrate())
-			if rolled and RarityConfig.rank(CatalogKinds.look(rolled).rarity) >= GOLD_RANK then
-				reward = rolled
-				break
+		reroll = function()
+			for _ = 1, GOLD_TRIES do
+				local rolled = wheelRoll(anyCrate())
+				if rolled and RarityConfig.rank(CatalogKinds.look(rolled).rarity) >= GOLD_RANK then
+					return rolled
+				end
 			end
+			return nil
 		end
+		reward = reroll()
 	end
 
 	-- The spec is optional, so a first word nothing above claimed is the target ("/wheel bob").
@@ -632,7 +683,12 @@ local function cmdWheel(_deps: Deps, player: Player, args: { string })
 		warn(string.format("%s /wheel: no player matching %q", tag(player), tostring(who)))
 		return
 	end
-	reward = reward or wheelRoll(anyCrate())
+	if not reward then
+		reroll = reroll or function()
+			return wheelRoll(anyCrate())
+		end
+		reward = reroll()
+	end
 	if not reward then
 		warn(string.format("%s /wheel: nothing to roll — every crate table is empty", tag(player)))
 		return
@@ -640,7 +696,22 @@ local function cmdWheel(_deps: Deps, player: Player, args: { string })
 
 	Network:FireClient("WheelReveal", target, reward)
 	local look = CatalogKinds.look(reward)
-	print(string.format("%s /wheel %s (%s) → %s", tag(player), look.name, look.rarity, target.DisplayName))
+	print(string.format("%s /wheel %s (%s) → %s%s", tag(player), look.name, look.rarity, target.DisplayName,
+		if count > 1 then string.format(" (x%d)", count) else ""))
+	if count <= 1 then
+		return
+	end
+	-- The rest are staggered so they are THROWN one after another rather than all on one frame, and
+	-- each is rolled fresh where the spec was a crate — five identical prizes is a worse test than five
+	-- different ones, and an explicit Kind:id still repeats exactly as asked.
+	for i = 2, count do
+		task.delay((i - 1) * 0.45, function()
+			if not target.Parent then
+				return
+			end
+			Network:FireClient("WheelReveal", target, (reroll and reroll()) or reward)
+		end)
+	end
 end
 
 -- /gunner <player> — put anyone but yourself on the back of your kart with a rocket launcher and a
@@ -1758,7 +1829,8 @@ local HELP: { { title: string, lines: { string } } } = {
 		"/banner <overtime|victory|defeat|lap1|off>   ·   /overtime [off]",
 		"/day  /night  /lighting <day|night|auto>     server-wide lobby lighting",
 		"/mothership   ·   /football [1|2|off|start|gather|team|shuffle|reset|stop|status]",
-		"/wheel [crateId|Kind:id|gold] [player]   spin the prize wheel on their screen (shows, grants nothing)",
+		"/wheel [crateId|Kind:id|gold] [xN] [player]   throw prize wheels on their screen (shows, grants nothing)",
+		"/cover [seconds] [player]   play the zone-transition cover without travelling anywhere",
 	} },
 	{ title = "STAFF", lines = {
 		"/tag <player> <role>   ·   /untag <player>   ·   /tags",
@@ -1922,6 +1994,8 @@ handlers = {
 	wheel = cmdWheel,
 	spin = cmdWheel,
 	wheelspin = cmdWheel,
+	cover = cmdCover,
+	transition = cmdCover,
 	gunner = cmdGunner,
 	duo = cmdDuo,
 	ungunner = function(deps: Deps, player: Player, _args: { string })

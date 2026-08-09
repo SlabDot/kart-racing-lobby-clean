@@ -21,6 +21,10 @@ local Effects = require(Util:WaitForChild("Effects"))
 local Status = require(Util:WaitForChild("StatusTracker"))
 local Karts = require(Util:WaitForChild("Karts"))
 local Network = require(Scripts:WaitForChild("Network"))
+local Zones = require(Scripts:WaitForChild("Zones"))
+-- Lazy: AbilityService is a loaded service and this module is required from inside kart spawn, well
+-- before the service graph is up.
+local Import = require(script:FindFirstAncestor("Services").Import)
 
 local PlayerReset = {}
 
@@ -85,6 +89,27 @@ end
 function PlayerReset.applyAll()
 	for _, player in Players:GetPlayers() do
 		PlayerReset.apply(player)
+	end
+end
+
+-- Every zone change is a context switch, and nothing the previous context did to a player may
+-- survive it: a tractor beam still holding them, a stun, a slow, a shield, a match's podium lock.
+-- Wired to ZoneService.Changed so this is automatic rather than something each transition has to
+-- remember — the training entrance forgetting it is what made a whole practice session castless.
+--
+-- The kart-side half is the same clearKart every other reset runs. The two player-scoped clears live
+-- here and NOT in apply(), because apply() also runs on every kart spawn: clearing cooldowns there
+-- would make respawning a free cooldown reset.
+function PlayerReset.onZoneChanged(player: Player, zone: string, previous: string)
+	PlayerReset.apply(player)
+	-- Match raises this for the podium. It belongs to that match and must not outlive it.
+	player:SetAttribute("AbilitiesLocked", nil)
+	-- Cooldowns, only where they can't be farmed. Abilities are castable in exactly two zones, and
+	-- neither hands out a free reset: training is the practice area, and a match re-primes all three
+	-- slots at GO anyway (primeRaceStart). Without this, a race you left mid-cooldown keeps every slot
+	-- locked for its full duration — up to 30s of a training session that silently refuses casts.
+	if zone == Zones.Zone.Training or previous == Zones.Zone.Match then
+		Import("AbilityService").clearCooldowns(player)
 	end
 end
 

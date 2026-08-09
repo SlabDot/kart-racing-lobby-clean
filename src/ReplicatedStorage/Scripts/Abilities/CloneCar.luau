@@ -48,6 +48,11 @@ return Runtime.compile({
 					table.insert(parts, d)
 				elseif d:IsA("ParticleEmitter") or d:IsA("Trail") or d:IsA("Beam") or d:IsA("Light") then
 					(d :: any).Enabled = false -- a second copy of the kart's live VFX would double every effect
+				elseif d:IsA("Sound") then
+					-- ...and the same is true of its AUDIO, which is the half that was still getting through:
+					-- EngineAudio parents its looped beds into the Body, so every decoy carried a second
+					-- engine a few studs from the first.
+					d:Destroy()
 				elseif d:IsA("Sound") or d:IsA("Highlight") or d:IsA("SelectionBox") or d:IsA("BaseScript") then
 					d:Destroy()
 				end

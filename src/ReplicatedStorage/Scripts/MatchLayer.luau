@@ -18,6 +18,27 @@ local MatchLayer = {}
 
 MatchLayer.KART_ATTR = "MatchId"
 MatchLayer.VIEW_ATTR = "ViewMatchId"
+
+-- THE TRAINING LAYER. Training used to share the lobby's "" so that training players could reach each
+-- other, which also meant the lobby could perceive them: the areas are 57 studs apart, well inside the
+-- 150-stud audible field, so the lobby heard the training ground.
+--
+-- It is a reserved layer id rather than another empty string because "" was doing two jobs -- "free
+-- roam" AND "not in a match" -- and 40-odd sites tested the second by writing `matchId ~= ""`. Ask
+-- isMatch() instead of comparing to "": a training player is on a layer, and is NOT in a match.
+MatchLayer.TRAINING = "training"
+
+-- Is this layer a real match? False for the lobby ("") and for training. This is the test every
+-- "are they busy racing?" gate wants -- queueing, duelling, kart teardown, ability scoping.
+function MatchLayer.isMatch(layer: string?): boolean
+	return typeof(layer) == "string" and layer ~= "" and layer ~= MatchLayer.TRAINING
+end
+
+-- Free roam = anywhere that is not a match. Both the lobby and training are free roam; they are just
+-- not the same PLACE, which is what the layer id keeps apart.
+function MatchLayer.isFreeRoam(layer: string?): boolean
+	return not MatchLayer.isMatch(layer)
+end
 -- UserId of the racer a spectator's camera is on (0 = none). Cycling targets stays inside one
 -- layer, so VIEW_ATTR alone can't tell MatchStreaming where to point ReplicationFocus.
 MatchLayer.VIEW_KART_ATTR = "ViewKartOwner"

@@ -19,6 +19,36 @@ local KeybindConfig = Import("Config/KeybindConfig")
 local InputGather = Import("InputGather")
 local SlotState = require(script.Parent:WaitForChild("AbilitySlotState"))
 local RemoteKartView = Import("RemoteKartView")
+local Notice = Import("Notice")
+
+-- Refusals the PLAYER can do something about, and what to tell them. Everything else (cooldown,
+-- no-target) is ordinary play and stays silent — a toast on every early key press would be noise.
+-- Before this the reason was received and dropped on the floor, so "my abilities don't work" came
+-- with no way to tell which gate said no.
+local BLOCKED_REASON: { [string]: string } = {
+	["not-racing"] = "Abilities only work in a match or the training area",
+	["race-over"] = "The race is over",
+	["parked"] = "Wait for the green light",
+	["not-equipped"] = "That ability isn't in your loadout",
+	["not-owned"] = "You don't own that ability",
+	["admin-only"] = "That ability is admin-only",
+	["disabled"] = "That ability is switched off",
+}
+
+-- A press can die in five places before the server ever hears it, and every one of them used to be a
+-- bare `return` — which is why "my abilities don't work" came with an empty output window. Rate-limited
+-- per reason so a held key logs once, not once a frame.
+local DROP_GAP = 2
+local lastDrop: { [string]: number } = {}
+local function logDrop(reason: string, detail: string?)
+	local now = os.clock()
+	if now - (lastDrop[reason] or -math.huge) < DROP_GAP then
+		return
+	end
+	lastDrop[reason] = now
+	warn(string.format("[AbilityClient] press dropped before send: %s%s",
+		reason, if detail then " (" .. detail .. ")" else ""))
+end
 
 -- Held while activating for an ability's "charged" variant. LeftShift is drift.
 local ABILITY_MODIFIER_KEY = Enum.KeyCode.LeftAlt
@@ -91,6 +121,7 @@ function AbilityClient.attach(state: Types.KartState): Handle
 	local function requestActivate(slot: number)
 		-- A loadout picker is up: the ability you would be casting is the one you have not chosen yet.
 		if InputGather.uiLocked then
+			logDrop("ui-locked", "a loadout picker is up")
 			return
 		end
 		-- Circle is BOTH ability 3 and the console back button, so a press with a panel up would close it
@@ -99,10 +130,15 @@ function AbilityClient.attach(state: Types.KartState): Handle
 		-- keeps its "no hard dependency on the menu layer" rule -- same reason InputGather does it.
 		local menusOk, menus = pcall(Import, "MenuManager")
 		if menusOk and menus and menus.anyOpen() then
+			-- Names the panel: a screen that stays "open" while you drive silences every cast, and
+			-- without the name that is indistinguishable from the ability itself being broken.
+			local top = if type(menus.topOpen) == "function" then menus.topOpen() else nil
+			logDrop("menu-open", if type(top) == "string" then top else "a panel is open")
 			return
 		end
 		local req = getRemote("AbilityActivateRequest")
 		if not req then
+			logDrop("no-remote", "AbilityActivateRequest missing")
 			return
 		end
 		local loadout: any = nil
@@ -113,6 +149,7 @@ function AbilityClient.attach(state: Types.KartState): Handle
 			pcall(function() equipped = DataController:Get("EquippedAbility") end)
 		end
 		if type(equipped) ~= "string" or #equipped == 0 then
+			logDrop("empty-slot", string.format("slot %d has no ability", slot))
 			return
 		end
 		if not AbilityConfigs.exists(equipped) then
@@ -120,7 +157,9 @@ function AbilityClient.attach(state: Types.KartState): Handle
 			return
 		end
 		if os.clock() < (cdEndsAt[equipped] or 0) then
-			return -- still cooling down locally; drop the press instead of flooding the server
+			-- still cooling down locally; drop the press instead of flooding the server
+			logDrop("local-cooldown", string.format("%s, %.1fs left", equipped, cdEndsAt[equipped] - os.clock()))
+			return
 		end
 		local act = captureAct(state)
 		lastActByAbility[equipped] = act
@@ -153,6 +192,15 @@ function AbilityClient.attach(state: Types.KartState): Handle
 	if result then
 		table.insert(conns, result.OnClientEvent:Connect(function(success, abilityId, reason, cdRemaining)
 			if not success then
+				local why = if type(reason) == "string" then reason else "unknown"
+				local told = BLOCKED_REASON[why]
+				if told then
+					Notice.fail("Can't cast", told)
+					-- Named in the log too, so a silent "my abilities stopped working" is always
+					-- traceable to the gate that said no. Only the blocked class: cooldown and
+					-- no-target fire on ordinary presses and would bury the log.
+					warn(string.format("[AbilityClient] %s refused: %s", tostring(abilityId), why))
+				end
 				return
 			end
 			local cfg = AbilityConfigs.get(abilityId)

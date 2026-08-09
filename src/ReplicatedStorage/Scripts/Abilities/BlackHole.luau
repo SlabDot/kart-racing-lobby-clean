@@ -17,14 +17,14 @@ local ABILITY_ID = "BlackHole"
 local CONFIG = {
 	SuctionDuration = 4.0,
 	CollapseDuration = 0.5,
-	LaunchRadius = 34,
+	LaunchRadius = 28,
 	LaunchOutSpeed = 65,
 	LaunchUpSpeed = 58,
 	HoleBehindStuds = 12,
 	HoleLiftStuds = 2,
 	-- Distortion ramps by the AFFECTED kart's distance to the throat, not the camera —
 	-- so it hits whenever you're caught, even looking away.
-	DistortRadius = 55,
+	DistortRadius = 45,
 	DistortMaxBlur = 24,
 	DistortMaxFov = 35, -- extra degrees of FOV at the centre
 	GrowStartScale = 0.05, -- particle sizes start at this fraction of full
@@ -47,9 +47,9 @@ local SKIN_PLAY: { [string]: { [string]: any } } = {
 	-- sideways. Same duration and cooldown — the difference is direction, and reach.
 	BlackHole_Tornado = {
 		Updraft = true,
-		-- The funnel bites over a much tighter footprint than the singularity's 52-stud rim: you have
+		-- The funnel bites over a much tighter footprint than the singularity's 42-stud rim: you have
 		-- to be near the twister, not merely on the same track. Nothing outside this is touched.
-		CatchRadius = 26,
+		CatchRadius = 21,
 		WallRadius = 14, -- the funnel wall the victim orbits on; it is NOT dragged inside this
 		Lift = 46, -- studs carried up the funnel while it holds you
 		LaunchOutSpeed = 26, -- released mostly UP, barely outward
@@ -168,7 +168,7 @@ return Runtime.compile({
 	Icon = "🕳️",
 	Image = "rbxassetid://121319091771472",
 	Description = "Drops a singularity that sucks racers in, then flings them.",
-	Cooldown = 24.0,
+	Cooldown = 34.0,
 	Shape = "self",
 
 	-- Resting piece: a small singularity idling where the real one opens. Reads the SAME art flags the

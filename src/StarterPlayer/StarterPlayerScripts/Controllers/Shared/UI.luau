@@ -53,7 +53,14 @@ UI.Huds = {
 	-- pass show it at the start of every race, a frame before the controller's onChanged hid it again --
 	-- subscribers run AFTER the visibility loop below, so a `keep` the controller disagrees with is a
 	-- guaranteed flash. Its LobbyUI container DOES keep them, or there would be nothing to raise.
-	CurrencyHUD = { keep = { showcase = true } },
+	-- NOT kept for `showcase` any more: the garage authors its own VoltPill and CurrencyHudController
+	-- binds the balance to that one while the garage is up, so keeping this would put two wallets on
+	-- screen. It is still chrome everywhere else, and deliberately not kept for match or training —
+	-- over a race the wallet is a NOTIFICATION, raised by the controller for a couple of seconds per
+	-- payout and taken away again. Listing those contexts here made this pass show it at the start of
+	-- every race, a frame before the controller's onChanged hid it again: subscribers run AFTER the
+	-- visibility loop, so a `keep` the controller disagrees with is a guaranteed flash.
+	CurrencyHUD = "lobby",
 	-- Container: the lobby panels (ShopPanel / BackpackPanel / QuestsPanel) plus the lobby chrome all
 	-- live in this one ScreenGui as Frames — each drives its own Visible, so the ScreenGui only has to
 	-- follow the context. SettingsPanel deliberately sits in SharedUI instead: it is reachable from the
@@ -110,6 +117,11 @@ UI.Huds = {
 	-- Another player's profile card. Not "manual": that is only ever forced OFF, and the `profile`
 	-- context below both hides the rest of the screen AND has to leave this one standing.
 	PlayerProfileUI = { show = { profile = true } },
+	-- The garage's full-screen backdrop (DisplayOrder -10, so it sits under everything). `show` and not
+	-- chrome: it is the room's own background and has no business behind the lobby. Whitelisted in
+	-- `showcase` below as well — the exclusive pass blanks every ScreenGui it isn't told about,
+	-- registered or not, so a policy alone would show it and the blank would take it straight back down.
+	GarageBackground = { show = { showcase = true } },
 }
 
 -- CONTAINERS — a merged ScreenGui whose top-level Frames are the real HUDs/panels. StarterGui used to
@@ -182,7 +194,10 @@ local EXCLUSIVE = {
 	-- of the showroom. Blank to the garage itself; ScreenFade covers the open/close either way.
 	-- CurrencyHUD rides along: the garage sells things, and its own currency widget was retired in favour
 	-- of the one pill. Whitelisting is not enough on its own — its policy above has to keep it too.
-	showcase = { KartsGarage = true, ScreenFade = true, CurrencyHUD = true },
+	-- GarageBackground is the room's backdrop rather than a HUD, and it is the reason a whitelist entry
+	-- is not optional: it renders under everything (DisplayOrder -10), so being blanked here looked like
+	-- the art had simply not been added.
+	showcase = { KartsGarage = true, GarageBackground = true, ScreenFade = true },
 	-- Queueing: the mode picker (GamemodeHolder — 1v1 / 2v2 / … / Ranked) and the search banner are the
 	-- only things on screen until the player leaves the queue. LobbyHUD is whitelisted for its QueueCard
 	-- child (the queue card the pad exists to show) — PlayMenuController hides the HUD's other children
@@ -191,12 +206,18 @@ local EXCLUSIVE = {
 	-- queue — which outlives the picker menu itself, since you stay queued after it closes. The invite
 	-- panel is a "panel"-group member now and REPLACES the picker rather than stacking on it (it hands
 	-- you back on dismiss), but it still has to be visible while that context is up.
+	-- TouchGui is the PlayerModule's own touch controls, and this is the ONE exclusive raised while the
+	-- player still drives their character (it comes from standing on the pad, not from a menu, so
+	-- nothing calls Controls:Disable). Blanking it left the thumbstick live-but-invisible: it moves the
+	-- character off a ContextAction binding, but a disabled ScreenGui sinks nothing, so every drag ALSO
+	-- reached the touch camera — walking on a phone panned the view with you.
 	matchmaking = {
 		LobbyHUD = true,
 		SearchingForPlayer = true,
 		GamemodeHolder = true,
-		["Invite Friends"] = true,
+		InviteFriends = true,
 		InviteScrim = true,
+		TouchGui = true,
 	},
 	-- Viewing another player's profile: the card is the whole screen, so the lobby chrome, the daily
 	-- tasks strip and the touch controls all clear out behind it. Set by PlayerProfileController.
@@ -213,11 +234,6 @@ local EXCLUSIVE = {
 	-- SharedUI container (see LobbyUIController), so it is a unit of its own here and has to be listed
 	-- or the pass blanks the very thing it is dimming behind. Set by LobbyUIController.
 	tasksDone = { TasksFrame = true, TasksScrim = true },
-	-- Opening a prize wheel. The reveal itself is 3D — a rig parented to the camera — so the only thing
-	-- left on screen is its press target, and everything the lobby had up clears out from behind it.
-	-- Raised and dropped by WheelReveal alongside the rig, not by a menu: it is a payoff that plays, not
-	-- a screen anybody opened.
-	wheelReveal = { WheelRevealTap = true },
 }
 
 -- Zoneless: the settings panel is opened from the topbar gear in EVERY zone, so an exclusive context
