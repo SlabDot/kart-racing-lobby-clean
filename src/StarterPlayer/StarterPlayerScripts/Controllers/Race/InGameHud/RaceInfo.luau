@@ -141,13 +141,21 @@ end
 -- The broadcast's `name` is the USERNAME (LapTracker stores player.Name), so the display name has to
 -- come from the Player object. A racer is always in this server; anything that isn't (a debug bot)
 -- keeps the authored placeholder art and shows the one name it has.
+-- (avatarId, display, @user) for a standings row. The avatar id is NOT the row's userId: an AI racer
+-- owns a negative one, and the account its name and face come from is stamped on its kart. nil = draw
+-- no avatar at all (see fillRow — a row is reused, so "no avatar" has to be said explicitly).
 local function identityFor(entry: any): (number?, string, string)
 	local userId = tonumber(entry.userId)
 	local p = if userId then Players:GetPlayerByUserId(userId) else nil
-	if not p then
-		return nil, DisplayName.clip(tostring(entry.name or "?")), ""
+	if p then
+		return userId, DisplayName.clip(p.DisplayName), DisplayName.clipUser(p.Name)
 	end
-	return userId, DisplayName.clip(p.DisplayName), DisplayName.clipUser(p.Name)
+	local kart = if userId then MatchScene.findByOwner(userId) else nil
+	local display, handle = DisplayName.forKart(kart)
+	local avatarId = if kart then DisplayName.avatarIdFor(kart) else 0
+	return (if avatarId > 0 then avatarId else nil),
+		DisplayName.clip(display or tostring(entry.name or "?")),
+		(if handle then DisplayName.clipUser(handle) else "")
 end
 
 local function myTeamId(): any
@@ -183,10 +191,13 @@ local function fillRow(row: Frame, entry: any, rank: number)
 	setNode(displayName, display)
 	setNode(username, user)
 	local model = row:FindFirstChild("Model")
-	if model and model:IsA("ImageLabel") and userId then
+	if model and model:IsA("ImageLabel") then
 		-- A headshot is square; the authored slot is not, so Fit rather than the art's Stretch.
 		model.ScaleType = Enum.ScaleType.Fit
-		model.Image = `rbxthumb://type=AvatarHeadShot&id={userId}&w=150&h=150`
+		-- Written on EVERY fill, blank included. Rows are recycled as the order shuffles, so skipping
+		-- the write left the previous occupant's face on the row — which is what an AI racer with no
+		-- account behind it used to inherit.
+		model.Image = if userId then `rbxthumb://type=AvatarHeadShot&id={userId}&w=150&h=150` else ""
 	end
 	setNode(row:FindFirstChild("LapsDone"), string.format("%d Laps", LapDisplay.count(entry.lap)))
 	setNode(row:FindFirstChild("Place"), if entry.finished then "FIN" else ordinal(rank))
@@ -246,7 +257,7 @@ local function spectateOrder(matchId: string): { any }
 		if typeof(uid) == "number" then
 			table.insert(out, {
 				userId = uid,
-				name = if k:GetAttribute("SimBot") then "Bot" else "Racer",
+				name = DisplayName.forKart(k) or "Racer",
 				lap = k:GetAttribute("Lap"),
 				place = tonumber(k:GetAttribute("Place")),
 			})

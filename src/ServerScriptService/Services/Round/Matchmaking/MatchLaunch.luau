@@ -30,10 +30,17 @@ export type Request = {
 	-- Run in THIS server whatever the config says — the Play menu's "Lobby" channel, where playing
 	-- here is the player's choice rather than a fallback. Omit for "teleport if configured".
 	runHere: boolean?,
-	-- AI fill, carried so a rematch rebuilds the grid it just raced on. In-lobby only; a teleported
-	-- match has the destination decide its own fill.
+	-- AI fill. Travels with the party either way: an in-lobby match takes it straight, and a reserved
+	-- one reads it back off TeleportData (MatchHost), so the grid a rematch rebuilds is the one that
+	-- was just raced whichever server ran it.
 	bots: number?,
 	botTeamIds: { string }?,
+	-- This match is somebody's first race. Travels so the coach can pick them up wherever the match
+	-- ends up running (their own reserved hub, or an in-lobby arena).
+	tutorial: boolean?,
+	-- Pin the map instead of putting a ballot up. The tutorial's; nothing else names one.
+	mapName: string?,
+	mapBallot: { string }?,
 }
 
 MatchLaunch.Lobby = "lobby"
@@ -44,6 +51,13 @@ local warnedLobbyFallback = false
 -- Where a match with these options runs. Reads config only, so callers can branch on it too.
 function MatchLaunch.destination(runHere: boolean?): string
 	if runHere then
+		return MatchLaunch.Lobby
+	end
+	-- We ARE a match server. A rematch accepted on the win screen must relaunch right here, or every
+	-- rematch reserves a fresh server and bounces the party through another teleport — and the one we
+	-- are standing on empties and dies. Import is lazy: MatchService is MatchOnly, so on a lobby
+	-- server it is loaded but never started, and this branch is false there anyway.
+	if MatchmakingConfig.IsMatchPlace() and Import("MatchService"):ShouldRunRaceLoop() then
 		return MatchLaunch.Lobby
 	end
 	local placeId = MatchmakingConfig.MatchPlaceId
@@ -79,6 +93,13 @@ local function teleportData(req: Request)
 		expectedUserIds = expected,
 		teams = req.teams,
 		funnelSessions = funnelSessions,
+		-- The AI fill travels too, so a queue that timed out short-handed races the shape it promised
+		-- on the far side instead of arriving as a 1v0. MatchHost reads these back.
+		bots = req.bots,
+		botTeamIds = req.botTeamIds,
+		tutorial = req.tutorial,
+		mapName = req.mapName,
+		mapBallot = req.mapBallot,
 	}
 end
 
@@ -182,6 +203,8 @@ function MatchLaunch.start(req: Request, done: ((ok: boolean, reason: string?) -
 			teamSize = req.teamSize,
 			bots = req.bots,
 			botTeamIds = req.botTeamIds,
+			mapName = req.mapName,
+			mapBallot = req.mapBallot,
 		})
 		if not id then
 			-- Begin refuses at MAX_CONCURRENT or with no loadable map. Reporting it is what stops a

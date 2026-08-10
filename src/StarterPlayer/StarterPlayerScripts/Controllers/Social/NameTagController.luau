@@ -3,11 +3,11 @@
 --[[@description:
 	The overhead plate every lobby player wears. The art is AUTHORED — a clone of
 	Assets.Templates.PlayerNameplate — and this only fills its slots: Main.DisplayName, Username,
-	Rank (staff), Main.Level (star badge + number), Main.Platform (device icon) and Main.Plus
+	Rank (staff), one of Main.Streak / Main.Level, Main.Platform (device icon) and Main.Plus
 	(Premium). Nothing here sets a position or a size; move the pieces in Studio.
 
 	Every value replicates as a player attribute, so there are no remotes: `Role` (RoleService),
-	`DeviceType` (DeviceService) and `Level` (DataService PUBLIC_ATTRS). Hidden the moment a player
+	`DeviceType` (DeviceService), `Level` + `WinStreak` (DataService PUBLIC_ATTRS). Hidden the moment a player
 	is karting — a driver already wears the kart nameplate, and two plates on one head is a mess.
 ]]
 
@@ -38,6 +38,8 @@ type Entry = {
 	rank: TextLabel,
 	level: TextLabel?,
 	levelBadge: GuiObject?,
+	streak: TextLabel?,
+	streakBadge: GuiObject?,
 	platform: ImageLabel?,
 	plus: ImageLabel?,
 	humanoid: Humanoid?,
@@ -78,6 +80,9 @@ local function build(player: Player, head: BasePart): Entry?
 
 	local main = gui:FindFirstChild("Main")
 	local levelBadge = main and main:FindFirstChild("Level")
+	-- The streak badge's number label is authored as "Level" too — same plate art, flame Icon instead
+	-- of the star.
+	local streakBadge = main and main:FindFirstChild("Streak")
 	return {
 		gui = gui,
 		name = main and main:FindFirstChild("DisplayName") :: TextLabel,
@@ -85,6 +90,8 @@ local function build(player: Player, head: BasePart): Entry?
 		rank = gui:FindFirstChild("Rank") :: TextLabel,
 		levelBadge = levelBadge :: GuiObject?,
 		level = levelBadge and levelBadge:FindFirstChild("Level") :: TextLabel?,
+		streakBadge = streakBadge :: GuiObject?,
+		streak = streakBadge and streakBadge:FindFirstChild("Level") :: TextLabel?,
 		platform = main and main:FindFirstChild("Platform") :: ImageLabel?,
 		plus = main and main:FindFirstChild("Plus") :: ImageLabel?,
 		humanoid = nil,
@@ -123,12 +130,22 @@ local function paint(player: Player, entry: Entry)
 		end
 	end
 
+	-- The two badges share one slot in Main's list layout: a live win streak is the more interesting
+	-- number, so it takes the row and the level steps aside until the streak breaks.
 	local level = tonumber(player:GetAttribute("Level"))
+	local streak = tonumber(player:GetAttribute("WinStreak")) or 0
+	local onStreak = streak >= 1
+	if entry.streak then
+		entry.streak.Text = tostring(streak)
+	end
+	if entry.streakBadge then
+		entry.streakBadge.Visible = onStreak
+	end
 	if entry.level then
 		entry.level.Text = tostring(level or 1)
 	end
 	if entry.levelBadge then
-		entry.levelBadge.Visible = level ~= nil
+		entry.levelBadge.Visible = level ~= nil and not onStreak
 	end
 
 	if entry.platform then

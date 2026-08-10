@@ -131,11 +131,16 @@ local function fillPanel(panel: Frame?, entry: any)
 	local place = ordinal(tonumber(entry.position) or 0)
 
 	setPair(pathTo(panel, "UserPanel", "User", "DisplayName"), DisplayName.clip(display))
-	setText(pathTo(panel, "UserPanel", "User", "Username", "Title"), if p then DisplayName.clipUser(p.Name) else "")
+	-- entry.user is an AI racer's rolled handle; its row reads like a player's rather than a blank.
+	local handle = if p then p.Name elseif typeof(entry.user) == "string" then entry.user else nil
+	setText(pathTo(panel, "UserPanel", "User", "Username", "Title"), if handle then DisplayName.clipUser(handle) else "")
 	setPair(pathTo(panel, "UserPanel", "Tier", "Tier"), place)
 	local avatar = pathTo(panel, "UserPanel", "Model")
 	if avatar then
-		avatar.Image = if uid > 0 then ("rbxthumb://type=AvatarBust&id=%d&w=420&h=420"):format(uid) else ""
+		-- An AI racer's own id is negative, but when its name came off a real account that account's
+		-- bust is what belongs here. entry.avatarId carries it; 0 / nil = draw nothing.
+		local avatarId = if uid > 0 then uid else (tonumber(entry.avatarId) or 0)
+		avatar.Image = if avatarId > 0 then ("rbxthumb://type=AvatarBust&id=%d&w=420&h=420"):format(avatarId) else ""
 	end
 
 	for _, row in rowsOf(panel) do

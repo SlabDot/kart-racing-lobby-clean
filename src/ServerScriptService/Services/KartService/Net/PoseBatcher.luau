@@ -10,6 +10,15 @@
 	  - latest-wins: multiple uploads between flushes collapse to the newest pose per kart
 	Callers (Inbound for humans, BotDriver for bots) just enqueue; culling + gating stay at the
 	call site (they decide WHICH poses enter). Kart_PoseHz overrides the flush rate live.
+
+	ENQUEUE FREELY — DO NOT PRE-THROTTLE. A sender that can produce poses faster than the flush should
+	hand over its freshest one every frame and let latest-wins discard the rest. A second rate limiter
+	at the call site does not save bandwidth (this one already caps the wire) and it BEATS against the
+	flush: whichever pose happens to be pending when the flush comes round is sometimes one frame old
+	and sometimes two, so the delivered stream is ragged even though both rates are constant. A viewer
+	cannot undo that. Two consequences for senders:
+	  - stamp `recvT` with the instant the pose DESCRIBES, not the instant you enqueued it
+	  - EVENT flags (collided) must be ORed forward while isPending() says the last pose is still here
 ]]
 
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
@@ -68,6 +77,16 @@ function PoseBatcher.enqueue(matchId: string, entry: Entry)
 		pending[matchId] = layer
 	end
 	layer[entry.slot] = entry
+end
+
+-- True if this slot has a pose queued that has NOT been flushed yet. Latest-wins is right for state
+-- (position, drift, boost: the newest value is the truth) and wrong for an EVENT: a `collided` that
+-- lands on a pose which is then overwritten before the flush never reaches anyone. A sender that
+-- enqueues faster than the flush asks this and ORs its event flags forward while its last pose is
+-- still sitting here.
+function PoseBatcher.isPending(matchId: string, slot: number): boolean
+	local layer = pending[matchId]
+	return layer ~= nil and layer[slot] ~= nil
 end
 
 local function flush()

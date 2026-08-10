@@ -189,7 +189,7 @@ function GarageActions.equipSelected()
 	end
 	if S.subMode == "paint" then
 		local sel = S.selectedSkin
-		if sel ~= "Default" and not Data.ownsSkin(sel) then
+		if sel ~= "Default" and not Data.ownsSkin(sel, kartId) then
 			return
 		end
 		if Data.equippedSkinOf(kartId) ~= sel then
@@ -256,7 +256,11 @@ function GarageActions.onAction()
 	-- the SKIN and its price whether or not the kart is owned, so standing the branch down meant a
 	-- button reading "🔒 PAINT ⚡800" spent 12,000 on a kart instead. The server sells skins on their
 	-- own now, so the press does what the button says and the kart is bought from its own tab.
-	if S.subMode == "paint" and S.selectedSkin ~= "Default" and not Data.ownsSkin(S.selectedSkin) then
+	-- Scoped to the kart on screen: a paint won for ONE kart still reads locked on the others, and this
+	-- is the button that unlocks it for all of them.
+	local paintKart = S.currentKart()
+	if S.subMode == "paint" and S.selectedSkin ~= "Default"
+		and not Data.ownsSkin(S.selectedSkin, paintKart and paintKart.Id) then
 		local s = KartShopConfig.skinById(S.selectedSkin)
 		if s and Data.coins() >= s.Price then
 			Network:FireServer("KartSkinBuyRequest", S.selectedSkin)

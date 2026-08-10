@@ -182,10 +182,11 @@ end
 
 -- Spawn a server-driven bot kart: the real rig, no Player. BotDriver runs Tick.run for it and
 -- writes the pose. Returns the kart instance (.kartModel/.rootPart/.overlapProbe/.state/.world/
--- .stats) or nil. attrs are set on the Model (OwnerUserId/KartId/MatchId/TeamId).
-function KartService:SpawnBotKart(kartId: string, cframe: CFrame, attrs: { [string]: any }?): any
+-- .stats) or nil. attrs are set on the Model (OwnerUserId/KartId/MatchId/TeamId); modelName swaps the
+-- DISPLAYED model to a kart skin, exactly as an equipped skin does for a player.
+function KartService:SpawnBotKart(kartId: string, cframe: CFrame, attrs: { [string]: any }?, modelName: string?): any
 	if not lifecycle then return nil end
-	return lifecycle.spawnBotKart(kartId, cframe, attrs)
+	return lifecycle.spawnBotKart(kartId, cframe, attrs, modelName)
 end
 
 function KartService:DestroyBotKart(inst: any)

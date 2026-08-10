@@ -5,6 +5,15 @@
 	group). The party id IS the leader's userId; partyOf maps every member back to it. A solo
 	player has no entry (an implicit party of one) until they form a group.
 
+	Every rejection answers over PartyInviteResult rather than returning silently — a party invite is
+	otherwise unacked in both directions, so "nothing happened" was the only failure mode the player
+	ever saw. The caps behind those answers (MAX_OUTSTANDING, INVITE_COOLDOWN, DECLINE_LIMIT) exist
+	because an invite draws a popup on someone else's screen; the rate limit alone only slows that down.
+
+	Only a player standing free in the hub can be invited or invite — a queue pad, a Play-menu ticket
+	or a match all mean the next thing that happens to them is already decided. Re-checked on ACCEPT
+	too: an invite lives for INVITE_TTL seconds and either side can commit in that time.
+
 	A friend invited via the client's SocialService prompt carries LaunchData "party=<leaderId>";
 	on join, if that leader is still in THIS server with room, they're auto-added (best-effort —
 	cross-server joins land wherever Roblox routes them).
@@ -14,8 +23,13 @@
 	Remotes:
 		PartyInviteRequest  (C->S) { targetUserId }
 		PartyInvited        (S->C) { fromUserId, fromName }
-		PartyInviteResponse (C->S) { fromUserId, accept }
+		PartyInviteResponse (C->S) { fromUserId, accept, ignored }
+		PartyInviteResult   (S->C) { state, name, why, max }
+		    state: sent | joined | declined | ignored | full | lost | already | theirs | busy |
+		           youBusy | pending | cooldown | blocked | toomany | gone
+		    why:   match | spectate | training | pad | queue  -- only on busy / youBusy
 		PartyState          (S->C) { leaderId, members = { { userId, name } }, max }
+		PartyStateRequest   (C->S) -- the client's hello; see below
 		PartyLeaveRequest   (C->S)
 		PartyKickRequest    (C->S) { targetUserId }   leader only
 		PartyPromoteRequest (C->S) { targetUserId }   leader only
@@ -27,24 +41,43 @@
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 
-local Network = require(ReplicatedStorage.Scripts.Network)
-local RateLimit = require(ReplicatedStorage.Scripts.RateLimit)
+local Shared = ReplicatedStorage.Scripts
+local Network = require(Shared.Network)
+local RateLimit = require(Shared.RateLimit)
+local MatchLayer = require(Shared.MatchLayer)
+local Zones = require(Shared.Zones)
+-- Called, never bound at the top: MatchmakingService and LobbyQueueService both Import US, so
+-- resolving either while this file is still loading is a cycle. Import caches, so the call is cheap.
+local Import = require(script:FindFirstAncestor("Services").Import)
 
 local MAX_PARTY = 5
 local INVITE_TTL = 60 -- seconds an invite stays acceptable
+-- Per (sender, target) pair rather than per party: leaving a party must not reset who you have
+-- already pestered.
+local INVITE_COOLDOWN = 25 -- before the same person can be asked again after a decline or a lapse
+local MAX_OUTSTANDING = 4 -- live invites one party can have in flight at once
+local DECLINE_LIMIT = 3 -- declines from one target before that sender is cut off for the session
 
 local PartyService = {}
 
 type Party = { leaderId: number, members: { number } }
+type Invite = { expires: number, fromId: number }
+
 local parties: { [number]: Party } = {} -- keyed by leaderId
 local partyOf: { [number]: number } = {} -- userId -> leaderId
--- pending[targetId] = { [fromLeaderId] = expiresAt }
-local pending: { [number]: { [number]: number } } = {}
+-- pending[targetId][leaderId] — keyed by the PARTY, since that is what an accept joins, but each
+-- entry remembers the member who actually pressed: the anti-spam tallies below are about a person.
+local pending: { [number]: { [number]: Invite } } = {}
+local cooldown: { [number]: { [number]: number } } = {} -- cooldown[fromId][targetId] = readyAt
+local declines: { [number]: { [number]: number } } = {} -- declines[targetId][fromId] = count
+-- A result owed to a player whose client was not listening yet. A LaunchData join is decided during
+-- PlayerAdded, long before their LocalScripts run, so firing at them then is firing into the void.
+local greeting: { [number]: any } = {}
 
 local function nameOf(userId: number): string
 	local p = Players:GetPlayerByUserId(userId)
 	if p then
-		return p.Name
+		return p.DisplayName
 	end
 	return "Player"
 end
@@ -72,6 +105,42 @@ local function fire(userId: number, remote: string, payload: any)
 	if p then
 		Network:FireClient(remote, p, payload)
 	end
+end
+
+local function result(userId: number, state: string, name: string?, why: string?)
+	fire(userId, "PartyInviteResult", { state = state, name = name, why = why, max = MAX_PARTY })
+end
+
+-- Zone.Queue is deliberately NOT free even though it is lobby-side: a pad that is already counting
+-- down owns what happens to that player next.
+local ZONE_WHY: { [string]: string } = {
+	[Zones.Zone.Match] = "match",
+	[Zones.Zone.Spectate] = "spectate",
+	[Zones.Zone.Training] = "training",
+	[Zones.Zone.Queue] = "pad",
+}
+
+-- Why this player can't be pulled into a party, or nil if they can. A REASON rather than a boolean so
+-- the toast can say "Denis is in a match" instead of "Denis is busy"; the codes are the vocabulary
+-- PartyController turns into words.
+local function busyWhy(player: Player): string?
+	local zone = player:GetAttribute(Zones.ATTR)
+	local why = if type(zone) == "string" then ZONE_WHY[zone] else nil
+	if why then
+		return why
+	end
+	-- Below the zone: a match layer stamped before the zone recomputes, and the two commitments that
+	-- are not zones at all — a Play-menu ticket and a pad the player has already been handed to.
+	if MatchLayer.isMatch(player:GetAttribute(MatchLayer.KART_ATTR)) then
+		return "match"
+	end
+	if Import("MatchmakingService").HasTicket(player.UserId) then
+		return "queue"
+	end
+	if Import("LobbyQueueService").IsCommitted(player.UserId) then
+		return "pad"
+	end
+	return nil
 end
 
 local function statePayload(party: Party?): { [string]: any }
@@ -119,10 +188,9 @@ local function leave(userId: number)
 	if not leaderId then
 		return
 	end
-	-- Lazy: MatchmakingService requires us, so a require at the top is a cycle. The queue holds the
-	-- roster as it was when Play was pressed, so a departure has to take that snapshot down with it.
-	local Matchmaking = require(script.Parent.MatchmakingService)
-	Matchmaking.DropQueuedGroup(userId)
+	-- The queue holds the roster as it was when Play was pressed, so a departure has to take that
+	-- snapshot down with it.
+	Import("MatchmakingService").DropQueuedGroup(userId)
 	local party = parties[leaderId]
 	partyOf[userId] = nil
 	fire(userId, "PartyState", statePayload(nil)) -- they're solo now
@@ -176,8 +244,66 @@ local function tryAdd(leaderId: number, targetId: number): boolean
 	end
 	table.insert(party.members, targetId)
 	partyOf[targetId] = leaderId
+	-- They are spoken for, so every other invite still waiting on them is dead. Left alive it is a
+	-- trapdoor: nobody can invite someone already in a party, but an invite sent BEFORE they joined
+	-- stays acceptable for its full TTL, and accepting it runs leave() and rips them out of the party
+	-- they are standing in — silently, from a popup they never dismissed.
+	pending[targetId] = nil
 	broadcast(party)
 	return true
+end
+
+local function tally(store: { [number]: { [number]: number } }, a: number): { [number]: number }
+	local bucket = store[a]
+	if not bucket then
+		bucket = {}
+		store[a] = bucket
+	end
+	return bucket
+end
+
+-- Every reason an invite can be refused, in the order the player would want to hear them: what is
+-- wrong with the party first, then with either person, then with how often they've asked. Returns the
+-- state and, where one applies, the `why` behind it.
+local function refusal(player: Player, target: Player, leaderId: number): (string?, string?)
+	local targetId = target.UserId
+	local party = parties[leaderId]
+	if party and #party.members >= MAX_PARTY then
+		return "full"
+	end
+	if partyOf[targetId] == leaderId then
+		return "already"
+	end
+	if partyOf[targetId] then
+		return "theirs"
+	end
+	local mine = busyWhy(player)
+	if mine then
+		return "youBusy", mine
+	end
+	local theirs = busyWhy(target)
+	if theirs then
+		return "busy", theirs
+	end
+	if (declines[targetId] and declines[targetId][player.UserId] or 0) >= DECLINE_LIMIT then
+		return "blocked"
+	end
+	local ready = cooldown[player.UserId] and cooldown[player.UserId][targetId]
+	if ready and os.clock() < ready then
+		local live = pending[targetId] and pending[targetId][leaderId]
+		return if live and os.clock() < live.expires then "pending" else "cooldown"
+	end
+	local outstanding = 0
+	for _, bucket in pending do
+		local invite = bucket[leaderId]
+		if invite and os.clock() < invite.expires then
+			outstanding += 1
+		end
+	end
+	if outstanding >= MAX_OUTSTANDING then
+		return "toomany"
+	end
+	return nil
 end
 
 local function onInviteRequest(player: Player, payload: any)
@@ -190,18 +316,25 @@ local function onInviteRequest(player: Player, payload: any)
 	end
 	local target = Players:GetPlayerByUserId(targetId)
 	if not target then
+		result(player.UserId, "gone")
 		return
 	end
-	-- The inviter's party (forming one if they're solo) must have room.
+	-- The invite belongs to the party, not to whoever pressed: accepting it joins the roster, and any
+	-- member may extend it.
 	local leaderId = partyOf[player.UserId] or player.UserId
-	local party = parties[leaderId]
-	if party and #party.members >= MAX_PARTY then
+	local no, why = refusal(player, target, leaderId)
+	if no then
+		result(player.UserId, no, target.DisplayName, why)
 		return
 	end
 
 	pending[targetId] = pending[targetId] or {}
-	pending[targetId][leaderId] = os.clock() + INVITE_TTL
-	fire(targetId, "PartyInvited", { fromUserId = leaderId, fromName = nameOf(leaderId) })
+	pending[targetId][leaderId] = { expires = os.clock() + INVITE_TTL, fromId = player.UserId }
+	-- Armed at SEND, covering the whole life of the invite plus the cooldown, because an invite that
+	-- is simply ignored produces no event to arm it from.
+	tally(cooldown, player.UserId)[targetId] = os.clock() + INVITE_TTL + INVITE_COOLDOWN
+	fire(targetId, "PartyInvited", { fromUserId = leaderId, fromName = player.DisplayName })
+	result(player.UserId, "sent", target.DisplayName)
 end
 
 local function onInviteResponse(player: Player, payload: any)
@@ -210,29 +343,84 @@ local function onInviteResponse(player: Player, payload: any)
 	end
 	local fromId = math.floor(payload.fromUserId)
 	local bucket = pending[player.UserId]
-	local expires = bucket and bucket[fromId]
+	local invite = bucket and bucket[fromId]
 	if bucket then
 		bucket[fromId] = nil
 	end
-	if not expires or os.clock() > expires then
+	if not invite or os.clock() > invite.expires then
 		return -- no live invite
 	end
+	local senderId = invite.fromId
+
 	if payload.accept ~= true then
+		-- `ignored` separates a real Decline from the popup answering for them (a lapsed TTL, a newer
+		-- request taking the frame). Two things ride on the difference: only a press counts toward the
+		-- cut-off — being unable to reach someone must not be what bans a sender from ever inviting them
+		-- again — and only a press is reported as a decline, because the sender is owed the truth about
+		-- which of the two happened. Both still arm the cooldown; the invite is dead either way.
+		local pressed = payload.ignored ~= true
+		if pressed then
+			local counts = tally(declines, player.UserId)
+			counts[senderId] = (counts[senderId] or 0) + 1
+		end
+		tally(cooldown, senderId)[player.UserId] = os.clock() + INVITE_COOLDOWN
+		result(senderId, if pressed then "declined" else "ignored", player.DisplayName)
 		return
 	end
+
 	-- The inviter has to still be here. Accepting an invite from someone who left built them a party
 	-- around a ghost leader: ensureParty below would create the entry, nothing can ever remove it (their
 	-- PlayerRemoving has already run), and the accepter sits in a two-member party with a name that
 	-- isn't in the server.
-	if not Players:GetPlayerByUserId(fromId) then
+	local inviter = Players:GetPlayerByUserId(fromId)
+	if not inviter then
+		result(player.UserId, "gone")
+		return
+	end
+	-- Re-checked, not trusted from send time: an invite lives a minute, and either side can walk onto
+	-- a queue pad or into a match in that minute.
+	local mine = busyWhy(player)
+	if mine then
+		result(player.UserId, "youBusy", nil, mine)
+		return
+	end
+	local theirs = busyWhy(inviter)
+	if theirs then
+		result(player.UserId, "busy", inviter.DisplayName, theirs)
 		return
 	end
 	-- You accepted a PERSON, not a party id. If the crown moved while the invite sat open, the id it
 	-- carries names a party that no longer exists — join whichever party the inviter is in NOW.
 	local leaderId = partyOf[fromId] or fromId
-	-- Make sure the inviter's party exists (they may still be solo).
 	ensureParty(leaderId)
-	tryAdd(leaderId, player.UserId)
+	if not tryAdd(leaderId, player.UserId) then
+		result(player.UserId, "lost")
+		result(senderId, "full", player.DisplayName)
+		return
+	end
+	-- They said yes, so nothing they did before it is held against the sender any more.
+	local cd = cooldown[senderId]
+	if cd then
+		cd[player.UserId] = nil
+	end
+	local counts = declines[player.UserId]
+	if counts then
+		counts[senderId] = nil
+	end
+	result(senderId, "joined", player.DisplayName)
+end
+
+-- The client's hello, fired once its listeners are up. Without it the first PartyState a player ever
+-- needs is the one sent while their LocalScripts were still loading — the LaunchData join path fires
+-- it during PlayerAdded — and a joiner sat in a party the server knew about and their screen didn't.
+local function onStateRequest(player: Player)
+	local leaderId = partyOf[player.UserId]
+	fire(player.UserId, "PartyState", statePayload(leaderId and parties[leaderId]))
+	local owed = greeting[player.UserId]
+	if owed then
+		greeting[player.UserId] = nil
+		fire(player.UserId, "PartyInviteResult", owed)
+	end
 end
 
 -- The party the caller LEADS, or nil. Every leader-only action goes through this rather than trusting
@@ -292,9 +480,40 @@ local function onJoin(player: Player)
 	if not leaderId then
 		return
 	end
-	if Players:GetPlayerByUserId(leaderId) then
-		ensureParty(leaderId)
-		tryAdd(leaderId, player.UserId)
+	-- Answers are queued rather than fired: this runs during PlayerAdded, and nothing on their client
+	-- is listening for another few seconds. onStateRequest flushes it.
+	local leader = Players:GetPlayerByUserId(leaderId)
+	if not leader then
+		greeting[player.UserId] = { state = "gone" } -- Roblox routed them to a different server
+		return
+	end
+	local why = busyWhy(leader)
+	if why then
+		greeting[player.UserId] = { state = "busy", name = leader.DisplayName, why = why }
+		return
+	end
+	ensureParty(leaderId)
+	if tryAdd(leaderId, player.UserId) then
+		result(leaderId, "joined", player.DisplayName)
+	else
+		greeting[player.UserId] = { state = "lost", max = MAX_PARTY }
+	end
+end
+
+local function forget(userId: number)
+	pending[userId] = nil
+	cooldown[userId] = nil
+	declines[userId] = nil
+	greeting[userId] = nil
+	-- ...and everything they left in everyone else's buckets.
+	for _, bucket in pending do
+		bucket[userId] = nil
+	end
+	for _, bucket in cooldown do
+		bucket[userId] = nil
+	end
+	for _, bucket in declines do
+		bucket[userId] = nil
 	end
 end
 
@@ -302,7 +521,9 @@ function PartyService:Init()
 	Network.getRemoteEvent("PartyInviteRequest")
 	Network.getRemoteEvent("PartyInvited")
 	Network.getRemoteEvent("PartyInviteResponse")
+	Network.getRemoteEvent("PartyInviteResult")
 	Network.getRemoteEvent("PartyState")
+	Network.getRemoteEvent("PartyStateRequest")
 	Network.getRemoteEvent("PartyLeaveRequest")
 	Network.getRemoteEvent("PartyKickRequest")
 	Network.getRemoteEvent("PartyPromoteRequest")
@@ -328,6 +549,11 @@ function PartyService:Start()
 	-- Roster edits are cheap and land only on the caller's own party, so these are throttled against
 	-- churn rather than abuse: a held-down button must not re-broadcast the roster every frame.
 	local rosterLimit = RateLimit.New(4)
+	Network.OnServerEvent("PartyStateRequest"):Connect(function(player)
+		if rosterLimit:CheckRate(player) then
+			onStateRequest(player)
+		end
+	end)
 	Network.OnServerEvent("PartyLeaveRequest"):Connect(function(player)
 		if rosterLimit:CheckRate(player) then
 			leave(player.UserId)
@@ -344,11 +570,7 @@ function PartyService:Start()
 		end
 	end)
 	Players.PlayerRemoving:Connect(function(player)
-		pending[player.UserId] = nil
-		-- ...and the invites they SENT, which live in everyone else's bucket.
-		for _, bucket in pending do
-			bucket[player.UserId] = nil
-		end
+		forget(player.UserId)
 		leave(player.UserId)
 	end)
 	Players.PlayerAdded:Connect(onJoin)

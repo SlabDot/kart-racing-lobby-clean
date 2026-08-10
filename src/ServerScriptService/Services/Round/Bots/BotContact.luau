@@ -1,0 +1,164 @@
+--@title: BotContact
+--[[@description:
+	Kart-vs-kart contact for bots — the server-side counterpart of the client's RemoteContactProvider.
+
+	A player's client predicts contact against every kart around it, which is how a player feels a bump.
+	A bot has no client, and its server `world` shipped with no `getKartContact` at all, so KartContact
+	never ran for it: bots were pushed by nobody and drove straight through players and each other.
+	That is what this fixes.
+
+	It cannot work the way the client's does. The server does not move a kart's Body (see
+	KartService/Net/Inbound), so a physical overlap query here finds probes frozen at their spawn pose —
+	useless. Instead the neighbour list is built from the AUTHORITATIVE state every kart already
+	publishes to KartRegistry (a driver's from their pose stream, a bot's from its own sim), and
+	`preTickContacts` is handed to KartContact directly so it never runs a spatial query.
+
+	`peers` is refreshed once per Heartbeat (membership changes at spawn/despawn rates); the contact
+	tables are rebuilt per bot per fixed step, off live state references.
+
+	Pure helper: no Init/Start. BotDriver owns the peer list and calls it. ]]
+
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local ServerScriptService = game:GetService("ServerScriptService")
+
+local Kart = ReplicatedStorage.Scripts.Kart
+local KartConfigs = require(Kart.Config.KartConfigs)
+local MatchScene = require(ReplicatedStorage.Scripts.MatchScene)
+local KartRegistry = require(ServerScriptService.Services.KartService.Registry)
+
+local BotContact = {}
+
+-- Broad phase. A kart is ~10 studs long and the resolver only cares about overlap, so this only has
+-- to cover a step of closing speed plus both hulls -- generous, and the list it filters is one match.
+local NEAR_STUDS = 40
+-- HOW STALE A HUMAN IS. A bot's own state is this tick's; a driver's is whatever their last pose
+-- packet said, sampled on their machine one network trip ago. Comparing the two directly is why a
+-- bump against a bot felt soft and late: the bot was resolving against where the player USED to be,
+-- while the player's client resolved against a bot it was already predicting forward.
+--
+-- So a human peer is carried forward by the age of their pose along their own travel direction. That
+-- puts both sides of the contact in the same instant. Capped, because a hitched or lagging client
+-- must never be extrapolated into a phantom that rams people from nowhere.
+local MAX_LEAD_SECONDS = 0.2
+
+export type Peer = { inst: any, model: Model, probe: BasePart }
+
+-- Every registered kart on `layer` except `exclude`, with the probe part KartContact keys contact
+-- info by. Rebuilt on the Heartbeat, not per tick: this walks a folder and hits the registry.
+-- `humansOnly` drops other bots from the list, so a grid of AI never shoves itself around while a
+-- player's hits still land (BotConfig.BotContact = "players").
+function BotContact.peers(layer: string, exclude: any?, humansOnly: boolean?): { Peer }
+	local out: { Peer } = {}
+	local kf = MatchScene.kartsFolder(layer)
+	if not kf then
+		return out
+	end
+	for _, m in kf:GetChildren() do
+		if not m:IsA("Model") then
+			continue
+		end
+		local inst = KartRegistry.instByModel(m)
+		if not inst or inst == exclude or not inst.state or not inst.stats then
+			continue
+		end
+		if humansOnly and (inst.ownerUserId or 0) < 0 then
+			continue
+		end
+		local probe = inst.overlapProbe
+		if probe and probe.Parent then
+			table.insert(out, { inst = inst, model = m, probe = probe })
+		end
+	end
+	return out
+end
+
+-- Flat world velocity of a kart from its sim state. The resolver only uses X/Z (contact is resolved
+-- in the plane), so the vertical term is deliberately absent.
+local function flatVelocity(state: any): Vector3
+	local a = state.velDirAngle or state.yaw or 0
+	local v = state.velocity or 0
+	return Vector3.new(-math.cos(a) * v, 0, math.sin(a) * v)
+end
+
+-- Where this peer is NOW, as best the server can say. Exact for a bot (simulated this tick); for a
+-- driver, their last pose carried forward by its age along their own velocity.
+local function livePosition(peer: Peer, vel: Vector3, now: number): Vector3
+	local state = peer.inst.state
+	if (peer.inst.ownerUserId or 0) < 0 then
+		return state.position
+	end
+	local sampledAt = KartRegistry.lastPoseAt(peer.inst)
+	if not sampledAt then
+		return state.position
+	end
+	local age = math.clamp(now - sampledAt, 0, MAX_LEAD_SECONDS)
+	if age <= 0 then
+		return state.position
+	end
+	return state.position + vel * age
+end
+
+-- Inside an ability's no-collide window. A pair BOTH in one ghosts through each other.
+function BotContact.ghosting(model: Model, now: number): boolean
+	local until_ = model:GetAttribute("Effect_NoCollide_Until")
+	return typeof(until_) == "number" and now <= until_
+end
+
+-- Fill `hits` + `infoByProbe` with the peers close enough to matter to a kart at `position`, then
+-- hand back the two things Tick.run wants on `world`. Both tables are the caller's and reused, so a
+-- 60Hz step allocates nothing.
+function BotContact.capture(
+	position: Vector3,
+	peers: { Peer },
+	hits: { BasePart },
+	infoByProbe: { [BasePart]: any },
+	now: number,
+	selfGhosting: boolean
+)
+	table.clear(hits)
+	table.clear(infoByProbe)
+	for _, peer in peers do
+		local model = peer.model
+		if not (model.Parent and peer.probe.Parent) then
+			continue
+		end
+		-- Held on the start line: don't push off it, or a packed grid jitters itself apart during the
+		-- countdown. Same rule the client's provider applies.
+		if model:GetAttribute("Parked") == true then
+			continue
+		end
+		-- Both sides inside an ability's no-collide window: ghost through each other. One side alone is
+		-- not enough -- the effect is a pass for the pair, matching the client's provider.
+		if selfGhosting and BotContact.ghosting(model, now) then
+			continue
+		end
+		local state = peer.inst.state
+		local vel = flatVelocity(state)
+		local here = livePosition(peer, vel, now)
+		local d = here - position
+		if d.X * d.X + d.Z * d.Z > NEAR_STUDS * NEAR_STUDS then
+			continue
+		end
+		local stats = peer.inst.stats
+		local scale = if typeof(state.hitboxScale) == "number" then state.hitboxScale else 1
+		local levUntil = model:GetAttribute("Effect_Levitate_Until")
+		table.insert(hits, peer.probe)
+		infoByProbe[peer.probe] = {
+			position = here,
+			yaw = state.yaw,
+			velocity = vel,
+			mass = stats.Mass * KartConfigs.massScaleFor(scale),
+			-- A levitated kart (UFO tractor beam) floats above the road while contact resolves flat in
+			-- XZ, so it would otherwise bump anyone driving underneath it. The resolver's grounded gate
+			-- drops the contact instead.
+			grounded = state.onGround == true
+				and not (typeof(levUntil) == "number" and now <= levUntil),
+			halfLength = stats.KartHalfLength * scale,
+			halfWidth = stats.KartHalfWidth * scale,
+			centerLocal = stats.KartCenter,
+			ramming = state.ramUntil ~= nil and now < state.ramUntil,
+		}
+	end
+end
+
+return BotContact

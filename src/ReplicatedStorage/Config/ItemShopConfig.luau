@@ -13,7 +13,9 @@ ItemShopConfig.SellRate = 0.5
 
 ItemShopConfig.Listings = {
 	{ itemId = "crate_basic", cost = 250 },
-	{ itemId = "crate_gold", cost = 750 },
+	-- crate_gold is deliberately ABSENT: the Exclusive Wheel is sold for Robux (ShopConfig.Products,
+	-- shelf "wheels"). A Volt price here would put the same crate on two currencies, and this table is
+	-- what ShopService checks -- listing it is what makes it sellable at all.
 	{ itemId = "volt_cache", cost = 60 },
 } :: { { itemId: string, cost: number } }
 

@@ -209,7 +209,18 @@ function KartContact.resolve(
 						end
 					end
 					local keep = if rammed then 0 else (stats.KartBumpSpeedKeep or 0)
-					state.velocity = math.max(newSpeed, vBeforeSpeed * keep)
+					-- The COMPONENT along the heading we ended up with, not the magnitude of the
+					-- post-impulse vector: with the redirect clamped above, taking the magnitude turns
+					-- the discarded lateral energy into forward speed. Clip a kart at 140 with a 60
+					-- sideways shove and you drove away at 152 — faster than you arrived, still pointed
+					-- where you were going. An unclamped bump projects onto its own direction and is
+					-- unchanged, so only the clipped case moves.
+					local finalFwd = forwardFromYaw(newDir)
+					local along = vx * finalFwd.X + vz * finalFwd.Z
+					if not rammed then
+						along = math.min(along, vBeforeSpeed + (stats.KartBumpMaxSpeedGain or 0))
+					end
+					state.velocity = math.max(along, vBeforeSpeed * keep)
 					state.velDirAngle = newDir
 				else
 					state.velocity = if rammed then 0 else vBeforeSpeed * (stats.KartBumpSpeedKeep or 0)

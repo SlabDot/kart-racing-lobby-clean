@@ -7,11 +7,13 @@
 	Tracks resolve from Shared.SoundLibrary by name (SoundKit) or from raw
 	"rbxassetid://" entries; an unresolvable set just stays silent (music is an
 	upgrade, never a dependency). All Sounds route through one SoundService
-	"Music" SoundGroup so volume / mute is a single fader. The last MusicConfig.FinaleLeadTime
+	"Music" SoundGroup, whose level follows the ACTIVE set's category
+	(MusicConfig.SetCategory -- lobby music and race music have their own slider).
+	The last MusicConfig.FinaleLeadTime
 	seconds of a race, and all of overtime, crossfade to FinaleSet at a louder level.
 
 	API (for a future settings menu):
-		MusicController:SetVolume(scale: number)  -- 0..1 master music level
+		MusicController:SetVolume(category: string, scale: number)  -- 0..1 level for "lobby" / "game"
 		MusicController:SetMuted(muted: boolean)
 		MusicController:SetSilenced(key, on, fadeTime)  -- area hold: fades the group out, track keeps running
 ]]
@@ -55,12 +57,20 @@ local function fadeInfo(): TweenInfo
 	return TweenInfo.new(MusicConfig.CrossfadeTime, Enum.EasingStyle.Linear)
 end
 
+local categoryVolume: { [string]: number } = {}
+
+local function categoryFor(setName: string?): string
+	local c = if setName then MusicConfig.SetCategory[setName] else nil
+	return c or MusicConfig.DefaultCategory
+end
+
 local function groupVolume(): number
 	if muted or silenced then
 		return 0
 	end
 	local scale = if finale then (MusicConfig.FinaleVolumeScale or 1) else 1
-	return math.clamp(MusicConfig.Volume * scale, 0, 1)
+	local level = categoryVolume[categoryFor(currentSetName)] or MusicConfig.Volume
+	return math.clamp(level * scale, 0, 1)
 end
 
 -- A fade left running would keep writing Volume over whatever a later call set, so every apply cancels
@@ -215,7 +225,11 @@ function switchToSet(setName: string?)
 	if setName == currentSetName then
 		return
 	end
+	local categoryChanged = categoryFor(setName) ~= categoryFor(currentSetName)
 	currentSetName = setName
+	if categoryChanged then
+		applyGroupVolume(true) -- the new set answers to the other slider; ride it in on the crossfade
+	end
 	generation += 1
 	currentTrackIndex = 0
 	if endedConn then
@@ -302,8 +316,8 @@ local function onOvertime()
 	enterFinale()
 end
 
-function MusicController:SetVolume(scale: number)
-	MusicConfig.Volume = math.clamp(scale, 0, 1)
+function MusicController:SetVolume(category: string, scale: number)
+	categoryVolume[category] = math.clamp(scale, 0, 1)
 	applyGroupVolume()
 end
 

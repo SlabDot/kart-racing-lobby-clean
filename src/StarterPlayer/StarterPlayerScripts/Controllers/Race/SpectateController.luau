@@ -60,8 +60,8 @@ local function spectatableTargets(): { { userId: number, name: string } }
 		for _, kart in MatchScene.eachKart() do
 			local owner = kart:GetAttribute("OwnerUserId")
 			if typeof(owner) == "number" then
-				local p = Players:GetPlayerByUserId(owner)
-				table.insert(list, { userId = owner, name = if p then p.Name else "Racer" })
+				local _, handle = DisplayName.forKart(kart)
+				table.insert(list, { userId = owner, name = handle or "Racer" })
 			end
 		end
 	end

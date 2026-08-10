@@ -22,11 +22,35 @@
 export type Quest = {
 	id: string,
 	icon: string,
+	-- The panel row draws an ImageLabel, not the emoji — `icon` is still what the console and the admin
+	-- tab print. Blank keeps whatever the art ships, so a missing id costs nothing.
+	image: string?,
 	title: string,
 	desc: string,
 	stat: string,
 	target: number,
 	volts: number,
+}
+
+-- One step of a ladder. `spray` is a KartShopConfig paint id granted FOR ONE KART (`sprayKart`) —
+-- not unlocked across the garage, so a spray earned here stays tied to the kart it was won on.
+export type Tier = {
+	target: number,
+	volts: number,
+	spray: string?,
+	sprayKart: string?,
+}
+
+-- A lifetime ladder: one stat, climbing targets, only ever ONE step live at a time. The id of a step
+-- is "<stat><target>" (wins50), derived rather than written out — see QuestConfig.tierId.
+export type Ladder = {
+	stat: string,
+	icon: string,
+	image: string?,
+	title: string,
+	-- "%d" is the step's target: "Win %d races" -> "Win 20 races".
+	desc: string,
+	tiers: { Tier },
 }
 
 local QuestConfig = {
@@ -57,6 +81,92 @@ local QuestConfig = {
 	-- Streak day 1 = x1.0, day 2 = x1.1, ... capped at x2.0 (StreakBonusCap).
 	StreakBonusPerDay = 0.10,
 	StreakBonusCap = 1.0,
+
+	-- LIFETIME LADDERS ────────────────────────────────────────────────────────
+	-- Never reset, never rerolled, claimed once each. A ladder shows only its NEXT unclaimed step, so
+	-- these 25 steps occupy 7 rows in the panel: finishing "Win 3 races" turns that row into
+	-- "Win 5 races" rather than adding one.
+	--
+	-- Sized against the dailies deliberately. A day of dailies is ~450-1000 Volts and a spray is
+	-- 300-1200 (PriceConfig.Paints), so the ENTIRE set below is ~10.4k Volts + 3 sprays — worth about
+	-- a fortnight of dailies, but spread over 50 wins and 150 races. It is a slow drip on top of the
+	-- daily loop, never a replacement for it: the early steps are deliberately smaller than one daily.
+	--
+	-- The streak multiplier does NOT apply here (see QuestService.payAchievement). Streak rewards
+	-- showing up daily; a lifetime step is already a one-off.
+	Achievements = {
+		{
+			stat = "wins", icon = "🏆", title = "Winner's Circle", desc = "Win %d races",
+			tiers = {
+				{ target = 3, volts = 150 },
+				{ target = 5, volts = 200 },
+				{ target = 10, volts = 350 },
+				{ target = 20, volts = 600 },
+				-- Top of the hardest ladder, so it carries the best spray.
+				{ target = 50, volts = 1200, spray = "Slime", sprayKart = "Kart5" },
+			},
+		},
+		{
+			stat = "races", icon = "🏁", title = "Road Warrior", desc = "Play %d races",
+			tiers = {
+				{ target = 5, volts = 100 },
+				{ target = 15, volts = 200 },
+				{ target = 30, volts = 350 },
+				{ target = 75, volts = 600 },
+				{ target = 150, volts = 1000, spray = "Error404", sprayKart = "Kart5" },
+			},
+		},
+		{
+			stat = "laps", icon = "🔁", title = "Odometer", desc = "Complete %d laps",
+			tiers = {
+				{ target = 20, volts = 100 },
+				{ target = 60, volts = 200 },
+				{ target = 150, volts = 400 },
+				{ target = 400, volts = 900 },
+			},
+		},
+		{
+			stat = "spend", icon = "💸", title = "Big Money", desc = "Spend %d Volts",
+			tiers = {
+				{ target = 500, volts = 100 },
+				{ target = 2500, volts = 250 },
+				-- Pays back 7% of what it took to get here. A spend ladder that pays well is a loop that
+				-- prints Volts, so this one leans on the spray for its payoff.
+				{ target = 10000, volts = 700, spray = "Hazard", sprayKart = "Kart5" },
+			},
+		},
+		{
+			stat = "crates", icon = "📦", title = "Unboxer", desc = "Open %d packs",
+			tiers = {
+				{ target = 3, volts = 120 },
+				{ target = 10, volts = 300 },
+				{ target = 30, volts = 700 },
+			},
+		},
+		{
+			stat = "abilities", icon = "✨", title = "Trigger Happy", desc = "Use %d abilities",
+			tiers = {
+				{ target = 50, volts = 100 },
+				{ target = 200, volts = 250 },
+				{ target = 750, volts = 600 },
+			},
+		},
+		{
+			stat = "playtime", icon = "⏳", title = "Regular", desc = "Play for %d minutes",
+			tiers = {
+				{ target = 30, volts = 100 },
+				{ target = 120, volts = 250 },
+				{ target = 480, volts = 600 },
+			},
+		},
+	} :: { Ladder },
+
+	-- Wins/Races/Laps/Playtime are counted from the player's FIRST EVER race, not from the day this
+	-- shipped, so an existing account already satisfies most of the ladder. Leaving this false marks
+	-- those steps claimed on first sight WITHOUT paying: the panel shows the true standing (87/150) and
+	-- the player earns from here. Flip it to true to pay the whole backlog out at once — on a live
+	-- account that is thousands of Volts and a fistful of sprays in one login.
+	GrantRetroactive = false,
 }
 
 local byId: { [string]: Quest } = {}
@@ -67,6 +177,28 @@ end
 -- Quest definition for an id (nil if it's not in the catalogue, e.g. a retired id left in an old set).
 function QuestConfig.get(id: string): Quest?
 	return byId[id]
+end
+
+-- A ladder step's id. Derived from the stat + target rather than authored, so adding a step is one
+-- row in the table above and nothing else. Reordering a ladder is safe; CHANGING a target renames the
+-- step, which reads as a brand new (unclaimed) one to anyone who already finished the old target.
+function QuestConfig.tierId(ladder: Ladder, tier: Tier): string
+	return `{ladder.stat}{tier.target}`
+end
+
+-- The step a player is ON: the first one they haven't claimed. Returns nil once a ladder is finished,
+-- which is how the panel knows to drop the row.
+function QuestConfig.nextTier(ladder: Ladder, claimed: { [string]: boolean }): Tier?
+	for _, tier in ladder.tiers do
+		if not claimed[QuestConfig.tierId(ladder, tier)] then
+			return tier
+		end
+	end
+	return nil
+end
+
+function QuestConfig.ladderTitle(ladder: Ladder, tier: Tier): string
+	return string.format(ladder.desc, tier.target)
 end
 
 return QuestConfig

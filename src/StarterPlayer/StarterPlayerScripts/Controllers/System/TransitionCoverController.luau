@@ -40,6 +40,10 @@ local player = Players.LocalPlayer
 local PLACE: { [string]: string } = {
 	[Zones.Zone.Lobby] = "lobby",
 	[Zones.Zone.Queue] = "lobby",
+	-- NOT its own place. The garage is a camera state, not a teleport, and KartShowcaseController
+	-- already covers its own teardown with ScreenFade -- which yields until black, so the camera
+	-- fly-back happens unseen. Keying a second cover to the zone can only ever be LATE: InGarage is
+	-- cleared through the server, so the attribute lands after the fade has already revealed the lobby.
 	[Zones.Zone.Garage] = "lobby",
 	[Zones.Zone.Training] = "training",
 	[Zones.Zone.Match] = "arena",
@@ -51,21 +55,34 @@ local PLACE: { [string]: string } = {
 -- samples t<=0 and the screen is solid, at -0.5 every pixel samples t>=0.5 and it is gone.
 local COVERED = 1
 local CLEAR = -0.5
--- Where the visible edge sits relative to Offset, in screen widths. The ramp finishes at t=0.3, so
--- its middle is the line the eye reads as "the edge" -- and the line the wheel should ride.
-local EDGE = 0.2
 
-local WIPE_IN = 0.22 -- the server pivots ~0.1s after the zone flips
-local WIPE_OUT = 0.42 -- the reveal is the money shot; give it longer than the cover
-local MIN_HOLD = 1.5 -- below this the cover reads as a flicker rather than a transition
+-- The wheel crosses the screen right to left over the WHOLE cover, so its position IS how far along
+-- the load is. It is not pinned to the gradient's edge -- at COVERED that edge is off the right of
+-- the screen, which is what made the wheel invisible for the entire wait.
+local WHEEL_START = 0.92 -- just inside the right edge
+local CREEP_TO = 0.22 -- the crawl decelerates toward here and never quite arrives
+local WHEEL_END = -0.25 -- off the left edge, where it leaves
+local CREEP_TAU = 1.4 -- seconds; bigger = slower crawl
+-- The background is LOCKED to the wheel during the crawl: its edge sits this far ahead, and the two
+-- then travel at exactly the same speed rather than one being a scaled fraction of the other. 0.08
+-- puts the edge at 1.20 when the wheel starts at 0.92, which is fully covered.
+local GRAD_LEAD = 0.08
+
+-- The cover fades ON rather than cutting to black. A hard cut to a full-screen black is a jolt every
+-- time you walk through a door, and the server holds its teleport for TrainingService.COVER_LEAD so
+-- the fade is finished before the world changes underneath it.
+local FADE_IN = 0.2
+local WIPE_OUT = 0.45 -- the finish: gradient wipes away as the wheel completes its run off the left
+local MIN_HOLD = 0.75 -- floor only; the real gate is grounded(), so a cold stream still waits longer
 local MAX_HOLD = 12 -- a cover that can trap the player is worse than one that lifts too early
-local SPIN_DEG = 420 -- per second
--- While the cover is HELD, the wheel drives left to right across it on a loop -- the same travel the
--- reveal ends with, run as a cycle so a wait reads as motion rather than a wheel spinning on the spot.
-local TRAVEL_FROM = -0.18 -- off the left edge
-local TRAVEL_TO = 1.18 -- off the right edge
-local TRAVEL_TIME = 1.7
-local TRAVEL_AFTER = 0.45 -- let the cover-in wipe land before the loop takes the wheel over
+-- The wheel ROLLS: its rotation comes from how far it has travelled, not from a clock, so it turns
+-- slowly while creeping and fast during the wipe. Travelling left rolls it counter-clockwise, which
+-- is negative Rotation -- the old fixed positive rate spun it forwards while it moved backwards.
+-- IDLE_SPIN is on top of that, because the crawl decelerates toward an asymptote: with rolling alone
+-- a long load ends with a wheel that has stopped turning, which reads as a hang rather than a wait.
+local IDLE_SPIN = 70 -- deg/sec, floor
+local SLOW_AFTER = 1.2 -- when a load stops being a transition and becomes a wait worth explaining
+local SLOW_FADE = 0.3
 local SOUND_FADE = 0.22 -- the cue outlasts a warm load; ramp it out instead of cutting it
 -- A hand-driven hold is the caller's to release, but a caller that errors between show and hide must
 -- not leave the player staring at a wheel forever.
@@ -73,17 +90,19 @@ local MANUAL_LIMIT = 45
 
 local gui: ScreenGui?
 local gradient: UIGradient?
+local fadeRoot: GuiObject?
+local slowPanel: GuiObject?
+local tipLabel: TextLabel?
+local lastWheelX = 0
 local marks: { { node: ImageLabel, restX: number, y: UDim } } = {}
 local tips: { string } = {}
 
 local spin: RBXScriptConnection?
-local travel: RBXScriptConnection?
 local cue: Sound?
 local sweeping: thread?
-local currentOffset = CLEAR
--- Where the marks park when the wipe's edge has not reached them. nil = wherever the art put them;
--- the travel loop drives it while the cover is held.
-local travelX: number? = nil
+local currentProgress = 0
+local creep: RBXScriptConnection?
+local wheelX = WHEEL_START
 -- Bumped by every raise and every release. A hold loop compares against it before touching the
 -- screen, so a run that has been superseded retires quietly instead of fading out its successor.
 local generation = 0
@@ -129,6 +148,13 @@ local function bind(): boolean
 	end
 	gui = found :: ScreenGui
 	gradient = grad
+	-- fadeTree needs a GuiObject, and a ScreenGui is not one -- the Background frame is the root of
+	-- everything the cover draws, so it is what fades.
+	fadeRoot = if background and background:IsA("GuiObject") then background else nil
+	local panel = background and background:FindFirstChild("Slow")
+	slowPanel = if panel and panel:IsA("GuiObject") then panel else nil
+	local tip = panel and panel:FindFirstChild("Tip")
+	tipLabel = if tip and tip:IsA("TextLabel") then tip else nil
 
 	-- Rest positions are read from the art, not written into it: the wheel parks where the designer
 	-- put it and only moves once the wipe's edge reaches it.
@@ -144,32 +170,55 @@ local function bind(): boolean
 	return true
 end
 
--- One offset drives the whole picture. The marks ride the edge only once it has reached them --
--- before that they sit where they were authored, which is what makes the wipe look like it is
--- carrying them rather than them being tweened alongside it.
-local function applyOffset(offset: number)
-	currentOffset = offset
+-- `gradP` 0 = covered, 1 = clear. `x` is where the wheel is, in screen widths. Two numbers rather
+-- than one because they move on different clocks: the wheel crawls for as long as the load takes,
+-- the gradient only runs once the load is done.
+-- Half the wheel's width as a fraction of the screen, measured live so a resize or a restyle in
+-- Studio is picked up without a matching constant here.
+local function wheelRadius(): number
+	local lead = marks[1]
+	if not lead then
+		return 0
+	end
+	local parent = lead.node.Parent
+	local across = if parent and parent:IsA("GuiObject") then (parent :: GuiObject).AbsoluteSize.X else 0
+	if across > 0 then
+		return (lead.node.AbsoluteSize.X / across) / 2
+	end
+	return lead.node.Size.X.Scale / 2 -- before first layout
+end
+
+local function applyState(gradP: number, x: number)
+	currentProgress = gradP
 	local grad = gradient
 	if grad then
-		grad.Offset = Vector2.new(offset, 0)
+		grad.Offset = Vector2.new(COVERED + (CLEAR - COVERED) * gradP, 0)
 	end
-	local edge = offset + EDGE
 	local lead = marks[1]
 	for _, mark in marks do
-		-- Marks keep their authored spacing while travelling: the flame is offset from the wheel by a
-		-- fixed amount, and driving both to the same x would collapse the mark into itself.
-		local park = if travelX and lead then travelX + (mark.restX - lead.restX) else mark.restX
-		local x = math.min(park, edge)
-		mark.node.Position = UDim2.new(x, 0, mark.y.Scale, mark.y.Offset)
+		-- Marks keep their authored spacing: the flame sits a fixed distance from the wheel, and
+		-- driving both to the same x would collapse the mark into itself.
+		local at = x + (if lead then mark.restX - lead.restX else 0)
+		mark.node.Position = UDim2.new(at, 0, mark.y.Scale, mark.y.Offset)
 	end
+
+	-- Roll the distance just travelled: arc = distance / radius. Only the wheel; the flame is a
+	-- decal riding along, and spinning it would read as a pinwheel.
+	if lead and not UIAnim.isReduced() then
+		local r = wheelRadius()
+		if r > 0 then
+			lead.node.Rotation = (lead.node.Rotation + math.deg((x - lastWheelX) / r)) % 360
+		end
+	end
+	lastWheelX = x
 end
 
 local function easeInOut(t: number): number
 	return if t < 0.5 then 4 * t * t * t else 1 - (-2 * t + 2) ^ 3 / 2
 end
 
--- Cancelable: a sweep in flight when the next one starts must not keep writing Offset behind it.
-local function sweep(from: number, to: number, duration: number, onDone: (() -> ())?)
+-- Cancelable: a run in flight when the next one starts must not keep writing behind it.
+local function run(duration: number, onFrame: (number) -> (), onDone: (() -> ())?)
 	if sweeping then
 		task.cancel(sweeping)
 		sweeping = nil
@@ -181,10 +230,10 @@ local function sweep(from: number, to: number, duration: number, onDone: (() -> 
 			if t >= 1 then
 				break
 			end
-			applyOffset(from + (to - from) * easeInOut(t))
+			onFrame(easeInOut(t))
 			RunService.RenderStepped:Wait()
 		end
-		applyOffset(to)
+		onFrame(1)
 		sweeping = nil
 		if onDone then
 			onDone()
@@ -192,29 +241,47 @@ local function sweep(from: number, to: number, duration: number, onDone: (() -> 
 	end)
 end
 
-local function stopTravel()
-	if travel then
-		travel:Disconnect()
-		travel = nil
+-- Only past SLOW_AFTER. A warm transition is under a second end to end, and a tip that appears for
+-- 200ms is a flicker nobody can read -- so this is what a WAIT looks like, not what a move looks like.
+local function showSlow()
+	local panel = slowPanel
+	if not panel or panel.Visible then
+		return
+	end
+	if tipLabel and #tips > 0 then
+		(tipLabel :: TextLabel).Text = tips[math.random(1, #tips)]
+	end
+	panel.Visible = true
+	UIAnim.fadeTree(panel, 1, 0)
+	UIAnim.fadeTree(panel, 0, SLOW_FADE)
+end
+
+local function hideSlow()
+	if slowPanel then
+		(slowPanel :: GuiObject).Visible = false
 	end
 end
 
--- The held-cover loading state: the wheel drives across the screen and wraps. Phase starts at the
--- mark's authored x so the loop picks it up exactly where the cover-in wipe parked it -- entering the
--- cycle at 0 instead would snap the wheel to the left edge the moment the wait begins.
-local function startTravel()
-	stopTravel()
-	local lead = marks[1]
-	if not lead then
-		return
+local function stopCreep()
+	if creep then
+		creep:Disconnect()
+		creep = nil
 	end
-	local span = TRAVEL_TO - TRAVEL_FROM
-	local phase0 = math.clamp((lead.restX - TRAVEL_FROM) / span, 0, 1)
+end
+
+-- The wheel never waits. While the destination loads it keeps crawling left, decelerating toward
+-- CREEP_TO but never arriving -- the classic indeterminate-progress shape, because nothing here knows
+-- how long streaming will take. The background is pinned to the wheel by GRAD_LEAD, so the two move
+-- as one rigid object at one speed.
+local function startCreep()
+	stopCreep()
 	local started = os.clock()
-	travel = RunService.RenderStepped:Connect(function()
-		local t = (phase0 + (os.clock() - started) / TRAVEL_TIME) % 1
-		travelX = TRAVEL_FROM + span * t
-		applyOffset(currentOffset)
+	creep = RunService.RenderStepped:Connect(function()
+		local t = os.clock() - started
+		wheelX = WHEEL_START + (CREEP_TO - WHEEL_START) * (1 - math.exp(-t / CREEP_TAU))
+		-- Offset derived FROM the wheel, so a change to the crawl needs no matching change here.
+		local offset = math.min(COVERED, wheelX + GRAD_LEAD)
+		applyState((COVERED - offset) / (COVERED - CLEAR), wheelX)
 	end)
 end
 
@@ -225,14 +292,15 @@ local function stopSpin()
 	end
 end
 
+-- Only the idle floor lives here; the real rotation comes from rolling in applyState.
 local function startSpin()
 	stopSpin()
 	local wheel = marks[1] and marks[1].node
-	if not wheel then
+	if not wheel or UIAnim.isReduced() then
 		return
 	end
 	spin = RunService.RenderStepped:Connect(function(dt)
-		wheel.Rotation = (wheel.Rotation + dt * SPIN_DEG) % 360
+		wheel.Rotation = (wheel.Rotation - dt * IDLE_SPIN) % 360
 	end)
 end
 
@@ -281,18 +349,19 @@ local function raise(): number?
 		return token
 	end
 	up = true
-	travelX = nil
 	;(gui :: ScreenGui).Enabled = true
-	applyOffset(CLEAR)
-	sweep(CLEAR, COVERED, WIPE_IN)
+	wheelX = WHEEL_START
+	lastWheelX = WHEEL_START -- or the first frame rolls the wheel by a whole screen width
+	hideSlow()
+	applyState(0, wheelX)
+	-- Fade ON rather than cut. The teleport is held back by the server for roughly this long, so the
+	-- screen is already covered by the time the world changes underneath it.
+	if fadeRoot then
+		UIAnim.fadeTree(fadeRoot :: GuiObject, 1, 0)
+		UIAnim.fadeTree(fadeRoot :: GuiObject, 0, FADE_IN)
+	end
 	startSpin()
-	-- Hand the wheel to the travel loop only once the cover-in wipe has landed; running both would
-	-- have the loop fighting the edge for the same x.
-	task.delay(TRAVEL_AFTER, function()
-		if up and token == generation then
-			startTravel()
-		end
-	end)
+	startCreep()
 	stopCue()
 	cue = UiSound.play("Wheel Spin", 0.6)
 	return token
@@ -305,13 +374,21 @@ local function lower(token: number)
 	up = false
 	manual = false
 	stopCue()
-	-- Freeze the travel loop but KEEP travelX: the reveal then picks the wheel up wherever the loop
-	-- left it and carries it out from there, instead of teleporting it back to its authored spot.
-	stopTravel()
-	sweep(COVERED, CLEAR, WIPE_OUT, function()
+	-- Pick the wheel up mid-crawl and carry it the rest of the way, while the gradient wipes off
+	-- behind it. The wheel never stops or restarts: the crawl and the finish are one continuous run
+	-- to the left, and only their speed differs.
+	stopCreep()
+	local fromX = wheelX
+	-- FROM where the crawl left the gradient, not from 0: the background has already been dragged
+	-- part of the way by the wheel, and restarting it at covered would jerk it backwards.
+	local fromP = currentProgress
+	run(WIPE_OUT, function(q)
+		wheelX = fromX + (WHEEL_END - fromX) * q
+		applyState(fromP + (1 - fromP) * q, wheelX)
+	end, function()
 		if token == generation and not up then
 			stopSpin()
-			travelX = nil
+			hideSlow()
 			if gui then
 				(gui :: ScreenGui).Enabled = false
 			end
@@ -335,8 +412,12 @@ local function playAuto()
 			if token ~= generation then
 				return
 			end
-			if os.clock() - started >= MIN_HOLD and grounded() then
+			local waited = os.clock() - started
+			if waited >= MIN_HOLD and grounded() then
 				break
+			end
+			if waited >= SLOW_AFTER then
+				showSlow()
 			end
 			task.wait(0.05)
 		end
@@ -354,6 +435,7 @@ function TransitionCoverController.show(_label: string?)
 		return
 	end
 	manual = true
+	showSlow() -- a hand-driven hold is a wait by definition; nothing to escalate into
 	task.delay(MANUAL_LIMIT, function()
 		if manual and token == generation then
 			warn(`[TransitionCover] manual hold ran past {MANUAL_LIMIT}s; dropping it so the player is not stuck`)

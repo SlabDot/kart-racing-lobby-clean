@@ -144,16 +144,24 @@ function VFX.emitBurst(rig: Instance): number
 		if d:IsA("ParticleEmitter") then
 			local delay = tonumber(d:GetAttribute("EmitDelay")) or 0
 			local dur = tonumber(d:GetAttribute("EmitDuration")) or 0
-			local count = tonumber(d:GetAttribute("EmitCount")) or 15
+			-- Clamped rather than pcall'd: Emit only throws on a nonsense count, and a pcall here cost a
+			-- closure per emitter per cast on rigs that carry dozens (BlackHole's is 79 emitters).
+			local count = math.clamp(tonumber(d:GetAttribute("EmitCount")) or 15, 0, 1000)
 			maxLife = math.max(maxLife, delay + dur + d.Lifetime.Max)
-			task.delay(delay, function()
-				if not d.Parent then return end
-				if dur > 0 then
-					d.Enabled = true
-					task.delay(dur, function() if d.Parent then d.Enabled = false end end)
-				end
-				pcall(function() d:Emit(count) end)
-			end)
+			-- The overwhelmingly common case is a plain one-shot: fire it here rather than paying a
+			-- scheduler slot and a closure to do the same thing a frame later.
+			if delay <= 0 and dur <= 0 then
+				d:Emit(count)
+			else
+				task.delay(delay, function()
+					if not d.Parent then return end
+					if dur > 0 then
+						d.Enabled = true
+						task.delay(dur, function() if d.Parent then d.Enabled = false end end)
+					end
+					d:Emit(count)
+				end)
+			end
 		end
 	end
 	return maxLife

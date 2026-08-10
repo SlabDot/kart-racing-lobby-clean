@@ -16,6 +16,7 @@ local Players = game:GetService("Players")
 local Shared = ReplicatedStorage:WaitForChild("Scripts")
 local Zones = require(Shared:WaitForChild("Zones"))
 local MatchLayer = require(Shared:WaitForChild("MatchLayer"))
+local MatchScene = require(Shared:WaitForChild("MatchScene"))
 local Utilities = Shared:WaitForChild("Utilities")
 local Kart = Shared:WaitForChild("Kart")
 local Tick = require(Kart:WaitForChild("Sim"):WaitForChild("Tick"))
@@ -292,8 +293,13 @@ local VIEW_STEP_CEILING = 64
 -- Tiered LOD: near (FX + 4-ray ground tilt), mid (same), far (no particles, no ground
 -- sampling -- kart eases to flat, wheels + tilt smoothing stay on). FX currently run
 -- through TILT_DIST; FX_DIST is kept for eventual near/mid FX tapering.
-local FX_DIST = 120
-local TILT_DIST = 350
+--
+-- TILT_DIST is generous because "far" is not merely cheaper, it is WRONG-looking: the kart is forced
+-- flat and grounded, so a kart on a ramp or a banked corner sits at the wrong attitude and pops when
+-- it crosses back. A race grid is under a dozen karts, and 4 raycasts each at 30Hz is not the cost
+-- worth saving at the distance a teammate is still being watched.
+local FX_DIST = 200
+local TILT_DIST = 900
 local LOD_CHECK_INTERVAL = 0.25
 
 local Net = require(ReplicatedStorage:WaitForChild("Net"))
@@ -645,6 +651,18 @@ function RemoteKartView.attach(kartModel: Model, kartId: string): Handle
 		return kartModel:GetScale() / orig
 	end
 
+	-- Same side as the local player, by kart TeamId (the source TeammateMarker plates read). Only ever
+	-- called on the 4Hz LOD tick, so the two attribute reads stay off the render path.
+	local function isTeammate(): boolean
+		local team = kartModel:GetAttribute("TeamId")
+		if typeof(team) ~= "string" or team == "" or team == "FFA" then
+			return false
+		end
+		local lp = Players.LocalPlayer
+		local mine = lp and MatchScene.findByOwner(lp.UserId)
+		return mine ~= nil and mine:GetAttribute("TeamId") == team
+	end
+
 	local function updateCosmeticLOD()
 		local lp = Players.LocalPlayer
 		focused = lp ~= nil and typeof(ownerUserId) == "number"
@@ -657,7 +675,10 @@ function RemoteKartView.attach(kartModel: Model, kartId: string): Handle
 		end
 		-- A followed kart is never background, whatever the camera's distance says: the spectator is
 		-- looking straight at it, so it keeps every tier the local player's own kart would have.
-		if focused then
+		-- Nor is a TEAMMATE: their plate reads through the map at any range (TeammateMarker), so a
+		-- teammate is being watched from further away than anyone else on the grid, and the far tier's
+		-- forced-flat attitude is exactly what makes them read as glitching under that plate.
+		if focused or isTeammate() then
 			lodTier = "near"
 			setCosmeticsEnabled(true)
 			return

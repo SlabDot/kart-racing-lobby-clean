@@ -184,6 +184,9 @@ local function paintCard(offer: any)
 		local base = card:GetAttribute(BODY_BASE)
 		body.ImageColor3 = if owned then OWNED_TINT else (if typeof(base) == "Color3" then base else Color3.new(1, 1, 1))
 	end
+	-- The halo behind the card ships both looks on the newer tiers; the older ones carry a single
+	-- unnamed gradient and simply have nothing to switch.
+	StateArt.toggle(card:FindFirstChild("Glow"), owned, "Owned", "Normal")
 
 	setText(body:FindFirstChild("Title[Shadow]"), if ability then ability.Name else offer.abilityId)
 	setText(body:FindFirstChild("Desc[Shadow]"), if ability then ability.Description else "")
@@ -289,9 +292,10 @@ local function paintCard(offer: any)
 		end
 	end
 
-	-- The overlay sits INSIDE the icon holder: it stamps the ability's own art as yours instead of
-	-- covering the card, which is what lets the price row underneath keep talking.
-	local ownedFrame = iconHolder and iconHolder:FindFirstChild("OwnedFrame")
+	-- The overlay stamps the icon column as yours instead of covering the card, which is what lets the
+	-- price row underneath keep talking. The newer tiers hang it off Body so it can span the whole
+	-- column; the older ones keep it inside the icon holder.
+	local ownedFrame = body:FindFirstChild("OwnedFrame") or (iconHolder and iconHolder:FindFirstChild("OwnedFrame"))
 	if ownedFrame and ownedFrame:IsA("GuiObject") then
 		-- Celebrate the flip, not the state: a repaint for someone else's purchase must not re-punch
 		-- every card the player already owns. The stamp POPS on (it is arriving, not already there --

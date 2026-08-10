@@ -980,6 +980,62 @@ function UIAnim.swirl(
 	end)
 end
 
+-- A node that FLOATS: product art sitting on a card (the wheels, the bundle karts, a hero item). It
+-- rises and settles on one wave and banks on another at half the rate, so the bank never lands at the
+-- same point of the rise twice in a row.
+--
+-- Driven per frame rather than by a tween, and that is the point: `rise` is in SCALE, so the travel is
+-- a fraction of the parent and a card that lays out differently on a phone floats by the same amount
+-- of ITSELF. It also swings symmetrically either side of the authored spot, which a tween from home to
+-- one extreme cannot do -- that reads as the art creeping upward and settling back rather than hanging.
+--
+-- Position-driven, so the node must be absolutely positioned: a UIListLayout owns its children's
+-- Position and would fight this every frame. Pauses while off screen, like pulse.
+-- opts.tiltNode: bank THIS node instead of the one that travels. For art wrapped in a CanvasGroup that
+--   matters: the group rasterises its subtree and then rotates the finished texture, which is softer
+--   than turning the image itself. Float the wrapper, bank the picture inside it.
+-- Returns stop(): restores the authored position and angle. A node that gets destroyed MUST be stopped.
+function UIAnim.bob(
+	gui: GuiObject,
+	opts: { rise: number?, period: number?, tilt: number?, phase: number?, tiltNode: GuiObject? }?
+): () -> ()
+	if reduced then
+		return function() end
+	end
+	local o = opts or {}
+	local rise = o.rise or 0.02
+	local tilt = o.tilt or 5
+	local banked = o.tiltNode or gui
+	-- Radians per second, from the period the caller asked for. The bank runs at HALF this, which is
+	-- what gives the drift its long, uneven-looking swing out of two plain sine waves.
+	local rate = math.pi * 2 / (o.period or 2.1)
+	local homePos, homeRot = gui.Position, banked.Rotation
+	local t0 = os.clock() - (o.phase or 0) * (o.period or 2.1)
+	local conn: RBXScriptConnection?
+	conn = RunService.RenderStepped:Connect(function()
+		if not isHoverable(gui) then
+			return
+		end
+		local t = os.clock() - t0
+		gui.Position = UDim2.new(homePos.X.Scale, homePos.X.Offset, homePos.Y.Scale + math.sin(t * rate) * rise, homePos.Y.Offset)
+		-- sin, not cos: cos is at full deflection when t is 0, so the art would snap to one extreme the
+		-- instant the panel opened instead of setting off from where it was drawn.
+		banked.Rotation = homeRot + math.sin(t * rate * 0.5) * tilt
+	end)
+	return registerLoop(function()
+		if conn then
+			conn:Disconnect()
+			conn = nil
+		end
+		if gui.Parent then
+			gui.Position = homePos
+		end
+		if banked.Parent then
+			banked.Rotation = homeRot
+		end
+	end)
+end
+
 -- What colour a light passing over this label can actually be SEEN in. White is the highlight
 -- everywhere it has somewhere to go, but a label that is already white (the restock clock, the board
 -- title) has none, so the pass borrows the most saturated colour of the label's own ramp and reads as
@@ -1315,6 +1371,15 @@ function UIAnim.springTo(inst: Instance, props: { [string]: any }, preset: { num
 	end
 	local p = preset or SETTLE
 	spr.target(inst, p[1], p[2], props)
+end
+
+-- Forget a spring's stored motion for one property, so the next springTo starts from where the
+-- instance ACTUALLY is. Needed wherever something other than a spring can move the same property: spr
+-- keeps its own position between calls, and a ScrollingFrame the player dragged by hand -- or a
+-- CanvasPosition the engine clamped short of the goal -- leaves that position somewhere the instance
+-- is not. Without this the next call snaps there first and only then animates.
+function UIAnim.reseat(inst: Instance, property: string)
+	spr.stop(inst, property)
 end
 
 -- TOGGLE SWITCHES ------------------------------------------------------------

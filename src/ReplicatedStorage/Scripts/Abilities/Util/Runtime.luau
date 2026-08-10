@@ -98,6 +98,10 @@ EFFECT.tumble = function(k, _b, e, _c) Effects.tumble(k, e.radPerSec or math.rad
 EFFECT.brakesCut = function(k, _b, e, _c) Effects.brakesCut(k, e.duration or 1.5) end
 EFFECT.boost = function(k, _b, e, _c) Effects.boost(k, e.magnitude or 30, e.duration or 5) end
 EFFECT.speedFloor = function(k, _b, e, _c) Effects.speedFloor(k, e.floor or 60, e.duration or 2) end
+EFFECT.speedCap = function(k, _b, e, _c) Effects.speedCap(k, e.factor or 0.7, e.duration or 3) end
+EFFECT.slip = function(k, _b, e, _c)
+	Effects.slip(k, { steer = e.steer, wander = e.wander, cap = e.cap, duration = e.duration or 3 })
+end
 EFFECT.fling = function(k, _b, e, c) Effects.fling(k, dirFor(e, k, c), e.out or 60, e.up or 80) end
 EFFECT.knockback = function(k, _b, e, c) Effects.knockback(k, dirFor(e, k, c), e.speed or 80) end
 EFFECT.levitate = function(k, _b, e, _c) Effects.levitate(k, e.lift or 20, e.duration or 1.5) end

@@ -14,7 +14,7 @@
 local GridCamera = {}
 
 local Import = require(script:FindFirstAncestor("Services").Import)
-local RoadPath = Import("RoadPath")
+local RoadPath = Import("Scripts/RoadPath")
 
 -- The camera sits DOWN-TRACK of the grid (forward side) and looks back at it, so the karts face the
 -- camera (their real front, local -X, points down-track) instead of showing their rear ends. Front > 0

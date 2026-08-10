@@ -4,10 +4,11 @@
 	the bottom of the screen: your pad's team first, then every pad you are up against, one authored tile
 	per slot (avatar + level + device, dashes while the slot is empty), and the VS between each pair
 	counting the station down once it fills. Driven by the "QueueSnapshot" broadcast from LobbyQueueService.
-	The button under the card is two buttons. Until the station has rivals AND has spent half its wait
-	timer (`startOpen`) it recruits — "Invite a Friend", opening the Invite Friends panel. Past that it
-	becomes the READY-CHECK: it fires QueueStartRequest, and the station goes early only once everyone
-	standing there has pressed it. Leaving is walking off the pad.
+	The card's bottom slot holds two authored sections and shows exactly one (all three stacked overflow
+	the card). Until the station has rivals AND has waited START_OPEN_AFTER seconds (`startOpen`, the
+	server's call) it recruits: the InviteFriends banner, whose Invite opens the Invite Friends panel.
+	Past that the banner gives way to Start, a READY-CHECK — it fires QueueStartRequest and the station
+	goes early only once everyone standing there has pressed it. Leaving is walking off the pad.
 	The card sizes ITSELF (applySize): every authored width inside it resolves off the card's height, so
 	a 5v5 or a 2v2v2 station is a wider card rather than tiles spilling out of the art. ]]
 
@@ -46,10 +47,11 @@ local MAX_VIEW_W, MAX_VIEW_H = 0.92, 0.3
 local CUE_JOIN, CUE_JOIN_VOL, CUE_JOIN_PITCH = "Hop", 0.4, 1.1
 local CUE_FULL = "Countdown"
 local READY_WORD = "Ready"
-local INVITE_WORD = "Invite a Friend"
--- The button changing job under your thumb is worth a beat of motion; it is the only thing on the card
--- that changes what a press DOES.
-local SWAP_PUNCH = 1.06
+-- Recruiting and starting are two authored SECTIONS now, not two labels on one button: the InviteFriends
+-- banner rides above the roster (LayoutOrder -1) and Start sits under it. Exactly one is ever visible —
+-- all three stacked come to 1.31 of the card's height, so the art only fits with one of them down.
+local SWAP_FADE = 0.16
+local SWAP_PUNCH = 1.08
 
 type Side = { holder: Frame, template: Frame, tiles: { Frame } }
 type Separator = { root: TextLabel, labels: { TextLabel } }
@@ -69,8 +71,9 @@ local startFrame: GuiObject?
 local startButton: GuiButton?
 local startTitle: TextLabel?
 local startText = "Start" -- the authored word, captured at Init
--- Which of its two jobs the button currently has. Mirrors the server's own `startOpen` so a press can
--- be answered on the frame it happens; the server re-derives the gate regardless.
+local inviteSection: GuiObject? -- the "Race your friends!" banner shown in Start's place while recruiting
+-- Which of the two sections is up. Mirrors the server's own `startOpen` so a press can be answered on
+-- the frame it happens; the server re-derives the gate regardless.
 local startOpen = false
 
 local showing = false
@@ -308,21 +311,78 @@ local function myStation(snap: any): (any?, number?)
 	return nil, nil
 end
 
+-- Ambient life on whichever button is up. Both sections wear the same authored `Equip` ramp (rot 90),
+-- so the highlight slides ALONG it while a few degrees of swing rock it side to side — deliberately on
+-- a different period, or the two retrace one path and the button reads as a looping GIF. Small numbers:
+-- UIGradient does not tile, and a big slide drags the ramp's flat end across a button this short.
+local SHINE = { amount = 0.18, period = 2.4 }
+local SWIRL = { arc = 14, period = 3.7 }
+local shineStop: { [GuiObject]: () -> () } = {}
+
+-- Started and stopped WITH the section: a tween on a hidden card is invisible work, and UIAnim's loops
+-- hold their instance alive until stopped.
+local function setShine(node: GuiObject?, on: boolean)
+	if not node then
+		return
+	end
+	local stop = shineStop[node]
+	if on == (stop ~= nil) then
+		return
+	end
+	if stop then
+		stop()
+		shineStop[node] = nil
+		return
+	end
+	local ramps: { UIGradient } = {}
+	for _, d in node:GetDescendants() do
+		if d:IsA("UIGradient") and d.Name == "Equip" then
+			table.insert(ramps, d)
+		end
+	end
+	if #ramps == 0 then
+		return -- nothing authored to animate; leave the art alone
+	end
+	local slide, swing = UIAnim.shine(ramps, SHINE), UIAnim.swirl(ramps, SWIRL)
+	shineStop[node] = function()
+		slide()
+		swing()
+	end
+end
+
+-- Only the ARRIVING section is animated; the leaving one goes at once. Both are UIListLayout children
+-- and the two of them plus the roster overflow the card, so a fade-out would have them share the slot
+-- for the length of it. Fading rather than popping for the same family of reason: a UIScale changes
+-- AbsoluteSize, which the layout re-measures, so a spring on Start would wobble the roster above it.
+local function swapSection(node: GuiObject?, on: boolean, punch: GuiObject?)
+	if not node or node.Visible == on then
+		return
+	end
+	setShine(node, on)
+	if not on then
+		node.Visible = false
+		return
+	end
+	UIAnim.fadeTree(node, 1, 0)
+	node.Visible = true
+	UIAnim.fadeTree(node, 0, SWAP_FADE)
+	-- The punch lands on a DESCENDANT, never the layout child itself — same measuring problem.
+	if punch then
+		UIAnim.punch(punch, SWAP_PUNCH)
+	end
+end
+
 -- Start is unanimous, so the button has to say where the check is up to: pressing it and watching
 -- nothing happen is the one failure mode a ready-check has.
 local function paintStart(open: boolean, ready: number, total: number, mine: boolean)
-	local swapped = startOpen ~= open
 	startOpen = open
-	if swapped and startFrame then
-		UIAnim.punch(startFrame, SWAP_PUNCH)
-	end
+	swapSection(startFrame, open, startTitle)
+	swapSection(inviteSection, not open)
 	if not startTitle then
 		return
 	end
 	local label
-	if not open then
-		label = INVITE_WORD
-	elseif ready > 0 then
+	if ready > 0 then
 		label = string.format("%s %d/%d", if mine then READY_WORD else startText, ready, total)
 	else
 		label = startText
@@ -342,6 +402,9 @@ end
 
 local function show(silent: boolean)
 	showing = true
+	-- Re-armed explicitly: hide() stops the loops without touching Visible, so swapSection would see
+	-- the section already in the state it wants and never restart them.
+	setShine(if startOpen then startFrame else inviteSection, true)
 	UIAnim.riseIn(card, 40)
 	if not silent then
 		UiSound.play(UiSound.OPEN, 0.45)
@@ -354,6 +417,8 @@ local function hide()
 	end
 	showing = false
 	counting = false
+	setShine(startFrame, false)
+	setShine(inviteSection, false)
 	stopCountdownCue()
 	table.clear(drawn)
 	UIAnim.sinkOut(card, 40)
@@ -466,6 +531,34 @@ function VsHudController:Init()
 	if not startButton then
 		warn("[VsHudController] QueueCard.Start.Main missing; the station can only start on its own timer")
 	end
+
+	inviteSection = card:FindFirstChild("InviteFriends") :: GuiObject?
+	if inviteSection then
+		local invite = (inviteSection :: Instance):FindFirstChild("Invite")
+		local main = invite and invite:FindFirstChild("Main") :: GuiButton?
+		if main then
+			UIAnim.bindButton(main, { target = invite :: GuiObject })
+			main.Activated:Connect(function()
+				UiSound.play(UiSound.OPEN, 0.45)
+				-- Roblox's own invite prompt, NOT our panel: standing on a pad, the useful invite is to a
+				-- friend who isn't here yet, and our panel can only reach people already in this server.
+				-- The LaunchData rides along, so accepting lands them in this party (and, when Roblox can
+				-- route it, in this server).
+				Import("PartyController").promptInvite()
+			end)
+		else
+			warn("[VsHudController] QueueCard.InviteFriends.Invite.Main missing; the banner can't open the panel")
+		end
+	end
+	-- Neither section is trusted to start in the right state: the art ships both visible so the designer
+	-- can see them, and the first snapshot is what decides. Recruiting is the honest opening state — a
+	-- station you just stepped onto has nobody to race yet.
+	if startFrame then
+		startFrame.Visible = false
+	end
+	if inviteSection then
+		inviteSection.Visible = true
+	end
 	resize()
 end
 
@@ -476,9 +569,9 @@ function VsHudController:Start()
 	if startButton then
 		UIAnim.bindButton(startButton)
 		startButton.Activated:Connect(function()
+			-- Recruiting lives on the InviteFriends banner now; this button only ever votes. It is not
+			-- even on screen while the station is closed, so a press here IS a ready-check.
 			if not startOpen then
-				UiSound.play(UiSound.OPEN, 0.45)
-				Import("InviteFriendsController").Open()
 				return
 			end
 			-- No local echo: the vote is a toggle the SERVER owns, and it comes back on the next

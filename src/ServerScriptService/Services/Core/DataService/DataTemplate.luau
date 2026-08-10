@@ -37,6 +37,17 @@ return {
 	-- time racing. Feeds the "Time Played" leaderboard.
 	Playtime = 0,
 
+	-- Lifetime totals for the quest stats that have no counter of their own (spend / crates /
+	-- abilities). Wins/Races/Laps/Playtime above already ARE lifetime, so they are never mirrored
+	-- here — QuestService.lifetimeOf reads whichever of the two holds a given stat.
+	Lifetime = {} :: { [string]: number },
+
+	-- Claimed lifetime ladder steps (QuestConfig.Achievements), id -> true. Baselined marks the
+	-- one-time pass that closes off steps an existing account already satisfied, so a profile with 200
+	-- races behind it doesn't cash the whole ladder on the login after this shipped.
+	Achievements = {} :: { [string]: boolean },
+	AchievementsBaselined = false,
+
 	-- Redeemed code name -> os.time() it was used. Keyed by name rather than kept as a list so the
 	-- "already used this" check is a lookup, and so a code retired from CodeConfig still blocks a
 	-- second redemption by anyone who had it.
@@ -84,6 +95,16 @@ return {
 	-- limit re-sending the whole funnel.
 	Onboarding = {
 		Step = 0,
+	},
+
+	-- First-race tutorial (Config/TutorialConfig). `Done` is set when the tutorial is successfully
+	-- LAUNCHED, not when it is completed: a player who quits or whose teleport dies mid-flow must not
+	-- be sent back into it on every join. `Completed` is the honest one, and is what the funnel
+	-- reports against.
+	Tutorial = {
+		Done = false,
+		Completed = false,
+		Attempts = 0,
 	},
 
 	-- Consecutive-UTC-days-played streak; multiplies quest rewards.

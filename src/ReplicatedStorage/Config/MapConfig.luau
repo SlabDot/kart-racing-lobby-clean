@@ -1,7 +1,7 @@
 --@title: map_config
 --@author: wharkk
 --@date: 04/23/26
---[[@description: Per-map tuning; entry key must match a Model under Assets.Maps, missing fields fall back to Defaults. ]]
+--[[@description: Per-map tuning; entry key must match a Folder under the map library (ServerStorage.Maps), missing fields fall back to Defaults. ]]
 -- MinLapTime: min seconds since a player's last LapDetection touch for a new lap to count (anti lap-farming); set under a realistic lap time.
 
 local MapConfig = {}
@@ -22,7 +22,8 @@ local Defaults = {
 	FallRescueBelowMap = 30,
 }
 
--- Each key must match a Folder under Assets.Maps, else voting could pick a map that can't load.
+-- Each key must match a Folder under the map library (ServerStorage.Maps -- see MapService.library),
+-- else voting could pick a map that can't load.
 local Maps = {
 	Desert = {
 		DisplayName = "Desert",

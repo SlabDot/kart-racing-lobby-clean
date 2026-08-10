@@ -67,9 +67,9 @@ local function entryForKart(k: Instance): Target?
 	if typeof(oid) ~= "number" or oid == player.UserId then
 		return nil
 	end
-	local p = Players:GetPlayerByUserId(oid :: number)
-	local display = if p then p.DisplayName elseif k:GetAttribute("SimBot") then "Bot" else "Racer"
-	return { userId = oid :: number, name = display, user = if p then p.Name else nil }
+	-- An AI racer is spectated under its rolled name + @handle, like anyone else on the grid.
+	local display, handle = DisplayName.forKart(k)
+	return { userId = oid :: number, name = display or "Racer", user = handle }
 end
 
 -- Spectatable racers in ONE match only — ◀/▶ and the target-gone fallback stay inside the match

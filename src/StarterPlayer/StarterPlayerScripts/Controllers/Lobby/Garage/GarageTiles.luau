@@ -467,7 +467,7 @@ function GarageTiles.buildPaintTiles()
 		table.insert(paints, { id = skin.Id, name = skin.Name, color = skin.Color })
 	end
 	for i, p in paints do
-		local owned = p.id == "Default" or Data.ownsSkin(p.id)
+		local owned = p.id == "Default" or Data.ownsSkin(p.id, kartId)
 		local equipped = Data.equippedSkinOf(kartId) == p.id
 		GarageTiles.makeTile(i, p.name, if not owned then "🔒" elseif equipped then "✓ ON" else "PAINT", {
 			keepBg = true,
@@ -477,7 +477,7 @@ function GarageTiles.buildPaintTiles()
 
 			locked = false, -- selectable: the arrows/panel can reach a locked paint to buy it
 			showLock = function()
-				return not (p.id == "Default" or Data.ownsSkin(p.id))
+				return not (p.id == "Default" or Data.ownsSkin(p.id, kartId))
 			end,
 			equipped = function()
 				return Data.equippedSkinOf(kartId) == p.id

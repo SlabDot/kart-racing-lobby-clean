@@ -18,8 +18,13 @@
 	crate open, a drop or an admin /wheel without asking whoever is playing to stop what they are doing.
 
 	Who draws what: PrizeModel answers "what does this reward look like" for every kind, WheelShell owns
-	the lid and the bowl, PrizePlate names it. `play(reward)` takes the { kind, id, qty } triple a crate
-	rolls (CatalogKinds.Reward), so a crate open, a drop and an admin /wheel are all one call.
+	the lid and the bowl, PrizePlate names it. `play(reward, owner)` takes the { kind, id, qty } triple a
+	crate rolls (CatalogKinds.Reward), so a crate open, a drop and an admin /wheel are all one call.
+
+	EVERYONE SEES IT. The reveal happens in the world, so it is played on every client with the owner as
+	its anchor: their feet, their facing, their prize flying home to them. Someone else's reveal is a
+	thing you WATCH — no haptics, no 2D cues (its sounds come from the wheel itself), and it is skipped
+	outright if you are nowhere near it or not in a zone that shows them.
 ]]
 
 local Debris = game:GetService("Debris")
@@ -39,6 +44,7 @@ local RarityConfig = Import("Config/RarityConfig")
 local KartShopConfig = Import("Config/KartShopConfig")
 local AbilityCard = Import("AbilityCard")
 local Haptics = Import("Haptics")
+local PlayerState = Import("PlayerState")
 local RarityVfx = Import("RarityVfx")
 local Transitions = Import("Transitions")
 local UIAnim = Import("UIAnim")
@@ -112,6 +118,10 @@ local ORBIT_BRAKE = 0.6
 local ORBIT_STEP = 2.4
 
 local TRAIL_SPAN = 0.9 -- ribbon width on the prize's flight home
+
+-- Watching someone else's: past this you would be lit up by a reveal you cannot see.
+local WATCH_RANGE = 220
+local WATCH_HEAR = 90 -- how far its cues carry once they come from the wheel rather than from you
 
 -- Per tier: how long it rocks before the lid goes (the wait IS the tension, and a Mythic makes you
 -- wait), how many shockwaves the burst throws, whether a column of light goes up with it, and whether
@@ -205,14 +215,19 @@ local function make(class: string, parent: Instance, props: { [string]: any }): 
 	return inst
 end
 
-local function cue(name: string, volume: number, speed: number?): Sound?
+-- `from` turns the cue into a sound in the world instead of one in your head: it is how someone
+-- else's reveal stays theirs — you hear it from over there, and only if you are near enough.
+local function cue(name: string, volume: number, speed: number?, from: BasePart?): Sound?
 	local sound = SoundKit.get(name)
 	if not sound then
 		return nil
 	end
 	sound.Volume = volume
 	sound.PlaybackSpeed = speed or 1
-	sound.Parent = SoundService
+	if from then
+		sound.RollOffMaxDistance = WATCH_HEAR
+	end
+	sound.Parent = from or SoundService
 	sound:Play()
 	Debris:AddItem(sound, 8)
 	return sound
@@ -230,8 +245,7 @@ local function accentFor(reward, rarity: string): Color3
 	return RarityConfig.color(rarity)
 end
 
-local function rootOf(): BasePart?
-	local player = Players.LocalPlayer
+local function rootOf(player: Player?): BasePart?
 	local char = player and player.Character
 	local root = char and char:FindFirstChild("HumanoidRootPart")
 	return if root and root:IsA("BasePart") then root :: BasePart else nil
@@ -260,6 +274,7 @@ end
 
 type Live = {
 	rig: Model,
+	mine: boolean, -- yours, or one you are only watching
 	spot: Vector3, -- what the next wheel has to stay clear of
 	lane: number?, -- the orbit radius it has taken, for a golden one still circling
 	alive: boolean,
@@ -335,8 +350,9 @@ local function freeLane(): number
 	return ORBIT_R
 end
 
--- Ground in front of the player, along the way the CAMERA is pointing: a wheel that lands behind you
--- is a reveal you never saw. Candidates fan out either side of that and step through the rings until
+-- Ground in front of whoever threw it, along `aim` — your camera for your own reveal, the owner's own
+-- facing for someone else's, since a wheel that lands behind them is a reveal nobody saw. Candidates
+-- fan out either side of that and step through the rings until
 -- one has floor under it AND is clear of every wheel already down, so throwing five in a row lays them
 -- out in an arc rather than in a pile. A spot with floor but no room is kept as the last resort.
 --
@@ -345,17 +361,19 @@ end
 -- seven studs up and a ray dropped from above lands the wheel on top of it in mid-air. And it respects
 -- CanCollide, because that slab — like most decorative geometry — is not solid, and a raycast will
 -- happily hit things you can walk through.
-local function landingSpot(camera: Camera): Vector3
-	local root = rootOf()
-	local from = if root then root.Position else camera.CFrame.Position
+local function landingSpot(root: BasePart?, aim: Vector3, fallback: Vector3): Vector3
+	local from = if root then root.Position else fallback
 	local base = if root then feetY(root) else from.Y - 3
-	local look = camera.CFrame.LookVector
-	local flat = Vector3.new(look.X, 0, look.Z)
+	local flat = Vector3.new(aim.X, 0, aim.Z)
 	flat = if flat.Magnitude > 1e-3 then flat.Unit else Vector3.zAxis
 
 	local params = RaycastParams.new()
 	params.FilterType = Enum.RaycastFilterType.Exclude
-	params.FilterDescendantsInstances = { (if root then root.Parent else camera) :: Instance, MatchScene.localVfxParent() }
+	local ignore: { Instance } = { MatchScene.localVfxParent() }
+	if root and root.Parent then
+		table.insert(ignore, root.Parent)
+	end
+	params.FilterDescendantsInstances = ignore
 	params.IgnoreWater = true
 	params.RespectCanCollide = true
 
@@ -378,10 +396,24 @@ end
 
 -- ── the sequence ────────────────────────────────────────────────────────────
 
-function WheelReveal.play(reward): boolean
+-- `owner` is whose reveal this is; nil means yours. Someone else's is anchored on THEM and watched
+-- rather than felt, and is dropped outright when you are too far off or somewhere that doesn't show
+-- them (a race is not the place to watch a lobby prize land).
+function WheelReveal.play(reward, owner: Player?): boolean
 	local camera = Workspace.CurrentCamera
 	if not (camera and type(reward) == "table" and type(reward.kind) == "string") then
 		return false
+	end
+	local subject = owner or Players.LocalPlayer
+	local mine = subject == Players.LocalPlayer
+	local hub0 = rootOf(subject)
+	if not mine then
+		if not (hub0 and PlayerState.isLobby()) then
+			return false
+		end
+		if (hub0.Position - camera.CFrame.Position).Magnitude > WATCH_RANGE then
+			return false
+		end
 	end
 	local look = CatalogKinds.look(reward)
 	local tier = tierOf(look.rarity)
@@ -397,9 +429,17 @@ function WheelReveal.play(reward): boolean
 	end
 
 	-- Room is made rather than taken: the OLDEST goes, so a crate paying out more than the floor can
-	-- hold still ends on the ones you have not seen yet.
+	-- hold still ends on the ones you have not seen yet. Someone else's goes before yours does — a busy
+	-- lobby must not clear away the reveal you are actually waiting on.
 	while #live >= MAX_LIVE do
-		retire(live[1])
+		local victim = live[1]
+		for _, other in live do
+			if not other.mine then
+				victim = other
+				break
+			end
+		end
+		retire(victim)
 	end
 
 	local model = Instance.new("Model")
@@ -463,7 +503,10 @@ function WheelReveal.play(reward): boolean
 		UIAnim.fadeTree(face, 1, 0)
 	end
 
-	local ground = landingSpot(camera)
+	-- Thrown the way its owner is facing: your camera for your own, their character's own heading for
+	-- someone else's — they are not looking through your eyes.
+	local aim = if mine then camera.CFrame.LookVector else hub0.CFrame.LookVector
+	local ground = landingSpot(hub0, aim, camera.CFrame.Position)
 	local reduced = UIAnim.isReduced()
 	local wobbleFor = if reduced then 0.2 else tier.wobble
 	-- Every landmark below is on the SEQUENCE clock, which the throw and the golden lap run ahead of:
@@ -472,7 +515,7 @@ function WheelReveal.play(reward): boolean
 	-- player rather than in front of them — but never the throw, which is where the wheel comes FROM.
 	local orbitFor = if tier.gold and not reduced then ORBIT else 0
 	local lane = if orbitFor > 0 then freeLane() else nil
-	local entry: Live = { rig = model, spot = ground, lane = lane, alive = true }
+	local entry: Live = { rig = model, mine = mine, spot = ground, lane = lane, alive = true }
 	table.insert(live, entry)
 	model.Parent = MatchScene.localVfxParent()
 
@@ -486,13 +529,11 @@ function WheelReveal.play(reward): boolean
 	-- you were standing, where it is going, and the bearing between the two. Read live instead — as the
 	-- lap first was — and the wheel drags around after you as you walk, which is the one thing a thing
 	-- you have thrown must never do.
-	local hub0 = rootOf()
 	local hubPos = if hub0 then Vector3.new(hub0.Position.X, feetY(hub0), hub0.Position.Z) else ground
 	-- NOT `look`: that name already holds this reward's CatalogKinds look for the whole of `play`, and
 	-- shadowing it here handed a Vector3 to every `look.rarity` after this line — the summon sting, the
 	-- tier rig and the plate's own art — which threw from the burst onward, every frame, so the reveal
 	-- stopped dead the moment the lid came off.
-	local aim = camera.CFrame.LookVector
 	local face = Vector3.new(aim.X, 0, aim.Z)
 	face = if face.Magnitude > 1e-3 then face.Unit else Vector3.zAxis
 	local hand = hubPos + Vector3.yAxis * HAND_UP + face * HAND_OUT
@@ -519,13 +560,39 @@ function WheelReveal.play(reward): boolean
 	local landed, opened, launched = false, false, false
 	local t0 = os.clock()
 
-	cue("Turbo 1", 0.4, 1.25)
+	-- Someone else's reveal is heard from where it is happening. Its own part rather than the rig's, so
+	-- the last cue — fired on the frame the rig is torn down — is not cut off with it.
+	local speaker: BasePart? = nil
+	if not mine then
+		speaker = make("Part", MatchScene.localVfxParent(), {
+			Name = "WheelAudio",
+			Size = Vector3.one,
+			Transparency = 1,
+			Anchored = true,
+			CanCollide = false,
+			CanQuery = false,
+			CanTouch = false,
+			CastShadow = false,
+			CFrame = CFrame.new(ground + Vector3.yAxis * 2),
+		})
+		Debris:AddItem(speaker, entryFor + endAt + 8)
+	end
+	local function buzz(strength: number)
+		if mine then
+			Haptics.impulse(strength)
+		end
+	end
+
+	cue("Turbo 1", 0.4, 1.25, speaker)
 	local spinner = SoundKit.get("Wheel Spin")
 	entry.spinner = spinner
 	if spinner then
 		spinner.Looped = true
 		spinner.Volume = 0.4
-		spinner.Parent = SoundService
+		if speaker then
+			spinner.RollOffMaxDistance = WATCH_HEAR
+		end
+		spinner.Parent = speaker or SoundService
 		spinner:Play()
 	end
 
@@ -630,8 +697,8 @@ function WheelReveal.play(reward): boolean
 
 		if seq >= FALL and not landed then
 			landed = true
-			cue("Wheel Hit", 0.6, 0.9)
-			Haptics.impulse(0.18)
+			cue("Wheel Hit", 0.6, 0.9, speaker)
+			buzz(0.18)
 			VFX.burstRing(ground + Vector3.yAxis * 0.15, Color3.fromRGB(190, 180, 165), radius * 0.6, radius * 3.4, 0.5)
 		end
 		-- The clatter of a coin going down, riding the same acceleration the wobble does.
@@ -639,7 +706,7 @@ function WheelReveal.play(reward): boolean
 			local at = math.floor(heading / (math.pi * 0.5))
 			if at ~= notch then
 				if notch ~= math.huge then
-					cue("Lap", 0.14, 1.5 + settling * 1.1)
+					cue("Lap", 0.14, 1.5 + settling * 1.1, speaker)
 				end
 				notch = at
 			end
@@ -666,11 +733,11 @@ function WheelReveal.play(reward): boolean
 				spinner:Destroy()
 				spinner, entry.spinner = nil, nil
 			end
-			cue("Wall Slam", 0.5)
+			cue("Wall Slam", 0.5, nil, speaker)
 			-- The library's four summon stings, one per tier: the sound is the first thing that tells you
 			-- how good this is, and it lands before the prize is even out of the bowl.
-			cue(`Summon Rarity {math.clamp(RarityConfig.rank(look.rarity), 1, 4)}`, 0.65)
-			Haptics.impulse(0.4)
+			cue(`Summon Rarity {math.clamp(RarityConfig.rank(look.rarity), 1, 4)}`, 0.65, nil, speaker)
+			buzz(0.4)
 			VFX.burstSphere(centre, Color3.new(1, 1, 1), radius * 0.4, radius * 3, 0.35)
 			for i = 1, tier.rings do
 				task.delay((i - 1) * 0.1, function()
@@ -714,7 +781,7 @@ function WheelReveal.play(reward): boolean
 				if not entry.alive then
 					return
 				end
-				cue("Coin", 0.5)
+				cue("Coin", 0.5, nil, speaker)
 				local stops = {}
 				for _, face in faces do
 					UIAnim.fadeTree(face, 0, 0.2)
@@ -732,8 +799,13 @@ function WheelReveal.play(reward): boolean
 		-- something that has not opened yet; the lid coming off is what takes that ceiling away.
 		local out = clamp01((seq - burstAt) / RISE)
 		local flight = clamp01((seq - flyAt) / FLY)
-		local home = rootOf()
-		local target = if home then home.Position + Vector3.yAxis * 0.6 else cam and cam.CFrame.Position or hoverPos
+		local home = rootOf(subject)
+		-- It goes home to its OWNER. Only your own may fall back to the camera; a prize that is not yours
+		-- flying into your face would read as you having won it.
+		local target = if home
+			then home.Position + Vector3.yAxis * 0.6
+			elseif mine and cam then cam.CFrame.Position
+			else hoverPos
 		local shut = math.min(1, halfThick * 1.6 / math.max(PRIZE_SPAN, 0.01))
 		local grow = if out > 0 then shut + (1 - shut) * easeOutBack(out) else shut
 		-- Reads as being pulled IN rather than merely travelling: it shrinks the whole way, and the last
@@ -770,7 +842,7 @@ function WheelReveal.play(reward): boolean
 		end
 		if flight > 0 and not launched then
 			launched = true
-			cue("Turbo 2", 0.35, 1.3)
+			cue("Turbo 2", 0.35, 1.3, speaker)
 			for _, face in faces do
 				UIAnim.fadeTree(face, 1, 0.25)
 			end
@@ -778,8 +850,8 @@ function WheelReveal.play(reward): boolean
 
 		if seq >= endAt then
 			-- Caught. The last of it goes into you rather than onto the floor.
-			cue("Coin", 0.6, 1.15)
-			Haptics.impulse(0.25)
+			cue("Coin", 0.6, 1.15, speaker)
+			buzz(0.25)
 			VFX.burstSphere(target, accent, 0.4, 3.4, 0.35)
 			retire(entry)
 		end
@@ -799,9 +871,9 @@ function WheelReveal:Start()
 		end,
 	})
 
-	Network.OnClientEvent("WheelReveal"):Connect(function(reward)
+	Network.OnClientEvent("WheelReveal"):Connect(function(reward, owner)
 		if type(reward) == "table" then
-			WheelReveal.play(reward)
+			WheelReveal.play(reward, if typeof(owner) == "Instance" and owner:IsA("Player") then owner else nil)
 		end
 	end)
 end

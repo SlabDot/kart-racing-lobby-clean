@@ -23,6 +23,9 @@ local BannerConfig = require(ReplicatedStorage.Config.BannerConfig)
 local Controllers = script:FindFirstAncestor("Controllers")
 local UI = require(Controllers:WaitForChild("Shared"):WaitForChild("UI"))
 local UIAnim = require(Controllers:WaitForChild("Shared"):WaitForChild("UIAnim"))
+local HitVignette = require(Controllers:WaitForChild("Shared"):WaitForChild("HitVignette"))
+local CameraPunch = require(Controllers:WaitForChild("Shared"):WaitForChild("CameraPunch"))
+local CameraShake = require(Controllers:WaitForChild("Shared"):WaitForChild("CameraShake"))
 
 local RaceBannerController = {}
 
@@ -107,6 +110,7 @@ local generation = 0
 local overtime = false
 
 local sting: Sound? = nil
+local sting2: Sound? = nil
 local dash: Sound? = nil
 local stopThrob: (() -> ())? = nil
 
@@ -114,6 +118,10 @@ local function stopSting()
 	if sting then
 		sting:Destroy()
 		sting = nil
+	end
+	if sting2 then
+		sting2:Destroy()
+		sting2 = nil
 	end
 	if dash then
 		dash:Destroy()
@@ -176,8 +184,22 @@ end
 -- 2D (parented to SoundService): the banner is screen space, so it must not pan or attenuate with
 -- wherever the kart happens to be.
 local function playSting(c: Ctx)
-	if c.art.sound then
-		sting = SoundKit.play(c.art.sound, SoundService, c.art.soundVolume)
+	local art = c.art
+	if art.sound then
+		sting = SoundKit.play(art.sound, SoundService, art.soundVolume)
+		if sting and art.soundSpeed then
+			sting.PlaybackSpeed = art.soundSpeed
+		end
+	end
+	-- Second clip on the SAME beat, not after it: the lap tick is a chime plus a flourish, and a
+	-- flourish that waits its turn is just a second event. Speed is the dial that lets a 1.2s fanfare
+	-- fit a beat that's over in well under a second.
+	local extra = art.sting2
+	if extra then
+		sting2 = SoundKit.play(extra.name, SoundService, extra.volume)
+		if sting2 and extra.speed then
+			sting2.PlaybackSpeed = extra.speed
+		end
 	end
 end
 
@@ -387,13 +409,29 @@ local PROFILES: { [string]: (Ctx) -> () } = { slam = playSlam, alert = playAlert
 -- Every pose below is relative to what the designer authored, so resizing or moving the art in Studio
 -- changes the banner without touching this.
 local function play(kind: string)
-	local gui, w, l = root, word, line
-	if not (gui and w and l and wordHome and lineHome and lineHomePos and lineAnchor and lineClip and wordScale) then
-		return
-	end
 	local art = BannerConfig[kind]
 	if not art then
 		warn(`[RaceBanner] no banner named '{kind}' in BannerConfig`)
+		return
+	end
+
+	-- The wash goes up with the word, not after it: it is the colour of the beat, and a banner that
+	-- lands on a plain screen has already spent the moment by the time a tint catches up. Ahead of
+	-- the art guard below on purpose — the screen should still flash gold on a win in a place where
+	-- SharedUI.RaceBanner was never authored.
+	local v = art.vignette
+	if v then
+		HitVignette.pulse(v.color, v.strength, v.hold)
+	end
+	local p = art.punch
+	if p and player:GetAttribute("Setting_ReducedMotion") ~= true then
+		if p.fov then CameraPunch.fov(p.fov) end
+		if p.dolly then CameraPunch.dolly(p.dolly) end
+		if p.shake then CameraShake.impulse(p.shake) end
+	end
+
+	local gui, w, l = root, word, line
+	if not (gui and w and l and wordHome and lineHome and lineHomePos and lineAnchor and lineClip and wordScale) then
 		return
 	end
 	generation += 1
@@ -450,6 +488,24 @@ end
 function RaceBannerController:Init() end
 
 function RaceBannerController:Start()
+	-- Bound BEFORE the art, and one thread each: OnClientEvent WaitForChilds a server-created
+	-- remote, so connecting two in a row means the second never happens until the first exists.
+	-- Ahead of the art because these are the race's beats, not the banner's — with the connections
+	-- downstream of a missing SharedUI.RaceBanner, a place without that frame lost the screen wash
+	-- and the lap cue along with the word. play() no-ops its art half on its own.
+	task.spawn(function()
+		Network.OnClientEvent("RaceOvertime"):Connect(onOvertime)
+	end)
+	task.spawn(function()
+		Network.OnClientEvent("ShowBanner"):Connect(onShowBanner)
+	end)
+	task.spawn(function()
+		Network.OnClientEvent("LapUpdated"):Connect(onLapUpdated)
+	end)
+	task.spawn(function()
+		Network.OnClientEvent("RoundPhase"):Connect(hide)
+	end)
+
 	task.spawn(function()
 		root = UI.wait("RaceBanner", 15) :: GuiObject?
 		if not root then
@@ -488,19 +544,6 @@ function RaceBannerController:Start()
 		line.Parent = clip
 		lineClip = clip
 		hide()
-
-		-- One thread each: OnClientEvent WaitForChilds a server-created remote, so connecting two of
-		-- them in a row means the second never happens until the first remote exists.
-		task.spawn(function()
-			Network.OnClientEvent("RaceOvertime"):Connect(onOvertime)
-		end)
-		task.spawn(function()
-			Network.OnClientEvent("ShowBanner"):Connect(onShowBanner)
-		end)
-		task.spawn(function()
-			Network.OnClientEvent("LapUpdated"):Connect(onLapUpdated)
-		end)
-		Network.OnClientEvent("RoundPhase"):Connect(hide)
 	end)
 end
 

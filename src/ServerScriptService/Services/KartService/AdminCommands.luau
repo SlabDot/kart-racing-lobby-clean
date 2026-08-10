@@ -301,6 +301,49 @@ local function cmdListAbilities(deps: Deps, player: Player, _args: { string })
 	end
 end
 
+-- What the AI actually costs this server, per frame. The answer to "are the bots why it lags" —
+-- everything else about them is a guess until this is read. `/botperf reset` restarts the window.
+local function cmdBotPerf(_deps: Deps, player: Player, args: { string })
+	local BotDriver = Import("BotDriver")
+	if args[1] == "reset" then
+		BotDriver.resetPerf()
+		print(string.format("%s /botperf reset", tag(player)))
+		return
+	end
+	local p = BotDriver.perf()
+	print(string.format(
+		"%s /botperf — %d bot(s) = %d racing + %d parked dummies | %.3f ms/frame mean over %d frames",
+		tag(player), p.bots, p.racers, p.dummies, p.mean, p.frames))
+	print(string.format(
+		"   peak %.1f ms with %d bots, %s  (a 60Hz frame is 16.67 ms)",
+		p.peak, p.peakBots,
+		if p.peakAgo < 0 then "never" else string.format("%.0fs ago", p.peakAgo)))
+	if p.peakAgo > 20 then
+		print("   ^ that peak is OLD — almost certainly the grid spawning. /botperf reset once racing"
+			.. " has settled, then read it again for the steady state.")
+	end
+end
+
+-- Run the first-race tutorial on demand: the flow a brand-new player gets, without needing a brand-new
+-- account. `/tutorial reset` clears the profile flags instead, so the next join offers it naturally.
+-- A reserved tutorial hub can't exist in Studio, so here it runs as an in-lobby match — the same
+-- match, on the same layer, with the same coaching.
+local function cmdTutorial(_deps: Deps, player: Player, args: { string })
+	local TutorialService = Import("TutorialService")
+	if args[1] == "reset" then
+		local DataService = Import("DataService")
+		DataService:Set(player, { "Tutorial", "Done" }, false)
+		DataService:Set(player, { "Tutorial", "Completed" }, false)
+		print(string.format("%s /tutorial reset — the next join will offer it", tag(player)))
+		return
+	end
+	if TutorialService.launch(player) then
+		print(string.format("%s /tutorial — first race launching", tag(player)))
+	else
+		print(string.format("%s /tutorial — launch refused (see the warning above)", tag(player)))
+	end
+end
+
 -- Match isolation sim (see Services/Round/MatchDebug). Two forms:
 --   /matchmaking <format>            — start ONE real match of that format, bots filling the teams:
 --                                      1v1 / 2v2 / 3v3 / 5v5 / 1v1v1 / ffa / ffa8 …
@@ -622,7 +665,9 @@ local function cmdCover(_deps: Deps, player: Player, args: { string })
 	print(string.format("%s /cover %.1fs → %s", tag(player), seconds, target.DisplayName))
 end
 
--- /wheel [crateId | Kind:id | gold] [xN] [player] — play the prize-wheel reveal on someone's screen.
+-- /wheel [crateId | Kind:id | gold] [xN] [player] — play the prize-wheel reveal on someone. It lands in
+-- the world at THEIR feet and everyone nearby watches it happen, so this is broadcast rather than sent
+-- to the one screen (the client anchors it on the player it is given).
 -- Nothing is granted: this is the ANIMATION, and /give is how anything actually changes hands.
 local function cmdWheel(_deps: Deps, player: Player, args: { string })
 	local count: number
@@ -694,7 +739,7 @@ local function cmdWheel(_deps: Deps, player: Player, args: { string })
 		return
 	end
 
-	Network:FireClient("WheelReveal", target, reward)
+	Network:FireAllClients("WheelReveal", reward, target)
 	local look = CatalogKinds.look(reward)
 	print(string.format("%s /wheel %s (%s) → %s%s", tag(player), look.name, look.rarity, target.DisplayName,
 		if count > 1 then string.format(" (x%d)", count) else ""))
@@ -709,7 +754,7 @@ local function cmdWheel(_deps: Deps, player: Player, args: { string })
 			if not target.Parent then
 				return
 			end
-			Network:FireClient("WheelReveal", target, (reroll and reroll()) or reward)
+			Network:FireAllClients("WheelReveal", (reroll and reroll()) or reward, target)
 		end)
 	end
 end
@@ -820,10 +865,11 @@ local function clearTestWinStage()
 	end
 end
 
--- A map name from the loose args, matched case-insensitively against Assets.Maps ("desert" -> Desert).
+-- A map name from the loose args, matched case-insensitively ("desert" -> Desert). Asks MapService
+-- where the library lives rather than naming the path: it moved to ServerStorage, and one more copy
+-- of the old path here is exactly how a move ends up half-done.
 local function resolveMapName(tokens: { string }): string?
-	local assets = ReplicatedStorage:FindFirstChild("Assets")
-	local maps = assets and assets:FindFirstChild("Maps")
+	local maps = Import("MapService").library()
 	if not maps then
 		return nil
 	end
@@ -1683,6 +1729,37 @@ local function cmdTags(_deps: Deps, player: Player, _args: { string })
 	end
 end
 
+-- /plate <streak|level> [n] [player] — set what the overhead plate shows. Both are profile fields
+-- published as attributes, so the plate (and the queue cards, the boards) repaint the moment this
+-- lands. A streak of 0 puts the level badge back; the win streak itself is real — the next lost race
+-- clears it.
+local PLATE_FIELDS: { [string]: { key: string, min: number, label: string } } = {
+	streak = { key = "WinStreak", min = 0, label = "win streak" },
+	winstreak = { key = "WinStreak", min = 0, label = "win streak" },
+	level = { key = "Level", min = 1, label = "level" },
+	lvl = { key = "Level", min = 1, label = "level" },
+}
+
+local function cmdPlate(deps: Deps, player: Player, args: { string })
+	local field = PLATE_FIELDS[string.lower(args[1] or "")]
+	if not field then
+		warn(string.format("%s /plate <streak|level> [n] [player]", tag(player)))
+		return
+	end
+	local target = resolveTarget(player, args[3])
+	if not target then
+		warn(string.format("%s /plate no player matching %q", tag(player), tostring(args[3])))
+		return
+	end
+	if not deps.DataService:GetProfile(target) then
+		warn(string.format("%s /plate %s's profile isn't loaded yet", tag(player), target.Name))
+		return
+	end
+	local n = math.max(field.min, math.floor(tonumber(args[2]) or 1))
+	deps.DataService:Set(target, field.key, n)
+	print(string.format("%s /plate set %s's %s to %d", tag(player), target.Name, field.label, n))
+end
+
 -- /cruise [kartId] [size] [abilityId …] — free-roam the LOBBY on a kart with abilities live, without
 -- walking to the training area. Every argument is optional and order-free: each token is read as a
 -- kart, a size or an ability, whichever it matches (case-insensitively), so /cruise Kart3 0.5 Shield
@@ -1821,6 +1898,8 @@ local HELP: { { title: string, lines: { string } } } = {
 		"/skip  cut the current phase   ·   /endrace [player]  real result path now",
 		"/fastwin [player|none]  fast-forward to the win screen   ·   /endmatch  bin it, no payout",
 		"/matchmaking <format|matches bots [exclude]>  bot matches   ·   /matchclear",
+		"/tutorial [reset]                             run the first-race tutorial",
+		"/botperf [reset]                              ms/frame the AI costs this server",
 		"/matchstatus  /matchcheck  /matchsplit  /matchverbose [on|off]",
 		"/duo [2|3|4]  driver + gunner pairs race (2v2 … 2v2v2v2)   ·   /duo status",
 	} },
@@ -1830,11 +1909,13 @@ local HELP: { { title: string, lines: { string } } } = {
 		"/day  /night  /lighting <day|night|auto>     server-wide lobby lighting",
 		"/mothership   ·   /football [1|2|off|start|gather|team|shuffle|reset|stop|status]",
 		"/wheel [crateId|Kind:id|gold] [xN] [player]   throw prize wheels on their screen (shows, grants nothing)",
+		"/policy [on|off|real|status] [player]   fake the no-paid-random-items account policy: pulls the Wheels shelf and refuses crate buys for real",
 		"/cover [seconds] [player]   play the zone-transition cover without travelling anywhere",
 	} },
 	{ title = "STAFF", lines = {
 		"/tag <player> <role>   ·   /untag <player>   ·   /tags",
 		"/hidetag [player]   ·   /showtag [player]     keep the rank, drop the plate",
+		"/plate <streak|level> [n] [player]   what the overhead plate shows (streak 0 = level badge back)",
 	} },
 	{ title = "TASKS", lines = {
 		"/task [list|complete|progress|celebrate|reset|roll|addrace|streak] …  daily-quest dev manager (id optional: slot number, or nothing = next open)",
@@ -1920,6 +2001,39 @@ local function cmdCode(_deps: Deps, player: Player, args: { string })
 	print(string.format("Code redeemed: %s", #parts > 0 and table.concat(parts, " + ") or "done"))
 end
 
+-- /policy [on|off|real] [player] — see the shop the way a restricted account sees it. `real` drops the
+-- override and puts Roblox's own answer back. Only the FORCED half is a test: the flag is the same one
+-- the live gates read, so a forced `on` refuses purchases for real rather than only hiding the shelf.
+local function cmdPolicy(_deps: Deps, player: Player, args: { string })
+	if not isAdmin(player) then
+		return
+	end
+	local PolicyGate = Import("PolicyGate")
+	local sub = string.lower(args[1] or "status")
+	local target = resolveTarget(player, args[2]) or player
+	if sub == "status" then
+		local forced = PolicyGate.overrideOf(target)
+		print(string.format(
+			"%s %s: paid random items %s (roblox says %s%s)",
+			tag(player),
+			target.Name,
+			if PolicyGate.restricted(target) then "RESTRICTED" else "allowed",
+			tostring(PolicyGate.actualOf(target)),
+			if forced ~= nil then string.format("; forced %s", tostring(forced)) else ""
+		))
+		return
+	end
+	local forced: boolean? = if sub == "on" then true elseif sub == "off" then false elseif sub == "real" then nil else nil
+	if sub ~= "on" and sub ~= "off" and sub ~= "real" then
+		warn("usage: /policy [on|off|real|status] [player]")
+		return
+	end
+	local now = PolicyGate.setOverride(target, forced)
+	print(string.format("%s %s: paid random items %s%s", tag(player), target.Name,
+		if now then "RESTRICTED" else "allowed",
+		if sub == "real" then " (override cleared)" else " (forced)"))
+end
+
 -- /codes — ADMIN. list | reload | export
 -- There is no `add` on purpose: experience configs are READ-ONLY to a running server. Codes are added
 -- on Creator Hub, in Studio's File -> Open Configs, or via the Open Cloud Configs API, and land in
@@ -1953,6 +2067,7 @@ handlers = {
 	code = cmdCode,
 	redeem = cmdCode,
 	codes = cmdCodes,
+	policy = cmdPolicy,
 	size = cmdSize,
 	scale = cmdSize,
 	big = function(deps: Deps, player: Player, args: { string })
@@ -1970,6 +2085,8 @@ handlers = {
 	unhidetag = hideCmd(false),
 	tags = cmdTags,
 	roles = cmdTags,
+	plate = cmdPlate,
+	nameplate = cmdPlate,
 	football = cmdFootball,
 	volts = cmdVolts,
 	coins = cmdVolts,
@@ -2024,6 +2141,9 @@ handlers = {
 	rushwin = roundCmd("fastwin", true),
 	endmatch = roundCmd("endmatch", false),
 	abortmatch = roundCmd("endmatch", false),
+	botperf = cmdBotPerf,
+	tutorial = cmdTutorial,
+	firstrace = cmdTutorial,
 	matchmaking = cmdMatchmaking,
 	simmatch = cmdMatchmaking,
 	matchclear = cmdMatchClear,

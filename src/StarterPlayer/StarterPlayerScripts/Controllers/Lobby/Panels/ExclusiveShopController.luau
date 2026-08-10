@@ -13,8 +13,10 @@
 
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local RunService = game:GetService("RunService")
 
 local ShopConfig = require(ReplicatedStorage.Config.ShopConfig)
+local PolicyConfig = require(ReplicatedStorage.Config.PolicyConfig)
 local Network = require(ReplicatedStorage.Scripts.Network)
 
 local Controllers = script:FindFirstAncestor("Controllers")
@@ -31,11 +33,11 @@ local Monetization = require(Controllers:WaitForChild("Monetization"):WaitForChi
 local DataController = require(Controllers:WaitForChild("DataController"))
 local ShopCodes = require(script.Parent:WaitForChild("ShopCodes"))
 local ShopWheels = require(script.Parent:WaitForChild("ShopWheels"))
+local ShopBundles = require(script.Parent:WaitForChild("ShopBundles"))
 
 local ExclusiveShopController = {}
 
 local MENU_ID = "Shop"
-local VIP_PASS = "VIP"
 local player = Players.LocalPlayer
 
 -- Where each category sits on the page: its HEADING, not its body, so scrolling to Volts puts the
@@ -46,10 +48,14 @@ local TAB_ANCHOR: { [string]: string } = {
 	Volts = "VoltsText",
 	Codes = "CodesText",
 }
+-- The bundles BODY is authored as "Bundles1" while every other section is named after its tab. Listed
+-- rather than renamed in Studio: the art is the designer's, and a section this code cannot find is a
+-- shelf that silently never binds -- which is exactly what happened to the bundle cards.
+local BUNDLE_SECTION = "Bundles1"
 -- Rail order, which is also the authored child order. Daily is authored on the rail with no section
 -- on the page; it stays hidden until one exists rather than lighting up and going nowhere.
 local TAB_ORDER = { "Wheels", "Bundles", "Volts", "Codes" }
-local SECTION_NAMES = { "WheelsText", "Wheels", "BundlesText", "Bundles", "VoltsText", "Volts", "CodesText", "Codes" }
+local SECTION_NAMES = { "WheelsText", "Wheels", "BundlesText", BUNDLE_SECTION, "VoltsText", "Volts", "CodesText", "Codes" }
 local DEFAULT_TAB = "Wheels"
 
 local CARD_MOTION = { hover = 1.06, press = 0.96, lift = 4, wobble = 5 }
@@ -62,13 +68,16 @@ local GLOW_PERIOD = 2.4
 -- A programmatic scroll takes about half a second to settle, and every frame of it fires the same
 -- CanvasPosition signal the scroll-spy listens to. Without this the spy would fight the spring.
 local SPY_MUTE = 0.65
+-- How long a tab keeps re-measuring where its heading ended up. Longer than the spring on purpose: it
+-- has to outlast revealPage's stagger (8 sections at SECTION_GAP, plus each one's own travel), which
+-- is the window where a heading is still moving under the target we took.
+local AIM_HOLD = 1.1
 
 local shop: Frame?
 local body: ScrollingFrame?
 local categories: { [string]: ImageButton } = {}
 local sections: { [string]: GuiObject } = {}
 local packCards: { { card: Frame, product: string } } = {}
-local vipChip: GuiObject?
 local activeTab: string? = nil
 local glowStops: { () -> () } = {}
 local spyMutedUntil = 0
@@ -152,6 +161,71 @@ local function canvasTop(section: GuiObject): number
 	return math.max(0, section.AbsolutePosition.Y - scroll.AbsolutePosition.Y + scroll.CanvasPosition.Y)
 end
 
+-- The rail can be short: a section the art doesn't ship has no tab to press. Read live rather than
+-- cached so anything that hides a shelf is reflected without telling this list about it.
+local function visibleTabs(): { string }
+	local out: { string } = {}
+	for _, name in TAB_ORDER do
+		local btn = categories[name]
+		local anchor = sections[TAB_ANCHOR[name] or ""]
+		if (not btn or btn.Visible) and anchor and anchor.Visible then
+			table.insert(out, name)
+		end
+	end
+	return out
+end
+
+local function maxScroll(): number
+	local scroll = body :: ScrollingFrame
+	return math.max(0, scroll.AbsoluteCanvasSize.Y - scroll.AbsoluteWindowSize.Y)
+end
+
+-- Where a tab parks the page. The two ENDS of the rail go to the ends of the page rather than to their
+-- heading: the first tab's heading sits under a PaddingTop spacer, so aiming at it leaves a sliver of
+-- page above and reads as not quite having got there, and the last tab's heading cannot reach the top
+-- at all -- there is less than a window of page below it. Everything in between is its heading.
+local function targetFor(name: string, anchor: GuiObject): number
+	local shown = visibleTabs()
+	if name == shown[1] then
+		return 0
+	elseif name == shown[#shown] then
+		return maxScroll()
+	end
+	return canvasTop(anchor)
+end
+
+local scrollGen = 0
+
+-- Aim the page, and KEEP aiming while it settles. One measurement is not enough: the sections are
+-- still flying in for the first moments after the panel opens, and Main sizes its own canvas from its
+-- content, so a shelf that finishes binding late moves both the headings below it and the bottom of
+-- the page. Re-measuring per frame is a no-op once the page holds still, and the difference test keeps
+-- the spring from being re-goaled for nothing.
+local function scrollTo(name: string, anchor: GuiObject)
+	local scroll = body :: ScrollingFrame
+	scrollGen += 1
+	local gen = scrollGen
+	-- Drop the spring's remembered position before aiming it. It survives between presses, so after the
+	-- player drags the page by hand -- or after the engine clamps a target that ran past the end of the
+	-- canvas -- it holds a position the canvas is no longer at, and the next press yanks there before it
+	-- starts moving.
+	UIAnim.reseat(scroll, "CanvasPosition")
+	local target = targetFor(name, anchor)
+	UIAnim.springTo(scroll, { CanvasPosition = Vector2.new(0, target) })
+	task.spawn(function()
+		local deadline = os.clock() + AIM_HOLD
+		while os.clock() < deadline and gen == scrollGen and body do
+			RunService.RenderStepped:Wait()
+			local want = targetFor(name, anchor)
+			if math.abs(want - target) > 1 then
+				target = want
+				spyMutedUntil = os.clock() + SPY_MUTE
+				UIAnim.springTo(scroll, { CanvasPosition = Vector2.new(0, target) })
+			end
+		end
+	end)
+end
+
 local function selectTab(name: string)
 	local anchor = sections[TAB_ANCHOR[name] or ""]
 	if not (anchor and anchor.Visible and body) then
@@ -160,7 +234,7 @@ local function selectTab(name: string)
 	local changed = activeTab ~= name
 	markTab(name)
 	spyMutedUntil = os.clock() + SPY_MUTE
-	UIAnim.springTo(body :: ScrollingFrame, { CanvasPosition = Vector2.new(0, canvasTop(anchor)) })
+	scrollTo(name, anchor)
 	if changed then
 		UiSound.play(UiSound.TICK, 0.35)
 		local btn = categories[name]
@@ -176,7 +250,8 @@ local function syncTabToScroll()
 	if os.clock() < spyMutedUntil or not body then
 		return
 	end
-	local top = (body :: ScrollingFrame).CanvasPosition.Y
+	local scroll = body :: ScrollingFrame
+	local top = scroll.CanvasPosition.Y
 	local best, bestY = nil, -math.huge
 	for _, name in TAB_ORDER do
 		local anchor = sections[TAB_ANCHOR[name] or ""]
@@ -186,6 +261,17 @@ local function syncTabToScroll()
 				best, bestY = name, y
 			end
 		end
+	end
+	-- The two ENDS of the page belong to the two ends of the rail, matching where targetFor parks them.
+	-- The bottom is the case that matters: every heading within one window of it is unreachable (the
+	-- engine clamps the canvas first), so without this the last tab scrolls as far as it can and the
+	-- highlight then drops back to the section above, which reads as the press not having worked.
+	local limit = maxScroll()
+	local shown = visibleTabs()
+	if top <= 4 then
+		best = shown[1]
+	elseif limit > 0 and top >= limit - 4 then
+		best = shown[#shown]
 	end
 	if best then
 		markTab(best)
@@ -263,23 +349,6 @@ local function repaintPrices()
 			label.Text = if type(robux) == "number" then Money.robux(robux) else "…"
 		end
 	end
-	if vipChip then
-		local label = vipChip:FindFirstChild("Title")
-		local robux
-		if type(store) == "table" and type(store.passes) == "table" then
-			for _, row in store.passes do
-				if row.name == VIP_PASS then
-					robux = row.robux
-				end
-			end
-		end
-		local owned = DataController:Get("OwnedGamepasses")
-		local record = if type(owned) == "table" then owned[VIP_PASS] else nil
-		local hasVip = type(record) == "table" and record.owned == true
-		if label and label:IsA("TextLabel") then
-			label.Text = if hasVip then "OWNED" elseif type(robux) == "number" then Money.robux(robux) else "…"
-		end
-	end
 end
 
 -- The art hand-lays five cards (three on Top, two on Bottom) but the roster is data. Fill in order and
@@ -288,7 +357,9 @@ local function bindPacks(voltsSection: GuiObject)
 	local slots = packSlots(voltsSection)
 	local packs: { any } = {}
 	for _, p in ShopConfig.Products do
-		if not p.hidden then
+		-- `shelf` rows are products sold somewhere else on this page (the Exclusive Wheel's bulk tiers);
+		-- they price off the same storefront but they are not Volt packs.
+		if not (p.hidden or p.shelf) then
 			table.insert(packs, p)
 		end
 	end
@@ -336,39 +407,6 @@ local function bindPacks(voltsSection: GuiObject)
 	end
 end
 
--- BUNDLES -------------------------------------------------------------------
-
-local function bindBundles(section: GuiObject)
-	local card = section:FindFirstChild("Frame")
-	local chip = card and card:FindFirstChild("Buy")
-	local hit = chip and chip:FindFirstChild("Main")
-	if not (card and chip and chip:IsA("GuiObject") and hit and hit:IsA("GuiButton")) then
-		warn("[ExclusiveShop] Bundles card has no Buy.Main button; VIP cannot be purchased here")
-		return
-	end
-	vipChip = chip
-	local glow = chip:FindFirstChild("Glow")
-	UIAnim.bindButton(hit, {
-		target = card :: GuiObject,
-		hover = CARD_MOTION.hover,
-		press = CARD_MOTION.press,
-		wobble = CARD_MOTION.wobble,
-		lights = if glow and glow:IsA("GuiObject") then { glow } else nil,
-	})
-	hit.Activated:Connect(function()
-		local owned = DataController:Get("OwnedGamepasses")
-		local record = if type(owned) == "table" then owned[VIP_PASS] else nil
-		if type(record) == "table" and record.owned == true then
-			Notice.ok("VIP", "You already own this pass.")
-			return
-		end
-		UIAnim.punch(card :: GuiObject, 1.06)
-		UiSound.play(UiSound.TICK, 0.45, 1.6)
-		Telemetry.step("Purchase", "ItemViewed", { itemId = VIP_PASS })
-		Monetization:PromptGamepass(VIP_PASS)
-	end)
-end
-
 -- HEADER --------------------------------------------------------------------
 
 -- Match on the instance name, with the authored Title copy as a fallback. Copy is the designer's and
@@ -392,6 +430,18 @@ end
 
 -- LIFECYCLE -----------------------------------------------------------------
 
+-- Where the page was when a card sent the player off to the garage. Leaving the garage puts them back
+-- on the same shelf: they went to LOOK at a drop, and coming back to the top of the shop reads as
+-- having lost their place rather than as having finished.
+local returnMark: { canvas: Vector2, tab: string? }? = nil
+
+function ExclusiveShopController.armReturn()
+	if not body then
+		return
+	end
+	returnMark = { canvas = (body :: ScrollingFrame).CanvasPosition, tab = activeTab }
+end
+
 local function setOpen(open: boolean)
 	local frame = shop
 	if not frame then
@@ -399,7 +449,19 @@ local function setOpen(open: boolean)
 	end
 	if open then
 		repaintPrices()
+		ShopWheels.refreshPrices()
+		ShopBundles.refreshPrices()
 		ShopWheels.refresh(tonumber(DataController:Get("Coins")) or 0)
+		-- Init marks the default tab but cannot scroll (a closed panel has no geometry to measure), so
+		-- the page has to actually BE at the top for that mark to be true. Without this the shop reopens
+		-- wherever it was left -- parked on Codes under a rail lit for Wheels. The return breadcrumb
+		-- restores its own position after this, on a later defer, so it still wins.
+		if body then
+			UIAnim.reseat(body :: ScrollingFrame, "CanvasPosition")
+			;(body :: ScrollingFrame).CanvasPosition = Vector2.zero
+			spyMutedUntil = os.clock() + SPY_MUTE
+			markTab(DEFAULT_TAB)
+		end
 		frame.Visible = true
 		-- After Visible, and deferred once more: the spray cans are framed off each pip's AbsoluteSize,
 		-- which is still zero until the layout has run for a frame.
@@ -417,9 +479,13 @@ local function setOpen(open: boolean)
 		end
 		revealPage()
 		startGlows()
+		ShopWheels.setActive(true)
+		ShopBundles.setActive(true)
 		Telemetry.step("Purchase", "ShopOpened")
 	else
 		stopGlows()
+		ShopWheels.setActive(false)
+		ShopBundles.setActive(false)
 		UIAnim.sinkOut(frame, 28, function()
 			if not MenuManager.isOpen(MENU_ID) then
 				frame.Visible = false
@@ -483,10 +549,17 @@ function ExclusiveShopController:Init()
 			end
 		end
 		if sections.Wheels then
-			ShopWheels.bind(sections.Wheels)
+			-- The crate previews deep-link into the garage on their own; Volts is the one drop with no
+			-- home out there, so it comes back to the packs further down this same page.
+			ShopWheels.bind(sections.Wheels, {
+				toVolts = function()
+					selectTab("Volts")
+				end,
+				armReturn = ExclusiveShopController.armReturn,
+			})
 		end
-		if sections.Bundles then
-			bindBundles(sections.Bundles)
+		if sections[BUNDLE_SECTION] then
+			ShopBundles.bind(sections[BUNDLE_SECTION])
 		end
 		if sections.Volts then
 			bindPacks(sections.Volts)
@@ -533,7 +606,7 @@ function ExclusiveShopController:Init()
 
 	-- The rail opens marked, not scrolled: a closed panel has no laid-out geometry to measure a canvas
 	-- offset from, and the page starts at its top anyway.
-	markTab(DEFAULT_TAB)
+	markTab(visibleTabs()[1] or DEFAULT_TAB)
 
 	MenuManager.register(MENU_ID, {
 		group = "panel",
@@ -549,10 +622,17 @@ function ExclusiveShopController:Start()
 		return
 	end
 
+	-- The policy lookup is a web call the server makes on join, so the answer routinely lands after this
+	-- panel is built and can land while it is open. Only the wheels repaint off it: the shelf stays where
+	-- it is and its cards say they can't be bought.
+	player:GetAttributeChangedSignal(PolicyConfig.ATTR):Connect(ShopWheels.refreshPrices)
+
 	-- Prices land after Init: the storefront is a round trip, and a panel painted once at boot shows
 	-- "…" forever on a slow join.
 	Monetization.onStorefront(function()
 		repaintPrices()
+		ShopWheels.refreshPrices()
+		ShopBundles.refreshPrices()
 	end)
 
 	DataController:OnReady(function()
@@ -563,6 +643,32 @@ function ExclusiveShopController:Start()
 		end)
 		DataController:OnChange("OwnedGamepasses", function()
 			repaintPrices()
+			ShopBundles.refreshPrices()
+		end)
+	end)
+
+	-- Coming back from a deep-link. Deferred twice over: once so the garage's own close finishes its
+	-- bookkeeping before another panel opens, and once more inside setOpen's paint so the canvas is
+	-- restored after the page has been laid out rather than before it.
+	MenuManager.observe(function(id, open)
+		if id ~= "Garage" or open or not returnMark then
+			return
+		end
+		local mark = returnMark
+		returnMark = nil
+		task.defer(function()
+			MenuManager.open(MENU_ID)
+			task.defer(function()
+				if not body then
+					return
+				end
+				spyMutedUntil = os.clock() + SPY_MUTE -- the jump is ours; don't let the scroll-spy fight it
+				UIAnim.reseat(body :: ScrollingFrame, "CanvasPosition") -- a hand-set canvas the spring must not undo
+				;(body :: ScrollingFrame).CanvasPosition = mark.canvas
+				if mark.tab then
+					markTab(mark.tab)
+				end
+			end)
 		end)
 	end)
 
@@ -575,6 +681,10 @@ function ExclusiveShopController:Start()
 		if ok then
 			UiSound.play(UiSound.REWARD, 0.55, nil, true)
 			Notice.ok("Purchased", if count > 1 then `{label} ×{count}` else label)
+		elseif reason == "policy" then
+			-- Its own toast, not "Can't buy <thing>": the answer is about the account, not the item, and
+			-- naming the crate reads as "try a different one".
+			Notice.fail(PolicyConfig.REFUSAL_TITLE, PolicyConfig.REFUSAL_BODY)
 		else
 			Notice.fail("Can't buy", if reason == "not-enough-volts" then "Not enough Volts." else label)
 		end

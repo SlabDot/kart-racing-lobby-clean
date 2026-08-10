@@ -47,9 +47,13 @@ local function register(name: string, handler: Handler)
 end
 
 for _, entry in ShopConfig.Products do
-	register(entry.product, function(player, _receipt)
+	local handler: Handler = function(player, _receipt)
 		Grants.apply(player, entry.grant, entry.product)
-	end)
+	end
+	register(entry.product, handler)
+	if entry.id then
+		handlers[entry.id] = handler -- pinned: a rename on the dashboard must not orphan the receipt
+	end
 end
 
 -- An already-owned catalogue item pays back what was spent instead. A developer product is

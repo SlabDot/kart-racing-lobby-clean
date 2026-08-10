@@ -19,9 +19,9 @@
 local GuiService = game:GetService("GuiService")
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
-local SocialService = game:GetService("SocialService")
 
 local Network = require(ReplicatedStorage.Scripts.Network)
+local Zones = require(ReplicatedStorage.Scripts.Zones)
 local DisplayName = require(ReplicatedStorage.Scripts.DisplayName)
 local PlayerCard = require(ReplicatedStorage.Scripts.PlayerCard)
 local Log = require(ReplicatedStorage.Scripts.Log)
@@ -64,9 +64,10 @@ local FRIENDS_TTL = 60
 -- are padding: one page of the friend list, not the whole 200 paged in one card at a time.
 local ONLINE_LIMIT = 50 -- GetFriendsOnlineAsync caps at 200; a screenful or two is all the grid shows
 local OFFLINE_ROWS = 20
--- Hard ceiling on rows drawn, applied AFTER the tier sort so what survives is the reachable end of
+-- Hard ceiling on cards drawn, applied AFTER the tier sort so what survives is the reachable end of
 -- the list. Anyone cut off is still findable by typing — the search filters the full set, not this.
-local MAX_ROWS = 40
+-- The grid is 4 wide (UIGridLayout.FillDirectionMaxCells), so this is 5 rows of it.
+local MAX_ROWS = 20
 
 -- The tabs, in the order the art lays them out. `label` is written from here because the design ships
 -- all three reading "All" — the widths differ, which is what fixes each label to a button.
@@ -93,6 +94,11 @@ local query = ""
 -- characters leaves a row of dead entries behind for the session.
 local restText: { [Instance]: string } = setmetatable({}, { __mode = "k" }) :: any
 local receiptToken: { [Instance]: number } = setmetatable({}, { __mode = "k" }) :: any
+local receiptUntil: { [Instance]: number } = setmetatable({}, { __mode = "k" }) :: any
+-- The authored caption on the Invite button, read off the template once. `Busy` replaces it per row,
+-- so the word has to be remembered from somewhere that no row has overwritten.
+local inviteLabel = "Invite"
+local partyFull = false -- refreshed per fill; every row's button reads it
 
 type Entry = {
 	userId: number,
@@ -368,6 +374,7 @@ local function receipt(shell: GuiObject, text: string)
 	UIAnim.punch(shell, 1.08)
 	local token = (receiptToken[shell] or 0) + 1
 	receiptToken[shell] = token
+	receiptUntil[shell] = os.clock() + RECEIPT_TIME
 	task.delay(RECEIPT_TIME, function()
 		if receiptToken[shell] == token then
 			title.Text = restText[shell] or title.Text
@@ -375,45 +382,22 @@ local function receipt(shell: GuiObject, text: string)
 	end)
 end
 
--- Out-of-server invite. `targetUserId` names ONE friend via ExperienceInviteOptions.InviteUser, so
--- pressing Invite on a row confirms that person rather than reopening Roblox's own friend picker on
--- top of the picker the player just used. Omit it (the bare (+)) to get the picker deliberately.
--- LaunchData rides along either way — PartyService reads it on the joiner to drop them in our party.
--- Yields on the permission check, so this always runs on its own thread.
-local function promptNativeInvite(targetUserId: number?, name: string?)
-	local leaderId = PartyController.getState().leaderId
-	task.spawn(function()
-		if targetUserId then
-			-- Roblox refuses some recipients outright (privacy settings, already in this server,
-			-- platform limits). Asking first turns a prompt that silently never appears into an answer.
-			local okCan, can = pcall(function()
-				return SocialService:CanSendGameInviteAsync(player, targetUserId)
-			end)
-			if okCan and can == false then
-				Log.printf("[InviteFriends] CanSendGameInviteAsync said no for %d", targetUserId)
-				Notice.fail(`Can't invite {name or "them"} right now`)
-				return
-			end
-		end
-		local ok = pcall(function()
-			local options = Instance.new("ExperienceInviteOptions")
-			pcall(function()
-				options.LaunchData = "party=" .. tostring(leaderId)
-			end)
-			if targetUserId then
-				options.InviteUser = targetUserId
-			end
-			SocialService:PromptGameInvite(player, options)
-		end)
-		if not ok then
-			-- Worst case fall back to the plain picker: an invite the player can still complete beats
-			-- a button that did nothing because one option failed to apply.
-			pcall(function()
-				SocialService:PromptGameInvite(player)
-			end)
-		end
-	end)
+-- Whether a row can be invited is a state of the BUTTON, not a toast the player has to earn by
+-- pressing it. Routed through restText so a receipt landing later restores this word rather than the
+-- authored one; a receipt still on screen keeps it until it expires.
+local function setInviteLabel(shell: GuiObject, text: string)
+	local title = shell:FindFirstChild("Title")
+	if not (title and title:IsA("TextLabel")) then
+		return
+	end
+	restText[shell] = text
+	if os.clock() >= (receiptUntil[shell] or 0) and title.Text ~= text then
+		title.Text = text
+	end
 end
+
+-- Out-of-server invites go through PartyController.promptInvite: it owns the party state the
+-- LaunchData is built from, and the queue card fires the same call from its own Invite banner.
 
 -- Handlers are connected ONCE per pooled card and read the row's current occupant from here, so a
 -- refill never has to rebind anything.
@@ -429,12 +413,27 @@ local function bindCard(card: Frame)
 		if not entry then
 			return
 		end
+		-- A row still showing its receipt has already been pressed. Swallowing the repeat here is what
+		-- keeps a mashed button from becoming a column of "already invited" toasts.
+		if os.clock() < (receiptUntil[invite] or 0) then
+			return
+		end
 		UiSound.play(UiSound.TICK, 0.4)
 		if entry.present then
+			-- The row already says Busy; the press is answered here rather than spent on a remote whose
+			-- only possible reply is the word already printed on the button. A FULL party still goes to
+			-- the server — "your party is full" is its answer to give, and it knows the real seat count.
+			local why = if partyFull then nil else PartyController.busyWhy(entry.userId)
+			if why then
+				Notice.fail("Party", `{DisplayName.clip(entry.displayName)} is {PartyController.busyLine(why)}`)
+				return
+			end
 			Network:FireServer("PartyInviteRequest", { targetUserId = entry.userId })
+			-- The receipt IS the success notice; PartyController stays quiet on "sent" and only speaks
+			-- when the answer is something this button can't show.
 			receipt(invite, "Sent!")
 		else
-			promptNativeInvite(entry.userId, entry.displayName)
+			PartyController.promptInvite(entry.userId, entry.displayName)
 			receipt(invite, "Invited")
 		end
 	end)
@@ -458,13 +457,24 @@ local function dressCard(card: Frame, entry: Entry)
 	setAvatar(card.MainCircle, entry.userId)
 	setDevice(card.InfoHolder:FindFirstChild("Device") :: GuiObject?, entry.userId)
 
-	-- A duel drops both players into a match here and now, so it needs a Player in this server. A
-	-- friend elsewhere gets the invite alone rather than a button that can only ever fail.
+	-- Busy is about the PERSON; full is about our party. Kept apart because a 1v1 cares only about the
+	-- first — routing the duel button through canInvite hid it on every row the moment our own party
+	-- filled up, which has nothing to do with whether they can be challenged.
+	local busy = entry.present and PartyController.busyWhy(entry.userId) ~= nil
+	local invite = card.ButtonsHolder:FindFirstChild("Invite")
+	if invite and invite:IsA("GuiObject") then
+		local label = if partyFull then "Full" elseif busy then "Busy" else inviteLabel
+		setInviteLabel(invite, label)
+	end
+
+	-- A duel drops both players into a match here and now, so it needs a Player in this server who is
+	-- free to be dropped. A friend elsewhere, or one already in a match, gets the invite alone rather
+	-- than a button that can only ever fail.
 	-- Hiding it is the WHOLE change: ButtonsHolder centres its row, so the lone Invite keeps its
 	-- authored width and just re-centres. Stretching it to fill the gap made it read as a banner.
 	local duel = card.ButtonsHolder:FindFirstChild("Challenge")
 	if duel and duel:IsA("GuiObject") then
-		duel.Visible = entry.present
+		duel.Visible = entry.present and not busy
 	end
 end
 
@@ -494,6 +504,8 @@ local function fillGrid(animate: boolean?)
 		return
 	end
 	local entries = roster()
+	local state = PartyController.getState()
+	partyFull = #state.members >= state.max
 	Log.printf("[InviteFriends] fill tab=%s query=%q -> %d rows (friendsCached=%d, pool=%d)",
 		activeSource, query, #entries, #friends, #cards)
 
@@ -624,6 +636,48 @@ local function bindSeat(slot: Frame)
 	end
 end
 
+-- Filled vs empty is a state of the SEAT too, not just of what sits in it: an authored empty seat is
+-- dimmed and a filled one is solid. Both numbers come off the art — `You` is always filled, and any
+-- seat shipping an `Empty` caption is authored empty — so read them before ensureEmptyCaption gives
+-- every seat a caption and blurs which was which.
+local seatBg = { filled = 0, empty = 0.5 }
+
+local function readSeatBg(you: Frame?, seats: { Frame })
+	if you then
+		seatBg.filled = you.BackgroundTransparency
+	end
+	for _, seat in seats do
+		if seat:FindFirstChild("Empty") then
+			seatBg.empty = seat.BackgroundTransparency
+			break
+		end
+	end
+end
+
+-- The design's filled sample seat has no `Empty` caption — only the ones authored empty do — so that
+-- seat went blank instead of reading "Empty" whenever the party was smaller than it. Borrow the caption
+-- from a seat that has one; a seat that ships its own is left alone.
+local function ensureEmptyCaption(seats: { Frame })
+	local source: TextLabel? = nil
+	for _, seat in seats do
+		local empty = seat:FindFirstChild("Empty")
+		if empty and empty:IsA("TextLabel") then
+			source = empty
+			break
+		end
+	end
+	if not source then
+		warn("[InviteFriends] no seat ships an `Empty` caption; empty party slots will read blank")
+		return
+	end
+	for _, seat in seats do
+		if not seat:FindFirstChild("Empty") then
+			local copy = source:Clone()
+			copy.Parent = seat
+		end
+	end
+end
+
 -- Your own seat. The art ships no control on it — the party edit buttons only exist on the OTHER
 -- seats — so Leave borrows one of those: a member seat's ButtonsHolder cloned across with Promote
 -- dropped and Kick relabelled. An authored ButtonsHolder on `You` (or a `Leave` button anywhere in it)
@@ -691,6 +745,7 @@ local function paintParty()
 		local filled = userId ~= nil
 		seatUser[slot] = userId
 		slot.Visible = i + 1 <= state.max -- +1: `You` takes the first seat of the party
+		slot.BackgroundTransparency = if filled then seatBg.filled else seatBg.empty
 
 		local empty = slot:FindFirstChild("Empty")
 		if empty and empty:IsA("GuiObject") then
@@ -706,8 +761,12 @@ local function paintParty()
 			buttons.Visible = filled and isLeader
 		end
 
-		setAvatar(slot.MainCircle, userId)
-		setDevice(slot.MainCircle:FindFirstChild("Platform") :: GuiObject?, userId)
+		-- The authored empty seat drops the WHOLE circle, not just the avatar inside it — hiding only the
+		-- image left the disc behind on the one seat the designer shipped filled.
+		local circle = slot.MainCircle
+		circle.Visible = filled
+		setAvatar(circle, userId)
+		setDevice(circle:FindFirstChild("Platform") :: GuiObject?, userId)
 		if filled then
 			local other = Players:GetPlayerByUserId(userId)
 			setNames(info, if other then other.DisplayName else "Player", if other then other.Name else "")
@@ -744,7 +803,7 @@ function InviteFriendsController.Open()
 	if not panel then
 		-- Never fail silently: the (+) still has a job to do, and a dead button is indistinguishable
 		-- from a panel that never loaded.
-		promptNativeInvite()
+		PartyController.promptInvite()
 		return
 	end
 	-- Read BEFORE the open: MenuManager closes the picker as part of opening us.
@@ -867,10 +926,21 @@ function InviteFriendsController:Init()
 		return
 	end
 	grid = scroll :: ScrollingFrame
+	-- The header pad has no counterpart at the foot, so the last row ends flush against the clipped
+	-- edge. One write, never re-derived from a measurement: computing the canvas ourselves oscillated,
+	-- because setting it toggles the scrollbar, which resizes the frame, which re-triggers the compute.
+	local pad = scroll:FindFirstChildOfClass("UIPadding")
+	if pad and pad.PaddingBottom == UDim.new() then
+		pad.PaddingBottom = pad.PaddingTop
+	end
 	-- The authored card STAYS in the tree as the template, hidden: cloning it and destroying the
 	-- original leaves a second pass through Init with nothing to clone from.
 	cardTemplate = sample
 	cardTemplate.Visible = false
+	local sampleTitle = sample.ButtonsHolder.Invite:FindFirstChild("Title")
+	if sampleTitle and sampleTitle:IsA("TextLabel") and sampleTitle.Text ~= "" then
+		inviteLabel = sampleTitle.Text
+	end
 	for _, extra in scroll:GetChildren() do
 		if extra:IsA("Frame") and extra ~= cardTemplate then
 			extra:Destroy() -- the design ships a dozen filled samples; the roster decides the count
@@ -920,6 +990,8 @@ function InviteFriendsController:Init()
 		table.sort(partySlots, function(a, b)
 			return a.LayoutOrder < b.LayoutOrder
 		end)
+		readSeatBg(youSlot, partySlots)
+		ensureEmptyCaption(partySlots)
 		if youSlot then
 			ensureLeaveButton(youSlot, partySlots[1])
 		end
@@ -970,12 +1042,16 @@ function InviteFriendsController:Start()
 		end
 	end
 	-- Each client reports its device on ITS OWN Start, so the attribute routinely lands after we have
-	-- already drawn them — without this the icon is missing for whoever booted after us.
+	-- already drawn them — without this the icon is missing for whoever booted after us. Zone is the
+	-- same story for a different reason: it changes while the panel is open, and it decides whether a
+	-- row reads Invite or Busy.
 	local function watch(p: Player)
-		p:GetAttributeChangedSignal("DeviceType"):Connect(function()
-			repaint()
-			paintParty()
-		end)
+		for _, attr in { "DeviceType", Zones.ATTR } do
+			p:GetAttributeChangedSignal(attr):Connect(function()
+				repaint()
+				paintParty()
+			end)
+		end
 	end
 	for _, p in Players:GetPlayers() do
 		watch(p)

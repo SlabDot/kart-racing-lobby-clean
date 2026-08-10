@@ -96,7 +96,8 @@ local TABS = {
 	{ name = "Audio", rows = {
 		{ kind = "header", inst = "Header" },
 		{ kind = "toggle", inst = "MusicEnabled", pref = "MusicEnabled", default = true },
-		{ kind = "slider", inst = "MusicVolume", pref = "MusicVolume", default = MusicConfig.Volume },
+		{ kind = "slider", inst = "LobbyMusicVolume", pref = "LobbyMusicVolume", default = MusicConfig.Volume },
+		{ kind = "slider", inst = "RaceMusicVolume", pref = "RaceMusicVolume", default = MusicConfig.Volume },
 		{ kind = "toggle", inst = "SFXEnabled", pref = "SFXEnabled", default = true },
 		{ kind = "slider", inst = "SFXVolume", pref = "SFXVolume", default = SFX_DEFAULT },
 		{ kind = "toggle", inst = "MuteAll", pref = "MuteAll", default = false },
@@ -338,6 +339,17 @@ local function hydrateFromProfile()
 			player:SetAttribute(name, value)
 		end
 	end
+	-- The one music slider became two (lobby / race). A profile saved before that split carries the old
+	-- key, and reading nothing there would hand the player back the default volume they had turned down.
+	local legacy = tonumber(saved[attrKey("MusicVolume")])
+	if legacy then
+		for _, pref in { "LobbyMusicVolume", "RaceMusicVolume" } do
+			if player:GetAttribute(attrKey(pref)) == nil then
+				player:SetAttribute(attrKey(pref), legacy)
+			end
+		end
+		player:SetAttribute(attrKey("MusicVolume"), nil) -- migrated; don't keep re-saving a dead key
+	end
 end
 
 -- ── effects ───────────────────────────────────────────────────────────────
@@ -392,7 +404,8 @@ local function applyAll()
 	local muteAll = getBool("MuteAll", false)
 	local musicOn = getBool("MusicEnabled", true) and not muteAll
 	local sfxOn = getBool("SFXEnabled", true) and not muteAll
-	MusicController:SetVolume(getNumber("MusicVolume", MusicConfig.Volume))
+	MusicController:SetVolume("lobby", getNumber("LobbyMusicVolume", MusicConfig.Volume))
+	MusicController:SetVolume("game", getNumber("RaceMusicVolume", MusicConfig.Volume))
 	MusicController:SetMuted(not musicOn)
 	SfxBus.apply(sfxOn, getNumber("SFXVolume", SFX_DEFAULT))
 

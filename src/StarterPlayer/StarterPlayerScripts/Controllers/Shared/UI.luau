@@ -188,7 +188,10 @@ local EXCLUSIVE = {
 	-- Notice rides along for the same reason it does in stockShop below: the rematch outcome ("starting
 	-- again", "searching for a match") is the ANSWER to the button the player just pressed, and it can
 	-- land before the phase packet that drops this context.
-	results = { Banner = true, Panels = true, Actions = true, RaceBanner = true, Notice = true },
+	-- HitVignette for the same reason as RaceBanner, one layer further out: it is the VICTORY/DEFEAT
+	-- wash that frames the banner, raised by the same packet this context blanks the screen for.
+	results = { Banner = true, Panels = true, Actions = true, RaceBanner = true, Notice = true,
+		HitVignette = true },
 	-- The garage is reachable from training (M), where the player keeps their kart — so unlike the
 	-- lobby, the driving HUD (ability bar, touch controls, training hint) is live and would sit on top
 	-- of the showroom. Blank to the garage itself; ScreenFade covers the open/close either way.
@@ -245,7 +248,14 @@ local function alwaysShown(name: string): boolean
 	-- behind whatever is on screen was never delivered. Two whitelists named it by hand (results,
 	-- stockShop) and every other context blanked it, so an announcement fired while anyone was in the
 	-- garage, the queue or a profile card simply did not exist for them.
-	return name == "SettingsPanel" or name == "Notice" or string.sub(name, 1, 6) == "Topbar"
+	-- ZoneCoverV2 is the transition cover, and it is the one screen whose whole job is to be in front
+	-- of everything else. Blanking it mid-transition switches off the very thing hiding the teleport --
+	-- which reads as the cover "flashing" and vanishing on the way into training, because entering
+	-- raises an exclusive and the pass took the cover down with the lobby chrome. ScreenFade is
+	-- whitelisted by hand under `showcase` for the same reason; this one has to hold under EVERY
+	-- context, so it belongs here rather than in six whitelists.
+	return name == "SettingsPanel" or name == "Notice" or name == "ZoneCoverV2"
+		or string.sub(name, 1, 6) == "Topbar"
 end
 
 -- Screens whose visibility is owned by ScreenManager. An exclusive context may blank them, but must
@@ -270,7 +280,6 @@ local HUD_GROUP = {
 	MiniLeaderboard = true,
 	Scoreboard = true,
 	ScoreboardSolo = true,
-	CheckpointArrow = true,
 	ActionFeed = true,
 	GunnerFire = true, -- the back-seat rider's fire button: gameplay control, not chrome
 }

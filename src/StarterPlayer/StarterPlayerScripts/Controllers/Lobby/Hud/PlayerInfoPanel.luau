@@ -13,7 +13,6 @@ local StarterGui = game:GetService("StarterGui")
 local Import = require(script:FindFirstAncestor("Controllers").Shared.Import)
 local UIAnim = Import("UIAnim")
 local UiSound = Import("UiSound")
-local Notice = Import("Notice")
 local DisplayName = Import("Scripts/DisplayName")
 local Zones = Import("Scripts/Zones")
 local Network = Import("Scripts/Network")
@@ -71,11 +70,12 @@ local ACTIONS: { Action } = {
 		end,
 	},
 	{
+		-- No toast here either: PartyController answers every invite, refusals included, and this one
+		-- said "Invite sent" over the top of a server that had just refused it.
 		name = "InvteToParty", -- authored spelling; renaming it in Studio breaks the design, not this
 		lobby = true,
 		run = function(p)
 			Network:FireServer("PartyInviteRequest", { targetUserId = p.UserId })
-			Notice.ok("Invite sent", DisplayName.clip(p.DisplayName))
 		end,
 	},
 	{

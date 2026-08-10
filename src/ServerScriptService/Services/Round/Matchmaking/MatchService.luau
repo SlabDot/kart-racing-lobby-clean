@@ -7,9 +7,14 @@
 	RoundConfig.TeamSize. AssignTeams honors pre-formed groups (TeleportData teams,
 	else shared saved TeamId) then auto-balances leftovers. teamSize <= 1 is FFA.
 
+	On a reserved match server it is also the INBOX for the plan the lobby teleported over — teams,
+	mode, roster and the AI fill — which MatchHost reads back through GetTeleportPlan to rebuild the
+	match here. Every member carries the same payload, so the first arrival read sets it.
+
 	API:
 		MatchService:GetTeamSize(): number
 		MatchService:GetRequiredPlayers(): number   -- pre-round wait target
+		MatchService:GetTeleportPlan(): TeleportPlan   -- what the lobby sent (MatchHost)
 		MatchService:SetModeOverride(teamSize: number?)   -- nil clears
 		MatchService:AssignTeams(players): (teamOf, teams)
 			teamOf : { [Player]: number }   -- 1-based team id
@@ -38,6 +43,14 @@ local MatchService = {}
 local overrideTeamSize: number? = nil
 local teleportTeamSize: number? = nil
 local teleportTeams: { { number } }? = nil
+-- The rest of the plan the lobby sent, for MatchHost to rebuild the match on this server. Module
+-- state is right: one reserved server hosts exactly one party, and every member carries the same
+-- payload, so whichever arrival is read first sets it.
+local teleportMode: string? = nil
+local teleportRoster: { number }? = nil
+local teleportBots: number? = nil
+local teleportBotTeamIds: { string }? = nil
+local teleportTutorial = false
 -- How many players the lobby teleported here expecting. Used only when
 -- RoundConfig.UseTeleportPlayerCount is set (else MinPlayers wins). Resolved from the
 -- first arrival's TeleportData; the same value rides on every group-teleported join.
@@ -94,6 +107,37 @@ local function ingestTeleportData(player: Player)
 		end
 		if n > 0 then teleportPlayerCount = n end
 	end
+	if typeof(td.expectedUserIds) == "table" then
+		local roster: { number } = {}
+		for _, uid in td.expectedUserIds do
+			if typeof(uid) == "number" then
+				table.insert(roster, uid)
+			end
+		end
+		if #roster > 0 then
+			teleportRoster = roster
+		end
+	end
+	if typeof(td.mode) == "string" then
+		teleportMode = td.mode
+	end
+	if td.tutorial == true then
+		teleportTutorial = true
+	end
+	-- AI fill. Both halves or neither: a bot count with no team tags would put every bot on FFA and
+	-- silently turn the 2v2 that was queued into a free-for-all.
+	if typeof(td.bots) == "number" and typeof(td.botTeamIds) == "table" then
+		local tags: { string } = {}
+		for _, tag in td.botTeamIds do
+			if typeof(tag) == "string" then
+				table.insert(tags, tag)
+			end
+		end
+		if #tags > 0 then
+			teleportBots = #tags
+			teleportBotTeamIds = tags
+		end
+	end
 	if typeof(td.teams) == "table" then
 		local parsed: { { number } } = {}
 		for _, group in td.teams do
@@ -111,6 +155,30 @@ local function ingestTeleportData(player: Player)
 		end
 		teleportTeams = if #parsed > 0 then parsed else nil
 	end
+end
+
+-- The whole match plan the lobby teleported here, for MatchHost to rebuild it with MatchManager. nil
+-- fields are simply things the lobby didn't send (an old build, or a hand-made teleport).
+export type TeleportPlan = {
+	roster: { number }?,
+	teams: { { number } }?,
+	modeId: string?,
+	teamSize: number?,
+	bots: number?,
+	botTeamIds: { string }?,
+	tutorial: boolean?,
+}
+
+function MatchService:GetTeleportPlan(): TeleportPlan
+	return {
+		roster = teleportRoster,
+		teams = teleportTeams,
+		modeId = teleportMode,
+		teamSize = teleportTeamSize,
+		bots = teleportBots,
+		botTeamIds = teleportBotTeamIds,
+		tutorial = teleportTutorial,
+	}
 end
 
 function MatchService:GetTeamSize(): number

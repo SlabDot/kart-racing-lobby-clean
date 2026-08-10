@@ -47,6 +47,9 @@ local function cardOf(row: any, robux: number): any
 		tag = row.tag,
 		rarity = row.rarity,
 		robux = robux,
+		-- Carried through so the client can tell a Volt pack from a row that belongs to some other
+		-- surface; without it the pack cards would draw every product in the payload.
+		shelf = row.shelf,
 	}
 end
 
@@ -73,7 +76,10 @@ local function buildPayload(): any
 	end
 
 	for _, row in ShopConfig.Products do
-		local price = if row.hidden then nil else products.GetPriceByName(row.product)
+		local price = if row.hidden
+			then nil
+			elseif row.id then products.GetPriceById(row.id)
+			else products.GetPriceByName(row.product)
 		if price then
 			local card = cardOf(row, price)
 			card.product = row.product
@@ -81,9 +87,13 @@ local function buildPayload(): any
 		end
 	end
 
+	-- Priced means sellable, passes included: GetPriceById publishes 0 for a pass that is off sale (or
+	-- was never put on it), and a 0 on a card reads as FREE. A superseded pass drops off the shelf on
+	-- its own the moment it is taken off sale on the dashboard.
 	for _, row in ShopConfig.Gamepasses do
-		if gamepasses.GetIdByName(row.name) then
-			local card = cardOf(row, gamepasses.GetPriceById(row.id))
+		local price = if gamepasses.GetIdByName(row.name) then gamepasses.GetPriceById(row.id) else 0
+		if price > 0 then
+			local card = cardOf(row, price)
 			card.name = row.name
 			table.insert(out.passes, card)
 		end

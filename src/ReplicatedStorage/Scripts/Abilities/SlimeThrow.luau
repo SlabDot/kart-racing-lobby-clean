@@ -36,7 +36,14 @@ local CONFIG = {
 	MaxFlightSeconds = 0.9, -- also caps how far a shot that hits nothing travels (~289 studs)
 	HeldGobStuds = 1.6, -- what sits in the hand: gob diameter, and the size authored art is fitted to
 	OverlayDuration = 3,
-	SlimeSlowFactor = 0.55,
+	-- Slime's weapon is the WINDSCREEN, not the brakes. It used to stamp a 0.55 slow, which
+	-- re-multiplies velocity every tick and therefore parked the victim — so the gob that was meant
+	-- to blind you stopped you instead, and the splat you couldn't see past was the lesser half of it.
+	-- Now it fouls the kart: the wheel goes vague, the nose weaves, and top speed is trimmed a little.
+	-- You can still race through it; you just can't see and you can't place the kart precisely.
+	SlimeSteerFactor = 0.55, -- steering authority while blinded
+	SlimeWanderRad = math.rad(26), -- peak weave
+	SlimeSpeedCap = 0.85, -- fraction of the victim's own top speed
 	SlimeGreen = Color3.fromRGB(80, 220, 80),
 	SlimeDark = Color3.fromRGB(40, 160, 40),
 	SlimeImage = "rbxassetid://107725268979851", -- shared: ability icon + the screen splat
@@ -193,7 +200,7 @@ local function drawSlimeOverlay(dur: number, look: typeof(BASE_LOOK))
 	gui.Name = "SlimeThrowOverlay"
 	gui.IgnoreGuiInset = true
 	gui.ResetOnSpawn = false
-	gui.DisplayOrder = 50
+	-- DisplayOrder is markVictimOverlay's to set (VfxKit.VICTIM_OVERLAY_ORDER): under the race HUD.
 	VfxKit.markVictimOverlay(gui)
 	gui.Parent = pg
 
@@ -297,15 +304,16 @@ return Runtime.compile({
 	},
 
 	Steps = {
-		-- Launch + rough flight so the server slow lands with the splat, not the cast. Scales off the
-		-- flight cap, so it tracked the projectile getting ~3.5x faster instead of holding the slow
+		-- Launch + rough flight so the server foul lands with the splat, not the cast. Scales off the
+		-- flight cap, so it tracked the projectile getting ~3.5x faster instead of holding the effect
 		-- back half a second after the gob had already landed.
-		{ prim = "effect", on = "server", kind = "slow",
+		{ prim = "effect", on = "server", kind = "slip",
 			delay = function(ctx) return launchDelayOn(ctx.casterKart) + CONFIG.MaxFlightSeconds * 0.5 end,
 			awaitTarget = CONFIG.HoldSeconds,
-			factor = CONFIG.SlimeSlowFactor, duration = CONFIG.OverlayDuration },
+			steer = CONFIG.SlimeSteerFactor, wander = CONFIG.SlimeWanderRad, cap = CONFIG.SlimeSpeedCap,
+			duration = CONFIG.OverlayDuration },
 
-		-- onHit slow is victim-side belt-and-braces; the server step above is source of truth.
+		-- onHit foul is victim-side belt-and-braces; the server step above is source of truth.
 		-- projVfx "Slime Start" rides the ball (launch burst + trail); hitVfx "Slime Squirt"
 		-- is the authored impact splat at the landing point — both from AbilityAssets/SlimeThrow/VFX.
 		{ prim = "projectile", on = "client",
@@ -319,7 +327,8 @@ return Runtime.compile({
 			skin = function(skinId: string?)
 				return { color = lookFor(skinId).Main, tint = rigTint(skinId) }
 			end,
-			onHit = { { kind = "slow", factor = CONFIG.SlimeSlowFactor, duration = CONFIG.OverlayDuration } },
+			onHit = { { kind = "slip", steer = CONFIG.SlimeSteerFactor, wander = CONFIG.SlimeWanderRad,
+				cap = CONFIG.SlimeSpeedCap, duration = CONFIG.OverlayDuration } },
 		},
 	},
 

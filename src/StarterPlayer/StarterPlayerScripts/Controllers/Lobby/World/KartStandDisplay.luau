@@ -26,6 +26,7 @@ local Workspace = game:GetService("Workspace")
 
 local RarityConfig = require(ReplicatedStorage.Config.RarityConfig)
 local KartStockConfig = require(ReplicatedStorage.Config.KartStockConfig)
+local KartConfigs = require(ReplicatedStorage.Scripts.Kart.Config.KartConfigs)
 
 local Controllers = script:FindFirstAncestor("Controllers")
 local RarityText = require(Controllers.Shared.RarityText)
@@ -37,6 +38,9 @@ local KartStandDisplay = {}
 
 local TAG = "KartStand"
 local ROOT = "Kart Selecting"
+-- Stamped on the karts THIS module clones, so a pedestal can be asked what it is showing. Never on the
+-- authored placeholder, which is the server's instance and not ours to claim.
+local BUILT_FOR = "DisplayKartId"
 
 local bound: { [Instance]: boolean } = {}
 
@@ -320,12 +324,16 @@ local function paint(stand: Instance)
 	local stock = gui:FindFirstChild("Stock")
 	local kartId = stand:GetAttribute("KartId")
 	local empty = not kartId or kartId == ""
-	-- The kart's display name ("Golf Kart", "Truck"), not its id — KartStandService resolves that from
-	-- the descriptor so the sign reads the same name the garage card does.
+	-- The kart's display name ("Golf Kart", "Truck"), not its id. Resolved from the SAME KartId that
+	-- built the model rather than from the KartName the server also stamps: those are two attributes
+	-- and two replication beats, so a restock lands the new id and the old name in between them — the
+	-- sign naming last cycle's kart over this cycle's. KartName stays the fallback for an id this
+	-- client's catalogue doesn't know.
 	if title and title:IsA("TextLabel") then
 		title.Visible = not empty
 		if not empty then
-			setText(title, stand:GetAttribute("KartName") or kartId)
+			local desc = KartConfigs.descriptorOf(kartId)
+			setText(title, (desc and desc.Name) or stand:GetAttribute("KartName") or kartId)
 			-- The tier's rim ramp, the same treatment the garage card and the kill feed use, so a
 			-- Legendary reads Legendary wherever it appears. RarityText owns the white-TextColor3 rule
 			-- a gradient needs; the Stock label below deliberately keeps its own InStock/OutStock pair,
@@ -433,6 +441,11 @@ local function build(stand: Instance, kartId: string): Model?
 	end
 	local clone = (template :: Model):Clone()
 	clone.Name = "DisplayKart"
+	-- What is ACTUALLY standing there, asked of the model rather than remembered in a table. The
+	-- pedestal is the only honest record: our clone dies with the streamed-out room while the stand and
+	-- its KartId survive, and a remembered "already built" would leave an empty plinth under a sign
+	-- still naming a kart.
+	clone:SetAttribute(BUILT_FOR, kartId)
 
 	-- Ground on the BOUNDING BOX, not the pivot: a kart's pivot sits wherever its Body happened to be
 	-- built, so pivoting to the slot buries a tall kart and floats a flat one. Matching bbox bottoms is
@@ -455,11 +468,16 @@ local function build(stand: Instance, kartId: string): Model?
 	end
 
 	-- The authored prop is the Studio placeholder so the room reads in Edit. Unparent rather than
-	-- destroy: it belongs to the server's copy of the tree, and this is only our view of it.
+	-- destroy: it belongs to the server's copy of the tree, and this is only our view of it. A clone of
+	-- OURS is ours to destroy, and leaving it unparented leaks a 130-part kart per restock.
 	local previous = stand:FindFirstChild("DisplayKart")
 	clone.Parent = stand
 	if previous then
-		previous.Parent = nil
+		if previous:GetAttribute(BUILT_FOR) then
+			previous:Destroy()
+		else
+			previous.Parent = nil
+		end
 	end
 	return clone
 end
@@ -477,6 +495,14 @@ local DEFAULT_SPIN = 18
 type Turntable = { model: Model, rest: CFrame, cx: number, cz: number }
 local turning: { [Instance]: Turntable } = {}
 local angle = 0
+
+-- Which kart is standing on this pedestal right now, or nil for an empty one / the authored Studio
+-- placeholder (which carries no BUILT_FOR of ours).
+local function standingId(stand: Instance): string?
+	local model = stand:FindFirstChild("DisplayKart")
+	local id = model and model:GetAttribute(BUILT_FOR)
+	return if type(id) == "string" then id else nil
+end
 
 local function capture(stand: Instance)
 	local model = stand:FindFirstChild("DisplayKart")
@@ -511,25 +537,32 @@ local function spin(dt: number)
 	end
 end
 
+-- Rebuild only when the KART actually changes: Left ticks down on every sale, and tearing a 130-part
+-- model down and back up for a number that didn't change the model is wasted work — and would visibly
+-- reset the turntable mid-spin.
+--
+-- "Changed" is asked of the PEDESTAL, not of a table of what we last decided to build, and that is the
+-- whole point. build() returns nil whenever the room hasn't finished streaming (no SlotCFrame yet, no
+-- KartTemplates yet) and the sign is painted on a separate path that cannot fail — so a build written
+-- off after one attempt is exactly how a plinth ends up wearing last cycle's kart, or nothing at all,
+-- under this cycle's name. Every retry is then free and the model can never disagree with the sign.
+local function rebuild(stand: Instance)
+	local id = stand:GetAttribute("KartId")
+	if type(id) ~= "string" or id == "" or standingId(stand) == id then
+		return
+	end
+	if build(stand, id) then
+		capture(stand)
+	end
+end
+
 function KartStandDisplay:Start()
-	-- Rebuild only when the KART actually changes: Left ticks down on every sale, and tearing a
-	-- 130-part model down and back up for a number that didn't change the model is wasted work — and
-	-- would visibly reset the turntable mid-spin.
-	local builtId: { [Instance]: string } = {}
 	local function attach(stand: Instance)
 		bind(stand)
-		local function rebuild()
-			local id = stand:GetAttribute("KartId")
-			if type(id) ~= "string" or id == "" or builtId[stand] == id then
-				return
-			end
-			builtId[stand] = id
-			if build(stand, id) then
-				capture(stand)
-			end
-		end
-		stand:GetAttributeChangedSignal("KartId"):Connect(rebuild)
-		rebuild()
+		stand:GetAttributeChangedSignal("KartId"):Connect(function()
+			rebuild(stand)
+		end)
+		rebuild(stand)
 		capture(stand) -- spin the authored placeholder until the first KartId lands
 	end
 	CollectionService:GetInstanceAddedSignal(TAG):Connect(attach)
@@ -566,10 +599,16 @@ function KartStandDisplay:Start()
 	end)
 
 	-- Off the lifecycle thread: the lobby streams in, and the boot must never wait on world content.
+	-- The rebuild sweep rides along because the room is exactly what it is waiting for: KartId lands
+	-- once, but the pedestal it needs can stream in (and back out) any number of times after that, and
+	-- nothing else re-asks. A no-op the moment every plinth is showing the kart its sign names.
 	task.spawn(function()
 		while true do
 			paintClock()
 			gleamSigns()
+			for _, stand in CollectionService:GetTagged(TAG) do
+				rebuild(stand)
+			end
 			task.wait(1)
 		end
 	end)

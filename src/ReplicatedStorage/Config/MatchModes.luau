@@ -17,6 +17,10 @@ export type Mode = {
 	teamSize: number,
 	teamCount: number,
 	duration: number?, -- race seconds; falls back to the map's own, then RoundConfig.RaceDuration
+	-- Not offered in the Play menu. A hidden mode is still a perfectly real mode -- it just has to be
+	-- launched by something other than a player pressing a tile (the tutorial launches `beginners`).
+	-- Hidden modes need no authored tile, and the menu stops warning about the one they don't have.
+	hidden: boolean?,
 }
 
 local MatchModes = {}
@@ -28,6 +32,11 @@ MatchModes.List = {
 	{ id = "1v1", label = "1v1", teamSize = 1, teamCount = 2, duration = 120 },
 	{ id = "1v1v1", label = "1v1v1", teamSize = 1, teamCount = 3, duration = 150 },
 	{ id = "2v2", label = "2v2", teamSize = 2, teamCount = 2, duration = 150 },
+	-- The tutorial. A 2v2 whose AI is held tightest to the player (Config/BotConfig.Profiles.beginners):
+	-- a teammate runs just ahead as a line to follow, opponents sit just behind as answerable pressure.
+	-- SHORTER than the 2v2 it copies: a first race has three ability lessons to land and then wants to
+	-- be over, not to keep going once it has taught what it came to teach.
+	{ id = "beginners", label = "Beginners", teamSize = 2, teamCount = 2, duration = 90, hidden = true },
 	{ id = "3v3", label = "3v3", teamSize = 3, teamCount = 2, duration = 180 },
 	{ id = "4v4", label = "4v4", teamSize = 4, teamCount = 2, duration = 210 },
 	{ id = "2v2v2", label = "2v2v2", teamSize = 2, teamCount = 3, duration = 210 },

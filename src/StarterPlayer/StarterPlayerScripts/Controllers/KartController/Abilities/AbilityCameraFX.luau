@@ -19,6 +19,7 @@ local Import = require(script:FindFirstAncestor("Controllers").Shared.Import)
 local CameraShake = Import("CameraShake")
 local CameraPunch = Import("CameraPunch")
 local ChassisTilt = Import("ChassisTilt")
+local HitVignette = Import("HitVignette")
 
 local AbilityCameraFX = {}
 
@@ -206,6 +207,9 @@ function AbilityCameraFX.play(ownerId: number, abilityId: string, kart: Model?, 
 	end
 	if victimId == player.UserId then
 		apply(VICTIM, 1, VICTIM_TINT)
+		-- The lens move alone is over in a beat and reads as a bump. The edge tint is what names it
+		-- as a hit you took; a lasting effect then holds the vignette on from its own window.
+		HitVignette.pulse(VICTIM_TINT, 0.85)
 		return
 	end
 

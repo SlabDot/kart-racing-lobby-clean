@@ -9,7 +9,8 @@
 	A short-handed station can also be started by hand: Start on the queue card is a vote, and when
 	everyone standing there has cast one the same countdown runs early. It needs two occupied pads —
 	uneven shapes (3v1, 1v2) are startable, an empty other side is not — and it stays closed
-		(`startOpen`) until the wait timer is half spent, so the first half is spent recruiting.
+	(`startOpen`) for START_OPEN_AFTER seconds, which the card spends recruiting on its InviteFriends
+	banner instead.
 
 	The per-station occupancy snapshot ({ [stationName] = { capacity, count, countdown,
 	pads = { [i]=userId } } }) drives QueueDisplay, which renders the station screens +
@@ -26,6 +27,7 @@ local Network = require(Shared.Network)
 local RateLimit = require(Shared.RateLimit)
 local MatchLayer = require(Shared.MatchLayer)
 local Zones = require(Shared.Zones)
+local MatchmakingConfig = require(ReplicatedStorage.Config.MatchmakingConfig)
 local Import = require(script:FindFirstAncestor("Services").Import)
 local MatchService = Import("MatchService")
 local QueueDisplay = Import("QueueDisplay")
@@ -44,8 +46,9 @@ local PAD_EXIT_SLACK = 1.5 -- extra studs before an already-queued player loses 
 local PAD_Y_BAND = 8 -- vertical tolerance (HRP sits above the pad top)
 local COUNTDOWN_SECONDS = 3
 -- How long a station that CAN start but isn't full waits for the seats to fill before starting
--- short-handed. Nobody is dropped when it fires: whoever is on the pads is the team they play.
-local WAIT_SECONDS = 45
+-- short-handed. Nobody is dropped when it fires: whoever is on the pads is the team they play, and
+-- with bot fill on (MatchmakingConfig.BotFillSeconds) the empty seats become AI racers.
+local WAIT_SECONDS = if MatchmakingConfig.BotFillSeconds > 0 then MatchmakingConfig.BotFillSeconds else 45
 -- Cap on how long a launched station stays latched waiting for its party to leave (see launch).
 local LAUNCH_RELEASE_TIMEOUT = 30
 
@@ -340,8 +343,11 @@ local function startVotes(station: QueueLayout.Station): (number, number)
 	return ready, total
 end
 
--- Start is not offered the moment a rival turns up: the first half of the wait timer belongs to filling
--- the seats (the card recruits instead), and only past halfway is starting short-handed worth showing.
+-- Start is not offered the moment a rival turns up: the opening seconds belong to filling the seats,
+-- and the card spends them recruiting on its InviteFriends banner instead. A fixed count rather than a
+-- share of the wait, so retuning the bot-fill timer can't silently move it — and clamped to the wait,
+-- because a window that outlasts the timer is a button nobody ever sees.
+local START_OPEN_AFTER = 15
 local function isStartOpen(station: QueueLayout.Station): boolean
 	if not canStartEarly(station) then
 		return false
@@ -352,7 +358,11 @@ local function isStartOpen(station: QueueLayout.Station): boolean
 	if r.deadline then
 		return true
 	end
-	return r.waitUntil ~= nil and (r.waitUntil :: number) - os.clock() <= WAIT_SECONDS / 2
+	if not r.waitUntil then
+		return false
+	end
+	local waited = WAIT_SECONDS - ((r.waitUntil :: number) - os.clock())
+	return waited >= math.min(START_OPEN_AFTER, WAIT_SECONDS)
 end
 
 -- Unanimous, and startable. Not sticky: someone stepping onto a free pad during the countdown has not
@@ -484,6 +494,21 @@ local function launch(station: QueueLayout.Station)
 		table.insert(r.party, p.UserId)
 	end
 
+	-- AI racers in every seat the humans left empty, so a station that timed out short-handed still
+	-- runs the format it advertises rather than a 1v0. The tag is the team INDEX (one pad = one team),
+	-- which is what Match reads sides off — see docs/bots.md. A station that filled needs none.
+	local botTeamIds: { string } = {}
+	if MatchmakingConfig.BotFillSeconds > 0 then
+		for ti = 1, #station.pads do
+			local have = if teams[ti] then #teams[ti] else 0
+			-- A pad nobody is standing on is still a SIDE: without a row here its slot silently vanishes
+			-- and a 2v2 that timed out with one player becomes a 1v1 against one bot.
+			for _ = have + 1, station.teamSize do
+				table.insert(botTeamIds, "T" .. ti)
+			end
+		end
+	end
+
 	-- Everything the launch latched, handed back. Idempotent, and the ONLY way out of `launching`.
 	local function release()
 		uncommit(r) -- still standing on their pads: give them the queue back
@@ -499,6 +524,11 @@ local function launch(station: QueueLayout.Station)
 		teams = teams,
 		modeId = station.mode,
 		teamSize = station.teamSize,
+		bots = if #botTeamIds > 0 then #botTeamIds else nil,
+		botTeamIds = if #botTeamIds > 0 then botTeamIds else nil,
+		-- The fill travels across a teleport too (MatchHost rebuilds it), so keeping it here is a
+		-- policy — see MatchmakingConfig.BotFillRunsHere.
+		runHere = if #botTeamIds > 0 and MatchmakingConfig.BotFillRunsHere then true else nil,
 	}, function(ok, reason)
 		if not ok then
 			warn(string.format("[LobbyQueueService] station %q could not launch (%d player(s)): %s — the countdown restarts",
@@ -637,10 +667,12 @@ local function tick()
 			end
 		else
 			r.deadline = nil
-			-- Two occupied pads is a match, whatever the station is nominally sized for. The timer only
-			-- runs while that's true, so a lone player standing on a pad never starts a countdown to a
-			-- match they'd be the only one in.
-			if occupiedPads(station) >= 2 then
+			-- Two occupied pads is a match, whatever the station is nominally sized for — and with bot
+			-- fill on, ONE is too: the empty seats become AI racers at launch, so the lone player gets a
+			-- race instead of standing on a pad watching nothing happen. Without it the timer needs a
+			-- real opponent, or it would count down to a match of one.
+			local needPads = if MatchmakingConfig.BotFillSeconds > 0 then 1 else 2
+			if occupiedPads(station) >= needPads then
 				if not r.waitUntil then
 					r.waitUntil = os.clock() + WAIT_SECONDS
 				elseif os.clock() >= r.waitUntil then

@@ -145,6 +145,128 @@ local function payAndAnnounce(player: Player, quest: QuestConfig.Quest, streakCo
 	return reward
 end
 
+-- LIFETIME LADDERS ───────────────────────────────────────────────────────────
+
+-- Four of the seven stats were already lifetime counters before quests existed, kept by the leaderboards
+-- and RoundService. Mirroring them into a second tally would mean two numbers that disagree the first
+-- time one write lands and the other doesn't, so a ladder reads whichever field actually owns its stat
+-- and only the remaining three accumulate in `Lifetime`.
+local NATIVE_LIFETIME: { [string]: string } = {
+	races = "Races",
+	wins = "Wins",
+	laps = "Laps",
+	playtime = "Playtime", -- SECONDS in the profile; the ladder is written in minutes
+}
+
+local function lifetimeOf(player: Player, stat: string): number
+	local native = NATIVE_LIFETIME[stat]
+	if native then
+		local value = tonumber(DataService:Get(player, native)) or 0
+		return if stat == "playtime" then math.floor(value / 60) else value
+	end
+	local totals = DataService:Get(player, "Lifetime")
+	return if type(totals) == "table" then tonumber(totals[stat]) or 0 else 0
+end
+
+local function bumpLifetime(player: Player, gains: { [string]: number })
+	local totals = DataService:Get(player, "Lifetime")
+	local next = if type(totals) == "table" then table.clone(totals) else {}
+	local changed = false
+	for stat, amount in gains do
+		if not NATIVE_LIFETIME[stat] and amount > 0 then
+			next[stat] = (tonumber(next[stat]) or 0) + amount
+			changed = true
+		end
+	end
+	if changed then
+		DataService:Set(player, "Lifetime", next)
+	end
+end
+
+-- A spray won here belongs to ONE kart: the entry is "<kart>:<spray>", which the ownership checks read
+-- as kart-scoped, rather than the bare id a crate or the shop hands out for every kart at once.
+local function grantSpray(player: Player, kartId: string, sprayId: string): boolean
+	local owned = DataService:Get(player, "OwnedKartSkins")
+	local list = if type(owned) == "table" then table.clone(owned) else {}
+	local entry = `{kartId}:{sprayId}`
+	for _, held in list do
+		if held == entry or held == sprayId then
+			return false -- already theirs, per-kart or outright
+		end
+	end
+	table.insert(list, entry)
+	DataService:Set(player, "OwnedKartSkins", list)
+	return true
+end
+
+-- Pay one ladder step. Deliberately NOT streak-scaled: the streak exists to reward showing up daily and
+-- a lifetime step is a one-off, so multiplying it would just pay whoever happened to cross 50 wins on a
+-- long streak several times what it pays anyone else.
+local function payAchievement(player: Player, ladder: QuestConfig.Ladder, tier: QuestConfig.Tier)
+	local id = QuestConfig.tierId(ladder, tier)
+	if tier.volts > 0 then
+		DataService:Increment(player, "Coins", tier.volts)
+		Analytics.earnedVolts(player, tier.volts, AnalyticsConfig.Transaction.QuestReward, id)
+	end
+	local spray = if tier.spray and tier.sprayKart then tier.spray else nil
+	if spray then
+		grantSpray(player, tier.sprayKart :: string, spray)
+	end
+	Network:FireClient("QuestCompleted", player, {
+		id = id,
+		title = QuestConfig.ladderTitle(ladder, tier),
+		reward = tier.volts,
+		spray = spray,
+		sprayKart = tier.sprayKart,
+		achievement = true,
+	})
+end
+
+-- Walk every ladder and claim whatever the player's lifetime totals have earned.
+--
+-- The first pass on a profile is a BASELINE, not a payday: these stats have been counting since the
+-- account's first race, so an existing player satisfies most of the ladder the moment it ships. Closing
+-- those steps silently keeps the panel honest (it still shows 87/150) without cashing years of play in
+-- one login. QuestConfig.GrantRetroactive turns that off and pays the backlog instead.
+local function evaluateAchievements(player: Player)
+	if not DataService:GetProfile(player) then
+		return
+	end
+	local claimedRaw = DataService:Get(player, "Achievements")
+	local claimed = if type(claimedRaw) == "table" then table.clone(claimedRaw) else {}
+	local baselined = DataService:Get(player, "AchievementsBaselined") == true
+	local silent = not baselined and not QuestConfig.GrantRetroactive
+	local changed = false
+
+	for _, ladder in QuestConfig.Achievements do
+		local have = lifetimeOf(player, ladder.stat)
+		for _, tier in ladder.tiers do
+			local id = QuestConfig.tierId(ladder, tier)
+			-- Ladders are ordered, so the first unmet target ends this one: a later step can never be
+			-- satisfied while an earlier one isn't.
+			if have < tier.target then
+				break
+			end
+			if not claimed[id] then
+				claimed[id] = true
+				changed = true
+				if not silent then
+					payAchievement(player, ladder, tier)
+				end
+			end
+		end
+	end
+
+	if changed then
+		DataService:Set(player, "Achievements", claimed)
+	end
+	if not baselined then
+		DataService:Set(player, "AchievementsBaselined", true)
+	end
+end
+
+QuestService.EvaluateAchievements = evaluateAchievements
+
 -- Credit a set of stat gains (e.g. { races = 1, laps = 3 }) to today's dailies, auto-claiming
 -- + paying any that hit target, then persisting. The ONE place stat gains are applied, so every
 -- entry point (races, dev tools) shares the same claim/save logic.
@@ -188,6 +310,13 @@ local function applyGains(player: Player, gains: { [string]: number })
 			Claimed = claimed,
 		})
 	end
+
+	-- Lifetime ladders ride the same gains. The four native counters are bumped by their own owners
+	-- (RoundService, PlaytimeService), which may land just AFTER this call for the race that triggered
+	-- it — so a step can be a race late. It self-heals: the next gain, the 30s tick and the next login
+	-- all re-evaluate, and claiming is idempotent.
+	bumpLifetime(player, gains)
+	evaluateAchievements(player)
 end
 
 -- Credit a single quest stat ("races" / "laps" / "wins"). Public so any system — a match server,
@@ -240,7 +369,49 @@ function QuestService.Status(player: Player): string
 			end
 		end
 	end
+	local claimedTiers = DataService:Get(player, "Achievements")
+	claimedTiers = if type(claimedTiers) == "table" then claimedTiers else {}
+	table.insert(lines, "  -- lifetime --")
+	for _, ladder in QuestConfig.Achievements do
+		local tier = QuestConfig.nextTier(ladder, claimedTiers :: any)
+		if tier then
+			table.insert(lines, string.format(
+				"  %s %-9s %s — %d/%d (+%d⚡%s)",
+				ladder.icon, ladder.stat, QuestConfig.ladderTitle(ladder, tier),
+				lifetimeOf(player, ladder.stat), tier.target, tier.volts,
+				if tier.spray then ` +{tier.spray} on {tier.sprayKart}` else ""
+			))
+		else
+			table.insert(lines, string.format("  %s %-9s ✓ ladder complete", ladder.icon, ladder.stat))
+		end
+	end
 	return table.concat(lines, "\n")
+end
+
+-- Wipe every ladder claim and re-baseline (dev). With GrantRetroactive off this closes the steps the
+-- player already satisfies WITHOUT paying, which is exactly the state a fresh install would be in;
+-- `pay` forces the backlog to pay out instead, for testing the reward path.
+function QuestService.DevResetAchievements(player: Player, pay: boolean?)
+	if not DataService:GetProfile(player) then
+		return
+	end
+	DataService:Set(player, "Achievements", {})
+	DataService:Set(player, "AchievementsBaselined", pay == true)
+	evaluateAchievements(player)
+end
+
+-- Set a lifetime total outright (dev), then re-evaluate. Only the three stats QuestService owns can be
+-- written here; races/wins/laps/playtime belong to their own services and are left alone.
+function QuestService.DevSetLifetime(player: Player, stat: string, amount: number): boolean
+	if not DataService:GetProfile(player) or NATIVE_LIFETIME[stat] then
+		return false
+	end
+	local totals = DataService:Get(player, "Lifetime")
+	local next = if type(totals) == "table" then table.clone(totals) else {}
+	next[stat] = math.max(0, math.floor(amount))
+	DataService:Set(player, "Lifetime", next)
+	evaluateAchievements(player)
+	return true
 end
 
 export type SnapshotQuest = {
@@ -401,10 +572,12 @@ function QuestService:Start()
 
 	DataService.ProfileLoaded:Connect(function(player)
 		rollDaily(player)
+		evaluateAchievements(player) -- also the baseline pass for a profile that predates the ladders
 	end)
 	for _, player in Players:GetPlayers() do
 		if DataService:GetProfile(player) then
 			rollDaily(player)
+			evaluateAchievements(player)
 		end
 	end
 
@@ -415,12 +588,19 @@ function QuestService:Start()
 		local day = todayUTC()
 		while true do
 			task.wait(30)
-			if todayUTC() ~= day then
+			local rolled = todayUTC() ~= day
+			if rolled then
 				day = todayUTC()
-				for _, player in Players:GetPlayers() do
-					if DataService:GetProfile(player) then
+			end
+			for _, player in Players:GetPlayers() do
+				if DataService:GetProfile(player) then
+					if rolled then
 						rollDaily(player)
 					end
+					-- Every tick, not just on the day flip: the native lifetime counters are written by
+					-- other services, so nothing would otherwise notice a step being crossed until the
+					-- player's next quest gain.
+					evaluateAchievements(player)
 				end
 			end
 		end

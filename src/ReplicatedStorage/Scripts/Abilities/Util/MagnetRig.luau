@@ -1,6 +1,7 @@
 --!strict
 local RunService = game:GetService("RunService")
 
+local ActionFeed = require(script.Parent.Parent.Parent:WaitForChild("ActionFeed"))
 local MatchScene = require(script.Parent.Parent.Parent:WaitForChild("MatchScene"))
 local Karts = require(script.Parent:WaitForChild("Karts"))
 local Assets = require(script.Parent:WaitForChild("Assets"))
@@ -44,23 +45,27 @@ end
 
 local CONFIG = {
 	PullMinStuds = 5,
-	PullMaxStuds = 50,
+	PullMaxStuds = 40,
 	-- Proximity at which the welded magnet VFX engages a target; beyond it the rig is off.
-	EngageRange = 50,
+	EngageRange = 40,
 	-- Allies skip the wall check (avoids the raycast grazing the track on banked turns).
 	RequireLineOfSightAlly = false,
 	RequireLineOfSightEnemy = true,
 
 	-- Keep <= Cooldown so two casts can't overlap into duplicate props.
-	MagnetDuration = 20,
+	MagnetDuration = 8,
 
 	-- Ally branch: mutual top-speed buff (drafting), +AllyBoostMag on both karts.
-	AllyDurSec = 18,
-	AllyBoostMag = 35,
+	AllyDurSec = 6,
+	AllyBoostMag = 20,
 
-	-- Enemy branch: slowdown to EnemySlowFactor of normal top speed.
-	EnemyDurSec = 12,
-	EnemySlowFactor = 0.5,
+	-- Enemy branch: a speed CAP at this fraction of the victim's own top speed, NOT Effects.slow --
+	-- that one re-multiplies velocity every tick, so it compounds against the integrator and parks
+	-- the victim near a standstill however gentle the number looks. This is undodgeable (no
+	-- projectile to swerve, no trap to read), so it should cost a place, not the race: you stay in
+	-- the pack, you just can't pull away.
+	EnemyDurSec = 4,
+	EnemySpeedCapFactor = 0.7,
 
 	-- FALLBACK placement studs for karts without a mount attachment (Karts.getMount wins).
 	MagnetForwardStuds = 4.0,
@@ -77,7 +82,7 @@ local CONFIG = {
 	MountOffsetUpStuds = 0,
 	MountOffsetRightStuds = 0,
 
-	MagnetColor = Color3.fromRGB(255, 70, 70),
+	MagnetColor = Color3.fromRGB(255, 200, 45),
 	ArcColorAlly = Color3.fromRGB(120, 240, 140),
 	ArcColorEnemy = Color3.fromRGB(140, 230, 255),
 
@@ -87,7 +92,7 @@ local CONFIG = {
 	EndBeamSideStuds = 0,
 
 	-- Kept >= MagnetDuration so a recast can't overlap into duplicate props.
-	Cooldown = 35.0,
+	Cooldown = 24.0,
 }
 
 local MagnetRig = {}
@@ -192,10 +197,18 @@ function MagnetRig.canActivate(ownerId: number): (boolean, string?)
 		return true
 end
 
-function MagnetRig.onServerActivated(ownerId: number)
+-- ctx.forcedVictimId names the victim outright (AbilityService.forceActivate: the admin "apply to X"
+-- path, and the tutorial's magnet lesson). It has to be honoured HERE rather than left to the lock,
+-- because forceActivate deliberately SKIPS CanActivate when a victim is given — and CanActivate is the
+-- only thing that stamps the lock. Without this the cast fired its VFX and applied nothing at all,
+-- which is the worst shape a forced cast can take: it looks like it worked.
+function MagnetRig.onServerActivated(ownerId: number, ctx: any?)
 		local activator = Karts.findByOwner(ownerId)
 		if not activator then return end
-		local target = Targeting.getLockedTarget(activator, "Magnetizer")
+		local forcedId = if type(ctx) == "table" then ctx.forcedVictimId else nil
+		local target = if typeof(forcedId) == "number"
+			then Karts.findByOwner(forcedId)
+			else Targeting.getLockedTarget(activator, "Magnetizer")
 		if not target then return end
 
 		-- Re-classify against the current world (CanActivate's pick may have lagged).
@@ -209,10 +222,17 @@ function MagnetRig.onServerActivated(ownerId: number)
 			Effects.noCollide(activator, CONFIG.AllyDurSec)
 			Effects.noCollide(target, CONFIG.AllyDurSec)
 		else
-			-- Enemy front/left/right (CanActivate filtered out behind).
-			Effects.slow(target, CONFIG.EnemySlowFactor, CONFIG.EnemyDurSec)
+			-- Enemy front/left/right (CanActivate filtered out behind). A FORCED victim skips that
+			-- filter with the rest of CanActivate, so a forced magnet can drag from any angle.
+			Effects.speedCap(target, CONFIG.EnemySpeedCapFactor, CONFIG.EnemyDurSec)
 			Effects.noCollide(activator, CONFIG.EnemyDurSec)
 			Effects.noCollide(target, CONFIG.EnemyDurSec)
+			-- The magnet applies its debuff straight through Effects rather than Runtime.applyEffect,
+			-- which is where every other ability's hit reaches the feed — so this was the one offensive
+			-- ability in the game that slowed you ANONYMOUSLY. ActionFeed already had its verb
+			-- ("reeled in"); nothing ever called it. Unconditional, as Runtime's own report is: a
+			-- shielded victim still gets the line, and the bubble's own flash tells the block story.
+			ActionFeed.report(ownerId, target:GetAttribute("OwnerUserId"), "Magnetizer")
 		end
 		-- Don't clear the lock here — each client's OnActivated reads the stamp to
 		-- build VFX. The next CanActivate cycle overwrites it.
@@ -438,11 +458,22 @@ function MagnetRig.onActivated(ownerId: number, _abilityId: string, _kartModel: 
 			return savedEndCF
 		end
 
+		-- The default pack's ray and sparkle are authored as "Vfx Magnetic Ray" / "Vfx Magnetic
+		-- Sparkle" while Voidpull's are plain "Magnetic Ray" -- so a lookup for one name silently
+		-- found nothing on the other pack, and the base magnet has been casting with no ray and no
+		-- sparkle at all. Try each spelling rather than renaming art a skin already matches.
+		local function magnetAsset(name: string): Instance?
+			return Assets.get("Magnetizer", "VFX/" .. name, skin)
+				or Assets.get("Magnetizer", "VFX/Vfx " .. name, skin)
+				or Assets.get("Magnetizer", "VFX/Vfx Magnetic " .. name, skin)
+				or Assets.get("Magnetizer", name, skin)
+		end
+
 		-- Clone the authored particle emitters; (re)bound onto whichever kart the
-		-- magnet is engaging. Path is forgiving: VFX/<name> then <name>.
+		-- magnet is engaging.
 		local particleClones: { Instance } = {}
 		local function loadParticle(name: string)
-			local fx = Assets.get("Magnetizer", "VFX/" .. name, skin) or Assets.get("Magnetizer", name, skin)
+			local fx = magnetAsset(name)
 			if not fx then return end
 			if fx:IsA("BasePart") then
 				nonCollidable(fx)
@@ -470,7 +501,7 @@ function MagnetRig.onActivated(ownerId: number, _abilityId: string, _kartModel: 
 		-- Attachments with emitters, authored OFF). Parent onto the body and fold all
 		-- their emitters into the engage toggle.
 		local function loadBodyVFX(name: string)
-			local fx = Assets.get("Magnetizer", "VFX/" .. name, skin) or Assets.get("Magnetizer", name, skin)
+			local fx = magnetAsset(name)
 			if not fx then return end
 			if fx:IsA("BasePart") then
 				nonCollidable(fx)
@@ -489,7 +520,7 @@ function MagnetRig.onActivated(ownerId: number, _abilityId: string, _kartModel: 
 		-- here: bindToTarget reparents every particleClones entry onto the engaged kart, and re-does
 		-- it whenever the target changes — so the effect follows whoever is currently caught.
 		local function loadTargetVFX(name: string)
-			local fx = Assets.get("Magnetizer", "VFX/" .. name, skin) or Assets.get("Magnetizer", name, skin)
+			local fx = magnetAsset(name)
 			if not fx then return end
 			if fx:IsA("BasePart") then
 				nonCollidable(fx)
@@ -553,16 +584,36 @@ function MagnetRig.onActivated(ownerId: number, _abilityId: string, _kartModel: 
 		-- proximity check.
 		setEngaged(false)
 
-		-- The magnet runs on proximity: engages when any opponent is within EngageRange.
-		-- Each frame, point the rig at the nearest in-range opponent; with none, the rig
-		-- switches off and EndBeam falls back. Aborts if our body dies.
+		-- Whoever the rig is currently grabbing. The LOCKED target wins: it is the kart the server
+		-- actually slowed (or drafted), stamped on the activator by CanActivate and replicated, so
+		-- every viewer -- and above all the victim -- sees the beam land on the kart that was hit
+		-- instead of on whichever kart each client independently decided was nearest. An ally draft
+		-- was never engaged at all before this: findNearestOpponent skips teammates by design.
+		-- Proximity stays as the fallback, so the prop still reacts for its remaining life once the
+		-- lock is gone (and for a force-cast, which stamps none).
+		local function engagedBody(): BasePart?
+			local locked = Targeting.getLockedTarget(activator, "Magnetizer")
+			if locked and locked ~= activator then
+				local lb = Karts.getBody(locked)
+				local lp = Karts.getPos(locked)
+				local ap = Karts.getPos(activator)
+				if lb and lp and ap and (lp - ap).Magnitude <= CONFIG.EngageRange then
+					return lb
+				end
+			end
+			local near = Karts.findNearestOpponent(activator, ownerId, CONFIG.EngageRange)
+			return if near then near.body else nil
+		end
+
+		-- The magnet runs on proximity: engages when a target is within EngageRange. Each frame,
+		-- point the rig at it; with none, the rig switches off and EndBeam falls back. Aborts if our
+		-- body dies.
 		scope:Connect(RunService.Heartbeat, function()
 			if not body.Parent or not activator.Parent then
 				teardown()
 				return
 			end
-			local near = Karts.findNearestOpponent(activator, ownerId, CONFIG.EngageRange)
-			local nearBody = if near then near.body else nil
+			local nearBody = engagedBody()
 			setEngaged(nearBody ~= nil)
 			if nearBody then
 				bindToTarget(nearBody)

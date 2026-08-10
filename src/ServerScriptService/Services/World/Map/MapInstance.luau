@@ -1,7 +1,7 @@
 --@title: MapInstance
 --[[@description:
 	One loaded race map, as an independent handle — the multi-match building block. A clone of
-	a ReplicatedStorage.Assets.Maps template, placed either at its baked world coordinates
+	a map-library template (see MapService.library), placed either at its baked world coordinates
 	(offset = 0) or translated to a free "arena slot" region (a big offset into empty space) so
 	MULTIPLE maps — including duplicates of the same map — can be live in one server at once
 	without overlapping. Each handle exposes its own spawns / lap line / checkpoints / fall-

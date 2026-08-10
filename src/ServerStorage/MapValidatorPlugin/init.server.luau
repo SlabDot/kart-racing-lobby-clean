@@ -390,26 +390,26 @@ local function buildStarterMap()
 
 	header("BUILD")
 	line(string.format("%s built '%s' at the origin with %d spawn pads + a finish line.", TICK, b.MapName, n))
-	infoRow("next", "position/dress the map, then run Check Map. When happy, move it into ReplicatedStorage.Assets.Maps")
+	infoRow("next", "position/dress the map, then run Check Map. When happy, move it into ServerStorage.Maps")
 	infoRow("note", "name the Folder to match a MapConfig key (Default / Blue / Yellow / Ocean / your own)")
 	infoRow("karts face", "-X (toward the finish line). To aim the grid down YOUR track, select the Folder's CONTENTS and rotate (a Folder can't be dragged as a unit like a Model).")
 end
 
--- SEND TO MAPS  (publish into ReplicatedStorage.Assets.Maps so it's playable)
+-- SEND TO MAPS  (publish into ServerStorage.Maps so it's playable)
+--
+-- ServerStorage, not ReplicatedStorage: MapService clones the map on the SERVER and the clone
+-- replicates from Workspace by itself, so a client-visible copy is a full extra download at join for
+-- something no client reads -- and ReplicatedStorage is never streamed, so it also opts the map out
+-- of StreamingEnabled. An existing ReplicatedStorage.Assets.Maps is still honoured (MapService falls
+-- back to it) but nothing new should be published there.
 
 local function ensureMapsFolder(): Folder
-	local rs = game:GetService("ReplicatedStorage")
-	local assets = rs:FindFirstChild("Assets")
-	if not assets then
-		assets = Instance.new("Folder")
-		assets.Name = "Assets"
-		assets.Parent = rs
-	end
-	local maps = assets:FindFirstChild("Maps")
+	local ss = game:GetService("ServerStorage")
+	local maps = ss:FindFirstChild("Maps")
 	if not (maps and maps:IsA("Folder")) then
 		maps = Instance.new("Folder")
 		maps.Name = "Maps"
-		maps.Parent = assets
+		maps.Parent = ss
 	end
 	return maps
 end
@@ -429,7 +429,7 @@ local function sendToMaps()
 		return
 	end
 
-	local recording = ChangeHistoryService:TryBeginRecording("MapValidator: Send to Assets.Maps")
+	local recording = ChangeHistoryService:TryBeginRecording("MapValidator: Send to Maps")
 	local maps = ensureMapsFolder()
 	local existing = maps:FindFirstChild(model.Name)
 	if existing then
@@ -442,7 +442,7 @@ local function sendToMaps()
 	end
 
 	header("SEND TO MAPS")
-	line(string.format("%s published '%s' to ReplicatedStorage.Assets.Maps (%s).",
+	line(string.format("%s published '%s' to ServerStorage.Maps (%s).",
 		TICK, model.Name, if existing then "replaced existing" else "new"))
 	infoRow("ballot", "the Folder name must match a MapConfig key to appear on the vote")
 	infoRow("iterate", "keep editing the workspace copy, then Send to Maps again to re-publish")
@@ -531,7 +531,7 @@ buildButton.Click:Connect(function()
 	buildStarterMap()
 end)
 
-local sendButton = toolbar:CreateButton("Send to Maps", "Publish the selected map into ReplicatedStorage.Assets.Maps so it can load in a round", "")
+local sendButton = toolbar:CreateButton("Send to Maps", "Publish the selected map into ServerStorage.Maps so it can load in a round", "")
 sendButton.ClickableWhenViewportHidden = true
 sendButton.Click:Connect(function()
 	sendButton:SetActive(false)

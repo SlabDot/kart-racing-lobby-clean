@@ -163,6 +163,9 @@ local function paintPacks(store: any)
 		return emptyNotice("Volts packs are coming soon.")
 	end
 	for _, pack in store.products do
+		if pack.shelf then
+			continue -- sold on its own surface (the wheel cards), not as a Volt pack
+		end
 		makeCard({
 			title = `{pack.icon or ""} {pack.title}`,
 			price = Money.robux(pack.robux),

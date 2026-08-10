@@ -19,6 +19,7 @@ local ClockDebug = require(script:WaitForChild("Debug"):WaitForChild("ClockDebug
 local Import = require(script:FindFirstAncestor("Controllers").Shared.Import)
 local AbilityHUD = Import("AbilityHUD")
 local AbilityFX = Import("AbilityFX")
+local HitVignette = Import("HitVignette")
 local StatsMenu = Import("StatsMenu")
 local MenuManager = Import("MenuManager")
 local AdminPanel = Import("AdminPanel")
@@ -204,6 +205,7 @@ function KartController:Init()
 	-- server, where flipping one workspace boolean has to be the whole procedure. Inert until then.
 	ClockDebug.start()
 	AbilityFX.start() -- spectator ability VFX; independent of any authored ability HUD frame
+	HitVignette.start() -- screen-edge tint while a hostile effect rides your own kart
 	AbilityHUD.attach() -- authored cards + dev panel where that frame ships (no-op under the InGameHUD)
 	StatsMenu.attach()
 	AdminPanel.attach()

@@ -256,14 +256,22 @@ function KartShopService.ownsKart(player: Player, kartId: string): boolean
 	return false
 end
 
--- Skins are owned GLOBALLY now (drop from crates). A legacy "kartId:skinId" entry still counts.
-function KartShopService.ownsSkin(player: Player, skinId: string): boolean
+-- A paint is held one of two ways, and the entry format is the difference: a BARE id is global (bought,
+-- or dropped from a crate — wearable on every kart), while "<kartId>:<skinId>" is that kart alone (a
+-- quest ladder pays out in these).
+--
+-- The two questions callers ask are different, so the argument picks one. Omit `kartId` for "do they own
+-- this outright?" — what the buy/grant doors want, since holding it on one kart must not block earning it
+-- everywhere. Pass one for "can they wear it HERE?", which is the equip door.
+function KartShopService.ownsSkin(player: Player, skinId: string, kartId: string?): boolean
 	local owned = DataService:Get(player, "OwnedKartSkins")
-	if type(owned) == "table" then
-		for _, k in owned do
-			if k == skinId or (type(k) == "string" and k:match(":" .. skinId .. "$")) then
-				return true
-			end
+	if type(owned) ~= "table" then
+		return false
+	end
+	local scoped = if kartId then `{kartId}:{skinId}` else nil
+	for _, k in owned do
+		if k == skinId or (scoped and k == scoped) then
+			return true
 		end
 	end
 	return false
@@ -419,7 +427,8 @@ local function equipSkin(player: Player, kartId: string, skinId: string)
 		return reply(player, "equipSkin", false, skinId, "need-kart")
 	end
 	local restore = skinId == "Default" or skinId == ""
-	if not restore and not KartShopService.ownsSkin(player, skinId) then
+	-- Scoped to THIS kart: a paint won for one kart cannot be worn on another.
+	if not restore and not KartShopService.ownsSkin(player, skinId, kartId) then
 		return reply(player, "equipSkin", false, skinId, "not-owned")
 	end
 	DataService:Update(player, "EquippedKartSkins", function(map)

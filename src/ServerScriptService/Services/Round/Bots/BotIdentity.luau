@@ -1,0 +1,226 @@
+--@title: BotIdentity
+--[[@description:
+	A pool of REAL Roblox identities for race bots to wear — a username, display name, userId and the
+	appearance bits taken off that account. A real userId is what unlocks the two things a generated
+	name can't have: an avatar headshot on the scoreboard / win screen (rbxthumb needs a real id) and a
+	driver in the kart wearing that account's actual outfit.
+
+	Two sources, in order:
+	  • FRIENDS of the players in this server (BotConfig.UseFriends). Names you recognise on the grid.
+	  • RANDOM accounts, resolved from sampled userIds. Most ids resolve; the rest are discarded.
+
+	EVERYTHING HERE IS PREFETCHED. Web calls yield and fail, and a bot spawns on the frame the grid is
+	built — so the pool is filled in the background and `take()` never yields, never errors, and
+	returns nil the moment it is empty. A nil is not a failure: BotPersona falls back to a generated
+	name, which is why an offline / rate-limited / friendless server still gets a full grid.
+
+	The DRIVER is that account's real avatar, built the way the RocketLauncher "Wingman" skin builds
+	its friend-gunner: Players:CreateHumanoidModelFromDescription(desc, R15). That is the one call that
+	returns a JOINTED rig — CreateHumanoidModelFromUserId hands back loose parts that load an animation
+	and pose nothing (see DummyRider's header), and ApplyDescription over an authored rig rebuilds its
+	body parts under the joints. Built here in the background, because each one yields and is heavy;
+	the grid then just clones a ready template.
+
+	Pure helper: no Init/Start. ]]
+
+local Players = game:GetService("Players")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+
+local BotConfig = require(ReplicatedStorage.Config.BotConfig)
+
+local BotIdentity = {}
+
+export type Identity = {
+	userId: number,
+	user: string,
+	display: string,
+	look: { skinTone: Color3?, shirt: string?, pants: string? }?,
+	-- That account's real avatar, jointed and ready to seat. nil = the fetch or the build failed, and
+	-- the driver falls back to an Assets.Rigs template. Parent = nil until a bot clones it.
+	rig: Model?,
+}
+
+local pool: { Identity } = {}
+local used: { [number]: boolean } = {} -- ids currently on a kart, so one server never doubles a face
+local refilling = false
+local friendsScanned: { [number]: boolean } = {} -- one GetFriendsAsync per player per server
+
+-- Roblox ids are dense in the low billions and sparse above; sampling bands rather than one flat
+-- range keeps the hit rate up without pretending to know the real distribution.
+local ID_BANDS = {
+	NumberRange.new(1_000_000, 90_000_000),
+	NumberRange.new(90_000_000, 900_000_000),
+	NumberRange.new(900_000_000, 3_500_000_000),
+}
+
+-- Scaled off math.random()'s float rather than the two-argument form: modern Roblox ids run past
+-- 2^31, and math.random(a, b) errors outright on a range that wide ("interval is empty").
+local function randomId(): number
+	local band = ID_BANDS[math.random(1, #ID_BANDS)]
+	return math.floor(band.Min + math.random() * (band.Max - band.Min))
+end
+
+-- The account's skin tone, or nil if the fetch failed.
+--
+-- Deliberately ONLY the tone. The description also carries Shirt / Pants ids, but those are CLOTHING
+-- asset ids and a Shirt wants a template IMAGE id — an id that doesn't resolve renders as a blank
+-- white torso, which is worse than the outfit the rig shipped with, and there is no way to find out
+-- from here whether it resolved. Body colour has no such failure mode. Curated outfits go in
+-- BotConfig.Outfits, where the ids are known-good.
+local function appearanceOf(userId: number): ({ skinTone: Color3?, shirt: string?, pants: string? }?, Model?)
+	local ok, desc = pcall(function()
+		return Players:GetHumanoidDescriptionFromUserId(userId)
+	end)
+	if not ok or not desc then
+		return nil, nil
+	end
+
+	local rig: Model? = nil
+	if BotConfig.UseRealAvatars then
+		-- The Wingman route (Abilities/Util/RocketLauncher): the ONLY call that returns a real avatar
+		-- with joints, so the kart's Idle clip actually poses it. R15 is forced because every driver
+		-- clip in this game is R15.
+		local okRig, built = pcall(function()
+			return Players:CreateHumanoidModelFromDescription(desc, Enum.HumanoidRigType.R15)
+		end)
+		if okRig and built and built:IsA("Model") and built:FindFirstChild("HumanoidRootPart") then
+			built.Name = "_BotAvatar"
+			rig = built
+		elseif okRig and built then
+			(built :: Instance):Destroy() -- built something unusable; don't leak it
+		end
+	end
+
+	local skin = desc.HeadColor
+	local look = if typeof(skin) == "Color3" then { skinTone = skin } else nil
+	return look, rig
+end
+
+local function alreadyHave(userId: number): boolean
+	if used[userId] then
+		return true
+	end
+	for _, id in pool do
+		if id.userId == userId then
+			return true
+		end
+	end
+	return false
+end
+
+local function addIdentity(userId: number, user: string, display: string?)
+	if alreadyHave(userId) or #user == 0 then
+		return
+	end
+	local look, rig = appearanceOf(userId)
+	table.insert(pool, {
+		userId = userId,
+		user = user,
+		display = if display and #display > 0 then display else user,
+		look = look,
+		rig = rig,
+	})
+end
+
+-- One page of one player's friends. A page is plenty — a grid is at most a handful of bots, and
+-- walking every page of a 200-friend account is a long chain of web calls for names nobody sees.
+local function scanFriends(player: Player)
+	if friendsScanned[player.UserId] then
+		return
+	end
+	friendsScanned[player.UserId] = true
+	local ok, pages = pcall(function()
+		return Players:GetFriendsAsync(player.UserId)
+	end)
+	if not ok or not pages then
+		return
+	end
+	local okPage, items = pcall(function()
+		return pages:GetCurrentPage()
+	end)
+	if not okPage or not items then
+		return
+	end
+	for _, f in items do
+		if #pool >= BotConfig.IdentityPoolSize then
+			return
+		end
+		if typeof(f.Id) == "number" and typeof(f.Username) == "string" then
+			addIdentity(f.Id, f.Username, f.DisplayName)
+		end
+	end
+end
+
+local function scanRandom()
+	for _ = 1, BotConfig.IdentityRandomTries do
+		if #pool >= BotConfig.IdentityPoolSize then
+			return
+		end
+		local id = randomId()
+		local ok, name = pcall(function()
+			return Players:GetNameFromUserIdAsync(id)
+		end)
+		-- A miss is the common case (a free id, a deleted account) and costs nothing but the call.
+		if ok and typeof(name) == "string" then
+			addIdentity(id, name, nil)
+		end
+		task.wait(BotConfig.IdentityFetchGap)
+	end
+end
+
+-- Top the pool up in the background. Safe to call from anywhere, any number of times: it never
+-- yields the caller and never runs twice at once.
+function BotIdentity.refill()
+	if refilling or #pool >= BotConfig.IdentityPoolSize then
+		return
+	end
+	refilling = true
+	task.spawn(function()
+		local okAll, err = pcall(function()
+			if BotConfig.UseFriends then
+				for _, p in Players:GetPlayers() do
+					scanFriends(p)
+					if #pool >= BotConfig.IdentityPoolSize then
+						return
+					end
+				end
+			end
+			if BotConfig.UseRandomAccounts then
+				scanRandom()
+			end
+		end)
+		if not okAll then
+			warn("[BotIdentity] refill failed: " .. tostring(err))
+		end
+		refilling = false
+	end)
+end
+
+-- One identity, or nil if the pool is dry. NEVER yields — a bot spawns on the frame the grid is
+-- built, and a web call there would hitch the match start.
+function BotIdentity.take(): Identity?
+	local id = table.remove(pool)
+	if id then
+		used[id.userId] = true
+	end
+	BotIdentity.refill() -- keep it topped up for the next grid
+	return id
+end
+
+-- Hands the account back and drops its avatar template. Templates are single-use by design: they are
+-- built per identity, and holding every one a server ever raced would grow without bound.
+function BotIdentity.release(identity: Identity?)
+	if identity then
+		used[identity.userId] = nil
+		if identity.rig then
+			identity.rig:Destroy()
+			identity.rig = nil
+		end
+	end
+end
+
+function BotIdentity.poolSize(): number
+	return #pool
+end
+
+return BotIdentity

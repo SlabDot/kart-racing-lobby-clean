@@ -36,6 +36,10 @@ local ZoneService = Import("ZoneService")
 local TP_PART_NAME = "TpTraining"
 local GOBACK_PART_NAME = "KartToGoBack"
 local SPAWN_PART_NAME = "TrainingSpawn"
+-- How long the client's transition cover is given to fade in before the player is actually moved.
+-- Matches TransitionCoverController.FADE_IN; a touch longer so the screen is definitely solid rather
+-- than 90% of the way there on a slow frame.
+local COVER_LEAD = 0.3
 local ENTER_DEBOUNCE = 1.5
 local LOBBY_SPAWN_NAMES = { "LobbySpawnLocation", "SpawnLocation" }
 
@@ -265,6 +269,13 @@ local function enterTraining(player: Player)
 	-- and every ability visual (balloons, the shield bubble, the UFO saucer) silently drew nothing while
 	-- the ability itself worked, because Apply rides the un-gated per-driver result remote instead.
 	player:SetAttribute(MatchLayer.VIEW_ATTR, MatchLayer.TRAINING)
+	-- The zone flipped on the line above, which is what starts the client's cover fading in. Hold the
+	-- spawn until that fade has landed: seating the player on the training floor first means the cut
+	-- to the new area happens on a screen that is still see-through.
+	task.wait(COVER_LEAD)
+	if not (player.Parent and isTraining(player)) then
+		return -- left, or was pulled out, while the screen was fading
+	end
 	-- Training is where a player goes to TRY their abilities, so it is the one place a collapsed rack
 	-- is unmissable. Repairing on the way in means a profile broken by anything -- an old football
 	-- session, an admin trim -- heals itself here instead of needing to be noticed and reported.

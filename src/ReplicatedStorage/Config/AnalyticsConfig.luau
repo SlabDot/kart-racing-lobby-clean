@@ -27,6 +27,23 @@ AnalyticsConfig.Funnels = {
 		},
 	},
 
+	-- The first race. Spans two places exactly like Match does when the tutorial gets its own reserved
+	-- hub: Offered/Launched are logged in the lobby, everything from Arrived on is logged wherever the
+	-- match actually runs. Dropping off between Launched and Arrived is a failed teleport; between
+	-- Started and Finished is someone quitting mid-race.
+	Tutorial = {
+		kind = "recurring",
+		steps = {
+			"Offered",
+			"Launched",
+			"Arrived",
+			"Started",
+			"FirstLap",
+			"AbilityUsed",
+			"Finished",
+		},
+	},
+
 	-- The core loop, and the only funnel that spans two places: steps 1-3 run in the lobby, 4-8 on
 	-- the reserved match server. The session id rides on TeleportData so both halves join up.
 	Match = {

@@ -3,11 +3,15 @@
 	Race bots driven by the REAL kart system. A bot is a real kart instance (KartService:SpawnBotKart
 	→ the same rig players get: clone/weld/collision/probe + Tick state/world/stats), with NO Player.
 	The server runs the authoritative kart sim `Tick.run` for each bot every fixed step with synthetic
-	AI input: they pure-pursuit the map's RoadNodes racing line (RoadPath plugin) when it has one, else
-	fall back to road-sensing (feel for drivable ground ahead); cruise throttle either way. The pose is
+	AI input from BotPilot (racing line, corner speeds, drifting, reaction lag, mistakes). The pose is
 	written to Body and streamed via KartPoseBroadcast so every client renders it through the normal
-	RemoteKartView — bots accelerate, corner, follow terrain and bounce off walls like a human driver,
-	and cast a self ability now and then. Bots live on a match layer (MatchId) in that match's scene.
+	RemoteKartView — bots accelerate, corner, drift, follow terrain and bounce off walls like a human
+	driver. Bots live on a match layer (MatchId) in that match's scene.
+
+	A race bot is meant to read as a PLAYER, not a bot: BotPersona rolls it a username, display name,
+	kart, kart skin and skill tier, DummyRider seats a real R15 in it, and the names are stamped as
+	BotLabel / BotUser — the only channel any client reads a bot's name from. Nothing on the client
+	says "Bot" any more; the tell that remains is the skill tier it drives at.
 
 	Each match runs on its own arena instance, so its checkpoints + road path are passed in (kept per
 	layer); the loaded single CurrentMap / a circle is only a fallback when none are given.
@@ -17,7 +21,8 @@
 	  • spawnOnPads(layer, pads, from, n, lock, checkpoints, teamIds?, roadPath?) — fill a real Match's
 	      start grid; spawn `lock`ed (parked on the line) until release(layer) at GO. teamIds[i] sets bot
 	      i's TeamId (else "FFA"), so formatted matches (2v2 …) split into teams on the scoreboard.
-	Self-contained; MatchDebug / Match drive it.
+	Self-contained; MatchDebug / Match drive it. Match reads roster(layer) to put bots in its lap
+	tracker and its teams, which is what makes a bot side actually SCORE.
 ]]
 
 local RunService = game:GetService("RunService")
@@ -30,44 +35,61 @@ local Wallcast = require(Kart.Sim.Wall.Wallcast)
 local MathUtil = require(Kart.Util.MathUtil)
 local Effects = require(ReplicatedStorage.Scripts.Abilities.Util.Effects)
 local AbilityConfigs = require(ReplicatedStorage.Scripts.Abilities)
+local MatchScene = require(ReplicatedStorage.Scripts.MatchScene)
 
 local KartService = require(ServerScriptService.Services.KartService.Main)
 local Import = require(script:FindFirstAncestor("Services").Import)
 local MapService = Import("MapService")
 local PoseBatcher = require(ServerScriptService.Services.KartService.Net.PoseBatcher)
 local KartRegistry = require(ServerScriptService.Services.KartService.Registry)
-local RoadPath = Import("RoadPath")
+local RoadPath = Import("Scripts/RoadPath")
 local RoundConfig = require(ReplicatedStorage.Config.RoundConfig)
+local BotConfig = require(ReplicatedStorage.Config.BotConfig)
+local BotPersona = require(script.Parent.BotPersona)
+local BotIdentity = require(script.Parent.BotIdentity)
+local BotPilot = require(script.Parent.BotPilot)
+local BotGovernor = require(script.Parent.BotGovernor)
+local BotContact = require(script.Parent.BotContact)
+local DummyRider = Import("DummyRider")
 
 local BotDriver = {}
 
--- Tuning
-local STEER_GAIN = 2.2 -- proportional yaw-error → steer gain (saturates past ~0.45 rad off)
-local TARGET_SPEED = 42 -- studs/s cruise; throttle releases above it so bots aren't flat-out
-local CAST_EVERY = 3.0 -- seconds floor between bot ability casts (real Cooldown wins if larger)
-local STARTUP_GRACE = 10 -- seconds at the start of a race before bots may cast (no instant-spam)
-local MAX_TICKS_PER_FRAME = 4 -- sim catch-up cap per Heartbeat, mirrors OwnKartView
--- Bot pose stream rate. Matches the human driver stream (30Hz) rather than undercutting it: the
--- viewer's buffer and prediction horizon are sized from the BATCH cadence, so a kart that only
--- appears in two batches out of three is systematically staler than everything around it and holds
--- fewer snapshots than prediction needs. 20 was cheap when remote karts were purely interpolated and
--- half a send interval of staleness just vanished into the buffer.
-local BROADCAST_HZ = 30
+-- Tuning. How a bot DRIVES lives in BotPilot + Config/BotConfig; what's left here is the rig.
+-- Sim catch-up cap per Heartbeat. HALF the client's (OwnKartView runs 4): a player's own kart must
+-- stay in step with a server clock whatever their framerate did, but a hitching SERVER catching up 4
+-- full steps for every bot on the grid multiplies the hitch by the thing that caused it. Dropping to
+-- 2 costs a bot a few studs of position after a spike and nobody a frame of input.
+-- 2 also means the sim can absorb sustained ~30fps frames before it starts dropping sim time; below
+-- that a bot genuinely moves slower rather than merely looking odd, which is the right sacrifice.
+local MAX_TICKS_PER_FRAME = 2
+-- NO PER-BOT SEND THROTTLE. A bot enqueues its freshest pose every frame it stepped and PoseBatcher's
+-- flush (latest-wins per slot) is what sets the wire rate. A second throttle on top used to sit here
+-- at the profile's poseHz, and two independent rate limiters BEAT: whichever pose happened to be
+-- pending when the flush came round was sometimes one frame old and sometimes two, so the delivered
+-- stream had a ragged cadence that no amount of client smoothing can undo. Enqueuing every frame
+-- costs nothing extra on the wire (the flush drops all but the newest) and makes every batch carry
+-- the newest pose that exists.
 local STUCK_TICKS = 60 -- fixed steps (~1s) nose-in-a-wall before we reverse to peel off (no teleport)
 local FALL_BELOW = 150 -- studs under the track before a genuinely-fallen bot is set back on its pad
+-- Seconds between one bot's rider being built and the next's. Spreads the avatar work over frames
+-- instead of stacking a whole grid's worth onto one.
+local RIDER_STAGGER = 0.12
+-- Bend (radians over BotPilot's lookahead) above which a bot holds its ability rather than spending
+-- it into a corner, and how long it waits before asking again.
+local CAST_MAX_BEND = 0.30
+local CAST_CORNER_RETRY = 0.8
 
--- Racing line: when the map has a RoadNodes chain (RoadPath plugin), bots pure-pursuit it — steer at
--- a point this many studs ahead along the chain. Falls back to road-sensing (below) on maps with no path.
-local NODE_LOOKAHEAD_STUDS = 14
-local NODE_ADVANCE_WINDOW = 10 -- forward nodes scanned each step to keep the "current node" tracking
-
--- Road-follow sensing: bots drive AHEAD and steer to keep drivable ground under the nose, so they
--- follow the track continuously (like a real driver) instead of hopping target-to-target.
-local SENSE_LOOKAHEAD = 30 -- studs ahead the feelers probe for road
-local SENSE_FAN_DEGS = { 0, -16, 16, -34, 34, -54, 54, -78, 78 } -- angles off forward; first with road wins
-local SENSE_DROP_TOL = 20 -- |groundY - kartY| within this = drivable; beyond = edge / wall / drop-off
-local SENSE_CAST_UP = 12 -- feeler starts just above road height (below arches/tubes, so overhangs don't read as walls)
-local SENSE_CAST_DOWN = 55
+local function rollRange(range: NumberRange): number
+	return range.Min + math.random() * (range.Max - range.Min)
+end
+-- PARKED DUMMY REST. A training dummy runs the same full sim step a racer does -- surface raycasts,
+-- wall casts, the lot -- to hold a pose it never leaves. After this many settled steps it stops
+-- stepping and is only woken by a shove or an effect, which is most of what a lobby's bots cost.
+local REST_AFTER_TICKS = 45
+-- ...but still step occasionally while resting, so ground-snap keeps it honest if the floor moves.
+local REST_KEEPALIVE = 30
+-- The neutral input every parked dummy steps on (see stepBot).
+local DUMMY_INPUT = { tick = 0, steer = 0, throttle = false, brake = false, drift = false, slow = false }
 
 type Bot = {
 	inst: any,
@@ -75,20 +97,51 @@ type Bot = {
 	ownerId: number,
 	kartId: string,
 	teamId: string,
-	abilityId: string?,
-	wp: number,
-	nodeIdx: number, -- current position on the RoadNodes chain (0 = no path, sensing instead)
+	-- THE RACK, boost/assist/fun (BotConfig.KitRoles). Each carries its OWN readiness, because three
+	-- abilities sharing one timer means the two with shorter cooldowns wait on the longest.
+	-- `targeted` = needs a victim; cast only with an enemy in range.
+	abilities: { { id: string, targeted: boolean, readyAt: number } },
+	abilityId: string?, -- rack slot 1: what the spectator row leads with
+	targeted: boolean, -- slot 1's, kept so nothing that reads it has to learn about the rack
+	persona: BotPersona.Persona?, -- nil for training dummies, which are scenery, not racers
+	mind: BotPilot.Mind?,
+	-- Pacing (BotGovernor). `gapJitter` is this bot's fixed scatter on where it wants to sit relative
+	-- to the player, rolled once so it holds station instead of hunting.
+	gapJitter: number,
+	governed: boolean, -- a standings poll has reached it; until then it drives its own tier
 	tick: number,
 	seq: number,
 	nextCast: number,
+	castOffset: number, -- this bot's fixed place in the field's cast order (BotConfig.CastStagger)
 	stuck: number,
-	lastDir: Vector3,
 	locked: boolean,
 	-- Measured d(chassis Y)/dt from the last sim tick, for the pose stream's world velocity.
 	vertRate: number?,
-	lastSend: number,
-	lastSteer: number,
-	sense: RaycastParams?, -- road-sensing feeler filter (excludes the bot's own kart)
+	-- The pose entry handed to PoseBatcher, reused. The batcher keys pending entries by slot and
+	-- overwrites (latest-wins), so the newest values in ONE table are exactly what it wants -- and the
+	-- alternative is a fresh table per bot per frame.
+	poseEntry: PoseBatcher.Entry,
+	-- Kart-vs-kart contact scratch, reused every step (see BotContact): the peers this bot may touch,
+	-- and the two tables Tick.run reads them through.
+	peers: { BotContact.Peer },
+	contactHits: { BasePart },
+	contactInfo: { [BasePart]: any },
+	getContact: ((BasePart) -> any)?, -- built once per bot; a per-tick closure would allocate at 60Hz
+	-- How many Effect_* attributes are stamped on this kart right now. Effects.apply pumps NINETEEN
+	-- kinds, each reading two or three attributes, and it ran per bot per tick whether or not the bot
+	-- had a single effect on it -- thousands of attribute reads a second for nothing. Counted off one
+	-- AttributeChanged connection instead, so the untouched case costs a integer compare.
+	restTicks: number, -- parked dummies only: consecutive settled steps (see REST_AFTER_TICKS)
+	slept: boolean, -- last step was skipped (a rested dummy): nothing moved, so skip the write too
+	-- Last values written to the replicated cosmetic attributes. SetAttribute is a C-boundary call per
+	-- name per bot per frame whether or not the value moved, and for a bot these three barely ever
+	-- move (drift is now always false). Compared in Lua first; the call only happens on a change.
+	attrDrift: boolean?,
+	attrGround: boolean?,
+	attrBoost: boolean?,
+	effectCount: number,
+	effectAttrs: { [string]: boolean },
+	effectConn: RBXScriptConnection?,
 	spawnCF: CFrame?, -- start pose; a genuinely-fallen bot is set back here
 	home: CFrame?, -- set for permanently-parked training dummies; resetDummy snaps back to it
 	lastBcastPos: Vector3?, -- dummies only: last streamed pose, to stream just while moving
@@ -106,11 +159,46 @@ local fallYByLayer: { [string]: number } = {}
 -- Per-layer "the race is live" gate for bot ability casts: true from release() (GO) until the race ends
 -- (stopCasting). Bots keep driving/posing for the podium, but stop casting the instant the race is over.
 local castLiveByLayer: { [string]: boolean } = {}
-local castAbilities: { string } = {}
+-- Abilities the bots on a layer may not cast YET, as a set of ids. The tutorial arms this so a player
+-- being taught the boost is not also being dragged backwards by a magnet — two lessons at once teaches
+-- neither. It gates the bots' OWN cast loop only: a forceActivate (the shield lesson's staged magnet,
+-- an admin cast) is a different path and deliberately still lands.
+local withheldByLayer: { [string]: { [string]: boolean } } = {}
+-- Pacing profile per layer, from the match's mode (Config/BotConfig.Profiles). The beginners mode
+-- runs the tight leash; everything else gets the loose one.
+local profileByLayer: { [string]: BotConfig.Profile } = {}
+local lastPaceAt: { [string]: number } = {}
 local ownerCounter = 0
+-- Rolling cost of the whole bot loop, so "are the bots what's lagging?" is a measurement rather than
+-- a guess (/botperf). Costs one os.clock pair per frame.
+-- `peak` is the worst frame since the last reset, and `peakAt`/`peakBots` say WHEN and with how
+-- many — a lifetime peak with no context reads identically whether it was the grid spawning once or
+-- a stall happening every lap, which is the question this exists to answer.
+local perf = { frames = 0, total = 0, peak = 0, peakAt = 0, peakBots = 0, bots = 0, racers = 0 }
 local stopIfEmpty: () -> () -- forward decl: the Heartbeat (defined below) prunes + calls it
 
--- The layer's spawn-heading reference + fall plane. Bots STEER by road-sensing (aiSteer), not by
+-- The workspace debug/rollback gates writeBot consults, re-read ONCE per Heartbeat. They were read
+-- per bot: six attribute lookups each, so a grid paid dozens of them per frame for six answers that
+-- cannot change mid-frame anyway.
+local gates = {
+	writeBody = false,
+	replicateAttrs = true,
+	replicateSpeed = false,
+	poseBroadcast = true,
+	poseDummies = true,
+	poseBots = true,
+}
+
+local function readGates()
+	gates.writeBody = workspace:GetAttribute("Kart_ServerWriteBody") == true
+	gates.replicateAttrs = workspace:GetAttribute("Kart_ReplicateAttrs") ~= false
+	gates.replicateSpeed = workspace:GetAttribute("Kart_ReplicateSpeed") == true
+	gates.poseBroadcast = workspace:GetAttribute("Kart_PoseBroadcast") ~= false
+	gates.poseDummies = workspace:GetAttribute("Kart_PoseDummies") ~= false
+	gates.poseBots = workspace:GetAttribute("Kart_PoseBots") ~= false
+end
+
+-- The layer's spawn-heading reference + fall plane. Bots STEER off the road path (BotPilot), not by
 -- following these — they only give the start grid a down-track facing and set the fall-recover plane.
 local function buildWaypoints(base: Vector3, checkpoints: { Vector3 }?): { Vector3 }
 	local pts: { Vector3 } = {}
@@ -168,78 +256,122 @@ local function ensureWaypoints(layer: string, basePos: Vector3, checkpoints: { V
 	fallYByLayer[layer] = minY - FALL_BELOW
 end
 
--- Self-cast player abilities (no CanActivate target gate) so a bot can fire one without a victim.
-local function resolveCastAbilities(): { string }
-	local out = {}
-	for _, id in AbilityConfigs.playerIds() do
-		local cfg = AbilityConfigs.get(id)
-		if cfg and not AbilityConfigs.isDisabled(id) and not cfg.CanActivate then
-			table.insert(out, id)
+-- The nearest kart on this bot's layer that isn't on its team, within `range`. What a targeted
+-- ability is aimed at: without it a bot in a 2v2 fires at whoever the ability's own nearest-target
+-- pick lands on, which is as often its own partner.
+local function nearestEnemy(b: Bot, range: number): number?
+	local kf = MatchScene.kartsFolder(b.layer)
+	if not kf then
+		return nil
+	end
+	local from = b.inst.state.position
+	local bestId: number?, bestD = nil, range * range
+	for _, m in kf:GetChildren() do
+		if not m:IsA("Model") then
+			continue
+		end
+		local oid = m:GetAttribute("OwnerUserId")
+		if typeof(oid) ~= "number" or oid == b.ownerId then
+			continue
+		end
+		-- FFA tags every kart "FFA", so an equal tag only means "same side" in a team match.
+		local team = m:GetAttribute("TeamId")
+		if b.teamId ~= "FFA" and team == b.teamId then
+			continue
+		end
+		local body = MatchScene.bodyOf(m)
+		if not body then
+			continue
+		end
+		local d = (body.Position - from).Magnitude
+		if d * d < bestD then
+			bestD, bestId = d * d, oid
 		end
 	end
-	if #out == 0 then
-		local ids = AbilityConfigs.playerIds()
-		if ids[1] then
-			table.insert(out, ids[1])
-		end
-	end
-	return out
+	return bestId
 end
 
-local function forwardFromYaw(yaw: number): Vector3
-	return Vector3.new(-math.cos(yaw), 0, math.sin(yaw))
-end
-
--- Rotate a flat (XZ) direction about Y by `a` radians.
-local function rotateY(v: Vector3, a: number): Vector3
-	local c, s = math.cos(a), math.sin(a)
-	return Vector3.new(v.X * c - v.Z * s, 0, v.X * s + v.Z * c)
-end
-
--- True if there's drivable ground ~SENSE_LOOKAHEAD studs along `dir`: a downward feeler there hits
--- something within SENSE_DROP_TOL of the kart's height (flat road / gentle ramp), not a cliff or gap.
-local function roadAhead(pos: Vector3, dir: Vector3, params: RaycastParams?): boolean
-	local probe = pos + dir * SENSE_LOOKAHEAD
-	local hit = workspace:Raycast(probe + Vector3.new(0, SENSE_CAST_UP, 0), Vector3.new(0, -SENSE_CAST_DOWN, 0), params)
-	return hit ~= nil and math.abs(hit.Position.Y - pos.Y) <= SENSE_DROP_TOL
-end
-
--- Publish the bot's one ability (and how long until it can cast again) on its kart, the only channel a
--- spectator's ability row reads. Lazy Import: AbilityService pulls in Round.LapService, same reason
--- ensureRunning takes it late.
-local function stampBotAbility(b: Bot, cdSeconds: number?)
+-- Publish the bot's whole rack (and each ability's own remaining cooldown) on its kart, the only
+-- channel a spectator's ability row reads. Lazy Import: AbilityService pulls in Round.LapService, same
+-- reason ensureRunning takes it late.
+local function stampBotAbility(b: Bot)
 	local model = b.inst.kartModel
-	if not (model and b.abilityId) then
+	if not model or #b.abilities == 0 then
 		return
 	end
-	Import("AbilityService").stampBotLoadout(model, b.abilityId, cdSeconds)
+	local now = os.clock()
+	local ids, cds = {}, {}
+	for i, entry in b.abilities do
+		ids[i] = entry.id
+		cds[i] = math.max(entry.readyAt - now, 0)
+	end
+	Import("AbilityService").stampBotLoadout(model, ids, cds)
 end
 
 local function addBot(layer: string, cf: CFrame, locked: boolean, teamId: string?, home: CFrame?, kartIdOverride: string?): Bot?
-	if #castAbilities == 0 then
-		castAbilities = resolveCastAbilities()
-	end
 	ownerCounter += 1
 	local ownerId = -(100000 + ownerCounter) -- stable negative id, never a real UserId
-	local kartId = kartIdOverride or ("Kart" .. ((ownerCounter - 1) % 8 + 1))
+	local profile = profileByLayer[layer] or BotConfig.profileFor(nil)
+	-- Dummies are scenery on a fixed kart; only a racer gets a persona (name / skin / skill).
+	local persona = if home == nil then BotPersona.roll(profile.tiers, profile.abilities) else nil
+	-- A pinned roster (the tutorial's) overrides what the roll chose for anything that affects HOW
+	-- this bot races. Indexed by spawn order within this layer, which is pad order.
+	if persona and #profile.roster > 0 then
+		local index = 0
+		for _, other in bots do
+			if other.layer == layer and not other.home then
+				index += 1
+			end
+		end
+		local spec = profile.roster[index + 1]
+		if spec then
+			persona.kartId = spec.kartId or persona.kartId
+			-- A pinned rack, or the older single `ability` as a rack of one. Filtered like a rolled kit
+			-- is, so a typo in the roster costs that one entry instead of the bot's whole loadout.
+			local pinned = spec.abilities or (if spec.ability then { spec.ability } else nil)
+			if pinned then
+				local kept = BotPersona.filterKit(pinned, profile.abilities)
+				if #kept > 0 then
+					persona.abilities = kept
+					persona.abilityId = kept[1]
+				end
+			end
+			persona.tier = (spec.tier and BotConfig.tierById(spec.tier)) or persona.tier
+		end
+	end
+	local kartId = kartIdOverride or (persona and persona.kartId) or "Kart1"
 	local inst = KartService:SpawnBotKart(kartId, cf, {
 		OwnerUserId = ownerId,
 		MatchId = layer,
 		TeamId = teamId or "FFA",
 		SimBot = true,
-		BotLabel = "Bot " .. ownerCounter, -- what UI shows in place of a username (action feed, nameplates)
+		-- The name every client shows in place of a username (plate, action feed, scoreboard,
+		-- spectate). A dummy has no persona and keeps the numbered label.
+		BotLabel = if persona then persona.display else ("Dummy " .. ownerCounter),
+		BotUser = if persona then persona.user else nil,
+		-- The account this bot's name came from, when it came from a real one: the only id an avatar
+		-- thumbnail can be drawn from (OwnerUserId is negative and renders nothing).
+		BotUserId = persona and persona.realUserId,
 		-- home is dummy-only; flag it pre-parent so the client nameplate can special-case it.
 		IsTrainingDummy = if home ~= nil then true else nil,
 		-- Anchor for broadcast position quantization (spawn point); set pre-parent so it replicates
 		-- with the kart. Server encodes offsets from inst.poseOrigin, spectator decodes with this.
 		PoseOrigin = cf.Position,
-	})
+	}, persona and persona.modelName)
 	if not inst then
+		BotPersona.release(persona)
 		return nil
 	end
 	inst.poseOrigin = cf.Position
 	if locked then
 		inst.kartModel:SetAttribute("Parked", true) -- peers' contact resolver ignores it while held
+	end
+	-- The bot's ability skins. `Skin_<abilityId>` is the ONE hook the whole skin chain reads (Karts
+	-- getSkin), so this single write gives the bot that skin's held prop, projectile art, victim
+	-- screen overlay and action-feed verb. Set as attributes rather than in the spawn table because
+	-- the names are per-ability.
+	for abilityId, skinId in (persona and persona.abilitySkins or {}) do
+		inst.kartModel:SetAttribute("Skin_" .. abilityId, skinId)
 	end
 	local sense = RaycastParams.new()
 	sense.FilterType = Enum.RaycastFilterType.Exclude
@@ -247,86 +379,119 @@ local function addBot(layer: string, cf: CFrame, locked: boolean, teamId: string
 	sense.FilterDescendantsInstances = { inst.kartModel }
 	local _, yaw = cf:ToOrientation()
 	local layerPath = nodePathByLayer[layer]
+	-- This bot's own place in the cast order, rolled once and carried for the whole race. Everything
+	-- that waits adds it, so the bot reads as an early user or a late one rather than as noise.
+	local castOffset = rollRange(BotConfig.CastStagger)
+	-- The rack, resolved once: each entry carries whether it needs a victim and when it may next fire.
+	-- Staggered by slot on top of the bot's own offset, so its three do not all come up together and
+	-- turn into three casts in six seconds followed by a quiet minute.
+	local rackReady = os.clock() + BotConfig.CastGrace + castOffset
+	local rack: { { id: string, targeted: boolean, readyAt: number } } = {}
+	for _, id in (persona and persona.abilities or {}) do
+		local entryCfg = AbilityConfigs.get(id)
+		if entryCfg then
+			table.insert(rack, {
+				id = id,
+				targeted = entryCfg.CanActivate ~= nil,
+				readyAt = rackReady + #rack * BotConfig.RackStagger,
+			})
+		end
+	end
 	local bot: Bot = {
 		inst = inst,
 		layer = layer,
 		ownerId = ownerId,
 		kartId = kartId,
 		teamId = teamId or "FFA",
-		abilityId = castAbilities[(#bots % math.max(#castAbilities, 1)) + 1],
-		wp = 1,
-		nodeIdx = if layerPath then RoadPath.nearestIndex(layerPath, cf.Position) else 0,
+		abilities = rack,
+		abilityId = rack[1] and rack[1].id,
+		targeted = rack[1] ~= nil and rack[1].targeted,
+		persona = persona,
+		mind = if persona
+			then BotPilot.newMind(
+				persona.tier,
+				yaw,
+				sense,
+				if layerPath then RoadPath.nearestIndex(layerPath, cf.Position) else 0,
+				profile.bendEvery
+			)
+			else nil,
 		tick = 0,
 		seq = 0,
-		nextCast = os.clock() + STARTUP_GRACE + (#bots % 3),
+		nextCast = os.clock() + BotConfig.CastGrace + castOffset,
+		castOffset = castOffset,
 		stuck = 0,
-		lastDir = forwardFromYaw(yaw),
 		locked = locked,
-		lastSend = 0,
-		lastSteer = 0,
-		sense = sense,
+		poseEntry = {
+			slot = inst.poseSlot,
+			px = 0, py = 0, pz = 0,
+			vx = 0, vy = 0, vz = 0,
+			yaw = 0,
+			collided = false,
+			driftTier = 0,
+			drift = false,
+			onGround = true,
+			boost = false,
+			recvT = 0,
+		},
+		gapJitter = (math.random() * 2 - 1) * profile.jitter,
+		governed = false,
+		peers = {},
+		contactHits = {},
+		contactInfo = {},
+		restTicks = 0,
+		slept = false,
+		effectCount = 0,
+		effectAttrs = {},
 		spawnCF = cf,
 		home = home,
 	}
+	bot.getContact = function(probe: BasePart)
+		return bot.contactInfo[probe]
+	end
+	-- Effects are stamped as `Effect_<Kind>_<field>` attributes. Track how many are live so the sim
+	-- can skip the whole pump while there are none; the count falls back to 0 as Effects.clear
+	-- removes them, which is what re-arms the skip.
+	bot.effectConn = inst.kartModel.AttributeChanged:Connect(function(name: string)
+		if string.sub(name, 1, 7) ~= "Effect_" then
+			return
+		end
+		local live = inst.kartModel:GetAttribute(name) ~= nil
+		if live == (bot.effectAttrs[name] == true) then
+			return
+		end
+		bot.effectAttrs[name] = live or nil
+		bot.effectCount += if live then 1 else -1
+		if bot.effectCount < 0 then
+			bot.effectCount = 0
+		end
+	end)
 	table.insert(bots, bot)
-	stampBotAbility(bot, bot.nextCast - os.clock())
+	stampBotAbility(bot)
+	-- A driver in the seat. An empty kart is what reads as "bot" from fifty studs away, before any
+	-- name or line does; a dummy gets its rider from TrainingDummyService instead. When the persona
+	-- wears a real account, that account's own avatar is the body — same route the Wingman skin takes.
+	--
+	-- DEFERRED, and staggered. spawnOnPads builds the whole grid in one synchronous loop (it has to —
+	-- Match reads roster() on the next line to register teams), and seating a rider is the expensive
+	-- half: a 17-part avatar with ~50 constraints, a DriverMount weld and a LoadAnimation, per bot.
+	-- Doing that inline is what put a ~56 ms stall on the frame a grid spawned. The kart is there
+	-- immediately; the driver arrives a few frames later, during Selection, when nobody is looking.
+	if persona then
+		local seatIndex = #bots
+		task.delay(seatIndex * RIDER_STAGGER, function()
+			if inst.kartModel.Parent then
+				DummyRider.seat(inst.kartModel, kartId, persona.rigName, persona.look, persona.avatarRig)
+			end
+		end)
+	end
 	return bot
 end
 
--- Steer (-1..1) that keeps the kart driving onto road AHEAD: probe a fan of directions off the
--- current heading and turn toward the first (closest-to-straight) one that still has drivable ground.
--- No waypoints, no targets — the kart just follows the track under its nose.
-local function aiSteer(b: Bot): number
-	local st = b.inst.state
-	local pos = st.position
-	local fwd = forwardFromYaw(st.yaw)
-	local chosen: Vector3? = nil
-	for _, deg in SENSE_FAN_DEGS do
-		local dir = rotateY(fwd, math.rad(deg))
-		if roadAhead(pos, dir, b.sense) then
-			chosen = dir
-			break
-		end
-	end
-	if not chosen then
-		-- Boxed in (wall/edge every way we look): keep turning the way we last turned to swing out.
-		return if b.lastSteer >= 0 then 1 else -1
-	end
-	b.lastDir = chosen
-	-- Sim forward = forwardFromYaw(yaw) = (-cos, 0, sin); the yaw facing `dir` is atan2(dz, -dx).
-	local desiredYaw = math.atan2(chosen.Z, -chosen.X)
-	local err = MathUtil.shortestArcDelta(st.yaw, desiredYaw)
-	return math.clamp(err * STEER_GAIN, -1, 1)
-end
-
--- Pure-pursuit along the map's RoadNodes racing line: track the current node, then steer toward a
--- point NODE_LOOKAHEAD_STUDS further along the chain. Because the nodes sit on the road centre this
--- keeps bots on the racing line (smoother + more predictable than blind sensing). nil → no path here,
--- so stepBot falls back to aiSteer.
-local function aiSteerNodes(b: Bot): number?
-	local path = nodePathByLayer[b.layer]
-	if not path then
-		return nil
-	end
-	local st = b.inst.state
-	local pos = st.position
-	b.nodeIdx = RoadPath.track(path, pos, b.nodeIdx, NODE_ADVANCE_WINDOW)
-	local target = RoadPath.lookahead(path, b.nodeIdx, NODE_LOOKAHEAD_STUDS)
-	local dir = Vector3.new(target.X - pos.X, 0, target.Z - pos.Z)
-	if dir.Magnitude < 1e-3 then
-		return nil
-	end
-	dir = dir.Unit
-	b.lastDir = dir
-	local desiredYaw = math.atan2(dir.Z, -dir.X)
-	local err = MathUtil.shortestArcDelta(st.yaw, desiredYaw)
-	return math.clamp(err * STEER_GAIN, -1, 1)
-end
-
 -- One fixed sim step for one bot: real Tick.run only — pose write + streaming happen once per
--- Heartbeat in writeBot. A locked bot runs the sim with neutral, braked input so it ground-snaps and
--- SITS on its pad like a held player. A racing bot road-follows (aiSteer); if it noses into a wall and
--- stalls it briefly REVERSES to peel off — never a teleport.
+-- Heartbeat in writeBot. A locked bot runs the sim with braked input so it ground-snaps and SITS on
+-- its pad like a held player (revving, so GO pays it a launch). A racing bot drives BotPilot's input;
+-- if it noses into a wall and stalls it briefly REVERSES to peel off — never a teleport.
 local function stepBot(b: Bot)
 	local inst = b.inst
 	if not (inst.kartModel.Parent and inst.rootPart.Parent) then
@@ -335,7 +500,7 @@ local function stepBot(b: Bot)
 	local state = inst.state
 
 	-- Genuine fall off the map (usually an ability fling) — set it back on its start pad. Rare: the
-	-- road-sensing keeps bots on the track, so this is a safety net, not per-tick recovery.
+	-- pilot keeps bots on the track, so this is a safety net, not per-tick recovery.
 	if not b.locked and b.spawnCF and state.position.Y < (fallYByLayer[b.layer] or -math.huge) then
 		local cf = b.spawnCF :: CFrame
 		local _, yaw = cf:ToOrientation()
@@ -348,8 +513,6 @@ local function stepBot(b: Bot)
 		b.stuck = 0
 	end
 
-	local steer = if b.locked then 0 else (aiSteerNodes(b) or aiSteer(b))
-	b.lastSteer = steer
 	b.tick += 1
 
 	-- Unwedge without teleporting: after ~STUCK_TICKS of crawling (nose in a wall), reverse for a
@@ -367,16 +530,55 @@ local function stepBot(b: Bot)
 		b.stuck = 0
 	end
 
-	local input = {
-		tick = b.tick,
-		steer = steer,
-		-- Held bots idle. Racing: throttle up to the cruise speed, unless reversing to unwedge
-		-- (brake at a standstill drives the kart backward).
-		throttle = not b.locked and not reversing and math.abs(state.velocity) < TARGET_SPEED,
-		brake = reversing,
-		drift = false,
-		slow = false,
-	}
+	-- A settled training dummy is doing nothing that needs simulating. Woken by any shove
+	-- (pushDummy/aimDummy raise velocity) or any stamped effect, and stepped occasionally anyway so
+	-- ground-snap stays honest.
+	if b.home and b.effectCount == 0 and math.abs(state.velocity) < 0.05 and state.onGround then
+		b.restTicks += 1
+		if b.restTicks > REST_AFTER_TICKS and (b.restTicks % REST_KEEPALIVE) ~= 0 then
+			b.slept = true -- nothing moved: writeBot has nothing to publish either
+			return
+		end
+	else
+		b.restTicks = 0
+	end
+	b.slept = false
+
+	local mind = b.mind
+	local input
+	if not mind then
+		-- A dummy: neutral, braked input so it ground-snaps and holds its pose. One shared table --
+		-- every dummy's input is identical but for the tick number, Tick.run only reads it, and the
+		-- alternative was a table per dummy per tick.
+		DUMMY_INPUT.tick = b.tick
+		input = DUMMY_INPUT
+	elseif reversing then
+		input = BotPilot.unwedge(mind, b.tick)
+	else
+		input = BotPilot.step(mind, state, inst.stats, nodePathByLayer[b.layer], b.tick, b.locked)
+	end
+
+	-- Kart-vs-kart contact, from the BOT's side. BotConfig.BotContact = "off" leaves the world without
+	-- a getKartContact, which is how bots shipped originally: nothing pushes them, and a player still
+	-- feels every hit because their own client resolves it (RemoteContactProvider). Rebuilt per step
+	-- off live authoritative state, because the server never moves a Body for a physical query to find.
+	if BotConfig.BotContact == "off" then
+		inst.world.preTickContacts = nil
+		inst.world.getKartContact = nil
+	else
+		local now = workspace:GetServerTimeNow()
+		BotContact.capture(state.position, b.peers, b.contactHits, b.contactInfo, now,
+			BotContact.ghosting(inst.kartModel, now))
+		if #b.contactHits > 0 then
+			inst.world.preTickContacts = b.contactHits
+			inst.world.getKartContact = b.getContact
+		else
+			-- Nothing near: clear both, or KartContact falls back to a physical overlap query against
+			-- probes the server never moved.
+			inst.world.preTickContacts = nil
+			inst.world.getKartContact = nil
+		end
+	end
 
 	-- Mirror the driver client's pre-tick setup, then run the authoritative sim.
 	Wallcast.setCurrentKart(inst.rootPart, inst.overlapProbe)
@@ -387,11 +589,28 @@ local function stepBot(b: Bot)
 	b.vertRate = (state.position.Y - prevY) / (inst.stats.FixedDt or (1 / 60))
 	-- Pump server-stamped ability effects (slow/knockback/brakesCut/stun/fling/…) into the bot's state,
 	-- post-tick like OwnKartView does for a player, so bots actually react to abilities used on them.
-	Effects.apply(state, inst.kartModel, inst.stats)
+	-- Gated: with nothing stamped there is nothing for nineteen kinds to do, and asking them anyway is
+	-- ~50 attribute reads per bot per tick.
+	if b.effectCount > 0 then
+		Effects.apply(state, inst.kartModel, inst.stats)
+	end
 end
 
--- Per-Heartbeat pose write + throttled stream, after all of this frame's substeps.
-local function writeBot(b: Bot, now: number)
+-- Per-Heartbeat pose write + stream, after all of this frame's substeps.
+--
+-- `simNow` is THE INSTANT THIS POSE DESCRIBES on the server clock, and it is not "now": the fixed-step
+-- loop leaves `accumulator` seconds of real time unsimulated, so the state written here is up to one
+-- sim step (16.7 ms) old. Stamping it "now" was a lie of up to 4 studs at racing pace, sawtoothing
+-- with the beat between the server's frame time and the 60 Hz sim -- and the viewer builds EVERYTHING
+-- off that stamp: interpolation segment length, derived yaw rate, and the measured prediction error
+-- that decides how far a kart may be predicted. So a wrong stamp does not merely jitter the kart, it
+-- also convinces the viewer its own prediction is bad and makes it fall further behind. Stamped
+-- honestly, consecutive bot poses land exactly one sim step apart -- a perfectly uniform timeline,
+-- which is the smoothest thing a stream can hand an interpolator.
+local function writeBot(b: Bot, simNow: number)
+	if b.slept then
+		return -- rested dummy: its pose, its attributes and its stream are all exactly what they were
+	end
 	local inst = b.inst
 	if not (inst.kartModel.Parent and inst.rootPart.Parent) then
 		return
@@ -402,73 +621,101 @@ local function writeBot(b: Bot, now: number)
 	-- Server readers use inst.state via KartRegistry / the Karts.getPos provider. DEFAULT-OFF rollback
 	-- gate: set workspace Kart_ServerWriteBody=true to restore the old anchored write.
 	local model = inst.kartModel
-	if workspace:GetAttribute("Kart_ServerWriteBody") == true then
+	-- The rubber-band assist LapTracker writes per racer. A player's own client mirrors these into its
+	-- sim (OwnKartView); a bot has no client, so this is where they land.
+	--
+	-- ...but NOT while BotGovernor is pacing this bot. Catchup only ever pushes a straggler forward,
+	-- and the governor is already deciding how hard this bot should be trying in both directions —
+	-- two bands pulling opposite ways surge, which is the exact failure Catchup's header warns about.
+	-- A governed bot gets the SAME assist derived from its own form instead: form above 1 raises what
+	-- the pilot asks for, and a bot already flat out has nothing left to ask, so without this a player
+	-- who pulls half a lap clear is chased by karts that cannot physically close.
+	local layerProfile = profileByLayer[b.layer or ""] or BotConfig.profileFor(nil)
+	if b.governed then
+		local chase = math.clamp(((b.mind and b.mind.form or 1) - 1) / math.max(layerProfile.maxForm - 1, 1e-3), 0, 1)
+		state.catchupBonus = (layerProfile.chaseBonus or 0) * chase
+		state.catchupAccel = (layerProfile.chaseAccel or 0) * chase
+	else
+		local bonus = model:GetAttribute("CatchupBonus")
+		state.catchupBonus = if typeof(bonus) == "number" then bonus else 0
+		local accel = model:GetAttribute("CatchupAccel")
+		state.catchupAccel = if typeof(accel) == "number" then accel else 0
+	end
+	if gates.writeBody then
 		inst.rootPart.CFrame = CFrame.new(state.position) * CFrame.fromOrientation(0, state.yaw, 0)
 	end
-	-- Effect-sync attributes. DEBUG GATE: Kart_ReplicateAttrs=false skips them (measure attr share).
-	if workspace:GetAttribute("Kart_ReplicateAttrs") ~= false then
-		model:SetAttribute("Drifting", state.drift)
-		model:SetAttribute("OnGround", state.onGround)
-		model:SetAttribute("BoostActive", state.boostTimer > 0)
+	-- Effect-sync attributes, written only when they actually change (see Bot.attr*). DEBUG GATE:
+	-- Kart_ReplicateAttrs=false skips them (measure attr share).
+	if gates.replicateAttrs then
+		local drift, ground, boost = state.drift == true, state.onGround == true, state.boostTimer > 0
+		if drift ~= b.attrDrift then
+			b.attrDrift = drift
+			model:SetAttribute("Drifting", drift)
+		end
+		if ground ~= b.attrGround then
+			b.attrGround = ground
+			model:SetAttribute("OnGround", ground)
+		end
+		if boost ~= b.attrBoost then
+			b.attrBoost = boost
+			model:SetAttribute("BoostActive", boost)
+		end
 		-- DriftTier rides the pose broadcast below (see Inbound), not a global reliable attribute.
 	end
 	-- Speed no longer replicated (see Inbound) -- it was the recv hog. DEFAULT-OFF rollback gate.
-	if workspace:GetAttribute("Kart_ReplicateSpeed") == true then
+	if gates.replicateSpeed then
 		model:SetAttribute("Speed", math.round(state.velocity)) -- rounded: no-op if unchanged
 	end
 
 	-- Stream pose so every client's RemoteKartView interpolates it (same Blink KartPose the human
-	-- driver's client produces via KartService/Net/Inbound). Match bots throttle to BROADCAST_HZ.
-	-- Parked DUMMIES instead stream every frame WHILE they move (so a knock reads smoothly, not at a
-	-- laggy 20Hz) and go silent once settled — no bandwidth while they sit. b.layer is the bot's
-	-- MatchId (passed to SpawnBotKart), so no attribute read on the hot path.
-	local shouldSend = false
+	-- driver's client produces via KartService/Net/Inbound). A racing bot enqueues EVERY stepped frame
+	-- and lets the flush set the rate (see the header). Parked DUMMIES enqueue only while they move and
+	-- go silent once settled — no bandwidth while they sit. b.layer is the bot's MatchId (passed to
+	-- SpawnBotKart), so no attribute read on the hot path.
+	local shouldSend = true
 	if b.home ~= nil then
-		local moved = b.lastBcastPos == nil
+		shouldSend = b.lastBcastPos == nil
 			or (state.position - b.lastBcastPos).Magnitude > 0.03
 			or math.abs(state.yaw - (b.lastBcastYaw or state.yaw)) > 0.004
-		if moved then
+		if shouldSend then
 			b.lastBcastPos = state.position
 			b.lastBcastYaw = state.yaw
-			shouldSend = true
 		end
-	elseif now - b.lastSend >= 1 / BROADCAST_HZ then
-		b.lastSend = now
-		shouldSend = true
 	end
 	-- SUB-GATE to pinpoint the pose hog: Kart_PoseDummies = parked training dummies (enqueue every
 	-- moved frame; the PoseBatcher flush caps the wire rate) vs Kart_PoseBots = match bots.
-	local subGate = if b.home ~= nil then "Kart_PoseDummies" else "Kart_PoseBots"
 	if shouldSend
-		and workspace:GetAttribute("Kart_PoseBroadcast") ~= false
-		and workspace:GetAttribute(subGate) ~= false then
+		and gates.poseBroadcast
+		and (if b.home ~= nil then gates.poseDummies else gates.poseBots) then
 		local px, py, pz = MathUtil.encodePoseOffset(state.position, inst.poseOrigin)
-		-- Bots are rewound like drivers, so a cast aimed at one resolves the same way. Their pose is
-		-- server-simulated, so the stamp is simply now.
-		KartRegistry.recordPose(inst, workspace:GetServerTimeNow(), state.position, state.yaw)
-		-- Enqueue; PoseBatcher flushes one packed batch per layer at the rebroadcast rate. That flush
-		-- rate also caps this dummy every-moved-frame stream for free (latest-wins per slot).
+		-- Bots are rewound like drivers, so a cast aimed at one resolves the same way — and the rewind
+		-- history wants the same honest instant the wire stamp does.
+		KartRegistry.recordPose(inst, simNow, state.position, state.yaw)
+		-- Enqueue; PoseBatcher flushes one packed batch per layer at the rebroadcast rate, keeping only
+		-- the newest entry per slot — which is what caps this every-frame stream for free.
 		local bvx, bvy, bvz = MathUtil.encodePoseVel(MathUtil.worldVelocity(
 			state.onGround, state.velocity, state.velDirAngle, state.verticalVel, state.airHorizontalVel,
 			b.vertRate))
-		PoseBatcher.enqueue(b.layer or "", {
-			slot = inst.poseSlot,
-			px = px,
-			py = py,
-			pz = pz,
-			vx = bvx,
-			vy = bvy,
-			vz = bvz,
-			yaw = state.yaw,
-			collided = state.collidedThisTick,
-			driftTier = state.driftTier,
-			-- Same three cosmetic bools the human path packs (PoseBatcher Flags), so a bot's flames
-			-- and flips survive Kart_ReplicateAttrs being off exactly like a player's.
-			drift = state.drift == true,
-			onGround = state.onGround == true,
-			boost = (state.boostTimer or 0) > 0,
-			recvT = workspace:GetServerTimeNow(),
-		})
+		local e = b.poseEntry
+		-- Collision is an EVENT, and this pose may overwrite one that never got flushed — so carry the
+		-- flag forward until the entry holding it has actually gone out. Everything else here is state,
+		-- where latest-wins is exactly right.
+		local layerId = b.layer or ""
+		local collided = state.collidedThisTick == true
+			or (e.collided == true and PoseBatcher.isPending(layerId, inst.poseSlot))
+		e.slot = inst.poseSlot
+		e.px, e.py, e.pz = px, py, pz
+		e.vx, e.vy, e.vz = bvx, bvy, bvz
+		e.yaw = state.yaw
+		e.collided = collided
+		e.driftTier = state.driftTier
+		-- Same three cosmetic bools the human path packs (PoseBatcher Flags), so a bot's flames and
+		-- flips survive Kart_ReplicateAttrs being off exactly like a player's.
+		e.drift = state.drift == true
+		e.onGround = state.onGround == true
+		e.boost = (state.boostTimer or 0) > 0
+		e.recvT = simNow
+		PoseBatcher.enqueue(layerId, e)
 	end
 end
 
@@ -507,13 +754,17 @@ local function ensureRunning()
 	abilityServiceRef = AbilityService -- for relaying bot cast anims (broadcastBotAnim)
 	accumulator = 0
 	conn = RunService.Heartbeat:Connect(function(dt)
+		local frameStart = os.clock()
 		-- Drop bots whose kart was destroyed externally (scene wiped / despawned without clearLayer)
 		-- so the loop can't spin on zombies and stopIfEmpty() actually disconnects when none remain.
+		-- The racer/dummy split perf reports comes off the same pass rather than its own.
 		local hasDead = false
+		local racing = 0
 		for _, b in bots do
 			if not (b.inst.kartModel.Parent and b.inst.rootPart.Parent) then
 				hasDead = true
-				break
+			elseif not b.home then
+				racing += 1
 			end
 		end
 		if hasDead then
@@ -522,6 +773,7 @@ local function ensureRunning()
 				if b.inst.kartModel.Parent and b.inst.rootPart.Parent then
 					table.insert(alive, b)
 				else
+					BotPersona.release(b.persona)
 					KartService:DestroyBotKart(b.inst) -- frees the octree node too
 				end
 			end
@@ -531,6 +783,18 @@ local function ensureRunning()
 		if #bots == 0 then
 			return
 		end
+		-- Who each bot could touch this frame. Membership (not position) is what changes slowly, so the
+		-- list is rebuilt once per Heartbeat and the substeps read live state through it. Dummies are
+		-- parked scenery and resolve contact on the RAMMING player's client, so they need none.
+		local contactMode = BotConfig.BotContact
+		if contactMode ~= "off" then
+			for _, b in bots do
+				if not b.home then
+					b.peers = BotContact.peers(b.layer, b.inst, contactMode == "players")
+				end
+			end
+		end
+		readGates()
 		local fixedDt = bots[1].inst.stats.FixedDt or (1 / 60)
 		accumulator = math.min(accumulator + dt, fixedDt * MAX_TICKS_PER_FRAME)
 		local stepped = false
@@ -543,32 +807,184 @@ local function ensureRunning()
 		end
 		local now = os.clock()
 		if stepped then
+			-- The sim reached `accumulator` seconds ago, not now: that is what the pose describes and
+			-- what every pose written this frame is stamped with (see writeBot). One clock read for the
+			-- whole grid — every bot stepped to the same instant.
+			local simNow = workspace:GetServerTimeNow() - accumulator
 			for _, b in bots do
-				writeBot(b, now)
+				writeBot(b, simNow)
 			end
 		end
 		for _, b in bots do
-			if not b.locked and castLiveByLayer[b.layer] and b.abilityId and now >= b.nextCast then
-				-- Respect the ability's DECLARED cooldown (CAST_EVERY is just a floor), so bots don't spam
-				-- abilities with effectively no cooldown. BaseCooldown, not Cooldown: the latter is clamped
-				-- to 0.5s in Studio for spam-testing, which had every bot recasting on the 3s floor and
-				-- burying the action feed under casts that could never happen live.
-				local cfg = AbilityConfigs.get(b.abilityId)
-				local cd = math.max(CAST_EVERY, (cfg and (cfg.BaseCooldown or cfg.Cooldown)) or CAST_EVERY)
-				b.nextCast = now + cd
-				pcall(AbilityService.forceActivate, b.ownerId, b.abilityId)
-				stampBotAbility(b, cd)
+			if not b.locked and castLiveByLayer[b.layer] and #b.abilities > 0 and now >= b.nextCast then
+				-- Not mid-corner. A boost spent in a bend is mostly scrubbed off by the turn, and a
+				-- cast animation while cornering is where a bot looks least like it is driving. Waiting
+				-- for the road to straighten costs a second and reads as deliberate.
+				local mind = b.mind
+				if mind and math.abs(mind.bend) > CAST_MAX_BEND then
+					b.nextCast = now + CAST_CORNER_RETRY
+					continue
+				end
+				-- PICK one off the rack. A targeted ability is aimed at the nearest ENEMY (its own
+				-- nearest-target pick would happily hit a teammate in a 2v2); with nobody in range it is
+				-- skipped rather than cast at nothing — and the bot falls through to a self-cast it can
+				-- still use, which is the whole reason a rack beats a single ability. The enemy is
+				-- resolved at most once per bot per frame, not once per candidate.
+				local victimId: number? = nil
+				local victimChecked = false
+				local chosen: { id: string, targeted: boolean, readyAt: number }? = nil
+				local withheld = withheldByLayer[b.layer]
+				for _, entry in b.abilities do
+					if now < entry.readyAt then
+						continue
+					end
+					-- Not yet allowed on this layer: skipped WITHOUT burning a cooldown, so the bot falls
+					-- through to something it may use rather than standing down for the whole window.
+					if withheld and withheld[entry.id] then
+						continue
+					end
+					if entry.targeted then
+						if not victimChecked then
+							victimChecked = true
+							victimId = nearestEnemy(b, BotConfig.TargetRange)
+						end
+						if not victimId then
+							continue
+						end
+					end
+					chosen = entry
+					break
+				end
+				if not chosen then
+					b.nextCast = now + 1 -- nothing ready, or nothing to aim at yet
+					continue
+				end
+				local pickCast = chosen :: { id: string, targeted: boolean, readyAt: number }
+				-- Respect the ability's DECLARED cooldown (BotConfig.CastFloor is just a floor), so bots
+				-- don't spam abilities with effectively no cooldown. BaseCooldown, not Cooldown: the latter
+				-- is clamped to 0.5s in Studio for spam-testing, which had every bot recasting on the floor
+				-- and burying the action feed under casts that could never happen live.
+				local cfg = AbilityConfigs.get(pickCast.id)
+				local cd = math.max(BotConfig.CastFloor, (cfg and (cfg.BaseCooldown or cfg.Cooldown)) or BotConfig.CastFloor)
+				-- Jitter so a grid doesn't fire on one shared beat, which is the cadence tell.
+				cd += rollRange(BotConfig.CastJitter)
+				-- Two clocks: this ability's own recharge, and the bot's floor between ANY two casts, so
+				-- a full rack is spent as a driver would spend it rather than dumped in one corner.
+				pickCast.readyAt = now + cd
+				-- Jittered too: two bots whose racks happen to drift into step would otherwise stay
+				-- there, both held by the same fixed floor between casts.
+				b.nextCast = now + BotConfig.CastFloor + rollRange(BotConfig.CastJitter) * 0.5
+				-- OFF the Heartbeat. forceActivate runs the ability's server half AND multicasts to
+				-- every client; doing that inline made the frame a bot cast on measurably longer than
+				-- the frames around it, which is exactly the hitch "it spikes when they use abilities"
+				-- describes. Nothing below the cast depends on its result.
+				local ownerId, abilityId = b.ownerId, pickCast.id
+				local aimId = if pickCast.targeted then victimId else nil
+				task.spawn(function()
+					pcall(AbilityService.forceActivate, ownerId, abilityId,
+						if aimId then { forcedVictimId = aimId } else nil)
+				end)
+				stampBotAbility(b)
 				-- One cast per frame across the whole grid: a packed match can't fire N casts (each a
 				-- multicast + ability logic + VFX) in a single frame and hitch the server/clients.
 				break
 			end
 		end
+
+		local spent = os.clock() - frameStart
+		perf.frames += 1
+		perf.total += spent
+		perf.bots = #bots
+		perf.racers = racing
+		if spent > perf.peak then
+			perf.peak = spent
+			perf.peakAt = os.clock()
+			perf.peakBots = #bots
+		end
 	end)
+end
+
+-- Rolling cost of the bot loop. `mean`/`peak` are milliseconds of SERVER frame time spent driving
+-- bots — the number that decides whether bots are worth moving anywhere else.
+function BotDriver.perf(): { frames: number, mean: number, peak: number, peakAgo: number, peakBots: number, bots: number, racers: number, dummies: number }
+	return {
+		frames = perf.frames,
+		mean = if perf.frames > 0 then (perf.total / perf.frames) * 1000 else 0,
+		peak = perf.peak * 1000,
+		peakAgo = if perf.peakAt > 0 then os.clock() - perf.peakAt else -1,
+		peakBots = perf.peakBots,
+		bots = perf.bots,
+		racers = perf.racers,
+		dummies = perf.bots - perf.racers,
+	}
+end
+
+function BotDriver.resetPerf()
+	perf.frames, perf.total, perf.peak, perf.peakAt, perf.peakBots = 0, 0, 0, 0, 0
+end
+
+-- Pace this layer's bots off the live standings (Match wires this to LapTracker.onStandings). One
+-- reference — the best HUMAN — and each bot is moved toward the form its own target gap asks for.
+-- Never a hard set: BotGovernor slews, so the band's result shows and the band itself doesn't.
+function BotDriver.pace(layer: string, standings: { BotGovernor.Standing })
+	local profile = profileByLayer[layer]
+	if not profile then
+		return
+	end
+	local reference = BotGovernor.reference(standings)
+	if not reference then
+		return -- nobody human to pace against (a bot-only sim): everyone drives their own tier
+	end
+	local lapsById: { [number]: number } = {}
+	for _, s in standings do
+		if s.lapsDone then
+			lapsById[s.userId] = s.lapsDone
+		end
+	end
+	-- The reference human's side, so a bot knows whether it is meant to be leading the player round
+	-- (a teammate showing the line) or pressuring them (an opponent).
+	local refTeam: string? = nil
+	local refBest = -math.huge
+	for uid, laps in lapsById do
+		if uid > 0 and laps >= refBest then
+			refBest = laps
+			local kart = MatchScene.findByOwner(uid)
+			local team = kart and kart:GetAttribute("TeamId")
+			refTeam = if typeof(team) == "string" then team else nil
+		end
+	end
+
+	local now = os.clock()
+	local dt = now - (lastPaceAt[layer] or now)
+	lastPaceAt[layer] = now
+	for _, b in bots do
+		local mind = b.mind
+		if b.layer ~= layer or not mind or b.home then
+			continue
+		end
+		local laps = lapsById[b.ownerId]
+		if not laps then
+			continue -- not on the board yet (a bot that just spawned); leave it on its own tier
+		end
+		local isAlly = refTeam ~= nil and refTeam ~= "FFA" and b.teamId == refTeam
+		local target = BotGovernor.targetGap(profile, isAlly, b.gapJitter)
+		local want = BotGovernor.targetForm(profile, laps - reference, target)
+		mind.form = BotGovernor.approach(mind.form, want, profile, dt)
+		b.governed = true
+	end
+end
+
+-- Start filling the real-identity pool. Call as EARLY as a match knows it will have bots (Match.new,
+-- which is minutes of voting + selection before the grid): the pool is web-backed, spawning never
+-- waits on it, and a bot that spawns before it is warm silently falls back to a generated name.
+function BotDriver.prewarm()
+	BotIdentity.refill()
 end
 
 -- Bot-only isolation match: bots lined up across the start (around `base`) facing checkpoint 1 and
 -- driving the track immediately.
 function BotDriver.spawnMatch(layer: string, count: number, base: CFrame, checkpoints: { Vector3 }?, roadPath: RoadPath.Path?)
+	profileByLayer[layer] = BotConfig.profileFor(nil)
 	ensureWaypoints(layer, base.Position, checkpoints, roadPath)
 	local first = waypointsByLayer[layer][1]
 	local basePos = base.Position
@@ -594,7 +1010,10 @@ end
 
 -- Fill a real Match's start grid: spawn up to `count` bots on pads[from], pads[from+1], … keeping
 -- each pad's orientation (down the track), `lock`ed on the line until release(layer). Returns count.
-function BotDriver.spawnOnPads(layer: string, pads: { BasePart }, fromIndex: number, count: number, lock: boolean, checkpoints: { Vector3 }?, teamIds: { string }?, roadPath: RoadPath.Path?): number
+function BotDriver.spawnOnPads(layer: string, pads: { BasePart }, fromIndex: number, count: number, lock: boolean, checkpoints: { Vector3 }?, teamIds: { string }?, roadPath: RoadPath.Path?, modeId: string?): number
+	-- Set BEFORE the first addBot: the profile decides which skill tiers this mode may roll and how
+	-- tightly BotDriver.pace will hold the field to the player.
+	profileByLayer[layer] = BotConfig.profileFor(modeId)
 	if #pads > 0 then
 		ensureWaypoints(layer, pads[1].Position, checkpoints, roadPath)
 	end
@@ -644,9 +1063,14 @@ end
 
 -- Release every held bot on `layer` (called at GO) so they start driving.
 function BotDriver.release(layer: string)
-	-- The race truly starts at GO (release), not when the locked grid was built. Push the first
-	-- cast STARTUP_GRACE seconds past now so bots aren't flinging abilities the instant the lights go.
-	local castFloor = os.clock() + STARTUP_GRACE
+	-- The race truly starts at GO (release), not when the locked grid was built. Push the first cast
+	-- CastGrace seconds past now so bots aren't flinging abilities the instant the lights go.
+	--
+	-- Re-baselined here rather than left at whatever spawn set, because the grid can sit locked for a
+	-- long countdown — but each bot's OWN offset is added back on, or this would do the very thing the
+	-- stagger exists to prevent and re-align the whole field on one instant.
+	local now = os.clock()
+	local castFloor = now + BotConfig.CastGrace
 	castLiveByLayer[layer] = true
 	-- Bots sim server-side and never read the mirrored attribute, so stamp the start-line no-bump
 	-- grace straight onto their state (same deadline the drivers get from SetLockedForRound).
@@ -658,16 +1082,45 @@ function BotDriver.release(layer: string)
 			b.locked = false
 			b.inst.kartModel:SetAttribute("Parked", nil)
 			b.inst.state.noBumpUntil = noBump
-			b.nextCast = math.max(b.nextCast, castFloor)
-			stampBotAbility(b, b.nextCast - os.clock()) -- the opening wait, as the drivers' own row shows it
+			local opening = castFloor + b.castOffset
+			b.nextCast = math.max(b.nextCast, opening)
+			for i, entry in b.abilities do
+				entry.readyAt = math.max(entry.readyAt, opening + (i - 1) * BotConfig.RackStagger)
+			end
+			stampBotAbility(b) -- the opening wait, as the drivers' own row shows it
+			-- Each bot keeps the burnout for its own reaction time past GO, then drops the brake — the
+			-- sim pays that out as a launch kick. A grid that all leaves on the same frame is a grid of
+			-- bots; this is also where the tiers first separate.
+			local mind = b.mind
+			if mind then
+				local delay = mind.tier.launchDelay
+				mind.launchAt = now + delay.Min + math.random() * (delay.Max - delay.Min)
+			end
 		end
 	end
+end
+
+-- Hold a set of abilities off this layer's bots, or release them (nil / empty). The tutorial uses it
+-- to keep the disruptive half of the roster away from a player who has not been taught an answer yet.
+-- Only the bots' OWN casts are gated; forceActivate still lands, which is what lets the shield lesson
+-- fire the very magnet this is otherwise holding back.
+function BotDriver.withholdAbilities(layer: string, ids: { string }?)
+	if not ids or #ids == 0 then
+		withheldByLayer[layer] = nil
+		return
+	end
+	local set: { [string]: boolean } = {}
+	for _, id in ids do
+		set[id] = true
+	end
+	withheldByLayer[layer] = set
 end
 
 -- Race over: bots stop casting abilities at once (they keep driving/posing so the podium can pose the
 -- winners) — call this when the race ends, before the PostRace showcase.
 function BotDriver.stopCasting(layer: string)
 	castLiveByLayer[layer] = nil
+	withheldByLayer[layer] = nil
 end
 
 -- Training test DUMMIES: permanently-locked bots that hold a HOME pose. A locked bot already runs
@@ -759,6 +1212,7 @@ function BotDriver.despawnDummy(ownerId: number)
 	local kept: { Bot } = {}
 	for _, b in bots do
 		if b.ownerId == ownerId then
+			BotPersona.release(b.persona)
 			KartService:DestroyBotKart(b.inst)
 		else
 			table.insert(kept, b)
@@ -772,13 +1226,32 @@ function BotDriver.count(): number
 	return #bots
 end
 
--- The racer bots on `layer` (training dummies, which carry a `home`, excluded), for the end-of-race
--- scoreboard. Bots aren't lap-tracked, so callers rank them after the human finishers.
-function BotDriver.roster(layer: string): { { ownerId: number, kartId: string, teamId: string } }
-	local out = {}
+-- The racer bots on `layer` (training dummies, which carry a `home`, excluded). Match reads this
+-- straight after the grid is built: the ids go into its teams and its lap tracker, which is what puts
+-- a bot side on the scoreboard with a real result instead of a placeholder row.
+export type RosterEntry = {
+	ownerId: number,
+	kartId: string,
+	teamId: string,
+	name: string,
+	user: string,
+	avatarId: number, -- the real account behind the name, 0 if generated (see DisplayName.avatarIdFor)
+	tier: string,
+}
+
+function BotDriver.roster(layer: string): { RosterEntry }
+	local out: { RosterEntry } = {}
 	for _, b in bots do
 		if b.layer == layer and not b.home then
-			table.insert(out, { ownerId = b.ownerId, kartId = b.kartId, teamId = b.teamId })
+			table.insert(out, {
+				ownerId = b.ownerId,
+				kartId = b.kartId,
+				teamId = b.teamId,
+				name = if b.persona then b.persona.display else "Racer",
+				user = if b.persona then b.persona.user else "",
+				avatarId = (b.persona and b.persona.realUserId) or 0,
+				tier = if b.persona then b.persona.tier.id else "none",
+			})
 		end
 	end
 	return out
@@ -799,6 +1272,7 @@ function BotDriver.clearLayer(layer: string)
 	local kept: { Bot } = {}
 	for _, b in bots do
 		if b.layer == layer then
+			BotPersona.release(b.persona)
 			KartService:DestroyBotKart(b.inst)
 		else
 			table.insert(kept, b)
@@ -809,6 +1283,9 @@ function BotDriver.clearLayer(layer: string)
 	nodePathByLayer[layer] = nil
 	fallYByLayer[layer] = nil
 	castLiveByLayer[layer] = nil
+	withheldByLayer[layer] = nil
+	profileByLayer[layer] = nil
+	lastPaceAt[layer] = nil
 	stopIfEmpty()
 end
 
@@ -818,6 +1295,7 @@ function BotDriver.clearAll()
 		conn = nil
 	end
 	for _, b in bots do
+		BotPersona.release(b.persona)
 		KartService:DestroyBotKart(b.inst)
 	end
 	bots = {}
@@ -825,6 +1303,8 @@ function BotDriver.clearAll()
 	table.clear(nodePathByLayer)
 	table.clear(fallYByLayer)
 	table.clear(castLiveByLayer)
+	table.clear(profileByLayer)
+	table.clear(lastPaceAt)
 	accumulator = 0
 end
 

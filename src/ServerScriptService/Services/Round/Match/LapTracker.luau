@@ -23,7 +23,7 @@ local Config = ReplicatedStorage.Config
 local MapConfig = require(Config.MapConfig)
 local MatchScene = require(ReplicatedStorage.Scripts.MatchScene)
 local Import = require(script:FindFirstAncestor("Services").Import)
-local RoadPath = Import("RoadPath")
+local RoadPath = Import("Scripts/RoadPath")
 local Catchup = Import("Catchup")
 local KartRegistry = require(game:GetService("ServerScriptService").Services.KartService.Registry)
 
@@ -89,17 +89,7 @@ workspace:GetAttributeChangedSignal(OFF_TRACK_ATTR):Connect(function()
 	offTrackArmed = workspace:GetAttribute(OFF_TRACK_ATTR) == true
 end)
 
--- Shortest signed step between two loop coordinates (both in [1, n+1)), so crossing the node-N -> node-1
--- seam reads as a small +1 forward step, not a big -n jump. Used to accumulate unwrapped travel.
-local function loopDelta(cur: number, prev: number, n: number): number
-	local d = cur - prev
-	if d > n / 2 then
-		d -= n
-	elseif d < -n / 2 then
-		d += n
-	end
-	return d
-end
+local loopDelta = RoadPath.loopDelta
 
 -- Live lap/checkpoint tracing to the server console (F9 -> Server while playtesting). On by default while
 -- we tune lap detection; silence at runtime with  workspace:SetAttribute("LapDebug", false)  (no resync).
@@ -184,13 +174,18 @@ local function recoverToTrack(userId: number)
 end
 
 -- mapName: drives lap/min-lap config; gameLogic + lapPart: this match's map-instance geometry;
--- players: this match's racers; send: scoped fan-out.
-function LapTracker.new(mapName: string, gameLogic: Instance?, lapPart: BasePart?, players: { Player }, send: (string, any) -> ())
+-- players: this match's human racers; bots: its AI racers (BotDriver.roster), which are tracked
+-- exactly the same way -- everything below works off userId + the kart that owns it, and a bot's
+-- negative owner id resolves through both. Without them a bot side scores nothing and a 2v2 against
+-- AI is decided before it starts. send: scoped fan-out.
+export type BotRacer = { ownerId: number, name: string }
+
+function LapTracker.new(mapName: string, gameLogic: Instance?, lapPart: BasePart?, players: { Player }, send: (string, any) -> (), bots: { BotRacer }?)
 	local self = {}
 
 	local mapConfig = MapConfig.Get(mapName)
 	local catchup = Catchup.new() -- per-match: a shared band has every concurrent match wiping the others' state
-	local racers: { [Player]: RacerState } = {}
+	local racers: { [number]: RacerState } = {} -- keyed by userId (negative = a bot)
 	local checkpoints: { Vector3 } = {}
 	local nodePath: RoadPath.Path? = nil
 	local lastAdvanceAt = 0
@@ -199,6 +194,10 @@ function LapTracker.new(mapName: string, gameLogic: Instance?, lapPart: BasePart
 	local firstFinishAt: number? = nil
 	local running = false
 	local lapListeners: { (number, number) -> () } = {}
+	-- Standings listeners: the same leader-first {userId, lapsDone} list Catchup is fed. BotGovernor
+	-- rides this rather than recomputing progress, so the bots pace against exactly the numbers the
+	-- scoreboard is showing.
+	local standingsListeners: { ({ { userId: number, lapsDone: number? } }) -> () } = {}
 
 	-- Every counted lap, whichever path counted it. Overtime (Match) rides this to decide sudden death
 	-- the instant a lap lands, rather than polling standings.
@@ -469,6 +468,9 @@ function LapTracker.new(mapName: string, gameLogic: Instance?, lapPart: BasePart
 			})
 		end
 		catchup.apply(standings, kartByOwner)
+		for _, cb in standingsListeners do
+			task.spawn(cb, standings)
+		end
 		for rank, e in list do
 			local kart = kartByOwner(e.userId)
 			if kart then
@@ -540,8 +542,8 @@ function LapTracker.new(mapName: string, gameLogic: Instance?, lapPart: BasePart
 			end
 		end
 
-		for _, player in players do
-			local kart = kartByOwner(player.UserId)
+		local function seed(userId: number, name: string)
+			local kart = kartByOwner(userId)
 			local body = kart and kart:FindFirstChild("Body")
 			local startPos = (body and body:IsA("BasePart")) and body.Position or finishPos
 			-- Grid coordinate on the racing line. It is this racer's own seam, so lap N lands where they
@@ -549,8 +551,8 @@ function LapTracker.new(mapName: string, gameLogic: Instance?, lapPart: BasePart
 			local startIdx = if nodePath and startPos then RoadPath.nearestIndex(nodePath, startPos) else 0
 			local seamS = if nodePath and startPos then RoadPath.progress(nodePath, startPos, startIdx) else nil
 			local state: RacerState = {
-				userId = player.UserId,
-				name = player.Name,
+				userId = userId,
+				name = name,
 				lap = 0,
 				lastLapAt = raceStartedAt,
 				nextCp = 1,
@@ -564,12 +566,19 @@ function LapTracker.new(mapName: string, gameLogic: Instance?, lapPart: BasePart
 				progress = if seamS then 0 else nil,
 			}
 			clearVisited(state)
-			racers[player] = state
+			racers[userId] = state
 		end
 
-		lapLog("start '%s': mode=%s nodes=%d checkpoints=%d racers=%d", mapName,
+		for _, player in players do
+			seed(player.UserId, player.Name)
+		end
+		for _, bot in (bots or {}) do
+			seed(bot.ownerId, bot.name)
+		end
+
+		lapLog("start '%s': mode=%s nodes=%d checkpoints=%d racers=%d (+%d bots)", mapName,
 			if nodePath then "node-loop" else "finish-plane(fallback)",
-			if nodePath then #nodePath.positions else 0, #checkpoints, #players)
+			if nodePath then #nodePath.positions else 0, #checkpoints, #players, #(bots or {}))
 
 		running = true
 		task.spawn(function()
@@ -595,6 +604,10 @@ function LapTracker.new(mapName: string, gameLogic: Instance?, lapPart: BasePart
 
 	function self.onLap(cb: (userId: number, lap: number) -> ())
 		table.insert(lapListeners, cb)
+	end
+
+	function self.onStandings(cb: ({ { userId: number, lapsDone: number? } }) -> ())
+		table.insert(standingsListeners, cb)
 	end
 
 	function self.isComplete(): boolean

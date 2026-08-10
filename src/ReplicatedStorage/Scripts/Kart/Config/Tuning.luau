@@ -31,6 +31,7 @@ export type World = {
 	KartBounceYawSpinFactor: number,
 	KartBumpSpeedKeep: number,
 	KartBumpMaxRedirect: number,
+	KartBumpMaxSpeedGain: number,
 	KartHitboxScale: number,
 	WallBounceMinSine: number,
 	WallBounceMinApproach: number,
@@ -158,6 +159,11 @@ local World: World = {
 	-- yaw the throttle branch reads the kart as travelling backwards and brakes it to
 	-- a stop, so an unclamped side hit is a full stop dressed as a nudge.
 	KartBumpMaxRedirect = math.rad(20),
+	-- Ceiling on how much speed ONE contact may ADD (studs/sec). A rear-end from a
+	-- faster kart legitimately punts you along, so this is not 0 -- but without a
+	-- ceiling, trading paint down a bot's flank pays out like a boost pad. Sized to
+	-- read as a shove: noticeable, never a lap-winning shortcut.
+	KartBumpMaxSpeedGain = 12,
 	-- Head-on collapse: when a wall slide retains less than this fraction of the
 	-- pre-slide motion, drop the leftover so the kart doesn't crumb perpendicular to
 	-- the wall. Lower = keeps sliding on more head-on hits (only a near-perpendicular

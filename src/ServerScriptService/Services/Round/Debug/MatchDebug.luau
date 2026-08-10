@@ -12,6 +12,7 @@ local ServerScriptService = game:GetService("ServerScriptService")
 local MatchLayer = require(ReplicatedStorage.Scripts.MatchLayer)
 local MatchScene = require(ReplicatedStorage.Scripts.MatchScene)
 local Karts = require(ReplicatedStorage.Scripts.Abilities.Util.Karts)
+local MatchModes = require(ReplicatedStorage.Config.MatchModes)
 local Import = require(script:FindFirstAncestor("Services").Import)
 local BotDriver = Import("BotDriver")
 
@@ -265,11 +266,22 @@ function MatchDebug.matchmakeFormat(who: Player, sizes: { number }): string?
 		end
 	end
 
+	-- modeId names the shape when it maps to a real Play-menu mode, so the match runs that mode's race
+	-- clock and payouts rather than the global default. A format with no mode row just goes without.
+	local modeId: string? = nil
+	for _, m in MatchModes.List do
+		if #sizes == m.teamCount and sizes[1] == m.teamSize then
+			modeId = m.id
+			break
+		end
+	end
+
 	local id = MatchManager:Begin({
 		players = { who },
 		teams = { { who.UserId } },
 		bots = #botTeamIds,
 		botTeamIds = botTeamIds,
+		modeId = modeId,
 	})
 	if not id then
 		warn("[MatchDebug] could not start a formatted match (no map / at capacity / already in a match)")

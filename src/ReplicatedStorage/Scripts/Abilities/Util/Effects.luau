@@ -575,6 +575,84 @@ register({
 	end,
 })
 
+-- SPEED CAP: hold velocity under `factor x this kart's OWN BaseTopSpeed`. The counterpart to Slow,
+-- and the one to reach for when an ability means "you're slower", not "you're stopped": Slow
+-- multiplies velocity every tick, so it compounds against the integrator's acceleration and settles
+-- a driving kart near a standstill whatever the factor reads as. A cap just holds a ceiling — the
+-- victim keeps driving, they just can't keep up. Order 45 so it lands after Slow and after Boost:
+-- you can't nitro out from under it.
+register({
+	name = "SpeedCap",
+	order = 45,
+	attrs = { "Effect_SpeedCap_Factor", "Effect_SpeedCap_Until" },
+	apply = function(state: any, kartModel: Model, stats: any)
+		local factor = kartModel:GetAttribute("Effect_SpeedCap_Factor")
+		local until_ = kartModel:GetAttribute("Effect_SpeedCap_Until")
+		if typeof(factor) ~= "number" or typeof(until_) ~= "number" then return end
+		if now() > until_ then
+			Effects.clear(kartModel, "SpeedCap")
+			return
+		end
+		if typeof(stats.BaseTopSpeed) ~= "number" then return end
+		-- A FRACTION of the victim's own top speed, so a Heavy and a Default are throttled by the
+		-- same proportion (same rule as Disco and Levitate).
+		local cap = stats.BaseTopSpeed * math.max(factor, 0)
+		if state.velocity > cap then
+			state.velocity = cap
+		end
+	end,
+})
+
+-- SLIP: the kart is FOULED, not braked — slime down the screen, oil under the tyres. The wheel goes
+-- vague (steer input scaled), the nose wanders, and a mild ceiling keeps it off top speed. This is
+-- what an obscure-the-driver ability should do: cost you the line through a corner, not the corner.
+-- ONE kind rather than three separate stamps, because it is one status — and two steps that each
+-- re-acquire their own victim can land half of it, which is a bug nobody would ever reproduce.
+-- Order 72: after Stun (70), so a stunned kart's braking is already in before this trims the wheel.
+local SLIP_WANDER_FREQ = 2.2 -- rad/sec of the weave; the wander attr is its peak rate
+register({
+	name = "Slip",
+	order = 72,
+	attrs = { "Effect_Slip_Steer", "Effect_Slip_Wander", "Effect_Slip_Cap", "Effect_Slip_Until" },
+	apply = function(state: any, kartModel: Model, stats: any)
+		local until_ = kartModel:GetAttribute("Effect_Slip_Until")
+		if typeof(until_) ~= "number" then return end
+		if now() > until_ then
+			Effects.clear(kartModel, "Slip")
+			return
+		end
+
+		-- steerSmoothed, NOT state.input.steer: Effects.apply runs AFTER Tick.run, so a write to the
+		-- raw input lands once the tick has already steered with it and is overwritten by the next
+		-- snapshot — it never reaches the wheel. (That is also why Stun's input zeroing does nothing;
+		-- its velocity halving is what actually stuns.) steerSmoothed is what Steering.yawRate reads,
+		-- and the integrator re-eases it toward the held key each tick, so scaling it here settles the
+		-- driver at this fraction of their real lock instead of fighting them for the wheel.
+		local steer = kartModel:GetAttribute("Effect_Slip_Steer")
+		if typeof(steer) == "number" and typeof(state.steerSmoothed) == "number" then
+			state.steerSmoothed = state.steerSmoothed * math.clamp(steer, 0, 1)
+		end
+
+		-- Sway, not spin: the sign flips with the sine so the heading wanders AROUND where the driver
+		-- pointed it and they keep control. Phase is per-victim so a slimed pack doesn't weave in
+		-- lockstep (the same trick, and the same reason, as Disco).
+		local wander = kartModel:GetAttribute("Effect_Slip_Wander")
+		if typeof(wander) == "number" and wander > 0 then
+			local vid = kartModel:GetAttribute("OwnerUserId")
+			local phase = if typeof(vid) == "number" then (vid % 628) / 100 else 0
+			state.yaw = state.yaw + math.sin(now() * SLIP_WANDER_FREQ + phase) * wander * stats.FixedDt
+		end
+
+		local cap = kartModel:GetAttribute("Effect_Slip_Cap")
+		if typeof(cap) == "number" and typeof(stats.BaseTopSpeed) == "number" then
+			local ceiling = stats.BaseTopSpeed * math.max(cap, 0)
+			if state.velocity > ceiling then
+				state.velocity = ceiling
+			end
+		end
+	end,
+})
+
 -- NO COLLIDE: swap to the "MagnetActive" collision group (server-side only).
 register({
 	name = "NoCollide",
@@ -1009,6 +1087,31 @@ function Effects.slow(kart: Model, factor: number, durationSec: number)
 	local until_ = now() + durationSec
 	kart:SetAttribute("Effect_Slow_Factor", factor)
 	kart:SetAttribute("Effect_Slow_Until", until_)
+end
+
+-- Hold the kart under `factor` of its own top speed for the window (0.7 = "a third slower", not
+-- "stopped"). See the SpeedCap kind for why this exists alongside slow().
+function Effects.speedCap(kart: Model, factor: number, durationSec: number)
+	if isImmune(kart) then return end
+	kart:SetAttribute("Effect_SpeedCap_Factor", factor)
+	kart:SetAttribute("Effect_SpeedCap_Until", now() + durationSec)
+end
+
+export type SlipOpts = {
+	steer: number?, -- driver's steering authority, 0..1 (0.55 = the wheel is over half as sharp)
+	wander: number?, -- peak weave, rad/sec
+	cap: number?, -- speed ceiling as a fraction of the victim's own BaseTopSpeed
+	duration: number,
+}
+
+-- Foul the kart: vague steering, a wander, a mild ceiling. See the Slip kind for why the three ride
+-- one stamp. Omitted fields simply don't apply, so a pure steering foul is `{ steer = …, duration = … }`.
+function Effects.slip(kart: Model, opts: SlipOpts)
+	if isImmune(kart) then return end
+	kart:SetAttribute("Effect_Slip_Steer", opts.steer)
+	kart:SetAttribute("Effect_Slip_Wander", opts.wander)
+	kart:SetAttribute("Effect_Slip_Cap", opts.cap)
+	kart:SetAttribute("Effect_Slip_Until", now() + opts.duration)
 end
 
 -- One-shot translational impulse picked up on the next integrator tick.

@@ -12,10 +12,18 @@ return {
 	-- Seconds for the volume crossfade when the active set changes.
 	CrossfadeTime = 1.5,
 
-	-- Master music level (SoundService "Music" SoundGroup). Per-track authored
+	-- Default music level (SoundService "Music" SoundGroup). Per-track authored
 	-- volume is preserved; this scales everything at once (also the mute target).
 	-- Kept low so SFX (which have no master group) sit clearly on top of the music.
+	-- The settings panel overrides it per category below.
 	Volume = 0.10,
+
+	-- Set name -> which volume the player controls it with ("lobby" / "game"). The settings panel
+	-- ships one slider per category, so a set added here without an entry rides DefaultCategory.
+	SetCategory = {
+		Lobby = "lobby",
+	} :: { [string]: string },
+	DefaultCategory = "game",
 
 	-- Volume used for raw rbxassetid entries that carry no authored Sound.
 	DefaultTrackVolume = 0.5,

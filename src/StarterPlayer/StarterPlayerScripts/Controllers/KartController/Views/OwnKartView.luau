@@ -323,7 +323,15 @@ function OwnKartView.attach(kartModel: Model, kartId: string): Handle
 			-- DriftTier is u8(0..3) in the Blink schema — clamp so a transient out-of-range never asserts.
 			DriftTier = math.clamp(math.floor((state.driftTier or 0) + 0.5), 0, 3),
 			Seq = outSeq,
-			SendTime = now,
+			-- The instant this pose DESCRIBES, which is not `now`: this runs inside the fixed-step loop,
+			-- so `accumulator` seconds of real time are still unsimulated and the state is up to one sim
+			-- step (16.7 ms) old. Every spectator builds its interpolation segments, its derived yaw rate
+			-- and its measured prediction error off this stamp, so a stamp that says "now" makes the kart
+			-- appear to speed up and slow down by whatever the remainder happened to be — up to ~4 studs
+			-- at racing pace, beating against the frame rate. Stamped this way, consecutive poses land an
+			-- exact multiple of the sim step apart. Inbound maps it onto the server clock and clamps the
+			-- age, so a stamp a few ms in the past is squarely inside what that mapping expects.
+			SendTime = now - accumulator,
 		})
 		collidedPending = false
 	end

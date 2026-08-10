@@ -18,6 +18,7 @@ local Config = ReplicatedStorage.Config
 local Network = require(Shared.Network)
 local ItemConfig = require(Config.ItemConfig)
 local ItemShopConfig = require(Config.ItemShopConfig)
+local PolicyConfig = require(Config.PolicyConfig)
 local AnalyticsConfig = require(Config.AnalyticsConfig)
 
 local RateLimit = require(Shared.RateLimit)
@@ -32,8 +33,8 @@ local ShopService = {}
 -- loop, and every one of these writes to the profile.
 local BUY_RATE = 3
 -- The largest bulk tier the shop offers. Bulk is ONE request, not N: the rate limit above would eat a
--- ten-tap loop, and ten separate debits are ten profile writes for one player decision.
-local MAX_QTY = 10
+-- five-tap loop, and five separate debits are five profile writes for one player decision.
+local MAX_QTY = 5
 
 local function reply(player: Player, action: string, ok: boolean, itemId: string, reason: string?, qty: number?)
 	Network:FireClient("ShopResult", player, action, ok, itemId, reason or "", qty or 1)
@@ -46,6 +47,12 @@ local function buy(player: Player, itemId: string, qty: number)
 	local cost = ItemShopConfig.costOf(itemId)
 	if not cost then
 		return reply(player, "buy", false, itemId, "not-sold", qty)
+	end
+	-- Volts are still a price, so a crate bought with them is still a paid random item. Refused here
+	-- and not only in the shop UI: the request is a remote, and the panel that sends it is the one
+	-- surface we hide rather than the only way to reach this.
+	if PolicyConfig.isRandomItem(itemId) and PolicyConfig.restricted(player) then
+		return reply(player, "buy", false, itemId, "policy", qty)
 	end
 	local total = cost * qty
 	local volts = tonumber(DataService:Get(player, "Coins")) or 0

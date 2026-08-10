@@ -102,12 +102,7 @@ function KartNamePlate.clear(kart: Model)
 end
 
 local function nameFor(kart: Model): string?
-	local owner = kart:GetAttribute("OwnerUserId")
-	if typeof(owner) ~= "number" then
-		return nil
-	end
-	local player = Players:GetPlayerByUserId(owner)
-	return if player then player.DisplayName else nil
+	return (DisplayName.forKart(kart))
 end
 
 local conns: { [Model]: RBXScriptConnection } = {}

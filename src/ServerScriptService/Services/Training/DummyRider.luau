@@ -30,7 +30,9 @@ local DEFAULT_PACK = "Kart4" -- the fallback DriverAnimator and GarageDriver bot
 -- nothing — the failure GarageDriver.buildRig documents. Assets.Rigs is where this game keeps its
 -- jointed R15s; prefer one named for this kart, else take any, so reorganising that folder can't
 -- silently leave every dummy empty again.
-local function rigTemplate(kartId: string): Model?
+-- `wanted` overrides the kart-name match: race bots roll a rig per persona, so a grid isn't eight
+-- copies of one avatar.
+local function rigTemplate(kartId: string, wanted: string?): Model?
 	local assets = ReplicatedStorage:FindFirstChild("Assets")
 	local rigs = assets and assets:FindFirstChild("Rigs")
 	if not rigs then
@@ -41,7 +43,7 @@ local function rigTemplate(kartId: string): Model?
 	for _, d in rigs:GetDescendants() do
 		if d:IsA("Model") and d:FindFirstChildOfClass("Humanoid") and d:FindFirstChild("HumanoidRootPart") then
 			any = any or d
-			if d.Name == kartId then
+			if d.Name == (wanted or kartId) then
 				exact = d
 			end
 		end
@@ -117,6 +119,33 @@ local function playIdle(rig: Model, kart: Model, kartId: string)
 	track:Play(0)
 end
 
+export type Look = { skinTone: Color3?, shirt: string?, pants: string? }
+
+-- Repaint a rider over whatever its rig shipped with. Only three rigs exist, so a race bot's rolled
+-- skin tone is most of what keeps a grid from being the same person eight times. Head/limbs only --
+-- the torsos wear the Shirt, and tinting those fights the texture.
+local function applyLook(rig: Model, look: Look)
+	if look.skinTone then
+		for _, d in rig:GetDescendants() do
+			if d:IsA("BasePart") and d.Name ~= "HumanoidRootPart" and not d.Name:find("Torso") then
+				d.Color = look.skinTone
+			end
+		end
+	end
+	if look.shirt then
+		local shirt = rig:FindFirstChildOfClass("Shirt")
+		if shirt then
+			shirt.ShirtTemplate = look.shirt
+		end
+	end
+	if look.pants then
+		local pants = rig:FindFirstChildOfClass("Pants")
+		if pants then
+			pants.PantsTemplate = look.pants
+		end
+	end
+end
+
 -- Parented ALONGSIDE the kart rather than inside it, which matters more here than it looks: Spawn's
 -- build pass unanchors every BasePart under a kart and WeldConstraints it to Body, and a rider caught
 -- by that would have its limbs welded rigid — the clip would play and pose nothing.
@@ -125,9 +154,12 @@ end
 -- every Model in Karts AS a kart, and a rider has no OwnerUserId, so four dummies meant four
 -- "[KartController] never got OwnerUserId" warnings on every client. Props is where a scene keeps its
 -- non-kart instances, and it is torn down with the scene either way.
-function DummyRider.seat(kart: Model, kartId: string): Model?
+-- `prebuilt` is a ready rig to clone INSTEAD of an Assets.Rigs template — a race bot's real avatar,
+-- assembled off-thread by BotIdentity. Cloned, never taken: mounting welds and repaints it, and the
+-- template stays clean for whatever else the caller does with it.
+function DummyRider.seat(kart: Model, kartId: string, rigName: string?, look: Look?, prebuilt: Model?): Model?
 	local seat = kart:FindFirstChildOfClass("Seat")
-	local template = rigTemplate(kartId)
+	local template = prebuilt or rigTemplate(kartId, rigName)
 	local layer = kart:GetAttribute("MatchId")
 	local holder = MatchScene.subFolder(if typeof(layer) == "string" then layer else "", "Props") or kart.Parent
 	if not (seat and template and holder) then
@@ -138,6 +170,11 @@ function DummyRider.seat(kart: Model, kartId: string): Model?
 	local rig = template:Clone()
 	rig.Name = RIG_NAME
 	makeInert(rig)
+	-- A real avatar already IS the person; repainting it would strip the face and skin it arrived
+	-- with. The look is for the authored rigs, which are three shared bodies.
+	if look and not prebuilt then
+		applyLook(rig, look)
+	end
 	rig.Parent = holder
 
 	if not DriverMount.mount(seat, rig) then
@@ -149,7 +186,25 @@ function DummyRider.seat(kart: Model, kartId: string): Model?
 	-- picked up as it streams in without walking the world.
 	CollectionService:AddTag(rig, DummyRider.TAG)
 
-	-- The rider is not a child of the kart, so nothing cleans it up for free.
+	-- The rider is not a child of the kart, so nothing follows the kart for free. Both of these are
+	-- that: the victory showcase hides a losing kart by attribute and the client walks the KART's
+	-- descendants, which a rider parked in Props is not -- so a cut racer's driver would sit in the
+	-- winner's shot on an invisible kart.
+	local stash: { [BasePart]: number } = {}
+	kart:GetAttributeChangedSignal("ShowcaseHidden"):Connect(function()
+		local hide = kart:GetAttribute("ShowcaseHidden") == true
+		for _, d in rig:GetDescendants() do
+			if d:IsA("BasePart") then
+				if hide then
+					stash[d] = stash[d] or d.Transparency
+					d.Transparency = 1
+				elseif stash[d] then
+					d.Transparency = stash[d]
+					stash[d] = nil
+				end
+			end
+		end
+	end)
 	kart.Destroying:Connect(function()
 		rig:Destroy()
 	end)

@@ -43,15 +43,19 @@ function GarageData.ownedAbilitySet(): { [string]: boolean }
 	return set
 end
 
--- Skins are owned GLOBALLY (they drop from crates, not bought per-kart). A legacy "kartId:skinId"
--- entry still counts as owning that skin.
-function GarageData.ownsSkin(skinId: string): boolean
+-- Mirrors KartShopService.ownsSkin, and has to keep mirroring it: a bare id is a global unlock (bought
+-- or dropped from a crate), "<kartId>:<skinId>" is that kart alone (what a quest ladder pays out).
+-- Omit `kartId` for "owned outright", pass one for "wearable on this kart" — the garage always means
+-- the second, since it is only ever looking at one kart.
+function GarageData.ownsSkin(skinId: string, kartId: string?): boolean
 	local owned = DataController:Get("OwnedKartSkins")
-	if type(owned) == "table" then
-		for _, k in owned do
-			if k == skinId or (type(k) == "string" and k:match(":" .. skinId .. "$")) then
-				return true
-			end
+	if type(owned) ~= "table" then
+		return false
+	end
+	local scoped = if kartId then `{kartId}:{skinId}` else nil
+	for _, k in owned do
+		if k == skinId or (scoped and k == scoped) then
+			return true
 		end
 	end
 	return false
@@ -65,7 +69,7 @@ end
 function GarageData.equippedSkinOf(kartId: string): string
 	local map = DataController:Get("EquippedKartSkins")
 	local id = if type(map) == "table" and type(map[kartId]) == "string" then map[kartId] else "Default"
-	if id ~= "Default" and not GarageData.ownsSkin(id) then
+	if id ~= "Default" and not GarageData.ownsSkin(id, kartId) then
 		return "Default"
 	end
 	return id

@@ -24,6 +24,7 @@ local Tick = require(Kart:WaitForChild("Sim"):WaitForChild("Tick"))
 local KartConfigs = require(Kart:WaitForChild("Config"):WaitForChild("KartConfigs"))
 local KartShopConfig = require(ReplicatedStorage:WaitForChild("Config"):WaitForChild("KartShopConfig"))
 local KartSkinConfig = require(ReplicatedStorage:WaitForChild("Config"):WaitForChild("KartSkinConfig"))
+local TutorialConfig = require(ReplicatedStorage:WaitForChild("Config"):WaitForChild("TutorialConfig"))
 local KartValidator = require(Kart:WaitForChild("Util"):WaitForChild("KartValidator"))
 local Types = require(Kart:WaitForChild("Types"))
 local MatchScene = require(Shared:WaitForChild("MatchScene"))
@@ -406,6 +407,13 @@ function Lifecycle.new(ctx: Context)
 	end
 
 	local function resolveKartIdForPlayer(player: Player): string
+		-- A tutorial racer drives the starter kart whatever their garage says, so a first race is
+		-- never in something a first player has never seen. Ahead of the ownership check on purpose:
+		-- it is a mode rule, not a possession, and it must not rewrite their equipped kart.
+		local forced = TutorialConfig.forcedKartFor(player)
+		if forced and KartConfigs.exists(forced) then
+			return forced
+		end
 		local equipped = ctx.DataService:Get(player, "EquippedKart")
 		local owned = ctx.DataService:Get(player, "OwnedKarts")
 		if typeof(equipped) == "string" and KartConfigs.exists(equipped) and type(owned) == "table" and table.find(owned, equipped) then
@@ -451,8 +459,12 @@ function Lifecycle.new(ctx: Context)
 		-- Resolved before the spawn CFrame because the skin decides how tall the thing being placed is.
 		local modelName: string? = nil
 		local wornModelSkin = "Default"
+		-- A tutorial racer is on the DEFAULT everything: forced kart, no model skin, no paint, no
+		-- ability skins. A first race should look like a first player's, and a returning account
+		-- running /tutorial shouldn't turn up in a Legendary wrap a beginner has never seen.
+		local plainLook = TutorialConfig.forcedKartFor(player) ~= nil
 		do
-			local modelSkins = ctx.DataService:Get(player, "EquippedKartModelSkins")
+			local modelSkins = if plainLook then nil else ctx.DataService:Get(player, "EquippedKartModelSkins")
 			local skinId = if typeof(modelSkins) == "table" then modelSkins[kartId] else nil
 			-- Last gate: an equip row left over from a skin the player no longer owns would
 			-- otherwise still spawn the model. Read against OWNERSHIP, not KartSkinConfig's Owners
@@ -519,7 +531,7 @@ function Lifecycle.new(ctx: Context)
 		inst.kartModel:SetAttribute("OwnerUserId", player.UserId)
 		-- Ability VFX read Skin_<abilityId> off the kart Model to pick a skin.
 		do
-			local skins = ctx.DataService:Get(player, "EquippedAbilitySkins")
+			local skins = if plainLook then nil else ctx.DataService:Get(player, "EquippedAbilitySkins")
 			if typeof(skins) == "table" then
 				for abilityId, skinId in skins :: { [string]: string } do
 					if typeof(abilityId) == "string" and typeof(skinId) == "string" and #skinId > 0 then
@@ -531,7 +543,7 @@ function Lifecycle.new(ctx: Context)
 		-- Cosmetic kart skin: recolour the chassis to the player's equipped skin for this kart.
 		local wornPaintSkin = "Default"
 		do
-			local kartSkins = ctx.DataService:Get(player, "EquippedKartSkins")
+			local kartSkins = if plainLook then nil else ctx.DataService:Get(player, "EquippedKartSkins")
 			local skinId = if typeof(kartSkins) == "table" then kartSkins[kartId] else nil
 			if typeof(skinId) == "string" then
 				KartShopConfig.applySkin(inst.kartModel, skinId)
@@ -631,8 +643,8 @@ function Lifecycle.new(ctx: Context)
 	-- stats) but with NO Player or DriverMount. The caller (BotDriver) runs Tick.run for it each
 	-- fixed step and writes the pose, exactly as a driver client would. NOT registered in
 	-- ctx.karts (Player-keyed); the caller owns its lifetime via destroyBotKart.
-	local function spawnBotKart(kartId: string, spawnCFrame: CFrame, attrs: { [string]: any }?): KartInstanceLike?
-		local inst = buildKartInstance(kartId, spawnCFrame)
+	local function spawnBotKart(kartId: string, spawnCFrame: CFrame, attrs: { [string]: any }?, modelName: string?): KartInstanceLike?
+		local inst = buildKartInstance(kartId, spawnCFrame, modelName)
 		if not inst then return nil end
 		if attrs then
 			for k, v in attrs do

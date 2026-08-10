@@ -132,15 +132,33 @@ function AssetPreload.warm()
 	finished = true
 end
 
--- Ability SOUNDS are deliberately not in warm(): the join screen holds on that pass, and most of
--- the roster is never cast in a given session. They're warmed per ability instead, at the two
--- moments a cast becomes likely -- picked in Selection, or picked / already equipped on entering
--- training -- which is seconds of slack before the first press. Uncached, the first cast plays late
--- enough to read as silent (Shield's raise was the report).
+-- An ability's OWN assets are deliberately not in warm(): the join screen holds on that pass, and
+-- most of the roster is never cast in a given session. They're warmed per ability instead, at the
+-- moments a cast becomes likely -- picked in Selection, picked / equipped on entering training, or
+-- carried by someone on the grid (warmRacers) -- which is seconds of slack before the first press.
+--
+-- SOUNDS AND VISUALS BOTH. This used to collect Sounds only, on the reading that a late sound is the
+-- one you notice ("Shield's raise plays late enough to read as silent"). But a mesh or a particle
+-- texture that isn't resident yet stalls the same way, and it stalls where it is most visible: the
+-- first Shield of a race pops in as untextured hexagons, the first rocket as an invisible missile.
+-- The cost of including them is one batched fetch of assets this session is about to need anyway.
 local warmedAbilities: { [string]: true } = {}
 
--- Every Sound under the ability folder, so a skin override and the Sounds buried inside authored
--- VFX rigs come along without the caller knowing which skin is equipped.
+-- Instances whose content the engine has to fetch. Passing the holder rather than the id string lets
+-- ContentProvider resolve every content property it owns (a MeshPart is mesh AND texture).
+local function isContentHolder(d: Instance): boolean
+	return d:IsA("Sound")
+		or d:IsA("MeshPart")
+		or d:IsA("SpecialMesh")
+		or d:IsA("ParticleEmitter")
+		or d:IsA("Decal")
+		or d:IsA("Texture")
+		or d:IsA("Beam")
+		or d:IsA("Trail")
+end
+
+-- Everything under the ability folder, so a skin override and the assets buried inside authored VFX
+-- rigs come along without the caller knowing which skin is equipped.
 function AssetPreload.warmAbility(abilityId: string)
 	if warmedAbilities[abilityId] then
 		return
@@ -154,22 +172,57 @@ function AssetPreload.warmAbility(abilityId: string)
 		return
 	end
 
-	local sounds: { Instance } = {}
+	local items: { Instance } = {}
 	for _, d in folder:GetDescendants() do
-		if d:IsA("Sound") and d.SoundId ~= "" then
-			table.insert(sounds, d)
+		if isContentHolder(d) then
+			table.insert(items, d)
 		end
 	end
-	if #sounds == 0 then
+	if #items == 0 then
 		return
 	end
 
 	task.spawn(function()
-		local ok, err = pcall(ContentProvider.PreloadAsync, ContentProvider, sounds)
-		if not ok then
-			warn(string.format("[AssetPreload] %s sounds failed: %s", abilityId, tostring(err)))
+		-- Batched for the same reason warm() is: a dead or private id costs one batch, not the rest of
+		-- the ability. Sequential here rather than pooled -- this is one ability's worth of assets on a
+		-- background thread, not the whole catalog.
+		for i = 1, #items, BATCH do
+			local batch = table.move(items, i, math.min(i + BATCH - 1, #items), 1, {})
+			local ok, err = pcall(ContentProvider.PreloadAsync, ContentProvider, batch)
+			if not ok then
+				warn(string.format("[AssetPreload] %s batch at %d failed: %s", abilityId, i, tostring(err)))
+			end
+		end
+		-- Content is resident; now park the expensive CLONE too, so the first cast pays for neither.
+		-- See docs/ability-asset-cost.md -- Shield's shell is 339 instances and ~6 ms to build.
+		local okPrewarm, err = pcall(function()
+			require(ReplicatedStorage.Scripts.Abilities.Util.Assets).prewarmAbility(abilityId)
+		end)
+		if not okPrewarm then
+			warn(string.format("[AssetPreload] %s prewarm failed: %s", abilityId, tostring(err)))
 		end
 	end)
+end
+
+-- Warm every ability actually on the grid, ours and theirs. A racer's rack rides their kart as
+-- Ability1..3 (the same attributes the HUD mirrors while spectating) and bots stamp theirs the same
+-- way, so one scan covers the whole field -- including the abilities that will be cast AT us, which
+-- no amount of watching our own picks would ever have found.
+function AssetPreload.warmRacers()
+	local scripts = ReplicatedStorage:FindFirstChild("Scripts")
+	local module = scripts and scripts:FindFirstChild("MatchScene")
+	local ok, MatchScene = pcall(require, module :: any)
+	if not ok or not MatchScene then
+		return
+	end
+	for _, kart in MatchScene.eachKart() do
+		for _, attr in { "Ability1", "Ability2", "Ability3" } do
+			local id = kart:GetAttribute(attr)
+			if type(id) == "string" and id ~= "" then
+				AssetPreload.warmAbility(id)
+			end
+		end
+	end
 end
 
 function AssetPreload.done(): boolean

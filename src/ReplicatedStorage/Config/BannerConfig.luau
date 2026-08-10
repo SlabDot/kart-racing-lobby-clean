@@ -21,12 +21,25 @@ export type Banner = {
 	-- a banner that fires mid-race and must not own the screen.
 	scale: number?,
 	-- SoundLibrary name played on the slam, and its level. nil = silent, for a beat that already has
-	-- a cue elsewhere.
+	-- a cue elsewhere. soundSpeed pitches it (1 = as authored).
 	sound: string?,
 	soundVolume: number?,
+	soundSpeed: number?,
+	-- A second clip layered on the SAME beat as `sound` — a flourish over the cue, not after it.
+	-- `speed` is what lets a long fanfare fit a short banner.
+	sting2: { name: string, volume: number?, speed: number? }?,
 	-- Played on the dash that draws in under the word, a beat after the sting. nil = the line is silent.
 	lineSound: string?,
 	lineVolume: number?,
+	-- Screen-edge wash played under the banner (Shared.HitVignette). `hold` is how long it sits at
+	-- full before it ebbs, so a verdict can last as long as its word instead of flashing past it.
+	-- nil = no wash, for a banner that shouldn't tint the whole screen.
+	vignette: { color: Color3, strength: number, hold: number? }?,
+	-- What the banner does to the CAMERA (same dials as an ability cast: FOV degrees, studs the rig
+	-- backs off, 0..1 trauma). Skipped under Setting_ReducedMotion. Only for banners that fire while
+	-- the player is DRIVING — the result banners play over a fixed showcase camera, and shoving that
+	-- mid-cinematic wrecks the shot.
+	punch: { fov: number?, dolly: number?, shake: number? }?,
 }
 
 return {
@@ -35,13 +48,24 @@ return {
 	-- Shorter hold than the default: these two hand straight over to the win panel, and Match's
 	-- RESULT_BANNER_LEAD is sized to the whole reveal (hold + 1.11s of stroke, drop and exit).
 	Victory = { word = "rbxassetid://92276571540155", line = "rbxassetid://90828239055539", lineAspect = 1013 / 79,
-		sound = "Victory Sting", soundVolume = 0.9, hold = 1.7, lineSound = "Banner Dash" },
+		sound = "Victory Sting", soundVolume = 0.9, hold = 1.7, lineSound = "Banner Dash",
+		vignette = { color = Color3.fromRGB(255, 205, 70), strength = 0.9, hold = 1.2 } },
 	Defeat = { word = "rbxassetid://130679243591431", line = "rbxassetid://139100068502394", lineAspect = 1019 / 113,
-		sound = "Defeat Sting", soundVolume = 0.9, hold = 1.7, lineSound = "Banner Dash" },
+		sound = "Defeat Sting", soundVolume = 0.9, hold = 1.7, lineSound = "Banner Dash",
+		vignette = { color = Color3.fromRGB(235, 55, 55), strength = 0.8, hold = 1.2 } },
 	-- Fires mid-race on every lap the local player completes, so it is small, quick and quieter than
 	-- the others — it sits over the road, unlike the other three. This is the ONLY lap cue now: it
 	-- took ownership from RaceResultsController, which played the same clip on the same event.
 	Lap1 = { word = "rbxassetid://98388458270783", line = "rbxassetid://136469312595085", lineAspect = 1020 / 121,
-		motion = "pop", hold = 0.8, scale = 0.78, sound = "Lap", soundVolume = 0.4,
-		lineSound = "Banner Dash", lineVolume = 0.28 },
+		-- The lap chime carries the beat and the rarity fanfare is the flourish over it, pitched up so
+		-- its ~1.2s tail doesn't outlive the pop and trail into the next corner.
+		motion = "pop", hold = 0.8, scale = 0.78,
+		sound = "Lap", soundVolume = 0.7, soundSpeed = 1.15,
+		sting2 = { name = "Summon Rarity 2", volume = 0.6, speed = 1.25 },
+		lineSound = "Banner Dash", lineVolume = 0.45,
+		-- Barely a hold: this one fires mid-race, so the wash has to be gone before the next corner.
+		-- The FOV pop is what makes it land as a lap CLAIMED rather than a label appearing — a tint
+		-- alone reads as damage, and a lap is the one good thing that happens to you mid-race.
+		vignette = { color = Color3.fromRGB(150, 255, 175), strength = 0.62, hold = 0.18 },
+		punch = { fov = 7, dolly = 1.6 } },
 } :: { [string]: Banner }
