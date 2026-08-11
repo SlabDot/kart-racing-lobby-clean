@@ -25,35 +25,25 @@ local ItemStats = require(script:FindFirstAncestor("Services").Import)("ItemStat
 
 -- All kart/ability networking is on vanilla RemoteEvents under
 -- ReplicatedStorage.Events (Zap codegen was too fragile for the hot paths).
-local eventsFolder = ReplicatedStorage:FindFirstChild("Events")
-if not eventsFolder then
-	eventsFolder = Instance.new("Folder")
-	eventsFolder.Name = "Events"
-	eventsFolder.Parent = ReplicatedStorage
-end
+-- `Remotes`, not `Network`: this module's own table is called Network.
+local Remotes = require(Shared:WaitForChild("Network"))
 
-local function ensureRemote(name: string, className: string): any
-	local existing = eventsFolder:FindFirstChild(name)
-	if existing and existing:IsA(className) then return existing end
-	if existing then existing:Destroy() end
-	local fresh = Instance.new(className)
-	fresh.Name = name
-	fresh.Parent = eventsFolder
-	return fresh
+local function ensureRemote(name: string): RemoteEvent
+	return Remotes.getRemoteEvent(name)
 end
 
 -- KartPoseUpdate / KartPoseBroadcast are now buffer-packed via Blink (Net), not vanilla remotes --
 -- see require above. Everything else stays on the simple Events remotes.
-local kartCoinDeltaRemote = ensureRemote("KartCoinDelta", "RemoteEvent") :: RemoteEvent
-local kartUnstuckRequestRemote = ensureRemote("KartUnstuckRequest", "RemoteEvent") :: RemoteEvent
-local kartUnstuckResultRemote = ensureRemote("KartUnstuckResult", "RemoteEvent") :: RemoteEvent
-local kartSetTeamRemote = ensureRemote("KartSetTeam", "RemoteEvent") :: RemoteEvent
-local kartEquipRequestRemote = ensureRemote("KartEquipRequest", "RemoteEvent") :: RemoteEvent
-local kartEquipResultRemote = ensureRemote("KartEquipResult", "RemoteEvent") :: RemoteEvent
+local kartCoinDeltaRemote = ensureRemote("KartCoinDelta")
+local kartUnstuckRequestRemote = ensureRemote("KartUnstuckRequest")
+local kartUnstuckResultRemote = ensureRemote("KartUnstuckResult")
+local kartSetTeamRemote = ensureRemote("KartSetTeam")
+local kartEquipRequestRemote = ensureRemote("KartEquipRequest")
+local kartEquipResultRemote = ensureRemote("KartEquipResult")
 -- Round start-line gate (per-driver): enabled=false freezes the kart on the
 -- line during Loading/Countdown, enabled=true releases at GO. Driver zeroes
 -- input while disabled; server pins its pose updates to the slot (lockedByRound).
-local kartDriveEnableRemote = ensureRemote("KartDriveEnable", "RemoteEvent") :: RemoteEvent
+local kartDriveEnableRemote = ensureRemote("KartDriveEnable")
 
 -- How far a locked kart may travel vertically from its grid slot. Down covers a pad authored above
 -- the road; up covers the ground-snap lifting a kart spawned with its origin on the pad's face.

@@ -17,9 +17,13 @@
 	              player something to DO, and is the ONLY text the tutorial is allowed.
 	  CUES        a bare key glyph, or a pulse on the real ability card, at the moment the thing
 	              becomes true. `action` names a KEYBIND, never a key: the client resolves it per
-	              device, so the same cue reads [W] / [RT] / a touch button without a second row here.
-	              A cue with a `slot` shows nothing at all — the card it pulses already wears its own
-	              key badge, and two things asking for the eye is how a screen stops being read.
+	              device, and per device it draws a DIFFERENT KIND of prompt — a key cap on a
+	              keyboard, the pad's own button artwork on a controller, and on touch a click icon
+	              sat on the on-screen button itself, since a phone has no key to draw. One row here,
+	              three devices, no branching. See docs/tutorial-design.md.
+	              A cue with a `slot` pulses the card AND presses its key (ShowSlotKeyCue): the pulse
+	              says which ability, the cap says which button, and a first-timer reads the card art
+	              long before the badge on the corner of it.
 
 	There are no cue strings. A beat that cannot be taught by pointing at the thing the player presses
 	is not a cue; it is an announcement, and this game does not have those. ]]
@@ -54,9 +58,10 @@ export type Cue = {
 	-- (the rocket start on dropping the handbrake, the drift turbo on dropping the drift key), and a
 	-- cap that only presses down teaches half of each. Same row, different instruction.
 	release: { string }?,
-	-- Hold this cue back until the race HUD is on screen, rather than drawing it over the opening
-	-- camera move. Client-side, because only the client knows when its own HUD finished arriving.
-	awaitHud: boolean?,
+	-- Race phases this cue may be drawn in, overriding TutorialConfig.CuePhases. A cue that arrives
+	-- outside them is HELD until one starts (or dropped at CueHoldTimeout), and taken down again if the
+	-- race leaves them.
+	phases: { string }?,
 	-- Ability slot instead of an action, for the "press this ability" cue.
 	slot: number?,
 	-- Vestigial: TutorialService still forwards it, and TutorialController drops it on the floor. Left
@@ -79,9 +84,10 @@ TutorialConfig.BotTeamIds = { "T1", "T2", "T2" }
 TutorialConfig.AllowedAbilities = { "Jump", "NitroBoost", "Shield" }
 
 -- Which card the selector points at for each slot during a tutorial (GridSelector.highlight). A first
--- timer facing a grid and a countdown needs to be shown one card, not asked to evaluate three. Slot 1
--- is the boost on purpose: it is the ability the in-race cue then teaches them to press.
-TutorialConfig.RecommendedAbilities = { "NitroBoost", "Shield", "Jump" }
+-- timer facing a grid and a countdown needs to be shown one card, not asked to evaluate three. Same
+-- order as TutorialConfig.Lessons below: the slot they fill first (Q) is the one taught first, so the
+-- lessons walk the bar left to right instead of hopping across it.
+TutorialConfig.RecommendedAbilities = { "NitroBoost", "Jump", "Shield" }
 
 -- The map, every time. A tutorial you are TUNING has to be the same track twice, and a map vote with
 -- one voter is a menu nobody asked for standing between them and their first race. Must be a
@@ -100,6 +106,19 @@ TutorialConfig.MapBallot = { "Desert" }
 -- race is the kart a first player actually has. BOTS are unaffected: they keep rolling their own
 -- karts and skins (BotPersona), which is what makes the grid look like a lobby rather than a mirror.
 TutorialConfig.KartId = "Kart5"
+
+-- WHEN A CUE MAY BE ON SCREEN. Every cue this tutorial has is a DRIVING cue — a key to hold, a card
+-- to press — so none of them belong over the vote, the ability picker or the results. The client
+-- holds anything that arrives outside these and shows it the moment one starts; leaving them takes
+-- the live cue down.
+--
+-- This replaced an `awaitHud` flag that polled for the ability bar with a wall-clock timeout, and
+-- when that timed out it showed the cue ANYWAY — which is how the throttle cap ended up over the
+-- ability picker. A phase is an event the round already broadcasts and is never a guess.
+TutorialConfig.CuePhases = { "Countdown", "Racing" }
+-- How long a held cue waits for its phase before being dropped. It is dropped, not shown late: a
+-- driving instruction that arrives after the moment it described is worse than silence.
+TutorialConfig.CueHoldTimeout = 25
 
 TutorialConfig.PollInterval = 0.5
 TutorialConfig.TrailingPlace = 3
@@ -122,6 +141,13 @@ TutorialConfig.TrailingPlace = 3
 -- `hold` is how long the untaught ones stay unavailable; it is re-applied while a lesson is live, so
 -- it never expires out from under the sequence.
 TutorialConfig.LessonHold = 30
+
+-- Whether an ability lesson also draws the KEY, next to the card it pulses. The card carries a badge
+-- already, but a first-timer meeting the bar for the first time at 130 studs/s reads the picture, not
+-- the small print on it — so the cue presses the key itself (KeyHint) while the pulse says which card.
+-- Costs nothing on touch: KeyHint refuses there, and the card is the button you tap anyway.
+-- False goes back to the pulse alone.
+TutorialConfig.ShowSlotKeyCue = true
 --
 -- No lesson names its ability. The cue it sends carries the SLOT, and the client pulses that actual
 -- card — the one already wearing the key badge the player has to press. A word like "SHIELD" over the
@@ -194,35 +220,40 @@ TutorialConfig.AnswerAbility = "Shield"
 TutorialConfig.AbilityCooldowns = { Shield = 6 }
 
 -- REACTIVE HINTS. The three lessons above are a script; this is what keeps coaching after it, and it
--- is the same channel — pulse the real card, no text. Any time one of these effects lands on the
--- player, point at the ability that answers it.
+-- is the same channel — pulse the real card, no text. When one of these effects lands on the player,
+-- point at the ability that answers it.
 --
--- Every entry answers with Shield because Shield genuinely answers all of them: raising it calls
--- Effects.cleanseHostile, and none of these kinds are in CLEANSE_KEEP, so the bubble ends what is
--- already riding you (not just what comes next). An entry whose ability could NOT answer its effect
--- would be a hint that teaches a lie, which is worse than no hint.
+-- DELIBERATELY SHORT. Only the things the tutorial's own bots actually throw: the magnet (SpeedCap)
+-- and slime/tomato (Slow). It used to list every hostile kind in the game — Disco, Levitate, Vortex,
+-- Tumble, Stun, BrakesCut — which meant the shield card lit up for effects a first race never sees,
+-- and turned a specific answer into a general alarm. A hint that fires for everything teaches nothing
+-- about anything.
 --
--- Deliberately no Knockback or Fling: those are one-shot impulses, over before a hint could be read,
--- and there is nothing left to answer by the time the card lights up.
+-- Shield genuinely answers both: raising it calls Effects.cleanseHostile and neither kind is in
+-- CLEANSE_KEEP, so the bubble ends what is already riding you. That is the test before adding a row —
+-- an entry whose ability cannot answer its effect is a hint that teaches a lie.
+--
+-- No Knockback or Fling even if a bot gains one: those are one-shot impulses, over before a hint can
+-- be read, with nothing left to answer by the time the card lights.
+-- NAME THE KIND THE ABILITY ACTUALLY APPLIES. SlimeThrow's server step is `kind = "slip"` (steer
+-- scramble + wander + speed cap), NOT "slow" — so a row reading Slow watched an attribute slime never
+-- writes and the hint simply never fired when you were slimed. Check the ability's Steps, not its
+-- description: "it slows you down" is what it feels like, not what it stamps.
 TutorialConfig.Reactions = {
 	{ effect = "SpeedCap", ability = "Shield" }, -- Magnetizer
-	{ effect = "Slow", ability = "Shield" }, -- SlimeThrow, FrostBlast
-	{ effect = "Disco", ability = "Shield" }, -- DiscoFever
-	{ effect = "Levitate", ability = "Shield" }, -- UFO
-	{ effect = "Vortex", ability = "Shield" },
-	{ effect = "Tumble", ability = "Shield" },
-	{ effect = "Stun", ability = "Shield" },
-	{ effect = "BrakesCut", ability = "Shield" }, -- CutTheBrakes
+	{ effect = "Slip", ability = "Shield" }, -- SlimeThrow, and its Tomato skin
+	{ effect = "Slow", ability = "Shield" }, -- FrostBlast (bots can roll it)
 } :: { { effect: string, ability: string } }
 
--- How long a reactive pointer stays up, and the quiet between two of them. The gap matters more than
--- it looks: a busy race can land three effects in a second, and a card that lights up every time
--- stops being a hint and becomes part of the HUD.
+-- How long a reactive pointer stays up, and the quiet between two of them.
+--
+-- NO GAP. In a normal race a throttle would be right — a card that lights on every effect stops being
+-- a hint and becomes part of the HUD. The tutorial is the opposite case: bots only fire when the
+-- shield is genuinely up (applyWithheld), so EVERY hit is one the player could have answered and
+-- every one is worth pointing at. A gap here just means the hit they were most ready for went
+-- uncoached. The `hintUntil` hold still stops it restarting itself every poll while it is up.
 TutorialConfig.ReactionHold = 4
--- Short, because the withhold rule means a hit only lands when they COULD answer it — so every hit is
--- one worth pointing at. At 10s a second hit went uncoached, which is the one the player was most
--- likely to be ready for.
-TutorialConfig.ReactionGap = 2
+TutorialConfig.ReactionGap = 0
 
 TutorialConfig.Objectives = {
 	{ id = "lap", text = "Complete a lap" },
@@ -262,13 +293,8 @@ TutorialConfig.Cues = {
 	-- where someone learns the accelerator, and a two-key charge-and-release before they have pressed
 	-- one key is a trick, not a control. The mechanic still exists in the sim for anyone who finds it.
 	--
-	-- `awaitHud`: held back until the race HUD is actually on screen. The race opens with the camera
-	-- flying from behind the kart while the HUD deals itself in, and a key cap drawn during that lands
-	-- on a screen the player is not looking at yet — and is gone by the time they are. No `delay`,
-	-- because a fixed one is a guess at how long that move takes on this machine.
-	--
 	-- The duration is a SAFETY CAP: it holds through the countdown and the GO cue below retires it.
-	{ id = "launch", trigger = "grid", once = true, duration = 30, awaitHud = true,
+	{ id = "launch", trigger = "grid", once = true, duration = 30,
 		actions = { "throttle" } },
 	-- Same single key at GO, with a short timer — the row does not change, it just stops. This is what
 	-- takes the grid cue down; without it the safety cap above would leave the cap up for half a lap.

@@ -312,8 +312,10 @@ local function sortedByPosition(results: { any }): { any }
 	return out
 end
 
--- WinPanel is the only post-race screen; keep the legacy RaceResults card (MatchOnly, so it only
--- exists on a reserved match server) from showing over it.
+-- WinPanel is the only post-race screen. RaceResultsController — the card's owner — is gone, and no
+-- place ships a RaceResults ScreenGui any more, so this normally finds nothing. Kept as a belt: a
+-- leftover copy in some published place would otherwise sit over the win screen with nobody to take
+-- it down, since the controller that used to is no longer there to do it.
 local function suppressOldPanel()
 	local old = UI.get("RaceResults")
 	if old and old:IsA("ScreenGui") then

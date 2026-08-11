@@ -188,7 +188,9 @@ end
 
 -- ownerId cast abilityId from kart (may be nil if it hasn't replicated); tint is the ability's
 -- colour, victimId whoever it was aimed at, if anyone.
-function AbilityCameraFX.play(ownerId: number, abilityId: string, kart: Model?, tint: Color3, victimId: number?)
+-- `victimId` is still taken so callers need not change, and is deliberately unused: see the note in
+-- the body about why being AIMED AT is not the same as being hit.
+function AbilityCameraFX.play(ownerId: number, abilityId: string, kart: Model?, tint: Color3, _victimId: number?)
 	local recipe = RECIPES[abilityId] or DEFAULT
 
 	-- The casting kart lurches for everyone watching, reduced-motion included: it's the kart's own
@@ -205,13 +207,12 @@ function AbilityCameraFX.play(ownerId: number, abilityId: string, kart: Model?, 
 		apply(recipe, 1, tint)
 		return
 	end
-	if victimId == player.UserId then
-		apply(VICTIM, 1, VICTIM_TINT)
-		-- The lens move alone is over in a beat and reads as a bump. The edge tint is what names it
-		-- as a hit you took; a lasting effect then holds the vignette on from its own window.
-		HitVignette.pulse(VICTIM_TINT, 0.85)
-		return
-	end
+	-- NO VICTIM BRANCH HERE ANY MORE. Being named as the target of a CAST is not the same as having
+	-- been hit: this broadcast reaches every client the moment the ability goes off, so a thrown slime
+	-- washed the victim's screen while the ball was still in the air, and any cast that later missed
+	-- or was blocked washed it for nothing. The victim reaction now rides HitVignette.onHit, which
+	-- fires when a hostile effect window actually OPENS on your own kart — server-stamped, so it can
+	-- neither be early nor land on the wrong person. See the subscription at the foot of this file.
 
 	local world = recipe.world or 0
 	if world <= 0 or not kart or not kart.Parent then return end
@@ -225,5 +226,15 @@ function AbilityCameraFX.play(ownerId: number, abilityId: string, kart: Model?, 
 	-- Squared, so a blast across the track is a tremor rather than a scaled-down copy of standing in it.
 	apply(recipe, world * fade * fade, tint, if d > 1e-3 then (to - from).Unit else nil)
 end
+
+-- THE VICTIM REACTION, driven by what actually landed on you rather than by what someone cast at you.
+-- Weight rides through as the dose, so a stun hits the lens harder than a slow — the vignette already
+-- scales its own tint the same way, and the two now agree because they read one signal.
+HitVignette.onHit(function(_color: Color3, weight: number)
+	if reducedMotion() or not player then
+		return
+	end
+	apply(VICTIM, math.clamp(weight, 0.35, 1), VICTIM_TINT)
+end)
 
 return AbilityCameraFX

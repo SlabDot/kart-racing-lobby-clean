@@ -44,14 +44,12 @@ local ShopWheels = {}
 -- ("Basic Skin Wheel" today) and belongs to the designer; the name is the contract.
 local CRATE_BY_NAME = {
 	["Basic Wheel"] = "crate_basic",
-	["Golden Wheel"] = "crate_gold",
-}
-local CRATE_BY_TITLE = {
-	["Basic Wheel"] = "crate_basic",
 	["Basic Skin Wheel"] = "crate_basic",
+	["Golden Wheel"] = "crate_gold",
 	["Exclusive Wheel"] = "crate_gold",
 	["Exclusive Skin Wheel"] = "crate_gold",
 }
+local CRATE_BY_TITLE = CRATE_BY_NAME
 local CRATE_ORDER = { "crate_basic", "crate_gold" }
 
 -- The wheel on each card idles by FLOATING, not by turning: neither render is centred on its own hub,
@@ -69,7 +67,7 @@ local SHEEN_PULSE, SHEEN_PERIOD = 1.05, 3.2
 -- server rate-limits buys, so an eight-tap loop would be throttled halfway through.
 local BULK_TIERS = { 1, 3, 5 }
 
--- What each wheel is bought WITH. The Basic Wheel is the Volts crate and the Exclusive one is paid for,
+-- What each wheel is bought WITH. The Basic Skin Wheel is the Volts crate and the Exclusive one is paid,
 -- which is what stops the second shelf being the same purchase at a second price. A Robux tier is its
 -- own dashboard product (ShopConfig, shelf "wheels"): a quantity cannot ride a purchase prompt, so the
 -- bulk tiers are three products rather than one bought three times.
@@ -539,6 +537,12 @@ function ShopWheels.bind(section: GuiObject, hooks: Hooks?)
 			continue
 		end
 		card.Visible = true
+		-- The card wears the item's own name (after the lookup above has read the authored text), so
+		-- renaming a wheel is one edit in ItemConfig rather than one per surface it appears on.
+		local item = ItemConfig.get(crateId)
+		if title and title:IsA("TextLabel") and item then
+			title.Text = item.name
+		end
 
 		local products = CRATE_PRODUCT[crateId]
 		if not (products or ItemShopConfig.costOf(crateId)) then

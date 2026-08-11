@@ -20,6 +20,7 @@ export type Handle = { detach: () -> () }
 
 local VELOCITY_THRESHOLD = 5
 local ANCHORS = { "EndTrail1", "EndTrail2" }
+
 -- Authored anchor heights are inconsistent per kart -- some sit BELOW their own tyre contact patch,
 -- so the ribbon renders inside the road. Ride a fixed height over each kart's measured contact
 -- plane instead of trusting the authored Y. Clearance covers suspension compression, which pulls
@@ -115,7 +116,57 @@ function WheelTrails.ready(kartModel: Model): boolean
 	return assets ~= nil and assets:FindFirstChild("WheelTrails") ~= nil
 end
 
-function WheelTrails.attach(kartModel: Model, state: Types.KartState, kartId: string): Handle
+type Entry = { kartModel: Model, state: Types.KartState, setOn: (boolean) -> () }
+
+-- ONE Heartbeat for every trailing kart rather than one per kart: a full grid opened a dozen
+-- connections that each did the gate's three attribute reads on the same frame, and the lobby held
+-- four open for showcase props whose answer never changed. Bound only while something is watching.
+local watched: { [Entry]: boolean } = {}
+local heartbeat: RBXScriptConnection? = nil
+-- The decision is a speed threshold crossing and a trail's lifetime is measured in whole seconds, so
+-- re-deciding it at render rate buys nothing anybody can see.
+local EVAL_INTERVAL = 1 / 20
+local lastEvalAt = 0
+
+local function evaluate()
+	for entry in watched do
+		local kartModel = entry.kartModel
+		if not kartModel.Parent then
+			continue
+		end
+		-- Cross-layer kart (another match): don't trail for it.
+		if VfxGate.suppressed(kartModel) then
+			entry.setOn(false)
+		else
+			local state = entry.state
+			entry.setOn(state.onGround and math.abs(state.velocity) > VELOCITY_THRESHOLD)
+		end
+	end
+end
+
+local function refreshWatch()
+	local want = next(watched) ~= nil
+	if want == (heartbeat ~= nil) then
+		return
+	end
+	if want then
+		heartbeat = RunService.Heartbeat:Connect(function()
+			local now = os.clock()
+			if now - lastEvalAt < EVAL_INTERVAL then
+				return
+			end
+			lastEvalAt = now
+			evaluate()
+		end)
+	else
+		(heartbeat :: RBXScriptConnection):Disconnect()
+		heartbeat = nil
+	end
+end
+
+-- `static` = this kart is always driving and its gate never moves (a lobby showcase prop): the trails
+-- are switched on once and nothing is watched.
+function WheelTrails.attach(kartModel: Model, state: Types.KartState, kartId: string, static: boolean?): Handle
 	local noop: Handle = { detach = function() end }
 
 	local container = kartModel:FindFirstChild("VFXContainer") :: BasePart?
@@ -205,24 +256,27 @@ function WheelTrails.attach(kartModel: Model, state: Types.KartState, kartId: st
 		end
 	end
 
-	local conn = RunService.Heartbeat:Connect(function()
-		if not bound or not kartModel.Parent then
-			return
-		end
-		-- Cross-layer kart (another match): don't trail for it.
-		if VfxGate.suppressed(kartModel) then
-			setOn(false)
-			return
-		end
-		setOn(state.onGround and math.abs(state.velocity) > VELOCITY_THRESHOLD)
-	end)
+	local entry: Entry? = nil
+	-- A prop that is always driving (the lobby showcase karts) has no state to watch: the answer was
+	-- settled when it was built, and re-asking cost a Heartbeat and the gate's attribute reads every
+	-- frame to arrive back at "on".
+	if static then
+		setOn(true)
+	else
+		entry = { kartModel = kartModel, state = state, setOn = setOn }
+		watched[entry :: Entry] = true
+		refreshWatch()
+	end
 
 	local function detach()
 		if not bound then
 			return
 		end
 		bound = false
-		conn:Disconnect()
+		if entry then
+			watched[entry :: Entry] = nil
+			refreshWatch()
+		end
 		for _, a in created do
 			if a.Parent then
 				a:Destroy()

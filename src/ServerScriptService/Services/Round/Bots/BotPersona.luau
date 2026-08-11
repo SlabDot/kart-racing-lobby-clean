@@ -102,6 +102,21 @@ local function wearableSkins(kartId: string): { any }
 	return out
 end
 
+-- The template name to spawn for a skin the bot has been GIVEN (an owner cameo), or nil when that
+-- skin has no model here — a missing template spawns the plain kart anyway, and nil says so honestly.
+local function wornSkin(kartId: string, skinId: string?): string?
+	if not skinId then
+		return nil
+	end
+	local modelName = KartSkinConfig.modelFor(kartId, skinId)
+	local templates = ReplicatedStorage:FindFirstChild("KartTemplates")
+	if modelName and KartSkinConfig.findTemplate(templates, modelName) then
+		return modelName
+	end
+	warn(`[BotPersona] skin {skinId} has no template for {kartId}; plain kart instead`)
+	return nil
+end
+
 local function rollUser(): string
 	for _ = 1, 40 do
 		local name = pick(BotConfig.NameFirst) .. pick(BotConfig.NameSecond) .. pick(BotConfig.NameSuffixes)
@@ -225,11 +240,20 @@ end
 
 -- Keep only what this bot can really cast, in the given order. Used for a PINNED roster rack, which is
 -- hand-written and gets the same treatment as a kit list.
+-- Warns on what it drops. A PINNED rack is hand-written, so an id that vanishes here is a typo, a
+-- disabled ability or a KitDeny entry — and the symptom is a bot that quietly never uses the thing
+-- the roster says it carries, which reads as a bug in the bot rather than in the config.
+local warnedKit: { [string]: boolean } = {}
+
 function BotPersona.filterKit(ids: { string }, allowed: { string }?): { string }
 	local kit: { string } = {}
 	for _, id in ids do
 		if castable(id, allowed) and not table.find(kit, id) then
 			table.insert(kit, id)
+		elseif not table.find(kit, id) and not warnedKit[id] then
+			warnedKit[id] = true -- once per id per server, not once per bot spawned
+			warn(string.format("[BotPersona] pinned ability %q dropped: unknown, disabled, admin-only,"
+				.. " on BotConfig.KitDeny, or outside this mode's `abilities` list", tostring(id)))
 		end
 	end
 	return kit
@@ -237,18 +261,27 @@ end
 
 -- `tierPool` is the mode's allowed skill tiers (Config/BotConfig.Profiles); empty = all of them.
 function BotPersona.roll(tierPool: { string }?, abilityPool: { string }?): Persona
+	-- Rarely, this bot IS one of the owners: their account, their kart, their admin skin. It outranks
+	-- both the identity pool and the flat kart, and is the only bot allowed to wear a skin.
+	local cameo = if math.random() < BotConfig.OwnerChance then BotIdentity.takeOwner() else nil
 	-- A real account first; it brings a userId (avatar) and that account's outfit with it.
-	local identity = BotIdentity.take()
+	local identity = if cameo then cameo.identity else BotIdentity.take()
 	local user = if identity then identity.user else rollUser()
 	if identity then
 		takenNames[user] = true
 	end
-	local kartId = pick(raceKartIds())
+	local kartId = if cameo then cameo.kartId
+		elseif BotConfig.KartId ~= "" then BotConfig.KartId
+		else pick(raceKartIds())
 
 	local modelName: string? = nil
-	local skins = wearableSkins(kartId)
-	if #skins > 0 and math.random() < BotConfig.SkinChance then
-		modelName = KartSkinConfig.modelFor(kartId, pick(skins).Id)
+	if cameo then
+		modelName = wornSkin(kartId, cameo.skin)
+	elseif BotConfig.SkinChance > 0 and math.random() < BotConfig.SkinChance then
+		local skins = wearableSkins(kartId)
+		if #skins > 0 then
+			modelName = wornSkin(kartId, pick(skins).Id)
+		end
 	end
 
 	local rigs = rigNames()

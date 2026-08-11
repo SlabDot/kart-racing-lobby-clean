@@ -53,6 +53,21 @@ function AbilityShopConfig.priceOf(id: string): number
 	return AbilityShopConfig.Prices[id] or AbilityShopConfig.DefaultPrice
 end
 
+-- Ability pickers sort by tier and then alphabetically, which is only a tiebreak — it put the three
+-- starters, all Common, in the order Jump / Nitro / Shield. They are taught and read Nitro-first
+-- (TutorialConfig teaches that order: go fast, then get over something, then survive something), so
+-- pin them. An id listed here sorts ahead of every unlisted one, in this order.
+AbilityShopConfig.PinnedOrder = { "NitroBoost", "Jump", "Shield" }
+
+local pinRanks: { [string]: number } = {}
+for i, id in AbilityShopConfig.PinnedOrder do
+	pinRanks[id] = i
+end
+
+function AbilityShopConfig.pinRank(id: string): number?
+	return pinRanks[id]
+end
+
 -- Lazy, and the only require in this file that isn't a config: the ability CATALOGUE pulls in every
 -- ability module, and most callers here only want a price. Load-order matters too — this config is
 -- required from Config/, which resolves before Scripts/.

@@ -13,6 +13,8 @@
 		Analytics.reward(player, kind, id, source)           -- a grant with no currency in it
 		Analytics.levelUp(player, scope, level, id?)         -- account or per-kart
 		Analytics.custom(player, eventName, value?, fields?)
+		Analytics.markTeleport(player)                      -- a departure that is a teleport, not a quit
+		Analytics.matchPlayed(player)                       -- one race finished, counted per session
 
 	Remotes:
 		Telemetry (C->S) funnel, stepName, fields  -- UI-only steps, allowlisted by AnalyticsConfig
@@ -57,6 +59,15 @@ local ZoneService: any = nil
 
 local sessions: { [Player]: { [string]: string } } = {}
 local seen: { [Player]: { [string]: true } } = {}
+
+-- Per-connection state behind the Session funnel + the SessionEnd event, all cleared on
+-- PlayerRemoving. `stage` is the furthest Session step reached; it is what makes a departure
+-- readable, since "left at CharacterSpawned" and "left after ScreenLifted" are opposite problems.
+local joinedAt: { [Player]: number } = {}
+local stage: { [Player]: string } = {}
+local stageStep: { [Player]: number } = {}
+local matchesPlayed: { [Player]: number } = {}
+local teleporting: { [Player]: true } = {}
 
 local function funnelOf(name: string): AnalyticsConfig.Funnel
 	local funnel = AnalyticsConfig.Funnels[name]
@@ -151,6 +162,12 @@ function Analytics.funnel(player: Player, funnelName: string, stepName: string, 
 		error(`[Analytics] "{funnelName}" is a one-time funnel -- use Analytics.onboarding`)
 	end
 	local step = stepOf(funnelName, stepName)
+
+	-- The Session ladder's high-water mark is recorded HERE and not at the call sites, because one of
+	-- its steps (ScreenLifted) arrives over the client remote and lands in this function only.
+	if funnelName == "Session" and step > (stageStep[player] or 0) then
+		stageStep[player], stage[player] = step, stepName
+	end
 
 	local sessionId = Analytics.sessionId(player, funnelName)
 	if step == 1 then
@@ -301,15 +318,59 @@ local function deviceOf(player: Player): string
 	return if typeof(device) == "string" then device else "unknown"
 end
 
+-- A player the server is SENDING somewhere — a match server, the tutorial hub, back home from one.
+-- They have not left the experience, so their departure must not be counted as one: without this the
+-- queue reads as the biggest exit in the game. Called at every server-issued teleport.
+function Analytics.markTeleport(player: Player)
+	teleporting[player] = true
+end
+
+-- The mark has to be undone when the teleport FAILS, or a player who stayed put keeps it for the rest
+-- of the session and their real quit is silently dropped — the one departure most worth seeing, since
+-- a failed teleport is a good reason to leave.
+function Analytics.clearTeleport(player: Player)
+	teleporting[player] = nil
+end
+
+-- Bumped next to the Races increment in Match.payout. Per SESSION on purpose: the profile already
+-- holds the lifetime count, and the thing no lifetime counter can answer is how many races a single
+-- sitting is worth.
+function Analytics.matchPlayed(player: Player)
+	matchesPlayed[player] = (matchesPlayed[player] or 0) + 1
+end
+
+-- Leaving is an EVENT, not a Session step, and it cannot be one: Roblox auto-completes every earlier
+-- step when a later one lands, so a "Left" step would backfill the whole boot ladder for exactly the
+-- players who quit DURING the boot — erasing the drop-off the funnel exists to measure. The stage
+-- they got to says the same thing without lying about the steps.
+-- Value is whole minutes connected, so the dashboard's average IS the average session length.
+local function logSessionEnd(player: Player)
+	if teleporting[player] then
+		return
+	end
+	local started = joinedAt[player]
+	local minutes = if started then math.floor((os.clock() - started) / 60) else 0
+	Analytics.custom(player, "SessionEnd", minutes, {
+		stage[player] or AnalyticsConfig.SESSION_STAGE_NONE,
+		AnalyticsConfig.countBucket(matchesPlayed[player] or 0),
+		deviceOf(player),
+	})
+end
+
 -- The steps that fall straight out of state this service can already see, hooked here rather than
 -- sprinkled through the services that own that state -- none of them would otherwise mention
 -- analytics at all.
 local function bindLifecycle(player: Player)
+	joinedAt[player] = os.clock()
+	Analytics.funnel(player, "Session", "Joined")
+
 	player.CharacterAdded:Connect(function()
 		Analytics.onboarding(player, "LobbySpawn")
+		Analytics.funnel(player, "Session", "CharacterSpawned")
 	end)
 	if player.Character then
 		Analytics.onboarding(player, "LobbySpawn")
+		Analytics.funnel(player, "Session", "CharacterSpawned")
 	end
 
 	-- The showroom, not the zone: the garage is also reachable from training, where Training
@@ -349,6 +410,7 @@ function Analytics:Start()
 	DataService.ProfileLoaded:Connect(function(player: Player)
 		Analytics.onboarding(player, "Joined", { device = deviceOf(player) })
 		Analytics.onboarding(player, "ProfileLoaded")
+		Analytics.funnel(player, "Session", "ProfileLoaded")
 	end)
 
 	ZoneService.Changed:Connect(function(player: Player, zone: string)
@@ -361,8 +423,14 @@ function Analytics:Start()
 	end)
 
 	Players.PlayerRemoving:Connect(function(player)
+		logSessionEnd(player) -- before the clear: it reads every table below
 		sessions[player] = nil
 		seen[player] = nil
+		joinedAt[player] = nil
+		stage[player] = nil
+		stageStep[player] = nil
+		matchesPlayed[player] = nil
+		teleporting[player] = nil
 	end)
 end
 

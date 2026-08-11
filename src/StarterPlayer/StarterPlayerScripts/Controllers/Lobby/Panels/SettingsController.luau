@@ -51,7 +51,7 @@ local GEAR_ICON = "rbxassetid://123740137636907"
 local GEAR_ICON_SCALE = 0.7
 local GEAR_ICON_SIZE = 44 -- stock widget size; larger overlapped neighbouring topbar icons
 local GEAR_ORDER = 2 -- keeps the screen corner; NetInfoController's readout takes 1, to its left
-local HUD_SCALE_MIN, HUD_SCALE_MAX = 0.5, 1.5 -- slider 0..1 maps here; the midpoint is authored size
+-- (The HUD/menu size sliders that used to consume a 0.5..1.5 range are disabled — see applyAll.)
 -- Half, so the slider has room to go UP as well as down. Read in TWO places (the row below and
 -- applyAll's fallback); a mismatch shows up as the panel disagreeing with what you hear.
 local SFX_DEFAULT = 0.5
@@ -116,8 +116,11 @@ local TABS = {
 	} },
 	{ name = "Interface", rows = {
 		{ kind = "header", inst = "Header" },
-		{ kind = "slider", inst = "HudScaleHud", pref = "HudScaleHud", default = 0.5 },
-		{ kind = "slider", inst = "HudScaleMenu", pref = "HudScaleMenu", default = 0.5 },
+		-- OFF until the size settings are designed properly. Left in the table rather than deleted so
+		-- the authored rows are actively HIDDEN (a row this file never mentions is one nobody switches
+		-- off — it just sits in the panel, wired to nothing) and so turning them back on is one word.
+		{ kind = "slider", inst = "HudScaleHud", pref = "HudScaleHud", default = 0.5, disabled = true },
+		{ kind = "slider", inst = "HudScaleMenu", pref = "HudScaleMenu", default = 0.5, disabled = true },
 		{ kind = "toggle", inst = "ControlHints", pref = "ControlHints", default = true },
 		{ kind = "toggle", inst = "ReducedMotion", pref = "ReducedMotion", default = false },
 		{ kind = "toggle", inst = "StockNotifications", pref = "StockNotifications", default = true },
@@ -417,11 +420,13 @@ local function applyAll()
 	-- Camera FOV (Setting_Fov), the lobby day/night choice (Setting_LobbyTime) and shake strength
 	-- (Setting_CameraShake) are owned by CameraFov, LightingController and CameraShake, which watch
 	-- their attribute themselves; nothing to apply here.
-	local function mapScale(frac: number): number
-		return HUD_SCALE_MIN + frac * (HUD_SCALE_MAX - HUD_SCALE_MIN)
-	end
-	HudScale.setGroupScale("hud", mapScale(getNumber("HudScaleHud", 0.5)))
-	HudScale.setGroupScale("menu", mapScale(getNumber("HudScaleMenu", 0.5)))
+	-- SIZE SLIDERS ARE OFF (their rows carry `disabled` in TABS): both groups sit at the authored size.
+	-- PINNED, not merely unapplied — anyone who moved a slider before it was switched off still carries
+	-- the saved value, and leaving it unread would strand them at a scale with no row left to undo it.
+	-- To restore: drop `disabled` from the two rows and map the 0..1 slider back onto 0.5..1.5, where
+	-- the midpoint is authored size.
+	HudScale.setGroupScale("hud", 1)
+	HudScale.setGroupScale("menu", 1)
 	UIAnim.setReduced(getBool("ReducedMotion", false))
 end
 
@@ -963,6 +968,12 @@ local function bindRows()
 				if row.slot == nil then
 					warn(string.format("[Settings] authored row %q missing from Content.%s", tostring(row.inst), tab.name))
 				end
+				continue
+			end
+			if row.disabled then
+				-- Hidden AND unwired: nothing reads its pref, so a stale saved value cannot act. The
+				-- list layout skips invisible children, so the tab closes up with no gap.
+				frame.Visible = false
 				continue
 			end
 			frame.Visible = true -- rows stay on inside their group; the GROUP is what a tab toggles

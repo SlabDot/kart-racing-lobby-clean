@@ -14,6 +14,13 @@
 	The `text` a payload carries is deliberately DROPPED here rather than trusted, so no config edit or
 	server change can put prose back on a racing player's screen.
 
+	WHEN, NOT HOW LONG. Every cue here is a DRIVING cue, so the client gates them on the race PHASE
+	(RoundPhase, an event the round already broadcasts) rather than on any timer. One that arrives too
+	early is held until its phase starts and dropped if that never comes; leaving those phases takes
+	whatever is on screen down. The previous version polled for the ability bar with a wall-clock
+	timeout and, on timing out, drew the cue anyway — which put a throttle key cap over the ability
+	picker.
+
 	AUTHORED, NOT BUILT. If StarterGui.TutorialUI exists this drives it and touches nothing else; the
 	structure it looks for is in docs/tutorial.md. Without it a key cue falls back to a glyph-only
 	Notice toast and a slot cue is carried entirely by the card pulse.
@@ -32,8 +39,10 @@ local UIAnim = Import("UIAnim")
 local UiSound = Import("UiSound")
 local AbilityHUD = Import("AbilityHUD")
 local KeyHint = Import("KeyHint")
+local Pointer = Import("Pointer")
 local Log = Import("Scripts/Log")
-local UI = Import("UI")
+local TutorialConfig = require(game:GetService("ReplicatedStorage").Config:WaitForChild("TutorialConfig"))
+local KeybindConfig = require(game:GetService("ReplicatedStorage").Config:WaitForChild("KeybindConfig"))
 
 local TutorialController = {}
 
@@ -61,6 +70,60 @@ local bound = false
 local cueToken = 0
 local liveAction: string? = nil
 local cuePulseStop: (() -> ())? = nil
+-- Stops the Pointer sitting on a touch control. Held so the cue that raised it can take it down; the
+-- ability card's pointer belongs to AbilitySlots and is cleared through AbilityHUD.highlight(nil).
+local touchPointStop: (() -> ())? = nil
+
+-- TOUCH: point at the button, because there is no key to name. KeyHint refuses on a phone (it would be
+-- drawing a keyboard cap for a keyboard that isn't there), and this is the fallback its header has
+-- always promised. The click icon goes ON the control, which is the whole idea behind Pointer — a
+-- cursor tapping the gas pedal IS the instruction, where a glyph anywhere else has to be decoded and
+-- then mapped onto the screen by a first-timer who is already driving.
+-- Returns false when the action has no on-screen control, so the caller can keep falling back.
+local function pointAtTouchControl(action: any, seconds: number): boolean
+	-- A combo entry may itself be a list ("any one of these"), which names no single control.
+	if type(action) ~= "string" then
+		return false
+	end
+	local ok, TouchControls = pcall(Import, "TouchControls")
+	local control = if ok and type(TouchControls) == "table" then TouchControls.controlFor(action) else nil
+	if not control then
+		return false
+	end
+	if touchPointStop then
+		touchPointStop()
+	end
+	-- CENTRED on the control, not hung off a corner. A corner is right for a menu card, where the icon
+	-- has the whole panel to lean into; a driving pedal has screen EDGE on two sides, so an icon at its
+	-- top-right corner floats off into the road above the button on a phone — where the pad is a much
+	-- larger share of a much smaller screen. In the middle it reads as "tap here" and cannot drift off
+	-- the thing it names. Pointer sizes a centred icon to fit the button (INSIDE_MAX).
+	local stop = Pointer.attention(control, { place = "center" })
+	touchPointStop = stop
+	task.delay(seconds, function()
+		-- Identity, not a token: `touchPointStop` is only this closure while THIS cue still owns the
+		-- pointer. A newer cue replaced it, or a retire cleared it, and either way the expiry of the
+		-- one that has already been taken down must not reach through and clear its successor.
+		-- isOn as well, because Pointer is a SINGLETON shared with the ability card's highlight
+		-- (AbilitySlots raises its own attention): a lesson that starts inside this cue's window owns
+		-- the icon now, and stop() ends with a global clear that would take the card's pointer with it.
+		if touchPointStop == stop then
+			touchPointStop = nil
+			if Pointer.isOn(control) then
+				stop()
+			end
+		end
+	end)
+	Log.printf("[Tutorial/client] touch cue | action=%s -> %s", action, control.Name)
+	return true
+end
+
+local function clearTouchPoint()
+	if touchPointStop then
+		touchPointStop()
+		touchPointStop = nil
+	end
+end
 
 -- Resolve the authored panel once. Absent is a supported state, not an error: every channel falls
 -- back to Notice so the tutorial ships before the art does.
@@ -130,28 +193,83 @@ end
 -- cap drawn during that lands on a screen the player is not looking at yet, and is gone by the time
 -- they are. The AbilityBar going Visible is the honest "the HUD has arrived" signal — it is the last
 -- thing to fly in, and it is a fact rather than a guess at how long the move takes on this machine.
-local HUD_WAIT = 12
-local HUD_POLL = 0.15
+-- THE PHASE GATE. Every cue this tutorial draws is a DRIVING cue, so none of them belong over the
+-- vote, the ability picker or the results screen. `RoundPhase` is an event the round already
+-- broadcasts, so this is never a guess about timing.
+--
+-- It replaced a poll that watched for the ability bar with a wall-clock timeout and, on timing out,
+-- drew the cue ANYWAY — which is exactly how a throttle key cap ended up over the ability picker.
+-- A cue that misses its moment is now dropped rather than shown late: a driving instruction that
+-- arrives after the moment it described is worse than silence.
+local currentPhase: string? = nil
+-- Cues waiting for a phase they are allowed in. Each carries its own deadline, so one that never gets
+-- its moment expires on its own rather than queueing behind the next.
+type Held = { payload: any, deadline: number }
+local heldCues: { Held } = {}
 
-local function awaitHud(): boolean
-	local deadline = os.clock() + HUD_WAIT
-	while os.clock() < deadline do
-		local bar = UI.get("AbilityBar")
-		if bar and bar:IsA("GuiObject") and bar.Visible then
-			return true
-		end
-		task.wait(HUD_POLL)
-	end
-	-- Timed out: show it anyway. A cue the player might not be looking at beats no cue at all, and a
-	-- HUD that never arrives is a bigger problem than this one.
-	Log.print("[Tutorial/client] HUD never appeared; showing the cue regardless")
-	return false
+local function allowedPhases(payload: any): { string }
+	local list = payload and payload.phases
+	return if type(list) == "table" and #list > 0 then list else TutorialConfig.CuePhases
 end
 
--- Bumped by EVERY key cue, so a combo still waiting on the HUD knows it has been superseded.
+local function phaseAllows(payload: any): boolean
+	local phase = currentPhase
+	if not phase then
+		return false -- no phase yet: this is the lobby, or the round has not spoken
+	end
+	return table.find(allowedPhases(payload), phase) ~= nil
+end
+
+-- Bumped by EVERY key cue, so anything still held knows it has been superseded.
 local keyToken = 0
 
-local function drawCue(payload: any)
+local drawCue -- forward declared: the phase watcher below flushes through it
+
+-- Take down whatever is ON SCREEN. Called when the race leaves the phases a cue was allowed in, so a
+-- key cap cannot survive into the results.
+--
+-- It does NOT touch the held queue. Entering a disallowed phase is the normal road to an allowed one
+-- — Selection and Loading both sit between the cue being fired and the countdown it is meant for —
+-- so clearing the queue here threw away the grid cue on its way to the grid. Held cues expire on
+-- their own deadlines and nothing else may drop them.
+local function retireAll()
+	keyToken += 1
+	KeyHint.hide()
+	clearTouchPoint()
+	AbilityHUD.highlight(nil)
+end
+
+local function onPhase(payload: any)
+	local phase = if type(payload) == "table" then payload.phase else nil
+	if type(phase) ~= "string" or phase == currentPhase then
+		return
+	end
+	currentPhase = phase
+	Log.printf("[Tutorial/client] phase = %s (%d held)", phase, #heldCues)
+	local now = os.clock()
+	local keep: { Held } = {}
+	local flush: { any } = {}
+	for _, held in heldCues do
+		if now > held.deadline then
+			Log.printf("[Tutorial/client] held cue %s EXPIRED before its phase",
+				tostring(held.payload.id))
+		elseif phaseAllows(held.payload) then
+			table.insert(flush, held.payload)
+		else
+			table.insert(keep, held)
+		end
+	end
+	heldCues = keep
+	for _, p in flush do
+		drawCue(p)
+	end
+	-- Left every phase a driving cue is allowed in (the race ended, or we are back in a menu).
+	if not table.find(TutorialConfig.CuePhases, phase) then
+		retireAll()
+	end
+end
+
+function drawCue(payload: any)
 	keyToken += 1
 	-- THE SHOWCASE: point at the real ability card and stop there. The card carries its own key badge,
 	-- so a second glyph elsewhere on screen would be the same lesson competing with itself. The pulse
@@ -163,6 +281,18 @@ local function drawCue(payload: any)
 		AbilityHUD.highlight(slot)
 		if slot then
 			UiSound.play(UiSound.TICK, CUE_VOLUME, CUE_PITCH)
+			-- ...AND THE BUTTON, on a device that has one. The card pulse says WHICH ability; it cannot
+			-- say WHICH KEY, and a first-timer who has never pressed one does not read the badge on a
+			-- card they are seeing for the first time while driving. This used to be left to the badge
+			-- alone on the grounds that two things asking for the eye is how a screen stops being read —
+			-- true of two things saying the same thing, which these are not: the pulse points, the cap
+			-- presses itself. On touch there is no key and the card IS the button, so the pulse (with
+			-- Pointer's click icon, raised by AbilitySlots) is already the whole instruction.
+			-- press, not show: an ability fires on the keystroke and does nothing while held, and the
+			-- cap's animation is what a first-timer copies.
+			if TutorialConfig.ShowSlotKeyCue ~= false then
+				KeyHint.press(KeybindConfig.abilityAction(slot), tonumber(payload.duration) or CUE_DEFAULT)
+			end
 		end
 		return
 	end
@@ -173,29 +303,16 @@ local function drawCue(payload: any)
 	-- cannot show it has nothing useful to say instead.
 	if type(payload.actions) == "table" and #payload.actions > 0 then
 		local duration = tonumber(payload.duration) or CUE_DEFAULT
-		local token = keyToken
-		local function present()
-			-- A newer cue landed while we were waiting for the HUD (the GO cue, most likely). Drop
-			-- this one rather than drawing the previous instruction over the current one.
-			if token ~= keyToken then
-				Log.print("[Tutorial/client] combo cue superseded while waiting for the HUD")
-				return
-			end
-			if KeyHint.show(payload.actions, duration, payload.release, payload.next) then
-				UiSound.play(UiSound.TICK, CUE_VOLUME, CUE_PITCH)
-			else
-				-- Not table.concat: an entry may be a nested "any one of these" group, and concat
-				-- throws on a table. The signature KeyHint logs is the readable one anyway.
-				Log.printf("[Tutorial/client] combo cue DROPPED on %s", InputMode.bindDevice())
-			end
-		end
-		if payload.awaitHud == true then
-			task.spawn(function()
-				awaitHud()
-				present()
-			end)
+		if KeyHint.show(payload.actions, duration, payload.release, payload.next) then
+			UiSound.play(UiSound.TICK, CUE_VOLUME, CUE_PITCH)
+		elseif pointAtTouchControl(payload.actions[1], duration) then
+			-- A phone cannot draw two keys held together, but the FIRST one is the one that matters:
+			-- every combo here is "hold this, then that", and the pedal is where the hold starts.
+			UiSound.play(UiSound.TICK, CUE_VOLUME, CUE_PITCH)
 		else
-			present()
+			-- Not table.concat: an entry may be a nested "any one of these" group, and concat throws
+			-- on a table. The signature KeyHint logs is the readable one anyway.
+			Log.printf("[Tutorial/client] combo cue DROPPED on %s", InputMode.bindDevice())
 		end
 		return
 	end
@@ -220,8 +337,16 @@ local function drawCue(payload: any)
 		UiSound.play(UiSound.TICK, CUE_VOLUME, CUE_PITCH)
 		return
 	end
-	-- No key on this device (steering on a stick, anything on touch): the authored panel if there is
-	-- one, else a glyph toast.
+	-- TOUCH FIRST, ahead of both fallbacks below. They draw `glyph`, and on a phone that glyph is
+	-- Keybinds' "⊙" — a marker meaning "this action has a touch control somewhere", which as an
+	-- instruction to a first-timer is a dot with no address. The control it is talking about is on
+	-- screen; point at that instead.
+	if pointAtTouchControl(payload.action, duration) then
+		UiSound.play(UiSound.TICK, CUE_VOLUME, CUE_PITCH)
+		return
+	end
+	-- No key on this device (steering on a stick) and no button to point at: the authored panel if
+	-- there is one, else a glyph toast.
 	if not (cueFrame and cueKey) then
 		Notice.flash(glyph, { duration = duration })
 		UiSound.play(UiSound.TICK, CUE_VOLUME, CUE_PITCH)
@@ -306,6 +431,13 @@ local function onPayload(payload: any)
 	elseif kind == "speak" then
 		-- The server has no caller for this, and a sentence mid-race is the one thing this tutorial
 		-- must never do. Swallowed rather than removed, so an old sender degrades to silence.
+	elseif not phaseAllows(payload) then
+		-- Not a moment this cue may be drawn in. HELD with its own deadline rather than dropped now:
+		-- the server fires `grid` as soon as the kart exists, which is a phase or two before the
+		-- player is looking at the road.
+		table.insert(heldCues, { payload = payload, deadline = os.clock() + TutorialConfig.CueHoldTimeout })
+		Log.printf("[Tutorial/client] cue %s HELD | phase=%s wants={%s}",
+			tostring(payload.id), tostring(currentPhase), table.concat(allowedPhases(payload), ", "))
 	elseif payload.slot ~= nil or payload.clearHud == true then
 		drawCue(payload) -- the card pulse is its own channel; queueing it behind a glyph delays a lesson
 	else
@@ -324,6 +456,11 @@ function TutorialController:Start()
 	-- TutorialService:Init.
 	task.spawn(function()
 		Network.OnClientEvent("TutorialCue"):Connect(onPayload)
+	end)
+	-- The phase gate. Bound here rather than in Init for the same reason the cue remote is: the round
+	-- creates it, and this controller can load first.
+	task.spawn(function()
+		Network.OnClientEvent("RoundPhase"):Connect(onPhase)
 	end)
 
 	-- Someone who picks up a controller mid-race must not be left reading a key they no longer have.

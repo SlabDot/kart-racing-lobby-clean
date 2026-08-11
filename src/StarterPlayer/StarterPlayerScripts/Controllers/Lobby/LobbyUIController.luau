@@ -29,6 +29,7 @@ local Transitions = require(Controllers:WaitForChild("Shared"):WaitForChild("Tra
 local MenuManager = require(Controllers:WaitForChild("Shared"):WaitForChild("MenuManager"))
 local PadHint = require(Controllers:WaitForChild("Shared"):WaitForChild("PadHint"))
 local UI = require(Controllers:WaitForChild("Shared"):WaitForChild("UI"))
+local WheelReveal = require(Controllers:WaitForChild("Rewards"):WaitForChild("WheelReveal"))
 
 local LobbyUIController = {}
 
@@ -549,10 +550,34 @@ end
 -- them, so a crate that starts dropping karts or ability skins needs nothing here.
 -- A roll it couldn't grant (duplicate skin, full stack) pays Volts instead and says so: a card
 -- naming something the player didn't receive is the whole reason the refund exists.
+--
+-- THE WHEEL IS THE REVEAL. The flat card below is only what happens when the world one cannot play --
+-- no camera, or the wheel asset is missing from the place. `play` answers that itself, so this asks it
+-- rather than trying to work out the conditions a second time.
 local function reveal(extra: any)
 	local rewards = if type(extra.rewards) == "table" then extra.rewards else {}
 	local first = rewards[1]
 	if not first then
+		return
+	end
+	-- Every Volt this open paid: the ones the wheel rolled AS the prize, and the ones a duplicate was
+	-- worth. The reveal holds the wallet back for the total and lets it land at the end.
+	local volts = 0
+	for _, entry in rewards do
+		if entry.kind == "Volts" then
+			volts += tonumber(entry.qty) or 0
+		end
+	end
+	-- `crate` is which WHEEL was opened: it picks the shell, so an Exclusive throws the golden one
+	-- whatever it rolled.
+	local info = { duplicate = first.duplicate, refund = extra.refund, volts = volts, crate = extra.crateId }
+	if WheelReveal.play(first, nil, info) then
+		-- Get off the screen: the payoff is a wheel thrown on the floor in front of you, and you opened
+		-- this from inside a full-screen panel that is standing directly between you and it. Everything,
+		-- not the "panel" group — the item card you pressed Open on is a layered menu of its own and
+		-- would otherwise be left sitting over the reveal. Only on YOUR reveal: someone else's landing
+		-- nearby must never close the shop you are in the middle of using.
+		MenuManager.closeAll()
 		return
 	end
 	local look = CatalogKinds.look(first)

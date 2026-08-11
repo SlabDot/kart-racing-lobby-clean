@@ -41,6 +41,7 @@ local RateLimit = require(Shared.RateLimit)
 local MatchLayer = require(Shared.MatchLayer)
 local MatchModes = require(Config.MatchModes)
 local MatchmakingConfig = require(Config.MatchmakingConfig)
+local Log = require(game:GetService("ReplicatedStorage").Scripts.Log)
 local Import = require(script:FindFirstAncestor("Services").Import)
 local MatchService = Import("MatchService")
 local MatchLaunch = Import("MatchLaunch")
@@ -466,6 +467,14 @@ end
 -- search they didn't start.
 function MatchmakingService.EnqueueGroup(players: { Player }, modeId: string, channel: string?): boolean
 	if not MatchService:IsHubServer() then
+		return false
+	end
+	-- TUTORIAL ONLY. The dedicated tutorial place hosts first races and nothing else: a queue formed
+	-- there would put a player who has just finished the tutorial into an ordinary match on a server
+	-- meant for beginners, and keep them off the main lobby where everyone else is. They go home
+	-- instead (MatchHost.sendHome) when their race ends.
+	if MatchmakingConfig.IsTutorialPlace() then
+		Log.printf("[Matchmaking] queue refused: this is the tutorial place (mode %s)", tostring(modeId))
 		return false
 	end
 	local mode = MatchModes.byId(modeId)

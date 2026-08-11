@@ -50,7 +50,6 @@ export type Context = {
 
 	kartsFolder: Folder,
 	templatesFolder: Folder?,
-	spawnsFolder: Folder?,
 
 	collisionOctree: any,
 	kartGroup: string,
@@ -70,27 +69,6 @@ end
 
 function Lifecycle.new(ctx: Context)
 	local self = {}
-
-	local function claimSpawn(): BasePart?
-		if not ctx.spawnsFolder then return nil end
-		for _, child in ctx.spawnsFolder:GetChildren() do
-			if child:IsA("BasePart") and child:GetAttribute("Busy") ~= true then
-				child:SetAttribute("Busy", true)
-				return child
-			end
-		end
-		return nil
-	end
-
-	local function releaseSpawn(spawnPart: BasePart?)
-		local part = spawnPart
-		if not part then return end
-		-- Deliberately not gated on spawnPart.Parent: a map unloading between claim and release left the
-		-- pad stuck Busy, and map instances are re-parented rather than rebuilt, so it came back unusable.
-		pcall(function()
-			part:SetAttribute("Busy", false)
-		end)
-	end
 
 	-- Build a kart from a template. Caller owns parenting + ownership setup.
 	-- `modelName` (optional) swaps only the DISPLAYED model — a cosmetic MODEL skin (e.g. Kart5's
@@ -280,7 +258,6 @@ function Lifecycle.new(ctx: Context)
 			stats = stats,
 			state = state,
 			world = world,
-			spawnPart = nil,
 			lastInput = nil,
 			unstuckCandidateSince = nil,
 		}
@@ -377,7 +354,6 @@ function Lifecycle.new(ctx: Context)
 		if character then
 			ctx.DriverMount.unmount(character)
 		end
-		releaseSpawn(inst.spawnPart)
 		if inst.octreeNode then
 			inst.octreeNode:Destroy()
 			inst.octreeNode = nil
@@ -482,7 +458,6 @@ function Lifecycle.new(ctx: Context)
 			end
 		end
 
-		local spawnPart: BasePart? = nil
 		local spawnCFrame: CFrame
 		if floorCFrameOverride then
 			-- Measured on the model that will ACTUALLY be built, skin and all: a MODEL SKIN swaps in a
@@ -494,19 +469,12 @@ function Lifecycle.new(ctx: Context)
 			local halfHeight = if template then template:GetExtentsSize().Y / 2 else 0
 			spawnCFrame = floorCFrameOverride + Vector3.new(0, halfHeight, 0)
 		else
-			spawnPart = claimSpawn()
-			if spawnPart then
-				spawnCFrame = spawnPart.CFrame
-			elseif not ctx.spawnsFolder then
-				-- World origin. Harmless in a place whose lobby sits near 0,0,0 — but a mid-match respawn
-				-- with no floor override lands here, ~100k studs from the arena, which reads to the player
-				-- as falling into the void. Loud, because nothing downstream can tell this from a real spawn.
-				warn(string.format("[Lifecycle] %s spawning at WORLD ORIGIN (no spawns folder, no floor override) — if this is mid-match, that is the void", player.Name))
-				spawnCFrame = CFrame.new(0, 5, 0)
-			else
-				warn(string.format("[Lifecycle] No free spawn for %s", player.Name))
-				return
-			end
+			-- World origin. Every real spawn — the grid, training, /cruise — passes a floor override, so
+			-- getting here is a caller that forgot one, and a mid-match respawn landing here is ~100k
+			-- studs from the arena, which reads to the player as falling into the void. Loud, because
+			-- nothing downstream can tell this from a real spawn.
+			warn(string.format("[Lifecycle] %s spawning at WORLD ORIGIN (no floor override) — if this is mid-match, that is the void", player.Name))
+			spawnCFrame = CFrame.new(0, 5, 0)
 		end
 
 		-- A player can only ever own one kart: overwriting ctx.karts[player] below without this ORPHANS
@@ -522,7 +490,6 @@ function Lifecycle.new(ctx: Context)
 
 		local inst = buildKartInstance(kartId, spawnCFrame, modelName)
 		if not inst then
-			releaseSpawn(spawnPart)
 			return
 		end
 
@@ -589,7 +556,6 @@ function Lifecycle.new(ctx: Context)
 		inst.poseOrigin = inst.state.position
 		inst.kartModel:SetAttribute("PoseOrigin", inst.state.position)
 		inst.kartModel.Parent = MatchScene.kartsFolder(resolvedMatchId) or ctx.kartsFolder
-		inst.spawnPart = spawnPart
 
 		ctx.karts[player] = inst
 		KartRegistry.register(inst)

@@ -24,6 +24,8 @@
 
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 
+local TopSpeed = require(ReplicatedStorage.Scripts.Kart.TopSpeed)
+
 local MathUtil = require(ReplicatedStorage.Scripts.Kart.Util.MathUtil)
 local BotConfig = require(ReplicatedStorage.Config.BotConfig)
 local Import = require(script:FindFirstAncestor("Services").Import)
@@ -141,12 +143,11 @@ end
 -- or a tier-3 drift turbo throttled OFF at its base pace and threw the boost away — the one thing that
 -- takes a kart from ~138 to the 230-250 a player actually runs. Reading the live cap is also what
 -- makes the target drop correctly off-road, where surfaceMult is 0.55.
+-- Was a third copy of the sim's top-speed formula. It now shares Scripts/Kart/TopSpeed with the
+-- speedometer, so a change to what raises a kart's ceiling reaches the bots and the HUD together
+-- instead of leaving one of them pacing against a number the kart no longer obeys.
 local function liveTopSpeed(state: any, stats: any): number
-	local coinFactor = 1 + (state.coins or 0) * (stats.CoinTopSpeedBonusPerCoin or 0)
-	local boostBonus = if (state.boostTimer or 0) > 0 then (state.boostMagnitude or 0) else 0
-	local speedMult = state.surfaceSpeedMult or 1
-	return (stats.BaseTopSpeed + boostBonus + (state.sustainBonus or 0) + (state.catchupBonus or 0))
-		* coinFactor * speedMult
+	return TopSpeed.live(state, stats)
 end
 
 -- The bot's tier as its CURRENT form makes it drive. Every number BotPilot reads about skill comes

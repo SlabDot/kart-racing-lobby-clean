@@ -226,6 +226,14 @@ local function onScoreboard(results: any)
 	if isSpectating() then
 		return
 	end
+	-- Neither does a first race. A tutorial is a scripted one-off: there is nothing to replay (the
+	-- beginners mode is not a queueable match) and nothing to leave TO — the server takes them home on
+	-- its own the moment the race is over. Offering the buttons would be offering two dead ends, and
+	-- the second one would be the first button a brand-new player ever pressed. They still get the
+	-- banner and the stat cards; only the way off is left out, because it is automatic.
+	if player:GetAttribute("InTutorial") == true then
+		return
+	end
 	-- Also raised on the PostRace phase packet; doing it here too means the chrome blanks even when the
 	-- screen is driven by a bare Scoreboard (the /testwin dev command). Idempotent either way.
 	UI.setContext("results", true, "RematchBar")

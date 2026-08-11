@@ -6,11 +6,11 @@
 	render empty and pop in while the player is already looking at them. Authored UI art is not
 	swept: those images ship with the screens and are the engine's to load.
 
-	The join screen holds for this (bounded -- see LoadingScreenController.ASSET_HOLD), so the vote
-	and garage open on a warm cache.
+	Warmed from ClientInit, before the loader runs — the earliest point in the boot we control, and
+	all of it time the player is already spending on the loading screen.
 
 	PreloadAsync yields per asset and a dead or private id can stall its batch, so callers must run
-	this OFF a lifecycle thread (LoadingScreenController task.spawns it).
+	this OFF a lifecycle thread (ClientInit task.spawns it).
 
 	API:
 		AssetPreload.warm()               -- idempotent; safe to call from any thread that may yield

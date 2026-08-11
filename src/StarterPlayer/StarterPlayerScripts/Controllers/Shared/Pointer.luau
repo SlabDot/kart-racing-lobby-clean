@@ -18,12 +18,21 @@
 	screen the target is on. It used to parent itself into the target's ScreenGui, which put it inside
 	managed containers like ModalUI whose children's visibility the UI module owns centrally — an
 	unregistered frame there is swept, so the tile pulsed and the icon never appeared. A screen of our
-	own answers to nobody.
+	own answers to nobody — except the exclusive pass, which blanks every screen it does not recognise
+	and so took this one down over the ability picker (the exact same symptom, one level up). "Pointer"
+	is named in UI's alwaysShown for that reason; in exchange the icon mirrors its target's visibility
+	rather than assuming it is safe to draw.
 
 	NEVER PLACED, ALWAYS TRACKED. It reads the target's own AbsolutePosition and AbsoluteSize every
-	frame and sizes itself from the target, so it follows the art through a phone reflow, a slot
-	unlock or a grid rebuild instead of pointing at where the art used to be. That is the whole reason
-	docs/tutorial-design permits an overlay like this at all.
+	frame, so it follows the art through a phone reflow, a slot unlock or a grid rebuild instead of
+	pointing at where the art used to be. That is the whole reason docs/tutorial-design permits an
+	overlay like this at all.
+
+	POSITIONED BY THE TARGET, SIZED BY THE SCREEN. The target decides where the icon parks; the
+	VIEWPORT decides how big it is (a band — see MIN_VIEW/MAX_VIEW). Sizing purely off the target reads
+	as the obvious rule and is wrong at both ends: a big thumb pedal got an icon that covered the
+	button it was pointing at, and a small tile got one nobody could see, on the same screen, in the
+	same race.
 
 	ONE WRITER. The tap is computed in the SAME frame step that does the tracking, rather than by a
 	tween. A tween owns the property it animates and captures a home value when it starts, so a tweened
@@ -35,24 +44,48 @@
 	two callers safe rather than a race.
 ]]
 
+local ContentProvider = game:GetService("ContentProvider")
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local RunService = game:GetService("RunService")
 
 local Log = require(ReplicatedStorage.Scripts.Log)
 local UIAnim = require(script.Parent:WaitForChild("UIAnim"))
+local UI = require(script.Parent:WaitForChild("UI")) -- only to REPORT who is blanking us; never to ask
 
 local Pointer = {}
 
 -- Verified an Image (AssetTypeId 1), not a Decal: a Decal id renders blank here and the failure looks
 -- exactly like the icon "not working". See docs — icon ids must be Image.
-local DEFAULT_IMAGE = "rbxassetid://80991050637971"
+local DEFAULT_IMAGE = "rbxassetid://131280020833324" -- click_icon_fixed_32
 
 local SIZE = 0.62 -- of the target's SHORTER side, so a wide button doesn't get a giant icon
+-- ...AND THEN CLAMPED TO THE SCREEN, as fractions of the shorter viewport side. Sizing purely off the
+-- target is right for "this icon belongs to that thing" and wrong for everything else: the icon is
+-- read by a human eye at a fixed distance from a screen, not by the button. Measured at 1919x1080 the
+-- same rule gave an ability card an 83px icon and a touch GAS PEDAL a 120px one — 62% of a 194px
+-- button, sat on top of the art it was pointing at — purely because a thumb button is bigger than a
+-- card. The band keeps every icon in one readable size class on any screen, and the target only
+-- decides where inside the band it lands.
+-- 0.055-0.085 of 1080 = 59-92px: the ability card (83px) is untouched, the pedals come down to 92px,
+-- and on a phone (~400px short side) the pedal icon lands at ~34px instead of smothering the button.
+local MIN_VIEW = 0.055
+local MAX_VIEW = 0.085
+-- ...and one more cap for an icon placed INSIDE its target (center): it must fit the thing it is
+-- sitting on, whatever the screen says. The band above is about being readable on a display; this is
+-- about the button's own resolution, and when the two disagree the button wins — an icon centred on a
+-- control it overflows has stopped pointing at anything. Only `center` needs it: every other placement
+-- straddles an edge, where overhang is the intent.
+local INSIDE_MAX = 0.66
 -- Where the icon's centre sits, in fractions of the target's own box. The default straddles the
 -- bottom-right corner: over the button enough to belong to it, clear of the middle where the art is.
+-- `topRight` is the touch-control answer: the driving pad lives in the bottom corners of the screen,
+-- so an icon hung off a pedal's BOTTOM-right is both under the thumb that is about to press it and
+-- pushed against the screen edge. Top-right leans back toward the middle of the screen, where there
+-- is room and nothing covering it.
 local PLACE = {
 	corner = Vector2.new(0.84, 0.84),
+	topRight = Vector2.new(0.84, 0.16),
 	top = Vector2.new(0.5, -0.24),
 	bottom = Vector2.new(0.5, 1.24),
 	center = Vector2.new(0.5, 0.5),
@@ -71,6 +104,7 @@ local HALO_ON = true
 local INK = Color3.fromRGB(8, 12, 18)
 
 local screen: ScreenGui? = nil
+local origin: Frame? = nil -- pinned at our local (0,0); see build() — converts AbsolutePosition to Position
 local holder: Frame? = nil
 local motion: Frame? = nil
 local scaler: UIScale? = nil
@@ -79,9 +113,11 @@ local spare: TextLabel? = nil
 local halo: Frame? = nil
 
 local target: GuiObject? = nil
+local hostScreen: ScreenGui? = nil -- the target's own screen, so the icon can follow it off and back on
 local place: Vector2 = PLACE.corner
 local shownAt = 0
 local conn: RBXScriptConnection? = nil
+local pointSeq = 0
 
 -- 0 at rest, 1 at the bottom of the press. Smoothstepped so the two ends ease rather than snap.
 local function tapPhase(t: number): number
@@ -101,11 +137,19 @@ end
 -- scratch each time, so a missed frame or a retarget cannot leave it drifting.
 local function step()
 	local node, frame, move, scale = target, holder, motion, scaler
-	if not (node and frame and move and scale and frame.Visible) then
+	if not (node and frame and move and scale) then
 		return
 	end
 	if not node.Parent then
 		Pointer.clear() -- the art went away (a grid rebuild); do not point at a corpse
+		return
+	end
+	-- FOLLOWS ITS TARGET OFF SCREEN AND BACK. The thing being pointed at can be switched off under us —
+	-- its screen blanked by an exclusive context, the tile hidden mid-deal — and a cursor tapping at a
+	-- card nobody can see is worse than none. Mirrored rather than cleared, because the caller is still
+	-- pointing and the icon has to return with the art.
+	frame.Visible = node.Visible and (hostScreen == nil or (hostScreen :: ScreenGui).Enabled)
+	if not frame.Visible then
 		return
 	end
 	local pos, size = node.AbsolutePosition, node.AbsoluteSize
@@ -126,10 +170,23 @@ local function step()
 	-- did move. Using AbsolutePosition directly instead would have inherited the wobble either way.
 	local centre = pos + size * 0.5
 
-	-- No inset correction: our own ScreenGui sets IgnoreGuiInset, so its coordinate space IS screen
-	-- space and AbsolutePosition can be used as-is. Borrowing the target's screen meant matching
-	-- whatever inset setting it happened to have, which is a bug waiting on a device with a topbar.
-	local box = math.min(resting.X, resting.Y) * SIZE
+	-- Into OUR Position space: `centre` is an AbsolutePosition, and the two differ by our screen's own
+	-- origin (see the probe in build()). Zero on a CoreUI-inset screen, 58px on this one — which is
+	-- precisely why writing AbsolutePosition straight back looked correct for years on some screens.
+	-- Our own screen's box. Full bleed, so this is the whole viewport — no camera lookup needed, and
+	-- the same number on every device regardless of what the target's screen is inset by.
+	local view = if screen then (screen :: ScreenGui).AbsoluteSize else Vector2.zero
+	local shortSide = math.min(view.X, view.Y)
+	local short = math.min(resting.X, resting.Y)
+	local box = short * SIZE
+	if shortSide > 0 then
+		box = math.clamp(box, shortSide * MIN_VIEW, shortSide * MAX_VIEW)
+	end
+	-- Sat ON the target rather than off its edge: it has to fit. This may go under the readability
+	-- floor above, and should — a small button's icon being small is the honest outcome.
+	if place == PLACE.center then
+		box = math.min(box, short * INSIDE_MAX)
+	end
 	local phase = tapPhase(os.clock() - shownAt)
 	-- The press slides toward the target's CENTRE, whichever side the icon is parked on, so it always
 	-- reads as pressing INTO the thing rather than drifting off it.
@@ -138,9 +195,54 @@ local function step()
 	-- Offset from the centre in RESTING units, so the parking spot holds still while the tile pulses.
 	local offset = (place - Vector2.new(0.5, 0.5)) * resting
 
+	local o = if origin then (origin :: Frame).AbsolutePosition else Vector2.zero
 	frame.Size = UDim2.fromOffset(box, box)
-	frame.Position = UDim2.fromOffset(centre.X + offset.X + nudge.X, centre.Y + offset.Y + nudge.Y)
+	frame.Position = UDim2.fromOffset(centre.X + offset.X + nudge.X - o.X, centre.Y + offset.Y + nudge.Y - o.Y)
 	scale.Scale = 1 - TAP_DEPTH * phase
+end
+
+-- Remembered per id: a retarget must not re-ask, and a failure must not be re-tried on every point().
+local verdict: { [string]: boolean } = {}
+
+local function applyVerdict(id: string, ok: boolean)
+	verdict[id] = ok
+	local img, glyph = icon, spare
+	if not (img and glyph) or img.Image ~= id then
+		return
+	end
+	img.Visible = ok
+	glyph.Visible = not ok
+end
+
+-- ASK THE LOADER, NOT A TIMER. The glyph exists because an ImageLabel with a dead id draws nothing,
+-- but the check that swapped it in read IsLoaded two seconds after build — and IsLoaded is false for
+-- an image that simply has not been rendered yet, which is the normal state of an icon that spends
+-- its first frames inside a hidden holder. So a perfectly good asset was retired, permanently (the
+-- check ran once per build), and the tutorial taught with an emoji. PreloadAsync reports the actual
+-- fetch, so only a real failure reaches the fallback.
+local function verify(id: string)
+	local known = verdict[id]
+	if known ~= nil then
+		applyVerdict(id, known)
+		return
+	end
+	task.spawn(function()
+		local probe = Instance.new("ImageLabel")
+		probe.Image = id
+		local status: Enum.AssetFetchStatus = Enum.AssetFetchStatus.Failure
+		local ok = pcall(function()
+			ContentProvider:PreloadAsync({ probe }, function(_, s)
+				status = s
+			end)
+		end)
+		probe:Destroy()
+		local loaded = ok and status == Enum.AssetFetchStatus.Success
+		if not loaded then
+			Log.printf("[Pointer] click icon %s FAILED to load (%s) — drawing the fallback glyph instead. "
+				.. "A group-owned image cannot be used by a place that group does not own.", id, tostring(status))
+		end
+		applyVerdict(id, loaded)
+	end)
 end
 
 -- ITS OWN SCREEN, not the target's. Parenting into whatever ScreenGui the target happened to live in
@@ -157,8 +259,39 @@ local function build()
 	local sg = Instance.new("ScreenGui")
 	sg.Name = "Pointer"
 	sg.ResetOnSpawn = false
+	-- FULL BLEED, always. The icon has to be able to reach anything, including a HUD that deliberately
+	-- sits in the topbar strip (MatchTop). The coordinate mismatch this used to cause is handled by
+	-- the origin probe below rather than by matching the target's insets, which would trade reach for
+	-- correctness and get only half of each.
+	sg.ScreenInsets = Enum.ScreenInsets.None
 	sg.IgnoreGuiInset = true
 	sg.Parent = pg
+
+	-- THE ORIGIN PROBE, and the reason the icon lands where it is aimed.
+	--
+	-- `AbsolutePosition` and `Position` are NOT the same space, and how far apart they are depends on
+	-- the owning ScreenGui. Measured: a child at Position (100,200) reports AbsolutePosition (100,200)
+	-- under CoreUISafeInsets, but (100,142) under None or DeviceSafeInsets — a 58px gap on this
+	-- machine, and larger on a phone. So reading a target's AbsolutePosition and writing it straight
+	-- back as our Position is correct on exactly one kind of screen and silently 58px high on the rest,
+	-- which is what put the hand above the ability cards and the gas pedal (both live in SharedUI,
+	-- DeviceSafeInsets).
+	--
+	-- Rather than derive the offset — GuiService:GetGuiInset() reports (0,0) in Studio while the spaces
+	-- measurably differ, so any arithmetic is untestable where it matters — MEASURE it: a zero-size
+	-- frame pinned at our own local (0,0) reports whatever AbsolutePosition our origin corresponds to.
+	-- Subtracting it converts any AbsolutePosition into our Position space, exactly, on any device and
+	-- for any combination of screens. Self-calibrating and nothing to keep in sync.
+	local probe = Instance.new("Frame")
+	probe.Name = "_Origin"
+	probe.BackgroundTransparency = 1
+	probe.BorderSizePixel = 0
+	probe.Size = UDim2.fromOffset(0, 0)
+	probe.Position = UDim2.fromOffset(0, 0)
+	probe.Visible = false
+	probe.Active = false
+	probe.Parent = sg
+	origin = probe
 
 	local frame = Instance.new("Frame")
 	frame.Name = "_Pointer"
@@ -206,7 +339,7 @@ local function build()
 
 	-- NEVER RENDER NOTHING. If the image fails — moderation, a wrong id, an asset the place cannot use
 	-- — an ImageLabel draws empty and the hint silently does not exist. A glyph underneath it means the
-	-- worst case is a plainer icon rather than no icon, and IsLoaded says which happened.
+	-- worst case is a plainer icon rather than no icon. It stays hidden until verify() says otherwise.
 	local fallback = Instance.new("TextLabel")
 	fallback.Name = "Fallback"
 	fallback.BackgroundTransparency = 1
@@ -237,21 +370,7 @@ local function build()
 
 	holder, motion, scaler, icon, halo, spare = frame, move, uiScale, img, disc, fallback
 
-	-- Give the image a moment to resolve, then say which way it went. Checked once per build, not per
-	-- point(), because the answer cannot change for a given id.
-	task.delay(2, function()
-		if not (img.Parent and fallback.Parent) then
-			return
-		end
-		if img.IsLoaded then
-			Log.print("[Pointer] click icon loaded")
-		else
-			img.Visible = false
-			fallback.Visible = true
-			Log.printf("[Pointer] click icon %s FAILED to load — drawing the fallback glyph instead. "
-				.. "A group-owned image cannot be used by a place that group does not own.", img.Image)
-		end
-	end)
+	verify(img.Image)
 end
 
 -- Above the thing it names, and above the furniture around it. `host + 1` alone was not enough: the
@@ -266,6 +385,31 @@ local function raiseAbove(host: ScreenGui)
 	if sg then
 		sg.DisplayOrder = math.max(host.DisplayOrder + 1, ORDER_FLOOR)
 	end
+end
+
+-- "THE ICON DIDN'T SHOW" HAS THREE CAUSES and they look identical from the outside: it was refused,
+-- it landed somewhere with no size, or it was drawn into a screen that something else switched off.
+-- Only the first was ever logged. This says which, once, a beat after landing — a warn when the icon a
+-- caller believes it raised is not actually on screen, so nobody has to guess again.
+local AUDIT_DELAY = 0.35
+
+local function audit(node: GuiObject, seq: number)
+	task.delay(AUDIT_DELAY, function()
+		local sg, frame = screen, holder
+		if seq ~= pointSeq or target ~= node or not (sg and frame) then
+			return
+		end
+		local line = string.format(
+			"[Pointer] audit %s | screenEnabled=%s visible=%s pos=%s size=%s icon=%s glyph=%s blockedBy=%s",
+			node:GetFullName(), tostring(sg.Enabled), tostring(frame.Visible),
+			tostring(frame.AbsolutePosition), tostring(frame.AbsoluteSize),
+			tostring(icon and icon.Visible), tostring(spare and spare.Visible), tostring(UI.blockedBy(sg)))
+		if sg.Enabled and frame.Visible and frame.AbsoluteSize.X > 0 then
+			Log.print(line)
+		else
+			warn(line)
+		end
+	end)
 end
 
 export type Opts = { image: string?, color: Color3?, place: string?, halo: boolean? }
@@ -334,7 +478,9 @@ function Pointer.point(node: GuiObject?, opts: Opts?)
 		return
 	end
 	if screen and not screen.Parent then
-		screen, holder, motion, scaler, icon, halo = nil, nil, nil, nil, nil, nil -- PlayerGui reset
+		-- PlayerGui reset. `origin` goes with them: a probe belonging to a destroyed screen reports a
+		-- stale AbsolutePosition, which would offset every placement by whatever it last measured.
+		screen, origin, holder, motion, scaler, icon, halo, spare = nil, nil, nil, nil, nil, nil, nil, nil
 	end
 	if not holder then
 		build()
@@ -356,6 +502,7 @@ function Pointer.point(node: GuiObject?, opts: Opts?)
 			if spare then
 				spare.Visible = false
 			end
+			verify(wanted)
 		end
 		-- ImageColor3 MULTIPLIES, so the default has to be white or authored art comes out tinted.
 		icon.ImageColor3 = o.color or Color3.new(1, 1, 1)
@@ -363,11 +510,16 @@ function Pointer.point(node: GuiObject?, opts: Opts?)
 	if halo then
 		halo.Visible = if o.halo ~= nil then o.halo else HALO_ON
 	end
-	local retarget = target ~= node or not frame.Visible
+	-- `conn`, not frame.Visible: the frame now mirrors its target (step), so a target that happens to be
+	-- hidden this instant is not the same thing as "we were cleared".
+	local retarget = target ~= node or conn == nil
 	target = node
+	hostScreen = host
 	if retarget then
 		shownAt = os.clock() -- start the tap on the new subject rather than mid-press
 		frame.Visible = true
+		pointSeq += 1
+		audit(node, pointSeq)
 	end
 	step() -- placed before its first frame, so it never appears at the origin
 	if retarget then
@@ -387,6 +539,7 @@ function Pointer.clear()
 		Log.printf("[Pointer] cleared (was on %s)", (target :: GuiObject).Name)
 	end
 	target = nil
+	hostScreen = nil
 	if holder then
 		holder.Visible = false
 	end

@@ -7,14 +7,13 @@
 	and nothing is logged. It loads fine in Studio for the uploader, which is why this has to be read
 	from a live server, on the account that is actually broken.
 
-	Prints one block per client covering every Animation in ReplicatedStorage. Press F9 -> Client.
+	Off unless the workspace attribute `Kart_AnimProbe` is true. Set it on the live server, rejoin, and
+	read one block per client covering every Animation in ReplicatedStorage (F9 -> Client).
 ]]
 
 local MarketplaceService = game:GetService("MarketplaceService")
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
-
-local Log = require(ReplicatedStorage:WaitForChild("Scripts"):WaitForChild("Log"))
 
 local TIMEOUT = 12 -- generous: a cold asset fetch on a slow client is not a failure
 local TAG = "[AnimProbe]"
@@ -52,10 +51,11 @@ local function pathOf(a: Instance): string
 end
 
 task.spawn(function()
-	-- Opt-in, because this walks every Animation in ReplicatedStorage and loads the lot on the join
-	-- frame. Set the workspace attribute LogVerbose on the live server when you actually want the
-	-- report; it reaches every client and the probe runs from the next join.
-	if not Log.isVerbose() then
+	-- Opt-in on its OWN workspace attribute (Kart_AnimProbe), not on LogVerbose: this loads every
+	-- Animation in ReplicatedStorage on the join frame and then asks the web for the owner of each one
+	-- that failed, which is a couple of hundred requests competing with the loading screen's own
+	-- PreloadAsync. LogVerbose is left on for days at a time; this must be armed deliberately.
+	if workspace:GetAttribute("Kart_AnimProbe") ~= true then
 		return
 	end
 	local anims: { Animation } = {}

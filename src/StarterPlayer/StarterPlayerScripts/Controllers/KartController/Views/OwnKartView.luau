@@ -65,6 +65,7 @@ local TankSlam = Import("TankSlam")
 local KartHaptics = Import("KartHaptics")
 local SkateHop = Import("SkateHop")
 local RemoteContactProvider = require(script.Parent:WaitForChild("RemoteContactProvider"))
+local KartPoseCache = require(script.Parent:WaitForChild("KartPoseCache"))
 local KartDebug = Import("KartDebug")
 local OwnKartViewUnstuck = require(script.Parent:WaitForChild("OwnKartView_Unstuck"))
 local DebugFlags = require(Kart:WaitForChild("Util"):WaitForChild("DebugFlags"))
@@ -237,26 +238,43 @@ function OwnKartView.attach(kartModel: Model, kartId: string): Handle
 	-- a function defined at this point sees it as a nil global -- it compiles and then throws.
 	local groundedVertRate = 0
 
+	-- An attribute write is an engine round-trip plus a changed-signal fan-out, and every attribute
+	-- below is re-published at 60Hz while its value sits still for seconds. Compare first.
+	--
+	-- Seeded from what is ALREADY on the model, not from nil: the value we are about to skip writing
+	-- may be sitting there from the server or a previous mount, and a cache that assumed "unwritten
+	-- means absent" would leave a stale WallRideNormal in place for the rest of the race.
+	local publishedAttrs: { [string]: any } = {}
+	local attrSeeded: { [string]: boolean } = {}
+	local function setIfChanged(name: string, value: any)
+		if not attrSeeded[name] then
+			attrSeeded[name] = true
+			publishedAttrs[name] = kartModel:GetAttribute(name)
+		end
+		if publishedAttrs[name] == value then return end
+		publishedAttrs[name] = value
+		kartModel:SetAttribute(name, value)
+	end
+
 	local function publishContactAttributes()
-		-- Local-only attributes for this client's RemoteContactProvider; client-set
-		-- attrs don't replicate, so cross-client pose goes via KartPoseUpdate below.
+		-- Pose goes to this client's RemoteContactProvider through KartPoseCache, not through five
+		-- SetAttribute calls a tick: it is client-local data with one client consumer, and a client
+		-- attribute write doesn't replicate anyway. Cross-client pose goes via KartPoseUpdate below.
 		local cosA = math.cos(state.velDirAngle)
 		local sinA = math.sin(state.velDirAngle)
 		local velVec = Vector3.new(-cosA * state.velocity, 0, sinA * state.velocity)
-		kartModel:SetAttribute("SnapPosition", state.position)
-		kartModel:SetAttribute("SnapYaw", state.yaw)
-		kartModel:SetAttribute("SnapVelocity", velVec)
 		-- Server clock so a spectator computes a correct time-since-snapshot.
-		kartModel:SetAttribute("SnapTimestamp", workspace:GetServerTimeNow())
-		-- Speed as a LOCAL attribute (non-replicating): the server no longer replicates it (recv hog),
-		-- so the own client publishes it for its own consumers (checkpoint arrow, Karts.getSpeed).
-		kartModel:SetAttribute("Speed", math.round(state.velocity))
-		kartModel:SetAttribute("Drifting", state.drift)
-		kartModel:SetAttribute("OnGround", state.onGround)
-		kartModel:SetAttribute("BoostActive", state.boostTimer > 0)
+		KartPoseCache.publish(kartModel, state.position, state.yaw, velVec, 0, KartPoseCache.serverNow())
+		-- The rest stay attributes: they have consumers outside this pair of modules. Written only on
+		-- CHANGE -- every one of these is a flag that holds for whole seconds at a time, so at 60Hz
+		-- the writes were ~99% re-writes of the value already there.
+		setIfChanged("Speed", math.round(state.velocity))
+		setIfChanged("Drifting", state.drift)
+		setIfChanged("OnGround", state.onGround)
+		setIfChanged("BoostActive", state.boostTimer > 0)
 		-- Wall-ride state for cosmetics and spectator mirroring; normal is the wall face.
-		kartModel:SetAttribute("WallRide", state.wallRideActive)
-		kartModel:SetAttribute("WallRideNormal", state.wallRideNormal)
+		setIfChanged("WallRide", state.wallRideActive)
+		setIfChanged("WallRideNormal", state.wallRideNormal)
 		-- Only a wall hit with real closing speed thuds/sparks; a graze or scrape along
 		-- a wall sets wallHitFlag (for slide/steer) but stays under the FX threshold, so
 		-- barely nudging a wall is silent. Spectators mirror this via the gated pulse.
@@ -705,6 +723,14 @@ function OwnKartView.attach(kartModel: Model, kartId: string): Handle
 	end
 	local lastDebugOn = false
 	local lastHitboxOn = false
+	local debugRodsOn = workspace:GetAttribute("Kart_GroundY") == true
+	local hitboxVizOn = workspace:GetAttribute("Kart_HitboxViz") == true
+	viewTrove:Connect(workspace:GetAttributeChangedSignal("Kart_GroundY"), function()
+		debugRodsOn = workspace:GetAttribute("Kart_GroundY") == true
+	end)
+	viewTrove:Connect(workspace:GetAttributeChangedSignal("Kart_HitboxViz"), function()
+		hitboxVizOn = workspace:GetAttribute("Kart_HitboxViz") == true
+	end)
 	viewTrove:Add(destroyTiltRods)
 	viewTrove:BindToRenderStep(poseBindName, Enum.RenderPriority.Camera.Value - 2, function(dt)
 		if not kartModel.Parent or not rootPart.Parent then return end
@@ -757,10 +783,11 @@ function OwnKartView.attach(kartModel: Model, kartId: string): Handle
 		end
 
 		-- Show/hide the welded debug rods on the P toggle (expose ChassisTilt's PivotOffset).
-		local debugOn = workspace:GetAttribute("Kart_GroundY") == true
-		if debugOn ~= lastDebugOn then
-			lastDebugOn = debugOn
-			if debugOn then
+		-- Both flags below ride change signals rather than a per-frame GetAttribute: they are debug
+		-- toggles that are off for the entire life of a normal session.
+		if debugRodsOn ~= lastDebugOn then
+			lastDebugOn = debugRodsOn
+			if debugRodsOn then
 				ensureTiltRods()
 			else
 				destroyTiltRods()
@@ -769,7 +796,7 @@ function OwnKartView.attach(kartModel: Model, kartId: string): Handle
 
 		-- Hitbox viz: toggle _hitboxViz transparency on workspace.Kart_HitboxViz (H key).
 		-- Local-only debug -- only touch the model on the toggle edge, not every frame.
-		local hitboxOn = workspace:GetAttribute("Kart_HitboxViz") == true
+		local hitboxOn = hitboxVizOn
 		if hitboxOn ~= lastHitboxOn then
 			lastHitboxOn = hitboxOn
 			local hitboxViz = kartModel:FindFirstChild("_hitboxViz") :: BasePart?
@@ -795,8 +822,7 @@ function OwnKartView.attach(kartModel: Model, kartId: string): Handle
 		if not kartModel.Parent then return end
 		-- Run if either viz flag is on; each block in KartDebug.update gates itself.
 		local vizOn = DebugFlags.read("Viz")
-		local groundOn = workspace:GetAttribute("Kart_GroundY") == true
-		if not vizOn and not groundOn then return end
+		if not vizOn and not debugRodsOn then return end
 		KartDebug.update({
 			state = state,
 			stats = stats,

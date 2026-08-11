@@ -15,6 +15,7 @@ local Shared = ReplicatedStorage.Scripts
 local Config = ReplicatedStorage.Config
 local Network = require(Shared.Network)
 local ItemConfig = require(Config.ItemConfig)
+local RarityConfig = require(Config.RarityConfig)
 
 local Controllers = script:FindFirstAncestor("Controllers")
 local DataController = require(Controllers.DataController)
@@ -29,6 +30,18 @@ local Notice = require(SharedUI:WaitForChild("Notice"))
 local BackpackController = {}
 
 local MIN_SLOTS = 28 -- the authored grid is 7 wide; 4 full rows
+
+-- The item art sits at 0.67 of its tile, which leaves more ring than picture. Grown as a MULTIPLE of
+-- the authored size rather than a fixed one, so the designer still owns the icon's shape (it is not
+-- quite square) and this only says "more of it".
+local ICON_REST = 1.2
+
+-- HOVER MOVES THE ICON, NOT THE TILE. The grid cells all but touch (0.127 wide against 0.018 of
+-- padding) and every slot is ZIndex 1, so a tile that grows is drawn over by the neighbour after it --
+-- and in the top row it is cut off outright, because a ScrollingFrame clips its canvas whatever
+-- ClipsDescendants says. The icon has a third of the tile spare around it, so it can lift and swell
+-- inside its own slot and never touch either edge.
+local ICON_HOVER, ICON_PRESS, ICON_LIFT = 1.1, 0.94, 3
 
 local panel: Frame? -- LobbyUI.BackpackPanel; the shared ScreenGui stays Enabled, this drives Visible
 local holder: Frame?
@@ -69,21 +82,43 @@ end
 
 local function fillSlot(face: Frame, itemId: string, item, qty: number)
 	-- The authored Selected/Unselected states already carry the ring (Selected opaque, Unselected
-	-- dimmed); just tint it for rarity and leave its authored ScaledSize thickness alone.
+	-- dimmed); this only dresses it for rarity and leaves its authored ScaledSize thickness alone.
+	--
+	-- The ring wears the TIER'S RAMP, the same `CardArt[tier].rim` at the same angle an ability card's
+	-- stroke wears, rather than one flat rarity colour -- a Legendary wheel in the bag should read as
+	-- the same Legendary the garage and the crate preview show. Colour goes to white underneath: a
+	-- UIGradient multiplies it, so a tint left on there darkens every stop it passes under.
 	local stroke = face:FindFirstChildWhichIsA("UIStroke")
 	if stroke then
-		stroke.Color = ItemConfig.rarityColor(item.rarity)
+		local art = RarityConfig.cardArt(item.rarity)
+		stroke.Color = Color3.new(1, 1, 1)
+		local ramp = stroke:FindFirstChildOfClass("UIGradient") or Instance.new("UIGradient")
+		ramp.Color = art.rim
+		ramp.Rotation = art.rimRotation
+		ramp.Parent = stroke
 	end
 
-	-- Items carry emoji icons, not asset ids, so the authored ImageLabel becomes the emoji's frame.
-	local glyph = Instance.new("TextLabel")
-	glyph.Name = "Glyph"
-	glyph.Size = UDim2.fromScale(1, 1)
-	glyph.BackgroundTransparency = 1
-	glyph.Text = item.icon
-	glyph.TextScaled = true
-	glyph.Font = Enum.Font.GothamBold
-	glyph.Parent = face:FindFirstChild("ItemIcon")
+	-- Real art where the item has some, the emoji where it doesn't -- so the authored ImageLabel is
+	-- either the picture itself or the frame the glyph sits in, never both.
+	local iconSlot = face:FindFirstChild("ItemIcon") :: ImageLabel?
+	if iconSlot then
+		local authored = iconSlot.Size
+		iconSlot.Size = UDim2.fromScale(authored.X.Scale * ICON_REST, authored.Y.Scale * ICON_REST)
+	end
+	if item.image and iconSlot then
+		iconSlot.Image = item.image
+		iconSlot.ImageTransparency = 0
+	elseif iconSlot then
+		iconSlot.ImageTransparency = 1
+		local glyph = Instance.new("TextLabel")
+		glyph.Name = "Glyph"
+		glyph.Size = UDim2.fromScale(1, 1)
+		glyph.BackgroundTransparency = 1
+		glyph.Text = item.icon
+		glyph.TextScaled = true
+		glyph.Font = Enum.Font.GothamBold
+		glyph.Parent = iconSlot
+	end
 
 	local count = Instance.new("TextLabel")
 	count.Name = "Count"
@@ -106,7 +141,12 @@ local function fillSlot(face: Frame, itemId: string, item, qty: number)
 
 	local btn = face:FindFirstChild("Button") :: ImageButton
 	btn.ZIndex = 5
-	UIAnim.bindButton(btn, { target = face, lift = 8 })
+	UIAnim.bindButton(btn, {
+		target = iconSlot or face,
+		hover = ICON_HOVER,
+		press = ICON_PRESS,
+		lift = if iconSlot then ICON_LIFT else nil,
+	})
 	btn.Activated:Connect(function()
 		local to = giftTo
 		if to then

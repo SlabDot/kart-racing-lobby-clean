@@ -47,7 +47,8 @@ local PAD_Y_BAND = 8 -- vertical tolerance (HRP sits above the pad top)
 local COUNTDOWN_SECONDS = 3
 -- How long a station that CAN start but isn't full waits for the seats to fill before starting
 -- short-handed. Nobody is dropped when it fires: whoever is on the pads is the team they play, and
--- with bot fill on (MatchmakingConfig.BotFillSeconds) the empty seats become AI racers.
+-- with bot fill on (MatchmakingConfig.BotFillSeconds) the empty seats become AI racers instead of
+-- launching a smaller format.
 local WAIT_SECONDS = if MatchmakingConfig.BotFillSeconds > 0 then MatchmakingConfig.BotFillSeconds else 45
 -- Cap on how long a launched station stays latched waiting for its party to leave (see launch).
 local LAUNCH_RELEASE_TIMEOUT = 30
@@ -667,10 +668,9 @@ local function tick()
 			end
 		else
 			r.deadline = nil
-			-- Two occupied pads is a match, whatever the station is nominally sized for — and with bot
-			-- fill on, ONE is too: the empty seats become AI racers at launch, so the lone player gets a
-			-- race instead of standing on a pad watching nothing happen. Without it the timer needs a
-			-- real opponent, or it would count down to a match of one.
+			-- Two occupied pads is a match, whatever the station is nominally sized for: the timer needs a
+			-- real OPPONENT, not just company on your own team, or it would count down to a match of one.
+			-- With bot fill on, ONE pad is enough — the empty seats become AI racers at launch.
 			local needPads = if MatchmakingConfig.BotFillSeconds > 0 then 1 else 2
 			if occupiedPads(station) >= needPads then
 				if not r.waitUntil then

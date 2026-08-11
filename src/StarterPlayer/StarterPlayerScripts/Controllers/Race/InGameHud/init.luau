@@ -153,8 +153,12 @@ local function hudAuthored(): boolean
 	return StarterGui:FindFirstChild(SENTINEL, true) ~= nil
 end
 
+-- The DEVICE, not just the live mode. The mode follows the last input, so a phone player who taps a
+-- key (or Studio's emulator, where the kart is still driven from the keyboard) flips to `keyboard` and
+-- everything gated on this starts offering keys the hardware has not got — the ability cards put their
+-- Q/E/R badges back mid-race. The layout a device gets cannot change because of one keypress.
 local function isTouchLayout(): boolean
-	return InputMode.isTouch()
+	return InputMode.isTouch() or InputMode.isTouchDevice()
 end
 
 -- Minimal fire-once-per-change publisher; the HUD lives for the session so subscribers never detach.

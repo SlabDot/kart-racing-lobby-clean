@@ -167,9 +167,11 @@ end
 -- the default pose and nothing is logged. Studio hides this (the uploader can always load their own
 -- assets), so a published server is the only place it shows. Reported once per asset id per session,
 -- so respawns and kart switches can't spam.
+-- Shares _AnimProbe's switch: both report the same asset problem, and the answer is an upload, not a
+-- code change -- so once it is known there is nothing to do with the line except read past it.
 local clipReported: { [string]: boolean } = {}
 local function verifyClip(t: AnimationTrack, id: string, label: string)
-	if id == "" or clipReported[id] then
+	if id == "" or clipReported[id] or workspace:GetAttribute("Kart_AnimProbe") ~= true then
 		return
 	end
 	task.spawn(function()

@@ -344,6 +344,37 @@ local function cmdTutorial(_deps: Deps, player: Player, args: { string })
 	end
 end
 
+-- Pretend this session is the TUTORIAL PLACE, for walking through what a first-timer arrives into.
+-- The real one can't be joined from here: Studio can never be reserved, and `PrivateServerId` reads
+-- empty on every client besides — so ServerInit publishes the answer as Workspace.RaceServer and this
+-- flips the flag behind it.
+--
+-- With it on, a join is the arrival: the boot screen holds instead of lifting, streams and preloads
+-- the track around the grid, and the first race starts immediately — no StartDelay, no profile check,
+-- and the profile is left untouched so the next join does it again.
+--
+-- ONE THING IT CANNOT FAKE: the MatchOnly services were gated at boot, so the race runs as an in-lobby
+-- match rather than a hosted one. Everything a player sees — the held screen, the warm, the pinned
+-- Desert, the coach, the lessons — is the same code on either side.
+local FORCE_ATTR = "Kart_ForceTutorialPlace"
+
+local function cmdTutorialPlace(_deps: Deps, player: Player, args: { string })
+	local arg = string.lower(args[1] or "")
+	if arg == "status" then
+		print(string.format("%s /tutorialplace — forced=%s RaceServer=%s (really reserved=%s)",
+			tag(player), tostring(workspace:GetAttribute(FORCE_ATTR)),
+			tostring(workspace:GetAttribute("RaceServer")), tostring(game.PrivateServerId ~= "")))
+		return
+	end
+	local on = if arg == "" then workspace:GetAttribute(FORCE_ATTR) ~= true
+		else (arg == "on" or arg == "true" or arg == "1" or arg == "yes")
+	workspace:SetAttribute(FORCE_ATTR, if on then true else nil)
+	workspace:SetAttribute("RaceServer", if on then true else nil)
+	print(string.format("%s /tutorialplace %s — %s", tag(player), if on then "on" else "off",
+		if on then "rejoin (or re-Play) and the join IS the tutorial arrival"
+		else "back to an ordinary lobby join"))
+end
+
 -- Match isolation sim (see Services/Round/MatchDebug). Two forms:
 --   /matchmaking <format>            — start ONE real match of that format, bots filling the teams:
 --                                      1v1 / 2v2 / 3v3 / 5v5 / 1v1v1 / ffa / ffa8 …
@@ -645,6 +676,28 @@ local function wheelCount(args: { string }): (number, { string })
 	return count, rest
 end
 
+-- /testchat [player] — one of every economy chat line, on ONE screen. Real composer, real colours,
+-- real [Server] / [Global] tag; only the delivery is redirected, so checking the wording can't put a
+-- fake Mythic pull in front of every live server. The rolls are drawn from the crates' own tables,
+-- and the Mothership line is forced because it is the one the global tier exists for.
+local function cmdTestChat(_deps: Deps, player: Player, args: { string })
+	local target = resolveTarget(player, args[1]) or player
+	local ChatAnnounce = Import("ChatAnnounce")
+	ChatAnnounce.withPreview(target, function()
+		for _, crateId in { "crate_basic", "crate_gold" } do
+			local rolled = wheelRoll(crateId)
+			if rolled then
+				ChatAnnounce.unboxed(target, { rolled }, crateId)
+			end
+		end
+		ChatAnnounce.unboxed(target, { { kind = "AbilitySkins", id = "UFO_Mothership" } }, "crate_gold")
+		ChatAnnounce.bought(target, "Items", "crate_gold", 3)
+		ChatAnnounce.gifted(target, player, "Paints", "Rainbow")
+		ChatAnnounce.giftedNamed(target.DisplayName, player, "One Exclusive Wheel")
+	end)
+	print(string.format("%s /testchat → %s", tag(player), target.DisplayName))
+end
+
 -- /cover [seconds] [player] — play the zone-transition cover without going anywhere. The animation is
 -- normally only reachable by actually travelling between the lobby, training and an arena, which is a
 -- slow way to look at a 0.6s wipe. Default hold is long enough to watch the loading loop run.
@@ -811,6 +864,12 @@ end
 -- the number is how many of them: 2 = 2v2, 4 = 2v2v2v2. The party votes a map as usual, then each
 -- pair picks who drives and who takes the back seat (DuoMode). /duo status lists who'd be pulled in.
 local function cmdDuo(_deps: Deps, player: Player, args: { string })
+	-- Blocked HERE as well as at the mount: a duo match that forms and then can't seat its gunners
+	-- leaves every shooter kartless in a race they can't drive.
+	if not require(ReplicatedStorage.Config.GunnerConfig).Enabled then
+		warn(string.format("%s /duo — the gunner is disabled (GunnerConfig.Enabled)", tag(player)))
+		return
+	end
 	local DuoService = Import("DuoService")
 	local verb = if args[1] then string.lower(args[1]) else nil
 
@@ -1058,6 +1117,10 @@ local function cmdTestWin(_deps: Deps, player: Player, args: { string })
 				table.insert(winners, row)
 			end
 		end
+		local teams: { [string]: any } = {}
+		for _, e in results do
+			teams[tostring(e.userId)] = e.teamId
+		end
 		local root = player.Character and player.Character:FindFirstChild("HumanoidRootPart")
 		local anchor = if root and root:IsA("BasePart") then (root :: BasePart).CFrame else CFrame.new()
 		payload = {
@@ -1065,6 +1128,7 @@ local function cmdTestWin(_deps: Deps, player: Player, args: { string })
 			focusPosition = anchor.Position,
 			winners = winners,
 			teamId = if isTeam then 1 else results[1].teamId,
+			teams = teams,
 			isTeam = isTeam,
 			duration = TESTWIN_DURATION,
 			uiOnly = not flags.cam,
@@ -1497,6 +1561,7 @@ end
 --   /give kart Kart3 [player]          /give ability NitroBoost [player]
 --   /give paint Gold [player]          /give kartskin Kart1_HoverKart [player]
 --   /give abilityskin Rocket_Wingman [player]
+--   /give pass VIP [player]            -- VIP / SlimeBundle / VIPBundle, server-side (see AdminGifts)
 --   /give all [player]                 -- the whole catalogue
 -- /take <same args> is the mirror: same kinds, same ids, taken back instead of handed over.
 local GIVE_KINDS: { [string]: string } = {
@@ -1507,8 +1572,35 @@ local GIVE_KINDS: { [string]: string } = {
 	paint = "Paints", paints = "Paints",
 	kartskin = "ModelSkins", modelskin = "ModelSkins", kartskins = "ModelSkins",
 	abilityskin = "AbilitySkins", abilityskins = "AbilitySkins",
+	pass = "Passes", passes = "Passes", gamepass = "Passes", bundle = "Passes",
 	all = "All", everything = "All",
 }
+
+-- /wheel is the ANIMATION, so the giving one is spelled out. Same grant path as
+-- `/give item crate_gold 3`, minus having to remember which crate id is which wheel.
+local WHEEL_IDS: { [string]: string } = {
+	basic = "crate_basic",
+	exclusive = "crate_gold",
+	gold = "crate_gold",
+}
+
+local function cmdGiveWheel(_deps: Deps, player: Player, args: { string })
+	local count: number
+	count, args = wheelCount(args)
+	local which = string.lower(args[1] or "")
+	local crateId = WHEEL_IDS[which]
+	-- The wheel is optional: a bare /givewheel hands over the one worth testing.
+	local whoArg = if crateId then args[2] else args[1]
+	crateId = crateId or WHEEL_IDS.exclusive
+	local target = resolveTarget(player, whoArg)
+	if not target then
+		warn(string.format("%s /givewheel: no player matching %q", tag(player), tostring(whoArg)))
+		return
+	end
+	local ok, why = Import("AdminGifts").give(target, "Items", crateId, count)
+	print(string.format("%s /givewheel %s x%d → %s: %s%s", tag(player), crateId, count, target.Name, why,
+		if ok then "" else " FAILED"))
+end
 
 -- /take reads exactly the same arguments and routes to the same module, so the two can never disagree
 -- about what a kind is called or which token is the id.
@@ -1875,8 +1967,9 @@ local handlers: { [string]: Handler }
 -- a line here is reported rather than silently undiscoverable.
 local HELP: { { title: string, lines: { string } } } = {
 	{ title = "GRANT", lines = {
-		"/give <volts|item|kart|ability|paint|kartskin|abilityskin|all> <id> [qty] [player]",
+		"/give <volts|item|kart|ability|paint|kartskin|abilityskin|pass|all> <id> [qty] [player]",
 		"/take <same args>              hand it back: same kinds, same ids, in reverse",
+		"/givewheel [basic|exclusive] [xN] [player]   hand over Skin Wheels (/wheel only ANIMATES one)",
 		"/volts [amount] [player]        top up a wallet (negative spends)",
 		"/additem <itemId> [qty] [player]   ·   /removeitem <itemId> [qty] [player]",
 		"/listitems  /listkarts  /listabilities      what exists + what's owned",
@@ -1899,6 +1992,7 @@ local HELP: { { title: string, lines: { string } } } = {
 		"/fastwin [player|none]  fast-forward to the win screen   ·   /endmatch  bin it, no payout",
 		"/matchmaking <format|matches bots [exclude]>  bot matches   ·   /matchclear",
 		"/tutorial [reset]                             run the first-race tutorial",
+		"/tutorialplace [on|off|status]                join AS a teleported first-timer (rejoin to see it)",
 		"/botperf [reset]                              ms/frame the AI costs this server",
 		"/matchstatus  /matchcheck  /matchsplit  /matchverbose [on|off]",
 		"/duo [2|3|4]  driver + gunner pairs race (2v2 … 2v2v2v2)   ·   /duo status",
@@ -1911,6 +2005,7 @@ local HELP: { { title: string, lines: { string } } } = {
 		"/wheel [crateId|Kind:id|gold] [xN] [player]   throw prize wheels on their screen (shows, grants nothing)",
 		"/policy [on|off|real|status] [player]   fake the no-paid-random-items account policy: pulls the Wheels shelf and refuses crate buys for real",
 		"/cover [seconds] [player]   play the zone-transition cover without travelling anywhere",
+		"/testchat [player]   every economy chat line (unbox / buy / gift, [Server] + [Global]) on one screen",
 	} },
 	{ title = "STAFF", lines = {
 		"/tag <player> <role>   ·   /untag <player>   ·   /tags",
@@ -2101,6 +2196,9 @@ handlers = {
 	give = cmdGive,
 	gift = cmdGive,
 	grant = cmdGive,
+	givewheel = cmdGiveWheel,
+	givewheels = cmdGiveWheel,
+	wheels = cmdGiveWheel,
 	take = cmdTake,
 	revoke = cmdTake,
 	lock = cmdLock,
@@ -2109,6 +2207,8 @@ handlers = {
 	grantabilityskin = cmdGrantAbilitySkin,
 	mothership = cmdMothership,
 	wheel = cmdWheel,
+	testchat = cmdTestChat,
+	chattest = cmdTestChat,
 	spin = cmdWheel,
 	wheelspin = cmdWheel,
 	cover = cmdCover,
@@ -2144,6 +2244,9 @@ handlers = {
 	botperf = cmdBotPerf,
 	tutorial = cmdTutorial,
 	firstrace = cmdTutorial,
+	tutorialplace = cmdTutorialPlace,
+	tutorialhub = cmdTutorialPlace,
+	raceserver = cmdTutorialPlace,
 	matchmaking = cmdMatchmaking,
 	simmatch = cmdMatchmaking,
 	matchclear = cmdMatchClear,

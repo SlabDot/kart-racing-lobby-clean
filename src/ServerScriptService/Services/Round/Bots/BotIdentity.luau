@@ -9,6 +9,9 @@
 	  • FRIENDS of the players in this server (BotConfig.UseFriends). Names you recognise on the grid.
 	  • RANDOM accounts, resolved from sampled userIds. Most ids resolve; the rest are discarded.
 
+	Alongside them, a small OWNER pool (BotConfig.Owners): the three dev accounts, each carrying the
+	kart + admin skin that belongs to it. takeOwner() is what BotPersona rolls its 1% cameo out of.
+
 	EVERYTHING HERE IS PREFETCHED. Web calls yield and fail, and a bot spawns on the frame the grid is
 	built — so the pool is filled in the background and `take()` never yields, never errors, and
 	returns nil the moment it is empty. A nil is not a failure: BotPersona falls back to a generated
@@ -25,6 +28,7 @@
 
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local UserService = game:GetService("UserService")
 
 local BotConfig = require(ReplicatedStorage.Config.BotConfig)
 
@@ -40,7 +44,16 @@ export type Identity = {
 	rig: Model?,
 }
 
+-- An owner cameo: the identity plus the kart + skin that account actually owns (BotConfig.Owners).
+export type Owner = {
+	userId: number,
+	kartId: string,
+	skin: string?,
+	identity: Identity,
+}
+
 local pool: { Identity } = {}
+local ownerPool: { Owner } = {} -- prefetched cameos, at most one per BotConfig.Owners row
 local used: { [number]: boolean } = {} -- ids currently on a kart, so one server never doubles a face
 local refilling = false
 local friendsScanned: { [number]: boolean } = {} -- one GetFriendsAsync per player per server
@@ -122,6 +135,50 @@ local function addIdentity(userId: number, user: string, display: string?)
 	})
 end
 
+-- Username + display name for a known id. UserService carries both in one call; GetNameFromUserIdAsync
+-- is the fallback and only knows the handle, which is a fine cameo name on its own.
+local function nameOf(userId: number): (string?, string)
+	local ok, infos = pcall(function()
+		return UserService:GetUserInfosByUserIdsAsync({ userId })
+	end)
+	local info = if ok and infos then infos[1] else nil
+	if info and typeof(info.Username) == "string" and #info.Username > 0 then
+		local display = info.DisplayName
+		return info.Username, if typeof(display) == "string" and #display > 0 then display else info.Username
+	end
+	local okName, name = pcall(function()
+		return Players:GetNameFromUserIdAsync(userId)
+	end)
+	if okName and typeof(name) == "string" and #name > 0 then
+		return name, name
+	end
+	return nil, ""
+end
+
+-- The owner cameos, built the same way any other identity is. At most three accounts and each is built
+-- once per server (rebuilt only after the cameo that used it is released), so this is nothing next to
+-- the random-id sampling it runs in front of.
+local function scanOwners()
+	for _, row in BotConfig.Owners do
+		local held = used[row.userId]
+		for _, o in ownerPool do
+			held = held or o.userId == row.userId
+		end
+		if not held then
+			local user, display = nameOf(row.userId)
+			if user then
+				local look, rig = appearanceOf(row.userId)
+				table.insert(ownerPool, {
+					userId = row.userId,
+					kartId = row.kartId,
+					skin = row.skin,
+					identity = { userId = row.userId, user = user, display = display, look = look, rig = rig },
+				})
+			end
+		end
+	end
+end
+
 -- One page of one player's friends. A page is plenty — a grid is at most a handful of bots, and
 -- walking every page of a 200-friend account is a long chain of web calls for names nobody sees.
 local function scanFriends(player: Player)
@@ -171,12 +228,18 @@ end
 -- Top the pool up in the background. Safe to call from anywhere, any number of times: it never
 -- yields the caller and never runs twice at once.
 function BotIdentity.refill()
-	if refilling or #pool >= BotConfig.IdentityPoolSize then
+	local ownersWanted = BotConfig.OwnerChance > 0 and #ownerPool < #BotConfig.Owners
+	if refilling or (#pool >= BotConfig.IdentityPoolSize and not ownersWanted) then
 		return
 	end
 	refilling = true
 	task.spawn(function()
 		local okAll, err = pcall(function()
+			-- Cameos first: three known ids, and a dry random sample must never be what decides whether
+			-- the rare one is ready.
+			if BotConfig.OwnerChance > 0 then
+				scanOwners()
+			end
 			if BotConfig.UseFriends then
 				for _, p in Players:GetPlayers() do
 					scanFriends(p)
@@ -205,6 +268,21 @@ function BotIdentity.take(): Identity?
 	end
 	BotIdentity.refill() -- keep it topped up for the next grid
 	return id
+end
+
+-- An owner cameo, or nil if none is prefetched (a cold server, a failed fetch) — in which case the
+-- caller just rolls an ordinary bot. Same no-yield contract as take().
+function BotIdentity.takeOwner(): Owner?
+	if #ownerPool == 0 then
+		BotIdentity.refill()
+		return nil
+	end
+	local owner = table.remove(ownerPool, math.random(1, #ownerPool))
+	if owner then
+		used[owner.userId] = true
+	end
+	BotIdentity.refill()
+	return owner
 end
 
 -- Hands the account back and drops its avatar template. Templates are single-use by design: they are

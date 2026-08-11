@@ -26,7 +26,6 @@
 	Lazy-binds the GUI on first use; a missing GUI just no-ops.
 ]]
 
-local GuiService = game:GetService("GuiService")
 local Players = game:GetService("Players")
 local RunService = game:GetService("RunService")
 local TweenService = game:GetService("TweenService")
@@ -76,7 +75,18 @@ local function resolve(): boolean
 	heading = banner and banner:FindFirstChild("Heading") :: TextLabel?
 	body = banner and banner:FindFirstChild("Body") :: TextLabel?
 	warning = root:FindFirstChild("Warning") :: TextLabel?
-	HudScale.attach(root :: GuiObject, { min = 0.7, max = 1.0 })
+	-- The WIDGETS, not their canvas. `root` is full-bleed (Size {1,1}, anchored top-left), and scaling
+	-- that drags its contents toward the corner instead of shrinking them in place — the same fault
+	-- that put toasts 128px off-centre on a phone (see resolveToasts). These three are each anchored
+	-- centre, so scaling them individually shrinks them where they stand.
+	-- They DO need it, unlike the toasts: their sizes are raw pixels (Flash and Warning are 700 wide),
+	-- so on a 667-wide phone an unscaled banner is wider than the screen. No aspect constraint to
+	-- double up against here, which is what makes the viewport fit the right tool for these.
+	for _, node in { banner, root:FindFirstChild("Flash"), warning } do
+		if node and node:IsA("GuiObject") then
+			HudScale.attach(node, { min = 0.7, max = 1.0 })
+		end
+	end
 	return true
 end
 
@@ -121,9 +131,14 @@ local toastSeq = 0
 -- The stack hangs off the holder's authored PaddingTop, and that number was drawn to clear the
 -- GlobalMessages row overhead — a row that is hidden almost all the time. So the everyday toast sat a
 -- seventh of the screen down from the top with nothing above it. The authored value is kept for when a
--- global message IS up (it is what the two were spaced against) and stood down when there is nothing to
--- clear, where the only thing worth avoiding is Roblox's own topbar. Read from GetGuiInset rather than
--- guessed: this ScreenGui sets IgnoreGuiInset, so y=0 really is behind the topbar.
+-- global message IS up (it is what the two were spaced against) and stood down when there is nothing
+-- to clear.
+--
+-- AND IT DOES NOT CLEAR THE TOPBAR. It used to add GetGuiInset().Y, which parked every toast ~70px
+-- down a phone screen — a tenth of the display spent avoiding a strip whose MIDDLE is empty. The
+-- topbar's buttons live at its far left and right; a toast is centred and about a quarter of the
+-- screen wide (x 0.37..0.63), so it passes between them. This ScreenGui is IgnoreGuiInset, so y=0 is
+-- genuinely the top of the display and the gap below is the whole offset.
 local TOAST_TOP_GAP = 12
 local TOAST_SHIFT = TweenInfo.new(0.22, Enum.EasingStyle.Quad, Enum.EasingDirection.Out)
 local toastPadding: UIPadding? = nil
@@ -137,8 +152,7 @@ local function syncToastTop()
 	end
 	local want = authoredToastPad
 	if not globalsOnScreen then
-		local inset = GuiService:GetGuiInset()
-		want = UDim.new(0, inset.Y + TOAST_TOP_GAP)
+		want = UDim.new(0, TOAST_TOP_GAP)
 	end
 	if not want or pad.PaddingTop == want then
 		return
@@ -179,7 +193,16 @@ local function resolveToasts(): Frame?
 		authoredToastPad = authoredToastPad or pad.PaddingTop
 	end
 	syncToastTop()
-	HudScale.attach(holder, { min = 0.7, max = 1.0 })
+	-- NO HudScale HERE, and it is worth saying why it was removed rather than left as an oversight.
+	-- `holder` is a FULL-BLEED canvas (Size {1,1}, anchored top-left); the cards are positioned inside
+	-- it by a UIListLayout. A UIScale scales around its object's anchor, so scaling the canvas dragged
+	-- everything in it toward the top-left corner — measured, a toast landed 128px left of centre and
+	-- at 70% size on a phone, while a desktop (where the fit clamps to 1.00) showed nothing wrong at
+	-- all. That is the whole "it doesn't spawn right on mobile" report. UI.luau's autoGroup refuses to
+	-- scale full-bleed frames for this exact reason; a direct attach() just walks around that guard.
+	-- Nothing replaces it: the cards carry a Width-dominant UIAspectRatioConstraint, so their footprint
+	-- is already a constant fraction of screen width on every device. Adding a viewport fit on top is
+	-- the double-scale docs/responsive-ui warns about.
 	return holder
 end
 

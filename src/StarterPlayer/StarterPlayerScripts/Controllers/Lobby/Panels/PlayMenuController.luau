@@ -25,7 +25,6 @@ local PadHint = require(SharedFolder:WaitForChild("PadHint"))
 local Notice = require(SharedFolder:WaitForChild("Notice"))
 local UiSound = require(SharedFolder:WaitForChild("UiSound"))
 local Transitions = require(SharedFolder:WaitForChild("Transitions"))
-local LoadingScreen = require(Controllers:WaitForChild("System"):WaitForChild("LoadingScreenController"))
 local PartyController = require(script.Parent:WaitForChild("PartyController"))
 
 local PlayMenuController = {}
@@ -560,9 +559,9 @@ local function onStatus(payload: any)
 		searchActive = false
 		UiSound.play(FOUND_CUE, FOUND_VOL)
 		setBanner(bannerTitle, "Match found! Starting…")
-		-- Full loading screen over the handoff into the match (the match's own Loading phase takes over).
-		local m = if type(payload.modeId) == "string" then MatchModes.byId(payload.modeId) else nil
-		LoadingScreen.showMatchmaking(m and m.label or nil)
+		-- No cover raised here on purpose: an in-lobby match is covered by the zone wipe when the player
+		-- is actually moved (TransitionCoverController), and a teleported one by TeleportScreen the
+		-- moment MatchLaunch says "launching" — which is the same server tick as this.
 		task.delay(1.5, hideBanner)
 	elseif payload.state == "left" then
 		hideBanner()

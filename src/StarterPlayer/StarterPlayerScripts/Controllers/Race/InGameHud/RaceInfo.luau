@@ -1,11 +1,12 @@
 --@title: InGameHud.RaceInfo
 --[[@description:
 	The status-readout sections of the InGameHUD: the top "Tier and Lap" block (lap counter + race
-	clock) and the right-side "Mini Leaderboard" (ranked rows + a Global/Team filter toggle). Both are
-	fed by the same server broadcasts the old RaceTopHud used — RoundPhase / LapUpdated / RacePositions —
-	so this is a re-skin of that data onto the authored design, scoped to the local player's match.
+	clock) and the right-side "Mini Leaderboard" — the podium (Top1/Top2/Top3) plus a "You" row that
+	always carries the racer you're watching. Fed by RoundPhase / LapUpdated / RacePositions, scoped to
+	the local player's match; live speed comes off each kart rather than off a broadcast.
 ]]
 
+local GuiService = game:GetService("GuiService")
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 
@@ -30,11 +31,14 @@ local CLOCK_CALM = Color3.fromRGB(34, 200, 255)
 local player = Players.LocalPlayer
 
 local ctx: any
-local lapMain: TextLabel? = nil
-local lapShadow: TextLabel? = nil
-local timerMain: TextLabel? = nil
-local timerShadow: TextLabel? = nil
-local rows: { Frame } = {}
+-- One label each, not a block with a Shadow twin: the art carries its own `UIShadow`.
+local lapLabel: TextLabel? = nil
+local timerLabel: TextLabel? = nil
+local lapStroke: UIStroke? = nil
+local timerStroke: UIStroke? = nil
+local lapStrokeBase, timerStrokeBase = WHITE, WHITE
+local sweepLap: () -> () = function() end
+local sweepTimer: () -> () = function() end
 local globalBtn: GuiButton? = nil
 local teamBtn: GuiButton? = nil
 
@@ -45,35 +49,67 @@ local overtime = false
 local lastOrder: { any } = {}
 local mode = "global" -- "global" | "team"
 
-local lapBlock: GuiObject? = nil
-local timerBlock: GuiObject? = nil
 local myLap = 0 -- kept so the panel can repaint itself without waiting for the next LapUpdated
 local lastShownSecond: number? = nil
+local urgentArmed = false -- so ENTERING the warning window gets its own beat, not just another tick
 local lastRankOf: { [number]: number } = {} -- userId -> rank at the previous broadcast
 -- Whose row is gilded and whose overtakes flash: ours while racing, the watched racer's while spectating.
 local highlightId = player.UserId
 local lastBoardKey = "" -- rebuild the rows only when the standings actually moved (spectate polls at 10Hz)
 
-local function ordinal(n: number): string
-	local two = n % 100
-	if two >= 11 and two <= 13 then
-		return `{n}th`
-	end
-	local suffix = ({ "st", "nd", "rd" })[n % 10] or "th"
-	return `{n}{suffix}`
+local function setText(label: TextLabel?, text: string)
+	if label then label.Text = text end
 end
 
-local function setPair(main: TextLabel?, shadow: TextLabel?, text: string)
-	if main then main.Text = text end
-	if shadow then shadow.Text = text end
+-- HOW FAR INTO THE TOPBAR THE LAP BLOCK SITS. Its container (MatchTop) is ScreenInsets.None, so the
+-- block MAY overlap the Roblox topbar — the strip's middle is empty, which is why it was moved there —
+-- but sitting flush against the very top reads as falling off the screen. Half the topbar is the gap.
+--
+-- Read from the ENGINE, every time, never baked in: the topbar is a pixel height that varies with the
+-- device and its pixel density (measured 58px here; it is not the 36 an older client had), so a
+-- constant would be "half" on exactly one machine. A Scale would be worse — 29px on a desktop and 5px
+-- on a phone is not half of anything.
+--
+-- It is applied to a full-bleed WRAPPER's UIPadding rather than to the block's own Position, which is
+-- the difference between padding a container and repositioning an authored widget (docs/responsive-ui
+-- forbids the latter, and UIAnim would fight it anyway — the section entrance captures a home Position
+-- on first use and springs back to it, so a later write here would be undone by the next race).
+local TOP_PAD_FRACTION = 0.5
+local topPad: UIPadding? = nil
+
+local function topbarHeight(): number
+	-- TopbarInset is the topbar's own rect; GetGuiInset is the whole reserved strip (topbar plus the
+	-- device safe area). Take the larger: on a notched phone the safe area is the part that would
+	-- actually clip the block, and in Studio Edit both read 0, which correctly yields no padding.
+	local ok, rect = pcall(function()
+		return GuiService.TopbarInset
+	end)
+	local bar = if ok and typeof(rect) == "Rect" then rect.Height else 0
+	local gui = GuiService:GetGuiInset().Y
+	return math.max(bar, gui, 0)
 end
 
--- Set every TextLabel under a small authored node (main + its Shadow mirror) to the same string.
-local function setNode(node: Instance?, text: string)
-	if not node then return end
-	for _, d in node:GetDescendants() do
-		if d:IsA("TextLabel") then d.Text = text end
+local function applyTopPad()
+	if topPad then
+		topPad.PaddingTop = UDim.new(0, math.round(topbarHeight() * TOP_PAD_FRACTION))
 	end
+end
+
+-- Rotation is the one property nothing else here writes and no layout fights, so it carries every
+-- "react" beat: kick to `degrees`, spring square.
+local function swing(node: GuiObject, degrees: number, preset: { number })
+	UIAnim.reseat(node, "Rotation")
+	node.Rotation = degrees
+	UIAnim.springTo(node, { Rotation = 0 }, preset)
+end
+
+local function strokeFlash(stroke: UIStroke?, base: Color3, color: Color3)
+	if not stroke then
+		return
+	end
+	UIAnim.reseat(stroke, "Color")
+	stroke.Color = color
+	UIAnim.springTo(stroke, { Color = base }, { 1, 3.2 })
 end
 
 local function fmtClock(seconds: number): string
@@ -98,24 +134,43 @@ local function watchedKart(): (Model?, string?)
 	return MatchScene.findByOwner(uid), (if matchId ~= "" then matchId else nil)
 end
 
+local CLOCK_PRESET = { 0.7, 4.4 }
+local CLOCK_TILT = 3
+
 local function paintClock(seconds: number)
-	setPair(timerMain, timerShadow, fmtClock(seconds))
+	setText(timerLabel, fmtClock(seconds))
 	local warnAt = RoundConfig.WarningEffectStartingTime
 	local urgent = seconds <= warnAt
-	if timerMain then
+	-- Overtime is pinned at full heat: every second of it is the last one.
+	local heat = if overtime then 1 elseif urgent then 1 - math.clamp(seconds / math.max(warnAt, 1), 0, 1) else 0
+	if timerLabel then
 		-- Ramps toward the warning colour as the window closes, instead of flipping between two
 		-- colours on even seconds -- that read as a glitch rather than as time running out.
-		-- Overtime is pinned at full heat: every second of it is the last one.
-		local heat = if overtime then 1 elseif urgent then 1 - math.clamp(seconds / math.max(warnAt, 1), 0, 1) else 0
-		timerMain.TextColor3 = CLOCK_CALM:Lerp(WARNING, heat)
+		timerLabel.TextColor3 = CLOCK_CALM:Lerp(WARNING, heat)
+	end
+	-- The outline rides the same ramp, a little behind the fill, so the word thickens into the warning
+	-- rather than only changing hue. Written every tick, which is why the beat below tilts the label
+	-- instead of flashing this stroke -- a spring here would be overwritten on the next poll.
+	if timerStroke then
+		timerStroke.Color = timerStrokeBase:Lerp(WARNING, heat * 0.75)
+	end
+	if not urgent then
+		urgentArmed = false
 	end
 	-- A heartbeat on each whole second of the warning window: renderClock runs at 10Hz, so gate the
 	-- punch on the DISPLAYED second changing rather than on elapsed time.
-	if urgent and seconds ~= lastShownSecond and timerBlock then
+	if urgent and seconds ~= lastShownSecond and timerLabel then
+		local arriving = not urgentArmed -- crossing INTO the window, worth more than another tick
+		urgentArmed = true
+		if arriving then
+			sweepTimer()
+		end
 		-- The beat gets harder as the clock runs down: barely there at the top of the window,
 		-- unmissable on the last few seconds.
-		local heat = 1 - math.clamp(seconds / math.max(warnAt, 1), 0, 1)
-		UIAnim.punch(timerBlock, 1.10 + heat * 0.22)
+		UIAnim.punch(timerLabel, if arriving then 1.45 else 1.10 + heat * 0.22)
+		-- Alternating direction, so consecutive beats read as a tick-tock rather than blurring into
+		-- one continuous throb.
+		swing(timerLabel, (if seconds % 2 == 0 then 1 else -1) * CLOCK_TILT * (0.35 + heat), CLOCK_PRESET)
 	end
 	lastShownSecond = seconds
 end
@@ -138,24 +193,25 @@ end
 
 -- LEADERBOARD ---------------------------------------------------------------
 
--- The broadcast's `name` is the USERNAME (LapTracker stores player.Name), so the display name has to
--- come from the Player object. A racer is always in this server; anything that isn't (a debug bot)
--- keeps the authored placeholder art and shows the one name it has.
--- (avatarId, display, @user) for a standings row. The avatar id is NOT the row's userId: an AI racer
--- owns a negative one, and the account its name and face come from is stamped on its kart. nil = draw
--- no avatar at all (see fillRow — a row is reused, so "no avatar" has to be said explicitly).
-local function identityFor(entry: any): (number?, string, string)
+-- A racer is always in this server, so the display name comes from the Player object; anything that
+-- isn't (a debug bot) keeps the authored placeholder art and shows the one name its kart carries.
+-- The avatar id is NOT the row's userId: an AI racer owns a negative one, and the account its name and
+-- face come from is stamped on its kart. nil = draw no avatar at all (see paintSlot — a slot is
+-- reused, so "no avatar" has to be said explicitly).
+local NAME_LIMIT = 10 -- tighter than DisplayName.LIMIT: these rows carry a speed and a lap count too
+local SELF_NAME = "YOU" -- your own row is never worth a name — you know who you are
+
+local function identityFor(entry: any): (number?, string)
 	local userId = tonumber(entry.userId)
 	local p = if userId then Players:GetPlayerByUserId(userId) else nil
 	if p then
-		return userId, DisplayName.clip(p.DisplayName), DisplayName.clipUser(p.Name)
+		return userId, DisplayName.clip(p.DisplayName, NAME_LIMIT)
 	end
 	local kart = if userId then MatchScene.findByOwner(userId) else nil
-	local display, handle = DisplayName.forKart(kart)
+	local display = DisplayName.forKart(kart)
 	local avatarId = if kart then DisplayName.avatarIdFor(kart) else 0
 	return (if avatarId > 0 then avatarId else nil),
-		DisplayName.clip(display or tostring(entry.name or "?")),
-		(if handle then DisplayName.clipUser(handle) else "")
+		DisplayName.clip(display or tostring(entry.name or "?"), NAME_LIMIT)
 end
 
 local function myTeamId(): any
@@ -181,65 +237,239 @@ local function filteredOrder(): { any }
 	return out
 end
 
-local function fillRow(row: Frame, entry: any, rank: number)
-	local dau = row:FindFirstChild("DisplayAndUser")
-	local displayName = dau and dau:FindFirstChild("DisplayName")
-	local username = dau and dau:FindFirstChild("Username")
-	local isMe = tonumber(entry.userId) == highlightId
+-- The board is four AUTHORED slots, not a generated list: the podium (Top1..Top3), plus a "You" row that
+-- always carries the racer being watched — on the podium or not, and pinned last by its LayoutOrder.
+-- Slots are bound once and repainted in place; nothing here creates or destroys a row.
+type Slot = {
+	row: Frame,
+	background: ImageLabel?,
+	holder: GuiObject?,
+	avatar: ImageLabel?,
+	placement: TextLabel?,
+	name: TextLabel?,
+	laps: TextLabel?,
+	speed: TextLabel?,
+	tint: Color3, -- the Background's authored ImageColor3, so a wash can spring back to the art
+	shown: boolean, -- tracked rather than read off row.Visible, which stays true through the exit fade
+	userId: number?,
+	kart: Model?,
+	rank: number?,
+}
 
-	local userId, display, user = identityFor(entry)
-	setNode(displayName, display)
-	setNode(username, user)
-	local model = row:FindFirstChild("Model")
-	if model and model:IsA("ImageLabel") then
-		-- A headshot is square; the authored slot is not, so Fit rather than the art's Stretch.
-		model.ScaleType = Enum.ScaleType.Fit
-		-- Written on EVERY fill, blank included. Rows are recycled as the order shuffles, so skipping
-		-- the write left the previous occupant's face on the row — which is what an AI racer with no
-		-- account behind it used to inherit.
-		model.Image = if userId then `rbxthumb://type=AvatarHeadShot&id={userId}&w=150&h=150` else ""
-	end
-	setNode(row:FindFirstChild("LapsDone"), string.format("%d Laps", LapDisplay.count(entry.lap)))
-	setNode(row:FindFirstChild("Place"), if entry.finished then "FIN" else ordinal(rank))
+local podium: { Slot } = {}
+local youSlot: Slot? = nil
 
-	-- Highlight the local player's row by gilding its display name.
-	if displayName then
-		local nameMain = displayName:FindFirstChild("DisplayName")
-		if nameMain and nameMain:IsA("TextLabel") then
-			nameMain.TextColor3 = if isMe then GOLD else WHITE
-		end
-	end
-end
-
--- Overtakes are called out on the LOCAL player's row only — every row reacting turns a shuffling
--- field into noise. It's a stroke flash rather than a scale punch because the rows sit under the
--- authored list layout, where scaling one row shifts every row under it.
 local GAIN = Color3.fromRGB(120, 255, 160)
 local LOSS = Color3.fromRGB(255, 120, 120)
 
-local function reactToRank(row: Frame, entry: any, rank: number)
-	local userId = tonumber(entry.userId)
-	if not userId then
+-- Speed is read off the kart, never off a broadcast: Own/RemoteKartView publish it as a LOCAL `Speed`
+-- attribute on every kart this client renders (the server stopped replicating it — it was the recv
+-- hog). 1 stud/s reads as 1 km/h here, the same convention the speedometer uses. Text only — the
+-- readout keeps its authored colour.
+local function renderSpeed(slot: Slot)
+	local label = slot.speed
+	if not label then
 		return
 	end
-	local prev = lastRankOf[userId]
-	lastRankOf[userId] = rank
-	if prev == nil or prev == rank or userId ~= highlightId then
-		return
+	if not (slot.kart and slot.kart.Parent) then
+		slot.kart = if slot.userId then MatchScene.findByOwner(slot.userId) else nil
 	end
-	UIAnim.flash(row, if rank < prev then GAIN else LOSS)
+	local attr = slot.kart and slot.kart:GetAttribute("Speed")
+	local speed = if typeof(attr) == "number" then math.abs(attr) else 0
+	label.Text = `{math.round(speed)}kmh`
 end
+
+-- A slot changing hands is the board's one real beat, so the ROW reacts, not just the text in it: it
+-- kicks and swings square from the direction the new occupant came FROM (from above if they climbed into
+-- the slot, from below if they fell into it) while its contents cascade in behind it a beat later, over
+-- a colour wash and a rim flash in the same gain/loss colour.
+-- The rows sit under Content's UIListLayout, which OWNS their Position — so nothing here writes one.
+-- Direction is carried by the contents (absolutely positioned inside their row, so still free to travel)
+-- and by the row's tilt; the row itself deals only in scale, rotation and fade, none of which the layout
+-- fights. Scale does reflow the list, which is why the kick is small and the settle quick.
+local SWAP_TRAVEL = 17 -- how far the CONTENTS fly on a handover; the row itself never moves
+local CONTENT_TRAVEL = 18
+local SWAP_STAGGER = 0.05
+local ROW_PRESET = { 0.68, 3.9 }
+local CONTENT_PRESET = { 0.75, 4.6 }
+local ROW_TILT = 2.5 -- degrees; rotation never changes AbsoluteSize, so it cannot reflow the list
+local SWAP_SCALE = 1.07
+local APPEAR_SCALE = 0.88
+local APPEAR_FADE = 0.28
+local EXIT_FADE = 0.16
+local WASH_HOLD = 0.12
+
+local function contentOf(slot: Slot): { GuiObject }
+	local nodes: { GuiObject } = {}
+	for _, node in { slot.holder, slot.name, slot.laps, slot.speed } do
+		if node then
+			table.insert(nodes, node)
+		end
+	end
+	return nodes
+end
+
+-- skipFade throughout: the section entrance fades this whole subtree, and two writers on one
+-- transparency leave whichever loses parked at the other's value. The travel carries these on its own.
+local function cascade(slot: Slot, dy: number, lead: number)
+	for i, node in contentOf(slot) do
+		UIAnim.slideIn(node, Vector2.new(0, dy), {
+			delay = lead + (i - 1) * SWAP_STAGGER,
+			preset = CONTENT_PRESET,
+			skipFade = true,
+		})
+	end
+end
+
+local function tiltIn(row: GuiObject, degrees: number)
+	swing(row, degrees, ROW_PRESET)
+end
+
+local function playSwap(slot: Slot, climbed: boolean)
+	local color = if climbed then GAIN else LOSS
+	UIAnim.punch(slot.row, SWAP_SCALE, ROW_PRESET)
+	tiltIn(slot.row, if climbed then -ROW_TILT else ROW_TILT)
+	cascade(slot, if climbed then SWAP_TRAVEL else -SWAP_TRAVEL, SWAP_STAGGER)
+
+	local bg = slot.background
+	if bg then
+		UIAnim.flash(bg, color)
+		bg.ImageColor3 = slot.tint:Lerp(color, 0.65)
+		task.delay(WASH_HOLD, function()
+			if bg.Parent then
+				UIAnim.springTo(bg, { ImageColor3 = slot.tint }, { 1, 2.6 })
+			end
+		end)
+	end
+end
+
+-- A slot filling from empty — race start, or the You row arriving once you drop off the podium. The row
+-- swings up out of nothing rather than deals in off an edge (the layout owns where it lands); `delay`
+-- staggers the podium so the board assembles top-down.
+local function playAppear(slot: Slot, delay: number)
+	local row = slot.row
+	row.Visible = true
+	local function arrive()
+		if not row.Parent or not row.Visible then
+			return
+		end
+		UIAnim.fadeTree(row, 0, APPEAR_FADE)
+		UIAnim.punch(row, APPEAR_SCALE, ROW_PRESET)
+		tiltIn(row, ROW_TILT)
+	end
+	if delay > 0 then
+		UIAnim.fadeTree(row, 1, 0) -- hidden from this frame, so it doesn't sit lit waiting its turn
+		task.delay(delay, arrive)
+	else
+		arrive()
+	end
+	cascade(slot, CONTENT_TRAVEL, delay + SWAP_STAGGER)
+end
+
+-- Same occupant, new rank: nothing changed hands, so the panel stays put and only reacts — a kick and
+-- a rim flash. Kept to the watched racer's row; every row reacting to every shuffle is just noise.
+local function reactToRank(slot: Slot, climbed: boolean)
+	UIAnim.punch(slot.row, 1.06)
+	if slot.holder then
+		UIAnim.punch(slot.holder, 1.22)
+	end
+	if slot.background then
+		UIAnim.flash(slot.background, if climbed then GAIN else LOSS)
+	end
+	local badge = slot.placement
+	if badge then
+		badge.TextColor3 = if climbed then GAIN else LOSS
+		UIAnim.springTo(badge, { TextColor3 = WHITE }, { 1, 3.2 })
+	end
+end
+
+-- The row fades out where it stands and only then leaves the layout — hiding it first would snap the
+-- rows below up while it was still on screen. A playAppear landing mid-exit bumps the animation
+-- generation, so the pending hide is abandoned rather than blanking a slot that just refilled.
+local function clearSlot(slot: Slot)
+	slot.userId, slot.kart, slot.rank = nil, nil, nil
+	if not slot.shown then
+		return
+	end
+	slot.shown = false
+	local row = slot.row
+	UIAnim.fadeTree(row, 1, EXIT_FADE, function()
+		row.Visible = false
+		UIAnim.clearFade(row)
+	end)
+end
+
+local function paintSlot(slot: Slot, entry: any?, rank: number, appearDelay: number?)
+	if not entry then
+		clearSlot(slot)
+		return
+	end
+	local appearing = not slot.shown
+	slot.shown = true
+
+	local userId = tonumber(entry.userId)
+	local avatarId, display = identityFor(entry)
+	local prevRank = if userId then lastRankOf[userId] else nil
+	local changedHands = slot.userId ~= nil and slot.userId ~= userId
+
+	if slot.name then
+		slot.name.Text = if userId == player.UserId then SELF_NAME else display
+	end
+	if slot.laps then
+		slot.laps.Text = `{LapDisplay.count(entry.lap)} Laps`
+	end
+	if slot.placement then
+		slot.placement.Text = `#{rank}`
+	end
+	if slot.avatar then
+		-- A headshot is square; the authored slot is not, so Fit rather than the art's Stretch.
+		-- Written on EVERY paint, blank included: a slot changes hands, and skipping the write left the
+		-- previous occupant's face behind — which is what an AI racer with no account inherited.
+		slot.avatar.ScaleType = Enum.ScaleType.Fit
+		slot.avatar.Image = if avatarId then `rbxthumb://type=AvatarHeadShot&id={avatarId}&w=150&h=150` else ""
+	end
+
+	slot.userId = userId
+	slot.kart = if userId then MatchScene.findByOwner(userId) else nil
+	renderSpeed(slot)
+
+	if appearing then
+		playAppear(slot, appearDelay or 0)
+	elseif changedHands then
+		playSwap(slot, prevRank == nil or prevRank > rank)
+	elseif slot.rank and slot.rank ~= rank and userId == highlightId then
+		reactToRank(slot, rank < slot.rank)
+	end
+	slot.rank = rank
+end
+
+local PODIUM_STAGGER = 0.07
 
 local function renderLeaderboard()
 	local order = filteredOrder()
-	for i, row in rows do
-		local entry = order[i]
-		if entry then
-			row.Visible = true
-			fillRow(row, entry, i)
-			reactToRank(row, entry, i)
-		else
-			row.Visible = false
+	local you: any, youRank = nil, 0
+	for i, entry in order do
+		if tonumber(entry.userId) == highlightId then
+			you, youRank = entry, i
+			break
+		end
+	end
+
+	for i, slot in podium do
+		paintSlot(slot, order[i], i, (i - 1) * PODIUM_STAGGER)
+	end
+	if youSlot then
+		-- The You row is the answer to "where am I", so it only exists while that isn't already on the
+		-- board: on the podium you ARE one of the top three, and a second copy of your own row is noise.
+		paintSlot(youSlot, if youRank > #podium then you else nil, youRank, #podium * PODIUM_STAGGER)
+	end
+
+	-- Ranks are remembered for the WHOLE field, not just the four on show: a racer climbing from 7th to
+	-- 3rd has to arrive on the podium as a climb, and their last rank was never on a slot.
+	for i, entry in order do
+		local userId = tonumber(entry.userId)
+		if userId then
+			lastRankOf[userId] = i
 		end
 	end
 end
@@ -286,10 +516,10 @@ local function spectateRepaint()
 		return
 	end
 	highlightId = MatchLayer.spectatedOwner(player) or player.UserId
-	setPair(lapMain, lapShadow, LapDisplay.counter(tonumber(kart and kart:GetAttribute("Lap")) or 0))
+	setText(lapLabel, LapDisplay.counter(tonumber(kart and kart:GetAttribute("Lap")) or 0))
 
 	local order = spectateOrder(matchId)
-	local parts: { string } = { tostring(highlightId) } -- cycling targets inside one match moves the gild
+	local parts: { string } = { tostring(highlightId) } -- cycling targets inside one match moves the You row
 	for _, e in order do
 		table.insert(parts, `{e.userId}:{e.place or 0}:{e.lap or 0}`)
 	end
@@ -323,19 +553,45 @@ end
 -- between races, never unloaded, so this is what stops a new one opening on the last one's lap count
 -- and a clock still red from its final seconds. Safe mid-race: it renders live state rather than
 -- blanking, so a section that comes back (the garage closing over training) is correct immediately.
-function RaceInfo.reset()
-	setPair(lapMain, lapShadow, LapDisplay.counter(myLap))
-	if lapMain then
-		lapMain.TextColor3 = WHITE
+-- The green-light beat: the two readouts deal in from above, clock behind lap, when the race actually
+-- starts. The section's own entrance runs when the kart is picked up, which is a different (and much
+-- earlier) moment than GO.
+local START_DROP = 26
+local START_STAGGER = 0.08
+
+local function dealIn()
+	for i, label in { lapLabel, timerLabel } do
+		local delay = (i - 1) * START_STAGGER
+		-- skipFade: the section entrance owns this subtree's transparency, and two writers on one
+		-- fade leave whichever loses parked at the other's value.
+		UIAnim.slideIn(label, Vector2.new(0, START_DROP), { delay = delay, preset = CLOCK_PRESET, skipFade = true })
+		task.delay(delay, function()
+			if label.Parent then
+				UIAnim.punch(label, 1.14)
+			end
+		end)
 	end
-	if timerMain then
-		timerMain.TextColor3 = CLOCK_CALM
+end
+
+function RaceInfo.reset()
+	setText(lapLabel, LapDisplay.counter(myLap))
+	if lapLabel then
+		lapLabel.TextColor3 = WHITE
+		swing(lapLabel, 0, CLOCK_PRESET) -- an interrupted beat can leave a label parked off-square
+	end
+	if timerLabel then
+		timerLabel.TextColor3 = CLOCK_CALM
+		swing(timerLabel, 0, CLOCK_PRESET)
+	end
+	if timerStroke then
+		timerStroke.Color = timerStrokeBase
 	end
 	lastShownSecond = nil
+	urgentArmed = false
 	if phase == Enums.Phase.Racing and racingStartedAt then
 		renderClock()
 	else
-		setPair(timerMain, timerShadow, fmtClock(raceDuration))
+		setText(timerLabel, fmtClock(raceDuration))
 	end
 	renderLeaderboard()
 end
@@ -358,24 +614,27 @@ local function onRoundPhase(payload: any)
 	end
 	lastOrder = {}
 	RaceInfo.reset()
+	if phase == Enums.Phase.Racing then
+		dealIn()
+	end
 end
 
 local function onLapUpdated(payload: any)
 	if type(payload) ~= "table" or payload.userId ~= player.UserId then return end
 	myLap = payload.lap
 	local text = LapDisplay.counter(payload.lap)
-	local changed = lapMain ~= nil and lapMain.Text ~= text
-	setPair(lapMain, lapShadow, text)
-	if changed and lapBlock then
+	local changed = lapLabel ~= nil and lapLabel.Text ~= text
+	setText(lapLabel, text)
+	if changed and lapLabel then
 		-- Completing a lap is the single biggest beat in a race and it used to be a text swap. Punch
-		-- the block, flash its rim, and ramp the number through gold and back so the change is
-		-- unmissable even in peripheral vision.
-		UIAnim.punch(lapBlock, 1.3)
-		UIAnim.flash(lapBlock, GOLD)
-		if lapMain then
-			lapMain.TextColor3 = GOLD
-			UIAnim.springTo(lapMain, { TextColor3 = WHITE }, { 1, 3.2 })
-		end
+		-- the counter, ramp fill and outline through gold, swing it square and pass a light over the
+		-- new number so the change is unmissable even in peripheral vision.
+		UIAnim.punch(lapLabel, 1.3)
+		lapLabel.TextColor3 = GOLD
+		UIAnim.springTo(lapLabel, { TextColor3 = WHITE }, { 1, 3.2 })
+		strokeFlash(lapStroke, lapStrokeBase, GOLD)
+		swing(lapLabel, -CLOCK_TILT, CLOCK_PRESET)
+		sweepLap()
 	end
 end
 
@@ -387,12 +646,28 @@ local function onOvertime(payload: any)
 	raceDuration = tonumber(payload.duration) or 0
 	racingStartedAt = os.clock()
 	lastShownSecond = nil
+	urgentArmed = false -- sudden death re-arms the arrival beat: this clock is a new one
 	renderClock()
+	if timerLabel then
+		UIAnim.punch(timerLabel, 1.5)
+		swing(timerLabel, CLOCK_TILT * 1.6, CLOCK_PRESET)
+	end
 end
 
 local function onRacePositions(payload: any)
 	if type(payload) ~= "table" or type(payload.order) ~= "table" then return end
-	lastOrder = payload.order
+	-- The broadcast is the ORDER only. Name and lap come off the kart, exactly as spectateOrder builds
+	-- them, so the racing and spectating boards read one source.
+	local out: { any } = {}
+	for _, userId in payload.order do
+		local kart = MatchScene.findByOwner(userId)
+		table.insert(out, {
+			userId = userId,
+			name = DisplayName.forKart(kart),
+			lap = kart and kart:GetAttribute("Lap"),
+		})
+	end
+	lastOrder = out
 	renderLeaderboard()
 end
 
@@ -401,24 +676,58 @@ function RaceInfo.mount(context: any)
 
 	local tierLap = ctx.find("RaceInfoHud")
 	if tierLap then
-		local lap = tierLap:FindFirstChild("Lap")
-		local timer = tierLap:FindFirstChild("Timer")
-		lapBlock = if lap and lap:IsA("GuiObject") then lap else nil
-		timerBlock = if timer and timer:IsA("GuiObject") then timer else nil
-		lapMain = lap and lap:FindFirstChild("Lap") :: TextLabel?
-		lapShadow = lap and lap:FindFirstChild("Shadow") :: TextLabel?
-		timerMain = timer and timer:FindFirstChild("Timer") :: TextLabel?
-		timerShadow = timer and timer:FindFirstChild("Shadow") :: TextLabel?
+		lapLabel = tierLap:FindFirstChild("Lap") :: TextLabel?
+		timerLabel = tierLap:FindFirstChild("Timer") :: TextLabel?
+		lapStroke = lapLabel and lapLabel:FindFirstChildOfClass("UIStroke")
+		timerStroke = timerLabel and timerLabel:FindFirstChildOfClass("UIStroke")
+		lapStrokeBase = if lapStroke then lapStroke.Color else WHITE
+		timerStrokeBase = if timerStroke then timerStroke.Color else WHITE
+		-- gleam rather than shine: both labels carry their OWN authored gradient, and sliding that
+		-- would read as the readout changing colour. ON_DEMAND parks the looping sweep out of reach —
+		-- these fire only on the beats that earn one (a lap landing, the clock going critical).
+		local ON_DEMAND = 1e6
+		local _, lapNow = UIAnim.gleam(lapLabel, { gap = ON_DEMAND, delay = ON_DEMAND, sweep = 0.5 })
+		local _, timerNow = UIAnim.gleam(timerLabel, { gap = ON_DEMAND, delay = ON_DEMAND, sweep = 0.55 })
+		sweepLap, sweepTimer = lapNow, timerNow
+		-- The full-bleed wrapper whose padding is the topbar gap. Absent is fine: the block sits flush,
+		-- which is what it did before the gap existed.
+		local wrapper = tierLap.Parent
+		topPad = if wrapper then wrapper:FindFirstChildOfClass("UIPadding") else nil
+		applyTopPad()
 	end
 
 	local mini = ctx.find("MiniLeaderboard")
 	local content = mini and mini:FindFirstChild("Content")
 	if content then
-		for _, child in content:GetChildren() do
-			if child:IsA("Frame") and child.Name == "LB1" then
-				table.insert(rows, child)
+		local function bind(name: string): Slot?
+			local row = content:FindFirstChild(name)
+			if not (row and row:IsA("Frame")) then
+				return nil
+			end
+			local holder = row:FindFirstChild("PlayerHolder")
+			local background = row:FindFirstChild("Background") :: ImageLabel?
+			row.Visible = false -- authored lit, with placeholder art in it; every row deals in on real standings
+			return {
+				row = row,
+				background = background,
+				holder = holder :: GuiObject?,
+				avatar = holder and holder:FindFirstChild("Avatar") :: ImageLabel?,
+				placement = holder and holder:FindFirstChild("Placement") :: TextLabel?,
+				name = row:FindFirstChild("PlayerName") :: TextLabel?,
+				laps = row:FindFirstChild("Laps") :: TextLabel?,
+				speed = row:FindFirstChild("Speed") :: TextLabel?, -- podium only; the You row shows none
+				tint = if background then background.ImageColor3 else WHITE,
+				shown = false,
+			}
+		end
+		table.clear(podium)
+		for _, name in { "Top1", "Top2", "Top3" } do
+			local slot = bind(name)
+			if slot then
+				table.insert(podium, slot)
 			end
 		end
+		youSlot = bind("You")
 	end
 	local bottom = mini and mini:FindFirstChild("BottomButtons")
 	globalBtn = bottom and bottom:FindFirstChild("GlobalButton") :: GuiButton?
@@ -444,6 +753,15 @@ function RaceInfo.mount(context: any)
 end
 
 function RaceInfo.start()
+	-- The topbar is not a constant: it resizes with the device and its pixel density, and Roblox
+	-- re-reports it (a phone rotating, a window resized, the client changing it under us). Re-read
+	-- rather than cache, so the gap stays half of whatever it is now.
+	GuiService:GetPropertyChangedSignal("TopbarInset"):Connect(applyTopPad)
+	-- GetGuiInset moves with the viewport too and has no signal of its own to listen to.
+	local cam = workspace.CurrentCamera
+	if cam then
+		cam:GetPropertyChangedSignal("ViewportSize"):Connect(applyTopPad)
+	end
 	-- Off the loader Start barrier: the match remotes are server-created and may land after boot.
 	task.spawn(function()
 		Network.OnClientEvent("RoundPhase"):Connect(onRoundPhase)
@@ -456,6 +774,12 @@ function RaceInfo.start()
 			task.wait(1 / 10)
 			renderClock()
 			spectateRepaint()
+			-- Speed is the one readout no broadcast carries, so it ticks here rather than on a repaint.
+			for _, slot in podium do
+				if slot.shown then
+					renderSpeed(slot)
+				end
+			end
 		end
 	end)
 end

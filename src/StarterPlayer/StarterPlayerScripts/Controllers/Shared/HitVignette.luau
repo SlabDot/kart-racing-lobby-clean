@@ -5,6 +5,19 @@
 	server already stamps on your own kart, so every ability that lands -- and every bot that casts
 	one -- lights the corners without knowing this file exists. pulse() is the manual door, for beats
 	with no effect window behind them (the race banners colour their own wash through it).
+
+	THE ART IS AUTHORED: StarterGui.HitVignette > Root > Wash, a full-screen ImageLabel. Restyle it in
+	Studio; this file only decides how bright it is and what colour. It used to BUILD four gradient
+	Frames in a CanvasGroup, and the corners were the whole problem -- where two bands crossed, their
+	gradients multiplied and the corner darkened faster than the edges, so the wash read as four
+	overlapping strips instead of one frame. The CanvasGroup was there only to stop that
+	double-darkening, and it could never fix the shape itself. One image has no seams to fix.
+
+	Every ImageLabel under Root is driven, so a designer can layer more than one. Each keeps its
+	authored ImageTransparency as its look at FULL strength and fades proportionally from there.
+
+	TINT IS MULTIPLICATIVE (ImageColor3), so the art wants to be WHITE / greyscale for the colour rows
+	below to read: a wash baked red cannot be tinted blue for a frost hit.
 ]]
 
 local Players = game:GetService("Players")
@@ -12,6 +25,7 @@ local RunService = game:GetService("RunService")
 
 local Import = require(script:FindFirstAncestor("Controllers").Shared.Import)
 local MatchScene = Import("Scripts/MatchScene")
+local Log = Import("Scripts/Log")
 
 local HitVignette = {}
 
@@ -37,16 +51,8 @@ local ROWS: { Row } = {
 	{ attr = "Effect_Disco_Until", color = Color3.fromRGB(255, 90, 220), weight = 0.7 },
 }
 
--- Peak opacity at the very edge of the screen. The falloff below is what keeps the middle of the
--- track readable -- a vignette that dims the racing line is a worse punishment than the ability.
-local EDGE_ALPHA = 0.2
-local FALLOFF = NumberSequence.new({
-	NumberSequenceKeypoint.new(0, EDGE_ALPHA),
-	NumberSequenceKeypoint.new(0.45, 0.78),
-	NumberSequenceKeypoint.new(1, 1),
-})
-local BAND_V = 0.3 -- top/bottom band height, fraction of the screen
-local BAND_H = 0.24
+-- The falloff that keeps the middle of the track readable -- a vignette that dims the racing line is a
+-- worse punishment than the ability -- is now painted INTO the image, not built from gradients here.
 
 -- Snap on, ebb away: the hit has to register on the frame it lands, and the long release is what
 -- keeps a pack scrap from strobing.
@@ -59,8 +65,9 @@ local POLL = 0.1
 
 local player = Players.LocalPlayer
 
-local group: CanvasGroup? = nil
-local bands: { Frame } = {}
+local root: GuiObject? = nil
+-- Each authored wash layer with the transparency it was authored at, which is its look at level 1.
+local washes: { { img: ImageLabel, base: number } } = {}
 local level = 0
 local target = 0
 local color = Color3.new(1, 1, 1)
@@ -69,65 +76,46 @@ local pulseLevel = 0
 local pulseColor: Color3? = nil
 local pulseHold = 0
 local conn: RBXScriptConnection? = nil
+-- Which hostile windows were open at the last poll, so a window OPENING can be told from one that is
+-- merely still running. That rising edge is the only honest "something just landed on me" signal on
+-- the client: it comes from an attribute the SERVER stamped on YOUR kart, so it cannot fire early,
+-- cannot fire on the wrong person, and cannot fire for a projectile still in the air.
+-- The window's END TIME, not just "is it open". A second magnet while the first is still running
+-- EXTENDS the window rather than reopening it, so an is-it-open edge saw one continuous hit and gave
+-- the second one no reaction at all. A jump forward in the deadline is a fresh application.
+local liveUntil: { [string]: number } = {}
+local lastEdge: { [string]: number } = {}
+local hitListeners: { (Color3, number) -> () } = {}
+-- ...but some effects RE-STAMP continuously while you sit in them (SmokeScreen's cloud re-applies its
+-- slow on a timer), and each restamp pushes the deadline forward. Without a floor between edges that
+-- would fire on every one, so the cloud alone would strobe the lens.
+local EDGE_GAP = 0.75
+local EDGE_EPSILON = 0.05 -- ignore float noise in the replicated deadline
 local cachedKart: Model? = nil
 local sincePoll = 0
 
-local function band(name: string, size: UDim2, pos: UDim2, anchor: Vector2, rotation: number): Frame
-	local f = Instance.new("Frame")
-	f.Name = name
-	f.Size = size
-	f.Position = pos
-	f.AnchorPoint = anchor
-	f.BackgroundColor3 = Color3.new(1, 1, 1)
-	f.BorderSizePixel = 0
-	f.Active = false -- sits over the whole HUD now; it must never take a tap
-	local g = Instance.new("UIGradient")
-	g.Rotation = rotation
-	g.Transparency = FALLOFF
-	g.Parent = f
-	return f
-end
-
-local function build(): CanvasGroup?
-	local g = group
-	if g and g.Parent then return g end
+-- Find the authored wash and cache its layers. Returns nil until PlayerGui has replicated it, which is
+-- why every caller goes through ensureLoop rather than assuming it exists at require time.
+local function build(): GuiObject?
+	local r = root
+	if r and r.Parent then return r end
 	local pg = player and player:FindFirstChildOfClass("PlayerGui")
-	if not pg then return nil end
+	local screen = pg and pg:FindFirstChild("HitVignette")
+	local found = screen and screen:FindFirstChild("Root")
+	if not (found and found:IsA("GuiObject")) then return nil end
 
-	local screen = Instance.new("ScreenGui")
-	screen.Name = "HitVignette"
-	screen.ResetOnSpawn = false
-	screen.IgnoreGuiInset = true
-	-- Above WinPanel (60) and SharedUI (35), so the wash frames the result screen and the banner
-	-- instead of being painted over by them -- which is exactly what hid it on VICTORY and +1 LAP.
-	-- Still under Settings (200) and the debug overlays (500): a menu should not be tinted.
-	screen.DisplayOrder = 90
-	screen.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
-
-	-- A CanvasGroup, not four tweened frames: the whole vignette fades as ONE surface, so the
-	-- corners (where two bands overlap) stay a single blended wash instead of double-darkening
-	-- their way to black as the level rises.
-	g = Instance.new("CanvasGroup")
-	g.Name = "Edges"
-	g.Size = UDim2.fromScale(1, 1)
-	g.BackgroundTransparency = 1
-	g.GroupTransparency = 1
-	g.Visible = false
-	g.Active = false
-	g.Parent = screen
-
-	bands = {
-		band("Top", UDim2.fromScale(1, BAND_V), UDim2.fromScale(0.5, 0), Vector2.new(0.5, 0), 90),
-		band("Bottom", UDim2.fromScale(1, BAND_V), UDim2.fromScale(0.5, 1), Vector2.new(0.5, 1), 270),
-		band("Left", UDim2.fromScale(BAND_H, 1), UDim2.fromScale(0, 0.5), Vector2.new(0, 0.5), 0),
-		band("Right", UDim2.fromScale(BAND_H, 1), UDim2.fromScale(1, 0.5), Vector2.new(1, 0.5), 180),
-	}
-	for _, f in bands do
-		f.Parent = g
+	table.clear(washes)
+	for _, d in found:GetDescendants() do
+		if d:IsA("ImageLabel") then
+			table.insert(washes, { img = d :: ImageLabel, base = (d :: ImageLabel).ImageTransparency })
+		end
 	end
-	screen.Parent = pg
-	group = g
-	return g
+	if #washes == 0 then
+		warn("[HitVignette] StarterGui.HitVignette.Root has no ImageLabel to tint; the wash will not show")
+	end
+	found.Visible = false
+	root = found
+	return found
 end
 
 local function localKart(): Model?
@@ -142,14 +130,38 @@ local function poll()
 	local kart = localKart()
 	if not kart then
 		target = 0
+		-- No kart: forget what was open. A respawn must not replay its predecessor's windows as fresh
+		-- hits the moment the new kart appears.
+		table.clear(liveUntil)
 		return
 	end
 	local now = workspace:GetServerTimeNow()
 	local best, bestColor = 0, targetColor
 	for _, row in ROWS do
 		local until_ = kart:GetAttribute(row.attr)
-		if typeof(until_) == "number" and until_ > now and row.weight > best then
+		local active = typeof(until_) == "number" and until_ > now
+		if active and row.weight > best then
 			best, bestColor = row.weight, row.color
+		end
+		-- A hit is a window OPENING or its deadline being pushed out — the second covers being magneted
+		-- or slimed again while the first is still on you.
+		local prev = liveUntil[row.attr]
+		if active then
+			local fresh = not prev or (until_ :: number) > prev + EDGE_EPSILON
+			if fresh and os.clock() - (lastEdge[row.attr] or -math.huge) >= EDGE_GAP then
+				lastEdge[row.attr] = os.clock()
+				-- The client's own ground truth for "something just landed on me", named. If this
+				-- prints and no tutorial hint follows, the gap is a missing Reactions row, not this.
+				Log.printf("[HitVignette] HIT %s (weight %.2f, %s) %s", row.attr, row.weight,
+					if prev then "re-applied" else "new",
+					string.format("for %.1fs", (until_ :: number) - now))
+				for _, fn in hitListeners do
+					task.spawn(fn, row.color, row.weight)
+				end
+			end
+			liveUntil[row.attr] = until_ :: number
+		else
+			liveUntil[row.attr] = nil
 		end
 	end
 	target = best
@@ -178,21 +190,23 @@ local function step(dt: number)
 	local tau = if want > level then ATTACK_TAU else RELEASE_TAU
 	level += (want - level) * (1 - math.exp(-dt / tau))
 
-	local g = group
-	if not g then return end
+	local r = root
+	if not r then return end
 	if level < 5e-3 and want <= 0 then
 		level = 0
-		g.Visible = false
+		r.Visible = false
 		return
 	end
 
 	local wantColor = if pulseLevel > target and pulseColor then pulseColor else targetColor
 	color = color:Lerp(wantColor, 1 - math.exp(-dt / COLOR_TAU))
-	for _, f in bands do
-		f.BackgroundColor3 = color
+	for _, w in washes do
+		w.img.ImageColor3 = color
+		-- The authored transparency IS the look at full strength, so fade toward invisible from there
+		-- rather than from 0 -- a layer a designer deliberately set to 0.4 never becomes opaque.
+		w.img.ImageTransparency = 1 - level * (1 - w.base)
 	end
-	g.GroupTransparency = 1 - level
-	g.Visible = true
+	r.Visible = true
 end
 
 local started = false
@@ -204,8 +218,8 @@ local function ensureLoop()
 		task.delay(1, build)
 	end
 	conn = RunService.RenderStepped:Connect(function(dt)
-		if not group or not group.Parent then
-			group = nil
+		if not root or not root.Parent then
+			root = nil
 			build()
 		end
 		step(dt)
@@ -222,6 +236,21 @@ function HitVignette.pulse(tint: Color3, strength: number, holdSec: number?)
 		pulseLevel = math.clamp(strength, 0, 1)
 		pulseColor = tint
 		pulseHold = math.max(holdSec or 0, 0)
+	end
+end
+
+-- Fired the moment a hostile effect window OPENS on your own kart — i.e. when something actually
+-- lands on you, not when someone casts at you. Callers that want to react to being hit should use
+-- this rather than the activation broadcast: that broadcast reaches every client, fires while a
+-- projectile is still travelling, and names a victim the server has not applied anything to yet.
+function HitVignette.onHit(fn: (Color3, number) -> ()): () -> ()
+	table.insert(hitListeners, fn)
+	HitVignette.start() -- a listener is no use if nothing is polling
+	return function()
+		local i = table.find(hitListeners, fn)
+		if i then
+			table.remove(hitListeners, i)
+		end
 	end
 end
 

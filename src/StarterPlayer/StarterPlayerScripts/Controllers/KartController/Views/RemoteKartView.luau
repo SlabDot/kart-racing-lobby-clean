@@ -41,6 +41,7 @@ local KartFumes = Import("KartFumes")
 local TankSlam = Import("TankSlam")
 local EngineAudio = Import("EngineAudio")
 local getLocalFocusPosition = require(script.Parent:WaitForChild("RemoteKartView_FocusPosition"))
+local KartPoseCache = require(script.Parent:WaitForChild("KartPoseCache"))
 
 -- Render each kart RENDER_DELAY in the past so there's always a future snapshot to interpolate INTO
 -- -- absorbs jitter / packet loss / reordering at the cost of fixed latency.
@@ -416,8 +417,19 @@ local pinnedExtrapolation: number? = nil
 -- against something the player saw, whereas rewinding less than they saw resolves against a world
 -- that was never on screen. Conservative in the direction that can't invent hits.
 local liveExtrapolation: { [number]: number } = {}
+-- Refcounted: the driver is one always-on RenderStep bind doing three attribute reads a frame, and it
+-- used to stay bound for the rest of the session after the first kart ever seen — so it kept ticking
+-- in the lobby, where there is no kart to render a delay for.
 local delayDriverBound = false
+local delayDriverHolders = 0
+local function releaseRenderDelayDriver()
+	delayDriverHolders -= 1
+	if delayDriverHolders > 0 or not delayDriverBound then return end
+	delayDriverBound = false
+	RunService:UnbindFromRenderStep("KartRenderDelay")
+end
 local function ensureRenderDelayDriver()
+	delayDriverHolders += 1
 	if delayDriverBound then return end
 	delayDriverBound = true
 	-- Kart_Extrapolate is deliberately NOT published with a default any more. Unset = auto (each kart
@@ -787,6 +799,7 @@ function RemoteKartView.attach(kartModel: Model, kartId: string): Handle
 	if typeof(ownerUserId) == "number" and poseSlot ~= nil then
 		ensureDispatcher()
 		ensureRenderDelayDriver()
+		viewTrove:Add(releaseRenderDelayDriver)
 		-- Blink guarantees field types, and the dispatcher already matched Slot, so no per-field
 		-- validation here — just the ordering/interp bookkeeping the old listener did.
 		local function onPose(pl, base)
@@ -935,6 +948,24 @@ function RemoteKartView.attach(kartModel: Model, kartId: string): Handle
 	local lastYaw: number = initialYawValue
 	local lastYawAt = os.clock()
 
+	-- Wall-ride mirrors an attribute the driver's client sets on a state CHANGE, so reading it per
+	-- frame per kart bought nothing but the lookup. Cached off the change signals instead.
+	local wallRideActive = false
+	local wallRideNormal: Vector3? = nil
+	local function readWallRide()
+		wallRideActive = kartModel:GetAttribute("WallRide") == true
+		local n = kartModel:GetAttribute("WallRideNormal")
+		wallRideNormal = if typeof(n) == "Vector3" then n else nil
+	end
+	readWallRide()
+	viewTrove:Connect(kartModel:GetAttributeChangedSignal("WallRide"), readWallRide)
+	viewTrove:Connect(kartModel:GetAttributeChangedSignal("WallRideNormal"), readWallRide)
+
+	-- Speed is a LOCAL attribute (client sets don't replicate) that outside consumers read --
+	-- magnetizer, checkpoint arrow, Karts.getSpeed. Already rounded, so deduping the write costs a
+	-- comparison and removes most of them: at cruise the rounded value simply doesn't move.
+	local lastSpeedPublished: number? = nil
+
 	local function pullCosmeticState(now: number, posForCosmetics: Vector3, yawForCosmetics: number)
 		state.position = posForCosmetics
 		state.yaw = yawForCosmetics
@@ -947,13 +978,18 @@ function RemoteKartView.attach(kartModel: Model, kartId: string): Handle
 		state.airHorizontalVel = latestAirVel
 		-- Publish speed as a LOCAL attribute (non-replicating) so consumers that read kart Speed on this
 		-- client -- magnetizer, checkpoint arrow, Karts.getSpeed -- keep working now that the server no
-		-- longer replicates Speed. Derived from Δposition; rounded (dedups the local set).
-		kartModel:SetAttribute("Speed", math.round(latestVel))
+		-- longer replicates Speed. Derived from Δposition; rounded, and only written when the rounded
+		-- value actually moves (an attribute write is an engine round-trip plus a signal fan-out).
+		local speedRounded = math.round(latestVel)
+		if speedRounded ~= lastSpeedPublished then
+			lastSpeedPublished = speedRounded
+			kartModel:SetAttribute("Speed", speedRounded)
+		end
 
-		-- Contact pose, republished LOCALLY every frame (client SetAttribute doesn't replicate, same as
-		-- Speed above). RemoteContactProvider reads Snap* to size kart-vs-kart contact, but the only
-		-- writer was the server at respawn/unstuck -- so for a kart that is simply DRIVING the snap was
-		-- stale, freshSnapPosition returned nil, and `rVelocity` fell back to Vector3.zero.
+		-- Contact pose, republished LOCALLY every frame. RemoteContactProvider reads it to size
+		-- kart-vs-kart contact, but the only ATTRIBUTE writer is the server at respawn/unstuck -- so for
+		-- a kart that is simply DRIVING the snap was stale, the reader found nothing fresh, and
+		-- `rVelocity` fell back to Vector3.zero.
 		--
 		-- That meant every contact resolved against a target treated as STATIONARY, which inverts the
 		-- rub-vs-bump gate in the commonest case in a race: running 250 behind someone doing 240 is a
@@ -961,13 +997,11 @@ function RemoteKartView.attach(kartModel: Model, kartId: string): Handle
 		-- it reads 250 and lands as a bump. Publishing the interpolated pose and the driver's real
 		-- velocity makes the closing speed true, which is what KartBumpMinClosing was tuned against.
 		--
-		-- Fresh every frame, so the staleness this file's own SNAP_MAX_AGE guard exists to catch can't
-		-- arise from here.
-		kartModel:SetAttribute("SnapPosition", posForCosmetics)
-		kartModel:SetAttribute("SnapYaw", yawForCosmetics)
-		kartModel:SetAttribute("SnapVelocity", renderVel or Vector3.zero)
-		kartModel:SetAttribute("SnapYawRate", smoothYawRate or 0)
-		kartModel:SetAttribute("SnapTimestamp", workspace:GetServerTimeNow())
+		-- Through KartPoseCache rather than five SetAttribute calls: this is client-local data going to
+		-- one client consumer, so it never needed to be on the instance at all. The server's Snap*
+		-- writes still land as attributes and still win when they are fresher (see the reader).
+		KartPoseCache.publish(kartModel, posForCosmetics, yawForCosmetics,
+			renderVel or Vector3.zero, smoothYawRate or 0, KartPoseCache.serverNow())
 
 		-- Effect-sync from the driver so spectators see the same FX. Off the POSE STREAM, not the
 		-- replicated attributes: those sit behind Kart_ReplicateAttrs, and a missing OnGround attribute
@@ -978,9 +1012,8 @@ function RemoteKartView.attach(kartModel: Model, kartId: string): Handle
 		state.boostTimer = if latestBoost then 1 else 0
 		state.driftTier = latestTier
 		-- Wall-ride: mirror the driver's roll-onto-wall (ChassisTilt reads these).
-		state.wallRideActive = kartModel:GetAttribute("WallRide") == true
-		local wallNormalAttr = kartModel:GetAttribute("WallRideNormal")
-		state.wallRideNormal = if typeof(wallNormalAttr) == "Vector3" then wallNormalAttr else nil
+		state.wallRideActive = wallRideActive
+		state.wallRideNormal = wallRideNormal
 
 		-- Steer (wheel turn) isn't sent -- estimate it from yaw rate (a turning kart has turned wheels).
 		local dt = math.max(now - lastYawAt, 1 / 240)
@@ -1381,28 +1414,104 @@ function RemoteKartView.attach(kartModel: Model, kartId: string): Handle
 	-- the seat weld locally each frame to snap its HRP to OUR rendered seat. Runs at Camera
 	-- (after ChassisTilt's Camera-1 re-pivot) so it uses the tilted seat CFrame; no-op when
 	-- unmounted. OwnKartView renders in real time and never needs this.
+	-- Bound only while a driver is actually welded on. A riderless kart — parked in the lobby, a bot
+	-- with no rig, any kart between spawn and mount — has nothing to pin, and this used to run on
+	-- every one of them every frame to discover that. The weld is a CHILD of the seat, so the seat's
+	-- own signals are the entire mount/dismount trigger; no polling.
 	if seatPart then
-		-- Cache the seat weld (created/destroyed as the driver mounts/unmounts) so the
-		-- per-frame pin doesn't FindFirstChild it every frame while seated (the common case).
 		local seatWeld: Weld? = nil
-		viewTrove:BindToRenderStep(driverPinBindName, Enum.RenderPriority.Camera.Value, function()
-			if not kartModel.Parent then return end
+		local pinBound = false
+		-- C1 is written once at mount (DriverMount) and never again, so its inverse is a matrix
+		-- op that was being redone per kart per frame. Re-read off the signal in case that changes.
+		local c1Inverse = CFrame.identity
+		local c1Conn: RBXScriptConnection? = nil
+		-- Beyond this the correction is a rig a few hundred studs away being nudged by at most the
+		-- render delay's worth of travel; 15Hz is indistinguishable and the write is the expensive part.
+		local PIN_LOD_DIST = 300
+		local PIN_LOD_INTERVAL = 1 / 15
+		local lastPinLodCheck = 0
+		local pinInterval = 0
+		local lastPinAt = 0
+
+		local function pinDriver()
 			local weld = seatWeld
-			if not weld or weld.Parent ~= seatPart then
-				weld = seatPart:FindFirstChild(SEAT_WELD_NAME) :: Weld?
-				seatWeld = weld
-			end
-			if not weld or not weld:IsA("Weld") or weld.Part0 ~= seatPart then return end
+			if not weld or not kartModel.Parent or weld.Part0 ~= seatPart then return end
 			local hrp = weld.Part1
-			if hrp and hrp.Parent then
-				-- Same constraint the weld enforces: hrp = seat * C0 * C1:Inverse(), with the rider
-				-- turned onto the turret's bearing on a kart that has one (riderC0 is a no-op
-				-- otherwise). The weld's own C0 stays the server's, so this reads the same base every
-				-- frame however far the turret has swung.
-				local c0 = TurretAnimator.riderC0(kartModel, seatPart, weld.C0)
-				hrp.CFrame = seatPart.CFrame * c0 * weld.C1:Inverse()
+			if not hrp or not hrp.Parent then return end
+
+			local now = os.clock()
+			if now - lastPinLodCheck >= LOD_CHECK_INTERVAL then
+				lastPinLodCheck = now
+				local focus = getLocalFocusPosition()
+				pinInterval = if focus and (state.position - focus).Magnitude > PIN_LOD_DIST
+					then PIN_LOD_INTERVAL
+					else 0
+			end
+			if pinInterval > 0 and now - lastPinAt < pinInterval then return end
+			lastPinAt = now
+
+			-- Same constraint the weld enforces: hrp = seat * C0 * C1:Inverse(), with the rider
+			-- turned onto the turret's bearing on a kart that has one (riderC0 is a no-op
+			-- otherwise). The weld's own C0 stays the server's, so this reads the same base every
+			-- frame however far the turret has swung.
+			local c0 = TurretAnimator.riderC0(kartModel, seatPart, weld.C0)
+			local target = seatPart.CFrame * c0 * c1Inverse
+			-- Assigning hrp.CFrame moves a whole ~15-part character assembly through the engine, and
+			-- it is the single most expensive thing this view does per frame. It is also usually a
+			-- NO-OP: the driver is welded to the seat, the seat rides the Body we just moved, so the
+			-- rig is already there. The write exists only to undo the server's ~20Hz replication of
+			-- the character's own pose, so pay for it on the frames that actually disagree.
+			local cur = hrp.CFrame
+			if (target.Position - cur.Position).Magnitude < 1e-3
+				and target.RightVector:Dot(cur.RightVector) > 0.999999
+				and target.UpVector:Dot(cur.UpVector) > 0.999999
+			then
+				return
+			end
+			hrp.CFrame = target
+		end
+
+		local function setPinBound(on: boolean)
+			if on == pinBound then return end
+			pinBound = on
+			if on then
+				RunService:BindToRenderStep(driverPinBindName, Enum.RenderPriority.Camera.Value, pinDriver)
+			else
+				RunService:UnbindFromRenderStep(driverPinBindName)
+			end
+		end
+
+		-- Part0 is matched in the pin rather than here: the weld replicates as one instance, but a
+		-- reference property landing a beat after the child event would leave us unbound for good.
+		local function refreshSeatWeld()
+			local found = seatPart:FindFirstChild(SEAT_WELD_NAME)
+			local weld = if found and found:IsA("Weld") then found :: Weld else nil
+			seatWeld = weld
+			if c1Conn then
+				c1Conn:Disconnect()
+				c1Conn = nil
+			end
+			if weld then
+				c1Inverse = weld.C1:Inverse()
+				c1Conn = weld:GetPropertyChangedSignal("C1"):Connect(function()
+					c1Inverse = weld.C1:Inverse()
+				end)
+			else
+				c1Inverse = CFrame.identity
+			end
+			setPinBound(weld ~= nil)
+		end
+
+		viewTrove:Add(seatPart.ChildAdded:Connect(refreshSeatWeld))
+		viewTrove:Add(seatPart.ChildRemoved:Connect(refreshSeatWeld))
+		viewTrove:Add(function()
+			setPinBound(false)
+			if c1Conn then
+				c1Conn:Disconnect()
+				c1Conn = nil
 			end
 		end)
+		refreshSeatWeld()
 	end
 
 	local lodRunning = true
@@ -1428,6 +1537,9 @@ function RemoteKartView.attach(kartModel: Model, kartId: string): Handle
 		-- Must not linger: renderDelay() takes the MINIMUM across this table, so a stale entry from a
 		-- destroyed kart would pin every cast's rewind to a kart that is no longer on screen.
 		liveExtrapolation[handleId] = nil
+		-- The cache's weak keys cover a DESTROYED kart; a detach that leaves the model alive (skin
+		-- swap, LOD teardown) has to drop the pose itself or contact keeps resolving against it.
+		KartPoseCache.clear(kartModel)
 		viewTrove:Clean()
 	end
 

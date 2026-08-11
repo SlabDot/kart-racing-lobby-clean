@@ -209,6 +209,15 @@ end
 -- "/"-joined list) and falls back to the slot number when the player has unbound it. Follows the
 -- ACTIVE device: a controller reading "Q / E / R" over its ability cards is naming keys it hasn't got.
 function Keybinds.slotLabel(slot: number): string
+	-- EMPTY ON TOUCH. There is no key to name — the card itself is the button — and the fallbacks below
+	-- both lie on a phone: the keyboard column reads "Q / E / R" for keys that are not on the device,
+	-- and the slot number names nothing the player can press. The in-race cards already hide their
+	-- badge on touch (AbilitySlots.paintKeybind); this is the same answer for every other surface.
+	-- isTouchDevice, not isTouch: the live mode follows the last input, so one keypress on a phone would
+	-- put "Q / E / R" back on cards that have no such keys. The hardware is the honest test.
+	if InputMode.isTouch() or InputMode.isTouchDevice() then
+		return ""
+	end
 	local device = if InputMode.isGamepad() then "gamepad" else "keyboard"
 	local first = Keybinds.get(KeybindConfig.abilityAction(slot), device)[1]
 	return if first then Keybinds.buttonLabel(first) else tostring(slot)

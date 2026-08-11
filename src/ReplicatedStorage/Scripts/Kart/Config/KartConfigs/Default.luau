@@ -23,7 +23,7 @@ return {
 	-- NOTE: BaseAccel is the MID reference for the throttle curve (Integrator
 	-- ACCEL_LAUNCH_MULT/ACCEL_TOP_MULT): effective accel is ~1.6x off the line and
 	-- ~0.3x near top, so launches feel punchy and top is earned.
-	BaseAccel = 26,
+	BaseAccel = 23,
 	BrakeAccel = 120,
 	RollingFriction = 45,
 	ReverseTopSpeed = 65,
@@ -50,13 +50,20 @@ return {
 	-- Drift yaw amp. With the steer blends below, NEUTRAL drift tracks roughly a
 	-- normal arc, INWARD tightens to ~1.4x (hairpins), OUTWARD widens/straightens.
 	-- Higher = rotates harder into the slide, so it reaches the slip cap faster.
-	DriftYawMultiplier = 1.7,
-	-- Hard cap on the slide angle (facing vs travel). This is the "how sideways" lever;
-	-- raise for a deeper, more dramatic drift.
-	DriftMaxSlipAngle = math.rad(78),
+	DriftYawMultiplier = 1.85,
+	-- Hard cap on the slide angle (facing vs travel). This is the "how sideways" lever
+	-- and the whole reason a drift reads as a drift -- do NOT tune the icy feel out of
+	-- here, that lives in DriftReleaseTau (how fast motion re-follows facing).
+	DriftMaxSlipAngle = math.rad(74),
 	-- velDirAngle easing back to yaw. Controls drift-release feel AND post-wall-slide
-	-- recovery (how fast motion direction returns to facing). 0.1 = recovers in ~0.3s.
-	DriftReleaseTau = 0.1,
+	-- recovery (how fast motion direction returns to facing). Also the NORMAL steering
+	-- lag, so it doubles as the grip knob: lower = the kart goes where it points.
+	DriftReleaseTau = 0.07,
+	-- Drifting pays WHILE you slide, not only on release: +12 at tier 0 rising to +24
+	-- at tier 3, on top of a sustain bonus the slide no longer bleeds off.
+	DriftTopSpeedBonus = 12,
+	DriftTopSpeedBonusPerTier = 4,
+	DriftAccelMult = 1.25,
 
 	-- Just needs to clear stick-ground (vY < 5); short airtime so the player can
 	-- commit to the slide quickly.
@@ -71,13 +78,15 @@ return {
 	-- yaw direction on the wrong key press).
 	DriftSteerOutwardMul = 0.3,
 	-- Drift turbo timings at full inward drift; charge rate = 100/s so a threshold IS
-	-- its time in seconds * 100 (tier1 ~1.1s, tier2 ~2.4s, tier3 ~4s). Charge is
-	-- steer-weighted, so outward steer takes longer.
+	-- its time in seconds * 100 (tier1 ~0.8s, tier2 ~1.8s, tier3 ~3s). Charge is
+	-- steer-weighted, so outward steer takes longer. Tier 1 has to land inside a
+	-- SHORT corner or the habit never forms -- a payoff most corners can't reach
+	-- teaches players not to bother.
 	DriftChargeRate = 100,
 	DriftChargeOutwardScale = 0.4,
-	DriftTier1Charge = 110,
-	DriftTier2Charge = 240,
-	DriftTier3Charge = 400,
+	DriftTier1Charge = 80,
+	DriftTier2Charge = 180,
+	DriftTier3Charge = 300,
 	-- Release boosts stack additively with BaseTopSpeed via the boost max-rule. Magnitude
 	-- stays below NitroBoost (mag 30) -- the tier reward is in how LONG it runs, since the
 	-- boost accel curve means every extra second is ground actually gained.

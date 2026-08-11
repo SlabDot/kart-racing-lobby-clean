@@ -26,27 +26,30 @@ local UIAnim = require(Controllers:WaitForChild("Shared"):WaitForChild("UIAnim")
 local HitVignette = require(Controllers:WaitForChild("Shared"):WaitForChild("HitVignette"))
 local CameraPunch = require(Controllers:WaitForChild("Shared"):WaitForChild("CameraPunch"))
 local CameraShake = require(Controllers:WaitForChild("Shared"):WaitForChild("CameraShake"))
+local Log = require(ReplicatedStorage.Scripts.Log)
 
 local RaceBannerController = {}
 
 local player = Players.LocalPlayer
 
-local HOLD = 2.4
+-- Roughly a third quicker across the board than the first pass. These banners interrupt a race, and
+-- a beat that reads as weighty on the first viewing reads as a wait on the twentieth.
+local HOLD = 1.7
 
 -- Every profile is TWO beats: the rule draws itself in first, left to right, and the word lands on it
 -- once the stroke has all but finished. The *_WORD_LAG below are those gaps, measured from the frame
 -- the stroke starts. Shrinking one back toward 0 merges the two beats into one again.
-local LINE_DRAW = 0.42 -- how long the stroke takes to run the full width
-local LINE_DRAW_FAST = 0.26 -- the +1 LAP tick, which has no time to spare
+local LINE_DRAW = 0.28 -- how long the stroke takes to run the full width
+local LINE_DRAW_FAST = 0.18 -- the +1 LAP tick, which has no time to spare
 -- slam.
-local WORD_DROP = 0.34
-local SLAM_WORD_LAG = 0.28
+local WORD_DROP = 0.24
+local SLAM_WORD_LAG = 0.18
 -- Exit: a squash of anticipation, then it launches up and out. A banner that only fades leaves the
 -- screen feeling abandoned — and this one is handing over to the win panel, so it has to clear with
 -- intent. Total exit is DIP_TIME + OUT_TIME; the server's lead before the podium is sized to it.
-local DIP_TIME = 0.09
-local OUT_TIME = 0.4
-local LINE_OUT_TIME = 0.3 -- the rule clears first, so the word is the last thing to leave
+local DIP_TIME = 0.07
+local OUT_TIME = 0.28
+local LINE_OUT_TIME = 0.2 -- the rule clears first, so the word is the last thing to leave
 
 local WORD_START_SCALE = 1.9
 local WORD_DROP_HEIGHT = 0.16 -- scale units above its rest pose
@@ -59,23 +62,23 @@ local EXIT_TILT = 3
 
 -- alert. A siren rather than a verdict: it arrives from off-frame at speed and never settles, because
 -- sudden death hasn't settled either.
-local ALERT_IN = 0.22
+local ALERT_IN = 0.16
 local ALERT_ENTER_X = -0.55 -- scale units left of home it flies in from
 local ALERT_EXIT_X = 0.55
 local ALERT_TILT = -6
-local ALERT_OUT = 0.26
+local ALERT_OUT = 0.18
 local ALERT_THROB = 1.055
 local ALERT_PERIOD = 0.5
 local ALERT_THROB_LEAD = 0.18 -- the impact punch owns the frame's UIScale until here
-local ALERT_WORD_LAG = 0.3
+local ALERT_WORD_LAG = 0.2
 
 -- pop. A score popup: this one fires mid-race over the road, so it must read as a tick, not a result.
-local POP_IN = 0.3
-local POP_WORD_LAG = 0.18
+local POP_IN = 0.22
+local POP_WORD_LAG = 0.12
 local POP_START_SCALE = 0.35
 local POP_ENTER_DROP = 0.05 -- scale units below home it springs up from
 local POP_FLOAT = 0.03 -- how far it drifts up across the hold
-local POP_OUT = 0.32
+local POP_OUT = 0.22
 local POP_EXIT_RISE = 0.09
 local POP_EXIT_SCALE = 1.14
 
@@ -155,6 +158,12 @@ local function restScale(art: any): number
 end
 
 local function lineSizeFor(art: any): UDim2
+	-- No rule authored: there is no home size to scale from, and this value is only ever read by
+	-- openLine/collapseLine, which do nothing without one. Returning zero keeps the Ctx honest rather
+	-- than dereferencing a nil and taking the whole banner down with it.
+	if not lineHome then
+		return UDim2.new()
+	end
 	local widthScale = (lineHome :: UDim2).X.Scale * restScale(art)
 	local frame = (root :: GuiObject).AbsoluteSize
 	local aspect = tonumber(art.lineAspect)
@@ -167,7 +176,7 @@ end
 type Ctx = {
 	gui: GuiObject,
 	word: ImageLabel,
-	line: ImageLabel,
+	line: ImageLabel?, -- the rule is optional art; see the bind at the foot of this file
 	scale: UIScale,
 	home: UDim2,
 	lineSize: UDim2,
@@ -203,9 +212,22 @@ local function playSting(c: Ctx)
 	end
 end
 
+-- No-ops when the banner has no rule. The word beat still runs, so a banner authored as a bare word
+-- plays in full rather than not at all.
+-- The word waits for the rule to draw. With no rule there is nothing to wait for, so the gap
+-- collapses — otherwise deleting the Line in Studio would leave the word arriving late for no
+-- visible reason, which reads as lag rather than as choreography.
+local function wordLag(c: Ctx, base: number): number
+	return if c.line then base else 0
+end
+
 local function collapseLine(c: Ctx, info: TweenInfo)
-	UIAnim.tween(lineClip :: Frame, info, { Size = UDim2.new(UDim.new(0, 0), c.lineSize.Y) })
-	UIAnim.tween(c.line, info, { ImageTransparency = 1 })
+	local ln, clip = c.line, lineClip
+	if not (ln and clip) then
+		return
+	end
+	UIAnim.tween(clip, info, { Size = UDim2.new(UDim.new(0, 0), c.lineSize.Y) })
+	UIAnim.tween(ln, info, { ImageTransparency = 1 })
 end
 
 -- The rule is a SEPARATE beat, not part of the word's: it stays off-screen entirely until the word has
@@ -218,7 +240,10 @@ end
 -- arriving. The mask is anchored to its left edge and only its WIDTH moves; the art inside is pinned at
 -- full pixel size and never scales, so what you see is more of the same stroke, uncovered left to right.
 local function openLine(c: Ctx, at: number, info: TweenInfo)
-	local clip = lineClip :: Frame
+	local clip = lineClip
+	if not (c.line and clip) then
+		return
+	end
 	local anchor = lineAnchor :: Vector2
 	local home = lineHomePos :: UDim2
 	local frame = c.gui.AbsoluteSize
@@ -226,9 +251,10 @@ local function openLine(c: Ctx, at: number, info: TweenInfo)
 	clip.AnchorPoint = Vector2.new(0, anchor.Y)
 	clip.Position = UDim2.new(home.X.Scale - anchor.X * c.lineSize.X.Scale, home.X.Offset, home.Y.Scale, home.Y.Offset)
 	clip.Size = UDim2.new(UDim.new(0, 0), c.lineSize.Y)
-	clip.ZIndex = c.line.ZIndex
-	c.line.Size = UDim2.fromOffset(c.lineSize.X.Scale * frame.X, c.lineSize.Y.Scale * frame.Y)
-	c.line.ImageTransparency = 0
+	local ln = c.line :: ImageLabel
+	clip.ZIndex = ln.ZIndex
+	ln.Size = UDim2.fromOffset(c.lineSize.X.Scale * frame.X, c.lineSize.Y.Scale * frame.Y)
+	ln.ImageTransparency = 0
 
 	task.delay(at, function()
 		if not alive(c) then
@@ -248,7 +274,7 @@ local function playSlam(c: Ctx)
 	c.scale.Scale = WORD_START_SCALE * c.rest
 
 	openLine(c, 0, DRAW)
-	task.delay(SLAM_WORD_LAG, function()
+	task.delay(wordLag(c, SLAM_WORD_LAG), function()
 		if not alive(c) then
 			return
 		end
@@ -258,7 +284,7 @@ local function playSlam(c: Ctx)
 	end)
 
 	-- Impact: the frame kicks under the landing word, or the drop reads as a slide.
-	local impactAt = SLAM_WORD_LAG + WORD_DROP * 0.55
+	local impactAt = wordLag(c, SLAM_WORD_LAG) + WORD_DROP * 0.55
 	task.delay(impactAt, function()
 		if not alive(c) then
 			return
@@ -274,7 +300,7 @@ local function playSlam(c: Ctx)
 		UIAnim.tween(c.scale, TweenInfo.new(c.hold, Enum.EasingStyle.Sine, Enum.EasingDirection.InOut), { Scale = DRIFT_SCALE * c.rest })
 	end)
 
-	task.delay(SLAM_WORD_LAG + WORD_DROP + c.hold, function()
+	task.delay(wordLag(c, SLAM_WORD_LAG) + WORD_DROP + c.hold, function()
 		if not alive(c) then
 			return
 		end
@@ -307,7 +333,7 @@ local function playAlert(c: Ctx)
 	c.scale.Scale = c.rest
 
 	openLine(c, 0, DRAW)
-	task.delay(ALERT_WORD_LAG, function()
+	task.delay(wordLag(c, ALERT_WORD_LAG), function()
 		if not alive(c) then
 			return
 		end
@@ -315,7 +341,7 @@ local function playAlert(c: Ctx)
 		UIAnim.tween(c.word, TweenInfo.new(ALERT_IN * 0.4), { ImageTransparency = 0 })
 	end)
 
-	task.delay(ALERT_WORD_LAG + ALERT_IN * 0.7, function()
+	task.delay(wordLag(c, ALERT_WORD_LAG) + ALERT_IN * 0.7, function()
 		if not alive(c) then
 			return
 		end
@@ -324,7 +350,7 @@ local function playAlert(c: Ctx)
 	end)
 
 	-- The throb owns the frame's UIScale, so it may not start until the punch has sprung back.
-	task.delay(ALERT_WORD_LAG + ALERT_IN + ALERT_THROB_LEAD, function()
+	task.delay(wordLag(c, ALERT_WORD_LAG) + ALERT_IN + ALERT_THROB_LEAD, function()
 		if not alive(c) then
 			return
 		end
@@ -332,7 +358,7 @@ local function playAlert(c: Ctx)
 		stopThrob = UIAnim.pulse(c.gui, ALERT_THROB, ALERT_PERIOD)
 	end)
 
-	task.delay(ALERT_WORD_LAG + ALERT_IN + c.hold, function()
+	task.delay(wordLag(c, ALERT_WORD_LAG) + ALERT_IN + c.hold, function()
 		if not alive(c) then
 			return
 		end
@@ -360,7 +386,7 @@ local function playPop(c: Ctx)
 	c.scale.Scale = POP_START_SCALE * c.rest
 
 	openLine(c, 0, DRAW_FAST)
-	task.delay(POP_WORD_LAG, function()
+	task.delay(wordLag(c, POP_WORD_LAG), function()
 		if not alive(c) then
 			return
 		end
@@ -369,7 +395,7 @@ local function playPop(c: Ctx)
 		UIAnim.tween(c.word, TweenInfo.new(POP_IN * 0.35), { ImageTransparency = 0 })
 	end)
 
-	task.delay(POP_WORD_LAG + POP_IN * 0.5, function()
+	task.delay(wordLag(c, POP_WORD_LAG) + POP_IN * 0.5, function()
 		if not alive(c) then
 			return
 		end
@@ -377,7 +403,7 @@ local function playPop(c: Ctx)
 		UIAnim.punch(c.gui, 1.05)
 	end)
 
-	task.delay(POP_WORD_LAG + POP_IN, function()
+	task.delay(wordLag(c, POP_WORD_LAG) + POP_IN, function()
 		if not alive(c) then
 			return
 		end
@@ -386,7 +412,7 @@ local function playPop(c: Ctx)
 		})
 	end)
 
-	task.delay(POP_WORD_LAG + POP_IN + c.hold, function()
+	task.delay(wordLag(c, POP_WORD_LAG) + POP_IN + c.hold, function()
 		if not alive(c) then
 			return
 		end
@@ -430,16 +456,26 @@ local function play(kind: string)
 		if p.shake then CameraShake.impulse(p.shake) end
 	end
 
-	local gui, w, l = root, word, line
-	if not (gui and w and l and wordHome and lineHome and lineHomePos and lineAnchor and lineClip and wordScale) then
+	-- Only the WORD is required. This guard used to demand the rule and every value derived from it
+	-- (lineHome / lineHomePos / lineAnchor / lineClip), all of which are nil when the art has no Line
+	-- — so with the rule deleted this returned here and no banner played at all, and no sting sounded
+	-- with it. Making the bind tolerate a missing Line was not enough on its own; this is the second
+	-- gate on the same assumption.
+	local gui, w = root, word
+	if not (gui and w and wordHome and wordScale) then
 		return
 	end
+	local l = line
 	generation += 1
 	stopSting() -- a second banner cuts the first one's sting rather than layering onto it
 	stopPulse()
 
 	w.Image = art.word
-	l.Image = art.line
+	if l then
+		l.Image = art.line
+	end
+	-- OURS TO SET. Nothing else owns this frame's visibility, so the authored rest state decided
+	-- whether banners worked at all — exactly the fault the countdown overlay had.
 	gui.Visible = true
 
 	local profile = PROFILES[tostring(art.motion)] or playSlam
@@ -513,17 +549,25 @@ function RaceBannerController:Start()
 			return
 		end
 		word = root:FindFirstChild("Word") :: ImageLabel?
+		-- The rule is OPTIONAL art. It used to be required, so deleting the Line in Studio disabled
+		-- every banner in the game rather than just dropping the stroke — a missing decoration should
+		-- never take the words with it.
 		line = root:FindFirstChild("Line") :: ImageLabel?
-		if not (word and line) then
-			warn("[RaceBanner] SharedUI.RaceBanner needs a Word and a Line ImageLabel")
+		if not word then
+			warn("[RaceBanner] SharedUI.RaceBanner needs a Word ImageLabel — banners disabled")
 			return
+		end
+		if not line then
+			Log.print("[RaceBanner] no Line under RaceBanner; playing the word beats only")
 		end
 		-- The authored rest pose is the target every reveal springs back to, so it's captured once
 		-- rather than written into the code.
 		wordHome = word.Position
-		lineHome = line.Size
-		lineHomePos = line.Position
-		lineAnchor = line.AnchorPoint
+		if line then
+			lineHome = line.Size
+			lineHomePos = line.Position
+			lineAnchor = line.AnchorPoint
+		end
 		wordScale = word:FindFirstChildWhichIsA("UIScale")
 		if not wordScale then
 			local s = Instance.new("UIScale")
@@ -533,16 +577,18 @@ function RaceBannerController:Start()
 		-- Built here rather than authored: it carries no art of its own and its whole geometry is
 		-- derived from the Line's, so having it in Studio would only be one more thing to keep in sync
 		-- when the Line moves. Reparenting the authored Line is safe — StarterGui is cloned per player.
-		local clip = Instance.new("Frame")
-		clip.Name = "LineClip"
-		clip.BackgroundTransparency = 1
-		clip.BorderSizePixel = 0
-		clip.ClipsDescendants = true
-		clip.Parent = root
-		line.AnchorPoint = Vector2.zero
-		line.Position = UDim2.fromScale(0, 0)
-		line.Parent = clip
-		lineClip = clip
+		if line then
+			local clip = Instance.new("Frame")
+			clip.Name = "LineClip"
+			clip.BackgroundTransparency = 1
+			clip.BorderSizePixel = 0
+			clip.ClipsDescendants = true
+			clip.Parent = root
+			line.AnchorPoint = Vector2.zero
+			line.Position = UDim2.fromScale(0, 0)
+			line.Parent = clip
+			lineClip = clip
+		end
 		hide()
 	end)
 end

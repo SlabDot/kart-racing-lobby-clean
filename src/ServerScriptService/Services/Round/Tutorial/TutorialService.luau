@@ -27,6 +27,8 @@ local Network = require(Shared.Network)
 local MatchLayer = require(Shared.MatchLayer)
 local TutorialConfig = require(ReplicatedStorage.Config.TutorialConfig)
 local Log = require(ReplicatedStorage.Scripts.Log)
+local MatchModes = require(ReplicatedStorage.Config.MatchModes)
+local AbilityConfigs = require(ReplicatedStorage.Scripts.Abilities)
 local Import = require(script:FindFirstAncestor("Services").Import)
 local DataService = Import("DataService")
 local Analytics = Import("Analytics")
@@ -35,13 +37,24 @@ local MatchService = Import("MatchService")
 local Karts = require(Shared.Abilities.Util.Karts)
 local MatchScene = require(Shared.MatchScene)
 local KartRegistry = require(game:GetService("ServerScriptService").Services.KartService.Registry)
+-- By path, NOT Import("KartService"): "KartService" is a FOLDER, and Import indexes modules by name,
+-- so that call threw on every poll of a stopped player — taking the whole coach tick with it (lessons,
+-- reactions and objectives all stopped for as long as the player was stuck, which is exactly when the
+-- coaching matters). The module is `Main`; Match requires it the same way.
+local KartService = require(game:GetService("ServerScriptService").Services.KartService.Main)
 
 local TutorialService = {}
 
 local IN_TUTORIAL_ATTR = "InTutorial"
+-- Dev: pretend this session is the tutorial place (see onPlayer). ServerInit reads the same attribute
+-- to stamp Workspace.RaceServer, so the boot screen takes the arrival path too.
+local SIM_ATTR = "Kart_ForceTutorialPlace"
 local PROFILE_KEY = "Tutorial"
 -- A profile can take a moment; without a ceiling this would sit on a player who never loads one.
 local PROFILE_WAIT = 20
+-- How long an arrival waits for the teleport plan to be read off its join data. Short: the plan is
+-- parsed on the same PlayerAdded tick, and this only covers the two handlers running in either order.
+local PLAN_WAIT = 3
 -- A lesson the player simply never answers still has to end: everything else is held on cooldown
 -- while it is open, so a hung lesson costs them the rest of the race's bar. Never outlive the hold
 -- being re-applied to the other two.
@@ -81,6 +94,11 @@ type Coach = {
 	-- nil means "never told BotDriver", so the first poll always sends the real answer.
 	withholding: boolean?,
 	-- A stopped kart: when it stopped, and whether this stop has already spent its one rescue.
+	effectLog: string?,
+	-- The ability a reaction last pointed at, cleared when they press it. Drives the Shielded funnel
+	-- step, which is the one that says the coaching produced a player who ANSWERS.
+	awaitingAnswer: string?,
+	shieldedLogged: boolean?, -- last set of live hostile effects printed, so the 2Hz poll only logs CHANGES
 	stoppedSince: number?,
 	stuckRescued: boolean?,
 	stop: boolean,
@@ -108,7 +126,7 @@ local function say(player: Player, cue: TutorialConfig.Cue)
 		actions = cue.actions, -- a combo held together; the client prefers this over `action`
 		release = cue.release, -- which of those the player should now LET GO of
 		next = cue.next, -- a second step, swapped in once the first is genuinely held
-		awaitHud = cue.awaitHud, -- the client holds it until its own HUD has arrived
+		phases = cue.phases, -- race phases the client may draw it in; it holds the cue until one starts
 		slot = cue.slot,
 		text = cue.text,
 		duration = cue.duration,
@@ -189,6 +207,13 @@ end
 local function coolingIn(kart: Instance, slot: number): boolean
 	local until_ = tonumber(kart:GetAttribute("Cd" .. slot .. "Until")) or 0
 	return until_ > workspace:GetServerTimeNow()
+end
+
+-- Is this slot unavailable because the TUTORIAL is holding it, rather than because it was cast?
+-- AbilityService stamps CdNHeld alongside the cooldown for exactly this distinction (a hold IS a
+-- cooldown on that slot, which is what makes the two indistinguishable without it).
+local function heldIn(kart: Instance, slot: number): boolean
+	return kart:GetAttribute("Cd" .. slot .. "Held") == true
 end
 
 -- Point an opponent bot at the player so the shield lesson answers something real. Goes through the
@@ -490,7 +515,6 @@ local function runStuck(coach: Coach, kart: Instance, st: any)
 		fire(coach, "stopped") -- CueRepeatGap keeps this from firing every poll
 	end
 	if still and stalledFor >= TutorialConfig.StuckRescueSeconds and not coach.stuckRescued then
-		local KartService = Import("KartService")
 		-- Respect the shared recovery cooldown: this is the same budget a manual unstuck spends, and
 		-- ignoring it would let the tutorial reposition a kart faster than the anticheat expects.
 		if KartService:RecoveryCooldownRemaining(coach.player) <= 0 then
@@ -498,6 +522,10 @@ local function runStuck(coach: Coach, kart: Instance, st: any)
 			local ok = KartService:RecoverToTrack(coach.player)
 			KartService:StampRecovery(coach.player)
 			Log.printf("[Tutorial] stuck %.1fs -> RecoverToTrack: %s", stalledFor, tostring(ok))
+			-- custom, not a funnel step: being rescued is a thing that happened TO a run, not a stage
+			-- of it, and threading it into the ordered list would make every rescued player read as
+			-- having reached a later step than they did.
+			Analytics.custom(coach.player, "TutorialStuckRescue", stalledFor)
 		end
 	end
 end
@@ -509,6 +537,12 @@ local function clearHint(coach: Coach)
 		return
 	end
 	coach.hintUntil = nil
+	-- `clearHud` takes down WHATEVER pointer is up, not just ours — there is one pointer. So if a
+	-- lesson has since put its own card up, our hint expiring must not take it with it; the lesson
+	-- clears its own when it ends.
+	if coach.lessonOpenedAt and coach.cued then
+		return
+	end
 	Network:FireClient("TutorialCue", coach.player, { kind = "cue", clearHud = true, text = "" })
 end
 
@@ -522,29 +556,109 @@ end
 --   * NEVER POINT AT A CARD THEY CANNOT PRESS. A held or recharging Shield is skipped outright —
 --     during lessons 1 and 2 it is held, which is exactly when this must stay quiet.
 --   * ONE AT A TIME, WITH A GAP. A busy race lands several effects a second.
+-- Every hostile window live on this kart right now, by KIND ("Slip", "SpeedCap", ...). Enumerated
+-- from the attributes rather than from a list we maintain, so it reports what the server actually
+-- stamped — which is the one thing a Reactions row can be wrong about. Naming the wrong kind is how
+-- the slime hint silently never fired: the row said Slow, the ability stamps Slip.
+local function liveEffects(kart: Instance): { string }
+	local now = workspace:GetServerTimeNow()
+	local out: { string } = {}
+	for name, value in kart:GetAttributes() do
+		local kind = string.match(name, "^Effect_(.+)_Until")
+		if kind and typeof(value) == "number" and value > now then
+			table.insert(out, kind)
+		end
+	end
+	table.sort(out)
+	return out
+end
+
 local function runReactions(coach: Coach, kart: Instance)
 	local now = os.clock()
 	if coach.hintUntil and now >= coach.hintUntil then
 		clearHint(coach)
 	end
-	-- A lesson is open: it owns the card pulse until it is answered or times out.
-	if coach.lessonOpenedAt then
-		clearHint(coach)
+	local answer = TutorialConfig.AnswerAbility
+	local answerSlot = if type(answer) == "string" then slotOf(kart, answer) else nil
+
+	-- A LESSON TEACHING THE SAME ABILITY already owns that card, so a second pointer at it would be
+	-- the sequence arguing with itself. Any OTHER lesson does not block this: being hit while learning
+	-- the boost is exactly when "press the shield" needs saying, and staying silent there was why the
+	-- hint felt like it only existed after the script finished.
+	--
+	-- Note this drops our own bookkeeping instead of calling clearHint: clearHint sends `clearHud`,
+	-- which would wipe the LESSON'S pointer as well as ours.
+	local lesson = TutorialConfig.Lessons[coach.lesson]
+	if coach.lessonOpenedAt and lesson and lesson.ability == answer then
+		coach.hintUntil = nil
 		return
 	end
+	-- Only "a hint is already up" stops another. With ReactionGap at 0 in the tutorial this means the
+	-- pointer returns the moment the last one expires while an effect is still riding them, and lands
+	-- again on the very next hit.
 	if coach.hintUntil or now < (coach.nextHintAt or 0) then
 		return
 	end
+	-- ANSWERED? The ability we pointed at has gone on cooldown since we asked, which on a slot the
+	-- player owns can only mean they pressed it. One funnel step per race: this is "the loop landed",
+	-- not "how often".
+	local pending = coach.awaitingAnswer
+	if pending then
+		local pendingSlot = slotOf(kart, pending)
+		-- A HOLD is not an answer. The lesson runner can drop a hold onto this very slot moments after
+		-- a reaction pointed at it, and a hold reads as a cooldown — so without the CdNHeld check the
+		-- funnel would record a player as having shielded when the tutorial had merely taken the
+		-- ability away from them.
+		if pendingSlot and coolingIn(kart, pendingSlot) and not heldIn(kart, pendingSlot) then
+			coach.awaitingAnswer = nil
+			if not coach.shieldedLogged then
+				coach.shieldedLogged = true
+				Analytics.funnel(coach.player, "Tutorial", "Shielded")
+				Log.printf("[Tutorial] %s ANSWERED with %s", coach.player.Name, pending)
+			end
+		end
+	end
+
+	-- What is ON them, printed only when it CHANGES (this polls at 2Hz). This is the line that says
+	-- "you were hit by X" in the server's own words, so a hint that never fires can be read straight
+	-- off it: if X appears here and no reaction line follows, no row covers X.
+	local live = liveEffects(kart)
+	local liveKey = table.concat(live, ",")
+	if liveKey ~= coach.effectLog then
+		coach.effectLog = liveKey
+		if #live > 0 then
+			local covered = {}
+			for _, r in TutorialConfig.Reactions do
+				covered[r.effect] = true
+			end
+			local unknown: { string } = {}
+			for _, kind in live do
+				if not covered[kind] then
+					table.insert(unknown, kind)
+				end
+			end
+			Log.printf("[Tutorial] effects on you: {%s}%s", liveKey,
+				if #unknown > 0 then (" | NO REACTION ROW for {" .. table.concat(unknown, ", ") .. "}") else "")
+		end
+	end
+
 	for _, reaction in TutorialConfig.Reactions do
 		if not effectOn(kart, reaction.effect) then
 			continue
 		end
-		local slot = slotOf(kart, reaction.ability)
-		-- coolingIn covers a lesson hold too — a hold IS a cooldown on this slot — so this cannot
-		-- light up an ability the sequence is deliberately keeping from them.
-		if not slot or coolingIn(kart, slot) then
+		local slot = if reaction.ability == answer then answerSlot else slotOf(kart, reaction.ability)
+		-- Never point at a card they cannot press. coolingIn covers a lesson HOLD too — a hold IS a
+		-- cooldown on that slot — so this cannot light up an ability the sequence is keeping from them.
+		if not slot then
+			Log.printf("[Tutorial] reaction %s: %s is not on the bar", reaction.effect, reaction.ability)
 			continue
 		end
+		if coolingIn(kart, slot) then
+			Log.printf("[Tutorial] reaction %s: %s not ready", reaction.effect, reaction.ability)
+			continue
+		end
+		Log.printf("[Tutorial] reaction %s -> point at %s (slot %d)", reaction.effect, reaction.ability, slot)
+		coach.awaitingAnswer = reaction.ability
 		say(coach.player, { id = "react_" .. reaction.effect, trigger = "reaction", action = nil,
 			slot = slot, text = nil, duration = TutorialConfig.ReactionHold })
 		coach.hintUntil = now + TutorialConfig.ReactionHold
@@ -553,9 +667,6 @@ local function runReactions(coach: Coach, kart: Instance)
 	end
 end
 
--- One poll of what the player's kart says about them. Everything read here is stamped by something
--- else that was going to stamp it anyway (LapTracker: Place/Lap, AbilityService: Ability1/Cd1Until,
--- the round: Parked), which is why the coach needs no hooks into the match.
 local function poll(coach: Coach)
 	local player = coach.player
 	local kart = matchKartOf(player)
@@ -574,12 +685,18 @@ local function poll(coach: Coach)
 		coach.sawKart = true
 		coach.sawKartAt = os.clock()
 		sendObjectives(coach)
-		fire(coach, "grid")
 		Analytics.funnel(player, "Tutorial", "Started")
 	end
 
 	if not coach.raceStarted then
 		local parked = kart:GetAttribute("Parked") == true
+		-- `grid` on the PARKED edge, not on merely seeing a kart. The kart exists from Loading, a phase
+		-- or two before the player is looking at the road, so firing there sent a driving cue out over
+		-- the ability picker and left the client to sit on it. Parked is the true "you are on the start
+		-- grid" moment. The client still gates on phase; this just stops lying to it.
+		if parked and not coach.sawParked then
+			fire(coach, "grid")
+		end
 		coach.sawParked = coach.sawParked or parked
 		-- Parked is stamped just AFTER the kart is parented (the driver mount yields in between), so
 		-- "not parked" alone would call GO on the grid. Wait until we have seen it held -- or until we
@@ -590,6 +707,7 @@ local function poll(coach: Coach)
 			coach.raceStarted = true
 			coach.raceStartedAt = os.clock()
 			fire(coach, "go")
+			Analytics.funnel(player, "Tutorial", "Go")
 		end
 		return -- nothing below means anything while the grid is still held
 	end
@@ -686,10 +804,16 @@ function TutorialService.complete(player: Player)
 end
 
 -- Put `player` in their first race. Returns false if there was nothing to launch.
-function TutorialService.launch(player: Player): boolean
+--
+-- `simulate` is the dev walk-through (Kart_ForceTutorialPlace): same race, same coaching, but the
+-- profile is left alone so it can be run again on the next join without /tutorial reset — and so
+-- looking at the tutorial doesn't mark a real account as having done it.
+function TutorialService.launch(player: Player, simulate: boolean?): boolean
 	local mode = TutorialConfig.ModeId
-	setProfile(player, "Done", true) -- before the launch: a failure must not re-offer forever
-	setProfile(player, "Attempts", (tonumber(profile(player, "Attempts")) or 0) + 1)
+	if not simulate then
+		setProfile(player, "Done", true) -- before the launch: a failure must not re-offer forever
+		setProfile(player, "Attempts", (tonumber(profile(player, "Attempts")) or 0) + 1)
+	end
 	Analytics.funnel(player, "Tutorial", "Launched")
 	-- Here rather than in coach(): the grid resolves the forced kart and the plain look off this
 	-- attribute (TutorialConfig.forcedKartFor), and MatchManager:Begin has the match thread running
@@ -698,8 +822,8 @@ function TutorialService.launch(player: Player): boolean
 
 	-- An in-lobby match answers inside start(); a teleport's outcome only lands after the reserve
 	-- round-trip, so there is nothing to report but "issued" and /tutorial must not call it refused.
-	local launched = MatchLaunch.destination(nil) ~= MatchLaunch.Lobby
-	MatchLaunch.start({
+	local launched = MatchLaunch.destination(nil, TutorialConfig.ModeId) ~= MatchLaunch.Lobby
+	local request = {
 		players = { player },
 		teams = { { player.UserId } },
 		modeId = mode,
@@ -709,7 +833,18 @@ function TutorialService.launch(player: Player): boolean
 		tutorial = true,
 		mapName = TutorialConfig.MapName,
 		mapBallot = TutorialConfig.MapBallot,
-	}, function(ok, reason)
+	}
+	-- WHAT THIS SERVER IS ASKING FOR, before anything can lose it. Printed on the launching side against
+	-- MatchLaunch's "plan ->" and MatchService's "plan from place" on the far side: three lines, and
+	-- whichever pair first disagrees is where the fill went. A tutorial that arrived with bots=nil while
+	-- its map and mode came through is what this exists to pin down — and it reads the CONFIG live, so a
+	-- place whose TutorialConfig ships an empty BotTeamIds says so here rather than three servers later.
+	print(string.format("[Tutorial] launch request: mode=%s teams=%d bots=%d (%s) map=%s ballot=%d dest=%s",
+		tostring(mode), #request.teams, request.bots,
+		table.concat(TutorialConfig.BotTeamIds, ","), tostring(request.mapName),
+		#(request.mapBallot or {}), MatchLaunch.destination(nil, mode)))
+
+	MatchLaunch.start(request, function(ok, reason)
 		launched = ok
 		if not ok then
 			-- Nothing is going to race: leaving the flag on would lock their garage to the starter kart
@@ -718,9 +853,11 @@ function TutorialService.launch(player: Player): boolean
 			warn(string.format("[TutorialService] could not start %s's first race: %s", player.Name, tostring(reason)))
 			return
 		end
-		-- In-lobby: the match is running on THIS server, so coach from here. On a teleport the far
-		-- side picks them up from the plan instead (see Start).
-		if MatchLaunch.destination(nil) == MatchLaunch.Lobby then
+		-- In-lobby: the match is running on THIS server, so coach from here. On a teleport the far side
+		-- picks them up from the plan instead (see Start). "ran-here" is the teleport having failed and
+		-- MatchLaunch having fallen back to an arena on this server — asking destination() again would
+		-- still say Teleport and leave a first-timer racing with no coach at all.
+		if reason == "ran-here" or MatchLaunch.destination(nil, TutorialConfig.ModeId) == MatchLaunch.Lobby then
 			TutorialService.coach(player)
 		end
 	end)
@@ -742,8 +879,38 @@ local function shouldOffer(player: Player): boolean
 	return profile(player, "Done") ~= true
 end
 
+-- Did a tutorial party land on THIS server? Polled, not read once: the plan is filled by
+-- MatchService's own PlayerAdded handler and the two have no ordering between them. Only asked on a
+-- server that could have received one — on the hub there is no plan and no reason to wait for it.
+local function arrivedForTutorial(): boolean
+	if MatchService:IsHubServer() then
+		return false
+	end
+	local deadline = os.clock() + PLAN_WAIT
+	while os.clock() < deadline do
+		if MatchService:GetTeleportPlan().tutorial then
+			return true
+		end
+		task.wait(0.1)
+	end
+	return false
+end
+
 local function onPlayer(player: Player)
 	task.spawn(function()
+		-- A tutorial that TELEPORTED here — and the FIRST thing done about it, ahead of the profile.
+		--
+		-- The flag has to be up before the GRID SPAWNS, which is a different and much earlier deadline
+		-- than "before the coach attaches". Both the forced starter kart and the plain look — no model
+		-- skin, no paint, no ability skins — are resolved from it at spawn time (forcedKartFor, read by
+		-- Match.kartIdFor and by the kart spawn's own resolver). Waiting for the profile first was
+		-- easily long enough for Selection to build the grid, and a first race then went out in
+		-- whatever the account happens to own: exactly the Legendary wrap a beginner has never seen.
+		local tutorialArrival = arrivedForTutorial()
+		if tutorialArrival then
+			player:SetAttribute(IN_TUTORIAL_ATTR, true)
+		end
+
 		-- Wait for the profile before reading it: a default-shaped read on an unloaded profile says
 		-- "no tutorial yet" for everyone, which would send veterans back through it.
 		local deadline = os.clock() + PROFILE_WAIT
@@ -754,9 +921,19 @@ local function onPlayer(player: Player)
 			return
 		end
 
-		-- A tutorial that TELEPORTED here: the plan says so, and this is the far side of it.
-		if MatchService:GetTeleportPlan().tutorial then
-			TutorialService.coach(player)
+		if tutorialArrival then
+			TutorialService.coach(player) -- objectives + lessons; the flag above is already up
+			return
+		end
+
+		-- THE DEV WALK-THROUGH. Studio can never be reserved, so the tutorial place cannot be joined
+		-- from here at all; this stands in for it. On join, straight into the first race — no StartDelay,
+		-- no profile check — which is what arriving on the real one is: the race is already waiting.
+		-- It runs as an in-lobby match because that is the only kind Studio has, and the coach, the
+		-- pinned map, the lessons and the boot-screen track warm are all the same code either way.
+		if workspace:GetAttribute(SIM_ATTR) == true then
+			print(`[Tutorial] {SIM_ATTR}: starting {player.Name}'s first race on join (profile untouched)`)
+			TutorialService.launch(player, true)
 			return
 		end
 
@@ -764,9 +941,25 @@ local function onPlayer(player: Player)
 			return
 		end
 		Analytics.funnel(player, "Tutorial", "Offered")
-		task.wait(TutorialConfig.StartDelay)
+		-- NEVER SHOW THEM THE LOBBY FIRST. This player is leaving within seconds, so the boot screen
+		-- holds instead of lifting (it reads this attribute) and the lobby they would have been dropped
+		-- into for the length of StartDelay + the reserve round-trip is simply never shown. Raised before
+		-- the wait, not after: the wait is most of what they would have been looking at.
+		local travelling = MatchLaunch.destination(nil, TutorialConfig.ModeId) ~= MatchLaunch.Lobby
+		if travelling then
+			MatchLaunch.markPending({ player }, true)
+		end
+		-- StartDelay is a beat in the lobby before the game takes over — which is worth having only for
+		-- someone who is actually LOOKING at the lobby. A travelling player is behind a loading screen
+		-- for the whole of it, so it is pure time added to their wait: go straight to the reserve, which
+		-- is the slow part and may as well start now.
+		if not travelling then
+			task.wait(TutorialConfig.StartDelay)
+		end
 		if player.Parent == Players and shouldOffer(player) then
 			TutorialService.launch(player)
+		elseif travelling then
+			MatchLaunch.markPending({ player }, false) -- not going anywhere after all; let the screen lift
 		end
 	end)
 end
@@ -775,10 +968,70 @@ function TutorialService:Init()
 	Network.getRemoteEvent("TutorialCue")
 end
 
+-- CONFIG THAT CANNOT WORK, said out loud at boot. Every one of these fails SILENTLY at runtime — a
+-- lesson whose ability is not selectable never opens, a reaction naming a kind no ability stamps never
+-- fires, an answer ability nobody can pick means the bots are withheld for the whole race. Each cost a
+-- round of "it just doesn't happen" to find; a warn at start costs nothing.
+local function validateConfig()
+	local allowed: { [string]: boolean } = {}
+	for _, id in TutorialConfig.AllowedAbilities do
+		allowed[id] = true
+	end
+
+	for i, lesson in TutorialConfig.Lessons do
+		if not allowed[lesson.ability] then
+			warn(string.format("[TutorialService] lesson %d teaches %q, which is not in AllowedAbilities"
+				.. " — the player can never have it, so the lesson will always time out", i, tostring(lesson.ability)))
+		end
+		if lesson.stageAbility and not AbilityConfigs.get(lesson.stageAbility) then
+			warn(string.format("[TutorialService] lesson %d stages %q, which is not an ability — nothing"
+				.. " will ever be fired at the player", i, tostring(lesson.stageAbility)))
+		end
+	end
+
+	local answer = TutorialConfig.AnswerAbility
+	if type(answer) == "string" and not allowed[answer] then
+		warn(string.format("[TutorialService] AnswerAbility %q is not in AllowedAbilities — it can never"
+			.. " be ready, so WithheldBotAbilities stay withheld for the whole race", answer))
+	end
+
+	-- A reaction row is the pairing that has actually been wrong: the row must name the EFFECT KIND the
+	-- ability stamps ("Slip"), not the one its description implies ("Slow").
+	for _, r in TutorialConfig.Reactions do
+		if not allowed[r.ability] then
+			warn(string.format("[TutorialService] reaction for %q answers with %q, which is not in"
+				.. " AllowedAbilities — the hint can never point at a card they own", r.effect, r.ability))
+		end
+	end
+
+	for _, id in TutorialConfig.WithheldBotAbilities or {} do
+		if not AbilityConfigs.get(id) then
+			warn(string.format("[TutorialService] WithheldBotAbilities lists %q, which is not an ability"
+				.. " — nothing is being withheld under that name", tostring(id)))
+		end
+	end
+
+	if TutorialConfig.WithholdUntilLesson and TutorialConfig.WithholdUntilLesson > #TutorialConfig.Lessons + 1 then
+		warn("[TutorialService] WithholdUntilLesson is past the end of the lesson list — the bots'"
+			.. " abilities are never released")
+	end
+
+	-- The race has to be long enough for the sequence it is running (see docs/tutorial.md).
+	local budget = TutorialConfig.FirstLessonDelay
+		+ #TutorialConfig.Lessons * ((TutorialConfig.LessonTimeout or TutorialConfig.LessonHold) + TutorialConfig.LessonGap)
+	local mode = MatchModes.byId(TutorialConfig.ModeId)
+	local duration = mode and mode.duration
+	if type(duration) == "number" and budget > duration then
+		warn(string.format("[TutorialService] the lesson sequence needs up to %.0fs but %s runs %ds —"
+			.. " the last lesson can never open", budget, tostring(TutorialConfig.ModeId), duration))
+	end
+end
+
 function TutorialService:Start()
 	if not TutorialConfig.Enabled then
 		return
 	end
+	validateConfig()
 	for _, p in Players:GetPlayers() do
 		onPlayer(p)
 	end

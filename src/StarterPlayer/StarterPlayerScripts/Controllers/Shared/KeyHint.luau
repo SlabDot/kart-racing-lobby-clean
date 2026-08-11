@@ -13,16 +13,29 @@
 	not cosmetic: drifting is Shift **and** (A **or** D), and three caps joined by "+" would tell a
 	first-timer to hold A and D at once.
 
-	Returns false when this device has no key for one of those actions, so the caller can fall back.
+	Returns false when this device has no key for one of those actions, so the caller can fall back —
+	and ALWAYS on touch, which has no keys at all. A phone's answer is the on-screen button it already
+	draws, and only the caller knows how to point at that.
+
+	On a gamepad a cap wears the pad's OWN button artwork (PadHint), not a letter: "R2" is a DualSense
+	trigger and an Xbox pad prints RT on the same button.
 
 	NAMES ACTIONS, NEVER KEYS. The caller says "drift"; the glyph is resolved through Keybinds for the
 	player's ACTIVE device and re-resolved live, so rebinding mid-race or picking up a controller
 	cannot leave a lie on screen.
 
-	IT HOLDS, IT DOES NOT TAP. Drift is held; so is the rocket-start burnout. The cap presses, STAYS
-	pressed, then releases — the shape of the animation is the instruction, and Pointer's tap is the
-	other half of that idea. Every cap in a combo presses on the SAME beat, because a combo is held
-	together: staggering them would read as "press these in order".
+	THE SHAPE OF THE ANIMATION IS THE INSTRUCTION, so there are two of them and the caller picks:
+
+	    KeyHint.show(...)    HOLD  — the cap sinks and STAYS down. Drift, the rocket-start burnout:
+	                               mechanics that pay out on the release.
+	    KeyHint.press(...)   PRESS — the cap taps and comes straight back up. Casting an ability, which
+	                               fires on the keystroke and does nothing while held.
+
+	Getting this wrong is not cosmetic: a first-timer copies the animation, so a cap that sits down over
+	an ability key teaches them to hold something that will never answer. Every cap in a combo presses on
+	the SAME beat, because a combo is held together — staggering them would read as "press these in
+	order". A word beside the row (HOLD / PRESS / LET GO) says the same thing in text, because a cap that
+	sinks and stays down still reads as a tap to someone glancing at it once.
 
 	AND IT TEACHES THE LET GO. Both mechanics this exists for PAY OUT ON THE RELEASE — the rocket start
 	fires when the handbrake drops, the drift turbo when the drift key does — so a third argument names
@@ -47,6 +60,7 @@ local Log = require(ReplicatedStorage.Scripts.Log)
 local Shared = script.Parent
 local InputMode = require(Shared:WaitForChild("InputMode"))
 local Keybinds = require(Shared:WaitForChild("Keybinds"))
+local PadHint = require(Shared:WaitForChild("PadHint"))
 local UIAnim = require(Shared:WaitForChild("UIAnim"))
 
 local KeyHint = {}
@@ -55,7 +69,7 @@ local UNBOUND = "—" -- Keybinds' "no bind on this device" marker
 
 -- Clear of the speedo and the ability bar, but still low enough to be peripheral rather than in the
 -- middle of the road. At 0.78 it sat down among the HUD chrome and read as part of it.
-local ANCHOR = Vector2.new(0.5, 0.68)
+local ANCHOR = Vector2.new(0.5, 0.62)
 local SIZE_FRAC = 0.125
 local SIZE_MIN, SIZE_MAX = 64, 140
 local GAP_FRAC = 0.34 -- between caps, in cap widths
@@ -66,6 +80,14 @@ local DISPLAY_ORDER = 20
 -- THE PRESS: down fast, HELD, up, then a rest. The hold is the point — a key that taps teaches a tap.
 local DOWN, HELD, UP, REST = 0.10, 0.85, 0.16, 0.55
 local CYCLE = DOWN + HELD + UP + REST
+
+-- ...AND THE TAP, for actions that are pressed rather than held. Casting an ability is a press: the
+-- cap must go down and come straight back up, because the shape of the animation IS the instruction
+-- (see the header) and a cap that sinks and STAYS down is telling a first-timer to hold a key that
+-- does nothing while held. Barely any HELD at all, and a longer rest so the taps read as separate
+-- presses rather than a stutter.
+local TAP_DOWN, TAP_HELD, TAP_UP, TAP_REST = 0.08, 0.04, 0.13, 0.5
+local TAP_CYCLE = TAP_DOWN + TAP_HELD + TAP_UP + TAP_REST
 local DEPTH = 0.16 -- how far a cap sinks, in cap heights
 
 local SHADOW = Color3.fromRGB(6, 9, 14)
@@ -77,10 +99,21 @@ local RING = Color3.fromRGB(120, 255, 190)
 local RING_MAX = 2.1
 local RING_TIME = 0.55
 
-type Cap = { shell: Frame, face: Frame, label: TextLabel, ripple: Frame, edge: UIStroke }
+-- The word BESIDE the row, reading into the keys ("HOLD W"). It used to sit above them, where it ran
+-- into whatever the tutorial has on screen over the road. Two states only, and they are the two things
+-- a cap can be miming.
+local CAPTION_HOLD = "HOLD"
+local CAPTION_PRESS = "PRESS"
+local CAPTION_RELEASE = "LET GO"
+local CAPTION_GAP = 0.2 -- to the left of the caps, in cap widths: near enough to read as one unit
+local CAPTION_WIDTH = 1.5
+local CAPTION_HEIGHT = 0.42
+
+type Cap = { shell: Frame, face: Frame, label: TextLabel, art: ImageLabel, ripple: Frame, edge: UIStroke }
 
 local gui: ScreenGui? = nil
 local row: Frame? = nil
+local caption: TextLabel? = nil
 local caps: { Cap } = {}
 local capActions: { string } = {} -- parallel to `caps`: which action each one draws
 -- ...and whether that cap is teaching a LET GO rather than a hold. Both mechanics this exists for are
@@ -93,22 +126,30 @@ local conn: RBXScriptConnection? = nil
 local boundToChanges = false
 local shownAt = 0
 local hideAt = 0
+-- Is the current row teaching a PRESS rather than a hold? Set per show; see KeyHint.press.
+local tapMode = false
 -- A SECOND step, swapped in once every cap in the current row is genuinely held. This is how a combo
 -- is taught one key at a time: the gas on its own, then the gas plus the handbrake once the gas is
 -- actually down. Driven off the same live input the caps already mirror, so "they are doing it" and
 -- "the hint advances" cannot disagree.
 local pending: { actions: any, release: { string }? }? = nil
 
--- 0 = up, 1 = fully pressed. Flat-topped on purpose: the middle of the cycle is a HELD key.
+-- 0 = up, 1 = fully pressed. Flat-topped on purpose: the middle of the cycle is a HELD key — unless
+-- the row is teaching a TAP, where the flat top all but disappears and the cap bounces straight back.
 local function pressPhase(t: number): number
-	local c = t % CYCLE
-	if c < DOWN then
-		local p = c / DOWN
+	local down, held, up, cycle =
+		if tapMode then TAP_DOWN else DOWN,
+		if tapMode then TAP_HELD else HELD,
+		if tapMode then TAP_UP else UP,
+		if tapMode then TAP_CYCLE else CYCLE
+	local c = t % cycle
+	if c < down then
+		local p = c / down
 		return p * p * (3 - 2 * p)
-	elseif c < DOWN + HELD then
+	elseif c < down + held then
 		return 1
-	elseif c < DOWN + HELD + UP then
-		local p = 1 - (c - DOWN - HELD) / UP
+	elseif c < down + held + up then
+		local p = 1 - (c - down - held) / up
 		return p * p * (3 - 2 * p)
 	end
 	return 0
@@ -116,6 +157,12 @@ end
 
 local function glyphFor(a: string): string
 	return Keybinds.keyLabel(a, InputMode.bindDevice())
+end
+
+-- The engine's artwork for this action's PRIMARY pad button, or "" if it has none.
+local function padArt(a: string): string
+	local first = Keybinds.get(a, "gamepad")[1]
+	return if first and first.EnumType == Enum.KeyCode then PadHint.glyphFor(first :: any) else ""
 end
 
 -- Is the player ACTUALLY holding this action right now? A cap that keeps miming its own press while
@@ -183,6 +230,22 @@ local function newCap(parent: Frame, order: number): Cap
 	faceRound.CornerRadius = UDim.new(0.2, 0)
 	faceRound.Parent = top
 
+	-- The pad's OWN button artwork, when there is a gamepad bind to draw. Text can't do this job on a
+	-- controller: "R2" names the trigger on a DualSense and nothing on an Xbox pad, where the same
+	-- button is printed RT — and the face buttons are worse, since the letter that IS printed there
+	-- differs per brand. The engine ships the right image for the pad actually plugged in, so the cap
+	-- shows the button the player is looking at. Same call AbilitySlots' card badges make.
+	local art = Instance.new("ImageLabel")
+	art.Name = "PadGlyph"
+	art.BackgroundTransparency = 1
+	art.AnchorPoint = Vector2.new(0.5, 0.5)
+	art.Position = UDim2.fromScale(0.5, 0.5)
+	art.Size = UDim2.fromScale(0.78, 0.78)
+	art.SizeConstraint = Enum.SizeConstraint.RelativeYY -- square off the height, whatever the cap's width
+	art.Visible = false
+	art.ZIndex = 203
+	art.Parent = top
+
 	local text = Instance.new("TextLabel")
 	text.Name = "Key"
 	text.BackgroundTransparency = 1
@@ -196,7 +259,7 @@ local function newCap(parent: Frame, order: number): Cap
 	text.ZIndex = 202
 	text.Parent = top
 
-	return { shell = shell, face = top, label = text, ripple = ring, edge = edge }
+	return { shell = shell, face = top, label = text, art = art, ripple = ring, edge = edge }
 end
 
 local function newJoiner(parent: Frame, order: number, text: string): TextLabel
@@ -242,7 +305,28 @@ local function build()
 	layout.SortOrder = Enum.SortOrder.LayoutOrder
 	layout.Parent = strip
 
-	gui, row = screen, strip
+	-- A SIBLING of the row, not a child: the row is measured by a UIListLayout, so a label inside it
+	-- would be laid out as another cap.
+	local word = Instance.new("TextLabel")
+	word.Name = "Caption"
+	word.AnchorPoint = Vector2.new(1, 0.5) -- its right edge butts up against the first cap
+	word.BackgroundTransparency = 1
+	word.TextXAlignment = Enum.TextXAlignment.Right
+	word.Font = Enum.Font.GothamBold
+	word.TextColor3 = FACE
+	word.TextScaled = true
+	word.Text = CAPTION_HOLD
+	word.Active = false
+	word.Visible = false
+	word.ZIndex = 200
+	word.Parent = screen
+	local edge = Instance.new("UIStroke")
+	edge.Color = SHADOW
+	edge.Thickness = 2
+	edge.Transparency = 0.35
+	edge.Parent = word
+
+	gui, row, caption = screen, strip, word
 end
 
 -- GROUPS. A caller passes a flat action ("drift"), or a list, and any ENTRY in that list may itself
@@ -330,6 +414,11 @@ local function setActions(groups: { { string } }, release: { [string]: boolean }
 end
 
 local function relabel()
+	local device = InputMode.bindDevice()
+	if device == "touch" or InputMode.isTouchDevice() then
+		KeyHint.hide() -- a phone appeared mid-cue; see show() for why a cap is the wrong answer there
+		return
+	end
 	for i, c in caps do
 		local a = capActions[i]
 		if not a then
@@ -340,7 +429,12 @@ local function relabel()
 			KeyHint.hide() -- they picked up a pad mid-cue and this action has no button there
 			return
 		end
-		c.label.Text = glyph
+		-- Artwork wins where the pad has some; the letter stays the fallback so a bind with no image
+		-- (and every keyboard key) still reads as a cap with something on it rather than a blank one.
+		local image = if device == "gamepad" then padArt(a) else ""
+		c.art.Image = image
+		c.art.Visible = image ~= ""
+		c.label.Text = if image ~= "" then "" else glyph
 	end
 end
 
@@ -362,9 +456,18 @@ local function step()
 	-- last key the moment a "/" appears between two of them.
 	local n = #caps
 	local joinWidth = side * GAP_FRAC
-	strip.Size = UDim2.fromOffset(
-		n * side + #joiners * joinWidth + math.max(n + #joiners - 1, 0) * gap, side)
-	strip.Position = UDim2.fromScale(ANCHOR.X, ANCHOR.Y)
+	local width = n * side + #joiners * joinWidth + math.max(n + #joiners - 1, 0) * gap
+	strip.Size = UDim2.fromOffset(width, side)
+	-- The caption hangs off the left, so the CAPS are nudged right by half of it: what stays centred on
+	-- the anchor is the caption and the keys together, not the keys alone.
+	local centerX, centerY = vp.X * ANCHOR.X, vp.Y * ANCHOR.Y
+	local shift = side * (CAPTION_WIDTH + CAPTION_GAP) / 2
+	strip.Position = UDim2.fromOffset(centerX + shift, centerY)
+	if caption then
+		local word = caption :: TextLabel
+		word.Size = UDim2.fromOffset(side * CAPTION_WIDTH, side * CAPTION_HEIGHT)
+		word.Position = UDim2.fromOffset(centerX + shift - width / 2 - side * CAPTION_GAP, centerY)
+	end
 	local layout = strip:FindFirstChildOfClass("UIListLayout")
 	if layout then
 		layout.Padding = UDim.new(0, gap)
@@ -401,11 +504,15 @@ local function step()
 		-- RELEASE caps run the opposite way. They sit DOWN (where the player's finger already is) and
 		-- LIFT, which is the instruction. And they only nag while the key is actually still held: let
 		-- go and the cap settles up and goes quiet, so the animation stopping IS the confirmation.
+		-- ...but a TAP cap never pins. Holding an ability key does nothing, so freezing the cap down
+		-- while the caption beside it reads PRESS would be the row contradicting itself for as long as
+		-- the player leans on the key. It keeps tapping instead, which for an ability is also true:
+		-- each cast is another press.
 		local capPhase
 		if releasing then
 			capPhase = if held then 1 - phase else 0
 		else
-			capPhase = if held then 1 else phase
+			capPhase = if held and not tapMode then 1 else phase
 		end
 		-- A release cap goes green as it lifts, so the row says WHICH key at a glance when only one of
 		-- two is being let go.
@@ -438,10 +545,25 @@ end
 -- Show the key(s) for one action, a combo, or a combo with alternatives (see toGroups). Returns false
 -- when this device has no key for one of them, so the caller can fall back (a touch player gets a
 -- Pointer on the real button instead).
-function KeyHint.show(a: string | { any }, seconds: number?, releaseList: { string }?,
-	nextStep: { actions: any, release: { string }? }?): boolean
+local function showRow(a: string | { any }, seconds: number?, releaseList: { string }?,
+	nextStep: { actions: any, release: { string }? }?, tap: boolean?): boolean
+	tapMode = tap == true
 	local groups = toGroups(a)
 	if #groups == 0 then
+		return false
+	end
+	-- TOUCH HAS NO KEYS, so it never gets a key cap. This is not a detail: Keybinds.label answers "⊙"
+	-- for any action with a touch control, which is not UNBOUND — so the refusal below let it through
+	-- and a phone was shown a KEYBOARD CAP with a dot printed on it, miming the press of a key that is
+	-- not on the device. The honest answer on touch is the on-screen button the player actually taps,
+	-- which only the caller can point at, so refuse and let it (see TutorialController's touch path).
+	--
+	-- isTouchDevice, not isTouch: the live mode follows LastInputType, so ONE keypress on a phone flips
+	-- it to `keyboard` and the next cue draws a cap. Observed exactly that — lessons 1 and 3 refused
+	-- while lesson 2 taught "press E" on a touch device, because the kart was being driven from a
+	-- keyboard in between. The hardware cannot change mid-race; what the player last touched can.
+	if InputMode.bindDevice() == "touch" or InputMode.isTouchDevice() then
+		Log.printf("[KeyHint] %s REFUSED: touch device has no keys to draw", signatureOf(groups, {}))
 		return false
 	end
 	local release: { [string]: boolean } = {}
@@ -452,7 +574,7 @@ function KeyHint.show(a: string | { any }, seconds: number?, releaseList: { stri
 	-- Replaces any step queued by an earlier cue: a new instruction cancels the old one's follow-up.
 	pending = if nextStep and nextStep.actions then nextStep else nil
 	if not gui or not (gui :: ScreenGui).Parent then
-		gui, row = nil, nil
+		gui, row, caption = nil, nil, nil
 		table.clear(caps)
 		table.clear(capActions)
 		table.clear(capRelease)
@@ -492,12 +614,25 @@ function KeyHint.show(a: string | { any }, seconds: number?, releaseList: { stri
 		InputMode.changed(relabel)
 		Keybinds.onChanged(relabel)
 	end
+	-- Only when EVERY cap is a let-go: a mixed row (drop the handbrake, keep the gas) is still a hold
+	-- overall, and the release cap says which key on its own by going green.
+	if caption then
+		local word = caption :: TextLabel
+		local allRelease = #caps > 0
+		for _, releasing in capRelease do
+			allRelease = allRelease and releasing
+		end
+		word.Text = if allRelease then CAPTION_RELEASE elseif tapMode then CAPTION_PRESS else CAPTION_HOLD
+	end
 	-- Restart the press cycle when the ROW changes too, not just on first show: swapping Space+W for
 	-- W alone at GO is a new instruction and should land on a fresh press.
 	if changed or not strip.Visible then
 		strip.Visible = true
 		shownAt = os.clock()
 		UIAnim.popIn(strip)
+		if caption then
+			UIAnim.popIn(caption :: TextLabel)
+		end
 	end
 	Log.printf("[KeyHint] %s SHOWN as %s for %ss", sig, table.concat(shown, " "), tostring(seconds or "inf"))
 	hideAt = if seconds and seconds > 0 then os.clock() + seconds else 0
@@ -508,11 +643,28 @@ function KeyHint.show(a: string | { any }, seconds: number?, releaseList: { stri
 	return true
 end
 
+-- HOLD: the cap sinks and stays down. For the mechanics that pay out on the release.
+function KeyHint.show(a: string | { any }, seconds: number?, releaseList: { string }?,
+	nextStep: { actions: any, release: { string }? }?): boolean
+	return showRow(a, seconds, releaseList, nextStep, false)
+end
+
+-- PRESS: the cap taps and comes straight back up, captioned PRESS. For an action that fires on the
+-- keystroke and does nothing while held — casting an ability. The distinction is the whole point of
+-- drawing a key at all: a first-timer copies the ANIMATION, so a cap that stays down over an ability
+-- key is teaching them to hold something that will never respond to being held.
+function KeyHint.press(a: string | { any }, seconds: number?): boolean
+	return showRow(a, seconds, nil, nil, true)
+end
+
 function KeyHint.hide()
 	hideAt = 0
 	pending = nil
 	if row then
 		(row :: Frame).Visible = false
+	end
+	if caption then
+		(caption :: TextLabel).Visible = false
 	end
 	if conn then
 		conn:Disconnect()

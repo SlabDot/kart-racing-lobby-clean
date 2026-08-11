@@ -51,6 +51,14 @@ local teleportRoster: { number }? = nil
 local teleportBots: number? = nil
 local teleportBotTeamIds: { string }? = nil
 local teleportTutorial = false
+-- The map the launching server pinned (the tutorial pins Desert) and the ballot it sent. Without
+-- these the hosted match built its own random ballot, so a first race on the tutorial place ran a
+-- random track behind a map VOTE — the one screen a first race is meant never to show.
+local teleportMapName: string? = nil
+local teleportMapBallot: { string }? = nil
+-- Where the launching server lives, so MatchHost can send the party back to it. See MatchLaunch's
+-- teleportData: HomePlaceId() cannot answer this on the tutorial place.
+local teleportHome: number? = nil
 -- How many players the lobby teleported here expecting. Used only when
 -- RoundConfig.UseTeleportPlayerCount is set (else MinPlayers wins). Resolved from the
 -- first arrival's TeleportData; the same value rides on every group-teleported join.
@@ -124,6 +132,36 @@ local function ingestTeleportData(player: Player)
 	if td.tutorial == true then
 		teleportTutorial = true
 	end
+	if typeof(td.mapName) == "string" then
+		teleportMapName = td.mapName
+	end
+	if typeof(td.mapBallot) == "table" then
+		local ballot: { string } = {}
+		for _, name in td.mapBallot do
+			if typeof(name) == "string" then
+				table.insert(ballot, name)
+			end
+		end
+		if #ballot > 0 then
+			teleportMapBallot = ballot
+		end
+	end
+	if typeof(td.homePlaceId) == "number" and td.homePlaceId > 0 then
+		teleportHome = math.floor(td.homePlaceId)
+	end
+
+	-- WHAT ACTUALLY LANDED. The plan is built on the OTHER place, so a field missing here is a question
+	-- about that server's build, not this one's — and every symptom of a missing field shows up much
+	-- later and looks like something else: no bots reads as "the bots are broken", no map pin reads as
+	-- "the vote screen is back". One line at the door beats deducing it from the round.
+	print(string.format(
+		"[MatchService] plan from place %s: mode=%s roster=%d teams=%d bots=%s map=%s ballot=%d tutorial=%s home=%s",
+		tostring(td.homePlaceId), tostring(teleportMode),
+		if teleportRoster then #teleportRoster else 0,
+		if teleportTeams then #teleportTeams else 0,
+		tostring(teleportBots), tostring(teleportMapName),
+		if teleportMapBallot then #teleportMapBallot else 0,
+		tostring(teleportTutorial), tostring(teleportHome)))
 	-- AI fill. Both halves or neither: a bot count with no team tags would put every bot on FFA and
 	-- silently turn the 2v2 that was queued into a free-for-all.
 	if typeof(td.bots) == "number" and typeof(td.botTeamIds) == "table" then
@@ -167,6 +205,9 @@ export type TeleportPlan = {
 	bots: number?,
 	botTeamIds: { string }?,
 	tutorial: boolean?,
+	mapName: string?,
+	mapBallot: { string }?,
+	homePlaceId: number?,
 }
 
 function MatchService:GetTeleportPlan(): TeleportPlan
@@ -178,6 +219,9 @@ function MatchService:GetTeleportPlan(): TeleportPlan
 		bots = teleportBots,
 		botTeamIds = teleportBotTeamIds,
 		tutorial = teleportTutorial,
+		mapName = teleportMapName,
+		mapBallot = teleportMapBallot,
+		homePlaceId = teleportHome,
 	}
 end
 

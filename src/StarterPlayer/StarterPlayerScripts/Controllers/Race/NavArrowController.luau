@@ -65,7 +65,21 @@ local TELEPORT_STUDS = 40
 -- REASONS. Each is a sustained condition, and each clears on its own terms.
 local WRONG_DOT = -0.3 -- travel·roadDirection below this is "against the track"
 local FORWARD_DOT = 0.1 -- ...and above this stops it building
-local WRONG_TIME = 0.9
+
+-- HOW FAR WRONG IS WRONG. Two thresholds that must BOTH be met — time against the track AND distance
+-- actually covered back up it. Time alone cannot tell a driver who has turned round from one nudging
+-- backwards for a moment, and there are real reasons to do the latter: dropping back to a team-mate,
+-- backing off a wall, lining up a shortcut. A red screen for any of those is the feature being wrong.
+--
+-- Distance is the honest half: it is measured as travel projected BACK along the road, so a wide line
+-- or a sideways slide barely counts, while genuinely driving up the track the wrong way racks it up fast.
+--
+-- The tutorial keeps the old prompt numbers. A first-timer facing the wrong way is lost, not tactical,
+-- and every second they spend confused is the one thing onboarding cannot afford (docs/tutorial-design).
+local WRONG_PROFILE = {
+	race = { time = 2.2, studs = 120 },
+	tutorial = { time = 0.9, studs = 20 },
+}
 -- GETTING BACK. Once wrong-way latches, only sustained forward progress along the chain retires it —
 -- see the latch in sample() for why the absence of the wrong signal is not good enough.
 local RECOVER_STUDS_PER_SEC = 6
@@ -123,6 +137,16 @@ local LIFT = 0.35 -- clear of the road surface, under the kart's ride height
 -- Re-lay the lane once the kart has moved this far; between those it just sits there.
 local REBUILD_MOVE = 12
 
+-- HOW LONG THE LANE OUTLIVES THE DIAGNOSIS. The arrows used to vanish on the frame the driver stopped
+-- being lost, which is the frame they started following them: the guidance disappeared as the answer
+-- to it began, and a lane that blinks out the instant you turn toward it reads as a glitch rather
+-- than as help. It also punished the correction — swing back, lose the thing you were swinging back
+-- at, and there is nothing left to confirm you got it right.
+-- Held from the LAST tick the driver was lost, so an on/off/on wobble is one continuous lane.
+-- Only the arrows linger. The banner and the red wash are a DIAGNOSIS ("you are going the wrong
+-- way"), which stops being true the moment it stops being true — see tick.
+local ARROW_HOLD = 6
+
 local PULSE_TIME = 0.55
 local BRIGHT_FACTOR = 0.2 -- of the template's authored transparency, i.e. the opaque end of the pulse
 
@@ -161,9 +185,17 @@ local nodeIdx = 0
 local lastPos: Vector3? = nil
 local prevS: number? = nil
 local wrongFor, offLineFor, stallFor, stillFor = 0, 0, 0, 0
+local wrongStuds = 0
 local wrongLatched = false
 local recoveredFor = 0
 local wrongHeldFor = 0
+
+-- Read live, not cached: InTutorial is stamped by TutorialService on the SERVER, so it can arrive after
+-- this controller has started (SelectionController hits the same race).
+local function wrongLimit()
+	local inTutorial = player and player:GetAttribute("InTutorial") == true
+	return if inTutorial then WRONG_PROFILE.tutorial else WRONG_PROFILE.race
+end
 
 -- What the last sample() saw, so tick() can trace it. Log is silent unless LogVerbose (which defaults
 -- ON in Studio, OFF in a live server), and the per-tick line only prints while a reason is actually
@@ -189,6 +221,8 @@ local function setBanner(on: boolean)
 	end
 end
 local reason: string? = nil
+-- os.clock() the lane may stay up until, refreshed on every lost tick. 0 = nothing to show.
+local arrowsUntil = 0
 
 local container: Folder? = nil
 local arrows: { Model } = {}
@@ -443,7 +477,7 @@ local function sample(dt: number)
 	-- switched off exactly when the player was quickest); a distance bound alone catches a long frame.
 	if speed > TELEPORT_SPEED and move.Magnitude > TELEPORT_STUDS then
 		Log.printf("[NavArrow] reposition ignored: %.0f studs in %.3fs (%.0f studs/s)", move.Magnitude, dt, speed)
-		wrongFor, offLineFor, stallFor, stillFor = 0, 0, 0, 0
+		wrongFor, wrongStuds, offLineFor, stallFor, stillFor = 0, 0, 0, 0, 0
 		-- Judge nothing off an invalid sample, but do NOT retire a latch on it either: a rescue is not
 		-- the player driving back onto the racing line.
 		return if wrongLatched then "wrongWay" else nil
@@ -480,8 +514,11 @@ local function sample(dt: number)
 		if heading and not wrongLatched then
 			if dot < WRONG_DOT then
 				wrongFor += dt
+				-- `along` is negative here by definition, so this accumulates studs covered back UP
+				-- the track — the half of the test that a brief nudge backwards can never satisfy.
+				wrongStuds -= math.min(along, 0) * dt
 			elseif dot > FORWARD_DOT then
-				wrongFor = 0
+				wrongFor, wrongStuds = 0, 0
 			end
 		end
 		stallFor = if along < STALL_STUDS_PER_SEC then stallFor + dt else 0
@@ -499,7 +536,7 @@ local function sample(dt: number)
 	-- an inch back up the track. Recovery therefore has to be a POSITIVE fact (sustained forward
 	-- progress along the chain), not the disappearance of a negative one.
 	if wrongLatched then
-		wrongFor = 0
+		wrongFor, wrongStuds = 0, 0
 		if along >= RECOVER_STUDS_PER_SEC then
 			recoveredFor += dt
 		end
@@ -514,9 +551,12 @@ local function sample(dt: number)
 			wrongHeldFor += dt
 			return "wrongWay"
 		end
-	elseif wrongFor >= WRONG_TIME then
-		wrongLatched, recoveredFor, wrongHeldFor = true, 0, 0
-		return "wrongWay"
+	else
+		local limit = wrongLimit()
+		if wrongFor >= limit.time and wrongStuds >= limit.studs then
+			wrongLatched, recoveredFor, wrongHeldFor = true, 0, 0
+			return "wrongWay"
+		end
 	end
 
 	if offLineFor >= OFF_LINE_TIME then
@@ -531,25 +571,32 @@ end
 
 local function tick(dt: number)
 	local found = sample(dt)
+	if found then
+		arrowsUntil = os.clock() + ARROW_HOLD
+	end
 	if found ~= reason then
 		Log.printf("[NavArrow] %s -> %s | speed=%.0f dot=%+.2f along=%+.0f latched=%s recovered=%.2f",
 			tostring(reason), tostring(found), probe.speed, probe.dot, probe.along,
 			tostring(wrongLatched), recoveredFor)
 		reason = found
 		-- Only the wrong-way case gets words: the others are "you are lost", which a banner saying
-		-- WRONG WAY would actively misdescribe.
+		-- WRONG WAY would actively misdescribe. The banner goes the instant the diagnosis does — it
+		-- is a statement about the driver, and holding it after they have turned round makes it a
+		-- false one. The arrows are not a statement, they are directions, and those stay useful for
+		-- exactly as long as it takes to follow them (ARROW_HOLD).
 		setBanner(found == "wrongWay")
-		if not found then
-			clearArrows()
-		end
 	end
-	if reason or wrongLatched then
-		Log.printf("[NavArrow]   %-8s spd=%6.1f dot=%+.2f along=%+7.1f head=%s off=%5.0f node=%d/%d s=%.2f lane=%d/%d ptr=%s latch=%s rec=%.2f still=%.2f",
-			tostring(reason), probe.speed, probe.dot, probe.along, tostring(probe.heading), probe.offBy,
-			probe.idx, probe.nodes, probe.s, laneShown, ARROW_COUNT - 1,
+	local limit = wrongLimit()
+	if reason or wrongLatched or wrongFor > 0 then
+		Log.printf("[NavArrow]   %-8s spd=%6.1f dot=%+.2f along=%+7.1f wrong=%.2f/%.2fs %5.0f/%.0fst head=%s off=%5.0f node=%d/%d lane=%d/%d ptr=%s latch=%s rec=%.2f still=%.2f",
+			tostring(reason), probe.speed, probe.dot, probe.along, wrongFor, limit.time, wrongStuds, limit.studs,
+			tostring(probe.heading), probe.offBy, probe.idx, probe.nodes, laneShown, ARROW_COUNT - 1,
 			tostring(pointer ~= nil and pointer.Parent ~= nil), tostring(wrongLatched), recoveredFor, stillFor)
 	end
-	if not reason then
+	-- The lane keeps being laid through the hold, so it tracks the road the driver is now taking
+	-- instead of freezing where they were when they were lost.
+	if not reason and os.clock() >= arrowsUntil then
+		clearArrows()
 		return
 	end
 	if reason == "wrongWay" then
@@ -599,8 +646,9 @@ end
 local function disarm()
 	racing = false
 	reason = nil
-	wrongFor, offLineFor, stallFor, stillFor = 0, 0, 0, 0
+	wrongFor, wrongStuds, offLineFor, stallFor, stillFor = 0, 0, 0, 0, 0
 	wrongLatched, recoveredFor, wrongHeldFor = false, 0, 0
+	arrowsUntil = 0 -- or a lane held at the buzzer re-lays itself over the next race's opening seconds
 	lastPos, prevS = nil, nil
 	path, pathFrom = nil, nil
 	setBanner(false)

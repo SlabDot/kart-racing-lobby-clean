@@ -386,14 +386,14 @@ function ChassisTilt.attach(kartModel: Model, state: Types.KartState, getBasePos
 		-- Jump trick flip: full somersault driven by time (not smoothed) while the
 		-- window is live and airborne, landing upright. Overrides surface tilt.
 		local flipping = state.jumpTrickUntil ~= nil
-			and os.clock() < (state.jumpTrickUntil :: number)
+			and now < (state.jumpTrickUntil :: number)
 			and not state.onGround
 		if flipping then
 			if not trickActive then
 				trickActive = true
-				trickStart = os.clock()
+				trickStart = now
 			end
-			local progress = math.clamp((os.clock() - trickStart) / (state.jumpFlipTime or FLIP_DURATION), 0, 1)
+			local progress = math.clamp((now - trickStart) / (state.jumpFlipTime or FLIP_DURATION), 0, 1)
 			if progress < 1 then
 				local eased = progress * progress * (3 - 2 * progress)
 				local pitchDir = state.jumpFlipPitchDir or FLIP_DIR
@@ -420,14 +420,14 @@ function ChassisTilt.attach(kartModel: Model, state: Types.KartState, getBasePos
 		-- the boost. Like the jump flip but around Y and works grounded; PivotOffset
 		-- spins the body while GetPivot stays clean yaw so the camera doesn't whirl.
 		local spinning = state.driftSpinUntil ~= nil
-			and os.clock() < (state.driftSpinUntil :: number)
+			and now < (state.driftSpinUntil :: number)
 		if spinning then
 			if not spinActive then
 				spinActive = true
-				spinStart = os.clock()
+				spinStart = now
 				spinTotal = math.max(0.05, (state.driftSpinUntil :: number) - spinStart)
 			end
-			local progress = math.clamp((os.clock() - spinStart) / spinTotal, 0, 1)
+			local progress = math.clamp((now - spinStart) / spinTotal, 0, 1)
 			if progress < 1 then
 				local eased = progress * progress * (3 - 2 * progress)
 				local turns = state.driftSpinTurns or 2
@@ -499,10 +499,9 @@ function ChassisTilt.attach(kartModel: Model, state: Types.KartState, getBasePos
 		local targetTiltX: number
 		local targetTiltZ: number
 		local ballooning = state.balloonTiltUntil ~= nil
-			and os.clock() < state.balloonTiltUntil
+			and now < state.balloonTiltUntil
 			and not state.onGround
 		if ballooning then
-			local now = os.clock()
 			local rockPitch = math.sin(now * BALLOON_ROCK_FREQ_A * TWO_PI) * BALLOON_ROCK_PITCH_RAD
 			local rockRoll = math.sin(now * BALLOON_ROCK_FREQ_B * TWO_PI + 1.0) * BALLOON_ROCK_ROLL_RAD
 			local bank = math.clamp(smoothYawRate * BALLOON_BANK_PER_YAWRATE, -BALLOON_BANK_MAX_RAD, BALLOON_BANK_MAX_RAD)

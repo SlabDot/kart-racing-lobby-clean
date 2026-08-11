@@ -163,10 +163,9 @@ export type ClassifyOptions = {
 	-- The runtime scene root (Workspace.Matches): all karts + their VFX live under it, so skipping
 	-- it covers both. nil before any scene exists (nothing to skip yet).
 	sceneRoot: Instance?,
-	spawnsFolder: Folder?,
 }
 
--- Classify static MAP parts into a collision group. Skips dynamic scene parts (karts/VFX) + spawns.
+-- Classify static MAP parts into a collision group. Skips dynamic scene parts (karts/VFX).
 function KartCollisionGroups.classifyTrackPart(part: BasePart, opts: ClassifyOptions)
 	-- Before the scene-root skip: water is map content that also lives under a match scene when a
 	-- map is instanced, and it must be classified there too (unclassified parts stay in Default,
@@ -188,7 +187,6 @@ function KartCollisionGroups.classifyTrackPart(part: BasePart, opts: ClassifyOpt
 		return
 	end
 	if opts.sceneRoot and part:IsDescendantOf(opts.sceneRoot) then return end
-	if opts.spawnsFolder and part:IsDescendantOf(opts.spawnsFolder) then return end
 	if part.Name == "_overlapProbe" then return end
 	if CollectionService:HasTag(part, "Ramp") then
 		part.CollisionGroup = G.Ramps

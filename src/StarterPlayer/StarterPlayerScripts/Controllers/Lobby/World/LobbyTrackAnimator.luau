@@ -51,7 +51,7 @@ local function trailWhenStreamedIn(kart: Model, kartId: string)
 			end
 			task.wait(0.25)
 		end
-		WheelTrails.attach(kart, DRIVING_STATE :: any, kartId)
+		WheelTrails.attach(kart, DRIVING_STATE :: any, kartId, true)
 	end)
 end
 

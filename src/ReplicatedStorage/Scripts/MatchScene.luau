@@ -6,9 +6,13 @@
 	grouped — trivial to find, clear (destroy the scene) and spectate:
 
 		Workspace.Matches
-		  ├─ Lobby   { Karts, VFX, SFX, Props }   -- free-roam (MatchId "") : lobby + training
-		  ├─ M1      { Karts, VFX, SFX, Props }   -- one per active match (matchId = scene id)
-		  └─ SIM1    { ... }                       -- debug/sim layers
+		  ├─ Lobby   { Karts, VFX, SFX, Props, Riders }  -- free-roam (MatchId "") : lobby + training
+		  ├─ M1      { Karts, VFX, SFX, Props, Riders }  -- one per active match (matchId = scene id)
+		  └─ SIM1    { ... }                              -- debug/sim layers
+
+		VFX / SFX / Props are ABILITY-owned and are emptied wholesale by AbilitySweep at PostRace.
+		Riders is not: it holds the driver rigs of karts with no player behind them (bots, training
+		dummies), which have to survive that sweep to sit in the victory shot.
 
 	Nothing else should hardcode Workspace.Karts: ask MatchScene. The kart Model still carries its
 	MatchId attribute (the layer primitive in MatchLayer); the scene is just where it physically
@@ -22,7 +26,7 @@ local MatchScene = {}
 
 local MATCHES_ROOT = "Matches"
 local LOBBY_SCENE = "Lobby"
-local SUBFOLDERS = { "Karts", "VFX", "SFX", "Props" }
+local SUBFOLDERS = { "Karts", "VFX", "SFX", "Props", "Riders" }
 
 MatchScene.MATCHES_ROOT = MATCHES_ROOT
 MatchScene.LOBBY_SCENE = LOBBY_SCENE
@@ -96,7 +100,7 @@ function MatchScene.scene(matchId: string?): Folder?
 	return if scene and scene:IsA("Folder") then scene :: Folder else nil
 end
 
--- A scene subfolder ("Karts" / "VFX" / "SFX" / "Props"). Server create-or-get; client find.
+-- A scene subfolder ("Karts" / "VFX" / "SFX" / "Props" / "Riders"). Server create-or-get; client find.
 function MatchScene.subFolder(matchId: string?, sub: string): Folder?
 	local scene = MatchScene.scene(matchId)
 	if not scene then

@@ -163,11 +163,17 @@ function GroundedStep.run(state, input, surface, stats, dt, world, ctx): boolean
 				state.sustainBonus + stats.SustainBoostRampUpRate * dt
 			)
 		end
-	else
+	elseif not state.drift then
 		state.sustainTimer = 0
 		state.sustainBonus = math.max(0, state.sustainBonus - stats.SustainBoostRampDownRate * dt)
 	end
-	local topSpeed = (stats.BaseTopSpeed + boostBonus + state.sustainBonus + state.catchupBonus) * coinFactor * speedMult
+	-- Drifting is the fast line, not a tax on it: the slide holds its earned sustain
+	-- (frozen above, like airtime) and stacks a tier-scaled bonus on top. Mirrored in
+	-- Kart/TopSpeed for the speedometer and the bots.
+	local driftBonus = if state.drift
+		then stats.DriftTopSpeedBonus + stats.DriftTopSpeedBonusPerTier * state.driftTier
+		else 0
+	local topSpeed = (stats.BaseTopSpeed + boostBonus + driftBonus + state.sustainBonus + state.catchupBonus) * coinFactor * speedMult
 	local v = state.velocity
 	-- Surface grip: scales how fast the kart bleeds/brakes to a stop. < 1 on loose
 	-- surfaces (sand/ice) so you slide and take longer to stop; 1 on road.
@@ -184,6 +190,9 @@ function GroundedStep.run(state, input, surface, stats, dt, world, ctx): boolean
 		accelCurve = launch + (top - launch) * speedFrac
 	end
 	local accel = stats.BaseAccel * accelMult * accelCurve * (1 + state.catchupAccel)
+	if state.drift then
+		accel = accel * stats.DriftAccelMult
+	end
 
 	-- CutTheBrakes: while brakesCut is set, brake input is dead -- the kart only
 	-- coasts down via rolling friction, never hard-brakes or reverses. Throttle

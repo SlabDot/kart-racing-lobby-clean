@@ -40,14 +40,16 @@ local Network = Import("Scripts/Network")
 local SoundKit = Import("Scripts/SoundKit")
 local VFX = Import("Scripts/Abilities/Util/VFX")
 local CatalogKinds = Import("Config/CatalogKinds")
+local ItemConfig = Import("Config/ItemConfig")
 local RarityConfig = Import("Config/RarityConfig")
 local KartShopConfig = Import("Config/KartShopConfig")
-local AbilityCard = Import("AbilityCard")
 local Haptics = Import("Haptics")
 local PlayerState = Import("PlayerState")
 local RarityVfx = Import("RarityVfx")
 local Transitions = Import("Transitions")
 local UIAnim = Import("UIAnim")
+local VoltFly = Import("VoltFly")
+local CurrencyHud = Import("CurrencyHudController")
 local PrizeModel = require(script.Parent.PrizeModel)
 local PrizePlate = require(script.Parent.PrizePlate)
 local WheelShell = require(script.Parent.WheelShell)
@@ -85,6 +87,14 @@ local RIDE_H = 2.6 -- the height it travels at, thrown or circling, before it se
 local FALL = 0.4 -- and the flop from that height onto the spot
 local CRACK = 0.22 -- the lid breaking its seam before it lets go
 local RISE = 0.9 -- the prize climbing out of the bowl and settling
+-- Where in that climb the tier sting lands, as a fraction of it. 1 = the top: the prize has finished
+-- coming out and is settling into its hover, which is the moment it is actually READABLE. Anything
+-- earlier is the sting telling you how good the drop is before you can see what it is.
+local REVEAL_STING = 1
+-- Loud on purpose, and the loudest thing in the reveal. It is the ONE cue that carries how good the
+-- drop was, and it has to come through the lid and the card chime landing just before it — on a
+-- SoundGroup already at half, anything level with those two is heard as part of them.
+local REVEAL_STING_VOL = 1.5
 local HOLD = 1.3 -- how long it hangs there
 local FLY = 0.75 -- and how long it takes to reach you
 local GRAVITY = Vector3.new(0, -55, 0) -- what the thrown lid falls under; not the world's, it is debris
@@ -118,6 +128,9 @@ local ORBIT_BRAKE = 0.6
 local ORBIT_STEP = 2.4
 
 local TRAIL_SPAN = 0.9 -- ribbon width on the prize's flight home
+-- The lid's flash: how hard the prize light kicks on the burst frame, and how fast it decays. Short
+-- enough that it is a pop of light rather than a lamp the reveal carries around.
+local FLASH, FLASH_FALL = 14, 4
 
 -- Watching someone else's: past this you would be lit up by a reveal you cannot see.
 local WATCH_RANGE = 220
@@ -281,12 +294,20 @@ type Live = {
 	loop: RBXScriptConnection?,
 	shine: (() -> ())?,
 	spinner: Sound?,
+	holding: boolean?, -- the wallet is sitting on this reveal's refund until it lands
 }
 
 local live: { Live } = {}
 
 local function retire(entry: Live)
 	entry.alive = false
+	-- Volts the wallet is holding for this reveal. Released here rather than only at the catch, so a
+	-- reveal cut short -- a zone change, MAX_LIVE making room, /wheel spam -- can never leave Volts the
+	-- player already owns invisible in a wallet that was told to ignore them.
+	if entry.holding then
+		entry.holding = false
+		CurrencyHud.releaseHeld()
+	end
 	if entry.loop then
 		entry.loop:Disconnect()
 		entry.loop = nil
@@ -399,10 +420,42 @@ end
 -- `owner` is whose reveal this is; nil means yours. Someone else's is anchored on THEM and watched
 -- rather than felt, and is dropped outright when you are too far off or somewhere that doesn't show
 -- them (a race is not the place to watch a lobby prize land).
-function WheelReveal.play(reward, owner: Player?): boolean
+--
+-- `info` is what the SERVER decided about this roll -- { duplicate, refund, volts } -- and only ever
+-- arrives on your own. It is display: every Volt in it was already paid when the crate was opened, and
+-- nothing here can grant or change them.
+export type Info = { duplicate: boolean?, refund: number?, volts: number?, crate: string? }
+
+local function amountOf(value: any): number
+	return math.max(0, math.floor(tonumber(value) or 0))
+end
+
+function WheelReveal.play(reward, owner: Player?, info: Info?): boolean
 	local camera = Workspace.CurrentCamera
 	if not (camera and type(reward) == "table" and type(reward.kind) == "string") then
 		return false
+	end
+	local refund = amountOf(info and info.refund)
+	local duplicate = (info and info.duplicate) == true or refund > 0
+	-- EVERY Volt this open paid, whether it was the prize itself or what a duplicate was worth. Both
+	-- are credited the moment the crate is opened and both belong at the END of the reveal: a wheel
+	-- that pays its Volts into your wallet while it is still rolling has given you the answer before
+	-- the lid is off, whichever kind of Volts they are.
+	local heldVolts = refund + amountOf(info and info.volts)
+
+	-- WHICH KART a spray unlocked for. A crate scopes one to a single kart and says so in `kart`; a
+	-- shop purchase covers the garage and leaves it nil. The `"Kart3:Crimson"` form is the same fact
+	-- written into the id (how it is stored, and what a lifetime ladder hands over) -- unpacked here
+	-- rather than at the plate, because everything downstream (the swatch colour, the name, the model)
+	-- looks the paint up by id and finds nothing under the scoped form.
+	local paintKart: string? = nil
+	if reward.kind == "Paints" then
+		paintKart = if type(reward.kart) == "string" then reward.kart else nil
+		local kartId, sprayId = string.match(reward.id, "^(.+):(.+)$")
+		if kartId and sprayId then
+			paintKart = paintKart or kartId
+			reward = { kind = reward.kind, id = sprayId, qty = reward.qty, duplicate = reward.duplicate }
+		end
 	end
 	local subject = owner or Players.LocalPlayer
 	local mine = subject == Players.LocalPlayer
@@ -420,9 +473,17 @@ function WheelReveal.play(reward, owner: Player?): boolean
 	local accent = accentFor(reward, look.rarity)
 	local rainbow = RarityConfig.isRainbow(look.rarity)
 
+	-- THE SHELL IS THE WHEEL YOU OPENED, not the prize inside it. An Exclusive Wheel throws the golden
+	-- one and takes its lap around you whatever it happens to roll: that arrival is the thing the
+	-- purchase bought, and a Rare drop out of it landing as a plain wheel reads as the wrong crate
+	-- opening. A wheel's own item tier decides which shell it is, so a new crate picks its look by
+	-- being authored Legendary rather than by being named here.
+	local crateItem = if info and type(info.crate) == "string" then ItemConfig.get(info.crate) else nil
+	local golden = tier.gold or (crateItem ~= nil and tierOf(crateItem.rarity).gold)
+
 	local assets = ReplicatedStorage:FindFirstChild("Assets")
 	local box = assets and assets:FindFirstChild(ASSET_FOLDER)
-	local template = box and box:FindFirstChild(if tier.gold then "Golden" else "Standard")
+	local template = box and box:FindFirstChild(if golden then "Golden" else "Standard")
 	if not (template and template:IsA("Model")) then
 		warn(`[WheelReveal] ReplicatedStorage.Assets.{ASSET_FOLDER} has no wheel to open`)
 		return false
@@ -493,8 +554,18 @@ function WheelReveal.play(reward, owner: Player?): boolean
 	local kindWord = KIND_WORD[reward.kind] or string.upper(reward.kind)
 	-- The tier is already on the plate's art and in its colour, so the line under the name says the one
 	-- thing the art cannot. A paint and a pile of Volts have no tier worth naming.
-	local sub = if reward.kind == "Volts" or reward.kind == "Paints"
-		then kindWord
+	-- A DUPLICATE says so instead: the prize is still named and still shown, because it IS what the
+	-- wheel rolled, but the line under it has to explain why nothing new appeared in the garage.
+	-- A spray says WHERE it can go instead of its tier: a paint's rarity is already the colour you are
+	-- looking at, while "which kart is this for" is the one thing you cannot see and the thing that
+	-- decides whether it is any use to you.
+	local sprayScope = if paintKart then string.upper(select(1, CatalogKinds.describe("Karts", paintKart))) else "ALL KARTS"
+	-- A duplicate spray still leads with the kart. "DUPLICATE" alone answers the wrong question: what
+	-- you need to know is WHICH kart already had it, or the refund looks arbitrary.
+	local state = if refund > 0 then `DUPLICATE  ·  +{refund} VOLTS` elseif duplicate then "DUPLICATE" else nil
+	local sub = if reward.kind == "Paints" then `{sprayScope}  ·  {state or kindWord}`
+		elseif state then state
+		elseif reward.kind == "Volts" then kindWord
 		else `{kindWord}  ·  {string.upper(look.rarity)}`
 	local nameplate, faces = PrizePlate.build(model, PLATE_HEIGHT, look.name, sub, accent)
 	for _, face in faces do
@@ -513,9 +584,18 @@ function WheelReveal.play(reward, owner: Player?): boolean
 	-- `seq` is negative for as long as the wheel is still in the air, and 0 is the moment it commits to
 	-- the ground. Reduced motion skips the lap — it is the one beat that moves the world around the
 	-- player rather than in front of them — but never the throw, which is where the wheel comes FROM.
-	local orbitFor = if tier.gold and not reduced then ORBIT else 0
+	local orbitFor = if golden and not reduced then ORBIT else 0
 	local lane = if orbitFor > 0 then freeLane() else nil
 	local entry: Live = { rig = model, mine = mine, spot = ground, lane = lane, alive = true }
+	-- These Volts are ALREADY paid -- the server credits them the moment the crate is opened, because a
+	-- payout must never wait on an animation the player can walk away from. Only the CUE is held back,
+	-- to the catch, where the wallet filling up is the end of the reveal rather than a spoiler at the
+	-- start of it. `holding` is the promise to release: retire() keeps it whether this reveal reaches
+	-- its end or is torn down halfway.
+	if mine and heldVolts > 0 then
+		entry.holding = true
+		CurrencyHud.hold(heldVolts)
+	end
 	table.insert(live, entry)
 	model.Parent = MatchScene.localVfxParent()
 
@@ -557,7 +637,7 @@ function WheelReveal.play(reward, owner: Player?): boolean
 	local exitPos = entryPoint
 	local exitYaw, exitBank = headingFor(entryPoint - hand), ORBIT_BANK
 	local exitRate = ((entryPoint - hand).Magnitude / THROW) / math.max(radius, 0.01)
-	local landed, opened, launched = false, false, false
+	local landed, opened, revealed, launched = false, false, false, false
 	local t0 = os.clock()
 
 	-- Someone else's reveal is heard from where it is happening. Its own part rather than the rig's, so
@@ -733,10 +813,7 @@ function WheelReveal.play(reward, owner: Player?): boolean
 				spinner:Destroy()
 				spinner, entry.spinner = nil, nil
 			end
-			cue("Wall Slam", 0.5, nil, speaker)
-			-- The library's four summon stings, one per tier: the sound is the first thing that tells you
-			-- how good this is, and it lands before the prize is even out of the bowl.
-			cue(`Summon Rarity {math.clamp(RarityConfig.rank(look.rarity), 1, 4)}`, 0.65, nil, speaker)
+			cue("Wheel Open", 0.6, nil, speaker)
 			buzz(0.4)
 			VFX.burstSphere(centre, Color3.new(1, 1, 1), radius * 0.4, radius * 3, 0.35)
 			for i = 1, tier.rings do
@@ -785,7 +862,7 @@ function WheelReveal.play(reward, owner: Player?): boolean
 				local stops = {}
 				for _, face in faces do
 					UIAnim.fadeTree(face, 0, 0.2)
-					table.insert(stops, AbilityCard.dress(face, look.rarity))
+					table.insert(stops, PrizePlate.dress(face, look.rarity))
 				end
 				entry.shine = function()
 					for _, stop in stops do
@@ -798,6 +875,15 @@ function WheelReveal.play(reward, owner: Player?): boolean
 		-- THE PRIZE. Shut in the wheel it is no bigger than the wheel is thick, so it cannot poke out of
 		-- something that has not opened yet; the lid coming off is what takes that ceiling away.
 		local out = clamp01((seq - burstAt) / RISE)
+		-- The library's four summon stings, one per tier. It belongs to the PRIZE, not to the lid: it
+		-- lands as the prize finishes rising, so the lid coming off and the thing inside being good are
+		-- two beats rather than one pile-up on the burst frame — and the sting never announces a tier
+		-- the player cannot see yet. Off the rise rather than a delay, so it stays on the prize however
+		-- the timeline drifts. HOLD is what it plays over: the stings run ~1.2-1.4s.
+		if out >= REVEAL_STING and not revealed then
+			revealed = true
+			cue(`Summon Rarity {math.clamp(RarityConfig.rank(look.rarity), 1, 4)}`, REVEAL_STING_VOL, nil, speaker)
+		end
 		local flight = clamp01((seq - flyAt) / FLY)
 		local home = rootOf(subject)
 		-- It goes home to its OWNER. Only your own may fall back to the camera; a prize that is not yours
@@ -831,7 +917,12 @@ function WheelReveal.play(reward, owner: Player?): boolean
 
 		carrier.CFrame = CFrame.new(at)
 		trail.Enabled = flight > 0 and flight < 1
-		glow.Brightness = 4 * out * (1 - flight * 0.5) + 14 * math.exp(-math.max(seq - burstAt, 0) * 4)
+		-- The flash belongs to the BURST and to nothing before it. Clamping the exponent's input at 0
+		-- (which is what this was) does not delay the flash — it parks it at full for the entire lead-in,
+		-- so the wheel flew, circled and rocked itself still under a light meant to last a quarter of a
+		-- second. Worst on a golden one, which has the longest lead-in and the brightest accent.
+		local flash = if seq >= burstAt then FLASH * math.exp(-(seq - burstAt) * FLASH_FALL) else 0
+		glow.Brightness = 4 * out * (1 - flight * 0.5) + flash
 
 		-- The plate turns to face you wherever you are standing, and clears off the moment the prize
 		-- starts moving: by then it has been read, and a label chasing what it labels is noise.
@@ -850,9 +941,18 @@ function WheelReveal.play(reward, owner: Player?): boolean
 
 		if seq >= endAt then
 			-- Caught. The last of it goes into you rather than onto the floor.
-			cue("Coin", 0.6, 1.15, speaker)
+			cue("Wheel Obtain", 0.6, nil, speaker)
 			buzz(0.25)
 			VFX.burstSphere(target, accent, 0.4, 3.4, 0.35)
+			-- ...and the Volts follow it in. Two beats, not one: the prize lands, THEN the wallet fills --
+			-- whether those Volts were the prize itself or what a duplicate turned out to be worth. The
+			-- hint is only fresh for a moment, so it is set immediately before the release rather than
+			-- being left to retire() below.
+			if entry.holding then
+				entry.holding = false
+				VoltFly.hint(ground)
+				CurrencyHud.releaseHeld()
+			end
 			retire(entry)
 		end
 	end)
@@ -871,9 +971,16 @@ function WheelReveal:Start()
 		end,
 	})
 
-	Network.OnClientEvent("WheelReveal"):Connect(function(reward, owner)
+	-- Server-only: a crate open (InventoryService, for everyone standing around the opener) and the
+	-- admin /wheel. Your OWN crate reveal does not come through here — it rides the InventoryResult
+	-- reply, which is the message that also knows about the duplicate and the refund.
+	Network.OnClientEvent("WheelReveal"):Connect(function(reward, owner, info)
 		if type(reward) == "table" then
-			WheelReveal.play(reward, if typeof(owner) == "Instance" and owner:IsA("Player") then owner else nil)
+			WheelReveal.play(
+				reward,
+				if typeof(owner) == "Instance" and owner:IsA("Player") then owner else nil,
+				if type(info) == "table" then info else nil
+			)
 		end
 	end)
 end

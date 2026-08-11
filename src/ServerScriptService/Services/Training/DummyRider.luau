@@ -150,10 +150,15 @@ end
 -- build pass unanchors every BasePart under a kart and WeldConstraints it to Body, and a rider caught
 -- by that would have its limbs welded rigid — the clip would play and pose nothing.
 --
--- ...but in the scene's Props folder, not next to the kart in Karts: everything watching a scene reads
+-- ...but in the scene's Riders folder, not next to the kart in Karts: everything watching a scene reads
 -- every Model in Karts AS a kart, and a rider has no OwnerUserId, so four dummies meant four
--- "[KartController] never got OwnerUserId" warnings on every client. Props is where a scene keeps its
--- non-kart instances, and it is torn down with the scene either way.
+-- "[KartController] never got OwnerUserId" warnings on every client. Riders is torn down with the scene
+-- like any other subfolder.
+--
+-- NOT Props, which is where this used to sit: AbilitySweep.purge ClearAllChildren()s the ability
+-- folders (VFX/SFX/Props) at PostRace, so every bot's driver was destroyed one beat before the podium
+-- posed its kart — and destroyed again locally by each client's own sweep. The victory shot was a
+-- formation of empty karts. A driver is not an ability prop; it needs a folder the sweep doesn't own.
 -- `prebuilt` is a ready rig to clone INSTEAD of an Assets.Rigs template — a race bot's real avatar,
 -- assembled off-thread by BotIdentity. Cloned, never taken: mounting welds and repaints it, and the
 -- template stays clean for whatever else the caller does with it.
@@ -161,7 +166,7 @@ function DummyRider.seat(kart: Model, kartId: string, rigName: string?, look: Lo
 	local seat = kart:FindFirstChildOfClass("Seat")
 	local template = prebuilt or rigTemplate(kartId, rigName)
 	local layer = kart:GetAttribute("MatchId")
-	local holder = MatchScene.subFolder(if typeof(layer) == "string" then layer else "", "Props") or kart.Parent
+	local holder = MatchScene.subFolder(if typeof(layer) == "string" then layer else "", "Riders") or kart.Parent
 	if not (seat and template and holder) then
 		warn(`[DummyRider] cannot seat in {kart.Name}: seat={seat ~= nil} rig={template ~= nil}`)
 		return nil
@@ -178,6 +183,11 @@ function DummyRider.seat(kart: Model, kartId: string, rigName: string?, look: Lo
 	rig.Parent = holder
 
 	if not DriverMount.mount(seat, rig) then
+		-- Said out loud. A failed mount destroys the rig, so the symptom is a kart with a name plate and
+		-- nobody in it — and until now the server had nothing to say about why. Both inputs are named:
+		-- a prebuilt avatar arrives from BotIdentity and can be shaped differently to an authored rig.
+		warn(`[DummyRider] mount refused for {kart.Name} (kartId={kartId}, rig={template.Name}, `
+			.. `prebuilt={prebuilt ~= nil}); that kart races empty`)
 		rig:Destroy()
 		return nil
 	end
@@ -188,7 +198,7 @@ function DummyRider.seat(kart: Model, kartId: string, rigName: string?, look: Lo
 
 	-- The rider is not a child of the kart, so nothing follows the kart for free. Both of these are
 	-- that: the victory showcase hides a losing kart by attribute and the client walks the KART's
-	-- descendants, which a rider parked in Props is not -- so a cut racer's driver would sit in the
+	-- descendants, which a rider parked outside the kart is not -- so a cut racer's driver would sit in the
 	-- winner's shot on an invisible kart.
 	local stash: { [BasePart]: number } = {}
 	kart:GetAttributeChangedSignal("ShowcaseHidden"):Connect(function()

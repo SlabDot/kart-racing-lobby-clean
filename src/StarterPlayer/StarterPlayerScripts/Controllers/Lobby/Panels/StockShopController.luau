@@ -105,16 +105,18 @@ local setText = ShadowText.set
 -- bolt goes in the authored Icon SLOT rather than being parked over the digits (IconBadge.prefix,
 -- which is for the price slots that ship as a single "⚡ 900" string). Painted from IconConfig all
 -- the same, so the bolt on a card and the one in the lobby balance pill stay the same piece of art.
-local function setVolts(button: GuiObject, text: string)
+local function setVolts(button: GuiObject, text: string, showMark: boolean)
 	setText(button:FindFirstChild("Price[Shadow]"), text) -- both halves of the shadow twin
 	local mark = button:FindFirstChild("Icon")
 	if mark and mark:IsA("ImageLabel") then
 		IconBadge.apply(mark, IconConfig.VOLTS, IconConfig.VOLTS_GLYPH)
+		mark.Visible = showMark
 	end
 end
 
--- An off-shelf card keeps its Volts button rather than dropping it: the price is still worth reading,
--- and a button that vanishes says less than one you can see you can't press. The button ships BOTH
+-- An off-shelf card keeps its Volts button rather than dropping it: a button you can see you can't
+-- press says more than one that vanished. It reads NO STOCK instead of a price nothing can charge
+-- today (see setVolts at the call site). The button ships BOTH
 -- looks as named gradients (green Stock / grey NoStock), so this switches rather than derives one.
 -- Active is what actually blocks a GuiButton, and the hover binding is simply never attached to a
 -- button that can't fire, because UIAnim.bindButton forces Active back on.
@@ -256,11 +258,11 @@ local function paintCard(offer: any)
 	-- Volts buy ONLY what the rotation is offering today: that is the whole point of the shelf, and it
 	-- is also the only half the server can honour -- StockBuyRequest is keyed by shelf slot, and an
 	-- ability that isn't on it has none. Robux is unrotated, so the rest of the wall stays purchasable.
-	-- Off-shelf the button stays on screen with its price, greyed and inert.
+	-- Off-shelf the button stays on screen reading NO STOCK, greyed and inert.
 	local volts = buttons:FindFirstChild("BuyButton")
 	if volts and volts:IsA("GuiObject") then
 		volts.Visible = not owned and offer.volts > 0
-		setVolts(volts, tostring(offer.volts))
+		setVolts(volts, if offer.shelved then tostring(offer.volts) else StockText.NO_STOCK_SHORT, offer.shelved)
 		if volts:IsA("GuiButton") then
 			setBuyState(volts, offer.shelved)
 		end

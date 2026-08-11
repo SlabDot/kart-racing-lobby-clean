@@ -14,11 +14,58 @@ local TeleportService = game:GetService("TeleportService")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 
 local MatchmakingConfig = require(ReplicatedStorage.Config.MatchmakingConfig)
+local TutorialConfig = require(ReplicatedStorage.Config.TutorialConfig)
+local Network = require(ReplicatedStorage.Scripts.Network)
 local Import = require(script:FindFirstAncestor("Services").Import)
 local MatchManager = Import("MatchManager")
 local Analytics = Import("Analytics")
 
 local MatchLaunch = {}
+
+-- Both halves of a launch fail transiently — a reservation refused mid-hiccup, a TeleportAsync that
+-- throws on a flooded region — and a party that gets one attempt reads that as the pad doing nothing.
+local ATTEMPTS = 3
+local RETRY_GAP = 3
+-- Told to the party so a teleport is never a frozen lobby: the client raises the loading overlay on
+-- "launching" and takes it down on "failed" (TeleportScreen). One remote for every front-end,
+-- because this is the only module that teleports.
+local STATUS = "MatchLaunchStatus"
+-- "You are about to be teleported." The boot loading screen holds on this instead of lifting
+-- (ReplicatedFirst/LoadingScreen): a player who arrives and is sent straight out again — a first-timer
+-- meeting the tutorial — would otherwise be shown the lobby for a few seconds, have it taken away, and
+-- be handed a second loading screen on the far side. An attribute rather than the status remote
+-- because it has to be readable by a client that has not finished booting and has no remotes yet.
+local PENDING_ATTR = "TeleportPending"
+
+local function setPending(players: { Player }, pending: boolean)
+	for _, p in players do
+		if p.Parent then
+			p:SetAttribute(PENDING_ATTR, if pending then true else nil)
+		end
+	end
+end
+
+local function tell(players: { Player }, payload: { [string]: any })
+	for _, p in players do
+		if p.Parent then
+			pcall(function()
+				Network:FireClient(STATUS, p, payload)
+			end)
+		end
+	end
+end
+
+-- Whoever is still standing here. Every attempt re-asks: a party member who left between two of them
+-- is not someone to teleport, and TeleportAsync throws on a player who has gone.
+local function present(players: { Player }): { Player }
+	local alive: { Player } = {}
+	for _, p in players do
+		if p.Parent then
+			table.insert(alive, p)
+		end
+	end
+	return alive
+end
 
 export type Request = {
 	players: { Player },
@@ -48,8 +95,20 @@ MatchLaunch.Teleport = "teleport"
 
 local warnedLobbyFallback = false
 
+-- Which place a launch of this mode reserves on. The tutorial has its own, so a first race never
+-- shares a server with people who already know how to play; everything else uses the match place.
+-- Both fall through to 0 (run in-lobby) when unset, which is what Studio always gets.
+local function targetPlaceFor(modeId: string?): number
+	if modeId ~= nil and modeId == TutorialConfig.ModeId then
+		return MatchmakingConfig.TutorialTargetPlaceId()
+	end
+	return MatchmakingConfig.MatchPlaceId
+end
+
 -- Where a match with these options runs. Reads config only, so callers can branch on it too.
-function MatchLaunch.destination(runHere: boolean?): string
+-- `modeId` picks the destination place; omit it and you get the ordinary match place, which is the
+-- right answer for every caller that is not the tutorial.
+function MatchLaunch.destination(runHere: boolean?, modeId: string?): string
 	if runHere then
 		return MatchLaunch.Lobby
 	end
@@ -60,7 +119,9 @@ function MatchLaunch.destination(runHere: boolean?): string
 	if MatchmakingConfig.IsMatchPlace() and Import("MatchService"):ShouldRunRaceLoop() then
 		return MatchLaunch.Lobby
 	end
-	local placeId = MatchmakingConfig.MatchPlaceId
+	-- A tutorial goes to the TUTORIAL place when one is configured; everything else to the match
+	-- place. Read per request rather than once, because the two destinations are different places.
+	local placeId = targetPlaceFor(modeId)
 	if placeId ~= nil and placeId ~= 0 and not RunService:IsStudio() then
 		return MatchLaunch.Teleport
 	end
@@ -100,6 +161,12 @@ local function teleportData(req: Request)
 		tutorial = req.tutorial,
 		mapName = req.mapName,
 		mapBallot = req.mapBallot,
+		-- WHERE HOME IS. The destination cannot work this out for itself: MatchmakingConfig.HomePlaceId
+		-- falls back to `game.PlaceId`, which on the TUTORIAL place is the tutorial place — so a finished
+		-- first race sent the player to a public tutorial instance instead of the lobby, where nothing
+		-- queues (IsTutorialPlace refuses) and nothing sends them on. The launching server is the one
+		-- that knows, so it says.
+		homePlaceId = game.PlaceId,
 	}
 end
 
@@ -175,6 +242,85 @@ local function finish(done: ((boolean, string?) -> ())?, ok: boolean, reason: st
 	end
 end
 
+-- Run the party's match on THIS server. Returns the match id, or nil if MatchManager refused.
+-- modeId/teamSize travel with it so the match can offer a rematch of the thing that was actually
+-- played; without them the win screen has no idea what mode it just ran.
+local function beginHere(req: Request): string?
+	local id = MatchManager:Begin({
+		players = present(req.players),
+		teams = req.teams,
+		modeId = req.modeId,
+		teamSize = req.teamSize,
+		bots = req.bots,
+		botTeamIds = req.botTeamIds,
+		mapName = req.mapName,
+		mapBallot = req.mapBallot,
+	})
+	if not id then
+		return nil
+	end
+	-- Only this path reports arrival: on a teleport the destination server logs it from the carried
+	-- funnel session (MatchService.ingestTeleportData), once the party is really there.
+	for _, p in req.players do
+		Analytics.funnel(p, "Match", "MatchArrived", { teamSize = req.teamSize })
+	end
+	return id
+end
+
+-- Reserve a server, retrying. Returns the access code, or nil when every attempt failed.
+local function reserve(placeId: number, req: Request): string?
+	for attempt = 1, ATTEMPTS do
+		local ok, code = pcall(function()
+			return TeleportService:ReserveServer(placeId)
+		end)
+		if ok and type(code) == "string" then
+			return code
+		end
+		warn(string.format("[MatchLaunch] ReserveServer(%d) attempt %d/%d failed for %d player(s): %s",
+			placeId, attempt, ATTEMPTS, #req.players, tostring(code)))
+		if attempt < ATTEMPTS then
+			tell(present(req.players), { state = "retrying", modeId = req.modeId, tutorial = req.tutorial, attempt = attempt + 1, of = ATTEMPTS })
+			task.wait(RETRY_GAP)
+		end
+	end
+	return nil
+end
+
+-- Every attempt at the trip is spent. THE BACKUP: run the match right here instead. A party that
+-- cannot be moved can still race — an arena on this server is what the whole game does when
+-- MatchPlaceId is 0, so this is a downgrade in isolation, not in capability. Only if that is refused
+-- too is the launch actually a failure, and only then is the party told.
+--
+-- Reported as a custom event rather than a funnel step: the Match funnel is an ordered list of things
+-- that happen to a healthy run, and a failure spliced into it would make every launch look like it
+-- reached a later step than it did. The drop between TeleportIssued and MatchArrived is what tracks
+-- this in the funnel; the event is what says WHY.
+local function failed(req: Request, placeId: number, reason: string, done: ((boolean, string?) -> ())?)
+	-- Nobody is travelling any more, so nothing may still be holding a loading screen for it.
+	setPending(req.players, false)
+	for _, p in present(req.players) do
+		Analytics.custom(p, "TeleportFailed", 1, { reason, tostring(placeId), req.modeId or "?" })
+	end
+	warn(string.format("[MatchLaunch] %s launch to place %d gave up (%s) for %d player(s) — falling back to an in-lobby match",
+		tostring(req.modeId), placeId, reason, #req.players))
+
+	if #present(req.players) > 0 and beginHere(req) then
+		tell(present(req.players), { state = "fallback", modeId = req.modeId })
+		finish(done, true, "ran-here")
+		return
+	end
+	tell(present(req.players), { state = "failed", modeId = req.modeId, reason = reason })
+	finish(done, false, reason)
+end
+
+-- Public: raise the "about to travel" hold before start() is called. For a caller that waits before
+-- launching — TutorialService sits on StartDelay first — where the wait itself is time the player
+-- would otherwise spend looking at a lobby they are about to be taken out of. start() raises it
+-- anyway, and every failure path drops it.
+function MatchLaunch.markPending(players: { Player }, pending: boolean)
+	setPending(players, pending)
+end
+
 -- Never yields. `done(ok, reason)` fires once the outcome is known: immediately for an in-lobby
 -- match, after the reserve + teleport round-trip otherwise. A caller that latched its queue releases
 -- it there — on failure the party is still standing in this server and must be able to try again.
@@ -193,59 +339,74 @@ function MatchLaunch.start(req: Request, done: ((ok: boolean, reason: string?) -
 		Analytics.funnel(p, "Match", "TeleportIssued", { teamSize = req.teamSize })
 	end
 
-	if MatchLaunch.destination(req.runHere) == MatchLaunch.Lobby then
-		-- modeId/teamSize travel with the party so the match can offer a rematch of the thing that was
-		-- actually played; without them the win screen has no idea what mode it just ran.
-		local id = MatchManager:Begin({
-			players = req.players,
-			teams = req.teams,
-			modeId = req.modeId,
-			teamSize = req.teamSize,
-			bots = req.bots,
-			botTeamIds = req.botTeamIds,
-			mapName = req.mapName,
-			mapBallot = req.mapBallot,
-		})
+	if MatchLaunch.destination(req.runHere, req.modeId) == MatchLaunch.Lobby then
+		local id = beginHere(req)
 		if not id then
 			-- Begin refuses at MAX_CONCURRENT or with no loadable map. Reporting it is what stops a
 			-- full queue station retrying every couple of seconds for the rest of the server's life.
 			finish(done, false, "begin-failed")
 			return
 		end
-		-- Only this path reports arrival: on a teleport the destination server logs it from the
-		-- carried funnel session (MatchService.ingestTeleportData), once the party is really there.
-		for _, p in req.players do
-			Analytics.funnel(p, "Match", "MatchArrived", { teamSize = req.teamSize })
-		end
 		finish(done, true, nil)
 		return
 	end
 
-	local placeId = MatchmakingConfig.MatchPlaceId
+	local placeId = targetPlaceFor(req.modeId)
 	local data = teleportData(req)
 	task.spawn(function()
-		local reserved, code = pcall(function()
-			return TeleportService:ReserveServer(placeId)
-		end)
-		if not reserved or type(code) ~= "string" then
-			warn(string.format("[MatchLaunch] ReserveServer(%d) failed for %d player(s): %s",
-				placeId, #req.players, tostring(code)))
-			finish(done, false, "reserve-failed")
+		-- The screen goes up BEFORE the reserve, which is the part that yields: without it the party
+		-- stands in the lobby through the whole round-trip with nothing saying anything is happening.
+		setPending(req.players, true)
+		tell(req.players, { state = "launching", modeId = req.modeId, tutorial = req.tutorial })
+
+		local code = reserve(placeId, req)
+		if not code then
+			failed(req, placeId, "reserve-failed", done)
 			return
 		end
 		local opts = Instance.new("TeleportOptions")
 		opts.ReservedServerAccessCode = code
 		opts:SetTeleportData(data)
-		local sent, err = pcall(function()
-			TeleportService:TeleportAsync(placeId, req.players, opts)
-		end)
-		if not sent then
-			warn(string.format("[MatchLaunch] TeleportAsync(%d) failed for %d player(s): %s",
-				placeId, #req.players, tostring(err)))
-			finish(done, false, "teleport-failed")
-			return
+		-- WHAT WE ARE SENDING, printed against MatchService's "what landed" line on the other side. The
+		-- two together are the only way to tell a plan that was never built from one that was built and
+		-- lost — and the two halves run on different PLACES, which publish separately, so the interesting
+		-- case is one side being older than the other.
+		print(string.format(
+			"[MatchLaunch] plan -> place %d: mode=%s roster=%d teams=%d bots=%s map=%s ballot=%d tutorial=%s home=%d",
+			placeId, tostring(data.mode), #data.expectedUserIds, #(data.teams or {}),
+			tostring(data.bots), tostring(data.mapName),
+			#(data.mapBallot or {}), tostring(data.tutorial), data.homePlaceId))
+
+		for attempt = 1, ATTEMPTS do
+			local party = present(req.players)
+			if #party == 0 then
+				failed(req, placeId, "party-left", done)
+				return
+			end
+			-- Before the call, not after: TeleportAsync can land a player on the far server (and fire
+			-- PlayerRemoving here) before it returns, and a departure marked late is a departure already
+			-- logged as a quit.
+			for _, p in party do
+				Analytics.markTeleport(p)
+			end
+			local sent, err = pcall(function()
+				TeleportService:TeleportAsync(placeId, party, opts)
+			end)
+			if sent then
+				finish(done, true, nil)
+				return
+			end
+			for _, p in party do
+				Analytics.clearTeleport(p) -- still here; a later quit is a real one
+			end
+			warn(string.format("[MatchLaunch] TeleportAsync(%d) attempt %d/%d failed for %d player(s): %s",
+				placeId, attempt, ATTEMPTS, #party, tostring(err)))
+			if attempt < ATTEMPTS then
+				tell(party, { state = "retrying", modeId = req.modeId, tutorial = req.tutorial, attempt = attempt + 1, of = ATTEMPTS })
+				task.wait(RETRY_GAP)
+			end
 		end
-		finish(done, true, nil)
+		failed(req, placeId, "teleport-failed", done)
 	end)
 end
 

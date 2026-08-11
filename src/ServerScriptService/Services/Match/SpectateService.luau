@@ -18,8 +18,13 @@ local Shared = ReplicatedStorage.Scripts
 local Network = require(Shared.Network)
 local MatchLayer = require(Shared.MatchLayer)
 local MatchScene = require(Shared.MatchScene)
+local RateLimit = require(Shared.RateLimit)
 
 local SpectateService = {}
+
+-- Every accepted request writes two REPLICATED player attributes and re-pins streaming, so an
+-- unthrottled cycle is a server-wide cost. Above a human's tap rate on the next/prev buttons.
+local requestLimit = RateLimit.New(6)
 
 local function racing(player: Player): boolean
 	local mid = player:GetAttribute(MatchLayer.KART_ATTR)
@@ -86,6 +91,9 @@ local function deny(player: Player)
 end
 
 local function onRequest(player: Player, action: any, arg: any)
+	if not requestLimit:CheckRate(player) then
+		return
+	end
 	if racing(player) then
 		return -- in your own match: your kart controller owns the view
 	end

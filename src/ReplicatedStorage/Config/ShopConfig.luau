@@ -112,7 +112,7 @@ ShopConfig.Products = {
 		rarity = "Legendary",
 		grant = { volts = 2500 },
 	},
-	-- The Exclusive (Golden) Wheel is sold for ROBUX, one product per bulk tier -- the Basic Wheel is
+	-- The Exclusive Skin Wheel is sold for ROBUX, one product per bulk tier -- the Basic Skin Wheel is
 	-- the Volts crate and this is the one you pay for, which is what keeps the two shelves from being
 	-- the same purchase at two prices. `shelf` keeps them off the Volts cards; the wheel card is where
 	-- they are drawn, priced from the dashboard like every other product. Until a product of the EXACT
@@ -120,7 +120,7 @@ ShopConfig.Products = {
 	{
 		product = "One Exclusive Wheel",
 		id = 3697201746,
-		title = "Exclusive Wheel",
+		title = "Exclusive Skin Wheel",
 		icon = "🎁",
 		rarity = "Epic",
 		shelf = "wheels",
@@ -129,7 +129,7 @@ ShopConfig.Products = {
 	{
 		product = "Three Exclusive Wheels",
 		id = 3697206516,
-		title = "Exclusive Wheel ×3",
+		title = "Exclusive Skin Wheel ×3",
 		icon = "🎁",
 		rarity = "Epic",
 		shelf = "wheels",
@@ -138,7 +138,7 @@ ShopConfig.Products = {
 	{
 		product = "Five Exclusive Wheels",
 		id = 3697214128,
-		title = "Exclusive Wheel ×5",
+		title = "Exclusive Skin Wheel ×5",
 		icon = "🎁",
 		tag = "BEST VALUE",
 		rarity = "Legendary",

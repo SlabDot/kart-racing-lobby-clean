@@ -595,22 +595,27 @@ function VsHudController:Start()
 	end)
 
 	-- QueueSnapshot is created lazily by LobbyQueueService, which only runs on the hub. On a reserved
-	-- match server it never appears, so bound the wait and bail — this is a lobby-only HUD.
-	local events = ReplicatedStorage:WaitForChild("Events", 10)
-	local remote = events and events:WaitForChild("QueueSnapshot", 10)
-	if not remote then
-		return
-	end
-	(remote :: RemoteEvent).OnClientEvent:Connect(onSnapshot)
+	-- match server it never appears, so this is bounded AND off the Start thread: the loader runs every
+	-- Start in one chain, so waiting here for a remote that is never coming charged the whole boot 20
+	-- seconds (both waits) on exactly the servers that can least afford it — the ones where a race is
+	-- already being built while the client dresses.
+	task.spawn(function()
+		local events = ReplicatedStorage:WaitForChild("Events", 10)
+		local remote = events and events:WaitForChild("QueueSnapshot", 10)
+		if not remote then
+			return
+		end
+		(remote :: RemoteEvent).OnClientEvent:Connect(onSnapshot)
 
-	-- Standing on a full pad seats you nowhere, and a pad that ignores you reads as broken. The server
-	-- says this once per arrival, so it needs no debounce here.
-	local padFull = events and events:FindFirstChild("QueuePadFull")
-	if padFull and padFull:IsA("RemoteEvent") then
-		padFull.OnClientEvent:Connect(function()
-			Notice.fail("Pad's full", "Step onto another one")
-		end)
-	end
+		-- Standing on a full pad seats you nowhere, and a pad that ignores you reads as broken. The
+		-- server says this once per arrival, so it needs no debounce here.
+		local padFull = events:FindFirstChild("QueuePadFull")
+		if padFull and padFull:IsA("RemoteEvent") then
+			padFull.OnClientEvent:Connect(function()
+				Notice.fail("Pad's full", "Step onto another one")
+			end)
+		end
+	end)
 end
 
 return VsHudController

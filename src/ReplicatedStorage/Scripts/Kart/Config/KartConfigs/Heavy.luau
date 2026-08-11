@@ -26,8 +26,12 @@ return {
 
 	DriftMinSpeed = 9,
 	DriftYawMultiplier = 1.4,
-	DriftMaxSlipAngle = math.rad(50),
-	DriftReleaseTau = 0.25,
+	DriftMaxSlipAngle = math.rad(56),
+	DriftReleaseTau = 0.16,
+	-- Fatter in-slide payoff than Default, in keeping with the preset's bigger drift rewards.
+	DriftTopSpeedBonus = 14,
+	DriftTopSpeedBonusPerTier = 5,
+	DriftAccelMult = 1.3,
 
 	-- Heavier kart: same low hop, lazier charge (longer hold to tier),
 	-- bigger boost reward on release so the payoff justifies the longer

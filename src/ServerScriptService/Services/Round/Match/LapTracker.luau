@@ -40,6 +40,19 @@ local FINISH_HALF_WIDTH = 45
 local PROGRESS_INTERVAL = 1 / 12
 local POSITION_INTERVAL = 0.4
 
+-- Kart attributes replicate RELIABLY to every client in the server, with no per-match filtering, so a
+-- rewrite at POSITION_INTERVAL costs everyone -- including players in another match and the lobby.
+-- Write only on a real change.
+local function setIfChanged(inst: Instance, name: string, value: any)
+	if inst:GetAttribute(name) ~= value then
+		inst:SetAttribute(name, value)
+	end
+end
+
+-- Ping is the one standings stat that never settles: raw ms moves nearly every poll, so an unbucketed
+-- write churned 2.5 replications/s/kart for a Tab-panel readout nobody reads to the millisecond.
+local PING_BUCKET_MS = 10
+
 -- A poll longer than this (a server hitch) is clamped, so a stall can't be read as a teleport.
 local PROGRESS_MAX_DT = 0.5
 
@@ -471,27 +484,23 @@ function LapTracker.new(mapName: string, gameLogic: Instance?, lapPart: BasePart
 		for _, cb in standingsListeners do
 			task.spawn(cb, standings)
 		end
+		-- The kart attributes are the SINGLE owner of a racer's live standings: they reach racers and
+		-- spectators alike, survive a late join, and the spectator board already builds itself from
+		-- nothing else. RacePositions below is therefore just the ORDER -- rank is the index, and name /
+		-- lap are read off the kart by whoever draws the row.
+		local order = {}
 		for rank, e in list do
 			local kart = kartByOwner(e.userId)
 			if kart then
-				-- Live scoreboard stats, stamped on the kart so they replicate to racers AND spectators
-				-- (the in-match Tab board reads these off the kart attributes).
-				kart:SetAttribute("Place", rank)
-				kart:SetAttribute("Lap", e.lap)
+				setIfChanged(kart, "Place", rank)
+				setIfChanged(kart, "Lap", e.lap)
 				local p = Players:GetPlayerByUserId(e.userId)
 				if p then
-					kart:SetAttribute("Ping", math.floor(p:GetNetworkPing() * 1000 + 0.5))
+					local ms = p:GetNetworkPing() * 1000
+					setIfChanged(kart, "Ping", math.round(ms / PING_BUCKET_MS) * PING_BUCKET_MS)
 				end
 			end
-		end
-		local order = {}
-		for _, e in list do
-			table.insert(order, {
-				userId = e.userId,
-				name = e.name,
-				lap = e.lap,
-				nextCp = e.nextCp,
-			})
+			table.insert(order, e.userId)
 		end
 		send("RacePositions", { total = #order, order = order })
 	end

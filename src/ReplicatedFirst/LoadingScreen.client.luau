@@ -5,10 +5,17 @@
 	"Loading" GUI — moved into PlayerGui so its Background.LocalScript can render the logo intro (it
 	reads PlayerGui.Loading.AbsoluteSize; a ScreenGui left in ReplicatedFirst never renders).
 
-	Holds until three things are true: the world has replicated (game.Loaded), the profile has landed
-	(the DataReady attribute, which DataService sets on load), and the logo intro has finished its run.
+	Holds until four things are true: the world has replicated (game.Loaded), the profile has landed
+	(the DataReady attribute, which DataService sets on load), the logo intro has finished its run, and
+	the client is dressed (the ClientBootReady attribute ClientInit stamps once every controller has
+	Started and the authored StarterGui screens have landed and taken their policy visibility).
 	Waiting on the intro as well as on readiness is the point — a fast load used to cut the animation
-	off mid-flight, which is what made the screen look broken rather than quick.
+	off mid-flight, which is what made the screen look broken rather than quick. Waiting on the client
+	is the other half: the overlay used to lift on the loader's clock, a moment before the authored
+	screens arrived, so the player caught them in whatever state Studio saved them.
+
+	Two workspace attributes exist for looking at a long boot: set Kart_LoadingHold (seconds) to pad
+	the hold on purpose, and read Kart_LoadingSeconds afterwards for how long this join actually took.
 
 	On the way out it stamps Players.LocalPlayer:SetAttribute("BootScreenDone"). That is the signal
 	anything which must not start under the loading screen waits on — MusicController is the first
@@ -16,10 +23,13 @@
 	the way past so a stuck screen can't leave the game permanently silent either.
 ]]
 
+local ContentProvider = game:GetService("ContentProvider")
 local ContextActionService = game:GetService("ContextActionService")
 local ReplicatedFirst = game:GetService("ReplicatedFirst")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local Players = game:GetService("Players")
 local TweenService = game:GetService("TweenService")
+local UserInputService = game:GetService("UserInputService")
 
 ReplicatedFirst:RemoveDefaultLoadingScreen()
 
@@ -28,8 +38,35 @@ local FAILSAFE_SECONDS = 30
 local MIN_SHOW = 2
 -- Set by Background.LocalScript when the logo sequence has played out.
 local INTRO_ATTR = "IntroDone"
+-- Stamped by ClientInit once every controller has Started AND the authored StarterGui screens have
+-- landed and taken their policy visibility.
+local BOOT_ATTR = "ClientBootReady"
+-- How much longer we'll hold for the client boot after everything else is ready. Shorter than the
+-- failsafe on purpose: a controller that hangs shouldn't cost the player the full 30s.
+local BOOT_GRACE = 12
 -- Read by anything that must stay quiet until the overlay is gone.
 local DONE_ATTR = "BootScreenDone"
+
+-- How long a wait has to run before the player is offered a way out of it, counted from the end of
+-- the logo intro: skipping is offered once there is an animation to skip past, not while it plays.
+local SKIP_AFTER = 6
+local SKIP_FADE = 0.35
+
+-- Extended loading, for looking at it. `Kart_LoadingHold` (workspace, seconds) pads the hold so the
+-- post-intro idle state can be inspected without needing a genuinely slow join; `Kart_LoadingSeconds`
+-- is written back when the overlay leaves, so a join that felt long can be checked instead of guessed.
+-- Client-side, so the readout is this player's own. Same Kart_* attribute convention as the sim flags.
+local HOLD_ATTR = "Kart_LoadingHold"
+local SECONDS_ATTR = "Kart_LoadingSeconds"
+
+-- Read per poll, NOT once at load. This script runs from ReplicatedFirst, which is by definition
+-- before the DataModel has replicated: workspace carries no attributes yet at that point, so a read
+-- up here is always nil and the knob silently does nothing. Re-reading settles the moment Workspace
+-- lands.
+local function extraHold(): number
+	local held = workspace:GetAttribute(HOLD_ATTR)
+	return if typeof(held) == "number" then math.clamp(held, 0, 60) else 0
+end
 
 local player = Players.LocalPlayer
 local playerGui = player:WaitForChild("PlayerGui")
@@ -39,8 +76,35 @@ local playerGui = player:WaitForChild("PlayerGui")
 -- seconds in, by which point this move has landed).
 local loading = ReplicatedFirst:WaitForChild("Loading") :: ScreenGui
 loading.IgnoreGuiInset = true
-loading.DisplayOrder = 1000
+-- Above every other screen this client raises (ScreenFade 6000, ScreenManager 5000, authored HUDs),
+-- but below BootFailure — an overlay that renders under a HUD is a HUD the player can click.
+loading.DisplayOrder = 100000
 loading.ResetOnSpawn = false
+
+-- A PRISTINE COPY, KEPT FOR THE TELEPORT.
+--
+-- This screen is the best thing the game has for covering a wait, and a teleport into a match is the
+-- other wait the player has to sit through. But the live copy is destroyed on the way out (it has to
+-- be — it renders over everything), so anything wanting it later needs its own, taken before the
+-- intro starts moving parts around and before lockInput adds the blocker.
+--
+-- ReplicatedStorage and not ReplicatedFirst: LocalScripts run under ReplicatedFirst, so a spare
+-- parked there would play the whole logo sequence, sting and all, into a screen nobody is looking at.
+-- Nothing runs under ReplicatedStorage, so the spare sits inert until TeleportScreen parents a clone
+-- of it into PlayerGui.
+local spare = loading:Clone()
+spare.Name = "LoadingSpare"
+spare.Enabled = false
+do
+	-- Authored visible on both copies; the live one is hidden below. A re-raise is never skippable —
+	-- there is nothing on the far side to skip TO.
+	local node = spare:FindFirstChild("Skip", true)
+	if node and node:IsA("GuiObject") then
+		node.Visible = false
+	end
+end
+spare.Parent = ReplicatedStorage
+
 loading.Parent = playerGui
 
 -- Nothing under the overlay may be clicked, walked or hotkeyed while it is up. Two locks, because
@@ -51,11 +115,20 @@ loading.Parent = playerGui
 local SINK = "BootInputSink"
 
 local function lockInput()
-	for _, child in loading:GetChildren() do
-		if child:IsA("GuiObject") then
-			child.Active = true
-		end
-	end
+	-- Our own blocker rather than Active on the authored children: those are sized for the art, so a
+	-- button behind a gap in it is still clickable. This one covers the screen whatever the art does,
+	-- and sits above it so no authored child can take a click either.
+	local blocker = Instance.new("TextButton")
+	blocker.Name = "InputBlocker"
+	blocker.Size = UDim2.fromScale(1, 1)
+	blocker.BackgroundTransparency = 1
+	blocker.Text = ""
+	blocker.AutoButtonColor = false
+	blocker.Active = true
+	blocker.Modal = true
+	blocker.ZIndex = 1000
+	blocker.Parent = loading
+
 	local inputs: { any } = { Enum.UserInputType.MouseButton1, Enum.UserInputType.MouseButton2, Enum.UserInputType.MouseButton3 }
 	for _, key in Enum.KeyCode:GetEnumItems() do
 		table.insert(inputs, key)
@@ -65,10 +138,186 @@ local function lockInput()
 	end, false, Enum.ContextActionPriority.High.Value + 1000, table.unpack(inputs))
 end
 
+-- The authored prompt ("Click anywhere to skip!") ships visible; it has to be taken down immediately or
+-- every fast join advertises a skip nobody needed. Revealed by offerSkip once the wait earns it.
+local skipLabel: any = nil
+local skipRest = 0
+do
+	local node = loading:FindFirstChild("Skip", true)
+	if node and (node:IsA("TextLabel") or node:IsA("TextButton")) then
+		skipLabel = node
+		skipRest = node.TextTransparency
+		node.Visible = false
+	end
+end
+
+local skipped = false
+local skipArmed = false
+
+local function offerSkip()
+	if skipArmed then
+		return
+	end
+	skipArmed = true
+
+	local label = skipLabel
+	if label then
+		label.TextTransparency = 1
+		label.Visible = true
+		TweenService:Create(label, TweenInfo.new(SKIP_FADE), { TextTransparency = skipRest }):Play()
+	end
+
+	-- Any press, anywhere — which is what the prompt promises, and what a touch device needs, since a
+	-- TextLabel has no Activated to bind. gameProcessed is deliberately ignored: the ContextAction sink
+	-- above is what marks these as processed, so honouring the flag would reject every real input.
+	local conn: RBXScriptConnection
+	conn = UserInputService.InputBegan:Connect(function(input: InputObject)
+		local kind = input.UserInputType
+		if kind == Enum.UserInputType.MouseButton1
+			or kind == Enum.UserInputType.Touch
+			or kind == Enum.UserInputType.Keyboard
+			or kind == Enum.UserInputType.Gamepad1 then
+			skipped = true
+			conn:Disconnect()
+		end
+	end)
+end
+
+-- THE TRACK, WARMED WHILE THE SCREEN IS STILL UP.
+--
+-- On a reserved server — the tutorial place, or a match server — the player lands seconds before a
+-- race they never chose to load. The arena streams in behind the ability picker and the rest of it
+-- arrives during the first corner, which is exactly where a first-timer is looking. This screen is
+-- already covering that dead time, so it spends it on the track instead of on nothing.
+--
+-- The grid centre arrives as a player attribute (Match stamps `MatchGridPos` the moment the arena
+-- loads, before any phase goes out). It cannot ride the RoundPhase remote: this script starts before
+-- ReplicatedStorage has replicated, so a broadcast sent while it was still resolving the remote is one
+-- it never hears — and on a tutorial server that broadcast lands seconds after the party arrives.
+-- Attributes have no such window.
+--
+-- With StreamingEnabled none of the map is in this client's DataModel until it asks. Asking is
+-- RequestStreamAroundAsync; what lands is then preloaded, so the meshes and textures are resident
+-- rather than merely present.
+--
+-- Only on a race server: the public lobby's own geometry is the thing already being waited for, and an
+-- in-lobby match belongs to whoever queued for it, not to someone still on the boot screen.
+--
+-- Asked of the SERVER, not worked out here. `game.PrivateServerId` is empty on a client, so the test
+-- ServerInit uses (reserved instance, no owner) cannot be repeated on this side at all — it would
+-- simply answer "ordinary lobby" on every match server. ServerInit stamps the answer on Workspace.
+--
+-- Read per call, never latched: this script starts before the DataModel has replicated, so an early
+-- read is nil for reasons that have nothing to do with what kind of server this is. Same trap as
+-- extraHold above. Every caller below asks at a point where Workspace has landed.
+local RACE_ATTR = "RaceServer"
+
+local function raceServer(): boolean
+	return workspace:GetAttribute(RACE_ATTR) == true
+end
+-- Ceiling on the whole warm, measured from the boot otherwise being finished. A track that is still
+-- arriving past this is one the round's own loading gate can wait for (Match.awaitMapLoaded) — this
+-- screen has no business holding a player for it.
+local MAP_HOLD = 15
+-- How long the screen waits for a grid to be named at all. Much shorter than MAP_HOLD, and separate
+-- from it on purpose: a warm that is under way has something to show for the wait, while an unstamped
+-- grid means no match has reached its arena yet — an ordinary join to a match server between races,
+-- where there is nothing to warm and no reason to keep anyone.
+local GRID_WAIT = 6
+local MAP_RADIUS = 250
+local MAP_STREAM_WAIT = 10
+
+local mapWarm = false
+local warmStarted = false
+local mapWaitAt: number? = nil -- when the hold started, so it times out rather than trapping anyone
+
+local function contentOf(parts: { BasePart }): { Instance }
+	local items: { Instance } = {}
+	for _, part in parts do
+		table.insert(items, part) -- a MeshPart resolves its mesh AND its texture
+		for _, d in part:GetChildren() do
+			if d:IsA("Decal") or d:IsA("Texture") or d:IsA("ParticleEmitter") or d:IsA("Beam") or d:IsA("SpecialMesh") then
+				table.insert(items, d)
+			end
+		end
+	end
+	return items
+end
+
+local function warmMap(gridPos: Vector3)
+	warmStarted = true
+	local startedAt = os.clock()
+	pcall(function()
+		player:RequestStreamAroundAsync(gridPos, MAP_STREAM_WAIT)
+	end)
+	local params = OverlapParams.new()
+	params.MaxParts = 1000
+	local parts = workspace:GetPartBoundsInRadius(gridPos, MAP_RADIUS, params)
+	local items = contentOf(parts)
+	-- Batched: one dead or private id stalls its own batch and not the rest of the track. PreloadAsync
+	-- has no timeout of its own, which is why the loop below stops waiting on its own clock instead.
+	local BATCH = 32
+	for i = 1, #items, BATCH do
+		-- The click gets them out of this too: a player who has asked to skip is not made to sit
+		-- through the rest of a preload they just declined.
+		if skipped or os.clock() - startedAt >= MAP_HOLD then
+			break
+		end
+		pcall(ContentProvider.PreloadAsync, ContentProvider, table.move(items, i, math.min(i + BATCH - 1, #items), 1, {}))
+	end
+	print(`[LoadingScreen] track warmed: {#parts} part(s), {#items} asset(s) around the grid`)
+	mapWarm = true
+end
+
+-- Both an initial read and a listener: the stamp can land before this line runs (the arena loads while
+-- the logo intro is still playing) or well after it, and only one of the two catches each case.
+local GRID_ATTR = "MatchGridPos"
+
+local function tryWarm()
+	local gridPos = player:GetAttribute(GRID_ATTR)
+	if typeof(gridPos) ~= "Vector3" or warmStarted or not raceServer() then
+		return
+	end
+	task.spawn(warmMap, gridPos)
+end
+
+player:GetAttributeChangedSignal(GRID_ATTR):Connect(tryWarm)
+task.spawn(tryWarm)
+
+-- ABOUT TO BE TELEPORTED OUT. Set by MatchLaunch on a player it is teleporting, and by
+-- TutorialService the moment it decides this join gets a first race — before the launch, because the
+-- launch itself is most of the wait. While it is up the screen does not lift: this player would
+-- otherwise be shown the lobby for a few seconds, have it taken away mid-look, and be handed a second
+-- loading screen on the far side. One screen, one wait, and the lobby they never enter is never drawn.
+--
+-- It is an ATTRIBUTE and not the status remote because this script runs before ReplicatedStorage has
+-- replicated and has no remotes to listen on.
+local PENDING_ATTR = "TeleportPending"
+-- The hold's own ceiling, from when it was first seen. The launch clears the attribute on every
+-- failure path, so this only catches a server that died mid-launch.
+local PENDING_HOLD = 25
+local pendingSince: number? = nil
+
+local function teleportPending(): boolean
+	if player:GetAttribute(PENDING_ATTR) ~= true then
+		pendingSince = nil
+		return false
+	end
+	pendingSince = pendingSince or os.clock()
+	return os.clock() - (pendingSince :: number) < PENDING_HOLD
+end
+
+local coreReadyAt: number? = nil
+
 local function ready(): boolean
-	return game:IsLoaded()
+	local core = game:IsLoaded()
 		and player:GetAttribute("DataReady") == true
 		and loading:GetAttribute(INTRO_ATTR) == true
+	if not core then
+		return false
+	end
+	coreReadyAt = coreReadyAt or os.clock()
+	return player:GetAttribute(BOOT_ATTR) == true or os.clock() - (coreReadyAt :: number) >= BOOT_GRACE
 end
 
 local function fadeOut()
@@ -89,14 +338,74 @@ end
 task.spawn(function()
 	lockInput()
 	local start = os.clock()
-	local deadline = start + FAILSAFE_SECONDS
-	while (not ready() or os.clock() - start < MIN_SHOW) and os.clock() < deadline do
+	-- Latched at the highest value ever seen rather than read fresh each time: it is absent for the
+	-- first frames (see extraHold), and a hold that fell back to 0 mid-wait would cut the screen short.
+	-- The failsafe moves with it, or asking for a 40s look would just trip the give-up at 30.
+	local extra = 0
+	local timedOut = false
+	while true do
+		extra = math.max(extra, extraHold())
+		if skipped then
+			break
+		end
+		-- Offered once the intro has played and the wait has run past SKIP_AFTER without ending. It is
+		-- deliberately NOT gated on the client being dressed: a boot that never reports ready is exactly
+		-- the wait the player needs a way out of, and gating on it is how the prompt used to never show.
+		if loading:GetAttribute(INTRO_ATTR) == true and os.clock() - start >= SKIP_AFTER then
+			offerSkip()
+		end
+		-- Asked every poll, not once: it goes up while the screen is already open (the tutorial decides
+		-- after the profile lands) and comes down again if the launch fails.
+		local holdingForTeleport = teleportPending()
+		-- The failsafe moves with the hold, or a teleport that is genuinely in flight trips the give-up
+		-- and drops the player into the lobby a moment before it takes them out of it.
+		if os.clock() >= start + FAILSAFE_SECONDS + extra + (if pendingSince then PENDING_HOLD else 0) then
+			timedOut = true
+			break
+		end
+		if not holdingForTeleport and ready() and os.clock() - start >= MIN_SHOW + extra then
+			-- Everything else is done; the only thing left to wait for is the track, and only on a race
+			-- server — a hub join has no race to warm for and leaves here. Timed from HERE rather than
+			-- from the join, so a slow boot doesn't spend the warm's budget before the warm has anything
+			-- to do. Workspace has replicated by now (ready() waits on game:IsLoaded), so this is the
+			-- earliest point the answer can be trusted.
+			if mapWarm or not raceServer() then
+				break
+			end
+			-- Also asked here, not only on the attribute signal: the stamp and the RaceServer flag land
+			-- in whichever order the network gives them, and a stamp that arrived while RaceServer was
+			-- still nil would otherwise never be acted on.
+			tryWarm()
+			mapWaitAt = mapWaitAt or os.clock()
+			local waited = os.clock() - (mapWaitAt :: number)
+			if waited >= MAP_HOLD or (not warmStarted and waited >= GRID_WAIT) then
+				break
+			end
+		end
 		task.wait(0.1)
 	end
-	if os.clock() >= deadline then
-		warn(`[LoadingScreen] gave up after {FAILSAFE_SECONDS}s (loaded={game:IsLoaded()} `
-			.. `data={player:GetAttribute("DataReady")} intro={loading:GetAttribute(INTRO_ATTR)}); opening anyway`)
+	if skipped then
+		print(`[LoadingScreen] skipped by the player at {math.floor(os.clock() - start)}s `
+			.. `(boot={player:GetAttribute(BOOT_ATTR)})`)
+	elseif timedOut then
+		warn(`[LoadingScreen] gave up after {FAILSAFE_SECONDS + extra}s (loaded={game:IsLoaded()} `
+			.. `data={player:GetAttribute("DataReady")} intro={loading:GetAttribute(INTRO_ATTR)} `
+			.. `boot={player:GetAttribute(BOOT_ATTR)}); opening anyway`)
+	elseif raceServer() and warmStarted and not mapWarm then
+		warn("[LoadingScreen] opening without a warm track; the preload ran over. "
+			.. "The round's own loading gate still waits for it")
+	elseif raceServer() and not mapWarm then
+		-- No phase named a grid before GRID_WAIT. Ordinary on a server whose round hasn't reached
+		-- Selection yet, so it is not a fault to report.
+		print("[LoadingScreen] no track to warm (no phase named the grid yet)")
+	elseif player:GetAttribute(BOOT_ATTR) ~= true then
+		warn(`[LoadingScreen] client boot didn't report ready within {BOOT_GRACE}s of load; opening anyway`)
 	end
+	if extra > 0 then
+		print(`[LoadingScreen] {HOLD_ATTR} held the screen an extra {extra}s`)
+	end
+	-- Before the fade, so it measures what the player waited rather than what the tween took.
+	workspace:SetAttribute(SECONDS_ATTR, math.floor((os.clock() - start) * 10) / 10)
 	fadeOut()
 	loading:Destroy()
 	ContextActionService:UnbindAction(SINK)

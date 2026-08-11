@@ -32,6 +32,7 @@ local CatalogKinds = require(ReplicatedStorage.Config.CatalogKinds)
 local AnalyticsConfig = require(ReplicatedStorage.Config.AnalyticsConfig)
 local Analytics = Import("Analytics")
 local RateLimit = require(ReplicatedStorage.Scripts.RateLimit)
+local Network = require(ReplicatedStorage.Scripts.Network)
 local AbilitySlotConfig = require(ReplicatedStorage.Scripts.Abilities.Util.AbilitySlotConfig)
 local KartAnim = require(ReplicatedStorage.Scripts.Kart.KartAnim)
 local MatchLayer = require(ReplicatedStorage.Scripts.MatchLayer)
@@ -66,10 +67,13 @@ function AbilityService.onCast(fn: (player: Player, abilityId: string) -> ())
 	table.insert(castListeners, fn)
 end
 
--- Per-player throttle on the cosmetic animation relay (anti-spam). Abilities are
--- cooldown-gated server-side anyway, so legitimate traffic is ~1 per several
--- seconds; this only caps a client spamming the relay directly.
-local ANIM_RELAY_MIN_INTERVAL = 0.15
+-- Per-player throttle on the cosmetic animation relay (anti-spam). This is the ONE remote where a
+-- client packet becomes N: every admitted anim is re-fired to each other viewer in the layer, so a
+-- full grid all spamming it costs grid x (grid-1) / interval events per second — 880/s at 12 karts on
+-- the old 0.15. Abilities are cooldown-gated, and the two anims that ride this (drift-nitro spin, jump
+-- flip) can't legitimately land faster than ~1/s, so the wider window costs nothing real and cuts the
+-- worst case by 60%.
+local ANIM_RELAY_MIN_INTERVAL = 0.4
 local animRelayLast: { [Player]: number } = {}
 
 -- A mode may pin one loadout slot for as long as a player is in it (football hands out Jump and lets
@@ -80,24 +84,8 @@ function AbilityService.setSlotLockHook(fn: (Player) -> number?)
 	slotLockHook = fn
 end
 
-local function ensureEventsFolder(): Folder
-	local folder = ReplicatedStorage:FindFirstChild("Events")
-	if not folder then
-		folder = Instance.new("Folder")
-		folder.Name = "Events"
-		folder.Parent = ReplicatedStorage
-	end
-	return folder :: Folder
-end
-
 local function ensureRemote(name: string): RemoteEvent
-	local folder = ensureEventsFolder()
-	local r = folder:FindFirstChild(name)
-	if r and r:IsA("RemoteEvent") then return r end
-	local fresh = Instance.new("RemoteEvent")
-	fresh.Name = name
-	fresh.Parent = folder
-	return fresh
+	return Network.getRemoteEvent(name)
 end
 
 local function getCooldownScale(player: Player): number
@@ -975,6 +963,7 @@ function AbilityService.BuyWithVolts(player: Player, abilityId: string): (boolea
 	Analytics.funnel(player, "Purchase", "PaymentFinished")
 	Analytics.funnel(player, "Purchase", "ItemGranted")
 	Analytics.reward(player, AnalyticsConfig.RewardKind.Ability, abilityId, AnalyticsConfig.RewardSource.Purchase)
+	Import("ChatAnnounce").bought(player, "Abilities", abilityId)
 	return true, "ok"
 end
 
@@ -1005,7 +994,15 @@ function AbilityService:Start()
 	local devEquip = ensureRemote("AbilityDevSetEquipped")
 	ActionFeed.serve() -- accepts victim-side hit reports for the match action feed
 
+	-- The server cooldown already refuses a spammed cast, but it refuses it WITH a FireClient — so an
+	-- unlimited request stream turned this into a reflection amplifier. Drop silently past a rate no
+	-- keypress or button tap reaches; the client's own cooldown means a legitimate cast is far rarer.
+	local activateLimit = RateLimit.New(10)
+
 	requestRemote.OnServerEvent:Connect(function(player, abilityId, rawAct)
+		if not activateLimit:CheckRate(player) then
+			return
+		end
 		if type(abilityId) ~= "string" or #abilityId == 0 then
 			resultRemote:FireClient(player, false, "", "BadId", 0)
 			return

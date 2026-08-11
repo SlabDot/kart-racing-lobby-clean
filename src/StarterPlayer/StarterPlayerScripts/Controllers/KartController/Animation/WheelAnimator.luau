@@ -314,6 +314,9 @@ function WheelAnimator.attach(
 	local lastLodCheckAt = 0
 	local suspLodOn = true
 	local suspDisabled = false
+	-- How far the model has scaled since attach (Mini/Giant). All suspension distances below are in
+	-- attach-scale studs, so they are scaled to match the live geometry; refreshed on the LOD tick.
+	local sScale = 1
 	local steerWheelRatio = STEER_WHEEL_RATIO
 	local steerWheelSign = STEER_WHEEL_SIGN
 	local handlebarRatio = HANDLEBAR_RATIO
@@ -397,6 +400,11 @@ function WheelAnimator.attach(
 			lastLodCheckAt = now
 			local focus = getLocalFocusPosition()
 			suspLodOn = focus ~= nil and (state.position - focus).Magnitude <= SUSP_LOD_DIST
+			-- Mini/Giant scale drift, refreshed here rather than per frame: GetScale is a model
+			-- traversal, and the only thing that moves it is an ability firing. The cost of reading it
+			-- at 5Hz is up to 200ms of attach-scale suspension distances right as one lands, against
+			-- travel that SUSP_TAU smooths over a comparable window anyway.
+			sScale = kartModel:GetScale() / attachScale
 			suspDisabled = workspace:GetAttribute(SUSP_DISABLE_ATTR) == true
 			local r = workspace:GetAttribute(STEER_WHEEL_RATIO_ATTR)
 			steerWheelRatio = if typeof(r) == "number" then r else STEER_WHEEL_RATIO
@@ -418,10 +426,6 @@ function WheelAnimator.attach(
 			lastSuspSampleAt = now
 			suspPhase = (suspPhase + 1) % axleCount
 		end
-		-- How far the model has scaled since attach (Mini/Giant). All suspension distances
-		-- below are in attach-scale studs, so scale them to match the live geometry.
-		local sScale = kartModel:GetScale() / attachScale
-
 		for _, w in wheels do
 			-- During a held rev the rear wheels burn out in place (fronts stay locked).
 			local rate = rollRate

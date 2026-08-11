@@ -31,16 +31,38 @@ AnalyticsConfig.Funnels = {
 	-- hub: Offered/Launched are logged in the lobby, everything from Arrived on is logged wherever the
 	-- match actually runs. Dropping off between Launched and Arrived is a failed teleport; between
 	-- Started and Finished is someone quitting mid-race.
+	-- The first race, in the order a player actually meets it. The gaps between steps are the whole
+	-- point: Started -> Go is the countdown, Go -> FirstLap is whether they can drive at all,
+	-- AbilityUsed -> Shielded is whether the ability lessons produced a player who ANSWERS rather than
+	-- one who merely pressed a card once.
 	Tutorial = {
 		kind = "recurring",
 		steps = {
-			"Offered",
-			"Launched",
-			"Arrived",
-			"Started",
-			"FirstLap",
-			"AbilityUsed",
-			"Finished",
+			"Offered", -- a first-timer's profile was seen in the lobby
+			"Launched", -- the match request went out
+			"Arrived", -- they are in the race server (a drop here is a failed teleport)
+			"Started", -- their kart exists and the coach attached
+			"Go", -- the lights went green; a drop here means they never left the grid
+			"FirstLap", -- they completed a lap
+			"AbilityUsed", -- the ability lesson sequence was answered, not timed out
+			"Shielded", -- they answered an incoming ability WITH the shield: the loop landing
+			"Finished", -- the race ended with them still in it
+		},
+	},
+
+	-- Getting IN. Every step is a thing that must happen before the player can do anything, so the
+	-- drop-off between any two is a load they didn't wait out. Deliberately carries no fields: the one
+	-- breakdown worth having here is device (a phone loads nothing like a PC), but device is reported
+	-- BY the client and lands mid-boot, so at step 1 it is still "unknown" -- and breakdowns are
+	-- computed from step 1 only. The device cut lives on the SessionEnd event instead, where it is
+	-- always known. Leaving is NOT a step here; see Analytics.SessionEnd for why it can't be.
+	Session = {
+		kind = "recurring",
+		steps = {
+			"Joined", -- the connection landed; the server can see them
+			"ProfileLoaded", -- their data came back (a drop here is a DataStore stall)
+			"CharacterSpawned", -- they exist in the world
+			"ScreenLifted", -- the boot overlay came down: controllers up, authored UI dressed
 		},
 	},
 
@@ -101,6 +123,10 @@ AnalyticsConfig.Funnels = {
 AnalyticsConfig.ClientSteps = {
 	Purchase = { ShopOpened = true, ItemViewed = true },
 	Garage = { KartSelected = true, SkinPreviewed = true },
+	-- The moment the boot overlay is actually gone is only observable on the client. Safe to trust: a
+	-- client that lies about it can only make its own loading look better or worse, and it implies no
+	-- purchase, reward or race result.
+	Session = { ScreenLifted = true },
 }
 
 -- Custom-field values are capped at 8000 unique COMBINATIONS across the whole experience, so a
@@ -179,6 +205,25 @@ AnalyticsConfig.LevelScope = table.freeze({
 	Account = "account",
 	Kart = "kart",
 })
+
+-- The furthest Session step a leaving player reached, as the SessionEnd dimension. The values ARE the
+-- Session step names above, plus this one for a player gone before the funnel opened at all.
+AnalyticsConfig.SESSION_STAGE_NONE = "Connecting"
+
+-- Buckets a per-session count into a closed set. A raw count is a dimension with no ceiling, and the
+-- 8000-unique-combination budget is experience-wide -- one unbucketed integer crossed with two other
+-- fields eats it. The low numbers are exact because that is where the interesting answer is: nobody
+-- needs 7 told apart from 8, everybody needs 0 told apart from 1.
+function AnalyticsConfig.countBucket(n: number): string
+	if n <= 2 then
+		return tostring(math.max(0, math.floor(n)))
+	elseif n <= 5 then
+		return "3-5"
+	elseif n <= 10 then
+		return "6-10"
+	end
+	return "11+"
+end
 
 -- Client -> server funnel-step reports per second. A shop tab flick is a couple of steps; anything
 -- past this is a client with a loop in it.

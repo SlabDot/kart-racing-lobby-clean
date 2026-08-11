@@ -154,10 +154,9 @@ function MatchHudController:Start()
 		return
 	end
 	-- Fallback only: if an authored race HUD ships in THIS place — the legacy RaceTopHud (driven by
-	-- RaceHUDController) or the unified RaceInfoHud (driven by the InGameHud controller) — the real
-	-- HUD + RaceResultsController's countdown/results run in-lobby, so this code-built stand-in would
-	-- just double up. Check StarterGui (always populated) rather than PlayerGui (populated late) so the
-	-- guard is race-free.
+	-- RaceHUDController) or the unified RaceInfoHud (driven by the InGameHud controller) — that real
+	-- HUD runs in-lobby and this code-built stand-in would just double up. Check StarterGui (always
+	-- populated) rather than PlayerGui (populated late) so the guard is race-free.
 	if StarterGui:FindFirstChild("RaceTopHud", true) or StarterGui:FindFirstChild("RaceInfoHud", true) then
 		return
 	end
@@ -210,8 +209,8 @@ function MatchHudController:Start()
 		if type(data) ~= "table" or type(data.order) ~= "table" then
 			return
 		end
-		for rank, e in data.order do
-			if e.userId == player.UserId then
+		for rank, userId in data.order do
+			if userId == player.UserId then
 				posLabel.Text = `P{rank}/{data.total}`
 				return
 			end

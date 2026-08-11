@@ -64,6 +64,7 @@ local KartEffects = require(ReplicatedStorage.Scripts.Abilities.Util.KartEffects
 local KartFly = require(ReplicatedStorage.Scripts.Abilities.Util.KartFly)
 local SlotConfig = require(ReplicatedStorage.Scripts.Abilities.Util.AbilitySlotConfig)
 local VoltDropConfig = require(ReplicatedStorage.Config.VoltDropConfig)
+local Network = require(ReplicatedStorage.Scripts.Network)
 local KartService = require(ServerScriptService.Services.KartService.Main)
 local DataService = Import("DataService")
 local Broadcast = Import("Broadcast")
@@ -114,18 +115,7 @@ local MAX_COMBO_STEPS = 12
 local TP_LIFT = Vector3.new(0, 3, 0) -- nudge teleport targets off the floor so they don't clip in
 
 local function ensureRemote(name: string): RemoteEvent
-	local folder = ReplicatedStorage:FindFirstChild("Events")
-	if not folder then
-		folder = Instance.new("Folder")
-		folder.Name = "Events"
-		folder.Parent = ReplicatedStorage
-	end
-	local r = folder:FindFirstChild(name)
-	if r and r:IsA("RemoteEvent") then return r end
-	local fresh = Instance.new("RemoteEvent")
-	fresh.Name = name
-	fresh.Parent = folder
-	return fresh
+	return Network.getRemoteEvent(name)
 end
 
 -- Admin omnipotence: strip any active immunity so hostile effects always land

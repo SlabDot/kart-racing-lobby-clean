@@ -40,7 +40,9 @@ M.WALL_PUSH_SKIN = 0.05
 M.WALL_PUSH_MAX_PER_ITER = 1.0
 M.SPIN_STEER_MULT = 1.6
 M.ACCEL_LAUNCH_MULT = 1.6
-M.ACCEL_TOP_MULT = 0.5
+-- Deliberately soft: the top third of the speed range is SLOW to win back, which is what
+-- makes a corner you scrubbed speed in cost real time and a drift that carried it pay.
+M.ACCEL_TOP_MULT = 0.3
 M.DEBUG_ATTRIBUTE = "KartGroundDebug"
 
 function M.groundDebugEnabled(): boolean

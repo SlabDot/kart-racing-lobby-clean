@@ -64,6 +64,12 @@ for _, entry in Catalog.entries() do
 	local handler: Handler
 	handler = function(player, receipt)
 		if Catalog.grant(player, entry.kind, entry.id) then
+			-- A gift routes the RECIPIENT through as `player` while the receipt still names the payer, so
+			-- that case is announced by the gift callback instead -- it is the only one that knows both
+			-- names, and "you bought it" is the wrong sentence for a present.
+			if receipt.PlayerId == player.UserId then
+				Import("ChatAnnounce").bought(player, entry.kind, entry.id)
+			end
 			return
 		end
 		local refund = math.max(0, math.floor((receipt.CurrencySpent or 0) * PriceConfig.Conversion.VoltsPerRobux))

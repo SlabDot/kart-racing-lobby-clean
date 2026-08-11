@@ -167,6 +167,10 @@ local withheldByLayer: { [string]: { [string]: boolean } } = {}
 -- Pacing profile per layer, from the match's mode (Config/BotConfig.Profiles). The beginners mode
 -- runs the tight leash; everything else gets the loose one.
 local profileByLayer: { [string]: BotConfig.Profile } = {}
+-- The profile a CONCEDING layer paces off instead (see BotDriver.concede) — the mode's own, with its
+-- `overtime` band folded in. Built once when the band is raised, not per poll.
+local concededByLayer: { [string]: BotConfig.Profile } = {}
+local concedeStepByLayer: { [string]: number } = {}
 local lastPaceAt: { [string]: number } = {}
 local ownerCounter = 0
 -- Rolling cost of the whole bot loop, so "are the bots what's lagging?" is a measurement rather than
@@ -339,7 +343,7 @@ local function addBot(layer: string, cf: CFrame, locked: boolean, teamId: string
 			persona.tier = (spec.tier and BotConfig.tierById(spec.tier)) or persona.tier
 		end
 	end
-	local kartId = kartIdOverride or (persona and persona.kartId) or "Kart1"
+	local kartId = kartIdOverride or (persona and persona.kartId) or (BotConfig.KartId ~= "" and BotConfig.KartId) or "Kart1"
 	local inst = KartService:SpawnBotKart(kartId, cf, {
 		OwnerUserId = ownerId,
 		MatchId = layer,
@@ -567,7 +571,7 @@ local function stepBot(b: Bot)
 		inst.world.getKartContact = nil
 	else
 		local now = workspace:GetServerTimeNow()
-		BotContact.capture(state.position, b.peers, b.contactHits, b.contactInfo, now,
+		BotContact.capture(inst, b.peers, b.contactHits, b.contactInfo, now,
 			BotContact.ghosting(inst.kartModel, now))
 		if #b.contactHits > 0 then
 			inst.world.preTickContacts = b.contactHits
@@ -630,7 +634,10 @@ local function writeBot(b: Bot, simNow: number)
 	-- A governed bot gets the SAME assist derived from its own form instead: form above 1 raises what
 	-- the pilot asks for, and a bot already flat out has nothing left to ask, so without this a player
 	-- who pulls half a lap clear is chased by karts that cannot physically close.
-	local layerProfile = profileByLayer[b.layer or ""] or BotConfig.profileFor(nil)
+	-- The CONCEDED profile while this layer is conceding, same as pace(): the chase is derived from
+	-- maxForm, and a bot still carrying form from before the band was raised would otherwise be handed
+	-- a straggler's assist on the one lap it is meant to be giving away.
+	local layerProfile = concededByLayer[b.layer or ""] or profileByLayer[b.layer or ""] or BotConfig.profileFor(nil)
 	if b.governed then
 		local chase = math.clamp(((b.mind and b.mind.form or 1) - 1) / math.max(layerProfile.maxForm - 1, 1e-3), 0, 1)
 		state.catchupBonus = (layerProfile.chaseBonus or 0) * chase
@@ -865,7 +872,14 @@ local function ensureRunning()
 				-- is clamped to 0.5s in Studio for spam-testing, which had every bot recasting on the floor
 				-- and burying the action feed under casts that could never happen live.
 				local cfg = AbilityConfigs.get(pickCast.id)
-				local cd = math.max(BotConfig.CastFloor, (cfg and (cfg.BaseCooldown or cfg.Cooldown)) or BotConfig.CastFloor)
+				local declared = (cfg and (cfg.BaseCooldown or cfg.Cooldown)) or BotConfig.CastFloor
+				-- A mode may cap what it will wait for: see Profile.castCooldownCap. The floor still
+				-- wins underneath, so a cap can never turn a bot into a machine gun.
+				local cap = (profileByLayer[b.layer] or {}).castCooldownCap
+				if type(cap) == "number" and cap > 0 then
+					declared = math.min(declared, cap)
+				end
+				local cd = math.max(BotConfig.CastFloor, declared)
 				-- Jitter so a grid doesn't fire on one shared beat, which is the cadence tell.
 				cd += rollRange(BotConfig.CastJitter)
 				-- Two clocks: this ability's own recharge, and the bot's floor between ANY two casts, so
@@ -927,7 +941,7 @@ end
 -- reference — the best HUMAN — and each bot is moved toward the form its own target gap asks for.
 -- Never a hard set: BotGovernor slews, so the band's result shows and the band itself doesn't.
 function BotDriver.pace(layer: string, standings: { BotGovernor.Standing })
-	local profile = profileByLayer[layer]
+	local profile = concededByLayer[layer] or profileByLayer[layer]
 	if not profile then
 		return
 	end
@@ -972,6 +986,53 @@ function BotDriver.pace(layer: string, standings: { BotGovernor.Standing })
 		mind.form = BotGovernor.approach(mind.form, want, profile, dt)
 		b.governed = true
 	end
+end
+
+-- Hand this layer's race to the player, GRADUALLY. `progress` is how far through the sudden-death
+-- window the race is (0..1); nil drops the band. Raised by Match while overtime runs, so a
+-- lesson-first mode (the tutorial) can put the win where it teaches something.
+-- The band is blended in over the window's startAt..fullAt rather than switched on at the banner: the
+-- field races the sudden-death lap honestly and only conceded it on the run to the line. A switch
+-- thrown at the banner is what "they literally froze" looks like from the driver's seat.
+-- NOT a result override — this moves where each bot is TRYING to sit, and a player who spins on the
+-- last lap still loses it.
+-- A no-op for every mode whose profile defines no band, which is every mode with humans on the far
+-- side: their sudden death is decided by driving, and nothing here touches it.
+function BotDriver.concede(layer: string, progress: number?)
+	local profile = profileByLayer[layer]
+	local band = profile and profile.overtime
+	-- typeof, not truthiness: this runs inside Match's race loop, where a throw does not fail the
+	-- CONCESSION, it fails the RACE — one was ended at the overtime banner by a caller still passing
+	-- the boolean this took before it took a progress fraction. Anything that isn't a number reads as
+	-- "no band", which is the mode's own pacing and always a safe answer.
+	if not (profile and band) or typeof(progress) ~= "number" then
+		concededByLayer[layer] = nil
+		concedeStepByLayer[layer] = nil
+		return
+	end
+	local startAt = band.startAt or 0
+	local span = math.max((band.fullAt or 1) - startAt, 1e-3)
+	local strength = math.clamp((progress - startAt) / span, 0, 1)
+	-- Quantised, so a 10Hz caller rebuilds this a handful of times across the window instead of 300.
+	local step = math.round(strength * 20) / 20
+	if concedeStepByLayer[layer] == step then
+		return
+	end
+	local merged = table.clone(profile)
+	-- Stage 1 in full, from the banner: it costs nothing to look at, and stage 2 cannot make up what
+	-- a still-pressing bot gains while it waits its turn.
+	for key, value in (band.hold or {}) :: { [string]: any } do
+		(merged :: any)[key] = value
+	end
+	-- Stage 2 blended on top of stage 1's result, so the two never fight over a shared field.
+	for key, value in (band.concede or {}) :: { [string]: any } do
+		local from = (merged :: any)[key]
+		if typeof(from) == "number" and typeof(value) == "number" then
+			(merged :: any)[key] = from + (value - from) * step
+		end
+	end
+	concedeStepByLayer[layer] = step
+	concededByLayer[layer] = merged
 end
 
 -- Start filling the real-identity pool. Call as EARLY as a match knows it will have bots (Match.new,
@@ -1285,6 +1346,8 @@ function BotDriver.clearLayer(layer: string)
 	castLiveByLayer[layer] = nil
 	withheldByLayer[layer] = nil
 	profileByLayer[layer] = nil
+	concededByLayer[layer] = nil
+	concedeStepByLayer[layer] = nil
 	lastPaceAt[layer] = nil
 	stopIfEmpty()
 end
@@ -1304,6 +1367,8 @@ function BotDriver.clearAll()
 	table.clear(fallYByLayer)
 	table.clear(castLiveByLayer)
 	table.clear(profileByLayer)
+	table.clear(concededByLayer)
+	table.clear(concedeStepByLayer)
 	table.clear(lastPaceAt)
 	accumulator = 0
 end

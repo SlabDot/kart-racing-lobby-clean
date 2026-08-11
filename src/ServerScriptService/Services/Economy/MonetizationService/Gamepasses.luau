@@ -122,6 +122,21 @@ local function markAwarded(player: Player, name: string)
 	data:Set(player, { "OwnedGamepasses", name, "awarded" }, true)
 end
 
+-- Admin only (AdminGifts). Clearing the flag is what lets a pass be handed back after it was taken:
+-- the award runs once per profile, so a re-grant with `awarded` still set would mark them an owner
+-- and give them nothing.
+function Gamepasses.SetAwardedInProfile(player: Player, name: string, awarded: boolean)
+	local profile = data:GetProfile(player)
+	if not profile then return end
+	if profile.Data.OwnedGamepasses == nil then
+		profile.Data.OwnedGamepasses = {}
+	end
+	if profile.Data.OwnedGamepasses[name] == nil then
+		profile.Data.OwnedGamepasses[name] = { owned = false, awarded = false }
+	end
+	data:Set(player, { "OwnedGamepasses", name, "awarded" }, awarded)
+end
+
 local function isAwarded(player: Player, name: string): boolean
 	local profile = data:GetProfile(player)
 	if not profile then return false end

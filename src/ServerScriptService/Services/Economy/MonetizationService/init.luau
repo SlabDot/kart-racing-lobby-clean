@@ -143,6 +143,9 @@ function MonetizationService:Start()
 				ItemType = record.ItemType,
 				ItemName = record.ItemName,
 			})
+			-- A receipt carries a product NAME, never a (kind, id), so this line says what it knows and
+			-- stays in this server.
+			Import("ChatAnnounce").giftedNamed(record.GifterName, recipient, record.ItemName)
 		end,
 		OnValidationFailed = function(gifter, itemName, reason)
 			Network:FireClient("GiftValidationFailed", gifter, {

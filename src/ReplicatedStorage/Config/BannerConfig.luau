@@ -53,16 +53,17 @@ return {
 	Defeat = { word = "rbxassetid://130679243591431", line = "rbxassetid://139100068502394", lineAspect = 1019 / 113,
 		sound = "Defeat Sting", soundVolume = 0.9, hold = 1.7, lineSound = "Banner Dash",
 		vignette = { color = Color3.fromRGB(235, 55, 55), strength = 0.8, hold = 1.2 } },
-	-- Fires mid-race on every lap the local player completes, so it is small, quick and quieter than
-	-- the others — it sits over the road, unlike the other three. This is the ONLY lap cue now: it
-	-- took ownership from RaceResultsController, which played the same clip on the same event.
+	-- Fires mid-race on every lap the local player completes, so it is small and quick — it sits over
+	-- the road, unlike the other three. Loud, though: it competes with engine audio at speed, where the
+	-- result banners play over a silent showcase. This is the ONLY lap cue now: it took ownership from
+	-- RaceResultsController, which played the same clip on the same event.
 	Lap1 = { word = "rbxassetid://98388458270783", line = "rbxassetid://136469312595085", lineAspect = 1020 / 121,
 		-- The lap chime carries the beat and the rarity fanfare is the flourish over it, pitched up so
 		-- its ~1.2s tail doesn't outlive the pop and trail into the next corner.
 		motion = "pop", hold = 0.8, scale = 0.78,
-		sound = "Lap", soundVolume = 0.7, soundSpeed = 1.15,
-		sting2 = { name = "Summon Rarity 2", volume = 0.6, speed = 1.25 },
-		lineSound = "Banner Dash", lineVolume = 0.45,
+		sound = "Lap", soundVolume = 1, soundSpeed = 1.15,
+		sting2 = { name = "Summon Rarity 2", volume = 0.95, speed = 1.25 },
+		lineSound = "Banner Dash", lineVolume = 0.8,
 		-- Barely a hold: this one fires mid-race, so the wash has to be gone before the next corner.
 		-- The FOV pop is what makes it land as a lap CLAIMED rather than a label appearing — a tint
 		-- alone reads as damage, and a lap is the one good thing that happens to you mid-race.

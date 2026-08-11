@@ -25,6 +25,7 @@ export type World = {
 	WallOverlapMaxIterations: number,
 	ImpulseMagnitudeCap: number,
 	MaxSeparationPush: number,
+	KartBumpForce: boolean,
 	KartBounceStunTicks: number,
 	KartBumpMinClosing: number,
 	KartRestitution: number,
@@ -135,6 +136,13 @@ local World: World = {
 	-- velocity vector, changing only the normal component and preserving the
 	-- tangential, so rubbing keeps your speed and only real rams redirect you.
 	--
+	-- MASTER SWITCH. false = contact resolves as pure separation: karts still can't drive
+	-- through each other, but nothing below applies -- no impulse, no ram fling, no yaw
+	-- twist, no stun, and no collision FX either (the thud, sparks, camera shake and
+	-- chassis jolt all hang off collidedThisTick, which never sets). Every knob after this
+	-- one is dead while it is false; they are kept tuned so flipping it back restores the
+	-- old feel in one edit.
+	KartBumpForce = false,
 	-- Throttle/drift freeze ticks on a bump. 0 = control + powerslide never pause,
 	-- so you drive/drift through contact. Raise to 1-2 only if hard rams need a beat.
 	KartBounceStunTicks = 0,

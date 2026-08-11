@@ -119,9 +119,11 @@ local tabs: { Tab } = {}
 local activeTab = 0
 -- Each tile owns its shine stop, which MUST run before that tile is destroyed: the loop is only paused
 -- by an invisible host, never ended by one.
-type Tile = { tile: GuiObject, glow: GuiObject?, stop: () -> (), dimmed: boolean }
+type Tile = { tile: GuiObject, glow: GuiObject?, unbind: () -> (), stop: () -> (), dimmed: boolean }
 local tiles: { [string]: Tile } = {}
 local selectedId: string? = nil
+-- The caller has everything it asked for; the grid is a receipt now, not a menu (see setLocked).
+local locked = false
 
 local onSelectCb: ((string) -> ())? = nil
 local onTabCb: ((number) -> ())? = nil
@@ -353,25 +355,49 @@ local DIM_TIME = 0.18
 local function setTileDimmed(e: Tile, on: boolean)
 	if e.dimmed == on then return end
 	e.dimmed = on
-	UIAnim.fadeTree(e.tile, if on then DIM_ALPHA else 0, DIM_TIME)
+	UIAnim.fadeTree(e.tile, if on or locked then DIM_ALPHA else 0, DIM_TIME)
 	if on and e.glow then e.glow.Visible = false end
+end
+
+-- NOTHING LEFT TO PRESS. The last pick ends the screen, but the screen does not leave for another beat
+-- — and for that beat the card just taken sat there bright and hoverable next to two dimmed ones, which
+-- reads as a pick that did not register. Dimming the WHOLE grid, the fresh pick included, is the same
+-- language the taken-elsewhere cards already speak, and the hit targets go with it so a second click
+-- cannot land in the gap before the transition. Cleared by open(); the tiles are rebuilt anyway.
+function GridSelector.setLocked(on: boolean)
+	if locked == on then return end
+	locked = on
+	for _, e in tiles do
+		UIAnim.fadeTree(e.tile, if on or e.dimmed then DIM_ALPHA else 0, DIM_TIME)
+		if on then
+			e.unbind() -- drops hover/press feedback; `Active = false` blocks Activated but still swells
+			-- ...and that teardown STOPS the scale tween where it stands rather than releasing it, so the
+			-- card just clicked froze mid-press (and mid setSelected punch) at whatever size it had
+			-- reached. Settle every tile back to rest by hand — the lock is the end of the screen, and
+			-- nothing else is coming to finish that spring.
+			UIAnim.scaleTo(e.tile, 1)
+		end
+	end
 end
 
 local function buildTile(item, index: number): Tile
 	local tile = (tileProto :: GuiObject):Clone()
 	tile.Name = "Tile_" .. tostring(item.id)
+	local id = item.id
+	local button = clickTargetFor(tile)
 	local e: Tile = {
 		tile = tile,
 		glow = tile:FindFirstChild("Glow", true),
+		-- UIGridLayout positions by CellSize, so a tile's own UIScale can't disturb the grid
+		unbind = UIAnim.bindButton(button, { target = tile }),
 		stop = decorateTile(tile, item, index),
 		dimmed = false,
 	}
 	if e.glow then e.glow.Visible = false end
-	local id = item.id
-	local button = clickTargetFor(tile)
-	UIAnim.bindButton(button, { target = tile }) -- UIGridLayout positions by CellSize, so a
-	-- tile's own UIScale can't disturb the grid
 	button.Activated:Connect(function()
+		if locked then
+			return -- the loadout is set and the screen is leaving; a click here means nothing
+		end
 		if e.dimmed then
 			UIAnim.punch(tile, 0.94) -- squash, not a swell: this one is spoken for
 			UiSound.play(UiSound.DENIED, DENY_VOL)
@@ -567,6 +593,7 @@ function GridSelector.open(config)
 	if not bound then return end
 	config = config or {}
 	onSelectCb, onTabCb, onCloseCb = config.onSelect, config.onTab, config.onClose
+	locked = false -- a lock belongs to the loadout that raised it, never to the next caller
 	GridSelector.clearItems() -- a new caller deals its own grid; only tab switches reuse tiles
 	if closeButton then
 		closeButton.Visible = onCloseCb ~= nil

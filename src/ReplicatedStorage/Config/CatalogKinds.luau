@@ -252,6 +252,10 @@ export type Reward = {
 	id: string,
 	qty: number?,
 	duplicate: boolean?,
+	-- Paints only: the kart this spray unlocked FOR. A crate scopes a spray to one kart, the shop sells
+	-- it for all of them, and nil is that outright unlock. Kept beside the id rather than folded into
+	-- it so every price and name lookup still works on a plain "Crimson".
+	kart: string?,
 }
 
 export type Look = {

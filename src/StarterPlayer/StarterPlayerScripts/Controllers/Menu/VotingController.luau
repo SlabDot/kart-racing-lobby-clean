@@ -145,6 +145,11 @@ local function paintTileLight(t: Tile, immediate: boolean?)
 	end
 end
 
+-- Forward declared: setSelected calls it and is defined first, and without this the name inside
+-- setSelected resolves to a GLOBAL rather than to the local declared further down — nil, at the exact
+-- moment a player picks a map.
+local highlightTile: (candidateId: string?) -> ()
+
 local function setSelected(id: string?)
 	if id then
 		highlightTile(nil) -- took the hint (or picked another); stop pointing either way
@@ -271,7 +276,7 @@ end
 
 -- nil clears. Safe before the tiles exist and safe to call twice; the previous pulse is always
 -- stopped first, or a re-open would leave two tweens fighting over one frame's size.
-local function highlightTile(candidateId: string?)
+function highlightTile(candidateId: string?)
 	if highlightStop then
 		highlightStop()
 		highlightStop = nil

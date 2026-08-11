@@ -48,6 +48,7 @@ local FlagMarshal = Import("FlagMarshal")
 local PodiumShowcase = Import("PodiumShowcase")
 local ShowcasePrep = Import("ShowcasePrep")
 local MatchLog = Import("MatchLog")
+local HubRemotes = Import("HubRemotes")
 local VoteSession = Import("VoteSession")
 local DuoMode = Import("DuoMode")
 local Analytics = Import("Analytics")
@@ -303,8 +304,20 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 		return if f and f:IsA("Folder") then f :: Folder else nil
 	end
 
+	-- The last phase sent, and when. THE RESYNC ANSWER: a client that was still booting when a phase
+	-- went out dropped it on the floor — the ability picker, the match camera and the vote all bow out
+	-- while BootGate is up — and every one of them asks for a replay on BootGate.onRelease. Nothing
+	-- answered, so a player whose boot outlasted the Selection broadcast got no ability pick, no camera
+	-- on the grid and never acked the map. That is every first race on the tutorial server, where
+	-- MatchHost begins the moment the Player objects exist, seconds before their clients are dressed.
+	--
+	-- The REMAINING time is replayed, not the original duration: a picker that opens with 15s left on a
+	-- phase which has 4s to run is a clock the player watches lie to them.
+	local lastPhase: { name: string, duration: number?, data: any?, at: number }? = nil
+
 	local function phase(name: string, duration: number?, data: any?, includeWatchers: boolean?)
 		self.phase = name
+		lastPhase = { name = name, duration = duration, data = data, at = os.clock() }
 		MatchLog.event(id, "phase: %s%s", name, if duration then (" (" .. tostring(duration) .. "s)") else "")
 		local funnelStep = FUNNEL_STEP_BY_PHASE[name]
 		if funnelStep then
@@ -338,6 +351,47 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 		end
 	end
 
+	-- Hold until every member's client has reported in (HubRemotes.clientReady), or until the ceiling.
+	-- Bounded and never fatal: a client that never reports still gets its race, a beat late, which
+	-- beats the rest of the party waiting on it. Polled rather than signalled — the fact arrives on a
+	-- remote this module does not own, and one poll a quarter-second costs nothing next to a race.
+	local DRESS_WAIT = 25
+
+	local function awaitDressedClients()
+		local startedAt = os.clock()
+		while os.clock() - startedAt < DRESS_WAIT do
+			local waiting = 0
+			for _, p in members() do
+				if not HubRemotes.clientReady(p) then
+					waiting += 1
+				end
+			end
+			if waiting == 0 then
+				if os.clock() - startedAt > 0.3 then
+					MatchLog.trace(id, "held the grid %.1fs for the party's clients", os.clock() - startedAt)
+				end
+				return
+			end
+			task.wait(0.25)
+		end
+		MatchLog.event(id, "starting with client(s) still loading after %ds — they get the phase resync instead",
+			DRESS_WAIT)
+	end
+
+	-- Replay the live phase to ONE player, on their request (RoundPhaseSyncRequest). Fired by every
+	-- controller that had to bow out under BootGate, so this is what makes a late-dressed client catch
+	-- up instead of sitting out the phase it missed.
+	function self.resync(p: Player)
+		local last = lastPhase
+		if not last or teamOf[p.UserId] == nil then
+			return
+		end
+		local left = if last.duration then math.max(0, last.duration - (os.clock() - last.at)) else nil
+		Network:FireClient("RoundPhase", p, { phase = last.name, duration = left, data = last.data })
+		MatchLog.trace(id, "resynced %s to %s (%ss left)", p.Name, last.name,
+			if left then string.format("%.0f", left) else "-")
+	end
+
 	-- MatchId stays set through PostRace (it's what the scene + HUDs key off), and tryActivate treats
 	-- "in a match" as castable — so without this flag a cast during the podium would re-spawn the
 	-- ability VFX the win-screen sweep just cleared.
@@ -351,6 +405,9 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 		for _, p in players do
 			p:SetAttribute(MatchLayer.VIEW_ATTR, if active then id else "")
 			p:SetAttribute(MatchLayer.KART_ATTR, if active then id else "") -- read by kart spawn
+			if not active then
+				p:SetAttribute("MatchGridPos", nil) -- a grid this match no longer owns; see the stamp in run()
+			end
 		end
 		lockAbilities(false)
 	end
@@ -832,6 +889,7 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 				continue
 			end
 			DataService:Increment(p, "Races", 1)
+			Analytics.matchPlayed(p)
 			DataService:Increment(p, "Laps", entry.lap or 0)
 			-- The kart model the win screen renders in the viewport formation.
 			entry.kartId = DataService:Get(p, "EquippedKart")
@@ -1159,6 +1217,32 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 			-- Camera pose + grid centre framing this arena's start grid, sent to members so the match
 			-- view swings onto the real spawn (the grid centre is also the client's stream anchor).
 			local gridCamera, gridPos = GridCamera.compute(mapHandle.getSpawnParts(), mapHandle.gameLogic())
+
+			-- THE GRID, AS AN ATTRIBUTE, BEFORE ANY PHASE GOES OUT.
+			--
+			-- A client still on its boot screen cannot be told anything over a remote it has not
+			-- resolved yet, and this is exactly the case on a tutorial server: the party arrives, the
+			-- match begins on the same tick, and the players' clients are still loading. The boot screen
+			-- warms the track off this attribute (ReplicatedFirst/LoadingScreen), which replicates on its
+			-- own and does not care when the client started listening.
+			for _, p in members() do
+				p:SetAttribute("MatchGridPos", gridPos)
+			end
+
+			-- ...AND ONLY THEN THE PHASES, once the party's clients can actually receive one.
+			--
+			-- Everything from here is built for someone to look at: the ability picker, the camera on
+			-- the grid, the karts and the bots. A client still on its boot screen gets none of it — the
+			-- picker and the camera bow out under BootGate, the arena has not streamed to it (the grid
+			-- prefetch times out on it every time), and its HUD binds to a kart that appeared while it
+			-- was not listening. The resync in MatchManager repairs what it can; not starting until
+			-- there is someone there is better than repairing.
+			--
+			-- This is the tutorial server's whole problem: MatchHost begins the moment the Player
+			-- objects exist, seconds before any of their clients are dressed. It costs an ordinary match
+			-- nothing — those players have been in the lobby for minutes and pass on the first poll.
+			awaitDressedClients()
+
 			local gridFocus = mapHandle.getSpawnParts()[1]
 			MatchLog.event(id, "grid view: pads=%d pose=%s gridPos=%s focus=%s",
 				#mapHandle.getSpawnParts(), tostring(gridCamera ~= nil), tostring(gridPos),
@@ -1417,13 +1501,30 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 					otScene:SetAttribute("Overtime", true)
 					otScene:SetAttribute("RaceEndsAt", workspace:GetServerTimeNow() + RoundConfig.OvertimeDuration)
 				end
-				local otDeadline = os.clock() + RoundConfig.OvertimeDuration
+				-- A mode that concedes sudden death (the tutorial) is fed how far through the window the
+				-- race is, and eases off across the run to the line rather than at the banner — see
+				-- BotDriver.concede. Every other mode's profile carries no band and this does nothing.
+				-- Only when a HUMAN is in the tie: an all-bot sudden death has nobody to concede to, and a
+				-- field easing off to decide it between themselves is just a slow lap to watch.
+				local humanContender = false
+				for _, userId in contenders do
+					if userId > 0 then
+						humanContender = true
+						break
+					end
+				end
+				local otStart = os.clock()
+				local otDeadline = otStart + RoundConfig.OvertimeDuration
 				while os.clock() < otDeadline and overtimeWinnerId == nil do
+					if humanContender then
+						BotDriver.concede(id, (os.clock() - otStart) / RoundConfig.OvertimeDuration)
+					end
 					task.wait(0.1)
 					if abandoned() then
 						break -- sudden death with one racer left is decided already
 					end
 				end
+				BotDriver.concede(id, nil)
 				MatchLog.event(id, "overtime over: winner %s", tostring(overtimeWinnerId))
 			end
 

@@ -199,6 +199,17 @@ function PodiumShowcase.build(results: { any }, kartFolder: Folder?, gameLogic: 
 	end
 	center /= #placements
 
+	-- Which side EVERY racer was on. The showcase is one broadcast to all viewers, so the banner can
+	-- only say "your team" / "enemy team" if each client can look its own userId up here. String keys:
+	-- a bot's id is negative, and sparse numeric keys are a worse thing to hand a remote.
+	local teams: { [string]: any } = {}
+	for _, e in results do
+		local uid = tonumber(e.userId)
+		if uid then
+			teams[tostring(uid)] = e.teamId
+		end
+	end
+
 	local cameraPart = showcase:FindFirstChild("Camera")
 	local cameraCFrame = (cameraPart and cameraPart:IsA("BasePart")) and (cameraPart :: BasePart).CFrame or nil
 	local fov = cameraPart and cameraPart:GetAttribute("FOV")
@@ -214,6 +225,7 @@ function PodiumShowcase.build(results: { any }, kartFolder: Folder?, gameLogic: 
 			focusPosition = center,
 			winners = winners,
 			teamId = champion.teamId,
+			teams = teams,
 			isTeam = not ffa,
 			duration = duration,
 		},

@@ -228,6 +228,19 @@ return {
 		{ name = "Notif Good", id = "rbxassetid://96152422213058", volume = 0.45, folder = "UI" },
 		{ name = "Notif Bad", id = "rbxassetid://136159784468160", volume = 0.45, folder = "UI" },
 
+		-- ── Summon (rarity stings + the wheel reveal) ────────────────────────────
+		-- One sting per tier, indexed by RarityConfig.rank — every payoff that has a rarity picks its
+		-- cue by number (the wheel's lid, a garage unlock, a winner showcase), so the four must stay a
+		-- contiguous 1..4 and must escalate: a Common that sounds like a Mythic has nowhere left to go.
+		{ name = "Summon Rarity 1", id = "rbxassetid://107770222688479", volume = 0.5, folder = "Summon" },
+		{ name = "Summon Rarity 2", id = "rbxassetid://86127780394402", volume = 0.5, folder = "Summon" },
+		{ name = "Summon Rarity 3", id = "rbxassetid://77816295110806", volume = 0.5, folder = "Summon" },
+		{ name = "Summon Rarity 4", id = "rbxassetid://108568255790173", volume = 0.5, folder = "Summon" },
+		-- The lid and the payoff. The stings above ride over the lid; these two are the wheel's own
+		-- voice, so a Basic and a Golden open the same way and only the sting differs.
+		{ name = "Wheel Open", id = "rbxassetid://121342521566914", volume = 0.5, folder = "Summon" },
+		{ name = "Wheel Obtain", id = "rbxassetid://89232301178142", volume = 0.5, folder = "Summon" },
+
 		-- ── Misc (kept so the ids aren't lost; rehome when wired) ────────────────
 		{ name = "TNT Fuse", id = "rbxassetid://103607738665997", folder = "Misc" },
 		{ name = "Tripmine Explosion", id = "rbxassetid://86768467751517", folder = "Misc" },

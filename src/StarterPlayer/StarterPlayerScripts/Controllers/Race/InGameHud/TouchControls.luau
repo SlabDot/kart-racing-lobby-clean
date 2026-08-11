@@ -141,6 +141,35 @@ local function bindHold(frame: Frame, onDown: () -> (), onUp: () -> ())
 	end)
 end
 
+-- The on-screen button a KeybindConfig action is pressed with, for anything that needs to POINT at a
+-- control rather than name a key — the tutorial on a phone, where a key cap would be a lie (KeyHint
+-- refuses there outright). nil when this action has no touch control, which is the honest answer for
+-- `slow`: the pad authors no handbrake.
+-- Lives here because this module already owns the mapping from an action to the frame it binds; the
+-- names below are the same ones mount() looks up, so a rename breaks one file rather than two.
+local TOUCH_CONTROL: { [string]: { frame: string, child: string } } = {
+	throttle = { frame = "MobileControls", child = "Gas" },
+	brake = { frame = "MobileControls", child = "Brake" },
+	drift = { frame = "MobileControls", child = "Drift" },
+	steerLeft = { frame = "MobileSteer", child = "Left" },
+	steerRight = { frame = "MobileSteer", child = "Right" },
+}
+
+function TouchControls.controlFor(action: string): GuiObject?
+	local entry = TOUCH_CONTROL[action]
+	if not entry then
+		return nil
+	end
+	local parent = if entry.frame == "MobileSteer" then arrowsFrame else buttonsFrame
+	-- Visible, not merely present: the steering arrows are hidden outright in joystick mode, and a
+	-- pointer parked on a hidden frame is an icon floating over the road pointing at nothing.
+	if not (parent and parent.Visible) then
+		return nil
+	end
+	local f = parent:FindFirstChild(entry.child)
+	return if f and f:IsA("GuiObject") and f.Visible then f else nil
+end
+
 function TouchControls.mount(ctx: any)
 	buttonsFrame = ctx.find("MobileControls") :: GuiObject?
 	arrowsFrame = ctx.find("MobileSteer") :: GuiObject?

@@ -22,6 +22,8 @@ local MathUtil = require(Kart:WaitForChild("Util"):WaitForChild("MathUtil"))
 local ModuleUtils = require(Utilities:WaitForChild("ModuleUtils"))
 local MatchLayer = require(Shared:WaitForChild("MatchLayer"))
 local MatchScene = require(Shared:WaitForChild("MatchScene"))
+local Karts = require(Shared:WaitForChild("Abilities"):WaitForChild("Util"):WaitForChild("Karts"))
+local KartPoseCache = require(script.Parent:WaitForChild("KartPoseCache"))
 
 local KART_BODY_TAG = "Kart"
 
@@ -46,26 +48,51 @@ local function contactQueryPosition(position: Vector3): Vector3
 	return Vector3.new(position.X, 0, position.Z)
 end
 
--- On a REMOTE kart the Snap* attrs are not a pose feed: the owning client's writes never replicate,
--- so the only writer is the server, and only at respawn/unstuck (Main.respawnAt, Unstuck.resetKartAt,
--- PoseGuard, Inbound) — one retarget, then frozen forever. Trusting them past that pinned a
--- respawned kart's contact hitbox to its respawn point while the visible kart drove away. Fresh, the
--- snap wins and covers the interpolation gap; stale, the live Body (moved every frame by
--- RemoteKartView) wins.
+-- A kart's drawn pose reaches us two ways. The VIEW that draws it publishes every frame through
+-- KartPoseCache (client-local, so no attribute traffic), and the SERVER writes the Snap* attributes
+-- on a respawn/unstuck retarget (Main.respawnAt, Unstuck.resetKartAt, PoseGuard, Inbound) -- a fact
+-- no client-side interpolation can know about. Whichever stamp is fresher wins.
+--
+-- Either way it has to be FRESH. Trusting a stale snap pinned a respawned kart's contact hitbox to
+-- its respawn point while the visible kart drove away; past this age the live Body (moved every
+-- frame by RemoteKartView) wins instead.
 local SNAP_MAX_AGE = 0.25
 
-local function freshSnapPosition(model: Model, now: number): Vector3?
-	local pos = model:GetAttribute("SnapPosition")
-	local stamp = model:GetAttribute("SnapTimestamp")
-	if typeof(pos) ~= "Vector3" or typeof(stamp) ~= "number" or now - stamp > SNAP_MAX_AGE then
-		return nil
+-- Returns nil (as the first value) when there is no fresh snap. Multiple returns rather than a
+-- record: this runs per neighbour per tick, and a table per call would be the allocation the
+-- attribute reads were just removed to avoid.
+local function readSnap(model: Model, now: number): (Vector3?, number?, Vector3, number, number)
+	local cached = KartPoseCache.get(model)
+	local stampAttr = model:GetAttribute("SnapTimestamp")
+	local attrT = if typeof(stampAttr) == "number" then stampAttr else nil
+
+	if cached and (attrT == nil or cached.t >= attrT) then
+		if now - cached.t > SNAP_MAX_AGE then
+			return nil, nil, Vector3.zero, 0, 0
+		end
+		return cached.pos, cached.yaw, cached.vel, cached.yawRate, cached.t
 	end
-	return pos
+
+	if attrT == nil or now - attrT > SNAP_MAX_AGE then
+		return nil, nil, Vector3.zero, 0, 0
+	end
+	local pos = model:GetAttribute("SnapPosition")
+	if typeof(pos) ~= "Vector3" then
+		return nil, nil, Vector3.zero, 0, 0
+	end
+	local yawAttr = model:GetAttribute("SnapYaw")
+	local velAttr = model:GetAttribute("SnapVelocity")
+	local rateAttr = model:GetAttribute("SnapYawRate")
+	return pos,
+		(if typeof(yawAttr) == "number" then yawAttr else nil),
+		(if typeof(velAttr) == "Vector3" then velAttr else Vector3.zero),
+		(if typeof(rateAttr) == "number" then rateAttr else 0),
+		attrT
 end
 
 local function remoteQueryPosition(model: Model, body: BasePart, now: number?): Vector3
-	local snap = freshSnapPosition(model, now or workspace:GetServerTimeNow())
-	return contactQueryPosition(snap or body.Position)
+	local snapPos = readSnap(model, now or KartPoseCache.serverNow())
+	return contactQueryPosition(snapPos or body.Position)
 end
 
 local RemoteContactProvider = {}
@@ -84,10 +111,12 @@ function RemoteContactProvider.new(opts: Options): Provider
 	-- Body cached at register time so the per-tick loops don't FindFirstChild("Body") on
 	-- every kart twice a tick; invalidated in unregister (skin swap -> re-register).
 	local bodyByProbe: { [BasePart]: BasePart } = {}
-	-- Contact dims measured ONCE at register, when the model is bare chassis. The old per-tick
+	-- Contact dims measured ONCE at register, off the chassis alone. The old per-tick
 	-- GetBoundingBox followed ability props parented into the model (balloon bunch, magnet prop,
 	-- a ragdolling rocket gunner), ballooning the contact hitbox mid-race — the random "invisible
-	-- wall" near a kart that had just cast something. Giant/Mini still track via GetScale.
+	-- wall" near a kart that had just cast something. Registering once is not enough on its own:
+	-- a kart that streams in mid-cast is bare at no point, so the measurement excludes the props
+	-- rather than hoping to miss them. Giant/Mini still track via GetScale.
 	type ContactDims = { halfL: number, halfW: number, sizeY: number, centerLocal: Vector3, scale: number }
 	local dimsByProbe: { [BasePart]: ContactDims } = {}
 	local probeByModel: { [Model]: BasePart } = {}
@@ -172,7 +201,7 @@ function RemoteContactProvider.new(opts: Options): Provider
 			probeByModel[model] = probe
 			modelByProbe[probe] = model
 			bodyByProbe[probe] = body
-			local bbCF, bbSize = model:GetBoundingBox()
+			local bbCF, bbSize = Karts.chassisBounds(model)
 			dimsByProbe[probe] = {
 				halfL = bbSize.X * 0.5,
 				halfW = bbSize.Z * 0.5,
@@ -181,12 +210,9 @@ function RemoteContactProvider.new(opts: Options): Provider
 				scale = model:GetScale(),
 			}
 			nodes[probe] = octree:CreateNode(remoteQueryPosition(model, body), probe)
-			modelTrove:Connect(model:GetAttributeChangedSignal("SnapPosition"), function()
-				local node = nodes[probe]
-				if node and body.Parent and model.Parent then
-					node:SetPosition(remoteQueryPosition(model, body))
-				end
-			end)
+			-- No SnapPosition listener here: captureContacts re-positions EVERY node every tick
+			-- (see the loop below it), so a per-write listener was doing the same move a second time
+			-- -- once per kart per frame, back when the pose rode the attribute.
 		end))
 	end
 
@@ -210,9 +236,9 @@ function RemoteContactProvider.new(opts: Options): Provider
 		local ownCenterX = ownState.position.X + ownOffset.X
 		local ownCenterZ = ownState.position.Z + ownOffset.Z
 
-		-- Must use server time, not os.clock(): Effect_NoCollide_Until and SnapTimestamp
+		-- Must use server time, not os.clock(): Effect_NoCollide_Until and the snap stamps
 		-- are server-stamped, so a per-process os.clock() would compare garbage.
-		local nowClock = workspace:GetServerTimeNow()
+		local nowClock = KartPoseCache.serverNow()
 
 		-- Every tick, not just on the SnapPosition signal: a remote kart's live pose is its Body, which
 		-- fires no attribute change. The signal only covers the respawn retarget.
@@ -268,15 +294,11 @@ function RemoteContactProvider.new(opts: Options): Provider
 			end
 			local kartIdAttr = model:GetAttribute("KartId")
 			local rKartId = if typeof(kartIdAttr) == "string" then kartIdAttr else "Default"
-			local snapPos = freshSnapPosition(model, nowClock)
-			local snapTimeAttr = model:GetAttribute("SnapTimestamp")
-			local dtSinceSnap = if snapPos and typeof(snapTimeAttr) == "number" then math.min(math.max(0, nowClock - snapTimeAttr), 0.1) else 0
-			local snapYawAttr = if snapPos then model:GetAttribute("SnapYaw") else nil
-			local snapYawRateAttr = model:GetAttribute("SnapYawRate")
+			local snapPos, snapYaw, snapVel, snapYawRate, snapT = readSnap(model, nowClock)
+			local dtSinceSnap = if snapPos then math.min(math.max(0, nowClock - snapT), 0.1) else 0
 			local rYaw: number
-			if typeof(snapYawAttr) == "number" then
-				local yawRate = if typeof(snapYawRateAttr) == "number" then snapYawRateAttr else 0
-				rYaw = snapYawAttr - yawRate * dtSinceSnap
+			if snapYaw then
+				rYaw = snapYaw - snapYawRate * dtSinceSnap
 			else
 				local _, bodyYaw = body.CFrame:ToOrientation()
 				rYaw = bodyYaw
@@ -291,8 +313,7 @@ function RemoteContactProvider.new(opts: Options): Provider
 			local rCenterLocal = dims.centerLocal * sr
 			local rLevUntil = model:GetAttribute("Effect_Levitate_Until")
 			local rLevitating = typeof(rLevUntil) == "number" and nowClock <= rLevUntil
-			local snapVelAttr = if snapPos then model:GetAttribute("SnapVelocity") else nil
-			local rVelocity = if typeof(snapVelAttr) == "Vector3" then snapVelAttr else Vector3.zero
+			local rVelocity = if snapPos then snapVel else Vector3.zero
 			local curr = if snapPos then snapPos + rVelocity * dtSinceSnap else body.Position
 			-- Contact resolves flat in XZ (dx/dz below discard Y), so a kart hovering overhead shares the
 			-- footprint of one driving underneath. Gate on real box overlap in Y: anything lifted clear —

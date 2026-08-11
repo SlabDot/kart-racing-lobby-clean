@@ -79,6 +79,20 @@ BotConfig.IdentityPoolSize = 12
 BotConfig.IdentityRandomTries = 24
 BotConfig.IdentityFetchGap = 0.15 -- seconds between id lookups, so a refill can't trip the throttle
 
+-- OWNER CAMEOS. Rarely, a bot is one of the three owners: their real account (name, display name and
+-- their own avatar as the driver) on the kart + admin skin that belongs to them. This is the one place
+-- a bot is allowed a skin — it is not the shop showing off, it is the joke of racing the dev whose
+-- banana kart the loading tips talk about, and at 1% a player meets one every hundred-odd bots.
+-- The userIds are the Owner rows of Config/RoleConfig; the skins are their KartSkinConfig entries.
+-- A cameo never doubles up on a grid, and it silently falls back to a plain kart if the skin template
+-- is missing. Set the chance to 0 to turn the whole thing off.
+BotConfig.OwnerChance = 0.01
+BotConfig.Owners = {
+	{ userId = 4859807019, kartId = "Kart6", skin = "Kart6_ArminSupercar" }, -- Armin
+	{ userId = 240209010, kartId = "Kart4", skin = "Kart4_BananaDenis" }, -- denis
+	{ userId = 5662903226, kartId = "Kart6", skin = "Kart6_ShadowDrifter" }, -- sunder
+}
+
 -- Usernames are built as <Word><Word><digits> with a few real-looking shapes mixed in, rather than
 -- read from a fixed list: a 4-bot grid off a 30-name list repeats within a session, and a name a
 -- player saw yesterday on a different kart reads as scenery, not a person.
@@ -100,19 +114,21 @@ BotConfig.NameSecond = {
 -- differ the way a real account's does.
 BotConfig.NameSuffixes = { "", "", "", "_", "XD", "YT", "RBLX", "Gaming", "Plays" }
 
+-- The kart every bot drives: the same one a new player starts on, so the grid reads as players
+-- rather than as a showcase of things you have to buy. Empty = roll one of the 8 numbered karts.
+BotConfig.KartId = "Kart5"
+
 -- Chance a bot wears a kart skin rather than the plain kart, and the chance its display name is
 -- something other than its username.
-BotConfig.SkinChance = 0.45
+BotConfig.SkinChance = 0
 BotConfig.DisplayNameChance = 0.55
 
 -- Chance a bot wears a SKIN on each ability it carries. The whole skin chain hangs off one kart
--- attribute (`Skin_<abilityId>`), so stamping it gives the bot that skin's held prop, its projectile
+-- attribute (`Skin_<abilityId>`), so raising this gives the bot that skin's held prop, its projectile
 -- art, its screen splat and its action-feed verb at once — a bot throwing SlimeThrow_Tomato splatters
 -- the player's screen with tomato and reads as "splattered" in the feed, with nothing else to wire.
---
--- Bots rolled kart skins from the start but never ability ones, so every skinned ability in the game
--- was invisible unless a player owned it. Admin-only skins are excluded at roll time.
-BotConfig.AbilitySkinChance = 0.5
+-- Off for the same reason kart skins are: cosmetics are what a player owns, not what the field wears.
+BotConfig.AbilitySkinChance = 0
 
 -- THE DRIVER'S LOOK. Only three rigs exist (Assets.Rigs.RocketGunners), so without this a grid is
 -- the same person three times. Skin tone is rolled per bot on top of whichever rig it got, which
@@ -234,6 +250,10 @@ export type Profile = {
 	-- The one knob that really changes the wire rate is the batcher's own (`Kart_PoseHz`), and it moves
 	-- every kart at once, as it should.
 	bendEvery: number,
+	-- Cap on an ability's own cooldown for THIS mode's bots, seconds. Live cooldowns are balanced for
+	-- a race between players — Magnetizer's is 35s — which in a 90s tutorial means the one bot carrying
+	-- it attacks about twice, and a lesson that only happens twice is not a lesson. nil = no cap.
+	castCooldownCap: number?,
 	-- FIXED ROSTER, in spawn order. A mode that needs to be TUNED rather than merely played pins what
 	-- each bot drives and how well, so two runs are comparable — a random field means every test
 	-- changes two things at once. Empty = roll everything (what a normal match wants).
@@ -242,6 +262,33 @@ export type Profile = {
 	-- `abilities` pins the WHOLE rack for that bot (boost/assist/fun order); `ability` is the older
 	-- one-ability form and still works, as a rack of one. Neither = roll a kit like any other bot.
 	roster: { { kartId: string?, tier: string?, ability: string?, abilities: { string }? } },
+	-- SUDDEN DEATH ONLY. Fields listed here replace the profile's own for as long as overtime is live
+	-- (BotDriver.concede, raised by Match). nil — the default — means this mode's bots race sudden death
+	-- exactly as they raced the rest of it, which is what every mode with human opponents in it wants.
+	-- A mode sets this when the LESSON outranks the result; see the tutorial's band below.
+	overtime: Concession?,
+}
+
+-- TWO STAGES, because "stop gaining" and "give ground" look nothing alike from the driver's seat.
+-- `hold` lands the moment overtime starts and is the invisible half: a bot that merely stops pulling
+-- away is a bot doing nothing at all to look at. `concede` is the visible half — actually shedding
+-- pace — and is BLENDED in across startAt..fullAt (fractions of the overtime window) so it arrives on
+-- the run to the line rather than at the banner. Both are overrides of the profile's own fields;
+-- `concede` blends from whatever `hold` left, not from the raw profile.
+export type ConcessionFields = {
+	allyGap: number?,
+	enemyGap: number?,
+	full: number?,
+	minForm: number?,
+	maxForm: number?,
+	slew: number?,
+}
+
+export type Concession = {
+	hold: ConcessionFields?,
+	concede: ConcessionFields?,
+	startAt: number?,
+	fullAt: number?,
 }
 
 BotConfig.Profiles = {
@@ -286,6 +333,61 @@ BotConfig.Profiles = {
 		-- that uses the answer still runs every tick either way, so 1 bought a node-chain walk per bot
 		-- per tick and no sharper a line than 2 does.
 		bendEvery = 2,
+		-- The tutorial exists to make "you were hit -> press the shield" happen OFTEN. Bots still
+		-- only fire when the player's shield is actually up (TutorialService.applyWithheld), so a
+		-- short cap raises the number of teachable moments, not the difficulty.
+		castCooldownCap = 8,
+		-- SUDDEN DEATH: the tutorial's one job is that a first-timer wins and knows WHY. A beginner who
+		-- reaches overtime has already driven a whole race level with the field; losing it to a car
+		-- they cannot see teaches them nothing, so from the moment the OVERTIME banner lands the whole
+		-- field concedes the lap. It is the same governor doing it, so it still reads as bots easing
+		-- rather than bots stopping — the one thing this must never look like.
+		-- Everything the band changes is a target, never a rule: the player still has to drive the lap,
+		-- and if they crash on it they lose it. Nothing else in the game concedes anything.
+		overtime = {
+			-- STAGE 1, at the banner. Nothing here slows a bot down — it stops them GAINING, which is a
+			-- change with nothing to see. Without it the concession cannot work at all: the partner spends
+			-- the first half of the window at form 1.20 driving away from the player (a positive allyGap is
+			-- an instruction to get ahead), and no amount of easing off afterwards gets that back. Measured
+			-- at 0.45/0.8: the partner finished the window 182 studs UP.
+			hold = {
+				-- Level, not behind. Behind would have to be driven to, and being driven to is the visible
+				-- part; level is just a car keeping station, which is what it was already doing.
+				allyGap = 0.0,
+				-- No chasing, from here to the flag. Above 1 a dropped bot presses to close, and a 30s lap is
+				-- plenty of time to take a conceded win back at the line. enemyGap is deliberately untouched:
+				-- opponents already sit behind, and moving them at the banner would be a slowdown to watch.
+				maxForm = 1.0,
+			},
+			-- STAGE 2, blended in over startAt..fullAt. This is the half that is actually visible, which is
+			-- why it happens where a car losing time is the most ordinary sight in racing: the last drag to
+			-- the flag. A player is watching the field at the start of a sudden-death lap and the line at
+			-- the end of it.
+			concede = {
+				allyGap = -0.05, -- ~195 studs back on a 3900 stud lap: clearly beaten, still in the mirror
+				enemyGap = -0.06,
+				-- WIDE, and the reason this is watchable at all. `full` is the gap error at which the ease-off
+				-- is at FULL strength, so leaving it at the mode's 0.05 while moving the target to -0.05 meant
+				-- a bot merely LEVEL with the player was already saturated: every bot at the floor, at the same
+				-- instant, in front of a player driving past them. That shipped once and read as the field
+				-- freezing. Widened, the ease-off is proportional to how far ahead a bot actually is, so three
+				-- bots at three slightly different gaps give up three different amounts at three different
+				-- times -- what the per-bot jitter was always meant to buy and could not while all three
+				-- saturated at once.
+				full = 0.12,
+				-- A floor, not a target: only a bot a long way clear ever reaches it. 0.6 is ~83 studs/s off a
+				-- 138 base -- a car being driven slowly, which players see constantly. The 0.25 this replaced
+				-- was 35 studs/s, and nothing on a race track moves at 35 studs/s except a wreck.
+				minForm = 0.6,
+				-- Slower than the mode's 0.55, not faster: the pace change has to arrive under the player
+				-- rather than at them. A field that sheds its speed inside a second reads as a switch being
+				-- thrown, which is precisely what it would be.
+				slew = 0.3,
+			},
+			-- Fractions of the overtime window. Nothing visible happens before startAt.
+			startAt = 0.45,
+			fullAt = 0.8,
+		},
 		-- Spawn order is pad order, and TutorialConfig.BotTeamIds assigns the sides: [1] is the
 		-- player's partner on T1, [2] and [3] are the opposition on T2. The partner is the slower of
 		-- the three on purpose — it is a line to follow, not a rival.
@@ -304,14 +406,14 @@ BotConfig.Profiles = {
 			-- wall lands in the player's path. The wall has no ally filter; it blocks teammates too.
 			-- That is a real obstacle in a first race, not a cosmetic one. Move it to a roster entry
 			-- below (or back to Shockwave) if a beginner keeps hitting it.
-			{ kartId = "Kart4", tier = "solid",
+			{ tier = "solid",
 				abilities = { "NitroBoost", "Jump", "BEWARE" } },
 			-- [2] carries the magnet. The shield lesson force-casts it anyway (forceActivate ignores
 			-- what a bot "has"), but a bot that owns the ability it is told to fire is one less thing
 			-- that reads as scripted.
-			{ kartId = "Kart2", tier = "ace",
+			{ tier = "ace",
 				abilities = { "NitroBoost", "Shield", "Magnetizer" } },
-			{ kartId = "Kart7", tier = "solid",
+			{ tier = "solid",
 				abilities = { "NitroBoost", "BalloonBoost", "SlimeThrow" } },
 		},
 	},

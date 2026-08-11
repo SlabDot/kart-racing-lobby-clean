@@ -13,6 +13,10 @@
 	publishes to KartRegistry (a driver's from their pose stream, a bot's from its own sim), and
 	`preTickContacts` is handed to KartContact directly so it never runs a spatial query.
 
+	Contact is resolved FLAT IN XZ by KartContact, so whether the two hulls overlap in Y is a question
+	this file has to answer -- symmetrically, and by the same rule the client uses, or the two sides
+	fight over the same bump. See the vertical gate in capture().
+
 	`peers` is refreshed once per Heartbeat (membership changes at spawn/despawn rates); the contact
 	tables are rebuilt per bot per fixed step, off live state references.
 
@@ -108,7 +112,7 @@ end
 -- hand back the two things Tick.run wants on `world`. Both tables are the caller's and reused, so a
 -- 60Hz step allocates nothing.
 function BotContact.capture(
-	position: Vector3,
+	selfInst: any,
 	peers: { Peer },
 	hits: { BasePart },
 	infoByProbe: { [BasePart]: any },
@@ -117,6 +121,13 @@ function BotContact.capture(
 )
 	table.clear(hits)
 	table.clear(infoByProbe)
+	local selfState = selfInst.state
+	local selfStats = selfInst.stats
+	local position = selfState.position
+	local selfScale = if typeof(selfState.hitboxScale) == "number" then selfState.hitboxScale else 1
+	local selfLevUntil = selfInst.kartModel and selfInst.kartModel:GetAttribute("Effect_Levitate_Until")
+	local selfLevitating = typeof(selfLevUntil) == "number" and now <= selfLevUntil
+	local vScale = selfStats.KartHitboxScale or 1.0
 	for _, peer in peers do
 		local model = peer.model
 		if not (model.Parent and peer.probe.Parent) then
@@ -142,17 +153,32 @@ function BotContact.capture(
 		local stats = peer.inst.stats
 		local scale = if typeof(state.hitboxScale) == "number" then state.hitboxScale else 1
 		local levUntil = model:GetAttribute("Effect_Levitate_Until")
+		local peerLevitating = typeof(levUntil) == "number" and now <= levUntil
+		-- DO THE TWO HULLS ACTUALLY OVERLAP IN Y? Contact resolves flat in XZ (the resolver discards Y),
+		-- so without this a kart in the air shares the footprint of one driving underneath it.
+		--
+		-- This used to read the PEER's `state.onGround`, which asked the wrong question twice over: it
+		-- never considered whether the BOT ITSELF was airborne, so a bot sailing over a player still
+		-- resolved the contact and got shoved mid-flight; and it disagreed with the client, whose
+		-- RemoteContactProvider has always done a real Y-overlap test. Server and client resolving the
+		-- same pair by different rules is how a bump ends up fought over.
+		--
+		-- Symmetric and height-based, matching the client exactly: karts LEVEL with each other (side by
+		-- side off a ramp) still collide, and anything lifted clear -- jump, ramp, fling, balloon -- does
+		-- not. Peer half-height comes from its own stats (KartHalfHeight is measured off the model bbox),
+		-- which is the server-side equivalent of the client's remote bbox measurement.
+		local vGap = math.abs((here.Y + stats.KartCenter.Y) - (position.Y + selfStats.KartCenter.Y))
+		local vOverlap = vGap <= (selfStats.KartHalfHeight * selfScale + stats.KartHalfHeight * scale) * vScale
 		table.insert(hits, peer.probe)
 		infoByProbe[peer.probe] = {
 			position = here,
 			yaw = state.yaw,
 			velocity = vel,
 			mass = stats.Mass * KartConfigs.massScaleFor(scale),
-			-- A levitated kart (UFO tractor beam) floats above the road while contact resolves flat in
-			-- XZ, so it would otherwise bump anyone driving underneath it. The resolver's grounded gate
-			-- drops the contact instead.
-			grounded = state.onGround == true
-				and not (typeof(levUntil) == "number" and now <= levUntil),
+			-- A levitated kart (UFO tractor beam) eases back down to BaseY on release, so it stays gated
+			-- by the effect window rather than by height alone -- dropping under the threshold mid-ease
+			-- must not re-enable bumping before the effect is over.
+			grounded = vOverlap and not (selfLevitating or peerLevitating),
 			halfLength = stats.KartHalfLength * scale,
 			halfWidth = stats.KartHalfWidth * scale,
 			centerLocal = stats.KartCenter,

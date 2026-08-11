@@ -341,6 +341,21 @@ function MatchManager:Start()
 	-- be worse. Started here, it is ready long before anyone reaches a grid.
 	Import("BotDriver").prewarm()
 
+	-- THE RESYNC. Every controller that bows out under BootGate — the ability picker, the match camera,
+	-- the vote — asks for the live phase again the moment the boot screen leaves, and until now nobody
+	-- answered: a client whose boot outlasted the Selection broadcast simply never got a picker or a
+	-- camera. Costs one FireClient to one player; the match refuses anyone who is not in it.
+	local syncLimit = RateLimit.New(4)
+	Network.OnServerEvent("RoundPhaseSyncRequest"):Connect(function(player)
+		if not syncLimit:CheckRate(player) then
+			return
+		end
+		local match = self:MatchOf(player)
+		if match and match.resync then
+			match.resync(player)
+		end
+	end)
+
 	-- No payload to validate: the match is resolved from the caller's own layer attribute, and the
 	-- match itself refuses anything but PostRace. Rate-limited anyway — it despawns a kart and pivots
 	-- a character, so it is not free to spam.

@@ -83,12 +83,10 @@ local drowning: { [Player]: boolean } = {}
 local collisionOctree = ModuleUtils.Octree.new()
 local kartsFolder: Folder
 local templatesFolder: Folder?
-local spawnsFolder: Folder?
 
 local function classifyWorkspacePart(part: BasePart)
 	CollisionGroups.classifyTrackPart(part, {
 		sceneRoot = workspace:FindFirstChild(MatchScene.MATCHES_ROOT),
-		spawnsFolder = spawnsFolder,
 	})
 end
 
@@ -435,29 +433,11 @@ function KartService:Init()
 	-- before any effect spawns — clients route VFX into it as a fallback (MatchScene.localVfxParent).
 	MatchScene.scene("")
 
-	spawnsFolder = workspace:FindFirstChild(Config.SPAWNS_FOLDER_NAME) :: Folder?
-	-- Only a concern where karts actually race; the lobby/hub (no KartTemplates) doesn't use
-	-- race spawn pads, and player spawning is LobbySpawnService's job, not this one's.
-	if not spawnsFolder and templatesFolder then
-		warn(string.format("[KartService] No %s folder in Workspace, spawn fallback to origin", Config.SPAWNS_FOLDER_NAME))
-	end
-	-- Pads are pure CFrame anchors. classifyTrackPart skips them (so they never join Track), but an
-	-- authored CanCollide pad stays in Default — which IS collidable with the kart group, leaving an
-	-- invisible slab on the spawn point.
-	if spawnsFolder then
-		for _, pad in spawnsFolder:GetDescendants() do
-			if pad:IsA("BasePart") then
-				pad.CanCollide, pad.CanQuery, pad.CanTouch = false, false, false
-			end
-		end
-	end
-
 	lifecycle = Lifecycle.new({
 		karts = karts,
 		counters = counters,
 		kartsFolder = kartsFolder,
 		templatesFolder = templatesFolder,
-		spawnsFolder = spawnsFolder,
 		collisionOctree = collisionOctree,
 		kartGroup = G.Kart,
 		CollisionGroups = CollisionGroups,

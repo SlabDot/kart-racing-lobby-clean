@@ -20,7 +20,7 @@ local Network = Import("Scripts/Network")
 local MatchScene = Import("Scripts/MatchScene")
 local UI = Import("UI")
 local KartController = Import("KartController")
-local LoadingScreen = Import("LoadingScreenController")
+local TransitionCover = Import("TransitionCoverController")
 local PlayMenu = Import("PlayMenuController")
 local Transitions = Import("Transitions")
 local LightingController = Import("LightingController")
@@ -158,7 +158,7 @@ local function follow(entry: Target)
 			if b and b:IsA("BasePart") and camera then
 				camera.CameraType = Enum.CameraType.Custom
 				camera.CameraSubject = b
-				LoadingScreen.hideSpectate() -- racer is on screen now; drop the handoff overlay
+				TransitionCover.hide() -- racer is on screen now; drop the handoff cover
 				return
 			end
 			task.wait(0.1)
@@ -174,7 +174,7 @@ local function stop()
 	currentTargetId = nil
 	currentMatchId = nil
 	LightingController.setSpectating(false) -- back to the lobby look
-	LoadingScreen.hideSpectate() -- in case we bailed before a racer ever showed
+	TransitionCover.hide() -- in case we bailed before a racer ever showed
 	UI.setContext("spectate", false, "MatchSpectate") -- bar hides, lobby chrome returns
 	Network:FireServer("Spectate", "stop")
 	ContextActionService:UnbindAction(ACTION_PREV)
@@ -262,7 +262,7 @@ local function beginSpectate(matchId: string?, action: string?)
 	UI.setContext("spectate", true, "MatchSpectate") -- show the spectate bar, hide lobby chrome
 	spectateGen += 1
 	local gen = spectateGen
-	LoadingScreen.showSpectate() -- cover the stream-in until the camera lands on a racer
+	TransitionCover.show() -- cover the stream-in until the camera lands on a racer
 	-- Pin the match server-side (streams its karts in for us alone), then follow the first racer.
 	local serverAction = action or (if matchId then "watchMatch" else "watchAny")
 	Network:FireServer("Spectate", serverAction, matchId)

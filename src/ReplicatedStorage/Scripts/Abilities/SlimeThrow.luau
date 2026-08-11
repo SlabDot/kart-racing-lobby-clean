@@ -11,6 +11,7 @@ local Karts = require(script.Parent.Util:WaitForChild("Karts"))
 local Assets = require(script.Parent.Util:WaitForChild("Assets"))
 local HandProp = require(script.Parent.Util:WaitForChild("HandProp"))
 local VfxKit = require(script.Parent.Util:WaitForChild("VfxKit"))
+local Log = require(script.Parent.Parent:WaitForChild("Log"))
 local DriverActionConfig = require(ReplicatedStorage:WaitForChild("Config"):WaitForChild("DriverActionConfig"))
 
 local ACTION = "OverhandThrow"
@@ -265,11 +266,37 @@ local function drawSlimeOverlay(dur: number, look: typeof(BASE_LOOK))
 	Debris:AddItem(gui, dur + 0.4)
 end
 
--- Only the racer who actually got hit sees it.
+-- Only the racer who actually got hit sees it — and only if it actually LANDED.
+--
+-- Being the ball's target is not the same as being slimed. A raised Shield refuses the slow outright
+-- (Effects gates every hostile stamp on isImmune), so drawing on arrival painted the screen green for
+-- a player who had just successfully blocked it — which reads as the bubble not working, and is the
+-- one lesson the first race exists to teach. So the wash waits for the server's own Effect_Slip
+-- window to open on this kart and gives up if it never does.
+local LANDED_GRACE = 0.4 -- how long to wait for the stamp to replicate before calling it a miss
+local LANDED_POLL = 0.05
+
 local function drawVictimOverlay(targetUserId: number, look: typeof(BASE_LOOK))
 	local lp = Players.LocalPlayer
 	if not lp or lp.UserId ~= targetUserId then return end
-	drawSlimeOverlay(CONFIG.OverlayDuration, look)
+	task.spawn(function()
+		local deadline = os.clock() + LANDED_GRACE
+		repeat
+			local kart = Karts.findByOwner(lp.UserId)
+			-- Slip, not Slow: this ability's server step is `kind = "slip"`. Watching the wrong one meant
+			-- this check could never pass and the wash never drew at all.
+			local until_ = kart and kart.Parent and kart:GetAttribute("Effect_Slip_Until")
+			if typeof(until_) == "number" and until_ > workspace:GetServerTimeNow() then
+				Log.print("[SlimeThrow] slip landed on you; drawing the wash")
+				drawSlimeOverlay(CONFIG.OverlayDuration, look)
+				return
+			end
+			task.wait(LANDED_POLL)
+		until os.clock() >= deadline
+		-- Never landed: blocked by a shield, or the throw resolved onto someone else. Either way the
+		-- screen stays clean, which is the point.
+		Log.print("[SlimeThrow] no slip window opened; wash skipped (blocked or missed)")
+	end)
 end
 
 return Runtime.compile({
