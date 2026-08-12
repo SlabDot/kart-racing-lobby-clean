@@ -103,6 +103,14 @@ local function ingestTeleportData(player: Player)
 	if typeof(carried) == "string" then
 		Analytics.beginSession(player, "Match", carried)
 	end
+	-- Same for the tutorial's own funnel, when this is a first race. Safe to do here: TutorialService
+	-- waits on this very plan (arrivedForTutorial) before it coaches, so the session is always adopted
+	-- before `Arrived` is logged.
+	local carriedTutorial = if typeof(td.tutorialSessions) == "table"
+		then td.tutorialSessions[tostring(player.UserId)] else nil
+	if typeof(carriedTutorial) == "string" then
+		Analytics.beginSession(player, "Tutorial", carriedTutorial)
+	end
 	Analytics.funnel(player, "Match", "MatchArrived", { teamSize = teleportTeamSize })
 	-- Player count the lobby is sending: explicit `expectedPlayers`, else the length of
 	-- the `expectedUserIds` roster (the field the match-lifecycle docs already document).

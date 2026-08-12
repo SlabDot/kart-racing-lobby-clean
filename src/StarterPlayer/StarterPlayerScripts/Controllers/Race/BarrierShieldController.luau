@@ -22,6 +22,8 @@ local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local Shared = ReplicatedStorage.Scripts
 local MatchScene = require(Shared.MatchScene)
 local DistanceFade = require(script.Parent._DistanceFade)
+local Import = require(script:FindFirstAncestor("Controllers").Shared.Import)
+local PerfMode = Import("PerfMode")
 
 local TAG = "ShieldBarrier"
 
@@ -308,10 +310,36 @@ local function targetPosition(): Vector3?
 	return cam and cam.CFrame.Position or nil
 end
 
+-- Perf mode drops the shield look entirely: this is the heaviest ambient loop in the game (a surface
+-- query plus four extent probes per curved wall, every step). Stopping the loop alone would freeze
+-- whatever was lit mid-reveal, so put every face out first.
+local perfStilled = false
+
+local function unlightAll()
+	for part, normal in active do
+		local pf = allTargets and allTargets[part] and allTargets[part][normal]
+		if pf then
+			pf.SurfaceGui.Enabled = false
+		end
+	end
+	table.clear(active)
+	for _, entry in proxies do
+		entry.info.SurfaceGui.Enabled = false
+	end
+end
+
 local function step(dt: number)
 	if not fade or not next(shielded) then
 		return
 	end
+	if PerfMode.on() then
+		if not perfStilled then
+			perfStilled = true
+			unlightAll()
+		end
+		return
+	end
+	perfStilled = false
 	stepAccum += dt
 	if stepAccum < STEP_INTERVAL then
 		return

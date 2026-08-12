@@ -34,8 +34,13 @@ local ctx: any
 -- One label each, not a block with a Shadow twin: the art carries its own `UIShadow`.
 local lapLabel: TextLabel? = nil
 local timerLabel: TextLabel? = nil
+-- Authored over the lap counter, same slot: sudden death shows it INSTEAD of the lap.
+local overtimeLabel: TextLabel? = nil
 local lapStroke: UIStroke? = nil
 local timerStroke: UIStroke? = nil
+local timerGradient: UIGradient? = nil
+local overtimeGradient: UIGradient? = nil
+local timerGradientBase: ColorSequence? = nil
 local lapStrokeBase, timerStrokeBase = WHITE, WHITE
 local sweepLap: () -> () = function() end
 local sweepTimer: () -> () = function() end
@@ -113,9 +118,6 @@ local function strokeFlash(stroke: UIStroke?, base: Color3, color: Color3)
 end
 
 local function fmtClock(seconds: number): string
-	if overtime then
-		return string.format("OVERTIME %ds", seconds)
-	end
 	if seconds >= 60 then
 		return string.format("%d:%02d Left!", seconds // 60, seconds % 60)
 	end
@@ -137,6 +139,33 @@ end
 local CLOCK_PRESET = { 0.7, 4.4 }
 local CLOCK_TILT = 3
 
+local overtimeShown: boolean? = nil
+
+-- The lap counter and the OVERTIME word share one slot in the art, so exactly one is ever enabled.
+-- Idempotent: the spectate path re-asserts this at 10Hz and must not re-punch on every poll.
+local function showOvertime(on: boolean)
+	if overtimeShown == on then
+		return
+	end
+	overtimeShown = on
+	if lapLabel then
+		lapLabel.Visible = not on
+	end
+	-- The clock borrows the OVERTIME word's own gradient for the duration, so the pair reads as one
+	-- readout instead of a red word above a grey timer.
+	local gradient = if on and overtimeGradient then overtimeGradient.Color else timerGradientBase
+	if timerGradient and gradient then
+		timerGradient.Color = gradient
+	end
+	if overtimeLabel then
+		overtimeLabel.Visible = on
+		if on then
+			UIAnim.punch(overtimeLabel, 1.4)
+			swing(overtimeLabel, -CLOCK_TILT * 1.6, CLOCK_PRESET)
+		end
+	end
+end
+
 local function paintClock(seconds: number)
 	setText(timerLabel, fmtClock(seconds))
 	local warnAt = RoundConfig.WarningEffectStartingTime
@@ -146,13 +175,15 @@ local function paintClock(seconds: number)
 	if timerLabel then
 		-- Ramps toward the warning colour as the window closes, instead of flipping between two
 		-- colours on even seconds -- that read as a glitch rather than as time running out.
-		timerLabel.TextColor3 = CLOCK_CALM:Lerp(WARNING, heat)
+		-- In overtime the borrowed red gradient IS the warning, and tinting it warning-red on top
+		-- multiplies into mud, so the fill goes back to white and lets the gradient carry it.
+		timerLabel.TextColor3 = if overtime then WHITE else CLOCK_CALM:Lerp(WARNING, heat)
 	end
 	-- The outline rides the same ramp, a little behind the fill, so the word thickens into the warning
 	-- rather than only changing hue. Written every tick, which is why the beat below tilts the label
 	-- instead of flashing this stroke -- a spring here would be overwritten on the next poll.
 	if timerStroke then
-		timerStroke.Color = timerStrokeBase:Lerp(WARNING, heat * 0.75)
+		timerStroke.Color = if overtime then timerStrokeBase else timerStrokeBase:Lerp(WARNING, heat * 0.75)
 	end
 	if not urgent then
 		urgentArmed = false
@@ -181,6 +212,7 @@ local function renderClock()
 		local scene = MatchScene.scene(watchedMatch)
 		local endsAt = scene and scene:GetAttribute("RaceEndsAt")
 		overtime = scene ~= nil and scene:GetAttribute("Overtime") == true
+		showOvertime(overtime)
 		if type(endsAt) == "number" then
 			paintClock(math.max(0, math.ceil(endsAt - workspace:GetServerTimeNow())))
 		end
@@ -198,20 +230,18 @@ end
 -- The avatar id is NOT the row's userId: an AI racer owns a negative one, and the account its name and
 -- face come from is stamped on its kart. nil = draw no avatar at all (see paintSlot — a slot is
 -- reused, so "no avatar" has to be said explicitly).
-local NAME_LIMIT = 10 -- tighter than DisplayName.LIMIT: these rows carry a speed and a lap count too
 local SELF_NAME = "YOU" -- your own row is never worth a name — you know who you are
 
 local function identityFor(entry: any): (number?, string)
 	local userId = tonumber(entry.userId)
 	local p = if userId then Players:GetPlayerByUserId(userId) else nil
 	if p then
-		return userId, DisplayName.clip(p.DisplayName, NAME_LIMIT)
+		return userId, p.DisplayName
 	end
 	local kart = if userId then MatchScene.findByOwner(userId) else nil
 	local display = DisplayName.forKart(kart)
 	local avatarId = if kart then DisplayName.avatarIdFor(kart) else 0
-	return (if avatarId > 0 then avatarId else nil),
-		DisplayName.clip(display or tostring(entry.name or "?"), NAME_LIMIT)
+	return (if avatarId > 0 then avatarId else nil), display or tostring(entry.name or "?")
 end
 
 local function myTeamId(): any
@@ -574,6 +604,7 @@ local function dealIn()
 end
 
 function RaceInfo.reset()
+	showOvertime(overtime)
 	setText(lapLabel, LapDisplay.counter(myLap))
 	if lapLabel then
 		lapLabel.TextColor3 = WHITE
@@ -643,6 +674,7 @@ end
 local function onOvertime(payload: any)
 	if type(payload) ~= "table" then return end
 	overtime = true
+	showOvertime(true)
 	raceDuration = tonumber(payload.duration) or 0
 	racingStartedAt = os.clock()
 	lastShownSecond = nil
@@ -678,6 +710,11 @@ function RaceInfo.mount(context: any)
 	if tierLap then
 		lapLabel = tierLap:FindFirstChild("Lap") :: TextLabel?
 		timerLabel = tierLap:FindFirstChild("Timer") :: TextLabel?
+		overtimeLabel = tierLap:FindFirstChild("Overtime") :: TextLabel?
+		timerGradient = timerLabel and timerLabel:FindFirstChildOfClass("UIGradient")
+		overtimeGradient = overtimeLabel and overtimeLabel:FindFirstChildOfClass("UIGradient")
+		timerGradientBase = timerGradient and timerGradient.Color
+		showOvertime(false)
 		lapStroke = lapLabel and lapLabel:FindFirstChildOfClass("UIStroke")
 		timerStroke = timerLabel and timerLabel:FindFirstChildOfClass("UIStroke")
 		lapStrokeBase = if lapStroke then lapStroke.Color else WHITE

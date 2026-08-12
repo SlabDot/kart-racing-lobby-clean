@@ -389,9 +389,11 @@ function ShopController:Init()
 	-- runs its full 10 seconds and stalls the whole client boot behind it, to decide something we
 	-- already know. DIRECT child of LobbyUI: "Shop" also names the hotbar tab inside LobbyHUD.
 	local lobbyUI = UI.get("LobbyUI")
-	local redesign = lobbyUI and lobbyUI:FindFirstChild("Shop")
-	if redesign and redesign:IsA("GuiObject") then
-		return
+	for _, name in { "FullscreenShop", "Shop" } do
+		local redesign = lobbyUI and lobbyUI:FindFirstChild(name)
+		if redesign and redesign:IsA("GuiObject") then
+			return
+		end
 	end
 
 	local found = UI.wait("ShopPanel", 10)

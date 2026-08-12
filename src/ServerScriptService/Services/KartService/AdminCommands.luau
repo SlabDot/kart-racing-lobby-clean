@@ -344,6 +344,34 @@ local function cmdTutorial(_deps: Deps, player: Player, args: { string })
 	end
 end
 
+-- The lobby walkthrough that follows the first race (Services/Round/Tutorial/LobbyGuideService).
+-- `/lobbyguide` replays it from the top WITHOUT needing the tutorial finished, which is the only way
+-- to see it on a profile that has already been through onboarding; `reset` clears the flag so it
+-- comes back on its own; `off` just takes the current arrow down.
+local function cmdLobbyGuide(_deps: Deps, player: Player, args: { string })
+	local LobbyGuide = Import("LobbyGuideService")
+	local arg = string.lower(args[1] or "")
+	if arg == "status" then
+		local step, done = LobbyGuide.stateOf(player)
+		print(string.format("%s /lobbyguide — step=%s done=%s attr=%s", tag(player), tostring(step),
+			tostring(done), tostring(player:GetAttribute("LobbyGuide"))))
+		return
+	end
+	if arg == "off" then
+		LobbyGuide.reset(player)
+		print(string.format("%s /lobbyguide off — arrows down, flag cleared", tag(player)))
+		return
+	end
+	LobbyGuide.reset(player)
+	if arg == "reset" then
+		print(string.format("%s /lobbyguide reset — it will offer itself again once the tutorial is done",
+			tag(player)))
+		return
+	end
+	LobbyGuide.start(player, true)
+	print(string.format("%s /lobbyguide — replaying the beats from the top", tag(player)))
+end
+
 -- Pretend this session is the TUTORIAL PLACE, for walking through what a first-timer arrives into.
 -- The real one can't be joined from here: Studio can never be reserved, and `PrivateServerId` reads
 -- empty on every client besides — so ServerInit publishes the answer as Workspace.RaceServer and this
@@ -1993,6 +2021,7 @@ local HELP: { { title: string, lines: { string } } } = {
 		"/matchmaking <format|matches bots [exclude]>  bot matches   ·   /matchclear",
 		"/tutorial [reset]                             run the first-race tutorial",
 		"/tutorialplace [on|off|status]                join AS a teleported first-timer (rejoin to see it)",
+		"/lobbyguide [reset|status|off]                the post-race arrows: merchant, then the queue pads",
 		"/botperf [reset]                              ms/frame the AI costs this server",
 		"/matchstatus  /matchcheck  /matchsplit  /matchverbose [on|off]",
 		"/duo [2|3|4]  driver + gunner pairs race (2v2 … 2v2v2v2)   ·   /duo status",
@@ -2244,6 +2273,8 @@ handlers = {
 	botperf = cmdBotPerf,
 	tutorial = cmdTutorial,
 	firstrace = cmdTutorial,
+	lobbyguide = cmdLobbyGuide,
+	lobbytutorial = cmdLobbyGuide,
 	tutorialplace = cmdTutorialPlace,
 	tutorialhub = cmdTutorialPlace,
 	raceserver = cmdTutorialPlace,

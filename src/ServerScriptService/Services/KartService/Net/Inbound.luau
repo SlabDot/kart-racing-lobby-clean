@@ -59,8 +59,16 @@ local LOCK_SETTLE_UP = 8
 local POSE_CLOCK_LEAK = 0.002
 local POSE_CLOCK_FALL = 0.02
 local POSE_CLOCK_RESYNC = 1
--- The mapped time also can't predate arrival by more than the batch DTime field (u8 ms) can encode.
-local POSE_CLOCK_MAX_AGE = 0.25
+-- The mapped time also can't predate arrival by more than the batch DTime field (u8 ms) can encode --
+-- and the budget is age PLUS however long the pose then waits for a flush, which 0.25 did not leave
+-- room for. DTime is written at flush time as (nowServer - recvT), so the worst case was
+-- 0.25 + one flush interval = 283 ms against a 255 ms field: it saturated, and a saturated DTime
+-- reconstructs a send time up to 28 ms LATER than the truth on the client. That corrupts the timebase
+-- precisely during the latency spike that pushed it to the cap in the first place.
+--
+-- INVARIANT: POSE_CLOCK_MAX_AGE + (1 / lowest Kart_PoseHz) must stay under 0.255.
+-- 0.2 leaves headroom down to a 20 Hz flush.
+local POSE_CLOCK_MAX_AGE = 0.2
 
 local function poseSampleTime(inst: any, sendTime: number, nowServer: number): number
 	if sendTime ~= sendTime then return nowServer end
@@ -294,6 +302,13 @@ function Network.attach(ctx: Context)
 				wv = Vector3.zero
 			end
 			local vx, vy, vz = MathUtil.encodePoseVel(wv)
+			-- Collision is an EVENT, and the driver now uploads faster than the batcher flushes -- so
+			-- this pose may overwrite one carrying a hit that never went out. Carry the flag forward
+			-- while the entry holding it is still pending, exactly as the bot path does; everything
+			-- else here is state, where latest-wins is right.
+			local collided = collidedBool == true
+				or (inst.poseCollidePending == true and PoseBatcher.isPending(matchId, inst.poseSlot))
+			inst.poseCollidePending = collided
 			PoseBatcher.enqueue(matchId, {
 				slot = inst.poseSlot,
 				px = px,
@@ -303,7 +318,7 @@ function Network.attach(ctx: Context)
 				vy = vy,
 				vz = vz,
 				yaw = yaw,
-				collided = collidedBool,
+				collided = collided,
 				driftTier = data.DriftTier,
 				-- Cosmetic state rides the pose it decorates (see PoseBatcher's Flags note): the
 				-- attributes above are gated by Kart_ReplicateAttrs, and remote karts must not lose
@@ -315,8 +330,9 @@ function Network.attach(ctx: Context)
 			})
 		end
 		-- Garage stat sheet (distance / top speed / drift + air time / bumps). In-memory arithmetic only
-		-- — ItemStatsService batches the profile write — but it IS on the 30Hz-per-driver path, so keep
-		-- it to a single call and never add a profile read here.
+		-- — ItemStatsService batches the profile write — but it IS on the per-packet driver path (the
+		-- sim rate, 60Hz), so keep it to a single call and never add a profile read here. Everything it
+		-- credits is dt-weighted, so the rate change costs it nothing.
 		ItemStats.drive(player, inst.kartId, velocity, collidedBool == true, data.Drift == true, data.OnGround == true)
 		if collidedBool and flags.Kart_CollisionLog == true then
 			print(string.format("[CollisionFX/Server] broadcast collided=true for ownerId=%d", player.UserId))

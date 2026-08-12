@@ -54,8 +54,13 @@ local DuoMode = Import("DuoMode")
 local Analytics = Import("Analytics")
 local AnalyticsConfig = require(Config.AnalyticsConfig)
 
+-- Voting is deliberately absent: a single-candidate ballot skips the phase, so as a step it would
+-- read complete for those matches anyway. "the map was decided" is reported as MapChosen instead,
+-- from the one line both branches pass through.
 local FUNNEL_STEP_BY_PHASE = {
 	[Enums.Phase.Selection] = "GridSelection",
+	[Enums.Phase.Loading] = "MapLoaded",
+	[Enums.Phase.Countdown] = "CountdownStart",
 	[Enums.Phase.Racing] = "RaceStart",
 	[Enums.Phase.PostRace] = "ResultsSeen",
 }
@@ -696,6 +701,9 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 			end
 		end
 		gridSpawned = true
+		for _, p in members() do
+			Analytics.funnel(p, "Match", "GridSpawned")
+		end
 	end
 
 	-- During Selection the grid is already populated; if a player swaps kart in the picker, re-spawn
@@ -1193,6 +1201,11 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 			end
 			self.mapName = winner
 			MatchLog.event(id, "vote → %s", winner)
+			-- Both branches above land here -- the ballot that was voted on and the one that was skipped
+			-- for having a single candidate -- which is what makes this a step every match passes.
+			for _, p in members() do
+				Analytics.funnel(p, "Match", "MapChosen", { mapName = winner })
+			end
 
 			-- Load THIS match's own map instance at its arena slot. On a failed load, fall back to any
 			-- other candidate that loads (the slot is empty, so a duplicate translate is fine).
@@ -1272,8 +1285,11 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 
 				local ready: { [number]: boolean } = {}
 				local readyConn = Network.OnServerEvent("SelectionReady"):Connect(function(p)
-					if teamOf[p.UserId] ~= nil then
+					if teamOf[p.UserId] ~= nil and not ready[p.UserId] then
 						ready[p.UserId] = true
+						-- Custom, not a step: selection times out on its own, so plenty of players race
+						-- without ever locking in and would be credited with it by the grid steps.
+						Analytics.custom(p, "MatchLoadoutLocked")
 					end
 				end)
 				local deadline = os.clock() + RoundConfig.SelectionTime
@@ -1426,6 +1442,12 @@ function Match.new(id: string, players: { Player }, candidates: { string }, team
 				local racer = Players:GetPlayerByUserId(userId)
 				if racer then
 					RaceVolts.lap(racer, lapNo - prev)
+					-- A custom event and NOT a funnel step: this is a time race, so a player who never
+					-- moves still reaches the results screen -- as a step every one of them would have
+					-- been credited with a lap by the steps that follow.
+					if prev == 0 then
+						Analytics.custom(racer, "MatchFirstLap")
+					end
 				end
 			end)
 			for _, racer in racers do

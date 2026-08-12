@@ -12,6 +12,9 @@
 local RunService = game:GetService("RunService")
 local Workspace = game:GetService("Workspace")
 
+local Import = require(script:FindFirstAncestor("Controllers").Shared.Import)
+local PerfMode = Import("PerfMode")
+
 local WindmillController = {}
 
 local FOLDER_NAME = "WindMills"
@@ -42,6 +45,9 @@ local function adopt(inst: Instance)
 end
 
 local function step(dt: number)
+	if PerfMode.on() then
+		return
+	end
 	for part, fan in fans do
 		if part.Parent then
 			fan.angle = (fan.angle + fan.speed * dt) % (math.pi * 2)

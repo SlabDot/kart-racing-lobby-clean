@@ -4,6 +4,7 @@
 --[[@description: Integrator's airborne per-tick branch: air yaw + air-control, gravity, ramp launch, wall sweep/slide, wall-ride. ]]
 
 local S = require(script.Parent.KartStepShared)
+local LiveAttr = S.LiveAttr
 local forwardFromYaw = S.forwardFromYaw
 local Wallcast = S.Wallcast
 local WallProbe = S.WallProbe
@@ -115,7 +116,7 @@ function AirborneStep.run(state, input, surface, stats, dt, world, ctx): boolean
 	-- out, full surface normal at the ground -- so a high arc still reads as ballistic rather than
 	-- magnetised to the terrain. smoothNormal is deliberately NOT touched: collision keeps its own
 	-- geometry normal and must not be biased by ground the kart has not reached yet.
-	if workspace:GetAttribute("Kart_LandingAnticipation") ~= false then
+	if LiveAttr.bool("Kart_LandingAnticipation", true) then
 		local wheelY = state.position.Y - restingYOffset
 		local hit = workspace:Raycast(
 			state.position,
@@ -164,16 +165,14 @@ function AirborneStep.run(state, input, surface, stats, dt, world, ctx): boolean
 		if state.jumpArc then
 			-- Ramp jump arc: < 1 floats it (arcade hang time), 1 = real gravity (a natural kart arc). Live
 			-- Kart_JumpGravityScale so the air feel can be dialed toward "real" without a resync.
-			local jgs = workspace:GetAttribute("Kart_JumpGravityScale")
-			gravMul = gravMul * (if typeof(jgs) == "number" then jgs else stats.JumpGravityScale)
+			gravMul = gravMul * LiveAttr.num("Kart_JumpGravityScale", stats.JumpGravityScale)
 		end
 		-- Asymmetric fall (see Tuning.FallGravityScale): a symmetric arc descends far too shallowly at
 		-- race speed, so a crest reads as a straight glide over the downhill instead of a fall onto it.
 		-- Skipped when an ability owns the arc (gravityScale set) -- Jump/DiveStomp/Balloon publish exact
 		-- apex + airtime numbers off their own scales and must not be silently re-weighted.
 		if falling and state.gravityScale == nil then
-			local fgs = workspace:GetAttribute("Kart_FallGravityScale")
-			gravMul = gravMul * (if typeof(fgs) == "number" then fgs else stats.FallGravityScale)
+			gravMul = gravMul * LiveAttr.num("Kart_FallGravityScale", stats.FallGravityScale)
 		end
 	end
 	state.verticalVel = state.verticalVel - stats.Gravity * gravMul * dt
@@ -218,7 +217,7 @@ function AirborneStep.run(state, input, surface, stats, dt, world, ctx): boolean
 	-- recovers it, because both depenetration probes only push out of WALLS and an overhead ramp
 	-- classifies as a ceiling. Ray from the chassis CENTRE, which stays below the surface even when
 	-- the roof is embedded in it, and give up only the climb there is actually room for.
-	if state.verticalVel > 0 and workspace:GetAttribute("Kart_Headroom") ~= false then
+	if state.verticalVel > 0 and LiveAttr.bool("Kart_Headroom", true) then
 		local halfH = stats.KartHalfHeight * (sizeScale or 1)
 		local reach = halfH + state.verticalVel * dt
 		local up = workspace:Raycast(state.position, Vector3.new(0, reach, 0), rcParams)
@@ -282,7 +281,7 @@ function AirborneStep.run(state, input, surface, stats, dt, world, ctx): boolean
 		-- Kart_AirFullVolume: drop the climb-height lift while airborne, so the sweep can see
 		-- surfaces thinner than the band (thin ramps get jumped through otherwise). OFF by
 		-- default -- it made landings catch on curbs and ledges the kart used to ride over.
-		local fullHeight = workspace:GetAttribute("Kart_AirFullVolume") == true
+		local fullHeight = LiveAttr.bool("Kart_AirFullVolume", false)
 		local solvedPos, res = Wallcast.moveAndSlide(state.position, state.yaw, motionVec, stats, rcParams, nil, fullHeight)
 		moveRes = res
 		newX, newY, newZ = solvedPos.X, solvedPos.Y, solvedPos.Z
@@ -380,11 +379,7 @@ function AirborneStep.run(state, input, surface, stats, dt, world, ctx): boolean
 			state.chassisY = math.max(newY, restingY)
 			-- Absorb the impact so a jump lands soft: a push-only spring can't damp its own rebound, so
 			-- bleed the descent velocity here instead of springing it back up (= the hop). See SuspLandingKeep.
-			local landingKeep = stats.SuspLandingKeep
-			local keepOv = workspace:GetAttribute("Kart_SuspLandingKeep")
-			if typeof(keepOv) == "number" then
-				landingKeep = keepOv
-			end
+			local landingKeep = LiveAttr.num("Kart_SuspLandingKeep", stats.SuspLandingKeep)
 			state.chassisYVel = state.verticalVel * landingKeep -- negative = downward impact (bled)
 			newY = restingY
 			state.verticalVel = 0

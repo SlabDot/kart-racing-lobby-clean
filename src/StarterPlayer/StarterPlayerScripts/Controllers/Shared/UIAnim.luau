@@ -980,6 +980,115 @@ function UIAnim.swirl(
 	end)
 end
 
+-- The third thing a gradient can do: shine slides the ramp, swirl turns it, this SCROLLS the palette
+-- through it -- the colours travel along a band that never moves. The tier ramps are built for it
+-- (RarityConfig.TierRamp.cycle), and it is what makes a Mythic name crawl instead of sit.
+--
+-- Rewrites Color rather than Offset because the palette is treated as a LOOP: the stops are respaced
+-- evenly around a circle and rotated, and the colour crossing the 0/1 seam is sampled so both ends
+-- always agree. That is why this can run one way forever where shine has to oscillate -- there is no
+-- end of the ramp to drag into view.
+local CYCLE_PERIOD = 3
+-- Two stops of the same tier can land nearer than a ColorSequence allows keypoints to be, and equal
+-- times are a hard error, so a stop this close to the seam yields to it.
+local CYCLE_EDGE = 1e-3
+
+local cycling: { [UIGradient]: { colors: { Color3 }, base: ColorSequence } } = {}
+local cycleConn: RBXScriptConnection? = nil
+local cycleStop: (() -> ())? = nil
+
+local function scrolled(colors: { Color3 }, progress: number): ColorSequence
+	local n = #colors
+	local at = (-progress * n) % n
+	local i = math.floor(at) % n
+	local seam = colors[i + 1]:Lerp(colors[(i + 1) % n + 1], at % 1)
+	local keypoints = { ColorSequenceKeypoint.new(0, seam) }
+	for k = 1, n do
+		local t = (progress + (k - 1) / n) % 1
+		if t > CYCLE_EDGE and t < 1 - CYCLE_EDGE then
+			table.insert(keypoints, ColorSequenceKeypoint.new(t, colors[k]))
+		end
+	end
+	table.sort(keypoints, function(a, b)
+		return a.Time < b.Time
+	end)
+	table.insert(keypoints, ColorSequenceKeypoint.new(1, seam))
+	return ColorSequence.new(keypoints)
+end
+
+local function stopCycling()
+	if cycleConn then
+		cycleConn:Disconnect()
+		cycleConn = nil
+	end
+	for g, entry in cycling do
+		if g.Parent then
+			g.Color = entry.base
+		end
+		cycling[g] = nil
+	end
+	cycleStop = nil
+end
+
+local function startCycling()
+	if cycleConn then
+		return
+	end
+	cycleConn = RunService.RenderStepped:Connect(function()
+		local progress = (os.clock() % CYCLE_PERIOD) / CYCLE_PERIOD
+		-- One sequence per PALETTE, not per gradient: six tiers can be on screen at once and every
+		-- label of a tier gets the identical ramp, so building it once is the whole per-frame cost.
+		local built: { [{ Color3 }]: ColorSequence } = {}
+		local live = false
+		for g, entry in cycling do
+			if not g.Parent then
+				cycling[g] = nil
+				continue
+			end
+			live = true
+			local seq = built[entry.colors]
+			if not seq then
+				seq = scrolled(entry.colors, progress)
+				built[entry.colors] = seq
+			end
+			g.Color = seq
+		end
+		if not live and cycleStop then
+			cycleStop()
+		end
+	end)
+	cycleStop = registerLoop(stopCycling)
+end
+
+-- One shared loop and one shared clock for every scrolling gradient in the game -- deliberately no
+-- `phase`, unlike shine. Two labels naming the SAME tier that drift out of step read as two different
+-- tiers, which is the one thing the ramp exists to prevent.
+-- Registering a gradient twice replaces its entry, so a label repainted to another tier just swaps
+-- palettes. Destroyed gradients drop out of the rail by themselves, so a caller that never stops leaks
+-- nothing; stop() is for a gradient that OUTLIVES its animation (repainted to a static accent).
+function UIAnim.cycle(gradient: UIGradient, colors: { Color3 }): () -> ()
+	if reduced or #colors < 2 then
+		return function() end
+	end
+	local live = cycling[gradient]
+	-- Re-registering keeps the FIRST base: by now gradient.Color is a mid-scroll frame, not a ramp.
+	cycling[gradient] = { colors = colors, base = live and live.base or gradient.Color }
+	startCycling()
+	return function()
+		local entry = cycling[gradient]
+		if not entry then
+			return
+		end
+		cycling[gradient] = nil
+		if gradient.Parent then
+			gradient.Color = entry.base
+		end
+		if next(cycling) == nil and cycleStop then
+			cycleStop()
+		end
+	end
+end
+
 -- A node that FLOATS: product art sitting on a card (the wheels, the bundle karts, a hero item). It
 -- rises and settles on one wave and banks on another at half the rate, so the bank never lands at the
 -- same point of the rise twice in a row.
@@ -1272,17 +1381,24 @@ end
 -- zooms in on a spring overshoot. Reads as "the panel assembles and settles" instead of a flat appear.
 -- `preset` ({dampingRatio, frequencyHz}) drives BOTH the travel and the zoom, so they stay one motion —
 -- a lower frequency is a longer, more readable glide (the race HUD's entrance uses one).
-function UIAnim.riseIn(frame: GuiObject, drop: number?, preset: { number }?)
+-- opts.skipFade: rise WITHOUT fading the subtree, for a panel whose contents run their own staggered
+-- entrance (slideIn has carried the same flag for the same reason). The tree fade walks every
+-- descendant, so a panel that fades AND staggers its rows has two loops writing one transparency per
+-- frame and the rows land wherever the loser stopped. The panel still springs and zooms either way.
+function UIAnim.riseIn(frame: GuiObject, drop: number?, preset: { number }?, opts: { skipFade: boolean? }?)
 	local gen = bumpGen(frame)
 	local home = homeOf(frame)
 	local scale = ensureScale(frame)
 	local p = preset or POP
+	local skipFade = opts ~= nil and opts.skipFade == true
 	if reduced then
 		spr.stop(frame, "Position")
 		setScaleNow(scale, 1)
 		frame.Position = home
 		frame.Visible = true
-		resetFade(frame)
+		if not skipFade then
+			resetFade(frame)
+		end
 		return
 	end
 	spr.stop(frame, "Position")
@@ -1291,7 +1407,9 @@ function UIAnim.riseIn(frame: GuiObject, drop: number?, preset: { number }?)
 	frame.Visible = true
 	springScale(scale, 1, p)
 	spr.target(frame, p[1], p[2], { Position = home })
-	runFade(frame, 0, ENTER_TIME, gen)
+	if not skipFade then
+		runFade(frame, 0, ENTER_TIME, gen)
+	end
 end
 
 -- Retract a riseIn'd frame: fade out while it sinks + shrinks, then hide. The hide is driven by the

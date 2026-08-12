@@ -140,8 +140,7 @@ local function withinRange(other: Player): boolean
 	return (myRoot.Position - theirRoot.Position).Magnitude <= MAX_DISTANCE
 end
 
--- Every present player's character, as a raycast whitelist. The local one is included by default --
--- pointing a CURSOR at yourself is a deliberate act and resolves to your own profile.
+-- Every present player's character, as a raycast whitelist.
 local function characterFilter(excludeSelf: boolean?): { Instance }
 	local list: { Instance } = {}
 	for _, p in Players:GetPlayers() do
@@ -164,30 +163,25 @@ end
 
 local function raycastPlayerAt(screenPos: Vector2): Player?
 	local r = camera:ViewportPointToRay(screenPos.X, screenPos.Y)
-	return castForPlayer(r.Origin, r.Direction)
+	return castForPlayer(r.Origin, r.Direction, true)
 end
 
--- Pointer-mode hover target. Casts a manual ray rather than reading mouse.Target, which silently
--- excludes the LOCAL player's own character (so self-hover would never resolve). Gamepad aims
--- screen-centre. Touch returns nil here and selects via taps instead.
+-- Pointer-mode hover target, always SOMEONE ELSE: your own profile is reached from the party strip,
+-- never by pointing at your back. Gamepad aims screen-centre (no cursor), which in the third-person
+-- lobby camera runs straight through your own character. Touch returns nil here and selects via taps.
 local lastHoverLog: string? = nil
 local function hoverTarget(): Player?
 	if InputMode.isTouch() then
 		return nil
 	end
-	-- A PAD HAS NO CURSOR: it aims screen-centre, and in the third-person lobby camera that ray goes
-	-- straight through your own back — so self was permanently the target and "Press Ⓨ to view profile"
-	-- sat on screen for the whole session. The reticle only counts as pointing at SOMEONE ELSE.
-	-- A mouse keeps self-hover: moving a cursor onto yourself is a deliberate act, not where it rests.
-	local pad = isGamepadMode()
 	local ray
-	if pad then
+	if isGamepadMode() then
 		local vp = camera.ViewportSize
 		ray = camera:ViewportPointToRay(vp.X / 2, vp.Y / 2)
 	else
 		ray = mouse.UnitRay
 	end
-	local other = castForPlayer(ray.Origin, ray.Direction, pad)
+	local other = castForPlayer(ray.Origin, ray.Direction, true)
 	if DEBUG then
 		local raw = other and other.Name or "nil"
 		if raw ~= lastHoverLog then

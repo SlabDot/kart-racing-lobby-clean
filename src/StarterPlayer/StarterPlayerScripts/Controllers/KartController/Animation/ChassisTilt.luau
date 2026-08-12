@@ -5,8 +5,9 @@
 --@date: 06/03/26
 --[[@description:
 	Per-kart chassis pitch/roll matching the surface normal. Cosmetic only, no
-	replication. Bound at Camera.Value - 1, after the pose interpolation binding
-	(Camera.Value - 2) writes yaw-only and before KartCamera samples at Camera.Value.
+	replication. ONE binding at Camera.Value - 1 steps every attached kart and then moves
+	them all in a single BulkMoveTo, after the pose interpolation binding (Camera.Value - 2)
+	writes yaw-only and before KartCamera samples at Camera.Value.
 
 	Tilt is composed via Body.PivotOffset, not by overwriting the model pivot:
 	PivotOffset = tilt:Inverse() then PivotTo each frame, so Body.CFrame = yaw * tilt
@@ -27,6 +28,7 @@ local Utilities = Shared:WaitForChild("Utilities")
 local Kart = Shared:WaitForChild("Kart")
 local Types = require(Kart:WaitForChild("Types"))
 local MathUtil = require(Kart:WaitForChild("Util"):WaitForChild("MathUtil"))
+local LiveAttr = require(Kart:WaitForChild("Util"):WaitForChild("LiveAttr"))
 local ModuleUtils = require(Utilities:WaitForChild("ModuleUtils"))
 local Import = require(script:FindFirstAncestor("Controllers").Shared.Import)
 local getLocalFocusPosition = Import("RemoteKartView_FocusPosition")
@@ -36,30 +38,14 @@ local ChassisTilt = {}
 -- LIVE FEEL KNOBS. Every tilt number below is a code constant, so dialling how the kart leans used to
 -- mean edit -> sync -> restart for each guess. These read a workspace attribute of the same name and
 -- fall back to the constant when it is unset, so feel can be tuned in a running session the way the
--- suspension already is (Kart_Susp*). Cached off a change signal, never read per frame: this runs in
--- the render step for every visible kart, which is the exact cost the pose path was audited to remove.
-local feelCache: { [string]: number } = {}
-local function feel(attr: string, default: number): number
-	local cached = feelCache[attr]
-	if cached ~= nil then
-		return cached
-	end
-	local function read()
-		local raw = workspace:GetAttribute(attr)
-		feelCache[attr] = if type(raw) == "number" then raw else default
-	end
-	read()
-	workspace:GetAttributeChangedSignal(attr):Connect(read)
-	return feelCache[attr]
-end
+-- suspension already is (Kart_Susp*). LiveAttr caches off a change signal, so the render step for
+-- every visible kart pays a table lookup rather than an attribute read.
+local feel = LiveAttr.num
 
--- workspace.Kart_TiltLog. Cached off a change signal rather than read per frame per kart: this sits
--- in the render step and an attribute lookup there is exactly the cost the pose path was audited for.
--- Was a hardcoded false, so the attribute existed and did nothing.
-local debugTiltLog = workspace:GetAttribute("Kart_TiltLog") == true
-workspace:GetAttributeChangedSignal("Kart_TiltLog"):Connect(function()
-	debugTiltLog = workspace:GetAttribute("Kart_TiltLog") == true
-end)
+-- workspace.Kart_TiltLog. Was a hardcoded false, so the attribute existed and did nothing.
+local function debugTiltLog(): boolean
+	return LiveAttr.bool("Kart_TiltLog", false)
+end
 
 -- LOD throttle. Distance from the local viewer -> tilt-recompute interval (seconds; 0 = every
 -- frame). This throttles the tilt MATH only: a throttled frame still re-applies the last tilt to
@@ -235,9 +221,98 @@ export type Handle = {
 
 local alphaFn = MathUtil.expAlpha
 
+-- ONE render-step binding for every kart, and the frame's body moves collected into one flush.
+--
+-- The binding used to be per kart: an engine dispatch plus a closure call each, every frame, for an
+-- answer that is the same shape for all of them. Ordering is unchanged -- the steps run in attach
+-- order inside one callback at Camera-1, exactly where they ran as individual bindings, and the
+-- flush happens at the end of that same callback, before anything at Camera priority (WheelAnimator,
+-- KartCamera) reads Body.CFrame.
+--
+-- HOW the flush writes is switchable, because it is not settled which is faster HERE. BulkMoveTo is
+-- the engine's batched path (and FireCFrameChanged drops the Changed fan-out nothing here listens
+-- to), but Roblox's own guidance is that it pays off for LARGE quantities of parts, and one kart per
+-- racer is a dozen -- small enough that marshalling two arrays can cost more than it saves. Measured
+-- both ways in Studio's Edit mode the answer flipped with the harness, which means Edit mode cannot
+-- settle it: only a real race can. Flip workspace.Kart_BulkMove and read the microprofiler.
+local steps: { (number) -> () } = {}
+local moveParts: { BasePart } = {}
+local moveCFrames: { CFrame } = {}
+local moveCount = 0
+local GLOBAL_BIND = "KartChassisTiltStep"
+local bindActive = false
+
+local function queueMove(part: BasePart, cf: CFrame)
+	if part.Parent == nil then return end
+	moveCount += 1
+	moveParts[moveCount] = part
+	moveCFrames[moveCount] = cf
+end
+
+local function flushMoves()
+	local n = moveCount
+	if n == 0 then return end
+	moveCount = 0
+	if not LiveAttr.bool("Kart_BulkMove", false) then
+		for i = 1, n do
+			moveParts[i].CFrame = moveCFrames[i]
+		end
+		return
+	end
+	-- BulkMoveTo takes the whole arrays, so they are trimmed to the frame's count rather than
+	-- rebuilt (the tables themselves are reused across frames).
+	for i = #moveParts, n + 1, -1 do
+		moveParts[i] = nil
+		moveCFrames[i] = nil
+	end
+	workspace:BulkMoveTo(moveParts, moveCFrames, Enum.BulkMoveMode.FireCFrameChanged)
+end
+
+local function renderStep(dt: number)
+	-- Two scopes, so the microprofiler separates the tilt MATH from the body WRITES -- they are
+	-- tuned by different things (LOD tiers vs Kart_BulkMove / how many parts a kart is welded from).
+	debug.profilebegin("ChassisTiltSteps")
+	-- Indexed, not ipairs: a kart detaching from inside its own step (an ability tearing down the
+	-- model mid-frame) removes an entry while this is walking it. Worst case one kart holds its
+	-- pose for a frame, instead of the iteration desyncing.
+	for i = 1, #steps do
+		local step = steps[i]
+		if step then
+			-- Isolated the way separate bindings used to be: one kart throwing must not freeze the
+			-- rest of the grid for the frame, nor swallow the flush.
+			local ok, err = pcall(step, dt)
+			if not ok then
+				warn("[ChassisTilt] step failed: " .. tostring(err))
+			end
+		end
+	end
+	debug.profileend()
+	debug.profilebegin("ChassisTiltFlush")
+	flushMoves()
+	debug.profileend()
+end
+
+local function addStep(step: (number) -> ())
+	table.insert(steps, step)
+	if not bindActive then
+		bindActive = true
+		RunService:BindToRenderStep(GLOBAL_BIND, Enum.RenderPriority.Camera.Value - 1, renderStep)
+	end
+end
+
+local function removeStep(step: (number) -> ())
+	local i = table.find(steps, step)
+	if i then
+		table.remove(steps, i)
+	end
+	if #steps == 0 and bindActive then
+		bindActive = false
+		RunService:UnbindFromRenderStep(GLOBAL_BIND)
+	end
+end
+
 function ChassisTilt.attach(kartModel: Model, state: Types.KartState, getBasePose: (() -> CFrame)?, neverThrottle: boolean?): Handle
 	nextHandleId = nextHandleId + 1
-	local bindName = "KartChassisTiltStep_" .. nextHandleId
 
 	local body = kartModel:FindFirstChild("Body") :: BasePart?
 	if not body then
@@ -258,7 +333,20 @@ function ChassisTilt.attach(kartModel: Model, state: Types.KartState, getBasePos
 	-- on flat/steady driving that skips the per-frame PivotOffset write entirely. The CFrame
 	-- (the real kart motion + the welded assembly) is written every frame to base*rot.
 	local lastRot: CFrame? = nil
+	local writtenBase: CFrame? = nil
+	local writtenRot: CFrame? = nil
+	local lastWrittenAt = -math.huge
+	-- A kart standing still (grid, lobby, training dummy) hands back the same base and the same
+	-- tilt every frame, and moving a welded assembly to where it already is still costs the move.
+	-- Skipped only when BOTH are bit-identical, and re-asserted at RESYNC so anything that moved
+	-- the body from outside this module (a server retarget) is pulled back promptly.
+	local WRITE_RESYNC = 0.25
 	local function writePose(base: CFrame, rot: CFrame)
+		local now = os.clock()
+		if base == writtenBase and rot == writtenRot and now - lastWrittenAt < WRITE_RESYNC then
+			return
+		end
+
 		local lr = lastRot
 		if lr == nil
 			or (rot.Position - lr.Position).Magnitude > 1e-4
@@ -268,7 +356,10 @@ function ChassisTilt.attach(kartModel: Model, state: Types.KartState, getBasePos
 			body.PivotOffset = rot:Inverse()
 			lastRot = rot
 		end
-		body.CFrame = base * rot
+		writtenBase = base
+		writtenRot = rot
+		lastWrittenAt = now
+		queueMove(body, base * rot)
 	end
 
 	body.PivotOffset = CFrame.identity
@@ -571,7 +662,7 @@ function ChassisTilt.attach(kartModel: Model, state: Types.KartState, getBasePos
 
 		-- Remote karts only (the own kart passes neverThrottle) and throttled: this is for watching
 		-- somebody ELSE's kart on a slope, and one line per frame per kart is a wall.
-		if debugTiltLog and not neverThrottle and now - lastTiltLogAt >= 0.15 then
+		if not neverThrottle and now - lastTiltLogAt >= 0.15 and debugTiltLog() then
 			lastTiltLogAt = now
 			local n = state.lastGroundNormal or Vector3.yAxis
 			print(string.format(
@@ -610,7 +701,8 @@ function ChassisTilt.attach(kartModel: Model, state: Types.KartState, getBasePos
 		writePose(currentPivot, rot)
 	end
 
-	trove:BindToRenderStep(bindName, Enum.RenderPriority.Camera.Value - 1, step)
+	addStep(step)
+	trove:Add(function() removeStep(step) end)
 
 	local function detach()
 		if not bound then return end

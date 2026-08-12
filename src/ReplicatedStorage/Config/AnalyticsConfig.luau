@@ -35,18 +35,45 @@ AnalyticsConfig.Funnels = {
 	-- point: Started -> Go is the countdown, Go -> FirstLap is whether they can drive at all,
 	-- AbilityUsed -> Shielded is whether the ability lessons produced a player who ANSWERS rather than
 	-- one who merely pressed a card once.
+	-- EVERY STEP IS A GATE THEY CANNOT SKIP PAST, in the order they happen. That is a hard requirement,
+	-- not a style: Roblox auto-completes earlier steps when a later one lands, so a step that is merely
+	-- *possible* rather than *required* is marked done for everyone who gets past it. `AbilityUsed` and
+	-- `Shielded` used to sit here and reported 100% for exactly that reason -- anyone who reached
+	-- `Finished` backfilled them. Both are custom events now (TutorialAbilityUsed, TutorialShielded),
+	-- where a player who never did it is honestly absent.
 	Tutorial = {
 		kind = "recurring",
 		steps = {
 			"Offered", -- a first-timer's profile was seen in the lobby
-			"Launched", -- the match request went out
+			"Launched", -- the match request was accepted
+			"TeleportIssued", -- the party was actually sent; splits "refused" from "never arrived"
 			"Arrived", -- they are in the race server (a drop here is a failed teleport)
 			"Started", -- their kart exists and the coach attached
+			"Countdown", -- they are parked on the grid with the lights running
 			"Go", -- the lights went green; a drop here means they never left the grid
+			"FirstMove", -- the kart actually moved: the one step that catches "never found the gas"
 			"FirstLap", -- they completed a lap
-			"AbilityUsed", -- the ability lesson sequence was answered, not timed out
-			"Shielded", -- they answered an incoming ability WITH the shield: the loop landing
 			"Finished", -- the race ended with them still in it
+		},
+	},
+
+	-- The lobby beats that follow the first race (Services/Round/Tutorial/LobbyGuideService).
+	--
+	-- ITS OWN FUNNEL, not four more Tutorial steps, and the reason is mechanical rather than editorial.
+	-- A recurring step greater than 1 with no open session is silently dropped, and a session belongs
+	-- to the server that opened it. Tutorial's opens on the hub at `Offered`; these beats run after a
+	-- round trip through a reserved match server, so as Tutorial steps they would have logged nothing
+	-- at all on the teleport path. Starting at step 1 here means the session opens on whichever lobby
+	-- server the player is actually standing in.
+	--
+	-- The cost is that the race-to-lobby drop is a join across two funnels rather than one ladder.
+	LobbyGuide = {
+		kind = "recurring",
+		steps = {
+			"Merchant", -- the arrow to Armin's shelf went up
+			"Bought", -- they bought Mini Mode: they now own something they chose
+			"Queue", -- the arrow to the queue pads went up
+			"Queued", -- they stood on a pad; onboarding has handed off to the game loop
 		},
 	},
 
@@ -71,14 +98,27 @@ AnalyticsConfig.Funnels = {
 	Match = {
 		kind = "recurring",
 		steps = {
-			"QueuePad",
-			"QueueFull",
-			"TeleportIssued",
-			"MatchArrived",
-			"GridSelection",
-			"RaceStart",
-			"RaceFinish",
-			"ResultsSeen",
+			-- Gates only, in the order they happen -- see "A step must be a gate" in docs/analytics.md.
+			-- Things a player can reach the results screen WITHOUT doing are custom events instead:
+			-- MatchFirstLap (you can sit still all race), MatchLoadoutLocked (selection can time out),
+			-- MatchOvertime. Map VOTING is likewise not a step: a single-candidate ballot skips the
+			-- phase entirely, so it would read as complete for those matches anyway.
+			"QueuePad", -- standing on a pad; this is what OPENS the session
+			"QueueFull", -- the queue committed to starting (roster full, or everyone pressed ready)
+			"TeleportIssued", -- the party was sent
+			"MatchArrived", -- they are on the match server
+			"MapChosen", -- the ballot resolved (or was skipped for a single candidate)
+			"GridSelection", -- the kart + ability picker opened
+			"GridSpawned", -- karts are on the grid
+			"MapLoaded", -- everyone's track finished streaming in
+			"CountdownStart", -- lights running
+			"RaceStart", -- the racing phase began
+			"RaceFinish", -- the race ended with them still in it
+			"ResultsSeen", -- the post-race phase reached them
+			-- Past the finish, so nothing below backfills anything above: these are the CONTINUATION
+			-- tail, and are honest precisely because they are last.
+			"RematchOffered",
+			"Requeued", -- they went again, by rematch or by re-entering the queue
 		},
 	},
 

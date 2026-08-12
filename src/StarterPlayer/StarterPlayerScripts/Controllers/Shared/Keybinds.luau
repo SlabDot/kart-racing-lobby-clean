@@ -67,6 +67,8 @@ end
 -- attrKey -> resolved binds. snapshot() polls ~6 actions x 3 devices a frame, and resolving means
 -- an attribute read plus a string split, so the answer is cached until an attribute actually moves.
 local cache: { [string]: { EnumItem } } = {}
+-- Declared alongside `cache` because the invalidation below closes over both.
+local flatBinds: { [string]: { EnumItem } } = {}
 
 local function attrKey(action: string, device: string): string
 	return `{ATTR_PREFIX}{action}_{device}`
@@ -182,6 +184,7 @@ end
 player.AttributeChanged:Connect(function(name: string)
 	if string.sub(name, 1, #ATTR_PREFIX) == ATTR_PREFIX then
 		table.clear(cache)
+		table.clear(flatBinds)
 		fire()
 	end
 end)
@@ -243,13 +246,30 @@ local function itemDown(item: EnumItem): boolean
 	return false
 end
 
--- Polled every kart snapshot: true while ANY bind for the action, on any device, is held.
-function Keybinds.isDown(action: string): boolean
+-- One flat list of every bindable item for an action, across devices. isDown() is polled for ~6
+-- actions per input snapshot and the snapshot is taken every sim tick AND every camera frame, so
+-- walking BINDABLE there meant a per-device string key built and hashed a few hundred times a
+-- second for an answer that only moves when a player rebinds. Dropped with `cache`.
+local function bindsFor(action: string): { EnumItem }
+	local hit = flatBinds[action]
+	if hit then
+		return hit
+	end
+	local out: { EnumItem } = {}
 	for _, device in BINDABLE do
 		for _, item in Keybinds.get(action, device) do
-			if itemDown(item) then
-				return true
-			end
+			table.insert(out, item)
+		end
+	end
+	flatBinds[action] = out
+	return out
+end
+
+-- Polled every kart snapshot: true while ANY bind for the action, on any device, is held.
+function Keybinds.isDown(action: string): boolean
+	for _, item in bindsFor(action) do
+		if itemDown(item) then
+			return true
 		end
 	end
 	return false

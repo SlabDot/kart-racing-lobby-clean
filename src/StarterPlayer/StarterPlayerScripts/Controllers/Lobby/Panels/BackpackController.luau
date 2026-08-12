@@ -343,10 +343,8 @@ function BackpackController:Start()
 		warn("[Backpack] Header.Close missing; panel can only be closed from outside")
 	end
 
-	local backdrop = pathTo(panel, "Backdrop") :: GuiButton?
-	if backdrop then
-		backdrop.Activated:Connect(closeSelf)
-	end
+	-- The backdrop stays a button so it SWALLOWS clicks aimed at the lobby behind it, but it does not
+	-- close: a stray click beside the grid must not throw the panel away. The X is the way out.
 
 	searchBox = pathTo(holder, "SearchBar", "TextBox")
 	if searchBox then

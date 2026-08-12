@@ -27,8 +27,40 @@ local RunService = game:GetService("RunService")
 local Shared = ReplicatedStorage:WaitForChild("Scripts")
 local MathUtil = require(Shared:WaitForChild("Kart"):WaitForChild("Util"):WaitForChild("MathUtil"))
 local SoundKit = require(Shared:WaitForChild("SoundKit"))
+local Import = require(script:FindFirstAncestor("Controllers").Shared.Import)
+local getLocalFocusPosition = Import("RemoteKartView_FocusPosition")
 
 local EngineAudio = {}
+
+-- Volume/PlaybackSpeed are engine property writes, and the smoothing below converges to a value it
+-- then re-writes every frame forever. Below these deltas nothing is audible, so the write is skipped.
+local VOL_EPS = 5e-4
+local PITCH_EPS = 1e-3
+-- Weak-keyed so a detached kart's clones drop out with the sounds themselves.
+local wroteVol: { [Sound]: number } = (setmetatable({}, { __mode = "k" }) :: any)
+local wrotePitch: { [Sound]: number } = (setmetatable({}, { __mode = "k" }) :: any)
+
+local function setVolume(sound: Sound, v: number)
+	local last = wroteVol[sound]
+	if last == nil or math.abs(last - v) > VOL_EPS then
+		wroteVol[sound] = v
+		sound.Volume = v
+	end
+end
+
+local function setPitch(sound: Sound, p: number)
+	local last = wrotePitch[sound]
+	if last == nil or math.abs(last - p) > PITCH_EPS then
+		wrotePitch[sound] = p
+		sound.PlaybackSpeed = p
+	end
+end
+
+-- Out past its rolloff a kart's engine is silent, so the whole eight-layer update for it is dead
+-- work -- and a full grid is mostly out there. Distance is re-checked a few times a second (a kart
+-- crosses the band in far longer than that) and the layers are faded out, not cut, on the way past.
+local AUDIBLE_CHECK_INTERVAL = 0.2
+local AUDIBLE_MARGIN = 20
 
 export type Handle = { detach: () -> () }
 
@@ -241,10 +273,36 @@ function EngineAudio.attach(kartModel: Model, state: any, stats: any, remote: bo
 	local prevOnGround = true
 	local airTime = 0
 	local bound = true
+	local lastAudibleCheck = 0
+	local audible = true
+	local silenced = false
+	local audibleRange = rollMax + AUDIBLE_MARGIN
 	local conn = RunService.Heartbeat:Connect(function(dt)
 		if not bound or not body.Parent then
 			return
 		end
+
+		local clock = os.clock()
+		if clock - lastAudibleCheck >= AUDIBLE_CHECK_INTERVAL then
+			lastAudibleCheck = clock
+			local focus = getLocalFocusPosition()
+			audible = focus == nil or (body.Position - focus).Magnitude <= audibleRange
+		end
+		if not audible then
+			-- One pass to fade the layers out, then nothing until it comes back in range.
+			if silenced then return end
+			silenced = true
+			if idle then setVolume(idle, 0) end
+			if drive then setVolume(drive, 0) end
+			if redline then setVolume(redline, 0) end
+			if air then setVolume(air, 0) end
+			if reverse then setVolume(reverse, 0) end
+			if skid then setVolume(skid, 0) end
+			if ambient then setVolume(ambient, 0) end
+			iVol, dVol, rVol, sVol, rlVol, aVol, amVol = 0, 0, 0, 0, 0, 0, 0
+			return
+		end
+		silenced = false
 		-- Signed: > 0 forward, < 0 reversing.
 		local v = if typeof(state.velocity) == "number" then state.velocity else 0
 		local onGround = state.onGround ~= false
@@ -308,8 +366,8 @@ function EngineAudio.attach(kartModel: Model, state: any, stats: any, remote: bo
 				else 0
 			iVol = iVol + (idleTarget - iVol) * a
 			iPitch = iPitch + ((IDLE_MIN_PITCH + (IDLE_MAX_PITCH - IDLE_MIN_PITCH) * idleFrac) - iPitch) * pa
-			idle.Volume = iVol
-			idle.PlaybackSpeed = iPitch
+			setVolume(idle, iVol)
+			setPitch(idle, iPitch)
 		end
 
 		-- ── Drive layer (high-RPM tone, gear sawtooth) ──────────────────────
@@ -329,8 +387,8 @@ function EngineAudio.attach(kartModel: Model, state: any, stats: any, remote: bo
 			local pTarget = math.min(gearPitch(rpm) + (if boosting then BOOST_PITCH_BONUS else 0), DRIVE_MAX_PITCH)
 			dVol = dVol + (vTarget - dVol) * a
 			dPitch = dPitch + (pTarget - dPitch) * pa
-			drive.Volume = dVol
-			drive.PlaybackSpeed = dPitch
+			setVolume(drive, dVol)
+			setPitch(drive, dPitch)
 		end
 
 		-- ── Redline layer (very top-end — owns the scream above REDLINE_IN_RPM) ─
@@ -342,8 +400,8 @@ function EngineAudio.attach(kartModel: Model, state: any, stats: any, remote: bo
 				+ (if boosting then REDLINE_BOOST_PITCH_BONUS else 0)
 			rlVol = rlVol + (vTarget - rlVol) * a
 			rlPitch = rlPitch + (pTarget - rlPitch) * pa
-			redline.Volume = rlVol
-			redline.PlaybackSpeed = rlPitch
+			setVolume(redline, rlVol)
+			setPitch(redline, rlPitch)
 		end
 
 		-- ── Reverse layer ───────────────────────────────────────────────────
@@ -353,8 +411,8 @@ function EngineAudio.attach(kartModel: Model, state: any, stats: any, remote: bo
 			local pTarget = REVERSE_MIN_PITCH + (REVERSE_MAX_PITCH - REVERSE_MIN_PITCH) * revFrac
 			rVol = rVol + (vTarget - rVol) * a
 			rPitch = rPitch + (pTarget - rPitch) * pa
-			reverse.Volume = rVol
-			reverse.PlaybackSpeed = rPitch
+			setVolume(reverse, rVol)
+			setPitch(reverse, rPitch)
 		end
 
 		-- ── Skid layer ──────────────────────────────────────────────────────
@@ -365,7 +423,7 @@ function EngineAudio.attach(kartModel: Model, state: any, stats: any, remote: bo
 				and math.abs(v) >= MIN_SKID_SPEED_FRAC * topSpeed
 			local target = if skidding then SKID_MAX_VOLUME * gain else 0
 			sVol = sVol + (target - sVol) * a
-			skid.Volume = sVol
+			setVolume(skid, sVol)
 		end
 
 		-- ── Airborne free-rev loop (wheels unloaded → the engine free-revs) ──
@@ -377,8 +435,8 @@ function EngineAudio.attach(kartModel: Model, state: any, stats: any, remote: bo
 			local pTarget = AIR_MIN_PITCH + (AIR_MAX_PITCH - AIR_MIN_PITCH) * math.clamp(rpm, 0, 1)
 			aVol = aVol + (vTarget - aVol) * a
 			aPitch = aPitch + (pTarget - aPitch) * pa
-			air.Volume = aVol
-			air.PlaybackSpeed = aPitch
+			setVolume(air, aVol)
+			setPitch(air, aPitch)
 		end
 
 		-- ── Ambient bed (hover hum / siren) ─────────────────────────────────
@@ -387,7 +445,7 @@ function EngineAudio.attach(kartModel: Model, state: any, stats: any, remote: bo
 			local drivenFrac = math.clamp(math.max(rpm, revFrac) / AMBIENT_RAMP_RPM, 0, 1)
 			local target = (AMBIENT_MIN_VOLUME + (AMBIENT_MAX_VOLUME - AMBIENT_MIN_VOLUME) * drivenFrac) * gain
 			amVol = amVol + (target - amVol) * a
-			ambient.Volume = amVol
+			setVolume(ambient, amVol)
 		end
 	end)
 

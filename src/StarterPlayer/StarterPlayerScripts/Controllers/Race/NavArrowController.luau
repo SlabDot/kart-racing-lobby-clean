@@ -150,6 +150,14 @@ local ARROW_HOLD = 6
 local PULSE_TIME = 0.55
 local BRIGHT_FACTOR = 0.2 -- of the template's authored transparency, i.e. the opaque end of the pulse
 
+-- THE OUTLINE. The template is neon red at 0.3 transparency, which separates cleanly from asphalt and
+-- disappears into a red rock map or a sunlit surface — a guide that only works on some tracks. A
+-- Highlight rim gives it an edge against whatever it happens to be lying on.
+-- Occluded, not AlwaysOnTop: an arrow drawn through the scenery is no longer showing where the road is.
+-- Six of them at most (the lane plus the pointer), well inside Roblox's per-client Highlight budget.
+local OUTLINE_COLOR = Color3.fromRGB(255, 255, 255)
+local OUTLINE_REST = 0.45
+
 -- THE BANNER. Authored art: StarterGui.MatchUI.WrongWay, a full-screen Frame holding `Root` (the box a
 -- designer moves) and the shadow twin Warning[Shadow] > Warning[Text]. Size, font, colour, stroke and
 -- the STRING itself all live in Studio — this file only decides WHEN it is up and flashes it, so
@@ -289,17 +297,18 @@ local function arrowCFrame(pos: Vector3, forward: Vector3, up: Vector3): CFrame
 end
 
 local function pulse(model: Model, index: number)
+	local info = TweenInfo.new(PULSE_TIME, Enum.EasingStyle.Sine, Enum.EasingDirection.InOut, -1, true,
+		index * PULSE_TIME / ARROW_COUNT)
 	for _, part in model:GetDescendants() do
 		if part:IsA("BasePart") then
-			local faint = part.Transparency
-			local tween = TweenService:Create(
-				part,
-				TweenInfo.new(PULSE_TIME, Enum.EasingStyle.Sine, Enum.EasingDirection.InOut, -1, true,
-					index * PULSE_TIME / ARROW_COUNT),
-				{ Transparency = faint * BRIGHT_FACTOR }
-			)
-			tween:Play()
+			TweenService:Create(part, info, { Transparency = part.Transparency * BRIGHT_FACTOR }):Play()
 		end
+	end
+	-- The rim breathes on the same tween, or it sits at full strength around a body that is fading and
+	-- the arrow reads as an empty outline at the bottom of every pulse.
+	local outline = model:FindFirstChildOfClass("Highlight")
+	if outline then
+		TweenService:Create(outline, info, { OutlineTransparency = OUTLINE_REST * BRIGHT_FACTOR }):Play()
 	end
 end
 
@@ -352,6 +361,14 @@ local function newArrow(tpl: Model, index: number, scale: number): Model
 		end
 	end
 	arrow:ScaleTo(scale)
+	local outline = Instance.new("Highlight")
+	outline.Name = "Outline"
+	outline.FillTransparency = 1 -- rim only; the mesh already draws its own body
+	outline.OutlineColor = OUTLINE_COLOR
+	outline.OutlineTransparency = OUTLINE_REST
+	outline.DepthMode = Enum.HighlightDepthMode.Occluded
+	outline.Adornee = arrow
+	outline.Parent = arrow
 	pulse(arrow, index)
 	return arrow
 end

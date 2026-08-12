@@ -391,6 +391,14 @@ BotConfig.Profiles = {
 		-- Spawn order is pad order, and TutorialConfig.BotTeamIds assigns the sides: [1] is the
 		-- player's partner on T1, [2] and [3] are the opposition on T2. The partner is the slower of
 		-- the three on purpose — it is a line to follow, not a rival.
+		-- KARTS ARE PINNED TOO, and they must all differ -- from each other AND from the player's
+		-- TutorialConfig.KartId. Left unset they fall through to BotConfig.KartId, which is a single
+		-- flat kart for the whole game and happens to be the very one the tutorial forces on the
+		-- player: the entire grid turned up in the player's own car. They are also deliberately the
+		-- CHEAP end of the roster (200-700 Volts). A first race showing off Formula and Super Car
+		-- spends the rarest things in the game before the player knows there is anything to earn --
+		-- see TutorialConfig.HiddenKarts, which TutorialService enforces at boot.
+		--
 		-- Racks are PINNED here, not rolled, for the same reason everything else in this mode is: a
 		-- tutorial being tuned has to be the same race twice. Each is boost / assist / fun, and the
 		-- fun slot is what shows a first-timer the game has a roster — but it is chosen to be a
@@ -406,14 +414,14 @@ BotConfig.Profiles = {
 			-- wall lands in the player's path. The wall has no ally filter; it blocks teammates too.
 			-- That is a real obstacle in a first race, not a cosmetic one. Move it to a roster entry
 			-- below (or back to Shockwave) if a beginner keeps hitting it.
-			{ tier = "solid",
+			{ tier = "solid", kartId = "Kart1", -- Toy Car, 200 Volts
 				abilities = { "NitroBoost", "Jump", "BEWARE" } },
 			-- [2] carries the magnet. The shield lesson force-casts it anyway (forceActivate ignores
 			-- what a bot "has"), but a bot that owns the ability it is told to fire is one less thing
 			-- that reads as scripted.
-			{ tier = "ace",
+			{ tier = "ace", kartId = "Kart3", -- Golf Kart, 700 Volts
 				abilities = { "NitroBoost", "Shield", "Magnetizer" } },
-			{ tier = "solid",
+			{ tier = "solid", kartId = "Kart7", -- Truck, 400 Volts
 				abilities = { "NitroBoost", "BalloonBoost", "SlimeThrow" } },
 		},
 	},

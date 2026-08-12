@@ -299,8 +299,8 @@ function KartHUD.attach(state: any, stats: any): Handle
 	-- The nitro ramp, scrolled by `head`. Reading it at (x - head) is what makes the whole band travel:
 	-- every stop shows the colour that was one step behind it a moment ago.
 	-- Which drift paid for the boost that is running, or 0 for a boost from anywhere else (a panel, a
-	-- NitroBoost cast). A tier-3 slide should not cash out in the same blue as a pickup — the flames
-	-- behind the kart already swap to the tier's hue on release, and the bar follows them.
+	-- NitroBoost cast). A drift release reads blue rather than in the speed ramp's hues — the flames
+	-- behind the kart do the same, and the bar follows them. The tier only buys boost time.
 	local releaseTier = 0
 
 	local function nitroColorAt(x: number, head: number): Color3
@@ -428,7 +428,7 @@ function KartHUD.attach(state: any, stats: any): Handle
 		Log.print("[KartHUD] no SpeedBar track under Bar; the drift edge has nowhere to draw")
 	end
 
-	-- The edge's own colour: the NITRO treatment in the tier's two hues — a band that wraps and scrolls
+	-- The edge's own colour: the NITRO treatment in the drift's two hues — a band that wraps and scrolls
 	-- with a hot core riding it, on the same clock the flames use. Built here rather than shared with
 	-- barSequence because that one bakes in the speed scale underneath, which the edge has no business
 	-- wearing.
@@ -481,7 +481,7 @@ function KartHUD.attach(state: any, stats: any): Handle
 	local driftShownAt = 0
 	local edgeClock = 0 -- the scroll is rebuilt on a clock, like the nitro core it borrows from
 
-	-- HOW IT ENDED, in one colour and no words: the tier's own hue when it paid, red when it did not.
+	-- HOW IT ENDED, in one colour and no words: blue when it paid, red when it did not.
 	-- Order matters — a stun also leaves you slow, and reading the speed first would call every crash a
 	-- stall. A tap that never charged says nothing at all.
 	local function driftEnded(speed: number)
@@ -491,7 +491,7 @@ function KartHUD.attach(state: any, stats: any): Handle
 			and speed >= driftMinSpeed * 0.25
 		if paid then
 			verdictColor = select(2, NitroFlames.driftTint(hadTier))
-			releaseTier = hadTier -- the boost this is about to grant wears the tier that earned it
+			releaseTier = hadTier -- non-zero = the boost about to land came from a drift, so it wears blue
 		elseif attempt then
 			verdictColor = DRIFT_FAIL
 		else

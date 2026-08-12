@@ -33,12 +33,14 @@ InputGather.touch = {
 	brake = false,
 	drift = false,
 	slow = false,
+	stickPedals = false, -- throttle/brake come off the joystick's Y axis, not the Gas/Brake buttons
 }
 
--- TOUCH ONLY. Gas and Drift are separate on-screen buttons, so starting a drift means lifting the
--- thumb off the gas — and the sim coasts down the tick throttle drops, which made drifting on a phone
--- cost speed no matter how you did it. Hold the released touch throttle for this long instead. A
--- deliberate slow-down (brake or handbrake, from either source) cuts it immediately.
+-- TOUCH ONLY, and only with the button pad. Gas and Drift are separate on-screen buttons, so starting
+-- a drift means lifting the thumb off the gas — and the sim coasts down the tick throttle drops, which
+-- made drifting on a phone cost speed no matter how you did it. Hold the released touch throttle for
+-- this long instead. A deliberate slow-down (brake or handbrake, from either source) cuts it
+-- immediately, and touch.stickPedals (two-axis joystick) opts out: there the thumb stays on the gas.
 local TOUCH_THROTTLE_GRACE = 1.0
 local touchThrottleUntil = 0
 
@@ -287,7 +289,9 @@ function InputGather.snapshot(): Types.Input
 		slow = slow or t.slow
 
 		local now = os.clock()
-		if t.throttle then
+		if t.stickPedals then
+			touchThrottleUntil = 0
+		elseif t.throttle then
 			touchThrottleUntil = now + TOUCH_THROTTLE_GRACE
 		elseif brake or slow then
 			touchThrottleUntil = 0

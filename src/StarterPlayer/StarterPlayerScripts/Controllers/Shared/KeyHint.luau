@@ -29,7 +29,9 @@
 	    KeyHint.show(...)    HOLD  — the cap sinks and STAYS down. Drift, the rocket-start burnout:
 	                               mechanics that pay out on the release.
 	    KeyHint.press(...)   PRESS — the cap taps and comes straight back up. Casting an ability, which
-	                               fires on the keystroke and does nothing while held.
+	                               fires on the keystroke and does nothing while held. A press row is
+	                               ANSWERED by that keystroke and takes itself down on it, ahead of its
+	                               duration: once the ability is cast the row would just be asking again.
 
 	Getting this wrong is not cosmetic: a first-timer copies the animation, so a cap that sits down over
 	an ability key teaches them to hold something that will never answer. Every cap in a combo presses on
@@ -128,6 +130,11 @@ local shownAt = 0
 local hideAt = 0
 -- Is the current row teaching a PRESS rather than a hold? Set per show; see KeyHint.press.
 local tapMode = false
+-- A PRESS row is answered the instant the player presses it, so it takes itself down instead of
+-- running out its duration. A cap still miming a press over an ability that has already been cast is
+-- asking for it again, and the player presses a second time looking for the acknowledgement.
+local dismissOnPress = false
+local inputConn: RBXScriptConnection? = nil
 -- A SECOND step, swapped in once every cap in the current row is genuinely held. This is how a combo
 -- is taught one key at a time: the gas on its own, then the gas plus the handbrake once the gas is
 -- actually down. Driven off the same live input the caps already mirror, so "they are doing it" and
@@ -182,6 +189,40 @@ local function isHeld(a: string): boolean
 		end
 	end
 	return false
+end
+
+-- Did this input just fire one of the actions the row is showing? Compared against the binds for the
+-- ACTIVE device, so this answers for a keyboard key and a pad button through the same path (IsKeyDown
+-- cannot see a pad, which is why the mirroring above is keyboard-only).
+local function rowPressedBy(input: InputObject): boolean
+	local device = InputMode.bindDevice()
+	for _, action in capActions do
+		for _, item in Keybinds.get(action, device) do
+			if item == input.KeyCode or item == input.UserInputType then
+				return true
+			end
+		end
+	end
+	return false
+end
+
+local function watchForPress()
+	if inputConn then
+		return
+	end
+	inputConn = UserInputService.InputBegan:Connect(function(input: InputObject)
+		if not dismissOnPress then
+			return
+		end
+		-- Typing "q" in chat is not casting anything.
+		if UserInputService:GetFocusedTextBox() then
+			return
+		end
+		if rowPressedBy(input) then
+			Log.printf("[KeyHint] %s ANSWERED; taking the row down", signature)
+			KeyHint.hide()
+		end
+	end)
 end
 
 local function newCap(parent: Frame, order: number): Cap
@@ -548,6 +589,9 @@ end
 local function showRow(a: string | { any }, seconds: number?, releaseList: { string }?,
 	nextStep: { actions: any, release: { string }? }?, tap: boolean?): boolean
 	tapMode = tap == true
+	-- Only a PRESS row is answered by a keystroke. A hold row's keystroke is the START of what it is
+	-- teaching, and it has its own ending: the release caps, or the next step in `pending`.
+	dismissOnPress = tapMode
 	local groups = toGroups(a)
 	if #groups == 0 then
 		return false
@@ -640,6 +684,9 @@ local function showRow(a: string | { any }, seconds: number?, releaseList: { str
 	if not conn then
 		conn = RunService.RenderStepped:Connect(step)
 	end
+	if dismissOnPress then
+		watchForPress()
+	end
 	return true
 end
 
@@ -660,6 +707,11 @@ end
 function KeyHint.hide()
 	hideAt = 0
 	pending = nil
+	dismissOnPress = false
+	if inputConn then
+		inputConn:Disconnect()
+		inputConn = nil
+	end
 	if row then
 		(row :: Frame).Visible = false
 	end

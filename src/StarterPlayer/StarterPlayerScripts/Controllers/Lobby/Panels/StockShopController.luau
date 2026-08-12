@@ -6,9 +6,10 @@
 	Registered with MenuManager as "StockShop" in the "panel" group. Layout lives in Studio.
 
 	The rotating shelf (StockShopService) no longer decides what is LISTED, only what VOLTS can buy
-	today: those cards read IN STOCK! and everything else reads NOT IN STOCK! and sells for Robux
-	alone. That split is also what the server can honour -- a Volts buy is keyed by shelf slot, which
-	an off-shelf ability doesn't have, while a Robux product is never rotated.
+	today: an off-shelf card greys its Volts button to NO STOCK and sells for Robux alone. That split
+	is also what the server can honour -- a Volts buy is keyed by shelf slot, which an off-shelf
+	ability doesn't have, while a Robux product is never rotated. One button says all three things a
+	card can say (a price / NO STOCK / OWNED); there is no separate stock badge or OWNED plate.
 
 	The wall is ordered by RARITY alone, shelved or not: the badge and the live BUY button say which
 	cards today's shelf is offering, and sorting on that as well tore the tiers apart.
@@ -44,7 +45,6 @@ local Notice = require(SharedUI:WaitForChild("Notice"))
 local Money = require(SharedUI:WaitForChild("Money"))
 local Telemetry = require(SharedUI:WaitForChild("Telemetry"))
 local UiSound = require(SharedUI:WaitForChild("UiSound"))
-local RarityText = require(SharedUI:WaitForChild("RarityText"))
 local StateArt = require(SharedUI:WaitForChild("StateArt"))
 local AbilityCard = require(SharedUI:WaitForChild("AbilityCard"))
 local IconBadge = require(SharedUI:WaitForChild("IconBadge"))
@@ -57,9 +57,20 @@ local TOGGLE_KEY = Enum.KeyCode.U
 local BUY_CUE = "Purchase"
 local DENY_CUE = "Ability Denied"
 local CARD_STAGGER = 0.05 -- seconds between card fade-ins
--- Flat, not the sheet's raked rim angle: the card's tier line is one short word in a tight slot, and
--- the ramp read as a diagonal wash across it rather than as the tier. Colours are still the sheet's.
-local RARITY_ROTATION = 0
+-- Longest the wall may stay hidden waiting for the description fit before it shows anyway.
+local REVEAL_DEADLINE = 0.5
+
+-- One card's four rhythms, deliberately mismatched (see paintCard). Amplitude falls as the lit area
+-- grows: the body is the whole card, so it gets the smallest slide and the longest period -- at the
+-- tier word's settings the background was the only thing anyone could look at.
+local BODY_SHINE = { amount = 0.11, period = 7.2 }
+local TIER_SHINE = { amount = 0.3, period = 2.4 }
+-- The buttons SWIRL where everything else shines. Their fills are asymmetric plates (the buy button's
+-- green runs pale -> green -> dark), and sliding an asymmetric ramp drags its dark end across the plate
+-- and parks it there -- which is what made the green read wrong. Turning the angle keeps every stop on
+-- the button and just moves where the light falls.
+local BUTTON_SWIRL = { arc = 22, period = 4.1 }
+local ICON_GLOSS = { mult = 1.05, period = 5.5 }
 local URGENT_RESET = 5 * 60 -- the clock icon starts breathing inside this many seconds of the reset
 
 -- An owned card's body wears this over its tier art: the ramp, the rim and the halo all stay, just
@@ -92,38 +103,68 @@ local builtOn: string? = nil
 -- Keyed by ability, not by shelf slot: most cards on the wall have no slot at all now, and the ones
 -- that do get a different one every rotation.
 local entries: { any } = {}
+-- The CURRENT offer per ability, refreshed every render. A card's handlers read THIS rather than
+-- closing over the offer they were cloned with: slot, price and stock all move on a rotation, and a
+-- closure captured at clone time is the whole reason the wall used to be thrown away and rebuilt every
+-- cycle. The catalogue itself only changes when an ability is added to the game.
+local live: { [string]: any } = {}
+-- abilityId -> unbind, while that card's Volts button is actually pressable. bindButton FORCES Active
+-- back on, so a dead button must be unbound rather than merely disabled -- and now that a rotation no
+-- longer rebuilds the wall, that binding has to come and go with the shelf.
+local buyHover: { [string]: () -> () } = {}
 local cards: { [string]: Frame } = {} -- abilityId -> the authored Unit clone
 local ownedSeen: { [string]: boolean } = {} -- abilityId -> owned last paint, so only the FLIP celebrates
 local shines: { [string]: { rarity: string?, stop: () -> () } } = {}
+-- What the last completed description fit was measured against. The search costs ~6 frames of stepped
+-- TextSize, so re-running it for a repaint that changed neither the strings nor the box (a coin change
+-- repaints every card) is pure visible churn. Cleared by clearCards; see fitDescriptions.
+local fittedOn: string? = nil
 local stopClockPulse: (() -> ())? = nil
 local clockIcon: GuiObject? = nil
-local headerStars: { GuiObject } = {}
+local headerFrame: GuiObject? = nil
 
-local setText = ShadowText.set
+local setText = ShadowText.set -- the countdown is the one shadow twin left on this panel
 
--- The buy button lays its mark and its price out as two children of one UIListLayout, so the Volts
--- bolt goes in the authored Icon SLOT rather than being parked over the digits (IconBadge.prefix,
--- which is for the price slots that ship as a single "⚡ 900" string). Painted from IconConfig all
--- the same, so the bolt on a card and the one in the lobby balance pill stay the same piece of art.
-local function setVolts(button: GuiObject, text: string, showMark: boolean)
-	setText(button:FindFirstChild("Price[Shadow]"), text) -- both halves of the shadow twin
-	local mark = button:FindFirstChild("Icon")
-	if mark and mark:IsA("ImageLabel") then
-		IconBadge.apply(mark, IconConfig.VOLTS, IconConfig.VOLTS_GLYPH)
-		mark.Visible = showMark
+local function setLabel(node: Instance?, value: string)
+	if node and node:IsA("TextLabel") then
+		node.Text = value
 	end
 end
 
--- An off-shelf card keeps its Volts button rather than dropping it: a button you can see you can't
--- press says more than one that vanished. It reads NO STOCK instead of a price nothing can charge
--- today (see setVolts at the call site). The button ships BOTH
--- looks as named gradients (green Stock / grey NoStock), so this switches rather than derives one.
--- Active is what actually blocks a GuiButton, and the hover binding is simply never attached to a
--- button that can't fire, because UIAnim.bindButton forces Active back on.
-local function setBuyState(button: GuiButton, shelved: boolean)
-	StateArt.toggle(button, shelved, "Stock", StateArt.NO_STOCK)
-	button.Active = shelved
-	button.AutoButtonColor = shelved
+-- One button carries all three answers the card can give -- a price, NO STOCK, or OWNED -- because the
+-- OWNED plate that used to sit beside it is gone. The bolt + digits and the word share a UIListLayout
+-- slot, so exactly ONE of them may be visible: both on screen lays them out side by side.
+--
+-- An off-shelf card keeps the button rather than dropping it: a button you can see you can't press says
+-- more than one that vanished. It ships BOTH looks as named gradients (green Stock / grey NoStock), so
+-- this switches rather than derives one. Active is what actually blocks a GuiButton, and the hover
+-- binding is simply never attached to a button that can't fire (UIAnim.bindButton forces Active on).
+local function paintBuy(button: GuiObject, owned: boolean, shelved: boolean, volts: number)
+	local live = not owned and shelved
+	local price = button:FindFirstChild("Price")
+	if price and price:IsA("TextLabel") then
+		price.Visible = live
+		price.Text = Money.volts(volts)
+	end
+	-- The bolt goes in the authored Icon SLOT rather than being parked over the digits (IconBadge.prefix,
+	-- which is for price slots that ship as a single "⚡ 900" string). From IconConfig all the same, so
+	-- the bolt on a card and the one in the lobby balance pill stay the same piece of art.
+	local mark = button:FindFirstChild("Icon")
+	if mark and mark:IsA("ImageLabel") then
+		IconBadge.apply(mark, IconConfig.VOLTS, IconConfig.VOLTS_GLYPH)
+		mark.Visible = live
+	end
+	local word = button:FindFirstChild("OwnedText")
+	if word and word:IsA("TextLabel") then
+		word.Visible = not live
+		word.Text = if owned then StockText.OWNED else StockText.NO_STOCK_SHORT
+	end
+	StateArt.toggle(button, live, "Stock", StateArt.NO_STOCK)
+	if button:IsA("GuiButton") then
+		local b = button :: GuiButton
+		b.Active = live
+		b.AutoButtonColor = live
+	end
 end
 
 local function countdownText(secondsLeft: number): string
@@ -186,12 +227,10 @@ local function paintCard(offer: any)
 		local base = card:GetAttribute(BODY_BASE)
 		body.ImageColor3 = if owned then OWNED_TINT else (if typeof(base) == "Color3" then base else Color3.new(1, 1, 1))
 	end
-	-- The halo behind the card ships both looks on the newer tiers; the older ones carry a single
-	-- unnamed gradient and simply have nothing to switch.
 	StateArt.toggle(card:FindFirstChild("Glow"), owned, "Owned", "Normal")
 
-	setText(body:FindFirstChild("Title[Shadow]"), if ability then ability.Name else offer.abilityId)
-	setText(body:FindFirstChild("Desc[Shadow]"), if ability then ability.Description else "")
+	setLabel(body:FindFirstChild("Title"), if ability then ability.Name else offer.abilityId)
+	setLabel(body:FindFirstChild("Description"), if ability then ability.Description else "")
 
 	-- The base ability's own art, deliberately not AbilityIcon's skin-aware answer: this card sells the
 	-- ability, so showing a skin the player happens to have equipped would advertise the wrong thing.
@@ -208,40 +247,87 @@ local function paintCard(offer: any)
 	-- came off the right one, so the body ramp, the halo behind it and the rim are the design's own --
 	-- overwriting them from RarityConfig would throw away the four cards the sheet was drawn for.
 	--
-	-- Lit the same way the in-race ability bar is (AbilityCard.dress): the tier ramp slides along its own
-	-- angle, staggered per card. Restarted only when the tier changes -- a repaint for a coin change
-	-- would otherwise reset every card's shimmer to the top of its cycle.
-	local bodyGradient = body:FindFirstChildOfClass("UIGradient")
-	local shine = shines[offer.abilityId]
-	if bodyGradient and (shine == nil or shine.rarity ~= tier) then
-		if shine then
-			shine.stop()
-		end
-		shines[offer.abilityId] = {
-			rarity = tier,
-			stop = UIAnim.shine({ bodyGradient }, { phase = AbilityCard.phaseFor(card.LayoutOrder) }),
-		}
-	end
-	-- Names the tier in the garage's own treatment (RarityText paints the sheet's rim ramp over white),
-	-- so a card here and a card in the garage read as the same design rather than two takes on rarity.
+	-- Only the WORD, never its gradient: each tier's card ships its own drawn shine on this label, same
+	-- as the body ramp. A card borrowed from a lower tier (see templateFor) therefore names its real tier
+	-- in the borrowed tier's colours, which is the same trade the body art already makes.
 	local rarityLabel = body:FindFirstChild("Rarity")
 	if rarityLabel and rarityLabel:IsA("TextLabel") then
 		rarityLabel.Text = tostring(tier or "")
-		RarityText.paint(rarityLabel, tier, RARITY_ROTATION)
 	end
 
-	-- Owned is the OWNED plate's line to say now, so the badge stands down rather than printing the word
-	-- a second time. Otherwise it answers the one question the wall has to: is this on today's shelf?
-	-- Written on EVERY paint, hidden or not. Skipping the owned case left the badge holding whatever it
-	-- was cloned with -- and the template ships its two halves disagreeing ("IN STOCK!" over
-	-- "NO STOCK!"), which is one unpainted frame away from being a visible ghost.
-	local badge = body:FindFirstChild("Stock[Shadow]")
-	if badge and badge:IsA("GuiObject") then
-		badge.Visible = not owned
-		setText(badge, StockText.readout(owned, offer.shelved))
-		-- The badge's own two-state pair, cloned from the garage's "No stock!" readout so the same answer
-		-- is the same red in both places. Switched, never written: the colours live in the design.
-		StateArt.toggle(badge, StockText.isPositive(owned, offer.shelved), StateArt.IN_STOCK, StateArt.OUT_STOCK)
+	-- Lit the same way the in-race ability bar is (AbilityCard.dress): a tier ramp slides along its own
+	-- angle, staggered per card. Restarted only when the tier changes -- a repaint for a coin change
+	-- would otherwise reset every card's shimmer to the top of its cycle.
+	--
+	-- Split across FOUR rhythms rather than driven as one group. Two reasons: the body is most of the
+	-- card's area, so movement that reads as "lit" on the tier word reads as the whole card sloshing at
+	-- the same amplitude; and a card whose parts all turn together reads as one looping sheet rather
+	-- than as light crossing it (the same argument swirl() makes about composing periods).
+	local shine = shines[offer.abilityId]
+	if shine == nil or shine.rarity ~= tier then
+		if shine then
+			shine.stop()
+		end
+		local phase = AbilityCard.phaseFor(card.LayoutOrder)
+		local stops: { () -> () } = {}
+		local function light(gradients: { UIGradient }, motion: { amount: number, period: number })
+			if #gradients > 0 then
+				table.insert(stops, UIAnim.shine(gradients, { amount = motion.amount, period = motion.period, phase = phase }))
+			end
+		end
+
+		local bodyGradient = body:FindFirstChildOfClass("UIGradient")
+		light(if bodyGradient then { bodyGradient } else {}, BODY_SHINE)
+
+		-- The halo behind the card and the white flash drawn into the rarity word: where the movement
+		-- actually reads. The Glow ships two (Owned/Normal) and only one is ever enabled -- both are
+		-- driven so the shine survives the ownership flip without being restarted.
+		local tierLit: { UIGradient } = {}
+		local wordGradient = rarityLabel and rarityLabel:FindFirstChildOfClass("UIGradient")
+		if wordGradient then
+			table.insert(tierLit, wordGradient)
+		end
+		local glow = card:FindFirstChild("Glow")
+		for _, g in if glow then glow:GetChildren() else {} do
+			if g:IsA("UIGradient") then
+				table.insert(tierLit, g)
+			end
+		end
+		light(tierLit, TIER_SHINE)
+
+		-- Each button's own FILL only. Its strokes and price label carry gradients too, and moving those
+		-- alongside made the button look like it was melting rather than catching light.
+		local buttonLit: { UIGradient } = {}
+		local holder = body:FindFirstChild("ButtonsHolder")
+		for _, b in if holder then holder:GetChildren() else {} do
+			if b:IsA("GuiButton") then
+				for _, g in b:GetChildren() do
+					if g:IsA("UIGradient") then
+						table.insert(buttonLit, g)
+					end
+				end
+			end
+		end
+		if #buttonLit > 0 then
+			table.insert(stops, UIAnim.swirl(buttonLit, { arc = BUTTON_SWIRL.arc, period = BUTTON_SWIRL.period, phase = phase }))
+		end
+
+		-- The gloss sitting BEHIND the ability icon (ZIndex -1). It has no gradient to slide, so it
+		-- breathes instead -- slowest of the four, because it is the one thing directly under the art the
+		-- card is selling.
+		local gloss = iconHolder and iconHolder:FindFirstChild("Shine")
+		if gloss and gloss:IsA("GuiObject") then
+			table.insert(stops, UIAnim.pulse(gloss :: GuiObject, ICON_GLOSS.mult, ICON_GLOSS.period))
+		end
+
+		shines[offer.abilityId] = {
+			rarity = tier,
+			stop = function()
+				for _, s in stops do
+					s()
+				end
+			end,
+		}
 	end
 
 	local buttons = body:FindFirstChild("ButtonsHolder")
@@ -249,55 +335,46 @@ local function paintCard(offer: any)
 		return
 	end
 
-	-- The holder ships TWO authored rows sharing layout slots 0 and 1, and ownership picks which one the
-	-- card wears: unowned is BUY + Robux + the icon-only gift button, owned is the grey OWNED plate +
-	-- the wide worded gift button. Owning it is no longer written into the buy button -- OWNED is its
-	-- own drawn plate, so nothing here recolours or relabels a price.
 	local price = robuxFor(offer.abilityId)
 
 	-- Volts buy ONLY what the rotation is offering today: that is the whole point of the shelf, and it
 	-- is also the only half the server can honour -- StockBuyRequest is keyed by shelf slot, and an
 	-- ability that isn't on it has none. Robux is unrotated, so the rest of the wall stays purchasable.
-	-- Off-shelf the button stays on screen reading NO STOCK, greyed and inert.
+	-- Off-shelf the button stays on screen reading NO STOCK, greyed and inert; owned, it reads OWNED.
 	local volts = buttons:FindFirstChild("BuyButton")
 	if volts and volts:IsA("GuiObject") then
-		volts.Visible = not owned and offer.volts > 0
-		setVolts(volts, if offer.shelved then tostring(offer.volts) else StockText.NO_STOCK_SHORT, offer.shelved)
-		if volts:IsA("GuiButton") then
-			setBuyState(volts, offer.shelved)
+		volts.Visible = offer.volts > 0
+		-- The hover binding tracks the shelf, because a rotation repaints this card rather than rebuilding
+		-- it. Bound BEFORE paintBuy: bindButton forces Active on, so paintBuy's Active write has to be the
+		-- last one, and an unbound button must be left inert rather than merely un-hovering.
+		local live_ = not owned and offer.shelved
+		local stop = buyHover[offer.abilityId]
+		if live_ and not stop and volts:IsA("GuiButton") then
+			buyHover[offer.abilityId] = UIAnim.bindButton(volts :: GuiButton)
+		elseif not live_ and stop then
+			stop()
+			buyHover[offer.abilityId] = nil
 		end
+		paintBuy(volts, owned, offer.shelved, offer.volts)
 	end
 	local robux = buttons:FindFirstChild("Buy2Button")
 	if robux and robux:IsA("GuiObject") then
 		robux.Visible = not owned and price ~= nil
 		if price then
-			setText(robux:FindFirstChild("Price[Shadow]"), Money.robux(price))
+			setLabel(robux:FindFirstChild("Price"), Money.robux(price))
 		end
 	end
-	local plate = buttons:FindFirstChild("Owned")
-	if plate and plate:IsA("GuiObject") then
-		plate.Visible = owned
-		setText(plate:FindFirstChild("Price[Shadow]"), StockText.OWNED)
-	end
-	-- A gift is a Robux purchase of the "Gift: <product>" twin, so BOTH gift buttons live and die with
-	-- the Robux price: no product to buy, nothing to gift. Owning the ability changes only which one is
-	-- on screen -- the gift is for someone else either way, and the owned row has the width to say so.
+	-- A gift is a Robux purchase of the "Gift: <product>" twin, so it lives and dies with the Robux
+	-- price: no product to buy, nothing to gift. Owning the ability is NOT a reason to hide it -- the
+	-- gift is for someone else either way.
 	local gift = buttons:FindFirstChild("GiftButton")
 	if gift and gift:IsA("GuiObject") then
-		gift.Visible = not owned and price ~= nil
-	end
-	local giftWide = buttons:FindFirstChild("GiftButtonSecond")
-	if giftWide and giftWide:IsA("GuiObject") then
-		giftWide.Visible = owned and price ~= nil
-		if price then
-			setText(giftWide:FindFirstChild("Price[Shadow]"), `Gift ({Money.robux(price)})`)
-		end
+		gift.Visible = price ~= nil
 	end
 
-	-- The overlay stamps the icon column as yours instead of covering the card, which is what lets the
-	-- price row underneath keep talking. The newer tiers hang it off Body so it can span the whole
-	-- column; the older ones keep it inside the icon holder.
-	local ownedFrame = body:FindFirstChild("OwnedFrame") or (iconHolder and iconHolder:FindFirstChild("OwnedFrame"))
+	-- The overlay stamps the card as yours instead of covering it, which is what lets the price row
+	-- underneath keep talking.
+	local ownedFrame = body:FindFirstChild("OwnedFrame")
 	if ownedFrame and ownedFrame:IsA("GuiObject") then
 		-- Celebrate the flip, not the state: a repaint for someone else's purchase must not re-punch
 		-- every card the player already owns. The stamp POPS on (it is arriving, not already there --
@@ -305,8 +382,8 @@ local function paintCard(offer: any)
 		-- it kicks so the eye lands on the new word, and the card's rim flashes its tier.
 		if owned and ownedSeen[offer.abilityId] == false then
 			UIAnim.popIn(ownedFrame)
-			if plate and plate:IsA("GuiObject") and plate.Visible then
-				UIAnim.punch(plate, 1.12)
+			if volts and volts:IsA("GuiObject") and volts.Visible then
+				UIAnim.punch(volts, 1.12)
 			end
 			UIAnim.flash(card, rarityColor)
 		else
@@ -347,13 +424,15 @@ local function catalogue(): { any }
 	return out
 end
 
--- What the built wall is standing on. A cycle flip hands each card a different slot and moves which
--- BUY buttons are live -- and a live button is bound at CLONE time -- so that has to force a rebuild.
+-- What the built wall is STRUCTURALLY standing on: which abilities, at which tier. Deliberately NOT the
+-- shelf. Slot, price and stock all move every rotation, and re-cloning twelve cards for that threw away
+-- the scroll position, the fitted text size and every running shine -- to end up at the same twelve
+-- cards. Those are repainted now (see `live`), so this only changes when the game gains an ability.
 -- Nothing the player owns or wears is in here: the wall is the same for everyone.
 local function signature(list: { any }): string
 	local parts = table.create(#list)
 	for i, offer in list do
-		parts[i] = `{offer.abilityId}:{offer.rarity}:{offer.slot or 0}`
+		parts[i] = `{offer.abilityId}:{offer.rarity}`
 	end
 	return table.concat(parts, "|")
 end
@@ -390,8 +469,16 @@ local function clearCards()
 			child:Destroy()
 		end
 	end
+	for _, stop in buyHover do
+		stop() -- the buttons are about to be destroyed; their hover springs must not outlive them
+	end
+	table.clear(buyHover)
 	table.clear(cards)
 	table.clear(ownedSeen)
+	-- The rebuild clones fresh labels back at their authored TextScaled, so the previous fit describes
+	-- nothing on screen any more -- and an identical wall would otherwise match the cache key and skip
+	-- the search that has to run.
+	fittedOn = nil
 end
 
 -- Only Rare..Mythic are drawn, and that is the whole wall: a Common ability is a starter, costs 0
@@ -418,6 +505,36 @@ local function templateFor(tier: string?): Frame
 	return (best or floor) :: Frame
 end
 
+-- Every string the template ships is the DESIGNER's, not this player's: a name, a lorem description, a
+-- placeholder price. Emptied on the clone so the worst a card can ever show is a blank slot rather than
+-- the wrong ability -- paintCard fills all of them a few lines later, and a label it does not reach is
+-- one nothing knows how to fill.
+local COPY = { "Title", "Description", "Rarity" }
+
+local function blankCopy(card: Frame)
+	local body = card:FindFirstChild("Body")
+	if not body then
+		return
+	end
+	for _, name in COPY do
+		local label = body:FindFirstChild(name)
+		if label and label:IsA("TextLabel") then
+			label.Text = ""
+		end
+	end
+	local holder = body:FindFirstChild("ButtonsHolder")
+	for _, b in if holder then holder:GetChildren() else {} do
+		if b:IsA("GuiButton") then
+			for _, name in { "Price", "OwnedText" } do
+				local label = b:FindFirstChild(name)
+				if label and label:IsA("TextLabel") then
+					label.Text = ""
+				end
+			end
+		end
+	end
+end
+
 -- No `shelf` requirement: the catalogue is known from config alone, so the wall is populated on the
 -- first open rather than sitting empty for a round trip. Everything reads NOT IN STOCK until the
 -- server's shelf lands, which is the truthful answer while we don't know one.
@@ -430,7 +547,7 @@ local function build(ordered: { any })
 	for rank, offer in entries do
 		local card = templateFor(offer.rarity):Clone()
 		card.Name = "Unit" -- what clearCards sweeps; the authored names are per tier
-		ShadowText.pin(card) -- a shadow sized differently from its text wraps differently; see ShadowText
+		blankCopy(card)
 		card.Visible = true
 		card.LayoutOrder = rank
 		local body = card:FindFirstChild("Body")
@@ -440,53 +557,46 @@ local function build(ordered: { any })
 		local buttons = body and body:FindFirstChild("ButtonsHolder")
 		local volts = buttons and buttons:FindFirstChild("BuyButton")
 		local robux = buttons and buttons:FindFirstChild("Buy2Button")
+		-- The one field that CAN'T move under a card: which ability it is. Everything else comes from
+		-- `live` at press time.
+		local abilityId = offer.abilityId
 		local function chooseRecipient()
-			local ability = AbilityConfigs.get(offer.abilityId)
+			local ability = AbilityConfigs.get(abilityId)
 			UiSound.play(UiSound.TICK, 0.3, 1.35)
-			GiftPickerController.Choose(`Gift {if ability then ability.Name else offer.abilityId}`, function(userId)
-				Telemetry.step("Purchase", "ItemViewed", { itemId = offer.abilityId })
-				Monetization:GiftProduct(userId, ShopConfig.giftName(CatalogKinds.productName("Abilities", offer.abilityId)))
+			GiftPickerController.Choose(`Gift {if ability then ability.Name else abilityId}`, function(userId)
+				Telemetry.step("Purchase", "ItemViewed", { itemId = abilityId })
+				Monetization:GiftProduct(userId, ShopConfig.giftName(CatalogKinds.productName("Abilities", abilityId)))
 			end)
 		end
 		local gift = buttons and buttons:FindFirstChild("GiftButton")
 		if gift and gift:IsA("GuiButton") then
-			-- The new cards ship a real icon slot (IconImage) for this button; older ones carried a 🎁
-			-- glyph in the price label, where the image goes on as an overlay instead. Either way the
-			-- mark comes from IconConfig, so the gift icon is the same art here as everywhere else.
-			local giftLabel = gift:FindFirstChild("IconImage") or gift:FindFirstChild("Price[Shadow]")
-			IconBadge.apply(giftLabel :: any, IconConfig.GIFT, "🎁")
+			-- The mark comes from IconConfig, so the gift icon is the same art here as everywhere else.
+			IconBadge.apply(gift:FindFirstChild("IconImage") :: any, IconConfig.GIFT, "🎁")
 			UIAnim.bindButton(gift)
 			gift.Activated:Connect(chooseRecipient)
 		end
-		-- The owned row's wide twin. Same gift, no mark stamped on it: its label already says the word
-		-- and the price, and the icon would land on top of them.
-		local giftWide = buttons and buttons:FindFirstChild("GiftButtonSecond")
-		if giftWide and giftWide:IsA("GuiButton") then
-			UIAnim.bindButton(giftWide)
-			giftWide.Activated:Connect(chooseRecipient)
-		end
-		-- Bound only when the card is actually buyable with Volts. Not a style choice: bindButton FORCES
-		-- Active back on, so binding a dead button and disabling it afterwards would revive it on the
-		-- first hover. Shelf membership only changes on a cycle flip, which rebuilds the wall anyway.
-		if volts and volts:IsA("GuiButton") and offer.shelved then
-			UIAnim.bindButton(volts)
+		-- Connected once and kept for the card's life; the HOVER binding is what comes and goes with the
+		-- shelf (see paintCard). Every field it acts on is read from `live` at press time, because the
+		-- offer this closure was built with is one rotation from being wrong.
+		if volts and volts:IsA("GuiButton") then
 			volts.Activated:Connect(function()
-				if not offer.slot then
-					return -- the shelf moved under us; the server has no slot to sell
+				local now = live[abilityId]
+				if not (now and now.slot) then
+					return -- off the shelf; the server has no slot to sell
 				end
-				-- The button no longer disappears when you own the ability, it turns into the OWNED plate --
-				-- and setBuyState's Active false doesn't hold, because the hover binding above forces Active
-				-- back on. So ownership is checked here, where it can't be undone.
-				if GarageData.owns("Abilities", offer.abilityId) then
+				-- The button no longer disappears when you own the ability, it relabels itself OWNED -- and
+				-- paintBuy's Active false doesn't hold, because the hover binding forces Active back on. So
+				-- ownership is checked here, where it can't be undone.
+				if GarageData.owns("Abilities", abilityId) then
 					return
 				end
-				Telemetry.step("Purchase", "ItemViewed", { itemId = offer.abilityId })
-				if GarageData.coins() < offer.volts then
+				Telemetry.step("Purchase", "ItemViewed", { itemId = abilityId })
+				if GarageData.coins() < now.volts then
 					UiSound.play(DENY_CUE, 0.35, 0.9)
 					return Notice.fail(REFUSAL["not-enough-volts"])
 				end
 				UiSound.play(UiSound.TICK, 0.3, 1.35)
-				Network:FireServer("StockBuyRequest", offer.slot)
+				Network:FireServer("StockBuyRequest", now.slot)
 			end)
 		end
 		if robux and robux:IsA("GuiButton") then
@@ -494,39 +604,24 @@ local function build(ordered: { any })
 			robux.Activated:Connect(function()
 				-- bindButton forces Active back on at the first hover, so an owned ability is refused
 				-- here rather than by the Active false paintCard writes.
-				if GarageData.owns("Abilities", offer.abilityId) then
+				if GarageData.owns("Abilities", abilityId) then
 					return
 				end
-				Telemetry.step("Purchase", "ItemViewed", { itemId = offer.abilityId })
+				Telemetry.step("Purchase", "ItemViewed", { itemId = abilityId })
 				UiSound.play(UiSound.TICK, 0.3, 1.35)
-				Monetization:PromptCatalog("Abilities", offer.abilityId)
+				Monetization:PromptCatalog("Abilities", abilityId)
 			end)
 		end
-		card.Parent = scroll
+		-- PAINTED BEFORE IT IS PARENTED. The clone carries the designer's placeholder copy ("Ability
+		-- Power", the lorem description, a 399 price), so a card that enters the tree unpainted shows
+		-- somebody else's ability until the paint pass reaches it -- on the first open, and again every
+		-- time a shelf flip rebuilds the wall under an open panel. render() repaints it a moment later;
+		-- paintCard is idempotent, so the second pass costs a few writes and nothing else.
 		cards[offer.abilityId] = card
+		paintCard(offer)
+		card.Parent = scroll
 	end
 	builtOn = signature(entries)
-end
-
--- Cards FADE in, staggered, and are never scaled: they are UIListLayout children, so a scaling card
--- shoves the ones under it and the shelf squirms while it opens (the same reason TasksPanel fades its
--- rows). Fading the card means fading its subtree, so this runs after the panel is populated.
-local function staggerCards()
-	local ordered: { Frame } = {}
-	for _, card in cards do
-		table.insert(ordered, card)
-	end
-	table.sort(ordered, function(a, b)
-		return a.LayoutOrder < b.LayoutOrder
-	end)
-	for i, card in ordered do
-		UIAnim.fadeTree(card, 1, 0)
-		task.delay(CARD_STAGGER * (i - 1), function()
-			if card.Parent then
-				UIAnim.fadeTree(card, 0, 0.16)
-			end
-		end)
-	end
 end
 
 -- ONE description size for the whole wall. TextScaled sizes each card to its OWN string, so a
@@ -535,36 +630,75 @@ end
 -- measures it (TextFits, which is answered by the renderer a frame after the write) -- wrapping does
 -- not follow character counts, so a guess from string length is wrong on exactly the long ones.
 local DESC_MIN, DESC_MAX = 8, 42
+-- A panel shown this frame has no geometry yet. Waiting a few frames for the layout beats bailing:
+-- the search that bails runs later off the AbsoluteSize connection, which is AFTER the wall is on
+-- screen, and the player watches it resize.
+local FIT_GEOMETRY_FRAMES = 6
 local fitToken = 0
+-- Everyone waiting for the wall to reach its final size. Held in ONE list rather than per-search
+-- because a search can be superseded before it finishes -- the panel gaining geometry on open fires the
+-- resize watcher, which starts a newer search over the top of the one the reveal is waiting on. The
+-- newer search flushes the list, so a waiter is never stranded by being handed off.
+local fitWaiters: { () -> () } = {}
+
+local function flushFitWaiters()
+	if #fitWaiters == 0 then
+		return
+	end
+	local waiting = fitWaiters
+	fitWaiters = {}
+	for _, fn in waiting do
+		task.spawn(fn) -- one bad waiter must not strand the rest
+	end
+end
 
 local function descLabels(): { TextLabel }
 	local labels: { TextLabel } = {}
 	for _, card in cards do
 		local body = card:FindFirstChild("Body")
-		local shadow = body and body:FindFirstChild("Desc[Shadow]")
-		if shadow and shadow:IsA("TextLabel") then
-			table.insert(labels, shadow)
-			-- Both halves, at the same size: the twin only reads as a shadow while it wears the same
-			-- metrics as its text.
-			local inner = shadow:FindFirstChild("Desc[Text]")
-			if inner and inner:IsA("TextLabel") then
-				table.insert(labels, inner)
-			end
+		local desc = body and body:FindFirstChild("Description")
+		if desc and desc:IsA("TextLabel") then
+			table.insert(labels, desc)
 		end
 	end
 	return labels
 end
 
-local function fitDescriptions()
+-- `onDone` fires once the wall is at its final size -- including the paths that do no work at all, so a
+-- caller can hold the reveal behind it without ever stranding the cards invisible.
+local function fitDescriptions(onDone: (() -> ())?)
+	if onDone then
+		table.insert(fitWaiters, onDone)
+	end
 	local labels = descLabels()
-	-- A closed panel measures nothing (every box is zero-sized and NOTHING fits), which would drive the
-	-- search to its floor and leave the wall in 8pt when it opened.
-	if #labels == 0 or labels[1].AbsoluteSize.Y <= 0 then
-		return
+	if #labels == 0 then
+		return flushFitWaiters()
 	end
 	fitToken += 1
 	local token = fitToken
 	task.spawn(function()
+		local waited = 0
+		-- A CLOSED panel measures nothing (every box is zero-sized and NOTHING fits), which would drive
+		-- the search to its floor and leave the wall in 8pt when it opened.
+		while labels[1].AbsoluteSize.Y <= 0 do
+			if waited >= FIT_GEOMETRY_FRAMES or not (panel and (panel :: Frame).Visible) then
+				return flushFitWaiters()
+			end
+			RunService.Heartbeat:Wait()
+			if token ~= fitToken then
+				return
+			end
+			waited += 1
+		end
+
+		local key = tostring(math.round(labels[1].AbsoluteSize.Y)) .. "|" .. tostring(#labels)
+		for _, label in labels do
+			key ..= "|" .. label.Text
+		end
+		if key == fittedOn then
+			return flushFitWaiters()
+		end
+
 		for _, label in labels do
 			label.TextScaled = false
 		end
@@ -594,7 +728,48 @@ local function fitDescriptions()
 		for _, label in labels do
 			label.TextSize = lo
 		end
+		fittedOn = key
+		flushFitWaiters()
 	end)
+end
+
+-- Cards FADE in, staggered, and are never scaled: they are UIListLayout children, so a scaling card
+-- shoves the ones under it and the shelf squirms while it opens (the same reason TasksPanel fades its
+-- rows). Fading the card means fading its subtree, so this runs after the panel is populated.
+local function staggerCards()
+	local ordered: { Frame } = {}
+	for _, card in cards do
+		table.insert(ordered, card)
+	end
+	table.sort(ordered, function(a, b)
+		return a.LayoutOrder < b.LayoutOrder
+	end)
+	for _, card in ordered do
+		UIAnim.fadeTree(card, 1, 0)
+	end
+	-- Held behind the fit. The search steps every description's TextSize over several frames to measure
+	-- it, and on a first open it cannot even start until the panel has geometry -- so revealing first
+	-- meant the wall arrived at the authored size and visibly reflowed in front of the player.
+	--
+	-- The reveal is idempotent and ALSO on a timer. The cards start invisible, so anything that stops the
+	-- fit from reporting back leaves the player looking at an empty shop -- the one failure here they
+	-- cannot get out of. A late fit is a visible resize; a lost one is a blank panel.
+	local revealed = false
+	local function reveal()
+		if revealed then
+			return
+		end
+		revealed = true
+		for i, card in ordered do
+			task.delay(CARD_STAGGER * (i - 1), function()
+				if card.Parent then
+					UIAnim.fadeTree(card, 0, 0.16)
+				end
+			end)
+		end
+	end
+	fitDescriptions(reveal)
+	task.delay(REVEAL_DEADLINE, reveal)
 end
 
 -- Rebuilt only when the wall itself changed (see `signature`); a purchase merely flips this player's
@@ -604,10 +779,25 @@ local function render()
 		return
 	end
 	local fresh = displayOrder(catalogue())
+	-- Refreshed BEFORE anything paints or fires: every card handler reads its offer from here.
+	table.clear(live)
+	for _, offer in fresh do
+		live[offer.abilityId] = offer
+	end
 	if builtOn ~= signature(fresh) or #entries == 0 then
 		build(fresh)
+	else
+		-- Same wall, moved shelf. `entries` is what the paint loop below reads, so it has to become the
+		-- fresh offers or the repaint would faithfully redraw last cycle's prices and stock.
+		entries = fresh
 	end
-	for _, offer in entries do
+	for rank, offer in entries do
+		local card = cards[offer.abilityId]
+		if card then
+			-- displayOrder sorts by price within a tier, and a rotation changes prices -- so the order can
+			-- move without the wall being rebuilt.
+			card.LayoutOrder = rank
+		end
 		paintCard(offer)
 	end
 	paintTimer()
@@ -641,10 +831,21 @@ function StockShopController:Init()
 	panel = found :: Frame
 	panel.Visible = false
 
+	-- The panel was authored with its own blurred backdrop, half again as wide as the card list. The
+	-- shared modal backdrop is what fills the screen now, and the two stacked read as one muddy layer,
+	-- so this look loses. Hidden rather than deleted: the art stays in Studio to be turned back on.
+	local ownArt = panel:FindFirstChild("Background")
+	local ownBlur = ownArt and ownArt:FindFirstChild("Blur")
+	if ownBlur and ownBlur:IsA("GuiObject") then
+		ownBlur.Visible = false
+	end
+
+	-- The authored panel keeps its list either in a ContentHolder wrapper or straight under the root, and
+	-- it has moved between the two. Either shape is fine: what the wall needs is the one ScrollingFrame.
 	local content = panel:FindFirstChild("ContentHolder")
-	local list = content and content:FindFirstChild("ScrollingFrame")
+	local list = (content and content:FindFirstChild("ScrollingFrame")) or panel:FindFirstChildWhichIsA("ScrollingFrame", true)
 	if not (list and list:IsA("ScrollingFrame")) then
-		warn("[StockShop] layout incomplete (ContentHolder.ScrollingFrame); the stock shop is disabled")
+		warn("[StockShop] layout incomplete (no ScrollingFrame under the panel); the stock shop is disabled")
 		panel = nil
 		return
 	end
@@ -663,53 +864,34 @@ function StockShopController:Init()
 		end
 	end
 	if not next(templates) then
-		warn("[StockShop] no Unit<Tier> card in ContentHolder.ScrollingFrame; the stock shop is disabled")
+		warn("[StockShop] no Unit<Tier> card in the panel's ScrollingFrame; the stock shop is disabled")
 		panel = nil
 		return
 	end
 	clearCards()
 
 	local header = panel:FindFirstChild("Header")
-	local headerBody = header and header:FindFirstChild("Body")
-	local timerHolder = headerBody and headerBody:FindFirstChild("TimerHolder")
-	local timer = timerHolder and timerHolder:FindFirstChild("Timer[Shadow]")
+	headerFrame = if header and header:IsA("GuiObject") then header :: GuiObject else nil
+	-- Searched rather than walked: the countdown has no slot in the current header art, and the code that
+	-- drives it costs nothing while it finds nothing. Authoring a "Timer[Shadow]" label anywhere under the
+	-- header lights it back up.
+	local timer = header and header:FindFirstChild("Timer[Shadow]", true)
 	timerLabel = if timer and timer:IsA("TextLabel") then timer else nil
-	local clockHolder = timerHolder and timerHolder:FindFirstChild("IconHolder")
-	local clock = clockHolder and clockHolder:FindFirstChild("Icon")
+	local clock = header and header:FindFirstChild("ClockIcon", true)
 	clockIcon = if clock and clock:IsA("GuiObject") then clock :: GuiObject else nil
 
-	-- The header's two authored stars, punched on open so the panel arrives with a flourish instead of
-	-- carrying two static decals.
-	for _, name in { "Star1", "Star2" } do
-		local holder = headerBody and headerBody:FindFirstChild(name .. "Holder")
-		local star = holder and holder:FindFirstChild(name)
-		if star and star:IsA("GuiObject") then
-			table.insert(headerStars, star :: GuiObject)
-		end
-	end
-
-	local exitHolder = headerBody and headerBody:FindFirstChild("ExitButtonHolder")
-	local exit = exitHolder and exitHolder:FindFirstChild("ExitButton")
-	if exit and exit:IsA("GuiButton") then
-		-- The authored Glow behind the X is the button's whole reaction, so it rests well below its
-		-- drawn transparency and flares on hover/press.
-		local glow = exitHolder and exitHolder:FindFirstChild("Glow")
-		UIAnim.bindButton(exit, {
-			lights = if glow and glow:IsA("GuiObject") then { glow :: GuiObject } else nil,
-			lightDim = 0.55,
-		})
+	-- The close plate is drawn art with a full-bleed transparent hit area over it: binding the plate
+	-- itself would do nothing (an ImageLabel takes no Activated), so the button drives and the plate is
+	-- what reacts.
+	local close = header and header:FindFirstChild("Close")
+	local exit = close and close:FindFirstChildWhichIsA("GuiButton")
+	if close and exit then
+		UIAnim.bindButton(exit, { target = close :: GuiObject })
 		exit.Activated:Connect(function()
 			MenuManager.close("StockShop")
 		end)
-		-- The holder is itself an ImageButton, so the padding around the X swallowed presses that
-		-- visibly landed on the button.
-		if exitHolder and exitHolder:IsA("GuiButton") then
-			(exitHolder :: GuiButton).Activated:Connect(function()
-				MenuManager.close("StockShop")
-			end)
-		end
 	else
-		warn("[StockShop] Header.Body.ExitButtonHolder.ExitButton missing; the panel closes from outside only")
+		warn("[StockShop] Header.Close has no button; the panel closes from outside only")
 	end
 
 	MenuManager.register("StockShop", {
@@ -729,15 +911,17 @@ function StockShopController:Init()
 				-- Before riseIn: it snapshots the tree to fade it in, so cards created afterwards miss the
 				-- fade and snap in at full opacity over a fading panel.
 				render()
-				UIAnim.riseIn(panel)
-				staggerCards()
-				for i, star in headerStars do
-					task.delay(0.06 * i, function()
-						if star.Parent then
-							UIAnim.punch(star, 1.35)
-						end
-					end)
+				-- skipFade: the wall runs its own per-card stagger, and riseIn's tree fade would be a
+				-- SECOND writer on the same transparencies every frame -- which is what left cards
+				-- landing at whichever alpha the losing loop wrote. The panel still springs and zooms.
+				UIAnim.riseIn(panel, nil, nil, { skipFade = true })
+				-- The chrome fades as its own root, now that nothing above it is driving the subtree.
+				if headerFrame then
+					local header = headerFrame :: GuiObject
+					UIAnim.fadeTree(header, 1, 0)
+					UIAnim.fadeTree(header, 0, 0.2)
 				end
+				staggerCards()
 			else
 				UIAnim.sinkOut(panel)
 				if stopClockPulse then

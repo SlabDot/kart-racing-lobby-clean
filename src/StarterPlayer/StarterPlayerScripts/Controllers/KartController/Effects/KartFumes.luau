@@ -15,6 +15,8 @@ local RunService = game:GetService("RunService")
 local Shared = game:GetService("ReplicatedStorage"):WaitForChild("Scripts")
 local Types = require(Shared:WaitForChild("Kart"):WaitForChild("Types"))
 local VfxGate = require(script.Parent:WaitForChild("VfxGate"))
+local Import = require(script:FindFirstAncestor("Controllers").Shared.Import)
+local PerfMode = Import("PerfMode")
 
 local KartFumes = {}
 
@@ -154,7 +156,8 @@ function KartFumes.attach(kartModel: Model, state: Types.KartState): Handle
 	setShare(0)
 
 	local conn = RunService.Heartbeat:Connect(function()
-		if not kartModel.Parent or VfxGate.suppressed(kartModel) then
+		-- Exhaust haze is pure scenery, and it runs on every kart at once.
+		if not kartModel.Parent or PerfMode.on() or VfxGate.suppressed(kartModel) then
 			setShare(0)
 			return
 		end

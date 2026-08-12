@@ -3,8 +3,12 @@
 --[[@description:
 	Warms the image cache for every catalog whose tiles get an Image the instant a screen opens --
 	map vote, garage karts + kart skins, the ability rail + ability skins. Without it those slots
-	render empty and pop in while the player is already looking at them. Authored UI art is not
-	swept: those images ship with the screens and are the engine's to load.
+	render empty and pop in while the player is already looking at them. Also the race banners
+	(+1 LAP / VICTORY / DEFEAT), whose ids live in BannerConfig.
+
+	Authored UI art is otherwise the engine's to load — it ships with the screen and is visible from
+	the moment that screen opens. warmAuthored() covers the ones that are NOT: art authored hidden and
+	flashed for under a second on a beat (the countdown, the result panels).
 
 	Warmed from ClientInit, before the loader runs — the earliest point in the boot we control, and
 	all of it time the player is already spending on the loading screen.
@@ -14,15 +18,18 @@
 
 	API:
 		AssetPreload.warm()               -- idempotent; safe to call from any thread that may yield
+		AssetPreload.warmAuthored()       -- the RACE-MOMENT authored art (see warmAuthored); yields
 		AssetPreload.warmAbility(id)      -- that ability's sounds, on demand; never yields
 		AssetPreload.done()               -- has the whole catalog been warmed?
 		AssetPreload.progress()           -- loaded, total
 ]]
 
 local ContentProvider = game:GetService("ContentProvider")
+local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 
 local Config = ReplicatedStorage.Config
+local BannerConfig = require(Config.BannerConfig)
 local MapConfig = require(Config.MapConfig)
 local KartSkinConfig = require(Config.KartSkinConfig)
 local AbilitySkinConfig = require(Config.AbilitySkinConfig)
@@ -67,6 +74,14 @@ local function collect(): { string }
 		for _, skin in KartSkinConfig.skinsFor(kartId) do
 			add(skin.Icon)
 		end
+	end
+
+	-- THE RACE BANNERS: +1 LAP, VICTORY, DEFEAT, OVERTIME. Each is one big word image swapped into
+	-- SharedUI.RaceBanner the frame it plays, so a cold id means the slam happens over an empty box —
+	-- and it is worst on a phone, where the fetch is slowest and the banner is the whole screen.
+	for _, banner in BannerConfig do
+		add(banner.word)
+		add(banner.line)
 	end
 
 	for _, abilityId in AbilityConfigs.allIds() do
@@ -130,6 +145,50 @@ function AssetPreload.warm()
 		task.wait(0.05)
 	end
 	finished = true
+end
+
+-- THE AUTHORED RACE MOMENTS. Most authored art is the engine's to load: it ships with the screen and
+-- is on screen from the moment that screen opens, so it is resident by the time anyone reads it. These
+-- are the exception — art that is authored INVISIBLE and revealed for under a second on a beat that
+-- cannot wait for a fetch (3 / 2 / 1 / GO, the result panels). Cold on a phone they arrive after the
+-- beat they were the point of, which is exactly the pop-in this exists to remove.
+--
+-- Whole containers rather than a list of paths: the art lives in Studio, so any list here would be a
+-- second copy of the layout that goes stale the first time a frame is renamed.
+local AUTHORED_SCREENS = { "SharedUI", "WinPanel" }
+local AUTHORED_WAIT = 20
+local authoredWarmed = false
+
+function AssetPreload.warmAuthored()
+	if authoredWarmed then
+		return
+	end
+	authoredWarmed = true
+	local pg = Players.LocalPlayer:WaitForChild("PlayerGui", AUTHORED_WAIT)
+	if not pg then
+		return
+	end
+	local items: { Instance } = {}
+	for _, name in AUTHORED_SCREENS do
+		local screen = pg:WaitForChild(name, AUTHORED_WAIT)
+		if screen then
+			for _, d in screen:GetDescendants() do
+				-- Only uploaded art. A rbxthumb:// avatar bust is per-player and written at runtime, so
+				-- there is nothing here to warm for it.
+				local image = if d:IsA("ImageLabel") or d:IsA("ImageButton") then (d :: any).Image else ""
+				if string.match(image, "^rbxassetid://") then
+					table.insert(items, d)
+				end
+			end
+		end
+	end
+	for i = 1, #items, BATCH do
+		local batch = table.move(items, i, math.min(i + BATCH - 1, #items), 1, {})
+		local ok, err = pcall(ContentProvider.PreloadAsync, ContentProvider, batch)
+		if not ok then
+			warn(string.format("[AssetPreload] authored batch at %d failed: %s", i, tostring(err)))
+		end
+	end
 end
 
 -- An ability's OWN assets are deliberately not in warm(): the join screen holds on that pass, and

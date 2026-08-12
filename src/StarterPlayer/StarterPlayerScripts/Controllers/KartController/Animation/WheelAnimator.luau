@@ -135,6 +135,11 @@ type Wheel = {
 	-- Suspension target, refreshed only on a sample frame (SUSP_SAMPLE_INTERVAL) and eased
 	-- toward every frame, so travel stays smooth between the throttled ground raycasts.
 	targetTravel: number,
+	-- Last pose actually written, so an unchanged wheel writes nothing at all. lastFlat records
+	-- whether that write took the no-travel branch.
+	lastRoll: number,
+	lastYaw: number,
+	lastFlat: boolean,
 }
 
 -- Wheel joints are discovered by scanning Body for "Motor6D_Wheel<axle><side>" rather than
@@ -262,6 +267,9 @@ function WheelAnimator.attach(
 			restInBody = restInBody,
 			travel = 0,
 			targetTravel = 0,
+			lastRoll = math.huge,
+			lastYaw = math.huge,
+			lastFlat = false,
 		})
 	end
 
@@ -480,13 +488,23 @@ function WheelAnimator.attach(
 			-- Vertical-world offset expressed in the joint's C0 frame, so it survives the body's
 			-- tilt/yaw. Prepended to the steer + roll rotation. Skip the base/VectorToObjectSpace matrix
 			-- work entirely when there's no travel (LOD-off / disabled / airborne) — the common far case.
-			local rot = CFrame.Angles(0, yaw, 0) * CFrame.Angles(0, 0, w.roll)
-			if math.abs(w.travel) > 1e-4 then
-				local base = bodyCF * w.c0
-				local localShift = base:VectorToObjectSpace(Vector3.new(0, w.travel, 0))
-				w.joint.Transform = CFrame.new(localShift) * rot
-			else
-				w.joint.Transform = rot
+			local riding = math.abs(w.travel) > 1e-4
+			-- A wheel at rigid rest that didn't roll or steer this frame already holds the Transform
+			-- we would rebuild. A parked kart (grid, lobby, training dummy) is every wheel, every
+			-- frame. Only the flat branch can be skipped: the travel branch is measured against a
+			-- body pose that keeps moving under it.
+			if riding or not w.lastFlat or w.roll ~= w.lastRoll or yaw ~= w.lastYaw then
+				local rot = CFrame.Angles(0, yaw, 0) * CFrame.Angles(0, 0, w.roll)
+				if riding then
+					local base = bodyCF * w.c0
+					local localShift = base:VectorToObjectSpace(Vector3.new(0, w.travel, 0))
+					w.joint.Transform = CFrame.new(localShift) * rot
+				else
+					w.joint.Transform = rot
+				end
+				w.lastFlat = not riding
+				w.lastRoll = w.roll
+				w.lastYaw = yaw
 			end
 		end
 

@@ -28,10 +28,18 @@ local Letters = {
 -- hears land.
 local sting = script:WaitForChild("Sound")
 
-local HOLD = 3
--- Short on purpose: the preload only decides whether the first letters pop in already cached, and an
--- id that hasn't answered by now is one of the unmoderated ones, which will never answer.
-local PRELOAD_TIMEOUT = 3
+-- THE CUE. Everything below is a per-frame simulation — letters fly in on gravity, the wheel spins on
+-- accumulated dt — so a frame the sequence doesn't get is a letter that teleports across the screen.
+-- It used to start on script load, which is the single heaviest moment the client has: the DataModel
+-- is still replicating and ClientInit has just fired the icon preloads. So it holds for its own art to
+-- be resident, for the world to have landed, and for a run of frames that actually arrive.
+--
+-- All three share ONE deadline, and none of them can outlast it: the boot screen is holding on
+-- IntroDone, so a gate that never opens is a screen that never lifts.
+local CUE_LIMIT = 10
+-- Slower than this and the letters visibly jump between frames rather than fly.
+local SMOOTH_DT = 1 / 25
+local SMOOTH_FRAMES = 20
 
 -- Short enough that the hold after the intro always gets a few: the boot script goes on holding until
 -- the client is dressed, and a tip line that never changes is as dead as no tip at all.
@@ -89,26 +97,66 @@ local BACKDROP_FADE_MIN = 0.5
 local BACKDROP_FADE_MAX = 0.8
 local BACKDROP_FADE_PERIOD = 30
 
--- The logo pops in letter by letter, so an uncached image reads as a missing letter rather than as a
--- slow one. PreloadAsync has no timeout of its own and one dead id stalls the whole batch, so it runs
--- off-thread and the sequence starts regardless once the deadline passes.
-local function preloadArt()
-	local assets: { Instance } = { sting }
-	for _, d in UI:GetDescendants() do
-		if (d:IsA("ImageLabel") or d:IsA("ImageButton")) and d.Image ~= "" then
-			table.insert(assets, d)
+-- The logo pops in letter by letter, so an uncached image reads as a MISSING letter rather than as a
+-- slow one — and the wheel, which is the O of the wordmark, is on screen from the sequence's first
+-- frame while the letters don't fly in for another two seconds. It therefore has the least time of
+-- anything to arrive, which is how a cold join to a reserved server used to read "VERTAKE".
+--
+-- So the wait is on the asset actually landing (PreloadAsync's per-asset callback) and not on a
+-- stopwatch. The logo goes in its own call rather than batched with the rest: the list is worked
+-- through in order, so a slow backdrop queued ahead of the wheel IS the wheel arriving late.
+local function logoArt(): { Instance }
+	local art: { Instance } = {}
+	for _, d in UI.Logo:GetDescendants() do
+		if d:IsA("ImageLabel") and d.Image ~= "" then
+			table.insert(art, d)
 		end
 	end
+	return art
+end
 
-	local done = false
+local function awaitArt(deadline: number)
+	local art = logoArt()
+
+	local rest: { Instance } = { sting }
+	for _, d in UI:GetDescendants() do
+		if (d:IsA("ImageLabel") or d:IsA("ImageButton")) and d.Image ~= "" and not d:IsDescendantOf(UI.Logo) then
+			table.insert(rest, d)
+		end
+	end
+	task.spawn(pcall, ContentProvider.PreloadAsync, ContentProvider, rest)
+
+	local seen = 0
 	task.spawn(function()
-		pcall(ContentProvider.PreloadAsync, ContentProvider, assets)
-		done = true
+		pcall(ContentProvider.PreloadAsync, ContentProvider, art, function(id: string, status: Enum.AssetFetchStatus)
+			seen += 1
+			if status ~= Enum.AssetFetchStatus.Success then
+				warn(`[Loading] logo art {id} came back {status.Name}; that piece of the wordmark will be missing`)
+			end
+		end)
 	end)
 
-	local deadline = os.clock() + PRELOAD_TIMEOUT
-	while not done and os.clock() < deadline do
+	while seen < #art and os.clock() < deadline do
 		task.wait(0.05)
+	end
+	if seen < #art then
+		warn(`[Loading] starting the sequence with {#art - seen} logo image(s) still downloading`)
+	end
+end
+
+-- Held here rather than by the boot script: what the sequence needs is renderable art and frames to
+-- render it in, both of which only this side can see.
+local function awaitCue()
+	local deadline = os.clock() + CUE_LIMIT
+	awaitArt(deadline)
+	-- The world landing is the biggest hitch the client ever takes, and taking it under the logo is
+	-- what made a fast join look worse than a slow one.
+	while not game:IsLoaded() and os.clock() < deadline do
+		task.wait(0.05)
+	end
+	local streak = 0
+	while streak < SMOOTH_FRAMES and os.clock() < deadline do
+		streak = if RunService.RenderStepped:Wait() <= SMOOTH_DT then streak + 1 else 0
 	end
 end
 
@@ -155,8 +203,8 @@ local function runTips()
 end
 
 -- The percentage readout. See PROGRESS_BANDS for the curve and why it is shaped that way. Started only
--- once the intro has played out — a percentage sitting over the logo animation is describing a wait
--- that hasn't started being a wait yet.
+-- once the sequence has played out, and NOT during the cue's wait in front of it: a percentage on
+-- screen before the logo is a number the player is asked to watch instead of the thing they came for.
 local function runLoadingText()
 	local label = UI:FindFirstChild("LoadingText")
 	if not (label and label:IsA("TextLabel")) then
@@ -272,23 +320,28 @@ local function runIdle()
 	end)
 end
 
-local function RunLoadingScreen()
+-- The pose the sequence opens on, taken on the first frame and not on the cue: the art is authored as
+-- the FINISHED logo, and the cue can be seconds away — long enough to show the player the ending first.
+local function primeLogo()
+	UI.Logo.Visible = false
 	spr.stop(UI.Logo.Wheel.UIScale,"Scale")
 	UI.Logo.Wheel.Position = UDim2.fromScale(1.3,0.468)
 	UI.Logo.Flame.Position = UDim2.fromScale(1.3,0.44)
 	UI.Logo.Wheel.UIScale.Scale = 1
 	UI.Logo.Flame.ImageTransparency = 0
-	
+
 	UI.Logo.Based.Size = UDim2.fromScale(0,0.117)
 	UI.Logo.Based.Visible = true
-	
+
 	for _, v in UI.Logo:GetChildren() do
 		if v:FindFirstChild("UIGradient") then
 			v.UIGradient.Enabled = false
 		end
 	end
-	
-	preloadArt()
+end
+
+local function RunLoadingScreen()
+	UI.Logo.Visible = true
 
 	sting:Play()
 	TweenService:TweenBounce(UI.Logo.Based,{
@@ -353,7 +406,10 @@ local function RunLoadingScreen()
 		
 		letter.UIScale.Scale = 0
 		local targetPos = UI.OriginalLogoPositions[letter.Name].Position
-		local screenSize = plr.PlayerGui.Loading.AbsoluteSize
+		-- Off our own screen, not off PlayerGui.Loading: the sequence can now still be in flight when the
+		-- boot script gives up and destroys it, and a name lookup through PlayerGui at that moment throws
+		-- — taking IntroDone with it, which is the one thing the rest of the boot is waiting on.
+		local screenSize = (UI.Parent :: ScreenGui).AbsoluteSize
 		local startX  = startPos.X.Scale  * screenSize.X
 		local startY  = startPos.Y.Scale  * screenSize.Y
 		local targetX = targetPos.X.Scale * screenSize.X
@@ -445,6 +501,13 @@ end
 runBackdrop()
 runTips()
 
+-- Set while the sequence is actually playing. The boot script reads it so its give-up can't land
+-- mid-flight and cut the one animation this screen exists for.
+local PLAYING_ATTR = "IntroPlaying"
+-- On the PLAYER, not the screen: ClientInit holds its preload storm until this is up, and by then the
+-- screen it would have read is on its way to being destroyed.
+local INTRO_DONE_ATTR = "BootIntroDone"
+
 if UI.Parent:GetAttribute(Settle.SKIP_ATTR) == true then
 	-- Raised a second time, over a teleport rather than a join. The letters have already flown in for
 	-- this player once and the sting is a boot sting — replaying either on every match launch turns the
@@ -453,10 +516,16 @@ if UI.Parent:GetAttribute(Settle.SKIP_ATTR) == true then
 	runIdle()
 	runStatusText()
 else
+	primeLogo()
+	awaitCue()
+	UI.Parent:SetAttribute(PLAYING_ATTR, true)
 	RunLoadingScreen()
+	UI.Parent:SetAttribute(PLAYING_ATTR, false)
 	runIdle()
 	runLoadingText()
 end
+
+plr:SetAttribute(INTRO_DONE_ATTR, true)
 
 -- Tell the ReplicatedFirst boot script the sequence has played out. Without this it holds only on
 -- game.Loaded + leaderstats, and a cached load satisfies both in about two seconds -- which cut the

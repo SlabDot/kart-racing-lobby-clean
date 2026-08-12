@@ -88,7 +88,7 @@ function KartNamePlate.apply(kart: Model, name: string?): SurfaceGui?
 	end
 	local label = gui:FindFirstChild("Username")
 	if label and label:IsA("TextLabel") then
-		label.Text = DisplayName.clip(name)
+		label.Text = name or ""
 	end
 	return gui
 end

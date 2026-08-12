@@ -9,7 +9,7 @@
 	Prefs persist as LocalPlayer attributes (Setting_*, no server API) and drive
 	real effects: audio (MusicController + SFX/Music SoundGroups), video (Lighting shadows/post-fx,
 	FPS counter), interface (HudScale user multiplier, UIAnim reduced motion). Opened by a
-	gear icon on the Roblox topbar (TopbarPlus); closed by Header.ExitButton.
+	gear icon on the Roblox topbar (TopbarPlus); closed by Header.Close.
 ]]
 
 local Players = game:GetService("Players")
@@ -36,6 +36,9 @@ local DataController = require(Controllers.DataController)
 local Import = require(SharedUI:WaitForChild("Import"))
 local SlotState = Import("AbilitySlotState")
 local CameraFov = Import("CameraFov")
+local PerfMode = Import("PerfMode")
+local InputMode = Import("InputMode")
+local KartTuning = Import("KartTuning")
 local MusicController = require(Controllers:WaitForChild("Audio"):WaitForChild("MusicController"))
 local SfxBus = require(Controllers:WaitForChild("Audio"):WaitForChild("SfxBus"))
 
@@ -80,6 +83,14 @@ local function controlRows(): { any }
 	-- setting here that is about the DEVICE in your hands, next to the binds for that device. Opt-out
 	-- (default true), matching how Haptics reads the attribute: absent means on.
 	table.insert(rows, { kind = "toggle", inst = "Vibration", pref = "Vibration", default = true })
+	-- Touch driving layout. Read by InGameHud.TouchControls off its own attribute, so no applyAll entry.
+	-- Left visible on desktop: the joystick takes a mouse drag, which is how it gets tested.
+	table.insert(rows, { kind = "dropdown", inst = "SteerMode", pref = "SteerMode", default = "joystick",
+		options = {
+			{ label = "Stick + Pedals", value = "joystick" },
+			{ label = "Stick Only", value = "stick" },
+			{ label = "Arrows + Pedals", value = "arrows" },
+		} })
 	group("HeaderMovement", "movement")
 	group("HeaderAbilities", "ability")
 	return rows
@@ -107,9 +118,18 @@ local TABS = {
 		{ kind = "dropdown", inst = "Quality", pref = "Quality", default = "high",
 			options = { { label = "Low", value = "low" }, { label = "Medium", value = "medium" }, { label = "High", value = "high" } } },
 		{ kind = "toggle", inst = "FpsCounter", pref = "FpsCounter", default = false },
+		-- Performance. `default` here is only what an UNSTAMPED attribute would paint; PerfMode stamps
+		-- the real per-device answer (on for phones) before this panel ever opens, so the row shows what
+		-- the game is actually doing. See PerfMode for what the bundle drops.
+		{ kind = "toggle", inst = "PerfMode", pref = "PerfMode", default = false },
+		{ kind = "dropdown", inst = "RivalFx", pref = "RivalFx", default = "all",
+			options = { { label = "All Karts", value = "all" }, { label = "Nearby Only", value = "near" }, { label = "Own Kart Only", value = "off" } } },
 		{ kind = "dropdown", inst = "Fov", pref = "Fov", default = 0,
 			options = { { label = "Narrow", value = -10 }, { label = "Normal", value = 0 }, { label = "Wide", value = 10 }, { label = "Extra Wide", value = 20 } } },
+		-- Hidden on phones: shake is off there for good (see CameraShake), so the row would be a dial
+		-- wired to nothing.
 		{ kind = "dropdown", inst = "CameraShake", pref = "CameraShake", default = 1,
+			disabled = InputMode.isTouchDevice(),
 			options = { { label = "Off", value = 0 }, { label = "Subtle", value = 0.5 }, { label = "Normal", value = 1 }, { label = "Intense", value = 1.5 } } },
 		{ kind = "dropdown", inst = "LobbyTime", pref = "LobbyTime", default = "auto",
 			options = { { label = "Day / Night Cycle", value = "auto" }, { label = "Always Day", value = "day" }, { label = "Always Night", value = "night" } } },
@@ -126,6 +146,10 @@ local TABS = {
 		{ kind = "toggle", inst = "StockNotifications", pref = "StockNotifications", default = true },
 	} },
 	{ name = "Controls", rowsFn = controlRows },
+	-- Netcode A/B knobs. `gate` hides the tab BUTTON for anyone who isn't staff; the rows underneath
+	-- are bound like any other, because binding is not idempotent (each wire adds its own Hit) and the
+	-- Role attribute lands after Init -- so a gate that decided whether to BIND would have to re-bind.
+	{ name = "Karts", rows = KartTuning.ROWS, gate = KartTuning.visible },
 }
 
 local root: Frame? -- SharedUI.SettingsPanel (context-agnostic: the topbar gear works in every zone)
@@ -136,7 +160,10 @@ local tabStrip: Instance?
 -- build from hardcoded RGB. Nil if the example is absent -- openList falls back to the plain build.
 local ddList: Frame? -- the container, emptied of its example items
 local ddItem: Frame? -- one option pill (Outer + Main + gradient + dual label)
-local tabButtons: { Frame } = {}
+-- Keyed by TABS index, NOT appended. renderTab compares its loop key against the tab index it was
+-- given, so an appended list silently renumbered every tab after a missing button -- harmless while
+-- every tab was authored, wrong the moment one is gated or absent.
+local tabButtons: { [number]: Frame } = {}
 local tabPainted = false -- the first paint snaps; only real tab switches animate
 -- One entry per AUTHORED row, built once in bindRows. `tab` is which tab shows it.
 local liveRows: { { row: any, frame: Frame, tab: number, hScale: number } } = {}
@@ -413,8 +440,9 @@ local function applyAll()
 	SfxBus.apply(sfxOn, getNumber("SFXVolume", SFX_DEFAULT))
 
 	-- Quality only drives GlobalShadows (a single safe global). Post-processing effects are owned by
-	-- the lighting-preset / match-view systems, so we don't touch them here (that caused a join blur).
-	Lighting.GlobalShadows = getString("Quality", "high") ~= "low"
+	-- the lighting-preset / match-view systems, so we don't touch them here (that caused a join blur) --
+	-- perf mode strips those in LightingController, at the point they're rebuilt.
+	Lighting.GlobalShadows = getString("Quality", "high") ~= "low" and not PerfMode.on()
 	setFpsVisible(getBool("FpsCounter", false))
 
 	-- Camera FOV (Setting_Fov), the lobby day/night choice (Setting_LobbyTime) and shake strength
@@ -428,6 +456,7 @@ local function applyAll()
 	HudScale.setGroupScale("hud", 1)
 	HudScale.setGroupScale("menu", 1)
 	UIAnim.setReduced(getBool("ReducedMotion", false))
+	KartTuning.apply()
 end
 
 -- ── widget visuals ──────────────────────────────────────────────────────────
@@ -1014,7 +1043,7 @@ local function renderTab(index: number)
 	-- Driving transparency (not Visible) keeps it a single springable number. Every layer under Line
 	-- fades, not just Main: the authored tab also carries a Blur glow, which the old Visible toggle
 	-- left switched on permanently.
-	local first = #tabButtons > 0 and not tabPainted
+	local first = next(tabButtons) ~= nil and not tabPainted
 	for i, btn in tabButtons do
 		local on = i == index
 		local line = btn:FindFirstChild("Line")
@@ -1087,6 +1116,25 @@ local function renderTab(index: number)
 	end
 end
 
+-- A gated tab's button is hidden rather than skipped at build time, so the gate can flip mid-session:
+-- Role lands from the server after Init, and a staff member who joined a second before it arrived
+-- would otherwise have to rejoin to see the tab. Falls back to tab 1 if the OPEN tab just went away.
+local function syncTabGates()
+	local hidActive = false
+	for i, tab in TABS do
+		local btn = tabButtons[i]
+		if not btn then
+			continue
+		end
+		local on = tab.gate == nil or tab.gate()
+		btn.Visible = on
+		hidActive = hidActive or (not on and activeTab == i)
+	end
+	if hidActive then
+		renderTab(1)
+	end
+end
+
 local function buildTabs()
 	if not tabStrip then
 		return
@@ -1111,8 +1159,9 @@ local function buildTabs()
 		hit.Activated:Connect(function()
 			renderTab(idx)
 		end)
-		table.insert(tabButtons, btn)
+		tabButtons[i] = btn
 	end
+	syncTabGates()
 	-- Spare authored tab slots (Spare5/Spare6) are already hidden in Studio; belt-and-braces in case
 	-- one gets switched back on while its category doesn't exist.
 	for _, extra in tabStrip:GetChildren() do
@@ -1311,13 +1360,47 @@ function SettingsController:Init()
 	registerGearButton()
 end
 
+-- Header.Close / Header.ResetAll: an authored ImageLabel with a full-size transparent TextButton over
+-- it. The label is what carries the UIScale, so the press reaction goes there and not on the invisible
+-- hit. Warns rather than failing silently -- a renamed header button is otherwise a dead panel.
+-- Each ships a hidden `Surprise` glow, authored at half transparency: that is its LIT value, so it is
+-- switched on here and handed to `lights` with a dim that lands exactly on invisible -- the glow only
+-- ever appears under the pointer, which is what "hidden in Studio" was standing in for.
+local function headerButton(name: string, opts: { spin: boolean?, wobble: number? }?): GuiButton?
+	local pill = pathTo(root, "Header", name) :: GuiObject?
+	local hit = pill and pill:FindFirstChildWhichIsA("GuiButton")
+	if not (pill and hit) then
+		warn(string.format("[Settings] Header.%s missing its authored button", name))
+		return nil
+	end
+	local glow = pill:FindFirstChild("Surprise")
+	local lights = nil
+	if glow and glow:IsA("ImageLabel") then
+		glow.Visible = true
+		lights = { glow }
+	end
+	local icon = pill:FindFirstChild("Icon")
+	UIAnim.bindButton(hit, {
+		target = pill,
+		lights = lights,
+		lightDim = 1, -- clamped to fully transparent at rest, whatever the authored peak is
+		wobble = (opts or {}).wobble,
+		spin = if (opts or {}).spin and icon and icon:IsA("GuiObject") then icon else nil,
+	})
+	return hit
+end
+
 function SettingsController:Start()
+	-- Shadows are the one part of the perf bundle applied from here, so follow the flag wherever it
+	-- was changed from. Before the `root` bail-out: the panel not being authored yet must not strand
+	-- a phone with shadows on.
+	PerfMode.onChanged(applyAll)
 	if not root then
 		return
 	end
-	local exit = pathTo(root, "Header", "ExitButton", "Main") :: GuiButton?
+	-- The X gets a poke-tilt on press; spinning a cross just reads as a stuck animation.
+	local exit = headerButton("Close", { wobble = 10 })
 	if exit then
-		UIAnim.bindButton(exit)
 		-- via MenuManager, so its open-state bookkeeping stays in sync
 		exit.Activated:Connect(function()
 			MenuManager.close("Settings")
@@ -1327,9 +1410,10 @@ function SettingsController:Start()
 	-- RESET: clears every stored pref and bind, so the panel falls back to the config defaults. The way
 	-- out of a bind you can't undo from the cell itself (a mouse button bound to something you now
 	-- trigger by clicking) — and the save watcher pushes the cleared map, so it survives the rejoin too.
-	local reset = pathTo(root, "Header", "ResetButton", "Main") :: GuiButton?
+	-- The reset arrow turns while pointed at -- the one bit of motion in the header that says what the
+	-- button DOES before you press it.
+	local reset = headerButton("ResetAll", { spin = true })
 	if reset then
-		UIAnim.bindButton(reset)
 		reset.Activated:Connect(function()
 			stopCapture() -- a cell mid-capture would write its bind back on top of the reset
 			for name in player:GetAttributes() do
@@ -1343,8 +1427,29 @@ function SettingsController:Start()
 				repaintRow(e, true)
 			end
 			UiSound.play(UiSound.TICK, 0.4, 1.1)
+			-- Every row snaps back at once, which on a tab you weren't looking at reads as nothing having
+			-- happened. Re-fade the visible tab so the reset lands as one visible sweep, and flash the
+			-- button so the press is acknowledged even on a tab that was already at its defaults. Flash,
+			-- not punch: the pill's UIScale belongs to bindButton, whose release springs it back over any
+			-- pop started here.
+			local pill = reset.Parent
+			if pill and pill:IsA("GuiObject") then
+				UIAnim.flash(pill)
+			end
+			for _, e in liveRows do
+				if e.tab == activeTab and e.frame.Visible then
+					UIAnim.fadeTree(e.frame, 1, 0)
+					UIAnim.fadeTree(e.frame, 0, 0.18)
+				end
+			end
 		end)
 	end
+	-- Both arrive from the server well after Init, and together they gate the Karts tab (a staff member
+	-- with their tag hidden has Role cleared but RoleHidden set — see KartTuning.visible).
+	player:GetAttributeChangedSignal("Role"):Connect(syncTabGates)
+	player:GetAttributeChangedSignal("RoleHidden"):Connect(syncTabGates)
+	syncTabGates()
+
 	-- A rebind from any cell repaints the rest, so a key stolen from another action updates there too.
 	Keybinds.onChanged(function()
 		for _, e in liveRows do

@@ -14,6 +14,11 @@
 	is the other half: the overlay used to lift on the loader's clock, a moment before the authored
 	screens arrived, so the player caught them in whatever state Studio saved them.
 
+	The intro no longer starts with the screen. The backdrop, the tips and the percentage are up from
+	the first frame, and the logo sequence waits for a client that can actually render it — see the cue
+	in Background/LocalScript. So IntroDone lands later than it used to, and the give-up below carries a
+	grace for a sequence still in flight.
+
 	Two workspace attributes exist for looking at a long boot: set Kart_LoadingHold (seconds) to pad
 	the hold on purpose, and read Kart_LoadingSeconds afterwards for how long this join actually took.
 
@@ -38,6 +43,11 @@ local FAILSAFE_SECONDS = 30
 local MIN_SHOW = 2
 -- Set by Background.LocalScript when the logo sequence has played out.
 local INTRO_ATTR = "IntroDone"
+-- Up while that sequence is actually running. It no longer starts on script load — it waits for art
+-- that has landed and for frames that arrive (see the cue in Background/LocalScript) — so it can still
+-- be mid-flight this late, and a give-up that cuts it kills the one animation this screen is for.
+local PLAYING_ATTR = "IntroPlaying"
+local INTRO_GRACE = 8
 -- Stamped by ClientInit once every controller has Started AND the authored StarterGui screens have
 -- landed and taken their policy visibility.
 local BOOT_ATTR = "ClientBootReady"
@@ -359,7 +369,8 @@ task.spawn(function()
 		local holdingForTeleport = teleportPending()
 		-- The failsafe moves with the hold, or a teleport that is genuinely in flight trips the give-up
 		-- and drops the player into the lobby a moment before it takes them out of it.
-		if os.clock() >= start + FAILSAFE_SECONDS + extra + (if pendingSince then PENDING_HOLD else 0) then
+		if os.clock() >= start + FAILSAFE_SECONDS + extra + (if pendingSince then PENDING_HOLD else 0)
+			+ (if loading:GetAttribute(PLAYING_ATTR) == true then INTRO_GRACE else 0) then
 			timedOut = true
 			break
 		end

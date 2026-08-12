@@ -2,10 +2,11 @@
 --[[@description:
 	The authored StarterGui.ModalUI.InviteFriends panel — what the party (+) opens. Three tabs
 	(All / Friends / In Lobby) over one card grid, a search box, and the live party roster (YourParty)
-	down the side. A card for someone in THIS server invites over PartyInviteRequest and can challenge
-	them to a 1v1; a friend who is elsewhere has no Player to point at, so their Invite goes out through
-	Roblox's native prompt aimed AT THEM (ExperienceInviteOptions.InviteUser), carrying the same
-	"party=<leaderId>" LaunchData PartyController used to send.
+	down the side. Two authored card looks, and which one a row gets says what can be done with it:
+	`UserNormal` (Invite + Challenge) for someone in THIS server — PartyInviteRequest and a 1v1 both
+	reach them — and `UserFriend` (Invite alone) for a friend who is elsewhere or offline, who has no
+	Player to point at, so their Invite goes out through Roblox's native prompt aimed AT THEM
+	(ExperienceInviteOptions.InviteUser) carrying the same "party=<leaderId>" LaunchData.
 
 	The party rail is where a party is EDITED: each occupied seat carries Kick + Promote (leader only),
 	and your own seat carries Leave. All three go out through PartyController, which owns party state —
@@ -82,12 +83,17 @@ local player = Players.LocalPlayer
 local panel: Frame?
 local scrim: TextButton?
 local grid: ScrollingFrame?
-local cardTemplate: Frame?
+-- The two authored card looks. WHICH ONE a row gets is the answer to "can I 1v1 them?": UserNormal
+-- ships Invite + Challenge for someone in THIS server, UserFriend ships Invite alone for a friend who
+-- is elsewhere, where a native prompt is all that can reach them.
+local templates: { [string]: Frame } = {}
 local searchBox: TextBox?
 local youSlot: Frame? -- YourParty.You: always the local player, never kickable
 local partySlots: { Frame } = {} -- YourParty.User seats, in authored LayoutOrder
 
-local cards: { Frame } = {} -- live rows, index-aligned with the last fill
+-- One pool PER LOOK, not one list of rows: the two cards are different trees, so a row can't change
+-- which one it is. Order on screen is LayoutOrder, which the fill writes across both pools.
+local pools: { [string]: { Frame } } = { normal = {}, friend = {} }
 local activeSource = "all"
 local query = ""
 -- Keyed by cloned buttons, which every refill destroys — weak, or a search that retypes a few
@@ -467,11 +473,10 @@ local function dressCard(card: Frame, entry: Entry)
 		setInviteLabel(invite, label)
 	end
 
-	-- A duel drops both players into a match here and now, so it needs a Player in this server who is
-	-- free to be dropped. A friend elsewhere, or one already in a match, gets the invite alone rather
-	-- than a button that can only ever fail.
-	-- Hiding it is the WHOLE change: ButtonsHolder centres its row, so the lone Invite keeps its
-	-- authored width and just re-centres. Stretching it to fill the gap made it read as a banner.
+	-- A friend elsewhere is already on the Invite-only card. This is the other half: someone who IS here
+	-- but can't be dropped into a match right now (already in one, on a pad) keeps the full card and
+	-- loses the button. ButtonsHolder centres its row, so the lone Invite keeps its authored width and
+	-- just re-centres — stretching it to fill the gap made it read as a banner.
 	local duel = card.ButtonsHolder:FindFirstChild("Challenge")
 	if duel and duel:IsA("GuiObject") then
 		duel.Visible = entry.present and not busy
@@ -481,44 +486,47 @@ end
 -- Rows are POOLED, never destroyed: a refill runs on every keystroke in the search box, and
 -- re-cloning + rebinding a few hundred cards per character is what made this crawl. The pool only
 -- ever grows to the largest list shown, and surplus rows hide (both layouts skip invisible children).
-local function cardAt(index: number): Frame?
-	local existing = cards[index]
+local function cardAt(kind: string, index: number): Frame?
+	local pool = pools[kind]
+	local existing = pool[index]
 	if existing then
 		return existing
 	end
-	local list, template = grid, cardTemplate
+	local list, template = grid, templates[kind]
 	if not (list and template) then
 		return nil
 	end
 	local card = template:Clone()
-	card.Name = "User"
 	card.Visible = false
 	card.Parent = list
 	bindCard(card)
-	cards[index] = card
+	pool[index] = card
 	return card
 end
 
 local function fillGrid(animate: boolean?)
-	if not (grid and cardTemplate) then
+	if not (grid and templates.normal) then
 		return
 	end
 	local entries = roster()
 	local state = PartyController.getState()
 	partyFull = #state.members >= state.max
-	Log.printf("[InviteFriends] fill tab=%s query=%q -> %d rows (friendsCached=%d, pool=%d)",
-		activeSource, query, #entries, #friends, #cards)
+	Log.printf("[InviteFriends] fill tab=%s query=%q -> %d rows (friendsCached=%d, pool=%d/%d)",
+		activeSource, query, #entries, #friends, #pools.normal, #pools.friend)
 
+	local used = { normal = 0, friend = 0 }
 	for i, entry in entries do
-		local card = cardAt(i)
+		local kind = if entry.present then "normal" else "friend"
+		local card = cardAt(kind, used[kind] + 1)
 		if not card then
 			break
 		end
+		used[kind] += 1
 		card.LayoutOrder = i
 		dressCard(card, entry)
 		card.Visible = true
 		if i <= 3 then
-			Log.printf("  [InviteFriends] row %d: %s (@%s) present=%s", i, entry.displayName, entry.username, tostring(entry.present))
+			Log.printf("  [InviteFriends] row %d: %s (@%s) present=%s card=%s", i, entry.displayName, entry.username, tostring(entry.present), kind)
 		end
 		-- The entrance is for the OPEN only, and only for the rows you can actually see: fading a few
 		-- hundred trees is a tween per descendant, and doing it again per keystroke was most of the lag.
@@ -531,9 +539,11 @@ local function fillGrid(animate: boolean?)
 			end)
 		end
 	end
-	for i = #entries + 1, #cards do
-		cards[i].Visible = false
-		cardEntry[cards[i]] = nil
+	for kind, pool in pools do
+		for i = used[kind] + 1, #pool do
+			pool[i].Visible = false
+			cardEntry[pool[i]] = nil
+		end
 	end
 end
 
@@ -909,22 +919,24 @@ function InviteFriendsController:Init()
 		panel = nil
 		return
 	end
-	-- The template has to be a card that ships BOTH buttons: the design's later samples drop Challenge,
-	-- and cloning one of those loses the 1v1 for every row.
-	local sample: Frame? = nil
-	for _, child in scroll:GetChildren() do
-		if child:IsA("Frame") and child:FindFirstChild("ButtonsHolder") then
-			sample = child :: Frame
-			if (child :: Frame).ButtonsHolder:FindFirstChild("Challenge") then
-				break
-			end
-		end
+	local function cardSample(name: string): Frame?
+		local found = scroll:FindFirstChild(name)
+		return if found and found:IsA("Frame") and found:FindFirstChild("ButtonsHolder") then found else nil
 	end
+	local sample = cardSample("UserNormal")
 	if not sample then
-		warn("[InviteFriends] no User card to clone from; panel disabled")
+		warn("[InviteFriends] no UserNormal card to clone from; panel disabled")
 		panel = nil
 		return
 	end
+	templates.normal = sample
+	-- Falls back to the full card rather than disabling the panel: every row it dresses hides Challenge
+	-- for a friend who isn't here anyway, so the loss is the look, not the behaviour.
+	local friendSample = cardSample("UserFriend")
+	if not friendSample then
+		warn("[InviteFriends] no UserFriend card; friends outside this server get the in-server look")
+	end
+	templates.friend = friendSample or sample
 	grid = scroll :: ScrollingFrame
 	-- The header pad has no counterpart at the foot, so the last row ends flush against the clipped
 	-- edge. One write, never re-derived from a measurement: computing the canvas ourselves oscillated,
@@ -933,16 +945,17 @@ function InviteFriendsController:Init()
 	if pad and pad.PaddingBottom == UDim.new() then
 		pad.PaddingBottom = pad.PaddingTop
 	end
-	-- The authored card STAYS in the tree as the template, hidden: cloning it and destroying the
-	-- original leaves a second pass through Init with nothing to clone from.
-	cardTemplate = sample
-	cardTemplate.Visible = false
+	-- Both authored cards STAY in the tree as templates, hidden: cloning one and destroying the original
+	-- leaves a second pass through Init with nothing to clone from.
+	for _, template in templates do
+		template.Visible = false
+	end
 	local sampleTitle = sample.ButtonsHolder.Invite:FindFirstChild("Title")
 	if sampleTitle and sampleTitle:IsA("TextLabel") and sampleTitle.Text ~= "" then
 		inviteLabel = sampleTitle.Text
 	end
 	for _, extra in scroll:GetChildren() do
-		if extra:IsA("Frame") and extra ~= cardTemplate then
+		if extra:IsA("Frame") and extra ~= templates.normal and extra ~= templates.friend then
 			extra:Destroy() -- the design ships a dozen filled samples; the roster decides the count
 		end
 	end
@@ -958,8 +971,13 @@ function InviteFriendsController:Init()
 			label.Text = tab.label
 		end
 		local button = holder:FindFirstChild("Button")
-		if button and button:IsA("GuiObject") then
-			bindPress(button, function()
+		if button and button:IsA("GuiButton") then
+			-- The motion goes on the HOLDER, not the ImageButton inside it: the caption and the shadow are
+			-- the holder's other children, and ButtonsHolder's list lays the HOLDERS out — a UIScale on one
+			-- of them widens it and pushes its neighbours along, which is what the gap between the three
+			-- tabs is for. Scaling the inner button grew the art out from under its own label instead.
+			UIAnim.bindButton(button, { target = holder })
+			button.Activated:Connect(function()
 				if activeSource ~= tab.source then
 					UiSound.play(UiSound.TICK, 0.35, 1.3)
 					selectTab(tab.source)
@@ -999,12 +1017,17 @@ function InviteFriendsController:Init()
 		warn("[InviteFriends] Holder.YourParty missing — the party rail won't paint")
 	end
 
-	local exit = panel:FindFirstChild("ExitButton")
+	-- Recursive: the art hangs the X off Holder, not off the panel root, and a non-recursive lookup left
+	-- the corner X inert with the scrim swallowing every click aimed past it — no way out of the panel.
+	local exit = panel:FindFirstChild("ExitButton", true)
 	if exit and exit:IsA("GuiButton") then
 		UIAnim.bindButton(exit)
 		exit.Activated:Connect(function()
+			UiSound.play(UiSound.TICK, 0.4)
 			MenuManager.close(MENU_ID)
 		end)
+	else
+		warn("[InviteFriends] no ExitButton found — the panel can only be closed by opening another")
 	end
 
 	-- "panel" group: this takes the screen, it doesn't stack on it. It used to be ungrouped so it could
@@ -1020,8 +1043,8 @@ function InviteFriendsController:Init()
 		setOpen = setOpen,
 	})
 	Log.printf(
-		"[InviteFriends] init ok — %d party slots, template=%s, search=%s, exit=%s",
-		#partySlots, tostring(cardTemplate ~= nil), tostring(searchBox ~= nil), tostring(exit ~= nil)
+		"[InviteFriends] init ok — %d party slots, friendCard=%s, search=%s, exit=%s",
+		#partySlots, tostring(templates.friend ~= templates.normal), tostring(searchBox ~= nil), tostring(exit ~= nil)
 	)
 end
 

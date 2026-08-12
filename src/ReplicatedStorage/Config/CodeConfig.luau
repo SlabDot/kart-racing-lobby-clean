@@ -62,8 +62,21 @@ CodeConfig.BuiltIn = {
 	VOLTRUSH = { volts = 75, note = "volt day" },
 	DRIFTKING = { volts = 50, note = "social" },
 	THANKYOU = { volts = 100, note = "thanks for playing" },
+	NITRO = { volts = 125, note = "social" },
+	PITSTOP = { volts = 80, note = "social" },
+	GRIDSTART = { volts = 70, note = "new player" },
+	LAPONE = { volts = 60, note = "new player" },
+	SUNNYDAY = { volts = 90, note = "seasonal filler" },
+	-- Items rather than raw Volts so not every code reads the same in the toast. A volt_cache is 50
+	-- Volts on use and scrap is 10, so these sit inside the same band as the currency codes above.
+	RACEDAY = { volts = 60, items = { volt_cache = 1 }, note = "event" },
+	TOOLBOX = { items = { scrap = 5 }, note = "material drop" },
 	-- A spray rather than currency, so there is one code that leaves something you can see.
 	FRESHPAINT = { paints = { "Crimson" }, note = "cosmetic" },
+	CITRUSBURST = { paints = { "Citrus" }, note = "cosmetic" },
+	-- The most generous built-in: one Basic wheel, i.e. one random spray. Capped rather than open so a
+	-- code that leaks off-platform cannot hand the whole spray catalogue out for free.
+	FREESPIN = { items = { crate_basic = 1 }, maxUses = 25000, note = "one basic wheel" },
 } :: { [string]: Code }
 
 -- Uppercased + trimmed. Returns "" for anything that is not a usable code string, so callers get one

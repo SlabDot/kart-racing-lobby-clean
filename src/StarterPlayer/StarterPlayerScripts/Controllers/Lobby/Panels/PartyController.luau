@@ -4,8 +4,9 @@
 	(LobbyHUD.PartyStrip) and the vertical rail down the side of the Play picker
 	(ModalUI.GamemodeHolder.PartyRail). Both are the same widget — a PlayerViewer circle that is always
 	you, then one avatar circle per other member, then a single (+) invite while the party has room —
-	so they share one paint. (+) opens the Invite Friends panel (InviteFriendsController), which owns
-	both invite routes from there. Incoming in-server invites show the shared Accept/Decline popup
+	so they share one paint. Every filled circle opens that player's profile card (your own included —
+	the world hover never targets self). (+) opens the Invite Friends panel (InviteFriendsController),
+	which owns both invite routes from there. Incoming in-server invites show the shared Accept/Decline popup
 	(Shared/RequestPrompt). Reads PartyState to repaint. Missing GUI disables it.
 
 	Owns the client's party state: getState/observe are how everything else reads it, canInvite is the
@@ -48,6 +49,7 @@ type Roster = {
 
 local rosters: { Roster } = {}
 local slotEmpty: { [ImageButton]: boolean } = {}
+local slotUser: { [ImageButton]: number } = {} -- who a filled circle shows, so pressing it opens their card
 local currentMax = DEFAULT_MAX
 -- Last state painted, so a roster that binds after one has landed doesn't sit empty until the next.
 local members: { number } = { player.UserId }
@@ -139,6 +141,7 @@ local function fillSlot(slot: ImageButton, userId: number)
 		icon.Visible = false
 	end
 	slotEmpty[slot] = false
+	slotUser[slot] = userId
 	releasePadHint(slot)
 end
 
@@ -153,6 +156,7 @@ local function inviteSlot(slot: ImageButton)
 		icon.Visible = true
 	end
 	slotEmpty[slot] = true
+	slotUser[slot] = nil
 	claimPadHint(slot)
 end
 
@@ -509,12 +513,46 @@ local function invite()
 	require(script.Parent:WaitForChild("InviteFriendsController")).Open()
 end
 
+-- The strip is the only route to your OWN card: the world hover deliberately never targets self.
+local function openProfile(userId: number)
+	local other = Players:GetPlayerByUserId(userId)
+	require(script.Parent:WaitForChild("PlayerProfileController")).openUserId(
+		userId,
+		if other then other.DisplayName else nil,
+		if other then other.Name else nil
+	)
+end
+
 function bindSlot(slot: ImageButton)
 	UIAnim.bindButton(slot)
 	slot.Activated:Connect(function()
 		if slotEmpty[slot] then
 			invite()
+		elseif slotUser[slot] then
+			openProfile(slotUser[slot])
 		end
+	end)
+end
+
+-- The PlayerViewer circle is authored as a plain frame, so it gets a transparent button of its own
+-- rather than an input connection: bindButton's hover/press feedback only exists for a GuiButton.
+local function bindYou(you: GuiObject)
+	local button: GuiButton
+	if you:IsA("GuiButton") then
+		button = you
+	else
+		local overlay = Instance.new("ImageButton")
+		overlay.Name = "ProfileButton"
+		overlay.BackgroundTransparency = 1
+		overlay.ImageTransparency = 1
+		overlay.Size = UDim2.fromScale(1, 1)
+		overlay.ZIndex = 10 -- over the headshot, which ensureHeadshot puts at 5
+		overlay.Parent = you
+		button = overlay
+	end
+	UIAnim.bindButton(button, { target = you })
+	button.Activated:Connect(function()
+		openProfile(player.UserId)
 	end)
 end
 
@@ -542,6 +580,9 @@ local function addRoster(root: Instance): Roster?
 	end
 	for _, slot in slots do
 		bindSlot(slot)
+	end
+	if you then
+		bindYou(you)
 	end
 	local roster: Roster = { you = you, slots = slots, template = template }
 	table.insert(rosters, roster)

@@ -235,7 +235,12 @@ local EXCLUSIVE = {
 	-- to the button the player just pressed. Set by StockShopController.
 	-- GiftPicker + its scrim ride along too: the gift button is ON a shelf card, so the picker it opens
 	-- is part of the shop, not something that replaced it.
-	stockShop = { StockShop = true, Notice = true, GiftPicker = true, GiftScrim = true },
+	-- ModalBackgrounds for the same reason GarageBackground is listed under `showcase`: it is the art
+	-- MenuManager puts BEHIND any modal panel (DisplayOrder -1000), not a HUD, so blanking it read as
+	-- the backdrop never having been wired up -- and it flashed on the way out, when the context dropped
+	-- and the restore switched it back on underneath its own fade.
+	stockShop = { StockShop = true, Notice = true, GiftPicker = true, GiftScrim = true,
+		ModalBackgrounds = true },
 	-- Finishing the LAST daily task: the strip flies to screen centre over a blurred world for ~3s, so
 	-- for those seconds it is the only thing on screen. TasksScrim is its tint — a sibling Frame in the
 	-- SharedUI container (see LobbyUIController), so it is a unit of its own here and has to be listed

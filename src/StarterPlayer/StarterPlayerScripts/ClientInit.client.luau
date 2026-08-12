@@ -89,7 +89,26 @@ BootState.startWatchdog()
 
 -- Warm the icon cache from the earliest point in the boot we control, so the garage and the vote
 -- don't open on empty tiles. PreloadAsync yields per asset, so never on the boot thread.
-task.spawn(require(Shared:WaitForChild("AssetPreload")).warm)
+--
+-- Not from THIS point, though: the boot screen's logo sequence is a per-frame simulation, and a few
+-- hundred assets downloading under it is what made the letters stutter on their way in. The player is
+-- looking at that screen for all of this, so the cache has nothing to be late for. `BootIntroDone` is
+-- stamped by ReplicatedFirst/Loading when the sequence has played (or when there is no sequence to
+-- play); the deadline covers a join where that screen never ran at all.
+local AssetPreload = require(Shared:WaitForChild("AssetPreload"))
+local function afterIntro(warm: () -> ())
+	task.spawn(function()
+		local deadline = os.clock() + 15
+		while Players.LocalPlayer:GetAttribute("BootIntroDone") ~= true and os.clock() < deadline do
+			task.wait(0.1)
+		end
+		warm()
+	end)
+end
+afterIntro(AssetPreload.warm)
+-- The authored beats (countdown, result panels) wait on their own screens landing, so they are a
+-- separate thread rather than a step inside warm() — which the join screen holds on.
+afterIntro(AssetPreload.warmAuthored)
 
 ModuleLoader.Start(script.Parent.Controllers)
 

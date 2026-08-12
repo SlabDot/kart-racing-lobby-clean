@@ -35,15 +35,14 @@ export type Objective = {
 
 export type Cue = {
 	id: string,
-	-- What has to happen. TutorialService owns these; one it doesn't implement never fires.
+	-- What has to happen. These are the ones TutorialService.poll actually fires; a trigger it does not
+	-- implement never fires and is silently dead, so add the poll side before adding a name here.
 	--   grid          on the start grid, before GO
 	--   go            the lights went green
 	--   stopped       they have not moved forward for a few seconds
 	--   abilityReady  their ability came off cooldown
-	--   abilityUsed   they cast it
 	--   lap           they completed a lap
 	--   trailing      they have fallen to the back
-	--   finish        the race is over
 	trigger: string,
 	-- A KeybindConfig action id. The client turns it into whatever that player's device shows.
 	action: string?,
@@ -64,9 +63,6 @@ export type Cue = {
 	phases: { string }?,
 	-- Ability slot instead of an action, for the "press this ability" cue.
 	slot: number?,
-	-- Vestigial: TutorialService still forwards it, and TutorialController drops it on the floor. Left
-	-- typed so the server compiles; leave it unset.
-	text: string?,
 	duration: number?,
 	delay: number?,
 	once: boolean?,
@@ -103,9 +99,23 @@ TutorialConfig.MapName = "Desert"
 TutorialConfig.MapBallot = { "Desert" }
 
 -- The kart a tutorial racer drives, whatever the garage says. DataTemplate's free starter, so a first
--- race is the kart a first player actually has. BOTS are unaffected: they keep rolling their own
--- karts and skins (BotPersona), which is what makes the grid look like a lobby rather than a mirror.
+-- race is the kart a first player actually has.
+--
+-- BOTS ARE PINNED SEPARATELY, in BotConfig.Profiles.beginners.roster, and must not land on this one.
+-- This used to claim they "roll their own karts (BotPersona)" — they do not: BotConfig.KartId pins
+-- every bot in the game to one kart, and it is this same Kart5, so the whole grid turned up driving
+-- the player's car.
 TutorialConfig.KartId = "Kart5"
+
+-- KARTS A FIRST RACE MUST NOT PUT ON THE GRID. Not a balance rule — a reveal one. Formula and Super
+-- Car are the two most expensive things in the kart roster, and a player who is shown them in the
+-- race they are handed for free has been given the ending first: there is nothing left to want. The
+-- beginners roster sits at the 200-700 Volt end on purpose.
+--
+-- Enforced at boot by TutorialService.validateConfig, which also checks the bots differ from each
+-- other and from the player -- the failure this exists to catch is silent, and looks like a design
+-- choice rather than a bug.
+TutorialConfig.HiddenKarts = { "Kart4", "Kart6" } -- Formula Car, Super Car
 
 -- WHEN A CUE MAY BE ON SCREEN. Every cue this tutorial has is a DRIVING cue — a key to hold, a card
 -- to press — so none of them belong over the vote, the ability picker or the results. The client
@@ -152,10 +162,14 @@ TutorialConfig.ShowSlotKeyCue = true
 -- No lesson names its ability. The cue it sends carries the SLOT, and the client pulses that actual
 -- card — the one already wearing the key badge the player has to press. A word like "SHIELD" over the
 -- top adds a thing to read and nothing to know.
+--
+-- THE ORDER IS THE SCHEDULE. runLessons sequences purely on FirstLessonDelay / LessonGap / the player
+-- answering; there is no per-lesson trigger to write. (There used to be `trigger` and `objective`
+-- fields here reading like they did something -- nothing had ever read either.)
 TutorialConfig.Lessons = {
-	{ ability = "NitroBoost", trigger = "straight", objective = "ability" },
-	{ ability = "Jump", trigger = "afterPrevious", objective = "jump" },
-	{ ability = "Shield", trigger = "incoming", objective = "shield",
+	{ ability = "NitroBoost" },
+	{ ability = "Jump" },
+	{ ability = "Shield",
 		-- The opponent that gets told to fire, and what at. nil = no staging.
 		--
 		-- THE MAGNET, not a rocket. A rocket is a hit: it lands, you are shoved, it is over, and the
@@ -190,9 +204,8 @@ TutorialConfig.Lessons = {
 		-- the entire lesson. If the threat never lands (nobody in range), StageTimeout cues it anyway
 		-- rather than hold the sequence hostage.
 		cueOnEffect = "SpeedCap" },
-} :: { { ability: string, cue: string?, trigger: string, objective: string, stageFrom: string?,
-	stageAbility: string?, stageAhead: boolean?, stageRange: number?, stageRepeat: number?,
-	cueOnEffect: string? } }
+} :: { { ability: string, stageFrom: string?, stageAbility: string?, stageAhead: boolean?,
+	stageRange: number?, stageRepeat: number?, cueOnEffect: string? } }
 
 -- ABILITIES THE FIELD MAY NOT USE YET, and the rule that decides when.
 --

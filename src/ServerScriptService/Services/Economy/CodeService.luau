@@ -147,11 +147,11 @@ local function alreadyRedeemed(player: Player, name: string): boolean
 	return type(map) == "table" and map[name] ~= nil
 end
 
-local function markRedeemed(player: Player, name: string)
+local function markRedeemed(player: Player, name: string, at: number?)
 	local DataService = Import("DataService")
 	DataService:Update(player, PROFILE_FIELD, function(old)
 		local map = if type(old) == "table" then table.clone(old) else {}
-		map[name] = os.time()
+		map[name] = at
 		return map
 	end)
 end
@@ -192,12 +192,15 @@ function CodeService.redeem(player: Player, input: any): Result
 
 	-- Marked BEFORE the grant: a yielding grant leaves a window in which a second attempt would pass
 	-- the check above and pay twice, and paying once but recording nothing is the cheaper failure.
-	markRedeemed(player, name)
+	markRedeemed(player, name, os.time())
 
 	local Grants = Import("Grants")
 	local report = Grants.apply(player, code :: any, "code:" .. name, AnalyticsConfig.Transaction.CodeReward)
 	local given = #report.given
 	if report.volts <= 0 and given == 0 then
+		-- Nothing landed (every unlock in it was already owned), so the mark is released: burning a code
+		-- that paid the player nothing is the one failure this flow must not leave behind.
+		markRedeemed(player, name, nil)
 		return { ok = false, reason = "That code has nothing left to give you." }
 	end
 	return { ok = true, reason = "Code redeemed", volts = report.volts, given = given }

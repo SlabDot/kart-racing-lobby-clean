@@ -23,8 +23,18 @@ local Enums = require(Shared:WaitForChild("Enums"))
 local MapConfig = require(ReplicatedStorage:WaitForChild("Config"):WaitForChild("MapConfig"))
 local Zones = require(Shared:WaitForChild("Zones"))
 local PlayerState = require(script.Parent.Parent:WaitForChild("Shared"):WaitForChild("PlayerState"))
+local PerfMode = require(script.Parent.Parent:WaitForChild("Shared"):WaitForChild("PerfMode"))
 
 local TRANSITION_TIME = 0.6
+
+-- The fill-rate three, disabled wholesale in perf mode. ColorCorrection is NOT here: it costs nearly
+-- nothing and it carries the art direction (every preset leans on its saturation/contrast), so cutting
+-- it makes the game look broken rather than cheap. BlurEffect isn't either — the menus own that one.
+local PERF_HEAVY_FX = {
+	BloomEffect = true,
+	SunRaysEffect = true,
+	DepthOfFieldEffect = true,
+}
 
 -- The garage is a lit room full of glossy bodywork, and the lobby's bloom blows the highlights out on
 -- it. It rides the same preset as the lobby, so this is a per-zone override rather than a preset of
@@ -255,9 +265,34 @@ local function resolve(): string
 	return "OnKart"
 end
 
+-- Exactly what we switched off, so turning perf mode back on restores the preset's own answer rather
+-- than lighting up an effect the designer shipped disabled (several presets ship DoF off).
+local perfDisabled: { Instance } = {}
+
+local function applyPerfPostFx()
+	for _, inst in perfDisabled do
+		if inst.Parent then
+			(inst :: any).Enabled = true
+		end
+	end
+	table.clear(perfDisabled)
+	if not PerfMode.on() then
+		return
+	end
+	for _, inst in Lighting:GetChildren() do
+		if PERF_HEAVY_FX[inst.ClassName] and (inst :: any).Enabled then
+			(inst :: any).Enabled = false
+			table.insert(perfDisabled, inst)
+		end
+	end
+end
+
 local function sync()
 	applyPreset(resolve())
 	applyGarageBloom()
+	-- After the preset, always: applyPreset rebuilds these instances from scratch on every zone
+	-- change, so a strip done once at boot lasts until the first swap.
+	applyPerfPostFx()
 end
 
 local lastZone: string? = nil
@@ -339,6 +374,8 @@ function LightingController:Start()
 	-- Opening the garage from training never changes the zone, so PlayerState.Changed alone would
 	-- never fire for that route.
 	Players.LocalPlayer:GetAttributeChangedSignal(Zones.GARAGE_ATTR):Connect(sync)
+	-- Not sync(): the preset hasn't changed, only whether we're allowed to run its expensive half.
+	PerfMode.onChanged(applyPerfPostFx)
 	-- RoundPhase WaitForChilds on the client; keep it off the loader thread so a late remote can't
 	-- stall startup. sync() below applies the lobby look immediately in the meantime.
 	task.spawn(function()

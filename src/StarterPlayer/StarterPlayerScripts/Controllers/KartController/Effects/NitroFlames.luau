@@ -4,8 +4,8 @@
 --[[@description:
 	Per-kart pipe-flame controller, driven by kart STATE, not any one ability. A live boost
 	(state.boostTimer > 0) burns the nitro VFX in the skin's own colours; a drift instead
-	burns a small steady jet in the charge-tier tint, and the boost that follows within
-	RELEASE_WINDOW wears that tier's release colour. The chosen VFX is cloned+welded onto
+	burns a small steady jet that goes blue once the charge is worth releasing, and the boost
+	that follows within RELEASE_WINDOW wears that blue. The chosen VFX is cloned+welded onto
 	both pipe mounts (PipeLeft / PipeRight); when it ends the emitters cut and the clones
 	burn out.
 ]]
@@ -41,29 +41,21 @@ local DRIFT_MIN_SPEED = 5
 -- colour instead of the skin's.
 local RELEASE_WINDOW = 0.35
 
--- Charge-tier ramps (warm white -> blue -> orange -> pink). Written straight onto the
--- emitters (not through recolourVFX) so a tier step is a live recolour of a flame that
--- never stops burning.
-local DRIFT_TINTS: { [number]: { Color3 } } = {
-	[0] = { Color3.fromRGB(255, 245, 215), Color3.fromRGB(255, 190, 90) },
-	[1] = { Color3.fromRGB(190, 225, 255), Color3.fromRGB(60, 120, 255) },
-	[2] = { Color3.fromRGB(255, 220, 150), Color3.fromRGB(255, 110, 20) },
-	[3] = { Color3.fromRGB(255, 200, 255), Color3.fromRGB(200, 50, 255) },
-}
--- One owner for the tier palette: the drift meter on the HUD reads it from here, so the bar and the
--- jet behind the kart can never disagree about which tier you are on.
+-- The charge has exactly TWO looks: the normal warm jet while nothing is banked, and blue once it
+-- is. The tier still decides how long the boost runs — it does not get its own hue. Written straight
+-- onto the emitters (not through recolourVFX) so crossing into blue is a live recolour of a flame
+-- that never stops burning.
+local DRIFT_NORMAL = { Color3.fromRGB(255, 245, 215), Color3.fromRGB(255, 190, 90) }
+local DRIFT_BLUE = { Color3.fromRGB(190, 225, 255), Color3.fromRGB(60, 120, 255) }
+-- One owner for the drift palette: the drift meter on the HUD reads it from here, so the bar and the
+-- jet behind the kart can never disagree.
 function NitroFlames.driftTint(tier: number): (Color3, Color3)
-	local ramp = DRIFT_TINTS[tier] or DRIFT_TINTS[0]
+	local ramp = if tier >= 1 then DRIFT_BLUE else DRIFT_NORMAL
 	return ramp[1], ramp[2]
 end
 
--- The release burst: the same hue pushed hot, so the payoff colour still says which tier
--- you banked. Tier 0 releases nothing, so it has no entry and the skin's flames stand.
-local RELEASE_TINTS: { [number]: { Color3 } } = {
-	[1] = { Color3.fromRGB(235, 250, 255), Color3.fromRGB(40, 140, 255), Color3.fromRGB(20, 60, 200) },
-	[2] = { Color3.fromRGB(255, 250, 220), Color3.fromRGB(255, 140, 30), Color3.fromRGB(210, 60, 0) },
-	[3] = { Color3.fromRGB(255, 235, 255), Color3.fromRGB(225, 70, 255), Color3.fromRGB(140, 20, 210) },
-}
+-- The release burst: the same blue pushed hot. Tier 0 releases nothing, so it keeps the skin's flames.
+local RELEASE_TINT = { Color3.fromRGB(235, 250, 255), Color3.fromRGB(40, 140, 255), Color3.fromRGB(20, 60, 200) }
 
 type Emitter = {
 	pe: ParticleEmitter,
@@ -281,8 +273,8 @@ function NitroFlames.attach(kartModel: Model, state: Types.KartState, isSelf: bo
 	end
 
 	local function tintDrift(tier: number)
-		local ramp = DRIFT_TINTS[tier] or DRIFT_TINTS[0]
-		local seq = ColorSequence.new(ramp[1], ramp[2])
+		local soft, hot = NitroFlames.driftTint(tier)
+		local seq = ColorSequence.new(soft, hot)
 		for _, e in emitters do
 			e.pe.Color = seq
 		end
@@ -296,8 +288,8 @@ function NitroFlames.attach(kartModel: Model, state: Types.KartState, isSelf: bo
 		roots, emitters, plumes, streaks = {}, {}, {}, {}
 		activeBody = body
 		local colours = tint
-		if kind == "boost" and (os.clock() - lastDriftAt) <= RELEASE_WINDOW then
-			colours = RELEASE_TINTS[lastDriftTier] or tint
+		if kind == "boost" and lastDriftTier >= 1 and (os.clock() - lastDriftAt) <= RELEASE_WINDOW then
+			colours = RELEASE_TINT
 		end
 		for _, name in MOUNTS do
 			mountNitro(kartModel, body, name, vfxName, roots, emitters, plumes, streaks, if kind == "drift" then nil else colours)

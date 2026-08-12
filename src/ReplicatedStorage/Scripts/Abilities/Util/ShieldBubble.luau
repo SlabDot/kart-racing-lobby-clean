@@ -3,7 +3,8 @@
 --[[@description:
 	Bubble shell for Shield -- one authored dome (a single mesh, or a folder of tiles) that fits
 	itself to the kart, since templates run 10-20 studs long and Giant/Mini rescale them mid-race.
-	A still shell welds to the Body and costs nothing per frame; see the follow tiers in spawn().
+	The shell is re-posed every render frame rather than welded to the kart -- a weld re-solves on
+	the physics step, which lands after the frame is drawn, so the dome visibly trails at speed.
 	spawn() is the in-race shell; preview() is the garage variant, which welds nothing and so
 	can scale out as well as in.
 ]]
@@ -20,7 +21,7 @@ local ShieldBubble = {}
 
 local KART_PROBE_TAG = "KartProbe"
 
--- Authored hexagon transparency; the reveal and shimmer both tween against this.
+-- Authored resting transparency of the shell; the reveal and shimmer both tween against this.
 local BASE_TRANSPARENCY = 0.67
 local SHIMMER_TRANSPARENCY = 0.3
 -- Shell inner face vs the kart's footprint radius. Below 1.0 the wheel corners kiss the
@@ -65,10 +66,10 @@ end
 -- stands the tint DOWN the moment a skin authors its own Skins/<id>/VFX/Bubble, because that art is
 -- meant to win outright (the same way rigTint switches off once real art exists).
 export type BubbleLook = {
-	Tile: Color3, -- hexagon colour
+	Tile: Color3, -- shell colour
 	Material: Enum.Material?, -- tile material; Neon reads as hotter, denser energy
 	Particle: Color3?, -- emitter / beam / spark colour (defaults to Tile)
-	Rest: number?, -- resting hexagon transparency (defaults to BASE_TRANSPARENCY)
+	Rest: number?, -- resting shell transparency (defaults to BASE_TRANSPARENCY)
 }
 
 local LOOKS: { [string]: BubbleLook } = {
@@ -93,11 +94,11 @@ local function lookFor(skinId: string?): BubbleLook?
 	return look
 end
 
-local function applyLook(model: Model, hexes: { BasePart }, look: BubbleLook?)
+local function applyLook(model: Model, tiles: { BasePart }, look: BubbleLook?)
 	if not look then
 		return
 	end
-	for _, p in hexes do
+	for _, p in tiles do
 		p.Color = look.Tile
 		if look.Material then
 			p.Material = look.Material
@@ -232,7 +233,7 @@ end
 -- not a tidy-up: a shell is built around invisible structure (the weld root, an emitter mount), and
 -- the reveal drives whatever it is handed from 1 to the rest transparency -- so sweeping an invisible
 -- part would MAKE it visible, hanging a solid 33-stud box around the kart.
-local function hexagonsOf(model: Model): { BasePart }
+local function tilesOf(model: Model): { BasePart }
 	local out: { BasePart } = {}
 	local folder = model:FindFirstChild("Hexagons")
 	if folder then
@@ -251,11 +252,11 @@ local function hexagonsOf(model: Model): { BasePart }
 	return out
 end
 
--- Smallest hexagon distance from the shell centre = the clearance the kart must fit
+-- Smallest tile distance from the shell centre = the clearance the kart must fit
 -- inside. Measured off the clone rather than hardcoded so a re-exported model still fits.
-local function innerRadius(centre: Vector3, hexes: { BasePart }): number
+local function innerRadius(centre: Vector3, tiles: { BasePart }): number
 	local r = math.huge
-	for _, p in hexes do
+	for _, p in tiles do
 		local d = (p.Position - centre).Magnitude
 		-- A one-piece membrane sits ON the centre, so its distance is 0 and fitScale would
 		-- divide by it: its own half-extent is the clearance the kart has to fit inside.
@@ -278,53 +279,15 @@ local function prepare(model: Model)
 	end
 end
 
--- Weld (JointInstance), NOT WeldConstraint: Model:ScaleTo rescales a Weld's C0 but not a
--- WeldConstraint's captured offset, so the grow and the impact swell would leave every tile at its
--- full-size offset while the parts themselves scaled. Same reason BalloonRig welds its props.
--- `under` overrides where the joint is parented. It matters: Model:ScaleTo rescales the C0 of every
--- Weld beneath the model, which is what keeps the shell's own joints correct through the grow -- but
--- is exactly wrong for the joint tying the shell to the KART, whose C0 is measured from the body.
-local function weldJoint(parent: BasePart, child: BasePart, under: Instance?): Weld
-	local w = Instance.new("Weld")
-	w.Part0 = parent
-	w.Part1 = child
-	w.C0 = parent.CFrame:Inverse() * child.CFrame
-	w.Parent = under or child
-	return w
-end
-
--- Collapse the shell into ONE anchored assembly rooted on `root`, so moving it is a single CFrame
--- write instead of ~150. prepare() anchors every part, and a PivotTo on an all-anchored model
--- rewrites each of their CFrames individually -- which on the base shell (148 MeshParts) was the
--- most expensive thing any ability does per frame, paid once per shielded kart, bots included.
---
--- The cost is that welded children resolve on the PHYSICS step, which lands after this frame is
--- drawn, so the tiles trail the root by one frame (~4 studs at racing pace, constant, and less the
--- higher the framerate). That is a better artifact than the alternative -- a time-throttled pivot
--- lags by a whole interval AND jitters -- and the shell does not need to be frame-exact.
---
--- NOT used on a shell with Crystal / Orbiter sub-models: those are ScaleTo'd and PivotTo'd
--- individually per frame, and a Weld parented inside one of them is a descendant of it, so that
--- sub-model's own ScaleTo would rescale a C0 measured from the shell root and fling the piece.
-local function weldShell(model: Model, root: BasePart)
-	for _, d in model:GetDescendants() do
-		if d:IsA("BasePart") and d ~= root then
-			d.Anchored = false
-			weldJoint(root, d)
-		end
-	end
-	root.Anchored = true
-end
-
 -- Reveal order: signed angle off the kart's nose, so the shell closes from front and rear
 -- toward the flanks instead of popping in as one lump.
-local function sweepOrder(hexes: { BasePart }, centre: Vector3, forward: Vector3): { BasePart }
+local function sweepOrder(tiles: { BasePart }, centre: Vector3, forward: Vector3): { BasePart }
 	local flatFwd = Vector3.new(forward.X, 0, forward.Z)
 	flatFwd = if flatFwd.Magnitude < 1e-3 then Vector3.zAxis else flatFwd.Unit
 	local right = Vector3.new(-flatFwd.Z, 0, flatFwd.X)
 
 	local keyed: { { part: BasePart, key: number } } = {}
-	for _, p in hexes do
+	for _, p in tiles do
 		local d = p.Position - centre
 		local flat = Vector3.new(d.X, 0, d.Z)
 		local key = if flat.Magnitude < 1e-3
@@ -356,14 +319,20 @@ local function sweepTo(ordered: { BasePart }, time: number, target: number, reve
 	end
 end
 
-local function shimmerLoop(model: Model, hexes: { BasePart }, isDone: () -> boolean)
+-- Glints across scattered tiles. Needs tiles to scatter ACROSS: on a one-piece dome every pick is
+-- the same part, so this stacked SHIMMER_COUNT reversing tweens on it every interval and strobed the
+-- whole shell instead of twinkling it. A single-piece shell has no shimmer.
+local function shimmerLoop(model: Model, tiles: { BasePart }, isDone: () -> boolean)
+	if #tiles < 2 then
+		return
+	end
 	task.spawn(function()
 		-- A reversing tween returns to the value it STARTED at, so shimmering a still-hidden
 		-- tile would strand it invisible. Wait out the reveal first.
 		task.wait(REVEAL_TIME + 0.15)
 		while not isDone() and model.Parent do
 			for _ = 1, SHIMMER_COUNT do
-				local p = hexes[math.random(#hexes)]
+				local p = tiles[math.random(#tiles)]
 				if p.Parent then
 					TweenService:Create(
 						p,
@@ -409,21 +378,16 @@ local function resolve(skinId: string?): (Model?, BasePart?, { BasePart })
 		clone:Destroy()
 		return nil, nil, {}
 	end
-	local hexes = hexagonsOf(clone)
-	if #hexes == 0 then
+	local tiles = tilesOf(clone)
+	if #tiles == 0 then
 		clone:Destroy()
 		return nil, nil, {}
 	end
 	prepare(clone)
-	recentrePivot(clone, hexes)
+	recentrePivot(clone, tiles)
 	setEffectsEnabled(clone, false)
-	return clone, clone.PrimaryPart, hexes
+	return clone, clone.PrimaryPart, tiles
 end
-
--- Inner radius of the authored shell at ScaleTo(1). spawn()/preview() re-measure their own
--- clone so a re-export self-corrects; this constant is for callers that need the scale
--- BEFORE cloning.
-ShieldBubble.AUTHORED_INNER_RADIUS = 14.89
 
 -- Fit to the horizontal footprint, not the full 3D diagonal: karts are long and flat, so
 -- height inflates the radius without being what pokes through. The Y term is just a guard
@@ -431,14 +395,18 @@ ShieldBubble.AUTHORED_INNER_RADIUS = 14.89
 -- Measured off the CHASSIS (Karts.chassisBounds), never the raw bounding box: anything else an
 -- ability had already parented into the kart -- balloons riding a dozen studs over the roof most of
 -- all -- was being fitted around, which is where the giant shells came from.
-function ShieldBubble.fitScale(kart: Model, authoredInner: number?): number
+-- `authoredInner` is the shell's own clearance radius at ScaleTo(1), measured off the clone by the
+-- caller (innerRadius) so a re-export self-corrects. It used to fall back to a hardcoded 14.89 for
+-- "callers that need the scale before cloning" -- there were none, and the number went stale the
+-- moment the shell was re-authored, so it is a required argument now.
+function ShieldBubble.fitScale(kart: Model, authoredInner: number): number
 	local _, kartSize = Karts.chassisBounds(kart)
 	local half = kartSize * 0.5
 	local fitRadius = math.max(Vector3.new(half.X, 0, half.Z).Magnitude, half.Y * 1.05)
 	-- Backstop, in kart-scale units so Giant/Mini still fit honestly: no measurement, however
 	-- contaminated, may put a dome bigger than a kart could plausibly be around a racer.
 	fitRadius = math.min(fitRadius, MAX_FIT_RADIUS * math.max(kart:GetScale(), 0.05))
-	return (fitRadius * FIT_PADDING) / (authoredInner or ShieldBubble.AUTHORED_INNER_RADIUS)
+	return (fitRadius * FIT_PADDING) / authoredInner
 end
 
 local nextRigId = 0
@@ -462,7 +430,7 @@ end
 -- Returns false when the authored asset is missing/malformed so the caller can fall
 -- back to its procedural bubble.
 function ShieldBubble.spawn(ownerId: number, kart: Model, body: BasePart, skinId: string?, duration: number): boolean
-	local model, shell, hexes = resolve(skinId)
+	local model, shell, tiles = resolve(skinId)
 	if not model or not shell then
 		return false
 	end
@@ -481,15 +449,15 @@ function ShieldBubble.spawn(ownerId: number, kart: Model, body: BasePart, skinId
 	end
 
 	-- Centre on the kart's visual middle, not the body part's origin.
-	local scale = ShieldBubble.fitScale(kart, innerRadius(model:GetPivot().Position, hexes))
+	local scale = ShieldBubble.fitScale(kart, innerRadius(model:GetPivot().Position, tiles))
 	local localCentre = body.CFrame:Inverse() * (Karts.chassisBounds(kart)).Position
-	local ordered = sweepOrder(hexes, model:GetPivot().Position, -body.CFrame.RightVector)
+	local ordered = sweepOrder(tiles, model:GetPivot().Position, -body.CFrame.RightVector)
 
 	local look = lookFor(skinId)
-	applyLook(model, hexes, look)
+	applyLook(model, tiles, look)
 	local restT = restTransparency(look)
 
-	for _, p in hexes do
+	for _, p in tiles do
 		p.Transparency = 1
 	end
 	model.Parent = body
@@ -528,40 +496,32 @@ function ShieldBubble.spawn(ownerId: number, kart: Model, body: BasePart, skinId
 	local orbiters = orbitersOf(model)
 	local grownClock = 0
 
-	-- Rigid = every piece holds still relative to the others, so the whole shell can be one assembly.
-	-- False for a Crystal (telescopes) or an Orbiter (floats on its own): both are driven by their own
-	-- per-frame ScaleTo/PivotTo, which a weld rooted on the shell would fight (see weldShell).
-	local rigid = #emergers == 0 and #orbiters == 0
-	-- NOT welded to the kart Body, though it looks like the obvious next step. A body weld removes
-	-- exactly ONE CFrame write per frame on top of what the root weld already saves (150 -> 1), and
-	-- charges two real costs for it: the shell re-solves on the physics step so it trails the kart by
-	-- a frame, and its pose becomes the weld's C0 -- which has to be re-derived against the root's
-	-- moving offset every time the grow or an impact swell rescales the shell. Get that wrong by the
-	-- scaled offset and the dome parks under the kart, which is exactly what happened. One write a
-	-- frame is not worth owning that.
-	-- Offset from the shell's ROOT to the middle of its visible geometry, in the root's own space.
-	-- MEASURED off the parts rather than read from PivotOffset: the root does not have to sit in the
-	-- middle of the dome (this shell's mesh is 20 studs above its root), and every way of tracking
-	-- that offset indirectly has to stay in step with ScaleTo. Measuring is immune to all of it.
+	-- NOT WELDED, deliberately -- neither into one assembly nor onto the kart Body.
+	--
+	-- Welding the shell to a single root turned the per-frame follow into one CFrame write instead of
+	-- one per part, which was worth a lot when the authored shell was 148 hexagon MeshParts. It is
+	-- worth nothing now that a shell is three parts, and it was never free: welded children re-solve
+	-- on the PHYSICS step, which lands after the frame is drawn, so everything except the root
+	-- rendered a frame stale. That is ~4 studs at racing pace and more on a boost -- the shield
+	-- visibly hanging behind the kart, which is what it was reported as.
+	--
+	-- Model:PivotTo writes every part inside the render step instead, so the dome is exactly where
+	-- the kart is on the frame you see it. Three writes is not a cost worth chasing.
+	--
+	-- Offset from the model's PIVOT to the middle of its visible geometry. MEASURED off the parts:
+	-- the authored root does not have to sit in the middle of the dome, and assuming it did is what
+	-- once parked the shell 20 studs over the kart's roof.
 	local function visibleCentreWorld(): Vector3
-		local mn, mx = hexes[1].Position, hexes[1].Position
-		for _, p in hexes do
+		local mn, mx = tiles[1].Position, tiles[1].Position
+		for _, p in tiles do
 			mn = mn:Min(p.Position - p.Size * 0.5)
 			mx = mx:Max(p.Position + p.Size * 0.5)
 		end
 		return (mn + mx) * 0.5
 	end
-	-- Same offset expressed against the MODEL PIVOT, which is what PivotTo actually moves. Kept
-	-- separate from the root-relative one because the two differ by PivotOffset, and relying on that
-	-- being what we think it is, is precisely what put the dome under the kart.
+	-- Expressed against the MODEL PIVOT, because that is what PivotTo moves.
 	local function centreFromPivot(): Vector3
 		return model:GetPivot():PointToObjectSpace(visibleCentreWorld())
-	end
-	local function centreLocal(): Vector3
-		return shell.CFrame:PointToObjectSpace(visibleCentreWorld())
-	end
-	if rigid then
-		weldShell(model, shell)
 	end
 
 	-- IMPACT. A hit sends a ring of light across the shell FROM the side it came from and kicks the
@@ -583,7 +543,7 @@ function ShieldBubble.spawn(ownerId: number, kart: Model, body: BasePart, skinId
 		local from = if dir and dir.Magnitude > 1e-3 then -dir.Unit else -body.CFrame.RightVector
 		local centre = model:GetPivot().Position
 		local keyed: { { part: BasePart, key: number } } = {}
-		for _, p in hexes do
+		for _, p in tiles do
 			local d = p.Position - centre
 			local key = if d.Magnitude < 1e-3 then 0 else math.acos(math.clamp(d.Unit:Dot(from), -1, 1))
 			table.insert(keyed, { part = p, key = key })
@@ -624,15 +584,20 @@ function ShieldBubble.spawn(ownerId: number, kart: Model, body: BasePart, skinId
 	-- nothing to leave where it is, because the pose written on the frame it comes back into view is
 	-- absolute and lands it in exactly the right place. Generous margin so nothing pops at the edge.
 	local PIVOT_VIS_DOT = -0.35
-	-- The distance tiers below only apply to an UNWELDED shell (one with crystals or orbiters), where
-	-- a move is still ~75 part writes. They cost a visible TRAIL -- a throttled shell lags its kart by
-	-- up to speed x interval, ~8.5 studs per 30Hz step at racing pace, and the shell is fitted snug
-	-- (FIT_PADDING 0.92) -- so the near tier stays tight. A welded shell is one write and skips all of
-	-- this; it is already as cheap as a move can be.
+	-- Throttling a pivot buys frames back and pays in TRAIL: a shell updated at interval T lags its
+	-- kart by up to speed x T, which at racing pace is ~8.5 studs per 30Hz step -- most of a kart
+	-- length, on a dome fitted snug (FIT_PADDING 0.92). So NEAR runs every frame, full stop. Capping
+	-- it at 1/60 looked free and was not: on a 120/144Hz display it skips frames, and a skipped frame
+	-- is the dome sitting where the kart WAS. The shell you are closest to is your own, and that is
+	-- the one thing here that must never lag. The far tiers still cap a multi-part skin across the map.
+	-- ...but only a HEAVY one. The standard shell is three parts, and it was paying 17-25 studs of that
+	-- trail out past 300 studs — the dome visibly detached from a rival or a bot. Three writes a frame
+	-- is not a saving worth that, so a light shell is never throttled.
+	local LIGHT_PART_BUDGET = 8
 	local PIVOT_LOD_NEAR = 100
 	local PIVOT_LOD_MID = 300
 	local PIVOT_LOD_FAR = 700
-	local PIVOT_NEAR_INTERVAL = 1 / 60
+	local PIVOT_NEAR_INTERVAL = 0
 	local PIVOT_MID_INTERVAL = 1 / 30
 	local PIVOT_FAR_INTERVAL = 1 / 15
 	local PIVOT_DISTANT_INTERVAL = 1 / 10
@@ -641,6 +606,14 @@ function ShieldBubble.spawn(ownerId: number, kart: Model, body: BasePart, skinId
 	local lastPivotAt = -math.huge
 	local pivotInterval = 0
 	local lastPivotWritten: CFrame? = nil
+
+	local parts = 0
+	for _, d in model:GetDescendants() do
+		if d:IsA("BasePart") then
+			parts += 1
+		end
+	end
+	local lightShell = parts <= LIGHT_PART_BUDGET
 
 	-- Whether this frame may pay for a pivot at all. Gates floatOrbiters too: each orbiter is its
 	-- own PivotTo, so a throttled frame has no business paying for those either.
@@ -653,9 +626,7 @@ function ShieldBubble.spawn(ownerId: number, kart: Model, body: BasePart, skinId
 			if d > 1e-3 and toShell.Unit:Dot(camCF.LookVector) < PIVOT_VIS_DOT then
 				return false -- behind us
 			end
-			-- A rigid shell is a single write, so there is nothing left worth throttling -- run it
-			-- every frame and let the visibility test above be the whole LOD.
-			if rigid then
+			if lightShell then
 				lastPivotAt = now
 				return true
 			end
@@ -679,13 +650,8 @@ function ShieldBubble.spawn(ownerId: number, kart: Model, body: BasePart, skinId
 		return true
 	end
 
-	-- On a rigid shell the whole thing is one assembly, so a pose is ONE part write and the engine
-	-- carries the rest. Placing the root at `pivot * -centreLocal` puts the visible middle on `pivot`,
-	-- which is what every caller of this actually means. Cached; scaleShell re-measures it.
-	local shellPivotInv = CFrame.new(-centreLocal())
 	scaleChanged = function()
-		shellPivotInv = CFrame.new(-centreLocal())
-		-- The scale moved the tiles relative to the root, so the last written pose no longer
+		-- The scale moved the tiles relative to the pivot, so the last written pose no longer
 		-- describes where they are; force the next frame to write rather than dedupe against it.
 		lastPivotWritten = nil
 	end
@@ -702,11 +668,9 @@ function ShieldBubble.spawn(ownerId: number, kart: Model, body: BasePart, skinId
 			return
 		end
 		lastPivotWritten = pivot
-		if rigid then
-			shell.CFrame = pivot * shellPivotInv
-		else
-			model:PivotTo(pivot)
-		end
+		-- `pivot` is where the middle of the DOME belongs, so correct by the offset from the model's
+		-- pivot to that middle -- measured, not assumed.
+		model:PivotTo(pivot * CFrame.new(-centreFromPivot()))
 	end
 
 	local emergeSettled = false
@@ -803,7 +767,7 @@ function ShieldBubble.spawn(ownerId: number, kart: Model, body: BasePart, skinId
 	end
 
 	activeByOwner[ownerId] = endShell
-	shimmerLoop(model, hexes, function()
+	shimmerLoop(model, tiles, function()
 		return ended
 	end)
 	task.delay(duration, endShell)
@@ -819,20 +783,20 @@ function ShieldBubble.preview(kart: Model, duration: number, skinId: string?): M
 	local stale = kart:FindFirstChild("Bubble")
 	if stale then stale:Destroy() end
 
-	local model, shell, hexes = resolve(skinId)
+	local model, shell, tiles = resolve(skinId)
 	if not model or not shell then
 		return nil
 	end
 
 	local bbCF = Karts.chassisBounds(kart)
-	local scale = ShieldBubble.fitScale(kart, innerRadius(model:GetPivot().Position, hexes))
-	local ordered = sweepOrder(hexes, model:GetPivot().Position, -bbCF.RightVector)
+	local scale = ShieldBubble.fitScale(kart, innerRadius(model:GetPivot().Position, tiles))
+	local ordered = sweepOrder(tiles, model:GetPivot().Position, -bbCF.RightVector)
 
 	local look = lookFor(skinId)
-	applyLook(model, hexes, look)
+	applyLook(model, tiles, look)
 
 	local orbiters = orbitersOf(model)
-	for _, p in hexes do
+	for _, p in tiles do
 		p.Transparency = 1
 	end
 	model:ScaleTo(scale * GROW_FROM)
@@ -909,7 +873,7 @@ function ShieldBubble.preview(kart: Model, duration: number, skinId: string?): M
 		end
 	end)
 
-	shimmerLoop(model, hexes, function()
+	shimmerLoop(model, tiles, function()
 		return ended
 	end)
 	return model
@@ -928,16 +892,16 @@ function ShieldBubble.showpiece(kart: Model, skinId: string?): Model?
 	if stale then
 		stale:Destroy() -- a leftover shell would inflate the bounding box the next fit measures
 	end
-	local model, shell, hexes = resolve(skinId)
+	local model, shell, tiles = resolve(skinId)
 	if not model or not shell then
 		return nil
 	end
 	local bbCF = Karts.chassisBounds(kart)
 	local orbiters = orbitersOf(model)
-	model:ScaleTo(ShieldBubble.fitScale(kart, innerRadius(model:GetPivot().Position, hexes)))
+	model:ScaleTo(ShieldBubble.fitScale(kart, innerRadius(model:GetPivot().Position, tiles)))
 	model:PivotTo(bbCF)
-	applyLook(model, hexes, lookFor(skinId))
-	for _, p in hexes do
+	applyLook(model, tiles, lookFor(skinId))
+	for _, p in tiles do
 		p.Transparency = SHOWPIECE_TRANSPARENCY
 	end
 	model.Parent = kart
@@ -947,7 +911,7 @@ function ShieldBubble.showpiece(kart: Model, skinId: string?): Model?
 	-- emerge beat here -- this one is a static display). Ends itself when the caller clears the model.
 	local anim = readAnim(model)
 	if animated(anim) then
-		local scale = ShieldBubble.fitScale(kart, innerRadius(model:GetPivot().Position, hexes))
+		local scale = ShieldBubble.fitScale(kart, innerRadius(model:GetPivot().Position, tiles))
 		local emergers: { Model } = {}
 		for _, d in model:GetDescendants() do
 			if d:IsA("Model") and d.Name == "Crystal" then

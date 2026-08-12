@@ -658,10 +658,11 @@ local function tick()
 			r.waitUntil = nil
 			if not r.deadline then
 				r.deadline = os.clock() + COUNTDOWN_SECONDS
-				if full then
-					for _, p in stationPlayers(station) do
-						Analytics.funnel(p, "Match", "QueueFull", { teamSize = station.teamSize })
-					end
+				-- BOTH ways in, not just a full house. The step means "the queue committed to starting",
+				-- and gating it on `full` meant every party that started early by all pressing Start
+				-- skipped it -- reading as a drop-off at QueueFull for players who were about to race.
+				for _, p in stationPlayers(station) do
+					Analytics.funnel(p, "Match", "QueueFull", { teamSize = station.teamSize })
 				end
 			elseif os.clock() >= r.deadline then
 				launch(station)

@@ -28,11 +28,16 @@ local Net = require(ReplicatedStorage:WaitForChild("Net"))
 local MathUtil = require(ReplicatedStorage:WaitForChild("Scripts"):WaitForChild("Kart"):WaitForChild("Util"):WaitForChild("MathUtil"))
 local PoseRelevance = require(script.Parent:WaitForChild("PoseRelevance"))
 
--- MUST be >= the client/bot upload rate (OwnKartView POSE_SEND_HZ). Flushing BELOW it downsamples, which aliases
--- into irregular 50/100ms snapshot gaps -- invisible on the ground but, across a ballistic (airborne)
--- arc, linear interpolation cuts the 100ms chord and the kart visibly snaps to the arc each gap. At
--- >= upload rate every upload is delivered once with uniform spacing. The bandwidth win is the PACKING
--- (23B->12B) + bulk header, not the downsampling. Still caps the every-frame dummy stream (30 < 60).
+-- MUST be STRICTLY BELOW the upload rate -- senders outrun this and latest-wins collapses them, which
+-- is the whole point of the enqueue-freely rule above. Two things go wrong otherwise:
+--   flushing SLOWER than the upload downsamples, aliasing into irregular 50/100ms snapshot gaps --
+--   invisible on the ground but, across a ballistic arc, linear interpolation cuts the 100ms chord and
+--   the kart visibly snaps to the arc each gap;
+--   flushing at EXACTLY the upload rate is worse, and it shipped: two independent 30Hz clocks beat, so
+--   some intervals caught two uploads (one thrown away) and some caught none, leaving 66ms holes in ONE
+--   kart's stream while the batch cadence stayed perfectly regular. That is why bots (which enqueue
+--   every server frame) looked smooth and players did not. Drivers upload at the sim rate now.
+-- The bandwidth win is the PACKING (23B->12B) + bulk header, not the downsampling.
 local DEFAULT_HZ = 30
 local U32_MAX = 4294967295
 

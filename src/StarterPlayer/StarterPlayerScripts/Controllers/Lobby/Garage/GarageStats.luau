@@ -268,6 +268,7 @@ function GarageStats.init(screen: ScreenGui)
 		-- them across every modal, which is the one thing a panel can't get right on its own. The
 		-- garage's OWN chrome is not managed there, so setGarageChrome below takes that half.
 		modal = true,
+		backdrop = false, -- the sheet reads over the showcase; a full-bleed backdrop hides the kart
 		setOpen = function(on)
 			local p = panel
 			if not p then

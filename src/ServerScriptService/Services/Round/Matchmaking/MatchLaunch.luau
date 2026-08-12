@@ -144,9 +144,19 @@ end
 local function teleportData(req: Request)
 	local expected: { number } = {}
 	local funnelSessions: { [string]: string } = {}
+	-- The Tutorial funnel has the same problem the Match one does, and worse: it opens on THIS server
+	-- at `Offered`, but every step from `Arrived` on is logged over there. Without the id travelling,
+	-- a step above 1 with no open session is dropped and the whole coached half of the funnel — seven
+	-- steps — records nothing on the teleport path.
+	local tutorialSessions: { [string]: string } = {}
+	local tutorial = req.modeId == TutorialConfig.ModeId
 	for _, p in req.players do
 		table.insert(expected, p.UserId)
 		funnelSessions[tostring(p.UserId)] = Analytics.sessionId(p, "Match") or Analytics.beginSession(p, "Match")
+		if tutorial then
+			tutorialSessions[tostring(p.UserId)] =
+				Analytics.sessionId(p, "Tutorial") or Analytics.beginSession(p, "Tutorial")
+		end
 	end
 	return {
 		mode = req.modeId,
@@ -154,6 +164,7 @@ local function teleportData(req: Request)
 		expectedUserIds = expected,
 		teams = req.teams,
 		funnelSessions = funnelSessions,
+		tutorialSessions = tutorialSessions,
 		-- The AI fill travels too, so a queue that timed out short-handed races the shape it promised
 		-- on the far side instead of arriving as a 1v0. MatchHost reads these back.
 		bots = req.bots,

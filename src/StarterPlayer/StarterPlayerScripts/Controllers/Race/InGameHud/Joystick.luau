@@ -1,11 +1,12 @@
 --@title: InGameHud.Joystick
 --[[@description:
-	The analog steering joystick (SharedUI.MobileJoystick) — the default touch steering control, in place
-	of the ‹ › arrows. Drag the knob left/right; steer = clamp(dxFromCentre / radius, -1, 1) fed into
-	InputGather.touch.steer, which the sim eases toward (state.steerSmoothed), so a half-tilt is a half
-	turn. Steering only: the knob tracks the finger horizontally and the vertical axis is ignored (gas /
-	brake / drift stay as their own buttons). TouchControls owns which steer mode is active; this just
-	drives the widget while setActive(true).
+	The analog steering joystick (SharedUI.MobileJoystick). Drag the knob left/right; steer =
+	clamp(dxFromCentre / radius, -1, 1) fed into InputGather.touch.steer, which the sim eases toward
+	(state.steerSmoothed), so a half-tilt is a half turn.
+	Two-axis mode (setActive(on, true)) also drives the pedals off Y: pushed up is throttle, centred
+	coasts, pulled down brakes/reverses — so the whole kart is one thumb and only Drift stays a button.
+	The sim's throttle is a FLAG, not a pedal, so Y is three zones rather than a continuous power curve.
+	TouchControls owns which mode is active; this just drives the widget.
 ]]
 
 local Players = game:GetService("Players")
@@ -30,10 +31,15 @@ local hintRest = 0 -- authored chevron transparency; the lit end of their travel
 local strokeRest = 0.72
 
 local active = false -- this is the chosen steer mode right now
+local twoAxis = false
 local dragging: InputObject? = nil
 local mouseDrag = false -- PC testing: mouse has no persistent per-drag InputObject to match
 
 local DEADZONE = 0.06 -- ignore a sliver around centre so a resting thumb doesn't creep
+-- Y zones. Wider than the steering deadzone because a thumb sweeping left/right across a stick also
+-- rides up and down, and a stray 10% of vertical travel must not cut the gas mid-corner.
+local THROTTLE_ON = 0.22
+local BRAKE_ON = -0.45 -- past coasting: you have to mean it to go backwards
 local CENTRE = UDim2.fromScale(0.5, 0.5)
 local RETURN_SPRING = { 0.55, 9 } -- lively enough to read as sprung, damped enough not to wobble
 local GRAB_SCALE = 1.12
@@ -83,6 +89,10 @@ local function recenter(instant: boolean?)
 		if hintRight then UIAnim.springTo(hintRight, { TextTransparency = hintRest }) end
 	end
 	InputGather.touch.steer = 0
+	if twoAxis then
+		InputGather.touch.throttle = false
+		InputGather.touch.brake = false
+	end
 	dragging = nil
 	mouseDrag = false
 end
@@ -96,17 +106,31 @@ local function grab()
 	end
 end
 
-local function updateFrom(x: number)
+local function vec2(p: Vector3): Vector2
+	return Vector2.new(p.X, p.Y)
+end
+
+local function updateFrom(pos: Vector2)
 	if not base then return end
-	-- SharedUI is IgnoreGuiInset, so AbsolutePosition and a touch's screen X share an origin.
-	local centreX = base.AbsolutePosition.X + base.AbsoluteSize.X * 0.5
-	local radius = math.max(1, base.AbsoluteSize.X * 0.5)
-	local frac = math.clamp((x - centreX) / radius, -1, 1)
+	-- SharedUI is IgnoreGuiInset, so AbsolutePosition and a touch's screen position share an origin.
+	local centre = base.AbsolutePosition + base.AbsoluteSize * 0.5
+	local radiusX = math.max(1, base.AbsoluteSize.X * 0.5)
+	local frac = math.clamp((pos.X - centre.X) / radiusX, -1, 1)
 	if math.abs(frac) < DEADZONE then
 		frac = 0
 	end
+
+	local fracY = 0
+	if twoAxis then
+		local radiusY = math.max(1, base.AbsoluteSize.Y * 0.5)
+		fracY = math.clamp((centre.Y - pos.Y) / radiusY, -1, 1) -- screen Y grows downward
+		local t = InputGather.touch
+		t.throttle = fracY >= THROTTLE_ON
+		t.brake = fracY <= BRAKE_ON
+	end
+
 	if knob then
-		knob.Position = UDim2.new(0.5 + frac * 0.5, 0, 0.5, 0) -- horizontal only
+		knob.Position = UDim2.new(0.5 + frac * 0.5, 0, 0.5 - fracY * 0.5, 0)
 	end
 	paintSteer(frac)
 	InputGather.touch.steer = frac
@@ -147,19 +171,19 @@ function Joystick.mount(ctx: any)
 		if io.UserInputType == Enum.UserInputType.Touch then
 			dragging = io
 			grab()
-			updateFrom(io.Position.X)
+			updateFrom(vec2(io.Position))
 		elseif io.UserInputType == Enum.UserInputType.MouseButton1 then
 			mouseDrag = true
 			grab()
-			updateFrom(io.Position.X)
+			updateFrom(vec2(io.Position))
 		end
 	end)
 	UserInputService.InputChanged:Connect(function(io)
 		if not active then return end
 		if io.UserInputType == Enum.UserInputType.Touch and dragging and io == dragging then
-			updateFrom(io.Position.X)
+			updateFrom(vec2(io.Position))
 		elseif mouseDrag and io.UserInputType == Enum.UserInputType.MouseMovement then
-			updateFrom(io.Position.X)
+			updateFrom(vec2(io.Position))
 		end
 	end)
 	UserInputService.InputEnded:Connect(function(io)
@@ -174,8 +198,17 @@ end
 
 -- TouchControls flips this when the steer mode / kart presence / device changes.
 local lastActive: boolean? = nil
-function Joystick.setActive(on: boolean)
+function Joystick.setActive(on: boolean, pedals: boolean?)
 	active = on
+	local wasTwoAxis = twoAxis
+	twoAxis = on and pedals == true
+	-- The grace that carries the touch throttle across a thumb-lift belongs to the button pad; here the
+	-- thumb never leaves the stick, so it would just delay every lift-off slow-down by a second.
+	InputGather.touch.stickPedals = twoAxis
+	if wasTwoAxis and not twoAxis then
+		InputGather.touch.throttle = false
+		InputGather.touch.brake = false
+	end
 	if frame then
 		local changed = lastActive ~= nil and lastActive ~= on
 		frame.Visible = on

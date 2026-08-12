@@ -85,6 +85,7 @@ return {
 		},
 		RaceForest = {
 			"Music Race Forest",
+			"Music Race Forest 2",
 		},
 		RaceFinale = {
 			"Music Race Forest",

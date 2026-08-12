@@ -241,6 +241,9 @@ return {
 		{ name = "Wheel Open", id = "rbxassetid://121342521566914", volume = 0.5, folder = "Summon" },
 		{ name = "Wheel Obtain", id = "rbxassetid://89232301178142", volume = 0.5, folder = "Summon" },
 
+		-- ── Music (MusicConfig track names) ──────────────────────────────────────
+		{ name = "Music Race Forest 2", id = "rbxassetid://72825310175155", volume = 0.5, folder = "Music" },
+
 		-- ── Misc (kept so the ids aren't lost; rehome when wired) ────────────────
 		{ name = "TNT Fuse", id = "rbxassetid://103607738665997", folder = "Misc" },
 		{ name = "Tripmine Explosion", id = "rbxassetid://86768467751517", folder = "Misc" },

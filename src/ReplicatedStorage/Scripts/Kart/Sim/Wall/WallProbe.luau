@@ -16,6 +16,7 @@ local CollectionService = game:GetService("CollectionService")
 local KartConfigs = require(script.Parent.Parent.Parent.Config.KartConfigs)
 local WallClassify = require(script.Parent.WallClassify)
 local MathUtil = require(script.Parent.Parent.Parent.Util.MathUtil)
+local LiveAttr = require(script.Parent.Parent.Parent.Util.LiveAttr)
 local SimViz = require(script.Parent.SimViz)
 local Wallcast = require(script.Parent.Wallcast)
 
@@ -226,7 +227,7 @@ function WallProbe.probeAll(
 	overlapParams: OverlapParams?
 ): { Contact }
 	local contacts = WallProbe.probe(kartPosition, yaw, stats, rcParams)
-	if not overlapParams or workspace:GetAttribute("Kart_ShapeDepen") ~= true then
+	if not overlapParams or not LiveAttr.bool("Kart_ShapeDepen", false) then
 		return contacts
 	end
 	local deepest: { [BasePart]: number } = {}

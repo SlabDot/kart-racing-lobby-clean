@@ -11,6 +11,7 @@
 local CollectionService = game:GetService("CollectionService")
 local KartConfigs = require(script.Parent.Parent.Parent.Config.KartConfigs)
 local MathUtil = require(script.Parent.Parent.Parent.Util.MathUtil)
+local LiveAttr = require(script.Parent.Parent.Parent.Util.LiveAttr)
 local Wallcast = require(script.Parent.Parent.Wall.Wallcast)
 local WallClassify = require(script.Parent.Parent.Wall.WallClassify)
 local forwardFromYaw = MathUtil.forwardFromYaw
@@ -89,7 +90,7 @@ function KartContact.resolve(
 			or (state.noBumpUntil ~= nil and now < (state.noBumpUntil :: number))
 		local fwdSelf = forwardFromYaw(prevYaw)
 		local rightSelfX, rightSelfZ = fwdSelf.Z, -fwdSelf.X
-		local logBounce = workspace:GetAttribute("Kart_BounceLog") == true
+		local logBounce = LiveAttr.bool("Kart_BounceLog", false)
 		local seenAnyProbe = false
 		local seenAnyInfo = false
 		-- A ram is meant to fling, so it opts out of the bump clamps below.
@@ -246,7 +247,7 @@ function KartContact.resolve(
 				else
 					state.velocity = if rammed then 0 else vBeforeSpeed * (stats.KartBumpSpeedKeep or 0)
 				end
-				if workspace:GetAttribute("Kart_BounceLog") == true then
+				if LiveAttr.bool("Kart_BounceLog", false) then
 					print(string.format(
 						"[KartBump] impulseMag=%7.1f dv=%6.1f sideness=%.2f vBefore=%6.1f vAfter=%6.1f  (Rk=%.2f stun=%d mass=%.1f)",
 						impulseMag, dvMag, sideness, vBeforeSpeed, state.velocity,

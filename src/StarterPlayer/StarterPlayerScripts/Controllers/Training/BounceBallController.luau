@@ -24,6 +24,7 @@ local Karts = require(Shared:WaitForChild("Abilities"):WaitForChild("Util"):Wait
 
 local Import = require(script:FindFirstAncestor("Controllers").Shared.Import)
 local PlayerState = Import("PlayerState")
+local DriftRepel = Import("DriftRepel")
 
 local BounceBallController = {}
 
@@ -202,34 +203,24 @@ local function reachOf(kart: Model): number
 	return reachStuds
 end
 
-local function kick(prop: BasePart, p: Profile, kartPos: Vector3, kartReach: number, kartVel: Vector3, kartLook: Vector3)
-	local propPos = prop.Position
-	local radius = math.max(prop.Size.X, prop.Size.Y, prop.Size.Z) / 2
-	local away = Vector3.new(propPos.X - kartPos.X, 0, propPos.Z - kartPos.Z)
-	if away.Magnitude > radius + kartReach + p.contactMargin then
-		return
-	end
-	-- Vertical band: don't re-kick a prop flying overhead (avoids mid-air jitter).
-	if math.abs(propPos.Y - kartPos.Y) > radius + kartReach then
-		return
-	end
+-- Half-extent of a prop, cached: this is read for every owned prop every frame purely to reject
+-- the ones nowhere near the kart, and a prop's Size doesn't move. Weak keys, so a destroyed prop
+-- drops out on its own.
+local radiusCache: { [BasePart]: number } = (setmetatable({}, { __mode = "k" }) :: any)
 
-	local horiz = Vector3.new(kartVel.X, 0, kartVel.Z)
-	local speed = horiz.Magnitude
-	local dir: Vector3
-	if away.Magnitude > 0.1 then
-		dir = away.Unit
-	elseif speed > 0.1 then
-		dir = horiz.Unit
-	else
-		dir = Vector3.new(kartLook.X, 0, kartLook.Z)
-		if dir.Magnitude < 0.1 then
-			return
-		end
-		dir = dir.Unit
+local function radiusOf(prop: BasePart): number
+	local r = radiusCache[prop]
+	if not r then
+		local s = prop.Size
+		r = math.max(s.X, s.Y, s.Z) / 2
+		radiusCache[prop] = r
 	end
+	return r
+end
 
-	local desired = math.clamp(speed * p.transfer + p.base, 0, p.maxSpeed)
+-- Raise a prop's OUTWARD speed to `desired` and leave the rest of its velocity alone, so a prop
+-- already leaving faster than that is untouched: pushing every frame fought the physics.
+local function shove(prop: BasePart, p: Profile, dir: Vector3, desired: number)
 	local current = prop.AssemblyLinearVelocity
 	local outward = current:Dot(dir)
 	if desired <= outward then
@@ -242,9 +233,54 @@ local function kick(prop: BasePart, p: Profile, kartPos: Vector3, kartReach: num
 	-- Tumble/roll only on a real whack — overwriting spin every frame fought the physics. Same test
 	-- gates the impact sound: leaning on a prop keeps boost near zero, and only a hit should be heard.
 	if boost > p.hitBoost then
-		local spin = math.min(desired / math.max(radius, 1), p.maxSpin)
+		local spin = math.min(desired / math.max(radiusOf(prop), 1), p.maxSpin)
 		prop.AssemblyAngularVelocity = Vector3.yAxis:Cross(dir) * spin
 		playHit(prop, p, boost)
+	end
+end
+
+local function kick(prop: BasePart, p: Profile, kartPos: Vector3, kartReach: number, kartVel: Vector3, kartLook: Vector3)
+	local propPos = prop.Position
+	local radius = radiusOf(prop)
+	-- Squared reject before anything else: most props are nowhere near the kart, and the two
+	-- Magnitude calls this replaces were the whole per-prop cost for them.
+	local ax = propPos.X - kartPos.X
+	local az = propPos.Z - kartPos.Z
+	local awayDist2 = ax * ax + az * az
+	local reach = radius + kartReach + p.contactMargin
+	if awayDist2 > reach * reach then
+		return
+	end
+	-- Vertical band: don't re-kick a prop flying overhead (avoids mid-air jitter).
+	if math.abs(propPos.Y - kartPos.Y) > radius + kartReach then
+		return
+	end
+
+	local away = Vector3.new(ax, 0, az)
+	local horiz = Vector3.new(kartVel.X, 0, kartVel.Z)
+	local speed = horiz.Magnitude
+	local dir: Vector3
+	if awayDist2 > 0.01 then
+		dir = away.Unit
+	elseif speed > 0.1 then
+		dir = horiz.Unit
+	else
+		dir = Vector3.new(kartLook.X, 0, kartLook.Z)
+		if dir.Magnitude < 0.1 then
+			return
+		end
+		dir = dir.Unit
+	end
+
+	shove(prop, p, dir, math.clamp(speed * p.transfer + p.base, 0, p.maxSpeed))
+end
+
+-- Drift field: while the local kart is powersliding, props inside the box around it are thrown out
+-- of it whether or not the bodywork ever touches them (DriftRepel owns the reach and the strength).
+local function repel(prop: BasePart, p: Profile, kartPos: Vector3)
+	local dir, desired = DriftRepel.field(kartPos, prop.Position, radiusOf(prop))
+	if dir then
+		shove(prop, p, dir, math.min(desired, p.maxSpeed))
 	end
 end
 
@@ -411,8 +447,12 @@ local function step(dt: number)
 		lastKartPos = pos
 		local kartReach = reachOf(kart)
 		local look = pivot.LookVector
+		local drifting = DriftRepel.active(kart)
 		for prop, profile in owned do
 			if prop.Parent then
+				if drifting then
+					repel(prop, profile, pos)
+				end
 				kick(prop, profile, pos, kartReach, vel, look)
 			end
 		end

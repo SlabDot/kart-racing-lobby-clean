@@ -99,6 +99,7 @@ type Coach = {
 	-- step, which is the one that says the coaching produced a player who ANSWERS.
 	awaitingAnswer: string?,
 	shieldedLogged: boolean?, -- last set of live hostile effects printed, so the 2Hz poll only logs CHANGES
+	movedLogged: boolean?, -- the FirstMove funnel step has been reported
 	stoppedSince: number?,
 	stuckRescued: boolean?,
 	stop: boolean,
@@ -128,7 +129,6 @@ local function say(player: Player, cue: TutorialConfig.Cue)
 		next = cue.next, -- a second step, swapped in once the first is genuinely held
 		phases = cue.phases, -- race phases the client may draw it in; it holds the cue until one starts
 		slot = cue.slot,
-		text = cue.text,
 		duration = cue.duration,
 	})
 end
@@ -141,9 +141,11 @@ local function sendObjectives(coach: Coach)
 	Network:FireClient("TutorialCue", coach.player, { kind = "objectives", objectives = list })
 end
 
--- Objective id -> AnalyticsConfig.Funnels.Tutorial step. `drift` reports nothing: the funnel has no
--- step for it, and folding it onto the nearest one would log an ability use that never happened.
-local FUNNEL_STEP: { [string]: string } = { lap = "FirstLap", abilities = "AbilityUsed" }
+-- Objective id -> AnalyticsConfig.Funnels.Tutorial step. Only `lap` maps: finishing the race PROVES a
+-- lap, so it is a real gate. `abilities` and `drift` are things a player can finish without ever
+-- doing, and a funnel step backfills for everyone past it -- they report as custom events instead.
+local FUNNEL_STEP: { [string]: string } = { lap = "FirstLap" }
+local CUSTOM_EVENT: { [string]: string } = { abilities = "TutorialAbilityUsed", drift = "TutorialDrift" }
 
 local function complete(coach: Coach, id: string)
 	if coach.done[id] then
@@ -153,6 +155,10 @@ local function complete(coach: Coach, id: string)
 	local step = FUNNEL_STEP[id]
 	if step then
 		Analytics.funnel(coach.player, "Tutorial", step)
+	end
+	local event = CUSTOM_EVENT[id]
+	if event then
+		Analytics.custom(coach.player, event)
 	end
 	sendObjectives(coach)
 end
@@ -298,7 +304,7 @@ local function openLesson(coach: Coach, kart: Instance, lesson: any)
 	local Ability = Import("AbilityService")
 	Ability.readyAbility(coach.player, lesson.ability)
 	say(coach.player, { id = "lesson" .. coach.lesson, trigger = "lesson", action = nil,
-		slot = slotOf(kart, lesson.ability), text = lesson.cue, duration = 5 })
+		slot = slotOf(kart, lesson.ability), duration = 5 })
 	coach.cued = true
 	coach.cuedAt = os.clock()
 	Log.printf("[Tutorial] lesson %d OPEN | ability=%s slot=%s",
@@ -613,7 +619,9 @@ local function runReactions(coach: Coach, kart: Instance)
 			coach.awaitingAnswer = nil
 			if not coach.shieldedLogged then
 				coach.shieldedLogged = true
-				Analytics.funnel(coach.player, "Tutorial", "Shielded")
+				-- A custom event, not a funnel step: plenty of players finish without ever answering one,
+				-- and as a step every one of them would have been counted as having done it.
+				Analytics.custom(coach.player, "TutorialShielded")
 				Log.printf("[Tutorial] %s ANSWERED with %s", coach.player.Name, pending)
 			end
 		end
@@ -696,6 +704,7 @@ local function poll(coach: Coach)
 		-- grid" moment. The client still gates on phase; this just stops lying to it.
 		if parked and not coach.sawParked then
 			fire(coach, "grid")
+			Analytics.funnel(player, "Tutorial", "Countdown")
 		end
 		coach.sawParked = coach.sawParked or parked
 		-- Parked is stamped just AFTER the kart is parented (the driver mount yields in between), so
@@ -728,6 +737,15 @@ local function poll(coach: Coach)
 	-- Drifting, off the server's own copy of their sim state (Inbound fills it from the pose stream),
 	-- so the tick is earned by actually doing it rather than by being told about it.
 	local st = KartRegistry.stateByModel(kart)
+	-- THE STEP THAT CATCHES A PLAYER WHO NEVER FOUND THE ACCELERATOR. Signed, off the same along-track
+	-- scalar runStuck reads, so rolling backwards off the grid does not count as having driven.
+	if not coach.movedLogged then
+		local vel = st and st.velocity
+		if type(vel) == "number" and vel > TutorialConfig.StuckSpeed then
+			coach.movedLogged = true
+			Analytics.funnel(player, "Tutorial", "FirstMove")
+		end
+	end
 	runStuck(coach, kart, st)
 	-- The objective still ticks when they drift — that is an honest observation and the checklist entry
 	-- costs nothing. There is no drift LESSON any more: nothing cues it, nothing waits on it.
@@ -801,6 +819,10 @@ function TutorialService.complete(player: Player)
 	setProfile(player, "Completed", true)
 	Analytics.funnel(player, "Tutorial", "Finished")
 	Analytics.onboarding(player, "FirstRaceFinish")
+	-- Hand straight over to the lobby beats. Started here rather than left to the next join because an
+	-- in-lobby tutorial never teleports: the player is already standing in the lobby it guides them
+	-- around, and PlayerAdded fired long before they were Completed.
+	Import("LobbyGuideService").start(player)
 end
 
 -- Put `player` in their first race. Returns false if there was nothing to launch.
@@ -853,6 +875,9 @@ function TutorialService.launch(player: Player, simulate: boolean?): boolean
 			warn(string.format("[TutorialService] could not start %s's first race: %s", player.Name, tostring(reason)))
 			return
 		end
+		-- Something is genuinely going to run now. This is what separates "the launch was refused" from
+		-- "they were sent and never turned up", which `Launched` alone could not tell apart.
+		Analytics.funnel(player, "Tutorial", "TeleportIssued")
 		-- In-lobby: the match is running on THIS server, so coach from here. On a teleport the far side
 		-- picks them up from the plan instead (see Start). "ran-here" is the teleport having failed and
 		-- MatchLaunch having fallen back to an arena on this server — asking destination() again would
@@ -986,6 +1011,37 @@ local function validateConfig()
 		if lesson.stageAbility and not AbilityConfigs.get(lesson.stageAbility) then
 			warn(string.format("[TutorialService] lesson %d stages %q, which is not an ability — nothing"
 				.. " will ever be fired at the player", i, tostring(lesson.stageAbility)))
+		end
+	end
+
+	-- THE GRID MUST NOT BE A MIRROR, and must not spend the rare karts. Every failure here is silent
+	-- at runtime -- three bots in the player's own car reads as deliberate -- so it is caught at boot.
+	local BotConfig = require(ReplicatedStorage.Config.BotConfig)
+	local beginners = BotConfig.Profiles[TutorialConfig.ModeId]
+	local hidden: { [string]: boolean } = {}
+	for _, id in TutorialConfig.HiddenKarts or {} do
+		hidden[id] = true
+	end
+	local seenKart: { [string]: number } = {}
+	for i, spec in (beginners and beginners.roster) or {} do
+		local kartId = spec.kartId
+		if not kartId then
+			warn(string.format("[TutorialService] beginners bot %d pins no kartId — it falls through to"
+				.. " BotConfig.KartId (%q), which puts the whole grid in one car", i, tostring(BotConfig.KartId)))
+		else
+			if seenKart[kartId] then
+				warn(string.format("[TutorialService] beginners bots %d and %d both drive %s — the field"
+					.. " has to look like a field", seenKart[kartId], i, kartId))
+			end
+			seenKart[kartId] = i
+			if kartId == TutorialConfig.KartId then
+				warn(string.format("[TutorialService] beginners bot %d drives %s, the player's own kart",
+					i, kartId))
+			end
+			if hidden[kartId] then
+				warn(string.format("[TutorialService] beginners bot %d drives %s, which"
+					.. " TutorialConfig.HiddenKarts holds back from a first race", i, kartId))
+			end
 		end
 	end
 

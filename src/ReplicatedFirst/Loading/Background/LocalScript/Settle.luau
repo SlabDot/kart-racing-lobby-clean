@@ -83,6 +83,9 @@ function Settle.apply(ui: Instance)
 	end
 	if logo:IsA("GuiObject") then
 		logo.Position = LOGO_POS
+		-- The intro parks the whole frame hidden until its cue, and the spare is cloned somewhere in
+		-- that window. Whatever it caught, this is the settled pose and the settled pose is visible.
+		logo.Visible = true
 	end
 
 	local backdrop = ui:FindFirstChild("Background")

@@ -101,10 +101,14 @@ return {
 	-- LAUNCHED, not when it is completed: a player who quits or whose teleport dies mid-flow must not
 	-- be sent back into it on every join. `Completed` is the honest one, and is what the funnel
 	-- reports against.
+	-- `Guide` is the post-race lobby walkthrough (Config/LobbyGuideConfig): "" while it still owes
+	-- beats, "done" once they have been walked. Kept apart from Completed so the race and the lobby
+	-- beats can be reset independently.
 	Tutorial = {
 		Done = false,
 		Completed = false,
 		Attempts = 0,
+		Guide = "",
 	},
 
 	-- Consecutive-UTC-days-played streak; multiplies quest rewards.

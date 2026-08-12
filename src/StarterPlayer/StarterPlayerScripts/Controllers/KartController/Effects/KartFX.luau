@@ -24,6 +24,8 @@ local Types = require(Kart:WaitForChild("Types"))
 local MathUtil = require(Kart:WaitForChild("Util"):WaitForChild("MathUtil"))
 local ModuleUtils = require(Utilities:WaitForChild("ModuleUtils"))
 local VfxGate = require(script.Parent:WaitForChild("VfxGate"))
+local Import = require(script:FindFirstAncestor("Controllers").Shared.Import)
+local PerfMode = Import("PerfMode")
 
 local KartFX = {}
 
@@ -167,6 +169,11 @@ function KartFX.attach(
 		elseif state.onGround and moving then
 			if state.drift then
 				target = "Drifting"
+			elseif PerfMode.on() then
+				-- Perf keeps DRIFTING and drops the rest: the drift plume is the tier read the player
+				-- charges a boost off, where side dust and straight-line tire trails are scenery that
+				-- happens to run on every kart on the grid, every frame.
+				target = nil
 			elseif math.abs(input.steer) > STEER_DEADZONE and not input.drift then
 				target = "SideTurns"
 			else

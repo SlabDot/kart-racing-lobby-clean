@@ -155,7 +155,10 @@ function ShopBundles.setActive(on: boolean)
 		if card.sheen then
 			table.insert(motionStops, UIAnim.pulse(card.sheen, SHEEN_PULSE, SHEEN_PERIOD))
 		end
-		table.insert(motionStops, UIAnim.gleam(card.label, { gap = CHIP_GLEAM_GAP, delay = card.phase * 2 }))
+		-- gleam returns (stop, playNow); both would reach table.insert as a 3-arg call, which throws and
+		-- took the rest of this loop -- every card after the first -- down with it.
+		local stopGleam = UIAnim.gleam(card.label, { gap = CHIP_GLEAM_GAP, delay = card.phase * 2 })
+		table.insert(motionStops, stopGleam)
 		local plate = card.chip and card.chip:FindFirstChild("Background")
 		local ramp = plate and plate:FindFirstChildOfClass("UIGradient")
 		if ramp then

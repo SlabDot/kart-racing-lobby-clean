@@ -1,12 +1,12 @@
 --!strict
 --@title: ExclusiveShopController
 --[[@description:
-	Drives the redesigned shop at StarterGui.LobbyUI.Shop -- the category rail (Wheels / Bundles /
-	Volts / Codes) over a scrolling body. Replaces the older ShopPanel: it takes over the SAME
-	MenuManager id ("Shop"), so the hotbar button, the X key and every grouped-panel rule keep working
-	untouched, and ShopController stands down when this exists.
+	Drives the redesigned shop -- the category rail (Wheels / Bundles / Volts / Codes) over a scrolling
+	body. Replaces the older ShopPanel: it takes over the SAME MenuManager id ("Shop"), so the hotbar
+	button, the X key and every grouped-panel rule keep working untouched, and ShopController stands
+	down when this exists.
 
-	Shop.Main is ONE authored page under a UIListLayout, not four swappable screens: the sections are
+	Main is ONE authored page under a UIListLayout, not four swappable screens: the sections are
 	stacked to be scrolled past. So nothing here shows or hides one -- the rail SCROLLS the body to a
 	section, and scrolling by hand moves the rail's highlight back.
 ]]
@@ -40,6 +40,14 @@ local ExclusiveShopController = {}
 local MENU_ID = "Shop"
 local player = Players.LocalPlayer
 
+-- The fullscreen art supersedes the boxed panel; both ship in StarterGui, so prefer by order here
+-- rather than by deleting one in Studio.
+local PANEL_NAMES = { "FullscreenShop", "Shop" }
+-- The fullscreen page has no chrome of its own: it is drawn over a backdrop that lives in its own
+-- ScreenGui, below everything (DisplayOrder -1000), so the lobby chrome still reads on top of it.
+local BACKDROP_SCREEN = "ModalBackgrounds"
+local BACKDROP = "GreenBackground"
+
 -- Where each category sits on the page: its HEADING, not its body, so scrolling to Volts puts the
 -- word Volts at the top of the window rather than the first card under it.
 local TAB_ANCHOR: { [string]: string } = {
@@ -47,15 +55,19 @@ local TAB_ANCHOR: { [string]: string } = {
 	Bundles = "BundlesText",
 	Volts = "VoltsText",
 	Codes = "CodesText",
+	Daily = "DailyText",
 }
 -- The bundles BODY is authored as "Bundles1" while every other section is named after its tab. Listed
 -- rather than renamed in Studio: the art is the designer's, and a section this code cannot find is a
 -- shelf that silently never binds -- which is exactly what happened to the bundle cards.
 local BUNDLE_SECTION = "Bundles1"
--- Rail order, which is also the authored child order. Daily is authored on the rail with no section
--- on the page; it stays hidden until one exists rather than lighting up and going nowhere.
-local TAB_ORDER = { "Wheels", "Bundles", "Volts", "Codes" }
-local SECTION_NAMES = { "WheelsText", "Wheels", "BundlesText", BUNDLE_SECTION, "VoltsText", "Volts", "CodesText", "Codes" }
+-- Rail order, which is also the authored child order. Daily is authored on the fullscreen rail with no
+-- section on the page; it stays hidden until one exists rather than lighting up and going nowhere.
+local TAB_ORDER = { "Wheels", "Bundles", "Volts", "Codes", "Daily" }
+local SECTION_NAMES = {
+	"WheelsText", "Wheels", "BundlesText", BUNDLE_SECTION, "VoltsText", "Volts", "CodesText", "Codes",
+	"DailyText", "Daily",
+}
 local DEFAULT_TAB = "Wheels"
 
 local CARD_MOTION = { hover = 1.06, press = 0.96, lift = 4, wobble = 5 }
@@ -73,7 +85,44 @@ local SPY_MUTE = 0.65
 -- is the window where a heading is still moving under the target we took.
 local AIM_HOLD = 1.1
 
+-- THE ENTRANCE. A fullscreen page has no edges of its own to travel from, so sliding the whole thing
+-- reads as a window being dragged rather than as a shop opening. Its two halves DO have edges: the rail
+-- is pinned to the top and the page hangs off the bottom, so each arrives and leaves through the edge it
+-- already touches.
+--
+-- The BACKDROP never moves. It is the ground the page stands on, and animating ground reads as a glitch
+-- rather than as motion: it goes up before the halves arrive, holds still, and cuts out once they have
+-- gone. Everything that moves here is the shop itself.
+local RAIL_LIFT = 24 -- px past its own height, so the rail clears the top of the screen entirely
+-- Entrance and exit are deliberately not mirrors. Arriving is a short rise -- the page is what you came
+-- for, and flying it a whole screen makes you wait for it. LEAVING is the whole height: a page that
+-- only sinks a little and dissolves reads as fading out where it stands, which is the flat close.
+local PAGE_RISE = 0.18
+local PAGE_DROP = 0.5
+local PAGE_LAG = 0.05 -- the page follows the rail rather than moving with it: two parts, not one slab
+-- How long the backdrop outlives the close. Deliberately a hair SHORT of the page's exit (which ends at
+-- PAGE_LAG + UIAnim.EXIT_TIME): cutting while the last of the page is still fading makes the screen
+-- leave as one event. Waiting for the page to be fully gone leaves a few frames of bare backdrop with
+-- nothing on it, and that empty green -- not any animation of it -- is what reads as a flash.
+local BACKDROP_HOLD = PAGE_LAG + UIAnim.EXIT_TIME - 0.04
+-- The ramp itself. Slower than anything the page does on purpose -- the shop leaves, and the ground it
+-- stood on is still going when it has gone, so the lobby comes back rather than snapping back.
+local BACKDROP_FADE = 0.35
+-- When the entrance is done: the page's own delay, plus the slowest thing still moving after it -- the
+-- section stagger, one SECTION_GAP per section -- plus the last one's own travel.
+local SETTLED = PAGE_LAG + (#SECTION_NAMES * SECTION_GAP) + 0.2
+
 local shop: Frame?
+local rail: GuiObject?
+local railShadow: UIShadow?
+local backdrop: GuiObject?
+local backdropScreen: ScreenGui?
+-- Every transparency in the backdrop as AUTHORED, read once before anything can have touched it. The
+-- screen is shared and unmanaged, so a fade that ran over it can leave it parked part-way; restoring
+-- from this on every open is what makes it look the same every time.
+local backdropRest: { { inst: Instance, prop: string, value: number } } = {}
+-- Held so a backdrop found after registration can still claim itself; MenuManager reads this table live.
+local menuRoots: { GuiObject } = {}
 local body: ScrollingFrame?
 local categories: { [string]: ImageButton } = {}
 local sections: { [string]: GuiObject } = {}
@@ -407,6 +456,199 @@ local function bindPacks(voltsSection: GuiObject)
 	end
 end
 
+-- BACKDROP ------------------------------------------------------------------
+
+local warnedBackdrop = false
+
+local function missingBackdrop(what: string)
+	if not warnedBackdrop then
+		warnedBackdrop = true
+		warn(`[ExclusiveShop] {what} missing; the shop opens with no backdrop behind it`)
+	end
+end
+
+-- The backdrop screen ships disabled and holds one Frame per look, so its Enabled goes on for good and
+-- the LOOK is what gets shown -- otherwise a second backdrop added later would come up behind every
+-- panel that enabled the screen.
+local function resolveBackdrop(): GuiObject?
+	local screen = UI.get(BACKDROP_SCREEN)
+	if not (screen and screen:IsA("ScreenGui")) then
+		missingBackdrop(BACKDROP_SCREEN)
+		return nil
+	end
+	local look = screen:FindFirstChild(BACKDROP)
+	if not (look and look:IsA("GuiObject")) then
+		missingBackdrop(`{BACKDROP_SCREEN}.{BACKDROP}`)
+		return nil
+	end
+	for _, child in screen:GetChildren() do
+		if child:IsA("GuiObject") then
+			child.Visible = false
+		end
+	end
+	backdropScreen = screen :: ScreenGui
+
+	-- Read through pcall: an absent property THROWS on a Roblox instance rather than returning nil, so
+	-- asking a Frame for ImageTransparency is an error, not an empty answer.
+	local PROPS = { "BackgroundTransparency", "ImageTransparency", "TextTransparency" }
+	local function record(inst: Instance)
+		for _, prop in PROPS do
+			local ok, value = pcall(function()
+				return (inst :: any)[prop]
+			end)
+			if ok and type(value) == "number" then
+				table.insert(backdropRest, { inst = inst, prop = prop, value = value })
+			end
+		end
+	end
+	record(look)
+	for _, d in look:GetDescendants() do
+		record(d)
+	end
+	return look :: GuiObject
+end
+
+-- Put the backdrop back exactly as authored, on every open. Its screen is not policy-managed, so
+-- nothing else will, and one stray fade over it (or a fade memo taken while it was part-way) would
+-- leave every later open starting from the wrong opacity -- which looks like a flicker, not a bug.
+local function restBackdrop(look: GuiObject)
+	UIAnim.clearFade(look)
+	for _, entry in backdropRest do
+		(entry.inst :: any)[entry.prop] = entry.value
+	end
+end
+
+-- It NEVER moves or changes size -- that is what read as a glitch. Opening is a single write, so the
+-- ground is simply there. Leaving is an opacity ramp and nothing else: the screen keeps its shape and
+-- just stops being there, which is slow enough to feel like the shop closing rather than a cut.
+local function showBackdrop(open: boolean, onDone: (() -> ())?)
+	local look = backdrop
+	if not look then
+		if onDone then
+			onDone()
+		end
+		return
+	end
+	if open then
+		-- Enabled on every open, not once when it was found: the screen is shared and unmanaged, and
+		-- something switching it off between opens must not cost the shop its backdrop for the session.
+		if backdropScreen then
+			(backdropScreen :: ScreenGui).Enabled = true
+		end
+		restBackdrop(look) -- also cancels a close fade still in flight, so a fast reopen is instant
+		look.Visible = true
+		return
+	end
+	if UIAnim.isReduced() then
+		look.Visible = false
+		if onDone then
+			onDone()
+		end
+		return
+	end
+	UIAnim.fadeTree(look, 1, BACKDROP_FADE, function()
+		-- Asked at the END: a reopen during the ramp already restored it, and hiding it here would take
+		-- the ground out from under a shop that is back on screen.
+		if not MenuManager.isOpen(MENU_ID) then
+			look.Visible = false
+		end
+		if onDone then
+			onDone()
+		end
+	end)
+end
+
+-- Off the node's own height, with the viewport as the fallback: AbsoluteSize is zero until the layout
+-- has run once, and a first open that measured nothing would slide by a couple of pixels.
+local function travel(node: GuiObject, fraction: number): number
+	local height = node.AbsoluteSize.Y
+	if height < 1 then
+		local camera = workspace.CurrentCamera
+		height = if camera then camera.ViewportSize.Y else 720
+	end
+	return math.round(height * fraction)
+end
+
+local function railTravel(node: GuiObject): Vector2
+	return Vector2.new(0, -(travel(node, 1) + RAIL_LIFT))
+end
+
+-- Each half arrives through the edge it already touches. Both skip the tree fade: the tabs and the
+-- sections run their own staggers, and two writers on one transparency leave it parked wherever the
+-- loser stopped.
+local function pageIn()
+	if rail then
+		local node = rail :: GuiObject
+		node.Visible = true
+		UIAnim.slideIn(node, railTravel(node), { skipFade = true })
+	end
+	if body then
+		local node = body :: ScrollingFrame
+		node.Visible = true
+		UIAnim.slideIn(node, Vector2.new(0, travel(node, PAGE_RISE)), { skipFade = true, delay = PAGE_LAG })
+	end
+end
+
+-- The rail's shadow is cast onto the page, so it is only true once the page is actually under it: while
+-- the two are still flying in it hangs over the lobby, and a shadow with nothing to fall on reads as a
+-- dark smear. It goes on when the entrance has settled and off the moment the shop starts leaving.
+local shadowGen = 0
+
+local function setRailShadow(on: boolean, after: number?)
+	local shadow = railShadow
+	if not shadow then
+		return
+	end
+	shadowGen += 1
+	local gen = shadowGen
+	if not (after and after > 0) then
+		shadow.Enabled = on
+		return
+	end
+	shadow.Enabled = false
+	task.delay(after, function()
+		if gen == shadowGen and MenuManager.isOpen(MENU_ID) then
+			shadow.Enabled = on
+		end
+	end)
+end
+
+-- The rail goes first and the page chases it, the same two beats as the entrance played backwards. The
+-- page's travel is half its height rather than all of it: slideOut hides on the FADE (EXIT_TIME), not
+-- on the spring settling, so a full-screen exit would be invisible for most of its flight -- which is
+-- the dissolve-in-place this replaces.
+local function pageOut()
+	if rail then
+		local node = rail :: GuiObject
+		UIAnim.slideOut(node, railTravel(node))
+	end
+	if body then
+		local node = body :: ScrollingFrame
+		task.delay(PAGE_LAG, function()
+			if MenuManager.isOpen(MENU_ID) then
+				return -- reopened inside the lag; pageIn owns the page now
+			end
+			UIAnim.slideOut(node, Vector2.new(0, travel(node, PAGE_DROP)))
+		end)
+	end
+end
+
+-- Resolved on the first open rather than at Init: the backdrop is its own ScreenGui and can replicate
+-- after the panel has been built, and the claim below only has to be in place before it is on screen.
+local function setBackdrop(open: boolean, onDone: (() -> ())?)
+	if not backdrop and open then
+		backdrop = resolveBackdrop()
+		if backdrop then
+			table.insert(menuRoots, backdrop :: GuiObject)
+			-- The claim register() makes for roots it saw at Init, made by hand for this late one.
+			UI.own(backdrop, function()
+				return MenuManager.isOpen(MENU_ID)
+			end)
+		end
+	end
+	showBackdrop(open, onDone)
+end
+
 -- HEADER --------------------------------------------------------------------
 
 -- Match on the instance name, with the authored Title copy as a fallback. Copy is the designer's and
@@ -425,6 +667,11 @@ local function headerButton(header: Instance, name: string, titleText: string): 
 	if not (art and art:IsA("GuiObject")) then
 		return nil, nil
 	end
+	-- The art is sometimes the button itself (the fullscreen rail's CloseButton) and sometimes a frame
+	-- with the hit target buried in it (the boxed header's Close).
+	if art:IsA("GuiButton") then
+		return art, art :: GuiButton
+	end
 	return art, art:FindFirstChildWhichIsA("GuiButton", true)
 end
 
@@ -442,16 +689,25 @@ function ExclusiveShopController.armReturn()
 	returnMark = { canvas = (body :: ScrollingFrame).CanvasPosition, tab = activeTab }
 end
 
+-- Named so a shelf that throws says WHICH shelf, instead of one anonymous stack in the middle of an
+-- open. Never fatal: the panel is already on screen by the time any of these run.
+local function paint(what: string, fn: () -> ())
+	-- Stack included for the same reason MenuManager's setOpen carries one: these steps fail on art the
+	-- designer changed under them, and the message names the instance without saying who touched it.
+	local ok, err = xpcall(fn, function(e)
+		return debug.traceback(tostring(e), 2)
+	end)
+	if not ok then
+		warn(`[ExclusiveShop] {what} failed to paint: {err}`)
+	end
+end
+
 local function setOpen(open: boolean)
 	local frame = shop
 	if not frame then
 		return
 	end
 	if open then
-		repaintPrices()
-		ShopWheels.refreshPrices()
-		ShopBundles.refreshPrices()
-		ShopWheels.refresh(tonumber(DataController:Get("Coins")) or 0)
 		-- Init marks the default tab but cannot scroll (a closed panel has no geometry to measure), so
 		-- the page has to actually BE at the top for that mark to be true. Without this the shop reopens
 		-- wherever it was left -- parked on Codes under a rail lit for Wheels. The return breadcrumb
@@ -462,54 +718,119 @@ local function setOpen(open: boolean)
 			spyMutedUntil = os.clock() + SPY_MUTE
 			markTab(DEFAULT_TAB)
 		end
+		-- PARK EVERYTHING, THEN SHOW. Each of these puts its node where the entrance starts from -- the
+		-- halves off their edges, the tabs and sections scaled down and hidden -- and only then does the
+		-- frame go up. Showing first and parking after leaves one frame where the whole page is drawn at
+		-- rest, at full size: the flash on open.
+		pageIn()
+		local tabs: { GuiObject } = {}
+		for _, name in TAB_ORDER do
+			local btn = categories[name]
+			if btn and btn.Visible then
+				table.insert(tabs, btn)
+			end
+		end
+		if #tabs > 0 then
+			UIAnim.staggerIn(tabs, 0.04)
+		end
+		revealPage()
+		setRailShadow(true, SETTLED)
+		-- Backdrop before the frame, in the same breath: the ground is under the page from its first
+		-- rendered frame. Showing the page first left it flying in over an un-covered lobby.
+		paint("backdrop", function()
+			setBackdrop(true)
+		end)
+		-- The frame itself never travels: it IS the screen, and moving it would carry the rail and the
+		-- page along as one slab. Its halves do the entrance.
 		frame.Visible = true
 		-- After Visible, and deferred once more: the spray cans are framed off each pip's AbsoluteSize,
 		-- which is still zero until the layout has run for a frame.
 		task.defer(ShopWheels.mountSprays)
-		UIAnim.riseIn(frame, 34)
-		local rail: { GuiObject } = {}
-		for _, name in TAB_ORDER do
-			local btn = categories[name]
-			if btn then
-				table.insert(rail, btn)
-			end
-		end
-		if #rail > 0 then
-			UIAnim.staggerIn(rail, 0.04)
-		end
-		revealPage()
-		startGlows()
-		ShopWheels.setActive(true)
-		ShopBundles.setActive(true)
+
+		-- PAINT LAST, AND SEPARATELY. Every one of these reads a shelf's own data and can throw on art
+		-- or config it doesn't like; setOpen used to run them first, so one bad shelf meant the panel was
+		-- never shown at all -- MenuManager had the menu open over a blank screen (its audit says so) and
+		-- the close button was inside the thing that never rendered. A shelf that fails now fails alone.
+		paint("prices", repaintPrices)
+		paint("wheel prices", ShopWheels.refreshPrices)
+		paint("bundle prices", ShopBundles.refreshPrices)
+		paint("wheel stock", function()
+			ShopWheels.refresh(tonumber(DataController:Get("Coins")) or 0)
+		end)
+		paint("glows", startGlows)
+		paint("wheel motion", function()
+			ShopWheels.setActive(true)
+		end)
+		paint("bundle motion", function()
+			ShopBundles.setActive(true)
+		end)
 		Telemetry.step("Purchase", "ShopOpened")
 	else
-		stopGlows()
-		ShopWheels.setActive(false)
-		ShopBundles.setActive(false)
-		UIAnim.sinkOut(frame, 28, function()
-			if not MenuManager.isOpen(MENU_ID) then
-				frame.Visible = false
+		setRailShadow(false)
+		-- Same reasoning as the open, one worse: a shelf that throws on the way out would leave the panel
+		-- on screen with the registry sure it is shut, and nothing would reopen it.
+		paint("glows", stopGlows)
+		paint("wheel motion", function()
+			ShopWheels.setActive(false)
+		end)
+		paint("bundle motion", function()
+			ShopBundles.setActive(false)
+		end)
+		pageOut()
+		-- The ground starts leaving while the last of the page is still on it, and outlasts it: the page
+		-- goes, then the lobby comes back up through where it was. Dropping the backdrop any earlier
+		-- would show the lobby through a page still on its way out.
+		task.delay(BACKDROP_HOLD, function()
+			if MenuManager.isOpen(MENU_ID) then
+				return -- reopened inside the hold; that open owns the backdrop now
 			end
+			paint("backdrop", function()
+				setBackdrop(false)
+			end)
+			-- The empty frame comes down on the page's own clock, not the backdrop's: it has nothing left
+			-- in it by then, and waiting for the ramp would hold the shop "open" for a third of a second
+			-- after the last thing you can see of it has gone.
+			task.delay(math.max(0, (PAGE_LAG + UIAnim.EXIT_TIME) - BACKDROP_HOLD), function()
+				if not MenuManager.isOpen(MENU_ID) then
+					frame.Visible = false
+				end
+			end)
 		end)
 	end
 end
 
 function ExclusiveShopController:Init()
 	local lobbyUI = UI.get("LobbyUI") or player:WaitForChild("PlayerGui"):FindFirstChild("LobbyUI")
-	-- DIRECT child: the hotbar tab inside LobbyHUD is also called "Shop", and a depth search could
+	-- DIRECT children: the hotbar tab inside LobbyHUD is also called "Shop", and a depth search could
 	-- return either.
-	local found = lobbyUI and lobbyUI:FindFirstChild("Shop")
-	if not (found and found:IsA("Frame")) then
-		warn("[ExclusiveShop] LobbyUI.Shop missing; the redesigned shop is disabled (ShopController keeps the old panel)")
+	local found: Instance? = nil
+	for _, name in PANEL_NAMES do
+		local candidate = lobbyUI and lobbyUI:FindFirstChild(name)
+		if candidate and candidate:IsA("Frame") then
+			-- The superseded art is still in StarterGui and nothing else owns its Visible now.
+			if found then
+				(candidate :: Frame).Visible = false
+			else
+				found = candidate
+			end
+		end
+	end
+	if not found then
+		warn("[ExclusiveShop] no shop panel in LobbyUI; the redesigned shop is disabled (ShopController keeps the old panel)")
 		return
 	end
 	shop = found :: Frame
 	local frame = shop :: Frame
 	frame.Visible = false
+	table.insert(menuRoots, frame)
 
-	local header = frame:FindFirstChild("Header")
-	if header then
-		local closeArt, closeHit = headerButton(header, "Close", "Close")
+	-- The boxed art carries a Header; the fullscreen one folds the close button into the rail.
+	local closeHost = frame:FindFirstChild("Header") or frame:FindFirstChild("Categories")
+	if closeHost then
+		local closeArt, closeHit = headerButton(closeHost, "Close", "Close")
+		if not closeHit then
+			closeArt, closeHit = headerButton(closeHost, "CloseButton", "Close")
+		end
 		if closeHit then
 			UIAnim.bindButton(closeHit, { target = closeArt or closeHit, hover = CLOSE_MOTION.hover,
 				press = CLOSE_MOTION.press, wobble = CLOSE_MOTION.wobble })
@@ -522,9 +843,12 @@ function ExclusiveShopController:Init()
 				PadHint.attach(closeArt, PadHint.BACK, { scale = 0.55 })
 			end
 		else
-			warn("[ExclusiveShop] Header 'Close' button missing; the panel can only be closed from outside")
+			warn("[ExclusiveShop] no Close button on the shop; the panel can only be closed from outside")
 		end
+	end
 
+	local header = frame:FindFirstChild("Header")
+	if header then
 		-- Refresh is the stock shelf's own screen, which already exists as its own menu.
 		local restockArt, restockHit = headerButton(header, "RestockNow", "Refresh Now")
 		if restockHit then
@@ -572,10 +896,16 @@ function ExclusiveShopController:Init()
 		warn("[ExclusiveShop] Shop.Main scroll missing; the shop body is empty")
 	end
 
-	local rail = frame:FindFirstChild("Categories")
-	if rail then
+	local railFrame = frame:FindFirstChild("Categories")
+	if railFrame and railFrame:IsA("GuiObject") then
+		rail = railFrame :: GuiObject
+		local shadow = railFrame:FindFirstChildOfClass("UIShadow")
+		if shadow then
+			railShadow = shadow
+			shadow.Enabled = false -- down until the first entrance has settled
+		end
 		for _, name in TAB_ORDER do
-			local btn = rail:FindFirstChild(name)
+			local btn = railFrame:FindFirstChild(name)
 			if btn and btn:IsA("ImageButton") then
 				categories[name] = btn
 				btn.Active = true
@@ -583,8 +913,19 @@ function ExclusiveShopController:Init()
 				btn.Activated:Connect(function()
 					selectTab(name)
 				end)
-			else
+			elseif sections[TAB_ANCHOR[name]] then
+				-- Only worth saying when the page HAS that section: a category neither art ships is a
+				-- shop that simply doesn't sell it yet.
 				warn(`[ExclusiveShop] category button {name} missing from the rail`)
+			end
+		end
+		-- A tab the page has no section for goes DOWN rather than lighting up and scrolling nowhere.
+		-- Daily is authored on the fullscreen rail ahead of its shelf; the day it exists on the page it
+		-- appears here with no Studio change.
+		for _, child in railFrame:GetChildren() do
+			local anchor = sections[TAB_ANCHOR[child.Name] or ""]
+			if child:IsA("ImageButton") and TAB_ANCHOR[child.Name] and not anchor then
+				child.Visible = false
 			end
 		end
 	else
@@ -610,7 +951,7 @@ function ExclusiveShopController:Init()
 
 	MenuManager.register(MENU_ID, {
 		group = "panel",
-		roots = { frame },
+		roots = menuRoots,
 		modal = true,
 		freeze = false, -- a lobby overlay: keep walking while you browse
 		setOpen = setOpen,
